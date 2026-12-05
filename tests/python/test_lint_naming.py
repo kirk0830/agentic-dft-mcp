@@ -8,6 +8,7 @@
 必须检出；合规用例通过；NOLINT 豁免生效；豁免登记表的一致性强校验；注册表缺失时报错退出。
 """
 
+import importlib.util
 import re
 import subprocess
 import sys
@@ -17,6 +18,17 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LINT = REPO_ROOT / "tools" / "lint_naming.py"
+
+
+def _load_lint_module():
+    """把 tools/lint_naming.py 当模块载入，供注册表 parser 单测直接调用。"""
+    spec = importlib.util.spec_from_file_location("lint_naming_under_test", LINT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+LINT_MODULE = _load_lint_module()
 
 #: 夹具注册表：覆盖合规用例与短索引/短别名豁免所必需的已登记缩写。
 FIXTURE_ABBREVIATIONS = {
@@ -293,6 +305,63 @@ class LintNamingTest(unittest.TestCase):
     def test_missing_source_path_exits_with_usage_error(self) -> None:
         result = self.run_lint([self.root / "no-such-dir"])
         self.assertEqual(result.returncode, 2)
+
+    # --- 注册表 parser：单元格内转义竖线（BL-lint-parser） ---------------------
+
+    #: kb 行原形式：语义列含 bra-ket 转义竖线 `\|`，朴素 split("|") 会把它当分列符。
+    KB_ESCAPED_ROW = (
+        "| kb | Kleinman-Bylander | 非局域赝势可分离形式"
+        "（V_NL=Σ_ij D_ij Σ_m \\|β_i Y_lm⟩⟨β_j Y_lm\\|） | 已登记 | 批8 |"
+    )
+    #: 同一行的 Unicode 竖线（∣ U+2223）形式：本就不是分列符，同样须正确解析。
+    KB_UNICODE_ROW = (
+        "| kb | Kleinman-Bylander | 非局域赝势可分离形式"
+        "（V_NL=Σ_ij D_ij Σ_m ∣β_i Y_lm⟩⟨β_j Y_lm∣） | 已登记 | 批8 |"
+    )
+
+    def write_registry_text(self, body: str) -> None:
+        self.registry.write_text(body, encoding="utf-8")
+
+    def registry_markdown_with(self, row: str) -> str:
+        return (
+            "# 缩写注册表（转义竖线夹具）\n"
+            "\n"
+            "| 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |\n"
+            "|---|---|---|---|---|\n"
+            f"{row}\n"
+            "| pw | planewave | 平面波 | 已登记 | |\n"
+        )
+
+    def test_table_cells_does_not_split_on_escaped_pipe(self) -> None:
+        cells = LINT_MODULE._table_cells(self.KB_ESCAPED_ROW)
+        self.assertEqual(len(cells), 5, msg=f"分列数应为 5，实际 {len(cells)}：{cells}")
+        self.assertEqual(cells[0], "kb")
+        self.assertIn("\\|β_i Y_lm⟩⟨β_j Y_lm\\|", cells[2])
+        self.assertEqual(cells[3], "已登记")
+
+    def test_table_cells_handles_unicode_vertical_bar(self) -> None:
+        cells = LINT_MODULE._table_cells(self.KB_UNICODE_ROW)
+        self.assertEqual(len(cells), 5, msg=f"分列数应为 5，实际 {len(cells)}：{cells}")
+        self.assertEqual(cells[3], "已登记")
+
+    def test_load_abbreviations_accepts_escaped_pipe_semantic_column(self) -> None:
+        for row in (self.KB_ESCAPED_ROW, self.KB_UNICODE_ROW):
+            with self.subTest(row=row):
+                self.write_registry_text(self.registry_markdown_with(row))
+                registered, warnings = LINT_MODULE.load_abbreviations(self.registry)
+                self.assertEqual(warnings, [])
+                self.assertEqual(registered, frozenset({"kb", "pw"}))
+
+    def test_escaped_pipe_row_registers_abbreviation_without_false_report(self) -> None:
+        self.write_registry_text(self.registry_markdown_with(self.KB_ESCAPED_ROW))
+        self.write_source("namespace abk {\nint kb = 0;\n} // namespace abk\n")
+        self.assert_clean(self.run_lint())
+
+    def test_registry_row_with_escaped_pipe_still_reports_unregistered(self) -> None:
+        # 反向保护：parser 放宽后不得把未登记的疑似缩写放过去。
+        self.write_registry_text(self.registry_markdown_with(self.KB_ESCAPED_ROW))
+        self.write_source("namespace abk {\nint vec = 0;\n} // namespace abk\n")
+        self.assert_detected(self.run_lint(), "naming-abbr-unregistered", "vec")
 
     # --- 真实仓库冒烟 ---------------------------------------------------------
 

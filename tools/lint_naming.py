@@ -472,11 +472,23 @@ def _extract_params(
 # ----------------------------------------------------------------------------------
 
 
+#: 分列符 = 未转义的 ASCII `|`。负向后顾排除 markdown 单元格内的 `\|`
+#: （如 bra-ket 记号 `\|β_i Y_lm⟩⟨β_j Y_lm\|`）；Unicode 竖线（∣ U+2223 等）本就不是分列符。
+RE_TABLE_DELIM = re.compile(r"(?<!\\)\|")
+
+
 def _table_cells(line: str) -> list[str]:
     stripped = line.strip()
     if not stripped.startswith("|"):
         return []
-    return [cell.strip() for cell in stripped.strip("|").split("|")]
+    cells = RE_TABLE_DELIM.split(stripped)
+    # 行首的 `|` 造出一个前导空元素；尾随的 `|` 同理。只丢弃这两个边界元素，不丢弃
+    # 单元格内的空内容（如备注列留空），因此按"未转义分列符"的位置判断而非 strip("|")。
+    if cells and not cells[0].strip():
+        cells = cells[1:]
+    if cells and not cells[-1].strip():
+        cells = cells[:-1]
+    return [cell.strip() for cell in cells]
 
 
 def load_abbreviations(path: Path) -> tuple[frozenset, list[str]]:
