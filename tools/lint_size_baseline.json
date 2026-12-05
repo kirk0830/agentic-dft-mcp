@@ -4,11 +4,6 @@
   "max_code_lines": 500,
   "files": [
     {
-      "path": "tests/python/test_davidson.py",
-      "code_lines": 717,
-      "note": "总行 1013；ADR-0028 §4 现存超限，待测试按关注点包化（test_davidson/ 包）整改卡"
-    },
-    {
       "path": "tests/python/test_scf.py",
       "code_lines": 702,
       "note": "总行 1074；ADR-0028 §4 现存超限，待测试按关注点包化（test_scf/ 包）整改卡"
