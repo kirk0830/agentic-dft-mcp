@@ -113,6 +113,24 @@ def _calc_hamiltonian(basis, kb_matrix, potential_g, grid_shape):
     )
 
 
+def _pad_spectra(evals_all):
+    """把各 k 的本征值列表 pad 成统一 ``nbands`` 的 ``(1, nk, nbands)`` 张量 + 有效带掩码。
+
+    :func:`abk.scf.occupation.calc_occ_fermi_entropy` 只认规整张量（ADR-0025 决策 1），而稠密
+    路径每个 k 的平面波球不一样大（``ng`` 随 k 变）。这里 pad 到最大 ``ng``，把无效位标进
+    ``valid_bands``：占据 kernel 只对掩码内的态解电荷，故 pad 值（``nan``）不参与任何求和，
+    也不占容量——不依赖"哨兵本征值足够高以致占据下溢成 0"这种隐性约定。
+    """
+    widths = np.array([values.size for values in evals_all], dtype=np.intp)
+    nbands = int(widths.max())
+    spectrum = np.full((1, widths.size, nbands), np.nan)
+    valid_bands = np.zeros((1, widths.size, nbands), dtype=bool)
+    for ik, values in enumerate(evals_all):
+        spectrum[0, ik, : values.size] = values
+        valid_bands[0, ik, : values.size] = True
+    return spectrum, valid_bands
+
+
 def _check_n_workers(n_workers):
     """校验 ``n_workers``（正整数），非法值尽早报错，不静默回退。"""
     if isinstance(n_workers, bool) or not isinstance(n_workers, (int, np.integer)):
@@ -277,8 +295,11 @@ def run_scf(
             calc_occ_fermi_entropy / mix / diagonalize_kernel / calc_forces: **ML 注入点**与测试
             替换点（callable，契约见各 kernel docstring）。``calc_kb`` 与 ``calc_rho`` 现在**逐 k
             调用**（``calc_kb`` 收到该 k 的 ``G+k``，``calc_rho`` 收到该 k 的波函数），k 权重与
-            k 求和留在驱动里，注入点的签名不变。``calc_occ_fermi_entropy`` 在多 k（``nk > 1``）
-            时多收到 ``kweights`` 关键字；单 k 调用与引入 k 点前逐位相同。``calc_forces`` 在收敛
+            k 求和留在驱动里，注入点的签名不变。``calc_occ_fermi_entropy`` 每步调用一次，收到
+            **规整张量**（ADR-0025）：本征值 ``(1, nk, nbands)``（各 k 不同 ``ng`` 已 pad 到最大
+            ``ng``，无效位填 ``nan``）、``kweights``、以及标出真实本征值的 ``valid_bands`` 掩码；
+            返回的占据与谱同形、未乘 k 权重（驱动按 ``ng`` 切回每 k 一维数组再乘 ``w_k``）。
+            ``calc_forces`` 在收敛
             后调用一次（契约见 :func:`abk.scf.forces.calc_forces`：19 个独立数组参数，返回
             (natom, 3) Hartree / Bohr）。
 
@@ -502,21 +523,25 @@ def run_scf(
 
             # 占据：σ > 0 时由**全部**本征值定出分数占据与 Fermi 能（谱不截断，故电荷守恒无近似）；
             # 占据在远离 μ 处下溢为精确 0，于是密度只需前缀里占据非零的带，不需要人为的能带截断阈值。
-            # Fermi 能跨全部 k 统一：Σ_k w_k Σ_n f_nk = N_e（单 k 调用与引入 k 点前逐位相同）。
+            # Fermi 能跨全部 k 统一：Σ_k w_k Σ_n f_nk = N_e。占据 kernel 只认
+            # (nspin, nk, nbands) 规整张量（ADR-0025 决策 1），故先把各 k 不同 ng 的谱 pad 成
+            # 统一 nbands 并带上有效带掩码（无效位不贡献电荷/熵/容量）；单 k 也走同一条路径
+            # （nk = 1、w = 1 时代数恒等），与引入 k 点前逐位相同。
             if smearing_sigma > 0.0:
-                if single_k:
-                    occupation, fermi_energy, entropy = calc_occ_fermi_entropy(
-                        evals_all[0], number_of_electrons, smearing_sigma, method=smearing_method
-                    )
-                    occupations = [occupation]
-                else:
-                    occupations, fermi_energy, entropy = calc_occ_fermi_entropy(
-                        evals_all,
-                        number_of_electrons,
-                        smearing_sigma,
-                        method=smearing_method,
-                        kweights=kpoints["weights"],
-                    )
+                spectrum, valid_bands = _pad_spectra(evals_all)
+                occupation_all, fermi_energy, entropy = calc_occ_fermi_entropy(
+                    spectrum,
+                    number_of_electrons,
+                    smearing_sigma,
+                    method=smearing_method,
+                    kweights=kpoints["weights"],
+                    valid_bands=valid_bands,
+                )
+                # 逐 k 切回各自的 ng：返回契约保持"单 k 是一维数组、多 k 是每 k 一个数组"。
+                occupations = [
+                    occupation_all[0, ik, : values.size]
+                    for ik, values in enumerate(evals_all)
+                ]
                 number_of_bands = [int(np.count_nonzero(values)) for values in occupations]
             else:
                 fermi_energy, entropy = None, 0.0

@@ -1,7 +1,8 @@
 """占据数 kernel：分数占据（Fermi-Dirac / Gaussian smearing）、Fermi 能与电子熵。
 
 决策依据 ADR-0008（用 smearing / 部分占据保证 SCF 收敛；全 MP k 网格留后续卡）、ADR-0009
-（free function + 独立数组参数，签名即 ML 注入契约）、RULES §5（内部 Hartree / Bohr）。
+（free function + 独立数组参数，签名即 ML 注入契约）、ADR-0025（与本征求解器解耦的张量接口 +
+brentq 电荷精确求根）、RULES §5（内部 Hartree / Bohr）。
 
 有限温度（Mermin）泛函（``σ = k_B T``，Hartree）::
 
@@ -24,14 +25,31 @@ Gaussian 的 ``s`` 由 ``s'(f) = x`` 积出：``s = (1/√π)∫_x^∞ x' e^{−
 **自旋简并口径**：本参考流程是闭壳层非磁性（``nspin = 1``），每个能带容纳 2 个电子，
 返回的 ``occupation`` 已含自旋简并（``Σ occupation = n_electrons``），与
 :func:`abk.scf.density.calc_rho_from_wfc` 的占据口径一致。``nspin = 2`` 时每带每通道最多 1 个
-电子（``occupation`` 按单通道给出，调用方传入该通道的谱与该通道的电子数）。
+电子（``occupation`` 按通道给出，各通道共用同一个 ``μ``）。
 
 退化带自然等占据：``f`` 只是 ``ε`` 的函数，同 ``ε`` 的带得到相同 ``f``，故密度不破坏对称性。
 
+**接口是张量，与本征求解器解耦（ADR-0025 决策 1/3）**：``evals`` 是
+``(nspin, nk, nbands)`` 的本征值张量（Hartree；低维规整成单 k / 单通道，见
+:func:`calc_occ_fermi_entropy`），``kweights`` 是 ``(nk,)`` 或 ``(nk, 1)``（``Σ_k w_k = 1``），
+``n_electrons`` 是标量总电子数。返回的 ``occupation`` 与谱同形、已含自旋简并
+（``degeneracy = 2/nspin``）、**未**乘 k 权重，故 ``Σ_k w_k Σ_n occupation_nk = n_electrons``
+是求根约束本身，而不是近似。
+
+kernel **不关心** ``nbands`` 从哪来：矩阵自由 Davidson 只给最低 ``nband``、稠密对角化给全
+``ng``，同一 kernel 通吃（带数充足性由本征求解器侧的 ``nbands`` 自动策略保证，ADR-0025 决策 4；
+本 kernel 只保留容量护栏：电子数超谱容量报错，不静默给错误物理）。稠密路径各 k 的平面波数不同
+（球不一样大）时，调用方 pad 到统一 ``nbands`` 并把真实本征值标进 ``valid_bands`` 掩码——无效位
+既不出电荷、不出熵，也不计入容量（不依赖"哨兵值一定下溢成 0"这种隐性约定）。
+
+**电荷精确靠求根，不靠折半**：``Q(μ) = Σ_i g_i·f((ε_i − μ)/σ) − n_electrons``（``g_i`` 已含
+自旋简并与 k 权重）对 μ 单调递减且连续，用 :func:`scipy.optimize.brentq` 在
+``[min ε − σ, max ε + σ]``（不成号时按谱宽扩张）求根，``xtol`` 取浮点 eps 级 ⇒
+``Σ_k w_k Σ_n occupation_nk = n_electrons`` 精确到求根容差。
+
 k 点（wave-2/14，ADR-0008 全 MP）：Fermi 能**跨全部 k 统一**（晶体只有一个电子库），守恒条件
 变成 ``Σ_k w_k Σ_n f_nk = N_e``、熵按 ``Σ_k w_k`` 加权。实现上只把 ``Σ_n`` 换成
-``Σ_k w_k Σ_n``（``kweights`` 参数），填充函数与熵函数与单 k 完全同一套——``kweights=None``
-时算术逐位不变（单 k 路径不回归）。
+``Σ_k w_k Σ_n``（``kweights`` 参数），填充函数与熵函数与单 k 完全同一套。
 """
 
 from __future__ import annotations
@@ -39,15 +57,19 @@ from __future__ import annotations
 import math
 
 import numpy as np
+from scipy.optimize import brentq
 
 #: 支持的温度展宽方案（ADR-0008）。
 SUPPORTED_SMEARING = ("fermi-dirac", "gaussian")
 
-#: 二分求 Fermi 能：最大折半步数与相对收敛容差（区间宽度，相对 ``max(1, |μ|)``）。
-BISECTION_MAX_STEP = 200
-BISECTION_RTOL = 1e-15
+#: brentq 求根容差：``xtol`` 到浮点 eps 级、``rtol`` 取 scipy 允许的最小值（``4·eps``），
+#: 于是 ``μ`` 收敛到机器精度、电荷精确到求根容差（旧实现的 200 折半达不到这一点）。
+ROOT_XTOL = 1e-15
+ROOT_RTOL = 4.0 * float(np.finfo(np.float64).eps)
 
-#: 括号扩张的每次跨度和最多扩张次数（仅用于病态输入的报错路径）。
+#: 初始括号 ``[min ε − margin·σ, max ε + margin·σ]``；不成号时每次扩张一个谱宽，
+#: 至多 :data:`BRACKET_MAX_EXPAND` 次（仅用于病态输入的报错路径）。
+BRACKET_MARGIN_SIGMA = 1.0
 BRACKET_MAX_EXPAND = 64
 
 
@@ -75,7 +97,11 @@ def _calc_filling(offset, method):
 
 
 def _erfc_grid(values):
-    """``erfc`` 逐点求值：标准库 ``math.erfc`` 向量化（本层不引入 scipy 依赖）。"""
+    """``erfc`` 逐点求值：标准库 ``math.erfc`` 向量化。
+
+    不换成 ``scipy.special.erfc``（本模块只为求根引入 scipy）：这里的数值是既有基线的来源，
+    换实现会让所有占据/熵的最低位变化。
+    """
     data = np.asarray(values, dtype=np.float64)
     flat = np.fromiter(
         (math.erfc(value) for value in data.ravel()), dtype=np.float64, count=data.size
@@ -97,95 +123,163 @@ def _calc_entropy_density(filling, offset, method):
     raise ValueError(f"unknown smearing method {method!r}; expected one of {SUPPORTED_SMEARING}")
 
 
-def _calc_total_filling(spectrum, fermi_energy, sigma, method, weights=None):
-    """``Σ f``（每通道电子数）在给定 Fermi 能下的值；二分求根的单调函数。
+def _calc_charge(spectrum, state_weights, fermi_energy, sigma, method):
+    """给定 ``μ`` 的电子数 ``Σ_i g_i·f((ε_i − μ)/σ)``（``g_i`` 已含自旋简并与 k 权重）。
 
-    ``weights`` 给 ``None`` 时是**未加权**求和（单 k 路径，逐位不变）；否则按 ``Σ w·f`` 求和
-    （k 点加权，``w`` 长 ``nk``、已展平到每个态的母数组上，见 :func:`calc_occ_fermi_entropy`）。
+    ``state_weights`` 与 ``spectrum`` 同形且已把无效（pad）位权重置零，故它同时是
+    :func:`_solve_fermi_energy` 的单调被求根函数与容量（``Σ g_i``）。
     """
     filling = _calc_filling((np.asarray(spectrum) - fermi_energy) / sigma, method)
-    if weights is None:
-        return float(np.sum(filling))
-    return float(np.sum(np.asarray(weights) * filling))
+    return float(np.sum(np.asarray(state_weights) * filling))
 
 
-def _solve_fermi_energy(spectrum, electrons_per_channel, sigma, method, weights=None):
-    """二分求 Fermi 能 ``μ``，使 ``Σ f((ε − μ)/σ) = electrons_per_channel``。
+def _solve_fermi_energy(spectrum, state_weights, n_electrons, sigma, method):
+    """brentq 求 Fermi 能 ``μ``，使 ``Σ_i g_i·f((ε_i − μ)/σ) = n_electrons``。
 
-    ``Σ f`` 对 ``μ`` 单调**递增**（``μ`` 越高占据越多），故先在谱宽的两端各留 ``σ`` 再按谱宽
-    扩张，直到 ``Σ f(μ_lo) ≤ N ≤ Σ f(μ_hi)``，然后折半到机器精度。区间折半不需要导数也不需要
-    初值，代价（几百个浮点求和）在 SCF 里可忽略。
+    ``Σ g_i f`` 对 ``μ`` 单调**递增**（``μ`` 越高占据越多），故 ``Q(μ) = Σ g_i f − n_e``
+    单调递减且连续，brentq 的超线性收敛在此适用。先在谱宽两端各留 ``margin·σ`` 构成括号，
+    不成号时按谱宽扩张（最多 :data:`BRACKET_MAX_EXPAND` 次），仍不成号即报错——上端不成号
+    等价于"电子数超过谱容量"，是物理错误输入，不静默凑数。
 
-    ``weights=None`` 是单 k（未加权）路径，算术与引入 k 点前**逐位相同**；加权路径只把
-    ``Σ f`` 换成 ``Σ w·f``，括号扩张与折半逻辑完全一致。
+    brentq 的 ``xtol``/``rtol`` 取浮点 eps 级：电荷守恒条件的残差因此降到求根容差
+    （旧实现的折半受 200 步上限约束，残差停在 ``λ·2^-200`` 量级且依赖初值区间）。
     """
-    low = float(np.min(spectrum)) - sigma
-    high = float(np.max(spectrum)) + sigma
+    low = float(np.min(spectrum)) - BRACKET_MARGIN_SIGMA * sigma
+    high = float(np.max(spectrum)) + BRACKET_MARGIN_SIGMA * sigma
     width = high - low
     for _ in range(BRACKET_MAX_EXPAND):
-        if _calc_total_filling(spectrum, low, sigma, method, weights) <= electrons_per_channel:
+        if _calc_charge(spectrum, state_weights, low, sigma, method) < n_electrons:
             break
         low -= width
     else:
         raise ValueError(
-            f"cannot bracket the Fermi level from below for {electrons_per_channel:.6g} electrons"
+            f"cannot bracket the Fermi level from below for {n_electrons:.6g} electrons"
         )
     for _ in range(BRACKET_MAX_EXPAND):
-        if _calc_total_filling(spectrum, high, sigma, method, weights) >= electrons_per_channel:
+        if _calc_charge(spectrum, state_weights, high, sigma, method) > n_electrons:
             break
         high += width
     else:
-        capacity = np.size(spectrum) if weights is None else float(np.sum(weights))
+        capacity = float(np.sum(state_weights))
         raise ValueError(
-            f"cannot bracket the Fermi level: {electrons_per_channel:.6g} electrons per spin "
-            f"channel exceed the capacity {capacity} of the given spectrum"
+            f"cannot bracket the Fermi level: {n_electrons:.6g} electrons reach the capacity "
+            f"{capacity:.6g} of the given spectrum (the Fermi level would run to infinity)"
         )
+    def residual(fermi_energy):
+        """``Q(μ) = Σ g_i f((ε_i − μ)/σ) − n_e``（brentq 的被求根函数，单调递减）。"""
+        return _calc_charge(spectrum, state_weights, fermi_energy, sigma, method) - n_electrons
 
-    middle = 0.5 * (low + high)
-    for _ in range(BISECTION_MAX_STEP):
-        if high - low <= BISECTION_RTOL * max(1.0, abs(middle)):
-            break
-        middle = 0.5 * (low + high)
-        if _calc_total_filling(spectrum, middle, sigma, method, weights) > electrons_per_channel:
-            high = middle  # 电子太多 → Fermi 能偏高
-        else:
-            low = middle
-    return 0.5 * (low + high)
+    return float(brentq(residual, low, high, xtol=ROOT_XTOL, rtol=ROOT_RTOL))
+
+
+def _as_spectrum_tensor(evals, nspin):
+    """把本征值规整成 ``(nspin, nk, nbands)``。
+
+    ``(nbands,)`` → 单 k、单通道；``(nk, nbands)`` → 单通道多 k（``nspin != 1`` 时这种二维写法
+    有歧义，直接报错要求显式三维）；``(nspin, nk, nbands)`` 原样返回。
+    """
+    spectrum = np.asarray(evals, dtype=np.float64)
+    if spectrum.ndim == 1:
+        spectrum = spectrum.reshape(1, 1, spectrum.shape[0])
+    elif spectrum.ndim == 2:
+        if nspin != 1:
+            raise ValueError(
+                f"2d evals (nk, nbands) means nspin=1; pass the (nspin, nk, nbands) tensor "
+                f"explicitly for nspin={nspin}"
+            )
+        spectrum = spectrum.reshape(1, spectrum.shape[0], spectrum.shape[1])
+    elif spectrum.ndim != 3:
+        raise ValueError(
+            f"evals must be 1d (nbands,), 2d (nk, nbands) or 3d (nspin, nk, nbands), "
+            f"got shape {spectrum.shape}"
+        )
+    if spectrum.shape[0] != nspin:
+        raise ValueError(
+            f"evals has {spectrum.shape[0]} spin channels but nspin={nspin}"
+        )
+    if spectrum.shape[1] < 1 or spectrum.shape[2] < 1:
+        raise ValueError(f"evals must be non-empty in k and band, got shape {spectrum.shape}")
+    return spectrum
+
+
+def _as_k_weights(kweights, nk):
+    """把 k 权重规整成 ``(nk,)`` 并校验 ``Σ w = 1``（``(nk,)`` 与 ``(nk, 1)`` 两种写法都接受）。"""
+    if kweights is None:
+        if nk != 1:
+            raise ValueError(
+                f"kweights is required for {nk} k points (Σ_k w_k must be 1)"
+            )
+        return np.ones(1)
+    weights = np.asarray(kweights, dtype=np.float64).reshape(-1)
+    if weights.size != nk:
+        raise ValueError(f"got {weights.size} k weights for {nk} k points")
+    if not np.all(np.isfinite(weights)) or np.any(weights < 0.0):
+        raise ValueError(f"kweights must be finite and non-negative, got {kweights!r}")
+    if abs(float(np.sum(weights)) - 1.0) > 1e-9:
+        raise ValueError(f"kweights must sum to 1, got {float(np.sum(weights))!r}")
+    return weights
+
+
+def _as_valid_bands(valid_bands, shape):
+    """把有效带掩码规整成 ``shape`` 的 bool 数组（``None`` = 全部有效；低维写法按广播解读）。"""
+    if valid_bands is None:
+        return np.ones(shape, dtype=bool)
+    mask = np.asarray(valid_bands, dtype=bool)
+    try:
+        return np.broadcast_to(mask, shape)
+    except ValueError:
+        raise ValueError(
+            f"valid_bands shape {mask.shape} does not broadcast to the evals shape {shape}"
+        ) from None
 
 
 def calc_occ_fermi_entropy(
-    evals, n_electrons, smearing_sigma, method="fermi-dirac", nspin=1, kweights=None
+    evals,
+    n_electrons,
+    smearing_sigma,
+    method="fermi-dirac",
+    nspin=1,
+    kweights=None,
+    valid_bands=None,
 ):
     """温度展宽的分数占据、Fermi 能与电子熵（单位 Hartree / 无量纲）。
 
     Args
-        evals: 本征值（Hartree，任意顺序；返回的占据按输入顺序对齐）。``kweights=None`` 时是
-            (nbands,) 的**单谱**；给了 ``kweights`` 时是**每 k 一条谱**——list/元组的 (nk,) 个
-            ``(nbands(k),)`` 数组（各 k 的 ``ng`` 可以不同），或 (nk, nbands) 的二维数组。
-        n_electrons: 电子数（含自旋简并，即 ``Σ occupation`` 的目标值；多 k 时
-            ``Σ_k w_k Σ_n occupation_nk`` 的目标值）。
+        evals: 本征值张量（Hartree，任意顺序；返回的占据按输入顺序对齐）。
+            ``(nspin, nk, nbands)``，或低维规整：``(nbands,)`` = 单 k 单通道、``(nk, nbands)`` =
+            单通道多 k。**与带数解耦**：``nbands`` 多少、从哪来都不影响本函数，只要求覆盖
+            占据态 + 展宽尾（容量护栏见下）。
+        n_electrons: 电子数（含自旋简并，即 ``Σ_s Σ_k w_k Σ_n occupation_snk`` 的目标值；
+            ``nspin = 2`` 时是**两个通道之和**，不是每通道的电子数）。
         smearing_sigma: ``σ = k_B T``（Hartree），必须为正；``σ = 0`` 的整数占据极限由调用方
-            自己处理（:func:`abk.scf.run_scf` 的固定占据分支），本函数不做阶跃函数的二分。
+            自己处理（:func:`abk.scf.run_scf` 的固定占据分支），本函数不做阶跃函数求根。
         method: ``"fermi-dirac"`` 或 ``"gaussian"``（公式见模块 docstring）。
-        nspin: 自旋通道数（1 = 非磁性，每带 2 电子；2 = 每通道每带 1 电子）。这是**密度分量数**，
-            与波函数旋量分量数 ``npol``（共线 = 1、二分量 = 2）不是同一个量；本流程只用 ``nspin = 1``。
-        kweights: (nk,) k 点权重（``Σ_k w_k = 1``，见 :func:`abk.scf.kpoints.enumerate_kpoints`）。
-            ``None``（默认）= 单 k，行为与引入 k 点前逐位相同。给了权重时 **Fermi 能跨全部 k
-            统一**（一个 ``μ``），电荷守恒条件变成 ``Σ_k w_k Σ_n f_nk = N_e``，熵同样按
-            ``Σ_k w_k`` 加权（``F = E − σS`` 因此仍是变分量）。
+        nspin: 自旋通道数（1 = 非磁性，每带 2 电子；2 = 每通道每带 1 电子），**必须等于
+            ``evals`` 的第一维**：``nspin = 2`` 时把两个通道的谱放进同一张 ``(2, nk, nbands)``
+            张量。这是**密度分量数**，与波函数旋量分量数 ``npol`` 不是同一个量。旧接口"单通道谱 +
+            ``nspin = 2``"的写法已取消（它把通道数与自旋简并混成一个标量）。
+        kweights: ``(nk,)`` 或 ``(nk, 1)`` k 点权重（``Σ_k w_k = 1``，见
+            :func:`abk.scf.kpoints.enumerate_kpoints`）。``None``（默认）= 单 k（``nk = 1``），
+            Fermi 能跨全部 k **统一**（一个 ``μ``），电荷守恒条件是 ``Σ_k w_k Σ_n f_nk = N_e``，
+            熵同样按 ``Σ_k w_k`` 加权（``F = E − σS`` 因此仍是变分量）。
+        valid_bands: 可选的布尔掩码（可广播到 ``evals`` 的形状），``True`` = 该位是真实本征值。
+            用于"各 k 有效带数不同"（稠密路径各 k 平面波球不一样大）时把 pad 出来的无效位剔除：
+            无效位**不出电荷、不出熵、也不计入容量**，故 pad 值本身（0、``nan``、任意哨兵）都
+            不影响结果。矩阵自由 Davidson 路径每 k 带数统一，可以不传。
 
     Returns
         ``(occupation, fermi_energy, entropy)``：
 
-        - ``occupation``：(nbands,)（单 k）或每 k 一个数组（多 k，形状镜像 ``evals`` 的输入
-          结构）分数占据，已含自旋简并、**未**乘 k 权重，故多 k 时
-          ``Σ_k w_k Σ_n occupation_nk = n_electrons``；同 ``ε`` 的带得到相同占据（退化带等占据）。
-        - ``fermi_energy``：Fermi（电化学）能 ``μ``（Hartree），多 k 时是**全局唯一**的 μ。
+        - ``occupation``：与 ``evals`` 同形（``(nspin, nk, nbands)``，无效位为 0）的分数占据，
+          已含自旋简并、**未**乘 k 权重，故 ``Σ_k w_k Σ_n occupation_nk = n_electrons``
+          （求根约束本身，精确到求根容差）；同 ``ε`` 的带得到相同占据（退化带等占据）。
+        - ``fermi_energy``：Fermi（电化学）能 ``μ``（Hartree），跨全部 k / 全部自旋通道**唯一**。
         - ``entropy``：电子熵 ``S``（自然对数单位，无量纲）；自由能 ``F = E − σ·S``。
 
     Raises
-        ValueError: ``evals`` 为空/形状不对、``σ ≤ 0``、未知 ``method``、非法 ``nspin``、
-            ``kweights`` 未归一化或与谱数不符、或电子数超过能带容量。
+        ValueError: ``σ ≤ 0``、未知 ``method``、非法 ``nspin``、``evals`` 形状/维数不符、
+            ``kweights`` 未归一化或与 k 点数不符、``valid_bands`` 不可广播、有效位含非有限
+            本征值、或电子数超过谱容量（不静默给出错误物理：宁可报错）。
     """
     sigma = float(smearing_sigma)
     if not np.isfinite(sigma) or sigma <= 0.0:
@@ -197,86 +291,31 @@ def calc_occ_fermi_entropy(
     if nspin not in (1, 2):
         raise ValueError(f"nspin must be 1 or 2, got {nspin!r}")
     degeneracy = 2.0 / nspin  # 每带容量（nspin = 1 时 2 个电子，nspin = 2 时每通道 1 个）
-
-    if kweights is not None:
-        return _calc_occ_fermi_entropy_over_k(
-            evals, n_electrons, sigma, method, kweights, degeneracy
-        )
-
-    spectrum = np.asarray(evals, dtype=np.float64)
-    if spectrum.ndim != 1 or spectrum.size == 0:
-        raise ValueError(f"evals must be a non-empty 1d array, got shape {spectrum.shape}")
     electrons = float(n_electrons)
     if not np.isfinite(electrons) or electrons < 0.0:
         raise ValueError(f"n_electrons must be finite and non-negative, got {n_electrons!r}")
-    if electrons > degeneracy * spectrum.size + 1e-12:
-        raise ValueError(
-            f"{electrons:.6g} electrons exceed the capacity {degeneracy * spectrum.size:.6g} "
-            f"of {spectrum.size} bands with nspin={nspin}"
-        )
 
-    fermi_energy = _solve_fermi_energy(spectrum, electrons / degeneracy, sigma, method)
-    offset = (spectrum - fermi_energy) / sigma
-    filling = _calc_filling(offset, method)
-    entropy = float(degeneracy * np.sum(_calc_entropy_density(filling, offset, method)))
-    return degeneracy * filling, float(fermi_energy), entropy
-
-
-def _calc_occ_fermi_entropy_over_k(evals, n_electrons, sigma, method, kweights, degeneracy):
-    """多 k 加权谱的占据 / 全局 Fermi 能 / 熵（:func:`calc_occ_fermi_entropy` 的 k 分支）。
-
-    与单 k 分支共用填充函数、熵函数与二分求解器，只把 ``Σ_n`` 换成 ``Σ_k w_k Σ_n``：一个
-    跨全部 k 的 ``μ`` 是"整个晶体一个电子库"的表述，权重只是把每个 k 的态密度记进来。
-    """
-    weights = np.asarray(kweights, dtype=np.float64).reshape(-1)
-    if weights.size == 0:
-        raise ValueError("kweights is empty: at least one k point is required")
-    if not np.all(np.isfinite(weights)) or np.any(weights < 0.0):
-        raise ValueError(f"kweights must be finite and non-negative, got {kweights!r}")
-    if abs(float(np.sum(weights)) - 1.0) > 1e-9:
-        raise ValueError(f"kweights must sum to 1, got {float(np.sum(weights))!r}")
-
-    # 各 k 的 ng 可以不同 → 逐 k 展平成一条谱，并把 w_k 铺到该 k 的每个态上。
-    array_input = isinstance(evals, np.ndarray) and np.ndim(evals) == 2
-    if array_input:
-        spectra = [np.asarray(evals[index], dtype=np.float64) for index in range(evals.shape[0])]
-    else:
-        spectra = [np.asarray(block, dtype=np.float64).reshape(-1) for block in evals]
-    if len(spectra) != weights.size:
-        raise ValueError(
-            f"got {len(spectra)} k spectra but {weights.size} k weights"
-        )
-    if any(block.size == 0 for block in spectra):
-        raise ValueError("every k spectrum must be non-empty")
-
-    electrons = float(n_electrons)
-    if not np.isfinite(electrons) or electrons < 0.0:
-        raise ValueError(f"n_electrons must be finite and non-negative, got {n_electrons!r}")
-    capacity = degeneracy * sum(
-        float(weight) * block.size for weight, block in zip(weights, spectra)
-    )
+    spectrum = _as_spectrum_tensor(evals, nspin)
+    weights = _as_k_weights(kweights, spectrum.shape[1])
+    active = _as_valid_bands(valid_bands, spectrum.shape)
+    # 逐态权重 g_i = degeneracy·w_k，无效位为 0：它同时给出电荷被求根函数的求和权重与容量。
+    state_weights = np.broadcast_to(degeneracy * weights[np.newaxis, :, np.newaxis], spectrum.shape)
+    state_weights = state_weights[active]
+    capacity = float(np.sum(state_weights))
     if electrons > capacity + 1e-12:
         raise ValueError(
-            f"{electrons:.6g} electrons exceed the k-averaged capacity {capacity:.6g} "
-            f"of {len(spectra)} k points with degeneracy {degeneracy:.6g}"
+            f"{electrons:.6g} electrons exceed the capacity {capacity:.6g} of "
+            f"{spectrum.shape[1]} k points × {spectrum.shape[2]} bands with nspin={nspin}"
         )
 
-    flat = np.concatenate(spectra)
-    flat_weights = np.concatenate(
-        [np.full(block.size, float(weight)) for weight, block in zip(weights, spectra)]
-    )
-    fermi_energy = _solve_fermi_energy(
-        flat, electrons / degeneracy, sigma, method, weights=flat_weights
-    )
-    offset = (flat - fermi_energy) / sigma
+    # 只对**真实**本征值求和/求根：无效位（pad）不进电荷、不进熵、不占容量。
+    state_spectrum = spectrum[active]
+    if not np.all(np.isfinite(state_spectrum)):
+        raise ValueError("evals contains non-finite eigenvalues at valid_bands positions")
+    fermi_energy = _solve_fermi_energy(state_spectrum, state_weights, electrons, sigma, method)
+    offset = (state_spectrum - fermi_energy) / sigma
     filling = _calc_filling(offset, method)
-    entropy = float(
-        degeneracy * np.sum(flat_weights * _calc_entropy_density(filling, offset, method))
-    )
-
-    occupation = degeneracy * filling
-    boundaries = np.cumsum([block.size for block in spectra])[:-1]
-    blocks = np.split(occupation, boundaries)
-    if array_input:
-        return np.stack(blocks), float(fermi_energy), entropy
-    return blocks, float(fermi_energy), entropy
+    occupation = np.zeros(spectrum.shape)
+    occupation[active] = degeneracy * filling
+    entropy = float(np.sum(state_weights * _calc_entropy_density(filling, offset, method)))
+    return occupation, float(fermi_energy), entropy

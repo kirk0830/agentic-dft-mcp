@@ -247,17 +247,17 @@ def test_density_k_sum_is_uniform_and_normalized(si_planewaves):
 
 
 def test_calc_occ_fermi_entropy_equal_weights_reduce_to_single_spectrum():
-    """权重 ``1/nk`` + 相同谱 ⇒ 与不带权重的单谱调用逐位一致（同一套填充/熵公式）。"""
+    """权重 ``1/nk`` + 相同谱 ⇒ 与单谱调用一致（k 权重只是把同一电荷函数重记一遍）。"""
     spectrum = np.linspace(-0.4, 0.6, 9)
     reference_occupation, reference_mu, reference_entropy = calc_occ_fermi_entropy(
         spectrum, 8.0, 0.05
     )
     occupation, mu, entropy = calc_occ_fermi_entropy(
-        [spectrum, spectrum], 8.0, 0.05, kweights=[0.5, 0.5]
+        np.stack([spectrum, spectrum]), 8.0, 0.05, kweights=[0.5, 0.5]
     )
-    assert isinstance(occupation, list) and len(occupation) == 2
-    for block in occupation:
-        assert np.allclose(block, reference_occupation, rtol=0.0, atol=1e-14)
+    assert occupation.shape == (1, 2, spectrum.size)
+    for block in occupation[0]:
+        assert np.allclose(block, reference_occupation[0, 0], rtol=0.0, atol=1e-14)
     assert mu == pytest.approx(reference_mu, rel=0.0, abs=1e-14)
     assert entropy == pytest.approx(reference_entropy, rel=0.0, abs=1e-14)
 
@@ -268,15 +268,13 @@ def test_calc_occ_fermi_entropy_global_fermi_level_across_k():
     upper_k = np.array([0.10, 0.12])
     weights = np.array([0.5, 0.5])
     occupation, mu, entropy = calc_occ_fermi_entropy(
-        [lower_k, upper_k], 2.0, 0.02, kweights=weights
+        np.stack([lower_k, upper_k]), 2.0, 0.02, kweights=weights
     )
-    stacked = np.concatenate(occupation)
+    stacked = occupation[0].reshape(-1)
     energies = np.concatenate([lower_k, upper_k])
 
     # 电荷守恒：Σ_k w_k Σ_n occ_nk = N_e（权重只进 k 求和，不乘进返回的占据）
-    assert sum(w * block.sum() for w, block in zip(weights, occupation)) == pytest.approx(
-        2.0, rel=1e-12
-    )
+    assert float(np.sum(weights[:, None] * occupation[0])) == pytest.approx(2.0, rel=1e-12)
     # 单一 μ：占据随能量单调不增（跨 k 也成立）；各 k 独立 μ 会破坏这一条
     assert np.all(np.diff(stacked) <= 1e-15)
     assert stacked[0] > stacked[1] > stacked[2] > stacked[3]
@@ -285,32 +283,46 @@ def test_calc_occ_fermi_entropy_global_fermi_level_across_k():
 
 
 def test_calc_occ_fermi_entropy_kweights_ragged_nspin_two():
-    """各 k 的 ``ng`` 可不同（ragged）；``nspin = 2`` 时每带每通道容量 1。"""
-    spectra = [np.array([-0.3, -0.1, 0.4]), np.array([0.0, 0.2])]
+    """各 k 的 ``ng`` 可不同（ragged）：pad 到统一 nbands + 有效带掩码；``nspin = 2`` 每带每通道容量 1。"""
+    spectra = (np.array([-0.3, -0.1, 0.4]), np.array([0.0, 0.2]))
     weights = np.array([0.25, 0.75])
+    padded = np.full((2, 2, 3), np.nan)  # nspin = 2 通道
+    valid_bands = np.zeros((2, 2, 3), dtype=bool)
+    for ispin in range(2):
+        for ik, block in enumerate(spectra):
+            padded[ispin, ik, : block.size] = block
+            valid_bands[ispin, ik, : block.size] = True
     occupation, mu, entropy = calc_occ_fermi_entropy(
-        spectra, 2.0, 0.05, nspin=2, kweights=weights
+        padded, 4.0, 0.05, nspin=2, kweights=weights, valid_bands=valid_bands
     )
-    assert [block.size for block in occupation] == [3, 2]
-    assert np.all(np.concatenate(occupation) <= 1.0)
-    assert sum(w * block.sum() for w, block in zip(weights, occupation)) == pytest.approx(
-        2.0, rel=1e-12
-    )
+    assert occupation.shape == (2, 2, 3)
+    assert np.all(occupation[valid_bands] <= 1.0)  # degeneracy = 2/nspin = 1
+    assert np.all(occupation[~valid_bands] == 0.0)  # pad 位不贡献
+    # 电荷（含通道维）：Σ_s Σ_k w_k Σ_n occ = N_e
+    assert float(np.sum(weights[None, :, None] * occupation)) == pytest.approx(4.0, rel=1e-12)
     assert entropy > 0.0
 
-    # 二维数组输入 → 二维数组输出（形状镜像），数值与 list 输入一致
+    # 与"把两通道合成单通道（degeneracy = 2）"的等价性：同一 N_e、μ 相同、占据是单通道的一半
+    single, mu_single, _ = calc_occ_fermi_entropy(
+        padded[0], 4.0, 0.05, kweights=weights, valid_bands=valid_bands[0]
+    )
+    assert single.shape == (1, 2, 3)
+    assert mu == pytest.approx(mu_single, abs=1e-12)
+    assert np.allclose(occupation[0], 0.5 * single[0], rtol=0.0, atol=1e-12)
+
+    # 二维谱（nk, nbands）规整成 (1, nk, nbands)：与显式三维张量逐位一致
     square = np.array([[0.0, 0.1], [0.05, 0.15]])
-    as_array, _, _ = calc_occ_fermi_entropy(square, 2.0, 0.05, kweights=[0.5, 0.5])
-    as_list, _, _ = calc_occ_fermi_entropy(list(square), 2.0, 0.05, kweights=[0.5, 0.5])
-    assert as_array.shape == square.shape
-    assert np.allclose(as_array, np.stack(as_list), rtol=0.0, atol=0.0)
+    as_2d, mu_2d, _ = calc_occ_fermi_entropy(square, 2.0, 0.05, kweights=[0.5, 0.5])
+    as_3d, mu_3d, _ = calc_occ_fermi_entropy(square[np.newaxis], 2.0, 0.05, kweights=[0.5, 0.5])
+    assert as_2d.shape == (1, 2, 2)
+    assert np.array_equal(as_2d, as_3d) and mu_2d == mu_3d
 
 
 def test_calc_occ_fermi_entropy_kweights_reject_bad_input():
-    spectra = [np.array([0.0, 0.1]), np.array([0.2, 0.3])]
+    spectra = np.array([[0.0, 0.1], [0.2, 0.3]])
     with pytest.raises(ValueError):  # 权重和不为 1
         calc_occ_fermi_entropy(spectra, 2.0, 0.05, kweights=[0.5, 0.6])
-    with pytest.raises(ValueError):  # 权重数 ≠ 谱数
+    with pytest.raises(ValueError):  # 权重数 ≠ k 点数
         calc_occ_fermi_entropy(spectra, 2.0, 0.05, kweights=[1.0])
     with pytest.raises(ValueError):  # 负权重
         calc_occ_fermi_entropy(spectra, 2.0, 0.05, kweights=[1.5, -0.5])
@@ -394,10 +406,30 @@ def test_run_scf_kloop_calls_injection_points_per_k():
         calls["rho"] += 1
         return calc_rho_from_wfc(wfc_g, occupation, volume, grid_shape)
 
-    def spy_occ(evals, n_electrons, smearing_sigma, method="fermi-dirac", nspin=1, kweights=None):
-        calls["occ"].append((len(evals), None if kweights is None else np.asarray(kweights)))
+    def spy_occ(
+        evals,
+        n_electrons,
+        smearing_sigma,
+        method="fermi-dirac",
+        nspin=1,
+        kweights=None,
+        valid_bands=None,
+    ):
+        calls["occ"].append(
+            (
+                np.shape(evals),
+                None if kweights is None else np.asarray(kweights),
+                None if valid_bands is None else int(np.count_nonzero(valid_bands)),
+            )
+        )
         return calc_occ_fermi_entropy(
-            evals, n_electrons, smearing_sigma, method=method, nspin=nspin, kweights=kweights
+            evals,
+            n_electrons,
+            smearing_sigma,
+            method=method,
+            nspin=nspin,
+            kweights=kweights,
+            valid_bands=valid_bands,
         )
 
     result = run_scf(
@@ -411,9 +443,13 @@ def test_run_scf_kloop_calls_injection_points_per_k():
     assert calls["kb"] == 8  # KB 逐 k 一次（循环外，几何静态）
     assert calls["rho"] == 8  # 密度逐 k 累加
     assert len(calls["occ"]) == 1  # 每步一次
-    n_spectra, kweights = calls["occ"][0]
-    assert n_spectra == 8
+    # 占据 kernel 拿到的是一张规整张量 (nspin, nk, nbands)：各 k 不同 ng 已 pad 到最大 ng，
+    # 真实本征值由 valid_bands 掩码标出（ADR-0025 决策 1）。
+    shape, kweights, n_valid = calls["occ"][0]
+    assert shape[0] == 1 and shape[1] == 8
     assert kweights is not None and kweights.shape == (8,)
+    assert n_valid == sum(evals.size for evals in result["evals"])
+    assert shape[2] == max(evals.size for evals in result["evals"])
     assert float(np.sum(kweights)) == pytest.approx(1.0, rel=1e-15)
     assert result["kpoints"]["nk"] == 8
 
