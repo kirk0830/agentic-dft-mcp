@@ -157,3 +157,18 @@ if(ABK_HAS_MPI)
   set_tests_properties(kb_test_mpi4 PROPERTIES
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
 endif()
+
+# 矩阵自由 Hψ（动能 + 局域势（3-pass FFT）+ KB 三项算符和；ADR-0023 禁 ng×ng）：含对 Python
+# `abk.scf.hamiltonian`（wave-4/01）的总/分项基准对照、稠密 H@ψ 交叉（仅小 ng）、常势解析钉、
+# 三势线性、热路径零分配/禁 ng×ng 探针、分布 vs 串行一致（tests/data/hpsi，见其 README）。
+abk_add_unit_test(hpsi_test)
+target_compile_definitions(hpsi_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：覆盖多段 z 切分、零棒 rank 与分布 FFT 的逐带集合路径。
+  add_test(NAME hpsi_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:hpsi_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(hpsi_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+endif()

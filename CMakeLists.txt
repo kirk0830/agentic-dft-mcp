@@ -26,7 +26,7 @@ if(ABK_HAS_MPI)
 endif()
 
 # 目录即语义（RULES §3）：core→存储/视图，geometry→几何剖分方案，parallel→通讯域/划分/通信，
-# pw→平面波索引映射，fft→FFT 工作缓冲布局与重分布原语。
+# pw→平面波索引映射与矩阵自由算符作用，fft→FFT 工作缓冲布局与重分布原语。
 # wave-1/03 交付 T001–T007 + 通信 free functions；wave-3/01 交付 slab↔stick 转置。
 add_library(abacus_kernel
   src/kernel_info.cpp
@@ -39,6 +39,7 @@ add_library(abacus_kernel
   src/parallel/comm_ops.cpp
   src/parallel/fft_grid_rank_partition.cpp
   src/pw/planewave_parallel_mapping.cpp
+  src/pw/hpsi.cpp
   src/fft/fft_transpose.cpp
   src/fft/fft_kernel.cpp
   src/scf/rho.cpp
