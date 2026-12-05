@@ -121,10 +121,15 @@ def eos_pressure():
 
 
 def test_strain_tensor_is_symmetric_in_voigt_order():
-    """六个分量按 ASE Voigt 序展开成对称应变张量。"""
+    """六个分量按 ASE Voigt 序展开成对称应变张量。
+
+    非对角分量是**半格口径**（ASE ``±0.5·eps`` 每边，总扰动量 = 分量值）：``ε_ij = ε_ji =
+    h/2``，这样 ``[E(+h) − E(−h)]/(2hΩ)`` 才是矩阵元导数 ``∂E/∂ε_ij = Ωσ_ij``（修前全格
+    ``ε_ij = ε_ji = h`` 给的是对称方向导数 = 2×）。
+    """
     tensor = calc_strain_tensor((1, 2), STRAIN_STEP)
     assert tensor.shape == (3, 3)
-    assert tensor[1, 2] == tensor[2, 1] == STRAIN_STEP
+    assert tensor[1, 2] == tensor[2, 1] == 0.5 * STRAIN_STEP
     assert tensor[0, 0] == tensor[1, 1] == tensor[2, 2] == 0.0
     assert tensor[0, 1] == tensor[0, 2] == 0.0
     # 三个对角分量落在对角线上
@@ -184,8 +189,9 @@ def test_cubic_symmetry_of_ideal_diamond(sigma):
     # 实测三对角元逐位相同（晶体点群 + 立方晶胞，Γ-only 网格闭合）。
     np.testing.assert_allclose(diagonal, np.full(3, diagonal[0]), atol=1e-9)
     off_diagonal = stress - np.diag(diagonal)
-    # 实测 max|off| ≈ 1.59e-7 Ha/Bohr³（≈ 4.7e-3 GPa）：离散能量对剪切的不变性残差，
-    # 与 forces 卡片记录的同源（§3.10 噪声底），不是应力公式错误。
+    # 实测 max|off| ≈ 7.94e-8 Ha/Bohr³（≈ 2.3e-3 GPa）：离散能量对剪切的不变性残差，
+    # 与 forces 卡片记录的同源（§3.10 噪声底），不是应力公式错误。半格口径修复后
+    # 该残差相对旧值再减半（σ_yz/xz/xy 现在是真张量分量）。
     assert np.abs(off_diagonal).max() < 1e-5
 
 
@@ -243,6 +249,136 @@ def test_calc_stress_requires_converged_scf():
             cell, positions, ["Si", "Si"], kmesh=[1, 1, 1], cutoff=CUTOFF, xc="lda_pz",
             pp_path=str(PP_PATH), strain_step=STRAIN_STEP, run_scf_kernel=unconverged,
         )
+
+
+def test_strain_tensor_half_grid_matches_cpp_analytic_convention():
+    """Python 应变格值 = C++ 解析应力的矩阵元导数口径（``ε_ij = ε_ji = h/2``）。
+
+    ``include/abk/scf/stress.h`` 与 ``tools/gen_stress_golden.py``（C++ 三项的 FD 基准）
+    都用「每边写 strain/2、除 2·strain」；修前 Python 写全格、除 2h，非对角差恰好 2 倍。
+    这里逐分量钉住两边的格值完全一致（不跑 SCF）。
+    """
+    for component in STRAIN_COMPONENTS:
+        tensor = calc_strain_tensor(component, STRAIN_STEP)
+        i, j = component
+        if i == j:
+            assert tensor[i, j] == STRAIN_STEP  # 对角只有一格：保持不变
+            assert np.count_nonzero(tensor) == 1
+        else:
+            assert tensor[i, j] == tensor[j, i] == 0.5 * STRAIN_STEP  # 半格
+            assert np.count_nonzero(tensor) == 2
+
+
+# --- 剪切 2× bug 的探针（不与 SCF 耦合，精确可比）--------------------------------
+
+
+def _symmetric_matrix_element_kernel(cell, amplitude, component):
+    """注入核 ``E(ε) = amplitude·(ε_ij + ε_ji)``（对称方向；``∂E/∂ε_ij = amplitude``）。"""
+    i, j = component
+
+    def kernel(data, **kwargs):
+        deformation = (np.linalg.inv(cell) @ np.asarray(data["cell"])).T
+        return {"free_energy": amplitude * (deformation[i, j] + deformation[j, i] - 2.0),
+                "converged": True, "n_iterations": 1}
+
+    return kernel
+
+
+@pytest.mark.parametrize("component", [(1, 2), (0, 2), (0, 1)])
+def test_shear_probe_single_component_matrix_element_derivative(component):
+    """**原 2× bug 的直接探针**：单剪切分量的 FD 必须等于 ``∂E/∂ε_ij``（不是它的 2 倍）。
+
+    注入的能量核 ``E = c·(ε_ij + ε_ji)`` 只依赖**对称方向**（物理能量对 ε 的依赖总可写成
+    对称形式）：其矩阵元导数 ``∂E/∂ε_ij = c`` 与应力实现没有共享代数。正确定义下
+    ``σ_ij = c/Ω``、其余分量为 0。修前把 h **全格**写入 ``ε_ij = ε_ji`` 再除 ``2hΩ``，
+    给出 ``2c/Ω``（精确 2 倍——本探针在修前必失败，修后一致到舍入）。
+    """
+    cell, positions = ideal_geometry()
+    amplitude = 100.0
+    stress = calc_stress(
+        cell, positions, ["Si", "Si"], kmesh=[1, 1, 1], cutoff=CUTOFF, xc="lda_pz",
+        pp_path=str(PP_PATH), strain_step=STRAIN_STEP,
+        run_scf_kernel=_symmetric_matrix_element_kernel(cell, amplitude, component),
+    )
+    volume = abs(np.linalg.det(cell)) * BOHR_PER_ANGSTROM**3
+    i, j = component
+    # 单分量：只有 (i, j) 与镜像非零，且值恰为 amplitude/Ω（不是 2×）。
+    assert stress[i, j] == pytest.approx(amplitude / volume, rel=1e-12)
+    assert stress[j, i] == pytest.approx(amplitude / volume, rel=1e-12)
+    mask = np.ones((3, 3), dtype=bool)
+    mask[i, j] = mask[j, i] = False
+    assert np.abs(stress[mask]).max() < 1e-13
+
+
+def _kinetic_like_kernel(cell, g_vectors, weights):
+    """注入核：与动能项同形的 ``E(ε) = ½ Σ_G w_G |(1+ε)^{-T} G|²``（Å⁻² 单位）。
+
+    矩阵元导数解析已知：``∂E/∂ε_ij = −Σ_G w_G G_i G_j``（``∂|q|²/∂ε_ij = −2 q_i q_j``），
+    正是 C++ 三项共用原语 ``calc_strain_coupling_6`` 的口径（每个 Voigt 分量只累加一次）。
+
+    变形取 ``F = I + ε``，``q(ε) = G·F⁻¹``（F 对称 ⇒ ``F⁻¹ = F⁻ᵀ``，与
+    ``tools/gen_stress_golden.py`` 的 ``q @ inv(F).T`` 相同）。
+    """
+    g = np.asarray(g_vectors, dtype=np.float64)
+    w = np.asarray(weights, dtype=np.float64)
+
+    def kernel(data, **kwargs):
+        deformation = (np.linalg.inv(cell) @ np.asarray(data["cell"])).T
+        q = g @ np.linalg.inv(deformation)
+        energy = 0.5 * np.sum(w * np.einsum("gi,gi->g", q, q))
+        return {"free_energy": float(energy), "converged": True, "n_iterations": 1}
+
+    return kernel
+
+
+def test_python_fd_shear_closes_with_cpp_matrix_element_derivative():
+    """Python FD（含剪切）与独立矩阵元导数参考**同口径闭合**（C++ 解析口径）。
+
+    能量取与动能项同形的 ``½ Σ w|q(ε)|²``，其解析应力为 ``σ_ij = −Σ w G_iG_j/Ω``。
+    这条对照只共享「应变张量如何展开」这一处：修前非对角差恰好 2 倍，修后一致到
+    FD 截断（h = 1e-3 时 ~1e-9 相对）。
+    """
+    cell, positions = ideal_geometry()
+    # 非对称 G 集：让六个分量（含三个剪切）都有非零且互不相同的信号。
+    g_vectors = np.array([[0.0, 1.0, 2.0], [1.5, -0.5, 3.0], [2.0, 1.0, -1.0]])
+    weights = np.array([1.0, 0.7, 1.3])
+    stress = calc_stress(
+        cell, positions, ["Si", "Si"], kmesh=[1, 1, 1], cutoff=CUTOFF, xc="lda_pz",
+        pp_path=str(PP_PATH), strain_step=STRAIN_STEP,
+        run_scf_kernel=_kinetic_like_kernel(cell, g_vectors, weights),
+    )
+    volume = abs(np.linalg.det(cell)) * BOHR_PER_ANGSTROM**3
+    reference = -np.einsum("g,gi,gj->ij", weights, g_vectors, g_vectors) / volume
+    # 修前非对角相对差恰为 1.0（2× bug）；修后只剩 O(h²) 中央差分截断（实测 2.0e-6）。
+    np.testing.assert_allclose(stress, reference, rtol=1e-5, atol=0.0)
+
+
+def test_trace_identity_with_injected_log_volume_kernel():
+    """迹等式 ``Tr σ = (3/Ω)·∂E/∂lnΩ = −3P``（对角锚点，不依赖非对角修复）。
+
+    注入 ``E(ε) = A·ln det(1+ε) = A·ln(Ω/Ω₀)`` ⇒ ``∂E/∂lnΩ = A``、``P = −A/Ω``；
+    每个对角元 ``∂E/∂ε_ii = A`` ⇒ ``Tr σ = 3A/Ω = −3P``，剪切分量精确为 0。
+    """
+    cell, positions = ideal_geometry()
+    amplitude = 7.0
+
+    def kernel(data, **kwargs):
+        deformation = (np.linalg.inv(cell) @ np.asarray(data["cell"])).T
+        return {"free_energy": amplitude * np.log(np.linalg.det(deformation)),
+                "converged": True, "n_iterations": 1}
+
+    stress = calc_stress(
+        cell, positions, ["Si", "Si"], kmesh=[1, 1, 1], cutoff=CUTOFF, xc="lda_pz",
+        pp_path=str(PP_PATH), strain_step=STRAIN_STEP, run_scf_kernel=kernel,
+    )
+    volume = abs(np.linalg.det(cell)) * BOHR_PER_ANGSTROM**3
+    # ln det 的中央差分有 O(h²) 截断（实测相对 3.3e-7）；2× bug 会给出 2 倍偏差。
+    np.testing.assert_allclose(np.diag(stress), np.full(3, amplitude / volume), rtol=1e-5)
+    assert np.abs(stress - np.diag(np.diag(stress))).max() < 1e-13
+    # Tr σ = (3/Ω)·∂E/∂lnΩ = −3P（∂E/∂lnΩ = A）。
+    assert np.trace(stress) == pytest.approx(3.0 * amplitude / volume, rel=1e-5)
+    pressure = -np.trace(stress) / 3.0
+    assert pressure == pytest.approx(-amplitude / volume, rel=1e-5)
 
 
 def test_calc_stress_uses_injected_scf_kernel():

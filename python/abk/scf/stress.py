@@ -7,9 +7,13 @@ Hellmann-Feynman 力类推。因此本模块用**有限差分**（定义上正�
 
     σ_ij = (1/Ω) ∂E/∂ε_ij ≈ [E(+h) − E(−h)] / (2 h Ω)
 
-- 六个独立应变分量按 **ASE Voigt 序** `xx, yy, zz, yz, xz, xy`；对 `i ≠ j` 取**对称扰动**
-  `ε_ij = ε_ji = h`（这样 `[E(+h) − E(−h)]/(2h)` 就是对称分量的导数 `∂E/∂ε_ij`，
-  正是 ASE Voigt 6-矢量的 `yz/xz/xy` 分量），故 6 次中心差分共 **12 次** `run_scf`。
+- 六个独立应变分量按 **ASE Voigt 序** `xx, yy, zz, yz, xz, xy`。对 `i ≠ j` 取**半格对称
+  扰动** `ε_ij = ε_ji = h/2`（ASE ``calculate_numerical_stress`` 的 ``±0.5·eps`` 每边）；
+  此时沿对称方向的导数 `dE/dh = ∂E/∂ε_ij + ∂E/∂ε_ji`，半格使两个矩阵元各贡献 `h/2`，
+  故 `[E(+h) − E(−h)]/(2h)` 就是**矩阵元导数** `∂E/∂ε_ij`（ASE Voigt 6-矢量的
+  `yz/xz/xy` 分量，也是 C++ 解析应力 `calc_strain_coupling_6` 的口径，不含工程剪切的 2 倍）。
+  对角分量 `ε_ii = h` 只有一格（`∂E/∂ε_ii` 直接就是对称方向导数）。6 次中心差分共 **12 次**
+  `run_scf`。
 - 每次变形都用**同一 cutoff** 重跑 :func:`abk.scf.run_scf`（`G` 球随应变胞重新枚举 →
   自动含基组不完备/Pulay 应力），**能量 kernel 一行不改**。
 - 单位：内部 **Hartree / Bohr³**（RULES §5）。`eV/Å³` 的换算与 ASE 的 6-矢量打包只在
@@ -30,8 +34,9 @@ Hellmann-Feynman 力类推。因此本模块用**有限差分**（定义上正�
 - **h 收敛**：`h = 1e-3` 与 `5e-4` 的六分量差 `< 1e-8 Hartree/Bohr³`（远在混叠噪声底以上
   的差分精度内，见 §3.10 的噪声底讨论）。`h` 太小会让两点能量差落到自洽/混叠噪声里，
   `1e-3` 是本配置的稳妥量级。
-- **立方对称**：理想金刚石的三个对角元相等、非对角元 `~1e-7 Hartree/Bohr³`（`~5e-3 GPa`，
-  离散泛函残差，与力卡片记录的同源）、随 `h` 稳定。
+- **立方对称**：理想金刚石的三个对角元相等、非对角元 `~8e-8 Hartree/Bohr³`（`~2e-3 GPa`，
+  离散泛函残差，与力卡片记录的同源）、随 `h` 稳定。非对角元是**真张量分量**（半格口径，
+  与 C++ 解析应力和 ASE 一致）。
 
 **成本**：一次 `calc_stress` = 12 次 SCF。k 点随 `kmesh` 线性变慢（例如 `2×2×2` 约 12 倍于
 Γ-only 的单次 SCF），生产用 ASE 时按需（只有请求 `stress` 才付这份代价，见 `abk.ase`）。
@@ -60,7 +65,9 @@ def calc_strain_tensor(component, strain):
     Args
         component: 二元组，**上三角**下标（`0 <= i <= j <= 2`），与
             ``STRAIN_COMPONENTS`` 的 Voigt 序对应。
-        strain: 该分量的应变值（无量纲；`i ≠ j` 时**同时**写入 `ε_ij` 与 `ε_ji`）。
+        strain: 该分量的应变值（无量纲，即 Voigt 6-矢量的分量值）。`i ≠ j` 时**半格**写入
+            `ε_ij = ε_ji = strain/2`（ASE ``±0.5·eps`` 每边，与 C++ 解析应力的矩阵元导数
+            口径一致）；`i == j` 时只有一格 `ε_ii = strain`。
 
     Returns
         (3, 3) float64，对称。
@@ -79,8 +86,11 @@ def calc_strain_tensor(component, strain):
     if not np.isfinite(value):
         raise ValueError(f"strain must be finite, got {value!r}")
     tensor = np.zeros((3, 3), dtype=np.float64)
-    tensor[index] = value
-    tensor[index[::-1]] = value  # 对称扰动：∂E/∂ε_ij 对应 Voigt 的 yz/xz/xy 分量
+    # 非对角半格：ε_ij = ε_ji = strain/2 ⇒ dE/dh 沿对称方向 = ∂E/∂ε_ij（矩阵元导数，
+    # 与除 2hΩ 配平；ASE/C++ 同一口径）。对角单格 ε_ii = strain。
+    entry = value if index[0] == index[1] else 0.5 * value
+    tensor[index] = entry
+    tensor[index[::-1]] = entry
     return tensor
 
 
@@ -121,6 +131,10 @@ def calc_stress(cell, atom_positions, symbols, kmesh, cutoff, xc, pp_path,
 
         σ_ij = [E(+h) − E(−h)] / (2 h Ω₀)，   Ω₀ = |det cell|（参考胞体积）
 
+    其中应变分量**半格对称展开**：`i ≠ j` 时 `ε_ij = ε_ji = ±h/2`（`∂E/∂ε_ij` 即矩阵元
+    导数，ASE Voigt 序 `yz/xz/xy` 的真张量分量），`i == j` 时 `ε_ii = ±h`。因此上式对
+    全部六个分量都给出 `σ_ij`（不是非对角的 2 倍）。
+
     取 ``run_scf`` 的 ``free_energy``（Mermin 变分量）：``σ = 0`` 时它与 ``energy`` 逐位相同，
     ``σ > 0`` 时与 :mod:`abk.scf.forces` 的力同一个量（力也是 `F` 的位置导数）。
 
@@ -133,7 +147,8 @@ def calc_stress(cell, atom_positions, symbols, kmesh, cutoff, xc, pp_path,
         cutoff: 平面波截断（Hartree）。**12 次变形共用同一 cutoff**（Pulay 项的来源）。
         xc: 泛函名（参考流程只支持 ``"lda_pz"``）。
         pp_path: 赝势 UPF 路径。
-        strain_step: 差分步长 `h`（无量纲，默认 ``1e-3``）。
+        strain_step: 差分步长 `h`（无量纲，默认 ``1e-3``）。非对角分量的对称扰动总量为
+            `h`（每格 `h/2`），故 `h` 与六个分量的 Voigt 值同一量纲。
         scf_options: 透传给 ``run_scf_kernel`` 的关键字（如 ``max_iter`` / ``tol_drho``）。
         run_scf_kernel: 注入点——替换 SCF 驱动（ADR-0017 step3：签名即契约），只要接受
             ``run_scf`` 的输入 dict 并返回含 ``free_energy`` / ``converged`` 的 dict。
