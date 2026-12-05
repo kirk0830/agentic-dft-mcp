@@ -31,6 +31,11 @@
 - 【已定】文件结构即语义（用户定）：目录路径读作 "c of b of a"（src/scf/davidson.cpp = davidson of scf of src）；
   目录名 snake_case 语义层级；**禁止无意义前缀**（module/source 等，隔壁污染）。文件局部 helper 用
   static free function 置于消费它的 .cpp（如 orthogonalize），不进公共 API。
+- 【已定】**名不重复路径域语义**（ADR-0024，用户 2026-12-05）：函数/类型名不重复 import 路径（包/模块）已携带的**域语境**——
+  路径既给域（scf/pw/pp/xc 等），名只补「区分自身所需」的动作+对象/方法，不复述域（避免不良语义扩散）。
+  反例 `from abk.scf import run_scf` = "run_scf of scf of abk"，scf 域重复（A 类违例）；正例 `abk.scf.run`、`os.path.join`。
+  **判定**：重复 token 是**域语境**（A 类，原则禁止，新命名当场否）还是**动作对象**（B 类，受 calc_<具体量> 保护，容忍模块=对象结构冗余如 stress.calc_stress）。
+  存量 run_scf grandfather 留 FP-02 待执行改名；前瞻即刻生效，新命名 bargain 须念 "c of b of a" 查域 token 重复。
 - 【已定】容器命名原则（ADR-0009）：容器名可指称其索引空间（planewave / grid / band 等
   基组/几何概念），严禁指称所存物理量（density / wavefunction / potential）。
   禁止 `PW_Basis` 式"物理量即容器"命名。
