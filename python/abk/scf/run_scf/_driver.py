@@ -17,17 +17,17 @@ import numpy as np
 from abk.io import read_upf
 
 from ..density import calc_rho_from_wfc
+from ..davidson import davidson
 from ..ewald import calc_ewald_energy
 from ..forces import calc_forces
 from ..input import prepare_input
-from ..kb import calc_kb_operator
 from ..linear_algebra import diagonalize
 from ..mixing import mix_rho
 from ..occupation import calc_occ_fermi_entropy
 from ..potential import calc_exc_vxc_lda_pz, calc_vhartree, calc_vloc
 from ._convergence import _calc_drho, _check_convergence, _mix_density
 from ._density import _calc_rho_from_bands
-from ._eigensolve import _solve_eigenvalues
+from ._eigensolve import EigensolverStrategy, _check_eigensolver, _solve_eigenvalues
 from ._energy import (
     _calc_band_energy,
     _calc_energy_terms,
@@ -41,13 +41,17 @@ from ._occupation import _calc_occupation
 from ._potential import _assemble_potential, _calc_hartree_potential, _calc_xc_grids
 from ._result import _assemble_result
 from ._setup import (
+    DEFAULT_NBAND_SMEARING_FACTOR,
+    _calc_number_of_bands,
+    _check_number_of_bands,
     _check_occupied_bands,
+    _resolve_calc_kb,
     _setup_core_density,
     _setup_ewald,
     _setup_geometry,
     _setup_initial_rho,
     _setup_k_bases,
-    _setup_kb_matrices,
+    _setup_kb_data,
     _setup_kpoints,
     _validate_pseudopotential,
 )
@@ -70,14 +74,18 @@ def run_scf(
     symprec=1e-5,
     n_workers=1,
     verbose=False,
+    eigensolver=EigensolverStrategy.MATRIX_FREE,
+    nband=None,
+    nband_smearing_factor=DEFAULT_NBAND_SMEARING_FACTOR,
     calc_vhartree=calc_vhartree,
     calc_exc_vxc=calc_exc_vxc_lda_pz,
-    calc_kb=calc_kb_operator,
+    calc_kb=None,
     calc_rho=calc_rho_from_wfc,
     calc_ewald=calc_ewald_energy,
     calc_occ_fermi_entropy=calc_occ_fermi_entropy,
     mix=mix_rho,
     diagonalize_kernel=diagonalize,
+    davidson_kernel=davidson,
     calc_forces=calc_forces,
 ):
     """跑一次 LDA SCF（全 MP k 网格，``kmesh=[1,1,1]`` 即 Γ-only），返回能量与收敛信息
@@ -120,12 +128,36 @@ def run_scf(
             子进程 COW 继承 k 球 / KB 矩阵 / 几何，不 pickle 大数组；无 fork 的平台退回 spawn。
             并行与串行给出**逐位相同**的结果（同一个 :func:`_calc_hamiltonian` + 确定性的
             ``eigh``，k 求和顺序也不变），故它只是提速开关，不是数值方案切换。
+            **只对 ``DENSE`` 策略有意义**：``MATRIX_FREE``（默认）本卡不做 k 并行协调
+            （wave-4/07），传 ``> 1`` 也不建池（矩阵自由路径已比稠密 ``eigh`` 快，且进程池是稠密
+            路径的 H 装配设施）。
         verbose: 每步打印 ``iter`` / ``drho`` / ``energy`` / ``free_energy``。
+        eigensolver: 本征求解策略（:class:`abk.scf.run_scf._eigensolve.EigensolverStrategy`）：
+            ``MATRIX_FREE``（**默认**，ADR-0017 翻转，PW 生产路径）= ``hpsi`` + Rayleigh-Ritz +
+            block Davidson，**永不物化 ng×ng**（ADR-0023）；``DENSE`` = 装配 ``ng×ng`` ``H`` 后
+            全谱对角化（``diagonalize_kernel``），只作小 ng golden 与未来原子基路线。
+            **返回契约随策略变**（有意变更）：``evals`` / ``occupation``（``σ > 0``）长度由
+            ``ng`` 变为 ``nband``（``MATRIX_FREE`` 只给最低 ``nband`` 个本征对）；
+            能量 / 密度 / 力 / 电荷在浮点舍入内不变（实测小 ng 与 ``DENSE`` 差 ~1e-10）。
+            非枚举成员立即 ``ValueError``（ADR-0027 禁则 5：拼错不得静默落默认）。
+        nband: 每 k 请求的能带数（只对 ``MATRIX_FREE`` 生效；``DENSE`` 给全谱，忽略此项）。
+            ``None``（默认）= 自动策略（ADR-0025 决策 4，见 ``nband_smearing_factor``）。
+        nband_smearing_factor: 自动策略在 ``smearing_sigma > 0`` 时的展宽余量倍数
+            （``nband = ceil(factor·N_e/2)``，默认 1.4，QE-like）。展宽尾越重（σ 大 / 体系小）
+            越需要余量：带数不足会让被截掉的占据尾丢失电子，``charge`` 不再精确等于 ``N_e``
+            （驱动侧的带数只决定谱的范围，电荷精确性仍由占据 kernel 的求根保证）。
         calc_vhartree / calc_exc_vxc / calc_kb / calc_rho / calc_ewald /
-            calc_occ_fermi_entropy / mix / diagonalize_kernel / calc_forces: **ML 注入点**与测试
-            替换点（callable，契约见各 kernel docstring）。``calc_kb`` 与 ``calc_rho`` 现在**逐 k
-            调用**（``calc_kb`` 收到该 k 的 ``G+k``，``calc_rho`` 收到该 k 的波函数），k 权重与
-            k 求和留在驱动里，注入点的签名不变。``calc_occ_fermi_entropy`` 每步调用一次，收到
+            calc_occ_fermi_entropy / mix / diagonalize_kernel / davidson_kernel / calc_forces:
+            **ML 注入点**与测试替换点（callable，契约见各 kernel docstring）。``calc_kb`` 与
+            ``calc_rho`` 现在**逐 k 调用**（``calc_kb`` 收到该 k 的 ``G+k``，``calc_rho`` 收到
+            该 k 的波函数），k 权重与 k 求和留在驱动里，注入点的签名不变。``calc_kb`` 的**缺省值
+            按策略解析**（``None`` → ``DENSE`` 用 :func:`abk.scf.kb.calc_kb_operator`（收
+            ``volume``，返回 ``ng×ng``），``MATRIX_FREE`` 用
+            :func:`abk.scf.hamiltonian.calc_kb_factorization`（不收 ``volume``，返回 ``(P, C)``）
+            ——两个 kernel 的契约不同，故不能共用一个缺省值）；显式传入的 callable 原样使用，
+            签名须匹配当前策略。``davidson_kernel`` 是矩阵自由策略的 ``apply_h → (evals, psi,
+            hpsi, niter, converged)`` 注入点（契约见 :func:`abk.scf.davidson.davidson`）。
+            ``calc_occ_fermi_entropy`` 每步调用一次，收到
             **规整张量**（ADR-0025）：本征值 ``(1, nk, nbands)``（各 k 不同 ``ng`` 已 pad 到最大
             ``ng``，无效位填 ``nan``）、``kweights``、以及标出真实本征值的 ``valid_bands`` 掩码；
             返回的占据与谱同形、未乘 k 权重（驱动按 ``ng`` 切回每 k 一维数组再乘 ``w_k``）。
@@ -151,11 +183,13 @@ def run_scf(
           核对，不进 ``energy``）；``rho_vxc`` = ∫ρ_val·v_xc dr，用于核对恒等式
           ``E = Σf·ε - E_H - ∫ρ_val·v_xc + E_xc + E_Ewald``（仅在自洽处成立，k 加权后同样成立）。
           ``xc`` 是 ``∫ρ_total·ε_xc(ρ_total)dr``（NLCC 开时 ρ_total ≠ ρ_val）。
-        - ``evals``：全部本征值（Hartree，球内全部平面波）。``nk == 1``（Γ）时是 (ng,)
-          数组；多 k 时是**每 k 一个数组**的 list（各 k 的 ``ng`` 可不同）。
-          ``occupation``：占据数——无展宽时只有占据带前缀（``[2, 2, ...]``），展宽时为**全部**
-          本征值上的分数占据；``nk == 1`` 时是 (ng,) 数组，多 k 时是每 k 一个数组
-          （``Σ_k w_k Σ_n occupation_nk = n_electrons``）。
+        - ``evals``：本征值（Hartree）。长度 = 该策略给出的谱——``MATRIX_FREE``（默认）是
+          **最低 ``nband`` 个**（球内本征求解只求占据带及其展宽余量，ADR-0023/0025），
+          ``DENSE`` 是全部平面波（``ng``，golden）。``nk == 1``（Γ）时是 (nband,) 数组；
+          多 k 时是**每 k 一个数组**的 list（各 k 的 ``nband`` 相同，稠密下各 k 的 ``ng`` 可不同）。
+          ``occupation``：占据数——无展宽时只有占据带前缀（``[2, 2, ...]``，长度 = 占据带数），
+          展宽时为**该 k 谱上**的分数占据（长度 = 该 k 的 ``evals`` 长度）；``nk == 1`` 时是一维
+          数组，多 k 时是每 k 一个数组（``Σ_k w_k Σ_n occupation_nk = n_electrons``）。
         - ``kpoints``：k 点枚举结果。``use_symmetry=False``（默认）时是
           :func:`enumerate_kpoints` 的输出（``kmesh`` / ``nk`` / ``k_fractional`` / ``k_cart`` /
           ``weights``）；``use_symmetry=True`` 时是 :func:`abk.scf.symmetry.calc_ir_kpoints` 的输出
@@ -183,6 +217,9 @@ def run_scf(
     """
     # ---- setup（校验在这一边界；产物全部是局部值）---------------------------------------
     config = prepare_input(data)
+    # 本征策略先校验（非法值立即报错，不静默回退）；KB 注入点的缺省值随策略解析。
+    eigensolver = _check_eigensolver(eigensolver)
+    calc_kb = _resolve_calc_kb(calc_kb, eigensolver)
     # k 并行 worker 数先校验（非法值立即报错，不静默回退）；实际并发数在 k 点数确定后取 min。
     n_workers = _check_n_workers(n_workers)
     pseudopotential = read_upf(config["pp_path"])
@@ -202,10 +239,16 @@ def run_scf(
     kpoints, symmetry_ops = _setup_kpoints(config, pws, use_symmetry, symprec)
     weights = kpoints["weights"]
     k_bases = _setup_k_bases(pws, config, kpoints)
-    kb_matrices = _setup_kb_matrices(k_bases, pseudopotential, positions, mesh, volume, calc_kb)
+    kb_data = _setup_kb_data(k_bases, pseudopotential, positions, mesh, volume, calc_kb, eigensolver)
     ewald_energy, atom_charges = _setup_ewald(config, positions, z_valence, calc_ewald)
     number_of_electrons = header["z_valence"] * len(config["symbols"])
     number_of_occupied = _check_occupied_bands(number_of_electrons, k_bases, kpoints)
+    # 每 k 请求的能带数（ADR-0025 决策 4；只对矩阵自由策略生效，稠密策略给全谱）。
+    request_nband = _calc_number_of_bands(
+        number_of_electrons, smearing_sigma, nband, nband_smearing_factor
+    )
+    if eigensolver is EigensolverStrategy.MATRIX_FREE:
+        _check_number_of_bands(request_nband, k_bases, number_of_occupied, kpoints)
     rho_grid = _setup_initial_rho(
         structure_factor, mesh, pseudopotential, volume, grid_shape, g_norm
     )
@@ -220,13 +263,17 @@ def run_scf(
     converged = False
     previous_energy = None
     single_k = kpoints["nk"] == 1
+    # 暖启动（矩阵自由策略）：上一代本征矢是循环代际局部值，经入参传给本征求解步骤，
+    # 不经对象成员或模块全局承载（ADR-0027 禁则 1）。首代 ``None`` ⇒ 求解器用自由电子式起点。
+    evecs_previous = None
 
     # k 并行（wave-2/19）：per-k 的 H 装配 + 对角化是 embarrassingly parallel，用进程池分发；
     # worker 数 ≤ min(n_workers, nk, cpu_count)。``n_workers=1``（默认）不建池（串行基线逐位不变）。
+    # 只在稠密策略下建池：矩阵自由策略的 k 并行协调不在本卡范围（wave-4/07）。
     k_workers = min(n_workers, int(kpoints["nk"]), multiprocessing.cpu_count())
     k_pool = (
-        _make_k_pool(k_workers, k_bases, kb_matrices, grid_shape, diagonalize_kernel)
-        if k_workers > 1
+        _make_k_pool(k_workers, k_bases, kb_data, grid_shape, diagonalize_kernel)
+        if k_workers > 1 and eigensolver is EigensolverStrategy.DENSE
         else None
     )
 
@@ -239,8 +286,19 @@ def run_scf(
             potential_g = _assemble_potential(vh_g, vxc_grid, vloc_g, grid_shape)
 
             evals_all, evecs_all = _solve_eigenvalues(
-                k_bases, kb_matrices, potential_g, grid_shape, diagonalize_kernel, k_pool
+                k_bases,
+                kb_data,
+                potential_g,
+                grid_shape,
+                diagonalize_kernel,
+                k_pool,
+                eigensolver,
+                request_nband,
+                evecs_previous,
+                volume,
+                davidson_kernel,
             )
+            evecs_previous = evecs_all
             occupations, number_of_bands, fermi_energy, entropy = _calc_occupation(
                 evals_all,
                 number_of_electrons,
@@ -259,7 +317,7 @@ def run_scf(
                 k_bases, evecs_all, occupations, number_of_bands, weights
             )
             nonlocal_energy = _calc_nonlocal_energy(
-                kb_matrices, evecs_all, occupations, number_of_bands, weights
+                kb_data, evecs_all, occupations, number_of_bands, weights, volume, eigensolver
             )
             band_energy = _calc_band_energy(evals_all, occupations, number_of_bands, weights)
             if symmetry_ops is not None:

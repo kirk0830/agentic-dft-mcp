@@ -9,10 +9,16 @@
 free function 步骤**（setup / 每迭代 / 收敛后三组）。步骤产物一律是**返回值**，不经对象成员或模块
 全局承载跨迭代状态；数值步骤不校验、不打印、不分派——校验在 ``_validate_*`` / ``_check_*`` 边界，
 verbose 打印在 ``_print_*`` I/O 边界，本征求解策略分派在 :func:`_solve_eigenvalues`
-（默认稠密策略；矩阵自由策略在 wave-4/06 以同契约实现接入，驱动不改）。
+（``eigensolver`` 参数是 :class:`EigensolverStrategy` 枚举：**``MATRIX_FREE`` 为生产默认**
+（ADR-0017 翻转，wave-4/06），``DENSE`` 保留作小 ng golden 与未来原子基路线）。
+
+返回契约（wave-4/06 **有意变更**）：``evals`` 长度由 ``ng`` 变为 ``nband``（矩阵自由策略只给
+最低 ``nband`` 个本征对，``nband`` 按 ADR-0025 决策 4 自动或显式指定）；能量 / 密度 / 力 /
+电荷不变（小 ng 实测与稠密策略差 ~1e-10）。PW 生产路径**永不物化 ng×ng**（ADR-0023 铁门）。
 
 ML 注入点 = 关键字参数（签名即契约，ADR-0009/0017 step3）：``calc_vhartree``、``calc_exc_vxc``、
-``calc_kb``、``calc_rho``、``calc_occ_fermi_entropy``、``mix``、``diagonalize_kernel`` 都可以换成
+``calc_kb``、``calc_rho``、``calc_occ_fermi_entropy``、``mix``、``diagonalize_kernel``、
+``davidson_kernel`` 都可以换成
 别的
 callable（例如神经网络预测的 XC 势或密度），只要求保持数组契约。
 
@@ -68,7 +74,8 @@ XC 泛函的输入改为 ``ρ_total = ρ_val + ρ_core``；**Hartree/Poisson 仍
 :mod:`._setup`      setup 步骤（校验边界 / 平面波球 / k 点 / KB / Ewald / 初始 ρ / ρ_core）
 :mod:`._kparallel`  k 并行进程池与 worker 入口（fork-COW 上下文收据、BLAS 线程钉 1）
 :mod:`._dense`      稠密哈密顿量原语（``H = diag|G+k|²/2 + V + H_KB``）
-:mod:`._eigensolve` 本征求解分派点（默认稠密；矩阵自由策略 wave-4/06 同契约接入）
+:mod:`._eigensolve` 本征求解分派点（唯一分派处；策略 = :class:`EigensolverStrategy` 枚举）
+:mod:`._matrixfree` 矩阵自由策略（``hpsi`` + Rayleigh-Ritz + block Davidson；生产默认）
 :mod:`._potential`  每迭代势装配（ρ(G) / v_H(G) / XC 实空间量 / 总势 V(G)）
 :mod:`._occupation` 占据数（固定整数 / 温度展宽）与"占据带前缀"取用口径
 :mod:`._density`    密度 ``ρ(r) = Σ_k w_k Σ_n f_nk|ψ_nk|²``
@@ -115,7 +122,7 @@ from ._convergence import _calc_drho, _check_convergence, _mix_density
 from ._dense import _calc_hamiltonian, _calc_potential_matrix, _solve_k_point_local
 from ._density import _calc_rho_from_bands
 from ._driver import run_scf
-from ._eigensolve import _solve_eigenvalues
+from ._eigensolve import EigensolverStrategy, _check_eigensolver, _solve_eigenvalues
 from ._energy import (
     _calc_band_energy,
     _calc_energy_terms,
@@ -132,6 +139,13 @@ from ._kparallel import (
     _make_k_pool,
     _solve_k_point,
 )
+from ._matrixfree import (
+    _calc_apply_h,
+    _calc_initial_guess,
+    _calc_rayleigh_ritz_once,
+    _solve_k_point_matrixfree,
+    _solve_matrixfree_all,
+)
 from ._occupation import (
     _calc_occupation,
     _calc_occupation_smearing,
@@ -141,13 +155,17 @@ from ._occupation import (
 from ._potential import _assemble_potential, _calc_hartree_potential, _calc_xc_grids
 from ._result import _assemble_result
 from ._setup import (
+    DEFAULT_NBAND_SMEARING_FACTOR,
+    _calc_number_of_bands,
+    _check_number_of_bands,
     _check_occupied_bands,
+    _resolve_calc_kb,
     _setup_core_density,
     _setup_ewald,
     _setup_geometry,
     _setup_initial_rho,
     _setup_k_bases,
-    _setup_kb_matrices,
+    _setup_kb_data,
     _setup_kpoints,
     _validate_pseudopotential,
 )

@@ -10,10 +10,16 @@ from __future__ import annotations
 import numpy as np
 
 from ..density import calc_rho_from_atomic, calc_rho_from_core
+from ..hamiltonian import calc_kb_factorization
+from ..kb import calc_kb_operator
 from ..kpoints import enumerate_kpoints
 from ..planewave import enumerate_planewaves, enumerate_planewaves_at_k, fft_g_to_grid
 from ..potential import calc_structure_factor
 from ..symmetry import calc_ir_kpoints, calc_symmetry_ops
+from ._eigensolve import EigensolverStrategy
+
+#: nband 自动策略的展宽余量（ADR-0025 决策 4：QE-like，占据带数 × 1.4 向上取整）。
+DEFAULT_NBAND_SMEARING_FACTOR = 1.4
 
 
 def _validate_pseudopotential(pseudopotential, config):
@@ -90,12 +96,27 @@ def _setup_k_bases(pws, config, kpoints):
     ]
 
 
-def _setup_kb_matrices(k_bases, pseudopotential, positions, mesh, volume, calc_kb):
-    """KB 算符逐 k 建一次（只依赖几何与赝势，不随密度变）。
+def _resolve_calc_kb(calc_kb, eigensolver):
+    """KB 注入点缺省值按策略解析（``None`` = 用该策略的默认 kernel）。
 
-    投影子的自变量是 ``G+k``，结构因子仍是 ``S(G−G')``（由 ``calc_kb_operator`` 内部的逐原子
-    相位涌现，勿回退秩 1 形式）。
+    两种 KB kernel 的**契约不同**（不是同一函数的两个版本）：稠密 :func:`abk.scf.kb.calc_kb_operator`
+    收 ``volume``、返回 ``ng×ng`` 算符；矩阵自由 :func:`abk.scf.hamiltonian.calc_kb_factorization`
+    不收 ``volume``（``1/Ω`` 在 ``hpsi_kb`` 里乘）、返回 ``(P, C)``。故默认值按策略取；显式传入的
+    callable 原样使用（签名须匹配当前策略）。
     """
+    if calc_kb is not None:
+        return calc_kb
+    return calc_kb_operator if eigensolver is EigensolverStrategy.DENSE else calc_kb_factorization
+
+
+def _setup_kb_data(k_bases, pseudopotential, positions, mesh, volume, calc_kb, eigensolver):
+    """KB 静态数据逐 k 建一次（只依赖几何与赝势，不随密度变）。
+
+    投影子的自变量是 ``G+k``，结构因子仍是 ``S(G−G')``（由 KB kernel 内部的逐原子相位涌现，勿
+    回退秩 1 形式）。``volume`` 只喂稠密算符（``calc_kb_operator`` 自己乘 ``1/Ω``）；矩阵自由分解
+    不乘，``1/Ω`` 留在 :func:`abk.scf.hamiltonian.hpsi_kb` 里乘一次。
+    """
+    volume_arguments = (volume,) if eigensolver is EigensolverStrategy.DENSE else ()
     return [
         calc_kb(
             pseudopotential["nonlocal"]["beta"],
@@ -104,7 +125,7 @@ def _setup_kb_matrices(k_bases, pseudopotential, positions, mesh, volume, calc_k
             basis["gk_cart"],
             mesh["r"],
             mesh["rab"],
-            volume,
+            *volume_arguments,
         )
         for basis in k_bases
     ]
@@ -138,6 +159,44 @@ def _check_occupied_bands(number_of_electrons, k_bases, kpoints):
                 f"plane waves, fewer than the {number_of_occupied} occupied bands"
             )
     return number_of_occupied
+
+
+def _calc_number_of_bands(
+    number_of_electrons,
+    smearing_sigma,
+    nband=None,
+    smearing_factor=DEFAULT_NBAND_SMEARING_FACTOR,
+):
+    """每 k 请求的能带数（ADR-0025 决策 4）：显式覆盖 > 展宽余量 > 固定占据带数。
+
+    - 显式 ``nband`` 原样生效（可配置覆盖点）；
+    - ``smearing_sigma > 0``：``ceil(smearing_factor·N_e/2)``（QE-like 展宽尾余量）；
+    - ``smearing_sigma = 0``：``N_e/2``（闭壳层整数占据只需占据带）。
+
+    **与占据 kernel 解耦**（ADR-0025 决策 3）：这里只决定向本征求解器请求多少带；电荷是否精确由
+    :func:`abk.scf.occupation.calc_occ_fermi_entropy` 的求根保证（带数属本征求解器侧）。
+    """
+    if nband is not None:
+        return int(nband)
+    occupied = number_of_electrons / 2.0
+    if smearing_sigma > 0.0:
+        return int(np.ceil(smearing_factor * occupied))
+    return int(round(occupied))
+
+
+def _check_number_of_bands(nband, k_bases, number_of_occupied, kpoints):
+    """护栏：``nband`` 不得少于占据带数（否则占据态放不下）、不得超出各 k 球平面波数（容量）。"""
+    if nband < number_of_occupied:
+        raise ValueError(
+            f"nband {nband} is fewer than the {number_of_occupied} occupied bands: "
+            "the occupied states would not fit in the spectrum"
+        )
+    for ik, basis in enumerate(k_bases):
+        if basis["ng"] < nband:
+            raise ValueError(
+                f"k point {ik} (k={kpoints['k_cart'][ik].tolist()}) has only {basis['ng']} "
+                f"plane waves, fewer than the requested {nband} bands"
+            )
 
 
 def _setup_initial_rho(structure_factor, mesh, pseudopotential, volume, grid_shape, g_norm):

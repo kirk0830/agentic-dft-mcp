@@ -37,6 +37,7 @@ sys.path.insert(0, str(REPO_ROOT / "python"))
 
 from abk.scf import (  # noqa: E402  (须在 sys.path 修正后导入)
     BOHR_PER_ANGSTROM,
+    EigensolverStrategy,
     calc_kb_operator,
     calc_occ_fermi_entropy,
     calc_rho_from_wfc,
@@ -335,8 +336,19 @@ def test_calc_occ_fermi_entropy_kweights_reject_bad_input():
 
 @pytest.fixture(scope="module")
 def si_gamma_scf():
-    """Γ-only（``kmesh=[1,1,1]``）σ = 0 的 SCF：验证 k 循环在 k = 0 处不退化的基线。"""
-    return run_scf(si_input(), max_iter=200, tol_drho=1e-8, tol_energy=1e-8)
+    """Γ-only（``kmesh=[1,1,1]``）σ = 0 的 SCF：验证 k 循环在 k = 0 处不退化的基线。
+
+    显式 ``eigensolver=DENSE``：本条钉的是 wave-2/12/13 记录的稠密**全谱**基线（逐位比对
+    ``ng`` 个本征值）。矩阵自由策略（生产默认，wave-4/06）只给最低 ``nband`` 个本征对，
+    其与稠密的物理一致性由 ``tests/python/test_run_scf_matrixfree.py`` 负责。
+    """
+    return run_scf(
+        si_input(),
+        max_iter=200,
+        tol_drho=1e-8,
+        tol_energy=1e-8,
+        eigensolver=EigensolverStrategy.DENSE,
+    )
 
 
 def test_run_scf_gamma_only_path_is_unchanged(si_gamma_scf):
@@ -395,7 +407,12 @@ def test_run_scf_kmesh_2x2x2_charge_identity_and_shapes():
 
 
 def test_run_scf_kloop_calls_injection_points_per_k():
-    """驱动契约：``calc_kb`` / ``calc_rho`` **逐 k** 调用，``calc_occ_fermi_entropy`` 拿到 k 权重。"""
+    """驱动契约：``calc_kb`` / ``calc_rho`` **逐 k** 调用，``calc_occ_fermi_entropy`` 拿到 k 权重。
+
+    用 ``DENSE`` 策略跑：这里的 ``spy_kb`` 包的是 ``calc_kb_operator``（收 ``volume``、返回
+    ``ng×ng``），那是稠密契约。矩阵自由策略的 ``calc_kb`` 契约是 ``(P, C)`` 分解，逐 k 调用
+    由 ``test_run_scf_matrixfree.py`` 钉。
+    """
     calls = {"kb": 0, "rho": 0, "occ": []}
 
     def spy_kb(*args, **kwargs):
@@ -436,6 +453,7 @@ def test_run_scf_kloop_calls_injection_points_per_k():
         si_input(kmesh=(2, 2, 2)),
         max_iter=1,
         smearing_sigma=0.02,
+        eigensolver=EigensolverStrategy.DENSE,
         calc_kb=spy_kb,
         calc_rho=spy_rho,
         calc_occ_fermi_entropy=spy_occ,

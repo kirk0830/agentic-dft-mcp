@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from ._eigensolve import EigensolverStrategy
 from ._occupation import _occupied_bands
 
 
@@ -22,22 +23,47 @@ def _calc_kinetic_energy(k_bases, evecs_all, occupations, number_of_bands, kweig
     return float(kinetic_energy)
 
 
-def _calc_nonlocal_energy(kb_matrices, evecs_all, occupations, number_of_bands, kweights):
-    """``E_nl = Σ_k w_k Σ_n f_nk ⟨ψ_nk|H_KB,k|ψ_nk⟩``（KB 三明治按 einsum 收缩，不物化 ng×ng 中间量）。"""
+def _calc_nonlocal_energy(
+    kb_data, evecs_all, occupations, number_of_bands, kweights, volume, eigensolver
+):
+    """``E_nl = Σ_k w_k Σ_n f_nk⟨ψ_nk|H_KB,k|ψ_nk⟩``（两条策略同一物理，均不物化 ng×ng）。
+
+    - ``DENSE``（golden）：``kb_data[ik]`` 是 ``ng×ng`` 算符，三明治按 einsum 收缩。
+    - ``MATRIX_FREE``（生产）：``kb_data[ik] = (P, C)``，用二次型
+      ``⟨ψ|H_KB|ψ⟩ = (1/Ω)·becp†·C·becp``（``becp = P†ψ``）——与
+      :func:`abk.scf.hamiltonian.hpsi_kb` 的 ``(1/Ω)P·C·P†`` 同口径（``1/Ω`` 只在这里乘一次；
+      ``calc_kb_factorization`` 不乘）。``O(ng·rank + rank²)`` 存储，**不出现 ng×ng**。
+    """
     nonlocal_energy = 0.0
-    for ik, kb_matrix in enumerate(kb_matrices):
+    dense = eigensolver is EigensolverStrategy.DENSE
+    for ik, static in enumerate(kb_data):
         wfc_sphere, occupied = _occupied_bands(evecs_all, occupations, number_of_bands, ik)
+        if dense:
+            nonlocal_energy += kweights[ik] * float(
+                np.real(
+                    np.einsum(
+                        "i,ij,jk,ik->",
+                        occupied,
+                        wfc_sphere.conj(),
+                        static,
+                        wfc_sphere,
+                    )
+                )
+            )
+            continue
+        projectors, coupling = static
+        overlaps = wfc_sphere @ projectors.conj()  # becp = P†ψ：(nband, rank)
         nonlocal_energy += kweights[ik] * float(
             np.real(
                 np.einsum(
-                    "i,ij,jk,ik->",
+                    "n,nr,rs,ns->",
                     occupied,
-                    wfc_sphere.conj(),
-                    kb_matrix,
-                    wfc_sphere,
+                    overlaps.conj(),
+                    coupling,
+                    overlaps,
                 )
             )
-        )
+        ) / volume
     return float(nonlocal_energy)
 
 

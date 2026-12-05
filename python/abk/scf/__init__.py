@@ -46,6 +46,7 @@ kernel 清单（全部 free function，独立数组参数，可单独测试或�
 :func:`davidson`              block Davidson 迭代本征求解（不正交广义/增量扩增/Teter 预条件）
 :func:`teter_preconditioner`  Teter 对角预条件因子 P(x)（x = kinetic，Hartree）
 :func:`run_scf`               SCF 驱动（ML 注入点 = 关键字参数；全 MP k 网格）
+:class:`EigensolverStrategy`  本征求解策略枚举（``MATRIX_FREE`` 生产默认 / ``DENSE`` golden）
 ======================  ==========================================================
 """
 
@@ -89,7 +90,7 @@ from .potential import (
     calc_vhartree,
     calc_vloc,
 )
-from .run_scf import run_scf
+from .run_scf import EigensolverStrategy, run_scf
 from .symmetry import (
     calc_ir_kpoints,
     calc_symmetrized_forces,
@@ -99,6 +100,7 @@ from .symmetry import (
 
 __all__ = [
     "BOHR_PER_ANGSTROM",
+    "EigensolverStrategy",
     "HARTREE_TO_EV",
     "calc_exc_vxc_lda_pz",
     "calc_ewald_energy",

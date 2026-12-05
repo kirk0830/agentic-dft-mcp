@@ -43,6 +43,7 @@ sys.path.insert(0, str(REPO_ROOT / "python"))
 
 from abk.scf import (  # noqa: E402  (须在 sys.path 修正后导入)
     HARTREE_TO_EV,
+    EigensolverStrategy,
     calc_occ_fermi_entropy,
     diagonalize,
     run_scf,
@@ -88,13 +89,26 @@ def si_input(cutoff=SI_CUTOFF_HARTREE, **overrides):
 
 @pytest.fixture(scope="module")
 def si_scf_smeared():
-    """Si 金刚石 Γ-only + Fermi-Dirac smearing（σ = 0.02 Ha）的 SCF，要求**收敛**。"""
+    """Si 金刚石 Γ-only + Fermi-Dirac smearing（σ = 0.02 Ha）的 SCF，要求**收敛**。
+
+    **显式钉 ``eigensolver=DENSE``**：本文件这一族断言钉的是 wave-2/10 在稠密**全谱**上记录的
+    展宽基线（``PRE_REFACTOR_SI_GAMMA_FD`` 快照到 1e-9、价带三重态的简并分裂 < 1e-4、``Γ1`` 的
+    ``G=0`` 权重 = 0.917 需要看本征矢）。矩阵自由策略（生产默认，wave-4/06）只求最低 ``nband``
+    个本征对，展宽的占据尾**依赖谱的范围**：同一体系 σ = 0.02 的自动策略给 6 带，实测收敛值对
+    稠密全谱差 ``ΔE = 1.4e-2 Ha``、``Δμ = 7.0e-3 Ha``（把带数补到 16 则回到 ``ΔE = 2.8e-8``、
+    同一 SCF 容差下的残差）。故严格基线留在稠密路径，矩阵自由 σ > 0 的物理一致性（能量 / μ /
+    密度 / 电荷 ~1e-10、电荷精确 ~1e-12）由 ``tests/python/test_run_scf_matrixfree.py`` 的
+    ``smearing_pair``（显式补足带数）钉。生产默认路径在本文件仍由下面几条走：
+    ``test_run_scf_smearing_off_keeps_fixed_integer_occupation`` /
+    ``test_run_scf_calc_occ_fermi_entropy_injection_point``。
+    """
     return run_scf(
         si_input(),
         max_iter=200,
         tol_drho=1e-8,
         tol_energy=1e-8,
         smearing_sigma=SI_SMEARING_SIGMA,
+        eigensolver=EigensolverStrategy.DENSE,
     )
 
 
@@ -108,6 +122,7 @@ def si_scf_smeared_gaussian():
         tol_energy=1e-8,
         smearing_sigma=SI_SMEARING_SIGMA,
         smearing_method="gaussian",
+        eigensolver=EigensolverStrategy.DENSE,
     )
 
 
@@ -554,7 +569,11 @@ def test_si_scf_smearing_converges(si_scf_smeared):
 
 
 def test_si_scf_smearing_matches_pre_refactor_bisection(si_scf_smeared):
-    """物理不变：σ > 0 的 SCF 收敛值对重构前 bisection 实现一致（能量/自由能/熵/Fermi 能）。"""
+    """物理不变：σ > 0 的 SCF 收敛值对重构前 bisection 实现一致（能量/自由能/熵/Fermi 能）。
+
+    快照是 wave-4/04 改动前在**稠密全谱**上采集的（见 :func:`si_scf_smeared` 的策略说明），
+    故按原容差（1e-9）原样比对，不重录。
+    """
     result = si_scf_smeared
     assert result["fermi_energy"] == pytest.approx(
         PRE_REFACTOR_SI_GAMMA_FD["fermi_energy"], abs=1e-9
@@ -651,6 +670,10 @@ def test_si_scf_smearing_valence_top_is_g0_dominated(si_scf_smeared):
     修复前这里是"第 2 个态 ~95% 纯 ``G=0`` 的多余 A1 态"（5 个价态夹 8 电子），那是 KB 秩塌缩
     把反对称芯样组合的排斥漏掉后的 anti-crossing 上分支。修复后该幽灵态消失、``G=0`` 分量
     直接成为 ``Γ1`` 的主成分（真实 Si 的 Γ1 价带本就如此）。
+
+    本条检查的是**本征矢**（``G=0`` 权重），故必须走 ``DENSE``：``diagonalize_kernel`` 是稠密
+    策略的注入点，矩阵自由策略的求解器不返回本征矢（只回 ``evals``/密度），也无法与
+    ``si_scf_smeared`` 的全谱逐带对齐。
     """
     captured = {}
 
@@ -666,6 +689,7 @@ def test_si_scf_smearing_valence_top_is_g0_dominated(si_scf_smeared):
         tol_drho=1e-8,
         tol_energy=1e-8,
         smearing_sigma=SI_SMEARING_SIGMA,
+        eigensolver=EigensolverStrategy.DENSE,
         diagonalize_kernel=spy_diagonalize,
     )
     assert result["converged"] is True
@@ -749,7 +773,9 @@ def test_run_scf_calc_occ_fermi_entropy_injection_point():
     assert n_electrons == 8.0
     assert smearing_sigma == SI_SMEARING_SIGMA
     assert method == "fermi-dirac"
-    # 单 k 也走 (nspin, nk, nbands) 张量接口；有效带数 = 该 k 的平面波数
-    assert shape == (1, 1, result["pws"]["ng"])
-    assert n_valid == result["pws"]["ng"]
+    # 单 k 也走 (nspin, nk, nbands) 张量接口；有效带数 = 该 k 的**谱长度**。生产策略
+    # （矩阵自由，wave-4/06）只给最低 nband 个本征对，故这里是 nband = ceil(1.4·N_e/2) = 6，
+    # 不再是全 ng（返回契约 ng → nband，ADR-0023/0025；occupation kernel 与带数解耦）。
+    assert shape == (1, 1, result["evals"].size)
+    assert n_valid == result["evals"].size
     assert total == pytest.approx(8.0, rel=1e-12)

@@ -47,6 +47,7 @@ spglib = pytest.importorskip("spglib")
 from abk.io import read_upf  # noqa: E402
 from abk.scf import (  # noqa: E402  (须在 sys.path 修正后导入)
     BOHR_PER_ANGSTROM,
+    EigensolverStrategy,
     calc_ir_kpoints,
     calc_rho_from_atomic,
     calc_structure_factor,
@@ -605,8 +606,19 @@ def test_full_grid_path_unchanged():
 
     与 ``tests/python/test_scf.py`` / ``test_kpoints.py`` 用**同一组**收敛参数，故 ``repr`` 相等
     是真·逐位比对（wave-2/12 记录值），不是容差内的近似。
+
+    故本条**显式钉 ``eigensolver=DENSE``**：``repr`` 相等是稠密（确定性 ``eigh``，全谱 ``ng``）
+    路径的逐位回归。生产默认的矩阵自由策略（wave-4/06）是迭代求解，能量只到 ~1e-8 并且返回的
+    谱是 ``nband`` 而非 ``ng``；它对稠密的物理一致性（能量/密度/力/本征值 ~1e-10）由
+    ``tests/python/test_run_scf_matrixfree.py`` 的 matches_dense golden 负责。
     """
-    baseline = run_scf(si_input([1, 1, 1]), max_iter=200, tol_drho=1e-8, tol_energy=1e-8)
+    baseline = run_scf(
+        si_input([1, 1, 1]),
+        max_iter=200,
+        tol_drho=1e-8,
+        tol_energy=1e-8,
+        eigensolver=EigensolverStrategy.DENSE,
+    )
     assert repr(baseline["energy"]) == repr(SI_GAMMA_ENERGY_SIGMA0)
     assert set(baseline["kpoints"]) == {"kmesh", "nk", "k_fractional", "k_cart", "weights"}
     assert np.abs(baseline["forces"]).max() * HA_BOHR_TO_EV_ANGSTROM < 1e-3

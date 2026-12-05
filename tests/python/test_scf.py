@@ -38,6 +38,7 @@ sys.path.insert(0, str(REPO_ROOT / "python"))
 from abk.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
 from abk.scf import (  # noqa: E402
     BOHR_PER_ANGSTROM,
+    EigensolverStrategy,
     calc_exc_vxc_lda_pz,
     calc_kb_operator,
     calc_kinetic,
@@ -436,10 +437,17 @@ def test_vloc_g0_in_hamiltonian_shifts_eigenvalues_only(si_pseudopotential, monk
     落在 H 的 ``G = 0`` 对角项（常数平移），故本征矢、``ρ_out``、``drho`` 历史完全一致，本征值
     恰好相差 ``V_loc(0)``、总能相差 ``V_loc(0)·N_e``。这就是"它必须留在 H 里，否则总能含一个
     只依赖几何的常数"的可执行版本（丢掉它只会平移本征值，不会给出别的密度）。
+
+    **显式 ``eigensolver=DENSE``**：本条的判据是"逐位相等"（``drho`` 历史 1e-9、本征值平移
+    1e-12），那是 wave-2/09 在稠密的确定性 ``eigh`` 上记录的精确性基线。生产默认的矩阵自由
+    策略是**迭代**求解（Davidson 收敛容差 ~1e-8 Ha/带），同一常数平移在其本征值上只到
+    ~4e-8、``drho`` 到 ~2e-7（实测），故这条严格基线钉在稠密路径；矩阵自由对稠密的物理一致性
+    （含 ``V_loc(0)`` 进势的效应：它按 ``V_loc(0)·N_e`` 平移总能）由
+    ``tests/python/test_run_scf_matrixfree.py`` 的 matches_dense golden 钉。
     """
     # ADR-0028 包化后 ``calc_vloc`` 在驱动子模块里解析（"用在哪打在哪"），故替换点打 ``_driver``。
     driver = importlib.import_module("abk.scf.run_scf._driver")
-    kept = run_scf(si_input(), max_iter=4)
+    kept = run_scf(si_input(), max_iter=4, eigensolver=EigensolverStrategy.DENSE)
 
     pws = kept["pws"]
     structure_factor = calc_structure_factor(pws["g_cart"], kept["config"]["atom_positions"])
@@ -458,7 +466,7 @@ def test_vloc_g0_in_hamiltonian_shifts_eigenvalues_only(si_pseudopotential, monk
         return values
 
     monkeypatch.setattr(driver, "calc_vloc", calc_vloc_without_g0)
-    dropped = run_scf(si_input(), max_iter=4)
+    dropped = run_scf(si_input(), max_iter=4, eigensolver=EigensolverStrategy.DENSE)
 
     assert np.allclose(kept["evals"] - dropped["evals"], vloc0, rtol=0.0, atol=1e-12)
     # 常数平移不改本征矢，但 LAPACK 的舍入仍会带来 ~1e-11 的轨迹差：按舍入量级对齐
@@ -731,7 +739,11 @@ def test_si_scf_charge_and_energy_assembly(si_scf):
     assert si_scf["n_electrons"] == pytest.approx(8.0)
     assert si_scf["charge"] == pytest.approx(8.0, rel=1e-10)
     assert si_scf["occupation"].tolist() == [2.0, 2.0, 2.0, 2.0]
-    assert si_scf["evals"].size == si_scf["pws"]["ng"]
+    # 返回契约（ADR-0023/0025，wave-4/06 **有意变更**）：生产策略（矩阵自由）只给最低 ``nband``
+    # 个本征对，σ = 0 的 nband 自动策略 = ``N_e/2``；全谱（``ng``）只在显式 ``DENSE`` 降级/
+    # golden 路径返回（矩阵自由对稠密的物理一致性见 test_run_scf_matrixfree.py）。
+    assert si_scf["evals"].size == int(si_scf["n_electrons"] // 2) == 4
+    assert si_scf["evals"].size < si_scf["pws"]["ng"]
 
     # 能量装配自洽：六项之和 = 总能量（同一套量、同一密度）
     total = sum(
@@ -1023,7 +1035,9 @@ def test_mix_density_returns_new_history_without_touching_input():
 def test_solve_eigenvalues_honours_injected_diagonalize_kernel():
     """本征求解步骤的注入/策略点：H 由 kinetic + V + KB 装配，对角化走注入的 callable。
 
-    稠密默认策略与 wave-4/06 的矩阵自由策略共用这一 ``(evals_all, evecs_all)`` 返回契约。
+    本征求解是**唯一分派点**（wave-4/06）：``DENSE`` 策略才装配 ``ng×ng`` ``H`` 并调
+    ``diagonalize_kernel``，``MATRIX_FREE``（生产默认）走 ``hpsi``+RR+Davidson 且**不碰**
+    ``diagonalize_kernel``。两条策略共用同一 ``(evals_all, evecs_all)`` 返回契约（差别只是长度）。
     """
     basis = {
         "ng": 2,
@@ -1036,8 +1050,21 @@ def test_solve_eigenvalues_honours_injected_diagonalize_kernel():
         seen.append(np.array(hamiltonian))
         return np.array([-1.0, 2.0]), np.eye(2)
 
+    def forbidden_davidson(*args, **kwargs):
+        raise AssertionError("DENSE 策略不应调用矩阵自由的 Davidson 注入点")
+
     evals_all, evecs_all = _solve_eigenvalues(
-        [basis], [np.zeros((2, 2))], np.zeros(2), (2, 1, 1), fake_diagonalize, None
+        [basis],
+        [np.zeros((2, 2))],
+        np.zeros(2),
+        (2, 1, 1),
+        fake_diagonalize,
+        None,
+        EigensolverStrategy.DENSE,
+        1,
+        None,
+        1.0,
+        forbidden_davidson,
     )
 
     assert len(seen) == 1
