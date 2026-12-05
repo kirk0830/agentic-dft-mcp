@@ -288,4 +288,132 @@ calc_stress_local(const CommunicationDomain& cd, std::span<const std::complex<do
     return StressStatus::OK;
 }
 
+void calc_rho_core_transform(std::span<const double> g_squared, std::span<const double> grid_radius,
+                             std::span<const double> grid_weights,
+                             std::span<const double> core_radial, double volume,
+                             std::span<double> core_integrand, std::span<double> transform_scratch,
+                             std::span<double> rho_core_transform) {
+    const std::size_t grid_size = grid_radius.size();
+    assert(grid_weights.size() == grid_size && "grid_weights 须与 grid_radius 同长");
+    assert(core_radial.size() == grid_size && "core_radial 须与 grid_radius 同长");
+    assert(core_integrand.size() == grid_size && "core_integrand 须为 [nmesh]");
+    const std::size_t local_count = g_squared.size();
+    assert(transform_scratch.size() == local_count && "l=0 变换 scratch 须为 [ng]");
+    assert(rho_core_transform.size() == local_count && "rho_core_transform 须与 g_squared 同长");
+
+    // PP_NLCC 是体密度 ρ_c（不含 4πr²），故 l=0 被积函数是 4πr²ρ_c 折入 r²ρ_c·rab 后
+    // 统一乘 4π 前缀（与 calc_rho_from_atomic 的 4πr²ρ 约定等价）。
+    for (std::size_t index = 0; index < grid_size; ++index) {
+        const double radius = grid_radius[index];
+        core_integrand[index] = radius * radius * core_radial[index] * grid_weights[index];
+    }
+
+    // g_norm = √|G|² 先放输出区（随后被 ③ 覆盖），再做 l=0 径向变换，逐 q O(nmesh)。
+    const std::span<const double> g_norm = rho_core_transform;
+    for (std::size_t index = 0; index < local_count; ++index) {
+        rho_core_transform[index] = std::sqrt(g_squared[index]);
+    }
+    calc_radial_bessel_transform(core_integrand, grid_radius, 0, g_norm, transform_scratch);
+
+    const double prefactor = COULOMB_FACTOR / volume;
+    for (std::size_t index = 0; index < local_count; ++index) {
+        // G = 0 是有限分量（j₀(0) = 1），不置零。
+        rho_core_transform[index] = prefactor * transform_scratch[index];
+    }
+}
+
+void calc_rho_core_derivative(std::span<const double> g_squared,
+                              std::span<const double> grid_radius,
+                              std::span<const double> grid_weights,
+                              std::span<const double> core_radial, double volume,
+                              std::span<double> derivative_integrand,
+                              std::span<double> radial_derivative_scratch,
+                              std::span<double> rho_core_derivative) {
+    const std::size_t grid_size = grid_radius.size();
+    assert(grid_weights.size() == grid_size && "grid_weights 须与 grid_radius 同长");
+    assert(core_radial.size() == grid_size && "core_radial 须与 grid_radius 同长");
+    assert(derivative_integrand.size() == grid_size && "derivative_integrand 须为 [nmesh]");
+    const std::size_t local_count = g_squared.size();
+    assert(radial_derivative_scratch.size() == local_count && "l=1 变换 scratch 须为 [ng]");
+    assert(rho_core_derivative.size() == local_count && "rho_core_derivative 须与 g_squared 同长");
+
+    // d/dG[j₀(Gr)] = −r·j₁(Gr) ⇒ 被积函数多乘一个 r（r³ρ_c·rab）。
+    for (std::size_t index = 0; index < grid_size; ++index) {
+        const double radius = grid_radius[index];
+        derivative_integrand[index] =
+            radius * radius * radius * core_radial[index] * grid_weights[index];
+    }
+
+    const std::span<const double> g_norm = rho_core_derivative;
+    for (std::size_t index = 0; index < local_count; ++index) {
+        rho_core_derivative[index] = std::sqrt(g_squared[index]);
+    }
+    calc_radial_bessel_transform(derivative_integrand, grid_radius, 1, g_norm,
+                                 radial_derivative_scratch);
+
+    const double prefactor = COULOMB_FACTOR / volume;
+    for (std::size_t index = 0; index < local_count; ++index) {
+        // 符号与 report ⑦ 的 type0 一致：dρ_c/dG = −(4π/Ω)∫r³ρ_c j₁ dr。
+        // G = 0 显式写 0（j₁(0)=0 本已为 0；避免下游 1/|G| 出现 0/0）。
+        rho_core_derivative[index] =
+            g_squared[index] > 0.0 ? -prefactor * radial_derivative_scratch[index] : 0.0;
+    }
+}
+
+StressStatus calc_stress_nlcc(
+    const CommunicationDomain& cd, std::span<const std::complex<double>> vxc_g,
+    std::span<const std::complex<double>> structure_factor, std::span<const double> g_cart,
+    std::span<const double> g_squared, std::span<const double> grid_radius,
+    std::span<const double> grid_weights, std::span<const double> core_radial, double nlcc_energy,
+    double volume, std::span<double> derivative_integrand_scratch,
+    std::span<double> radial_derivative_scratch, std::span<double> core_derivative_scratch,
+    std::span<double> weights_scratch, std::span<double> stress_6) {
+    if (stress_6.size() != 6 || g_cart.size() % 3 != 0) {
+        return StressStatus::BAD_SHAPE;
+    }
+    const std::size_t ng = g_cart.size() / 3;
+    const std::size_t nmesh = grid_radius.size();
+    if (g_squared.size() != ng || vxc_g.size() != ng || structure_factor.size() != ng) {
+        return StressStatus::BAD_SHAPE;
+    }
+    if (grid_weights.size() != nmesh || core_radial.size() != nmesh) {
+        return StressStatus::BAD_SHAPE;
+    }
+    if (derivative_integrand_scratch.size() < nmesh || radial_derivative_scratch.size() < ng ||
+        core_derivative_scratch.size() < ng || weights_scratch.size() < ng) {
+        return StressStatus::BAD_SHAPE;
+    }
+    if (!is_positive_finite(volume) || !std::isfinite(nlcc_energy)) {
+        return StressStatus::BAD_VALUE;
+    }
+
+    // ① dρ_c/dG（含 4π/Ω）：径向网格与 ρ_c 是各 rank 复制的输入，只消费本 rank 的 G。
+    const std::span<double> derivative_integrand(derivative_integrand_scratch.data(), nmesh);
+    const std::span<double> radial_derivative(radial_derivative_scratch.data(), ng);
+    const std::span<double> core_derivative(core_derivative_scratch.data(), ng);
+    calc_rho_core_derivative(g_squared, grid_radius, grid_weights, core_radial, volume,
+                             derivative_integrand, radial_derivative, core_derivative);
+
+    // ② 通量权重 w_G = −Re[V*S·dρ_c/dG]/|G|（1/|G| 只在此吸收一次；coupling 原语单次 G_iG_j）。
+    //    G = 0：dρ_c/dG 为 0 但 1/|G| 无定义，权重置 0（G_iG_j = 0，本无通量贡献）。
+    for (std::size_t ig = 0; ig < ng; ++ig) {
+        if (!(g_squared[ig] > 0.0)) {
+            weights_scratch[ig] = 0.0;
+            continue;
+        }
+        const double overlap = std::real(std::conj(vxc_g[ig]) * structure_factor[ig]);
+        const double g_norm = std::sqrt(g_squared[ig]);
+        weights_scratch[ig] = -overlap * core_derivative[ig] / g_norm;
+    }
+
+    std::array<double, 6> local{0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    calc_strain_coupling_6(std::span<const double>(weights_scratch.data(), ng), g_cart,
+                           std::span<double>(local.data(), local.size()));
+    // −δ_ij·E_cc/Ω 是**全局标量**，不能进本地部分和（否则 allreduce 后放大 P 倍）：
+    // 先归约通量部分和，再在归约结果上加一次（同 calc_stress_hartree/calc_stress_local）。
+    allreduce(cd, local.data(), stress_6.data(), local.size());
+    accumulate_diagonal(stress_6, -nlcc_energy / volume);
+    return StressStatus::OK;
+}
+
 } // namespace abk

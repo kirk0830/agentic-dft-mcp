@@ -237,4 +237,144 @@ calc_stress_local(const CommunicationDomain& cd, std::span<const std::complex<do
                   std::span<double> radial_derivative_scratch, std::span<double> derivative_scratch,
                   std::span<double> weights_scratch, std::span<double> stress_6);
 
+// ---------------------------------------------------------------------------------
+// 第三子卡：NLCC 芯密度项（report ⑦，标实验性），复用上面的累加器/原语/状态码/约定边界。
+// ---------------------------------------------------------------------------------
+// 物理背景：赝势带 PP_NLCC 时 XC 泛函的输入是 ρ_total = ρ_val + ρ_c（芯密度刚性随原子，
+// 只进 XC、不进 Hartree）。总 XC 应力 = 价密度项（stress-01 的 calc_stress_xc，以 ρ_val
+// 为输入）+ 本卡的芯密度项；XC 势对密度的响应由前者的 (E_xc − ∫v_xcρ_val)/Ω 对角项吸收，
+// 故本卡把 V_xc(G) 当**冻结输入**，不再重算 v_xc/FFT/E_cc/结构因子。
+//
+// UPF 单位（read_upf / docs/design/upf-parser.md §9）：PP_NLCC 是**体密度** ρ_c(r)
+// （Bohr⁻³，不含 4πr²），单原子球变换（type1）为
+//
+//   ρ_c(G) = (4π/Ω)·Σ_k r_k²·ρ_c(r_k)·rab_k·j₀(|G|·r_k)
+//
+// 本卡的 ρ_c 径向数据是各 rank 复制的输入（同一赝势），Ω 用当前胞体积；不为它再做归一化
+// （有效部分芯电荷 4π∫r²ρ_c dr 是赝势设计值，缩放会改 XC 输入密度）。
+//
+// 公式（已转本仓库约定 σ = +(1/Ω)∂E/∂ε，拉伸正、Hartree、e2 = 1；q = G，G ≠ 0）：
+//
+//   σ^cc_ij = −δ_ij·(E_cc/Ω) − Σ_{G≠0} Re[V_xc*(G)·S(G)·(dρ_c/dG)]·G_iG_j/|G|
+//   dρ_c/dG = −(4π/Ω)·Σ_k r_k³·ρ_c(r_k)·rab_k·j₁(|G|·r_k)
+//           = (4π/Ω)·Σ_k r_k·ρ_c(r_k)·[r_k·cos(G·r_k)/G − sin(G·r_k)/G²]·rab_k
+//   E_cc    = ∫v_xc(r)·ρ_c(r)dr（Hartree，**含 G=0**，调用方输入，本核不重算）
+//
+// 推导链（供复核；能量函数与 stress-02 局域项同一约定：固定参考 G 集合、只仿射变形）：
+//
+//   E_cc(ε) = (4π/det(1+ε))·Σ_G Re[V_xc*(G)·S(G)]·R(|G(ε)|)
+//   R(q)    = Σ_k r_k²·ρ_c(r_k)·rab_k·j₀(q·r_k)
+//   G(ε)    = (1+ε)^{-T}G，S(G) 应变不变（分数坐标固定），V_xc 冻结。
+//
+// 单原子形因子 (4π/Ω)∫r²ρ_c j₀ 的 1/Ω 与能量前的 Ω(ε) 对消，只剩芯密度系数的 1/det：
+// det 导数给 −δ_ij·E_cc/Ω；|G(ε)|² 的唯一原语 ∂|G|²/∂ε_ij = −2G_iG_j 与
+// dR/dG² = −(1/(2|G|))·Σ r³ρ_c rab j₁ 组合给通量项。**通量项相对符号与 report ⑦ 相反**
+// （report 的 +ΣRe[...]G_iG_j/|G| 未通过本仓库的独立退化 FD；见下），对角符号与 report 一致。
+//
+// 符号钉死（不照抄 report/任何外部实现）：tools/gen_stress_nlcc_golden.py 对**固定 G 集合
+// 只仿射变形 G(ε)/Ω(ε)** 的能量函数做独立前向 FD（ASE 半入口径 ε_ij = ε_ji = strain/2，
+// 除 2·strain·Ω₀），FD 唯一选中上面的负流通量（与翻转符号差 ~6–7 个量级，见
+// tests/data/stress_nlcc/README.md）；生成器把翻转符号的解析值也写入数据，
+// tests/stress_nlcc_test.cpp 的 NlccSignPinningTest 永久断言 |flipped−fd| > 1e-2 且
+// |analytic−fd| < 容差。另有 C++ 内自建小算例的独立能量 FD（NlccDegenerateFiniteDifferenceTest）。
+//
+// G = 0 处理：dρ_c/dG 在 G=0 本身有限（j₁(0) = 0 ⇒ 值为 0），但通量权重含 1/|G|，
+// 故显式把 G=0 的权重置 0（不是近似：G_iG_j = 0，本无通量贡献）。G=0 的贡献只经对角
+// −δ·E_cc/Ω 进入（E_cc 由调用方按含 G=0 的 ∫v_xcρ_c 给出）。
+//
+// 实验性容差：report 建议 NLCC 应力先按 1e-4 Ha/Bohr³ 级验收（NLCC 对 v_xc(ρ+ρ_c) 敏感）；
+// 本仓库固定 G 集合 + h=1e-3 的 FD 实测 ~1e-9（见 README），测试取实测而非弱化到 1e-4。
+//
+// 归约：通量局部部分和跨池 allreduce（ρ_c 径向数据与 S/V_xc 同池分布）；−δ·E_cc/Ω 是
+// **全局标量**，在归约结果上加一次（防 P 倍放大，同 calc_stress_hartree/calc_stress_local）。
+// 空本地集（ng == 0 或 nmesh == 0）是合法退化：仍参与 allreduce，只剩对角项（nmesh == 0
+// 时芯形因子恒 0）。
+
+// 芯密度球变换（type1）：ρ_c(G) = (4π/Ω)·Σ_k r_k²ρ_c(r_k)·rab_k·j₀(|G|·r_k)（**含 4π/Ω**）。
+// 这是调用方构造 ρ_core(G)/E_cc 与 XC 输入密度所需的上游量；calc_stress_nlcc 本身只消费
+// type0（dρ_c/dG），本函数独立可测并供后续总装复用。
+//
+// G = 0 是**有限**分量（j₀(0)=1）：ρ_c(0) = (4π/Ω)∫r²ρ_c dr（芯电荷均匀背景），不置零。
+// 逐 G 内层对径向网格标量累加（复用 calc_radial_bessel_transform 的 l=0 路径）：
+// **禁物化 (ng, nmesh) 稠密 j₀ 表**；热路径零堆分配（scratch 全由调用方预分配）。
+//
+// 参数（nmesh = grid_radius.size()，ng = g_squared.size()）：
+//   g_squared        本 rank 球内 |G|² [ng]（Bohr⁻²）。
+//   grid_radius      UPF 径向网格 r [nmesh]（Bohr）。
+//   grid_weights     积分权重 rab [nmesh]（Bohr）。
+//   core_radial      ρ_c(r) [nmesh]（**体密度** Bohr⁻³，read_upf 原样，不乘 4πr²）。
+//   volume           Ω（Bohr³，> 0）。
+//   core_integrand   scratch [nmesh]：r_k²·ρ_c(r_k)·rab_k（馈给 l=0 径向变换）。
+//   transform_scratch scratch [ng]：Σ_k integrand_k·j₀(|G|r_k)。
+//   rho_core_transform 输出 [ng]（Bohr⁻³）。**内部先用作 g_norm = √|G|² 工作区**，
+//                    初值不被保留（同 calc_vloc 的 form_factor 用法）。
+//
+// 不变量（debug 断言）：grid_radius/grid_weights/core_radial/core_integrand 同长；
+// g_squared/transform_scratch/rho_core_transform 同长。
+void calc_rho_core_transform(std::span<const double> g_squared, std::span<const double> grid_radius,
+                             std::span<const double> grid_weights,
+                             std::span<const double> core_radial, double volume,
+                             std::span<double> core_integrand, std::span<double> transform_scratch,
+                             std::span<double> rho_core_transform);
+
+// 芯密度球变换对 |G| 的导数（type0）：
+//   dρ_c/dG = −(4π/Ω)·Σ_k r_k³·ρ_c(r_k)·rab_k·j₁(|G|·r_k)
+//           = (4π/Ω)·Σ_k r_k·ρ_c(r_k)·[r_k cos(G r_k)/G − sin(G r_k)/G²]·rab_k
+// 第二式由 cos(x) = j₀(x) − x·j₁(x) 与 sin(x) = x·j₀(x) 推出，故本核只用 j₁（不改
+// bessel.h、不另造三角表）。**G = 0 显式写 0**（j₁(0)=0 本已为 0；显式置零避免 1/|G| 下游
+// 出现 0/0，见 calc_stress_nlcc）。
+//
+// 参数（nmesh = grid_radius.size()，ng = g_squared.size()）：
+//   g_squared        本 rank 球内 |G|² [ng]（Bohr⁻²）。
+//   grid_radius/grid_weights/core_radial 同上（ρ_c 是体密度）。
+//   volume           Ω（Bohr³，> 0）。
+//   derivative_integrand scratch [nmesh]：r_k³·ρ_c(r_k)·rab_k（馈给 l=1 径向变换）。
+//   radial_derivative_scratch scratch [ng]：Σ_k derivative_integrand_k·j₁(|G|r_k)。
+//   rho_core_derivative 输出 [ng]（Bohr⁻²，即 ρ_c(G) 对 |G| 的导数；G=0 写 0）。
+//                       **内部先用作 g_norm 工作区**，初值不被保留。
+//
+// 不变量（debug 断言）：grid_radius/grid_weights/core_radial/derivative_integrand 同长；
+// g_squared/radial_derivative_scratch/rho_core_derivative 同长。
+void calc_rho_core_derivative(std::span<const double> g_squared,
+                              std::span<const double> grid_radius,
+                              std::span<const double> grid_weights,
+                              std::span<const double> core_radial, double volume,
+                              std::span<double> derivative_integrand,
+                              std::span<double> radial_derivative_scratch,
+                              std::span<double> rho_core_derivative);
+
+// NLCC 芯密度应力项（report ⑦）：
+//   σ^cc_ij = −δ_ij·(E_cc/Ω) − Σ_{G≠0} Re[V_xc*(G)·S(G)·(dρ_c/dG)]·G_iG_j/|G|
+//
+// 通量权重 w_G = −Re[V_xc*(G)·S(G)·dρ_c/dG]/|G|（唯一的 1/|G| 在此吸收；coupling 原语只做
+// G_iG_j 的单次计数，**不出现第二个 2**）。S(G) 是**单位权重**离子结构因子（芯随原子，
+// 复用 calc_structure_factor；不是电荷权重 S_Z）。
+//
+// 参数（nmesh = grid_radius.size()，ng = g_cart.size()/3）：
+//   cd                 归约域（**池内**：V_xc/S/ρ_c 同池分布；6 分量 allreduce）。
+//   vxc_g              本 rank 球内 v_xc(G)（Hartree），[ng] complex（调用方 FFT 提供，冻结）。
+//   structure_factor   对应 S(G)（单位权重），[ng] complex。
+//   g_cart             G（Bohr⁻¹），行主序 [ng*3]（**不是 G+k**）。
+//   g_squared          对应 |G|² [ng]（Bohr⁻²；与 g_cart 同一批 G）。
+//   grid_radius/grid_weights/core_radial  UPF 径向网格与 ρ_c(r)（**体密度**），[nmesh]。
+//   nlcc_energy        E_cc = ∫v_xc ρ_c dr（Hartree，**含 G=0**；本核不重算）。
+//   volume             Ω（Bohr³，> 0）。
+//   derivative_integrand_scratch [nmesh]（r³ρ_c rab）。
+//   radial_derivative_scratch    [ng]（type0 的 l=1 变换）。
+//   core_derivative_scratch      [ng]（dρ_c/dG，随后可复用）。
+//   weights_scratch              [ng]（w_G = −Re[V*S dρ_c/dG]/|G|，G=0 置 0）。
+//   stress_6                     输出 Voigt 6（Hartree/Bohr³），**覆盖写**。
+//
+// 归约：局部通量部分和 allreduce；−δ·E_cc/Ω 在归约结果上加一次（防 P 倍放大）。
+// 零热路径分配；禁 (ng, nmesh) 稠密表（逐 G O(nmesh) 求和）；禁 ng×ng。
+// 空本地集（ng == 0 或 nmesh == 0）是合法退化：仍参与 allreduce，只剩（或全零）对角项。
+StressStatus calc_stress_nlcc(
+    const CommunicationDomain& cd, std::span<const std::complex<double>> vxc_g,
+    std::span<const std::complex<double>> structure_factor, std::span<const double> g_cart,
+    std::span<const double> g_squared, std::span<const double> grid_radius,
+    std::span<const double> grid_weights, std::span<const double> core_radial, double nlcc_energy,
+    double volume, std::span<double> derivative_integrand_scratch,
+    std::span<double> radial_derivative_scratch, std::span<double> core_derivative_scratch,
+    std::span<double> weights_scratch, std::span<double> stress_6);
+
 } // namespace abk

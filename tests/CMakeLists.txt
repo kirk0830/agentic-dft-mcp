@@ -254,3 +254,19 @@ if(ABK_HAS_MPI)
   set_tests_properties(stress_local_test_mpi4 PROPERTIES
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
 endif()
+
+# 解析应力第三子卡：NLCC 芯密度项（type1 ρ_c(G) / type0 dρ_c/dG + coupling_6 组装）。
+# 逐分量对照 Python 独立前向 FD（固定 G 集合只仿射变形）、通量符号由 FD vs 翻转解析值钉死、
+# 径向核闭式锚点与 type1→type0 中心差分、E_cc 输入口径、立方对称/G=0 遮蔽、归约指纹、
+# 零热路径分配（tests/data/stress_nlcc，见其 README）。
+abk_add_unit_test(stress_nlcc_test)
+target_compile_definitions(stress_nlcc_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：覆盖 G 行（ng=1021/365/49）非整除、G=0 只落在 rank 0 的分布。
+  add_test(NAME stress_nlcc_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:stress_nlcc_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(stress_nlcc_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+endif()
