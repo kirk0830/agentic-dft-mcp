@@ -55,3 +55,17 @@ if(ABK_HAS_MPI)
   set_tests_properties(fft_kernel_test_mpi4 PROPERTIES
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
 endif()
+
+# 实空间密度内核（calc_rho_from_wfc，单 k 逐带）：含对 Python calc_rho_from_wfc 的基准对照
+# （tests/data/rho，见其 README；参考 = 串行 density.py，换序/按 rank 切 slab）。
+abk_add_unit_test(rho_test)
+target_compile_definitions(rho_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：覆盖多段 z 切分、零棒 rank 与跨 rank 归一化路径。
+  add_test(NAME rho_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:rho_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(rho_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+endif()
