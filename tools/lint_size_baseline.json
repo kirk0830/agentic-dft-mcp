@@ -17,11 +17,6 @@
       "path": "tools/lint_naming.py",
       "code_lines": 654,
       "note": "总行 874；ADR-0028 §4 现存超限，待工具按关注点包化（lint_naming/ 包）整改卡"
-    },
-    {
-      "path": "tests/python/test_rayleigh_ritz.py",
-      "code_lines": 537,
-      "note": "总行 801；ADR-0028 §4 现存超限，待测试按关注点包化（test_rayleigh_ritz/ 包）整改卡"
     }
   ],
   "package_exemptions": [
