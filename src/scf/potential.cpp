@@ -5,6 +5,8 @@
 #include <cstddef>
 #include <numbers>
 
+#include "abk/scf/bessel.h"
+
 namespace abk {
 
 namespace {
@@ -129,6 +131,63 @@ void calc_exc_vxc_pz(std::span<const double> rho_slab, std::span<double> exc_sla
         // 调用方按 E_xc = ∫ρ ε_xc 积分（不是 ∫ρ v_xc）：本内核只产场。
         exc_slab[index] = exchange_energy + correlation_energy;
         vxc_slab[index] = exchange_potential + correlation_potential;
+    }
+}
+
+void calc_vloc(std::span<const double> g_squared,
+               std::span<const std::complex<double>> structure_factor,
+               std::span<const double> grid_radius, std::span<const double> grid_weights,
+               std::span<const double> local_radial, double volume, double valence_charge,
+               std::span<double> radial_sum, std::span<double> form_factor,
+               std::span<double> short_range, std::span<double> integrand,
+               std::span<std::complex<double>> vloc_g) {
+    const std::size_t grid_size = grid_radius.size();
+    assert(grid_weights.size() == grid_size && "grid_weights 须与 grid_radius 同长");
+    assert(local_radial.size() == grid_size && "local_radial 须与 grid_radius 同长");
+    assert(short_range.size() == grid_size && "short_range scratch 须为 [nmesh]");
+    assert(integrand.size() == grid_size && "integrand scratch 须为 [nmesh]");
+    const std::size_t local_count = g_squared.size();
+    assert(structure_factor.size() == local_count && "structure_factor 须与 g_squared 同长");
+    assert(radial_sum.size() == local_count && "radial_sum scratch 须为 [ng]");
+    assert(form_factor.size() == local_count && "form_factor scratch 须为 [ng]");
+    assert(vloc_g.size() == local_count && "vloc_g 输出须与 g_squared 同长");
+
+    // ① 短程化 r·V + Z·erf(r)（erf 的自变量是**裸 r**，Bohr；参数 1 是数值技巧，见头注释），
+    //    同时把 integrand = short_range·r·rab 折好（径向变换只做 Σ integrand·j₀，不再乘权重），
+    //    并顺带累加 G=0 的 α_Z = Σ r·(r·V + Z)·rab（**不含 erf**：那一项在 G=0 分支精确对消）。
+    double zero_wavevector_average = 0.0;
+    for (std::size_t index = 0; index < grid_size; ++index) {
+        const double radius = grid_radius[index];
+        const double weighted_local = radius * local_radial[index]; // r·V_loc(r)
+        const double short_range_factor = std::erf(radius); // erf(裸 r)：短程化用的纯数值技巧
+        short_range[index] = weighted_local + valence_charge * short_range_factor;
+        integrand[index] = short_range[index] * radius * grid_weights[index];
+        zero_wavevector_average += radius * (weighted_local + valence_charge) * grid_weights[index];
+    }
+
+    // ② g_norm = √|G|²（form_factor 缓冲先当工作区用，随后被 ③ 的 form factor 覆盖），
+    //    再交给 07 的 l=0 径向变换：I(G) = Σ_k integrand_k·j₀(G·r_k)，逐 q O(1) 无稠密表。
+    for (std::size_t index = 0; index < local_count; ++index) {
+        form_factor[index] = std::sqrt(g_squared[index]);
+    }
+    calc_radial_bessel_transform(integrand, grid_radius, 0, form_factor, radial_sum);
+
+    // ③ 加回解析尾：Z·erf(r)/r 的傅里叶变换是 Z·exp(−G²/4)/G²；G=0 取 α_Z（有限）。
+    //    （Python 写 g_norm²，本实现直接用 g_squared，二者只差一次开方/平方的舍入。）
+    for (std::size_t index = 0; index < local_count; ++index) {
+        const double squared = g_squared[index];
+        if (squared > 0.0) {
+            form_factor[index] =
+                radial_sum[index] - valence_charge * std::exp(-0.25 * squared) / squared;
+        } else {
+            form_factor[index] = zero_wavevector_average;
+        }
+    }
+
+    // ④ 组装：V_loc(G) = (4π/Ω)·form_factor(G)·S(G)（S 是**单位权重**结构因子，非电荷权重）。
+    const double prefactor = COULOMB_FACTOR / volume;
+    for (std::size_t index = 0; index < local_count; ++index) {
+        vloc_g[index] = (prefactor * form_factor[index]) * structure_factor[index];
     }
 }
 

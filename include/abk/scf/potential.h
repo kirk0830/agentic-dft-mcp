@@ -17,8 +17,11 @@
 //      逐格点，消费实空间 ρ slab（wave-3/03 产出）；对应 Python
 //      `abk.scf.potential.calc_exc_vxc_lda_pz`（ADR-0017：先 Python 验证再下沉）。
 //
-// 为什么在 scf 层：三者的输出都是 SCF 哈密顿量的对角场（动能对角 / 库仑对角 / XC 对角），与
-// wave-3/03 的实空间密度同层；局域赝势与 KB 投影子不在此头（后续波次）。
+//   4. calc_vloc —— UPF 局域赝势的倒空间值 V_loc(G)（长程 −Z/r 尾解析扣除，含有限的 G=0
+//      分量 α_Z）；对应 Python `abk.scf.potential.calc_vloc`（ADR-0017：先 Python 验证再下沉）。
+//
+// 为什么在 scf 层：四者的输出都是 SCF 哈密顿量的对角场（动能对角 / 库仑对角 / XC 对角 /
+// 局域赝势对角），与 wave-3/03 的实空间密度同层；KB 投影子不在此头（后续波次）。
 //
 // 单位（RULES §5 原子单位）：g_cart = Bohr⁻¹、g_squared = Bohr⁻²、kinetic = Hartree（ħ²/2m=1）、
 // vh = Hartree、exc = Hartree/电子、vxc = Hartree。倒格基本矢约定取自 T002：reciprocal_lattice
@@ -101,5 +104,61 @@ void calc_vhartree(std::span<const std::complex<double>> rho_g, std::span<const 
 // 自己的 slab，编译期即保证无通信（P 任意，含 npt_loc == 0 的空 slab）。
 void calc_exc_vxc_pz(std::span<const double> rho_slab, std::span<double> exc_slab,
                      std::span<double> vxc_slab);
+
+// UPF 局域赝势的倒空间值 V_loc(G)（**长程 −Z/r 尾解析扣除**，G=0 分量有限）：G 空间逐系数本地、
+// **无通信无 FFT**（径向求和是 UPF 径向网格求积，不是网格 FFT）。对应 Python
+// `abk.scf.potential.calc_vloc`。
+//
+// 为什么扣除长程尾：局域赝势的尾巴是裸库仑 V_loc(r) = −Z/r，直接对 r ∈ [0, r_max] 做 j₀ 变换是
+// **条件收敛**的（截断振荡主导小 G 分量，价电子被过束缚）。做法是减去已知的长程项 Z·erf(r)/r，
+// 再解析加回它的傅里叶变换——短程化后的被积核在大 r 指数衰减：
+//
+//   short_range(r) = r·V_loc(r) + Z·erf(r)
+//   I(G)           = ∫ short_range(r)·sin(Gr)/G dr = ∫ short_range(r)·r·j₀(Gr) dr  (G ≠ 0)
+//                  = Σ_k short_range_k · r_k · rab_k · j₀(G·r_k)      （UPF 网格、不插值）
+//   V_loc(G)       = S(G)·(4π/Ω)·[ I(G) − Z·exp(−G²/4)/G² ]                      (G ≠ 0)
+//   V_loc(0)       = S(0)·(4π/Ω)·α_Z，α_Z = Σ_k r_k·( r_k·V_loc_k + Z )·rab_k   （**不含 erf**）
+//
+// erf 的**自变量是裸 r（Bohr）**，其参数 1 是纯数值技巧：减去与加回精确对消，结果与该参数取值
+// 无关（测试用参数 2 的独立参考交叉验证）。它**不是** Ewald 的收敛参数 α，两者不可统一。
+//
+// G = 0 必须留在哈密顿量里：它是所有 G 的常数平移（本征值整体偏移 V_loc(0)，电荷密度不变），
+// 对应能量由调用方按含 G=0 分量的 ⟨ρ(G), V_loc(G)⟩ 一致计入。库仑 G=0 发散由背景中性化吸收
+// （Hartree G=0 置零 + Ewald 背景项），**本内核不加任何发散项**；α_Z 有限（−Z/r 的 ∫r²V dr 与
+// +Z·r 精确对消）。
+//
+// 单物种假设：所有原子同一个价电子数 Z（多物种见 backlog BL-multispecies-kb）。
+//
+// 参数：
+//   g_squared        本 rank 球内 |G|² [ng] double（Bohr⁻²，calc_g_squared_kinetic 的输出）。
+//   structure_factor 对应 S(G) [ng] complex128（**单位权重**，calc_structure_factor 的输出；
+//                    Ewald 的电荷权重结构因子 S_Z 是另一个量，不可混用）。
+//   grid_radius      UPF 径向网格 r [nmesh] double（Bohr）。
+//   grid_weights     对应积分权重 rab [nmesh] double（Bohr；Σ f(r_k)·rab_k，**不插值**）。
+//   local_radial     V_loc(r) [nmesh] double（**Hartree**，read_upf 已换算）。
+//   volume           晶胞体积 Ω（Bohr³）。
+//   valence_charge   价电子数 Z ≥ 0（长程项 −Z/r 的系数；Hartree 下 e² = 1）。
+//   radial_sum       scratch [ng] double：径向变换 I(G) = Σ_k integrand_k·j₀(G·r_k) 的输出
+//                    （G=0 处也是同一求和，但随后只有 form_factor 被 α_Z 覆盖，本缓冲不再被读）。
+//   form_factor      scratch [ng] double：内部**先用作 g_norm = √|G|² 的工作区**，随后存
+//                    form_factor(G)（方括号里的量）。初值不被保留。
+//   short_range      scratch [nmesh] double：r·V_loc(r) + Z·erf(r)（短程化后的核）。
+//   integrand        scratch [nmesh] double：short_range_k·r_k·rab_k（馈给径向变换）。
+//   vloc_g           输出 [ng] complex128（Hartree），调用方预分配并跨调用复用。
+//
+// 不变量（debug 断言）：grid_radius/grid_weights/local_radial 同长（nmesh）；g_squared/
+// structure_factor/radial_sum/form_factor/vloc_g 同长（ng）；short_range/integrand 长 nmesh。
+//
+// 热路径内存（ADR-0019/0022）：四次 scratch 全由调用方预分配并跨调用复用，内核**不做任何堆分配**；
+// 径向变换是 07 的逐 q O(1) 离散求和（**禁物化 (ng, nmesh) 稠密 j₀ 表**）。
+// **无 comm 参数**：径向网格与 Z 是各 rank 复制的输入，各 rank 只算自己球内的 G，编译期即保证
+// 无通信（任意 P，含 ng == 0 / nmesh == 0 的退化情形）。
+void calc_vloc(std::span<const double> g_squared,
+               std::span<const std::complex<double>> structure_factor,
+               std::span<const double> grid_radius, std::span<const double> grid_weights,
+               std::span<const double> local_radial, double volume, double valence_charge,
+               std::span<double> radial_sum, std::span<double> form_factor,
+               std::span<double> short_range, std::span<double> integrand,
+               std::span<std::complex<double>> vloc_g);
 
 } // namespace abk

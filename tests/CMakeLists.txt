@@ -126,3 +126,18 @@ if(ABK_HAS_MPI)
   set_tests_properties(structure_factor_test_mpi4 PROPERTIES
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
 endif()
+
+# 局域赝势 V_loc(G)（calc_vloc，erf 尾解析扣除 + 结构因子 + 有限 G=0）：含对 Python calc_vloc 的
+# 基准对照（tests/data/vloc，见其 README；真实 Si UPF 的 PP_LOCAL + 三斜一般位置，逐 G 量按 rank
+# 取本地子集）。
+abk_add_unit_test(vloc_test)
+target_compile_definitions(vloc_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：覆盖零本地系数 rank 与各 rank 本地独立（无通信）。
+  add_test(NAME vloc_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:vloc_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(vloc_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+endif()
