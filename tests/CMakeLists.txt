@@ -206,3 +206,21 @@ if(ABK_HAS_MPI)
   set_tests_properties(rayleigh_ritz_test_mpi4 PROPERTIES
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
 endif()
+
+# block Davidson 迭代本征求解（matrix-free：算符/重叠都经回调，禁 ng×ng；Teter 预条件；
+# 残差范数用**全局** ng 范数；Euclidean 归一并保留非正交扩增；增量 notconv 扩增 + 缓存
+# Ritz 旋转的重启；ADR-0023 决策 1/4/6/7）：含对 Python `abk.scf.davidson`（wave-4/03）的基准
+# 对照（evals 逐元素 + 相位鲁棒矢量 + niter/converged/扩增轨迹**精确**）、稠密广义全谱交叉、
+# Teter Hartree 解析钉、守卫/秩亏/非正定传播、热路径零分配/禁 ng×ng 探针、P>1 的「本地范数
+# ≈ 1/P」残差归约指纹（tests/data/davidson，见其 README）。
+abk_add_unit_test(davidson_test)
+target_compile_definitions(davidson_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：覆盖「零本地列的 rank」（ng < 4）与残差范数/算符作用的跨 rank 归约。
+  add_test(NAME davidson_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:davidson_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(davidson_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+endif()

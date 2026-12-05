@@ -119,6 +119,19 @@ cols（与已收录 rows 成对，语义唯一）均属**规范内登记**（卡
 |---|---|---|---|---|
 | ritz | Ritz（人名，Rayleigh–Ritz 变分法） | 段级登记：`rayleigh_ritz`（子空间对角化原语 free function）、`RayleighRitzStatus`（其状态码枚举）；只在 `rayleigh`+`ritz` 组合里出现 | 已登记 | 批11：wave-3/13；人名不是缩写，lint 的段长 ≤4 启发式会误报，故按段登记；语义唯一（不与 `ritz` 之外任何词碰撞） |
 
+## 批12（wave-3/14 C++ block Davidson）——accepted（编排者裁决 2026-12-06）
+任务卡 `docs/tasks/wave-3/14-cpp-davidson.md` 明定 `davidson`/`teter_preconditioner` 与参数名
+`psi_init`/`max_iterations`/`max_subspace`（与 Python 参考同名，调用方按卡书写）。`davidson`
+（9 字）与 `teter`（5 字，人名 eponym）不触发段长 ≤4 的启发式；`init`/`max` 两个段被报
+`naming-abbr-unregistered`。二者是**通用英文词素**（不是自造缩写），且出现在卡与 Python 参考
+已写定的名字里，改名会与任务卡/Python 契约漂移，故按段登记（同批 11 的处理方式）。其余同类
+短词（`min`、`has`、`prev`、`run` 等）**未**登记：本卡代码已把它们改成完整词
+（`smallest_*`/`previous_*`/`cross_seen`/`*_enabled`/`run_davidson`），登记面尽量小。
+| 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
+|---|---|---|---|---|
+| init | initial / initialise | 初始量：`psi_init`（Davidson 的初始猜测矩阵，卡与 Python 参考同名） | 已登记 | 批12：wave-3/14；参数名由任务卡明定，改 `initial` 会与 Python 契约与卡漂移；语义唯一（只作"初值"前缀） |
+| max | maximum | 上限：`max_iterations`（迭代上限）、`max_subspace`（允许的最大子空间维数，护栏用） | 已登记 | 批12：wave-3/14；同上由卡明定；与已登记的 `ngmax`（最大 G 数）不碰撞（后者是独立标识符） |
+
 ## 改名待执行 → 已执行（wave-1/03 完成）
 - idim → dim、dest → dst 已由 wave-1/03 落地；ie 在其代码中本不存在（用 idx）。
 - 物理符号已登记，lint 不再报；不用 NOLINT 掩盖。

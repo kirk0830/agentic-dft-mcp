@@ -49,7 +49,8 @@ add_library(abacus_kernel
   src/scf/kb.cpp
   src/scf/linear_algebra.cpp
   src/scf/dense_matrix.cpp
-  src/scf/rayleigh_ritz.cpp)
+  src/scf/rayleigh_ritz.cpp
+  src/scf/davidson.cpp)
 add_library(abacus_kernel::abacus_kernel ALIAS abacus_kernel)
 target_include_directories(abacus_kernel PUBLIC "${PROJECT_SOURCE_DIR}/include")
 
