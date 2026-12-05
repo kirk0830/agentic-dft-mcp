@@ -26,9 +26,12 @@ abacus-kernel：从零重写的周期性 DFT 核心库（决策见 `docs/adr/000
 任务卡要素：目标、输入/输出契约、约束（引用 RULES / ADR 条目）、验收标准、禁止事项。
 
 ## 文档地图
+- `docs/GUIDE.md` — **断点续做向导（新会话入口）**：引用 dashboard + 文档体系 + 工作流 + 环境命令 + 续做步骤
+- `docs/dashboard.json` — **进度看板 + 持久化存档点 + todo list**（状态源；目标=所有 items 翻绿，每验收一卡更新）
 - `RULES.md` — 命名 / 编码 / 仓库管理规范的唯一来源
 - `docs/adr/` — 架构决策记录（`0000` 为模板）
 - `docs/design/type-register.md` — 类型本体档案（ADR-0010 审问协议的活文档，创建类型前必登记）
+- `docs/design/future-plans.md` — 未来计划 FP-01..04 + backlog
 - `docs/tasks/` — 波次任务卡与验收记录
 
 ## 环境硬约束
