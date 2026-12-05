@@ -22,11 +22,6 @@
       "path": "tests/python/test_rayleigh_ritz.py",
       "code_lines": 537,
       "note": "总行 801；ADR-0028 §4 现存超限，待测试按关注点包化（test_rayleigh_ritz/ 包）整改卡"
-    },
-    {
-      "path": "tests/python/test_occupation.py",
-      "code_lines": 518,
-      "note": "总行 781；ADR-0028 §4 现存超限，待测试按关注点包化（test_occupation/ 包）整改卡"
     }
   ],
   "package_exemptions": [
