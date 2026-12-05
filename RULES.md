@@ -1,0 +1,115 @@
+# RULES.md — abacus-kernel 工程规范 v0.1
+
+状态标记：【已定】= 用户已确认；【待议】= 提案，待讨论后转【已定】（重大项另立 ADR）。
+
+## 1. 总则【已定】
+- 干净重写：不继承 abacus-develop 的任何命名、结构、反模式（ADR-0002 / ADR-0003）。
+- 物理优先：先定物理量、单位、数据流，再定容器与算法；内核必须可独立测试。
+- 编排者不实现、不调研隔壁仓库；实现与调研一律走子代理任务卡（AGENTS.md 铁律）。
+- 【已定】定位：PW 基组、仅 KSDFT 的 **E/受力/应力计算器**（ASE 可调用跑 AIMD）；SCF 为内核；
+  能带/DOS/内部 MD/OFDFT/SDFT 排除（ADR-0004 经 ADR-0016 修订）。
+
+## 2. 语言与工具链【部分已定】
+- 【已定】C++20（GCC 13.3）+ CUDA ≥ 12.8（sm_120）；CMake ≥ 3.28 + Ninja（ADR-0005 / ADR-0006）。
+- `std::mdspan` 不可用（需 GCC 15）：视图类型自研薄封装或 vendored mdspan 参考实现（需 ADR）。
+- 格式化：clang-format（LLVM 基线，4 空格缩进，100 列）；静态检查：clang-tidy。
+- 编译器警告：`-Wall -Wextra -Wpedantic -Werror`（CI 与本地一致）。
+
+## 3. 命名【部分已定】
+| 对象 | 提案 | 示例 |
+|---|---|---|
+| 目录 / 文件 | snake_case | `src/scf/density_mixing.cpp` |
+| 头文件 / 源文件 | `.h` / `.cpp`；CUDA `.cu`；测试 `*_test.cpp` | `poisson_solver.h` |
+| 类 / 结构体 / 枚举 | PascalCase | `PoissonSolver` |
+| 函数 / 变量 | snake_case | `mix_density(...)` |
+| 私有成员 | 尾下划线 | `grid_` |
+| 编译期常量 | UPPER_SNAKE_CASE | `BOHR_PER_ANGSTROM` |
+| 模板参数 | PascalCase | `typename Scalar` |
+| 命名空间 | 全小写，根命名空间提案 `abk` | `abk::scf` |
+| 宏 | 禁止（`#pragma once` 代替 include guard）；**配置宏例外**（CMake 定义、`ABK_` 前缀，如 `ABK_HAS_MPI`）；`_MPI` 等保留标识符禁用 | — |
+- 物理量命名必须体现单位或采用强类型（提案：内部原子单位制，见 §5）。
+- 【已定】文件结构即语义（用户定）：目录路径读作 "c of b of a"（src/scf/davidson.cpp = davidson of scf of src）；
+  目录名 snake_case 语义层级；**禁止无意义前缀**（module/source 等，隔壁污染）。文件局部 helper 用
+  static free function 置于消费它的 .cpp（如 orthogonalize），不进公共 API。
+- 【已定】容器命名原则（ADR-0009）：容器名可指称其索引空间（planewave / grid / band 等
+  基组/几何概念），严禁指称所存物理量（density / wavefunction / potential）。
+  禁止 `PW_Basis` 式"物理量即容器"命名。
+- 【已定】命名纪律（ADR-0009）：禁止仓促命名与黑话（如 Slab3D 被否）；名字必须语义自明；
+  命名经讨论 bargain 确认后才进实现；opaque jargon 不可。**业内通用名优先**（标准运算用领域惯用名，
+  如 `hpsi` 而非自造 `apply_hamiltonian`）。**物理量计算 free function 用 `calc_<具体量>` 前缀**
+  （如 `calc_vhartree`）；solve/compute 等泛动词被否（不够具体/太大）。**多输出函数名字诚实列全输出**
+  （如 `calc_exc_vxc` 同时列 exc 与 vxc，不偏指/隐含）。**同量多法时名字带来源/方法**
+  （如 `calc_rho_from_wfc` vs `calc_rho_from_atomic`，避免 calc_rho 歧义）。**原语名字只含内禀语义，
+  调用者语境/参考系不入名**（如 `diagonalize` 不含 subspace；subspace/Rayleigh-Ritz 属 davidson 调用层）。
+- 【已定】变量命名公约（用户确认）：
+  - 缩写：**严格注册表**——仅 `docs/design/abbreviations.md` 登记的缩写可用，未登记禁用，
+    新缩写经讨论登记，注册表须防碰撞（一缩写一语义）。标准领域缩写也须登记（种子待批）。
+  - 大小写：类型 PascalCase（**尽可能全称**，自解释），**缩写按词**（Fft/Xc/Pw/Mpi/Gpu，非 FFT/XC/PW）；
+    变量/函数 snake_case；常量 UPPER_SNAKE_CASE（配置宏保留 ABK_ 前缀以区分）；宏禁止（配置宏例外）。
+  - 实例短别名：类型名全称自解释时，实例变量可用注册短别名（如 cd = CommunicationDomain）；别名须登记注册表。
+  - 下划线：snake_case 词间单 `_`；私有成员尾单 `_`（不计入数量上限）；禁前导/双/连续下划线。
+  - 硬上限（已定，可豁免）：标识符总长 ≤ 32 字符；每段（snake 词 / Pascal 大写词）≤ 16 字符
+    （容纳全称如 Communication=13）；snake_case 下划线数 ≤ 3。最小长度：变量 ≥ 2（注册短索引/别名豁免）。
+  - 检查：`readability-identifier-naming`（大小写/前后缀，现成）+ `readability-identifier-length`
+    （**最小**长度，现成）；**最大长度/段长/下划线数/缩写合规需自研 lint**（clang-tidy 无现成最大长度检查）。
+  - 豁免：`// NOLINT(具体check)` + 理由注释 + 登记 naming-exemptions + 人工评审批准。
+
+## 4. 代码标准【部分已定】
+- 【已定】Free function first（ADR-0009）：领域行为一律 free function；类型仅为 plain data
+  记录（公有字段、零领域方法）或 RAII 资源句柄（仅所有权）。能不捆绑就不捆绑。
+- 【已定】反过早封装（ADR-0009）：物理量各为独立一等值，禁止 god object（ScfState 被否）；
+  SCF 驱动为 free function，各量独立局部、显式传递；ML 注入点即函数参数，签名即契约。
+- 【已定】分布数组不聚合（用户定）：buffer / 索引(T003) / 划分(T005) 三者**完全独立**作 free function
+  参数，不建聚合记录；一致性由 setup sizing + debug 校验 free function 保证，不靠捆绑。
+- 【已定】可Python化（ADR-0014，横切）：一切容器/接口须可 pybind11 **零拷贝**绑定
+  （Buffer→numpy buffer protocol、BufferView→strides、double/complex<double>→float64/complex128）；
+  lifetime 用 keep_alive/capsule 防悬垂；计算绑定 gil_scoped_release；语义目录映射 Python 子模块。
+- 【已定】类型创建审问协议（ADR-0010，强制门禁）：创建任何 class/struct 前先答 "what is what"——
+  ① 对象还是描述？② 可数还是单例？③ 静态还是动态、生命周期多长？④ 携带数据否（几何/索引 vs 物理场）？
+  ⑤ 管理内存否（若否无 RAII 行为，若是仅所有权）？⑥ 内存能否连续规整便于发 GPU、迭代是否 view/iterator
+  over 连续内存？⑦ 是否一种划分？⑧ 几个量是真构成对象还是仅被一起消费（后者不捆绑）？
+  逐类与用户协商命名；implementor 任务卡创建类型前须附本体档案。
+- RAII 一切资源；禁止裸 `new`/`delete`；禁止全局可变状态。
+- 错误处理提案：边界处异常 / 内部 `std::expected<T,E>`（GCC 13 可用）；不变量用 assert。
+- const 正确性：默认 const，可变性显式声明。
+- 头文件自包含（include-what-you-use）；禁止 `using namespace std;` 出现在头文件。
+- 注释只写 WHY（隐藏约束、不变量、反直觉行为）；公共 API 需简短 doc 注释。
+- host / device 代码物理分离；kernel 启动必须经统一封装（流、错误检查、launch 配置）。
+
+## 5. 数值约定【待议】
+- 内部单位：原子单位（Hartree / Bohr / 电子电荷=1）；换算只发生在 I/O 边界。
+- 默认双精度（float64）；混合精度必须立 ADR 并附误差分析。
+- 物理内核必须有解析参考测试（如自由电子气、谐振子、氢原子、均匀网格 Poisson）。
+
+## 6. 异构与混合编程【已定】
+- 【已定】实施顺序：CPU MPI 优先，GPU 按热点后置（ADR-0012，修订 ADR-0005 sequencing）。
+- 【已定】增量顺序（ADR-0017，修订 0012 sequencing）：Python-first 流程 → C++ kernels（无营养留
+  Python、开放 ML 注入）→ OpenMP/MPI → CUDA → 流程下沉 C++ face；避免不必要封装/抽象。
+- 【已定】自研薄抽象，不引入 Kokkos/SYCL 重框架（ADR-0005）；容器/布局第一天 GPU-friendly
+  （连续、G-fastest、pinned-ready、显式驻留），GPU 后置 = 加速非返工。
+- 【已定】混合层级：MPI（k 点 / 能带 / 实空间分组）+ OpenMP（主机线程）+ CUDA（设备，后置）。
+- 【已定】XC libxc（主机）；FFT FFTW（主机，主路径）/ cuFFT（设备，后置）；host↔device 显式同步。
+- 【已定】线代自研薄层 + OpenBLAS/LAPACK（主路径）/ cuBLAS/cuSOLVER（后置）（ADR-0007）。
+- 【已定】HPC 设计原则（用户提醒）：学习 legacy 可取 HPC 设计（内存连续、布局、plan 复用、批量）；
+  但 **kernel launch overhead 是性能大头** → 前期设计融合/批量/减少 launch（fusion-friendly 接口、
+  连续布局），后期 profiling 优化（"一半前期设计、一半后期高性能"）。
+- 显存预算：8 GB 上限，容器设计须支持分块与流式处理；禁止无界缓存。
+
+## 7. 测试与验收【部分已定】
+- 【已定】测试栈（用户定）：C++ **GoogleTest**；Python **pytest + 科学计算常用插件**（xdist 并行、
+  cov、benchmark 等）；Python 环境用 **module 里的 micromamba** 管理（pybind11/numpy/pytest/xdist…）。
+  Python 侧调试/测试经 pybind11 模块（ADR-0014）。
+- 每个任务卡交付必须附测试；构建 + 全部测试通过是验收前提。
+- 回归：关键物理量存 golden 参考值（含容差与来源说明）。
+- 编排者验收清单：契约符合 / 规范符合 / 测试充分 / 无越界（未触碰隔壁仓库、未引入未批准依赖）。
+
+## 8. 仓库管理【待议】
+- 提案：git init；`main` 受保护；短生命周期 `feat/*` / `fix/*` 分支；Conventional Commits。
+- ADR 门禁：架构变更必须先有被接受的 ADR。
+- 任务卡与验收记录入库（`docs/tasks/`），保证可追溯。
+- 【已定】依赖获取：apt 国内镜像（aliyun/TUNA/USTC）+ TUNA nvidia-cuda 镜像 WSL-Ubuntu
+  仓库（ADR-0006）；未打包依赖须 vendored + 锁版本 + 校验和 + ADR 批准；禁止直连国外源。
+
+## 9. 文档
+- ADR：一事一议，编号递增，状态（proposed / accepted / superseded）。
+- 本文件是规范唯一来源；与 ADR 冲突时以最新 accepted ADR 为准，并回写本文件。

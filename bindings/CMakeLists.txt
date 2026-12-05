@@ -1,0 +1,44 @@
+# ADR-0014：Python 面（pybind11 零拷贝绑定）。本目录只做绑定，不含内核语义实现。
+
+# Python 侧 comm 为 serial/mock（ADR-0014），故扩展只从 serial 构建产出：
+# MPI 构建下 CommunicationDomain 的默认构造要 MPI_Comm_rank，而 Python 进程没有 MPI_Init。
+if(ABK_HAS_MPI)
+  message(FATAL_ERROR
+    "ABK_BUILD_PYTHON=ON 需要 serial 构建（-DABK_HAS_MPI=OFF）："
+    "ADR-0014 规定 Python 侧通讯为 serial/mock，mpi4py 桥接后置。")
+endif()
+
+# Python / pybind11 都取自 micromamba 环境 abk-py（docs/env/05-python.md、docs/env/06-binding.md）。
+# 显式只把 pybind11 的 cmake 目录塞进去，不把整个 conda 前缀加进 CMAKE_PREFIX_PATH——
+# 否则 FFTW/libxc/OpenBLAS 可能被解析到 conda 的另一套库上。
+if(NOT Python_EXECUTABLE AND DEFINED ENV{CONDA_PREFIX} AND EXISTS "$ENV{CONDA_PREFIX}/bin/python")
+  set(Python_EXECUTABLE "$ENV{CONDA_PREFIX}/bin/python" CACHE FILEPATH "Python 解释器（abk-py 环境）")
+endif()
+find_package(Python 3.9 REQUIRED COMPONENTS Interpreter Development.Module)
+
+if(NOT pybind11_DIR AND DEFINED ENV{CONDA_PREFIX}
+   AND EXISTS "$ENV{CONDA_PREFIX}/share/cmake/pybind11")
+  set(pybind11_DIR "$ENV{CONDA_PREFIX}/share/cmake/pybind11" CACHE PATH "pybind11 cmake 包目录")
+endif()
+find_package(pybind11 CONFIG REQUIRED)
+
+# 一个扩展模块、四个 layer 各一个 TU（与 src/<layer>/ 同构）。
+pybind11_add_module(_core
+  module.cpp
+  core.cpp
+  geometry.cpp
+  parallel.cpp
+  pw.cpp)
+target_link_libraries(_core PRIVATE abacus_kernel::abacus_kernel)
+target_include_directories(_core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_options(_core PRIVATE -Wall -Wextra -Wpedantic -Werror)
+
+# 产物直接落到包目录 python/abk/，`import abk` 即可加载（源码树内的 *.so 已被 .gitignore 排除）。
+set_target_properties(_core PROPERTIES
+  LIBRARY_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/python/abk")
+
+# pytest 挂在 ctest 下：`ctest` 一并覆盖 Python 侧零拷贝/生命周期回归（RULES §7 测试栈）。
+add_test(NAME python_bindings
+         COMMAND ${Python_EXECUTABLE} -m pytest "${PROJECT_SOURCE_DIR}/tests/python" -q)
+set_tests_properties(python_bindings PROPERTIES
+  ENVIRONMENT "PYTHONPATH=${PROJECT_SOURCE_DIR}/python")

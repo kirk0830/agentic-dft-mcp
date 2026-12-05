@@ -1,0 +1,87 @@
+---
+# RULES §3 命名纪律 + RULES §2 静态检查。
+# 注意：最大长度 / 每段长度 / 下划线数 / 缩写合规 clang-tidy **无法**覆盖（LLVM 18 没有
+# Maximum*NameLength 这类键），由自研 lint 负责：tools/lint_naming.py
+# （见 docs/design/naming-lint.md）。此处只做大小写/前后缀与最小长度。
+Checks: >
+  -*,
+  readability-identifier-naming,
+  readability-identifier-length,
+  clang-diagnostic-*,
+  modernize-use-override,
+  bugprone-unused-return-value
+
+WarningsAsErrors: ''
+
+HeaderFilterRegex: '(include|src|bindings|tests)/.*\.(h|cpp)$'
+FormatStyle: file
+
+CheckOptions:
+  # --- 大小写与前后缀（RULES §3） ---
+  - key: readability-identifier-naming.NamespaceCase
+    value: lower_case
+  - key: readability-identifier-naming.ClassCase
+    value: CamelCase
+  - key: readability-identifier-naming.StructCase
+    value: CamelCase
+  - key: readability-identifier-naming.UnionCase
+    value: CamelCase
+  - key: readability-identifier-naming.EnumCase
+    value: CamelCase
+  - key: readability-identifier-naming.EnumConstantCase
+    value: UPPER_CASE
+  - key: readability-identifier-naming.TypeAliasCase
+    value: CamelCase
+  - key: readability-identifier-naming.TypedefCase
+    value: CamelCase
+  - key: readability-identifier-naming.TemplateParameterCase
+    value: CamelCase
+  - key: readability-identifier-naming.FunctionCase
+    value: lower_case
+  # 公共数据字段（plain data 记录）与局部变量 / 参数统一 snake_case
+  - key: readability-identifier-naming.MemberCase
+    value: lower_case
+  - key: readability-identifier-naming.PublicMemberCase
+    value: lower_case
+  - key: readability-identifier-naming.VariableCase
+    value: lower_case
+  - key: readability-identifier-naming.LocalVariableCase
+    value: lower_case
+  - key: readability-identifier-naming.ParameterCase
+    value: lower_case
+  - key: readability-identifier-naming.GlobalVariableCase
+    value: lower_case
+  - key: readability-identifier-naming.ConstexprVariableCase
+    value: UPPER_CASE
+  - key: readability-identifier-naming.StaticConstantCase
+    value: UPPER_CASE
+  # 私有成员尾单 `_`（RULES §3；不计入下划线数上限）
+  - key: readability-identifier-naming.PrivateMemberCase
+    value: lower_case
+  - key: readability-identifier-naming.PrivateMemberSuffix
+    value: '_'
+  # 宏禁止，唯一例外是 ABK_ 配置宏（RULES §3）
+  - key: readability-identifier-naming.MacroDefinitionCase
+    value: UPPER_CASE
+  - key: readability-identifier-naming.MacroDefinitionPrefix
+    value: 'ABK_'
+  # 注册短别名与短索引（docs/design/abbreviations.md 已登记）豁免最小长度
+  - key: readability-identifier-naming.VariableIgnoredRegexp
+    value: '^(cd|ig|ik|ib|ipol|ns|ng|nb|nk|npt|buf|vw|irank|nrank|ngrid|npol)$'
+
+  # --- 长度（RULES §3：最小长度 2，注册短索引 / 别名豁免） ---
+  # 注意：LLVM 18 的 readability-identifier-length 只查最小长度，没有最大长度选项；
+  # RULES §3 的总长 ≤32 / 每段 ≤16 / 下划线 ≤3 由 tools/lint_naming.py 覆盖，此处不假装覆盖。
+  # 忽略项按正则匹配（非字面量），故一律锚定，避免 "density" 之类的名字被子串意外豁免。
+  - key: readability-identifier-length.IgnoredVariableNames
+    value: '^(i|j|k|n|m|a|b|t|e|x|y|z|cd|ig|ik|ib|ns|ng|nb|nk|npt|buf|vw)$'
+  - key: readability-identifier-length.IgnoredParameterNames
+    value: '^(i|j|k|n|m|a|b|e|x|y|z)$'
+  - key: readability-identifier-length.IgnoredLoopCounterNames
+    value: '^(i|j|k|n)$'
+  - key: readability-identifier-length.MinimumVariableNameLength
+    value: 2
+  - key: readability-identifier-length.MinimumParameterNameLength
+    value: 2
+  - key: readability-identifier-length.MinimumLoopCounterNameLength
+    value: 1

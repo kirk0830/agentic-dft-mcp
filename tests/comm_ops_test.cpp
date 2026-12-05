@@ -1,0 +1,231 @@
+#include <complex>
+#include <cstddef>
+#include <cstdint>
+#include <gtest/gtest.h>
+#include <vector>
+
+#include "abk/parallel/comm_ops.h"
+#include "abk/parallel/communication_domain.h"
+
+namespace {
+
+// 期望的 Σ_{rank=0}^{n-1} (rank+1)。
+double expected_rank_sum(int nrank) {
+    const double rank_count = static_cast<double>(nrank);
+    return rank_count * (rank_count + 1.0) / 2.0;
+}
+
+TEST(CommOpsTest, AllreduceSumsAcrossRanks) {
+    const abk::CommunicationDomain cd;
+    const double base = static_cast<double>(cd.rank() + 1);
+    const std::vector<double> send = {base, 2.0 * base};
+    std::vector<double> recv(send.size(), 0.0);
+
+    abk::allreduce(cd, send.data(), recv.data(), send.size());
+
+    EXPECT_DOUBLE_EQ(recv[0], expected_rank_sum(cd.size()));
+    EXPECT_DOUBLE_EQ(recv[1], 2.0 * expected_rank_sum(cd.size()));
+}
+
+TEST(CommOpsTest, AllreduceWorksForComplexAndInteger) {
+    const abk::CommunicationDomain cd;
+    const std::complex<double> send_complex(1.0, static_cast<double>(cd.rank()));
+    std::complex<double> recv_complex(0.0, 0.0);
+    abk::allreduce(cd, &send_complex, &recv_complex, 1);
+    const double nrank = static_cast<double>(cd.size());
+    EXPECT_DOUBLE_EQ(recv_complex.real(), nrank);
+    EXPECT_DOUBLE_EQ(recv_complex.imag(), expected_rank_sum(cd.size()) - nrank);
+
+    const std::int32_t send_int = cd.rank() + 1;
+    std::int32_t recv_int = 0;
+    abk::allreduce(cd, &send_int, &recv_int, 1);
+    EXPECT_EQ(recv_int, static_cast<std::int32_t>(expected_rank_sum(cd.size())));
+}
+
+TEST(CommOpsTest, BcastDistributesRootData) {
+    const abk::CommunicationDomain cd;
+    std::vector<double> data = {0.0, 0.0, 0.0};
+    if (cd.rank() == 0) {
+        data = {1.5, -2.5, 3.5};
+    }
+
+    abk::bcast(cd, data.data(), data.size(), 0);
+
+    EXPECT_DOUBLE_EQ(data[0], 1.5);
+    EXPECT_DOUBLE_EQ(data[1], -2.5);
+    EXPECT_DOUBLE_EQ(data[2], 3.5);
+}
+
+TEST(CommOpsTest, ReduceSumsToRootOnly) {
+    const abk::CommunicationDomain cd;
+    const double send = static_cast<double>(cd.rank() + 1);
+    double recv = -1.0;
+
+    abk::reduce(cd, &send, &recv, 1, 0);
+
+    if (cd.rank() == 0) {
+        EXPECT_DOUBLE_EQ(recv, expected_rank_sum(cd.size()));
+    } else {
+        EXPECT_DOUBLE_EQ(recv, -1.0); // 非 root 的接收缓冲不得被修改
+    }
+}
+
+TEST(CommOpsTest, AllgathersOneValuePerRank) {
+    const abk::CommunicationDomain cd;
+    const std::int32_t send = static_cast<std::int32_t>(cd.rank()) * 10;
+    std::vector<std::int32_t> recv(static_cast<std::size_t>(cd.size()), -1);
+
+    abk::allgather(cd, &send, 1, recv.data());
+
+    for (int irank = 0; irank < cd.size(); ++irank) {
+        EXPECT_EQ(recv[static_cast<std::size_t>(irank)], irank * 10);
+    }
+}
+
+TEST(CommOpsTest, GathervCollectsVariableBlocks) {
+    const abk::CommunicationDomain cd;
+    const int nrank = cd.size();
+
+    std::vector<std::size_t> counts(static_cast<std::size_t>(nrank), 0);
+    std::vector<std::size_t> starts(static_cast<std::size_t>(nrank), 0);
+    std::size_t total = 0;
+    for (int irank = 0; irank < nrank; ++irank) {
+        counts[static_cast<std::size_t>(irank)] = static_cast<std::size_t>(irank) + 1;
+        starts[static_cast<std::size_t>(irank)] = total;
+        total += counts[static_cast<std::size_t>(irank)];
+    }
+
+    const std::size_t local = static_cast<std::size_t>(cd.rank()) + 1;
+    std::vector<std::int32_t> send(local, 0);
+    for (std::size_t idx = 0; idx < local; ++idx) {
+        send[idx] = cd.rank() * 100 + static_cast<std::int32_t>(idx);
+    }
+    std::vector<std::int32_t> recv(total, -1);
+
+    abk::gatherv(cd, send.data(), send.size(), recv.data(), counts.data(), starts.data(), 0);
+
+    if (cd.rank() == 0) {
+        for (int irank = 0; irank < nrank; ++irank) {
+            for (std::size_t idx = 0; idx < counts[static_cast<std::size_t>(irank)]; ++idx) {
+                EXPECT_EQ(recv[starts[static_cast<std::size_t>(irank)] + idx],
+                          irank * 100 + static_cast<std::int32_t>(idx));
+            }
+        }
+    }
+}
+
+TEST(CommOpsTest, AlltoallvExchangesPerRankBlocks) {
+    const abk::CommunicationDomain cd;
+    const int nrank = cd.size();
+    const std::size_t width = static_cast<std::size_t>(nrank);
+
+    // 给 rank jrank 发 (jrank+1) 个元素，值 = my_rank*10 + jrank（模拟倒↔实转置分块）。
+    std::vector<std::size_t> send_count(width, 0);
+    std::vector<std::size_t> send_start(width, 0);
+    std::size_t cursor = 0;
+    for (int jrank = 0; jrank < nrank; ++jrank) {
+        send_count[static_cast<std::size_t>(jrank)] = static_cast<std::size_t>(jrank) + 1;
+        send_start[static_cast<std::size_t>(jrank)] = cursor;
+        cursor += send_count[static_cast<std::size_t>(jrank)];
+    }
+    std::vector<double> send(cursor, 0.0);
+    for (int jrank = 0; jrank < nrank; ++jrank) {
+        for (std::size_t idx = 0; idx < send_count[static_cast<std::size_t>(jrank)]; ++idx) {
+            send[send_start[static_cast<std::size_t>(jrank)] + idx] = cd.rank() * 10.0 + jrank;
+        }
+    }
+
+    // 来自 rank irank 的块长度为 my_rank+1。
+    std::vector<std::size_t> recv_count(width, 0);
+    std::vector<std::size_t> recv_start(width, 0);
+    std::size_t received = 0;
+    for (int irank = 0; irank < nrank; ++irank) {
+        recv_count[static_cast<std::size_t>(irank)] = static_cast<std::size_t>(cd.rank()) + 1;
+        recv_start[static_cast<std::size_t>(irank)] = received;
+        received += recv_count[static_cast<std::size_t>(irank)];
+    }
+    std::vector<double> recv(received, -1.0);
+
+    abk::alltoallv(cd, send.data(), send_count.data(), send_start.data(), recv.data(),
+                   recv_count.data(), recv_start.data());
+
+    for (int irank = 0; irank < nrank; ++irank) {
+        for (std::size_t idx = 0; idx < recv_count[static_cast<std::size_t>(irank)]; ++idx) {
+            EXPECT_DOUBLE_EQ(recv[recv_start[static_cast<std::size_t>(irank)] + idx],
+                             irank * 10.0 + cd.rank());
+        }
+    }
+}
+
+TEST(CommOpsTest, BarrierReturns) {
+    const abk::CommunicationDomain cd;
+    abk::barrier(cd);
+    abk::barrier(cd);
+    SUCCEED();
+}
+
+TEST(CommOpsTest, IsendIrecvRoundTripBetweenNeighbours) {
+    const abk::CommunicationDomain cd;
+    if (cd.size() < 2) {
+        GTEST_SKIP() << "非阻塞 send/recv 需要 ≥2 rank（mpirun -n 2）";
+    }
+    const int nrank = cd.size();
+    const int me = cd.rank();
+    const int next_rank = (me + 1) % nrank;
+    const int back_rank = (me + nrank - 1) % nrank;
+
+    const std::vector<double> send = {static_cast<double>(me), 2.0 * me};
+    std::vector<double> recv(2, -1.0);
+
+    abk::MpiRequest send_request = abk::isend(cd, send.data(), send.size(), next_rank, 7);
+    abk::MpiRequest recv_request = abk::irecv(cd, recv.data(), recv.size(), back_rank, 7);
+    EXPECT_TRUE(send_request.is_active());
+    EXPECT_TRUE(recv_request.is_active());
+
+    send_request.wait();
+    recv_request.wait();
+    EXPECT_FALSE(send_request.is_active());
+    EXPECT_FALSE(recv_request.is_active());
+
+    EXPECT_DOUBLE_EQ(recv[0], static_cast<double>(back_rank));
+    EXPECT_DOUBLE_EQ(recv[1], 2.0 * back_rank);
+}
+
+TEST(CommOpsTest, RequestDestructorWaitsForCompletion) {
+    const abk::CommunicationDomain cd;
+    if (cd.size() < 2) {
+        GTEST_SKIP() << "非阻塞 send/recv 需要 ≥2 rank（mpirun -n 2）";
+    }
+    const int nrank = cd.size();
+    const int me = cd.rank();
+    const int next_rank = (me + 1) % nrank;
+    const int back_rank = (me + nrank - 1) % nrank;
+
+    const std::vector<std::int32_t> send = {me * 3};
+    std::vector<std::int32_t> recv = {-1};
+    {
+        // 不显式 wait：靠 MpiRequest 析构保证在飞请求完成（防悬挂）。
+        abk::MpiRequest send_request = abk::isend(cd, send.data(), send.size(), next_rank, 11);
+        abk::MpiRequest recv_request = abk::irecv(cd, recv.data(), recv.size(), back_rank, 11);
+    }
+    EXPECT_EQ(recv[0], back_rank * 3);
+}
+
+TEST(CommOpsTest, MockRequestsCompleteImmediately) {
+#ifndef ABK_HAS_MPI
+    // mock 构建无 MPI：非阻塞原语立即完成、句柄为空，且重复 wait 安全。
+    const abk::CommunicationDomain cd;
+    std::vector<double> data = {1.0};
+    abk::MpiRequest send_request = abk::isend(cd, data.data(), data.size(), 0, 3);
+    abk::MpiRequest recv_request = abk::irecv(cd, data.data(), data.size(), 0, 3);
+    EXPECT_FALSE(send_request.is_active());
+    EXPECT_FALSE(recv_request.is_active());
+    send_request.wait();
+    send_request.wait();
+    SUCCEED();
+#else
+    GTEST_SKIP() << "MPI 构建下请求由 MPI 管理，不覆盖 mock 分支";
+#endif
+}
+
+} // namespace

@@ -1,0 +1,28 @@
+# 构建目录
+build/
+build-*/
+
+# CMake / 工具缓存
+CMakeCache.txt
+CMakeFiles/
+compile_commands.json
+.cache/
+
+# Python 测试产物（pytest / coverage / benchmark）
+__pycache__/
+.pytest_cache/
+.benchmarks/
+.coverage
+
+# 编译产物（pybind11 扩展等，由 cmake 重建，不入 git）
+*.so
+*.o
+*.a
+*.dylib
+*.pyc
+*.egg-info/
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+*.swp

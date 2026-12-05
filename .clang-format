@@ -1,0 +1,25 @@
+---
+# RULES §2：LLVM 基线，4 空格缩进，100 列。
+Language: Cpp
+BasedOnStyle: LLVM
+IndentWidth: 4
+ColumnLimit: 100
+TabWidth: 4
+UseTab: Never
+# 头文件按块排序，块内字典序；本仓库头文件自包含（RULES §4）。
+IncludeBlocks: Regroup
+IncludeCategories:
+  - Regex: '^<.*>'
+    Priority: 1
+  - Regex: '^"abk/.*'
+    Priority: 2
+  - Regex: '^".*'
+    Priority: 3
+SortIncludes: CaseSensitive
+AccessModifierOffset: -4
+AllowShortFunctionsOnASingleLine: Empty
+AlwaysBreakTemplateDeclarations: Yes
+BreakBeforeBraces: Attach
+PointerAlignment: Left
+Standard: c++20
+...

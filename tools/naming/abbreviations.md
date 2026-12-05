@@ -1,0 +1,108 @@
+# 缩写注册表（Abbreviation Registry）
+
+政策（RULES §3，已定）：**严格注册表**——仅本表登记的缩写可用；未登记禁用；新缩写经讨论登记。
+防碰撞：一个缩写只能有一个语义；不同语义必须用不同缩写。物理量缩写须与单位/强类型协调（RULES §5）。
+
+状态：种子已用户批准（按编排者推荐），全部**已登记**。大小写形式：snake_case 变量中用小写；
+PascalCase 类型中缩写按词（首字母大写，其余小写，如 Fft/Xc/Pw）。
+
+## 登记格式
+| 缩写 | 全称 | 语义 / 适用语境 | 状态 | 备注 |
+|---|---|---|---|---|
+
+## 种子（提案，待批）
+| 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
+|---|---|---|---|---|
+| loc | local | 局部（本 rank / 本进程） | 已登记 | 用户举例 |
+| glb | global | 全局 | 已登记 | 用户举例 |
+| pw | planewave | 平面波（索引空间） | 已登记 | |
+| fft | fast Fourier transform | 快速傅里叶变换 | 已登记 | |
+| xc | exchange-correlation | 交换关联 | 已登记 | |
+| pp | pseudopotential | 赝势 | 已登记 | |
+| mpi | message passing interface | MPI 并行 | 已登记 | |
+| gpu | graphics processing unit | 设备 | 已登记 | |
+| cpu | central processing unit | 主机 | 已登记 | |
+| scf | self-consistent field | 自洽场 | 已登记 | |
+| dft | density functional theory | 密度泛函理论 | 已登记 | |
+| ks | Kohn-Sham | Kohn-Sham | 已登记 | |
+| lda | local density approximation | 局域密度近似 | 已登记 | |
+| gga | generalized gradient approximation | 广义梯度近似 | 已登记 | |
+| idx | index | 索引 | 已登记 | |
+| ig | G index | 平面波（G）局部索引 | 已登记 | 循环短名豁免最小长度 |
+| ik | k index | k 点索引 | 已登记 | 同上 |
+| ib | band index | 能带索引 | 已登记 | 同上 |
+| ipol | spin component index | 自旋分量索引 | 已登记 | |
+| i | loop index | 循环变量（最内层原变量索引） | 已登记 | wave-1/04 补登：任务卡明列的最小长度豁免短索引 |
+| j | loop index | 循环变量（第二层原变量索引） | 已登记 | 同上，与 i 成对 |
+| ng | number of G | 平面波数 | 已登记 | |
+| nb | number of bands | 能带数 | 已登记 | |
+| nk | number of k | k 点数 | 已登记 | |
+| ns | number of sticks | stick（z-pencil）数 | 已登记 | |
+| cd | CommunicationDomain | 通讯域句柄实例短别名 | 已登记 | 类型全称自解释，实例可短 |
+| irank | rank index | rank 索引 | 已登记 | 用户 pseudocode 风格 |
+| nrank | number of ranks | rank 数 | 已登记 | |
+| buf | Buffer | 存储 buffer 实例短别名 | 已登记 | 类型全称自解释 |
+| vw | BufferView | 视图实例短别名 | 已登记 | 类型全称自解释 |
+| ngrid | grid dimensions | 实空间网格维度（per-axis） | 已登记 | 碰撞裁定：维度 |
+| npt | number of points | 实空间点数 | 已登记 | 碰撞裁定：点数 |
+| npol | number of spinor polarizations | 旋量分量数（波函数 spinor 维：二分量=2，共线/标量=1） | 已登记 | 与 ipol 呼应；**≠ nspin**（用户纠正：npol 是波函数旋量维，nspin 是自旋通道/密度分量数） |
+| nspin | number of spin channels | 自旋通道数 / 密度分量数（LDA=1、共线 LSDA=2、非共线=4：电荷+3 磁化） | 已登记 | 用户纠正补登：与 npol 严格区分；共线 nspin=1/2 时 npol=1，二分量 nspin=4 时 npol=2 |
+| ispin | spin channel index | 自旋通道索引（0..nspin−1） | 已登记 | 与 nspin 呼应；区别于 ipol（旋量分量索引 0..npol−1） |
+| uks | unrestricted Kohn-Sham | 非限制 KS 标志（自旋极化，上下势不同） | 已登记 | 用户纠正：**UKS ≠ 破缺时间反演**；独立于 npol/nspin 的开关 |
+| wfc | wavefunction (coefficients) | 波函数（系数） | 已登记 | calc_rho_from_wfc 用 |
+| len | length | 长度 | 已登记 | 批登记（用户批准） |
+| cart | cartesian | 笛卡尔 | 已登记 | 批登记 |
+| comm | communicator | 通讯体/通信 | 已登记 | 批登记 |
+| recv | receive | 接收 | 已登记 | 批登记 |
+| send | send | 发送 | 已登记 | 批登记 |
+| src | source | 源 | 已登记 | 批登记 |
+| dst | destination | 目的 | 已登记 | 批登记；dest 统一改 dst |
+| acc | accumulate | 累积 | 已登记 | 批登记 |
+| rhs | right-hand side | 右端 | 已登记 | 批登记 |
+| lhs | left-hand side | 左端 | 已登记 | 批登记 |
+| argc | argument count | C main 参数个数 | 已登记 | 批登记 |
+| argv | argument vector | C main 参数数组 | 已登记 | 批登记 |
+| gk2 | (G+k)² 模方 | 动能模方 | 已登记 | 物理符号；全称列避免竖线防 lint 分列错位 |
+| rho | ρ | 电荷密度 | 已登记 | 物理符号（登记而非 NOLINT） |
+| psi | ψ | 波函数 | 已登记 | 物理符号 |
+| vxc | v_xc | XC 势 | 已登记 | 物理符号 |
+| vh | v_H | Hartree 势 | 已登记 | 物理符号 |
+| vloc | v_loc | 局域势 | 已登记 | 物理符号 |
+| exc | e_xc | XC 能量 | 已登记 | 物理符号 |
+| evals | eigenvalues | 本征值 | 已登记 | 批登记 |
+| occ | occupations | 占据数 | 已登记 | 批登记 |
+| dim | dimension | 维度 | 已登记 | 批登记；idim 统一改 dim |
+| g | G (reciprocal lattice vector) | 倒格矢符号 | 已登记 | 批2 |
+| k | k (k-point) | k 点符号 | 已登记 | 批2 |
+| ngmax | max number of G | 最大 G 数 | 已登记 | 批2 |
+| nplane | number of planes | z 平面数 | 已登记 | 批2 |
+| stick | stick (z-pencil) | z-pencil 棒 | 已登记 | 批2 |
+| isend | nonblocking send | 非阻塞发送 | 已登记 | 批2 |
+| irecv | nonblocking receive | 非阻塞接收 | 已登记 | 批2 |
+| span | span | C++20 `std::span` 视图（`shape_span`/`stride_span` 等续接量） | 已登记 | 批3：wave-2 绑定层补登；标准库类型名，非缩写缩写化；与 BufferView 语义不冲突（后者是自研 T007） |
+| ir | irreducible | 不可约（ir-k = 不可约 k 点，`calc_ir_kpoints` / `nk` 对照 `nk_full`） | 已登记 | 批4：wave-2/18 对称约化；2 字母为最小长度豁免项（与 `ik` 组合成 `ir_k`） |
+| ops | operations | 操作（`symmetry_ops` = 空间群操作集合） | 已登记 | 批4：wave-2/18；只作 `symmetry_ops` 的段，不单独当变量名 |
+| symprec | symmetry precision | 对称性探测容差（spglib 参数，长度单位） | 已登记 | 批4：wave-2/18；沿用 spglib 官方参数名，不自造 `tolerance` 以免与网格容差混淆 |
+| dual | dual | 对偶（`dual_rotation` = 对偶变换 `R^{-T}`，作用在倒格矢/k 上） | 已登记 | 批4：wave-2/18；与 `reciprocal`（倒格基矢本身）区分 |
+| tol | tolerance | 数值容差（浮点/匹配判定） | 已登记 | 批4：wave-2/18；与 `symprec`（物理对称容差）严格区分：`tol` 只吸收舍入 |
+| hpsi | Hamiltonian applied to psi (Hψ) | 矩阵自由算符作用（动能逐 G 对角乘 + 势 FFT 实空间乘 + KB 投影子 GEMV），不存 ng×ng 稠密 H | 已登记 | 批5：wave-2/21 GPU hpsi；RULES §3 业内通用名优先（非自造 apply_hamiltonian）；与 `psi`（波函数）呼应；子代理正确未自行登记，编排者补登 |
+
+## 改名待执行 → 已执行（wave-1/03 完成）
+- idim → dim、dest → dst 已由 wave-1/03 落地；ie 在其代码中本不存在（用 idx）。
+- 物理符号已登记，lint 不再报；不用 NOLINT 掩盖。
+- wave-1/03 另为 lint 做的语义不变重命名：gk2→kinetic、live_count→alive_count、n→rank_count、
+  peer/prev→next_rank/back_rank、b→b_cart、g1/g2→g_cart1/g_cart2、g_plus_k→g_shifted、
+  good→intact、too_small→narrow_buf（已认可）。
+
+## 碰撞裁定（已决，用户按推荐批准）
+- 网格维度 = `ngrid`（per-axis ngrid_x/y/z 或 ngrid[3]）；实空间点数 = `npt`。不再用 nr 指两者。
+- stick 数 = `ns`；**旋量分量数 = `npol`**（波函数 spinor 维，与 ipol 呼应）；**自旋通道数 = `nspin`**（密度分量，与 ispin 呼应）。
+  二者严格区分（用户纠正）：共线 nspin=1/2 → npol=1；二分量非共线 nspin=4 → npol=2。`uks` 是独立的自旋极化标志（≠时间反演破缺）。
+  **wave-2/10 曾误把 occupation 的 nspin 改名 npol，需回退**（nspin 本就正确）。
+- 其它新增缩写登记前须查本表防碰撞。
+
+## 豁免登记（naming-exemptions）
+硬上限/最小长度/缩写合规的人工豁免在此登记（或独立文件），格式：
+| 标识符 | 违反条目 | 理由 | 批准人 | 日期 |
+|---|---|---|---|---|
+代码中对应 `// NOLINT(具体check)` + 理由注释。豁免须人工评审批准，不得自动放行。

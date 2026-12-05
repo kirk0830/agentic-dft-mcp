@@ -1,0 +1,43 @@
+include(GoogleTest)
+
+# 测试入口共享 main：MPI 构建下负责 MPI_Init/MPI_Finalize（CommunicationDomain 的前置条件）。
+add_library(abk_test_main STATIC test_main.cpp)
+target_link_libraries(abk_test_main PUBLIC GTest::gtest abacus_kernel::abacus_kernel)
+target_compile_options(abk_test_main PRIVATE -Wall -Wextra -Wpedantic -Werror)
+
+# 统一注册：单进程（gtest_discover_tests）+ MPI 构建下 2 rank 重跑同一二进制。
+# 用例自身按 CommunicationDomain::size() 自适应，故同一份代码在 1/2 rank 下都成立。
+function(abk_add_unit_test name)
+  add_executable(${name} ${name}.cpp)
+  target_link_libraries(${name} PRIVATE abk_test_main)
+  target_compile_options(${name} PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  gtest_discover_tests(${name})
+  if(ABK_HAS_MPI)
+    add_test(NAME ${name}_mpi2
+             COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 ${MPIEXEC_PREFLAGS}
+                     $<TARGET_FILE:${name}> ${MPIEXEC_POSTFLAGS})
+    # 用户前缀里的 OpenMPI 会尝试加载未安装的 fabric 组件并打印告警（仅提示，不影响运行）。
+    set_tests_properties(${name}_mpi2 PROPERTIES
+      ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+  endif()
+endfunction()
+
+abk_add_unit_test(kernel_info_test)
+abk_add_unit_test(buffer_test)
+abk_add_unit_test(partition_scheme_test)
+abk_add_unit_test(planewave_mapping_test)
+abk_add_unit_test(fft_grid_rank_partition_test)
+abk_add_unit_test(communication_domain_test)
+abk_add_unit_test(comm_ops_test)
+abk_add_unit_test(fft_transpose_test)
+# 转置测试含 Python wave-2/22 转置的基准对照（tests/data/fft_transpose，见其 README）。
+target_compile_definitions(fft_transpose_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：覆盖多段 z 切分与“零棒 rank”退化路径。
+  add_test(NAME fft_transpose_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:fft_transpose_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(fft_transpose_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+endif()

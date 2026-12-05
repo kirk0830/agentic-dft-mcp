@@ -1,0 +1,202 @@
+"""势能 kernel：Hartree、LDA-PZ 交换关联、UPF 局域势（numpy 参考实现，ADR-0017 step2/3）。
+
+全部输入输出为**内部单位**（Hartree / Bohr，RULES §5）；UPF 能量量的 Ry→Hartree 换算已在
+I/O 边界（``abk.io.read_upf``）完成，本模块不做任何单位换算。
+
+约定（与 :mod:`abk.scf.planewave` 一致）：``ρ(G) = (1/volume)∫ρ(r)e^{-iG·r}dr``，
+``V(r) = Σ_G V(G)e^{iG·r}``，故 ``vh(G) = 4πρ(G)/|G|²``。
+"""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+from .bessel import calc_radial_bessel_transform
+
+#: Perdew-Zunger (1981) 对 Ceperley-Alder 均匀电子气相关能的参数化（Hartree，e²=1）。
+_PZ_A = 0.0311
+_PZ_B = -0.048
+_PZ_C = 0.0020
+_PZ_D = -0.0116
+_PZ_GAMMA = -0.1423
+_PZ_BETA1 = 1.0529
+_PZ_BETA2 = 0.3334
+
+
+def calc_structure_factor(g_cart, atom_positions):
+    """结构因子 ``S(G) = Σ_a e^{-iG·R_a}``（离子位置，Bohr）。
+
+    Args
+        g_cart: (npt, 3) 倒格矢（Bohr⁻¹）。
+        atom_positions: (natom, 3) 笛卡尔坐标（Bohr）。
+
+    Returns
+        (npt,) complex128。``G = 0`` 处取 ``natom``（实数）。
+    """
+    vectors = np.asarray(g_cart, dtype=np.float64)
+    positions = np.asarray(atom_positions, dtype=np.float64)
+    if positions.ndim != 2 or positions.shape[1] != 3:
+        raise ValueError(f"atom_positions must be (natom, 3), got {positions.shape}")
+    return np.exp(-1j * (vectors @ positions.T)).sum(axis=1)
+
+
+def calc_vhartree(rho_g, g2):
+    """Hartree 势 ``vh(G) = 4πρ(G)/|G|²``（Hartree）；``G = 0`` 分量取 0。
+
+    ``G = 0`` 的置零即"中性化"：周期体系里电子与补偿正电荷背景的 ``G = 0`` 库仑项精确抵消，
+    保留它会让 ``1/G²`` 发散。周期性由 FFT 网格隐式承担，不需要额外处理。
+
+    Args
+        rho_g: (npt,) 密度倒空间系数（``fft_grid_to_g`` 的输出）。
+        g2: (npt,) ``|G|²``（Bohr⁻²）。
+
+    Returns
+        (npt,) complex128 的 ``vh_G``。
+    """
+    density_g = np.asarray(rho_g)
+    squared = np.asarray(g2, dtype=np.float64)
+    vh_g = np.zeros_like(density_g, dtype=np.complex128)
+    nonzero = squared > 0.0
+    vh_g[nonzero] = 4.0 * np.pi * density_g[nonzero] / squared[nonzero]
+    return vh_g
+
+
+def calc_exc_vxc_lda_pz(rho_grid):
+    """LDA（Perdew-Zunger 1981 参数化）的 ``ε_xc`` 与 ``v_xc``，逐点解析。
+
+    Args
+        rho_grid: 实空间密度网格（Bohr⁻³）。
+
+    Returns
+        ``(exc_grid, vxc_grid)``：每粒子交换关联能（Hartree/电子）与交换关联势（Hartree）。
+        密度低于 ``1e-14`` 的点（真空）取 0，避免 ``rs -> ∞``。
+
+    交换：``εx = -(3/4)(3/π)^{1/3} ρ^{1/3}``、``vx = (4/3)εx``。
+    相关（PZ）：``rs < 1`` 用 ``A ln rs + B + C rs ln rs + D rs``，``rs ≥ 1`` 用
+    ``γ/(1 + β1√rs + β2 rs)``；``v_c = ε_c - (rs/3) dε_c/drs`` 的等价闭式（见代码）。
+    调用方负责 :math:`E_{xc} = ∫ρ ε_{xc} dr`（不是 ``∫ρ v_xc``）。
+    """
+    density = np.asarray(rho_grid, dtype=np.float64)
+    exc_grid = np.zeros_like(density)
+    vxc_grid = np.zeros_like(density)
+
+    occupied = density > 1e-14
+    rho = density[occupied]
+    if rho.size == 0:
+        return exc_grid, vxc_grid
+
+    rs = (3.0 / (4.0 * np.pi * rho)) ** (1.0 / 3.0)
+
+    # 交换（LDA，均匀电子气）
+    exchange_energy = -0.75 * (3.0 / np.pi) ** (1.0 / 3.0) * rho ** (1.0 / 3.0)
+    exchange_potential = 4.0 / 3.0 * exchange_energy
+
+    correlation_energy = np.empty_like(rho)
+    correlation_potential = np.empty_like(rho)
+    sqrt_rs = np.sqrt(rs)
+
+    low = rs < 1.0
+    if np.any(low):
+        rs_low = rs[low]
+        log_rs = np.log(rs_low)
+        correlation_energy[low] = (
+            _PZ_A * log_rs + _PZ_B + _PZ_C * rs_low * log_rs + _PZ_D * rs_low
+        )
+        correlation_potential[low] = (
+            _PZ_A * log_rs
+            + (_PZ_B - _PZ_A / 3.0)
+            + (2.0 / 3.0) * _PZ_C * rs_low * log_rs
+            + (2.0 * _PZ_D - _PZ_C) / 3.0 * rs_low
+        )
+    high = ~low
+    if np.any(high):
+        sqrt_high = sqrt_rs[high]
+        denominator = 1.0 + _PZ_BETA1 * sqrt_high + _PZ_BETA2 * rs[high]
+        energy_high = _PZ_GAMMA / denominator
+        correlation_energy[high] = energy_high
+        numerator = 1.0 + (7.0 / 6.0) * _PZ_BETA1 * sqrt_high + (4.0 / 3.0) * _PZ_BETA2 * rs[high]
+        correlation_potential[high] = energy_high * numerator / denominator
+
+    exc_grid[occupied] = exchange_energy + correlation_energy
+    vxc_grid[occupied] = exchange_potential + correlation_potential
+    return exc_grid, vxc_grid
+
+
+def _erf_grid(values):
+    """``erf`` 逐点求值：标准库 ``math.erf`` 向量化（本层不引入 scipy 依赖）。"""
+    data = np.asarray(values, dtype=np.float64)
+    function = np.fromiter(
+        (math.erf(value) for value in data.ravel()), dtype=np.float64, count=data.size
+    )
+    return function.reshape(data.shape)
+
+
+def calc_vloc(g_cart, structure_factor, mesh_r, mesh_rab, local_radial, volume, z_valence):
+    """UPF 局域赝势在倒空间的值（**长程 ``−Z/r`` 尾巴解析扣除**，含 ``G = 0`` 分量）。
+
+    赝势局域项的尾部是裸库仑 ``V_loc(r) = −Z/r``（远大于芯半径处严格成立，本赝势到
+    ``r_max ≈ 100.6`` Bohr 仍如此），直接对表做 ``j₀`` 变换是**条件收敛**的：``∫₀^{r_max}``
+    的截断振荡主导小 ``G`` 分量，价电子因此被过束缚。做法是减去已知长程项
+    ``Z·erf(r)/r`` 再解析加回其傅里叶变换（``r → ∞`` 时 ``aux1`` 指数衰减）：
+
+        aux1(r)  = r·V_loc(r) + Z·erf(r)
+        I(G)     = ∫ aux1(r)·sin(Gr)/G dr = ∫ aux1(r)·r·j₀(Gr) dr      (G ≠ 0)
+        V_loc(G) = S(G)·(4π/Ω)·[I(G) − Z·exp(−G²/4)/G²]
+
+    ``erf`` 的自变量是裸 ``r``（Bohr），参数 1 是纯数值技巧（减去与加回精确对消，结果与之
+    无关）；它**不是** :func:`abk.scf.ewald.calc_ewald_energy` 的收敛参数 ``α``，两者不可统一。
+
+    ``G = 0`` 分量是短程势的全空间平均（文献记作 α_Z）：
+
+        V_loc(0) = S(0)·(4π/Ω)·∫[r²·V_loc(r) + Z·r] dr
+
+    有限（``−Z/r`` 的 ``∫r²V dr`` 与 ``+Z·r`` 精确对消）。它必须留在哈密顿量里：那是所有
+    ``G`` 的常数平移（本征值整体偏移 ``V_loc(0)``，电荷密度不变），对应的能量由调用方按
+    含 ``G = 0`` 分量的 ``⟨ρ(G), V_loc(G)⟩`` 一致计入。库仑 ``G = 0`` 发散由背景中性化吸收
+    （Hartree ``G = 0`` 置零 + Ewald 背景项），**不**在此处加发散项。
+
+    径向积分直接用 UPF 自带网格与权重（``Σ f(r_i)·rab_i``，见 docs/design/upf-parser.md §5），
+    不插值；``j₀`` 的第二个 ``r`` 就是 UPF 表的 ``r`` 测度。
+
+    Args
+        g_cart: (npt, 3) 倒格矢（Bohr⁻¹）。
+        structure_factor: (npt,) ``S(G)``（:func:`calc_structure_factor` 的输出，**单位权重**；
+            Ewald 的电荷权重结构因子是另一个量，见 :mod:`abk.scf.ewald`）。
+        mesh_r / mesh_rab: (nmesh,) 赝势径向网格与积分权重（Bohr）。
+        local_radial: (nmesh,) ``V_loc(r)``（**Hartree**，``read_upf`` 已换算）。
+        volume: 晶胞体积（Bohr³）。
+        z_valence: 赝势价电子数 ``Z``（Hartree 下 ``e² = 1``，即长程项 ``−Z/r`` 的系数；
+            ``read_upf(...)["header"]["z_valence"]``）。单物种假设下所有原子同一个 ``Z``。
+
+    Returns
+        (npt,) complex128 的 ``V_loc(G)``（``G = 0`` 分量有限，见上）。
+    """
+    vectors = np.asarray(g_cart, dtype=np.float64)
+    g_norm = np.linalg.norm(vectors, axis=1)
+    radial = np.asarray(mesh_r, dtype=np.float64)
+    weights = np.asarray(mesh_rab, dtype=np.float64)
+    local = np.asarray(local_radial, dtype=np.float64)
+    if not (radial.shape == weights.shape == local.shape):
+        raise ValueError("mesh_r, mesh_rab and local_radial must share one shape")
+    charge = float(z_valence)
+    if charge < 0.0:
+        raise ValueError(f"z_valence must be non-negative, got {charge}")
+
+    # 短程化：r·V + Z·erf(r) 在 r 大于芯半径后指数衰减到 0，把 −Z/r 的条件收敛换成良态积分。
+    short_range = radial * local + charge * _erf_grid(radial)
+    # 1/G·∫r·V·sin(Gr)dr = ∫(r·V)·r·j₀(Gr)dr —— r² 已吸收进 r·V，测度不再乘 r²。
+    radial_sum = calc_radial_bessel_transform(short_range * radial * weights, radial, 0, g_norm)
+
+    # 加回 Z·erf(r)/r 的解析傅里叶变换（erf 参数 1 ⇒ exp(−G²/4)/G²）。
+    form_factor = radial_sum.copy()
+    nonzero = g_norm > 0.0
+    form_factor[nonzero] -= charge * np.exp(-0.25 * g_norm[nonzero] ** 2) / g_norm[nonzero] ** 2
+    # G = 0：短程平均 (4π/Ω)∫(r²V + Z r)dr（有限，见 docstring）。
+    form_factor[~nonzero] = float(np.sum(radial * (radial * local + charge) * weights))
+
+    vloc_g = (4.0 * np.pi / volume) * form_factor * np.asarray(
+        structure_factor, dtype=np.complex128
+    )
+    return vloc_g
