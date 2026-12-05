@@ -23,6 +23,7 @@ kernel 清单（全部 free function，独立数组参数，可单独测试或�
 :func:`calc_vloc`             UPF 局域势（长尾解析扣除 + G=0，× 结构因子）
 :func:`calc_ewald_energy`     离子-离子 Ewald 能（四项配对，α 无关）
 :func:`calc_kb_operator`      Kleinman-Bylander 非局域算符（DIJ + r×β 的 FT）
+:func:`hpsi`                  哈密顿量作用 Hψ（矩阵自由：动能 + 局域势 + KB，numpy）
 :func:`calc_rho_from_wfc`     从波函数累积密度
 :func:`calc_rho_from_atomic`  原子赝密度叠加的初始猜测
 :func:`calc_rho_from_core`    NLCC 芯密度叠加（ρ_core(G)，只进 XC）
@@ -56,6 +57,14 @@ from .forces import (
     calc_forces,
 )
 from .input import BOHR_PER_ANGSTROM, HARTREE_TO_EV, prepare_input, read_input
+from .hamiltonian import (
+    calc_kb_factorization,
+    hpsi,
+    hpsi_kb,
+    hpsi_kinetic,
+    hpsi_potential,
+    hpsi_vloc_vh_vxc,
+)
 from .kpoints import enumerate_kpoints
 from .linear_algebra import diagonalize
 from .stress import calc_strain_tensor, calc_strained_geometry, calc_stress
@@ -94,6 +103,7 @@ __all__ = [
     "calc_force_nonlocal",
     "calc_forces",
     "calc_ir_kpoints",
+    "calc_kb_factorization",
     "calc_kb_operator",
     "calc_kinetic",
     "calc_occ_fermi_entropy",
@@ -116,6 +126,11 @@ __all__ = [
     "enumerate_planewaves_at_k",
     "fft_g_to_grid",
     "fft_grid_to_g",
+    "hpsi",
+    "hpsi_kb",
+    "hpsi_kinetic",
+    "hpsi_potential",
+    "hpsi_vloc_vh_vxc",
     "mix_linear",
     "mix_pulay",
     "mix_rho",
