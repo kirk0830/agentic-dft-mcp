@@ -172,3 +172,11 @@ if(ABK_HAS_MPI)
   set_tests_properties(hpsi_test_mpi4 PROPERTIES
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
 endif()
+
+# 广义厄米本征原语（diagonalize，LAPACK zhegv/zheev 薄封装；ADR-0023 禁 ng×ng、ADR-0019
+# 工作区调用方预分配）：含对 Python `abk.scf.linear_algebra.diagonalize` 的基准对照（evals 逐元素
+# + 相位/简并无关判据：逐列残差、evecs† S evecs = I、简并子空间投影器）、正定护栏、形状守卫、
+# 「只读上三角」、热路径零分配探针与工作区复用哨兵（tests/data/diagonalize，见其 README）。
+abk_add_unit_test(linear_algebra_test)
+target_compile_definitions(linear_algebra_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")

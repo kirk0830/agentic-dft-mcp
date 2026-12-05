@@ -1,0 +1,8 @@
+version 1
+case n1_standard
+reference python_linear_algebra_diagonalize
+n 1
+has_s 0
+h 1 -0.75 0
+evals 1 -0.75
+evecs 1 1 0
