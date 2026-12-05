@@ -98,6 +98,17 @@ PascalCase 类型中缩写按词（首字母大写，其余小写，如 Fft/Xc/P
 | nstart | subspace dimension | Rayleigh-Ritz/Davidson 子空间矢量数（起始/扩增后维数）；hcc/scc 维 = nstart×nstart | 已登记 | 批9：wave-4/02；业内通用名（QE 系）；与 `nb`（能带数 nband）区分：nstart≥nb，Davidson 扩增 nstart 至 ndim·nb |
 | evecs | eigenvectors | diagonalize 全谱本征矢输出 (n,n)（列矢），与 `evals`（本征值）成对 | 已登记 | 批9：wave-4/02；与 evals 批登记（linear_algebra.diagonalize 返回 (evals,evecs)）；vcc 是其截断旋转 |
 
+## 批10（wave-3/12 C++ DenseMatrix + gemm）——accepted（编排者裁决 2026-12-05）
+下面三条由 wave-3/12 子代理登记，名字是任务卡 `docs/tasks/wave-3/12-cpp-dense-matrix.md` 与
+ADR-0029 裁决 2 明定的业内通用名（非子代理自造）。编排者验收裁决：gemm（BLAS 3 级标准例程名，
+同 hpsi/kb 类业内名优先 RULES §3）、ld（BLAS/LAPACK 通用前导维 lda/ldb/ldc，与 dim 严格区分）、
+cols（与已收录 rows 成对，语义唯一）均属**规范内登记**（卡/ADR 已写定，非架构改名），**接受保留**。
+| 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
+|---|---|---|---|---|
+| gemm | general matrix multiply | 通用稠密矩阵乘 `alpha·op(A)·op(B) + beta·C`（BLAS 3 级例程的标准名）；`abk::gemm` free function、`GemmStatus` | 已登记 | 批10：wave-3/12；业内通用名（同 hpsi/kb 类，RULES §3 要求业内名优先）；ADR-0029 裁决 2 与任务卡均写定 `gemm`，非自造缩写 |
+| ld | leading dimension | 行主序前导维/存储步长（元素为单位；元素 (i,j) 在 `i·ld + j`，`ld ≥ cols`）；`DenseMatrix::ld()` | 已登记 | 批10：wave-3/12；BLAS/LAPACK 通用名（`lda/ldb/ldc`）；与 `dim`（维度）严格区分：ld 是存储步长，不是维数；任务卡明定访问器名 `ld()` |
+| cols | columns | 矩阵列数（与已收录的 `rows` 成对） | 已登记 | 批10：wave-3/12；`rows` 早已在 PLAIN_SHORT_WORDS，若只收 `rows` 不收 `cols` 会逼调用方给同一对起两种风格的名字；语义唯一（列数） |
+
 ## 改名待执行 → 已执行（wave-1/03 完成）
 - idim → dim、dest → dst 已由 wave-1/03 落地；ie 在其代码中本不存在（用 idx）。
 - 物理符号已登记，lint 不再报；不用 NOLINT 掩盖。

@@ -180,3 +180,12 @@ endif()
 abk_add_unit_test(linear_algebra_test)
 target_compile_definitions(linear_algebra_test PRIVATE
   ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+
+# 稠密矩阵资源 handle（DenseMatrix，T009）+ gemm free function（ADR-0029：资源 handle + linalg
+# free function，serial 行主序 host BLAS，BLACS/ScaLAPACK 分派预留）：含对 numpy 参考的基准对照
+# （transa/transb 全组合、alpha/beta、行主序 ld padding）、资源语义（拥有 RAII/引用零拷贝）、
+# 分派结构（serial 实测 / 分布式 NOT_IMPLEMENTED 非零桩）、形状守卫、热路径零分配探针
+# （tests/data/dense_matrix，见其 README）。
+abk_add_unit_test(dense_matrix_test)
+target_compile_definitions(dense_matrix_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
