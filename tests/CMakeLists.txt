@@ -224,3 +224,18 @@ if(ABK_HAS_MPI)
   set_tests_properties(davidson_test_mpi4 PROPERTIES
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
 endif()
+
+# 解析应力（C++ 基础设施 + 动能/Hartree/XC 三项）：逐分项对照 Python 有限差分基准
+# （numpy FD，同一组固定 f_nk/ρ(G)/系数、只变形 G 与 Ω）、解析锚点、归约指纹、零热路径分配
+# （tests/data/stress，见其 README）。
+abk_add_unit_test(stress_test)
+target_compile_definitions(stress_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：覆盖 G 行（ng=365/49）与实空间 slab（npt=512）在非整除下的余数分布。
+  add_test(NAME stress_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:stress_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(stress_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+endif()
