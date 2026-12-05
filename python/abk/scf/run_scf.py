@@ -4,6 +4,13 @@
 退化为 :func:`abk.scf.planewave.enumerate_planewaves` 的输出；``vloc``/``vh``/``vxc``/``rho``/
 ``psi``/``evals``/``occ``/能量标量全部是循环内的局部量，显式传递。
 
+结构（wave-4/05，ADR-0026 单一职责 / ADR-0027 禁则 1/2/4）：本模块 = **薄编排驱动**
+:func:`run_scf`（持有循环代际的局部值、管理 k 进程池生命周期、按序调用步骤函数）+ 一组**单职责
+free function 步骤**（setup / 每迭代 / 收敛后三组）。步骤产物一律是**返回值**，不经对象成员或模块
+全局承载跨迭代状态；数值步骤不校验、不打印、不分派——校验在 ``_validate_*`` / ``_check_*`` 边界，
+verbose 打印在 ``_print_*`` I/O 边界，本征求解策略分派在 :func:`_solve_eigenvalues`
+（默认稠密策略；矩阵自由策略在 wave-4/06 以同契约实现接入，驱动不改）。
+
 ML 注入点 = 关键字参数（签名即契约，ADR-0009/0017 step3）：``calc_vhartree``、``calc_exc_vxc``、
 ``calc_kb``、``calc_rho``、``calc_occ_fermi_entropy``、``mix``、``diagonalize_kernel`` 都可以换成
 别的
@@ -82,6 +89,11 @@ from .symmetry import (
 )
 
 
+# ---------------------------------------------------------------------------------------
+# 稠密哈密顿量的原语（本卡不重写；矩阵自由策略在 wave-4/06 另立同契约实现）
+# ---------------------------------------------------------------------------------------
+
+
 def _calc_potential_matrix(potential_g, sphere_triples, grid_shape):
     """把 ``V(G)``（展平 FFT 网格）转成平面波球内的矩阵 ``H_ij = V(G_i - G_j)``。
 
@@ -140,6 +152,10 @@ def _check_n_workers(n_workers):
     return int(n_workers)
 
 
+# ---------------------------------------------------------------------------------------
+# k 并行（wave-2/19；本卡保留其行为逐位不变，重构归 wave-4/07）
+# ---------------------------------------------------------------------------------------
+
 # fork 出的 worker 通过 COW 继承这份静态状态（k 球、KB 矩阵、对角化 callable），
 # 避免每步把大数组 pickle 进子进程；每次迭代只需传当步的 potential_g（npt 长度）。
 _K_WORKER_STATE = {}
@@ -197,6 +213,11 @@ def _solve_k_point(task):
     return state["diagonalize"](hamiltonian)
 
 
+def _solve_k_point_local(basis, kb_matrix, potential_g, grid_shape, diagonalize_kernel):
+    """本进程解一个 k 的哈密顿量（与 worker 侧 :func:`_solve_k_point` 同一数值路径）。"""
+    return diagonalize_kernel(_calc_hamiltonian(basis, kb_matrix, potential_g, grid_shape))
+
+
 def _make_k_pool(processes, k_bases, kb_matrices, grid_shape, diagonalize_kernel):
     """建 k 并行的进程池（Linux fork；无 fork 的平台退回 spawn，需 pickle 上述状态）。"""
     if "fork" in multiprocessing.get_all_start_methods():
@@ -222,6 +243,582 @@ def _close_k_pool(pool):
     if pool is not None:
         pool.close()
         pool.join()
+
+
+# ---------------------------------------------------------------------------------------
+# setup 步骤（循环外一次；校验集中在此边界，产物一律返回值）
+# ---------------------------------------------------------------------------------------
+
+
+def _validate_pseudopotential(pseudopotential, config):
+    """赝势与输入的匹配校验（NC / LDA / PP_LOCAL / PP_DIJ / 单物种 / 元素一致），违法即 raise。"""
+    header = pseudopotential["header"]
+    if header["pseudo_type"] != "NC":
+        raise NotImplementedError(
+            f"pseudo_type={header['pseudo_type']!r}: reference flow only handles norm-conserving NC"
+        )
+    if not header["functional"].upper().startswith("LDA"):
+        raise ValueError(
+            f"pseudopotential functional {header['functional']!r} does not match xc={config['xc']!r}"
+        )
+    if pseudopotential["local"] is None:
+        raise ValueError("pseudopotential has no PP_LOCAL section (required by the reference flow)")
+    if pseudopotential["nonlocal"]["dij"] is None:
+        raise ValueError("pseudopotential has no PP_DIJ section (required for KB projectors)")
+
+    symbols = set(config["symbols"])
+    if len(symbols) != 1:
+        raise NotImplementedError(
+            f"reference flow assumes a single species, got {sorted(symbols)}"
+        )
+    if symbols.pop() != header["element"]:
+        raise ValueError(
+            f"atoms symbols {config['symbols'][0]!r} != pseudopotential element "
+            f"{header['element']!r}"
+        )
+
+
+def _setup_geometry(config, pseudopotential, calc_vloc):
+    """平面波球 + FFT 网格、结构因子、局域势 ``V_loc(G)``、``|G|``（几何与赝势决定，循环外一次）。"""
+    pws = enumerate_planewaves(config["cell"], config["cutoff_hartree"])
+    volume = pws["volume"]
+    mesh = pseudopotential["mesh"]
+    positions = config["atom_positions"]
+    structure_factor = calc_structure_factor(pws["g_cart"], positions)
+    z_valence = float(pseudopotential["header"]["z_valence"])
+    vloc_g = calc_vloc(
+        pws["g_cart"],
+        structure_factor,
+        mesh["r"],
+        mesh["rab"],
+        pseudopotential["local"],
+        volume,
+        z_valence,
+    )
+    g_norm = np.linalg.norm(pws["g_cart"], axis=1)
+    return pws, structure_factor, vloc_g, g_norm
+
+
+def _setup_kpoints(config, pws, use_symmetry, symprec):
+    """k 点与（可选的）空间群操作：全 MP 网格，或 ``use_symmetry`` 的 ir-k + 不等权重。
+
+    每个 k 只是在这张 FFT 网格的 G 上按 ``|G+k|²/2 ≤ cutoff`` 重选球；``kmesh=(1,1,1)`` 时
+    逐位退回 Γ 球。对称约化路径（ADR-0018）改用 ir-k + 权重，并在每步把密度投回对称子空间；
+    默认走完整网格，保证既有基线逐位不变。
+    """
+    if use_symmetry:
+        symmetry_ops = calc_symmetry_ops(
+            config["cell"], config["atom_positions"], config["symbols"], symprec=symprec
+        )
+        return calc_ir_kpoints(config["kmesh"], pws["reciprocal"], symmetry_ops), symmetry_ops
+    return enumerate_kpoints(config["kmesh"], pws["reciprocal"]), None
+
+
+def _setup_k_bases(pws, config, kpoints):
+    """各 k 的平面波球（``ng`` 随 k 变；FFT 网格与 Γ 球来自 pws，网格与 k 无关）。"""
+    return [
+        enumerate_planewaves_at_k(
+            pws["integer_triples"], pws["g_cart"], config["cutoff_hartree"], k_vector
+        )
+        for k_vector in kpoints["k_cart"]
+    ]
+
+
+def _setup_kb_matrices(k_bases, pseudopotential, positions, mesh, volume, calc_kb):
+    """KB 算符逐 k 建一次（只依赖几何与赝势，不随密度变）。
+
+    投影子的自变量是 ``G+k``，结构因子仍是 ``S(G−G')``（由 ``calc_kb_operator`` 内部的逐原子
+    相位涌现，勿回退秩 1 形式）。
+    """
+    return [
+        calc_kb(
+            pseudopotential["nonlocal"]["beta"],
+            pseudopotential["nonlocal"]["dij"],
+            positions,
+            basis["gk_cart"],
+            mesh["r"],
+            mesh["rab"],
+            volume,
+        )
+        for basis in k_bases
+    ]
+
+
+def _setup_ewald(config, positions, z_valence, calc_ewald):
+    """离子-离子 Ewald 能（只依赖几何与赝势，循环外一次，与 k 无关）+ 原子电荷表。
+
+    倒空间球由**电荷密度**截断给出（模守恒赝势 ``ecutrho = 4×ecutwfc``，与波函数截断分开）；
+    它与 :func:`_calc_energy_terms` 里的 ``V_loc(G=0)·N_e`` 成对出现，单独缺任一项都会让总能含
+    一个仅依赖几何的任意常数（docs/design/python-scf-flow.md §6）。
+    """
+    atom_charges = np.full(len(config["symbols"]), z_valence)
+    ewald_energy = calc_ewald(
+        config["cell"], positions, atom_charges, 4.0 * config["cutoff_hartree"]
+    )
+    return ewald_energy, atom_charges
+
+
+def _check_occupied_bands(number_of_electrons, k_bases, kpoints):
+    """闭壳层（价电子数偶数）与各 k 球容量校验，返回每 k 的占据带数。"""
+    if abs(number_of_electrons / 2.0 - round(number_of_electrons / 2.0)) > 1e-9:
+        raise ValueError(
+            f"{number_of_electrons} valence electrons: reference flow is closed-shell only"
+        )
+    number_of_occupied = int(round(number_of_electrons / 2.0))
+    for ik, basis in enumerate(k_bases):
+        if basis["ng"] < number_of_occupied:
+            raise ValueError(
+                f"k point {ik} (k={kpoints['k_cart'][ik].tolist()}) has only {basis['ng']} "
+                f"plane waves, fewer than the {number_of_occupied} occupied bands"
+            )
+    return number_of_occupied
+
+
+def _setup_initial_rho(structure_factor, mesh, pseudopotential, volume, grid_shape, g_norm):
+    """初始猜测：原子赝密度叠加（PP_RHOATOM，``4πr²ρ`` 径向约定）→ 实空间 ρ。"""
+    if pseudopotential["rhoatom"] is None:
+        raise ValueError("pseudopotential has no PP_RHOATOM section (needed for the initial guess)")
+    rho_g = calc_rho_from_atomic(
+        g_norm, structure_factor, mesh["r"], mesh["rab"], pseudopotential["rhoatom"], volume
+    )
+    return np.real(fft_g_to_grid(rho_g, grid_shape))
+
+
+def _setup_core_density(
+    use_nlcc, has_nlcc, g_norm, structure_factor, mesh, pseudopotential, volume, grid_shape, npt
+):
+    """NLCC 的芯密度 ρ_c(r)（只依赖几何与赝势，循环外一次；关闭或赝势无 NLCC 段时全零）。
+
+    G 空间路线复用 bessel/结构因子机器。ρ_c 短程衰减（无 −Z/r 长尾），FT 收敛良好，不需要
+    长程尾巴扣除。
+    """
+    if use_nlcc and has_nlcc:
+        rho_core_g = calc_rho_from_core(
+            g_norm, structure_factor, mesh["r"], mesh["rab"], pseudopotential["nlcc"], volume
+        )
+        return np.real(fft_g_to_grid(rho_core_g, grid_shape))
+    return np.zeros(npt)
+
+
+# ---------------------------------------------------------------------------------------
+# 每迭代步骤（输入是显式入参，产物是返回值；不含 I/O / 校验 / 打印）
+# ---------------------------------------------------------------------------------------
+
+
+def _calc_hartree_potential(rho_grid, g2, grid_shape, calc_vhartree):
+    """``ρ_val(G)`` 与 Hartree 势 ``v_H(G)``（只用价密度：芯电荷的库仑效应在局域势里）。"""
+    rho_g = fft_grid_to_g(rho_grid, grid_shape)
+    return rho_g, calc_vhartree(rho_g, g2)
+
+
+def _calc_xc_grids(rho_grid, rho_core_grid, calc_exc_vxc):
+    """XC 的三个实空间量：``ρ_total = ρ_val + ρ_core``（NLCC）、``ε_xc(r)``、``v_xc(r)``。"""
+    rho_total_grid = rho_grid + rho_core_grid
+    exc_grid, vxc_grid = calc_exc_vxc(rho_total_grid)
+    return rho_total_grid, exc_grid, vxc_grid
+
+
+def _assemble_potential(vh_g, vxc_grid, vloc_g, grid_shape):
+    """总势 ``V(G) = v_H + v_xc + v_loc``（与 k 无关：每步建一次，各 k 只按自己的 G 差矢索引）。"""
+    return vh_g + fft_grid_to_g(vxc_grid, grid_shape) + vloc_g
+
+
+def _solve_eigenvalues(k_bases, kb_matrices, potential_g, grid_shape, diagonalize_kernel, k_pool):
+    """本征求解步骤（每迭代一次，策略注入点）：返回 ``(evals_all, evecs_all)``，k 顺序不变。
+
+    默认策略 = **稠密**：逐 k 装配 ``H``（:func:`_calc_hamiltonian`）再全谱对角化（注入的
+    ``diagonalize_kernel``）。变体只差"在哪算"——``k_pool is None`` 在本进程串行（默认，
+    与引入 k 并行前逐位相同），否则把 ``(ik, potential_g)`` 分发给 worker（``map`` 保序，故
+    k 求和顺序与串行一致）。wave-4/06 的矩阵自由策略以同一 ``(evals_all, evecs_all)`` 契约
+    新增实现、由本函数分派，驱动与返回契约不变。
+    """
+    if k_pool is None:
+        solutions = [
+            _solve_k_point_local(basis, kb_matrix, potential_g, grid_shape, diagonalize_kernel)
+            for basis, kb_matrix in zip(k_bases, kb_matrices)
+        ]
+    else:
+        solutions = k_pool.map(
+            _solve_k_point, [(ik, potential_g) for ik in range(len(k_bases))]
+        )
+    return [solution[0] for solution in solutions], [solution[1] for solution in solutions]
+
+
+def _calc_occupation(
+    evals_all,
+    number_of_electrons,
+    number_of_occupied,
+    smearing_sigma,
+    smearing_method,
+    kweights,
+    calc_occ_fermi_entropy,
+):
+    """占据数 / 每 k 带数 / Fermi 能 / 熵：``σ > 0`` 走分数占据，``σ = 0`` 走固定整数占据。"""
+    if smearing_sigma > 0.0:
+        return _calc_occupation_smearing(
+            evals_all,
+            number_of_electrons,
+            smearing_sigma,
+            smearing_method,
+            kweights,
+            calc_occ_fermi_entropy,
+        )
+    occupations = [np.full(number_of_occupied, 2.0) for _ in evals_all]
+    return occupations, [number_of_occupied] * len(evals_all), None, 0.0
+
+
+def _calc_occupation_smearing(
+    evals_all,
+    number_of_electrons,
+    smearing_sigma,
+    smearing_method,
+    kweights,
+    calc_occ_fermi_entropy,
+):
+    """``σ > 0``：由**全部**本征值定分数占据与全局唯一 Fermi 能（谱不截断，电荷守恒无近似）。
+
+    占据在远离 μ 处下溢为精确 0，于是密度只需前缀里占据非零的带，不需要人为的能带截断阈值。
+    ``calc_occ_fermi_entropy`` 只认 ``(nspin, nk, nbands)`` 规整张量（ADR-0025 决策 1），故先
+    把各 k 不同 ``ng`` 的谱 pad 成统一 ``nbands`` 并带上有效带掩码；单 k 也走同一条路径
+    （``nk = 1``、``w = 1`` 时代数恒等），与引入 k 点前逐位相同。返回的占据按各 k 的 ``ng``
+    切回一维（单 k 一维、多 k 每 k 一个数组的契约由驱动侧保持）。
+    """
+    spectrum, valid_bands = _pad_spectra(evals_all)
+    occupation_all, fermi_energy, entropy = calc_occ_fermi_entropy(
+        spectrum,
+        number_of_electrons,
+        smearing_sigma,
+        method=smearing_method,
+        kweights=kweights,
+        valid_bands=valid_bands,
+    )
+    occupations = [
+        occupation_all[0, ik, : values.size] for ik, values in enumerate(evals_all)
+    ]
+    number_of_bands = [int(np.count_nonzero(values)) for values in occupations]
+    return occupations, number_of_bands, fermi_energy, entropy
+
+
+def _occupied_bands(evecs_all, occupations, number_of_bands, ik):
+    """第 ``ik`` 个 k 的占据带系数 ``(nband, ng)`` 与占据数。
+
+    密度与三项能量的 k-求和共用这一取用口径（只对占据非零的前缀带求和），避免四处各写一遍。
+    """
+    nband = number_of_bands[ik]
+    return evecs_all[ik][:, :nband].T, occupations[ik][:nband]
+
+
+def _calc_rho_from_bands(
+    k_bases, evecs_all, occupations, number_of_bands, kweights, volume, npt, grid_shape, calc_rho
+):
+    """``ρ(r) = Σ_k w_k Σ_n f_nk|ψ_nk(r)|²``（k 求和，权重与求和顺序即契约）。
+
+    ψ 的 k 相位在 ``|·|²`` 中消去，故每 k 只需把 ``u_nk = Σ_G c e^{iG·r}``（周期部分）放回
+    FFT 网格再取模方。
+    """
+    rho_grid = np.zeros(npt)
+    for ik, basis in enumerate(k_bases):
+        wfc_sphere, occupied = _occupied_bands(evecs_all, occupations, number_of_bands, ik)
+        wfc_g = np.zeros((wfc_sphere.shape[0], npt), dtype=np.complex128)
+        wfc_g[:, basis["sphere_index"]] = wfc_sphere
+        rho_grid += kweights[ik] * calc_rho(wfc_g, occupied, volume, grid_shape)
+    return rho_grid
+
+
+def _calc_kinetic_energy(k_bases, evecs_all, occupations, number_of_bands, kweights):
+    """``T_s = Σ_k w_k Σ_n f_nk⟨ψ_nk|T|ψ_nk⟩``（球内逐 G 对角，``kinetic = |G+k|²/2``）。"""
+    kinetic_energy = 0.0
+    for ik, basis in enumerate(k_bases):
+        wfc_sphere, occupied = _occupied_bands(evecs_all, occupations, number_of_bands, ik)
+        kinetic_energy += kweights[ik] * float(
+            occupied @ (np.abs(wfc_sphere) ** 2 @ basis["kinetic"])
+        )
+    return float(kinetic_energy)
+
+
+def _calc_nonlocal_energy(kb_matrices, evecs_all, occupations, number_of_bands, kweights):
+    """``E_nl = Σ_k w_k Σ_n f_nk ⟨ψ_nk|H_KB,k|ψ_nk⟩``（KB 三明治按 einsum 收缩，不物化 ng×ng 中间量）。"""
+    nonlocal_energy = 0.0
+    for ik, kb_matrix in enumerate(kb_matrices):
+        wfc_sphere, occupied = _occupied_bands(evecs_all, occupations, number_of_bands, ik)
+        nonlocal_energy += kweights[ik] * float(
+            np.real(
+                np.einsum(
+                    "i,ij,jk,ik->",
+                    occupied,
+                    wfc_sphere.conj(),
+                    kb_matrix,
+                    wfc_sphere,
+                )
+            )
+        )
+    return float(nonlocal_energy)
+
+
+def _calc_band_energy(evals_all, occupations, number_of_bands, kweights):
+    """``E_band = Σ_k w_k Σ_n f_nk ε_nk``（含 ``V_loc(G=0)·N_e``，仅供交叉核对）。"""
+    band_energy = 0.0
+    for ik, values in enumerate(evals_all):
+        nband = number_of_bands[ik]
+        band_energy += kweights[ik] * float(occupations[ik][:nband] @ values[:nband])
+    return float(band_energy)
+
+
+def _symmetrize_density(rho_grid, symmetry_ops, integer_triples, grid_shape):
+    """把 k-求和后的密度投回空间群对称子空间（ADR-0018，G 空间做，两次 FFT）。
+
+    偶数 MP 网格不闭合于 fcc 点群（wave-2/15/17），k-求和出的密度带一个静态破缺 → 理想位残力
+    6e-2 eV/Å；这一步（含非简并平移相位，见 abk.scf.symmetry）把它修掉。对称化对**带限**密度
+    精确（wfc 之积带限于 ``|G| ≤ 2G_max``，正是此情形），且是投影算子：自洽不动点上的密度已经
+    对称，故不影响收敛判据的定义。
+    """
+    return np.real(
+        fft_g_to_grid(
+            calc_symmetrized_rho_g(
+                fft_grid_to_g(rho_grid, grid_shape),
+                symmetry_ops,
+                integer_triples,
+                grid_shape,
+            ),
+            grid_shape,
+        )
+    )
+
+
+def _calc_energy_terms(
+    rho_g,
+    vh_g,
+    vloc_g,
+    rho_grid,
+    rho_total_grid,
+    exc_grid,
+    vxc_grid,
+    volume,
+    cell_volume_per_point,
+    kinetic_energy,
+    nonlocal_energy,
+    band_energy,
+    ewald_energy,
+    entropy,
+    smearing_sigma,
+):
+    """能量各项 + 内部能 ``E_total`` + Mermin 自由能 ``F = E − σ·S``（独立积分，不用本征值和代替）。
+
+    ``E_xc`` 是 ρ_total 的泛函；``∫ρv_xc`` 仍取 ρ_val（``δE_xc/δρ_val = v_xc(ρ_total)``），这样
+    恒等式 ``E = Σf·ε − E_H − ∫ρ_val·v_xc + E_xc`` 在自洽处依然成立。``E_total`` 的加和顺序
+    （kinetic + vloc + hartree + xc + nonlocal + ewald）是数值契约，勿重排。
+    """
+    vloc_energy = float(volume * np.real(np.vdot(rho_g, vloc_g)))
+    hartree_energy = float(0.5 * volume * np.real(np.vdot(rho_g, vh_g)))
+    xc_energy = float(cell_volume_per_point * np.sum(rho_total_grid * exc_grid))
+    rho_vxc_integral = float(cell_volume_per_point * np.sum(rho_grid * vxc_grid))
+    total_energy = (
+        kinetic_energy
+        + vloc_energy
+        + hartree_energy
+        + xc_energy
+        + nonlocal_energy
+        + ewald_energy
+    )
+    free_energy = total_energy - smearing_sigma * entropy
+    energy_terms = {
+        "kinetic": kinetic_energy,
+        "vloc": vloc_energy,
+        "hartree": hartree_energy,
+        "xc": xc_energy,
+        "nonlocal": nonlocal_energy,
+        "ewald": ewald_energy,
+        "band": band_energy,
+        "rho_vxc": rho_vxc_integral,
+    }
+    return energy_terms, total_energy, free_energy
+
+
+def _calc_drho(difference, cell_volume_per_point, number_of_electrons):
+    """密度残差 ``‖Δρ‖ / N_e``（体积归一化，``drho_history`` 的收敛判据量）。"""
+    return float(np.sqrt(cell_volume_per_point * np.sum(difference**2)) / number_of_electrons)
+
+
+def _check_convergence(drho, free_energy, previous_free_energy, tol_drho, tol_energy):
+    """收敛判据：密度残差 < ``tol_drho`` **且** ``|ΔF| < tol_energy``（首步无历史能量，不判收敛）。
+
+    能量变化按 Mermin 自由能（``σ = 0`` 时 ``F ≡ E``）；返回收敛位，不翻任何跨迭代旗标。
+    """
+    if previous_free_energy is None:
+        return False
+    return drho < tol_drho and abs(free_energy - previous_free_energy) < tol_energy
+
+
+def _mix_density(rho_out, rho_in, difference, history, mix_method, mix_alpha, history_size, mix):
+    """混合一步：返回下一步的 ρ_in 与**更新后的历史**（历史以返回值传递，不就地改跨迭代状态）。"""
+    mixed = mix(rho_out, rho_in, history, method=mix_method, alpha=mix_alpha)
+    history = history + [(rho_out, difference)]
+    if len(history) > history_size:
+        history = history[1:]
+    return np.real(mixed), history
+
+
+# ---------------------------------------------------------------------------------------
+# 收敛后的力与结果装配
+# ---------------------------------------------------------------------------------------
+
+
+def _calc_hellmann_feynman_forces(
+    config,
+    positions,
+    volume,
+    pws,
+    grid_shape,
+    rho_new_grid,
+    vxc_grid,
+    pseudopotential,
+    mesh,
+    z_valence,
+    g_norm,
+    use_nlcc,
+    has_nlcc,
+    evecs_all,
+    occupations,
+    number_of_bands,
+    k_bases,
+    kpoints,
+    atom_charges,
+    calc_forces,
+):
+    """收敛态的 Hellmann-Feynman 显式位置导数（见 :mod:`abk.scf.forces`）。
+
+    力的输入是**单原子**径向变换（结构因子置 1）：晶体量 = 单原子量 × ``S(G)``，相位的
+    ``−iG`` 导数留在 ``forces.py`` 里。这里用同一批 kernel 生成，保证与 ``V_loc(G)`` /
+    ``ρ_core(G)`` 只差一个 ``S(G)``。
+    """
+    unit_structure_factor = np.ones(pws["npt"], dtype=np.complex128)
+    vloc_form_factor = calc_vloc(
+        pws["g_cart"],
+        unit_structure_factor,
+        mesh["r"],
+        mesh["rab"],
+        pseudopotential["local"],
+        volume,
+        z_valence,
+    )
+    vxc_final_grid = None
+    core_form_factor = None
+    if use_nlcc and has_nlcc:
+        core_form_factor = calc_rho_from_core(
+            g_norm,
+            unit_structure_factor,
+            mesh["r"],
+            mesh["rab"],
+            pseudopotential["nlcc"],
+            volume,
+        )
+        # 复用循环最后一轮算出的 v_xc（配对的是该轮的 ρ_in）：收敛处 ρ_in 与 ρ_out 只差
+        # O(drho)，对力的影响远低于离散误差，而 `calc_exc_vxc` 的**每次迭代一次**的调用语义
+        # 保持不变。
+        vxc_final_grid = vxc_grid
+    # 每 k 只把**占据非零的前缀带**交给力（σ = 0 时是固定的 N_e/2 个带）。
+    wfc_bands = [evecs_all[ik][:, : number_of_bands[ik]].T for ik in range(len(k_bases))]
+    band_occupations = [
+        occupations[ik][: number_of_bands[ik]] for ik in range(len(k_bases))
+    ]
+    return calc_forces(
+        config["cell"],
+        positions,
+        volume,
+        pws["g_cart"],
+        grid_shape,
+        rho_new_grid,
+        vxc_final_grid,
+        vloc_form_factor,
+        core_form_factor,
+        pseudopotential["nonlocal"]["beta"],
+        pseudopotential["nonlocal"]["dij"],
+        mesh["r"],
+        mesh["rab"],
+        wfc_bands,
+        band_occupations,
+        [basis["gk_cart"] for basis in k_bases],
+        kpoints["weights"],
+        atom_charges,
+        4.0 * config["cutoff_hartree"],
+    )
+
+
+def _symmetrize_forces(forces, config, positions, symmetry_ops):
+    """把力投到空间群的不变子空间（ir-k 路径**必须**：k 求和对矢量量不协变）。
+
+    k 求和是协变的（``F(R^{-T}k) = M_R F(k)``），"代表点 × 轨道大小"的加权和不等于全网格的
+    轨道和；不投影会在理想位留下 3.5 eV/Å 的假力。公式与实测见
+    :func:`abk.scf.symmetry.calc_symmetrized_forces`。
+    """
+    return calc_symmetrized_forces(forces, config["cell"], positions, symmetry_ops)
+
+
+def _assemble_result(
+    total_energy,
+    free_energy,
+    entropy,
+    fermi_energy,
+    energy_terms,
+    forces,
+    evals_all,
+    occupations,
+    kpoints,
+    drho_history,
+    energy_history,
+    converged,
+    charge,
+    rho_grid,
+    number_of_electrons,
+    pws,
+    config,
+    single_k,
+):
+    """装配返回 dict（键 / 形状 / 类型契约一字不变：单 k 的 evals/occupation 一维，多 k per-k list）。"""
+    return {
+        "energy": total_energy,
+        "free_energy": free_energy,
+        "entropy": entropy,
+        "fermi_energy": fermi_energy,
+        "energy_terms": energy_terms,
+        "forces": forces,
+        # 单 k（Γ）保持一维数组（既有契约逐位不变）；多 k 时每 k 一个数组（各 k 的 ng 可不同）。
+        "evals": evals_all[0] if single_k else evals_all,
+        "occupation": occupations[0] if single_k else occupations,
+        "kpoints": kpoints,
+        "drho_history": drho_history,
+        "energy_history": energy_history,
+        "n_iterations": len(drho_history),
+        "converged": converged,
+        "charge": charge,
+        "rho_grid": rho_grid,
+        "n_electrons": float(number_of_electrons),
+        "pws": pws,
+        "config": config,
+    }
+
+
+# ---------------------------------------------------------------------------------------
+# I/O 边界（verbose；数值步骤与驱动不写日志）
+# ---------------------------------------------------------------------------------------
+
+
+def _print_iteration(iteration, drho, total_energy, free_energy, entropy):
+    """verbose 的每步一行。"""
+    print(
+        f"iter {iteration:3d}  drho {drho:.3e}  energy {total_energy:.10f} Ha"
+        f"  free {free_energy:.10f} Ha  S {entropy:.3e}"
+    )
+
+
+def _print_nlcc_disabled():
+    """verbose 下 PP_NLCC 存在却被 ``use_nlcc=False`` 关掉的提示。"""
+    print("note: PP_NLCC present but disabled by use_nlcc=False")
+
+
+# ---------------------------------------------------------------------------------------
+# 驱动（薄编排：持有循环代际局部值、管理 k 池生命周期、按序调用步骤函数）
+# ---------------------------------------------------------------------------------------
 
 
 def run_scf(
@@ -351,136 +948,44 @@ def run_scf(
             ``kmesh`` 非法、某个 k 的平面波数少于占据带数）。
         NotImplementedError: 非模守恒 PP、多物种、非 LDA 泛函。
     """
+    # ---- setup（校验在这一边界；产物全部是局部值）---------------------------------------
     config = prepare_input(data)
     # k 并行 worker 数先校验（非法值立即报错，不静默回退）；实际并发数在 k 点数确定后取 min。
     n_workers = _check_n_workers(n_workers)
     pseudopotential = read_upf(config["pp_path"])
     header = pseudopotential["header"]
-    if header["pseudo_type"] != "NC":
-        raise NotImplementedError(
-            f"pseudo_type={header['pseudo_type']!r}: reference flow only handles norm-conserving NC"
-        )
-    if not header["functional"].upper().startswith("LDA"):
-        raise ValueError(
-            f"pseudopotential functional {header['functional']!r} does not match xc={config['xc']!r}"
-        )
-    if pseudopotential["local"] is None:
-        raise ValueError("pseudopotential has no PP_LOCAL section (required by the reference flow)")
-    if pseudopotential["nonlocal"]["dij"] is None:
-        raise ValueError("pseudopotential has no PP_DIJ section (required for KB projectors)")
-
-    symbols = set(config["symbols"])
-    if len(symbols) != 1:
-        raise NotImplementedError(
-            f"reference flow assumes a single species, got {sorted(symbols)}"
-        )
-    if symbols.pop() != header["element"]:
-        raise ValueError(
-            f"atoms symbols {config['symbols'][0]!r} != pseudopotential element "
-            f"{header['element']!r}"
-        )
+    _validate_pseudopotential(pseudopotential, config)
     # NLCC 接入 XC（控制开关见 use_nlcc）；赝势无 NLCC 段时 ρ_total ≡ ρ_val（ONCV 分支）。
     has_nlcc = pseudopotential["nlcc"] is not None
 
-    pws = enumerate_planewaves(config["cell"], config["cutoff_hartree"])
+    positions = config["atom_positions"]
+    z_valence = float(header["z_valence"])
+    pws, structure_factor, vloc_g, g_norm = _setup_geometry(config, pseudopotential, calc_vloc)
     grid_shape = tuple(pws["grid_shape"])
+    npt = pws["npt"]
     volume = pws["volume"]
     cell_volume_per_point = volume / float(np.prod(grid_shape))
     mesh = pseudopotential["mesh"]
-
-    positions = config["atom_positions"]
-    structure_factor = calc_structure_factor(pws["g_cart"], positions)
-    z_valence = float(header["z_valence"])
-    vloc_g = calc_vloc(
-        pws["g_cart"],
-        structure_factor,
-        mesh["r"],
-        mesh["rab"],
-        pseudopotential["local"],
-        volume,
-        z_valence,
-    )
-    # k 点（全 MP，无对称约化）与**各 k 的平面波球**：FFT 网格与 Γ 球来自 pws（网格与 k 无关），
-    # 每个 k 只是在这张网格的 G 上按 |G+k|²/2 ≤ cutoff 重选球；kmesh=(1,1,1) 时逐位退回 Γ 球。
-    # 对称约化路径（ADR-0018，``use_symmetry=True``）改用 ir-k + 权重，并在每步把密度投回对称
-    # 子空间（见循环内）；默认走完整网格，保证既有基线逐位不变。
-    symmetry_ops = None
-    if use_symmetry:
-        symmetry_ops = calc_symmetry_ops(
-            config["cell"], positions, config["symbols"], symprec=symprec
-        )
-        kpoints = calc_ir_kpoints(config["kmesh"], pws["reciprocal"], symmetry_ops)
-    else:
-        kpoints = enumerate_kpoints(config["kmesh"], pws["reciprocal"])
-    k_bases = [
-        enumerate_planewaves_at_k(
-            pws["integer_triples"], pws["g_cart"], config["cutoff_hartree"], k_vector
-        )
-        for k_vector in kpoints["k_cart"]
-    ]
-    # KB 算符逐 k 建一次（只依赖几何与赝势，不随密度变）：投影子的自变量是 G+k，结构因子仍是
-    # S(G−G')（由 calc_kb_operator 内部的逐原子相位涌现，勿回退秩 1 形式）。
-    kb_matrices = [
-        calc_kb(
-            pseudopotential["nonlocal"]["beta"],
-            pseudopotential["nonlocal"]["dij"],
-            positions,
-            basis["gk_cart"],
-            mesh["r"],
-            mesh["rab"],
-            volume,
-        )
-        for basis in k_bases
-    ]
-    # 离子-离子 Ewald 能：只依赖几何与赝势，循环外算一次（与 k 无关）。倒空间球由**电荷密度**
-    # 截断给出（模守恒赝势 ecutrho = 4×ecutwfc，与波函数截断分开）；它与下面 V_loc(G=0)·N_e
-    # 成对出现，单独缺任一项都会让总能含一个仅依赖几何的任意常数
-    # （docs/design/python-scf-flow.md §6）。
-    atom_charges = np.full(len(config["symbols"]), z_valence)
-    ewald_energy = calc_ewald(
-        config["cell"], positions, atom_charges, 4.0 * config["cutoff_hartree"]
-    )
-
+    kpoints, symmetry_ops = _setup_kpoints(config, pws, use_symmetry, symprec)
+    weights = kpoints["weights"]
+    k_bases = _setup_k_bases(pws, config, kpoints)
+    kb_matrices = _setup_kb_matrices(k_bases, pseudopotential, positions, mesh, volume, calc_kb)
+    ewald_energy, atom_charges = _setup_ewald(config, positions, z_valence, calc_ewald)
     number_of_electrons = header["z_valence"] * len(config["symbols"])
-    if abs(number_of_electrons / 2.0 - round(number_of_electrons / 2.0)) > 1e-9:
-        raise ValueError(
-            f"{number_of_electrons} valence electrons: reference flow is closed-shell only"
-        )
-    number_of_occupied = int(round(number_of_electrons / 2.0))
-    for ik, basis in enumerate(k_bases):
-        if basis["ng"] < number_of_occupied:
-            raise ValueError(
-                f"k point {ik} (k={kpoints['k_cart'][ik].tolist()}) has only {basis['ng']} "
-                f"plane waves, fewer than the {number_of_occupied} occupied bands"
-            )
-
-    # 初始猜测：原子赝密度叠加（PP_RHOATOM，4πr²ρ 径向约定）
-    if pseudopotential["rhoatom"] is None:
-        raise ValueError("pseudopotential has no PP_RHOATOM section (needed for the initial guess)")
-    g_norm = np.linalg.norm(pws["g_cart"], axis=1)
-    rho_g = calc_rho_from_atomic(
-        g_norm, structure_factor, mesh["r"], mesh["rab"], pseudopotential["rhoatom"], volume
+    number_of_occupied = _check_occupied_bands(number_of_electrons, k_bases, kpoints)
+    rho_grid = _setup_initial_rho(
+        structure_factor, mesh, pseudopotential, volume, grid_shape, g_norm
     )
-    rho_grid = np.real(fft_g_to_grid(rho_g, grid_shape))
+    rho_core_grid = _setup_core_density(
+        use_nlcc, has_nlcc, g_norm, structure_factor, mesh, pseudopotential, volume, grid_shape, npt
+    )
 
-    # ρ_core 只依赖几何与赝势（不随密度变），循环外算一次；G 空间路线复用 bessel/结构因子机器。
-    # ρ_c 短程衰减（无 −Z/r 长尾），FT 收敛良好，不需要长程尾巴扣除。
-    if use_nlcc and has_nlcc:
-        rho_core_g = calc_rho_from_core(
-            g_norm, structure_factor, mesh["r"], mesh["rab"], pseudopotential["nlcc"], volume
-        )
-        rho_core_grid = np.real(fft_g_to_grid(rho_core_g, grid_shape))
-    else:
-        rho_core_grid = np.zeros(pws["npt"])
-
+    # ---- 循环代际量（全部是驱动局部值，经显式入参/返回值在步骤间传递）---------------------
     drho_history = []
     energy_history = []
     history = []
     converged = False
     previous_energy = None
-    energy_terms = {}
-    # σ = 0（无展宽）用固定整数占据（每个 k 每带 2 电子）；σ > 0 时每步由
-    # calc_occ_fermi_entropy 重新决定（见循环内）。
     single_k = kpoints["nk"] == 1
 
     # k 并行（wave-2/19）：per-k 的 H 装配 + 对角化是 embarrassingly parallel，用进程池分发；
@@ -494,248 +999,91 @@ def run_scf(
 
     try:
         for iteration in range(1, max_iter + 1):
-            rho_g = fft_grid_to_g(rho_grid, grid_shape)
-            vh_g = calc_vhartree(rho_g, pws["g2"])  # Hartree 只用 ρ_val（芯电荷已在局域势里）
-            rho_total_grid = rho_grid + rho_core_grid
-            exc_grid, vxc_grid = calc_exc_vxc(rho_total_grid)
-            vxc_g = fft_grid_to_g(vxc_grid, grid_shape)
-
-            # 势能矩阵 V(G−G') 与 k 无关（⟨G+k|V|G'+k⟩ = V(G−G')）：每步建一次，各 k 只按自己的
-            # G 差矢索引。动能对角项与 KB 才是 per-k 的（|G+k|²/2 与 β̃(G+k)）。
-            potential_g = vh_g + vxc_g + vloc_g
-            if k_pool is None:
-                # 串行路径（默认）：逐 k 装配 H 并对角化，与引入 k 并行前逐位相同。
-                evals_all = []
-                evecs_all = []
-                for basis, kb_matrix in zip(k_bases, kb_matrices):
-                    hamiltonian = _calc_hamiltonian(basis, kb_matrix, potential_g, grid_shape)
-                    evals, evecs = diagonalize_kernel(hamiltonian)
-                    evals_all.append(evals)
-                    evecs_all.append(evecs)
-            else:
-                # k 并行路径：worker 拿 (ik, potential_g)，返回 (evals, evecs)；map 保序，故
-                # evals_all/evecs_all 与 k 顺序一一对应，后续 k 求和顺序与串行完全一致。
-                solutions = k_pool.map(
-                    _solve_k_point, [(ik, potential_g) for ik in range(int(kpoints["nk"]))]
-                )
-                evals_all = [solution[0] for solution in solutions]
-                evecs_all = [solution[1] for solution in solutions]
-
-            # 占据：σ > 0 时由**全部**本征值定出分数占据与 Fermi 能（谱不截断，故电荷守恒无近似）；
-            # 占据在远离 μ 处下溢为精确 0，于是密度只需前缀里占据非零的带，不需要人为的能带截断阈值。
-            # Fermi 能跨全部 k 统一：Σ_k w_k Σ_n f_nk = N_e。占据 kernel 只认
-            # (nspin, nk, nbands) 规整张量（ADR-0025 决策 1），故先把各 k 不同 ng 的谱 pad 成
-            # 统一 nbands 并带上有效带掩码（无效位不贡献电荷/熵/容量）；单 k 也走同一条路径
-            # （nk = 1、w = 1 时代数恒等），与引入 k 点前逐位相同。
-            if smearing_sigma > 0.0:
-                spectrum, valid_bands = _pad_spectra(evals_all)
-                occupation_all, fermi_energy, entropy = calc_occ_fermi_entropy(
-                    spectrum,
-                    number_of_electrons,
-                    smearing_sigma,
-                    method=smearing_method,
-                    kweights=kpoints["weights"],
-                    valid_bands=valid_bands,
-                )
-                # 逐 k 切回各自的 ng：返回契约保持"单 k 是一维数组、多 k 是每 k 一个数组"。
-                occupations = [
-                    occupation_all[0, ik, : values.size]
-                    for ik, values in enumerate(evals_all)
-                ]
-                number_of_bands = [int(np.count_nonzero(values)) for values in occupations]
-            else:
-                fermi_energy, entropy = None, 0.0
-                occupations = [np.full(number_of_occupied, 2.0) for _ in evals_all]
-                number_of_bands = [number_of_occupied] * len(evals_all)
-
-            # 密度与 per-k 能量项：ρ(r) = Σ_k w_k Σ_n f_nk|ψ_nk(r)|²。ψ 的 k 相位在 |·|² 中消去，
-            # 故每 k 只需把 u_nk = Σ_G c e^{iG·r}（周期部分）放回 FFT 网格再取模方。
-            rho_new_grid = np.zeros(pws["npt"])
-            kinetic_energy = 0.0
-            nonlocal_energy = 0.0
-            band_energy = 0.0
-            for ik, basis in enumerate(k_bases):
-                nband = number_of_bands[ik]
-                occupied_occupation = occupations[ik][:nband]
-                wfc_sphere = evecs_all[ik][:, :nband].T
-                wfc_g = np.zeros((nband, pws["npt"]), dtype=np.complex128)
-                wfc_g[:, basis["sphere_index"]] = wfc_sphere
-                weight = kpoints["weights"][ik]
-                rho_new_grid += weight * calc_rho(wfc_g, occupied_occupation, volume, grid_shape)
-                kinetic_energy += weight * float(
-                    occupied_occupation @ (np.abs(wfc_sphere) ** 2 @ basis["kinetic"])
-                )
-                nonlocal_energy += weight * float(
-                    np.real(
-                        np.einsum(
-                            "i,ij,jk,ik->",
-                            occupied_occupation,
-                            wfc_sphere.conj(),
-                            kb_matrices[ik],
-                            wfc_sphere,
-                        )
-                    )
-                )
-                band_energy += weight * float(occupied_occupation @ evals_all[ik][:nband])
-            # k 权重是 numpy 标量；累加后转回 Python float，保持返回值的类型契约不变。
-            kinetic_energy = float(kinetic_energy)
-            nonlocal_energy = float(nonlocal_energy)
-            band_energy = float(band_energy)
-
-            # 对称约化路径：把 k-求和后的密度**投影到空间群对称子空间**（ADR-0018）。偶数 MP 网格
-            # 不闭合于 fcc 点群（wave-2/15/17），k-求和出的密度带一个静态破缺 → 理想位残力 6e-2 eV/Å；
-            # 这一步（含非简并平移相位，见 abk.scf.symmetry）把密度投回对称子空间。对称化在 G 空间
-            # 做（两次 FFT），对**带限**密度精确（wfc 之积带限于 |G| ≤ 2G_max，正是此情形），
-            # 且是投影算子：自洽不动点上的密度已经对称，故不影响收敛判据的定义。
-            if symmetry_ops is not None:
-                rho_new_grid = np.real(
-                    fft_g_to_grid(
-                        calc_symmetrized_rho_g(
-                            fft_grid_to_g(rho_new_grid, grid_shape),
-                            symmetry_ops,
-                            pws["integer_triples"],
-                            grid_shape,
-                        ),
-                        grid_shape,
-                    )
-                )
-
-            # 能量各项（独立积分，不用本征值和代替，便于交叉核对）；E_H/E_xc 用 k-求和后的总密度。
-            vloc_energy = float(volume * np.real(np.vdot(rho_g, vloc_g)))
-            hartree_energy = float(0.5 * volume * np.real(np.vdot(rho_g, vh_g)))
-            # E_xc 是 ρ_total 的泛函；∫ρv_xc 仍取 ρ_val（δE_xc/δρ_val = v_xc(ρ_total)），
-            # 这样恒等式 E = Σf·ε − E_H − ∫ρ_val·v_xc + E_xc 在自洽处依然成立。
-            xc_energy = float(cell_volume_per_point * np.sum(rho_total_grid * exc_grid))
-            total_energy = (
-                kinetic_energy
-                + vloc_energy
-                + hartree_energy
-                + xc_energy
-                + nonlocal_energy
-                + ewald_energy
+            rho_g, vh_g = _calc_hartree_potential(rho_grid, pws["g2"], grid_shape, calc_vhartree)
+            rho_total_grid, exc_grid, vxc_grid = _calc_xc_grids(
+                rho_grid, rho_core_grid, calc_exc_vxc
             )
-            # Mermin 有限温度泛函：F = E_total − σ·S 是对占据变分的量（SCF 收敛到 F 的驻点），
-            # E_total = F + σ·S 是同一密度的内部能。σ = 0 时 S ≡ 0、F ≡ E（逐位不变）。
-            free_energy = total_energy - smearing_sigma * entropy
+            potential_g = _assemble_potential(vh_g, vxc_grid, vloc_g, grid_shape)
 
-            rho_vxc_integral = float(cell_volume_per_point * np.sum(rho_grid * vxc_grid))
-            energy_terms = {
-                "kinetic": kinetic_energy,
-                "vloc": vloc_energy,
-                "hartree": hartree_energy,
-                "xc": xc_energy,
-                "nonlocal": nonlocal_energy,
-                "ewald": ewald_energy,
-                "band": band_energy,
-                "rho_vxc": rho_vxc_integral,
-            }
+            evals_all, evecs_all = _solve_eigenvalues(
+                k_bases, kb_matrices, potential_g, grid_shape, diagonalize_kernel, k_pool
+            )
+            occupations, number_of_bands, fermi_energy, entropy = _calc_occupation(
+                evals_all,
+                number_of_electrons,
+                number_of_occupied,
+                smearing_sigma,
+                smearing_method,
+                weights,
+                calc_occ_fermi_entropy,
+            )
+
+            rho_new_grid = _calc_rho_from_bands(
+                k_bases, evecs_all, occupations, number_of_bands, weights, volume, npt,
+                grid_shape, calc_rho,
+            )
+            kinetic_energy = _calc_kinetic_energy(
+                k_bases, evecs_all, occupations, number_of_bands, weights
+            )
+            nonlocal_energy = _calc_nonlocal_energy(
+                kb_matrices, evecs_all, occupations, number_of_bands, weights
+            )
+            band_energy = _calc_band_energy(evals_all, occupations, number_of_bands, weights)
+            if symmetry_ops is not None:
+                rho_new_grid = _symmetrize_density(
+                    rho_new_grid, symmetry_ops, pws["integer_triples"], grid_shape
+                )
+
+            energy_terms, total_energy, free_energy = _calc_energy_terms(
+                rho_g,
+                vh_g,
+                vloc_g,
+                rho_grid,
+                rho_total_grid,
+                exc_grid,
+                vxc_grid,
+                volume,
+                cell_volume_per_point,
+                kinetic_energy,
+                nonlocal_energy,
+                band_energy,
+                ewald_energy,
+                entropy,
+                smearing_sigma,
+            )
             difference = rho_new_grid - rho_grid
-            drho = float(np.sqrt(cell_volume_per_point * np.sum(difference**2)) / number_of_electrons)
+            drho = _calc_drho(difference, cell_volume_per_point, number_of_electrons)
             drho_history.append(drho)
             energy_history.append(total_energy)
             if verbose:
-                print(
-                    f"iter {iteration:3d}  drho {drho:.3e}  energy {total_energy:.10f} Ha"
-                    f"  free {free_energy:.10f} Ha  S {entropy:.3e}"
-                )
+                _print_iteration(iteration, drho, total_energy, free_energy, entropy)
 
-            # 能量变化判据按 Mermin 自由能（σ = 0 时 F ≡ E，与 wave-2/09 相同）；密度残差照旧。
-            energy_change = (
-                None if previous_energy is None else abs(free_energy - previous_energy)
-            )
+            converged = _check_convergence(drho, free_energy, previous_energy, tol_drho, tol_energy)
             previous_energy = free_energy
-            if drho < tol_drho and energy_change is not None and energy_change < tol_energy:
-                converged = True
+            if converged:
                 break
-
-            mixed = mix(rho_new_grid, rho_grid, history, method=mix_method, alpha=mix_alpha)
-            history.append((rho_new_grid, difference))
-            if len(history) > history_size:
-                del history[0]
-            rho_grid = np.real(mixed)
+            rho_grid, history = _mix_density(
+                rho_new_grid, rho_grid, difference, history, mix_method, mix_alpha,
+                history_size, mix,
+            )
     finally:
         _close_k_pool(k_pool)
 
     if has_nlcc and not use_nlcc and verbose:
-        print("note: PP_NLCC present but disabled by use_nlcc=False")
+        _print_nlcc_disabled()
 
     # ---- 力（wave-2/15）：收敛态的 Hellmann-Feynman 显式位置导数（见 abk.scf.forces）----------
-    # 力的输入是**单原子**径向变换（结构因子置 1）：晶体量 = 单原子量 × S(G)，相位的 -iG 导数
-    # 留在 forces.py 里。这里用同一批 kernel 生成，保证与 V_loc(G)/ρ_core(G) 只差一个 S(G)。
-    unit_structure_factor = np.ones(pws["npt"], dtype=np.complex128)
-    vloc_form_factor = calc_vloc(
-        pws["g_cart"],
-        unit_structure_factor,
-        mesh["r"],
-        mesh["rab"],
-        pseudopotential["local"],
-        volume,
-        z_valence,
-    )
-    vxc_final_grid = None
-    core_form_factor = None
-    if use_nlcc and has_nlcc:
-        core_form_factor = calc_rho_from_core(
-            g_norm,
-            unit_structure_factor,
-            mesh["r"],
-            mesh["rab"],
-            pseudopotential["nlcc"],
-            volume,
-        )
-        # 复用循环最后一轮算出的 v_xc（配对的是该轮的 ρ_in）：收敛处 ρ_in 与 ρ_out 只差 O(drho)，
-        # 对力的影响远低于离散误差，而 `calc_exc_vxc` 的**每次迭代一次**的调用语义保持不变。
-        vxc_final_grid = vxc_grid
-    # 每 k 只把**占据非零的前缀带**交给力（σ = 0 时是固定的 N_e/2 个带）。
-    wfc_bands = [evecs_all[ik][:, : number_of_bands[ik]].T for ik in range(len(k_bases))]
-    band_occupations = [
-        occupations[ik][: number_of_bands[ik]] for ik in range(len(k_bases))
-    ]
-    forces = calc_forces(
-        config["cell"],
-        positions,
-        volume,
-        pws["g_cart"],
-        grid_shape,
-        rho_new_grid,
-        vxc_final_grid,
-        vloc_form_factor,
-        core_form_factor,
-        pseudopotential["nonlocal"]["beta"],
-        pseudopotential["nonlocal"]["dij"],
-        mesh["r"],
-        mesh["rab"],
-        wfc_bands,
-        band_occupations,
-        [basis["gk_cart"] for basis in k_bases],
-        kpoints["weights"],
-        atom_charges,
-        4.0 * config["cutoff_hartree"],
+    forces = _calc_hellmann_feynman_forces(
+        config, positions, volume, pws, grid_shape, rho_new_grid, vxc_grid,
+        pseudopotential, mesh, z_valence, g_norm, use_nlcc, has_nlcc, evecs_all,
+        occupations, number_of_bands, k_bases, kpoints, atom_charges, calc_forces,
     )
     if symmetry_ops is not None:
-        # ir-k 路径**必须**补这一步投影：k 求和是协变的（F(R^{-T}k) = M_R F(k)），"代表点 ×
-        # 轨道大小"的加权和不等于全网格的轨道和（后者按构造群不变），不投影会在理想位留下
-        # 3.5 eV/Å 的假力。公式与实测见 abk.scf.symmetry.calc_symmetrized_forces。
-        forces = calc_symmetrized_forces(forces, config["cell"], positions, symmetry_ops)
+        forces = _symmetrize_forces(forces, config, positions, symmetry_ops)
 
-    return {
-        "energy": total_energy,
-        "free_energy": free_energy,
-        "entropy": entropy,
-        "fermi_energy": fermi_energy,
-        "energy_terms": energy_terms,
-        "forces": forces,
-        # 单 k（Γ）保持一维数组（既有契约逐位不变）；多 k 时每 k 一个数组（各 k 的 ng 可不同）。
-        "evals": evals_all[0] if single_k else evals_all,
-        "occupation": occupations[0] if single_k else occupations,
-        "kpoints": kpoints,
-        "drho_history": drho_history,
-        "energy_history": energy_history,
-        "n_iterations": len(drho_history),
-        "converged": converged,
-        "charge": float(cell_volume_per_point * np.sum(rho_grid)),
-        "rho_grid": rho_grid,
-        "n_electrons": float(number_of_electrons),
-        "pws": pws,
-        "config": config,
-    }
+    charge = float(cell_volume_per_point * np.sum(rho_grid))
+    return _assemble_result(
+        total_energy, free_energy, entropy, fermi_energy, energy_terms, forces, evals_all,
+        occupations, kpoints, drho_history, energy_history, converged, charge, rho_grid,
+        number_of_electrons, pws, config, single_k,
+    )
