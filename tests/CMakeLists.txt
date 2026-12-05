@@ -307,3 +307,23 @@ if(ABK_HAS_MPI)
   set_tests_properties(stress_nonlocal_test_mpi4 PROPERTIES
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
 endif()
+
+# 解析应力第六子卡（收官）：七项总装 `calc_stress_total`（thin accumulator）。硬门：C++ 用七个
+# 分项内核逐 k / 全局算齐七项后按 k 权重总装，对 numpy 解析总应力（1e-12）与**总能量**的独立
+# 前向 FD（1e-6）双基准；总 FD 永久钉死约定一致性（动能无显式 1/Ω vs 非局域有 1/Ω）与
+# 漏项/错 k 权重/重复计数/翻符号（错变体与 FD 差 > 1e-4）；解析锚点（立方对称、单原子大胞、
+# Tr σ = (3/Ω)∂E/∂lnΩ 体变 FD 交叉、各项单独退化）；同口径归约（P=1/2/4 同一 golden）；
+# 守卫与零热路径分配（tests/data/stress_total，见其 README）。
+abk_add_unit_test(stress_total_test)
+target_compile_definitions(stress_total_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：三份 golden 的 G 行（145/515/1045）、逐 k 球（142/140/515/1045）、
+  # xc slab（512）与 Ewald G（145/515/1045）/ pair 行（202/28/0）都非整除（或空分片），
+  # 且本层**不得**再 allreduce（多一次会让总应力在 P≥2 放大 P 倍，从而不等于同一份 golden）。
+  add_test(NAME stress_total_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:stress_total_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(stress_total_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+endif()

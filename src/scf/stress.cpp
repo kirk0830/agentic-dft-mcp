@@ -895,4 +895,67 @@ StressStatus calc_stress_nonlocal(
     return StressStatus::OK;
 }
 
+StressStatus calc_stress_total(double volume, std::span<const double> k_weights,
+                               std::span<const double> kinetic_by_k,
+                               std::span<const double> nonlocal_by_k,
+                               std::span<const double> hartree_6,
+                               std::span<const double> exchange_correlation_6,
+                               std::span<const double> local_6, std::span<const double> nlcc_6,
+                               std::span<const double> ewald_6, std::span<double> stress_6) {
+    constexpr std::size_t VOIGT_COMPONENT_COUNT = 6;
+    const std::size_t nk = k_weights.size();
+    const auto all_six = [](std::span<const double> values) {
+        return values.size() == VOIGT_COMPONENT_COUNT;
+    };
+    // ① 形状校验（在任何写入之前；各 rank 必须给一致形状——本层无通信，无失配死锁）。
+    if (stress_6.size() != VOIGT_COMPONENT_COUNT ||
+        kinetic_by_k.size() != nk * VOIGT_COMPONENT_COUNT ||
+        nonlocal_by_k.size() != nk * VOIGT_COMPONENT_COUNT || !all_six(hartree_6) ||
+        !all_six(exchange_correlation_6) || !all_six(local_6) || !all_six(nlcc_6) ||
+        !all_six(ewald_6)) {
+        return StressStatus::BAD_SHAPE;
+    }
+    // ② 数值校验：Ω > 0 有限；权重 / 全部贡献有限；权重非负（k 积分权重无负值语义）。
+    if (!is_positive_finite(volume)) {
+        return StressStatus::BAD_VALUE;
+    }
+    const auto all_finite = [](std::span<const double> values) {
+        for (const double value : values) {
+            if (!std::isfinite(value)) {
+                return false;
+            }
+        }
+        return true;
+    };
+    if (!all_finite(k_weights) || !all_finite(kinetic_by_k) || !all_finite(nonlocal_by_k) ||
+        !all_finite(hartree_6) || !all_finite(exchange_correlation_6) || !all_finite(local_6) ||
+        !all_finite(nlcc_6) || !all_finite(ewald_6)) {
+        return StressStatus::BAD_VALUE;
+    }
+    for (const double weight : k_weights) {
+        if (weight < 0.0) {
+            return StressStatus::BAD_VALUE;
+        }
+    }
+    // ③ 先 k 加权求和（逐 k 内核已完成各自的全局归约；本层不再 allreduce，避免 P 倍），
+    //    再按 Voigt 分量各加一次五个全局项（对角已由各分项内核加过，**不再补**）。
+    std::array<double, VOIGT_COMPONENT_COUNT> total{};
+    for (std::size_t ik = 0; ik < nk; ++ik) {
+        const double weight = k_weights[ik];
+        for (std::size_t component = 0; component < VOIGT_COMPONENT_COUNT; ++component) {
+            const std::size_t offset = ik * VOIGT_COMPONENT_COUNT + component;
+            total[component] += weight * (kinetic_by_k[offset] + nonlocal_by_k[offset]);
+        }
+    }
+    for (std::size_t component = 0; component < VOIGT_COMPONENT_COUNT; ++component) {
+        total[component] += hartree_6[component] + exchange_correlation_6[component] +
+                            local_6[component] + nlcc_6[component] + ewald_6[component];
+    }
+    // ④ 覆盖写（只写 [0,6)，尾值留给调用方哨兵检查）。
+    for (std::size_t component = 0; component < VOIGT_COMPONENT_COUNT; ++component) {
+        stress_6[component] = total[component];
+    }
+    return StressStatus::OK;
+}
+
 } // namespace abk

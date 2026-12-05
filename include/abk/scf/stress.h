@@ -613,4 +613,94 @@ StressStatus calc_stress_nonlocal(
     std::span<std::complex<double>> projector_derivative,
     std::span<std::complex<double>> kb_derivative_local, std::span<double> stress_6);
 
+// ---------------------------------------------------------------------------------
+// 第六子卡（收官）：七项总装 —— 总应力 = Σ_k w_k·(动能 + 非局域) + 五个全局项
+// ---------------------------------------------------------------------------------
+// 公式（本仓库约定 σ = +(1/Ω)∂E/∂ε，拉伸正、Hartree、e2 = 1；与 stress-01..05 同一套）：
+//
+//   σ_total = Σ_k w_k·[σ^kin(k) + σ^nl(k)]
+//             + σ^har + σ^xc + σ^loc + σ^cc + σ^ewald
+//
+// **接口先行裁决（ADR-0020 阶段 2）——thin accumulator（混合式②/③）**：本函数**不**计算
+// 七项、**不**持有任何未变的 SCF 场、**不**做 k 点的昂贵循环、**不**做集合通信。它只负责
+// 「把调用方 driver 已算好的七项 6 分量按 k 权重加和」这一件最容易出约定/计数错的事：
+//   * 逐 k 项（动能 / 非局域）：driver 在 k 循环里对每个 k 调 `calc_stress_kinetic` /
+//     `calc_stress_nonlocal`（它们的全局 cd allreduce 是**内核内部完成**的），把得到的
+//     `(nk, 6)` 行主序数组交给本函数；**k 权重在求和里乘一次**。
+//   * 全局项（Hartree / XC / 局域 / NLCC / Ewald）：各算一次，各交一个 Voigt 6。
+// 为什么 k 循环不放进 C++：k 循环天然属于 SCF driver（wave-3/16 的 Python 编排或 C++ SCF
+// face），而七项各自的输入契约差异极大（G 球、径向表、pair 列表、becp…），在 C++ 总装层
+// 重取全部输入会造出首个「重编排器」，与 ADR-0015/0019 的分层相反。见
+// docs/tasks/backlog/BL-stress-analytic-06.md 的接口裁决记录。
+//
+// ---------------------------------------------------------------------------------
+// 异构归约域与「同口径」契约（本层**不做通信**的理由）
+// ---------------------------------------------------------------------------------
+// 七项的归约域各不相同，但都已在**各自内核内完成**：
+//   * 逐 k 项：Global `cd`（各 k 的 G 球按 T003 分布）；内核 allreduce 后 6 分量是**该 k 的
+//     全局值**，在每个 rank 上逐位相同；
+//   * 全局项：池内 `cd`（Hartree/XC/局域/NLCC）或覆盖 G 球 + pair 所有者的 `cd`（Ewald）；
+//   * 每一项的 δ·E/Ω 对角（及 Ewald 背景）都在归约结果上加**一次**（防 P 倍）。
+// 因此本层**必须不**再做 allreduce：k 循环在所有 rank 上**复制**执行（每个 k 的 G 球在池内
+// 分布），逐 k 全局值在所有 rank 相同，局部加权求和就是全 k 求和；再 allreduce 会放大 P 倍。
+// 若 driver 将来把 k 点**跨不相交的 rank 组**分布，则必须由 driver 在调用本函数前把各组
+// 的加权贡献合并成一个全局 6 分量（小卡不做该拓扑）。总 FD 验证在 P = 1/2/4 上用同一份
+// golden 钉住这一点（tests/data/stress_total/README.md 与 StressTotalReductionTest）。
+//
+// ---------------------------------------------------------------------------------
+// 各分项能量标量的口径（本层**不接收**能量标量）
+// ---------------------------------------------------------------------------------
+// 每一项的 −δ·E_term/Ω（Ewald 另有 +δ·πQ²/(2αΩ²)）已在该内核里加过**一次**。本层只加
+// 6 分量、**绝不**再补对角：`E_H/E_xc/∫v_xcρ/E_loc/E_cc/E_rec/G_k` 的口径（含/不含 G=0、
+// Hartree vs Ry、1/Ω 幂）全部由各分项卡定义，本层不重算也不重加。重复计数（尤其中对角）
+// 由 StressTotalPinningTest.DuplicateHartreeIsRejectedByTotalFiniteDifference + 总 FD 永久钉死。
+//
+// ---------------------------------------------------------------------------------
+// 约定一致性（本卡核心，总 FD 钉死）
+// ---------------------------------------------------------------------------------
+// 动能用归一化系数 c（`E_kin = ½Σf|c|²|q|²`，**无显式 1/Ω**），非局域用 bare
+// `becp = c†P`（`E_nl = (1/Ω)ΣC|becp|²`，**显式 1/Ω**）。两者逐分项自洽，但「七项求和是否
+// 约定一致」无法由逐分项 FD 判定，只能对**总能量**
+//
+//     E_total(ε) = Σ_k w_k[E_kin,k + E_nl,k] + E_H + E_xc + E_loc + E_cc + E_ewald
+//
+// 做独立前向 FD：`tools/gen_stress_total_golden.py` 用与前五个生成器**完全相同**的中间量
+// （同一 ρ(G)/ρ(r)/v_xc/ψ/f/S(G)/V_loc/ρ_c/Ewald 输入与同一仿射变形约定），对固定参考 G 集合
+// 只做 `G(ε) = (1+ε)^{-T}G`、`Ω(ε) = det(1+ε)Ω₀`、`ρ → ρ/det`、`d → (1+ε)d` 的变形。实测
+// max|σ_analytic − σ_fd|：三斜一般用例 1.3e-9、立方 2.0e-10、单原子大胞 2.2e-10（h = 1e-4）；
+// 而「动能补 1/Ω」「非局域去 1/Ω」两种错约定与总 FD 差 2.1e-2 / 2.8e-1（三斜用例），
+// StressTotalPinningTest.ConventionMismatchIsRejectedByTotalFiniteDifference 永久断言
+// `|wrong − fd| > 1e-4` 且 `|correct − fd| < 1e-6`。
+//
+// ---------------------------------------------------------------------------------
+// 内存 / 错误处理
+// ---------------------------------------------------------------------------------
+// 零热路径分配（ADR-0019）：只读 `nk·6` 的输入 + 6 个标量累加器（栈上 std::array）；
+// 不需要 scratch，**禁 ng×ng**（本层看不到 ng）。
+// 返回 `StressStatus`（ADR-0027 禁则 5）：形状不符 → BAD_SHAPE；Ω ≤ 0/非有限、k 权重非有限或
+// 为负、任一贡献非有限 → BAD_VALUE。校验在**任何写入之前**完成，出错时 stress_6 不被修改
+// （不用零桩假装成功）。本层无集合通信，故不存在形状失配的通信死锁。
+//
+// 参数（全部行主序；Voigt 序 xx/yy/zz/yz/xz/xy）：
+//   volume                 Ω（Bohr³，> 0）。仅作一致性守卫：七项贡献必须来自同一 Ω；本层
+//                         不再除 1/Ω（`1/Ω` 已在各分项各除一次）。
+//   k_weights              (nk,) k 点权重（调用方积分权重，逐字使用；非负有限；不强制和为 1）。
+//   kinetic_by_k           (nk, 6) 每个 k 的动能应力（`calc_stress_kinetic`
+//   输出，**已全局归约**）。 nonlocal_by_k          (nk, 6) 每个 k
+//   的非局域应力（`calc_stress_nonlocal` 输出，**已全局归约**）。 hartree_6 /
+//   exchange_correlation_6 / local_6 / nlcc_6 / ewald_6
+//                          各 6 分量全局项应力（对应分项内核输出，各**只加一次**）。
+//   stress_6               输出 Voigt 6（Hartree/Bohr³），**覆盖写**。
+//
+// 退化：`nk == 0` 合法（只有全局项，等价于 k 求和为空）；所有输入为 0 时输出全 0。
+// 四舍五入的求和顺序固定为「先 k 加权和、后按 Voigt 分量加全局项」，C++ 与 numpy 的差只来自
+// 最后 6 次的加法顺序（实测 ≤1e-15 相对）。
+StressStatus calc_stress_total(double volume, std::span<const double> k_weights,
+                               std::span<const double> kinetic_by_k,
+                               std::span<const double> nonlocal_by_k,
+                               std::span<const double> hartree_6,
+                               std::span<const double> exchange_correlation_6,
+                               std::span<const double> local_6, std::span<const double> nlcc_6,
+                               std::span<const double> ewald_6, std::span<double> stress_6);
+
 } // namespace abk
