@@ -56,6 +56,7 @@ PLAIN_SHORT_WORDS = frozenset(
     tail take test text than that them then they this tie time to told tool trip true
     turn two type unit up upon us use used user very view wait want wave we well were
     what when will with word work year zero
+    flux six gap plus trap term
     """.split()
 )
 

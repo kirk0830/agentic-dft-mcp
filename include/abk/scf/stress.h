@@ -449,4 +449,168 @@ StressStatus calc_stress_ewald(const CommunicationDomain& cd,
                                std::span<const double> pair_charge_products,
                                std::span<double> weights_scratch, std::span<double> stress_6);
 
+// ---------------------------------------------------------------------------------
+// 第五子卡：Kleinman-Bylander 非局域赝势项（report ⑤），复用上面的累加器/原语/状态码/
+// 约定边界与 `abk/scf/kb.h` 的分解（P/G+k、C、径向球坐标变换、实球谐），**不改**它们。
+// ---------------------------------------------------------------------------------
+// 约定：σ = +(1/Ω)∂E/∂ε（拉伸正）、Hartree、e2 = 1；q = G+k（Bohr⁻¹）；Ω 为 Bohr³。
+// 能量（与 `abk.scf.kb.calc_kb_operator` 及 `calc_kb_factorization` 的 P/C 严格同口径）：
+//
+//   E_k(ε) = (1/Ω(ε))·Σ_n f_nk·Σ_{ab} C_ab·conj(becp_{n,a}(ε))·becp_{n,b}(ε)
+//   becp_{n,a}(ε) = Σ_G conj(P[G,a](ε))·c_{n,G}     （c 固定 = 参考胞的平面波系数）
+//   P[G,a](ε) = β̃_p(q(ε))·Y_lm 结构·e^{−i q(ε)·R_a(ε)},  q = (G+k) → (1+ε)^{-T}(G+k)
+//
+// **相位应变不变**（本卡的关键简化，已由退化 FD 复核）：原子分数坐标固定 ⇒ R_a → (1+ε)R_a，
+// 故 q(ε)·R_a(ε) = q·R_a 精确不变 ⇒ ∂P/∂ε 只来自 ∂β̃/∂ε，相位无导数。同理结构因子（含
+// 单原子 R = 0）不受影响。**不做**「固定笛卡尔坐标、给相位补 −i q_i R_j」的另一套约定。
+//
+// ∂β̃/∂ε 分解（l 只有 0/1，与 kb.h 的 calc_real_spherical_harmonic 同域）：
+//
+//   β̃_p(q) = 4π(−i)^l·Y_lm(q̂)·R_p(|q|),   R_p(|q|) = Σ_k (rβ)_{p,k}·r_k·rab_k·j_l(|q|r_k)
+//   ∂β̃/∂ε_ij = 4π(−i)^l·[ (∂Y_lm/∂ε_ij)·R_p + Y_lm·R_p'(|q|)·∂|q|/∂ε_ij ]
+//   ∂|q|/∂ε_ij = −q_i q_j/|q|                （**唯一求导原语** ∂|q|²/∂ε = −2q_iq_j 的 |q| 形式）
+//   l = 0: ∂Y_00/∂ε_ij = 0                      （s 通道**只有径向**导数，锚点见测试）
+//   l = 1: ∂Y_1m/∂ε_ij = √(3/4π)·[ −δ_{j,comp}·q_i/|q| + q_comp·q_i q_j/|q|³ ]
+//          comp = {−1→y, 0→z, 1→x}（与 kb.h 的映射一致）；无 G+k 取向时整列精确为 0。
+//   R_p'(|q|) = Σ_k (rβ)_{p,k}·r_k·rab_k·r_k·j_l'(|q|r_k),  j_0' = −j_1,  j_1' = j_0 − 2j_1/x
+//          （**复用 bessel.h 的 j_l**，不另造导数表；j_1' 的两个变换都走
+//          calc_radial_bessel_transform）
+//
+// 组装（推导链）：∂E/∂ε 经 ∂Ω/∂ε_ij = δ_ij·Ω 与 ∂becp/∂ε 两项；由 C 实对称得两个
+// conj(dbecp)·becp 项相等，故
+//
+//   σ^nl_ij = −δ_ij·G_k/Ω² + (2/Ω²)·Σ_n f_nk·Σ_{ab} C_ab·Re[conj(dbecp^{ij}_{n,a})·becp_{n,b}]
+//   G_k     = Σ_n f_nk·Σ_{ab} C_ab·conj(becp_{n,a})·becp_{n,b}      （实标量，全局）
+//
+// 对角项 −δ·G_k/Ω² = −δ·E_k/Ω 是**全局标量**（becp 已是全 G 归约后的输入），在归约结果上
+// 加一次（防 P 倍放大，同 stress-01..04）；通量项的 2/Ω² 是上面两项之和的唯一正确系数。
+//
+// **report ⑤ 的 −ε_nk·⟨β_a|β_b⟩ 项不进入 NCPP 应力**（本卡用退化 FD 钉死，见
+// tools/gen_stress_nonlocal_golden.py 与 tests/data/stress_nonlocal/README.md）：
+// 该形式是**超软（USPP）增强重叠**的应力项；本仓库的 NCPP 模型能量 E_k(ε) 对固定系数 c 的
+// 应变导数**没有**它——把 q_ab 加进去会让解析值偏离独立 FD 数个量级。因此生产公式不含 q_ab；
+// `calc_kb_projector_overlap` 只提供钉死该陷阱所需的 q_ab 操作数（bare 球上的 P†P），
+// 由 TrapPinning 测试证明其系数必须为 0。report 的 1/Ω 单因子与缺 2 也同样被 FD 否决。
+//
+// 归约域（接口先行裁决）：G 按 T003 分布 ⇒ 每个应变分量的 dbecp 是**本地部分和**，须
+// `cd` allreduce（becp 作为输入已经是 hpsi_kb 归约过的全局量，不重复归约）；dbecp×C×becp 的
+// 收缩**非线性**，故必须归约 dbecp 本身（rank 长向量的全 G 和），不能只归约标量。
+// cd 必须覆盖 G 球的全部所有者。空本地集（ng == 0）是合法退化：仍参与 allreduce。
+//
+// 内存（ADR-0019）：dbecp 张量 (nk, nband, 6, rank) **绝不物化**——本核逐应变分量算
+// ∂P（(ng,rank) 复用同一 scratch）→ 立即收缩成 6 个标量，只有 (nband, rank) 的 dbecp
+// 活到收缩完；**禁 ng×ng**（q_ab 也只有 rank×rank）；热路径零堆分配。
+
+// KB 投影子径向部分及其 |q| 导数：R_p(|q|) 与 R_p'(|q|)（**无量纲径向因子**，不含 4π(−i)^l
+// 与球谐；与 kb.h 的 radial_fourier 同一约定，故可直接与 calc_kb_factorization 的中间量对照）。
+//
+//   R_p(q)  = Σ_k (rβ)_{p,k}·r_k·rab_k·j_{l_p}(q·r_k)          （= kb 的 radial_fourier）
+//   R_p'(q) = Σ_k (rβ)_{p,k}·r_k·rab_k·r_k·j_{l_p}'(q·r_k)     （多一个 r 来自 d j_l(qr)/dq）
+//   l = 0: R_0'(q) = −Σ_k integrand_k·r_k·j_1(q r_k)
+//   l = 1: R_1'(q) = Σ_k integrand_k·r_k·[j_0(q r_k) − 2·j_1(q r_k)/(q r_k)]
+//          = T_0(integrand·r) − 2·R_1(q)/q    （T_m = l=m 的径向变换；R_1 即上文输出）
+//
+// G+k = 0：l = 1 的 R_1'(0) 写成 0（该行投影子整列被遮蔽，见 calc_kb_projector_derivative）；
+// l = 0 的 R_0'(0) = 0 是 j_1(0) = 0 的自然结果。逐 q 内层对径向网格标量累加（**禁物化
+// (ng, nmesh) 稠密 j 表**）；只用一个 nmesh 长的 integrand scratch（两遍复写）。
+//
+// 参数：beta_radial (nproj, nmesh) 的 r·β(r)（UPF 原样）、angular_momenta (nproj,)、
+// grid_radius/grid_weights (nmesh,)、g_norm (ng,) = |G+k|（调用方按 G 球算好，消去与 kb 的重复
+// 归一化）、integrand (nmesh,) scratch、radial_fourier (nproj, ng) 输出、radial_derivative 输出。
+// 不变量（debug 断言）：形状与上述一致；l_p ∈ {0, 1}（高 l 需另立卡，与 kb.h 同域）。
+void calc_kb_radial_derivative(std::span<const double> beta_radial,
+                               std::span<const int> angular_momenta,
+                               std::span<const double> grid_radius,
+                               std::span<const double> grid_weights, std::span<const double> g_norm,
+                               std::span<double> integrand, std::span<double> radial_fourier,
+                               std::span<double> radial_derivative);
+
+// KB 投影子 P 对**一个**对称应变分量的导数 ∂P/∂ε_ij（(ng, rank) complex，列序与
+// calc_kb_factorization 完全一致：(l, m, atom, projector)，l 升序、m 从 −l 到 +l）。
+//
+//   ∂P[G,(l,m,atom,p)]/∂ε_ij
+//     = 4π(−i)^l·e^{−i(G+k)·R_atom}·[ (∂Y_lm/∂ε_ij)·R_p(|q|) + Y_lm(q̂)·R_p'(|q|)·(−q_i q_j/|q|) ]
+//
+// 逐列逐 G O(1)：Y_lm 由 calc_real_spherical_harmonic 填（复用，不改），∂Y_lm/∂ε 由本层内部的
+// 小 helper（l = 0 → 0；l = 1 的上式）就地算，**没有**新的公共球谐导数 API。相位 e^{−i q·R}
+// 从 atom_phase scratch 复用（逐原子重算，与 kb 同做法）。
+// G+k = 0 的 l ≥ 1 行精确为 0（q(ε) 在该行恒为 0 ⇒ 导数也为 0；l = 0 不受影响）。
+//
+// 参数：angular_momenta/atom_positions/g_shifted/g_norm/unit_vectors 与 kb 同义（g_norm 与
+// unit_vectors 由调用方给出，避免每分量重算；unit_vectors 的 0/0 保护与 kb 一致）；
+// radial_fourier/radial_derivative 为 calc_kb_radial_derivative 的输出；strain_row/strain_column
+// 是 ε 的**独立**分量下标（0..2，可相等）；harmonic (ng,) 与 atom_phase (ng,) 为 scratch；
+// projector_derivative 输出 (ng, rank) complex。
+// 不变量（debug 断言）：g_shifted/g_norm/unit_vectors/harmonic/atom_phase 长 ng；radial_* 为
+// (nproj, ng)；projector_derivative 为 (ng, rank)，rank 由 angular_momenta 与 natom 推出（同 kb）。
+void calc_kb_projector_derivative(std::span<const int> angular_momenta,
+                                  std::span<const double> atom_positions,
+                                  std::span<const double> g_shifted, std::span<const double> g_norm,
+                                  std::span<const double> unit_vectors,
+                                  std::span<const double> radial_fourier,
+                                  std::span<const double> radial_derivative, std::size_t strain_row,
+                                  std::size_t strain_column, std::span<double> harmonic,
+                                  std::span<std::complex<double>> atom_phase,
+                                  std::span<std::complex<double>> projector_derivative);
+
+// 投影子重叠 q_ab = Σ_{G∈bare 球} conj(P[G,a])·P[G,b]（rank×rank，Hermitian；bare 球 = k = 0
+// 的参考 G 球，故与 k 无关、单物种）。**只作钉死 report ⑤ 陷阱的操作数**：NCPP 应力公式不含
+// 这一项（见上面的推导与 README 的 FD 差量），生产路径不消费它的输出。
+//
+// 实现上是给定 bare 投影子矩阵 P 的 P†P（P 由 calc_kb_factorization 在 g_shifted = G 时给出），
+// 因此与 kb.h 的列序/相位/4π(−i)^l 约定自动一致，不复制任何公式；也便于测试用 P†P 恒等式交叉。
+//
+// 参数：projectors (ng, rank) complex（bare 球上的 P）、rank、overlap 输出 (rank, rank) complex。
+// rank == 0 是合法退化（overlap 为空）。禁止 (ng, ng) 中转：逐 G 只累 rank×rank。
+void calc_kb_projector_overlap(std::span<const std::complex<double>> projectors, std::size_t rank,
+                               std::span<std::complex<double>> overlap);
+
+// KB 非局域应力项（report ⑤，NCPP 口径）：
+//   σ^nl_ij = −δ_ij·G_k/Ω² + (2/Ω²)·Σ_n f_nk·Σ_{ab} C_ab·Re[conj(dbecp^{ij}_{n,a})·becp_{n,b}]
+//
+// 本函数只处理**一个 k 点**（与 calc_stress_kinetic 同粒度；k 权重由逐 k 的 driver 在累加时乘）。
+// becp 是**输入**（hpsi_kb 已算过并做过全 G allreduce，避免重复）；dbecp 由本核新建。
+//
+// 6 个应变分量各自流式计算 ∂P → 本 rank 的 dbecp 部分和 → 与全局 becp 收缩成本地标量。
+// **收缩必须用本地 dbecp 部分和**：通量 Σ_ab C_ab·Re[conj(dbecp_a)·becp_b] 对 dbecp 是线性的，
+// 而对 becp（已全局）不是——先把 dbecp allreduce 成全局量再收缩，会让每个 rank 都得到**全量**
+// 通量，随后的 6 分量 allreduce 就把结果放大 P 倍（KbReductionTest 的 mpirun-n2/n4 钉住此陷阱）。
+// 因此本核只在最后做一次 6 分量 allreduce（每分量 6 个 double，而不是 rank·nband 个复数），
+// 不物化 dbecp 全张量、不物化 (nb,rank,6)。
+//
+// 参数（全部行主序；长度不变量见下）：
+//   cd                 归约域（**全局**：G 按 T003 分布；6 分量通量一次 allreduce）。
+//   occupation         (nb,) f_nk（f = 0 的带精确跳过）。
+//   wfc_bands          (nb, ng) 本 rank 球内波函数系数 c_nk(G)（无量纲；**参考胞固定**）。
+//   kb_overlap         (nb, rank) becp_{n,a} = ⟨ψ_n|β_a⟩（**全局**，hpsi_kb 输出；必须已归约）。
+//   beta_radial        (nproj, nmesh) UPF 的 r·β(r)；angular_momenta (nproj,) l ∈ {0,1}。
+//   channel_coupling   (rank, rank) C = δ_ab·D_ij（Hartree，calc_kb_factorization 输出；
+//                      跨 m / 跨 l / 跨原子元素为 0，由 kb 显式置零）。
+//   atom_positions     (natom, 3) Bohr（相位用；分数坐标固定 ⇒ 应变不变）。
+//   g_shifted          (ng, 3) 本 rank 球内 G+k（Bohr⁻¹）。
+//   grid_radius/grid_weights (nmesh,) UPF 径向网格 r 与 rab。
+//   volume             Ω（Bohr³，> 0）。
+//   g_norm (ng,)、unit_vectors (ng,3)、integrand (nmesh,)、radial_fourier (nproj,ng)、
+//   radial_derivative (nproj,ng)、harmonic (ng,)、atom_phase (ng,)、
+//   projector_derivative (ng,rank)、kb_derivative_local (nb,rank)
+//                      —— 调用方预分配 scratch；kb_derivative_local 存本 rank 的 dbecp 部分和，
+//                      每个分量复用同一块（**禁止**把 6 个分量都存下来）。
+//   stress_6           输出 Voigt 6（Hartree/Bohr³），**覆盖写**。
+//
+// 空本地集（ng == 0）或 nb == 0 / rank == 0 都是合法退化：仍参与 allreduce，结果只剩
+// （或全无）对角项。体积非正/非有限 → BAD_VALUE；形状不符 → BAD_SHAPE（在任何集合通信之前
+// 完成校验，各 rank 形状必须一致）。
+StressStatus calc_stress_nonlocal(
+    const CommunicationDomain& cd, std::span<const double> occupation,
+    std::span<const std::complex<double>> wfc_bands,
+    std::span<const std::complex<double>> kb_overlap, std::span<const double> beta_radial,
+    std::span<const int> angular_momenta, std::span<const double> channel_coupling,
+    std::span<const double> atom_positions, std::span<const double> g_shifted,
+    std::span<const double> grid_radius, std::span<const double> grid_weights, double volume,
+    std::span<double> g_norm, std::span<double> unit_vectors, std::span<double> integrand,
+    std::span<double> radial_fourier, std::span<double> radial_derivative,
+    std::span<double> harmonic, std::span<std::complex<double>> atom_phase,
+    std::span<std::complex<double>> projector_derivative,
+    std::span<std::complex<double>> kb_derivative_local, std::span<double> stress_6);
+
 } // namespace abk

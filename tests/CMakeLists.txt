@@ -288,3 +288,22 @@ if(ABK_HAS_MPI)
   set_tests_properties(stress_ewald_test_mpi4 PROPERTIES
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
 endif()
+
+# 解析应力第五子卡：KB 非局域赝势项（∂β̃/∂ε 角向+径向导数核 + 投影子重叠 q_ab = P†P +
+# (D)·Re[conj(dbecp)·becp] 组装与全 G/全 k 归约）。硬门：径向核闭式锚点与中心差分、∂P/∂ε 对
+# calc_kb_factorization 的独立 FD、逐分量对照 Python 独立前向 FD 与 numpy 解析值（固定 G 集合只
+# 仿射变形）、通量符号/错系数/report ⑤ 的 −ε_nk·q_ab 项由 FD 永久钉死、q_ab 闭式与厄米、
+# 退化算例测试侧独立 FD、立方对称、同口径归约指纹、守卫、零热路径分配与流式
+# （tests/data/stress_nonlocal，见其 README）。
+abk_add_unit_test(stress_nonlocal_test)
+target_compile_definitions(stress_nonlocal_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：覆盖 G 行（ng=147/47/70）非整除、G+k=0 只落在 rank 0、以及
+  # dbecp 全 G allreduce 与 6 分量通量归约的分布路径。
+  add_test(NAME stress_nonlocal_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:stress_nonlocal_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(stress_nonlocal_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+endif()

@@ -9,6 +9,7 @@
 
 #include "abk/parallel/comm_ops.h"
 #include "abk/scf/bessel.h"
+#include "abk/scf/kb.h"
 
 namespace abk {
 namespace {
@@ -27,6 +28,47 @@ void accumulate_diagonal(std::span<double> stress_6, double value) {
 
 bool is_positive_finite(double value) {
     return std::isfinite(value) && value > 0.0;
+}
+
+//: KB 列序秩 `rank = natom·Σ_l(2l+1)`（与 `calc_kb_factorization` 同一公式：l 取
+//: angular_momenta 的升序去重值；只在本层复制这份**纯计数**，不复制投影子/耦合逻辑）。
+std::size_t kb_column_rank(std::span<const int> angular_momenta, std::size_t natom) {
+    int maximum_angular_momentum = -1;
+    for (const int value : angular_momenta) {
+        maximum_angular_momentum =
+            value > maximum_angular_momentum ? value : maximum_angular_momentum;
+    }
+    std::size_t rank = 0;
+    for (int angular_momentum = 0; angular_momentum <= maximum_angular_momentum;
+         ++angular_momentum) {
+        std::size_t channel_projectors = 0;
+        for (const int value : angular_momenta) {
+            channel_projectors += value == angular_momentum ? 1U : 0U;
+        }
+        if (channel_projectors != 0) {
+            rank += static_cast<std::size_t>(2 * angular_momentum + 1) * natom;
+        }
+    }
+    return rank;
+}
+
+//: (−i)^l 的精确值（与 kb.cpp 同一实现：整数取模，避免 std::polar 的 6e-17 噪声）。
+std::complex<double> kb_channel_phase(int angular_momentum) {
+    switch (angular_momentum % 4) {
+    case 0:
+        return {1.0, 0.0};
+    case 1:
+        return {0.0, -1.0};
+    case 2:
+        return {-1.0, 0.0};
+    default:
+        return {0.0, 1.0};
+    }
+}
+
+//: l = 1 实球谐的归一系数 √(3/4π)（l = 0 的角向导数恒 0，不参与）。
+double kb_p_harmonic_prefactor() {
+    return std::sqrt(3.0 / (4.0 * std::numbers::pi));
 }
 
 } // namespace
@@ -504,6 +546,352 @@ StressStatus calc_stress_ewald(const CommunicationDomain& cd,
     // （单原子 Q=Z 与两点电荷 Q=0 的独立前向 FD，见 tests/data/stress_ewald/README.md）。
     accumulate_diagonal(stress_6, COULOMB_FACTOR * total_charge * total_charge /
                                       (8.0 * alpha * volume * volume));
+    return StressStatus::OK;
+}
+
+// ---------------------------------------------------------------------------------
+// 第五子卡：KB 非局域赝势应力项（report ⑤，NCPP 口径；推导与钉死见 stress.h 与本文件的
+// tools/gen_stress_nonlocal_golden.py / tests/data/stress_nonlocal/README.md）。
+// ---------------------------------------------------------------------------------
+
+void calc_kb_radial_derivative(std::span<const double> beta_radial,
+                               std::span<const int> angular_momenta,
+                               std::span<const double> grid_radius,
+                               std::span<const double> grid_weights, std::span<const double> g_norm,
+                               std::span<double> integrand, std::span<double> radial_fourier,
+                               std::span<double> radial_derivative) {
+    const std::size_t ng = g_norm.size();
+    const std::size_t number_of_projectors = angular_momenta.size();
+    const std::size_t nmesh = grid_radius.size();
+    assert(grid_weights.size() == nmesh && "grid_weights 须与 grid_radius 同长");
+    assert(beta_radial.size() == number_of_projectors * nmesh && "beta_radial 须为 [nproj*nmesh]");
+    assert(integrand.size() == nmesh && "integrand 须为 [nmesh]");
+    assert(radial_fourier.size() == number_of_projectors * ng && "radial_fourier 须为 [nproj*ng]");
+    assert(radial_derivative.size() == number_of_projectors * ng &&
+           "radial_derivative 须为 [nproj*ng]");
+
+    for (std::size_t projector = 0; projector < number_of_projectors; ++projector) {
+        const int angular_momentum = angular_momenta[projector];
+        const double* table = beta_radial.data() + projector * nmesh;
+        // 与 kb.h 同一条被积函数：UPF 的 r·β(r) × 测度 r × 权重 rab。
+        for (std::size_t index = 0; index < nmesh; ++index) {
+            integrand[index] = table[index] * grid_radius[index] * grid_weights[index];
+        }
+        const std::span<double> fourier = radial_fourier.subspan(projector * ng, ng);
+        const std::span<double> derivative = radial_derivative.subspan(projector * ng, ng);
+        calc_radial_bessel_transform(std::span<const double>(integrand.data(), nmesh), grid_radius,
+                                     angular_momentum, g_norm, fourier);
+
+        // d j_l(q r)/dq = r·j_l'(q r)：被积函数再乘一个 r（第二遍复写同一 scratch）。
+        for (std::size_t index = 0; index < nmesh; ++index) {
+            integrand[index] *= grid_radius[index];
+        }
+        if (angular_momentum == 0) {
+            // j₀' = −j₁ ⇒ R₀'(q) = −Σ integrand·r·j₁(q r)。
+            calc_radial_bessel_transform(std::span<const double>(integrand.data(), nmesh),
+                                         grid_radius, 1, g_norm, derivative);
+            for (std::size_t ig = 0; ig < ng; ++ig) {
+                derivative[ig] = -derivative[ig];
+            }
+        } else if (angular_momentum == 1) {
+            // j₁' = j₀ − 2j₁/x ⇒ R₁'(q) = T₀(integrand·r) − 2·R₁(q)/q（两项都来自同一张表）。
+            calc_radial_bessel_transform(std::span<const double>(integrand.data(), nmesh),
+                                         grid_radius, 0, g_norm, derivative);
+            for (std::size_t ig = 0; ig < ng; ++ig) {
+                // q = 0：R₁(0) = 0（j₁(0) = 0），R₁'(0) 的极限取 0（该行投影子整列被遮蔽）。
+                derivative[ig] =
+                    g_norm[ig] > 0.0 ? derivative[ig] - 2.0 * fourier[ig] / g_norm[ig] : 0.0;
+            }
+        } else {
+            // l ≥ 2 未实现（与 kb.h 同域，高 l 需另立卡）：debug 断言；release 置零。
+            assert(false && "KB 径向导数只实现 l = 0, 1（高 l 需另立任务卡）");
+            for (std::size_t ig = 0; ig < ng; ++ig) {
+                derivative[ig] = 0.0;
+            }
+        }
+    }
+}
+
+void calc_kb_projector_derivative(std::span<const int> angular_momenta,
+                                  std::span<const double> atom_positions,
+                                  std::span<const double> g_shifted, std::span<const double> g_norm,
+                                  std::span<const double> unit_vectors,
+                                  std::span<const double> radial_fourier,
+                                  std::span<const double> radial_derivative, std::size_t strain_row,
+                                  std::size_t strain_column, std::span<double> harmonic,
+                                  std::span<std::complex<double>> atom_phase,
+                                  std::span<std::complex<double>> projector_derivative) {
+    assert(g_shifted.size() % 3 == 0 && "g_shifted 须为 [ng*3] 行主序（G+k）");
+    assert(atom_positions.size() % 3 == 0 && "atom_positions 须为 [natom*3] 行主序");
+    const std::size_t ng = g_shifted.size() / 3;
+    const std::size_t natom = atom_positions.size() / 3;
+    const std::size_t number_of_projectors = angular_momenta.size();
+    const std::size_t rank = kb_column_rank(angular_momenta, natom);
+    assert(g_norm.size() == ng && "g_norm 须为 [ng]");
+    assert(unit_vectors.size() == ng * 3 && "unit_vectors 须为 [ng*3]");
+    assert(atom_phase.size() == ng && "atom_phase 须为 [ng]");
+    assert(harmonic.size() == ng && "harmonic 须为 [ng]");
+    assert(radial_fourier.size() == number_of_projectors * ng && "radial_fourier 须为 [nproj*ng]");
+    assert(radial_derivative.size() == number_of_projectors * ng &&
+           "radial_derivative 须为 [nproj*ng]");
+    assert(projector_derivative.size() == ng * rank && "projector_derivative 须为 [ng*rank]");
+    assert(strain_row < 3 && strain_column < 3 && "应变分量下标须在 0..2");
+
+    int maximum_angular_momentum = -1;
+    for (const int value : angular_momenta) {
+        maximum_angular_momentum =
+            value > maximum_angular_momentum ? value : maximum_angular_momentum;
+    }
+    const double p_prefactor = kb_p_harmonic_prefactor();
+
+    // 列序与 calc_kb_factorization 完全一致（(l, m, atom, projector)），逐列写出 ∂P。
+    std::size_t column = 0;
+    for (int angular_momentum = 0; angular_momentum <= maximum_angular_momentum;
+         ++angular_momentum) {
+        std::size_t channel_projectors = 0;
+        for (const int value : angular_momenta) {
+            channel_projectors += value == angular_momentum ? 1U : 0U;
+        }
+        if (channel_projectors == 0) {
+            continue;
+        }
+        const std::complex<double> channel_phase = kb_channel_phase(angular_momentum);
+        for (int magnetic = -angular_momentum; magnetic <= angular_momentum; ++magnetic) {
+            // Y_lm 复用 kb.h 的唯一实现（不复制球谐公式）；∂Y_lm/∂ε 只对 l = 1 非零。
+            calc_real_spherical_harmonic(angular_momentum, magnetic, unit_vectors, harmonic);
+            // l = 1 的 comp 映射与 kb.h 一致：{−1 → y(1), 0 → z(2), 1 → x(0)}。
+            const std::size_t component = magnetic == -1 ? 1U : (magnetic == 0 ? 2U : 0U);
+            for (std::size_t atom = 0; atom < natom; ++atom) {
+                const double* position = atom_positions.data() + atom * 3;
+                // 相位 e^{−i(G+k)·R_a}：分数坐标固定 ⇒ 应变下 q·R 不变，相位无导数。
+                for (std::size_t ig = 0; ig < ng; ++ig) {
+                    const double* row = g_shifted.data() + ig * 3;
+                    const double argument =
+                        -(row[0] * position[0] + row[1] * position[1] + row[2] * position[2]);
+                    atom_phase[ig] = std::polar(1.0, argument);
+                }
+                std::size_t projector_position = 0;
+                for (std::size_t projector = 0; projector < number_of_projectors; ++projector) {
+                    if (angular_momenta[projector] != angular_momentum) {
+                        continue;
+                    }
+                    const double* fourier = radial_fourier.data() + projector * ng;
+                    const double* derivative = radial_derivative.data() + projector * ng;
+                    const std::size_t column_index = column + projector_position;
+                    for (std::size_t ig = 0; ig < ng; ++ig) {
+                        const double* row = g_shifted.data() + ig * 3;
+                        const double norm = g_norm[ig];
+                        if (!(norm > 0.0)) {
+                            // q = 0：l ≥ 1 的投影子整列为 0（kb.h 的遮蔽）；l = 0 的径向项
+                            // 乘 ∂|q|/∂ε = −q_iq_j/|q|，极限同样为 0（q_iq_j 恒 0）。
+                            projector_derivative[ig * rank + column_index] =
+                                std::complex<double>(0.0, 0.0);
+                            continue;
+                        }
+                        double angular_derivative = 0.0;
+                        if (angular_momentum == 1) {
+                            // ∂q̂_c/∂ε_ij = −δ_{j,c}·unit_i + unit_c·unit_i·unit_j（i = row）。
+                            const double unit_i = unit_vectors[ig * 3 + strain_row];
+                            const double unit_j = unit_vectors[ig * 3 + strain_column];
+                            const double unit_c = unit_vectors[ig * 3 + component];
+                            const double delta = component == strain_column ? -unit_i : 0.0;
+                            angular_derivative = p_prefactor * (delta + unit_c * unit_i * unit_j);
+                        }
+                        // ∂|q|/∂ε_ij = −q_i q_j/|q|（唯一求导原语的一半；q_iq_j 只出现一次）。
+                        const double radial_argument = -row[strain_row] * row[strain_column] / norm;
+                        const double value =
+                            COULOMB_FACTOR * (angular_derivative * fourier[ig] +
+                                              harmonic[ig] * derivative[ig] * radial_argument);
+                        projector_derivative[ig * rank + column_index] =
+                            std::complex<double>(value, 0.0) * atom_phase[ig] * channel_phase;
+                    }
+                    ++projector_position;
+                }
+                column += channel_projectors;
+            }
+        }
+    }
+}
+
+void calc_kb_projector_overlap(std::span<const std::complex<double>> projectors, std::size_t rank,
+                               std::span<std::complex<double>> overlap) {
+    assert(overlap.size() == rank * rank && "overlap 输出须为 [rank*rank]");
+    if (rank == 0) {
+        return;
+    }
+    assert(projectors.size() % rank == 0 && "projectors 须为 [ng*rank]");
+    const std::size_t ng = projectors.size() / rank;
+
+    for (std::size_t index = 0; index < rank * rank; ++index) {
+        overlap[index] = std::complex<double>(0.0, 0.0);
+    }
+    // q_ab = Σ_G conj(P[G,a])·P[G,b]：逐 G 只累 rank×rank 的块，**不构造 ng×ng**。
+    for (std::size_t ig = 0; ig < ng; ++ig) {
+        const std::complex<double>* row = projectors.data() + ig * rank;
+        for (std::size_t row_index = 0; row_index < rank; ++row_index) {
+            const std::complex<double> conjugate = std::conj(row[row_index]);
+            std::complex<double>* target = overlap.data() + row_index * rank;
+            for (std::size_t column_index = 0; column_index < rank; ++column_index) {
+                target[column_index] += conjugate * row[column_index];
+            }
+        }
+    }
+}
+
+StressStatus calc_stress_nonlocal(
+    const CommunicationDomain& cd, std::span<const double> occupation,
+    std::span<const std::complex<double>> wfc_bands,
+    std::span<const std::complex<double>> kb_overlap, std::span<const double> beta_radial,
+    std::span<const int> angular_momenta, std::span<const double> channel_coupling,
+    std::span<const double> atom_positions, std::span<const double> g_shifted,
+    std::span<const double> grid_radius, std::span<const double> grid_weights, double volume,
+    std::span<double> g_norm, std::span<double> unit_vectors, std::span<double> integrand,
+    std::span<double> radial_fourier, std::span<double> radial_derivative,
+    std::span<double> harmonic, std::span<std::complex<double>> atom_phase,
+    std::span<std::complex<double>> projector_derivative,
+    std::span<std::complex<double>> kb_derivative_local, std::span<double> stress_6) {
+    if (stress_6.size() != 6 || g_shifted.size() % 3 != 0 || atom_positions.size() % 3 != 0) {
+        return StressStatus::BAD_SHAPE;
+    }
+    const std::size_t nband = occupation.size();
+    const std::size_t ng = g_shifted.size() / 3;
+    const std::size_t natom = atom_positions.size() / 3;
+    const std::size_t number_of_projectors = angular_momenta.size();
+    const std::size_t nmesh = grid_radius.size();
+    const std::size_t rank = kb_column_rank(angular_momenta, natom);
+    // 逻辑输入（必填）与 scratch（调用方可给更大缓冲）的形状校验，全部在任何集合通信之前。
+    if (wfc_bands.size() != nband * ng || kb_overlap.size() != nband * rank ||
+        channel_coupling.size() != rank * rank ||
+        beta_radial.size() != number_of_projectors * nmesh || grid_weights.size() != nmesh) {
+        return StressStatus::BAD_SHAPE;
+    }
+    if (g_norm.size() < ng || unit_vectors.size() < ng * 3 || integrand.size() < nmesh ||
+        radial_fourier.size() < number_of_projectors * ng ||
+        radial_derivative.size() < number_of_projectors * ng || harmonic.size() < ng ||
+        atom_phase.size() < ng || projector_derivative.size() < ng * rank ||
+        kb_derivative_local.size() < nband * rank) {
+        return StressStatus::BAD_SHAPE;
+    }
+    if (!is_positive_finite(volume)) {
+        return StressStatus::BAD_VALUE;
+    }
+    for (const double occupation_nk : occupation) {
+        if (!std::isfinite(occupation_nk)) {
+            return StressStatus::BAD_VALUE;
+        }
+    }
+    for (const double coupling : channel_coupling) {
+        if (!std::isfinite(coupling)) {
+            return StressStatus::BAD_VALUE;
+        }
+    }
+
+    const std::span<double> g_norm_view(g_norm.data(), ng);
+    const std::span<double> unit_vectors_view(unit_vectors.data(), ng * 3);
+    const std::span<double> integrand_view(integrand.data(), nmesh);
+    const std::span<double> radial_fourier_view(radial_fourier.data(), number_of_projectors * ng);
+    const std::span<double> radial_derivative_view(radial_derivative.data(),
+                                                   number_of_projectors * ng);
+    const std::span<double> harmonic_view(harmonic.data(), ng);
+    const std::span<std::complex<double>> atom_phase_view(atom_phase.data(), ng);
+    const std::span<std::complex<double>> projector_derivative_view(projector_derivative.data(),
+                                                                    ng * rank);
+    const std::span<std::complex<double>> derivative_local(kb_derivative_local.data(),
+                                                           nband * rank);
+
+    // ① |G+k| 与单位方向（与 kb.h 同一屏蔽：q = 0 的取向取零向量，l ≥ 1 整列后被遮蔽）。
+    for (std::size_t ig = 0; ig < ng; ++ig) {
+        const double* row = g_shifted.data() + ig * 3;
+        const double norm = std::sqrt(row[0] * row[0] + row[1] * row[1] + row[2] * row[2]);
+        g_norm[ig] = norm;
+        const double denominator = norm > 0.0 ? norm : 1.0;
+        double* unit = unit_vectors.data() + ig * 3;
+        unit[0] = row[0] / denominator;
+        unit[1] = row[1] / denominator;
+        unit[2] = row[2] / denominator;
+    }
+
+    // ② β̃ 的径向部分与 |q| 导数（与 6 个应变分量无关，只算一遍）。
+    calc_kb_radial_derivative(beta_radial, angular_momenta, grid_radius, grid_weights, g_norm_view,
+                              integrand_view, radial_fourier_view, radial_derivative_view);
+
+    // ③ 对角项 σ_diag = −δ_ij·G_k/Ω²，G_k = Σ_n f_nk·becp†C·becp。
+    //    becp 是**全 G 归约后**的输入（hpsi_kb 的输出），故 G_k 是全局标量：只在这里加一次，
+    //    绝不能进本地部分和（否则 allreduce 后放大 P 倍）。
+    double weighted_energy = 0.0;
+    for (std::size_t ib = 0; ib < nband; ++ib) {
+        const double occupation_nk = occupation[ib];
+        if (occupation_nk == 0.0) {
+            continue;
+        }
+        const std::complex<double>* becp = kb_overlap.data() + ib * rank;
+        double band_energy = 0.0;
+        for (std::size_t row_index = 0; row_index < rank; ++row_index) {
+            const std::size_t offset = row_index * rank;
+            for (std::size_t column_index = 0; column_index < rank; ++column_index) {
+                band_energy += channel_coupling[offset + column_index] *
+                               std::real(std::conj(becp[row_index]) * becp[column_index]);
+            }
+        }
+        weighted_energy += occupation_nk * band_energy;
+    }
+
+    // ④ 逐应变分量流式：∂P（(ng,rank) 复用）→ 本 rank 的 dbecp 部分和 → 与**全局** becp
+    //    收缩成本地标量。6 个分量各跑一遍，**不物化** (nb,rank,6)。
+    //    注意顺序：先把 dbecp 收缩成标量再归约。通量对 dbecp 线性、对 becp 非线性；若先
+    //    把 dbecp allreduce 成全局量再收缩，每个 rank 都会得到全量通量，⑤ 的归约会放大 P 倍。
+    std::array<double, 6> local{0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    for (std::size_t component = 0; component < 6; ++component) {
+        const std::size_t strain_row = STRAIN_COMPONENTS[component][0];
+        const std::size_t strain_column = STRAIN_COMPONENTS[component][1];
+        calc_kb_projector_derivative(angular_momenta, atom_positions, g_shifted, g_norm_view,
+                                     unit_vectors_view, radial_fourier_view, radial_derivative_view,
+                                     strain_row, strain_column, harmonic_view, atom_phase_view,
+                                     projector_derivative_view);
+        for (std::size_t index = 0; index < nband * rank; ++index) {
+            derivative_local[index] = std::complex<double>(0.0, 0.0);
+        }
+        // dbecp_{n,a} = Σ_G conj(∂P[G,a]/∂ε_ij)·c_{n,G}（与 becp = Σ_G conj(P)·c 同口径）。
+        for (std::size_t ig = 0; ig < ng; ++ig) {
+            const std::complex<double>* row = projector_derivative.data() + ig * rank;
+            for (std::size_t column_index = 0; column_index < rank; ++column_index) {
+                const std::complex<double> conjugate = std::conj(row[column_index]);
+                for (std::size_t ib = 0; ib < nband; ++ib) {
+                    derivative_local[ib * rank + column_index] +=
+                        conjugate * wfc_bands[ib * ng + ig];
+                }
+            }
+        }
+        // 通量标量（本 rank 的 G 部分和）：Σ_n f_nk·Σ_ab C_ab·Re[conj(dbecp_a)·becp_b]
+        // （C 实对称 ⇒ 两个交叉项相等，2 倍在归约结果上统一乘一次）。
+        double weighted_flux = 0.0;
+        for (std::size_t ib = 0; ib < nband; ++ib) {
+            const double occupation_nk = occupation[ib];
+            if (occupation_nk == 0.0) {
+                continue;
+            }
+            const std::complex<double>* becp = kb_overlap.data() + ib * rank;
+            const std::complex<double>* dbecp = derivative_local.data() + ib * rank;
+            double band_flux = 0.0;
+            for (std::size_t row_index = 0; row_index < rank; ++row_index) {
+                const std::size_t offset = row_index * rank;
+                for (std::size_t column_index = 0; column_index < rank; ++column_index) {
+                    band_flux += channel_coupling[offset + column_index] *
+                                 std::real(std::conj(dbecp[row_index]) * becp[column_index]);
+                }
+            }
+            weighted_flux += occupation_nk * band_flux;
+        }
+        local[component] = weighted_flux;
+    }
+
+    // ⑤ 通量部分和跨 rank 归约（6 分量一次），再乘 2/Ω²；对角项在归约结果上加一次。
+    allreduce(cd, local.data(), stress_6.data(), local.size());
+    const double inverse_square_volume = 1.0 / (volume * volume);
+    for (std::size_t component = 0; component < 6; ++component) {
+        stress_6[component] *= 2.0 * inverse_square_volume;
+    }
+    accumulate_diagonal(stress_6, -weighted_energy * inverse_square_volume);
     return StressStatus::OK;
 }
 

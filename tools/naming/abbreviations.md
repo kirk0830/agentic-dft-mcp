@@ -156,6 +156,18 @@ cols（与已收录 rows 成对，语义唯一）均属**规范内登记**（卡
 |---|---|---|---|---|
 | nlcc | nonlinear core correction | 非线性芯修正：赝势芯密度 ρ_c 参与 XC（ρ_total=ρ_val+ρ_c），`calc_stress_nlcc`（C++ NLCC 应力）、`calc_force_nlcc`（Python 力分项）、nlcc 旗标 | 已登记 | 批14：BL-stress-analytic-03；标准领域缩写（同 kb/xc）；Python 早已用（命名覆盖 pending 未检），C++ 应力卡现登记；语义唯一无碰撞 |
 
+## 批15（BL-stress-analytic-05 C++ KB 非局域应力）——accepted（编排者裁决 2026-12-06）
+`becp`（⟨ψ∣β⟩ KB 投影重叠）是**标准 DFT 物理记号**（同 `beta`/`psi`/`rho` 类），其兄弟 `dbecp`（5 字）
+已因段长 >4 豁免；生产 API 标识符用全称 `kb_overlap`/`kb_overlap_derivative`（卡约定），测试内合成
+能量函数的局部物理记号用 `becp`/`synthetic_becp`，现登记备合规。`exp`（exponential，`std::exp`）是
+**标准数学/库缩写**（同 `fd` 标准领域缩写先例），KB 测试高斯 β 闭式锚点用 `std::exp`，登记豁免。
+另 `flux`/`six`/`gap`/`plus`/`trap`/`term` 为**普通英文词**（≤4 字触发启发式但非缩写），加入
+`PLAIN_SHORT_WORDS` 豁免（同 `pair`/`real`/`core`/`zero` 先例），不登记为缩写。
+| 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
+|---|---|---|---|---|
+| becp | ⟨ψ∣β⟩ KB projected overlap | KB 非局域投影重叠 becp_{n,a}=⟨ψ_n∣β_a⟩（hpsi_kb P†ψ），测试合成能量局部记号 `becp`/`synthetic_becp`；生产 API 用全称 kb_overlap | 已登记 | 批15：BL-stress-analytic-05；标准 DFT 物理记号（同 beta/psi/rho）；兄弟 dbecp 5字已豁免；语义唯一无碰撞 |
+| exp | exponential (std::exp) | 标准指数函数 `std::exp`，KB 测试高斯 β 闭式锚点/径向变换 | 已登记 | 批15：BL-stress-analytic-05；标准数学/库缩写（同 fd 先例）；语义唯一无碰撞 |
+
 ## 改名待执行 → 已执行（wave-1/03 完成）
 - idim → dim、dest → dst 已由 wave-1/03 落地；ie 在其代码中本不存在（用 idx）。
 - 物理符号已登记，lint 不再报；不用 NOLINT 掩盖。
