@@ -141,3 +141,19 @@ if(ABK_HAS_MPI)
   set_tests_properties(vloc_test_mpi4 PROPERTIES
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
 endif()
+
+# KB 非局域算符的矩阵自由分解（calc_kb_factorization：投影子 P (ng,rank) + 耦合 C (rank,rank)，
+# 内核禁 ng×ng）+ 实球谐 helper（l=0,1）：含对 Python calc_kb_factorization 的基准对照与
+# 「(1/Ω)·P·C·P† == 稠密 calc_kb_operator」的交叉（tests/data/kb，见其 README；基准文件内容与
+# rank 数无关 = 各 rank 独立建自己 k 球的证据）。
+abk_add_unit_test(kb_test)
+target_compile_definitions(kb_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：覆盖各 rank 本地独立（无通信）与 P=4 的基准文件。
+  add_test(NAME kb_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:kb_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(kb_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+endif()

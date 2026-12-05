@@ -89,7 +89,7 @@ PascalCase 类型中缩写按词（首字母大写，其余小写，如 Fft/Xc/P
 | hpsi | Hamiltonian applied to psi (Hψ) | 矩阵自由算符作用（动能逐 G 对角乘 + 势 FFT 实空间乘 + KB 投影子 GEMV），不存 ng×ng 稠密 H | 已登记 | 批5：wave-2/21 GPU hpsi；RULES §3 业内通用名优先（非自造 apply_hamiltonian）；与 `psi`（波函数）呼应；子代理正确未自行登记，编排者补登 |
 | rs | Wigner-Seitz radius | (3/(4πρ))^{1/3}，Bohr；LDA 相关能/势的密度变量（rs<1 对数支 / rs≥1 有理支） | 已登记 | 批7：wave-3/05；物理符号（同 rho/psi/exc/vxc 类）；与 rhs/lhs 不碰撞；子代理正确未自行登记，编排者补登 |
 | pz | Perdew-Zunger (1981) | LDA 相关能参数化（Ceperley-Alder 均匀电子气拟合），`calc_exc_vxc_pz`；rs=1 处固有 ~3e-5 跳变（拟合本身不严格连续） | 已登记 | 批7：wave-3/05；与 `lda`（近似）区分：pz 是具体参数化，pz 已蕴含 LDA；命名裁决：Python `calc_exc_vxc_lda_pz`（4 下划线超 RULES §3 ≤3）→ C++ `calc_exc_vxc_pz`（3 下划线合规，删 lda 无语义损失），循 wave-3/04 g2→g_squared 先例 |
-| kb | Kleinman-Bylander | 非局域赝势算符形式（V_NL=Σ_ij D_ij Σ_m \|β_i Y_lm⟩⟨β_j Y_lm\|），`calc_kb_operator` | 已登记 | 批8：wave-3/09；业内通用名（同 ks/lda 类）；Python 模块 kb.py（nonlocal 是 Python 关键字不能作模块名）；与 `pp`（赝势总称）区分：kb 是非局域算符具体形式 |
+| kb | Kleinman-Bylander | 非局域赝势算符可分离形式（V_NL=Σ_ij D_ij Σ_m ∣β_i Y_lm⟩⟨β_j Y_lm∣），`calc_kb_operator` | 已登记 | 批8：wave-3/09；业内通用名（同 ks/lda 类）；Python 模块 kb.py（nonlocal 是 Python 关键字不能作模块名）；与 `pp`（赝势总称）区分：kb 是非局域算符具体形式。**语义列用 ∣（U+2223）非 ASCII 竖线**，防 lint 朴素 split 截断（parser 健壮性归 BL-lint-python） |
 | beta | β (KB projector radial) | KB 非局域投影子径向函数 β(r)（UPF 表存 r·β(r)，r× 约定），`beta_radial` | 已登记 | 批8：wave-3/09；物理符号（同 rho/psi 类）；β̃(G)=4π(−i)^l Y_lm ∫r²β j_l dr；与 dij（耦合矩阵 D_ij，C++ 用全称 coupling）区分 |
 
 ## 改名待执行 → 已执行（wave-1/03 完成）
