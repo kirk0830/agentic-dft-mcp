@@ -98,3 +98,17 @@ if(ABK_HAS_MPI)
   set_tests_properties(xc_test_mpi4 PROPERTIES
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
 endif()
+
+# 结构因子 S(G)（calc_structure_factor，单位权重）：含对 Python calc_structure_factor 的基准对照
+# （tests/data/structure_factor，见其 README；逐 G 量按 rank 取本地子集，原子位置与 rank 无关）。
+abk_add_unit_test(structure_factor_test)
+target_compile_definitions(structure_factor_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：覆盖零本地系数 rank 与各 rank 本地独立（无通信）。
+  add_test(NAME structure_factor_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:structure_factor_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(structure_factor_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+endif()

@@ -1,0 +1,16 @@
+version 1
+case small_sphere
+reference python_calc_structure_factor
+nrank 2
+natom 3
+cell 4 0 0 0.59999999999999998 5 0 0.20000000000000001 0.40000000000000002 6.5
+cutoff 0.050000000000000003
+atom_positions 0 0 0 1.0144 2.0165999999999999 3.4385000000000003 2.6848000000000001 0.8882000000000001 5.7394999999999996
+rank 0
+ng 1
+g_cart 3 0 0 0
+structure_factor 1 3 0
+rank 1
+ng 0
+g_cart 0 
+structure_factor 0 
