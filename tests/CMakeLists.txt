@@ -270,3 +270,21 @@ if(ABK_HAS_MPI)
   set_tests_properties(stress_nlcc_test_mpi4 PROPERTIES
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
 endif()
+
+# 解析应力第四子卡：Ewald 离子-离子项（倒空间通量 (4π/Ω²) + 实空间 pair 通量 +
+# G=0/本底对角 −E_rec/Ω + πQ²/(2αΩ²)）。硬门：逐分量对照 Python 独立前向 FD（固定 G 集合/
+# pair 列表只仿射变形）与 numpy 解析值、四项能量口径可重建、rec/real 通量符号与背景项 Ω 幂由
+# FD 钉死（翻转/错幂变体）、退化算例（单原子 Q=Z / 两点电荷 Q=0）测试侧独立 FD、立方对称、
+# 归约域分层、G=0 掩码、零热路径分配（tests/data/stress_ewald，见其 README）。
+abk_add_unit_test(stress_ewald_test)
+target_compile_definitions(stress_ewald_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：覆盖 G 行（ng=515/201/33/147）与 pair 行（6/202/128/28）双重非整除，
+  # 以及 G=0 只落在 rank 0、空 pair 分片（P > npairs）等分布路径。
+  add_test(NAME stress_ewald_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:stress_ewald_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(stress_ewald_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+endif()

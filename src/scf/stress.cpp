@@ -416,4 +416,95 @@ StressStatus calc_stress_nlcc(
     return StressStatus::OK;
 }
 
+StressStatus calc_stress_ewald(const CommunicationDomain& cd,
+                               std::span<const std::complex<double>> charge_structure_factor,
+                               std::span<const double> g_cart, std::span<const double> g_squared,
+                               double alpha, double ewald_reciprocal_energy, double total_charge,
+                               double volume, std::span<const double> pair_vectors,
+                               std::span<const double> pair_distances,
+                               std::span<const double> pair_charge_products,
+                               std::span<double> weights_scratch, std::span<double> stress_6) {
+    if (stress_6.size() != 6 || g_cart.size() % 3 != 0 || pair_vectors.size() % 3 != 0) {
+        return StressStatus::BAD_SHAPE;
+    }
+    const std::size_t ng = g_cart.size() / 3;
+    const std::size_t pair_count = pair_vectors.size() / 3;
+    if (g_squared.size() != ng || charge_structure_factor.size() != ng ||
+        pair_distances.size() != pair_count || pair_charge_products.size() != pair_count) {
+        return StressStatus::BAD_SHAPE;
+    }
+    const std::size_t scratch_needed = ng > pair_count ? ng : pair_count;
+    if (weights_scratch.size() < scratch_needed) {
+        return StressStatus::BAD_SHAPE;
+    }
+    if (!is_positive_finite(volume) || !is_positive_finite(alpha) ||
+        !std::isfinite(ewald_reciprocal_energy) || !std::isfinite(total_charge)) {
+        return StressStatus::BAD_VALUE;
+    }
+    for (const double distance : pair_distances) {
+        // r > 0 是调用方的契约（r → 0 的自能项不进 pair 列表）；r ≤ 0 会让 erfc/r³ 发散。
+        if (!is_positive_finite(distance)) {
+            return StressStatus::BAD_VALUE;
+        }
+    }
+
+    const double inverse_volume = 1.0 / volume;
+    // ① rec 通量权重 w_G = (4π/Ω²)·|S_Z|²·e^{−G²/4α}·(G²/4α+1)/G⁴。
+    //    注意这里是 **Ω²**：E_rec = (2π/Ω)Σ|S_Z|²e^{−G²/4α}/G²，应力还要再除一次 Ω
+    //    （σ = (1/Ω)∂E/∂ε），故 ∂E/∂ε 的 4π/Ω 通量在应力里变成 4π/Ω²。report ⑥ 写
+    //    (4π/Ω) 少了一次 1/Ω；退化算例的独立 FD 唯一选中 Ω²（见
+    //    tests/data/stress_ewald/README.md）。 G = 0 权重置 0：G⁴ 分母发散（G_iG_j = 0
+    //    本无通量贡献），对角项另行累加。
+    const double inverse_square_volume = inverse_volume * inverse_volume;
+    for (std::size_t ig = 0; ig < ng; ++ig) {
+        const double squared = g_squared[ig];
+        if (!(squared > 0.0)) {
+            weights_scratch[ig] = 0.0;
+            continue;
+        }
+        const double gaussian = std::exp(-0.25 * squared / alpha);
+        weights_scratch[ig] = COULOMB_FACTOR * inverse_square_volume *
+                              std::norm(charge_structure_factor[ig]) * gaussian *
+                              (0.25 * squared / alpha + 1.0) / (squared * squared);
+    }
+    std::array<double, 6> local{0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    std::array<double, 6> pair_coupling{0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    calc_strain_coupling_6(std::span<const double>(weights_scratch.data(), ng), g_cart,
+                           std::span<double>(local.data(), local.size()));
+
+    // ② 实空间 pair 通量：w_pair = −(1/2Ω)·Z_aZ_b·[erfc(√α r)/r³ + 2√(α/π)e^{−αr²}/r²]。
+    //    负号与 ½ 来自能量 E = ½Σ'Z_aZ_b erfc/r 对 r 的导数（f' < 0）与 ∂r/∂ε_ij = r_i r_j/r；
+    //    r_i r_j 由 coupling 原语单次计数，故此处只有一次（不写第二个 2）。
+    //    复用同一 scratch（长度 ≥ npairs）。
+    const double root_alpha = std::sqrt(alpha);
+    //: 2√(α/π) 写成单个根式（√(4α/π)）：数值等价，且避免 `2.0 * std::sqrt(...)` 这种形式。
+    const double gaussian_coefficient = std::sqrt(4.0 * alpha / std::numbers::pi);
+    for (std::size_t pair_index = 0; pair_index < pair_count; ++pair_index) {
+        const double distance = pair_distances[pair_index];
+        const double inverse_distance = 1.0 / distance;
+        const double inverse_squared = inverse_distance * inverse_distance;
+        const double radial_kernel =
+            std::erfc(root_alpha * distance) * inverse_squared * inverse_distance +
+            gaussian_coefficient * std::exp(-alpha * distance * distance) * inverse_squared;
+        weights_scratch[pair_index] =
+            -0.5 * inverse_volume * pair_charge_products[pair_index] * radial_kernel;
+    }
+    calc_strain_coupling_6(std::span<const double>(weights_scratch.data(), pair_count),
+                           pair_vectors,
+                           std::span<double>(pair_coupling.data(), pair_coupling.size()));
+    for (std::size_t component = 0; component < 6; ++component) {
+        local[component] += pair_coupling[component];
+    }
+
+    // ③ rec 通量与 pair 和都是本地部分和（线性项），一次 allreduce；
+    //    对角两项是**全局标量**，在归约结果上各加一次（防 P 倍放大）。
+    allreduce(cd, local.data(), stress_6.data(), local.size());
+    accumulate_diagonal(stress_6, -ewald_reciprocal_energy / volume);
+    // 背景（G=0）项：σ_bg = +δ·πQ²/(2αΩ²) = 4π·Q²/(8αΩ²)。符号/Ω 幂/系数由退化 FD 钉死
+    // （单原子 Q=Z 与两点电荷 Q=0 的独立前向 FD，见 tests/data/stress_ewald/README.md）。
+    accumulate_diagonal(stress_6, COULOMB_FACTOR * total_charge * total_charge /
+                                      (8.0 * alpha * volume * volume));
+    return StressStatus::OK;
+}
+
 } // namespace abk

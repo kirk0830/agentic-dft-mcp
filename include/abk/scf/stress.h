@@ -377,4 +377,76 @@ StressStatus calc_stress_nlcc(
     std::span<double> radial_derivative_scratch, std::span<double> core_derivative_scratch,
     std::span<double> weights_scratch, std::span<double> stress_6);
 
+// ---------------------------------------------------------------------------------
+// 第四子卡：Ewald 离子-离子项（report ⑥），复用上面的累加器/原语/状态码/约定边界。
+// ---------------------------------------------------------------------------------
+// 约定：σ = +(1/Ω)∂E/∂ε（拉伸正）、Hartree、e2 = 1；Ω 为 Bohr³，G 为 Bohr⁻¹，α 为 Bohr⁻²。
+// 能量（与 Python `abk.scf.ewald.calc_ewald_energy` 同口径）：
+//
+//   E_ewald = ½·[Σ_R + Σ_G − Σ_{G=0} − Σ_self]
+//   Σ_G     = (4π/Ω)·Σ_{G≠0} |S_Z(G)|²·exp(−G²/4α)/G²,   S_Z(G) = Σ_a Z_a e^{iG·R_a}
+//   Σ_R     = Σ_pairs Z_aZ_b·erfc(√α r)/r            （周期镜像 pair 列表，r > 0）
+//   Σ_{G=0} = (4π/Ω)·Q²/(4α),   Q = Σ_a Z_a（每晶胞总离子电荷）
+//   Σ_self  = 2√(α/π)·Σ_a Z_a²                       （ε 无显式依赖 ⇒ 不进应力）
+//
+// 本卡**只做应力组装**，三部分（全部经退化算例的独立前向 FD 钉死，不照抄 report/外部实现）：
+//
+//   σ^rec_ij  = −δ_ij·(E_rec/Ω) + (4π/Ω²)·Σ_{G≠0} |S_Z|²e^{−G²/4α}(G²/4α+1)·G_iG_j/G⁴
+//   σ^real_ij = −(1/2Ω)·Σ_pairs Z_aZ_b·r_i r_j·[erfc(√α r)/r³ + 2√(α/π)e^{−αr²}/r²]
+//   σ^bg_ij   = +δ_ij·πQ²/(2αΩ²)
+//
+// 推导（供复核）：G(ε) = (1+ε)^{-T}G、Ω(ε) = det(1+ε)·Ω₀、原子分数坐标固定 ⇒ S_Z 应变不变；
+// ∂|G|²/∂ε_ij = −2G_iG_j 是唯一求导原语（coupling 原语单次计数，**不另写第二个 2**）。
+//   * rec：E_rec = (2π/Ω)Σ|S_Z|²e^{−G²/4α}/G² 的 1/Ω 因子在应变下是 1/det ⇒ det 导数给
+//     −δ_ij·E_rec（再经 σ = (1/Ω)∂E/∂ε 得 −δ_ij·E_rec/Ω）；高斯/库仑核的 G² 导数给
+//     ∂E/∂ε 里的 (4π/Ω)|S_Z|²e^{−G²/4α}(G²/4α+1)G_iG_j/G⁴，**进入应力再除一次 Ω ⇒
+//     σ 的通量是 (4π/Ω²)·…**（正号）。report ⑥ 写 (4π/Ω)（少一次 1/Ω）；退化算例的独立
+//     FD 唯一选中 Ω²，故不照抄。
+//   * real：d → (1+ε)d ⇒ ∂r/∂ε_ij = d_i d_j/r；erfc 核 f(r)=erfc(√α r)/r 的
+//     f'(r) = −erfc(√α r)/r² − 2√(α/π)e^{−αr²}/r ⇒ **负号**（含能量前的 ½，只除一次 Ω）。
+//   * 背景：E_bg = −½·(4π/Ω)Q²/(4α) ∝ 1/Ω ⇒ ∂E_bg/∂ε_ij = +δ_ij·πQ²/(2αΩ)，故
+//     σ_bg = **+δ_ij·πQ²/(2αΩ²)**：Ω 幂 = −2、α 单位 Bohr⁻²、系数 π/2（=4π/8）。
+//     report ⑥ 只写「∝Q²/(αΩ²)」，未给系数/幂次/单位；本卡用**单原子**（Q=Z）与
+//     **两点电荷**（Q 可为 0）的独立前向 FD 钉死（过程与 h/容差实测见
+//     tests/data/stress_ewald/README.md）。Q = 0（中性）时该项精确为 0。
+//
+// 输入取 span（本核**不**重算 Ewald 能量、**不**枚举周期镜像 pair、**不**算 S_Z、**不**搜 α；
+// 调用方/golden 镜像 Python `abk.scf.ewald`，未来 C++ Ewald 能量卡共享同一批输入）：
+//   charge_structure_factor  S_Z(G) [ng] complex —— **电荷权重**结构因子（不是
+//                       calc_structure_factor 的单位权重 S；|S_Z|² 与相因子符号约定无关）。
+//   g_cart / g_squared  本 rank 球内 G（行主序 [ng*3]）与 |G|² [ng]（须与 g_cart 一致）。
+//   alpha               Ewald 分裂参数 α（Bohr⁻²，> 0）。与能量侧**同一值**：α 按参考胞
+//                       选定后视为常数，不随应变重选（否则会多出 ∂α/∂ε 项）。
+//   ewald_reciprocal_energy  E_rec = (2π/Ω)Σ_{G≠0}|S_Z|²e^{−G²/4α}/G²（Hartree，**输入标量**）。
+//   total_charge        Q = Σ_a Z_a（每晶胞，无量纲；可为 0）。
+//   volume              Ω（Bohr³，> 0）。
+//   pair_vectors        [npairs*3] 参考胞 pair 矢量 R+τ_a−τ_b（Bohr；调用方按固定分数壳层
+//                       枚举周期镜像，rmax 约定见 Python `_RADIUS_FACTOR/√α`）。
+//   pair_distances      [npairs] r = |pair_vectors|（须 > 0；r → 0 自能项由调用方排除）。
+//   pair_charge_products [npairs] Z_a·Z_b。
+//   weights_scratch     调用方预分配，长 ≥ max(ng, npairs)：
+//                       先装 rec 通量权重，再复用装 pair 径向核系数。
+//
+// G = 0 处理：rec 通量 Σ_{G≠0} 显式跳 G=0（G⁴ 分母发散，权重置 0；同 Hartree/NLCC 的掩码
+// 写法，`calc_strain_coupling_6` 对 0 权重不再读方向）。G=0 的贡献只经对角 −δ·E_rec/Ω 与
+// 背景 +δ·πQ²/(2αΩ²) 进入。
+//
+// 归约域分层（接口先行裁决）：G 球按 T003 分布在各 rank ⇒ rec 通量是**本地部分和**；
+// pair 列表沿 cd 划分（**不复制**，复制会 P 倍重复计数）⇒ pair 和也是本地部分和。
+// 二者都是线性项，合并成**一次 cd allreduce**。E_rec/Q/Ω 是全局标量 ⇒ 对角两项
+// （−E_rec/Ω 与 πQ²/(2αΩ²)）在归约结果上各加一次（防 P 倍放大，同 stress-01/02/03）。
+// cd 必须覆盖 G 球与 pair 列表的**全部所有者**：G 在池内分布时传池内域，pair 列表也只在
+// 池内划分（跨池不复制）。
+// 空本地集（ng == 0 且 npairs == 0）是合法退化：仍参与 allreduce，只剩对角项。
+//
+// 零热路径分配（ADR-0019）；逐 G O(1) + 逐 pair O(1)；**禁 ng×ng、禁 (ng,pair) 稠密表**。
+StressStatus calc_stress_ewald(const CommunicationDomain& cd,
+                               std::span<const std::complex<double>> charge_structure_factor,
+                               std::span<const double> g_cart, std::span<const double> g_squared,
+                               double alpha, double ewald_reciprocal_energy, double total_charge,
+                               double volume, std::span<const double> pair_vectors,
+                               std::span<const double> pair_distances,
+                               std::span<const double> pair_charge_products,
+                               std::span<double> weights_scratch, std::span<double> stress_6);
+
 } // namespace abk
