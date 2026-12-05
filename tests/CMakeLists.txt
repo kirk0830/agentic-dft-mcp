@@ -99,6 +99,20 @@ if(ABK_HAS_MPI)
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
 endif()
 
+# 球 Bessel j_l（calc_spherical_bessel，通用 l）+ 径向变换（calc_radial_bessel_transform）：
+# 含对 Python 参考的基准对照（tests/data/bessel，见其 README；变换无通信，文件内容与 rank 数无关）。
+abk_add_unit_test(bessel_test)
+target_compile_definitions(bessel_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：覆盖各 rank 本地独立（无通信）与 P=4 的基准文件。
+  add_test(NAME bessel_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:bessel_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(bessel_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+endif()
+
 # 结构因子 S(G)（calc_structure_factor，单位权重）：含对 Python calc_structure_factor 的基准对照
 # （tests/data/structure_factor，见其 README；逐 G 量按 rank 取本地子集，原子位置与 rank 无关）。
 abk_add_unit_test(structure_factor_test)

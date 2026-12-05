@@ -43,7 +43,8 @@ add_library(abacus_kernel
   src/fft/fft_kernel.cpp
   src/scf/rho.cpp
   src/scf/potential.cpp
-  src/scf/structure_factor.cpp)
+  src/scf/structure_factor.cpp
+  src/scf/bessel.cpp)
 add_library(abacus_kernel::abacus_kernel ALIAS abacus_kernel)
 target_include_directories(abacus_kernel PUBLIC "${PROJECT_SOURCE_DIR}/include")
 
