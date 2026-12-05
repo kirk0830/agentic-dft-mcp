@@ -205,7 +205,8 @@ def test_run_scf_ewald_term_matches_direct_call():
     from abk.io import read_upf
     from abk.scf import run_scf
 
-    driver = importlib.import_module("abk.scf.run_scf")
+    # ADR-0028 包化后 ``calc_ewald_energy`` 在驱动子模块里解析（"用在哪打在哪"）。
+    driver = importlib.import_module("abk.scf.run_scf._driver")
     captured = []
 
     def spy(cell, atom_positions, charges, cutoff_rho_hartree, alpha=None):

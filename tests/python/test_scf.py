@@ -437,7 +437,8 @@ def test_vloc_g0_in_hamiltonian_shifts_eigenvalues_only(si_pseudopotential, monk
     恰好相差 ``V_loc(0)``、总能相差 ``V_loc(0)·N_e``。这就是"它必须留在 H 里，否则总能含一个
     只依赖几何的常数"的可执行版本（丢掉它只会平移本征值，不会给出别的密度）。
     """
-    driver = importlib.import_module("abk.scf.run_scf")
+    # ADR-0028 包化后 ``calc_vloc`` 在驱动子模块里解析（"用在哪打在哪"），故替换点打 ``_driver``。
+    driver = importlib.import_module("abk.scf.run_scf._driver")
     kept = run_scf(si_input(), max_iter=4)
 
     pws = kept["pws"]
@@ -899,7 +900,8 @@ def test_run_scf_without_nlcc_section_matches_nlcc_off(si_pseudopotential, si_sc
     """ONCV 式（PP_NLCC 缺失 → nlcc=None）路径：ρ_total ≡ ρ_val，与 NLCC 关完全一致（不回归）。"""
     assert read_upf(DATA_DIR / "Si_ONCV_PBE-1.0.upf")["nlcc"] is None
 
-    driver = importlib.import_module("abk.scf.run_scf")
+    # 同上：``read_upf`` 也在驱动子模块里解析（ADR-0028 包化，替换点打在用它的那一层）。
+    driver = importlib.import_module("abk.scf.run_scf._driver")
     monkeypatch.setattr(driver, "read_upf", lambda path: dict(si_pseudopotential, nlcc=None))
     # 即便显式 use_nlcc=True，缺 PP_NLCC 段也只能走 ρ_total = ρ_val
     result = run_scf(si_input(), max_iter=200, tol_drho=1e-8, tol_energy=1e-8, use_nlcc=True)

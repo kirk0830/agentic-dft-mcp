@@ -1,0 +1,158 @@
+"""SCF 驱动（Python 参考流程，ADR-0017 step2/3；C++ ``run_scf`` 为 ADR-0015 的 end state）。
+
+自由函数 + 独立局部量（ADR-0009/0015，无 god object）：scheme/partition/mapping 在参考实现里
+退化为 :func:`abk.scf.planewave.enumerate_planewaves` 的输出；``vloc``/``vh``/``vxc``/``rho``/
+``psi``/``evals``/``occ``/能量标量全部是循环内的局部量，显式传递。
+
+结构（wave-4/05，ADR-0026 单一职责 / ADR-0027 禁则 1/2/4）：本模块 = **薄编排驱动**
+:func:`run_scf`（持有循环代际的局部值、管理 k 进程池生命周期、按序调用步骤函数）+ 一组**单职责
+free function 步骤**（setup / 每迭代 / 收敛后三组）。步骤产物一律是**返回值**，不经对象成员或模块
+全局承载跨迭代状态；数值步骤不校验、不打印、不分派——校验在 ``_validate_*`` / ``_check_*`` 边界，
+verbose 打印在 ``_print_*`` I/O 边界，本征求解策略分派在 :func:`_solve_eigenvalues`
+（默认稠密策略；矩阵自由策略在 wave-4/06 以同契约实现接入，驱动不改）。
+
+ML 注入点 = 关键字参数（签名即契约，ADR-0009/0017 step3）：``calc_vhartree``、``calc_exc_vxc``、
+``calc_kb``、``calc_rho``、``calc_occ_fermi_entropy``、``mix``、``diagonalize_kernel`` 都可以换成
+别的
+callable（例如神经网络预测的 XC 势或密度），只要求保持数组契约。
+
+范围：LDA-PZ / **完整 Monkhorst-Pack k 网格（无对称性约化，默认）或 ir-k + 密度对称化
+（``use_symmetry=True``，ADR-0018）** / 闭壳层 / 模守恒 NC 赝势 /
+单物种 / 可选 NLCC；解析力（Hellmann-Feynman，wave-2/15）在收敛后由
+:func:`abk.scf.forces.calc_forces` 给出；应力不在这里算——它需要变胞后重跑本驱动，
+见 :func:`abk.scf.stress.calc_stress`（有限差分应变导数，wave-2/16）；无 GGA。**k 并行**
+（wave-2/19）：``n_workers > 1`` 时每个 k 的 H 装配 + 对角化用 ``multiprocessing`` 分发
+（Linux fork；默认 ``n_workers = 1`` 完全串行，与既有基线逐位相同），其余流程（势矩阵、
+密度 k-求和、占据/全局 μ、混合、收敛判据、力）仍在父进程串行。PW(G)/band 并行与 GPU 留后续卡。
+
+k 点（wave-2/14，ADR-0008；wave-2/18 加对称约化）：输入 ``kmesh = (n1, n2, n3)`` 展开成
+``nk = n1n2n3`` 个等权 k 点（``w_k = 1/nk``，:func:`abk.scf.kpoints.enumerate_kpoints`）。
+``use_symmetry=True``（ADR-0018）时改用 :func:`abk.scf.symmetry.calc_ir_kpoints` 的 **ir-k +
+不等权重**（``Σ_k w_k = 1``，轨道大小 / 网格点数），每步把密度投回空间群对称子空间
+（:func:`abk.scf.symmetry.calc_symmetrized_rho_g`；修偶数网格的对称破缺），收敛后把力投到
+不变子空间（:func:`abk.scf.symmetry.calc_symmetrized_forces`；ir-k 的 k 求和对矢量量不协变，
+不投影会留假力，见该函数 docstring）。每个 k 有自己的
+平面波球
+``|G+k|²/2 ≤ cutoff``（:func:`abk.scf.planewave.enumerate_planewaves_at_k`，``ng`` 随 k 变），
+但**势能矩阵与 k 无关**（``⟨G+k|V|G'+k⟩ = V(G−G')``），故每步只建一次再按各 k 的 G 差矢索引；
+非局域 KB 的 β̃ 在 ``G+k`` 上取值（结构因子仍是 ``S(G−G')``）。占据由**全局唯一** Fermi 能定
+（``Σ_k w_k Σ_n f_nk = N_e``），密度 ``ρ(r) = Σ_k w_k Σ_n f_nk|ψ_nk(r)|²``，能量各项按 ``w_k``
+求和（``E_H``/``E_xc`` 用 k-求和后的总密度，``E_Ewald`` 是几何量、循环外一次）。``kmesh =
+(1,1,1)`` 退化到单 Γ 点，与引入 k 点前**逐位相同**（k 循环在 ``k = 0``、``w = 1`` 时代数恒等）。
+
+占据与自由能（wave-2/10）：``smearing_sigma > 0`` 时占据由
+:func:`abk.scf.occupation.calc_occ_fermi_entropy` 给出**分数**占据（Fermi-Dirac / Gaussian，ADR-0008），
+并组装 Mermin 有限温度泛函 ``F = E_total − σ·S``；**``F`` 是变分量**，故收敛判据里的能量变化用
+``|ΔF|``，而返回的 ``energy`` 仍是内部能 ``E_total``（自洽处两者差 ``σ·S``）。``smearing_sigma =
+0``（默认）退化为固定整数占据（每带 2 电子），与 wave-2/09 逐位一致——默认值保持不变是为了不动
+既有基线数值；需要退化流形/金属式体系的稳健收敛时显式给 ``smearing_sigma``（本卡实测
+0.02 Ha，见 docs/design/python-scf-flow.md §7）。
+
+NLCC（wave-2/08）：``PP_NLCC`` 的体密度 ρ_c 经 :func:`calc_rho_from_core` 叠加成 ``ρ_core(G)``，
+XC 泛函的输入改为 ``ρ_total = ρ_val + ρ_core``；**Hartree/Poisson 仍只用 ρ_val**（芯电荷的库仑
+效应已吸收进赝势局域项），密度混合与收敛判据、电荷守恒也仍按 ρ_val。ρ_c **不归一化**
+（``4π∫r²ρ_c dr`` 是有效部分芯设计值，见 docs/tasks/wave-0/09-report-nlcc-normalization.md）。
+
+能量零点（wave-2/09）：局域势的长程 ``−Z/r`` 尾巴在 :func:`calc_vloc` 里解析扣除（小 ``G`` 分量
+不再被截断振荡污染），``V_loc(G=0)`` 平均值保留进哈密顿量，离子-离子项由
+:func:`abk.scf.ewald.calc_ewald_energy` 计入。三者缺一都会让总能含一个只依赖几何的常数。
+
+力（wave-2/15）：收敛后按 Hellmann-Feynman 算 ``forces``（(natom, 3)，Hartree / Bohr），四项
+局域 / KB / Ewald / NLCC 的公式与"为什么没有 Pulay 力"见 :mod:`abk.scf.forces`。平面波基与原子
+位置无关，故位置导数只作用在哈密顿量上；自洽处的隐式项（波函数/密度弛豫）相消。
+
+包结构（ADR-0028 文件级包化：本文件**只重导出**，不承载业务逻辑；每个子模块代码部分 ≤500 行，
+各自单一关注点）。导入路径 ``abk.scf.run_scf`` 与契约不变（``from abk.scf.run_scf import run_scf``）：
+
+==========================  ==========================================================
+:mod:`._setup`      setup 步骤（校验边界 / 平面波球 / k 点 / KB / Ewald / 初始 ρ / ρ_core）
+:mod:`._kparallel`  k 并行进程池与 worker 入口（fork-COW 上下文收据、BLAS 线程钉 1）
+:mod:`._dense`      稠密哈密顿量原语（``H = diag|G+k|²/2 + V + H_KB``）
+:mod:`._eigensolve` 本征求解分派点（默认稠密；矩阵自由策略 wave-4/06 同契约接入）
+:mod:`._potential`  每迭代势装配（ρ(G) / v_H(G) / XC 实空间量 / 总势 V(G)）
+:mod:`._occupation` 占据数（固定整数 / 温度展宽）与"占据带前缀"取用口径
+:mod:`._density`    密度 ``ρ(r) = Σ_k w_k Σ_n f_nk|ψ_nk|²``
+:mod:`._energy`     三项 k-求和能量 + ``E_total`` / Mermin ``F`` 装配
+:mod:`._convergence` 密度残差 / 收敛判据 / 混合
+:mod:`._symmetry`   空间群对称化（密度投回对称子空间、力投到不变子空间）
+:mod:`._forces`     收敛后的 Hellmann-Feynman 力
+:mod:`._result`     返回 dict 装配
+:mod:`._io`         verbose 打印（唯一 I/O 边界）
+:mod:`._driver`     薄编排驱动 ``run_scf``
+==========================  ==========================================================
+
+注入点（``calc_vhartree`` 等）与 ``calc_vloc`` / ``read_upf`` 由**使用它们的那一层**解析：
+替换点请打在 :mod:`._driver` / 相应步骤子模块上（本包命名空间只是重导出，改它不生效）。
+"""
+
+from __future__ import annotations
+
+from abk.io import read_upf
+
+from ..density import calc_rho_from_atomic, calc_rho_from_core, calc_rho_from_wfc
+from ..ewald import calc_ewald_energy
+from ..forces import calc_forces
+from ..input import prepare_input
+from ..kb import calc_kb_operator
+from ..kpoints import enumerate_kpoints
+from ..linear_algebra import diagonalize
+from ..mixing import mix_rho
+from ..occupation import calc_occ_fermi_entropy
+from ..planewave import (
+    enumerate_planewaves,
+    enumerate_planewaves_at_k,
+    fft_g_to_grid,
+    fft_grid_to_g,
+)
+from ..potential import calc_exc_vxc_lda_pz, calc_structure_factor, calc_vhartree, calc_vloc
+from ..symmetry import (
+    calc_ir_kpoints,
+    calc_symmetrized_forces,
+    calc_symmetrized_rho_g,
+    calc_symmetry_ops,
+)
+from ._convergence import _calc_drho, _check_convergence, _mix_density
+from ._dense import _calc_hamiltonian, _calc_potential_matrix, _solve_k_point_local
+from ._density import _calc_rho_from_bands
+from ._driver import run_scf
+from ._eigensolve import _solve_eigenvalues
+from ._energy import (
+    _calc_band_energy,
+    _calc_energy_terms,
+    _calc_kinetic_energy,
+    _calc_nonlocal_energy,
+)
+from ._forces import _calc_hellmann_feynman_forces
+from ._io import _print_iteration, _print_nlcc_disabled
+from ._kparallel import (
+    _check_n_workers,
+    _close_k_pool,
+    _init_k_worker,
+    _limit_worker_blas_threads,
+    _make_k_pool,
+    _solve_k_point,
+)
+from ._occupation import (
+    _calc_occupation,
+    _calc_occupation_smearing,
+    _occupied_bands,
+    _pad_spectra,
+)
+from ._potential import _assemble_potential, _calc_hartree_potential, _calc_xc_grids
+from ._result import _assemble_result
+from ._setup import (
+    _check_occupied_bands,
+    _setup_core_density,
+    _setup_ewald,
+    _setup_geometry,
+    _setup_initial_rho,
+    _setup_k_bases,
+    _setup_kb_matrices,
+    _setup_kpoints,
+    _validate_pseudopotential,
+)
+from ._symmetry import _symmetrize_density, _symmetrize_forces
+
+# 公开名只有驱动本身；下面的 ``_`` 前缀重导出是**向后兼容**的旧模块命名空间
+# （``abk.scf.run_scf.<步骤函数>``，测试按单职责步骤函数单测时用它，ADR-0027 禁则 6）。
+__all__ = ["run_scf"]
