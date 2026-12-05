@@ -1,0 +1,39 @@
+{
+  "policy": "ADR-0028 §1/§4：Python 文件代码部分（排除空行/纯注释行/docstring）≤ 500 行硬门；本 baseline 只登记 2026-12-05 实测已超限的现存文件，作为渐进包化整改追踪。条目只豁免当前记录值（不增长），整改到位或文件消失后必须删除条目；新文件超限禁止加入本表。",
+  "generated": "2026-12-05",
+  "max_code_lines": 500,
+  "files": [
+    {
+      "path": "tests/python/test_davidson.py",
+      "code_lines": 717,
+      "note": "总行 1013；ADR-0028 §4 现存超限，待测试按关注点包化（test_davidson/ 包）整改卡"
+    },
+    {
+      "path": "tests/python/test_scf.py",
+      "code_lines": 702,
+      "note": "总行 1074；ADR-0028 §4 现存超限，待测试按关注点包化（test_scf/ 包）整改卡"
+    },
+    {
+      "path": "tools/lint_naming.py",
+      "code_lines": 654,
+      "note": "总行 874；ADR-0028 §4 现存超限，待工具按关注点包化（lint_naming/ 包）整改卡"
+    },
+    {
+      "path": "tests/python/test_rayleigh_ritz.py",
+      "code_lines": 537,
+      "note": "总行 801；ADR-0028 §4 现存超限，待测试按关注点包化（test_rayleigh_ritz/ 包）整改卡"
+    },
+    {
+      "path": "tests/python/test_occupation.py",
+      "code_lines": 518,
+      "note": "总行 781；ADR-0028 §4 现存超限，待测试按关注点包化（test_occupation/ 包）整改卡"
+    }
+  ],
+  "package_exemptions": [
+    {
+      "path": "python/abk/__init__.py",
+      "reason": "ADR-0017 可选扩展装配：_core 缺失时用 try/except + __getattr__ 给出可执行修复提示，无法用纯重导出表达；包级装配例外，非业务逻辑（算法/数值全部在子模块）",
+      "date": "2026-12-05"
+    }
+  ]
+}
