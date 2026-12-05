@@ -109,6 +109,16 @@ cols（与已收录 rows 成对，语义唯一）均属**规范内登记**（卡
 | ld | leading dimension | 行主序前导维/存储步长（元素为单位；元素 (i,j) 在 `i·ld + j`，`ld ≥ cols`）；`DenseMatrix::ld()` | 已登记 | 批10：wave-3/12；BLAS/LAPACK 通用名（`lda/ldb/ldc`）；与 `dim`（维度）严格区分：ld 是存储步长，不是维数；任务卡明定访问器名 `ld()` |
 | cols | columns | 矩阵列数（与已收录的 `rows` 成对） | 已登记 | 批10：wave-3/12；`rows` 早已在 PLAIN_SHORT_WORDS，若只收 `rows` 不收 `cols` 会逼调用方给同一对起两种风格的名字；语义唯一（列数） |
 
+## 批11（wave-3/13 C++ Rayleigh-Ritz）——accepted（编排者裁决 2026-12-05）
+任务卡 `docs/tasks/wave-3/13-cpp-rayleigh-ritz.md` 明定 `rayleigh_ritz` 全称名（内含人名 Ritz），
+但 C++ 命名 lint 把长度 ≤ 4 的段一律按「疑似缩写」查表，`ritz` 因此被报 `naming-abbr-unregistered`
+（Python 侧同名模块不受该 lint 约束，故 card 的「已登记批9」只覆盖 hcc/scc/vcc/nstart/evals/evecs）。
+编排者验收裁决：`ritz` 是**人名（eponym）非缩写**——「Rayleigh–Ritz」是变分法/子空间对角化原语的
+固定名称（RULES §3 业内通用名优先），lint 段长 ≤4 启发式误报，按段登记而非改名，**接受保留**。
+| 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
+|---|---|---|---|---|
+| ritz | Ritz（人名，Rayleigh–Ritz 变分法） | 段级登记：`rayleigh_ritz`（子空间对角化原语 free function）、`RayleighRitzStatus`（其状态码枚举）；只在 `rayleigh`+`ritz` 组合里出现 | 已登记 | 批11：wave-3/13；人名不是缩写，lint 的段长 ≤4 启发式会误报，故按段登记；语义唯一（不与 `ritz` 之外任何词碰撞） |
+
 ## 改名待执行 → 已执行（wave-1/03 完成）
 - idim → dim、dest → dst 已由 wave-1/03 落地；ie 在其代码中本不存在（用 idx）。
 - 物理符号已登记，lint 不再报；不用 NOLINT 掩盖。

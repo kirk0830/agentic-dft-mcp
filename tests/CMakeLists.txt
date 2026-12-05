@@ -189,3 +189,20 @@ target_compile_definitions(linear_algebra_test PRIVATE
 abk_add_unit_test(dense_matrix_test)
 target_compile_definitions(dense_matrix_test PRIVATE
   ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+
+# Rayleigh-Ritz 子空间对角化（三步：hcc/scc 收缩 + 跨 rank allreduce + 广义本征 + 旋转；
+# ADR-0023 决策 1/4：禁 ng×ng、不正交广义保留 scc、相位一致）：含对 Python
+# `abk.scf.rayleigh_ritz`（wave-4/02）的基准对照（evals 逐元素 + 相位鲁棒矢量）、Rayleigh 商、
+# 正交归一、朴素收缩复核 + 「本地部分和 ≠ 全局值」（缺 allreduce 的可观测性）、稠密全谱交叉、
+# 守卫/非正定护栏、热路径零分配/禁 ng×ng 探针（tests/data/rayleigh_ritz，见其 README）。
+abk_add_unit_test(rayleigh_ritz_test)
+target_compile_definitions(rayleigh_ritz_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：覆盖「零本地列的 rank」（ng < 4）与 hcc/scc 的跨 rank 归约。
+  add_test(NAME rayleigh_ritz_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:rayleigh_ritz_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(rayleigh_ritz_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+endif()
