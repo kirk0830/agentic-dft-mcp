@@ -91,6 +91,12 @@ PascalCase 类型中缩写按词（首字母大写，其余小写，如 Fft/Xc/P
 | pz | Perdew-Zunger (1981) | LDA 相关能参数化（Ceperley-Alder 均匀电子气拟合），`calc_exc_vxc_pz`；rs=1 处固有 ~3e-5 跳变（拟合本身不严格连续） | 已登记 | 批7：wave-3/05；与 `lda`（近似）区分：pz 是具体参数化，pz 已蕴含 LDA；命名裁决：Python `calc_exc_vxc_lda_pz`（4 下划线超 RULES §3 ≤3）→ C++ `calc_exc_vxc_pz`（3 下划线合规，删 lda 无语义损失），循 wave-3/04 g2→g_squared 先例 |
 | kb | Kleinman-Bylander | 非局域赝势算符可分离形式（V_NL=Σ_ij D_ij Σ_m ∣β_i Y_lm⟩⟨β_j Y_lm∣），`calc_kb_operator` | 已登记 | 批8：wave-3/09；业内通用名（同 ks/lda 类）；Python 模块 kb.py（nonlocal 是 Python 关键字不能作模块名）；与 `pp`（赝势总称）区分：kb 是非局域算符具体形式。**语义列用 ∣（U+2223）非 ASCII 竖线**，防 lint 朴素 split 截断（parser 健壮性归 BL-lint-python） |
 | beta | β (KB projector radial) | KB 非局域投影子径向函数 β(r)（UPF 表存 r·β(r)，r× 约定），`beta_radial` | 已登记 | 批8：wave-3/09；物理符号（同 rho/psi 类）；β̃(G)=4π(−i)^l Y_lm ∫r²β j_l dr；与 dij（耦合矩阵 D_ij，C++ 用全称 coupling）区分 |
+| hcc | Hamiltonian in subspace (ψ†Hψ) | Rayleigh-Ritz 子空间哈密顿量 (nstart,nstart)，GEMM 收缩 ng（非 padding）；禁 ng×ng | 已登记 | 批9：wave-4/02；业内通用名（QE 系，同 hpsi 类，RULES §3）；与 `hpsi`（Hψ 作用，(nb,ng)）区分：hcc 是子空间投影矩阵 |
+| scc | overlap in subspace (ψ†Sψ) | Rayleigh-Ritz 子空间重叠 (nstart,nstart)；NCPP S=I ⇒ scc=ψ†ψ；广义本征 hcc·c=ε·scc·c | 已登记 | 批9：wave-4/02；业内通用名（QE 系）；与 `hcc` 呼应（H/S 子空间投影）；不正交 Davidson 保留 scc（ADR-0023 决策4） |
+| vcc | subspace eigenvectors (rotation) | 子空间本征矢/旋转矩阵 (nstart,nband)，diagonalize(hcc,scc) 取最低 nband 列；ψ←vccᵀ·ψ | 已登记 | 批9：wave-4/02；业内通用名（QE 系）；与 `evecs`（diagonalize 全谱输出）区分：vcc 是截断到 nband 的旋转 |
+| spsi | S applied to psi (Sψ) | 重叠算符作用 (nb,ng)；NCPP S=I ⇒ spsi=psi（平凡）；广义/USPP/NAO 留接口 | 已登记 | 批9：wave-4/02；业内通用名（QE 系，与 hpsi 同构 H/S）；NCPP 默认不调（S=I），scc 直接 ψ†ψ |
+| nstart | subspace dimension | Rayleigh-Ritz/Davidson 子空间矢量数（起始/扩增后维数）；hcc/scc 维 = nstart×nstart | 已登记 | 批9：wave-4/02；业内通用名（QE 系）；与 `nb`（能带数 nband）区分：nstart≥nb，Davidson 扩增 nstart 至 ndim·nb |
+| evecs | eigenvectors | diagonalize 全谱本征矢输出 (n,n)（列矢），与 `evals`（本征值）成对 | 已登记 | 批9：wave-4/02；与 evals 批登记（linear_algebra.diagonalize 返回 (evals,evecs)）；vcc 是其截断旋转 |
 
 ## 改名待执行 → 已执行（wave-1/03 完成）
 - idim → dim、dest → dst 已由 wave-1/03 落地；ie 在其代码中本不存在（用 idx）。
