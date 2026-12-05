@@ -4,11 +4,6 @@
   "max_code_lines": 500,
   "files": [
     {
-      "path": "tests/python/test_scf.py",
-      "code_lines": 702,
-      "note": "总行 1074；ADR-0028 §4 现存超限，待测试按关注点包化（test_scf/ 包）整改卡"
-    },
-    {
       "path": "tools/lint_naming.py",
       "code_lines": 654,
       "note": "总行 874；ADR-0028 §4 现存超限，待工具按关注点包化（lint_naming/ 包）整改卡"
