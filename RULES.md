@@ -64,6 +64,10 @@
   记录（公有字段、零领域方法）或 RAII 资源句柄（仅所有权）。能不捆绑就不捆绑。
 - 【已定】反过早封装（ADR-0009）：物理量各为独立一等值，禁止 god object（ScfState 被否）；
   SCF 驱动为 free function，各量独立局部、显式传递；ML 注入点即函数参数，签名即契约。
+- 【已定】**函数单一职责 + Python 紧凑性**（ADR-0026，用户 2026-12-05）：**一个函数只做一件事**，多职责分解为单职责 free function 组合
+  （occupation 接口耦合即职责蔓延反例，ADR-0025 解耦）。**Python 正文 >10 行的函数须拷问职责是否单一**（启发式非硬禁，docstring/注释不计；
+  确需长的单职责复杂算法须说明）；**善用 numpy broadcast**（避显式 loop/tiling）、**einsum**（张量收缩紧凑自描述，下标即契约，禁 ng×ng 天然）、
+  Python 工具函数（分解复用）；代码应非常紧凑。implementor 卡须要求单一职责+紧凑，编排者验收拷问 >10 行函数；C++ 单一职责同适用但阈值/工具另议。
 - 【已定】分布数组不聚合（用户定）：buffer / 索引(T003) / 划分(T005) 三者**完全独立**作 free function
   参数，不建聚合记录；一致性由 setup sizing + debug 校验 free function 保证，不靠捆绑。
 - 【已定】可Python化（ADR-0014，横切）：一切容器/接口须可 pybind11 **零拷贝**绑定
