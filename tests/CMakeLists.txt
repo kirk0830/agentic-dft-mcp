@@ -239,3 +239,18 @@ if(ABK_HAS_MPI)
   set_tests_properties(stress_test_mpi4 PROPERTIES
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
 endif()
+
+# 解析应力第二子卡：局域赝势项（dṽ/dG² 导数核 + coupling_6 组装）。逐分量对照 Python
+# 独立前向 FD（固定 G 集合只仿射变形）、type3/库仑相对符号退化 FD 钉死、导数核闭式锚点、
+# 立方对称/G=0 跳过、归约指纹、零热路径分配（tests/data/stress_local，见其 README）。
+abk_add_unit_test(stress_local_test)
+target_compile_definitions(stress_local_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：覆盖 G 行（ng=365/49）非整除、G=0 只落在 rank 0 的分布。
+  add_test(NAME stress_local_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:stress_local_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(stress_local_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+endif()

@@ -8,9 +8,14 @@
 #include <numbers>
 
 #include "abk/parallel/comm_ops.h"
+#include "abk/scf/bessel.h"
 
 namespace abk {
 namespace {
+
+//: 库仑因子 4π（e²=1、Hartree 原子单位；与 scf/potential.cpp 同一约定）。局域赝势的
+//: 形式因子 ṽ = (4π/Ω)·F，故其导数也带同一因子。
+constexpr double COULOMB_FACTOR = 4.0 * std::numbers::pi;
 
 //: 把各向同性标量加到 Voigt 6 的三个对角分量（xx/yy/zz = 0/1/2）。内部 helper：
 //: 累加器是调用方 span，不引入容器类型（ADR-0009/0013）。
@@ -173,6 +178,113 @@ StressStatus calc_stress_xc(const CommunicationDomain& cd, double exchange_corre
         stress_6[component] = 0.0;
     }
     accumulate_diagonal(stress_6, diagonal_value);
+    return StressStatus::OK;
+}
+
+void calc_vloc_derivative(std::span<const double> g_squared, std::span<const double> grid_radius,
+                          std::span<const double> grid_weights,
+                          std::span<const double> local_radial, double volume,
+                          double valence_charge, std::span<double> derivative_integrand,
+                          std::span<double> radial_derivative_scratch,
+                          std::span<double> vloc_derivative) {
+    const std::size_t grid_size = grid_radius.size();
+    assert(grid_weights.size() == grid_size && "grid_weights 须与 grid_radius 同长");
+    assert(local_radial.size() == grid_size && "local_radial 须与 grid_radius 同长");
+    assert(derivative_integrand.size() == grid_size && "derivative_integrand 须为 [nmesh]");
+    const std::size_t local_count = g_squared.size();
+    assert(radial_derivative_scratch.size() == local_count && "径向导数 scratch 须为 [ng]");
+    assert(vloc_derivative.size() == local_count && "vloc_derivative 输出须与 g_squared 同长");
+
+    // ① 短程化核的 j₁ 被积函数：short_range(r)·r²·rab（对比 calc_vloc 的 j₀ 版 integrand
+    //    多乘一个 r，因为 d/dG²[j₀(Gr)] = −r·j₁(Gr)/(2G)）。
+    for (std::size_t index = 0; index < grid_size; ++index) {
+        const double radius = grid_radius[index];
+        const double error_function = std::erf(radius);
+        const double short_range = radius * local_radial[index] + valence_charge * error_function;
+        derivative_integrand[index] = short_range * radius * radius * grid_weights[index];
+    }
+
+    // ② g_norm = √|G|²（vloc_derivative 先当工作区，随后被 ③ 的导数覆盖），
+    //    再做 l=1 径向变换：Σ_k derivative_integrand_k·j₁(G·r_k)，逐 q O(nmesh) 无稠密表。
+    const std::span<const double> g_norm = vloc_derivative;
+    for (std::size_t index = 0; index < local_count; ++index) {
+        vloc_derivative[index] = std::sqrt(g_squared[index]);
+    }
+    calc_radial_bessel_transform(derivative_integrand, grid_radius, 1, g_norm,
+                                 radial_derivative_scratch);
+
+    // ③ dṽ/dG² = (4π/Ω)·[ −(1/(2G))·Σ integrand·r·j₁  +  Z·e^{−G²/4}(G²/4+1)/G⁴ ]。
+    //    相对符号由 tests/stress_local_test.cpp 的退化 FD 钉死：type3 **负**、库仑 **正**。
+    const double prefactor = COULOMB_FACTOR / volume;
+    for (std::size_t index = 0; index < local_count; ++index) {
+        const double squared = g_squared[index];
+        if (!(squared > 0.0)) {
+            // G = 0：导数无定义（1/G、1/G⁴），通量项 G_iG_j = 0 本就不含它 ⇒ 显式写 0。
+            vloc_derivative[index] = 0.0;
+            continue;
+        }
+        const double g_norm = std::sqrt(squared);
+        const double type3 = -0.5 * radial_derivative_scratch[index] / g_norm;
+        const double coulomb = valence_charge * std::exp(-0.25 * squared) * (0.25 * squared + 1.0) /
+                               (squared * squared);
+        vloc_derivative[index] = prefactor * (type3 + coulomb);
+    }
+}
+
+StressStatus
+calc_stress_local(const CommunicationDomain& cd, std::span<const std::complex<double>> rho_g,
+                  std::span<const std::complex<double>> structure_factor,
+                  std::span<const double> g_cart, std::span<const double> g_squared,
+                  std::span<const double> grid_radius, std::span<const double> grid_weights,
+                  std::span<const double> local_radial, double local_energy, double volume,
+                  double valence_charge, std::span<double> derivative_integrand_scratch,
+                  std::span<double> radial_derivative_scratch, std::span<double> derivative_scratch,
+                  std::span<double> weights_scratch, std::span<double> stress_6) {
+    if (stress_6.size() != 6 || g_cart.size() % 3 != 0) {
+        return StressStatus::BAD_SHAPE;
+    }
+    const std::size_t ng = g_cart.size() / 3;
+    const std::size_t nmesh = grid_radius.size();
+    if (g_squared.size() != ng || rho_g.size() != ng || structure_factor.size() != ng) {
+        return StressStatus::BAD_SHAPE;
+    }
+    if (grid_weights.size() != nmesh || local_radial.size() != nmesh) {
+        return StressStatus::BAD_SHAPE;
+    }
+    if (derivative_integrand_scratch.size() < nmesh || radial_derivative_scratch.size() < ng ||
+        derivative_scratch.size() < ng || weights_scratch.size() < ng) {
+        return StressStatus::BAD_SHAPE;
+    }
+    if (!is_positive_finite(volume) || !std::isfinite(local_energy) ||
+        !std::isfinite(valence_charge) || valence_charge < 0.0) {
+        return StressStatus::BAD_VALUE;
+    }
+
+    // ① dṽ/dG²（含 4π/Ω）：径向网格与短程化核是各 rank 复制的输入，只消费本 rank 的 G。
+    const std::span<double> derivative_integrand(derivative_integrand_scratch.data(), nmesh);
+    const std::span<double> radial_derivative(radial_derivative_scratch.data(), ng);
+    const std::span<double> vloc_derivative(derivative_scratch.data(), ng);
+    calc_vloc_derivative(g_squared, grid_radius, grid_weights, local_radial, volume, valence_charge,
+                         derivative_integrand, radial_derivative, vloc_derivative);
+
+    // ② 通量权重 w_G = −2·(dṽ/dG²)·Re[ρ*(G)·S(G)]（唯一的 2 来自 ∂|G|²/∂ε = −2G_iG_j，
+    //    已在此吸收；coupling 原语只做 G_iG_j 的单次计数）。G = 0 权重置 0（跳发散）。
+    for (std::size_t ig = 0; ig < ng; ++ig) {
+        if (!(g_squared[ig] > 0.0)) {
+            weights_scratch[ig] = 0.0;
+            continue;
+        }
+        const double overlap = std::real(std::conj(rho_g[ig]) * structure_factor[ig]);
+        weights_scratch[ig] = -2.0 * vloc_derivative[ig] * overlap;
+    }
+
+    std::array<double, 6> local{0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    calc_strain_coupling_6(std::span<const double>(weights_scratch.data(), ng), g_cart,
+                           std::span<double>(local.data(), local.size()));
+    // −δ_ij·E_loc/Ω 是**全局标量**，不能进本地部分和（否则 allreduce 后放大 P 倍）：
+    // 先归约通量部分和，再在归约结果上加一次（同 calc_stress_hartree 的 δ 项处理）。
+    allreduce(cd, local.data(), stress_6.data(), local.size());
+    accumulate_diagonal(stress_6, -local_energy / volume);
     return StressStatus::OK;
 }
 

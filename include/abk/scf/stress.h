@@ -149,4 +149,92 @@ StressStatus calc_stress_xc(const CommunicationDomain& cd, double exchange_corre
                             std::span<const double> vxc_slab, std::span<const double> rho_slab,
                             double volume, std::size_t npt, std::span<double> stress_6);
 
+// ---------------------------------------------------------------------------------
+// 第二子卡：局域赝势项（report ②），复用上面的累加器/coupling 原语/状态码/约定边界。
+// ---------------------------------------------------------------------------------
+// 公式（已转我们约定 σ = +(1/Ω)∂E/∂ε，拉伸正、Hartree、e2 = 1）：
+//
+//   σ^loc_ij = −δ_ij·(E_loc/Ω) − 2·Σ_{G≠0} (dṽ/dG²)·Re[ρ*(G)·S(G)]·G_iG_j
+//   dṽ/dG² = (1/(2G))·dṽ/dG = type3 球变换导数核 + 库仑解析导数
+//          = (4π/Ω)·[ −(1/(2G))·Σ_k integrand_k·r_k·j₁(G·r_k)
+//                      + Z·exp(−G²/4)·(G²/4 + 1)/G⁴ ]
+//
+// 其中 ṽ 是 `calc_vloc` 的**单原子**局域形式因子（含 4π/Ω）：ṽ = (4π/Ω)·F，
+// F = I(G) − Z·exp(−G²/4)/G²，I(G) = Σ_k integrand_k·j₀(G·r_k)。**不改 calc_vloc 本身**，
+// 导数核只复用它的径向网格与短程化核（short_range(r) = r·V_loc(r) + Z·erf(r)）。
+//
+// 相对符号（report 的未定项，本卡用退化 FD 钉死，见下）：type3 项**取负**（来自 j₀' = −j₁，
+// 即对上式 I(G) 求 d/dG²），库仑回加项**取正**（d/dG²[−Z·e^{−G²/4}/G²] > 0）。二者在
+// tests/stress_local_test.cpp 的 `LocalDerivativeFiniteDifferenceTest` 中由独立前向差分
+// 直接钉住（单原子大胞 + 真实 UPF 径向势，固定 G 集合只仿射变形），不照抄任何外部实现。
+//
+// 从能量到公式（推导链，供复核）：E_loc(ε) = 4π·Σ_G ρ₀*(G)/det(1+ε)·S(G)·F(|G(ε)|²)
+// （Ω(ε) 与 ṽ 里的 1/Ω 对消；ρ(ε) = ρ₀/det 是 S_e = Ωρ 应变不变量）。对 ε_ij 求导：
+// det 导数给 −δ_ij·(4π·Σ ρ*SF/Ω) = −δ_ij·E_loc/Ω；|G(ε)|² 导数给唯一原语 −2G_iG_j，
+// 再用 F' = (Ω/4π)·dṽ/dG² 即得上面的 −2 因子（**原语的 2 已被此处的 2 吸收**，不得再乘）。
+
+// 局域形式因子的 G² 导数 dṽ/dG²（Bohr²·Hartree，单原子、**含 4π/Ω**）。
+//
+// 逐 G 内层对径向网格标量累加（同 calc_vloc）：**禁物化 (ng, nmesh) 稠密 j₁ 表**，
+// 额外内存 O(nmesh) + O(ng)；热路径零堆分配（全部 scratch 由调用方预分配）。
+//
+// G = 0 处导数取 0（**不是**近似：1/G 与 1/G⁴ 在 G=0 无定义，且通量项 G_iG_j = 0 本就不含它；
+// G=0 的贡献只经对角 −δ·E_loc/Ω 进入，E_loc 由调用方按含 G=0 的 ⟨ρ, V_loc⟩ 给出）。
+//
+// 参数（nmesh = grid_radius.size()，ng = g_squared.size()）：
+//   g_squared      本 rank 球内 |G|² [ng]（Bohr⁻²，calc_g_squared_kinetic 的输出）。
+//   grid_radius    UPF 径向网格 r [nmesh]（Bohr）。
+//   grid_weights   积分权重 rab [nmesh]（Bohr）。
+//   local_radial   V_loc(r) [nmesh]（Hartree，read_upf 已换算）。
+//   volume         Ω（Bohr³，> 0）。
+//   valence_charge Z ≥ 0（长程 −Z/r 的系数）。
+//   derivative_integrand      scratch [nmesh]：short_range(r)·r²·rab（馈给 l=1 径向变换）。
+//   radial_derivative_scratch scratch [ng]：Σ_k derivative_integrand_k·j₁(G·r_k)（无稠密表）。
+//   vloc_derivative           输出 [ng]：dṽ/dG²（G=0 处写 0）。**内部先用作 g_norm = √|G|²
+//                             工作区**，初值不被保留（同 calc_vloc 的 form_factor 用法）。
+//
+// 不变量（debug 断言）：grid_radius/grid_weights/local_radial 同长；g_squared/
+// radial_derivative_scratch/vloc_derivative 同长；derivative_integrand 与网格同长。
+void calc_vloc_derivative(std::span<const double> g_squared, std::span<const double> grid_radius,
+                          std::span<const double> grid_weights,
+                          std::span<const double> local_radial, double volume,
+                          double valence_charge, std::span<double> derivative_integrand,
+                          std::span<double> radial_derivative_scratch,
+                          std::span<double> vloc_derivative);
+
+// 局域赝势应力项（report ②）：
+//   σ^loc_ij = −δ_ij·(E_loc/Ω) − 2·Σ_{G≠0} (dṽ/dG²)·Re[ρ*(G)·S(G)]·G_iG_j
+//
+// 单物种假设（所有原子同一 Z，同 calc_vloc）：Σ_it S_it(G) = 总单位权重结构因子 S(G)，
+// 故逐原子求和被 S(G) 携带（**不是**电荷权重结构因子）。G = 0 精确跳过（导数通量在 G=0 无定义，
+// 且 G_iG_j = 0 本无贡献）；其对角贡献已含在调用方给的 E_loc 标量里。
+//
+// 参数（nmesh = grid_radius.size()，ng = g_cart.size()/3）：
+//   cd                 归约域（**池内**：ρ(G) 与 G 同池分布；6 分量 allreduce）。
+//   rho_g              本 rank 球内 ρ(G)（Bohr⁻³），[ng]。
+//   structure_factor   对应 S(G)（**单位权重**，calc_structure_factor 的输出；不是 S_Z），[ng]。
+//   g_cart             G（Bohr⁻¹），行主序 [ng*3]（**不是 G+k**；局域项用 G 本身）。
+//   g_squared          对应 |G|² [ng]（Bohr⁻²；与 g_cart 同一批 G）。
+//   grid_radius/grid_weights/local_radial  UPF 径向网格与 V_loc(r)（同 calc_vloc），[nmesh]。
+//   local_energy       E_loc（Hartree，**含 G=0 的 ⟨ρ(G), V_loc(G)⟩**；本核不重算）。
+//   volume             Ω（Bohr³，> 0）。
+//   valence_charge     Z ≥ 0。
+//   derivative_integrand_scratch  [nmesh]，thermal 路径零分配。
+//   radial_derivative_scratch     [ng]（导数核的 l=1 变换输出）。
+//   derivative_scratch            [ng]（dṽ/dG²，随后可复用）。
+//   weights_scratch               [ng]（−2·dṽ/dG²·Re[ρ*S]）。
+//   stress_6                      输出 Voigt 6（Hartree/Bohr³），**覆盖写**。
+//
+// 归约：局部通量部分和 allreduce；−δ·E_loc/Ω 是**全局标量**，在归约结果上加一次（避免 P 倍）。
+// 空本地集（ng == 0 或 nmesh == 0）是合法退化：仍参与 allreduce，只剩对角项。
+StressStatus
+calc_stress_local(const CommunicationDomain& cd, std::span<const std::complex<double>> rho_g,
+                  std::span<const std::complex<double>> structure_factor,
+                  std::span<const double> g_cart, std::span<const double> g_squared,
+                  std::span<const double> grid_radius, std::span<const double> grid_weights,
+                  std::span<const double> local_radial, double local_energy, double volume,
+                  double valence_charge, std::span<double> derivative_integrand_scratch,
+                  std::span<double> radial_derivative_scratch, std::span<double> derivative_scratch,
+                  std::span<double> weights_scratch, std::span<double> stress_6);
+
 } // namespace abk
