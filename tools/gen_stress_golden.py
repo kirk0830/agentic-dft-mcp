@@ -9,7 +9,7 @@ SCF 揉在一个总能量里，**无法逐分项**；而本卡只实现三项，
 「对 Python stress.py 或独立 FD」，故这里对每一项写**独立的前向有限差分**（numpy），严格按
 ``stress.py`` 的同一差分定义：
 
-    σ_ij = [E(+h) − E(−h)] / (2 h Ω₀),   ε_ij = ε_ji = h（i≠j 对称扰动）
+    σ_ij = [E(+h) − E(−h)] / (2 h Ω₀),   ε_ij = ε_ji = h/2（i≠j 半格对称扰动，ASE 口径）
 
 且与解析式**严格同源**：固定参考胞的 {f_nk, ψ(G), ρ(G), ρ(r), v_xc(r)} 与 G 集合，只让
 ``G(ε) = (1+ε)^{-T}G``、``Ω(ε) = Ω₀·det(1+ε)``、``ρ(ε) = ρ/det(1+ε)``（S_e = Ωρ 应变不变量）
@@ -69,10 +69,10 @@ def triclinic_cell():
 def strain_tensor(component, strain):
     """对称应变张量（**ASE 数值应力同一约定**）：i≠j 时每边写 strain/2（总扰动 = strain）。
 
-    注意 ``python/abk/scf/stress.py`` 对非对角分量写的是 ``ε_ij = ε_ji = h``，再除 ``2h``——
-    那是对称方向的导数，等于矩阵元导数的 2 倍；ASE ``calculate_numerical_stress`` 用的是
-    ``±0.5·eps`` 每边、除 ``2·eps``（本函数）。本卡公式（任务卡 report：唯一原语
-    ∂|G+k|²/∂ε_ij = −2q_iq_j）是**矩阵元导数**，故 FD 必须用 ASE 的半边约定才严格同源。
+    ``python/abk/scf/stress.py`` 非对角**现亦半格** ``ε_ij = ε_ji = h/2`` 除 ``2h``
+    （BL-stress-py-voigt-fix 已修原全格 2× bug），与本函数、ASE ``calculate_numerical_stress``
+    的 ``±0.5·eps`` 每边除 ``2·eps``、C++ 解析应力**同口径**。本卡公式（唯一原语
+    ∂|G+k|²/∂ε_ij = −2q_iq_j）是**矩阵元导数**，FD 用 ASE 半边约定严格同源。
     """
     rows, columns = component
     tensor = np.zeros((3, 3))

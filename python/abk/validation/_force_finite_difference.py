@@ -129,7 +129,7 @@ def validate_forces_fd(
             任意满足 ``run_scf`` 范围的构型都可验证；输入不被修改。
         step_angstrom: 中心差分步长（Å），默认 ``1e-4``。
         tolerance_hartree_per_bohr: pass/fail 容差（Hartree/Bohr）；``None`` = 默认
-            ``1e-2 eV/Å``（config-agnostic 宽松门，覆盖偶数 n MP 网格的离散噪声）。
+            ``1e-1 eV/Å``（config-agnostic 宽松门，覆盖偶数 n MP 网格的离散噪声）。
         scf_kwargs: 透传给 ``run_scf`` 的关键字参数（合并到默认紧 SCF 之上）；可用
             ``smearing_sigma`` / ``use_symmetry`` / ``calc_forces`` 注入点等。
         components: 要检查的 ``(atom, axis)`` 序列；``None`` = 全部原子全部方向（完整验证）。

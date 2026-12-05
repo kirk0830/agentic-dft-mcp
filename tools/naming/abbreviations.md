@@ -145,6 +145,17 @@ cols（与已收录 rows 成对，语义唯一）均属**规范内登记**（卡
 |---|---|---|---|---|
 | fd | finite difference | 有限差分：`validate_forces_fd`（力 FD 验证 harness 公共 API）、`validate_stress_fd`（应力预留）、`test_fd_harness.py` | 已登记 | 批13：BL-fd-validation-harness；标准领域缩写 + 用户明示「FD」术语 + 卡给 API 名（同 scf/xc 先例）；子模块用全称 finite_difference，仅 API/测试名用 fd；语义唯一无碰撞 |
 
+## 批14（BL-stress-analytic-03 C++ NLCC 应力）——accepted（编排者裁决 2026-12-06）
+`nlcc`（nonlinear core correction，非线性芯修正）是**标准领域缩写**（同 `kb`/`xc`/`lda` 类，RULES §3
+「标准领域缩写也须登记」），**Python 侧早已广泛使用**（`density.py`/`forces.py`/`run_scf/_forces.py`/
+`__init__.py` 的 `calc_force_nlcc`/`rho_core`/nlcc 旗标），因 Python 命名 lint 覆盖尚 pending
+（BL-lint-python）此前未检。C++ NLCC 应力子卡（`calc_stress_nlcc`）命名 lint 覆盖 C++，故现登记备合规。
+语义唯一（非线性芯修正，赝势芯密度 ρ_c 参与 XC），无碰撞。`core`/`rho`/`transform`/`derivative` 为全称
+非缩写（rho 若已登记物理符号则沿用）。
+| 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
+|---|---|---|---|---|
+| nlcc | nonlinear core correction | 非线性芯修正：赝势芯密度 ρ_c 参与 XC（ρ_total=ρ_val+ρ_c），`calc_stress_nlcc`（C++ NLCC 应力）、`calc_force_nlcc`（Python 力分项）、nlcc 旗标 | 已登记 | 批14：BL-stress-analytic-03；标准领域缩写（同 kb/xc）；Python 早已用（命名覆盖 pending 未检），C++ 应力卡现登记；语义唯一无碰撞 |
+
 ## 改名待执行 → 已执行（wave-1/03 完成）
 - idim → dim、dest → dst 已由 wave-1/03 落地；ie 在其代码中本不存在（用 idx）。
 - 物理符号已登记，lint 不再报；不用 NOLINT 掩盖。
