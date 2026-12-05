@@ -63,6 +63,7 @@ PascalCase 类型中缩写按词（首字母大写，其余小写，如 Fft/Xc/P
 | argc | argument count | C main 参数个数 | 已登记 | 批登记 |
 | argv | argument vector | C main 参数数组 | 已登记 | 批登记 |
 | gk2 | (G+k)² 模方 | 动能模方 | 已登记 | 物理符号；全称列避免竖线防 lint 分列错位 |
+| g2 | G² 模方（Γ 球，无 k 偏移） | 倒格矢模方平方（动能对角 = g2/2） | 已登记 | 批6：wave-3/04；与 gk2=(G+k)² 严格区分（g2 无 k）；物理符号，全称列避竖线 |
 | rho | ρ | 电荷密度 | 已登记 | 物理符号（登记而非 NOLINT） |
 | psi | ψ | 波函数 | 已登记 | 物理符号 |
 | vxc | v_xc | XC 势 | 已登记 | 物理符号 |

@@ -69,3 +69,18 @@ if(ABK_HAS_MPI)
   set_tests_properties(rho_test_mpi4 PROPERTIES
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
 endif()
+
+# G 空间对角场 + Hartree 势（calc_g_squared_kinetic / calc_vhartree）：含对 Python 参考
+# （enumerate_planewaves 的 g_cart/g2/kinetic 与 potential.calc_vhartree）的基准对照
+# （tests/data/vh，见其 README；逐 G 量按 rank 取本地子集）。
+abk_add_unit_test(potential_test)
+target_compile_definitions(potential_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：覆盖零本地系数 rank 与多 rank 本地子集一致。
+  add_test(NAME potential_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:potential_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(potential_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+endif()
