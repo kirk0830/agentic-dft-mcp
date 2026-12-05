@@ -2,13 +2,7 @@
   "policy": "ADR-0028 §1/§4：Python 文件代码部分（排除空行/纯注释行/docstring）≤ 500 行硬门；本 baseline 只登记 2026-12-05 实测已超限的现存文件，作为渐进包化整改追踪。条目只豁免当前记录值（不增长），整改到位或文件消失后必须删除条目；新文件超限禁止加入本表。",
   "generated": "2026-12-05",
   "max_code_lines": 500,
-  "files": [
-    {
-      "path": "tools/lint_naming.py",
-      "code_lines": 654,
-      "note": "总行 874；ADR-0028 §4 现存超限，待工具按关注点包化（lint_naming/ 包）整改卡"
-    }
-  ],
+  "files": [],
   "package_exemptions": [
     {
       "path": "python/abk/__init__.py",
