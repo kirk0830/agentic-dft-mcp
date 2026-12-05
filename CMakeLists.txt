@@ -39,7 +39,8 @@ add_library(abacus_kernel
   src/parallel/comm_ops.cpp
   src/parallel/fft_grid_rank_partition.cpp
   src/pw/planewave_parallel_mapping.cpp
-  src/fft/fft_transpose.cpp)
+  src/fft/fft_transpose.cpp
+  src/fft/fft_kernel.cpp)
 add_library(abacus_kernel::abacus_kernel ALIAS abacus_kernel)
 target_include_directories(abacus_kernel PUBLIC "${PROJECT_SOURCE_DIR}/include")
 

@@ -41,3 +41,17 @@ if(ABK_HAS_MPI)
   set_tests_properties(fft_transpose_test_mpi4 PROPERTIES
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
 endif()
+
+# 3-pass FFT 内核（单带）：含对 Python 参考的基准对照（tests/data/fft_kernel，
+# 见其 README；并行参考 = wave-2/22 mpi FFT，单轴用例 = 串行 numpy）。
+abk_add_unit_test(fft_kernel_test)
+target_compile_definitions(fft_kernel_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：覆盖多段 z 切分、零棒 rank 与多 rank 归一化路径。
+  add_test(NAME fft_kernel_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:fft_kernel_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(fft_kernel_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+endif()
