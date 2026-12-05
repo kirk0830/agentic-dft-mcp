@@ -200,6 +200,27 @@ def _relative_error(actual, expected):
     return gap / scale if scale > 0.0 else gap
 
 
+def _align_phase(reference, target):
+    """逐带（逐行）把 ``target`` 的相位对齐到 ``reference``，返回对齐后的副本。
+
+    本征矢（以及由它旋转出的 ``psi_rotated``/``hpsi_rotated``）的**相位是本征问题的规范
+    自由度**：物理态相同，但不同 eigensolver 的约定不同（实测 cuSOLVER ``heevd`` 与
+    LAPACK ``heevd`` 对本用例给出逐元素**整体反号**的本征矢）。故跨后端逐元素比较前必须先消掉
+    这个自由度，否则测的是相位约定而不是算符/旋转是否正确。本征值与范数相位无关，不需要对齐。
+
+    相位取每行内积 ``phase_band = <reference_band | target_band> / |<reference_band | target_band>|``
+    （:func:`numpy.vdot` 已对第一个参数取共轭），对齐为 ``target_band·conj(phase_band)``。
+    """
+    reference = np.asarray(reference)
+    aligned = np.array(np.asarray(target), dtype=np.complex128, copy=True)
+    for band in range(reference.shape[0]):
+        overlap = np.vdot(reference[band], aligned[band])
+        magnitude = abs(overlap)
+        if magnitude > 0.0:
+            aligned[band] = aligned[band] * np.conj(overlap / magnitude)
+    return aligned
+
+
 def _orthonormal_subspace(ng, nstart, seed):
     """行正交归一的随机子空间 (nstart, ng)：``psi.conj() @ psi.T = I``。"""
     rng = np.random.default_rng(seed)
@@ -688,7 +709,11 @@ def _cupy_backend():
 
 @pytest.mark.parametrize("nstart,nband", [(NBANDS, NBANDS), (12, 5), (6, 3)])
 def test_matches_cupy_backend(si_case, nstart, nband):
-    """同输入（同一份 ``psi``/``hpsi``）下 numpy RR == cupy RR（~1e-10，含 ``nstart > nband``）。"""
+    """同输入（同一份 ``psi``/``hpsi``）下 numpy RR == cupy RR（~1e-10，含 ``nstart > nband``）。
+
+    本征值相位无关，严格逐元素比较；``psi_rotated``/``hpsi_rotated`` 的**逐带相位**是规范自由度
+    （cuSOLVER 与 LAPACK 的本征矢相位约定可以不同），故先按带对齐相位再逐元素比较。
+    """
     cupy, rayleigh_ritz_gpu = _cupy_backend()
     case = si_case["cases"][1]
     ng = case["basis"]["ng"]
@@ -699,8 +724,10 @@ def test_matches_cupy_backend(si_case, nstart, nband):
         cupy.asarray(subspace), cupy.asarray(applied), nband
     )
     assert _relative_error(cupy.asnumpy(theirs[0]), ours[0]) < TOL_CUPY
-    assert _relative_error(cupy.asnumpy(theirs[1]), ours[1]) < TOL_CUPY
-    assert _relative_error(cupy.asnumpy(theirs[2]), ours[2]) < TOL_CUPY
+    theirs_psi_rotated = _align_phase(ours[1], cupy.asnumpy(theirs[1]))
+    assert _relative_error(theirs_psi_rotated, ours[1]) < TOL_CUPY
+    theirs_hpsi_rotated = _align_phase(ours[2], cupy.asnumpy(theirs[2]))
+    assert _relative_error(theirs_hpsi_rotated, ours[2]) < TOL_CUPY
     # vcc 的列相位两端可以不同：按列对齐后比较（谱与旋转后子空间才是契约量）
     for column in range(nband):
         overlap = np.vdot(ours[3][:, column], cupy.asnumpy(theirs[3])[:, column])
@@ -721,7 +748,9 @@ def test_matches_cupy_backend_generalized(si_case):
         cupy.asarray(subspace), cupy.asarray(applied), nband, cupy.asarray(overlap_applied)
     )
     assert _relative_error(cupy.asnumpy(theirs[0]), ours[0]) < TOL_CUPY
-    assert _relative_error(cupy.asnumpy(theirs[1]), ours[1]) < TOL_CUPY
+    # 逐带相位是规范自由度：对齐后再比 ``psi_rotated``（广义谱与 evals 保持严格比较）
+    theirs_psi_rotated = _align_phase(ours[1], cupy.asnumpy(theirs[1]))
+    assert _relative_error(theirs_psi_rotated, ours[1]) < TOL_CUPY
 
 
 def test_cupy_rejects_bad_arguments(si_case):
