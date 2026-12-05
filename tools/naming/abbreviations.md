@@ -87,6 +87,8 @@ PascalCase 类型中缩写按词（首字母大写，其余小写，如 Fft/Xc/P
 | dual | dual | 对偶（`dual_rotation` = 对偶变换 `R^{-T}`，作用在倒格矢/k 上） | 已登记 | 批4：wave-2/18；与 `reciprocal`（倒格基矢本身）区分 |
 | tol | tolerance | 数值容差（浮点/匹配判定） | 已登记 | 批4：wave-2/18；与 `symprec`（物理对称容差）严格区分：`tol` 只吸收舍入 |
 | hpsi | Hamiltonian applied to psi (Hψ) | 矩阵自由算符作用（动能逐 G 对角乘 + 势 FFT 实空间乘 + KB 投影子 GEMV），不存 ng×ng 稠密 H | 已登记 | 批5：wave-2/21 GPU hpsi；RULES §3 业内通用名优先（非自造 apply_hamiltonian）；与 `psi`（波函数）呼应；子代理正确未自行登记，编排者补登 |
+| rs | Wigner-Seitz radius | (3/(4πρ))^{1/3}，Bohr；LDA 相关能/势的密度变量（rs<1 对数支 / rs≥1 有理支） | 已登记 | 批7：wave-3/05；物理符号（同 rho/psi/exc/vxc 类）；与 rhs/lhs 不碰撞；子代理正确未自行登记，编排者补登 |
+| pz | Perdew-Zunger (1981) | LDA 相关能参数化（Ceperley-Alder 均匀电子气拟合），`calc_exc_vxc_pz`；rs=1 处固有 ~3e-5 跳变（拟合本身不严格连续） | 已登记 | 批7：wave-3/05；与 `lda`（近似）区分：pz 是具体参数化，pz 已蕴含 LDA；命名裁决：Python `calc_exc_vxc_lda_pz`（4 下划线超 RULES §3 ≤3）→ C++ `calc_exc_vxc_pz`（3 下划线合规，删 lda 无语义损失），循 wave-3/04 g2→g_squared 先例 |
 
 ## 改名待执行 → 已执行（wave-1/03 完成）
 - idim → dim、dest → dst 已由 wave-1/03 落地；ie 在其代码中本不存在（用 idx）。

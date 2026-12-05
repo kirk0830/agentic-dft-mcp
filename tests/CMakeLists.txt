@@ -84,3 +84,17 @@ if(ABK_HAS_MPI)
   set_tests_properties(potential_test_mpi4 PROPERTIES
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
 endif()
+
+# 实空间 XC LDA PZ（calc_exc_vxc_pz）：含对 Python calc_exc_vxc_lda_pz 的基准对照
+# （tests/data/xc，见其 README；逐格点 elementwise，按 rank 切实空间 slab）。
+abk_add_unit_test(xc_test)
+target_compile_definitions(xc_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：覆盖 z 切段不均与各 rank 本地独立（无通信）。
+  add_test(NAME xc_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:xc_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(xc_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+endif()

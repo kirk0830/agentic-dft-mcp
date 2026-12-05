@@ -1,6 +1,8 @@
 #include "abk/scf/potential.h"
 
 #include <cassert>
+#include <cmath>
+#include <cstddef>
 #include <numbers>
 
 namespace abk {
@@ -9,6 +11,24 @@ namespace {
 
 // 库仑因子 4π（e²=1、Hartree 原子单位）：vh = 4πρ/|G|²。与 Python 逐字一致。
 constexpr double COULOMB_FACTOR = 4.0 * std::numbers::pi;
+
+// LDA 相关的真空判据：与 Python 逐字一致（occupied = rho > 1e-14），避免 rs → ∞。
+constexpr double OCCUPIED_RHO_THRESHOLD = 1e-14;
+
+// Perdew-Zunger (1981) 对 Ceperley-Alder 均匀电子气相关能的参数化（Hartree，e²=1）。
+// 数值精确复制 `python/abk/scf/potential.py` 顶部常量；Python 侧是本内核的契约权威。
+constexpr double PZ_A = 0.0311;
+constexpr double PZ_B = -0.048;
+constexpr double PZ_C = 0.0020;
+constexpr double PZ_D = -0.0116;
+constexpr double PZ_BETA1 = 1.0529;
+constexpr double PZ_BETA2 = 0.3334;
+constexpr double PZ_GAMMA = -0.1423;
+
+// 交换常数 -(3/4)(3/π)^{1/3}（Hartree，e²=1）：ε_x = 该常数 · ρ^{1/3}。
+// 数值 = -0.75·(3/π)^{1/3}（用 %.17g 离线求得，与 Python 的同一闭式只差最后一位舍入），
+// 在此写成 constexpr 字面量以免逐格点重复求值；golden 对照（1e-12）会钉住它的正确性。
+constexpr double EXCHANGE_PREFACTOR = -0.73855876638202234;
 
 } // namespace
 
@@ -64,6 +84,51 @@ void calc_vhartree(std::span<const std::complex<double>> rho_g, std::span<const 
         } else {
             vh_g[ig] = std::complex<double>(0.0, 0.0);
         }
+    }
+}
+
+void calc_exc_vxc_pz(std::span<const double> rho_slab, std::span<double> exc_slab,
+                     std::span<double> vxc_slab) {
+    assert(exc_slab.size() == rho_slab.size() && "exc_slab 输出须与 rho_slab 同长");
+    assert(vxc_slab.size() == rho_slab.size() && "vxc_slab 输出须与 rho_slab 同长");
+
+    for (std::size_t index = 0; index < rho_slab.size(); ++index) {
+        const double rho = rho_slab[index];
+        // 真空判据与 Python 逐字一致（occupied = rho > 1e-14）：rs → ∞ 无定义，两场取 0。
+        // 写成 !(rho > 阈值) 而非 rho <= 阈值，使 NaN 也与 Python 同路（取 0）。
+        if (!(rho > OCCUPIED_RHO_THRESHOLD)) {
+            exc_slab[index] = 0.0;
+            vxc_slab[index] = 0.0;
+            continue;
+        }
+
+        const double rs = std::cbrt(3.0 / (COULOMB_FACTOR * rho)); // (3/(4πρ))^{1/3}，Bohr
+        const double density_root = std::cbrt(rho);                // ρ^{1/3}
+        const double exchange_energy = EXCHANGE_PREFACTOR * density_root;
+        const double exchange_potential = (4.0 / 3.0) * exchange_energy;
+
+        double correlation_energy = 0.0;
+        double correlation_potential = 0.0;
+        // 分支判据与 Python 逐字一致（low = rs < 1，其余走 rs >= 1 闭式）。
+        if (rs < 1.0) {
+            const double rs_logarithm = std::log(rs);
+            correlation_energy = PZ_A * rs_logarithm + PZ_B + PZ_C * rs * rs_logarithm + PZ_D * rs;
+            // v_c = ε_c - (rs/3)dε_c/drs 的等价闭式（与 Python 同一表达式）。
+            correlation_potential = PZ_A * rs_logarithm + (PZ_B - PZ_A / 3.0) +
+                                    (2.0 / 3.0) * PZ_C * rs * rs_logarithm +
+                                    (2.0 * PZ_D - PZ_C) / 3.0 * rs;
+        } else {
+            const double rs_root = std::sqrt(rs);
+            const double denominator = 1.0 + PZ_BETA1 * rs_root + PZ_BETA2 * rs;
+            correlation_energy = PZ_GAMMA / denominator;
+            const double numerator =
+                1.0 + (7.0 / 6.0) * PZ_BETA1 * rs_root + (4.0 / 3.0) * PZ_BETA2 * rs;
+            correlation_potential = correlation_energy * numerator / denominator;
+        }
+
+        // 调用方按 E_xc = ∫ρ ε_xc 积分（不是 ∫ρ v_xc）：本内核只产场。
+        exc_slab[index] = exchange_energy + correlation_energy;
+        vxc_slab[index] = exchange_potential + correlation_potential;
     }
 }
 
