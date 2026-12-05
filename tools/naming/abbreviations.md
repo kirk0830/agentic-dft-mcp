@@ -132,6 +132,19 @@ cols（与已收录 rows 成对，语义唯一）均属**规范内登记**（卡
 | init | initial / initialise | 初始量：`psi_init`（Davidson 的初始猜测矩阵，卡与 Python 参考同名） | 已登记 | 批12：wave-3/14；参数名由任务卡明定，改 `initial` 会与 Python 契约与卡漂移；语义唯一（只作"初值"前缀） |
 | max | maximum | 上限：`max_iterations`（迭代上限）、`max_subspace`（允许的最大子空间维数，护栏用） | 已登记 | 批12：wave-3/14；同上由卡明定；与已登记的 `ngmax`（最大 G 数）不碰撞（后者是独立标识符） |
 
+## 批13（BL-fd-validation-harness 力 FD 验证 harness）——accepted（编排者裁决 2026-12-06）
+任务卡 `docs/tasks/backlog/BL-fd-validation-harness.md` 明定公共 API `validate_forces_fd` /
+`validate_stress_fd`（预留）与测试文件 `tests/python/test_fd_harness.py`。`fd`（2 字）是**标准领域
+缩写**（finite difference，同 `scf`/`xc`/`fft`/`pw` 类，RULES §3「标准领域缩写也须登记」），且是
+**用户明示术语**（2026-12-06「FD 泛化成 harness」）。子模块名已用全称（`_force_finite_difference.py` /
+`_stress_finite_difference.py` / `_result.py`），仅公共 API 函数名 + 测试文件名用 `fd`（简洁且业内
+通用，改全称会与卡/用户术语漂移）。语义唯一（有限差分，全仓库无 file-descriptor 等碰撞）。
+**Python 命名 lint 覆盖尚 pending（BL-lint-python），现登记备其落地后合规**；命名 lint 现 0/77/90
+（C++ 为主），登记后 `fd` 入表。其余标识符代理已用全称（finite_difference/deviation/affordance/validation）。
+| 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
+|---|---|---|---|---|
+| fd | finite difference | 有限差分：`validate_forces_fd`（力 FD 验证 harness 公共 API）、`validate_stress_fd`（应力预留）、`test_fd_harness.py` | 已登记 | 批13：BL-fd-validation-harness；标准领域缩写 + 用户明示「FD」术语 + 卡给 API 名（同 scf/xc 先例）；子模块用全称 finite_difference，仅 API/测试名用 fd；语义唯一无碰撞 |
+
 ## 改名待执行 → 已执行（wave-1/03 完成）
 - idim → dim、dest → dst 已由 wave-1/03 落地；ie 在其代码中本不存在（用 idx）。
 - 物理符号已登记，lint 不再报；不用 NOLINT 掩盖。
