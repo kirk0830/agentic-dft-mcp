@@ -42,6 +42,7 @@ kernel 清单（全部 free function，独立数组参数，可单独测试或�
 :func:`calc_strain_tensor`    分量 → 对称应变张量
 :func:`mix_rho`               密度混合（linear / 简单 Pulay）
 :func:`diagonalize`           广义本征原语（numpy eigh）
+:func:`rayleigh_ritz`         Rayleigh-Ritz 子空间对角化（hcc/scc + 广义本征 + vccᵀ 旋转）
 :func:`run_scf`               SCF 驱动（ML 注入点 = 关键字参数；全 MP k 网格）
 ======================  ==========================================================
 """
@@ -67,6 +68,7 @@ from .hamiltonian import (
 )
 from .kpoints import enumerate_kpoints
 from .linear_algebra import diagonalize
+from .rayleigh_ritz import rayleigh_ritz
 from .stress import calc_strain_tensor, calc_strained_geometry, calc_stress
 from .mixing import mix_linear, mix_pulay, mix_rho
 from .occupation import calc_occ_fermi_entropy
@@ -135,6 +137,7 @@ __all__ = [
     "mix_pulay",
     "mix_rho",
     "prepare_input",
+    "rayleigh_ritz",
     "read_input",
     "run_scf",
 ]
