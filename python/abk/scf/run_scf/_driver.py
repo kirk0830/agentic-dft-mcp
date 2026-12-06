@@ -64,7 +64,7 @@ from ._setup import (
     _setup_k_bases,
     _setup_kb_data,
     _setup_kpoints,
-    _validate_pseudopotential,
+    _validate_species_bag,
 )
 from ._symmetry import _symmetrize_density, _symmetrize_forces
 
@@ -273,7 +273,8 @@ def run_scf(
         ValueError: 输入不自洽（赝势缺 PP_LOCAL/PP_DIJ、元素与原子符号不符、赝势泛函与 ``xc``
             不同族、闭壳层电子数、``kmesh`` 非法、某个 k 的平面波数少于占据带数、``nspin=2``
             的 ``|m_a| > z_valence``、``nspin=2`` + ``σ = 0`` 的奇数电子数）。
-        NotImplementedError: 非模守恒 PP、多物种、``xc`` 不在 ``SUPPORTED_XC``；``nspin=2`` 且
+        NotImplementedError: 非模守恒 PP、多物种 SCF 流（PP 装载与逐物种校验已就绪，流的
+            多物种化属 MS-04+）、``xc`` 不在 ``SUPPORTED_XC``；``nspin=2`` 且
             ``use_symmetry=True``（自旋 + 对称约化组合未验收，见 ADR-0032 决策6）。
     """
     # ---- setup（校验在这一边界；产物全部是局部值）---------------------------------------
@@ -289,9 +290,20 @@ def run_scf(
     calc_kb = _resolve_calc_kb(calc_kb, eigensolver)
     # k 并行 worker 数先校验（非法值立即报错，不静默回退）；实际并发数在 k 点数确定后取 min。
     n_workers = _check_n_workers(n_workers)
-    pseudopotential = read_upf(config["pp_path"])
+    # PP 数据袋（ADR-0033 决策2）：每物种一份自包含 read_upf dict，袋序 == species_symbols 序
+    # （MS-01 已按 symbols 首现序派生 pp_paths）。装载与校验逐物种就绪；SCF 流本身仍单物种。
+    species = [read_upf(path) for path in config["pp_paths"]]
+    _validate_species_bag(species, config)
+    # 流级单物种守卫（本卡不放开流）：合法多物种输入经装载/校验后在此停下，指向流多物种化
+    # 后续卡（MS-04+），而不是让未就绪的 flow helpers 消费多物种袋。
+    if len(species) != 1:
+        raise NotImplementedError(
+            "multi-species SCF flow is not supported yet (MS-04+): "
+            f"got {len(species)} species {config['species_symbols']}; "
+            "pseudopotential loading and per-species validation are already in place"
+        )
+    pseudopotential = species[0]
     header = pseudopotential["header"]
-    _validate_pseudopotential(pseudopotential, config)
     # NLCC 接入 XC（控制开关见 use_nlcc）；赝势无 NLCC 段时 ρ_total ≡ ρ_val（ONCV 分支）。
     has_nlcc = pseudopotential["nlcc"] is not None
 

@@ -1,0 +1,311 @@
+"""PP 数据袋装配 + 逐物种校验 + 流级单物种守卫（任务卡 backlog/MS-03，ADR-0033 决策1/2/3）。
+
+被测（Python 驱动层，flow helpers 零改）：
+
+- ``run_scf._driver``：``species = [read_upf(path) for path in config["pp_paths"]]``（袋序 ==
+  ``species_symbols`` 序）→ ``_validate_species_bag`` → 流级守卫 ``len(species) != 1`` ⇒
+  ``NotImplementedError``（SCF 流多物种化属 MS-04+）→ ``pseudopotential = species[0]`` 喂既有流。
+- ``run_scf._setup``：``_validate_pp_content``（单 PP 内容门：NC / 泛函同族 / PP_LOCAL / PP_DIJ）
+  与 ``_validate_species_bag``（长度对齐 + 逐 i 元素匹配 + 逐 PP 内容门）。
+
+核心硬门（ADR-0033 决策3「退化由构造成立」）：``nspecies==1`` 时袋恰 1 元素、``species[0]`` 以
+与今日相同参数/调用序喂 flow helpers ⇒ 全链路 ``run_scf`` 与 ``git show HEAD`` 版逐位相同
+（能量/力/密度/谱/轨迹 ``array_equal``，不是容差）。
+
+运行（abk-py 环境）：
+    micromamba run -n abk-py python -m pytest tests/python/test_scf/test_pp_species_bag.py
+"""
+
+import importlib
+import subprocess
+import sys
+import types
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO_ROOT / "python"))
+
+from abk.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
+from abk.scf import prepare_input, run_scf  # noqa: E402
+# ``abk.scf`` 命名空间把 ``run_scf`` 绑成函数（grandfather），子包须经 importlib 取模块对象。
+driver_module = importlib.import_module("abk.scf.run_scf._driver")  # noqa: E402
+from abk.scf.run_scf._setup import (  # noqa: E402
+    _validate_pp_content,
+    _validate_species_bag,
+)
+
+from .conftest import H_PP_PATH, PP_PATH, h_input, si_input  # noqa: E402
+from .test_input_contract import hsi_input  # noqa: E402  (MS-01 已验收的 H+Si 输入 helper)
+
+#: H 自旋 SCF 的展宽（单电子开壳层；同 ``test_spin_magnetization``）。
+H_SMEARING_SIGMA = 0.005
+
+
+# --------------------------------------------------------------------- 递归逐位比较 helper
+
+
+def _assert_pp_equal(actual, expected):
+    """``read_upf`` 返回的自包含 dict 逐层逐位比较（header/mesh/beta/dij/local/nlcc/rhoatom）。"""
+    if isinstance(expected, dict):
+        assert set(actual) == set(expected)
+        for key in expected:
+            _assert_pp_equal(actual[key], expected[key])
+    elif isinstance(expected, (list, tuple)):
+        assert len(actual) == len(expected)
+        for actual_item, expected_item in zip(actual, expected):
+            _assert_pp_equal(actual_item, expected_item)
+    elif isinstance(expected, np.ndarray):
+        assert isinstance(actual, np.ndarray)
+        assert np.array_equal(actual, expected)
+    else:
+        assert actual == expected
+
+
+# ------------------------------------------------------- HEAD 版 run_scf（逐位回归基线）
+
+
+def _git_show(relative_path):
+    return subprocess.run(
+        ["git", "show", f"HEAD:{relative_path}"],
+        cwd=REPO_ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+
+
+def _load_head_run_scf():
+    """加载 MS-03 之前的 ``_driver.py`` + ``_setup.py``（逐位回归基线，不依赖当前模块）。
+
+    HEAD 版驱动里的 ``from ._setup import ...`` 需要解析到 HEAD 版 setup，故执行期间用临时
+    模块遮蔽 ``abk.scf.run_scf._setup``；其余步骤模块（``_density``/``_energy``/...）本卡零改，
+    直接复用当前版本。
+    """
+    setup_source = _git_show("python/abk/scf/run_scf/_setup.py")
+    driver_source = _git_show("python/abk/scf/run_scf/_driver.py")
+
+    head_setup = types.ModuleType("abk.scf.run_scf._head_setup")
+    head_setup.__package__ = "abk.scf.run_scf"
+    exec(compile(setup_source, "HEAD:_setup.py", "exec"), head_setup.__dict__)
+
+    head_driver = types.ModuleType("abk.scf.run_scf._head_driver")
+    head_driver.__package__ = "abk.scf.run_scf"
+    shadowed = sys.modules["abk.scf.run_scf._setup"]
+    sys.modules["abk.scf.run_scf._setup"] = head_setup
+    try:
+        exec(compile(driver_source, "HEAD:_driver.py", "exec"), head_driver.__dict__)
+    finally:
+        sys.modules["abk.scf.run_scf._setup"] = shadowed
+    return head_driver.run_scf
+
+
+HEAD_RUN_SCF = _load_head_run_scf()
+
+
+def _si_case():
+    return {"data": si_input(), "max_iter": 200}
+
+
+def _h_spin_case():
+    return {
+        "data": h_input(nspin=2, initial_magnetization=[1.0]),
+        "max_iter": 200,
+        "smearing_sigma": H_SMEARING_SIGMA,
+    }
+
+
+CASES = {"si": _si_case(), "h_spin": _h_spin_case()}
+
+#: 逐位硬门覆盖的返回键（能量 / 力 / 密度 / 谱 / 轨迹 / 占据 / 电荷 / 能项）。
+_BITWISE_KEYS = (
+    "energy",
+    "free_energy",
+    "entropy",
+    "fermi_energy",
+    "energy_terms",
+    "forces",
+    "evals",
+    "occupation",
+    "rho_grid",
+    "rho_spin",
+    "total_moment",
+    "drho_history",
+    "energy_history",
+    "n_iterations",
+    "converged",
+    "charge",
+    "n_electrons",
+)
+
+
+def _assert_results_bitwise_equal(actual, expected):
+    for key in _BITWISE_KEYS:
+        if isinstance(expected[key], (np.ndarray, list, dict, tuple)):
+            _assert_pp_equal(actual[key], expected[key])
+        else:
+            assert actual[key] == expected[key], key
+
+
+@pytest.mark.parametrize("name", ["si", "h_spin"])
+def test_nspecies1_full_chain_is_bitwise_identical_to_head(name):
+    """核心硬门：``nspecies==1`` 全链路 ``run_scf`` 与 HEAD 版逐位相同（array_equal）。"""
+    case = CASES[name]
+    kwargs = {"max_iter": case["max_iter"]}
+    if "smearing_sigma" in case:
+        kwargs["smearing_sigma"] = case["smearing_sigma"]
+    actual = run_scf(case["data"], **kwargs)
+    expected = HEAD_RUN_SCF(case["data"], **kwargs)
+    assert actual["converged"] is True
+    _assert_results_bitwise_equal(actual, expected)
+
+
+# --------------------------------------------------------------- 袋装配（单物种 / 多物种）
+
+
+class _CaptureStop(Exception):
+    """从注入点提前跳出 ``run_scf``（只为截获袋/喂流的赝势，不跑数值循环）。"""
+
+
+def test_single_species_bag_is_one_read_upf_element(monkeypatch):
+    """单物种袋恰 1 元素，且喂 flow helpers 的 ``species[0]`` == ``read_upf(pp_path)``。"""
+    captured = {}
+
+    def capture_geometry(config, pseudopotential, calc_vloc):
+        captured["pp"] = pseudopotential
+        raise _CaptureStop
+
+    monkeypatch.setattr(driver_module, "_setup_geometry", capture_geometry)
+    with pytest.raises(_CaptureStop):
+        run_scf(si_input())
+    pp = captured["pp"]
+    _assert_pp_equal(pp, read_upf(PP_PATH))
+    assert pp["header"]["element"] == "Si"
+    assert float(pp["header"]["z_valence"]) == 4.0
+    assert pp["mesh"]["r"].shape == (1141,)
+    assert pp["nlcc"] is not None
+
+
+def _capture_bag(monkeypatch, data):
+    """在逐物种校验处截获驱动装配的袋（校验照常执行，之后由流级守卫中止）。"""
+    captured = []
+    real_validator = _validate_species_bag
+
+    def spy(species, config):
+        real_validator(species, config)
+        captured.append(species)
+
+    monkeypatch.setattr(driver_module, "_validate_species_bag", spy)
+    with pytest.raises(NotImplementedError, match="multi-species"):
+        run_scf(data)
+    return captured[0]
+
+
+def test_multi_species_bag_matches_read_upf_in_species_symbol_order(monkeypatch):
+    """``list[str]`` 多物种：袋 == ``[read_upf(H), read_upf(Si)]``（各 mesh/z/core 逐位）。"""
+    bag = _capture_bag(
+        monkeypatch, hsi_input(pp_path=[str(H_PP_PATH), str(PP_PATH)])
+    )
+    assert len(bag) == 2
+    _assert_pp_equal(bag[0], read_upf(H_PP_PATH))
+    _assert_pp_equal(bag[1], read_upf(PP_PATH))
+    assert bag[0]["header"]["element"] == "H"
+    assert bag[0]["mesh"]["r"].shape == (1180,)
+    assert float(bag[0]["header"]["z_valence"]) == 1.0
+    assert bag[0]["nlcc"] is None  # H.LDA.UPF: core_correction=F
+    assert bag[1]["header"]["element"] == "Si"
+    assert bag[1]["mesh"]["r"].shape == (1141,)
+    assert float(bag[1]["header"]["z_valence"]) == 4.0
+    assert bag[1]["nlcc"] is not None  # Si.pz-n-nc.UPF: core_correction=T
+
+
+def test_dict_pp_path_bag_follows_species_symbol_first_seen_order(monkeypatch):
+    """``{symbol: path}``：袋按 ``species_symbols``（symbols 首现序）而非 dict 插入序。"""
+    bag = _capture_bag(
+        monkeypatch,
+        hsi_input(pp_path={"Si": str(PP_PATH), "H": str(H_PP_PATH)}),
+    )
+    assert [pp["header"]["element"] for pp in bag] == ["H", "Si"]
+
+
+# ------------------------------------------------------------- 逐物种校验（内容门 + 元素映射）
+
+
+def _copy_pp(path):
+    """读一份 PP（每次调用是新 dict）；改嵌套字段前先复制该层，避免共享状态。"""
+    return read_upf(path)
+
+
+@pytest.mark.parametrize("xc", ["pbe"])
+def test_pp_content_gate_rejects_functional_mismatch(xc):
+    with pytest.raises(ValueError, match="does not match"):
+        _validate_pp_content(_copy_pp(PP_PATH), xc)
+
+
+def test_pp_content_gate_rejects_missing_local_and_dij():
+    pp = _copy_pp(PP_PATH)
+    pp["local"] = None
+    with pytest.raises(ValueError, match="PP_LOCAL"):
+        _validate_pp_content(pp, "lda_pz")
+
+    pp = _copy_pp(PP_PATH)
+    pp["nonlocal"] = dict(pp["nonlocal"])
+    pp["nonlocal"]["dij"] = None
+    with pytest.raises(ValueError, match="PP_DIJ"):
+        _validate_pp_content(pp, "lda_pz")
+
+
+def test_pp_content_gate_rejects_non_norm_conserving():
+    pp = _copy_pp(PP_PATH)
+    pp["header"] = dict(pp["header"])
+    pp["header"]["pseudo_type"] = "US"
+    with pytest.raises(NotImplementedError, match="norm-conserving NC"):
+        _validate_pp_content(pp, "lda_pz")
+
+
+def test_species_bag_rejects_element_symbol_mismatch():
+    """Si 物种配 H 赝势：逐 i 元素失配 → ValueError（不静默错配）。"""
+    config = prepare_input(si_input())
+    with pytest.raises(ValueError, match="pseudopotential element"):
+        _validate_species_bag([_copy_pp(H_PP_PATH)], config)
+
+
+def test_species_bag_rejects_length_mismatch():
+    config = prepare_input(si_input())
+    with pytest.raises(ValueError, match="pseudopotential species"):
+        _validate_species_bag([], config)
+
+
+def test_run_scf_rejects_swapped_multi_species_paths_before_the_guard():
+    """合法多物种输入但路径序错：逐物种元素匹配先于流级守卫拒绝（ValueError）。"""
+    with pytest.raises(ValueError, match="pseudopotential element"):
+        run_scf(hsi_input(pp_path=[str(PP_PATH), str(H_PP_PATH)]))
+
+
+def test_single_species_validation_error_semantics_preserved():
+    """单物种既有语义保留：元素不符 / 泛函失配仍是 ``ValueError``（不经流级守卫）。"""
+    with pytest.raises(ValueError):
+        run_scf(
+            si_input(
+                atoms={
+                    "symbols": ["C", "C"],
+                    "positions": [[0, 0, 0], [0.25, 0.25, 0.25]],
+                    "fractional": True,
+                }
+            )
+        )
+    with pytest.raises(ValueError, match="does not match"):
+        run_scf(si_input(xc="pbe"))
+
+
+# ------------------------------------------------- 流级单物种守卫（MS-01 覆盖缺口的恢复）
+
+
+def test_multi_species_run_scf_hits_the_flow_guard():
+    """合法多物种（list / dict pp_path）装载 + 校验通过后，流级守卫 NotImplementedError。"""
+    with pytest.raises(NotImplementedError, match="multi-species SCF flow"):
+        run_scf(hsi_input(pp_path=[str(H_PP_PATH), str(PP_PATH)]))
+    with pytest.raises(NotImplementedError, match="MS-04"):
+        run_scf(hsi_input(pp_path={"H": str(H_PP_PATH), "Si": str(PP_PATH)}))

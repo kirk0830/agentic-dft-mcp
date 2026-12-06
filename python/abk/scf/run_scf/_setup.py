@@ -44,9 +44,9 @@ def _is_gga(xc):
     return xc == "pbe"
 
 
-def _validate_pseudopotential(pseudopotential, config):
-    """赝势与输入的匹配校验（NC / 泛函同族 / PP_LOCAL / PP_DIJ / 单物种 / 元素一致），违法即 raise。"""
-    header = pseudopotential["header"]
+def _validate_pp_content(pp, xc):
+    """单个赝势的内容门（物种无关：NC / 泛函同族 / PP_LOCAL / PP_DIJ），违法即 raise。"""
+    header = pp["header"]
     if header["pseudo_type"] != "NC":
         raise NotImplementedError(
             f"pseudo_type={header['pseudo_type']!r}: reference flow only handles norm-conserving NC"
@@ -54,28 +54,38 @@ def _validate_pseudopotential(pseudopotential, config):
     # 泛函门按 ``xc`` 匹配（BL-spin-08；pp-data.md「赝势泛函须匹配 XC 泛函」）：LDA 与 PBE
     # 失配（任一方向）都拒绝，而不是"放宽接受 PBE 赝势"——用 PBE 赝势配 LDA XC 的能量
     # 系统性偏移，宁可显式报错。
-    token = _XC_FUNCTIONAL_TOKENS[config["xc"]]
+    token = _XC_FUNCTIONAL_TOKENS[xc]
     if token not in header["functional"].upper():
         raise ValueError(
             f"pseudopotential functional {header['functional']!r} does not match "
-            f"xc={config['xc']!r} (expected a {token} functional: the pseudopotential's "
+            f"xc={xc!r} (expected a {token} functional: the pseudopotential's "
             "generating functional must match the XC functional)"
         )
-    if pseudopotential["local"] is None:
+    if pp["local"] is None:
         raise ValueError("pseudopotential has no PP_LOCAL section (required by the reference flow)")
-    if pseudopotential["nonlocal"]["dij"] is None:
+    if pp["nonlocal"]["dij"] is None:
         raise ValueError("pseudopotential has no PP_DIJ section (required for KB projectors)")
 
-    symbols = set(config["symbols"])
-    if len(symbols) != 1:
-        raise NotImplementedError(
-            f"reference flow assumes a single species, got {sorted(symbols)}"
-        )
-    if symbols.pop() != header["element"]:
+
+def _validate_species_bag(species, config):
+    """逐物种校验袋（ADR-0033 决策1/2）：袋序 == ``species_symbols`` 序、逐 i 元素一致、逐 PP 内容门。
+
+    不再假设单物种：物种数 >1 的袋只要逐项通过即视为**装载/校验就绪**（SCF 流本身仍单物种，
+    流级守卫在驱动里）。元素失配仍按 ``ValueError`` 明确拒绝（禁则 5：不静默错配赝势）。
+    """
+    symbols = config["species_symbols"]
+    if len(species) != len(symbols):
         raise ValueError(
-            f"atoms symbols {config['symbols'][0]!r} != pseudopotential element "
-            f"{header['element']!r}"
+            f"pseudopotential species {len(species)} != species symbols "
+            f"{len(symbols)} {symbols}"
         )
+    for pp, symbol in zip(species, symbols):
+        element = pp["header"]["element"]
+        if element != symbol:
+            raise ValueError(
+                f"species symbol {symbol!r} != pseudopotential element {element!r}"
+            )
+        _validate_pp_content(pp, config["xc"])
 
 
 def _setup_geometry(config, pseudopotential, calc_vloc):

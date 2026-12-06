@@ -193,7 +193,8 @@ from ._setup import (
     _setup_k_bases,
     _setup_kb_data,
     _setup_kpoints,
-    _validate_pseudopotential,
+    _validate_pp_content,
+    _validate_species_bag,
 )
 from ._symmetry import _symmetrize_density, _symmetrize_forces
 
