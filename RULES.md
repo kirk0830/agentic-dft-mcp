@@ -58,6 +58,7 @@
   - 检查：`readability-identifier-naming`（大小写/前后缀，现成）+ `readability-identifier-length`
     （**最小**长度，现成）；**最大长度/段长/下划线数/缩写合规需自研 lint**（clang-tidy 无现成最大长度检查）。
   - 豁免：`// NOLINT(具体check)` + 理由注释 + 登记 naming-exemptions + 人工评审批准。
+- 【已定】**文件路径标识符命名公约**（用户 2026-12-06）：持有文件路径的标识符 = **`f` 前缀（file 标记，非缩写）+ 格式/类型 token 直连，中间无下划线**——`fupf`（UPF 文件）、`fpsp`（赝势文件，**格式无关，用户选定优先**，不绑定 UPF，未来 psp8 等通用）、`fjson`（json 文件）等。格式 token（psp/upf/json）按注册表/PLAIN_SHORT_WORDS 合规（psp 批18 登记，与 `pp` 赝势概念区分：psp 专指文件路径 token）。**渐进推行**（用户裁决）：**新增/修改的内部路径变量与新代码即用 f 风格**；**用户输入契约键 `pp_path`/`pp_paths` 保留**（向后兼容既有 json/examples/ase/stress 下游，不破坏 MS-01..03 已验收契约）；现有内部名随后续卡逐步统一（可选独立 retrofit 卡）。复数/容器形式（如 `fpsps`）per-card bargain。与 ADR-0024（名不重复路径域语义）协同：f+格式 token 若与模块域重复（如 `abk.io.upf` 内 `fupf`）优先格式无关 `fpsp` 或 per-card 裁决。
 
 ## 4. 代码标准【部分已定】
 - 【已定】Free function first（ADR-0009）：领域行为一律 free function；类型仅为 plain data
@@ -74,6 +75,7 @@
   **`foo/__init__.py` 重导出/再聚合原 public API**（`from .<子项> import <名>`），保持导入路径与契约**不变**（向后兼容，调用方无感；包化是内部组织重构非 API 变更）。
   适用所有 .py（源/测试/工具，测试按关注点拆包 pytest 发现不变）；**前瞻硬门 + 现存渐进整改**（与职责分解协同：先拆单职责函数〔ADR-0027〕再分布子模块文件）；
   子模块/重导出名遵循 §3 + ADR-0024（名不重复路径域语义）；`__init__.py` 只重导出不承载业务逻辑（ADR-0013/0009）。
+- 【已定】**Python 函数 typing 注释**（用户 2026-12-06）：**每个函数形参表 + 返回值加 type 注释**（PEP 484）；`from __future__ import annotations`（已普遍用，惰性求值免运行时开销）；numpy 数组用 `np.ndarray` 或 `numpy.typing.NDArray[np.float64]`（**形状/单位写 docstring 不入 type**，与 §5 物理量命名协调）；可选/联合用 `X | None`（Py3.10+）。**渐进推行**（用户裁决「之后要改」）：**新增/修改函数强制**（implementor 卡须要求新/改函数形参+返回 typing，编排者验收拷问）；现有函数随后续各卡逐步 retrofit（改哪个函数补哪个），可选独立全量 retrofit 卡。lint 强制待 BL-lint-python（现 Python 命名/typing lint pending）。typing 是注释不改行为，逐位回归不受影响。
 - 【已定】分布数组不聚合（用户定）：buffer / 索引(T003) / 划分(T005) 三者**完全独立**作 free function
   参数，不建聚合记录；一致性由 setup sizing + debug 校验 free function 保证，不靠捆绑。
 - 【已定】可Python化（ADR-0014，横切）：一切容器/接口须可 pybind11 **零拷贝**绑定

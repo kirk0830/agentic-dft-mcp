@@ -189,6 +189,12 @@ cols（与已收录 rows 成对，语义唯一）均属**规范内登记**（卡
 `sigma`（∇ρ·∇ρ）/`vsigma`（∂(ρε)/∂σ）均 >4 字母或完整词，lint 启发式不报；`gga`/`pbe` 是标准领域缩写/泛函专名，
 若未来 ≤4 字段使用须登记（现 calc_exc_vxc_gga_libxc / GGA_X_PBE 等合规，lint 0）。
 
+## 批18（文件路径 f 前缀命名公约）——accepted（用户裁决 2026-12-06）
+用户 2026-12-06 定文件路径标识符命名公约（RULES §3）：`f` 前缀（file 标记，**非缩写**）+ 格式/类型 token 直连无下划线（fupf/fpsp/fjson）。token 选 **fpsp**（格式无关赝势文件，不绑定 UPF，未来 psp8 等通用）。**渐进推行**：新/改内部路径变量 f 化，用户输入键 pp_path/pp_paths 保留向后兼容（不破坏 MS-01..03 契约），现有名后续卡逐步统一。`psp`（3 字）是赝势文件格式族名（.psp8/.psp 等），与 `pp`（赝势概念/量，批前早已登记）区分：**psp 专指 f 前缀路径命名的文件 token（fpsp），pp 用于概念/量名与 grandfather 输入键 pp_path**（一缩写一语义不碰撞：psp=文件路径 token，pp=赝势概念）。`upf`（UPF 格式专名）/`json`（格式名）同属格式 token（>4 字或完整词，lint 启发式不报；upf 3 字若未来 C++ 用须登记，现 C++ 内核不读文件路径故不触）。Python 命名 lint 覆盖尚 pending（BL-lint-python），现登记备其落地后合规。
+| 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
+|---|---|---|---|---|
+| psp | pseudopotential (file) | 赝势文件（f 前缀路径命名 token，格式无关）：`fpsp`（赝势文件路径标识符，RULES §3 文件路径公约）；与 `pp`（赝势概念/量）区分，psp 专指文件路径 token | 已登记 | 批18：用户 2026-12-06 文件路径 f 前缀公约；格式族名（.psp8/.psp）；f 是公约标记非缩写；upf/json 同属格式 token；渐进推行输入键 pp_path 保留；Python lint pending 登记备合规 |
+
 ## 改名待执行 → 已执行（wave-1/03 完成）
 - idim → dim、dest → dst 已由 wave-1/03 落地；ie 在其代码中本不存在（用 idx）。
 - 物理符号已登记，lint 不再报；不用 NOLINT 掩盖。
