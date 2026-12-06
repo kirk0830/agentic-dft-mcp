@@ -168,6 +168,19 @@ cols（与已收录 rows 成对，语义唯一）均属**规范内登记**（卡
 | becp | ⟨ψ∣β⟩ KB projected overlap | KB 非局域投影重叠 becp_{n,a}=⟨ψ_n∣β_a⟩（hpsi_kb P†ψ），测试合成能量局部记号 `becp`/`synthetic_becp`；生产 API 用全称 kb_overlap | 已登记 | 批15：BL-stress-analytic-05；标准 DFT 物理记号（同 beta/psi/rho）；兄弟 dbecp 5字已豁免；语义唯一无碰撞 |
 | exp | exponential (std::exp) | 标准指数函数 `std::exp`，KB 测试高斯 β 闭式锚点/径向变换 | 已登记 | 批15：BL-stress-analytic-05；标准数学/库缩写（同 fd 先例）；语义唯一无碰撞 |
 
+## 批16（BL-gga-01 libxc 接入管线）——accepted（编排者裁决 2026-12-06）
+`libxc` 是**交换关联泛函库专名**（library of exchange-correlation functionals，>4 字符 lint 启发式不报，
+但属新增记号须登记备合规）。本仓库经 ctypes 包本地 C libxc 5.2.3（ADR-0031 零安装），Python 模块
+`python/abk/scf/libxc.py`、函数 `calc_exc_vxc_lda_libxc`（Python）/ `calc_exc_vxc_libxc`（C++）。
+**命名裁决**：Python `calc_exc_vxc_lda_libxc`（4 下划线超 RULES §3 ≤3）**接受**，循 `calc_exc_vxc_lda_pz`
+先例（批7 pz 条目：Python 保留 lda 4 下划线祖父化，C++ 删 lda 3 下划线合规）；此处 `lda` 段**有语义**
+（区分未来 GGA sibling `calc_exc_vxc_gga_libxc`），与 pz 并列对称可读，不删。C++ `calc_exc_vxc_libxc`
+（3 下划线）合规。测试局部变量 `libxc_jump/pz_jump/quiet_nan`（段 ≤4 触发启发式）已由子代理改为
+`libxc_branch_change/pz_branch_change/invalid_density`（全称，**未新增缩写**）。
+| 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
+|---|---|---|---|---|
+| libxc | library of exchange-correlation functionals | 交换关联泛函库专名（ctypes 包本地 C libxc 5.2.3，ADR-0031）；Python 模块 libxc.py、calc_exc_vxc_lda_libxc（Python）/ calc_exc_vxc_libxc（C++） | 已登记 | 批16：BL-gga-01；库专名（>4 字启发式不报，登记备合规）；xc 早已登记，libxc 是库名非 xc 重复；Python 4 下划线循 pz 先例接受（lda 区分 GGA sibling）；语义唯一无碰撞 |
+
 ## 改名待执行 → 已执行（wave-1/03 完成）
 - idim → dim、dest → dst 已由 wave-1/03 落地；ie 在其代码中本不存在（用 idx）。
 - 物理符号已登记，lint 不再报；不用 NOLINT 掩盖。

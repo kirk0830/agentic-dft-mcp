@@ -20,6 +20,9 @@
 //   4. calc_vloc —— UPF 局域赝势的倒空间值 V_loc(G)（长程 −Z/r 尾解析扣除，含有限的 G=0
 //      分量 α_Z）；对应 Python `abk.scf.potential.calc_vloc`（ADR-0017：先 Python 验证再下沉）。
 //
+//   5. calc_exc_vxc_libxc —— 同 3 的 LDA 场，但由 C libxc 5.2.3 求值（Python 侧 = ctypes 桥
+//      `abk.scf.potential.calc_exc_vxc_lda_libxc`）；ADR-0031 的接入管线验证，未接进默认流程。
+//
 // 为什么在 scf 层：四者的输出都是 SCF 哈密顿量的对角场（动能对角 / 库仑对角 / XC 对角 /
 // 局域赝势对角），与 wave-3/03 的实空间密度同层；KB 投影子不在此头（后续波次）。
 //
@@ -104,6 +107,39 @@ void calc_vhartree(std::span<const std::complex<double>> rho_g, std::span<const 
 // 自己的 slab，编译期即保证无通信（P 任意，含 npt_loc == 0 的空 slab）。
 void calc_exc_vxc_pz(std::span<const double> rho_slab, std::span<double> exc_slab,
                      std::span<double> vxc_slab);
+
+// 同一 LDA 交换关联场的 **libxc（C 库 5.2.3）来源**，实空间逐格点、**无通信无 FFT**。
+//
+// 与 calc_exc_vxc_pz 是「同一物理量、两个来源」：本内核调 libxc 的 LDA_X(1) + LDA_C_PZ(9)，
+// 各做一次 xc_lda_exc_vxc 后逐点求和（x + c 顺序固定为 exc = εx + εc、vxc = vx + vc）；
+// calc_exc_vxc_pz 是同一 PZ81 参数化的闭式硬编码。两者对拍实测相对差 ~2e-16（只差浮点求值
+// 路径，rs = 1 处两支的 ~3e-5 跳变两者一致），见 tests/xc_test.cpp。本内核是 BL-gga-01 对
+// ADR-0031 接入管线（C 库直调）的验证载体，**未**接进 SCF 默认流程。
+//
+// 逐格点（ρ = rho_slab[i]，Bohr⁻³；Hartree，RULES §5）：
+//   ρ > 1e-14（占据）：exc = εx(libxc) + εc(libxc)，vxc = vx(libxc) + vc(libxc)
+//   ρ <= 1e-14（真空）：exc = vxc = 0（判据与 calc_exc_vxc_pz 逐字一致）
+//
+// 真空判据**只**由本内核的掩码定义，libxc 的 dens_threshold 被显式关掉（0.0）：libxc 的
+// LDA_X 把该阈值作用在自旋缩放后的密度（ρ/2）上，照抄 1e-14 会让 ρ ∈ (1e-14, 2e-14] 的交换
+// 能被打成 0 而相关能照算（~1.6e-5 假差）。libxc 对 ρ ≤ 0 / NaN 自己写 0，ρ = +inf 会写出
+// 非有限值——都在掩码区内，不会外泄。
+//
+// 求值按固定大小的栈块分批调 libxc：只为让内核**不做堆分配**（ADR-0019），逐点结果与一整段
+// 调用逐位相同（libxc 的 LDA 求值逐点独立）。xc_func 生命周期 = 每次调用 init/end 一对
+// （首卡取简单正确的 per-call 方案；缓存须线程/MPI 安全，后置），各 rank 句柄独立。
+//
+// 参数：
+//   rho_slab  本 rank 的实空间密度 slab [npt_loc] double（Bohr⁻³，[iz][iy][ix] x 最快）。
+//   exc_slab  输出 [npt_loc] double（Hartree/电子），调用方预分配复用。
+//   vxc_slab  输出 [npt_loc] double（Hartree），调用方预分配复用。
+//
+// 三者长度须相等（不变量，debug 断言）。逐格点本地 elementwise，**无 comm 参数**：各 rank
+// 只算自己的 slab，编译期即保证无通信（P 任意，含 npt_loc == 0 的空 slab）。
+//
+// 异常：xc_func_init 失败（libxc 安装/版本错）抛 std::runtime_error——不静默产出零场。
+void calc_exc_vxc_libxc(std::span<const double> rho_slab, std::span<double> exc_slab,
+                        std::span<double> vxc_slab);
 
 // UPF 局域赝势的倒空间值 V_loc(G)（**长程 −Z/r 尾解析扣除**，G=0 分量有限）：G 空间逐系数本地、
 // **无通信无 FFT**（径向求和是 UPF 径向网格求积，不是网格 FFT）。对应 Python

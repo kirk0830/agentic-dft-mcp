@@ -46,6 +46,26 @@
 `εc` 跳变 `(B+D) - γ/(1+β1+β2) ≈ 3.2e-5`、`vc` 跳变 `≈ 2.8e-5`。内核与 Python 逐字一致，
 测试用「两支跳变 = 两个闭式在 rs=1 的差（1e-12）」验证分支判据，而不是假设它连续。
 
+## libxc 基准（`*_libxc_p*.txt`，BL-gga-01）
+
+同一批 ρ slab 的第二份参考：**由 C libxc 5.2.3 求值**（`XC_LDA_X=1` + `XC_LDA_C_PZ=9`，nspin=1，
+两次 `xc_lda_exc_vxc` 后 `exc = εx + εc`、`vxc = vx + vc`），用于三方同源对拍
+（ADR-0031：Python libxc ↔ 硬编码 PZ、C++ libxc ↔ 硬编码 PZ、Python libxc ↔ C++ libxc）。
+
+- 生成脚本：`tools/gen_xc_libxc_golden.py`（**串行、不需 mpi4py**：直接读本目录 `*_p<P>.txt`
+  里的既有 ρ slab 复核，读文件前先校验 `reference python_calc_exc_vxc_lda_pz`，防止拿错输入）。
+- `reference` 记为 `python_calc_exc_vxc_lda_libxc`；文件格式与上表逐字相同（仅多了 libxc 后缀）。
+- 用例与 P 覆盖同 PZ 表：`spread4x3x5_libxc_p{1,2,4}.txt`、`threshold2x2x4_libxc_p{1,2,4}.txt`。
+- 对拍实测（`tests/xc_test.cpp`）：C++ libxc 对 Python libxc 基准**逐位相同**（判据仍设 `1e-15` 防回退）；
+  libxc 对硬编码 PZ 最大绝对差 `exc 8.9e-16 / vxc 1.8e-15`（同一 PZ81 拟合，只有求值路径不同），
+  判据 `LIBXC_PZ_TOL = 1e-14`。若 libxc 侧超差，先怀疑泛函 id、nspin、单位（Hartree/Bohr）或
+  `dens_threshold` 被误设，而不是放宽容差。
+
+**libxc 的密度阈值陷阱（本目录基准的存在理由之一）**：`LDA_X` 对 `dens_threshold` 施加在
+**自旋缩放后的密度 ρ/2** 上，而 `LDA_C_PZ` 施加在 ρ 上。若把本仓库的 `1e-14` 阈值复制给 libxc，
+`ρ ∈ (1e-14, 2e-14]` 会丢交换能、产生 ~1.6e-5 的假差。故两端（Python ctypes 桥与 C++ 内核）都设
+`dens_threshold = 0`，真空语义只由本仓库自己的掩码 `!(ρ > 1e-14)` 定义。
+
 ## 文件格式（token 流，空白分隔）
 
 ```

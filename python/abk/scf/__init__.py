@@ -20,6 +20,7 @@ kernel 清单（全部 free function，独立数组参数，可单独测试或�
 :func:`calc_kinetic`          动能算符（G 表象对角 |G|²/2，Hartree）
 :func:`calc_vhartree`         Hartree 势 4πρ/G²（G=0 中和）
 :func:`calc_exc_vxc_lda_pz`   LDA-PZ 的 ε_xc 与 v_xc（解析）
+:func:`calc_exc_vxc_lda_libxc` 同一 LDA 场的 libxc 5.2.3 来源（ctypes，接入管线验证）
 :func:`calc_vloc`             UPF 局域势（长尾解析扣除 + G=0，× 结构因子）
 :func:`calc_ewald_energy`     离子-离子 Ewald 能（四项配对，α 无关）
 :func:`calc_kb_operator`      Kleinman-Bylander 非局域算符（DIJ + r×β 的 FT）
@@ -85,6 +86,7 @@ from .planewave import (
     fft_grid_to_g,
 )
 from .potential import (
+    calc_exc_vxc_lda_libxc,
     calc_exc_vxc_lda_pz,
     calc_structure_factor,
     calc_vhartree,
@@ -102,6 +104,7 @@ __all__ = [
     "BOHR_PER_ANGSTROM",
     "EigensolverStrategy",
     "HARTREE_TO_EV",
+    "calc_exc_vxc_lda_libxc",
     "calc_exc_vxc_lda_pz",
     "calc_ewald_energy",
     "calc_force_ewald",

@@ -13,6 +13,7 @@ import math
 
 import numpy as np
 
+from . import libxc
 from .bessel import calc_radial_bessel_transform
 
 #: Perdew-Zunger (1981) 对 Ceperley-Alder 均匀电子气相关能的参数化（Hartree，e²=1）。
@@ -122,6 +123,34 @@ def calc_exc_vxc_lda_pz(rho_grid):
     exc_grid[occupied] = exchange_energy + correlation_energy
     vxc_grid[occupied] = exchange_potential + correlation_potential
     return exc_grid, vxc_grid
+
+
+def calc_exc_vxc_lda_libxc(rho_grid):
+    """LDA 的 ``ε_xc`` 与 ``v_xc``，**由 C libxc 5.2.3 求值**（接入管线，ADR-0031）。
+
+    与 :func:`calc_exc_vxc_lda_pz` 是同一物理量的两个来源（同为 ``LDA_X`` + ``LDA_C_PZ``）：
+    本函数调 libxc 的 ``xc_lda_exc_vxc``，那一支是闭式硬编码。对拍实测相对差 ~2e-16（同一
+    参数化，只差浮点求值路径）；``rs = 1`` 处两支的 ~3e-5 跳变两者一致——那是 PZ81 拟合本身
+    的跳变，不是实现差异。本卡只验证接入管线，**不翻** ``run_scf`` 的默认后端（留 GGA 卡裁决）。
+
+    Args
+        rho_grid: 实空间密度网格（Bohr⁻³）。
+
+    Returns
+        ``(exc_grid, vxc_grid)``：每粒子交换关联能（Hartree/电子）与交换关联势（Hartree）。
+        真空判据与 :func:`calc_exc_vxc_lda_pz` 逐字一致（``ρ > 1e-14`` 才算占据，否则两场取 0）。
+
+    Raises
+        OSError: 找不到 C libxc（``ABK_LIBXC_PATH`` / 依赖前缀，见 :mod:`abk.scf.libxc`）。
+    """
+    density = np.asarray(rho_grid, dtype=np.float64)
+    exchange = libxc.calc_exc_vxc(density, libxc.LDA_X)
+    correlation = libxc.calc_exc_vxc(density, libxc.LDA_C_PZ)
+    # 与 calc_exc_vxc_lda_pz 同一判据（字面量 1e-14，那边保持原样不动）：真空/NaN 取 0。
+    occupied = density > 1e-14
+    return np.where(occupied, exchange[0] + correlation[0], 0.0), np.where(
+        occupied, exchange[1] + correlation[1], 0.0
+    )
 
 
 def _erf_grid(values):

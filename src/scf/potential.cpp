@@ -1,9 +1,14 @@
 #include "abk/scf/potential.h"
 
+#include <algorithm>
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <numbers>
+#include <stdexcept>
+#include <string>
+#include <xc.h>
 
 #include "abk/scf/bessel.h"
 
@@ -31,6 +36,21 @@ constexpr double PZ_GAMMA = -0.1423;
 // 数值 = -0.75·(3/π)^{1/3}（用 %.17g 离线求得，与 Python 的同一闭式只差最后一位舍入），
 // 在此写成 constexpr 字面量以免逐格点重复求值；golden 对照（1e-12）会钉住它的正确性。
 constexpr double EXCHANGE_PREFACTOR = -0.73855876638202234;
+
+// libxc 求值块大小：每块 2×2 个 double 栈缓冲（4×256×8 = 8 KiB），内核因此**不做堆分配**
+// （ADR-0019）。只影响 libxc 的调用次数，逐点结果与一整段调用逐位相同（libxc 的 LDA 求值
+// 逐点独立，无跨点状态）。
+constexpr std::size_t LIBXC_BLOCK_POINTS = 256;
+
+// 交给 libxc 的密度阈值：**0.0 = 关掉 libxc 自己的掩码**。照抄 1e-14 不行——实测 libxc 的
+// LDA_X 把阈值作用在自旋缩放后的密度（ρ/2）上，会让 ρ ∈ (1e-14, 2e-14] 的交换能被打成 0
+// 而相关能照算（~1.6e-5 假差）。真空语义只由本内核的 OCCUPIED_RHO_THRESHOLD 掩码定义。
+constexpr double LIBXC_DENSITY_THRESHOLD = 0.0;
+
+std::runtime_error functional_init_failure(int functional, int status) {
+    return std::runtime_error("xc_func_init(id=" + std::to_string(functional) +
+                              ") 失败（libxc 状态 " + std::to_string(status) + "）");
+}
 
 } // namespace
 
@@ -132,6 +152,58 @@ void calc_exc_vxc_pz(std::span<const double> rho_slab, std::span<double> exc_sla
         exc_slab[index] = exchange_energy + correlation_energy;
         vxc_slab[index] = exchange_potential + correlation_potential;
     }
+}
+
+void calc_exc_vxc_libxc(std::span<const double> rho_slab, std::span<double> exc_slab,
+                        std::span<double> vxc_slab) {
+    assert(exc_slab.size() == rho_slab.size() && "exc_slab 输出须与 rho_slab 同长");
+    assert(vxc_slab.size() == rho_slab.size() && "vxc_slab 输出须与 rho_slab 同长");
+
+    // xc_func 生命周期 = 每次调用 init/end 一对（首卡取简单正确；缓存须线程/MPI 安全，后置）。
+    // 句柄是栈上 plain data，init 失败属环境/安装错误 → 抛出，不静默产出零场。
+    xc_func_type exchange_functional{};
+    const int exchange_status = xc_func_init(&exchange_functional, XC_LDA_X, XC_UNPOLARIZED);
+    if (exchange_status != 0) {
+        throw functional_init_failure(XC_LDA_X, exchange_status);
+    }
+    xc_func_type correlation_functional{};
+    const int correlation_status =
+        xc_func_init(&correlation_functional, XC_LDA_C_PZ, XC_UNPOLARIZED);
+    if (correlation_status != 0) {
+        xc_func_end(&exchange_functional);
+        throw functional_init_failure(XC_LDA_C_PZ, correlation_status);
+    }
+    xc_func_set_dens_threshold(&exchange_functional, LIBXC_DENSITY_THRESHOLD);
+    xc_func_set_dens_threshold(&correlation_functional, LIBXC_DENSITY_THRESHOLD);
+
+    std::array<double, LIBXC_BLOCK_POINTS> exchange_energy{};
+    std::array<double, LIBXC_BLOCK_POINTS> exchange_potential{};
+    std::array<double, LIBXC_BLOCK_POINTS> correlation_energy{};
+    std::array<double, LIBXC_BLOCK_POINTS> correlation_potential{};
+    const std::size_t point_count = rho_slab.size();
+
+    for (std::size_t begin = 0; begin < point_count; begin += LIBXC_BLOCK_POINTS) {
+        const std::size_t block = std::min(LIBXC_BLOCK_POINTS, point_count - begin);
+        const double* density = rho_slab.data() + begin;
+        // 两个泛函各一次：x + c 的求和顺序在下面固定（exc = εx + εc、vxc = vx + vc）。
+        xc_lda_exc_vxc(&exchange_functional, block, density, exchange_energy.data(),
+                       exchange_potential.data());
+        xc_lda_exc_vxc(&correlation_functional, block, density, correlation_energy.data(),
+                       correlation_potential.data());
+        for (std::size_t offset = 0; offset < block; ++offset) {
+            // 掩码与 calc_exc_vxc_pz 逐字一致（!(ρ > 1e-14)）：真空取 0，NaN 也同路取 0。
+            if (!(density[offset] > OCCUPIED_RHO_THRESHOLD)) {
+                exc_slab[begin + offset] = 0.0;
+                vxc_slab[begin + offset] = 0.0;
+                continue;
+            }
+            exc_slab[begin + offset] = exchange_energy[offset] + correlation_energy[offset];
+            vxc_slab[begin + offset] = exchange_potential[offset] + correlation_potential[offset];
+        }
+    }
+
+    xc_func_end(&exchange_functional);
+    xc_func_end(&correlation_functional);
 }
 
 void calc_vloc(std::span<const double> g_squared,

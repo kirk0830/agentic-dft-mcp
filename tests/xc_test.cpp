@@ -418,4 +418,225 @@ TEST(XcTest, EmptySlabIsNoOp) {
     SUCCEED();
 }
 
+// === libxc 接入管线（BL-gga-01 / ADR-0031）：同一 LDA 场的 C 库来源 ==========================
+//
+// 三条硬门：① C++ libxc == Python libxc（同源 5.2.3，判据 1e-15；实测逐位相同）
+//           ② C++ libxc == C++ 硬编码 PZ（同一 PZ81 参数化，实测绝对差 ~2e-15）
+//           ③ 锚点/阈值/逐点局部性/缓冲复用（libxc 路径自己的分支语义）。
+
+//: 同源对拍判据：C++ 与 Python 调同一个 ``libxc.so.9``，逐点结果应当逐位相同；留 1e-15 只为
+//: 不把 future libxc 的求值顺序变动钉成测试失败（同一二进制下实测差 = 0）。
+constexpr double LIBXC_GOLDEN_TOL = 1e-15;
+//: libxc 的 LDA_X+LDA_C_PZ 与硬编码 PZ81 是**同一参数化**，只差浮点求值路径（实测 ~2e-15）。
+//: 用错泛函（如 LDA_C_PZ_MOD=10）或错单位会远超这条线。
+constexpr double LIBXC_PZ_TOL = 1e-14;
+
+void check_libxc_golden_case(const char* name, const abk::CommunicationDomain& cd) {
+    Golden golden;
+    const std::string path = golden_path(name, cd.size());
+    ASSERT_TRUE(load_golden(path, golden)) << "基准文件缺失或格式错：" << path;
+    ASSERT_EQ(golden.nrank, static_cast<std::size_t>(cd.size()));
+
+    const GoldenRank& expected = golden.ranks[static_cast<std::size_t>(cd.rank())];
+    const std::size_t npt_loc = expected.npt_loc;
+    abk::Buffer<double> exc_buf(npt_loc);
+    abk::Buffer<double> vxc_buf(npt_loc);
+    abk::Buffer<double> pz_exc_buf(npt_loc);
+    abk::Buffer<double> pz_vxc_buf(npt_loc);
+    const std::span<const double> rho(expected.rho.data(), expected.rho.size());
+
+    abk::calc_exc_vxc_libxc(rho, std::span<double>(exc_buf.data(), npt_loc),
+                            std::span<double>(vxc_buf.data(), npt_loc));
+    abk::calc_exc_vxc_pz(rho, std::span<double>(pz_exc_buf.data(), npt_loc),
+                         std::span<double>(pz_vxc_buf.data(), npt_loc));
+
+    // 硬门 ①：C++ libxc == Python libxc（基准 reference 为 python_calc_exc_vxc_lda_libxc）。
+    double largest_exc = 0.0;
+    double largest_vxc = 0.0;
+    const double exc_difference = relative_difference(
+        std::span<const double>(exc_buf.data(), npt_loc),
+        std::span<const double>(expected.exc.data(), expected.exc.size()), largest_exc);
+    const double vxc_difference = relative_difference(
+        std::span<const double>(vxc_buf.data(), npt_loc),
+        std::span<const double>(expected.vxc.data(), expected.vxc.size()), largest_vxc);
+    EXPECT_LE(exc_difference, LIBXC_GOLDEN_TOL)
+        << name << "（P=" << cd.size() << "）libxc exc 最大绝对差 " << largest_exc;
+    EXPECT_LE(vxc_difference, LIBXC_GOLDEN_TOL)
+        << name << "（P=" << cd.size() << "）libxc vxc 最大绝对差 " << largest_vxc;
+
+    // 硬门 ②：C++ libxc == C++ 硬编码 PZ（同一 ρ、同一泛函，来源不同）。
+    double largest_pz_exc = 0.0;
+    double largest_pz_vxc = 0.0;
+    const double pz_exc_difference =
+        relative_difference(std::span<const double>(exc_buf.data(), npt_loc),
+                            std::span<const double>(pz_exc_buf.data(), npt_loc), largest_pz_exc);
+    const double pz_vxc_difference =
+        relative_difference(std::span<const double>(vxc_buf.data(), npt_loc),
+                            std::span<const double>(pz_vxc_buf.data(), npt_loc), largest_pz_vxc);
+    EXPECT_LE(pz_exc_difference, LIBXC_PZ_TOL)
+        << name << "（P=" << cd.size() << "）libxc vs PZ exc 最大绝对差 " << largest_pz_exc;
+    EXPECT_LE(pz_vxc_difference, LIBXC_PZ_TOL)
+        << name << "（P=" << cd.size() << "）libxc vs PZ vxc 最大绝对差 " << largest_pz_vxc;
+    EXPECT_LE(pz_exc_difference, GOLDEN_TOL) << "任务卡硬门 1e-12（松口径，同上一事实）";
+
+    // 真空格点（ρ <= 1e-14）两条路径都必须**精确**为 0（分支语义，不是近似）。
+    for (std::size_t index = 0; index < npt_loc; ++index) {
+        if (!(expected.rho[index] > OCCUPIED_RHO_THRESHOLD)) {
+            EXPECT_EQ(exc_buf.data()[index], 0.0) << "index=" << index;
+            EXPECT_EQ(vxc_buf.data()[index], 0.0) << "index=" << index;
+            EXPECT_EQ(pz_exc_buf.data()[index], 0.0) << "index=" << index;
+        }
+    }
+}
+
+TEST(XcTest, LibxcMatchesPythonLibxcAndHardcodedPz) {
+    const abk::CommunicationDomain cd;
+    int checked = 0;
+    for (const char* name : {"spread4x3x5_libxc", "threshold2x2x4_libxc"}) {
+        const std::string path = golden_path(name, cd.size());
+        if (!golden_exists(path)) {
+            continue;
+        }
+        check_libxc_golden_case(name, cd);
+        checked += 1;
+    }
+    if (checked == 0) {
+        GTEST_SKIP() << "没有 P=" << cd.size() << " 的 libxc 基准文件（覆盖 P=1/2/4）";
+    }
+}
+
+// --- 硬门 8：rs = 1 两支交界（libxc 走同一 PZ81 拟合 ⇒ 跳变与硬编码逐位同量级）-------------
+TEST(XcTest, LibxcBranchSelectionAtRsOne) {
+    const double critical_rho = 3.0 / (4.0 * std::numbers::pi); // rs = 1 对应的密度
+    const std::vector<double> rho{critical_rho * (1.0 + 3e-12), critical_rho,
+                                  critical_rho * (1.0 - 3e-12)};
+    abk::Buffer<double> exc_libxc(rho.size());
+    abk::Buffer<double> vxc_libxc(rho.size());
+    abk::Buffer<double> exc_pz(rho.size());
+    abk::Buffer<double> vxc_pz(rho.size());
+    abk::calc_exc_vxc_libxc(std::span<const double>(rho.data(), rho.size()),
+                            std::span<double>(exc_libxc.data(), exc_libxc.size()),
+                            std::span<double>(vxc_libxc.data(), vxc_libxc.size()));
+    abk::calc_exc_vxc_pz(std::span<const double>(rho.data(), rho.size()),
+                         std::span<double>(exc_pz.data(), exc_pz.size()),
+                         std::span<double>(vxc_pz.data(), vxc_pz.size()));
+
+    const double libxc_branch_change = exc_libxc.data()[0] - exc_libxc.data()[2];
+    const double pz_branch_change = exc_pz.data()[0] - exc_pz.data()[2];
+    // 两条路径的支间跳变必须一致（同拟合），且量级就是 PZ81 固有的 ~3e-5（不得被容差掩盖）。
+    EXPECT_NEAR(libxc_branch_change, pz_branch_change, GOLDEN_TOL)
+        << "libxc 与硬编码在 rs=1 的支间跳变不一致";
+    EXPECT_GT(std::abs(libxc_branch_change), 1e-6) << "跳变消失 ⇒ 分支判据或泛函 id 疑似错";
+    EXPECT_LT(std::abs(libxc_branch_change), 1e-4);
+}
+
+// --- 硬门 9：libxc 路径的真空阈值（含 0/denormal/阈值本身/NaN）与阈值上侧 ----------------
+TEST(XcTest, LibxcVacuumThresholdIsExclusive) {
+    const double above = std::nextafter(OCCUPIED_RHO_THRESHOLD, 1.0);
+    const double invalid_density = std::numeric_limits<double>::quiet_NaN();
+    const std::vector<double> rho{
+        0.0, 5e-324, 1e-300, -1.0, OCCUPIED_RHO_THRESHOLD, invalid_density, above};
+    abk::Buffer<double> exc_buf(rho.size());
+    abk::Buffer<double> vxc_buf(rho.size());
+    abk::calc_exc_vxc_libxc(std::span<const double>(rho.data(), rho.size()),
+                            std::span<double>(exc_buf.data(), exc_buf.size()),
+                            std::span<double>(vxc_buf.data(), vxc_buf.size()));
+    for (std::size_t index = 0; index < 6; ++index) {
+        EXPECT_EQ(exc_buf.data()[index], 0.0) << "rho=" << rho[index];
+        EXPECT_EQ(vxc_buf.data()[index], 0.0) << "rho=" << rho[index];
+    }
+    // 阈值上侧（rs ≈ 2.9e4）：必须有限、非 0、为负——掩码不能把 libxc 的阈值放大到吃掉它。
+    EXPECT_TRUE(std::isfinite(exc_buf.data()[6]) && std::isfinite(vxc_buf.data()[6]));
+    EXPECT_LT(exc_buf.data()[6], 0.0);
+    EXPECT_LT(vxc_buf.data()[6], 0.0);
+    // 阈值邻域（1e-14, 2e-14]：libxc 的 LDA_X 若被误设 dens_threshold=1e-14 会在这里丢交换能，
+    // 与硬编码的差会跳到 ~1.6e-5；本内核关掉 libxc 掩码，故必须仍落在同泛函判据内。
+    const std::vector<double> neighbourhood{above, 1.1e-14, 1.5e-14, 2e-14, 4e-14};
+    const std::size_t near_count = neighbourhood.size();
+    abk::Buffer<double> near_libxc_exc(near_count);
+    abk::Buffer<double> near_libxc_vxc(near_count);
+    abk::Buffer<double> near_pz_exc(near_count);
+    abk::Buffer<double> near_pz_vxc(near_count);
+    const std::span<const double> near_rho(neighbourhood.data(), near_count);
+    abk::calc_exc_vxc_libxc(near_rho, std::span<double>(near_libxc_exc.data(), near_count),
+                            std::span<double>(near_libxc_vxc.data(), near_count));
+    abk::calc_exc_vxc_pz(near_rho, std::span<double>(near_pz_exc.data(), near_count),
+                         std::span<double>(near_pz_vxc.data(), near_count));
+    for (std::size_t index = 0; index < near_count; ++index) {
+        EXPECT_NEAR(near_libxc_exc.data()[index], near_pz_exc.data()[index], LIBXC_PZ_TOL)
+            << "rho=" << neighbourhood[index] << " 阈值邻域的交换能疑似被 libxc 掩码吃掉";
+        EXPECT_NEAR(near_libxc_vxc.data()[index], near_pz_vxc.data()[index], LIBXC_PZ_TOL)
+            << "rho=" << neighbourhood[index];
+    }
+}
+
+// --- 硬门 10：libxc 路径逐点局部性（分块无跨点状态）+ 输出缓冲复用（ADR-0019）--------------
+TEST(XcTest, LibxcElementwiseLocalityAndBufferReuse) {
+    const std::vector<double> full{0.0,   1e-14, 1e-3, 0.1,   3.0 / (4.0 * std::numbers::pi),
+                                   0.5,   1.0,   1e3,  2e-14, 0.02,
+                                   1e-13, 7.5};
+    abk::Buffer<double> exc_full(full.size());
+    abk::Buffer<double> vxc_full(full.size());
+    abk::Buffer<double> exc_part(full.size());
+    abk::Buffer<double> vxc_part(full.size());
+
+    abk::calc_exc_vxc_libxc(std::span<const double>(full.data(), full.size()),
+                            std::span<double>(exc_full.data(), exc_full.size()),
+                            std::span<double>(vxc_full.data(), vxc_full.size()));
+
+    // 单点单独调（libxc 内部按块循环的边界情形）必须与整段逐位一致：逐点、无跨点状态。
+    for (std::size_t index = 0; index < full.size(); ++index) {
+        abk::calc_exc_vxc_libxc(std::span<const double>(full.data() + index, 1),
+                                std::span<double>(exc_part.data() + index, 1),
+                                std::span<double>(vxc_part.data() + index, 1));
+        EXPECT_EQ(exc_part.data()[index], exc_full.data()[index]) << "index=" << index;
+        EXPECT_EQ(vxc_part.data()[index], vxc_full.data()[index]) << "index=" << index;
+    }
+
+    // 跨块边界（内核按栈缓冲分块调 libxc）：远多于一块的长 slab 上与逐点结果必须逐位一致。
+    std::vector<double> long_rho(769);
+    for (std::size_t index = 0; index < long_rho.size(); ++index) {
+        long_rho[index] = 1e-3 * static_cast<double>(1 + index % 97);
+    }
+    abk::Buffer<double> long_exc(long_rho.size());
+    abk::Buffer<double> long_vxc(long_rho.size());
+    abk::calc_exc_vxc_libxc(std::span<const double>(long_rho.data(), long_rho.size()),
+                            std::span<double>(long_exc.data(), long_exc.size()),
+                            std::span<double>(long_vxc.data(), long_vxc.size()));
+    for (std::size_t index = 0; index < long_rho.size(); ++index) {
+        const double single_rho = long_rho[index];
+        abk::Buffer<double> single_exc(1);
+        abk::Buffer<double> single_vxc(1);
+        abk::calc_exc_vxc_libxc(std::span<const double>(&single_rho, 1),
+                                std::span<double>(single_exc.data(), 1),
+                                std::span<double>(single_vxc.data(), 1));
+        ASSERT_EQ(single_exc.data()[0], long_exc.data()[index]) << "index=" << index;
+        ASSERT_EQ(single_vxc.data()[0], long_vxc.data()[index]) << "index=" << index;
+    }
+
+    // 输出缓冲跨调用复用：重复调用逐位相同，且哨兵（span 之外）不被改写。
+    std::vector<double> exc_storage(full.size() + 2, -12345.0);
+    std::vector<double> vxc_storage(full.size() + 2, -12345.0);
+    const std::span<double> exc_span(exc_storage.data() + 1, full.size());
+    const std::span<double> vxc_span(vxc_storage.data() + 1, full.size());
+    for (int repeat = 0; repeat < 3; ++repeat) {
+        abk::calc_exc_vxc_libxc(std::span<const double>(full.data(), full.size()), exc_span,
+                                vxc_span);
+        for (std::size_t index = 0; index < full.size(); ++index) {
+            EXPECT_EQ(exc_span[index], exc_full.data()[index]) << "index=" << index;
+            EXPECT_EQ(vxc_span[index], vxc_full.data()[index]) << "index=" << index;
+        }
+    }
+    EXPECT_EQ(exc_storage.front(), -12345.0);
+    EXPECT_EQ(exc_storage.back(), -12345.0);
+    EXPECT_EQ(vxc_storage.front(), -12345.0);
+    EXPECT_EQ(vxc_storage.back(), -12345.0);
+}
+
+// --- 硬门 11：libxc 路径空 slab 不崩（本 rank 无格点时不调 libxc、不写）-------------------
+TEST(XcTest, LibxcEmptySlabIsNoOp) {
+    abk::calc_exc_vxc_libxc(std::span<const double>{}, std::span<double>{}, std::span<double>{});
+    SUCCEED();
+}
+
 } // namespace
