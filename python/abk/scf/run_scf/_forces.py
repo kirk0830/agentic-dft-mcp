@@ -3,8 +3,9 @@
 平面波基与原子位置无关，故位置导数只作用在哈密顿量上；自洽处的隐式项（波函数/密度弛豫）
 相消。力的输入是**单原子**径向变换（结构因子置 1），晶体量 = 单原子量 × ``S(G)``。
 
-**自旋（BL-spin-07）**：``calc_forces`` 的 19 参签名与四项实现**零改**，自旋力全部在这里装配——
-HF 力是固定 ``ρ_σ``/``ψ_σ`` 的显式位置导数，而 ``v_loc``/Hartree/KB/Ewald **自旋无关**（ADR-0008）：
+**自旋（BL-spin-07）**：``calc_forces`` 的签名为 19 个位置参数 + keyword-only
+``species_index``，四项 kernel 实现**零改**——自旋力全部在这里装配：HF 力是固定
+``ρ_σ``/``ψ_σ`` 的显式位置导数，而 ``v_loc``/Hartree/KB/Ewald **自旋无关**（ADR-0008）：
 
 - **局域项**对价密度**线性** ⇒ 喂总价密度 ``ρ_up + ρ_down``；
 - **v_xc 只进 NLCC 芯力**（``ρ_core`` 刚性随原子移动，自旋无关）；芯密度按
@@ -13,9 +14,15 @@ HF 力是固定 ``ρ_σ``/``ψ_σ`` 的显式位置导数，而 ``v_loc``/Hartre
 - **KB 力**对 ``Σ_σ Σ_n f_nkσ⟨ψ_nkσ|V_KB|ψ_nkσ⟩`` **线性** ⇒ 逐 k **拼接两通道带 + 占据**，
   单次 kernel 调用的逐带求和即自动 ``Σ_σ``（占据已含 ``degeneracy = 2/nspin``，ζ=0 的双通道
   = 2 × 单通道，退化 ``nspin=1``）。
+
+**多物种（MS-08a）**：局域/NLCC 形状因子逐物种（``S ≡ 1``）生成，``calc_forces`` 按
+``species_index`` scatter；KB 形状因子（``betas/dij/mesh``）本卡仍取 ``species[0]``（逐物种
+KB 力属 MS-08b），Ewald 用逐原子 charges 一次调用（决策9 抗放大）。
 """
 
 from __future__ import annotations
+
+from collections.abc import Callable
 
 import numpy as np
 
@@ -54,66 +61,79 @@ def _assemble_force_bands(evecs_all, occupations, number_of_bands, k_bases, nspi
 
 
 def _calc_hellmann_feynman_forces(
-    config,
-    positions,
-    volume,
-    pws,
-    grid_shape,
-    rho_new_grid,
-    vxc_grid,
-    pseudopotential,
-    mesh,
-    z_valence,
-    g_norm,
-    use_nlcc,
-    has_nlcc,
-    evecs_all,
-    occupations,
-    number_of_bands,
-    k_bases,
-    kpoints,
-    atom_charges,
-    calc_forces,
-    nspin=1,
-):
+    config: dict,
+    positions: np.ndarray,
+    volume: float,
+    pws: dict,
+    grid_shape: tuple[int, ...],
+    rho_new_grid: np.ndarray,
+    vxc_grid: np.ndarray,
+    species: list[dict],
+    g_norm: np.ndarray,
+    use_nlcc: bool,
+    evecs_all: list,
+    occupations: list,
+    number_of_bands: list,
+    k_bases: list[dict],
+    kpoints: dict,
+    atom_charges: np.ndarray,
+    calc_forces: Callable[..., np.ndarray],
+    nspin: int = 1,
+) -> np.ndarray:
     """收敛态的 Hellmann-Feynman 显式位置导数（见 :mod:`abk.scf.forces`）。
 
     力的输入是**单原子**径向变换（结构因子置 1）：晶体量 = 单原子量 × ``S(G)``，相位的
     ``−iG`` 导数留在 ``forces.py`` 里。这里用同一批 kernel 生成，保证与 ``V_loc(G)`` /
     ``ρ_core(G)`` 只差一个 ``S(G)``。
 
+    逐物种生成 ``local``/``NLCC`` 形状因子（各自的 ``mesh``/``local``/``nlcc``/``z_valence``，
+    ``S ≡ 1`` 的新循环——**不复用**带 ``S_κ`` 的 ``_vloc_from_species``，那里有零点无法反解）；
+    KB 形状因子本卡仍取 ``species[0]``（MS-08b 边界）。
+
     自旋装配见模块文档：``rho_new_grid`` 给 ``(npt, nspin)`` 时先求总价密度、``vxc_grid``
     取通道平均（只影响 NLCC 芯力），带/占据逐 k 拼接（KB 力自动 ``Σ_σ``）。
     """
     density_grid = rho_new_grid if nspin == 1 else np.asarray(rho_new_grid).sum(axis=-1)
     unit_structure_factor = np.ones(pws["npt"], dtype=np.complex128)
-    vloc_form_factor = calc_vloc(
-        pws["g_cart"],
-        unit_structure_factor,
-        mesh["r"],
-        mesh["rab"],
-        pseudopotential["local"],
-        volume,
-        z_valence,
-    )
-    vxc_final_grid = None
-    core_form_factor = None
-    if use_nlcc and has_nlcc:
-        core_form_factor = calc_rho_from_core(
-            g_norm,
+    vloc_form_factors = [
+        calc_vloc(
+            pws["g_cart"],
             unit_structure_factor,
-            mesh["r"],
-            mesh["rab"],
-            pseudopotential["nlcc"],
+            pseudopotential["mesh"]["r"],
+            pseudopotential["mesh"]["rab"],
+            pseudopotential["local"],
             volume,
+            float(pseudopotential["header"]["z_valence"]),
         )
+        for pseudopotential in species
+    ]
+    species_has_nlcc = [pseudopotential["nlcc"] is not None for pseudopotential in species]
+    vxc_final_grid = None
+    if use_nlcc and any(species_has_nlcc):
+        core_form_factors = [
+            calc_rho_from_core(
+                g_norm,
+                unit_structure_factor,
+                pseudopotential["mesh"]["r"],
+                pseudopotential["mesh"]["rab"],
+                pseudopotential["nlcc"],
+                volume,
+            )
+            if has_core
+            else None
+            for pseudopotential, has_core in zip(species, species_has_nlcc)
+        ]
         # 复用循环最后一轮算出的 v_xc（配对的是该轮的 ρ_in）：收敛处 ρ_in 与 ρ_out 只差
         # O(drho)，对力的影响远低于离散误差，而 `calc_exc_vxc` 的**每次迭代一次**的调用语义
         # 保持不变。自旋时 v_xc 只进 NLCC 芯力，δE_xc/δρ_core = (v↑+v↓)/2 ⇒ 通道平均。
         vxc_final_grid = vxc_grid if nspin == 1 else np.asarray(vxc_grid).mean(axis=-1)
+    else:
+        core_form_factors = [None] * len(species)
     wfc_bands, band_occupations = _assemble_force_bands(
         evecs_all, occupations, number_of_bands, k_bases, nspin
     )
+    # KB 力（betas/dij/mesh）本卡仍取 species[0]：逐物种 KB 力属 MS-08b（流级守卫在上游挡多物种）。
+    kb_pseudopotential = species[0]
     return calc_forces(
         config["cell"],
         positions,
@@ -122,16 +142,17 @@ def _calc_hellmann_feynman_forces(
         grid_shape,
         density_grid,
         vxc_final_grid,
-        vloc_form_factor,
-        core_form_factor,
-        pseudopotential["nonlocal"]["beta"],
-        pseudopotential["nonlocal"]["dij"],
-        mesh["r"],
-        mesh["rab"],
+        vloc_form_factors,
+        core_form_factors,
+        kb_pseudopotential["nonlocal"]["beta"],
+        kb_pseudopotential["nonlocal"]["dij"],
+        kb_pseudopotential["mesh"]["r"],
+        kb_pseudopotential["mesh"]["rab"],
         wfc_bands,
         band_occupations,
         [basis["gk_cart"] for basis in k_bases],
         kpoints["weights"],
         atom_charges,
         4.0 * config["cutoff_hartree"],
+        species_index=config["species_index"],
     )

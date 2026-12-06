@@ -1,6 +1,7 @@
 """LDA 自旋解析力（BL-spin-07；ADR-0032 决策6，ADR-0008，ADR-0016）。
 
-被测（**驱动/装配层**——``abk.scf.forces`` 的 19 参 ``calc_forces`` 与四项实现**零改**）：
+被测（**驱动/装配层**——``abk.scf.forces`` 的 19 位置参 + keyword-only ``species_index``
+``calc_forces`` 与四项实现**零改**）：
 
 - ``run_scf._forces``：``_assemble_force_bands``（逐 k 拼接两通道带/占据）与
   ``_calc_hellmann_feynman_forces`` 的自旋装配——局域/Ewald 项喂**总价密度**（``v_loc`` 自旋
@@ -193,33 +194,49 @@ def _synthetic_band_channels(system, nspin):
 
 
 def _capture_forces(system, nspin, rho, vxc, evecs_all, occupations, counts):
-    """调 ``_calc_hellmann_feynman_forces``（``calc_forces`` 换成捕获器），返回 19 参实参。"""
+    """调 ``_calc_hellmann_feynman_forces``（``calc_forces`` 换成捕获器），返回 19 个位置实参。
+
+    ``species_index`` 是 keyword-only（MS-08a：20 参契约，fd harness 的 ``args[-2]/args[-1]``
+    探针必须仍落在 charges/cutoff 上），故断言它在 kwargs 而位置实参仍是 19 个。
+    """
     captured = []
 
-    def spy(*args):
-        captured.append(args)
+    def spy(*args, **kwargs):
+        captured.append((args, kwargs))
         return np.zeros((system["positions"].shape[0], 3))
 
     pws = system["pws"]
     _calc_hellmann_feynman_forces(
-        {"cell": system["cell"], "cutoff_hartree": ASSEMBLY_CUTOFF_HARTREE},
+        {
+            "cell": system["cell"],
+            "cutoff_hartree": ASSEMBLY_CUTOFF_HARTREE,
+            "species_index": np.zeros(system["positions"].shape[0], dtype=np.int64),
+        },
         system["positions"], system["volume"], pws, pws["grid_shape"], rho, vxc,
-        system["pseudopotential"], system["mesh"], system["z_valence"], system["g_norm"],
-        True, True, evecs_all, occupations, counts,
+        [system["pseudopotential"]], system["g_norm"], True, evecs_all, occupations, counts,
         [{"gk_cart": pws["g_cart"]}], {"weights": np.array([1.0])},
         np.full(system["positions"].shape[0], system["z_valence"]), spy,
         nspin=nspin,
     )
-    assert len(captured) == 1 and len(captured[0]) == 19
-    return captured[0]
+    assert len(captured) == 1
+    args, keyword_arguments = captured[0]
+    assert len(args) == 19
+    assert set(keyword_arguments) == {"species_index"}
+    assert np.array_equal(
+        keyword_arguments["species_index"], np.zeros(system["positions"].shape[0], dtype=np.int64)
+    )
+    return args
 
 
-def test_force_kernel_signature_stays_at_nineteen_parameters():
-    """契约护栏：``calc_forces`` 仍是 19 个独立数组参数（自旋力只在装配层，kernel 零改）。"""
-    parameters = list(inspect.signature(calc_forces).parameters)
-    assert len(parameters) == 19
-    assert parameters[5] == "rho_val_grid" and parameters[6] == "vxc_grid"
-    assert parameters[13] == "wfc_bands" and parameters[14] == "occupations"
+def test_force_kernel_signature_stays_at_nineteen_positional_parameters():
+    """契约护栏：``calc_forces`` 19 个位置参数 + keyword-only ``species_index``（kernel 零改）。"""
+    parameters = list(inspect.signature(calc_forces).parameters.values())
+    assert len(parameters) == 20
+    assert parameters[5].name == "rho_val_grid" and parameters[6].name == "vxc_grid"
+    assert parameters[13].name == "wfc_bands" and parameters[14].name == "occupations"
+    assert parameters[19].name == "species_index"
+    assert parameters[19].kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameters[19].default is None
 
 
 def test_assemble_force_bands_keeps_single_channel_and_concatenates_spin():
@@ -279,9 +296,10 @@ def test_force_assembly_feeds_total_density_mean_vxc_and_concatenated_bands(asse
     assert single_args[18] == args[18]
     assert np.array_equal(single_args[5], args[5])  # nspin=1 仍是同一个总密度
     assert np.array_equal(single_args[6], args[6])  # 通道平均 == 单通道 v_xc
-    # v_loc 与 ρ_core 的单原子形状因子自旋无关；芯密度进芯力的是**整份**、不额外除 nspin。
-    assert np.array_equal(single_args[7], args[7])
-    assert np.array_equal(single_args[8], args[8])
+    # v_loc 与 ρ_core 的单原子形状因子自旋无关（逐物种 list，本系统 nspecies==1）；
+    # 芯密度进芯力的是**整份**、不额外除 nspin。
+    assert np.array_equal(single_args[7][0], args[7][0])
+    assert np.array_equal(single_args[8][0], args[8][0])
 
 
 def test_zeta0_force_terms_degenerate_to_the_single_channel_assembly(assembly_system):

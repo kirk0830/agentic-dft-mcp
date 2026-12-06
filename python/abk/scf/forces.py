@@ -388,11 +388,82 @@ def calc_force_ewald(cell, atom_positions, charges, cutoff_rho_hartree, alpha=No
     return -0.5 * force
 
 
-def calc_forces(cell, atom_positions, volume, g_cart, grid_shape,
-                rho_val_grid, vxc_grid, vloc_form_factor, core_form_factor,
-                betas, dij, mesh_r, mesh_rab,
-                wfc_bands, occupations, gk_cart, kweights,
-                charges, cutoff_rho_hartree):
+def _requires_vxc(core_form_factor: np.ndarray | list[np.ndarray | None] | None) -> bool:
+    """``vxc_grid`` 是否必需：有**任一**非 ``None`` 的芯形状因子。
+
+    逐物种 ``list`` 允许项为 ``None``（无 NLCC 的物种，如 ``H.LDA.UPF``）；"整袋无芯"（全
+    ``None``）与"漏给 v_xc"分开判定，不把双语义压进一个 ``is None``。
+    """
+    if isinstance(core_form_factor, (list, tuple)):
+        return any(factor is not None for factor in core_form_factor)
+    return core_form_factor is not None
+
+
+def _local_force_scatter(
+    species_index: np.ndarray,
+    atom_positions: np.ndarray,
+    g_cart: np.ndarray,
+    density_g: np.ndarray,
+    vloc_form_factor: list[np.ndarray],
+    volume: float,
+) -> np.ndarray:
+    """逐物种局域力：``forces[mask_κ] += calc_force_local(positions[mask_κ], …, vloc_κ)``。
+
+    ``_calc_form_factor_force`` 的逐原子行只依赖自身 ``R_a``（无跨原子耦合），故按物种子集喂
+    kernel 与喂全原子再取行等价；``calc_force_local`` 一字不改（ADR-0033 决策3）。
+    """
+    index = np.asarray(species_index)
+    positions = np.asarray(atom_positions)
+    forces = np.zeros((positions.shape[0], 3), dtype=np.float64)
+    for kappa, factor in enumerate(vloc_form_factor):
+        mask = index == kappa
+        forces[mask] += calc_force_local(positions[mask], g_cart, density_g, factor, volume)
+    return forces
+
+
+def _nlcc_force_scatter(
+    species_index: np.ndarray,
+    atom_positions: np.ndarray,
+    g_cart: np.ndarray,
+    vxc_g: np.ndarray,
+    core_form_factor: list[np.ndarray | None],
+    volume: float,
+) -> np.ndarray:
+    """逐物种 NLCC 力：``None`` 项（无芯物种）跳过，其原子行该分项保持 0。"""
+    index = np.asarray(species_index)
+    positions = np.asarray(atom_positions)
+    forces = np.zeros((positions.shape[0], 3), dtype=np.float64)
+    for kappa, factor in enumerate(core_form_factor):
+        if factor is None:
+            continue
+        mask = index == kappa
+        forces[mask] += calc_force_nlcc(positions[mask], g_cart, vxc_g, factor, volume)
+    return forces
+
+
+def calc_forces(
+    cell: np.ndarray,
+    atom_positions: np.ndarray,
+    volume: float,
+    g_cart: np.ndarray,
+    grid_shape: tuple[int, ...],
+    rho_val_grid: np.ndarray,
+    vxc_grid: np.ndarray | None,
+    vloc_form_factor: np.ndarray | list[np.ndarray],
+    core_form_factor: np.ndarray | list[np.ndarray | None] | None,
+    betas: list[dict],
+    dij: np.ndarray,
+    mesh_r: np.ndarray,
+    mesh_rab: np.ndarray,
+    wfc_bands: list[np.ndarray],
+    occupations: list[np.ndarray],
+    gk_cart: list[np.ndarray],
+    kweights: np.ndarray,
+    charges: np.ndarray,
+    cutoff_rho_hartree: float,
+    *,
+    species_index: np.ndarray | None = None,
+) -> np.ndarray:
     """四项 Hellmann-Feynman 力之和（Hartree / Bohr），``(natom, 3)``。
 
     ``run_scf`` 的注入点（签名即契约，ADR-0017 step3）：替换本函数即可接入别的位置导数方案
@@ -405,36 +476,60 @@ def calc_forces(cell, atom_positions, volume, g_cart, grid_shape,
         g_cart: (npt, 3) 展平 FFT 网格上的倒格矢（Bohr⁻¹）。
         grid_shape: FFT 网格形状（``fft_grid_to_g`` 需要）。
         rho_val_grid: (npt,) 自洽**价**密度网格（Bohr⁻³；``Σ_r ρ·Ω/npt = N_e``）。
-        vxc_grid: (npt,) XC 势网格（Hartree，取自 ``ρ_total``）；``core_form_factor is None``
-            时可传 ``None``。
-        vloc_form_factor: (npt,) 局域势的单原子倒空间变换（``calc_vloc``，``S ≡ 1``）。
-        core_form_factor: (npt,) ``ρ_core`` 的单原子倒空间变换（``calc_rho_from_core``，
-            ``S ≡ 1``）；无 NLCC 时传 ``None``（该分项跳过）。
+        vxc_grid: (npt,) XC 势网格（Hartree，取自 ``ρ_total``）；无芯形状因子时可传 ``None``。
+        vloc_form_factor: 局域势的单原子倒空间变换（``calc_vloc``，``S ≡ 1``）。``(npt,)``
+            数组 = 单物种（今日路径）；``list``（长度 nspecies）= 逐物种（按 ``species_index``
+            scatter）。
+        core_form_factor: ``ρ_core`` 的单原子倒空间变换（``calc_rho_from_core``，``S ≡ 1``）。
+            ``(npt,)`` 数组 = 单物种；``list``（长度 nspecies）逐项可为 ``None``（无 NLCC 物种，
+            其原子行该分项为 0）；整袋无芯可传 ``None``（该分项跳过）。
         betas / dij: UPF ``nonlocal`` 段。
         mesh_r / mesh_rab: 赝势径向网格与权重（Bohr）。
         wfc_bands: 长度 nk 的序列，(nband_i, ng_i) 复（该 k 球内的占据带系数）。
         occupations: 长度 nk 的序列，(nband_i,) 占据数。
         gk_cart: 长度 nk 的序列，(ng_i, 3) 该 k 的 ``G + k``。
         kweights: (nk,) k 点权重。
-        charges: (natom,) 每原子价电荷。
+        charges: (natom,) 每原子价电荷（Ewald 已逐原子，**只调用一次**，不随物种数放大）。
         cutoff_rho_hartree: 电荷密度截断（Hartree），Ewald 项的 ``G_max``。
+        species_index: (natom,) 原子 → 物种下标（keyword-only）；form factor 为逐物种 ``list``
+            时必需。``None`` 或 form factor 为 ``(npt,)`` 数组 ⇒ 今日单物种路径（逐位不变）。
 
     Returns
         (natom, 3) float64（Hartree / Bohr）。只在自洽处有意义（见模块 docstring）。
+
+    Raises
+        ValueError: form factor 给成逐物种 ``list`` 却缺 ``species_index``；或任一非 ``None``
+            芯形状因子却缺 ``vxc_grid``（NLCC 分项会被静默丢掉）。
     """
+    local_per_species = isinstance(vloc_form_factor, (list, tuple))
+    core_per_species = isinstance(core_form_factor, (list, tuple))
+    if (local_per_species or core_per_species) and species_index is None:
+        raise ValueError(
+            "species_index is required when vloc_form_factor/core_form_factor are per-species lists"
+        )
     # 先校验契约：有芯密度就必须给 v_xc（否则 NLCC 分项会被静默丢掉）。
-    if core_form_factor is not None and vxc_grid is None:
+    if _requires_vxc(core_form_factor) and vxc_grid is None:
         raise ValueError("vxc_grid is required when core_form_factor is given (NLCC force)")
     density_g = fft_grid_to_g(rho_val_grid, grid_shape)
-    forces = calc_force_local(atom_positions, g_cart, density_g, vloc_form_factor, volume)
+    if local_per_species:
+        forces = _local_force_scatter(
+            species_index, atom_positions, g_cart, density_g, vloc_form_factor, volume
+        )
+    else:
+        forces = calc_force_local(atom_positions, g_cart, density_g, vloc_form_factor, volume)
+    # KB 项本卡保持单物种 ndarray（MS-08b 逐物种），不在物种循环内。
     forces += calc_force_nonlocal(
         betas, dij, atom_positions, mesh_r, mesh_rab, volume,
         wfc_bands, occupations, gk_cart, kweights,
     )
+    # Ewald 逐原子 charges、全原子一次调用（决策9：逐物种调用会漏跨物种对并放大 nspecies 倍）。
     forces += calc_force_ewald(cell, atom_positions, charges, cutoff_rho_hartree)
-    if core_form_factor is not None:
-        forces += calc_force_nlcc(
-            atom_positions, g_cart, fft_grid_to_g(vxc_grid, grid_shape),
-            core_form_factor, volume,
-        )
+    if _requires_vxc(core_form_factor):
+        vxc_g = fft_grid_to_g(vxc_grid, grid_shape)
+        if core_per_species:
+            forces += _nlcc_force_scatter(
+                species_index, atom_positions, g_cart, vxc_g, core_form_factor, volume
+            )
+        else:
+            forces += calc_force_nlcc(atom_positions, g_cart, vxc_g, core_form_factor, volume)
     return forces

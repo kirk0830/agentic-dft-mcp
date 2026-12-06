@@ -2,7 +2,8 @@
 
 **纯验证卡：产品代码零改**。被测链路：
 
-- ``abk.scf.forces.calc_forces`` 的 19 参签名与四项实现不变；GGA 的 ``v_xc = v_ρ − ∇·A`` 与
+- ``abk.scf.forces.calc_forces`` 的 19 位置参 + keyword-only ``species_index`` 签名与四项实现
+  不变；GGA 的 ``v_xc = v_ρ − ∇·A`` 与
   LDA 自旋势同形 ``(npt, nspin)``，故 BL-spin-07 的装配（局域项喂**总价密度**、``v_xc`` 只进
   NLCC 芯力取**通道平均**、KB 力逐 k **拼接两通道带/占据**）对 GGA **形状泛化**，无一行改动。
 - ``Si_ONCV_PBE-1.0.upf`` 的 ``core_correction=F``（**无 NLCC**）⇒ GGA 力 = 局域（总价密度）
@@ -150,6 +151,7 @@ def pbe_assembly_system():
         "pws": pws,
         "positions": positions,
         "volume": pws["volume"],
+        "g_norm": np.linalg.norm(pws["g_cart"], axis=1),
         "z_valence": z_valence,
         "vloc_form_factor": calc_vloc(
             pws["g_cart"], unit, mesh["r"], mesh["rab"], pseudopotential["local"],
@@ -176,33 +178,47 @@ def _synthetic_band_channels(npt, nspin):
 
 
 def _capture_forces(system, nspin, rho, vxc):
-    """调 ``_calc_hellmann_feynman_forces``（``calc_forces`` 换成捕获器），返回 19 参实参。"""
+    """调 ``_calc_hellmann_feynman_forces``（``calc_forces`` 换成捕获器），返回 19 个位置实参。
+
+    ``species_index`` 是 keyword-only（MS-08a：20 参契约），故在 kwargs 里断言；位置实参仍 19 个
+    （fd harness 的 ``args[-2]/args[-1]`` 仍取 charges/cutoff）。
+    """
     captured = []
 
-    def spy(*args):
-        captured.append(args)
+    def spy(*args, **kwargs):
+        captured.append((args, kwargs))
         return np.zeros((system["positions"].shape[0], 3))
 
     pws = system["pws"]
     evecs_all, occupations, counts = _synthetic_band_channels(pws["npt"], nspin)
     _calc_hellmann_feynman_forces(
-        {"cell": system["cell"], "cutoff_hartree": ASSEMBLY_CUTOFF_HARTREE},
+        {
+            "cell": system["cell"],
+            "cutoff_hartree": ASSEMBLY_CUTOFF_HARTREE,
+            "species_index": np.zeros(system["positions"].shape[0], dtype=np.int64),
+        },
         system["positions"], system["volume"], pws, pws["grid_shape"], rho, vxc,
-        system["pseudopotential"], system["mesh"], system["z_valence"], None,
-        True, False,  # use_nlcc=True，但 PBE 赝势 has_nlcc=False ⇒ 芯力项必须为空
+        [system["pseudopotential"]], system["g_norm"],
+        True,  # use_nlcc=True，但 PBE 赝势 has_nlcc=False ⇒ 芯力项必须为空
         evecs_all, occupations, counts,
         [{"gk_cart": pws["g_cart"]}], {"weights": np.array([1.0])},
         np.full(system["positions"].shape[0], system["z_valence"]), spy,
         nspin=nspin,
     )
-    assert len(captured) == 1 and len(captured[0]) == 19
-    return captured[0]
+    assert len(captured) == 1
+    args, keyword_arguments = captured[0]
+    assert len(args) == 19
+    assert set(keyword_arguments) == {"species_index"}
+    assert np.array_equal(
+        keyword_arguments["species_index"], np.zeros(system["positions"].shape[0], dtype=np.int64)
+    )
+    return args
 
 
 def test_force_assembly_omits_the_core_force_when_the_pseudopotential_has_no_nlcc(
     pbe_assembly_system,
 ):
-    """无 NLCC：``core_form_factor``/``v_xc`` 都是 ``None``（v_xc 不进力），其余装配同 07。"""
+    """无 NLCC：``core_form_factor`` 处处 ``None``、``v_xc`` 不进力，其余装配同 07。"""
     system = pbe_assembly_system
     npt = system["pws"]["npt"]
     spin_density = np.stack([np.linspace(0.2, 0.5, npt), np.linspace(0.1, 0.4, npt)], axis=-1)
@@ -210,7 +226,7 @@ def test_force_assembly_omits_the_core_force_when_the_pseudopotential_has_no_nlc
 
     args = _capture_forces(system, 2, spin_density, spin_vxc)
     assert args[6] is None  # v_xc 不进力（无 NLCC ⇒ 力与 XC 势无关）
-    assert args[8] is None  # 无芯形状因子 ⇒ 芯力分项跳过
+    assert args[8] == [None]  # 无芯形状因子（逐物种 list 的 None 项）⇒ 芯力分项跳过
     assert np.array_equal(args[5], spin_density.sum(axis=-1))  # 局域项：总价密度
     assert args[13][0].shape == (4, npt)  # KB：逐 k 拼接两通道带
     assert np.array_equal(args[14][0], [1.0, 1.0, 1.0, 0.5])
@@ -218,20 +234,20 @@ def test_force_assembly_omits_the_core_force_when_the_pseudopotential_has_no_nlc
     single = _capture_forces(system, 1, spin_density.sum(axis=-1), spin_vxc.mean(axis=-1))
     # 自旋无关项（v_loc 形状因子 / Ewald 的 cell+charges+截断）逐位相同。
     assert np.array_equal(single[0], args[0])
-    assert np.array_equal(single[7], args[7])
+    assert np.array_equal(single[7][0], args[7][0])
     assert np.array_equal(single[17], args[17])
     assert single[18] == args[18] == 4.0 * ASSEMBLY_CUTOFF_HARTREE
-    assert single[6] is None and single[8] is None
+    assert single[6] is None and single[8] == [None]
     # 改一个 ``v_xc`` 值，组装的 19 参里没有任何力输入变化（芯力项确实为空）。
     shifted = _capture_forces(system, 2, spin_density, spin_vxc + 10.0)
     assert shifted[6] is None
-    assert np.array_equal(shifted[5], args[5]) and np.array_equal(shifted[7], args[7])
+    assert np.array_equal(shifted[5], args[5]) and np.array_equal(shifted[7][0], args[7][0])
 
 
 def test_gamma_only_kernels_are_unchanged_by_the_nlcc_gate(pbe_assembly_system):
-    """契约护栏：``calc_forces`` 仍是 19 参；有芯形状因子却缺 ``v_xc`` 时拒绝（无 NLCC 合法）。"""
+    """契约护栏：19 位置参 + kw-only ``species_index``；有芯形状因子却缺 ``v_xc`` 时拒绝。"""
     system = pbe_assembly_system
-    assert len(inspect.signature(calc_forces).parameters) == 19
+    assert len(inspect.signature(calc_forces).parameters) == 20
     pws, positions = system["pws"], system["positions"]
     rho = np.full(pws["npt"], 0.3)
     with pytest.raises(ValueError, match="vxc_grid is required"):

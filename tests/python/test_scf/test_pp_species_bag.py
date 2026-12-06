@@ -79,27 +79,37 @@ def _git_show(relative_path):
 
 
 def _load_head_run_scf():
-    """加载 MS-03 之前的 ``_driver.py`` + ``_setup.py``（逐位回归基线，不依赖当前模块）。
+    """加载 MS-03 之前的 ``_driver.py`` + ``_setup.py`` + ``_forces.py``（逐位回归基线）。
 
-    HEAD 版驱动里的 ``from ._setup import ...`` 需要解析到 HEAD 版 setup，故执行期间用临时
-    模块遮蔽 ``abk.scf.run_scf._setup``；其余步骤模块（``_density``/``_energy``/...）本卡零改，
-    直接复用当前版本。
+    HEAD 版驱动的相对导入（``from ._setup import ...`` / ``from ._forces import
+    _calc_hellmann_feynman_forces``）需要解析到 HEAD 版模块，故执行期间用临时模块遮蔽这两个
+    名字；其余步骤模块（``_density``/``_energy``/...）直接复用当前版本。MS-08a 改了
+    ``_forces`` 的装配函数签名，HEAD 驱动 + HEAD 装配 + 当前 ``calc_forces``（19 位置参缺省
+    ``species_index``）才是旧基线。
     """
     setup_source = _git_show("python/abk/scf/run_scf/_setup.py")
+    forces_source = _git_show("python/abk/scf/run_scf/_forces.py")
     driver_source = _git_show("python/abk/scf/run_scf/_driver.py")
 
     head_setup = types.ModuleType("abk.scf.run_scf._head_setup")
     head_setup.__package__ = "abk.scf.run_scf"
     exec(compile(setup_source, "HEAD:_setup.py", "exec"), head_setup.__dict__)
 
+    head_forces = types.ModuleType("abk.scf.run_scf._head_forces")
+    head_forces.__package__ = "abk.scf.run_scf"
+    exec(compile(forces_source, "HEAD:_forces.py", "exec"), head_forces.__dict__)
+
     head_driver = types.ModuleType("abk.scf.run_scf._head_driver")
     head_driver.__package__ = "abk.scf.run_scf"
-    shadowed = sys.modules["abk.scf.run_scf._setup"]
+    shadowed_setup = sys.modules["abk.scf.run_scf._setup"]
+    shadowed_forces = sys.modules["abk.scf.run_scf._forces"]
     sys.modules["abk.scf.run_scf._setup"] = head_setup
+    sys.modules["abk.scf.run_scf._forces"] = head_forces
     try:
         exec(compile(driver_source, "HEAD:_driver.py", "exec"), head_driver.__dict__)
     finally:
-        sys.modules["abk.scf.run_scf._setup"] = shadowed
+        sys.modules["abk.scf.run_scf._setup"] = shadowed_setup
+        sys.modules["abk.scf.run_scf._forces"] = shadowed_forces
     return head_driver.run_scf
 
 

@@ -209,9 +209,10 @@ def run_scf(
             ``ng``，无效位填 ``nan``）、``nspin``、``kweights``、以及标出真实本征值的 ``valid_bands``
             掩码；返回的占据与谱同形、未乘 k 权重（驱动按 ``ng`` 切回每 k 一维数组再乘 ``w_k``）。
             ``calc_forces`` 在收敛
-            后调用一次（契约见 :func:`abk.scf.forces.calc_forces`：19 个独立数组参数，返回
-            (natom, 3) Hartree / Bohr）；``nspin=2`` 时同样调用（BL-spin-07 的自旋装配：喂总价
-            密度、通道平均 ``v_xc``、逐 k 拼接两通道带/占据，见 :mod:`._forces`）。
+            后调用一次（契约见 :func:`abk.scf.forces.calc_forces`：19 个独立数组位置参数 +
+            keyword-only ``species_index``，返回 (natom, 3) Hartree / Bohr）；``nspin=2`` 时同样
+            调用（BL-spin-07 的自旋装配：喂总价密度、通道平均 ``v_xc``、逐 k 拼接两通道带/占据，
+            见 :mod:`._forces`）。
 
     Returns
         dict：
@@ -522,11 +523,12 @@ def run_scf(
     # ---- 力（wave-2/15 / BL-spin-07）：收敛态的 Hellmann-Feynman 显式位置导数 ------------------
     # 自旋（BL-spin-07）：v_loc/Hartree/KB/Ewald 自旋无关（ADR-0008）⇒ 局域项喂总价密度、
     # v_xc 只进 NLCC 芯力取通道平均（δE_xc/δρ_core = (v↑+v↓)/2）、KB 力逐 k 拼接两通道带+占据
-    # （占据已含 degeneracy=2/nspin，拼接自动 Σ_σ）。forces kernel（19 参签名）零改。
+    # （占据已含 degeneracy=2/nspin，拼接自动 Σ_σ）。force kernel 四项实现零改；多物种局域/NLCC
+    # 形状因子（MS-08a）在 _forces 里逐物种生成，calc_forces 按 species_index scatter。
     forces = _calc_hellmann_feynman_forces(
         config, positions, volume, pws, grid_shape,
         rho_new_total if nspin == 1 else rho_new_grid, vxc_grid,
-        pseudopotential, mesh, z_valence, g_norm, use_nlcc, has_nlcc, evecs_all,
+        species, g_norm, use_nlcc, evecs_all,
         occupations, number_of_bands, k_bases, kpoints, atom_charges, calc_forces,
         nspin=nspin,
     )
