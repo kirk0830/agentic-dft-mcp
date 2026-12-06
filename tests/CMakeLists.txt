@@ -300,6 +300,23 @@ if(ABK_HAS_MPI)
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
 endif()
 
+# 解析应力 GGA 扩展（自旋）：nspin = 2 共线 XC 应力（per-channel 对角 + 交叉通道通量）。
+# 逐分量对照 Python 独立前向 FD（固定 G 集合、每通道仿射变形、h = 1e-5）；ζ=0 退化到**未改动的**
+# nspin=1 核（机器精度）、交叉通道 vsigma_ud 漏交叉/错因子由 FD 拒绝、各向异性非对角、对称性、
+# 迹等式、总密度掩码（真空洞）、均匀 ∇ρ=0 逐位 0、U8 完整 v_xc^σ、归约指纹、零热路径分配
+# （tests/data/stress_gga_spin，见其 README）。
+abk_add_unit_test(stress_gga_spin_test)
+target_compile_definitions(stress_gga_spin_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：覆盖实空间 slab（npt = 216）非整除余数与两通道池内 6 分量 allreduce。
+  add_test(NAME stress_gga_spin_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:stress_gga_spin_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(stress_gga_spin_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+endif()
+
 # 解析应力第二子卡：局域赝势项（dṽ/dG² 导数核 + coupling_6 组装）。逐分量对照 Python
 # 独立前向 FD（固定 G 集合只仿射变形）、type3/库仑相对符号退化 FD 钉死、导数核闭式锚点、
 # 立方对称/G=0 跳过、归约指纹、零热路径分配（tests/data/stress_local，见其 README）。

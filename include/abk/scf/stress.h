@@ -186,6 +186,81 @@ StressStatus calc_stress_gga_flux(const CommunicationDomain& cd, std::span<const
                                   std::span<const double> gradient_z, double volume,
                                   std::size_t npt, std::span<double> stress_6);
 
+// 自旋（nspin = 2 共线）XC 应力的 **per-channel 对角项**（BL-stress-gga-02，加法扩展）：
+//   σ^xc,spin_ij = +δ_ij·(E_xc_total − Σ_s ∫ v_xc^s(r)·ρ_s(r) dr)/Ω
+// E_xc_total = ∫(ρ_up + ρ_down)·ε_xc dr 是**全局标量**（calc_exc_vxc_gga_spin_libxc 的
+// exc_grid 按总密度积分；本核不重算）；v_xc^s = vrho_s − ∇·A_s 是**完整** GGA 自旋势（U8
+// 自旋版：只喂 vrho 会漏通量散度），ρ_s 是每通道**价**密度（本卡无 NLCC）。真空点由势核按
+// **总密度**掩码（ρ_up + ρ_down > 1e-14）置零，故 v_xc^s 与 ρ_s 在该处已为 0。
+//
+// ζ = 0 退化（核心门）：ρ_up = ρ_down = ρ_total/2 且同一 E_xc_total 时，本函数与 nspin=1 的
+// calc_stress_xc 在机器精度内相等（libxc 的 nspin=2 PBE 在 ζ=0 与 nspin=1 逐位退化；
+// tests/stress_gga_spin_test.cpp 的 SpinZetaZeroTest 用未改动的 nspin=1 核交叉钉死）。
+//
+// 参数与 calc_stress_xc 同序，每通道各一对（vxc/rho）slab：
+//   cd                        归约域（**池内**）：实空间 slab 分在各 rank，
+//                             Σ_s∫v_s ρ_s 的标量部分和须 allreduce。
+//   exchange_correlation_energy E_xc_total（Hartree，与下面四块 slab 同一胞）。
+//   vxc_up_slab / rho_up_slab  上自旋的 v_xc^up 与 ρ_up，各长 npt_local。
+//   vxc_down_slab / rho_down_slab 下自旋的 v_xc^down 与 ρ_down，各长 npt_local。
+//   volume                    Ω（Bohr³，> 0）。
+//   npt                       **全局**实空间网格点数（Δr = Ω/npt；不是 slab 长度）。
+//   stress_6                  输出 Voigt 6（Hartree/Bohr³），**覆盖写**。
+//
+// 错误处理（ADR-0027 禁则 5）：形状不符 → BAD_SHAPE；Ω ≤ 0/非有限、E_xc_total 非有限、
+// npt == 0 或任一输入非有限 → BAD_VALUE。校验在**任何写入（含集合通信）之前**完成，出错时
+// stress_6 不被修改。空 slab（npt_loc == 0）是合法退化：仍参与 allreduce，结果为纯对角 0。
+StressStatus calc_stress_xc_spin(const CommunicationDomain& cd, double exchange_correlation_energy,
+                                 std::span<const double> vxc_up_slab,
+                                 std::span<const double> rho_up_slab,
+                                 std::span<const double> vxc_down_slab,
+                                 std::span<const double> rho_down_slab, double volume,
+                                 std::size_t npt, std::span<double> stress_6);
+
+// 自旋（nspin = 2 共线）GGA XC 应力的**交叉通道通量项**（BL-stress-gga-02，加法扩展）：
+//   σ^flux,spin_ij = −(1/Ω)·∫[A_up,i·(∂_jρ_up) + A_down,i·(∂_jρ_down)] dr
+//                  = −(1/npt)·Σ_grid[A_up,i·(∂_jρ_up) + A_down,i·(∂_jρ_down)]
+// 其中 A_up/A_down 是 gga.h::calc_gga_flux_spin 的**已 FD 验证**输出（BL-spin-02）：
+//   A_up   = 2·vsigma_uu·∇ρ_up +   vsigma_ud·∇ρ_down
+//   A_down =   vsigma_ud·∇ρ_up + 2·vsigma_dd·∇ρ_down
+// **交叉通道 vsigma_ud 无因子 2**（σ_ud 是 ∇ρ_up/∇ρ_down 的双线性项；该系数已由 A 吸收）。
+// 本函数只做逐格点张量收缩，**无新谱算子、无 FFT**；直接消费 A 与每通道谱梯度，**不重新
+// 引入 vsigma 标量**（避 U2 的因子 2 语义陷阱，镜像 calc_stress_gga_flux 的裁决）。
+//
+// 完整自旋 GGA XC 应力 6 矢量 = calc_stress_xc_spin（per-channel 对角）**加** 本函数（通量）。
+// ζ = 0 退化：ρ_up = ρ_down ⇒ 本函数与 nspin=1 的 calc_stress_gga_flux（同 ρ_total）在机器
+// 精度内相等（交叉通道 vsigma_ud 的链式法则关系由 FD 仲裁，不先验推导凑一致）。
+// 真空掩码沿用势核域（A 已在真空点归零，本函数不另设阈值——另设阈值会与 v_xc 掩码不一致
+// 而破坏 FD）；∇ρ_s = 0（均匀）⇒ 通量逐位 0 ⇒ 自旋 GGA XC 应力逐位退化回对角项。
+//
+// 张量严格对称（Σ_{a,b} ∂_iρ_a·C_ab·∂_jρ_b，C 对称），只按上三角 i ≤ j 累加一次，镜像对称
+// 由 Voigt 表示天然精确（不对两种乘法顺序做平均）。约定与 calc_stress_gga_flux 同：
+// σ = +(1/Ω)∂E/∂ε（拉伸正）、Hartree/Bohr³、e2 = 1；Voigt 序 xx/yy/zz/yz/xz/xy。
+//
+// 参数：
+//   cd         归约域（**池内**）：实空间 slab 分在各 rank，6 分量部分和须 allreduce。
+//   flux_up_x/y/z   上自旋 A_up（calc_gga_flux_spin 输出），各长 npt_loc。
+//   flux_down_x/y/z 下自旋 A_down，各长 npt_loc。
+//   gradient_up_x/y/z   ∇ρ_up（calc_rho_gradient 每通道输出），各长 npt_loc。
+//   gradient_down_x/y/z ∇ρ_down，各长 npt_loc。
+//   volume     Ω（Bohr³，> 0）；离散式里与 1/npt 的测度对消，**只作一致性守卫**。
+//   npt        **全局**实空间网格点数；/npt 只在归约后除一次（防 P 倍归一化）。
+//   stress_6   输出 Voigt 6（Hartree/Bohr³），**覆盖写**。
+//
+// 错误处理：形状不符（12 个分量 slab 不同长，或 stress_6 不是 6）→ BAD_SHAPE；Ω ≤ 0/
+// 非有限、npt == 0 或任一输入非有限 → BAD_VALUE。校验在**任何写入（含集合通信）之前**完成，
+// 出错时 stress_6 不被修改。空 slab 是合法退化：仍参与 allreduce，结果为 0。
+StressStatus
+calc_stress_flux_spin(const CommunicationDomain& cd, std::span<const double> flux_up_x,
+                      std::span<const double> flux_up_y, std::span<const double> flux_up_z,
+                      std::span<const double> flux_down_x, std::span<const double> flux_down_y,
+                      std::span<const double> flux_down_z, std::span<const double> gradient_up_x,
+                      std::span<const double> gradient_up_y, std::span<const double> gradient_up_z,
+                      std::span<const double> gradient_down_x,
+                      std::span<const double> gradient_down_y,
+                      std::span<const double> gradient_down_z, double volume, std::size_t npt,
+                      std::span<double> stress_6);
+
 // ---------------------------------------------------------------------------------
 // 第二子卡：局域赝势项（report ②），复用上面的累加器/coupling 原语/状态码/约定边界。
 // ---------------------------------------------------------------------------------
