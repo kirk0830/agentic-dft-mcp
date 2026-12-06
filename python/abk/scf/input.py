@@ -9,7 +9,7 @@
                  "fractional": false},                          # true 则 positions 为分数坐标
       "kmesh":  [1, 1, 1],                                     # 完整 MP 网格（无对称约化）
       "cutoff": 10.0,                                          # 动能截断，Hartree
-      "xc":     "lda_pz",                                      # 仅 LDA-PZ
+      "xc":     "lda_pz",                                      # "lda_pz"（LDA）| "pbe"（GGA）
       "pp_path": "tests/data/Si.pz-n-nc.UPF",
 
       # 以下自旋键均为可选（ADR-0008 / ADR-0032）。缺省即非磁 nspin=1。
@@ -41,8 +41,9 @@ BOHR_PER_ANGSTROM = 1.8897261246257702
 #: CODATA: 1 Hartree = 27.211386245988 eV（供 ASE 边界使用）。
 HARTREE_TO_EV = 27.211386245988
 
-#: 本波次唯一支持的 XC（范围限制：LDA only）。
-SUPPORTED_XC = ("lda_pz",)
+#: 支持的 XC：``lda_pz``（LDA-PZ，默认）与 ``pbe``（GGA-PBE）。默认仍是 LDA（BL-spin-08：
+#: GGA 为 opt-in，默认后端翻转属用户决策的未来卡）；赝势泛函须与之匹配（_validate_pseudopotential）。
+SUPPORTED_XC = ("lda_pz", "pbe")
 
 #: 支持的自旋通道数（ADR-0008）：LDA=1、共线 LSDA=2；非共线 nspin=4 预留不实现。
 SUPPORTED_NSPIN = (1, 2)
@@ -137,7 +138,8 @@ def prepare_input(data):
         ValueError: 缺字段 / 形状不对 / 体积为零 / ``kmesh`` 不是三个正整数 / 自旋键非法
             （``nspin``∉{0..}白名单、``uks`` 非 bool 或与 ``nspin`` 矛盾、初始磁矩形状/有限性不符、
             ``nspin=1`` 却给非零初始磁矩）。
-        NotImplementedError: ``xc`` 不是本波次支持的 LDA-PZ；``npol≥2``（非共线预留守不实现）。
+        NotImplementedError: ``xc`` 不在 :data:`SUPPORTED_XC`（``lda_pz`` / ``pbe``）；
+            ``npol≥2``（非共线预留守不实现）。
     """
     for key in ("cell", "atoms", "kmesh", "cutoff", "xc", "pp_path"):
         if key not in data:

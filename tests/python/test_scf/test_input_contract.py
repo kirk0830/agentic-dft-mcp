@@ -39,8 +39,11 @@ def test_prepare_input_units_and_validation(tmp_path):
         prepare_input(si_input(kmesh=[0, 2, 2]))
     with pytest.raises(ValueError):
         prepare_input(si_input(kmesh=[2, 2]))
+    # XC 白名单（BL-spin-08）：lda_pz（默认）与 pbe（GGA）接受，其余仍 NotImplementedError。
+    assert prepare_input(si_input(xc="pbe"))["xc"] == "pbe"
+    assert prepare_input(si_input())["xc"] == "lda_pz"
     with pytest.raises(NotImplementedError):
-        prepare_input(si_input(xc="pbe"))
+        prepare_input(si_input(xc="b88"))
 
 
 def test_run_scf_rejects_out_of_scope_inputs():

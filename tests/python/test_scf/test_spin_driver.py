@@ -293,15 +293,18 @@ def test_energy_terms_sum_rho_vxc_over_channels_and_use_total_density_for_xc():
 # --------------------------------------------------------------------- 注入点解析 / 对称组合门
 
 
-def test_injection_defaults_are_resolved_by_nspin():
-    """``None`` 缺省值随 ``nspin`` 解析；显式注入原样透传（不静默替换用户 kernel）。"""
-    assert _resolve_calc_exc_vxc(None, 1) is calc_exc_vxc_lda_pz
-    assert _resolve_calc_exc_vxc(None, 2) is calc_exc_vxc_lda_spin
+def test_injection_defaults_are_resolved_by_xc_and_nspin():
+    """``None`` 缺省值随 ``xc`` × ``nspin`` 解析；显式注入原样透传（不静默替换用户 kernel）。
+
+    GGA（``xc="pbe"``）一维的具体核选择见 :mod:`test_gga_driver`（BL-spin-08）。
+    """
+    assert _resolve_calc_exc_vxc(None, 1, "lda_pz") is calc_exc_vxc_lda_pz
+    assert _resolve_calc_exc_vxc(None, 2, "lda_pz") is calc_exc_vxc_lda_spin
     assert _resolve_calc_rho(None, 1) is calc_rho_from_wfc
     assert _resolve_calc_rho(None, 2) is calc_rho_from_wfc_spin
 
     custom = lambda rho: (rho, rho)  # noqa: E731  (测试替身)
-    assert _resolve_calc_exc_vxc(custom, 2) is custom
+    assert _resolve_calc_exc_vxc(custom, 2, "lda_pz") is custom
     assert _resolve_calc_rho(custom, 1) is custom
 
 

@@ -19,26 +19,47 @@ from ..hamiltonian import calc_kb_factorization
 from ..kb import calc_kb_operator
 from ..kpoints import enumerate_kpoints
 from ..planewave import enumerate_planewaves, enumerate_planewaves_at_k, fft_g_to_grid
-from ..potential import calc_exc_vxc_lda_pz, calc_exc_vxc_lda_spin, calc_structure_factor
+from ..potential import (
+    calc_exc_vxc_gga_libxc,
+    calc_exc_vxc_gga_spin_libxc,
+    calc_exc_vxc_lda_pz,
+    calc_exc_vxc_lda_spin,
+    calc_structure_factor,
+)
 from ..symmetry import calc_ir_kpoints, calc_symmetry_ops
 from ._eigensolve import EigensolverStrategy
 
 #: nband 自动策略的展宽余量（ADR-0025 决策 4：QE-like，占据带数 × 1.4 向上取整）。
 DEFAULT_NBAND_SMEARING_FACTOR = 1.4
 
+#: ``xc`` 键 → UPF 泛函标记须含的 token（docs/design/pp-data.md：赝势的生成泛函必须与 XC
+#: 泛函同族，混配会让价电子能量系统性偏移）。标记是 UPF 里的字面量，同一家族有多种写法
+#: （LDA 样本写 ``"LDA"``、H.LDA.UPF 写 ``"PWLDA"``、PBE 样本写 ``"PBE"``），故按 token
+#: 包含判定，不逐文件枚举别名。
+_XC_FUNCTIONAL_TOKENS = {"lda_pz": "LDA", "pbe": "PBE"}
+
+
+def _is_gga(xc):
+    """``xc`` 键是否选 GGA（决定 XC 注入点拿 ``(ρ, g_cart, grid_shape)`` 还是单参 ``ρ``）。"""
+    return xc == "pbe"
+
 
 def _validate_pseudopotential(pseudopotential, config):
-    """赝势与输入的匹配校验（NC / LDA / PP_LOCAL / PP_DIJ / 单物种 / 元素一致），违法即 raise。"""
+    """赝势与输入的匹配校验（NC / 泛函同族 / PP_LOCAL / PP_DIJ / 单物种 / 元素一致），违法即 raise。"""
     header = pseudopotential["header"]
     if header["pseudo_type"] != "NC":
         raise NotImplementedError(
             f"pseudo_type={header['pseudo_type']!r}: reference flow only handles norm-conserving NC"
         )
-    # 泛函标记是 UPF 里的字面量：既有样本写 "LDA"，H.LDA.UPF 写 "PWLDA"（plane-wave LDA，
-    # 同一 LDA/PZ 家族）。本流程只实现 LDA，故按「标记里含 LDA」判定，不逐文件枚举别名。
-    if "LDA" not in header["functional"].upper():
+    # 泛函门按 ``xc`` 匹配（BL-spin-08；pp-data.md「赝势泛函须匹配 XC 泛函」）：LDA 与 PBE
+    # 失配（任一方向）都拒绝，而不是"放宽接受 PBE 赝势"——用 PBE 赝势配 LDA XC 的能量
+    # 系统性偏移，宁可显式报错。
+    token = _XC_FUNCTIONAL_TOKENS[config["xc"]]
+    if token not in header["functional"].upper():
         raise ValueError(
-            f"pseudopotential functional {header['functional']!r} does not match xc={config['xc']!r}"
+            f"pseudopotential functional {header['functional']!r} does not match "
+            f"xc={config['xc']!r} (expected a {token} functional: the pseudopotential's "
+            "generating functional must match the XC functional)"
         )
     if pseudopotential["local"] is None:
         raise ValueError("pseudopotential has no PP_LOCAL section (required by the reference flow)")
@@ -116,17 +137,28 @@ def _resolve_calc_kb(calc_kb, eigensolver):
     return calc_kb_operator if eigensolver is EigensolverStrategy.DENSE else calc_kb_factorization
 
 
-def _resolve_calc_exc_vxc(calc_exc_vxc, nspin):
-    """XC 注入点缺省值随 ``nspin`` 解析（``None`` = 该自旋通道数的默认 LDA 核）。
+def _resolve_calc_exc_vxc(calc_exc_vxc, nspin, xc):
+    """XC 注入点缺省值随 ``xc`` × ``nspin`` 二维解析（``None`` = 该泛函/自旋的默认核）。
 
-    两种核的**输入契约不同**（ADR-0032 决策4）：非极化 :func:`abk.scf.potential.calc_exc_vxc_lda_pz`
-    收 ``(npt,)`` 并返回 ``((npt,), (npt,))``；极性 :func:`abk.scf.potential.calc_exc_vxc_lda_spin`
-    收通道末轴 ``(npt, nspin)`` 并返回 ``((npt,), (npt, nspin))``。``nspin=1`` 的缺省值与既有逐位
-    相同（默认值不变，故既有 SCF 轨迹不动）；显式传入的 callable 原样使用（nspin=2 时须接受
-    通道末轴，否则形状不匹配会立即报错，而不是静默给错物理）。
+    三种缺省核的**输入契约不同**（ADR-0032 决策4）：LDA 核收单参 ``(npt,)`` 密度；GGA 核多收
+    ``g_cart``/``grid_shape``（谱梯度/散度）。``xc`` 键决定参数形状（见 :func:`_is_gga`，
+    驱动按它决定是否把两个 GGA 关键字转发给 :func:`.abk.scf.run_scf._potential._calc_xc_grids`），
+    ``nspin`` 决定通道末轴：
+
+    - ``xc="lda_pz"``：非极化 :func:`abk.scf.potential.calc_exc_vxc_lda_pz`（``(npt,)`` →
+      ``((npt,), (npt,))``）/ 极化 :func:`abk.scf.potential.calc_exc_vxc_lda_spin`
+      （``(npt, nspin)`` → ``((npt,), (npt, nspin))``）。``nspin=1`` 的缺省值与既有逐位相同
+      （默认值不变，故既有 SCF 轨迹不动）。
+    - ``xc="pbe"``：非极化 :func:`abk.scf.potential.calc_exc_vxc_gga_libxc` / 极化
+      :func:`abk.scf.potential.calc_exc_vxc_gga_spin_libxc`（后者 ``nspin=1`` 时逐位退化前者，
+      但驱动按 ``nspin`` 选更窄的核，与非极化路径逐位一致）。
+    - 显式传入的 callable 原样使用（须匹配 ``xc`` 选定的参数形状与 ``nspin`` 的通道末轴，否则
+      形状不匹配会立即报错，而不是静默给错物理）。
     """
     if calc_exc_vxc is not None:
         return calc_exc_vxc
+    if xc == "pbe":
+        return calc_exc_vxc_gga_spin_libxc if nspin == 2 else calc_exc_vxc_gga_libxc
     return calc_exc_vxc_lda_spin if nspin == 2 else calc_exc_vxc_lda_pz
 
 

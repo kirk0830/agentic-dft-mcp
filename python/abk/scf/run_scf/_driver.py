@@ -51,6 +51,7 @@ from ._setup import (
     _check_occupied_bands,
     _check_spin_seeding,
     _check_spin_symmetry,
+    _is_gga,
     _magnetization_structure_factor,
     _resolve_calc_exc_vxc,
     _resolve_calc_kb,
@@ -99,8 +100,13 @@ def run_scf(
     davidson_kernel=davidson,
     calc_forces=calc_forces,
 ):
-    """跑一次 LDA SCF（全 MP k 网格，``kmesh=[1,1,1]`` 即 Γ-only），返回能量与收敛信息
+    """跑一次 SCF（全 MP k 网格，``kmesh=[1,1,1]`` 即 Γ-only），返回能量与收敛信息
     （全部 Hartree / Bohr）。
+
+    XC 后端由输入 ``xc`` 选（BL-spin-08）：``"lda_pz"``（**默认**，LDA-PZ）或 ``"pbe"``
+    （GGA-PBE，opt-in；libxc 求值 + 谱梯度/散度势，见 :mod:`abk.scf.potential`）。GGA 时 XC
+    注入点额外收到 ``g_cart``/``grid_shape``（ADR-0032 决策4 的成对契约），能量/密度/力的装配
+    与 LDA 同一套形状泛化表达式；赝势的泛函须与 ``xc`` 同族（LDA ↔ PBE 失配在 setup 拒绝）。
 
     自旋（ADR-0032，BL-spin-06a/06b）：输入 ``nspin=2`` 时走**共线自旋 SCF**——价密度是通道末轴的
     ``(npt, 2)``（``ρ_up`` / ``ρ_down``），两通道共享唯一 Fermi μ（固定总电子数，磁矩自洽涌现）；
@@ -186,11 +192,15 @@ def run_scf(
             kernel）：``calc_kb`` → ``DENSE`` 用 :func:`abk.scf.kb.calc_kb_operator`（收
             ``volume``，返回 ``ng×ng``），``MATRIX_FREE`` 用
             :func:`abk.scf.hamiltonian.calc_kb_factorization`（不收 ``volume``，返回 ``(P, C)``）；
-            ``calc_exc_vxc`` → ``nspin=1`` 用非极化 ``calc_exc_vxc_lda_pz``（``(npt,) → (exc, vxc)``）、
-            ``nspin=2`` 用极性 ``calc_exc_vxc_lda_spin``（``(npt,nspin) → (exc, vxc(npt,nspin))``，
-            ADR-0032 决策4）；``calc_rho`` → ``nspin=1`` 用 ``calc_rho_from_wfc``、``nspin=2`` 用
+            ``calc_exc_vxc`` → 缺省值按 ``xc`` × ``nspin`` 二维解析（``None`` = 默认 kernel）：
+            ``xc="lda_pz"`` 时 ``nspin=1`` 用非极化 ``calc_exc_vxc_lda_pz``（``(npt,) →
+            (exc, vxc)``）、``nspin=2`` 用极性 ``calc_exc_vxc_lda_spin``（``(npt,nspin) →
+            (exc, vxc(npt,nspin))``，ADR-0032 决策4）；``xc="pbe"`` 时同形分派到
+            ``calc_exc_vxc_gga_libxc`` / ``calc_exc_vxc_gga_spin_libxc``（各多收 ``g_cart`` /
+            ``grid_shape`` 两个关键字，由驱动按 ``xc`` 成对转发，BL-spin-08）；``calc_rho`` →
+            ``nspin=1`` 用 ``calc_rho_from_wfc``、``nspin=2`` 用
             ``calc_rho_from_wfc_spin``（``(nspin,nbands,npt) → (npt,nspin)``）。显式传入的 callable
-            原样使用，签名须匹配当前策略/自旋通道数。``davidson_kernel`` 是矩阵自由策略的
+            原样使用，签名须匹配当前策略/自旋通道数/XC 参数形状。``davidson_kernel`` 是矩阵自由策略的
             ``apply_h → (evals, psi, hpsi, niter, converged)`` 注入点（契约见
             :func:`abk.scf.davidson.davidson`）。
             ``calc_occ_fermi_entropy`` 每步调用一次，收到
@@ -260,18 +270,19 @@ def run_scf(
           内部 ``enumerate_planewaves_at_k``）；``config``：归一化后的输入。
 
     Raises
-        ValueError: 输入不自洽（赝势缺 PP_LOCAL/PP_DIJ、元素与原子符号不符、闭壳层电子数、
-            ``kmesh`` 非法、某个 k 的平面波数少于占据带数、``nspin=2`` 的 ``|m_a| > z_valence``、
-            ``nspin=2`` + ``σ = 0`` 的奇数电子数）。
-        NotImplementedError: 非模守恒 PP、多物种、非 LDA 泛函；``nspin=2`` 且 ``use_symmetry=True``
-            （自旋 + 对称约化组合未验收，见 ADR-0032 决策6）。
+        ValueError: 输入不自洽（赝势缺 PP_LOCAL/PP_DIJ、元素与原子符号不符、赝势泛函与 ``xc``
+            不同族、闭壳层电子数、``kmesh`` 非法、某个 k 的平面波数少于占据带数、``nspin=2``
+            的 ``|m_a| > z_valence``、``nspin=2`` + ``σ = 0`` 的奇数电子数）。
+        NotImplementedError: 非模守恒 PP、多物种、``xc`` 不在 ``SUPPORTED_XC``；``nspin=2`` 且
+            ``use_symmetry=True``（自旋 + 对称约化组合未验收，见 ADR-0032 决策6）。
     """
     # ---- setup（校验在这一边界；产物全部是局部值）---------------------------------------
     config = prepare_input(data)
     # 自旋通道数（输入层已校验 ∈ {1,2}）：注入点缺省值与对称约化的可用性都随它解析（ADR-0032）。
     nspin = config["nspin"]
     _check_spin_symmetry(nspin, use_symmetry)
-    calc_exc_vxc = _resolve_calc_exc_vxc(calc_exc_vxc, nspin)
+    # XC 注入点按 xc × nspin 二维解析（BL-spin-08）：lda_pz → LDA 核、pbe → GGA 核（参数形状不同）。
+    calc_exc_vxc = _resolve_calc_exc_vxc(calc_exc_vxc, nspin, config["xc"])
     calc_rho = _resolve_calc_rho(calc_rho, nspin)
     # 本征策略先校验（非法值立即报错，不静默回退）；KB 注入点的缺省值随策略解析。
     eigensolver = _check_eigensolver(eigensolver)
@@ -290,6 +301,12 @@ def run_scf(
     _check_spin_seeding(nspin, config["initial_magnetization"], z_valence)
     pws, structure_factor, vloc_g, g_norm = _setup_geometry(config, pseudopotential, calc_vloc)
     grid_shape = tuple(pws["grid_shape"])
+    # GGA 注入契约（ADR-0032 决策4 / BL-spin-08）：``g_cart``/``grid_shape`` **成对**转发给
+    # XC 注入点（GGA 谱梯度需要两者），LDA 时都不传——``_call_exc_vxc`` 的成对校验因此保持
+    # 单参调用，既有 LDA 轨迹逐位不变。只在循环外建一次（每步只做引用透传）。
+    xc_grid_kwargs = (
+        {"g_cart": pws["g_cart"], "grid_shape": grid_shape} if _is_gga(config["xc"]) else {}
+    )
     npt = pws["npt"]
     volume = pws["volume"]
     cell_volume_per_point = volume / float(np.prod(grid_shape))
@@ -367,7 +384,7 @@ def run_scf(
                 rho_total_grid_in, pws["g2"], grid_shape, calc_vhartree
             )
             rho_total_grid, exc_grid, vxc_grid = _calc_xc_grids(
-                rho_grid, rho_core_grid, calc_exc_vxc
+                rho_grid, rho_core_grid, calc_exc_vxc, **xc_grid_kwargs
             )
             potential_g = _assemble_potential(vh_g, vxc_grid, vloc_g, grid_shape)
 
