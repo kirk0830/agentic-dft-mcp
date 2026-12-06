@@ -10,7 +10,8 @@ import pytest
 
 from abk.scf import prepare_input, read_input, run_scf
 
-from .conftest import BOHR_PER_ANGSTROM, SI_LATTICE_ANGSTROM, diamond_cell, si_input
+from .conftest import BOHR_PER_ANGSTROM, SI_LATTICE_ANGSTROM, diamond_cell, h_input, si_input
+from .conftest import H_PP_PATH, PP_PATH
 
 
 # --------------------------------------------------------------------------- 输入契约
@@ -53,7 +54,11 @@ def test_run_scf_rejects_out_of_scope_inputs():
         run_scf(si_input(xc="gga_pbe"))
     with pytest.raises(ValueError):  # 元素与赝势不符
         run_scf(si_input(atoms={"symbols": ["C", "C"], "positions": [[0, 0, 0], [0.25, 0.25, 0.25]], "fractional": True}))
-    with pytest.raises(NotImplementedError):  # 多物种
+    # 多物种（ADR-0033 决策1）：``str`` pp_path 只允许单一物种，故本场景现在由**输入边界**
+    # 拒绝（ValueError）——早于 ``_setup.py`` 的入口物种门（NotImplementedError，门未放开，
+    # 本卡不碰；多物种 PP 装载/放行属 MS-03）。归属核实：该断言测的是 ``run_scf`` 调用链，
+    # 但 prepare_input 在 read_upf/入口门之前，故错误类型随输入契约收紧而变。
+    with pytest.raises(ValueError):
         run_scf(si_input(atoms={"symbols": ["Si", "C"], "positions": [[0, 0, 0], [0.25, 0.25, 0.25]], "fractional": True}))
 
 
@@ -147,4 +152,167 @@ def test_read_input_passes_spin_keys(tmp_path):
     config = read_input(path)
     assert config["nspin"] == 2 and config["uks"] is True
     assert np.allclose(config["initial_magnetization"], [0.2, 0.3])
+
+
+# ------------------------------------------------- 多物种输入契约（ADR-0033 决策1/2/3）
+
+#: H+Si 异核体系（输入层用例：H 与 Si 的赝势路径不同即可，不含 SCF 物理）。
+_HSI_SYMBOLS = ["H", "Si"]
+
+
+def hsi_input(**overrides):
+    """H+Si 两原子输入（H 在原点、Si 在 1/4 处；LDA-family 赝势对，ADR-0033 决策9 锚点）。"""
+    atoms = {
+        "symbols": list(_HSI_SYMBOLS),
+        "positions": [[0.0, 0.0, 0.0], [0.25, 0.25, 0.25]],
+        "fractional": True,
+    }
+    return si_input(atoms=atoms, **overrides)
+
+
+def _assert_species_consistent(config):
+    """species_index ↔ species_symbols ↔ symbols 一致性 + dtype/shape 契约。"""
+    index = config["species_index"]
+    assert isinstance(index, np.ndarray) and index.dtype == np.int64
+    assert index.shape == (len(config["symbols"]),)
+    assert config["symbols"] == [config["species_symbols"][i] for i in index]
+    assert len(config["pp_paths"]) == len(config["species_symbols"])
+    assert list(dict.fromkeys(config["symbols"])) == config["species_symbols"]
+
+
+def test_species_single_str_additive_keys():
+    """``str`` pp_path：既有 ``pp_path`` 仍为 str，species 三键为退化值（ADR-0033 决策3）。"""
+    config = prepare_input(si_input())
+    assert isinstance(config["pp_path"], str)
+    assert config["pp_path"] == str(PP_PATH)
+    assert config["species_symbols"] == ["Si"]
+    assert config["pp_paths"] == [str(PP_PATH)]
+    assert np.array_equal(config["species_index"], np.zeros(_NATOM, dtype=np.int64))
+    _assert_species_consistent(config)
+
+    single = prepare_input(h_input())
+    assert single["species_symbols"] == ["H"]
+    assert single["pp_paths"] == [str(H_PP_PATH)]
+    assert np.array_equal(single["species_index"], np.zeros(1, dtype=np.int64))
+    _assert_species_consistent(single)
+
+
+def test_species_nspecies1_existing_keys_bitwise_regression():
+    """nspecies==1 全输出既有 13 键逐位回归（改动前基线快照的硬编码期望）。"""
+    cell = diamond_cell(SI_LATTICE_ANGSTROM)
+    config = prepare_input(si_input())
+    expected = {
+        "cell": cell * BOHR_PER_ANGSTROM,
+        "atom_positions": (np.array([[0.0, 0.0, 0.0], [0.25, 0.25, 0.25]]) @ cell)
+        * BOHR_PER_ANGSTROM,
+        "cell_angstrom": cell,
+        "positions_angstrom": np.array([[0.0, 0.0, 0.0], [0.25, 0.25, 0.25]]),
+    }
+    for key, value in expected.items():
+        assert np.array_equal(config[key], value), key
+    assert config["symbols"] == ["Si", "Si"]
+    assert config["kmesh"] == [1, 1, 1]
+    assert config["cutoff_hartree"] == 8.0
+    assert config["xc"] == "lda_pz"
+    assert config["pp_path"] == str(PP_PATH)
+    assert config["nspin"] == 1 and config["uks"] is False and config["npol"] == 1
+    assert config["initial_magnetization"] is None
+
+    h = prepare_input(h_input())
+    assert h["symbols"] == ["H"]
+    assert h["cutoff_hartree"] == 12.0
+    assert h["pp_path"] == str(H_PP_PATH)
+    assert h["cell_angstrom"].shape == (3, 3) and h["atom_positions"].shape == (1, 3)
+
+
+def test_species_list_multi_positional_mapping():
+    """``list[str]``：位置对应 ``species_symbols``（符号首次出现序，dict.fromkeys 保序）。"""
+    config = prepare_input(hsi_input(pp_path=[str(H_PP_PATH), str(PP_PATH)]))
+    assert config["species_symbols"] == ["H", "Si"]
+    assert config["pp_paths"] == [str(H_PP_PATH), str(PP_PATH)]
+    assert np.array_equal(config["species_index"], np.array([0, 1], dtype=np.int64))
+    assert not isinstance(config["pp_path"], str)  # 多物种 pp_path 键非 str（容器溯源）
+    _assert_species_consistent(config)
+
+    # 首次出现序决定 species 序：symbols=[Si, H, Si] ⇒ species_symbols=[Si, H]。
+    ordered = prepare_input(
+        si_input(
+            atoms={
+                "symbols": ["Si", "H", "Si"],
+                "positions": [[0.0, 0.0, 0.0], [0.25, 0.25, 0.25], [0.5, 0.5, 0.5]],
+                "fractional": True,
+            },
+            pp_path=[str(PP_PATH), str(H_PP_PATH)],
+        )
+    )
+    assert ordered["species_symbols"] == ["Si", "H"]
+    assert ordered["pp_paths"] == [str(PP_PATH), str(H_PP_PATH)]
+    assert np.array_equal(ordered["species_index"], np.array([0, 1, 0], dtype=np.int64))
+    _assert_species_consistent(ordered)
+
+
+def test_species_dict_multi_explicit_mapping():
+    """``{symbol: path}``：显式映射；species 序仍由 symbols 派生，pp_paths 按该序取。"""
+    config = prepare_input(
+        hsi_input(pp_path={"Si": str(PP_PATH), "H": str(H_PP_PATH)})
+    )
+    assert config["species_symbols"] == ["H", "Si"]  # symbols 首现序，非 dict 插入序
+    assert config["pp_paths"] == [str(H_PP_PATH), str(PP_PATH)]
+    assert np.array_equal(config["species_index"], np.array([0, 1], dtype=np.int64))
+    _assert_species_consistent(config)
+
+
+def test_species_list_length_mismatch_raises():
+    with pytest.raises(ValueError):  # 2 物种只给 1 条路径
+        prepare_input(hsi_input(pp_path=[str(H_PP_PATH)]))
+    with pytest.raises(ValueError):  # 1 物种给 2 条路径
+        prepare_input(si_input(pp_path=[str(PP_PATH), str(PP_PATH)]))
+
+
+def test_species_dict_mapping_inconsistency_raises():
+    with pytest.raises(ValueError):  # 缺 Si 键
+        prepare_input(hsi_input(pp_path={"H": str(H_PP_PATH)}))
+    with pytest.raises(ValueError):  # 多余键（symbols 里没有 C）
+        prepare_input(
+            hsi_input(pp_path={"H": str(H_PP_PATH), "Si": str(PP_PATH), "C": str(PP_PATH)})
+        )
+
+
+def test_species_str_but_multiple_symbols_raises():
+    with pytest.raises(ValueError):  # str pp_path 要求单物种
+        prepare_input(hsi_input())
+
+
+@pytest.mark.parametrize("pp_path", [None, 5, True, "", "   ", [], {}, [1], 3.5, {"H": 5}])
+def test_species_rejects_illegal_pp_path(pp_path):
+    with pytest.raises(ValueError):
+        prepare_input(hsi_input(pp_path=pp_path))
+
+
+@pytest.mark.parametrize("symbols", [["SI", "SI"], ["si", "si"], ["Si4", "Si4"], ["", ""], [7, 7]])
+def test_species_rejects_noncanonical_symbols(symbols):
+    """大小写变体 / 价态后缀 / 空 / 非字符串：边界明确 ValueError（不改物理）。"""
+    with pytest.raises(ValueError):
+        prepare_input(si_input(atoms={"symbols": symbols, "positions": [[0, 0, 0], [0, 0, 1]]}))
+
+
+def test_species_symbols_are_stripped_at_boundary():
+    config = prepare_input(
+        si_input(atoms={"symbols": ["Si ", " Si"], "positions": [[0, 0, 0], [0, 0, 1]]})
+    )
+    assert config["symbols"] == ["Si", "Si"]
+    assert config["species_symbols"] == ["Si"]
+    assert config["pp_paths"] == [str(PP_PATH)]
+    _assert_species_consistent(config)
+
+
+def test_read_input_passes_species_keys(tmp_path):
+    payload = hsi_input(pp_path={"H": str(H_PP_PATH), "Si": str(PP_PATH)})
+    payload["cell"] = np.asarray(payload["cell"]).tolist()
+    path = tmp_path / "hsi.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    config = read_input(path)
+    assert config["species_symbols"] == ["H", "Si"]
+    assert config["pp_paths"] == [str(H_PP_PATH), str(PP_PATH)]
+    assert np.array_equal(config["species_index"], np.array([0, 1], dtype=np.int64))
 
