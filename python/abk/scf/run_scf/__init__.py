@@ -59,6 +59,15 @@ XC 泛函的输入改为 ``ρ_total = ρ_val + ρ_core``；**Hartree/Poisson 仍
 效应已吸收进赝势局域项），密度混合与收敛判据、电荷守恒也仍按 ρ_val。ρ_c **不归一化**
 （``4π∫r²ρ_c dr`` 是有效部分芯设计值，见 docs/tasks/wave-0/09-report-nlcc-normalization.md）。
 
+共线自旋（BL-spin-06a，ADR-0032）：输入 ``nspin=2`` 时价密度是通道末轴 ``(npt, 2)``，两通道
+**共享唯一** Fermi 能（固定总电子数，磁矩自洽涌现），每通道的整数占据是 ``degeneracy = 2/nspin``
+（展宽时亦然，kernel 只此一处含简并）；Hartree / ``v_loc`` / KB 自旋无关，两通道的 ``H`` 只差
+``v_xc^σ``，本征问题按 per-(k,spin) 独立求解。密度混合仍是**总价密度**单 α Pulay（mix kernel
+零改），ζ=0 对称流上按 ``ρ_up = ρ_down = ρ_total/2`` 均分还原（磁矩独立 α 混合留 BL-spin-06b）。
+本卡只打通**对称（ζ=0）** 起点：无磁矩播种破对称、无自旋解析力（``forces = None``，BL-spin-07）、
+``nspin=2`` 与 ``use_symmetry=True`` 组合显式拒绝（自旋破时间反演）。返回契约是**加法扩展**：
+``rho_grid`` 仍是总价密度，另给 ``rho_spin`` 与 ``total_moment``（``nspin=1`` 分别为 ``None`` / 0）。
+
 能量零点（wave-2/09）：局域势的长程 ``−Z/r`` 尾巴在 :func:`calc_vloc` 里解析扣除（小 ``G`` 分量
 不再被截断振荡污染），``V_loc(G=0)`` 平均值保留进哈密顿量，离子-离子项由
 :func:`abk.scf.ewald.calc_ewald_energy` 计入。三者缺一都会让总能含一个只依赖几何的常数。
@@ -121,7 +130,7 @@ from ..symmetry import (
 )
 from ._convergence import _calc_drho, _check_convergence, _mix_density
 from ._dense import _calc_hamiltonian, _calc_potential_matrix, _solve_k_point_local
-from ._density import _calc_rho_from_bands
+from ._density import _assemble_band_wfc, _calc_rho_from_bands, _split_density_equally
 from ._driver import run_scf
 from ._eigensolve import EigensolverStrategy, _check_eigensolver, _solve_eigenvalues
 from ._energy import (
@@ -150,6 +159,8 @@ from ._matrixfree import (
 from ._occupation import (
     _calc_occupation,
     _calc_occupation_smearing,
+    _channel_indices,
+    _channel_view,
     _occupied_bands,
     _pad_spectra,
 )
@@ -160,7 +171,10 @@ from ._setup import (
     _calc_number_of_bands,
     _check_number_of_bands,
     _check_occupied_bands,
+    _check_spin_symmetry,
+    _resolve_calc_exc_vxc,
     _resolve_calc_kb,
+    _resolve_calc_rho,
     _setup_core_density,
     _setup_ewald,
     _setup_geometry,

@@ -5,7 +5,8 @@
 module-scope 夹具 ``si_pseudopotential`` / ``si_planewaves`` / ``si_scf``），scope 与原单文件一致
 （module）。测试本体见 :mod:`test_planewave_fft` / :mod:`test_potential_kernels` /
 :mod:`test_kb_multiatom` / :mod:`test_mix_diagonalize` / :mod:`test_input_contract` /
-:mod:`test_scf_flow` / :mod:`test_nlcc` / :mod:`test_driver_steps`；期望值来源与自洽性记录见包
+:mod:`test_scf_flow` / :mod:`test_nlcc` / :mod:`test_driver_steps` / :mod:`test_spin_eigen` /
+:mod:`test_spin_driver`；期望值来源与自洽性记录见包
 docstring。不在本文件承载任何测试断言。
 
 运行（abk-py 环境）：

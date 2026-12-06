@@ -9,12 +9,17 @@ from __future__ import annotations
 
 import numpy as np
 
-from ..density import calc_rho_from_atomic, calc_rho_from_core
+from ..density import (
+    calc_rho_from_atomic,
+    calc_rho_from_core,
+    calc_rho_from_wfc,
+    calc_rho_from_wfc_spin,
+)
 from ..hamiltonian import calc_kb_factorization
 from ..kb import calc_kb_operator
 from ..kpoints import enumerate_kpoints
 from ..planewave import enumerate_planewaves, enumerate_planewaves_at_k, fft_g_to_grid
-from ..potential import calc_structure_factor
+from ..potential import calc_exc_vxc_lda_pz, calc_exc_vxc_lda_spin, calc_structure_factor
 from ..symmetry import calc_ir_kpoints, calc_symmetry_ops
 from ._eigensolve import EigensolverStrategy
 
@@ -107,6 +112,60 @@ def _resolve_calc_kb(calc_kb, eigensolver):
     if calc_kb is not None:
         return calc_kb
     return calc_kb_operator if eigensolver is EigensolverStrategy.DENSE else calc_kb_factorization
+
+
+def _resolve_calc_exc_vxc(calc_exc_vxc, nspin):
+    """XC 注入点缺省值随 ``nspin`` 解析（``None`` = 该自旋通道数的默认 LDA 核）。
+
+    两种核的**输入契约不同**（ADR-0032 决策4）：非极化 :func:`abk.scf.potential.calc_exc_vxc_lda_pz`
+    收 ``(npt,)`` 并返回 ``((npt,), (npt,))``；极性 :func:`abk.scf.potential.calc_exc_vxc_lda_spin`
+    收通道末轴 ``(npt, nspin)`` 并返回 ``((npt,), (npt, nspin))``。``nspin=1`` 的缺省值与既有逐位
+    相同（默认值不变，故既有 SCF 轨迹不动）；显式传入的 callable 原样使用（nspin=2 时须接受
+    通道末轴，否则形状不匹配会立即报错，而不是静默给错物理）。
+    """
+    if calc_exc_vxc is not None:
+        return calc_exc_vxc
+    return calc_exc_vxc_lda_spin if nspin == 2 else calc_exc_vxc_lda_pz
+
+
+def _resolve_calc_rho(calc_rho, nspin):
+    """密度注入点缺省值随 ``nspin`` 解析（``None`` = 该自旋通道数的默认 kernel）。
+
+    ``nspin=1`` 是逐 k ``(nbands, npt) → (npt,)`` 的 :func:`abk.scf.density.calc_rho_from_wfc`（既有
+    契约逐位不变）；``nspin=2`` 是 :func:`abk.scf.density.calc_rho_from_wfc_spin`，逐 k 收到
+    ``(nspin, nbands, npt)`` 并返回通道末轴 ``(npt, nspin)``（ADR-0032 决策2）。
+    """
+    if calc_rho is not None:
+        return calc_rho
+    return calc_rho_from_wfc_spin if nspin == 2 else calc_rho_from_wfc
+
+
+def _check_spin_symmetry(nspin, use_symmetry):
+    """自旋 × 对称约化的组合未验收（ADR-0032 决策6）：``nspin=2`` 时拒绝 ``use_symmetry=True``。
+
+    自旋极化破时间反演，对称约化需 ``time_reversal=False`` 接线，而自旋+对称组合的物理正确性
+    尚无 ADR 覆盖（留后续卡）。此处**显式拒绝**，而不是静默走一条未验收的路径。
+    """
+    if nspin == 2 and use_symmetry:
+        raise NotImplementedError(
+            "nspin=2 with use_symmetry=True is not supported yet (spin polarization breaks "
+            "time-reversal symmetry; ADR-0032). Run the spin SCF with use_symmetry=False"
+        )
+
+
+def _check_spin_seeding(nspin, initial_magnetization):
+    """初始磁矩播种未验收（BL-spin-06a 只支持对称 ζ=0）：``nspin=2`` 时拒绝非 ``None`` 的播种。
+
+    磁矩播种破对称（``ρ_up ≠ ρ_down`` 起点）属 BL-spin-06b；06a 只打通 ζ=0 对称自旋流。此处
+    **显式拒绝**，而不是静默丢弃入参、走一条 ζ=0 的对称解（不静默给错物理）。``None``（省略 /
+    ``nspin=1``）时正常。``nspin=1`` 的非零磁矩已由输入层拒绝（BL-spin-03），此门只管 ``nspin=2``。
+    """
+    if nspin == 2 and initial_magnetization is not None:
+        raise NotImplementedError(
+            "nspin=2 with initial_magnetization is not supported yet (magnetization seeding "
+            "breaks the ζ=0 symmetry; BL-spin-06b). BL-spin-06a only supports the symmetric "
+            "ζ=0 spin SCF: use initial_magnetization=None (or omit it)"
+        )
 
 
 def _setup_kb_data(k_bases, pseudopotential, positions, mesh, volume, calc_kb, eigensolver):

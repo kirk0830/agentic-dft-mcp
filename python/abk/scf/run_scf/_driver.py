@@ -16,7 +16,6 @@ import numpy as np
 
 from abk.io import read_upf
 
-from ..density import calc_rho_from_wfc
 from ..davidson import davidson
 from ..ewald import calc_ewald_energy
 from ..forces import calc_forces
@@ -24,9 +23,9 @@ from ..input import prepare_input
 from ..linear_algebra import diagonalize
 from ..mixing import mix_rho
 from ..occupation import calc_occ_fermi_entropy
-from ..potential import calc_exc_vxc_lda_pz, calc_vhartree, calc_vloc
+from ..potential import calc_vhartree, calc_vloc
 from ._convergence import _calc_drho, _check_convergence, _mix_density
-from ._density import _calc_rho_from_bands
+from ._density import _calc_rho_from_bands, _split_density_equally
 from ._eigensolve import EigensolverStrategy, _check_eigensolver, _solve_eigenvalues
 from ._energy import (
     _calc_band_energy,
@@ -45,7 +44,11 @@ from ._setup import (
     _calc_number_of_bands,
     _check_number_of_bands,
     _check_occupied_bands,
+    _check_spin_seeding,
+    _check_spin_symmetry,
+    _resolve_calc_exc_vxc,
     _resolve_calc_kb,
+    _resolve_calc_rho,
     _setup_core_density,
     _setup_ewald,
     _setup_geometry,
@@ -78,9 +81,9 @@ def run_scf(
     nband=None,
     nband_smearing_factor=DEFAULT_NBAND_SMEARING_FACTOR,
     calc_vhartree=calc_vhartree,
-    calc_exc_vxc=calc_exc_vxc_lda_pz,
+    calc_exc_vxc=None,
     calc_kb=None,
-    calc_rho=calc_rho_from_wfc,
+    calc_rho=None,
     calc_ewald=calc_ewald_energy,
     calc_occ_fermi_entropy=calc_occ_fermi_entropy,
     mix=mix_rho,
@@ -91,9 +94,21 @@ def run_scf(
     """跑一次 LDA SCF（全 MP k 网格，``kmesh=[1,1,1]`` 即 Γ-only），返回能量与收敛信息
     （全部 Hartree / Bohr）。
 
+    自旋（ADR-0032，BL-spin-06a）：输入 ``nspin=2`` 时走**共线自旋 SCF**——价密度是通道末轴的
+    ``(npt, 2)``（``ρ_up`` / ``ρ_down``），两通道共享唯一 Fermi μ（固定总电子数，磁矩自洽涌现）；
+    ``Hartree``/``v_loc``/``KB`` 自旋无关（ADR-0008），两通道的 ``H`` 只差 ``v_xc^σ``。本卡只打通
+    **对称（ζ=0）** 流：初始密度按通道均分（磁矩播种破对称属 BL-spin-06b），混合走**总密度**
+    单 α 后均分还原。``nspin=2`` 且给出非零 ``initial_magnetization`` 时**显式拒绝**
+    （``NotImplementedError``，播种留 BL-spin-06b，不静默丢弃入参走 ζ=0 对称解）；
+    ``nspin=2`` 时 ``use_symmetry=True`` 与解析力均未验收（见下）。
+    ``nspin=1``（默认）的整条路径**逐位不变**（形状即分派，与引入自旋前同一表达式）。
+
     Args
         data: 原始输入 dict（Angstrom 输入，契约见 :mod:`abk.scf.input`）；内部按 RULES §5
-            在边界换算到 Bohr。``kmesh`` 是完整 MP 网格尺寸（无对称性约化）。
+            在边界换算到 Bohr。``kmesh`` 是完整 MP 网格尺寸（无对称性约化）。自旋键 ``nspin``
+            （∈ {1, 2}，缺省 1）与 ``initial_magnetization`` 由输入层校验（BL-spin-03）。
+            ``nspin=2`` 的 ``initial_magnetization`` **播种未验收**（属 BL-spin-06b）：本驱动只接受
+            ``None``（省略），非 ``None`` 时显式 ``NotImplementedError``（不静默走 ζ=0 对称解）。
         max_iter: 最大 SCF 迭代数。
         tol_drho: 密度残差收敛阈值（``drho`` 定义见下）。
         tol_energy: 总能量变化收敛阈值（Hartree）。
@@ -117,7 +132,8 @@ def run_scf(
             2×2×2 残力来源里，局域/NLCC/Ewald 三项都靠这一步），但**非局域力的 k 求和不协变**
             （``F(R^{-T}k) = M_R F(k)``，"代表点 × 轨道大小"丢掉了轨道内的群平均，理想位会出
             3.5 eV/Å 的假力），那一步只能靠力投影修掉——投影后理想位严格为 0。代价是每步多
-            两次 FFT。
+            两次 FFT。``nspin=2`` 时该组合**未验收**（自旋极化破时间反演，ADR-0032 决策6），
+            直接 ``NotImplementedError``（不静默走未验收路径）。
         symprec: 只用于 ``use_symmetry=True``：spglib 的空间群探测容差，**单位同内部长度**
             （Bohr；1e-5 Bohr 比 spglib 默认的 1e-5 Å 更严，理想结构远在容差内）。
         n_workers: k 并行的 worker 数（wave-2/19）。``1``（默认）= 当前进程串行跑 k 循环，
@@ -150,20 +166,26 @@ def run_scf(
             calc_occ_fermi_entropy / mix / diagonalize_kernel / davidson_kernel / calc_forces:
             **ML 注入点**与测试替换点（callable，契约见各 kernel docstring）。``calc_kb`` 与
             ``calc_rho`` 现在**逐 k 调用**（``calc_kb`` 收到该 k 的 ``G+k``，``calc_rho`` 收到
-            该 k 的波函数），k 权重与 k 求和留在驱动里，注入点的签名不变。``calc_kb`` 的**缺省值
-            按策略解析**（``None`` → ``DENSE`` 用 :func:`abk.scf.kb.calc_kb_operator`（收
+            该 k 的波函数），k 权重与 k 求和留在驱动里，注入点的签名不变。``calc_kb``、
+            ``calc_exc_vxc`` 与 ``calc_rho`` 的**缺省值按 nspin / 策略解析**（``None`` = 默认
+            kernel）：``calc_kb`` → ``DENSE`` 用 :func:`abk.scf.kb.calc_kb_operator`（收
             ``volume``，返回 ``ng×ng``），``MATRIX_FREE`` 用
-            :func:`abk.scf.hamiltonian.calc_kb_factorization`（不收 ``volume``，返回 ``(P, C)``）
-            ——两个 kernel 的契约不同，故不能共用一个缺省值）；显式传入的 callable 原样使用，
-            签名须匹配当前策略。``davidson_kernel`` 是矩阵自由策略的 ``apply_h → (evals, psi,
-            hpsi, niter, converged)`` 注入点（契约见 :func:`abk.scf.davidson.davidson`）。
+            :func:`abk.scf.hamiltonian.calc_kb_factorization`（不收 ``volume``，返回 ``(P, C)``）；
+            ``calc_exc_vxc`` → ``nspin=1`` 用非极化 ``calc_exc_vxc_lda_pz``（``(npt,) → (exc, vxc)``）、
+            ``nspin=2`` 用极性 ``calc_exc_vxc_lda_spin``（``(npt,nspin) → (exc, vxc(npt,nspin))``，
+            ADR-0032 决策4）；``calc_rho`` → ``nspin=1`` 用 ``calc_rho_from_wfc``、``nspin=2`` 用
+            ``calc_rho_from_wfc_spin``（``(nspin,nbands,npt) → (npt,nspin)``）。显式传入的 callable
+            原样使用，签名须匹配当前策略/自旋通道数。``davidson_kernel`` 是矩阵自由策略的
+            ``apply_h → (evals, psi, hpsi, niter, converged)`` 注入点（契约见
+            :func:`abk.scf.davidson.davidson`）。
             ``calc_occ_fermi_entropy`` 每步调用一次，收到
-            **规整张量**（ADR-0025）：本征值 ``(1, nk, nbands)``（各 k 不同 ``ng`` 已 pad 到最大
-            ``ng``，无效位填 ``nan``）、``kweights``、以及标出真实本征值的 ``valid_bands`` 掩码；
-            返回的占据与谱同形、未乘 k 权重（驱动按 ``ng`` 切回每 k 一维数组再乘 ``w_k``）。
+            **规整张量**（ADR-0025）：本征值 ``(nspin, nk, nbands)``（各 k 不同 ``ng`` 已 pad 到最大
+            ``ng``，无效位填 ``nan``）、``nspin``、``kweights``、以及标出真实本征值的 ``valid_bands``
+            掩码；返回的占据与谱同形、未乘 k 权重（驱动按 ``ng`` 切回每 k 一维数组再乘 ``w_k``）。
             ``calc_forces`` 在收敛
             后调用一次（契约见 :func:`abk.scf.forces.calc_forces`：19 个独立数组参数，返回
-            (natom, 3) Hartree / Bohr）。
+            (natom, 3) Hartree / Bohr）；``nspin=2`` 时**不调用**（自旋力是 BL-spin-07，返回
+            ``forces=None``，不静默给出单通道力的错物理）。
 
     Returns
         dict：
@@ -190,6 +212,8 @@ def run_scf(
           ``occupation``：占据数——无展宽时只有占据带前缀（``[2, 2, ...]``，长度 = 占据带数），
           展宽时为**该 k 谱上**的分数占据（长度 = 该 k 的 ``evals`` 长度）；``nk == 1`` 时是一维
           数组，多 k 时是每 k 一个数组（``Σ_k w_k Σ_n occupation_nk = n_electrons``）。
+          ``nspin=2`` 时两者多一层自旋轴（``[ispin]``，通道末值语义同 :mod:`._result`）：
+          单 k 是逐通道一维数组的列表，多 k 是 ``[ispin][ik]``。
         - ``kpoints``：k 点枚举结果。``use_symmetry=False``（默认）时是
           :func:`enumerate_kpoints` 的输出（``kmesh`` / ``nk`` / ``k_fractional`` / ``k_cart`` /
           ``weights``）；``use_symmetry=True`` 时是 :func:`abk.scf.symmetry.calc_ir_kpoints` 的输出
@@ -201,10 +225,16 @@ def run_scf(
           的显式位置导数（缺隐式项相消）。σ > 0 时它对应 Mermin 自由能 ``F`` 的导数（AIMD 用的力）。
           ``use_symmetry=True`` 时它已投到空间群的不变子空间（``calc_symmetrized_forces``）：
           这是 ir-k 路径的**必需组成部分**（否则非局域力的 k 求和口径不协变），投影后满足
-          ``M_g^T F_{g(a)} = F_a``，理想位严格为 0。
+          ``M_g^T F_{g(a)} = F_a``，理想位严格为 0。``nspin=2`` 时是 ``None``（自旋解析力属
+          BL-spin-07，本卡不给单通道力的错物理）。
         - ``rho_grid``：(npt,) 收敛的**价**密度网格（Bohr⁻³，``use_symmetry=True`` 时已对称化），
           ``Σ_r ρ·Ω/npt = n_electrons``。``E_H``/``E_xc`` 由它的 G 空间表示给出，故对照两条路径
-          的"密度是否同一个"直接比它即可（wave-2/18 的 ir-vs-full-grid 验收）。
+          的"密度是否同一个"直接比它即可（wave-2/18 的 ir-vs-full-grid 验收）。``nspin=2`` 时它
+          仍是**总价密度** ``ρ_up + ρ_down``（向后兼容，ase/stress 透传不感知）。
+        - ``rho_spin``：``nspin=2`` 时是通道末轴的 ``(npt, nspin)`` 价密度（``[..., 0] = ρ_up``、
+          ``[..., 1] = ρ_down``，ADR-0032 决策2）；``nspin=1`` 时是 ``None``（无自旋分量）。
+        - ``total_moment``：总磁矩 ``∫(ρ_up − ρ_down)dr``（单位 μ_B，``Ω/npt`` 体积权重）；
+          ``nspin=1`` 时恒为 ``0.0``。ζ=0（对称）解上它约为 0。
         - ``drho_history`` / ``energy_history``：逐迭代残差与内部能 ``E``。
         - ``n_iterations`` / ``converged`` / ``charge``（∫ρdr，应等于价电子数）。
         - ``pws``：**Γ 球**与 FFT 网格的枚举结果（网格与 k 无关；各 k 的球见 ``kpoints`` 与
@@ -213,10 +243,17 @@ def run_scf(
     Raises
         ValueError: 输入不自洽（赝势缺 PP_LOCAL/PP_DIJ、元素与原子符号不符、开壳层电子数、
             ``kmesh`` 非法、某个 k 的平面波数少于占据带数）。
-        NotImplementedError: 非模守恒 PP、多物种、非 LDA 泛函。
+        NotImplementedError: 非模守恒 PP、多物种、非 LDA 泛函；``nspin=2`` 且 ``use_symmetry=True``
+            或给出 ``initial_magnetization``（播种属 BL-spin-06b，见 ADR-0032）。
     """
     # ---- setup（校验在这一边界；产物全部是局部值）---------------------------------------
     config = prepare_input(data)
+    # 自旋通道数（输入层已校验 ∈ {1,2}）：注入点缺省值与对称约化的可用性都随它解析（ADR-0032）。
+    nspin = config["nspin"]
+    _check_spin_symmetry(nspin, use_symmetry)
+    _check_spin_seeding(nspin, config["initial_magnetization"])
+    calc_exc_vxc = _resolve_calc_exc_vxc(calc_exc_vxc, nspin)
+    calc_rho = _resolve_calc_rho(calc_rho, nspin)
     # 本征策略先校验（非法值立即报错，不静默回退）；KB 注入点的缺省值随策略解析。
     eigensolver = _check_eigensolver(eigensolver)
     calc_kb = _resolve_calc_kb(calc_kb, eigensolver)
@@ -252,6 +289,9 @@ def run_scf(
     rho_grid = _setup_initial_rho(
         structure_factor, mesh, pseudopotential, volume, grid_shape, g_norm
     )
+    # 自旋：ζ=0 对称起点按通道均分（无磁矩播种破对称，留 BL-spin-06b）。
+    if nspin == 2:
+        rho_grid = _split_density_equally(rho_grid, nspin)
     rho_core_grid = _setup_core_density(
         use_nlcc, has_nlcc, g_norm, structure_factor, mesh, pseudopotential, volume, grid_shape, npt
     )
@@ -279,7 +319,11 @@ def run_scf(
 
     try:
         for iteration in range(1, max_iter + 1):
-            rho_g, vh_g = _calc_hartree_potential(rho_grid, pws["g2"], grid_shape, calc_vhartree)
+            # 自旋无关的项（Hartree / v_loc / KB）与总密度混合只看**总**价密度（ADR-0008/0032）。
+            rho_total_grid_in = rho_grid if nspin == 1 else rho_grid.sum(axis=-1)
+            rho_g, vh_g = _calc_hartree_potential(
+                rho_total_grid_in, pws["g2"], grid_shape, calc_vhartree
+            )
             rho_total_grid, exc_grid, vxc_grid = _calc_xc_grids(
                 rho_grid, rho_core_grid, calc_exc_vxc
             )
@@ -307,22 +351,27 @@ def run_scf(
                 smearing_method,
                 weights,
                 calc_occ_fermi_entropy,
+                nspin,
             )
 
             rho_new_grid = _calc_rho_from_bands(
                 k_bases, evecs_all, occupations, number_of_bands, weights, volume, npt,
-                grid_shape, calc_rho,
+                grid_shape, calc_rho, nspin,
             )
             kinetic_energy = _calc_kinetic_energy(
-                k_bases, evecs_all, occupations, number_of_bands, weights
+                k_bases, evecs_all, occupations, number_of_bands, weights, nspin
             )
             nonlocal_energy = _calc_nonlocal_energy(
-                kb_data, evecs_all, occupations, number_of_bands, weights, volume, eigensolver
+                kb_data, evecs_all, occupations, number_of_bands, weights, volume,
+                eigensolver, nspin,
             )
-            band_energy = _calc_band_energy(evals_all, occupations, number_of_bands, weights)
+            band_energy = _calc_band_energy(
+                evals_all, occupations, number_of_bands, weights, nspin
+            )
+            rho_new_total = rho_new_grid if nspin == 1 else rho_new_grid.sum(axis=-1)
             if symmetry_ops is not None:
-                rho_new_grid = _symmetrize_density(
-                    rho_new_grid, symmetry_ops, pws["integer_triples"], grid_shape
+                rho_new_total = _symmetrize_density(
+                    rho_new_total, symmetry_ops, pws["integer_triples"], grid_shape
                 )
 
             energy_terms, total_energy, free_energy = _calc_energy_terms(
@@ -342,7 +391,7 @@ def run_scf(
                 entropy,
                 smearing_sigma,
             )
-            difference = rho_new_grid - rho_grid
+            difference = rho_new_total - rho_total_grid_in
             drho = _calc_drho(difference, cell_volume_per_point, number_of_electrons)
             drho_history.append(drho)
             energy_history.append(total_energy)
@@ -353,10 +402,14 @@ def run_scf(
             previous_energy = free_energy
             if converged:
                 break
+            # 混合走**总**密度（复用现有 mix kernel 零改）：ζ=0 对称流上磁矩恒 0，均分还原无损
+            # （磁矩独立 α 混合留 BL-spin-06b，ADR-0032 决策3）。
             rho_grid, history = _mix_density(
-                rho_new_grid, rho_grid, difference, history, mix_method, mix_alpha,
+                rho_new_total, rho_total_grid_in, difference, history, mix_method, mix_alpha,
                 history_size, mix,
             )
+            if nspin == 2:
+                rho_grid = _split_density_equally(rho_grid, nspin)
     finally:
         _close_k_pool(k_pool)
 
@@ -364,17 +417,30 @@ def run_scf(
         _print_nlcc_disabled()
 
     # ---- 力（wave-2/15）：收敛态的 Hellmann-Feynman 显式位置导数（见 abk.scf.forces）----------
-    forces = _calc_hellmann_feynman_forces(
-        config, positions, volume, pws, grid_shape, rho_new_grid, vxc_grid,
-        pseudopotential, mesh, z_valence, g_norm, use_nlcc, has_nlcc, evecs_all,
-        occupations, number_of_bands, k_bases, kpoints, atom_charges, calc_forces,
-    )
-    if symmetry_ops is not None:
-        forces = _symmetrize_forces(forces, config, positions, symmetry_ops)
+    # nspin=2 的解析力是 BL-spin-07（每通道 v_xc + 磁化密度贡献），本卡不调用力的 kernel、
+    # 返回 ``None``——不静默用单通道输入凑一个错物理的力。
+    if nspin == 1:
+        forces = _calc_hellmann_feynman_forces(
+            config, positions, volume, pws, grid_shape, rho_new_total, vxc_grid,
+            pseudopotential, mesh, z_valence, g_norm, use_nlcc, has_nlcc, evecs_all,
+            occupations, number_of_bands, k_bases, kpoints, atom_charges, calc_forces,
+        )
+        if symmetry_ops is not None:
+            forces = _symmetrize_forces(forces, config, positions, symmetry_ops)
+    else:
+        forces = None
 
-    charge = float(cell_volume_per_point * np.sum(rho_grid))
+    # 返回契约：``rho_grid`` 始终是总价密度（向后兼容），自旋通道另给 ``rho_spin``（ADR-0032 决策6）。
+    rho_grid_total = rho_grid if nspin == 1 else rho_grid.sum(axis=-1)
+    rho_spin = None if nspin == 1 else rho_grid
+    total_moment = (
+        0.0
+        if nspin == 1
+        else float(cell_volume_per_point * np.sum(rho_spin[..., 0] - rho_spin[..., 1]))
+    )
+    charge = float(cell_volume_per_point * np.sum(rho_grid_total))
     return _assemble_result(
         total_energy, free_energy, entropy, fermi_energy, energy_terms, forces, evals_all,
-        occupations, kpoints, drho_history, energy_history, converged, charge, rho_grid,
-        number_of_electrons, pws, config, single_k,
+        occupations, kpoints, drho_history, energy_history, converged, charge, rho_grid_total,
+        number_of_electrons, pws, config, nspin, single_k, rho_spin, total_moment,
     )
