@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import multiprocessing
+from collections.abc import Callable
 
 import numpy as np
 
@@ -70,36 +71,36 @@ from ._symmetry import _symmetrize_density, _symmetrize_forces
 
 
 def run_scf(
-    data,
+    data: dict,
     *,
-    max_iter=100,
-    tol_drho=1e-8,
-    tol_energy=1e-8,
-    mix_method="pulay",
-    mix_alpha=0.4,
-    mix_alpha_spin=None,
-    history_size=8,
-    use_nlcc=True,
-    smearing_sigma=0.0,
-    smearing_method="fermi-dirac",
-    use_symmetry=False,
-    symprec=1e-5,
-    n_workers=1,
-    verbose=False,
-    eigensolver=EigensolverStrategy.MATRIX_FREE,
-    nband=None,
-    nband_smearing_factor=DEFAULT_NBAND_SMEARING_FACTOR,
-    calc_vhartree=calc_vhartree,
-    calc_exc_vxc=None,
-    calc_kb=None,
-    calc_rho=None,
-    calc_ewald=calc_ewald_energy,
-    calc_occ_fermi_entropy=calc_occ_fermi_entropy,
-    mix=mix_rho,
-    diagonalize_kernel=diagonalize,
-    davidson_kernel=davidson,
-    calc_forces=calc_forces,
-):
+    max_iter: int = 100,
+    tol_drho: float = 1e-8,
+    tol_energy: float = 1e-8,
+    mix_method: str = "pulay",
+    mix_alpha: float = 0.4,
+    mix_alpha_spin: float | None = None,
+    history_size: int = 8,
+    use_nlcc: bool = True,
+    smearing_sigma: float = 0.0,
+    smearing_method: str = "fermi-dirac",
+    use_symmetry: bool = False,
+    symprec: float = 1e-5,
+    n_workers: int = 1,
+    verbose: bool = False,
+    eigensolver: EigensolverStrategy = EigensolverStrategy.MATRIX_FREE,
+    nband: int | None = None,
+    nband_smearing_factor: float = DEFAULT_NBAND_SMEARING_FACTOR,
+    calc_vhartree: Callable[..., np.ndarray] = calc_vhartree,
+    calc_exc_vxc: Callable[..., tuple] | None = None,
+    calc_kb: Callable[..., object] | None = None,
+    calc_rho: Callable[..., np.ndarray] | None = None,
+    calc_ewald: Callable[..., float] = calc_ewald_energy,
+    calc_occ_fermi_entropy: Callable[..., tuple] = calc_occ_fermi_entropy,
+    mix: Callable[..., tuple] = mix_rho,
+    diagonalize_kernel: Callable[..., tuple] = diagonalize,
+    davidson_kernel: Callable[..., tuple] = davidson,
+    calc_forces: Callable[..., np.ndarray] = calc_forces,
+) -> dict:
     """跑一次 SCF（全 MP k 网格，``kmesh=[1,1,1]`` 即 Γ-only），返回能量与收敛信息
     （全部 Hartree / Bohr）。
 
@@ -273,8 +274,9 @@ def run_scf(
         ValueError: 输入不自洽（赝势缺 PP_LOCAL/PP_DIJ、元素与原子符号不符、赝势泛函与 ``xc``
             不同族、闭壳层电子数、``kmesh`` 非法、某个 k 的平面波数少于占据带数、``nspin=2``
             的 ``|m_a| > z_valence``、``nspin=2`` + ``σ = 0`` 的奇数电子数）。
-        NotImplementedError: 非模守恒 PP、多物种 SCF 流（PP 装载与逐物种校验已就绪，流的
-            多物种化属 MS-04+）、``xc`` 不在 ``SUPPORTED_XC``；``nspin=2`` 且
+        NotImplementedError: 非模守恒 PP、多物种 SCF 流（PP 装载/逐物种校验/局域势/播种/芯密度
+            已多物种化，流的其余部分——Ewald/电子数 ΣZ 属 MS-05、KB 属 MS-06/07——仍单物种）、
+            ``xc`` 不在 ``SUPPORTED_XC``；``nspin=2`` 且
             ``use_symmetry=True``（自旋 + 对称约化组合未验收，见 ADR-0032 决策6）。
     """
     # ---- setup（校验在这一边界；产物全部是局部值）---------------------------------------
@@ -295,23 +297,28 @@ def run_scf(
     species = [read_upf(path) for path in config["pp_paths"]]
     _validate_species_bag(species, config)
     # 流级单物种守卫（本卡不放开流）：合法多物种输入经装载/校验后在此停下，指向流多物种化
-    # 后续卡（MS-04+），而不是让未就绪的 flow helpers 消费多物种袋。
+    # 后续卡（MS-05 Ewald/电子数 ΣZ + MS-06/07 KB），而不是让仍单物种的 flow 部分（KB/Ewald/
+    # 电子数/力）消费多物种袋；局域势/播种/芯密度的逐物种装配已在后续 helper 就绪。
     if len(species) != 1:
         raise NotImplementedError(
-            "multi-species SCF flow is not supported yet (MS-04+): "
-            f"got {len(species)} species {config['species_symbols']}; "
-            "pseudopotential loading and per-species validation are already in place"
+            "multi-species SCF flow is not supported yet (MS-05..MS-07: Ewald/electron "
+            f"count and KB remain single-species): got {len(species)} species "
+            f"{config['species_symbols']}; pseudopotential loading, per-species validation "
+            "and the local-potential/density/NLCC assembly helpers are already in place"
         )
     pseudopotential = species[0]
     header = pseudopotential["header"]
-    # NLCC 接入 XC（控制开关见 use_nlcc）；赝势无 NLCC 段时 ρ_total ≡ ρ_val（ONCV 分支）。
+    # NLCC 接入 XC（控制开关见 use_nlcc）；此处标量只服务单物种剩余的力/打印路径（MS-08），
+    # 芯密度本身在 _setup_core_density 里按物种逐项判定 has_nlcc_κ（ADR-0033 决策8）。
     has_nlcc = pseudopotential["nlcc"] is not None
 
     positions = config["atom_positions"]
     z_valence = float(header["z_valence"])
     # 播种的物理上限（|m_a| ≤ z_valence）依赖赝势价电子数，故在 header 之后校验。
     _check_spin_seeding(nspin, config["initial_magnetization"], z_valence)
-    pws, structure_factor, vloc_g, g_norm = _setup_geometry(config, pseudopotential, calc_vloc)
+    pws, species_structure_factors, vloc_g, g_norm = _setup_geometry(
+        config, species, config["species_index"], calc_vloc
+    )
     grid_shape = tuple(pws["grid_shape"])
     # GGA 注入契约（ADR-0032 决策4 / BL-spin-08）：``g_cart``/``grid_shape`` **成对**转发给
     # XC 注入点（GGA 谱梯度需要两者），LDA 时都不传——``_call_exc_vxc`` 的成对校验因此保持
@@ -339,7 +346,7 @@ def run_scf(
     if eigensolver is EigensolverStrategy.MATRIX_FREE:
         _check_number_of_bands(request_nband, k_bases, number_of_occupied, kpoints)
     rho_grid = _setup_initial_rho(
-        structure_factor, mesh, pseudopotential, volume, grid_shape, g_norm
+        species_structure_factors, species, volume, grid_shape, g_norm
     )
     if nspin == 2:
         # 初始磁矩播种破对称（BL-spin-06b，ADR-0032 决策1a）：ρ_mag = F(G)·S_m(G)/Ω 与总密度同
@@ -357,7 +364,7 @@ def run_scf(
             )
             rho_grid = _split_density_by_magnetization(rho_grid, magnetization_grid, nspin)
     rho_core_grid = _setup_core_density(
-        use_nlcc, has_nlcc, g_norm, structure_factor, mesh, pseudopotential, volume, grid_shape, npt
+        use_nlcc, g_norm, species_structure_factors, species, volume, grid_shape, npt
     )
 
     # ---- 循环代际量（全部是驱动局部值，经显式入参/返回值在步骤间传递）---------------------

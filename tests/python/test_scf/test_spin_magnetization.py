@@ -99,7 +99,7 @@ def _seeded_spin_density(data):
     structure_factor = calc_structure_factor(pws["g_cart"], positions)
     z_valence = float(pseudopotential["header"]["z_valence"])
     total = _setup_initial_rho(
-        structure_factor, mesh, pseudopotential, pws["volume"], pws["grid_shape"], g_norm
+        [structure_factor], [pseudopotential], pws["volume"], pws["grid_shape"], g_norm
     )
     factors = _magnetization_structure_factor(
         pws["g_cart"], positions, config["initial_magnetization"], z_valence

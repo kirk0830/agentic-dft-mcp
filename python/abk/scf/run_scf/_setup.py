@@ -7,6 +7,8 @@ k 点（全 MP 网格或 ir-k）、各 k 的球与 KB 矩阵、Ewald 能、初�
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import numpy as np
 
 from ..density import (
@@ -88,25 +90,100 @@ def _validate_species_bag(species, config):
         _validate_pp_content(pp, config["xc"])
 
 
-def _setup_geometry(config, pseudopotential, calc_vloc):
-    """平面波球 + FFT 网格、结构因子、局域势 ``V_loc(G)``、``|G|``（几何与赝势决定，循环外一次）。"""
+def _species_structure_factors(
+    g_cart: np.ndarray,
+    atom_positions: np.ndarray,
+    species: list[dict],
+    species_index: np.ndarray,
+) -> list[np.ndarray]:
+    """逐物种结构因子 ``S_κ(G) = Σ_{a∈κ} e^{-iG·R_a}``（驱动层逐物种求和的收敛点，ADR-0033 决策3/4）。
+
+    ``mask_κ`` 由**边界派生**的 ``species_index`` 生成（``species_index == κ``，禁用户手写，
+    决策1），复用 MS-02 的加权重载（该物种 1、其余 0）。选 ``weights=mask_κ`` 而非
+    ``positions[mask_κ]``：省掉逐物种位置拷贝，且 ``G = 0`` 处 ``S_κ(0) = natom_κ`` 精确成立；
+    两者 ``nspecies == 1`` 都逐位等于单位权重 ``S(G)``（乘 1.0 精确，MS-02 已验）。
+    ``S_κ`` 只在 :func:`_setup_geometry` 里算一次，供 ``V_loc``/播种/芯密度共用（DRY）。
+
+    Args
+        g_cart: ``(npt, 3)`` 倒格矢（Bohr⁻¹）。
+        atom_positions: ``(natom, 3)`` 笛卡尔坐标（Bohr）。
+        species: ``list[dict]`` PP 数据袋（``read_upf`` 原样）；袋序即 ``species_index`` 的取值域。
+        species_index: ``(natom,)`` 原子 → 物种下标（输入层派生，ADR-0033 决策1）。
+
+    Returns
+        ``list[np.ndarray]``：第 ``κ`` 项是 ``(npt,)`` complex128 的 ``S_κ(G)``。
+    """
+    index = np.asarray(species_index)
+    return [
+        calc_structure_factor(
+            g_cart, atom_positions, weights=(index == kappa).astype(np.float64)
+        )
+        for kappa in range(len(species))
+    ]
+
+
+def _vloc_from_species(
+    g_cart: np.ndarray,
+    species_structure_factors: list[np.ndarray],
+    species: list[dict],
+    volume: float,
+    calc_vloc: Callable[..., np.ndarray],
+) -> np.ndarray:
+    """局域赝势的逐物种求和 ``V_loc(G) = Σ_κ calc_vloc(S_κ, mesh_κ, local_κ, Z_κ)``。
+
+    数值 kernel :func:`abk.scf.potential.calc_vloc` **零改**（ADR-0033 决策3）：每个物种用它
+    自己的径向网格/局域表/价电子数算一次，再在驱动层累加。``G = 0`` 处
+    ``V_loc(0) = Σ_κ (4π/Ω)·form_factor_κ(0)·natom_κ`` 由求和自然涌现——每物种各加一次，
+    不对全原子结构因子重复乘，故 ``G = 0``/对角项不会被物种循环放大 ``nspecies`` 倍。
+
+    Args
+        g_cart: ``(npt, 3)`` 倒格矢（Bohr⁻¹）。
+        species_structure_factors: ``[S_κ]``，``(npt,)`` complex128（:func:`_species_structure_factors`）。
+        species: ``list[dict]`` PP 数据袋（袋序与 ``species_structure_factors`` 对齐）。
+        volume: 晶胞体积（Bohr³）。
+        calc_vloc: 局域势 kernel（注入点，默认 :func:`abk.scf.potential.calc_vloc`）。
+
+    Returns
+        ``(npt,)`` complex128 的 ``V_loc(G)``（Hartree）。
+    """
+    points = np.asarray(g_cart, dtype=np.float64)
+    vloc_g = np.zeros(points.shape[0], dtype=np.complex128)
+    for factor, pseudopotential in zip(species_structure_factors, species):
+        mesh = pseudopotential["mesh"]
+        vloc_g += calc_vloc(
+            points,
+            factor,
+            mesh["r"],
+            mesh["rab"],
+            pseudopotential["local"],
+            volume,
+            float(pseudopotential["header"]["z_valence"]),
+        )
+    return vloc_g
+
+
+def _setup_geometry(
+    config: dict,
+    species: list[dict],
+    species_index: np.ndarray,
+    calc_vloc: Callable[..., np.ndarray],
+) -> tuple[dict, list[np.ndarray], np.ndarray, np.ndarray]:
+    """平面波球 + FFT 网格、逐物种结构因子 ``S_κ``、局域势 ``V_loc(G)``、``|G|``（循环外一次）。
+
+    多物种：``V_loc`` 经 :func:`_vloc_from_species` 逐物种求和（数值 kernel 零改，ADR-0033
+    决策3）；``S_κ`` 在这里算**一次**并随返回值带出，供初始密度与芯密度复用（同一几何，DRY）。
+    ``nspecies == 1`` 时 ``S_κ`` 逐位等于原单位权重 ``S(G)``、循环恰执行一次且参数/调用序不变
+    ⇒ 全链路逐位退化（决策3 构造性）。
+    """
     pws = enumerate_planewaves(config["cell"], config["cutoff_hartree"])
-    volume = pws["volume"]
-    mesh = pseudopotential["mesh"]
-    positions = config["atom_positions"]
-    structure_factor = calc_structure_factor(pws["g_cart"], positions)
-    z_valence = float(pseudopotential["header"]["z_valence"])
-    vloc_g = calc_vloc(
-        pws["g_cart"],
-        structure_factor,
-        mesh["r"],
-        mesh["rab"],
-        pseudopotential["local"],
-        volume,
-        z_valence,
+    structure_factors = _species_structure_factors(
+        pws["g_cart"], config["atom_positions"], species, species_index
+    )
+    vloc_g = _vloc_from_species(
+        pws["g_cart"], structure_factors, species, pws["volume"], calc_vloc
     )
     g_norm = np.linalg.norm(pws["g_cart"], axis=1)
-    return pws, structure_factor, vloc_g, g_norm
+    return pws, structure_factors, vloc_g, g_norm
 
 
 def _setup_kpoints(config, pws, use_symmetry, symprec):
@@ -348,10 +425,54 @@ def _rho_grid_from_structure_factor(
     return np.real(fft_g_to_grid(rho_g, grid_shape))
 
 
-def _setup_initial_rho(structure_factor, mesh, pseudopotential, volume, grid_shape, g_norm):
-    """初始猜测：原子赝密度叠加（PP_RHOATOM，``4πr²ρ`` 径向约定）→ 实空间 ρ（ζ=0 的**总**密度）。"""
-    return _rho_grid_from_structure_factor(
-        structure_factor, mesh, pseudopotential, volume, grid_shape, g_norm
+def _rho_grid_from_species(
+    g_norm: np.ndarray,
+    species_structure_factors: list[np.ndarray],
+    species: list[dict],
+    volume: float,
+    grid_shape: tuple[int, ...],
+) -> np.ndarray:
+    """初始猜测的总价密度：逐物种赝密度求和 ``ρ(G) = Σ_κ calc_rho_from_atomic(S_κ, rhoatom_κ)`` → 实空间。
+
+    数值 kernel :func:`abk.scf.density.calc_rho_from_atomic` **零改**（ADR-0033 决策3）。倒空间
+    逐物种累加后只做**一次**逆 FFT（FFT 线性；逐物种先各变换一次再相加数值上等价但更贵）。
+    ``G = 0`` 处 ``ρ(0) = Σ_κ z_κ·natom_κ/Ω = ΣZ/Ω``（均匀背景：``radial_sum_κ(0) = z_κ``、
+    ``S_κ(0) = natom_κ``），由求和自然涌现（决策8）；每物种只加一次，故不会被物种循环放大
+    ``nspecies`` 倍。
+
+    Args
+        g_norm: ``(npt,)`` ``|G|``（Bohr⁻¹）。
+        species_structure_factors: ``[S_κ]``，``(npt,)`` complex128。
+        species: ``list[dict]`` PP 数据袋（每项须含 ``rhoatom``，否则 ``ValueError``）。
+        volume: 晶胞体积（Bohr³）。
+        grid_shape: FFT 网格形状（``pws["grid_shape"]``）。
+
+    Returns
+        ``(npt,)`` float64 实空间价密度（Bohr⁻³）。
+    """
+    rho_g = np.zeros(len(np.asarray(g_norm)), dtype=np.complex128)
+    for factor, pseudopotential in zip(species_structure_factors, species):
+        if pseudopotential["rhoatom"] is None:
+            raise ValueError(
+                "pseudopotential has no PP_RHOATOM section (needed for the initial guess)"
+            )
+        mesh = pseudopotential["mesh"]
+        rho_g += calc_rho_from_atomic(
+            g_norm, factor, mesh["r"], mesh["rab"], pseudopotential["rhoatom"], volume
+        )
+    return np.real(fft_g_to_grid(rho_g, grid_shape))
+
+
+def _setup_initial_rho(
+    species_structure_factors: list[np.ndarray],
+    species: list[dict],
+    volume: float,
+    grid_shape: tuple[int, ...],
+    g_norm: np.ndarray,
+) -> np.ndarray:
+    """初始猜测：逐物种原子赝密度叠加（PP_RHOATOM，``4πr²ρ`` 径向约定）→ 实空间 ρ（ζ=0 的**总**密度）。"""
+    return _rho_grid_from_species(
+        g_norm, species_structure_factors, species, volume, grid_shape
     )
 
 
@@ -391,17 +512,65 @@ def _magnetization_structure_factor(g_cart, atom_positions, initial_magnetizatio
     return phases @ zeta
 
 
-def _setup_core_density(
-    use_nlcc, has_nlcc, g_norm, structure_factor, mesh, pseudopotential, volume, grid_shape, npt
-):
-    """NLCC 的芯密度 ρ_c(r)（只依赖几何与赝势，循环外一次；关闭或赝势无 NLCC 段时全零）。
+def _core_grid_from_species(
+    use_nlcc: bool,
+    g_norm: np.ndarray,
+    species_structure_factors: list[np.ndarray],
+    species: list[dict],
+    volume: float,
+    grid_shape: tuple[int, ...],
+    npt: int,
+) -> np.ndarray:
+    """NLCC 芯密度逐物种求和：``ρ_c(G) = Σ_{κ: nlcc_κ≠None} calc_rho_from_core(S_κ, nlcc_κ)`` → 实空间。
 
-    G 空间路线复用 bessel/结构因子机器。ρ_c 短程衰减（无 −Z/r 长尾），FT 收敛良好，不需要
-    长程尾巴扣除。
+    ``has_nlcc_κ`` **逐物种**判定（ADR-0033 决策8）：``nlcc is None`` 的物种（如 H.LDA.UPF）
+    **零贡献**，只有带 ``PP_NLCC`` 的物种（如 Si）加一次。``use_nlcc`` 是总开关，关闭时直接全零
+    （不调用 kernel）；全部物种都无芯段时同样全零。``G = 0`` 处每个有芯物种贡献一次
+    ``N_eff,κ·natom_κ/Ω``。数值 kernel :func:`abk.scf.density.calc_rho_from_core` 零改。
+
+    Args
+        use_nlcc: NLCC 总开关（``run_scf(use_nlcc=...)``）。
+        g_norm: ``(npt,)`` ``|G|``（Bohr⁻¹）。
+        species_structure_factors: ``[S_κ]``，``(npt,)`` complex128。
+        species: ``list[dict]`` PP 数据袋（``nlcc`` 逐物种可 ``None``）。
+        volume: 晶胞体积（Bohr³）。
+        grid_shape: FFT 网格形状。
+        npt: 实空间点数（``prod(grid_shape)``）。
+
+    Returns
+        ``(npt,)`` float64 实空间芯密度（Bohr⁻³）；关闭或无芯物种时全零。
     """
-    if use_nlcc and has_nlcc:
-        rho_core_g = calc_rho_from_core(
-            g_norm, structure_factor, mesh["r"], mesh["rab"], pseudopotential["nlcc"], volume
+    if not use_nlcc:
+        return np.zeros(npt)
+    rho_core_g = np.zeros(len(np.asarray(g_norm)), dtype=np.complex128)
+    has_nlcc = False
+    for factor, pseudopotential in zip(species_structure_factors, species):
+        if pseudopotential["nlcc"] is None:
+            continue
+        has_nlcc = True
+        mesh = pseudopotential["mesh"]
+        rho_core_g += calc_rho_from_core(
+            g_norm, factor, mesh["r"], mesh["rab"], pseudopotential["nlcc"], volume
         )
-        return np.real(fft_g_to_grid(rho_core_g, grid_shape))
-    return np.zeros(npt)
+    if not has_nlcc:
+        return np.zeros(npt)
+    return np.real(fft_g_to_grid(rho_core_g, grid_shape))
+
+
+def _setup_core_density(
+    use_nlcc: bool,
+    g_norm: np.ndarray,
+    species_structure_factors: list[np.ndarray],
+    species: list[dict],
+    volume: float,
+    grid_shape: tuple[int, ...],
+    npt: int,
+) -> np.ndarray:
+    """NLCC 的芯密度 ρ_c(r)（只依赖几何与赝势，循环外一次；开关或全无芯段时全零）。
+
+    逐物种开关在 :func:`_core_grid_from_species` 里判定（``has_nlcc_κ``，ADR-0033 决策8）；
+    ρ_c 短程衰减（无 −Z/r 长尾），FT 收敛良好，不需要长程尾巴扣除。
+    """
+    return _core_grid_from_species(
+        use_nlcc, g_norm, species_structure_factors, species, volume, grid_shape, npt
+    )

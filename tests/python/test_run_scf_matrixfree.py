@@ -221,21 +221,24 @@ def _setup_si(**overrides):
     """Si 的 setup 产物（几何 / k 球 / KB 静态数据 / 初始势），供不跑完整 SCF 的用例复用。"""
     config = prepare_input(si_input(**overrides))
     pseudopotential = read_upf(PP_PATH)
-    pws, structure_factor, vloc_g, g_norm = _setup_geometry(config, pseudopotential, calc_vloc)
+    species = [pseudopotential]
+    pws, species_structure_factors, vloc_g, g_norm = _setup_geometry(
+        config, species, config["species_index"], calc_vloc
+    )
     grid_shape = tuple(pws["grid_shape"])
     volume = pws["volume"]
     mesh = pseudopotential["mesh"]
     kpoints, _ = _setup_kpoints(config, pws, False, 1e-5)
     k_bases = _setup_k_bases(pws, config, kpoints)
-    rho_grid = _setup_initial_rho(structure_factor, mesh, pseudopotential, volume, grid_shape, g_norm)
+    rho_grid = _setup_initial_rho(
+        species_structure_factors, species, volume, grid_shape, g_norm
+    )
     rho_g, vh_g = _calc_hartree_potential(rho_grid, pws["g2"], grid_shape, calc_vhartree)
     rho_core_grid = _setup_core_density(
         True,
-        pseudopotential["nlcc"] is not None,
         g_norm,
-        structure_factor,
-        mesh,
-        pseudopotential,
+        species_structure_factors,
+        species,
         volume,
         grid_shape,
         pws["npt"],

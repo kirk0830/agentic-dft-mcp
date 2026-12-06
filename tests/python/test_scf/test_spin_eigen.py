@@ -95,22 +95,23 @@ def si_setup(si_pseudopotential):
     """Si 金刚石 setup 产物（``cutoff = 3 Ha``）；含两种策略的 KB 静态数据。"""
     config = prepare_input(si_input(cutoff=GOLDEN_CUTOFF_HARTREE))
     pseudopotential = si_pseudopotential
-    pws, structure_factor, vloc_g, g_norm = _setup_geometry(config, pseudopotential, calc_vloc)
+    species = [pseudopotential]
+    pws, species_structure_factors, vloc_g, g_norm = _setup_geometry(
+        config, species, config["species_index"], calc_vloc
+    )
     grid_shape = tuple(pws["grid_shape"])
     volume = pws["volume"]
     mesh = pseudopotential["mesh"]
     kpoints, _ = _setup_kpoints(config, pws, False, 1e-5)
     k_bases = _setup_k_bases(pws, config, kpoints)
     rho_val = _setup_initial_rho(
-        structure_factor, mesh, pseudopotential, volume, grid_shape, g_norm
+        species_structure_factors, species, volume, grid_shape, g_norm
     )
     rho_core = _setup_core_density(
         True,
-        pseudopotential["nlcc"] is not None,
         g_norm,
-        structure_factor,
-        mesh,
-        pseudopotential,
+        species_structure_factors,
+        species,
         volume,
         grid_shape,
         pws["npt"],

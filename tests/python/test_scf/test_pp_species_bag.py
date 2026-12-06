@@ -1,10 +1,11 @@
 """PP 数据袋装配 + 逐物种校验 + 流级单物种守卫（任务卡 backlog/MS-03，ADR-0033 决策1/2/3）。
 
-被测（Python 驱动层，flow helpers 零改）：
+被测（Python 驱动层；MS-03 阶段 flow helpers 零改，MS-04 起改为逐物种求和 helper）：
 
 - ``run_scf._driver``：``species = [read_upf(path) for path in config["pp_paths"]]``（袋序 ==
   ``species_symbols`` 序）→ ``_validate_species_bag`` → 流级守卫 ``len(species) != 1`` ⇒
-  ``NotImplementedError``（SCF 流多物种化属 MS-04+）→ ``pseudopotential = species[0]`` 喂既有流。
+  ``NotImplementedError``（局域势/播种/芯密度已随 MS-04 多物种化；流的其余部分属 MS-05..MS-07）→
+  ``pseudopotential = species[0]`` 喂既有流。
 - ``run_scf._setup``：``_validate_pp_content``（单 PP 内容门：NC / 泛函同族 / PP_LOCAL / PP_DIJ）
   与 ``_validate_species_bag``（长度对齐 + 逐 i 元素匹配 + 逐 PP 内容门）。
 
@@ -173,8 +174,8 @@ def test_single_species_bag_is_one_read_upf_element(monkeypatch):
     """单物种袋恰 1 元素，且喂 flow helpers 的 ``species[0]`` == ``read_upf(pp_path)``。"""
     captured = {}
 
-    def capture_geometry(config, pseudopotential, calc_vloc):
-        captured["pp"] = pseudopotential
+    def capture_geometry(config, species, species_index, calc_vloc):
+        captured["pp"] = species[0]
         raise _CaptureStop
 
     monkeypatch.setattr(driver_module, "_setup_geometry", capture_geometry)
@@ -307,5 +308,5 @@ def test_multi_species_run_scf_hits_the_flow_guard():
     """合法多物种（list / dict pp_path）装载 + 校验通过后，流级守卫 NotImplementedError。"""
     with pytest.raises(NotImplementedError, match="multi-species SCF flow"):
         run_scf(hsi_input(pp_path=[str(H_PP_PATH), str(PP_PATH)]))
-    with pytest.raises(NotImplementedError, match="MS-04"):
+    with pytest.raises(NotImplementedError, match="MS-05"):
         run_scf(hsi_input(pp_path={"H": str(H_PP_PATH), "Si": str(PP_PATH)}))
