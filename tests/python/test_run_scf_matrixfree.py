@@ -266,9 +266,9 @@ def test_setup_kb_data_matrixfree_factorization_reproduces_dense_operator():
     setup = _setup_si()
     arguments = (
         setup["k_bases"],
-        setup["pseudopotential"],
+        [setup["pseudopotential"]],
+        setup["config"]["species_index"],
         setup["config"]["atom_positions"],
-        setup["pseudopotential"]["mesh"],
         setup["volume"],
     )
     dense_kb = _setup_kb_data(
@@ -581,9 +581,9 @@ def test_warm_start_reuses_previous_eigenvectors():
     basis = setup["k_bases"][0]
     kb_entry = _setup_kb_data(
         setup["k_bases"],
-        setup["pseudopotential"],
+        [setup["pseudopotential"]],
+        setup["config"]["species_index"],
         setup["config"]["atom_positions"],
-        setup["pseudopotential"]["mesh"],
         setup["volume"],
         calc_kb_factorization,
         EigensolverStrategy.MATRIX_FREE,

@@ -334,7 +334,9 @@ def run_scf(
     kpoints, symmetry_ops = _setup_kpoints(config, pws, use_symmetry, symprec)
     weights = kpoints["weights"]
     k_bases = _setup_k_bases(pws, config, kpoints)
-    kb_data = _setup_kb_data(k_bases, pseudopotential, positions, mesh, volume, calc_kb, eigensolver)
+    kb_data = _setup_kb_data(
+        k_bases, species, config["species_index"], positions, volume, calc_kb, eigensolver
+    )
     ewald_energy, atom_charges = _setup_ewald(
         config, positions, species, config["species_index"], calc_ewald
     )

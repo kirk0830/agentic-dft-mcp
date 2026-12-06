@@ -101,7 +101,6 @@ def si_setup(si_pseudopotential):
     )
     grid_shape = tuple(pws["grid_shape"])
     volume = pws["volume"]
-    mesh = pseudopotential["mesh"]
     kpoints, _ = _setup_kpoints(config, pws, False, 1e-5)
     k_bases = _setup_k_bases(pws, config, kpoints)
     rho_val = _setup_initial_rho(
@@ -119,7 +118,7 @@ def si_setup(si_pseudopotential):
     positions = config["atom_positions"]
     kb_data = {
         strategy: _setup_kb_data(
-            k_bases, pseudopotential, positions, mesh, volume, calc_kb, strategy
+            k_bases, species, config["species_index"], positions, volume, calc_kb, strategy
         )
         for strategy, calc_kb in (
             (EigensolverStrategy.MATRIX_FREE, calc_kb_factorization),

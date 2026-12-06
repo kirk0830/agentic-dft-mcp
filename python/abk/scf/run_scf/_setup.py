@@ -299,14 +299,90 @@ def _check_spin_seeding(nspin, initial_magnetization, z_valence):
         )
 
 
-def _setup_kb_data(k_bases, pseudopotential, positions, mesh, volume, calc_kb, eigensolver):
+def _kb_factorization_from_species(
+    species: list[dict],
+    species_index: np.ndarray,
+    atom_positions: np.ndarray,
+    gk_cart: np.ndarray,
+    calc_kb_factorization: Callable[..., tuple[np.ndarray, np.ndarray]],
+) -> tuple[np.ndarray, np.ndarray]:
+    """逐物种 KB 矩阵自由分解的拼接：``P = hstack([P_κ])``、``C = blockdiag([C_κ])``（ADR-0033 决策5）。
+
+    每个物种 ``κ`` 只喂**自己**的原子位置 ``positions[species_index == κ]``（kernel 内部的原子
+    编号因此是该物种的局部编号）与自己的 ``betas/dij/mesh``，调一次数值 kernel
+    :func:`abk.scf.hamiltonian.calc_kb_factorization`（**零改**），得到 ``(P_κ, C_κ)``。列序是
+    **物种-major**：物种 ``κ`` 占列 ``[offset_κ, offset_κ + rank_κ)``，``offset_κ = Σ_{κ'<κ} rank_κ'``，
+    P 与 C 用同一偏移（否则 C 块与 P 列错位）。
+
+    ``C`` 的跨物种块恒 0：``H_KB = (1/Ω)·P·C·P†`` 于是恰为 ``Σ_κ (1/Ω)·P_κ·C_κ·P_κ†``——异物种
+    原子永不耦合（``δ_ab`` 语义按物种扩展），故 :func:`abk.scf.hamiltonian.hpsi_kb` 泛型消费
+    ``(ng, R)``/``(R, R)`` 即得正确的多物种 KB 项。``nspecies == 1`` 短路直返单物种结果，
+    逐位退化为直接调用（决策3）。块对角用 ``zeros`` + 逐块放置，不构造跨物种块（内存 O(R²)）。
+
+    Args
+        species: ``list[dict]`` PP 数据袋（袋序即 ``species_index`` 取值域）。
+        species_index: ``(natom,)`` 原子 → 物种下标（输入层派生，ADR-0033 决策1）。
+        atom_positions: ``(natom, 3)`` 笛卡尔坐标（Bohr）；按 mask 取物种子集。
+        gk_cart: ``(ng, 3)`` 球内 ``G + k``（Bohr⁻¹，投影子自变量，所有物种共用）。
+        calc_kb_factorization: 矩阵自由分解 kernel 注入点（默认
+            :func:`abk.scf.hamiltonian.calc_kb_factorization`）。
+
+    Returns
+        ``(P, C)``：``P`` 为 ``(ng, Σ_κ rank_κ)`` complex128，``C`` 为
+        ``(Σ_κ rank_κ, Σ_κ rank_κ)`` float64 块对角（跨物种块恒 0）。
+    """
+    index = np.asarray(species_index)
+    positions = np.asarray(atom_positions)
+    blocks = [
+        calc_kb_factorization(
+            pseudopotential["nonlocal"]["beta"],
+            pseudopotential["nonlocal"]["dij"],
+            positions[index == kappa],
+            gk_cart,
+            pseudopotential["mesh"]["r"],
+            pseudopotential["mesh"]["rab"],
+        )
+        for kappa, pseudopotential in enumerate(species)
+    ]
+    if len(blocks) == 1:
+        return blocks[0]
+    projectors = np.hstack([block[0] for block in blocks])
+    offsets = np.cumsum([0] + [block[1].shape[0] for block in blocks])
+    coupling = np.zeros((offsets[-1], offsets[-1]), dtype=np.float64)
+    for kappa, (_, coupling_kappa) in enumerate(blocks):
+        start, stop = int(offsets[kappa]), int(offsets[kappa + 1])
+        coupling[start:stop, start:stop] = coupling_kappa
+    return projectors, coupling
+
+
+def _setup_kb_data(
+    k_bases: list[dict],
+    species: list[dict],
+    species_index: np.ndarray,
+    positions: np.ndarray,
+    volume: float,
+    calc_kb: Callable[..., object],
+    eigensolver: EigensolverStrategy,
+) -> list[np.ndarray | tuple[np.ndarray, np.ndarray]]:
     """KB 静态数据逐 k 建一次（只依赖几何与赝势，不随密度变）。
 
     投影子的自变量是 ``G+k``，结构因子仍是 ``S(G−G')``（由 KB kernel 内部的逐原子相位涌现，勿
     回退秩 1 形式）。``volume`` 只喂稠密算符（``calc_kb_operator`` 自己乘 ``1/Ω``）；矩阵自由分解
     不乘，``1/Ω`` 留在 :func:`abk.scf.hamiltonian.hpsi_kb` 里乘一次。
+
+    ``MATRIX_FREE`` 逐物种拼接 ``(P, C)``（:func:`_kb_factorization_from_species`，ADR-0033 决策5）；
+    ``DENSE`` 本卡仍是单物种（``species[0]`` 的 ``betas/dij/mesh`` + ``volume``），逐物种稠密
+    ``ng×ng`` 装配属 MS-07，返回类型因此是 ``(P, C)`` 或 ``ng×ng`` 的并集。
     """
-    volume_arguments = (volume,) if eigensolver is EigensolverStrategy.DENSE else ()
+    if eigensolver is EigensolverStrategy.MATRIX_FREE:
+        return [
+            _kb_factorization_from_species(
+                species, species_index, positions, basis["gk_cart"], calc_kb
+            )
+            for basis in k_bases
+        ]
+    pseudopotential = species[0]
+    mesh = pseudopotential["mesh"]
     return [
         calc_kb(
             pseudopotential["nonlocal"]["beta"],
@@ -315,7 +391,7 @@ def _setup_kb_data(k_bases, pseudopotential, positions, mesh, volume, calc_kb, e
             basis["gk_cart"],
             mesh["r"],
             mesh["rab"],
-            *volume_arguments,
+            volume,
         )
         for basis in k_bases
     ]
