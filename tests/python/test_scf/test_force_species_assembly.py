@@ -7,8 +7,9 @@
 - 局域 / NLCC 形状因子逐物种（``calc_vloc(ones, mesh_κ, local_κ, Z_κ)`` /
   ``calc_rho_from_core(ones, mesh_κ, nlcc_κ)``），``calc_forces`` 内按 ``species_index`` 的
   原子子集调 ``calc_force_local``/``calc_force_nlcc`` 并 scatter 回全局行。
-- **KB 项本卡仍单物种**（``species[0]`` 的 ``betas/dij/mesh``，MS-08b 边界）；测试里实际与显式
-  参考都持同一份单物种 KB 输入以隔离局域/NLCC 分项。
+- **KB 项本文件刻意用单物种输入**（``species[0]`` 的 ``betas/dij/mesh``）以隔离局域/NLCC
+  分项；逐物种 KB 力（``betas/dij/mesh`` 多态 + scatter + FD 双契约）在
+  :mod:`test_force_kb_species`（MS-08b）。
 - **Ewald 单次全原子**（逐原子 ``charges``，决策9 抗放大）：多物种 Ewald 分项 == 单物种同
   charges 的一次 kernel 调用，绝不被 ``nspecies`` 放大。
 - ``nspecies == 1``（ndarray 形状因子 / 缺省 ``species_index``）走今日路径，``array_equal``。

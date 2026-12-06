@@ -451,10 +451,10 @@ def calc_forces(
     vxc_grid: np.ndarray | None,
     vloc_form_factor: np.ndarray | list[np.ndarray],
     core_form_factor: np.ndarray | list[np.ndarray | None] | None,
-    betas: list[dict],
-    dij: np.ndarray,
-    mesh_r: np.ndarray,
-    mesh_rab: np.ndarray,
+    betas: list[dict] | list[list[dict]],
+    dij: np.ndarray | list[np.ndarray],
+    mesh_r: np.ndarray | list[np.ndarray],
+    mesh_rab: np.ndarray | list[np.ndarray],
     wfc_bands: list[np.ndarray],
     occupations: list[np.ndarray],
     gk_cart: list[np.ndarray],
@@ -483,29 +483,36 @@ def calc_forces(
         core_form_factor: ``ρ_core`` 的单原子倒空间变换（``calc_rho_from_core``，``S ≡ 1``）。
             ``(npt,)`` 数组 = 单物种；``list``（长度 nspecies）逐项可为 ``None``（无 NLCC 物种，
             其原子行该分项为 0）；整袋无芯可传 ``None``（该分项跳过）。
-        betas / dij: UPF ``nonlocal`` 段。
-        mesh_r / mesh_rab: 赝势径向网格与权重（Bohr）。
+        betas / dij: UPF ``nonlocal`` 段。``list``（长度 nspecies）= 逐物种（每项是该物种自己的
+            ``nonlocal.beta`` / ``dij``，按 ``species_index`` 的原子子集 scatter）；``ndarray``
+            ``dij`` = 单物种（今日路径）。
+        mesh_r / mesh_rab: 赝势径向网格与权重（Bohr）。``list``（长度 nspecies）逐物种，与
+            ``betas``/``dij`` 同一条多态判据（``betas`` 在单物种下也是 ``list[dict]``，故用
+            ``dij``/``mesh`` 的 ``list`` 形态区分逐物种）。
         wfc_bands: 长度 nk 的序列，(nband_i, ng_i) 复（该 k 球内的占据带系数）。
         occupations: 长度 nk 的序列，(nband_i,) 占据数。
         gk_cart: 长度 nk 的序列，(ng_i, 3) 该 k 的 ``G + k``。
         kweights: (nk,) k 点权重。
         charges: (natom,) 每原子价电荷（Ewald 已逐原子，**只调用一次**，不随物种数放大）。
         cutoff_rho_hartree: 电荷密度截断（Hartree），Ewald 项的 ``G_max``。
-        species_index: (natom,) 原子 → 物种下标（keyword-only）；form factor 为逐物种 ``list``
-            时必需。``None`` 或 form factor 为 ``(npt,)`` 数组 ⇒ 今日单物种路径（逐位不变）。
+        species_index: (natom,) 原子 → 物种下标（keyword-only）；form factor 或 KB 输入为逐物种
+            ``list`` 时必需。``None`` 且 form factor 为 ``(npt,)`` 数组、``dij`` 为 ``ndarray``
+            ⇒ 今日单物种路径（逐位不变）。
 
     Returns
         (natom, 3) float64（Hartree / Bohr）。只在自洽处有意义（见模块 docstring）。
 
     Raises
-        ValueError: form factor 给成逐物种 ``list`` 却缺 ``species_index``；或任一非 ``None``
-            芯形状因子却缺 ``vxc_grid``（NLCC 分项会被静默丢掉）。
+        ValueError: form factor 或 ``betas``/``dij``/``mesh`` 给成逐物种 ``list`` 却缺
+            ``species_index``；或任一非 ``None`` 芯形状因子却缺 ``vxc_grid``（NLCC 分项会被
+            静默丢掉）。
     """
     local_per_species = isinstance(vloc_form_factor, (list, tuple))
     core_per_species = isinstance(core_form_factor, (list, tuple))
-    if (local_per_species or core_per_species) and species_index is None:
+    kb_per_species = isinstance(dij, (list, tuple))
+    if (local_per_species or core_per_species or kb_per_species) and species_index is None:
         raise ValueError(
-            "species_index is required when vloc_form_factor/core_form_factor are per-species lists"
+            "species_index is required when form factors or betas/dij/mesh are per-species lists"
         )
     # 先校验契约：有芯密度就必须给 v_xc（否则 NLCC 分项会被静默丢掉）。
     if _requires_vxc(core_form_factor) and vxc_grid is None:
@@ -517,11 +524,22 @@ def calc_forces(
         )
     else:
         forces = calc_force_local(atom_positions, g_cart, density_g, vloc_form_factor, volume)
-    # KB 项本卡保持单物种 ndarray（MS-08b 逐物种），不在物种循环内。
-    forces += calc_force_nonlocal(
-        betas, dij, atom_positions, mesh_r, mesh_rab, volume,
-        wfc_bands, occupations, gk_cart, kweights,
-    )
+    # KB 项逐物种：每物种喂自己的 betas/dij/mesh + 自己的原子子集（原子行相互独立，ADR-0033
+    # 决策3 kernel 零改）；波函数/占据/gk/权重是全局带，原样透传每次调用。
+    if kb_per_species:
+        kb_index = np.asarray(species_index)
+        kb_positions = np.asarray(atom_positions)
+        for kappa in range(len(dij)):
+            mask = kb_index == kappa
+            forces[mask] += calc_force_nonlocal(
+                betas[kappa], dij[kappa], kb_positions[mask], mesh_r[kappa], mesh_rab[kappa],
+                volume, wfc_bands, occupations, gk_cart, kweights,
+            )
+    else:
+        forces += calc_force_nonlocal(
+            betas, dij, atom_positions, mesh_r, mesh_rab, volume,
+            wfc_bands, occupations, gk_cart, kweights,
+        )
     # Ewald 逐原子 charges、全原子一次调用（决策9：逐物种调用会漏跨物种对并放大 nspecies 倍）。
     forces += calc_force_ewald(cell, atom_positions, charges, cutoff_rho_hartree)
     if _requires_vxc(core_form_factor):

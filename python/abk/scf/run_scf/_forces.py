@@ -15,9 +15,8 @@
   单次 kernel 调用的逐带求和即自动 ``Σ_σ``（占据已含 ``degeneracy = 2/nspin``，ζ=0 的双通道
   = 2 × 单通道，退化 ``nspin=1``）。
 
-**多物种（MS-08a）**：局域/NLCC 形状因子逐物种（``S ≡ 1``）生成，``calc_forces`` 按
-``species_index`` scatter；KB 形状因子（``betas/dij/mesh``）本卡仍取 ``species[0]``（逐物种
-KB 力属 MS-08b），Ewald 用逐原子 charges 一次调用（决策9 抗放大）。
+**多物种（MS-08a/MS-08b）**：局域/NLCC/KB 形状因子逐物种（``S ≡ 1``）生成，``calc_forces`` 按
+``species_index`` scatter；Ewald 用逐原子 charges 一次调用（决策9 抗放大）。
 """
 
 from __future__ import annotations
@@ -88,7 +87,7 @@ def _calc_hellmann_feynman_forces(
 
     逐物种生成 ``local``/``NLCC`` 形状因子（各自的 ``mesh``/``local``/``nlcc``/``z_valence``，
     ``S ≡ 1`` 的新循环——**不复用**带 ``S_κ`` 的 ``_vloc_from_species``，那里有零点无法反解）；
-    KB 形状因子本卡仍取 ``species[0]``（MS-08b 边界）。
+    KB 输入（``betas/dij/mesh``）同样逐物种列表，由 ``calc_forces`` 按物种原子子集 scatter。
 
     自旋装配见模块文档：``rho_new_grid`` 给 ``(npt, nspin)`` 时先求总价密度、``vxc_grid``
     取通道平均（只影响 NLCC 芯力），带/占据逐 k 拼接（KB 力自动 ``Σ_σ``）。
@@ -132,8 +131,8 @@ def _calc_hellmann_feynman_forces(
     wfc_bands, band_occupations = _assemble_force_bands(
         evecs_all, occupations, number_of_bands, k_bases, nspin
     )
-    # KB 力（betas/dij/mesh）本卡仍取 species[0]：逐物种 KB 力属 MS-08b（流级守卫在上游挡多物种）。
-    kb_pseudopotential = species[0]
+    # KB 力（betas/dij/mesh）逐物种：``calc_forces`` 按 ``species_index`` 的原子子集 scatter，
+    # 全局带（wfc/occupations/gk/kweights）物种无关，由 ``calc_forces`` 原样透传每次 kernel 调用。
     return calc_forces(
         config["cell"],
         positions,
@@ -144,10 +143,10 @@ def _calc_hellmann_feynman_forces(
         vxc_final_grid,
         vloc_form_factors,
         core_form_factors,
-        kb_pseudopotential["nonlocal"]["beta"],
-        kb_pseudopotential["nonlocal"]["dij"],
-        kb_pseudopotential["mesh"]["r"],
-        kb_pseudopotential["mesh"]["rab"],
+        [pseudopotential["nonlocal"]["beta"] for pseudopotential in species],
+        [pseudopotential["nonlocal"]["dij"] for pseudopotential in species],
+        [pseudopotential["mesh"]["r"] for pseudopotential in species],
+        [pseudopotential["mesh"]["rab"] for pseudopotential in species],
         wfc_bands,
         band_occupations,
         [basis["gk_cart"] for basis in k_bases],
