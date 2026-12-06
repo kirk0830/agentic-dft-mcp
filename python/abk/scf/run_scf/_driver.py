@@ -53,11 +53,11 @@ from ._setup import (
     _check_spin_seeding,
     _check_spin_symmetry,
     _is_gga,
-    _magnetization_structure_factor,
+    _magnetization_factors_from_species,
     _resolve_calc_exc_vxc,
     _resolve_calc_kb,
     _resolve_calc_rho,
-    _rho_grid_from_structure_factor,
+    _rho_grid_from_species,
     _setup_core_density,
     _setup_ewald,
     _setup_geometry,
@@ -112,8 +112,8 @@ def run_scf(
     自旋（ADR-0032，BL-spin-06a/06b）：输入 ``nspin=2`` 时走**共线自旋 SCF**——价密度是通道末轴的
     ``(npt, 2)``（``ρ_up`` / ``ρ_down``），两通道共享唯一 Fermi μ（固定总电子数，磁矩自洽涌现）；
     ``Hartree``/``v_loc``/``KB`` 自旋无关（ADR-0008），两通道的 ``H`` 只差 ``v_xc^σ``。
-    初始磁矩 ``initial_magnetization``（每原子 μ_B）按**加权结构因子**播种破对称
-    （``ρ_σ(G) ∝ Σ_a e^{-iG·R_a}(1 ± m_a/z_valence)/2``，复用 :func:`calc_rho_from_atomic`）：
+    初始磁矩 ``initial_magnetization``（每原子 μ_B）按**逐物种加权结构因子**播种破对称
+    （``ρ_σ(G) ∝ Σ_κ Σ_{a∈κ} e^{-iG·R_a}(1 ± m_a/Z_κ(a))/2``，复用 :func:`calc_rho_from_atomic`）：
     无播种（``None`` 或全零）时起点是 ζ=0 对称解（``ρ_up = ρ_down = ρ_total/2``，逐位退化
     ``nspin=1`` 的轨迹）；非零播种则从偏离对称的密度出发，收敛到磁矩自洽的极小。
     混合分**两路**（ADR-0032 决策3）：总密度 ``ρ_total = ρ_up + ρ_down`` 用 ``mix_alpha``、
@@ -127,7 +127,7 @@ def run_scf(
         data: 原始输入 dict（Angstrom 输入，契约见 :mod:`abk.scf.input`）；内部按 RULES §5
             在边界换算到 Bohr。``kmesh`` 是完整 MP 网格尺寸（无对称性约化）。自旋键 ``nspin``
             （∈ {1, 2}，缺省 1）与 ``initial_magnetization``（每原子 μ_B，标量广播；``nspin=2``
-            时要求 ``|m_a| ≤ z_valence``）由输入层/本驱动校验（BL-spin-03/06b）。
+            时要求 ``|m_a| ≤ Z_κ(a)``）由输入层/本驱动校验（BL-spin-03/06b，MS-09）。
         max_iter: 最大 SCF 迭代数。
         tol_drho: 密度残差收敛阈值（``drho`` 定义见下）。
         tol_energy: 总能量变化收敛阈值（Hartree）。
@@ -274,7 +274,7 @@ def run_scf(
     Raises
         ValueError: 输入不自洽（赝势缺 PP_LOCAL/PP_DIJ、元素与原子符号不符、赝势泛函与 ``xc``
             不同族、闭壳层电子数、``kmesh`` 非法、某个 k 的平面波数少于占据带数、``nspin=2``
-            的 ``|m_a| > z_valence``、``nspin=2`` + ``σ = 0`` 的奇数电子数）。
+            的 ``|m_a| > Z_κ(a)``、``nspin=2`` + ``σ = 0`` 的奇数电子数）。
         NotImplementedError: 非模守恒 PP、多物种 SCF 流（PP 装载/逐物种校验/局域势/播种/芯密度/
             Ewald/电子数 ΣZ/KB 双路径已多物种化，流的其余部分——力属 MS-08、自旋播种属 MS-09、
             应力属 MS-10——仍单物种）、
@@ -311,15 +311,11 @@ def run_scf(
             "Ewald/electron-count assembly are already in place"
         )
     pseudopotential = species[0]
-    header = pseudopotential["header"]
     # NLCC 接入 XC（控制开关见 use_nlcc）；此处标量只服务单物种剩余的力/打印路径（MS-08），
     # 芯密度本身在 _setup_core_density 里按物种逐项判定 has_nlcc_κ（ADR-0033 决策8）。
     has_nlcc = pseudopotential["nlcc"] is not None
 
     positions = config["atom_positions"]
-    z_valence = float(header["z_valence"])
-    # 播种的物理上限（|m_a| ≤ z_valence）依赖赝势价电子数，故在 header 之后校验。
-    _check_spin_seeding(nspin, config["initial_magnetization"], z_valence)
     pws, species_structure_factors, vloc_g, g_norm = _setup_geometry(
         config, species, config["species_index"], calc_vloc
     )
@@ -333,7 +329,6 @@ def run_scf(
     npt = pws["npt"]
     volume = pws["volume"]
     cell_volume_per_point = volume / float(np.prod(grid_shape))
-    mesh = pseudopotential["mesh"]
     kpoints, symmetry_ops = _setup_kpoints(config, pws, use_symmetry, symprec)
     weights = kpoints["weights"]
     k_bases = _setup_k_bases(pws, config, kpoints)
@@ -343,6 +338,9 @@ def run_scf(
     ewald_energy, atom_charges = _setup_ewald(
         config, positions, species, config["species_index"], calc_ewald
     )
+    # 播种的逐原子上限（|m_a| ≤ Z_κ(a)）用 Ewald 同源的 atom_charges（ADR-0033 决策8，单一来源），
+    # 故在 _setup_ewald 之后校验。
+    _check_spin_seeding(nspin, config["initial_magnetization"], atom_charges)
     # 电子数 = 离子总电荷 Σ_a Z_κ(a)（ADR-0033 决策8）：与 Ewald 的 Q = ΣZ 同一口径，电荷中性
     # 由构造成立。z_valence 是整数值时同物种求和与 "z·natom" 逐位相同（小数也精确可表示），
     # 故 ``nspecies == 1`` 全链路逐位退化（决策3）。
@@ -367,11 +365,17 @@ def run_scf(
         if initial_magnetization is None or not np.any(initial_magnetization):
             rho_grid = _split_density_equally(rho_grid, nspin)
         else:
-            magnetization_factor = _magnetization_structure_factor(
-                pws["g_cart"], positions, initial_magnetization, z_valence
+            # 逐原子 ζ_a = m_a/Z_κ(a) + 逐物种径向形状因子（ADR-0033 决策8/A14）：ρ_mag = Σ_κ F_κ·S_m_κ，
+            # 数值 kernel 与总密度同一条 calc_rho_from_atomic 路线（复用 MS-04 的逐物种求和）。
+            magnetization_factors = _magnetization_factors_from_species(
+                pws["g_cart"],
+                positions,
+                initial_magnetization,
+                atom_charges,
+                config["species_index"],
             )
-            magnetization_grid = _rho_grid_from_structure_factor(
-                magnetization_factor, mesh, pseudopotential, volume, grid_shape, g_norm
+            magnetization_grid = _rho_grid_from_species(
+                g_norm, magnetization_factors, species, volume, grid_shape
             )
             rho_grid = _split_density_by_magnetization(rho_grid, magnetization_grid, nspin)
     rho_core_grid = _setup_core_density(

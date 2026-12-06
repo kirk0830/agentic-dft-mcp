@@ -3,7 +3,7 @@
 被测（**驱动层**：播种破对称 / 总密度+磁矩双 α 混合 / 磁矩残差并入收敛 / 开壳层占据）：
 
 - ``run_scf._setup``：``_magnetization_structure_factor``（加权结构因子 ``S_m = Σ_a e^{-iG·R_a}ζ_a``）、
-  ``_check_spin_seeding``（``|m_a| ≤ z_valence`` 物理上限）、``_check_occupied_bands`` /
+  ``_check_spin_seeding``（``|m_a| ≤ Z_κ(a)`` 逐原子上限）、``_check_occupied_bands`` /
   ``_calc_number_of_bands``（``nspin=2`` 解偶数约束、每通道 ``ceil(N_e/2)`` 带）。
 - ``run_scf._density``：``_split_density_by_magnetization``（``ρ_up = (ρ_total+m)/2``、
   ``ρ_down = ρ_total − ρ_up``；``m = 0`` 逐位退化 ``_split_density_equally``）与
@@ -135,16 +135,16 @@ def test_magnetization_structure_factor_is_the_zeta_weighted_atom_sum():
         _magnetization_structure_factor(g_cart, positions, [1.0], 4.0)
 
 
-def test_spin_seeding_validates_the_physical_upper_bound_only():
-    """``|m_a| ≤ z_valence``：越界 ValueError（非物理负权重），界内（含满极化）通过。"""
-    _check_spin_seeding(1, None, 4.0)
-    _check_spin_seeding(2, None, 1.0)
-    _check_spin_seeding(2, np.array([1.0]), 1.0)  # 满极化（H：ζ=1，下通道权重恰 0）
-    _check_spin_seeding(2, np.array([-1.0]), 1.0)  # 反向满极化
-    with pytest.raises(ValueError, match="z_valence"):
-        _check_spin_seeding(2, np.array([1.5]), 1.0)
-    with pytest.raises(ValueError, match="z_valence"):
-        _check_spin_seeding(2, np.array([0.5, -5.0]), 4.0)
+def test_spin_seeding_validates_the_per_atom_physical_upper_bound_only():
+    """``|m_a| ≤ Z_κ(a)``（逐原子上限）：越界 ValueError（非物理负权重），界内（含满极化）通过。"""
+    _check_spin_seeding(1, None, np.array([4.0]))
+    _check_spin_seeding(2, None, np.array([1.0]))
+    _check_spin_seeding(2, np.array([1.0]), np.array([1.0]))  # 满极化（H：ζ=1，下通道权重恰 0）
+    _check_spin_seeding(2, np.array([-1.0]), np.array([1.0]))  # 反向满极化
+    with pytest.raises(ValueError, match="Z_kappa"):
+        _check_spin_seeding(2, np.array([1.5]), np.array([1.0]))
+    with pytest.raises(ValueError, match="Z_kappa"):
+        _check_spin_seeding(2, np.array([0.5, -5.0]), np.array([4.0, 4.0]))
 
 
 # --------------------------------------------------------------------- 拆分 / 重组
@@ -353,8 +353,8 @@ def test_odd_electron_spin_scf_without_smearing_is_rejected_end_to_end():
     """``nspin=2`` + 奇电子 + ``σ = 0``：setup 边界拒绝并指向展宽（不静默少算电荷）。"""
     with pytest.raises(ValueError, match="smearing"):
         run_scf(h_input(nspin=2, initial_magnetization=1.0), max_iter=2)
-    # 越界播种同样在 setup 边界拒绝（|m_a| > z_valence = 1）。
-    with pytest.raises(ValueError, match="z_valence"):
+    # 越界播种同样在 setup 边界拒绝（|m_a| > Z_κ(a) = 1）。
+    with pytest.raises(ValueError, match="Z_kappa"):
         run_scf(h_input(nspin=2, initial_magnetization=2.0), max_iter=1,
                 smearing_sigma=H_SMEARING_SIGMA)
 

@@ -310,10 +310,10 @@ def test_injection_defaults_are_resolved_by_xc_and_nspin():
 
 def test_spin_seeding_is_implemented_since_bl_spin_06b():
     """磁矩播种（BL-spin-06b）：06a 的显式拒绝已移除，合法播种不再报错（物理见 test_spin_magnetization）。"""
-    _check_spin_seeding(1, None, 4.0)  # 非磁照旧
-    _check_spin_seeding(1, np.zeros(2), 4.0)  # nspin=1 零磁矩不触发（非零已由输入层拒绝）
-    _check_spin_seeding(2, None, 4.0)  # 自旋 + 无播种（ζ=0）照旧
-    _check_spin_seeding(2, np.array([0.5, -0.5]), 4.0)  # 合法播种通过
+    _check_spin_seeding(1, None, np.array([4.0]))  # 非磁照旧
+    _check_spin_seeding(1, np.zeros(2), np.array([4.0, 4.0]))  # nspin=1 零磁矩不触发（非零已由输入层拒绝）
+    _check_spin_seeding(2, None, np.array([4.0]))  # 自旋 + 无播种（ζ=0）照旧
+    _check_spin_seeding(2, np.array([0.5, -0.5]), np.array([4.0, 4.0]))  # 合法播种通过
     # 端到端：驱动 setup 边界不再拒绝播种（跑到第 1 步即返回，物理锚点在 06b 的测试模块）。
     result = run_scf(
         si_input(nspin=2, initial_magnetization=[0.5, -0.5], cutoff=GOLDEN_CUTOFF_HARTREE),

@@ -274,28 +274,44 @@ def _check_spin_symmetry(nspin, use_symmetry):
         )
 
 
-def _check_spin_seeding(nspin, initial_magnetization, z_valence):
-    """初始磁矩播种的物理上限校验（BL-spin-06b；ADR-0032 决策1a）：``|m_a| ≤ z_valence``。
+def _check_spin_seeding(
+    nspin: int,
+    initial_magnetization: np.ndarray | None,
+    atom_charges: np.ndarray,
+) -> None:
+    """初始磁矩播种的逐原子物理上限校验（MS-09；ADR-0032 决策1a，ADR-0033 A14）：``|m_a| ≤ Z_κ(a)``。
 
-    播种按原子加权结构因子 ``S_σ(G) = Σ_a e^{-iG·R_a}(1 ± ζ_a)/2``、``ζ_a = m_a/z_valence``
-    落地（:func:`_magnetization_structure_factor`），故 ``ζ_a ∈ [−1, 1]`` 是「权重非负、单原子
-    磁矩不超过其价电子数」的物理上限；``|m_a| > z_valence`` 会给出非物理的负权重（反向电荷），
-    此处**显式拒绝**而不是静默钳制。``nspin=1`` 的非零磁矩已由输入层拒绝（BL-spin-03），
+    播种按逐物种加权结构因子 ``S_m_κ(G) = Σ_{a∈κ} e^{-iG·R_a}·ζ_a``、``ζ_a = m_a/Z_κ(a)``
+    落地（:func:`_magnetization_factors_from_species`），故 ``ζ_a ∈ [−1, 1]`` 是「权重非负、
+    单原子磁矩不超过其物种价电子数」的物理上限；``|m_a| > Z_κ(a)`` 会给出非物理的负权重
+    （反向电荷），此处**显式拒绝**而不是静默钳制。上限是**逐原子**的：同一袋里 H（``Z=1``）
+    与 Si（``Z=4``）各有自己的界。``nspin=1`` 的非零磁矩已由输入层拒绝（BL-spin-03），
     ``None``（省略）无约束。
 
+    Args
+        nspin: 自旋通道数（只有 ``2`` 才校验播种）。
+        initial_magnetization: ``(natom,)`` 每原子初始磁矩（μ_B）；``None`` = 省略。
+        atom_charges: ``(natom,)`` 逐原子价电荷 ``Z_κ(a)``（``z_per_species[species_index]``，
+            :func:`_setup_ewald` 的产物，ADR-0033 决策8）。
+
     Raises
-        ValueError: ``nspin=2`` 且某个 ``|m_a| > z_valence``。
+        ValueError: ``nspin=2`` 且某个 ``|m_a| > Z_κ(a)``。
     """
     if initial_magnetization is None:
         return
     moment = np.asarray(initial_magnetization, dtype=np.float64)
     if nspin != 2:
         return
-    limit = abs(float(z_valence))
+    limit = np.abs(np.asarray(atom_charges, dtype=np.float64))
+    if limit.shape != moment.shape:
+        raise ValueError(
+            f"atom_charges {limit.shape} cannot bound initial_magnetization {moment.shape}"
+        )
     if np.any(np.abs(moment) > limit + 1e-12):
         raise ValueError(
-            f"initial_magnetization {moment.tolist()} exceeds the physical limit |m_a| <= "
-            f"z_valence={limit:g} (the seeding weight (1±m_a/z_valence)/2 must stay non-negative)"
+            f"initial_magnetization {moment.tolist()} exceeds the per-atom physical limit "
+            f"|m_a| <= Z_kappa(a)={limit.tolist()} (the seeding weight "
+            "(1±m_a/Z_kappa(a))/2 must stay non-negative)"
         )
 
 
@@ -658,6 +674,54 @@ def _magnetization_structure_factor(g_cart, atom_positions, initial_magnetizatio
         -1j * (np.asarray(g_cart, dtype=np.float64) @ np.asarray(atom_positions).T)
     )
     return phases @ zeta
+
+
+def _magnetization_factors_from_species(
+    g_cart: np.ndarray,
+    atom_positions: np.ndarray,
+    initial_magnetization: np.ndarray,
+    atom_charges: np.ndarray,
+    species_index: np.ndarray,
+) -> list[np.ndarray]:
+    """逐物种磁矩加权结构因子 ``S_m_κ(G) = Σ_{a∈κ} e^{-iG·R_a}·ζ_a``（``ζ_a = m_a/Z_κ(a)``，MS-09）。
+
+    播种破对称的内容与单物种 :func:`_magnetization_structure_factor` 相同，只是分母改为**逐原子**
+    价电荷 ``Z_κ(a)``（ADR-0033 决策8/A14：同袋不同元素各自的上限与权重），并按 ``species_index``
+    的 mask 分组——每物种只累加**自己**的原子，镜像单物种的 ``phases @ zeta`` 求和序（禁用
+    ``calc_structure_factor(weights=zeta)``，其 ``(phases*weights).sum(axis=1)`` 求和序不同，会破坏
+    ``nspecies == 1`` 的逐位退化）。
+
+    ``G = 0`` 处 ``S_m_κ(0) = Σ_{a∈κ} ζ_a``，配该物种自己的径向形状因子
+    ``∫4πr²ρ_κdr = z_κ`` 后 ``∫ρ_mag dr = Σ_a m_a``（逐物种：``ζ_a·z_κ = m_a``）。
+    ``|ζ_a| ≤ 1`` 由 :func:`_check_spin_seeding` 保证（权重非负）。
+
+    Args
+        g_cart: ``(npt, 3)`` 倒格矢（Bohr⁻¹）。
+        atom_positions: ``(natom, 3)`` 笛卡尔坐标（Bohr）；按 mask 取物种子集。
+        initial_magnetization: ``(natom,)`` 每原子初始磁矩（μ_B）。
+        atom_charges: ``(natom,)`` 逐原子价电荷 ``Z_κ(a)``（``z_per_species[species_index]``）。
+        species_index: ``(natom,)`` 原子 → 物种下标（输入层派生，ADR-0033 决策1）。
+
+    Returns
+        ``list[np.ndarray]``：第 ``κ`` 项是 ``(npt,)`` complex128 的 ``S_m_κ(G)``；
+        ``nspecies == 1`` 时恰为单项 ``[phases @ zeta]``（逐位退化为单物种表达式）。
+    """
+    moment = np.asarray(initial_magnetization, dtype=np.float64)
+    positions = np.asarray(atom_positions, dtype=np.float64)
+    index = np.asarray(species_index)
+    if moment.shape != (len(positions),):
+        raise ValueError(
+            f"initial_magnetization must be ({len(positions)},), got {moment.shape}"
+        )
+    zeta = moment / np.asarray(atom_charges, dtype=np.float64)
+    points = np.asarray(g_cart, dtype=np.float64)
+    if int(index.max()) == 0:
+        return [np.exp(-1j * (points @ positions.T)) @ zeta]
+    factors: list[np.ndarray] = []
+    for kappa in range(int(index.max()) + 1):
+        mask = index == kappa
+        factors.append(np.exp(-1j * (points @ positions[mask].T)) @ zeta[mask])
+    return factors
 
 
 def _core_grid_from_species(
