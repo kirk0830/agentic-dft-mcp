@@ -42,6 +42,10 @@ constexpr double EXCHANGE_PREFACTOR = -0.73855876638202234;
 // 逐点独立，无跨点状态）。
 constexpr std::size_t LIBXC_BLOCK_POINTS = 256;
 
+// 自旋通道数的上限（共线 1/2；非共线 nspin=4 属 ADR-0008 预留，不在本内核）。它只决定
+// 栈缓冲的大小：交错的 rho/vrho 块因此是 2·LIBXC_BLOCK_POINTS 个 double。
+constexpr std::size_t LIBXC_SPIN_CHANNELS_MAX = 2;
+
 // 交给 libxc 的密度阈值：**0.0 = 关掉 libxc 自己的掩码**。照抄 1e-14 不行——实测 libxc 的
 // LDA_X 把阈值作用在自旋缩放后的密度（ρ/2）上，会让 ρ ∈ (1e-14, 2e-14] 的交换能被打成 0
 // 而相关能照算（~1.6e-5 假差）。真空语义只由本内核的 OCCUPIED_RHO_THRESHOLD 掩码定义。
@@ -202,6 +206,90 @@ void calc_exc_vxc_libxc(std::span<const double> rho_slab, std::span<double> exc_
             }
             exc_slab[begin + offset] = exchange_energy[offset] + correlation_energy[offset];
             vxc_slab[begin + offset] = exchange_potential[offset] + correlation_potential[offset];
+        }
+    }
+
+    xc_func_end(&exchange_functional);
+    xc_func_end(&correlation_functional);
+}
+
+void calc_exc_vxc_spin(int nspin, std::span<const double> rho_slab, std::span<double> exc_slab,
+                       std::span<double> rho_derivative_slab) {
+    // 运行期 nspin 校验必须在 xc_func_init **之前**：libxc 对 nspin ∉ {1,2} 直接 assert 中止
+    // 进程（本地 5.2.3 实测 exit 134），不是可恢复错误（BL-gga-01 的已知限制在此修复）。
+    if (nspin != XC_UNPOLARIZED && nspin != XC_POLARIZED) {
+        throw std::invalid_argument(
+            "calc_exc_vxc_spin: nspin 只支持 XC_UNPOLARIZED(1) / XC_POLARIZED(2)，收到 " +
+            std::to_string(nspin));
+    }
+    // 尺寸同样在 init 之前校验：nspin=2 配 np 长的数组会让 libxc 越界读写（不是 abort，是 UB）。
+    const std::size_t channel_count = static_cast<std::size_t>(nspin);
+    const std::size_t point_count = exc_slab.size();
+    if (rho_slab.size() != channel_count * point_count ||
+        rho_derivative_slab.size() != rho_slab.size()) {
+        throw std::invalid_argument(
+            "calc_exc_vxc_spin: 要求 rho/vrho 长为 nspin·npt、exc 长为 npt；收到 nspin=" +
+            std::to_string(nspin) + "、rho=" + std::to_string(rho_slab.size()) + "、exc=" +
+            std::to_string(point_count) + "、vrho=" + std::to_string(rho_derivative_slab.size()));
+    }
+
+    // xc_func 生命周期 = 每次调用 init/end 一对（同 calc_exc_vxc_libxc 的首卡方案）。
+    xc_func_type exchange_functional{};
+    const int exchange_status = xc_func_init(&exchange_functional, XC_LDA_X, nspin);
+    if (exchange_status != 0) {
+        throw functional_init_failure(XC_LDA_X, exchange_status);
+    }
+    xc_func_type correlation_functional{};
+    const int correlation_status = xc_func_init(&correlation_functional, XC_LDA_C_PZ, nspin);
+    if (correlation_status != 0) {
+        xc_func_end(&exchange_functional);
+        throw functional_init_failure(XC_LDA_C_PZ, correlation_status);
+    }
+    // 防御 libxc 的维度契约漂移：init 已接受 nspin，但数组维度仍以 libxc 自己声明为准。
+    if (exchange_functional.nspin != nspin || correlation_functional.nspin != nspin ||
+        exchange_functional.dim.rho != nspin || correlation_functional.dim.rho != nspin) {
+        xc_func_end(&exchange_functional);
+        xc_func_end(&correlation_functional);
+        throw std::runtime_error(
+            "libxc 声明的 nspin / dim.rho 与请求的 nspin=" + std::to_string(nspin) + " 不一致");
+    }
+    xc_func_set_dens_threshold(&exchange_functional, LIBXC_DENSITY_THRESHOLD);
+    xc_func_set_dens_threshold(&correlation_functional, LIBXC_DENSITY_THRESHOLD);
+
+    // 交错布局：rho[point*nspin + channel]，vrho 同；zk 每格点一个（按总密度归一）。
+    std::array<double, LIBXC_SPIN_CHANNELS_MAX * LIBXC_BLOCK_POINTS> exchange_energy{};
+    std::array<double, LIBXC_SPIN_CHANNELS_MAX * LIBXC_BLOCK_POINTS> exchange_derivative{};
+    std::array<double, LIBXC_SPIN_CHANNELS_MAX * LIBXC_BLOCK_POINTS> correlation_energy{};
+    std::array<double, LIBXC_SPIN_CHANNELS_MAX * LIBXC_BLOCK_POINTS> correlation_derivative{};
+
+    for (std::size_t begin = 0; begin < point_count; begin += LIBXC_BLOCK_POINTS) {
+        const std::size_t block = std::min(LIBXC_BLOCK_POINTS, point_count - begin);
+        const double* density = rho_slab.data() + begin * channel_count;
+        // x + c 各一次；求和顺序固定（exc = εx + εc、vrho = vx + vc），与非极化内核一致。
+        xc_lda_exc_vxc(&exchange_functional, block, density, exchange_energy.data(),
+                       exchange_derivative.data());
+        xc_lda_exc_vxc(&correlation_functional, block, density, correlation_energy.data(),
+                       correlation_derivative.data());
+        for (std::size_t offset = 0; offset < block; ++offset) {
+            double total_density = 0.0;
+            for (std::size_t channel = 0; channel < channel_count; ++channel) {
+                total_density += density[offset * channel_count + channel];
+            }
+            // 真空判据用**总密度**（与非极化 ρ > 1e-14 在 nspin=1 时逐字一致）：掩码区内所有
+            // 通道的势都置 0。libxc 的 dens_threshold 已关掉，真空语义只留这一处。
+            if (!(total_density > OCCUPIED_RHO_THRESHOLD)) {
+                exc_slab[begin + offset] = 0.0;
+                for (std::size_t channel = 0; channel < channel_count; ++channel) {
+                    rho_derivative_slab[(begin + offset) * channel_count + channel] = 0.0;
+                }
+                continue;
+            }
+            exc_slab[begin + offset] = exchange_energy[offset] + correlation_energy[offset];
+            for (std::size_t channel = 0; channel < channel_count; ++channel) {
+                const std::size_t interleaved = offset * channel_count + channel;
+                rho_derivative_slab[(begin + offset) * channel_count + channel] =
+                    exchange_derivative[interleaved] + correlation_derivative[interleaved];
+            }
         }
     }
 

@@ -1,7 +1,8 @@
 """势能 kernel：Hartree、LDA-PZ 交换关联、UPF 局域势（numpy 参考实现，ADR-0017 step2/3）。
 
-另有 libxc 5.2.3 求值的 XC 场：LDA（:func:`calc_exc_vxc_lda_libxc`，BL-gga-01）与
-GGA PBE（:func:`calc_exc_vxc_gga_libxc`，BL-gga-02，含实空间散度势）。
+另有 libxc 5.2.3 求值的 XC 场：LDA（:func:`calc_exc_vxc_lda_libxc`，BL-gga-01）、
+GGA PBE（:func:`calc_exc_vxc_gga_libxc`，BL-gga-02，含实空间散度势）与共线自旋极化的
+LDA（:func:`calc_exc_vxc_lda_spin`，BL-spin-01：``nspin`` 通道末轴，上下势不同）。
 
 全部输入输出为**内部单位**（Hartree / Bohr，RULES §5）；UPF 能量量的 Ry→Hartree 换算已在
 I/O 边界（``abk.io.read_upf``）完成，本模块不做任何单位换算。
@@ -154,6 +155,49 @@ def calc_exc_vxc_lda_libxc(rho_grid):
     occupied = density > 1e-14
     return np.where(occupied, exchange[0] + correlation[0], 0.0), np.where(
         occupied, exchange[1] + correlation[1], 0.0
+    )
+
+
+def calc_exc_vxc_lda_spin(rho_spin_grid):
+    """共线自旋极化 LDA 的 ``ε_xc`` 与自旋分辨 ``v_xc``，由 C libxc 5.2.3 求值（BL-spin-01）。
+
+    物理（原子单位 Hartree/Bohr，RULES §5；ADR-0008 共线 LSDA，``nspin`` 是密度分量数）：
+
+    - 输入末轴是自旋通道：``rho_spin_grid[..., 0] = ρ_up``、``[..., 1] = ρ_down``（``nspin = 1``
+      时只有一列，即非极化）。**总密度** ``ρ = ρ_up + ρ_down``；每粒子能量 ``zk`` 按它归一。
+    - ``E_xc = ∫ ρ(r)·ε_xc(ρ_up, ρ_down) dr``，``ε_xc = ε_x + ε_c``（``LDA_X`` + ``LDA_C_PZ``，
+      x 前 c 后，与非极化 :func:`calc_exc_vxc_lda_libxc` 同一求和顺序）。
+    - ``v_xc^σ = δE_xc/δρ_σ``（``σ = up/down``）：交换按**精确自旋标度**，相关按 PZ81 的 ζ 插值，
+      故 ``ρ_up ≠ ρ_down`` 时上下势不同（libxc 直接给出两个偏导，本函数只做掩码/求和）。
+    - 真空：``ρ_up + ρ_down > 1e-14`` 才算占据（**总密度**判据，与
+      :func:`calc_exc_vxc_lda_libxc` 的 ``ρ > 1e-14`` 在 ``nspin = 1`` 时逐字一致）；否则
+      ``exc`` 与该点的两个 ``vxc`` 分量都取 0。libxc 的 ``dens_threshold`` 关掉（0），真空语义
+      只由本掩码定义。
+
+    Args
+        rho_spin_grid: 密度（Bohr⁻³），形状 ``(..., nspin)``，``nspin ∈ {1, 2}``。
+
+    Returns
+        ``(exc_grid, vxc_grid)``：``exc_grid`` 形状 ``(...)``（每粒子能量，Hartree/电子）；
+        ``vxc_grid`` 形状 ``(..., nspin)``（``v_xc^up`` / ``v_xc^down``，Hartree）。调用方负责
+        :math:`E_{xc} = ∫ρ ε_{xc} dr`（**不是** ``∫ρ v_xc``）。
+
+    Raises
+        ValueError: ``nspin`` 非法或末轴长度不等于 ``nspin``（见 :func:`abk.scf.libxc.calc_exc_vxc_spin`）。
+        OSError: 找不到 C libxc（见 :mod:`abk.scf.libxc`）。
+    """
+    density = np.asarray(rho_spin_grid, dtype=np.float64)
+    if density.ndim < 2 or density.shape[-1] not in libxc.SUPPORTED_NSPIN:
+        raise ValueError(
+            f"rho_spin_grid 须为 (..., nspin) 且 nspin ∈ {libxc.SUPPORTED_NSPIN}，"
+            f"收到形状 {density.shape}"
+        )
+    nspin = density.shape[-1]
+    exchange = libxc.calc_exc_vxc_spin(density, nspin, libxc.LDA_X)
+    correlation = libxc.calc_exc_vxc_spin(density, nspin, libxc.LDA_C_PZ)
+    occupied = density.sum(axis=-1) > 1e-14
+    return np.where(occupied, exchange[0] + correlation[0], 0.0), np.where(
+        occupied[..., None], exchange[1] + correlation[1], 0.0
     )
 
 

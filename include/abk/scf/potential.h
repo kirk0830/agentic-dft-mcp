@@ -27,6 +27,10 @@
 //      （Python 侧 = `abk.scf.potential.calc_exc_vxc_gga_libxc`）。**只给偏导**：实空间散度势
 //      v_xc = vrho − ∇·(2·vsigma·∇ρ) 的谱算子与组装在 `abk/scf/gga.h`（BL-gga-02）。
 //
+//   7. calc_exc_vxc_spin —— 5 的**共线自旋极化**变体（nspin ∈ {1,2}，rho/vrho 按格点交错）：
+//      上下势不同；含运行期 nspin/尺寸校验（Python 侧 = `abk.scf.potential.calc_exc_vxc_lda_spin`，
+//      BL-spin-01）。
+//
 // 为什么在 scf 层：四者的输出都是 SCF 哈密顿量的对角场（动能对角 / 库仑对角 / XC 对角 /
 // 局域赝势对角），与 wave-3/03 的实空间密度同层；KB 投影子不在此头（后续波次）。
 //
@@ -144,6 +148,45 @@ void calc_exc_vxc_pz(std::span<const double> rho_slab, std::span<double> exc_sla
 // 异常：xc_func_init 失败（libxc 安装/版本错）抛 std::runtime_error——不静默产出零场。
 void calc_exc_vxc_libxc(std::span<const double> rho_slab, std::span<double> exc_slab,
                         std::span<double> vxc_slab);
+
+// 同一 LDA 交换关联场的**共线自旋极化**变体（nspin ∈ {1, 2}），由 C libxc 5.2.3 求值，
+// 实空间逐格点、**无通信无 FFT**（Python 侧 =
+// `abk.scf.potential.calc_exc_vxc_lda_spin`，BL-spin-01）。
+//
+// 数组布局（5.2.3 实测钉死）：rho 与 rho_derivative 是**按格点交错**的 nspin·npt 长数组
+//   rho[point*nspin + channel]，即 nspin=2 时 [up0, down0, up1, down1, …]（**不是**分块
+//   [all_up; all_down]）；exc 是 npt 长。channel 0 = 自旋上（ρ_up）、1 = 自旋下（ρ_down）。
+//
+// 物理（原子单位 Hartree/Bohr，RULES §5；ADR-0008 共线 LSDA：nspin = 密度分量数）：
+//   ρ = ρ_up + ρ_down；exc = ε_x + ε_c（LDA_X(1) + LDA_C_PZ(9)，x 前 c 后）；
+//   rho_derivative = (∂(ρε)/∂ρ_up, ∂(ρε)/∂ρ_down)，即 libxc 的 vrho —— **上下势不同**。
+//   交换按精确自旋标度 E_x[ρ_up,ρ_down] = ½(E_x[2ρ_up,0] + E_x[0,2ρ_down])；相关按 PZ81 的
+//   ζ = (ρ_up − ρ_down)/ρ 插值（ζ=0 退化到非极化）。E_xc = ∫ρ·exc dr（不是 ∫ρ·v_xc）。
+//
+// 真空判据用**总密度**：ρ_up + ρ_down > 1e-14 才占据，否则 exc 与该点所有通道的 vrho 都取 0
+// （nspin = 1 时与非极化内核的 ρ > 1e-14 逐字一致）。libxc 的 dens_threshold 关掉（0.0），
+// 真空语义只由此掩码定义（极化时 libxc 的阈值按每个自旋密度 ρ_σ 作用，语义会分叉）。
+//
+// **运行期校验（BL-gga-01 已知 abort 限制的修复）**，全部在 xc_func_init 之前完成：
+//   nspin ∉ {1, 2} → throw std::invalid_argument（libxc 自己会 assert 中止进程，不能让它走到
+//     那里）；rho/vrho 长 ≠ nspin·npt 或 vrho 长 ≠ rho 长 → throw std::invalid_argument
+//     （否则 libxc 越界读写，是 UB）。nspin=1 + 正确尺寸时本内核与 calc_exc_vxc_libxc **逐位
+//     相同**（同一 init/分块/求和顺序），故它是同一内核的超集而非第二套物理。
+//   xc_func_init 失败（libxc 安装/版本错）→ throw std::runtime_error，不静默产出零场；
+//   init 成功后还会核对 libxc 自己声明的 nspin / dim.rho，契约漂移同样 throw。
+//
+// 求值按固定大小栈块分批调 libxc（内核**不做堆分配**，ADR-0019）；交错块缓冲上限
+// 2·LIBXC_BLOCK_POINTS，nspin=1 时只用其一半。逐格点、无跨点状态，各 rank 句柄独立。
+//
+// 参数：
+//   nspin               自旋通道数：XC_UNPOLARIZED(1) 或 XC_POLARIZED(2)。
+//   rho_slab            本 rank 的实空间密度 slab [nspin*npt_loc] double（Bohr⁻³，交错）。
+//   exc_slab            输出 [npt_loc] double（Hartree/电子），调用方预分配复用。
+//   rho_derivative_slab 输出 [nspin*npt_loc] double（Hartree，交错），调用方预分配复用。
+//
+// 异常：见上（std::invalid_argument / std::runtime_error）。
+void calc_exc_vxc_spin(int nspin, std::span<const double> rho_slab, std::span<double> exc_slab,
+                       std::span<double> rho_derivative_slab);
 
 // GGA（Perdew-Burke-Ernzerhof）的 ε_xc 与两个偏导，由 C libxc 5.2.3 求值，实空间逐格点、
 // **无通信无 FFT**（Python 侧 = `abk.scf.potential.calc_exc_vxc_gga_libxc` 的前半段）。

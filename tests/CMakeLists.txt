@@ -99,6 +99,21 @@ if(ABK_HAS_MPI)
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
 endif()
 
+# 自旋极化 XC LDA（calc_exc_vxc_spin，nspin=2 共线）：同源对拍 Python calc_exc_vxc_lda_spin
+# （tests/data/xc_spin，见其 README；rho 交错 2np、zk np、vrho 2np）+ ζ=0 退化 + ζ=±1 全极化
+# 闭式 + 总密度真空掩模 + nspin/尺寸校验不 abort。
+abk_add_unit_test(xc_spin_test)
+target_compile_definitions(xc_spin_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：z 切段不均下各 rank 独立（无通信）且真空/占据计数跨 rank 归约一致。
+  add_test(NAME xc_spin_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:xc_spin_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(xc_spin_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+endif()
+
 # GGA PBE 交换关联（BL-gga-02）：谱梯度/散度解析锚点 + elementwise 同源（同一 libxc）+
 # 端到端 golden（tests/data/xc_gga，见其 README）+ FD 硬门 v_xc = δE_xc/δρ（离散自洽）。
 abk_add_unit_test(gga_test)

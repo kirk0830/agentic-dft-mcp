@@ -21,6 +21,7 @@ kernel 清单（全部 free function，独立数组参数，可单独测试或�
 :func:`calc_vhartree`         Hartree 势 4πρ/G²（G=0 中和）
 :func:`calc_exc_vxc_lda_pz`   LDA-PZ 的 ε_xc 与 v_xc（解析）
 :func:`calc_exc_vxc_lda_libxc` 同一 LDA 场的 libxc 5.2.3 来源（ctypes，接入管线验证）
+:func:`calc_exc_vxc_lda_spin` 共线自旋极化 LDA 场（nspin 通道末轴，上下势不同；BL-spin-01）
 :func:`calc_exc_vxc_gga_libxc` GGA PBE 场：libxc 求值 + 谱梯度/散度势（BL-gga-02）
 :func:`calc_grid_gradient` / :func:`calc_grid_divergence` 谱求导（iG·FFT，∇ρ 与 ∇·A）
 :func:`calc_vloc`             UPF 局域势（长尾解析扣除 + G=0，× 结构因子）
@@ -93,6 +94,7 @@ from .potential import (
     calc_exc_vxc_gga_libxc,
     calc_exc_vxc_lda_libxc,
     calc_exc_vxc_lda_pz,
+    calc_exc_vxc_lda_spin,
     calc_structure_factor,
     calc_vhartree,
     calc_vloc,
@@ -112,6 +114,7 @@ __all__ = [
     "calc_exc_vxc_gga_libxc",
     "calc_exc_vxc_lda_libxc",
     "calc_exc_vxc_lda_pz",
+    "calc_exc_vxc_lda_spin",
     "calc_ewald_energy",
     "calc_force_ewald",
     "calc_force_local",

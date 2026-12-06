@@ -11,16 +11,26 @@
   ``sizeof`` = 408、``alignof`` = 8，见任务卡 BL-gga-01 实测）。本桥**不复刻字段布局**：只按
   8 字节对齐 over-allocate 一块不透明存储交给 C，布局耦合因此只剩「装得下 + 对齐」两条，
   且从不读字段 ⇒ 5.x 小版本增删字段不影响本桥（跨大版本仍须重新核实尺寸）。
-* ``xc_lda_exc_vxc(&f, np, rho, zk, vrho)``：``nspin = 1`` 时四个数组都是 ``np`` 长。
+* ``xc_lda_exc_vxc(&f, np, rho, zk, vrho)``：``nspin = 1`` 时三个数组都是 ``np`` 长；
+  ``nspin = 2``（共线极化，:func:`calc_exc_vxc_spin`）时 ``rho`` / ``vrho`` 是 ``2np``、
+  ``zk`` 仍是 ``np``，且**按格点交错**（``rho[2i] = ρ_up(i)``、``rho[2i+1] = ρ_down(i)``，
+  ``vrho`` 同；本地 5.2.3 实测钉死，不是 ``[all_up; all_down]`` 分块）。``zk`` 按
+  **总密度** ``ρ = ρ_up + ρ_down`` 归一（每粒子），``vrho`` 是 ∂(ρε)/∂ρ_up 与
+  ∂(ρε)/∂ρ_down，故上下势不同。
 * ``xc_gga_exc_vxc(&f, np, rho, sigma, zk, vrho, vsigma)``：``nspin = 1`` 时五个数组都是
   ``np`` 长。``sigma = ∇ρ·∇ρ``（Bohr⁻⁸，**标量收缩**，不是三个分量）；``vsigma`` 是
   ∂(ρε)/∂σ。libxc **只给** 这两个偏导，实空间散度项（``−∇·(2·vsigma·∇ρ)``）须调用方自做。
+  **GGA 的极化（sigma[3np] 交叉分量）不在本模块**（BL-spin-02）。
 * 单位（RULES §5 原子单位）：ρ 为 Bohr⁻³；``zk`` 是每粒子能量 Hartree/电子；``vrho`` 是
   ∂(ρε)/∂ρ，Hartree。本模块**不做**任何单位换算。
 * 泛函 id（本地 ``xc_funcs.h`` 核实）：``LDA_X`` = 1、``LDA_C_PZ`` = 9（与现硬编码 LDA PZ
   同一参数化）；``GGA_X_PBE`` = 101、``GGA_C_PBE`` = 130。PBE 之类的 GGA 泛函**没有**合并
-  id，须 x + c 两次调用再求和（BL-gga-02）。
-* 只支持 ``nspin = 1``：极化（nspin = 2）属 BL-spin 卡的范围，本模块不提供。
+  id，须 x + c 两次调用再求和（BL-gga-02）。``LDA_X`` / ``LDA_C_PZ`` / ``LDA_C_PW`` 都接受
+  ``nspin = 2``（本地 5.2.3 实测 ``xc_func_init`` 返回 0）。
+* **运行期 nspin 校验**：``nspin`` 只允许 1/2，且 ``rho``/``vrho`` 长度必须是 ``nspin·np``、
+  ``zk`` 必须是 ``np``。校验在 ``xc_func_init`` **之前**完成——libxc 对越界的 ``nspin``
+  直接 ``assert`` 中止进程（实测 exit 134），数组尺寸不符则越界读写；两者都不是可恢复错误。
+  本模块对这些误用一律抛 :class:`ValueError`（BL-gga-01 的已知 abort 限制在此修复）。
 
 库定位（零安装；按顺序取第一个可用）：
 
@@ -53,8 +63,12 @@ LDA_C_PW = 12
 GGA_X_PBE = 101
 GGA_C_PBE = 130
 
-#: ``XC_UNPOLARIZED``（本地 ``xc.h``）。本卡只走非极化（nspin = 2 属 BL-spin）。
+#: ``XC_UNPOLARIZED`` / ``XC_POLARIZED``（本地 ``xc.h`` 5.2.3 核实）：``nspin`` 的取值。
 XC_UNPOLARIZED = 1
+XC_POLARIZED = 2
+
+#: 本桥接受的 ``nspin``：1（非极化）与 2（共线极化）。非共线 nspin = 4 属 ADR-0008 预留。
+SUPPORTED_NSPIN = (XC_UNPOLARIZED, XC_POLARIZED)
 
 #: 交给 libxc 的 ``xc_func_set_dens_threshold``：**0.0 = 关闭 libxc 自己的密度掩码**。
 #: 为什么不设 1e-14：libxc 的 LDA_X 把该阈值作用在**自旋缩放后的**密度（ρ/2）上，实测
@@ -163,19 +177,33 @@ def _double_pointer(values):
     return values.ctypes.data_as(_DOUBLE_POINTER)
 
 
-def _evaluate(functional, density, energy, potential):
-    """init → 关掉 libxc 自己的密度掩码 → ``xc_lda_exc_vxc`` → end（``finally`` 保不泄漏）。"""
+def _evaluate(functional, nspin, density, energy, potential):
+    """init → 关掉 libxc 自己的密度掩码 → ``xc_lda_exc_vxc`` → end（``finally`` 保不泄漏）。
+
+    ``density`` / ``potential`` 是 ``nspin·np`` 长的**格点交错**数组（极化时
+    ``[up0, down0, up1, down1, …]``），``energy`` 是 ``np`` 长。nspin 与尺寸的校验放在
+    ``xc_func_init`` 之前：libxc 对非法 nspin 直接 assert 中止、对尺寸不符会越界读写，两者
+    都不可恢复，故必须先拒绝。
+    """
+    if nspin not in SUPPORTED_NSPIN:
+        raise ValueError(f"nspin 只支持 {SUPPORTED_NSPIN}（共线），收到 {nspin}")
+    expected = nspin * energy.size
+    if density.size != expected or potential.size != expected:
+        raise ValueError(
+            f"nspin={nspin} 要求 rho/vrho 为 {expected}（=nspin·np）且 zk 为 {energy.size}"
+            f"（np），收到 rho={density.size}、zk={energy.size}、vrho={potential.size}"
+        )
     library = _library()
     # storage 必须在本函数作用域内存活：ctypes.addressof 只给地址，临时对象会被立即回收。
     storage = _func_storage()
     handle = ctypes.addressof(storage)
-    status = library.xc_func_init(handle, functional, XC_UNPOLARIZED)
+    status = library.xc_func_init(handle, functional, nspin)
     if status != 0:
-        raise RuntimeError(f"xc_func_init(id={functional}) 失败（libxc 状态 {status}）")
+        raise RuntimeError(f"xc_func_init(id={functional}, nspin={nspin}) 失败（libxc 状态 {status}）")
     try:
         library.xc_func_set_dens_threshold(handle, LIBXC_DENSITY_THRESHOLD)
         library.xc_lda_exc_vxc(
-            handle, density.size, _double_pointer(density), _double_pointer(energy),
+            handle, energy.size, _double_pointer(density), _double_pointer(energy),
             _double_pointer(potential),
         )
     finally:
@@ -200,7 +228,51 @@ def calc_exc_vxc(rho_grid, functional):
     energy = np.zeros(density.size)
     potential = np.zeros(density.size)
     if density.size:
-        _evaluate(functional, density, energy, potential)
+        _evaluate(functional, XC_UNPOLARIZED, density, energy, potential)
+    return energy, potential
+
+
+def calc_exc_vxc_spin(rho_spin_grid, nspin, functional):
+    """单个 LDA 泛函在 ``nspin`` 通道（共线 1/2）下的每粒子交换关联能与自旋分辨势。
+
+    布局：输入的**末轴是自旋通道**（``rho_spin_grid[..., 0] = ρ_up``、
+    ``[..., 1] = ρ_down``），C 序展平后正是 libxc 要求的格点交错 ``rho[2np]``（本地 5.2.3
+    实测），故不需要手工交错；前导轴是任意网格形状。``nspin = 1`` 走同一函数（末轴长 1），
+    结果与 :func:`calc_exc_vxc` 逐位一致——极化与非极化共用一处校验/求值路径。
+
+    物理（``nspin = 2``）：``zk`` 按总密度 ``ρ_up + ρ_down`` 归一（每粒子 Hartree），
+    ``potential[..., 0/1]`` 是 ∂(ρε)/∂ρ_up 与 ∂(ρε)/∂ρ_down（Hartree）。**这是单个泛函**
+    的输出：不做 x + c 求和，也不做真空掩码（掩码用总密度，见
+    :func:`abk.scf.potential.calc_exc_vxc_lda_spin`）。
+
+    Args
+        rho_spin_grid: 密度（Bohr⁻³），形状 ``(..., nspin)``；非 C 连续 float64 时复制一次。
+        nspin: 自旋通道数，只能是 ``XC_UNPOLARIZED``(1) 或 ``XC_POLARIZED``(2)。
+        functional: libxc 泛函 id。
+
+    Returns
+        ``(energy, potential)``：``energy`` 形状 ``(...)``（``zk``，Hartree/电子）；
+        ``potential`` 形状 ``(..., nspin)``（``vrho``，Hartree）。
+
+    Raises
+        ValueError: ``nspin`` 非法、末轴长度不等于 ``nspin``，或数组尺寸与 nspin 不一致
+            （在 ``xc_func_init`` 之前拒绝，避免 libxc 的 assert/越界——见模块文档）。
+        RuntimeError: ``xc_func_init`` 拒绝该 id / nspin。
+    """
+    if nspin not in SUPPORTED_NSPIN:
+        raise ValueError(f"nspin 只支持 {SUPPORTED_NSPIN}（共线），收到 {nspin}")
+    density = np.ascontiguousarray(rho_spin_grid, dtype=np.float64)
+    if density.ndim < 1 or density.shape[-1] != nspin:
+        raise ValueError(
+            f"nspin={nspin} 要求 rho_spin_grid 末轴长为 {nspin}（(..., nspin)），"
+            f"收到形状 {density.shape}"
+        )
+    energy = np.zeros(density.shape[:-1])
+    potential = np.zeros(density.shape)
+    if energy.size:
+        _evaluate(
+            functional, nspin, density.reshape(-1), energy.reshape(-1), potential.reshape(-1)
+        )
     return energy, potential
 
 
