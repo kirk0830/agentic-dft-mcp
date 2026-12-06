@@ -145,7 +145,7 @@ class ForceFiniteDifferenceResult:
     symbols: tuple
     kmesh: tuple
     symmetry_enabled: bool
-    pseudopotential: str
+    pseudopotential: str | list[str]
     analytic_force: np.ndarray
     finite_difference_force: np.ndarray
     deviation: np.ndarray

@@ -275,10 +275,7 @@ def run_scf(
         ValueError: 输入不自洽（赝势缺 PP_LOCAL/PP_DIJ、元素与原子符号不符、赝势泛函与 ``xc``
             不同族、闭壳层电子数、``kmesh`` 非法、某个 k 的平面波数少于占据带数、``nspin=2``
             的 ``|m_a| > Z_κ(a)``、``nspin=2`` + ``σ = 0`` 的奇数电子数）。
-        NotImplementedError: 非模守恒 PP、多物种 SCF 流（PP 装载/逐物种校验/局域势/播种/芯密度/
-            Ewald/电子数 ΣZ/KB 双路径已多物种化，流的其余部分——力属 MS-08、自旋播种属 MS-09、
-            应力属 MS-10——仍单物种）、
-            ``xc`` 不在 ``SUPPORTED_XC``；``nspin=2`` 且
+        NotImplementedError: 非模守恒 PP、``xc`` 不在 ``SUPPORTED_XC``；``nspin=2`` 且
             ``use_symmetry=True``（自旋 + 对称约化组合未验收，见 ADR-0032 决策6）。
     """
     # ---- setup（校验在这一边界；产物全部是局部值）---------------------------------------
@@ -295,25 +292,13 @@ def run_scf(
     # k 并行 worker 数先校验（非法值立即报错，不静默回退）；实际并发数在 k 点数确定后取 min。
     n_workers = _check_n_workers(n_workers)
     # PP 数据袋（ADR-0033 决策2）：每物种一份自包含 read_upf dict，袋序 == species_symbols 序
-    # （MS-01 已按 symbols 首现序派生 pp_paths）。装载与校验逐物种就绪；SCF 流本身仍单物种。
+    # （MS-01 已按 symbols 首现序派生 pp_paths）；装载与逐物种校验（MS-03）。下游数值流全部
+    # 经 ``species`` + ``config["species_index"]`` 逐物种装配（MS-04..MS-10），故多物种直接放开。
     species = [read_upf(path) for path in config["pp_paths"]]
     _validate_species_bag(species, config)
-    # 流级单物种守卫（本卡不放开流）：合法多物种输入经装载/校验后在此停下，指向流多物种化
-    # 后续卡（力属 MS-08、自旋播种属 MS-09、应力属 MS-10），而不是让仍单物种的 flow 部分
-    # （力/自旋/应力）消费多物种袋；KB 双路径（MS-06/07）、局域势/播种/芯密度（MS-04）与
-    # Ewald/电子数 ΣZ（MS-05）的逐物种装配已就绪。
-    if len(species) != 1:
-        raise NotImplementedError(
-            "multi-species SCF flow is not supported yet (MS-08..MS-11: force assembly, "
-            f"spin seeding, and stress remain single-species): got {len(species)} species "
-            f"{config['species_symbols']}; pseudopotential loading, per-species validation, "
-            "the local-potential/density/NLCC helpers, the KB assembly and the "
-            "Ewald/electron-count assembly are already in place"
-        )
-    pseudopotential = species[0]
-    # NLCC 接入 XC（控制开关见 use_nlcc）；此处标量只服务单物种剩余的力/打印路径（MS-08），
-    # 芯密度本身在 _setup_core_density 里按物种逐项判定 has_nlcc_κ（ADR-0033 决策8）。
-    has_nlcc = pseudopotential["nlcc"] is not None
+    # NLCC 接入 XC 的打印旗标（控制开关见 use_nlcc）；芯密度本身在 _setup_core_density 里按物种
+    # 逐项判定 has_nlcc_κ（ADR-0033 决策8）。any-species 在 nspecies==1 时退化为单元素判定。
+    has_nlcc = any(pp["nlcc"] is not None for pp in species)
 
     positions = config["atom_positions"]
     pws, species_structure_factors, vloc_g, g_norm = _setup_geometry(

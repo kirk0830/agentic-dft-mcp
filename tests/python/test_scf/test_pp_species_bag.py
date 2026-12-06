@@ -1,11 +1,10 @@
-"""PP 数据袋装配 + 逐物种校验 + 流级单物种守卫（任务卡 backlog/MS-03，ADR-0033 决策1/2/3）。
+"""PP 数据袋装配 + 逐物种校验（任务卡 backlog/MS-03，ADR-0033 决策1/2/3）。
 
-被测（Python 驱动层；MS-03 阶段 flow helpers 零改，MS-04 起改为逐物种求和 helper）：
+被测（Python 驱动层）：
 
 - ``run_scf._driver``：``species = [read_upf(path) for path in config["pp_paths"]]``（袋序 ==
-  ``species_symbols`` 序）→ ``_validate_species_bag`` → 流级守卫 ``len(species) != 1`` ⇒
-  ``NotImplementedError``（局域势/播种/芯密度已随 MS-04 多物种化；流的其余部分属 MS-05..MS-07）→
-  ``pseudopotential = species[0]`` 喂既有流。
+  ``species_symbols`` 序）→ ``_validate_species_bag`` → 下游数值流经 ``species`` +
+  ``config["species_index"]`` 逐物种装配（MS-04..MS-10 已全部多物种化，MS-11 移除流级单物种守卫）。
 - ``run_scf._setup``：``_validate_pp_content``（单 PP 内容门：NC / 泛函同族 / PP_LOCAL / PP_DIJ）
   与 ``_validate_species_bag``（长度对齐 + 逐 i 元素匹配 + 逐 PP 内容门）。
 
@@ -200,16 +199,17 @@ def test_single_species_bag_is_one_read_upf_element(monkeypatch):
 
 
 def _capture_bag(monkeypatch, data):
-    """在逐物种校验处截获驱动装配的袋（校验照常执行，之后由流级守卫中止）。"""
+    """在逐物种校验处截获驱动装配的袋（校验照常执行，之后由 spy 自抛中止，不跑 SCF）。"""
     captured = []
     real_validator = _validate_species_bag
 
     def spy(species, config):
         real_validator(species, config)
         captured.append(species)
+        raise _CaptureStop
 
     monkeypatch.setattr(driver_module, "_validate_species_bag", spy)
-    with pytest.raises(NotImplementedError, match="multi-species"):
+    with pytest.raises(_CaptureStop):
         run_scf(data)
     return captured[0]
 
@@ -289,14 +289,14 @@ def test_species_bag_rejects_length_mismatch():
         _validate_species_bag([], config)
 
 
-def test_run_scf_rejects_swapped_multi_species_paths_before_the_guard():
-    """合法多物种输入但路径序错：逐物种元素匹配先于流级守卫拒绝（ValueError）。"""
+def test_run_scf_rejects_swapped_multi_species_paths():
+    """合法多物种输入但路径序错：逐物种元素匹配在数值流之前拒绝（ValueError）。"""
     with pytest.raises(ValueError, match="pseudopotential element"):
         run_scf(hsi_input(pp_path=[str(PP_PATH), str(H_PP_PATH)]))
 
 
 def test_single_species_validation_error_semantics_preserved():
-    """单物种既有语义保留：元素不符 / 泛函失配仍是 ``ValueError``（不经流级守卫）。"""
+    """单物种既有语义保留：元素不符 / 泛函失配仍是 ``ValueError``（不经物种数守卫）。"""
     with pytest.raises(ValueError):
         run_scf(
             si_input(
@@ -311,12 +311,24 @@ def test_single_species_validation_error_semantics_preserved():
         run_scf(si_input(xc="pbe"))
 
 
-# ------------------------------------------------- 流级单物种守卫（MS-01 覆盖缺口的恢复）
+# ----------------------------------------------- 多物种流级守卫已移除（MS-11 端到端放开）
 
 
-def test_multi_species_run_scf_hits_the_flow_guard():
-    """合法多物种（list / dict pp_path）装载 + 校验通过后，流级守卫 NotImplementedError。"""
-    with pytest.raises(NotImplementedError, match="multi-species SCF flow"):
-        run_scf(hsi_input(pp_path=[str(H_PP_PATH), str(PP_PATH)]))
-    with pytest.raises(NotImplementedError, match="MS-08"):
-        run_scf(hsi_input(pp_path={"H": str(H_PP_PATH), "Si": str(PP_PATH)}))
+def test_multi_species_completes():
+    """合法多物种（list / dict pp_path）装载 + 校验后**跑到底**（不再 NotImplementedError）。
+
+    端到端物理硬门（收敛/电荷/ΣF/力应力 FD）见 :mod:`test_multispecies_end_to_end`；这里只钉
+    守卫已移除这一件事，故用默认（小）截断控制成本。
+    """
+    for pp_path in (
+        [str(H_PP_PATH), str(PP_PATH)],
+        {"H": str(H_PP_PATH), "Si": str(PP_PATH)},
+    ):
+        result = run_scf(
+            hsi_input(pp_path=pp_path, nspin=2),
+            max_iter=200,
+            smearing_sigma=0.02,
+        )
+        assert result["converged"] is True
+        assert np.all(np.isfinite(result["forces"]))
+        assert result["charge"] == pytest.approx(5.0, abs=1e-8)

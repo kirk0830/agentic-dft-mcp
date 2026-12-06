@@ -32,7 +32,10 @@ q=G+k/Y_lm/vkb/becp/v_xc/ψ/f/ε）到最后一层微分之前；本 harness 的
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+from os import PathLike
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -102,6 +105,17 @@ def _noise_floor(energy_residual, step_bohr):
     }
 
 
+def _pp_names(pp_path: str | PathLike[str] | Sequence[str] | Mapping[str, str],
+              symbols: Sequence[str]) -> str | list[str]:
+    """``pp_path`` 多态 → 赝势文件名（``str`` ⇒ 单名逐位不变；``list`` ⇒ 逐位；``dict`` ⇒ 按
+    ``species_symbols`` 首现序，与 ``prepare_input`` 的袋序同一口径）。"""
+    if isinstance(pp_path, (str, PathLike)):
+        return Path(str(pp_path)).name
+    if isinstance(pp_path, Mapping):
+        return [Path(str(pp_path[symbol])).name for symbol in dict.fromkeys(symbols)]
+    return [Path(str(path)).name for path in pp_path]
+
+
 def _scf_convergence(options, converged, iterations):
     """验证参数里的 SCF 口径（agent 可据此判断"收敛是否足够"并重跑）。"""
     return {
@@ -114,13 +128,13 @@ def _scf_convergence(options, converged, iterations):
 
 
 def validate_forces_fd(
-    config,
+    config: Mapping[str, Any],
     *,
-    step_angstrom=DEFAULT_STEP_ANGSTROM,
-    tolerance_hartree_per_bohr=None,
-    scf_kwargs=None,
-    components=None,
-):
+    step_angstrom: float = DEFAULT_STEP_ANGSTROM,
+    tolerance_hartree_per_bohr: float | None = None,
+    scf_kwargs: Mapping[str, Any] | None = None,
+    components: Sequence[tuple[int, int]] | None = None,
+) -> ForceFiniteDifferenceResult:
     """验证 ``run_scf`` 的解析力与该构型总能的全 SCF 中心差分是否一致（Hartree / Bohr）。
 
     Args
@@ -179,11 +193,13 @@ def validate_forces_fd(
     deviation = np.abs(analytic - finite_difference)
     passed = bool(converged and float(np.nanmax(deviation)) <= tolerance)
     symmetry_enabled = bool(options.get("use_symmetry", False))
+    symbols = tuple(str(symbol) for symbol in config["atoms"]["symbols"])
+    pp_names = _pp_names(config["pp_path"], symbols)
     return ForceFiniteDifferenceResult(
-        symbols=tuple(str(symbol) for symbol in config["atoms"]["symbols"]),
+        symbols=symbols,
         kmesh=tuple(int(value) for value in np.asarray(config["kmesh"]).reshape(-1)),
         symmetry_enabled=symmetry_enabled,
-        pseudopotential=Path(str(config["pp_path"])).name,
+        pseudopotential=pp_names,
         analytic_force=analytic,
         finite_difference_force=finite_difference,
         deviation=deviation,
@@ -197,7 +213,7 @@ def validate_forces_fd(
         handles={
             "scf_driver": "abk.scf.run_scf",
             "force_kernel": "abk.scf.calc_forces",
-            "pseudopotential": Path(str(config["pp_path"])).name,
+            "pseudopotential": pp_names,
             "reference_energy_hartree": float(reference[energy_key]),
         },
     )
