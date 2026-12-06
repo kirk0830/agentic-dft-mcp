@@ -35,7 +35,9 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
 from abk.scf import (  # noqa: E402  (须在 sys.path 修正后导入)
+    BOHR_PER_ANGSTROM,
     EigensolverStrategy,
+    HARTREE_TO_EV,
     calc_exc_vxc_lda_pz,
     calc_exc_vxc_lda_spin,
     calc_rho_from_wfc,
@@ -76,6 +78,9 @@ SI_SMEARING_SIGMA = 0.02
 TOL_ZETA0_ENERGY = 1e-8
 TOL_ZETA0_DENSITY = 1e-7
 TOL_ZETA0_SPECTRUM = 1e-8
+#: ζ=0 自旋力退化容差（eV/Å）：拼接 KB 带的求和顺序 + libxc 自旋/非极化路径舍入（~1e-16）。
+TOL_ZETA0_FORCE_EV_PER_ANGSTROM = 1e-4
+EV_PER_HARTREE_BOHR = HARTREE_TO_EV * BOHR_PER_ANGSTROM
 
 
 def _no_occupation_kernel(*args, **kwargs):
@@ -345,7 +350,8 @@ def test_zeta0_spin_scf_degenerates_to_nspin1(eigensolver, cutoff):
     """ζ=0 端到端硬门：``nspin=2``（零初始磁矩）与 ``nspin=1`` 的能量/密度/电荷/谱一致。
 
     degeneracy 自动补偿（每通道占据 1 ⇒ 总占据仍 2）：ζ=0 时两通道势逐位相同、总密度不折半。
-    返回契约另钉：``rho_spin`` 两通道逐位相等、``total_moment`` 恰为 0、``forces`` 为 ``None``。
+    返回契约另钉：``rho_spin`` 两通道逐位相等、``total_moment`` 恰为 0、``forces`` 是 (natom, 3)
+    且退化到 ``nspin=1`` 的力（BL-spin-07：总密度 + 平均 ``v_xc`` + 拼接 KB 带 ⇒ 容差级）。
     """
     options = dict(max_iter=200, eigensolver=eigensolver)
     reference = run_scf(si_input(cutoff=cutoff, nspin=1), **options)
@@ -366,7 +372,13 @@ def test_zeta0_spin_scf_degenerates_to_nspin1(eigensolver, cutoff):
     assert np.array_equal(spin["rho_spin"][..., 0], spin["rho_spin"][..., 1])
     assert np.array_equal(spin["rho_spin"].sum(axis=-1), spin["rho_grid"])
     assert spin["total_moment"] == 0.0
-    assert spin["forces"] is None
+    # 自旋力（BL-spin-07）在 ζ=0 退化到 nspin=1：形状同一、逐分量在容差内（实测 < 1e-9 eV/Å，
+    # 见 test_spin_forces 的专用门槛与容差来源）。
+    assert spin["forces"].shape == reference["forces"].shape == (2, 3)
+    assert np.all(np.isfinite(spin["forces"]))
+    assert np.max(np.abs(spin["forces"] - reference["forces"])) * EV_PER_HARTREE_BOHR < (
+        TOL_ZETA0_FORCE_EV_PER_ANGSTROM
+    )
 
     # 谱逐通道退化到 nspin=1；占据乘回 degeneracy（×2）后与 nspin=1 一致。
     assert len(spin["evals"]) == len(spin["occupation"]) == 2

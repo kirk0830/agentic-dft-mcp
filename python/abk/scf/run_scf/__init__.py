@@ -67,8 +67,9 @@ XC 泛函的输入改为 ``ρ_total = ρ_val + ρ_core``；**Hartree/Poisson 仍
 混合分**两路**——总价密度与磁矩 ``m = ρ_up − ρ_down`` 各用一个 α、各一套 Pulay 历史（mix kernel
 零改），收敛残差取总密度与磁矩残差的较大者。ζ=0（无播种 / 全零播种）时起点按
 ``ρ_up = ρ_down = ρ_total/2`` 均分、磁矩恒 0，整条轨迹与 ``nspin=1`` 逐位退化。``nspin=2`` 开壳层
-（``N_e`` 奇）需 ``smearing_sigma > 0``（共享 μ 的分数占据）；无自旋解析力（``forces = None``，
-BL-spin-07）、``nspin=2`` 与 ``use_symmetry=True`` 组合显式拒绝（自旋破时间反演）。返回契约是
+（``N_e`` 奇）需 ``smearing_sigma > 0``（共享 μ 的分数占据）；自旋解析力按驱动装配给出
+（BL-spin-07：总价密度 + 通道平均 ``v_xc`` + 逐 k 拼接两通道 KB 带/占据，forces kernel 零改）、
+``nspin=2`` 与 ``use_symmetry=True`` 组合显式拒绝（自旋破时间反演）。返回契约是
 **加法扩展**：``rho_grid`` 仍是总价密度，另给 ``rho_spin`` 与 ``total_moment``（``nspin=1``
 分别为 ``None`` / 0）。
 

@@ -112,7 +112,8 @@ def run_scf(
     混合分**两路**（ADR-0032 决策3）：总密度 ``ρ_total = ρ_up + ρ_down`` 用 ``mix_alpha``、
     磁矩 ``m = ρ_up − ρ_down`` 用 ``mix_alpha_spin``，各自一套 Pulay 历史（复用同一 mix kernel），
     混合后按 ``ρ_up = (ρ_total + m)/2`` 重组；``drho`` 判据取总密度残差与磁矩残差**较大者**
-    （否则磁矩未收敛也会判绿）。``nspin=2`` 时 ``use_symmetry=True`` 与解析力均未验收（见下）。
+    （否则磁矩未收敛也会判绿）。``nspin=2`` 时 ``use_symmetry=True`` 未验收（见下）；解析力按
+    自旋装配给出（BL-spin-07：总价密度 + 通道平均 ``v_xc`` + 逐 k 拼接两通道 KB 带/占据）。
     ``nspin=1``（默认）的整条路径**逐位不变**（形状即分派，与引入自旋前同一表达式）。
 
     Args
@@ -198,8 +199,8 @@ def run_scf(
             掩码；返回的占据与谱同形、未乘 k 权重（驱动按 ``ng`` 切回每 k 一维数组再乘 ``w_k``）。
             ``calc_forces`` 在收敛
             后调用一次（契约见 :func:`abk.scf.forces.calc_forces`：19 个独立数组参数，返回
-            (natom, 3) Hartree / Bohr）；``nspin=2`` 时**不调用**（自旋力是 BL-spin-07，返回
-            ``forces=None``，不静默给出单通道力的错物理）。
+            (natom, 3) Hartree / Bohr）；``nspin=2`` 时同样调用（BL-spin-07 的自旋装配：喂总价
+            密度、通道平均 ``v_xc``、逐 k 拼接两通道带/占据，见 :mod:`._forces`）。
 
     Returns
         dict：
@@ -239,8 +240,9 @@ def run_scf(
           的显式位置导数（缺隐式项相消）。σ > 0 时它对应 Mermin 自由能 ``F`` 的导数（AIMD 用的力）。
           ``use_symmetry=True`` 时它已投到空间群的不变子空间（``calc_symmetrized_forces``）：
           这是 ir-k 路径的**必需组成部分**（否则非局域力的 k 求和口径不协变），投影后满足
-          ``M_g^T F_{g(a)} = F_a``，理想位严格为 0。``nspin=2`` 时是 ``None``（自旋解析力属
-          BL-spin-07，本卡不给单通道力的错物理）。
+          ``M_g^T F_{g(a)} = F_a``，理想位严格为 0。``nspin=2`` 时按自旋装配给出同一形状
+          （BL-spin-07）：局域/Ewald 项自旋无关（喂总价密度）、``v_xc`` 只进 NLCC 芯力取通道
+          平均 ``(v↑+v↓)/2``、KB 力逐 k 拼接两通道带/占据（占据含 ``degeneracy``，自动 ``Σ_σ``）。
         - ``rho_grid``：(npt,) 收敛的**价**密度网格（Bohr⁻³，``use_symmetry=True`` 时已对称化），
           ``Σ_r ρ·Ω/npt = n_electrons``。``E_H``/``E_xc`` 由它的 G 空间表示给出，故对照两条路径
           的"密度是否同一个"直接比它即可（wave-2/18 的 ir-vs-full-grid 验收）。``nspin=2`` 时它
@@ -471,19 +473,20 @@ def run_scf(
     if has_nlcc and not use_nlcc and verbose:
         _print_nlcc_disabled()
 
-    # ---- 力（wave-2/15）：收敛态的 Hellmann-Feynman 显式位置导数（见 abk.scf.forces）----------
-    # nspin=2 的解析力是 BL-spin-07（每通道 v_xc + 磁化密度贡献），本卡不调用力的 kernel、
-    # 返回 ``None``——不静默用单通道输入凑一个错物理的力。
-    if nspin == 1:
-        forces = _calc_hellmann_feynman_forces(
-            config, positions, volume, pws, grid_shape, rho_new_total, vxc_grid,
-            pseudopotential, mesh, z_valence, g_norm, use_nlcc, has_nlcc, evecs_all,
-            occupations, number_of_bands, k_bases, kpoints, atom_charges, calc_forces,
-        )
-        if symmetry_ops is not None:
-            forces = _symmetrize_forces(forces, config, positions, symmetry_ops)
-    else:
-        forces = None
+    # ---- 力（wave-2/15 / BL-spin-07）：收敛态的 Hellmann-Feynman 显式位置导数 ------------------
+    # 自旋（BL-spin-07）：v_loc/Hartree/KB/Ewald 自旋无关（ADR-0008）⇒ 局域项喂总价密度、
+    # v_xc 只进 NLCC 芯力取通道平均（δE_xc/δρ_core = (v↑+v↓)/2）、KB 力逐 k 拼接两通道带+占据
+    # （占据已含 degeneracy=2/nspin，拼接自动 Σ_σ）。forces kernel（19 参签名）零改。
+    forces = _calc_hellmann_feynman_forces(
+        config, positions, volume, pws, grid_shape,
+        rho_new_total if nspin == 1 else rho_new_grid, vxc_grid,
+        pseudopotential, mesh, z_valence, g_norm, use_nlcc, has_nlcc, evecs_all,
+        occupations, number_of_bands, k_bases, kpoints, atom_charges, calc_forces,
+        nspin=nspin,
+    )
+    # 对称投影只对 nspin=1 存在（nspin=2 + use_symmetry 在入口即拒，symmetry_ops 恒为 None）。
+    if symmetry_ops is not None:
+        forces = _symmetrize_forces(forces, config, positions, symmetry_ops)
 
     # 返回契约：``rho_grid`` 始终是总价密度（向后兼容），自旋通道另给 ``rho_spin``（ADR-0032 决策6）。
     rho_grid_total = rho_grid if nspin == 1 else rho_grid.sum(axis=-1)

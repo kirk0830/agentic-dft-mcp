@@ -340,10 +340,12 @@ def test_hydrogen_spin_scf_keeps_the_full_moment():
     assert down_charge < 1e-6
     assert np.max(result["rho_spin"][..., 1]) < 1e-6
     assert np.array_equal(result["rho_spin"].sum(axis=-1), result["rho_grid"])
-    # 共享 μ 下交换劈裂让上通道谱更低（自旋向上占优），且 H 无自旋解析力（BL-spin-07）。
+    # 共享 μ 下交换劈裂让上通道谱更低（自旋向上占优）；H 无 NLCC，自旋力是局域(总密度)+KB(拼接)
+    # 的装配结果（BL-spin-07，解析力 vs FD 硬门见 test_spin_forces）。
     assert result["evals"][0][0] < result["evals"][1][0]
     assert result["fermi_energy"] is not None
-    assert result["forces"] is None
+    assert result["forces"].shape == (1, 3)
+    assert np.all(np.isfinite(result["forces"]))
 
 
 @needs_libxc
