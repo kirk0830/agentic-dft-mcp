@@ -46,6 +46,10 @@ constexpr std::size_t LIBXC_BLOCK_POINTS = 256;
 // 栈缓冲的大小：交错的 rho/vrho 块因此是 2·LIBXC_BLOCK_POINTS 个 double。
 constexpr std::size_t LIBXC_SPIN_CHANNELS_MAX = 2;
 
+// GGA 的 σ 分量数上限（nspin=2 的上三角 uu/ud/dd 是 3；nspin=1 只用 1）。它只决定栈缓冲的
+// 大小：交错的 sigma/vsigma 块是 3·LIBXC_BLOCK_POINTS 个 double。
+constexpr std::size_t LIBXC_SIGMA_CHANNELS_MAX = 3;
+
 // 交给 libxc 的密度阈值：**0.0 = 关掉 libxc 自己的掩码**。照抄 1e-14 不行——实测 libxc 的
 // LDA_X 把阈值作用在自旋缩放后的密度（ρ/2）上，会让 ρ ∈ (1e-14, 2e-14] 的交换能被打成 0
 // 而相关能照算（~1.6e-5 假差）。真空语义只由本内核的 OCCUPIED_RHO_THRESHOLD 掩码定义。
@@ -354,6 +358,105 @@ void calc_exc_vxc_gga(std::span<const double> rho_slab, std::span<const double> 
             rho_derivative_slab[begin + offset] = exchange_vrho[offset] + correlation_vrho[offset];
             sigma_derivative_slab[begin + offset] =
                 exchange_vsigma[offset] + correlation_vsigma[offset];
+        }
+    }
+
+    xc_func_end(&exchange_functional);
+    xc_func_end(&correlation_functional);
+}
+
+void calc_exc_vxc_gga(int nspin, std::span<const double> rho_slab,
+                      std::span<const double> sigma_slab, std::span<double> exc_slab,
+                      std::span<double> rho_derivative_slab,
+                      std::span<double> sigma_derivative_slab) {
+    // 运行期校验必须在 xc_func_init **之前**（libxc 对 nspin ∉ {1,2} 直接 assert 中止进程，
+    // nspin=2 配 np 长数组则越界读写）；与 calc_exc_vxc_spin 同一策略。
+    if (nspin != XC_UNPOLARIZED && nspin != XC_POLARIZED) {
+        throw std::invalid_argument(
+            "calc_exc_vxc_gga(nspin): nspin 只支持 XC_UNPOLARIZED(1) / XC_POLARIZED(2)，收到 " +
+            std::to_string(nspin));
+    }
+    const std::size_t channel_count = static_cast<std::size_t>(nspin);
+    // σ 的上三角分量数：nspin·(nspin+1)/2（1 / 3）。
+    const std::size_t sigma_channel_count = channel_count * (channel_count + 1) / 2;
+    const std::size_t point_count = exc_slab.size();
+    if (rho_slab.size() != channel_count * point_count ||
+        rho_derivative_slab.size() != rho_slab.size() ||
+        sigma_slab.size() != sigma_channel_count * point_count ||
+        sigma_derivative_slab.size() != sigma_slab.size()) {
+        throw std::invalid_argument(
+            "calc_exc_vxc_gga(nspin): 要求 rho/vrho 长为 nspin·npt、sigma/vsigma 长为 "
+            "sigma_channels·npt、exc 长为 npt；收到 nspin=" +
+            std::to_string(nspin) + "、rho=" + std::to_string(rho_slab.size()) + "、sigma=" +
+            std::to_string(sigma_slab.size()) + "、exc=" + std::to_string(point_count) +
+            "、vrho=" + std::to_string(rho_derivative_slab.size()) +
+            "、vsigma=" + std::to_string(sigma_derivative_slab.size()));
+    }
+
+    xc_func_type exchange_functional{};
+    const int exchange_status = xc_func_init(&exchange_functional, XC_GGA_X_PBE, nspin);
+    if (exchange_status != 0) {
+        throw functional_init_failure(XC_GGA_X_PBE, exchange_status);
+    }
+    xc_func_type correlation_functional{};
+    const int correlation_status = xc_func_init(&correlation_functional, XC_GGA_C_PBE, nspin);
+    if (correlation_status != 0) {
+        xc_func_end(&exchange_functional);
+        throw functional_init_failure(XC_GGA_C_PBE, correlation_status);
+    }
+    // 防御 libxc 的维度契约漂移：σ 的分量数由 libxc 自己声明的 dim.sigma 决定。
+    if (exchange_functional.nspin != nspin || correlation_functional.nspin != nspin ||
+        exchange_functional.dim.rho != nspin || correlation_functional.dim.rho != nspin ||
+        exchange_functional.dim.sigma != static_cast<int>(sigma_channel_count) ||
+        correlation_functional.dim.sigma != static_cast<int>(sigma_channel_count)) {
+        xc_func_end(&exchange_functional);
+        xc_func_end(&correlation_functional);
+        throw std::runtime_error("libxc 声明的 nspin / dim.rho / dim.sigma 与请求的 nspin=" +
+                                 std::to_string(nspin) + " 不一致");
+    }
+    xc_func_set_dens_threshold(&exchange_functional, LIBXC_DENSITY_THRESHOLD);
+    xc_func_set_dens_threshold(&correlation_functional, LIBXC_DENSITY_THRESHOLD);
+    xc_func_set_sigma_threshold(&exchange_functional, LIBXC_SIGMA_THRESHOLD);
+    xc_func_set_sigma_threshold(&correlation_functional, LIBXC_SIGMA_THRESHOLD);
+
+    // 交错布局：rho[point*nspin + channel]，sigma/vsigma[point*sigma_channels + component]；
+    // zk 每格点一个（按总密度归一）。块缓冲是栈数组（ADR-0019：内核不做堆分配）。
+    std::array<double, LIBXC_SPIN_CHANNELS_MAX * LIBXC_BLOCK_POINTS> exchange_energy{};
+    std::array<double, LIBXC_SPIN_CHANNELS_MAX * LIBXC_BLOCK_POINTS> exchange_vrho{};
+    std::array<double, LIBXC_SIGMA_CHANNELS_MAX * LIBXC_BLOCK_POINTS> exchange_vsigma{};
+    std::array<double, LIBXC_SPIN_CHANNELS_MAX * LIBXC_BLOCK_POINTS> correlation_energy{};
+    std::array<double, LIBXC_SPIN_CHANNELS_MAX * LIBXC_BLOCK_POINTS> correlation_vrho{};
+    std::array<double, LIBXC_SIGMA_CHANNELS_MAX * LIBXC_BLOCK_POINTS> correlation_vsigma{};
+
+    for (std::size_t begin = 0; begin < point_count; begin += LIBXC_BLOCK_POINTS) {
+        const std::size_t block = std::min(LIBXC_BLOCK_POINTS, point_count - begin);
+        const double* density = rho_slab.data() + begin * channel_count;
+        const double* sigma = sigma_slab.data() + begin * sigma_channel_count;
+        // x + c 各一次；求和顺序固定（exc = εx + εc、vrho = vx + vc、vsigma = σx + σc）。
+        xc_gga_exc_vxc(&exchange_functional, block, density, sigma, exchange_energy.data(),
+                       exchange_vrho.data(), exchange_vsigma.data());
+        xc_gga_exc_vxc(&correlation_functional, block, density, sigma, correlation_energy.data(),
+                       correlation_vrho.data(), correlation_vsigma.data());
+        for (std::size_t offset = 0; offset < block; ++offset) {
+            double total_density = 0.0;
+            for (std::size_t channel = 0; channel < channel_count; ++channel) {
+                total_density += density[offset * channel_count + channel];
+            }
+            // 真空判据用**总密度**（nspin=1 时与非极化版逐字一致）：掩码区内 exc 与所有通道的
+            // vrho/vsigma 都置 0。libxc 的 dens/sigma 阈值已关掉，真空语义只留这一处。
+            const bool occupied = total_density > OCCUPIED_RHO_THRESHOLD;
+            exc_slab[begin + offset] =
+                occupied ? exchange_energy[offset] + correlation_energy[offset] : 0.0;
+            for (std::size_t channel = 0; channel < channel_count; ++channel) {
+                const std::size_t interleaved = offset * channel_count + channel;
+                rho_derivative_slab[(begin + offset) * channel_count + channel] =
+                    occupied ? exchange_vrho[interleaved] + correlation_vrho[interleaved] : 0.0;
+            }
+            for (std::size_t component = 0; component < sigma_channel_count; ++component) {
+                const std::size_t interleaved = offset * sigma_channel_count + component;
+                sigma_derivative_slab[(begin + offset) * sigma_channel_count + component] =
+                    occupied ? exchange_vsigma[interleaved] + correlation_vsigma[interleaved] : 0.0;
+            }
         }
     }
 

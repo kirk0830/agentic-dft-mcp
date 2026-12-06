@@ -128,6 +128,21 @@ if(ABK_HAS_MPI)
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
 endif()
 
+# GGA PBE 共线自旋极化（BL-spin-02）：σ[3]=(uu,ud,dd)/交叉通量/vxc 的 elementwise 锚点 +
+# 同源 elementwise（calc_exc_vxc_gga nspin=2 ↔ 同一 libxc）+ 端到端 golden（tests/data/
+# xc_gga_spin，见其 README）+ 2-channel FD 硬门 δE/δρ_up 与 δE/δρ_down 各自独立。
+abk_add_unit_test(gga_spin_test)
+target_compile_definitions(gga_spin_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：每自旋梯度/散度是集合调用，z-slab 不均下两通道的谱算子各钉一遍。
+  add_test(NAME gga_spin_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:gga_spin_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(gga_spin_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+endif()
+
 # 球 Bessel j_l（calc_spherical_bessel，通用 l）+ 径向变换（calc_radial_bessel_transform）：
 # 含对 Python 参考的基准对照（tests/data/bessel，见其 README；变换无通信，文件内容与 rank 数无关）。
 abk_add_unit_test(bessel_test)

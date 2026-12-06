@@ -167,4 +167,97 @@ void calc_vxc_gga(std::span<const double> rho_slab, std::span<const double> rho_
     }
 }
 
+void calc_vxc_gga_spin(std::span<const double> rho_slab,
+                       std::span<const double> rho_derivative_slab,
+                       std::span<const double> divergence_slab, std::span<double> vxc_slab) {
+    const std::size_t channel_count = 2;
+    assert(vxc_slab.size() % channel_count == 0 && "vxc_slab 须为 [2*npt_loc]");
+    const std::size_t point_count = vxc_slab.size() / channel_count;
+    assert(rho_slab.size() == vxc_slab.size() && "rho_slab 须为 [2*npt_loc]");
+    assert(rho_derivative_slab.size() == vxc_slab.size() && "rho_derivative_slab 须为 [2*npt_loc]");
+    assert(divergence_slab.size() == vxc_slab.size() && "divergence_slab 须为 [2*npt_loc]");
+    for (std::size_t point = 0; point < point_count; ++point) {
+        double total_density = 0.0;
+        for (std::size_t channel = 0; channel < channel_count; ++channel) {
+            total_density += rho_slab[point * channel_count + channel];
+        }
+        // 总密度掩码与非极化内核逐字一致（!(> 阈值) 使 NaN 同路取 0）；两通道一起置零，
+        // 与 calc_exc_vxc_gga（nspin=2）的 vsigma/vrho 掩码域严格一致（FD 硬门的前提）。
+        for (std::size_t channel = 0; channel < channel_count; ++channel) {
+            const std::size_t index = point * channel_count + channel;
+            vxc_slab[index] = total_density > OCCUPIED_RHO_THRESHOLD
+                                  ? rho_derivative_slab[index] - divergence_slab[index]
+                                  : 0.0;
+        }
+    }
+}
+
+void calc_gga_sigma_spin(std::span<const double> gradient_up_x,
+                         std::span<const double> gradient_up_y,
+                         std::span<const double> gradient_up_z,
+                         std::span<const double> gradient_down_x,
+                         std::span<const double> gradient_down_y,
+                         std::span<const double> gradient_down_z, std::span<double> sigma) {
+    const std::size_t point_count = sigma.size() / 3;
+    assert(sigma.size() % 3 == 0 && "sigma 须为 [3*npt_loc]（交错 uu/ud/dd）");
+    assert(gradient_up_x.size() == point_count && "gradient_up_x 须为 [npt_loc]");
+    assert(gradient_up_y.size() == point_count && "gradient_up_y 须为 [npt_loc]");
+    assert(gradient_up_z.size() == point_count && "gradient_up_z 须为 [npt_loc]");
+    assert(gradient_down_x.size() == point_count && "gradient_down_x 须为 [npt_loc]");
+    assert(gradient_down_y.size() == point_count && "gradient_down_y 须为 [npt_loc]");
+    assert(gradient_down_z.size() == point_count && "gradient_down_z 须为 [npt_loc]");
+    for (std::size_t point = 0; point < point_count; ++point) {
+        sigma[point * 3 + 0] = gradient_up_x[point] * gradient_up_x[point] +
+                               gradient_up_y[point] * gradient_up_y[point] +
+                               gradient_up_z[point] * gradient_up_z[point];
+        sigma[point * 3 + 1] = gradient_up_x[point] * gradient_down_x[point] +
+                               gradient_up_y[point] * gradient_down_y[point] +
+                               gradient_up_z[point] * gradient_down_z[point];
+        sigma[point * 3 + 2] = gradient_down_x[point] * gradient_down_x[point] +
+                               gradient_down_y[point] * gradient_down_y[point] +
+                               gradient_down_z[point] * gradient_down_z[point];
+    }
+}
+
+void calc_gga_flux_spin(
+    std::span<const double> sigma_derivative, std::span<const double> gradient_up_x,
+    std::span<const double> gradient_up_y, std::span<const double> gradient_up_z,
+    std::span<const double> gradient_down_x, std::span<const double> gradient_down_y,
+    std::span<const double> gradient_down_z, std::span<double> flux_up_x,
+    std::span<double> flux_up_y, std::span<double> flux_up_z, std::span<double> flux_down_x,
+    std::span<double> flux_down_y, std::span<double> flux_down_z) {
+    const std::size_t point_count = sigma_derivative.size() / 3;
+    assert(sigma_derivative.size() % 3 == 0 && "sigma_derivative 须为 [3*npt_loc]");
+    assert(gradient_up_x.size() == point_count && "gradient_up_x 须为 [npt_loc]");
+    assert(gradient_up_y.size() == point_count && "gradient_up_y 须为 [npt_loc]");
+    assert(gradient_up_z.size() == point_count && "gradient_up_z 须为 [npt_loc]");
+    assert(gradient_down_x.size() == point_count && "gradient_down_x 须为 [npt_loc]");
+    assert(gradient_down_y.size() == point_count && "gradient_down_y 须为 [npt_loc]");
+    assert(gradient_down_z.size() == point_count && "gradient_down_z 须为 [npt_loc]");
+    assert(flux_up_x.size() == point_count && "flux_up_x 须为 [npt_loc]");
+    assert(flux_up_y.size() == point_count && "flux_up_y 须为 [npt_loc]");
+    assert(flux_up_z.size() == point_count && "flux_up_z 须为 [npt_loc]");
+    assert(flux_down_x.size() == point_count && "flux_down_x 须为 [npt_loc]");
+    assert(flux_down_y.size() == point_count && "flux_down_y 须为 [npt_loc]");
+    assert(flux_down_z.size() == point_count && "flux_down_z 须为 [npt_loc]");
+    for (std::size_t point = 0; point < point_count; ++point) {
+        const double sigma_derivative_up_up = sigma_derivative[point * 3 + 0];
+        const double sigma_derivative_up_down = sigma_derivative[point * 3 + 1];
+        const double sigma_derivative_down_down = sigma_derivative[point * 3 + 2];
+        // 交叉项：σ_uu/σ_dd 的二次型系数 2，σ_ud 的双线性系数 1（见头注释的推导）。
+        flux_up_x[point] = 2.0 * sigma_derivative_up_up * gradient_up_x[point] +
+                           sigma_derivative_up_down * gradient_down_x[point];
+        flux_up_y[point] = 2.0 * sigma_derivative_up_up * gradient_up_y[point] +
+                           sigma_derivative_up_down * gradient_down_y[point];
+        flux_up_z[point] = 2.0 * sigma_derivative_up_up * gradient_up_z[point] +
+                           sigma_derivative_up_down * gradient_down_z[point];
+        flux_down_x[point] = sigma_derivative_up_down * gradient_up_x[point] +
+                             2.0 * sigma_derivative_down_down * gradient_down_x[point];
+        flux_down_y[point] = sigma_derivative_up_down * gradient_up_y[point] +
+                             2.0 * sigma_derivative_down_down * gradient_down_y[point];
+        flux_down_z[point] = sigma_derivative_up_down * gradient_up_z[point] +
+                             2.0 * sigma_derivative_down_down * gradient_down_z[point];
+    }
+}
+
 } // namespace abk

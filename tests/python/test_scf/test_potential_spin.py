@@ -289,6 +289,12 @@ def test_rejects_invalid_nspin_and_sizes_without_aborting():
             libxc.calc_exc_vxc_spin(spin_grid, bad_nspin, libxc.LDA_X)
         with pytest.raises(ValueError):
             libxc.calc_exc_vxc_spin(spin_grid[..., :1], bad_nspin, libxc.LDA_X)
+    # 尺寸**自洽**的非法 nspin：末轴长 == nspin（rho (..., 3)）⇒ 形状/尺寸校验放行，
+    # 唯一拦截点是 init 前的 nspin 白名单。移除该白名单后 libxc init 会对 nspin ∉ {1,2}
+    # assert 中止进程，故本用例独立钉住白名单（上面的 bad_nspin 用例末轴固定 2 或 1，
+    # 若白名单被移除会先被形状校验拦下）。
+    with pytest.raises(ValueError, match="nspin"):
+        libxc.calc_exc_vxc_spin(np.zeros((density.size, 3)), 3, libxc.LDA_X)
     # nspin=2 但末轴长度不对（1 / 3 / 标量网格）。
     with pytest.raises(ValueError):
         libxc.calc_exc_vxc_spin(spin_grid[..., :1], libxc.XC_POLARIZED, libxc.LDA_X)

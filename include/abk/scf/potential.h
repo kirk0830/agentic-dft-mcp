@@ -31,6 +31,11 @@
 //      上下势不同；含运行期 nspin/尺寸校验（Python 侧 = `abk.scf.potential.calc_exc_vxc_lda_spin`，
 //      BL-spin-01）。
 //
+//   8. calc_exc_vxc_gga（nspin 重载）—— 6 的**共线自旋极化**变体（sigma/vsigma 按格点交错
+//      三分量 uu/ud/dd）；掩码用总密度；含运行期 nspin/尺寸校验（Python 侧 =
+//      `abk.scf.potential.calc_exc_vxc_gga_spin_libxc`，BL-spin-02）。交叉通量的散度势在
+//      `abk/scf/gga.h` 的 spin 变体里组装。
+//
 // 为什么在 scf 层：四者的输出都是 SCF 哈密顿量的对角场（动能对角 / 库仑对角 / XC 对角 /
 // 局域赝势对角），与 wave-3/03 的实空间密度同层；KB 投影子不在此头（后续波次）。
 //
@@ -223,6 +228,52 @@ void calc_exc_vxc_spin(int nspin, std::span<const double> rho_slab, std::span<do
 // 异常：xc_func_init 失败（libxc 安装/版本错）抛 std::runtime_error——不静默产出零场。
 void calc_exc_vxc_gga(std::span<const double> rho_slab, std::span<const double> sigma_slab,
                       std::span<double> exc_slab, std::span<double> rho_derivative_slab,
+                      std::span<double> sigma_derivative_slab);
+
+// 同一 GGA 场（PBE，libxc 5.2.3）的**共线自旋极化**变体（nspin ∈ {1, 2}），实空间逐格点、
+// **无通信无 FFT**（Python 侧 = `abk.scf.potential.calc_exc_vxc_gga_spin_libxc` 的前半段，
+// BL-spin-02）。
+//
+// 命名：它是上一个函数的**重载**而不是新名字。理由：RULES §3 要求「多输出函数名诚实列全
+// 输出」且 `calc_<具体量>` 前缀 + 下划线数 ≤ 3 同时成立——`calc_exc_vxc_gga_spin` 是 4 个
+// 下划线（违规），而 `calc_gga_spin` 之类的短名会丢掉 exc/vrho/vsigma 的语义。同名重载让
+// 「同一物理量、同一输出集合，按 nspin 参数化」在签名上自明（与 calc_exc_vxc_spin 对 LDA
+// 的命名思路一致：那里省掉的 lda 这里的 gga 省不掉，故用重载）。
+//
+// 数组布局（本地 5.2.3 实测钉死，与 LDA 自旋内核同构）：
+//   rho / rho_derivative 是**按格点交错**的 nspin·npt 长数组（`rho[point*nspin + channel]`）；
+//   sigma / sigma_derivative 是**按格点交错**的 `_sigma_channel_count(nspin)·npt` 长数组，
+//   nspin=2 时每格点连续三项 `[σ_uu, σ_ud, σ_dd]`（**不是分块** [all_uu; all_ud; all_dd]）；
+//   exc 是 npt 长。channel 0 = 自旋上（ρ_up）、1 = 自旋下（ρ_down）。
+//
+// 排布与系数的实测依据（不是照抄惯例）：交换的精确自旋标度
+//   f_x(ρ_up,ρ_down,σ) = ½[f_x^unpol(2ρ_up, 4σ_uu) + f_x^unpol(2ρ_down, 4σ_dd)]
+// 逐点对上（且交换的 vsigma_ud 精确为 0），PBE 相关只经 `S = σ_uu + 2σ_ud + σ_dd` 依赖 σ
+// （故 vsigma_uu = vsigma_dd = vsigma_ud/2）——两条都被 tests/python/test_scf/
+// test_potential_gga_spin.py 的布局/锚点断言与 tests/gga_spin_test.cpp 的 golden 抓死。
+//
+// 与上一个函数的区别只有布局与掩码判据（**总密度** ρ_up + ρ_down > 1e-14 才占据，该点
+// exc 与两个通道的 vrho/vsigma 都取 0；nspin=1 时与非极化版逐字一致）。nspin=1 + 正确尺寸时
+// 本重载与上一个函数**逐位相同**（同一 init/分块/求和顺序），故它也是同一内核的超集。
+//
+// 运行期校验（同 calc_exc_vxc_spin，全部在 xc_func_init 之前）：nspin ∉ {1,2}、rho/vrho 长
+// ≠ nspin·npt、sigma/vsigma 长 ≠ sigma_channels·npt → std::invalid_argument（libxc 对非法
+// nspin 直接 assert 中止、对尺寸不符会越界读写）；init 后核对 libxc 声明的 nspin / dim.rho /
+// dim.sigma，契约漂移 → std::runtime_error。init 失败 → std::runtime_error（不静默产零场）。
+//
+// 求值按固定大小栈块分批（内核不做堆分配，ADR-0019）；交错块缓冲上限
+// 2·LIBXC_BLOCK_POINTS（rho/vrho）与 3·LIBXC_BLOCK_POINTS（sigma/vsigma）。
+//
+// 参数：
+//   nspin               自旋通道数：XC_UNPOLARIZED(1) 或 XC_POLARIZED(2)。
+//   rho_slab            本 rank 的实空间密度 slab [nspin*npt_loc] double（Bohr⁻³，交错）。
+//   sigma_slab          σ 上三角分量 [sigma_channels*npt_loc] double（Bohr⁻⁸，交错）。
+//   exc_slab            输出 [npt_loc] double（Hartree/电子）。
+//   rho_derivative_slab 输出 [nspin*npt_loc] double（Hartree，交错）。
+//   sigma_derivative_slab 输出 [sigma_channels*npt_loc] double（Hartree·Bohr⁸，交错）。
+void calc_exc_vxc_gga(int nspin, std::span<const double> rho_slab,
+                      std::span<const double> sigma_slab, std::span<double> exc_slab,
+                      std::span<double> rho_derivative_slab,
                       std::span<double> sigma_derivative_slab);
 
 // UPF 局域赝势的倒空间值 V_loc(G)（**长程 −Z/r 尾解析扣除**，G=0 分量有限）：G 空间逐系数本地、

@@ -671,6 +671,32 @@ TEST(XcSpinTest, RejectsInvalidNspinAndSizesWithoutAborting) {
         2, std::span<const double>(polarized_density.data(), 2 * point_count),
         std::span<double>(exc.data(), point_count),
         std::span<double>(polarized_derivative.data(), 2 * point_count)));
+
+    // 尺寸**自洽**的非法 nspin：rho/vrho = nspin·npt、exc = npt，尺寸校验放行 ⇒
+    // 唯一拦截点是 xc_func_init 之前的 nspin 白名单。移除白名单后 libxc init 会对
+    // nspin ∉ {1,2} assert 中止进程（exit 134），本用例以「不 abort + 抛 invalid_argument」
+    // 独立钉住白名单（nspin=0 的零长通道与 nspin=4 的满尺寸通道都被尺寸校验放行）。
+    constexpr std::size_t CONSISTENT_POINTS = 4;
+    for (const int invalid_nspin : {3, 0, 4}) {
+        const std::size_t channels = static_cast<std::size_t>(invalid_nspin);
+        std::vector<double> consistent_density(channels * CONSISTENT_POINTS, 0.2);
+        std::vector<double> consistent_exc(CONSISTENT_POINTS, 0.0);
+        std::vector<double> consistent_derivative(channels * CONSISTENT_POINTS, 0.0);
+        EXPECT_THROW(
+            abk::calc_exc_vxc_spin(
+                invalid_nspin,
+                std::span<const double>(consistent_density.data(), consistent_density.size()),
+                std::span<double>(consistent_exc.data(), consistent_exc.size()),
+                std::span<double>(consistent_derivative.data(), consistent_derivative.size())),
+            std::invalid_argument)
+            << "尺寸自洽的非法 nspin=" << invalid_nspin << " 必须在 init 前拒绝";
+    }
+    // nspin=-1 同样由白名单拒绝（尺寸无法「自洽」：nspin·npt 在 size_t 下溢出，白名单
+    // 先于尺寸校验命中）。
+    EXPECT_THROW(abk::calc_exc_vxc_spin(-1, std::span<const double>(density.data(), density.size()),
+                                        std::span<double>(exc.data(), exc.size()),
+                                        std::span<double>(derivative.data(), derivative.size())),
+                 std::invalid_argument);
 }
 
 // --- 门 5：逐点局部性（跨块无状态）+ 输出缓冲复用（ADR-0019）--------------------------------

@@ -20,7 +20,13 @@
 * ``xc_gga_exc_vxc(&f, np, rho, sigma, zk, vrho, vsigma)``：``nspin = 1`` 时五个数组都是
   ``np`` 长。``sigma = ∇ρ·∇ρ``（Bohr⁻⁸，**标量收缩**，不是三个分量）；``vsigma`` 是
   ∂(ρε)/∂σ。libxc **只给** 这两个偏导，实空间散度项（``−∇·(2·vsigma·∇ρ)``）须调用方自做。
-  **GGA 的极化（sigma[3np] 交叉分量）不在本模块**（BL-spin-02）。
+  **极化（``nspin = 2``）的 σ 是三个分量**（BL-spin-02）：本地 5.2.3 实测同样是**按格点
+  交错**（``sigma[3i+0] = σ_uu``、``[3i+1] = σ_ud``、``[3i+2] = σ_dd``，**不是**分块
+  ``[all_uu; all_ud; all_dd]``），``vsigma`` 同序；见 :func:`calc_gga_exc_vxc_spin`。
+  排布由本模块的实测钉死的依据（不是照抄惯例）：交换的精确自旋标度
+  ``f_x = ½[f_x^unpol(2ρ_up, 4σ_uu) + f_x^unpol(2ρ_down, 4σ_dd)]`` 逐点对上，且 PBE 交换
+  的 ``vsigma_ud`` 精确为 0；PBE 相关只依赖 ``S = σ_uu + 2σ_ud + σ_dd``，故
+  ``vsigma_uu = vsigma_dd = vsigma_ud/2``。
 * 单位（RULES §5 原子单位）：ρ 为 Bohr⁻³；``zk`` 是每粒子能量 Hartree/电子；``vrho`` 是
   ∂(ρε)/∂ρ，Hartree。本模块**不做**任何单位换算。
 * 泛函 id（本地 ``xc_funcs.h`` 核实）：``LDA_X`` = 1、``LDA_C_PZ`` = 9（与现硬编码 LDA PZ
@@ -276,19 +282,47 @@ def calc_exc_vxc_spin(rho_spin_grid, nspin, functional):
     return energy, potential
 
 
-def _evaluate_gga(functional, density, sigma, energy, potential, sigma_potential):
-    """init → 关掉 libxc 自己的密度/σ 掩码 → ``xc_gga_exc_vxc`` → end（``finally`` 保不泄漏）。"""
+def _sigma_channel_count(nspin):
+    """GGA 的 σ 分量数：``1``（nspin=1）或 ``3``（nspin=2: uu/ud/dd，对称二阶张量的上三角）。"""
+    return nspin * (nspin + 1) // 2
+
+
+def _evaluate_gga(functional, nspin, density, sigma, energy, potential, sigma_potential):
+    """init → 关掉 libxc 自己的密度/σ 掩码 → ``xc_gga_exc_vxc`` → end（``finally`` 保不泄漏）。
+
+    ``density``/``potential`` 是 ``nspin·np`` 长、``sigma``/``sigma_potential`` 是
+    ``_sigma_channel_count(nspin)·np`` 长的**格点交错**数组，``energy`` 是 ``np`` 长。
+    nspin 与尺寸的校验在 ``xc_func_init`` 之前（理由同 :func:`_evaluate`）。
+    """
+    if nspin not in SUPPORTED_NSPIN:
+        raise ValueError(f"nspin 只支持 {SUPPORTED_NSPIN}（共线），收到 {nspin}")
+    point_count = energy.size
+    channel_count = _sigma_channel_count(nspin)
+    if (
+        density.size != nspin * point_count
+        or potential.size != nspin * point_count
+        or sigma.size != channel_count * point_count
+        or sigma_potential.size != channel_count * point_count
+    ):
+        raise ValueError(
+            f"nspin={nspin} 要求 rho/vrho 为 {nspin}·np={nspin * point_count}、"
+            f"sigma/vsigma 为 {channel_count}·np={channel_count * point_count}、zk 为 np="
+            f"{point_count}，收到 rho={density.size}、sigma={sigma.size}、zk={point_count}、"
+            f"vrho={potential.size}、vsigma={sigma_potential.size}"
+        )
     library = _library()
     storage = _func_storage()
     handle = ctypes.addressof(storage)
-    status = library.xc_func_init(handle, functional, XC_UNPOLARIZED)
+    status = library.xc_func_init(handle, functional, nspin)
     if status != 0:
-        raise RuntimeError(f"xc_func_init(id={functional}) 失败（libxc 状态 {status}）")
+        raise RuntimeError(
+            f"xc_func_init(id={functional}, nspin={nspin}) 失败（libxc 状态 {status}）"
+        )
     try:
         library.xc_func_set_dens_threshold(handle, LIBXC_DENSITY_THRESHOLD)
         library.xc_func_set_sigma_threshold(handle, LIBXC_SIGMA_THRESHOLD)
         library.xc_gga_exc_vxc(
-            handle, density.size, _double_pointer(density), _double_pointer(sigma),
+            handle, point_count, _double_pointer(density), _double_pointer(sigma),
             _double_pointer(energy), _double_pointer(potential),
             _double_pointer(sigma_potential),
         )
@@ -322,5 +356,71 @@ def calc_gga_exc_vxc(rho_grid, sigma_grid, functional):
     potential = np.zeros(density.size)
     sigma_potential = np.zeros(density.size)
     if density.size:
-        _evaluate_gga(functional, density, sigma, energy, potential, sigma_potential)
+        _evaluate_gga(
+            functional, XC_UNPOLARIZED, density.reshape(-1), sigma.reshape(-1),
+            energy, potential, sigma_potential,
+        )
+    return energy, potential, sigma_potential
+
+
+def calc_gga_exc_vxc_spin(rho_spin_grid, sigma_spin_grid, nspin, functional):
+    """单个 GGA 泛函在 ``nspin`` 通道（共线 1/2）下的每粒子交换关联能及其偏导。
+
+    布局与 LDA 自旋桥同构：末轴是自旋通道，C 序展平后正是 libxc 要求的格点交错序，故不需要
+    手工交错。``sigma_spin_grid`` 的末轴是 σ 的**上三角分量**（本地 5.2.3 实测交错排布）：
+
+    - ``nspin = 1``：``[σ]``（``σ = ∇ρ·∇ρ``，与 :func:`calc_gga_exc_vxc` 同一契约）。
+    - ``nspin = 2``：``[σ_uu, σ_ud, σ_dd]``，其中 ``σ_ab = ∇ρ_a·∇ρ_b``（Bohr⁻⁸），
+      ``a/b ∈ {up, down}``。**每格点连续三项**，不是分块。
+
+    物理（``nspin = 2``）：``zk`` 按总密度 ``ρ_up + ρ_down`` 归一（每粒子 Hartree），
+    ``potential[..., 0/1] = ∂(ρε)/∂ρ_up, ∂(ρε)/∂ρ_down``，``sigma_potential[..., 0/1/2] =
+    ∂(ρε)/∂σ_uu, ∂(ρε)/∂σ_ud, ∂(ρε)/∂σ_dd``。**这是单个泛函**的输出：不做 x + c 求和，不做
+    真空掩码，也**不做**实空间散度（交叉通量 ``2·vsigma_uu·∇ρ_up + vsigma_ud·∇ρ_down`` 的
+    散度由 :func:`abk.scf.potential.calc_exc_vxc_gga_spin_libxc` 组装）。
+
+    Args
+        rho_spin_grid: 密度（Bohr⁻³），形状 ``(..., nspin)``。
+        sigma_spin_grid: σ 分量，形状 ``(..., 1)``（nspin=1）或 ``(..., 3)``（nspin=2）。
+        nspin: ``XC_UNPOLARIZED``(1) 或 ``XC_POLARIZED``(2)。
+        functional: libxc 泛函 id。
+
+    Returns
+        ``(energy, potential, sigma_potential)``：形状分别为 ``(...)``、``(..., nspin)``、
+        ``(..., _sigma_channel_count(nspin))``。``nspin = 1`` 时与 :func:`calc_gga_exc_vxc`
+        逐位一致（同一求值路径）。
+
+    Raises
+        ValueError: ``nspin`` 非法、末轴长度与 ``nspin`` 不符，或数组尺寸与 nspin 不一致
+            （在 ``xc_func_init`` 之前拒绝，避免 libxc 的 assert/越界）。
+        RuntimeError: ``xc_func_init`` 拒绝该 id / nspin。
+    """
+    if nspin not in SUPPORTED_NSPIN:
+        raise ValueError(f"nspin 只支持 {SUPPORTED_NSPIN}（共线），收到 {nspin}")
+    sigma_channel_count = _sigma_channel_count(nspin)
+    density = np.ascontiguousarray(rho_spin_grid, dtype=np.float64)
+    sigma = np.ascontiguousarray(sigma_spin_grid, dtype=np.float64)
+    if density.ndim < 1 or density.shape[-1] != nspin:
+        raise ValueError(
+            f"nspin={nspin} 要求 rho_spin_grid 末轴长为 {nspin}（(..., nspin)），"
+            f"收到形状 {density.shape}"
+        )
+    if sigma.ndim < 1 or sigma.shape[-1] != sigma_channel_count:
+        raise ValueError(
+            f"nspin={nspin} 要求 sigma_spin_grid 形状 (..., {sigma_channel_count})，"
+            f"收到形状 {sigma.shape}"
+        )
+    if sigma.shape[:-1] != density.shape[:-1]:
+        raise ValueError(
+            f"sigma_spin_grid 的前导轴须与 rho_spin_grid 一致，收到 rho={density.shape}、"
+            f"sigma={sigma.shape}"
+        )
+    energy = np.zeros(density.shape[:-1])
+    potential = np.zeros(density.shape)
+    sigma_potential = np.zeros(sigma.shape)
+    if energy.size:
+        _evaluate_gga(
+            functional, nspin, density.reshape(-1), sigma.reshape(-1), energy.reshape(-1),
+            potential.reshape(-1), sigma_potential.reshape(-1),
+        )
     return energy, potential, sigma_potential

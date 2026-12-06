@@ -1,8 +1,10 @@
 """势能 kernel：Hartree、LDA-PZ 交换关联、UPF 局域势（numpy 参考实现，ADR-0017 step2/3）。
 
 另有 libxc 5.2.3 求值的 XC 场：LDA（:func:`calc_exc_vxc_lda_libxc`，BL-gga-01）、
-GGA PBE（:func:`calc_exc_vxc_gga_libxc`，BL-gga-02，含实空间散度势）与共线自旋极化的
-LDA（:func:`calc_exc_vxc_lda_spin`，BL-spin-01：``nspin`` 通道末轴，上下势不同）。
+GGA PBE（:func:`calc_exc_vxc_gga_libxc`，BL-gga-02，含实空间散度势）、共线自旋极化的
+LDA（:func:`calc_exc_vxc_lda_spin`，BL-spin-01：``nspin`` 通道末轴，上下势不同）与共线
+自旋极化的 GGA PBE（:func:`calc_exc_vxc_gga_spin_libxc`，BL-spin-02：每自旋谱梯度 + 交叉
+通量 ``2·vsigma_uu·∇ρ_up + vsigma_ud·∇ρ_down`` 的散度）。
 
 全部输入输出为**内部单位**（Hartree / Bohr，RULES §5）；UPF 能量量的 Ry→Hartree 换算已在
 I/O 边界（``abk.io.read_upf``）完成，本模块不做任何单位换算。
@@ -253,6 +255,118 @@ def calc_exc_vxc_gga_libxc(rho_grid, g_cart, grid_shape):
     divergence = calc_grid_divergence(flux, g_cart, grid_shape)
     exc_grid = np.where(occupied, exchange[0] + correlation[0], 0.0)
     vxc_grid = np.where(occupied, exchange[1] + correlation[1] - divergence, 0.0)
+    return exc_grid, vxc_grid
+
+
+def _gga_spin_coupling(sigma_potential):
+    """通量系数矩阵 ``C_ab = ∂(ρε)/∂σ_ab`` 的差分权重：``A_a = Σ_b C_ab·∇ρ_b``。
+
+    ``C_aa = 2·vsigma_aa``（σ_aa = ∇ρ_a·∇ρ_a 的二次型，``∂σ_aa/∂∇ρ_a = 2∇ρ_a``）、
+    ``C_ab = vsigma_ab``（σ_ab = ∇ρ_a·∇ρ_b 的双线性交叉项，对任一侧的偏导都是另一侧的梯度）。
+    系数 2 与 1 是本函数唯一承载的物理，由 2-channel FD 硬门钉死（见
+    ``tests/python/test_scf/test_potential_gga_spin.py``）。
+    """
+    if sigma_potential.shape[-1] == 1:
+        return 2.0 * sigma_potential[..., :, None]
+    cross = sigma_potential[..., 1]
+    first_row = np.stack([2.0 * sigma_potential[..., 0], cross], axis=-1)
+    second_row = np.stack([cross, 2.0 * sigma_potential[..., 2]], axis=-1)
+    return np.stack([first_row, second_row], axis=-2)
+
+
+def _gga_spin_gradient(density, g_cart, grid_shape):
+    """逐自旋通道的谱梯度，形状 ``(..., npt, nspin, 3)``（channel 轴在 ``-2``）。"""
+    return np.stack(
+        [
+            calc_grid_gradient(density[..., channel], g_cart, grid_shape)
+            for channel in range(density.shape[-1])
+        ],
+        axis=-2,
+    )
+
+
+def _gga_spin_sigma(gradient):
+    """``σ_ab = ∇ρ_a·∇ρ_b`` 的上三角分量（末轴 ``[uu, ud, dd]``，与 libxc 交错序一致）。"""
+    channel_count = gradient.shape[-2]
+    pairs = [(a, b) for a in range(channel_count) for b in range(a, channel_count)]
+    return np.stack(
+        [
+            np.einsum("...i,...i->...", gradient[..., a, :], gradient[..., b, :])
+            for a, b in pairs
+        ],
+        axis=-1,
+    )
+
+
+def calc_exc_vxc_gga_spin_libxc(rho_spin_grid, g_cart, grid_shape):
+    """共线自旋极化 GGA PBE 的 ``ε_xc`` 与自旋分辨 ``v_xc``（BL-spin-02）。
+
+    单卡范围 = PBE 交换关联（``GGA_X_PBE`` 101 + ``GGA_C_PBE`` 130，x + c 两次求和），
+    ``nspin ∈ {1, 2}``（``nspin = 1`` 是同一内核的超集，逐位退化到
+    :func:`calc_exc_vxc_gga_libxc`）。
+
+    物理（原子单位 Hartree/Bohr，RULES §5；ADR-0008 共线）：
+
+    - 输入末轴是自旋通道（``rho_spin_grid[..., 0] = ρ_up``、``[..., 1] = ρ_down``），网格轴在
+      其前、末维长 = ``prod(grid_shape)``（与 :func:`calc_exc_vxc_gga_libxc` 同一展平约定）。
+    - 每通道独立谱梯度 ``∇ρ_σ``，再合成 σ 的上三角分量
+      ``σ_uu = ∇ρ_up·∇ρ_up``、``σ_ud = ∇ρ_up·∇ρ_down``、``σ_dd = ∇ρ_down·∇ρ_down``
+      （Bohr⁻⁸，**每格点交错的三个分量**，本地 libxc 5.2.3 实测排布）。
+    - ``E_xc = ∫(ρ_up + ρ_down)·ε_xc dr``（libxc 的 ``zk`` 按**总密度**归一）。
+    - 交叉通量（GGA 自旋的核心；系数来自 σ 的二次型/双线性，符号来自分部积分）：
+
+          A_up   = 2·vsigma_uu·∇ρ_up +   vsigma_ud·∇ρ_down
+          A_down =   vsigma_ud·∇ρ_up + 2·vsigma_dd·∇ρ_down
+
+      ``v_xc^σ = δE_xc/δρ_σ = vrho_σ − ∇·A_σ``（每自旋独立谱散度）。
+    - 真空：``ρ_up + ρ_down > 1e-14`` 才算占据（**总密度**判据，同
+      :func:`calc_exc_vxc_lda_spin`）；该点的 ``exc`` 与两个通道的 ``vxc`` 都取 0。
+      ``vsigma`` 另行掩码到占据点（理由同 :func:`calc_exc_vxc_gga_libxc`：真空的 vsigma
+      ∝ ρ^{-4/3}，让谱散度把噪声摊到全网格会破坏 FD 硬门）。
+
+    Args
+        rho_spin_grid: 密度（Bohr⁻³），形状 ``(..., npt, nspin)``。
+        g_cart: (npt, 3) 倒格矢（Bohr⁻¹，FFT 频率序）。
+        grid_shape: FFT 网格各轴点数。
+
+    Returns
+        ``(exc_grid, vxc_grid)``：``exc_grid`` 形状 ``(..., npt)``（Hartree/电子）、
+        ``vxc_grid`` 形状 ``(..., npt, nspin)``（``v_xc^up``/``v_xc^down``，Hartree）。
+        调用方负责 :math:`E_{xc} = ∫(ρ_up+ρ_down) ε_{xc} dr`。
+
+    Raises
+        ValueError: 形状不符、``nspin`` 非法，或密度含非有限值（FFT 是全网格算子，单个
+            NaN/Inf 会污染全局——与 LDA 的 elementwise 不同，显式拒绝）。
+        OSError: 找不到 C libxc（见 :mod:`abk.scf.libxc`）。
+    """
+    density = np.asarray(rho_spin_grid, dtype=np.float64)
+    if density.ndim < 2 or density.shape[-1] not in libxc.SUPPORTED_NSPIN:
+        raise ValueError(
+            f"rho_spin_grid 须为 (..., npt, nspin) 且 nspin ∈ {libxc.SUPPORTED_NSPIN}，"
+            f"收到形状 {density.shape}"
+        )
+    if not np.all(np.isfinite(density)):
+        raise ValueError("rho_spin_grid contains non-finite values: the spectral gradient spreads "
+                         "them over the whole FFT grid (GGA is not elementwise)")
+    nspin = density.shape[-1]
+    gradient = _gga_spin_gradient(density, g_cart, grid_shape)
+    sigma = _gga_spin_sigma(gradient)
+    exchange = libxc.calc_gga_exc_vxc_spin(density, sigma, nspin, libxc.GGA_X_PBE)
+    correlation = libxc.calc_gga_exc_vxc_spin(density, sigma, nspin, libxc.GGA_C_PBE)
+    occupied = density.sum(axis=-1) > 1e-14
+    # 通量只在占据点非零：真空 vsigma 数值噪声不得经谱散度扩散到全网格（见 docstring）。
+    sigma_potential = np.where(occupied[..., None], exchange[2] + correlation[2], 0.0)
+    flux = np.einsum("...ab,...bi->...ai", _gga_spin_coupling(sigma_potential), gradient)
+    # 每自旋独立谱散度（calc_grid_divergence 只收单通道矢量场，通道维在此展开）。
+    divergence = np.stack(
+        [
+            calc_grid_divergence(flux[..., channel, :], g_cart, grid_shape)
+            for channel in range(nspin)
+        ],
+        axis=-1,
+    )
+    exc_grid = np.where(occupied, exchange[0] + correlation[0], 0.0)
+    vxc_grid = np.where(occupied[..., None], exchange[1] + correlation[1] - divergence, 0.0)
     return exc_grid, vxc_grid
 
 

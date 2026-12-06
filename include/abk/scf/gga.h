@@ -126,4 +126,67 @@ void calc_gga_flux(std::span<const double> sigma_derivative, std::span<const dou
 void calc_vxc_gga(std::span<const double> rho_slab, std::span<const double> rho_derivative_slab,
                   std::span<const double> divergence_slab, std::span<double> vxc_slab);
 
+// ---- 共线自旋极化（nspin = 2）的三个 elementwise 变体（BL-spin-02）-----------------------
+//
+// 与上面的非极化版本是同一个物理的**通道化**形式：σ 从标量变成对称二阶张量的上三角
+// (σ_uu, σ_ud, σ_dd)，通量出现**交叉项**（∂σ_ud/∂∇ρ_up = ∇ρ_down）。三个函数都由调用方
+// 与每自旋谱算子（calc_rho_gradient / calc_field_divergence，每通道调一次）组合：
+//
+//   σ[3np]        = calc_gga_sigma_spin        （elementwise：uu/ud/dd）
+//   exc/vrho/vsigma = abk::calc_exc_vxc_gga    （libxc GGA nspin=2，在 potential.h）
+//   A_up/A_down   = calc_gga_flux_spin         （elementwise：见表下公式）
+//   ∇·A_up/∇·A_down = calc_field_divergence    （谱：每通道独立）
+//   v_up/v_down   = calc_vxc_gga_spin          （elementwise：vrho_σ − ∇·A_σ，含总密度掩码）
+//
+// 交叉通量（f = ρ·ε_xc(ρ_up, ρ_down, σ) 对 ∇ρ_up 的偏导；σ_uu 是 ∇ρ_up 的二次型、
+// σ_ud 是 ∇ρ_up/∇ρ_down 的双线性项，故系数是 2 与 1，**不是拟合**）：
+//
+//   A_up   = 2·vsigma_uu·∇ρ_up +   vsigma_ud·∇ρ_down
+//   A_down =   vsigma_ud·∇ρ_up + 2·vsigma_dd·∇ρ_down
+//
+// 离散自洽与上面非极化版相同（∇ 与 ∇· 同一 iG 算子、Dᵀ = −D），故
+// ∂E/∂ρ_σ,j 精确等于 vrho_σ,j − [D(A_σ)]_j —— 这就是 2-channel FD 硬门逐点成立的原因
+// （两个通道**各自独立**做中心差分）。系数 2/1 与符号由该 FD 门钉死。
+
+// σ 的上三角三分量（Bohr⁻⁸，**每格点交错** [uu, ud, dd]，与本地 libxc 5.2.3 的 nspin=2
+// 排布一致）：σ_uu = ∇ρ_up·∇ρ_up、σ_ud = ∇ρ_up·∇ρ_down、σ_dd = ∇ρ_down·∇ρ_down。
+//
+// 参数：gradient_up_x/y/z、gradient_down_x/y/z 各 [npt_loc] double（calc_rho_gradient 的
+//       每通道输出）；sigma 输出 [3·npt_loc] double（调用方预分配复用）。七者长度须满足
+//       sigma.size() == 3·gradient_up_x.size()（debug 断言）。
+void calc_gga_sigma_spin(std::span<const double> gradient_up_x,
+                         std::span<const double> gradient_up_y,
+                         std::span<const double> gradient_up_z,
+                         std::span<const double> gradient_down_x,
+                         std::span<const double> gradient_down_y,
+                         std::span<const double> gradient_down_z, std::span<double> sigma);
+
+// 交叉通量 A_up / A_down（逐分量），实空间逐格点、**无通信无 FFT**（公式见上节）：
+//   A_up   = 2·vsigma_uu·∇ρ_up +   vsigma_ud·∇ρ_down
+//   A_down =   vsigma_ud·∇ρ_up + 2·vsigma_dd·∇ρ_down
+//
+// 参数：sigma_derivative [3·npt_loc] double（libxc 的 vsigma，交错 [uu, ud, dd]，已按总密度
+//       占据掩码归零）；gradient_up_* / gradient_down_* 各 [npt_loc]；flux_up_* /
+//       flux_down_* 输出各 [npt_loc]（调用方预分配复用）。
+void calc_gga_flux_spin(
+    std::span<const double> sigma_derivative, std::span<const double> gradient_up_x,
+    std::span<const double> gradient_up_y, std::span<const double> gradient_up_z,
+    std::span<const double> gradient_down_x, std::span<const double> gradient_down_y,
+    std::span<const double> gradient_down_z, std::span<double> flux_up_x,
+    std::span<double> flux_up_y, std::span<double> flux_up_z, std::span<double> flux_down_x,
+    std::span<double> flux_down_y, std::span<double> flux_down_z);
+
+// v_xc^σ = vrho_σ − ∇·A_σ（每自旋独立），含**总密度**真空掩码，实空间逐格点、无通信无 FFT。
+//
+// 真空判据与非极化版逐字一致但作用在总密度上（``ρ_up + ρ_down > 1e-14``）：该点两个通道的
+// vxc 都取 0。数组按格点交错（``[up0, down0, up1, down1, …]``，与 libxc nspin=2 契约同序），
+// 故 channel 数是 2（本变体只承载共线极化；nspin=1 用上面的 calc_vxc_gga）。
+//
+// 参数：rho_slab [2·npt_loc] double（总密度判据）；rho_derivative_slab [2·npt_loc]
+//       （libxc 的 vrho，交错）；divergence_slab [2·npt_loc]（∇·A_up / ∇·A_down，交错）；
+//       vxc_slab 输出 [2·npt_loc]。四者同长（debug 断言）。
+void calc_vxc_gga_spin(std::span<const double> rho_slab,
+                       std::span<const double> rho_derivative_slab,
+                       std::span<const double> divergence_slab, std::span<double> vxc_slab);
+
 } // namespace abk
