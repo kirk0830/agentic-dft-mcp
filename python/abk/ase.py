@@ -27,9 +27,13 @@
 
 from __future__ import annotations
 
+import os
+from collections.abc import Callable, Sequence
+
 import numpy as np
 
 try:  # ASE 是可选依赖（只有本模块需要），缺失时给可执行的安装提示
+    from ase import Atoms
     from ase.calculators.calculator import Calculator as AseCalculator
 except ImportError as _ase_import_failure:  # pragma: no cover - 环境缺 ASE 才会走到
     raise ImportError(
@@ -70,7 +74,8 @@ class Calculator(AseCalculator):
 
     Args
         cutoff: 平面波截断能（Hartree，内部单位；不做 Ry 换算）。
-        pp_path: 赝势 UPF 路径（单物种，元素须与几何一致）。
+        pp_path: 赝势 UPF 路径，多态（ADR-0033 决策1）：``str`` ⇒ 单物种，
+            ``list[str]`` / ``{symbol: path}`` ⇒ 多物种；原样透传，不做 ``str`` 强转。
         xc: 泛函名，参考流程只支持 ``"lda_pz"``。
         kmesh: 完整 Monkhorst-Pack 网格尺寸 ``(n1, n2, n3)``（无对称性约化）；``[1, 1, 1]``
             即 Gamma only（默认）。k 点越多，应力的 12 次 SCF 越慢（线性于 k 点数）。
@@ -78,8 +83,12 @@ class Calculator(AseCalculator):
         strain_step: 应力的中心差分应变步长（无量纲，默认 ``1e-3``）。
         calc_stress_kernel: 应力计算的可替换 callable（注入点，ADR-0017 step3）。契约：
             ``(cell, atom_positions, symbols, kmesh, cutoff, xc, pp_path,
-            strain_step=..., scf_options=...) -> (3, 3)``，单位 Hartree/Bohr³；
-            默认 :func:`abk.scf.stress.calc_stress`（存在 ``self.calc_stress`` 上）。
+            strain_step=..., scf_options=..., input_options=...) -> (3, 3)``，
+            单位 Hartree/Bohr³；默认 :func:`abk.scf.stress.calc_stress`（存在
+            ``self.calc_stress`` 上）。
+        input_options: 追加并入 ``run_scf`` 输入 dict 的可选键（自旋键 ``nspin`` /
+            ``uks`` / ``npol`` / ``initial_magnetization`` 等，契约见 :mod:`abk.scf.input`）。
+            ``None``/空 ⇒ 输入 dict 与既有 6 键逐位相同，也不向应力注入点传该参数。
 
     Attributes
         scf_result: 最近一次 ``calculate`` 的完整 ``run_scf`` 返回 dict（能量各项、迭代史等）。
@@ -87,22 +96,34 @@ class Calculator(AseCalculator):
 
     implemented_properties = ["energy", "forces", "stress"]
 
-    def __init__(self, cutoff, pp_path, xc="lda_pz", kmesh=(1, 1, 1), scf_options=None,
-                 strain_step=DEFAULT_STRAIN_STEP, calc_stress_kernel=None, **kwargs):
+    def __init__(
+        self,
+        cutoff: float,
+        pp_path: str | os.PathLike[str] | Sequence[str] | dict[str, str],
+        xc: str = "lda_pz",
+        kmesh: Sequence[int] = (1, 1, 1),
+        scf_options: dict[str, object] | None = None,
+        strain_step: float = DEFAULT_STRAIN_STEP,
+        calc_stress_kernel: Callable[..., np.ndarray] | None = None,
+        input_options: dict[str, object] | None = None,
+        **kwargs: object,
+    ) -> None:
         super().__init__(**kwargs)
         self.cutoff = float(cutoff)
-        self.pp_path = str(pp_path)
+        self.pp_path = pp_path
         self.xc = str(xc)
         self.kmesh = tuple(int(value) for value in kmesh)
         self.scf_options = dict(scf_options or {})
         self.strain_step = float(strain_step)
         self.calc_stress = calc_stress if calc_stress_kernel is None else calc_stress_kernel
+        self.input_options = dict(input_options or {})
         self.scf_result = None
 
-    def build_input(self, atoms):
-        """把 ASE ``Atoms`` 转成 ``run_scf`` 的输入 dict（几何保持 Å）。"""
+    def build_input(self, atoms: Atoms) -> dict[str, object]:
+        """把 ASE ``Atoms`` 转成 ``run_scf`` 的输入 dict（几何保持 Å，可选键并入）。"""
         cell = np.asarray(atoms.get_cell(), dtype=np.float64).reshape(3, 3)
-        return {
+        fpsp = self.pp_path
+        data: dict[str, object] = {
             "cell": cell,
             "atoms": {
                 "symbols": list(atoms.get_chemical_symbols()),
@@ -111,10 +132,17 @@ class Calculator(AseCalculator):
             "kmesh": list(self.kmesh),
             "cutoff": self.cutoff,
             "xc": self.xc,
-            "pp_path": self.pp_path,
+            "pp_path": fpsp,
         }
+        data.update(self.input_options)
+        return data
 
-    def calculate(self, atoms=None, properties=("energy",), system_changes=None):
+    def calculate(
+        self,
+        atoms: Atoms | None = None,
+        properties: Sequence[str] = ("energy",),
+        system_changes: Sequence[str] | None = None,
+    ) -> None:
         """跑一次参考 SCF 并把结果写进 ``self.results``（能量 eV、力 eV/Å、应力 eV/Å³）。
 
         ``stress`` 只在 ``properties`` 里请求时计算（它要额外 12 次 SCF）。
@@ -128,6 +156,8 @@ class Calculator(AseCalculator):
         # 只有 Hartree/Bohr → eV/Å 的换算，不做任何几何/势面改动（RULES §5）。
         self.results["forces"] = self.scf_result["forces"] * FORCE_TO_EV_PER_ANGSTROM
         if "stress" in properties:
+            # 空可选键时不传该参数：既有注入核（不含 input_options 形参）继续原样工作。
+            extra = {"input_options": self.input_options} if self.input_options else {}
             stress = self.calc_stress(
                 data["cell"],
                 data["atoms"]["positions"],
@@ -138,6 +168,7 @@ class Calculator(AseCalculator):
                 pp_path=self.pp_path,
                 strain_step=self.strain_step,
                 scf_options=self.scf_options,
+                **extra,
             )
             # Hartree/Bohr³ → eV/Å³ 的边界换算；符号沿用内核（= ASE 约定，拉伸为正）。
             self.results["stress"] = full_to_voigt_stress(stress) * STRESS_TO_EV_PER_ANGSTROM3

@@ -47,6 +47,9 @@ Pulay 项的解析组装）留给 C++ 内核/后续任务卡，不做 GGA/自旋
 
 from __future__ import annotations
 
+import os
+from collections.abc import Callable, Sequence
+
 import numpy as np
 
 from .input import BOHR_PER_ANGSTROM
@@ -57,6 +60,9 @@ STRAIN_COMPONENTS = ((0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1))
 
 #: 默认差分步长（无量纲应变）。`1e-3` 是本配置下"截断误差 ≪ 自洽/混叠噪声"的稳妥点。
 DEFAULT_STRAIN_STEP = 1e-3
+
+#: 有限差分负责的输入键：``input_options`` 不得覆盖（否则变形几何/截断被篡改）。
+_GEOMETRY_KEYS = frozenset({"cell", "atoms", "kmesh", "cutoff", "xc", "pp_path"})
 
 
 def calc_strain_tensor(component, strain):
@@ -122,8 +128,19 @@ def calc_strained_geometry(cell, atom_positions, component, strain):
     return cell_rows @ deformation.T, positions @ deformation.T
 
 
-def calc_stress(cell, atom_positions, symbols, kmesh, cutoff, xc, pp_path,
-                strain_step=DEFAULT_STRAIN_STEP, scf_options=None, run_scf_kernel=run_scf):
+def calc_stress(
+    cell: np.ndarray,
+    atom_positions: np.ndarray,
+    symbols: Sequence[str],
+    kmesh: Sequence[int],
+    cutoff: float,
+    xc: str,
+    pp_path: str | os.PathLike[str] | Sequence[str] | dict[str, str],
+    strain_step: float = DEFAULT_STRAIN_STEP,
+    scf_options: dict[str, object] | None = None,
+    run_scf_kernel: Callable[..., dict] = run_scf,
+    input_options: dict[str, object] | None = None,
+) -> np.ndarray:
     """有限差分应变导数应力 ``σ_ij = (1/Ω) ∂E/∂ε_ij``（**Hartree / Bohr³**，拉伸为正）。
 
     六个 Voigt 分量各做一次中心差分：变形晶胞（分数坐标不变）后用**同一 cutoff** 重跑
@@ -142,16 +159,22 @@ def calc_stress(cell, atom_positions, symbols, kmesh, cutoff, xc, pp_path,
         cell: (3, 3) 晶格矢量（**Å**，行；与 ``run_scf`` 的输入契约一致）。
         atom_positions: (natom, 3) 笛卡尔坐标（Å）。变形时按 ``F = I + ε`` 仿射跟随，
             分数坐标保持不变（即"整体均匀变形"，不是原子弛豫）。
-        symbols: 原子符号列表（与 `positions` 等长、单物种）。
+        symbols: 原子符号列表（与 `positions` 等长；多物种就填全列表，物种元数据由
+            ``prepare_input`` 从 ``pp_path`` 与符号序派生，本层物种无关）。
         kmesh: 完整 Monkhorst-Pack 网格 ``[n1, n2, n3]``（无对称约化）。
         cutoff: 平面波截断（Hartree）。**12 次变形共用同一 cutoff**（Pulay 项的来源）。
         xc: 泛函名（参考流程只支持 ``"lda_pz"``）。
-        pp_path: 赝势 UPF 路径。
+        pp_path: 赝势 UPF 路径，多态（ADR-0033 决策1）：``str`` ⇒ 单物种，
+            ``list[str]`` / ``{symbol: path}`` ⇒ 多物种。原样透传给 ``run_scf``。
         strain_step: 差分步长 `h`（无量纲，默认 ``1e-3``）。非对角分量的对称扰动总量为
             `h`（每格 `h/2`），故 `h` 与六个分量的 Voigt 值同一量纲。
         scf_options: 透传给 ``run_scf_kernel`` 的关键字（如 ``max_iter`` / ``tol_drho``）。
         run_scf_kernel: 注入点——替换 SCF 驱动（ADR-0017 step3：签名即契约），只要接受
             ``run_scf`` 的输入 dict 并返回含 ``free_energy`` / ``converged`` 的 dict。
+        input_options: 追加并入 ``run_scf`` 输入 dict 的可选键（如自旋键 ``nspin`` /
+            ``uks`` / ``npol`` / ``initial_magnetization``，契约见 :mod:`abk.scf.input`）。
+            ``None`` ⇒ 输入 dict 与既有 6 键逐位相同；不得覆盖有限差分负责的几何键
+            （``cell`` / ``atoms`` / ``kmesh`` / ``cutoff`` / ``xc`` / ``pp_path``）。
 
     Returns
         (3, 3) float64 对称矩阵，Hartree / Bohr³。正的本征值 = 拉伸（ASE 约定）。
@@ -175,6 +198,12 @@ def calc_stress(cell, atom_positions, symbols, kmesh, cutoff, xc, pp_path,
 
     symbols_list = list(symbols)
     options = dict(scf_options or {})
+    extra_keys = dict(input_options or {})
+    if _GEOMETRY_KEYS & extra_keys.keys():
+        raise ValueError(
+            f"input_options must not override the strain-derivative keys {sorted(_GEOMETRY_KEYS)}, "
+            f"got {sorted(_GEOMETRY_KEYS & extra_keys.keys())}"
+        )
     stress = np.zeros((3, 3), dtype=np.float64)
     for component in STRAIN_COMPONENTS:
         energies = []
@@ -188,6 +217,7 @@ def calc_stress(cell, atom_positions, symbols, kmesh, cutoff, xc, pp_path,
                     "cutoff": cutoff,
                     "xc": xc,
                     "pp_path": pp_path,
+                    **extra_keys,
                 },
                 **options,
             )
