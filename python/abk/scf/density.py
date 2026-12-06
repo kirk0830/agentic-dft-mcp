@@ -39,6 +39,58 @@ def calc_rho_from_wfc(wfc_g, occupation, volume, grid_shape):
     return np.sum(weights[:, None] * np.abs(psi_grid) ** 2, axis=0)
 
 
+def _check_wfc_spin(wfc_g_spin, occupation_spin):
+    """校验自旋波函数/占据的形状、通道数与有限性，返回 ``(coefficients, weights, nspin)``。"""
+    coefficients = np.asarray(wfc_g_spin)
+    weights = np.asarray(occupation_spin, dtype=np.float64)
+    if coefficients.ndim != 3:
+        raise ValueError(
+            f"wfc_g_spin must be (nspin, nbands, npt), got {coefficients.shape}"
+        )
+    nspin = coefficients.shape[0]
+    if nspin not in (1, 2):
+        raise ValueError(f"nspin must be 1 or 2, got {nspin}")
+    if weights.shape != coefficients.shape[:2]:
+        raise ValueError(
+            f"occupation_spin must be (nspin, nbands) = {coefficients.shape[:2]}, "
+            f"got {weights.shape}"
+        )
+    if not np.all(np.isfinite(coefficients)) or not np.all(np.isfinite(weights)):
+        raise ValueError("wfc_g_spin and occupation_spin must be finite")
+    return coefficients, weights, nspin
+
+
+def calc_rho_from_wfc_spin(wfc_g_spin, occupation_spin, volume, grid_shape):
+    """自旋分辨价电子密度 ``ρ_σ(r) = Σ_b f_{σb}|ψ_{σb}(r)|²``，通道末轴 ``(npt, nspin)``。
+
+    ``ψ_{σb}(r) = fft_g_to_grid(wfc_g_spin[σ,b], grid_shape)/√volume``，与
+    :func:`calc_rho_from_wfc` 同一归一化；逐通道累积后沿末轴堆叠（ADR-0032 决策2：
+    与自旋 XC 核/C++ 交错的通道末轴一致，FFT 侧逐通道适配）。
+
+    ``occupation_spin`` 是**每通道实际占据**（已含 ``degeneracy = 2/nspin``，由占据 kernel 产出），
+    **不再乘 2**：nspin=1 时 ``(1, nbands)`` 含简并 2，故结果与 :func:`calc_rho_from_wfc` 一致；
+    nspin=2 时每通道每带至多 1 个电子。
+
+    NLCC 约定：本 kernel 只给价电子自旋密度。芯密度 ``ρ_core`` 自旋无关，自旋 XC 的每通道输入是
+    ``ρ_σ + ρ_core/nspin``（docs/design/python-scf-flow.md）；``ρ_core`` 的注入属自旋势装配，不在此处。
+
+    Args
+        wfc_g_spin: (nspin, nbands, npt) 每通道波函数系数（球外分量须为 0）。
+        occupation_spin: (nspin, nbands) 每通道实际占据（已含简并）。
+        volume: 晶胞体积（Bohr³）。
+        grid_shape: FFT 网格形状。
+
+    Returns
+        (npt, nspin) float64 实空间密度（Bohr⁻³）。每通道 ``Σ_r ρ_σ·dV = Σ_b f_{σb}``。
+    """
+    coefficients, weights, nspin = _check_wfc_spin(wfc_g_spin, occupation_spin)
+    channels = [
+        calc_rho_from_wfc(coefficients[ispin], weights[ispin], volume, grid_shape)
+        for ispin in range(nspin)
+    ]
+    return np.stack(channels, axis=-1)
+
+
 def calc_rho_from_atomic(g_norm, structure_factor, mesh_r, mesh_rab, rhoatom, volume):
     """原子赝密度叠加的**倒空间**电荷密度（SCF 初始猜测）。
 
