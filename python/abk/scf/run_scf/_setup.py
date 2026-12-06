@@ -34,7 +34,9 @@ def _validate_pseudopotential(pseudopotential, config):
         raise NotImplementedError(
             f"pseudo_type={header['pseudo_type']!r}: reference flow only handles norm-conserving NC"
         )
-    if not header["functional"].upper().startswith("LDA"):
+    # 泛函标记是 UPF 里的字面量：既有样本写 "LDA"，H.LDA.UPF 写 "PWLDA"（plane-wave LDA，
+    # 同一 LDA/PZ 家族）。本流程只实现 LDA，故按「标记里含 LDA」判定，不逐文件枚举别名。
+    if "LDA" not in header["functional"].upper():
         raise ValueError(
             f"pseudopotential functional {header['functional']!r} does not match xc={config['xc']!r}"
         )
@@ -153,18 +155,28 @@ def _check_spin_symmetry(nspin, use_symmetry):
         )
 
 
-def _check_spin_seeding(nspin, initial_magnetization):
-    """初始磁矩播种未验收（BL-spin-06a 只支持对称 ζ=0）：``nspin=2`` 时拒绝非 ``None`` 的播种。
+def _check_spin_seeding(nspin, initial_magnetization, z_valence):
+    """初始磁矩播种的物理上限校验（BL-spin-06b；ADR-0032 决策1a）：``|m_a| ≤ z_valence``。
 
-    磁矩播种破对称（``ρ_up ≠ ρ_down`` 起点）属 BL-spin-06b；06a 只打通 ζ=0 对称自旋流。此处
-    **显式拒绝**，而不是静默丢弃入参、走一条 ζ=0 的对称解（不静默给错物理）。``None``（省略 /
-    ``nspin=1``）时正常。``nspin=1`` 的非零磁矩已由输入层拒绝（BL-spin-03），此门只管 ``nspin=2``。
+    播种按原子加权结构因子 ``S_σ(G) = Σ_a e^{-iG·R_a}(1 ± ζ_a)/2``、``ζ_a = m_a/z_valence``
+    落地（:func:`_magnetization_structure_factor`），故 ``ζ_a ∈ [−1, 1]`` 是「权重非负、单原子
+    磁矩不超过其价电子数」的物理上限；``|m_a| > z_valence`` 会给出非物理的负权重（反向电荷），
+    此处**显式拒绝**而不是静默钳制。``nspin=1`` 的非零磁矩已由输入层拒绝（BL-spin-03），
+    ``None``（省略）无约束。
+
+    Raises
+        ValueError: ``nspin=2`` 且某个 ``|m_a| > z_valence``。
     """
-    if nspin == 2 and initial_magnetization is not None:
-        raise NotImplementedError(
-            "nspin=2 with initial_magnetization is not supported yet (magnetization seeding "
-            "breaks the ζ=0 symmetry; BL-spin-06b). BL-spin-06a only supports the symmetric "
-            "ζ=0 spin SCF: use initial_magnetization=None (or omit it)"
+    if initial_magnetization is None:
+        return
+    moment = np.asarray(initial_magnetization, dtype=np.float64)
+    if nspin != 2:
+        return
+    limit = abs(float(z_valence))
+    if np.any(np.abs(moment) > limit + 1e-12):
+        raise ValueError(
+            f"initial_magnetization {moment.tolist()} exceeds the physical limit |m_a| <= "
+            f"z_valence={limit:g} (the seeding weight (1±m_a/z_valence)/2 must stay non-negative)"
         )
 
 
@@ -204,13 +216,30 @@ def _setup_ewald(config, positions, z_valence, calc_ewald):
     return ewald_energy, atom_charges
 
 
-def _check_occupied_bands(number_of_electrons, k_bases, kpoints):
-    """闭壳层（价电子数偶数）与各 k 球容量校验，返回每 k 的占据带数。"""
-    if abs(number_of_electrons / 2.0 - round(number_of_electrons / 2.0)) > 1e-9:
-        raise ValueError(
-            f"{number_of_electrons} valence electrons: reference flow is closed-shell only"
-        )
-    number_of_occupied = int(round(number_of_electrons / 2.0))
+def _check_occupied_bands(number_of_electrons, k_bases, kpoints, nspin=1, smearing_sigma=0.0):
+    """电子数与各 k 球容量校验，返回**每通道**占据带数。
+
+    ``nspin=1`` 保持闭壳层约束（价电子数偶数，``N_e/2`` 个带各 2 电子；奇数立即 ``ValueError``，
+    消息不变）。``nspin=2``（开壳层，ADR-0032 决策1a）解除偶数约束：每通道每带 1 电子，
+    **每通道**占据带数是 ``ceil(N_e/2)``（偶数时与 ``N_e/2`` 相同）。奇数 ``N_e`` 在
+    ``σ = 0`` 的固定整数占据下无解（两通道必须等带数、共享 μ，无法给出 ``N_e`` 个电子），故
+    显式拒绝并指向展宽；``σ > 0`` 的分数占据由共享 μ 自然处理（H 单电子即此路）。
+    """
+    electrons = float(number_of_electrons)
+    if nspin == 1:
+        if abs(electrons / 2.0 - round(electrons / 2.0)) > 1e-9:
+            raise ValueError(
+                f"{number_of_electrons} valence electrons: reference flow is closed-shell only"
+            )
+        number_of_occupied = int(round(electrons / 2.0))
+    else:
+        if smearing_sigma <= 0.0 and abs(electrons / 2.0 - round(electrons / 2.0)) > 1e-9:
+            raise ValueError(
+                f"{number_of_electrons} valence electrons with nspin=2: open-shell odd electron "
+                "count needs fractional occupations; set smearing_sigma > 0 (fixed integer "
+                "occupations of the shared Fermi level require an even count)"
+            )
+        number_of_occupied = int(np.ceil(electrons / 2.0))
     for ik, basis in enumerate(k_bases):
         if basis["ng"] < number_of_occupied:
             raise ValueError(
@@ -225,12 +254,17 @@ def _calc_number_of_bands(
     smearing_sigma,
     nband=None,
     smearing_factor=DEFAULT_NBAND_SMEARING_FACTOR,
+    nspin=1,
 ):
     """每 k 请求的能带数（ADR-0025 决策 4）：显式覆盖 > 展宽余量 > 固定占据带数。
 
     - 显式 ``nband`` 原样生效（可配置覆盖点）；
-    - ``smearing_sigma > 0``：``ceil(smearing_factor·N_e/2)``（QE-like 展宽尾余量）；
-    - ``smearing_sigma = 0``：``N_e/2``（闭壳层整数占据只需占据带）。
+    - ``smearing_sigma > 0``：``ceil(smearing_factor·n_occupied)``（QE-like 展宽尾余量）；
+    - ``smearing_sigma = 0``：``n_occupied``（整数占据只需占据带）。
+
+    这里 ``n_occupied`` 是**每通道**占据带数（``nspin=1`` 为 ``N_e/2``，逐位不变；``nspin=2``
+    为 ``ceil(N_e/2)`` —— 每通道每带 1 电子）。两通道各求同样的带数，展宽下溢的通道多出来的带
+    只是零占据（占据 kernel 的 ``valid_bands``/前缀口径已按通道独立）。
 
     **与占据 kernel 解耦**（ADR-0025 决策 3）：这里只决定向本征求解器请求多少带；电荷是否精确由
     :func:`abk.scf.occupation.calc_occ_fermi_entropy` 的求根保证（带数属本征求解器侧）。
@@ -238,6 +272,8 @@ def _calc_number_of_bands(
     if nband is not None:
         return int(nband)
     occupied = number_of_electrons / 2.0
+    if nspin == 2:
+        occupied = float(np.ceil(occupied))
     if smearing_sigma > 0.0:
         return int(np.ceil(smearing_factor * occupied))
     return int(round(occupied))
@@ -258,14 +294,59 @@ def _check_number_of_bands(nband, k_bases, number_of_occupied, kpoints):
             )
 
 
-def _setup_initial_rho(structure_factor, mesh, pseudopotential, volume, grid_shape, g_norm):
-    """初始猜测：原子赝密度叠加（PP_RHOATOM，``4πr²ρ`` 径向约定）→ 实空间 ρ。"""
+def _rho_grid_from_structure_factor(
+    structure_factor, mesh, pseudopotential, volume, grid_shape, g_norm
+):
+    """``S(G) → ρ(r)``：原子赝密度（PP_RHOATOM，``4πr²ρ`` 径向约定）乘结构因子后逆 FFT 到实空间。"""
     if pseudopotential["rhoatom"] is None:
         raise ValueError("pseudopotential has no PP_RHOATOM section (needed for the initial guess)")
     rho_g = calc_rho_from_atomic(
         g_norm, structure_factor, mesh["r"], mesh["rab"], pseudopotential["rhoatom"], volume
     )
     return np.real(fft_g_to_grid(rho_g, grid_shape))
+
+
+def _setup_initial_rho(structure_factor, mesh, pseudopotential, volume, grid_shape, g_norm):
+    """初始猜测：原子赝密度叠加（PP_RHOATOM，``4πr²ρ`` 径向约定）→ 实空间 ρ（ζ=0 的**总**密度）。"""
+    return _rho_grid_from_structure_factor(
+        structure_factor, mesh, pseudopotential, volume, grid_shape, g_norm
+    )
+
+
+def _magnetization_structure_factor(g_cart, atom_positions, initial_magnetization, z_valence):
+    """磁矩加权结构因子 ``S_m(G) = Σ_a e^{-iG·R_a}·ζ_a``（``ζ_a = m_a/z_valence``）。
+
+    它是播种破对称的全部内容（BL-spin-06b，ADR-0032 决策1a，选项A「加权结构因子复用
+    :func:`abk.scf.density.calc_rho_from_atomic`」）：单物种流下所有原子共享同一径向形状因子
+    ``F(G)``，故
+
+        ρ_up(G) = F(G)·(S + S_m)(G)/(2·volume)、ρ_down(G) = F(G)·(S − S_m)(G)/(2·volume)
+
+    即 ``S_σ = Σ_a e^{-iG·R_a}(1 ± ζ_a)/2``。``G = 0`` 处 ``S_m(0) = Σ_a m_a/z_valence``，
+    于是 ``∫(ρ_up − ρ_down)dr = Σ_a m_a``（径向形状因子 ``∫4πr²ρdr = z_valence``）。
+
+    ``|ζ_a| ≤ 1`` 由 :func:`_check_spin_seeding` 保证（权重非负）。
+
+    Args
+        g_cart: (npt, 3) 倒格矢（Bohr⁻¹）。
+        atom_positions: (natom, 3) 笛卡尔坐标（Bohr）。
+        initial_magnetization: (natom,) 每原子初始磁矩（μ_B）。
+        z_valence: 价电子数（单物种，标量）。
+
+    Returns
+        (npt,) complex128：``S_m(G)``（``ζ = 0`` 时恰为全零）。
+    """
+    moment = np.asarray(initial_magnetization, dtype=np.float64)
+    if moment.shape != (len(atom_positions),):
+        raise ValueError(
+            f"initial_magnetization must be ({len(atom_positions)},), got {moment.shape}"
+        )
+    zeta = moment / float(z_valence)
+    # 与 :func:`abk.scf.potential.calc_structure_factor` 同一相位约定，逐原子权重换成 ζ_a。
+    phases = np.exp(
+        -1j * (np.asarray(g_cart, dtype=np.float64) @ np.asarray(atom_positions).T)
+    )
+    return phases @ zeta
 
 
 def _setup_core_density(

@@ -24,8 +24,13 @@ from ..linear_algebra import diagonalize
 from ..mixing import mix_rho
 from ..occupation import calc_occ_fermi_entropy
 from ..potential import calc_vhartree, calc_vloc
-from ._convergence import _calc_drho, _check_convergence, _mix_density
-from ._density import _calc_rho_from_bands, _split_density_equally
+from ._convergence import _calc_spin_drho, _check_convergence, _mix_density
+from ._density import (
+    _calc_rho_from_bands,
+    _split_density_by_magnetization,
+    _split_density_equally,
+    _split_total_and_magnetization,
+)
 from ._eigensolve import EigensolverStrategy, _check_eigensolver, _solve_eigenvalues
 from ._energy import (
     _calc_band_energy,
@@ -46,9 +51,11 @@ from ._setup import (
     _check_occupied_bands,
     _check_spin_seeding,
     _check_spin_symmetry,
+    _magnetization_structure_factor,
     _resolve_calc_exc_vxc,
     _resolve_calc_kb,
     _resolve_calc_rho,
+    _rho_grid_from_structure_factor,
     _setup_core_density,
     _setup_ewald,
     _setup_geometry,
@@ -69,6 +76,7 @@ def run_scf(
     tol_energy=1e-8,
     mix_method="pulay",
     mix_alpha=0.4,
+    mix_alpha_spin=None,
     history_size=8,
     use_nlcc=True,
     smearing_sigma=0.0,
@@ -94,25 +102,31 @@ def run_scf(
     """跑一次 LDA SCF（全 MP k 网格，``kmesh=[1,1,1]`` 即 Γ-only），返回能量与收敛信息
     （全部 Hartree / Bohr）。
 
-    自旋（ADR-0032，BL-spin-06a）：输入 ``nspin=2`` 时走**共线自旋 SCF**——价密度是通道末轴的
+    自旋（ADR-0032，BL-spin-06a/06b）：输入 ``nspin=2`` 时走**共线自旋 SCF**——价密度是通道末轴的
     ``(npt, 2)``（``ρ_up`` / ``ρ_down``），两通道共享唯一 Fermi μ（固定总电子数，磁矩自洽涌现）；
-    ``Hartree``/``v_loc``/``KB`` 自旋无关（ADR-0008），两通道的 ``H`` 只差 ``v_xc^σ``。本卡只打通
-    **对称（ζ=0）** 流：初始密度按通道均分（磁矩播种破对称属 BL-spin-06b），混合走**总密度**
-    单 α 后均分还原。``nspin=2`` 且给出非零 ``initial_magnetization`` 时**显式拒绝**
-    （``NotImplementedError``，播种留 BL-spin-06b，不静默丢弃入参走 ζ=0 对称解）；
-    ``nspin=2`` 时 ``use_symmetry=True`` 与解析力均未验收（见下）。
+    ``Hartree``/``v_loc``/``KB`` 自旋无关（ADR-0008），两通道的 ``H`` 只差 ``v_xc^σ``。
+    初始磁矩 ``initial_magnetization``（每原子 μ_B）按**加权结构因子**播种破对称
+    （``ρ_σ(G) ∝ Σ_a e^{-iG·R_a}(1 ± m_a/z_valence)/2``，复用 :func:`calc_rho_from_atomic`）：
+    无播种（``None`` 或全零）时起点是 ζ=0 对称解（``ρ_up = ρ_down = ρ_total/2``，逐位退化
+    ``nspin=1`` 的轨迹）；非零播种则从偏离对称的密度出发，收敛到磁矩自洽的极小。
+    混合分**两路**（ADR-0032 决策3）：总密度 ``ρ_total = ρ_up + ρ_down`` 用 ``mix_alpha``、
+    磁矩 ``m = ρ_up − ρ_down`` 用 ``mix_alpha_spin``，各自一套 Pulay 历史（复用同一 mix kernel），
+    混合后按 ``ρ_up = (ρ_total + m)/2`` 重组；``drho`` 判据取总密度残差与磁矩残差**较大者**
+    （否则磁矩未收敛也会判绿）。``nspin=2`` 时 ``use_symmetry=True`` 与解析力均未验收（见下）。
     ``nspin=1``（默认）的整条路径**逐位不变**（形状即分派，与引入自旋前同一表达式）。
 
     Args
         data: 原始输入 dict（Angstrom 输入，契约见 :mod:`abk.scf.input`）；内部按 RULES §5
             在边界换算到 Bohr。``kmesh`` 是完整 MP 网格尺寸（无对称性约化）。自旋键 ``nspin``
-            （∈ {1, 2}，缺省 1）与 ``initial_magnetization`` 由输入层校验（BL-spin-03）。
-            ``nspin=2`` 的 ``initial_magnetization`` **播种未验收**（属 BL-spin-06b）：本驱动只接受
-            ``None``（省略），非 ``None`` 时显式 ``NotImplementedError``（不静默走 ζ=0 对称解）。
+            （∈ {1, 2}，缺省 1）与 ``initial_magnetization``（每原子 μ_B，标量广播；``nspin=2``
+            时要求 ``|m_a| ≤ z_valence``）由输入层/本驱动校验（BL-spin-03/06b）。
         max_iter: 最大 SCF 迭代数。
         tol_drho: 密度残差收敛阈值（``drho`` 定义见下）。
         tol_energy: 总能量变化收敛阈值（Hartree）。
         mix_method / mix_alpha / history_size: 密度混合方法与历史上限。
+        mix_alpha_spin: 磁矩一路的混合系数（ADR-0032 决策3 的两 α）；``None``（默认）跟随
+            ``mix_alpha``。只对 ``nspin=2`` 有意义：总密度与磁矩各自线性/Pulay 混合，
+            ``m = 0``（ζ=0）时磁矩一路恒为 0，混合无损。
         use_nlcc: 赝势带 ``PP_NLCC`` 时是否把芯密度叠加进 XC 的输入密度（``ρ_total``）。赝势无
             NLCC 段（``core_correction=F`` / ONCV 样本）时该项无效，``ρ_total = ρ_val``。
             无论开关，ρ_c 都**不进** Hartree、也不进混合与收敛判据。
@@ -234,24 +248,27 @@ def run_scf(
         - ``rho_spin``：``nspin=2`` 时是通道末轴的 ``(npt, nspin)`` 价密度（``[..., 0] = ρ_up``、
           ``[..., 1] = ρ_down``，ADR-0032 决策2）；``nspin=1`` 时是 ``None``（无自旋分量）。
         - ``total_moment``：总磁矩 ``∫(ρ_up − ρ_down)dr``（单位 μ_B，``Ω/npt`` 体积权重）；
-          ``nspin=1`` 时恒为 ``0.0``。ζ=0（对称）解上它约为 0。
-        - ``drho_history`` / ``energy_history``：逐迭代残差与内部能 ``E``。
+          ``nspin=1`` 时恒为 ``0.0``。它由自洽解涌现（播种只给起点）：无播种时约为 0，
+          有非零播种且自洽解磁性时停在那个极小（如单 H 原子 ≈ 1 μ_B）。
+        - ``drho_history``：逐迭代的收敛残差；``nspin=2`` 时是总密度残差与磁矩残差
+          （同一体积/电子数归一）的**较大者**（磁矩未收敛不得判绿）。
+        - ``energy_history``：逐迭代内部能 ``E``。
         - ``n_iterations`` / ``converged`` / ``charge``（∫ρdr，应等于价电子数）。
         - ``pws``：**Γ 球**与 FFT 网格的枚举结果（网格与 k 无关；各 k 的球见 ``kpoints`` 与
           内部 ``enumerate_planewaves_at_k``）；``config``：归一化后的输入。
 
     Raises
-        ValueError: 输入不自洽（赝势缺 PP_LOCAL/PP_DIJ、元素与原子符号不符、开壳层电子数、
-            ``kmesh`` 非法、某个 k 的平面波数少于占据带数）。
+        ValueError: 输入不自洽（赝势缺 PP_LOCAL/PP_DIJ、元素与原子符号不符、闭壳层电子数、
+            ``kmesh`` 非法、某个 k 的平面波数少于占据带数、``nspin=2`` 的 ``|m_a| > z_valence``、
+            ``nspin=2`` + ``σ = 0`` 的奇数电子数）。
         NotImplementedError: 非模守恒 PP、多物种、非 LDA 泛函；``nspin=2`` 且 ``use_symmetry=True``
-            或给出 ``initial_magnetization``（播种属 BL-spin-06b，见 ADR-0032）。
+            （自旋 + 对称约化组合未验收，见 ADR-0032 决策6）。
     """
     # ---- setup（校验在这一边界；产物全部是局部值）---------------------------------------
     config = prepare_input(data)
     # 自旋通道数（输入层已校验 ∈ {1,2}）：注入点缺省值与对称约化的可用性都随它解析（ADR-0032）。
     nspin = config["nspin"]
     _check_spin_symmetry(nspin, use_symmetry)
-    _check_spin_seeding(nspin, config["initial_magnetization"])
     calc_exc_vxc = _resolve_calc_exc_vxc(calc_exc_vxc, nspin)
     calc_rho = _resolve_calc_rho(calc_rho, nspin)
     # 本征策略先校验（非法值立即报错，不静默回退）；KB 注入点的缺省值随策略解析。
@@ -267,6 +284,8 @@ def run_scf(
 
     positions = config["atom_positions"]
     z_valence = float(header["z_valence"])
+    # 播种的物理上限（|m_a| ≤ z_valence）依赖赝势价电子数，故在 header 之后校验。
+    _check_spin_seeding(nspin, config["initial_magnetization"], z_valence)
     pws, structure_factor, vloc_g, g_norm = _setup_geometry(config, pseudopotential, calc_vloc)
     grid_shape = tuple(pws["grid_shape"])
     npt = pws["npt"]
@@ -279,19 +298,33 @@ def run_scf(
     kb_data = _setup_kb_data(k_bases, pseudopotential, positions, mesh, volume, calc_kb, eigensolver)
     ewald_energy, atom_charges = _setup_ewald(config, positions, z_valence, calc_ewald)
     number_of_electrons = header["z_valence"] * len(config["symbols"])
-    number_of_occupied = _check_occupied_bands(number_of_electrons, k_bases, kpoints)
+    number_of_occupied = _check_occupied_bands(
+        number_of_electrons, k_bases, kpoints, nspin, smearing_sigma
+    )
     # 每 k 请求的能带数（ADR-0025 决策 4；只对矩阵自由策略生效，稠密策略给全谱）。
     request_nband = _calc_number_of_bands(
-        number_of_electrons, smearing_sigma, nband, nband_smearing_factor
+        number_of_electrons, smearing_sigma, nband, nband_smearing_factor, nspin
     )
     if eigensolver is EigensolverStrategy.MATRIX_FREE:
         _check_number_of_bands(request_nband, k_bases, number_of_occupied, kpoints)
     rho_grid = _setup_initial_rho(
         structure_factor, mesh, pseudopotential, volume, grid_shape, g_norm
     )
-    # 自旋：ζ=0 对称起点按通道均分（无磁矩播种破对称，留 BL-spin-06b）。
     if nspin == 2:
-        rho_grid = _split_density_equally(rho_grid, nspin)
+        # 初始磁矩播种破对称（BL-spin-06b，ADR-0032 决策1a）：ρ_mag = F(G)·S_m(G)/Ω 与总密度同
+        # 一条赝密度路线（复用 calc_rho_from_atomic），再按 (ρ_total, m) 拆成两通道。无播种 /
+        # 全零播种走均分——ζ=0 与 nspin=1 逐位退化。
+        initial_magnetization = config["initial_magnetization"]
+        if initial_magnetization is None or not np.any(initial_magnetization):
+            rho_grid = _split_density_equally(rho_grid, nspin)
+        else:
+            magnetization_factor = _magnetization_structure_factor(
+                pws["g_cart"], positions, initial_magnetization, z_valence
+            )
+            magnetization_grid = _rho_grid_from_structure_factor(
+                magnetization_factor, mesh, pseudopotential, volume, grid_shape, g_norm
+            )
+            rho_grid = _split_density_by_magnetization(rho_grid, magnetization_grid, nspin)
     rho_core_grid = _setup_core_density(
         use_nlcc, has_nlcc, g_norm, structure_factor, mesh, pseudopotential, volume, grid_shape, npt
     )
@@ -300,6 +333,8 @@ def run_scf(
     drho_history = []
     energy_history = []
     history = []
+    # 磁矩一路的独立 Pulay 历史（ADR-0032 决策3 的两 α；仅 nspin=2 使用，各自 (npt,) 向量）。
+    history_spin = []
     converged = False
     previous_energy = None
     single_k = kpoints["nk"] == 1
@@ -319,8 +354,13 @@ def run_scf(
 
     try:
         for iteration in range(1, max_iter + 1):
-            # 自旋无关的项（Hartree / v_loc / KB）与总密度混合只看**总**价密度（ADR-0008/0032）。
-            rho_total_grid_in = rho_grid if nspin == 1 else rho_grid.sum(axis=-1)
+            # 自旋无关的项（Hartree / v_loc / KB）与总密度混合只看**总**价密度（ADR-0008/0032）；
+            # 磁矩是混合的独立一路（ADR-0032 决策3），两者在每步入口都从 (npt, nspin) 现拆。
+            if nspin == 1:
+                rho_total_grid_in = rho_grid
+                moment_grid_in = None
+            else:
+                rho_total_grid_in, moment_grid_in = _split_total_and_magnetization(rho_grid)
             rho_g, vh_g = _calc_hartree_potential(
                 rho_total_grid_in, pws["g2"], grid_shape, calc_vhartree
             )
@@ -392,7 +432,16 @@ def run_scf(
                 smearing_sigma,
             )
             difference = rho_new_total - rho_total_grid_in
-            drho = _calc_drho(difference, cell_volume_per_point, number_of_electrons)
+            # 磁矩残差并入收敛判据（ADR-0032 决策3）：与总密度同一归一口径、取较大者——否则
+            # 总密度已收敛而磁矩仍在漂移的迭代会被误判为收敛。ζ=0 时磁矩残差恰为 0。
+            moment_grid_new = None
+            difference_spin = None
+            if nspin == 2:
+                _, moment_grid_new = _split_total_and_magnetization(rho_new_grid)
+                difference_spin = moment_grid_new - moment_grid_in
+            drho = _calc_spin_drho(
+                difference, difference_spin, cell_volume_per_point, number_of_electrons
+            )
             drho_history.append(drho)
             energy_history.append(total_energy)
             if verbose:
@@ -402,14 +451,20 @@ def run_scf(
             previous_energy = free_energy
             if converged:
                 break
-            # 混合走**总**密度（复用现有 mix kernel 零改）：ζ=0 对称流上磁矩恒 0，均分还原无损
-            # （磁矩独立 α 混合留 BL-spin-06b，ADR-0032 决策3）。
+            # 混合走**两路**（ADR-0032 决策3）：总密度用 mix_alpha、磁矩用 mix_alpha_spin，各一套
+            # 历史（复用现有 mix kernel 零改——每路都只收 (npt,) 向量），混合后按 (ρ_total, m)
+            # 重组回 (npt, nspin)。ζ=0 时 m ≡ 0，磁矩一路恒 0、重组逐位退化均分。
             rho_grid, history = _mix_density(
                 rho_new_total, rho_total_grid_in, difference, history, mix_method, mix_alpha,
                 history_size, mix,
             )
             if nspin == 2:
-                rho_grid = _split_density_equally(rho_grid, nspin)
+                alpha_spin = mix_alpha if mix_alpha_spin is None else mix_alpha_spin
+                moment_grid, history_spin = _mix_density(
+                    moment_grid_new, moment_grid_in, difference_spin, history_spin, mix_method,
+                    alpha_spin, history_size, mix,
+                )
+                rho_grid = _split_density_by_magnetization(rho_grid, moment_grid, nspin)
     finally:
         _close_k_pool(k_pool)
 

@@ -31,11 +31,18 @@ from abk.scf import (  # noqa: E402
 
 DATA_DIR = REPO_ROOT / "tests" / "data"
 PP_PATH = DATA_DIR / "Si.pz-n-nc.UPF"
+#: 单电子（z_valence = 1）LDA 赝势：真磁收敛门体系（BL-spin-06b；docs/design/pp-data.md）。
+H_PP_PATH = DATA_DIR / "H.LDA.UPF"
 
 #: 测试基准体系：Si 金刚石，实验晶格常数 5.43 Å（输入用 Å，模块内换算 Bohr）。
 SI_LATTICE_ANGSTROM = 5.43
 #: 参考流程的测试截断（Hartree，约 217 eV）：小到秒级，大到足以让 SCF 自洽收敛。
 SI_CUTOFF_HARTREE = 8.0
+
+#: H 原子的立方盒边长（Å）：1s 半径约 1 Bohr，11.3 Bohr 的盒子已足以把镜像重叠压到可忽略。
+H_CELL_ANGSTROM = 6.0
+#: H 的测试截断（Hartree）：小到秒级，足以覆盖 1s 与盒内几个低激发态。
+H_CUTOFF_HARTREE = 12.0
 
 
 def diamond_cell(length_angstrom):
@@ -59,6 +66,25 @@ def si_input(cutoff=SI_CUTOFF_HARTREE, **overrides):
         "cutoff": cutoff,
         "xc": "lda_pz",
         "pp_path": str(PP_PATH),
+    }
+    data.update(overrides)
+    return data
+
+
+def h_input(cutoff=H_CUTOFF_HARTREE, **overrides):
+    """H 原子立方盒 Gamma-only 输入 dict（自旋真磁体系，z_valence = 1）。"""
+    length = H_CELL_ANGSTROM
+    data = {
+        "cell": [[length, 0.0, 0.0], [0.0, length, 0.0], [0.0, 0.0, length]],
+        "atoms": {
+            "symbols": ["H"],
+            "positions": [[0.0, 0.0, 0.0]],
+            "fractional": True,
+        },
+        "kmesh": [1, 1, 1],
+        "cutoff": cutoff,
+        "xc": "lda_pz",
+        "pp_path": str(H_PP_PATH),
     }
     data.update(overrides)
     return data

@@ -8,8 +8,8 @@
 - ``run_scf._density``：``_split_density_equally``（ζ=0 均分播种/重构）与 ``_calc_rho_from_bands``
   的逐通道累加（每次 ``calc_rho_from_wfc_spin`` 调用走 (nspin,nbands,npt) 规整张量）。
 - ``run_scf._energy``：``Σ_σ`` 三项 k-求和能量 + ``∫ρv_xc = Σ_σ∫ρ_σ v_xc^σ`` + ``E_xc`` 用总密度。
-- ``run_scf._setup``：注入点缺省值随 ``nspin`` 解析、自旋 × 对称约化的显式拒绝、
-  磁矩播种（``nspin=2`` 非 ``None`` 的 ``initial_magnetization``）的显式拒绝（属 BL-spin-06b）。
+- ``run_scf._setup``：注入点缺省值随 ``nspin`` 解析、自旋 × 对称约化的显式拒绝、磁矩播种的
+  物理上限校验（播种本体见 BL-spin-06b 的 :mod:`test_spin_magnetization`）。
 
 期望值来源（不是实现自证）：
 
@@ -300,16 +300,19 @@ def test_injection_defaults_are_resolved_by_nspin():
     assert _resolve_calc_rho(custom, 1) is custom
 
 
-def test_spin_with_initial_magnetization_seeding_is_rejected():
-    """磁矩播种破对称属 BL-spin-06b：06a 显式拒绝 ``nspin=2`` + 非 ``None`` 的初始磁矩。"""
-    _check_spin_seeding(1, None)  # 非磁照旧
-    _check_spin_seeding(1, np.zeros(2))  # nspin=1 零磁矩不触发（非零已由输入层拒绝）
-    _check_spin_seeding(2, None)  # 自旋 + 无播种（ζ=0）照旧
-    with pytest.raises(NotImplementedError, match="06b"):
-        _check_spin_seeding(2, np.array([0.5, -0.5]))
-    # 端到端：驱动 setup 边界即拒绝（不静默丢弃入参、改走 ζ=0 对称解）。
-    with pytest.raises(NotImplementedError, match="seeding"):
-        run_scf(si_input(nspin=2, initial_magnetization=[0.5, -0.5]), max_iter=1)
+def test_spin_seeding_is_implemented_since_bl_spin_06b():
+    """磁矩播种（BL-spin-06b）：06a 的显式拒绝已移除，合法播种不再报错（物理见 test_spin_magnetization）。"""
+    _check_spin_seeding(1, None, 4.0)  # 非磁照旧
+    _check_spin_seeding(1, np.zeros(2), 4.0)  # nspin=1 零磁矩不触发（非零已由输入层拒绝）
+    _check_spin_seeding(2, None, 4.0)  # 自旋 + 无播种（ζ=0）照旧
+    _check_spin_seeding(2, np.array([0.5, -0.5]), 4.0)  # 合法播种通过
+    # 端到端：驱动 setup 边界不再拒绝播种（跑到第 1 步即返回，物理锚点在 06b 的测试模块）。
+    result = run_scf(
+        si_input(nspin=2, initial_magnetization=[0.5, -0.5], cutoff=GOLDEN_CUTOFF_HARTREE),
+        max_iter=1,
+        eigensolver=EigensolverStrategy.DENSE,
+    )
+    assert result["n_iterations"] == 1 and result["converged"] is False
 
 
 @needs_libxc

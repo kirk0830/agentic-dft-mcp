@@ -3,6 +3,11 @@
 自旋（ADR-0032 决策2）：``nspin=2`` 时逐 k 把两通道占据带装成 ``(nspin, nbands, npt)`` 再调
 :func:`abk.scf.density.calc_rho_from_wfc_spin`，返回通道末轴的 ``(npt, nspin)``。``nspin=1`` 的
 单通道路径**逐字保留**原表达式（既有 SCF 轨迹逐位不变）。
+
+总密度 / 磁矩的**分解与重组**（ADR-0032 决策3，BL-spin-06b）也在这里：
+:func:`_split_total_and_magnetization`（``ρ_total = ρ_up + ρ_down``、``m = ρ_up − ρ_down``）与
+:func:`_split_density_by_magnetization`（其逆，磁矩为 0 时**逐位退化**
+:func:`_split_density_equally`）。磁矩是混合的独立一路（驱动侧两 α），故它的定义只此一处。
 """
 
 from __future__ import annotations
@@ -15,11 +20,61 @@ from ._occupation import _occupied_bands
 def _split_density_equally(total_density, nspin):
     """把总密度按通道均分：``(npt,) → (npt, nspin)``，每通道 ``ρ_total/nspin``（ζ=0 对称）。
 
-    BL-spin-06a 只有对称（ζ=0）起点：初始播种与总密度混合后的还原共用这一条均分口径，故
-    ``ρ_up = ρ_down = ρ_total/2``（磁矩播种破对称与磁矩独立混合留 BL-spin-06b，ADR-0032 决策3）。
+    ζ=0 对称流（无磁矩播种 / 磁矩恒 0）的播种与混合还原共用这一条均分口径，故
+    ``ρ_up = ρ_down = ρ_total/2``（磁矩非零时的破对称播种见
+    :func:`_split_density_by_magnetization`）。
     """
     share = np.asarray(total_density, dtype=np.float64) / float(nspin)
     return np.stack([share] * nspin, axis=-1)
+
+
+def _split_total_and_magnetization(rho_spin):
+    """``(npt, 2)`` 自旋密度 → ``(ρ_total, m)``：``ρ_total = ρ_up + ρ_down``、``m = ρ_up − ρ_down``。
+
+    混合的两路输入（ADR-0032 决策3：总密度与磁矩各用一个 α）。``m`` 的单位与密度相同
+    （``ρ_up − ρ_down``，积分即磁矩 μ_B）。
+    """
+    values = np.asarray(rho_spin, dtype=np.float64)
+    if values.ndim != 2 or values.shape[-1] != 2:
+        raise ValueError(f"rho_spin must be (npt, 2), got {values.shape}")
+    return values.sum(axis=-1), values[..., 0] - values[..., 1]
+
+
+def _split_density_by_magnetization(total_density, magnetization, nspin):
+    """``(ρ_total, m) → (npt, nspin)``：``ρ_up = (ρ_total + m)/2``、``ρ_down = (ρ_total − m)/2``。
+
+    磁矩 ``m = ρ_up − ρ_down``（``(npt,)``；``None`` 或全零表示 ζ=0）。**m = 0 时逐位退化**
+    :func:`_split_density_equally`（同一表达式、同一舍入），这是 ζ=0 退化硬门的一部分。
+
+    实现上**永远让被减的那一侧 ≥ ρ_total/2**：``m ≥ 0`` 时取 ``ρ_up = (ρ_total + m)/2``、
+    ``ρ_down = ρ_total − ρ_up``；``m < 0``（局部下自旋占优）时镜像成 ``ρ_down = (ρ_total − m)/2``、
+    ``ρ_up = ρ_total − ρ_down``。两者都落在 Sterbenz 引理的精确区（``x/2 ≤ y ≤ 2x``），故
+    ``ρ_up + ρ_down == ρ_total``（总密度守恒）**逐位**成立，磁矩一侧只带一个舍入（≤1 ulp）。
+    总电荷严格不变是混合每步重组都必须守的不变量（电荷守恒不依赖收敛判据的容差）。
+
+    Raises
+        ValueError: ``m`` 形状与 ``ρ_total`` 不符，或 ``nspin != 2`` 却给非零磁矩（非共线未实现）。
+    """
+    total = np.asarray(total_density, dtype=np.float64)
+    if magnetization is None:
+        return _split_density_equally(total, nspin)
+    moment = np.asarray(magnetization, dtype=np.float64)
+    if moment.shape != total.shape:
+        raise ValueError(
+            f"magnetization must be (npt,) = {total.shape}, got {moment.shape}"
+        )
+    if not np.any(moment):
+        return _split_density_equally(total, nspin)
+    if nspin != 2:
+        raise ValueError(f"nonzero magnetization requires nspin=2, got nspin={nspin}")
+    up = 0.5 * (total + moment)
+    down = total - up
+    flipped = moment < 0.0
+    if np.any(flipped):
+        down_flipped = 0.5 * (total - moment)
+        up = np.where(flipped, total - down_flipped, up)
+        down = np.where(flipped, down_flipped, down)
+    return np.stack([up, down], axis=-1)
 
 
 def _assemble_band_wfc(evecs_all, occupations, number_of_bands, ik, basis, npt, nspin):
