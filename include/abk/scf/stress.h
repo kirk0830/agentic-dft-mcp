@@ -149,6 +149,43 @@ StressStatus calc_stress_xc(const CommunicationDomain& cd, double exchange_corre
                             std::span<const double> vxc_slab, std::span<const double> rho_slab,
                             double volume, std::size_t npt, std::span<double> stress_6);
 
+// GGA（PBE）XC 应力的 vsigma 通量项（σ = ∇ρ·∇ρ 依赖的各向异性贡献）：
+//   σ^flux_ij = −(1/Ω)·∫ A_i(r)·(∂_jρ)(r) dr = −(1/npt)·Σ_grid A_i·(∂_jρ)
+// 其中 A = 2·vsigma·∇ρ 是 **gga.h::calc_gga_flux 已算好的通量场**（已被 GGA 势 FD 硬门
+// 验证），∇ρ 是 calc_rho_gradient 的输出。本函数只做逐格点张量收缩，**无新谱算子、无 FFT**。
+//
+// 为什么复用 A 而不重新引入 vsigma 标量：vsigma 有「能量密度导数 d(ρε)/dσ」与「每粒子
+// dε/dσ」两种语义，差一个因子 2 的陷阱；A 是已验证的通量场，直接消费绕开该歧义（且掩码域
+// 与势核逐字一致：真空点的 A 已为 0，本函数无需也不得另设阈值）。FD 硬门钉死相对符号。
+//
+// 对角项**不含在本函数**：完整 GGA XC 应力 6 矢量 = calc_stress_xc（喂 GGA E_xc +
+// **完整** v_xc = vrho − ∇·A + ρ_val，零改）**加** 本函数的通量 6 矢量。∇ρ = 0（均匀气）
+// 时本函数逐位输出 0 ⇒ GGA XC 应力逐位退化回 LDA 对角项。
+//
+// 约定与 calc_stress_xc 同：σ = +(1/Ω)∂E/∂ε（拉伸正）、Hartree/Bohr³、e2 = 1；Voigt 序
+// xx/yy/zz/yz/xz/xy。通量张量严格对称（A_i∂_jρ = 2·vsigma·∂_iρ∂_jρ），只按上三角
+// i ≤ j 累加一次，镜像对称由 Voigt 表示天然精确（不引入反对称舍入）。
+//
+// 参数：
+//   cd         归约域（**池内**）：实空间 slab 分在各 rank，6 分量部分和须 allreduce
+//              （A 与 ∇ρ 同池分布，镜像 calc_stress_xc 的 ∫v_xcρ 标量归约）。
+//   flux_x/y/z 本 rank 的 A = 2·vsigma·∇ρ 三分量（gga.h::calc_gga_flux 输出），各长 npt_loc。
+//   gradient_x/y/z 对应 ∇ρ 三分量（gga.h::calc_rho_gradient 输出），各长 npt_loc。
+//   volume     Ω（Bohr³，> 0）。离散式里 Ω 与 1/npt 的 Ω/npt 测度对消，**只作一致性守卫**
+//              （与 calc_stress_xc 同参数位置，防止调用方混用不同胞的场）。
+//   npt        **全局**实空间网格点数（不是本 rank 的 slab 长度）；/npt 只在归约后除一次。
+//   stress_6   输出 Voigt 6（Hartree/Bohr³），**覆盖写**。
+//
+// 错误处理（ADR-0027 禁则 5）：形状不符 → BAD_SHAPE；Ω ≤ 0/非有限、npt == 0 或任一输入
+// 非有限 → BAD_VALUE。校验在**任何写入（含集合通信）之前**完成，出错时 stress_6 不被修改
+// （不用零桩假装成功）。空本地 slab（npt_loc == 0）是合法退化：仍参与 allreduce，结果为 0。
+StressStatus calc_stress_gga_flux(const CommunicationDomain& cd, std::span<const double> flux_x,
+                                  std::span<const double> flux_y, std::span<const double> flux_z,
+                                  std::span<const double> gradient_x,
+                                  std::span<const double> gradient_y,
+                                  std::span<const double> gradient_z, double volume,
+                                  std::size_t npt, std::span<double> stress_6);
+
 // ---------------------------------------------------------------------------------
 // 第二子卡：局域赝势项（report ②），复用上面的累加器/coupling 原语/状态码/约定边界。
 // ---------------------------------------------------------------------------------

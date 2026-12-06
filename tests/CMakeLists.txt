@@ -284,6 +284,22 @@ if(ABK_HAS_MPI)
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
 endif()
 
+# 解析应力 GGA 扩展：XC vsigma 通量项（σ = ∇ρ·∇ρ 的各向异性贡献）。通量核逐分量对照
+# Python 独立前向 FD（固定 G 集合、只仿射变形、h = 1e-5；对角喂完整 GGA v_xc，通量复用
+# 已 FD 验证的 A = 2·vsigma·∇ρ），符号/因子由 FD 仲裁；∇ρ = 0 退化逐位 == LDA、对称性、
+# 掩码域、迹等式、归约指纹、零热路径分配（tests/data/stress_gga，见其 README）。
+abk_add_unit_test(stress_gga_test)
+target_compile_definitions(stress_gga_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：覆盖实空间 slab（npt = 216）非整除余数与池内 6 分量 allreduce。
+  add_test(NAME stress_gga_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:stress_gga_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(stress_gga_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+endif()
+
 # 解析应力第二子卡：局域赝势项（dṽ/dG² 导数核 + coupling_6 组装）。逐分量对照 Python
 # 独立前向 FD（固定 G 集合只仿射变形）、type3/库仑相对符号退化 FD 钉死、导数核闭式锚点、
 # 立方对称/G=0 跳过、归约指纹、零热路径分配（tests/data/stress_local，见其 README）。
