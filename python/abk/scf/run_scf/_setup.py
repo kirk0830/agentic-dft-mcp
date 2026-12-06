@@ -355,6 +355,58 @@ def _kb_factorization_from_species(
     return projectors, coupling
 
 
+def _kb_operator_from_species(
+    species: list[dict],
+    species_index: np.ndarray,
+    atom_positions: np.ndarray,
+    gk_cart: np.ndarray,
+    volume: float,
+    calc_kb_operator: Callable[..., np.ndarray],
+) -> np.ndarray:
+    """逐物种 KB 稠密算符的叠加：``V_NL = Σ_κ operator_κ``（ADR-0033 决策3/A7）。
+
+    每个物种 ``κ`` 只喂**自己**的原子位置 ``positions[species_index == κ]`` 与自己的
+    ``betas/dij/mesh``，调一次数值 kernel :func:`abk.scf.kb.calc_kb_operator`（**零改**）。kernel
+    已乘 ``1/Ω``，故总算符就是物理 ``V_NL``。异物种原子永不耦合，逐物种算符相加即得多物种算符
+    （与 MS-06 的 ``Σ_κ (1/Ω)·P_κ·C_κ·P_κ†`` 同一物理量，双契约一致）。
+
+    多物种时物种-major 累加进同一缓冲（不物化所有物种算符再 ``sum``，省峰值）；``nspecies == 1``
+    时首次 kernel 调用的结果就是返回值、不做任何加法，循构造逐位退化（决策3）。
+
+    Args
+        species: ``list[dict]`` PP 数据袋（袋序即 ``species_index`` 取值域）。
+        species_index: ``(natom,)`` 原子 → 物种下标（输入层派生，ADR-0033 决策1）。
+        atom_positions: ``(natom, 3)`` 笛卡尔坐标（Bohr）；按 mask 取物种子集。
+        gk_cart: ``(ng, 3)`` 球内 ``G + k``（Bohr⁻¹，投影子自变量，所有物种共用）。
+        volume: 晶胞体积（Bohr³，kernel 内部乘 ``1/Ω``）。
+        calc_kb_operator: 稠密 KB kernel 注入点（默认
+            :func:`abk.scf.kb.calc_kb_operator`）。
+
+    Returns
+        ``(ng, ng)`` complex128 的厄米 ``V_NL``（Hartree）。
+    """
+    index = np.asarray(species_index)
+    positions = np.asarray(atom_positions)
+    operators = (
+        calc_kb_operator(
+            pseudopotential["nonlocal"]["beta"],
+            pseudopotential["nonlocal"]["dij"],
+            positions[index == kappa],
+            gk_cart,
+            pseudopotential["mesh"]["r"],
+            pseudopotential["mesh"]["rab"],
+            volume,
+        )
+        for kappa, pseudopotential in enumerate(species)
+    )
+    total = next(operators)
+    if len(species) == 1:
+        return total
+    for operator in operators:
+        total += operator
+    return total
+
+
 def _setup_kb_data(
     k_bases: list[dict],
     species: list[dict],
@@ -371,8 +423,8 @@ def _setup_kb_data(
     不乘，``1/Ω`` 留在 :func:`abk.scf.hamiltonian.hpsi_kb` 里乘一次。
 
     ``MATRIX_FREE`` 逐物种拼接 ``(P, C)``（:func:`_kb_factorization_from_species`，ADR-0033 决策5）；
-    ``DENSE`` 本卡仍是单物种（``species[0]`` 的 ``betas/dij/mesh`` + ``volume``），逐物种稠密
-    ``ng×ng`` 装配属 MS-07，返回类型因此是 ``(P, C)`` 或 ``ng×ng`` 的并集。
+    ``DENSE`` 逐物种叠加 ``ng×ng`` 算符（:func:`_kb_operator_from_species`，ADR-0033 决策3/A7），
+    返回类型因此是 ``(P, C)`` 或 ``ng×ng`` 的并集。
     """
     if eigensolver is EigensolverStrategy.MATRIX_FREE:
         return [
@@ -381,17 +433,9 @@ def _setup_kb_data(
             )
             for basis in k_bases
         ]
-    pseudopotential = species[0]
-    mesh = pseudopotential["mesh"]
     return [
-        calc_kb(
-            pseudopotential["nonlocal"]["beta"],
-            pseudopotential["nonlocal"]["dij"],
-            positions,
-            basis["gk_cart"],
-            mesh["r"],
-            mesh["rab"],
-            volume,
+        _kb_operator_from_species(
+            species, species_index, positions, basis["gk_cart"], volume, calc_kb
         )
         for basis in k_bases
     ]

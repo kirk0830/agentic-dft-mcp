@@ -6,8 +6,8 @@
 - ``_kb_factorization_from_species``：逐物种 ``mask = species_index == κ``、``positions[mask]``、
   从 ``species[κ]`` 读 ``betas/dij/mesh`` → kernel 一次 → ``(P_κ, C_κ)``；``P`` 物种-major
   ``np.hstack``、``C`` ``zeros + 逐块放置``（跨物种块恒 0）。``nspecies == 1`` 短路直返（逐位）。
-- ``_setup_kb_data``：``MATRIX_FREE`` 逐 k 走上面的 helper；``DENSE`` 本卡仍单物种
-  （``species[0]`` + ``volume``，逐物种稠密 ``ng×ng`` 属 MS-07）。
+- ``_setup_kb_data``：``MATRIX_FREE`` 逐 k 走上面的 helper；``DENSE`` 逐物种叠加
+  （``_kb_operator_from_species``，MS-07，本文件只作边界对照，详见 ``test_kb_species_operator``）。
 
 全链路 ``nspecies == 1`` 逐位硬门在 :mod:`test_pp_species_bag`（``run_scf`` vs ``git show HEAD``）；
 多物种流被流级守卫挡住（ADR-0033，MS-06/07 全就绪后移除），故本文件一律在 helper 级测多物种。
@@ -391,15 +391,13 @@ def test_setup_kb_data_matrixfree_assembles_per_species_per_k(hsi_factorization)
         assert np.array_equal(coupling, expected[1])
 
 
-def test_setup_kb_data_dense_stays_single_species_until_ms07(hsi_factorization):
-    """``DENSE`` 本卡保持单物种：只用 ``species[0]`` 的 ``betas/dij/mesh`` + ``volume``（MS-07 再逐物种）。
+def test_setup_kb_data_dense_assembles_per_species_after_ms07(hsi_factorization):
+    """``DENSE`` 逐物种叠加（MS-07）：``Σ_κ calc_kb_operator(betas_κ, dij_κ, positions[mask_κ])``。
 
-    逐位对照直调 ``calc_kb_operator(species[0], 全 positions, ...)``——钉死"稠密路径尚不知物种"
-    这一显式边界（多物种稠密装配的放开属 MS-07，本卡不得静默给出物理错的值）。
+    逐位对照显式逐物种 kernel 调用——钉死"DENSE 路径按物种取自己的 betas/dij/mesh 与原子子集"，
+    不再是 ``species[0]`` 套全原子（MS-06 的临时单物种边界）。
     """
     fixture = hsi_factorization
-    pseudopotential = fixture["species"][0]
-    basis = fixture["k_bases"][0]
     volume = fixture["pws"]["volume"]
     operator = _setup_kb_data(
         fixture["k_bases"],
@@ -410,16 +408,20 @@ def test_setup_kb_data_dense_stays_single_species_until_ms07(hsi_factorization):
         calc_kb_operator,
         EigensolverStrategy.DENSE,
     )[0]
-    reference = calc_kb_operator(
-        pseudopotential["nonlocal"]["beta"],
-        pseudopotential["nonlocal"]["dij"],
-        fixture["config"]["atom_positions"],
-        basis["gk_cart"],
-        pseudopotential["mesh"]["r"],
-        pseudopotential["mesh"]["rab"],
-        volume,
+    index = fixture["config"]["species_index"]
+    expected = sum(
+        calc_kb_operator(
+            pseudopotential["nonlocal"]["beta"],
+            pseudopotential["nonlocal"]["dij"],
+            fixture["config"]["atom_positions"][index == kappa],
+            fixture["k_bases"][0]["gk_cart"],
+            pseudopotential["mesh"]["r"],
+            pseudopotential["mesh"]["rab"],
+            volume,
+        )
+        for kappa, pseudopotential in enumerate(fixture["species"])
     )
-    assert np.array_equal(operator, reference)
+    np.testing.assert_allclose(operator, expected, rtol=0.0, atol=TOL_SUM)
 
 
 # ------------------------------------------------------- ⑥ l ≥ 2 硬拒（继承，不静默通过）
