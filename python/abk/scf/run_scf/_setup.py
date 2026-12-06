@@ -321,14 +321,42 @@ def _setup_kb_data(k_bases, pseudopotential, positions, mesh, volume, calc_kb, e
     ]
 
 
-def _setup_ewald(config, positions, z_valence, calc_ewald):
-    """离子-离子 Ewald 能（只依赖几何与赝势，循环外一次，与 k 无关）+ 原子电荷表。
+def _setup_ewald(
+    config: dict,
+    positions: np.ndarray,
+    species: list[dict],
+    species_index: np.ndarray,
+    calc_ewald: Callable[..., float],
+) -> tuple[float, np.ndarray]:
+    """离子-离子 Ewald 能（只依赖几何与赝势，循环外一次，与 k 无关）+ 逐原子电荷表。
 
     倒空间球由**电荷密度**截断给出（模守恒赝势 ``ecutrho = 4×ecutwfc``，与波函数截断分开）；
     它与 :func:`_calc_energy_terms` 里的 ``V_loc(G=0)·N_e`` 成对出现，单独缺任一项都会让总能含
     一个仅依赖几何的任意常数（docs/design/python-scf-flow.md §6）。
+
+    逐原子电荷 ``Z_κ(a)`` 由**边界派生**的 ``species_index`` 查物种价电子数得到（ADR-0033
+    决策8）：``atom_charges = z_per_species[species_index]``。数值 kernel
+    :func:`abk.scf.ewald.calc_ewald_energy` **零改**——它本来就按逐原子 ``charges`` 算
+    ``S_Z = Σ_a Z_a e^{iG·τ_a}``、逐对 ``Z_a Z_b`` 与 ``Σ_a Z_a²``，只缺调用方给逐原子电荷。
+    ``nspecies == 1`` 时 ``z_per_species = [z]`` 且 ``species_index`` 全 0 ⇒ 逐位等于
+    ``np.full(natom, z)``（退化由构造，决策3）。
+
+    Args
+        config: 归一化输入（只用 ``cell`` Bohr 与 ``cutoff_hartree`` Hartree）。
+        positions: ``(natom, 3)`` 离子笛卡尔坐标（Bohr）。
+        species: ``list[dict]`` PP 数据袋（``read_upf`` 原样）；袋序即 ``species_index`` 取值域。
+        species_index: ``(natom,)`` 原子 → 物种下标（输入层派生，ADR-0033 决策1）。
+        calc_ewald: Ewald kernel 注入点（默认 :func:`abk.scf.ewald.calc_ewald_energy`）。
+
+    Returns
+        ``tuple[float, np.ndarray]``：``(E_Ewald Hartree, atom_charges)``，后者
+        ``(natom,)`` float64 的逐原子价电荷 ``Z_κ(a)``。
     """
-    atom_charges = np.full(len(config["symbols"]), z_valence)
+    z_per_species = np.array(
+        [float(pseudopotential["header"]["z_valence"]) for pseudopotential in species],
+        dtype=np.float64,
+    )
+    atom_charges = z_per_species[np.asarray(species_index)]
     ewald_energy = calc_ewald(
         config["cell"], positions, atom_charges, 4.0 * config["cutoff_hartree"]
     )

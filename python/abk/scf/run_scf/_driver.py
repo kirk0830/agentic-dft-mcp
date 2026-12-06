@@ -274,8 +274,8 @@ def run_scf(
         ValueError: 输入不自洽（赝势缺 PP_LOCAL/PP_DIJ、元素与原子符号不符、赝势泛函与 ``xc``
             不同族、闭壳层电子数、``kmesh`` 非法、某个 k 的平面波数少于占据带数、``nspin=2``
             的 ``|m_a| > z_valence``、``nspin=2`` + ``σ = 0`` 的奇数电子数）。
-        NotImplementedError: 非模守恒 PP、多物种 SCF 流（PP 装载/逐物种校验/局域势/播种/芯密度
-            已多物种化，流的其余部分——Ewald/电子数 ΣZ 属 MS-05、KB 属 MS-06/07——仍单物种）、
+        NotImplementedError: 非模守恒 PP、多物种 SCF 流（PP 装载/逐物种校验/局域势/播种/芯密度/
+            Ewald/电子数 ΣZ 已多物种化，流的其余部分——KB 属 MS-06/07、力属 MS-08——仍单物种）、
             ``xc`` 不在 ``SUPPORTED_XC``；``nspin=2`` 且
             ``use_symmetry=True``（自旋 + 对称约化组合未验收，见 ADR-0032 决策6）。
     """
@@ -297,14 +297,15 @@ def run_scf(
     species = [read_upf(path) for path in config["pp_paths"]]
     _validate_species_bag(species, config)
     # 流级单物种守卫（本卡不放开流）：合法多物种输入经装载/校验后在此停下，指向流多物种化
-    # 后续卡（MS-05 Ewald/电子数 ΣZ + MS-06/07 KB），而不是让仍单物种的 flow 部分（KB/Ewald/
-    # 电子数/力）消费多物种袋；局域势/播种/芯密度的逐物种装配已在后续 helper 就绪。
+    # 后续卡（KB 属 MS-06/07、力属 MS-08），而不是让仍单物种的 flow 部分（KB/力）消费多物种袋；
+    # 局域势/播种/芯密度（MS-04）与 Ewald/电子数 ΣZ（MS-05）的逐物种装配已就绪。
     if len(species) != 1:
         raise NotImplementedError(
-            "multi-species SCF flow is not supported yet (MS-05..MS-07: Ewald/electron "
-            f"count and KB remain single-species): got {len(species)} species "
-            f"{config['species_symbols']}; pseudopotential loading, per-species validation "
-            "and the local-potential/density/NLCC assembly helpers are already in place"
+            "multi-species SCF flow is not supported yet (MS-06..MS-08: KB and force "
+            f"assembly remain single-species): got {len(species)} species "
+            f"{config['species_symbols']}; pseudopotential loading, per-species validation, "
+            "the local-potential/density/NLCC helpers and the Ewald/electron-count assembly "
+            "are already in place"
         )
     pseudopotential = species[0]
     header = pseudopotential["header"]
@@ -334,8 +335,13 @@ def run_scf(
     weights = kpoints["weights"]
     k_bases = _setup_k_bases(pws, config, kpoints)
     kb_data = _setup_kb_data(k_bases, pseudopotential, positions, mesh, volume, calc_kb, eigensolver)
-    ewald_energy, atom_charges = _setup_ewald(config, positions, z_valence, calc_ewald)
-    number_of_electrons = header["z_valence"] * len(config["symbols"])
+    ewald_energy, atom_charges = _setup_ewald(
+        config, positions, species, config["species_index"], calc_ewald
+    )
+    # 电子数 = 离子总电荷 Σ_a Z_κ(a)（ADR-0033 决策8）：与 Ewald 的 Q = ΣZ 同一口径，电荷中性
+    # 由构造成立。z_valence 是整数值时同物种求和与 "z·natom" 逐位相同（小数也精确可表示），
+    # 故 ``nspecies == 1`` 全链路逐位退化（决策3）。
+    number_of_electrons = float(atom_charges.sum())
     number_of_occupied = _check_occupied_bands(
         number_of_electrons, k_bases, kpoints, nspin, smearing_sigma
     )

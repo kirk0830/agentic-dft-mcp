@@ -308,5 +308,5 @@ def test_multi_species_run_scf_hits_the_flow_guard():
     """合法多物种（list / dict pp_path）装载 + 校验通过后，流级守卫 NotImplementedError。"""
     with pytest.raises(NotImplementedError, match="multi-species SCF flow"):
         run_scf(hsi_input(pp_path=[str(H_PP_PATH), str(PP_PATH)]))
-    with pytest.raises(NotImplementedError, match="MS-05"):
+    with pytest.raises(NotImplementedError, match="MS-06"):
         run_scf(hsi_input(pp_path={"H": str(H_PP_PATH), "Si": str(PP_PATH)}))
