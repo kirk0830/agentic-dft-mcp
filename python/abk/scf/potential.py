@@ -33,21 +33,38 @@ _PZ_BETA1 = 1.0529
 _PZ_BETA2 = 0.3334
 
 
-def calc_structure_factor(g_cart, atom_positions):
-    """结构因子 ``S(G) = Σ_a e^{-iG·R_a}``（离子位置，Bohr）。
+def calc_structure_factor(g_cart, atom_positions, weights=None):
+    """结构因子 ``S(G) = Σ_a w_a e^{-iG·R_a}``（离子位置，Bohr；``w_a`` 默认 1）。
 
     Args
         g_cart: (npt, 3) 倒格矢（Bohr⁻¹）。
         atom_positions: (natom, 3) 笛卡尔坐标（Bohr）。
+        weights: (natom,) 可选逐原子权重（无量纲）。``None``（默认）⇒ 单位权重，走原式
+            ``.sum(axis=1)`` 逐位不变；给定则按 ``Σ_a weights[a]·e^{-iG·R_a}`` 加权求和
+            （per-species mask / 自旋 ζ_a / Ewald 电荷 Z_a 共用的同一内核算子，MS-02）。
 
     Returns
-        (npt,) complex128。``G = 0`` 处取 ``natom``（实数）。
+        (npt,) complex128。``G = 0`` 处取 ``Σ_a weights[a]``（``None`` 时为 ``natom``，实数）。
+
+    Raises
+        ValueError: ``atom_positions`` 形状不符，或 ``weights`` 不是 ``(natom,)``／含非有限值。
     """
     vectors = np.asarray(g_cart, dtype=np.float64)
     positions = np.asarray(atom_positions, dtype=np.float64)
     if positions.ndim != 2 or positions.shape[1] != 3:
         raise ValueError(f"atom_positions must be (natom, 3), got {positions.shape}")
-    return np.exp(-1j * (vectors @ positions.T)).sum(axis=1)
+    if weights is None:
+        # 单位权重：保持原式（求和序与逐位结果都是既有契约，不可改成 matmul/乘 1 再求和）。
+        return np.exp(-1j * (vectors @ positions.T)).sum(axis=1)
+    weight_vector = np.asarray(weights, dtype=np.float64)
+    natom = positions.shape[0]
+    if weight_vector.shape != (natom,):
+        raise ValueError(f"weights must be (natom,) = ({natom},), got {weight_vector.shape}")
+    if not np.all(np.isfinite(weight_vector)):
+        raise ValueError("weights contains non-finite values")
+    phase_matrix = np.exp(-1j * (vectors @ positions.T))
+    phase_matrix *= weight_vector  # (natom,) 广播到 (npt, natom)；就地乘不另分配
+    return phase_matrix.sum(axis=1)
 
 
 def calc_vhartree(rho_g, g2):

@@ -165,6 +165,37 @@ std::vector<Complex> structure_factor_of(std::span<const double> g_cart,
     return factor;
 }
 
+// 加权版的一次调用（MS-02：weights 非空 ⇒ Σ_a w_a e^{−iG·R_a}）。
+std::vector<Complex> weighted_structure_factor_of(std::span<const double> g_cart,
+                                                  std::span<const double> atom_positions,
+                                                  std::span<const double> weights) {
+    std::vector<Complex> factor(g_cart.size() / 3);
+    abk::calc_structure_factor(g_cart, atom_positions, std::span<Complex>(factor), weights);
+    return factor;
+}
+
+// 测试侧独立参考：逐 G 显式用 std::exp(Complex)（内核用 std::polar），逐原子加权累加。
+// 与内核实现路径不同（不同数学库入口），作数值对照而非逐位复制。
+std::vector<Complex> weighted_reference_of(std::span<const double> g_cart,
+                                           std::span<const double> atom_positions,
+                                           std::span<const double> weights) {
+    const std::size_t ng = g_cart.size() / 3;
+    const std::size_t natom = atom_positions.size() / 3;
+    std::vector<Complex> factor(ng);
+    for (std::size_t ig = 0; ig < ng; ++ig) {
+        const double* g_row = g_cart.data() + ig * 3;
+        Complex acc(0.0, 0.0);
+        for (std::size_t atom = 0; atom < natom; ++atom) {
+            const double* position = atom_positions.data() + atom * 3;
+            const double phase =
+                -(g_row[0] * position[0] + g_row[1] * position[1] + g_row[2] * position[2]);
+            acc += weights[atom] * std::exp(Complex(0.0, phase));
+        }
+        factor[ig] = acc;
+    }
+    return factor;
+}
+
 // --- 硬门 1：C++ == Python（每个 rank 的局部 G 子集），且各 rank 本地独立 --------------------
 // 每个进程都验证**所有 rank** 的切片：内核是纯局部 elementwise 函数，结果不得依赖本进程的
 // rank 身份（这也顺带证明无通信——没有任何跨 rank 依赖参与结果）。
@@ -391,6 +422,154 @@ TEST(StructureFactorTest, LocalDeterministicAndBufferBound) {
     abk::calc_structure_factor(g_cart, std::span<const double>{}, std::span<Complex>(no_atoms));
     for (const Complex& value : no_atoms) {
         EXPECT_EQ(value, Complex(0.0, 0.0));
+    }
+}
+
+// --- 硬门 6（MS-02）：默认空 span（单位权重）与既有 3 参调用逐位相同 ----------------------
+TEST(StructureFactorTest, EmptyWeightsMatchLegacyCall) {
+    const abk::CommunicationDomain cd;
+    Golden golden;
+    const std::string path = golden_path("triclinic_asym", cd.size());
+    if (!load_golden(path, golden)) {
+        GTEST_SKIP() << "缺少 P=" << cd.size() << " 的 triclinic_asym 基准文件";
+    }
+    for (const GoldenRank& expect : golden.ranks) {
+        const std::span<const double> g_cart(expect.g_cart.data(), expect.g_cart.size());
+        const std::span<const double> positions(golden.atom_positions.data(),
+                                                golden.atom_positions.size());
+        const std::vector<Complex> legacy = structure_factor_of(g_cart, positions);
+        const std::vector<Complex> empty_span =
+            weighted_structure_factor_of(g_cart, positions, std::span<const double>{});
+        ASSERT_EQ(legacy.size(), empty_span.size());
+        for (std::size_t ig = 0; ig < legacy.size(); ++ig) {
+            EXPECT_EQ(legacy[ig], empty_span[ig]) << "ig=" << ig;
+        }
+    }
+}
+
+// --- 硬门 7：全 1 权重与单位权重逐位相同（权重乘在相位项上，1.0 是精确乘法）-----------------
+TEST(StructureFactorTest, UnitWeightsSpanMatchEmptySpan) {
+    const std::vector<double> g_cart{0.0, 0.0, 0.0, 0.5, -1.25, 2.0, -3.0, 0.75, 1.5};
+    const std::vector<double> positions{0.31, -1.02, 2.13, 1.7, 0.4, -3.1, -2.9, 1.9, 0.7};
+    const std::vector<double> ones(3, 1.0);
+    const std::vector<Complex> unit =
+        structure_factor_of(std::span<const double>(g_cart.data(), g_cart.size()),
+                            std::span<const double>(positions.data(), positions.size()));
+    const std::vector<Complex> weighted =
+        weighted_structure_factor_of(std::span<const double>(g_cart.data(), g_cart.size()),
+                                     std::span<const double>(positions.data(), positions.size()),
+                                     std::span<const double>(ones.data(), ones.size()));
+    ASSERT_EQ(unit.size(), weighted.size());
+    for (std::size_t ig = 0; ig < unit.size(); ++ig) {
+        EXPECT_EQ(unit[ig], weighted[ig]) << "ig=" << ig;
+    }
+}
+
+// --- 硬门 8：非空权重对独立参考（std::exp 路径）~1e-12，逐 rank 本地 G（无通信）------------
+TEST(StructureFactorTest, WeightedMatchesIndependentReference) {
+    const abk::CommunicationDomain cd;
+    Golden golden;
+    const std::string path = golden_path("triclinic_asym", cd.size());
+    if (!load_golden(path, golden)) {
+        GTEST_SKIP() << "缺少 P=" << cd.size() << " 的 triclinic_asym 基准文件";
+    }
+    // 确定性、含负值与小数的一般权重（避免 0/1 mask 的平凡性）。
+    std::vector<double> weights(golden.natom);
+    std::vector<double> weights_negative(golden.natom);
+    for (std::size_t atom = 0; atom < golden.natom; ++atom) {
+        const double index = static_cast<double>(atom);
+        weights[atom] = 0.75 + 0.5 * index - 0.25 * static_cast<double>(atom % 2);
+        weights_negative[atom] = (atom % 2 == 0) ? -1.25 - 0.5 * index : 0.5 + 0.25 * index;
+    }
+    const std::span<const double> positions(golden.atom_positions.data(),
+                                            golden.atom_positions.size());
+    for (const GoldenRank& expect : golden.ranks) {
+        const std::span<const double> g_cart(expect.g_cart.data(), expect.g_cart.size());
+        for (const std::vector<double>* candidate : {&weights, &weights_negative}) {
+            const std::span<const double> span(candidate->data(), candidate->size());
+            const std::vector<Complex> actual =
+                weighted_structure_factor_of(g_cart, positions, span);
+            const std::vector<Complex> reference = weighted_reference_of(g_cart, positions, span);
+            double largest = 0.0;
+            EXPECT_LE(relative_difference_complex(actual, reference, largest), GOLDEN_TOL)
+                << "P=" << cd.size() << " 最大绝对差 " << largest;
+        }
+    }
+}
+
+// --- 硬门 9：per-species mask ≡ 只对该子集原子求单位权重和（S_κ 语义）----------------------
+TEST(StructureFactorTest, PerSpeciesMaskEqualsAtomSubset) {
+    const abk::CommunicationDomain cd;
+    Golden golden;
+    const std::string path = golden_path("triclinic_asym", cd.size());
+    if (!load_golden(path, golden)) {
+        GTEST_SKIP() << "缺少 P=" << cd.size() << " 的 triclinic_asym 基准文件";
+    }
+    ASSERT_GE(golden.natom, 2U);
+    for (std::size_t selected = 0; selected < golden.natom; ++selected) {
+        std::vector<double> mask(golden.natom, 0.0);
+        mask[selected] = 1.0;
+        const std::vector<double> subset(
+            golden.atom_positions.begin() + static_cast<std::ptrdiff_t>(selected * 3),
+            golden.atom_positions.begin() + static_cast<std::ptrdiff_t>(selected * 3 + 3));
+        for (const GoldenRank& expect : golden.ranks) {
+            const std::span<const double> g_cart(expect.g_cart.data(), expect.g_cart.size());
+            const std::vector<Complex> masked = weighted_structure_factor_of(
+                g_cart,
+                std::span<const double>(golden.atom_positions.data(), golden.atom_positions.size()),
+                std::span<const double>(mask.data(), mask.size()));
+            const std::vector<Complex> single =
+                structure_factor_of(g_cart, std::span<const double>(subset.data(), subset.size()));
+            ASSERT_EQ(masked.size(), single.size());
+            for (std::size_t ig = 0; ig < masked.size(); ++ig) {
+                // 求和序相同（被 mask 掉的原子加 0 + 0i），理论上逐位一致；-0 用 DOUBLE_EQ。
+                EXPECT_DOUBLE_EQ(masked[ig].real(), single[ig].real())
+                    << "atom=" << selected << " ig=" << ig;
+                EXPECT_DOUBLE_EQ(masked[ig].imag(), single[ig].imag())
+                    << "atom=" << selected << " ig=" << ig;
+            }
+        }
+    }
+    // 各 mask 之和 == 单位权重（跨 rank 无关的逐 G 恒等式）。
+    for (const GoldenRank& expect : golden.ranks) {
+        const std::span<const double> g_cart(expect.g_cart.data(), expect.g_cart.size());
+        const std::span<const double> positions(golden.atom_positions.data(),
+                                                golden.atom_positions.size());
+        std::vector<Complex> summed(expect.ng, Complex(0.0, 0.0));
+        for (std::size_t selected = 0; selected < golden.natom; ++selected) {
+            std::vector<double> mask(golden.natom, 0.0);
+            mask[selected] = 1.0;
+            const std::vector<Complex> part = weighted_structure_factor_of(
+                g_cart, positions, std::span<const double>(mask.data(), mask.size()));
+            for (std::size_t ig = 0; ig < summed.size(); ++ig) {
+                summed[ig] += part[ig];
+            }
+        }
+        double largest = 0.0;
+        EXPECT_LE(
+            relative_difference_complex(summed, structure_factor_of(g_cart, positions), largest),
+            1e-13)
+            << "PerSpeciesMaskSum P=" << cd.size() << " 最大绝对差 " << largest;
+    }
+}
+
+// --- 硬门 10：G=0 加权 ⇒ Σ_a w_a（实数，虚部 0）--------------------------------------------
+TEST(StructureFactorTest, WeightedZeroGIsWeightSum) {
+    const std::vector<double> g_cart(9, 0.0); // 3 个 G = 0
+    const std::vector<double> positions{0.31, -1.02, 2.13, 1.7, 0.4, -3.1, -2.9, 1.9, 0.7};
+    const std::vector<double> weights{1.5, -0.25, 2.0};
+    const std::vector<Complex> factor =
+        weighted_structure_factor_of(std::span<const double>(g_cart.data(), g_cart.size()),
+                                     std::span<const double>(positions.data(), positions.size()),
+                                     std::span<const double>(weights.data(), weights.size()));
+    ASSERT_EQ(factor.size(), 3U);
+    double weight_sum = 0.0;
+    for (const double weight : weights) {
+        weight_sum += weight;
+    }
+    for (std::size_t ig = 0; ig < factor.size(); ++ig) {
+        EXPECT_DOUBLE_EQ(factor[ig].real(), weight_sum) << "ig=" << ig;
+        EXPECT_DOUBLE_EQ(factor[ig].imag(), 0.0) << "ig=" << ig;
     }
 }
 
