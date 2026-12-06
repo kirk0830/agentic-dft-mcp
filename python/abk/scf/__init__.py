@@ -30,6 +30,7 @@ kernel 清单（全部 free function，独立数组参数，可单独测试或�
 :func:`calc_kb_operator`      Kleinman-Bylander 非局域算符（DIJ + r×β 的 FT）
 :func:`hpsi`                  哈密顿量作用 Hψ（矩阵自由：动能 + 局域势 + KB，numpy）
 :func:`calc_rho_from_wfc`     从波函数累积密度
+:func:`calc_rho_from_wfc_spin` 自旋分辨价电子密度（通道末轴 (npt,nspin)；BL-spin-04）
 :func:`calc_rho_from_atomic`  原子赝密度叠加的初始猜测
 :func:`calc_rho_from_core`    NLCC 芯密度叠加（ρ_core(G)，只进 XC）
 :func:`calc_occ_fermi_entropy`  温度展宽的分数占据 + Fermi 能 + 电子熵（可 k 加权）
@@ -56,7 +57,12 @@ kernel 清单（全部 free function，独立数组参数，可单独测试或�
 """
 
 from .bessel import calc_spherical_bessel
-from .density import calc_rho_from_atomic, calc_rho_from_core, calc_rho_from_wfc
+from .density import (
+    calc_rho_from_atomic,
+    calc_rho_from_core,
+    calc_rho_from_wfc,
+    calc_rho_from_wfc_spin,
+)
 from .ewald import calc_ewald_energy
 from .forces import (
     calc_force_ewald,
@@ -134,6 +140,7 @@ __all__ = [
     "calc_rho_from_atomic",
     "calc_rho_from_core",
     "calc_rho_from_wfc",
+    "calc_rho_from_wfc_spin",
     "calc_spherical_bessel",
     "calc_strain_tensor",
     "calc_strained_geometry",

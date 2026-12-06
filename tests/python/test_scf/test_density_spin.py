@@ -205,3 +205,11 @@ def test_calc_rho_from_wfc_spin_rejects_bad_inputs(si_planewaves):
     nonfinite_occupation[0, 0] = np.inf
     with pytest.raises(ValueError, match="finite"):
         calc_rho_from_wfc_spin(coefficients, nonfinite_occupation, volume, grid_shape)
+
+
+def test_calc_rho_from_wfc_spin_is_exported_from_package_namespace():
+    """BL-spin-05 补 BL-spin-04 的导出缺口：包命名空间可见、与 density 模块是同一对象。"""
+    import abk.scf
+
+    assert abk.scf.calc_rho_from_wfc_spin is calc_rho_from_wfc_spin
+    assert "calc_rho_from_wfc_spin" in abk.scf.__all__

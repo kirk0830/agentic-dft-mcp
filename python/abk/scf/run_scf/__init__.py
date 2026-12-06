@@ -74,9 +74,10 @@ XC 泛函的输入改为 ``ρ_total = ρ_val + ρ_core``；**Hartree/Poisson 仍
 :mod:`._setup`      setup 步骤（校验边界 / 平面波球 / k 点 / KB / Ewald / 初始 ρ / ρ_core）
 :mod:`._kparallel`  k 并行进程池与 worker 入口（fork-COW 上下文收据、BLAS 线程钉 1）
 :mod:`._dense`      稠密哈密顿量原语（``H = diag|G+k|²/2 + V + H_KB``）
-:mod:`._eigensolve` 本征求解分派点（唯一分派处；策略 = :class:`EigensolverStrategy` 枚举）
+:mod:`._eigensolve` 本征求解分派点（唯一分派处；策略 = :class:`EigensolverStrategy` 枚举；
+                   自旋时 per-(k,spin) 外层通道循环，返回多一层自旋轴）
 :mod:`._matrixfree` 矩阵自由策略（``hpsi`` + Rayleigh-Ritz + block Davidson；生产默认）
-:mod:`._potential`  每迭代势装配（ρ(G) / v_H(G) / XC 实空间量 / 总势 V(G)）
+:mod:`._potential`  每迭代势装配（ρ(G) / v_H(G) / XC 实空间量 / 总势 V(G)；通道末轴自旋堆叠）
 :mod:`._occupation` 占据数（固定整数 / 温度展宽）与"占据带前缀"取用口径
 :mod:`._density`    密度 ``ρ(r) = Σ_k w_k Σ_n f_nk|ψ_nk|²``
 :mod:`._energy`     三项 k-求和能量 + ``E_total`` / Mermin ``F`` 装配

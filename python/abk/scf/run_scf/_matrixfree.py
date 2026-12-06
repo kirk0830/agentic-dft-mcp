@@ -18,6 +18,11 @@
 工作区只有 ``(nband, ng)`` 级数组与 Davidson 的 ``(2·nband, ng)`` 子空间，8 GB 显存/内存预算下
 ``nband`` 自动策略（ADR-0025 决策 4）是内存占用的旋钮。**不做** k 并行协调（wave-4/07）、GPU
 （:mod:`abk.scf.davidson_gpu`）、工作区跨迭代复用。
+
+自旋（ADR-0032 决策5）：本模块只吃**一份** ``(npt,)`` 势——per-(k,spin) 独立对角化的自旋外层
+循环在 :func:`abk.scf.run_scf._eigensolve._solve_eigenvalues` 里逐通道调用本模块，故每个
+``apply_h`` 闭包只捕获自己通道的势，``davidson``/``rayleigh_ritz``/``hpsi`` kernel 一字不改
+（跨通道阻塞批处理是后续性能卡）。
 """
 
 from __future__ import annotations
@@ -104,6 +109,7 @@ def _solve_matrixfree_all(
 ):
     """逐 k 矩阵自由求解，返回稠密约定 ``(evals_all, evecs_all)``（``evecs_all[ik] = psiᵀ``）。
 
+    ``potential_g`` 是**单份** ``(npt,)`` 势（自旋时调用方每通道各调一次本函数，见模块文档）。
     ``evecs_previous`` 是上一代的 ``evecs_all``（``(ng, nband)`` 列矢约定）；矩阵转置取回
     ``(nband, ng)`` 的行布局**不做共轭**（不是伴随），与 :mod:`abk.scf.rayleigh_ritz` 的
     ``ψ ← vccᵀ·ψ`` 同一约定。
