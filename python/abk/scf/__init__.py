@@ -21,6 +21,8 @@ kernel 清单（全部 free function，独立数组参数，可单独测试或�
 :func:`calc_vhartree`         Hartree 势 4πρ/G²（G=0 中和）
 :func:`calc_exc_vxc_lda_pz`   LDA-PZ 的 ε_xc 与 v_xc（解析）
 :func:`calc_exc_vxc_lda_libxc` 同一 LDA 场的 libxc 5.2.3 来源（ctypes，接入管线验证）
+:func:`calc_exc_vxc_gga_libxc` GGA PBE 场：libxc 求值 + 谱梯度/散度势（BL-gga-02）
+:func:`calc_grid_gradient` / :func:`calc_grid_divergence` 谱求导（iG·FFT，∇ρ 与 ∇·A）
 :func:`calc_vloc`             UPF 局域势（长尾解析扣除 + G=0，× 结构因子）
 :func:`calc_ewald_energy`     离子-离子 Ewald 能（四项配对，α 无关）
 :func:`calc_kb_operator`      Kleinman-Bylander 非局域算符（DIJ + r×β 的 FT）
@@ -79,6 +81,8 @@ from .mixing import mix_linear, mix_pulay, mix_rho
 from .occupation import calc_occ_fermi_entropy
 from .kb import calc_kb_operator
 from .planewave import (
+    calc_grid_divergence,
+    calc_grid_gradient,
     calc_kinetic,
     enumerate_planewaves,
     enumerate_planewaves_at_k,
@@ -86,6 +90,7 @@ from .planewave import (
     fft_grid_to_g,
 )
 from .potential import (
+    calc_exc_vxc_gga_libxc,
     calc_exc_vxc_lda_libxc,
     calc_exc_vxc_lda_pz,
     calc_structure_factor,
@@ -104,6 +109,7 @@ __all__ = [
     "BOHR_PER_ANGSTROM",
     "EigensolverStrategy",
     "HARTREE_TO_EV",
+    "calc_exc_vxc_gga_libxc",
     "calc_exc_vxc_lda_libxc",
     "calc_exc_vxc_lda_pz",
     "calc_ewald_energy",
@@ -115,6 +121,8 @@ __all__ = [
     "calc_ir_kpoints",
     "calc_kb_factorization",
     "calc_kb_operator",
+    "calc_grid_divergence",
+    "calc_grid_gradient",
     "calc_kinetic",
     "calc_occ_fermi_entropy",
     "calc_rho_from_atomic",

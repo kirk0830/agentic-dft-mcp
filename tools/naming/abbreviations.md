@@ -181,6 +181,14 @@ cols（与已收录 rows 成对，语义唯一）均属**规范内登记**（卡
 |---|---|---|---|---|
 | libxc | library of exchange-correlation functionals | 交换关联泛函库专名（ctypes 包本地 C libxc 5.2.3，ADR-0031）；Python 模块 libxc.py、calc_exc_vxc_lda_libxc（Python）/ calc_exc_vxc_libxc（C++） | 已登记 | 批16：BL-gga-01；库专名（>4 字启发式不报，登记备合规）；xc 早已登记，libxc 是库名非 xc 重复；Python 4 下划线循 pz 先例接受（lda 区分 GGA sibling）；语义唯一无碰撞 |
 
+## 批17（BL-gga-02 GGA PBE）——accepted（编排者裁决 2026-12-06）
+`sine`（正弦，三角函数完整英文词，4 字母触发段长启发式但**非缩写**）加入 `PLAIN_SHORT_WORDS` 豁免
+（同 `flux`/`six`/`gap`/`plus`/`trap`/`term` 批15 先例），**不登记为缩写**。GGA 解析锚点测试包装函数
+`sine_of`/`cosine_of`（`cosine` 6 字母 >4 不触发）用 `std::sin`/`std::cos`。子代理按纪律未自行改名/改注册表，
+停下回报编排者裁决（正确）。另 GGA 新记号 `gga`（generalized gradient approximation）/`pbe`（Perdew-Burke-Ernzerhof）/
+`sigma`（∇ρ·∇ρ）/`vsigma`（∂(ρε)/∂σ）均 >4 字母或完整词，lint 启发式不报；`gga`/`pbe` 是标准领域缩写/泛函专名，
+若未来 ≤4 字段使用须登记（现 calc_exc_vxc_gga_libxc / GGA_X_PBE 等合规，lint 0）。
+
 ## 改名待执行 → 已执行（wave-1/03 完成）
 - idim → dim、dest → dst 已由 wave-1/03 落地；ie 在其代码中本不存在（用 idx）。
 - 物理符号已登记，lint 不再报；不用 NOLINT 掩盖。

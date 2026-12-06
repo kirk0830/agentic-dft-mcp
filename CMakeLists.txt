@@ -44,6 +44,7 @@ add_library(abacus_kernel
   src/fft/fft_kernel.cpp
   src/scf/rho.cpp
   src/scf/potential.cpp
+  src/scf/gga.cpp
   src/scf/structure_factor.cpp
   src/scf/bessel.cpp
   src/scf/kb.cpp

@@ -1,5 +1,8 @@
 """势能 kernel：Hartree、LDA-PZ 交换关联、UPF 局域势（numpy 参考实现，ADR-0017 step2/3）。
 
+另有 libxc 5.2.3 求值的 XC 场：LDA（:func:`calc_exc_vxc_lda_libxc`，BL-gga-01）与
+GGA PBE（:func:`calc_exc_vxc_gga_libxc`，BL-gga-02，含实空间散度势）。
+
 全部输入输出为**内部单位**（Hartree / Bohr，RULES §5）；UPF 能量量的 Ry→Hartree 换算已在
 I/O 边界（``abk.io.read_upf``）完成，本模块不做任何单位换算。
 
@@ -15,6 +18,7 @@ import numpy as np
 
 from . import libxc
 from .bessel import calc_radial_bessel_transform
+from .planewave import calc_grid_divergence, calc_grid_gradient
 
 #: Perdew-Zunger (1981) 对 Ceperley-Alder 均匀电子气相关能的参数化（Hartree，e²=1）。
 _PZ_A = 0.0311
@@ -151,6 +155,61 @@ def calc_exc_vxc_lda_libxc(rho_grid):
     return np.where(occupied, exchange[0] + correlation[0], 0.0), np.where(
         occupied, exchange[1] + correlation[1], 0.0
     )
+
+
+def calc_exc_vxc_gga_libxc(rho_grid, g_cart, grid_shape):
+    """GGA PBE 的 ``ε_xc`` 与 ``v_xc``，**由 C libxc 5.2.3 求值 + 本仓库做散度势**。
+
+    单卡范围 = PBE 交换关联（``GGA_X_PBE`` 101 + ``GGA_C_PBE`` 130，无合并 id，x + c 两次
+    求和）；``nspin = 1``。
+
+    物理（原子单位 Hartree/Bohr，RULES §5；推导与 FD 钉死见任务卡 BL-gga-02）：
+
+    - ``σ(r) = ∇ρ·∇ρ``（Bohr⁻⁸，标量收缩）；``∇ρ`` 由谱梯度
+      :func:`abk.scf.planewave.calc_grid_gradient` 给出（``iG`` 乘 FFT 系数）。
+    - ``E_xc = ∫ ρ(r)·ε_xc(ρ, σ) dr``；libxc 的 ``zk`` 就是 ``ε_xc``（每粒子）。
+    - ``v_xc = δE_xc/δρ = vrho − ∇·(2·vsigma·∇ρ)``，其中 ``vrho = ∂(ρε)/∂ρ``、
+      ``vsigma = ∂(ρε)/∂σ``。**libxc 只给这两个偏导，散度项是本函数组装的**（谱散度
+      :func:`abk.scf.planewave.calc_grid_divergence`）。因子 2 来自 ``σ`` 的二次型
+      （``∂σ/∂∇ρ = 2∇ρ``），符号来自分部积分；二者在离散网格上也是**精确**的泛函导数
+      （平移不变 FFT ⇒ ``∇`` 的伴随是 ``−∇``），故 ``v_xc`` 能逐点对上 ``E_xc`` 的中心差分。
+
+    真空：``ρ ≤ 1e-14`` 的点 ``exc = vxc = 0``（判据与
+    :func:`calc_exc_vxc_lda_libxc` 逐字一致）。**梯度项另行掩码**：``vsigma`` 在低密度区
+    数值上会放大（GGA 的 vsigma ∝ ρ^{-4/3} 量级），若让真空的 ``vsigma`` 参与通量，谱散度
+    会把真空噪声摊到全网格；故通量 ``2·vsigma·∇ρ`` 只在占据点非零（``vsigma`` 掩码到 0），
+    与 ``exc`` 求和域严格一致——这也是 FD 硬门成立的前提。
+
+    Args
+        rho_grid: 实空间密度网格（Bohr⁻³），形状任意、末维长 = ``prod(grid_shape)``。
+        g_cart: (npt, 3) 倒格矢（Bohr⁻¹，FFT 频率序，``enumerate_planewaves(...)["g_cart"]``）。
+        grid_shape: FFT 网格各轴点数（``enumerate_planewaves(...)["grid_shape"]``）。
+
+    Returns
+        ``(exc_grid, vxc_grid)``：与 ``rho_grid`` 同形的每粒子交换关联能（Hartree/电子）与
+        交换关联势（Hartree）。调用方负责 :math:`E_{xc} = ∫ρ ε_{xc} dr`。
+
+    Raises
+        ValueError: 形状不符，或密度含非有限值（FFT 是全网格算子，单个 NaN/Inf 会污染全局，
+            与 elementwise 的 LDA 不同——显式拒绝而非静默产出 NaN 场）。
+        OSError: 找不到 C libxc（见 :mod:`abk.scf.libxc`）。
+    """
+    density = np.asarray(rho_grid, dtype=np.float64)
+    if not np.all(np.isfinite(density)):
+        raise ValueError("rho_grid contains non-finite values: the spectral gradient spreads them "
+                         "over the whole FFT grid (GGA is not elementwise)")
+    gradient = calc_grid_gradient(density, g_cart, grid_shape)
+    sigma = np.einsum("...a,...a->...", gradient, gradient)
+    exchange = libxc.calc_gga_exc_vxc(density, sigma, libxc.GGA_X_PBE)
+    correlation = libxc.calc_gga_exc_vxc(density, sigma, libxc.GGA_C_PBE)
+    occupied = density > 1e-14
+    # 通量只在占据点非零：真空的 vsigma 数值噪声不得经谱散度扩散到全网格（见 docstring）。
+    sigma_potential = np.where(occupied, exchange[2] + correlation[2], 0.0)
+    flux = 2.0 * sigma_potential[..., None] * gradient
+    divergence = calc_grid_divergence(flux, g_cart, grid_shape)
+    exc_grid = np.where(occupied, exchange[0] + correlation[0], 0.0)
+    vxc_grid = np.where(occupied, exchange[1] + correlation[1] - divergence, 0.0)
+    return exc_grid, vxc_grid
 
 
 def _erf_grid(values):

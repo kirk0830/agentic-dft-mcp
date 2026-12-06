@@ -99,6 +99,20 @@ if(ABK_HAS_MPI)
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
 endif()
 
+# GGA PBE 交换关联（BL-gga-02）：谱梯度/散度解析锚点 + elementwise 同源（同一 libxc）+
+# 端到端 golden（tests/data/xc_gga，见其 README）+ FD 硬门 v_xc = δE_xc/δρ（离散自洽）。
+abk_add_unit_test(gga_test)
+target_compile_definitions(gga_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：z-slab 不均（5 层 / 4 rank）下的逐 rank 梯度与跨 rank 集合散度。
+  add_test(NAME gga_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:gga_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(gga_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+endif()
+
 # 球 Bessel j_l（calc_spherical_bessel，通用 l）+ 径向变换（calc_radial_bessel_transform）：
 # 含对 Python 参考的基准对照（tests/data/bessel，见其 README；变换无通信，文件内容与 rank 数无关）。
 abk_add_unit_test(bessel_test)

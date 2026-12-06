@@ -23,6 +23,10 @@
 //   5. calc_exc_vxc_libxc —— 同 3 的 LDA 场，但由 C libxc 5.2.3 求值（Python 侧 = ctypes 桥
 //      `abk.scf.potential.calc_exc_vxc_lda_libxc`）；ADR-0031 的接入管线验证，未接进默认流程。
 //
+//   6. calc_exc_vxc_gga —— GGA（PBE）的 ε_xc / vrho / vsigma，同样由 libxc 5.2.3 求值
+//      （Python 侧 = `abk.scf.potential.calc_exc_vxc_gga_libxc`）。**只给偏导**：实空间散度势
+//      v_xc = vrho − ∇·(2·vsigma·∇ρ) 的谱算子与组装在 `abk/scf/gga.h`（BL-gga-02）。
+//
 // 为什么在 scf 层：四者的输出都是 SCF 哈密顿量的对角场（动能对角 / 库仑对角 / XC 对角 /
 // 局域赝势对角），与 wave-3/03 的实空间密度同层；KB 投影子不在此头（后续波次）。
 //
@@ -140,6 +144,43 @@ void calc_exc_vxc_pz(std::span<const double> rho_slab, std::span<double> exc_sla
 // 异常：xc_func_init 失败（libxc 安装/版本错）抛 std::runtime_error——不静默产出零场。
 void calc_exc_vxc_libxc(std::span<const double> rho_slab, std::span<double> exc_slab,
                         std::span<double> vxc_slab);
+
+// GGA（Perdew-Burke-Ernzerhof）的 ε_xc 与两个偏导，由 C libxc 5.2.3 求值，实空间逐格点、
+// **无通信无 FFT**（Python 侧 = `abk.scf.potential.calc_exc_vxc_gga_libxc` 的前半段）。
+//
+// PBE 在 libxc 里**没有合并 id**，故 x + c 两次 `xc_gga_exc_vxc` 再逐点求和：
+//   exc = εx(GGA_X_PBE=101) + εc(GGA_C_PBE=130)（Hartree/电子）
+//   vrho = ∂(ρε)/∂ρ（Hartree）、vsigma = ∂(ρε)/∂σ（Hartree·Bohr⁸）
+// 求和顺序与 LDA 内核一致（x 在前、c 在后）。
+//
+// 输入 σ = ∇ρ·∇ρ（Bohr⁻⁸，**标量收缩**）由调用方给（谱梯度在 `abk/scf/gga.h` 的
+// calc_rho_gradient + calc_gga_sigma）；本内核**不**做 FFT、也不组装散度势
+// v_xc = vrho − ∇·(2·vsigma·∇ρ)。这是刻意的分层：libxc 的 GGA 契约只到一阶偏导。
+//
+// 逐格点（ρ = rho_slab[i]，σ = sigma_slab[i]）：
+//   ρ > 1e-14（占据）：exc/vrho/vsigma 取 x + c 之和
+//   ρ <= 1e-14（真空）：三者都取 0（判据与 calc_exc_vxc_libxc 逐字一致）
+//
+// 真空判据**只**由本内核的掩码定义：libxc 的 dens_threshold 与 sigma_threshold 都被显式关掉
+// （0.0，理由同 calc_exc_vxc_libxc：阈值语义只留一处）。σ 无需掩码——真空的 vsigma 会经
+// 调用方的通量掩码归零（见 `abk/scf/gga.h` 的 calc_vxc_gga）。
+//
+// 求值按固定大小的栈块分批调 libxc（内核**不做堆分配**，ADR-0019）；xc_func 生命周期 =
+// 每次调用 init/end 一对，各 rank 句柄独立（同 calc_exc_vxc_libxc 的首卡方案）。
+//
+// 参数：
+//   rho_slab    本 rank 的实空间密度 slab [npt_loc] double（Bohr⁻³）。
+//   sigma_slab  对应 σ [npt_loc] double（Bohr⁻⁸）。
+//   exc_slab    输出 [npt_loc] double（Hartree/电子），调用方预分配复用。
+//   rho_derivative_slab    输出 [npt_loc] double（Hartree；即 libxc 的 vrho = ∂(ρε)/∂ρ）。
+//   sigma_derivative_slab  输出 [npt_loc] double（Hartree·Bohr⁸；即 libxc 的 vsigma）。
+//
+// 五者长度须相等（不变量，debug 断言）。逐格点本地 elementwise，**无 comm 参数**。
+//
+// 异常：xc_func_init 失败（libxc 安装/版本错）抛 std::runtime_error——不静默产出零场。
+void calc_exc_vxc_gga(std::span<const double> rho_slab, std::span<const double> sigma_slab,
+                      std::span<double> exc_slab, std::span<double> rho_derivative_slab,
+                      std::span<double> sigma_derivative_slab);
 
 // UPF 局域赝势的倒空间值 V_loc(G)（**长程 −Z/r 尾解析扣除**，G=0 分量有限）：G 空间逐系数本地、
 // **无通信无 FFT**（径向求和是 UPF 径向网格求积，不是网格 FFT）。对应 Python

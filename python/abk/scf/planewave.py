@@ -184,3 +184,69 @@ def calc_kinetic(wfc_g, kinetic):
         ``kinetic * wfc_g``（同形状）。球外分量的动能不能截断，调用方须保证其为 0。
     """
     return np.asarray(kinetic) * np.asarray(wfc_g)
+
+
+def _check_flat_grid(field, vectors, grid_shape):
+    """展开实空间场并校验 ``g_cart`` 形状（谱求导的两个公共前置条件）。"""
+    values = np.asarray(field, dtype=np.float64)
+    npt = int(np.prod(grid_shape))
+    if values.shape[-1] != npt:
+        raise ValueError(f"field length {values.shape[-1]} does not match grid {tuple(grid_shape)}")
+    cart = np.asarray(vectors, dtype=np.float64)
+    if cart.shape != (npt, 3):
+        raise ValueError(f"g_cart must be ({npt}, 3), got {cart.shape}")
+    return values, cart
+
+
+def calc_grid_gradient(field_grid, g_cart, grid_shape):
+    """实空间网格场的谱梯度 ``∇f(r) = Σ_G iG·f(G)·e^{iG·r}``（三笛卡尔分量）。
+
+    复用的算子就是 :func:`fft_grid_to_g` / :func:`fft_g_to_grid` 这一对逆变换，故离散梯度
+    与 FFT 约定自洽：``f(G) = (1/npt)Σ_r f(r)e^{-iG·r}`` ⇒ ``iG·f(G)`` 的逆变换恰是 ``∂_a f``。
+    对实场输出取实部（虚部是另一分量的舍入伴侣，``f(-G) = f(G)*`` 保证其为 0 到舍入）。
+
+    Args
+        field_grid: 实空间场，末维长 = ``prod(grid_shape)``（(npt,) 或批量为 (..., npt)）。
+        g_cart: (npt, 3) 倒格矢（Bohr⁻¹，FFT 频率序，``enumerate_planewaves(...)["g_cart"]``）。
+        grid_shape: FFT 网格各轴点数。
+
+    Returns
+        ``(..., npt, 3)`` float64：分量维在最后。
+
+    Raises
+        ValueError: 场的末维与网格不符，或 ``g_cart`` 不是 (npt, 3)。
+    """
+    values, cart = _check_flat_grid(field_grid, g_cart, grid_shape)
+    spectrum = fft_grid_to_g(values, grid_shape)
+    return np.stack(
+        [fft_g_to_grid(1j * cart[:, a] * spectrum, grid_shape).real for a in range(3)], axis=-1
+    )
+
+
+def calc_grid_divergence(field_cart, g_cart, grid_shape):
+    """实空间矢量场的谱散度 ``∇·A(r) = Σ_a ∂_a A_a``（``A`` 三笛卡尔分量给在末维）。
+
+    与 :func:`calc_grid_gradient` 同一算子（``IFFT(iG·FFT(·))``）；它是**同一离散算子**的
+    逐分量求和，故与 ``-∇·(2·vsigma·∇ρ)`` 的隐式泛函导数一致（见
+    :func:`abk.scf.potential.calc_exc_vxc_gga_libxc` 与 FD 硬门测试）。
+
+    Args
+        field_cart: 实空间矢量场，末维 3（(npt, 3)），其前可带批量维（如 (3, npt) 的 3 分量
+            分批布局同样合法，只要末两维是 ``(3, npt)``）。
+        g_cart: (npt, 3) 倒格矢（Bohr⁻¹，FFT 频率序）。
+        grid_shape: FFT 网格各轴点数。
+
+    Returns
+        与 ``field_cart`` 去掉末维同形（float64）。
+
+    Raises
+        ValueError: 末维不是 3，或场/``g_cart`` 形状不符。
+    """
+    values = np.asarray(field_cart, dtype=np.float64)
+    if values.shape[-1] != 3:
+        raise ValueError(f"field_cart last dimension must be 3, got {values.shape}")
+    components = np.moveaxis(values, -1, 0)  # (3, ..., npt)：逐分量沿末维
+    flat, cart = _check_flat_grid(components, g_cart, grid_shape)
+    spectrum = fft_grid_to_g(flat, grid_shape)
+    summed = np.einsum("a...i,ia->...i", spectrum, cart)  # Σ_a A_a(G)·iG_a（iG 含在 cart 的 i 里）
+    return fft_g_to_grid(1j * summed, grid_shape).real

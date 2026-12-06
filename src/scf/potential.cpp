@@ -47,6 +47,9 @@ constexpr std::size_t LIBXC_BLOCK_POINTS = 256;
 // 而相关能照算（~1.6e-5 假差）。真空语义只由本内核的 OCCUPIED_RHO_THRESHOLD 掩码定义。
 constexpr double LIBXC_DENSITY_THRESHOLD = 0.0;
 
+// 交给 libxc 的 σ 阈值：同样 0.0（σ 的语义只由本仓库的掩码/通量约定定义）。
+constexpr double LIBXC_SIGMA_THRESHOLD = 0.0;
+
 std::runtime_error functional_init_failure(int functional, int status) {
     return std::runtime_error("xc_func_init(id=" + std::to_string(functional) +
                               ") 失败（libxc 状态 " + std::to_string(status) + "）");
@@ -199,6 +202,70 @@ void calc_exc_vxc_libxc(std::span<const double> rho_slab, std::span<double> exc_
             }
             exc_slab[begin + offset] = exchange_energy[offset] + correlation_energy[offset];
             vxc_slab[begin + offset] = exchange_potential[offset] + correlation_potential[offset];
+        }
+    }
+
+    xc_func_end(&exchange_functional);
+    xc_func_end(&correlation_functional);
+}
+
+void calc_exc_vxc_gga(std::span<const double> rho_slab, std::span<const double> sigma_slab,
+                      std::span<double> exc_slab, std::span<double> rho_derivative_slab,
+                      std::span<double> sigma_derivative_slab) {
+    assert(sigma_slab.size() == rho_slab.size() && "sigma_slab 须与 rho_slab 同长");
+    assert(exc_slab.size() == rho_slab.size() && "exc_slab 输出须与 rho_slab 同长");
+    assert(rho_derivative_slab.size() == rho_slab.size() &&
+           "rho_derivative_slab 输出须与 rho_slab 同长");
+    assert(sigma_derivative_slab.size() == rho_slab.size() &&
+           "sigma_derivative_slab 输出须与 rho_slab 同长");
+
+    xc_func_type exchange_functional{};
+    const int exchange_status = xc_func_init(&exchange_functional, XC_GGA_X_PBE, XC_UNPOLARIZED);
+    if (exchange_status != 0) {
+        throw functional_init_failure(XC_GGA_X_PBE, exchange_status);
+    }
+    xc_func_type correlation_functional{};
+    const int correlation_status =
+        xc_func_init(&correlation_functional, XC_GGA_C_PBE, XC_UNPOLARIZED);
+    if (correlation_status != 0) {
+        xc_func_end(&exchange_functional);
+        throw functional_init_failure(XC_GGA_C_PBE, correlation_status);
+    }
+    // 两个函数的密度/σ 掩码都关掉：真空语义只由本内核的 OCCUPIED_RHO_THRESHOLD 定义。
+    xc_func_set_dens_threshold(&exchange_functional, LIBXC_DENSITY_THRESHOLD);
+    xc_func_set_dens_threshold(&correlation_functional, LIBXC_DENSITY_THRESHOLD);
+    xc_func_set_sigma_threshold(&exchange_functional, LIBXC_SIGMA_THRESHOLD);
+    xc_func_set_sigma_threshold(&correlation_functional, LIBXC_SIGMA_THRESHOLD);
+
+    std::array<double, LIBXC_BLOCK_POINTS> exchange_energy{};
+    std::array<double, LIBXC_BLOCK_POINTS> exchange_vrho{};
+    std::array<double, LIBXC_BLOCK_POINTS> exchange_vsigma{};
+    std::array<double, LIBXC_BLOCK_POINTS> correlation_energy{};
+    std::array<double, LIBXC_BLOCK_POINTS> correlation_vrho{};
+    std::array<double, LIBXC_BLOCK_POINTS> correlation_vsigma{};
+    const std::size_t point_count = rho_slab.size();
+
+    for (std::size_t begin = 0; begin < point_count; begin += LIBXC_BLOCK_POINTS) {
+        const std::size_t block = std::min(LIBXC_BLOCK_POINTS, point_count - begin);
+        const double* density = rho_slab.data() + begin;
+        const double* sigma = sigma_slab.data() + begin;
+        // x + c 各一次；求和顺序固定（exc = εx + εc、vrho = vx + vc、vsigma = σx + σc）。
+        xc_gga_exc_vxc(&exchange_functional, block, density, sigma, exchange_energy.data(),
+                       exchange_vrho.data(), exchange_vsigma.data());
+        xc_gga_exc_vxc(&correlation_functional, block, density, sigma, correlation_energy.data(),
+                       correlation_vrho.data(), correlation_vsigma.data());
+        for (std::size_t offset = 0; offset < block; ++offset) {
+            // 掩码与 calc_exc_vxc_pz / calc_exc_vxc_libxc 逐字一致（!(ρ > 1e-14)）。
+            if (!(density[offset] > OCCUPIED_RHO_THRESHOLD)) {
+                exc_slab[begin + offset] = 0.0;
+                rho_derivative_slab[begin + offset] = 0.0;
+                sigma_derivative_slab[begin + offset] = 0.0;
+                continue;
+            }
+            exc_slab[begin + offset] = exchange_energy[offset] + correlation_energy[offset];
+            rho_derivative_slab[begin + offset] = exchange_vrho[offset] + correlation_vrho[offset];
+            sigma_derivative_slab[begin + offset] =
+                exchange_vsigma[offset] + correlation_vsigma[offset];
         }
     }
 
