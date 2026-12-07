@@ -81,6 +81,10 @@ void make_fft_plans(std::size_t ngrid_x, std::size_t ngrid_y, std::size_t ngrid_
 // 释放 6 个槽位里的 plan（fftw_destroy_plan）并置空；可安全重复调用。
 void destroy_fft_plans(Buffer<fftw_plan>& plans) noexcept;
 
+// 转置 scratch 最小长度：两向复用，max(ns_total·nplane_local,ns_local·ngrid_z)。
+std::size_t fft_transpose_scratch_count(const FftGridRankPartition& part,
+                                        std::size_t ngrid_z) noexcept;
+
 // debug 校验（ADR-0013：一致性靠 setup sizing + 校验 free function，不靠捆绑）：
 // 内核侧契约 = 转置层布局（is_transpose_layout_valid）+ 单带单 k（nk ∈ {0,1}，nk==0 仅当本
 // rank 无本地系数）+ 每 rank 至少一个 z 平面（nrank ≤ nz，与 Python 参考的前置条件一致）。

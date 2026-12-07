@@ -6,8 +6,11 @@
 #include <cstddef>
 #include <span>
 
+#include "abk/fft/fft_kernel.h"
 #include "abk/parallel/comm_ops.h"
+#include "abk/scf/ewald.h"
 #include "abk/scf/kb.h"
+#include "abk/scf/potential.h"
 
 namespace abk {
 namespace {
@@ -344,6 +347,386 @@ NonlocalForceStatus calc_force_nonlocal(
                                   force_result);
     }
     return NonlocalForceStatus::OK;
+}
+
+namespace {
+
+//: 分组判据只看 outer 长度：≤1 ⇒ 单袋覆盖全部原子（不读标签）；>1 ⇒ 按复制标签分组。
+bool in_group(std::size_t species_count, std::span<const std::int32_t> species_index,
+              std::size_t atom, std::size_t kappa) noexcept {
+    return species_count <= 1 || static_cast<std::size_t>(species_index[atom]) == kappa;
+}
+
+std::size_t group_size(std::size_t species_count, std::span<const std::int32_t> species_index,
+                       std::size_t species_total, std::size_t kappa) noexcept {
+    if (species_count <= 1) {
+        return species_total;
+    }
+    std::size_t count = 0;
+    for (std::size_t atom = 0; atom < species_total; ++atom) {
+        count += in_group(species_count, species_index, atom, kappa) ? 1U : 0U;
+    }
+    return count;
+}
+
+//: 该组原子的位置连续拷贝（子内核要求 atom_positions 是长度 nsub*3 的连续块）。
+std::size_t copy_group_positions(std::span<const double> atom_positions, std::size_t species_count,
+                                 std::span<const std::int32_t> species_index, std::size_t kappa,
+                                 std::span<double> masked_positions) noexcept {
+    const std::size_t species_total = atom_positions.size() / 3;
+    std::size_t row = 0;
+    for (std::size_t atom = 0; atom < species_total; ++atom) {
+        if (!in_group(species_count, species_index, atom, kappa)) {
+            continue;
+        }
+        for (std::size_t component = 0; component < 3; ++component) {
+            masked_positions[row * 3 + component] = atom_positions[atom * 3 + component];
+        }
+        ++row;
+    }
+    return row;
+}
+
+//: 子内核的紧凑输出按组散回全局原子行（局域/NLCC/KB 三项共用；原子行相互独立）。
+void scatter_group_rows(std::span<const double> source, std::size_t species_count,
+                        std::span<const std::int32_t> species_index, std::size_t kappa,
+                        std::span<double> target) noexcept {
+    const std::size_t species_total = target.size() / 3;
+    std::size_t row = 0;
+    for (std::size_t atom = 0; atom < species_total; ++atom) {
+        if (!in_group(species_count, species_index, atom, kappa)) {
+            continue;
+        }
+        for (std::size_t component = 0; component < 3; ++component) {
+            target[atom * 3 + component] += source[row * 3 + component];
+        }
+        ++row;
+    }
+}
+
+//: 逐物种 list 的 outer 长度一致性：0 / 1 / nspecies（1 = 单物种形态，对全部原子生效）。
+bool list_length_consistent(std::size_t length, std::size_t nspecies) noexcept {
+    return length == 0 || length == 1 || length == nspecies;
+}
+
+std::size_t max_list_length(std::size_t current, std::size_t value) noexcept {
+    return value > current ? value : current;
+}
+
+bool finite_complex_values(std::span<const std::complex<double>> values) {
+    return finite_complex(values);
+}
+
+//: 实数实空间 slab → 复数暂存（fft_grid_to_g 的输入口径；虚部恒 0）。
+void stage_real_slab(std::span<const double> slab,
+                     std::span<std::complex<double>> staged) noexcept {
+    for (std::size_t index = 0; index < slab.size(); ++index) {
+        staged[index] = std::complex<double>(slab[index], 0.0);
+    }
+}
+
+} // namespace
+
+ForcesStatus calc_forces(
+    const CommunicationDomain& cd, const FftGridRankPartition& part,
+    const PlanewaveParallelMapping& map, std::size_t ngrid_x, std::size_t ngrid_y,
+    std::size_t ngrid_z, std::span<const std::int32_t> stick_columns,
+    std::span<const double, 9> reciprocal_lattice, std::span<const double> cell,
+    std::span<const double> atom_positions, std::span<const std::int32_t> species_index,
+    double volume, std::span<const double> rho_value_slab, std::span<const double> vxc_slab,
+    std::span<const std::span<const std::complex<double>>> vloc_form_factor_species,
+    std::span<const std::span<const std::complex<double>>> core_form_factor_species,
+    std::span<const std::uint8_t> nlcc_presence_by_species,
+    std::span<const std::span<const double>> beta_radial_by_species,
+    std::span<const std::span<const int>> angular_momenta_by_species,
+    std::span<const std::span<const double>> projector_coupling_by_species,
+    std::span<const std::span<const double>> grid_radius_by_species,
+    std::span<const std::span<const double>> grid_weights_by_species, double cutoff_rho_hartree,
+    double alpha, std::span<const double> charges,
+    std::span<const std::span<const std::complex<double>>> wfc_bands_by_k,
+    std::span<const std::span<const double>> occupations_by_k,
+    std::span<const std::span<const double>> g_shifted_by_k, std::span<const double> kweights,
+    std::span<std::complex<double>> grid_scratch, std::span<std::complex<double>> field_g,
+    std::span<double> g_cart, std::span<double> g_squared, std::span<double> kinetic,
+    Buffer<std::complex<double>>& slab_work, Buffer<std::complex<double>>& stick_work,
+    Buffer<std::complex<double>>& send_buf, Buffer<std::complex<double>>& recv_buf,
+    const Buffer<fftw_plan>& plans, std::span<double> force_work, std::span<double> component,
+    std::span<double> masked_positions, std::span<double> ewald_g_cart,
+    std::span<double> ewald_g_squared,
+    std::span<std::complex<double>> ewald_charge_structure_factor, std::span<double> kb_g_norm,
+    std::span<double> kb_unit_vectors, std::span<double> kb_integrand,
+    std::span<double> kb_radial_fourier, std::span<double> kb_channel_fourier,
+    std::span<std::complex<double>> kb_atom_phase, std::span<std::complex<double>> kb_projectors,
+    std::span<double> kb_channel_coupling, std::span<std::complex<double>> kb_projection_local,
+    std::span<std::complex<double>> kb_projection,
+    std::span<std::complex<double>> kb_gradient_local, std::span<std::complex<double>> kb_gradient,
+    std::span<double> force_result) {
+    // ---- 契约校验：全部先于任何集合通信（各 rank 入参必须一致）。----
+    if (atom_positions.size() % 3 != 0) {
+        return ForcesStatus::BAD_SHAPE;
+    }
+    const std::size_t natom = atom_positions.size() / 3;
+    const std::size_t natom3 = atom_positions.size();
+    if (force_result.size() != natom3 || force_work.size() != natom3 ||
+        component.size() != natom3 || masked_positions.size() != natom3 || cell.size() != 9 ||
+        charges.size() != natom) {
+        return ForcesStatus::BAD_SHAPE;
+    }
+    if (!species_index.empty() && species_index.size() != natom) {
+        return ForcesStatus::BAD_SHAPE;
+    }
+    if (!is_finite(volume) || !(volume > 0.0)) {
+        return ForcesStatus::BAD_VALUE;
+    }
+    // FFT 内核只支持单带单 k；nk == 0 仅是本 rank 无本地系数的退化情形。
+    if (map.nk > 1 || map.ng_per_k.size() != map.nk) {
+        return ForcesStatus::BAD_SHAPE;
+    }
+    const std::size_t ngmax = map.ngmax;
+    const std::size_t active_rows = map.nk > 0 ? map.ng_per_k[0] : 0;
+    const std::size_t field_rows = map.nk * ngmax;
+    if (active_rows > ngmax || field_g.size() < field_rows || g_cart.size() < 3 * field_rows ||
+        g_squared.size() < field_rows || kinetic.size() < field_rows) {
+        return ForcesStatus::BAD_SHAPE;
+    }
+    const std::size_t slab_count = part.nplane_local * ngrid_x * ngrid_y;
+    if (rho_value_slab.size() != slab_count || grid_scratch.size() != slab_count ||
+        (!vxc_slab.empty() && vxc_slab.size() != slab_count)) {
+        return ForcesStatus::BAD_SHAPE;
+    }
+
+    // 逐物种 outer 长度（span-of-spans；0 / 1 / nspecies）。
+    const std::size_t n_vloc = vloc_form_factor_species.size();
+    const std::size_t n_core = core_form_factor_species.size();
+    const std::size_t n_beta = beta_radial_by_species.size();
+    if (n_vloc == 0 || (n_beta > 0 && (angular_momenta_by_species.size() != n_beta ||
+                                       projector_coupling_by_species.size() != n_beta ||
+                                       grid_radius_by_species.size() != n_beta ||
+                                       grid_weights_by_species.size() != n_beta))) {
+        return ForcesStatus::BAD_SHAPE;
+    }
+    std::size_t nspecies = 1;
+    nspecies = max_list_length(nspecies, n_vloc);
+    nspecies = max_list_length(nspecies, n_core);
+    nspecies = max_list_length(nspecies, n_beta);
+    if (!list_length_consistent(n_vloc, nspecies) || !list_length_consistent(n_core, nspecies) ||
+        !list_length_consistent(n_beta, nspecies)) {
+        return ForcesStatus::BAD_SHAPE;
+    }
+    if (nspecies > 1 && species_index.empty()) {
+        return ForcesStatus::MISSING_SPECIES_INDEX;
+    }
+    // 单袋（nspecies == 1）覆盖全部原子：标签不参与契约，仅逐物种形态校验值域。
+    if (nspecies > 1) {
+        for (const std::int32_t value : species_index) {
+            if (value < 0 || static_cast<std::size_t>(value) >= nspecies) {
+                return ForcesStatus::BAD_SHAPE;
+            }
+        }
+    }
+
+    // 逐物种形状/数值：form factor 行数须等于本 rank active 行数。
+    for (std::size_t kappa = 0; kappa < n_vloc; ++kappa) {
+        if (vloc_form_factor_species[kappa].size() != active_rows) {
+            return ForcesStatus::BAD_SHAPE;
+        }
+        if (!finite_complex_values(vloc_form_factor_species[kappa])) {
+            return ForcesStatus::BAD_VALUE;
+        }
+    }
+    // presence 是 replicated 全局属性：零本地行 rank 的 core 为空，各 rank 须同序进集合通信。
+    if (n_core > 0) {
+        if (nlcc_presence_by_species.size() != n_core) {
+            return ForcesStatus::BAD_SHAPE;
+        }
+    } else if (!nlcc_presence_by_species.empty()) {
+        return ForcesStatus::BAD_SHAPE;
+    }
+    bool core_present = false;
+    for (std::size_t kappa = 0; kappa < n_core; ++kappa) {
+        const std::span<const std::complex<double>> core = core_form_factor_species[kappa];
+        if (nlcc_presence_by_species[kappa] == 0) {
+            if (!core.empty()) {
+                return ForcesStatus::BAD_SHAPE; // presence 说无芯却给了芯形状因子
+            }
+            continue;
+        }
+        core_present = true; // 全局信号（各 rank 相同）
+        if (core.size() != active_rows) {
+            return ForcesStatus::BAD_SHAPE;
+        }
+        if (!finite_complex_values(core)) {
+            return ForcesStatus::BAD_VALUE;
+        }
+    }
+    if (core_present && vxc_slab.empty()) {
+        return ForcesStatus::MISSING_VXC;
+    }
+    std::size_t max_radial_grid = 0;
+    std::size_t max_projectors = 0;
+    std::size_t max_rank = 0;
+    for (std::size_t kappa = 0; kappa < n_beta; ++kappa) {
+        const std::size_t projectors = angular_momenta_by_species[kappa].size();
+        const std::size_t radial_grid = grid_radius_by_species[kappa].size();
+        if (grid_weights_by_species[kappa].size() != radial_grid ||
+            beta_radial_by_species[kappa].size() != projectors * radial_grid ||
+            projector_coupling_by_species[kappa].size() != projectors * projectors) {
+            return ForcesStatus::BAD_SHAPE;
+        }
+        if (!finite_values(beta_radial_by_species[kappa]) ||
+            !finite_values(projector_coupling_by_species[kappa]) ||
+            !finite_values(grid_radius_by_species[kappa]) ||
+            !finite_values(grid_weights_by_species[kappa])) {
+            return ForcesStatus::BAD_VALUE;
+        }
+        max_radial_grid = std::max(max_radial_grid, radial_grid);
+        max_projectors = std::max(max_projectors, projectors);
+        max_rank =
+            std::max(max_rank, kb_column_rank(angular_momenta_by_species[kappa],
+                                              group_size(n_beta, species_index, natom, kappa)));
+    }
+
+    // 逐 k 列表（KB）形状与数值。
+    const std::size_t number_of_kpoints = g_shifted_by_k.size();
+    if (wfc_bands_by_k.size() != number_of_kpoints ||
+        occupations_by_k.size() != number_of_kpoints || kweights.size() != number_of_kpoints) {
+        return ForcesStatus::BAD_SHAPE;
+    }
+    std::size_t max_ng = 0;
+    std::size_t max_nband = 0;
+    for (std::size_t ik = 0; ik < number_of_kpoints; ++ik) {
+        if (g_shifted_by_k[ik].size() % 3 != 0) {
+            return ForcesStatus::BAD_SHAPE;
+        }
+        const std::size_t ng = g_shifted_by_k[ik].size() / 3;
+        const std::size_t nband = occupations_by_k[ik].size();
+        if (wfc_bands_by_k[ik].size() != nband * ng) {
+            return ForcesStatus::BAD_SHAPE;
+        }
+        if (!finite_values(g_shifted_by_k[ik]) || !finite_values(occupations_by_k[ik]) ||
+            !finite_complex_values(wfc_bands_by_k[ik])) {
+            return ForcesStatus::BAD_VALUE;
+        }
+        max_ng = std::max(max_ng, ng);
+        max_nband = std::max(max_nband, nband);
+    }
+    if (!finite_values(kweights)) {
+        return ForcesStatus::BAD_VALUE;
+    }
+
+    // KB 的 12 个 scratch 容量（逐物种取最大），同样先于集合通信拒绝。
+    if (kb_g_norm.size() < max_ng || kb_unit_vectors.size() < 3 * max_ng ||
+        kb_integrand.size() < max_radial_grid ||
+        kb_radial_fourier.size() < max_projectors * max_ng ||
+        kb_channel_fourier.size() < max_projectors * max_ng || kb_atom_phase.size() < max_ng ||
+        kb_projectors.size() < max_ng * max_rank ||
+        kb_channel_coupling.size() < max_rank * max_rank ||
+        kb_projection_local.size() < max_rank * max_nband ||
+        kb_projection.size() < max_rank * max_nband ||
+        kb_gradient_local.size() < 3 * max_rank * max_nband ||
+        kb_gradient.size() < 3 * max_rank * max_nband) {
+        return ForcesStatus::BAD_SHAPE;
+    }
+
+    // Ewald scratch 容量（G 球上界 helper）与数值入参。
+    const std::size_t ewald_capacity = ewald_g_capacity(cell, cutoff_rho_hartree);
+    if (ewald_capacity == 0) {
+        return ForcesStatus::BAD_VALUE;
+    }
+    if (ewald_g_cart.size() < 3 * ewald_capacity || ewald_g_squared.size() < ewald_capacity ||
+        ewald_charge_structure_factor.size() < ewald_capacity) {
+        return ForcesStatus::BAD_SHAPE;
+    }
+    if (!finite_values(atom_positions) || !finite_values(cell) || !finite_values(charges) ||
+        !finite_values(reciprocal_lattice) || !finite_values(rho_value_slab) ||
+        (!vxc_slab.empty() && !finite_values(vxc_slab))) {
+        return ForcesStatus::BAD_VALUE;
+    }
+
+    // g_cart 取 map 的 signed centered 三元组，与 density_g 同一 T003 行序。
+    const std::size_t field_total = map.nk * ngmax;
+    calc_g_squared_kinetic(map, reciprocal_lattice, g_cart.first(3 * field_total),
+                           g_squared.first(field_total), kinetic.first(field_total));
+    const std::span<const double> g_cart_active = g_cart.first(3 * active_rows);
+    const std::span<const std::complex<double>> density_vxc_g =
+        std::span<const std::complex<double>>(field_g.data(), active_rows);
+
+    std::fill(force_result.begin(), force_result.end(), 0.0);
+
+    // 局域赝势力：rho 是 double 场而 fft_grid_to_g 只收复数场，逐点搬进 caller 的 grid_scratch。
+    stage_real_slab(rho_value_slab, grid_scratch);
+    fft_grid_to_g(cd, part, map, ngrid_x, ngrid_y, ngrid_z, stick_columns,
+                  std::span<const std::complex<double>>(grid_scratch.data(), slab_count), field_g,
+                  slab_work, stick_work, send_buf, recv_buf, plans);
+    for (std::size_t kappa = 0; kappa < n_vloc; ++kappa) {
+        const std::size_t rows =
+            copy_group_positions(atom_positions, n_vloc, species_index, kappa, masked_positions);
+        const FormFactorForceStatus status =
+            calc_force_local(cd, std::span<const double>(masked_positions.data(), rows * 3),
+                             g_cart_active, density_vxc_g, vloc_form_factor_species[kappa], volume,
+                             force_work.first(rows * 3), component.first(rows * 3));
+        if (status != FormFactorForceStatus::OK) {
+            return ForcesStatus::KERNEL_FAILED;
+        }
+        scatter_group_rows(std::span<const double>(component.data(), rows * 3), n_vloc,
+                           species_index, kappa, force_result);
+    }
+
+    // KB 非局域力：每物种自己的 betas/D_ij/径向网格与原子子集，全局带/占据/k 权重透传。
+    for (std::size_t kappa = 0; kappa < n_beta; ++kappa) {
+        const std::size_t rows =
+            copy_group_positions(atom_positions, n_beta, species_index, kappa, masked_positions);
+        const NonlocalForceStatus status = calc_force_nonlocal(
+            cd, beta_radial_by_species[kappa], angular_momenta_by_species[kappa],
+            projector_coupling_by_species[kappa],
+            std::span<const double>(masked_positions.data(), rows * 3),
+            grid_radius_by_species[kappa], grid_weights_by_species[kappa], volume, wfc_bands_by_k,
+            occupations_by_k, g_shifted_by_k, kweights, kb_g_norm, kb_unit_vectors, kb_integrand,
+            kb_radial_fourier, kb_channel_fourier, kb_atom_phase, kb_projectors,
+            kb_channel_coupling, kb_projection_local, kb_projection, kb_gradient_local, kb_gradient,
+            component.first(rows * 3));
+        if (status != NonlocalForceStatus::OK) {
+            return ForcesStatus::KERNEL_FAILED;
+        }
+        scatter_group_rows(std::span<const double>(component.data(), rows * 3), n_beta,
+                           species_index, kappa, force_result);
+    }
+
+    // Ewald 全原子一次，不在物种循环内。
+    const EwaldStatus ewald_status =
+        calc_force_ewald(cd, cell, atom_positions, charges, cutoff_rho_hartree, alpha, ewald_g_cart,
+                         ewald_g_squared, ewald_charge_structure_factor, force_work, component);
+    if (ewald_status != EwaldStatus::OK) {
+        return ForcesStatus::KERNEL_FAILED;
+    }
+    for (std::size_t index = 0; index < natom3; ++index) {
+        force_result[index] += component[index];
+    }
+
+    // NLCC：vxc_g = fft(vxc)，逐物种；无芯物种跳过，整袋无芯则整项跳过。
+    if (core_present) {
+        stage_real_slab(vxc_slab, grid_scratch);
+        fft_grid_to_g(cd, part, map, ngrid_x, ngrid_y, ngrid_z, stick_columns,
+                      std::span<const std::complex<double>>(grid_scratch.data(), slab_count),
+                      field_g, slab_work, stick_work, send_buf, recv_buf, plans);
+        for (std::size_t kappa = 0; kappa < n_core; ++kappa) {
+            if (nlcc_presence_by_species[kappa] == 0) {
+                continue;
+            }
+            const std::size_t rows = copy_group_positions(atom_positions, n_core, species_index,
+                                                          kappa, masked_positions);
+            const FormFactorForceStatus status =
+                calc_force_nlcc(cd, std::span<const double>(masked_positions.data(), rows * 3),
+                                g_cart_active, density_vxc_g, core_form_factor_species[kappa],
+                                volume, force_work.first(rows * 3), component.first(rows * 3));
+            if (status != FormFactorForceStatus::OK) {
+                return ForcesStatus::KERNEL_FAILED;
+            }
+            scatter_group_rows(std::span<const double>(component.data(), rows * 3), n_core,
+                               species_index, kappa, force_result);
+        }
+    }
+    return ForcesStatus::OK;
 }
 
 } // namespace abk

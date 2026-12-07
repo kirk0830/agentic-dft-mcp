@@ -54,12 +54,6 @@ fftw_plan make_stick_plan(std::size_t length, std::size_t howmany, std::complex<
                               FFTW_ESTIMATE);
 }
 
-// 本 rank slab/stick 工作缓冲与转置 scratch 的最小长度（ADR-0019：setup 期定死、跨调用复用）。
-std::size_t transpose_scratch_count(const FftGridRankPartition& part,
-                                    std::size_t ngrid_z) noexcept {
-    return std::max(part.ns_total * part.nplane_local, part.ns_local * ngrid_z);
-}
-
 // 两个变换共用的 debug 前置条件（转置层的 map/part/sticks 一致性由转置自己再查一遍）。
 void assert_kernel_arguments(const CommunicationDomain& cd, const FftGridRankPartition& part,
                              const PlanewaveParallelMapping& map, std::size_t ngrid_x,
@@ -70,6 +64,11 @@ void assert_kernel_arguments(const CommunicationDomain& cd, const FftGridRankPar
 }
 
 } // namespace
+
+std::size_t fft_transpose_scratch_count(const FftGridRankPartition& part,
+                                        std::size_t ngrid_z) noexcept {
+    return std::max(part.ns_total * part.nplane_local, part.ns_local * ngrid_z);
+}
 
 bool is_fft_kernel_valid(const FftGridRankPartition& part, const PlanewaveParallelMapping& map,
                          std::size_t ngrid_x, std::size_t ngrid_y, std::size_t ngrid_z) noexcept {
@@ -140,8 +139,8 @@ void fft_grid_to_g(const CommunicationDomain& cd, const FftGridRankPartition& pa
     assert(field_g.size() >= map.nk * map.ngmax && "输出系数缓冲须覆盖 [nk][ngmax]");
     assert(slab_work.size() == part.nplane_local * npt_plane && "slab 工作缓冲长度不符");
     assert(stick_work.size() == part.ns_local * ngrid_z && "stick 工作缓冲长度不符");
-    assert(send_buf.size() >= transpose_scratch_count(part, ngrid_z) && "send scratch 太小");
-    assert(recv_buf.size() >= transpose_scratch_count(part, ngrid_z) && "recv scratch 太小");
+    assert(send_buf.size() >= fft_transpose_scratch_count(part, ngrid_z) && "send scratch 太小");
+    assert(recv_buf.size() >= fft_transpose_scratch_count(part, ngrid_z) && "recv scratch 太小");
     assert(plans.size() == FFT_PLAN_COUNT && "plan 缓存槽位数不符");
     assert(plans.data()[PLAN_FORWARD_PLANE] != nullptr);
     assert((plans.data()[PLAN_FORWARD_Z] != nullptr) == (part.ns_local > 0));
@@ -185,8 +184,8 @@ void fft_g_to_grid(const CommunicationDomain& cd, const FftGridRankPartition& pa
            "输出 slab 长须为 nplane_local·nx·ny");
     assert(slab_work.size() == part.nplane_local * npt_plane && "slab 工作缓冲长度不符");
     assert(stick_work.size() == part.ns_local * ngrid_z && "stick 工作缓冲长度不符");
-    assert(send_buf.size() >= transpose_scratch_count(part, ngrid_z) && "send scratch 太小");
-    assert(recv_buf.size() >= transpose_scratch_count(part, ngrid_z) && "recv scratch 太小");
+    assert(send_buf.size() >= fft_transpose_scratch_count(part, ngrid_z) && "send scratch 太小");
+    assert(recv_buf.size() >= fft_transpose_scratch_count(part, ngrid_z) && "recv scratch 太小");
     assert(plans.size() == FFT_PLAN_COUNT && "plan 缓存槽位数不符");
     assert(plans.data()[PLAN_BACKWARD_PLANE] != nullptr);
     assert((plans.data()[PLAN_BACKWARD_Z] != nullptr) == (part.ns_local > 0));

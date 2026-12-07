@@ -476,3 +476,23 @@ if(ABK_HAS_MPI)
   set_tests_properties(kb_force_test_mpi4 PROPERTIES
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
 endif()
+
+# C++ 总力装配 `calc_forces`（wave-3/16a-5）：Heavy（内部两次正向 FFT），固定求和序
+# local → KB → Ewald（一次）→ NLCC；硬门 = 未修改 Python 全网格参考、分项分解、FD h²、
+# 抗变异、KB 行分片、NLCC presence、守卫、零热路径分配（tests/data/forces_assembly）。
+abk_add_unit_test(forces_assembly_test)
+target_compile_definitions(forces_assembly_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：FFT 行数与 KB 球行数对 rank 数非整除，覆盖 padding/转置/逐物种 scatter；
+  # KB overlap/gradient 各 ×P 归约 ⇒ 重复持行使二次型力 ×P²。错序会挂死，故设超时。
+  add_test(NAME forces_assembly_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:forces_assembly_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(forces_assembly_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 600)
+  set_tests_properties(forces_assembly_test_mpi2 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 600)
+endif()

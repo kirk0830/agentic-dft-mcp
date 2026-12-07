@@ -1,9 +1,13 @@
 #pragma once
 
 #include <complex>
+#include <cstdint>
 #include <span>
 
+#include "abk/core/buffer.h"
+#include "abk/fft/fft_kernel.h"
 #include "abk/parallel/communication_domain.h"
+#include "abk/pw/planewave_parallel_mapping.h"
 
 // ADR-0013 分层的 scf 层：form-factor 力的两个分项（局域赝势力 + NLCC 芯力），共用一条
 // "结构因子相位导数"代数（镜像 Python `abk.scf.forces` 的 `_calc_form_factor_force` /
@@ -181,5 +185,99 @@ NonlocalForceStatus calc_force_nonlocal(
     std::span<double> channel_coupling, std::span<std::complex<double>> projection_local,
     std::span<std::complex<double>> projection, std::span<std::complex<double>> gradient_local,
     std::span<std::complex<double>> gradient, std::span<double> force_result);
+
+// ---------------------------------------------------------------------------------
+// 总 Hellmann-Feynman 力装配（镜像 Python `abk.scf.forces.calc_forces`）
+// ---------------------------------------------------------------------------------
+// F_a = F_a^loc + F_a^nl + F_a^Ewald + F_a^NLCC（Hartree/Bohr），固定求和序
+// local → KB（逐物种）→ Ewald（全原子一次）→ NLCC（逐物种）；内部两次正向 FFT
+// （rho_val→density_g、vxc→vxc_g）。plans 与全部 scratch 由调用方持有、地址绑定并跨调用复用，
+// 本函数只做编排。
+//
+// 归一化（逐分项独立）：span-of-spans 的 outer 长度 ∈ {0,1,nspecies}；长度 >1 的项按
+// species_index 分组，长度 ≤1 ⇒ 该分项是一个覆盖全部原子的袋（不是 species 0），不读标签；
+// species_index 仅 nspecies>1 时必需并校验值域，给出时长度须为 natom。
+//
+// G 序：density_g/vxc_g 按 fft_grid_to_g 的 g_index_fft 行序，map 须携带 signed centered 三元组
+// （完整 FFT mesh，非球截断）；分项一律取 `.first(map.ng_per_k[0])` 的 active 行，非 ngmax。
+// Ewald 与 KB 各消费自己的 G 集。
+//
+// NLCC presence（replicated 全局属性）：nlcc_presence_by_species 与 core outer 同长，非零 = 有芯；
+// 有芯 species 的 core 长度须等于本 rank active 行数 ng0（零行 rank 即 0），无芯须为空；有芯而
+// vxc_slab 空 → MISSING_VXC；整袋无芯 ⇒ 跳过 NLCC 与 vxc FFT。判据只取 presence，零本地行 rank
+// 同样按同序进入集合通信。
+//
+// 返回 ForcesStatus，不抛异常；入参校验先于任何集合通信，全局元数据（组数、标签、presence 等）
+// 各 rank 须一致，本地场按 partition 分布。禁 ng×ng、
+// (ng,natom) 相位表、(ng,nmesh) Bessel 表。
+
+//: 总力装配返回码（聚合四个内核的返回码；不抛异常）。
+enum class ForcesStatus {
+    OK = 0,
+    //: span 长度/容量不满足本头契约（含 per-k、逐物种、FFT slab、Ewald/KB scratch 容量）。
+    BAD_SHAPE = 1,
+    //: 本函数已校验的数值入参非法（如 volume 非正/非有限、已校验场的非有限值），不覆盖全部输入。
+    BAD_VALUE = 2,
+    //: 逐物种 list（outer 长度 > 1）但 `species_index` 为空 —— 无法把原子分到物种。
+    MISSING_SPECIES_INDEX = 3,
+    //: replicated `nlcc_presence_by_species` 标记有芯但 `vxc_slab` 为空 —— 否则丢分项。
+    MISSING_VXC = 4,
+    //: 某个子内核返回非 OK（汇总分项失败，不返回伪零成功）。
+    KERNEL_FAILED = 5,
+};
+
+// 参数（行主序；Hartree/Bohr/Bohr⁻¹/Bohr³）：
+// FFT/几何：cd, part, map, ngrid_x/y/z, stick_columns 见 fft_kernel.h（map 须单带单 k、signed
+//   triples）；reciprocal_lattice T002 倒格基矢 3x3（Bohr⁻¹）；cell 实空间晶格 3x3（Bohr）；
+//   atom_positions (natom,3)（Bohr）；species_index (natom,)，单袋形态可空；volume Ω（Bohr³，>0）；
+//   rho_value_slab 本 rank 价密度 slab（Bohr⁻³，part.nplane_local·nx·ny）；vxc_slab 同长约，
+//   空 = 仅全部 species 无芯时可空。
+// 逐物种（span-of-spans；outer 长度 1 = 单袋覆盖全原子）：vloc/core_form_factor 每物种每 active
+//   G 行；beta_radial (nproj,nmesh) r·β(r)；angular_momenta (nproj,)；projector_coupling
+//   (nproj,nproj) D_ij；grid_radius/weights (nmesh,)；nlcc_presence 见上。
+// Ewald（全原子一次）：cutoff_rho_hartree、alpha（语义同 calc_force_ewald，!(alpha>0) ⇒ 自动
+//   搜索）、charges[natom]。
+// 逐 k（KB，装配层只透传布局）：wfc_bands (nband_k,ng_k)、occupations (nband_k,)、g_shifted
+//   (ng_k,3)、kweights。
+// scratch（调用方预分配、跨调用复用；各分项容量见对应 kernel 头）：field_g ≥ nk·ngmax，正向 FFT
+//   输出，顺序复用于 density 与 vxc；g_cart ≥ 3·nk·ngmax，g_squared/kinetic ≥ nk·ngmax（T003
+//   行序）；grid_scratch = part.nplane_local·nx·ny（等于 slab 长度）；force_work/component/
+//   masked_positions 各 natom·3；ewald_* 与 kb_* 见 calc_force_ewald / calc_force_nonlocal。
+// 输出：force_result (natom,3)（Hartree/Bohr），覆盖写（函数内清零），不得别名 force_work /
+//   component。
+ForcesStatus calc_forces(
+    const CommunicationDomain& cd, const FftGridRankPartition& part,
+    const PlanewaveParallelMapping& map, std::size_t ngrid_x, std::size_t ngrid_y,
+    std::size_t ngrid_z, std::span<const std::int32_t> stick_columns,
+    std::span<const double, 9> reciprocal_lattice, std::span<const double> cell,
+    std::span<const double> atom_positions, std::span<const std::int32_t> species_index,
+    double volume, std::span<const double> rho_value_slab, std::span<const double> vxc_slab,
+    std::span<const std::span<const std::complex<double>>> vloc_form_factor_species,
+    std::span<const std::span<const std::complex<double>>> core_form_factor_species,
+    std::span<const std::uint8_t> nlcc_presence_by_species,
+    std::span<const std::span<const double>> beta_radial_by_species,
+    std::span<const std::span<const int>> angular_momenta_by_species,
+    std::span<const std::span<const double>> projector_coupling_by_species,
+    std::span<const std::span<const double>> grid_radius_by_species,
+    std::span<const std::span<const double>> grid_weights_by_species, double cutoff_rho_hartree,
+    double alpha, std::span<const double> charges,
+    std::span<const std::span<const std::complex<double>>> wfc_bands_by_k,
+    std::span<const std::span<const double>> occupations_by_k,
+    std::span<const std::span<const double>> g_shifted_by_k, std::span<const double> kweights,
+    std::span<std::complex<double>> grid_scratch, std::span<std::complex<double>> field_g,
+    std::span<double> g_cart, std::span<double> g_squared, std::span<double> kinetic,
+    Buffer<std::complex<double>>& slab_work, Buffer<std::complex<double>>& stick_work,
+    Buffer<std::complex<double>>& send_buf, Buffer<std::complex<double>>& recv_buf,
+    const Buffer<fftw_plan>& plans, std::span<double> force_work, std::span<double> component,
+    std::span<double> masked_positions, std::span<double> ewald_g_cart,
+    std::span<double> ewald_g_squared,
+    std::span<std::complex<double>> ewald_charge_structure_factor, std::span<double> kb_g_norm,
+    std::span<double> kb_unit_vectors, std::span<double> kb_integrand,
+    std::span<double> kb_radial_fourier, std::span<double> kb_channel_fourier,
+    std::span<std::complex<double>> kb_atom_phase, std::span<std::complex<double>> kb_projectors,
+    std::span<double> kb_channel_coupling, std::span<std::complex<double>> kb_projection_local,
+    std::span<std::complex<double>> kb_projection,
+    std::span<std::complex<double>> kb_gradient_local, std::span<std::complex<double>> kb_gradient,
+    std::span<double> force_result);
 
 } // namespace abk
