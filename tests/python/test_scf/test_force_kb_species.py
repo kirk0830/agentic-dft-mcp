@@ -1,7 +1,8 @@
 """KB 非局域力逐物种 scatter + 冻结场 E_nl 双契约有限差分（backlog/MS-08b，ADR-0033 决策3/6/9，A11）。
 
 被测 = 组装层 :func:`abk.scf.forces.calc_forces` 的 KB 分项（``betas``/``dij``/``mesh`` 多态：
-``dij`` 为 ``ndarray`` ⇒ 单物种今日路径；``list``（长度 nspecies）⇒ 逐物种）与驱动装配
+``dij`` 为 ``ndarray`` ⇒ 单物种（归一化为 list-of-1 + 覆盖全原子的一组）；``list``（长度
+nspecies）⇒ 逐物种）与驱动装配
 :func:`abk.scf.run_scf._forces._calc_hellmann_feynman_forces`（逐物种 ``betas/dij/mesh``）。
 **KB 数值 kernel ``calc_force_nonlocal``（含 ``_calc_kb_channel_sides``）一字不改**：每物种喂
 自己的投影子 + 自己的原子子集 ``positions[mask_κ]``，全局带（wfc/occupations/gk/kweights）

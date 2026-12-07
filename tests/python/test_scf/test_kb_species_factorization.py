@@ -5,7 +5,8 @@
 
 - ``_kb_factorization_from_species``：逐物种 ``mask = species_index == κ``、``positions[mask]``、
   从 ``species[κ]`` 读 ``betas/dij/mesh`` → kernel 一次 → ``(P_κ, C_κ)``；``P`` 物种-major
-  ``np.hstack``、``C`` ``zeros + 逐块放置``（跨物种块恒 0）。``nspecies == 1`` 短路直返（逐位）。
+  ``np.hstack``、``C`` ``zeros + 逐块放置``（跨物种块恒 0）。``nspecies == 1`` 时 list-of-1
+  由构造逐位（``hstack``/``blockdiag`` 单块值逐位等于 kernel 结果）。
 - ``_setup_kb_data``：``MATRIX_FREE`` 逐 k 走上面的 helper；``DENSE`` 逐物种叠加
   （``_kb_operator_from_species``，MS-07，本文件只作边界对照，详见 ``test_kb_species_operator``）。
 

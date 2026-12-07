@@ -332,8 +332,9 @@ def _kb_factorization_from_species(
 
     ``C`` 的跨物种块恒 0：``H_KB = (1/Ω)·P·C·P†`` 于是恰为 ``Σ_κ (1/Ω)·P_κ·C_κ·P_κ†``——异物种
     原子永不耦合（``δ_ab`` 语义按物种扩展），故 :func:`abk.scf.hamiltonian.hpsi_kb` 泛型消费
-    ``(ng, R)``/``(R, R)`` 即得正确的多物种 KB 项。``nspecies == 1`` 短路直返单物种结果，
-    逐位退化为直接调用（决策3）。块对角用 ``zeros`` + 逐块放置，不构造跨物种块（内存 O(R²)）。
+    ``(ng, R)``/``(R, R)`` 即得正确的多物种 KB 项。``nspecies == 1`` 时 list-of-1 由构造逐位退化：
+    ``hstack([P_0])``/``blockdiag([C_0])`` 值逐位等于 kernel 结果（决策3）。块对角用 ``zeros`` +
+    逐块放置，不构造跨物种块（内存 O(R²)）。
 
     Args
         species: ``list[dict]`` PP 数据袋（袋序即 ``species_index`` 取值域）。
@@ -360,8 +361,6 @@ def _kb_factorization_from_species(
         )
         for kappa, pseudopotential in enumerate(species)
     ]
-    if len(blocks) == 1:
-        return blocks[0]
     projectors = np.hstack([block[0] for block in blocks])
     offsets = np.cumsum([0] + [block[1].shape[0] for block in blocks])
     coupling = np.zeros((offsets[-1], offsets[-1]), dtype=np.float64)
@@ -387,7 +386,7 @@ def _kb_operator_from_species(
     （与 MS-06 的 ``Σ_κ (1/Ω)·P_κ·C_κ·P_κ†`` 同一物理量，双契约一致）。
 
     多物种时物种-major 累加进同一缓冲（不物化所有物种算符再 ``sum``，省峰值）；``nspecies == 1``
-    时首次 kernel 调用的结果就是返回值、不做任何加法，循构造逐位退化（决策3）。
+    时累加循环体为空，返回首次 kernel 调用的结果，由构造逐位退化（决策3）。
 
     Args
         species: ``list[dict]`` PP 数据袋（袋序即 ``species_index`` 取值域）。
@@ -416,8 +415,6 @@ def _kb_operator_from_species(
         for kappa, pseudopotential in enumerate(species)
     )
     total = next(operators)
-    if len(species) == 1:
-        return total
     for operator in operators:
         total += operator
     return total
@@ -704,7 +701,8 @@ def _magnetization_factors_from_species(
 
     Returns
         ``list[np.ndarray]``：第 ``κ`` 项是 ``(npt,)`` complex128 的 ``S_m_κ(G)``；
-        ``nspecies == 1`` 时恰为单项 ``[phases @ zeta]``（逐位退化为单物种表达式）。
+        ``nspecies == 1`` 时 list-of-1 由构造逐位退化——mask 全真 ⇒ ``positions[mask]`` 是同序
+        拷贝、``phases_κ @ zeta_κ`` 逐位等于 ``phases @ zeta``。
     """
     moment = np.asarray(initial_magnetization, dtype=np.float64)
     positions = np.asarray(atom_positions, dtype=np.float64)
@@ -715,8 +713,6 @@ def _magnetization_factors_from_species(
         )
     zeta = moment / np.asarray(atom_charges, dtype=np.float64)
     points = np.asarray(g_cart, dtype=np.float64)
-    if int(index.max()) == 0:
-        return [np.exp(-1j * (points @ positions.T)) @ zeta]
     factors: list[np.ndarray] = []
     for kappa in range(int(index.max()) + 1):
         mask = index == kappa

@@ -12,7 +12,8 @@
   :mod:`test_force_kb_species`（MS-08b）。
 - **Ewald 单次全原子**（逐原子 ``charges``，决策9 抗放大）：多物种 Ewald 分项 == 单物种同
   charges 的一次 kernel 调用，绝不被 ``nspecies`` 放大。
-- ``nspecies == 1``（ndarray 形状因子 / 缺省 ``species_index``）走今日路径，``array_equal``。
+- ``nspecies == 1``（ndarray 形状因子 / 缺省 ``species_index``）归一化为 list-of-1 + mask 全真，
+  与直调 kernel ``array_equal``。
 
 全链路 ``run_scf`` vs ``git show HEAD`` 的 17 键逐位门在 :mod:`test_pp_species_bag`（含力）。
 
