@@ -55,7 +55,8 @@ add_library(abacus_kernel
   src/scf/stress.cpp
   src/scf/stress_gga.cpp
   src/scf/stress_gga_spin.cpp
-  src/scf/ewald.cpp)
+  src/scf/ewald.cpp
+  src/scf/forces.cpp)
 add_library(abacus_kernel::abacus_kernel ALIAS abacus_kernel)
 target_include_directories(abacus_kernel PUBLIC "${PROJECT_SOURCE_DIR}/include")
 

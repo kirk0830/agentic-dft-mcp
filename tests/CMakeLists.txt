@@ -401,6 +401,24 @@ if(ABK_HAS_MPI)
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
 endif()
 
+# C++ form-factor 力（calc_force_local / calc_force_nlcc，共用 −Ω Re Σ_G field*·f·(−iG)e^{−iG·R_a}
+# 代数，物种无关）。硬门：力对 golden（自带冻结场输入，含 G=0 / 复 form factor / 真实 Si UPF）、
+# 冻结场能量中心差分（纯 h² ratio ≈ 4，钉相位/conj/符号）、G=0 贡献精确 0、local/nlcc 同构、
+# 抗变异（漏 −iG/实虚部/相位/conj/Ω/负号/漏 allreduce）、守卫/退化、零热路径分配与 scratch 复用
+# （tests/data/form_factor_force，见其 README）。
+abk_add_unit_test(form_factor_force_test)
+target_compile_definitions(form_factor_force_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：G 块（npt 27/8/12/8/18）非整除、显式空 G 块退化，以及本地部分力 vs
+  # 全局力（漏 allreduce）指纹。
+  add_test(NAME form_factor_force_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:form_factor_force_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(form_factor_force_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+endif()
+
 # 解析应力第五子卡：KB 非局域赝势项（∂β̃/∂ε 角向+径向导数核 + 投影子重叠 q_ab = P†P +
 # (D)·Re[conj(dbecp)·becp] 组装与全 G/全 k 归约）。硬门：径向核闭式锚点与中心差分、∂P/∂ε 对
 # calc_kb_factorization 的独立 FD、逐分量对照 Python 独立前向 FD 与 numpy 解析值（固定 G 集合只
