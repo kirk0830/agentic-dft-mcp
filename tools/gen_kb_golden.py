@@ -12,9 +12,12 @@
 这就是「矩阵自由 == 稠密」的同物理证据。稠密条目只在 **ng 很小**的用例上生成（本脚本里
 ``si_diamond_dense`` 的 cutoff = 1 Ha → ng ≈ 15），否则 ng² 会把基准文件撑爆。
 
-径向数据来自真实 UPF（``tests/data/Si.pz-n-nc.UPF``，``abk.io.read_upf`` 产
-``nonlocal.beta[i].radial`` = r·β(r)（文件原样）、``nonlocal.dij``（Hartree）、
-``mesh.r`` / ``mesh.rab``），故被测量含真实 Si 赝势的 s、p 通道。
+径向数据来自真实 UPF：Si 用例用 ``tests/data/Si.pz-n-nc.UPF``（s + p，l 各异 ⇒ rank 4/原子），
+同 l 多投影子用例用 ``tests/data/H.LDA.UPF``（ONCV，``l = [0, 0, 1]``，两个 s + 一个 p ⇒
+rank 5/原子）。``abk.io.read_upf`` 产 ``nonlocal.beta[i].radial`` = r·β(r)（文件原样）、
+``nonlocal.dij``（Hartree）、``mesh.r`` / ``mesh.rab``。rank 由 Python 的实际列数给出
+（``projectors.shape[1]``）——它是「同 l 多投影子每 (l,m,atom,projector) 各一列」的权威计数，
+C++ 侧 ``kb_column_rank`` 必须与之相等。
 
 **与 rank 无关**：KB 是 per-k 量（``g_shifted = G + k`` 全球球内），本内核**无通信**，
 故文件内容不随 P 变化。三个 P 的基准文件逐位相同——脚本在每个 P 下各跑一遍并用
@@ -47,8 +50,11 @@ from abk.scf.hamiltonian_gpu import calc_kb_factorization  # noqa: E402
 from abk.scf.kb import calc_kb_operator  # noqa: E402
 
 OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "kb"
-#: wave-1 解析出的 Si 赝势（beta/dij 是真实数据：s 与 p 两个投影子）。
+#: wave-1 解析出的 Si 赝势（beta/dij 是真实数据：s 与 p 两个投影子，l 各异）。
 UPF_PATH = REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"
+#: ONCV 的 H 赝势：**同 l 多投影子**（l = [0, 0, 1]，两个 s + 一个 p）⇒ rank = 5/原子。
+#: 这是 KB 列秩缺陷（rank 漏乘 channel_projectors_l）的暴露用例。
+H_UPF_PATH = REPO_ROOT / "tests" / "data" / "H.LDA.UPF"
 
 
 def cell_si_fcc():
@@ -83,6 +89,15 @@ def positions_triclinic_asym(cell):
     return fractional @ cell
 
 
+def positions_h_dimer(cell):
+    """H 二聚体两原子（分数坐标 [0,0,0] 与 [1/4,1/4,1/4]）。
+
+    配真实 H 的 l = [0, 0, 1]（两个 s + 一个 p）→ rank = 2·(2·1 + 1·3) = 10。两原子同时钉住
+    「同 l 多投影子 × 逐原子相位」的列走查（单原子会掩盖 rank 漏乘的越界）。
+    """
+    return np.array([[0.0, 0.0, 0.0], [0.25, 0.25, 0.25]]) @ cell
+
+
 #: 波矢：``k = 0`` 钉住 Γ 球；一般 k 钉住 **g_shifted = G + k（不是 G）**；
 #: ``−b1`` 让球内出现 G+k = 0 的行（专测 l ≥ 1 置零分支）。
 WAVEVECTOR_ZERO = ("k0", np.zeros(3))
@@ -90,7 +105,7 @@ WAVEVECTOR_GENERAL = ("k_general", np.array([0.31, -0.47, 0.23]))
 WAVEVECTOR_GENERAL_TRICLINIC = ("k_general", np.array([0.23, 0.41, -0.19]))
 WAVEVECTOR_MINUS_FIRST_RECIPROCAL = ("k_minus_b1", np.array([-(2.0 * np.pi / 8.0), 0.0, 0.0]))
 
-#: (名字, cell 构造器, 截断 Hartree, 位置构造器, 波矢集合, 是否存稠密 ng×ng)。
+#: (名字, cell 构造器, 截断 Hartree, 位置构造器, 波矢集合, 是否存稠密 ng×ng, UPF 路径)。
 #: 稠密只在小 ng（``si_diamond_dense``：cutoff 1 Ha → ng ≈ 15）——ng² 是把基准文件撑爆的量。
 CASES = (
     (
@@ -100,6 +115,7 @@ CASES = (
         positions_si_diamond,
         (WAVEVECTOR_ZERO, WAVEVECTOR_GENERAL),
         False,
+        UPF_PATH,
     ),
     (
         "si_diamond_dense",
@@ -108,6 +124,7 @@ CASES = (
         positions_si_diamond,
         (WAVEVECTOR_GENERAL,),
         True,
+        UPF_PATH,
     ),
     (
         "single_at_origin",
@@ -116,6 +133,7 @@ CASES = (
         positions_single_at_origin,
         (WAVEVECTOR_GENERAL,),
         False,
+        UPF_PATH,
     ),
     (
         "triclinic_general",
@@ -124,6 +142,7 @@ CASES = (
         positions_triclinic_asym,
         (WAVEVECTOR_GENERAL_TRICLINIC,),
         False,
+        UPF_PATH,
     ),
     (
         "g_shifted_zero",
@@ -132,6 +151,27 @@ CASES = (
         positions_single_at_origin,
         (WAVEVECTOR_MINUS_FIRST_RECIPROCAL,),
         False,
+        UPF_PATH,
+    ),
+    # 同 l 多投影子（真实 H 的 l = [0, 0, 1]）：rank = 2·5 = 10，Γ 球 + 一般 k。
+    (
+        "h_multi_projector",
+        cell_cubic,
+        4.0,
+        positions_h_dimer,
+        (WAVEVECTOR_ZERO, WAVEVECTOR_GENERAL),
+        False,
+        H_UPF_PATH,
+    ),
+    # 同 l 多投影子的「矩阵自由 == 稠密」交叉：小 ng（cutoff 1 Ha）才存 ng×ng。
+    (
+        "h_multi_projector_dense",
+        cell_cubic,
+        1.0,
+        positions_h_dimer,
+        (WAVEVECTOR_GENERAL,),
+        True,
+        H_UPF_PATH,
     ),
 )
 
@@ -145,9 +185,9 @@ def _format_complex(values):
     return " ".join(f"{value.real:.17g} {value.imag:.17g}" for value in flat)
 
 
-def _read_nonlocal():
+def _read_nonlocal(upf_path):
     """UPF 的非局域数据：beta 径向表（r·β）+ l、D_ij（Hartree）、径向网格。"""
-    pseudopotential = read_upf(UPF_PATH)
+    pseudopotential = read_upf(upf_path)
     nonlocal_data = pseudopotential["nonlocal"]
     beta_radial = np.stack(
         [np.asarray(entry["radial"], dtype=np.float64) for entry in nonlocal_data["beta"]], axis=0
@@ -165,8 +205,8 @@ def _read_nonlocal():
     )
 
 
-def run_case(name, cell_builder, cutoff, position_builder, wavevectors, store_dense, comm):
-    beta_radial, angular_momenta, coupling, grid_radius, grid_weights = _read_nonlocal()
+def run_case(name, cell_builder, cutoff, position_builder, wavevectors, store_dense, upf_path, comm):
+    beta_radial, angular_momenta, coupling, grid_radius, grid_weights = _read_nonlocal(upf_path)
     cell = np.asarray(cell_builder(), dtype=np.float64)
     atom_positions = np.asarray(position_builder(cell), dtype=np.float64)
     pws = pw.enumerate_planewaves(cell, cutoff)
@@ -263,9 +303,16 @@ def run_case(name, cell_builder, cutoff, position_builder, wavevectors, store_de
 
 def main():
     comm = MPI.COMM_WORLD
-    for name, cell_builder, cutoff, position_builder, wavevectors, store_dense in CASES:
+    for name, cell_builder, cutoff, position_builder, wavevectors, store_dense, upf_path in CASES:
         run_case(
-            name, cell_builder, cutoff, position_builder, wavevectors, store_dense, comm
+            name,
+            cell_builder,
+            cutoff,
+            position_builder,
+            wavevectors,
+            store_dense,
+            upf_path,
+            comm,
         )
         comm.Barrier()
     return 0

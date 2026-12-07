@@ -61,6 +61,27 @@ void calc_real_spherical_harmonic(int angular_momentum, int magnetic,
     }
 }
 
+std::size_t kb_column_rank(std::span<const int> angular_momenta, std::size_t natom) {
+    // l 升序去重扫描（与列走查同序）：每个 l 的列数是 channel_projectors_l·(2l+1)·natom。
+    // 必须乘 channel_projectors_l——列走查为同 l 的每个投影子各铺一列，漏乘会让 rank 小于
+    // 实际列数（同 l 多投影子 ⇒ 写越界）。纯计数：两遍扫描、无分配。
+    int maximum_angular_momentum = -1;
+    for (const int value : angular_momenta) {
+        maximum_angular_momentum =
+            value > maximum_angular_momentum ? value : maximum_angular_momentum;
+    }
+    std::size_t rank = 0;
+    for (int angular_momentum = 0; angular_momentum <= maximum_angular_momentum;
+         ++angular_momentum) {
+        std::size_t channel_projectors = 0;
+        for (const int value : angular_momenta) {
+            channel_projectors += value == angular_momentum ? 1U : 0U;
+        }
+        rank += channel_projectors * static_cast<std::size_t>(2 * angular_momentum + 1) * natom;
+    }
+    return rank;
+}
+
 void calc_kb_factorization(
     std::span<const double> beta_radial, std::span<const int> angular_momenta,
     std::span<const double> projector_coupling, std::span<const double> atom_positions,
@@ -80,24 +101,9 @@ void calc_kb_factorization(
     assert(projector_coupling.size() == number_of_projectors * number_of_projectors &&
            "projector_coupling 须为 [nproj*nproj]");
 
-    // rank = natom·Σ_l(2l+1)：由 angular_momenta 的去重升序值与原子数推出，不需要额外参数
-    // （故 ng == 0 的空本地集也能确定输出尺寸）。无分配：按 l 值扫描两遍。
-    int maximum_angular_momentum = -1;
-    for (const int value : angular_momenta) {
-        maximum_angular_momentum =
-            value > maximum_angular_momentum ? value : maximum_angular_momentum;
-    }
-    std::size_t rank = 0;
-    for (int angular_momentum = 0; angular_momentum <= maximum_angular_momentum;
-         ++angular_momentum) {
-        std::size_t channel_projectors = 0;
-        for (const int value : angular_momenta) {
-            channel_projectors += value == angular_momentum ? 1U : 0U;
-        }
-        if (channel_projectors != 0) {
-            rank += static_cast<std::size_t>(2 * angular_momentum + 1) * natom;
-        }
-    }
+    // rank = natom·Σ_l channel_projectors_l·(2l+1)：单一共享计数（kb.h::kb_column_rank），
+    // 调用方/tests/应力层都用它，防公式漂移（同 l 多投影子时 rank 必须含 channel_projectors）。
+    const std::size_t rank = kb_column_rank(angular_momenta, natom);
 
     assert(g_norm.size() == ng && "g_norm 须为 [ng]");
     assert(unit_vectors.size() == ng * 3 && "unit_vectors 须为 [ng*3]");
@@ -143,6 +149,11 @@ void calc_kb_factorization(
 
     // 列序 (l, m, atom, projector)：column 是 (l,m,atom,projector) 的行进列号，
     // 顺序固定后逐列可直接与 Python 的 `columns.append` 序对照。
+    int maximum_angular_momentum = -1;
+    for (const int value : angular_momenta) {
+        maximum_angular_momentum =
+            value > maximum_angular_momentum ? value : maximum_angular_momentum;
+    }
     std::size_t column = 0;
     for (int angular_momentum = 0; angular_momentum <= maximum_angular_momentum;
          ++angular_momentum) {
@@ -213,6 +224,9 @@ void calc_kb_factorization(
             }
         }
     }
+    // 列走查铺列数必须恰好等于 kb_column_rank 给出的秩（同 l 多投影子时 rank 漏乘因子会在这里
+    // 立刻暴露，而不是把 P/C 写出缓冲）。
+    assert(column == rank && "列走查铺列数与 kb_column_rank 不一致");
 }
 
 } // namespace abk

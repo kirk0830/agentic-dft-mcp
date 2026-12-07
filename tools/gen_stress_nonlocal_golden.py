@@ -23,8 +23,10 @@
 前向 FD 的差距——量级远大于判据，构成永久 TrapPinning 测试的证据。同理写入
 ``analytic_flipped``（通量整体取反）与 ``analytic_doubled``（通量错系数 4/Ω²）。
 
-UPF 径向数据：``tests/data/Si.pz-n-nc.UPF`` 的 ``nonlocal.beta``（r·β(r)）与 ``nonlocal.dij``
-（Hartree）、``mesh.r``/``mesh.rab``。本脚本文档中的 q / β 是物理记号，C++ 标识符用全称。
+UPF 径向数据：Si 用例用 ``tests/data/Si.pz-n-nc.UPF``（s + p，l 各异），同 l 多投影子用例用
+``tests/data/H.LDA.UPF``（ONCV，``l = [0, 0, 1]`` ⇒ rank = 5/原子）；两者都取
+``nonlocal.beta``（r·β(r)）与 ``nonlocal.dij``（Hartree）、``mesh.r``/``mesh.rab``。本脚本文档中的
+q / β 是物理记号，C++ 标识符用全称。
 
 输出 ``tests/data/stress_nonlocal/<case>.txt``（全局数组；C++ 测试按 rank 切 G 行，一份文件服务
 P = 1/2/4）。用法（仓库根目录）：
@@ -49,6 +51,9 @@ from abk.scf.planewave import enumerate_planewaves, enumerate_planewaves_at_k  #
 
 OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "stress_nonlocal"
 UPF_PATH = REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"
+#: ONCV 的 H 赝势：**同 l 多投影子**（l = [0, 0, 1]，两个 s + 一个 p）⇒ rank = 5/原子，
+#: 暴露「rank 漏乘 channel_projectors_l ⇒ ∂P 越界写」的列秩缺陷。
+H_UPF_PATH = REPO_ROOT / "tests" / "data" / "H.LDA.UPF"
 
 #: 与 C++ ``STRAIN_COMPONENTS`` 同序：xx/yy/zz/yz/xz/xy。
 STRAIN_COMPONENTS = ((0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1))
@@ -94,9 +99,9 @@ def j1_prime(values):
     return result
 
 
-def read_nonlocal():
+def read_nonlocal(upf_path):
     """UPF 的非局域数据：beta 径向表（r·β）+ l、D_ij（Hartree）、径向网格 r / rab。"""
-    pseudopotential = read_upf(UPF_PATH)
+    pseudopotential = read_upf(upf_path)
     nonlocal_data = pseudopotential["nonlocal"]
     beta_radial = np.stack(
         [np.asarray(entry["radial"], dtype=np.float64) for entry in nonlocal_data["beta"]], axis=0
@@ -150,7 +155,11 @@ def build_projector_derivative(upf, positions, q_cart, radial, derivative, strai
     valid = q_norm > 0.0
     angular_momenta = [int(value) for value in upf["angular_momenta"]]
     natom = positions.shape[0]
-    rank = natom * sum(2 * l + 1 for l in sorted(set(angular_momenta)))
+    # rank = natom·Σ_l channel_projectors_l·(2l+1)：同 l 多投影子（真实 H 的 l = [0, 0, 1]）
+    # 时每个投影子各占一列，漏乘 channel_projectors 会让下面的列走查写出 result 之外。
+    rank = natom * sum(
+        angular_momenta.count(l) * (2 * l + 1) for l in sorted(set(angular_momenta))
+    )
     result = np.zeros((ng, rank), dtype=np.complex128)
     atom_phases = [np.exp(-1j * (q_cart @ position)) for position in positions]
     column = 0
@@ -357,6 +366,7 @@ def triclinic_positions(cell):
 CASES = (
     {
         "name": "si_cubic_symmetric",
+        "upf": UPF_PATH,
         "cell": cubic_cell,
         "cutoff": 6.0,
         "positions": cesium_positions,
@@ -368,6 +378,7 @@ CASES = (
     },
     {
         "name": "si_triclinic_general",
+        "upf": UPF_PATH,
         "cell": triclinic_cell,
         "cutoff": 4.0,
         "positions": triclinic_positions,
@@ -379,6 +390,7 @@ CASES = (
     },
     {
         "name": "si_small_cell_strong_flux",
+        "upf": UPF_PATH,
         "cell": small_cell,
         "cutoff": 8.0,
         "positions": origin_position,
@@ -386,6 +398,20 @@ CASES = (
         "kind": "isotropic",
         "envelope": 0.02,
         "occupation": 8.0,
+        "symmetric": False,
+    },
+    {
+        # 同 l 多投影子（真实 H 的 l = [0, 0, 1]，rank = 2·5 = 10）：∂P/∂ε 的列走查必须与
+        # kb_column_rank 一致；两原子同时钉住逐原子相位在应变下不变。
+        "name": "h_multi_projector",
+        "upf": H_UPF_PATH,
+        "cell": small_cell,
+        "cutoff": 4.0,
+        "positions": cesium_positions,
+        "wavevector": np.array([0.23, 0.41, -0.19]),
+        "kind": "random",
+        "envelope": 0.05,
+        "bands": 2,
         "symmetric": False,
     },
 )
@@ -491,9 +517,8 @@ def write_case(upf, case):
 
 
 def main():
-    upf = read_nonlocal()
     for case in CASES:
-        write_case(upf, case)
+        write_case(read_nonlocal(case["upf"]), case)
     return 0
 
 

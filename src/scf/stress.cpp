@@ -30,28 +30,6 @@ bool is_positive_finite(double value) {
     return std::isfinite(value) && value > 0.0;
 }
 
-//: KB 列序秩 `rank = natom·Σ_l(2l+1)`（与 `calc_kb_factorization` 同一公式：l 取
-//: angular_momenta 的升序去重值；只在本层复制这份**纯计数**，不复制投影子/耦合逻辑）。
-std::size_t kb_column_rank(std::span<const int> angular_momenta, std::size_t natom) {
-    int maximum_angular_momentum = -1;
-    for (const int value : angular_momenta) {
-        maximum_angular_momentum =
-            value > maximum_angular_momentum ? value : maximum_angular_momentum;
-    }
-    std::size_t rank = 0;
-    for (int angular_momentum = 0; angular_momentum <= maximum_angular_momentum;
-         ++angular_momentum) {
-        std::size_t channel_projectors = 0;
-        for (const int value : angular_momenta) {
-            channel_projectors += value == angular_momentum ? 1U : 0U;
-        }
-        if (channel_projectors != 0) {
-            rank += static_cast<std::size_t>(2 * angular_momentum + 1) * natom;
-        }
-    }
-    return rank;
-}
-
 //: (−i)^l 的精确值（与 kb.cpp 同一实现：整数取模，避免 std::polar 的 6e-17 噪声）。
 std::complex<double> kb_channel_phase(int angular_momentum) {
     switch (angular_momentum % 4) {
@@ -711,6 +689,8 @@ void calc_kb_projector_derivative(std::span<const int> angular_momenta,
             }
         }
     }
+    // 与 kb.cpp 同一不变量：∂P 的铺列数必须等于 kb_column_rank 给出的秩。
+    assert(column == rank && "∂P 列走查铺列数与 kb_column_rank 不一致");
 }
 
 void calc_kb_projector_overlap(std::span<const std::complex<double>> projectors, std::size_t rank,

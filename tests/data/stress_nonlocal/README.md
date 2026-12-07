@@ -23,9 +23,10 @@
 ## 来源（provenance）
 
 - 生成脚本：`tools/gen_stress_nonlocal_golden.py`（本仓库，串行 numpy；不引入 scipy）。
-- UPF 径向数据：`tests/data/Si.pz-n-nc.UPF` 的 `nonlocal.beta`（r·β(r)）、
-  `nonlocal.dij`（Hartree，作为投影子耦合 C 的原料）与 `mesh.r` / `mesh.rab`；
-  角量子数 `l ∈ {0, 1}`（其余 l 未实现，与 `kb.h` 同域）。
+- UPF 径向数据：Si 用例用 `tests/data/Si.pz-n-nc.UPF`、同 l 多投影子用例用
+  `tests/data/H.LDA.UPF`；取各文件 `nonlocal.beta`（r·β(r)）、`nonlocal.dij`（Hartree，作为
+  投影子耦合 C 的原料）与 `mesh.r` / `mesh.rab`。角量子数 `l ∈ {0, 1}`（其余 l 未实现，与
+  `kb.h` 同域）。H 的 `l = [0, 0, 1]` 使 rank = 5/原子（Si 的 l 各异 → 4/原子）。
 - 投影子 P 与通道耦合 C：直接调 `abk.scf.hamiltonian_gpu.calc_kb_factorization`
   （与 C++ / `kb.h` 同一分解），能量侧另有 `abk.scf.kb.calc_kb_operator` 的稠密交叉校验。
 - 平面波球与 Ω：`abk.scf.planewave.enumerate_planewaves`（参考胞）与
@@ -42,7 +43,7 @@
   ```
 
   运行输出（解析 vs FD 的差距表）为本 README 的容差来源。无随机漂移；同一 numpy 版本下
-  三个 `.txt` 逐字节可复现（已用 sha256 前后一致核对：见文末）。
+  各 `.txt` 逐字节可复现（已用 sha256 前后一致核对：见文末）。
 
 ## 能量与解析式（与 C++ 严格同源）
 
@@ -196,14 +197,16 @@ dbecp 全张量 `(nk, nband, 6, rank)` **绝不物化**：本核逐应变分量�
 
 ## 用例清单
 
-三用例共同：`nproj = 2`（UPF 的 l = 0, 1 各一）、`nmesh = 1141`、`rank = natom × 4`
+三个 Si 用例共同：`nproj = 2`（UPF 的 l = 0, 1 各一）、`nmesh = 1141`、`rank = natom × 4`
 （l=0 占 1 列、l=1 占 3 列，列序 (l, m, atom, projector)）。k 权重未乘（单 k 点）。
+H 用例 `nproj = 3`（l = [0, 0, 1]）、`nmesh = 1180`、`rank = natom × 5`。
 
 | 文件 | cell（Bohr） | cutoff (Ha) | 原子 / 波函数 | k | ng | nbare | rank | nband | Ω (Bohr³) | 用途 |
 |---|---|---|---|---|---|---|---|---|---|---|
 | `si_cubic_symmetric.txt` | `6·I` | 6 | 2 原子 {0, (½,½,½)}；3 带 q_x/q_y/q_z（各 f=4） | 0 | 147 | 147 | 8 | 3 | 216 | 立方锚点（对角相等、非对角 ~1e-19）、对称带 |
 | `si_triclinic_general.txt` | `[[4,0,0],[0.6,5,0],[0.2,0.4,6.5]]` | 4 | 3 原子分数坐标（一般位）；3 随机带，f = 0.85/0.4/0 | (0.23, 0.41, −0.19) | 47 | 49 | 12 | 3 | 130 | 复数 c、三斜非对角、零占据带（跳过分支） |
 | `si_small_cell_strong_flux.txt` | `4·I` | 8 | 1 原子原点；单各向同性带 f=8 | (0.4, −0.3, 0.2) | 70 | 81 | 4 | 1 | 64 | 小胞大通量、单原子 R=0、单带 |
+| `h_multi_projector.txt` | `4·I` | 4 | 2 原子 {0, (½,½,½)}；2 随机带，f = 0.85/0.4 | (0.23, 0.41, −0.19) | 25 | 27 | 10 | 2 | 64 | **同 l 多投影子**（真实 H 的 l = [0,0,1]，rank 5/原子）：∂P/∂ε 列走查与 `kb_column_rank` 一致 |
 
 三例的解析应力分量在 `3.6e-3 – 2.5e-1` Hartree/Bohr³（`small_cell` 最大 0.253），
 避免大数相减吞掉 FD 信号；`cubic` 的非对角解析值为 `O(1e-19)`。
@@ -223,7 +226,7 @@ ng <ng>                          # 本用例 G+k 球行数
 nbare <nbare>                    # bare G 球行数（q_ab 的固定操作数）
 nmesh <nmesh>                    # 径向网格点数（UPF mesh.size()）
 nproj <nproj>                    # 投影子数（UPF nonlocal.beta 数）
-rank <rank>                      # 投影子通道维数 = natom·Σ(2l+1)
+rank <rank>                      # 投影子通道维数 = natom·Σ_l channel_projectors_l·(2l+1)
 nband <nband>
 natom <natom>
 volume <Ω>

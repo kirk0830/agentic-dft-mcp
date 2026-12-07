@@ -927,7 +927,7 @@ TEST_P(KbGoldenTest, MatchesAnalyticAndFiniteDifference) {
 
 INSTANTIATE_TEST_SUITE_P(Golden, KbGoldenTest,
                          ::testing::Values("si_cubic_symmetric", "si_triclinic_general",
-                                           "si_small_cell_strong_flux"));
+                                           "si_small_cell_strong_flux", "h_multi_projector"));
 
 TEST(KbCubicSymmetryTest, DiagonalEqualAndOffDiagonalZero) {
     const abk::CommunicationDomain cd;
@@ -1036,9 +1036,8 @@ std::size_t synthetic_rank(const SyntheticSystem& system) {
         for (const int value : system.angular_momenta) {
             count += value == angular_momentum ? 1U : 0U;
         }
-        if (count != 0) {
-            rank += static_cast<std::size_t>(2 * angular_momentum + 1) * natom;
-        }
+        // 同 l 多投影子时每个投影子各占一列：(2l+1) 必须乘上 channel_projectors（漏乘 ⇒ 越界）。
+        rank += count * static_cast<std::size_t>(2 * angular_momentum + 1) * natom;
     }
     return rank;
 }
@@ -1204,8 +1203,9 @@ double synthetic_energy(const SyntheticSystem& system, const std::vector<double>
 
 SyntheticSystem make_synthetic_system() {
     SyntheticSystem system;
-    // 本仓库 KB 的列序契约是 (l, m, atom, projector)，rank = natom·Σ(2l+1)，即**每个 l 一个**
-    // 投影子（Si 的 s+p）；多个同 l 投影子超出当前实现域（见测试文件末尾的已知限制说明）。
+    // 本仓库 KB 的列序契约是 (l, m, atom, projector)，rank = natom·Σ_l
+    // channel_projectors_l·(2l+1)。 本合成算例只用 l = [0, 1]（各一个投影子，rank 4）；同 l
+    // 多投影子由 golden 的 h_multi_projector 用例覆盖（真实 H 的 l = [0, 0, 1]，rank 5/原子）。
     system.angular_momenta = {0, 1};
     system.projector_coupling = {1.3, 0.21, 0.21, -0.8};
     system.radius = {0.6, 1.4, 2.7, 4.5};

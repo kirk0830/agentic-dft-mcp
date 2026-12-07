@@ -14,9 +14,11 @@
   - `python/abk/scf/kb.py::calc_kb_operator` — 稠密 `⟨G|V_NL|G'⟩`（**已含 1/Ω**），供
     测试侧展开 `(1/Ω)·P·C·P†` 的交叉核对（硬门 2）。
   Python 侧**不**因本卡改动（ADR-0022 决策 1）。
-- 径向数据来自真实 UPF：`tests/data/Si.pz-n-nc.UPF`（`abk.io.read_upf` 得
-  `nonlocal.beta[i].radial` = **r·β(r)**（文件原样）、`nonlocal.dij`（Hartree）、
-  `mesh.r` / `mesh.rab`），故基准含真实 Si 赝势的 s、p 两个通道（`number_of_proj 2`）。
+- 径向数据来自真实 UPF（`abk.io.read_upf` 得 `nonlocal.beta[i].radial` = **r·β(r)**（文件原样）、
+  `nonlocal.dij`（Hartree）、`mesh.r` / `mesh.rab`）：
+  - Si 用例用 `tests/data/Si.pz-n-nc.UPF`（s + p，`l` 各异，`number_of_proj 2` → rank 4/原子）；
+  - 同 l 多投影子用例用 `tests/data/H.LDA.UPF`（ONCV，`l = [0, 0, 1]`：两个 s + 一个 p →
+    rank 5/原子），它是 KB 列秩缺陷（rank 漏乘 `channel_projectors_l`）的暴露用例。
 - 生成命令（仓库根目录）：
 
   ```
@@ -34,10 +36,13 @@
 | `single_at_origin_p<P>.txt` | 简单立方 8 Bohr、单原子 R = 0（逐原子相位恒 1）、截断 2 Ha、`rank = 4`、ng 69 |
 | `triclinic_general_p<P>.txt` | 非对称三斜 cell（`[[4,0,0],[0.6,5,0],[0.2,0.4,6.5]]`）、三个一般位置、截断 8 Ha、`rank = 3·(1+3) = 12`、ng 142 |
 | `g_shifted_zero_p<P>.txt` | 简单立方 8 Bohr、单原子、截断 2 Ha、`k = −b₁`：球内**恰有一行 G+k = 0**，专测 l ≥ 1 置零 / l = 0 正常的分支（该行 l=0 列模 9.2225…，l=1 三列全 0） |
+| `h_multi_projector_p<P>.txt` | **同 l 多投影子**（真实 H 的 `l = [0, 0, 1]`）：简单立方 8 Bohr、两原子（分数坐标 `[0,0,0]` 与 `[1/4,1/4,1/4]`）、截断 4 Ha → `rank = 2·(2·1 + 3) = 10`；`k0`（ng 179）与 `k_general`（ng 187） |
+| `h_multi_projector_dense_p<P>.txt` | 同一 H 体系、截断 1 Ha（ng 27）、`k_general`：同 l 多投影子的「矩阵自由 == 稠密」交叉（C 的 l=0 块为 2×2 的 `D_ij`） |
 
-四个非稠密用例覆盖：Γ 球（k=0）与一般 k（`g_shifted = G+k ≠ G`）、多原子 rank 不塌缩
+四个 Si 非稠密用例覆盖：Γ 球（k=0）与一般 k（`g_shifted = G+k ≠ G`）、多原子 rank 不塌缩
 （2 原子 rank 8、3 原子 rank 12）、对称与**非对称** cell（抓 `G·R` 相位的转置约定）、
-`G+k = 0` 的退化行。
+`G+k = 0` 的退化行。两个 H 用例覆盖**同 l 多投影子**的列秩（每原子 5 列而非 4 列）与 2×2 的
+`D_ij` 块（Si 的 `l` 各异时 `channel_projectors_l ≡ 1`，故列秩缺陷在 Si 上不可见）。
 
 ## 为什么三份 P 的内容逐位相同
 
@@ -66,6 +71,9 @@ projectors <2·ng·rank> / channel_coupling <rank²> / dense <0 或 2·ng²>
 ```
 
 复数按「实部 虚部」成对紧邻落盘；`dense 0` 表示该条目不含稠密矩阵。
+`rank = natom·Σ_l channel_projectors_l·(2l+1)`（`channel_projectors_l` = `angular_momenta` 里
+等于 l 的投影子个数；同 l 多投影子时每个投影子各占一列），由 Python 的实际列数
+（`projectors.shape[1]`）给出，C++ 侧 `kb_column_rank` 必须与它相等。
 `volume` 只出现在文件里供测试侧展开 `(1/Ω)·P·C·P†` 使用——内核本体**不含体积参数**
 （1/Ω 属 `hpsi`，wave-3/11）。
 

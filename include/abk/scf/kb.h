@@ -1,6 +1,7 @@
 #pragma once
 
 #include <complex>
+#include <cstddef>
 #include <span>
 
 // ADR-0013 分层的 scf 层：Kleinman-Bylander 非局域赝势算符的**矩阵自由分解**
@@ -11,7 +12,8 @@
 // 为什么矩阵自由（ADR-0022 决策 4，内存裁决）：稠密 `H_KB` 是 `ng × ng`，Si 体系 ng ~ 1e4 时
 // 单精度都装不下，且它每次作用在波函数上只做一次 GEMV。改为预分解「投影子 P (ng, rank) +
 // 耦合 C (rank, rank)」后，本层内存是 `O(ng·rank + rank²)`（rank 只随原子数线性长，Si 的
-// rank = natom·Σ(2l+1) = 8），作用代价是两次 GEMV（`P†ψ` 与 `P·x`，属 hpsi，wave-3/11）。
+// rank = natom·Σ_l channel_projectors_l·(2l+1) = 8），作用代价是两次 GEMV（`P†ψ` 与 `P·x`，
+// 属 hpsi，wave-3/11）。
 // **本内核绝不构造 ng × ng**：那是测试侧 golden 展开的对照物，不是内核输出。
 //
 // 物理（与 Python 逐字一致，见 docs/design/upf-parser.md §10.2）：
@@ -55,6 +57,25 @@ namespace abk {
 void calc_real_spherical_harmonic(int angular_momentum, int magnetic,
                                   std::span<const double> unit_vectors, std::span<double> harmonic);
 
+// KB 列序秩（**纯计数**，无分配、无热路径开销）：`calc_kb_factorization` 的 P 列数与 C 的阶，
+//
+//     rank = natom·Σ_{l∈唯一值} channel_projectors_l·(2l+1)
+//
+// 其中 `channel_projectors_l` 是 `angular_momenta` 里等于 l 的投影子个数（同 l 可以有多套 β，
+// 真实 H 的 `l = [0, 0, 1]` 即 2 个 s + 1 个 p → 每原子 5 列）。**公式必须带这个因子**：
+// 列走查按 (l, m, atom, projector) 为每个投影子各铺一列，漏乘会让 rank 小于实际列数、把 P/C
+// 写出缓冲（ONCV/多投影子赝势才暴露，Si 的 l 各异时该因子恒 1）。
+//
+// l 扫描与 `calc_kb_factorization` 的列走查同序（l 升序去重），故 `natom = 0` / 空
+// `angular_momenta` 退化为 0。
+//
+// 参数：
+//   angular_momenta   (nproj,) 每个投影子的 l（**不是**去重后的 l 列表）
+//   natom             原子数
+// 返回：
+//   列序 (l, m, atom, projector) 的总列数（P 的列数、C 的阶）。
+std::size_t kb_column_rank(std::span<const int> angular_momenta, std::size_t natom);
+
 // KB 算符的矩阵自由分解：返回投影子 P (ng, rank)（复）与耦合 C (rank, rank)（实），使
 //
 //     H_KB = (1/Ω)·P·C·P†，   H_KB[G, G'] = (1/Ω)·Σ_{s,t} P[G,s]·C[s,t]·conj(P[G',t])
@@ -66,13 +87,15 @@ void calc_real_spherical_harmonic(int angular_momentum, int magnetic,
 //
 // 逐原子相位 `e^{−i(G+k)·R_a}` 是结构因子的来源：`Σ_a e^{−i(G−G')·R_a} = S(G−G')`（差矢）。
 // 误写成 `β̃(G)·S(G)·[β̃(G')·S(G')]^*`（= `S(G)S*(G')`）会多出 a≠b 的跨原子干涉项，并把 natom 个
-// 独立投影子坍缩到同一方向（秩从 `natom·Σ(2l+1)` 掉到 `Σ(2l+1)`）；R = 0 的单原子两种写法等价。
+// 独立投影子坍缩到同一方向（秩从 `natom·Σ_l channel_projectors_l·(2l+1)` 掉到
+// `Σ_l channel_projectors_l·(2l+1)`）；R = 0 的单原子两种写法等价。
 //
 // **列序 (l, m, atom, projector)**（Python 同一序，逐列可对照）：
 //   l 取 angular_momenta 的升序去重值；每个 l 内 m 从 −l 升到 +l；每个 (l, m) 内先按 atom
 //   再按 projector（projector 按全局索引升序，只取 `angular_momenta[p] == l` 的那些）。
-//   rank = natom·Σ_{l∈唯一值}(2l+1)（由本函数按 angular_momenta 与 natom 推出，不需要额外参数；
-//   Si 的 number_of_proj = 2（s + p）→ 每原子 4 列，2 原子 rank = 8）。
+//   rank = natom·Σ_{l∈唯一值} channel_projectors_l·(2l+1)（见 `kb_column_rank`；由本函数按
+//   angular_momenta 与 natom 推出，不需要额外参数；Si 的 number_of_proj = 2（s + p）→ 每原子
+//   4 列，2 原子 rank = 8；真实 H 的 l = [0, 0, 1] → 每原子 5 列）。
 //
 // 耦合 C 的块结构：`H_KB = Σ_ij D_ij Σ_m |β_i Y_lm⟩⟨β_j Y_lm|`，ket 与 bra 的 (l, m) 必须相同，
 // 跨 m / 跨 l / 跨原子的 D_ij 项**不进算符**（UPF 的 PP_DIJ 亦按 l 分块对角）。故 C 只在本

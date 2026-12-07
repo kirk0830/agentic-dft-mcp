@@ -279,7 +279,9 @@ bool load_golden(const std::string& path, Golden& golden) {
     return true;
 }
 
-//: 测试侧独立推 rank = natom·Σ_l(2l+1)（不复用内核的推导）。
+//: 测试侧独立推 rank = natom·Σ_l channel_projectors_l·(2l+1)（不复用内核的推导）。
+//: channel_projectors_l 是 angular_momenta 里等于 l 的投影子个数：同 l 多投影子（真实 H 的
+//: l = [0, 0, 1]）时每个投影子各占列，(2l+1) 必须乘上它。
 std::size_t expected_rank(const Golden& golden) {
     int maximum = -1;
     for (const int value : golden.angular_momenta) {
@@ -291,9 +293,7 @@ std::size_t expected_rank(const Golden& golden) {
         for (const int value : golden.angular_momenta) {
             projectors += static_cast<std::size_t>(value == angular_momentum ? 1 : 0);
         }
-        if (projectors != 0) {
-            rank += static_cast<std::size_t>(2 * angular_momentum + 1) * golden.natom;
-        }
+        rank += projectors * static_cast<std::size_t>(2 * angular_momentum + 1) * golden.natom;
     }
     return rank;
 }
@@ -441,8 +441,9 @@ std::vector<Complex> expand_dense(const Golden& golden, const std::vector<Comple
     return dense;
 }
 
-constexpr const char* CASES[] = {"si_diamond", "si_diamond_dense", "single_at_origin",
-                                 "triclinic_general", "g_shifted_zero"};
+constexpr const char* CASES[] = {
+    "si_diamond",     "si_diamond_dense",  "single_at_origin",       "triclinic_general",
+    "g_shifted_zero", "h_multi_projector", "h_multi_projector_dense"};
 
 // --- 硬门 1：P/C == Python calc_kb_factorization（golden P=1/2/4，真实 Si UPF）--------------
 // 每个进程都验证全部用例：内核是纯 per-k 局部函数（无通信），结果不得依赖本进程的 rank 身份。
@@ -499,8 +500,17 @@ TEST(KbTest, RankAndCouplingBlockStructure) {
             continue;
         }
         const std::size_t rank = expected_rank(golden);
-        // Si（s + p 两个投影子）：每原子 4 列；2 原子 → 8，3 原子 → 12。
-        EXPECT_EQ(rank, golden.natom * 4) << name;
+        // 每原子列数 = Σ_l channel_projectors_l·(2l+1)：Si 的 l = [0, 1] 各一个投影子 → 4；
+        // 真实 H 的 l = [0, 0, 1] → 2·1 + 1·3 = 5（同 l 多投影子必须把 channel_projectors 乘进去，
+        // 否则 rank 少算、P/C 越界写）。这里按具体通道数独立复核，不依赖 expected_rank 的通用求和。
+        const std::size_t channel_projectors_zero = static_cast<std::size_t>(
+            std::count(golden.angular_momenta.begin(), golden.angular_momenta.end(), 0));
+        const std::size_t channel_projectors_one = static_cast<std::size_t>(
+            std::count(golden.angular_momenta.begin(), golden.angular_momenta.end(), 1));
+        ASSERT_EQ(channel_projectors_zero + channel_projectors_one, golden.angular_momenta.size())
+            << name << "：本测试的钉死只覆盖 l = 0, 1";
+        EXPECT_EQ(rank, golden.natom * (channel_projectors_zero + 3 * channel_projectors_one))
+            << name;
         for (const GoldenWavevector& entry : golden.wavevectors) {
             EXPECT_EQ(entry.rank, rank) << name;
             Scratch scratch(entry.ng, golden.number_of_projectors, golden.nmesh);
@@ -946,6 +956,117 @@ TEST(KbTest, ZeroShiftedRowsDropHigherChannels) {
         }
     }
     EXPECT_EQ(zero_rows, 1U) << "该用例球内应恰含一个 G+k = 0";
+}
+
+// --- 硬门 10：同 l 多投影子（真实 H 的 l = [0, 0, 1]）的列秩 + 越界哨兵 ---------------------
+// 缺陷形态：rank = natom·Σ_{l 唯一}(2l+1) **漏乘 channel_projectors_l**。真实 H 每原子有 2 个 s
+// 投影子 + 1 个 p ⇒ 列走查铺 5 列/原子，错公式只给 4 列/原子（少 1 列/原子，且每行 stride 偏小）
+// ⇒ P/C 缓冲越界写。本测试钉住：
+//   (a) golden 的 rank（Python 实际铺列数）== 5/原子，且每原子确有 2 个 l=0 投影子；
+//   (b) C 的 l = 0 块是 2×2 的 D_ij（两个同 l 投影子按全局序成列，D_00/D_11 不串位）；
+//   (c) 用漏乘的 stride 重放同一批列：末行最后两列落到按错值分配的缓冲之外（哨兵被抓），
+//       且重排后的 P 与 golden 明显不同 ⇒ 抗变异（把 rank 改回漏乘必然被抓住）。
+TEST(KbTest, MultiProjectorRankGuardAndNoOverflow) {
+    const abk::CommunicationDomain cd;
+    Golden golden;
+    const std::string path = golden_path("h_multi_projector", cd.size());
+    ASSERT_TRUE(load_golden(path, golden)) << "基准文件缺失或格式错：" << path;
+    const std::size_t rank = expected_rank(golden);
+    // (a) 真实 H 的 l = [0, 0, 1]：每原子 2·(2·0+1) + 1·(2·1+1) = 5 列。
+    ASSERT_EQ(golden.angular_momenta, (std::vector<int>{0, 0, 1}))
+        << "该用例应使用真实 H.LDA.UPF（l = [0, 0, 1]）";
+    EXPECT_EQ(rank, golden.natom * 5U);
+    for (const GoldenWavevector& entry : golden.wavevectors) {
+        EXPECT_EQ(entry.rank, rank)
+            << "Python 的列数应与 natom·Σ_l channel_projectors_l·(2l+1) 一致";
+    }
+    const GoldenWavevector& entry = golden.wavevectors.front();
+    const std::size_t ng = entry.ng;
+    Scratch scratch(ng, golden.number_of_projectors, golden.nmesh);
+    abk::Buffer<Complex> projectors(ng * rank);
+    abk::Buffer<double> coupling(rank * rank);
+    factorization_call(golden,
+                       std::span<const double>(entry.g_shifted.data(), entry.g_shifted.size()),
+                       scratch, std::span<Complex>(projectors.data(), projectors.size()),
+                       std::span<double>(coupling.data(), coupling.size()));
+    double largest = 0.0;
+    EXPECT_LE(
+        tolerance_ratio(std::span<const Complex>(projectors.data(), projectors.size()),
+                        std::span<const Complex>(entry.projectors.data(), entry.projectors.size()),
+                        GOLDEN_TOL, GOLDEN_FLOOR, largest),
+        1.0)
+        << "同 l 多投影子的 P 应对上 Python，最大绝对差 " << largest;
+    std::printf("kb_test: h_multi_projector rank=%zu ng=%zu  P vs Python 最大绝对差 %.3e\n", rank,
+                ng, largest);
+
+    // (b) C 的 l = 0 块：同原子两个 l=0 投影子对应的列，C 必须是 D_00 / D_11（不同值、不串位），
+    //     交叉项 D_01 = 0（H 的 PP_DIJ 对角）。
+    const std::vector<ColumnKey> keys = column_keys(golden);
+    ASSERT_EQ(keys.size(), rank);
+    std::size_t first_zero_column = rank;
+    std::size_t second_zero_column = rank;
+    for (std::size_t column = 0; column < rank; ++column) {
+        if (keys[column].atom != 0 || keys[column].angular_momentum != 0) {
+            continue;
+        }
+        if (keys[column].projector == 0) {
+            first_zero_column = column;
+        } else if (keys[column].projector == 1) {
+            second_zero_column = column;
+        }
+    }
+    ASSERT_LT(first_zero_column, rank);
+    ASSERT_LT(second_zero_column, rank);
+    const std::size_t nproj = golden.number_of_projectors;
+    EXPECT_DOUBLE_EQ(coupling.data()[first_zero_column * rank + first_zero_column],
+                     golden.projector_coupling[0 * nproj + 0]);
+    EXPECT_DOUBLE_EQ(coupling.data()[second_zero_column * rank + second_zero_column],
+                     golden.projector_coupling[1 * nproj + 1]);
+    EXPECT_NE(golden.projector_coupling[0 * nproj + 0], golden.projector_coupling[1 * nproj + 1])
+        << "H 的两个 l=0 投影子的 D_ii 必须不同，否则该断言抓不到投影子串位";
+    EXPECT_DOUBLE_EQ(coupling.data()[first_zero_column * rank + second_zero_column], 0.0);
+    EXPECT_DOUBLE_EQ(coupling.data()[second_zero_column * rank + first_zero_column], 0.0);
+
+    // (c) 抗变异：按漏乘公式的 stride 重放真列。错值每原子 4 列（漏乘 ⇒ 只有唯一 l 的 (2l+1)
+    // 之和）。
+    const std::size_t buggy_rank = golden.natom * 4U;
+    ASSERT_LT(buggy_rank, rank) << "该用例必须能暴露「漏乘 channel_projectors」的少算";
+    constexpr std::size_t GUARD = 8;
+    const Complex sentinel(1234.5, -987.5);
+    std::vector<Complex> replayed(ng * buggy_rank + GUARD, sentinel);
+    std::size_t last_written = 0;
+    bool wrote = false;
+    for (std::size_t ig = 0; ig < ng; ++ig) {
+        for (std::size_t column = 0; column < rank; ++column) {
+            const std::size_t index = ig * buggy_rank + column;
+            replayed[index] = entry.projectors[ig * rank + column]; // 列序与内核一致
+            last_written = index;
+            wrote = true;
+        }
+    }
+    ASSERT_TRUE(wrote);
+    // 错 stride 下真列写到了 ng·buggy_rank 之外 ⇒ 按错值分配的缓冲会被写穿（这就是原缺陷的越界）。
+    const std::size_t overflow = (last_written + 1) - ng * buggy_rank;
+    EXPECT_EQ(overflow, rank - buggy_rank)
+        << "漏乘的 rank 每行少 " << (rank - buggy_rank) << " 列，末行必然越界同样多";
+    std::size_t guard_touched = 0;
+    for (std::size_t index = ng * buggy_rank; index < replayed.size(); ++index) {
+        guard_touched += replayed[index] == sentinel ? 0U : 1U;
+    }
+    EXPECT_EQ(guard_touched, overflow) << "错 stride 必须踩到缓冲末尾的哨兵（越界可观测）";
+    // 且重排后的 P 与 golden 明显不同：错 stride 把第 ig 行的末列与第 ig+1 行的首列混叠。
+    double scale = 0.0;
+    double deviation = 0.0;
+    for (std::size_t ig = 0; ig < ng; ++ig) {
+        for (std::size_t column = 0; column < rank; ++column) {
+            const Complex expect = entry.projectors[ig * rank + column];
+            scale = std::max(scale, std::abs(expect));
+            deviation = std::max(deviation, std::abs(replayed[ig * buggy_rank + column] - expect));
+        }
+    }
+    EXPECT_GT(deviation, COLLAPSE_RATIO * scale)
+        << "错 stride 重排后仍与 golden 接近 ⇒ 抗变异断言失效（差 " << deviation << " vs 量级 "
+        << scale << "）";
 }
 
 // --- 硬门 9：无通信本地独立 + scratch 复用逐位 + 哨兵 + 零分配（禁 ng×ng）+ 空输入退化 ------
