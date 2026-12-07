@@ -121,4 +121,42 @@ EwaldStatus calc_ewald_energy(const CommunicationDomain& cd, std::span<const dou
                               std::span<double> pair_vectors, std::span<double> pair_distances,
                               std::span<double> pair_charge_products, double& energy_result);
 
+// Ewald 离子-离子力（Hartree/Bohr），镜象 Python `abk.scf.forces.calc_force_ewald`。
+//
+//   F_a = −∂E/∂τ_a = −½·[∂Σ_R/∂τ_a + ∂Σ_G/∂τ_a]
+//
+// 背景项 Σ_{G=0} 与自能 Σ_self 与几何无关，导数为 0（不参与力）。α 与能量侧同一规则（`alpha`
+// 语义同 `calc_ewald_energy`：`!(alpha > 0)` ⇒ 自动搜索），故力与能量的截断误差在有限差分里
+// 同步抵消（力 vs 能量中心差分是唯一的相位/符号硬门）。
+//
+// 实空间（f(r) = erfc(√α r)/r，**两项**）：
+//   f'(r) = −erfc(√α r)/r² − (2√α/√π)·e^{−α r²}/r
+//   ∂Σ_R/∂τ_a = 2·Σ_R Σ_b Z_aZ_b·[f'(r)/r]·(R + τ_a − τ_b)
+// 因子 2 来自同一 pair 以 (a,b) 与 (b,a) 各出现一次（对称等价）；**只 scatter 到 a**。r → 0 的
+// 自能项被 r > 1e-12 守卫排除。本函数**自建** (translation,a,b) 流式循环（pair 索引在本函数内
+// 生成，不物化 pair 列表或 (natom,natom,3) 稠密表），复用 `pair_widths` 的 r_max = 4/√α 逻辑。
+//
+// 倒空间（相位约定：**负相位** S_Z'(G) = Σ_a Z_a e^{−iG·τ_a}，即 `calc_structure_factor` 与
+// `enumerate_ewald_g` 的输出，= Python 正相位 S_Z 的复共轭；同一约定贯穿本函数，**不混用正/负
+// 相位**）：
+//   ∂Σ_G/∂τ_a = (4π/Ω)·Σ_{G≠0} 2Re[conj(S_Z')·Z_a·(−iG)·e^{−iG·τ_a}]·e^{−G²/4α}/G²
+// G = 0 排除（−iG = 0 且 1/G² 发散）；逐 G 逐原子 O(1) 累加（不物化 (ng,natom) 相位矩阵）。
+//
+// 全局耦合（ADR-0033 决策 9）：charges 逐原子，**无 species 维、无逐物种 loop**。
+//
+// 并行：G 球按块切分（`enumerate_ewald_g`），实空间按 translation 立方体块切分（`cd`）；各 rank
+// 只算本地部分力，合并成 **一次** `allreduce(double, natom*3)`（力是逐原子矢量）。空本地块合法。
+// 因 Σ_a F_a = 0（平移不变），全局和为 0 到收敛精度。
+//
+// 内存（ADR-0019）：g_cart/g_squared/charge_structure_factor 由调用方按 `ewald_g_capacity`
+// 预分配并跨调用复用（容量不足 → BAD_SHAPE）；force_work 是 natom*3 的本地累加 scratch（初值
+// 无关，函数内清零）；force_result 是 natom*3 输出（−½·全局力）。四者均须由调用方预分配；热路径
+// **零堆分配**。force_work 与 force_result 不得别名。
+EwaldStatus calc_force_ewald(const CommunicationDomain& cd, std::span<const double> cell,
+                             std::span<const double> atom_positions,
+                             std::span<const double> charges, double cutoff_rho_hartree,
+                             double alpha, std::span<double> g_cart, std::span<double> g_squared,
+                             std::span<std::complex<double>> charge_structure_factor,
+                             std::span<double> force_work, std::span<double> force_result);
+
 } // namespace abk

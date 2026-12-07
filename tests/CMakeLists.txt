@@ -384,6 +384,23 @@ if(ABK_HAS_MPI)
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
 endif()
 
+# C++ Ewald 离子-离子力（calc_force_ewald：实空间 f'(r) 两项 + 倒空间 ∂|S_Z|² 相位导数，复用
+# 16a-1 枚举，全局耦合 decision 9）。硬门：力对 golden、力 vs 能量中心差分（纯 h² ratio ≈ 4，
+# 钉相位/符号）、ΣF=0、分项分解 + 抗变异（f' 漏项/因子 2/相位/漏项/G=0/逐物种/漏 allreduce）、
+# 中性 Q=0、守卫/退化、零热路径分配与 scratch 复用（tests/data/ewald_force，见其 README）。
+abk_add_unit_test(ewald_force_test)
+target_compile_definitions(ewald_force_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：G 球（ng=515/201/33/147）非整除、G=0 只落在 rank 0、translation 块切分
+  # 双段合并、以及本地部分力 vs 全局力（漏 allreduce）指纹。
+  add_test(NAME ewald_force_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:ewald_force_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(ewald_force_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+endif()
+
 # 解析应力第五子卡：KB 非局域赝势项（∂β̃/∂ε 角向+径向导数核 + 投影子重叠 q_ab = P†P +
 # (D)·Re[conj(dbecp)·becp] 组装与全 G/全 k 归约）。硬门：径向核闭式锚点与中心差分、∂P/∂ε 对
 # calc_kb_factorization 的独立 FD、逐分量对照 Python 独立前向 FD 与 numpy 解析值（固定 G 集合只

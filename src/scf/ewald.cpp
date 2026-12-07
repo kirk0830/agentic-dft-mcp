@@ -1,7 +1,9 @@
 #include "abk/scf/ewald.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <complex>
 #include <cstddef>
 #include <numbers>
 #include <span>
@@ -304,6 +306,36 @@ validate_energy_inputs(std::span<const double> cell, std::span<const double> ato
     return EwaldStatus::OK;
 }
 
+//: 力内核的输入/scratch 校验（无 pair 列表：实空间力自建流式循环）。形状先于集合通信。
+EwaldStatus
+validate_force_inputs(std::span<const double> cell, std::span<const double> atom_positions,
+                      std::span<const double> charges, double cutoff_rho_hartree, double alpha,
+                      std::span<const double> g_cart, std::span<const double> g_squared,
+                      std::span<std::complex<double>> charge_structure_factor,
+                      std::span<const double> force_work, std::span<const double> force_result) {
+    if (cell.size() != 9 || atom_positions.size() % 3 != 0 ||
+        charges.size() != atom_positions.size() / 3 || g_cart.size() % 3 != 0 ||
+        g_squared.size() != g_cart.size() / 3 ||
+        charge_structure_factor.size() != g_squared.size() ||
+        force_work.size() != atom_positions.size() ||
+        force_result.size() != atom_positions.size()) {
+        return EwaldStatus::BAD_SHAPE;
+    }
+    if (!is_positive_finite(cutoff_rho_hartree) || !finite_values(atom_positions) ||
+        !finite_values(charges)) {
+        return EwaldStatus::BAD_VALUE;
+    }
+    if (alpha > 0.0 && !is_finite(alpha)) {
+        return EwaldStatus::BAD_VALUE;
+    }
+    std::array<double, 9> reciprocal{};
+    double volume = 0.0;
+    if (!build_reciprocal(cell, reciprocal, volume)) {
+        return EwaldStatus::BAD_VALUE;
+    }
+    return EwaldStatus::OK;
+}
+
 } // namespace
 
 EwaldStatus select_ewald_alpha(double charge_total, double g_max, double& alpha_result) {
@@ -463,6 +495,133 @@ EwaldStatus calc_ewald_energy(const CommunicationDomain& cd, std::span<const dou
     const double background = reciprocal_factor * charge_total * charge_total / (4.0 * splitting);
     const double self_energy = 2.0 * std::sqrt(splitting / std::numbers::pi) * charge_squares;
     energy_result = 0.5 * (global_sum - background - self_energy);
+    return EwaldStatus::OK;
+}
+
+EwaldStatus calc_force_ewald(const CommunicationDomain& cd, std::span<const double> cell,
+                             std::span<const double> atom_positions,
+                             std::span<const double> charges, double cutoff_rho_hartree,
+                             double alpha, std::span<double> g_cart, std::span<double> g_squared,
+                             std::span<std::complex<double>> charge_structure_factor,
+                             std::span<double> force_work, std::span<double> force_result) {
+    const EwaldStatus valid =
+        validate_force_inputs(cell, atom_positions, charges, cutoff_rho_hartree, alpha, g_cart,
+                              g_squared, charge_structure_factor, force_work, force_result);
+    if (valid != EwaldStatus::OK) {
+        return valid;
+    }
+
+    std::array<double, 9> reciprocal{};
+    double volume = 0.0;
+    if (!build_reciprocal(cell, reciprocal, volume)) {
+        return EwaldStatus::BAD_VALUE;
+    }
+    const std::size_t natom = atom_positions.size() / 3;
+    double charge_total = 0.0;
+    for (const double charge : charges) {
+        charge_total += charge;
+    }
+    const double g_max = std::sqrt(2.0 * cutoff_rho_hartree);
+    double splitting = alpha;
+    if (!(splitting > 0.0)) {
+        const EwaldStatus selected = select_ewald_alpha(charge_total, g_max, splitting);
+        if (selected != EwaldStatus::OK) {
+            return selected;
+        }
+    }
+
+    std::fill(force_work.begin(), force_work.end(), 0.0);
+
+    // ---- 倒空间：∂Σ_G/∂τ_a（负相位 S_Z' + (−iG)e^{−iG·τ_a}；与能量侧同一 G 球）。
+    std::size_t g_count = 0;
+    EwaldStatus status = enumerate_g_block(cd, cell, atom_positions, charges, reciprocal, g_max,
+                                           g_cart, g_squared, charge_structure_factor, g_count);
+    if (status != EwaldStatus::OK) {
+        return status;
+    }
+    const double reciprocal_factor = COULOMB_FACTOR / volume;
+    for (std::size_t ig = 0; ig < g_count; ++ig) {
+        const double squared = g_squared[ig];
+        if (!(squared > 0.0)) {
+            continue; // G = 0：−iG = 0 且 1/G² 发散，物理上由背景项接管。
+        }
+        const double damping = std::exp(-0.25 * squared / splitting) / squared;
+        const std::complex<double> conjugate = std::conj(charge_structure_factor[ig]);
+        const double* g_row = g_cart.data() + ig * 3;
+        for (std::size_t atom = 0; atom < natom; ++atom) {
+            const double* position = atom_positions.data() + atom * 3;
+            const double theta =
+                g_row[0] * position[0] + g_row[1] * position[1] + g_row[2] * position[2];
+            const std::complex<double> phase(std::cos(theta), -std::sin(theta)); // e^{−iG·τ_a}
+            const double imaginary = (conjugate * phase).imag();
+            const double scale = 2.0 * charges[atom] * damping * reciprocal_factor * imaginary;
+            double* target = force_work.data() + atom * 3;
+            target[0] += scale * g_row[0];
+            target[1] += scale * g_row[1];
+            target[2] += scale * g_row[2];
+        }
+    }
+
+    // ---- 实空间：∂Σ_R/∂τ_a（自建 (translation,a,b) 流式循环，按 translation 块切分）。
+    const std::array<int, 3> width = pair_widths(reciprocal, splitting);
+    const std::size_t translation_total = count_triples(width);
+    std::size_t local_start = 0;
+    std::size_t local_stop = 0;
+    block_bounds(translation_total, cd.rank(), cd.size(), local_start, local_stop);
+    const double radius_max = RADIUS_FACTOR / std::sqrt(splitting);
+    const double root_alpha = std::sqrt(splitting);
+    const double gaussian_factor = 2.0 * root_alpha / std::sqrt(std::numbers::pi);
+    std::array<double, 3> translation{};
+    std::array<double, 3> separation{};
+    std::size_t translation_index = 0;
+    for (int offset_i = -width[0]; offset_i <= width[0]; ++offset_i) {
+        for (int offset_j = -width[1]; offset_j <= width[1]; ++offset_j) {
+            for (int offset_k = -width[2]; offset_k <= width[2]; ++offset_k) {
+                const bool owned =
+                    translation_index >= local_start && translation_index < local_stop;
+                ++translation_index;
+                if (!owned) {
+                    continue;
+                }
+                for (std::size_t coordinate = 0; coordinate < 3; ++coordinate) {
+                    translation[coordinate] = static_cast<double>(offset_i) * cell[coordinate] +
+                                              static_cast<double>(offset_j) * cell[3 + coordinate] +
+                                              static_cast<double>(offset_k) * cell[6 + coordinate];
+                }
+                for (std::size_t atom_i = 0; atom_i < natom; ++atom_i) {
+                    for (std::size_t atom_j = 0; atom_j < natom; ++atom_j) {
+                        double squared_distance = 0.0;
+                        for (std::size_t coordinate = 0; coordinate < 3; ++coordinate) {
+                            separation[coordinate] = translation[coordinate] +
+                                                     atom_positions[atom_i * 3 + coordinate] -
+                                                     atom_positions[atom_j * 3 + coordinate];
+                            squared_distance += separation[coordinate] * separation[coordinate];
+                        }
+                        const double distance = std::sqrt(squared_distance);
+                        if (!(distance > DISTANCE_FLOOR && distance <= radius_max)) {
+                            continue;
+                        }
+                        // f'(r) 两项（均负）：−erfc(√α r)/r² − (2√α/√π)e^{−α r²}/r。
+                        const double derivative =
+                            -std::erfc(root_alpha * distance) / (distance * distance) -
+                            gaussian_factor * std::exp(-splitting * squared_distance) / distance;
+                        const double weight =
+                            2.0 * charges[atom_i] * charges[atom_j] * derivative / distance;
+                        double* target = force_work.data() + atom_i * 3;
+                        target[0] += weight * separation[0];
+                        target[1] += weight * separation[1];
+                        target[2] += weight * separation[2];
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- 一次归约（natom*3 个 double），再取 F = −½·全局力。
+    allreduce(cd, force_work.data(), force_result.data(), natom * 3);
+    for (double& component : force_result) {
+        component *= -0.5;
+    }
     return EwaldStatus::OK;
 }
 

@@ -1,0 +1,11 @@
+version 1
+case cubic_symmetric
+reference python_force_ewald_term_finite_difference
+natom 1
+volume 511.99999999999949
+cutoff 8
+alpha 0.19999999999999848
+total_charge 4
+force_ewald 3 -0 -0 -0
+force_ewald_finite_difference 3 -0 -0 -0
+force_ewald_sum 3 0 0 0
