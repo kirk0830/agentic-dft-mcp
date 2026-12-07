@@ -457,3 +457,22 @@ if(ABK_HAS_MPI)
   set_tests_properties(stress_total_test_mpi4 PROPERTIES
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
 endif()
+
+# C++ KB 非局域力 `calc_force_nonlocal`（A = P†ψ、u = i·Σ_G q·conj(P)ψ，力 = −(1/Ω)Σ_k w_k
+# Σ_n f_nk Σ C·Re[conj(u)A + conj(A)u]，只含解析相位导数）。硬门：力对 golden（Python 参考值，
+# 生成时已用冻结场中心差分交叉校验）、冻结场 FD 纯 h² ratio ≈ 4、投影子/A 与
+# calc_kb_factorization + hpsi_kb 逐位一致且禁秩 1 坍缩、抗变异（漏 i/用 G/错 conj/f_nk²/漏
+# 1/Ω/漏第二项/漏 w_k/跨原子 D/秩 1 坍缩/漏 allreduce）、G+k=0 的 l ≥ 1 列精确 0、守卫/退化、
+# 零热路径分配与 scratch 复用（tests/data/kb_force，见其 README）。
+abk_add_unit_test(kb_force_test)
+target_compile_definitions(kb_force_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：G 行（ng=113/104/195/70/151/81）非整除、G+k=0 只落在单个 rank、A/u
+  # 两次全归约的分布路径，以及本地部分力 vs 全局力（漏 allreduce）指纹。
+  add_test(NAME kb_force_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:kb_force_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(kb_force_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+endif()

@@ -85,4 +85,101 @@ calc_force_nlcc(const CommunicationDomain& cd, std::span<const double> atom_posi
                 std::span<const std::complex<double>> core_form_factor, double volume,
                 std::span<double> force_work, std::span<double> force_result);
 
+// ---------------------------------------------------------------------------------
+// Kleinman-Bylander 非局域力 F_a^nl（镜像 Python `abk.scf.forces.calc_force_nonlocal`）
+// ---------------------------------------------------------------------------------
+//
+// 投影子 `side_i^a(G+k) = β̃_i(G+k)·e^{−i(G+k)·R_a}` **只有相位依赖 R_a** ⇒
+//
+//     ∂side_i^a/∂R_a = −i(G+k)·side_i^a
+//
+// 即力**不需要任何球谐或贝塞尔导数**（那些只出现在应力；解析相位导数与量子化学代码的
+// Us 力一致，见 docs/tasks/backlog/BL-investigate-ylm-derivative-report.md）。用投影系数
+// `A_i = Σ_G conj(side_i^a)·ψ_nk` 与它的梯度 `u_i = ∂A_i/∂R_a`（三分量复向量）表示：
+//
+//     F_a^nl = −(1/Ω)Σ_k w_k Σ_n f_nk Σ_{lm} Σ_{ij} D_ij Re[conj(u_i)·A_j + conj(A_i)·u_j]
+//     A_i = Σ_G conj(P[G,(a,i)])·ψ_nk(G)                  （= becp，hpsi_kb 的全 G 归约同款）
+//     u_i = i·Σ_G (G+k)·conj(P[G,(a,i)])·ψ_nk(G)         （**G+k 不是 G**；i 因子不可漏）
+//
+// 二次型有**两项**（conj(u)A + conj(A)u），占据 f_nk 只出现**一次**（在二次型外面按带加权；
+// 先乘进系数会变成 f_n²）。D_ij 只在本原子、同 (l, m) 通道内耦合（走 `calc_kb_factorization`
+// 的 C 的 δ_ab 块，**绝不是** S(G)S*(G') 的秩 1 坍缩）。
+//
+// 复用（不改其 API/测试）：`calc_kb_factorization` 直接给出 P (ng, rank) 与 C (rank, rank)
+// （列序 (l, m, atom, projector)、β̃ 的 4π(−i)^l Y_lm、G+k = 0 时 l ≥ 1 列精确 0、l ≤ 1），
+// 故本内核的"side"就是 P 的列，与 KB 算符（hpsi_kb）**同一约定**（逐列可对照）。
+//
+// **同一 l 的多个投影子完全支持**（H / C / ONCV 赝势的 PP_BETA 就是 `l = (0,0,1[,…])`）：
+// 列数与 C 的阶走共享的 `kb_column_rank`（`rank = natom·Σ_l channel_projectors_l·(2l+1)`，
+// 真实 H 每原子 5 列），与 `calc_kb_factorization` 的列走查严格一致，同通道的 `D_ij` 块因此
+// 自然进力（`C` 的 δ_ab 块大小 = `channel_projectors_l`）。
+//
+// 运行结构（逐 k 串行，**k 并行编排属驱动层**）：建 P/C → 逐带算 A/u 的**本地部分和**
+// （G 按 T003 分布在各 rank）→ **两次 allreduce**（A 为 rank·nband 个复数、u 为 rank·nband·3）
+// → 用**全局** A/u 做 C 二次型（per atom）→ force[a] −= w_k·quad/Ω。A/u 归约后每个 rank 都
+// 得到全局量 ⇒ **力不再需要第二次归约**（也不可能出现 P 倍放大）。
+//
+// 内存（ADR-0019 / 0022）：P (ng,rank)、A (rank,nband)、u (rank,nband,3) 全由调用方预分配并跨
+// k 复用，热路径**零堆分配**；代价 O(ng·rank + rank·nband)，**禁 ng×ng**，也禁物化
+// (ng,natom) 相位矩阵 / (ng,nmesh) j_l 表（径向走 bessel 07 的逐 q O(1)）。
+//
+// 单位（RULES §5）：头文件同款 Hartree/Bohr；projector_coupling 为 Hartree（I/O 边界已 Ry/2），
+// wfc_bands 为每 k 球内**占据带**系数 (nband, ng) 行主序，occupations 含自旋简并、可分数，
+// g_shifted 每 k 为 (ng,3) 的 G+k（Bohr⁻¹），kweights Σ = 1。
+//
+// 错误处理（ADR-0027）：返回 `NonlocalForceStatus`，不抛异常。**全部校验在任何集合通信之前**
+// 完成（per-k 列表长度、wfc/occupations/g_shifted 自洽、scratch 最小长度、数值有限性）；
+// 各 rank 入参必须一致（不一致是调用方的程序错误，会导致集合通信失配）。
+
+//: KB 非局域力内核返回码（与 FormFactorForceStatus 同类：返回码，不是数据对象）。
+enum class NonlocalForceStatus {
+    OK = 0,
+    //: span 长度不满足本头契约：positions/force 非 3 倍数、per-k 列表长度不一致、
+    //: wfc_bands ≠ (nband, ng)、beta_radial ≠ (nproj, nmesh)、dij ≠ (nproj, nproj)、
+    //: 或 scratch 小于逻辑长度。
+    BAD_SHAPE = 1,
+    //: 数值入参非法：volume 非正/非有限，或任一输入含非有限值。
+    BAD_VALUE = 2,
+};
+
+// 参数（全部行主序；**逐 k 列表用 span-of-spans**，顺序与 kweights 一致）：
+//   cd                  归约域（A/u 的两次全局求和走它；size() == 1 时退化为平凡拷贝）。
+//   beta_radial         (nproj, nmesh) UPF 的 r·β(r)（原样，两个 r 见 kb.h）。
+//   angular_momenta     (nproj,) 每个投影子的 l（本仓库只覆盖 0 / 1，继承 kb.h）。
+//   projector_coupling  (nproj, nproj) UPF 的 D_ij（Hartree）。
+//   atom_positions      (natom, 3) 离子坐标（Bohr），全部 rank 复制。
+//   grid_radius/weights (nmesh,) UPF 径向网格 r 与 rab（Bohr）。
+//   volume              Ω（Bohr³，> 0）。
+//   wfc_bands           长度 nk：每项 (nband_k, ng_k) 本 rank G 球内的占据带系数（行带列 PW）。
+//   occupations         长度 nk：每项 (nband_k,) 占据数 f_nk（含自旋简并，可分数）。
+//   g_shifted           长度 nk：每项 (ng_k, 3) 本 rank G 球的 **G+k**（Bohr⁻¹）。
+//   kweights            (nk,) k 点权重（Σ_k w_k = 1，不校验——调用方口径）。
+//   g_norm              scratch (≥ ng_max,)：|G+k|（kb 的同名 scratch）。
+//   unit_vectors        scratch (≥ 3·ng_max)：单位方向（kb 的同名 scratch）。
+//   integrand           scratch (≥ nmesh)：径向被积函数（kb 的同名 scratch）。
+//   radial_fourier      scratch (≥ nproj·ng_max)：β̃ 径向部分（kb 的同名 scratch）。
+//   channel_fourier     scratch (≥ nproj·ng_max)：4π·Y_lm·β̃（kb 的同名 scratch）。
+//   atom_phase          scratch (≥ ng_max)：逐原子相位（kb 的同名 scratch）。
+//   projectors          scratch (≥ ng_max·rank)：P（列序 (l, m, atom, projector)）。
+//   channel_coupling    scratch (≥ rank²)：C = δ_ab·D_ij（同 (l,m) 块，其余 0）。
+//   projection_local    scratch (≥ rank·nband_max)：本 rank 的 A 部分和（allreduce send）。
+//   projection          输出 scratch (≥ rank·nband_max)：全局 A = P†ψ（供测试对照 becp）。
+//   gradient_local      scratch (≥ 3·rank·nband_max)：本 rank 的 u 部分和（allreduce send）。
+//   gradient            输出 scratch (≥ 3·rank·nband_max)：全局 u（布局 (rank, nband, 3)）。
+//   force_result        输出 (natom, 3) 行主序 (Hartree/Bohr)，**覆盖写**（函数内清零）。
+NonlocalForceStatus calc_force_nonlocal(
+    const CommunicationDomain& cd, std::span<const double> beta_radial,
+    std::span<const int> angular_momenta, std::span<const double> projector_coupling,
+    std::span<const double> atom_positions, std::span<const double> grid_radius,
+    std::span<const double> grid_weights, double volume,
+    std::span<const std::span<const std::complex<double>>> wfc_bands,
+    std::span<const std::span<const double>> occupations,
+    std::span<const std::span<const double>> g_shifted, std::span<const double> kweights,
+    std::span<double> g_norm, std::span<double> unit_vectors, std::span<double> integrand,
+    std::span<double> radial_fourier, std::span<double> channel_fourier,
+    std::span<std::complex<double>> atom_phase, std::span<std::complex<double>> projectors,
+    std::span<double> channel_coupling, std::span<std::complex<double>> projection_local,
+    std::span<std::complex<double>> projection, std::span<std::complex<double>> gradient_local,
+    std::span<std::complex<double>> gradient, std::span<double> force_result);
+
 } // namespace abk
