@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <span>
 
 namespace abk {
 
@@ -21,5 +22,9 @@ struct RealSpacePartitionScheme {
 
 // 实空间格点总数（缩写 npt 已登记）。派生量按 free-function-first 外置（ADR-0009）。
 std::size_t npt(const RealSpacePartitionScheme& scheme) noexcept;
+
+// 各轴 padded FFT 尺寸 4·ceil(√(2·cutoff)·|a_i|/2π)+1；失败返回 false 且不改 ngrid。
+bool calc_padded_grid_shape(std::span<const double> lattice, double cutoff,
+                            std::span<std::size_t> ngrid) noexcept;
 
 } // namespace abk

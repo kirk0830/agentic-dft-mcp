@@ -1,5 +1,7 @@
 #pragma once
 
+#include <span>
+
 namespace abk {
 
 // T002（docs/design/type-register.md）：倒空间剖分（截断）**方案**描述符，
@@ -19,5 +21,12 @@ struct ReciprocalSpacePartitionScheme {
 // 判定本身属方案语义（type-register T002「判据 |k+G|²≤Ecut」），枚举（T003）在 wave-2 消费它。
 bool is_inside_cutoff(const ReciprocalSpacePartitionScheme& scheme,
                       const double g_cart[3]) noexcept;
+
+// 晶胞体积 |det|（Bohr³）；lattice 恰 9 项行主序，失败返回 false 且不改 volume。
+bool calc_cell_volume(std::span<const double> lattice, double& volume) noexcept;
+
+// 倒格矢 2π·inv(lattice)ᵀ 行主序 9 项（Bohr⁻¹，保留 det 符号）；失败返回 false 且不改输出。
+bool calc_reciprocal_lattice(std::span<const double> lattice,
+                             std::span<double> reciprocal) noexcept;
 
 } // namespace abk
