@@ -366,6 +366,24 @@ if(ABK_HAS_MPI)
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
 endif()
 
+# C++ Ewald 离子-离子能（calc_ewald_energy：α 搜索 + G 球电荷结构因子 + 周期镜像 pair 枚举 +
+# 四项和，全局耦合 decision 9）。硬门：总能/四分项/自枚举输入（g_cart/g_squared/S_Z/pair）对
+# golden（复用 tests/data/stress_ewald，见其 README）、自动+显式 α 双路径、α 搜索钉死与失败
+# 状态码、抗变异（漏 self/background、4π/Ω 误乘 self、G=0/r=0 误入、逐物种 loop、漏 allreduce）、
+# 中性 Q=0 背景精确 0、空本地块、守卫、零热路径分配与 scratch 复用。
+abk_add_unit_test(ewald_energy_test)
+target_compile_definitions(ewald_energy_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：G 球（ng=515/201/33/147）与 pair 列表（6/202/128/28）双重非整除，
+  # 以及「只有 G=0 且落在非 0 rank」的空本地块退化。
+  add_test(NAME ewald_energy_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:ewald_energy_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(ewald_energy_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+endif()
+
 # 解析应力第五子卡：KB 非局域赝势项（∂β̃/∂ε 角向+径向导数核 + 投影子重叠 q_ab = P†P +
 # (D)·Re[conj(dbecp)·becp] 组装与全 G/全 k 归约）。硬门：径向核闭式锚点与中心差分、∂P/∂ε 对
 # calc_kb_factorization 的独立 FD、逐分量对照 Python 独立前向 FD 与 numpy 解析值（固定 G 集合只
