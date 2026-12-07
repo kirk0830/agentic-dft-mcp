@@ -31,6 +31,7 @@ struct PlanewaveParallelMapping {
 std::size_t pw_row_offset(const PlanewaveParallelMapping& map, std::size_t ik) noexcept;
 
 // debug 校验：表尺寸与 ng_per_k ≤ ngmax 等内部不变量（ADR-0013 setup/校验分离）。
+// 空本地行（ADR-0035）：nk>0、ngmax==0 仅当每 k 计数为 0 且四表全空时合法；nk==0 仍须严格空。
 bool is_mapping_valid(const PlanewaveParallelMapping& map) noexcept;
 
 // debug 校验：本 k 集的本地平面波上界不得超过划分给本 rank 的平面波数

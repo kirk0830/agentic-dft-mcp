@@ -496,3 +496,17 @@ if(ABK_HAS_MPI)
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
     TIMEOUT 600)
 endif()
+
+# MPI 集成测试设有限超时，避免某 rank 跳过集合调用时永久挂起。
+abk_add_unit_test(empty_k_mapping_test)
+if(ABK_HAS_MPI)
+  add_test(NAME empty_k_mapping_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:empty_k_mapping_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(empty_k_mapping_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 300)
+  set_tests_properties(empty_k_mapping_test_mpi2 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 300)
+endif()

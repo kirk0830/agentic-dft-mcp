@@ -94,6 +94,88 @@ TEST(PlanewaveParallelMappingTest, FitsPartitionLocalPlanewaves) {
     EXPECT_FALSE(abk::mapping_fits_partition(map, squeezed));
 }
 
+TEST(PlanewaveParallelMappingTest, EmptySingleKMappingIsValid) {
+    abk::PlanewaveParallelMapping map;
+    map.nk = 1;
+    map.ngmax = 0;
+    map.ng_per_k = {0};
+    EXPECT_TRUE(abk::is_mapping_valid(map));
+
+    const std::vector<std::size_t> stick_len = {2, 1, 3};
+    const abk::FftGridRankPartition part = abk::build_fft_partition_balanced(stick_len, 4, 2, 0);
+    ASSERT_TRUE(abk::is_fft_partition_valid(part));
+    EXPECT_GT(part.ng_local, 0U);
+    EXPECT_TRUE(abk::mapping_fits_partition(map, part));
+
+    const std::size_t nb = 2;
+    abk::Buffer<std::complex<double>> empty_coefficients;
+    EXPECT_TRUE(abk::buffer_covers_wfc(empty_coefficients, map, nb, 1));
+}
+
+TEST(PlanewaveParallelMappingTest, MultiKAllEmptyIsValid) {
+    abk::PlanewaveParallelMapping map;
+    map.nk = 3;
+    map.ngmax = 0;
+    map.ng_per_k = {0, 0, 0};
+    EXPECT_TRUE(abk::is_mapping_valid(map));
+}
+
+TEST(PlanewaveParallelMappingTest, RejectsPollutedEmptyRows) {
+    const auto empty_single_k = []() {
+        abk::PlanewaveParallelMapping map;
+        map.nk = 1;
+        map.ngmax = 0;
+        map.ng_per_k = {0};
+        return map;
+    };
+    {
+        abk::PlanewaveParallelMapping map = empty_single_k();
+        map.ng_per_k.clear();
+        EXPECT_FALSE(abk::is_mapping_valid(map));
+    }
+    {
+        abk::PlanewaveParallelMapping map = empty_single_k();
+        map.ng_per_k.push_back(0);
+        EXPECT_FALSE(abk::is_mapping_valid(map));
+    }
+    {
+        abk::PlanewaveParallelMapping map = empty_single_k();
+        map.ng_per_k[0] = 1;
+        EXPECT_FALSE(abk::is_mapping_valid(map));
+    }
+    {
+        abk::PlanewaveParallelMapping map = empty_single_k();
+        map.g_miller_index.assign(3, 0);
+        EXPECT_FALSE(abk::is_mapping_valid(map));
+    }
+    {
+        abk::PlanewaveParallelMapping map = empty_single_k();
+        map.g_index_glb.assign(1, 0);
+        EXPECT_FALSE(abk::is_mapping_valid(map));
+    }
+    {
+        abk::PlanewaveParallelMapping map = empty_single_k();
+        map.g_index_fft.assign(1, 0);
+        EXPECT_FALSE(abk::is_mapping_valid(map));
+    }
+    {
+        abk::PlanewaveParallelMapping map = empty_single_k();
+        map.g_index_grid.assign(1, 0);
+        EXPECT_FALSE(abk::is_mapping_valid(map));
+    }
+    {
+        // nk==0 的严格空映射语义不变：非零行宽或非空计数表仍非法。
+        abk::PlanewaveParallelMapping map;
+        map.ngmax = 1;
+        EXPECT_FALSE(abk::is_mapping_valid(map));
+    }
+    {
+        abk::PlanewaveParallelMapping map;
+        map.ng_per_k = {0};
+        EXPECT_FALSE(abk::is_mapping_valid(map));
+    }
+}
+
 TEST(PlanewaveParallelMappingTest, BufferCoversCoefficientLayout) {
     const abk::PlanewaveParallelMapping map = make_mapping();
     const std::size_t nb = 2;

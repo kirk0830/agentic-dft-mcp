@@ -14,9 +14,6 @@ bool is_mapping_valid(const PlanewaveParallelMapping& map) noexcept {
         return map.ngmax == 0 && map.g_miller_index.empty() && map.g_index_glb.empty() &&
                map.g_index_fft.empty() && map.g_index_grid.empty();
     }
-    if (map.ngmax == 0) {
-        return false;
-    }
     const std::size_t row = map.nk * map.ngmax;
     if (map.g_miller_index.size() != row * 3 || map.g_index_glb.size() != row ||
         map.g_index_fft.size() != row || map.g_index_grid.size() != row) {
