@@ -516,3 +516,20 @@ if(ABK_HAS_MPI)
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
     TIMEOUT 300)
 endif()
+
+# 双布局装配（parent_stick / 逐 k 本地四表 / fullmesh 四表）：离散索引对 numpy golden。
+abk_add_unit_test(planewave_layout_test)
+target_compile_definitions(planewave_layout_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：覆盖零棒 rank、零行 rank 与 nrank>nz 的装配/内核门分层。
+  add_test(NAME planewave_layout_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:planewave_layout_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(planewave_layout_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 300)
+  set_tests_properties(planewave_layout_test_mpi2 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 300)
+endif()
