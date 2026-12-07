@@ -28,6 +28,10 @@ abk_add_unit_test(partition_scheme_test)
 target_compile_definitions(partition_scheme_test PRIVATE
   ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
 abk_add_unit_test(planewave_mapping_test)
+# 全局逐 k 球枚举与并集棒表：离散集合对 Python 参考基准，含空球/触边/容量拒绝。
+abk_add_unit_test(planewave_union_test)
+target_compile_definitions(planewave_union_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
 abk_add_unit_test(fft_grid_rank_partition_test)
 abk_add_unit_test(communication_domain_test)
 abk_add_unit_test(comm_ops_test)

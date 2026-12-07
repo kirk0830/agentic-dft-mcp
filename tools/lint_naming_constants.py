@@ -42,6 +42,8 @@ CHECK_EXEMPT_STALE = "naming-exemption-stale"
 #: 补录记录：`slab`（wave-3/01）—— 与已收录的 slot/spin/step 同类的完整英文词，
 #: 是"实空间 z 向连续切片"的通用叫法；它不是缩写，故按本文档 §4 补进本表而非注册表。
 #: 若评审认为它应作为领域术语进注册表，则回退此行并在 abbreviations.md 登记。
+#: 补录记录：`per`（wave-3/16a-6a2）—— 已锁定的 `ng_per_k` 需要完整英文词 `per`
+#: （"每个 k 点的 G 数"），它不是缩写，故补进本表而非 abbreviations.md。
 PLAIN_SHORT_WORDS = frozenset(
     """
     all am an and any are area as at atom auto back bad band base be best body both
@@ -56,7 +58,7 @@ PLAIN_SHORT_WORDS = frozenset(
     tail take test text than that them then they this tie time to told tool trip true
     turn two type unit up upon us use used user very view wait want wave we well were
     what when will with word work year zero
-    flux six gap plus trap term sine
+    flux six gap plus trap term sine per
     """.split()
 )
 

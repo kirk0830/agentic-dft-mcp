@@ -39,6 +39,7 @@ add_library(abacus_kernel
   src/parallel/comm_ops.cpp
   src/parallel/fft_grid_rank_partition.cpp
   src/pw/planewave_parallel_mapping.cpp
+  src/pw/planewave_enumeration.cpp
   src/pw/hpsi.cpp
   src/fft/fft_transpose.cpp
   src/fft/fft_kernel.cpp
