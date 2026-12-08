@@ -589,3 +589,21 @@ if(ABK_HAS_MPI)
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
     TIMEOUT 300)
 endif()
+
+# ρ(r) 在 a3 生产 wave 并集布局下的消费验证（测试-only 验证卡）：density.py 串行参考（按 rank
+# 切 slab）与解析 oracle、跨分布电荷守恒全局归约、零行/零棒 rank 非零 ρ、ρ(G) 密度布局正变换桥、
+# poison scratch/尾哨兵/空带集、非法输入断言拒。
+abk_add_unit_test(rho_dual_layout_test)
+target_compile_definitions(rho_dual_layout_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  add_test(NAME rho_dual_layout_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:rho_dual_layout_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(rho_dual_layout_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 300)
+  set_tests_properties(rho_dual_layout_test_mpi2 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 300)
+endif()
