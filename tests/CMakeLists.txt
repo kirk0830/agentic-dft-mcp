@@ -665,3 +665,22 @@ if(ABK_HAS_MPI)
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
     TIMEOUT 300)
 endif()
+
+# 势组装 FFT-sum 核（wave-3/16a-6e）：密度 fullmesh 布局 + 既有 FFT plans，三势独立输入
+# （vh_g/vxc_grid/vloc_g 与 golden 同值）→ V(G) → V(r)；钉对 Python `_assemble_potential` +
+# `fft_g_to_grid` 的 golden（si_diamond / h_cubic / sparse_grid，P1/2/4）、零棒/零行 rank 集合
+# 语义、G=0 与真空锚点、毒化 scratch 尾哨兵、空球退化输入。
+abk_add_unit_test(potential_grid_test)
+target_compile_definitions(potential_grid_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  add_test(NAME potential_grid_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:potential_grid_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(potential_grid_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 300)
+  set_tests_properties(potential_grid_test_mpi2 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 300)
+endif()

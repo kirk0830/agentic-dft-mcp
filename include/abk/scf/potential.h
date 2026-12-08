@@ -2,8 +2,14 @@
 
 #include <complex>
 #include <cstddef>
+#include <cstdint>
+#include <fftw3.h>
 #include <span>
 
+#include "abk/core/buffer.h"
+#include "abk/fft/fft_kernel.h"
+#include "abk/parallel/communication_domain.h"
+#include "abk/parallel/fft_grid_rank_partition.h"
 #include "abk/pw/planewave_parallel_mapping.h"
 
 // ADR-0013 分层的 scf 层（SCF 哈密顿量的对角场）：本头装**三个 elementwise 内核**，
@@ -337,5 +343,47 @@ void calc_vloc(std::span<const double> g_squared,
                std::span<double> radial_sum, std::span<double> form_factor,
                std::span<double> short_range, std::span<double> integrand,
                std::span<std::complex<double>> vloc_g);
+
+// 三势独立注入后的网格级组装：V(r) = npt·ifftn( vh(G) + fftn(vxc(r))/npt + v_loc(G) )
+// （镜像 Python `_assemble_potential` + hpsi 内部 `fft_g_to_grid`）。归一化逐字沿用 fft 核：
+// 正变换 `/npt`、逆变换 `·npt`，两次相消口径与 hpsi/rho 同一套。
+//
+// 为什么在 scf 层且只做组装：三势（Hartree / XC / 局域赝势）由既有独立注入核
+// calc_vhartree / calc_exc_vxc_pz / calc_vloc 各自算好传入（ADR-0015 注入粒度保留），调用方
+// 编排顺序调用并注入；本核只补齐「三势 → V(r)」这两步分布数组上的网格级数值（vxc 正 FFT +
+// G 空间求和 + 逆 FFT），Python 绕过 MPI 无法在不 gather 大数组下完成（ADR-0036）。
+//
+// 布局：密度 fullmesh（ADR-0035，`map.nk==1`，`ng`/`npt_loc` 都是本 rank 的密度球/slab 长度，
+// 非波函数逐 k 球）。两次 FFT 共享同一组 caller-prealloc FFT scratch/plans（顺序调用）。
+// G=0 由上游钉死：vh_g[0] == 0（calc_vhartree 中性化）、vloc_g[0] 保留有限常数；本核只逐元
+// 求和（左结合 `(vh + vxc) + vloc`，与 Python `vh_g + fft(vxc) + vloc_g` 同序），不另做特殊处理。
+//
+// 参数：
+//   cd/part/map/ngrid_x/y/z/stick_columns  FFT 核的分布上下文（见 fft_kernel.h，单带单 k）。
+//   vh_g        输入 [ng] complex128（Hartree，G 空间，calc_vhartree 产，G=0 已置零）。
+//   vxc_grid    输入 [npt_loc] double（Hartree，实空间，calc_exc_vxc_pz 产，真空点已为 0）。
+//   vloc_g      输入 [ng] complex128（Hartree，G 空间，calc_vloc 产，G=0 保留有限常数）。
+//   potential_grid  输出 [npt_loc] complex128：V(r)，喂 C++ hpsi（虚部只含舍入，同 hpsi 口径）。
+//   vxc_complex scratch [npt_loc]：vxc 实→复暂存（正 FFT 输入口径）。
+//   vxc_g       scratch [ng]：正 FFT 输出，随后**原位累加**成 V(G)（省一块 scratch，ADR-0019）。
+//               调用返回后它持有 V(G)，供调用方/测试对照中间量。
+//   slab_work/stick_work/send_buf/recv_buf/plans  两次 FFT 共享（make_fft_plans 建的那组）。
+//
+// 不变量（debug 断言）：vh_g/vloc_g/vxc_g 同长 ng；vxc_grid/vxc_complex/potential_grid 同长
+// npt_loc；形状/契约守卫全在这里断言，无错误通道（void，同本头其它字段核）。
+// 集合语义：`cd` 域内所有 rank 一起调，两次 FFT 各一次 alltoallv，零棒/零行 rank 照常进；
+// npt_loc==0 / ng==0 空输入安全。热路径零分配（全部 scratch caller-owned）。
+void calc_potential_grid(
+    const CommunicationDomain& cd, const FftGridRankPartition& part,
+    const PlanewaveParallelMapping& map, std::size_t ngrid_x, std::size_t ngrid_y,
+    std::size_t ngrid_z, std::span<const std::int32_t> stick_columns,
+    std::span<const std::complex<double>> vh_g,
+    std::span<const double> vxc_grid,
+    std::span<const std::complex<double>> vloc_g,
+    std::span<std::complex<double>> potential_grid,
+    std::span<std::complex<double>> vxc_complex, std::span<std::complex<double>> vxc_g,
+    Buffer<std::complex<double>>& slab_work, Buffer<std::complex<double>>& stick_work,
+    Buffer<std::complex<double>>& send_buf, Buffer<std::complex<double>>& recv_buf,
+    const Buffer<fftw_plan>& plans);
 
 } // namespace abk

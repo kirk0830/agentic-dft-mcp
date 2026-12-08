@@ -566,4 +566,47 @@ void calc_vloc(std::span<const double> g_squared,
     }
 }
 
+void calc_potential_grid(
+    const CommunicationDomain& cd, const FftGridRankPartition& part,
+    const PlanewaveParallelMapping& map, std::size_t ngrid_x, std::size_t ngrid_y,
+    std::size_t ngrid_z, std::span<const std::int32_t> stick_columns,
+    std::span<const std::complex<double>> vh_g, std::span<const double> vxc_grid,
+    std::span<const std::complex<double>> vloc_g,
+    std::span<std::complex<double>> potential_grid,
+    std::span<std::complex<double>> vxc_complex, std::span<std::complex<double>> vxc_g,
+    Buffer<std::complex<double>>& slab_work, Buffer<std::complex<double>>& stick_work,
+    Buffer<std::complex<double>>& send_buf, Buffer<std::complex<double>>& recv_buf,
+    const Buffer<fftw_plan>& plans) {
+    // 形状守卫（尺寸不符是 caller 程序错误；本头字段核同约定，void 无错误通道）。
+    const std::size_t npt_loc = potential_grid.size();
+    const std::size_t ng = vxc_g.size();
+    assert(vxc_grid.size() == npt_loc && "vxc_grid 须与 potential_grid 同长 [npt_loc]");
+    assert(vxc_complex.size() == npt_loc && "vxc_complex scratch 须为 [npt_loc]");
+    assert(vh_g.size() == ng && "vh_g 须与 vxc_g 同长 [ng]");
+    assert(vloc_g.size() == ng && "vloc_g 须与 vxc_g 同长 [ng]");
+    assert(ng == map.nk * map.ngmax && "vxc_g 须为密度本地 G 数 [nk*ngmax]（不许超出契约长度）");
+
+    // ① 实值 vxc(r) → 复数场（fft_grid_to_g 的输入口径；虚部恒 0）。
+    for (std::size_t index = 0; index < npt_loc; ++index) {
+        vxc_complex[index] = std::complex<double>(vxc_grid[index], 0.0);
+    }
+
+    // ② 正 FFT：vxc_g = fftn(vxc(r))/npt（G 空间）。
+    fft_grid_to_g(cd, part, map, ngrid_x, ngrid_y, ngrid_z, stick_columns,
+                  std::span<const std::complex<double>>(vxc_complex.data(), vxc_complex.size()),
+                  vxc_g, slab_work, stick_work, send_buf, recv_buf, plans);
+
+    // ③ G 空间三势求和，原位写回 vxc_g（→ V(G)，省一块 scratch）。求和序左结合
+    //    (vh + vxc) + vloc，与 Python `vh_g + fft_grid_to_g(vxc) + vloc_g` 的求值结合一致。
+    //    G=0 由上游钉死（vh[0]=0、vloc[0] 有限），本核不另做特殊处理。
+    for (std::size_t index = 0; index < ng; ++index) {
+        vxc_g[index] = (vh_g[index] + vxc_g[index]) + vloc_g[index];
+    }
+
+    // ④ 逆 FFT → V(r) = npt·ifftn(V(G))（与第一步共享同一组 plan/scratch，顺序使用）。
+    fft_g_to_grid(cd, part, map, ngrid_x, ngrid_y, ngrid_z, stick_columns,
+                  std::span<const std::complex<double>>(vxc_g.data(), vxc_g.size()), potential_grid,
+                  slab_work, stick_work, send_buf, recv_buf, plans);
+}
+
 } // namespace abk
