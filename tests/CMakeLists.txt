@@ -646,3 +646,22 @@ if(ABK_HAS_MPI)
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
     TIMEOUT 300)
 endif()
+
+# hpsi→DavidsonApplier 适配桥（wave-3/16a-6f）：a3 映射 + a5 kinetic + calc_kb_factorization
+# 真实多投影子 P/C + 真实 FFT plans 建 PW 上下文；钉适配器与直接顶层 hpsi 逐位相等、桥+既有
+# davidson 端到端对 numpy 稠密 golden（h_cubic H l=[0,0,1] / si_diamond / tri_sparse）、零行/
+# 零棒 rank 集合语义、批行数变化紧凑、毒化 scratch 尾哨兵与空带/空球守卫。
+abk_add_unit_test(matrixfree_test)
+target_compile_definitions(matrixfree_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  add_test(NAME matrixfree_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:matrixfree_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(matrixfree_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 300)
+  set_tests_properties(matrixfree_test_mpi2 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 300)
+endif()

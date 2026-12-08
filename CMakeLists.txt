@@ -54,6 +54,7 @@ add_library(abacus_kernel
   src/scf/dense_matrix.cpp
   src/scf/rayleigh_ritz.cpp
   src/scf/davidson.cpp
+  src/scf/matrixfree.cpp
   src/scf/stress.cpp
   src/scf/stress_gga.cpp
   src/scf/stress_gga_spin.cpp
