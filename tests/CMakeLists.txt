@@ -223,6 +223,25 @@ if(ABK_HAS_MPI)
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
 endif()
 
+# Hψ / KB 在波函数并集布局下的消费验证（测试-only，wave-3/16a-6a7）：a3 逐 k 本地 map + a4 setup +
+# a5 G+k/kinetic + calc_kb_factorization 产真实多投影子 P/C，钉三项/顶层对既有 hpsi golden、KB 同行序
+# 与行序敏感度、G+k=0 精确零列、零行/零棒 rank 集合参与、poison scratch/尾哨兵/nband==0 与短 scratch 拒绝。
+abk_add_unit_test(hpsi_dual_layout_test)
+target_compile_definitions(hpsi_dual_layout_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：覆盖零行/零棒 rank 的逐带集合与 becp 全归约；集合调用须有限超时。
+  add_test(NAME hpsi_dual_layout_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:hpsi_dual_layout_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(hpsi_dual_layout_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 300)
+  set_tests_properties(hpsi_dual_layout_test_mpi2 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 300)
+endif()
+
 # 广义厄米本征原语（diagonalize，LAPACK zhegv/zheev 薄封装；ADR-0023 禁 ng×ng、ADR-0019
 # 工作区调用方预分配）：含对 Python `abk.scf.linear_algebra.diagonalize` 的基准对照（evals 逐元素
 # + 相位/简并无关判据：逐列残差、evecs† S evecs = I、简并子空间投影器）、正定护栏、形状守卫、
