@@ -590,6 +590,27 @@ if(ABK_HAS_MPI)
     TIMEOUT 300)
 endif()
 
+# FFTW threads 使能（wave-3/16a-7-T1）：init_fft_threads / cleanup_fft_threads 只配置全局 planner。
+# 钉 nthreads=1 与串行规划逐位相同（零 golden churn 的代数依据）、nthreads>1 在既有 GOLDEN_TOL 内、
+# 配置只对其后创建的 plan 生效（fftw_planner_nthreads + work-loop 回调双观测）、非法 nthreads 拒绝、
+# destroy 后 cleanup 不崩、既有 FFT golden 与生成器逐字节不变（摘要门）。
+abk_add_unit_test(fft_threads_test)
+target_compile_definitions(fft_threads_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data"
+  ABK_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：MPI 进程隔离下各 rank 独立配置 planner（nrank ≤ nz 的 1 层 z 切分）。
+  add_test(NAME fft_threads_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:fft_threads_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(fft_threads_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 300)
+  set_tests_properties(fft_threads_test_mpi2 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 300)
+endif()
+
 # ρ(r) 在 a3 生产 wave 并集布局下的消费验证（测试-only 验证卡）：density.py 串行参考（按 rank
 # 切 slab）与解析 oracle、跨分布电荷守恒全局归约、零行/零棒 rank 非零 ρ、ρ(G) 密度布局正变换桥、
 # poison scratch/尾哨兵/空带集、非法输入断言拒。

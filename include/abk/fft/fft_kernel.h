@@ -50,7 +50,8 @@
 //     热路径**零每次大数组分配**。
 //   - plan 与它建在其上的两个工作缓冲**地址绑定**（FFTW 把数组地址烘进 plan）：同一份
 //     plans 必须配同一对 slab_work/stick_work。换缓冲须重新 make_fft_plans。
-//   - FFTW 单线程/rank（plan 创建非线程安全，MPI 进程隔离使其安全；OMP 后置）。
+//   - FFTW 线程数由 init_fft_threads 在 setup 期串行配置（全局 planner；plan 创建本身非线程安全），
+//     配置后创建的 plan 执行期多线程；MPI 进程隔离使各 rank 各自配置互不干扰。
 
 namespace abk {
 

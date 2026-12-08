@@ -44,6 +44,7 @@ add_library(abacus_kernel
   src/pw/hpsi.cpp
   src/fft/fft_transpose.cpp
   src/fft/fft_kernel.cpp
+  src/fft/fft_threads.cpp
   src/scf/rho.cpp
   src/scf/potential.cpp
   src/scf/gga.cpp
@@ -74,6 +75,7 @@ endif()
 
 target_link_libraries(abacus_kernel PUBLIC
   FFTW3::fftw3
+  FFTW3::fftw3_threads
   OpenBLAS::OpenBLAS
   LAPACK::LAPACK
   libxc::libxc)
