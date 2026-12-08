@@ -78,7 +78,7 @@ void make_fft_plans(std::size_t ngrid_x, std::size_t ngrid_y, std::size_t ngrid_
                     Buffer<std::complex<double>>& slab_work,
                     Buffer<std::complex<double>>& stick_work, Buffer<fftw_plan>& plans);
 
-// 释放 6 个槽位里的 plan（fftw_destroy_plan）并置空；可安全重复调用。
+// 释放 4 个槽位里的 plan（fftw_destroy_plan）并置空；可安全重复调用。
 void destroy_fft_plans(Buffer<fftw_plan>& plans) noexcept;
 
 // 转置 scratch 最小长度：两向复用，max(ns_total·nplane_local,ns_local·ngrid_z)。
@@ -122,7 +122,7 @@ void fft_grid_to_g(const CommunicationDomain& cd, const FftGridRankPartition& pa
 
 // 倒空间系数 → 实空间网格场，field_r = npt·ifftn(field_G)（单带单 k；fft_grid_to_g 的逆）。
 //
-// 与正向只差数据方向与 plan 槽位（逆向 3..5）：参数逐项同义。field_g 的球内系数按 T003
+// 与正向只差数据方向与 plan 槽位（逆向 2..3）：参数逐项同义。field_g 的球内系数按 T003
 // g_index_fft 散射进 stick 缓冲，**球外系数补 0**（基组约定），故输出含全部格点。
 // 归一化：三次 FFTW_BACKWARD 无归一即 npt·ifftn，**不再乘 npt**（Python 参考逐字一致）。
 void fft_g_to_grid(const CommunicationDomain& cd, const FftGridRankPartition& part,

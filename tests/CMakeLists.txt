@@ -533,3 +533,22 @@ if(ABK_HAS_MPI)
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
     TIMEOUT 300)
 endif()
+
+# 两布局 FFT plans/工作区生命周期契约（caller-owned setup，无 FFT 数值消费）：只读 6a3 golden
+# 构造 wave/density 两划分，钉共享 slab + 两 stick + 两套 plans + 一对 scratch、槽位互异/零棒槽位、
+# 重入与幂等 destroy、跨 k 换 map 不重建、尺寸断言拒绝（单进程 death test）与预算公式。
+abk_add_unit_test(fft_setup_lifecycle_test)
+target_compile_definitions(fft_setup_lifecycle_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：覆盖 tiny_gamma 的零棒 rank 与跨 rank 空行 k；集合调用须有限超时。
+  add_test(NAME fft_setup_lifecycle_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:fft_setup_lifecycle_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(fft_setup_lifecycle_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 300)
+  set_tests_properties(fft_setup_lifecycle_test_mpi2 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 300)
+endif()
