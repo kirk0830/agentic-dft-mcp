@@ -105,6 +105,51 @@ void calc_g_squared_kinetic(const PlanewaveParallelMapping& map,
     }
 }
 
+void calc_k_shifted_kinetic(const PlanewaveParallelMapping& map,
+                            std::span<const double, 9> reciprocal_lattice,
+                            std::span<const double> k_cart, std::span<double> g_shifted,
+                            std::span<double> g_squared, std::span<double> kinetic) {
+    const std::size_t entry_count = map.nk * map.ngmax;
+    assert(g_shifted.size() == entry_count * 3 && "g_shifted 须为 [nk*ngmax*3]");
+    assert(g_squared.size() == entry_count && "g_squared 须为 [nk*ngmax]");
+    assert(kinetic.size() == entry_count && "kinetic 须为 [nk*ngmax]");
+    assert(map.g_miller_index.size() == entry_count * 3 && "Miller 指标表须覆盖 [nk*ngmax*3]");
+    assert(map.ng_per_k.size() == map.nk && "每 k 计数须与 nk 一致");
+    assert(k_cart.size() == map.nk * 3 && "k_cart 须为 [nk*3]");
+
+    for (std::size_t ik = 0; ik < map.nk; ++ik) {
+        const std::size_t row = pw_row_offset(map, ik);
+        const std::size_t ng = map.ng_per_k[ik];
+        const double* k_vector = k_cart.data() + ik * 3;
+        for (std::size_t ig = 0; ig < map.ngmax; ++ig) {
+            const std::size_t position = row + ig;
+            double* shifted = g_shifted.data() + position * 3;
+            if (ig >= ng) {
+                // 尾部 padding 不携带物理量：显式置零（与 calc_g_squared_kinetic 同约定）。
+                shifted[0] = 0.0;
+                shifted[1] = 0.0;
+                shifted[2] = 0.0;
+                g_squared[position] = 0.0;
+                kinetic[position] = 0.0;
+                continue;
+            }
+            const std::int32_t* miller = map.g_miller_index.data() + position * 3;
+            // (G+k)[a] = Σ_i M_i · b_i[a] + k[a]：reciprocal_lattice 行主序，第 i 行是 b_i。
+            for (std::size_t component = 0; component < 3; ++component) {
+                shifted[component] =
+                    static_cast<double>(miller[0]) * reciprocal_lattice[component] +
+                    static_cast<double>(miller[1]) * reciprocal_lattice[3 + component] +
+                    static_cast<double>(miller[2]) * reciprocal_lattice[6 + component] +
+                    k_vector[component];
+            }
+            const double squared =
+                shifted[0] * shifted[0] + shifted[1] * shifted[1] + shifted[2] * shifted[2];
+            g_squared[position] = squared;
+            kinetic[position] = 0.5 * squared;
+        }
+    }
+}
+
 void calc_vhartree(std::span<const std::complex<double>> rho_g, std::span<const double> g_squared,
                    std::span<std::complex<double>> vh_g) {
     assert(g_squared.size() == rho_g.size() && "g_squared 须与 rho_g 同长");

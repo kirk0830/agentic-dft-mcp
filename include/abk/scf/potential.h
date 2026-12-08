@@ -75,6 +75,12 @@ void calc_g_squared_kinetic(const PlanewaveParallelMapping& map,
                             std::span<const double, 9> reciprocal_lattice, std::span<double> g_cart,
                             std::span<double> g_squared, std::span<double> kinetic);
 
+// 同一动能对角的 k 偏移推广：逐 k 产出 G+k / |G+k|² / 动能（k_cart 为 0 时与上式一致）。
+void calc_k_shifted_kinetic(const PlanewaveParallelMapping& map,
+                            std::span<const double, 9> reciprocal_lattice,
+                            std::span<const double> k_cart, std::span<double> g_shifted,
+                            std::span<double> g_squared, std::span<double> kinetic);
+
 // Hartree 势的倒空间值（G 空间逐系数、无通信无 FFT）：
 //   g_squared > 0 → vh(G) = 4π·ρ(G)/|G|²
 //   g_squared <= 0 → vh(G) = 0
