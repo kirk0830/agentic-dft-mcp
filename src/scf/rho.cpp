@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <numbers>
 
 #include "abk/fft/fft_kernel.h"
 #include "abk/scf/bessel.h"
@@ -72,6 +73,32 @@ void calc_rho_from_atomic(std::span<const double> g_norm,
     for (std::size_t i = 0; i < npt; ++i) {
         rho_g[i] = radial_sum[i] * structure_factor[i] * inverse_volume;
     }
+}
+
+void calc_rho_from_core(std::span<const double> g_norm,
+                        std::span<const std::complex<double>> structure_factor,
+                        std::span<const double> grid_radius, std::span<const double> grid_weights,
+                        std::span<const double> core_radial, double volume,
+                        std::span<double> radial_density, std::span<double> integrand,
+                        std::span<double> radial_sum, std::span<std::complex<double>> rho_g) {
+    const std::size_t npt = g_norm.size();
+    const std::size_t nmesh = grid_radius.size();
+    assert(volume > 0.0 && "体积必须为正（ρ 标注 Bohr⁻³）");
+    assert(structure_factor.size() == npt && "structure_factor 须与 g_norm 同长（npt）");
+    assert(radial_sum.size() == npt && "radial_sum scratch 须为 npt");
+    assert(rho_g.size() == npt && "rho_g 输出须为 npt");
+    assert(grid_weights.size() == nmesh && "grid_weights 须与 grid_radius 同长（nmesh）");
+    assert(core_radial.size() == nmesh && "core_radial 须与 grid_radius 同长（nmesh）");
+    assert(radial_density.size() == nmesh && "radial_density scratch 须为 nmesh");
+    assert(integrand.size() == nmesh && "integrand scratch 须为 nmesh");
+
+    // 体密度 ρ_c → PP_RHOATOM 约定 4πr²ρ（不归一化：N_eff 是赝势设计值）。
+    constexpr double RADIAL_MEASURE = 4.0 * std::numbers::pi;
+    for (std::size_t k = 0; k < nmesh; ++k) {
+        radial_density[k] = RADIAL_MEASURE * grid_radius[k] * grid_radius[k] * core_radial[k];
+    }
+    calc_rho_from_atomic(g_norm, structure_factor, grid_radius, grid_weights, radial_density,
+                         volume, integrand, radial_sum, rho_g);
 }
 
 } // namespace abk

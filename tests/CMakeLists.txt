@@ -626,3 +626,23 @@ if(ABK_HAS_MPI)
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
     TIMEOUT 300)
 endif()
+
+# 原子芯密度装配核（calc_rho_from_core，4πr²·ρ_c 预乘后委托 calc_rho_from_atomic）：对 Python
+# calc_rho_from_core 的基准对照（tests/data/rho_core，真实有芯 Si UPF 的 PP_NLCC 体密度 + 金刚石）、
+# G=0 芯电荷=原始 N_eff·natom（**不归一化**硬门）、4πr² 预乘逐点 + 独立解析径向 oracle、同构委托
+# 6b、/Ω 恰一次与负相位、scratch poison/尾哨兵/零分配、无芯退化全零、空输入与尺寸断言拒。基准内容
+# 与 rank 数无关（内核无 comm，各 rank 复制独立）。
+abk_add_unit_test(rho_core_test)
+target_compile_definitions(rho_core_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  add_test(NAME rho_core_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:rho_core_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(rho_core_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 300)
+  set_tests_properties(rho_core_test_mpi2 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 300)
+endif()

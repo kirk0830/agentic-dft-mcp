@@ -94,4 +94,33 @@ void calc_rho_from_atomic(std::span<const double> g_norm,
                           std::span<double> integrand, std::span<double> radial_sum,
                           std::span<std::complex<double>> rho_g);
 
+// NLCC 芯密度叠加的**倒空间**电荷密度 ρ_core(G)（单物种；只进 XC，不进 Hartree/电子数），
+// 对应 Python 参考 `python/abk/scf/density.py::calc_rho_from_core`。**6b 的薄包装**：
+//
+//   radial_density = 4π·r²·core_radial   （体密度 ρ_c → PP_RHOATOM 的 4πr²ρ 径向密度）
+//   ρ_core(G)      = calc_rho_from_atomic(g_norm, S, grid_radius, grid_weights, radial_density, Ω)
+//                  = radial_sum(G)·S(G)/Ω
+//
+// 输入：g_norm[npt] |G|（Bohr⁻¹）、structure_factor[npt] S(G)（calc_structure_factor 的负相位
+// 输出）、grid_radius/grid_weights[nmesh] UPF 径向网格 r 与积分权重 rab（Bohr）、
+// core_radial[nmesh] UPF 的 **PP_NLCC 体密度 ρ_c（Bohr⁻³，不含 4πr²；nlcc=None 时调用方不得
+// 调用本核）**、volume Ω（Bohr³，> 0）。
+// 输出：rho_g[npt] complex128（Bohr⁻³）。**不归一化**：4π∫r²ρ_c dr（有效部分芯电荷 N_eff，Si TM
+// 约 1.6976，不是 z_valence）是赝势设计值，缩放会改 XC 泛函的输入密度。G=0 无特殊处理：
+// ρ_core(0)=N_eff·natom/Ω 自然涌现。
+// 4πr² 预乘在本核（Python 侧只交原始体密度）：radial_density[k]=4π·grid_radius[k]²·core_radial[k]。
+// scratch：radial_density[nmesh]、integrand[nmesh]、radial_sum[npt] 全由调用方预分配并跨调用
+// 复用，内核零堆分配（委托 calc_rho_from_atomic）。**无 comm 参数**：各 rank 只算自己的 G 行
+// （含 npt==0 / nmesh==0 的退化情形）。逐物种求和 / fft_g_to_grid / ρ_core 只进 XC 的注入口径
+// 属驱动层，不在本核。
+//
+// 不变量（debug 断言）：g_norm/structure_factor/radial_sum/rho_g 同长；grid_radius/
+// grid_weights/core_radial/radial_density/integrand 同长；volume > 0。
+void calc_rho_from_core(std::span<const double> g_norm,
+                        std::span<const std::complex<double>> structure_factor,
+                        std::span<const double> grid_radius, std::span<const double> grid_weights,
+                        std::span<const double> core_radial, double volume,
+                        std::span<double> radial_density, std::span<double> integrand,
+                        std::span<double> radial_sum, std::span<std::complex<double>> rho_g);
+
 } // namespace abk
