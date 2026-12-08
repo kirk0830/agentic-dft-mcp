@@ -5,6 +5,7 @@
 #include <cmath>
 
 #include "abk/fft/fft_kernel.h"
+#include "abk/scf/bessel.h"
 
 namespace abk {
 
@@ -43,6 +44,33 @@ void calc_rho_from_wfc(const CommunicationDomain& cd, const FftGridRankPartition
         for (std::size_t index = 0; index < npt_loc; ++index) {
             rho[index] += weight * std::norm(psi[index]);
         }
+    }
+}
+
+void calc_rho_from_atomic(std::span<const double> g_norm,
+                          std::span<const std::complex<double>> structure_factor,
+                          std::span<const double> grid_radius, std::span<const double> grid_weights,
+                          std::span<const double> rhoatom, double volume,
+                          std::span<double> integrand, std::span<double> radial_sum,
+                          std::span<std::complex<double>> rho_g) {
+    const std::size_t npt = g_norm.size();
+    const std::size_t nmesh = grid_radius.size();
+    assert(volume > 0.0 && "体积必须为正（ρ 标注 Bohr⁻³）");
+    assert(structure_factor.size() == npt && "structure_factor 须与 g_norm 同长（npt）");
+    assert(radial_sum.size() == npt && "radial_sum scratch 须为 npt");
+    assert(rho_g.size() == npt && "rho_g 输出须为 npt");
+    assert(grid_weights.size() == nmesh && "grid_weights 须与 grid_radius 同长（nmesh）");
+    assert(rhoatom.size() == nmesh && "rhoatom 须与 grid_radius 同长（nmesh）");
+    assert(integrand.size() == nmesh && "integrand scratch 须为 nmesh");
+
+    // UPF 的 rab 积分权重折入 integrand（bessel 变换本身不做任何归一化）。
+    for (std::size_t k = 0; k < nmesh; ++k) {
+        integrand[k] = rhoatom[k] * grid_weights[k];
+    }
+    calc_radial_bessel_transform(integrand, grid_radius, 0, g_norm, radial_sum);
+    const double inverse_volume = 1.0 / volume;
+    for (std::size_t i = 0; i < npt; ++i) {
+        rho_g[i] = radial_sum[i] * structure_factor[i] * inverse_volume;
     }
 }
 

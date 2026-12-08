@@ -607,3 +607,22 @@ if(ABK_HAS_MPI)
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
     TIMEOUT 300)
 endif()
+
+# 原子价密度播种核（calc_rho_from_atomic，(1/Ω)·Σ rhoatom·rab·j₀·S）：含对 Python
+# calc_rho_from_atomic 的基准对照（tests/data/rho_atomic，真实 Si/H UPF 的 PP_RHOATOM + 金刚石/
+# 简立方）、G=0 电荷归一化、独立解析径向 oracle、/Ω 恰一次与负相位、scratch poison/尾哨兵、
+# 自旋加权 S 复用、空输入与尺寸断言拒。基准内容与 rank 数无关（内核无 comm，各 rank 复制独立）。
+abk_add_unit_test(rho_atomic_test)
+target_compile_definitions(rho_atomic_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  add_test(NAME rho_atomic_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:rho_atomic_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(rho_atomic_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 300)
+  set_tests_properties(rho_atomic_test_mpi2 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 300)
+endif()

@@ -70,4 +70,28 @@ void calc_rho_from_wfc(const CommunicationDomain& cd, const FftGridRankPartition
                        Buffer<std::complex<double>>& send_buf,
                        Buffer<std::complex<double>>& recv_buf, const Buffer<fftw_plan>& plans);
 
+// 原子赝密度叠加的**倒空间**价电子密度（单物种 SCF 初始猜测），对应 Python 参考
+// `python/abk/scf/density.py::calc_rho_from_atomic`：
+//
+//   ρ(G) = radial_sum(G) · S(G) / Ω，radial_sum(G) = Σ_k rhoatom_k·grid_weights_k·j₀(G·r_k)
+//
+// 输入：g_norm[npt] |G|（Bohr⁻¹）、structure_factor[npt] S(G)（calc_structure_factor 的负相位
+// 输出）、grid_radius/grid_weights[nmesh] UPF 径向网格 r 与积分权重 rab（Bohr）、
+// rhoatom[nmesh] UPF 的 4πr²ρ（Bohr⁻¹）、volume Ω（Bohr³，>0）。
+// 输出：rho_g[npt] complex128（Bohr⁻³）。G=0 无特殊处理：j₀(0)=1、radial_sum(0)=z_valence、
+// S(0)=natom ⇒ ρ(0)=z_valence·natom/Ω 自然涌现。
+// scratch：integrand[nmesh]（权重折入的被积函数）与 radial_sum[npt] 全由调用方预分配并跨调用
+// 复用，内核零堆分配；径向变换是 calc_radial_bessel_transform(l=0) 的逐 q O(1) 求和（禁物化
+// (npt, nmesh) 稠密 j₀ 表）。**无 comm 参数**：各 rank 只算自己的 G 行（含 npt==0 / nmesh==0
+// 的退化情形）。逐物种求和与 fft_g_to_grid 属驱动层，不在本核。
+//
+// 不变量（debug 断言）：g_norm/structure_factor/radial_sum/rho_g 同长；grid_radius/
+// grid_weights/rhoatom/integrand 同长；volume > 0。
+void calc_rho_from_atomic(std::span<const double> g_norm,
+                          std::span<const std::complex<double>> structure_factor,
+                          std::span<const double> grid_radius, std::span<const double> grid_weights,
+                          std::span<const double> rhoatom, double volume,
+                          std::span<double> integrand, std::span<double> radial_sum,
+                          std::span<std::complex<double>> rho_g);
+
 } // namespace abk
