@@ -552,3 +552,21 @@ if(ABK_HAS_MPI)
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
     TIMEOUT 300)
 endif()
+
+# 两布局 FFT 数值消费（测试-only 验证卡）：wave 并集 + density fullmesh 往返（poison scratch/哨兵）、
+# 解析 DFT oracle、旧 fft_kernel nk=1 golden 交叉、跨布局同网格下标一致、P1↔P2/P4、
+# 密度 balanced↔inherit 等价、零棒/零行 rank 非零本地场、plans/ns_local 不匹配断言拒绝。
+abk_add_unit_test(fft_dual_layout_test)
+target_compile_definitions(fft_dual_layout_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  add_test(NAME fft_dual_layout_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:fft_dual_layout_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(fft_dual_layout_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 300)
+  set_tests_properties(fft_dual_layout_test_mpi2 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 300)
+endif()
