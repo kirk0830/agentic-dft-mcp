@@ -101,14 +101,14 @@
 ## 6. 异构与混合编程【已定】
 - 【已定】实施顺序：CPU MPI 优先，GPU 按热点后置（ADR-0012，修订 ADR-0005 sequencing）。
 - 【已定】增量顺序（ADR-0017，修订 0012 sequencing）：Python-first 流程 → C++ kernels（无营养留
-  Python、开放 ML 注入）→ OpenMP/MPI → CUDA → 流程下沉 C++ face；避免不必要封装/抽象。
+  Python、开放 ML 注入）→ OpenMP/MPI → CUDA → 流程下沉 C++ face〔**2026-12-09 精确化（ADR-0036/0034 增补 + ADR-0039 F-ORCH）：step6「C++ face」语义 = 热点核 binding + 驻留双轨 + 原语暴露供 agent 逐轮编排，非 C++ run_scf 全驱动；run_scf 降级 Python 参考/oracle，产品入口是原语 tool + agent 编排**〕；避免不必要封装/抽象。
 - 【已定】自研薄抽象，不引入 Kokkos/SYCL 重框架（ADR-0005）；容器/布局第一天 GPU-friendly
   （连续、G-fastest、pinned-ready、显式驻留），GPU 后置 = 加速非返工。
 - 【已定】混合层级：MPI（k 点 / 能带 / 实空间分组）+ OpenMP（主机线程）+ CUDA（设备，后置）。
 - 【已定】XC libxc（主机）；FFT FFTW（主机，主路径）/ cuFFT（设备，后置）；host↔device 显式同步。
 - 【已定】线代自研薄层 + OpenBLAS/LAPACK（主路径）/ cuBLAS/cuSOLVER（后置）（ADR-0007）。
 - 【已定】HPC 设计原则（用户提醒）：学习 legacy 可取 HPC 设计（内存连续、布局、plan 复用、批量）；
-  但 **kernel launch overhead 是性能大头** → 前期设计融合/批量/减少 launch（fusion-friendly 接口、
+  但 **kernel launch overhead 是性能大头** → 前期设计融合/批量/减少 launch（fusion-friendly 接口〔**F-MIX（ADR-0038 增补，2026-12-09）：数值 fusion 须经用户批，禁未经允许；非热点数值留 Python 编排层，C++ 只热点核 + RAII 内存。GPU kernel fusion 届时须批（cpu-gpu-coordination:31 同）；ADR-0019:26/58 已把 fusion 降为独立实验**〕、
   连续布局），后期 profiling 优化（"一半前期设计、一半后期高性能"）。
 - 显存预算：8 GB 上限，容器设计须支持分块与流式处理；禁止无界缓存。
 
