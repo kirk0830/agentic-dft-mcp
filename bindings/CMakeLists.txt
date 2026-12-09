@@ -22,13 +22,16 @@ if(NOT pybind11_DIR AND DEFINED ENV{CONDA_PREFIX}
 endif()
 find_package(pybind11 CONFIG REQUIRED)
 
-# 一个扩展模块、四个 layer 各一个 TU（与 src/<layer>/ 同构）。
+# 一个扩展模块、逐 layer 各一个 TU（与 src/<layer>/ 同构）；binding 层拆两 TU：
+# 类/生命周期/视图（binding_context.cpp）与 9 原语类方法（binding_kernels.cpp）。
 pybind11_add_module(_core
   module.cpp
   core.cpp
   geometry.cpp
   parallel.cpp
-  pw.cpp)
+  pw.cpp
+  binding_context.cpp
+  binding_kernels.cpp)
 target_link_libraries(_core PRIVATE abacus_kernel::abacus_kernel)
 target_include_directories(_core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_options(_core PRIVATE -Wall -Wextra -Wpedantic -Werror)

@@ -21,9 +21,12 @@ PYBIND11_MODULE(_core, scope) {
     py::module_ parallel = scope.def_submodule(
         "parallel", "并行层：T004 通讯域 / T005 FFT 网格划分 / T008 请求句柄。");
     py::module_ pw = scope.def_submodule("pw", "平面波索引映射：T003 每 k 点已枚举索引集。");
+    py::module_ binding = scope.def_submodule(
+        "binding", "驻留 scope 与热点核原语：T010 CpuCalculationContext（threads 轨）。");
 
     abk::binding::expose_core(core);
     abk::binding::expose_geometry(geometry);
     abk::binding::expose_parallel(parallel);
     abk::binding::expose_pw(pw);
+    abk::binding::expose_binding(binding);
 }

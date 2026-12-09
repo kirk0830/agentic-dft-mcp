@@ -1,0 +1,350 @@
+#include <complex>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "abk/binding/context_kernels.h"
+#include "abk/scf/dense_matrix.h"
+#include "abk/scf/linear_algebra.h"
+
+#include "bindings.h"
+#include "span_bridge.h"
+
+// T4（ADR-0039 D1-D5）：9 个热点核原语绑为 CpuCalculationContext 的类方法（名 = C++ 名去
+// `context_` 前缀）。本层只做三件事：O(1) 前置校验（Release/NDEBUG 下核内 assert 全失效）→
+// 零拷贝借用视图造参 → `py::gil_scoped_release` 后调既有包装。**无编排、无数值、无 fusion**：
+// 暖启动旁路 / psi_init 选择 / 残差护栏比较一律留 Python（context_kernels.h:13-17 已裁）。
+namespace py = pybind11;
+
+namespace abk::binding {
+namespace {
+
+using Complex = std::complex<double>;
+
+void require_ready(bool ready, const char* what) {
+    if (!ready) {
+        throw std::runtime_error(std::string(what) + " 所需的 prepare_* 尚未完成");
+    }
+}
+
+void require_k_point(const CpuCalculationContext& context, std::size_t ik, const char* what) {
+    require_ready(context.eigensolve_ready(), what);
+    require_ready(context.kb_ready(), what);
+    if (ik >= context.nk()) {
+        throw py::value_error(std::string(what) +
+                              " 的 ik 越界（nk = " + std::to_string(context.nk()) + "）");
+    }
+}
+
+std::size_t wave_count(const CpuCalculationContext& context, std::size_t ik) {
+    return context.map_wave(ik).ngmax;
+}
+
+std::size_t slab_count(const CpuCalculationContext& context) {
+    return context.nplane_local() * context.ngrid_x() * context.ngrid_y();
+}
+
+// 输入/输出缓冲不得别名（否则核读到已写坏的数据，静默错；ADR-0014 借用契约）。
+void require_disjoint(const void* left, std::size_t left_bytes, const void* right,
+                      std::size_t right_bytes, const char* names) {
+    const std::uintptr_t left_begin = reinterpret_cast<std::uintptr_t>(left);
+    const std::uintptr_t right_begin = reinterpret_cast<std::uintptr_t>(right);
+    const bool overlap =
+        left_begin < right_begin + right_bytes && right_begin < left_begin + left_bytes;
+    if (overlap) {
+        throw py::value_error(std::string(names) + " 不得别名（输入与输出须为不同缓冲）");
+    }
+}
+
+} // namespace
+
+void expose_binding_kernels(py::class_<CpuCalculationContext>& wrapper) {
+    wrapper
+        .def(
+            "eigensolve",
+            [](CpuCalculationContext& context, std::size_t ik, std::size_t nband,
+               double energy_tolerance, std::size_t max_iterations, std::size_t expansion_factor,
+               std::size_t max_subspace) {
+                require_k_point(context, ik, "eigensolve");
+                if (nband != context.nband()) {
+                    throw py::value_error("eigensolve 的 nband 必须等于 prepare_eigensolve 的值（" +
+                                          std::to_string(context.nband()) + "）");
+                }
+                if (expansion_factor != context.expansion_factor()) {
+                    throw py::value_error(
+                        "eigensolve 的 expansion_factor 必须等于 prepare_eigensolve 的值（" +
+                        std::to_string(context.expansion_factor()) + "）");
+                }
+                if (!(energy_tolerance > 0.0)) {
+                    throw py::value_error("energy_tolerance 必须为正（Hartree）");
+                }
+                if (max_iterations < 1) {
+                    throw py::value_error("max_iterations 至少为 1");
+                }
+                py::array_t<bool> converged = zeroed_array<bool>(nband);
+                std::span<bool> converged_view(converged.mutable_data(), nband);
+                std::size_t niter = 0;
+                DavidsonStatus status = DavidsonStatus::BAD_PARAM;
+                {
+                    py::gil_scoped_release release;
+                    status =
+                        context_eigensolve(context, ik, nband, energy_tolerance, max_iterations,
+                                           expansion_factor, max_subspace, converged_view, niter);
+                }
+                return py::make_tuple(status, converged, niter);
+            },
+            py::arg("ik"), py::arg("nband"), py::arg("energy_tolerance"), py::arg("max_iterations"),
+            py::arg("expansion_factor"), py::arg("max_subspace"),
+            "一次 block Davidson（psi_init = wfc(ik)，Ritz 矢量写 wfc_back(ik)）。\n"
+            "返回 (status, converged[nband] bool, niter)。**仅 OK 时内部已 accept_wfc(ik)** ⇒\n"
+            "之后 wfc(ik) 视图须重取。须 setup + prepare_eigensolve + prepare_kb。")
+        .def(
+            "hpsi",
+            [](CpuCalculationContext& context, std::size_t ik, py::handle psi, py::handle result) {
+                require_k_point(context, ik, "hpsi");
+                const std::size_t nband = context.nband();
+                const std::size_t ng_w = wave_count(context, ik);
+                if (nband < 1) {
+                    throw std::runtime_error("hpsi 需要先 prepare_eigensolve");
+                }
+                const std::span<const Complex> psi_values =
+                    const_matrix_span<Complex>(psi, "psi", nband, ng_w);
+                const std::span<Complex> result_values =
+                    mutable_matrix_span<Complex>(result, "result", nband, ng_w);
+                require_disjoint(psi_values.data(), psi_values.size_bytes(), result_values.data(),
+                                 result_values.size_bytes(), "psi 与 result");
+                DenseMatrix psi_view(
+                    nband, ng_w, ng_w,
+                    std::span<Complex>(const_cast<Complex*>(psi_values.data()), nband * ng_w));
+                DenseMatrix result_view(nband, ng_w, ng_w, result_values);
+                {
+                    py::gil_scoped_release release;
+                    context_hpsi(context, ik, psi_view, result_view);
+                }
+            },
+            py::arg("ik"), py::arg("psi"), py::arg("result"),
+            "独立 Hψ 作用：result ← H·psi（两者均 (nband, ng_w(ik)) complex128 C 连续）。\n"
+            "暖启动 RR 典型用法：hpsi(ik, wfc(ik), hpsi_apply(ik))。重叠写的结果缓冲当前非驻留\n"
+            "（psi/result 指针范围相交即 ValueError）。须 setup + prepare_eigensolve + "
+            "prepare_kb。")
+        .def(
+            "rayleigh_ritz",
+            [](CpuCalculationContext& context, std::size_t ik, std::size_t nband) {
+                require_k_point(context, ik, "rayleigh_ritz");
+                if (nband != context.nband()) {
+                    throw py::value_error(
+                        "rayleigh_ritz 的 nband 必须等于 prepare_eigensolve 的值（" +
+                        std::to_string(context.nband()) + "）");
+                }
+                py::array_t<double> evals = zeroed_array<double>(nband);
+                py::array_t<double> evals_all = zeroed_array<double>(nband);
+                py::array_t<Complex> vcc = zeroed_matrix<Complex>(nband, nband);
+                py::array_t<Complex> hcc = zeroed_matrix<Complex>(nband, nband);
+                py::array_t<Complex> scc = zeroed_matrix<Complex>(nband, nband);
+                py::array_t<Complex> subspace_product = zeroed_matrix<Complex>(nband, nband);
+                py::array_t<Complex> evecs_all = zeroed_matrix<Complex>(nband, nband);
+                py::array_t<Complex> work = zeroed_array<Complex>(diagonalize_work_size(nband));
+                py::array_t<double> real_work =
+                    zeroed_array<double>(diagonalize_real_work_size(nband));
+
+                const std::size_t square = nband * nband;
+                DenseMatrix vcc_view(nband, nband, nband,
+                                     std::span<Complex>(vcc.mutable_data(), square));
+                DenseMatrix hcc_view(nband, nband, nband,
+                                     std::span<Complex>(hcc.mutable_data(), square));
+                DenseMatrix scc_view(nband, nband, nband,
+                                     std::span<Complex>(scc.mutable_data(), square));
+                DenseMatrix product_view(
+                    nband, nband, nband,
+                    std::span<Complex>(subspace_product.mutable_data(), square));
+                DenseMatrix evecs_view(nband, nband, nband,
+                                       std::span<Complex>(evecs_all.mutable_data(), square));
+                std::span<double> evals_view(evals.mutable_data(), nband);
+                std::span<double> evals_all_view(evals_all.mutable_data(), nband);
+                std::span<Complex> work_view(work.mutable_data(),
+                                             static_cast<std::size_t>(work.size()));
+                std::span<double> real_work_view(real_work.mutable_data(),
+                                                 static_cast<std::size_t>(real_work.size()));
+
+                RayleighRitzStatus status = RayleighRitzStatus::BAD_SHAPE;
+                {
+                    py::gil_scoped_release release;
+                    status = context_rayleigh_ritz(context, ik, nband, evals_view, vcc_view,
+                                                   hcc_view, scc_view, product_view, evals_all_view,
+                                                   evecs_view, work_view, real_work_view);
+                }
+                return py::make_tuple(status, evals, evals_all, evecs_all);
+            },
+            py::arg("ik"), py::arg("nband"),
+            "一次子空间 Rayleigh-Ritz（psi = wfc(ik) front，hpsi = hpsi_apply(ik) ⇒ 调用前须\n"
+            "先 hpsi(ik, wfc(ik), hpsi_apply(ik))）。**不自动 accept**（RR 契约）。\n"
+            "返回 (status, evals[nband], evals_all[nband], evecs_all[nband,nband])；\n"
+            "vcc/hcc/scc/subspace_product/work/real_work 是绑定层临时 numpy，不驻留。")
+        .def(
+            "accept_wfc",
+            [](CpuCalculationContext& context, std::size_t ik) {
+                require_k_point(context, ik, "accept_wfc");
+                py::gil_scoped_release release;
+                context_accept_wfc(context, ik);
+            },
+            py::arg("ik"),
+            "把 wfc_back(ik) 提升为 front（奇偶换指针，无数值）。**调用后 wfc(ik) 视图须重取**。")
+        .def(
+            "rho_from_wfc",
+            [](CpuCalculationContext& context, std::size_t ik, py::handle wfc_borrowed,
+               py::handle occupation) {
+                require_ready(context.eigensolve_ready(), "rho_from_wfc");
+                if (ik >= context.nk()) {
+                    throw py::value_error(
+                        "rho_from_wfc 的 ik 越界（nk = " + std::to_string(context.nk()) + "）");
+                }
+                const std::size_t ng_w = wave_count(context, ik);
+                py::array occupation_array =
+                    checked_array(occupation, py::dtype::of<double>(), "occupation");
+                if (occupation_array.ndim() != 1 || occupation_array.size() < 1) {
+                    throw py::value_error("occupation 必须是长度 ≥1 的一维 float64 数组");
+                }
+                const std::size_t nb_occ = static_cast<std::size_t>(occupation_array.size());
+                if (nb_occ > context.nband()) {
+                    throw py::value_error("occupation 长度（占据带数）不得超过 nband（" +
+                                          std::to_string(context.nband()) + "）");
+                }
+                const std::span<const double> occupation_values(
+                    static_cast<const double*>(occupation_array.data()), nb_occ);
+                const std::span<const Complex> wfc_values =
+                    const_matrix_span<Complex>(wfc_borrowed, "wfc_borrowed", nb_occ, ng_w);
+                {
+                    py::gil_scoped_release release;
+                    context_rho_from_wfc(context, ik, wfc_values, occupation_values);
+                }
+            },
+            py::arg("ik"), py::arg("wfc_borrowed"), py::arg("occupation"),
+            "单 k 价密度 → 覆盖写驻留 rho_grid()。wfc_borrowed 是 (nb_occ, ng_w(ik)) complex128\n"
+            "C 连续（典型 = wfc(ik)[:nb_occ] 零拷切片），occupation 是 float64 (nb_occ,)。")
+        .def(
+            "potential_grid",
+            [](CpuCalculationContext& context) {
+                require_ready(context.potential_ready(), "potential_grid");
+                py::gil_scoped_release release;
+                context_potential_grid(context);
+            },
+            "三势 assembly：V(r) ← V_H(G) + V_loc(G) + V_xc(r)（全驻留，无参数）。\n"
+            "返回后 vxc_g() 持 V(G)。须先 prepare_potential 并由 Python 填好三个 staging。")
+        .def(
+            "grid_to_g",
+            [](CpuCalculationContext& context, py::handle field_grid, py::handle field_g) {
+                if (!context.setup_done()) {
+                    throw std::runtime_error("grid_to_g 须先 setup");
+                }
+                const std::size_t slab = slab_count(context);
+                const std::size_t ng_density = context.ng_local_density();
+                const std::span<const Complex> grid_values =
+                    const_flat_span<Complex>(field_grid, "field_grid", slab);
+                const std::span<Complex> g_values =
+                    mutable_flat_span<Complex>(field_g, "field_g", ng_density);
+                require_disjoint(grid_values.data(), grid_values.size_bytes(), g_values.data(),
+                                 g_values.size_bytes(), "field_grid 与 field_g");
+                {
+                    py::gil_scoped_release release;
+                    context_grid_to_g(context, grid_values, g_values);
+                }
+            },
+            py::arg("field_grid"), py::arg("field_g"),
+            "density 布局实空间 → 倒空间（= fftn/npt）。典型 rho_complex() → rho_g()。")
+        .def(
+            "g_to_grid",
+            [](CpuCalculationContext& context, py::handle field_g, py::handle field_grid) {
+                if (!context.setup_done()) {
+                    throw std::runtime_error("g_to_grid 须先 setup");
+                }
+                const std::size_t slab = slab_count(context);
+                const std::size_t ng_density = context.ng_local_density();
+                const std::span<const Complex> g_values =
+                    const_flat_span<Complex>(field_g, "field_g", ng_density);
+                const std::span<Complex> grid_values =
+                    mutable_flat_span<Complex>(field_grid, "field_grid", slab);
+                require_disjoint(g_values.data(), g_values.size_bytes(), grid_values.data(),
+                                 grid_values.size_bytes(), "field_g 与 field_grid");
+                {
+                    py::gil_scoped_release release;
+                    context_g_to_grid(context, g_values, grid_values);
+                }
+            },
+            py::arg("field_g"), py::arg("field_grid"),
+            "density 布局倒空间 → 实空间（= npt·ifftn）。典型 rho_g() → rho_complex()。")
+        .def(
+            "forces",
+            [](CpuCalculationContext& context, py::handle species_index,
+               py::handle angular_by_species, py::handle presence, py::handle occupations_by_k,
+               py::handle kweights, double alpha) {
+                if (!context.setup_done()) {
+                    throw std::runtime_error("forces 须先 setup");
+                }
+                require_ready(context.eigensolve_ready(), "forces");
+                require_ready(context.kb_ready(), "forces");
+                require_ready(context.forces_ready(), "forces");
+                const std::size_t nk = context.nk();
+                const std::size_t natom = context.forces_natom();
+                const std::size_t nspecies = context.forces_nspecies();
+
+                const std::vector<std::span<const int>> angular =
+                    const_flat_spans<int>(angular_by_species, "angular_by_species");
+                if (angular.size() != nspecies) {
+                    throw py::value_error(
+                        "angular_by_species 的物种数必须等于 prepare_forces 的（" +
+                        std::to_string(nspecies) + "）");
+                }
+                const std::span<const std::uint8_t> presence_values =
+                    const_flat_span<std::uint8_t>(presence, "presence", nspecies);
+                py::array species_array =
+                    checked_array(species_index, py::dtype::of<std::int32_t>(), "species_index");
+                if (species_array.ndim() != 1) {
+                    throw py::value_error("species_index 必须是一维 int32 数组");
+                }
+                if (species_array.size() != 0 &&
+                    static_cast<std::size_t>(species_array.size()) != natom) {
+                    throw py::value_error("species_index 长度必须为 0（单物种）或 natom（" +
+                                          std::to_string(natom) + "）");
+                }
+                const std::span<const std::int32_t> species_values(
+                    static_cast<const std::int32_t*>(species_array.data()),
+                    static_cast<std::size_t>(species_array.size()));
+
+                const std::vector<std::span<const double>> occupations =
+                    const_flat_spans<double>(occupations_by_k, "occupations_by_k");
+                if (occupations.size() != nk) {
+                    throw py::value_error("occupations_by_k 的 k 点数必须等于 nk（" +
+                                          std::to_string(nk) + "）");
+                }
+                for (const std::span<const double> occupied : occupations) {
+                    if (occupied.size() > context.nband()) {
+                        throw py::value_error("occupations_by_k 每个 k 的占据带数不得超过 nband（" +
+                                              std::to_string(context.nband()) + "）");
+                    }
+                }
+                const std::span<const double> kweight_values =
+                    const_flat_span<double>(kweights, "kweights", nk);
+                py::array_t<double> force_result = zeroed_matrix<double>(natom, 3);
+                std::span<double> force_values(force_result.mutable_data(), 3 * natom);
+
+                ForcesStatus status = ForcesStatus::BAD_SHAPE;
+                {
+                    py::gil_scoped_release release;
+                    status = context_forces(context, species_values, angular, presence_values,
+                                            occupations, kweight_values, alpha, force_values);
+                }
+                return py::make_tuple(status, force_result);
+            },
+            py::arg("species_index"), py::arg("angular_by_species"), py::arg("presence"),
+            py::arg("occupations_by_k"), py::arg("kweights"), py::arg("alpha"),
+            "总 Hellmann-Feynman 力（逐物种 mask-scatter/Ewald/KB 全在核内）。\n"
+            "输入均为零拷贝借用：species_index int32（空=单物种）、angular_by_species\n"
+            "list[int32]、presence uint8、occupations_by_k list[float64]（外长 nk）、kweights\n"
+            "float64 (nk,)。返回 (status, force_result[natom,3] Hartree/Bohr)。\n"
+            "**ρ_total 约定**：调用前 Python 把累加价密度写进 rho_grid()。");
+}
+
+} // namespace abk::binding

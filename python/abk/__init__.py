@@ -6,6 +6,7 @@
     abk.geometry  ← include/abk/geometry  T001 实空间 / T002 倒空间剖分方案
     abk.parallel  ← include/abk/parallel  T004 通讯域 / T005 FFT 网格划分 / T008 请求句柄
     abk.pw        ← include/abk/pw        T003 每 k 点平面波索引映射
+    abk.binding   ← include/abk/binding   T010 驻留 scope + T3 热点核原语（ADR-0039）
 
 跨语言只传 pointer + shape + stride + dtype + lifetime token，不复制数据：C++ 侧分配的内存
 即 numpy 数组的内存，改动双向可见（ADR-0014）。
@@ -42,6 +43,7 @@ if _core is not None:
     geometry = _core.geometry
     parallel = _core.parallel
     pw = _core.pw
+    binding = _core.binding
 
     # 扩展模块本身叫 abk._core，子模块由 C++ 侧 def_submodule 创建；这里把它们登记进
     # sys.modules，`import abk.core` 才按包语义解析（ADR-0014 的"语义目录映射子模块"）。
@@ -50,19 +52,20 @@ if _core is not None:
         ("geometry", geometry),
         ("parallel", parallel),
         ("pw", pw),
+        ("binding", binding),
     ):
         _sys.modules[f"{__name__}.{_submodule_name}"] = _submodule
     del _submodule_name, _submodule
 
     kernel_name = _core.kernel_name
 
-    __all__ = ["core", "geometry", "parallel", "pw", "kernel_name"]
+    __all__ = ["core", "geometry", "parallel", "pw", "binding", "kernel_name"]
 else:
     __all__ = []
 
     def __getattr__(name):
         """扩展缺失时给出可执行的修复提示，而不是含糊的 AttributeError。"""
-        if name in ("core", "geometry", "parallel", "pw", "kernel_name"):
+        if name in ("core", "geometry", "parallel", "pw", "binding", "kernel_name"):
             raise ImportError(
                 f"abk.{name} 需要 C++ 扩展 abk._core，但它没有加载成功（{_core_import_failure}）。"
                 f"构建方式：{_BUILD_HINT}"

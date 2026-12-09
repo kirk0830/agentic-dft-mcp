@@ -1,0 +1,109 @@
+"""G5 生命周期门：双 session 独立、clean → setup → 重 prepare 的 F7 重建链、accept 旧视图语义。"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from conftest import (
+    EIGEN_TOL,
+    SI_ANGULAR,
+    SI_CELL_BOHR,
+    SI_CUTOFF_HARTREE,
+    SI_EXPANSION,
+    SI_K_CART,
+    SI_NBAND,
+    SI_OCCUPATION,
+    density_from_wfc,
+    fill_band_cache,
+    make_session,
+    potential_staging,
+    write_initial_guess,
+)
+from abk import _core
+
+
+def _prepare_all(session: object, nband: int = SI_NBAND) -> None:
+    session.prepare_eigensolve(nband, SI_EXPANSION)
+    session.prepare_kb(SI_ANGULAR, 2)
+    session.prepare_rho()
+    session.prepare_potential()
+
+
+def _first_generation(session, basis, pseudopotential, k_cart=SI_K_CART):
+    """填 cache/初猜/势 → 一次 eigensolve，返回 (status, evals)。"""
+    fill_band_cache(session, basis, pseudopotential, k_cart)
+    write_initial_guess(session, 0)
+    rho_guess = density_from_wfc(session, 0)
+    session.rho_from_wfc(0, session.wfc(0), SI_OCCUPATION)
+    potential_staging(session, basis, rho_guess, pseudopotential)
+    status, _converged, _niter = session.eigensolve(
+        0, session.nband, EIGEN_TOL, 100, SI_EXPANSION, session.map_wave(0).ngmax
+    )
+    return status, np.asarray(session.evals(0)).copy()
+
+
+def test_dual_sessions_are_independent(si_pseudopotential, si_basis) -> None:
+    reciprocal = np.asarray(si_basis["reciprocal"], dtype=np.float64)
+    two_k = np.array([[0.0, 0.0, 0.0], 0.25 * reciprocal[0]], dtype=np.float64)
+    first = make_session(two_k)
+    second = make_session()
+    _prepare_all(first)
+    _prepare_all(second)
+    assert first.nk == 2
+    assert second.nk == 1
+    assert not np.shares_memory(first.kinetic(0), second.kinetic(0))
+
+    status_second, evals_second = _first_generation(second, si_basis, si_pseudopotential)
+    first.clean()
+    assert first.closed and not second.closed
+    assert status_second == _core.binding.DavidsonStatus.OK
+
+    session_third = make_session()
+    _prepare_all(session_third)
+    status_third, evals_third = _first_generation(session_third, si_basis, si_pseudopotential)
+    assert status_third == _core.binding.DavidsonStatus.OK
+    assert np.allclose(evals_third, evals_second, rtol=0.0, atol=1e-12)
+
+
+def test_clean_then_setup_rebuilds_f7_chain(si_pseudopotential, si_basis) -> None:
+    session = make_session()
+    _prepare_all(session)
+    status_first, evals_first = _first_generation(session, si_basis, si_pseudopotential)
+    assert status_first == _core.binding.DavidsonStatus.OK
+
+    session.clean()
+    assert session.closed
+    with pytest.raises(RuntimeError):
+        session.eigensolve(0, SI_NBAND, EIGEN_TOL, 10, SI_EXPANSION, si_basis["ng"])
+
+    session.setup(SI_CELL_BOHR.ravel(), SI_CUTOFF_HARTREE, SI_K_CART)
+    assert not session.closed
+    with pytest.raises(RuntimeError):
+        session.eigensolve(0, SI_NBAND, EIGEN_TOL, 10, SI_EXPANSION, si_basis["ng"])
+
+    _prepare_all(session)
+    status_second, evals_second = _first_generation(session, si_basis, si_pseudopotential)
+    assert status_second == _core.binding.DavidsonStatus.OK
+    assert np.allclose(evals_second, evals_first, rtol=0.0, atol=1e-10)
+
+
+def test_accept_wfc_swaps_pointer_and_keeps_old_views() -> None:
+    session = make_session()
+    _prepare_all(session)
+    session.potential_grid_field()[:] = 0.0
+    session.kb_p(0)[:] = 0.0
+    session.kb_c()[:] = 0.0
+    write_initial_guess(session, 0)
+
+    front = session.wfc(0)
+    back = session.wfc_back(0)
+    front_snapshot = np.array(front, copy=True)
+    marker = 3.0 + 1.0j
+    back[:] = marker
+    session.accept_wfc(0)
+
+    assert np.shares_memory(session.wfc(0), back)
+    assert np.shares_memory(session.wfc_back(0), front)
+    assert np.all(session.wfc(0) == marker)
+    assert np.array_equal(front, front_snapshot)

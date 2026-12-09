@@ -1,0 +1,320 @@
+"""G3 九原语对 abk.scf Python oracle 的容差门（golden 1e-11 先例）。
+
+每个原语都拿"同一份驻留输入"分别喂 C++ 绑定与 numpy 参考实现，逐位比较：
+eigensolve 用 Rayleigh 商自洽 + 最低带对 davidson oracle；hpsi/rho/potential/fft/forces
+直接对 oracle。caller-out tuple 形状（eigensolve 3 元、rayleigh_ritz 4 元、forces 2 元）
+也作为 contract 钉死。eigensolve-OK 的自动 accept 单独用 ping-pong 指针验证。
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from conftest import (
+    EIGEN_TOL,
+    SI_ANGULAR,
+    SI_CUTOFF_HARTREE,
+    SI_CUTOFF_RHO,
+    SI_EXPANSION,
+    SI_KWEIGHTS,
+    SI_NBAND,
+    SI_OCCUPATION,
+    density_from_wfc,
+    density_g_rows,
+    density_rows,
+    ewald_alpha,
+    fill_band_cache,
+    fill_forces_staging,
+    gather_rows,
+    hpsi_reference,
+    make_session,
+    potential_staging,
+    scatter_rows,
+    write_initial_guess,
+)
+from abk import _core
+from abk.scf import (
+    calc_forces,
+    davidson,
+    fft_g_to_grid,
+    fft_grid_to_g,
+    hpsi,
+    rayleigh_ritz,
+)
+
+
+@pytest.fixture(scope="module")
+def staged(si_pseudopotential, si_basis):
+    """全驻留：setup + 四组 prepare + cache 填 + eigensolve + 三势 + hpsi + RR + forces 参考。"""
+    session = make_session()
+    session.prepare_eigensolve(SI_NBAND, SI_EXPANSION)
+    session.prepare_kb(SI_ANGULAR, 2)
+    session.prepare_rho()
+    session.prepare_potential()
+    session.prepare_forces(
+        2,
+        [np.array([0, 1], dtype=np.int32)],
+        [int(si_pseudopotential["mesh"]["r"].size)],
+        np.array([1 if si_pseudopotential["nlcc"] is not None else 0], dtype=np.uint8),
+        np.zeros(2, dtype=np.int32),
+        SI_CUTOFF_RHO,
+    )
+    fill_band_cache(session, si_basis, si_pseudopotential)
+    write_initial_guess(session, 0)
+    rho_guess = density_from_wfc(session, 0)
+    session.rho_from_wfc(0, session.wfc(0), SI_OCCUPATION)
+    staging = potential_staging(session, si_basis, rho_guess, si_pseudopotential)
+    front_before = session.wfc(0)
+    back_before = session.wfc_back(0)
+    eigensolve = session.eigensolve(0, SI_NBAND, EIGEN_TOL, 100, SI_EXPANSION, si_basis["ng"])
+    accept_swapped = np.shares_memory(session.wfc(0), back_before)
+    accept_kept_front = np.shares_memory(session.wfc(0), front_before)
+    wfc = np.asarray(session.wfc(0)).copy()
+    rho_full = density_from_wfc(session, 0)
+    session.rho_from_wfc(0, session.wfc(0), SI_OCCUPATION)
+    session.hpsi(0, session.wfc(0), session.hpsi_apply(0))
+    hpsi_applied = np.asarray(session.hpsi_apply(0)).copy()
+    rr_result = session.rayleigh_ritz(0, SI_NBAND)
+    front_after_rr = np.asarray(session.wfc(0)).copy()
+    forces_staging = fill_forces_staging(session, si_basis, si_pseudopotential)
+    alpha = ewald_alpha(forces_staging["charges"])
+    forces_result = session.forces(
+        np.zeros(2, dtype=np.int32),
+        [np.array([0, 1], dtype=np.int32)],
+        forces_staging["presence"],
+        [SI_OCCUPATION],
+        SI_KWEIGHTS,
+        alpha,
+    )
+    forces_reference = calc_forces(
+        tuple(tuple(row) for row in session.lattice().reshape(3, 3)),
+        tuple(tuple(row) for row in session.positions()),
+        float(session.volume),
+        si_basis["g_cart"],
+        si_basis["grid_shape"],
+        rho_full,
+        staging["vxc_full"],
+        forces_staging["vloc_form_factor"],
+        forces_staging["core_form_factor"],
+        forces_staging["betas"],
+        np.asarray(si_pseudopotential["nonlocal"]["dij"]),
+        si_pseudopotential["mesh"]["r"],
+        si_pseudopotential["mesh"]["rab"],
+        [wfc],
+        [SI_OCCUPATION],
+        [np.asarray(session.g_shifted(0)).copy()],
+        SI_KWEIGHTS,
+        forces_staging["charges"],
+        SI_CUTOFF_RHO,
+    )
+    return {
+        "session": session,
+        "basis": si_basis,
+        "eigensolve": eigensolve,
+        "accept_swapped": accept_swapped,
+        "accept_kept_front": accept_kept_front,
+        "wfc": wfc,
+        "rho_full": rho_full,
+        "staging": staging,
+        "hpsi_applied": hpsi_applied,
+        "rr": rr_result,
+        "front_after_rr": front_after_rr,
+        "forces": forces_result,
+        "forces_reference": forces_reference,
+    }
+
+
+def test_eigensolve_caller_out_and_self_consistency(staged) -> None:
+    session = staged["session"]
+    status, converged, niter = staged["eigensolve"]
+    assert status == _core.binding.DavidsonStatus.OK
+    assert converged.shape == (SI_NBAND,)
+    assert converged.dtype == np.dtype(np.bool_)
+    assert int(niter) >= 1
+    evals = np.asarray(session.evals(0)).copy()
+    assert np.all(np.diff(evals) >= 0.0)
+
+    wfc = np.asarray(session.wfc(0)).copy()
+    overlap = wfc.conj() @ wfc.T
+    assert np.allclose(overlap, np.eye(SI_NBAND), atol=1e-12)
+    reference_hpsi = hpsi_reference(session, staged["basis"], 0, wfc, staged["staging"]["potential_g"])
+    quotients = np.diag(wfc.conj() @ reference_hpsi.T)
+    assert np.allclose(evals, quotients.real, rtol=0.0, atol=1e-12)
+
+
+def test_eigensolve_lowest_band_matches_davidson_oracle(staged) -> None:
+    session = staged["session"]
+    basis = staged["basis"]
+    map_wave = session.map_wave(0)
+    local_basis = {
+        "kinetic": np.asarray(session.kinetic(0)).copy(),
+        "sphere_index": np.asarray(map_wave.g_index_glb),
+    }
+    projectors = np.asarray(session.kb_p(0)).copy()
+    coupling = np.asarray(session.kb_c()).copy()
+    potential_g = staged["staging"]["potential_g"]
+
+    def apply_h(batch: np.ndarray) -> np.ndarray:
+        return hpsi(batch, local_basis, potential_g, projectors, coupling,
+                    basis["grid_shape"], float(session.volume))
+
+    initial = np.zeros((SI_NBAND, map_wave.ngmax), dtype=np.complex128)
+    picks = np.argsort(np.asarray(session.kinetic(0)))[:SI_NBAND]
+    initial[np.arange(SI_NBAND), picks] = 1.0
+    evals_oracle, _psi, _hpsi, _niter, _converged = davidson(
+        apply_h,
+        initial,
+        SI_NBAND,
+        np.asarray(session.kinetic(0)),
+        energy_tolerance=EIGEN_TOL,
+        max_iterations=100,
+        expansion_factor=SI_EXPANSION,
+        max_subspace=basis["ng"],
+    )
+    assert np.asarray(session.evals(0))[0] == pytest.approx(evals_oracle[0], abs=1e-11)
+
+
+def test_eigensolve_ok_accepts_back_buffer(staged) -> None:
+    status = staged["eigensolve"][0]
+    assert status == _core.binding.DavidsonStatus.OK
+    assert staged["accept_swapped"]
+    assert not staged["accept_kept_front"]
+
+
+def test_eigensolve_non_ok_keeps_front() -> None:
+    session = make_session()
+    session.prepare_eigensolve(SI_NBAND, SI_EXPANSION)
+    session.prepare_kb(SI_ANGULAR, 2)
+    session.prepare_rho()
+    session.prepare_potential()
+    session.potential_grid_field()[:] = 0.0
+    write_initial_guess(session, 0)
+    session.kb_p(0)[:] = 0.0
+    session.kb_c()[:] = 0.0
+    front_before = session.wfc(0)
+    status, _converged, _niter = session.eigensolve(
+        0, SI_NBAND, 1e-12, 10, SI_EXPANSION, session.kinetic(0).size
+    )
+    assert status == _core.binding.DavidsonStatus.RANK_DEFICIENT
+    assert np.shares_memory(session.wfc(0), front_before)
+
+
+def test_hpsi_matches_oracle(staged) -> None:
+    session = staged["session"]
+    session.hpsi(0, session.wfc(0), session.hpsi_apply(0))
+    got = np.asarray(session.hpsi_apply(0)).copy()
+    reference = hpsi_reference(
+        session, staged["basis"], 0, np.asarray(session.wfc(0)), staged["staging"]["potential_g"]
+    )
+    assert np.allclose(got, reference, rtol=0.0, atol=1e-14)
+
+
+def test_rayleigh_ritz_matches_oracle_and_keeps_front(staged) -> None:
+    session = staged["session"]
+    status, evals_output, evals_all, evecs_all = session.rayleigh_ritz(0, SI_NBAND)
+    assert status == _core.binding.RayleighRitzStatus.OK
+    assert evals_output.shape == (SI_NBAND,)
+    assert evals_all.shape == (SI_NBAND,)
+    assert evecs_all.shape == (SI_NBAND, SI_NBAND)
+
+    wfc = np.asarray(session.wfc(0)).copy()
+    hpsi_batch = np.asarray(session.hpsi_apply(0)).copy()
+    evals_reference, _psi, _hpsi, _vcc = rayleigh_ritz(wfc, hpsi_batch, SI_NBAND)
+    assert np.allclose(evals_output, evals_reference, rtol=0.0, atol=1e-13)
+
+    overlap = evecs_all.conj().T @ evecs_all
+    assert np.allclose(overlap, np.eye(SI_NBAND), atol=1e-10)
+    assert np.allclose(wfc, staged["front_after_rr"], atol=0.0)
+
+
+def test_rho_from_wfc_matches_oracle(staged) -> None:
+    session = staged["session"]
+    session.rho_from_wfc(0, session.wfc(0), SI_OCCUPATION)
+    rows = density_rows(session)
+    got = gather_rows(session.rho_grid(), rows)
+    assert np.allclose(got, staged["rho_full"], rtol=0.0, atol=1e-14)
+
+
+def test_fft_roundtrip_matches_oracle(staged) -> None:
+    session = staged["session"]
+    basis = staged["basis"]
+    rows = density_rows(session)
+    g_rows = density_g_rows(session)
+    session.rho_complex()[:] = session.rho_grid()
+    session.grid_to_g(session.rho_complex(), session.rho_g())
+    rho_grid_full = scatter_rows(session.rho_grid(), rows, basis["npt"])
+    reference_g = fft_grid_to_g(rho_grid_full, basis["grid_shape"])
+    assert np.allclose(gather_rows(session.rho_g(), g_rows), reference_g, rtol=0.0, atol=1e-14)
+
+    session.g_to_grid(session.rho_g(), session.rho_complex())
+    assert np.allclose(session.rho_complex(), session.rho_grid(), rtol=0.0, atol=1e-13)
+
+
+def test_potential_grid_matches_oracle(staged) -> None:
+    session = staged["session"]
+    basis = staged["basis"]
+    staging = staged["staging"]
+    potential_r = fft_g_to_grid(staging["potential_g"], basis["grid_shape"])
+    got = scatter_rows(session.potential_grid_field(), density_rows(session), basis["npt"])
+    assert np.allclose(got, potential_r, rtol=0.0, atol=1e-12)
+    vxc_g = gather_rows(session.vxc_g(), density_g_rows(session))
+    assert np.allclose(vxc_g, staging["potential_g"], rtol=0.0, atol=1e-12)
+
+
+def test_forces_matches_oracle(staged) -> None:
+    session = staged["session"]
+    status, force_result = staged["forces"]
+    assert status == _core.binding.ForcesStatus.OK
+    assert force_result.shape == (2, 3)
+    assert np.allclose(force_result, staged["forces_reference"], rtol=0.0, atol=1e-12)
+
+
+@pytest.fixture(scope="module")
+def non_gamma(si_pseudopotential, si_basis):
+    """双 k（Γ + 0.25 b1）驻留会话：钉住非 Γ 球大小与 hpsi 的 k 依赖。"""
+    reciprocal = np.asarray(si_basis["reciprocal"], dtype=np.float64)
+    k_cart = np.array([[0.0, 0.0, 0.0], 0.25 * reciprocal[0]], dtype=np.float64)
+    session = make_session(k_cart)
+    session.prepare_eigensolve(SI_NBAND, SI_EXPANSION)
+    session.prepare_kb(SI_ANGULAR, 2)
+    session.prepare_rho()
+    session.prepare_potential()
+    fill_band_cache(session, si_basis, si_pseudopotential, k_cart)
+    write_initial_guess(session, 0)
+    write_initial_guess(session, 1)
+    rho_guess = density_from_wfc(session, 0)
+    session.rho_from_wfc(0, session.wfc(0), SI_OCCUPATION)
+    staging = potential_staging(session, si_basis, rho_guess, si_pseudopotential)
+    status_1, _converged, _niter = session.eigensolve(
+        1, SI_NBAND, EIGEN_TOL, 100, SI_EXPANSION, session.map_wave(1).ngmax
+    )
+    return {
+        "session": session,
+        "basis": si_basis,
+        "k_cart": k_cart,
+        "staging": staging,
+        "status_1": status_1,
+    }
+
+
+def test_non_gamma_sphere_and_hpsi(non_gamma) -> None:
+    session = non_gamma["session"]
+    basis = non_gamma["basis"]
+    assert session.nk == 2
+    map_wave = session.map_wave(1)
+    triples = np.asarray(map_wave.g_miller_index).reshape(-1, 3)
+    g_cart = triples @ np.asarray(basis["reciprocal"]) + non_gamma["k_cart"][1]
+    expected = int(np.count_nonzero(0.5 * np.einsum("ij,ij->i", g_cart, g_cart)
+                                    <= SI_CUTOFF_HARTREE + 1e-12))
+    assert map_wave.ngmax == expected
+    assert non_gamma["status_1"] == _core.binding.DavidsonStatus.OK
+
+    wfc = np.asarray(session.wfc(1)).copy()
+    session.hpsi(1, wfc, session.hpsi_apply(1))
+    reference = hpsi_reference(session, basis, 1, wfc, non_gamma["staging"]["potential_g"])
+    assert np.allclose(np.asarray(session.hpsi_apply(1)), reference, rtol=0.0, atol=1e-14)
+
+    evals = np.asarray(session.evals(1)).copy()
+    quotients = np.diag(wfc.conj() @ reference.T)
+    assert np.allclose(evals, quotients.real, rtol=0.0, atol=1e-12)
