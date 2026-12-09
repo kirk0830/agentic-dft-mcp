@@ -23,6 +23,14 @@ repo_modulefile="$script_dir/modulefiles/abk/$MODULE_VERSION.lua"
 force_extract=0
 [ "${1:-}" = "--force-extract" ] && force_extract=1
 
+# 纯头文件包：apt 元数据把它们和一堆根本用不到的运行时依赖绑在一起，走上面
+# 的闭包解析会被拖进无关的巨型依赖（如 libmsgpack-cxx-dev → libboost-dev →
+# libboost1.83-dev，解包 ~157 MB）。这里逐个单包 `apt-get download`（不解析依赖），
+# 校验 SHA256 后解包到伪根；头文件一律不进仓库。
+header_only_packages=(
+    libmsgpack-cxx-dev
+)
+
 packages=(
     cmake
     ninja-build
@@ -50,6 +58,52 @@ if ! grep -rqs 'mirrors.ustc.edu.cn\|mirrors.aliyun.com\|mirrors.tuna.tsinghua.e
 fi
 
 mkdir -p "$CACHE"
+
+# 单包下载（apt-get download 不解析依赖）→ SHA256 校验 → 解包到伪根。
+# 幂等：缓存里已有校验通过的 deb 就不再下载；deb 内所有文件都已在伪根中就不再解包。
+fetch_header_only_package() {
+    local pkg="$1"
+    local meta version filename sha size deb missing path
+
+    if ! meta="$(apt-cache show --no-all-versions "$pkg" 2>/dev/null)"; then
+        echo "找不到包元数据: $pkg（apt 索引里没有？）" >&2
+        return 1
+    fi
+    version="$(awk -F': ' '/^Version:/{print $2; exit}' <<<"$meta")"
+    filename="$(awk -F': ' '/^Filename:/{print $2; exit}' <<<"$meta")"
+    sha="$(awk -F': ' '/^SHA256:/{print $2; exit}' <<<"$meta")"
+    size="$(awk -F': ' '/^Size:/{print $2; exit}' <<<"$meta")"
+
+    if ! apt-cache policy "$pkg" |
+        grep -q 'mirrors\.ustc\.edu\.cn\|mirrors\.aliyun\.com\|mirrors\.tuna\.tsinghua\.edu\.cn'; then
+        echo "包 $pkg 的候选版本不来自国内镜像，拒绝下载" >&2
+        return 1
+    fi
+
+    deb="$CACHE/$(basename "$filename")"
+    if [ -f "$deb" ] && [ "$(sha256sum "$deb" | awk '{print $1}')" = "$sha" ]; then
+        echo "--- $pkg $version: 缓存中已有校验通过的 deb，跳过下载"
+    else
+        echo "--- $pkg $version: 单包下载（$(basename "$filename")，${size} B，不解析依赖）"
+        ( cd "$CACHE" && apt-get download "$pkg" )
+        if [ "$(sha256sum "$deb" | awk '{print $1}')" != "$sha" ]; then
+            echo "SHA256 校验失败: $deb" >&2
+            return 1
+        fi
+    fi
+
+    # deb 内条目形如 ./usr/include/...，去掉前导 ./ 后拼伪根判断是否已解包。
+    mapfile -t deb_paths < <(dpkg-deb -c "$deb" | awk '{print $6}' | grep -v '/$')
+    missing=0
+    for path in "${deb_paths[@]}"; do
+        [ -e "$ROOT/${path#./}" ] || { missing=1; break; }
+    done
+    if [ "$missing" -eq 0 ] && [ "$force_extract" -eq 0 ]; then
+        echo "--- $pkg $version: 已解包到 $ROOT，跳过（--force-extract 可重做）"
+    else
+        dpkg-deb -x "$deb" "$ROOT"
+    fi
+}
 
 # 1) 计算需要下载的包闭包。--print-uris 只列出本机缺失/需升级的包，
 #    因此系统已有的库（libc、libstdc++ 等）不会被拉进前缀。
@@ -94,6 +148,13 @@ if [ ! -d "$ROOT/usr" ] || [ "$force_extract" -eq 1 ]; then
     done < "$uri_file"
 else
     echo "--- 前缀已解包，跳过（--force-extract 可重做）"
+fi
+
+# 3b) 纯头文件包单独处理（不能混进军上面的闭包：会把无关的巨型依赖一起拉进来）
+if [ "${#header_only_packages[@]}" -gt 0 ]; then
+    for pkg in "${header_only_packages[@]}"; do
+        fetch_header_only_package "$pkg"
+    done
 fi
 
 # 4) 补 deb 的 postinst 才会生成的 alternatives 符号链接（dpkg-deb -x 不执行脚本）
