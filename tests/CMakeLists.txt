@@ -705,3 +705,23 @@ if(ABK_HAS_MPI)
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
     TIMEOUT 300)
 endif()
+
+# 绑定层驻留资源 ownership scope（wave-3/16a-7-T2，ADR-0039 D2/D3，T010）：纯 C++ 无 pybind。
+# 钉 setup 装配对独立 free-function 链逐项一致、经访问器提取独立参数喂既有 FFT 核（density
+# fullmesh + wave 并集逐 k）与 free-chain 同输入一致（1e-12）、访问器零分配且 scope 不在核调用
+# 上引入额外分配、F7 重建判据（cell 变重建 plans / 仅 k 变保留 plans 槽位与缓冲地址）、
+# move-only 与多 session 独立、init(nthreads) 先于 make_fft_plans 且不每 session cleanup、
+# 非法输入 assert 拒绝（单进程 death test）。
+abk_add_unit_test(cpu_calculation_context_test)
+if(ABK_HAS_MPI)
+  # 4 rank 额外重跑：覆盖零棒/零行 rank 的集合 FFT 路径与两 scope 的池内独立。
+  add_test(NAME cpu_calculation_context_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:cpu_calculation_context_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(cpu_calculation_context_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 300)
+  set_tests_properties(cpu_calculation_context_test_mpi2 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 300)
+endif()

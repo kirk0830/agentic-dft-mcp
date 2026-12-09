@@ -45,6 +45,7 @@ add_library(abacus_kernel
   src/fft/fft_transpose.cpp
   src/fft/fft_kernel.cpp
   src/fft/fft_threads.cpp
+  src/binding/cpu_calculation_context.cpp
   src/scf/rho.cpp
   src/scf/potential.cpp
   src/scf/gga.cpp
