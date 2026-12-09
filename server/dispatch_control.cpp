@@ -11,6 +11,7 @@
 #include "abk/rpc/ops.h"
 
 #include "server/dispatch_hot.h"
+#include "server/field_io.h"
 
 namespace abk {
 namespace {
@@ -407,12 +408,10 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
     case OP_FETCH_METADATA:
         dispatch_primitive_request(context, request_op, fields, reply_op, reply_payload);
         return;
-    // ---- 数据平面（M2d）：可恢复回复，不静默不断连 --------------------------------------
+    // ---- 数据平面（M2d）：FETCH_FIELD / PUSH_FIELD 归 server/field_io.* -------------------
     case OP_FETCH_FIELD:
     case OP_PUSH_FIELD:
-        answer_status(request_op, SERVER_STATUS_UNSUPPORTED,
-                      "数据平面（FETCH_FIELD/PUSH_FIELD）属 M2d，本构建未实现", reply_op,
-                      reply_payload);
+        dispatch_field_request(context, request_op, fields, reply_op, reply_payload);
         return;
     default:
         // 未登记 op：fail-fast（D1「未知 op → ERROR」）。

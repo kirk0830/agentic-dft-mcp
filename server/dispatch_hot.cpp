@@ -8,6 +8,8 @@
 #include <cstring>
 #include <fftw3.h>
 #include <memory>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -23,14 +25,21 @@
 #include "abk/scf/linear_algebra.h"
 #include "abk/scf/rayleigh_ritz.h"
 
+#include "server/field_io.h"
+
 // M2c：热点 op dispatch。契约、None 哨兵语义、状态码分带与**逐项校验镜像清单**见
 // `server/dispatch_hot.h` 头注释（本文件逐条实现清单里的 K1–K4 / E1–E5 / H1–H3 / R1–R2 /
 // A1 / P1–P5 / V1 / G1–G8 / F1–F7）。
 //
 // 铁律（ADR-0041 D4 + M2c 反目标）：**零新增数值/fusion/归约**——本文件只做「解码字段 →
 // 校验 → 借用/临时视图 → 调既有 `context_*` 包装 → 编码回复」。核（hpsi/Davidson/RR/forces/
-// FFT）内部归约已建全，此处不得出现任何集合通信（唯一例外：FETCH_METADATA 的既有 allgather，
-// 它是纯布局元数据的 gather，不是数值归约）。
+// FFT）内部归约已建全，此处不得出现任何**数值**集合通信（FETCH_METADATA 的 allgather 与
+// M2d 显式操作数的 scatterv 都是纯数据搬运/布局，不是归约）。
+//
+// M2d（本卡）：M2c interim 对 P>1 显式 per-rank 操作数的**一刀切拒绝已解锁**——输入操作数改走
+// `server/field_io.h` 的通用路径（client 发 rank 序分段的 1-D 整块 → `scatterv` 分发到各 rank
+// 本地缓冲，总元素数由 allgather 校验）；输出操作数在 P>1 仍可恢复拒绝（reply 是 void，没有
+// 回传通道，导流 None 驻留视图 + FETCH_FIELD）。None 哨兵路径与 P=1 语义**逐字不变**。
 namespace abk {
 namespace {
 
@@ -245,13 +254,30 @@ std::size_t per_rank_wave_max(const CpuCalculationContext& context) {
     return largest;
 }
 
-//: P>1 的显式 per-rank 操作数：形状 = (…, 本 rank 的 ng_w / slab / 球长)，**逐 rank 不同**，
-//: 而单个 client 只能发一份 ⇒ 协议无法表达。若各 rank 各自按本地形状判定，结果就是静默分叉
-//: （rank0 回 OK、worker 拒或反之，worker 的状态不上 wire），驻留态会半边更新。
-//: 故按 `comm.size()`（各 rank 必然相同）做**确定性**拒绝，把 P>1 的调用者导向 None 哨兵
-//: （驻留默认视图）——那条路径由各 rank 自己的驻留缓冲承载，天然 rank 无关。
-bool explicit_operand_refused(const CpuCalculationContext& context) noexcept {
+//: 显式 per-rank 操作数的形状 = (…, 本 rank 的 ng_w / slab / 球长)，**逐 rank 不同**，而单个
+//: client 只能发一份 ⇒ P=1 时可严格镜像形状，P>1 时改由 `server/field_io.h` 的通用路径表达：
+//: client 把各 rank 段按 rank 序首尾拼接成 1-D 整块，服务端 allgather 校验总元素数后用
+//: `scatterv` 分发到各 rank 本地缓冲（ADR-0041 D3/D7）。
+//: **输出**操作数在 P>1 没有回传通道（这些 op 的 reply 是 void，数据只能走 FETCH_FIELD），
+//: 故仍做确定性拒绝 —— 判定只依赖 `comm().size()` 与字段是否存在，各 rank 必然一致，不会
+//: 出现 rank0/worker 判定分叉的半边更新。
+bool parallel_operands(const CpuCalculationContext& context) noexcept {
     return context.comm().size() > 1;
+}
+
+//: P>1 显式**输入**操作数：通用路径取回本 rank 段（失败时 reason 为可恢复拒绝文案）。
+std::optional<std::vector<std::uint8_t>>
+parallel_input_operand(const CpuCalculationContext& context, const ArrayBlock& block,
+                       std::uint8_t dtype_code, std::span<const std::uint64_t> local_shape,
+                       std::size_t local_elements, std::string_view what, std::string& reason) {
+    return explicit_input_operand(context, block, dtype_code, local_shape, local_elements, what,
+                                  reason);
+}
+
+//: P>1 段字节 → 本地 `Complex` 缓冲（`scatterv` 后段长必等于 local_elements）。
+void copy_parallel_segment(const std::vector<std::uint8_t>& bytes, std::span<Complex> target) {
+    assert(bytes.size() == target.size() * sizeof(Complex) && "scatterv 段长与本地期望不符");
+    std::memcpy(target.data(), bytes.data(), bytes.size());
 }
 
 // ---- 0x0200 EIGENSOLVE -----------------------------------------------------------------
@@ -348,23 +374,40 @@ void dispatch_hpsi(CpuCalculationContext& context, std::span<const FieldValue> f
         return;
     }
     // H2：显式操作数的形状须为 (nband, ng_w(ik))；None ⇒ 驻留默认视图。
-    if (explicit_operand_refused(context) && (psi_field.present || result_field.present)) {
+    //      P>1：psi（输入）走 rank 序分段整块的 scatterv 通用路径；result（输出）无回传通道。
+    const bool parallel = parallel_operands(context);
+    if (parallel && result_field.present) {
         answer_status(OP_HPSI, HOT_STATUS_BAD_REQUEST,
-                      "HPSI 的显式 psi/result 形状 (nband, ng_w(ik)) 随 rank 而异，P>1 时单 client "
-                      "无法表达；请用 None 哨兵走驻留默认视图",
+                      "HPSI 的显式 result 是输出操作数，P>1 时无回传通道（reply 为 void）；"
+                      "请传 None 走驻留 hpsi_apply 默认视图，再用 FETCH_FIELD 取回",
                       reply_op, reply_payload);
         return;
     }
     std::vector<Complex> psi_owned;
     std::span<const Complex> psi;
     if (psi_field.present) {
-        if (!shape_is(psi_field.array, {band, ng_w})) {
-            answer_status(OP_HPSI, HOT_STATUS_BAD_REQUEST,
-                          "HPSI 的 psi 须为 (nband, ng_w(ik)) 二维数组", reply_op, reply_payload);
-            return;
+        if (parallel) {
+            std::string reason;
+            const std::optional<std::vector<std::uint8_t>> bytes = parallel_input_operand(
+                context, psi_field.array, DTYPE_COMPLEX128,
+                std::array<std::uint64_t, 2>{band, ng_w}, band * ng_w, "HPSI psi", reason);
+            if (!bytes) {
+                answer_status(OP_HPSI, HOT_STATUS_BAD_REQUEST, reason, reply_op, reply_payload);
+                return;
+            }
+            psi_owned.resize(band * ng_w);
+            copy_parallel_segment(*bytes, psi_owned);
+            psi = psi_owned;
+        } else {
+            if (!shape_is(psi_field.array, {band, ng_w})) {
+                answer_status(OP_HPSI, HOT_STATUS_BAD_REQUEST,
+                              "HPSI 的 psi 须为 (nband, ng_w(ik)) 二维数组", reply_op,
+                              reply_payload);
+                return;
+            }
+            psi_owned = block_values<Complex>(psi_field.array, DTYPE_COMPLEX128, "HPSI psi");
+            psi = psi_owned;
         }
-        psi_owned = block_values<Complex>(psi_field.array, DTYPE_COMPLEX128, "HPSI psi");
-        psi = psi_owned;
     } else {
         psi = resident_prefix(context.wfc(rows), band * ng_w);
     }
@@ -513,25 +556,36 @@ void dispatch_rho_from_wfc(CpuCalculationContext& context, std::span<const Field
     }
     const std::size_t rows = static_cast<std::size_t>(ik);
     const std::size_t ng_w = wave_count(context, rows);
-    if (explicit_operand_refused(context) && wfc_field.present) {
-        answer_status(OP_RHO_FROM_WFC, HOT_STATUS_BAD_REQUEST,
-                      "RHO_FROM_WFC 的显式 wfc 形状 (nb_occ, ng_w(ik)) 随 rank 而异，P>1 时单 "
-                      "client 无法表达；请用 None 哨兵走驻留默认视图（wfc 前 nb_occ 行）",
-                      reply_op, reply_payload);
-        return;
-    }
     std::vector<Complex> wfc_owned;
-
     std::span<const Complex> wfc;
     if (wfc_field.present) {
-        if (!shape_is(wfc_field.array, {nb_occ, ng_w})) { // P5
-            answer_status(OP_RHO_FROM_WFC, HOT_STATUS_BAD_REQUEST,
-                          "RHO_FROM_WFC 的 wfc 须为 (nb_occ, ng_w(ik)) 二维数组", reply_op,
-                          reply_payload);
-            return;
+        if (parallel_operands(context)) {
+            // P>1：wfc 是**输入**，走 rank 序分段整块的 scatterv 通用路径（各 rank 的 ng_w(ik)
+            // 可不同，故只校验总元素数）。
+            std::string reason;
+            const std::optional<std::vector<std::uint8_t>> bytes =
+                parallel_input_operand(context, wfc_field.array, DTYPE_COMPLEX128,
+                                       std::array<std::uint64_t, 2>{nb_occ, ng_w}, nb_occ * ng_w,
+                                       "RHO_FROM_WFC wfc", reason);
+            if (!bytes) {
+                answer_status(OP_RHO_FROM_WFC, HOT_STATUS_BAD_REQUEST, reason, reply_op,
+                              reply_payload);
+                return;
+            }
+            wfc_owned.resize(nb_occ * ng_w);
+            copy_parallel_segment(*bytes, wfc_owned);
+            wfc = wfc_owned;
+        } else {
+            if (!shape_is(wfc_field.array, {nb_occ, ng_w})) { // P5
+                answer_status(OP_RHO_FROM_WFC, HOT_STATUS_BAD_REQUEST,
+                              "RHO_FROM_WFC 的 wfc 须为 (nb_occ, ng_w(ik)) 二维数组", reply_op,
+                              reply_payload);
+                return;
+            }
+            wfc_owned =
+                block_values<Complex>(wfc_field.array, DTYPE_COMPLEX128, "RHO_FROM_WFC wfc");
+            wfc = wfc_owned;
         }
-        wfc_owned = block_values<Complex>(wfc_field.array, DTYPE_COMPLEX128, "RHO_FROM_WFC wfc");
-        wfc = wfc_owned;
     } else {
         // 驻留默认：wfc(ik) front 的**前 nb_occ 行**（零拷子 span）。
         wfc = resident_prefix(context.wfc(rows), nb_occ * ng_w);
@@ -572,11 +626,16 @@ void dispatch_grid_transform(CpuCalculationContext& context, std::uint32_t reque
     }
     const std::size_t slab = slab_count(context);
     const std::size_t ng_density = context.ng_local_density();
-    if (explicit_operand_refused(context) && (grid_operand.present || g_operand.present)) {
+    const bool parallel = parallel_operands(context);
+    // P>1 的**输出**操作数（GRID_TO_G 的 g / G_TO_GRID 的 grid）无回传通道：可恢复拒绝，
+    // 导流 None 驻留视图 + FETCH_FIELD。判定只依赖 comm().size() 与字段存在性 ⇒ 各 rank 一致。
+    const FieldValue& output_operand = to_g ? g_operand : grid_operand;
+    const char* const output_name = to_g ? "g" : "grid";
+    if (parallel && output_operand.present) {
         answer_status(request_op, HOT_STATUS_BAD_REQUEST,
-                      std::string(what) +
-                          " 的显式操作数元素数（本 rank slab / ng_local_density）随 rank 而异，"
-                          "P>1 时单 client 无法表达；请用 None 哨兵走驻留默认视图",
+                      std::string(what) + " 的显式 " + output_name +
+                          " 是输出操作数，P>1 时无回传通道（reply 为 void）；请传 None 走驻留默认"
+                          "视图，再用 FETCH_FIELD 取回",
                       reply_op, reply_payload);
         return;
     }
@@ -584,16 +643,32 @@ void dispatch_grid_transform(CpuCalculationContext& context, std::uint32_t reque
     std::span<Complex> grid;
     if (grid_operand.present) {
         // G2/G7：显式实空间操作数的元素数须为本 rank density slab。
-        if (element_count(grid_operand.array) != slab) {
-            answer_status(request_op, HOT_STATUS_BAD_REQUEST,
-                          std::string(what) + " 的实空间操作数须为 nplane_local·nx·ny 个元素（" +
-                              std::to_string(slab) + "）",
-                          reply_op, reply_payload);
-            return;
+        //      P>1 时 grid 是**输入**（G_TO_GRID 的输出分支已在上面拒绝）⇒ 通用 scatterv 路径。
+        if (to_g && parallel) {
+            std::string reason;
+            const std::optional<std::vector<std::uint8_t>> bytes =
+                parallel_input_operand(context, grid_operand.array, DTYPE_COMPLEX128,
+                                       std::array<std::uint64_t, 1>{slab}, slab, what, reason);
+            if (!bytes) {
+                answer_status(request_op, HOT_STATUS_BAD_REQUEST, reason, reply_op, reply_payload);
+                return;
+            }
+            grid_owned.resize(slab);
+            copy_parallel_segment(*bytes, grid_owned);
+            grid = grid_owned;
+        } else {
+            if (element_count(grid_operand.array) != slab) {
+                answer_status(request_op, HOT_STATUS_BAD_REQUEST,
+                              std::string(what) +
+                                  " 的实空间操作数须为 nplane_local·nx·ny 个元素（" +
+                                  std::to_string(slab) + "）",
+                              reply_op, reply_payload);
+                return;
+            }
+            require_dtype(grid_operand.array, DTYPE_COMPLEX128, what);
+            grid_owned = block_values<Complex>(grid_operand.array, DTYPE_COMPLEX128, what);
+            grid = grid_owned;
         }
-        require_dtype(grid_operand.array, DTYPE_COMPLEX128, what);
-        grid_owned = block_values<Complex>(grid_operand.array, DTYPE_COMPLEX128, what);
-        grid = grid_owned;
     } else {
         // 驻留默认 rho_complex()：T3b staging 缓冲，须先 prepare_rho（该访问器带 debug assert）。
         if (!context.rho_ready()) {
@@ -609,17 +684,33 @@ void dispatch_grid_transform(CpuCalculationContext& context, std::uint32_t reque
     std::span<Complex> g_values;
     if (g_operand.present) {
         // G3/G6：显式倒空间操作数的元素数须为本 rank density 球长。
-        if (element_count(g_operand.array) != ng_density) {
-            answer_status(request_op, HOT_STATUS_BAD_REQUEST,
-                          std::string(what) + " 的倒空间操作数须为 ng_local_density 个元素（" +
-                              std::to_string(ng_density) + "）",
-                          reply_op, reply_payload);
-            return;
+        //      P>1：g 是**输入**（G_TO_GRID）⇒ 通用 scatterv 路径；GRID_TO_G 的 g 输出分支已在
+        //      上面拒绝。
+        if (parallel) {
+            std::string reason;
+            const std::optional<std::vector<std::uint8_t>> bytes = parallel_input_operand(
+                context, g_operand.array, DTYPE_COMPLEX128,
+                std::array<std::uint64_t, 1>{ng_density}, ng_density, what, reason);
+            if (!bytes) {
+                answer_status(request_op, HOT_STATUS_BAD_REQUEST, reason, reply_op, reply_payload);
+                return;
+            }
+            g_owned.resize(ng_density);
+            copy_parallel_segment(*bytes, g_owned);
+            g_values = g_owned;
+        } else {
+            if (element_count(g_operand.array) != ng_density) {
+                answer_status(request_op, HOT_STATUS_BAD_REQUEST,
+                              std::string(what) + " 的倒空间操作数须为 ng_local_density 个元素（" +
+                                  std::to_string(ng_density) + "）",
+                              reply_op, reply_payload);
+                return;
+            }
+            require_dtype(g_operand.array, DTYPE_COMPLEX128, what);
+            // 输出侧显式数组：临时缓冲承载（reply 是 void；读取归 M2d FETCH_FIELD）。
+            g_owned.assign(ng_density, Complex{});
+            g_values = g_owned;
         }
-        require_dtype(g_operand.array, DTYPE_COMPLEX128, what);
-        // 输出侧显式数组：临时缓冲承载（reply 是 void；读取归 M2d FETCH_FIELD）。
-        g_owned.assign(ng_density, Complex{});
-        g_values = g_owned;
     } else {
         g_values = resident_prefix(context.rho_g(), ng_density); // 驻留默认 rho_g()
     }

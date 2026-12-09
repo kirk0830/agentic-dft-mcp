@@ -19,7 +19,8 @@ readability-identifier-length 只管**最小**长度；"总长 / 段长 / 下划
   - 大小写与前后缀：clang-tidy readability-identifier-naming
   - 最小长度下限的 clang 侧兜底：readability-identifier-length
 
-标识符提取（命令行不传路径时的默认范围：include/ src/ tests/）：
+标识符提取（命令行不传路径时的默认范围：include/ src/ bindings/ server/ tests/
++ tests/server_*.py 五个 Python 文件）：
   - 正则扫描声明处（namespace / class / struct / enum / using / typedef / 模板参数 /
     函数签名 / 变量声明 / 函数形参 / #define），扫描前先剥掉注释与字符串字面量。
   - 未使用 libclang AST：两个可用 Python 环境（系统 python3.12 与 abk-py）都没有
@@ -38,7 +39,7 @@ docs/design/naming-exemptions.md，否则报 naming-exemption-unregistered；
 登记了却没人用则报 naming-exemption-stale。
 
 用法：
-  python3 tools/lint_naming.py                  # 扫默认目录（include/ src/ bindings/ tests/）
+  python3 tools/lint_naming.py                  # 扫默认目标（见上；含 server/ 与 tests/server_*.py）
   python3 tools/lint_naming.py src/foo.cpp      # 扫指定文件/目录
   python3 tools/lint_naming.py --registry R --exemptions E [paths...]
 

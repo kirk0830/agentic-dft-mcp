@@ -12,8 +12,8 @@
 // 本头只声明一个 free function（免 T011+ 八问）：`dispatch_primitive_request` 处理
 //   热点 0x0200..0x0208 九个原语（同调 `context_*` 包装，核内归约已建全，**零新增数值/fusion**）
 //   数据 0x0300 FETCH_METADATA（15 字段定序，M1 §B2 冻结）
-// 数据平面 0x0301 FETCH_FIELD / 0x0302 PUSH_FIELD 仍归 M2d，仍在 `dispatch_control` 里回
-// `SERVER_STATUS_UNSUPPORTED`。生命周期/控制组的语义与本文件无关。
+// 数据平面 0x0301 FETCH_FIELD / 0x0302 PUSH_FIELD 归 `server/field_io.h`（M2d）。生命周期/
+// 控制组的语义与本文件无关。
 //
 // ── None 哨兵（F6，`FieldValue.present == false`）→ 驻留默认视图（零跨界）──────────
 //   HPSI          psi = wfc(ik) front（nband×ng_w(ik)）；result = hpsi_apply() 前缀同形
@@ -25,14 +25,21 @@
 //   可观测状态，只为保持与 threads 轨同签名（T4 面）而接受。
 //   显式数组的**形状**由驻留态推导（nband/ng_w(ik)/slab/ng_density），不符按语义失败。
 //
-// ── P>1 的显式 per-rank 操作数：确定性拒绝（不是遗漏，是协议边界）────────────────
+// ── P>1 的显式 per-rank 操作数：输入经 scatter 通用路径，输出确定性拒绝（M2d 解锁）────
 //   `ng_w(ik)` / `slab` / `ng_local_density` 都是**逐 rank** 的量，而单个 client 只能发一份数组。
 //   若各 rank 各按本地形状判定，rank0 与 worker 会给出不同结论（worker 的 status 不上 wire），
-//   驻留态半边更新 = 静默错。故 `comm.size() > 1` 时对 HPSI / RHO_FROM_WFC / GRID_TO_G / G_TO_GRID
-//   的**显式数组**一律回 `HOT_STATUS_BAD_REQUEST`（`comm.size()` 各 rank 必然相同 ⇒ 决策一致，
-//   且不引入任何新集合通信），把调用者导向 None 哨兵（驻留默认视图，天然 rank 无关）。
+//   驻留态半边更新 = 静默错。M2d 起按操作数**方向**分流：
+//     · **输入**操作数（HPSI psi / RHO_FROM_WFC wfc / GRID_TO_G grid / G_TO_GRID g）→ 通用路径：
+//       client 把各 rank 段按 rank 序首尾拼接成 **1-D 整块**，服务端 `allgather` 各 rank 期望
+//       元素数 → 校验总数 → `scatterv` 分发到本 rank 临时缓冲（`server/field_io.h` 的
+//       `explicit_input_operand`）。判定只依赖共同字节与 allgather 结果 ⇒ 各 rank 必然一致。
+//       这套 1-D rank 序分段整块正是 FETCH_FIELD 的回复形状 ⇒ 可往返组合。
+//     · **输出**操作数（HPSI result / GRID_TO_G g / G_TO_GRID grid）→ 仍回
+//       `HOT_STATUS_BAD_REQUEST`：这些 op 的 reply 是 void，P>1 没有把逐 rank 数据送回 client
+//       的通道。消息里导流 None 哨兵（驻留默认视图）+ 随后 FETCH_FIELD 取回。
 //   FORCES 的操作数全是全局量（nspecies/natom/nk/nband），不受此限。
-//   P=1（含 `mpirun -n 1`）两路径全可用：显式数组的镜像语义在此完整可测。
+//   P=1（含 `mpirun -n 1`）两路径全可用，且**显式数组的镜像语义逐字不变**（M2c 冻结）。
+//   None 哨兵路径在 P=1 / P>1 都不变（驻留默认视图，天然 rank 无关）。
 //
 // ── 状态码分带（禁止与核状态枚举混淆）───────────────────────────────────────────
 //   回复信封 `[status][…]`（M1 codec 冻结：status != 0 ⇒ `[status][message]`，无结果字段）。

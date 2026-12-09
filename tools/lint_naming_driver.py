@@ -22,6 +22,7 @@ from lint_naming_constants import (
     CHECK_UNDERSCORE_COUNT,
     CHECK_UNDERSCORE_FORM,
     DEFAULT_SCAN_DIRS,
+    PYTHON_SCAN_GLOBS,
     SOURCE_SUFFIXES,
 )
 from lint_naming_decls import extract_decls
@@ -53,6 +54,19 @@ def iter_sources(paths: list[Path]) -> list[Path]:
         seen.add(resolved)
         unique.append(file)
     return unique
+
+
+def default_targets(root: Path) -> list[Path]:
+    """默认扫描目标：命名规范目录（C++ 后缀）+ 显式纳入的 Python 文件（PYTHON_SCAN_GLOBS）。
+
+    目录扫描只收 SOURCE_SUFFIXES（C++）；Python 文件靠通配显式列出——全量 .py 覆盖仍有
+    存量违规，归 BL-lint-python 卡，不在本门的默认范围。
+    """
+    targets = [root / name for name in DEFAULT_SCAN_DIRS]
+    python_files = [path for pattern in PYTHON_SCAN_GLOBS for path in sorted(root.glob(pattern))]
+    if not python_files:
+        print(f"warning: 默认 Python 扫描通配无匹配：{PYTHON_SCAN_GLOBS}", file=sys.stderr)
+    return targets + python_files
 
 
 def lint(files: list[Path], registered: frozenset, exemptions: list[ExemptionRow]) -> list[Finding]:
@@ -153,7 +167,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="abacus-kernel 命名 lint：RULES §3 硬上限 + 严格缩写注册表",
     )
-    parser.add_argument("paths", nargs="*", help="待检查文件/目录（默认 include/ src/ bindings/ tests/）")
+    parser.add_argument(
+        "paths",
+        nargs="*",
+        help="待检查文件/目录（默认 include/ src/ bindings/ server/ tests/ + tests/server_*.py）",
+    )
     parser.add_argument(
         "--root",
         default=str(Path(__file__).resolve().parent.parent),
@@ -182,7 +200,7 @@ def main(argv: list[str] | None = None) -> int:
     exemptions, exemption_warnings = load_exemptions(exemptions_path)
     warnings = registry_warnings + exemption_warnings
 
-    targets = [Path(item) for item in arguments.paths] or [root / name for name in DEFAULT_SCAN_DIRS]
+    targets = [Path(item) for item in arguments.paths] or default_targets(root)
     missing = [str(target) for target in targets if not target.exists()]
     if missing:
         print(f"error: 路径不存在：{', '.join(missing)}", file=sys.stderr)

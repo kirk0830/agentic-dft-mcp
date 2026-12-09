@@ -254,3 +254,18 @@ op 表），与已登记 `ops`（symmetry operations，只作 `symmetry_ops` 段
 | ack | acknowledgement | 握手确认帧：`HELLO_ACK`（op 0x0002）、`check_hello_ack`、`SERVER_FLAG_ENDIAN_MARKER` 所在回复 | 已登记 | 批20：M1 卡 §B2（HELLO_ACK 四字段冻结点）；协议标准术语 |
 | ext | extension | msgpack 扩展类型：numpy 数组走 ext type 0x01（`EXT_TYPE_ARRAY`、`ext_body`、`packer.pack_ext`） | 已登记 | 批20：M1 卡 §C + 增补 A1；msgpack 规范术语（fixext/ext8/16/32） |
 | msgpack | MessagePack | 序列化库专名（C++ msgpack-cxx 6.1.0 / Python msgpack 1.2.4）：承载 per-op 定序 array 载荷，帧/op/None/错误协议仍手写 | 已登记 | 批20：ADR-0041 增补 A1；库专名（>4 字启发式不报，登记备合规，同批16 libxc 先例） |
+
+## 批21（server 命名债清理 + 命名门覆盖扩展到 server/）——implementor 依任务登记，待编排者验收
+`tools/lint_naming.py` 的默认扫描原先漏 `server/`（C++ 目录清单里没有）与 `tests/server_*.py`
+（`.py` 不在 `SOURCE_SUFFIXES` 里 ⇒ 只在显式传文件时被扫），Stage M 的服务器代码因此长期脱离
+命名门。补扫后暴露的三类段在**注册表**侧登记（其余按 批16/批19/批20「改全称不留短写」先例处理）：
+
+| 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
+|---|---|---|---|---|
+| id | identifier | 标识符（场的数值键）：`field_id`（M1 卡 §B 冻结的 26 项场表的键，wire 契约术语），及其派生的测试名段 | 已登记 | 批21：`field_id` 是 M1/ADR-0041 冻结契约，改名即破 wire；与已登记 `idx`（index = 位置索引）语义不同不碰撞——`id` 指标识符本身，`idx` 指序号 |
+| hot | hot path / hot kernel | 热点核（Stage M 的九个热点 op 及其 dispatch 面）：`server/dispatch_hot.*`、拒绝带 `HOT_STATUS_NOT_READY`/`HOT_STATUS_BAD_REQUEST`、测试助手 `hot_call`/`expect_hot`/`hot_script` | 已登记 | 批21：项目内既有术语（文件/常量/A2A 语境已用）；语义唯一无碰撞 |
+| str | string | Python 内建文本类型 `str`（测试函数签名的 type 注释：`what: str`、`-> str`） | 已登记 | 批21：语言内建类型名（同 `CPP_TYPE_TOKENS` 里 `int`/`bool` 的先例），无法改全称（改了就不是语言类型） |
+
+同批**不登记、改全称/挪 PLAIN_SHORT_WORDS** 的段（批16/19/20 先例）：`wire`（改 `dtype_mismatch`）、
+`not`/`end`（改 `unready`/`match`）、`bytes` 复数形式不新增（`byte` 是完整英文词，入 `PLAIN_SHORT_WORDS`）；
+`exit`/`ping`/`try` 同样是完整英文词，入 `PLAIN_SHORT_WORDS` 而非注册表。

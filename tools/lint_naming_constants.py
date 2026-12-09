@@ -21,8 +21,15 @@ MIN_VARIABLE_LEN = 2
 ABBR_MAX_SEGMENT_LEN = 4
 
 SOURCE_SUFFIXES = frozenset({".h", ".hh", ".hpp", ".hxx", ".c", ".cc", ".cpp", ".cxx", ".cu", ".cuh"})
-#: `bindings/` 是 C++→Python 绑定层（ADR-0014），与 include/ src/ 同等受命名规范约束。
-DEFAULT_SCAN_DIRS = ("include", "src", "bindings", "tests")
+#: `bindings/` 是 C++→Python 绑定层（ADR-0014），`server/` 是 Stage M 的 MPI 计算服务器
+#: （ADR-0041，C++），与 include/ src/ 同等受命名规范约束。
+DEFAULT_SCAN_DIRS = ("include", "src", "bindings", "server", "tests")
+
+#: 默认扫描里**额外**显式纳入的 Python 文件（相对仓库根的通配）：Stage M 的 server 侧测试
+#: harness 与 server 代码同一套命名规范，M2b 起是覆盖盲区（.py 不属 SOURCE_SUFFIXES，
+#: server/ 也不在目录清单里）。**全量** Python 覆盖（python/、tests/python/）仍归
+#: BL-lint-python 卡，那里存量违规未清，不在本门范围内。
+PYTHON_SCAN_GLOBS = ("tests/server_*.py",)
 
 CHECK_TOTAL_LEN = "naming-total-length"
 CHECK_SEGMENT_LEN = "naming-segment-length"
@@ -44,6 +51,10 @@ CHECK_EXEMPT_STALE = "naming-exemption-stale"
 #: 若评审认为它应作为领域术语进注册表，则回退此行并在 abbreviations.md 登记。
 #: 补录记录：`per`（wave-3/16a-6a2）—— 已锁定的 `ng_per_k` 需要完整英文词 `per`
 #: （"每个 k 点的 G 数"），它不是缩写，故补进本表而非 abbreviations.md。
+#: 补录记录：`byte`/`exit`/`ping`/`try`（server 命名债清理）—— Stage M 计算服务器的
+#: `byte_count`/`byte_start`（字节偏移）、`wait_exit`、`ping`（PING/PONG 探活）、`try_fetch`
+#: 都是完整英文词/通用术语，按本文档 §4 补进本表，不登记为缩写（同 批20 对 ≤4 字普通
+#: 英文词"不登记、改全称"的相反侧：这里没有更短的全称可改，且它们是语言事实而非领域缩写）。
 PLAIN_SHORT_WORDS = frozenset(
     """
     all am an and any are area as at atom auto back bad band base be best body both
@@ -59,6 +70,7 @@ PLAIN_SHORT_WORDS = frozenset(
     turn two type unit up upon us use used user very view wait want wave we well were
     what when will with word work year zero
     flux six gap plus trap term sine per
+    byte exit ping try
     """.split()
 )
 

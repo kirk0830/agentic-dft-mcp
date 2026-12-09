@@ -6,7 +6,7 @@ malformed 帧 → ERROR + ABORT、语义失败（二次 INIT / 未 setup 就 pre
 
 热点原语组（九个 op + None 哨兵 + 语义校验镜像 + FETCH_METADATA）在姊妹模块
 `tests/server_hot_dispatch_test.py`（ADR-0028 代码行硬门要求拆分）；本模块的常量与 harness
-（`_spawn` / `_connect` / `_call` / 生命周期助手 / `server_serial` fixture）被其复用。
+（`spawn` / `connect` / `call` / 生命周期助手 / `server_serial` fixture）被其复用。
 
 client 侧只用 `abk.rpc`（帧 + op + msgpack 编解码），与 M3 真实 transport 同源；本卡不建
 transport（M3 才建），故这里自己写最小 socket 客户端（仅测试内，非生产代码）。
@@ -45,9 +45,11 @@ READY_TIMEOUT = 60.0
 REPLY_TIMEOUT = 60.0
 EXIT_TIMEOUT = 120.0
 
-#: 语义失败状态码（server/dispatch_control.h：1=BAD_REQUEST / 2=CONFLICT / 3=UNSUPPORTED）。
+#: 语义失败状态码（server/dispatch_control.h：1=BAD_REQUEST / 2=CONFLICT）。
 STATUS_CONFLICT = 2
-STATUS_UNSUPPORTED = 3
+#: 热点/数据平面的可恢复语义拒绝带（server/dispatch_hot.h、server/field_io.h）。
+HOT_STATUS_NOT_READY = 0x0100
+HOT_STATUS_BAD_REQUEST = 0x0101
 
 #: 小立方胞 + 小 cutoff：ngrid_z ≥ 4 ⇒ mpirun -n 4 每 rank 至少一层 z-slab（setup 断言）。
 LATTICE = np.array([8.0, 0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0, 8.0], dtype=np.float64)
@@ -63,7 +65,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _links_mpi(binary: Path) -> bool:
+def uses_mpi(binary: Path) -> bool:
     """serial server（ABK_HAS_MPI=OFF）不读 mpirun 的 rank 数（borrowed world 退化为单 rank）
     ⇒ 对 serial 二进制跑 `mpirun -n P` 只是重复起 P 个独立 server，mpirun 用例对其无意义。"""
     try:
@@ -73,7 +75,7 @@ def _links_mpi(binary: Path) -> bool:
     return "mpi" in listing.stdout
 
 
-SERVER_MPI = _links_mpi(SERVER_BIN)
+SERVER_MPI = uses_mpi(SERVER_BIN)
 MPI_CASE_SKIP = pytest.mark.skipif(
     MPIRUN is None or not SERVER_MPI,
     reason="需要 mpirun 且 server 链 MPI（serial 构建的 P=1 分支只跑 serial 用例）",
@@ -83,7 +85,7 @@ MPI_CASE_SKIP = pytest.mark.skipif(
 # ---- server 进程管理（本卡只在测试 harness 内做；terminate/kill 升级属 M3） ------------------
 
 
-def _spawn(
+def spawn(
     directory: str, ranks: int, binary: Path | None = None
 ) -> tuple[subprocess.Popen, str, dict[str, list[str]]]:
     """拉起 server 并等 READY 行（listen 成功后才打印）；返回 (进程, socket 路径, 日志)。"""
@@ -99,23 +101,23 @@ def _spawn(
     log: dict[str, list[str]] = {"out": [], "err": []}
     ready = threading.Event()
 
-    def _pump(stream: IO[str], sink: list[str]) -> None:
+    def drain_stream(stream: IO[str], sink: list[str]) -> None:
         for line in stream:
             sink.append(line)
             if line.startswith("READY "):
                 ready.set()
 
     assert process.stdout is not None and process.stderr is not None
-    threading.Thread(target=_pump, args=(process.stdout, log["out"]), daemon=True).start()
-    threading.Thread(target=_pump, args=(process.stderr, log["err"]), daemon=True).start()
+    threading.Thread(target=drain_stream, args=(process.stdout, log["out"]), daemon=True).start()
+    threading.Thread(target=drain_stream, args=(process.stderr, log["err"]), daemon=True).start()
     if not ready.wait(READY_TIMEOUT):
-        _terminate(process)
+        terminate(process)
         raise AssertionError(f"server 未在 {READY_TIMEOUT}s 内打印 READY\n{''.join(log['err'])}")
     assert os.path.exists(socket_path), "READY 已打印但 socket 文件不存在"
     return process, socket_path, log
 
 
-def _terminate(process: subprocess.Popen) -> None:
+def terminate(process: subprocess.Popen) -> None:
     if process.poll() is not None:
         return
     process.terminate()
@@ -126,12 +128,12 @@ def _terminate(process: subprocess.Popen) -> None:
         process.wait(timeout=20)
 
 
-def _wait_exit(process: subprocess.Popen, log: dict[str, list[str]]) -> int:
+def wait_exit(process: subprocess.Popen, log: dict[str, list[str]]) -> int:
     """等 server 退出并返回码（超时即失败，附 stderr 尾巴——死锁会在这里暴露）。"""
     try:
         return process.wait(timeout=EXIT_TIMEOUT)
     except subprocess.TimeoutExpired:
-        _terminate(process)
+        terminate(process)
         raise AssertionError(f"server 未在 {EXIT_TIMEOUT}s 内退出（疑似集合死锁）\n{''.join(log['err'])}")
 
 
@@ -139,25 +141,25 @@ def _wait_exit(process: subprocess.Popen, log: dict[str, list[str]]) -> int:
 def server_serial() -> tuple[subprocess.Popen, str, dict[str, list[str]]]:
     """serial（MPI OFF 或 mpirun -n 1）server；WSL2 sun_path ≤ 108 ⇒ 路径放短临时目录。"""
     directory = tempfile.mkdtemp(prefix="abk", dir="/tmp")
-    process, socket_path, log = _spawn(directory, ranks=1)
+    process, socket_path, log = spawn(directory, ranks=1)
     try:
         yield process, socket_path, log
     finally:
-        _terminate(process)
+        terminate(process)
         shutil.rmtree(directory, ignore_errors=True)
 
 
 # ---- 最小 client（`abk.rpc` 编解码 + 裸 socket 锁步） ---------------------------------------
 
 
-def _connect(socket_path: str) -> socket.socket:
+def connect(socket_path: str) -> socket.socket:
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     client.settimeout(REPLY_TIMEOUT)
     client.connect(socket_path)  # READY 在 listen 之后打印 ⇒ 晚到也只在 backlog 排队
     return client
 
 
-def _read_exact(client: socket.socket, count: int) -> bytes:
+def read_exact(client: socket.socket, count: int) -> bytes:
     chunks = bytearray()
     while len(chunks) < count:
         chunk = client.recv(count - len(chunks))
@@ -167,19 +169,19 @@ def _read_exact(client: socket.socket, count: int) -> bytes:
     return bytes(chunks)
 
 
-def _recv(client: socket.socket) -> tuple[int, memoryview]:
-    prefix = _read_exact(client, rpc.ops.FRAME_LENGTH_BYTES)
+def read_reply(client: socket.socket) -> tuple[int, memoryview]:
+    prefix = read_exact(client, rpc.ops.FRAME_LENGTH_BYTES)
     length = rpc.read_frame_length(prefix)
-    return rpc.read_frame_head(prefix + _read_exact(client, length))
+    return rpc.read_frame_head(prefix + read_exact(client, length))
 
 
-def _call(client: socket.socket, op: int, fields: list[object]) -> tuple[int, memoryview]:
+def call(client: socket.socket, op: int, fields: list[object]) -> tuple[int, memoryview]:
     client.sendall(rpc.write_frame(op, rpc.encode_payload(op, fields)))
-    return _recv(client)
+    return read_reply(client)
 
 
-def _hello(client: socket.socket, expect_nrank: int) -> str:
-    reply_op, payload = _call(
+def hello(client: socket.socket, expect_nrank: int) -> str:
+    reply_op, payload = call(
         client,
         rpc.ops.OP_HELLO,
         [rpc.ops.MAGIC, rpc.ops.VERSION, rpc.ops.ENDIAN_MARKER],
@@ -194,23 +196,23 @@ def _hello(client: socket.socket, expect_nrank: int) -> str:
     return server_version
 
 
-def _ping(client: socket.socket, token: int) -> None:
-    reply_op, payload = _call(client, rpc.ops.OP_PING, [token])
+def ping(client: socket.socket, token: int) -> None:
+    reply_op, payload = call(client, rpc.ops.OP_PING, [token])
     assert reply_op == rpc.ops.OP_PONG
     assert rpc.decode_payload(rpc.ops.OP_PONG, payload) == [token]
 
 
-def _expect_lifecycle(
+def expect_lifecycle(
     client: socket.socket, op: int, fields: list[object], status: int = 0
 ) -> str:
-    reply_op, payload = _call(client, op, fields)
+    reply_op, payload = call(client, op, fields)
     assert reply_op == rpc.ops.reply_op(op), (reply_op, op)
     got_status, _values, message = rpc.decode_reply(op, payload)
     assert got_status == status, f"op 0x{op:04x} 期望 status={status}，实得 {got_status}：{message}"
     return message
 
 
-def _prepare_forces_fields() -> list[object]:
+def prepare_forces_fields() -> list[object]:
     """ragged angular / radial_sizes（每物种 1 元素 int32 = nmesh）/ presence / species_index。"""
     return [
         NATOM,
@@ -222,20 +224,20 @@ def _prepare_forces_fields() -> list[object]:
     ]
 
 
-def _run_lifecycle(client: socket.socket) -> None:
+def run_lifecycle(client: socket.socket) -> None:
     """完整生命周期：INIT → SETUP → PREPARE_* → CLEAN（全 status=0）。"""
-    _expect_lifecycle(client, rpc.ops.OP_INIT, [1])
-    _expect_lifecycle(client, rpc.ops.OP_SETUP, [LATTICE, CUTOFF, K_CART])
-    _expect_lifecycle(client, rpc.ops.OP_PREPARE_EIGENSOLVE, [NBAND, EXPANSION])
-    _expect_lifecycle(client, rpc.ops.OP_PREPARE_KB, [ANGULAR, NATOM])
-    _expect_lifecycle(client, rpc.ops.OP_PREPARE_RHO, [])
-    _expect_lifecycle(client, rpc.ops.OP_PREPARE_POTENTIAL, [])
-    _expect_lifecycle(client, rpc.ops.OP_PREPARE_FORCES, _prepare_forces_fields())
-    _expect_lifecycle(client, rpc.ops.OP_CLEAN, [])
+    expect_lifecycle(client, rpc.ops.OP_INIT, [1])
+    expect_lifecycle(client, rpc.ops.OP_SETUP, [LATTICE, CUTOFF, K_CART])
+    expect_lifecycle(client, rpc.ops.OP_PREPARE_EIGENSOLVE, [NBAND, EXPANSION])
+    expect_lifecycle(client, rpc.ops.OP_PREPARE_KB, [ANGULAR, NATOM])
+    expect_lifecycle(client, rpc.ops.OP_PREPARE_RHO, [])
+    expect_lifecycle(client, rpc.ops.OP_PREPARE_POTENTIAL, [])
+    expect_lifecycle(client, rpc.ops.OP_PREPARE_FORCES, prepare_forces_fields())
+    expect_lifecycle(client, rpc.ops.OP_CLEAN, [])
 
 
-def _shutdown(client: socket.socket) -> None:
-    reply_op, payload = _call(client, rpc.ops.OP_SHUTDOWN, [])
+def shutdown(client: socket.socket) -> None:
+    reply_op, payload = call(client, rpc.ops.OP_SHUTDOWN, [])
     assert reply_op == rpc.ops.OP_SHUTDOWN, reply_op  # 确认帧 = 同 op 空 payload
     assert rpc.decode_payload(rpc.ops.OP_SHUTDOWN, payload) == []
 
@@ -243,102 +245,105 @@ def _shutdown(client: socket.socket) -> None:
 # ---- 门 1：serial 控制面 + 生命周期端到端 ---------------------------------------------------
 
 
-def test_serial_control_and_lifecycle(server_serial) -> None:
+def test_serial_lifecycle(server_serial) -> None:
     process, socket_path, log = server_serial
-    with closing(_connect(socket_path)) as client:
-        assert _hello(client, expect_nrank=1)
-        _ping(client, token=0xDEADBEEFCAFE)
-        _run_lifecycle(client)
-        _ping(client, token=7)  # CLEAN 之后会话仍可用（context 完好）
-        _shutdown(client)
-    assert _wait_exit(process, log) == 0, "SHUTDOWN 后应干净退出 0"
+    with closing(connect(socket_path)) as client:
+        assert hello(client, expect_nrank=1)
+        ping(client, token=0xDEADBEEFCAFE)
+        run_lifecycle(client)
+        ping(client, token=7)  # CLEAN 之后会话仍可用（context 完好）
+        shutdown(client)
+    assert wait_exit(process, log) == 0, "SHUTDOWN 后应干净退出 0"
 
 
-def test_second_init_is_recoverable(server_serial) -> None:
+def test_second_init_recover(server_serial) -> None:
     """INIT 二次 → status≠0（v1 拒绝），连接与 context 继续可用。"""
     process, socket_path, log = server_serial
-    with closing(_connect(socket_path)) as client:
-        _hello(client, expect_nrank=1)
-        _expect_lifecycle(client, rpc.ops.OP_INIT, [1])
-        message = _expect_lifecycle(client, rpc.ops.OP_INIT, [1], status=STATUS_CONFLICT)
+    with closing(connect(socket_path)) as client:
+        hello(client, expect_nrank=1)
+        expect_lifecycle(client, rpc.ops.OP_INIT, [1])
+        message = expect_lifecycle(client, rpc.ops.OP_INIT, [1], status=STATUS_CONFLICT)
         assert message
-        _ping(client, token=1)
-        _shutdown(client)
-    assert _wait_exit(process, log) == 0
+        ping(client, token=1)
+        shutdown(client)
+    assert wait_exit(process, log) == 0
 
 
-def test_prepare_before_setup_is_recoverable(server_serial) -> None:
+def test_prepare_before_setup(server_serial) -> None:
     """未 SETUP 就 PREPARE_* → status≠0（不触发 context 的 debug 断言）。"""
     process, socket_path, log = server_serial
-    with closing(_connect(socket_path)) as client:
-        _hello(client, expect_nrank=1)
-        _expect_lifecycle(client, rpc.ops.OP_INIT, [1])
-        _expect_lifecycle(client, rpc.ops.OP_PREPARE_RHO, [], status=STATUS_CONFLICT)
-        _expect_lifecycle(client, rpc.ops.OP_PREPARE_EIGENSOLVE, [NBAND, EXPANSION],
+    with closing(connect(socket_path)) as client:
+        hello(client, expect_nrank=1)
+        expect_lifecycle(client, rpc.ops.OP_INIT, [1])
+        expect_lifecycle(client, rpc.ops.OP_PREPARE_RHO, [], status=STATUS_CONFLICT)
+        expect_lifecycle(client, rpc.ops.OP_PREPARE_EIGENSOLVE, [NBAND, EXPANSION],
                           status=STATUS_CONFLICT)
-        _expect_lifecycle(client, rpc.ops.OP_SETUP, [LATTICE, CUTOFF, K_CART])
-        _expect_lifecycle(client, rpc.ops.OP_PREPARE_RHO, [])
-        _shutdown(client)
-    assert _wait_exit(process, log) == 0
+        expect_lifecycle(client, rpc.ops.OP_SETUP, [LATTICE, CUTOFF, K_CART])
+        expect_lifecycle(client, rpc.ops.OP_PREPARE_RHO, [])
+        shutdown(client)
+    assert wait_exit(process, log) == 0
 
 
-def test_data_plane_reports_unsupported(server_serial) -> None:
-    """数据平面（FETCH_FIELD/PUSH_FIELD）属 M2d：可恢复 status（不静默、不断连）。
+def test_data_plane_gate(server_serial) -> None:
+    """数据平面（FETCH_FIELD/PUSH_FIELD）由 M2d 实现：驻留未备料 → 可恢复 0x0100。
 
-    热点组（0x02xx）与 FETCH_METADATA 已由 M2c 实现，故这里只留 M2d 的两个 op。
+    完整逐位往返 / 26 field_id 覆盖 / 数值端到端在姊妹模块 `tests/server_field_io_test.py`；
+    这里只验 socket 矩阵下数据平面不再是 M2b 的 UNSUPPORTED 占位，且语义拒绝可恢复
+    （不静默、不断连，context 与连接继续可用）。
     """
     process, socket_path, log = server_serial
-    with closing(_connect(socket_path)) as client:
-        _hello(client, expect_nrank=1)
-        _expect_lifecycle(
-            client, rpc.ops.OP_FETCH_FIELD, [rpc.ops.FIELD_RHO_G, 0], status=STATUS_UNSUPPORTED
+    with closing(connect(socket_path)) as client:
+        hello(client, expect_nrank=1)
+        expect_lifecycle(
+            client, rpc.ops.OP_FETCH_FIELD, [rpc.ops.FIELD_RHO_G, -1],
+            status=HOT_STATUS_NOT_READY,
         )
-        _expect_lifecycle(
+        expect_lifecycle(
             client,
             rpc.ops.OP_PUSH_FIELD,
-            [rpc.ops.FIELD_RHO_G, 0, [np.zeros(4, dtype=np.complex128)]],
-            status=STATUS_UNSUPPORTED,
+            [rpc.ops.FIELD_RHO_G, -1, [np.zeros(0, dtype=np.complex128)]],
+            status=HOT_STATUS_NOT_READY,
         )
-        _ping(client, token=42)
-        _shutdown(client)
-    assert _wait_exit(process, log) == 0
+        ping(client, token=43)
+        shutdown(client)
+    assert wait_exit(process, log) == 0
 
 
 # ---- 门 2：EOF（kill-client）→ ERROR + ABORT → 全 rank 非零退出，无死锁 ------------------------
 
 
-def test_client_close_triggers_abort(server_serial) -> None:
+def test_client_close_aborts(server_serial) -> None:
     process, socket_path, log = server_serial
-    client = _connect(socket_path)
-    _hello(client, expect_nrank=1)
+    client = connect(socket_path)
+    hello(client, expect_nrank=1)
     client.close()  # 客户端粗死 ⇒ server 收到 EOF
-    assert _wait_exit(process, log) != 0, "EOF 应走 ABORT 路径（非零退出）"
+    assert wait_exit(process, log) != 0, "EOF 应走 ABORT 路径（非零退出）"
 
 
-def test_malformed_length_triggers_error_and_abort(server_serial) -> None:
+def test_malformed_length_aborts(server_serial) -> None:
     """帧 length < 4（op 宽度）：rank0 帧级校验失败 → ERROR 帧 + ABORT。"""
     process, socket_path, log = server_serial
-    with closing(_connect(socket_path)) as client:
-        _hello(client, expect_nrank=1)
+    with closing(connect(socket_path)) as client:
+        hello(client, expect_nrank=1)
         client.sendall(struct.pack("<Q", 3))
-        reply_op, payload = _recv(client)
+        reply_op, payload = read_reply(client)
         assert reply_op == rpc.ops.OP_ERROR
         status, message = rpc.decode_error(payload)
         assert status != 0 and message
-    assert _wait_exit(process, log) != 0
+    assert wait_exit(process, log) != 0
 
 
-def test_unknown_op_triggers_error_and_abort(server_serial) -> None:
+def test_unknown_op_aborts(server_serial) -> None:
     """未登记 op：全 rank 同 decode 失败 → ERROR + ABORT（fail-fast）。"""
     process, socket_path, log = server_serial
-    with closing(_connect(socket_path)) as client:
-        _hello(client, expect_nrank=1)
+    with closing(connect(socket_path)) as client:
+        hello(client, expect_nrank=1)
         client.sendall(rpc.write_frame(0x9999, b"\x90"))  # 空 msgpack array
-        reply_op, payload = _recv(client)
+        reply_op, payload = read_reply(client)
         assert reply_op == rpc.ops.OP_ERROR
         status, _message = rpc.decode_error(payload)
         assert status != 0
-    assert _wait_exit(process, log) != 0
+    assert wait_exit(process, log) != 0
 
 
 # ---- 门 3：mpirun -n 2/4 控制面/生命周期 + ABORT 无 worker 死锁 -----------------------------
@@ -346,51 +351,51 @@ def test_unknown_op_triggers_error_and_abort(server_serial) -> None:
 
 @MPI_CASE_SKIP
 @pytest.mark.parametrize("ranks", [2, 4])
-def test_mpi_control_and_lifecycle(ranks: int) -> None:
+def test_mpi_lifecycle(ranks: int) -> None:
     directory = tempfile.mkdtemp(prefix="abk", dir="/tmp")
-    process, socket_path, log = _spawn(directory, ranks=ranks)
+    process, socket_path, log = spawn(directory, ranks=ranks)
     try:
-        with closing(_connect(socket_path)) as client:
-            _hello(client, expect_nrank=ranks)
-            _ping(client, token=11)
-            _run_lifecycle(client)
-            _shutdown(client)
-        assert _wait_exit(process, log) == 0, "P>1 的 SHUTDOWN 也应全 rank 干净退出 0"
+        with closing(connect(socket_path)) as client:
+            hello(client, expect_nrank=ranks)
+            ping(client, token=11)
+            run_lifecycle(client)
+            shutdown(client)
+        assert wait_exit(process, log) == 0, "P>1 的 SHUTDOWN 也应全 rank 干净退出 0"
     finally:
-        _terminate(process)
+        terminate(process)
         shutil.rmtree(directory, ignore_errors=True)
 
 
 @MPI_CASE_SKIP
 @pytest.mark.parametrize("ranks", [2, 4])
-def test_mpi_client_close_aborts_every_rank(ranks: int) -> None:
+def test_mpi_client_aborts(ranks: int) -> None:
     """实测 mpirun peer-death：kill-client → EOF → ABORT 广播 → 全 rank 退出（worker 不卡 bcast）。"""
     directory = tempfile.mkdtemp(prefix="abk", dir="/tmp")
-    process, socket_path, log = _spawn(directory, ranks=ranks)
+    process, socket_path, log = spawn(directory, ranks=ranks)
     try:
-        client = _connect(socket_path)
-        _hello(client, expect_nrank=ranks)
+        client = connect(socket_path)
+        hello(client, expect_nrank=ranks)
         client.close()
-        assert _wait_exit(process, log) != 0, "EOF 后 mpirun 应非零退出（ABORT 兜底成功）"
+        assert wait_exit(process, log) != 0, "EOF 后 mpirun 应非零退出（ABORT 兜底成功）"
     finally:
-        _terminate(process)
+        terminate(process)
         shutil.rmtree(directory, ignore_errors=True)
 
 
 @MPI_CASE_SKIP
-def test_mpi_unknown_op_aborts_every_rank() -> None:
+def test_mpi_op_aborts() -> None:
     """全 rank 同 decode 失败的 ABORT 路径（P=2）：worker 不得卡在下一个广播。"""
     directory = tempfile.mkdtemp(prefix="abk", dir="/tmp")
-    process, socket_path, log = _spawn(directory, ranks=2)
+    process, socket_path, log = spawn(directory, ranks=2)
     try:
-        with closing(_connect(socket_path)) as client:
-            _hello(client, expect_nrank=2)
+        with closing(connect(socket_path)) as client:
+            hello(client, expect_nrank=2)
             client.sendall(rpc.write_frame(0x9999, b"\x90"))
-            reply_op, payload = _recv(client)
+            reply_op, payload = read_reply(client)
             assert reply_op == rpc.ops.OP_ERROR
             status, _message = rpc.decode_error(payload)
             assert status != 0
-        assert _wait_exit(process, log) != 0
+        assert wait_exit(process, log) != 0
     finally:
-        _terminate(process)
+        terminate(process)
         shutil.rmtree(directory, ignore_errors=True)

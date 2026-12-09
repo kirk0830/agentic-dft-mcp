@@ -11,8 +11,7 @@
 // （HELLO / PING / SHUTDOWN）与**生命周期组**（INIT / SETUP / PREPARE_* / CLEAN），
 // 直调 `CpuCalculationContext` 的既有生命周期方法（**不触任何热点核**）：
 //   热点 0x02xx + 数据 0x0300 FETCH_METADATA 转交 `server/dispatch_hot.h`（M2c）；
-//   数据平面 0x0301 FETCH_FIELD / 0x0302 PUSH_FIELD 归 M2d，这里回
-//   `SERVER_STATUS_UNSUPPORTED` 的可恢复回复（不静默、不断连）。
+//   数据平面 0x0301 FETCH_FIELD / 0x0302 PUSH_FIELD 转交 `server/field_io.h`（M2d）。
 //
 // 出口三分：
 //   `reply_op` / `reply_payload` = 待回帧的 op 与已编码 payload。控制帧（PONG/HELLO_ACK/
@@ -35,7 +34,7 @@ namespace abk {
 inline constexpr std::uint32_t SERVER_STATUS_BAD_REQUEST = 1u;
 //: 生命周期次序/重复调用（如二次 INIT、未 SETUP 就 PREPARE_*）。
 inline constexpr std::uint32_t SERVER_STATUS_CONFLICT = 2u;
-//: 本构建未实现该 op（热点/数据平面留 M2c/M2d）。
+//: 本构建未实现该 op（保留位；当前 0x00xx..0x03xx 已全部实现）。
 inline constexpr std::uint32_t SERVER_STATUS_UNSUPPORTED = 3u;
 
 void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,

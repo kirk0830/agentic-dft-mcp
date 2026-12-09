@@ -6,7 +6,8 @@ add_executable(abk_compute_server
   socket.cpp
   service_loop.cpp
   dispatch_control.cpp
-  dispatch_hot.cpp)
+  dispatch_hot.cpp
+  field_io.cpp)
 target_link_libraries(abk_compute_server PRIVATE abacus_kernel::abacus_kernel)
 target_include_directories(abk_compute_server PRIVATE "${PROJECT_SOURCE_DIR}")
 # RULES §2：告警策略与 CI 一致。
