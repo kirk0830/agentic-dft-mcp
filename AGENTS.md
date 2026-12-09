@@ -26,6 +26,8 @@ abacus-kernel：从零重写的周期性 DFT 核心库（决策见 `docs/adr/000
 
 任务卡要素：目标、输入/输出契约、约束（引用 RULES / ADR 条目）、验收标准、禁止事项。
 
+**push 存档安全门（ADR-0040，用户 2026-12-09 裁决）**：committed-code handoff（push/PR/merge）前的**隐式 L3 安全审查门 standing 预授权跳过**——编排者不再每次询问，直接 skip + push。**显式 `/security-scan` 请求仍正常路由**（不在预授权范围）。其它 push 前职责不变（变更已 commit、`.zed/` 不提交、不 force-push main、敏感文件不提交）。
+
 ## 文档地图
 - `docs/GUIDE.md` — **断点续做向导（新会话入口）**：引用 dashboard + 文档体系 + 工作流 + 环境命令 + 续做步骤
 - `docs/dashboard.json` — **进度看板 + 持久化存档点 + todo list**（状态源；目标=所有 items 翻绿，每验收一卡更新）
