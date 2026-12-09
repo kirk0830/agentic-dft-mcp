@@ -10,6 +10,9 @@ option(ABK_HAS_MPI "启用 MPI 支持（k 点 / 能带 / 实空间分组）" ON)
 # ADR-0014：pybind11 零拷贝绑定到 Python（abk-py 环境）。Python 侧 comm 为 serial/mock，
 # 故只能与 ABK_HAS_MPI=OFF 组合；构建说明见 bindings/CMakeLists.txt 与 docs/env/06-binding.md。
 option(ABK_BUILD_PYTHON "构建 pybind11 扩展 abk._core" OFF)
+# ADR-0041 D6：Stage M 双层 compute server（RPC client ↔ SPMD server）的 C++ 服务端 exe。
+# 默认 OFF（不进常规构建）；MPI OFF 构建同样产出 serial server（P=1 平凡分支，免 mpirun）。
+option(ABK_BUILD_SERVER "构建 Stage M compute server（server/abk_compute_server）" OFF)
 
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 
@@ -98,4 +101,8 @@ add_subdirectory(tests)
 
 if(ABK_BUILD_PYTHON)
   add_subdirectory(bindings)
+endif()
+
+if(ABK_BUILD_SERVER)
+  add_subdirectory(server)
 endif()

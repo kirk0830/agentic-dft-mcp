@@ -45,6 +45,14 @@ template <>
 inline MPI_Datatype mpi_type<std::size_t>() noexcept {
     return MPI_UNSIGNED_LONG;
 }
+template <>
+inline MPI_Datatype mpi_type<std::uint8_t>() noexcept {
+    return MPI_UINT8_T;
+}
+template <>
+inline MPI_Datatype mpi_type<bool>() noexcept {
+    return MPI_C_BOOL;
+}
 #endif
 
 namespace detail {
@@ -159,6 +167,31 @@ void gatherv(const CommunicationDomain& cd, const T* send, std::size_t count, T*
     (void)root;
     (void)recv_count;
     detail::copy_elems(send, recv + recv_start[0], count);
+#endif
+}
+
+// 变长散播：gatherv 的镜像，root 按其持有的全量 send 给各 rank 发 send_count[rank] 个元素
+// （send_count/send_start 为 nrank 长的段长与前缀和，如 PUSH_FIELD 的逐 rank 连续段）。
+template <typename T>
+void scatterv(const CommunicationDomain& cd, const T* send, const std::size_t* send_count,
+              const std::size_t* send_start, T* recv, std::size_t count, int root = 0) {
+#ifdef ABK_HAS_MPI
+    const int nrank = cd.size();
+    if (nrank == 1) {
+        if (cd.rank() == root) {
+            detail::copy_elems(send + send_start[0], recv, count);
+        }
+        return;
+    }
+    const auto counts = detail::to_int(send_count, nrank);
+    const auto starts = detail::to_int(send_start, nrank);
+    MPI_Scatterv(send, counts.data(), starts.data(), mpi_type<T>(), recv,
+                 detail::checked_count(count), mpi_type<T>(), root, cd.handle());
+#else
+    (void)cd;
+    (void)root;
+    (void)send_count;
+    detail::copy_elems(send + send_start[0], recv, count);
 #endif
 }
 

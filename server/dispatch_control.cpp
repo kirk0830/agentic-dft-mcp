@@ -1,0 +1,418 @@
+#include "server/dispatch_control.h"
+
+#include <array>
+#include <cstring>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "abk/parallel/communication_domain.h"
+#include "abk/rpc/errors.h"
+#include "abk/rpc/ops.h"
+
+namespace abk {
+namespace {
+
+//: HELLO_ACK 的 `server_version`（§B2 第 4 字段：server 构建版本串）。
+constexpr std::string_view SERVER_VERSION = "abk_compute_server/0.1.0";
+//: FFTW 线程数防御上限（客户端逻辑错误，不是物理约束；context.init 只要求 >= 1）。
+constexpr std::uint64_t MAX_THREADS = 1024;
+//: 能带数防御上限（防病态请求触发巨量分配；物理上远小于此）。
+constexpr std::uint64_t MAX_BAND = 1u << 16;
+//: 数组元素数防御上限之外的形状检查都交给 codec（先校验后分配）。
+
+// 结构不符 = 协议错误（fail-fast，与 M1 codec「元素个数/类型不符」同口径）。
+[[noreturn]] void reject(const std::string& reason) {
+    throw RpcProtocolError(reason);
+}
+
+void require_field_count(std::span<const FieldValue> fields, std::size_t expected,
+                         std::string_view what) {
+    if (fields.size() != expected) {
+        reject(std::string(what) + " 字段数不符（期望 " + std::to_string(expected) + "，收到 " +
+               std::to_string(fields.size()) + "）");
+    }
+}
+
+const FieldValue& typed_field(std::span<const FieldValue> fields, std::size_t index, FieldKind kind,
+                              std::string_view what) {
+    if (index >= fields.size()) {
+        reject(std::string(what) + " 字段缺失");
+    }
+    if (fields[index].kind != kind) {
+        reject(std::string(what) + " 字段种类与 op 契约不符");
+    }
+    return fields[index];
+}
+
+//: 无符号整数域取值（U16/U32/U64 的 `integer` 恒非负；负值即协议错）。
+std::uint64_t unsigned_of(const FieldValue& value, std::string_view what) {
+    if (value.integer < 0) {
+        reject(std::string(what) + " 不能为负");
+    }
+    return static_cast<std::uint64_t>(value.integer);
+}
+
+double real_of(const FieldValue& value, std::string_view what) {
+    if (value.kind != FieldKind::F64) {
+        reject(std::string(what) + " 字段种类与 op 契约不符");
+    }
+    return value.real;
+}
+
+void require_dtype(const ArrayBlock& block, std::uint8_t dtype_code, std::string_view what) {
+    if (block.dtype_code != dtype_code) {
+        reject(std::string(what) + " 的数组 dtype 与 op 契约不符");
+    }
+}
+
+//: 数组块 → 主机序值向量。`ArrayBlock.data` 已是主机序原始字节（wire 逐元素 LE；LE 主机相同）。
+template <typename Value>
+std::vector<Value> values_of(const ArrayBlock& block, std::uint8_t dtype_code,
+                             std::string_view what) {
+    require_dtype(block, dtype_code, what);
+    if (block.data.size() % sizeof(Value) != 0) {
+        reject(std::string(what) + " 的数组字节数与 dtype 不符");
+    }
+    std::vector<Value> values(block.data.size() / sizeof(Value));
+    if (!block.data.empty()) {
+        std::memcpy(values.data(), block.data.data(), block.data.size());
+    }
+    return values;
+}
+
+//: 字段 → 数组块（ARRAY 种类，不是 None 哨兵）。
+const ArrayBlock& array_of(const FieldValue& value, std::string_view what) {
+    if (value.kind != FieldKind::ARRAY) {
+        reject(std::string(what) + " 需要显式数组（本卡不接受 None 哨兵）");
+    }
+    return value.array;
+}
+
+std::vector<double> doubles_of(const FieldValue& value, std::string_view what) {
+    return values_of<double>(array_of(value, what), DTYPE_FLOAT64, what);
+}
+
+//: int32 数组 → `std::vector<int>`（prepare_* 形参是 `std::span<const int>`）。
+std::vector<int> int32_of(const FieldValue& value, std::string_view what) {
+    static_assert(sizeof(int) == sizeof(std::int32_t), "int 必须是 32 位（prepare_* 形参契约）");
+    return values_of<int>(array_of(value, what), DTYPE_INT32, what);
+}
+
+std::vector<std::uint8_t> bytes_of(const FieldValue& value, std::string_view what) {
+    return values_of<std::uint8_t>(array_of(value, what), DTYPE_UINT8, what);
+}
+
+//: 语义失败 → 可恢复的 `[status][message]` 回复（context 保持完好）。
+void answer_status(std::uint32_t request_op, std::uint32_t status, std::string_view message,
+                   std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    reply_op = abk::reply_op(request_op);
+    reply_payload = encode_reply(request_op, status, {}, std::string(message));
+}
+
+void answer_success(std::uint32_t request_op, std::uint32_t& reply_op,
+                    std::vector<std::uint8_t>& reply_payload) {
+    reply_op = abk::reply_op(request_op);
+    reply_payload = encode_reply(request_op, 0, {}, "");
+}
+
+//: HELLO 回复：4 字段 `version / nrank / server_flags / server_version`（§B2 冻结）。
+std::vector<std::uint8_t> hello_ack_payload(const CpuCalculationContext& context) {
+    std::array<FieldValue, 4> fields{};
+    fields[0].kind = FieldKind::U32;
+    fields[0].integer = static_cast<std::int64_t>(RPC_VERSION);
+    fields[1].kind = FieldKind::U32;
+    fields[1].integer = static_cast<std::int64_t>(context.comm().size());
+    fields[2].kind = FieldKind::U32;
+    fields[2].integer = static_cast<std::int64_t>(SERVER_FLAG_ENDIAN_MARKER);
+    fields[3].kind = FieldKind::STRING;
+    fields[3].text = std::string(SERVER_VERSION);
+    return encode_payload(OP_HELLO_ACK, fields);
+}
+
+// ---- 生命周期组 ---------------------------------------------------------------------
+
+void dispatch_init(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                   bool& init_done, std::uint32_t& reply_op,
+                   std::vector<std::uint8_t>& reply_payload) {
+    const std::uint64_t n_threads =
+        unsigned_of(typed_field(fields, 0, FieldKind::U32, "INIT"), "INIT n_threads");
+    if (init_done) {
+        answer_status(OP_INIT, SERVER_STATUS_CONFLICT,
+                      "INIT 只能一次（FFTW planner 是进程级全局态）", reply_op, reply_payload);
+        return;
+    }
+    if (n_threads < 1 || n_threads > MAX_THREADS) {
+        answer_status(OP_INIT, SERVER_STATUS_BAD_REQUEST, "INIT n_threads 须在 1..1024", reply_op,
+                      reply_payload);
+        return;
+    }
+    context.init(static_cast<int>(n_threads));
+    init_done = true;
+    answer_success(OP_INIT, reply_op, reply_payload);
+}
+
+void dispatch_setup(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                    std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    const std::vector<double> lattice = doubles_of(fields[0], "SETUP lattice");
+    const double cutoff = real_of(fields[1], "SETUP cutoff");
+    const std::vector<double> k_cart = doubles_of(fields[2], "SETUP k_cart");
+    // 以下三项是 setup 的 debug 断言，必须在**调 context 之前**以语义失败挡住
+    // （断言在客户端输入上触发就成了进程死亡，而契约要求可恢复）。
+    if (lattice.size() != 9) {
+        answer_status(OP_SETUP, SERVER_STATUS_BAD_REQUEST,
+                      "SETUP lattice 必须恰 9 项（行主序，Bohr）", reply_op, reply_payload);
+        return;
+    }
+    if (!(cutoff > 0.0)) {
+        answer_status(OP_SETUP, SERVER_STATUS_BAD_REQUEST, "SETUP cutoff 必须为正（Hartree）",
+                      reply_op, reply_payload);
+        return;
+    }
+    if (k_cart.empty() || k_cart.size() % 3 != 0) {
+        answer_status(OP_SETUP, SERVER_STATUS_BAD_REQUEST,
+                      "SETUP k_cart 须为空以外的 3·nk 项（Bohr^-1）", reply_op, reply_payload);
+        return;
+    }
+    context.setup(lattice, cutoff, k_cart);
+    answer_success(OP_SETUP, reply_op, reply_payload);
+}
+
+void dispatch_prepare_eigensolve(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                                 std::uint32_t& reply_op,
+                                 std::vector<std::uint8_t>& reply_payload) {
+    const std::uint64_t nband = unsigned_of(
+        typed_field(fields, 0, FieldKind::U32, "PREPARE_EIGENSOLVE"), "PREPARE_EIGENSOLVE nband");
+    const std::uint64_t expansion = unsigned_of(fields[1], "PREPARE_EIGENSOLVE expansion_factor");
+    if (!context.setup_done()) {
+        answer_status(OP_PREPARE_EIGENSOLVE, SERVER_STATUS_CONFLICT,
+                      "PREPARE_EIGENSOLVE 须在 SETUP 之后", reply_op, reply_payload);
+        return;
+    }
+    if (nband < 1 || nband > MAX_BAND) {
+        answer_status(OP_PREPARE_EIGENSOLVE, SERVER_STATUS_BAD_REQUEST, "nband 须在 1..65536",
+                      reply_op, reply_payload);
+        return;
+    }
+    if (expansion < 2) {
+        answer_status(OP_PREPARE_EIGENSOLVE, SERVER_STATUS_BAD_REQUEST,
+                      "expansion_factor 至少为 2（Davidson ndim=2 契约）", reply_op, reply_payload);
+        return;
+    }
+    context.prepare_eigensolve(static_cast<std::size_t>(nband),
+                               static_cast<std::size_t>(expansion));
+    answer_success(OP_PREPARE_EIGENSOLVE, reply_op, reply_payload);
+}
+
+void dispatch_prepare_kb(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                         std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    const std::vector<int> angular = int32_of(fields[0], "PREPARE_KB angular_momenta");
+    const std::uint64_t natom =
+        unsigned_of(typed_field(fields, 1, FieldKind::U32, "PREPARE_KB"), "PREPARE_KB natom");
+    if (!context.setup_done()) {
+        answer_status(OP_PREPARE_KB, SERVER_STATUS_CONFLICT, "PREPARE_KB 须在 SETUP 之后", reply_op,
+                      reply_payload);
+        return;
+    }
+    if (natom < 1) {
+        answer_status(OP_PREPARE_KB, SERVER_STATUS_BAD_REQUEST, "natom 至少为 1", reply_op,
+                      reply_payload);
+        return;
+    }
+    if (angular.empty()) {
+        answer_status(OP_PREPARE_KB, SERVER_STATUS_BAD_REQUEST, "angular_momenta 不能为空",
+                      reply_op, reply_payload);
+        return;
+    }
+    for (const int angular_momentum : angular) {
+        if (angular_momentum < 0) {
+            answer_status(OP_PREPARE_KB, SERVER_STATUS_BAD_REQUEST, "angular_momenta 不能为负",
+                          reply_op, reply_payload);
+            return;
+        }
+    }
+    context.prepare_kb(angular, static_cast<std::size_t>(natom));
+    answer_success(OP_PREPARE_KB, reply_op, reply_payload);
+}
+
+void dispatch_prepare_staging(CpuCalculationContext& context, std::uint32_t request_op,
+                              std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    if (!context.setup_done()) {
+        answer_status(request_op, SERVER_STATUS_CONFLICT, "该 PREPARE 须在 SETUP 之后", reply_op,
+                      reply_payload);
+        return;
+    }
+    if (request_op == OP_PREPARE_RHO) {
+        context.prepare_rho();
+    } else {
+        context.prepare_potential();
+    }
+    answer_success(request_op, reply_op, reply_payload);
+}
+
+void dispatch_prepare_forces(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                             std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    const std::uint64_t natom = unsigned_of(
+        typed_field(fields, 0, FieldKind::U32, "PREPARE_FORCES"), "PREPARE_FORCES natom");
+    const FieldValue& angular_field = typed_field(fields, 1, FieldKind::RAGGED, "PREPARE_FORCES");
+    const FieldValue& radial_field = typed_field(fields, 2, FieldKind::RAGGED, "PREPARE_FORCES");
+    const std::vector<std::uint8_t> presence = bytes_of(fields[3], "PREPARE_FORCES presence");
+    const std::vector<int> species_index = int32_of(fields[4], "PREPARE_FORCES species_index");
+    const double cutoff_rho = real_of(fields[5], "PREPARE_FORCES cutoff_rho");
+    if (!context.setup_done() || !context.eigensolve_ready() || !context.kb_ready()) {
+        answer_status(OP_PREPARE_FORCES, SERVER_STATUS_CONFLICT,
+                      "PREPARE_FORCES 须在 SETUP + PREPARE_EIGENSOLVE + PREPARE_KB 之后", reply_op,
+                      reply_payload);
+        return;
+    }
+    const std::size_t nspecies = angular_field.items.size();
+    if (natom < 1 || nspecies < 1) {
+        answer_status(OP_PREPARE_FORCES, SERVER_STATUS_BAD_REQUEST,
+                      "natom 与物种数（ragged angular 项数）至少为 1", reply_op, reply_payload);
+        return;
+    }
+    if (radial_field.items.size() != nspecies || presence.size() != nspecies) {
+        answer_status(OP_PREPARE_FORCES, SERVER_STATUS_BAD_REQUEST,
+                      "radial_sizes / presence 长度须等于物种数", reply_op, reply_payload);
+        return;
+    }
+    if (species_index.size() != natom && (!species_index.empty() || nspecies > 1)) {
+        answer_status(OP_PREPARE_FORCES, SERVER_STATUS_BAD_REQUEST,
+                      "species_index 须为长度 natom（多物种必需）", reply_op, reply_payload);
+        return;
+    }
+    if (!(cutoff_rho > 0.0)) {
+        answer_status(OP_PREPARE_FORCES, SERVER_STATUS_BAD_REQUEST,
+                      "cutoff_rho 必须为正（Hartree）", reply_op, reply_payload);
+        return;
+    }
+    // ragged radial_sizes：逐物种 1 元素数组承载 nmesh 计数（M3 侧同形）。
+    std::vector<std::size_t> radial_sizes;
+    radial_sizes.reserve(nspecies);
+    for (const ArrayBlock& item : radial_field.items) {
+        if (item.data.size() != sizeof(std::int32_t)) {
+            answer_status(OP_PREPARE_FORCES, SERVER_STATUS_BAD_REQUEST,
+                          "radial_sizes 每项须为 1 元素 int32（nmesh）", reply_op, reply_payload);
+            return;
+        }
+        std::int32_t nmesh = 0;
+        std::memcpy(&nmesh, item.data.data(), sizeof(nmesh));
+        if (nmesh <= 0) {
+            answer_status(OP_PREPARE_FORCES, SERVER_STATUS_BAD_REQUEST, "radial_sizes 每项须为正",
+                          reply_op, reply_payload);
+            return;
+        }
+        radial_sizes.push_back(static_cast<std::size_t>(nmesh));
+    }
+    std::vector<std::vector<int>> angular_by_species;
+    angular_by_species.reserve(nspecies);
+    for (const ArrayBlock& item : angular_field.items) {
+        angular_by_species.push_back(values_of<int>(item, DTYPE_INT32, "PREPARE_FORCES angular"));
+    }
+    std::vector<std::span<const int>> angular_views;
+    angular_views.reserve(nspecies);
+    for (const std::vector<int>& per_species : angular_by_species) {
+        angular_views.emplace_back(per_species);
+    }
+    for (const int angular_momentum : species_index) {
+        if (angular_momentum < 0 || static_cast<std::size_t>(angular_momentum) >= nspecies) {
+            answer_status(OP_PREPARE_FORCES, SERVER_STATUS_BAD_REQUEST, "species_index 标签越界",
+                          reply_op, reply_payload);
+            return;
+        }
+    }
+    context.prepare_forces(static_cast<std::size_t>(natom), angular_views, radial_sizes, presence,
+                           species_index, cutoff_rho);
+    answer_success(OP_PREPARE_FORCES, reply_op, reply_payload);
+}
+
+} // namespace
+
+void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
+                      std::span<const FieldValue> fields, bool& init_done, std::uint32_t& reply_op,
+                      std::vector<std::uint8_t>& reply_payload, bool& shutdown) {
+    reply_op = 0;
+    reply_payload.clear();
+    shutdown = false;
+    switch (request_op) {
+    // ---- 控制组 -------------------------------------------------------------------
+    case OP_HELLO: {
+        check_hello(fields); // magic / version / endian_marker 不符 → RpcProtocolError
+        reply_op = OP_HELLO_ACK;
+        reply_payload = hello_ack_payload(context);
+        return;
+    }
+    case OP_PING: {
+        require_field_count(fields, 1, "PING");
+        const FieldValue& token = typed_field(fields, 0, FieldKind::U64, "PING");
+        reply_op = OP_PONG;
+        const std::array<FieldValue, 1> pong{token}; // token 原样回带（§B2）
+        reply_payload = encode_payload(OP_PONG, pong);
+        return;
+    }
+    case OP_SHUTDOWN:
+        require_field_count(fields, 0, "SHUTDOWN");
+        // 控制帧没有回复位：确认帧 = 同 op 空 payload，随后全 rank 干净退出 0。
+        reply_op = OP_SHUTDOWN;
+        reply_payload = encode_payload(OP_SHUTDOWN, {});
+        shutdown = true;
+        return;
+    case OP_HELLO_ACK:
+    case OP_PONG:
+    case OP_ERROR:
+        reject("server 侧不接受该控制帧（方向违规）");
+    // ---- 生命周期组 ---------------------------------------------------------------
+    case OP_INIT:
+        require_field_count(fields, 1, "INIT");
+        dispatch_init(context, fields, init_done, reply_op, reply_payload);
+        return;
+    case OP_SETUP:
+        require_field_count(fields, 3, "SETUP");
+        dispatch_setup(context, fields, reply_op, reply_payload);
+        return;
+    case OP_PREPARE_EIGENSOLVE:
+        require_field_count(fields, 2, "PREPARE_EIGENSOLVE");
+        dispatch_prepare_eigensolve(context, fields, reply_op, reply_payload);
+        return;
+    case OP_PREPARE_KB:
+        require_field_count(fields, 2, "PREPARE_KB");
+        dispatch_prepare_kb(context, fields, reply_op, reply_payload);
+        return;
+    case OP_PREPARE_RHO:
+    case OP_PREPARE_POTENTIAL:
+        require_field_count(fields, 0, "PREPARE staging");
+        dispatch_prepare_staging(context, request_op, reply_op, reply_payload);
+        return;
+    case OP_PREPARE_FORCES:
+        require_field_count(fields, 6, "PREPARE_FORCES");
+        dispatch_prepare_forces(context, fields, reply_op, reply_payload);
+        return;
+    case OP_CLEAN:
+        require_field_count(fields, 0, "CLEAN");
+        context.clean();
+        answer_success(OP_CLEAN, reply_op, reply_payload);
+        return;
+    // ---- 本卡未实现（M2c 热点 / M2d 数据平面）：可恢复回复，不静默不断连 ----------------
+    case OP_EIGENSOLVE:
+    case OP_HPSI:
+    case OP_RAYLEIGH_RITZ:
+    case OP_ACCEPT_WFC:
+    case OP_RHO_FROM_WFC:
+    case OP_POTENTIAL_GRID:
+    case OP_GRID_TO_G:
+    case OP_G_TO_GRID:
+    case OP_FORCES:
+    case OP_FETCH_METADATA:
+    case OP_FETCH_FIELD:
+    case OP_PUSH_FIELD:
+        answer_status(request_op, SERVER_STATUS_UNSUPPORTED,
+                      "本构建只有控制/生命周期面（热点与数据平面见 M2c/M2d）", reply_op,
+                      reply_payload);
+        return;
+    default:
+        // 未登记 op：fail-fast（D1「未知 op → ERROR」）。
+        reject("未知 op 0x" + std::to_string(request_op));
+    }
+}
+
+} // namespace abk

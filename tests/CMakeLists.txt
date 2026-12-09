@@ -782,6 +782,22 @@ if(ABK_HAS_MPI)
     TIMEOUT 300)
 endif()
 
+# 变长散播原语（wave-3/16a-7-M2a，ADR-0041 D4/F5/D7）：gatherv 的镜像，PUSH_FIELD 数据平面用。
+# 钉不均匀段长、零计数 rank、全 dtype（f64/c128/i32/i64/u8/bool）、非零 root 与非 root 不写
+# 本地尾哨兵，以及 scatterv∘gatherv 往返逐位恒等。
+abk_add_unit_test(comm_ops_scatterv_test)
+if(ABK_HAS_MPI)
+  add_test(NAME comm_ops_scatterv_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:comm_ops_scatterv_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(comm_ops_scatterv_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 300)
+  set_tests_properties(comm_ops_scatterv_test_mpi2 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 300)
+endif()
+
 # RPC 线格式编解码（wave-3/16a-7-M1，ADR-0041 D1/D2/D3）：共享 golden 语料逐帧
 # decode→结构化值比对 + re-encode→逐字节比对、帧头/长度/上限/HELLO 语义错误路径、随机
 # 数组与 None 操作数往返。fixture 与 manifest 由 tools/gen_rpc_frames_golden.py 生成。
