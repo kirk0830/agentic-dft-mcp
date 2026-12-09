@@ -3,8 +3,11 @@
 #include <cassert>
 
 #include "abk/core/buffer.h"
+#include "abk/fft/fft_kernel.h"
 #include "abk/pw/hpsi.h"
 #include "abk/scf/matrixfree.h"
+#include "abk/scf/potential.h"
+#include "abk/scf/rho.h"
 
 namespace abk {
 namespace {
@@ -137,6 +140,63 @@ RayleighRitzStatus context_rayleigh_ritz(CpuCalculationContext& context, std::si
 void context_accept_wfc(CpuCalculationContext& context, std::size_t ik) {
     require_prepared(context, ik, "context_accept_wfc");
     context.accept_wfc(ik);
+}
+
+// ---- T3b：rho/potential/fft 驻留绑定（纯提取参数 → 既有核） --------------------------------
+
+void context_rho_from_wfc(CpuCalculationContext& context, std::size_t ik,
+                          std::span<const std::complex<double>> wfc_borrowed,
+                          std::span<const double> occupation) {
+    assert(context.eigensolve_ready() && "context_rho_from_wfc 须先 prepare_eigensolve");
+    assert(ik < context.nk() && "context_rho_from_wfc 的 k 点下标越界");
+    const std::size_t ng_w = context.map_wave(ik).ngmax;
+    assert(wfc_borrowed.size() == occupation.size() * ng_w &&
+           "wfc_borrowed 须为 (nb, ng_w(ik)) 紧凑行主序，nb = occupation.size()");
+    calc_rho_from_wfc(context.comm(), context.partition_wave(), context.map_wave(ik),
+                      context.ngrid_x(), context.ngrid_y(), context.ngrid_z(),
+                      context.stick_columns_wave(), wfc_borrowed, occupation, context.volume(),
+                      context.rho_grid(), context.slab_work(), context.stick_work_wave(),
+                      context.send_buf(), context.recv_buf(), context.plans_wave());
+}
+
+void context_potential_grid(CpuCalculationContext& context) {
+    assert(context.potential_ready() && "context_potential_grid 须先 prepare_potential");
+    calc_potential_grid(context.comm(), context.partition_density(), context.map_density(),
+                        context.ngrid_x(), context.ngrid_y(), context.ngrid_z(),
+                        context.stick_columns_density(), context.vh_g(), context.vxc_grid(),
+                        context.vloc_g(), context.potential_grid(), context.vxc_complex(),
+                        context.vxc_g(), context.slab_work(), context.stick_work_density(),
+                        context.send_buf(), context.recv_buf(), context.plans_density());
+}
+
+void context_grid_to_g(CpuCalculationContext& context,
+                       std::span<const std::complex<double>> field_grid,
+                       std::span<std::complex<double>> field_g) {
+    assert(context.setup_done() && "context_grid_to_g 须先 setup");
+    assert(field_grid.size() == context.nplane_local() * context.ngrid_x() * context.ngrid_y() &&
+           "field_grid 须为本 rank 的 density slab（nplane_local·nx·ny）");
+    assert(field_g.size() == context.ng_local_density() &&
+           "field_g 须为本 rank 的 density 球长（ng_density）");
+    fft_grid_to_g(context.comm(), context.partition_density(), context.map_density(),
+                  context.ngrid_x(), context.ngrid_y(), context.ngrid_z(),
+                  context.stick_columns_density(), field_grid, field_g, context.slab_work(),
+                  context.stick_work_density(), context.send_buf(), context.recv_buf(),
+                  context.plans_density());
+}
+
+void context_g_to_grid(CpuCalculationContext& context,
+                       std::span<const std::complex<double>> field_g,
+                       std::span<std::complex<double>> field_grid) {
+    assert(context.setup_done() && "context_g_to_grid 须先 setup");
+    assert(field_g.size() == context.ng_local_density() &&
+           "field_g 须为本 rank 的 density 球长（ng_density）");
+    assert(field_grid.size() == context.nplane_local() * context.ngrid_x() * context.ngrid_y() &&
+           "field_grid 须为本 rank 的 density slab（nplane_local·nx·ny）");
+    fft_g_to_grid(context.comm(), context.partition_density(), context.map_density(),
+                  context.ngrid_x(), context.ngrid_y(), context.ngrid_z(),
+                  context.stick_columns_density(), field_g, field_grid, context.slab_work(),
+                  context.stick_work_density(), context.send_buf(), context.recv_buf(),
+                  context.plans_density());
 }
 
 } // namespace abk

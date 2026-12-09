@@ -744,3 +744,21 @@ if(ABK_HAS_MPI)
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
     TIMEOUT 300)
 endif()
+
+# rho/potential/fft 热点栈驻留绑定（wave-3/16a-7-T3b，ADR-0039 T3 边界/F-RHO）：4 包装 vs
+# 手工 free-chain 逐位一致、端到端对 Python 串行参考 + P=1 potential_grid golden、热路径零额外
+# 分配、staging 真被消费（取错势/错 k/置零 + ρ 覆盖写）、prepare/setup 守卫、全驻留 SCF 一步闭环。
+abk_add_unit_test(context_fields_test)
+target_compile_definitions(context_fields_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  add_test(NAME context_fields_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:context_fields_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(context_fields_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 300)
+  set_tests_properties(context_fields_test_mpi2 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 300)
+endif()

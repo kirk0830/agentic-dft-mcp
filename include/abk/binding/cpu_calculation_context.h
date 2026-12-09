@@ -113,6 +113,24 @@ public:
     std::span<double> kb_c() noexcept; // rank*rank（C 与 k 无关，单份）
     std::span<const double> kb_c() const noexcept;
 
+    // ---- T3b（rho/potential/fft 驻留绑定，纯追加；T2/T3a 既有成员与方法签名不变）----
+    // 备料 ρ staging：ρ_total 实→复 staging（numpy 加宽，Python 填）。须 setup 之后；可重入。
+    void prepare_rho();
+    // 备料 C 组（三势 staging + 组装 scratch）。内容由 Python 非热点原语填（B1）。
+    void prepare_potential();
+    bool rho_ready() const noexcept;
+    bool potential_ready() const noexcept;
+    // setup 完成状态（fft 独立包装的守卫；T2 只暴露了 prepare 级标志）。
+    bool setup_done() const noexcept;
+
+    // C 组 / ρ staging 视图（非 const：内容由调用方/Python 填；scratch 由核写）。
+    std::span<std::complex<double>> rho_complex() noexcept; // slab_count
+    std::span<std::complex<double>> vh_g() noexcept;        // ng_density
+    std::span<std::complex<double>> vloc_g() noexcept;      // ng_density
+    std::span<double> vxc_grid() noexcept;                  // slab_count
+    std::span<std::complex<double>> vxc_complex() noexcept; // slab_count
+    std::span<std::complex<double>> vxc_g() noexcept;       // ng_density，返回后持 V(G)
+
     // A 组工作区（容量按 ng_w_max，包装按 ng_w(ik) 造借用 DenseMatrix 视图取前缀）。
     Buffer<std::complex<double>>& psi_work() noexcept;   // expansion_factor*nband × ng_w_max
     Buffer<std::complex<double>>& hpsi_work() noexcept;  // 同形
@@ -180,6 +198,13 @@ private:
     std::vector<Buffer<double>> g_shifted_;
     std::vector<Buffer<std::complex<double>>> kb_p_;
     Buffer<double> kb_c_;
+    // T3b C 组：三势 staging + 组装 scratch + ρ 复数 staging（全 Buffer，无新类型本体）。
+    Buffer<std::complex<double>> vh_g_;
+    Buffer<std::complex<double>> vloc_g_;
+    Buffer<double> vxc_grid_;
+    Buffer<std::complex<double>> vxc_complex_;
+    Buffer<std::complex<double>> vxc_g_;
+    Buffer<std::complex<double>> rho_complex_;
     Buffer<fftw_plan> plans_wave_; // 最后声明：析构先于工作缓冲
     Buffer<fftw_plan> plans_density_;
     int n_threads_ = 1;
@@ -190,6 +215,8 @@ private:
     std::size_t kb_rank_ = 0;
     bool eigensolve_ready_ = false;
     bool kb_ready_ = false;
+    bool rho_ready_ = false;
+    bool potential_ready_ = false;
 };
 
 } // namespace abk

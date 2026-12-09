@@ -411,12 +411,20 @@ void CpuCalculationContext::release_prepared() noexcept {
     std::vector<Buffer<double>>().swap(g_shifted_);
     std::vector<Buffer<Complex>>().swap(kb_p_);
     kb_c_ = Buffer<double>();
+    vh_g_ = Buffer<Complex>();
+    vloc_g_ = Buffer<Complex>();
+    vxc_grid_ = Buffer<double>();
+    vxc_complex_ = Buffer<Complex>();
+    vxc_g_ = Buffer<Complex>();
+    rho_complex_ = Buffer<Complex>();
     nband_ = 0U;
     expansion_factor_ = 0U;
     ng_w_max_ = 0U;
     kb_rank_ = 0U;
     eigensolve_ready_ = false;
     kb_ready_ = false;
+    rho_ready_ = false;
+    potential_ready_ = false;
 }
 
 std::size_t CpuCalculationContext::wave_max() const noexcept {
@@ -651,6 +659,68 @@ Buffer<Complex>& CpuCalculationContext::kb_overlap() noexcept {
 Buffer<Complex>& CpuCalculationContext::kb_projected() noexcept {
     assert(kb_ready_ && "kb_projected 须先 prepare_kb");
     return kb_projected_;
+}
+
+// ---- T3b：rho/potential/fft 驻留（纯追加） ------------------------------------------------
+
+void CpuCalculationContext::prepare_rho() {
+    assert(setup_done_ && "prepare_rho 须在 setup 之后");
+    const std::size_t slab_count = nplane_local_ * ngrid_x_ * ngrid_y_;
+    rho_complex_ = Buffer<Complex>(slab_count);
+    rho_ready_ = true;
+}
+
+void CpuCalculationContext::prepare_potential() {
+    assert(setup_done_ && "prepare_potential 须在 setup 之后");
+    const std::size_t slab_count = nplane_local_ * ngrid_x_ * ngrid_y_;
+    vh_g_ = Buffer<Complex>(ng_local_density_);
+    vloc_g_ = Buffer<Complex>(ng_local_density_);
+    vxc_grid_ = Buffer<double>(slab_count);
+    vxc_complex_ = Buffer<Complex>(slab_count);
+    vxc_g_ = Buffer<Complex>(ng_local_density_);
+    potential_ready_ = true;
+}
+
+bool CpuCalculationContext::rho_ready() const noexcept {
+    return rho_ready_;
+}
+
+bool CpuCalculationContext::potential_ready() const noexcept {
+    return potential_ready_;
+}
+
+bool CpuCalculationContext::setup_done() const noexcept {
+    return setup_done_;
+}
+
+std::span<Complex> CpuCalculationContext::rho_complex() noexcept {
+    assert(rho_ready_ && "rho_complex 须先 prepare_rho");
+    return std::span<Complex>(rho_complex_.data(), rho_complex_.size());
+}
+
+std::span<Complex> CpuCalculationContext::vh_g() noexcept {
+    assert(potential_ready_ && "vh_g 须先 prepare_potential");
+    return std::span<Complex>(vh_g_.data(), vh_g_.size());
+}
+
+std::span<Complex> CpuCalculationContext::vloc_g() noexcept {
+    assert(potential_ready_ && "vloc_g 须先 prepare_potential");
+    return std::span<Complex>(vloc_g_.data(), vloc_g_.size());
+}
+
+std::span<double> CpuCalculationContext::vxc_grid() noexcept {
+    assert(potential_ready_ && "vxc_grid 须先 prepare_potential");
+    return std::span<double>(vxc_grid_.data(), vxc_grid_.size());
+}
+
+std::span<Complex> CpuCalculationContext::vxc_complex() noexcept {
+    assert(potential_ready_ && "vxc_complex 须先 prepare_potential");
+    return std::span<Complex>(vxc_complex_.data(), vxc_complex_.size());
+}
+
+std::span<Complex> CpuCalculationContext::vxc_g() noexcept {
+    assert(potential_ready_ && "vxc_g 须先 prepare_potential");
+    return std::span<Complex>(vxc_g_.data(), vxc_g_.size());
 }
 
 } // namespace abk

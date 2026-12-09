@@ -45,4 +45,26 @@ RayleighRitzStatus context_rayleigh_ritz(CpuCalculationContext& context, std::si
 // 纯奇偶交换（资源操作，无数值）：把 wfc_back 提升为 wfc front。
 void context_accept_wfc(CpuCalculationContext& context, std::size_t ik);
 
+// ---- T3b：rho/potential/fft 热点核驻留绑定（纯追加；无 fusion、无新数值）----
+// 单 k ρ_k：输出**覆盖写**驻留 rho_grid()（核内自清零）。wfc_borrowed 通常 = wfc(ik) 的
+// 前 nb_occ 行（evals 升序 ⇒ 占据带是前缀，零拷子 span）；occupation caller-owned。
+// 守卫：eigensolve_ready + ik<nk + wfc_borrowed.size()==occupation.size()*ng_w(ik)。
+// **不要求 kb_ready**（ρ 不消费 KB）。occupation 长度各 rank 一致由 caller 保证。
+void context_rho_from_wfc(CpuCalculationContext& context, std::size_t ik,
+                          std::span<const std::complex<double>> wfc_borrowed,
+                          std::span<const double> occupation);
+
+// 三势 → V(r)：全驻留无额外参数。守卫 potential_ready()。density fullmesh 布局；
+// 返回后 vxc_g() 持 V(G)（供调用方/测试对照中间量）。
+void context_potential_grid(CpuCalculationContext& context);
+
+// 独立 FFT 往返原语（density 布局；field spans caller 借用，典型 rho_complex()↔rho_g()）。
+// 守卫 setup_done() + field_grid.size()==nplane_local·nx·ny + field_g.size()==ng_density。
+void context_grid_to_g(CpuCalculationContext& context,
+                       std::span<const std::complex<double>> field_grid,
+                       std::span<std::complex<double>> field_g);
+void context_g_to_grid(CpuCalculationContext& context,
+                       std::span<const std::complex<double>> field_g,
+                       std::span<std::complex<double>> field_grid);
+
 } // namespace abk
