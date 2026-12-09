@@ -1,0 +1,126 @@
+"""G1/G5/G6 逐物种表门：UPF ragged 表 / 形状因子 / NLCC 芯槽（ADR-0039 T5a）。
+
+单物种 Si 的 β/D_ij/径向网格/形状因子对 ``abk.scf`` 显式对照（G1）；SiC 两物种 ragged 表逐物种
+形状与形状因子互不串用（G5）；无 NLCC 时芯形状因子为 0 且局域形状因子非零（G6）。
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from abk.scf import calc_rho_from_core, calc_vloc
+from abk.session import (
+    density_g_rows,
+    fill_positions_charges,
+    fill_species_tables,
+    gather_rows,
+)
+from conftest import (
+    SI_ANGULAR,
+    SI_CUTOFF_RHO,
+    SI_POSITIONS_BOHR,
+    SI_SPECIES_INDEX,
+    make_session,
+)
+
+from .conftest import STAGING_TOL, _unit_vectors
+
+
+def test_species_tables_match_upf_arrays(si_staged) -> None:
+    session = si_staged["session"]
+    pseudopotential = si_staged["pseudopotential"]
+    basis = si_staged["basis"]
+    expected_beta = np.concatenate(
+        [np.asarray(data["radial"], dtype=np.float64).ravel()
+         for data in pseudopotential["nonlocal"]["beta"]]
+    )
+    assert np.array_equal(np.asarray(session.beta_radial(0)), expected_beta)
+    assert np.array_equal(
+        np.asarray(session.projector_coupling(0)),
+        np.asarray(pseudopotential["nonlocal"]["dij"], dtype=np.float64).ravel(),
+    )
+    assert np.array_equal(np.asarray(session.grid_radius(0)), pseudopotential["mesh"]["r"])
+    assert np.array_equal(np.asarray(session.grid_weights(0)), pseudopotential["mesh"]["rab"])
+
+    g_cart = np.asarray(basis["g_cart"], dtype=np.float64)
+    unit = _unit_vectors(basis["npt"])
+    local = calc_vloc(
+        g_cart,
+        unit,
+        pseudopotential["mesh"]["r"],
+        pseudopotential["mesh"]["rab"],
+        pseudopotential["local"],
+        float(basis["volume"]),
+        float(pseudopotential["header"]["z_valence"]),
+    )
+    rows = density_g_rows(session)
+    assert np.allclose(
+        gather_rows(np.asarray(session.vloc_form_factor(0)), rows),
+        local,
+        rtol=0.0,
+        atol=STAGING_TOL,
+    )
+    core = calc_rho_from_core(
+        np.linalg.norm(g_cart, axis=1),
+        unit,
+        pseudopotential["mesh"]["r"],
+        pseudopotential["mesh"]["rab"],
+        np.asarray(pseudopotential["nlcc"], dtype=np.float64),
+        float(basis["volume"]),
+    )
+    assert np.allclose(
+        gather_rows(np.asarray(session.core_form_factor(0)), rows),
+        core,
+        rtol=0.0,
+        atol=STAGING_TOL,
+    )
+
+
+def test_multispecies_ragged_tables(sic_staged) -> None:
+    session = sic_staged["session"]
+    silicon, carbon = sic_staged["species_bag"]
+    assert np.array_equal(
+        np.asarray(session.beta_radial(0)),
+        np.concatenate([np.asarray(d["radial"]).ravel() for d in silicon["nonlocal"]["beta"]]),
+    )
+    assert np.array_equal(
+        np.asarray(session.beta_radial(1)),
+        np.concatenate([np.asarray(d["radial"]).ravel() for d in carbon["nonlocal"]["beta"]]),
+    )
+    assert np.asarray(session.beta_radial(0)).size == 2 * silicon["mesh"]["r"].size
+    assert np.asarray(session.beta_radial(1)).size == 4 * carbon["mesh"]["r"].size
+    assert np.array_equal(
+        np.asarray(session.projector_coupling(0)),
+        np.asarray(silicon["nonlocal"]["dij"]).ravel(),
+    )
+    assert np.array_equal(
+        np.asarray(session.projector_coupling(1)),
+        np.asarray(carbon["nonlocal"]["dij"]).ravel(),
+    )
+    assert np.array_equal(
+        np.asarray(session.charges()),
+        np.array([float(silicon["header"]["z_valence"]), float(carbon["header"]["z_valence"])]),
+    )
+
+
+def test_without_nlcc_core_form_factor_is_zero(si_staged) -> None:
+    pseudopotential = dict(si_staged["pseudopotential"])
+    pseudopotential["nlcc"] = None
+    session = make_session()
+    try:
+        session.prepare_forces(
+            2,
+            [SI_ANGULAR],
+            [int(pseudopotential["mesh"]["r"].size)],
+            np.array([0], dtype=np.uint8),
+            SI_SPECIES_INDEX,
+            SI_CUTOFF_RHO,
+        )
+        fill_species_tables(session, [pseudopotential])
+        assert np.array_equal(
+            np.asarray(session.core_form_factor(0)), np.zeros_like(session.core_form_factor(0))
+        )
+        assert np.any(np.asarray(session.vloc_form_factor(0)) != 0.0)
+        fill_positions_charges(session, SI_POSITIONS_BOHR, np.full(2, 4.0))
+    finally:
+        session.clean()

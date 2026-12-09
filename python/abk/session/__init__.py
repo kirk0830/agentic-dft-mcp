@@ -9,6 +9,42 @@ in-process `threads` 轨；MPI/RPC 轨归 Stage M（ADR-0038:73 / ADR-0039:38）
 Stage M。原语本身两轨形状一致。
 """
 
+from ._layout import density_g_rows, density_rows, gather_rows, scatter_rows, wave_rows
+from ._reduce import (
+    accumulate_rho,
+    assemble_energy,
+    calc_drho,
+    calc_occupation_resident,
+    check_convergence,
+    mix_step,
+)
+from ._staging import (
+    fill_band_cache,
+    fill_forces_staging,
+    fill_initial_rho,
+    fill_potential,
+    fill_positions_charges,
+    fill_species_tables,
+)
 from ._threads import Session
 
-__all__ = ["Session"]
+__all__ = [
+    "Session",
+    "accumulate_rho",
+    "assemble_energy",
+    "calc_drho",
+    "calc_occupation_resident",
+    "check_convergence",
+    "density_g_rows",
+    "density_rows",
+    "fill_band_cache",
+    "fill_forces_staging",
+    "fill_initial_rho",
+    "fill_potential",
+    "fill_positions_charges",
+    "fill_species_tables",
+    "gather_rows",
+    "mix_step",
+    "scatter_rows",
+    "wave_rows",
+]

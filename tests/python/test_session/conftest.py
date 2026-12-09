@@ -27,6 +27,7 @@ from abk.scf import (  # noqa: E402
     BOHR_PER_ANGSTROM,
     calc_exc_vxc_lda_pz,
     calc_kb_factorization,
+    calc_rho_from_atomic,
     calc_rho_from_core,
     calc_rho_from_wfc,
     calc_structure_factor,
