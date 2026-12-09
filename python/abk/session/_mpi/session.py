@@ -1,0 +1,377 @@
+"""``MpiSession``：MPI 计算服务器客户端（Stage M M3b，ADR-0041 D7/F7/F-SEAM）。
+
+**同形镜像**：本类逐方法镜像 :class:`abk.session._threads.ThreadsSession` 的**原语面**（生命周期
+/ 9 个热点原语 / 标量访问器 / 对象访问器 / 视图访问器 / ``push_X`` 写点），使 ``abk.session.Session``
+的编排代码在两种 backend 之间不换形态。差别只在**传输**：
+
+- 生命周期与热点原语 → 锁步 RPC（``_mpi.process.ServerProcess`` + ``_mpi.transport.Transport``），
+  **纯 socket 零 MPI**（客户端不 import mpi4py）。
+- 视图访问器 → ``FETCH_FIELD`` + 规范全序归并（``_mpi.layout``）的**快照**；每次调用都新取
+  （无场数据缓存），``push_X`` 之后重取即为最新驻留态。
+- ``push_X`` → 逆置换 + ``PUSH_FIELD``（wire 无「可写远端视图」这回事，写必须是一次显式下发）。
+- 标量访问器 → ``FETCH_METADATA`` 缓存（setup / prepare_* / clean 失效）。
+
+**实现拆分（ADR-0028 尺寸门）**：访问器段按 mixin 分文件，本模块只留核心 + 生命周期 + 热点原语
++ 内部 RPC 与读写原语：标量/对象访问器见 ``_mpi/scalars.py``，视图访问器见 ``_mpi/views.py``，
+``push_X`` 写点见 ``_mpi/writes.py``。mixin 不持状态，状态仍全在本类 ``__init__``。
+
+**别名可见性（与 threads 逐位对齐的关键）**：threads 轨的视图是零拷贝驻留视图，调用侧有依赖
+「先取视图、后由核写入、再读同一视图」的既有写法（``_warmstart._calc_guarded_residual`` 先取
+``hpsi_apply(ik)`` 再 ``hpsi(...)`` 再拿它算旋转残差）。MPI 轨手交的快照因此登记在
+``self._live``（weakref 表）：当对应的驻留场被原语写入后，仍存活的快照**就地刷新**，从而复现
+同一别名语义。这不是场数据缓存——访问器每次调用仍重新 ``FETCH_FIELD``，刷新只是把「核写完
+之后旧视图能看到新值」这一 threads 事实补齐。
+
+**已知口径差异（仅失败路径）**：热点原语的**非 OK** 回复在 wire 上不带结果数组（M2c/M2d 冻结：
+``[status, message]``），故 ``eigensolve`` / ``rayleigh_ritz`` 失败时无法带回内核写出的
+``converged`` / ``niter`` / ``evals_all`` / ``evecs_all``（threads 轨拿到的是内核残留值）。这里返回
+**形状正确的占位值**（``converged`` 全 False、``niter=0``、``evals``/``evals_all`` 全 0、
+``evecs_all`` 单位阵、``forces`` 全 0），并在各方法 docstring 注明。成功路径与 threads 逐位相同。
+
+**线序差异（唯一允许的接口分歧）**：显式**输出**操作数（``hpsi(result=...)`` / ``grid_to_g(field_g)``
+/ ``g_to_grid(field_grid)``）在 P>1 时 server 无回传通道（这些 op 的回复是 void），故本类一律
+「按 None 走驻留默认缓冲 → FETCH_FIELD → 拷进调用方数组」，即语义等价而 resident 默认缓冲也被
+写（server 侧 P>1 的既定语义）。冻结调用侧（``_staging`` / ``_reduce`` / ``_warmstart`` /
+``_reference``）一律传 ``None``，不受影响。
+"""
+
+from __future__ import annotations
+
+import os
+import weakref
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+
+from abk.rpc import ops
+
+from . import fields
+from .hotops import HotOps
+from .layout import Layout
+from .metadata import Metadata, fetch_metadata
+from .process import ServerProcess
+from .scalars import ObjectAccessors, ScalarAccessors
+from .transport import require_status_ok
+from .views import ViewAccessors
+from .writes import WriteAccessors
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from numpy.typing import NDArray
+
+_CLOSED_MESSAGE = "Session 已 clean：驻留资源已释放，须重新 setup + prepare_* 后再用"
+_CLOSED_PROCESS_MESSAGE = "server 已关闭（close）：须新建 Session"
+#: 缺省 rank 数（``Session(backend="mpi", n_ranks=...)`` 未给时读它，再缺省 1）。
+RANKS_ENV = "ABK_MPI_RANKS"
+
+class MpiSession(HotOps, ScalarAccessors, ObjectAccessors, ViewAccessors, WriteAccessors):
+    """MPI 轨（RPC 计算服务器客户端）SCF 原语面。
+
+    典型顺序：构造（起 server + HELLO + INIT）→ setup → prepare_eigensolve / prepare_kb /
+    prepare_rho / prepare_potential / prepare_forces → 原语循环 → clean → close。
+
+    参数：
+        n_ranks: server 的 rank 数（``mpirun -n P``；``None`` 时读 ``ABK_MPI_RANKS``，再缺省 1）。
+        rpc_timeout: 单次 RPC 超时（秒；``None`` 用 transport 缺省）。
+        server_binary: server 可执行文件（``None`` 用 ``ABK_SERVER_BIN`` 或构建目录缺省）。
+        env: 注入**各 rank** 的环境变量（``P×BLAS×FFTW`` 配额等，ADR-0041 D6/D8）。
+        n_threads: 每个 rank 内 FFTW 全局 planner 的线程数（``INIT`` 只在进程内生效一次）。
+        backend: 固定 ``"mpi"``（facade 传名用）。
+
+    ``clean()`` 只清 server 的驻留资源（``Session`` 语义，可再 ``setup``）；``close()`` 关进程与连接
+    （本类不是 facade 方法，测试/脚本自行调用；``with`` 语句等价）。
+    """
+
+    def __init__(
+        self,
+        n_ranks: int | None = None,
+        rpc_timeout: float | None = None,
+        server_binary: str | None = None,
+        env: dict[str, str] | None = None,
+        *,
+        n_threads: int = 1,
+        backend: str = "mpi",
+    ) -> None:
+        if backend != "mpi":
+            raise NotImplementedError(f"MpiSession 只服务 backend='mpi'（收到 {backend!r}）")
+        if int(n_threads) < 1:
+            raise ValueError(f"n_threads 至少为 1（收到 {n_threads}）")
+        ranks = int(n_ranks) if n_ranks is not None else int(os.environ.get(RANKS_ENV, "1"))
+        options: dict[str, Any] = {}
+        if rpc_timeout is not None:
+            options["rpc_timeout"] = float(rpc_timeout)
+        self._backend = "mpi"
+        self._n_threads = int(n_threads)
+        self._nranks = ranks
+        self._closed = False
+        self._geometry: tuple[NDArray[np.float64], float, NDArray[np.float64]] | None = None
+        self._metadata_cache: Metadata | None = None
+        self._layout_cache: Layout | None = None
+        self._kb_rank = 0
+        self._forces_cutoff = 0.0
+        self._live: dict[tuple[str, int], list[weakref.ref]] = {}
+        self._process: ServerProcess | None = ServerProcess(
+            ranks=ranks, server_binary=server_binary, env=env, **options
+        )
+        try:
+            self._process.start()
+            self._ok(ops.OP_INIT, [self._n_threads])
+        except Exception:
+            self._process.close()
+            self._process = None
+            raise
+
+    # ---- 进程/连接收尾（非 facade：Session 只有 clean） ---------------------------
+    @property
+    def n_ranks(self) -> int:
+        """server 的 rank 数（HELLO 已按它校验）。"""
+        return self._nranks
+
+    def close(self) -> None:
+        """优雅停机（SHUTDOWN → 回收进程与临时目录）；幂等。"""
+        process, self._process = self._process, None
+        if process is None:
+            return
+        try:
+            process.shutdown()
+        except Exception:  # 收尾路径：只能退回 kill 升级，别把进程留在后台
+            process.close()
+
+    def __enter__(self) -> MpiSession:
+        return self
+
+    def __exit__(self, *_exc_info: object) -> None:
+        self.close()
+
+    # ---- 生命周期 -----------------------------------------------------------------
+    def setup(
+        self,
+        lattice: NDArray[np.float64],
+        cutoff: float,
+        k_cart: NDArray[np.float64],
+    ) -> None:
+        """备料一次：几何 → 两布局划分/映射/棒表 → FFT 工作区/plans → 场存储（可重入）。"""
+        cell = np.ascontiguousarray(np.asarray(lattice, dtype=np.float64).reshape(-1))
+        if cell.size != 9:
+            raise ValueError(f"lattice 须恰 9 项（行主序，Bohr），收到 {cell.size}")
+        vectors = np.ascontiguousarray(np.asarray(k_cart, dtype=np.float64).reshape(-1, 3))
+        if vectors.shape[0] < 1:
+            raise ValueError("k_cart 不能为空（至少一个 k 点）")
+        self._ok(ops.OP_SETUP, [cell, float(cutoff), vectors.reshape(-1)])
+        self._geometry = (cell.copy(), float(cutoff), vectors.copy())
+        self._closed = False
+        self._invalidate()
+
+    def clean(self) -> None:
+        """释放驻留资源；之后的原语/视图入口抛 RuntimeError（setup 可重新打开）。"""
+        self._ok(ops.OP_CLEAN, [])
+        self._closed = True
+        self._geometry = None
+        self._invalidate()
+
+    def prepare_eigensolve(self, nband: int, expansion_factor: int) -> None:
+        self._open(ops.OP_PREPARE_EIGENSOLVE, [int(nband), int(expansion_factor)])
+        self._invalidate()
+
+    def prepare_kb(self, angular_momenta: NDArray[np.int32], natom: int) -> None:
+        """KB 列秩 = ``natom · Σ_l channel_l·(2l+1)``（客户端缓存，wire 上没有该项）。"""
+        momenta = np.ascontiguousarray(np.asarray(angular_momenta, dtype=np.int32).reshape(-1))
+        self._open(ops.OP_PREPARE_KB, [momenta, int(natom)])
+        channels = {int(value): int(np.count_nonzero(momenta == value)) for value in np.unique(momenta)}
+        self._kb_rank = int(natom) * sum(count * (2 * momentum + 1) for momentum, count in channels.items())
+        self._invalidate()
+
+    def prepare_rho(self) -> None:
+        self._open(ops.OP_PREPARE_RHO, [])
+        self._invalidate()
+
+    def prepare_potential(self) -> None:
+        self._open(ops.OP_PREPARE_POTENTIAL, [])
+        self._invalidate()
+
+    def prepare_forces(
+        self,
+        natom: int,
+        angular_by_species: Sequence[NDArray[np.int32]],
+        radial_sizes: Sequence[int],
+        presence: NDArray[np.uint8],
+        species_index: NDArray[np.int32],
+        cutoff_rho_hartree: float,
+    ) -> None:
+        """forces 备料：``radial_sizes`` 逐物种 1 元素数组承载 nmesh 计数（M2c 同形）。"""
+        angular = [
+            np.ascontiguousarray(np.asarray(item, dtype=np.int32).reshape(-1))
+            for item in angular_by_species
+        ]
+        mesh = [
+            np.array([int(size)], dtype=np.int32) for size in radial_sizes
+        ]
+        index = np.ascontiguousarray(np.asarray(species_index, dtype=np.int32).reshape(-1))
+        mask = np.ascontiguousarray(np.asarray(presence, dtype=np.uint8).reshape(-1))
+        self._open(
+            ops.OP_PREPARE_FORCES,
+            [int(natom), angular, mesh, mask, index, float(cutoff_rho_hartree)],
+        )
+        self._forces_cutoff = float(cutoff_rho_hartree)
+        self._invalidate()
+
+    # ---- 内部：RPC 分层 -----------------------------------------------------------
+    def _call(self, op: int, payload: Sequence[object] = ()) -> tuple[int, list[object], str]:
+        """锁步请求（传输层故障升级为 ``ServerDeadError``，见 ``process.ServerProcess.call``）。"""
+        process = self._process
+        if process is None:
+            raise RuntimeError(_CLOSED_PROCESS_MESSAGE)
+        return process.call(op, payload)
+
+    def _ok(self, op: int, payload: Sequence[object] = ()) -> tuple[int, list[object]]:
+        """请求 + 状态判定（可恢复语义拒绝 → ``RpcStatusError``；热点核状态透传）。"""
+        return require_status_ok(op, self._call(op, payload))
+
+    def _open(self, op: int, payload: Sequence[object] = ()) -> tuple[int, list[object]]:
+        self._require_open()
+        return self._ok(op, payload)
+
+    def _require_open(self) -> None:
+        if self._process is None:
+            raise RuntimeError(_CLOSED_PROCESS_MESSAGE)
+        if self._closed:
+            raise RuntimeError(_CLOSED_MESSAGE)
+
+    def _geometry_values(
+        self,
+    ) -> tuple[NDArray[np.float64], float, NDArray[np.float64]]:
+        if self._geometry is None:
+            raise RuntimeError("须先 setup：几何/k 点尚未下发，布局桥无法复算")
+        return self._geometry
+
+    def _metadata(self) -> Metadata:
+        """FETCH_METADATA 快照（缓存；setup/prepare_*/clean 失效）。"""
+        if self._metadata_cache is None:
+            metadata = fetch_metadata(self._call)
+            metadata.check_rank_count(self._nranks)
+            self._metadata_cache = metadata
+        return self._metadata_cache
+
+    def _layout(self) -> Layout:
+        """客户端复算的布局表（setup 后惰性建一次；逐 rank 计数与 server 交叉校验）。"""
+        self._require_open()
+        if self._layout_cache is not None:
+            return self._layout_cache
+        metadata = self._metadata()
+        if not metadata.setup_done:
+            raise RuntimeError("布局桥需要先 setup（FETCH_METADATA 的 READY_SETUP 未置位）")
+        lattice, cutoff, k_cart = self._geometry_values()
+        layout = Layout(
+            (metadata.ngrid_x, metadata.ngrid_y, metadata.ngrid_z),
+            lattice,
+            cutoff,
+            k_cart,
+            self._nranks,
+        )
+        if layout.k_cart.shape[0] != metadata.nk:
+            raise ValueError(
+                f"setup 的 k 点数 {layout.k_cart.shape[0]} 与 FETCH_METADATA 的 nk "
+                f"{metadata.nk} 不符"
+            )
+        layout.check_counts(
+            metadata.rank_nplane,
+            metadata.wave_ngmax,
+            metadata.nplane_local,
+            metadata.ng_local_density,
+        )
+        self._layout_cache = layout
+        return layout
+
+    def _invalidate(self) -> None:
+        """生命周期变更：丢元数据/布局缓存与全部快照登记（threads 轨此时视图已悬垂）。"""
+        self._metadata_cache = None
+        self._layout_cache = None
+        self._live.clear()
+
+    # ---- 内部：视图读 / 写 / 别名刷新 ----------------------------------------------
+    def _read(
+        self,
+        name: str,
+        index: int | None = None,
+        *,
+        rows: int = 0,
+        width: int = 0,
+        remember: bool = True,
+    ) -> NDArray[np.generic]:
+        layout = self._layout()
+        segments = fields.fetch_segments(self._call, name, index)
+        values = fields.merge(layout, name, index, segments, rows=int(rows), width=int(width))
+        if remember:
+            self._remember(name, index, values)
+        return values
+
+    def _write(
+        self,
+        name: str,
+        index: int | None,
+        values: NDArray[np.generic],
+        *,
+        rows: int = 0,
+        width: int = 0,
+    ) -> NDArray[np.generic]:
+        layout = self._layout()
+        segments = fields.split(layout, name, index, values, rows=int(rows), width=int(width))
+        fields.push_segments(self._call, name, index, segments)
+        self._refresh(name, index)
+        return np.asarray(values)
+
+    def _remember(self, name: str, index: int | None, array: NDArray[np.generic]) -> None:
+        """登记手交出去的快照（weakref：调用方丢引用即自然摘除，不持内存）。"""
+        key = (name, -1 if index is None else int(index))
+        refs = [ref for ref in self._live.get(key, []) if ref() is not None]
+        if not any(ref() is array for ref in refs):
+            refs.append(weakref.ref(array))
+        self._live[key] = refs
+
+    def _refresh(self, name: str, index: int | None = None) -> None:
+        """驻留场被写入后，把仍存活的快照就地刷新（复现 threads 视图的别名可见性）。"""
+        key = (name, -1 if index is None else int(index))
+        refs = [ref for ref in self._live.get(key, []) if ref() is not None]
+        if not refs:
+            self._live.pop(key, None)
+            return
+        self._live[key] = refs
+        sample = refs[0]()
+        if sample is None:  # pragma: no cover - 上面已过滤，防御性
+            return
+        spec = fields.FIELDS[name]
+        rows = int(sample.shape[0]) if spec.wave_order == fields.BANDS else 0
+        width = 1 if sample.ndim == 1 else int(np.prod(sample.shape[1:], dtype=np.int64))
+        fresh = self._read(name, index, rows=rows, width=width, remember=False)
+        for ref in refs:
+            array = ref()
+            if array is None or array.shape != fresh.shape or array.dtype != fresh.dtype:
+                continue
+            np.copyto(array, fresh)
+
+    # ---- 内部：热点原语的操作数编码 ------------------------------------------------
+    def _wave_operand(self, ik: int, values: NDArray[np.complex128]) -> NDArray[np.complex128]:
+        """球内显式**输入**操作数：P=1 原样（形状须与 server 期望一致）；P>1 rank 序分段整块。"""
+        array = np.ascontiguousarray(np.asarray(values, dtype=np.complex128))
+        if self._nranks == 1:
+            return array
+        return np.concatenate(self._layout().split_wave_bands(int(ik), array))
+
+    def _slab_operand(self, values: NDArray[np.complex128]) -> NDArray[np.complex128]:
+        """实空间显式**输入**操作数（density slab）：P=1 原样；P>1 rank 序分段整块。"""
+        array = np.ascontiguousarray(np.asarray(values, dtype=np.complex128).reshape(-1))
+        if self._nranks == 1:
+            return array
+        return np.concatenate(self._layout().split_slab(array))
+
+    def _density_operand(self, values: NDArray[np.complex128]) -> NDArray[np.complex128]:
+        """倒空间显式**输入**操作数（``ng_density`` 行）：P=1 原样；P>1 rank 序分段整块。"""
+        array = np.ascontiguousarray(np.asarray(values, dtype=np.complex128).reshape(-1))
+        if self._nranks == 1:
+            return array
+        return np.concatenate(self._layout().split_density(array))
+
+
+#: 旧名别名（与 ``_threads.Session`` 同形，供按 backend 分支的调用侧/类型注解使用）。
+Session = MpiSession

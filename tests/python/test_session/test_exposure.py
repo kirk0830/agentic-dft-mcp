@@ -32,8 +32,9 @@ def test_backend_defaults_are_threads() -> None:
 
 
 def test_backend_rejects_unknown_and_bad_thread_count() -> None:
+    # 用真未知 backend 名探针（"mpi" 已于 M3b 接通，不再被拒）。
     with pytest.raises(NotImplementedError):
-        Session(backend="mpi")
+        Session(backend="bogus")
     with pytest.raises(ValueError):
         Session(n_threads=0)
 

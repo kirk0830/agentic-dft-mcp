@@ -8,9 +8,9 @@ SCF 步骤不随 backend 改写。故公开的 :class:`Session` 只是一个**�
 **入口不变**：``Session(backend="threads", n_threads=1)`` 仍是唯一公开构造方式（缺省 threads），
 ``abk.session.Session`` 仍是公开具体类（无 ``isinstance(Session)`` 消费点，故不引入 ABC）。
 
-**MPI 分支留接口**：``backend="mpi"`` 时**惰性** ``from ._mpi import MpiSession``（M3b 落地前该名字
-不存在 ⇒ 抛 ``NotImplementedError``，提示当前只有 threads 轨可用）。惰性 import 的意义是把
-"只有 threads 的人不付 mpi 依赖"写成结构约束（M3a 的 transport 也不会在 import 期被拉扯）。
+**MPI 分支（M3b 已接通）**：``backend="mpi"`` 时**惰性** ``from ._mpi.session import MpiSession``
+（构造即起 ``mpirun -n P abk_compute_server`` 子进程并握手）。惰性 import 的意义是把
+"只有 threads 的人不付 mpi 依赖"写成结构约束（M3a 的 transport/process 也不会在 import 期被拉扯）。
 """
 
 from __future__ import annotations
@@ -50,11 +50,11 @@ class Session:
             return
         if backend == "mpi":
             try:
-                from ._mpi import MpiSession
+                from ._mpi.session import MpiSession
             except ImportError as error:
-                raise NotImplementedError(
-                    "backend='mpi' 尚未实现：MpiSession（RPC 计算服务器客户端）归 Stage M M3b；"
-                    f"当前只有 in-process threads 轨可用（{error}）"
+                raise ImportError(
+                    "backend='mpi' 需要 abk.session._mpi.session.MpiSession（RPC 计算服务器客户端，"
+                    f"Stage M M3b）加载失败：{error}"
                 ) from error
             self._impl = MpiSession(
                 n_ranks=n_ranks,
