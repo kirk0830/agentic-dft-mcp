@@ -1,0 +1,114 @@
+"""暖启动判定编排（ADR-0039:139：psi_init 选择与 RR 旁路护栏留 Python 编排，C++ 不 fusion）。
+
+判据与 :func:`abk.scf.run_scf._matrixfree._calc_rayleigh_ritz_once` **同口径**：先做一次
+Rayleigh-Ritz，再算**预条件后**逐带残差范数的最小值；它低于
+``WARM_START_GUARD_MARGIN · RANK_DEFICIENT_NORM``（即 ``WARM_START_RESIDUAL_NORM``）就说明上一代
+波函数已是不变子空间，那次 RR 的结果就是答案（省一轮 Davidson）；否则交给
+:meth:`abk.session.Session.eigensolve`。阈值与预条件器一律从 kernel **import**（ADR-0019：不复制
+公式、不自造魔数），故 ``ecut`` 变化时判据自动随之收紧。
+
+旋转只在 ``(nband, nband)`` / ``(nband, ng)`` 小矩阵上做（禁 ng×ng 稠密 H）。
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+from abk import _core
+from abk.scf.davidson import (
+    DEFAULT_ENERGY_TOLERANCE,
+    DEFAULT_EXPANSION_FACTOR,
+    DEFAULT_MAX_ITERATIONS,
+    RANK_DEFICIENT_NORM,
+    teter_preconditioner,
+)
+from abk.scf.run_scf._matrixfree import WARM_START_GUARD_MARGIN, _calc_initial_guess
+
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
+
+    from ._threads import Session
+
+#: RR 旁路的判据阈值 = 余量 × kernel 秩亏护栏（与 ``_matrixfree`` 同一乘积，非新魔数）。
+WARM_START_RESIDUAL_NORM = WARM_START_GUARD_MARGIN * RANK_DEFICIENT_NORM
+
+#: 判据护栏的物理含义：预条件后逐带残差最小值在此量级以下 ⇒ 已是不变子空间。
+_EMPTY_WARM_START_MESSAGE = (
+    "wfc(ik) 全为零：暖启动需要上一代本征矢，首代请先 seed_initial_guess(session, ik, nband)"
+)
+
+
+def seed_initial_guess(session: Session, ik: int, nband: int) -> None:
+    """首代起点写进 ``wfc(ik)``：``|G+k|²/2`` 最低的 ``nband`` 个平面波单位矢（确定性）。
+
+    公式唯一实现在 :func:`abk.scf.run_scf._matrixfree._calc_initial_guess`（只读 import 复用，
+    ADR-0019），这里只把它的输出搬进驻留 front；首代之后 warm start 一律取上一代 front。
+    """
+    guess = _calc_initial_guess(
+        {"kinetic": session.kinetic(ik), "ng": int(session.map_wave(ik).ngmax)}, int(nband)
+    )
+    session.wfc(ik)[:] = guess
+
+
+def _calc_guarded_residual(
+    session: Session, ik: int, nband: int
+) -> tuple[object, NDArray[np.float64], float]:
+    """一次 RR 并返回 ``(status, evals, 预条件后逐带残差最小值)``（暖启动判据量）。
+
+    ``hpsi`` 先填 ``hpsi_apply(ik)``；旋转 ``psi_rot = vccᵀψ`` / ``hpsi_rot = vccᵀHψ`` 只用
+    ``nband×ng`` 与 ``nband²`` 收缩。残差取 ``‖(H − ε)·ψ_Ritz‖ / P`` 的逐带最小值——与
+    Davidson 秩亏护栏的比较口径一致（见 :data:`WARM_START_RESIDUAL_NORM`）。
+    """
+    coefficients = session.wfc(ik)
+    if not np.any(coefficients):
+        raise ValueError(_EMPTY_WARM_START_MESSAGE)
+    applied = session.hpsi_apply(ik)
+    session.hpsi(ik, coefficients, applied)
+    status, evals, _evals_all, evecs_all = session.rayleigh_ritz(ik, int(nband))
+    psi_rotated = evecs_all.T @ coefficients
+    hpsi_rotated = evecs_all.T @ applied
+    preconditioner = teter_preconditioner(np.asarray(session.kinetic(ik)))
+    residual = (hpsi_rotated - evals[:, None] * psi_rotated) / preconditioner[None, :]
+    return status, evals, float(np.sqrt(np.sum(np.abs(residual) ** 2, axis=1)).min())
+
+
+def solve_warm(
+    session: Session,
+    ik: int,
+    *,
+    nband: int,
+    energy_tolerance: float = DEFAULT_ENERGY_TOLERANCE,
+    max_iterations: int = DEFAULT_MAX_ITERATIONS,
+    expansion_factor: int = DEFAULT_EXPANSION_FACTOR,
+    max_subspace: int | None = None,
+) -> tuple[NDArray[np.float64], object, bool]:
+    """一个 k 的暖启动求解：RR 旁路或 Davidson，返回 ``(evals, status, used_rr_bypass)``。
+
+    ``psi_init`` 是 ``wfc(ik)`` 当前的 front（上一代本征矢，首代经
+    :func:`seed_initial_guess`）。判据成立 ⇒ 把 RR 内核写进 ``wfc_back(ik)`` 的 Ritz 矢量
+    ``accept_wfc`` 成 front、evals 写回视图，返回 ``used_rr_bypass=True``；否则调
+    :meth:`abk.session.Session.eigensolve`（**仅 OK 时内部已 accept**），返回
+    ``used_rr_bypass=False``。
+
+    返回的 ``status`` 是**实际跑过的那个求解器**的状态（RR 分支是
+    ``RayleighRitzStatus``，Davidson 分支是 ``DavidsonStatus``）。两个分支都换了 wfc 指针或
+    重写了驻留缓冲，故本函数只返回 ``evals`` 的**副本**；调用方此后的 ``wfc(ik)`` 视图须重取。
+    """
+    nband = int(nband)
+    ng = int(session.map_wave(ik).ngmax)
+    status, evals_ritz, guarded_residual = _calc_guarded_residual(session, ik, nband)
+    if status == _core.binding.RayleighRitzStatus.OK and guarded_residual < WARM_START_RESIDUAL_NORM:
+        session.accept_wfc(ik)  # back(ik) 已是 psi_rot：accept 后与 evals 视图一并重取
+        session.evals(ik)[:] = evals_ritz
+        return np.array(session.evals(ik)), status, True
+    status, _converged, _niter = session.eigensolve(
+        ik,
+        nband,
+        float(energy_tolerance),
+        int(max_iterations),
+        int(expansion_factor),
+        ng if max_subspace is None else int(max_subspace),
+    )
+    return np.array(session.evals(ik)), status, False

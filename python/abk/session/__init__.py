@@ -18,6 +18,7 @@ from ._reduce import (
     check_convergence,
     mix_step,
 )
+from ._reference import reference_scf
 from ._staging import (
     fill_band_cache,
     fill_forces_staging,
@@ -27,9 +28,11 @@ from ._staging import (
     fill_species_tables,
 )
 from ._threads import Session
+from ._warmstart import WARM_START_RESIDUAL_NORM, seed_initial_guess, solve_warm
 
 __all__ = [
     "Session",
+    "WARM_START_RESIDUAL_NORM",
     "accumulate_rho",
     "assemble_energy",
     "calc_drho",
@@ -45,6 +48,9 @@ __all__ = [
     "fill_species_tables",
     "gather_rows",
     "mix_step",
+    "reference_scf",
     "scatter_rows",
+    "seed_initial_guess",
+    "solve_warm",
     "wave_rows",
 ]
