@@ -4,6 +4,10 @@
 SHUTDOWN 干净退出 0、kill-client → EOF → ABORT 全 rank 非零退出（无 worker 死锁）、
 malformed 帧 → ERROR + ABORT、语义失败（二次 INIT / 未 setup 就 prepare）可恢复。
 
+热点原语组（九个 op + None 哨兵 + 语义校验镜像 + FETCH_METADATA）在姊妹模块
+`tests/server_hot_dispatch_test.py`（ADR-0028 代码行硬门要求拆分）；本模块的常量与 harness
+（`_spawn` / `_connect` / `_call` / 生命周期助手 / `server_serial` fixture）被其复用。
+
 client 侧只用 `abk.rpc`（帧 + op + msgpack 编解码），与 M3 真实 transport 同源；本卡不建
 transport（M3 才建），故这里自己写最小 socket 客户端（仅测试内，非生产代码）。
 
@@ -79,10 +83,12 @@ MPI_CASE_SKIP = pytest.mark.skipif(
 # ---- server 进程管理（本卡只在测试 harness 内做；terminate/kill 升级属 M3） ------------------
 
 
-def _spawn(directory: str, ranks: int) -> tuple[subprocess.Popen, str, dict[str, list[str]]]:
+def _spawn(
+    directory: str, ranks: int, binary: Path | None = None
+) -> tuple[subprocess.Popen, str, dict[str, list[str]]]:
     """拉起 server 并等 READY 行（listen 成功后才打印）；返回 (进程, socket 路径, 日志)。"""
     socket_path = os.path.join(directory, "s.sock")
-    command = [str(SERVER_BIN), "--socket-path", socket_path]
+    command = [str(binary or SERVER_BIN), "--socket-path", socket_path]
     if ranks > 1:
         command = [str(MPIRUN), "-n", str(ranks), *command]
     environment = dict(os.environ)
@@ -276,14 +282,23 @@ def test_prepare_before_setup_is_recoverable(server_serial) -> None:
     assert _wait_exit(process, log) == 0
 
 
-def test_hotspot_op_reports_unsupported(server_serial) -> None:
-    """热点/数据平面本卡未实现：可恢复 status（不静默、不断连）。"""
+def test_data_plane_reports_unsupported(server_serial) -> None:
+    """数据平面（FETCH_FIELD/PUSH_FIELD）属 M2d：可恢复 status（不静默、不断连）。
+
+    热点组（0x02xx）与 FETCH_METADATA 已由 M2c 实现，故这里只留 M2d 的两个 op。
+    """
     process, socket_path, log = server_serial
     with closing(_connect(socket_path)) as client:
         _hello(client, expect_nrank=1)
-        _expect_lifecycle(client, rpc.ops.OP_EIGENSOLVE, [0, NBAND, 1e-8, 5, EXPANSION, 0],
-                          status=STATUS_UNSUPPORTED)
-        _expect_lifecycle(client, rpc.ops.OP_FETCH_METADATA, [], status=STATUS_UNSUPPORTED)
+        _expect_lifecycle(
+            client, rpc.ops.OP_FETCH_FIELD, [rpc.ops.FIELD_RHO_G, 0], status=STATUS_UNSUPPORTED
+        )
+        _expect_lifecycle(
+            client,
+            rpc.ops.OP_PUSH_FIELD,
+            [rpc.ops.FIELD_RHO_G, 0, [np.zeros(4, dtype=np.complex128)]],
+            status=STATUS_UNSUPPORTED,
+        )
         _ping(client, token=42)
         _shutdown(client)
     assert _wait_exit(process, log) == 0

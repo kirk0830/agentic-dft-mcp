@@ -7,11 +7,12 @@
 #include "abk/binding/cpu_calculation_context.h"
 #include "abk/rpc/codec.h"
 
-// ADR-0041 D3/D4（Stage M SPMD server 的 dispatch 面）。本卡（M2b）只落**控制组**
+// ADR-0041 D3/D4（Stage M SPMD server 的 dispatch 面）。本函数只落**控制组**
 // （HELLO / PING / SHUTDOWN）与**生命周期组**（INIT / SETUP / PREPARE_* / CLEAN），
 // 直调 `CpuCalculationContext` 的既有生命周期方法（**不触任何热点核**）：
-//   热点 0x02xx 归 M2c、数据平面 0x03xx 归 M2d；本卡收到时回 `SERVER_STATUS_UNSUPPORTED`
-//   的可恢复回复（不静默、不断连）。
+//   热点 0x02xx + 数据 0x0300 FETCH_METADATA 转交 `server/dispatch_hot.h`（M2c）；
+//   数据平面 0x0301 FETCH_FIELD / 0x0302 PUSH_FIELD 归 M2d，这里回
+//   `SERVER_STATUS_UNSUPPORTED` 的可恢复回复（不静默、不断连）。
 //
 // 出口三分：
 //   `reply_op` / `reply_payload` = 待回帧的 op 与已编码 payload。控制帧（PONG/HELLO_ACK/

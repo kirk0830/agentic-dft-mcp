@@ -1,0 +1,832 @@
+#include "server/dispatch_hot.h"
+
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <complex>
+#include <cstdint>
+#include <cstring>
+#include <fftw3.h>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "abk/binding/context_kernels.h"
+#include "abk/parallel/comm_ops.h"
+#include "abk/parallel/communication_domain.h"
+#include "abk/rpc/errors.h"
+#include "abk/rpc/ops.h"
+#include "abk/scf/davidson.h"
+#include "abk/scf/dense_matrix.h"
+#include "abk/scf/forces.h"
+#include "abk/scf/linear_algebra.h"
+#include "abk/scf/rayleigh_ritz.h"
+
+// M2c：热点 op dispatch。契约、None 哨兵语义、状态码分带与**逐项校验镜像清单**见
+// `server/dispatch_hot.h` 头注释（本文件逐条实现清单里的 K1–K4 / E1–E5 / H1–H3 / R1–R2 /
+// A1 / P1–P5 / V1 / G1–G8 / F1–F7）。
+//
+// 铁律（ADR-0041 D4 + M2c 反目标）：**零新增数值/fusion/归约**——本文件只做「解码字段 →
+// 校验 → 借用/临时视图 → 调既有 `context_*` 包装 → 编码回复」。核（hpsi/Davidson/RR/forces/
+// FFT）内部归约已建全，此处不得出现任何集合通信（唯一例外：FETCH_METADATA 的既有 allgather，
+// 它是纯布局元数据的 gather，不是数值归约）。
+namespace abk {
+namespace {
+
+using Complex = std::complex<double>;
+
+//: bool 数组块按 1 字节/元素编码（codec dtype_code=5）；`std::span<bool>` 是包装的形参契约。
+static_assert(sizeof(bool) == 1, "bool 数组块按 1 字节/元素编码");
+//: `prepare_*` / `context_forces` 的 `std::span<const int>` 形参要求 int 是 32 位。
+static_assert(sizeof(int) == sizeof(std::int32_t), "int 必须是 32 位（forces/prepare 形参契约）");
+
+// 结构不符（字段数/字段种类/数组 dtype）→ 协议错误（fail-fast，与 M2b 同口径）。
+[[noreturn]] void reject(const std::string& reason) {
+    throw RpcProtocolError(reason);
+}
+
+// ---- 字段读取（与 `dispatch_control.cpp` 的同类助手同形；两文件各自 server 局部） --------
+
+void require_field_count(std::span<const FieldValue> fields, std::size_t expected,
+                         std::string_view what) {
+    if (fields.size() != expected) {
+        reject(std::string(what) + " 字段数不符（期望 " + std::to_string(expected) + "，收到 " +
+               std::to_string(fields.size()) + "）");
+    }
+}
+
+const FieldValue& typed_field(std::span<const FieldValue> fields, std::size_t index, FieldKind kind,
+                              std::string_view what) {
+    if (index >= fields.size()) {
+        reject(std::string(what) + " 字段缺失");
+    }
+    if (fields[index].kind != kind) {
+        reject(std::string(what) + " 字段种类与 op 契约不符");
+    }
+    return fields[index];
+}
+
+std::uint64_t unsigned_of(const FieldValue& value, std::string_view what) {
+    if (value.integer < 0) {
+        reject(std::string(what) + " 不能为负");
+    }
+    return static_cast<std::uint64_t>(value.integer);
+}
+
+double real_of(const FieldValue& value, std::string_view what) {
+    if (value.kind != FieldKind::F64) {
+        reject(std::string(what) + " 字段种类与 op 契约不符");
+    }
+    return value.real;
+}
+
+//: 显式数组字段（ARRAY 种类；None 哨兵走 `optional_array` 分支，不在本助手）。
+const ArrayBlock& array_of(const FieldValue& value, std::string_view what) {
+    if (value.kind != FieldKind::ARRAY) {
+        reject(std::string(what) + " 需要显式数组（None 哨兵不适用于本字段）");
+    }
+    return value.array;
+}
+
+void require_dtype(const ArrayBlock& block, std::uint8_t dtype_code, std::string_view what) {
+    if (block.dtype_code != dtype_code) {
+        reject(std::string(what) + " 的数组 dtype 与 op 契约不符");
+    }
+}
+
+std::size_t element_count(const ArrayBlock& block) noexcept {
+    switch (block.dtype_code) {
+    case DTYPE_COMPLEX128:
+        return block.data.size() / 16;
+    case DTYPE_INT32:
+        return block.data.size() / 4;
+    case DTYPE_UINT8:
+    case DTYPE_BOOL:
+        return block.data.size();
+    default: // float64 / int64：8 字节
+        return block.data.size() / 8;
+    }
+}
+
+template <typename Value>
+std::vector<Value> block_values(const ArrayBlock& block, std::uint8_t dtype_code,
+                                std::string_view what) {
+    require_dtype(block, dtype_code, what);
+    std::vector<Value> values(element_count(block));
+    if (!values.empty()) {
+        std::memcpy(values.data(), block.data.data(), values.size() * sizeof(Value));
+    }
+    return values;
+}
+
+template <typename Value>
+std::vector<Value> values_of(const FieldValue& value, std::uint8_t dtype_code,
+                             std::string_view what) {
+    return block_values<Value>(array_of(value, what), dtype_code, what);
+}
+
+//: 形状是否是给定的定长形状（元素数/维度与驻留态推导值比对）。
+bool shape_is(const ArrayBlock& block, std::initializer_list<std::uint64_t> shape) noexcept {
+    return block.shape.size() == shape.size() &&
+           std::equal(shape.begin(), shape.end(), block.shape.begin());
+}
+
+// ---- 回复信封 ------------------------------------------------------------------------
+
+void answer_result(std::uint32_t request_op, std::span<const FieldValue> fields,
+                   std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    reply_op = abk::reply_op(request_op);
+    reply_payload = encode_reply(request_op, 0, fields, "");
+}
+
+void answer_status(std::uint32_t request_op, std::uint32_t status, std::string_view message,
+                   std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    reply_op = abk::reply_op(request_op);
+    reply_payload = encode_reply(request_op, status, {}, message);
+}
+
+//: 核状态原样透传（值域 0..6，与 `HOT_STATUS_*` 的 0x0100 起不相交）。
+template <typename Status>
+void answer_kernel_status(std::uint32_t request_op, std::string_view kernel, Status status,
+                          std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    const int code = static_cast<int>(status);
+    answer_status(request_op, static_cast<std::uint32_t>(code),
+                  std::string(kernel) + " 内核返回状态 " + std::to_string(code), reply_op,
+                  reply_payload);
+}
+
+void answer_success(std::uint32_t request_op, std::uint32_t& reply_op,
+                    std::vector<std::uint8_t>& reply_payload) {
+    answer_result(request_op, {}, reply_op, reply_payload);
+}
+
+// ---- 出站数组块 ------------------------------------------------------------------------
+
+template <typename Value>
+ArrayBlock block_of(std::uint8_t dtype_code, std::initializer_list<std::uint64_t> shape,
+                    const Value* data, std::size_t count) {
+    ArrayBlock block;
+    block.dtype_code = dtype_code;
+    block.flags = ARRAY_FLAG_CONTIGUOUS;
+    block.shape.assign(shape.begin(), shape.end());
+    block.data.resize(count * sizeof(Value));
+    if (count != 0) {
+        std::memcpy(block.data.data(), data, block.data.size());
+    }
+    return block;
+}
+
+FieldValue array_field(ArrayBlock block) {
+    FieldValue value;
+    value.kind = FieldKind::ARRAY;
+    value.present = true;
+    value.array = std::move(block);
+    return value;
+}
+
+FieldValue uint32_field(std::size_t value) {
+    FieldValue field;
+    field.kind = FieldKind::U32;
+    field.integer = static_cast<std::int64_t>(value);
+    return field;
+}
+
+FieldValue uint64_field(std::uint64_t value) {
+    FieldValue field;
+    field.kind = FieldKind::U64;
+    field.integer = static_cast<std::int64_t>(value);
+    return field;
+}
+
+FieldValue float64_field(double value) {
+    FieldValue field;
+    field.kind = FieldKind::F64;
+    field.real = value;
+    return field;
+}
+
+// ---- 驻留态查询 ------------------------------------------------------------------------
+
+//: K2：第 ik 个 k 的本 rank 球内行数（= 包装里 `map_wave(ik).ngmax`）。
+std::size_t wave_count(const CpuCalculationContext& context, std::size_t ik) {
+    return context.map_wave(ik).ngmax;
+}
+
+//: K3：density 布局的本 rank slab 元素数（`nplane_local·nx·ny`）。
+std::size_t slab_count(const CpuCalculationContext& context) {
+    return context.nplane_local() * context.ngrid_x() * context.ngrid_y();
+}
+
+//: K4：输入/输出不得别名（别名会让核读到已写坏的数据，属静默错）。
+bool overlaps(const Complex* left, std::size_t left_count, const Complex* right,
+              std::size_t right_count) noexcept {
+    const std::uintptr_t left_begin = reinterpret_cast<std::uintptr_t>(left);
+    const std::uintptr_t right_begin = reinterpret_cast<std::uintptr_t>(right);
+    return left_begin < right_begin + right_count * sizeof(Complex) &&
+           right_begin < left_begin + left_count * sizeof(Complex);
+}
+
+//: 驻留缓冲前缀借用视图（count 由 op 契约给出；调用点已校验就绪态）。
+std::span<Complex> resident_prefix(std::span<Complex> buffer, std::size_t count) {
+    assert(buffer.size() >= count && "借用视图超出驻留缓冲");
+    return buffer.first(count);
+}
+
+std::span<Complex> resident_prefix(Buffer<Complex>& buffer, std::size_t count) {
+    return resident_prefix(std::span<Complex>(buffer.data(), buffer.size()), count);
+}
+
+std::size_t per_rank_wave_max(const CpuCalculationContext& context) {
+    std::size_t largest = 0;
+    for (std::size_t ik = 0; ik < context.nk(); ++ik) {
+        largest = std::max(largest, wave_count(context, ik));
+    }
+    return largest;
+}
+
+//: P>1 的显式 per-rank 操作数：形状 = (…, 本 rank 的 ng_w / slab / 球长)，**逐 rank 不同**，
+//: 而单个 client 只能发一份 ⇒ 协议无法表达。若各 rank 各自按本地形状判定，结果就是静默分叉
+//: （rank0 回 OK、worker 拒或反之，worker 的状态不上 wire），驻留态会半边更新。
+//: 故按 `comm.size()`（各 rank 必然相同）做**确定性**拒绝，把 P>1 的调用者导向 None 哨兵
+//: （驻留默认视图）——那条路径由各 rank 自己的驻留缓冲承载，天然 rank 无关。
+bool explicit_operand_refused(const CpuCalculationContext& context) noexcept {
+    return context.comm().size() > 1;
+}
+
+// ---- 0x0200 EIGENSOLVE -----------------------------------------------------------------
+
+void dispatch_eigensolve(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                         std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    const std::uint64_t ik = unsigned_of(fields[0], "EIGENSOLVE ik");
+    const std::uint64_t nband = unsigned_of(fields[1], "EIGENSOLVE nband");
+    const double tolerance = real_of(fields[2], "EIGENSOLVE tol");
+    const std::uint64_t max_iterations = unsigned_of(fields[3], "EIGENSOLVE max_iterations");
+    const std::uint64_t expansion = unsigned_of(fields[4], "EIGENSOLVE expansion");
+    const std::uint64_t max_subspace = unsigned_of(fields[5], "EIGENSOLVE max_subspace");
+    // K1：驻留就绪态 + ik 范围（包装内 assert 在 Release 失效 ⇒ 必须先挡住）。
+    if (!context.eigensolve_ready() || !context.kb_ready()) {
+        answer_status(OP_EIGENSOLVE, HOT_STATUS_NOT_READY,
+                      "EIGENSOLVE 须在 PREPARE_EIGENSOLVE + PREPARE_KB 之后", reply_op,
+                      reply_payload);
+        return;
+    }
+    if (ik >= context.nk()) {
+        answer_status(OP_EIGENSOLVE, HOT_STATUS_NOT_READY,
+                      "EIGENSOLVE 的 ik 越界（nk = " + std::to_string(context.nk()) + "）",
+                      reply_op, reply_payload);
+        return;
+    }
+    // E1/E2/E3/E4（镜像 binding_kernels.cpp:72-86；这些是 caller 与 prepare 的不一致或非法参数）。
+    if (nband != context.nband()) {
+        answer_status(OP_EIGENSOLVE, HOT_STATUS_BAD_REQUEST,
+                      "EIGENSOLVE 的 nband 须等于 PREPARE_EIGENSOLVE 的值（" +
+                          std::to_string(context.nband()) + "）",
+                      reply_op, reply_payload);
+        return;
+    }
+    if (expansion != context.expansion_factor()) {
+        answer_status(OP_EIGENSOLVE, HOT_STATUS_BAD_REQUEST,
+                      "EIGENSOLVE 的 expansion 须等于 PREPARE_EIGENSOLVE 的值（" +
+                          std::to_string(context.expansion_factor()) + "）",
+                      reply_op, reply_payload);
+        return;
+    }
+    if (!(tolerance > 0.0)) {
+        answer_status(OP_EIGENSOLVE, HOT_STATUS_BAD_REQUEST,
+                      "EIGENSOLVE 的 tol 必须为正（Hartree）", reply_op, reply_payload);
+        return;
+    }
+    if (max_iterations < 1) {
+        answer_status(OP_EIGENSOLVE, HOT_STATUS_BAD_REQUEST,
+                      "EIGENSOLVE 的 max_iterations 至少为 1", reply_op, reply_payload);
+        return;
+    }
+    // E5：converged 是 caller out（不驻留，Buffer<bool> 不可用）。
+    const std::size_t band = static_cast<std::size_t>(nband);
+    std::unique_ptr<bool[]> converged(new bool[band]());
+    std::size_t niter = 0;
+    const DavidsonStatus status = context_eigensolve(
+        context, static_cast<std::size_t>(ik), band, tolerance,
+        static_cast<std::size_t>(max_iterations), static_cast<std::size_t>(expansion),
+        static_cast<std::size_t>(max_subspace), std::span<bool>(converged.get(), band), niter);
+    if (status != DavidsonStatus::OK) {
+        answer_kernel_status(OP_EIGENSOLVE, "EIGENSOLVE", status, reply_op, reply_payload);
+        return;
+    }
+    const std::array<FieldValue, 2> reply{
+        array_field(block_of<bool>(DTYPE_BOOL, {band}, converged.get(), band)),
+        uint64_field(static_cast<std::uint64_t>(niter))};
+    answer_result(OP_EIGENSOLVE, reply, reply_op, reply_payload);
+}
+
+// ---- 0x0201 HPSI -----------------------------------------------------------------------
+
+void dispatch_hpsi(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                   std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    const std::uint64_t ik = unsigned_of(fields[0], "HPSI ik");
+    const FieldValue& psi_field = typed_field(fields, 1, FieldKind::OPTIONAL_ARRAY, "HPSI");
+    const FieldValue& result_field = typed_field(fields, 2, FieldKind::OPTIONAL_ARRAY, "HPSI");
+    if (!context.eigensolve_ready() || !context.kb_ready()) {
+        answer_status(OP_HPSI, HOT_STATUS_NOT_READY,
+                      "HPSI 须在 PREPARE_EIGENSOLVE + PREPARE_KB 之后", reply_op, reply_payload);
+        return;
+    }
+    if (ik >= context.nk()) {
+        answer_status(OP_HPSI, HOT_STATUS_NOT_READY,
+                      "HPSI 的 ik 越界（nk = " + std::to_string(context.nk()) + "）", reply_op,
+                      reply_payload);
+        return;
+    }
+    const std::size_t band = context.nband();
+    const std::size_t rows = static_cast<std::size_t>(ik);
+    const std::size_t ng_w = wave_count(context, rows);
+    // H1：nband ≥ 1（等价于"先 prepare_eigensolve"；prepare 已拒绝 nband=0）。
+    if (band < 1) {
+        answer_status(OP_HPSI, HOT_STATUS_NOT_READY, "HPSI 需要先 PREPARE_EIGENSOLVE", reply_op,
+                      reply_payload);
+        return;
+    }
+    // H2：显式操作数的形状须为 (nband, ng_w(ik))；None ⇒ 驻留默认视图。
+    if (explicit_operand_refused(context) && (psi_field.present || result_field.present)) {
+        answer_status(OP_HPSI, HOT_STATUS_BAD_REQUEST,
+                      "HPSI 的显式 psi/result 形状 (nband, ng_w(ik)) 随 rank 而异，P>1 时单 client "
+                      "无法表达；请用 None 哨兵走驻留默认视图",
+                      reply_op, reply_payload);
+        return;
+    }
+    std::vector<Complex> psi_owned;
+    std::span<const Complex> psi;
+    if (psi_field.present) {
+        if (!shape_is(psi_field.array, {band, ng_w})) {
+            answer_status(OP_HPSI, HOT_STATUS_BAD_REQUEST,
+                          "HPSI 的 psi 须为 (nband, ng_w(ik)) 二维数组", reply_op, reply_payload);
+            return;
+        }
+        psi_owned = block_values<Complex>(psi_field.array, DTYPE_COMPLEX128, "HPSI psi");
+        psi = psi_owned;
+    } else {
+        psi = resident_prefix(context.wfc(rows), band * ng_w);
+    }
+    std::vector<Complex> result_owned;
+    std::span<Complex> result;
+    if (result_field.present) {
+        if (!shape_is(result_field.array, {band, ng_w})) {
+            answer_status(OP_HPSI, HOT_STATUS_BAD_REQUEST,
+                          "HPSI 的 result 须为 (nband, ng_w(ik)) 二维数组", reply_op,
+                          reply_payload);
+            return;
+        }
+        // 显式输出操作数：临时缓冲承载（reply 是 void，数据跨界读取归 M2d FETCH_FIELD）。
+        require_dtype(result_field.array, DTYPE_COMPLEX128, "HPSI result");
+        result_owned.assign(band * ng_w, Complex{});
+        result = result_owned;
+    } else {
+        result = resident_prefix(context.hpsi_apply(), band * ng_w);
+    }
+    // H3：disjoint（典型暖启动用法 wfc(ik) → hpsi_apply 天然不相交）。
+    if (overlaps(psi.data(), psi.size(), result.data(), result.size())) {
+        answer_status(OP_HPSI, HOT_STATUS_BAD_REQUEST,
+                      "HPSI 的 psi 与 result 不得别名（须为不同缓冲）", reply_op, reply_payload);
+        return;
+    }
+    const DenseMatrix psi_view(band, ng_w, ng_w,
+                               std::span<Complex>(const_cast<Complex*>(psi.data()), band * ng_w));
+    DenseMatrix result_view(band, ng_w, ng_w, result);
+    context_hpsi(context, rows, psi_view, result_view);
+    answer_success(OP_HPSI, reply_op, reply_payload);
+}
+
+// ---- 0x0202 RAYLEIGH_RITZ --------------------------------------------------------------
+
+void dispatch_rayleigh_ritz(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                            std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    const std::uint64_t ik = unsigned_of(fields[0], "RAYLEIGH_RITZ ik");
+    const std::uint64_t nband = unsigned_of(fields[1], "RAYLEIGH_RITZ nband");
+    if (!context.eigensolve_ready() || !context.kb_ready()) {
+        answer_status(OP_RAYLEIGH_RITZ, HOT_STATUS_NOT_READY,
+                      "RAYLEIGH_RITZ 须在 PREPARE_EIGENSOLVE + PREPARE_KB 之后", reply_op,
+                      reply_payload);
+        return;
+    }
+    if (ik >= context.nk()) {
+        answer_status(OP_RAYLEIGH_RITZ, HOT_STATUS_NOT_READY,
+                      "RAYLEIGH_RITZ 的 ik 越界（nk = " + std::to_string(context.nk()) + "）",
+                      reply_op, reply_payload);
+        return;
+    }
+    if (nband != context.nband()) { // R2
+        answer_status(OP_RAYLEIGH_RITZ, HOT_STATUS_BAD_REQUEST,
+                      "RAYLEIGH_RITZ 的 nband 须等于 PREPARE_EIGENSOLVE 的值（" +
+                          std::to_string(context.nband()) + "）",
+                      reply_op, reply_payload);
+        return;
+    }
+    const std::size_t band = static_cast<std::size_t>(nband);
+    const std::size_t square = band * band;
+    std::vector<double> evals(band, 0.0);
+    std::vector<double> evals_all(band, 0.0);
+    std::vector<Complex> vcc(square, Complex{});
+    std::vector<Complex> hcc(square, Complex{});
+    std::vector<Complex> scc(square, Complex{});
+    std::vector<Complex> subspace_product(square, Complex{});
+    std::vector<Complex> evecs_all(square, Complex{});
+    std::vector<Complex> work(diagonalize_work_size(band), Complex{});
+    std::vector<double> real_work(diagonalize_real_work_size(band), 0.0);
+    DenseMatrix vcc_view(band, band, band, vcc);
+    DenseMatrix hcc_view(band, band, band, hcc);
+    DenseMatrix scc_view(band, band, band, scc);
+    DenseMatrix product_view(band, band, band, subspace_product);
+    DenseMatrix evecs_view(band, band, band, evecs_all);
+    const RayleighRitzStatus status = context_rayleigh_ritz(
+        context, static_cast<std::size_t>(ik), band, evals, vcc_view, hcc_view, scc_view,
+        product_view, evals_all, evecs_view, work, real_work);
+    if (status != RayleighRitzStatus::OK) {
+        answer_kernel_status(OP_RAYLEIGH_RITZ, "RAYLEIGH_RITZ", status, reply_op, reply_payload);
+        return;
+    }
+    const std::array<FieldValue, 3> reply{
+        array_field(block_of<double>(DTYPE_FLOAT64, {band}, evals.data(), band)),
+        array_field(block_of<double>(DTYPE_FLOAT64, {band}, evals_all.data(), band)),
+        array_field(block_of<Complex>(DTYPE_COMPLEX128, {band, band}, evecs_all.data(), square))};
+    answer_result(OP_RAYLEIGH_RITZ, reply, reply_op, reply_payload);
+}
+
+// ---- 0x0203 ACCEPT_WFC ----------------------------------------------------------------
+
+void dispatch_accept_wfc(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                         std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    const std::uint64_t ik = unsigned_of(fields[0], "ACCEPT_WFC ik");
+    if (!context.eigensolve_ready() || !context.kb_ready()) { // A1：require_k_point
+        answer_status(OP_ACCEPT_WFC, HOT_STATUS_NOT_READY,
+                      "ACCEPT_WFC 须在 PREPARE_EIGENSOLVE + PREPARE_KB 之后", reply_op,
+                      reply_payload);
+        return;
+    }
+    if (ik >= context.nk()) {
+        answer_status(OP_ACCEPT_WFC, HOT_STATUS_NOT_READY,
+                      "ACCEPT_WFC 的 ik 越界（nk = " + std::to_string(context.nk()) + "）",
+                      reply_op, reply_payload);
+        return;
+    }
+    context_accept_wfc(context, static_cast<std::size_t>(ik));
+    answer_success(OP_ACCEPT_WFC, reply_op, reply_payload);
+}
+
+// ---- 0x0204 RHO_FROM_WFC --------------------------------------------------------------
+
+void dispatch_rho_from_wfc(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                           std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    const std::uint64_t ik = unsigned_of(fields[0], "RHO_FROM_WFC ik");
+    const FieldValue& wfc_field = typed_field(fields, 1, FieldKind::OPTIONAL_ARRAY, "RHO_FROM_WFC");
+    // P1：只要求 eigensolve_ready（ρ 不消费 KB）。
+    if (!context.eigensolve_ready()) {
+        answer_status(OP_RHO_FROM_WFC, HOT_STATUS_NOT_READY,
+                      "RHO_FROM_WFC 须在 PREPARE_EIGENSOLVE 之后", reply_op, reply_payload);
+        return;
+    }
+    if (ik >= context.nk()) { // P2
+        answer_status(OP_RHO_FROM_WFC, HOT_STATUS_NOT_READY,
+                      "RHO_FROM_WFC 的 ik 越界（nk = " + std::to_string(context.nk()) + "）",
+                      reply_op, reply_payload);
+        return;
+    }
+    const ArrayBlock& occupation_block = array_of(fields[2], "RHO_FROM_WFC occupation");
+    require_dtype(occupation_block, DTYPE_FLOAT64, "RHO_FROM_WFC occupation");
+    // P3：occupation 一维且长度 ≥ 1。
+    if (occupation_block.shape.size() != 1 || element_count(occupation_block) < 1) {
+        answer_status(OP_RHO_FROM_WFC, HOT_STATUS_BAD_REQUEST,
+                      "RHO_FROM_WFC 的 occupation 须为长度 ≥1 的一维 float64 数组", reply_op,
+                      reply_payload);
+        return;
+    }
+    const std::vector<double> occupation =
+        block_values<double>(occupation_block, DTYPE_FLOAT64, "RHO_FROM_WFC occupation");
+    const std::size_t nb_occ = occupation.size();
+    // P4：占据带数不得超过 nband（evals 升序 ⇒ 占据带是 wfc 行的前缀）。
+    if (nb_occ > context.nband()) {
+        answer_status(OP_RHO_FROM_WFC, HOT_STATUS_BAD_REQUEST,
+                      "RHO_FROM_WFC 的 occupation 长度（占据带数）不得超过 nband（" +
+                          std::to_string(context.nband()) + "）",
+                      reply_op, reply_payload);
+        return;
+    }
+    const std::size_t rows = static_cast<std::size_t>(ik);
+    const std::size_t ng_w = wave_count(context, rows);
+    if (explicit_operand_refused(context) && wfc_field.present) {
+        answer_status(OP_RHO_FROM_WFC, HOT_STATUS_BAD_REQUEST,
+                      "RHO_FROM_WFC 的显式 wfc 形状 (nb_occ, ng_w(ik)) 随 rank 而异，P>1 时单 "
+                      "client 无法表达；请用 None 哨兵走驻留默认视图（wfc 前 nb_occ 行）",
+                      reply_op, reply_payload);
+        return;
+    }
+    std::vector<Complex> wfc_owned;
+
+    std::span<const Complex> wfc;
+    if (wfc_field.present) {
+        if (!shape_is(wfc_field.array, {nb_occ, ng_w})) { // P5
+            answer_status(OP_RHO_FROM_WFC, HOT_STATUS_BAD_REQUEST,
+                          "RHO_FROM_WFC 的 wfc 须为 (nb_occ, ng_w(ik)) 二维数组", reply_op,
+                          reply_payload);
+            return;
+        }
+        wfc_owned = block_values<Complex>(wfc_field.array, DTYPE_COMPLEX128, "RHO_FROM_WFC wfc");
+        wfc = wfc_owned;
+    } else {
+        // 驻留默认：wfc(ik) front 的**前 nb_occ 行**（零拷子 span）。
+        wfc = resident_prefix(context.wfc(rows), nb_occ * ng_w);
+    }
+    context_rho_from_wfc(context, rows, wfc, occupation);
+    answer_success(OP_RHO_FROM_WFC, reply_op, reply_payload);
+}
+
+// ---- 0x0205 POTENTIAL_GRID ------------------------------------------------------------
+
+void dispatch_potential_grid(CpuCalculationContext& context, std::uint32_t& reply_op,
+                             std::vector<std::uint8_t>& reply_payload) {
+    if (!context.potential_ready()) { // V1
+        answer_status(OP_POTENTIAL_GRID, HOT_STATUS_NOT_READY,
+                      "POTENTIAL_GRID 须在 PREPARE_POTENTIAL 之后", reply_op, reply_payload);
+        return;
+    }
+    context_potential_grid(context);
+    answer_success(OP_POTENTIAL_GRID, reply_op, reply_payload);
+}
+
+// ---- 0x0206 GRID_TO_G / 0x0207 G_TO_GRID ----------------------------------------------
+
+void dispatch_grid_transform(CpuCalculationContext& context, std::uint32_t request_op,
+                             std::span<const FieldValue> fields, std::uint32_t& reply_op,
+                             std::vector<std::uint8_t>& reply_payload) {
+    const bool to_g = request_op == OP_GRID_TO_G;
+    const FieldValue& grid_field = typed_field(fields, 0, FieldKind::OPTIONAL_ARRAY, "FFT op");
+    const FieldValue& g_field = typed_field(fields, 1, FieldKind::OPTIONAL_ARRAY, "FFT op");
+    // G_TO_GRID 的字段序是 (g, grid)；为让下面的通用体读同一对变量，交换两个引用。
+    const FieldValue& grid_operand = to_g ? grid_field : g_field;
+    const FieldValue& g_operand = to_g ? g_field : grid_field;
+    const char* const what = to_g ? "GRID_TO_G" : "G_TO_GRID";
+    if (!context.setup_done()) { // G1/G5
+        answer_status(request_op, HOT_STATUS_NOT_READY, std::string(what) + " 须先 SETUP", reply_op,
+                      reply_payload);
+        return;
+    }
+    const std::size_t slab = slab_count(context);
+    const std::size_t ng_density = context.ng_local_density();
+    if (explicit_operand_refused(context) && (grid_operand.present || g_operand.present)) {
+        answer_status(request_op, HOT_STATUS_BAD_REQUEST,
+                      std::string(what) +
+                          " 的显式操作数元素数（本 rank slab / ng_local_density）随 rank 而异，"
+                          "P>1 时单 client 无法表达；请用 None 哨兵走驻留默认视图",
+                      reply_op, reply_payload);
+        return;
+    }
+    std::vector<Complex> grid_owned;
+    std::span<Complex> grid;
+    if (grid_operand.present) {
+        // G2/G7：显式实空间操作数的元素数须为本 rank density slab。
+        if (element_count(grid_operand.array) != slab) {
+            answer_status(request_op, HOT_STATUS_BAD_REQUEST,
+                          std::string(what) + " 的实空间操作数须为 nplane_local·nx·ny 个元素（" +
+                              std::to_string(slab) + "）",
+                          reply_op, reply_payload);
+            return;
+        }
+        require_dtype(grid_operand.array, DTYPE_COMPLEX128, what);
+        grid_owned = block_values<Complex>(grid_operand.array, DTYPE_COMPLEX128, what);
+        grid = grid_owned;
+    } else {
+        // 驻留默认 rho_complex()：T3b staging 缓冲，须先 prepare_rho（该访问器带 debug assert）。
+        if (!context.rho_ready()) {
+            answer_status(request_op, HOT_STATUS_NOT_READY,
+                          std::string(what) + " 的默认实空间操作数是 rho_complex()，须先 "
+                                              "PREPARE_RHO",
+                          reply_op, reply_payload);
+            return;
+        }
+        grid = context.rho_complex();
+    }
+    std::vector<Complex> g_owned;
+    std::span<Complex> g_values;
+    if (g_operand.present) {
+        // G3/G6：显式倒空间操作数的元素数须为本 rank density 球长。
+        if (element_count(g_operand.array) != ng_density) {
+            answer_status(request_op, HOT_STATUS_BAD_REQUEST,
+                          std::string(what) + " 的倒空间操作数须为 ng_local_density 个元素（" +
+                              std::to_string(ng_density) + "）",
+                          reply_op, reply_payload);
+            return;
+        }
+        require_dtype(g_operand.array, DTYPE_COMPLEX128, what);
+        // 输出侧显式数组：临时缓冲承载（reply 是 void；读取归 M2d FETCH_FIELD）。
+        g_owned.assign(ng_density, Complex{});
+        g_values = g_owned;
+    } else {
+        g_values = resident_prefix(context.rho_g(), ng_density); // 驻留默认 rho_g()
+    }
+    if (overlaps(grid.data(), grid.size(), g_values.data(), g_values.size())) { // G4/G8
+        answer_status(request_op, HOT_STATUS_BAD_REQUEST,
+                      std::string(what) + " 的输入与输出不得别名", reply_op, reply_payload);
+        return;
+    }
+    if (to_g) {
+        context_grid_to_g(context, grid, g_values);
+    } else {
+        context_g_to_grid(context, g_values, grid);
+    }
+    answer_success(request_op, reply_op, reply_payload);
+}
+
+// ---- 0x0208 FORCES --------------------------------------------------------------------
+
+void dispatch_forces(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                     std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    const std::vector<std::int32_t> species_index =
+        values_of<std::int32_t>(fields[0], DTYPE_INT32, "FORCES species_index");
+    const FieldValue& angular_field = typed_field(fields, 1, FieldKind::RAGGED, "FORCES");
+    const std::vector<std::uint8_t> presence =
+        values_of<std::uint8_t>(fields[2], DTYPE_UINT8, "FORCES presence");
+    const FieldValue& occupations_field = typed_field(fields, 3, FieldKind::RAGGED, "FORCES");
+    const std::vector<double> kweights =
+        values_of<double>(fields[4], DTYPE_FLOAT64, "FORCES kweights");
+    const double alpha = real_of(fields[5], "FORCES alpha");
+    // F1
+    if (!context.setup_done() || !context.eigensolve_ready() || !context.kb_ready() ||
+        !context.forces_ready()) {
+        answer_status(OP_FORCES, HOT_STATUS_NOT_READY,
+                      "FORCES 须在 SETUP + PREPARE_EIGENSOLVE + PREPARE_KB + PREPARE_FORCES 之后",
+                      reply_op, reply_payload);
+        return;
+    }
+    const std::size_t nk = context.nk();
+    const std::size_t natom = context.forces_natom();
+    const std::size_t nspecies = context.forces_nspecies();
+    std::vector<std::vector<int>> angular_by_species; // F2
+    angular_by_species.reserve(angular_field.items.size());
+    for (const ArrayBlock& item : angular_field.items) {
+        angular_by_species.push_back(block_values<int>(item, DTYPE_INT32, "FORCES angular"));
+    }
+    if (angular_by_species.size() != nspecies) {
+        answer_status(OP_FORCES, HOT_STATUS_BAD_REQUEST,
+                      "FORCES 的 angular_by_species 物种数须等于 PREPARE_FORCES 的（" +
+                          std::to_string(nspecies) + "）",
+                      reply_op, reply_payload);
+        return;
+    }
+    if (presence.size() != nspecies) { // F3
+        answer_status(OP_FORCES, HOT_STATUS_BAD_REQUEST,
+                      "FORCES 的 presence 长度须等于物种数（" + std::to_string(nspecies) + "）",
+                      reply_op, reply_payload);
+        return;
+    }
+    // F4：species_index 一维，长度 0（单物种）或 natom。
+    if (fields[0].kind != FieldKind::ARRAY || fields[0].array.shape.size() != 1 ||
+        (!species_index.empty() && species_index.size() != natom)) {
+        answer_status(OP_FORCES, HOT_STATUS_BAD_REQUEST,
+                      "FORCES 的 species_index 须为一维 int32 且长度为 0（单物种）或 natom（" +
+                          std::to_string(natom) + "）",
+                      reply_op, reply_payload);
+        return;
+    }
+    std::vector<std::vector<double>> occupations_by_k; // F5
+    occupations_by_k.reserve(occupations_field.items.size());
+    for (const ArrayBlock& item : occupations_field.items) {
+        occupations_by_k.push_back(block_values<double>(item, DTYPE_FLOAT64, "FORCES occupations"));
+    }
+    if (occupations_by_k.size() != nk) {
+        answer_status(OP_FORCES, HOT_STATUS_BAD_REQUEST,
+                      "FORCES 的 occupations_by_k 外长须等于 nk（" + std::to_string(nk) + "）",
+                      reply_op, reply_payload);
+        return;
+    }
+    for (const std::vector<double>& occupied : occupations_by_k) {
+        if (occupied.size() > context.nband()) {
+            answer_status(OP_FORCES, HOT_STATUS_BAD_REQUEST,
+                          "FORCES 的 occupations_by_k 每 k 占据带数不得超过 nband（" +
+                              std::to_string(context.nband()) + "）",
+                          reply_op, reply_payload);
+            return;
+        }
+    }
+    if (kweights.size() != nk) { // F6
+        answer_status(OP_FORCES, HOT_STATUS_BAD_REQUEST,
+                      "FORCES 的 kweights 长度须等于 nk（" + std::to_string(nk) + "）", reply_op,
+                      reply_payload);
+        return;
+    }
+    std::vector<std::span<const int>> angular_views;
+    angular_views.reserve(angular_by_species.size());
+    for (const std::vector<int>& per_species : angular_by_species) {
+        angular_views.emplace_back(per_species);
+    }
+    std::vector<std::span<const double>> occupation_views;
+    occupation_views.reserve(occupations_by_k.size());
+    for (const std::vector<double>& per_k : occupations_by_k) {
+        occupation_views.emplace_back(per_k);
+    }
+    std::vector<double> force_result(3 * natom, 0.0); // F7：force_result 是 caller out
+    const ForcesStatus status = context_forces(context, species_index, angular_views, presence,
+                                               occupation_views, kweights, alpha, force_result);
+    if (status != ForcesStatus::OK) {
+        answer_kernel_status(OP_FORCES, "FORCES", status, reply_op, reply_payload);
+        return;
+    }
+    const std::array<FieldValue, 1> reply{array_field(
+        block_of<double>(DTYPE_FLOAT64, {natom, 3}, force_result.data(), force_result.size()))};
+    answer_result(OP_FORCES, reply, reply_op, reply_payload);
+}
+
+// ---- 0x0300 FETCH_METADATA ------------------------------------------------------------
+
+void dispatch_fetch_metadata(CpuCalculationContext& context, std::uint32_t& reply_op,
+                             std::vector<std::uint8_t>& reply_payload) {
+    // 每 rank 贡献 2 个 int32（本 rank 的 density z-slab 层数、本 rank 的 max_k ng_w(ik)），
+    // 既有 allgather 按 rank 序拼成全局表（ADR-0041 D7 布局表；P=1 即本地量）。
+    const CommunicationDomain& comm = context.comm();
+    const int nrank = comm.size();
+    std::array<std::int32_t, 2> local{static_cast<std::int32_t>(context.nplane_local()),
+                                      static_cast<std::int32_t>(per_rank_wave_max(context))};
+    std::vector<std::int32_t> gathered(static_cast<std::size_t>(2 * nrank), 0);
+    allgather(comm, local.data(), local.size(), gathered.data());
+    std::vector<std::int32_t> rank_nplane(static_cast<std::size_t>(nrank), 0);
+    std::vector<std::int32_t> wave_ngmax(static_cast<std::size_t>(nrank), 0);
+    for (int rank = 0; rank < nrank; ++rank) {
+        rank_nplane[static_cast<std::size_t>(rank)] = gathered[static_cast<std::size_t>(2 * rank)];
+        wave_ngmax[static_cast<std::size_t>(rank)] =
+            gathered[static_cast<std::size_t>(2 * rank + 1)];
+    }
+    std::uint32_t ready_mask = 0;
+    ready_mask |= context.setup_done() ? READY_SETUP : 0u;
+    ready_mask |= context.eigensolve_ready() ? READY_EIGENSOLVE : 0u;
+    ready_mask |= context.kb_ready() ? READY_KB : 0u;
+    ready_mask |= context.rho_ready() ? READY_RHO : 0u;
+    ready_mask |= context.potential_ready() ? READY_POTENTIAL : 0u;
+    ready_mask |= context.forces_ready() ? READY_FORCES : 0u;
+    const std::array<FieldValue, 15> reply{
+        uint32_field(context.ngrid_x()), uint32_field(context.ngrid_y()),
+        uint32_field(context.ngrid_z()), float64_field(context.volume()),
+        uint32_field(context.nk()), uint32_field(context.nband()),
+        uint32_field(context.expansion_factor()),
+        // FFTW 全局 planner 的线程数（`init` 经 init_fft_threads 设定；未 INIT 时为 1）。
+        uint32_field(static_cast<std::size_t>(fftw_planner_nthreads())),
+        uint32_field(context.nplane_local()),
+        uint64_field(static_cast<std::uint64_t>(context.ng_local_density())),
+        uint32_field(context.forces_natom()), uint32_field(context.forces_nspecies()),
+        uint32_field(ready_mask),
+        array_field(block_of<std::int32_t>(DTYPE_INT32, {static_cast<std::uint64_t>(nrank)},
+                                           rank_nplane.data(), rank_nplane.size())),
+        array_field(block_of<std::int32_t>(DTYPE_INT32, {static_cast<std::uint64_t>(nrank)},
+                                           wave_ngmax.data(), wave_ngmax.size()))};
+    answer_result(OP_FETCH_METADATA, reply, reply_op, reply_payload);
+}
+
+} // namespace
+
+void dispatch_primitive_request(CpuCalculationContext& context, std::uint32_t request_op,
+                                std::span<const FieldValue> fields, std::uint32_t& reply_op,
+                                std::vector<std::uint8_t>& reply_payload) {
+    reply_op = 0;
+    reply_payload.clear();
+    switch (request_op) {
+    case OP_EIGENSOLVE:
+        require_field_count(fields, 6, "EIGENSOLVE");
+        dispatch_eigensolve(context, fields, reply_op, reply_payload);
+        return;
+    case OP_HPSI:
+        require_field_count(fields, 3, "HPSI");
+        dispatch_hpsi(context, fields, reply_op, reply_payload);
+        return;
+    case OP_RAYLEIGH_RITZ:
+        require_field_count(fields, 2, "RAYLEIGH_RITZ");
+        dispatch_rayleigh_ritz(context, fields, reply_op, reply_payload);
+        return;
+    case OP_ACCEPT_WFC:
+        require_field_count(fields, 1, "ACCEPT_WFC");
+        dispatch_accept_wfc(context, fields, reply_op, reply_payload);
+        return;
+    case OP_RHO_FROM_WFC:
+        require_field_count(fields, 3, "RHO_FROM_WFC");
+        dispatch_rho_from_wfc(context, fields, reply_op, reply_payload);
+        return;
+    case OP_POTENTIAL_GRID:
+        require_field_count(fields, 0, "POTENTIAL_GRID");
+        dispatch_potential_grid(context, reply_op, reply_payload);
+        return;
+    case OP_GRID_TO_G:
+    case OP_G_TO_GRID:
+        require_field_count(fields, 2, request_op == OP_GRID_TO_G ? "GRID_TO_G" : "G_TO_GRID");
+        dispatch_grid_transform(context, request_op, fields, reply_op, reply_payload);
+        return;
+    case OP_FORCES:
+        require_field_count(fields, 6, "FORCES");
+        dispatch_forces(context, fields, reply_op, reply_payload);
+        return;
+    case OP_FETCH_METADATA:
+        require_field_count(fields, 0, "FETCH_METADATA");
+        dispatch_fetch_metadata(context, reply_op, reply_payload);
+        return;
+    default:
+        reject("dispatch_primitive_request 未登记 op 0x" + std::to_string(request_op));
+    }
+}
+
+} // namespace abk

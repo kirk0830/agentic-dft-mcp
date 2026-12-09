@@ -10,6 +10,8 @@
 #include "abk/rpc/errors.h"
 #include "abk/rpc/ops.h"
 
+#include "server/dispatch_hot.h"
+
 namespace abk {
 namespace {
 
@@ -392,7 +394,7 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
         context.clean();
         answer_success(OP_CLEAN, reply_op, reply_payload);
         return;
-    // ---- 本卡未实现（M2c 热点 / M2d 数据平面）：可恢复回复，不静默不断连 ----------------
+    // ---- 热点组（M2c）：九个原语 + FETCH_METADATA 归 server/dispatch_hot.* --------------
     case OP_EIGENSOLVE:
     case OP_HPSI:
     case OP_RAYLEIGH_RITZ:
@@ -403,10 +405,13 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
     case OP_G_TO_GRID:
     case OP_FORCES:
     case OP_FETCH_METADATA:
+        dispatch_primitive_request(context, request_op, fields, reply_op, reply_payload);
+        return;
+    // ---- 数据平面（M2d）：可恢复回复，不静默不断连 --------------------------------------
     case OP_FETCH_FIELD:
     case OP_PUSH_FIELD:
         answer_status(request_op, SERVER_STATUS_UNSUPPORTED,
-                      "本构建只有控制/生命周期面（热点与数据平面见 M2c/M2d）", reply_op,
+                      "数据平面（FETCH_FIELD/PUSH_FIELD）属 M2d，本构建未实现", reply_op,
                       reply_payload);
         return;
     default:
