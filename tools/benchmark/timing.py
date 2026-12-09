@@ -5,7 +5,9 @@
 ``_threads`` / ``_layout`` / ``_staging`` / ``_reduce`` / ``_warmstart`` / ``_reference`` /
 ``run_scf``）**零改动**。
 
-本模块只提供单次测量的原语：计时包装、相位快照、内存峰值、正确性对照、多步复用、FFT 核微基准。
+本模块只提供单次测量的原语：计时包装、相位快照、内存峰值、正确性对照、多步复用。
+两轨的 Session 构造/收尾与 FFT 核微基准在 :mod:`tools.benchmark.lane_runtime`（拆分后原样重导出，
+故 ``timing.session_options`` / ``timing.measure_fft_kernel`` 等旧调用点不变）；
 warm-up / 中位数 / 极差 / 配置矩阵由 :mod:`matrix` 与 :mod:`report` 负责。
 """
 
@@ -17,6 +19,8 @@ import time
 from typing import Any, Callable
 
 import numpy as np
+
+from tools.benchmark.lane_runtime import close_session, measure_fft_kernel, session_options  # noqa: F401  (重导出)
 
 #: 相位累加器：label → [累计秒, 调用次数]。
 ACC: dict[str, list[float]] = {}
@@ -282,12 +286,24 @@ def run_oracle(data: dict, scf_kwargs: dict) -> tuple[dict, dict]:
     return summary, result
 
 
-def run_reference(config: dict, scf_kwargs: dict, n_threads: int) -> tuple[dict, dict]:
-    """跑一次 ``reference_scf``（C++ 驻留 path），返回 (summary, result)。"""
+def run_reference(
+    config: dict,
+    scf_kwargs: dict,
+    n_threads: int,
+    *,
+    ranks: int | None = None,
+    env: dict[str, str] | None = None,
+) -> tuple[dict, dict]:
+    """跑一次 ``reference_scf``（C++ 驻留 path），返回 (summary, result)。
+
+    ``ranks`` 给了走 MPI 轨（``Session(backend="mpi", n_ranks=P, env=...)``），否则 threads 轨
+    （``Session(n_threads=...)``，T6 口径逐位不变）。MPI 轨的 ``session_init_seconds`` 含
+    ``mpirun`` 拉起 + HELLO 握手（每 (负载, 配置) 一次，故计时口径里单独列出、不计入 SCF 墙钟）。
+    """
     from abk.session import Session, reference_scf
 
     init_start = time.perf_counter()
-    session = Session(n_threads=int(n_threads))
+    session = Session(**session_options(n_threads, ranks, env))
     init_wall = time.perf_counter() - init_start
     try:
         reset()
@@ -296,7 +312,7 @@ def run_reference(config: dict, scf_kwargs: dict, n_threads: int) -> tuple[dict,
         wall = time.perf_counter() - start
         phases = snapshot()
     finally:
-        session.clean()
+        close_session(session)
     summary = {
         "path": "resident",
         "wall_seconds": float(wall),
@@ -353,8 +369,41 @@ def compare(oracle: dict, reference: dict, *, atol: float = 1e-8) -> dict:
     }
 
 
+def density_l2(oracle: dict, reference: dict) -> dict:
+    """同口径 L2 指标（ADR-0041 D8 / T6 §「后续方法论建议」2）：体积加权 ‖Δρ‖₂ / N_e。
+
+    归一与 ``_calc_drho`` 逐字同源（``sqrt(V/npt · Σ(Δρ)²) / N_e``），故它才是与 ``tol_drho``
+    可比的残差尺度；``compare`` 的 ``rho_grid`` / ``forces`` 是**逐点 max-norm 绝对差**，两者不是
+    一把尺子（T6 D_sup222 的归一错配教训）。max-norm 力差单列，不下判据。
+    """
+    pws = oracle["pws"]
+    volume = float(pws["volume"])
+    npt = int(pws["npt"])
+    electrons = float(oracle["n_electrons"])
+    delta_rho = np.asarray(reference["rho_grid"], dtype=np.float64) - np.asarray(
+        oracle["rho_grid"], dtype=np.float64
+    )
+    l2 = float(np.sqrt(volume / npt * float(np.sum(delta_rho**2))) / electrons) if electrons else None
+    return {
+        "l2_drho": l2,
+        "maxabs_drho": float(np.max(np.abs(delta_rho))) if delta_rho.size else 0.0,
+        "maxabs_forces": float(
+            np.max(np.abs(np.asarray(reference["forces"]) - np.asarray(oracle["forces"])))
+        ),
+        "volume_bohr3": volume,
+        "npt": npt,
+        "n_electrons": electrons,
+    }
+
+
 def run_multistep(
-    config: dict, scf_kwargs: dict, n_threads: int, loops: int = 3
+    config: dict,
+    scf_kwargs: dict,
+    n_threads: int,
+    loops: int = 3,
+    *,
+    ranks: int | None = None,
+    env: dict[str, str] | None = None,
 ) -> dict:
     """同 session 连续多步 SCF：第 1 步含 staging，后续步复用 staging（setup 摊销 + 暖启动）。
 
@@ -362,11 +411,14 @@ def run_multistep(
     ``_reference._stage`` 临时替换为"返回缓存 staged"的桩，再跑 ``loops-1`` 次——同一 session
     的驻留 staging/波函数跨步复用，**不改生产**。每步的 rho 起点都是首步 staged 的初始密度
     （``mix_step`` 每步新建数组，不改写它）。
+
+    ``ranks`` 给了走 MPI 轨（同一 server session 跨步复用驻留态）；MPI 口径的墙钟额外含每步的
+    RPC 往返 + gather/scatter 数据面开销，与 threads 轨**不同口径**，两轨数字不互比。
     """
     from abk.session import Session
     from abk.session import _reference
 
-    session = Session(n_threads=int(n_threads))
+    session = Session(**session_options(n_threads, ranks, env))
     original_stage = _reference._stage
     captured: dict[str, dict] = {}
     steps: list[dict] = []
@@ -401,7 +453,7 @@ def run_multistep(
                 _reference._stage = cached
     finally:
         _reference._stage = original_stage
-        session.clean()
+        close_session(session)
     first = steps[0]["wall_seconds"]
     steady = [step["wall_seconds"] for step in steps[1:]]
     return {
@@ -411,65 +463,3 @@ def run_multistep(
         "steady_median_seconds": float(np.median(steady)) if steady else None,
         "amortized_ratio": float(np.median(steady) / first) if steady and first else None,
     }
-
-
-def measure_fft_kernel(config: dict, n_threads: int) -> dict:
-    """FFT 核微基准：同网格上 C++ 驻留 FFTW vs numpy pocketfft（同线程配置子进程内测）。"""
-    from abk.scf.kpoints import enumerate_kpoints
-    from abk.scf.planewave import (
-        enumerate_planewaves,
-        fft_g_to_grid,
-        fft_grid_to_g,
-    )
-    from abk.session import Session
-
-    pws = enumerate_planewaves(config["cell"], config["cutoff_hartree"])
-    kpoints = enumerate_kpoints(config["kmesh"], pws["reciprocal"])
-    session = Session(n_threads=int(n_threads))
-    try:
-        session.setup(
-            np.asarray(config["cell"], dtype=np.float64).ravel(),
-            float(config["cutoff_hartree"]),
-            np.asarray(kpoints["k_cart"], dtype=np.float64),
-        )
-        session.prepare_rho()
-        session.prepare_potential()
-        rho_complex = session.rho_complex()
-        rho_g = session.rho_g()
-        rho_complex[:] = 1.0
-        rho_g[:] = 1.0
-        npt = int(np.asarray(rho_complex).size)
-        grid_shape = (int(session.ngrid_x), int(session.ngrid_y), int(session.ngrid_z))
-        numpy_grid = np.ones(npt, dtype=np.complex128)
-        reps = max(5, min(20, 400000 // max(npt, 1)))
-
-        def _bench(function: Callable[[], Any]) -> float:
-            function()
-            start = time.perf_counter()
-            for _ in range(reps):
-                function()
-            return (time.perf_counter() - start) / reps * 1e3
-
-        result = {
-            "npt": npt,
-            "grid_shape": list(grid_shape),
-            "threads": int(n_threads),
-            "reps": int(reps),
-            "resident_g_to_grid_ms": _bench(lambda: session.g_to_grid(rho_g, rho_complex)),
-            "resident_grid_to_g_ms": _bench(lambda: session.grid_to_g(rho_complex, rho_g)),
-            "numpy_ifftn_ms": _bench(lambda: fft_g_to_grid(numpy_grid, grid_shape)),
-            "numpy_fftn_ms": _bench(lambda: fft_grid_to_g(numpy_grid, grid_shape)),
-        }
-    finally:
-        session.clean()
-    result["kernel_speedup_R_to_G"] = (
-        result["numpy_fftn_ms"] / result["resident_grid_to_g_ms"]
-        if result["resident_grid_to_g_ms"]
-        else None
-    )
-    result["kernel_speedup_G_to_R"] = (
-        result["numpy_ifftn_ms"] / result["resident_g_to_grid_ms"]
-        if result["resident_g_to_grid_ms"]
-        else None
-    )
-    return result
