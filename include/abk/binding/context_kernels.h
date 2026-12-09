@@ -7,6 +7,7 @@
 #include "abk/binding/cpu_calculation_context.h"
 #include "abk/scf/davidson.h"
 #include "abk/scf/dense_matrix.h"
+#include "abk/scf/forces.h"
 #include "abk/scf/rayleigh_ritz.h"
 
 // T010（docs/design/type-register.md）：绑定层 context_* 包装（ADR-0039 T3a）。
@@ -66,5 +67,23 @@ void context_grid_to_g(CpuCalculationContext& context,
 void context_g_to_grid(CpuCalculationContext& context,
                        std::span<const std::complex<double>> field_g,
                        std::span<std::complex<double>> field_grid);
+
+// ---- T3c：forces 驻留绑定（纯追加；无 fusion、无新数值）----
+// 总 Hellmann-Feynman 力：提取访问器喂既有 calc_forces（58 参），ForcesStatus 原样透传。
+// 守卫：setup + eigensolve_ready + kb_ready + forces_ready；occupations_by_k/kweights 长度 ==
+// nk()；
+//   逐 k nb_occ ≤ nband()；angular/presence outer == forces_nspecies()；
+//   force_result.size() == 3·forces_natom()。
+// ρ_total 约定：调用前 Python 把累加价密度写进 rho_grid() 视图（staging 角色）。
+// vxc_slab：potential_ready() ? vxc_grid() 视图 : 空 span（MISSING_VXC 由核判，包装不读
+// presence）。 物种循环/mask-scatter/三处归约/Ewald 耦合/两次 FFT 全在核内；包装只刷新 per-k 驻留
+// span 表， 严格零堆分配。force_result 是 caller out（(natom,3) Hartree/Bohr 覆盖写）。
+ForcesStatus context_forces(CpuCalculationContext& context,
+                            std::span<const std::int32_t> species_index,
+                            std::span<const std::span<const int>> angular_momenta_by_species,
+                            std::span<const std::uint8_t> nlcc_presence_by_species,
+                            std::span<const std::span<const double>> occupations_by_k,
+                            std::span<const double> kweights, double alpha,
+                            std::span<double> force_result);
 
 } // namespace abk

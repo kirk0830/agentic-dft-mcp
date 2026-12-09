@@ -199,4 +199,68 @@ void context_g_to_grid(CpuCalculationContext& context,
                   context.plans_density());
 }
 
+// ---- T3c：forces 驻留绑定（纯提取参数 + 刷新 per-k span 表 → 既有核） -----------------------
+
+ForcesStatus context_forces(CpuCalculationContext& context,
+                            std::span<const std::int32_t> species_index,
+                            std::span<const std::span<const int>> angular_momenta_by_species,
+                            std::span<const std::uint8_t> nlcc_presence_by_species,
+                            std::span<const std::span<const double>> occupations_by_k,
+                            std::span<const double> kweights, double alpha,
+                            std::span<double> force_result) {
+    assert(context.setup_done() && "context_forces 须先 setup");
+    assert(context.eigensolve_ready() && "context_forces 须先 prepare_eigensolve");
+    assert(context.kb_ready() && "context_forces 须先 prepare_kb");
+    assert(context.forces_ready() && "context_forces 须先 prepare_forces");
+    const std::size_t nk = context.nk();
+    assert(occupations_by_k.size() == nk && "occupations_by_k outer 须等于 nk()");
+    assert(kweights.size() == nk && "kweights 长度须等于 nk()");
+    assert(angular_momenta_by_species.size() == context.forces_nspecies() &&
+           "angular outer 须等于 forces_nspecies()");
+    assert(nlcc_presence_by_species.size() == context.forces_nspecies() &&
+           "presence 长度须等于 forces_nspecies()");
+    assert(force_result.size() == 3U * context.forces_natom() && "force_result 须为 (natom, 3)");
+
+    // 驻留 span 表刷新：wfc front 随 accept_wfc 奇偶交换变指针，不能 prepare 期钉死；占据带是
+    // 每带连续行的前缀（ng_w(ik) 为本地球行数）。纯赋值，无堆分配。
+    std::span<std::span<const Complex>> wfc_views = context.wfc_band_views();
+    std::span<std::span<const double>> shifted_views = context.g_shifted_views();
+    for (std::size_t ik = 0; ik < nk; ++ik) {
+        const std::size_t ng_w = context.map_wave(ik).ngmax;
+        const std::size_t occupied = occupations_by_k[ik].size();
+        assert(occupied <= context.nband() && "逐 k 占据带数不得超过 nband()");
+        const std::span<Complex> wfc = context.wfc(ik);
+        assert(wfc.size() == context.nband() * ng_w && "wfc(ik) 尺寸须为 nband×ng_w(ik)");
+        wfc_views[ik] = wfc.first(occupied * ng_w);
+        const std::span<double> shifted = context.g_shifted(ik);
+        assert(shifted.size() == 3U * ng_w && "g_shifted(ik) 尺寸须为 3×ng_w(ik)");
+        shifted_views[ik] = shifted;
+    }
+    const std::span<const double> vxc_slab = context.potential_ready()
+                                                 ? std::span<const double>(context.vxc_grid())
+                                                 : std::span<const double>();
+
+    return calc_forces(
+        context.comm(), context.partition_density(), context.map_density(), context.ngrid_x(),
+        context.ngrid_y(), context.ngrid_z(), context.stick_columns_density(),
+        std::span<const double, 9>(context.reciprocal().data(), 9U), context.lattice(),
+        context.positions(), species_index, context.volume(), context.rho_grid(), vxc_slab,
+        context.vloc_species_views(), context.core_species_views(), nlcc_presence_by_species,
+        context.beta_species_views(), angular_momenta_by_species, context.coupling_species_views(),
+        context.radius_species_views(), context.weights_species_views(),
+        context.forces_cutoff_rho_hartree(), alpha, context.charges(), wfc_views, occupations_by_k,
+        shifted_views, kweights, context.forces_grid_scratch(), context.forces_field_g(),
+        context.forces_g_cart(), context.forces_g_squared(), context.forces_kinetic(),
+        context.slab_work(), context.stick_work_density(), context.send_buf(), context.recv_buf(),
+        context.plans_density(), context.force_work(), context.force_component(),
+        context.masked_positions(), context.ewald_g_cart(), context.ewald_g_squared(),
+        context.ewald_charge_structure_factor(), context.kb_force_g_norm(),
+        context.kb_force_unit_vectors(), context.kb_force_integrand(),
+        context.kb_force_radial_fourier(), context.kb_force_channel_fourier(),
+        context.kb_force_atom_phase(), context.kb_force_projectors(),
+        context.kb_force_channel_coupling(), context.kb_force_projection_local(),
+        context.kb_force_projection(), context.kb_force_gradient_local(),
+        context.kb_force_gradient(), force_result);
+}
+
 } // namespace abk

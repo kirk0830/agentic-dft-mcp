@@ -143,6 +143,69 @@ public:
     Buffer<std::complex<double>>& kb_overlap() noexcept;
     Buffer<std::complex<double>>& kb_projected() noexcept;
 
+    // ---- T3c（forces 驻留绑定，纯追加；T2/T3a/T3b 既有签名不变）----
+    // 备料 D 组：19 条 forces scratch + UPF/positions/charges staging + 驻留 span 表。
+    // 纯尺寸计算（kb_column_rank/ewald_g_capacity）+ Buffer 构造，不调数值核。须 setup +
+    // prepare_eigensolve + prepare_kb（消费 wfc/g_shifted/nband 上界）；可重入。staging 内容由
+    // Python 非热点原语填（ADR-0034/0039:142）；整数元数据（species_index/angular/presence）
+    // caller-owned（Buffer scalar_name 只登记 float64/complex128）。
+    void prepare_forces(std::size_t natom,
+                        std::span<const std::span<const int>> angular_momenta_by_species,
+                        std::span<const std::size_t> radial_sizes,
+                        std::span<const std::uint8_t> nlcc_presence_by_species,
+                        std::span<const std::int32_t> species_index, double cutoff_rho_hartree);
+    bool forces_ready() const noexcept;
+    std::size_t forces_natom() const noexcept;
+    std::size_t forces_nspecies() const noexcept;
+    double forces_cutoff_rho_hartree() const noexcept;
+
+    // D-staging 视图（非 const：内容由调用方/Python 填）。
+    std::span<double> positions() noexcept;                           // 3·natom，Bohr
+    std::span<double> charges() noexcept;                             // natom，Z_valence
+    std::span<double> beta_radial(std::size_t kappa) noexcept;        // nproj·nmesh，r·β 原样
+    std::span<double> projector_coupling(std::size_t kappa) noexcept; // nproj²，D_ij Hartree
+    std::span<double> grid_radius(std::size_t kappa) noexcept;        // nmesh，Bohr
+    std::span<double> grid_weights(std::size_t kappa) noexcept;       // nmesh，rab
+    std::span<std::complex<double>> vloc_form_factor(std::size_t kappa) noexcept; // ng_density
+    // presence=0 的物种恒为空（核契约 presence=0 须空 span）。
+    std::span<std::complex<double>> core_form_factor(std::size_t kappa) noexcept;
+
+    // D-scratch（核写）视图；容量按 forces.h 的逐项契约。
+    std::span<std::complex<double>> forces_grid_scratch() noexcept;           // slab_count
+    std::span<std::complex<double>> forces_field_g() noexcept;                // ng_density
+    std::span<double> forces_g_cart() noexcept;                               // 3·ng_density
+    std::span<double> forces_g_squared() noexcept;                            // ng_density
+    std::span<double> forces_kinetic() noexcept;                              // ng_density
+    std::span<double> force_work() noexcept;                                  // 3·natom
+    std::span<double> force_component() noexcept;                             // 3·natom
+    std::span<double> masked_positions() noexcept;                            // 3·natom
+    std::span<double> ewald_g_cart() noexcept;                                // 3·cap
+    std::span<double> ewald_g_squared() noexcept;                             // cap
+    std::span<std::complex<double>> ewald_charge_structure_factor() noexcept; // cap
+    std::span<double> kb_force_g_norm() noexcept;                             // ng_w_max
+    std::span<double> kb_force_unit_vectors() noexcept;                       // 3·ng_w_max
+    std::span<double> kb_force_integrand() noexcept;                          // max_nmesh
+    std::span<double> kb_force_radial_fourier() noexcept;                     // max_nproj·ng_w_max
+    std::span<double> kb_force_channel_fourier() noexcept;                    // max_nproj·ng_w_max
+    std::span<std::complex<double>> kb_force_atom_phase() noexcept;           // ng_w_max
+    std::span<std::complex<double>> kb_force_projectors() noexcept;           // ng_w_max·rank_max
+    std::span<double> kb_force_channel_coupling() noexcept;                   // rank_max²
+    std::span<std::complex<double>> kb_force_projection_local() noexcept;     // rank_max·nb
+    std::span<std::complex<double>> kb_force_projection() noexcept;           // rank_max·nb
+    std::span<std::complex<double>> kb_force_gradient_local() noexcept;       // 3·rank_max·nb
+    std::span<std::complex<double>> kb_force_gradient() noexcept;             // 3·rank_max·nb
+
+    // 驻留 span-of-spans 表（纯资源记账）：6 条物种表在 prepare 期定死（Buffer 指针此后稳定），
+    // 2 条 per-k 表**每调用刷新**（wfc front 随 accept_wfc 奇偶交换变指针）。
+    std::span<std::span<const std::complex<double>>> vloc_species_views() noexcept;
+    std::span<std::span<const std::complex<double>>> core_species_views() noexcept;
+    std::span<std::span<const double>> beta_species_views() noexcept;
+    std::span<std::span<const double>> coupling_species_views() noexcept;
+    std::span<std::span<const double>> radius_species_views() noexcept;
+    std::span<std::span<const double>> weights_species_views() noexcept;
+    std::span<std::span<const std::complex<double>>> wfc_band_views() noexcept;
+    std::span<std::span<const double>> g_shifted_views() noexcept;
+
 private:
     // 释放 T3a A/B 组（setup 重建/clean 时）；标志复位，故 prepare 须重跑。
     void release_prepared() noexcept;
@@ -205,6 +268,50 @@ private:
     Buffer<std::complex<double>> vxc_complex_;
     Buffer<std::complex<double>> vxc_g_;
     Buffer<std::complex<double>> rho_complex_;
+    // T3c D 组：19 条 forces scratch + UPF/positions/charges staging + 驻留 span 表。
+    Buffer<std::complex<double>> forces_grid_scratch_;
+    Buffer<std::complex<double>> forces_field_g_;
+    Buffer<double> forces_g_cart_;
+    Buffer<double> forces_g_squared_;
+    Buffer<double> forces_kinetic_;
+    Buffer<double> force_work_;
+    Buffer<double> force_component_;
+    Buffer<double> masked_positions_;
+    Buffer<double> ewald_g_cart_;
+    Buffer<double> ewald_g_squared_;
+    Buffer<std::complex<double>> ewald_charge_structure_factor_;
+    Buffer<double> kb_force_g_norm_;
+    Buffer<double> kb_force_unit_vectors_;
+    Buffer<double> kb_force_integrand_;
+    Buffer<double> kb_force_radial_fourier_;
+    Buffer<double> kb_force_channel_fourier_;
+    Buffer<std::complex<double>> kb_force_atom_phase_;
+    Buffer<std::complex<double>> kb_force_projectors_;
+    Buffer<double> kb_force_channel_coupling_;
+    Buffer<std::complex<double>> kb_force_projection_local_;
+    Buffer<std::complex<double>> kb_force_projection_;
+    Buffer<std::complex<double>> kb_force_gradient_local_;
+    Buffer<std::complex<double>> kb_force_gradient_;
+    Buffer<double> positions_;
+    Buffer<double> charges_;
+    std::vector<Buffer<double>> beta_radial_;
+    std::vector<Buffer<double>> projector_coupling_;
+    std::vector<Buffer<double>> grid_radius_;
+    std::vector<Buffer<double>> grid_weights_;
+    std::vector<Buffer<std::complex<double>>> vloc_form_factor_;
+    std::vector<Buffer<std::complex<double>>> core_form_factor_;
+    std::vector<std::span<const std::complex<double>>> vloc_species_views_;
+    std::vector<std::span<const std::complex<double>>> core_species_views_;
+    std::vector<std::span<const double>> beta_species_views_;
+    std::vector<std::span<const double>> coupling_species_views_;
+    std::vector<std::span<const double>> radius_species_views_;
+    std::vector<std::span<const double>> weights_species_views_;
+    std::vector<std::span<const std::complex<double>>> wfc_band_views_;
+    std::vector<std::span<const double>> g_shifted_views_;
+    std::size_t natom_forces_ = 0;
+    std::size_t nspecies_forces_ = 0;
+    double cutoff_rho_hartree_ = 0.0;
+    bool forces_ready_ = false;
     Buffer<fftw_plan> plans_wave_; // 最后声明：析构先于工作缓冲
     Buffer<fftw_plan> plans_density_;
     int n_threads_ = 1;

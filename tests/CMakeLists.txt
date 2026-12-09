@@ -762,3 +762,22 @@ if(ABK_HAS_MPI)
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
     TIMEOUT 300)
 endif()
+
+# forces 热点装配驻留绑定（wave-3/16a-7-T3c，ADR-0039 T3 边界/B2）：58 参 calc_forces 包装 vs
+# 手工 free-chain 逐位一致（19 scratch 全 POISON）、端到端对未修改 Python golden + 冻结场 FD
+# 硬门、热路径零堆分配（无 applier 豁免）、staging 真被消费（错物种/错 UPF 量/错 k + ρ 扰动 +
+# 覆盖写 + presence=0 空 core）、prepare/setup 守卫、退化集合（空 occupations/单袋/零行 rank）。
+abk_add_unit_test(context_forces_test)
+target_compile_definitions(context_forces_test PRIVATE
+  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ABK_HAS_MPI)
+  add_test(NAME context_forces_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:context_forces_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(context_forces_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 300)
+  set_tests_properties(context_forces_test_mpi2 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    TIMEOUT 300)
+endif()
