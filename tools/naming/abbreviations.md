@@ -195,6 +195,26 @@ cols（与已收录 rows 成对，语义唯一）均属**规范内登记**（卡
 |---|---|---|---|---|
 | psp | pseudopotential (file) | 赝势文件（f 前缀路径命名 token，格式无关）：`fpsp`（赝势文件路径标识符，RULES §3 文件路径公约）；与 `pp`（赝势概念/量）区分，psp 专指文件路径 token | 已登记 | 批18：用户 2026-12-06 文件路径 f 前缀公约；格式族名（.psp8/.psp）；f 是公约标记非缩写；upf/json 同属格式 token；渐进推行输入键 pp_path 保留；Python lint pending 登记备合规 |
 
+## 批19（wave-3/16a-7-T3a eigensolve 绑定命名）——accepted（编排者裁决 2026-12-09）
+T3a 绑定层 lint_naming 11 条 + clang-format 22 条裁决（循批16「测试局部变量改全称未新增缩写」+ 批17/span
+「标准库名 ≤4 字母走登记」先例；编排者命名权限，非 NOLINT 豁免故无需用户批准）：
+- `cos`/`sin`（`std::cos`/`std::sin` 标准库三角函数名，≤4 字母触发段长启发式）：循 `span`（std::span，
+  naming-lint.md §4）先例「标准领域缩写也须登记」，登记为 cosine/sine 标准库数学函数名（非用户自造缩写）。
+  测试 fill_synthetic_kb 用 `std::cos` 填合成耦合数据属 call site（§6 line 130 本不查调用点，正则启发式
+  漏判为构造调用），登记后合规，**不改物理 fixture 数据**。`sine` 完整词已在 PLAIN_SHORT_WORDS（批17），
+  `sin` 是其标准库缩写名，成对登记备未来 ≤4 字段使用。一缩写一语义无碰撞。
+- 生产形参 `evals_out`（段 `out` 未登记）→ 改全称 `evals_output`（output >4 字母不触发；批16「全称未新增
+  缩写」先例；context_kernels 新文件 cosmetic 形参改名，非数值/类型签名变更）。**不登记 generic `out`**。
+- 测试局部变量改全称（批16 先例，未新增缩写）：`wrapper_sub`/`chain_sub`→`wrapper_subspace`/`chain_subspace`；
+  `wrapper_rr_evals`/`chain_rr_evals`→`wrapper_subspace_evals`/`chain_subspace_evals`；`re`/`im`→`real_part`/
+  `imaginary_part`；`ng0`/`ng1`→`ng_first`/`ng_second`（`ng` 已登记，数字后缀成独立段，改全称词）。
+- 22 条 clang-format 违规均在 T3a 自有新文件（context_kernels.h/cpp）+ 追加头行（cpu_calculation_context.h），
+  cosmetic 格式化（whitespace），不改数值/签名/既有核；git diff 须仍纯追加（0 deletions）。
+| 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
+|---|---|---|---|---|
+| cos | cosine | 标准库三角函数 std::cos（实空间解析势 / 合成耦合数据）；≤4 字母标准领域缩写须登记 | 已登记 | 批19：T3a；循 span（std::span）先例；call site 启发式漏判，登记合规不改 fixture |
+| sin | sine | 标准库三角函数 std::sin；与 cos 成对登记备未来 ≤4 字段使用 | 已登记 | 批19：T3a；sine 完整词已在 PLAIN_SHORT_WORDS（批17），sin 是其标准库缩写名 |
+
 ## 改名待执行 → 已执行（wave-1/03 完成）
 - idim → dim、dest → dst 已由 wave-1/03 落地；ie 在其代码中本不存在（用 idx）。
 - 物理符号已登记，lint 不再报；不用 NOLINT 掩盖。

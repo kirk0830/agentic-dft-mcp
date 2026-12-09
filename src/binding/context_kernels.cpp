@@ -1,0 +1,142 @@
+#include "abk/binding/context_kernels.h"
+
+#include <cassert>
+
+#include "abk/core/buffer.h"
+#include "abk/pw/hpsi.h"
+#include "abk/scf/matrixfree.h"
+
+namespace abk {
+namespace {
+
+using Complex = std::complex<double>;
+
+// 紧凑借用视图：从驻留缓冲的首元素起取 (rows, cols)（ld == cols，零分配）。
+DenseMatrix borrow_prefix(Buffer<Complex>& buffer, std::size_t rows, std::size_t cols) {
+    assert(buffer.size() >= rows * cols && "借用视图超出驻留缓冲");
+    return DenseMatrix(rows, cols, cols, std::span<Complex>(buffer.data(), rows * cols));
+}
+
+std::span<Complex> span_of(Buffer<Complex>& buffer) noexcept {
+    return std::span<Complex>(buffer.data(), buffer.size());
+}
+
+// 三个包装共用的前置守卫（未 setup / 未 prepare / ik 越界在 debug 下拒绝）。
+void require_prepared(const CpuCalculationContext& context, std::size_t ik,
+                      const char* kernel_name) {
+    assert(context.eigensolve_ready() && "须先 prepare_eigensolve");
+    assert(context.kb_ready() && "须先 prepare_kb");
+    assert(ik < context.nk() && "k 点下标越界");
+    (void)kernel_name;
+}
+
+} // namespace
+
+DavidsonStatus context_eigensolve(CpuCalculationContext& context, std::size_t ik, std::size_t nband,
+                                  double energy_tolerance, std::size_t max_iterations,
+                                  std::size_t expansion_factor, std::size_t max_subspace,
+                                  std::span<bool> converged, std::size_t& niter) {
+    require_prepared(context, ik, "context_eigensolve");
+    assert(nband == context.nband() && "nband 与 prepare_eigensolve 不一致");
+    assert(expansion_factor == context.expansion_factor() &&
+           "expansion_factor 与 prepare_eigensolve 不一致（工作区尺寸）");
+    assert(converged.size() == nband && "converged 是 caller out span（长度 nband）");
+
+    const PlanewaveParallelMapping& map = context.map_wave(ik);
+    const std::size_t ng_w = map.ngmax;
+    const std::size_t nbase_x = expansion_factor * nband;
+    std::span<Complex> front = context.wfc(ik);
+    std::span<Complex> back = context.wfc_back(ik);
+    assert(front.size() == nband * ng_w && back.size() == nband * ng_w &&
+           "wfc front/back 尺寸须为 nband×ng_w(ik)");
+    assert(front.data() != back.data() && "psi_init 与 psi_rotated 不得别名（ping-pong）");
+    assert(context.psi_work().size() >= nbase_x * ng_w &&
+           context.hpsi_work().size() >= nbase_x * ng_w && "子空间工作区按 nbase_x×ng_w(ik)");
+    assert(context.correction().size() >= nband * ng_w &&
+           context.hpsi_rotated().size() >= nband * ng_w && "nband 行工作区按 nband×ng_w(ik)");
+
+    // 闭包捕获 caller-owned per-k 上下文，寿命限于本次 davidson 调用（构造一次小堆分配，
+    // 21 形参超 SBO；零分配门以 free-chain 同口径为基线）。
+    Buffer<Complex>& band_potential = context.band_potential();
+    DavidsonApplier apply_h = make_hpsi_applier(
+        context.comm(), context.partition_wave(), map, context.ngrid_x(), context.ngrid_y(),
+        context.ngrid_z(), context.stick_columns_wave(), context.kinetic(ik),
+        context.potential_grid(), context.kb_p(ik), context.kb_rank(), context.kb_c(),
+        context.volume(), context.slab_work(), context.stick_work_wave(), context.send_buf(),
+        context.recv_buf(), context.plans_wave(), span_of(band_potential),
+        span_of(context.kb_overlap()), span_of(context.kb_projected()));
+
+    const DavidsonApplier apply_s; // 空 = S = I（NCPP）：spsi/spsi_rotated 须 0×0
+    const DenseMatrix psi_init(nband, ng_w, ng_w, front);
+    DenseMatrix psi = borrow_prefix(context.psi_work(), nbase_x, ng_w);
+    DenseMatrix hpsi = borrow_prefix(context.hpsi_work(), nbase_x, ng_w);
+    DenseMatrix spsi(0, 0);
+    DenseMatrix correction = borrow_prefix(context.correction(), nband, ng_w);
+    DenseMatrix psi_rotated(nband, ng_w, ng_w, back);
+    DenseMatrix hpsi_rotated = borrow_prefix(context.hpsi_rotated(), nband, ng_w);
+    DenseMatrix spsi_rotated(0, 0);
+
+    std::span<Complex> subspace_work = span_of(context.subspace_work());
+    std::span<double> real_work(context.real_work().data(), context.real_work().size());
+    const DavidsonStatus status = davidson(
+        context.comm(), apply_h, apply_s, psi_init, nband, context.kinetic(ik), energy_tolerance,
+        max_iterations, expansion_factor, max_subspace, psi, hpsi, spsi, correction, psi_rotated,
+        hpsi_rotated, spsi_rotated, context.evals(ik), converged, niter, subspace_work, real_work);
+    if (status == DavidsonStatus::OK) {
+        context.accept_wfc(ik); // 末轮 RR 的 Ritz 矢量已写进 back，OK 才提升为 front
+    }
+    return status;
+}
+
+void context_hpsi(CpuCalculationContext& context, std::size_t ik, const DenseMatrix& psi_borrowed,
+                  DenseMatrix& result_borrowed) {
+    require_prepared(context, ik, "context_hpsi");
+    const std::size_t nband = psi_borrowed.rows();
+    const std::size_t ng_w = context.map_wave(ik).ngmax;
+    assert(nband == context.nband() && "nband 与 prepare_eigensolve 不一致");
+    assert(psi_borrowed.cols() == ng_w && psi_borrowed.ld() == psi_borrowed.cols() &&
+           "coefficients 须紧凑 (nband, ng_w(ik))");
+    assert(result_borrowed.rows() == nband && result_borrowed.cols() == ng_w &&
+           result_borrowed.ld() == result_borrowed.cols() && "result 须同形紧凑");
+
+    hpsi(context.comm(), context.partition_wave(), context.map_wave(ik), context.ngrid_x(),
+         context.ngrid_y(), context.ngrid_z(), context.stick_columns_wave(),
+         {psi_borrowed.data(), nband * ng_w}, nband, context.kinetic(ik), context.potential_grid(),
+         context.kb_p(ik), context.kb_rank(), context.kb_c(), context.volume(),
+         {result_borrowed.data(), nband * ng_w}, context.slab_work(), context.stick_work_wave(),
+         context.send_buf(), context.recv_buf(), context.plans_wave(),
+         span_of(context.band_potential()), span_of(context.kb_overlap()),
+         span_of(context.kb_projected()));
+}
+
+RayleighRitzStatus context_rayleigh_ritz(CpuCalculationContext& context, std::size_t ik,
+                                         std::size_t nband, std::span<double> evals_output,
+                                         DenseMatrix& vcc, DenseMatrix& hcc, DenseMatrix& scc,
+                                         DenseMatrix& subspace_product, std::span<double> evals_all,
+                                         DenseMatrix& evecs_all,
+                                         std::span<std::complex<double>> work,
+                                         std::span<double> real_work) {
+    require_prepared(context, ik, "context_rayleigh_ritz");
+    assert(nband == context.nband() && "nband 与 prepare_eigensolve 不一致");
+    const std::size_t ng_w = context.map_wave(ik).ngmax;
+    std::span<Complex> front = context.wfc(ik);
+    std::span<Complex> back = context.wfc_back(ik);
+    assert(front.size() == nband * ng_w && back.size() == nband * ng_w);
+    assert(front.data() != back.data() && "psi 与 psi_rotated 不得别名（ping-pong）");
+
+    const DenseMatrix psi(nband, ng_w, ng_w, front);
+    DenseMatrix hpsi = borrow_prefix(context.hpsi_apply(), nband, ng_w); // 调用方先 context_hpsi
+    const DenseMatrix spsi(0, 0);                                        // NCPP：S = I
+    DenseMatrix psi_rotated(nband, ng_w, ng_w, back);
+    DenseMatrix hpsi_rotated = borrow_prefix(context.hpsi_rotated(), nband, ng_w);
+    return rayleigh_ritz(context.comm(), psi, hpsi, spsi, nband, evals_output, psi_rotated,
+                         hpsi_rotated, vcc, hcc, scc, subspace_product, evals_all, evecs_all, work,
+                         real_work);
+}
+
+void context_accept_wfc(CpuCalculationContext& context, std::size_t ik) {
+    require_prepared(context, ik, "context_accept_wfc");
+    context.accept_wfc(ik);
+}
+
+} // namespace abk

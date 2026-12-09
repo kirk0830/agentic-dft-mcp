@@ -1,6 +1,8 @@
 #include "abk/binding/cpu_calculation_context.h"
 
+#include <algorithm>
 #include <cassert>
+#include <limits>
 #include <utility>
 
 #include "abk/fft/fft_kernel.h"
@@ -9,6 +11,8 @@
 #include "abk/geometry/reciprocal_space_partition_scheme.h"
 #include "abk/pw/planewave_enumeration.h"
 #include "abk/pw/planewave_layout.h"
+#include "abk/scf/davidson.h"
+#include "abk/scf/kb.h"
 
 namespace abk {
 namespace {
@@ -83,6 +87,9 @@ void CpuCalculationContext::setup(std::span<const double> lattice, double cutoff
     assert(cutoff > 0.0 && "cutoff 必须为正（Hartree）");
     assert(k_cart.size() % SPHERE_K_STRIDE == 0U && !k_cart.empty() &&
            "k_cart 必须为 3*nk（Bohr^-1）");
+
+    // 几何/k 变都会改 ng_w 与 per-k 尺寸 ⇒ 任何 setup 都令 T3a 备料失效（须重 prepare）。
+    release_prepared();
 
     std::size_t ngrid[3] = {0U, 0U, 0U};
     const std::span<std::size_t, 3U> ngrid_target(ngrid);
@@ -258,6 +265,7 @@ void CpuCalculationContext::setup(std::span<const double> lattice, double cutoff
 }
 
 void CpuCalculationContext::clean() noexcept {
+    release_prepared();
     destroy_fft_plans(plans_wave_); // plans 先于工作缓冲销毁（FFTW 烘进缓冲地址）
     destroy_fft_plans(plans_density_);
     plans_wave_ = Buffer<fftw_plan>();
@@ -380,6 +388,269 @@ std::span<Complex> CpuCalculationContext::potential_grid() noexcept {
 
 std::span<Complex> CpuCalculationContext::rho_g() noexcept {
     return std::span<Complex>(rho_g_.data(), rho_g_.size());
+}
+
+// ---- T3a：eigensolve 驻留（纯追加） --------------------------------------------------------
+
+void CpuCalculationContext::release_prepared() noexcept {
+    std::vector<Buffer<Complex>>().swap(wfc_a_);
+    std::vector<Buffer<Complex>>().swap(wfc_b_);
+    std::vector<std::size_t>().swap(wfc_front_);
+    psi_work_ = Buffer<Complex>();
+    hpsi_work_ = Buffer<Complex>();
+    correction_ = Buffer<Complex>();
+    hpsi_rotated_ = Buffer<Complex>();
+    hpsi_apply_ = Buffer<Complex>();
+    subspace_work_ = Buffer<Complex>();
+    real_work_ = Buffer<double>();
+    evals_ = Buffer<double>();
+    band_potential_ = Buffer<Complex>();
+    kb_overlap_ = Buffer<Complex>();
+    kb_projected_ = Buffer<Complex>();
+    std::vector<Buffer<double>>().swap(kinetic_);
+    std::vector<Buffer<double>>().swap(g_shifted_);
+    std::vector<Buffer<Complex>>().swap(kb_p_);
+    kb_c_ = Buffer<double>();
+    nband_ = 0U;
+    expansion_factor_ = 0U;
+    ng_w_max_ = 0U;
+    kb_rank_ = 0U;
+    eigensolve_ready_ = false;
+    kb_ready_ = false;
+}
+
+std::size_t CpuCalculationContext::wave_max() const noexcept {
+    std::size_t largest = 0U;
+    for (const PlanewaveParallelMapping& map : maps_wave_) {
+        largest = std::max(largest, map.ngmax);
+    }
+    return largest;
+}
+
+void CpuCalculationContext::prepare_eigensolve(std::size_t nband, std::size_t expansion_factor) {
+    assert(setup_done_ && "prepare_eigensolve 须在 setup 之后");
+    assert(nband >= 1U && "nband 至少为 1");
+    assert(expansion_factor >= 2U && "expansion_factor 至少为 2（ndim=2，Davidson 契约）");
+    assert(nband <= std::numeric_limits<std::size_t>::max() / expansion_factor &&
+           "nbase_x = expansion_factor·nband 溢出");
+    const std::size_t nbase_x = expansion_factor * nband;
+    const std::size_t ng_w_max = wave_max();
+    assert(ng_w_max == 0U || nbase_x <= std::numeric_limits<std::size_t>::max() / ng_w_max);
+
+    wfc_a_.clear();
+    wfc_b_.clear();
+    wfc_a_.reserve(nk_);
+    wfc_b_.reserve(nk_);
+    for (std::size_t ik = 0; ik < nk_; ++ik) {
+        const std::size_t count = nband * maps_wave_[ik].ngmax;
+        wfc_a_.emplace_back(count);
+        wfc_b_.emplace_back(count);
+    }
+    wfc_front_.assign(nk_, 0U);
+    psi_work_ = Buffer<Complex>(nbase_x * ng_w_max);
+    hpsi_work_ = Buffer<Complex>(nbase_x * ng_w_max);
+    correction_ = Buffer<Complex>(nband * ng_w_max);
+    hpsi_rotated_ = Buffer<Complex>(nband * ng_w_max);
+    hpsi_apply_ = Buffer<Complex>(nband * ng_w_max);
+    subspace_work_ = Buffer<Complex>(davidson_work_size(nbase_x, nband));
+    real_work_ = Buffer<double>(davidson_real_work_size(ng_w_max, nbase_x, nband));
+    evals_ = Buffer<double>(nk_ * nband);
+    nband_ = nband;
+    expansion_factor_ = expansion_factor;
+    ng_w_max_ = ng_w_max;
+    eigensolve_ready_ = true;
+}
+
+void CpuCalculationContext::prepare_kb(std::span<const int> angular_momenta, std::size_t natom) {
+    assert(setup_done_ && "prepare_kb 须在 setup 之后");
+    const std::size_t rank = kb_column_rank(angular_momenta, natom);
+    const std::size_t ng_w_max = wave_max();
+    kinetic_.clear();
+    kinetic_.reserve(nk_);
+    g_shifted_.clear();
+    g_shifted_.reserve(nk_);
+    for (std::size_t ik = 0; ik < nk_; ++ik) {
+        const std::size_t ng_w = maps_wave_[ik].ngmax;
+        kinetic_.emplace_back(ng_w);
+        g_shifted_.emplace_back(SPHERE_K_STRIDE * ng_w);
+    }
+    kb_p_.clear();
+    kb_p_.reserve(nk_);
+    for (std::size_t ik = 0; ik < nk_; ++ik) {
+        kb_p_.emplace_back(maps_wave_[ik].ngmax * rank);
+    }
+    kb_c_ = Buffer<double>(rank * rank);
+    // applier scratch（逐带势项 + KB 两个 rank 长缓冲），逐带复用。
+    band_potential_ = Buffer<Complex>(ng_w_max);
+    kb_overlap_ = Buffer<Complex>(rank);
+    kb_projected_ = Buffer<Complex>(rank);
+    kb_rank_ = rank;
+    kb_ready_ = true;
+}
+
+bool CpuCalculationContext::eigensolve_ready() const noexcept {
+    return eigensolve_ready_;
+}
+
+bool CpuCalculationContext::kb_ready() const noexcept {
+    return kb_ready_;
+}
+
+std::size_t CpuCalculationContext::nband() const noexcept {
+    return nband_;
+}
+
+std::size_t CpuCalculationContext::expansion_factor() const noexcept {
+    return expansion_factor_;
+}
+
+std::size_t CpuCalculationContext::kb_rank() const noexcept {
+    return kb_rank_;
+}
+
+std::span<const double> CpuCalculationContext::reciprocal() const noexcept {
+    return std::span<const double>(reciprocal_.data(), reciprocal_.size());
+}
+
+std::span<const double> CpuCalculationContext::lattice() const noexcept {
+    return std::span<const double>(lattice_.data(), lattice_.size());
+}
+
+std::size_t CpuCalculationContext::nplane_local() const noexcept {
+    return nplane_local_;
+}
+
+std::size_t CpuCalculationContext::ng_local_density() const noexcept {
+    return ng_local_density_;
+}
+
+std::span<Complex> CpuCalculationContext::wfc(std::size_t ik) noexcept {
+    assert(eigensolve_ready_ && ik < nk_ && "wfc 须先 prepare_eigensolve 且 ik 在范围内");
+    Buffer<Complex>& front = wfc_front_[ik] == 0U ? wfc_a_[ik] : wfc_b_[ik];
+    return std::span<Complex>(front.data(), front.size());
+}
+
+std::span<const Complex> CpuCalculationContext::wfc(std::size_t ik) const noexcept {
+    assert(eigensolve_ready_ && ik < nk_ && "wfc 须先 prepare_eigensolve 且 ik 在范围内");
+    const Buffer<Complex>& front = wfc_front_[ik] == 0U ? wfc_a_[ik] : wfc_b_[ik];
+    return std::span<const Complex>(front.data(), front.size());
+}
+
+std::span<Complex> CpuCalculationContext::wfc_back(std::size_t ik) noexcept {
+    assert(eigensolve_ready_ && ik < nk_ && "wfc_back 须先 prepare_eigensolve 且 ik 在范围内");
+    Buffer<Complex>& back = wfc_front_[ik] == 0U ? wfc_b_[ik] : wfc_a_[ik];
+    return std::span<Complex>(back.data(), back.size());
+}
+
+std::span<const Complex> CpuCalculationContext::wfc_back(std::size_t ik) const noexcept {
+    assert(eigensolve_ready_ && ik < nk_ && "wfc_back 须先 prepare_eigensolve 且 ik 在范围内");
+    const Buffer<Complex>& back = wfc_front_[ik] == 0U ? wfc_b_[ik] : wfc_a_[ik];
+    return std::span<const Complex>(back.data(), back.size());
+}
+
+void CpuCalculationContext::accept_wfc(std::size_t ik) noexcept {
+    assert(eigensolve_ready_ && ik < nk_ && "accept_wfc 须先 prepare_eigensolve 且 ik 在范围内");
+    wfc_front_[ik] ^= 1U; // 纯奇偶交换：无数值、无拷贝
+}
+
+std::span<double> CpuCalculationContext::evals(std::size_t ik) noexcept {
+    assert(eigensolve_ready_ && ik < nk_ && "evals 须先 prepare_eigensolve 且 ik 在范围内");
+    return std::span<double>(evals_.data() + ik * nband_, nband_);
+}
+
+std::span<const double> CpuCalculationContext::evals(std::size_t ik) const noexcept {
+    assert(eigensolve_ready_ && ik < nk_ && "evals 须先 prepare_eigensolve 且 ik 在范围内");
+    return std::span<const double>(evals_.data() + ik * nband_, nband_);
+}
+
+std::span<double> CpuCalculationContext::kinetic(std::size_t ik) noexcept {
+    assert(kb_ready_ && ik < kinetic_.size() && "kinetic 须先 prepare_kb 且 ik 在范围内");
+    return std::span<double>(kinetic_[ik].data(), kinetic_[ik].size());
+}
+
+std::span<const double> CpuCalculationContext::kinetic(std::size_t ik) const noexcept {
+    assert(kb_ready_ && ik < kinetic_.size() && "kinetic 须先 prepare_kb 且 ik 在范围内");
+    return std::span<const double>(kinetic_[ik].data(), kinetic_[ik].size());
+}
+
+std::span<double> CpuCalculationContext::g_shifted(std::size_t ik) noexcept {
+    assert(kb_ready_ && ik < g_shifted_.size() && "g_shifted 须先 prepare_kb 且 ik 在范围内");
+    return std::span<double>(g_shifted_[ik].data(), g_shifted_[ik].size());
+}
+
+std::span<const double> CpuCalculationContext::g_shifted(std::size_t ik) const noexcept {
+    assert(kb_ready_ && ik < g_shifted_.size() && "g_shifted 须先 prepare_kb 且 ik 在范围内");
+    return std::span<const double>(g_shifted_[ik].data(), g_shifted_[ik].size());
+}
+
+std::span<Complex> CpuCalculationContext::kb_p(std::size_t ik) noexcept {
+    assert(kb_ready_ && ik < kb_p_.size() && "kb_p 须先 prepare_kb 且 ik 在范围内");
+    return std::span<Complex>(kb_p_[ik].data(), kb_p_[ik].size());
+}
+
+std::span<const Complex> CpuCalculationContext::kb_p(std::size_t ik) const noexcept {
+    assert(kb_ready_ && ik < kb_p_.size() && "kb_p 须先 prepare_kb 且 ik 在范围内");
+    return std::span<const Complex>(kb_p_[ik].data(), kb_p_[ik].size());
+}
+
+std::span<double> CpuCalculationContext::kb_c() noexcept {
+    assert(kb_ready_ && "kb_c 须先 prepare_kb");
+    return std::span<double>(kb_c_.data(), kb_c_.size());
+}
+
+std::span<const double> CpuCalculationContext::kb_c() const noexcept {
+    assert(kb_ready_ && "kb_c 须先 prepare_kb");
+    return std::span<const double>(kb_c_.data(), kb_c_.size());
+}
+
+Buffer<Complex>& CpuCalculationContext::psi_work() noexcept {
+    assert(eigensolve_ready_ && "psi_work 须先 prepare_eigensolve");
+    return psi_work_;
+}
+
+Buffer<Complex>& CpuCalculationContext::hpsi_work() noexcept {
+    assert(eigensolve_ready_ && "hpsi_work 须先 prepare_eigensolve");
+    return hpsi_work_;
+}
+
+Buffer<Complex>& CpuCalculationContext::correction() noexcept {
+    assert(eigensolve_ready_ && "correction 须先 prepare_eigensolve");
+    return correction_;
+}
+
+Buffer<Complex>& CpuCalculationContext::hpsi_rotated() noexcept {
+    assert(eigensolve_ready_ && "hpsi_rotated 须先 prepare_eigensolve");
+    return hpsi_rotated_;
+}
+
+Buffer<Complex>& CpuCalculationContext::hpsi_apply() noexcept {
+    assert(eigensolve_ready_ && "hpsi_apply 须先 prepare_eigensolve");
+    return hpsi_apply_;
+}
+
+Buffer<Complex>& CpuCalculationContext::subspace_work() noexcept {
+    assert(eigensolve_ready_ && "subspace_work 须先 prepare_eigensolve");
+    return subspace_work_;
+}
+
+Buffer<double>& CpuCalculationContext::real_work() noexcept {
+    assert(eigensolve_ready_ && "real_work 须先 prepare_eigensolve");
+    return real_work_;
+}
+
+Buffer<Complex>& CpuCalculationContext::band_potential() noexcept {
+    assert(kb_ready_ && "band_potential 须先 prepare_kb");
+    return band_potential_;
+}
+
+Buffer<Complex>& CpuCalculationContext::kb_overlap() noexcept {
+    assert(kb_ready_ && "kb_overlap 须先 prepare_kb");
+    return kb_overlap_;
+}
+
+Buffer<Complex>& CpuCalculationContext::kb_projected() noexcept {
+    assert(kb_ready_ && "kb_projected 须先 prepare_kb");
+    return kb_projected_;
 }
 
 } // namespace abk

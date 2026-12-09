@@ -1,0 +1,48 @@
+#pragma once
+
+#include <complex>
+#include <cstddef>
+#include <span>
+
+#include "abk/binding/cpu_calculation_context.h"
+#include "abk/scf/davidson.h"
+#include "abk/scf/dense_matrix.h"
+#include "abk/scf/rayleigh_ritz.h"
+
+// T010（docs/design/type-register.md）：绑定层 context_* 包装（ADR-0039 T3a）。
+// 包装 = 从 CpuCalculationContext 的访问器提取**彼此独立**的 span/map/partition/comm →
+// 调既有 free function 热点核 → 状态码原样透传。**无新数值、无 fusion、无新返回聚合类型**
+// （F-RHO/F-MIX；ADR-0035 判定 ii：核仍取独立参数）。暖启动 RR 旁路 / psi_init 选择 /
+// 残差护栏比较一律留 Python（用户 2026-12-09 裁决），本层不含任何编排逻辑。
+namespace abk {
+
+// 一次 block Davidson 本征求解（内部 = make_hpsi_applier + davidson，无暖启动编排）。
+//   psi_init = wfc(ik) 借用视图（nband × ng_w(ik)）；psi_rotated = wfc_back(ik)；
+//   evals → evals(ik)；apply_s 空（S = I，spsi/spsi_rotated 为 0×0）。
+//   仅 OK 才交换 ping-pong（accept_wfc）；converged/niter 是 caller out（不驻留 converged，
+//   Buffer<bool> 不可用）。须先 setup + prepare_eigensolve + prepare_kb。
+DavidsonStatus context_eigensolve(CpuCalculationContext& context, std::size_t ik, std::size_t nband,
+                                  double energy_tolerance, std::size_t max_iterations,
+                                  std::size_t expansion_factor, std::size_t max_subspace,
+                                  std::span<bool> converged, std::size_t& niter);
+
+// 独立 Hψ 作用（暖启动 RR 路径与通用原语用）：coefficients = psi_borrowed，覆盖写 result。
+// result 通常取 hpsi_apply() 驻留缓冲的借用视图；两者须紧凑 (nband, ng_w(ik))。
+void context_hpsi(CpuCalculationContext& context, std::size_t ik, const DenseMatrix& psi_borrowed,
+                  DenseMatrix& result_borrowed);
+
+// 独立一次 Rayleigh-Ritz（暖启动判定用）：psi = wfc(ik)、hpsi = hpsi_apply()（调用方先
+// context_hpsi）；psi_rotated → wfc_back(ik)、hpsi_rotated → hpsi_rotated() 驻留缓冲。
+// 子空间小矩阵（nband² 量级）caller-owned；**不调 hpsi、不自动 accept**（RR 契约）。
+RayleighRitzStatus context_rayleigh_ritz(CpuCalculationContext& context, std::size_t ik,
+                                         std::size_t nband, std::span<double> evals_output,
+                                         DenseMatrix& vcc, DenseMatrix& hcc, DenseMatrix& scc,
+                                         DenseMatrix& subspace_product, std::span<double> evals_all,
+                                         DenseMatrix& evecs_all,
+                                         std::span<std::complex<double>> work,
+                                         std::span<double> real_work);
+
+// 纯奇偶交换（资源操作，无数值）：把 wfc_back 提升为 wfc front。
+void context_accept_wfc(CpuCalculationContext& context, std::size_t ik);
+
+} // namespace abk

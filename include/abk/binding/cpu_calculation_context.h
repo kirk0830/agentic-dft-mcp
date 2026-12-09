@@ -70,7 +70,67 @@ public:
     std::span<std::complex<double>> potential_grid() noexcept; // 同长 complex slab
     std::span<std::complex<double>> rho_g() noexcept;          // ng_density
 
+    // ---- T3a（eigensolve 驻留绑定，纯追加；T2 既有成员/setup 签名不变）----
+    // 几何/布局独立参数的提取（本征求解链与 per-k cache 填充用）。
+    std::span<const double> reciprocal() const noexcept; // 9，行主序（Bohr^-1）
+    std::span<const double> lattice() const noexcept;    // 9，行主序（Bohr）
+    std::size_t nplane_local() const noexcept;
+    std::size_t ng_local_density() const noexcept;
+
+    // 备料 A 组（eigensolve 工作区）：纯尺寸计算 + Buffer 构造，不调数值核。须 setup 之后。
+    // 重调 = 重建全部 A 组 Buffer；之后须重填 per-k cache 的消费方状态（wfc/evals 内容未定义）。
+    void prepare_eigensolve(std::size_t nband, std::size_t expansion_factor);
+
+    // 备料 B 组（per-k cache 存储 + applier scratch）：rank 由 kb_column_rank 纯计数得出。
+    // **只 own 存储**：kinetic/g_shifted/kb_p/kb_c 的内容由 Python 非热点原语填（T3a 边界）。
+    void prepare_kb(std::span<const int> angular_momenta, std::size_t natom);
+
+    // prepare 完成状态（包装入口的 debug 守卫用；setup 会令其失效，须重 prepare）。
+    bool eigensolve_ready() const noexcept;
+    bool kb_ready() const noexcept;
+    std::size_t nband() const noexcept;
+    std::size_t expansion_factor() const noexcept;
+    std::size_t kb_rank() const noexcept;
+
+    // wfc ping-pong：per-k (nband, ng_w(ik)) 紧凑行主序，front/back 不别名。
+    //   本征求解读 front 作 psi_init、写 back 作 psi_rotated；OK 后 accept_wfc 才交换。
+    std::span<std::complex<double>> wfc(std::size_t ik) noexcept;
+    std::span<const std::complex<double>> wfc(std::size_t ik) const noexcept;
+    std::span<std::complex<double>> wfc_back(std::size_t ik) noexcept;
+    std::span<const std::complex<double>> wfc_back(std::size_t ik) const noexcept;
+    // 奇偶交换（纯资源记账，无数值）：把 back 提升为 front。
+    void accept_wfc(std::size_t ik) noexcept;
+
+    // 驻留结果 / per-k cache 视图（cache 内容由调用方填；scope 不算）。
+    std::span<double> evals(std::size_t ik) noexcept; // nband
+    std::span<const double> evals(std::size_t ik) const noexcept;
+    std::span<double> kinetic(std::size_t ik) noexcept; // ng_w(ik)，Hartree
+    std::span<const double> kinetic(std::size_t ik) const noexcept;
+    std::span<double> g_shifted(std::size_t ik) noexcept; // 3*ng_w(ik)，Bohr^-1
+    std::span<const double> g_shifted(std::size_t ik) const noexcept;
+    std::span<std::complex<double>> kb_p(std::size_t ik) noexcept; // ng_w(ik)*rank
+    std::span<const std::complex<double>> kb_p(std::size_t ik) const noexcept;
+    std::span<double> kb_c() noexcept; // rank*rank（C 与 k 无关，单份）
+    std::span<const double> kb_c() const noexcept;
+
+    // A 组工作区（容量按 ng_w_max，包装按 ng_w(ik) 造借用 DenseMatrix 视图取前缀）。
+    Buffer<std::complex<double>>& psi_work() noexcept;   // expansion_factor*nband × ng_w_max
+    Buffer<std::complex<double>>& hpsi_work() noexcept;  // 同形
+    Buffer<std::complex<double>>& correction() noexcept; // nband × ng_w_max
+    Buffer<std::complex<double>>& hpsi_rotated() noexcept;
+    Buffer<std::complex<double>>& hpsi_apply() noexcept;
+    Buffer<std::complex<double>>& subspace_work() noexcept; // davidson_work_size 复数 scratch
+    Buffer<double>& real_work() noexcept; // davidson_real_work_size double scratch
+    Buffer<std::complex<double>>& band_potential() noexcept;
+    Buffer<std::complex<double>>& kb_overlap() noexcept;
+    Buffer<std::complex<double>>& kb_projected() noexcept;
+
 private:
+    // 释放 T3a A/B 组（setup 重建/clean 时）；标志复位，故 prepare 须重跑。
+    void release_prepared() noexcept;
+    // 本 rank 的 max_ik ng_w(ik)（纯读 maps_wave_）。
+    std::size_t wave_max() const noexcept;
+
     // 声明序：buffer 先于 plans（reverse-order 析构 plans 先于 buffer）；clean() 亦显式先 destroy。
     CommunicationDomain cd_;
     std::size_t ngrid_x_ = 0;
@@ -101,10 +161,35 @@ private:
     Buffer<double> rho_grid_;
     Buffer<std::complex<double>> potential_grid_;
     Buffer<std::complex<double>> rho_g_;
+    // T3a A/B 组（声明在 plans 之前：plans 仍最后声明并先析构）。
+    std::vector<Buffer<std::complex<double>>> wfc_a_;
+    std::vector<Buffer<std::complex<double>>> wfc_b_;
+    std::vector<std::size_t> wfc_front_; // per-k 奇偶：0=a front，1=b front
+    Buffer<std::complex<double>> psi_work_;
+    Buffer<std::complex<double>> hpsi_work_;
+    Buffer<std::complex<double>> correction_;
+    Buffer<std::complex<double>> hpsi_rotated_;
+    Buffer<std::complex<double>> hpsi_apply_;
+    Buffer<std::complex<double>> subspace_work_;
+    Buffer<double> real_work_;
+    Buffer<double> evals_;
+    Buffer<std::complex<double>> band_potential_;
+    Buffer<std::complex<double>> kb_overlap_;
+    Buffer<std::complex<double>> kb_projected_;
+    std::vector<Buffer<double>> kinetic_;
+    std::vector<Buffer<double>> g_shifted_;
+    std::vector<Buffer<std::complex<double>>> kb_p_;
+    Buffer<double> kb_c_;
     Buffer<fftw_plan> plans_wave_; // 最后声明：析构先于工作缓冲
     Buffer<fftw_plan> plans_density_;
     int n_threads_ = 1;
     bool setup_done_ = false;
+    std::size_t nband_ = 0;
+    std::size_t expansion_factor_ = 0;
+    std::size_t ng_w_max_ = 0;
+    std::size_t kb_rank_ = 0;
+    bool eigensolve_ready_ = false;
+    bool kb_ready_ = false;
 };
 
 } // namespace abk
