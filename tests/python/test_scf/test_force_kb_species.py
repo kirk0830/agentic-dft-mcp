@@ -231,6 +231,7 @@ def test_single_species_kb_path_is_bitwise_identical_to_the_ndarray_path(data):
     assert np.array_equal(expanded, today)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("name", ["si", "h_spin"])
 def test_full_chain_forces_are_bitwise_identical_to_head(name):
     """nspecies==1 全链路力 vs HEAD 逐位（nspin=1 Si / nspin=2 H 自旋力；17 键门在同包）。"""

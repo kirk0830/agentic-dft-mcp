@@ -137,6 +137,7 @@ def force_fine(shifted_config: dict) -> ForceFiniteDifferenceResult:
     )
 
 
+@pytest.mark.slow
 def test_sic_scf_converges(sic_scf: dict) -> None:
     """异核 SCF 收敛、电荷中性、结果有限；ΣZ=8 偶 ⇒ ``nspin=1`` 闭壳层。"""
     result = sic_scf
@@ -150,6 +151,7 @@ def test_sic_scf_converges(sic_scf: dict) -> None:
     assert result["rho_spin"] is None
 
 
+@pytest.mark.slow
 def test_sic_dict_pp_path_matches_list(sic_scf: dict, sic_dict_scf: dict) -> None:
     """``pp_path`` 多态：``dict`` 按符号映射与 ``list`` 逐位等价（能量/电荷/力一致）。"""
     assert sic_dict_scf["converged"] is True
@@ -158,6 +160,7 @@ def test_sic_dict_pp_path_matches_list(sic_scf: dict, sic_dict_scf: dict) -> Non
     assert np.allclose(sic_dict_scf["forces"], sic_scf["forces"], atol=1e-8)
 
 
+@pytest.mark.slow
 def test_sic_net_force(sic_scf: dict) -> None:
     """**平移不变硬门**：``|Σ_a F_a| < 1e-6`` Hartree/Bohr（跨物种 Ewald 全局耦合决策9）。"""
     total = sic_scf["forces"].sum(axis=0)
@@ -176,6 +179,7 @@ def test_c_pseudopotential_parses() -> None:
     assert header["relativistic"] == "scalar"
 
 
+@pytest.mark.slow
 def test_force_fd_ratio(force_coarse: ForceFiniteDifferenceResult,
                         force_fine: ForceFiniteDifferenceResult) -> None:
     """力 FD 通过且 ``h²`` 标度：实测 ``max dev`` 比 ~3.36（0.02 Å vs 0.01 Å；细步受 ~7e-7 噪声底抬高）。"""
@@ -191,6 +195,7 @@ def test_force_fd_ratio(force_coarse: ForceFiniteDifferenceResult,
     assert 3.0 < ratio < 5.0, ratio
 
 
+@pytest.mark.slow
 def test_force_metadata_names(force_fine: ForceFiniteDifferenceResult) -> None:
     """自描述 metadata 的 pseudopotential 对多物种是 names list（不是 ``str(list)`` garble）。"""
     metadata = force_fine.to_metadata()
@@ -225,6 +230,7 @@ def test_ewald_loop_differs() -> None:
     assert np.abs(global_force - loop_force).max() > 1e-3
 
 
+@pytest.mark.slow
 def test_ewald_drop_fails(shifted_config: dict) -> None:
     """抗变异：解析力漏 Ewald 项 → 力 FD 必须 fail（偏差 ~2.3 eV/Å）。"""
     result = validate_forces_fd(
@@ -238,6 +244,7 @@ def test_ewald_drop_fails(shifted_config: dict) -> None:
     assert result.max_abs_deviation_ev_per_angstrom > 0.1
 
 
+@pytest.mark.slow
 def test_swapped_index_fails(shifted_config: dict) -> None:
     """抗变异：错 species_index → 形状因子 scatter 到错原子，力 FD 必须 fail。"""
     result = validate_forces_fd(

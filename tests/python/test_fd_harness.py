@@ -130,6 +130,7 @@ def gamma_component_result():
 # ---- 多构型跑通 + 实测 max deviation ------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_gamma_only_full_validation_passes(gamma_full_result):
     """Γ-only：全部 6 分量与解析力吻合到 1e-5 eV/Å，pass 且已收敛。"""
     result = gamma_full_result
@@ -147,6 +148,7 @@ def test_gamma_only_full_validation_passes(gamma_full_result):
     assert result.symmetry_enabled is False
 
 
+@pytest.mark.slow
 def test_mp_mesh_passes_with_default_tolerance_and_reports_discreteness(mp_result):
     """2×2×2 MP：默认容差 pass；离散噪声集中在 (0,0)，远高于 SCF 自洽噪声底。"""
     result = mp_result
@@ -163,6 +165,7 @@ def test_mp_mesh_passes_with_default_tolerance_and_reports_discreteness(mp_resul
     assert np.isnan(result.deviation[0, 1]) and np.isnan(result.finite_difference_force[0, 2])
 
 
+@pytest.mark.slow
 def test_different_cell_passes(compressed_cell_result):
     """不同胞（压缩 5.0 Å）：config-agnostic，全 6 分量仍与解析力一致。"""
     result = compressed_cell_result
@@ -172,6 +175,7 @@ def test_different_cell_passes(compressed_cell_result):
     assert result.scf_convergence["n_iterations"][0] > 40
 
 
+@pytest.mark.slow
 def test_single_atom_cubic_cell_force_vanishes(single_atom_result):
     """不同体系（单原子立方胞）：对称性给严格零力，解析力与 FD 都 ≈ 0。"""
     result = single_atom_result
@@ -180,6 +184,7 @@ def test_single_atom_cubic_cell_force_vanishes(single_atom_result):
     assert result.max_abs_deviation_ev_per_angstrom < 1e-5
 
 
+@pytest.mark.slow
 def test_fractional_input_is_supported():
     """config-agnostic：``atoms.fractional=True``（分数坐标）与笛卡尔输入等价。"""
     cell = diamond_cell_angstrom()
@@ -198,6 +203,7 @@ def test_fractional_input_is_supported():
 # ---- 锚点（继承 test_forces.py 的物理） ---------------------------------------------------
 
 
+@pytest.mark.slow
 def test_ideal_positions_analytic_force_vanishes():
     """理想金刚石 Γ-only（点群闭合）：解析力 < 1e-3 eV/Å（离散残差），FD 给出同量级导数。"""
     cell = diamond_cell_angstrom()
@@ -212,6 +218,7 @@ def test_ideal_positions_analytic_force_vanishes():
     assert np.abs(result.analytic_force * EV_PER_HARTREE_BOHR).max() < 1e-3
 
 
+@pytest.mark.slow
 def test_force_is_translation_invariant(gamma_component_result):
     """整体刚性平移不改变力：平移后的构型给出同一份解析力（同一 config 口径再验一次）。
 
@@ -233,6 +240,7 @@ def test_force_is_translation_invariant(gamma_component_result):
     )
 
 
+@pytest.mark.slow
 def test_symmetry_projection_is_reported_in_metadata():
     """``use_symmetry=True``：metadata 记录对称旗标，并给出"投影 vs 未投影 FD"的 affordance。"""
     cell = diamond_cell_angstrom()
@@ -337,6 +345,7 @@ def test_metadata_schema_golden(gamma_component_result):
     assert json.loads(serialized)["verification"]["passed"] is True
 
 
+@pytest.mark.slow
 def test_failure_metadata_offers_repair_affordances(gamma_component_result):
     """把容差收紧到实测偏差以下：pass/fail 翻转，affordances 给出"不要信任解析力"的指引。"""
     tighter = gamma_component_result.max_abs_deviation_hartree_per_bohr / 10.0
@@ -349,6 +358,7 @@ def test_failure_metadata_offers_repair_affordances(gamma_component_result):
     assert metadata["affordances"][0]["action"] == "do_not_trust_analytic_forces"
 
 
+@pytest.mark.slow
 def test_energy_quantity_follows_smearing():
     """``smearing_sigma > 0``：力是 Mermin 自由能 F 的导数，metadata 必须记 ``free_energy``。"""
     result = validate_forces_fd(
@@ -374,6 +384,7 @@ def _forces_without_ewald(*args, **kwargs):
     return full - calc_force_ewald(cell, positions, charges, cutoff)
 
 
+@pytest.mark.slow
 def test_missing_force_term_is_detected():
     """解析力漏一项（Ewald ~1.2 eV/Å）→ harness 必须 pass=False 且偏差显著。"""
     result = validate_forces_fd(
@@ -386,6 +397,7 @@ def test_missing_force_term_is_detected():
     assert result.to_metadata()["affordances"][0]["action"] == "do_not_trust_analytic_forces"
 
 
+@pytest.mark.slow
 def test_excessively_large_step_is_flagged():
     """步长过大（0.2 Å）引入高阶项误差 → 紧容差下 pass=False。"""
     result = validate_forces_fd(

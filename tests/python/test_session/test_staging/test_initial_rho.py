@@ -11,7 +11,7 @@ import numpy as np
 from abk.io import read_upf
 from abk.session import Session, density_rows, fill_initial_rho, gather_rows
 from abk.session._layout import mesh_point_count
-from conftest import (
+from si_fixtures import (
     SI_CELL_BOHR,
     SI_CUTOFF_HARTREE,
     SI_POSITIONS_BOHR,

@@ -22,7 +22,7 @@ from abk.session import (
     gather_rows,
 )
 from abk.session._layout import mesh_point_count, scatter_rows
-from conftest import SI_POSITIONS_BOHR, SI_SPECIES_INDEX
+from si_fixtures import SI_POSITIONS_BOHR, SI_SPECIES_INDEX
 
 from .conftest import (
     SIC_CELL_BOHR,

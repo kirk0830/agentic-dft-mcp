@@ -225,6 +225,7 @@ def test_zeta0_gga_spin_degenerates_to_nspin1(eigensolver, cutoff):
 # --------------------------------------------------------- GGA 自旋播种：非磁弛豫 + 力可用
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     "eigensolver,cutoff",
     [(EigensolverStrategy.DENSE, GOLDEN_CUTOFF_HARTREE),

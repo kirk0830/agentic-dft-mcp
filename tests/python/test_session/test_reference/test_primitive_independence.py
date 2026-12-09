@@ -44,7 +44,7 @@ from abk.session import (
 )
 from abk.session._layout import mesh_point_count
 from abk.session._reference import _angular_by_species, _flat_angular
-from conftest import (
+from si_fixtures import (
     SI_ANGULAR,
     SI_CUTOFF_HARTREE,
     SI_EXPANSION,

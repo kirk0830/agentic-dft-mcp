@@ -19,7 +19,7 @@ from abk.session import (
     wave_rows,
 )
 from abk.session._layout import mesh_point_count
-from conftest import SI_CELL_BOHR, SI_CUTOFF_HARTREE, make_session
+from si_fixtures import SI_CELL_BOHR, SI_CUTOFF_HARTREE, make_session
 
 GRID_TOL = 0.0
 

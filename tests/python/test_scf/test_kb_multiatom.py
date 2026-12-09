@@ -74,6 +74,7 @@ def double_box_planewaves():
                                 SI_CUTOFF_HARTREE)
 
 
+@pytest.mark.slow
 def test_calc_kb_operator_far_apart_atoms_duplicate_single_atom_spectrum(
     si_pseudopotential, double_box_planewaves
 ):

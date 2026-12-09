@@ -9,7 +9,7 @@ from __future__ import annotations
 import numpy as np
 
 from abk.session import fill_positions_charges
-from conftest import (
+from si_fixtures import (
     SI_ANGULAR,
     SI_CUTOFF_RHO,
     SI_POSITIONS_BOHR,

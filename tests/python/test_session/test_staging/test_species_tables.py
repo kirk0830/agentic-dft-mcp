@@ -15,7 +15,7 @@ from abk.session import (
     fill_species_tables,
     gather_rows,
 )
-from conftest import (
+from si_fixtures import (
     SI_ANGULAR,
     SI_CUTOFF_RHO,
     SI_POSITIONS_BOHR,

@@ -336,6 +336,7 @@ def test_zeta0_gga_kb_force_is_linear_in_the_per_channel_band_sum(pbe_assembly_s
 # --------------------------------------------------------------- ζ=0 GGA 力退化硬门
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     "eigensolver",
     [EigensolverStrategy.DENSE, EigensolverStrategy.MATRIX_FREE],
@@ -361,6 +362,7 @@ def test_zeta0_gga_spin_forces_degenerate_to_nspin1(eigensolver):
 # --------------------------------------------------------------- 全 SCF 力 FD 硬门
 
 
+@pytest.mark.slow
 @needs_libxc
 def test_seeded_gga_spin_forces_match_full_scf_finite_difference():
     """Si 播种破对称 + nspin=2 GGA：解析力 vs 总能中心差分（实测 6.3e-9 eV/Å）。"""
@@ -382,6 +384,7 @@ def test_seeded_gga_spin_forces_match_full_scf_finite_difference():
     assert result.max_abs_deviation_ev_per_angstrom < 0.1 * abs(analytic[0, 0])
 
 
+@pytest.mark.slow
 @needs_libxc
 def test_nspin1_gga_forces_match_full_scf_finite_difference():
     """nspin=1 GGA（默认矩阵自由）：同构型解析力 vs 总能中心差分（实测 2.6e-5 eV/Å）。"""

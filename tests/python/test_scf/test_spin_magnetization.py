@@ -185,6 +185,7 @@ def test_split_density_by_magnetization_inverts_the_split_and_conserves_the_tota
         _split_total_and_magnetization(np.zeros(7))
 
 
+@pytest.mark.slow
 def test_spin_seeded_density_has_the_analytic_total_moment():
     """播种锚点：``∫(ρ_up − ρ_down)dr = Σ_a m_a``（容差 1e-5）、总密度逐位守恒、ζ=0 逐位均分。"""
     cases = [
@@ -319,6 +320,7 @@ def test_two_alpha_mixing_conserves_charge_and_degenerates_at_zero_moment():
 # --------------------------------------------------------------------- 端到端：真磁 / 退化
 
 
+@pytest.mark.slow
 @needs_libxc
 def test_hydrogen_spin_scf_keeps_the_full_moment():
     """H 真磁门（核心物理锚点）：moment ≈ 1 μ_B 持续非零、SCF 收敛、ρ_down ≈ 0、charge = 1。"""

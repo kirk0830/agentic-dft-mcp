@@ -26,7 +26,7 @@ from abk.session import (
     solve_warm,
 )
 from abk.session._warmstart import _calc_guarded_residual
-from conftest import (
+from si_fixtures import (
     SI_ANGULAR,
     SI_EXPANSION,
     SI_NBAND,

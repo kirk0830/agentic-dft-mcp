@@ -159,6 +159,7 @@ def _assert_results_bitwise_equal(actual, expected):
             assert actual[key] == expected[key], key
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("name", ["si", "h_spin"])
 def test_nspecies1_full_chain_is_bitwise_identical_to_head(name):
     """核心硬门：``nspecies==1`` 全链路 ``run_scf`` 与 HEAD 版逐位相同（array_equal）。"""
@@ -314,10 +315,12 @@ def test_single_species_validation_error_semantics_preserved():
 # ----------------------------------------------- 多物种流级守卫已移除（MS-11 端到端放开）
 
 
+@pytest.mark.slow
 def test_multi_species_completes():
     """合法多物种（list / dict pp_path）装载 + 校验后**跑到底**（不再 NotImplementedError）。
 
-    端到端物理硬门（收敛/电荷/ΣF/力应力 FD）见 :mod:`test_multispecies_end_to_end`；这里只钉
+    端到端物理硬门（收敛/电荷/ΣF/力应力 FD）见 :mod:`test_force_fd_multispecies` /
+    :mod:`test_stress_fd_multispecies`；这里只钉
     守卫已移除这一件事，故用默认（小）截断控制成本。
     """
     for pp_path in (

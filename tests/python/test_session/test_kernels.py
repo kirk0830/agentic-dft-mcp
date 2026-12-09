@@ -11,7 +11,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from conftest import (
+from si_fixtures import (
     EIGEN_TOL,
     SI_ANGULAR,
     SI_CUTOFF_HARTREE,

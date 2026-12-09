@@ -372,6 +372,7 @@ def test_run_scf_gamma_only_path_is_unchanged(si_gamma_scf):
     assert result["occupation"].tolist() == [2.0, 2.0, 2.0, 2.0]
 
 
+@pytest.mark.slow
 def test_run_scf_kmesh_2x2x2_charge_identity_and_shapes():
     """2×2×2（8 k）σ = 0：电荷 8.000000、能量恒等式、per-k 占据与全局电荷守恒。"""
     result = run_scf(si_input(kmesh=(2, 2, 2)), max_iter=200, tol_drho=1e-8, tol_energy=1e-8)
@@ -541,6 +542,7 @@ def _assert_results_close(reference, candidate, rtol=1e-11, atol=1e-11):
         assert close(candidate_block, reference_block)
 
 
+@pytest.mark.slow
 def test_run_scf_k_parallel_matches_serial_2x2x2():
     """``n_workers=2`` 与串行一致（2×2×2）：能量 / 本征值 / 密度 / 力到 ``1e-11``。
 
@@ -561,6 +563,7 @@ def test_run_scf_k_parallel_matches_serial_2x2x2():
     _assert_results_close(serial, parallel)
 
 
+@pytest.mark.slow
 def test_run_scf_k_parallel_matches_serial_ir_kpoints():
     """``use_symmetry=True``（ir-k 路径，3×3×3 → 4 k）并行与串行一致到 ``1e-11``。"""
     serial = run_scf(
@@ -643,6 +646,7 @@ def si_kpoint_eos():
     return points, results
 
 
+@pytest.mark.slow
 def test_si_kpoint_eos_is_physical(si_kpoint_eos):
     """**关键验收**：k 点后 Si 的 E(V) 有极小值、曲率为正、a₀/B 回到 LDA 量级、P(5.43)≈0。
 
@@ -676,6 +680,7 @@ def test_si_kpoint_eos_is_physical(si_kpoint_eos):
     assert min(energies[1:3]) < energies[0] and min(energies[1:3]) < energies[3]
 
 
+@pytest.mark.slow
 def test_si_kmesh_4x4x4_is_converged_with_2x2x2(si_kpoint_eos):
     """k 网格收敛（可选检查）：a = 5.43 Å 处 4×4×4（64 k）与 2×2×2（8 k）总能量之差很小。
 
@@ -699,6 +704,7 @@ def test_si_kmesh_4x4x4_is_converged_with_2x2x2(si_kpoint_eos):
     assert 0.0 < reference_energy - dense["energy"] < 0.02
 
 
+@pytest.mark.slow
 def test_gamma_only_eos_is_underbound_for_contrast():
     """对照（wave-2/13 的病征）：同一窗口的 Γ-only E(a) 单调下降、P(5.43) 显著为正。
 

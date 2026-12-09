@@ -34,7 +34,7 @@ from abk.session import (
     mix_step,
 )
 from abk.session._layout import mesh_point_count
-from conftest import (
+from si_fixtures import (
     SI_ANGULAR,
     SI_CELL_BOHR,
     SI_CUTOFF_HARTREE,

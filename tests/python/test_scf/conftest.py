@@ -90,6 +90,25 @@ def h_input(cutoff=H_CUTOFF_HARTREE, **overrides):
     return data
 
 
+# ------------------------------------- H+Si 异核端到端共享常量（MS-11：力 FD / 应力 FD 拆模块）
+#: 异核共用截断：同时收敛 H（参考 12 Ha）与 Si（参考 8 Ha），且理想位离散 ΣF < 1e-6。
+HSI_CUTOFF_HARTREE = 20.0
+#: 奇数电子（5）的开壳层 SCF 需分数占据（Mermin free energy）。
+HSI_SMEARING_SIGMA = 0.02
+#: 紧 SCF：力/应力差分把能量残差放大 1/2h。
+HSI_TIGHT_SCF = {"max_iter": 300, "tol_drho": 1e-11, "tol_energy": 1e-11}
+#: 赝势对（H 在前、Si 在后）：与 ``atoms["symbols"]`` 逐位对应。
+HSI_PP_PATH = [str(H_PP_PATH), str(PP_PATH)]
+HSI_CELL = diamond_cell(SI_LATTICE_ANGSTROM)
+HSI_FRACTIONAL = np.array([[0.0, 0.0, 0.0], [0.25, 0.25, 0.25]])
+HSI_IDEAL_POSITIONS = HSI_FRACTIONAL @ HSI_CELL
+
+
+def hsi_scf_options():
+    """H+Si 端到端 SCF 选项：紧 SCF + Mermin 分数占据。"""
+    return {**HSI_TIGHT_SCF, "smearing_sigma": HSI_SMEARING_SIGMA}
+
+
 @pytest.fixture(scope="module")
 def si_pseudopotential():
     return read_upf(PP_PATH)

@@ -25,7 +25,7 @@ from abk.session import (
     fill_forces_staging,
     fill_potential,
 )
-from conftest import (
+from si_fixtures import (
     SI_ANGULAR,
     SI_CELL_BOHR,
     SI_CUTOFF_HARTREE,

@@ -422,6 +422,7 @@ def test_nlcc_core_force_uses_the_mean_spin_vxc_frozen_field(assembly_system):
 # --------------------------------------------------------------- 端到端：全 SCF 力 FD
 
 
+@pytest.mark.slow
 @needs_libxc
 def test_si_seeded_spin_forces_match_full_scf_finite_difference():
     """Si 播种破对称 + nspin=2：解析力 vs 总能中心差分（实测 1.4e-7 eV/Å）。"""
@@ -444,6 +445,7 @@ def test_si_seeded_spin_forces_match_full_scf_finite_difference():
     assert result.max_abs_deviation_ev_per_angstrom < 0.1 * abs(analytic[0, 0])
 
 
+@pytest.mark.slow
 @needs_libxc
 def test_hydrogen_full_polarization_forces_vanish_by_translation_invariance():
     """H 单原子全极化（σ = 0.005 ⇒ 对 free_energy FD）：周期盒平移不变 ⇒ 力严格为零。"""
@@ -479,6 +481,7 @@ def hydrogen_molecule_spin_state():
     return result
 
 
+@pytest.mark.slow
 @needs_libxc
 def test_stretched_h2_spin_polarized_forces_match_free_energy_finite_difference(
     hydrogen_molecule_spin_state,

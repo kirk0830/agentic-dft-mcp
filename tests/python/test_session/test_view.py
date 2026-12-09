@@ -12,7 +12,7 @@ import weakref
 
 import numpy as np
 
-from conftest import (
+from si_fixtures import (
     SI_ANGULAR,
     SI_EXPANSION,
     SI_NBAND,
