@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 
     from numpy.typing import NDArray
 
-    from ._threads import Session
+    from ._facade import Session
 
 
 def accumulate_rho(
@@ -46,13 +46,16 @@ def accumulate_rho(
     单 k 密度由 ``Session.rho_from_wfc`` 求（**覆盖写**驻留 ``rho_grid()``），故每 k 取视图经布局
     桥散射到 C-order 再乘 ``w_k`` 累加；**不得**把驻留 ``rho_grid()`` 本身当累加器。``rho_grid``
     缺省时新建零缓冲（调用方持有返回值），给定则就地累加。
+
+    ``wfc`` 操作数传 ``None``：按 M2c RHO_FROM_WFC 的 None 哨兵口径由实现自己取驻留 ``wfc(ik)``
+    前 ``occupation.size`` 行（threads 轨即原切片，逐位同源；MPI 轨零跨界）。
     """
     real_rows = density_rows(session)
     npt = mesh_point_count(session)
     total_density = np.zeros(npt) if rho_grid is None else rho_grid
     for ik in range(int(session.nk)):
         occupation = np.asarray(occupations_by_k[ik], dtype=np.float64)
-        session.rho_from_wfc(ik, session.wfc(ik)[: occupation.size], occupation)
+        session.rho_from_wfc(ik, None, occupation)
         contribution = scatter_rows(np.asarray(session.rho_grid()), real_rows, npt)
         total_density += float(kweights[ik]) * contribution
     return total_density

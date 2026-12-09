@@ -59,7 +59,7 @@ if TYPE_CHECKING:
 
     from numpy.typing import NDArray
 
-    from ._threads import Session
+    from ._facade import Session
 
 
 def _check_reference_supported(config: dict) -> None:
@@ -253,7 +253,7 @@ def _calc_forces(session: Session, staged: dict, generation: dict) -> NDArray[np
     ``run_scf`` 的力取最后一代 ``ρ_out``（不是返回的 ``ρ_in``），``v_xc`` 取最后一代 staging
     的驻留视图；Ewald 分裂参数按能量侧同一规则（``_select_alpha``）显式给出。
     """
-    session.rho_grid()[:] = gather_rows(generation["rho_new"], density_rows(session))
+    session.push_rho_grid(gather_rows(generation["rho_new"], density_rows(session)))
     charges = np.asarray(session.charges())
     alpha = _select_alpha(
         float(np.sum(charges)), np.sqrt(2.0 * 4.0 * float(session.forces_cutoff_rho_hartree))
@@ -296,8 +296,10 @@ def reference_scf(
     """跑一次参考 SCF 环（nspin=1 / LDA-PZ / 无对称），返回与 ``run_scf`` 同形的收敛量 dict。
 
     Args
-        session: 调用方持有的 :class:`abk.session.Session`（本函数自行 ``setup`` + ``prepare_*``
-            并消耗它；生命周期仍归调用方，``clean()`` 不由本函数调用）。
+        session: 调用方持有的 :class:`abk.session.Session`（backend 透传：threads 与 M3b 的 mpi
+            同一原语面，本函数不感知差异——它只调 transport-agnostic 原语与 ``push_*`` 写点）。
+            本函数自行 ``setup`` + ``prepare_*`` 并消耗它；生命周期仍归调用方，``clean()`` 不由
+            本函数调用。
         config: :func:`abk.scf.input.prepare_input` 的归一化输出（Bohr / Hartree）。赝势路径由
             ``config["pp_paths"]`` 逐物种读入。
         max_iter / tol_drho / tol_energy / mix_method / mix_alpha / history_size / use_nlcc /

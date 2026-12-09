@@ -29,7 +29,7 @@ from abk.scf.run_scf._matrixfree import WARM_START_GUARD_MARGIN, _calc_initial_g
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
-    from ._threads import Session
+    from ._facade import Session
 
 #: RR 旁路的判据阈值 = 余量 × kernel 秩亏护栏（与 ``_matrixfree`` 同一乘积，非新魔数）。
 WARM_START_RESIDUAL_NORM = WARM_START_GUARD_MARGIN * RANK_DEFICIENT_NORM
@@ -49,7 +49,7 @@ def seed_initial_guess(session: Session, ik: int, nband: int) -> None:
     guess = _calc_initial_guess(
         {"kinetic": session.kinetic(ik), "ng": int(session.map_wave(ik).ngmax)}, int(nband)
     )
-    session.wfc(ik)[:] = guess
+    session.push_wfc(ik, guess)
 
 
 def _calc_guarded_residual(
@@ -57,7 +57,8 @@ def _calc_guarded_residual(
 ) -> tuple[object, NDArray[np.float64], float]:
     """一次 RR 并返回 ``(status, evals, 预条件后逐带残差最小值)``（暖启动判据量）。
 
-    ``hpsi`` 先填 ``hpsi_apply(ik)``；旋转 ``psi_rot = vccᵀψ`` / ``hpsi_rot = vccᵀHψ`` 只用
+    ``hpsi`` 先填 ``hpsi_apply(ik)``（result 传 ``None`` ⇒ 驻留默认视图，M2c HPSI 的 None 哨兵）；
+    旋转 ``psi_rot = vccᵀψ`` / ``hpsi_rot = vccᵀHψ`` 只用
     ``nband×ng`` 与 ``nband²`` 收缩。残差取 ``‖(H − ε)·ψ_Ritz‖ / P`` 的逐带最小值——与
     Davidson 秩亏护栏的比较口径一致（见 :data:`WARM_START_RESIDUAL_NORM`）。
     """
@@ -65,7 +66,7 @@ def _calc_guarded_residual(
     if not np.any(coefficients):
         raise ValueError(_EMPTY_WARM_START_MESSAGE)
     applied = session.hpsi_apply(ik)
-    session.hpsi(ik, coefficients, applied)
+    session.hpsi(ik, coefficients, None)
     status, evals, _evals_all, evecs_all = session.rayleigh_ritz(ik, int(nband))
     psi_rotated = evecs_all.T @ coefficients
     hpsi_rotated = evecs_all.T @ applied
@@ -101,7 +102,7 @@ def solve_warm(
     status, evals_ritz, guarded_residual = _calc_guarded_residual(session, ik, nband)
     if status == _core.binding.RayleighRitzStatus.OK and guarded_residual < WARM_START_RESIDUAL_NORM:
         session.accept_wfc(ik)  # back(ik) 已是 psi_rot：accept 后与 evals 视图一并重取
-        session.evals(ik)[:] = evals_ritz
+        session.push_evals(ik, evals_ritz)
         return np.array(session.evals(ik)), status, True
     status, _converged, _niter = session.eigensolve(
         ik,

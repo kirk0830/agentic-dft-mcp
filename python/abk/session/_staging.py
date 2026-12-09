@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 
     from numpy.typing import NDArray
 
-    from ._threads import Session
+    from ._facade import Session
 
 
 def _g_cart_grid(session: Session) -> NDArray[np.float64]:
@@ -92,30 +92,33 @@ def fill_band_cache(
         raise ValueError(f"k_cart must be ({int(session.nk)}, 3), got {vectors.shape}")
     for ik in range(int(session.nk)):
         triples = np.asarray(session.map_wave(ik).g_miller_index, dtype=np.float64).reshape(-1, 3)
-        session.g_shifted(ik)[:] = triples @ reciprocal + vectors[ik]
+        session.push_g_shifted(ik, triples @ reciprocal + vectors[ik])
         shifted = np.asarray(session.g_shifted(ik))
-        session.kinetic(ik)[:] = 0.5 * np.einsum("ij,ij->i", shifted, shifted)
+        session.push_kinetic(ik, 0.5 * np.einsum("ij,ij->i", shifted, shifted))
         projectors, coupling = _kb_factorization(
             species_bag, species_index, positions, shifted
         )
-        session.kb_p(ik)[:] = projectors
-        session.kb_c()[:] = coupling
+        session.push_kb_p(ik, projectors)
+        session.push_kb_c(coupling)
 
 
 def _fill_radial_tables(session: Session, kappa: int, pseudopotential: dict) -> None:
     """逐物种 ragged flat 表：β 径向（``r·β(r)`` 原样串联）、``D_ij``、径向网格/权重。"""
     mesh = pseudopotential["mesh"]
-    session.beta_radial(kappa)[:] = np.concatenate(
-        [
-            np.asarray(item["radial"], dtype=np.float64).ravel()
-            for item in pseudopotential["nonlocal"]["beta"]
-        ]
+    session.push_beta_radial(
+        kappa,
+        np.concatenate(
+            [
+                np.asarray(item["radial"], dtype=np.float64).ravel()
+                for item in pseudopotential["nonlocal"]["beta"]
+            ]
+        ),
     )
-    session.projector_coupling(kappa)[:] = np.asarray(
-        pseudopotential["nonlocal"]["dij"], dtype=np.float64
-    ).ravel()
-    session.grid_radius(kappa)[:] = np.asarray(mesh["r"], dtype=np.float64)
-    session.grid_weights(kappa)[:] = np.asarray(mesh["rab"], dtype=np.float64)
+    session.push_projector_coupling(
+        kappa, np.asarray(pseudopotential["nonlocal"]["dij"], dtype=np.float64).ravel()
+    )
+    session.push_grid_radius(kappa, np.asarray(mesh["r"], dtype=np.float64))
+    session.push_grid_weights(kappa, np.asarray(mesh["rab"], dtype=np.float64))
 
 
 def _fill_form_factors(
@@ -143,10 +146,9 @@ def _fill_form_factors(
         volume,
         float(pseudopotential["header"]["z_valence"]),
     )
-    session.vloc_form_factor(kappa)[:] = gather_rows(local, g_rows)
+    session.push_vloc_form_factor(kappa, gather_rows(local, g_rows))
     # presence=0（该物种无 NLCC）时 C++ 不分配芯形状因子槽（视图长度 0）；仍按 UPF 判据求值，
     # 有芯就写、无槽就跳——两条判据一致时视图长度恰好等于 density 网格点数。
-    core_view = session.core_form_factor(kappa)
     core = np.zeros(npt, dtype=np.complex128)
     if pseudopotential["nlcc"] is not None:
         core = calc_rho_from_core(
@@ -157,8 +159,8 @@ def _fill_form_factors(
             np.asarray(pseudopotential["nlcc"], dtype=np.float64),
             volume,
         )
-    if core_view.size:
-        core_view[:] = gather_rows(core, g_rows)
+    if session.core_form_factor(kappa).size:
+        session.push_core_form_factor(kappa, gather_rows(core, g_rows))
 
 
 def fill_species_tables(session: Session, species_bag: Sequence[dict]) -> None:
@@ -210,19 +212,18 @@ def fill_potential(
     real_rows = density_rows(session)
     npt = mesh_point_count(session)
     g_cart = _g_cart_grid(session)
-    session.rho_complex()[:] = gather_rows(np.asarray(rho_val_grid), real_rows)
-    session.grid_to_g(session.rho_complex(), session.rho_g())
+    session.push_rho_complex(gather_rows(np.asarray(rho_val_grid), real_rows))
+    session.grid_to_g(None, None)
     rho_g = scatter_rows(np.asarray(session.rho_g()), g_rows, npt)
     g2 = np.einsum("ij,ij->i", g_cart, g_cart)
-    session.vh_g()[:] = gather_rows(calc_vhartree(rho_g, g2), g_rows)
-    session.vloc_g()[:] = gather_rows(
-        _vloc_from_tables(session, species_bag, species_index, positions, g_cart), g_rows
-    )
+    session.push_vh_g(gather_rows(calc_vhartree(rho_g, g2), g_rows))
+    vloc_g = _vloc_from_tables(session, species_bag, species_index, positions, g_cart)
+    session.push_vloc_g(gather_rows(vloc_g, g_rows))
     rho_xc = np.asarray(rho_val_grid, dtype=np.float64)
     if rho_core_grid is not None:
         rho_xc = rho_xc + np.asarray(rho_core_grid, dtype=np.float64)
     _, vxc_grid = calc_exc_vxc_lda_pz(rho_xc)
-    session.vxc_grid()[:] = gather_rows(vxc_grid, real_rows)
+    session.push_vxc_grid(gather_rows(vxc_grid, real_rows))
 
 
 def _initial_rho_g(
@@ -280,8 +281,8 @@ def fill_initial_rho(
         species_bag, species_index, positions, g_cart, float(session.volume),
         rho_core_grid is not None,
     )
-    session.rho_grid()[:] = gather_rows(
-        np.real(fft_g_to_grid(rho_g, grid_shape)), density_rows(session)
+    session.push_rho_grid(
+        gather_rows(np.real(fft_g_to_grid(rho_g, grid_shape)), density_rows(session))
     )
     if rho_core_grid is not None:
         rho_core_grid[:] = np.real(fft_g_to_grid(core_g, grid_shape))
@@ -293,8 +294,8 @@ def fill_positions_charges(
     charges: NDArray[np.float64],
 ) -> None:
     """写离子位置 ``(natom, 3)``（Bohr）与逐原子价电荷 ``(natom,)``。"""
-    session.positions()[:] = np.asarray(positions, dtype=np.float64)
-    session.charges()[:] = np.asarray(charges, dtype=np.float64)
+    session.push_positions(np.asarray(positions, dtype=np.float64))
+    session.push_charges(np.asarray(charges, dtype=np.float64))
 
 
 def fill_forces_staging(

@@ -1,0 +1,120 @@
+"""threads 轨**逐位**回归门：参考 SCF 环终态数组的 sha256 基线（ADR-0041 D7 seam 重构）。
+
+为什么需要：seam 机械重构（``session.X(ik)[:] = v`` → ``session.push_X(ik, v)``、热点输出操作数
+``None`` 化、Session 拆成 facade + ThreadsSession）按契约是**公式零改**，故正确性判据不是"容差内
+一致"而是**逐位相同**——设计里唯一允许的差异来源是"写形态"，任何求和序/布局/切片一变，sha256
+立刻变红。容差门（``test_oracle_match``）抓不到"仍然对但位不同"的回归，本模块补这一层。
+
+哈希口径：终态数组按 C-order float64 的原始字节求 sha256（标量用精确 ==）。基线录制于
+2026-12-09 的 M3c 重构**之前**（现役 abk-py 构建：numpy 参考 + C++ ``_core`` 绑定）。
+跨构建/跨 CPU dispatch 的 bitwise 相同不在此门承诺范围（那是 golden 表的职责），故基线只钉
+"同构建前后必须一致"。
+"""
+
+from __future__ import annotations
+
+import hashlib
+
+import numpy as np
+import pytest
+
+#: 三个体系的基线指纹：``n_iterations`` + 终态数组 sha256 + 精确标量。
+BASELINE = {
+    "si_gamma": {
+        "n_iterations": 18,
+        "energy": -9.05281890715253,
+        "free_energy": -9.05281890715253,
+        "entropy": 0.0,
+        "n_electrons": 8.0,
+        "energy_history": "7a413492fcffa31359cb80e7fdad2999ff54d4b76bf55e4f3c19458be2f11613",
+        "drho_history": "d75af7784dd87c732ec79b762622c65bb9e0110fefd7d135b34719616b19605a",
+        "rho_grid": "068332391ab22ffe3d9453e426573bab7c4d5c69dd41f7cc439b0e8a73395ee4",
+        "forces": "0b62eb5437f7011ec19dc9279e2432e948a810c4efd87a3f83a4811bc6f172d7",
+        "evals": "f05781ec624b3efcf7e10e3c0704326990d89f88b9611ab016fcba1ba05c6f98",
+        "occupation": "cd34cc32a2fbe9220600b249a3fe6562dc85f45cad9f1ddd32b535591fb78415",
+    },
+    "si_multik": {
+        "n_iterations": 19,
+        "energy": -9.684254184889184,
+        "free_energy": -9.684254184889184,
+        "entropy": 0.0,
+        "n_electrons": 8.0,
+        "energy_history": "f0b9b991c11cb2f21ce949b7504ef5912104ded0f1d3a8f2504aa51e88f2ec86",
+        "drho_history": "de88415bb2a6b61d46f433db651aef688fe94c1baac528b2585b3f35a842a000",
+        "rho_grid": "9c913bb227b568c6d9e19b0959fb283c3d0c4f824405c22bfd546bc2fcadb710",
+        "forces": "ce56c0d738b0cbddf4bbf58dc9c243c67ce1ddab553d2aead42a1ecfb657cd1f",
+        "evals": "c617368429b8fd5f9274ad951d41adf22d27e697405c04e4ce6f9cd4254f5190",
+        "occupation": "b17f803f8827b5906e19d56acdf8cb58eb2ddf299ea73ae6b51b6a3df175c79b",
+    },
+    "sic": {
+        "n_iterations": 55,
+        "energy": -10.197659957285113,
+        "free_energy": -10.197659957285113,
+        "entropy": 0.0,
+        "n_electrons": 8.0,
+        "energy_history": "9ffcc48c56db74e2e8e97b9fbd077c20da10d45c064f09a66f0fe889a4021841",
+        "drho_history": "a341e5a37e8398b64c83d1658b246d6ef9d2aa41b996d80d874662570340eb46",
+        "rho_grid": "e90ce84da970bfadc4b3387844af0366e5d0d07d06a86886f3403d97abe0d9ac",
+        "forces": "2b64842a856a9f2e65624cb53284d1e9775a9d29d8ae1e2e3532bdad07eab56c",
+        "evals": "bff8722fe7b815d9d6dc1fb858eef9b5ffc3f0ffe8f85d379d875cf82df97b5d",
+        "occupation": "cd34cc32a2fbe9220600b249a3fe6562dc85f45cad9f1ddd32b535591fb78415",
+    },
+}
+
+
+def _sha(array) -> str:
+    """C-order 原始字节的 sha256（逐位口径，不看容差；复数保留虚部）。"""
+    data = np.ascontiguousarray(np.asarray(array))
+    if data.dtype not in (np.float64, np.complex128):
+        data = data.astype(np.complex128 if np.iscomplexobj(array) else np.float64)
+    return hashlib.sha256(data.tobytes()).hexdigest()
+
+
+def _assert_bitwise(result: dict, expected: dict, label: str) -> None:
+    assert int(result["n_iterations"]) == expected["n_iterations"], f"{label}: 迭代数变了"
+    for key in ("energy", "free_energy", "entropy", "n_electrons"):
+        assert float(result[key]) == expected[key], f"{label}: {key} 不再逐位相同"
+    for key in ("energy_history", "drho_history", "rho_grid", "forces", "evals", "occupation"):
+        assert _sha(result[key]) == expected[key], f"{label}: {key} sha256 变了（写形态改动了数值）"
+
+
+@pytest.mark.parametrize(
+    ("label", "fixture_name"),
+    [
+        ("si_gamma", "si_reference"),
+        ("si_multik", "multik_reference"),
+        ("sic", "sic_reference"),
+    ],
+)
+def test_reference_terminal_arrays_are_bitwise_stable(
+    label: str, fixture_name: str, request: pytest.FixtureRequest
+) -> None:
+    """终态数组 sha256 == seam 重构前基线（公式零改的可执行证据）。"""
+    _assert_bitwise(request.getfixturevalue(fixture_name), BASELINE[label], label)
+
+
+def test_push_write_equals_view_write(si_resident) -> None:
+    """``push_X`` 与 ``view[:] = v`` 逐位等价（seam 的语义承诺，threads 轨直接可测）。"""
+    session = si_resident["session"]
+    target = np.full(np.asarray(session.kinetic(0)).shape, -1.0)
+    target[0] = 2.0
+    pushed = session.push_kinetic(0, target)
+    assert _sha(pushed) == _sha(target)
+    assert _sha(session.kinetic(0)) == _sha(target)
+
+
+def test_none_sentinel_uses_resident_views(si_resident) -> None:
+    """热点输出操作数的 ``None`` 哨兵 == 显式传驻留视图（M2c 语义在 threads 轨的镜像）。"""
+    session = si_resident["session"]
+    psi = np.asarray(session.wfc(0)).copy()
+    session.hpsi(0, psi, None)
+    implicit = np.asarray(session.hpsi_apply(0)).copy()
+    explicit_target = np.zeros_like(implicit)
+    session.hpsi(0, psi, explicit_target)
+    assert _sha(implicit) == _sha(explicit_target)
+
+    session.grid_to_g(None, None)
+    implicit_g = np.asarray(session.rho_g()).copy()
+    explicit_g = np.zeros_like(implicit_g)
+    session.grid_to_g(session.rho_complex(), explicit_g)
+    assert _sha(implicit_g) == _sha(explicit_g)
