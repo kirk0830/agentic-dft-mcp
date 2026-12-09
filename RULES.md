@@ -59,6 +59,7 @@
     （**最小**长度，现成）；**最大长度/段长/下划线数/缩写合规需自研 lint**（clang-tidy 无现成最大长度检查）。
   - 豁免：`// NOLINT(具体check)` + 理由注释 + 登记 naming-exemptions + 人工评审批准。
 - 【已定】**文件路径标识符命名公约**（用户 2026-12-06）：持有文件路径的标识符 = **`f` 前缀（file 标记，非缩写）+ 格式/类型 token 直连，中间无下划线**——`fupf`（UPF 文件）、`fpsp`（赝势文件，**格式无关，用户选定优先**，不绑定 UPF，未来 psp8 等通用）、`fjson`（json 文件）等。格式 token（psp/upf/json）按注册表/PLAIN_SHORT_WORDS 合规（psp 批18 登记，与 `pp` 赝势概念区分：psp 专指文件路径 token）。**渐进推行**（用户裁决）：**新增/修改的内部路径变量与新代码即用 f 风格**；**用户输入契约键 `pp_path`/`pp_paths` 保留**（向后兼容既有 json/examples/ase/stress 下游，不破坏 MS-01..03 已验收契约）；现有内部名随后续卡逐步统一（可选独立 retrofit 卡）。复数/容器形式（如 `fpsps`）per-card bargain。与 ADR-0024（名不重复路径域语义）协同：f+格式 token 若与模块域重复（如 `abk.io.upf` 内 `fupf`）优先格式无关 `fpsp` 或 per-card 裁决。
+- 【已定】**编号双义规避（书写规约）**（用户 2026-12-09 裁决）：`M1–M4` 在本文档体系内有**两个含义**——Stage-M 卡号（RPC codec / SPMD server / client / benchmark）与各卡「变异门」测试编号。书写时必须消歧：**Stage-M 卡号称「Stage-M M1」（或卡号「16a-7-m1」），变异门称「变异门 M1–M4」**，禁裸用 `M1`/`M2`/`M3`/`M4`。同一道理适用于其它可能双义的短编号（如 `T1`–`T6` 既是绑定子卡号又是类型档案号）：首次出现须带限定前缀。
 
 ## 4. 代码标准【部分已定】
 - 【已定】Free function first（ADR-0009）：领域行为一律 free function；类型仅为 plain data
@@ -99,7 +100,7 @@
 - 物理内核必须有解析参考测试（如自由电子气、谐振子、氢原子、均匀网格 Poisson）。
 
 ## 6. 异构与混合编程【已定】
-- 【已定】实施顺序：CPU MPI 优先，GPU 按热点后置（ADR-0012，修订 ADR-0005 sequencing）。
+- 【已定】实施顺序：CPU MPI 优先，GPU 按热点后置（ADR-0012，修订 ADR-0005 sequencing）。〔sequencing 已再修订：MPI 后置 step4（C++ kernels 后）、CUDA step5，「CPU MPI 优先」失效——per ADR-0017:35 与下条增量顺序，2026-12-09〕
 - 【已定】增量顺序（ADR-0017，修订 0012 sequencing）：Python-first 流程 → C++ kernels（无营养留
   Python、开放 ML 注入）→ OpenMP/MPI → CUDA → 流程下沉 C++ face〔**2026-12-09 精确化（ADR-0036/0034 增补 + ADR-0039 F-ORCH）：step6「C++ face」语义 = 热点核 binding + 驻留双轨 + 原语暴露供 agent 逐轮编排，非 C++ run_scf 全驱动；run_scf 降级 Python 参考/oracle，产品入口是原语 tool + agent 编排**〕；避免不必要封装/抽象。
 - 【已定】自研薄抽象，不引入 Kokkos/SYCL 重框架（ADR-0005）；容器/布局第一天 GPU-friendly

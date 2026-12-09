@@ -43,7 +43,7 @@ kernel **不关心** ``nbands`` 从哪来：矩阵自由 Davidson 只给最低 `
 既不出电荷、不出熵，也不计入容量（不依赖"哨兵值一定下溢成 0"这种隐性约定）。
 
 **电荷精确靠求根，不靠折半**：``Q(μ) = Σ_i g_i·f((ε_i − μ)/σ) − n_electrons``（``g_i`` 已含
-自旋简并与 k 权重）对 μ 单调递减且连续，用 :func:`scipy.optimize.brentq` 在
+自旋简并与 k 权重）对 μ 单调不减（μ 越高占据越多）且连续，用 :func:`scipy.optimize.brentq` 在
 ``[min ε − σ, max ε + σ]``（不成号时按谱宽扩张）求根，``xtol`` 取浮点 eps 级 ⇒
 ``Σ_k w_k Σ_n occupation_nk = n_electrons`` 精确到求根容差。
 
@@ -137,7 +137,7 @@ def _solve_fermi_energy(spectrum, state_weights, n_electrons, sigma, method):
     """brentq 求 Fermi 能 ``μ``，使 ``Σ_i g_i·f((ε_i − μ)/σ) = n_electrons``。
 
     ``Σ g_i f`` 对 ``μ`` 单调**递增**（``μ`` 越高占据越多），故 ``Q(μ) = Σ g_i f − n_e``
-    单调递减且连续，brentq 的超线性收敛在此适用。先在谱宽两端各留 ``margin·σ`` 构成括号，
+    单调不减且连续，brentq 的超线性收敛在此适用。先在谱宽两端各留 ``margin·σ`` 构成括号，
     不成号时按谱宽扩张（最多 :data:`BRACKET_MAX_EXPAND` 次），仍不成号即报错——上端不成号
     等价于"电子数超过谱容量"，是物理错误输入，不静默凑数。
 
@@ -166,7 +166,7 @@ def _solve_fermi_energy(spectrum, state_weights, n_electrons, sigma, method):
             f"{capacity:.6g} of the given spectrum (the Fermi level would run to infinity)"
         )
     def residual(fermi_energy):
-        """``Q(μ) = Σ g_i f((ε_i − μ)/σ) − n_e``（brentq 的被求根函数，单调递减）。"""
+        """``Q(μ) = Σ g_i f((ε_i − μ)/σ) − n_e``（brentq 的被求根函数，单调不减）。"""
         return _calc_charge(spectrum, state_weights, fermi_energy, sigma, method) - n_electrons
 
     return float(brentq(residual, low, high, xtol=ROOT_XTOL, rtol=ROOT_RTOL))
