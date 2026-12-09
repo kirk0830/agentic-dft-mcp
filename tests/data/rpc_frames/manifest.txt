@@ -1,0 +1,379 @@
+version 1
+case hello_request
+op 0x0001
+kind request
+file hello_request.bin
+sha256 ad7602450febcb1a38c9e2cbd69ebf4d6f79968f57a01af0987338853f559076
+field u32 827015745
+field u32 1
+field u16 258
+end
+case hello_ack
+op 0x0002
+kind request
+file hello_ack.bin
+sha256 57f69f2a88ecf887ac20a87002d08d4f223ebcb22b8b290ee94f46835e157dfe
+field u32 1
+field u32 4
+field u32 1
+field str abk-0.1.0
+end
+case ping_request
+op 0x0003
+kind request
+file ping_request.bin
+sha256 23a84c5a99872b3de772b76e40d2d41a4f64324e91a5613dfa24ae2a1e564856
+field u64 1234605616436508552
+end
+case pong
+op 0x0004
+kind request
+file pong.bin
+sha256 07daaec23da1b0dae4cd3972f7e734520e71df111b1c0746870bfb3146422e08
+field u64 1234605616436508552
+end
+case shutdown_request
+op 0x0005
+kind request
+file shutdown_request.bin
+sha256 21d747b5abd44f28f3defcb648452c0526677c5d306e9720665907311c04370c
+end
+case init_request
+op 0x0100
+kind request
+file init_request.bin
+sha256 14ec95207d9ee6720e16e5c7b2a18e46a96f6075f100d22604dc2c3cb9f716eb
+field u32 4
+end
+case setup_request
+op 0x0101
+kind request
+file setup_request.bin
+sha256 7f258cfb7d599b74b15801d1c0ea6b58d29dfaadbc33495c29631a3e590a9405
+field array float64 2 3 3 8.0 0.0 0.0 0.6 9.0 0.0 0.2 0.4 10.5
+field f64 0.4
+field array float64 2 2 3 0.0 0.0 0.0 0.1 -0.2 0.3
+end
+case prepare_eigensolve_request
+op 0x0102
+kind request
+file prepare_eigensolve_request.bin
+sha256 c2b3146ba4e269a3284ae907d94554e4ba80f36fddfda9d4e8d503d072340882
+field u32 8
+field u32 2
+end
+case prepare_kb_request
+op 0x0103
+kind request
+file prepare_kb_request.bin
+sha256 7e0d06f30151da6489d9fc6f65fa7d8a2fd2856e31b5a7ff16b8d7ea81c1de59
+field array int32 1 3 0 1 2
+field u32 2
+end
+case prepare_kb_request_empty
+op 0x0103
+kind request
+file prepare_kb_request_empty.bin
+sha256 b636fc4f47c7e43027245c1d75a06ca97cbbe0a9da5bba0c4f94f949b2ef128d
+field array int32 1 0
+field u32 0
+end
+case prepare_kb_request_zero_dim
+op 0x0103
+kind request
+file prepare_kb_request_zero_dim.bin
+sha256 e671a926c5cdbb90a4f5e3e1a5cc2a989e39dd8ac61c6107eb2d61bfa193899a
+field array int32 0 3
+field u32 1
+end
+case prepare_rho_request
+op 0x0104
+kind request
+file prepare_rho_request.bin
+sha256 50ff9e37005144998e55695244c4b3a2235c353e92ae89c148e445c54f45107a
+end
+case prepare_potential_request
+op 0x0105
+kind request
+file prepare_potential_request.bin
+sha256 ee5ca1e306934900d5fc374bbb361b1bf27b7a46620070296649e3e80450ede2
+end
+case prepare_forces_request
+op 0x0106
+kind request
+file prepare_forces_request.bin
+sha256 dc486525fcdcf12d382bb099136318a93698e88c12e4221dd9b69510f0f4670e
+field u32 2
+field ragged 2
+item int32 1 1 0
+item int32 1 2 0 1
+field ragged 2
+item int64 1 1 50
+item int64 1 1 60
+field array uint8 1 2 1 1
+field array int32 1 2 0 1
+field f64 0.3
+end
+case clean_request
+op 0x0107
+kind request
+file clean_request.bin
+sha256 afe5cadf453ac1c019acd179a5dd4b2e4f5a2468dfbe7dd848e676471a0cc103
+end
+case eigensolve_request
+op 0x0200
+kind request
+file eigensolve_request.bin
+sha256 7fcfda630f3be18b64db1a579321cc8c7ae3f9157b6074512b372749d8c54f9f
+field u32 0
+field u32 8
+field f64 1e-10
+field u32 100
+field u32 2
+field u32 40
+end
+case hpsi_request_explicit
+op 0x0201
+kind request
+file hpsi_request_explicit.bin
+sha256 495a2543eeb2316477d23496e4e4265c918df8f81ba2c2fbfb71eb879775c035
+field u32 0
+field optional_array complex128 2 2 3 1.0 0.5 -2.0 0.25 0.0 -1.0 0.5 0.0 0.0 0.0 3.0 -2.5
+field optional_array complex128 2 2 3 -1.0 -0.5 2.0 -0.25 -0.0 1.0 -0.5 -0.0 -0.0 -0.0 -3.0 2.5
+end
+case hpsi_request_none
+op 0x0201
+kind request
+file hpsi_request_none.bin
+sha256 4d196438890799d956d8c84166974dce8e05df1c7c08504624a45d931d1829d5
+field u32 1
+field optional_none
+field optional_none
+end
+case hpsi_request_mixed
+op 0x0201
+kind request
+file hpsi_request_mixed.bin
+sha256 4172aa54d723608dbab455b763351fd972749d3f61abc21c81d1d486c6176ce0
+field u32 0
+field optional_array complex128 2 2 3 1.0 0.5 -2.0 0.25 0.0 -1.0 0.5 0.0 0.0 0.0 3.0 -2.5
+field optional_none
+end
+case hpsi_request_f_order
+op 0x0201
+kind request
+file hpsi_request_f_order.bin
+sha256 eb846ee22d8630e9c78043fe472d5a730f24de4a9aca1f3a0c988b9c748c65d7
+field u32 1
+field optional_array complex128 2 2 3 1.0 0.5 -2.0 0.25 0.0 -1.0 0.5 0.0 0.0 0.0 3.0 -2.5
+field optional_none
+end
+case rayleigh_ritz_request
+op 0x0202
+kind request
+file rayleigh_ritz_request.bin
+sha256 2002e4723c731df5919181e810fa83f308a4df439116e4726a88f89025d13a93
+field u32 0
+field u32 2
+end
+case accept_wfc_request
+op 0x0203
+kind request
+file accept_wfc_request.bin
+sha256 f88b7bdcda4689c7c077fd4186976afe6f7edaaecad596bc68f2c84ace6431fe
+field u32 2
+end
+case rho_from_wfc_request_explicit
+op 0x0204
+kind request
+file rho_from_wfc_request_explicit.bin
+sha256 daf0e2ac2b56918c10918a8ba4dc477649552e8280ae382568318036280529fc
+field u32 0
+field optional_array complex128 2 2 3 1.0 0.5 -2.0 0.25 0.0 -1.0 0.5 0.0 0.0 0.0 3.0 -2.5
+field array float64 1 2 1.0 0.7
+end
+case rho_from_wfc_request_none
+op 0x0204
+kind request
+file rho_from_wfc_request_none.bin
+sha256 e331b70690281f911fae00e95fdfbb89e99dcec2fa0e34e813b459c1121c75d7
+field u32 0
+field optional_none
+field array float64 1 1 1.0
+end
+case potential_grid_request
+op 0x0205
+kind request
+file potential_grid_request.bin
+sha256 4e56120cf06141c7d3d9dcc4e3123493115010bd76e788063b2a1088629b1989
+end
+case grid_to_g_request_none
+op 0x0206
+kind request
+file grid_to_g_request_none.bin
+sha256 5c27ef427dc7512e711ac1f95d8151f97f49c0544f1e250e06a3f2fc6a56810d
+field optional_none
+field optional_none
+end
+case grid_to_g_request_explicit
+op 0x0206
+kind request
+file grid_to_g_request_explicit.bin
+sha256 73f6aaf730eeb2cf7c2afcdb919890c4755115fa02b8c42507ca3cae6a02f580
+field optional_array complex128 1 4 1.0 0.0 -0.5 2.0 0.0 -1.0 3.0 3.0
+field optional_array complex128 1 1 0.5 0.5
+end
+case g_to_grid_request_none
+op 0x0207
+kind request
+file g_to_grid_request_none.bin
+sha256 29699d81d74490ac0ed9c232fd3b7f0bb9cc77a2c2eb70ff933abc65b32ba1ee
+field optional_none
+field optional_none
+end
+case g_to_grid_request_explicit
+op 0x0207
+kind request
+file g_to_grid_request_explicit.bin
+sha256 7eb597d2e124c8751451b61d7eca800c3e185b3cdea4f551e711ea38df754474
+field optional_array complex128 1 2 0.5 0.5 0.0 -2.0
+field optional_array complex128 1 3 1.0 0.0 -1.0 0.0 0.25 0.75
+end
+case forces_request
+op 0x0208
+kind request
+file forces_request.bin
+sha256 860882ada970f2409c8c3d77777f045ac5ddbef0f951e1ad3ca0d916e79f0907
+field array int32 1 2 0 1
+field ragged 2
+item int32 1 1 0
+item int32 1 2 0 1
+field array uint8 1 2 1 1
+field ragged 2
+item float64 1 1 1.0
+item float64 1 2 0.7 0.3
+field array float64 1 1 1.0
+field f64 1.1
+end
+case fetch_metadata_request
+op 0x0300
+kind request
+file fetch_metadata_request.bin
+sha256 283729211be47230e5575aa2693f90dad0bc73fc430b7107f83105ebd17f7dca
+end
+case fetch_field_request
+op 0x0301
+kind request
+file fetch_field_request.bin
+sha256 6a138074bd180f5cb8a45b3338f90226bd0b7ffd6dae297be3c6f6483d949c26
+field u16 15
+field i32 0
+end
+case fetch_field_request_all_k
+op 0x0301
+kind request
+file fetch_field_request_all_k.bin
+sha256 be8e9e99291766ef69fa99df5e741154353b42ee95998d0a7cf5c014d11912b7
+field u16 23
+field i32 -1
+end
+case push_field_request
+op 0x0302
+kind request
+file push_field_request.bin
+sha256 08d69862c3b1ee0135d71c21b0aea779ddcebf3caf74e601a26cb8eeda4b33d1
+field u16 15
+field i32 -1
+field ragged 2
+item complex128 1 2 1.0 0.0 2.0 1.0
+item complex128 1 1 -0.5 0.5
+end
+case eigensolve_reply
+op 0x0200
+kind reply
+file eigensolve_reply.bin
+sha256 9dc6eedc028e9d7c3cbf8d2e75afec7639a277f8ac8318102801e4e7929ad997
+status 0
+message
+field array bool 1 8 1 1 0 1 0 1 1 1
+field u64 23
+end
+case rayleigh_ritz_reply
+op 0x0202
+kind reply
+file rayleigh_ritz_reply.bin
+sha256 837b8716db86536b8ebdbe6c76edc2f41c306edd5d0f3fbe9746118b737cc1fb
+status 0
+message
+field array float64 1 2 -0.5 -0.25
+field array float64 1 4 -0.5 -0.25 -0.1 0.2
+field array complex128 2 2 2 0.5 0.0 -0.5 0.0 0.5 0.0 0.5 0.0
+end
+case forces_reply
+op 0x0208
+kind reply
+file forces_reply.bin
+sha256 d4b577a1cb607865167ea7638f1297df25872deac2a8322be28a40081ab39b8d
+status 0
+message
+field array float64 2 2 3 0.1 -0.2 0.3 -0.4 0.5 -0.6
+end
+case fetch_metadata_reply
+op 0x0300
+kind reply
+file fetch_metadata_reply.bin
+sha256 094b8a0d4190e76b154b9e3b2ab6c0c25c4b7b98b982f84f6ddf5a406bbf372f
+status 0
+message
+field u32 4
+field u32 4
+field u32 5
+field f64 512.0
+field u32 1
+field u32 8
+field u32 2
+field u32 4
+field u32 5
+field u64 60
+field u32 2
+field u32 2
+field u32 31
+field array int32 1 2 5 5
+field array int32 1 1 60
+end
+case fetch_field_reply
+op 0x0301
+kind reply
+file fetch_field_reply.bin
+sha256 e5313f3379f66abc9a809d8e46d28d67362391e09b0263ee2158c336e6adc323
+status 0
+message
+field ragged 2
+item complex128 1 2 1.0 0.0 2.0 1.0
+item complex128 1 1 -0.5 0.5
+end
+case fetch_field_reply_empty
+op 0x0301
+kind reply
+file fetch_field_reply_empty.bin
+sha256 f975e2cf79d6649afaff90771fa5192ab77e4e8dded43dfc20b36508276036dd
+status 0
+message
+field ragged 0
+end
+case eigensolve_reply_error
+op 0x0200
+kind reply
+file eigensolve_reply_error.bin
+sha256 21e7b33986418b3f372c3f155452d52649bfb34715e6faccc01f80f032d68a91
+status 2
+message eigensolve 需要先 prepare_kb
+end
+case error_frame
+op 0x0006
+kind error
+file error_frame.bin
+sha256 b41c4b231f4f30227abb4cc07f60154232f211b054c22ffe72f38f633c5d25e2
+status 4
+message unknown op 0x00000999
+end

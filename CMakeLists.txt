@@ -21,6 +21,9 @@ find_package(LAPACK REQUIRED)
 find_package(libxc REQUIRED)
 find_package(Eigen3 REQUIRED)  # 仅作测试 oracle
 find_package(GTest REQUIRED)
+# ADR-0041 增补 A1：RPC payload codec 走 msgpack（纯头文件，MSGPACK_NO_BOOST）。
+# 用自带 Findmsgpack 而非 deb 的 msgpack-cxx config target（后者硬链 Boost::boost）。
+find_package(msgpack REQUIRED)
 if(ABK_HAS_MPI)
   find_package(MPI REQUIRED COMPONENTS CXX)
 endif()
@@ -62,7 +65,9 @@ add_library(abacus_kernel
   src/scf/stress_gga.cpp
   src/scf/stress_gga_spin.cpp
   src/scf/ewald.cpp
-  src/scf/forces.cpp)
+  src/scf/forces.cpp
+  src/rpc/frame.cpp
+  src/rpc/codec.cpp)
 add_library(abacus_kernel::abacus_kernel ALIAS abacus_kernel)
 target_include_directories(abacus_kernel PUBLIC "${PROJECT_SOURCE_DIR}/include")
 
@@ -80,7 +85,8 @@ target_link_libraries(abacus_kernel PUBLIC
   FFTW3::fftw3_threads
   OpenBLAS::OpenBLAS
   LAPACK::LAPACK
-  libxc::libxc)
+  libxc::libxc
+  msgpack::msgpack)
 
 if(ABK_HAS_MPI)
   target_compile_definitions(abacus_kernel PUBLIC ABK_HAS_MPI)

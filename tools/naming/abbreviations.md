@@ -234,3 +234,23 @@ T3a 绑定层 lint_naming 11 条 + clang-format 22 条裁决（循批16「测试
 | 标识符 | 违反条目 | 理由 | 批准人 | 日期 |
 |---|---|---|---|---|
 代码中对应 `// NOLINT(具体check)` + 理由注释。豁免须人工评审批准，不得自动放行。
+## 批20（wave-3/16a-7-T7 M1 RPC codec / msgpack）——accepted（implementor 依卡登记，待编排者验收）
+M1 卡 `docs/tasks/wave-3/16a-7-m1-rpc-codec.md` §A/§B/§C 与 ADR-0041 D1/D3 + 增补 A1 明定 RPC 帧格式与
+msgpack 载荷。`Rpc`（3 字）、`op`（2 字）、`ack`（3 字）、`ext`（3 字）是**标准协议/序列化术语**（同
+`scf`/`fft`/`fd` 类，RULES §3「标准领域缩写也须登记」），且已是卡/ADR 写定的名字（`RpcFrameError`/
+`RpcProtocolError`/`RpcStream`/`reply_op`/`HELLO_ACK`/`EXT_TYPE_ARRAY`），改名会与卡和 Python 侧
+（`python/abk/rpc/`）契约漂移，故登记而非改名。语义均唯一、互不碰撞：`op` = operation（帧头 op 码 /
+op 表），与已登记 `ops`（symmetry operations，只作 `symmetry_ops` 段）不冲突——后者是空间群操作集合，
+前者是 RPC 操作码，语境完全不同（本条只在 rpc 域使用）。`msgpack`（7 字，>4 不触发启发式）作库专名登记
+备合规（同批16 `libxc` 先例）。
+`pack`/`host`/`wire`/`low`/`high`/`raw`/`trim`/`fail` 等 ≤4 字的**普通英文词**一律**不登记**，改全称
+（同批16/批19「全称未新增缩写」先例）：`pack_array/pack_string/pack_fields`→`write_ext_block`/
+`write_text_block`/`write_field_block`（msgpack 自身的 `packer.pack_array/pack_ext/...` 是调用点，保留）；
+`host`→`native`、`wire_bytes_count`→`declared_bytes`、`low/high`→`minimum/maximum`。
+| 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
+|---|---|---|---|---|
+| rpc | remote procedure call | 远程过程调用（Stage M 计算服务协议）：`include/abk/rpc/`、`python/abk/rpc/`、`RpcFrameError`/`RpcProtocolError`/`RpcStream`、帧头 op 码 | 已登记 | 批20：M1 卡 §A + ADR-0041 D1；标准领域缩写（同 scf/fft 类）；PascalCase 按词作 `Rpc`（非 `RPC`） |
+| op | operation | RPC 操作码：帧头 `op`（u32）、`reply_op`/`is_reply_op`/`request_op`、op 表与 per-op schema | 已登记 | 批20：M1 卡 §B；与已登记 `ops`（symmetry operations，只作 symmetry_ops 段）语境不同不碰撞：op=操作码，ops=空间群操作集合 |
+| ack | acknowledgement | 握手确认帧：`HELLO_ACK`（op 0x0002）、`check_hello_ack`、`SERVER_FLAG_ENDIAN_MARKER` 所在回复 | 已登记 | 批20：M1 卡 §B2（HELLO_ACK 四字段冻结点）；协议标准术语 |
+| ext | extension | msgpack 扩展类型：numpy 数组走 ext type 0x01（`EXT_TYPE_ARRAY`、`ext_body`、`packer.pack_ext`） | 已登记 | 批20：M1 卡 §C + 增补 A1；msgpack 规范术语（fixext/ext8/16/32） |
+| msgpack | MessagePack | 序列化库专名（C++ msgpack-cxx 6.1.0 / Python msgpack 1.2.4）：承载 per-op 定序 array 载荷，帧/op/None/错误协议仍手写 | 已登记 | 批20：ADR-0041 增补 A1；库专名（>4 字启发式不报，登记备合规，同批16 libxc 先例） |

@@ -781,3 +781,16 @@ if(ABK_HAS_MPI)
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
     TIMEOUT 300)
 endif()
+
+# RPC 线格式编解码（wave-3/16a-7-M1，ADR-0041 D1/D2/D3）：共享 golden 语料逐帧
+# decode→结构化值比对 + re-encode→逐字节比对、帧头/长度/上限/HELLO 语义错误路径、随机
+# 数组与 None 操作数往返。fixture 与 manifest 由 tools/gen_rpc_frames_golden.py 生成。
+abk_add_unit_test(rpc_codec_test)
+target_compile_definitions(rpc_codec_test PRIVATE
+  ABK_RPC_FRAME_DIR="${PROJECT_SOURCE_DIR}/tests/data/rpc_frames")
+
+# 跨语言 echo 小工具（M1 G2③）：供 tests/python/test_rpc_codec.py 经 subprocess 调用，
+# 验证 C++ 侧对 Python 编码帧的 decode→re-encode 逐字节闭环；不进 bindings（M1 禁改）。
+add_executable(rpc_frame_echo rpc_frame_echo.cpp)
+target_link_libraries(rpc_frame_echo PRIVATE abacus_kernel::abacus_kernel)
+target_compile_options(rpc_frame_echo PRIVATE -Wall -Wextra -Wpedantic -Werror)

@@ -1,0 +1,331 @@
+"""RPC golden 帧语料生成器（ADR-0041 D1/D2/D3 + 增补 A1；M1 的 G2 镜像门数据源）。
+
+用 Python codec 编码「每 op + 边界」的请求/回复/错误帧，落两件产物：
+
+- ``tests/data/rpc_frames/<name>.bin``：完整帧 ``[u64 length][u32 op][payload]``（payload 是
+  msgpack container：per-op 定序 array + numpy 数组 ext type 0x01）；
+- ``tests/data/rpc_frames/manifest.txt``：可读的期望值清单（op / kind / status / message /
+  逐字段值 / sha256），C++ 测试（``tests/rpc_codec_test.cpp``）直接解析并对照。
+
+两侧对同一份 fixture 做「decode → 期望值比对 → re-encode → 逐字节比对」即证 C++/Python
+编解码镜像（不依赖 pybind，M1 零 bindings 改动）。重新生成后 manifest 的 sha256 变化必须
+在评审中解释。**本脚本是语料唯一来源**：manifest 的 sha256 由两侧测试真断言（V1 修复）。
+
+用法（仓库根目录）::
+
+    micromamba run -n abk-py python tools/gen_rpc_frames_golden.py
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import sys
+from pathlib import Path
+
+import numpy as np
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "python"))
+
+from abk import rpc  # noqa: E402
+from abk.rpc import ops  # noqa: E402
+
+DEFAULT_OUTPUT = REPO_ROOT / "tests" / "data" / "rpc_frames"
+
+_DTYPE_NAME = {
+    np.dtype(np.float64): "float64",
+    np.dtype(np.complex128): "complex128",
+    np.dtype(np.int32): "int32",
+    np.dtype(np.int64): "int64",
+    np.dtype(np.uint8): "uint8",
+    np.dtype(np.bool_): "bool",
+}
+
+
+def _f64(values: object) -> np.ndarray:
+    return np.asarray(values, dtype=np.float64)
+
+
+def _c128(values: object) -> np.ndarray:
+    return np.asarray(values, dtype=np.complex128)
+
+
+def _i32(values: object) -> np.ndarray:
+    return np.asarray(values, dtype=np.int32)
+
+
+def _i64(values: object) -> np.ndarray:
+    return np.asarray(values, dtype=np.int64)
+
+
+def _u8(values: object) -> np.ndarray:
+    return np.asarray(values, dtype=np.uint8)
+
+
+def _request(name: str, op: int, fields: list[object]) -> dict:
+    return {"name": name, "op": op, "kind": "request", "fields": fields, "status": 0, "message": ""}
+
+
+def _reply(
+    name: str, op: int, fields: list[object], status: int = 0, message: str = ""
+) -> dict:
+    return {
+        "name": name,
+        "op": op,
+        "kind": "reply",
+        "fields": fields,
+        "status": status,
+        "message": message,
+    }
+
+
+def _error(name: str, status: int, message: str) -> dict:
+    return {
+        "name": name,
+        "op": ops.OP_ERROR,
+        "kind": "error",
+        "fields": [],
+        "status": status,
+        "message": message,
+    }
+
+
+def _cases() -> list[dict]:
+    """固定用例：每 op 一条 + 边界（空数组/零维/ragged/bool/F-order/None/错误回复）。
+
+    `ABORT` 刻意缺席（卡 §B2）：rank0→workers 内部广播，不上 socket、无 codec schema。
+    """
+    lattice = _f64([[8.0, 0.0, 0.0], [0.6, 9.0, 0.0], [0.2, 0.4, 10.5]])
+    k_cart = _f64([[0.0, 0.0, 0.0], [0.1, -0.2, 0.3]])
+    psi = _c128([[1.0 + 0.5j, -2.0 + 0.25j, 0.0 - 1.0j], [0.5 + 0.0j, 0.0 + 0.0j, 3.0 - 2.5j]])
+    evecs = _c128([[0.5 + 0.0j, -0.5 + 0.0j], [0.5 + 0.0j, 0.5 + 0.0j]])
+    # F-order 视图（列主序）：codec 必须 ascontiguousarray 物化后才上 wire（G2① 边界用例）。
+    psi_f_order = np.asfortranarray(psi)
+    return [
+        _request("hello_request", ops.OP_HELLO, [ops.MAGIC, ops.VERSION, ops.ENDIAN_MARKER]),
+        _request(
+            "hello_ack",
+            ops.OP_HELLO_ACK,
+            [ops.VERSION, 4, ops.SERVER_FLAG_ENDIAN_MARKER, "abk-0.1.0"],
+        ),
+        _request("ping_request", ops.OP_PING, [0x1122334455667788]),
+        _request("pong", ops.OP_PONG, [0x1122334455667788]),
+        _request("shutdown_request", ops.OP_SHUTDOWN, []),
+        _request("init_request", ops.OP_INIT, [4]),
+        _request("setup_request", ops.OP_SETUP, [lattice, 0.4, k_cart]),
+        _request("prepare_eigensolve_request", ops.OP_PREPARE_EIGENSOLVE, [8, 2]),
+        _request("prepare_kb_request", ops.OP_PREPARE_KB, [_i32([0, 1, 2]), 2]),
+        _request("prepare_kb_request_empty", ops.OP_PREPARE_KB, [_i32([]), 0]),
+        _request("prepare_kb_request_zero_dim", ops.OP_PREPARE_KB, [_i32(3), 1]),
+        _request("prepare_rho_request", ops.OP_PREPARE_RHO, []),
+        _request("prepare_potential_request", ops.OP_PREPARE_POTENTIAL, []),
+        _request(
+            "prepare_forces_request",
+            ops.OP_PREPARE_FORCES,
+            [
+                2,
+                [_i32([0]), _i32([0, 1])],
+                [_i64([50]), _i64([60])],
+                _u8([1, 1]),
+                _i32([0, 1]),
+                0.3,
+            ],
+        ),
+        _request("clean_request", ops.OP_CLEAN, []),
+        _request("eigensolve_request", ops.OP_EIGENSOLVE, [0, 8, 1e-10, 100, 2, 40]),
+        _request("hpsi_request_explicit", ops.OP_HPSI, [0, psi, -psi]),
+        _request("hpsi_request_none", ops.OP_HPSI, [1, None, None]),
+        _request("hpsi_request_mixed", ops.OP_HPSI, [0, psi, None]),
+        _request("hpsi_request_f_order", ops.OP_HPSI, [1, psi_f_order, None]),
+        _request("rayleigh_ritz_request", ops.OP_RAYLEIGH_RITZ, [0, 2]),
+        _request("accept_wfc_request", ops.OP_ACCEPT_WFC, [2]),
+        _request(
+            "rho_from_wfc_request_explicit",
+            ops.OP_RHO_FROM_WFC,
+            [0, psi, _f64([1.0, 0.7])],
+        ),
+        _request("rho_from_wfc_request_none", ops.OP_RHO_FROM_WFC, [0, None, _f64([1.0])]),
+        _request("potential_grid_request", ops.OP_POTENTIAL_GRID, []),
+        _request("grid_to_g_request_none", ops.OP_GRID_TO_G, [None, None]),
+        _request(
+            "grid_to_g_request_explicit",
+            ops.OP_GRID_TO_G,
+            [_c128([1.0 + 0.0j, -0.5 + 2.0j, 0.0 - 1.0j, 3.0 + 3.0j]), _c128([0.5 + 0.5j])],
+        ),
+        _request("g_to_grid_request_none", ops.OP_G_TO_GRID, [None, None]),
+        _request(
+            "g_to_grid_request_explicit",
+            ops.OP_G_TO_GRID,
+            [_c128([0.5 + 0.5j, 0.0 - 2.0j]), _c128([1.0 + 0.0j, -1.0 + 0.0j, 0.25 + 0.75j])],
+        ),
+        _request(
+            "forces_request",
+            ops.OP_FORCES,
+            [
+                _i32([0, 1]),
+                [_i32([0]), _i32([0, 1])],
+                _u8([1, 1]),
+                [_f64([1.0]), _f64([0.7, 0.3])],
+                _f64([1.0]),
+                1.1,
+            ],
+        ),
+        _request("fetch_metadata_request", ops.OP_FETCH_METADATA, []),
+        _request("fetch_field_request", ops.OP_FETCH_FIELD, [ops.FIELD_WFC, 0]),
+        _request("fetch_field_request_all_k", ops.OP_FETCH_FIELD, [ops.FIELD_GRID_RADIUS, -1]),
+        _request(
+            "push_field_request",
+            ops.OP_PUSH_FIELD,
+            [ops.FIELD_WFC, -1, [_c128([1.0 + 0.0j, 2.0 + 1.0j]), _c128([-0.5 + 0.5j])]],
+        ),
+        _reply(
+            "eigensolve_reply",
+            ops.OP_EIGENSOLVE,
+            [np.asarray([True, True, False, True, False, True, True, True], dtype=np.bool_), 23],
+        ),
+        _reply(
+            "rayleigh_ritz_reply",
+            ops.OP_RAYLEIGH_RITZ,
+            [_f64([-0.5, -0.25]), _f64([-0.5, -0.25, -0.1, 0.2]), evecs],
+        ),
+        _reply("forces_reply", ops.OP_FORCES, [_f64([[0.1, -0.2, 0.3], [-0.4, 0.5, -0.6]])]),
+        _reply(
+            "fetch_metadata_reply",
+            ops.OP_FETCH_METADATA,
+            [
+                4,
+                4,
+                5,
+                512.0,
+                1,
+                8,
+                2,
+                4,
+                5,
+                60,
+                2,
+                2,
+                31,
+                _i32([5, 5]),
+                _i32([60]),
+            ],
+        ),
+        _reply(
+            "fetch_field_reply",
+            ops.OP_FETCH_FIELD,
+            [[_c128([1.0 + 0.0j, 2.0 + 1.0j]), _c128([-0.5 + 0.5j])]],
+        ),
+        _reply("fetch_field_reply_empty", ops.OP_FETCH_FIELD, [[]]),
+        _reply(
+            "eigensolve_reply_error",
+            ops.OP_EIGENSOLVE,
+            [],
+            status=2,
+            message="eigensolve 需要先 prepare_kb",
+        ),
+        _error("error_frame", 4, "unknown op 0x00000999"),
+    ]
+
+
+def _render_array(prefix: str, array: object) -> str:
+    # 不用 ascontiguousarray：它会把 0 维数组升成 1 维（与 codec 的 depth 0 语义漂移）。
+    value = np.asarray(array)
+    dtype_name = _DTYPE_NAME[value.dtype]
+    tokens = [prefix, dtype_name, str(value.ndim), *(str(int(dim)) for dim in value.shape)]
+    flat = value.reshape(-1)
+    if dtype_name == "complex128":
+        for element in flat:
+            tokens += [repr(float(element.real)), repr(float(element.imag))]
+    elif dtype_name == "float64":
+        tokens += [repr(float(element)) for element in flat]
+    else:
+        tokens += [str(int(element)) for element in flat]
+    return " ".join(tokens)
+
+
+def _render_field(kind: str, value: object) -> list[str]:
+    if kind == ops.STRING:
+        return [f"field str {value}"]
+    if kind == ops.ARRAY:
+        return [_render_array("field array", value)]
+    if kind == ops.OPTIONAL_ARRAY:
+        return ["field optional_none"] if value is None else [
+            _render_array("field optional_array", value)
+        ]
+    if kind == ops.RAGGED:
+        lines = [f"field ragged {len(value)}"]  # type: ignore[arg-type]
+        lines += [_render_array("item", item) for item in value]  # type: ignore[union-attr]
+        return lines
+    if kind == ops.F64:
+        return [f"field f64 {repr(float(value))}"]  # type: ignore[arg-type]
+    return [f"field {kind} {int(value)}"]  # type: ignore[arg-type]
+
+
+def _frame(case: dict) -> bytes:
+    if case["kind"] == "request":
+        return rpc.write_frame(case["op"], rpc.encode_payload(case["op"], case["fields"]))
+    if case["kind"] == "reply":
+        payload = rpc.encode_reply(
+            case["op"], case["status"], case["fields"], case.get("message", "")
+        )
+        return rpc.write_frame(ops.reply_op(case["op"]), payload)
+    return rpc.write_frame(ops.OP_ERROR, rpc.encode_error(case["status"], case["message"]))
+
+
+def _render_case(case: dict, filename: str, digest: str) -> list[str]:
+    lines = [
+        f"case {case['name']}",
+        f"op 0x{case['op']:04x}",
+        f"kind {case['kind']}",
+        f"file {filename}",
+        f"sha256 {digest}",
+    ]
+    if case["kind"] != "request":
+        lines.append(f"status {case['status']}")
+        lines.append(f"message {case['message']}".rstrip())
+    if case["kind"] == "request" or (case["kind"] == "reply" and case["status"] == 0):
+        schema = (
+            ops.REQUEST_SCHEMA[case["op"]]
+            if case["kind"] == "request"
+            else ops.REPLY_SCHEMA.get(case["op"], ())
+        )
+        if len(schema) != len(case["fields"]):
+            raise SystemExit(f"{case['name']}: 字段数与 schema 不符")
+        for kind, value in zip(schema, case["fields"], strict=True):
+            lines += _render_field(kind, value)
+    lines.append("end")
+    return lines
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    args = parser.parse_args(argv)
+    args.output.mkdir(parents=True, exist_ok=True)
+
+    cases = _cases()
+    lines = ["version 1"]
+    total_bytes = 0
+    written: set[str] = set()
+    for case in cases:
+        frame = _frame(case)
+        filename = f"{case['name']}.bin"
+        (args.output / filename).write_bytes(frame)
+        written.add(filename)
+        digest = hashlib.sha256(frame).hexdigest()
+        lines += _render_case(case, filename, digest)
+        total_bytes += len(frame)
+        print(f"{filename:40s} {len(frame):6d} B  {digest[:16]}")
+    # 旧语料作废（增补 A1：raw payload 时代的全套 fixture 不得留在目录里当现役）。
+    for stale in sorted(args.output.glob("*.bin")):
+        if stale.name not in written:
+            stale.unlink()
+            print(f"pruned {stale.name}")
+    (args.output / "manifest.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"manifest: {args.output / 'manifest.txt'}（{len(cases)} cases, {total_bytes} B）")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
