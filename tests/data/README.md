@@ -4,12 +4,12 @@
 
 ## 赝势文件清单
 
-| 文件 | 源路径 | 大小 (bytes) | sha256 |
-|---|---|---|---|
-| `Si.pz-n-nc.UPF` | `/home/huangyike/deepmodeling/abacus-develop/tests/PP_ORB/Si.pz-n-nc.UPF` | 252982 | `ff461ee59eaa5e4f417de32d24d064d89daeb4268a85f80c9603a391d4a1c1e0` |
-| `Si_ONCV_PBE-1.0.upf` | `/home/huangyike/deepmodeling/abacus-develop/tests/PP_ORB/Si_ONCV_PBE-1.0.upf` | 90021 | `481a5fae1167fd712d4e8e2e4df33f8bfc1e7d2abbc0565290d39fbba9dccb41` |
-| `H.LDA.UPF` | `/home/huangyike/deepmodeling/abacus-develop/tests/PP_ORB/H.LDA.UPF` | 109983 | `6b210979d3bf6d83645e56eb992c37e162d8a238f77a2f15b5b4d8d6495f9dc9` |
-| `C.LDA.UPF` | `/home/huangyike/deepmodeling/abacus-develop/tests/PP_ORB/C.LDA.UPF` | 169894 | `de91d36f563070ca871146b1a8e48ac8070a497d2b0c44aa67bbdc46450267ad` |
+| 文件 | 大小 (bytes) | sha256 |
+|---|---|---|
+| `Si.pz-n-nc.UPF` | 252982 | `ff461ee59eaa5e4f417de32d24d064d89daeb4268a85f80c9603a391d4a1c1e0` |
+| `Si_ONCV_PBE-1.0.upf` | 90021 | `481a5fae1167fd712d4e8e2e4df33f8bfc1e7d2abbc0565290d39fbba9dccb41` |
+| `H.LDA.UPF` | 109983 | `6b210979d3bf6d83645e56eb992c37e162d8a238f77a2f15b5b4d8d6495f9dc9` |
+| `C.LDA.UPF` | 169894 | `de91d36f563070ca871146b1a8e48ac8070a497d2b0c44aa67bbdc46450267ad` |
 
 Si 两文件复制于 wave-1/06（依据 `docs/design/pp-data.md`、任务卡 `docs/tasks/wave-1/06-copy-si-upf.md`）。
 复制为逐字节搬运，sha256 与源文件一致（已核对）。

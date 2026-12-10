@@ -1,17 +1,16 @@
 # AGENTS.md — adm（agentic-dft-mcp）AI 协作宪章
 
 ## 项目定位
-**adm**（agentic-dft-mcp，短名 = a-gentic d-ft m-cp 首字母，谐音 Adam；原名 abacus-kernel 已废，ADR-0043）：
+**adm**（agentic-dft-mcp，短名 = a-gentic d-ft m-cp 首字母，谐音 Adam）：
 从零重写的周期性 DFT 核心库（决策见 `docs/adr/0002`）。
-目标：为方法开发提供干净、可测试、GPU 友好的内核。本仓库不受 abacus-develop 任何代码模式约束。
+目标：为方法开发提供干净、可测试、GPU 友好的内核。
 **产品形态（ADR-0021/0039，F-ORCH）**：agentic-dft-mcp = MCP server 暴露 SCF **原语 tool**，**agent 一轮一轮亲自编排**（agent 即引擎，非 call 一个 run_scf monolith）；run_scf 仅 Python 参考/oracle。C++ 只**热点核 + RAII 驻留内存**（CpuCalculationContext），非热点数值留 Python 原语，**禁未经允许 fusion**（F-RHO/F-MIX）。权威边界见 ADR-0021/0036/0038/0039 增补 + ADR-0040（push 存档安全门）+ ADR-0041（Stage M MPI 计算服务器，accepted）+ dashboard `next_action` 当前段。
 
 ## 铁律（约束本仓库所有 AI 会话）
 1. **主会话 = 编排者（orchestrator）**。职责仅限：与用户讨论决策、制定计划、撰写治理文档
    （AGENTS.md / RULES.md / ADR / 任务卡）、切分波次任务、派发子代理、验收。
    - 严禁编排者亲自实现任何代码（含脚本、构建文件、数值内核）。
-   - 严禁编排者亲自读取、搜索、调研隔壁 abacus-develop 仓库的任何内容。
-2. **对 abacus-develop 的一切认知只能经 investigator / advanced-investigator 子代理获得**（上下文隔离）：
+2. **对 其他DFT代码 的一切认知只能经 investigator / advanced-investigator 子代理获得**（上下文隔离）：
    - 任务卡必须窄而具体（如"UPF 格式中某字段的语义与单位"），禁止宽泛浏览式调研。
    - 回传内容必须净化：只带回接口契约、算法事实、格式规范、物理参数约定；
      禁止带回其命名、代码结构、实现风格。
