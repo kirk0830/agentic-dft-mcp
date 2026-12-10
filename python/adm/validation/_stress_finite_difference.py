@@ -2,10 +2,15 @@
 
 **做什么**：给任意 ``run_scf`` 构型，把"解析应力是否是**那个**能量泛函的应变导数"变成一次检查——
 
-1. **参考 SCF 只跑一次**：``reference_scf`` 经 Session 原语面收敛后，解析应力经
-   :func:`adm.scf.stress_analytic.stress_state_from_reference` 从**视图**取数
-   （ρ(G)/ρ(r)/ψ_nk(G)/G+k/径向表），再七项组装。这就是"力与应力共享同一份参考态直到最后
-   一层微分才分叉"（``∂/∂τ = −iG`` vs ``∂/∂ε = −2q_iq_j``）的数据复用点。
+1. **参考 SCF 只跑一次**：``nspin=1`` + ``lda_pz`` 时经 ``reference_scf`` 在 Session 原语面收敛后，
+   解析应力经 :func:`adm.scf.stress_analytic.stress_state_from_reference` 从**视图**取数
+   （ρ(G)/ρ(r)/ψ_nk(G)/G+k/径向表）；**自旋 / GGA** 时参考侧改由
+   :func:`adm.scf.stress_run_scf.reference_scf_with_wfc` 跑冻结 oracle ``run_scf``（F-SEAM 零改），
+   并在其公开注入点 ``calc_rho`` 上捕获最后一轮球内波函数，再由**同一** ``stress_state_from_reference``
+   组 state（驻留环的物理范围仍是 ``nspin=1`` / ``lda_pz``，自旋/GGA 驻留是后续卡）。两条路径都
+   只跑一次参考 SCF，再七项组装。这就是"力与应力共享同一份参考态直到最后一层微分才分叉"
+   （``∂/∂τ = −iG`` vs ``∂/∂ε = −2q_iq_j``）的数据复用点。自旋/GGA 的 ``E_xc`` 与
+   ``Σ_s∫v_xc^s·ρ_s`` 直接取参考 SCF 的 ``energy_terms["xc"]`` / ``["rho_vxc"]``（与能量项同源）。
 2. **FD 侧不可共享**：每个 Voigt 分量 ``±h`` 是独立的自洽解——``cell' = cell·Fᵀ``、
    ``positions' = positions·Fᵀ``（分数坐标不动，见
    :func:`adm.scf.stress.calc_strained_geometry`）后**重跑紧 SCF** 取总能
@@ -22,12 +27,13 @@
 通量项近似这部分跳变，差值与 ``E_cut`` 的收敛程度同量级。故本 harness 的 config-agnostic 缺省
 容差取 ``1e-3`` Hartree/Bohr³（≈0.4 GPa）；erf 平滑截断是 v0.1.0 后的 follow-up，届时可收紧。
 
-**本卡范围（如实记录）**：``nspin=1`` + LDA（``lda_pz``）+ NCPP，**任意物种数**（局域/KB 非局域/
-NLCC 三项由驱动层逐物种调核累加，见 :mod:`adm.scf.stress_multispecies`；动能/Hartree/XC/Ewald
-本就只依赖总密度或逐原子电荷）。自旋与 GGA 仍不接（另立卡）。**NLCC 默认关闭**：芯密度 ``ρ_c``
-没有 Session 视图（``init_rho_from_atomic`` 填的是 caller-owned 缓冲、``reference_scf`` 不返回
-它），解析侧 ⑦ 无输入，故参考 SCF 与 FD 两侧统一 ``use_nlcc=False``；NLCC 应力式只在 golden
-数据上钉死（标实验性）。
+**本卡范围（如实记录）**：``nspin ∈ {1, 2}``（共线自旋 LSDA/PBE）+ ``xc ∈ {lda_pz, pbe}`` + NCPP，
+**任意物种数**（局域/KB 非局域/NLCC 三项由驱动层逐物种调核累加，见
+:mod:`adm.scf.stress_multispecies`；动能/Hartree/XC/Ewald 本就只依赖总密度或逐原子电荷）。
+自旋与 GGA 的 XC 组装见 :mod:`adm.scf.stress_xc_spin`（per-channel 对角 + GGA 通量/交叉通道通量）。
+**NLCC 默认关闭**：芯密度 ``ρ_c`` 没有 Session 视图（``init_rho_from_atomic`` 填的是 caller-owned
+缓冲、参考 SCF 不返回它），解析侧 ⑦ 无输入，故参考 SCF 与 FD 两侧统一 ``use_nlcc=False``；
+NLCC 应力式只在 golden 数据上钉死（标实验性）。
 """
 
 from __future__ import annotations
@@ -49,6 +55,7 @@ from adm.scf.stress_analytic import (
     stress_state_from_reference,
     voigt,
 )
+from adm.scf.stress_run_scf import reference_scf_with_wfc
 from adm.session import Session, reference_scf
 
 from ._perturbation import cartesian_positions_angstrom
@@ -70,7 +77,8 @@ QUANTITY = "stress"
 SYMBOL = "sigma_ij = +(1/Omega) dE/deps_ij"
 DEFINITION = (
     "解析应力（动能 + Hartree + XC + 局域 + KB 非局域 + Ewald 六项；NLCC 本 harness 关闭）与全 "
-    "SCF 总能的应变中心差分导数比对；拉伸为正，非对角为矩阵元导数（ASE 半格口径）"
+    "SCF 总能的应变中心差分导数比对；XC 项含自旋（per-channel 对角）与 GGA（对角 + 通量）变体；"
+    "拉伸为正，非对角为矩阵元导数（ASE 半格口径）"
 )
 STRESS_UNITS = "hartree/bohr^3"
 STRESS_DISPLAY_UNITS = "ev/angstrom^3"
@@ -78,8 +86,9 @@ STRESS_DISPLAY_UNITS = "ev/angstrom^3"
 #: 数据复用 sense（用户 2026-12-06）：参考态算一次，扰动态不可共享。
 DATA_REUSE = {
     "reference_scf": (
-        "解析应力取自**唯一一次**参考 SCF 收敛后的 Session 视图（rho(G)/rho(r)/psi_nk(G)/"
-        "q=G+k/径向表），harness 不重算这些量；与解析力共享同一份参考态"
+        "解析应力取自**唯一一次**参考 SCF 收敛后的取数面（nspin=1 + LDA 走 Session 视图的 "
+        "rho(G)/rho(r)/psi_nk(G)/q=G+k/径向表；自旋/GGA 走 run_scf 结果 + calc_rho 注入点捕获的"
+        "球内波函数），harness 不重算这些量；与解析力共享同一份参考态"
     ),
     "perturbed_scf": (
         "每个应变分量的 +/- 扰动都是独立自洽解：中间量不可跨扰动共享，故 FD 代价 "
@@ -155,6 +164,8 @@ class StressFiniteDifferenceResult:
     scf_convergence: Mapping[str, Any]
     noise_floor: Mapping[str, Any]
     passed: bool
+    spin_polarised: bool = False
+    xc_functional: str = "lda_pz"
     handles: Mapping[str, Any] = field(default_factory=dict)
 
     @property
@@ -196,7 +207,8 @@ class StressFiniteDifferenceResult:
                 "symbols": list(self.symbols),
                 "kmesh": list(self.kmesh),
                 "pseudopotential": self.pseudopotential,
-                "spin_polarised": False,
+                "spin_polarised": bool(self.spin_polarised),
+                "xc_functional": self.xc_functional,
                 "nlcc_included": False,
             },
             "values": {
@@ -286,12 +298,14 @@ def _build_affordances(passed):
     ]
 
 
-def _scf_convergence(options, converged, iterations):
+def _scf_convergence(options, converged, iterations, nspin, xc):
     """验证参数里的 SCF 口径（agent 可据此判断"收敛是否足够"并重跑）。"""
     return {
         "tol_drho": float(options["tol_drho"]),
         "tol_energy": float(options["tol_energy"]),
         "max_iter": int(options["max_iter"]),
+        "nspin": int(nspin),
+        "xc": str(xc),
         "use_nlcc": bool(options.get("use_nlcc", False)),
         "converged": bool(converged),
         "n_iterations": iterations,
@@ -366,15 +380,18 @@ def validate_stress_fd(
 
     Args
         config: ``run_scf`` 的输入 dict（Å 输入契约见 :mod:`adm.scf.input`：
-            ``cell`` / ``atoms`` / ``kmesh`` / ``cutoff`` / ``xc`` / ``pp_path``）。不焊死体系；
-            输入不被修改。范围 = 解析应力的范围（``nspin=1`` / ``lda_pz`` / NCPP，**任意物种数**）。
+            ``cell`` / ``atoms`` / ``kmesh`` / ``cutoff`` / ``xc`` / ``pp_path`` /
+            ``nspin``（可选，缺省 1））。不焊死体系；输入不被修改。范围 = 解析应力的范围
+            （``nspin ∈ {1, 2}`` / ``xc ∈ {lda_pz, pbe}`` / NCPP，**任意物种数**）。
         step_strain: 中心差分步长（**无量纲**应变），默认 ``1e-3``；非对角按半格对称展开
             （``ε_ij = ε_ji = h/2``），与 :func:`adm.scf.stress.calc_stress` 同口径。
         tolerance_hartree_per_bohr3: pass/fail 容差（Hartree/Bohr³）；``None`` = 缺省 ``1e-3``
             （硬截断壳层跳变量级，见模块文档）。
         scf_kwargs: 透传给 SCF 的关键字（合并到默认紧 SCF 之上）。``use_nlcc`` 必须是 ``False``
             （解析侧没有芯密度视图，两侧必须同一口径）；``smearing_sigma`` 决定取总能还是
-            Mermin 自由能。
+            Mermin 自由能（自旋直接给 ``nspin=2`` 时通常配 ``smearing_sigma`` + ``smearing_method``，
+            否则固定占据可能不自洽）；``use_symmetry`` 必须为 ``False``（自旋/GGA 分支按全 MP 网格
+            的 k 序捕获波函数）。
         components: 要检查的 Voigt 下标序列（``0..5`` = ``xx/yy/zz/yz/xz/xy``）；``None`` =
             全部六个（12 次 SCF）。大体系可只探对角分量以省 SCF 次数（未检查分量为 NaN）。
 
@@ -384,9 +401,8 @@ def validate_stress_fd(
         噪声底 / SCF 收敛 + ``to_metadata()``（JSON-ready）。
 
     Raises
-        ValueError: 步长 / 容差非正，或 ``components`` 为空 / 越界。
-        NotImplementedError: ``scf_kwargs`` 要求 ``use_nlcc=True``（解析侧无芯密度视图），或
-            构型超出解析应力范围（自旋 / GGA）。
+        ValueError: 步长 / 容差非正，或 ``components`` 为空 / 越界；``use_symmetry=True``。
+        NotImplementedError: ``scf_kwargs`` 要求 ``use_nlcc=True``（解析侧无芯密度视图）。
     """
     step = float(step_strain)
     if step <= 0.0:
@@ -409,15 +425,28 @@ def validate_stress_fd(
     cell_angstrom = np.asarray(config["cell"], dtype=np.float64)
     positions_angstrom = cartesian_positions_angstrom(config)
     volume_bohr3 = float(abs(np.linalg.det(cell_angstrom))) * BOHR_PER_ANGSTROM**3
+    nspin = int(config.get("nspin", 1))
+    xc = str(config.get("xc", "lda_pz"))
 
-    # 解析侧：参考 SCF 只跑一次，七项应力经 Session 视图取数（与力共享同一份参考态）。
-    session = Session()
-    try:
-        reference = reference_scf(session, prepare_input(config), **options)
-        state = stress_state_from_reference(session, reference, use_nlcc=False)
+    # 解析侧：参考 SCF 只跑一次（与力共享同一份参考态）。
+    if nspin == 1 and xc == "lda_pz":
+        # 驻留视图路径（nspin=1 + LDA，逐位不变）：Session + reference_scf。
+        session = Session()
+        try:
+            reference = reference_scf(session, prepare_input(config), **options)
+            state = stress_state_from_reference(session, reference, use_nlcc=False)
+            analytic = calc_stress_analytic(state).total
+        finally:
+            session.clean()
+        reference_driver = "adm.session.reference_scf"
+    else:
+        # 自旋 / GGA：驻留环（reference_scf）仍限 nspin=1 / lda_pz，改由冻结 oracle run_scf +
+        # calc_rho 注入点捕获的球内波函数组 state。此处 ``session`` 传 None：该分支的取数面
+        # 全在 reference 上（波函数/逐通道密度/全网格 G 由 result 提供），不读驻留视图。
+        reference, _ = reference_scf_with_wfc(config, **options)
+        state = stress_state_from_reference(None, reference, use_nlcc=False)
         analytic = calc_stress_analytic(state).total
-    finally:
-        session.clean()
+        reference_driver = "adm.scf.run_scf"
 
     finite_difference = np.full((3, 3), np.nan)
     converged = bool(reference["converged"])
@@ -452,14 +481,16 @@ def validate_stress_fd(
         tolerance_hartree_per_bohr3=tolerance,
         step_strain=step,
         energy_quantity=energy_key,
-        scf_convergence=_scf_convergence(options, converged, iterations),
+        scf_convergence=_scf_convergence(options, converged, iterations, nspin, xc),
         noise_floor=_noise_floor(energy_residual, step, volume_bohr3),
         passed=bool(converged and worst <= tolerance),
+        spin_polarised=bool(nspin == 2),
+        xc_functional=xc,
         handles={
             "scf_driver": "adm.scf.run_scf",
             "stress_kernel": "adm.scf.stress_analytic.calc_stress_analytic",
             "pseudopotential": pp_names,
             "reference_energy_hartree": float(reference[energy_key]),
-            "reference_scf": "adm.session.reference_scf",
+            "reference_scf": reference_driver,
         },
     )

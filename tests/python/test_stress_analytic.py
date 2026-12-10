@@ -533,10 +533,17 @@ def _reference_stub(**overrides):
     return stub
 
 
-def test_state_adapter_rejects_spin_polarised():
-    """范围门：``nspin=2`` 未验收 ⇒ 显式 NotImplementedError（非静默错值）。"""
-    with pytest.raises(NotImplementedError, match="nspin=1"):
-        stress_state_from_reference(None, _reference_stub(rho_spin=[np.zeros(2)]))
+def test_state_adapter_spin_needs_captured_wavefunctions():
+    """自旋/GGA 的 state 必须由参考 SCF 提供球内波函数：缺则显式报错（不静默造半成品）。
+
+    范围门从 wave-7/18a 的「单物种」、wave-7/18e 的「``nspin=1``」逐次收窄后已全部拆除：
+    自旋/GGA 的取数面不在驻留视图上（``reference_scf`` 仍限 ``nspin=1`` / ``lda_pz``），
+    故适配器转调 :func:`adm.scf.stress_run_scf.stress_state_from_result`，并在缺
+    ``wavefunctions`` 时给出指路报错。正向覆盖见 ``tests/python/test_stress_spin_gga.py``。
+    """
+    with pytest.raises(ValueError, match="wavefunctions"):
+        stress_state_from_reference(
+            None, _reference_stub(rho_spin=[np.zeros(2)]), use_nlcc=False)
 
 
 # 多物种的范围门已按 wave-7/18a 移除（适配器改为输出 ``species`` + ``species_index``）：

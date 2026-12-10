@@ -5,13 +5,13 @@ C++ 解析应力核（``include/adm/scf/stress.h`` 的七项 free function + ``c
 driver 层，ADR-0015/0019 分层——C++ ``calc_stress_total`` 只是 thin accumulator，不做 k 循环），
 供 SCF 编排驱动（agent 一轮一轮）取用，也是 :mod:`adm.validation` 应力 FD harness 的解析侧。
 
-**范围**：``nspin=1`` + LDA（``lda_pz``）+ NCPP。**任意物种数**：局域 ④ / KB 非局域 ⑤ /
-NLCC ⑦ 三项对逐物种势线性，故由驱动层逐物种调同一批分项核再累加
+**范围**：``nspin ∈ {1, 2}``（自旋为共线 LSDA/PBE）+ ``xc ∈ {lda_pz, pbe}`` + NCPP。**任意物种数**：
+局域 ④ / KB 非局域 ⑤ / NLCC ⑦ 三项对逐物种势线性，故由驱动层逐物种调同一批分项核再累加
 （:mod:`adm.scf.stress_multispecies`，kernel 零改，ADR-0033 决策3 的同一模式）；其余四项只依赖
-总密度或逐原子电荷，天然多物种安全。自旋/GGA 未接（自旋驻留环与 GGA 梯度项另立卡；
-缺口审计见 ``docs/tasks/wave-5`` 16c-4a）。C++ 侧 ``stress.h`` 的 binding staging 仍是单物种形状
-（``docs/tasks/backlog/BL-stress-multispecies.md``），**与本文 Python 参考层的多物种能力无关**。
-NLCC 项按 BL report 口径**标实验性**（隔壁自述未测且缺 G = 0 项）。
+总密度或逐原子电荷，天然多物种安全。**自旋/GGA 的 XC 项**（per-channel 对角 + GGA 通量）在
+:mod:`adm.scf.stress_xc_spin`——它与物种循环无共享状态，故与多物种是**直积**组合（wave-7/18e）。
+NLCC 项按 BL report 口径**标实验性**（隔壁自述未测且缺 G = 0 项）。C++ 侧的 binding staging
+（自旋/GGA 接线）归 wave-7/18f。
 
 物理契约（照 C++ 验收约定，**不照抄 report 公式**——report 曾三次出错，均靠 FD 钉死纠正）：
 
@@ -447,6 +447,9 @@ class StressAnalytic:
 
     每项独立算出（可逐项对 FD/golden 钉死）；``total`` 是七项之和——k 循环与 k 权重已在
     :func:`calc_stress_analytic` 里做过一次，本容器不加任何数值。
+
+    ``xc_flux`` 是 XC 项里的 **GGA 通量部分**（``xc`` 已含它；LDA 时零矩阵），只为逐项诊断
+    与 TrapPinning 保留，**不在** :data:`TERM_NAMES` 里（七项加和顺序是 C++ 契约，不扩项）。
     """
 
     kinetic: np.ndarray
@@ -457,6 +460,7 @@ class StressAnalytic:
     ewald: np.ndarray
     nlcc: np.ndarray
     volume: float
+    xc_flux: np.ndarray | None = None
 
     @property
     def total(self):
@@ -554,7 +558,8 @@ def _structure_factor(state, g_cart):
 
 
 def calc_stress_analytic(state: Mapping[str, Any]) -> StressAnalytic:
-    """七项解析应力总装（``nspin=1`` / LDA / NCPP，任意物种数；Hartree/Bohr³，拉伸为正）。
+    """七项解析应力总装（``nspin ∈ {1, 2}`` / ``xc ∈ {lda_pz, pbe}`` / NCPP，任意物种数；
+    Hartree/Bohr³，拉伸为正）。
 
     ``state`` 是普通 mapping（纯 numpy 入参；生产路径见 :func:`stress_state_from_reference`）。
     **可选键缺失即跳过对应项并留零矩阵**（单项对照可只喂该项输入，见各键后缀）：
@@ -573,6 +578,13 @@ def calc_stress_analytic(state: Mapping[str, Any]) -> StressAnalytic:
     - ``rho_g``：``(ng,)`` 复价密度 ``ρ(G) = (1/Ω)∫ρe^{−iGr}``（球序同 ``g_cart``）；缺省由
       ``rho_grid`` 经 FFT 得 [②④]。
     - ``rho_grid``：``(npt,)`` 实空间价密度（Bohr⁻³，C-order 展平 FFT 网格）[③]。
+    - ``xc``：``"lda_pz"``（缺省）或 ``"pbe"``；后者让 ③ 走 GGA（对角 + 通量）[③]。
+    - ``rho_spin_grid``：``(npt, nspin)`` 逐通道价密度（``nspin=2`` 共线自旋）[③]；给出即走
+      自旋 per-channel 对角项（物种无关）。
+    - ``xc_energy`` / ``rho_vxc_integral``：参考 SCF 的 ``E_xc`` 与 ``Σ_s∫v_xc^s·ρ_s``（Hartree）；
+      给出即**直接用**（与 run_scf 能量项同源），缺则由同一批势核从密度现算 [③]。
+    - ``grid_g_cart`` / ``grid_shape``：**全网格**倒格矢与 FFT 形状（GGA 通量场的谱梯度入参；
+      与球内 ``g_cart`` 不同）[③]。
     - ``rho_core_grid``：``(npt,)`` NLCC 芯密度（**体**密度 Bohr⁻³，只进 XC 与 ⑦）。
     - ``structure_factor``：``(ng,)`` 单位权重 ``S(G)``；缺省由 ``positions`` 算 [④⑦]。
     - ``vxc_g``：``(ng,)`` ``v_xc(G)`` [⑦]；缺省由 ``ρ_total`` 的 PZ 势 FFT 得。
@@ -605,12 +617,19 @@ def calc_stress_analytic(state: Mapping[str, Any]) -> StressAnalytic:
     rho_g = _density_in_g(state, g_cart, cutoff) if has_density else None
 
     terms = {name: np.zeros((3, 3)) for name in TERM_NAMES}
+    xc_flux = np.zeros((3, 3))
     terms["kinetic"] = calc_stress_kinetic_analytic(k_states, volume)
     if rho_g is not None:
         terms["hartree"] = calc_stress_hartree_analytic(rho_g, g_cart, volume)
     if "rho_grid" in state:
-        terms["xc"] = calc_stress_xc_analytic(
-            state["rho_grid"], volume, state.get("rho_core_grid"))
+        if state.get("xc", "lda_pz") != "lda_pz" or state.get("rho_spin_grid") is not None:
+            # ③ 自旋/GGA：对角（per-channel）+ GGA 通量，核与组装见 stress_xc_spin。
+            from .stress_xc_spin import calc_stress_xc_terms
+
+            terms["xc"], xc_flux = calc_stress_xc_terms(state, volume)
+        else:
+            terms["xc"] = calc_stress_xc_analytic(
+                state["rho_grid"], volume, state.get("rho_core_grid"))
     if "species" in state:
         # 多物种：④⑤⑦ 由驱动层逐物种调同一批分项核再累加（kernel 零改，见 stress_multispecies）。
         from .stress_multispecies import calc_stress_species_terms
@@ -656,7 +675,7 @@ def calc_stress_analytic(state: Mapping[str, Any]) -> StressAnalytic:
         energy = calc_stress_nlcc_core_energy(g_cart, vxc_g, structure_factor, core)
         terms["nlcc"] = calc_stress_nlcc_analytic(
             g_cart, vxc_g, structure_factor, core, energy, volume)
-    return StressAnalytic(volume=volume, **terms)
+    return StressAnalytic(volume=volume, xc_flux=xc_flux, **terms)
 
 
 def stress_state_from_reference(session, reference, *, use_nlcc=None, rho_core_grid=None) -> dict:
@@ -684,16 +703,21 @@ def stress_state_from_reference(session, reference, *, use_nlcc=None, rho_core_g
         ``species_index``，其余键（``cell``/``positions``/``charges``/``rho_g``/``rho_grid``/
         ``k_states``…）两种口径相同。
 
+    **自旋 / GGA**（``rho_spin`` 非 None 或 ``xc != lda_pz``）：驻留视图仍限 ``nspin=1`` /
+    ``lda_pz``（``reference_scf`` 的边界），自旋波函数与逐通道密度不在 Session 视图上，故本函数
+    **转调** :func:`adm.scf.stress_run_scf.stress_state_from_result`（同一 ``state`` 契约，参考侧
+    改由 ``run_scf`` + :func:`adm.scf.stress_run_scf.reference_scf_with_wfc` 捕获的球内波函数
+    提供，键 ``reference["wavefunctions"]``）。两条路径的 ④⑤⑦ 表与 ``state`` 键集合同源。
+
     Raises
-        NotImplementedError: 自旋（``rho_spin`` 非 None）/ ``use_nlcc`` 与芯密度不自洽。
+        NotImplementedError: ``use_nlcc`` 与芯密度不自洽。
+        ValueError: 自旋/GGA 参考态缺 ``wavefunctions``（无法凭空造出逐通道波函数）。
     """
     from adm.io import read_upf
     from adm.session._layout import density_g_rows, density_rows
 
     from .stress_multispecies import flat_species_tables, species_tables_list
 
-    if reference.get("rho_spin") is not None:
-        raise NotImplementedError("解析应力只实现 nspin=1（自旋应力核另立卡，ADR-0032 后续）")
     config = reference["config"]
     pseudopotentials = [read_upf(path) for path in config["pp_paths"]]
     if use_nlcc and rho_core_grid is None:
@@ -705,6 +729,16 @@ def stress_state_from_reference(session, reference, *, use_nlcc=None, rho_core_g
         raise NotImplementedError(
             "赝势带 PP_NLCC：请显式声明参考 SCF 的 NLCC 口径（use_nlcc=False，或 "
             "use_nlcc=True + rho_core_grid），本适配器不猜 SCF 的 XC 输入密度")
+    if reference.get("rho_spin") is not None or str(config.get("xc", "lda_pz")) != "lda_pz":
+        from .stress_run_scf import stress_state_from_result
+
+        if reference.get("wavefunctions") is None:
+            raise ValueError(
+                "自旋/GGA 参考态需要球内波函数：请用 "
+                "adm.scf.stress_run_scf.reference_scf_with_wfc 跑参考 SCF（它把捕获的波函数放进 "
+                "result['wavefunctions']）——reference_scf 的驻留视图仍限 nspin=1 / lda_pz")
+        return stress_state_from_result(
+            reference, reference["wavefunctions"], use_nlcc=bool(use_nlcc))
     #: 视图的 ``lattice``/``positions`` 在 C++ 侧是展平行主序（docstring 写 ``(3, 3)``），
     #: 读侧统一 reshape——两种形状都能吃，不赌某条 backend 的具体展平约定。
     cell = np.asarray(session.lattice(), dtype=np.float64).reshape(3, 3)
