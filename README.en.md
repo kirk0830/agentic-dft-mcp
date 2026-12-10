@@ -221,9 +221,10 @@ Tool descriptions are **generated** from primitive docstrings + affordance ratio
 
 ## 4. This is an early version
 
-**Covered** (the SCF loop of PW-KS-DFT): `nspin=1` closed shell / LDA-PZ / norm-conserving
-pseudopotentials (NCPP, with NLCC as XC input) / no symmetry reduction; units are Bohr and Hartree
-throughout (energy Hartree, forces Hartree/Bohr, stress Hartree/Bohr³).
+**Covered** (the SCF loop of PW-KS-DFT): `nspin ∈ {1,2}` (collinear spin) / LDA-PZ and PBE /
+norm-conserving pseudopotentials (NCPP, with NLCC as XC input) / **any number of species** /
+no symmetry reduction; units are Bohr and Hartree throughout (energy Hartree, forces Hartree/Bohr,
+stress Hartree/Bohr³).
 
 **v0.1.0 release-gate measurements** (2026-12-10, `adm-gpu` + `adm-py`):
 
@@ -235,11 +236,17 @@ throughout (energy Hartree, forces Hartree/Bohr, stress Hartree/Bohr³).
 | `calc_stress` through MCP vs the FD harness | Diagonal components differ from the full-SCF energy-strain derivative by ~4e-9 Hartree/Bohr³ (tolerance 1e-3) |
 | `pip install -e .` + entry-point stdio handshake | `tools/list`: 45 names verbatim identical to the registry; `server_info = adm-scf/0.1.0` |
 
+**Stress-completeness measurements** (wave-7, 2026-12-11): analytic stress covers
+**multi-species × collinear spin × GGA**, verified through MCP on all three tracks
+(threads/GPU/MPI) — reference leg 15/15 within 1e-12; full-SCF energy-strain finite-difference leg:
+multi-species LDA 9.0e-5 / spin LDA 1.2e-10 / GGA 3.1e-7 / spin GGA 3.1e-7 Hartree/Bohr³
+(tolerance 1e-3). The multi-species × GGA FD cell is noted as missing, limited by a single PBE
+pseudopotential dataset (a state-level two-species representation already covers orthogonality).
+
 **Later versions**: code-structure consolidation (this repository is still in the
 early stage of a from-scratch rewrite; interfaces settle before implementations), high-performance
 engineering (GPU k-point stream parallelism, profiling-driven optimization, worker hard-crash
-semantics), erf smooth cutoff, symmetrization (`symmetrize_rho_g`), and stress coverage for
-multi-species / spin / GGA.
+semantics), erf smooth cutoff, and symmetrization (`symmetrize_rho_g`).
 
 The complete changelog lives in [`CHANGELOG.md`](CHANGELOG.md); this document promises only what
 has actually been run.

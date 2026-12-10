@@ -192,8 +192,9 @@ PYTHONPATH=python ~/data/micromamba/envs/adm-gpu/bin/python -m adm.mcp stdio    
 
 ## 4. 这是早期版本
 
-**已覆盖**（PW-KS-DFT 的 SCF 闭环）：`nspin=1` 闭壳层 / LDA-PZ / 模守恒赝势（NCPP，含 NLCC 的 XC
-输入）/ 无对称约化；单位一律 Bohr 与 Hartree（能量 Hartree、力 Hartree/Bohr、应力 Hartree/Bohr³）。
+**已覆盖**（PW-KS-DFT 的 SCF 闭环）：`nspin ∈ {1,2}`（共线自旋）/ LDA-PZ 与 PBE / 模守恒赝势
+（NCPP，含 NLCC 的 XC 输入）/ **任意物种数** / 无对称约化；单位一律 Bohr 与 Hartree（能量 Hartree、
+力 Hartree/Bohr、应力 Hartree/Bohr³）。
 
 **v0.1.0 发布门实测**（2026-12-10，`adm-gpu` + `adm-py`）：
 
@@ -205,9 +206,14 @@ PYTHONPATH=python ~/data/micromamba/envs/adm-gpu/bin/python -m adm.mcp stdio    
 | `calc_stress` 经 MCP 对 FD harness | 对角分量与全 SCF 能量应变导数差 ~4e-9 Hartree/Bohr³（容差 1e-3） |
 | `pip install -e .` + 入口 stdio 握手 | `tools/list` 45 个名字与注册表逐字相同，`server_info = adm-scf/0.1.0` |
 
+**应力完整性实测**（wave-7，2026-12-11）：解析应力覆盖**多物种 × 共线自旋 × GGA**，经 MCP 三轨
+（threads/GPU/MPI）收官矩阵——对 Python 参考腿 15/15 ≤1e-12；对全 SCF 应变有限差分腿：
+多物种 LDA 9.0e-5 / 自旋 LDA 1.2e-10 / GGA 3.1e-7 / 自旋 GGA 3.1e-7 Hartree/Bohr³（容差 1e-3）。
+多物种×GGA 的 FD 对照格受限于单份 PBE 赝势数据而缺格注明（状态级两物种表示已覆盖正交性）。
+
 **之后的版本**：代码结构整理（本仓库仍在从零重写的早期阶段，接口先于实现收口）、高性能工程
 （GPU k 点 stream 并行、profiling 驱动的优化、worker 硬崩溃语义）、erf 平滑截断、对称化
-（`symmetrize_rho_g`）、多物种／自旋／GGA 的应力覆盖。
+（`symmetrize_rho_g`）。
 
 完整的变更记录以 [`CHANGELOG.md`](CHANGELOG.md) 为准；本文只承诺已经跑通的东西。
 

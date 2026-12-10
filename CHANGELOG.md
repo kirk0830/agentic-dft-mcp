@@ -1,7 +1,30 @@
 # 变更记录（CHANGELOG）
 
 格式：`## [版本] - YYYY-MM-DD`；只记**对外可见**的变化（产品入口 / tool 面 / 物理能力 / 环境前置）。
-内部重构与卡级细节在 `docs/tasks/` 与 `docs/adr/`，不在此重复。
+内部重构与卡级细节在 `.qoder/docs/tasks/` 与 `.qoder/docs/adr/`（本地私有，ADR-0044），不在此重复。
+
+## [未发布]
+
+### 新增
+
+- **应力完整性（wave-7，2026-12-11）**：解析应力支持**任意物种数**（局域/KB 非局域/NLCC 三项
+  驱动层逐物种调核累加，C++ 分项核公式零改）× **共线自旋**（`nspin=2`）× **GGA（PBE）**；
+  驻留参考环与 MCP skill `run_scf_to_convergence` 同步解锁；`calc_stress` 增 `stress_state` /
+  `species_index` 入参（自旋/GGA 取数面经句柄图）。三轨（threads/GPU/MPI）原语面同形。
+- **收官矩阵经 MCP 三轨实测**：对 Python 参考腿 15/15 ≤1e-12；对全 SCF 应变 FD 腿
+  多物种 LDA 9.0e-5 / 自旋 LDA 1.2e-10 / GGA 3.1e-7 / 自旋 GGA 3.1e-7 Hartree/Bohr³（容差 1e-3 未放宽）。
+
+### 变更
+
+- **内部工作记录私有化（ADR-0044，用户裁决）**：`docs/` 整体移入 `.qoder/docs/`（不入 git），
+  并从全部历史抹除（历史重写 + main/tag 强更，一次性例外）；公开例外：英文 README 移根目录
+  `README.en.md`、命名 lint 注册表移 `tools/naming/`。旧 commit SHA 以本地备份镜像考古。
+
+### 已知边界
+
+- 多物种×GGA 的 FD 对照受限于单份 PBE 赝势数据（状态级两物种表示覆盖正交性；异元素数据待补）。
+- 应力 FD 闭环用立方胞（非局域核 Voigt 上三角口径，对称填充统一为 follow-up）。
+- 自旋+smearing 的 ζ=0 绝缘体边界偏差在查（BL-stress-spin-smear-fd；开壳层 H+Si 自旋+smearing 已闭合 4.4e-6）。
 
 ## [0.1.0] - 2026-12-10
 
