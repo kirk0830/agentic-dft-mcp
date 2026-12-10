@@ -72,8 +72,8 @@ def test_sic_flat_angular_covers_all_projector_columns() -> None:
     try:
         cell = diamond_cell(SIC_LATTICE_ANGSTROM) * BOHR_PER_ANGSTROM
         session.setup(cell.ravel(), SIC_CUTOFF_HARTREE, np.zeros((1, 3), dtype=np.float64))
-        session.prepare_eigensolve(4, 2)
-        session.prepare_kb(flat, 1)
+        session.allocate_eigensolve(4, 2)
+        session.allocate_kb(flat, 1)
         assert session.kb_rank == expected_rank
     finally:
         session.clean()
@@ -91,8 +91,8 @@ def test_h_single_atom_multiprojector_kb_rank() -> None:
     try:
         cell = np.eye(3) * H_CELL_ANGSTROM * BOHR_PER_ANGSTROM
         session.setup(cell.ravel(), H_CUTOFF_HARTREE, np.zeros((1, 3), dtype=np.float64))
-        session.prepare_eigensolve(2, 2)
-        session.prepare_kb(flat, 1)
+        session.allocate_eigensolve(2, 2)
+        session.allocate_kb(flat, 1)
         assert session.kb_rank == expected_rank
     finally:
         session.clean()

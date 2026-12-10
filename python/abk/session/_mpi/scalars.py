@@ -1,7 +1,7 @@
 """``MpiSession`` 的标量/对象访问器（M3b 卡「标量访问器 → FETCH_METADATA 缓存」段）。
 
 本模块是 ``MpiSession`` 的 mixin：**不持状态、不加数值**，只把 ``FETCH_METADATA`` 快照与客户端
-复算的布局表翻成 threads 轨同名的标量/对象属性。缓存失效（setup / prepare_* / clean）由
+复算的布局表翻成 threads 轨同名的标量/对象属性。缓存失效（setup / allocate_* / clean）由
 :class:`abk.session._mpi.session.MpiSession` 的 ``_invalidate`` 统一负责。
 
 **口径（ADR-0041 D7「MPI 口径 = 全局等价量」）**：``nplane_local`` / ``ng_local_density`` 在
@@ -73,7 +73,7 @@ class ScalarAccessors:
 
     @property
     def kb_rank(self) -> int:
-        """KB 列秩（客户端由 ``prepare_kb`` 入参推出：``natom·Σ_l channel_l·(2l+1)``）。"""
+        """KB 列秩（客户端由 ``allocate_kb`` 入参推出：``natom·Σ_l channel_l·(2l+1)``）。"""
         return int(self._kb_rank)
 
     @property
@@ -120,7 +120,7 @@ class ScalarAccessors:
 
     @property
     def forces_cutoff_rho_hartree(self) -> float:
-        """``prepare_forces`` 的电荷密度截断（客户端缓存；wire 没有该项）。"""
+        """``allocate_forces`` 的电荷密度截断（客户端缓存；wire 没有该项）。"""
         return float(self._forces_cutoff)
 
 

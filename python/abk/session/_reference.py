@@ -3,13 +3,13 @@
 本模块镜像 :func:`abk.scf.run_scf.run_scf` 的控制流（nspin=1 / LDA-PZ / 无对称），把
 ``abk.session`` 已逐个暴露的原语按同一顺序串起来，供常规快跑与对 oracle 的容差对照：:
 
-    setup → prepare_* → fill_initial_rho
-    [每代：fill_potential → potential_grid → solve_warm(逐 k) → calc_occupation_resident
-           → accumulate_rho → assemble_energy → calc_drho → check_convergence → mix_step]
+    setup → allocate_* → init_rho_from_atomic
+    [每代：calc_vh_vloc_vxc → potential_grid → solve_warm(逐 k) → calc_occupation
+           → accumulate_rho → calc_energy → calc_drho → check_rho_e_conv → mix_rho]
     → fill_forces_staging 期已备的 D-staging → Session.forces
 
 **它不是产品入口、不是隐藏 monolith**（ADR-0039:126）：原语始终逐个可见（``eigensolve`` /
-``hpsi`` / ``rayleigh_ritz`` / ``fill_*`` / ``calc_*`` / ``mix_step`` / ``solve_warm``…），agent 可
+``hpsi`` / ``rayleigh_ritz`` / ``init_*`` / ``set_*`` / ``calc_*`` / ``mix_rho`` / ``solve_warm``…），agent 可
 完全绕过本模块逐轮自己编排（见 ``docs/design/agent-scf-orchestration.md``）。本模块只做"串步骤"：
 数值一律复用 ``abk.scf`` 既有实现与 T5a 填充/归约原语（ADR-0019 戒重复），禁 fusion、禁 ng×ng。
 
@@ -45,14 +45,14 @@ from abk.scf.run_scf._setup import (
 from ._layout import density_rows, gather_rows, mesh_point_count
 from ._reduce import (
     accumulate_rho,
-    assemble_energy,
+    calc_energy,
     calc_drho,
-    calc_occupation_resident,
-    check_convergence,
-    mix_step,
+    calc_occupation,
+    check_rho_e_conv,
+    mix_rho,
 )
-from ._staging import fill_band_cache, fill_forces_staging, fill_initial_rho, fill_potential
-from ._warmstart import seed_initial_guess, solve_warm
+from ._staging import init_gplusk_ekin_kb, fill_forces_staging, init_rho_from_atomic, calc_vh_vloc_vxc
+from ._warmstart import init_wfc, solve_warm
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -86,9 +86,9 @@ def _angular_by_species(species: Sequence[dict]) -> list[NDArray[np.int32]]:
 
 
 def _flat_angular(angular_by_species: Sequence[NDArray[np.int32]], species_index) -> NDArray[np.int32]:
-    """逐**原子**投影子角动量平铺（``natom=1`` 喂 ``prepare_kb`` 得到全系统 KB 列秩）。
+    """逐**原子**投影子角动量平铺（``natom=1`` 喂 ``allocate_kb`` 得到全系统 KB 列秩）。
 
-    ``prepare_kb`` 的秩 = ``natom · Σ_l channel_l·(2l+1)``；多物种的逐原子投影子数可以不同
+    ``allocate_kb`` 的秩 = ``natom · Σ_l channel_l·(2l+1)``；多物种的逐原子投影子数可以不同
     （Si: 1+3、C: 2+6），故把每个原子的角动量串起来、``natom`` 取 1，秩恰是全部列数和。
     """
     index = np.asarray(species_index)
@@ -142,11 +142,11 @@ def _stage(
     )
     _check_number_of_bands(band_count, spheres, number_of_occupied, kpoints)
 
-    session.prepare_eigensolve(band_count, expansion_factor)
-    session.prepare_kb(_flat_angular(angular_by_species, species_index), 1)
-    session.prepare_rho()
-    session.prepare_potential()
-    session.prepare_forces(
+    session.allocate_eigensolve(band_count, expansion_factor)
+    session.allocate_kb(_flat_angular(angular_by_species, species_index), 1)
+    session.allocate_rho()
+    session.allocate_potential()
+    session.allocate_forces(
         positions.shape[0],
         angular_by_species,
         [int(pseudopotential["mesh"]["r"].size) for pseudopotential in species],
@@ -155,12 +155,12 @@ def _stage(
         cutoff_rho_hartree,
     )
     fill_forces_staging(session, species, species_index, positions)
-    fill_band_cache(session, species, species_index, positions, kpoints["k_cart"])
+    init_gplusk_ekin_kb(session, species, species_index, positions, kpoints["k_cart"])
     has_core = use_nlcc and any(pseudopotential["nlcc"] is not None for pseudopotential in species)
     rho_core_grid = np.zeros(mesh_point_count(session)) if has_core else None
-    fill_initial_rho(session, species, species_index, positions, rho_core_grid)
+    init_rho_from_atomic(session, species, species_index, positions, rho_core_grid)
     for ik in range(int(session.nk)):
-        seed_initial_guess(session, ik, band_count)
+        init_wfc(session, ik, band_count)
     return {
         "pws": pws,
         "kpoints": kpoints,
@@ -202,7 +202,7 @@ def _run_generation(
     rho_total = (
         np.asarray(rho_grid) if rho_core_grid is None else np.asarray(rho_grid) + rho_core_grid
     )
-    fill_potential(session, rho_grid, species, species_index, positions, rho_core_grid)
+    calc_vh_vloc_vxc(session, rho_grid, species, species_index, positions, rho_core_grid)
     session.potential_grid()
     evals_all = [
         solve_warm(
@@ -215,7 +215,7 @@ def _run_generation(
         )[0]
         for ik in range(int(session.nk))
     ]
-    occupations, number_of_bands, fermi_energy, entropy = calc_occupation_resident(
+    occupations, number_of_bands, fermi_energy, entropy = calc_occupation(
         session,
         staged["kweights"],
         staged["number_of_electrons"],
@@ -224,7 +224,7 @@ def _run_generation(
         staged["smearing_method"],
     )
     rho_new = accumulate_rho(session, occupations, staged["kweights"])
-    terms = assemble_energy(
+    terms = calc_energy(
         session,
         occupations,
         staged["kweights"],
@@ -298,7 +298,7 @@ def reference_scf(
     Args
         session: 调用方持有的 :class:`abk.session.Session`（backend 透传：threads 与 M3b 的 mpi
             同一原语面，本函数不感知差异——它只调 transport-agnostic 原语与 ``push_*`` 写点）。
-            本函数自行 ``setup`` + ``prepare_*`` 并消耗它；生命周期仍归调用方，``clean()`` 不由
+            本函数自行 ``setup`` + ``allocate_*`` 并消耗它；生命周期仍归调用方，``clean()`` 不由
             本函数调用。
         config: :func:`abk.scf.input.prepare_input` 的归一化输出（Bohr / Hartree）。赝势路径由
             ``config["pp_paths"]`` 逐物种读入。
@@ -343,13 +343,13 @@ def reference_scf(
         drho_history.append(generation["drho"])
         energy_history.append(generation["terms"]["energy"])
         free_energy = generation["terms"]["free_energy"]
-        converged = check_convergence(
+        converged = check_rho_e_conv(
             generation["drho"], free_energy, previous_free_energy, tol_drho, tol_energy
         )
         previous_free_energy = free_energy
         if converged:
             break
-        rho_grid, history = mix_step(
+        rho_grid, history = mix_rho(
             generation["rho_new"], rho_grid, history, mix_method, mix_alpha, history_size
         )
     forces = _calc_forces(session, staged, generation)

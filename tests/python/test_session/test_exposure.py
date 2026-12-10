@@ -50,11 +50,11 @@ def test_scalars_match_python_reference(si_basis, si_pseudopotential) -> None:
     assert session.setup_done is True
     assert session.eigensolve_ready is False
 
-    session.prepare_eigensolve(SI_NBAND, SI_EXPANSION)
-    session.prepare_kb(SI_ANGULAR, 2)
-    session.prepare_rho()
-    session.prepare_potential()
-    session.prepare_forces(
+    session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
+    session.allocate_kb(SI_ANGULAR, 2)
+    session.allocate_rho()
+    session.allocate_potential()
+    session.allocate_forces(
         2,
         [np.array([0, 1], dtype=np.int32)],
         [int(si_pseudopotential["mesh"]["r"].size)],
@@ -101,7 +101,7 @@ def test_guards_before_setup() -> None:
     with pytest.raises(RuntimeError):
         session.map_wave(0)
     with pytest.raises(RuntimeError):
-        session.prepare_rho()
+        session.allocate_rho()
     with pytest.raises(RuntimeError):
         session.wfc(0)
     with pytest.raises(RuntimeError):
@@ -120,21 +120,21 @@ def test_guards_on_setup_arguments() -> None:
         session.setup(SI_CELL_BOHR.ravel(), SI_CUTOFF_HARTREE, np.zeros((0, 3)))
 
 
-def test_guards_on_prepare_arguments() -> None:
+def test_guards_on_allocate_arguments() -> None:
     session = make_session()
     with pytest.raises(ValueError):
-        session.prepare_eigensolve(0, SI_EXPANSION)
+        session.allocate_eigensolve(0, SI_EXPANSION)
     with pytest.raises(ValueError):
-        session.prepare_eigensolve(SI_NBAND, 1)
+        session.allocate_eigensolve(SI_NBAND, 1)
     with pytest.raises(TypeError):
-        session.prepare_kb(np.array([0, 1], dtype=np.int64), 2)
+        session.allocate_kb(np.array([0, 1], dtype=np.int64), 2)
     with pytest.raises(TypeError):
-        session.prepare_kb([0, 1], 2)
-    session.prepare_kb(SI_ANGULAR, 2)
-    session.prepare_rho()
-    session.prepare_potential()
+        session.allocate_kb([0, 1], 2)
+    session.allocate_kb(SI_ANGULAR, 2)
+    session.allocate_rho()
+    session.allocate_potential()
     with pytest.raises(ValueError):
-        session.prepare_forces(
+        session.allocate_forces(
             2,
             [SI_ANGULAR],
             [4],
@@ -173,11 +173,11 @@ def test_guards_on_not_ready_primitives() -> None:
 
 def test_presence_zero_yields_empty_core_table(si_basis) -> None:
     session = make_session()
-    session.prepare_eigensolve(SI_NBAND, SI_EXPANSION)
-    session.prepare_kb(SI_ANGULAR, 2)
-    session.prepare_rho()
-    session.prepare_potential()
-    session.prepare_forces(
+    session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
+    session.allocate_kb(SI_ANGULAR, 2)
+    session.allocate_rho()
+    session.allocate_potential()
+    session.allocate_forces(
         2,
         [SI_ANGULAR],
         [4],
@@ -242,11 +242,11 @@ def test_guards_on_kernel_arguments(si_resident) -> None:
 
 def test_clean_closes_the_facade() -> None:
     session = make_session()
-    session.prepare_eigensolve(SI_NBAND, SI_EXPANSION)
+    session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
     session.clean()
     assert session.closed is True
     with pytest.raises(RuntimeError):
-        session.prepare_rho()
+        session.allocate_rho()
     with pytest.raises(RuntimeError):
         session.map_wave(0)
     with pytest.raises(RuntimeError):

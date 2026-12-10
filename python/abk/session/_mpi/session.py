@@ -9,7 +9,7 @@
 - 视图访问器 → ``FETCH_FIELD`` + 规范全序归并（``_mpi.layout``）的**快照**；每次调用都新取
   （无场数据缓存），``push_X`` 之后重取即为最新驻留态。
 - ``push_X`` → 逆置换 + ``PUSH_FIELD``（wire 无「可写远端视图」这回事，写必须是一次显式下发）。
-- 标量访问器 → ``FETCH_METADATA`` 缓存（setup / prepare_* / clean 失效）。
+- 标量访问器 → ``FETCH_METADATA`` 缓存（setup / allocate_* / clean 失效）。
 
 **实现拆分（ADR-0028 尺寸门）**：访问器段按 mixin 分文件，本模块只留核心 + 生命周期 + 热点原语
 + 内部 RPC 与读写原语：标量/对象访问器见 ``_mpi/scalars.py``，视图访问器见 ``_mpi/views.py``，
@@ -60,7 +60,7 @@ if TYPE_CHECKING:
 
     from numpy.typing import NDArray
 
-_CLOSED_MESSAGE = "Session 已 clean：驻留资源已释放，须重新 setup + prepare_* 后再用"
+_CLOSED_MESSAGE = "Session 已 clean：驻留资源已释放，须重新 setup + allocate_* 后再用"
 _CLOSED_PROCESS_MESSAGE = "server 已关闭（close）：须新建 Session"
 #: 缺省 rank 数（``Session(backend="mpi", n_ranks=...)`` 未给时读它，再缺省 1）。
 RANKS_ENV = "ABK_MPI_RANKS"
@@ -68,8 +68,8 @@ RANKS_ENV = "ABK_MPI_RANKS"
 class MpiSession(HotOps, ScalarAccessors, ObjectAccessors, ViewAccessors, WriteAccessors):
     """MPI 轨（RPC 计算服务器客户端）SCF 原语面。
 
-    典型顺序：构造（起 server + HELLO + INIT）→ setup → prepare_eigensolve / prepare_kb /
-    prepare_rho / prepare_potential / prepare_forces → 原语循环 → clean → close。
+    典型顺序：构造（起 server + HELLO + INIT）→ setup → allocate_eigensolve / allocate_kb /
+    allocate_rho / allocate_potential / allocate_forces → 原语循环 → clean → close。
 
     参数：
         n_ranks: server 的 rank 数（``mpirun -n P``；``None`` 时读 ``ABK_MPI_RANKS``，再缺省 1）。
@@ -170,11 +170,11 @@ class MpiSession(HotOps, ScalarAccessors, ObjectAccessors, ViewAccessors, WriteA
         self._geometry = None
         self._invalidate()
 
-    def prepare_eigensolve(self, nband: int, expansion_factor: int) -> None:
+    def allocate_eigensolve(self, nband: int, expansion_factor: int) -> None:
         self._open(ops.OP_PREPARE_EIGENSOLVE, [int(nband), int(expansion_factor)])
         self._invalidate()
 
-    def prepare_kb(self, angular_momenta: NDArray[np.int32], natom: int) -> None:
+    def allocate_kb(self, angular_momenta: NDArray[np.int32], natom: int) -> None:
         """KB 列秩 = ``natom · Σ_l channel_l·(2l+1)``（客户端缓存，wire 上没有该项）。"""
         momenta = np.ascontiguousarray(np.asarray(angular_momenta, dtype=np.int32).reshape(-1))
         self._open(ops.OP_PREPARE_KB, [momenta, int(natom)])
@@ -182,15 +182,15 @@ class MpiSession(HotOps, ScalarAccessors, ObjectAccessors, ViewAccessors, WriteA
         self._kb_rank = int(natom) * sum(count * (2 * momentum + 1) for momentum, count in channels.items())
         self._invalidate()
 
-    def prepare_rho(self) -> None:
+    def allocate_rho(self) -> None:
         self._open(ops.OP_PREPARE_RHO, [])
         self._invalidate()
 
-    def prepare_potential(self) -> None:
+    def allocate_potential(self) -> None:
         self._open(ops.OP_PREPARE_POTENTIAL, [])
         self._invalidate()
 
-    def prepare_forces(
+    def allocate_forces(
         self,
         natom: int,
         angular_by_species: Sequence[NDArray[np.int32]],
@@ -246,7 +246,7 @@ class MpiSession(HotOps, ScalarAccessors, ObjectAccessors, ViewAccessors, WriteA
         return self._geometry
 
     def _metadata(self) -> Metadata:
-        """FETCH_METADATA 快照（缓存；setup/prepare_*/clean 失效）。"""
+        """FETCH_METADATA 快照（缓存；setup/allocate_*/clean 失效）。"""
         if self._metadata_cache is None:
             metadata = fetch_metadata(self._call)
             metadata.check_rank_count(self._nranks)

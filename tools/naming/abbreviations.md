@@ -269,3 +269,17 @@ op 表），与已登记 `ops`（symmetry operations，只作 `symmetry_ops` 段
 同批**不登记、改全称/挪 PLAIN_SHORT_WORDS** 的段（批16/19/20 先例）：`wire`（改 `dtype_mismatch`）、
 `not`/`end`（改 `unready`/`match`）、`bytes` 复数形式不新增（`byte` 是完整英文词，入 `PLAIN_SHORT_WORDS`）；
 `exit`/`ping`/`try` 同样是完整英文词，入 `PLAIN_SHORT_WORDS` 而非注册表。
+
+## 批22（wave-5/16c-0 公开面改名：session 原语新名里的缩写）——implementor 依卡登记，待编排者验收
+卡 `docs/tasks/wave-5/16c-0-naming-docstring-refactor.md` 按 ADR-0042 D3 把 session 原语改成
+`init_gplusk_ekin_kb` / `init_kbproj_vloc_core_tables` 等名字，其中出现下列段。语义均唯一、互不碰撞
+（`ekin` 是动能**量**，`kbproj` 是 KB 投影**子表**，`gplusk` 是波矢**平移后的 G**，三者不同层）。
+
+| 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
+|---|---|---|---|---|
+| mp | Monkhorst-Pack | k 网格取样方案：`kmesh` 展开的**完整** MP 网格（`abk.scf.kpoints.enumerate_kpoints`，标准移位 `k_i=(2m−n−1)/(2n)`；不做对称约化，ADR-0008） | 已登记 | 批22：卡面登记项；当前只出现在文档/注释（标识符侧仍写 `kmesh`/`kpoints`），登记备后续命名合规 |
+| gbas | G basis | 倒空间（G）基组：某 k 球内平面波集合（`|G+k|²/2 ≤ cutoff`），即 `wfc`/`kinetic` 的列/行所在的基 | 已登记 | 批22：卡面登记项；当前仅文档术语，标识符侧用 `ng_w(ik)`/`sphere`/球内行序表述 |
+| vnn | nuclear-nuclear (ion-ion) potential energy | **离子-离子**静电能（Ewald 求和，Hartree）：`abk.scf.ewald.calc_ewald_energy` 的输出，`calc_energy` 的 `ewald_energy` 入参 | 已登记 | 批22：卡面登记项；内核函数名保持 `calc_ewald_energy`（既有名，不改），本缩写只用于文档/简称 |
+| ekin | kinetic energy | 动能：对角 `kinetic(ik) = |G+k|²/2`（Hartree，ħ²/2m=1），也是 Davidson 预条件器的输入 | 已登记 | 批22：出现在 `init_gplusk_ekin_kb`（公共原语名）；与已登记 `kinetic`（C++ buffer 名）同义不同形，逐字面区分是无量纲别名不碰撞 |
+| kbproj | Kleinman-Bylander projector | KB 非局域赝势投影子表：`β` 径向表 / `D_ij` 耦合 / 形状因子等逐物种 ragged 表 | 已登记 | 批22：出现在 `init_kbproj_vloc_core_tables`；与已登记 `kb`（可分离形式算符）配合：`kb` 指形式，`kbproj` 指逐物种投影子**表** |
+| gplusk | G + k | 平移波矢 `G+k`（Bohr⁻¹）：动能与 KB 投影子自变量的来源，`g_shifted(ik)` 视图即它 | 已登记 | 批22：出现在 `init_gplusk_ekin_kb`；强调它**不是** `G`（非 Γ 点下不同），故不简写为 `g` |

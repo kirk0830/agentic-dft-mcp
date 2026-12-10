@@ -17,21 +17,21 @@ from abk.scf import (
     calc_rho_from_core,
     calc_structure_factor,
     fft_g_to_grid,
-    mix_rho,
+    mix_rho as kernel_mix_rho,
 )
 from abk.session import (
     Session,
     accumulate_rho,
-    assemble_energy,
+    calc_energy,
     calc_drho,
-    calc_occupation_resident,
-    check_convergence,
+    calc_occupation,
+    check_rho_e_conv,
     density_rows,
-    fill_band_cache,
+    init_gplusk_ekin_kb,
     fill_forces_staging,
-    fill_potential,
+    calc_vh_vloc_vxc,
     gather_rows,
-    mix_step,
+    mix_rho,
 )
 from abk.session._layout import mesh_point_count
 from si_fixtures import (
@@ -73,11 +73,11 @@ def si_energy(si_pseudopotential, si_basis, si_scf):
     pseudopotential = si_pseudopotential
     session = Session()
     session.setup(SI_CELL_BOHR.ravel(), SI_CUTOFF_HARTREE, np.zeros((1, 3)))
-    session.prepare_eigensolve(SI_NBAND, SI_EXPANSION)
-    session.prepare_kb(SI_ANGULAR, 2)
-    session.prepare_rho()
-    session.prepare_potential()
-    session.prepare_forces(
+    session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
+    session.allocate_kb(SI_ANGULAR, 2)
+    session.allocate_rho()
+    session.allocate_potential()
+    session.allocate_forces(
         2,
         [SI_ANGULAR],
         [int(pseudopotential["mesh"]["r"].size)],
@@ -86,12 +86,12 @@ def si_energy(si_pseudopotential, si_basis, si_scf):
         SI_CUTOFF_RHO,
     )
     fill_forces_staging(session, [pseudopotential], SI_SPECIES_INDEX, SI_POSITIONS_BOHR)
-    fill_band_cache(
+    init_gplusk_ekin_kb(
         session, [pseudopotential], SI_SPECIES_INDEX, SI_POSITIONS_BOHR, np.zeros((1, 3))
     )
     rho_val = np.asarray(si_scf["rho_grid"], dtype=np.float64)
     core_full = _core_density(si_basis, pseudopotential, SI_POSITIONS_BOHR, session.volume)
-    fill_potential(
+    calc_vh_vloc_vxc(
         session, rho_val, [pseudopotential], SI_SPECIES_INDEX, SI_POSITIONS_BOHR, core_full
     )
     session.potential_grid()
@@ -106,7 +106,7 @@ def si_energy(si_pseudopotential, si_basis, si_scf):
     )
     assert bool(np.all(np.asarray(converged)))
 
-    occupations, number_of_bands, fermi_energy, entropy = calc_occupation_resident(
+    occupations, number_of_bands, fermi_energy, entropy = calc_occupation(
         session, SI_KWEIGHTS, float(si_scf["n_electrons"]), 0.0
     )
     ewald = calc_ewald_energy(
@@ -115,7 +115,7 @@ def si_energy(si_pseudopotential, si_basis, si_scf):
         np.full(2, float(pseudopotential["header"]["z_valence"])),
         SI_CUTOFF_RHO,
     )
-    energy = assemble_energy(
+    energy = calc_energy(
         session,
         occupations,
         SI_KWEIGHTS,
@@ -162,7 +162,7 @@ def test_total_and_free_energy_match_run_scf(si_energy) -> None:
 
 def test_energy_reads_resident_density_by_default(si_energy) -> None:
     session = si_energy["session"]
-    with_default = assemble_energy(
+    with_default = calc_energy(
         session,
         si_energy["occupations"],
         SI_KWEIGHTS,
@@ -176,7 +176,7 @@ def test_energy_reads_resident_density_by_default(si_energy) -> None:
 
 def test_xc_term_needs_total_density(si_energy) -> None:
     session = si_energy["session"]
-    without_core = assemble_energy(
+    without_core = calc_energy(
         session,
         si_energy["occupations"],
         SI_KWEIGHTS,
@@ -207,7 +207,7 @@ def test_occupation_smearing_branch_matches_kernel(si_energy) -> None:
     session = si_energy["session"]
     n_electrons = SMEARING_ELECTRONS
     sigma = 1e-3
-    occupations, counts, fermi_energy, entropy = calc_occupation_resident(
+    occupations, counts, fermi_energy, entropy = calc_occupation(
         session, SI_KWEIGHTS, n_electrons, sigma
     )
     spectrum = np.asarray(session.evals(0), dtype=np.float64)[np.newaxis, np.newaxis, :]
@@ -229,7 +229,7 @@ def test_occupation_pads_ragged_spectra(si_energy) -> None:
     kweights = np.array([0.5, 0.5])
     n_electrons = 6.0
     sigma = 5e-2
-    occupations, _counts, fermi_energy, entropy = calc_occupation_resident(
+    occupations, _counts, fermi_energy, entropy = calc_occupation(
         session, kweights, n_electrons, sigma, evals_by_k=evals_by_k
     )
     nbands = max(values.size for values in evals_by_k)
@@ -294,22 +294,22 @@ def test_calc_drho_matches_analytic_formula(si_energy) -> None:
     assert calc_drho(session, rho_new, rho_new, n_electrons) == 0.0
 
 
-def test_check_convergence_requires_both_criteria() -> None:
-    assert check_convergence(1e-9, 0.0, None, 1e-8, 1e-8) is False
-    assert check_convergence(1e-7, 1.0, 1.0, 1e-8, 1e-8) is False
-    assert check_convergence(1e-9, 1.0, 1.0 + 1e-6, 1e-8, 1e-8) is False
-    assert check_convergence(1e-9, 1.0, 1.0 + 1e-9, 1e-8, 1e-8) is True
+def test_check_rho_e_conv_requires_both_criteria() -> None:
+    assert check_rho_e_conv(1e-9, 0.0, None, 1e-8, 1e-8) is False
+    assert check_rho_e_conv(1e-7, 1.0, 1.0, 1e-8, 1e-8) is False
+    assert check_rho_e_conv(1e-9, 1.0, 1.0 + 1e-6, 1e-8, 1e-8) is False
+    assert check_rho_e_conv(1e-9, 1.0, 1.0 + 1e-9, 1e-8, 1e-8) is True
 
 
 # ---- 混合 --------------------------------------------------------------------------
 
 
-def test_mix_step_first_step_is_linear() -> None:
+def test_mix_rho_first_step_is_linear() -> None:
     rho_in = np.ones(11)
     rho_out = np.full(11, 2.0)
-    mixed, history = mix_step(rho_out, rho_in, [], alpha=0.4)
+    mixed, history = mix_rho(rho_out, rho_in, [], alpha=0.4)
     assert np.allclose(mixed, rho_in + 0.4 * (rho_out - rho_in), rtol=0.0, atol=1e-15)
-    assert np.allclose(mixed, mix_rho(rho_out, rho_in, [], method="pulay", alpha=0.4),
+    assert np.allclose(mixed, kernel_mix_rho(rho_out, rho_in, [], method="pulay", alpha=0.4),
                        rtol=0.0, atol=1e-15)
     assert len(history) == 1
     recorded_out, recorded_residual = history[0]
@@ -317,7 +317,7 @@ def test_mix_step_first_step_is_linear() -> None:
     assert np.allclose(recorded_residual, rho_out - rho_in, rtol=0.0, atol=0.0)
 
 
-def test_mix_step_history_is_caller_owned_and_capped() -> None:
+def test_mix_rho_history_is_caller_owned_and_capped() -> None:
     history = []
     rho_old = np.linspace(0.5, 1.5, 7)
     electrons = float(np.sum(rho_old))
@@ -325,7 +325,7 @@ def test_mix_step_history_is_caller_owned_and_capped() -> None:
         rho_new = rho_old + 0.1 * np.sin(step + np.arange(7))
         rho_new *= electrons / float(np.sum(rho_new))
         history_before = list(history)
-        mixed, history = mix_step(rho_new, rho_old, history, history_size=2)
+        mixed, history = mix_rho(rho_new, rho_old, history, history_size=2)
         assert history is not history_before
         assert len(history) <= 2
         assert len(history) == min(step + 1, 2)
@@ -333,6 +333,6 @@ def test_mix_step_history_is_caller_owned_and_capped() -> None:
         rho_old = mixed
 
 
-def test_mix_step_rejects_unknown_method() -> None:
+def test_mix_rho_rejects_unknown_method() -> None:
     with pytest.raises(ValueError):
-        mix_step(np.ones(3), np.zeros(3), [], method="damping")
+        mix_rho(np.ones(3), np.zeros(3), [], method="damping")

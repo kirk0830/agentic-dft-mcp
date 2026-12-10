@@ -1,7 +1,7 @@
 """07a 门 4：facade 第三分支、入口守卫语义与 device 驻留生命周期。
 
 本模块把 07a 修掉的**根本 bug** 钉成回归：``_open_workspace()`` 曾是「守卫后 ``return cupy``」，
-于是需要工作区的调用点（``prepare_*`` 的 ``allocate_*``、视图快照）拿到的是 cupy 模块而非
+于是需要工作区的调用点（``allocate_*``、视图快照）拿到的是 cupy 模块而非
 ``GpuWorkspace``；同一入口一旦兼作两种语义，任何只在一侧测过的路径都会在另一侧炸。修复后语义
 **唯一**：返回 :class:`GpuWorkspace`，需要 cupy 的调用点取 ``workspace.cupy``。
 
@@ -55,14 +55,14 @@ def test_open_workspace_returns_resident_workspace() -> None:
         assert workspace.cupy is cupy
 
 
-def test_prepare_after_setup_allocates_device_groups() -> None:
-    """setup 后 ``prepare_*`` 走 ``allocate_*``（首行 bug 的现行断言：拿到的是工作区不是模块）。"""
+def test_allocate_after_setup_allocates_device_groups() -> None:
+    """setup 后 ``allocate_*`` 走设备组分配（首行 bug 的现行断言：拿到的是工作区不是模块）。"""
     with gpu_session() as session:
         session.setup(*si_setup_args())
         baseline = _vram(session)
-        session.prepare_eigensolve(SI_NBAND, SI_EXPANSION)
-        session.prepare_rho()
-        session.prepare_potential()
+        session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
+        session.allocate_rho()
+        session.allocate_potential()
         assert _vram(session) > baseline
         assert session.eigensolve_ready is True
         assert session.rho_ready is True
@@ -82,20 +82,20 @@ def test_residency_stays_within_device_budget() -> None:
     limit_bytes = 256 * 2**20
     with gpu_session() as session:
         session.setup(*si_setup_args())
-        session.prepare_eigensolve(SI_NBAND, SI_EXPANSION)
-        session.prepare_rho()
-        session.prepare_potential()
+        session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
+        session.allocate_rho()
+        session.allocate_potential()
         residency = _vram(session)
         assert 0 < residency < limit_bytes, f"device 驻留 {residency} 字节超出预算上界 {limit_bytes}"
 
 
 #: 未 setup / 已 clean 时必须 ``RuntimeError`` 的入口（每项都是 ``_open_workspace`` 的调用点）。
 GUARDED_ENTRIES: dict[str, object] = {
-    "prepare_eigensolve": lambda session: session.prepare_eigensolve(SI_NBAND, SI_EXPANSION),
-    "prepare_kb": lambda session: session.prepare_kb(np.array([0], dtype=np.int32), 1),
-    "prepare_rho": lambda session: session.prepare_rho(),
-    "prepare_potential": lambda session: session.prepare_potential(),
-    "prepare_forces": lambda session: session.prepare_forces(
+    "allocate_eigensolve": lambda session: session.allocate_eigensolve(SI_NBAND, SI_EXPANSION),
+    "allocate_kb": lambda session: session.allocate_kb(np.array([0], dtype=np.int32), 1),
+    "allocate_rho": lambda session: session.allocate_rho(),
+    "allocate_potential": lambda session: session.allocate_potential(),
+    "allocate_forces": lambda session: session.allocate_forces(
         1, [np.array([0], dtype=np.int32)], [16], np.zeros(1, dtype=np.uint8), np.zeros(1, np.int32), 5.0
     ),
     "eigensolve": lambda session: session.eigensolve(0, SI_NBAND, 1e-8, 10, SI_EXPANSION, 20),
@@ -134,9 +134,9 @@ def test_guarded_entries_raise_after_clean(entry: str) -> None:
     """``clean()`` 后同样一律 ``RuntimeError``（已释放的 device 缓冲不得再被碰）。"""
     with gpu_session() as session:
         session.setup(*si_setup_args())
-        session.prepare_eigensolve(SI_NBAND, SI_EXPANSION)
-        session.prepare_rho()
-        session.prepare_potential()
+        session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
+        session.allocate_rho()
+        session.allocate_potential()
         session.clean()
         assert session.closed is True
         assert _vram(session) == 0

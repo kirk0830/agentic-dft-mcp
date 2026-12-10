@@ -24,7 +24,7 @@ from si_fixtures import (
     density_g_rows,
     density_rows,
     ewald_alpha,
-    fill_band_cache,
+    init_gplusk_ekin_kb,
     fill_forces_staging,
     gather_rows,
     hpsi_reference,
@@ -48,11 +48,11 @@ from abk.scf import (
 def staged(si_pseudopotential, si_basis):
     """全驻留：setup + 四组 prepare + cache 填 + eigensolve + 三势 + hpsi + RR + forces 参考。"""
     session = make_session()
-    session.prepare_eigensolve(SI_NBAND, SI_EXPANSION)
-    session.prepare_kb(SI_ANGULAR, 2)
-    session.prepare_rho()
-    session.prepare_potential()
-    session.prepare_forces(
+    session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
+    session.allocate_kb(SI_ANGULAR, 2)
+    session.allocate_rho()
+    session.allocate_potential()
+    session.allocate_forces(
         2,
         [np.array([0, 1], dtype=np.int32)],
         [int(si_pseudopotential["mesh"]["r"].size)],
@@ -60,7 +60,7 @@ def staged(si_pseudopotential, si_basis):
         np.zeros(2, dtype=np.int32),
         SI_CUTOFF_RHO,
     )
-    fill_band_cache(session, si_basis, si_pseudopotential)
+    init_gplusk_ekin_kb(session, si_basis, si_pseudopotential)
     write_initial_guess(session, 0)
     rho_guess = density_from_wfc(session, 0)
     session.rho_from_wfc(0, session.wfc(0), SI_OCCUPATION)
@@ -184,10 +184,10 @@ def test_eigensolve_ok_accepts_back_buffer(staged) -> None:
 
 def test_eigensolve_non_ok_keeps_front() -> None:
     session = make_session()
-    session.prepare_eigensolve(SI_NBAND, SI_EXPANSION)
-    session.prepare_kb(SI_ANGULAR, 2)
-    session.prepare_rho()
-    session.prepare_potential()
+    session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
+    session.allocate_kb(SI_ANGULAR, 2)
+    session.allocate_rho()
+    session.allocate_potential()
     session.potential_grid_field()[:] = 0.0
     write_initial_guess(session, 0)
     session.kb_p(0)[:] = 0.0
@@ -276,11 +276,11 @@ def non_gamma(si_pseudopotential, si_basis):
     reciprocal = np.asarray(si_basis["reciprocal"], dtype=np.float64)
     k_cart = np.array([[0.0, 0.0, 0.0], 0.25 * reciprocal[0]], dtype=np.float64)
     session = make_session(k_cart)
-    session.prepare_eigensolve(SI_NBAND, SI_EXPANSION)
-    session.prepare_kb(SI_ANGULAR, 2)
-    session.prepare_rho()
-    session.prepare_potential()
-    fill_band_cache(session, si_basis, si_pseudopotential, k_cart)
+    session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
+    session.allocate_kb(SI_ANGULAR, 2)
+    session.allocate_rho()
+    session.allocate_potential()
+    init_gplusk_ekin_kb(session, si_basis, si_pseudopotential, k_cart)
     write_initial_guess(session, 0)
     write_initial_guess(session, 1)
     rho_guess = density_from_wfc(session, 0)

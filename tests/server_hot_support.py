@@ -79,16 +79,16 @@ def reference_session() -> Any:
 
     session = Session()
     session.setup(LATTICE, CUTOFF, K_CART.reshape(1, 3))
-    prepare_reference(session)
+    allocate_reference(session)
     return session
 
 
-def prepare_reference(session: Any) -> None:
-    session.prepare_eigensolve(NBAND, EXPANSION)
-    session.prepare_kb(ANGULAR, NATOM)
-    session.prepare_rho()
-    session.prepare_potential()
-    session.prepare_forces(
+def allocate_reference(session: Any) -> None:
+    session.allocate_eigensolve(NBAND, EXPANSION)
+    session.allocate_kb(ANGULAR, NATOM)
+    session.allocate_rho()
+    session.allocate_potential()
+    session.allocate_forces(
         NATOM,
         [ANGULAR],
         [64],

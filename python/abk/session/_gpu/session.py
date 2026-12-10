@@ -58,7 +58,7 @@ if TYPE_CHECKING:
 
     from numpy.typing import NDArray
 
-_CLOSED_MESSAGE = "Session 已 clean：驻留资源已释放，须重新 setup + prepare_* 后再用"
+_CLOSED_MESSAGE = "Session 已 clean：驻留资源已释放，须重新 setup + allocate_* 后再用"
 _NO_CORE_MESSAGE = (
     "backend='gpu' 需要 C++ 扩展 abk._core 的**状态枚举**（DavidsonStatus / RayleighRitzStatus / "
     "ForcesStatus）：冻结编排层（_warmstart / _reference）以 `status == _core.binding.*.OK` 判定"
@@ -69,8 +69,8 @@ _NO_CORE_MESSAGE = (
 class GpuSession(HotOps, ScalarAccessors, ObjectAccessors, ViewAccessors, WriteAccessors):
     """GPU 驻留轨（cupy CLI）SCF 原语面。
 
-    典型顺序：构造 → setup → prepare_eigensolve / prepare_kb / prepare_rho /
-    prepare_potential / prepare_forces → 原语循环 → clean。
+    典型顺序：构造 → setup → allocate_eigensolve / allocate_kb / allocate_rho /
+    allocate_potential / allocate_forces → 原语循环 → clean。
 
     参数：
         backend: 固定 ``"gpu"``（facade 传名用）。
@@ -78,7 +78,7 @@ class GpuSession(HotOps, ScalarAccessors, ObjectAccessors, ViewAccessors, WriteA
             与 ``n_threads`` 属性回读（不对应任何 CUDA 配置）。
 
     ``clean()`` 后除 ``setup()`` 外的入口一律 ``RuntimeError``；``setup()`` 可重入（**保留同形
-    device 缓冲**、重建布局 ⇒ 已 ``prepare_*`` 的组失效，须重 prepare；见 ``GpuWorkspace.rebind``）。
+    device 缓冲**、重建布局 ⇒ 已 ``allocate_*`` 的组失效，须重 allocate；见 ``GpuWorkspace.rebind``）。
     """
 
     def __init__(self, backend: str = "gpu", n_threads: int = 1) -> None:
@@ -113,7 +113,7 @@ class GpuSession(HotOps, ScalarAccessors, ObjectAccessors, ViewAccessors, WriteA
 
         重入时**复用同一 workspace**（跨 SCF 运行的 device 缓冲保留，``allocate_*`` 逐场按
         shape/dtype zero-fill 复用；形状变才重分配），不先整批 release——整批释放只发生在
-        ``clean()``。已 ``prepare_*`` 的组在重入后失效（须重 prepare）。
+        ``clean()``。已 ``allocate_*`` 的组在重入后失效（须重 allocate）。
         """
         layout = GpuLayout(lattice, cutoff, k_cart)
         workspace = self._workspace
@@ -136,23 +136,23 @@ class GpuSession(HotOps, ScalarAccessors, ObjectAccessors, ViewAccessors, WriteA
         self._live.clear()
         self._closed = True
 
-    def prepare_eigensolve(self, nband: int, expansion_factor: int) -> None:
+    def allocate_eigensolve(self, nband: int, expansion_factor: int) -> None:
         self._open_workspace().allocate_eigensolve(nband, expansion_factor)
         self._live.clear()
 
-    def prepare_kb(self, angular_momenta: NDArray[np.int32], natom: int) -> None:
+    def allocate_kb(self, angular_momenta: NDArray[np.int32], natom: int) -> None:
         self._open_workspace().allocate_kb(angular_momenta, natom)
         self._live.clear()
 
-    def prepare_rho(self) -> None:
+    def allocate_rho(self) -> None:
         self._open_workspace().allocate_rho()
         self._live.clear()
 
-    def prepare_potential(self) -> None:
+    def allocate_potential(self) -> None:
         self._open_workspace().allocate_potential()
         self._live.clear()
 
-    def prepare_forces(
+    def allocate_forces(
         self,
         natom: int,
         angular_by_species: Sequence[NDArray[np.int32]],

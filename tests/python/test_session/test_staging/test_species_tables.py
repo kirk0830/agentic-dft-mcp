@@ -11,8 +11,8 @@ import numpy as np
 from abk.scf import calc_rho_from_core, calc_vloc
 from abk.session import (
     density_g_rows,
-    fill_positions_charges,
-    fill_species_tables,
+    set_positions_charges,
+    init_kbproj_vloc_core_tables,
     gather_rows,
 )
 from si_fixtures import (
@@ -108,7 +108,7 @@ def test_without_nlcc_core_form_factor_is_zero(si_staged) -> None:
     pseudopotential["nlcc"] = None
     session = make_session()
     try:
-        session.prepare_forces(
+        session.allocate_forces(
             2,
             [SI_ANGULAR],
             [int(pseudopotential["mesh"]["r"].size)],
@@ -116,11 +116,11 @@ def test_without_nlcc_core_form_factor_is_zero(si_staged) -> None:
             SI_SPECIES_INDEX,
             SI_CUTOFF_RHO,
         )
-        fill_species_tables(session, [pseudopotential])
+        init_kbproj_vloc_core_tables(session, [pseudopotential])
         assert np.array_equal(
             np.asarray(session.core_form_factor(0)), np.zeros_like(session.core_form_factor(0))
         )
         assert np.any(np.asarray(session.vloc_form_factor(0)) != 0.0)
-        fill_positions_charges(session, SI_POSITIONS_BOHR, np.full(2, 4.0))
+        set_positions_charges(session, SI_POSITIONS_BOHR, np.full(2, 4.0))
     finally:
         session.clean()

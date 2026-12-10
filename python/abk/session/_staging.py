@@ -1,11 +1,16 @@
-"""填充原语：把既有 ``abk.scf`` 数值写进 T4 驻留视图（ADR-0039 T5a）。
+"""驻留视图填写原语：把既有 ``abk.scf`` 数值写进 T4 驻留视图（ADR-0039 T5a）。
 
-三条契约：① 写驻留视图**零拷贝**、不返回大数组（唯一出参是调用方自备的 caller-owned 缓冲）；
-② 物理公式一律复用既有 ``abk.scf`` 实现（ADR-0019 戒重复），本模块只做逐物种装配与布局桥；
-③ **禁 fusion**：三势各写各的 staging，assembly 是 ``Session.potential_grid()`` 的独立一步。
+三条契约：① 写驻留视图**零拷贝**、不返回大数组（唯一出参是调用方自备的 caller-owned 缓冲；
+写点一律走 ``push_X`` 而非视图原地赋值，MPI 轨才有等价实现）；② 物理公式一律复用既有
+``abk.scf`` 实现（ADR-0019 戒重复），本模块只做逐物种装配与布局桥；③ **禁 fusion**：三势各写
+各的 staging，assembly 是 ``Session.potential_grid()`` 的独立一步。
 
-调用前提（视图存在性由 T4 ``prepare_*`` 决定）：cache/势 staging 需 ``prepare_eigensolve`` /
-``prepare_kb`` / ``prepare_potential``；逐物种 ragged 表需 ``prepare_forces``。
+命名（ADR-0042 D3/D4）：``init_*`` = 内容初始化（每 setup 一次或每次离子步重调，写驻留）；
+``calc_*`` = 每次调用都重算的物理量（势分量逐迭代重算）；``set_*`` = 纯置值。
+空间：实空间量用裸名（``rho_grid`` = ρ(r)），倒空间量带 ``_g`` 后缀（``rho_g`` = ρ(G)）。
+
+调用前提（视图存在性由 ``allocate_*`` 决定）：cache/势 staging 需 ``allocate_eigensolve`` /
+``allocate_kb`` / ``allocate_potential``；逐物种 ragged 表需 ``allocate_forces``。
 """
 
 from __future__ import annotations
@@ -73,18 +78,27 @@ def _kb_factorization(
     return np.hstack([projectors for projectors, _ in blocks]), coupling_all
 
 
-def fill_band_cache(
+def init_gplusk_ekin_kb(
     session: Session,
     species_bag: Sequence[dict],
     species_index: NDArray[np.integer],
     positions: NDArray[np.float64],
     k_cart: NDArray[np.float64],
 ) -> None:
-    """逐 k 填 ``kinetic = |G+k|²/2``、``g_shifted = G+k``、``kb_p(ik)``、``kb_c()``。
+    """逐 k 填 ``kinetic = |G+k|²/2``、``g_shifted = G+k``、``kb_p(ik)``、``kb_c()``（写驻留，无返回）。
 
-    ``g_shifted`` 是 KB 投影子的自变量（**不是** ``G``），也是动能的直接来源；先写驻留视图再
-    从视图读回喂 kernel，故下游消费的正是这里填的值（零拷贝）。KB 静态量只依赖几何与赝势，
-    每次 setup 后填一次即可。
+    写入量（全部与几何/赝势有关，与 ρ 无关）：
+      - ``g_shifted(ik)``：``(ng_w(ik), 3)`` float64，倒空间波矢 ``G+k``（Bohr⁻¹）。它是 KB 投影
+        子的自变量（**不是** ``G``），也是动能的直接来源。
+      - ``kinetic(ik)``：``(ng_w(ik),)`` float64，``|G+k|²/2``（Hartree，ħ²/2m=1）。
+      - ``kb_p(ik)``：``(ng_w(ik), kb_rank)`` complex128，KB 投影子矩阵 ``P``（``⟨G+k|β⟩`` 列序
+        物种-major）。
+      - ``kb_c()``：``(kb_rank, kb_rank)`` float64，KB 耦合矩阵 ``D_ij``（Hartree，块对角，跨物种块
+        恒 0）。
+
+    前置：``setup`` + ``allocate_eigensolve`` / ``allocate_kb``（视图存在）+ 位置/赝势事实已备。
+    时间尺度：**每 setup 一次**（这些量只依赖几何与赝势，SCF 迭代内不变）。先写驻留视图再从视图
+    读回喂 kernel，故下游消费的正是这里填的值（零拷贝；MPI 轨 push 是 scatterv，语义同）。
     """
     reciprocal = np.asarray(session.reciprocal(), dtype=np.float64).reshape(3, 3)
     vectors = np.asarray(k_cart, dtype=np.float64)
@@ -130,7 +144,7 @@ def _fill_form_factors(
 ) -> None:
     """逐物种**单原子**形状因子与 NLCC 芯形状因子，按 density G 布局行序写入。
 
-    两者都用**单位**结构因子求值（``S_κ`` 留给 :func:`fill_potential` 逐物种乘上），
+    两者都用**单位**结构因子求值（``S_κ`` 留给 :func:`calc_vh_vloc_vxc` 逐物种乘上），
     与 ``run_scf`` 的 ``Σ_κ calc_vloc(S_κ, …)`` 是同一物理量的两项分解。
     """
     npt = int(g_cart.shape[0])
@@ -163,8 +177,24 @@ def _fill_form_factors(
         session.push_core_form_factor(kappa, gather_rows(core, g_rows))
 
 
-def fill_species_tables(session: Session, species_bag: Sequence[dict]) -> None:
-    """逐物种填 ragged flat 表与形状因子表（setup 期一次，须在 ``prepare_forces`` 之后）。"""
+def init_kbproj_vloc_core_tables(session: Session, species_bag: Sequence[dict]) -> None:
+    """逐物种填 ragged flat 表与形状因子表（setup 期一次，须在 ``allocate_forces`` 之后）。
+
+    写入量（按物种 ``κ`` 索引；本函数无返回，全部落驻留）：
+
+    - ``beta_radial(kappa)``：``(nproj·nmesh,)`` float64，KB 投影子径向函数 ``r·β(r)``（UPF 原样
+      约定，表里已含一个 ``r``）逐投影子串联；
+    - ``projector_coupling(kappa)``：``(nproj²,)`` float64，``D_ij``（Hartree）按行摊平；
+    - ``grid_radius(kappa)`` / ``grid_weights(kappa)``：``(nmesh,)`` float64，径向网格 ``r``（Bohr）与
+      求积权重 ``r·Δr``（Bohr²）；
+    - ``vloc_form_factor(kappa)``：``(ng_d,)`` complex128，**单位结构因子**的局域赝势形状因子
+      ``Ṽ_loc(G)``（Hartree；``S_κ`` 由 :func:`calc_vh_vloc_vxc` 逐物种乘上）；
+    - ``core_form_factor(kappa)``：``(ng_d,)`` complex128，NLCC 芯形状因子（``presence=0`` 的物种
+      槽长为 **0**——空表即"无芯"，与 C++ 不分配该槽同形）。
+
+    前置：``allocate_forces``（ragged 槽存在）+ ``allocate_potential``（density G 行序）。时间尺度：
+    **每 setup 一次**（只依赖赝势事实与几何）。
+    """
     g_rows = density_g_rows(session)
     g_cart = _g_cart_grid(session)
     for kappa, pseudopotential in enumerate(species_bag):
@@ -192,7 +222,7 @@ def _vloc_from_tables(
     return vloc_g
 
 
-def fill_potential(
+def calc_vh_vloc_vxc(
     session: Session,
     rho_val_grid: NDArray[np.float64],
     species_bag: Sequence[dict],
@@ -200,13 +230,26 @@ def fill_potential(
     positions: NDArray[np.float64],
     rho_core_grid: NDArray[np.float64] | None = None,
 ) -> None:
-    """三势 staging：``rho_complex/rho_g → vh_g()``、``vloc_g()``、``vxc_grid()``。
+    """三势分量计算（**每迭代**一次）：写 ``vh_g()``、``vloc_g()``、``vxc_grid()``（三种空间各自口径）。
 
-    Hartree 只用**价**密度；XC 的输入是 ``ρ_val + ρ_core``（NLCC 芯只进 XC、不进 Hartree，
-    与 ``run_scf._potential._calc_xc_grids`` 同一口径）。``vloc_g`` 用
-    :func:`fill_species_tables` 摊好的逐物种形状因子乘各自 ``S_κ``（故须先调它，setup 期一次）。
+    写入量与空间（``rho_val_grid`` 是 caller-owned **实空间**价密度 ρ(r)，Bohr⁻³，``(npt,)``）：
 
-    三势**不**在这里合并成总势：``Session.potential_grid()`` 是独立原语，由编排层组合（禁 fusion）。
+    - ``rho_complex()``：``(npt,)`` complex128，ρ(r) 的复数加宽缓冲（FFT 输入）；
+    - ``rho_g()``：``(ng_d,)`` complex128，ρ(G)（**倒空间**，``/npt`` 归一，density 布局行序）；
+    - ``vh_g()``：``(ng_d,)`` complex128，Hartree 势 ``V_H(G) = 4πρ_val(G)/G²``（Hartree，``G=0→0``）。
+      只用**价**密度（背景中性化）；
+    - ``vloc_g()``：``(ng_d,)`` complex128，局域赝势 ``V_loc(G) = Σ_κ Ṽ_κ(G)·S_κ(G)``（Hartree，含
+      ``G=0`` 有限分量）；
+    - ``vxc_grid()``：``(npt,)`` float64，XC 势 ``v_xc(r)``（Hartree，**实空间**）。
+
+    NLCC 口径：XC 的输入是 ``ρ_val + ρ_core``（芯只进 XC、不进 Hartree、不进混合与收敛判据，
+    与 ``run_scf._potential._calc_xc_grids`` 同一口径）；``rho_core_grid`` 为 ``None`` 即无芯。
+    ``vloc_g`` 用 :func:`init_kbproj_vloc_core_tables` 摊好的逐物种形状因子乘各自 ``S_κ``
+    （故须先调它一次）。
+
+    **每迭代重算**（不是一次性初始化）：密度每代变，三势随之变。三势**不**在这里合并成总势：
+    ``Session.potential_grid()`` 是独立原语，由编排层组合（禁 fusion，F-RHO）。
+    前置：``allocate_potential`` / ``allocate_rho`` + ``init_kbproj_vloc_core_tables`` 已跑过。
     """
     g_rows = density_g_rows(session)
     real_rows = density_rows(session)
@@ -263,17 +306,23 @@ def _initial_rho_g(
     return rho_g, core_g
 
 
-def fill_initial_rho(
+def init_rho_from_atomic(
     session: Session,
     species_bag: Sequence[dict],
     species_index: NDArray[np.integer],
     positions: NDArray[np.float64],
     rho_core_grid: NDArray[np.float64] | None = None,
 ) -> None:
-    """初始猜测价密度写 ``rho_grid()``；给定 ``rho_core_grid`` 时同时填 NLCC 芯密度。
+    """初始猜测价密度写 ``rho_grid()``（实空间 ρ(r)，Bohr⁻³）；给定 ``rho_core_grid`` 时同时填芯密度。
+
+    物理与空间：逐物种把原子赝密度 ``PP_RHOATOM`` 按结构因子叠加得 ``ρ_atom(G)``（**G 空间求和**，
+    ``(4π/Ω)∫r²ρ j₀(Gr)dr·S_κ(G)``），**再 iFFT 写回 r**（``ρ(r) = Re[fft_g_to_grid(ρ(G))]``）——
+    故最终落在**实空间**驻留 ``rho_grid()``（density 布局行序，非 C-order）。这是 SCF 首代起点
+    （superposition of atomic densities），不是自洽密度。
 
     芯密度只参与 XC（不进 Hartree、混合与收敛判据），驻留视图没有它的槽位，故由调用方持有
-    caller-owned 缓冲（与 ``run_scf`` 的 ``rho_core_grid`` 同一角色）。
+    caller-owned 缓冲（与 ``run_scf`` 的 ``rho_core_grid`` 同一角色，实空间 C-order ``(npt,)``）。
+    前置：``allocate_rho``；调用后仍须逐 k 调 ``init_wfc`` 播种波函数。
     """
     g_cart = _g_cart_grid(session)
     grid_shape = (int(session.ngrid_x), int(session.ngrid_y), int(session.ngrid_z))
@@ -288,12 +337,18 @@ def fill_initial_rho(
         rho_core_grid[:] = np.real(fft_g_to_grid(core_g, grid_shape))
 
 
-def fill_positions_charges(
+def set_positions_charges(
     session: Session,
     positions: NDArray[np.float64],
     charges: NDArray[np.float64],
 ) -> None:
-    """写离子位置 ``(natom, 3)``（Bohr）与逐原子价电荷 ``(natom,)``。"""
+    """纯置值（无计算）：写离子位置 ``positions()`` ``(natom, 3)`` Bohr 与逐原子价电荷 ``charges()`` ``(natom,)``。
+
+    电荷是**逐原子价电子数** ``Z_κ``（无量纲；``N_e = Σ_a Z_κ(a)`` 是 SCF 的守恒量，Ewald 与力
+    共用同一口径）。两者都是**每离子步可重调**的量（AIMD/结构优化），故用 ``set_`` 而非 ``init_``：
+    调用不改变任何势/密度驻留场，也不触发布局重建（几何由 ``setup`` 定，本原语只置原子表）。
+    前置：``allocate_forces``（这两个槽属于 forces 组）。
+    """
     session.push_positions(np.asarray(positions, dtype=np.float64))
     session.push_charges(np.asarray(charges, dtype=np.float64))
 
@@ -304,15 +359,17 @@ def fill_forces_staging(
     species_index: NDArray[np.integer],
     positions: NDArray[np.float64],
 ) -> None:
-    """力的 D-staging：位置/电荷 + 逐物种 ragged 表 + 形状因子（须在 ``prepare_forces`` 之后）。
+    """力的 D-staging：位置/电荷 + 逐物种 ragged 表 + 形状因子（须在 ``allocate_forces`` 之后）。
 
-    逐原子电荷 ``Z_κ(a)`` 由物种价电子数按 ``species_index`` 取（ADR-0033 决策8，与
-    ``run_scf._setup._setup_ewald`` 同一口径）；``presence``/``angular``/``occupations_by_k`` 等
-    整数元数据是 ``Session.forces`` 的 caller-owned 入参，不由本原语填。
+    **内部组合入口，不上 MCP tool 面**（ADR-0042 D2：agent 分调 ``set_positions_charges`` +
+    ``init_kbproj_vloc_core_tables`` 两步，语义与结果相同）。逐原子电荷 ``Z_κ(a)`` 由物种价电子数按
+    ``species_index`` 取（ADR-0033 决策8，与 ``run_scf._setup._setup_ewald`` 同一口径）；
+    ``presence``/``angular``/``occupations_by_k`` 等整数元数据是 ``Session.forces`` 的 caller-owned
+    入参，不由本原语填。
     """
     index = np.asarray(species_index)
     z_per_species = np.array(
         [float(pseudopotential["header"]["z_valence"]) for pseudopotential in species_bag]
     )
-    fill_positions_charges(session, positions, z_per_species[index])
-    fill_species_tables(session, species_bag)
+    set_positions_charges(session, positions, z_per_species[index])
+    init_kbproj_vloc_core_tables(session, species_bag)

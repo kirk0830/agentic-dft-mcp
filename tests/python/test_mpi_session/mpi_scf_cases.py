@@ -40,13 +40,13 @@ from abk.scf import enumerate_kpoints, enumerate_planewaves, run_scf  # noqa: E4
 from abk.scf.input import prepare_input  # noqa: E402
 from abk.session import (  # noqa: E402
     Session,
-    fill_band_cache,
+    init_gplusk_ekin_kb,
     fill_forces_staging,
-    fill_initial_rho,
-    fill_potential,
-    fill_species_tables,
+    init_rho_from_atomic,
+    calc_vh_vloc_vxc,
+    init_kbproj_vloc_core_tables,
     reference_scf,
-    seed_initial_guess,
+    init_wfc,
 )
 from si_fixtures import (  # noqa: E402  (Si 体系常量 / 赝势读取 / 输入构造)
     PP_PATH,
@@ -193,17 +193,17 @@ def prepare_si_session(session: Session, *, kmesh: tuple[int, int, int] = (1, 1,
     mesh_size = int(np.asarray(pseudopotential["mesh"]["r"]).size)
     presence = np.array([1 if pseudopotential["nlcc"] is not None else 0], dtype=np.uint8)
     session.setup(np.asarray(cell).ravel(), cutoff, k_cart)
-    session.prepare_eigensolve(SI_NBAND, SI_EXPANSION)
-    session.prepare_kb(SI_ANGULAR, natom)
-    session.prepare_rho()
-    session.prepare_potential()
-    session.prepare_forces(natom, [SI_ANGULAR], [mesh_size], presence, SI_SPECIES_INDEX, SI_CUTOFF_RHO)
-    fill_species_tables(session, [pseudopotential])
-    fill_band_cache(session, [pseudopotential], SI_SPECIES_INDEX, SI_POSITIONS_BOHR, k_cart)
+    session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
+    session.allocate_kb(SI_ANGULAR, natom)
+    session.allocate_rho()
+    session.allocate_potential()
+    session.allocate_forces(natom, [SI_ANGULAR], [mesh_size], presence, SI_SPECIES_INDEX, SI_CUTOFF_RHO)
+    init_kbproj_vloc_core_tables(session, [pseudopotential])
+    init_gplusk_ekin_kb(session, [pseudopotential], SI_SPECIES_INDEX, SI_POSITIONS_BOHR, k_cart)
     fill_forces_staging(session, [pseudopotential], SI_SPECIES_INDEX, SI_POSITIONS_BOHR)
-    seed_initial_guess(session, 0, SI_NBAND)
-    fill_initial_rho(session, [pseudopotential], SI_SPECIES_INDEX, SI_POSITIONS_BOHR)
-    fill_potential(
+    init_wfc(session, 0, SI_NBAND)
+    init_rho_from_atomic(session, [pseudopotential], SI_SPECIES_INDEX, SI_POSITIONS_BOHR)
+    calc_vh_vloc_vxc(
         session,
         np.asarray(session.rho_grid()).copy(),
         [pseudopotential],

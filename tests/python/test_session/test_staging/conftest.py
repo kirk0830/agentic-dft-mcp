@@ -21,9 +21,9 @@ from abk.scf import (
 )
 from abk.session import (
     Session,
-    fill_band_cache,
+    init_gplusk_ekin_kb,
     fill_forces_staging,
-    fill_potential,
+    calc_vh_vloc_vxc,
 )
 from si_fixtures import (
     SI_ANGULAR,
@@ -72,18 +72,18 @@ def _build_session(
     presence,
     species_index,
 ):
-    """setup + prepare_*（prepare_forces 的驻留前置：eigensolve/kb）。"""
+    """setup + allocate_*（allocate_forces 的驻留前置：eigensolve/kb）。"""
     session = Session()
     session.setup(
         np.asarray(cell, dtype=np.float64).ravel(),
         float(cutoff),
         np.asarray(k_cart, dtype=np.float64),
     )
-    session.prepare_eigensolve(SI_NBAND, SI_EXPANSION)
-    session.prepare_kb(angular_by_species[0], natom)
-    session.prepare_rho()
-    session.prepare_potential()
-    session.prepare_forces(
+    session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
+    session.allocate_kb(angular_by_species[0], natom)
+    session.allocate_rho()
+    session.allocate_potential()
+    session.allocate_forces(
         natom, angular_by_species, radial_sizes, presence, species_index, 4.0 * float(cutoff)
     )
     return session
@@ -148,12 +148,12 @@ def si_staged(si_pseudopotential, si_basis, si_scf):
         species_index=SI_SPECIES_INDEX,
     )
     fill_forces_staging(session, [pseudopotential], SI_SPECIES_INDEX, SI_POSITIONS_BOHR)
-    fill_band_cache(
+    init_gplusk_ekin_kb(
         session, [pseudopotential], SI_SPECIES_INDEX, SI_POSITIONS_BOHR, np.zeros((1, 3))
     )
     core_full = _core_density(si_basis, pseudopotential, SI_POSITIONS_BOHR, session.volume)
     rho_val = np.asarray(si_scf["rho_grid"], dtype=np.float64)
-    fill_potential(
+    calc_vh_vloc_vxc(
         session,
         rho_val,
         [pseudopotential],
@@ -164,8 +164,8 @@ def si_staged(si_pseudopotential, si_basis, si_scf):
     session.potential_grid()
 
     proto = make_session()
-    proto.prepare_rho()
-    proto.prepare_potential()
+    proto.allocate_rho()
+    proto.allocate_potential()
     reference = potential_staging(proto, si_basis, rho_val, pseudopotential, core_full=core_full)
     proto.clean()
 
@@ -194,7 +194,7 @@ def si_mp(si_pseudopotential, si_basis):
         presence=_presence(si_pseudopotential),
         species_index=SI_SPECIES_INDEX,
     )
-    fill_band_cache(
+    init_gplusk_ekin_kb(
         session, [si_pseudopotential], SI_SPECIES_INDEX, SI_POSITIONS_BOHR, kpoints["k_cart"]
     )
     yield {"session": session, "basis": si_basis, "kpoints": kpoints,

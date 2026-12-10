@@ -2,7 +2,7 @@
 
 wire 上这 15 项是**逐 rank 计数**（``rank_nplane`` / ``wave_ngmax`` 两个数组），**没有索引表**
 （M1 §B 冻结 schema）——这正是 M3b 卡 R2 裁决的由来：布局表只能由客户端复算
-（``layout.Layout``），本模块只负责把计数解出来并做**缓存失效**（setup / prepare_* / clean
+（``layout.Layout``），本模块只负责把计数解出来并做**缓存失效**（setup / allocate_* / clean
 都会改这些值）。
 
 缓存语义（卡面「标量访问器 → FETCH_METADATA 缓存，setup/prepare/clean 失效」）：一次 RPC 后

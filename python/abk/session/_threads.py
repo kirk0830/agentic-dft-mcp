@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     import numpy as np
     from numpy.typing import NDArray
 
-_CLOSED_MESSAGE = "Session 已 clean：驻留资源已释放，须重新 setup + prepare_* 后再用"
+_CLOSED_MESSAGE = "Session 已 clean：驻留资源已释放，须重新 setup + allocate_* 后再用"
 
 
 def _write(view: Any, values: Any) -> Any:
@@ -38,8 +38,8 @@ def _write(view: Any, values: Any) -> Any:
 class ThreadsSession:
     """threads 轨（in-process 多线程 FFTW/OpenBLAS）SCF 原语面。
 
-    典型顺序：构造 → setup → prepare_eigensolve / prepare_kb / prepare_rho /
-    prepare_potential / prepare_forces → 原语循环 → clean。
+    典型顺序：构造 → setup → allocate_eigensolve / allocate_kb / allocate_rho /
+    allocate_potential / allocate_forces → 原语循环 → clean。
 
     参数：
         backend: 只有 "threads" 已实现（MPI/RPC 轨归 Stage M M3b，ADR-0038/0039）。
@@ -48,7 +48,7 @@ class ThreadsSession:
 
     视图借用契约：任何返回 numpy 数组的访问器都是**零拷贝驻留视图**，其 base 链持有本
     session 的 scope（scope 不会因 Python 侧引用消失而释放）。但 `clean()`/`setup()`/
-    `prepare_*` 会重建驻留缓冲，`accept_wfc`/`eigensolve`-OK 会奇偶换 wfc 指针 ⇒ 之后
+    `allocate_*` 会重建驻留缓冲，`accept_wfc`/`eigensolve`-OK 会奇偶换 wfc 指针 ⇒ 之后
     必须重新取视图，旧视图内容未定义。`push_X` 写的是**同样这些视图**，故同样适用借用契约。
     """
 
@@ -84,19 +84,23 @@ class ThreadsSession:
         self._context.clean()
         self._closed = True
 
-    def prepare_eigensolve(self, nband: int, expansion_factor: int) -> None:
+    def allocate_eigensolve(self, nband: int, expansion_factor: int) -> None:
+        """eigensolve 组预分配（C++ 侧方法名仍为 ``prepare_eigensolve``，此处只是 Python 名）。"""
         self._open_context().prepare_eigensolve(nband, expansion_factor)
 
-    def prepare_kb(self, angular_momenta: NDArray[np.int32], natom: int) -> None:
+    def allocate_kb(self, angular_momenta: NDArray[np.int32], natom: int) -> None:
+        """KB 组预分配（C++ ``prepare_kb``）：列秩 = ``natom · Σ_l channel_l·(2l+1)``。"""
         self._open_context().prepare_kb(angular_momenta, natom)
 
-    def prepare_rho(self) -> None:
+    def allocate_rho(self) -> None:
+        """ρ 组预分配（C++ ``prepare_rho``）：``rho_complex`` 复数加宽缓冲。"""
         self._open_context().prepare_rho()
 
-    def prepare_potential(self) -> None:
+    def allocate_potential(self) -> None:
+        """三势组预分配（C++ ``prepare_potential``）：``vh_g``/``vloc_g``/``vxc_grid`` + scratch。"""
         self._open_context().prepare_potential()
 
-    def prepare_forces(
+    def allocate_forces(
         self,
         natom: int,
         angular_by_species: Sequence[NDArray[np.int32]],
@@ -105,6 +109,7 @@ class ThreadsSession:
         species_index: NDArray[np.int32],
         cutoff_rho_hartree: float,
     ) -> None:
+        """力的 D-staging 组预分配（C++ ``prepare_forces``）：位置/电荷/逐物种 ragged 表。"""
         self._open_context().prepare_forces(
             natom, angular_by_species, radial_sizes, presence, species_index, cutoff_rho_hartree
         )

@@ -14,7 +14,7 @@ from abk.scf import calc_kb_factorization, calc_rho_from_wfc, enumerate_planewav
 from abk.session import (
     accumulate_rho,
     density_rows,
-    fill_band_cache,
+    init_gplusk_ekin_kb,
     gather_rows,
     wave_rows,
 )
@@ -83,7 +83,7 @@ def test_band_cache_writes_through_resident_views(si_pseudopotential) -> None:
     try:
         kinetic_view = session.kinetic(0)
         shifted_view = session.g_shifted(0)
-        fill_band_cache(
+        init_gplusk_ekin_kb(
             session, [si_pseudopotential], SI_SPECIES_INDEX, SI_POSITIONS_BOHR, np.zeros((1, 3))
         )
         assert np.shares_memory(kinetic_view, session.kinetic(0))
@@ -181,7 +181,7 @@ def test_multispecies_kb_blocks_are_diagonal() -> None:
     species_bag = [silicon, carbon]
     session = make_session()
     try:
-        session.prepare_eigensolve(SI_NBAND, SI_EXPANSION)
+        session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
         triples = np.asarray(session.map_wave(0).g_miller_index, dtype=np.float64).reshape(-1, 3)
         reciprocal = np.asarray(session.reciprocal(), dtype=np.float64).reshape(3, 3)
         shifted = triples @ reciprocal
@@ -241,7 +241,7 @@ def test_hydrogen_multi_projector_rank_five() -> None:
     )
     try:
         assert int(session.kb_rank) == 5
-        fill_band_cache(
+        init_gplusk_ekin_kb(
             session, [hydrogen], np.zeros(1, dtype=np.int32), positions, np.zeros((1, 3))
         )
         projectors, coupling = calc_kb_factorization(

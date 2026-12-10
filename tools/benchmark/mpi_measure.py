@@ -115,9 +115,9 @@ def exercise(session: Any, staged: dict) -> dict[str, np.ndarray]:
     （无迭代 ⇒ 无跨进程 ulp 漂移），这样 "P=1 逐位" 才有意义；Davidson 边界由
     :func:`davidson_evals` 单测。返回整场快照供两轨逐位对照。
     """
-    from abk.session import _reference, fill_potential
+    from abk.session import _reference, calc_vh_vloc_vxc
 
-    fill_potential(
+    calc_vh_vloc_vxc(
         session,
         staged["rho_grid"],
         staged["species"],
@@ -283,8 +283,8 @@ def comm_probe(case_name: str, ranks: int, reps: int = 11) -> dict:
             float(config["cutoff_hartree"]),
             np.asarray(kpoints["k_cart"], dtype=np.float64),
         )
-        session.prepare_rho()
-        session.prepare_potential()
+        session.allocate_rho()
+        session.allocate_potential()
         transport = session._impl._process.transport
         staged = stage_full(session, config, kwargs)
         sizes = {

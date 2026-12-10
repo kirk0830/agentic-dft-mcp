@@ -1,11 +1,11 @@
 """``GpuWorkspace``：GPU 轨的驻留句柄（device 数组 + 分组生命周期）。
 
 它是 C++ ``CpuCalculationContext``（RAII 驻留内存）的 **GPU 对应物**（ADR-0030 增补 A1 契约 2）：
-一次 SCF 的驻留缓冲全部在 ``setup`` / ``prepare_*`` 时按组分配，``clean()`` 时整批释放。
+一次 SCF 的驻留缓冲全部在 ``setup`` / ``allocate_*`` 时按组分配，``clean()`` 时整批释放。
 
 **跨运行复用（07b-1）**：``allocate_*`` 幂等——同 shape/dtype 的同名槽**原地 zero-fill 复用**
 （device 指针不变，不重新分配），异形槽才重新分配；``rebind`` 换几何时只更新布局尺寸并让已
-``prepare_*`` 的组失效，**不释放** device 内存 ⇒ 同一 session 连跑两次 SCF 不再整体重分配。
+``allocate_*`` 的组失效，**不释放** device 内存 ⇒ 同一 session 连跑两次 SCF 不再整体重分配。
 复用必须清零：残留值漏进下一次运行会让结果静默偏离，故每个复用槽都先 ``fill(0)``。
 ``clean()`` 仍是显式整批 teardown（``release``）。k 点 stream 并行按 ADR-0037 后置（profiling 驱动）。
 
@@ -116,7 +116,7 @@ class GpuWorkspace:
         self._ready["setup"] = True
 
     def allocate_eigensolve(self, nband: int, expansion_factor: int) -> None:
-        """``prepare_eigensolve``：逐 k 的 ``nband×ng(ik)`` 驻留（front/back/apply/rotated）+ evals。"""
+        """``allocate_eigensolve``：逐 k 的 ``nband×ng(ik)`` 驻留（front/back/apply/rotated）+ evals。"""
         cupy = self._cupy
         band = int(nband)
         factor = int(expansion_factor)
@@ -134,7 +134,7 @@ class GpuWorkspace:
         self._ready["eigensolve"] = True
 
     def allocate_kb(self, angular_momenta: NDArray[np.int32], natom: int) -> None:
-        """``prepare_kb``：逐 k 的 ``kinetic`` / ``g_shifted`` / ``kb_p`` + 全局 ``kb_c``。"""
+        """``allocate_kb``：逐 k 的 ``kinetic`` / ``g_shifted`` / ``kb_p`` + 全局 ``kb_c``。"""
         cupy = self._cupy
         rank = kb_column_rank(angular_momenta, natom)
         ng_per_k = self.layout.ng_per_k()
@@ -146,12 +146,12 @@ class GpuWorkspace:
         self._ready["kb"] = True
 
     def allocate_rho(self) -> None:
-        """``prepare_rho``：``rho_complex``（grid_to_g 的缺省实空间操作数）。"""
+        """``allocate_rho``：``rho_complex``（grid_to_g 的缺省实空间操作数）。"""
         self._field("rho_complex", self.npt, self._cupy.complex128)
         self._ready["rho"] = True
 
     def allocate_potential(self) -> None:
-        """``prepare_potential``：三势独立输入（``vh_g`` / ``vloc_g`` / ``vxc_grid``）+ scratch。"""
+        """``allocate_potential``：三势独立输入（``vh_g`` / ``vloc_g`` / ``vxc_grid``）+ scratch。"""
         cupy = self._cupy
         npt = self.npt
         self._field("vh_g", npt, cupy.complex128)
@@ -169,7 +169,7 @@ class GpuWorkspace:
         presence: NDArray[np.uint8],
         cutoff_rho_hartree: float,
     ) -> None:
-        """``prepare_forces``：D-staging 的驻留槽（形状逐项镜像 C++ ``prepare_forces``）。"""
+        """``allocate_forces``：D-staging 的驻留槽（形状逐项镜像 C++ ``allocate_forces``）。"""
         cupy = self._cupy
         momenta = [np.asarray(item, dtype=np.int32).reshape(-1) for item in angular_by_species]
         sizes = [int(item) for item in radial_sizes]
@@ -213,8 +213,8 @@ class GpuWorkspace:
     def rebind(self, layout: GpuLayout) -> None:
         """换一次几何但**保留同形 device 缓冲**（跨 SCF 运行复用；``clean()`` 不走这里）。
 
-        只更新布局/网格尺寸并让已 ``prepare_*`` 的组失效（未重 prepare 前 ``array`` 一律
-        ``RuntimeError``，保住「重入 setup ⇒ 须重 prepare」的旧契约）；device 内存**不释放**，
+        只更新布局/网格尺寸并让已 ``allocate_*`` 的组失效（未重 allocate 前 ``array`` 一律
+        ``RuntimeError``，保住「重入 setup ⇒ 须重 allocate」的旧契约）；device 内存**不释放**，
         随后的 ``allocate_*`` 逐场按 shape/dtype 复用并 zero-fill。
         """
         self.layout = layout
@@ -240,10 +240,10 @@ class GpuWorkspace:
         self._reset_state()
 
     def require(self, *groups: str) -> None:
-        """组就绪守卫：未 ``prepare_*`` 就调热核是调用方的顺序错误（``RuntimeError``）。"""
+        """组就绪守卫：未 ``allocate_*`` 就调热核是调用方的顺序错误（``RuntimeError``）。"""
         for group in groups:
             if not self._ready.get(group, False):
-                raise RuntimeError(f"驻留组 {group!r} 尚未分配：须先完成对应的 setup/prepare_*")
+                raise RuntimeError(f"驻留组 {group!r} 尚未分配：须先完成对应的 setup/allocate_*")
 
     def ready(self, group: str) -> bool:
         return bool(self._ready.get(group, False))
@@ -254,15 +254,15 @@ class GpuWorkspace:
         spec = fields.spec_of(name)
         key = fields.require_index(spec, index)
         if not self._ready.get(spec.group, False):
-            # 换几何重入 setup 后缓冲仍在，但其形状只对旧布局成立 ⇒ 未重 prepare 前不得被读。
+            # 换几何重入 setup 后缓冲仍在，但其形状只对旧布局成立 ⇒ 未重 allocate 前不得被读。
             raise RuntimeError(
-                f"驻留组 {spec.group!r} 未就绪（场 {name!r}）：须先完成对应 setup/prepare_*"
+                f"驻留组 {spec.group!r} 未就绪（场 {name!r}）：须先完成对应 setup/allocate_*"
             )
         try:
             stored = self._data[name]
         except KeyError as error:
             raise RuntimeError(
-                f"驻留场 {name!r} 尚未分配（组 {spec.group!r}）：须先完成对应 prepare_*"
+                f"驻留场 {name!r} 尚未分配（组 {spec.group!r}）：须先完成对应 allocate_*"
             ) from error
         if key is None:
             return stored
@@ -277,7 +277,7 @@ class GpuWorkspace:
         spec = fields.spec_of(name)
         if not self._ready.get(spec.group, False):
             raise RuntimeError(
-                f"驻留组 {spec.group!r} 未就绪（场 {name!r}）：须先完成对应 setup/prepare_*"
+                f"驻留组 {spec.group!r} 未就绪（场 {name!r}）：须先完成对应 setup/allocate_*"
             )
         stored = self._data.get(name)
         if not isinstance(stored, list):

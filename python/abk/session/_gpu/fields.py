@@ -8,11 +8,11 @@
 ``CpuCalculationContext`` 的 GPU 对应物）：
 
 - ``setup``：``rho_grid`` / ``rho_g`` / ``potential_grid_field``（+ 内部 ``potential_g``）；
-- ``prepare_eigensolve``：``wfc`` / ``wfc_back`` / ``hpsi_apply`` / ``hpsi_rotated`` / ``evals``；
-- ``prepare_kb``：``kinetic`` / ``g_shifted`` / ``kb_p`` / ``kb_c``；
-- ``prepare_rho``：``rho_complex``；
-- ``prepare_potential``：``vh_g`` / ``vloc_g`` / ``vxc_grid`` / ``vxc_complex`` / ``vxc_g``；
-- ``prepare_forces``：``positions`` / ``charges`` / ``beta_radial`` / ``projector_coupling`` /
+- ``allocate_eigensolve``：``wfc`` / ``wfc_back`` / ``hpsi_apply`` / ``hpsi_rotated`` / ``evals``；
+- ``allocate_kb``：``kinetic`` / ``g_shifted`` / ``kb_p`` / ``kb_c``；
+- ``allocate_rho``：``rho_complex``；
+- ``allocate_potential``：``vh_g`` / ``vloc_g`` / ``vxc_grid`` / ``vxc_complex`` / ``vxc_g``；
+- ``allocate_forces``：``positions`` / ``charges`` / ``beta_radial`` / ``projector_coupling`` /
   ``grid_radius`` / ``grid_weights`` / ``vloc_form_factor`` / ``core_form_factor``。
 """
 
@@ -51,26 +51,26 @@ FIELDS: dict[str, FieldSpec] = {
     "rho_g": FieldSpec(np.complex128, NONE, "setup"),
     "potential_grid_field": FieldSpec(np.complex128, NONE, "setup"),
     "potential_g": FieldSpec(np.complex128, NONE, "setup"),
-    # prepare_eigensolve
+    # allocate_eigensolve
     "wfc": FieldSpec(np.complex128, KPOINT, "eigensolve"),
     "wfc_back": FieldSpec(np.complex128, KPOINT, "eigensolve"),
     "hpsi_apply": FieldSpec(np.complex128, KPOINT, "eigensolve"),
     "hpsi_rotated": FieldSpec(np.complex128, KPOINT, "eigensolve"),
     "evals": FieldSpec(np.float64, KPOINT, "eigensolve"),
-    # prepare_kb
+    # allocate_kb
     "kinetic": FieldSpec(np.float64, KPOINT, "kb"),
     "g_shifted": FieldSpec(np.float64, KPOINT, "kb"),
     "kb_p": FieldSpec(np.complex128, KPOINT, "kb"),
     "kb_c": FieldSpec(np.float64, NONE, "kb"),
-    # prepare_rho
+    # allocate_rho
     "rho_complex": FieldSpec(np.complex128, NONE, "rho"),
-    # prepare_potential
+    # allocate_potential
     "vh_g": FieldSpec(np.complex128, NONE, "potential"),
     "vloc_g": FieldSpec(np.complex128, NONE, "potential"),
     "vxc_grid": FieldSpec(np.float64, NONE, "potential"),
     "vxc_complex": FieldSpec(np.complex128, NONE, "potential"),
     "vxc_g": FieldSpec(np.complex128, NONE, "potential"),
-    # prepare_forces
+    # allocate_forces
     "positions": FieldSpec(np.float64, NONE, "forces"),
     "charges": FieldSpec(np.float64, NONE, "forces"),
     "beta_radial": FieldSpec(np.float64, SPECIES, "forces"),

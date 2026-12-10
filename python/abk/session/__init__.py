@@ -1,59 +1,71 @@
-"""abk.session —— backend-agnostic SCF 原语 facade（ADR-0039 D1-D5，T4；ADR-0041 D7/F7）。
+"""abk.session —— backend-agnostic SCF 原语 facade（ADR-0039 D1-D5，T4；ADR-0041 D7/F7；ADR-0042 D3/D4）。
 
-接缝 = **原语方法面**（名字 / 参数 / 返回 tuple 形状）：``threads`` 轨（in-process）已实现，
-MPI/RPC 轨由 ``MpiSession`` 以 RPC 实现同一面（Stage M M3b），故调用方按本面书写的编排代码
-不随 backend 改写。公开入口 :class:`Session` 是**组合委托薄 facade**（``_facade.py``）：
-``Session(backend="threads"|"mpi", ...)`` 逐方法委托到 ``ThreadsSession``/``MpiSession``。
+接缝 = **原语方法面**（名字 / 参数 / 返回 tuple 形状）：三计算轨**同形**实现同一面——
+``threads``（in-process 多线程 FFTW/OpenBLAS，``ThreadsSession``）、``mpi``（Stage M RPC 计算服务器
+客户端，纯 socket 零 MPI，``MpiSession``）、``gpu``（cupy 驻留，``GpuSession``）。故调用方按本面
+书写的编排代码**不随 backend 改写**。公开入口 :class:`Session` 是**组合委托薄 facade**
+（``_facade.py``）：``Session(backend="threads"|"mpi"|"gpu", ...)`` 逐方法委托到对应实现类。
 
-诚实边界：零拷贝 numpy 视图是 in-process 固有能力，**视图访问器是 threads 轨专属 affordance**
-（=`ThreadsSession` 的 `wfc`/`rho_grid`/... 方法）；MPI 轨的 gather/scatter 显式取数原语归
-Stage M。原语本身两轨形状一致；写点统一走 ``push_X``（threads = 零拷贝视图写）。
+三轨**视图语义差异**（同一 API，取数形态不同；docstring 各自注明）：
+``threads`` = 零拷贝驻留 numpy 视图；``mpi`` = FETCH_FIELD 归并**快照**（每次调用新取）；``gpu`` =
+``cupy.asnumpy`` **副本** + ``_refresh`` 就地刷新（复现 threads 的别名可见性）。
+
+原语分三层（F-ORCH：agent 逐轮亲自编排，无一键 monolith）：
+
+- **分配**（``session.setup`` / ``allocate_*``，纯内存，无数值）；
+- **热点核**（``eigensolve`` / ``hpsi`` / ``rayleigh_ritz`` / ``rho_from_wfc`` / ``potential_grid`` /
+  ``grid_to_g`` / ``g_to_grid`` / ``forces``，C++ 或 cupy 实现）；
+- **非热点数值原语**（本模块导出的 ``calc_*`` / ``init_*`` / ``set_*`` / ``mix_rho`` / ``solve_warm``，
+  Python numpy，禁 fusion）。
+
+写点统一走 ``push_X``（threads = 零拷贝视图写 / MPI = scatterv / GPU = device 槽下发）。
+``run_scf`` 是冻结 oracle，不是产品入口（F-SEAM）。
 """
 
 from ._facade import Session
 from ._layout import density_g_rows, density_rows, gather_rows, scatter_rows, wave_rows
 from ._reduce import (
     accumulate_rho,
-    assemble_energy,
     calc_drho,
-    calc_occupation_resident,
-    check_convergence,
-    mix_step,
+    calc_energy,
+    calc_occupation,
+    check_rho_e_conv,
+    mix_rho,
 )
 from ._reference import reference_scf
 from ._staging import (
-    fill_band_cache,
+    calc_vh_vloc_vxc,
     fill_forces_staging,
-    fill_initial_rho,
-    fill_potential,
-    fill_positions_charges,
-    fill_species_tables,
+    init_gplusk_ekin_kb,
+    init_kbproj_vloc_core_tables,
+    init_rho_from_atomic,
+    set_positions_charges,
 )
 from ._threads import ThreadsSession
-from ._warmstart import WARM_START_RESIDUAL_NORM, seed_initial_guess, solve_warm
+from ._warmstart import WARM_START_RESIDUAL_NORM, init_wfc, solve_warm
 
 __all__ = [
     "Session",
     "ThreadsSession",
     "WARM_START_RESIDUAL_NORM",
     "accumulate_rho",
-    "assemble_energy",
     "calc_drho",
-    "calc_occupation_resident",
-    "check_convergence",
+    "calc_energy",
+    "calc_occupation",
+    "calc_vh_vloc_vxc",
+    "check_rho_e_conv",
     "density_g_rows",
     "density_rows",
-    "fill_band_cache",
     "fill_forces_staging",
-    "fill_initial_rho",
-    "fill_potential",
-    "fill_positions_charges",
-    "fill_species_tables",
     "gather_rows",
-    "mix_step",
+    "init_gplusk_ekin_kb",
+    "init_kbproj_vloc_core_tables",
+    "init_rho_from_atomic",
+    "init_wfc",
+    "mix_rho",
     "reference_scf",
     "scatter_rows",
-    "seed_initial_guess",
+    "set_positions_charges",
     "solve_warm",
     "wave_rows",
 ]

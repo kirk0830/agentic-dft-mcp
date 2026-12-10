@@ -18,7 +18,7 @@ from abk.scf import (
 from abk.session import (
     density_g_rows,
     density_rows,
-    fill_potential,
+    calc_vh_vloc_vxc,
     gather_rows,
 )
 from abk.session._layout import mesh_point_count, scatter_rows
@@ -115,7 +115,7 @@ def test_multispecies_potential_uses_each_species(sic_staged) -> None:
     )
 
     rho_val = _unit_vectors(basis["npt"]).real * 1e-3
-    fill_potential(
+    calc_vh_vloc_vxc(
         session, rho_val, [silicon, carbon], SIC_SPECIES_INDEX, SIC_POSITIONS_BOHR
     )
     vloc_expected = np.zeros(int(basis["npt"]), dtype=np.complex128)
@@ -139,7 +139,7 @@ def test_nlcc_core_only_enters_exchange_correlation(si_staged) -> None:
     g_rows = density_g_rows(session)
     real_rows = density_rows(session)
 
-    fill_potential(
+    calc_vh_vloc_vxc(
         session, rho_val, [pseudopotential], SI_SPECIES_INDEX, SI_POSITIONS_BOHR
     )
     rho_g_bare = gather_rows(np.asarray(session.rho_g()), g_rows).copy()
@@ -154,7 +154,7 @@ def test_nlcc_core_only_enters_exchange_correlation(si_staged) -> None:
     assert np.allclose(vh_bare, si_staged["reference"]["vh_g"], rtol=0.0, atol=STAGING_TOL)
     assert np.allclose(vloc_bare, si_staged["reference"]["vloc_g"], rtol=0.0, atol=STAGING_TOL)
 
-    fill_potential(
+    calc_vh_vloc_vxc(
         session, rho_val, [pseudopotential], SI_SPECIES_INDEX, SI_POSITIONS_BOHR, core_full
     )
     vxc_core = gather_rows(np.asarray(session.vxc_grid()), real_rows)

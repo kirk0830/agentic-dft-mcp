@@ -243,7 +243,7 @@ def render_markdown(summary: dict) -> str:
         "- Python FFT = numpy pocketfft 恒串行；BLAS = OpenBLAS（线程数见配置表）。\n"
         "- 相位计时用运行时 monkeypatch 包装（生产零 diff），包装开销每调用 ~µs 量级；"
         "头条墙钟为整段 ``run_scf`` / ``reference_scf`` 的外部计时。\n"
-        "- 驻留路径的 staging（``fill_potential`` 等）、能量/占据/混合等非热点数值仍在 Python"
+        "- 驻留路径的 staging（``calc_vh_vloc_vxc`` 等）、能量/占据/混合等非热点数值仍在 Python"
         "（ADR-0038 增补），其包级相位计入上表。\n"
         "- 单机、单次会话测量；未做跨机/跨版本外推。\n"
     )

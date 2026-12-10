@@ -86,11 +86,11 @@ class HotOps:
         key = self._check_ik(ik, "eigensolve")
         band = int(nband)
         if band != workspace.nband:
-            raise ValueError(f"eigensolve 的 nband 必须等于 prepare_eigensolve 的 {workspace.nband}")
+            raise ValueError(f"eigensolve 的 nband 必须等于 allocate_eigensolve 的 {workspace.nband}")
         factor = int(expansion_factor)
         if factor != workspace.expansion_factor:
             raise ValueError(
-                "eigensolve 的 expansion_factor 必须等于 prepare_eigensolve 的 "
+                "eigensolve 的 expansion_factor 必须等于 allocate_eigensolve 的 "
                 f"{workspace.expansion_factor}"
             )
         if not float(energy_tolerance) > 0.0:
@@ -177,7 +177,7 @@ class HotOps:
         band = int(nband)
         if band != workspace.nband:
             raise ValueError(
-                f"rayleigh_ritz 的 nband 必须等于 prepare_eigensolve 的 {workspace.nband}"
+                f"rayleigh_ritz 的 nband 必须等于 allocate_eigensolve 的 {workspace.nband}"
             )
         evals, psi_rotated, hpsi_rotated, vcc = rayleigh_ritz_gpu(
             workspace.array("wfc", key), workspace.array("hpsi_apply", key), band
@@ -340,7 +340,7 @@ class HotOps:
         momenta = [np.asarray(item, dtype=np.int32).reshape(-1) for item in angular_by_species]
         if len(momenta) != workspace.nspecies:
             raise ValueError(
-                f"angular_by_species 的物种数 {len(momenta)} 须等于 prepare_forces 的 "
+                f"angular_by_species 的物种数 {len(momenta)} 须等于 allocate_forces 的 "
                 f"{workspace.nspecies}"
             )
         betas = []

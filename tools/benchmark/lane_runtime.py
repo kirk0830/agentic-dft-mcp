@@ -79,8 +79,8 @@ def measure_fft_kernel(
             float(config["cutoff_hartree"]),
             np.asarray(kpoints["k_cart"], dtype=np.float64),
         )
-        session.prepare_rho()
-        session.prepare_potential()
+        session.allocate_rho()
+        session.allocate_potential()
         rho_complex = session.rho_complex()
         rho_g = session.rho_g()
         rho_complex[:] = 1.0

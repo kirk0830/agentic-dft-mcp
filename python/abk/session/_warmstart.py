@@ -36,15 +36,21 @@ WARM_START_RESIDUAL_NORM = WARM_START_GUARD_MARGIN * RANK_DEFICIENT_NORM
 
 #: 判据护栏的物理含义：预条件后逐带残差最小值在此量级以下 ⇒ 已是不变子空间。
 _EMPTY_WARM_START_MESSAGE = (
-    "wfc(ik) 全为零：暖启动需要上一代本征矢，首代请先 seed_initial_guess(session, ik, nband)"
+    "wfc(ik) 全为零：暖启动需要上一代本征矢，首代请先 init_wfc(session, ik, nband)"
 )
 
 
-def seed_initial_guess(session: Session, ik: int, nband: int) -> None:
+def init_wfc(session: Session, ik: int, nband: int) -> None:
     """首代起点写进 ``wfc(ik)``：``|G+k|²/2`` 最低的 ``nband`` 个平面波单位矢（确定性）。
 
+    物理：把 ``ψ`` 初始化为最低动能的平面波单位矢（每个带在 ``(nband, ng_w(ik))`` complex128 的
+    front 缓冲里占一行，该行在动能最小分量处为 1、其余 0，即倒空间系数，``Σ_G|ψ_G|²=1``）。纯
+    播种，不含数值优化；``kinetic(ik)`` 的排序决定选中哪几个平面波。
+
     公式唯一实现在 :func:`abk.scf.run_scf._matrixfree._calc_initial_guess`（只读 import 复用，
-    ADR-0019），这里只把它的输出搬进驻留 front；首代之后 warm start 一律取上一代 front。
+    ADR-0019），这里只把它的输出搬进驻留 front（``push_wfc``）；首代之后 warm start 一律取上一代
+    front，故本原语**只在首次/density 重启后调用**。前置：``allocate_eigensolve`` + ``allocate_kb``
+    （``kinetic(ik)`` 已由 ``init_gplusk_ekin_kb`` 填好）。
     """
     guess = _calc_initial_guess(
         {"kinetic": session.kinetic(ik), "ng": int(session.map_wave(ik).ngmax)}, int(nband)
@@ -87,15 +93,22 @@ def solve_warm(
 ) -> tuple[NDArray[np.float64], object, bool]:
     """一个 k 的暖启动求解：RR 旁路或 Davidson，返回 ``(evals, status, used_rr_bypass)``。
 
+    物理量：``evals`` = ``ε_nk``（Hartree，shape ``(nband,)`` float64 **副本**，按升序）；``status``
+    = 实际跑过的求解器状态枚举；``used_rr_bypass`` = 是否走了「上一代波函数已是不变子空间」的 RR
+    旁路（省一轮 Davidson）。
+
     ``psi_init`` 是 ``wfc(ik)`` 当前的 front（上一代本征矢，首代经
-    :func:`seed_initial_guess`）。判据成立 ⇒ 把 RR 内核写进 ``wfc_back(ik)`` 的 Ritz 矢量
+    :func:`init_wfc`）。判据成立 ⇒ 把 RR 内核写进 ``wfc_back(ik)`` 的 Ritz 矢量
     ``accept_wfc`` 成 front、evals 写回视图，返回 ``used_rr_bypass=True``；否则调
     :meth:`abk.session.Session.eigensolve`（**仅 OK 时内部已 accept**），返回
     ``used_rr_bypass=False``。
 
     返回的 ``status`` 是**实际跑过的那个求解器**的状态（RR 分支是
-    ``RayleighRitzStatus``，Davidson 分支是 ``DavidsonStatus``）。两个分支都换了 wfc 指针或
-    重写了驻留缓冲，故本函数只返回 ``evals`` 的**副本**；调用方此后的 ``wfc(ik)`` 视图须重取。
+    ``RayleighRitzStatus``，Davidson 分支是 ``DavidsonStatus``）；非 OK 时 ``evals`` 仍是该 k 驻留
+    视图的内容（**内核残留值，不是占位零**），故调用方须判 ``status != <枚举>.OK`` 而非只信返回
+    数组。两个分支都换了 wfc 指针或重写了驻留缓冲，故本函数只返回 ``evals`` 的**副本**；调用方此后
+    的 ``wfc(ik)`` 视图须重取。``max_subspace=None`` ⇒ 取该 k 球容量 ``ng_w(ik)``
+    （``map_wave(ik).ngmax``）。
     """
     nband = int(nband)
     ng = int(session.map_wave(ik).ngmax)

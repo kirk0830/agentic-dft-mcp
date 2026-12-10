@@ -19,7 +19,7 @@ from si_fixtures import (
     SI_POSITIONS_BOHR,
     density_from_wfc,
     ewald_alpha,
-    fill_band_cache,
+    init_gplusk_ekin_kb,
     fill_forces_staging,
     make_session,
     potential_staging,
@@ -47,11 +47,11 @@ def _core_density(session, basis, pseudopotential) -> np.ndarray:
 def scf_step(si_pseudopotential, si_basis, si_scf):
     """run_scf 自洽密度起跳的一步：eigensolve + rho_from_wfc + forces。"""
     session = make_session()
-    session.prepare_eigensolve(SI_NBAND, SI_EXPANSION)
-    session.prepare_kb(SI_ANGULAR, 2)
-    session.prepare_rho()
-    session.prepare_potential()
-    session.prepare_forces(
+    session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
+    session.allocate_kb(SI_ANGULAR, 2)
+    session.allocate_rho()
+    session.allocate_potential()
+    session.allocate_forces(
         2,
         [np.array([0, 1], dtype=np.int32)],
         [int(si_pseudopotential["mesh"]["r"].size)],
@@ -59,7 +59,7 @@ def scf_step(si_pseudopotential, si_basis, si_scf):
         np.zeros(2, dtype=np.int32),
         SI_CUTOFF_RHO,
     )
-    fill_band_cache(session, si_basis, si_pseudopotential)
+    init_gplusk_ekin_kb(session, si_basis, si_pseudopotential)
     core_full = _core_density(session, si_basis, si_pseudopotential)
     staging = potential_staging(
         session, si_basis, np.asarray(si_scf["rho_grid"]), si_pseudopotential, core_full=core_full

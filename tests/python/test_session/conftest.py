@@ -26,7 +26,7 @@ from si_fixtures import (  # noqa: E402  (Si 体系共享常量 / helper / abk �
     SI_EXPANSION,
     SI_NBAND,
     enumerate_planewaves,
-    fill_band_cache,
+    init_gplusk_ekin_kb,
     make_session,
     read_upf,
     run_scf,
@@ -55,11 +55,11 @@ def si_scf():
 def si_resident(si_pseudopotential, si_basis):
     """全覆盖驻留 session：setup + 三组 prepare + cache/三势 staging + 首代 eigensolve。"""
     session = make_session()
-    session.prepare_eigensolve(SI_NBAND, SI_EXPANSION)
-    session.prepare_kb(SI_ANGULAR, 2)
-    session.prepare_rho()
-    session.prepare_potential()
-    kinetic_rows = fill_band_cache(session, si_basis, si_pseudopotential)
+    session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
+    session.allocate_kb(SI_ANGULAR, 2)
+    session.allocate_rho()
+    session.allocate_potential()
+    kinetic_rows = init_gplusk_ekin_kb(session, si_basis, si_pseudopotential)
     write_initial_guess(session, 0)
     status, converged, niter = session.eigensolve(0, SI_NBAND, EIGEN_TOL, 100, SI_EXPANSION,
                                                   si_basis["ng"])

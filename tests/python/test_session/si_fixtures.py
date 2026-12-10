@@ -113,7 +113,7 @@ def make_session(k_cart=SI_K_CART):
     return session
 
 
-def fill_band_cache(session, basis, pseudopotential, k_cart=SI_K_CART):
+def init_gplusk_ekin_kb(session, basis, pseudopotential, k_cart=SI_K_CART):
     """按 map 行序填 kinetic/g_shifted/kb_p/kb_c（测试夹具 oracle），返回逐 k kinetic 行。"""
     reciprocal = np.asarray(basis["reciprocal"], dtype=np.float64)
     rows_per_k = []

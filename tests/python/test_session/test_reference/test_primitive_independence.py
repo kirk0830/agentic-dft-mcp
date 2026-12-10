@@ -28,18 +28,18 @@ from abk.io import read_upf
 from abk.session import (
     Session,
     accumulate_rho,
-    assemble_energy,
+    calc_energy,
     calc_drho,
-    calc_occupation_resident,
-    check_convergence,
+    calc_occupation,
+    check_rho_e_conv,
     density_rows,
-    fill_band_cache,
+    init_gplusk_ekin_kb,
     fill_forces_staging,
-    fill_initial_rho,
-    fill_potential,
+    init_rho_from_atomic,
+    calc_vh_vloc_vxc,
     gather_rows,
-    mix_step,
-    seed_initial_guess,
+    mix_rho,
+    init_wfc,
     solve_warm,
 )
 from abk.session._layout import mesh_point_count
@@ -67,14 +67,14 @@ def staged_session(si_pseudopotential):
     """Si 全覆盖驻留 session：cache + 初始 ρ + 三势 staging（供零拷检查复用）。"""
     species = [si_pseudopotential]
     session = make_session()
-    session.prepare_eigensolve(SI_NBAND, SI_EXPANSION)
-    session.prepare_kb(SI_ANGULAR, 2)
-    session.prepare_rho()
-    session.prepare_potential()
+    session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
+    session.allocate_kb(SI_ANGULAR, 2)
+    session.allocate_rho()
+    session.allocate_potential()
     presence = np.array(
         [1 if si_pseudopotential["nlcc"] is not None else 0], dtype=np.uint8
     )
-    session.prepare_forces(
+    session.allocate_forces(
         2,
         [SI_ANGULAR],
         [int(si_pseudopotential["mesh"]["r"].size)],
@@ -83,9 +83,9 @@ def staged_session(si_pseudopotential):
         4.0 * SI_CUTOFF_HARTREE,
     )
     fill_forces_staging(session, species, SI_SPECIES_INDEX, SI_POSITIONS_BOHR)
-    fill_band_cache(session, species, SI_SPECIES_INDEX, SI_POSITIONS_BOHR, np.zeros((1, 3)))
+    init_gplusk_ekin_kb(session, species, SI_SPECIES_INDEX, SI_POSITIONS_BOHR, np.zeros((1, 3)))
     rho_core = np.zeros(mesh_point_count(session))
-    fill_initial_rho(session, species, SI_SPECIES_INDEX, SI_POSITIONS_BOHR, rho_core)
+    init_rho_from_atomic(session, species, SI_SPECIES_INDEX, SI_POSITIONS_BOHR, rho_core)
     yield {
         "session": session,
         "species": species,
@@ -95,11 +95,11 @@ def staged_session(si_pseudopotential):
     session.clean()
 
 
-def test_fill_initial_rho_writes_resident_view_in_place(staged_session) -> None:
+def test_init_rho_from_atomic_writes_resident_view_in_place(staged_session) -> None:
     session = staged_session["session"]
     rho_view = session.rho_grid()
     assert np.any(np.asarray(rho_view) != 0.0)
-    fill_initial_rho(
+    init_rho_from_atomic(
         session,
         staged_session["species"],
         SI_SPECIES_INDEX,
@@ -110,12 +110,12 @@ def test_fill_initial_rho_writes_resident_view_in_place(staged_session) -> None:
     assert np.any(np.asarray(rho_view) != 0.0)
 
 
-def test_fill_potential_writes_staging_views_in_place(staged_session) -> None:
+def test_calc_vh_vloc_vxc_writes_staging_views_in_place(staged_session) -> None:
     session = staged_session["session"]
     vh_view = session.vh_g()
     vloc_view = session.vloc_g()
     vxc_view = session.vxc_grid()
-    fill_potential(
+    calc_vh_vloc_vxc(
         session,
         staged_session["rho_grid"],
         staged_session["species"],
@@ -132,7 +132,7 @@ def test_fill_potential_writes_staging_views_in_place(staged_session) -> None:
 
 def test_accumulate_rho_uses_caller_owned_buffer(staged_session) -> None:
     session = staged_session["session"]
-    seed_initial_guess(session, 0, SI_NBAND)
+    init_wfc(session, 0, SI_NBAND)
     session.eigensolve(0, SI_NBAND, 1e-10, 100, SI_EXPANSION, int(session.map_wave(0).ngmax))
     buffer = np.zeros(mesh_point_count(session))
     returned = accumulate_rho(session, [np.full(SI_NBAND, 2.0)], np.array([1.0]), buffer)
@@ -141,9 +141,9 @@ def test_accumulate_rho_uses_caller_owned_buffer(staged_session) -> None:
     assert np.sum(buffer) > 0.0
 
 
-def test_assemble_energy_does_not_mutate_inputs(staged_session) -> None:
+def test_calc_energy_does_not_mutate_inputs(staged_session) -> None:
     session = staged_session["session"]
-    fill_potential(
+    calc_vh_vloc_vxc(
         session,
         staged_session["rho_grid"],
         staged_session["species"],
@@ -152,14 +152,14 @@ def test_assemble_energy_does_not_mutate_inputs(staged_session) -> None:
         staged_session["rho_core"],
     )
     session.potential_grid()
-    seed_initial_guess(session, 0, SI_NBAND)
+    init_wfc(session, 0, SI_NBAND)
     session.eigensolve(0, SI_NBAND, 1e-10, 100, SI_EXPANSION, int(session.map_wave(0).ngmax))
     occupations = [np.full(SI_NBAND, 2.0)]
     rho_val = np.array(staged_session["rho_grid"])
     rho_total = rho_val + staged_session["rho_core"]
     rho_val_before = rho_val.copy()
     rho_total_before = rho_total.copy()
-    terms = assemble_energy(
+    terms = calc_energy(
         session,
         occupations,
         np.array([1.0]),
@@ -173,11 +173,11 @@ def test_assemble_energy_does_not_mutate_inputs(staged_session) -> None:
     assert "energy" in terms and "free_energy" in terms
 
 
-def test_mix_step_history_is_caller_owned(staged_session) -> None:
+def test_mix_rho_history_is_caller_owned(staged_session) -> None:
     rho_out = np.asarray(staged_session["rho_grid"], dtype=np.float64)
     rho_in = rho_out * 1.01
     history: list = []
-    next_rho, updated = mix_step(rho_out, rho_in, history, "linear", 0.4, 8)
+    next_rho, updated = mix_rho(rho_out, rho_in, history, "linear", 0.4, 8)
     assert updated is not history
     assert len(updated) == 1
     assert updated[0][0] is rho_out
@@ -187,8 +187,8 @@ def test_mix_step_history_is_caller_owned(staged_session) -> None:
 def _run_manual_loop(config: dict) -> dict:
     """只用 ``abk.session`` 公开原语手写一次 Si Γ SCF（不触碰 ``reference_scf``）。
 
-    顺序与 skill 文档一致：setup → prepare_* → 三组 fill → seed → 每代
-    （fill_potential → potential_grid → 逐 k solve_warm → 占据 → ρ 累加 → 能量 → drho → 收敛 →
+    顺序与 skill 文档一致：setup → allocate_* → 三组 init → init_wfc → 每代
+    （calc_vh_vloc_vxc → potential_grid → 逐 k solve_warm → 占据 → ρ 累加 → 能量 → drho → 收敛 →
     mix）→ 力。任何一步都是独立原语调用（禁 fusion）。
     """
     species = [read_upf(path) for path in config["pp_paths"]]
@@ -219,11 +219,11 @@ def _run_manual_loop(config: dict) -> dict:
             cutoff_hartree,
             np.asarray(kpoints["k_cart"], dtype=np.float64),
         )
-        session.prepare_eigensolve(nband, DEFAULT_EXPANSION_FACTOR)
-        session.prepare_kb(_flat_angular(angular_by_species, species_index), 1)
-        session.prepare_rho()
-        session.prepare_potential()
-        session.prepare_forces(
+        session.allocate_eigensolve(nband, DEFAULT_EXPANSION_FACTOR)
+        session.allocate_kb(_flat_angular(angular_by_species, species_index), 1)
+        session.allocate_rho()
+        session.allocate_potential()
+        session.allocate_forces(
             positions.shape[0],
             angular_by_species,
             [int(pseudopotential["mesh"]["r"].size) for pseudopotential in species],
@@ -232,11 +232,11 @@ def _run_manual_loop(config: dict) -> dict:
             4.0 * cutoff_hartree,
         )
         fill_forces_staging(session, species, species_index, positions)
-        fill_band_cache(session, species, species_index, positions, kpoints["k_cart"])
+        init_gplusk_ekin_kb(session, species, species_index, positions, kpoints["k_cart"])
         rho_core = np.zeros(mesh_point_count(session)) if has_core else None
-        fill_initial_rho(session, species, species_index, positions, rho_core)
+        init_rho_from_atomic(session, species, species_index, positions, rho_core)
         for ik in range(int(session.nk)):
-            seed_initial_guess(session, ik, nband)
+            init_wfc(session, ik, nband)
         rho_grid = gather_rows(np.asarray(session.rho_grid()), density_rows(session))
 
         history: list = []
@@ -245,17 +245,17 @@ def _run_manual_loop(config: dict) -> dict:
         previous_free_energy: float | None = None
         converged = False
         for _iteration in range(1, int(SCF_KWARGS["max_iter"]) + 1):
-            fill_potential(session, rho_grid, species, species_index, positions, rho_core)
+            calc_vh_vloc_vxc(session, rho_grid, species, species_index, positions, rho_core)
             session.potential_grid()
             evaluations = [
                 solve_warm(session, ik, nband=nband)[0] for ik in range(int(session.nk))
             ]
-            occupations, number_of_bands, _fermi, entropy = calc_occupation_resident(
+            occupations, number_of_bands, _fermi, entropy = calc_occupation(
                 session, kweights, number_of_electrons, 0.0, evaluations, "fermi-dirac"
             )
             rho_new = accumulate_rho(session, occupations, kweights)
             rho_total = rho_grid if rho_core is None else rho_grid + rho_core
-            terms = assemble_energy(
+            terms = calc_energy(
                 session,
                 occupations,
                 kweights,
@@ -269,7 +269,7 @@ def _run_manual_loop(config: dict) -> dict:
             drho = calc_drho(session, rho_new, rho_grid, number_of_electrons)
             drho_history.append(drho)
             energy_history.append(terms["energy"])
-            converged = check_convergence(
+            converged = check_rho_e_conv(
                 drho,
                 terms["free_energy"],
                 previous_free_energy,
@@ -279,7 +279,7 @@ def _run_manual_loop(config: dict) -> dict:
             previous_free_energy = terms["free_energy"]
             if converged:
                 break
-            rho_grid, history = mix_step(rho_new, rho_grid, history, "pulay", 0.4, 8)
+            rho_grid, history = mix_rho(rho_new, rho_grid, history, "pulay", 0.4, 8)
 
         session.rho_grid()[:] = gather_rows(rho_new, density_rows(session))
         alpha = _select_alpha(

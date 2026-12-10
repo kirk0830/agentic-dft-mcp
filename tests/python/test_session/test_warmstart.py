@@ -22,7 +22,7 @@ from abk.scf.run_scf._matrixfree import (
 )
 from abk.session import (
     WARM_START_RESIDUAL_NORM,
-    seed_initial_guess,
+    init_wfc,
     solve_warm,
 )
 from abk.session._warmstart import _calc_guarded_residual
@@ -31,7 +31,7 @@ from si_fixtures import (
     SI_EXPANSION,
     SI_NBAND,
     SI_POSITIONS_BOHR,
-    fill_band_cache,
+    init_gplusk_ekin_kb,
     hpsi_reference,
     make_session,
     potential_g_from_field,
@@ -87,11 +87,11 @@ def _orthonormalize(front: np.ndarray) -> np.ndarray:
 def warm_setup(si_pseudopotential, si_basis, si_scf):
     """固定势（run_scf 自洽密度）+ 稠密 H 谱：供两支路与判据对照反复使用。"""
     session = make_session()
-    session.prepare_eigensolve(SI_NBAND, SI_EXPANSION)
-    session.prepare_kb(SI_ANGULAR, 2)
-    session.prepare_rho()
-    session.prepare_potential()
-    fill_band_cache(session, si_basis, si_pseudopotential)
+    session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
+    session.allocate_kb(SI_ANGULAR, 2)
+    session.allocate_rho()
+    session.allocate_potential()
+    init_gplusk_ekin_kb(session, si_basis, si_pseudopotential)
     core_full = _core_density(session, si_basis, si_pseudopotential)
     rho_val = np.asarray(si_scf["rho_grid"], dtype=np.float64)
     potential_staging(session, si_basis, rho_val, si_pseudopotential, core_full=core_full)
@@ -131,11 +131,11 @@ def test_threshold_reuses_kernel_constants() -> None:
     assert WARM_START_RESIDUAL_NORM == pytest.approx(1e-11, rel=1e-15)
 
 
-def test_seed_initial_guess_writes_lowest_kinetic_unit_vectors(warm_setup) -> None:
+def test_init_wfc_writes_lowest_kinetic_unit_vectors(warm_setup) -> None:
     """首代起点 = ``|G+k|²/2`` 最低的 ``nband`` 个单位矢（kernel 公式、确定性、正交归一）。"""
     session = warm_setup["session"]
     session.wfc(0)[:] = 0.0
-    seed_initial_guess(session, 0, SI_NBAND)
+    init_wfc(session, 0, SI_NBAND)
     front = np.asarray(session.wfc(0))
     picks = np.argsort(np.asarray(session.kinetic(0)), kind="stable")[:SI_NBAND]
     expected = np.zeros_like(front)
@@ -148,7 +148,7 @@ def test_empty_front_is_rejected(invariant_front) -> None:
     """全零 ``wfc`` 是编排错误（没 seed），须给出可操作的 ValueError。"""
     session = invariant_front["session"]
     session.wfc(0)[:] = 0.0
-    with pytest.raises(ValueError, match="seed_initial_guess"):
+    with pytest.raises(ValueError, match="init_wfc"):
         _calc_guarded_residual(session, 0, SI_NBAND)
 
 

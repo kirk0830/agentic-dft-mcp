@@ -208,24 +208,24 @@ def _install_resident() -> int:
     count = 0
     for name, label in (
         ("_stage", "stage:total"),
-        ("fill_potential", "potential:staging"),
-        ("calc_occupation_resident", "occupation:total"),
+        ("calc_vh_vloc_vxc", "potential:staging"),
+        ("calc_occupation", "occupation:total"),
         ("accumulate_rho", "density:total"),
-        ("assemble_energy", "energy:total"),
+        ("calc_energy", "energy:total"),
         ("calc_drho", "convergence:drho"),
-        ("check_convergence", "convergence:check"),
-        ("mix_step", "convergence:mixing"),
+        ("check_rho_e_conv", "convergence:check"),
+        ("mix_rho", "convergence:mixing"),
         ("_calc_forces", "forces:total"),
         ("solve_warm", "eigensolve:total"),
     ):
         count += _patch(_reference, name, label)
     for name, label in (
         ("setup", "session:setup"),
-        ("prepare_eigensolve", "session:prepare_eigensolve"),
-        ("prepare_kb", "session:prepare_kb"),
-        ("prepare_rho", "session:prepare_rho"),
-        ("prepare_potential", "session:prepare_potential"),
-        ("prepare_forces", "session:prepare_forces"),
+        ("allocate_eigensolve", "session:allocate_eigensolve"),
+        ("allocate_kb", "session:allocate_kb"),
+        ("allocate_rho", "session:allocate_rho"),
+        ("allocate_potential", "session:allocate_potential"),
+        ("allocate_forces", "session:allocate_forces"),
         ("potential_grid", "potential:assembly"),
         ("eigensolve", "sub:eigensolve"),
         ("hpsi", "sub:hpsi"),
@@ -410,7 +410,7 @@ def run_multistep(
     做法：正常跑一次 ``reference_scf`` 并用包装捕获 ``_stage`` 的返回；随后把
     ``_reference._stage`` 临时替换为"返回缓存 staged"的桩，再跑 ``loops-1`` 次——同一 session
     的驻留 staging/波函数跨步复用，**不改生产**。每步的 rho 起点都是首步 staged 的初始密度
-    （``mix_step`` 每步新建数组，不改写它）。
+    （``mix_rho`` 每步新建数组，不改写它）。
 
     ``ranks`` 给了走 MPI 轨（同一 server session 跨步复用驻留态）；MPI 口径的墙钟额外含每步的
     RPC 往返 + gather/scatter 数据面开销，与 threads 轨**不同口径**，两轨数字不互比。

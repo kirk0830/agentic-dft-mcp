@@ -62,10 +62,10 @@ def _entries(session) -> dict:
 
 def _prepare_main(session) -> None:
     """备料 eigensolve/kb/rho/potential 四组（不跑物理，只建驻留槽）。"""
-    session.prepare_eigensolve(SI_NBAND, SI_EXPANSION)
-    session.prepare_kb(np.array([0], dtype=np.int32), 1)
-    session.prepare_rho()
-    session.prepare_potential()
+    session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
+    session.allocate_kb(np.array([0], dtype=np.int32), 1)
+    session.allocate_rho()
+    session.allocate_potential()
 
 
 def _poison(session) -> None:
@@ -116,7 +116,7 @@ def test_same_shape_resetup_keeps_device_buffers() -> None:
         after_setup = _ptrs(session)
         for key, ptr in setup_ptrs.items():
             assert after_setup[key] == ptr, f"setup 组 {key} 重入后被重新分配"
-        with pytest.raises(RuntimeError, match="prepare"):
+        with pytest.raises(RuntimeError, match="allocate"):
             _workspace(session).array("wfc", 0)
 
         _prepare_main(session)

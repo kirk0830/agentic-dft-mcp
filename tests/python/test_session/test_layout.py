@@ -27,7 +27,7 @@ GRID_TOL = 0.0
 def test_mesh_point_count_matches_grid(si_basis) -> None:
     session = make_session()
     try:
-        session.prepare_rho()
+        session.allocate_rho()
         assert mesh_point_count(session) == int(np.prod(si_basis["grid_shape"]))
         assert mesh_point_count(session) == int(session.ngrid_x * session.ngrid_y
                                               * session.ngrid_z)
@@ -38,7 +38,7 @@ def test_mesh_point_count_matches_grid(si_basis) -> None:
 def test_both_row_tables_are_permutations(si_basis) -> None:
     session = make_session()
     try:
-        session.prepare_rho()
+        session.allocate_rho()
         npt = mesh_point_count(session)
         for rows in (density_rows(session), density_g_rows(session)):
             assert rows.shape == (npt,)
@@ -51,7 +51,7 @@ def test_g_space_linearization_differs_from_real_space(si_basis) -> None:
     """实空间行序 ≠ 倒空间行序：G 空间桥不得复用 ``g_index_grid``（transpose 关系）。"""
     session = make_session()
     try:
-        session.prepare_rho()
+        session.allocate_rho()
         real_rows = density_rows(session)
         g_rows = density_g_rows(session)
         assert not np.array_equal(real_rows, g_rows)
@@ -64,7 +64,7 @@ def test_g_rows_reproduce_planewave_index_space(si_basis) -> None:
     """``scatter`` 后逐点 ``G`` 必须与 ``enumerate_planewaves`` 的 C-order ``g_cart`` 逐位相同。"""
     session = make_session()
     try:
-        session.prepare_rho()
+        session.allocate_rho()
         triples = np.asarray(session.map_density().g_miller_index, dtype=np.float64).reshape(-1, 3)
         reciprocal = np.asarray(session.reciprocal(), dtype=np.float64).reshape(3, 3)
         scattered = scatter_rows(triples @ reciprocal, density_g_rows(session),
@@ -77,7 +77,7 @@ def test_g_rows_reproduce_planewave_index_space(si_basis) -> None:
 def test_scatter_gather_roundtrip_is_bitwise(si_basis) -> None:
     session = make_session()
     try:
-        session.prepare_rho()
+        session.allocate_rho()
         npt = mesh_point_count(session)
         rows = density_g_rows(session)
         vector = np.arange(npt, dtype=np.float64) * 1e-3 - 3.25
@@ -99,7 +99,7 @@ def test_scatter_gather_roundtrip_is_bitwise(si_basis) -> None:
 def test_scatter_places_values_only_on_listed_rows(si_basis) -> None:
     session = make_session()
     try:
-        session.prepare_rho()
+        session.allocate_rho()
         npt = mesh_point_count(session)
         rows = wave_rows(session, 0)
         values = np.ones(rows.size, dtype=np.complex128)
@@ -114,7 +114,7 @@ def test_wave_rows_match_gamma_sphere(si_basis) -> None:
     """Γ 球的 ``wave_rows`` 就是 ``enumerate_planewaves(...)['sphere_index']``（同一索引空间）。"""
     session = make_session()
     try:
-        session.prepare_eigensolve(4, 2)
+        session.allocate_eigensolve(4, 2)
         rows = wave_rows(session, 0)
         assert np.array_equal(rows, np.asarray(si_basis["sphere_index"]))
         triples = np.asarray(session.map_wave(0).g_miller_index, dtype=np.float64).reshape(-1, 3)
@@ -132,7 +132,7 @@ def test_gamma_basis_matches_planewave_enumeration(si_basis) -> None:
     assert reference["ng"] == int(np.asarray(si_basis["sphere_index"]).size)
     session = make_session()
     try:
-        session.prepare_eigensolve(4, 2)
+        session.allocate_eigensolve(4, 2)
         assert int(session.map_wave(0).ngmax) == int(reference["ng"])
     finally:
         session.clean()

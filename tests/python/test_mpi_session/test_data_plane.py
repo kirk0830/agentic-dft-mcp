@@ -126,12 +126,12 @@ def test_scalar_accessors_follow_lifecycle() -> None:
         cell, cutoff, k_cart = si_setup_args()
         session.setup(np.asarray(cell).ravel(), cutoff, k_cart)
         assert session.setup_done is True and session.nband == 0 and session.kb_rank == 0
-        session.prepare_eigensolve(4, 2)
-        session.prepare_kb(SI_ANGULAR, 2)
+        session.allocate_eigensolve(4, 2)
+        session.allocate_kb(SI_ANGULAR, 2)
         assert session.nband == 4 and session.eigensolve_ready is True
-        # KB 列秩不在 15 字段里 ⇒ 客户端由 prepare_kb 入参导出（natom·Σ_l channel_l·(2l+1)）。
+        # KB 列秩不在 15 字段里 ⇒ 客户端由 allocate_kb 入参导出（natom·Σ_l channel_l·(2l+1)）。
         assert session.kb_rank == 2 * (1 + 3) == int(session.kb_p(0).shape[1])
-        session.prepare_forces(
+        session.allocate_forces(
             2, [SI_ANGULAR], [mesh_size], presence, np.zeros(2, dtype=np.int32), SI_CUTOFF_RHO
         )
         assert session.forces_natom == 2 and session.forces_nspecies == 1

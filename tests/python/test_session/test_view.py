@@ -37,8 +37,8 @@ def test_repeated_views_alias_same_memory(si_resident) -> None:
 
 def test_wfc_view_strides_and_transpose() -> None:
     session = make_session()
-    session.prepare_eigensolve(SI_NBAND, SI_EXPANSION)
-    session.prepare_kb(SI_ANGULAR, 2)
+    session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
+    session.allocate_kb(SI_ANGULAR, 2)
     wfc = session.wfc(0)
     bands, waves = wfc.shape
     assert bands == SI_NBAND
@@ -80,8 +80,8 @@ def test_view_base_chain_survives_session_drop() -> None:
 
 def test_python_staging_is_consumed_by_cpp_hpsi() -> None:
     session = make_session()
-    session.prepare_eigensolve(SI_NBAND, SI_EXPANSION)
-    session.prepare_kb(SI_ANGULAR, 2)
+    session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
+    session.allocate_kb(SI_ANGULAR, 2)
     waves = session.kinetic(0).size
     kinetic = 0.5 + 0.01 * np.arange(waves, dtype=np.float64)
     session.kinetic(0)[:] = kinetic
@@ -110,10 +110,10 @@ def test_cpp_density_is_read_back_bitwise(si_resident) -> None:
 
 def test_accept_wfc_rebinds_views_to_back_buffer() -> None:
     session = make_session()
-    session.prepare_eigensolve(SI_NBAND, SI_EXPANSION)
-    session.prepare_kb(SI_ANGULAR, 2)
-    session.prepare_rho()
-    session.prepare_potential()
+    session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
+    session.allocate_kb(SI_ANGULAR, 2)
+    session.allocate_rho()
+    session.allocate_potential()
     session.potential_grid_field()[:] = 0.0
     front_before = session.wfc(0)
     back_before = session.wfc_back(0)
