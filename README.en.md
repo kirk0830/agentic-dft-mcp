@@ -262,8 +262,7 @@ The complete follow-up list and progress live in [`dashboard.json`](dashboard.js
 **adm v0.1.0 was completed entirely with the support of the Qoder open-source support program.**
 From the first line of kernel to the MCP wiring of 45 primitives, from getting three backends
 running to the repeated re-verification of the release gates — this road was walked with its
-support. A program willing to bet on something as unsettled as "letting the engine begin to evolve"
-deserves a sincere word of thanks.
+support.
 
 ## 6. Documentation map
 
