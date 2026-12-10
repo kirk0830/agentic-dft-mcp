@@ -141,4 +141,30 @@ StressStatus context_stress_ewald(CpuCalculationContext& context, double ewald_r
                                   double total_charge, std::size_t g_count,
                                   std::size_t pair_count, std::span<double> stress_6);
 
+// ---- 18f：自旋 / GGA 的 XC 应力三项（纯追加；公式零改，只做搬参）----------------------
+// 契约见 include/adm/scf/stress.h（calc_stress_xc_spin / calc_stress_flux_spin /
+// calc_stress_gga_flux）。驻留态**不需要**自旋/GGA 场：per-channel 势/密度/通量/梯度都是
+// **调用方给的实空间 slab**（与 Python 参考 stress_xc_spin.py 同形），本层只借 span 调既有
+// free function。维度取本 rank 的 density slab 长度（与 vxc_grid()/rho_grid() 同长）。
+//
+// `vxc_spin` / `rho_spin`：行主序 `[up, down]`（各 `slab_count` 长，共 `2·slab_count`），
+// 即 channel-major 打包（Python 侧 `(npt, 2)` 的 C-order 转置即此序）。
+StressStatus context_stress_xc_spin(CpuCalculationContext& context,
+                                    double exchange_correlation_energy,
+                                    std::span<const double> vxc_spin,
+                                    std::span<const double> rho_spin,
+                                    std::span<double> stress_6);
+
+// `flux` / `gradient`：行主序 `[x, y, z]`（共 `3·slab_count`）；A = 2·vsigma·∇ρ 已由势管线
+// 算好（本层不重算 vsigma）。
+StressStatus context_stress_gga_flux(CpuCalculationContext& context, std::span<const double> flux,
+                                     std::span<const double> gradient,
+                                     std::span<double> stress_6);
+
+// `flux` / `gradient`：行主序 `[up_x, up_y, up_z, down_x, down_y, down_z]`（共 `6·slab_count`）。
+StressStatus context_stress_flux_spin(CpuCalculationContext& context,
+                                      std::span<const double> flux,
+                                      std::span<const double> gradient,
+                                      std::span<double> stress_6);
+
 } // namespace adm

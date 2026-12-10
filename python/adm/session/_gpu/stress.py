@@ -24,6 +24,8 @@ GPU 轨**没有 cupy 应力核**（卡面明令，勿建）：七个 ``stress_*`
   据此跳过（贡献 0、不报错）。
 
 **范围**（同 ``stress.h``）：``nspin=1`` / LDA（``lda_pz``）/ NCPP / 任意物种数；NLCC 项实验性。
+18f 起另有三项**自旋/GGA XC** 原语（``stress_xc_spin`` / ``stress_gga_flux`` / ``stress_flux_spin``，
+per-channel 场由调用方给），同样委托 :mod:`adm.scf.stress_xc_spin` 的冻结 numpy 参考核。
 """
 
 from __future__ import annotations
@@ -44,6 +46,11 @@ from adm.scf.stress_analytic import (
     calc_stress_nonlocal_analytic,
     calc_stress_xc_analytic,
     voigt,
+)
+from adm.scf.stress_xc_spin import (
+    calc_stress_flux_spin as calc_stress_flux_spin_kernel,
+    calc_stress_gga_flux as calc_stress_gga_flux_kernel,
+    calc_stress_xc_spin as calc_stress_xc_spin_kernel,
 )
 
 from .._stress import _ewald_reciprocal_energy, core_radial_tables
@@ -98,6 +105,30 @@ def _kb_overlap(values: NDArray[np.complex128], occupied: int, rank: int) -> NDA
             f"收到 {overlap.shape}"
         )
     return overlap
+
+
+def _spin_pair(values: NDArray[np.float64], name: str) -> NDArray[np.float64]:
+    """``(npt, 2)`` 每通道场（host numpy；GPU 轨的冻结 numpy 核在同一 host 数组上工作）。"""
+    array = np.ascontiguousarray(np.asarray(values, dtype=np.float64))
+    if array.ndim != 2 or array.shape[1] != 2:
+        raise ValueError(f"{name} 的形状必须是 (npt, 2)，实际 {array.shape}")
+    return array
+
+
+def _cartesian_3(values: NDArray[np.float64], name: str) -> NDArray[np.float64]:
+    """``(npt, 3)`` 三分量场。"""
+    array = np.ascontiguousarray(np.asarray(values, dtype=np.float64))
+    if array.ndim != 2 or array.shape[1] != 3:
+        raise ValueError(f"{name} 的形状必须是 (npt, 3)，实际 {array.shape}")
+    return array
+
+
+def _spin_cartesian(values: NDArray[np.float64], name: str) -> NDArray[np.float64]:
+    """``(npt, 2, 3)`` 每通道三分量场。"""
+    array = np.ascontiguousarray(np.asarray(values, dtype=np.float64))
+    if array.ndim != 3 or array.shape[1:] != (2, 3):
+        raise ValueError(f"{name} 的形状必须是 (npt, 2, 3)，实际 {array.shape}")
+    return array
 
 
 def _to_host(workspace: GpuWorkspace, values: NDArray, dtype: object = np.float64) -> NDArray:
@@ -519,6 +550,53 @@ class StressOps:
         return self._stress_ok(), voigt(
             _diagonal_swap(matrix, ewald_reciprocal_energy, internal, volume, -1.0)
         )
+
+    # ---- 自旋 / GGA 的 XC 三项（18f；三轨同形面，委托冻结的 numpy 参考核）-----------------
+    def stress_xc_spin(
+        self,
+        exchange_correlation_energy: float,
+        vxc_spin: NDArray[np.float64],
+        rho_spin: NDArray[np.float64],
+    ) -> tuple[object, NDArray[np.float64]]:
+        """③′ 自旋 XC per-channel 对角项；``vxc_spin``/``rho_spin`` 形如 ``(npt, 2)``。
+
+        ``npt`` 取场的点数（GPU 轨与 threads 同一离散测度定义）；数值走冻结的 numpy 参考核
+        （与 C++ ``calc_stress_xc_spin`` 逐位同式，1e-12 级）。
+        """
+        self._stress_context()
+        potential = _spin_pair(vxc_spin, "vxc_spin")
+        density = _spin_pair(rho_spin, "rho_spin")
+        if potential.shape != density.shape:
+            raise ValueError(f"vxc_spin {potential.shape} 与 rho_spin {density.shape} 形状不符")
+        matrix = calc_stress_xc_spin_kernel(
+            float(exchange_correlation_energy), potential, density, float(self.volume),
+            int(potential.shape[0]),
+        )
+        return self._stress_ok(), voigt(matrix)
+
+    def stress_gga_flux(
+        self, flux_cart: NDArray[np.float64], gradient_cart: NDArray[np.float64]
+    ) -> tuple[object, NDArray[np.float64]]:
+        """③″ GGA 通量项；``flux_cart``/``gradient_cart`` 形如 ``(npt, 3)``（冻结 numpy 核）。"""
+        self._stress_context()
+        matrix = calc_stress_gga_flux_kernel(
+            _cartesian_3(flux_cart, "flux_cart"),
+            _cartesian_3(gradient_cart, "gradient_cart"),
+            int(np.asarray(flux_cart).shape[0]),
+        )
+        return self._stress_ok(), voigt(matrix)
+
+    def stress_flux_spin(
+        self, flux_spin: NDArray[np.float64], gradient_spin: NDArray[np.float64]
+    ) -> tuple[object, NDArray[np.float64]]:
+        """③‴ 自旋 GGA 交叉通道通量项；``flux_spin``/``gradient_spin`` 形如 ``(npt, 2, 3)``。"""
+        self._stress_context()
+        flux = _spin_cartesian(flux_spin, "flux_spin")
+        gradient = _spin_cartesian(gradient_spin, "gradient_spin")
+        if flux.shape != gradient.shape:
+            raise ValueError(f"flux_spin {flux.shape} 与 gradient_spin {gradient.shape} 形状不符")
+        matrix = calc_stress_flux_spin_kernel(flux, gradient, int(flux.shape[0]))
+        return self._stress_ok(), voigt(matrix)
 
     # ---- 内部 ---------------------------------------------------------------------
     def _stress_staging(self) -> StressStaging:

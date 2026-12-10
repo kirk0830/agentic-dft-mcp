@@ -63,6 +63,11 @@ inline constexpr std::uint32_t OP_STRESS_XC = 0x020Cu;
 inline constexpr std::uint32_t OP_STRESS_LOCAL = 0x020Du;
 inline constexpr std::uint32_t OP_STRESS_NLCC = 0x020Eu;
 inline constexpr std::uint32_t OP_STRESS_EWALD = 0x020Fu;
+//: 18f：自旋 / GGA 的 XC 应力三项（纯追加 op 码；既有帧字节零改）。
+//: per-channel 场是**显式输入操作数**（P>1 走 rank 序分段整块的 scatterv 通用路径，同 HPSI）。
+inline constexpr std::uint32_t OP_STRESS_XC_SPIN = 0x0210u;
+inline constexpr std::uint32_t OP_STRESS_GGA_FLUX = 0x0211u;
+inline constexpr std::uint32_t OP_STRESS_FLUX_SPIN = 0x0212u;
 
 // ---- 数据平面（0x03xx） ----------------------------------------------------------
 inline constexpr std::uint32_t OP_FETCH_METADATA = 0x0300u;

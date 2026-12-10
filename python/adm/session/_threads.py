@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 from adm import _BUILD_HINT, _core
 
 from ._guard import require_stress
+from ._threads_stress import ThreadsStressOps
 
 if TYPE_CHECKING:
     import numpy as np
@@ -37,7 +38,7 @@ def _write(view: Any, values: Any) -> Any:
     return view
 
 
-class ThreadsSession:
+class ThreadsSession(ThreadsStressOps):
     """threads 轨（in-process 多线程 FFTW/OpenBLAS）SCF 原语面。
 
     典型顺序：构造 → setup → allocate_eigensolve / allocate_kb / allocate_rho /

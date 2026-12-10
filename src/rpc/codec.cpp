@@ -523,6 +523,12 @@ constexpr std::array<Kind, 2> STRESS_SPECIES_REQUEST{Kind::F64, Kind::U32};
 //: server 按 `块切分` 从全局数推出，见 `server/dispatch_hot.cpp`）。
 constexpr std::array<Kind, 4> STRESS_EWALD_REQUEST{Kind::F64, Kind::F64, Kind::U64, Kind::U64};
 constexpr std::array<Kind, 1> STRESS_REPLY{Kind::ARRAY};
+//: 18f：自旋 / GGA 的 XC 应力三项。per-channel 场是显式输入操作数（P>1 = rank 序分段整块，
+//: 服务端 scatterv 到本地 slab）：xc_spin = `[E_xc_total, vxc_spin, rho_spin]`（各 2·slab），
+//: gga_flux = `[flux, gradient]`（各 3·slab），flux_spin = `[flux, gradient]`（各 6·slab）。
+constexpr std::array<Kind, 3> STRESS_XC_SPIN_REQUEST{Kind::F64, Kind::ARRAY, Kind::ARRAY};
+constexpr std::array<Kind, 2> STRESS_GGA_FLUX_REQUEST{Kind::ARRAY, Kind::ARRAY};
+constexpr std::array<Kind, 2> STRESS_FLUX_SPIN_REQUEST{Kind::ARRAY, Kind::ARRAY};
 constexpr std::array<Kind, 15> FETCH_METADATA_REPLY{
     Kind::U32, Kind::U32, Kind::U32, Kind::F64, Kind::U32, Kind::U32,   Kind::U32,  Kind::U32,
     Kind::U32, Kind::U64, Kind::U32, Kind::U32, Kind::U32, Kind::ARRAY, Kind::ARRAY};
@@ -568,6 +574,9 @@ constexpr Schema SCHEMAS[] = {
     {OP_STRESS_LOCAL, STRESS_SPECIES_REQUEST, STRESS_REPLY},
     {OP_STRESS_NLCC, STRESS_SPECIES_REQUEST, STRESS_REPLY},
     {OP_STRESS_EWALD, STRESS_EWALD_REQUEST, STRESS_REPLY},
+    {OP_STRESS_XC_SPIN, STRESS_XC_SPIN_REQUEST, STRESS_REPLY},
+    {OP_STRESS_GGA_FLUX, STRESS_GGA_FLUX_REQUEST, STRESS_REPLY},
+    {OP_STRESS_FLUX_SPIN, STRESS_FLUX_SPIN_REQUEST, STRESS_REPLY},
     {OP_FETCH_METADATA, NO_FIELDS, FETCH_METADATA_REPLY},
     {OP_FETCH_FIELD, FETCH_FIELD_REQUEST, FETCH_FIELD_REPLY},
     {OP_PUSH_FIELD, PUSH_FIELD_REQUEST, NO_FIELDS},

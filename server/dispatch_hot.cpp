@@ -1036,6 +1036,106 @@ void dispatch_stress_ewald(CpuCalculationContext& context, std::span<const Field
     answer_stress(OP_STRESS_EWALD, stress, reply_op, reply_payload);
 }
 
+// ---- 0x0210..0x0212 STRESS 自旋 / GGA 的 XC 三项（18f）-------------------------------------
+//
+// 与七分项同一条 thin-accumulator 裁决：本层只解码 per-channel 场 → 调既有 `context_stress_*`
+// → 回 6 分量，不含编排。per-channel 场是**显式输入操作数**：P=1 时形状严格镜像
+// `(width·slab)`；P>1 时客户端发 rank 序分段整块，走 `parallel_input_operand` 的 scatterv
+// 通用路径（同 HPSI/GRID_TO_G 的输入方向）。
+
+//: per-channel 实空间场的**本 rank slab**（元素数 = width·slab_local；失败时 reason 可恢复文案）。
+std::optional<std::vector<double>>
+stress_slab_field(const CpuCalculationContext& context, const FieldValue& value, std::size_t width,
+                  std::string_view what, std::string& reason) {
+    const std::size_t elements = width * slab_count(context);
+    const ArrayBlock& block = array_of(value, what);
+    if (parallel_operands(context)) {
+        const std::optional<std::vector<std::uint8_t>> bytes = parallel_input_operand(
+            context, block, DTYPE_FLOAT64, std::array<std::uint64_t, 1>{elements}, elements, what,
+            reason);
+        if (!bytes) {
+            return std::nullopt;
+        }
+        std::vector<double> local(elements);
+        if (elements != 0) {
+            std::memcpy(local.data(), bytes->data(), elements * sizeof(double));
+        }
+        return local;
+    }
+    if (!shape_is(block, {elements})) {
+        reason = std::string(what) + " 的元素数须为 " + std::to_string(elements) + "（= " +
+                 std::to_string(width) + "·slab）";
+        return std::nullopt;
+    }
+    return values_of<double>(value, DTYPE_FLOAT64, what);
+}
+
+void dispatch_stress_xc_spin(CpuCalculationContext& context,
+                             std::span<const FieldValue> fields, std::uint32_t& reply_op,
+                             std::vector<std::uint8_t>& reply_payload) {
+    const double exchange_correlation_energy = real_of(fields[0], "STRESS_XC_SPIN E_xc_total");
+    if (!stress_ready_or_answer(OP_STRESS_XC_SPIN, "STRESS_XC_SPIN", context, reply_op,
+                                reply_payload)) {
+        return;
+    }
+    std::string reason;
+    const std::optional<std::vector<double>> vxc =
+        stress_slab_field(context, fields[1], 2U, "STRESS_XC_SPIN vxc_spin", reason);
+    if (!vxc) {
+        answer_status(OP_STRESS_XC_SPIN, HOT_STATUS_BAD_REQUEST, reason, reply_op, reply_payload);
+        return;
+    }
+    const std::optional<std::vector<double>> rho =
+        stress_slab_field(context, fields[2], 2U, "STRESS_XC_SPIN rho_spin", reason);
+    if (!rho) {
+        answer_status(OP_STRESS_XC_SPIN, HOT_STATUS_BAD_REQUEST, reason, reply_op, reply_payload);
+        return;
+    }
+    std::array<double, 6> stress{};
+    const StressStatus status = context_stress_xc_spin(context, exchange_correlation_energy, *vxc,
+                                                       *rho, stress);
+    if (status != StressStatus::OK) {
+        answer_kernel_status(OP_STRESS_XC_SPIN, "STRESS_XC_SPIN", status, reply_op, reply_payload);
+        return;
+    }
+    answer_stress(OP_STRESS_XC_SPIN, stress, reply_op, reply_payload);
+}
+
+//: 通量型两项（gga_flux / flux_spin）：`[flux, gradient]` 同宽，调同一个 `context_stress_*`。
+void dispatch_stress_flux_pair(std::uint32_t request_op, std::size_t width, std::string_view name,
+                               CpuCalculationContext& context,
+                               std::span<const FieldValue> fields, std::uint32_t& reply_op,
+                               std::vector<std::uint8_t>& reply_payload) {
+    if (!stress_ready_or_answer(request_op, name, context, reply_op, reply_payload)) {
+        return;
+    }
+    std::string reason;
+    const std::optional<std::vector<double>> flux =
+        stress_slab_field(context, fields[0], width, std::string(name) + " flux", reason);
+    if (!flux) {
+        answer_status(request_op, HOT_STATUS_BAD_REQUEST, reason, reply_op, reply_payload);
+        return;
+    }
+    const std::optional<std::vector<double>> gradient =
+        stress_slab_field(context, fields[1], width, std::string(name) + " gradient", reason);
+    if (!gradient) {
+        answer_status(request_op, HOT_STATUS_BAD_REQUEST, reason, reply_op, reply_payload);
+        return;
+    }
+    std::array<double, 6> stress{};
+    StressStatus status = StressStatus::BAD_SHAPE;
+    if (request_op == OP_STRESS_GGA_FLUX) {
+        status = context_stress_gga_flux(context, *flux, *gradient, stress);
+    } else {
+        status = context_stress_flux_spin(context, *flux, *gradient, stress);
+    }
+    if (status != StressStatus::OK) {
+        answer_kernel_status(request_op, name, status, reply_op, reply_payload);
+        return;
+    }
+    answer_stress(request_op, stress, reply_op, reply_payload);
+}
+
 // ---- 0x0300 FETCH_METADATA ------------------------------------------------------------
 
 void dispatch_fetch_metadata(CpuCalculationContext& context, std::uint32_t& reply_op,
@@ -1143,6 +1243,20 @@ void dispatch_primitive_request(CpuCalculationContext& context, std::uint32_t re
     case OP_STRESS_EWALD:
         require_field_count(fields, 4, "STRESS_EWALD");
         dispatch_stress_ewald(context, fields, reply_op, reply_payload);
+        return;
+    case OP_STRESS_XC_SPIN:
+        require_field_count(fields, 3, "STRESS_XC_SPIN");
+        dispatch_stress_xc_spin(context, fields, reply_op, reply_payload);
+        return;
+    case OP_STRESS_GGA_FLUX:
+        require_field_count(fields, 2, "STRESS_GGA_FLUX");
+        dispatch_stress_flux_pair(OP_STRESS_GGA_FLUX, 3U, "STRESS_GGA_FLUX", context, fields,
+                                  reply_op, reply_payload);
+        return;
+    case OP_STRESS_FLUX_SPIN:
+        require_field_count(fields, 2, "STRESS_FLUX_SPIN");
+        dispatch_stress_flux_pair(OP_STRESS_FLUX_SPIN, 6U, "STRESS_FLUX_SPIN", context, fields,
+                                  reply_op, reply_payload);
         return;
     case OP_FETCH_METADATA:
         require_field_count(fields, 0, "FETCH_METADATA");

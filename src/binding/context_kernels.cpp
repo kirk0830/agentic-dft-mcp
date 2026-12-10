@@ -389,4 +389,62 @@ StressStatus context_stress_ewald(CpuCalculationContext& context, double ewald_r
         context.stress_ewald_weights(), stress_6);
 }
 
+// ---- 18f：自旋 / GGA 的 XC 应力三项（公式零改，只搬参）--------------------------------
+//
+// 三个包装的**共同口径**：per-channel 场是调用方给的实空间 slab（本 rank 的 density slab
+// 长度 = nplane_local·nx·ny），与 Python 参考 stress_xc_spin.py 的 `(npt, …)` 数组同源；
+// `npt` 一律是**全局**网格点数（Ω/npt 测度只在归约后除一次，与 calc_stress_xc 同式）。
+// 空 slab（npt_loc == 0）是合法退化：核仍参与集合通信，结果为 0（见 stress.h）。
+
+StressStatus context_stress_xc_spin(CpuCalculationContext& context,
+                                    double exchange_correlation_energy,
+                                    std::span<const double> vxc_spin,
+                                    std::span<const double> rho_spin,
+                                    std::span<double> stress_6) {
+    require_stress(context);
+    assert(stress_6.size() == 6 && "stress_6 须为 6");
+    const std::size_t slab = context.nplane_local() * context.ngrid_x() * context.ngrid_y();
+    assert(vxc_spin.size() == 2U * slab && "vxc_spin 须为 2·slab（[up, down]）");
+    assert(rho_spin.size() == 2U * slab && "rho_spin 须为 2·slab（[up, down]）");
+    const std::size_t npt = context.ngrid_x() * context.ngrid_y() * context.ngrid_z();
+    return calc_stress_xc_spin(context.comm(), exchange_correlation_energy,
+                               vxc_spin.first(slab), rho_spin.first(slab),
+                               vxc_spin.subspan(slab, slab), rho_spin.subspan(slab, slab),
+                               context.volume(), npt, stress_6);
+}
+
+StressStatus context_stress_gga_flux(CpuCalculationContext& context, std::span<const double> flux,
+                                     std::span<const double> gradient,
+                                     std::span<double> stress_6) {
+    require_stress(context);
+    assert(stress_6.size() == 6 && "stress_6 须为 6");
+    const std::size_t slab = context.nplane_local() * context.ngrid_x() * context.ngrid_y();
+    assert(flux.size() == 3U * slab && "flux 须为 3·slab（[x, y, z]）");
+    assert(gradient.size() == 3U * slab && "gradient 须为 3·slab（[x, y, z]）");
+    const std::size_t npt = context.ngrid_x() * context.ngrid_y() * context.ngrid_z();
+    return calc_stress_gga_flux(context.comm(), flux.first(slab), flux.subspan(slab, slab),
+                                flux.subspan(2U * slab, slab), gradient.first(slab),
+                                gradient.subspan(slab, slab), gradient.subspan(2U * slab, slab),
+                                context.volume(), npt, stress_6);
+}
+
+StressStatus context_stress_flux_spin(CpuCalculationContext& context,
+                                      std::span<const double> flux,
+                                      std::span<const double> gradient,
+                                      std::span<double> stress_6) {
+    require_stress(context);
+    assert(stress_6.size() == 6 && "stress_6 须为 6");
+    const std::size_t slab = context.nplane_local() * context.ngrid_x() * context.ngrid_y();
+    assert(flux.size() == 6U * slab && "flux 须为 6·slab（[up_xyz, down_xyz]）");
+    assert(gradient.size() == 6U * slab && "gradient 须为 6·slab（[up_xyz, down_xyz]）");
+    const std::size_t npt = context.ngrid_x() * context.ngrid_y() * context.ngrid_z();
+    return calc_stress_flux_spin(
+        context.comm(), flux.first(slab), flux.subspan(slab, slab),
+        flux.subspan(2U * slab, slab), flux.subspan(3U * slab, slab),
+        flux.subspan(4U * slab, slab), flux.subspan(5U * slab, slab), gradient.first(slab),
+        gradient.subspan(slab, slab), gradient.subspan(2U * slab, slab),
+        gradient.subspan(3U * slab, slab), gradient.subspan(4U * slab, slab),
+        gradient.subspan(5U * slab, slab), context.volume(), npt, stress_6);
+}
+
 } // namespace adm

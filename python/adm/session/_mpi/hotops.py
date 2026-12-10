@@ -18,6 +18,7 @@ from adm import _BUILD_HINT, _core
 from adm.rpc import ops
 
 from .._guard import guard_message
+from .._stress import channel_major
 from .transport import RpcStatusError
 
 if TYPE_CHECKING:
@@ -38,6 +39,9 @@ _STATUS_ENUM_BY_OP = {
     ops.OP_STRESS_LOCAL: "StressStatus",
     ops.OP_STRESS_NLCC: "StressStatus",
     ops.OP_STRESS_EWALD: "StressStatus",
+    ops.OP_STRESS_XC_SPIN: "StressStatus",
+    ops.OP_STRESS_GGA_FLUX: "StressStatus",
+    ops.OP_STRESS_FLUX_SPIN: "StressStatus",
 }
 
 
@@ -337,3 +341,69 @@ class HotOps:
             [float(ewald_reciprocal_energy), float(total_charge), int(g_count), int(pair_count)],
         )
         return self._stress_status(ops.OP_STRESS_EWALD, reply, int(status))
+
+    # ---- 自旋 / GGA 的 XC 三项（18f；per-channel 场走显式输入操作数 + scatterv）------------
+    def _stress_operand(self, values, width: int, name: str) -> NDArray[np.float64]:
+        """``(npt, width[, …])`` C-order 全网格场 → **rank 序分段整块**（同 ``_slab_operand``）。
+
+        P=1 原样返回（形状 = ``width·slab``）；P>1 时每个 rank 的段是
+        ``[comp_0 slab, comp_1 slab, …]`` 的行主序拼接（server 侧与 binding 的借用序一致）。
+        核只做逐点收缩 ⇒ 点序无关，这里只换打包方式。
+        """
+        packed = channel_major(values, width, name)
+        if self._nranks == 1:
+            return packed.reshape(-1)
+        layout = self._layout()
+        columns = [layout.split_slab(np.ascontiguousarray(packed[c])) for c in range(int(width))]
+        return np.concatenate(
+            [
+                np.concatenate([columns[c][rank] for c in range(int(width))])
+                for rank in range(self._nranks)
+            ]
+        )
+
+    def stress_xc_spin(
+        self,
+        exchange_correlation_energy: float,
+        vxc_spin: NDArray[np.float64],
+        rho_spin: NDArray[np.float64],
+    ) -> tuple[object, NDArray[np.float64]]:
+        """③′ 自旋 XC per-channel 对角项；``vxc_spin``/``rho_spin`` 形如 ``(npt, 2)``。"""
+        status, reply = self._open_stress(
+            "stress_xc_spin",
+            ops.OP_STRESS_XC_SPIN,
+            [
+                float(exchange_correlation_energy),
+                self._stress_operand(vxc_spin, 2, "vxc_spin"),
+                self._stress_operand(rho_spin, 2, "rho_spin"),
+            ],
+        )
+        return self._stress_status(ops.OP_STRESS_XC_SPIN, reply, int(status))
+
+    def stress_gga_flux(
+        self, flux_cart: NDArray[np.float64], gradient_cart: NDArray[np.float64]
+    ) -> tuple[object, NDArray[np.float64]]:
+        """③″ GGA 通量项；``flux_cart``/``gradient_cart`` 形如 ``(npt, 3)``。"""
+        status, reply = self._open_stress(
+            "stress_gga_flux",
+            ops.OP_STRESS_GGA_FLUX,
+            [
+                self._stress_operand(flux_cart, 3, "flux_cart"),
+                self._stress_operand(gradient_cart, 3, "gradient_cart"),
+            ],
+        )
+        return self._stress_status(ops.OP_STRESS_GGA_FLUX, reply, int(status))
+
+    def stress_flux_spin(
+        self, flux_spin: NDArray[np.float64], gradient_spin: NDArray[np.float64]
+    ) -> tuple[object, NDArray[np.float64]]:
+        """③‴ 自旋 GGA 交叉通道通量项；``flux_spin``/``gradient_spin`` 形如 ``(npt, 2, 3)``。"""
+        status, reply = self._open_stress(
+            "stress_flux_spin",
+            ops.OP_STRESS_FLUX_SPIN,
+            [
+                self._stress_operand(flux_spin, 6, "flux_spin"),
+                self._stress_operand(gradient_spin, 6, "gradient_spin"),
+            ],
+        )
+        return self._stress_status(ops.OP_STRESS_FLUX_SPIN, reply, int(status))

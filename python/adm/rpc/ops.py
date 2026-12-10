@@ -60,6 +60,11 @@ OP_STRESS_XC = 0x020C
 OP_STRESS_LOCAL = 0x020D
 OP_STRESS_NLCC = 0x020E
 OP_STRESS_EWALD = 0x020F
+#: 18f：自旋 / GGA 的 XC 应力三项（纯追加 op 码；既有帧字节零改）。
+#: per-channel 场走**显式输入操作数**（P>1 = rank 序分段整块，服务端 scatterv，同 HPSI）。
+OP_STRESS_XC_SPIN = 0x0210
+OP_STRESS_GGA_FLUX = 0x0211
+OP_STRESS_FLUX_SPIN = 0x0212
 
 # ---- 数据平面（0x03xx） ----------------------------------------------------------
 OP_FETCH_METADATA = 0x0300
@@ -168,6 +173,9 @@ REQUEST_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_STRESS_LOCAL: (F64, U32),
     OP_STRESS_NLCC: (F64, U32),
     OP_STRESS_EWALD: (F64, F64, U64, U64),
+    OP_STRESS_XC_SPIN: (F64, ARRAY, ARRAY),
+    OP_STRESS_GGA_FLUX: (ARRAY, ARRAY),
+    OP_STRESS_FLUX_SPIN: (ARRAY, ARRAY),
     OP_FETCH_METADATA: (),
     OP_FETCH_FIELD: (U16, I32),
     OP_PUSH_FIELD: (U16, I32, RAGGED),
@@ -200,6 +208,9 @@ REPLY_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_STRESS_LOCAL: (ARRAY,),
     OP_STRESS_NLCC: (ARRAY,),
     OP_STRESS_EWALD: (ARRAY,),
+    OP_STRESS_XC_SPIN: (ARRAY,),
+    OP_STRESS_GGA_FLUX: (ARRAY,),
+    OP_STRESS_FLUX_SPIN: (ARRAY,),
     OP_FETCH_METADATA: (U32, U32, U32, F64, U32, U32, U32, U32, U32, U64, U32, U32, U32, ARRAY, ARRAY),
     OP_FETCH_FIELD: (RAGGED,),
     OP_PUSH_FIELD: (),

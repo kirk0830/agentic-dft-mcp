@@ -51,13 +51,63 @@ from ._layout import density_g_rows, density_rows, mesh_point_count, scatter_row
 __all__ = [
     "allocate_stress",
     "calc_stress",
+    "channel_major",
     "core_radial_tables",
     "ewald_reference",
     "init_stress_staging",
+    "spin_xc_terms",
     "stress_g_cart_rows",
     "stress_terms",
     "voigt_to_matrix",
 ]
+
+
+def channel_major(values, width: int, name: str) -> np.ndarray:
+    """Per-channel 场的 C-order 打包 → 行主序 ``(width, npt)`` 连续块（C++ 借用序）。
+
+    三个应力核只做**逐点**张量收缩（求和与网格点顺序无关），故这里只换打包方式、不重排网格点：
+    ``(npt, 2) → (2, npt)``、``(npt, 3) → (3, npt)``、``(npt, 2, 3) → (6, npt)``（通道/分量顺序
+    与 :mod:`adm.scf.stress_xc_spin` 的 Python 参考逐项一致，三轨共用本函数）。
+    """
+    array = np.ascontiguousarray(np.asarray(values, dtype=np.float64))
+    if int(width) == 6:
+        if array.ndim != 3 or array.shape[1:] != (2, 3):
+            raise ValueError(f"{name} 的形状必须是 (npt, 2, 3)，实际 {array.shape}")
+        return np.ascontiguousarray(np.transpose(array, (1, 2, 0)).reshape(6, array.shape[0]))
+    if array.ndim != 2 or int(array.shape[1]) != int(width):
+        raise ValueError(f"{name} 的形状必须是 (npt, {int(width)})，实际 {array.shape}")
+    return np.ascontiguousarray(np.transpose(array, (1, 0)).reshape(int(width), array.shape[0]))
+
+
+def spin_xc_terms(
+    session,
+    xc_energy: float,
+    vxc_spin,
+    rho_spin,
+    flux_spin=None,
+    gradient_spin=None,
+) -> np.ndarray:
+    """自旋 / GGA 的 XC 应力总装（18f）：per-channel 对角项 + 可选的通量项，返回 ``(3, 3)``。
+
+    物理：``σ^xc = I·(E_xc_total − Σ_s∫v_xc^s ρ_s)/Ω``（:func:`Session.stress_xc_spin`）加
+    ``σ^flux_ij = −(1/npt)Σ_r A_i·∂_jρ``（:func:`Session.stress_gga_flux`，nspin=1 的 GGA；
+    自旋用 :func:`Session.stress_flux_spin`）。三个候选量都由调用方从**同一收敛态**的场算出
+    （与 :func:`adm.scf.stress_xc_spin.calc_stress_xc_terms` 同一契约），本函数只做加法——
+    禁 fusion、不再现公式。
+    """
+    session = _backend(session)
+    status, stress_6 = session.stress_xc_spin(float(xc_energy), vxc_spin, rho_spin)
+    _require_status(status, "stress_xc_spin")
+    matrix = voigt_to_matrix(stress_6)
+    if flux_spin is None or gradient_spin is None:
+        return matrix
+    if np.asarray(flux_spin).ndim == 2:  # (npt, 3)：nspin=1 的 GGA 通量（ζ=0 退化支）
+        status, stress_6 = session.stress_gga_flux(flux_spin, gradient_spin)
+        _require_status(status, "stress_gga_flux")
+    else:  # (npt, nspin, 3)：自旋交叉通道通量
+        status, stress_6 = session.stress_flux_spin(flux_spin, gradient_spin)
+        _require_status(status, "stress_flux_spin")
+    return matrix + voigt_to_matrix(stress_6)
 
 
 def _backend(session):

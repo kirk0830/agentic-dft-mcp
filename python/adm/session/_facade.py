@@ -1014,6 +1014,46 @@ class Session:
             float(ewald_reciprocal_energy), float(total_charge), int(g_count), int(pair_count)
         )
 
+    # ---- 自旋 / GGA 的 XC 三项（18f；per-channel 场由调用方给，三轨同形）------------------
+    def stress_xc_spin(
+        self,
+        exchange_correlation_energy: float,
+        vxc_spin: NDArray[np.float64],
+        rho_spin: NDArray[np.float64],
+    ) -> tuple[object, NDArray[np.float64]]:
+        """③′ 自旋（nspin=2）XC **per-channel 对角**项（**全局**），返回 ``(status, stress_6)``。
+
+        物理：``σ^xc,spin_ij = +δ_ij·(E_xc_total − Σ_s∫v_xc^s ρ_s)/Ω``（纯对角）。``vxc_spin``/
+        ``rho_spin`` 是 ``(npt, 2)`` 实空间场（通道末轴，C-order 全网格），``v_xc^s`` 必须是**完整**
+        GGA 自旋势（含通量散度；只喂 ``vrho`` 会漏项）；``exchange_correlation_energy`` = 全局
+        ``E_xc_total``（Hartree，与两块 slab 同一胞）。ζ=0 时与 :meth:`stress_xc` 机器精度一致。
+        """
+        return self._impl.stress_xc_spin(
+            float(exchange_correlation_energy), vxc_spin, rho_spin
+        )
+
+    def stress_gga_flux(
+        self, flux_cart: NDArray[np.float64], gradient_cart: NDArray[np.float64]
+    ) -> tuple[object, NDArray[np.float64]]:
+        """③″ GGA XC 的 vsigma **通量项**（**全局**），返回 ``(status, stress_6)``。
+
+        物理：``σ^flux_ij = −(1/npt)Σ_r A_i·(∂_jρ)``，``A = 2·vsigma·∇ρ`` 由势管线算好（本原语不
+        重算 vsigma、无 FFT）。``flux_cart``/``gradient_cart`` 是 ``(npt, 3)`` 实空间场（分量末轴）。
+        完整 GGA XC 应力 = 对角项（:meth:`stress_xc` / :meth:`stress_xc_spin`）**加**本项。
+        """
+        return self._impl.stress_gga_flux(flux_cart, gradient_cart)
+
+    def stress_flux_spin(
+        self, flux_spin: NDArray[np.float64], gradient_spin: NDArray[np.float64]
+    ) -> tuple[object, NDArray[np.float64]]:
+        """③‴ 自旋 GGA XC 的**交叉通道通量项**（**全局**），返回 ``(status, stress_6)``。
+
+        物理：``σ^flux,spin_ij = −(1/npt)Σ_r[A_up,i·∂_jρ_up + A_down,i·∂_jρ_down]``，``A_up``/
+        ``A_down`` 是 ``calc_gga_flux_spin`` 已算好的通量场（交叉通道 ``vsigma_ud`` 无因子 2）。
+        ``flux_spin``/``gradient_spin`` 是 ``(npt, 2, 3)`` 实空间场。
+        """
+        return self._impl.stress_flux_spin(flux_spin, gradient_spin)
+
     @property
     def stress_ready(self) -> bool:
         """应力 staging 是否已 ``allocate_stress``（对应 C++ ``prepare_stress`` 的就绪位）。"""

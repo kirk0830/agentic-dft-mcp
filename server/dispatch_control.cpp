@@ -460,6 +460,10 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
     case OP_STRESS_LOCAL:
     case OP_STRESS_NLCC:
     case OP_STRESS_EWALD:
+    // 18f：自旋 / GGA 的三项（同样归 `dispatch_hot.cpp` 的内层 switch）。
+    case OP_STRESS_XC_SPIN:
+    case OP_STRESS_GGA_FLUX:
+    case OP_STRESS_FLUX_SPIN:
     case OP_FETCH_METADATA:
         dispatch_primitive_request(context, request_op, fields, reply_op, reply_payload);
         return;

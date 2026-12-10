@@ -106,6 +106,20 @@ std::span<double> stress_output(py::array_t<double>& result) {
     return {result.mutable_data(), 6U};
 }
 
+// 18f：应力 per-channel 场的扁平借用（C 连续 float64；2-D/3-D 打包均可，元素数须精确）。
+// 布局约定与 context_kernels.h 的 18f 段一致：channel/分量 **行主序**（[up, down]、
+// [x, y, z]、[up_xyz, down_xyz]）。元素数 = 通道数×slab，slab 由 binding 复算给出。
+std::span<const double> stress_flat_field(py::handle object, std::size_t expected,
+                                          const char* what) {
+    py::array array = checked_array(object, py::dtype::of<double>(), what);
+    if (static_cast<std::size_t>(array.size()) != expected) {
+        throw py::value_error(std::string(what) + " 的元素数必须为 " +
+                              std::to_string(expected) + "，实际 " +
+                              std::to_string(static_cast<std::size_t>(array.size())));
+    }
+    return {static_cast<const double*>(array.data()), expected};
+}
+
 } // namespace
 
 void expose_binding_kernels(py::class_<CpuCalculationContext>& wrapper) {
@@ -573,7 +587,82 @@ void expose_binding_kernels(py::class_<CpuCalculationContext>& wrapper) {
             py::arg("pair_count"),
             "Ewald 应力项（全局；S_Z(G)/G 球/pair 表取 stress staging，α 用 prepare_stress 驻留值）。\n"
             "g_count/pair_count 是本 rank 表**实际填充**的条目数（G 球含 G=0 行；pair 已排除 r→0），\n"
-            "上界见 stress_ewald_g_capacity/stress_ewald_pair_capacity。返回 (status, stress_6[6])。");
+            "上界见 stress_ewald_g_capacity/stress_ewald_pair_capacity。返回 (status, stress_6[6])。")
+
+        // ---- 18f：自旋 / GGA 的 XC 应力三项（公式零改；per-channel 场由调用方给）----------
+        .def(
+            "stress_xc_spin",
+            [](CpuCalculationContext& context, double exchange_correlation_energy,
+               py::handle vxc_spin, py::handle rho_spin) {
+                require_stress(context, "stress_xc_spin");
+                const std::size_t slab = slab_count(context);
+                const std::span<const double> vxc =
+                    stress_flat_field(vxc_spin, 2U * slab, "vxc_spin");
+                const std::span<const double> rho =
+                    stress_flat_field(rho_spin, 2U * slab, "rho_spin");
+                py::array_t<double> stress_6 = zeroed_array<double>(6);
+                std::span<double> values = stress_output(stress_6);
+                StressStatus status = StressStatus::BAD_SHAPE;
+                {
+                    py::gil_scoped_release release;
+                    status = context_stress_xc_spin(context, exchange_correlation_energy, vxc, rho,
+                                                    values);
+                }
+                return py::make_tuple(status, stress_6);
+            },
+            py::arg("exchange_correlation_energy"), py::arg("vxc_spin"), py::arg("rho_spin"),
+            "自旋（nspin=2）XC **per-channel 对角**项（全局；消费调用方给的每通道势/密度）。\n"
+            "vxc_spin/rho_spin 各长 2·slab，行主序 [up, down]（= (npt, 2) C-order 的转置）。\n"
+            "E_xc_total 是**全局标量**（与两块 slab 同一胞）。返回 (status, stress_6[6])。")
+
+        .def(
+            "stress_gga_flux",
+            [](CpuCalculationContext& context, py::handle flux, py::handle gradient) {
+                require_stress(context, "stress_gga_flux");
+                const std::size_t slab = slab_count(context);
+                const std::span<const double> flux_values =
+                    stress_flat_field(flux, 3U * slab, "flux");
+                const std::span<const double> gradient_values =
+                    stress_flat_field(gradient, 3U * slab, "gradient");
+                py::array_t<double> stress_6 = zeroed_array<double>(6);
+                std::span<double> values = stress_output(stress_6);
+                StressStatus status = StressStatus::BAD_SHAPE;
+                {
+                    py::gil_scoped_release release;
+                    status = context_stress_gga_flux(context, flux_values, gradient_values,
+                                                     values);
+                }
+                return py::make_tuple(status, stress_6);
+            },
+            py::arg("flux"), py::arg("gradient"),
+            "GGA XC 的 vsigma **通量项**（全局；只做逐格点张量收缩，无 FFT）。\n"
+            "flux = A = 2·vsigma·∇ρ 三分量、gradient = ∇ρ 三分量，各长 3·slab、行主序 [x,y,z]。\n"
+            "对角项不含在本原语（完整 GGA XC 应力 = stress_xc/spin 对角 + 本项）。\n"
+            "返回 (status, stress_6[6])。")
+
+        .def(
+            "stress_flux_spin",
+            [](CpuCalculationContext& context, py::handle flux, py::handle gradient) {
+                require_stress(context, "stress_flux_spin");
+                const std::size_t slab = slab_count(context);
+                const std::span<const double> flux_values =
+                    stress_flat_field(flux, 6U * slab, "flux");
+                const std::span<const double> gradient_values =
+                    stress_flat_field(gradient, 6U * slab, "gradient");
+                py::array_t<double> stress_6 = zeroed_array<double>(6);
+                std::span<double> values = stress_output(stress_6);
+                StressStatus status = StressStatus::BAD_SHAPE;
+                {
+                    py::gil_scoped_release release;
+                    status = context_stress_flux_spin(context, flux_values, gradient_values,
+                                                      values);
+                }
+                return py::make_tuple(status, stress_6);
+            },
+            py::arg("flux"), py::arg("gradient"),
+            "自旋 GGA XC 的**交叉通道通量项**（全局；消费势管线已算好的 A_up/A_down）。\n"
+            "flux/gradient 各长 6·slab，行主序 [up_x, up_y, up_z, down_x, down_y, down_z]。\n"
+            "交叉通道 vsigma_ud 无因子 2（系数已由 A 吸收）。返回 (status, stress_6[6])。");
 }
 
 } // namespace adm::binding
