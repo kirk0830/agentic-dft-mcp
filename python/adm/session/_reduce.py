@@ -35,11 +35,21 @@ if TYPE_CHECKING:
     from ._facade import Session
 
 
+def _nested(values) -> bool:
+    """逐 k 容器是否带自旋轴（``[ispin][ik]``）：首元素是序列而非数组，即自旋嵌套。"""
+    if not values:
+        return False
+    first = values[0]
+    return isinstance(first, (list, tuple))
+
+
 def accumulate_rho(
     session: Session,
     occupations_by_k: Sequence[NDArray[np.float64]],
     kweights: NDArray[np.float64],
     rho_grid: NDArray[np.float64] | None = None,
+    *,
+    wfc_by_channel: Sequence[Sequence[NDArray[np.complex128]]] | None = None,
 ) -> NDArray[np.float64]:
     """``ρ(r) = Σ_k w_k Σ_n f_nk|ψ_nk(r)|²``，累加进 caller-owned 全网格（C-order）。
 
@@ -54,9 +64,32 @@ def accumulate_rho(
 
     ``wfc`` 操作数传 ``None``：按 M2c RHO_FROM_WFC 的 None 哨兵口径由实现自己取驻留 ``wfc(ik)``
     前 ``occupation.size`` 行（threads 轨即原切片，逐位同源；MPI 轨零跨界）。
+
+    **自旋**（``nspin=2``）：``occupations_by_k`` 是 ``[ispin][ik]`` 嵌套（:func:`calc_occupation`
+    的自旋返回形），``wfc_by_channel[ispin][ik]`` 给各通道上一代本征矢；每通道逐 k
+    ``push_wfc`` 后调同一 ``rho_from_wfc`` 核，返 ``(npt, nspin)`` 通道末轴密度（``nspin=1`` 的
+    单通道路径逐位不变）。
     """
     real_rows = density_rows(session)
     npt = mesh_point_count(session)
+    if _nested(occupations_by_k):
+        if wfc_by_channel is None:
+            raise ValueError(
+                "accumulate_rho: 自旋占据（[ispin][ik]）需要 wfc_by_channel=[[wfc(ik)] per ispin]"
+            )
+        nspin = len(occupations_by_k)
+        total_density = (
+            np.zeros((npt, nspin)) if rho_grid is None else rho_grid
+        )
+        for ispin in range(nspin):
+            channel_wfc = wfc_by_channel[ispin]
+            for ik in range(int(session.nk)):
+                session.push_wfc(ik, np.asarray(channel_wfc[ik], dtype=np.complex128))
+                occupation = np.asarray(occupations_by_k[ispin][ik], dtype=np.float64)
+                session.rho_from_wfc(ik, None, occupation)
+                contribution = scatter_rows(np.asarray(session.rho_grid()), real_rows, npt)
+                total_density[:, ispin] += float(kweights[ik]) * contribution
+        return total_density
     total_density = np.zeros(npt) if rho_grid is None else rho_grid
     for ik in range(int(session.nk)):
         occupation = np.asarray(occupations_by_k[ik], dtype=np.float64)
@@ -73,6 +106,8 @@ def calc_occupation(
     sigma: float,
     evals_by_k: Sequence[NDArray[np.float64]] | None = None,
     method: str = "fermi-dirac",
+    *,
+    nspin: int = 1,
 ) -> tuple[list[NDArray[np.float64]], list[int], float | None, float]:
     """占据数 / 每 k 带数 / Fermi 能 / 电子熵，复用 ``run_scf._occupation._calc_occupation``。
 
@@ -87,9 +122,18 @@ def calc_occupation(
     （计算带能/能量项用）；故 ``Σ_k w_k Σ_n occ = n_electrons`` 是求根约束本身（精确到 brentq 容差，
     非折半近似）。``evals_by_k`` 缺省从驻留 ``evals(ik)`` 取（shape ``(nband,)``）；显式传入时可为
     caller-owned 小数组（长度可短于 ``nband``）。本函数**不写**任何驻留视图。
+
+    ``nspin=2``：``evals_by_k`` 是 ``[ispin][ik]`` 嵌套（或 ``(nspin, nk, nbands)`` 规整张量），
+    占据/带数同样按通道嵌套返回。共享费米能级由 ``_calc_occupation`` 在规整张量上一次求根。
     """
     if evals_by_k is None:
-        spectra = [session.evals(ik) for ik in range(int(session.nk))]
+        if int(nspin) == 1:
+            spectra = [session.evals(ik) for ik in range(int(session.nk))]
+        else:
+            spectra = [
+                [session.evals(ik) for ik in range(int(session.nk))]
+                for _ in range(int(nspin))
+            ]
     else:
         spectra = list(evals_by_k)
     occupation, number_of_bands, fermi_energy, entropy = _calc_occupation(
@@ -100,6 +144,7 @@ def calc_occupation(
         method,
         kweights,
         calc_occ_fermi_entropy,
+        int(nspin),
     )
     return occupation, number_of_bands, fermi_energy, float(entropy)
 
@@ -109,19 +154,50 @@ def _band_energies(
     occupations_by_k: Sequence[NDArray[np.float64]],
     number_of_bands: Sequence[int],
     kweights: NDArray[np.float64],
+    *,
+    nspin: int = 1,
+    evals_by_channel: Sequence[Sequence[NDArray[np.float64]]] | None = None,
+    wfc_by_channel: Sequence[Sequence[NDArray[np.complex128]]] | None = None,
 ) -> tuple[float, float, float]:
     """三项 k-求和能量（动能 / KB 非局域 / 带能），逐位复用 ``run_scf`` 的取用口径。
 
     ``evecs_all[ik] = wfc(ik).T`` 是免费 F-连续视图（核里按 ``[:, :nband].T`` 取回 ``(nband, ng)``
     的球内系数）；``k_bases`` 只用到 ``kinetic``；KB 数据取驻留 ``kb_p(ik)/kb_c()``。
+
+    自旋（``nspin=2``）时容器按通道嵌套（``wfc_by_channel[ispin][ik]`` / ``evals_by_channel``），
+    三项核按 ``Σ_σ`` 遍历通道（占据已含 ``degeneracy=1``）；缺省容器仍取单通道驻留视图。
     """
     nk = int(session.nk)
-    evecs_all = [session.wfc(ik).T for ik in range(nk)]
     k_bases = [{"kinetic": session.kinetic(ik)} for ik in range(nk)]
-    evals_all = [session.evals(ik) for ik in range(nk)]
     kb_data = [(session.kb_p(ik), session.kb_c()) for ik in range(nk)]
-    counts = [int(value) for value in number_of_bands]
-    kinetic = _calc_kinetic_energy(k_bases, evecs_all, occupations_by_k, counts, kweights)
+    if int(nspin) == 1:
+        evecs_all = [session.wfc(ik).T for ik in range(nk)]
+        evals_all = [session.evals(ik) for ik in range(nk)]
+        counts = [int(value) for value in number_of_bands]
+        kinetic = _calc_kinetic_energy(k_bases, evecs_all, occupations_by_k, counts, kweights)
+        nonlocal_energy = _calc_nonlocal_energy(
+            kb_data,
+            evecs_all,
+            occupations_by_k,
+            counts,
+            kweights,
+            float(session.volume),
+            EigensolverStrategy.MATRIX_FREE,
+        )
+        band = _calc_band_energy(evals_all, occupations_by_k, counts, kweights)
+        return float(kinetic), float(nonlocal_energy), float(band)
+    if wfc_by_channel is None or evals_by_channel is None:
+        raise ValueError(
+            "_band_energies: nspin=2 需要 wfc_by_channel / evals_by_channel（[ispin][ik] 嵌套）"
+        )
+    evecs_all = [
+        [np.asarray(channel[ik]).T for ik in range(nk)] for channel in wfc_by_channel
+    ]
+    evals_all = [[np.asarray(values) for values in channel] for channel in evals_by_channel]
+    counts = [[int(value) for value in channel] for channel in number_of_bands]
+    kinetic = _calc_kinetic_energy(
+        k_bases, evecs_all, occupations_by_k, counts, kweights, int(nspin)
+    )
     nonlocal_energy = _calc_nonlocal_energy(
         kb_data,
         evecs_all,
@@ -130,8 +206,9 @@ def _band_energies(
         kweights,
         float(session.volume),
         EigensolverStrategy.MATRIX_FREE,
+        int(nspin),
     )
-    band = _calc_band_energy(evals_all, occupations_by_k, counts, kweights)
+    band = _calc_band_energy(evals_all, occupations_by_k, counts, kweights, int(nspin))
     return float(kinetic), float(nonlocal_energy), float(band)
 
 
@@ -146,6 +223,11 @@ def calc_energy(
     rho_total_grid: NDArray[np.float64] | None = None,
     exc_grid: NDArray[np.float64] | None = None,
     number_of_bands: Sequence[int] | None = None,
+    *,
+    nspin: int = 1,
+    vxc_grid: NDArray[np.float64] | None = None,
+    evals_by_channel: Sequence[Sequence[NDArray[np.float64]]] | None = None,
+    wfc_by_channel: Sequence[Sequence[NDArray[np.complex128]]] | None = None,
 ) -> dict[str, float]:
     """能量装配：驻留势与密度零拷取出，调 ``run_scf._energy._calc_energy_terms``。
 
@@ -165,6 +247,11 @@ def calc_energy(
     返回 ``run_scf`` 同名标量 dict：各能量分项（``kinetic``/``vloc``/``hartree``/``xc``/
     ``nonlocal``/``ewald``/``band``/``rho_vxc``）+ ``energy``（``E_total``）+ ``free_energy``（``F``）。
     全为 Python float，无驻留写入。
+
+    自旋（``nspin=2``）：``rho_val_grid`` / ``rho_total_grid`` / ``vxc_grid`` 是 ``(npt, 2)``
+    （通道末轴），``occupations_by_k`` / ``number_of_bands`` 与 ``evals_by_channel`` /
+    ``wfc_by_channel`` 是 ``[ispin][ik]`` 嵌套；``vxc_grid`` 必须显式给（驻留 ``vxc_grid()`` 只有
+    单通道槽）。``exc_grid`` 亦须显式给（缺省只是 LDA-PZ 的 ``nspin=1`` 口径）。
     """
     npt = mesh_point_count(session)
     real_rows = density_rows(session)
@@ -177,10 +264,32 @@ def calc_energy(
     if exc_grid is None:
         exc_grid = calc_exc_vxc_lda_pz(rho_total)[0]
     if number_of_bands is None:
-        counts = [int(np.count_nonzero(values)) for values in occupations_by_k]
+        if _nested(occupations_by_k):
+            counts = [
+                [int(np.count_nonzero(values)) for values in channel]
+                for channel in occupations_by_k
+            ]
+        else:
+            counts = [int(np.count_nonzero(values)) for values in occupations_by_k]
     else:
-        counts = [int(value) for value in number_of_bands]
-    kinetic, nonlocal_energy, band = _band_energies(session, occupations_by_k, counts, kweights)
+        counts = (
+            [[int(value) for value in channel] for channel in number_of_bands]
+            if _nested(number_of_bands)
+            else [int(value) for value in number_of_bands]
+        )
+    kinetic, nonlocal_energy, band = _band_energies(
+        session,
+        occupations_by_k,
+        counts,
+        kweights,
+        nspin=int(nspin),
+        evals_by_channel=evals_by_channel,
+        wfc_by_channel=wfc_by_channel,
+    )
+    if vxc_grid is None:
+        vxc = scatter_rows(np.asarray(session.vxc_grid()), real_rows, npt)
+    else:
+        vxc = np.asarray(vxc_grid, dtype=np.float64)
     terms, total, free = _calc_energy_terms(
         scatter_rows(np.asarray(session.rho_g()), g_rows, npt),
         scatter_rows(np.asarray(session.vh_g()), g_rows, npt),
@@ -188,7 +297,7 @@ def calc_energy(
         rho_val,
         rho_total,
         np.asarray(exc_grid, dtype=np.float64),
-        scatter_rows(np.asarray(session.vxc_grid()), real_rows, npt),
+        vxc,
         float(session.volume),
         float(session.volume) / float(npt),
         kinetic,

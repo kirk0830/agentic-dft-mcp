@@ -63,6 +63,48 @@ def _operand(reference: object, session_id: str) -> np.ndarray | None:
     return resolve_array(reference, session_id, from_resident=True)
 
 
+def _species_artifact(reference: object) -> object:
+    """赝势入参：单个备料产物，或**逐物种**产物列表/元组（多物种 ``init_stress_staging`` 口径）。"""
+    if isinstance(reference, (list, tuple)):
+        return [resolve_artifact(item) for item in reference]
+    return resolve_artifact(reference)
+
+
+#: ``stress_state`` 里按"元素数组"解析的键（标量/元组键另处理）。
+_STRESS_STATE_ARRAYS = ("rho_grid", "rho_spin_grid", "vxc_spin", "grid_g_cart")
+
+
+def _stress_state_of(reference: object, session_id: str) -> dict | None:
+    """``calc_stress`` 的自旋 / GGA 取数面：句柄图 → 精确的 numpy 场（形状/键不猜）。
+
+    入参形是 ``run_scf_to_convergence`` 回的 ``values.stress_state``（``buf://session/...`` 句柄
+    或内联数组均可）：``nspin`` / ``xc`` / ``grid_shape`` 标量原样保留；``rho_grid`` /
+    ``rho_spin_grid`` / ``vxc_spin`` / ``grid_g_cart`` 逐键解析；``wfc`` 与 ``occupations`` 是
+    ``[ispin][ik]`` 的句柄嵌套，逐元素解析。``volume`` 不给（取 session 的驻留体积，避免与核
+    求和域不一致）。``None`` 原样返回（= 既有 ``nspin=1`` / LDA 路径）。
+    """
+    if reference is None:
+        return None
+    state = dict(reference)
+    for key in _STRESS_STATE_ARRAYS:
+        if state.get(key) is not None:
+            state[key] = _operand(state[key], session_id)
+    for key in ("wfc", "occupations"):
+        channels = state.get(key)
+        if channels is not None:
+            state[key] = [
+                [_operand(item, session_id) for item in channel] for channel in channels
+            ]
+    state["nspin"] = int(state.get("nspin", 1))
+    state["xc"] = str(state.get("xc", "lda_pz"))
+    if state.get("grid_shape") is not None:
+        state["grid_shape"] = tuple(
+            int(value) for value in np.asarray(state["grid_shape"]).reshape(-1)
+        )
+    state.pop("volume", None)
+    return state
+
+
 def _field(tool: str, session_id: str, name: str, *, kpoint: int | None = None) -> dict:
     """字段级 metadata + 该工具的下一步可供性。"""
     record = field_meta(tool, session_id, name, kpoint=kpoint)
@@ -292,12 +334,21 @@ def calc_stress(
     cutoff_rho_hartree: float = 0.0,
     use_nlcc: bool = False,
     rho_core_grid: Any = None,
+    species_index: Any = None,
+    stress_state: Any = None,
 ) -> dict:
     """见 ``adm.session.calc_stress``。"""
     session = session_of(session_id)
-    species = resolve_artifact(pseudopotential)
+    species = _species_artifact(pseudopotential)
     points = np.asarray(_operand(positions, session_id), dtype=np.float64).reshape(-1, 3)
     ions = np.asarray(_operand(charges, session_id), dtype=np.float64).reshape(-1)
+    state = _stress_state_of(stress_state, session_id)
+    channel_occupations = occupations_of(occupations)
+    if state is not None and state.get("occupations") is not None:
+        channels = state.pop("occupations")
+        channel_occupations = (
+            channels[0] if int(state["nspin"]) == 1 else channels
+        )
     ewald = ewald_reference(
         np.asarray(session.lattice(), dtype=np.float64).reshape(3, 3),
         points,
@@ -314,19 +365,26 @@ def calc_stress(
         ewald,
         use_nlcc=bool(use_nlcc),
         rho_core_grid=_operand(rho_core_grid, session_id),
+        species_index=None
+        if species_index is None
+        else np.asarray(_operand(species_index, session_id), dtype=np.int32).reshape(-1),
     )
     matrix = np.asarray(
         stress_of(
             session,
-            occupations_of(occupations),
+            channel_occupations,
             np.asarray(_operand(kweights, session_id), dtype=np.float64).reshape(-1),
             {str(key): float(value) for key, value in (energies or {}).items()},
             angular_by_species,
             ewald=ewald,
             use_nlcc=bool(use_nlcc),
+            stress_state=state,
         ),
         dtype=np.float64,
     )
+    diagnostics = {"alpha": float(session.stress_alpha), "use_nlcc": bool(use_nlcc)}
+    if state is not None:
+        diagnostics.update({"nspin": int(state["nspin"]), "xc": str(state["xc"])})
     return tool_meta(
         "calc_stress",
         stress_of,
@@ -336,6 +394,6 @@ def calc_stress(
         symbol="σ",
         units="Hartree/Bohr^3",
         values={"stress": matrix, "voigt": matrix.reshape(9)[[0, 4, 8, 5, 2, 1]]},
-        diagnostics={"alpha": float(session.stress_alpha), "use_nlcc": bool(use_nlcc)},
+        diagnostics=diagnostics,
         actions=_NEXT["calc_stress"],
     )

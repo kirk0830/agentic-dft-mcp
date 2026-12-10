@@ -3,7 +3,8 @@
 收敛量（能量 / 自由能 / 熵 / μ / 力 / 电荷 / 密度 / 逐 k 谱与占据）容差 1e-8；迭代数可异。
 另钉两条结构契约：返回 dict 与 ``run_scf`` 同键同形状（单 k 的一维 ``evals``/``occupation``），
 以及**前几代能量轨迹**与 oracle 同量级（正确实现 ~1e-7 以内；漏掉 Pulay 历史会差 ~1e-1，
-这是"参考环用了同一套混合记账"的可执行证据）。物理边界（nspin/xc/max_iter）在入口拒绝。
+这是"参考环用了同一套混合记账"的可执行证据）。``max_iter`` 非正仍在入口拒绝；
+nspin/xc 的物理边界已由 wave-7/18f 放开，正向覆盖见 ``test_spin_gga_oracle.py``。
 """
 
 from __future__ import annotations
@@ -54,21 +55,7 @@ def test_reference_result_contract(si_reference, si_oracle) -> None:
     assert si_reference["total_moment"] == pytest.approx(0.0, abs=ORACLE_TOL)
 
 
-@pytest.mark.parametrize(
-    ("overrides", "message"),
-    [
-        ({"nspin": 2}, "nspin=1"),
-        ({"xc": "pbe"}, "lda_pz"),
-    ],
-)
-def test_reference_rejects_unsupported_physics(overrides, message) -> None:
-    """自旋 / GGA 是后续卡的驻留形状：入口立即 ``NotImplementedError``（不静默走未验收路径）。"""
-    session = Session()
-    try:
-        with pytest.raises(NotImplementedError, match=message):
-            reference_scf(session, prepare_input(si_input(**overrides)), **SCF_KWARGS)
-    finally:
-        session.clean()
+# 自旋 / GGA 正向覆盖见 test_spin_gga_oracle.py（wave-7/18f）。
 
 
 def test_reference_rejects_non_positive_max_iter() -> None:

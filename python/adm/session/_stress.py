@@ -24,9 +24,11 @@ device**（该轨无 cupy 应力核，七个原语按逐物种槽位经显式 ``
 numpy 解析核，见 ``_gpu/stress.py``；``residency_bytes`` 因此会计入这份增量）；
 ``stress_ewald_*_capacity`` 在 GPU 轨为 ``None``（表可增长）。
 
-范围：``nspin=1`` / LDA（``lda_pz``）/ NCPP；**物种数任意**（多物种的 ④⑤⑦ 逐物种调核累加在
-:mod:`adm.session._stress_species`，逐物种原语面 threads（18b）/ GPU（18c）两轨已同形，MPI 轨归
-18d）。NLCC 项标实验性。
+范围：``nspin ∈ {1, 2}`` × ``xc ∈ {lda_pz, pbe}`` / NCPP；**物种数任意**（多物种的 ④⑤⑦ 逐物种
+调核累加在 :mod:`adm.session._stress_species`，逐物种原语面 threads（18b）/ GPU（18c）/
+MPI（18d）三轨同形）。自旋 / GGA 的 ③ 走 :func:`spin_xc_term`（per-channel 对角 + GGA 通量，
+三个逐点核在 18f 接线），``nspin=2`` 的 ①⑤ 逐通道调核（:func:`_channel_k_terms`）——取数面由
+调用方给（``stress_state``）。NLCC 项标实验性。
 
 生产入口 :func:`calc_stress` 是 :func:`stress_terms` 的薄封装（三轨同一份 Python 编排）；
 它**不上 facade、不注册 MCP tool**（tool 面归 16c-3，ADR-0042 D5）。
@@ -55,11 +57,15 @@ __all__ = [
     "core_radial_tables",
     "ewald_reference",
     "init_stress_staging",
+    "push_band_prefix",
     "spin_xc_terms",
     "stress_g_cart_rows",
     "stress_terms",
     "voigt_to_matrix",
 ]
+
+#: 自旋 / GGA 应力取数面支持的 ``xc``（与 :data:`adm.scf.input.SUPPORTED_XC` 同集合）。
+SUPPORTED_XC = ("lda_pz", "pbe")
 
 
 def channel_major(values, width: int, name: str) -> np.ndarray:
@@ -113,6 +119,159 @@ def spin_xc_terms(
 def _backend(session):
     """取后端实现：facade（``adm.session.Session``）的 T3c-4b 方法面归 16c-4c，本模块按 ``_impl`` 直达。"""
     return getattr(session, "_impl", session)
+
+
+# ------------------------------------------------------------------ 自旋 / GGA 的取数面（18f）
+def _stress_state_grids(stress_state) -> tuple[int, str, np.ndarray, np.ndarray]:
+    """``stress_state`` → ``(nspin, xc, rho_spin, vxc_spin)``（形状守卫；缺字段即报错，不猜）。
+
+    ``stress_state`` 是 :func:`adm.session._reference.reference_scf` 的 ``stress_fields`` 形
+    （``nspin`` / ``xc`` / ``rho_grid`` / ``rho_spin_grid`` / ``vxc_spin`` / ``wfc`` /
+    ``grid_g_cart`` / ``grid_shape``）：``nspin=1`` 的密度在 ``rho_grid``（``(npt,)``），
+    ``nspin=2`` 在 ``rho_spin_grid``（``(npt, 2)``，通道末轴）；``v_xc^σ`` 必须是**完整**势
+    （GGA 含通量散度），nspin=1 时为 ``(npt, 1)``。
+    """
+    nspin = int(stress_state.get("nspin", 1))
+    xc = str(stress_state.get("xc", "lda_pz"))
+    if nspin not in (1, 2):
+        raise ValueError(f"stress_state['nspin'] 只支持 1/2，收到 {nspin}")
+    if xc not in SUPPORTED_XC:
+        raise ValueError(f"stress_state['xc']={xc!r} 不支持；期望 {SUPPORTED_XC}")
+    density = stress_state.get("rho_spin_grid")
+    if density is None:
+        density = stress_state.get("rho_grid")
+    if density is None:
+        raise ValueError("stress_state 需要 'rho_spin_grid'（nspin=2）或 'rho_grid'（nspin=1）")
+    rho_spin = np.asarray(density, dtype=np.float64)
+    if rho_spin.ndim == 1:
+        rho_spin = rho_spin[:, None]
+    if rho_spin.ndim != 2 or rho_spin.shape[1] != nspin:
+        raise ValueError(
+            f"stress_state 的价密度必须是 (npt, {nspin})，实际 {rho_spin.shape}"
+        )
+    potential = stress_state.get("vxc_spin")
+    if potential is None:
+        raise ValueError("自旋/GGA 应力需要 stress_state['vxc_spin']（完整 v_xc，含 GGA 通量散度）")
+    vxc_spin = np.asarray(potential, dtype=np.float64)
+    if vxc_spin.shape != rho_spin.shape:
+        raise ValueError(
+            f"vxc_spin {vxc_spin.shape} 与价密度 {rho_spin.shape} 形状不符"
+        )
+    return nspin, xc, rho_spin, vxc_spin
+
+
+def _two_channel_view(rho_spin: np.ndarray, vxc_spin: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """``nspin=1`` 的 ``(npt, 1)`` 场 → ζ=0 的两通道表示（三轨自旋核的入参形状是 ``(npt, 2)``）。
+
+    ``ρ_up = ρ_down = ρ/2``、``v_up = v_down = v`` ⇒ ``Σ_s v_s ρ_s = v ρ``（对角项的积分逐位
+    不变），与 ``tests/python/test_session/test_stress_binding_spin_gga.py`` 的 ζ=0 退化锚点同口径。
+    """
+    return 0.5 * np.repeat(rho_spin, 2, axis=1), np.repeat(vxc_spin, 2, axis=1)
+
+
+def spin_xc_term(session, energies: dict, stress_state) -> np.ndarray:
+    """③ 自旋 / GGA 的 XC 应力总装（per-channel 对角 + GGA 通量），返回 ``(3, 3)``。
+
+    GGA 的通量场 ``A`` 由 :func:`adm.scf.stress_xc_spin.gga_flux_field` 从**同一** per-channel
+    密度与全网格 ``G`` 重建——它复用 SCF 势核的同一批 helper（``vsigma`` 的语义不留歧义），
+    属"非热点数值留 Python 原语"；三 backend 只提供逐点收缩的三个核
+    （:func:`spin_xc_terms`，不 fusion、不再现公式）。``E_xc`` 取 ``energies["xc"]``——与参考
+    SCF 的能量项逐位同源。
+    """
+    nspin, xc, rho_spin, vxc_spin = _stress_state_grids(stress_state)
+    flux = gradient = None
+    if xc == "pbe":
+        from adm.scf.stress_xc_spin import gga_flux_field
+
+        grid_g = stress_state.get("grid_g_cart")
+        grid_shape = stress_state.get("grid_shape")
+        if grid_g is None or grid_shape is None:
+            raise ValueError(
+                "GGA 应力需要 stress_state['grid_g_cart']（全网格 G，(npt, 3)）与 'grid_shape'："
+                "通量场 A = 2·vsigma·∇ρ 是谱梯度量，球内 g_cart 不能代替"
+            )
+        gradient_field, flux_field = gga_flux_field(
+            rho_spin,
+            np.asarray(grid_g, dtype=np.float64),
+            tuple(int(value) for value in np.asarray(grid_shape).ravel()),
+        )
+        if nspin == 1:  # 单通道：通量核收 (npt, 3)
+            flux = flux_field[:, 0]
+            gradient = gradient_field[:, 0]
+        else:  # (npt, 2, 3)：交叉通道通量
+            flux = flux_field
+            gradient = gradient_field
+    if nspin == 1:
+        rho_spin, vxc_spin = _two_channel_view(rho_spin, vxc_spin)
+    return spin_xc_terms(session, float(energies["xc"]), vxc_spin, rho_spin, flux, gradient)
+
+
+def _channel_occupations(occupations, nspin: int) -> list[list[np.ndarray]]:
+    """占据数 → ``[ispin][ik]`` 嵌套（``nspin=1`` 的逐 k 列表包一层；形状不符即报错）。"""
+    if int(nspin) == 1:
+        return [[np.asarray(values, dtype=np.float64) for values in occupations]]
+    channels = list(occupations)
+    if len(channels) != int(nspin):
+        raise ValueError(
+            f"nspin=2 的占据数必须是 [ispin][ik] 嵌套（{int(nspin)} 个通道），收到 {len(channels)} 个"
+        )
+    return [[np.asarray(values, dtype=np.float64) for values in channel] for channel in channels]
+
+
+def push_band_prefix(session, ik: int, coefficients) -> None:
+    """把某通道的本征矢写进驻留 ``wfc(ik)`` 的**前缀**（其余行补零），三 backend 同形。
+
+    自旋 SCF 收敛后 ``_calc_forces`` 会把 ``allocate_eigensolve`` 扩到 ``2·nband``（容纳两通道
+    拼接的占据带），故驻留容量可能大于该通道自身带数；而 threads/GPU/MPI 三轨的 ``push_wfc``
+    都要求与驻留槽**同形**。核只读 ``occupied.size`` 行、对占据线性，补零行不进任何求和 ⇒ 前缀
+    写回与"整块写回"逐位同值。
+    """
+    coefficients = np.asarray(coefficients, dtype=np.complex128)
+    capacity = int(session.nband)
+    if coefficients.ndim != 2 or coefficients.shape[0] > capacity:
+        raise ValueError(
+            f"通道本征矢形状 {coefficients.shape} 放不进驻留 wfc 容量 {capacity} 行："
+            "stress_state['wfc'] 必须与当前 session 的带数容量自洽"
+        )
+    rows = np.zeros((capacity, coefficients.shape[1]), dtype=np.complex128)
+    rows[: coefficients.shape[0]] = coefficients
+    session.push_wfc(int(ik), rows)
+
+
+def _channel_k_terms(
+    session, wfc_by_channel, channels, kweights, angular_by_species
+) -> tuple[np.ndarray, np.ndarray]:
+    """自旋逐通道的 ① 动能 + ⑤ KB 非局域项（每通道每 k 写回该通道本征矢后调同一对核）。
+
+    核只消费 ``wfc(ik)`` 的 ``occupied.size`` 行、且对占据**线性**，故两通道**分别**调核再相加
+    与"拼接占据带一次调核"逐位同值（力的拼接是为了单次 ``context_forces``，应力无此约束——
+    也避免为读应力去扩容 ``wfc(ik)`` 的驻留容量）。写回走 :func:`push_band_prefix`（补零到驻留
+    容量），因为收敛后驻留容量可能已是 ``2·nband``。
+    """
+    if wfc_by_channel is None:
+        raise ValueError(
+            "nspin=2 的应力需要 stress_state['wfc']（[ispin][ik] 逐通道本征矢）："
+            "动能/KB 项从驻留 wfc 读球内系数，而驻留槽一次只放一个通道"
+        )
+    angular = [np.asarray(angular_by_species[0], dtype=np.int32)]
+    kinetic = np.zeros((3, 3))
+    nonlocal_kb = np.zeros((3, 3))
+    for channel, occupations in zip(wfc_by_channel, channels):
+        for ik, occupation in enumerate(occupations):
+            occupied = np.asarray(occupation, dtype=np.float64)
+            if occupied.size == 0:
+                continue
+            push_band_prefix(session, ik, channel[ik])
+            weight = float(kweights[ik])
+            status, stress_6 = session.stress_kinetic(int(ik), occupied)
+            _require_status(status, "stress_kinetic")
+            kinetic += weight * voigt_to_matrix(stress_6)
+            status, stress_6 = session.stress_nonlocal(
+                int(ik), occupied, angular, _kb_overlap(session, int(ik), occupied.size)
+            )
+            _require_status(status, "stress_nonlocal")
+            nonlocal_kb += weight * voigt_to_matrix(stress_6)
+    return kinetic, nonlocal_kb
 
 
 def _require_status(status: object, what: str) -> None:
@@ -360,6 +519,7 @@ def calc_stress(
     *,
     ewald: dict,
     use_nlcc: bool = False,
+    stress_state=None,
 ) -> np.ndarray:
     """七项解析应力的**生产入口**：返回 ``(3, 3)`` 总装（Hartree/Bohr³，拉伸正）。
 
@@ -367,12 +527,16 @@ def calc_stress(
     原语（threads = ``context_stress_*`` 绑定、MPI = 同七个 op 的 RPC、GPU = 冻结 numpy 解析核）。
     逐项诊断用 :func:`stress_terms`（返回 :class:`~adm.scf.stress_analytic.StressAnalytic`）。
 
+    物理范围：``nspin ∈ {1, 2}`` × ``xc ∈ {lda_pz, pbe}`` × NCPP × 任意物种数。**自旋 / GGA**
+    必须给 ``stress_state``（收敛态的 per-channel 取数面，见 :func:`stress_terms`）；缺省
+    （``None``）即 ``nspin=1`` / LDA 既有路径，逐位不变。
+
     前置：``setup`` + 各 ``allocate_*`` + ``allocate_stress`` + :func:`init_stress_staging`
     （参数语义与 :func:`stress_terms` 逐项相同）。
 
     Raises
         RuntimeError: 未 ``allocate_stress``（staging 未预分配）或任一内核返回非 OK。
-        ValueError: 物种数与 ``allocate_stress`` 的逐物种槽数不符。
+        ValueError: 物种数与 ``allocate_stress`` 的逐物种槽数不符，或 ``stress_state`` 缺字段。
     """
     implementation = _backend(session)
     if not bool(implementation.stress_ready):
@@ -388,6 +552,7 @@ def calc_stress(
         angular_by_species,
         ewald=ewald,
         use_nlcc=use_nlcc,
+        stress_state=stress_state,
     )
     return analytic.total
 
@@ -401,6 +566,7 @@ def stress_terms(
     *,
     ewald: dict,
     use_nlcc: bool = False,
+    stress_state=None,
 ) -> StressAnalytic:
     """七项应力总装（Hartree/Bohr³，``σ = +(1/Ω)∂E/∂ε``，拉伸正）。
 
@@ -409,6 +575,7 @@ def stress_terms(
             ``allocate_eigensolve``/``allocate_kb``/``allocate_forces`` 与三势组：XC 项读
             ``vxc_grid()``、Hartree/局域/NLCC 读 ``rho_g()``）。
         occupations: 逐 k 占据数 ``f_nk``（**未**乘 k 权重；带数 ≤ nband，取 evals 升序前缀）。
+            ``nspin=2`` 时是 ``[ispin][ik]`` 嵌套（:func:`adm.session.calc_occupation` 的自旋返回形）。
         kweights: 逐 k 权重（无量纲；与 ``reference["kpoints"]["weights"]`` 同源）。
         energies: 三个全局能量标量（Hartree）——``hartree``=E_H、``xc``=E_xc、``vloc``=E_loc
             （生产侧取 ``reference["energy_terms"]`` 的同名键，同一 ρ 场）；NLCC 的 ``nlcc``=E_cc
@@ -419,6 +586,11 @@ def stress_terms(
             单元素 = 单物种（既有路径逐位不变）；多元素 ⇒ ④⑤⑦ 逐物种调核累加。
         ewald: :func:`adm.scf.stress_analytic.ewald_reference` 的返回（与 staging 同源）。
         use_nlcc: 是否算 ⑦（实验性）；须 staging 已填 ``v_xc(G)``/``ρ_c,κ(r)``。
+        stress_state: **自旋 / GGA 的取数面**（``adm.session.reference_scf`` 的 ``stress_fields``
+            形 dict）：``nspin`` / ``xc`` / ``rho_grid`` / ``rho_spin_grid`` / ``vxc_spin`` /
+            ``wfc`` / ``grid_g_cart`` / ``grid_shape``。给出即走自旋/GGA 装配——③ 由
+            :func:`spin_xc_term`（per-channel 对角 + GGA 通量）替换、``nspin=2`` 的 ①⑤ 逐通道
+            调核；其余各项与单通道同一批原语。``None`` = 既有 LDA 单通道路径（逐位不变）。
 
     Returns
         :class:`~adm.scf.stress_analytic.StressAnalytic`（七项 ``(3, 3)`` + ``total`` + ``voigt``）。
@@ -426,7 +598,7 @@ def stress_terms(
     Raises
         RuntimeError: 任一内核返回非 OK（形状/数值守卫）。
         ValueError: 物种数与 ``allocate_stress`` 的逐物种槽数不符（见
-            :func:`adm.session._stress_species.species_stress_terms`）。
+            :func:`adm.session._stress_species.species_stress_terms`），或 ``stress_state`` 缺字段。
         NotImplementedError: 多物种但后端没有逐物种原语面（GPU/MPI 轨归后续卡）。
     """
     session = _backend(session)
@@ -441,11 +613,23 @@ def stress_terms(
             angular_by_species,
             ewald=ewald,
             use_nlcc=use_nlcc,
+            stress_state=stress_state,
         )
     volume = float(session.volume)
     angular = [np.asarray(angular_by_species[0], dtype=np.int32)]
-    kinetic, nonlocal_kb = _k_terms(session, occupations, kweights, angular)
+    if stress_state is None or int(stress_state.get("nspin", 1)) == 1:
+        kinetic, nonlocal_kb = _k_terms(session, occupations, kweights, angular)
+    else:
+        kinetic, nonlocal_kb = _channel_k_terms(
+            session,
+            stress_state.get("wfc"),
+            _channel_occupations(occupations, 2),
+            kweights,
+            angular,
+        )
     terms = _global_terms(session, energies, ewald)
+    if stress_state is not None:
+        terms["xc"] = spin_xc_term(session, energies, stress_state)
     status, stress_6 = session.stress_local(float(energies["vloc"]))
     _require_status(status, "stress_local")
     terms["local"] = voigt_to_matrix(stress_6)

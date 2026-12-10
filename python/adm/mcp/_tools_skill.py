@@ -33,6 +33,77 @@ from ._wiring import materialise, session_of, tool_meta, wired
 __all__ = ["run_scf_to_convergence", "validate_forces_fd", "validate_stress_fd"]
 
 
+def _materialise_stress_state(session: object, session_id: str, result: dict) -> dict | None:
+    """把收敛态的自旋 / GGA 应力取数面（``result["stress_fields"]``）落成句柄图。
+
+    供 ``calc_stress`` 的 ``stress_state`` 入参：``rho_grid``（nspin=1）或 ``rho_spin_grid``
+    （nspin=2）、``vxc_spin``、全网格 ``grid_g_cart``、逐通道逐 k 的 ``wfc`` 与 ``occupations``
+    ——全部是**同一收敛态**的只读快照（数组经 :func:`materialise` 进会话槽，只回句柄）。
+    ``nspin=1`` 的 LDA 不附此键（``stress_fields`` 为 ``None``，既有返回契约不变）。
+
+    ``wfc``：``stress_fields`` 有逐通道容器时直接用（nspin=2，与 ``_channel_k_terms`` 同源）；
+    单通道 GGA 没有该容器，取驻留 ``wfc(ik)`` 的只读视图（SCF 最后一轮已写满各 k）。
+    """
+    fields = result.get("stress_fields")
+    if fields is None:
+        return None
+    nspin = int(fields["nspin"])
+    handles: dict = {
+        "nspin": nspin,
+        "xc": str(fields["xc"]),
+        "grid_shape": [int(value) for value in fields["grid_shape"]],
+        "rho_grid": None,
+        "rho_spin_grid": None,
+        "vxc_spin": None,
+        "grid_g_cart": materialise(
+            session_id, "stress_grid_g", np.asarray(fields["grid_g_cart"])
+        ),
+    }
+    rho_spin = fields.get("rho_spin_grid")
+    if rho_spin is None:
+        handles["rho_grid"] = materialise(
+            session_id, "stress_rho_total", np.asarray(fields["rho_grid"])
+        )
+    else:
+        handles["rho_spin_grid"] = materialise(
+            session_id, "stress_rho_spin", np.asarray(rho_spin)
+        )
+    potential = fields.get("vxc_spin")
+    if potential is not None:
+        handles["vxc_spin"] = materialise(
+            session_id, "stress_vxc_spin", np.asarray(potential)
+        )
+    channels = fields.get("wfc")
+    if channels is None:
+        channels = [[np.asarray(session.wfc(ik)) for ik in range(int(session.nk))]]
+    handles["wfc"] = [
+        [
+            materialise(session_id, f"stress_wfc_{ispin}_{ik}", np.asarray(coefficients))
+            for ik, coefficients in enumerate(channel)
+        ]
+        for ispin, channel in enumerate(channels)
+    ]
+    occupations = result["occupation"]
+    if nspin == 2:
+        # 多 k：``[ispin][ik]``；单 k（``kmesh`` 全 1）：``[occ_up, occ_down]``（k 轴已被折掉）。
+        if isinstance(occupations[0], (list, tuple)):
+            channels_occupation = [list(channel) for channel in occupations]
+        else:
+            channels_occupation = [[values] for values in occupations]
+    else:
+        # 单 k（``kmesh`` 全 1）的 ``occupation`` 是一维数组（``run_scf`` 契约），先包成 per-k 列表。
+        per_k = occupations if isinstance(occupations, (list, tuple)) else [occupations]
+        channels_occupation = [list(per_k)]
+    handles["occupations"] = [
+        [
+            materialise(session_id, f"stress_occ_{ispin}_{ik}", np.asarray(values))
+            for ik, values in enumerate(channel)
+        ]
+        for ispin, channel in enumerate(channels_occupation)
+    ]
+    return handles
+
+
 @wired
 def run_scf_to_convergence(
     session_id: str,
@@ -73,6 +144,7 @@ def run_scf_to_convergence(
         nband=nband,
         nband_smearing_factor=float(nband_smearing_factor),
     )
+    stress_state = _materialise_stress_state(session, session_id, result)
     record = tool_meta(
         "run_scf_to_convergence",
         reference_scf,
@@ -96,6 +168,11 @@ def run_scf_to_convergence(
             "n_electrons": float(result["n_electrons"]),
             "drho_history": [float(value) for value in result["drho_history"]],
             "energy_history": [float(value) for value in result["energy_history"]],
+            "stress_state": stress_state,
+        },
+        diagnostics={
+            "nspin": int(result["config"].get("nspin", 1)),
+            "xc": str(result["config"].get("xc", "lda_pz")),
         },
         actions=("calc_stress", "validate_forces_fd", "session_status"),
     )

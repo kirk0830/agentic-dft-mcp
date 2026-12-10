@@ -23,11 +23,12 @@ from adm.scf.density import calc_rho_from_atomic, calc_rho_from_core
 from adm.scf.hamiltonian import calc_kb_factorization
 from adm.scf.planewave import fft_g_to_grid
 from adm.scf.potential import (
-    calc_exc_vxc_lda_pz,
     calc_structure_factor,
     calc_vhartree,
     calc_vloc,
 )
+from adm.scf.run_scf._potential import _calc_xc_grids
+from adm.scf.run_scf._setup import _is_gga, _resolve_calc_exc_vxc
 
 from ._layout import density_g_rows, density_rows, gather_rows, mesh_point_count, scatter_rows
 
@@ -229,10 +230,13 @@ def calc_vh_vloc_vxc(
     species_index: NDArray[np.integer],
     positions: NDArray[np.float64],
     rho_core_grid: NDArray[np.float64] | None = None,
-) -> None:
+    *,
+    xc: str = "lda_pz",
+    spin_index: int | None = None,
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
     """三势分量计算（**每迭代**一次）：写 ``vh_g()``、``vloc_g()``、``vxc_grid()``（三种空间各自口径）。
 
-    写入量与空间（``rho_val_grid`` 是 caller-owned **实空间**价密度 ρ(r)，Bohr⁻³，``(npt,)``）：
+    写入量与空间（``rho_val_grid`` 是 caller-owned **实空间**价密度 ρ(r)，Bohr⁻³）：
 
     - ``rho_complex()``：``(npt,)`` complex128，ρ(r) 的复数加宽缓冲（FFT 输入）；
     - ``rho_g()``：``(ng_d,)`` complex128，ρ(G)（**倒空间**，``/npt`` 归一，density 布局行序）；
@@ -242,31 +246,69 @@ def calc_vh_vloc_vxc(
       ``G=0`` 有限分量）；
     - ``vxc_grid()``：``(npt,)`` float64，XC 势 ``v_xc(r)``（Hartree，**实空间**）。
 
-    NLCC 口径：XC 的输入是 ``ρ_val + ρ_core``（芯只进 XC、不进 Hartree、不进混合与收敛判据，
+    ``rho_val_grid`` 可以是 ``(npt,)``（``nspin=1``）或 ``(npt, nspin)``（共线自旋，通道末轴）：
+    后者 Hartree/局域两项只用**总**密度（ADR-0008：两通道的 H 只差 ``v_xc^σ``），XC 逐通道求值；
+    驻留 ``vxc_grid()`` 是单通道槽，故由 ``spin_index`` 选一通道写入（缺省 0），另一通道的值随
+    返回值交给调用方持有的缓冲（与 ``Session.vxc_grid`` 的单槽契约一致）。
+
+    NLCC 口径：XC 的输入是 ``ρ_val + ρ_core/nspin``（芯只进 XC、不进 Hartree、不进混合与收敛判据，
     与 ``run_scf._potential._calc_xc_grids`` 同一口径）；``rho_core_grid`` 为 ``None`` 即无芯。
     ``vloc_g`` 用 :func:`init_kbproj_vloc_core_tables` 摊好的逐物种形状因子乘各自 ``S_κ``
-    （故须先调它一次）。
+    （故须先调它一次）。``xc`` 决定 XC 注入点（``lda_pz`` → LDA 核、``pbe`` → GGA 核），与
+    ``nspin`` 一起由 ``run_scf._setup._resolve_calc_exc_vxc`` 解析（只读复用，禁另起炉灶）。
 
     **每迭代重算**（不是一次性初始化）：密度每代变，三势随之变。三势**不**在这里合并成总势：
     ``Session.potential_grid()`` 是独立原语，由编排层组合（禁 fusion，F-RHO）。
     前置：``allocate_potential`` / ``allocate_rho`` + ``init_kbproj_vloc_core_tables`` 已跑过。
+
+    Returns
+        ``(rho_total_grid, exc_grid, vxc_grid)``：XC 输入密度 ``ρ_val + ρ_core/nspin``（与
+        ``run_scf`` 的能量侧同一口径）、每粒子 ``ε_xc``（``(npt,)``）、XC 势（输入同形：``(npt,)``
+        或 ``(npt, nspin)``）。三者都是 caller-owned numpy，不驻留。
     """
     g_rows = density_g_rows(session)
     real_rows = density_rows(session)
     npt = mesh_point_count(session)
     g_cart = _g_cart_grid(session)
-    session.push_rho_complex(gather_rows(np.asarray(rho_val_grid), real_rows))
+    grid_shape = (int(session.ngrid_x), int(session.ngrid_y), int(session.ngrid_z))
+    density, nspin = _check_density_channels(rho_val_grid)
+    total_density = density if density.ndim == 1 else density.sum(axis=-1)
+    session.push_rho_complex(gather_rows(total_density, real_rows))
     session.grid_to_g(None, None)
     rho_g = scatter_rows(np.asarray(session.rho_g()), g_rows, npt)
     g2 = np.einsum("ij,ij->i", g_cart, g_cart)
     session.push_vh_g(gather_rows(calc_vhartree(rho_g, g2), g_rows))
     vloc_g = _vloc_from_tables(session, species_bag, species_index, positions, g_cart)
     session.push_vloc_g(gather_rows(vloc_g, g_rows))
-    rho_xc = np.asarray(rho_val_grid, dtype=np.float64)
-    if rho_core_grid is not None:
-        rho_xc = rho_xc + np.asarray(rho_core_grid, dtype=np.float64)
-    _, vxc_grid = calc_exc_vxc_lda_pz(rho_xc)
-    session.push_vxc_grid(gather_rows(vxc_grid, real_rows))
+    core = (
+        np.zeros(npt, dtype=np.float64)
+        if rho_core_grid is None
+        else np.asarray(rho_core_grid, dtype=np.float64)
+    )
+    calc_exc_vxc = _resolve_calc_exc_vxc(None, nspin, str(xc))
+    kwargs = {"g_cart": g_cart, "grid_shape": grid_shape} if _is_gga(str(xc)) else {}
+    rho_total_grid, exc_grid, vxc_grid = _calc_xc_grids(
+        density, core, calc_exc_vxc, **kwargs
+    )
+    channel = (
+        np.asarray(vxc_grid, dtype=np.float64)
+        if nspin == 1
+        else np.asarray(vxc_grid, dtype=np.float64)[:, int(spin_index or 0)]
+    )
+    session.push_vxc_grid(gather_rows(channel, real_rows))
+    return rho_total_grid, np.asarray(exc_grid, dtype=np.float64), np.asarray(vxc_grid)
+
+
+def _check_density_channels(rho_val_grid) -> tuple[NDArray[np.float64], int]:
+    """价密度入参 → ``(density, nspin)``；形状/通道数非法即 ``ValueError``（不静默展平）。"""
+    density = np.asarray(rho_val_grid, dtype=np.float64)
+    if density.ndim == 1:
+        return density, 1
+    if density.ndim == 2 and density.shape[-1] in (1, 2):
+        return density, int(density.shape[-1])
+    raise ValueError(
+        f"rho_val_grid 必须是 (npt,) 或 (npt, nspin∈{{1,2}})，收到 {density.shape}"
+    )
 
 
 def _initial_rho_g(

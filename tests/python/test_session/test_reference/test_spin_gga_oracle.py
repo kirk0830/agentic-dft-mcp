@@ -1,0 +1,132 @@
+"""G2 扩展：驻留参考环对 oracle 的自旋走线（``nspin=2`` × ``xc ∈ {lda_pz, pbe}``）。
+
+三个构型各钉一组收敛量（能量 / 自由能 / 熵 / μ / 力 / 密度 / 逐 k 谱与占据），容差 1e-8：
+
+- ``spin_lda_h``：H 原子立方盒、``nspin=2`` + Mermin 展宽（``σ = 0.02``）+ 初始磁矩播种 1 μ_B
+  ——开壳层单电子，磁矩自洽涌现（``m ≈ 0.92``），同时走通"播种破对称 → 双流混合"；
+- ``gga1_si``：Si 金刚石 PBE（``nspin=1``）——GGA 势（谱梯度/散度）+ GGA 能量项；
+- ``gga2_si``：Si 金刚石 PBE + ``nspin=2``（固定整数占据）——自旋 GGA 的逐通道势与 ``Σ_σ``
+  能量；偶数价电子、无播种 ⇒ 两通道对称（``m = 0``），核路径仍逐通道走一遍。
+
+自旋/GG A 的 SCF 比 LDA 非磁更敏感，故 GGA 构型用 ``tol = 1e-10`` 的紧收敛（两种实现都收敛到
+同一不动点附近后，``≤1e-8`` 的对照才有意义）。``stress_fields``（收敛态应力取数面）是自旋/GGA
+的**附加**诊断键，只在受支持的物理上出现。
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from adm.scf import run_scf
+from adm.scf.input import prepare_input
+from adm.session import Session, reference_scf
+from test_scf.conftest import DATA_DIR, h_input, si_input
+
+from .conftest import ORACLE_TOL, SCF_KWARGS, assert_matches_oracle
+
+#: tests/data 只带一份 PBE 赝势（ONCV）；多物种×GGA 在 MCP 矩阵里用它代表两个物种。
+PBE_PP_PATH = str(DATA_DIR / "Si_ONCV_PBE-1.0.upf")
+#: GGA 的紧 SCF：两种实现都收得更深，收敛量对照才能在 1e-8 内（实测 ~1e-10）。
+GGA_SCF_KWARGS = {"max_iter": 400, "tol_drho": 1e-10, "tol_energy": 1e-10}
+#: H 的开壳层展宽（Hartree）：单电子需分数占据（Mermin 自由能）。
+SPIN_SMEARING_SIGMA = 0.02
+
+
+def spin_lda_h_input() -> dict:
+    """H 立方盒的共线自旋输入（1 μ_B 播种破对称，展宽 0.02 Ha）。"""
+    return h_input(nspin=2, uks=True, initial_magnetization=[1.0])
+
+
+def gga_si_input(nspin: int = 1) -> dict:
+    """Si 金刚石 + PBE 赝势（``nspin=1`` 非磁 / ``nspin=2`` 共线自旋、固定整数占据）。"""
+    if nspin == 1:
+        return si_input(pp_path=PBE_PP_PATH, xc="pbe")
+    return si_input(pp_path=PBE_PP_PATH, xc="pbe", nspin=2, uks=True)
+
+
+def _run_reference(data: dict, **kwargs) -> dict:
+    session = Session()
+    try:
+        return reference_scf(session, prepare_input(data), **kwargs)
+    finally:
+        session.clean()
+
+
+def _assert_spin_contract(reference: dict, oracle: dict, *, expect_moment: bool) -> None:
+    """自旋返回契约：``rho_spin`` 双通道、``total_moment`` 同号同量级、附加应力取数面。"""
+    assert reference["rho_spin"] is not None
+    assert np.asarray(reference["rho_spin"]).shape[-1] == 2
+    assert np.allclose(
+        reference["rho_spin"], oracle["rho_spin"], atol=ORACLE_TOL, rtol=0.0
+    )
+    # 总密度 = 两通道之和（返回契约：``rho_grid`` 始终是总价密度）。
+    assert np.allclose(
+        np.asarray(reference["rho_spin"]).sum(axis=-1),
+        reference["rho_grid"],
+        atol=1e-12,
+        rtol=0.0,
+    )
+    assert reference["total_moment"] == pytest.approx(oracle["total_moment"], abs=1e-7)
+    if expect_moment:
+        assert abs(reference["total_moment"]) > 0.1
+    fields = reference["stress_fields"]
+    assert fields["nspin"] == 2
+    assert fields["rho_spin_grid"].shape == np.asarray(reference["rho_spin"]).shape
+    assert fields["vxc_spin"].shape[-1] == 2
+    assert len(fields["wfc"]) == 2
+    assert fields["grid_g_cart"].shape[1] == 3
+
+
+@pytest.fixture(scope="module")
+def spin_lda_oracle() -> dict:
+    return run_scf(spin_lda_h_input(), **SCF_KWARGS, smearing_sigma=SPIN_SMEARING_SIGMA)
+
+
+@pytest.fixture(scope="module")
+def spin_lda_reference() -> dict:
+    return _run_reference(
+        spin_lda_h_input(), **SCF_KWARGS, smearing_sigma=SPIN_SMEARING_SIGMA
+    )
+
+
+@pytest.fixture(scope="module")
+def gga1_oracle() -> dict:
+    return run_scf(gga_si_input(), **GGA_SCF_KWARGS)
+
+
+@pytest.fixture(scope="module")
+def gga1_reference() -> dict:
+    return _run_reference(gga_si_input(), **GGA_SCF_KWARGS)
+
+
+@pytest.fixture(scope="module")
+def gga2_oracle() -> dict:
+    return run_scf(gga_si_input(2), **GGA_SCF_KWARGS)
+
+
+@pytest.fixture(scope="module")
+def gga2_reference() -> dict:
+    return _run_reference(gga_si_input(2), **GGA_SCF_KWARGS)
+
+
+def test_spin_lda_smearing_matches_oracle(spin_lda_reference, spin_lda_oracle) -> None:
+    """自旋 LDA + 展宽 + 磁矩播种：收敛量 ≤1e-8，磁矩自洽涌现。"""
+    assert_matches_oracle(spin_lda_reference, spin_lda_oracle)
+    _assert_spin_contract(spin_lda_reference, spin_lda_oracle, expect_moment=True)
+
+
+def test_gga_nspin1_matches_oracle(gga1_reference, gga1_oracle) -> None:
+    """GGA（PBE）非磁：谱梯度/散度进 XC，收敛量 ≤1e-8；无自旋键（``rho_spin=None``）。"""
+    assert_matches_oracle(gga1_reference, gga1_oracle)
+    assert gga1_reference["rho_spin"] is None
+    assert gga1_reference["stress_fields"]["nspin"] == 1
+    assert gga1_reference["stress_fields"]["rho_spin_grid"] is None
+    assert gga1_reference["stress_fields"]["xc"] == "pbe"
+
+
+def test_gga_nspin2_matches_oracle(gga2_reference, gga2_oracle) -> None:
+    """自旋 GGA：逐通道 XC 势 + ``Σ_σ`` 能量项，收敛量 ≤1e-8（对称解，m = 0）。"""
+    assert_matches_oracle(gga2_reference, gga2_oracle)
+    _assert_spin_contract(gga2_reference, gga2_oracle, expect_moment=False)
+    assert gga2_reference["stress_fields"]["xc"] == "pbe"

@@ -20,9 +20,11 @@
   物种 ``κ`` 的列块 = ``[Σ_{κ'<κ} rank_κ', Σ_{κ'≤κ} rank_κ')``，与
   ``stress_kb_coupling(kappa)`` 的 ``D_κ`` 块同序 ⇒ ``becp_κ = c†P[:, 块]`` 与该物种投影子列序一致。
 
-范围：``nspin=1`` / LDA（``lda_pz``）/ NCPP / 任意物种数，**threads 与 GPU 两轨已同形**（逐物种
-原语面 ``stress_species_*`` + ``kappa`` 参数：threads 是 C++ 驻留能力，GPU 是 device 逐物种槽位；
-MPI 轨归 18d）。
+范围：``nspin ∈ {1, 2}`` × ``xc ∈ {lda_pz, pbe}`` / NCPP / 任意物种数，**threads / GPU / MPI 三轨
+同形**（逐物种原语面 ``stress_species_*`` + ``kappa`` 参数：threads 是 C++ 驻留能力，GPU 是 device
+逐物种槽位，MPI 是同七个 op 的 RPC）。自旋 / GGA 的取数面由 ``stress_state`` 给（契约同
+:func:`adm.session._stress.stress_terms`），③ 走 :func:`spin_xc_term`、``nspin=2`` 的 ①⑤ 走
+逐通道变体。
 本模块不新造公式：E_loc,κ / E_cc,κ 分别由 :func:`adm.scf.potential.calc_vloc` 与
 :func:`adm.scf.stress_analytic.calc_stress_nlcc_core_energy` 从**驻留 staging** 算出（与参考
 SCF / 解析参考同一个公开函数）。
@@ -36,11 +38,14 @@ from adm.scf.potential import calc_structure_factor, calc_vloc
 from adm.scf.stress_analytic import StressAnalytic, calc_stress_nlcc_core_energy
 
 from ._stress import (
+    _channel_occupations,
     _fill_ewald_staging,
     _global_terms,
     _require_status,
     _vxc_in_g,
     core_radial_tables,
+    push_band_prefix,
+    spin_xc_term,
     stress_g_cart_rows,
     voigt_to_matrix,
 )
@@ -297,6 +302,46 @@ def _species_k_terms(session, occupations, kweights, angular_by_species) -> tupl
     return kinetic, nonlocal_kb
 
 
+def _species_channel_k_terms(
+    session, stress_state, occupations, kweights, angular_by_species
+) -> tuple[np.ndarray, np.ndarray]:
+    """自旋（``nspin=2``）时 ①⑤ 的逐通道变体：每通道每 k 写回该通道本征矢后逐物种调核。
+
+    与 :func:`_species_k_terms` 的差别只有"本征矢从 ``stress_state['wfc']`` 逐通道写回驻留槽"
+    （核只读 ``wfc(ik)`` 前 ``occupied.size`` 行且对占据线性，故两通道分别调核再相加 ≡ 拼接后
+    一次调核）。能源项无自旋轴，⑥ 等全局项不分通道。
+    """
+    wfc_by_channel = stress_state.get("wfc")
+    if wfc_by_channel is None:
+        raise ValueError(
+            "nspin=2 的应力需要 stress_state['wfc']（[ispin][ik] 逐通道本征矢）"
+        )
+    channels = _channel_occupations(occupations, 2)
+    kinetic = np.zeros((3, 3))
+    nonlocal_kb = np.zeros((3, 3))
+    columns = _species_columns(session, len(angular_by_species))
+    for channel, occupations_of_channel in zip(wfc_by_channel, channels):
+        for ik, occupation in enumerate(occupations_of_channel):
+            occupied = np.asarray(occupation, dtype=np.float64)
+            if occupied.size == 0:
+                continue
+            push_band_prefix(session, ik, channel[ik])
+            weight = float(kweights[ik])
+            status, stress_6 = session.stress_kinetic(int(ik), occupied)
+            _require_status(status, "stress_kinetic")
+            kinetic += weight * voigt_to_matrix(stress_6)
+            coefficients = np.asarray(session.wfc(int(ik)), dtype=np.complex128)[: occupied.size]
+            projectors = np.asarray(session.kb_p(int(ik)), dtype=np.complex128)
+            for kappa, angular in enumerate(angular_by_species):
+                overlap = coefficients @ np.conj(projectors[:, columns[kappa]])
+                status, stress_6 = session.stress_nonlocal(
+                    int(ik), occupied, [np.asarray(angular, dtype=np.int32)], overlap, kappa
+                )
+                _require_status(status, "stress_nonlocal")
+                nonlocal_kb += weight * voigt_to_matrix(stress_6)
+    return kinetic, nonlocal_kb
+
+
 # ----------------------------------------------------------------------------------- 总装入口
 def species_stress_terms(
     session,
@@ -307,18 +352,21 @@ def species_stress_terms(
     *,
     ewald: dict,
     use_nlcc: bool = False,
+    stress_state=None,
 ) -> StressAnalytic:
     """多物种七项总装（Hartree/Bohr³）：④⑤⑦ 逐物种累加，①②③⑥ 与单物种同一份调用。
 
     Args
         session: threads 轨 backend（已 ``allocate_stress`` + :func:`init_species_staging`）。
-        occupations: 逐 k 占据数 ``f_nk``（未乘 k 权重）。
+        occupations: 逐 k 占据数 ``f_nk``（未乘 k 权重）；``nspin=2`` 时是 ``[ispin][ik]`` 嵌套。
         kweights: 逐 k 权重。
         energies: 全局能量标量（Hartree）；本分支只用 ``hartree``/``xc``——局域项的
             ``−δ·E_loc,κ/Ω`` 由 :func:`_local_energies` 逐物种从 staging 重算（G=0 陷阱）。
         angular_by_species: ``list[int32]``，**逐物种**投影子角动量（序 = 物种袋序）。
         ewald: :func:`adm.scf.stress_analytic.ewald_reference` 的返回。
         use_nlcc: 是否算 ⑦（无芯物种自动跳过）。
+        stress_state: 自旋 / GGA 的取数面（契约同 :func:`adm.session._stress.stress_terms`）：
+            给出即 ③ 走 :func:`spin_xc_term`、``nspin=2`` 的 ①⑤ 走逐通道变体。
 
     Raises
         NotImplementedError: 后端没有逐物种原语面（GPU/MPI 轨）。
@@ -329,10 +377,17 @@ def species_stress_terms(
     volume = float(session.volume)
     g_cart = np.asarray(session.stress_g_cart(), dtype=np.float64).reshape(-1, 3)
     rho_g = np.asarray(session.rho_g(), dtype=np.complex128)
-    kinetic, nonlocal_kb = _species_k_terms(
-        session, occupations, kweights, angular_by_species
-    )
+    if stress_state is None:
+        kinetic, nonlocal_kb = _species_k_terms(
+            session, occupations, kweights, angular_by_species
+        )
+    else:
+        kinetic, nonlocal_kb = _species_channel_k_terms(
+            session, stress_state, occupations, kweights, angular_by_species
+        )
     terms = _global_terms(session, energies, ewald)
+    if stress_state is not None:
+        terms["xc"] = spin_xc_term(session, energies, stress_state)
     terms["local"] = _sum_local(session, g_cart, rho_g)
     terms["nlcc"] = _sum_nlcc(session, g_cart) if use_nlcc else np.zeros((3, 3))
     return StressAnalytic(volume=volume, kinetic=kinetic, nonlocal_kb=nonlocal_kb, **terms)
