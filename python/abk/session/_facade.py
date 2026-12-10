@@ -11,6 +11,10 @@ SCF 步骤不随 backend 改写。故公开的 :class:`Session` 只是一个**�
 **MPI 分支（M3b 已接通）**：``backend="mpi"`` 时**惰性** ``from ._mpi.session import MpiSession``
 （构造即起 ``mpirun -n P abk_compute_server`` 子进程并握手）。惰性 import 的意义是把
 "只有 threads 的人不付 mpi 依赖"写成结构约束（M3a 的 transport/process 也不会在 import 期被拉扯）。
+
+**GPU 分支（wave-4/07a 已接通）**：``backend="gpu"`` 时**惰性** ``from ._gpu.session import
+GpuSession``（cupy 驻留轨，ADR-0030 增补 A1）。同上：threads-only 用户不付 cupy 依赖，且
+``_gpu`` 包在 import 期不碰任何设备（设备探测发生在构造 GpuSession 时）。
 """
 
 from __future__ import annotations
@@ -63,8 +67,19 @@ class Session:
                 env=env,
             )
             return
+        if backend == "gpu":
+            try:
+                from ._gpu.session import GpuSession
+            except ImportError as error:
+                raise ImportError(
+                    "backend='gpu' 需要 abk.session._gpu.session.GpuSession（cupy 驻留轨，"
+                    f"ADR-0030 增补 A1）加载失败：{error}"
+                ) from error
+            self._impl = GpuSession(backend=backend, n_threads=n_threads)
+            return
         raise NotImplementedError(
-            f"backend={backend!r} 尚未实现：只有 'threads'（in-process）与 'mpi'（Stage M M3b）"
+            f"backend={backend!r} 尚未实现：只有 'threads'（in-process）、'mpi'（Stage M M3b）"
+            "与 'gpu'（cupy 驻留轨）"
         )
 
     # ---- 生命周期 -----------------------------------------------------------------
