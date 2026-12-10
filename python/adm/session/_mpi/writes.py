@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import numpy as np
+
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
@@ -93,7 +95,10 @@ class WriteAccessors:
     def push_charges(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
         return self._write("charges", None, values)
 
-    # ---- 应力 staging（T3c-4b 的 12 张表）--------------------------------------------
+    # ---- 应力 staging（T3c-4b 的 12 张表 + 18d 的 3 张逐物种结构表）--------------------
+    # 逐物种写点的参数序与 threads/GPU 轨逐项相同（``S_κ``/``V_loc,κ``/``ρ_c,κ`` 是 values 在前、
+    # ``kappa`` 缺省 0；三张结构表是 ``kappa`` 在前），故 ``_stress.py`` / ``_stress_species.py``
+    # 三轨共用同一批调用。
     def push_stress_g_cart(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
         return self._write("stress_g_cart", None, values, width=3)
 
@@ -101,9 +106,9 @@ class WriteAccessors:
         return self._write("stress_g_squared", None, values)
 
     def push_stress_structure_factor(
-        self, values: NDArray[np.complex128]
+        self, values: NDArray[np.complex128], kappa: int = 0
     ) -> NDArray[np.complex128]:
-        return self._write("stress_structure_factor", None, values)
+        return self._write("stress_structure_factor", int(kappa), values)
 
     def push_stress_vxc_g(self, values: NDArray[np.complex128]) -> NDArray[np.complex128]:
         return self._write("stress_vxc_g", None, values)
@@ -130,8 +135,30 @@ class WriteAccessors:
     ) -> NDArray[np.float64]:
         return self._write("stress_pair_charge_products", None, values)
 
-    def push_stress_local_radial(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        return self._write("stress_local_radial", None, values)
+    def push_stress_local_radial(
+        self, values: NDArray[np.float64], kappa: int = 0
+    ) -> NDArray[np.float64]:
+        return self._write("stress_local_radial", int(kappa), values)
 
-    def push_stress_core_radial(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        return self._write("stress_core_radial", None, values)
+    def push_stress_core_radial(
+        self, values: NDArray[np.float64], kappa: int = 0
+    ) -> NDArray[np.float64]:
+        return self._write("stress_core_radial", int(kappa), values)
+
+    def push_stress_positions(
+        self, kappa: int, values: NDArray[np.float64]
+    ) -> NDArray[np.float64]:
+        """写物种 ``kappa`` 的原子子集坐标（``(natom_κ, 3)`` Bohr）。"""
+        return self._write("stress_positions", int(kappa), values)
+
+    def push_stress_valence_charge(self, kappa: int, value: float) -> NDArray[np.float64]:
+        """写物种 ``kappa`` 的 ``Z_κ`` 标量槽（长 1；线序上仍是一次整槽下发）。"""
+        return self._write(
+            "stress_valence_charge", int(kappa), np.asarray([float(value)], dtype=np.float64)
+        )
+
+    def push_stress_kb_coupling(
+        self, kappa: int, values: NDArray[np.float64]
+    ) -> NDArray[np.float64]:
+        """写物种 ``kappa`` 的 ``D_κ`` 块（``rank_κ²`` 行主序）。"""
+        return self._write("stress_kb_coupling", int(kappa), values)

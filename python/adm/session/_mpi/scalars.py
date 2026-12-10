@@ -31,6 +31,10 @@ class ScalarAccessors:
         _stress_alpha: float
         _stress_projectors: int
         _stress_radial: int
+        _stress_nspecies: int
+        _stress_projectors_by_species: list[int]
+        _stress_radial_by_species: list[int]
+        _stress_rank_by_species: list[int]
 
         def _metadata(self) -> Metadata: ...
 
@@ -149,13 +153,34 @@ class ScalarAccessors:
         return None
 
     @property
+    def stress_nspecies(self) -> int:
+        """``prepare_stress`` 的逐物种槽数（客户端由 ``allocate_forces`` 入参推出）。
+
+        18d 起该值随 α 一起进 ``PREPARE_STRESS`` 的 wire 槽位（逐物种 staging 的定尺依据）；server 侧
+        校验它等于 ``prepare_forces`` 的物种数 ⇒ 这里的数与 server 的 ``stress_nspecies()`` 恒等。
+        """
+        return int(self._stress_nspecies)
+
+    def stress_species_projector_count(self, kappa: int) -> int:
+        """物种 ``kappa`` 的投影子数 ``Σ_l channel_l·(2l+1)``（= ``allocate_forces`` 的 angular 长度）。"""
+        return int(self._stress_projectors_by_species[int(kappa)])
+
+    def stress_species_radial_size(self, kappa: int) -> int:
+        """物种 ``kappa`` 的径向网格点数 nmesh_κ（= ``allocate_forces`` 的 ``radial_sizes[κ]``）。"""
+        return int(self._stress_radial_by_species[int(kappa)])
+
+    def stress_species_kb_rank(self, kappa: int) -> int:
+        """物种 ``kappa`` 的 KB 列秩 ``atoms_κ·Σ_l channel_l·(2l+1)``（物种-major 块宽）。"""
+        return int(self._stress_rank_by_species[int(kappa)])
+
+    @property
     def stress_projector_count(self) -> int:
-        """单物种投影子数 ``Σ_l channel_l·(2l+1)``（由 ``allocate_forces`` 入参推得）。"""
+        """全体系投影子数（单物种面；多物种请用 :meth:`stress_species_projector_count`）。"""
         return int(self._stress_projectors)
 
     @property
     def stress_radial_size(self) -> int:
-        """单物种径向网格点数 nmesh（由 ``allocate_forces`` 的 ``radial_sizes`` 推得）。"""
+        """单物种径向网格点数 nmesh（物种数 > 1 时为 0；多物种请用 :meth:`stress_species_radial_size`）。"""
         return int(self._stress_radial)
 
 

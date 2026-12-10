@@ -1052,9 +1052,9 @@ class Session:
         """``|G|²`` ``(ng_density,)``（Bohr⁻²，与 ``stress_g_cart`` 同序），Python 填。"""
         return self._impl.stress_g_squared()
 
-    def stress_structure_factor(self) -> NDArray[np.complex128]:
-        """单位权重结构因子 ``S(G)`` ``(ng_density,)``，Python 填。"""
-        return self._impl.stress_structure_factor()
+    def stress_structure_factor(self, kappa: int = 0) -> NDArray[np.complex128]:
+        """物种 ``kappa`` 的单位权重结构因子 ``S_κ(G)`` ``(ng_density,)``，Python 填。"""
+        return self._impl.stress_structure_factor(int(kappa))
 
     def stress_vxc_g(self) -> NDArray[np.complex128]:
         """**纯** ``v_xc(G)`` ``(ng_density,)``（NLCC 项自变量；不是组装后的总 ``V(G)``），Python 填。"""
@@ -1084,13 +1084,25 @@ class Session:
         """Ewald pair 电荷积 ``Z_a·Z_b`` ``(pair_count,)``（无量纲），Python 填。"""
         return self._impl.stress_pair_charge_products()
 
-    def stress_local_radial(self) -> NDArray[np.float64]:
-        """单物种 ``V_loc(r)`` ``(nmesh,)``（Hartree，UPF ``local`` 原样），Python 填。"""
-        return self._impl.stress_local_radial()
+    def stress_local_radial(self, kappa: int = 0) -> NDArray[np.float64]:
+        """物种 ``kappa`` 的 ``V_loc,κ(r)`` ``(nmesh_κ,)``（Hartree，UPF ``local`` 原样），Python 填。"""
+        return self._impl.stress_local_radial(int(kappa))
 
-    def stress_core_radial(self) -> NDArray[np.float64]:
-        """单物种 NLCC **体**密度 ``ρ_c(r)`` ``(nmesh,)``（Bohr⁻³，UPF ``nlcc``），Python 填。"""
-        return self._impl.stress_core_radial()
+    def stress_core_radial(self, kappa: int = 0) -> NDArray[np.float64]:
+        """物种 ``kappa`` 的 NLCC **体**密度 ``ρ_c,κ(r)`` ``(nmesh_κ,)``（Bohr⁻³），Python 填。"""
+        return self._impl.stress_core_radial(int(kappa))
+
+    def stress_positions(self, kappa: int = 0) -> NDArray[np.float64]:
+        """物种 ``kappa`` 的原子子集坐标 ``(natom_κ, 3)`` 平铺（Bohr），Python 填。"""
+        return self._impl.stress_positions(int(kappa))
+
+    def stress_valence_charge(self, kappa: int = 0) -> NDArray[np.float64]:
+        """物种 ``kappa`` 的价电荷 ``Z_κ`` 标量槽（长 1，无量纲），Python 填。"""
+        return self._impl.stress_valence_charge(int(kappa))
+
+    def stress_kb_coupling(self, kappa: int = 0) -> NDArray[np.float64]:
+        """物种 ``kappa`` 的 ``D_κ`` 块 ``(rank_κ²,)`` 行主序（``kb_c()`` 的物种对角块），Python 填。"""
+        return self._impl.stress_kb_coupling(int(kappa))
 
     def push_stress_g_cart(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
         """写 ``stress_g_cart()``（``(ng_density, 3)`` Bohr⁻¹），返回写入的数组。"""
@@ -1101,10 +1113,15 @@ class Session:
         return self._impl.push_stress_g_squared(values)
 
     def push_stress_structure_factor(
-        self, values: NDArray[np.complex128]
+        self, kappa: int, values: NDArray[np.complex128]
     ) -> NDArray[np.complex128]:
-        """写 ``stress_structure_factor()``（``(ng_density,)`` 无量纲 ``S(G)``），返回写入的数组。"""
-        return self._impl.push_stress_structure_factor(values)
+        """写物种 ``kappa`` 的 ``S_κ(G)``（``(ng_density,)`` 无量纲）。
+
+        逐物种写点的参数序在本层统一为 ``(kappa, values)``（与数据平面 ``write_field`` 的
+        「索引在前」契约一致）；backend 的 ``push_stress_structure_factor`` 沿用 18b 的
+        ``(values, kappa)`` 序，故这里做一次显式换位。
+        """
+        return self._impl.push_stress_structure_factor(values, int(kappa))
 
     def push_stress_vxc_g(self, values: NDArray[np.complex128]) -> NDArray[np.complex128]:
         """写 ``stress_vxc_g()``（``(ng_density,)`` Hartree 的纯 ``v_xc(G)``），返回写入的数组。"""
@@ -1138,10 +1155,30 @@ class Session:
         """写 ``stress_pair_charge_products()`` 的前 ``len(values)`` 条（``Z_a·Z_b``）。"""
         return self._impl.push_stress_pair_charge_products(values)
 
-    def push_stress_local_radial(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        """写 ``stress_local_radial()``（``(nmesh,)`` Hartree 的 ``V_loc(r)``），返回写入的数组。"""
-        return self._impl.push_stress_local_radial(values)
+    def push_stress_local_radial(
+        self, kappa: int, values: NDArray[np.float64]
+    ) -> NDArray[np.float64]:
+        """写物种 ``kappa`` 的 ``V_loc,κ(r)``（``(nmesh_κ,)`` Hartree；参数序同 S_κ 那条说明）。"""
+        return self._impl.push_stress_local_radial(values, int(kappa))
 
-    def push_stress_core_radial(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        """写 ``stress_core_radial()``（``(nmesh,)`` Bohr⁻³ 的 ``ρ_c(r)``），返回写入的数组。"""
-        return self._impl.push_stress_core_radial(values)
+    def push_stress_core_radial(
+        self, kappa: int, values: NDArray[np.float64]
+    ) -> NDArray[np.float64]:
+        """写物种 ``kappa`` 的 ``ρ_c,κ(r)``（``(nmesh_κ,)`` Bohr⁻³；参数序同 S_κ 那条说明）。"""
+        return self._impl.push_stress_core_radial(values, int(kappa))
+
+    def push_stress_positions(
+        self, kappa: int, values: NDArray[np.float64]
+    ) -> NDArray[np.float64]:
+        """写物种 ``kappa`` 的原子子集坐标（``(natom_κ, 3)`` Bohr）。"""
+        return self._impl.push_stress_positions(int(kappa), values)
+
+    def push_stress_valence_charge(self, kappa: int, value: float) -> NDArray[np.float64]:
+        """写物种 ``kappa`` 的 ``Z_κ``（标量槽长 1）。"""
+        return self._impl.push_stress_valence_charge(int(kappa), float(value))
+
+    def push_stress_kb_coupling(
+        self, kappa: int, values: NDArray[np.float64]
+    ) -> NDArray[np.float64]:
+        """写物种 ``kappa`` 的 ``D_κ``（``(rank_κ²,)`` 行主序）。"""
+        return self._impl.push_stress_kb_coupling(int(kappa), values)

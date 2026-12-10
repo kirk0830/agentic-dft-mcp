@@ -66,7 +66,7 @@ class FieldSpec:
     wave_order: str = ""
 
 
-#: 26 项场表（名 → 规格）。字段序/取值与 `adm.rpc.ops` 的 ``FIELD_*`` 常量逐项对应。
+#: 41 项场表（名 → 规格）。字段序/取值与 `adm.rpc.ops` 的 ``FIELD_*`` 常量逐项对应。
 FIELDS: dict[str, FieldSpec] = {
     "evals": FieldSpec(ops.FIELD_EVALS, REPLICATED, np.float64, KPOINT),
     "kinetic": FieldSpec(ops.FIELD_KINETIC, WAVE, np.float64, KPOINT, ROWS),
@@ -94,11 +94,11 @@ FIELDS: dict[str, FieldSpec] = {
     "grid_weights": FieldSpec(ops.FIELD_GRID_WEIGHTS, REPLICATED, np.float64, SPECIES),
     "vloc_form_factor": FieldSpec(ops.FIELD_VLOC_FORM_FACTOR, DENSITY, np.complex128, SPECIES),
     "core_form_factor": FieldSpec(ops.FIELD_CORE_FORM_FACTOR, DENSITY, np.complex128, SPECIES),
-    # ---- 应力 staging（T3c-4b 的 12 张表；单物种 ⇒ 无索引槽）--------------------------
+    # ---- 应力 staging（T3c-4b 的 12 张表 + 18d 的 3 张逐物种结构表）--------------------
     "stress_g_cart": FieldSpec(ops.FIELD_STRESS_G_CART, DENSITY, np.float64),
     "stress_g_squared": FieldSpec(ops.FIELD_STRESS_G_SQUARED, DENSITY, np.float64),
     "stress_structure_factor": FieldSpec(
-        ops.FIELD_STRESS_STRUCTURE_FACTOR, DENSITY, np.complex128
+        ops.FIELD_STRESS_STRUCTURE_FACTOR, DENSITY, np.complex128, SPECIES
     ),
     "stress_vxc_g": FieldSpec(ops.FIELD_STRESS_VXC_G, DENSITY, np.complex128),
     "stress_ewald_g_cart": FieldSpec(ops.FIELD_STRESS_EWG_CART, BLOCKS, np.float64),
@@ -111,8 +111,19 @@ FIELDS: dict[str, FieldSpec] = {
     "stress_pair_charge_products": FieldSpec(
         ops.FIELD_STRESS_PAIR_QPROD, BLOCKS, np.float64
     ),
-    "stress_local_radial": FieldSpec(ops.FIELD_STRESS_LOCAL_RADIAL, REPLICATED, np.float64),
-    "stress_core_radial": FieldSpec(ops.FIELD_STRESS_CORE_RADIAL, REPLICATED, np.float64),
+    "stress_local_radial": FieldSpec(
+        ops.FIELD_STRESS_LOCAL_RADIAL, REPLICATED, np.float64, SPECIES
+    ),
+    "stress_core_radial": FieldSpec(
+        ops.FIELD_STRESS_CORE_RADIAL, REPLICATED, np.float64, SPECIES
+    ),
+    "stress_positions": FieldSpec(ops.FIELD_STRESS_POSITIONS, REPLICATED, np.float64, SPECIES),
+    "stress_valence_charge": FieldSpec(
+        ops.FIELD_STRESS_VALENCE_CHARGE, REPLICATED, np.float64, SPECIES
+    ),
+    "stress_kb_coupling": FieldSpec(
+        ops.FIELD_STRESS_KB_COUPLING, REPLICATED, np.float64, SPECIES
+    ),
 }
 
 

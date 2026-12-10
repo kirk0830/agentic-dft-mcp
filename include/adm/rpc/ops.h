@@ -41,6 +41,7 @@ inline constexpr std::uint32_t OP_PREPARE_POTENTIAL = 0x0105u;
 inline constexpr std::uint32_t OP_PREPARE_FORCES = 0x0106u;
 inline constexpr std::uint32_t OP_CLEAN = 0x0107u;
 //: 应力 staging 预分配（4b 的 `prepare_stress`；16c-4c 补的 MPI 轨生命周期帧）。
+//: 18d（多物种）：payload 追加 `nspecies`（逐物种槽数；须等于 PREPARE_FORCES 的物种数）。
 inline constexpr std::uint32_t OP_PREPARE_STRESS = 0x0108u;
 
 // ---- 热点原语（0x02xx） ----------------------------------------------------------
@@ -54,6 +55,7 @@ inline constexpr std::uint32_t OP_GRID_TO_G = 0x0206u;
 inline constexpr std::uint32_t OP_G_TO_GRID = 0x0207u;
 inline constexpr std::uint32_t OP_FORCES = 0x0208u;
 //: 应力七分项（16c-4c）：逐 k 两项 + 全局五项；都调 4b 的 `context_stress_*` 绑定（数值核零改）。
+//: 18d（多物种）：④局域/⑤非局域/⑦NLCC 三个逐物种项追加 `kappa`（物种序号）字段。
 inline constexpr std::uint32_t OP_STRESS_KINETIC = 0x0209u;
 inline constexpr std::uint32_t OP_STRESS_NONLOCAL = 0x020Au;
 inline constexpr std::uint32_t OP_STRESS_HARTREE = 0x020Bu;
@@ -120,9 +122,15 @@ inline constexpr std::uint16_t FIELD_STRESS_EWG_SFAC = 0x0021u;
 inline constexpr std::uint16_t FIELD_STRESS_PAIR_VECTORS = 0x0022u;
 inline constexpr std::uint16_t FIELD_STRESS_PAIR_DISTANCES = 0x0023u;
 inline constexpr std::uint16_t FIELD_STRESS_PAIR_QPROD = 0x0024u;
-//: UPF 径向表（单物种 kappa = 0）：V_loc(r) 与 NLCC 芯体密度 ρ_c(r)，各 nmesh。
+//: UPF 径向表（**逐物种** kappa 索引槽）：V_loc,κ(r) 与 NLCC 芯体密度 ρ_c,κ(r)，各 nmesh_κ。
 inline constexpr std::uint16_t FIELD_STRESS_LOCAL_RADIAL = 0x0025u;
 inline constexpr std::uint16_t FIELD_STRESS_CORE_RADIAL = 0x0026u;
+//: 18d（多物种）：逐物种结构槽位（wire 索引槽 = 物种序号）。
+//: `positions_κ` = 该物种原子子集 `(natom_κ, 3)`；`Z_κ` = 标量槽长 1；
+//: `D_κ` = `kb_c()` 的物种对角块 `(rank_κ²,)` 行主序。
+inline constexpr std::uint16_t FIELD_STRESS_POSITIONS = 0x0027u;
+inline constexpr std::uint16_t FIELD_STRESS_VALENCE_CHARGE = 0x0028u;
+inline constexpr std::uint16_t FIELD_STRESS_KB_COUPLING = 0x0029u;
 
 //: 回复 op：请求 op | REPLY_BIT。
 constexpr std::uint32_t reply_op(std::uint32_t op) noexcept {

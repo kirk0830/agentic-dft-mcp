@@ -3,10 +3,10 @@
 对照基准有三处，都是既有的权威：
 
 - ``adm.session._gpu.fields.FIELDS``（27 项：GPU 轨的 **device** prepare 组映射）；
-- ``adm.session._mpi.fields.FIELDS``（38 项：GPU 少 ``potential_g``，多 12 项 stress E 组）；
-- ``adm.session.Session`` 的公开面（38 项读访问器 + 31 个 ``push_*`` 写入口）。
+- ``adm.session._mpi.fields.FIELDS``（41 项：GPU 少 ``potential_g``，多 15 项 stress E 组）；
+- ``adm.session.Session`` 的公开面（41 项读访问器 + 34 个 ``push_*`` 写入口）。
 
-**stress 组豁免**：12 项 E 组 staging 在 GPU 轨的载体是 host staging
+**stress 组豁免**：15 项 E 组 staging 在 GPU 轨的载体是 host staging
 （``_gpu/workspace.StressStaging``）而不是 device prepare 组，故它不在 ``_gpu/fields.py`` 的设备
 表里——比较 GPU 表时按 :func:`_stress_names` 显式排除，并在下面单独断言"三轨都有访问器"。
 
@@ -50,7 +50,7 @@ _SIZING = Sizing(npt=8, nband=3, kb_rank=4, natom=2, nspecies=1, ng_w=(5,))
 
 
 def _stress_names() -> set[str]:
-    """stress 组（E 组 staging 12 项）的名字集：GPU 轨载体是 host staging，不在设备组表里。"""
+    """stress 组（E 组 staging 15 项）的名字集：GPU 轨载体是 host staging，不在设备组表里。"""
     return {spec.name for spec in FIELDS.values() if spec.group == "stress"}
 
 
@@ -63,9 +63,9 @@ def _mpi_fields() -> dict[str, object]:
     return mpi_fields
 
 
-def test_registry_registers_39_fields() -> None:
-    """39 项 = 26 项 device 组公共 + gpu-only ``potential_g`` + 12 项 stress E 组 staging。"""
-    assert len(FIELDS) == 39
+def test_registry_registers_42_fields() -> None:
+    """42 项 = 26 项 device 组公共 + gpu-only ``potential_g`` + 15 项 stress E 组 staging。"""
+    assert len(FIELDS) == 42
 
 
 def test_authoritative_names_equal_gpu_transport_table() -> None:
@@ -133,10 +133,10 @@ def test_all_other_fields_reachable_on_three_tracks() -> None:
 
 
 def test_stress_group_has_accessors_on_three_tracks() -> None:
-    """stress 组 12 项在三轨 facade 上都有读访问器（GPU 侧载体是 host staging，仍同形）。"""
+    """stress 组 15 项在三轨 facade 上都有读访问器（GPU 侧载体是 host staging，仍同形）。"""
     missing = {name for name in _stress_names() if not hasattr(Session, name)}
     assert missing == set()
-    assert len(_stress_names()) == 12
+    assert len(_stress_names()) == 15
 
 
 def test_exposed_fields_have_facade_readers_except_potential_g() -> None:
@@ -150,11 +150,11 @@ def test_exposed_fields_have_facade_readers_except_potential_g() -> None:
 
 
 def test_pushable_matches_facade_write_points() -> None:
-    """``pushable`` 标记与 facade 上真实存在的 ``push_*`` 写入口**逐项相等**（31 个）。"""
+    """``pushable`` 标记与 facade 上真实存在的 ``push_*`` 写入口**逐项相等**（34 个）。"""
     declared = {spec.name for spec in FIELDS.values() if spec.pushable}
     with_writer = {name for name in FIELDS if hasattr(Session, "push_" + name)}
     assert declared == with_writer
-    assert len(declared) == 31
+    assert len(declared) == 34
 
 
 def test_field_affordance_actions_have_rationale() -> None:

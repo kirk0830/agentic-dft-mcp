@@ -114,6 +114,10 @@ class MpiSession(HotOps, ScalarAccessors, ObjectAccessors, ViewAccessors, WriteA
         self._stress_alpha = 0.0
         self._stress_projectors = 0
         self._stress_radial = 0
+        self._stress_nspecies = 0
+        self._stress_projectors_by_species: list[int] = []
+        self._stress_radial_by_species: list[int] = []
+        self._stress_rank_by_species: list[int] = []
         self._block_rows: dict[str, int] = {}
         self._live: dict[tuple[str, int], list[weakref.ref]] = {}
         self._process: ServerProcess | None = ServerProcess(
@@ -219,8 +223,17 @@ class MpiSession(HotOps, ScalarAccessors, ObjectAccessors, ViewAccessors, WriteA
             [int(natom), angular, mesh, mask, index, float(cutoff_rho_hartree)],
         )
         self._forces_cutoff = float(cutoff_rho_hartree)
-        # 应力面的两个标量在 wire 上没有独立槽位：投影子数 = Σ_l channel_l·(2l+1) 的列数、
-        # nmesh = 单物种径向网格点数，都由 allocate_forces 的入参唯一确定（单物种 stress.h 假设）。
+        # 应力面的逐物种标量在 wire 上没有独立槽位：投影子数 = Σ_l channel_l·(2l+1) 的列数、
+        # nmesh_κ = 该物种径向网格点数、rank_κ = atoms_κ·每原子列数，三者都由 allocate_forces
+        # 的入参唯一确定（与 C++ 的 prepare_stress 同式），故客户端一次算定并缓存。
+        widths = [int(sum(2 * int(moment) + 1 for moment in item)) for item in angular]
+        counts = [int(np.count_nonzero(index == kappa)) for kappa in range(len(angular))]
+        self._stress_nspecies = len(angular)
+        self._stress_projectors_by_species = [int(item.size) for item in angular]
+        self._stress_radial_by_species = [int(size) for size in radial_sizes]
+        self._stress_rank_by_species = [
+            atoms * width for atoms, width in zip(counts, widths)
+        ]
         self._stress_projectors = int(sum(item.size for item in angular))
         self._stress_radial = int(radial_sizes[0]) if len(radial_sizes) == 1 else 0
         self._invalidate()
@@ -228,12 +241,15 @@ class MpiSession(HotOps, ScalarAccessors, ObjectAccessors, ViewAccessors, WriteA
     def allocate_stress(self, alpha: float) -> None:
         """应力 E-staging 预分配（C++ ``prepare_stress``）：α 须与能量侧同一值（Bohr⁻²）。
 
+        逐物种槽数 ``nspecies`` 随 α 一起下发（18d）：它只能等于 ``allocate_forces`` 的物种数，
+        server 侧不一致即回可恢复的 ``BAD_REQUEST``（不是 assert）。
+
         守卫措辞：服务端消息里的内部帧名（``PREPARE_*``/``SETUP``）在此经
         :func:`adm.session._guard.guard_message` 换成公开原语名（16c-4c 措辞统一；server 侧消息
         本体不变）。
         """
         try:
-            self._open(ops.OP_PREPARE_STRESS, [float(alpha)])
+            self._open(ops.OP_PREPARE_STRESS, [float(alpha), int(self._stress_nspecies)])
         except RpcStatusError as error:
             raise RpcStatusError(error.op, error.status, guard_message(error.message)) from None
         self._stress_alpha = float(alpha)

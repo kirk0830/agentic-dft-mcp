@@ -136,8 +136,9 @@ class ViewAccessors:
     def core_form_factor(self, kappa: int) -> NDArray[np.complex128]:
         return self._read("core_form_factor", kappa)
 
-    # ---- 应力 staging（T3c-4b 的 12 张表；单物种 ⇒ 无索引槽）--------------------------
+    # ---- 应力 staging（T3c-4b 的 12 张表 + 18d 的 3 张逐物种结构表）--------------------
     # 形状与 threads/GPU 轨的驻留视图同形：三张「三元组」表为 ``(行数, 3)``，其余一维。
+    # 逐物种表的索引槽 = ``kappa``（wire 的 ``ik`` 槽复用；server 侧按 ``nspecies`` 校验）。
     def stress_g_cart(self) -> NDArray[np.float64]:
         """密度球内 G ``(ng_density, 3)``（Bohr⁻¹；density 行序归并）。"""
         return self._read("stress_g_cart", width=3)
@@ -146,9 +147,9 @@ class ViewAccessors:
         """``|G|²``（Bohr⁻²，density 行序）。"""
         return self._read("stress_g_squared")
 
-    def stress_structure_factor(self) -> NDArray[np.complex128]:
-        """单位权重结构因子 ``S(G)``（density 行序）。"""
-        return self._read("stress_structure_factor")
+    def stress_structure_factor(self, kappa: int = 0) -> NDArray[np.complex128]:
+        """物种 ``kappa`` 的单位权重结构因子 ``S_κ(G)``（density 行序）。"""
+        return self._read("stress_structure_factor", kappa)
 
     def stress_vxc_g(self) -> NDArray[np.complex128]:
         """**纯** ``v_xc(G)``（NLCC 项自变量；density 行序）。"""
@@ -178,10 +179,22 @@ class ViewAccessors:
         """pair 电荷积 ``Z_a·Z_b``（块序 = 全局行序）。"""
         return self._read("stress_pair_charge_products")
 
-    def stress_local_radial(self) -> NDArray[np.float64]:
-        """单物种 ``V_loc(r)``（长 nmesh，Hartree；逐 rank 同值）。"""
-        return self._read("stress_local_radial")
+    def stress_local_radial(self, kappa: int = 0) -> NDArray[np.float64]:
+        """物种 ``kappa`` 的 ``V_loc,κ(r)``（长 nmesh_κ，Hartree；逐 rank 同值）。"""
+        return self._read("stress_local_radial", kappa)
 
-    def stress_core_radial(self) -> NDArray[np.float64]:
-        """单物种 NLCC **体**密度 ``ρ_c(r)``（长 nmesh，Bohr⁻³；逐 rank 同值）。"""
-        return self._read("stress_core_radial")
+    def stress_core_radial(self, kappa: int = 0) -> NDArray[np.float64]:
+        """物种 ``kappa`` 的 NLCC **体**密度 ``ρ_c,κ(r)``（长 nmesh_κ，Bohr⁻³；逐 rank 同值）。"""
+        return self._read("stress_core_radial", kappa)
+
+    def stress_positions(self, kappa: int = 0) -> NDArray[np.float64]:
+        """物种 ``kappa`` 的原子子集坐标 ``(natom_κ, 3)`` 平铺（Bohr；逐 rank 同值）。"""
+        return self._read("stress_positions", kappa)
+
+    def stress_valence_charge(self, kappa: int = 0) -> NDArray[np.float64]:
+        """物种 ``kappa`` 的价电荷 ``Z_κ`` 标量槽（长 1，无量纲）。"""
+        return self._read("stress_valence_charge", kappa)
+
+    def stress_kb_coupling(self, kappa: int = 0) -> NDArray[np.float64]:
+        """物种 ``kappa`` 的 ``D_κ`` 块（``rank_κ²`` 行主序；``kb_c()`` 的物种对角块）。"""
+        return self._read("stress_kb_coupling", kappa)

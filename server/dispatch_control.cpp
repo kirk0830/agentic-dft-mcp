@@ -334,6 +334,10 @@ void dispatch_prepare_stress(CpuCalculationContext& context, std::span<const Fie
                              std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
     const double alpha =
         real_of(typed_field(fields, 0, FieldKind::F64, "PREPARE_STRESS"), "PREPARE_STRESS alpha");
+    // 18d：逐物种槽数由客户端显式给出（wire 上没有别的来源——`prepare_forces` 的物种数在
+    // server 侧只体现为 `forces_nspecies()`，而槽位定尺必须由请求与既有备料**同时**确认）。
+    const std::uint64_t nspecies = unsigned_of(
+        typed_field(fields, 1, FieldKind::U32, "PREPARE_STRESS nspecies"), "PREPARE_STRESS nspecies");
     if (!context.setup_done() || !context.eigensolve_ready() || !context.kb_ready() ||
         !context.forces_ready()) {
         answer_status(OP_PREPARE_STRESS, SERVER_STATUS_CONFLICT,
@@ -342,10 +346,18 @@ void dispatch_prepare_stress(CpuCalculationContext& context, std::span<const Fie
                       reply_op, reply_payload);
         return;
     }
-    if (context.forces_nspecies() != 1) {
+    if (nspecies < 1) {
         answer_status(OP_PREPARE_STRESS, SERVER_STATUS_BAD_REQUEST,
-                      "PREPARE_STRESS 只做 NCPP 单物种（stress.h 假设），当前物种数 " +
-                          std::to_string(context.forces_nspecies()),
+                      "PREPARE_STRESS 的 nspecies 至少为 1（逐物种槽位逐物种定尺）", reply_op,
+                      reply_payload);
+        return;
+    }
+    if (nspecies != context.forces_nspecies()) {
+        answer_status(OP_PREPARE_STRESS, SERVER_STATUS_BAD_REQUEST,
+                      "PREPARE_STRESS 的 nspecies（" + std::to_string(nspecies) +
+                          "）须等于 PREPARE_FORCES 的物种数（" +
+                          std::to_string(context.forces_nspecies()) +
+                          "）：逐物种槽位与 forces 的 UPF 表同域",
                       reply_op, reply_payload);
         return;
     }
@@ -355,7 +367,7 @@ void dispatch_prepare_stress(CpuCalculationContext& context, std::span<const Fie
                       reply_payload);
         return;
     }
-    context.prepare_stress(alpha);
+    context.prepare_stress(alpha, static_cast<std::size_t>(nspecies));
     answer_success(OP_PREPARE_STRESS, reply_op, reply_payload);
 }
 
@@ -421,7 +433,7 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
         dispatch_prepare_forces(context, fields, reply_op, reply_payload);
         return;
     case OP_PREPARE_STRESS:
-        require_field_count(fields, 1, "PREPARE_STRESS");
+        require_field_count(fields, 2, "PREPARE_STRESS"); // 18d：α + nspecies
         dispatch_prepare_stress(context, fields, reply_op, reply_payload);
         return;
     case OP_CLEAN:

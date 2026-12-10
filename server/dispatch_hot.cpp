@@ -901,6 +901,7 @@ void dispatch_stress_nonlocal(CpuCalculationContext& context, std::span<const Fi
                           "STRESS_NONLOCAL angular");
     const std::vector<Complex> kb_overlap =
         values_of<Complex>(fields[3], DTYPE_COMPLEX128, "STRESS_NONLOCAL kb_overlap");
+    const std::uint64_t kappa = unsigned_of(fields[4], "STRESS_NONLOCAL kappa");
     if (!stress_ready_or_answer(OP_STRESS_NONLOCAL, "STRESS_NONLOCAL", context, reply_op,
                                 reply_payload)) {
         return;
@@ -911,6 +912,14 @@ void dispatch_stress_nonlocal(CpuCalculationContext& context, std::span<const Fi
                       reply_op, reply_payload);
         return;
     }
+    if (kappa >= context.stress_nspecies()) {
+        answer_status(OP_STRESS_NONLOCAL, HOT_STATUS_BAD_REQUEST,
+                      "STRESS_NONLOCAL 的物种序号越界（nspecies = " +
+                          std::to_string(context.stress_nspecies()) + "）",
+                      reply_op, reply_payload);
+        return;
+    }
+    const std::size_t slot = static_cast<std::size_t>(kappa);
     if (occupation.empty() || occupation.size() > context.nband()) {
         answer_status(OP_STRESS_NONLOCAL, HOT_STATUS_BAD_REQUEST,
                       "STRESS_NONLOCAL 的 occupation 长度须为 1..nband（" +
@@ -918,23 +927,26 @@ void dispatch_stress_nonlocal(CpuCalculationContext& context, std::span<const Fi
                       reply_op, reply_payload);
         return;
     }
-    if (angular.size() != context.stress_projector_count()) {
+    // 逐物种面：投影子数与列秩都按**该物种**的槽位校验（becp 只取该物种的列块）。
+    if (angular.size() != context.stress_projector_count(slot)) {
         answer_status(OP_STRESS_NONLOCAL, HOT_STATUS_BAD_REQUEST,
-                      "STRESS_NONLOCAL 的 angular 长度须等于投影子数（" +
-                          std::to_string(context.stress_projector_count()) + "）",
+                      "STRESS_NONLOCAL 的 angular 长度须等于物种 " + std::to_string(kappa) +
+                          " 的投影子数（" + std::to_string(context.stress_projector_count(slot)) +
+                          "）",
                       reply_op, reply_payload);
         return;
     }
-    if (kb_overlap.size() != occupation.size() * context.kb_rank()) {
+    if (kb_overlap.size() != occupation.size() * context.stress_kb_rank(slot)) {
         answer_status(OP_STRESS_NONLOCAL, HOT_STATUS_BAD_REQUEST,
-                      "STRESS_NONLOCAL 的 kb_overlap 元素数须为 nb_occ·kb_rank（" +
-                          std::to_string(occupation.size() * context.kb_rank()) + "）",
+                      "STRESS_NONLOCAL 的 kb_overlap 元素数须为 nb_occ·rank_κ（" +
+                          std::to_string(occupation.size() * context.stress_kb_rank(slot)) + "）",
                       reply_op, reply_payload);
         return;
     }
     std::array<double, 6> stress{};
-    const StressStatus status = context_stress_nonlocal(
-        context, static_cast<std::size_t>(ik), occupation, angular, kb_overlap, stress);
+    const StressStatus status =
+        context_stress_nonlocal(context, static_cast<std::size_t>(ik), occupation, angular,
+                                kb_overlap, stress, slot);
     if (status != StressStatus::OK) {
         answer_kernel_status(OP_STRESS_NONLOCAL, "STRESS_NONLOCAL", status, reply_op,
                              reply_payload);
@@ -943,14 +955,29 @@ void dispatch_stress_nonlocal(CpuCalculationContext& context, std::span<const Fi
     answer_stress(OP_STRESS_NONLOCAL, stress, reply_op, reply_payload);
 }
 
-//: 四个全局能量项共用一条路径（差在「喂哪个能量标量、调哪个绑定」）。
+//: 五个全局能量项共用一条路径（差在「喂哪个能量标量、调哪个绑定、是否逐物种」）。
+//: ④局域与⑦NLCC 是**逐物种**项（payload 带 `kappa`：对角 ``−δ·E_κ/Ω`` 必须用该物种自己的
+//: 能量）；①②③ 只依赖总密度，payload 仍是一个能量标量。
 void dispatch_stress_energy(CpuCalculationContext& context, std::uint32_t request_op,
                             std::span<const FieldValue> fields, std::uint32_t& reply_op,
                             std::vector<std::uint8_t>& reply_payload) {
     const double energy = real_of(fields[0], "STRESS 能量标量");
+    const bool per_species = request_op == OP_STRESS_LOCAL || request_op == OP_STRESS_NLCC;
+    std::uint64_t kappa = 0;
+    if (per_species) {
+        kappa = unsigned_of(fields[1], "STRESS kappa");
+    }
     if (!stress_ready_or_answer(request_op, "STRESS", context, reply_op, reply_payload)) {
         return;
     }
+    if (per_species && kappa >= context.stress_nspecies()) {
+        answer_status(request_op, HOT_STATUS_BAD_REQUEST,
+                      "STRESS 的物种序号越界（nspecies = " +
+                          std::to_string(context.stress_nspecies()) + "）",
+                      reply_op, reply_payload);
+        return;
+    }
+    const std::size_t slot = static_cast<std::size_t>(kappa);
     std::array<double, 6> stress{};
     StressStatus status = StressStatus::OK;
     switch (request_op) {
@@ -961,10 +988,10 @@ void dispatch_stress_energy(CpuCalculationContext& context, std::uint32_t reques
         status = context_stress_xc(context, energy, stress);
         break;
     case OP_STRESS_LOCAL:
-        status = context_stress_local(context, energy, stress);
+        status = context_stress_local(context, energy, stress, slot);
         break;
     default: // OP_STRESS_NLCC
-        status = context_stress_nlcc(context, energy, stress);
+        status = context_stress_nlcc(context, energy, stress, slot);
         break;
     }
     if (status != StressStatus::OK) {
@@ -1100,14 +1127,17 @@ void dispatch_primitive_request(CpuCalculationContext& context, std::uint32_t re
         dispatch_stress_kinetic(context, fields, reply_op, reply_payload);
         return;
     case OP_STRESS_NONLOCAL:
-        require_field_count(fields, 4, "STRESS_NONLOCAL");
+        require_field_count(fields, 5, "STRESS_NONLOCAL"); // 18d：+ kappa
         dispatch_stress_nonlocal(context, fields, reply_op, reply_payload);
         return;
     case OP_STRESS_HARTREE:
     case OP_STRESS_XC:
+        require_field_count(fields, 1, "STRESS 能量标量");
+        dispatch_stress_energy(context, request_op, fields, reply_op, reply_payload);
+        return;
     case OP_STRESS_LOCAL:
     case OP_STRESS_NLCC:
-        require_field_count(fields, 1, "STRESS 能量标量");
+        require_field_count(fields, 2, "STRESS 能量标量"); // 18d：能量 + kappa（逐物种项）
         dispatch_stress_energy(context, request_op, fields, reply_op, reply_payload);
         return;
     case OP_STRESS_EWALD:

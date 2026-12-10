@@ -38,6 +38,7 @@ OP_PREPARE_POTENTIAL = 0x0105
 OP_PREPARE_FORCES = 0x0106
 OP_CLEAN = 0x0107
 #: 应力 staging 预分配（4b 的 ``prepare_stress``；16c-4c 补的 MPI 轨生命周期帧）。
+#: 18d（多物种）：payload 追加 ``nspecies``（逐物种槽数；须等于 ``PREPARE_FORCES`` 的物种数）。
 OP_PREPARE_STRESS = 0x0108
 
 # ---- 热点原语（0x02xx） ----------------------------------------------------------
@@ -51,6 +52,7 @@ OP_GRID_TO_G = 0x0206
 OP_G_TO_GRID = 0x0207
 OP_FORCES = 0x0208
 #: 应力七分项（16c-4c）：逐 k 两项 + 全局五项；都调 4b 的 ``context_stress_*`` 绑定。
+#: 18d（多物种）：④局域/⑤非局域/⑦NLCC 三个逐物种项的 payload 追加 ``kappa``（物种序号）。
 OP_STRESS_KINETIC = 0x0209
 OP_STRESS_NONLOCAL = 0x020A
 OP_STRESS_HARTREE = 0x020B
@@ -115,6 +117,12 @@ FIELD_STRESS_PAIR_DISTANCES = 0x0023
 FIELD_STRESS_PAIR_QPROD = 0x0024
 FIELD_STRESS_LOCAL_RADIAL = 0x0025
 FIELD_STRESS_CORE_RADIAL = 0x0026
+#: 18d（多物种）：逐物种结构槽位（wire 索引槽 = 物种序号）。
+#: ``positions_κ`` = 该物种原子子集 ``(natom_κ, 3)``；``Z_κ`` = 标量槽长 1；
+#: ``D_κ`` = ``kb_c()`` 的物种对角块 ``(rank_κ²,)`` 行主序。
+FIELD_STRESS_POSITIONS = 0x0027
+FIELD_STRESS_VALENCE_CHARGE = 0x0028
+FIELD_STRESS_KB_COUPLING = 0x0029
 
 # ---- 字段种类 token（不上 wire，只决定编解码动作） --------------------------------
 U16 = "u16"
@@ -142,7 +150,7 @@ REQUEST_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_PREPARE_RHO: (),
     OP_PREPARE_POTENTIAL: (),
     OP_PREPARE_FORCES: (U32, RAGGED, RAGGED, ARRAY, ARRAY, F64),
-    OP_PREPARE_STRESS: (F64,),
+    OP_PREPARE_STRESS: (F64, U32),
     OP_CLEAN: (),
     OP_EIGENSOLVE: (U32, U32, F64, U32, U32, U32),
     OP_HPSI: (U32, OPTIONAL_ARRAY, OPTIONAL_ARRAY),
@@ -154,11 +162,11 @@ REQUEST_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_G_TO_GRID: (OPTIONAL_ARRAY, OPTIONAL_ARRAY),
     OP_FORCES: (ARRAY, RAGGED, ARRAY, RAGGED, ARRAY, F64),
     OP_STRESS_KINETIC: (U32, ARRAY),
-    OP_STRESS_NONLOCAL: (U32, ARRAY, ARRAY, ARRAY),
+    OP_STRESS_NONLOCAL: (U32, ARRAY, ARRAY, ARRAY, U32),
     OP_STRESS_HARTREE: (F64,),
     OP_STRESS_XC: (F64,),
-    OP_STRESS_LOCAL: (F64,),
-    OP_STRESS_NLCC: (F64,),
+    OP_STRESS_LOCAL: (F64, U32),
+    OP_STRESS_NLCC: (F64, U32),
     OP_STRESS_EWALD: (F64, F64, U64, U64),
     OP_FETCH_METADATA: (),
     OP_FETCH_FIELD: (U16, I32),

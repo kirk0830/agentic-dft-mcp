@@ -101,6 +101,9 @@ std::uint8_t field_dtype(std::uint16_t field_id) {
     case FIELD_STRESS_PAIR_QPROD:
     case FIELD_STRESS_LOCAL_RADIAL:
     case FIELD_STRESS_CORE_RADIAL:
+    case FIELD_STRESS_POSITIONS:
+    case FIELD_STRESS_VALENCE_CHARGE:
+    case FIELD_STRESS_KB_COUPLING:
         return DTYPE_FLOAT64;
     case FIELD_KB_P:
     case FIELD_RHO_COMPLEX:
@@ -143,6 +146,13 @@ int field_index_kind(std::uint16_t field_id) {
     case FIELD_GRID_WEIGHTS:
     case FIELD_VLOC_FORM_FACTOR:
     case FIELD_CORE_FORM_FACTOR:
+    // 18d（多物种）：六张逐物种应力表都以物种序号为索引槽（`ik` 槽复用为 `kappa`）。
+    case FIELD_STRESS_STRUCTURE_FACTOR:
+    case FIELD_STRESS_LOCAL_RADIAL:
+    case FIELD_STRESS_CORE_RADIAL:
+    case FIELD_STRESS_POSITIONS:
+    case FIELD_STRESS_VALENCE_CHARGE:
+    case FIELD_STRESS_KB_COUPLING:
         return FIELD_INDEX_SPECIES;
     default:
         field_dtype(field_id); // 未知 id 在此抛出
@@ -198,6 +208,9 @@ bool field_ready(const CpuCalculationContext& context, std::uint16_t field_id) n
     case FIELD_STRESS_PAIR_QPROD:
     case FIELD_STRESS_LOCAL_RADIAL:
     case FIELD_STRESS_CORE_RADIAL:
+    case FIELD_STRESS_POSITIONS:
+    case FIELD_STRESS_VALENCE_CHARGE:
+    case FIELD_STRESS_KB_COUPLING:
         return context.stress_ready();
     default:
         return false;
@@ -278,8 +291,8 @@ std::span<std::byte> field_view(CpuCalculationContext& context, std::uint16_t fi
     case FIELD_STRESS_G_SQUARED:
         return as_writable(context.stress_g_squared().data(), context.stress_g_squared().size());
     case FIELD_STRESS_STRUCTURE_FACTOR:
-        return as_writable(context.stress_structure_factor().data(),
-                           context.stress_structure_factor().size());
+        return as_writable(context.stress_structure_factor(index).data(),
+                           context.stress_structure_factor(index).size());
     case FIELD_STRESS_VXC_G:
         return as_writable(context.stress_vxc_g().data(), context.stress_vxc_g().size());
     case FIELD_STRESS_EWG_CART:
@@ -301,11 +314,20 @@ std::span<std::byte> field_view(CpuCalculationContext& context, std::uint16_t fi
         return as_writable(context.stress_pair_charge_products().data(),
                            context.stress_pair_charge_products().size());
     case FIELD_STRESS_LOCAL_RADIAL:
-        return as_writable(context.stress_local_radial().data(),
-                           context.stress_local_radial().size());
+        return as_writable(context.stress_local_radial(index).data(),
+                           context.stress_local_radial(index).size());
     case FIELD_STRESS_CORE_RADIAL:
-        return as_writable(context.stress_core_radial().data(),
-                           context.stress_core_radial().size());
+        return as_writable(context.stress_core_radial(index).data(),
+                           context.stress_core_radial(index).size());
+    case FIELD_STRESS_POSITIONS:
+        return as_writable(context.stress_positions(index).data(),
+                           context.stress_positions(index).size());
+    case FIELD_STRESS_VALENCE_CHARGE:
+        return as_writable(context.stress_valence_charge(index).data(),
+                           context.stress_valence_charge(index).size());
+    case FIELD_STRESS_KB_COUPLING:
+        return as_writable(context.stress_kb_coupling(index).data(),
+                           context.stress_kb_coupling(index).size());
     default:
         reject("未知 field_id 0x" + std::to_string(field_id));
     }

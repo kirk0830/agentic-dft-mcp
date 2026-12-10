@@ -270,31 +270,34 @@ class HotOps:
         occupation: NDArray[np.float64],
         angular_by_species: Sequence[NDArray[np.int32]],
         kb_overlap: NDArray[np.complex128],
+        kappa: int = 0,
     ) -> tuple[object, NDArray[np.float64]]:
-        """⑤ KB 非局域单 k 项；``kb_overlap`` = becp ``(nb_occ, kb_rank)`` **全局量**。
+        """⑤ KB 非局域单 k 项；``kb_overlap`` = becp_κ ``(nb_occ, rank_κ)``（该物种的列块）。
 
-        ``angular_by_species`` 与 threads 轨同形（单元素序列 = 单物种；stress.h 假设），元素是该
-        物种每投影子的角动量 ``l``（KB 列序约定）。
+        ``angular_by_species`` 与 threads 轨同形：单元素序列 = 该次调用的物种（``kappa`` 指它），
+        元素是该物种每投影子的角动量 ``l``（KB 列序约定）。物种循环在驱动层
+        （``adm.session._stress_species``），本方法一次只算一个物种的贡献。
         """
-        if len(angular_by_species) != 1:
-            raise ValueError(
-                f"应力只实现 NCPP 单物种（stress.h 假设），收到 {len(angular_by_species)} 个物种"
-            )
         occupied = np.ascontiguousarray(np.asarray(occupation, dtype=np.float64).reshape(-1))
         angular = np.ascontiguousarray(
             np.asarray(angular_by_species[0], dtype=np.int32).reshape(-1)
         )
         overlap = np.ascontiguousarray(np.asarray(kb_overlap, dtype=np.complex128).reshape(-1))
         status, reply = self._open_stress(
-            "stress_nonlocal", ops.OP_STRESS_NONLOCAL, [int(ik), occupied, angular, overlap]
+            "stress_nonlocal",
+            ops.OP_STRESS_NONLOCAL,
+            [int(ik), occupied, angular, overlap, int(kappa)],
         )
         return self._stress_status(ops.OP_STRESS_NONLOCAL, reply, int(status))
 
     def _stress_energy(
-        self, name: str, op: int, energy: float
+        self, name: str, op: int, energy: float, kappa: int = 0
     ) -> tuple[object, NDArray[np.float64]]:
-        """全局能量型应力项的共同路径（Hartree/XC/局域/NLCC 差在 op 码与公开名）。"""
-        status, reply = self._open_stress(name, op, [float(energy)])
+        """全局能量型应力项的共同路径（Hartree/XC/局域/NLCC 差在 op 码、公开名与是否逐物种）。"""
+        payload: list[object] = [float(energy)]
+        if op in (ops.OP_STRESS_LOCAL, ops.OP_STRESS_NLCC):
+            payload.append(int(kappa))  # ④⑦ 是逐物种项：核内的 G=0 对角用**该物种**的能量
+        status, reply = self._open_stress(name, op, payload)
         return self._stress_status(op, reply, int(status))
 
     def stress_hartree(self, hartree_energy: float) -> tuple[object, NDArray[np.float64]]:
@@ -307,13 +310,17 @@ class HotOps:
         """③ XC(LDA) 全局项（``exchange_correlation_energy`` = E_xc）。"""
         return self._stress_energy("stress_xc", ops.OP_STRESS_XC, exchange_correlation_energy)
 
-    def stress_local(self, local_energy: float) -> tuple[object, NDArray[np.float64]]:
-        """④ 局域赝势全局项（``local_energy`` = E_loc）。"""
-        return self._stress_energy("stress_local", ops.OP_STRESS_LOCAL, local_energy)
+    def stress_local(
+        self, local_energy: float, kappa: int = 0
+    ) -> tuple[object, NDArray[np.float64]]:
+        """④ 局域赝势项（**逐物种**，``local_energy`` = 该物种的 E_loc,κ）。"""
+        return self._stress_energy("stress_local", ops.OP_STRESS_LOCAL, local_energy, kappa)
 
-    def stress_nlcc(self, nlcc_energy: float) -> tuple[object, NDArray[np.float64]]:
-        """⑦ NLCC 芯密度全局项（实验性，``nlcc_energy`` = E_cc）。"""
-        return self._stress_energy("stress_nlcc", ops.OP_STRESS_NLCC, nlcc_energy)
+    def stress_nlcc(
+        self, nlcc_energy: float, kappa: int = 0
+    ) -> tuple[object, NDArray[np.float64]]:
+        """⑦ NLCC 芯密度项（实验性；**逐物种**，``nlcc_energy`` = 该物种的 E_cc,κ）。"""
+        return self._stress_energy("stress_nlcc", ops.OP_STRESS_NLCC, nlcc_energy, kappa)
 
     def stress_ewald(
         self,
