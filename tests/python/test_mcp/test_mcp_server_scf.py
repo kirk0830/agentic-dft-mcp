@@ -9,8 +9,12 @@
 
 另外两条：
 - **skill 是可选封装**：``run_scf_to_convergence`` 在同一构型上复现同一收敛量；
-- **GPU / MPI 冒烟**：GPU 走 skill 路径对照 threads 参考环能量；MPI 只做握手/状态/setup 接线冒烟
-  （物理门归 ``test_mpi_session``）。缺依赖/缺二进制的环境显式 skip，绝不假装通过。
+- **GPU / MPI 轨**：GPU 走 skill 路径对照 threads 参考环能量；MPI 经 server 自己拉起的计算子进程
+  真跑同一条 skill 全链（client 零 MPI），能量对 threads 参考环。缺依赖/缺二进制的环境显式 skip，
+  绝不假装通过。
+
+应力闭环（``calc_stress`` / ``validate_stress_fd``）在 ``test_mcp_server_stress.py``；入口/打包门在
+``test_mcp_entrypoint.py``。
 
 共用 helper（``Bridge`` / ``open_agent_scf`` / 库条件判定）在 ``mcp_server_cases.py``；``mcp`` 缺失的
 环境（如 abk-py）由模块级 ``importorskip`` 优雅跳过——**禁** hard import 失败。
@@ -190,17 +194,17 @@ def test_gpu_smoke_skill_path() -> None:
     assert float(skill["data"]["energy"]) == pytest.approx(threads_energy(), abs=TOL)
 
 
-def test_mpi_smoke_session_and_setup() -> None:
-    """MPI 轨冒烟：``init_session(backend="mpi")`` 起 server 子进程 → 状态 → setup → close。
+def test_mpi_skill_path_matches_threads_reference() -> None:
+    """MPI 轨经 MCP **真跑**：``init_session(backend="mpi")`` → 状态 → skill 全链 SCF → 能量对参考。
 
-    只做接线冒烟（握手/标量/几何面经 MCP 往返），数值正确性归 ``test_mpi_session``——本卡不重复
-    它的物理门。client 零 MPI：mpi 轨的计算子进程由 server 自己拉起。
+    client 零 MPI（F-RUNTIME）：mpi 轨的计算子进程由 server 自己拉起，本用例只发 ``tools/call``。
+    冒烟断言分两段——**接线**（状态标量 ``n_ranks`` / ``ready_mask`` 前后变化）+ **数值**
+    （同一 Si 构型的能量对 threads 参考环，``1e-8``）。逐项物理门（力/密度/布局）归
+    ``tests/python/test_mpi_session/``，本卡不重复。
     """
     reason = mpi_skip_reason()
     if reason is not None:
         pytest.skip(reason)
-
-    config = prepared_input()
 
     async def scenario() -> dict:
         async with Client(build_server()) as client:
@@ -209,21 +213,26 @@ def test_mpi_smoke_session_and_setup() -> None:
             assert "error" not in opened, opened.get("error")
             session_id = str(opened["context"]["session_id"])
             try:
-                status = await bridge.call("session_status", session_id=session_id)
-                setup = await bridge.call(
-                    "setup",
+                before = await bridge.call("session_status", session_id=session_id)
+                skill = await bridge.call(
+                    "run_scf_to_convergence",
                     session_id=session_id,
-                    lattice=np.asarray(config["cell"], dtype=np.float64).ravel().tolist(),
-                    cutoff=float(config["cutoff_hartree"]),
-                    k_cart=[[0.0, 0.0, 0.0]],
+                    config=wire(raw_input()),
+                    **SCF_KWARGS,
                 )
-                return {"opened": opened, "status": status, "setup": setup}
+                after = await bridge.call("session_status", session_id=session_id)
+                return {"opened": opened, "before": before, "skill": skill, "after": after}
             finally:
                 await bridge.call("close", session_id=session_id)
 
     smoked = asyncio.run(scenario())
     assert smoked["opened"]["context"]["backend"] == "mpi"
-    assert smoked["status"]["diagnostics"]["n_ranks"] == 1
-    assert smoked["status"]["ready_mask"] >= 1
-    assert "error" not in smoked["setup"], smoked["setup"].get("error")
-    assert int(smoked["setup"]["data"]["nk"]) == 1
+    assert smoked["opened"]["diagnostics"]["n_ranks"] == 1
+    # 接线：setup 前一组 allocate 都没有 ⇒ ready_mask 是 0；跑完 skill 后驻留面被填满。
+    assert smoked["before"]["ready_mask"] == 0
+    assert smoked["after"]["diagnostics"]["n_ranks"] == 1
+    assert smoked["after"]["ready_mask"] >= 1
+    # 数值：MPI 轨的同一构型收敛量与 threads 参考环一致（参考环在 threads 上算过并缓存）。
+    assert "error" not in smoked["skill"], smoked["skill"].get("error")
+    assert smoked["skill"]["data"]["converged"] is True
+    assert float(smoked["skill"]["data"]["energy"]) == pytest.approx(threads_energy(), abs=TOL)

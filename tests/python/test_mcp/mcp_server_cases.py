@@ -130,15 +130,29 @@ def close_all_sessions() -> None:
     reset()
 
 
-async def open_agent_scf(config: dict) -> dict:
+async def open_agent_scf(
+    config: dict,
+    *,
+    use_nlcc: bool = True,
+    scf_kwargs: dict | None = None,
+) -> dict:
     """经 MCP 逐轮编排跑一次 Si Γ SCF，返回收敛量与中途元数据（**不** close：供数据平面用例）。
 
     每一步都是独立 ``tools/call``（禁 fusion，F-RHO/F-MIX）：备料 → setup → 六组 allocate →
     三组 init + 波函数 → 每轮（三势 → ``potential_grid`` → ``solve_warm`` → 占据 → ρ 累加 → 能量 →
     Δρ → 收敛判定 → 混合）→ ``push_field`` 写回驻留 ρ → ``forces``。大数组全程只传 ``buf://`` 句柄。
+
+    Args
+        config: ``prepare_input`` 的归一化输入（Bohr / Hartree）。
+        use_nlcc: XC 输入是否含 NLCC 芯密度。``True``（缺省）= 手上有芯句柄就喂给
+            ``calc_vh_vloc_vxc`` / ``calc_energy``（与 ``reference_scf`` 缺省同口径）；
+            ``False`` = 应力 FD harness 的口径（解析侧没有芯密度视图，两侧必须同一物理）。
+        scf_kwargs: ``max_iter`` / ``tol_drho`` / ``tol_energy`` 覆盖（缺省用 ``SCF_KWARGS``）；
+            应力对照需要 ``reference_scf`` 的紧口径（``1e-11``）才能逐位比较解析值。
     """
     from abk.mcp.server import build_server
 
+    options = dict(SCF_KWARGS if scf_kwargs is None else scf_kwargs)
     server = build_server()
     async with Client(server) as client:
         bridge = Bridge(client)
@@ -230,7 +244,7 @@ async def open_agent_scf(config: dict) -> dict:
             positions=positions.tolist(),
         )
         rho_in = str(atomic["handles"]["rho_in"])
-        core = atomic["handles"].get("rho_core_grid")
+        core = atomic["handles"].get("rho_core_grid") if use_nlcc else None
         rho_core = None if core is None else str(core)
         nk = max(1, len(k_cart))
         for ik in range(nk):
@@ -246,7 +260,7 @@ async def open_agent_scf(config: dict) -> dict:
         occupations: dict = {}
         occupation_reference = ""
         rho_out = ""
-        for _iteration in range(1, int(SCF_KWARGS["max_iter"]) + 1):
+        for _iteration in range(1, int(options["max_iter"]) + 1):
             await bridge.call(
                 "calc_vh_vloc_vxc",
                 session_id=session_id,
@@ -305,8 +319,8 @@ async def open_agent_scf(config: dict) -> dict:
                 drho=drho,
                 free_energy=free_energy,
                 previous_free_energy=previous_free_energy,
-                tol_drho=float(SCF_KWARGS["tol_drho"]),
-                tol_energy=float(SCF_KWARGS["tol_energy"]),
+                tol_drho=float(options["tol_drho"]),
+                tol_energy=float(options["tol_energy"]),
             )
             previous_free_energy = free_energy
             converged = bool(verdict["data"]["converged"])
@@ -352,6 +366,14 @@ async def open_agent_scf(config: dict) -> dict:
             "forces_status": str(forces["diagnostics"].get("status", "")),
             "energy_history": energy_history,
             "drho_history": drho_history,
+            # 后续 tool（如 calc_stress）需要的备料/会话槽句柄与标量（agent 手里本来就有的东西）。
+            "upf_reference": upf_reference,
+            "positions": positions.tolist(),
+            "charges": charges,
+            "kweights": [float(value) for value in kweights],
+            "angular_by_species": angular_per_species,
+            "energy_terms": dict(terms["data"]),
+            "use_nlcc": bool(use_nlcc),
         }
 
 
