@@ -23,7 +23,9 @@ G 集合口径：密度球内 G 取**驻留密度行序**（``map_density`` 的 
 host numpy（该轨无 cupy 应力核，七个原语委托冻结的 numpy 解析核，见 ``_gpu/stress.py``）；
 ``stress_ewald_*_capacity`` 在 GPU 轨为 ``None``（表可增长）。
 
-范围：``nspin=1`` / LDA（``lda_pz``）/ NCPP **单物种**（stress.h 假设）；NLCC 项标实验性。
+范围：``nspin=1`` / LDA（``lda_pz``）/ NCPP；**物种数任意**（多物种的 ④⑤⑦ 逐物种调核累加在
+:mod:`adm.session._stress_species`，逐物种原语面目前只有 threads 轨——GPU/MPI 轨归 18c/18d）。
+NLCC 项标实验性。
 
 生产入口 :func:`calc_stress` 是 :func:`stress_terms` 的薄封装（三轨同一份 Python 编排）；
 它**不上 facade、不注册 MCP tool**（tool 面归 16c-3，ADR-0042 D5）。
@@ -159,16 +161,18 @@ def _vxc_in_g(session, rho_core_grid) -> np.ndarray:
 
 def init_stress_staging(
     session,
-    pseudopotential: dict,
+    pseudopotential,
     positions,
     charges,
     ewald: dict,
     *,
     use_nlcc: bool = False,
     rho_core_grid=None,
+    species_index=None,
 ) -> None:
-    """填 12 张 stress staging 表（须先 ``allocate_stress``；内容全部来自既有数值，无新公式）。
+    """填 stress staging 表（须先 ``allocate_stress``；内容全部来自既有数值，无新公式）。
 
+    **单物种**（``pseudopotential`` 是 UPF 袋、``species_index=None``）填 12 张表：
     - ``G``/``|G|²``：驻留密度行序（核的求和序）；``S(G)``：单位权重结构因子（position 推出）。
     - ``V_loc(r)``：UPF ``local`` 原样（Hartree）；``ρ_c(r)``：UPF ``nlcc``（**体**密度，Bohr⁻³）。
     - ``v_xc(G)``：仅 ``use_nlcc=True`` 时填（纯 ``v_xc``，**不是** potential 组组装后的总 ``V(G)``）；
@@ -176,22 +180,43 @@ def init_stress_staging(
       同源口径），因为驻留视图没有芯密度槽位。
     - Ewald 六表：``ewald`` = :func:`adm.scf.stress_analytic.ewald_reference` 的返回（与解析参考、
       FD harness 共用同一份；``α`` 已在 ``allocate_stress`` 时驻留）。
+
+    **多物种**（``pseudopotential`` 是 UPF 袋列表 + 必给 ``species_index``）逐物种槽位：
+    ``S_κ``（该物种原子子集的单位权重结构因子）/``V_loc,κ``/``ρ_c,κ``/``positions_κ``/``Z_κ``/
+    ``D_κ``（``kb_c()`` 的物种对角块）各写自己那一槽；共用的 ``G``/``|G|²``/``v_xc(G)``/Ewald
+    六表与单物种同一填法。逐物种调核的循环在 :mod:`adm.session._stress_species`。
     """
+    if species_index is not None:
+        from ._stress_species import init_species_staging
+
+        init_species_staging(
+            _backend(session),
+            pseudopotential,
+            species_index,
+            positions,
+            ewald,
+            use_nlcc=use_nlcc,
+            rho_core_grid=rho_core_grid,
+        )
+        return
     session = _backend(session)
     g_cart = stress_g_cart_rows(session)
     session.push_stress_g_cart(g_cart)
     session.push_stress_g_squared(np.einsum("gi,gi->g", g_cart, g_cart))
     session.push_stress_structure_factor(
-        calc_structure_factor(g_cart, np.asarray(positions, dtype=np.float64))
+        calc_structure_factor(g_cart, np.asarray(positions, dtype=np.float64)), 0
     )
-    session.push_stress_local_radial(np.asarray(pseudopotential["local"], dtype=np.float64))
+    session.push_stress_local_radial(np.asarray(pseudopotential["local"], dtype=np.float64), 0)
+    session.push_stress_positions(0, np.asarray(positions, dtype=np.float64).reshape(-1, 3))
+    session.push_stress_valence_charge(0, np.asarray(charges, dtype=np.float64).ravel()[0])
+    session.push_stress_kb_coupling(0, np.asarray(session.kb_c(), dtype=np.float64).reshape(-1))
     _fill_ewald_staging(session, ewald)
     if use_nlcc:
         if rho_core_grid is None:
             raise ValueError("use_nlcc=True 需要 caller-owned rho_core_grid（实空间 C-order 芯密度）")
         if pseudopotential.get("nlcc") is None:
             raise ValueError("赝势没有 PP_NLCC 段：不能开 NLCC 应力项")
-        session.push_stress_core_radial(np.asarray(pseudopotential["nlcc"], dtype=np.float64))
+        session.push_stress_core_radial(np.asarray(pseudopotential["nlcc"], dtype=np.float64), 0)
         session.push_stress_vxc_g(_vxc_in_g(session, rho_core_grid))
 
 
@@ -252,6 +277,29 @@ def _nlcc_energy(session) -> float:
     )
 
 
+def _global_terms(session, energies: dict, ewald: dict) -> dict:
+    """三项**共享**全局项（② Hartree / ③ XC / ⑥ Ewald）：单物种与多物种分支同一批调用。
+
+    三项只依赖**总密度**或**逐原子电荷**，物种分解不适用也不需要（ADR-0033 决策3）；把调用
+    收在一处是为了让两条分支的项数与顺序不可能漂移（多物种只在其上加 ④⑤⑦）。
+    """
+    session = _backend(session)
+    terms = {}
+    for name, key in (("hartree", "hartree"), ("xc", "xc")):
+        status, stress_6 = getattr(session, f"stress_{name}")(float(energies[key]))
+        _require_status(status, f"stress_{name}")
+        terms[name] = voigt_to_matrix(stress_6)
+    status, stress_6 = session.stress_ewald(
+        _ewald_reciprocal_energy(ewald),
+        float(ewald["total_charge"]),
+        int(np.asarray(ewald["g_cart"]).reshape(-1, 3).shape[0]),
+        int(np.asarray(ewald["pair_distances"]).reshape(-1).size),
+    )
+    _require_status(status, "stress_ewald")
+    terms["ewald"] = voigt_to_matrix(stress_6)
+    return terms
+
+
 def calc_stress(
     session,
     occupations,
@@ -273,7 +321,7 @@ def calc_stress(
 
     Raises
         RuntimeError: 未 ``allocate_stress``（staging 未预分配）或任一内核返回非 OK。
-        ValueError: 非单物种（stress.h 假设）。
+        ValueError: 物种数与 ``allocate_stress`` 的逐物种槽数不符。
     """
     implementation = _backend(session)
     if not bool(implementation.stress_ready):
@@ -313,42 +361,48 @@ def stress_terms(
         kweights: 逐 k 权重（无量纲；与 ``reference["kpoints"]["weights"]`` 同源）。
         energies: 三个全局能量标量（Hartree）——``hartree``=E_H、``xc``=E_xc、``vloc``=E_loc
             （生产侧取 ``reference["energy_terms"]`` 的同名键，同一 ρ 场）；NLCC 的 ``nlcc``=E_cc
-            可选，缺省由 :func:`_nlcc_energy` 从 staging 算。
-        angular_by_species: ``list[int32]``，单元素（单物种）每投影子的角动量 ``l``（KB 列序约定）。
+            可选，缺省由 :func:`_nlcc_energy` 从 staging 算。**多物种**纪律：``vloc`` 只有单物种
+            分支消费——逐物种的 ``E_loc,κ`` 由 :mod:`adm.session._stress_species` 从 staging 重算
+            （喂总 ``E_loc`` 会让 G=0 对角放大 ``nspecies`` 倍）。
+        angular_by_species: ``list[int32]``，**逐物种**每投影子的角动量 ``l``（KB 列序约定）。
+            单元素 = 单物种（既有路径逐位不变）；多元素 ⇒ ④⑤⑦ 逐物种调核累加。
         ewald: :func:`adm.scf.stress_analytic.ewald_reference` 的返回（与 staging 同源）。
-        use_nlcc: 是否算 ⑦（实验性）；须 staging 已填 ``v_xc(G)``/``ρ_c(r)``。
+        use_nlcc: 是否算 ⑦（实验性）；须 staging 已填 ``v_xc(G)``/``ρ_c,κ(r)``。
 
     Returns
         :class:`~adm.scf.stress_analytic.StressAnalytic`（七项 ``(3, 3)`` + ``total`` + ``voigt``）。
 
     Raises
         RuntimeError: 任一内核返回非 OK（形状/数值守卫）。
-        ValueError: ``angular_by_species`` 不是单元素（应力只实现单物种）。
+        ValueError: 物种数与 ``allocate_stress`` 的逐物种槽数不符（见
+            :func:`adm.session._stress_species.species_stress_terms`）。
+        NotImplementedError: 多物种但后端没有逐物种原语面（GPU/MPI 轨归后续卡）。
     """
     session = _backend(session)
     if len(angular_by_species) != 1:
-        raise ValueError(
-            f"应力只实现 NCPP 单物种（stress.h 假设），收到 {len(angular_by_species)} 个物种"
+        from ._stress_species import species_stress_terms
+
+        return species_stress_terms(
+            session,
+            occupations,
+            kweights,
+            energies,
+            angular_by_species,
+            ewald=ewald,
+            use_nlcc=use_nlcc,
         )
     volume = float(session.volume)
     angular = [np.asarray(angular_by_species[0], dtype=np.int32)]
     kinetic, nonlocal_kb = _k_terms(session, occupations, kweights, angular)
-    terms = {name: np.zeros((3, 3)) for name in ("hartree", "xc", "local", "ewald", "nlcc")}
-    for name, key in (("hartree", "hartree"), ("xc", "xc"), ("local", "vloc")):
-        status, stress_6 = getattr(session, f"stress_{name}")(float(energies[key]))
-        _require_status(status, f"stress_{name}")
-        terms[name] = voigt_to_matrix(stress_6)
-    status, stress_6 = session.stress_ewald(
-        _ewald_reciprocal_energy(ewald),
-        float(ewald["total_charge"]),
-        int(np.asarray(ewald["g_cart"]).reshape(-1, 3).shape[0]),
-        int(np.asarray(ewald["pair_distances"]).reshape(-1).size),
-    )
-    _require_status(status, "stress_ewald")
-    terms["ewald"] = voigt_to_matrix(stress_6)
+    terms = _global_terms(session, energies, ewald)
+    status, stress_6 = session.stress_local(float(energies["vloc"]))
+    _require_status(status, "stress_local")
+    terms["local"] = voigt_to_matrix(stress_6)
+    terms["nlcc"] = np.zeros((3, 3))
     if use_nlcc:
         energy = float(energies.get("nlcc", _nlcc_energy(session)))
         status, stress_6 = session.stress_nlcc(energy)
         _require_status(status, "stress_nlcc")
         terms["nlcc"] = voigt_to_matrix(stress_6)
     return StressAnalytic(volume=volume, kinetic=kinetic, nonlocal_kb=nonlocal_kb, **terms)
+

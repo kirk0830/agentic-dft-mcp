@@ -370,8 +370,12 @@ def test_stress_guard_wording_names_the_public_primitive() -> None:
         session.clean()
 
 
-def test_allocate_stress_rejects_bad_alpha_and_multispecies() -> None:
-    """``alpha`` 必须为正（Bohr⁻²）；多物种被拒（``stress.h`` 单物种假设）。"""
+def test_allocate_stress_rejects_bad_alpha_and_species_mismatch() -> None:
+    """``alpha`` 必须为正（Bohr⁻²）；逐物种槽数取 ``prepare_forces`` 的物种数，故：
+
+    多物种 ``allocate_stress`` **被接受**（wave-7/18b：逐物种槽位 = 物种数，求和循环在 Python
+    驱动层，见 ``_stress_species``），而物种数为 0 的体系被拒（无槽可建）。
+    """
     session = _forces_ready_session()
     try:
         with pytest.raises(ValueError, match="alpha"):
@@ -380,8 +384,9 @@ def test_allocate_stress_rejects_bad_alpha_and_multispecies() -> None:
         session.clean()
     multi = _forces_ready_session(species=2)
     try:
-        with pytest.raises(ValueError, match="单物种"):
-            _impl(multi).allocate_stress(0.25)
+        _impl(multi).allocate_stress(0.25)
+        assert int(_impl(multi).stress_nspecies) == 2
+        assert int(_impl(multi).stress_species_kb_rank(1)) > 0
     finally:
         multi.clean()
 

@@ -304,17 +304,19 @@ StressStatus context_stress_nonlocal(CpuCalculationContext& context, std::size_t
                                      std::span<const double> occupation,
                                      std::span<const int> angular_momenta,
                                      std::span<const std::complex<double>> kb_overlap,
-                                     std::span<double> stress_6) {
+                                     std::span<double> stress_6, std::size_t kappa) {
     require_stress(context);
     assert(ik < context.nk() && "stress_nonlocal 的 k 点下标越界");
     assert(stress_6.size() == 6 && "stress_6 须为 6");
-    const std::size_t rank = context.kb_rank();
-    assert(kb_overlap.size() == occupation.size() * rank && "kb_overlap 须为 (nb_occ, kb_rank)");
+    assert(kappa < context.stress_nspecies() && "stress_nonlocal 的 kappa 越界");
+    const std::size_t rank = context.stress_kb_rank(kappa);
+    assert(kb_overlap.size() == occupation.size() * rank && "kb_overlap 须为 (nb_occ, rank_κ)");
     return calc_stress_nonlocal(
         context.comm(), occupation, occupied_bands(context, ik, occupation.size()), kb_overlap,
-        context.beta_radial(0), angular_momenta, context.kb_c(), context.positions(),
-        context.g_shifted(ik), context.grid_radius(0), context.grid_weights(0), context.volume(),
-        context.stress_kb_g_norm(), context.stress_kb_unit_vectors(), context.stress_kb_integrand(),
+        context.beta_radial(kappa), angular_momenta, context.stress_kb_coupling(kappa),
+        context.stress_positions(kappa), context.g_shifted(ik), context.grid_radius(kappa),
+        context.grid_weights(kappa), context.volume(), context.stress_kb_g_norm(),
+        context.stress_kb_unit_vectors(), context.stress_kb_integrand(),
         context.stress_kb_radial_fourier(), context.stress_kb_radial_derivative(),
         context.stress_kb_harmonic(), context.stress_kb_atom_phase(),
         context.stress_kb_projector_derivative(), context.stress_kb_derivative_local(), stress_6);
@@ -340,30 +342,33 @@ StressStatus context_stress_xc(CpuCalculationContext& context, double exchange_c
 }
 
 StressStatus context_stress_local(CpuCalculationContext& context, double local_energy,
-                                  std::span<double> stress_6) {
+                                  std::span<double> stress_6, std::size_t kappa) {
     require_stress(context);
     assert(stress_6.size() == 6 && "stress_6 须为 6");
-    const std::span<const double> charges = context.charges();
-    assert(charges.size() >= 1 && "positions/charges staging 须先填（prepare_forces）");
+    assert(kappa < context.stress_nspecies() && "stress_local 的 kappa 越界");
+    const std::span<const double> charges = context.stress_valence_charge(kappa);
+    assert(charges.size() == 1U && "Z_κ 标量槽须先填（stress_valence_charge）");
     return calc_stress_local(
-        context.comm(), context.rho_g(), context.stress_structure_factor(),
-        context.stress_g_cart(), context.stress_g_squared(), context.grid_radius(0),
-        context.grid_weights(0), context.stress_local_radial(), local_energy, context.volume(),
-        charges[0], context.stress_local_deriv_integrand(),
+        context.comm(), context.rho_g(), context.stress_structure_factor(kappa),
+        context.stress_g_cart(), context.stress_g_squared(), context.grid_radius(kappa),
+        context.grid_weights(kappa), context.stress_local_radial(kappa), local_energy,
+        context.volume(), charges[0], context.stress_local_deriv_integrand(),
         context.stress_local_radial_derivative(), context.stress_local_derivative(),
         context.stress_weights(), stress_6);
 }
 
 StressStatus context_stress_nlcc(CpuCalculationContext& context, double nlcc_energy,
-                                 std::span<double> stress_6) {
+                                 std::span<double> stress_6, std::size_t kappa) {
     require_stress(context);
     assert(stress_6.size() == 6 && "stress_6 须为 6");
+    assert(kappa < context.stress_nspecies() && "stress_nlcc 的 kappa 越界");
     return calc_stress_nlcc(
-        context.comm(), context.stress_vxc_g(), context.stress_structure_factor(),
-        context.stress_g_cart(), context.stress_g_squared(), context.grid_radius(0),
-        context.grid_weights(0), context.stress_core_radial(), nlcc_energy, context.volume(),
-        context.stress_core_derivative_integrand(), context.stress_core_radial_derivative(),
-        context.stress_core_derivative(), context.stress_weights(), stress_6);
+        context.comm(), context.stress_vxc_g(), context.stress_structure_factor(kappa),
+        context.stress_g_cart(), context.stress_g_squared(), context.grid_radius(kappa),
+        context.grid_weights(kappa), context.stress_core_radial(kappa), nlcc_energy,
+        context.volume(), context.stress_core_derivative_integrand(),
+        context.stress_core_radial_derivative(), context.stress_core_derivative(),
+        context.stress_weights(), stress_6);
 }
 
 StressStatus context_stress_ewald(CpuCalculationContext& context, double ewald_reciprocal_energy,

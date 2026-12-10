@@ -122,9 +122,11 @@ class ThreadsSession:
         ``alpha``（Bohr⁻²）是 Ewald 分裂参数：只用于 pair 列表容量上界，并驻留供 Ewald 项复用
         （参考胞选定后视为常数，不随应变重选，否则会多出 ∂α/∂ε 项）。须 setup +
         ``allocate_eigensolve`` + ``allocate_kb`` + ``allocate_forces`` 之后（应力与力共享同一份
-        UPF 表/positions/charges，只在最后一层微分分叉），且只支持**单物种** NCPP（stress.h 假设）。
+        UPF 表/positions/charges，只在最后一层微分分叉）。逐物种槽位数取自 ``allocate_forces``
+        的物种数（多物种逐物种调核的循环在 Python 驱动层，本层不做任何求和）。
         """
-        self._open_context().prepare_stress(alpha)
+        context = self._open_context()
+        context.prepare_stress(float(alpha), int(context.forces_nspecies))
 
     # ---- 9 热点核原语（transport-agnostic 契约面）----------------------------------
     def eigensolve(
@@ -257,11 +259,12 @@ class ThreadsSession:
         occupation: NDArray[np.float64],
         angular_by_species: Sequence[NDArray[np.int32]],
         kb_overlap: NDArray[np.complex128],
+        kappa: int = 0,
     ) -> tuple[object, NDArray[np.float64]]:
-        """⑤ KB 非局域单 k 项；``kb_overlap`` = becp ``(nb_occ, kb_rank)`` **全局量**（调用方给）。"""
+        """⑤ KB 非局域单 k 项（物种 ``kappa``）；``kb_overlap`` = becp_κ ``(nb_occ, rank_κ)``。"""
         self._require_stress("stress_nonlocal")
         return self._open_context().stress_nonlocal(
-            ik, occupation, angular_by_species, kb_overlap
+            ik, occupation, angular_by_species, kb_overlap, int(kappa)
         )
 
     def stress_hartree(self, hartree_energy: float) -> tuple[object, NDArray[np.float64]]:
@@ -274,15 +277,19 @@ class ThreadsSession:
         self._require_stress("stress_xc")
         return self._open_context().stress_xc(exchange_correlation_energy)
 
-    def stress_local(self, local_energy: float) -> tuple[object, NDArray[np.float64]]:
-        """④ 局域赝势全局项（``local_energy`` = E_loc）；返回 (status, stress_6[6])。"""
+    def stress_local(
+        self, local_energy: float, kappa: int = 0
+    ) -> tuple[object, NDArray[np.float64]]:
+        """④ 局域赝势全局项（物种 ``kappa``，``local_energy`` = **E_loc,κ**）；返回 (status, 6)。"""
         self._require_stress("stress_local")
-        return self._open_context().stress_local(local_energy)
+        return self._open_context().stress_local(local_energy, int(kappa))
 
-    def stress_nlcc(self, nlcc_energy: float) -> tuple[object, NDArray[np.float64]]:
-        """⑦ NLCC 芯密度全局项（实验性，``nlcc_energy`` = E_cc）；返回 (status, stress_6[6])。"""
+    def stress_nlcc(
+        self, nlcc_energy: float, kappa: int = 0
+    ) -> tuple[object, NDArray[np.float64]]:
+        """⑦ NLCC 芯密度全局项（实验性，物种 ``kappa``，``nlcc_energy`` = E_cc,κ）；返回 (status, 6)。"""
         self._require_stress("stress_nlcc")
-        return self._open_context().stress_nlcc(nlcc_energy)
+        return self._open_context().stress_nlcc(nlcc_energy, int(kappa))
 
     def stress_ewald(
         self,
@@ -404,11 +411,30 @@ class ThreadsSession:
 
     @property
     def stress_projector_count(self) -> int:
-        return self._context.stress_projector_count
+        """物种 0 的投影子数（单物种退化口径；逐物种用 :meth:`stress_species_projector_count`）。"""
+        return self._context.stress_projector_count(0)
 
     @property
     def stress_radial_size(self) -> int:
-        return self._context.stress_radial_size
+        """物种 0 的径向网格点数（单物种退化口径；逐物种用 :meth:`stress_species_radial_size`）。"""
+        return self._context.stress_radial_size(0)
+
+    @property
+    def stress_nspecies(self) -> int:
+        """``allocate_stress`` 的逐物种槽数（= ``allocate_forces`` 的物种数）。"""
+        return self._context.stress_nspecies
+
+    def stress_species_projector_count(self, kappa: int) -> int:
+        """物种 ``kappa`` 的投影子数 ``nproj_κ``（逐物种标量槽；``beta_radial(kappa)`` 的行数）。"""
+        return self._context.stress_projector_count(int(kappa))
+
+    def stress_species_radial_size(self, kappa: int) -> int:
+        """物种 ``kappa`` 的径向网格点数 ``nmesh_κ``（逐物种标量槽；各物种可不同长）。"""
+        return self._context.stress_radial_size(int(kappa))
+
+    def stress_species_kb_rank(self, kappa: int) -> int:
+        """物种 ``kappa`` 的 KB 列秩（becp 列块长；``Σ_κ`` 恰为全系统 ``kb_rank``）。"""
+        return self._context.stress_kb_rank(int(kappa))
 
     # ---- 对象访问器（复用已绑类型，threads 轨可直达）-------------------------------
     @property
@@ -520,14 +546,15 @@ class ThreadsSession:
 
     # 应力 E-staging 视图（T3c-4b）：内容由 Python 填（``_stress.init_stress_staging``），
     # Ewald 三张表按容量上界长度给出，只有前 ``g_count``/``pair_count`` 行有效。
+    # 逐物种表带 ``kappa``（缺省 0 = 单物种退化，既有调用逐字不变）。
     def stress_g_cart(self) -> NDArray[np.float64]:
         return self._open_context().stress_g_cart()
 
     def stress_g_squared(self) -> NDArray[np.float64]:
         return self._open_context().stress_g_squared()
 
-    def stress_structure_factor(self) -> NDArray[np.complex128]:
-        return self._open_context().stress_structure_factor()
+    def stress_structure_factor(self, kappa: int = 0) -> NDArray[np.complex128]:
+        return self._open_context().stress_structure_factor(int(kappa))
 
     def stress_vxc_g(self) -> NDArray[np.complex128]:
         return self._open_context().stress_vxc_g()
@@ -550,11 +577,20 @@ class ThreadsSession:
     def stress_pair_charge_products(self) -> NDArray[np.float64]:
         return self._open_context().stress_pair_charge_products()
 
-    def stress_local_radial(self) -> NDArray[np.float64]:
-        return self._open_context().stress_local_radial()
+    def stress_local_radial(self, kappa: int = 0) -> NDArray[np.float64]:
+        return self._open_context().stress_local_radial(int(kappa))
 
-    def stress_core_radial(self) -> NDArray[np.float64]:
-        return self._open_context().stress_core_radial()
+    def stress_core_radial(self, kappa: int = 0) -> NDArray[np.float64]:
+        return self._open_context().stress_core_radial(int(kappa))
+
+    def stress_positions(self, kappa: int = 0) -> NDArray[np.float64]:
+        return self._open_context().stress_positions(int(kappa))
+
+    def stress_valence_charge(self, kappa: int = 0) -> NDArray[np.float64]:
+        return self._open_context().stress_valence_charge(int(kappa))
+
+    def stress_kb_coupling(self, kappa: int = 0) -> NDArray[np.float64]:
+        return self._open_context().stress_kb_coupling(int(kappa))
 
     # ---- push 写点（ADR-0041 D7 seam：threads push = 零拷贝视图写，返回写入的视图）--------
     # 为什么有这一层：非热点原语（_staging/_reduce/_warmstart/_reference）原先直接
@@ -653,10 +689,10 @@ class ThreadsSession:
         return _write(self.stress_g_squared(), values)
 
     def push_stress_structure_factor(
-        self, values: NDArray[np.complex128]
+        self, values: NDArray[np.complex128], kappa: int = 0
     ) -> NDArray[np.complex128]:
-        """写 ``stress_structure_factor()``（单位权重 ``S(G)``），返回写入的视图。"""
-        return _write(self.stress_structure_factor(), values)
+        """写 ``stress_structure_factor(kappa)``（单位权重 ``S_κ(G)``），返回写入的视图。"""
+        return _write(self.stress_structure_factor(kappa), values)
 
     def push_stress_vxc_g(self, values: NDArray[np.complex128]) -> NDArray[np.complex128]:
         """写 ``stress_vxc_g()``（**纯** ``v_xc(G)``，NLCC 项自变量），返回写入的视图。"""
@@ -702,13 +738,35 @@ class ThreadsSession:
         view[: values.size] = values
         return view
 
-    def push_stress_local_radial(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        """写 ``stress_local_radial()``（单物种 ``V_loc(r)``，Hartree），返回写入的视图。"""
-        return _write(self.stress_local_radial(), values)
+    def push_stress_local_radial(
+        self, values: NDArray[np.float64], kappa: int = 0
+    ) -> NDArray[np.float64]:
+        """写 ``stress_local_radial(kappa)``（物种 ``V_loc,κ(r)``，Hartree），返回写入的视图。"""
+        return _write(self.stress_local_radial(kappa), values)
 
-    def push_stress_core_radial(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        """写 ``stress_core_radial()``（单物种 NLCC **体**密度 ``ρ_c(r)``），返回写入的视图。"""
-        return _write(self.stress_core_radial(), values)
+    def push_stress_core_radial(
+        self, values: NDArray[np.float64], kappa: int = 0
+    ) -> NDArray[np.float64]:
+        """写 ``stress_core_radial(kappa)``（物种 NLCC **体**密度 ``ρ_c,κ(r)``），返回写入的视图。"""
+        return _write(self.stress_core_radial(kappa), values)
+
+    def push_stress_positions(
+        self, kappa: int, values: NDArray[np.float64]
+    ) -> NDArray[np.float64]:
+        """写 ``stress_positions(kappa)``（物种原子子集 ``(natom_κ, 3)``，Bohr），返回写入的视图。"""
+        return _write(self.stress_positions(kappa), values)
+
+    def push_stress_valence_charge(self, kappa: int, value: float) -> NDArray[np.float64]:
+        """写 ``stress_valence_charge(kappa)``（``Z_κ`` 标量槽，长 1），返回写入的视图。"""
+        view = self.stress_valence_charge(kappa)
+        view[0] = float(value)
+        return view
+
+    def push_stress_kb_coupling(
+        self, kappa: int, values: NDArray[np.float64]
+    ) -> NDArray[np.float64]:
+        """写 ``stress_kb_coupling(kappa)``（``D_κ`` 块，``rank_κ²`` 行主序），返回写入的视图。"""
+        return _write(self.stress_kb_coupling(kappa), values)
 
     # ---- 内部 ---------------------------------------------------------------------
     def _open_context(self) -> Any:

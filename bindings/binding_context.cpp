@@ -631,7 +631,7 @@ void expose_binding(py::module_& scope) {
         // ---- T3c-4b：stress 备料 + staging 视图（只 own 存储，内容由 Python 填）----
         .def(
             "prepare_stress",
-            [](CpuCalculationContext& context, double alpha) {
+            [](CpuCalculationContext& context, double alpha, std::size_t nspecies) {
                 require_setup(context, "prepare_stress");
                 require_ready(context.eigensolve_ready(), "prepare_stress");
                 require_ready(context.kb_ready(), "prepare_stress");
@@ -639,15 +639,21 @@ void expose_binding(py::module_& scope) {
                 if (!(alpha > 0.0)) {
                     throw py::value_error("alpha 必须为正（Bohr^-2；Ewald pair 列表容量上界）");
                 }
-                if (context.forces_nspecies() != 1U) {
-                    throw py::value_error(
-                        "应力只实现 NCPP 单物种（stress.h 单物种假设）：prepare_forces 须为单物种");
+                if (nspecies == 0U) {
+                    throw py::value_error("nspecies 至少为 1（逐物种 staging 槽数）");
                 }
-                context.prepare_stress(alpha);
+                if (nspecies != context.forces_nspecies()) {
+                    throw py::value_error(
+                        "nspecies 必须等于 prepare_forces 的物种数（当前 " +
+                        std::to_string(context.forces_nspecies()) + "，收到 " +
+                        std::to_string(nspecies) + "）：逐物种槽位与力 staging 同域");
+                }
+                context.prepare_stress(alpha, nspecies);
             },
-            py::arg("alpha"),
-            "备料 E 组：七个应力分项的 staging + 导数/通量 scratch + Ewald 表。\n"
+            py::arg("alpha"), py::arg("nspecies") = 1,
+            "备料 E 组：七个应力分项的逐物种 staging + 导数/通量 scratch + Ewald 表。\n"
             "alpha（Bohr^-2）只用于 pair 列表容量上界并驻留供 Ewald 项复用。\n"
+            "nspecies = 逐物种槽数（须等于 prepare_forces 的物种数；缺省 1 = 单物种）。\n"
             "须 setup + prepare_eigensolve + prepare_kb + prepare_forces 之后（应力与力共享\n"
             "同一份 UPF 表/positions/charges，只在最后一层微分分叉）。")
         .def_property_readonly("stress_ready", &CpuCalculationContext::stress_ready,
@@ -660,10 +666,14 @@ void expose_binding(py::module_& scope) {
         .def_property_readonly("stress_ewald_pair_capacity",
                                &CpuCalculationContext::stress_ewald_pair_capacity,
                                "Ewald pair 列表容量上界（staging 表长度）。")
-        .def_property_readonly("stress_projector_count", &CpuCalculationContext::stress_projector_count,
-                               "单物种投影子数 nproj（beta_radial 的表行数）。")
-        .def_property_readonly("stress_radial_size", &CpuCalculationContext::stress_radial_size,
-                               "单物种径向网格点数 nmesh。")
+        .def_property_readonly("stress_nspecies", &CpuCalculationContext::stress_nspecies,
+                               "prepare_stress 的逐物种槽数（= prepare_forces 的物种数）。")
+        .def("stress_projector_count", &CpuCalculationContext::stress_projector_count,
+             py::arg("kappa") = 0, "物种 kappa 的投影子数 nproj_κ（beta_radial 的表行数）。")
+        .def("stress_radial_size", &CpuCalculationContext::stress_radial_size,
+             py::arg("kappa") = 0, "物种 kappa 的径向网格点数 nmesh_κ。")
+        .def("stress_kb_rank", &CpuCalculationContext::stress_kb_rank, py::arg("kappa") = 0,
+             "物种 kappa 的 KB 列秩（becp 列块长；Σ_κ 等于全系统 kb_rank）。")
         .def(
             "stress_g_cart",
             [](py::object self) {
@@ -684,12 +694,15 @@ void expose_binding(py::module_& scope) {
             "对应 |G|^2（长 ng_local_density，Bohr^-2），Python 填。")
         .def(
             "stress_structure_factor",
-            [](py::object self) {
+            [](py::object self, std::size_t kappa) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.stress_ready(), "stress_structure_factor");
-                return complex_flat(std::move(self), context.stress_structure_factor());
+                require_bounds(kappa, context.stress_nspecies(), "kappa");
+                return complex_flat(std::move(self), context.stress_structure_factor(kappa));
             },
-            "单位权重结构因子 S(G)（长 ng_local_density），Python 填（local/NLCC 项）。")
+            py::arg("kappa") = 0,
+            "物种 kappa 的单位权重结构因子 S_κ(G)（长 ng_local_density），Python 填"
+            "（local/NLCC 项）。")
         .def(
             "stress_vxc_g",
             [](py::object self) {
@@ -752,20 +765,58 @@ void expose_binding(py::module_& scope) {
             "pair 电荷积 Z_a·Z_b（长 pair_capacity），Python 填。")
         .def(
             "stress_local_radial",
-            [](py::object self) {
+            [](py::object self, std::size_t kappa) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.stress_ready(), "stress_local_radial");
-                return double_flat(std::move(self), context.stress_local_radial());
+                require_bounds(kappa, context.stress_nspecies(), "kappa");
+                return double_flat(std::move(self), context.stress_local_radial(kappa));
             },
-            "单物种局域赝势 V_loc(r)（长 nmesh，Hartree；UPF 已换算），Python 填。")
+            py::arg("kappa") = 0,
+            "物种 kappa 的局域赝势 V_loc,κ(r)（长 nmesh_κ，Hartree；UPF 已换算），Python 填。")
         .def(
             "stress_core_radial",
-            [](py::object self) {
+            [](py::object self, std::size_t kappa) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.stress_ready(), "stress_core_radial");
-                return double_flat(std::move(self), context.stress_core_radial());
+                require_bounds(kappa, context.stress_nspecies(), "kappa");
+                return double_flat(std::move(self), context.stress_core_radial(kappa));
             },
-            "单物种 NLCC 芯**体**密度 ρ_c(r)（长 nmesh，Bohr^-3，read_upf 原样），Python 填。");
+            py::arg("kappa") = 0,
+            "物种 kappa 的 NLCC 芯**体**密度 ρ_c,κ(r)（长 nmesh_κ，Bohr^-3，read_upf 原样），"
+            "Python 填（无芯物种整表留 0，由驱动层跳过）")
+        .def(
+            "stress_positions",
+            [](py::object self, std::size_t kappa) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.stress_ready(), "stress_positions");
+                require_bounds(kappa, context.stress_nspecies(), "kappa");
+                const std::span<double> values = context.stress_positions(kappa);
+                return matrix_view(std::move(self), py::dtype::of<double>(), values.data(),
+                                   values.size() / 3, 3, false);
+            },
+            py::arg("kappa") = 0,
+            "物种 kappa 的原子子集 (natom_κ, 3)（Bohr；KB 相位的物种局部原子编号），Python 填。")
+        .def(
+            "stress_valence_charge",
+            [](py::object self, std::size_t kappa) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.stress_ready(), "stress_valence_charge");
+                require_bounds(kappa, context.stress_nspecies(), "kappa");
+                return double_flat(std::move(self), context.stress_valence_charge(kappa));
+            },
+            py::arg("kappa") = 0,
+            "物种 kappa 的 Z_κ 标量槽（长 1，无量纲），Python 填（局域项的长程尾巴系数）。")
+        .def(
+            "stress_kb_coupling",
+            [](py::object self, std::size_t kappa) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.stress_ready(), "stress_kb_coupling");
+                require_bounds(kappa, context.stress_nspecies(), "kappa");
+                return double_flat(std::move(self), context.stress_kb_coupling(kappa));
+            },
+            py::arg("kappa") = 0,
+            "物种 kappa 的 KB 耦合块 D_κ（长 rank_κ²，Hartree 行主序），Python 填"
+            "（取自 kb_c() 的物种对角块，跨物种块恒 0）。");
 
     expose_binding_kernels(wrapper);
 }

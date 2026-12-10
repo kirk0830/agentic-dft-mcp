@@ -103,14 +103,14 @@ StressStatus context_stress_kinetic(CpuCalculationContext& context, std::size_t 
                                     std::span<const double> occupation,
                                     std::span<double> stress_6);
 
-// 逐 k 非局域（NCPP）项：becp = ⟨ψ_n|β_a⟩ (nb_occ, kb_rank) 是**调用方给的全局量**
-// （Python 由驻留 wfc 与 kb_p 收缩得到；核不重算 hpsi_kb）；C 取 kb_c() 驻留、UPF 径向表/
-// positions/网格取 forces staging（单物种 kappa = 0）。
+// 逐 k 非局域（NCPP）项：becp = ⟨ψ_n|β_a⟩ (nb_occ, rank_κ) 是**调用方给的全局量**
+// （Python 由驻留 wfc 与 kb_p 收缩得到；核不重算 hpsi_kb）；耦合块/positions/beta 径向表/
+// 网格取 `kappa` 物种的 staging。`kappa` 缺省 0 = 单物种退化（既有调用逐字不变）。
 StressStatus context_stress_nonlocal(CpuCalculationContext& context, std::size_t ik,
                                      std::span<const double> occupation,
                                      std::span<const int> angular_momenta,
                                      std::span<const std::complex<double>> kb_overlap,
-                                     std::span<double> stress_6);
+                                     std::span<double> stress_6, std::size_t kappa = 0);
 
 // Hartree 项：ρ(G) 取 rho_g() 驻留、G 球与 |G|² 取 stress staging；hartree_energy 是 E_H
 // （Hartree，含 G=0 的零点约定由调用方保证，核只跳 |G|² > 0 的流量项）。
@@ -122,14 +122,17 @@ StressStatus context_stress_hartree(CpuCalculationContext& context, double hartr
 StressStatus context_stress_xc(CpuCalculationContext& context, double exchange_correlation_energy,
                                std::span<double> stress_6);
 
-// 局域赝势项：local_energy 是 E_loc（含 G=0）；V_loc(r)/网格取 stress+forces staging。
+// 局域赝势项：local_energy 是 E_loc,κ（含该物种 G=0 的 α_Z,κ 分量——**逐物种**给，喂总 E_loc
+// 会让对角被放大 nspecies 倍）；S_κ(G)/V_loc,κ(r)/网格/Z_κ 取 `kappa` 物种的 staging。
+// `kappa` 缺省 0 = 单物种退化（既有调用逐字不变）。
 StressStatus context_stress_local(CpuCalculationContext& context, double local_energy,
-                                  std::span<double> stress_6);
+                                  std::span<double> stress_6, std::size_t kappa = 0);
 
 // NLCC 芯密度项（实验性）：v_xc(G) 取 stress staging（Python 一次 FFT 填入，**不是** potential
-// 组组装后的总 V(G)）；nlcc_energy 是 E_cc。
+// 组组装后的总 V(G)）；nlcc_energy 是 E_cc,κ；S_κ(G)/ρ_c,κ(r)/网格取 `kappa` 物种的 staging。
+// `kappa` 缺省 0 = 单物种退化（既有调用逐字不变）。
 StressStatus context_stress_nlcc(CpuCalculationContext& context, double nlcc_energy,
-                                 std::span<double> stress_6);
+                                 std::span<double> stress_6, std::size_t kappa = 0);
 
 // Ewald 项：α 用 prepare_stress 驻留值（参考胞选定后视为常数）；g_count/pair_count 是本 rank
 // staging 表**实际填充**的条目数（G 球含 G=0 行；pair 列表已排除 r → 0），上界见

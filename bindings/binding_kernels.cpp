@@ -84,16 +84,15 @@ std::span<const double> band_occupation(const CpuCalculationContext& context, py
     return {static_cast<const double*>(array.data()), count};
 }
 
-// becp (nb_occ, kb_rank) complex：调用方给全局量（hpsi_kb 已归约），本层只验形状。
-std::span<const Complex> kb_overlap_span(const CpuCalculationContext& context, py::handle object,
-                                         std::size_t occupied) {
+// becp (nb_occ, rank) complex：调用方给该物种的列块（hpsi_kb 已归约），本层只验形状。
+std::span<const Complex> kb_overlap_span(py::handle object, std::size_t occupied,
+                                         std::size_t rank) {
     py::array array = checked_array(object, py::dtype::of<Complex>(), "kb_overlap");
-    const std::size_t rank = context.kb_rank();
     const bool matches = array.ndim() == 2 &&
                          static_cast<std::size_t>(array.shape(0)) == occupied &&
                          static_cast<std::size_t>(array.shape(1)) == rank;
     if (!matches) {
-        throw py::value_error("kb_overlap 形状必须为 (nb_occ, kb_rank) = (" +
+        throw py::value_error("kb_overlap 形状必须为 (nb_occ, rank_kappa) = (" +
                               std::to_string(occupied) + ", " + std::to_string(rank) + ")");
     }
     return {static_cast<const Complex*>(array.data()), occupied * rank};
@@ -422,28 +421,33 @@ void expose_binding_kernels(py::class_<CpuCalculationContext>& wrapper) {
         .def(
             "stress_nonlocal",
             [](CpuCalculationContext& context, std::size_t ik, py::handle occupation,
-               py::handle angular_by_species, py::handle kb_overlap) {
+               py::handle angular_by_species, py::handle kb_overlap, std::size_t kappa) {
                 require_stress(context, "stress_nonlocal");
                 if (ik >= context.nk()) {
                     throw py::value_error("stress_nonlocal 的 ik 越界（nk = " +
                                           std::to_string(context.nk()) + "）");
+                }
+                if (kappa >= context.stress_nspecies()) {
+                    throw py::value_error("stress_nonlocal 的 kappa 越界（nspecies = " +
+                                          std::to_string(context.stress_nspecies()) + "）");
                 }
                 const std::span<const double> occupied =
                     band_occupation(context, occupation, "occupation");
                 const std::vector<std::span<const std::int32_t>> angular =
                     const_flat_spans<std::int32_t>(angular_by_species, "angular_by_species");
                 if (angular.size() != 1U) {
-                    throw py::value_error("angular_by_species 必须是单元素 list（应力只实现单物种）");
+                    throw py::value_error("angular_by_species 必须是单元素 list（物种 kappa 自己的"
+                                          "投影子列表）");
                 }
                 const std::span<const std::int32_t> angular_values = angular.front();
-                if (angular_values.size() != context.stress_projector_count()) {
+                if (angular_values.size() != context.stress_projector_count(kappa)) {
                     throw py::value_error(
-                        "angular_by_species[0] 长度必须为 nproj（" +
-                        std::to_string(context.stress_projector_count()) + "），实际 " +
+                        "angular_by_species[0] 长度必须为物种 kappa 的 nproj（" +
+                        std::to_string(context.stress_projector_count(kappa)) + "），实际 " +
                         std::to_string(angular_values.size()));
                 }
-                const std::span<const Complex> overlap =
-                    kb_overlap_span(context, kb_overlap, occupied.size());
+                const std::span<const Complex> overlap = kb_overlap_span(
+                    kb_overlap, occupied.size(), context.stress_kb_rank(kappa));
                 py::array_t<double> stress_6 = zeroed_array<double>(6);
                 std::span<double> values = stress_output(stress_6);
                 StressStatus status = StressStatus::BAD_SHAPE;
@@ -452,15 +456,16 @@ void expose_binding_kernels(py::class_<CpuCalculationContext>& wrapper) {
                     status = context_stress_nonlocal(
                         context, ik, occupied,
                         std::span<const int>(angular_values.data(), angular_values.size()), overlap,
-                        values);
+                        values, kappa);
                 }
                 return py::make_tuple(status, stress_6);
             },
             py::arg("ik"), py::arg("occupation"), py::arg("angular_by_species"),
-            py::arg("kb_overlap"),
-            "KB 非局域应力项（单 k；NCPP 口径；C 取 kb_c() 驻留，UPF 径向表/positions 取 forces\n"
-            "staging）。kb_overlap = becp (nb_occ, kb_rank) complex **全局量**（调用方由驻留 wfc 与\n"
-            "kb_p 收缩得到，核不重算 hpsi_kb）。返回 (status, stress_6[6])。")
+            py::arg("kb_overlap"), py::arg("kappa") = 0,
+            "KB 非局域应力项（单 k；NCPP 口径；D_κ/positions/beta 径向表取物种 kappa 的\n"
+            "staging）。kb_overlap = becp_κ (nb_occ, rank_κ) complex（调用方由驻留 wfc 与 kb_p\n"
+            "按物种列块切片得到，核不重算 hpsi_kb）。kappa 缺省 0 = 单物种。\n"
+            "返回 (status, stress_6[6])。")
 
         .def(
             "stress_hartree",
@@ -500,38 +505,48 @@ void expose_binding_kernels(py::class_<CpuCalculationContext>& wrapper) {
 
         .def(
             "stress_local",
-            [](CpuCalculationContext& context, double local_energy) {
+            [](CpuCalculationContext& context, double local_energy, std::size_t kappa) {
                 require_stress(context, "stress_local");
                 require_ready(context.rho_ready(), "stress_local（ρ(G) 驻留）");
+                if (kappa >= context.stress_nspecies()) {
+                    throw py::value_error("stress_local 的 kappa 越界（nspecies = " +
+                                          std::to_string(context.stress_nspecies()) + "）");
+                }
                 py::array_t<double> stress_6 = zeroed_array<double>(6);
                 std::span<double> values = stress_output(stress_6);
                 StressStatus status = StressStatus::BAD_SHAPE;
                 {
                     py::gil_scoped_release release;
-                    status = context_stress_local(context, local_energy, values);
+                    status = context_stress_local(context, local_energy, values, kappa);
                 }
                 return py::make_tuple(status, stress_6);
             },
-            py::arg("local_energy"),
-            "局域赝势应力项（全局；S(G)/|G|² 取 stress staging，V_loc(r)/网格取 forces staging，\n"
-            "Z_valence 取 charges()）。返回 (status, stress_6[6])。")
+            py::arg("local_energy"), py::arg("kappa") = 0,
+            "局域赝势应力项（全局；S_κ(G)/V_loc,κ(r)/网格/Z_κ 取物种 kappa 的 stress staging）。\n"
+            "local_energy = E_loc,κ（**逐物种**，喂总 E_loc 会放大 G=0 对角 nspecies 倍）。\n"
+            "kappa 缺省 0 = 单物种。返回 (status, stress_6[6])。")
 
         .def(
             "stress_nlcc",
-            [](CpuCalculationContext& context, double nlcc_energy) {
+            [](CpuCalculationContext& context, double nlcc_energy, std::size_t kappa) {
                 require_stress(context, "stress_nlcc");
+                if (kappa >= context.stress_nspecies()) {
+                    throw py::value_error("stress_nlcc 的 kappa 越界（nspecies = " +
+                                          std::to_string(context.stress_nspecies()) + "）");
+                }
                 py::array_t<double> stress_6 = zeroed_array<double>(6);
                 std::span<double> values = stress_output(stress_6);
                 StressStatus status = StressStatus::BAD_SHAPE;
                 {
                     py::gil_scoped_release release;
-                    status = context_stress_nlcc(context, nlcc_energy, values);
+                    status = context_stress_nlcc(context, nlcc_energy, values, kappa);
                 }
                 return py::make_tuple(status, stress_6);
             },
-            py::arg("nlcc_energy"),
+            py::arg("nlcc_energy"), py::arg("kappa") = 0,
             "NLCC 芯密度应力项（实验性；v_xc(G) 取 stress_vxc_g() staging —— 是**纯** V_xc(G)，\n"
-            "不是 potential 组组装后的总 V(G)；S(G) 与 ρ_c(r) 亦取 staging）。返回 (status, stress_6[6])。")
+            "不是 potential 组组装后的总 V(G)；S_κ(G) 与 ρ_c,κ(r) 取物种 kappa 的 staging）。\n"
+            "nlcc_energy = E_cc,κ；无芯密度的物种由调用方跳过。返回 (status, stress_6[6])。")
 
         .def(
             "stress_ewald",
