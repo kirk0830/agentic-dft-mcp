@@ -308,6 +308,7 @@ def test_injection_defaults_are_resolved_by_xc_and_nspin():
     assert _resolve_calc_rho(custom, 1) is custom
 
 
+@needs_libxc
 def test_spin_seeding_is_implemented_since_bl_spin_06b():
     """磁矩播种（BL-spin-06b）：06a 的显式拒绝已移除，合法播种不再报错（物理见 test_spin_magnetization）。"""
     _check_spin_seeding(1, None, np.array([4.0]))  # 非磁照旧
@@ -392,6 +393,7 @@ def test_zeta0_spin_scf_degenerates_to_nspin1(eigensolver, cutoff):
         assert np.allclose(2.0 * spin["occupation"][ispin], reference["occupation"], atol=1e-10)
 
 
+@needs_libxc
 def test_zeta0_spin_scf_with_smearing_shares_the_fermi_level():
     """``σ > 0`` 自旋：两通道共享唯一 μ，分数占据 × degeneracy 与 nspin=1 一致、熵同量级。"""
     data = dict(kmesh=(2, 2, 2), cutoff=GOLDEN_CUTOFF_HARTREE)

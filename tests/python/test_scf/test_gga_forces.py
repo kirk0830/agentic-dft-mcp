@@ -276,6 +276,7 @@ def gga_zeta0_state():
     return result
 
 
+@needs_libxc
 def test_zeta0_gga_local_force_is_linear_in_the_converged_density(gga_zeta0_state):
     """局域项对价密度线性：``F(ρ_total) == 2·F(ρ_up)`` 逐位（ζ=0 时 ``ρ_up = ρ_total/2``）。"""
     state = gga_zeta0_state

@@ -112,7 +112,7 @@ std::vector<std::span<const T>> const_flat_spans(const pybind11::handle& sequenc
     const pybind11::sequence items = pybind11::reinterpret_borrow<pybind11::sequence>(sequence);
     std::vector<std::span<const T>> spans;
     spans.reserve(static_cast<std::size_t>(items.size()));
-    for (const pybind11::handle item : items) {
+    for (const pybind11::handle& item : items) {
         pybind11::array array = checked_array(item, pybind11::dtype::of<T>(), name);
         if (array.ndim() != 1) {
             throw pybind11::value_error(std::string(name) + " 的每一项必须是一维数组");
