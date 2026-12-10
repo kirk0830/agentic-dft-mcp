@@ -274,7 +274,11 @@ void serial_work_loop(void* (*work)(char*), char* jobdata, std::size_t element_s
 // 基线更新记录：wave-6/17a（ADR-0043 改名批）——`tools/gen_fft_golden.py` 的 import/路径字串
 // 由 abk→adm（`from adm.scf import ...`），`tests/data/fft_kernel/*` 字节零改（digest 只随生成器
 // 文本变），故按"合法变更同步基线"规则更新常量。
-constexpr std::uint64_t GOLDEN_DIGEST = 18267017294339822584ULL;
+// 基线重钉：2026-12-10（abk→adm 文档清理批，commit c99d686）——`tests/data/fft_kernel/README.md`
+// 改 3 行失效路径（include/abk→include/adm、python/abk→python/adm），数值 golden（*.txt）与
+// `tools/gen_fft_golden.py` 逐字节零改；故 digest 合法变化，在此重钉，门语义（逐字节钉住）不变、
+// 不放宽任何容差。原值 18267017294339822584（wave-6/17a 基线）留注备查。
+constexpr std::uint64_t GOLDEN_DIGEST = 913097654598904472ULL;
 constexpr std::uint64_t FNV_OFFSET_BASIS = 14695981039346656037ULL;
 constexpr std::uint64_t FNV_PRIME = 1099511628211ULL;
 
