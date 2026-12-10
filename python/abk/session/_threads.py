@@ -22,6 +22,8 @@ from typing import TYPE_CHECKING, Any
 
 from abk import _BUILD_HINT, _core
 
+from ._guard import require_stress
+
 if TYPE_CHECKING:
     import numpy as np
     from numpy.typing import NDArray
@@ -236,10 +238,17 @@ class ThreadsSession:
         )
 
     # ---- 七个应力分项原语（T3c-4b；逐 k 两项 + 全局五项，k 权重/求和留调用方）-------------
+    def _require_stress(self, name: str) -> None:
+        """应力面统一前置守卫（16c-4c 项2）：C++ 侧只有 pybind assert（文案含 ``prepare_stress``），
+        在 Python 边界先拦下 ⇒ 用户只见公开名 ``allocate_stress``（措辞归 ``abk.session._guard``）。
+        """
+        require_stress(bool(self._open_context().stress_ready), name)
+
     def stress_kinetic(
         self, ik: int, occupation: NDArray[np.float64]
     ) -> tuple[object, NDArray[np.float64]]:
         """① 动能单 k 项；返回 (status, stress_6[6] Hartree/Bohr³)。``occupation`` = f_nk（未乘 k 权重）。"""
+        self._require_stress("stress_kinetic")
         return self._open_context().stress_kinetic(ik, occupation)
 
     def stress_nonlocal(
@@ -250,24 +259,29 @@ class ThreadsSession:
         kb_overlap: NDArray[np.complex128],
     ) -> tuple[object, NDArray[np.float64]]:
         """⑤ KB 非局域单 k 项；``kb_overlap`` = becp ``(nb_occ, kb_rank)`` **全局量**（调用方给）。"""
+        self._require_stress("stress_nonlocal")
         return self._open_context().stress_nonlocal(
             ik, occupation, angular_by_species, kb_overlap
         )
 
     def stress_hartree(self, hartree_energy: float) -> tuple[object, NDArray[np.float64]]:
         """② Hartree 全局项（``hartree_energy`` = E_H，Hartree）；返回 (status, stress_6[6])。"""
+        self._require_stress("stress_hartree")
         return self._open_context().stress_hartree(hartree_energy)
 
     def stress_xc(self, exchange_correlation_energy: float) -> tuple[object, NDArray[np.float64]]:
         """③ XC(LDA) 全局项（``exchange_correlation_energy`` = E_xc）；返回 (status, stress_6[6])。"""
+        self._require_stress("stress_xc")
         return self._open_context().stress_xc(exchange_correlation_energy)
 
     def stress_local(self, local_energy: float) -> tuple[object, NDArray[np.float64]]:
         """④ 局域赝势全局项（``local_energy`` = E_loc）；返回 (status, stress_6[6])。"""
+        self._require_stress("stress_local")
         return self._open_context().stress_local(local_energy)
 
     def stress_nlcc(self, nlcc_energy: float) -> tuple[object, NDArray[np.float64]]:
         """⑦ NLCC 芯密度全局项（实验性，``nlcc_energy`` = E_cc）；返回 (status, stress_6[6])。"""
+        self._require_stress("stress_nlcc")
         return self._open_context().stress_nlcc(nlcc_energy)
 
     def stress_ewald(
@@ -278,6 +292,7 @@ class ThreadsSession:
         pair_count: int,
     ) -> tuple[object, NDArray[np.float64]]:
         """⑥ Ewald 全局项；``g_count``/``pair_count`` 是本 rank 表实际填充条目数。"""
+        self._require_stress("stress_ewald")
         return self._open_context().stress_ewald(
             ewald_reciprocal_energy, total_charge, g_count, pair_count
         )

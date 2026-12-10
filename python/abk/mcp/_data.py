@@ -77,6 +77,7 @@ READY_ATTR: dict[str, str] = {
     "rho": "rho_ready",
     "potential": "potential_ready",
     "forces": "forces_ready",
+    "stress": "stress_ready",
 }
 
 #: ``session_status`` 的 21 个标量（schema §3；顺序即报告的阅读顺序）。

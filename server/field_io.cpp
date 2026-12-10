@@ -92,6 +92,15 @@ std::uint8_t field_dtype(std::uint16_t field_id) {
     case FIELD_PROJECTOR_COUPLING:
     case FIELD_GRID_RADIUS:
     case FIELD_GRID_WEIGHTS:
+    case FIELD_STRESS_G_CART:
+    case FIELD_STRESS_G_SQUARED:
+    case FIELD_STRESS_EWG_CART:
+    case FIELD_STRESS_EWG_SQUARED:
+    case FIELD_STRESS_PAIR_VECTORS:
+    case FIELD_STRESS_PAIR_DISTANCES:
+    case FIELD_STRESS_PAIR_QPROD:
+    case FIELD_STRESS_LOCAL_RADIAL:
+    case FIELD_STRESS_CORE_RADIAL:
         return DTYPE_FLOAT64;
     case FIELD_KB_P:
     case FIELD_RHO_COMPLEX:
@@ -107,6 +116,9 @@ std::uint8_t field_dtype(std::uint16_t field_id) {
     case FIELD_HPSI_ROTATED:
     case FIELD_VLOC_FORM_FACTOR:
     case FIELD_CORE_FORM_FACTOR:
+    case FIELD_STRESS_STRUCTURE_FACTOR:
+    case FIELD_STRESS_VXC_G:
+    case FIELD_STRESS_EWG_SFAC:
         return DTYPE_COMPLEX128;
     default:
         reject("未知 field_id 0x" + std::to_string(field_id));
@@ -173,6 +185,20 @@ bool field_ready(const CpuCalculationContext& context, std::uint16_t field_id) n
     case FIELD_VLOC_FORM_FACTOR:
     case FIELD_CORE_FORM_FACTOR:
         return context.forces_ready();
+    // 应力 staging（T3c-4b 的 12 张表；`prepare_stress` 之后才可读写）。
+    case FIELD_STRESS_G_CART:
+    case FIELD_STRESS_G_SQUARED:
+    case FIELD_STRESS_STRUCTURE_FACTOR:
+    case FIELD_STRESS_VXC_G:
+    case FIELD_STRESS_EWG_CART:
+    case FIELD_STRESS_EWG_SQUARED:
+    case FIELD_STRESS_EWG_SFAC:
+    case FIELD_STRESS_PAIR_VECTORS:
+    case FIELD_STRESS_PAIR_DISTANCES:
+    case FIELD_STRESS_PAIR_QPROD:
+    case FIELD_STRESS_LOCAL_RADIAL:
+    case FIELD_STRESS_CORE_RADIAL:
+        return context.stress_ready();
     default:
         return false;
     }
@@ -246,8 +272,60 @@ std::span<std::byte> field_view(CpuCalculationContext& context, std::uint16_t fi
     case FIELD_CORE_FORM_FACTOR:
         return as_writable(context.core_form_factor(index).data(),
                            context.core_form_factor(index).size());
+    // 应力 staging：一律取驻留缓冲的**真实长度**（Ewald 六表是容量尺寸，本 rank 只填前缀）。
+    case FIELD_STRESS_G_CART:
+        return as_writable(context.stress_g_cart().data(), context.stress_g_cart().size());
+    case FIELD_STRESS_G_SQUARED:
+        return as_writable(context.stress_g_squared().data(), context.stress_g_squared().size());
+    case FIELD_STRESS_STRUCTURE_FACTOR:
+        return as_writable(context.stress_structure_factor().data(),
+                           context.stress_structure_factor().size());
+    case FIELD_STRESS_VXC_G:
+        return as_writable(context.stress_vxc_g().data(), context.stress_vxc_g().size());
+    case FIELD_STRESS_EWG_CART:
+        return as_writable(context.stress_ewald_g_cart().data(),
+                           context.stress_ewald_g_cart().size());
+    case FIELD_STRESS_EWG_SQUARED:
+        return as_writable(context.stress_ewald_g_squared().data(),
+                           context.stress_ewald_g_squared().size());
+    case FIELD_STRESS_EWG_SFAC:
+        return as_writable(context.stress_ewald_structure_factor().data(),
+                           context.stress_ewald_structure_factor().size());
+    case FIELD_STRESS_PAIR_VECTORS:
+        return as_writable(context.stress_pair_vectors().data(),
+                           context.stress_pair_vectors().size());
+    case FIELD_STRESS_PAIR_DISTANCES:
+        return as_writable(context.stress_pair_distances().data(),
+                           context.stress_pair_distances().size());
+    case FIELD_STRESS_PAIR_QPROD:
+        return as_writable(context.stress_pair_charge_products().data(),
+                           context.stress_pair_charge_products().size());
+    case FIELD_STRESS_LOCAL_RADIAL:
+        return as_writable(context.stress_local_radial().data(),
+                           context.stress_local_radial().size());
+    case FIELD_STRESS_CORE_RADIAL:
+        return as_writable(context.stress_core_radial().data(),
+                           context.stress_core_radial().size());
     default:
         reject("未知 field_id 0x" + std::to_string(field_id));
+    }
+}
+
+//: 序列化口径 = **按块分段**的应力场（Ewald 六表）：驻留缓冲按容量定价，本 rank 只填
+//: `[0, 本 rank 条目数)` 前缀（全局条目表按 `total·r/nrank` 块切分，见 `stress.h` 的
+//: `calc_stress_ewald` 归约域）。故 PUSH 允许段短于驻留容量（前缀 memcpy），FETCH 仍回
+//: 整段容量（客户端按本 rank 条目数截取后归并）。
+bool field_blocked(std::uint16_t field_id) noexcept {
+    switch (field_id) {
+    case FIELD_STRESS_EWG_CART:
+    case FIELD_STRESS_EWG_SQUARED:
+    case FIELD_STRESS_EWG_SFAC:
+    case FIELD_STRESS_PAIR_VECTORS:
+    case FIELD_STRESS_PAIR_DISTANCES:
+    case FIELD_STRESS_PAIR_QPROD:
+        return true;
+    default:
+        return false;
     }
 }
 
@@ -425,14 +503,32 @@ void dispatch_push_field(CpuCalculationContext& context, std::span<const FieldVa
     }
     bcast(comm, head.data(), head.size());
     // ② 逐 rank 期望段长（allgather）⇒ 段长校验的决策**逐 rank 一致**（可恢复 0x0101）。
-    const std::vector<std::int64_t> expected = gather_rank_element_counts(comm, local_count);
+    const std::vector<std::int64_t> resident = gather_rank_element_counts(comm, local_count);
+    const bool blocked = field_blocked(field_id);
+    std::vector<std::int64_t> expected = resident;
     for (int rank = 0; rank < nrank; ++rank) {
+        // head 是 `[field_id, ik, 逐 rank 段长]`（位置 = 2 + rank），resident/expected 是
+        // **逐 rank 表**（下标 = rank）——两套下标不可混用。
+        const std::size_t slot = static_cast<std::size_t>(rank);
         const std::size_t position = static_cast<std::size_t>(2 + rank);
-        if (head[position] != expected[static_cast<std::size_t>(rank)]) {
+        if (blocked) {
+            // 按块分段场：段长是本 rank 的**条目数**，只要求不超过驻留容量（容量 = 上界）。
+            if (head[position] < 0 || head[position] > resident[slot]) {
+                answer_status(OP_PUSH_FIELD, HOT_STATUS_BAD_REQUEST,
+                              "PUSH_FIELD 第 " + std::to_string(rank) + " 段元素数 " +
+                                  std::to_string(head[position]) + " 超出该 rank 的驻留容量（" +
+                                  std::to_string(resident[slot]) + "）",
+                              reply_op, reply_payload);
+                return;
+            }
+            expected[slot] = head[position];
+            continue;
+        }
+        if (head[position] != resident[slot]) {
             answer_status(OP_PUSH_FIELD, HOT_STATUS_BAD_REQUEST,
                           "PUSH_FIELD 第 " + std::to_string(rank) + " 段元素数 " +
                               std::to_string(head[position]) + " 与该 rank 的驻留场（" +
-                              std::to_string(expected[static_cast<std::size_t>(rank)]) + "）不符",
+                              std::to_string(resident[slot]) + "）不符",
                           reply_op, reply_payload);
             return;
         }
@@ -445,9 +541,22 @@ void dispatch_push_field(CpuCalculationContext& context, std::span<const FieldVa
             block.insert(block.end(), segment.data.begin(), segment.data.end());
         }
     }
+    // 块分段场：段长即本 rank 的条目数（前三参数校验在 `scatter_rank_block` 内逐 rank 一致）。
+    const std::int64_t receive = blocked ? expected[static_cast<std::size_t>(comm.rank())]
+                                         : local_count;
     const std::vector<std::uint8_t> local_bytes =
-        scatter_rank_block(comm, dtype_code, block, expected, local_count);
-    // ④ 写驻留视图（纯 memcpy，零数值）。
+        scatter_rank_block(comm, dtype_code, block, expected, receive);
+    // ④ 写驻留视图（纯 memcpy，零数值）。块分段场只写前缀（容量尾部保持原内容）。
+    if (blocked) {
+        if (local_bytes.size() > view.size()) {
+            reject("PUSH_FIELD 本地段字节数超出驻留容量");
+        }
+        if (!local_bytes.empty()) {
+            std::memcpy(view.data(), local_bytes.data(), local_bytes.size());
+        }
+        answer_success(OP_PUSH_FIELD, reply_op, reply_payload);
+        return;
+    }
     if (local_bytes.size() != view.size()) {
         reject("PUSH_FIELD 本地段字节数与驻留场不符");
     }

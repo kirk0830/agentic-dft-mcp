@@ -24,7 +24,9 @@ host numpy（该轨无 cupy 应力核，七个原语委托冻结的 numpy 解析
 ``stress_ewald_*_capacity`` 在 GPU 轨为 ``None``（表可增长）。
 
 范围：``nspin=1`` / LDA（``lda_pz``）/ NCPP **单物种**（stress.h 假设）；NLCC 项标实验性。
-本模块**不**上 facade、不注册 tool（公开入口与 ``calc_stress`` 生产编排归 16c-4c）。
+
+生产入口 :func:`calc_stress` 是 :func:`stress_terms` 的薄封装（三轨同一份 Python 编排）；
+它**不上 facade、不注册 MCP tool**（tool 面归 16c-3，ADR-0042 D5）。
 """
 
 from __future__ import annotations
@@ -45,6 +47,7 @@ from ._layout import density_g_rows, density_rows, mesh_point_count, scatter_row
 
 __all__ = [
     "allocate_stress",
+    "calc_stress",
     "core_radial_tables",
     "ewald_reference",
     "init_stress_staging",
@@ -247,6 +250,47 @@ def _nlcc_energy(session) -> float:
         np.asarray(session.stress_structure_factor(), dtype=np.complex128),
         core,
     )
+
+
+def calc_stress(
+    session,
+    occupations,
+    kweights,
+    energies: dict,
+    angular_by_species,
+    *,
+    ewald: dict,
+    use_nlcc: bool = False,
+) -> np.ndarray:
+    """七项解析应力的**生产入口**：返回 ``(3, 3)`` 总装（Hartree/Bohr³，拉伸正）。
+
+    三轨同一份 Python 编排（F-SEAM）：k 循环、k 权重、七项求和都在本模块，后端只提供七个热点
+    原语（threads = ``context_stress_*`` 绑定、MPI = 同七个 op 的 RPC、GPU = 冻结 numpy 解析核）。
+    逐项诊断用 :func:`stress_terms`（返回 :class:`~abk.scf.stress_analytic.StressAnalytic`）。
+
+    前置：``setup`` + 各 ``allocate_*`` + ``allocate_stress`` + :func:`init_stress_staging`
+    （参数语义与 :func:`stress_terms` 逐项相同）。
+
+    Raises
+        RuntimeError: 未 ``allocate_stress``（staging 未预分配）或任一内核返回非 OK。
+        ValueError: 非单物种（stress.h 假设）。
+    """
+    implementation = _backend(session)
+    if not bool(implementation.stress_ready):
+        raise RuntimeError(
+            "calc_stress 的应力 staging 尚未预分配：须先 allocate_stress(alpha)，"
+            "再按 stress_terms 的前置填好 12 张 staging 表"
+        )
+    analytic = stress_terms(
+        implementation,
+        occupations,
+        kweights,
+        energies,
+        angular_by_species,
+        ewald=ewald,
+        use_nlcc=use_nlcc,
+    )
+    return analytic.total
 
 
 def stress_terms(

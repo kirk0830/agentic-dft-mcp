@@ -43,6 +43,7 @@ from ._reduce import (
     mix_rho,
 )
 from ._reference import reference_scf
+from ._stress import allocate_stress, calc_stress, init_stress_staging, stress_terms
 from ._staging import (
     calc_vh_vloc_vxc,
     fill_forces_staging,
@@ -59,9 +60,11 @@ __all__ = [
     "ThreadsSession",
     "WARM_START_RESIDUAL_NORM",
     "accumulate_rho",
+    "allocate_stress",
     "calc_drho",
     "calc_energy",
     "calc_occupation",
+    "calc_stress",
     "calc_vh_vloc_vxc",
     "calc_vnn",
     "check_rho_e_conv",
@@ -74,6 +77,7 @@ __all__ = [
     "init_gplusk_ekin_kb",
     "init_kbproj_vloc_core_tables",
     "init_rho_from_atomic",
+    "init_stress_staging",
     "init_wfc",
     "make_mp_kmesh",
     "mix_rho",
@@ -82,5 +86,6 @@ __all__ = [
     "scatter_rows",
     "set_positions_charges",
     "solve_warm",
+    "stress_terms",
     "wave_rows",
 ]

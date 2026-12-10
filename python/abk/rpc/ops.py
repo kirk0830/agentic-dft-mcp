@@ -37,6 +37,8 @@ OP_PREPARE_RHO = 0x0104
 OP_PREPARE_POTENTIAL = 0x0105
 OP_PREPARE_FORCES = 0x0106
 OP_CLEAN = 0x0107
+#: 应力 staging 预分配（4b 的 ``prepare_stress``；16c-4c 补的 MPI 轨生命周期帧）。
+OP_PREPARE_STRESS = 0x0108
 
 # ---- 热点原语（0x02xx） ----------------------------------------------------------
 OP_EIGENSOLVE = 0x0200
@@ -48,6 +50,14 @@ OP_POTENTIAL_GRID = 0x0205
 OP_GRID_TO_G = 0x0206
 OP_G_TO_GRID = 0x0207
 OP_FORCES = 0x0208
+#: 应力七分项（16c-4c）：逐 k 两项 + 全局五项；都调 4b 的 ``context_stress_*`` 绑定。
+OP_STRESS_KINETIC = 0x0209
+OP_STRESS_NONLOCAL = 0x020A
+OP_STRESS_HARTREE = 0x020B
+OP_STRESS_XC = 0x020C
+OP_STRESS_LOCAL = 0x020D
+OP_STRESS_NLCC = 0x020E
+OP_STRESS_EWALD = 0x020F
 
 # ---- 数据平面（0x03xx） ----------------------------------------------------------
 OP_FETCH_METADATA = 0x0300
@@ -61,6 +71,8 @@ READY_KB = 1 << 2
 READY_RHO = 1 << 3
 READY_POTENTIAL = 1 << 4
 READY_FORCES = 1 << 5
+#: 应力 staging（``prepare_stress``）就绪位（16c-4c 纯追加：位宽不变、schema 不变）。
+READY_STRESS = 1 << 6
 
 # ---- 驻留场 id（FETCH_FIELD/PUSH_FIELD） ----------------------------------------
 FIELD_EVALS = 0x0001
@@ -89,6 +101,20 @@ FIELD_GRID_RADIUS = 0x0017
 FIELD_GRID_WEIGHTS = 0x0018
 FIELD_VLOC_FORM_FACTOR = 0x0019
 FIELD_CORE_FORM_FACTOR = 0x001A
+# ---- 应力 staging（16c-4c；T3c-4b 的 12 张表，单物种 ⇒ 全部无索引槽）---------------
+FIELD_STRESS_G_CART = 0x001B
+FIELD_STRESS_G_SQUARED = 0x001C
+FIELD_STRESS_STRUCTURE_FACTOR = 0x001D
+FIELD_STRESS_VXC_G = 0x001E
+#: Ewald 六表按**块分段**承载（容量尺寸驻留，本 rank 只填前缀，见 ``_mpi/fields.BLOCKS``）。
+FIELD_STRESS_EWG_CART = 0x001F
+FIELD_STRESS_EWG_SQUARED = 0x0020
+FIELD_STRESS_EWG_SFAC = 0x0021
+FIELD_STRESS_PAIR_VECTORS = 0x0022
+FIELD_STRESS_PAIR_DISTANCES = 0x0023
+FIELD_STRESS_PAIR_QPROD = 0x0024
+FIELD_STRESS_LOCAL_RADIAL = 0x0025
+FIELD_STRESS_CORE_RADIAL = 0x0026
 
 # ---- 字段种类 token（不上 wire，只决定编解码动作） --------------------------------
 U16 = "u16"
@@ -116,6 +142,7 @@ REQUEST_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_PREPARE_RHO: (),
     OP_PREPARE_POTENTIAL: (),
     OP_PREPARE_FORCES: (U32, RAGGED, RAGGED, ARRAY, ARRAY, F64),
+    OP_PREPARE_STRESS: (F64,),
     OP_CLEAN: (),
     OP_EIGENSOLVE: (U32, U32, F64, U32, U32, U32),
     OP_HPSI: (U32, OPTIONAL_ARRAY, OPTIONAL_ARRAY),
@@ -126,6 +153,13 @@ REQUEST_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_GRID_TO_G: (OPTIONAL_ARRAY, OPTIONAL_ARRAY),
     OP_G_TO_GRID: (OPTIONAL_ARRAY, OPTIONAL_ARRAY),
     OP_FORCES: (ARRAY, RAGGED, ARRAY, RAGGED, ARRAY, F64),
+    OP_STRESS_KINETIC: (U32, ARRAY),
+    OP_STRESS_NONLOCAL: (U32, ARRAY, ARRAY, ARRAY),
+    OP_STRESS_HARTREE: (F64,),
+    OP_STRESS_XC: (F64,),
+    OP_STRESS_LOCAL: (F64,),
+    OP_STRESS_NLCC: (F64,),
+    OP_STRESS_EWALD: (F64, F64, U64, U64),
     OP_FETCH_METADATA: (),
     OP_FETCH_FIELD: (U16, I32),
     OP_PUSH_FIELD: (U16, I32, RAGGED),
@@ -140,6 +174,7 @@ REPLY_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_PREPARE_RHO: (),
     OP_PREPARE_POTENTIAL: (),
     OP_PREPARE_FORCES: (),
+    OP_PREPARE_STRESS: (),
     OP_CLEAN: (),
     OP_EIGENSOLVE: (ARRAY, U64),
     OP_HPSI: (),
@@ -150,6 +185,13 @@ REPLY_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_GRID_TO_G: (),
     OP_G_TO_GRID: (),
     OP_FORCES: (ARRAY,),
+    OP_STRESS_KINETIC: (ARRAY,),
+    OP_STRESS_NONLOCAL: (ARRAY,),
+    OP_STRESS_HARTREE: (ARRAY,),
+    OP_STRESS_XC: (ARRAY,),
+    OP_STRESS_LOCAL: (ARRAY,),
+    OP_STRESS_NLCC: (ARRAY,),
+    OP_STRESS_EWALD: (ARRAY,),
     OP_FETCH_METADATA: (U32, U32, U32, F64, U32, U32, U32, U32, U32, U64, U32, U32, U32, ARRAY, ARRAY),
     OP_FETCH_FIELD: (RAGGED,),
     OP_PUSH_FIELD: (),

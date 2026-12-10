@@ -17,6 +17,9 @@ import numpy as np
 from abk import _BUILD_HINT, _core
 from abk.rpc import ops
 
+from .._guard import guard_message
+from .transport import RpcStatusError
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -27,6 +30,14 @@ _STATUS_ENUM_BY_OP = {
     ops.OP_EIGENSOLVE: "DavidsonStatus",
     ops.OP_RAYLEIGH_RITZ: "RayleighRitzStatus",
     ops.OP_FORCES: "ForcesStatus",
+    # 应力七分项共用 `StressStatus`（`include/abk/scf/stress.h` 的返回码；值域 0..2）。
+    ops.OP_STRESS_KINETIC: "StressStatus",
+    ops.OP_STRESS_NONLOCAL: "StressStatus",
+    ops.OP_STRESS_HARTREE: "StressStatus",
+    ops.OP_STRESS_XC: "StressStatus",
+    ops.OP_STRESS_LOCAL: "StressStatus",
+    ops.OP_STRESS_NLCC: "StressStatus",
+    ops.OP_STRESS_EWALD: "StressStatus",
 }
 
 
@@ -216,3 +227,106 @@ class HotOps:
         if code == 0 and len(reply) == 1:
             return mapped, np.asarray(reply[0], dtype=np.float64).reshape(natom, 3)
         return mapped, np.zeros((natom, 3), dtype=np.float64)
+
+    # ---- 七个应力分项原语（T3c-4b 绑定面的 RPC 化；k 循环/权重/求和留 Python）-------------
+    def _open_stress(
+        self, name: str, op: int, payload: Sequence[object] = ()
+    ) -> tuple[int, list[object]]:
+        """应力 op 的开帧：语义拒绝消息统一过转译表（16c-4c 项2）。
+
+        server 的守卫文案是内部帧名（``STRESS_* 须在 SETUP + 各 PREPARE_* + PREPARE_STRESS 之后``），
+        且四个全局项共用一个 dispatch 分支只回通用令牌 ``STRESS`` —— 故 ``name`` 由各方法自带，
+        消息里换成该 op 的公开名（``stress_hartree`` 等）。C++ 消息本体不动。
+        """
+        try:
+            return self._open(op, payload)
+        except RpcStatusError as error:
+            raise RpcStatusError(
+                error.op, error.status, guard_message(error.message, name)
+            ) from None
+
+    def _stress_status(
+        self, op: int, reply: Sequence[object], status: int
+    ) -> tuple[object, NDArray[np.float64]]:
+        """应力 op 的共同收尾：OK 时回 `(枚举, stress_6[6])`，非 OK 回零占位（wire 不带结果）。"""
+        mapped = _kernel_status(op, int(status))
+        if int(status) == 0 and len(reply) == 1:
+            return mapped, np.asarray(reply[0], dtype=np.float64).reshape(6)
+        return mapped, np.zeros(6, dtype=np.float64)
+
+    def stress_kinetic(
+        self, ik: int, occupation: NDArray[np.float64]
+    ) -> tuple[object, NDArray[np.float64]]:
+        """① 动能单 k 项；``occupation`` = f_nk（未乘 k 权重）。返回 (status, stress_6[6])。"""
+        occupied = np.ascontiguousarray(np.asarray(occupation, dtype=np.float64).reshape(-1))
+        status, reply = self._open_stress(
+            "stress_kinetic", ops.OP_STRESS_KINETIC, [int(ik), occupied]
+        )
+        return self._stress_status(ops.OP_STRESS_KINETIC, reply, int(status))
+
+    def stress_nonlocal(
+        self,
+        ik: int,
+        occupation: NDArray[np.float64],
+        angular_by_species: Sequence[NDArray[np.int32]],
+        kb_overlap: NDArray[np.complex128],
+    ) -> tuple[object, NDArray[np.float64]]:
+        """⑤ KB 非局域单 k 项；``kb_overlap`` = becp ``(nb_occ, kb_rank)`` **全局量**。
+
+        ``angular_by_species`` 与 threads 轨同形（单元素序列 = 单物种；stress.h 假设），元素是该
+        物种每投影子的角动量 ``l``（KB 列序约定）。
+        """
+        if len(angular_by_species) != 1:
+            raise ValueError(
+                f"应力只实现 NCPP 单物种（stress.h 假设），收到 {len(angular_by_species)} 个物种"
+            )
+        occupied = np.ascontiguousarray(np.asarray(occupation, dtype=np.float64).reshape(-1))
+        angular = np.ascontiguousarray(
+            np.asarray(angular_by_species[0], dtype=np.int32).reshape(-1)
+        )
+        overlap = np.ascontiguousarray(np.asarray(kb_overlap, dtype=np.complex128).reshape(-1))
+        status, reply = self._open_stress(
+            "stress_nonlocal", ops.OP_STRESS_NONLOCAL, [int(ik), occupied, angular, overlap]
+        )
+        return self._stress_status(ops.OP_STRESS_NONLOCAL, reply, int(status))
+
+    def _stress_energy(
+        self, name: str, op: int, energy: float
+    ) -> tuple[object, NDArray[np.float64]]:
+        """全局能量型应力项的共同路径（Hartree/XC/局域/NLCC 差在 op 码与公开名）。"""
+        status, reply = self._open_stress(name, op, [float(energy)])
+        return self._stress_status(op, reply, int(status))
+
+    def stress_hartree(self, hartree_energy: float) -> tuple[object, NDArray[np.float64]]:
+        """② Hartree 全局项（``hartree_energy`` = E_H，Hartree）。"""
+        return self._stress_energy("stress_hartree", ops.OP_STRESS_HARTREE, hartree_energy)
+
+    def stress_xc(
+        self, exchange_correlation_energy: float
+    ) -> tuple[object, NDArray[np.float64]]:
+        """③ XC(LDA) 全局项（``exchange_correlation_energy`` = E_xc）。"""
+        return self._stress_energy("stress_xc", ops.OP_STRESS_XC, exchange_correlation_energy)
+
+    def stress_local(self, local_energy: float) -> tuple[object, NDArray[np.float64]]:
+        """④ 局域赝势全局项（``local_energy`` = E_loc）。"""
+        return self._stress_energy("stress_local", ops.OP_STRESS_LOCAL, local_energy)
+
+    def stress_nlcc(self, nlcc_energy: float) -> tuple[object, NDArray[np.float64]]:
+        """⑦ NLCC 芯密度全局项（实验性，``nlcc_energy`` = E_cc）。"""
+        return self._stress_energy("stress_nlcc", ops.OP_STRESS_NLCC, nlcc_energy)
+
+    def stress_ewald(
+        self,
+        ewald_reciprocal_energy: float,
+        total_charge: float,
+        g_count: int,
+        pair_count: int,
+    ) -> tuple[object, NDArray[np.float64]]:
+        """⑥ Ewald 全局项；``g_count``/``pair_count`` 是**全局**条目数（本 rank 条目数由 server
+        按 ``total·r/nrank`` 块切分推出，与该 rank 的 staging 前缀一致）。"""
+        status, reply = self._open_stress(
+            "stress_ewald",
+            ops.OP_STRESS_EWALD,
+            [float(ewald_reciprocal_energy), float(total_charge), int(g_count), int(pair_count)],
+        )
+        return self._stress_status(ops.OP_STRESS_EWALD, reply, int(status))

@@ -135,3 +135,53 @@ class ViewAccessors:
 
     def core_form_factor(self, kappa: int) -> NDArray[np.complex128]:
         return self._read("core_form_factor", kappa)
+
+    # ---- 应力 staging（T3c-4b 的 12 张表；单物种 ⇒ 无索引槽）--------------------------
+    # 形状与 threads/GPU 轨的驻留视图同形：三张「三元组」表为 ``(行数, 3)``，其余一维。
+    def stress_g_cart(self) -> NDArray[np.float64]:
+        """密度球内 G ``(ng_density, 3)``（Bohr⁻¹；density 行序归并）。"""
+        return self._read("stress_g_cart", width=3)
+
+    def stress_g_squared(self) -> NDArray[np.float64]:
+        """``|G|²``（Bohr⁻²，density 行序）。"""
+        return self._read("stress_g_squared")
+
+    def stress_structure_factor(self) -> NDArray[np.complex128]:
+        """单位权重结构因子 ``S(G)``（density 行序）。"""
+        return self._read("stress_structure_factor")
+
+    def stress_vxc_g(self) -> NDArray[np.complex128]:
+        """**纯** ``v_xc(G)``（NLCC 项自变量；density 行序）。"""
+        return self._read("stress_vxc_g")
+
+    def stress_ewald_g_cart(self) -> NDArray[np.float64]:
+        """Ewald G 球 ``(本 rank 条目数, 3)``（块序 = 全局行序；未填 staging 前为空）。"""
+        return self._read("stress_ewald_g_cart", width=3)
+
+    def stress_ewald_g_squared(self) -> NDArray[np.float64]:
+        """Ewald G 球的 ``|G|²``（块序 = 全局行序）。"""
+        return self._read("stress_ewald_g_squared")
+
+    def stress_ewald_structure_factor(self) -> NDArray[np.complex128]:
+        """Ewald 电荷权重结构因子 ``S_Z(G)``（块序 = 全局行序）。"""
+        return self._read("stress_ewald_structure_factor")
+
+    def stress_pair_vectors(self) -> NDArray[np.float64]:
+        """Ewald pair 矢量 ``R+τ_a−τ_b`` ``(条目数, 3)``（Bohr；块序 = 全局行序）。"""
+        return self._read("stress_pair_vectors", width=3)
+
+    def stress_pair_distances(self) -> NDArray[np.float64]:
+        """pair 距离 ``r``（Bohr；块序 = 全局行序）。"""
+        return self._read("stress_pair_distances")
+
+    def stress_pair_charge_products(self) -> NDArray[np.float64]:
+        """pair 电荷积 ``Z_a·Z_b``（块序 = 全局行序）。"""
+        return self._read("stress_pair_charge_products")
+
+    def stress_local_radial(self) -> NDArray[np.float64]:
+        """单物种 ``V_loc(r)``（长 nmesh，Hartree；逐 rank 同值）。"""
+        return self._read("stress_local_radial")
+
+    def stress_core_radial(self) -> NDArray[np.float64]:
+        """单物种 NLCC **体**密度 ``ρ_c(r)``（长 nmesh，Bohr⁻³；逐 rank 同值）。"""
+        return self._read("stress_core_radial")

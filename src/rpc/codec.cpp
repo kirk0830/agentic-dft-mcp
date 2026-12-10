@@ -510,6 +510,16 @@ constexpr std::array<Kind, 2> G_TO_GRID_REQUEST{Kind::OPTIONAL_ARRAY, Kind::OPTI
 constexpr std::array<Kind, 6> FORCES_REQUEST{Kind::ARRAY,  Kind::RAGGED, Kind::ARRAY,
                                              Kind::RAGGED, Kind::ARRAY,  Kind::F64};
 constexpr std::array<Kind, 1> FORCES_REPLY{Kind::ARRAY};
+constexpr std::array<Kind, 1> PREPARE_STRESS_REQUEST{Kind::F64};
+//: 应力七分项：逐 k 两项带 occupation（+非局域的角动量与 becp），全局五项只带能量标量。
+constexpr std::array<Kind, 2> STRESS_KINETIC_REQUEST{Kind::U32, Kind::ARRAY};
+constexpr std::array<Kind, 4> STRESS_NONLOCAL_REQUEST{Kind::U32, Kind::ARRAY, Kind::ARRAY,
+                                                      Kind::ARRAY};
+constexpr std::array<Kind, 1> STRESS_ENERGY_REQUEST{Kind::F64};
+//: Ewald：`[E_rec, total_charge, 全局 G 球条目数, 全局 pair 条目数]`（本 rank 条目数由
+//: server 按 `块切分` 从全局数推出，见 `server/dispatch_hot.cpp`）。
+constexpr std::array<Kind, 4> STRESS_EWALD_REQUEST{Kind::F64, Kind::F64, Kind::U64, Kind::U64};
+constexpr std::array<Kind, 1> STRESS_REPLY{Kind::ARRAY};
 constexpr std::array<Kind, 15> FETCH_METADATA_REPLY{
     Kind::U32, Kind::U32, Kind::U32, Kind::F64, Kind::U32, Kind::U32,   Kind::U32,  Kind::U32,
     Kind::U32, Kind::U64, Kind::U32, Kind::U32, Kind::U32, Kind::ARRAY, Kind::ARRAY};
@@ -547,6 +557,14 @@ constexpr Schema SCHEMAS[] = {
     {OP_GRID_TO_G, GRID_TO_G_REQUEST, NO_FIELDS},
     {OP_G_TO_GRID, G_TO_GRID_REQUEST, NO_FIELDS},
     {OP_FORCES, FORCES_REQUEST, FORCES_REPLY},
+    {OP_PREPARE_STRESS, PREPARE_STRESS_REQUEST, NO_FIELDS},
+    {OP_STRESS_KINETIC, STRESS_KINETIC_REQUEST, STRESS_REPLY},
+    {OP_STRESS_NONLOCAL, STRESS_NONLOCAL_REQUEST, STRESS_REPLY},
+    {OP_STRESS_HARTREE, STRESS_ENERGY_REQUEST, STRESS_REPLY},
+    {OP_STRESS_XC, STRESS_ENERGY_REQUEST, STRESS_REPLY},
+    {OP_STRESS_LOCAL, STRESS_ENERGY_REQUEST, STRESS_REPLY},
+    {OP_STRESS_NLCC, STRESS_ENERGY_REQUEST, STRESS_REPLY},
+    {OP_STRESS_EWALD, STRESS_EWALD_REQUEST, STRESS_REPLY},
     {OP_FETCH_METADATA, NO_FIELDS, FETCH_METADATA_REPLY},
     {OP_FETCH_FIELD, FETCH_FIELD_REQUEST, FETCH_FIELD_REPLY},
     {OP_PUSH_FIELD, PUSH_FIELD_REQUEST, NO_FIELDS},

@@ -113,6 +113,11 @@ class Metadata:
     def forces_ready(self) -> bool:
         return bool(self.ready_mask & ops.READY_FORCES)
 
+    @property
+    def stress_ready(self) -> bool:
+        """应力 staging 就绪位（``prepare_stress`` 之后；16c-4c 新增的位，schema 不变）。"""
+        return bool(self.ready_mask & ops.READY_STRESS)
+
     def check_rank_count(self, n_ranks: int) -> None:
         """逐 rank 表项数须等于连接协商出的 rank 数（HELLO 已校验，这里防表/连接漂移）。"""
         if self.rank_nplane.size != int(n_ranks) or self.wave_ngmax.size != int(n_ranks):

@@ -1,12 +1,16 @@
 """单一权威驻留场 registry —— "有哪些驻留场、各是什么物理量"的唯一来源（ADR-0042 D9）。
 
 权威 schema：``docs/design/mcp-metadata-schema.md`` §4。本表合并三处既有字段表
-（``session/_gpu/fields.py`` 27 项、``session/_mpi/fields.py`` 26 项、``rpc/ops.py`` 的
+（``session/_gpu/fields.py`` 27 项设备组、``session/_mpi/fields.py`` 38 项、``rpc/ops.py`` 的
 ``FIELD_*`` 常量），并**消除已知不一致**：
 
 - ``potential_g``（GPU 独有内部势槽）：登记为 **gpu-only**，threads/mpi 轨 ``inspect_field``
   报「不可达」错误 metadata + 替代字段提示（``hint``）；
 - ``hpsi_rotated``（有驻留场、无公开访问器）：登记为 **internal-only**，不经 ``inspect_field`` 暴露。
+
+**stress 组**（12 项 E 组 staging）是第四类：三轨都有同名读写访问器，但 GPU 轨的载体是 host
+staging（``_gpu/workspace.StressStaging``）而非 device prepare 组 ⇒ 这 12 个名字**不在**
+``_gpu/fields.py`` 的设备组表里（一致性测试按 group 豁免，全名集比较排除本组）。
 
 三处既有表**保留**为传输映射（gpu 的 prepare 组 / mpi 的 field_id 与归并口径 / rpc 的 op 码），
 本表不接管它们；两边的一致性（名字集 / dtype / 索引槽语义 / 组归属）由
@@ -42,6 +46,7 @@ SPACE_TABLE = "table"
 
 #: shape 规则 token（元素数的求值规则，见 :func:`element_count`）。
 NPT = "npt"
+NPT3 = "npt3"
 NPT_SPECIES = "npt_species"
 NGW = "ngw"
 NGW3 = "ngw3"
@@ -54,6 +59,12 @@ NATOM = "natom"
 SPECIES_NMESH = "species_nmesh"
 SPECIES_BETA = "species_nproj_nmesh"
 SPECIES_NPROJ2 = "species_nproj_sq"
+#: 应力组专用（E 组 staging）：单张径向表 / Ewald G 球表 / Ewald 对表（三者本地不可知 ⇒ 元素数 0）。
+NMESH = "nmesh"
+EWALD_G = "ewald_g"
+EWALD_G3 = "ewald_g3"
+PAIR = "pair"
+PAIR3 = "pair3"
 
 #: 三轨（与 ``Session(backend=...)`` 取值逐字相同）。
 THREADS = "threads"
@@ -62,7 +73,7 @@ GPU = "gpu"
 ALL_TRACKS = frozenset({THREADS, MPI, GPU})
 
 #: allocate 组（与 ``allocate_*`` 名字一一对应；``setup`` 组由 ``setup`` 分配）。
-GROUPS = ("setup", "eigensolve", "kb", "rho", "potential", "forces")
+GROUPS = ("setup", "eigensolve", "kb", "rho", "potential", "forces", "stress")
 
 
 @dataclass(frozen=True)
@@ -111,7 +122,7 @@ def _f(
     internal: bool = False,
     hint: str = "",
 ) -> FieldSpec:
-    """登记行构造器（只为让 27 行的表读起来是一张表，不含逻辑）。"""
+    """登记行构造器（只为让 39 行的表读起来是一张表，不含逻辑）。"""
     return FieldSpec(
         name=name,
         dtype=dtype,
@@ -136,8 +147,9 @@ _SLAB_R = "density 实空间行序（C++ slab 布局；非 C-order 网格，须�
 _SLAB_G = "density 倒空间行序（含 padding 全网格，FFT 频率序）"
 _STICK_G = "wave 布局球内行序（行号 ↔ global G 下标见 map_wave(ik)）"
 
-#: 权威驻留场表（名 → 登记行）。27 项 = 26 项三轨公共 + ``potential_g``（gpu-only）+ 内部
-#: ``hpsi_rotated``（internal-only；它同时在三轨都存在，只是不经数据平面暴露）。
+#: 权威驻留场表（名 → 登记行）。39 项 = 26 项 device 组公共 + ``potential_g``（gpu-only）+
+#: 内部 ``hpsi_rotated``（internal-only）+ 12 项 **stress 组**（E 组 staging；GPU 轨载体是 host
+#: staging 而非 device prepare 组，故不在 ``_gpu/fields.py`` 的设备表里）。
 FIELDS: dict[str, FieldSpec] = {
     spec.name: spec
     for spec in (
@@ -251,6 +263,60 @@ FIELDS: dict[str, FieldSpec] = {
            "NLCC 芯密度形状因子；presence=0 的物种槽长为 0（空表即无芯，读侧以 .size 判分支）",
            ("potential_grid", "forces", "init_kbproj_vloc_core_tables"), pushable=True,
            normalization="同 rho_g 的系数口径（ρ_core 的 G 空间系数）", layout=_SLAB_G),
+        # ---- stress 组 -----------------------------------------------------------
+        # 应力七项核（kinetic / nonlocal / hartree / xc / local / nlcc / ewald）的 E 组 staging：内容
+        # 全由 Python 备料（init_stress_staging）填，核只读。GPU 轨的载体是 host staging
+        # （``_gpu/workspace.StressStaging``）而**不是** device prepare 组，故这 12 个名字不在
+        # ``_gpu/fields.py`` 的设备组表里（一致性测试按组豁免，见 test_mcp_fields）。
+        _f("stress_g_cart", np.float64, NPT3, NONE, SPACE_RECIPROCAL, "Bohr^-1", "stress", "G",
+           "密度行序的倒格矢（应力核的求和序，与 stress_g_squared 同源同序）",
+           ("init_stress_staging", "calc_stress"), pushable=True,
+           layout="倒空间 density 行序 (n_rows, 3) 行主序（MPI 轨带尾随宽度归并）"),
+        _f("stress_g_squared", np.float64, NPT, NONE, SPACE_RECIPROCAL, "Bohr^-2", "stress", "|G|²",
+           "倒格矢模方（动能/XC 对角项的求和权重）",
+           ("init_stress_staging", "calc_stress"), pushable=True, layout=_SLAB_G),
+        _f("stress_structure_factor", np.complex128, NPT, NONE, SPACE_RECIPROCAL, "dimensionless",
+           "stress", "S(G)", "单位电荷结构因子（局域/无规应力项的几何因子）",
+           ("init_stress_staging", "calc_stress"), pushable=True,
+           normalization="S(G)=Σ_a e^{-iG·R_a}（不含 vloc 形状因子；权重 ≡1）", layout=_SLAB_G),
+        _f("stress_vxc_g", np.complex128, NPT, NONE, SPACE_RECIPROCAL, "Hartree", "stress",
+           "v_xc(G)", "应力 XC 项用的**纯** v_xc(G)（不是 potential 组组装后的总 V(G)）",
+           ("init_stress_staging", "calc_stress"), pushable=True,
+           normalization="输入密度是 ρ_val+ρ_core；只在 NLCC 分支需要", layout=_SLAB_G),
+        _f("stress_local_radial", np.float64, NMESH, NONE, SPACE_TABLE, "Hartree", "stress",
+           "V_loc(r)", "UPF 局域赝势径向表（局域/无规应力项的积分来源；单物种一张表）",
+           ("init_stress_staging", "calc_stress"), pushable=True,
+           normalization="UPF PP_LOCAL 原样表（**体**势；积分测度另带 r²，见 grid_weights）",
+           layout="(nmesh,) 一维（三轨 replicated：各 rank 同值）"),
+        _f("stress_core_radial", np.float64, NMESH, NONE, SPACE_TABLE, "Bohr^-3", "stress",
+           "ρ_c(r)", "UPF NLCC 芯密度径向表（NLCC 应力项专用；**体**密度）",
+           ("init_stress_staging", "calc_stress"), pushable=True,
+           normalization="UPF PP_NLCC 原样表；r²ρ_c·w 与 r³ρ_c·w 两条测度在消费侧现算",
+           layout="(nmesh,) 一维（三轨 replicated：各 rank 同值）"),
+        _f("stress_ewald_g_cart", np.float64, EWALD_G3, NONE, SPACE_RECIPROCAL, "Bohr^-1", "stress",
+           "G_ew", "Ewald G 球矢量表（全局表按 block 切给各 rank，禁 replicated——否则池归约按 P 倍计）",
+           ("init_stress_staging", "calc_stress"), pushable=True,
+           layout="(n_g, 3) 块序 = 全局行序；各 rank 只填本块前缀"),
+        _f("stress_ewald_g_squared", np.float64, EWALD_G, NONE, SPACE_RECIPROCAL, "Bohr^-2",
+           "stress", "|G|²_ew", "Ewald G 球模方（e^{-|G|²/4α}/|G|² 核的求和权重）",
+           ("init_stress_staging", "calc_stress"), pushable=True,
+           layout="(n_g,) 块序 = 全局行序"),
+        _f("stress_ewald_structure_factor", np.complex128, EWALD_G, NONE, SPACE_RECIPROCAL,
+           "dimensionless", "stress", "S_ew(G)", "Ewald 结构因子 |Σ_a Z_a e^{iG·R_a}|² 的复系数来源",
+           ("init_stress_staging", "calc_stress"), pushable=True,
+           normalization="含电荷权重 Z_a（与 pair_charge_products 同一电荷口径）",
+           layout="(n_g,) 块序 = 全局行序"),
+        _f("stress_pair_vectors", np.float64, PAIR3, NONE, SPACE_TABLE, "Bohr", "stress", "r_ab",
+           "Ewald 对表位移矢量（i<j 无序对，全局表按 block 切给各 rank）",
+           ("init_stress_staging", "calc_stress"), pushable=True,
+           layout="(n_pair, 3) 块序 = 全局行序"),
+        _f("stress_pair_distances", np.float64, PAIR, NONE, SPACE_TABLE, "Bohr", "stress", "|r_ab|",
+           "Ewald 对表距离（erfc/erf 分段的实空间核自变量）",
+           ("init_stress_staging", "calc_stress"), pushable=True, layout="(n_pair,) 块序 = 全局行序"),
+        _f("stress_pair_charge_products", np.float64, PAIR, NONE, SPACE_TABLE, "dimensionless",
+           "stress", "Z_a Z_b", "Ewald 对的电荷积（实空间段求和权重）",
+           ("init_stress_staging", "calc_stress"), pushable=True,
+           layout="(n_pair,) 块序 = 全局行序"),
     )
 }
 
@@ -295,6 +361,8 @@ def element_count(spec: FieldSpec, sizing: Sizing, index: int | None = None) -> 
     shape = spec.shape
     if shape == NPT:
         return int(sizing.npt)
+    if shape == NPT3:
+        return 3 * int(sizing.npt)
     if shape == NPT_SPECIES:
         return int(sizing.npt) * int(sizing.nspecies)
     if shape == NBAND:
@@ -326,6 +394,7 @@ def describe_shape(spec: FieldSpec) -> str:
     """shape 规则的自描述文本（进 metadata 的 ``format`` 段；不是具体 shape）。"""
     return {
         NPT: "(npt,) 全 padded 网格点数",
+        NPT3: "(npt, 3)",
         NPT_SPECIES: "(npt,) 逐物种一份（nspecies 份）",
         NGW: "(ng_w(ik),) 该 k 球内平面波数",
         NGW3: "(ng_w(ik), 3)",
@@ -338,6 +407,11 @@ def describe_shape(spec: FieldSpec) -> str:
         SPECIES_NMESH: "(nmesh,) 逐物种",
         SPECIES_BETA: "(nproj·nmesh,) 逐物种 ragged flat",
         SPECIES_NPROJ2: "(nproj²,) 逐物种",
+        NMESH: "(nmesh,) 单张径向表（UPF 自带网格，单物种）",
+        EWALD_G: "(n_g,) Ewald G 球内矢量数（随 α 与晶胞；本地不可知）",
+        EWALD_G3: "(n_g, 3)",
+        PAIR: "(n_pair,) Ewald 无序对数（随 α 与晶胞；本地不可知）",
+        PAIR3: "(n_pair, 3)",
     }[spec.shape]
 
 

@@ -826,6 +826,189 @@ void dispatch_forces(CpuCalculationContext& context, std::span<const FieldValue>
     answer_result(OP_FORCES, reply, reply_op, reply_payload);
 }
 
+// ---- 0x0209..0x020F STRESS（T3c-4b 的七个 `context_stress_*` 绑定；数值核零改） -------------
+//
+// 归一化口径：**k 循环、k 权重、七项求和、Ewald 参考表构造全在 Python**（BL-stress-analytic-06
+// 的 thin accumulator 裁决）——本层逐 op 只算一项的 6 分量并原样回传，不含任何编排或 fusion。
+
+//: 6 分量应力的回复（信封已带 status；OK 时才带结果数组）。
+void answer_stress(std::uint32_t request_op, const std::array<double, 6>& stress_6,
+                   std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    const std::array<FieldValue, 1> reply{array_field(
+        block_of<double>(DTYPE_FLOAT64, {6}, stress_6.data(), stress_6.size()))};
+    answer_result(request_op, reply, reply_op, reply_payload);
+}
+
+//: 应力原语的共同就绪守卫（缺 `prepare_stress` 即 NOT_READY；不去撞绑定的 assert）。
+bool stress_ready_or_answer(std::uint32_t request_op, std::string_view kernel,
+                            const CpuCalculationContext& context, std::uint32_t& reply_op,
+                            std::vector<std::uint8_t>& reply_payload) {
+    if (context.stress_ready()) {
+        return true;
+    }
+    answer_status(request_op, HOT_STATUS_NOT_READY,
+                  std::string(kernel) + " 须在 SETUP + 各 PREPARE_* + PREPARE_STRESS 之后",
+                  reply_op, reply_payload);
+    return false;
+}
+
+//: 全局条目数 → 本 rank 的块条目数（`total·r/nrank` 块切分，与 `stress.h` 归约域同式）。
+std::size_t block_count(std::size_t total, int rank, int nrank) noexcept {
+    const std::size_t slot = static_cast<std::size_t>(rank);
+    const std::size_t slots = static_cast<std::size_t>(nrank);
+    return total * (slot + 1) / slots - total * slot / slots;
+}
+
+void dispatch_stress_kinetic(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                             std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    const std::uint64_t ik = unsigned_of(fields[0], "STRESS_KINETIC ik");
+    const std::vector<double> occupation =
+        values_of<double>(fields[1], DTYPE_FLOAT64, "STRESS_KINETIC occupation");
+    if (!stress_ready_or_answer(OP_STRESS_KINETIC, "STRESS_KINETIC", context, reply_op,
+                                reply_payload)) {
+        return;
+    }
+    if (ik >= context.nk()) {
+        answer_status(OP_STRESS_KINETIC, HOT_STATUS_BAD_REQUEST,
+                      "STRESS_KINETIC 的 ik 越界（nk = " + std::to_string(context.nk()) + "）",
+                      reply_op, reply_payload);
+        return;
+    }
+    if (occupation.empty() || occupation.size() > context.nband()) {
+        answer_status(OP_STRESS_KINETIC, HOT_STATUS_BAD_REQUEST,
+                      "STRESS_KINETIC 的 occupation 长度须为 1..nband（" +
+                          std::to_string(context.nband()) + "）",
+                      reply_op, reply_payload);
+        return;
+    }
+    std::array<double, 6> stress{};
+    const StressStatus status =
+        context_stress_kinetic(context, static_cast<std::size_t>(ik), occupation, stress);
+    if (status != StressStatus::OK) {
+        answer_kernel_status(OP_STRESS_KINETIC, "STRESS_KINETIC", status, reply_op, reply_payload);
+        return;
+    }
+    answer_stress(OP_STRESS_KINETIC, stress, reply_op, reply_payload);
+}
+
+void dispatch_stress_nonlocal(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                              std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    const std::uint64_t ik = unsigned_of(fields[0], "STRESS_NONLOCAL ik");
+    const std::vector<double> occupation =
+        values_of<double>(fields[1], DTYPE_FLOAT64, "STRESS_NONLOCAL occupation");
+    const std::vector<int> angular =
+        block_values<int>(array_of(fields[2], "STRESS_NONLOCAL angular"), DTYPE_INT32,
+                          "STRESS_NONLOCAL angular");
+    const std::vector<Complex> kb_overlap =
+        values_of<Complex>(fields[3], DTYPE_COMPLEX128, "STRESS_NONLOCAL kb_overlap");
+    if (!stress_ready_or_answer(OP_STRESS_NONLOCAL, "STRESS_NONLOCAL", context, reply_op,
+                                reply_payload)) {
+        return;
+    }
+    if (ik >= context.nk()) {
+        answer_status(OP_STRESS_NONLOCAL, HOT_STATUS_BAD_REQUEST,
+                      "STRESS_NONLOCAL 的 ik 越界（nk = " + std::to_string(context.nk()) + "）",
+                      reply_op, reply_payload);
+        return;
+    }
+    if (occupation.empty() || occupation.size() > context.nband()) {
+        answer_status(OP_STRESS_NONLOCAL, HOT_STATUS_BAD_REQUEST,
+                      "STRESS_NONLOCAL 的 occupation 长度须为 1..nband（" +
+                          std::to_string(context.nband()) + "）",
+                      reply_op, reply_payload);
+        return;
+    }
+    if (angular.size() != context.stress_projector_count()) {
+        answer_status(OP_STRESS_NONLOCAL, HOT_STATUS_BAD_REQUEST,
+                      "STRESS_NONLOCAL 的 angular 长度须等于投影子数（" +
+                          std::to_string(context.stress_projector_count()) + "）",
+                      reply_op, reply_payload);
+        return;
+    }
+    if (kb_overlap.size() != occupation.size() * context.kb_rank()) {
+        answer_status(OP_STRESS_NONLOCAL, HOT_STATUS_BAD_REQUEST,
+                      "STRESS_NONLOCAL 的 kb_overlap 元素数须为 nb_occ·kb_rank（" +
+                          std::to_string(occupation.size() * context.kb_rank()) + "）",
+                      reply_op, reply_payload);
+        return;
+    }
+    std::array<double, 6> stress{};
+    const StressStatus status = context_stress_nonlocal(
+        context, static_cast<std::size_t>(ik), occupation, angular, kb_overlap, stress);
+    if (status != StressStatus::OK) {
+        answer_kernel_status(OP_STRESS_NONLOCAL, "STRESS_NONLOCAL", status, reply_op,
+                             reply_payload);
+        return;
+    }
+    answer_stress(OP_STRESS_NONLOCAL, stress, reply_op, reply_payload);
+}
+
+//: 四个全局能量项共用一条路径（差在「喂哪个能量标量、调哪个绑定」）。
+void dispatch_stress_energy(CpuCalculationContext& context, std::uint32_t request_op,
+                            std::span<const FieldValue> fields, std::uint32_t& reply_op,
+                            std::vector<std::uint8_t>& reply_payload) {
+    const double energy = real_of(fields[0], "STRESS 能量标量");
+    if (!stress_ready_or_answer(request_op, "STRESS", context, reply_op, reply_payload)) {
+        return;
+    }
+    std::array<double, 6> stress{};
+    StressStatus status = StressStatus::OK;
+    switch (request_op) {
+    case OP_STRESS_HARTREE:
+        status = context_stress_hartree(context, energy, stress);
+        break;
+    case OP_STRESS_XC:
+        status = context_stress_xc(context, energy, stress);
+        break;
+    case OP_STRESS_LOCAL:
+        status = context_stress_local(context, energy, stress);
+        break;
+    default: // OP_STRESS_NLCC
+        status = context_stress_nlcc(context, energy, stress);
+        break;
+    }
+    if (status != StressStatus::OK) {
+        answer_kernel_status(request_op, "STRESS", status, reply_op, reply_payload);
+        return;
+    }
+    answer_stress(request_op, stress, reply_op, reply_payload);
+}
+
+void dispatch_stress_ewald(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                           std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    const double reciprocal_energy = real_of(fields[0], "STRESS_EWALD E_rec");
+    const double total_charge = real_of(fields[1], "STRESS_EWALD total_charge");
+    const std::uint64_t g_count = unsigned_of(fields[2], "STRESS_EWALD g_count");
+    const std::uint64_t pair_count = unsigned_of(fields[3], "STRESS_EWALD pair_count");
+    if (!stress_ready_or_answer(OP_STRESS_EWALD, "STRESS_EWALD", context, reply_op,
+                                reply_payload)) {
+        return;
+    }
+    // 客户端给**全局**条目数，本 rank 的条目数由块切分推出（与本 rank staging 前缀一致）。
+    const std::size_t local_g = block_count(static_cast<std::size_t>(g_count),
+                                            context.comm().rank(), context.comm().size());
+    const std::size_t local_pair = block_count(static_cast<std::size_t>(pair_count),
+                                               context.comm().rank(), context.comm().size());
+    if (local_g > context.stress_ewald_g_capacity() ||
+        local_pair > context.stress_ewald_pair_capacity()) {
+        answer_status(OP_STRESS_EWALD, HOT_STATUS_BAD_REQUEST,
+                      "STRESS_EWALD 的本 rank 条目数（G " + std::to_string(local_g) + " / pair " +
+                          std::to_string(local_pair) + "）超出 allocate_stress 的容量（G " +
+                          std::to_string(context.stress_ewald_g_capacity()) + " / pair " +
+                          std::to_string(context.stress_ewald_pair_capacity()) + "）",
+                      reply_op, reply_payload);
+        return;
+    }
+    std::array<double, 6> stress{};
+    const StressStatus status = context_stress_ewald(context, reciprocal_energy, total_charge,
+                                                     local_g, local_pair, stress);
+    if (status != StressStatus::OK) {
+        answer_kernel_status(OP_STRESS_EWALD, "STRESS_EWALD", status, reply_op, reply_payload);
+        return;
+    }
+    answer_stress(OP_STRESS_EWALD, stress, reply_op, reply_payload);
+}
+
 // ---- 0x0300 FETCH_METADATA ------------------------------------------------------------
 
 void dispatch_fetch_metadata(CpuCalculationContext& context, std::uint32_t& reply_op,
@@ -852,6 +1035,7 @@ void dispatch_fetch_metadata(CpuCalculationContext& context, std::uint32_t& repl
     ready_mask |= context.rho_ready() ? READY_RHO : 0u;
     ready_mask |= context.potential_ready() ? READY_POTENTIAL : 0u;
     ready_mask |= context.forces_ready() ? READY_FORCES : 0u;
+    ready_mask |= context.stress_ready() ? READY_STRESS : 0u;
     const std::array<FieldValue, 15> reply{
         uint32_field(context.ngrid_x()), uint32_field(context.ngrid_y()),
         uint32_field(context.ngrid_z()), float64_field(context.volume()),
@@ -910,6 +1094,25 @@ void dispatch_primitive_request(CpuCalculationContext& context, std::uint32_t re
     case OP_FORCES:
         require_field_count(fields, 6, "FORCES");
         dispatch_forces(context, fields, reply_op, reply_payload);
+        return;
+    case OP_STRESS_KINETIC:
+        require_field_count(fields, 2, "STRESS_KINETIC");
+        dispatch_stress_kinetic(context, fields, reply_op, reply_payload);
+        return;
+    case OP_STRESS_NONLOCAL:
+        require_field_count(fields, 4, "STRESS_NONLOCAL");
+        dispatch_stress_nonlocal(context, fields, reply_op, reply_payload);
+        return;
+    case OP_STRESS_HARTREE:
+    case OP_STRESS_XC:
+    case OP_STRESS_LOCAL:
+    case OP_STRESS_NLCC:
+        require_field_count(fields, 1, "STRESS 能量标量");
+        dispatch_stress_energy(context, request_op, fields, reply_op, reply_payload);
+        return;
+    case OP_STRESS_EWALD:
+        require_field_count(fields, 4, "STRESS_EWALD");
+        dispatch_stress_ewald(context, fields, reply_op, reply_payload);
         return;
     case OP_FETCH_METADATA:
         require_field_count(fields, 0, "FETCH_METADATA");

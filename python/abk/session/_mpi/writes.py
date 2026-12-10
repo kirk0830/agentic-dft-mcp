@@ -92,3 +92,46 @@ class WriteAccessors:
 
     def push_charges(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
         return self._write("charges", None, values)
+
+    # ---- 应力 staging（T3c-4b 的 12 张表）--------------------------------------------
+    def push_stress_g_cart(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
+        return self._write("stress_g_cart", None, values, width=3)
+
+    def push_stress_g_squared(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
+        return self._write("stress_g_squared", None, values)
+
+    def push_stress_structure_factor(
+        self, values: NDArray[np.complex128]
+    ) -> NDArray[np.complex128]:
+        return self._write("stress_structure_factor", None, values)
+
+    def push_stress_vxc_g(self, values: NDArray[np.complex128]) -> NDArray[np.complex128]:
+        return self._write("stress_vxc_g", None, values)
+
+    def push_stress_ewald_g_cart(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
+        return self._write("stress_ewald_g_cart", None, values, width=3)
+
+    def push_stress_ewald_g_squared(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
+        return self._write("stress_ewald_g_squared", None, values)
+
+    def push_stress_ewald_structure_factor(
+        self, values: NDArray[np.complex128]
+    ) -> NDArray[np.complex128]:
+        return self._write("stress_ewald_structure_factor", None, values)
+
+    def push_stress_pair_vectors(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
+        return self._write("stress_pair_vectors", None, values, width=3)
+
+    def push_stress_pair_distances(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
+        return self._write("stress_pair_distances", None, values)
+
+    def push_stress_pair_charge_products(
+        self, values: NDArray[np.float64]
+    ) -> NDArray[np.float64]:
+        return self._write("stress_pair_charge_products", None, values)
+
+    def push_stress_local_radial(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
+        return self._write("stress_local_radial", None, values)
+
+    def push_stress_core_radial(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
+        return self._write("stress_core_radial", None, values)

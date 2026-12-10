@@ -45,13 +45,14 @@ import numpy as np
 
 from abk.rpc import ops
 
+from .._guard import guard_message
 from . import fields
 from .hotops import HotOps
 from .layout import Layout
 from .metadata import Metadata, fetch_metadata
 from .process import ServerProcess
 from .scalars import ObjectAccessors, ScalarAccessors
-from .transport import require_status_ok
+from .transport import RpcStatusError, require_status_ok
 from .views import ViewAccessors
 from .writes import WriteAccessors
 
@@ -110,6 +111,10 @@ class MpiSession(HotOps, ScalarAccessors, ObjectAccessors, ViewAccessors, WriteA
         self._layout_cache: Layout | None = None
         self._kb_rank = 0
         self._forces_cutoff = 0.0
+        self._stress_alpha = 0.0
+        self._stress_projectors = 0
+        self._stress_radial = 0
+        self._block_rows: dict[str, int] = {}
         self._live: dict[tuple[str, int], list[weakref.ref]] = {}
         self._process: ServerProcess | None = ServerProcess(
             ranks=ranks, server_binary=server_binary, env=env, **options
@@ -214,6 +219,24 @@ class MpiSession(HotOps, ScalarAccessors, ObjectAccessors, ViewAccessors, WriteA
             [int(natom), angular, mesh, mask, index, float(cutoff_rho_hartree)],
         )
         self._forces_cutoff = float(cutoff_rho_hartree)
+        # 应力面的两个标量在 wire 上没有独立槽位：投影子数 = Σ_l channel_l·(2l+1) 的列数、
+        # nmesh = 单物种径向网格点数，都由 allocate_forces 的入参唯一确定（单物种 stress.h 假设）。
+        self._stress_projectors = int(sum(item.size for item in angular))
+        self._stress_radial = int(radial_sizes[0]) if len(radial_sizes) == 1 else 0
+        self._invalidate()
+
+    def allocate_stress(self, alpha: float) -> None:
+        """应力 E-staging 预分配（C++ ``prepare_stress``）：α 须与能量侧同一值（Bohr⁻²）。
+
+        守卫措辞：服务端消息里的内部帧名（``PREPARE_*``/``SETUP``）在此经
+        :func:`abk.session._guard.guard_message` 换成公开原语名（16c-4c 措辞统一；server 侧消息
+        本体不变）。
+        """
+        try:
+            self._open(ops.OP_PREPARE_STRESS, [float(alpha)])
+        except RpcStatusError as error:
+            raise RpcStatusError(error.op, error.status, guard_message(error.message)) from None
+        self._stress_alpha = float(alpha)
         self._invalidate()
 
     # ---- 内部：RPC 分层 -----------------------------------------------------------
@@ -287,6 +310,7 @@ class MpiSession(HotOps, ScalarAccessors, ObjectAccessors, ViewAccessors, WriteA
         """生命周期变更：丢元数据/布局缓存与全部快照登记（threads 轨此时视图已悬垂）。"""
         self._metadata_cache = None
         self._layout_cache = None
+        self._block_rows.clear()
         self._live.clear()
 
     # ---- 内部：视图读 / 写 / 别名刷新 ----------------------------------------------
@@ -301,6 +325,8 @@ class MpiSession(HotOps, ScalarAccessors, ObjectAccessors, ViewAccessors, WriteA
     ) -> NDArray[np.generic]:
         layout = self._layout()
         segments = fields.fetch_segments(self._call, name, index)
+        if fields.FIELDS[name].kind == fields.BLOCKS:
+            rows = self._block_rows.get(name, 0)  # 块分段场：全局行数 = 上次下发的行数
         values = fields.merge(layout, name, index, segments, rows=int(rows), width=int(width))
         if remember:
             self._remember(name, index, values)
@@ -318,6 +344,8 @@ class MpiSession(HotOps, ScalarAccessors, ObjectAccessors, ViewAccessors, WriteA
         layout = self._layout()
         segments = fields.split(layout, name, index, values, rows=int(rows), width=int(width))
         fields.push_segments(self._call, name, index, segments)
+        if fields.FIELDS[name].kind == fields.BLOCKS:
+            self._block_rows[name] = int(np.asarray(values).reshape(-1, max(int(width), 1)).shape[0])
         self._refresh(name, index)
         return np.asarray(values)
 

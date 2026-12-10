@@ -1,6 +1,7 @@
 #include "server/dispatch_control.h"
 
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <string>
 #include <string_view>
@@ -329,6 +330,35 @@ void dispatch_prepare_forces(CpuCalculationContext& context, std::span<const Fie
     answer_success(OP_PREPARE_FORCES, reply_op, reply_payload);
 }
 
+void dispatch_prepare_stress(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                             std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    const double alpha =
+        real_of(typed_field(fields, 0, FieldKind::F64, "PREPARE_STRESS"), "PREPARE_STRESS alpha");
+    if (!context.setup_done() || !context.eigensolve_ready() || !context.kb_ready() ||
+        !context.forces_ready()) {
+        answer_status(OP_PREPARE_STRESS, SERVER_STATUS_CONFLICT,
+                      "PREPARE_STRESS 须在 SETUP + PREPARE_EIGENSOLVE + PREPARE_KB + "
+                      "PREPARE_FORCES 之后（应力与力共享 UPF 表/positions/charges）",
+                      reply_op, reply_payload);
+        return;
+    }
+    if (context.forces_nspecies() != 1) {
+        answer_status(OP_PREPARE_STRESS, SERVER_STATUS_BAD_REQUEST,
+                      "PREPARE_STRESS 只做 NCPP 单物种（stress.h 假设），当前物种数 " +
+                          std::to_string(context.forces_nspecies()),
+                      reply_op, reply_payload);
+        return;
+    }
+    if (!(alpha > 0.0) || !std::isfinite(alpha)) {
+        answer_status(OP_PREPARE_STRESS, SERVER_STATUS_BAD_REQUEST,
+                      "PREPARE_STRESS 的 alpha 必须为正的有限值（Bohr^-2）", reply_op,
+                      reply_payload);
+        return;
+    }
+    context.prepare_stress(alpha);
+    answer_success(OP_PREPARE_STRESS, reply_op, reply_payload);
+}
+
 } // namespace
 
 void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
@@ -390,6 +420,10 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
         require_field_count(fields, 6, "PREPARE_FORCES");
         dispatch_prepare_forces(context, fields, reply_op, reply_payload);
         return;
+    case OP_PREPARE_STRESS:
+        require_field_count(fields, 1, "PREPARE_STRESS");
+        dispatch_prepare_stress(context, fields, reply_op, reply_payload);
+        return;
     case OP_CLEAN:
         require_field_count(fields, 0, "CLEAN");
         context.clean();
@@ -405,6 +439,15 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
     case OP_GRID_TO_G:
     case OP_G_TO_GRID:
     case OP_FORCES:
+    // 七个应力分项原语（T3c-4b 绑定面 RPC 化）：与热点组同一路由（`dispatch_hot.cpp` 的内层
+    // switch 分派；未登记在此即落到 default 的「未知 op」）。
+    case OP_STRESS_KINETIC:
+    case OP_STRESS_NONLOCAL:
+    case OP_STRESS_HARTREE:
+    case OP_STRESS_XC:
+    case OP_STRESS_LOCAL:
+    case OP_STRESS_NLCC:
+    case OP_STRESS_EWALD:
     case OP_FETCH_METADATA:
         dispatch_primitive_request(context, request_op, fields, reply_op, reply_payload);
         return;

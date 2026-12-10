@@ -283,3 +283,17 @@ op 表），与已登记 `ops`（symmetry operations，只作 `symmetry_ops` 段
 | ekin | kinetic energy | 动能：对角 `kinetic(ik) = |G+k|²/2`（Hartree，ħ²/2m=1），也是 Davidson 预条件器的输入 | 已登记 | 批22：出现在 `init_gplusk_ekin_kb`（公共原语名）；与已登记 `kinetic`（C++ buffer 名）同义不同形，逐字面区分是无量纲别名不碰撞 |
 | kbproj | Kleinman-Bylander projector | KB 非局域赝势投影子表：`β` 径向表 / `D_ij` 耦合 / 形状因子等逐物种 ragged 表 | 已登记 | 批22：出现在 `init_kbproj_vloc_core_tables`；与已登记 `kb`（可分离形式算符）配合：`kb` 指形式，`kbproj` 指逐物种投影子**表** |
 | gplusk | G + k | 平移波矢 `G+k`（Bohr⁻¹）：动能与 KB 投影子自变量的来源，`g_shifted(ik)` 视图即它 | 已登记 | 批22：出现在 `init_gplusk_ekin_kb`；强调它**不是** `G`（非 Γ 点下不同），故不简写为 `g` |
+
+## 批23（wave-5/16c-4c 应力 staging 场常量改名：把超 RULES §3 长度/下划线限的常量压回合规）——implementor 依卡登记，待编排者验收
+卡 `docs/tasks/wave-5/16c-4c-*.md` 项1：`include/abk/rpc/ops.h` 的四个应力 staging 场常量
+（原 `FIELD_STRESS_EWALD_G_CART` / `_EWALD_G_SQUARED` / `_EWALD_STRUCTURE_FACTOR` /
+`_PAIR_CHARGE_PRODUCTS`）总长 >32 或下划线 4 个 >3，`tools/lint_naming.py` 报 6 条。压缩时**优先复用
+既有登记缩写**：`ew` 未登记且单用不足以压段数（`FIELD_STRESS_EW_G_CART` 仍 4 下划线），故把
+「Ewald 求和球内的 G」整体登记为 `ewg`（一段承载 `G` 与 `ewald` 两层语义，正好把段数从 5 压到 4）。
+wire field_id 整数值**零改**（golden 帧逐位不变为硬门），只改标识符。
+
+| 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
+|---|---|---|---|---|
+| ewg | Ewald sum G (sphere) | Ewald 求和球内的 G 集合：应力 staging 的 `FIELD_STRESS_EWG_CART`（3·n 分量）/ `FIELD_STRESS_EWG_SQUARED`（G² 模方）/ `FIELD_STRESS_EWG_SFAC`（S_Z(G)）三表共用；与密度球 `FIELD_STRESS_G_*` 区分——前者是 Ewald 参考表的枚举域，后者是密度行序的 G | 已登记 | 批23：借 `ew`+`g` 合并成段，纯为满足 RULES §3 下划线 ≤3；语义唯一无碰撞（`g`=单个倒格矢，`ewg`=Ewald 球内 G 集合） |
+| sfac | structure factor | 结构因子 S(G)=Σ_j exp(iG·r_j)：`FIELD_STRESS_EWG_SFAC`（Ewald 侧，电荷加权 S_Z(G)）；密度侧仍写全称 `FIELD_STRESS_STRUCTURE_FACTOR`（长度合规不改） | 已登记 | 批23：段长压缩所需；与已登记 `vnn`/`ekin` 同批风格（只用于标识符，文档仍写 structure factor） |
+| qprod | charge products | pair 电荷积 Z_i·Z_j：`FIELD_STRESS_PAIR_QPROD`（Ewald 实空间 pair 表的第三列，与 `PAIR_VECTORS`/`PAIR_DISTANCES` 同序） | 已登记 | 批23：原 `PAIR_CHARGE_PRODUCTS` 总长 33 > 32；`q` = charge（本项目内尚无 `q` 语义占用），与 `pp`（赝势）不碰撞 |

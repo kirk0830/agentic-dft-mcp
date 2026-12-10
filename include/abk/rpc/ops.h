@@ -40,6 +40,8 @@ inline constexpr std::uint32_t OP_PREPARE_RHO = 0x0104u;
 inline constexpr std::uint32_t OP_PREPARE_POTENTIAL = 0x0105u;
 inline constexpr std::uint32_t OP_PREPARE_FORCES = 0x0106u;
 inline constexpr std::uint32_t OP_CLEAN = 0x0107u;
+//: 应力 staging 预分配（4b 的 `prepare_stress`；16c-4c 补的 MPI 轨生命周期帧）。
+inline constexpr std::uint32_t OP_PREPARE_STRESS = 0x0108u;
 
 // ---- 热点原语（0x02xx） ----------------------------------------------------------
 inline constexpr std::uint32_t OP_EIGENSOLVE = 0x0200u;
@@ -51,6 +53,14 @@ inline constexpr std::uint32_t OP_POTENTIAL_GRID = 0x0205u;
 inline constexpr std::uint32_t OP_GRID_TO_G = 0x0206u;
 inline constexpr std::uint32_t OP_G_TO_GRID = 0x0207u;
 inline constexpr std::uint32_t OP_FORCES = 0x0208u;
+//: 应力七分项（16c-4c）：逐 k 两项 + 全局五项；都调 4b 的 `context_stress_*` 绑定（数值核零改）。
+inline constexpr std::uint32_t OP_STRESS_KINETIC = 0x0209u;
+inline constexpr std::uint32_t OP_STRESS_NONLOCAL = 0x020Au;
+inline constexpr std::uint32_t OP_STRESS_HARTREE = 0x020Bu;
+inline constexpr std::uint32_t OP_STRESS_XC = 0x020Cu;
+inline constexpr std::uint32_t OP_STRESS_LOCAL = 0x020Du;
+inline constexpr std::uint32_t OP_STRESS_NLCC = 0x020Eu;
+inline constexpr std::uint32_t OP_STRESS_EWALD = 0x020Fu;
 
 // ---- 数据平面（0x03xx） ----------------------------------------------------------
 inline constexpr std::uint32_t OP_FETCH_METADATA = 0x0300u;
@@ -64,6 +74,8 @@ inline constexpr std::uint32_t READY_KB = 1u << 2;
 inline constexpr std::uint32_t READY_RHO = 1u << 3;
 inline constexpr std::uint32_t READY_POTENTIAL = 1u << 4;
 inline constexpr std::uint32_t READY_FORCES = 1u << 5;
+//: stress staging（`prepare_stress`）就绪位（16c-4c 纯追加：位宽不变，无 schema 变更）。
+inline constexpr std::uint32_t READY_STRESS = 1u << 6;
 
 // ---- 驻留场 id（FETCH_FIELD/PUSH_FIELD 指称，数据本身不跨界；ADR-0041 D3） --------
 inline constexpr std::uint16_t FIELD_EVALS = 0x0001u;
@@ -92,6 +104,25 @@ inline constexpr std::uint16_t FIELD_GRID_RADIUS = 0x0017u;
 inline constexpr std::uint16_t FIELD_GRID_WEIGHTS = 0x0018u;
 inline constexpr std::uint16_t FIELD_VLOC_FORM_FACTOR = 0x0019u;
 inline constexpr std::uint16_t FIELD_CORE_FORM_FACTOR = 0x001Au;
+// ---- 应力 staging（16c-4c；T3c-4b 的 12 张表，单物种 ⇒ 全部无索引槽）----------------
+//: 球内 G（`3·ng_density`，密度行序展平：每行 3 个分量）。
+inline constexpr std::uint16_t FIELD_STRESS_G_CART = 0x001Bu;
+inline constexpr std::uint16_t FIELD_STRESS_G_SQUARED = 0x001Cu;
+inline constexpr std::uint16_t FIELD_STRESS_STRUCTURE_FACTOR = 0x001Du;
+inline constexpr std::uint16_t FIELD_STRESS_VXC_G = 0x001Eu;
+//: Ewald 六表（容量尺寸；本 rank 只填前缀，见 `server/field_io.h` 的 block 段约定）。
+//: 段缩写（RULES §3 长度/下划线硬上限 + `docs/design/abbreviations.md` 批23）：`EWG` = Ewald
+//: 求和球内的 G（矢量/模方/结构因子三表共用），`SFAC` = structure factor，`QPROD` = pair 电荷积
+//: Z_i·Z_j。**wire 整数值不变**，只改标识符。
+inline constexpr std::uint16_t FIELD_STRESS_EWG_CART = 0x001Fu;
+inline constexpr std::uint16_t FIELD_STRESS_EWG_SQUARED = 0x0020u;
+inline constexpr std::uint16_t FIELD_STRESS_EWG_SFAC = 0x0021u;
+inline constexpr std::uint16_t FIELD_STRESS_PAIR_VECTORS = 0x0022u;
+inline constexpr std::uint16_t FIELD_STRESS_PAIR_DISTANCES = 0x0023u;
+inline constexpr std::uint16_t FIELD_STRESS_PAIR_QPROD = 0x0024u;
+//: UPF 径向表（单物种 kappa = 0）：V_loc(r) 与 NLCC 芯体密度 ρ_c(r)，各 nmesh。
+inline constexpr std::uint16_t FIELD_STRESS_LOCAL_RADIAL = 0x0025u;
+inline constexpr std::uint16_t FIELD_STRESS_CORE_RADIAL = 0x0026u;
 
 //: 回复 op：请求 op | REPLY_BIT。
 constexpr std::uint32_t reply_op(std::uint32_t op) noexcept {

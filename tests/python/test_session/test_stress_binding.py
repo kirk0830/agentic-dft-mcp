@@ -322,6 +322,19 @@ def _forces_ready_session(natom: int = 2, species: int = 1):
     return session
 
 
+STRESS_PRIMITIVE_CALLS = {
+    "stress_kinetic": lambda impl: impl.stress_kinetic(0, np.zeros(SI_NBAND)),
+    "stress_nonlocal": lambda impl: impl.stress_nonlocal(
+        0, np.zeros(SI_NBAND), [SI_ANGULAR], np.zeros((SI_NBAND, 1), dtype=np.complex128)
+    ),
+    "stress_hartree": lambda impl: impl.stress_hartree(0.0),
+    "stress_xc": lambda impl: impl.stress_xc(0.0),
+    "stress_local": lambda impl: impl.stress_local(0.0),
+    "stress_nlcc": lambda impl: impl.stress_nlcc(0.0),
+    "stress_ewald": lambda impl: impl.stress_ewald(0.0, 8.0, 0, 0),
+}
+
+
 def test_stress_primitives_require_allocate_stress() -> None:
     """未 ``allocate_stress`` 就调七项原语 ⇒ RuntimeError，且消息点明缺的前置（不静默用未分配 scratch）。"""
     session = _forces_ready_session()
@@ -329,10 +342,30 @@ def test_stress_primitives_require_allocate_stress() -> None:
     try:
         assert impl.stress_ready is False
         assert impl.stress_alpha == 0.0
-        with pytest.raises(RuntimeError, match="stress_kinetic.*(allocate_stress|prepare_)"):
+        with pytest.raises(RuntimeError, match="stress_kinetic.*allocate_stress"):
             impl.stress_kinetic(0, np.full(SI_NBAND, 2.0))
-        with pytest.raises(RuntimeError, match="stress_ewald.*(allocate_stress|prepare_)"):
+        with pytest.raises(RuntimeError, match="stress_ewald.*allocate_stress"):
             impl.stress_ewald(0.0, 8.0, 0, 0)
+    finally:
+        session.clean()
+
+
+def test_stress_guard_wording_names_the_public_primitive() -> None:
+    """七 op 未就绪消息钉死公开口径：含该原语名 + ``allocate_stress``，不露 C++ 内部名。
+
+    threads 轨的 C++ 侧只有 pybind assert（文案 ``stress 原语须先 prepare_stress``），措辞统一
+    在 Python 包装层做，故这里同时钉住「内部名不出现」——否则用户会看到两套名字。
+    """
+    session = _forces_ready_session()
+    impl = _impl(session)
+    try:
+        for name, call in STRESS_PRIMITIVE_CALLS.items():
+            with pytest.raises(RuntimeError) as caught:
+                call(impl)
+            message = str(caught.value)
+            assert name in message, message
+            assert "allocate_stress" in message, message
+            assert "prepare_stress" not in message, message
     finally:
         session.clean()
 

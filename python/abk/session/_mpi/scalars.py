@@ -28,6 +28,9 @@ class ScalarAccessors:
         _closed: bool
         _kb_rank: int
         _forces_cutoff: float
+        _stress_alpha: float
+        _stress_projectors: int
+        _stress_radial: int
 
         def _metadata(self) -> Metadata: ...
 
@@ -122,6 +125,38 @@ class ScalarAccessors:
     def forces_cutoff_rho_hartree(self) -> float:
         """``allocate_forces`` 的电荷密度截断（客户端缓存；wire 没有该项）。"""
         return float(self._forces_cutoff)
+
+    # ---- 应力标量（T3c-4b 的六个访问器；三项由客户端缓存/推导，两项在 wire 上无槽位）--------
+    @property
+    def stress_ready(self) -> bool:
+        """``allocate_stress`` 是否已完成（``FETCH_METADATA`` 的 ``READY_STRESS`` 位）。"""
+        return self._metadata().stress_ready
+
+    @property
+    def stress_alpha(self) -> float:
+        """``allocate_stress`` 的 α（Bohr⁻²；客户端缓存，wire 没有该项）。"""
+        return float(self._stress_alpha)
+
+    @property
+    def stress_ewald_g_capacity(self) -> int | None:
+        """Ewald G 球容量上界：wire 无标量槽位 ⇒ ``None``（= 「无上界」，同 GPU 轨口径：
+        staging 跳过客户端上界检查，由 server 的 ``PUSH_FIELD``/``STRESS_EWALD`` 容量校验兜底）。"""
+        return None
+
+    @property
+    def stress_ewald_pair_capacity(self) -> int | None:
+        """Ewald pair 容量上界：同 :attr:`stress_ewald_g_capacity`，wire 无标量槽位 ⇒ ``None``。"""
+        return None
+
+    @property
+    def stress_projector_count(self) -> int:
+        """单物种投影子数 ``Σ_l channel_l·(2l+1)``（由 ``allocate_forces`` 入参推得）。"""
+        return int(self._stress_projectors)
+
+    @property
+    def stress_radial_size(self) -> int:
+        """单物种径向网格点数 nmesh（由 ``allocate_forces`` 的 ``radial_sizes`` 推得）。"""
+        return int(self._stress_radial)
 
 
 class ObjectAccessors:

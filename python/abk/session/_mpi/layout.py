@@ -219,6 +219,71 @@ class Layout:
             for rank in range(self.nrank)
         ]
 
+    # ---- density 倒空间（带尾随宽度：应力 staging 的 (ng, 3) 表） -------------------
+    def merge_density_rows(
+        self, segments: Sequence[NDArray[np.generic]], width: int
+    ) -> NDArray[np.generic]:
+        """rank 序密度行段（行主序，尾随维 ``width``）→ 串行 ``(npt, width)``。"""
+        width = int(width)
+        self._check_lengths(segments, self.density_counts * width, "density 倒空间（行主序）")
+        concat = np.concatenate([np.asarray(segment).ravel() for segment in segments])
+        return concat.reshape(-1, width)[self.density_order]
+
+    def split_density_rows(
+        self, values: NDArray[np.generic], width: int
+    ) -> list[NDArray[np.generic]]:
+        """串行 ``(npt, width)`` → rank 序密度行段（行主序）。"""
+        width = int(width)
+        array = np.asarray(values).reshape(-1, width)
+        if array.shape[0] != self.npt:
+            raise ValueError(f"密度写入行数 {array.shape[0]} 与 npt {self.npt} 不符")
+        scattered = array[self.density_inverse]
+        bounds = np.concatenate([[0], np.cumsum(self.density_counts)])
+        return [
+            scattered[bounds[rank]: bounds[rank + 1]].ravel() for rank in range(self.nrank)
+        ]
+
+    # ---- 块分段（Ewald 表：容量驻留、只填前缀） --------------------------------------
+    def block_counts(self, total: int) -> NDArray[np.int64]:
+        """全局行数 → 逐 rank 行数（``total·r/nrank`` 块切分，与 C++ ``block_bounds`` 同式）。"""
+        edges = np.arange(self.nrank + 1, dtype=np.int64) * int(total) // self.nrank
+        return np.diff(edges)
+
+    def merge_blocks(
+        self, segments: Sequence[NDArray[np.generic]], rows: int, width: int
+    ) -> NDArray[np.generic]:
+        """rank 序**块前缀**段 → 串行 ``(rows, width)`` 全局表（块序即全局行序）。"""
+        width = int(width)
+        total = int(rows)
+        if len(segments) != self.nrank:
+            raise ValueError(f"块分段场段数 {len(segments)} 与 n_ranks {self.nrank} 不符")
+        dtype = np.asarray(segments[0]).dtype if len(segments) else np.float64
+        if total <= 0:  # 未填 staging 前视图为空（等价 threads 的"前缀 0 行有效"）
+            return np.zeros(0 if width == 1 else (0, width), dtype=dtype)
+        counts = self.block_counts(total)
+        pieces = []
+        for rank, segment in enumerate(segments):
+            array = np.asarray(segment).reshape(-1, width)
+            if array.shape[0] < int(counts[rank]):
+                raise ValueError(
+                    f"块分段场第 {rank} 段行数 {array.shape[0]} 小于本 rank 的块长 "
+                    f"{int(counts[rank])}"
+                )
+            pieces.append(array[: int(counts[rank])])
+        return np.concatenate(pieces, axis=0)
+
+    def split_blocks(
+        self, values: NDArray[np.generic], width: int
+    ) -> list[NDArray[np.generic]]:
+        """串行 ``(rows, width)`` → rank 序块前缀段（尾部容量由 server 保持原内容）。"""
+        width = int(width)
+        array = np.asarray(values).reshape(-1, width)
+        counts = self.block_counts(array.shape[0])
+        bounds = np.concatenate([[0], np.cumsum(counts)])
+        return [
+            array[bounds[rank]: bounds[rank + 1]].ravel() for rank in range(self.nrank)
+        ]
+
     # ---- wave 球内 -----------------------------------------------------------------
     def merge_wave_rows(
         self, ik: int, segments: Sequence[NDArray[np.generic]], width: int

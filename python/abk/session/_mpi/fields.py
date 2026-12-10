@@ -9,9 +9,10 @@ numpy 数组与写点，公式零改（F-SEAM）。
 1. :data:`FIELDS` —— 26 项场表的客户端镜像（dtype / 归并口径 / wire 索引槽语义），与
    ``server/field_io.cpp`` 的 ``field_dtype`` / ``field_index_kind`` 逐项对应。
 2. :func:`fetch_segments` / :func:`push_segments` —— 纯 wire 收发（逐 rank ragged 段）。
-3. :func:`merge` / :func:`split` —— 四个归并口径：实空间 slab（拼接）、density 倒空间
-   （``g_index_glb`` 升序）、wave 球内（逐 k ``g_index_glb`` 升序，带主序或行主序）、replicated
-   （P 份逐位相同的副本取第一份）。
+3. :func:`merge` / :func:`split` —— 五个归并口径：实空间 slab（拼接）、density 倒空间
+   （``g_index_glb`` 升序；带尾随宽度时按行归并）、wave 球内（逐 k ``g_index_glb`` 升序，
+   带主序或行主序）、replicated（P 份逐位相同的副本取第一份）、blocks（应力 Ewald 表：块序 =
+   全局行序，本 rank 只填前缀）。
 
 **dtype 与段长校验**：段 dtype 不符属协议不符；段长与客户端复算不符则**立即 ValueError**
 （M3b 卡 R2 交叉校验的执行点：布局桥与 server 驻留段漂移绝不静默按错误行序归并）。
@@ -40,6 +41,9 @@ SLAB = "slab"
 DENSITY = "density"
 WAVE = "wave"
 REPLICATED = "replicated"
+#: 块分段（应力 Ewald 六表）：驻留缓冲按容量定价，本 rank 只填**前缀**（块序 = 全局行序），
+#: 故段长可短于驻留容量（server 侧前缀 memcpy）；归并时按上次下发的全局行数截取各段前缀。
+BLOCKS = "blocks"
 
 #: wire 索引槽语义（``ik`` 槽：非 per-k 场 = -1，物种索引场 = 物种序号）。
 NONE = "none"
@@ -90,6 +94,25 @@ FIELDS: dict[str, FieldSpec] = {
     "grid_weights": FieldSpec(ops.FIELD_GRID_WEIGHTS, REPLICATED, np.float64, SPECIES),
     "vloc_form_factor": FieldSpec(ops.FIELD_VLOC_FORM_FACTOR, DENSITY, np.complex128, SPECIES),
     "core_form_factor": FieldSpec(ops.FIELD_CORE_FORM_FACTOR, DENSITY, np.complex128, SPECIES),
+    # ---- 应力 staging（T3c-4b 的 12 张表；单物种 ⇒ 无索引槽）--------------------------
+    "stress_g_cart": FieldSpec(ops.FIELD_STRESS_G_CART, DENSITY, np.float64),
+    "stress_g_squared": FieldSpec(ops.FIELD_STRESS_G_SQUARED, DENSITY, np.float64),
+    "stress_structure_factor": FieldSpec(
+        ops.FIELD_STRESS_STRUCTURE_FACTOR, DENSITY, np.complex128
+    ),
+    "stress_vxc_g": FieldSpec(ops.FIELD_STRESS_VXC_G, DENSITY, np.complex128),
+    "stress_ewald_g_cart": FieldSpec(ops.FIELD_STRESS_EWG_CART, BLOCKS, np.float64),
+    "stress_ewald_g_squared": FieldSpec(ops.FIELD_STRESS_EWG_SQUARED, BLOCKS, np.float64),
+    "stress_ewald_structure_factor": FieldSpec(
+        ops.FIELD_STRESS_EWG_SFAC, BLOCKS, np.complex128
+    ),
+    "stress_pair_vectors": FieldSpec(ops.FIELD_STRESS_PAIR_VECTORS, BLOCKS, np.float64),
+    "stress_pair_distances": FieldSpec(ops.FIELD_STRESS_PAIR_DISTANCES, BLOCKS, np.float64),
+    "stress_pair_charge_products": FieldSpec(
+        ops.FIELD_STRESS_PAIR_QPROD, BLOCKS, np.float64
+    ),
+    "stress_local_radial": FieldSpec(ops.FIELD_STRESS_LOCAL_RADIAL, REPLICATED, np.float64),
+    "stress_core_radial": FieldSpec(ops.FIELD_STRESS_CORE_RADIAL, REPLICATED, np.float64),
 }
 
 
@@ -160,7 +183,15 @@ def merge(
         # 数组，`_staging` 以 ``.size`` 判分支）⇒ 空场不走行序置换。
         if all(int(np.asarray(segment).size) == 0 for segment in segments):
             return np.zeros(0, dtype=spec.dtype)
+        if int(width) > 1:
+            return layout.merge_density_rows(segments, int(width))
         return layout.merge_density(segments)
+    if spec.kind == BLOCKS:
+        # 块分段场的**标量**表（``|G|²``/``S_Z``/pair 距离/电荷积）访问器不传 width ⇒ 按 1 归并；
+        # 三元组表（``G``/pair 矢量）显式传 3。矩阵形状由 width 决定，缺省 0 不能 reshape。
+        block_width = max(int(width), 1)
+        merged = layout.merge_blocks(segments, int(rows), block_width)
+        return merged.reshape(-1) if block_width == 1 else merged
     if spec.kind == REPLICATED:
         lengths = {int(np.asarray(segment).size) for segment in segments}
         if len(lengths) != 1:
@@ -197,7 +228,12 @@ def split(
         # 空场（presence=0 物种的 core_form_factor）逐 rank 全空，与 :func:`merge` 对称。
         if array.size == 0:
             return [np.zeros(0, dtype=spec.dtype) for _ in range(layout.nrank)]
+        if int(width) > 1:
+            return layout.split_density_rows(array, int(width))
         return layout.split_density(array)
+    if spec.kind == BLOCKS:
+        # 与 :func:`merge` 对称：标量表按宽度 1 切块（缺省 width=0 只表示"一维标量表"）。
+        return layout.split_blocks(array, max(int(width), 1))
     if spec.kind == REPLICATED:
         flat = np.ascontiguousarray(array.reshape(-1))
         return [flat.copy() for _ in range(layout.nrank)]

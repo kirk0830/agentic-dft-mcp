@@ -917,3 +917,230 @@ class Session:
     def push_charges(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
         """写 ``charges()``（``(natom,)`` float64 **无量纲**的逐原子价电荷 ``Z_κ``），返回写入的数组。"""
         return self._impl.push_charges(values)
+
+    # ---- 应力 E-staging（T3c-4b 绑定 + 16c-4c 三轨同形公开面）-------------------------
+    def allocate_stress(self, alpha: float) -> None:
+        """分配应力的 E-staging 组（**纯内存，无数值**）：12 张表 + 17 条 scratch + Ewald 表容量。
+
+        物理：``alpha`` 是 Ewald 分裂参数（Bohr⁻²，与能量侧**同一值**；参考胞选定后视为常数，故
+        pair 列表容量与反空间阻尼共用它）。分配内容 = 密度球内 ``G``/``|G|²``/``S(G)``、纯
+        ``v_xc(G)``、UPF 的 ``V_loc(r)`` 与 ``ρ_c(r)``、Ewald 的 G 球与 pair 列表（三表各一对）。
+        范围：``nspin=1`` / LDA（``lda_pz``）/ NCPP **单物种**（``stress.h`` 假设；多物种会在服务
+        端被拒）。
+
+        前置：``setup`` + ``allocate_eigensolve`` + ``allocate_kb`` + ``allocate_forces``（应力与力
+        共享同一份 UPF 表/positions/charges，只在最后一层微分分叉）。就绪位 ``stress_ready`` 置真。
+        C++ 侧方法名仍是 ``prepare_stress``。
+        """
+        self._impl.allocate_stress(float(alpha))
+
+    def stress_kinetic(
+        self, ik: int, occupation: NDArray[np.float64]
+    ) -> tuple[object, NDArray[np.float64]]:
+        """① 动能项的**单 k** 分量，返回 ``(status, stress_6)``：``stress_6`` 长 6（Voigt 序
+        ``xx,yy,zz,yz,xz,xy``，**Hartree/Bohr³**，拉伸为正）。
+
+        物理：``σ^kin_ij = −(1/Ω)Σ_n f_nk Σ_G |c_nk(G)|²·q_i q_j``（``q = G+k``，无 ``δ`` 项）。
+        ``occupation`` = ``f_nk``（**未乘 k 权重**：k 权重与跨 k 求和留调用方，禁内核编排）。
+        前置：staging 已填（``init_stress_staging``）。非 OK 时 ``stress_6`` 不可信（mpi 轨给全 0
+        占位）。
+        """
+        return self._impl.stress_kinetic(int(ik), occupation)
+
+    def stress_nonlocal(
+        self,
+        ik: int,
+        occupation: NDArray[np.float64],
+        angular_by_species: Sequence[NDArray[np.int32]],
+        kb_overlap: NDArray[np.complex128],
+    ) -> tuple[object, NDArray[np.float64]]:
+        """⑤ KB 非局域项的**单 k** 分量，返回 ``(status, stress_6)``。
+
+        物理：投影子径向导数通量 ``σ^nl_ij = −(1/Ω)Σ_n f_nk Σ_{ab} becp*_na·D_ab·becp_nb·(∂…``；
+        ``kb_overlap`` = ``becp = c†P`` ``(nb_occ, kb_rank)`` 是**调用方给的全局量**（Python 由驻留
+        ``wfc(ik)`` 与 ``kb_p(ik)`` 收缩，核不重算）。``angular_by_species`` 单元素 = 单物种（每投影
+        子的 ``l``，KB 列序约定）。
+        """
+        return self._impl.stress_nonlocal(int(ik), occupation, angular_by_species, kb_overlap)
+
+    def stress_hartree(self, hartree_energy: float) -> tuple[object, NDArray[np.float64]]:
+        """② Hartree 项（**全局**），返回 ``(status, stress_6)``。
+
+        物理：``σ^har_ij = −δ_ij·E_H/Ω + 4π Σ_{G≠0}|ρ(G)|²G_iG_j/G⁴``；``hartree_energy`` = ``E_H``
+        （Hartree，与驻留 ``rho_g()`` 同一 G 集合算得）。
+        """
+        return self._impl.stress_hartree(float(hartree_energy))
+
+    def stress_xc(
+        self, exchange_correlation_energy: float
+    ) -> tuple[object, NDArray[np.float64]]:
+        """③ XC(LDA-PZ) 项（**全局**），返回 ``(status, stress_6)``。纯对角。
+
+        物理：``σ^xc_ij = +δ_ij·(E_xc − ∫v_xc ρ_val)/Ω``；读驻留 ``vxc_grid()``/``rho_grid()``。
+        """
+        return self._impl.stress_xc(float(exchange_correlation_energy))
+
+    def stress_local(self, local_energy: float) -> tuple[object, NDArray[np.float64]]:
+        """④ 局域赝势项（**全局**），返回 ``(status, stress_6)``。
+
+        物理：``σ^loc_ij = −δ_ij·E_loc/Ω − 2Σ_G (dṽ/dG²)Re[ρ*S]G_iG_j``；读 staging 的 ``V_loc(r)``。
+        """
+        return self._impl.stress_local(float(local_energy))
+
+    def stress_nlcc(self, nlcc_energy: float) -> tuple[object, NDArray[np.float64]]:
+        """⑦ NLCC 芯密度项（**全局，实验性**），返回 ``(status, stress_6)``。
+
+        物理：``σ^cc_ij = −δ_ij·E_cc/Ω + Σ_{G≠0}(dρ_c/dG) 通量``；读 staging 的纯 ``v_xc(G)`` 与
+        ``ρ_c(r)``（**不是** potential 组组装后的总 ``V(G)``）。
+        """
+        return self._impl.stress_nlcc(float(nlcc_energy))
+
+    def stress_ewald(
+        self,
+        ewald_reciprocal_energy: float,
+        total_charge: float,
+        g_count: int,
+        pair_count: int,
+    ) -> tuple[object, NDArray[np.float64]]:
+        """⑥ Ewald（离子-离子）项（**全局**），返回 ``(status, stress_6)``。
+
+        物理：倒空间阻尼和 + 实空间 pair 和的应变导数；``ewald_reciprocal_energy`` = ``E_rec``（Ewald
+        总能的倒空间那一半），``total_charge`` = ``ΣZ``。``g_count``/``pair_count`` 是 staging 表的
+        **全局**条目数（MPI 轨由服务端按块切分推出本 rank 条目数）。G 球与 pair 列表必须**分布**
+        在各 rank（复制会按 P 倍重复计数）。
+        """
+        return self._impl.stress_ewald(
+            float(ewald_reciprocal_energy), float(total_charge), int(g_count), int(pair_count)
+        )
+
+    @property
+    def stress_ready(self) -> bool:
+        """应力 staging 是否已 ``allocate_stress``（对应 C++ ``prepare_stress`` 的就绪位）。"""
+        return self._impl.stress_ready
+
+    @property
+    def stress_alpha(self) -> float:
+        """``allocate_stress`` 的 Ewald 分裂参数 ``alpha``（Bohr⁻²）。"""
+        return self._impl.stress_alpha
+
+    @property
+    def stress_ewald_g_capacity(self) -> int | None:
+        """Ewald G 球表容量上界（行数）；``None`` = 「无上界」（该 backend 的表按 push 增长）。"""
+        return self._impl.stress_ewald_g_capacity
+
+    @property
+    def stress_ewald_pair_capacity(self) -> int | None:
+        """Ewald pair 表容量上界（条目数）；``None`` = 「无上界」（同上）。"""
+        return self._impl.stress_ewald_pair_capacity
+
+    @property
+    def stress_projector_count(self) -> int:
+        """单物种投影子数 ``nproj``（KB 列秩的构成量）。"""
+        return self._impl.stress_projector_count
+
+    @property
+    def stress_radial_size(self) -> int:
+        """单物种赝势径向网格点数 ``nmesh``（径向表长度）。"""
+        return self._impl.stress_radial_size
+
+    def stress_g_cart(self) -> NDArray[np.float64]:
+        """密度球内 ``G`` ``(ng_density, 3)``（Bohr⁻¹；行序 = 核的求和序），Python 填。"""
+        return self._impl.stress_g_cart()
+
+    def stress_g_squared(self) -> NDArray[np.float64]:
+        """``|G|²`` ``(ng_density,)``（Bohr⁻²，与 ``stress_g_cart`` 同序），Python 填。"""
+        return self._impl.stress_g_squared()
+
+    def stress_structure_factor(self) -> NDArray[np.complex128]:
+        """单位权重结构因子 ``S(G)`` ``(ng_density,)``，Python 填。"""
+        return self._impl.stress_structure_factor()
+
+    def stress_vxc_g(self) -> NDArray[np.complex128]:
+        """**纯** ``v_xc(G)`` ``(ng_density,)``（NLCC 项自变量；不是组装后的总 ``V(G)``），Python 填。"""
+        return self._impl.stress_vxc_g()
+
+    def stress_ewald_g_cart(self) -> NDArray[np.float64]:
+        """Ewald G 球 ``(g_count, 3)``（Bohr⁻¹；前 ``g_count`` 行有效），Python 填。"""
+        return self._impl.stress_ewald_g_cart()
+
+    def stress_ewald_g_squared(self) -> NDArray[np.float64]:
+        """Ewald G 球的 ``|G|²`` ``(g_count,)``，Python 填。"""
+        return self._impl.stress_ewald_g_squared()
+
+    def stress_ewald_structure_factor(self) -> NDArray[np.complex128]:
+        """Ewald 电荷权重结构因子 ``S_Z(G)`` ``(g_count,)``，Python 填。"""
+        return self._impl.stress_ewald_structure_factor()
+
+    def stress_pair_vectors(self) -> NDArray[np.float64]:
+        """Ewald pair 矢量 ``R+τ_a−τ_b`` ``(pair_count, 3)``（Bohr），Python 填。"""
+        return self._impl.stress_pair_vectors()
+
+    def stress_pair_distances(self) -> NDArray[np.float64]:
+        """Ewald pair 距离 ``r`` ``(pair_count,)``（Bohr，已排除 ``r → 0``），Python 填。"""
+        return self._impl.stress_pair_distances()
+
+    def stress_pair_charge_products(self) -> NDArray[np.float64]:
+        """Ewald pair 电荷积 ``Z_a·Z_b`` ``(pair_count,)``（无量纲），Python 填。"""
+        return self._impl.stress_pair_charge_products()
+
+    def stress_local_radial(self) -> NDArray[np.float64]:
+        """单物种 ``V_loc(r)`` ``(nmesh,)``（Hartree，UPF ``local`` 原样），Python 填。"""
+        return self._impl.stress_local_radial()
+
+    def stress_core_radial(self) -> NDArray[np.float64]:
+        """单物种 NLCC **体**密度 ``ρ_c(r)`` ``(nmesh,)``（Bohr⁻³，UPF ``nlcc``），Python 填。"""
+        return self._impl.stress_core_radial()
+
+    def push_stress_g_cart(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
+        """写 ``stress_g_cart()``（``(ng_density, 3)`` Bohr⁻¹），返回写入的数组。"""
+        return self._impl.push_stress_g_cart(values)
+
+    def push_stress_g_squared(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
+        """写 ``stress_g_squared()``（``(ng_density,)`` Bohr⁻²），返回写入的数组。"""
+        return self._impl.push_stress_g_squared(values)
+
+    def push_stress_structure_factor(
+        self, values: NDArray[np.complex128]
+    ) -> NDArray[np.complex128]:
+        """写 ``stress_structure_factor()``（``(ng_density,)`` 无量纲 ``S(G)``），返回写入的数组。"""
+        return self._impl.push_stress_structure_factor(values)
+
+    def push_stress_vxc_g(self, values: NDArray[np.complex128]) -> NDArray[np.complex128]:
+        """写 ``stress_vxc_g()``（``(ng_density,)`` Hartree 的纯 ``v_xc(G)``），返回写入的数组。"""
+        return self._impl.push_stress_vxc_g(values)
+
+    def push_stress_ewald_g_cart(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
+        """写 ``stress_ewald_g_cart()`` 的前 ``len(values)`` 行（Ewald G 球），返回写入的数组。"""
+        return self._impl.push_stress_ewald_g_cart(values)
+
+    def push_stress_ewald_g_squared(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
+        """写 ``stress_ewald_g_squared()`` 的前 ``len(values)`` 行，返回写入的数组。"""
+        return self._impl.push_stress_ewald_g_squared(values)
+
+    def push_stress_ewald_structure_factor(
+        self, values: NDArray[np.complex128]
+    ) -> NDArray[np.complex128]:
+        """写 ``stress_ewald_structure_factor()`` 的前 ``len(values)`` 行（``S_Z(G)``）。"""
+        return self._impl.push_stress_ewald_structure_factor(values)
+
+    def push_stress_pair_vectors(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
+        """写 ``stress_pair_vectors()`` 的前 ``len(values)`` 行（pair 矢量），返回写入的数组。"""
+        return self._impl.push_stress_pair_vectors(values)
+
+    def push_stress_pair_distances(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
+        """写 ``stress_pair_distances()`` 的前 ``len(values)`` 条（pair 距离），返回写入的数组。"""
+        return self._impl.push_stress_pair_distances(values)
+
+    def push_stress_pair_charge_products(
+        self, values: NDArray[np.float64]
+    ) -> NDArray[np.float64]:
+        """写 ``stress_pair_charge_products()`` 的前 ``len(values)`` 条（``Z_a·Z_b``）。"""
+        return self._impl.push_stress_pair_charge_products(values)
+
+    def push_stress_local_radial(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
+        """写 ``stress_local_radial()``（``(nmesh,)`` Hartree 的 ``V_loc(r)``），返回写入的数组。"""
+        return self._impl.push_stress_local_radial(values)
+
+    def push_stress_core_radial(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
+        """写 ``stress_core_radial()``（``(nmesh,)`` Bohr⁻³ 的 ``ρ_c(r)``），返回写入的数组。"""
+        return self._impl.push_stress_core_radial(values)
