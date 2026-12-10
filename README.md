@@ -1,5 +1,7 @@
 # agentic-dft-mcp（`adm`，v0.1.0）
 
+> Bringing intelligence into DFT engine.
+
 **中文 | [English](docs/README.en.md)**
 
 我们都在想，AI-coding 时代的到来，对计算化学与凝聚态物理领域的工具开发，究竟意味着什么。
@@ -10,7 +12,7 @@
 coding 相关的意义？带着这样的疑问，我们一次又一次地追问：未来到底要到什么地方去。
 
 但大浪淘沙，fftw、blas、scalapack 这些数学库，没有人会觉得它们在 AI 时代失去了价值——它们只是
-换了一种样子继续存在：成为更上一层的东西脚下的地面。这也正是 AI／智能体与 skill／harness 之间的
+换了一种样子继续存在：成为更上一层的事物脚下的地面。这也正是 AI／智能体与 skill／harness 之间的
 关系给我们的启发：两者在发展上相互辅助，又相互竞争；越来越强的 AI，催生出抽象层级越来越高的
 skill 与 harness，而更高层的抽象又反过来喂养更强的 AI。这种持续共同进化的形态，说不定就是未来
 真正有意义的存在形态中的一种。
@@ -27,7 +29,7 @@ coding 能力，让 DFT 这台机器拥有更智能的调度。agentic-dft-mcp �
 
 `adm` 是 **a**gentic-**d**ft-**m**cp 的三个首字母；它读起来又像 **Adam——第一个人类**。
 
-这个双关不是装饰。agentic DFT 是让 DFT 的**运行过程本身**真正 intelligent 的第一次尝试：
+这个双关不是毫无意义的装饰。agentic DFT 是让 DFT 的**运行过程本身**真正 intelligent 的第一次尝试：
 不是给既有的 DFT 软件加一层 AI 外壳（外壳里仍是那个写死的循环），而是让智能体成为 DFT 引擎本身
 （**agent-as-dft-engine**）。「第一个人类」讲的是诞生叙事——从「程序即引擎」到「agent 即引擎」，
 DFT 的运行过程第一次有了一个真正懂物理的编排者。浪漫一点说：每一次 SCF 收敛，都可以是一次由
@@ -70,8 +72,7 @@ v0.1.0 的 server 只暴露**原语（primitive）**，不提供"一键跑完整
 决定。smearing、k 点采样、暖启动（`solve_warm` 的沿用判据）同理：路都在，怎么走由懂物理的那一方
 决定。
 
-这就是「无限可能」具体的样子：不是多一个开关，而是把调度的笔交给 agent。当然，v0.1.0 只给了这支
-笔和这张纸——纸上的每一幅画，都还在后面。
+这就是「无限可能」具体的样子。
 
 ## 3. 安装与配置
 
@@ -81,24 +82,24 @@ v0.1.0 的 server 只暴露**原语（primitive）**，不提供"一键跑完整
 
 | 环境 | Python | 用途 | 关键包 |
 |---|---|---|---|
-| `abk-gpu` | 3.12 | MCP server / e2e / GPU 轨 | `numpy`、`mcp`、`pydantic`、`msgpack`、`cupy` |
-| `abk-py` | 3.15 | 纯 Python 数值测试 | `numpy`、`msgpack` |
-| `abk-mpi` | — | MPI 轨运行环境 | `openmpi`、`msgpack` |
+| `adm-gpu` | 3.12 | MCP server / e2e / GPU 轨 | `numpy`、`mcp`、`pydantic`、`msgpack`、`cupy` |
+| `adm-py` | 3.15 | 纯 Python 数值测试 | `numpy`、`msgpack` |
+| `adm-mpi` | — | MPI 轨运行环境 | `openmpi`、`msgpack` |
 
 C++ 侧依赖（FFTW / OpenBLAS / LAPACK / OpenMPI / libxc / msgpack-cxx / GoogleTest）装在伪根
-`$HOME/soft/abk-deps/usr`（`ADM_DEPS_ROOT` 默认指向 `$HOME/soft/abk-deps`；目录名同样历史遗留）。
+`$HOME/soft/adm-deps/usr`（`ADM_DEPS_ROOT` 默认指向 `$HOME/soft/adm-deps`；目录名同样历史遗留）。
 Python 依赖只用国内镜像（TUNA `https://pypi.tuna.tsinghua.edu.cn/simple`）。
 
 ### 3.2 构建 C++ 绑定（先构建，再装包）
 
 ```bash
-cd /home/huangyike/deepmodeling/agentic-dft-mcp
-P=$HOME/soft/abk-deps/usr
+cd /home/huangyike/devel/agentic-dft-mcp
+P=$HOME/soft/adm-deps/usr
 export PATH=$P/bin:$PATH
 export LD_LIBRARY_PATH=$P/lib/x86_64-linux-gnu:$P/lib/x86_64-linux-gnu/openblas-pthread:$LD_LIBRARY_PATH
 export CMAKE_PREFIX_PATH=$P
-# pybind11 与 Python 解释器来自 abk-py 环境（或同等方式让 CMAKE 找到它们）
-export CONDA_PREFIX=$HOME/data/micromamba/envs/abk-py
+# pybind11 与 Python 解释器来自 adm-py 环境（或同等方式让 CMAKE 找到它们）
+export CONDA_PREFIX=$HOME/data/micromamba/envs/adm-py
 
 cmake -S . -B build-py -DADM_HAS_MPI=OFF -DADM_BUILD_PYTHON=ON -G Ninja
 cmake --build build-py          # 产物：python/adm/_core.cpython-<abi>-<platform>.so
@@ -110,13 +111,13 @@ cmake --build build-py          # 产物：python/adm/_core.cpython-<abi>-<platf
 ### 3.3 装包（editable，TUNA）
 
 ```bash
-~/data/micromamba/envs/abk-gpu/bin/python -m pip install \
+~/data/micromamba/envs/adm-gpu/bin/python -m pip install \
   -i https://pypi.tuna.tsinghua.edu.cn/simple -e '.[mcp,rpc]'
-# 得到控制台脚本：~/data/micromamba/envs/abk-gpu/bin/agentic-dft-mcp
+# 得到控制台脚本：~/data/micromamba/envs/adm-gpu/bin/agentic-dft-mcp
 ```
 
 `numpy` 是硬依赖（Python 编排 + numpy 参考核）；`mcp`/`pydantic` 走 `[mcp]` extra、`msgpack` 走
-`[rpc]` extra。本机 `abk-gpu` 已装好这些包，不带 extra 的 `-e .` 同样可用。
+`[rpc]` extra。本机 `adm-gpu` 已装好这些包，不带 extra 的 `-e .` 同样可用。
 
 ### 3.4 三种计算 backend
 
@@ -128,7 +129,7 @@ cmake --build build-py          # 产物：python/adm/_core.cpython-<abi>-<platf
   `mpirun -n P adm_compute_server`，Python 侧只发 RPC。先构建服务端：
 
   ```bash
-  P=$HOME/soft/abk-deps/usr
+  P=$HOME/soft/adm-deps/usr
   export PATH=$P/bin:$PATH
   export LD_LIBRARY_PATH=$P/lib/x86_64-linux-gnu:$P/lib/x86_64-linux-gnu/openblas-pthread:$LD_LIBRARY_PATH
   export OPAL_PREFIX=$P
@@ -142,7 +143,7 @@ cmake --build build-py          # 产物：python/adm/_core.cpython-<abi>-<platf
 - **gpu（cupy 驻留，cuSOLVER 走 pip 安装的 CUDA 轮子）**：
 
   ```bash
-  NV=~/data/micromamba/envs/abk-gpu/lib/python3.12/site-packages/nvidia
+  NV=~/data/micromamba/envs/adm-gpu/lib/python3.12/site-packages/nvidia
   export CUDA_PATH=~/data/cuda12-pyroot
   export LD_LIBRARY_PATH=$NV/cusolver/lib:$NV/cusparse/lib:$NV/curand/lib:$NV/cublas/lib:$CUDA_PATH/lib64:$LD_LIBRARY_PATH
   ```
@@ -160,7 +161,7 @@ MCP 客户端里只需要一条 `command`（stdio，无端口、client 零 MPI�
 {
   "mcpServers": {
     "adm-scf": {
-      "command": "/home/huangyike/data/micromamba/envs/abk-gpu/bin/agentic-dft-mcp",
+      "command": "/home/huangyike/data/micromamba/envs/adm-gpu/bin/agentic-dft-mcp",
       "args": []
     }
   }
@@ -170,9 +171,9 @@ MCP 客户端里只需要一条 `command`（stdio，无端口、client 零 MPI�
 不装包也可以直接跑源码树（等价入口）：
 
 ```bash
-cd /home/huangyike/deepmodeling/agentic-dft-mcp
-PYTHONPATH=python ~/data/micromamba/envs/abk-gpu/bin/python -m adm.mcp          # 缺省 stdio
-PYTHONPATH=python ~/data/micromamba/envs/abk-gpu/bin/python -m adm.mcp stdio    # 显式 transport
+cd /home/huangyike/devel/agentic-dft-mcp
+PYTHONPATH=python ~/data/micromamba/envs/adm-gpu/bin/python -m adm.mcp          # 缺省 stdio
+PYTHONPATH=python ~/data/micromamba/envs/adm-gpu/bin/python -m adm.mcp stdio    # 显式 transport
 ```
 
 agent 侧怎么编排（tool 名映射、逐轮序列、affordances 用法、句柄何时必须重取）见
@@ -195,15 +196,12 @@ agent 侧怎么编排（tool 名映射、逐轮序列、affordances 用法、句
 `symmetrize`（后置）、21 个标量属性（并入 `session_status`）。tool description 由原语 docstring +
 可供性理由**生成**（单一来源）。
 
-## 4. 这是早期版本：v0.1.0
-
-v0.1.0 是故事的**第一章**，不是全书的目录。诚实地讲清楚它的边界：
+## 4. 这是早期版本
 
 **已覆盖**（PW-KS-DFT 的 SCF 闭环）：`nspin=1` 闭壳层 / LDA-PZ / 模守恒赝势（NCPP，含 NLCC 的 XC
-输入）/ 无对称约化；单位一律 Bohr 与 Hartree（能量 Hartree、力 Hartree/Bohr、应力 Hartree/Bohr³）；
-解析应力为**单物种**假设，容差 1e-3 Hartree/Bohr³（硬截断 G 球壳层跳变所致，erf 平滑截断留待后续）。
+输入）/ 无对称约化；单位一律 Bohr 与 Hartree（能量 Hartree、力 Hartree/Bohr、应力 Hartree/Bohr³）。
 
-**v0.1.0 发布门实测**（2026-12-10，`abk-gpu` + `abk-py`）：
+**v0.1.0 发布门实测**（2026-12-10，`adm-gpu` + `adm-py`）：
 
 | 门 | 结果 |
 |---|---|
@@ -213,18 +211,16 @@ v0.1.0 是故事的**第一章**，不是全书的目录。诚实地讲清楚它
 | `calc_stress` 经 MCP 对 FD harness | 对角分量与全 SCF 能量应变导数差 ~4e-9 Hartree/Bohr³（容差 1e-3） |
 | `pip install -e .` + 入口 stdio 握手 | `tools/list` 45 个名字与注册表逐字相同，`server_info = adm-scf/0.1.0` |
 
-**之后的版本会来的**：代码结构整理（本仓库仍在从零重写的早期阶段，接口先于实现收口）、高性能工程
+**之后的版本**：代码结构整理（本仓库仍在从零重写的早期阶段，接口先于实现收口）、高性能工程
 （GPU k 点 stream 并行、profiling 驱动的优化、worker 硬崩溃语义）、erf 平滑截断、对称化
-（`symmetrize_rho_g`）、多物种／自旋／GGA 的应力覆盖。其中"把多步合成一个内核"（fusion）是**永久
-反目标**：原语必须保持可被 agent 看见与编排。
+（`symmetrize_rho_g`）、多物种／自旋／GGA 的应力覆盖。
 
 完整的 follow-up 清单与进度以 [`docs/dashboard.json`](docs/dashboard.json) 与
 [`CHANGELOG.md`](CHANGELOG.md) 为准；本文只承诺已经跑通的东西。
 
 ## 5. 致谢
 
-**adm v0.1.0 完全由 Qoder 开源支持项目支持完成。** 从第一行 kernel 到 45 个原语的 MCP 接线，
-从三 backend 的跑通到发布门的一遍遍复证，这条路是在它的支持下走完的。
+adm v0.1.0 完全由 Qoder 开源支持项目支持完成。
 
 ## 6. 文档地图
 

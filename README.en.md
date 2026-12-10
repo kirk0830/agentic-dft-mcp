@@ -1,5 +1,7 @@
 # agentic-dft-mcp (`adm`, v0.1.0)
 
+> Bringing intelligence into DFT engine.
+
 [中文](../README.md) | **English**
 
 We have all been wondering: what does the arrival of the AI-coding era mean for tool development
@@ -15,7 +17,7 @@ is the future headed?
 
 But the waves wash away the sand, and the gold remains. Nobody feels that mathematical libraries —
 fftw, blas, scalapack — have lost their value in the AI era; they simply continue to exist in a
-different form: as the ground beneath the feet of something one level higher. This is precisely the
+different form: as the ground beneath the feet of things one level higher. This is precisely the
 inspiration we drew from the relationship between AI/agents and skills/harnesses: the two assist and
 compete with each other as they evolve; ever stronger AI gives birth to skills and harnesses at ever
 higher levels of abstraction, and those higher abstractions in turn feed back into stronger AI. This
@@ -38,7 +40,7 @@ agentic-dft-mcp project.
 `adm` is the three initials of **a**gentic-**d**ft-**m**cp; it also reads like **Adam — the first
 human**.
 
-The pun is not decoration. Agentic DFT is the first attempt to make the **running process of DFT
+The pun is not meaningless decoration. Agentic DFT is the first attempt to make the **running process of DFT
 itself** truly intelligent: not wrapping an existing DFT code in an AI shell (with the same
 hard-coded loop inside), but letting the agent become the DFT engine itself
 (**agent-as-dft-engine**). "The first human" is a birth narrative — from "the program is the engine"
@@ -91,9 +93,7 @@ compose more elaborate strategies — or go back, re-fetch the density view, and
 k-point sampling, warm starts (the reuse criterion of `solve_warm`) work the same way: all the roads
 are there; which one to walk is decided by the party that understands the physics.
 
-This is what "infinite possibilities" looks like in concrete form: not one more switch, but handing
-the pen of orchestration to the agent. Of course, v0.1.0 only provides the pen and the paper — every
-picture on that paper is still to come.
+This is what "infinite possibilities" looks like in concrete form.
 
 ## 3. Installation and configuration
 
@@ -103,25 +103,25 @@ The existing local layout (environment names are historical legacy; the package 
 
 | Environment | Python | Purpose | Key packages |
 |---|---|---|---|
-| `abk-gpu` | 3.12 | MCP server / e2e / GPU track | `numpy`, `mcp`, `pydantic`, `msgpack`, `cupy` |
-| `abk-py` | 3.15 | Pure-Python numerical tests | `numpy`, `msgpack` |
-| `abk-mpi` | — | MPI track runtime | `openmpi`, `msgpack` |
+| `adm-gpu` | 3.12 | MCP server / e2e / GPU track | `numpy`, `mcp`, `pydantic`, `msgpack`, `cupy` |
+| `adm-py` | 3.15 | Pure-Python numerical tests | `numpy`, `msgpack` |
+| `adm-mpi` | — | MPI track runtime | `openmpi`, `msgpack` |
 
 C++ dependencies (FFTW / OpenBLAS / LAPACK / OpenMPI / libxc / msgpack-cxx / GoogleTest) are installed
-under the pseudo-root `$HOME/soft/abk-deps/usr` (`ADM_DEPS_ROOT` defaults to `$HOME/soft/abk-deps`;
+under the pseudo-root `$HOME/soft/adm-deps/usr` (`ADM_DEPS_ROOT` defaults to `$HOME/soft/adm-deps`;
 the directory name is likewise historical legacy). Python dependencies use domestic mirrors only
 (TUNA `https://pypi.tuna.tsinghua.edu.cn/simple`).
 
 ### 3.2 Build the C++ bindings (build first, then install the package)
 
 ```bash
-cd /home/huangyike/deepmodeling/agentic-dft-mcp
-P=$HOME/soft/abk-deps/usr
+cd /home/huangyike/devel/agentic-dft-mcp
+P=$HOME/soft/adm-deps/usr
 export PATH=$P/bin:$PATH
 export LD_LIBRARY_PATH=$P/lib/x86_64-linux-gnu:$P/lib/x86_64-linux-gnu/openblas-pthread:$LD_LIBRARY_PATH
 export CMAKE_PREFIX_PATH=$P
-# pybind11 and the Python interpreter come from the abk-py environment (or equivalent)
-export CONDA_PREFIX=$HOME/data/micromamba/envs/abk-py
+# pybind11 and the Python interpreter come from the adm-py environment (or equivalent)
+export CONDA_PREFIX=$HOME/data/micromamba/envs/adm-py
 
 cmake -S . -B build-py -DADM_HAS_MPI=OFF -DADM_BUILD_PYTHON=ON -G Ninja
 cmake --build build-py          # artifact: python/adm/_core.cpython-<abi>-<platform>.so
@@ -134,13 +134,13 @@ The extension is an **optional acceleration surface**: without it, the pure-Pyth
 ### 3.3 Install the package (editable, TUNA)
 
 ```bash
-~/data/micromamba/envs/abk-gpu/bin/python -m pip install \
+~/data/micromamba/envs/adm-gpu/bin/python -m pip install \
   -i https://pypi.tuna.tsinghua.edu.cn/simple -e '.[mcp,rpc]'
-# yields the console script: ~/data/micromamba/envs/abk-gpu/bin/agentic-dft-mcp
+# yields the console script: ~/data/micromamba/envs/adm-gpu/bin/agentic-dft-mcp
 ```
 
 `numpy` is a hard dependency (Python orchestration + numpy reference kernels); `mcp`/`pydantic` come
-via the `[mcp]` extra and `msgpack` via the `[rpc]` extra. On this machine `abk-gpu` already has
+via the `[mcp]` extra and `msgpack` via the `[rpc]` extra. On this machine `adm-gpu` already has
 these packages, so a plain `-e .` without extras works as well.
 
 ### 3.4 Three compute backends
@@ -155,7 +155,7 @@ three tracks simultaneously** (no split into multiple servers).
   server first:
 
   ```bash
-  P=$HOME/soft/abk-deps/usr
+  P=$HOME/soft/adm-deps/usr
   export PATH=$P/bin:$PATH
   export LD_LIBRARY_PATH=$P/lib/x86_64-linux-gnu:$P/lib/x86_64-linux-gnu/openblas-pthread:$LD_LIBRARY_PATH
   export OPAL_PREFIX=$P
@@ -170,7 +170,7 @@ three tracks simultaneously** (no split into multiple servers).
 - **gpu (cupy residency; cuSOLVER via pip-installed CUDA wheels)**:
 
   ```bash
-  NV=~/data/micromamba/envs/abk-gpu/lib/python3.12/site-packages/nvidia
+  NV=~/data/micromamba/envs/adm-gpu/lib/python3.12/site-packages/nvidia
   export CUDA_PATH=~/data/cuda12-pyroot
   export LD_LIBRARY_PATH=$NV/cusolver/lib:$NV/cusparse/lib:$NV/curand/lib:$NV/cublas/lib:$CUDA_PATH/lib64:$LD_LIBRARY_PATH
   ```
@@ -190,7 +190,7 @@ The MCP client needs only a single `command` (stdio; no port, zero MPI on the cl
 {
   "mcpServers": {
     "adm-scf": {
-      "command": "/home/huangyike/data/micromamba/envs/abk-gpu/bin/agentic-dft-mcp",
+      "command": "/home/huangyike/data/micromamba/envs/adm-gpu/bin/agentic-dft-mcp",
       "args": []
     }
   }
@@ -200,9 +200,9 @@ The MCP client needs only a single `command` (stdio; no port, zero MPI on the cl
 Without installing the package, the source tree runs directly (equivalent entry):
 
 ```bash
-cd /home/huangyike/deepmodeling/agentic-dft-mcp
-PYTHONPATH=python ~/data/micromamba/envs/abk-gpu/bin/python -m adm.mcp          # default stdio
-PYTHONPATH=python ~/data/micromamba/envs/abk-gpu/bin/python -m adm.mcp stdio    # explicit transport
+cd /home/huangyike/devel/agentic-dft-mcp
+PYTHONPATH=python ~/data/micromamba/envs/adm-gpu/bin/python -m adm.mcp          # default stdio
+PYTHONPATH=python ~/data/micromamba/envs/adm-gpu/bin/python -m adm.mcp stdio    # explicit transport
 ```
 
 How the agent orchestrates (tool-name mapping, round-by-round sequences, affordance usage, when
@@ -226,18 +226,13 @@ Full inventory, naming, and adjudication basis: `design/mcp-metadata-schema.md` 
 internalized), `symmetrize` (deferred), the 21 scalar properties (merged into `session_status`).
 Tool descriptions are **generated** from primitive docstrings + affordance rationales (single source).
 
-## 4. This is an early version: v0.1.0
-
-v0.1.0 is the **first chapter** of the story, not the table of contents of the whole book. Let us be
-honest about its boundaries:
+## 4. This is an early version
 
 **Covered** (the SCF loop of PW-KS-DFT): `nspin=1` closed shell / LDA-PZ / norm-conserving
 pseudopotentials (NCPP, with NLCC as XC input) / no symmetry reduction; units are Bohr and Hartree
-throughout (energy Hartree, forces Hartree/Bohr, stress Hartree/Bohr³); analytic stress assumes a
-**single species**, tolerance 1e-3 Hartree/Bohr³ (due to shell jumps of the hard-cut G sphere; erf
-smooth cutoff is left for later).
+throughout (energy Hartree, forces Hartree/Bohr, stress Hartree/Bohr³).
 
-**v0.1.0 release-gate measurements** (2026-12-10, `abk-gpu` + `abk-py`):
+**v0.1.0 release-gate measurements** (2026-12-10, `adm-gpu` + `adm-py`):
 
 | Gate | Result |
 |---|---|
@@ -247,22 +242,18 @@ smooth cutoff is left for later).
 | `calc_stress` through MCP vs the FD harness | Diagonal components differ from the full-SCF energy-strain derivative by ~4e-9 Hartree/Bohr³ (tolerance 1e-3) |
 | `pip install -e .` + entry-point stdio handshake | `tools/list`: 45 names verbatim identical to the registry; `server_info = adm-scf/0.1.0` |
 
-**What later versions will bring**: code-structure consolidation (this repository is still in the
+**Later versions**: code-structure consolidation (this repository is still in the
 early stage of a from-scratch rewrite; interfaces settle before implementations), high-performance
 engineering (GPU k-point stream parallelism, profiling-driven optimization, worker hard-crash
 semantics), erf smooth cutoff, symmetrization (`symmetrize_rho_g`), and stress coverage for
-multi-species / spin / GGA. Among these, "fusing multiple steps into one kernel" (fusion) is a
-**permanent anti-goal**: primitives must remain visible to, and orchestrable by, the agent.
+multi-species / spin / GGA.
 
 The complete follow-up list and progress live in [`dashboard.json`](dashboard.json) and
 [`../CHANGELOG.md`](../CHANGELOG.md); this document promises only what has actually been run.
 
 ## 5. Acknowledgment
 
-**adm v0.1.0 was completed entirely with the support of the Qoder open-source support program.**
-From the first line of kernel to the MCP wiring of 45 primitives, from getting three backends
-running to the repeated re-verification of the release gates — this road was walked with its
-support.
+adm v0.1.0 was completed entirely with the support of the Qoder open-source support program.
 
 ## 6. Documentation map
 
