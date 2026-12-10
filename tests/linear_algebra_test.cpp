@@ -13,13 +13,13 @@
 #include <string>
 #include <vector>
 
-#include "abk/scf/linear_algebra.h"
+#include "adm/scf/linear_algebra.h"
 
 namespace {
 
 using Complex = std::complex<double>;
 
-//: 对 Python 参考 `abk.scf.linear_algebra.diagonalize` 的判据（任务卡硬门 ~1e-12）。
+//: 对 Python 参考 `adm.scf.linear_algebra.diagonalize` 的判据（任务卡硬门 ~1e-12）。
 //: 两条 PD 稳健路径（Python 的 S^{-1/2}+eigh vs 本内核的 LAPACK zhegv/Cholesky）的**本征值**差、
 //: 残差、S-正交归一、子空间投影器四个量的量级都是 `cond(S)·ε_machine·‖H‖`：良态 S（cond ≲ 1e2）
 //: 实测 ≲ 1e-14，病态 S（cond ~1e4、‖H‖ = 1）实测 ≲ 3.2e-13（最坏项是投影器）。故 1e-12 对全部
@@ -88,7 +88,7 @@ public:
 };
 
 // --- golden 数据（tools/gen_diagonalize_golden.py 生成，%.17g / 复数 re-im 对落盘）------------
-// 参考是 Python `abk.scf.linear_algebra.diagonalize`。H/S 一并落盘，因为 evecs 的相位跨实现
+// 参考是 Python `adm.scf.linear_algebra.diagonalize`。H/S 一并落盘，因为 evecs 的相位跨实现
 // 不可比（本内核走 LAPACK zhegv/zheev），只能用相位无关判据（残差 / S-正交归一 / 子空间投影器）。
 struct Golden {
     std::size_t dimension = 0;
@@ -100,7 +100,7 @@ struct Golden {
 };
 
 std::string golden_path(const std::string& name) {
-    return std::string(ABK_TEST_DATA_DIR) + "/diagonalize/" + name + ".txt";
+    return std::string(ADM_TEST_DATA_DIR) + "/diagonalize/" + name + ".txt";
 }
 
 bool load_golden(const std::string& path, Golden& golden) {
@@ -169,14 +169,14 @@ struct Workspace {
     std::vector<Complex> work;
     std::vector<double> real_work;
     explicit Workspace(std::size_t dim)
-        : work(abk::diagonalize_work_size(dim)), real_work(abk::diagonalize_real_work_size(dim)) {}
+        : work(adm::diagonalize_work_size(dim)), real_work(adm::diagonalize_real_work_size(dim)) {}
 };
 
-abk::DiagonalizeStatus call_diagonalize(const std::vector<Complex>& hamiltonian,
+adm::DiagonalizeStatus call_diagonalize(const std::vector<Complex>& hamiltonian,
                                         const std::vector<Complex>& overlap,
                                         std::vector<double>& evals, std::vector<Complex>& evecs,
                                         Workspace& workspace) {
-    return abk::diagonalize(hamiltonian, overlap, evals, evecs, workspace.work,
+    return adm::diagonalize(hamiltonian, overlap, evals, evecs, workspace.work,
                             workspace.real_work);
 }
 
@@ -304,7 +304,7 @@ TEST(LinearAlgebraDiagonalize, GoldenSpectrumMatchesPython) {
         std::vector<double> evals(golden.dimension, 0.0);
         std::vector<Complex> evecs(golden.dimension * golden.dimension, Complex(0.0, 0.0));
         ASSERT_EQ(call_diagonalize(golden.hamiltonian, golden.overlap, evals, evecs, workspace),
-                  abk::DiagonalizeStatus::OK);
+                  adm::DiagonalizeStatus::OK);
 
         // evals 升序（LAPACK 固有顺序，调用方直接当 ε_1 ≤ … ≤ ε_n 用）。
         EXPECT_TRUE(std::is_sorted(evals.begin(), evals.end())) << "evals 未升序";
@@ -348,7 +348,7 @@ TEST(LinearAlgebraDiagonalize, DiagonalMatricesGiveRatioSpectrum) {
     std::vector<double> evals(dim, 0.0);
     std::vector<Complex> evecs(dim * dim, Complex(0.0, 0.0));
     ASSERT_EQ(call_diagonalize(hamiltonian, overlap, evals, evecs, workspace),
-              abk::DiagonalizeStatus::OK);
+              adm::DiagonalizeStatus::OK);
     EXPECT_LE(entry_deviation(evals, expected), ANALYTIC_TOL);
     EXPECT_LE(orthonormality_deviation(dim, overlap, evecs), ANALYTIC_TOL);
 }
@@ -368,7 +368,7 @@ TEST(LinearAlgebraDiagonalize, ScaledIdentityOverlapPreservesDegeneracy) {
     std::vector<double> evals(dim, 0.0);
     std::vector<Complex> evecs(dim * dim, Complex(0.0, 0.0));
     ASSERT_EQ(call_diagonalize(hamiltonian, overlap, evals, evecs, workspace),
-              abk::DiagonalizeStatus::OK);
+              adm::DiagonalizeStatus::OK);
     const std::vector<double> expected(dim, hamiltonian_diagonal / overlap_diagonal);
     EXPECT_LE(entry_deviation(evals, expected), ANALYTIC_TOL);
     EXPECT_LE(orthonormality_deviation(dim, overlap, evecs), ANALYTIC_TOL);
@@ -376,7 +376,7 @@ TEST(LinearAlgebraDiagonalize, ScaledIdentityOverlapPreservesDegeneracy) {
     // 同一 H 走标准路径（S = I）⇒ ε ≡ 2.5：钉住「S=I 退化标准厄米本征」这条分支。
     const std::vector<Complex> no_overlap;
     ASSERT_EQ(call_diagonalize(hamiltonian, no_overlap, evals, evecs, workspace),
-              abk::DiagonalizeStatus::OK);
+              adm::DiagonalizeStatus::OK);
     const std::vector<double> standard_expected(dim, hamiltonian_diagonal);
     EXPECT_LE(entry_deviation(evals, standard_expected), ANALYTIC_TOL);
 }
@@ -423,7 +423,7 @@ TEST(LinearAlgebraDiagonalize, NonPositiveDefiniteOverlapIsReported) {
 
     for (const std::vector<Complex>& bad_overlap : non_positive_definite) {
         EXPECT_EQ(call_diagonalize(hamiltonian, bad_overlap, evals, evecs, workspace),
-                  abk::DiagonalizeStatus::NOT_POSITIVE_DEFINITE);
+                  adm::DiagonalizeStatus::NOT_POSITIVE_DEFINITE);
     }
 }
 
@@ -445,26 +445,26 @@ TEST(LinearAlgebraDiagonalize, ShapeGuardsAreReported) {
     std::vector<Complex> long_hamiltonian = hamiltonian;
     long_hamiltonian.push_back(Complex(0.0, 0.0));
     EXPECT_EQ(call_diagonalize(short_hamiltonian, overlap, evals, evecs, workspace),
-              abk::DiagonalizeStatus::BAD_SHAPE);
+              adm::DiagonalizeStatus::BAD_SHAPE);
     EXPECT_EQ(call_diagonalize(long_hamiltonian, overlap, evals, evecs, workspace),
-              abk::DiagonalizeStatus::BAD_SHAPE);
+              adm::DiagonalizeStatus::BAD_SHAPE);
 
     // S 非空但长度 ≠ n·n。
     std::vector<Complex> short_overlap(overlap.begin(), overlap.end() - 1);
     EXPECT_EQ(call_diagonalize(hamiltonian, short_overlap, evals, evecs, workspace),
-              abk::DiagonalizeStatus::BAD_SHAPE);
+              adm::DiagonalizeStatus::BAD_SHAPE);
 
     // evecs 输出长度 ≠ n·n。
     std::vector<Complex> short_evecs(dim * dim - 1, Complex(0.0, 0.0));
     EXPECT_EQ(call_diagonalize(hamiltonian, overlap, evals, short_evecs, workspace),
-              abk::DiagonalizeStatus::BAD_SHAPE);
+              adm::DiagonalizeStatus::BAD_SHAPE);
 
     // 空问题（n = 0）是合法 no-op，不是形状错误。
     std::vector<Complex> empty_matrix;
     std::vector<double> empty_evals;
     std::vector<Complex> empty_evecs;
     EXPECT_EQ(call_diagonalize(empty_matrix, empty_matrix, empty_evals, empty_evecs, workspace),
-              abk::DiagonalizeStatus::OK);
+              adm::DiagonalizeStatus::OK);
 }
 
 // --- 厄米「只读上三角」（LAPACK uplo='U'，与 numpy eigh 同一条约定）---------------------------
@@ -476,7 +476,7 @@ TEST(LinearAlgebraDiagonalize, OnlyUpperTriangleIsRead) {
     std::vector<Complex> reference_evecs(golden.dimension * golden.dimension, Complex(0.0, 0.0));
     ASSERT_EQ(call_diagonalize(golden.hamiltonian, golden.overlap, reference_evals, reference_evecs,
                                workspace),
-              abk::DiagonalizeStatus::OK);
+              adm::DiagonalizeStatus::OK);
 
     // 严格下三角塞垃圾 + 对角元塞虚部：上三角（厄米信息的唯一来源）不变，结果须**逐位**不变。
     std::vector<Complex> dirty_hamiltonian = golden.hamiltonian;
@@ -493,7 +493,7 @@ TEST(LinearAlgebraDiagonalize, OnlyUpperTriangleIsRead) {
     std::vector<Complex> dirty_evecs(golden.dimension * golden.dimension, Complex(0.0, 0.0));
     ASSERT_EQ(
         call_diagonalize(dirty_hamiltonian, dirty_overlap, dirty_evals, dirty_evecs, workspace),
-        abk::DiagonalizeStatus::OK);
+        adm::DiagonalizeStatus::OK);
     EXPECT_EQ(dirty_evals, reference_evals) << "下三角/对角虚部被读进了谱";
     EXPECT_EQ(dirty_evecs, reference_evecs) << "下三角/对角虚部被读进了本征矢";
 }
@@ -506,14 +506,14 @@ TEST(LinearAlgebraDiagonalize, KernelDoesNotAllocate) {
     std::vector<double> evals(golden.dimension, 0.0);
     std::vector<Complex> evecs(golden.dimension * golden.dimension, Complex(0.0, 0.0));
 
-    abk::DiagonalizeStatus status = abk::DiagonalizeStatus::BAD_SHAPE;
+    adm::DiagonalizeStatus status = adm::DiagonalizeStatus::BAD_SHAPE;
     {
         AllocationProbe probe;
-        status = abk::diagonalize(golden.hamiltonian, golden.overlap, evals, evecs, workspace.work,
+        status = adm::diagonalize(golden.hamiltonian, golden.overlap, evals, evecs, workspace.work,
                                   workspace.real_work);
         EXPECT_EQ(probe.count(), 0U) << "diagonalize 在热路径上分配了内存（违 ADR-0019）";
     }
-    EXPECT_EQ(status, abk::DiagonalizeStatus::OK);
+    EXPECT_EQ(status, adm::DiagonalizeStatus::OK);
 }
 
 TEST(LinearAlgebraDiagonalize, WorkReuseIsBitwiseStableAndContentsIrrelevant) {
@@ -525,7 +525,7 @@ TEST(LinearAlgebraDiagonalize, WorkReuseIsBitwiseStableAndContentsIrrelevant) {
     std::vector<double> fresh_evals(golden.dimension, 0.0);
     std::vector<Complex> fresh_evecs(golden.dimension * golden.dimension, Complex(0.0, 0.0));
     ASSERT_EQ(call_diagonalize(golden.hamiltonian, golden.overlap, fresh_evals, fresh_evecs, fresh),
-              abk::DiagonalizeStatus::OK);
+              adm::DiagonalizeStatus::OK);
 
     // 哨兵：把同一块工作区全灌成两种不同的脏值，结果须与新鲜分配**逐位**一致——这同时证明
     // ① 工作区可跨调用复用 ② 内核不读工作区的旧内容（每次都干净地整块重写）。
@@ -538,7 +538,7 @@ TEST(LinearAlgebraDiagonalize, WorkReuseIsBitwiseStableAndContentsIrrelevant) {
         std::vector<double> evals(golden.dimension, 0.0);
         std::vector<Complex> evecs(golden.dimension * golden.dimension, Complex(0.0, 0.0));
         ASSERT_EQ(call_diagonalize(golden.hamiltonian, golden.overlap, evals, evecs, reused),
-                  abk::DiagonalizeStatus::OK);
+                  adm::DiagonalizeStatus::OK);
         EXPECT_EQ(evals, fresh_evals) << "复用工作区的 evals 与新鲜分配不一致";
         EXPECT_EQ(evecs, fresh_evecs) << "复用工作区的 evecs 与新鲜分配不一致";
     }
@@ -548,25 +548,25 @@ TEST(LinearAlgebraDiagonalize, WorkspaceSizesAreMonotoneAndSufficient) {
     // 尺寸 helper 是调用方唯一的预分配依据：只需保证下界（LAPACK 文档要求）与单调性，
     // 具体布局是内核实现细节，测试不钉死公式。
     for (std::size_t dim = 1; dim <= 40; ++dim) {
-        EXPECT_GE(abk::diagonalize_work_size(dim), dim * dim);
-        EXPECT_GE(abk::diagonalize_work_size(dim), 2 * dim - 1);
-        EXPECT_GE(abk::diagonalize_real_work_size(dim), 3 * dim - 2);
+        EXPECT_GE(adm::diagonalize_work_size(dim), dim * dim);
+        EXPECT_GE(adm::diagonalize_work_size(dim), 2 * dim - 1);
+        EXPECT_GE(adm::diagonalize_real_work_size(dim), 3 * dim - 2);
         if (dim > 1) {
-            EXPECT_GE(abk::diagonalize_work_size(dim), abk::diagonalize_work_size(dim - 1));
-            EXPECT_GE(abk::diagonalize_real_work_size(dim),
-                      abk::diagonalize_real_work_size(dim - 1));
+            EXPECT_GE(adm::diagonalize_work_size(dim), adm::diagonalize_work_size(dim - 1));
+            EXPECT_GE(adm::diagonalize_real_work_size(dim),
+                      adm::diagonalize_real_work_size(dim - 1));
         }
     }
     // 恰好按 helper 给的最小尺寸分配也必须能算（n = 40 的广义问题，最小工作区）。
     Golden golden;
     ASSERT_TRUE(load_golden(golden_path("n40_general"), golden));
     Workspace workspace(golden.dimension);
-    ASSERT_EQ(workspace.work.size(), abk::diagonalize_work_size(golden.dimension));
-    ASSERT_EQ(workspace.real_work.size(), abk::diagonalize_real_work_size(golden.dimension));
+    ASSERT_EQ(workspace.work.size(), adm::diagonalize_work_size(golden.dimension));
+    ASSERT_EQ(workspace.real_work.size(), adm::diagonalize_real_work_size(golden.dimension));
     std::vector<double> evals(golden.dimension, 0.0);
     std::vector<Complex> evecs(golden.dimension * golden.dimension, Complex(0.0, 0.0));
     EXPECT_EQ(call_diagonalize(golden.hamiltonian, golden.overlap, evals, evecs, workspace),
-              abk::DiagonalizeStatus::OK);
+              adm::DiagonalizeStatus::OK);
 }
 
 } // namespace

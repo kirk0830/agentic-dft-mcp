@@ -6,7 +6,7 @@ SiC / 展宽的输入构造、SCF 收敛门（``SCF_KWARGS`` / ``SIC_SCF_KWARGS`
 （``test_session/test_reference/conftest.py``），Si 几何取自 ``test_session/si_fixtures.py``。
 本模块只加"怎么起 GPU 轨 Session、跑完怎么收尸、什么时候该 skip"这类测试基础设施。
 
-导入顺序即数值契约：``numpy`` 必须先于 ``abk`` 载入（与 ``test_mpi_session/mpi_scf_cases.py``
+导入顺序即数值契约：``numpy`` 必须先于 ``adm`` 载入（与 ``test_mpi_session/mpi_scf_cases.py``
 同一理由）。
 
 **数值门（ADR-0030 增补 A1 契约 7）**：GPU 的 cupy 归约/FFT 实现与 numpy CPU 归约序不同 ⇒
@@ -21,7 +21,7 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path
 
-import numpy as np  # noqa: I001  (必须先于 abk；见模块 docstring)
+import numpy as np  # noqa: I001  (必须先于 adm；见模块 docstring)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 _EXTRA_PATHS = (REPO_ROOT / "python", REPO_ROOT / "tests" / "python", REPO_ROOT / "tests" / "python" / "test_session")
@@ -31,13 +31,13 @@ for _extra in _EXTRA_PATHS:
 
 import pytest  # noqa: E402
 
-from abk.scf import enumerate_kpoints, enumerate_planewaves, run_scf  # noqa: E402
-from abk.scf.input import prepare_input  # noqa: E402
-from abk.scf.planewave_gpu import gpu_available  # noqa: E402
-from abk.session import Session, reference_scf  # noqa: E402
-from abk.session._gpu.session import GpuSession  # noqa: E402  (cupy 延迟导入，CPU 环境可导入)
-from abk.session._gpu.workspace import GpuWorkspace  # noqa: E402
-from abk.session._threads import ThreadsSession  # noqa: E402
+from adm.scf import enumerate_kpoints, enumerate_planewaves, run_scf  # noqa: E402
+from adm.scf.input import prepare_input  # noqa: E402
+from adm.scf.planewave_gpu import gpu_available  # noqa: E402
+from adm.session import Session, reference_scf  # noqa: E402
+from adm.session._gpu.session import GpuSession  # noqa: E402  (cupy 延迟导入，CPU 环境可导入)
+from adm.session._gpu.workspace import GpuWorkspace  # noqa: E402
+from adm.session._threads import ThreadsSession  # noqa: E402
 from si_fixtures import (  # noqa: E402
     SI_CELL_BOHR,
     SI_CUTOFF_HARTREE,
@@ -59,11 +59,11 @@ from test_session.test_reference.conftest import (  # noqa: E402  (T5b 权威容
 def gpu_unavailable_reason() -> str | None:
     """GPU 轨不可用的原因（``None`` = 可用）；缺 cupy / 缺设备 / 缺 ``_core`` 一律显式 skip。"""
     if not gpu_available():
-        return "cupy 不可导入或无可用的 CUDA 设备 / cuFFT（abk.scf.planewave_gpu.gpu_available()）"
-    import abk
+        return "cupy 不可导入或无可用的 CUDA 设备 / cuFFT（adm.scf.planewave_gpu.gpu_available()）"
+    import adm
 
-    if getattr(abk, "_core", None) is None:
-        return "缺 abk._core 扩展：GPU 轨状态枚举须与 binding 同一对象（ADR-0030 增补 A1 契约 2）"
+    if getattr(adm, "_core", None) is None:
+        return "缺 adm._core 扩展：GPU 轨状态枚举须与 binding 同一对象（ADR-0030 增补 A1 契约 2）"
     return None
 
 
@@ -126,7 +126,7 @@ def public_surface(cls: type) -> dict[str, object]:
 
 
 def si_setup_args(kmesh: tuple[int, int, int] = (1, 1, 1)) -> tuple[np.ndarray, float, np.ndarray]:
-    """Si 体系的 setup 入参 ``(cell, cutoff, k_cart)``：几何取夹具，k 点取 ``abk.scf`` 纯函数。"""
+    """Si 体系的 setup 入参 ``(cell, cutoff, k_cart)``：几何取夹具，k 点取 ``adm.scf`` 纯函数。"""
     basis = enumerate_planewaves(SI_CELL_BOHR, SI_CUTOFF_HARTREE)
     kpoints = enumerate_kpoints(list(kmesh), basis["reciprocal"])
     return SI_CELL_BOHR, SI_CUTOFF_HARTREE, np.asarray(kpoints["k_cart"], dtype=np.float64)

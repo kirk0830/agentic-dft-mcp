@@ -2,10 +2,10 @@
 
 被对照的实现分两类（任务卡硬门）：
 
-1. **并行参考**（``python/abk/scf/planewave_mpi.py``，wave-2/22）：
+1. **并行参考**（``python/adm/scf/planewave_mpi.py``，wave-2/22）：
    :func:`fft_grid_to_g_mpi` / :func:`fft_g_to_grid_mpi`——同样的 z-slab/z-pencil 分布、
    同样的 3-pass 变换序，故 C++ 与它同输入同输出（FFTW vs pocketfft 的舍入差异 ~1e-12）。
-2. **串行参考**（``python/abk/scf/planewave.py``）：:func:`fft_grid_to_g` / :func:`fft_g_to_grid`。
+2. **串行参考**（``python/adm/scf/planewave.py``）：:func:`fft_grid_to_g` / :func:`fft_g_to_grid`。
    只用于"单轴分项"用例——网格取 ``(nx,1,1)`` / ``(1,ny,1)`` / ``(1,1,nz)``，另两轴长度为 1
    （1D 变换退化为恒等），于是**唯一非平凡的 1D 轴**就是被验的那一轴；同时这三种退化网格上
    slab 展平序与串行 ``reshape(nx,ny,nz)`` C 序**恰好重合**（脚本里断言），故无需换序。
@@ -35,9 +35,9 @@ from mpi4py import MPI
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf import BOHR_PER_ANGSTROM  # noqa: E402  (须在 sys.path 修正后导入)
-from abk.scf import planewave as pw  # noqa: E402
-from abk.scf import planewave_mpi as pwm  # noqa: E402
+from adm.scf import BOHR_PER_ANGSTROM  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import planewave as pw  # noqa: E402
+from adm.scf import planewave_mpi as pwm  # noqa: E402
 
 OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "fft_kernel"
 #: 随机数据种子基数（与 P 和 rank 一起决定，保证可复现）。

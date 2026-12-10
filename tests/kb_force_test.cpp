@@ -12,13 +12,13 @@
 #include <string>
 #include <vector>
 
-#include "abk/parallel/comm_ops.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/pw/hpsi.h"
-#include "abk/scf/forces.h"
-#include "abk/scf/kb.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/pw/hpsi.h"
+#include "adm/scf/forces.h"
+#include "adm/scf/kb.h"
 
-// C++ KB 非局域力（wave-3/16a-4）：镜像 Python `abk.scf.forces.calc_force_nonlocal`
+// C++ KB 非局域力（wave-3/16a-4）：镜像 Python `adm.scf.forces.calc_force_nonlocal`
 // （解析相位导数 A/u 二次型，复用 calc_kb_factorization 的 P/C）。硬门：
 //  1. force_nonlocal 对 golden（Python 值，生成时已用冻结场中心差分交叉校验）；
 //  2. **冻结场 FD 自洽（北极星）**：力 vs 测试侧 (1/Ω)Σ_k w_k Σ_n f_nk·becp†C·becp 的
@@ -280,7 +280,7 @@ bool load_golden(const std::string& path, KbForceGolden& golden) {
 }
 
 std::string golden_path(const std::string& name) {
-    return std::string(ABK_TEST_DATA_DIR) + "/kb_force/" + name + ".txt";
+    return std::string(ADM_TEST_DATA_DIR) + "/kb_force/" + name + ".txt";
 }
 
 // --- 列序 (l, m, atom, projector) 的走查工具（与 calc_kb_factorization 同序）---------------
@@ -355,7 +355,7 @@ std::size_t slice_start(std::size_t total, std::size_t rank, std::size_t size) {
     return total * rank / size;
 }
 
-LocalKb make_local(const KbForceGolden& golden, const abk::CommunicationDomain& cd) {
+LocalKb make_local(const KbForceGolden& golden, const adm::CommunicationDomain& cd) {
     LocalKb local;
     const std::size_t rank = static_cast<std::size_t>(cd.rank());
     const std::size_t size = static_cast<std::size_t>(cd.size());
@@ -421,11 +421,11 @@ struct KbScratch {
     }
 };
 
-abk::NonlocalForceStatus call_kernel(const abk::CommunicationDomain& cd,
+adm::NonlocalForceStatus call_kernel(const adm::CommunicationDomain& cd,
                                      const KbForceGolden& golden, const LocalKb& local,
                                      std::span<const double> atom_positions, KbScratch& scratch,
                                      std::span<double> force_result) {
-    return abk::calc_force_nonlocal(
+    return adm::calc_force_nonlocal(
         cd, golden.beta_radial, golden.angular_momenta, golden.projector_coupling, atom_positions,
         golden.grid_radius, golden.grid_weights, golden.volume, local.wfc_spans,
         local.occupation_spans, local.g_shifted_spans, golden.kweights, scratch.g_norm,
@@ -452,14 +452,14 @@ double max_difference(const std::vector<double>& left, const std::vector<double>
 
 // --- 测试侧独立能量：E_nl = Σ_k w_k Σ_n f_nk·(1/Ω)·becp†C·becp（P 由 calc_kb_factorization 建，
 //     ψ/f 冻结，只有 P 的相位随 positions 变）----------------------------------------------
-double frozen_energy(const abk::CommunicationDomain& cd, const KbForceGolden& golden,
+double frozen_energy(const adm::CommunicationDomain& cd, const KbForceGolden& golden,
                      const LocalKb& local, const std::vector<double>& positions,
                      KbScratch& scratch) {
     double total = 0.0;
     for (std::size_t ik = 0; ik < golden.nk; ++ik) {
         const std::size_t ng = local.g_shifted[ik].size() / 3;
         const std::size_t nband = golden.entries[ik].nband;
-        abk::calc_kb_factorization(
+        adm::calc_kb_factorization(
             golden.beta_radial, golden.angular_momenta, golden.projector_coupling, positions,
             local.g_shifted[ik], golden.grid_radius, golden.grid_weights,
             std::span<double>(scratch.g_norm.data(), ng),
@@ -482,7 +482,7 @@ double frozen_energy(const abk::CommunicationDomain& cd, const KbForceGolden& go
                 }
             }
         }
-        abk::allreduce(cd, scratch.projection_local.data(), scratch.projection.data(), entries);
+        adm::allreduce(cd, scratch.projection_local.data(), scratch.projection.data(), entries);
         double weighted = 0.0;
         for (std::size_t band = 0; band < nband; ++band) {
             const double occupation = golden.entries[ik].occupations[band];
@@ -504,7 +504,7 @@ double frozen_energy(const abk::CommunicationDomain& cd, const KbForceGolden& go
     return total / golden.volume;
 }
 
-std::vector<double> frozen_finite_difference(const abk::CommunicationDomain& cd,
+std::vector<double> frozen_finite_difference(const adm::CommunicationDomain& cd,
                                              const KbForceGolden& golden, const LocalKb& local,
                                              const std::vector<double>& positions,
                                              KbScratch& scratch, double step) {
@@ -523,11 +523,11 @@ std::vector<double> frozen_finite_difference(const abk::CommunicationDomain& cd,
     return fd;
 }
 
-std::vector<double> kernel_force(const abk::CommunicationDomain& cd, const KbForceGolden& golden,
+std::vector<double> kernel_force(const adm::CommunicationDomain& cd, const KbForceGolden& golden,
                                  const LocalKb& local, KbScratch& scratch) {
     std::vector<double> force(golden.natom * 3, 0.0);
     EXPECT_EQ(call_kernel(cd, golden, local, golden.atom_positions, scratch, force),
-              abk::NonlocalForceStatus::OK)
+              adm::NonlocalForceStatus::OK)
         << golden.name;
     return force;
 }
@@ -536,7 +536,7 @@ std::vector<double> kernel_force(const abk::CommunicationDomain& cd, const KbFor
 class KbForceGoldenTest : public ::testing::TestWithParam<const char*> {};
 
 TEST_P(KbForceGoldenTest, MatchesPythonForceNonlocal) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     KbForceGolden golden;
     const std::string name = GetParam();
     ASSERT_TRUE(load_golden(golden_path(name), golden)) << "基准文件缺失或格式错：" << name;
@@ -563,7 +563,7 @@ INSTANTIATE_TEST_SUITE_P(Golden, KbForceGoldenTest,
 class KbForceFiniteDifferenceTest : public ::testing::TestWithParam<const char*> {};
 
 TEST_P(KbForceFiniteDifferenceTest, MatchesFrozenEnergyWithQuadraticScaling) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     KbForceGolden golden;
     const std::string name = GetParam();
     ASSERT_TRUE(load_golden(golden_path(name), golden)) << name;
@@ -605,7 +605,7 @@ INSTANTIATE_TEST_SUITE_P(FiniteDifference, KbForceFiniteDifferenceTest,
 
 // --- 硬门 3：投影子 / A 与既有内核逐位一致（禁秩 1 坍缩）------------------------------------
 TEST(KbForceProjectorConsistencyTest, ProjectorsMatchFactorizationAndBecp) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     KbForceGolden golden;
     ASSERT_TRUE(load_golden(golden_path("triclinic_multi_atom"), golden));
     LocalKb local = make_local(golden, cd);
@@ -627,7 +627,7 @@ TEST(KbForceProjectorConsistencyTest, ProjectorsMatchFactorizationAndBecp) {
     std::vector<double> radial_fourier(golden.nproj * ng, 0.0);
     std::vector<double> channel_fourier(golden.nproj * ng, 0.0);
     std::vector<Complex> atom_phase(ng, Complex(0.0, 0.0));
-    abk::calc_kb_factorization(golden.beta_radial, golden.angular_momenta,
+    adm::calc_kb_factorization(golden.beta_radial, golden.angular_momenta,
                                golden.projector_coupling, golden.atom_positions, local.g_shifted[0],
                                golden.grid_radius, golden.grid_weights, g_norm, unit_vectors,
                                integrand, radial_fourier, channel_fourier, atom_phase, reference,
@@ -647,7 +647,7 @@ TEST(KbForceProjectorConsistencyTest, ProjectorsMatchFactorizationAndBecp) {
     for (std::size_t band = 0; band < nband; ++band) {
         std::fill(kb_result.begin(), kb_result.end(), Complex(0.0, 0.0));
         std::span<const Complex> coefficients(local.wfc_bands[0].data() + band * ng, ng);
-        abk::hpsi_kb(
+        adm::hpsi_kb(
             cd, coefficients, 1,
             std::span<const Complex>(scratch.projectors.data(), ng * golden.rank), golden.rank,
             std::span<const double>(scratch.channel_coupling.data(), golden.rank * golden.rank),
@@ -672,7 +672,7 @@ TEST(KbForceProjectorConsistencyTest, ProjectorsMatchFactorizationAndBecp) {
         std::vector<double> full_radial(golden.nproj * full_ng, 0.0);
         std::vector<double> full_channel(golden.nproj * full_ng, 0.0);
         std::vector<Complex> full_phase(full_ng, Complex(0.0, 0.0));
-        abk::calc_kb_factorization(golden.beta_radial, golden.angular_momenta,
+        adm::calc_kb_factorization(golden.beta_radial, golden.angular_momenta,
                                    golden.projector_coupling, golden.atom_positions,
                                    entry.g_shifted, golden.grid_radius, golden.grid_weights,
                                    full_g_norm, full_unit, full_integrand, full_radial,
@@ -736,7 +736,7 @@ TEST(KbForceProjectorConsistencyTest, ProjectorsMatchFactorizationAndBecp) {
 
 // --- 硬门 3b：同一 l 的多投影子 C 块（真实 H.LDA l = 0,0,1 ⇒ l=0 通道 2×2 D_ij）------------
 TEST(KbForceMultiProjectorTest, SameChannelCouplingBlockIsTwoByTwo) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     KbForceGolden golden;
     ASSERT_TRUE(load_golden(golden_path("h_multi_projector"), golden));
     // 两个 s + 一个 p ⇒ 每原子 2·1 + 1·3 = 5 列（rank 必须含 channel_projectors 因子）。
@@ -870,7 +870,7 @@ void collapse_projectors(const KbForceGolden& golden, const LocalKb& local, std:
 }
 
 //: 测试侧独立重建力（同一数学，开关式植入错项）。
-std::vector<double> build_algebra(const abk::CommunicationDomain& cd, const KbForceGolden& golden,
+std::vector<double> build_algebra(const adm::CommunicationDomain& cd, const KbForceGolden& golden,
                                   const LocalKb& local, AlgebraVariant variant) {
     std::vector<double> force(golden.natom * 3, 0.0);
     const ColumnLayout layout = build_layout(golden.angular_momenta, golden.natom);
@@ -886,7 +886,7 @@ std::vector<double> build_algebra(const abk::CommunicationDomain& cd, const KbFo
         std::vector<Complex> atom_phase(ng, Complex(0.0, 0.0));
         std::vector<Complex> projectors(ng * rank, Complex(0.0, 0.0));
         std::vector<double> channel_coupling(rank * rank, 0.0);
-        abk::calc_kb_factorization(golden.beta_radial, golden.angular_momenta,
+        adm::calc_kb_factorization(golden.beta_radial, golden.angular_momenta,
                                    golden.projector_coupling, golden.atom_positions,
                                    local.g_shifted[ik], golden.grid_radius, golden.grid_weights,
                                    g_norm, unit_vectors, integrand, radial_fourier, channel_fourier,
@@ -924,8 +924,8 @@ std::vector<double> build_algebra(const abk::CommunicationDomain& cd, const KbFo
             global_projection = projection;
             global_gradient = gradient;
         } else {
-            abk::allreduce(cd, projection.data(), global_projection.data(), rank * nband);
-            abk::allreduce(cd, gradient.data(), global_gradient.data(), 3 * rank * nband);
+            adm::allreduce(cd, projection.data(), global_projection.data(), rank * nband);
+            adm::allreduce(cd, gradient.data(), global_gradient.data(), 3 * rank * nband);
         }
         if (variant != AlgebraVariant::NO_MINUS_I) {
             const Complex imaginary(0.0, 1.0);
@@ -993,7 +993,7 @@ std::vector<double> build_algebra(const abk::CommunicationDomain& cd, const KbFo
 }
 
 TEST(KbForceMutationTest, WrongTermsDeviateSignificantly) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     // 抗变异主用例取强信号用例（si/三斜）；H 的最大力仅 ~2e-2，其全 H（rank 5/atom）正确性
     // 由 golden / 冻结场 FD / 多投影子 C 块的硬门覆盖，不在弱信号上做相对变异判据。
     for (const char* name : {"si_diamond", "triclinic_multi_atom"}) {
@@ -1057,7 +1057,7 @@ TEST(KbForceMutationTest, WrongTermsDeviateSignificantly) {
 
 // --- 硬门 5：G+k = 0 行 l ≥ 1 的 P 列精确 0（继承 kb.h）-------------------------------------
 TEST(KbForceZeroShiftedTest, HigherChannelsVanishingAtZeroWavevector) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     KbForceGolden golden;
     ASSERT_TRUE(load_golden(golden_path("g_shifted_zero"), golden));
     const LocalKb local = make_local(golden, cd);
@@ -1086,13 +1086,13 @@ TEST(KbForceZeroShiftedTest, HigherChannelsVanishingAtZeroWavevector) {
     // 零行只落在某个 rank 的分块里：跨 rank 统计后再断言。
     double local_zero = static_cast<double>(zero_rows);
     double global_zero = 0.0;
-    abk::allreduce(cd, &local_zero, &global_zero, 1);
+    adm::allreduce(cd, &local_zero, &global_zero, 1);
     EXPECT_GT(global_zero, 0.0) << "该用例应含 G+k = 0 行";
 }
 
 // --- 硬门 6：守卫 / 退化 --------------------------------------------------------------------
 TEST(KbForceGuardTest, RejectsBadShapesAndValues) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     KbForceGolden golden;
     ASSERT_TRUE(load_golden(golden_path("single_atom_origin"), golden));
     const LocalKb local = make_local(golden, cd);
@@ -1106,7 +1106,7 @@ TEST(KbForceGuardTest, RejectsBadShapesAndValues) {
                             std::span<const std::span<const double>> occupations,
                             std::span<const std::span<const double>> shifted,
                             std::span<const double> weights, std::span<double> result) {
-        return abk::calc_force_nonlocal(
+        return adm::calc_force_nonlocal(
             cd, beta, golden.angular_momenta, coupling, positions, golden.grid_radius,
             golden.grid_weights, volume, wfc, occupations, shifted, weights, scratch.g_norm,
             scratch.unit_vectors, scratch.integrand, scratch.radial_fourier,
@@ -1119,30 +1119,30 @@ TEST(KbForceGuardTest, RejectsBadShapesAndValues) {
                       golden.volume, local.wfc_spans, local.occupation_spans, local.g_shifted_spans,
                       golden.kweights, result);
     };
-    EXPECT_EQ(valid_call(force), abk::NonlocalForceStatus::OK);
+    EXPECT_EQ(valid_call(force), adm::NonlocalForceStatus::OK);
 
     // 形状：positions 非 3 倍数 / 输出长度不符 / dij 形状 / beta 网格 / per-k 长度不一致 /
     //        wfc 与 occupations 不匹配 / scratch 太短。
     EXPECT_EQ(status(std::span<const double>(golden.atom_positions.data(), 2), golden.beta_radial,
                      golden.projector_coupling, golden.volume, local.wfc_spans,
                      local.occupation_spans, local.g_shifted_spans, golden.kweights, force),
-              abk::NonlocalForceStatus::BAD_SHAPE);
-    EXPECT_EQ(valid_call(std::span<double>(force.data(), 2)), abk::NonlocalForceStatus::BAD_SHAPE);
+              adm::NonlocalForceStatus::BAD_SHAPE);
+    EXPECT_EQ(valid_call(std::span<double>(force.data(), 2)), adm::NonlocalForceStatus::BAD_SHAPE);
     EXPECT_EQ(status(golden.atom_positions, golden.beta_radial,
                      std::span<const double>(golden.projector_coupling.data(), 2), golden.volume,
                      local.wfc_spans, local.occupation_spans, local.g_shifted_spans,
                      golden.kweights, force),
-              abk::NonlocalForceStatus::BAD_SHAPE);
+              adm::NonlocalForceStatus::BAD_SHAPE);
     EXPECT_EQ(status(golden.atom_positions,
                      std::span<const double>(golden.beta_radial.data(), golden.nmesh * 2 - 1),
                      golden.projector_coupling, golden.volume, local.wfc_spans,
                      local.occupation_spans, local.g_shifted_spans, golden.kweights, force),
-              abk::NonlocalForceStatus::BAD_SHAPE);
+              adm::NonlocalForceStatus::BAD_SHAPE);
     EXPECT_EQ(status(golden.atom_positions, golden.beta_radial, golden.projector_coupling,
                      golden.volume, local.wfc_spans,
                      std::span<const std::span<const double>>(local.occupation_spans.data(), 0),
                      local.g_shifted_spans, golden.kweights, force),
-              abk::NonlocalForceStatus::BAD_SHAPE);
+              adm::NonlocalForceStatus::BAD_SHAPE);
     {
         // wfc 与 occupations 的 nband 不自洽（wfc 少一行）。
         std::vector<std::vector<Complex>> shortened = local.wfc_bands;
@@ -1154,12 +1154,12 @@ TEST(KbForceGuardTest, RejectsBadShapesAndValues) {
         EXPECT_EQ(status(golden.atom_positions, golden.beta_radial, golden.projector_coupling,
                          golden.volume, shortened_spans, local.occupation_spans,
                          local.g_shifted_spans, golden.kweights, force),
-                  abk::NonlocalForceStatus::BAD_SHAPE);
+                  adm::NonlocalForceStatus::BAD_SHAPE);
     }
     {
         // scratch 太短（P 缓冲不满 ng·rank）。
         std::vector<Complex> short_projectors(golden.rank, Complex(0.0, 0.0));
-        const abk::NonlocalForceStatus shortened = abk::calc_force_nonlocal(
+        const adm::NonlocalForceStatus shortened = adm::calc_force_nonlocal(
             cd, golden.beta_radial, golden.angular_momenta, golden.projector_coupling,
             golden.atom_positions, golden.grid_radius, golden.grid_weights, golden.volume,
             local.wfc_spans, local.occupation_spans, local.g_shifted_spans, golden.kweights,
@@ -1167,30 +1167,30 @@ TEST(KbForceGuardTest, RejectsBadShapesAndValues) {
             scratch.channel_fourier, scratch.atom_phase, short_projectors, scratch.channel_coupling,
             scratch.projection_local, scratch.projection, scratch.gradient_local, scratch.gradient,
             force);
-        EXPECT_EQ(shortened, abk::NonlocalForceStatus::BAD_SHAPE);
+        EXPECT_EQ(shortened, adm::NonlocalForceStatus::BAD_SHAPE);
     }
 
     // 数值非法：体积 / 位置 / g_shifted / wfc / occupations / kweights。
     EXPECT_EQ(status(golden.atom_positions, golden.beta_radial, golden.projector_coupling, 0.0,
                      local.wfc_spans, local.occupation_spans, local.g_shifted_spans,
                      golden.kweights, force),
-              abk::NonlocalForceStatus::BAD_VALUE);
+              adm::NonlocalForceStatus::BAD_VALUE);
     EXPECT_EQ(status(golden.atom_positions, golden.beta_radial, golden.projector_coupling,
                      std::numeric_limits<double>::quiet_NaN(), local.wfc_spans,
                      local.occupation_spans, local.g_shifted_spans, golden.kweights, force),
-              abk::NonlocalForceStatus::BAD_VALUE);
+              adm::NonlocalForceStatus::BAD_VALUE);
     std::vector<double> invalid_positions = golden.atom_positions;
     invalid_positions[1] = std::numeric_limits<double>::infinity();
     EXPECT_EQ(status(invalid_positions, golden.beta_radial, golden.projector_coupling,
                      golden.volume, local.wfc_spans, local.occupation_spans, local.g_shifted_spans,
                      golden.kweights, force),
-              abk::NonlocalForceStatus::BAD_VALUE);
+              adm::NonlocalForceStatus::BAD_VALUE);
     std::vector<double> invalid_kweights = golden.kweights;
     invalid_kweights[0] = std::numeric_limits<double>::quiet_NaN();
     EXPECT_EQ(status(golden.atom_positions, golden.beta_radial, golden.projector_coupling,
                      golden.volume, local.wfc_spans, local.occupation_spans, local.g_shifted_spans,
                      invalid_kweights, force),
-              abk::NonlocalForceStatus::BAD_VALUE);
+              adm::NonlocalForceStatus::BAD_VALUE);
     {
         std::vector<std::vector<double>> invalid_shifted = local.g_shifted;
         invalid_shifted[0][2] = std::numeric_limits<double>::quiet_NaN();
@@ -1201,7 +1201,7 @@ TEST(KbForceGuardTest, RejectsBadShapesAndValues) {
         EXPECT_EQ(status(golden.atom_positions, golden.beta_radial, golden.projector_coupling,
                          golden.volume, local.wfc_spans, local.occupation_spans, invalid_spans,
                          golden.kweights, force),
-                  abk::NonlocalForceStatus::BAD_VALUE);
+                  adm::NonlocalForceStatus::BAD_VALUE);
     }
     {
         std::vector<std::vector<Complex>> invalid_bands = local.wfc_bands;
@@ -1213,7 +1213,7 @@ TEST(KbForceGuardTest, RejectsBadShapesAndValues) {
         EXPECT_EQ(status(golden.atom_positions, golden.beta_radial, golden.projector_coupling,
                          golden.volume, invalid_spans, local.occupation_spans,
                          local.g_shifted_spans, golden.kweights, force),
-                  abk::NonlocalForceStatus::BAD_VALUE);
+                  adm::NonlocalForceStatus::BAD_VALUE);
     }
     {
         std::vector<std::vector<double>> invalid_occupations = {golden.entries[0].occupations};
@@ -1225,7 +1225,7 @@ TEST(KbForceGuardTest, RejectsBadShapesAndValues) {
         EXPECT_EQ(status(golden.atom_positions, golden.beta_radial, golden.projector_coupling,
                          golden.volume, local.wfc_spans, invalid_spans, local.g_shifted_spans,
                          golden.kweights, force),
-                  abk::NonlocalForceStatus::BAD_VALUE);
+                  adm::NonlocalForceStatus::BAD_VALUE);
     }
     {
         // 同一 l 的多个投影子（真实 H.LDA 的 PP_BETA = l(0,0,1)）：rank 由共享 kb_column_rank
@@ -1238,14 +1238,14 @@ TEST(KbForceGuardTest, RejectsBadShapesAndValues) {
         std::vector<double> hydrogen_force(hydrogen.natom * 3, 0.0);
         EXPECT_EQ(call_kernel(cd, hydrogen, hydrogen_local, hydrogen.atom_positions,
                               hydrogen_scratch, hydrogen_force),
-                  abk::NonlocalForceStatus::OK)
+                  adm::NonlocalForceStatus::OK)
             << "同一 l 的多个投影子（全 H l=[0,0,1]）必须被接受";
         EXPECT_GT(max_component(hydrogen_force), 1e-3) << "全 H 力不应退化为 0";
     }
 }
 
 TEST(KbForceDegenerateTest, EmptyKListEmptySphereAndSingletonStayFinite) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     KbForceGolden golden;
     ASSERT_TRUE(load_golden(golden_path("single_atom_origin"), golden));
 
@@ -1257,7 +1257,7 @@ TEST(KbForceDegenerateTest, EmptyKListEmptySphereAndSingletonStayFinite) {
         std::vector<double> force(golden.natom * 3, 1.0);
         KbScratch scratch;
         scratch.resize(golden, LocalKb{});
-        EXPECT_EQ(abk::calc_force_nonlocal(
+        EXPECT_EQ(adm::calc_force_nonlocal(
                       cd, golden.beta_radial, golden.angular_momenta, golden.projector_coupling,
                       golden.atom_positions, golden.grid_radius, golden.grid_weights, golden.volume,
                       empty_wfc, empty_scalar, empty_scalar, empty_weights, scratch.g_norm,
@@ -1265,7 +1265,7 @@ TEST(KbForceDegenerateTest, EmptyKListEmptySphereAndSingletonStayFinite) {
                       scratch.channel_fourier, scratch.atom_phase, scratch.projectors,
                       scratch.channel_coupling, scratch.projection_local, scratch.projection,
                       scratch.gradient_local, scratch.gradient, force),
-                  abk::NonlocalForceStatus::OK);
+                  adm::NonlocalForceStatus::OK);
         for (const double value : force) {
             EXPECT_DOUBLE_EQ(value, 0.0) << "空 k 列表 ⇒ 力 0";
         }
@@ -1287,7 +1287,7 @@ TEST(KbForceDegenerateTest, EmptyKListEmptySphereAndSingletonStayFinite) {
         local.max_ng = 0;
         local.max_nband = nband;
         scratch.resize(golden, local);
-        EXPECT_EQ(abk::calc_force_nonlocal(
+        EXPECT_EQ(adm::calc_force_nonlocal(
                       cd, golden.beta_radial, golden.angular_momenta, golden.projector_coupling,
                       golden.atom_positions, golden.grid_radius, golden.grid_weights, golden.volume,
                       wfc, occupations, shifted, weights, scratch.g_norm, scratch.unit_vectors,
@@ -1295,7 +1295,7 @@ TEST(KbForceDegenerateTest, EmptyKListEmptySphereAndSingletonStayFinite) {
                       scratch.atom_phase, scratch.projectors, scratch.channel_coupling,
                       scratch.projection_local, scratch.projection, scratch.gradient_local,
                       scratch.gradient, force),
-                  abk::NonlocalForceStatus::OK);
+                  adm::NonlocalForceStatus::OK);
         for (const double value : force) {
             EXPECT_TRUE(std::isfinite(value));
             EXPECT_DOUBLE_EQ(value, 0.0) << "空 G 球 ⇒ 力 0";
@@ -1309,7 +1309,7 @@ TEST(KbForceDegenerateTest, EmptyKListEmptySphereAndSingletonStayFinite) {
 class KbForceScratchTest : public ::testing::TestWithParam<const char*> {};
 
 TEST_P(KbForceScratchTest, ZeroAllocationScratchReuseAndTailSentinels) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     KbForceGolden golden;
     ASSERT_TRUE(load_golden(golden_path(GetParam()), golden)) << GetParam();
     const LocalKb local = make_local(golden, cd);
@@ -1338,7 +1338,7 @@ TEST_P(KbForceScratchTest, ZeroAllocationScratchReuseAndTailSentinels) {
     std::size_t allocations = 0;
     {
         AllocationProbe probe;
-        const abk::NonlocalForceStatus status = abk::calc_force_nonlocal(
+        const adm::NonlocalForceStatus status = adm::calc_force_nonlocal(
             cd, golden.beta_radial, golden.angular_momenta, golden.projector_coupling,
             golden.atom_positions, golden.grid_radius, golden.grid_weights, golden.volume,
             local.wfc_spans, local.occupation_spans, local.g_shifted_spans, golden.kweights,
@@ -1356,7 +1356,7 @@ TEST_P(KbForceScratchTest, ZeroAllocationScratchReuseAndTailSentinels) {
             std::span<Complex>(scratch.gradient.data(), 3 * golden.rank * max_nband),
             std::span<double>(force.data(), fields));
         allocations = probe.count();
-        EXPECT_EQ(status, abk::NonlocalForceStatus::OK);
+        EXPECT_EQ(status, adm::NonlocalForceStatus::OK);
     }
     EXPECT_EQ(allocations, 0U) << "内核不分配内存（O(ng·rank + rank·nband)）";
     EXPECT_NEAR(max_difference(std::vector<double>(force.begin(), force.begin() + fields),
@@ -1395,9 +1395,9 @@ TEST_P(KbForceScratchTest, ZeroAllocationScratchReuseAndTailSentinels) {
     std::vector<double> fresh_force(fields, 0.0);
     std::vector<double> dirty_force(fields, DIRTY_SCRATCH_VALUE);
     ASSERT_EQ(call_kernel(cd, golden, local, golden.atom_positions, fresh, fresh_force),
-              abk::NonlocalForceStatus::OK);
+              adm::NonlocalForceStatus::OK);
     ASSERT_EQ(call_kernel(cd, golden, local, golden.atom_positions, dirty, dirty_force),
-              abk::NonlocalForceStatus::OK);
+              adm::NonlocalForceStatus::OK);
     for (std::size_t index = 0; index < fields; ++index) {
         EXPECT_EQ(fresh_force[index], dirty_force[index]) << "scratch 旧内容被读入 index=" << index;
     }
@@ -1407,7 +1407,7 @@ INSTANTIATE_TEST_SUITE_P(Scratch, KbForceScratchTest,
                          ::testing::Values("triclinic_multi_atom", "h_multi_projector"));
 
 TEST(KbForceMemoryTest, LargeSphereDoesNotMaterializeDenseMatrices) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     // ng = 20000、rank = 12、nband = 2：物化 ng×ng 需 ~6.4 GB，物化 (ng,rank,3) 也只是 O(ng·rank)。
     constexpr std::size_t NG = 20000;
     constexpr std::size_t NMESH = 4;
@@ -1455,13 +1455,13 @@ TEST(KbForceMemoryTest, LargeSphereDoesNotMaterializeDenseMatrices) {
     std::size_t allocations = 0;
     {
         AllocationProbe probe;
-        EXPECT_EQ(abk::calc_force_nonlocal(
+        EXPECT_EQ(adm::calc_force_nonlocal(
                       cd, beta_radial, angular_momenta, projector_coupling, atom_positions,
                       grid_radius, grid_weights, 64.0, wfc_spans, occupation_spans, shifted_spans,
                       kweights, g_norm, unit_vectors, integrand, radial_fourier, channel_fourier,
                       atom_phase, projectors, channel_coupling, projection_local, projection,
                       gradient_local, gradient, force),
-                  abk::NonlocalForceStatus::OK);
+                  adm::NonlocalForceStatus::OK);
         allocations = probe.count();
     }
     EXPECT_EQ(allocations, 0U) << "大 ng 球必须流式（禁 ng×ng / (ng,rank,3) 稠密表）";

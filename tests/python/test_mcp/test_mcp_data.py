@@ -9,8 +9,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from abk.mcp import RegistryError, inspect_field, push_field, spec_of_field
-from abk.mcp._data import read_field
+from adm.mcp import RegistryError, inspect_field, push_field, spec_of_field
+from adm.mcp._data import read_field
 
 
 def test_inspect_large_field_returns_handle_only(session_id: str, registry, thread_session) -> None:

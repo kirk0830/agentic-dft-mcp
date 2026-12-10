@@ -1,9 +1,9 @@
-#include "abk/kernel_info.h"
+#include "adm/kernel_info.h"
 
-namespace abk {
+namespace adm {
 
 std::string_view kernel_name() noexcept {
     return "abacus-kernel";
 }
 
-} // namespace abk
+} // namespace adm

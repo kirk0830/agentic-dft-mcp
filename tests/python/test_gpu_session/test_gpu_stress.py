@@ -1,9 +1,9 @@
 """T3c-4b：解析应力的 **GPU 轨** 自测（``_gpu/stress.py`` 七原语 → 冻结 numpy 解析核）。
 
 被测（只测装配）：``GpuSession`` 的 12 张 host staging 表 + 七个 ``stress_*`` 原语，以及
-:mod:`abk.session._stress` 在这条轨上的同一套装配（``allocate_stress`` → ``init_stress_staging``
+:mod:`adm.session._stress` 在这条轨上的同一套装配（``allocate_stress`` → ``init_stress_staging``
 → ``stress_terms``）。GPU 轨**没有 cupy 应力核**（卡面明令）：原语把驻留量/ staging 取快照后交给
-:mod:`abk.scf.stress_analytic` 的冻结解析核，故本卡在数值上"零新公式"，测的是**包装语义**：
+:mod:`adm.scf.stress_analytic` 的冻结解析核，故本卡在数值上"零新公式"，测的是**包装语义**：
 
 - **能量标量口径**：C++ 核只把 ``E_H``/``E_xc``/``E_loc``/``E_rec``/``E_cc`` 放在对角
   （``σ += I·(E_given − E_internal)·s/Ω``，``s`` = ＋1 仅 XC）。GPU 轨由 Python 做同一替换
@@ -54,11 +54,11 @@ from si_fixtures import (
     si_input,
 )
 
-from abk.scf import prepare_input
-from abk.scf.stress_analytic import STRAIN_COMPONENTS, calc_stress_analytic, ewald_reference
-from abk.session import reference_scf
-from abk.session._layout import density_rows, mesh_point_count, scatter_rows
-from abk.session._stress import allocate_stress, init_stress_staging, stress_terms
+from adm.scf import prepare_input
+from adm.scf.stress_analytic import STRAIN_COMPONENTS, calc_stress_analytic, ewald_reference
+from adm.session import reference_scf
+from adm.session._layout import density_rows, mesh_point_count, scatter_rows
+from adm.session._stress import allocate_stress, init_stress_staging, stress_terms
 
 pytestmark = gpu_only
 
@@ -379,7 +379,7 @@ def test_capacity_is_growable_and_bounds_are_guarded() -> None:
 
 
 def test_voigt_order_is_the_strain_component_order(resident) -> None:
-    """六分量序 = :data:`abk.scf.stress_analytic.STRAIN_COMPONENTS`（xx,yy,zz,yz,xz,xy）。"""
+    """六分量序 = :data:`adm.scf.stress_analytic.STRAIN_COMPONENTS`（xx,yy,zz,yz,xz,xy）。"""
     terms = resident["gpu"]["terms"]
     total = np.asarray(terms.total, dtype=np.float64)
     stress_6 = np.asarray(terms.voigt(), dtype=np.float64)

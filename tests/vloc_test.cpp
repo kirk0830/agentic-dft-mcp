@@ -15,9 +15,9 @@
 #include <string>
 #include <vector>
 
-#include "abk/core/buffer.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/scf/potential.h"
+#include "adm/core/buffer.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/scf/potential.h"
 
 namespace {
 
@@ -92,7 +92,7 @@ public:
 };
 
 // --- golden 数据（tools/gen_vloc_golden.py 生成，%.17g 落盘）---------------------------------
-// 参考是 Python 串行 `abk.scf.potential.calc_vloc`（wave-1 Si UPF 的真实 PP_LOCAL）。
+// 参考是 Python 串行 `adm.scf.potential.calc_vloc`（wave-1 Si UPF 的真实 PP_LOCAL）。
 struct GoldenRank {
     std::size_t ng = 0;
     std::vector<double> g_squared;         // [ng]
@@ -116,7 +116,7 @@ struct Golden {
 };
 
 std::string golden_path(const char* name, int nrank) {
-    return std::string(ABK_TEST_DATA_DIR) + "/vloc/" + name + "_p" + std::to_string(nrank) + ".txt";
+    return std::string(ADM_TEST_DATA_DIR) + "/vloc/" + name + "_p" + std::to_string(nrank) + ".txt";
 }
 
 bool load_golden(const std::string& path, Golden& golden) {
@@ -234,10 +234,10 @@ bool golden_exists(const std::string& path) {
 
 // --- 被测内核的一次调用（四条 scratch 全部由调用方预分配，ADR-0019）--------------------------
 struct Scratch {
-    abk::Buffer<double> radial_sum;
-    abk::Buffer<double> form_factor;
-    abk::Buffer<double> short_range;
-    abk::Buffer<double> integrand;
+    adm::Buffer<double> radial_sum;
+    adm::Buffer<double> form_factor;
+    adm::Buffer<double> short_range;
+    adm::Buffer<double> integrand;
 
     Scratch(std::size_t local_count, std::size_t grid_size)
         : radial_sum(local_count), form_factor(local_count), short_range(grid_size),
@@ -261,7 +261,7 @@ struct Scratch {
 void vloc_call(const Golden& radial_grid, std::span<const double> g_squared,
                std::span<const Complex> structure_factor, double valence_charge, Scratch& scratch,
                std::span<Complex> vloc_g) {
-    abk::calc_vloc(
+    adm::calc_vloc(
         g_squared, structure_factor,
         std::span<const double>(radial_grid.grid_radius.data(), radial_grid.grid_radius.size()),
         std::span<const double>(radial_grid.grid_weights.data(), radial_grid.grid_weights.size()),
@@ -325,7 +325,7 @@ double tolerance_ratio(std::span<const Complex> actual, std::span<const Complex>
 // --- 硬门 1：C++ == Python（golden P=1/2/4，三斜一般位置 + 真实 Si UPF + 含 G=0）------------
 // 每个进程都验证**所有 rank** 的切片：内核是纯局部函数，结果不得依赖本进程的 rank 身份
 // （这也顺带证明无通信——没有任何跨 rank 依赖参与结果）。
-void check_golden_case(const char* name, const abk::CommunicationDomain& cd) {
+void check_golden_case(const char* name, const adm::CommunicationDomain& cd) {
     Golden golden;
     const std::string path = golden_path(name, cd.size());
     ASSERT_TRUE(load_golden(path, golden)) << "基准文件缺失或格式错：" << path;
@@ -349,7 +349,7 @@ void check_golden_case(const char* name, const abk::CommunicationDomain& cd) {
 }
 
 TEST(VlocTest, MatchesPythonReference) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     int checked = 0;
     for (const char* name :
          {"si_triclinic", "si_diamond", "single_at_origin", "zero_wavevector_only"}) {
@@ -367,7 +367,7 @@ TEST(VlocTest, MatchesPythonReference) {
 
 // --- 硬门 2：G=0 的 α_Z 解析（独立求和）且 vloc_g(0) = (4π/Ω)·α_Z·natom 有限 ----------------
 TEST(VlocTest, ZeroWavevectorAlphaAnalyticAndFinite) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     for (const char* name :
          {"si_triclinic", "si_diamond", "single_at_origin", "zero_wavevector_only"}) {
         Golden golden;
@@ -485,7 +485,7 @@ TEST(VlocTest, ErfTailCancellationForCoulombPotential) {
 
 // --- 硬门 4：erf 参数是纯数值技巧（a = 1 与 a = 2 的独立参考同结果），且内核钉在 a = 1 ------
 TEST(VlocTest, ErfParameterIsNumericalTrick) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     bool loaded = false;
     for (const char* name : {"si_triclinic", "si_diamond", "single_at_origin"}) {
@@ -527,7 +527,7 @@ TEST(VlocTest, ErfParameterIsNumericalTrick) {
 
 // --- 硬门 5：组装 = (4π/Ω)·form_factor·S(G)，且 S 是**单位权重**（非电荷权重）---------------
 TEST(VlocTest, AssemblyUsesUnitWeightStructureFactor) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     {
         // 单原子 R = 0：S = 1 ⇒ vloc_g = (4π/Ω)·form_factor（4π/Ω 因子被单独钉住）。
         Golden golden;
@@ -581,7 +581,7 @@ TEST(VlocTest, AssemblyUsesUnitWeightStructureFactor) {
 
 // --- 硬门 6：无通信本地独立 + scratch 复用逐位 + 哨兵 + 零分配 + 空输入退化 ------------------
 TEST(VlocTest, LocalDeterministicAndMemoryBounded) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     const std::string path = golden_path("si_triclinic", cd.size());
     ASSERT_TRUE(load_golden(path, golden)) << "基准文件缺失或格式错：" << path;
@@ -592,8 +592,8 @@ TEST(VlocTest, LocalDeterministicAndMemoryBounded) {
 
     // 缓冲复用（ADR-0019）：同一组 scratch 跨调用、结果逐位相同。
     Scratch scratch(expect.ng, golden.nmesh);
-    abk::Buffer<Complex> first(expect.ng);
-    abk::Buffer<Complex> second(expect.ng);
+    adm::Buffer<Complex> first(expect.ng);
+    adm::Buffer<Complex> second(expect.ng);
     vloc_call(golden, g_squared, factor, golden.valence_charge, scratch,
               std::span<Complex>(first.data(), expect.ng));
 
@@ -612,7 +612,7 @@ TEST(VlocTest, LocalDeterministicAndMemoryBounded) {
     }
 
     // 只写 [0, ng)：多给一个元素，末尾哨兵必须原样保留。
-    abk::Buffer<Complex> padded(expect.ng + 1);
+    adm::Buffer<Complex> padded(expect.ng + 1);
     padded.data()[expect.ng] = Complex(123.5, -678.5);
     vloc_call(golden, g_squared, factor, golden.valence_charge, scratch,
               std::span<Complex>(padded.data(), expect.ng));
@@ -620,7 +620,7 @@ TEST(VlocTest, LocalDeterministicAndMemoryBounded) {
 
     // 空输入退化：ng == 0 / nmesh == 0 都不崩、不写、无 NaN。
     Scratch empty_output(0, golden.nmesh);
-    abk::calc_vloc(std::span<const double>{}, std::span<const Complex>{},
+    adm::calc_vloc(std::span<const double>{}, std::span<const Complex>{},
                    std::span<const double>(golden.grid_radius.data(), golden.grid_radius.size()),
                    std::span<const double>(golden.grid_weights.data(), golden.grid_weights.size()),
                    std::span<const double>(golden.local_radial.data(), golden.local_radial.size()),
@@ -628,8 +628,8 @@ TEST(VlocTest, LocalDeterministicAndMemoryBounded) {
                    empty_output.factor_span(), empty_output.short_range_span(),
                    empty_output.integrand_span(), std::span<Complex>{});
     Scratch empty_grid(expect.ng, 0);
-    abk::Buffer<Complex> from_empty_grid(expect.ng);
-    abk::calc_vloc(g_squared, factor, std::span<const double>{}, std::span<const double>{},
+    adm::Buffer<Complex> from_empty_grid(expect.ng);
+    adm::calc_vloc(g_squared, factor, std::span<const double>{}, std::span<const double>{},
                    std::span<const double>{}, golden.volume, golden.valence_charge,
                    empty_grid.radial_span(), empty_grid.factor_span(),
                    empty_grid.short_range_span(), empty_grid.integrand_span(),

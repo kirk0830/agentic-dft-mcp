@@ -1,13 +1,13 @@
-#include "abk/scf/gga.h"
+#include "adm/scf/gga.h"
 
 #include <algorithm>
 #include <cassert>
 #include <complex>
 #include <cstddef>
 
-#include "abk/fft/fft_kernel.h"
+#include "adm/fft/fft_kernel.h"
 
-namespace abk {
+namespace adm {
 namespace {
 
 // 真空判据：与 LDA 内核逐字一致（occupied = rho > 1e-14），见 potential.cpp。
@@ -260,4 +260,4 @@ void calc_gga_flux_spin(
     }
 }
 
-} // namespace abk
+} // namespace adm

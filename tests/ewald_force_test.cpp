@@ -14,11 +14,11 @@
 #include <string>
 #include <vector>
 
-#include "abk/parallel/comm_ops.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/scf/ewald.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/scf/ewald.h"
 
-// C++ Ewald 离子-离子力（wave-3/16a-2）：镜像 Python `abk.scf.forces.calc_force_ewald`。
+// C++ Ewald 离子-离子力（wave-3/16a-2）：镜像 Python `adm.scf.forces.calc_force_ewald`。
 // 硬门：
 //  1. 力对 golden `force_ewald`（Python 值，生成时已用能量中心差分 + ΣF=0 交叉校验），自动 + 显式
 //     α 双路径；
@@ -181,7 +181,7 @@ bool load_golden(const std::string& path, ForceGolden& golden) {
 }
 
 std::string golden_path(const std::string& name) {
-    return std::string(ABK_TEST_DATA_DIR) + "/ewald_force/" + name + ".txt";
+    return std::string(ADM_TEST_DATA_DIR) + "/ewald_force/" + name + ".txt";
 }
 
 // --- 用例定义：与 tools/gen_ewald_force_golden.py 的 CASES 逐字节一致 -------------------------
@@ -272,7 +272,7 @@ struct ForceBuffer {
 ForceBuffer make_buffer(const ForceCase& force_case, double fill, std::size_t g_slack = 0) {
     ForceBuffer buffer;
     const std::size_t g_capacity =
-        abk::ewald_g_capacity(force_case.cell, force_case.cutoff) + g_slack;
+        adm::ewald_g_capacity(force_case.cell, force_case.cutoff) + g_slack;
     const std::size_t fields = force_case.charges.size() * 3;
     buffer.g_cart.assign(g_capacity * 3, fill);
     buffer.g_squared.assign(g_capacity, fill);
@@ -293,9 +293,9 @@ struct EnergyBuffer {
 
 EnergyBuffer make_energy_buffer(const ForceCase& force_case, double alpha) {
     EnergyBuffer buffer;
-    const std::size_t g_capacity = abk::ewald_g_capacity(force_case.cell, force_case.cutoff);
+    const std::size_t g_capacity = adm::ewald_g_capacity(force_case.cell, force_case.cutoff);
     const std::size_t pair_capacity =
-        abk::ewald_pair_capacity(force_case.cell, alpha, force_case.charges.size());
+        adm::ewald_pair_capacity(force_case.cell, alpha, force_case.charges.size());
     buffer.g_cart.assign(g_capacity * 3, 0.0);
     buffer.g_squared.assign(g_capacity, 0.0);
     buffer.charge_structure_factor.assign(g_capacity, Complex(0.0, 0.0));
@@ -305,41 +305,41 @@ EnergyBuffer make_energy_buffer(const ForceCase& force_case, double alpha) {
     return buffer;
 }
 
-abk::EwaldStatus call_force(const abk::CommunicationDomain& cd, const ForceCase& force_case,
+adm::EwaldStatus call_force(const adm::CommunicationDomain& cd, const ForceCase& force_case,
                             const std::vector<double>& positions, double alpha,
                             ForceBuffer& buffer) {
     std::fill(buffer.force_result.begin(), buffer.force_result.end(),
               std::numeric_limits<double>::quiet_NaN());
-    return abk::calc_force_ewald(
+    return adm::calc_force_ewald(
         cd, force_case.cell, positions, force_case.charges, force_case.cutoff, alpha, buffer.g_cart,
         buffer.g_squared, buffer.charge_structure_factor, buffer.force_work, buffer.force_result);
 }
 
-double energy_of(const abk::CommunicationDomain& cd, const ForceCase& force_case,
+double energy_of(const adm::CommunicationDomain& cd, const ForceCase& force_case,
                  const std::vector<double>& positions, double alpha, EnergyBuffer& buffer) {
     double energy = 0.0;
-    const abk::EwaldStatus status = abk::calc_ewald_energy(
+    const adm::EwaldStatus status = adm::calc_ewald_energy(
         cd, force_case.cell, positions, force_case.charges, force_case.cutoff, alpha, buffer.g_cart,
         buffer.g_squared, buffer.charge_structure_factor, buffer.pair_vectors,
         buffer.pair_distances, buffer.pair_charge_products, energy);
-    EXPECT_EQ(status, abk::EwaldStatus::OK);
+    EXPECT_EQ(status, adm::EwaldStatus::OK);
     return energy;
 }
 
 // --- 测试侧重构：倒空间 / 实空间部分力（用于分项分解与抗变异）---------------------------------
 // 倒空间：负相位 S_Z'（buffer 的 charge_structure_factor）+ conj·(−iG)e^{−iG·τ_a}。
 // phase_sign = +1 正确（−iG）；−1 = 相位符号错（+iG）。include_zero = G=0 误入。
-std::vector<double> build_reciprocal_force(const abk::CommunicationDomain& cd,
+std::vector<double> build_reciprocal_force(const adm::CommunicationDomain& cd,
                                            const ForceCase& force_case,
                                            const std::vector<double>& positions, double alpha,
                                            ForceBuffer& buffer, int phase_sign, bool include_zero,
                                            bool reduce) {
     const std::size_t natom = force_case.charges.size();
     std::size_t g_count = 0;
-    EXPECT_EQ(abk::enumerate_ewald_g(cd, force_case.cell, positions, force_case.charges,
+    EXPECT_EQ(adm::enumerate_ewald_g(cd, force_case.cell, positions, force_case.charges,
                                      force_case.cutoff, buffer.g_cart, buffer.g_squared,
                                      buffer.charge_structure_factor, g_count),
-              abk::EwaldStatus::OK);
+              adm::EwaldStatus::OK);
     std::vector<double> local(natom * 3, 0.0);
     const double volume = determinant_of(force_case.cell);
     const double reciprocal_factor = COULOMB_FACTOR / volume;
@@ -366,7 +366,7 @@ std::vector<double> build_reciprocal_force(const abk::CommunicationDomain& cd,
     }
     std::vector<double> global(natom * 3, 0.0);
     if (reduce) {
-        abk::allreduce(cd, local.data(), global.data(), local.size());
+        adm::allreduce(cd, local.data(), global.data(), local.size());
     } else {
         global = local;
     }
@@ -378,7 +378,7 @@ std::vector<double> build_reciprocal_force(const abk::CommunicationDomain& cd,
 
 // 实空间：自建 (translation,a,b) 循环，按 translation 块切分（与内核同一分区），
 // second_term=false 漏 f' 第二项；amplitude=1 漏因子 2（correct=2）。
-std::vector<double> build_real_force(const abk::CommunicationDomain& cd,
+std::vector<double> build_real_force(const adm::CommunicationDomain& cd,
                                      const ForceCase& force_case,
                                      const std::vector<double>& positions, double alpha,
                                      bool second_term, double amplitude, bool reduce) {
@@ -463,7 +463,7 @@ std::vector<double> build_real_force(const abk::CommunicationDomain& cd,
     }
     std::vector<double> global(natom * 3, 0.0);
     if (reduce) {
-        abk::allreduce(cd, local.data(), global.data(), local.size());
+        adm::allreduce(cd, local.data(), global.data(), local.size());
     } else {
         global = local;
     }
@@ -502,7 +502,7 @@ double max_difference(const std::vector<double>& left, const std::vector<double>
 class EwaldForceGoldenTest : public ::testing::TestWithParam<const char*> {};
 
 TEST_P(EwaldForceGoldenTest, MatchesGoldenAutoAndExplicitAlpha) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     ForceGolden golden;
     const std::string name = GetParam();
     ASSERT_TRUE(load_golden(golden_path(name), golden)) << "基准文件缺失或格式错：" << name;
@@ -513,16 +513,16 @@ TEST_P(EwaldForceGoldenTest, MatchesGoldenAutoAndExplicitAlpha) {
 
     if (force_case.alpha <= 0.0) {
         double selected = 0.0;
-        ASSERT_EQ(abk::select_ewald_alpha(charge_total_of(force_case),
+        ASSERT_EQ(adm::select_ewald_alpha(charge_total_of(force_case),
                                           std::sqrt(2.0 * force_case.cutoff), selected),
-                  abk::EwaldStatus::OK);
+                  adm::EwaldStatus::OK);
         EXPECT_NEAR(selected, golden.alpha, 1e-12) << name << "：自动 α 与 golden 不符";
     }
 
     // 生产路径（自动 α：入参 0）。
     ForceBuffer auto_buffer = make_buffer(force_case, 0.0);
     ASSERT_EQ(call_force(cd, force_case, positions, force_case.alpha, auto_buffer),
-              abk::EwaldStatus::OK)
+              adm::EwaldStatus::OK)
         << name;
     EXPECT_NEAR(max_difference(auto_buffer.force_result, golden.force), 0.0, GOLDEN_FORCE_TOL)
         << name << "：calc_force_ewald vs golden force_ewald";
@@ -533,7 +533,7 @@ TEST_P(EwaldForceGoldenTest, MatchesGoldenAutoAndExplicitAlpha) {
     // 显式 α 路径（同 golden.alpha）：两条入参路径结果一致。
     ForceBuffer explicit_buffer = make_buffer(force_case, 0.0);
     ASSERT_EQ(call_force(cd, force_case, positions, golden.alpha, explicit_buffer),
-              abk::EwaldStatus::OK);
+              adm::EwaldStatus::OK);
     EXPECT_NEAR(max_difference(explicit_buffer.force_result, auto_buffer.force_result), 0.0,
                 GOLDEN_FORCE_TOL)
         << name << "：显式 α 与自动 α 路径不一致";
@@ -545,7 +545,7 @@ INSTANTIATE_TEST_SUITE_P(Golden, EwaldForceGoldenTest,
 
 // --- 硬门 2：FD 自洽（北极星：力 vs 能量中心差分，纯 h² ratio ≈ 4）----------------------------
 TEST(EwaldForceFiniteDifferenceTest, MatchesEnergyCentralDifferenceWithQuadraticScaling) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const ForceCase force_case = find_case("triclinic_general");
     ForceGolden golden;
     ASSERT_TRUE(load_golden(golden_path("triclinic_general"), golden));
@@ -554,7 +554,7 @@ TEST(EwaldForceFiniteDifferenceTest, MatchesEnergyCentralDifferenceWithQuadratic
 
     ForceBuffer force_buffer = make_buffer(force_case, 0.0);
     ASSERT_EQ(call_force(cd, force_case, positions, golden.alpha, force_buffer),
-              abk::EwaldStatus::OK);
+              adm::EwaldStatus::OK);
 
     const auto finite_difference = [&](double step) {
         EnergyBuffer energy_buffer = make_energy_buffer(force_case, golden.alpha);
@@ -588,7 +588,7 @@ TEST(EwaldForceFiniteDifferenceTest, MatchesEnergyCentralDifferenceWithQuadratic
 
 // --- 硬门 3：Σ_a F_a = 0 ---------------------------------------------------------------------
 TEST(EwaldForceTranslationTest, SumOfForcesVanishes) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     for (const char* name :
          {"cubic_symmetric", "triclinic_general", "compact_triclinic", "neutral_two_sites"}) {
         ForceGolden golden;
@@ -597,7 +597,7 @@ TEST(EwaldForceTranslationTest, SumOfForcesVanishes) {
         const std::vector<double> positions = positions_from_fractional(force_case);
         ForceBuffer buffer = make_buffer(force_case, 0.0);
         ASSERT_EQ(call_force(cd, force_case, positions, golden.alpha, buffer),
-                  abk::EwaldStatus::OK);
+                  adm::EwaldStatus::OK);
         std::array<double, 3> sum{0.0, 0.0, 0.0};
         for (std::size_t atom = 0; atom < force_case.charges.size(); ++atom) {
             for (std::size_t coordinate = 0; coordinate < 3; ++coordinate) {
@@ -614,7 +614,7 @@ TEST(EwaldForceTranslationTest, SumOfForcesVanishes) {
 
 // --- 硬门 4：抗变异（分项分解 + 错项必须显著偏离）---------------------------------------------
 TEST(EwaldForceMutationTest, DecompositionAndWrongTermsDeviate) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     for (const char* name : {"triclinic_general", "compact_triclinic", "neutral_two_sites"}) {
         ForceGolden golden;
         ASSERT_TRUE(load_golden(golden_path(name), golden)) << name;
@@ -622,7 +622,7 @@ TEST(EwaldForceMutationTest, DecompositionAndWrongTermsDeviate) {
         const std::vector<double> positions = positions_from_fractional(force_case);
         ForceBuffer buffer = make_buffer(force_case, 0.0);
         ASSERT_EQ(call_force(cd, force_case, positions, golden.alpha, buffer),
-                  abk::EwaldStatus::OK);
+                  adm::EwaldStatus::OK);
         const std::vector<double> kernel = buffer.force_result;
 
         // 分项分解：倒空间 + 实空间（正确约定）必须逐位重建内核力。
@@ -701,7 +701,7 @@ TEST(EwaldForceMutationTest, DecompositionAndWrongTermsDeviate) {
 
 // --- 硬门 5：全局耦合（decision 9：逐物种 loop 可分辨）----------------------------------------
 TEST(EwaldForceCouplingTest, PerSpeciesLoopIsDetectablyWrong) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     for (const char* name : {"triclinic_general", "compact_triclinic", "neutral_two_sites"}) {
         ForceGolden golden;
         ASSERT_TRUE(load_golden(golden_path(name), golden)) << name;
@@ -709,7 +709,7 @@ TEST(EwaldForceCouplingTest, PerSpeciesLoopIsDetectablyWrong) {
         const std::vector<double> positions = positions_from_fractional(force_case);
         ForceBuffer buffer = make_buffer(force_case, 0.0);
         ASSERT_EQ(call_force(cd, force_case, positions, golden.alpha, buffer),
-                  abk::EwaldStatus::OK);
+                  adm::EwaldStatus::OK);
         const std::vector<double> kernel = buffer.force_result;
 
         std::vector<double> species_sum(kernel.size(), 0.0);
@@ -719,7 +719,7 @@ TEST(EwaldForceCouplingTest, PerSpeciesLoopIsDetectablyWrong) {
             single.charges[species] = force_case.charges[species];
             ForceBuffer single_buffer = make_buffer(single, 0.0);
             ASSERT_EQ(call_force(cd, single, positions, golden.alpha, single_buffer),
-                      abk::EwaldStatus::OK);
+                      adm::EwaldStatus::OK);
             for (std::size_t index = 0; index < species_sum.size(); ++index) {
                 species_sum[index] += single_buffer.force_result[index];
             }
@@ -736,14 +736,14 @@ TEST(EwaldForceCouplingTest, PerSpeciesLoopIsDetectablyWrong) {
 }
 
 TEST(EwaldForceCouplingTest, NeutralSystemStaysFiniteWithZeroSum) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     ForceGolden golden;
     ASSERT_TRUE(load_golden(golden_path("neutral_two_sites"), golden));
     const ForceCase force_case = find_case("neutral_two_sites");
     EXPECT_DOUBLE_EQ(charge_total_of(force_case), 0.0);
     const std::vector<double> positions = positions_from_fractional(force_case);
     ForceBuffer buffer = make_buffer(force_case, 0.0);
-    ASSERT_EQ(call_force(cd, force_case, positions, golden.alpha, buffer), abk::EwaldStatus::OK);
+    ASSERT_EQ(call_force(cd, force_case, positions, golden.alpha, buffer), adm::EwaldStatus::OK);
     for (const double value : buffer.force_result) {
         EXPECT_TRUE(std::isfinite(value)) << "中性 Q=0 出力必须有限";
     }
@@ -753,74 +753,74 @@ TEST(EwaldForceCouplingTest, NeutralSystemStaysFiniteWithZeroSum) {
 
 // --- 硬门 6：守卫 / 退化 ---------------------------------------------------------------------
 TEST(EwaldForceGuardTest, RejectsBadShapesValuesAndAlphaFailure) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const ForceCase cubic = find_case("cubic_symmetric");
     const std::vector<double> positions = positions_from_fractional(cubic);
     const std::array<double, 9> singular{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
     ForceBuffer buffer = make_buffer(cubic, 0.0);
 
     // 形状。
-    EXPECT_EQ(abk::calc_force_ewald(cd, std::span<const double>(cubic.cell.data(), 8), positions,
+    EXPECT_EQ(adm::calc_force_ewald(cd, std::span<const double>(cubic.cell.data(), 8), positions,
                                     cubic.charges, cubic.cutoff, 0.3, buffer.g_cart,
                                     buffer.g_squared, buffer.charge_structure_factor,
                                     buffer.force_work, buffer.force_result),
-              abk::EwaldStatus::BAD_SHAPE);
+              adm::EwaldStatus::BAD_SHAPE);
     EXPECT_EQ(
-        abk::calc_force_ewald(cd, cubic.cell, positions, cubic.charges, cubic.cutoff, 0.3,
+        adm::calc_force_ewald(cd, cubic.cell, positions, cubic.charges, cubic.cutoff, 0.3,
                               std::span<double>(buffer.g_cart.data(), buffer.g_cart.size() - 1),
                               buffer.g_squared, buffer.charge_structure_factor, buffer.force_work,
                               buffer.force_result),
-        abk::EwaldStatus::BAD_SHAPE);
-    EXPECT_EQ(abk::calc_force_ewald(
+        adm::EwaldStatus::BAD_SHAPE);
+    EXPECT_EQ(adm::calc_force_ewald(
                   cd, cubic.cell, positions, cubic.charges, cubic.cutoff, 0.3, buffer.g_cart,
                   buffer.g_squared, buffer.charge_structure_factor,
                   std::span<double>(buffer.force_work.data(), buffer.force_work.size() - 1),
                   buffer.force_result),
-              abk::EwaldStatus::BAD_SHAPE);
-    EXPECT_EQ(abk::calc_force_ewald(
+              adm::EwaldStatus::BAD_SHAPE);
+    EXPECT_EQ(adm::calc_force_ewald(
                   cd, cubic.cell, positions, cubic.charges, cubic.cutoff, 0.3, buffer.g_cart,
                   buffer.g_squared, buffer.charge_structure_factor, buffer.force_work,
                   std::span<double>(buffer.force_result.data(), buffer.force_result.size() - 1)),
-              abk::EwaldStatus::BAD_SHAPE);
+              adm::EwaldStatus::BAD_SHAPE);
     // 容量不足：只给 3 个 double 的 g_cart（capacity = 1）。
     std::vector<double> narrow_g_cart(3, 0.0);
     std::vector<double> narrow_g_squared(1, 0.0);
     std::vector<Complex> narrow_structure(1, Complex(0.0, 0.0));
-    EXPECT_EQ(abk::calc_force_ewald(cd, cubic.cell, positions, cubic.charges, cubic.cutoff, 0.3,
+    EXPECT_EQ(adm::calc_force_ewald(cd, cubic.cell, positions, cubic.charges, cubic.cutoff, 0.3,
                                     narrow_g_cart, narrow_g_squared, narrow_structure,
                                     buffer.force_work, buffer.force_result),
-              abk::EwaldStatus::BAD_SHAPE);
+              adm::EwaldStatus::BAD_SHAPE);
 
     // 数值非法。
-    EXPECT_EQ(abk::calc_force_ewald(cd, singular, positions, cubic.charges, cubic.cutoff, 0.3,
+    EXPECT_EQ(adm::calc_force_ewald(cd, singular, positions, cubic.charges, cubic.cutoff, 0.3,
                                     buffer.g_cart, buffer.g_squared, buffer.charge_structure_factor,
                                     buffer.force_work, buffer.force_result),
-              abk::EwaldStatus::BAD_VALUE);
-    EXPECT_EQ(abk::calc_force_ewald(cd, cubic.cell, positions, cubic.charges, 0.0, 0.3,
+              adm::EwaldStatus::BAD_VALUE);
+    EXPECT_EQ(adm::calc_force_ewald(cd, cubic.cell, positions, cubic.charges, 0.0, 0.3,
                                     buffer.g_cart, buffer.g_squared, buffer.charge_structure_factor,
                                     buffer.force_work, buffer.force_result),
-              abk::EwaldStatus::BAD_VALUE);
-    EXPECT_EQ(abk::calc_force_ewald(cd, cubic.cell, positions, cubic.charges, cubic.cutoff,
+              adm::EwaldStatus::BAD_VALUE);
+    EXPECT_EQ(adm::calc_force_ewald(cd, cubic.cell, positions, cubic.charges, cubic.cutoff,
                                     std::numeric_limits<double>::infinity(), buffer.g_cart,
                                     buffer.g_squared, buffer.charge_structure_factor,
                                     buffer.force_work, buffer.force_result),
-              abk::EwaldStatus::BAD_VALUE);
+              adm::EwaldStatus::BAD_VALUE);
     std::vector<double> invalid_charges = cubic.charges;
     invalid_charges[0] = std::numeric_limits<double>::quiet_NaN();
-    EXPECT_EQ(abk::calc_force_ewald(cd, cubic.cell, positions, invalid_charges, cubic.cutoff, 0.3,
+    EXPECT_EQ(adm::calc_force_ewald(cd, cubic.cell, positions, invalid_charges, cubic.cutoff, 0.3,
                                     buffer.g_cart, buffer.g_squared, buffer.charge_structure_factor,
                                     buffer.force_work, buffer.force_result),
-              abk::EwaldStatus::BAD_VALUE);
+              adm::EwaldStatus::BAD_VALUE);
 
     // 自动 α 失败（G_max 太小）⇒ 显式状态码，不静默返回坏数。
-    EXPECT_EQ(abk::calc_force_ewald(cd, cubic.cell, positions, cubic.charges, 1e-12, 0.0,
+    EXPECT_EQ(adm::calc_force_ewald(cd, cubic.cell, positions, cubic.charges, 1e-12, 0.0,
                                     buffer.g_cart, buffer.g_squared, buffer.charge_structure_factor,
                                     buffer.force_work, buffer.force_result),
-              abk::EwaldStatus::ALPHA_NOT_FOUND);
+              adm::EwaldStatus::ALPHA_NOT_FOUND);
 }
 
 TEST(EwaldForceDegenerateTest, EmptySphereAndNoPairsGiveZeroForce) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     // G_max 极小 ⇒ 只有 G=0（被掩码）；α 极大 ⇒ r_max 内无周期镜像 pair ⇒ 力 = 0。
     ForceCase degenerate{"degenerate", {50.0, 0.0, 0.0, 0.0, 50.0, 0.0, 0.0, 0.0, 50.0},
                          {1.0},        {0.0, 0.0, 0.0},
@@ -828,7 +828,7 @@ TEST(EwaldForceDegenerateTest, EmptySphereAndNoPairsGiveZeroForce) {
     const std::vector<double> positions = positions_from_fractional(degenerate);
     ForceBuffer buffer = make_buffer(degenerate, 0.0);
     ASSERT_EQ(call_force(cd, degenerate, positions, degenerate.alpha, buffer),
-              abk::EwaldStatus::OK);
+              adm::EwaldStatus::OK);
     for (const double value : buffer.force_result) {
         EXPECT_TRUE(std::isfinite(value));
         EXPECT_DOUBLE_EQ(value, 0.0) << "空 G 球 + 无 pair ⇒ 力精确为 0";
@@ -837,7 +837,7 @@ TEST(EwaldForceDegenerateTest, EmptySphereAndNoPairsGiveZeroForce) {
 
 // --- 硬门 7：零热路径分配 + scratch 复用 + 尾部哨兵 ------------------------------------------
 TEST(EwaldForceMemoryTest, ZeroAllocationScratchReuseAndTailSentinels) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     ForceGolden golden;
     ASSERT_TRUE(load_golden(golden_path("triclinic_general"), golden));
     const ForceCase force_case = find_case("triclinic_general");
@@ -849,9 +849,9 @@ TEST(EwaldForceMemoryTest, ZeroAllocationScratchReuseAndTailSentinels) {
     std::size_t allocations = 0;
     {
         AllocationProbe probe;
-        const abk::EwaldStatus status = call_force(cd, force_case, positions, golden.alpha, buffer);
+        const adm::EwaldStatus status = call_force(cd, force_case, positions, golden.alpha, buffer);
         allocations = probe.count();
-        EXPECT_EQ(status, abk::EwaldStatus::OK);
+        EXPECT_EQ(status, adm::EwaldStatus::OK);
     }
     EXPECT_EQ(allocations, 0U) << "内核不分配内存（逐 G 逐原子 / 逐 (translation,a,b) O(1) 流式）";
     EXPECT_NEAR(max_difference(buffer.force_result, golden.force), 0.0, GOLDEN_FORCE_TOL);
@@ -867,8 +867,8 @@ TEST(EwaldForceMemoryTest, ZeroAllocationScratchReuseAndTailSentinels) {
     // scratch 复用：灌脏值后必须与新鲜 scratch 逐位相同（内核清零 force_work、覆写 G scratch）。
     ForceBuffer fresh = make_buffer(force_case, 0.0);
     ForceBuffer dirty = make_buffer(force_case, DIRTY_SCRATCH_VALUE);
-    ASSERT_EQ(call_force(cd, force_case, positions, golden.alpha, fresh), abk::EwaldStatus::OK);
-    ASSERT_EQ(call_force(cd, force_case, positions, golden.alpha, dirty), abk::EwaldStatus::OK);
+    ASSERT_EQ(call_force(cd, force_case, positions, golden.alpha, fresh), adm::EwaldStatus::OK);
+    ASSERT_EQ(call_force(cd, force_case, positions, golden.alpha, dirty), adm::EwaldStatus::OK);
     for (std::size_t index = 0; index < fresh.force_result.size(); ++index) {
         EXPECT_EQ(fresh.force_result[index], dirty.force_result[index])
             << "scratch 旧内容被读入 index=" << index;

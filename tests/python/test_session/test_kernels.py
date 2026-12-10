@@ -1,4 +1,4 @@
-"""G3 九原语对 abk.scf Python oracle 的容差门（golden 1e-11 先例）。
+"""G3 九原语对 adm.scf Python oracle 的容差门（golden 1e-11 先例）。
 
 每个原语都拿"同一份驻留输入"分别喂 C++ 绑定与 numpy 参考实现，逐位比较：
 eigensolve 用 Rayleigh 商自洽 + 最低带对 davidson oracle；hpsi/rho/potential/fft/forces
@@ -33,8 +33,8 @@ from si_fixtures import (
     scatter_rows,
     write_initial_guess,
 )
-from abk import _core
-from abk.scf import (
+from adm import _core
+from adm.scf import (
     calc_forces,
     davidson,
     fft_g_to_grid,

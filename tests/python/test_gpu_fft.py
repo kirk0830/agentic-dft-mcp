@@ -1,6 +1,6 @@
 """GPU（cuFFT）FFT 原语自测：与 numpy 参考实现同契约（任务卡 wave-2/20）。
 
-被测：``python/abk/scf/planewave_gpu.py``（``fft_grid_to_g`` / ``fft_g_to_grid`` 的 GPU 版）。
+被测：``python/adm/scf/planewave_gpu.py``（``fft_grid_to_g`` / ``fft_g_to_grid`` 的 GPU 版）。
 
 无 cupy 或设备/cuFFT 不可用时整个模块 skip（**abk-py 环境没有 cupy**，故常规套件里这些用例
 全部跳过，不影响 numpy 基线）。要真正跑起来需要装 cupy 的环境，见任务卡与
@@ -21,8 +21,8 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf import planewave as pw  # noqa: E402  (须在 sys.path 修正后导入)
-from abk.scf import planewave_gpu as pwg  # noqa: E402
+from adm.scf import planewave as pw  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import planewave_gpu as pwg  # noqa: E402
 
 cupy = pytest.importorskip("cupy")
 

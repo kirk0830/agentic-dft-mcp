@@ -6,7 +6,7 @@
 import numpy as np
 import pytest
 
-from abk.scf import calc_kinetic, calc_rho_from_wfc, fft_g_to_grid, fft_grid_to_g
+from adm.scf import calc_kinetic, calc_rho_from_wfc, fft_g_to_grid, fft_grid_to_g
 
 from .conftest import SI_CUTOFF_HARTREE
 

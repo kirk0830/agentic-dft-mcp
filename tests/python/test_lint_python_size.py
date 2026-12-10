@@ -113,7 +113,7 @@ class SizeGateTest(unittest.TestCase):
         self._temp = tempfile.TemporaryDirectory()
         self.root = Path(self._temp.name)
         self.tool_dir = self.root / "tools"
-        self.source_dir = self.root / "python" / "abk"
+        self.source_dir = self.root / "python" / "adm"
         self.test_dir = self.root / "tests" / "python"
         for directory in (self.tool_dir, self.source_dir, self.test_dir):
             directory.mkdir(parents=True)
@@ -205,7 +205,7 @@ class SizeGateTest(unittest.TestCase):
 
     def test_501_code_lines_is_reported(self) -> None:
         self.write_module(code_lines_source(501))
-        self.assert_detected(self.run_lint(), "python-size-over-limit", "python/abk/module.py")
+        self.assert_detected(self.run_lint(), "python-size-over-limit", "python/adm/module.py")
 
     def test_600_total_but_400_code_lines_passes(self) -> None:
         # 口径正确性的端到端证据：总行 600，代码部分 400，必须通过。
@@ -214,28 +214,28 @@ class SizeGateTest(unittest.TestCase):
 
     def test_501_code_lines_with_many_docstrings_is_reported(self) -> None:
         self.write_module(padded_source(501, docstring_lines=80, comment_lines=80))
-        self.assert_detected(self.run_lint(), "python-size-over-limit", "python/abk/module.py")
+        self.assert_detected(self.run_lint(), "python-size-over-limit", "python/adm/module.py")
 
     # --- baseline 渐进整改 -----------------------------------------------------
 
     def test_baseline_entry_grandfathers_current_amount(self) -> None:
         self.write_module(code_lines_source(700))
-        self.write_baseline({"python/abk/module.py": 700}, [])
+        self.write_baseline({"python/adm/module.py": 700}, [])
         self.assert_clean(self.run_lint())
 
     def test_baseline_entry_below_current_value_is_growth(self) -> None:
         self.write_module(code_lines_source(760))
-        self.write_baseline({"python/abk/module.py": 700}, [])
-        self.assert_detected(self.run_lint(), "python-size-baseline-growth", "python/abk/module.py")
+        self.write_baseline({"python/adm/module.py": 700}, [])
+        self.assert_detected(self.run_lint(), "python-size-baseline-growth", "python/adm/module.py")
 
     def test_baseline_entry_shrunk_below_gate_is_stale(self) -> None:
         self.write_module(code_lines_source(420))
-        self.write_baseline({"python/abk/module.py": 700}, [])
-        self.assert_detected(self.run_lint(), "python-size-baseline-stale", "python/abk/module.py")
+        self.write_baseline({"python/adm/module.py": 700}, [])
+        self.assert_detected(self.run_lint(), "python-size-baseline-stale", "python/adm/module.py")
 
     def test_baseline_entry_for_missing_file_is_stale(self) -> None:
-        self.write_baseline({"python/abk/gone.py": 700}, [])
-        self.assert_detected(self.run_lint(), "python-size-baseline-stale", "python/abk/gone.py")
+        self.write_baseline({"python/adm/gone.py": 700}, [])
+        self.assert_detected(self.run_lint(), "python-size-baseline-stale", "python/adm/gone.py")
 
     def test_baseline_cannot_raise_the_gate(self) -> None:
         self.write_module(code_lines_source(600))
@@ -244,14 +244,14 @@ class SizeGateTest(unittest.TestCase):
 
     def test_baseline_entry_below_gate_is_config_error(self) -> None:
         self.write_module(code_lines_source(400))
-        self.write_baseline({"python/abk/module.py": 400}, [])
+        self.write_baseline({"python/adm/module.py": 400}, [])
         self.assert_config_error(self.run_lint(), "baseline files 条目非法")
 
     def test_baseline_entry_without_note_is_config_error(self) -> None:
         body = {
             "generated": "2026-12-05",
             "max_code_lines": 500,
-            "files": [{"path": "python/abk/module.py", "code_lines": 700, "note": "  "}],
+            "files": [{"path": "python/adm/module.py", "code_lines": 700, "note": "  "}],
         }
         self.baseline.write_text(json.dumps(body), encoding="utf-8")
         self.write_module(code_lines_source(700))
@@ -267,7 +267,7 @@ class SizeGateTest(unittest.TestCase):
             check=False,
         )
         self.assertEqual(result.returncode, 0, msg=result.stderr)
-        self.assertIn("python/abk/big.py\t510", result.stdout)
+        self.assertIn("python/adm/big.py\t510", result.stdout)
         self.assertNotIn("small.py", result.stdout)
 
     # --- 包化重导出契约 -------------------------------------------------------
@@ -278,11 +278,11 @@ class SizeGateTest(unittest.TestCase):
 
     def test_package_init_with_business_logic_is_reported(self) -> None:
         self.write_package("feature", '"""包文档。"""\n\ndef helper():\n    return 1\n')
-        self.assert_detected(self.run_lint(), "python-size-package-init-logic", "python/abk/feature/__init__.py")
+        self.assert_detected(self.run_lint(), "python-size-package-init-logic", "python/adm/feature/__init__.py")
 
     def test_package_init_with_star_import_is_reported(self) -> None:
         self.write_package("feature", "from .sub import *\n")
-        self.assert_detected(self.run_lint(), "python-size-package-star-import", "python/abk/feature/__init__.py")
+        self.assert_detected(self.run_lint(), "python-size-package-star-import", "python/adm/feature/__init__.py")
 
     def test_package_all_name_without_binding_is_reported(self) -> None:
         self.write_package("feature", 'from .sub import helper\n\n__all__ = ["helper", "missing"]\n')
@@ -290,13 +290,13 @@ class SizeGateTest(unittest.TestCase):
 
     def test_package_exemption_is_honoured_while_violation_exists(self) -> None:
         self.write_package("feature", "def helper():\n    return 1\n")
-        self.write_baseline({}, [("python/abk/feature/__init__.py", "包级装配例外（测试夹具）")])
+        self.write_baseline({}, [("python/adm/feature/__init__.py", "包级装配例外（测试夹具）")])
         self.assert_clean(self.run_lint())
 
     def test_stale_package_exemption_is_reported(self) -> None:
         self.write_package("feature", "from .sub import helper\n")
-        self.write_baseline({}, [("python/abk/feature/__init__.py", "早已整改完的例外")])
-        self.assert_detected(self.run_lint(), "python-size-package-exemption-stale", "python/abk/feature/__init__.py")
+        self.write_baseline({}, [("python/adm/feature/__init__.py", "早已整改完的例外")])
+        self.assert_detected(self.run_lint(), "python-size-package-exemption-stale", "python/adm/feature/__init__.py")
 
     # --- 真实仓库冒烟 ---------------------------------------------------------
 

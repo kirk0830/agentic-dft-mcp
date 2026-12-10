@@ -1,10 +1,10 @@
-#include "abk/scf/bessel.h"
+#include "adm/scf/bessel.h"
 
 #include <cassert>
 #include <cmath>
 #include <cstddef>
 
-namespace abk {
+namespace adm {
 
 double calc_spherical_bessel(int angular_momentum, double argument) {
     assert(angular_momentum >= 0 && "球 Bessel 阶数须非负");
@@ -84,4 +84,4 @@ void calc_radial_bessel_transform(std::span<const double> integrand,
     }
 }
 
-} // namespace abk
+} // namespace adm

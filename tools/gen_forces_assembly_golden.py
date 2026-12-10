@@ -1,4 +1,4 @@
-"""生成总力装配 golden（wave-3/16a-5）：参考 = 未修改的 ``abk.scf.forces.calc_forces`` 全网格一次调用。"""
+"""生成总力装配 golden（wave-3/16a-5）：参考 = 未修改的 ``adm.scf.forces.calc_forces`` 全网格一次调用。"""
 
 from __future__ import annotations
 
@@ -10,16 +10,16 @@ import numpy as np
 frepo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(frepo / "python"))
 
-from abk.io import read_upf  # noqa: E402
-from abk.scf import calc_rho_from_core, calc_vloc  # noqa: E402
-from abk.scf.forces import (  # noqa: E402
+from adm.io import read_upf  # noqa: E402
+from adm.scf import calc_rho_from_core, calc_vloc  # noqa: E402
+from adm.scf.forces import (  # noqa: E402
     calc_force_ewald,
     calc_force_local,
     calc_force_nlcc,
     calc_force_nonlocal,
     calc_forces,
 )
-from abk.scf.planewave import fft_grid_to_g  # noqa: E402
+from adm.scf.planewave import fft_grid_to_g  # noqa: E402
 
 fout = frepo / "tests" / "data" / "forces_assembly"
 fpsp_si = frepo / "tests" / "data" / "Si.pz-n-nc.UPF"
@@ -409,7 +409,7 @@ def write_case(case: dict) -> None:
     lines = [
         "version 1",
         f"case {name}",
-        "reference python_calc_forces_full_fft_mesh (unmodified abk.scf.forces.calc_forces)",
+        "reference python_calc_forces_full_fft_mesh (unmodified adm.scf.forces.calc_forces)",
         f"natom {case['positions'].shape[0]}",
         f"nspecies {len(species_data)}",
         f"volume {case['volume']:.17g}",

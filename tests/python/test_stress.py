@@ -1,6 +1,6 @@
 """有限差分应变导数应力自测（任务卡 wave-2/16）。
 
-被测：``python/abk/scf/stress.py``（``calc_strain_tensor`` / ``calc_strained_geometry`` /
+被测：``python/adm/scf/stress.py``（``calc_strain_tensor`` / ``calc_strained_geometry`` /
 ``calc_stress``）。
 
 期望值来源（**独立于应力实现**，不是自证）：
@@ -33,7 +33,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf import (  # noqa: E402
+from adm.scf import (  # noqa: E402
     BOHR_PER_ANGSTROM,
     HARTREE_TO_EV,
     calc_strain_tensor,
@@ -41,7 +41,7 @@ from abk.scf import (  # noqa: E402
     calc_stress,
     run_scf,
 )
-from abk.scf.stress import STRAIN_COMPONENTS  # noqa: E402
+from adm.scf.stress import STRAIN_COMPONENTS  # noqa: E402
 
 PP_PATH = REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"
 LATTICE = 5.43  # Å（Si 实验晶格常数；wave-2/13/14/15 同一配置）
@@ -254,7 +254,7 @@ def test_calc_stress_requires_converged_scf():
 def test_strain_tensor_half_grid_matches_cpp_analytic_convention():
     """Python 应变格值 = C++ 解析应力的矩阵元导数口径（``ε_ij = ε_ji = h/2``）。
 
-    ``include/abk/scf/stress.h`` 与 ``tools/gen_stress_golden.py``（C++ 三项的 FD 基准）
+    ``include/adm/scf/stress.h`` 与 ``tools/gen_stress_golden.py``（C++ 三项的 FD 基准）
     都用「每边写 strain/2、除 2·strain」；修前 Python 写全格、除 2h，非对角差恰好 2 倍。
     这里逐分量钉住两边的格值完全一致（不跑 SCF）。
     """

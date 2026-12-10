@@ -9,9 +9,9 @@
 // 锁步**，仅 rank0 触。v1 无 pipelining/multiplexing ⇒ 无 request-id，一问一答。socket 路径
 // 只落本地文件系统（不暴露网络），WSL2 的 `sun_path` 上限 108 字节（含结尾 NUL）⇒ 可用 107。
 //
-// 本层只搬字节（listen/accept/read/write/close），帧语义归 `abk::read_frame_*`/`codec`，
+// 本层只搬字节（listen/accept/read/write/close），帧语义归 `adm::read_frame_*`/`codec`，
 // 生命周期归 `service_loop`。失败一律异常（边界层），不在错误码上做分支。
-namespace abk {
+namespace adm {
 
 //: `sockaddr_un::sun_path` 是 108 字节且须留结尾 NUL ⇒ 路径最长 107 字节（WSL2 实测约束）。
 inline constexpr std::size_t SOCKET_PATH_MAX_BYTES = 107;
@@ -33,4 +33,4 @@ void write_all(int socket_handle, std::span<const std::uint8_t> buffer);
 // 关闭句柄（负值忽略）；不抛。
 void close_socket(int socket_handle) noexcept;
 
-} // namespace abk
+} // namespace adm

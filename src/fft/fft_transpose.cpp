@@ -1,12 +1,12 @@
-#include "abk/fft/fft_transpose.h"
+#include "adm/fft/fft_transpose.h"
 
 #include <algorithm>
 #include <cassert>
 #include <vector>
 
-#include "abk/parallel/comm_ops.h"
+#include "adm/parallel/comm_ops.h"
 
-namespace abk {
+namespace adm {
 namespace {
 
 // 一根 stick 在 slab 单个 z 平面内的线性偏移（slab 布局 x 最快 ⇒ iy*ngrid_x + ix）。
@@ -252,4 +252,4 @@ void transpose_stick_to_slab(const CommunicationDomain& cd, const FftGridRankPar
     }
 }
 
-} // namespace abk
+} // namespace adm

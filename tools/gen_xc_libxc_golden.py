@@ -1,7 +1,7 @@
 """生成 C libxc 5.2.3（ctypes 路径）对 ``calc_exc_vxc_libxc`` 的 Python 对照基准（任务卡 BL-gga-01）。
 
-被测实现：``include/abk/scf/potential.h`` 的 ``calc_exc_vxc_libxc``（C++ 直调 libxc）。
-对照基线：``python/abk/scf/potential.py::calc_exc_vxc_lda_libxc``（ctypes 包**同一个**
+被测实现：``include/adm/scf/potential.h`` 的 ``calc_exc_vxc_libxc``（C++ 直调 libxc）。
+对照基线：``python/adm/scf/potential.py::calc_exc_vxc_lda_libxc``（ctypes 包**同一个**
 ``libxc.so.9`` 5.2.3）。二者同源（ADR-0031：Python 与 C++ 落在一个二进制上），故这是
 「Python libxc == C++ libxc」的逐位/紧容差硬门（C++ 侧判据 1e-15，实测逐位相同）。
 
@@ -30,7 +30,7 @@ sys.path.insert(0, str(REPO_ROOT / "python"))
 
 import numpy as np  # noqa: E402  (须在 sys.path 修正后导入，与其它 golden 脚本同序)
 
-from abk.scf.potential import calc_exc_vxc_lda_libxc, calc_exc_vxc_lda_pz  # noqa: E402
+from adm.scf.potential import calc_exc_vxc_lda_libxc, calc_exc_vxc_lda_pz  # noqa: E402
 
 DATA_DIR = REPO_ROOT / "tests" / "data" / "xc"
 #: (用例名, 已有硬编码 PZ 基准的 rank 数集合)。

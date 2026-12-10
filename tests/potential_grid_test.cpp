@@ -18,15 +18,15 @@
 #include <utility>
 #include <vector>
 
-#include "abk/core/buffer.h"
-#include "abk/fft/fft_kernel.h"
-#include "abk/fft/fft_transpose.h"
-#include "abk/parallel/comm_ops.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/parallel/fft_grid_rank_partition.h"
-#include "abk/pw/planewave_layout.h"
-#include "abk/pw/planewave_parallel_mapping.h"
-#include "abk/scf/potential.h"
+#include "adm/core/buffer.h"
+#include "adm/fft/fft_kernel.h"
+#include "adm/fft/fft_transpose.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/parallel/fft_grid_rank_partition.h"
+#include "adm/pw/planewave_layout.h"
+#include "adm/pw/planewave_parallel_mapping.h"
+#include "adm/scf/potential.h"
 
 // 任务卡 wave-3/16a-6e：势组装 FFT-sum 核（三势独立输入 → V(r)）的对照验证。
 // golden = tools/gen_potential_grid_golden.py 的串行 Python 参考
@@ -167,7 +167,7 @@ bool load_golden(const std::string& path, Golden& golden) {
             } else if (key == "stick_len") {
                 golden.stick_len = tokens.size_list(golden.ns_total);
             } else if (key == "stick_columns") {
-                golden.stick_columns = tokens.int_list(golden.ns_total * abk::STICK_COLUMN_STRIDE);
+                golden.stick_columns = tokens.int_list(golden.ns_total * adm::STICK_COLUMN_STRIDE);
             } else if (key == "owner") {
                 golden.owner = tokens.int_list(golden.ns_total);
             } else if (key == "nplane") {
@@ -242,45 +242,45 @@ std::size_t plane_size(const Layout& layout) {
 }
 
 struct Workspace {
-    Workspace(const Layout& layout, const abk::FftGridRankPartition& part)
+    Workspace(const Layout& layout, const adm::FftGridRankPartition& part)
         : slab_work(part.nplane_local * plane_size(layout)),
           stick_work(part.ns_local * layout.ngrid_z),
-          send_buf(abk::fft_transpose_scratch_count(part, layout.ngrid_z)),
-          recv_buf(abk::fft_transpose_scratch_count(part, layout.ngrid_z)),
-          plans(abk::FFT_PLAN_COUNT) {
-        abk::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, part.nplane_local,
+          send_buf(adm::fft_transpose_scratch_count(part, layout.ngrid_z)),
+          recv_buf(adm::fft_transpose_scratch_count(part, layout.ngrid_z)),
+          plans(adm::FFT_PLAN_COUNT) {
+        adm::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, part.nplane_local,
                             part.ns_local, slab_work, stick_work, plans);
     }
     ~Workspace() {
-        abk::destroy_fft_plans(plans);
+        adm::destroy_fft_plans(plans);
     }
     Workspace(const Workspace&) = delete;
     Workspace& operator=(const Workspace&) = delete;
     Workspace(Workspace&&) = delete;
     Workspace& operator=(Workspace&&) = delete;
 
-    abk::Buffer<Complex> slab_work;
-    abk::Buffer<Complex> stick_work;
-    abk::Buffer<Complex> send_buf;
-    abk::Buffer<Complex> recv_buf;
-    abk::Buffer<fftw_plan> plans;
+    adm::Buffer<Complex> slab_work;
+    adm::Buffer<Complex> stick_work;
+    adm::Buffer<Complex> send_buf;
+    adm::Buffer<Complex> recv_buf;
+    adm::Buffer<fftw_plan> plans;
 };
 
 //: 密度 fullmesh 布局 + T003 映射 + FFT plans 的 setup（按本 rank 构建并与 golden 对表）。
 struct Case {
     Golden golden;
     Layout layout;
-    abk::FftGridRankPartition part;
-    abk::PlanewaveParallelMapping map;
+    adm::FftGridRankPartition part;
+    adm::PlanewaveParallelMapping map;
     std::unique_ptr<Workspace> work;
 };
 
 std::string golden_path(const char* name, std::size_t nrank) {
-    return std::string(ABK_TEST_DATA_DIR) + "/potential_grid/" + name + "_p" +
+    return std::string(ADM_TEST_DATA_DIR) + "/potential_grid/" + name + "_p" +
            std::to_string(nrank) + ".txt";
 }
 
-bool prepare(const char* name, const abk::CommunicationDomain& cd, Case& setup) {
+bool prepare(const char* name, const adm::CommunicationDomain& cd, Case& setup) {
     if (!load_golden(golden_path(name, static_cast<std::size_t>(cd.size())), setup.golden)) {
         return false;
     }
@@ -293,10 +293,10 @@ bool prepare(const char* name, const abk::CommunicationDomain& cd, Case& setup) 
     setup.layout.ngrid_z = golden.ngrid_z;
     setup.layout.stick_len = golden.stick_len;
     setup.layout.stick_columns = golden.stick_columns;
-    setup.part = abk::build_fft_partition_balanced(
+    setup.part = adm::build_fft_partition_balanced(
         setup.layout.stick_len, setup.layout.ngrid_z, golden.nrank,
         static_cast<std::size_t>(cd.rank()));
-    if (!abk::is_fft_partition_valid(setup.part) ||
+    if (!adm::is_fft_partition_valid(setup.part) ||
         setup.part.stick_owner != golden.owner || setup.part.nplane_per_rank != golden.nplane) {
         return false;
     }
@@ -312,13 +312,13 @@ bool prepare(const char* name, const abk::CommunicationDomain& cd, Case& setup) 
     const std::array<std::size_t, 3> ngrid{setup.layout.ngrid_x, setup.layout.ngrid_y,
                                            setup.layout.ngrid_z};
     std::size_t ng_local = 0;
-    if (!abk::calc_full_grid_mapping(setup.part, ngrid, local_glb, local_miller, local_fft,
+    if (!adm::calc_full_grid_mapping(setup.part, ngrid, local_glb, local_miller, local_fft,
                                      local_grid, ng_local) ||
         ng_local != entry.ng || local_glb != entry.g_index_glb || local_miller != entry.g_miller_index ||
         local_fft != entry.g_index_fft || local_grid != entry.g_index_grid) {
         return false;
     }
-    setup.map = abk::PlanewaveParallelMapping{};
+    setup.map = adm::PlanewaveParallelMapping{};
     setup.map.nk = 1;
     setup.map.ngmax = ng_local;
     setup.map.ng_per_k.assign(1, ng_local);
@@ -328,7 +328,7 @@ bool prepare(const char* name, const abk::CommunicationDomain& cd, Case& setup) 
         setup.map.g_index_fft = local_fft;
         setup.map.g_index_grid = local_grid;
     }
-    if (!abk::is_fft_kernel_valid(setup.part, setup.map, setup.layout.ngrid_x,
+    if (!adm::is_fft_kernel_valid(setup.part, setup.map, setup.layout.ngrid_x,
                                   setup.layout.ngrid_y, setup.layout.ngrid_z)) {
         return false;
     }
@@ -336,11 +336,11 @@ bool prepare(const char* name, const abk::CommunicationDomain& cd, Case& setup) 
     return true;
 }
 
-void call_assembler(const abk::CommunicationDomain& cd, Case& setup,
+void call_assembler(const adm::CommunicationDomain& cd, Case& setup,
                     std::span<const Complex> vh_g, std::span<const double> vxc_grid,
                     std::span<const Complex> vloc_g, std::span<Complex> potential_grid,
                     std::span<Complex> vxc_complex, std::span<Complex> vxc_g) {
-    abk::calc_potential_grid(
+    adm::calc_potential_grid(
         cd, setup.part, setup.map, setup.layout.ngrid_x, setup.layout.ngrid_y,
         setup.layout.ngrid_z, setup.layout.stick_columns, vh_g, vxc_grid, vloc_g, potential_grid,
         vxc_complex, vxc_g, setup.work->slab_work, setup.work->stick_work, setup.work->send_buf,
@@ -376,7 +376,7 @@ bool all_finite(std::span<const Complex> values) {
 
 // 门 1：组装 V(r) 对独立 Python golden（三势独立输入 → V(G) → V(r)），含中间 V(G) 对照。
 TEST(PotentialGridTest, AssembleMatchesGolden) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const std::size_t nrank = static_cast<std::size_t>(cd.size());
     for (const char* name : {"si_diamond", "h_cubic"}) {
         Case setup;
@@ -423,7 +423,7 @@ TEST(PotentialGridTest, AssembleMatchesGolden) {
 // 门 3：零棒/零行 rank 的集合语义（棒数 < rank 数 → 有 rank 一根棒都没有，ng==0），
 // 两次 FFT alltoallv 所有 rank 一起进、无死锁，全局 V(r) 仍对 golden。
 TEST(PotentialGridTest, ZeroStickZeroRowRanks) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const std::size_t nrank = static_cast<std::size_t>(cd.size());
     for (const char* name : {"sparse_grid", "si_diamond"}) {
         Case setup;
@@ -431,7 +431,7 @@ TEST(PotentialGridTest, ZeroStickZeroRowRanks) {
         const RankGolden& entry = setup.golden.ranks[static_cast<std::size_t>(cd.rank())];
         const std::size_t local_zero = entry.ng == 0 ? 1U : 0U;
         std::size_t global_zero = 0;
-        abk::allreduce(cd, &local_zero, &global_zero, 1);
+        adm::allreduce(cd, &local_zero, &global_zero, 1);
         if (nrank > setup.golden.ns_total) {
             EXPECT_GT(global_zero, 0U)
                 << name << "（P=" << nrank << "）棒数 " << setup.golden.ns_total
@@ -470,7 +470,7 @@ TEST(PotentialGridTest, ZeroStickZeroRowRanks) {
 
 // 门 4：G=0 与真空（vh[0]=0 ⇒ V(G)[0]=vxc(G)[0]+vloc(G)[0]；真空 vxc 贡献精确 0）。
 TEST(PotentialGridTest, G0AndVacuum) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const std::size_t nrank = static_cast<std::size_t>(cd.size());
     std::size_t global_vacuum = 0;
     for (const char* name : {"si_diamond", "h_cubic"}) {
@@ -498,7 +498,7 @@ TEST(PotentialGridTest, G0AndVacuum) {
         }
         std::size_t local_count = local_vacuum;
         std::size_t global_count = 0;
-        abk::allreduce(cd, &local_count, &global_count, 1);
+        adm::allreduce(cd, &local_count, &global_count, 1);
         global_vacuum += global_count;
 
         // G=0：vh[0] 精确 0（calc_vhartree 中性化），vloc[0] 有限常数保留。
@@ -520,7 +520,7 @@ TEST(PotentialGridTest, G0AndVacuum) {
 
 // 门 5：毒化 scratch 尾哨兵不被越界写；毒化过的 scratch 不影响结果（同输入覆盖）。
 TEST(PotentialGridTest, PoisonScratchTail) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Case setup;
     ASSERT_TRUE(prepare("h_cubic", cd, setup));
     const RankGolden& entry = setup.golden.ranks[static_cast<std::size_t>(cd.rank())];
@@ -554,13 +554,13 @@ TEST(PotentialGridTest, PoisonScratchTail) {
     }
 
     // 尾哨兵：三个输出/scratch 只写契约长度。
-    abk::Buffer<Complex> guarded_grid(entry.npt_loc + 1);
-    abk::Buffer<Complex> guarded_complex(entry.npt_loc + 1);
-    abk::Buffer<Complex> guarded_g(entry.ng + 1);
+    adm::Buffer<Complex> guarded_grid(entry.npt_loc + 1);
+    adm::Buffer<Complex> guarded_complex(entry.npt_loc + 1);
+    adm::Buffer<Complex> guarded_g(entry.ng + 1);
     std::fill_n(guarded_grid.data(), guarded_grid.size(), POISON);
     std::fill_n(guarded_complex.data(), guarded_complex.size(), POISON);
     std::fill_n(guarded_g.data(), guarded_g.size(), POISON);
-    abk::calc_potential_grid(
+    adm::calc_potential_grid(
         cd, setup.part, setup.map, setup.layout.ngrid_x, setup.layout.ngrid_y,
         setup.layout.ngrid_z, setup.layout.stick_columns,
         std::span<const Complex>(entry.vh_g.data(), entry.vh_g.size()),
@@ -582,7 +582,7 @@ TEST(PotentialGridTest, PoisonScratchTail) {
 // 门 6：空本地球（ng==0）的退化输入安全（空 elementwise 循环 + FFT 集合照常进）。
 // 注：npt_loc==0 在合法 T005 划分下不可达（要求每 rank 至少一个 z 平面），故只覆盖 ng==0。
 TEST(PotentialGridTest, EmptySlab) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const std::size_t nrank = static_cast<std::size_t>(cd.size());
     Case setup;
     ASSERT_TRUE(prepare("sparse_grid", cd, setup)) << "（P=" << nrank << "）";

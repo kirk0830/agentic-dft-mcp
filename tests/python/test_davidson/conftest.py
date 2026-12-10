@@ -1,7 +1,7 @@
 """block Davidson 迭代本征求解器自测包级夹具（ADR-0028 §3：原 ``tests/python/test_davidson.py`` 包化）。
 
-被测：``python/abk/scf/davidson.py``（numpy 主路径）与 ``python/abk/scf/davidson_gpu.py``
-（cupy 镜像，无设备时 skip）；每轮子空间对角化消费 ``abk.scf.rayleigh_ritz``（不重写），
+被测：``python/adm/scf/davidson.py``（numpy 主路径）与 ``python/adm/scf/davidson_gpu.py``
+（cupy 镜像，无设备时 skip）；每轮子空间对角化消费 ``adm.scf.rayleigh_ritz``（不重写），
 ``Hψ`` 由测试侧闭包给出（生产里是 ``hamiltonian.hpsi``）。
 
 本文件只承载**共享夹具与体系常量/小工具**（Si 金刚石 ``si_case``、三斜 ``triclinic_case``、
@@ -26,30 +26,30 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
-from abk.scf import hamiltonian as hn  # noqa: E402
-from abk.scf.density import calc_rho_from_atomic  # noqa: E402
-from abk.scf.input import BOHR_PER_ANGSTROM  # noqa: E402
-from abk.scf.kb import calc_kb_operator  # noqa: E402
-from abk.scf.kpoints import enumerate_kpoints  # noqa: E402
-from abk.scf.planewave import (  # noqa: E402
+from adm.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import hamiltonian as hn  # noqa: E402
+from adm.scf.density import calc_rho_from_atomic  # noqa: E402
+from adm.scf.input import BOHR_PER_ANGSTROM  # noqa: E402
+from adm.scf.kb import calc_kb_operator  # noqa: E402
+from adm.scf.kpoints import enumerate_kpoints  # noqa: E402
+from adm.scf.planewave import (  # noqa: E402
     enumerate_planewaves,
     enumerate_planewaves_at_k,
     fft_g_to_grid,
     fft_grid_to_g,
 )
-from abk.scf.potential import (  # noqa: E402
+from adm.scf.potential import (  # noqa: E402
     calc_exc_vxc_lda_pz,
     calc_structure_factor,
     calc_vhartree,
     calc_vloc,
 )
-from abk.scf.run_scf import _calc_hamiltonian  # noqa: E402
+from adm.scf.run_scf import _calc_hamiltonian  # noqa: E402
 
-#: 模块对象（``abk.scf.davidson`` 这个名字在包里已被同名 free function 覆盖，故用 importlib
+#: 模块对象（``adm.scf.davidson`` 这个名字在包里已被同名 free function 覆盖，故用 importlib
 #: 取模块本体：它是被测对象，也是"抓 RR/diagonalize 入参、拦截 numpy 分配"的挂载点）。
-davidson_module = importlib.import_module("abk.scf.davidson")
-rayleigh_ritz_module = importlib.import_module("abk.scf.rayleigh_ritz")
+davidson_module = importlib.import_module("adm.scf.davidson")
+rayleigh_ritz_module = importlib.import_module("adm.scf.rayleigh_ritz")
 
 #: 与 ``test_hpsi.py`` / ``test_rayleigh_ritz.py`` 同一套 Si 参考体系。
 PP_PATH = REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"

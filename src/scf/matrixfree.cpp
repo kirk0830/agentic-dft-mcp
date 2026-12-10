@@ -1,10 +1,10 @@
-#include "abk/scf/matrixfree.h"
+#include "adm/scf/matrixfree.h"
 
 #include <cstddef>
 
-#include "abk/pw/hpsi.h"
+#include "adm/pw/hpsi.h"
 
-namespace abk {
+namespace adm {
 
 DavidsonApplier make_hpsi_applier(
     const CommunicationDomain& cd, const FftGridRankPartition& part,
@@ -31,4 +31,4 @@ DavidsonApplier make_hpsi_applier(
     };
 }
 
-} // namespace abk
+} // namespace adm

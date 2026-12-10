@@ -1,6 +1,6 @@
 """G1/G5/G6 逐物种表门：UPF ragged 表 / 形状因子 / NLCC 芯槽（ADR-0039 T5a）。
 
-单物种 Si 的 β/D_ij/径向网格/形状因子对 ``abk.scf`` 显式对照（G1）；SiC 两物种 ragged 表逐物种
+单物种 Si 的 β/D_ij/径向网格/形状因子对 ``adm.scf`` 显式对照（G1）；SiC 两物种 ragged 表逐物种
 形状与形状因子互不串用（G5）；无 NLCC 时芯形状因子为 0 且局域形状因子非零（G6）。
 """
 
@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import numpy as np
 
-from abk.scf import calc_rho_from_core, calc_vloc
-from abk.session import (
+from adm.scf import calc_rho_from_core, calc_vloc
+from adm.session import (
     density_g_rows,
     set_positions_charges,
     init_kbproj_vloc_core_tables,

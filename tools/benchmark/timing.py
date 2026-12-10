@@ -1,7 +1,7 @@
 """相位计时 harness（移植 ``/tmp/abk-scf-profiling-2026-12-08/instrument.py``，16a-7-T6）。
 
-计时**全经运行时 monkeypatch**：Python 参考路径包 ``abk.scf`` 步骤函数，C++ 驻留路径包
-``abk.session`` 的 facade 方法 / ``_reference`` 命名空间原语。生产文件（C++ 核 / binding /
+计时**全经运行时 monkeypatch**：Python 参考路径包 ``adm.scf`` 步骤函数，C++ 驻留路径包
+``adm.session`` 的 facade 方法 / ``_reference`` 命名空间原语。生产文件（C++ 核 / binding /
 ``_threads`` / ``_layout`` / ``_staging`` / ``_reduce`` / ``_warmstart`` / ``_reference`` /
 ``run_scf``）**零改动**。
 
@@ -69,32 +69,32 @@ def _patch_many(modules: list[Any], name: str, label: str) -> int:
     return sum(1 for module in modules if _patch(module, name, label))
 
 
-# ---- Python 参考路径（abk.scf.run_scf 相位 + 子相位 + FFT 总账）-------------------------
+# ---- Python 参考路径（adm.scf.run_scf 相位 + 子相位 + FFT 总账）-------------------------
 _PY_MODULES = {
-    "io": "abk.io",
-    "input": "abk.scf.input",
-    "driver": "abk.scf.run_scf._driver",
-    "matrixfree": "abk.scf.run_scf._matrixfree",
-    "eigensolve": "abk.scf.run_scf._eigensolve",
-    "dense": "abk.scf.run_scf._dense",
-    "sdensity": "abk.scf.run_scf._density",
-    "spotential": "abk.scf.run_scf._potential",
-    "senergy": "abk.scf.run_scf._energy",
-    "soccupation": "abk.scf.run_scf._occupation",
-    "ssetup": "abk.scf.run_scf._setup",
-    "sforces": "abk.scf.run_scf._forces",
-    "sconv": "abk.scf.run_scf._convergence",
-    "davidson": "abk.scf.davidson",
-    "density": "abk.scf.density",
-    "forces": "abk.scf.forces",
-    "hamiltonian": "abk.scf.hamiltonian",
-    "kb": "abk.scf.kb",
-    "occupation": "abk.scf.occupation",
-    "planewave": "abk.scf.planewave",
-    "potential": "abk.scf.potential",
-    "rayleigh_ritz": "abk.scf.rayleigh_ritz",
-    "linear_algebra": "abk.scf.linear_algebra",
-    "mixing": "abk.scf.mixing",
+    "io": "adm.io",
+    "input": "adm.scf.input",
+    "driver": "adm.scf.run_scf._driver",
+    "matrixfree": "adm.scf.run_scf._matrixfree",
+    "eigensolve": "adm.scf.run_scf._eigensolve",
+    "dense": "adm.scf.run_scf._dense",
+    "sdensity": "adm.scf.run_scf._density",
+    "spotential": "adm.scf.run_scf._potential",
+    "senergy": "adm.scf.run_scf._energy",
+    "soccupation": "adm.scf.run_scf._occupation",
+    "ssetup": "adm.scf.run_scf._setup",
+    "sforces": "adm.scf.run_scf._forces",
+    "sconv": "adm.scf.run_scf._convergence",
+    "davidson": "adm.scf.davidson",
+    "density": "adm.scf.density",
+    "forces": "adm.scf.forces",
+    "hamiltonian": "adm.scf.hamiltonian",
+    "kb": "adm.scf.kb",
+    "occupation": "adm.scf.occupation",
+    "planewave": "adm.scf.planewave",
+    "potential": "adm.scf.potential",
+    "rayleigh_ritz": "adm.scf.rayleigh_ritz",
+    "linear_algebra": "adm.scf.linear_algebra",
+    "mixing": "adm.scf.mixing",
 }
 
 
@@ -203,7 +203,7 @@ def _install_python() -> int:
 
 # ---- C++ 驻留路径（Session facade 方法 + _reference 原语）------------------------------
 def _install_resident() -> int:
-    from abk.session import _reference, _threads
+    from adm.session import _reference, _threads
 
     count = 0
     for name, label in (
@@ -268,7 +268,7 @@ def mem_peak_mib() -> float:
 # ---- 单跑测量 --------------------------------------------------------------------------
 def run_oracle(data: dict, scf_kwargs: dict) -> tuple[dict, dict]:
     """跑一次 ``run_scf``（Python numpy oracle），返回 (summary, result)。"""
-    from abk.scf import run_scf
+    from adm.scf import run_scf
 
     reset()
     start = time.perf_counter()
@@ -300,7 +300,7 @@ def run_reference(
     （``Session(n_threads=...)``，T6 口径逐位不变）。MPI 轨的 ``session_init_seconds`` 含
     ``mpirun`` 拉起 + HELLO 握手（每 (负载, 配置) 一次，故计时口径里单独列出、不计入 SCF 墙钟）。
     """
-    from abk.session import Session, reference_scf
+    from adm.session import Session, reference_scf
 
     init_start = time.perf_counter()
     session = Session(**session_options(n_threads, ranks, env))
@@ -415,8 +415,8 @@ def run_multistep(
     ``ranks`` 给了走 MPI 轨（同一 server session 跨步复用驻留态）；MPI 口径的墙钟额外含每步的
     RPC 往返 + gather/scatter 数据面开销，与 threads 轨**不同口径**，两轨数字不互比。
     """
-    from abk.session import Session
-    from abk.session import _reference
+    from adm.session import Session
+    from adm.session import _reference
 
     session = Session(**session_options(n_threads, ranks, env))
     original_stage = _reference._stage

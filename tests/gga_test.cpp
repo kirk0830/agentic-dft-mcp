@@ -11,16 +11,16 @@
 #include <string>
 #include <vector>
 
-#include "abk/core/buffer.h"
-#include "abk/fft/fft_kernel.h"
-#include "abk/parallel/comm_ops.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/parallel/fft_grid_rank_partition.h"
-#include "abk/pw/planewave_parallel_mapping.h"
-#include "abk/scf/gga.h"
-#include "abk/scf/potential.h"
+#include "adm/core/buffer.h"
+#include "adm/fft/fft_kernel.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/parallel/fft_grid_rank_partition.h"
+#include "adm/pw/planewave_parallel_mapping.h"
+#include "adm/scf/gga.h"
+#include "adm/scf/potential.h"
 
-// BL-gga-02 的四道门（对应 Python `abk.scf.potential.calc_exc_vxc_gga_libxc`）：
+// BL-gga-02 的四道门（对应 Python `adm.scf.potential.calc_exc_vxc_gga_libxc`）：
 //   1. 谱算子解析锚点：∇ρ / ∇·A 对本网格上精确的三角场（常系数）逐点吻合；
 //   2. 同源 elementwise：`calc_exc_vxc_gga` 对 Python ctypes libxc（同一 libxc.so.9 5.2.3）
 //      生成的 exc/vrho/vsigma golden（逐点求值，只允许末位差）；
@@ -83,16 +83,16 @@ Layout make_full_layout(std::size_t ngrid_x, std::size_t ngrid_y, std::size_t ng
     return layout;
 }
 
-abk::FftGridRankPartition make_partition(const Layout& layout, const abk::CommunicationDomain& cd) {
-    return abk::build_fft_partition_balanced(layout.stick_len, layout.ngrid_z,
+adm::FftGridRankPartition make_partition(const Layout& layout, const adm::CommunicationDomain& cd) {
+    return adm::build_fft_partition_balanced(layout.stick_len, layout.ngrid_z,
                                              static_cast<std::size_t>(cd.size()),
                                              static_cast<std::size_t>(cd.rank()));
 }
 
 // 本地系数行序 = 本 rank 持棒顺序（stick 内 iplane 连续），与 fft_grid_to_g 的 G 行同口径。
-abk::PlanewaveParallelMapping make_mapping(const Layout& layout,
-                                           const abk::FftGridRankPartition& part) {
-    abk::PlanewaveParallelMapping map;
+adm::PlanewaveParallelMapping make_mapping(const Layout& layout,
+                                           const adm::FftGridRankPartition& part) {
+    adm::PlanewaveParallelMapping map;
     if (part.ng_local == 0) {
         return map;
     }
@@ -135,28 +135,28 @@ abk::PlanewaveParallelMapping make_mapping(const Layout& layout,
 
 // : 调用方 setup 期一次性装配：工作缓冲 + 转置 scratch + plan 缓存（ADR-0019 的用法示范）。
 struct Workspace {
-    Workspace(const Layout& layout, const abk::FftGridRankPartition& part)
+    Workspace(const Layout& layout, const adm::FftGridRankPartition& part)
         : slab_work(part.nplane_local * plane_size(layout)),
           stick_work(part.ns_local * layout.ngrid_z),
           send_buf(std::max(part.ns_total * part.nplane_local, part.ns_local * layout.ngrid_z)),
           recv_buf(std::max(part.ns_total * part.nplane_local, part.ns_local * layout.ngrid_z)),
-          plans(abk::FFT_PLAN_COUNT) {
-        abk::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, part.nplane_local,
+          plans(adm::FFT_PLAN_COUNT) {
+        adm::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, part.nplane_local,
                             part.ns_local, slab_work, stick_work, plans);
     }
     ~Workspace() {
-        abk::destroy_fft_plans(plans);
+        adm::destroy_fft_plans(plans);
     }
     Workspace(const Workspace&) = delete;
     Workspace& operator=(const Workspace&) = delete;
     Workspace(Workspace&&) = delete;
     Workspace& operator=(Workspace&&) = delete;
 
-    abk::Buffer<Complex> slab_work;
-    abk::Buffer<Complex> stick_work;
-    abk::Buffer<Complex> send_buf;
-    abk::Buffer<Complex> recv_buf;
-    abk::Buffer<fftw_plan> plans;
+    adm::Buffer<Complex> slab_work;
+    adm::Buffer<Complex> stick_work;
+    adm::Buffer<Complex> send_buf;
+    adm::Buffer<Complex> recv_buf;
+    adm::Buffer<fftw_plan> plans;
 };
 
 // 一次管线调用的全部 caller 预分配输出与 scratch（ADR-0019：热路径零堆分配）。
@@ -203,7 +203,7 @@ std::int32_t fft_frequency(std::int32_t index, std::size_t ngrid) {
 
 // 倒格矢 g_cart[nk*ngmax*3]（Bohr⁻¹）：map 里的 Miller 指标是**无符号 FFT 下标**，
 // 需过 fft_frequency 折成 (−ngrid/2, ngrid/2] 再乘倒格基本矢（与 Python g_cart 同口径）。
-std::vector<double> make_g_cart(const Layout& layout, const abk::PlanewaveParallelMapping& map,
+std::vector<double> make_g_cart(const Layout& layout, const adm::PlanewaveParallelMapping& map,
                                 const std::vector<double>& reciprocal) {
     const std::size_t ngrid[3] = {layout.ngrid_x, layout.ngrid_y, layout.ngrid_z};
     std::vector<double> g_cart(map.nk * map.ngmax * 3, 0.0);
@@ -240,7 +240,7 @@ double sine_of(double argument) {
     return std::sin(argument);
 }
 
-Coordinates coordinates_at(const Layout& layout, const abk::FftGridRankPartition& part,
+Coordinates coordinates_at(const Layout& layout, const adm::FftGridRankPartition& part,
                            std::size_t local_index) {
     const std::size_t plane = local_index / plane_size(layout);
     const std::size_t offset = local_index % plane_size(layout);
@@ -255,14 +255,14 @@ Coordinates coordinates_at(const Layout& layout, const abk::FftGridRankPartition
 }
 
 // --- 管线各段（与 Python calc_exc_vxc_gga_libxc 的步骤一一对应）------------------------
-void call_gradient(const abk::CommunicationDomain& cd, const abk::FftGridRankPartition& part,
-                   const abk::PlanewaveParallelMapping& map, const Layout& layout,
+void call_gradient(const adm::CommunicationDomain& cd, const adm::FftGridRankPartition& part,
+                   const adm::PlanewaveParallelMapping& map, const Layout& layout,
                    const std::vector<double>& g_cart, std::span<const double> rho_slab,
                    Fields& fields, Workspace& work) {
     const std::size_t coefficient_count = map.nk * map.ngmax;
     fields.rho_g.assign(coefficient_count, Complex(0.0, 0.0));
     fields.component_g.assign(coefficient_count, Complex(0.0, 0.0));
-    abk::calc_rho_gradient(
+    adm::calc_rho_gradient(
         cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
         std::span<const std::int32_t>(layout.stick_columns.data(), layout.stick_columns.size()),
         g_cart, rho_slab, span_of(fields.gradient_x), span_of(fields.gradient_y),
@@ -271,26 +271,26 @@ void call_gradient(const abk::CommunicationDomain& cd, const abk::FftGridRankPar
         work.plans);
 }
 
-void evaluate_pipeline(const abk::CommunicationDomain& cd, const abk::FftGridRankPartition& part,
-                       const abk::PlanewaveParallelMapping& map, const Layout& layout,
+void evaluate_pipeline(const adm::CommunicationDomain& cd, const adm::FftGridRankPartition& part,
+                       const adm::PlanewaveParallelMapping& map, const Layout& layout,
                        const std::vector<double>& g_cart, std::span<const double> rho_slab,
                        Fields& fields, Workspace& work) {
     call_gradient(cd, part, map, layout, g_cart, rho_slab, fields, work);
-    abk::calc_gga_sigma(span_of(fields.gradient_x), span_of(fields.gradient_y),
+    adm::calc_gga_sigma(span_of(fields.gradient_x), span_of(fields.gradient_y),
                         span_of(fields.gradient_z), span_of(fields.sigma));
-    abk::calc_exc_vxc_gga(rho_slab, const_span_of(fields.sigma), span_of(fields.exc),
+    adm::calc_exc_vxc_gga(rho_slab, const_span_of(fields.sigma), span_of(fields.exc),
                           span_of(fields.rho_derivative), span_of(fields.sigma_derivative));
-    abk::calc_gga_flux(const_span_of(fields.sigma_derivative), const_span_of(fields.gradient_x),
+    adm::calc_gga_flux(const_span_of(fields.sigma_derivative), const_span_of(fields.gradient_x),
                        const_span_of(fields.gradient_y), const_span_of(fields.gradient_z),
                        span_of(fields.flux_x), span_of(fields.flux_y), span_of(fields.flux_z));
-    abk::calc_field_divergence(
+    adm::calc_field_divergence(
         cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
         std::span<const std::int32_t>(layout.stick_columns.data(), layout.stick_columns.size()),
         g_cart, const_span_of(fields.flux_x), const_span_of(fields.flux_y),
         const_span_of(fields.flux_z), span_of(fields.divergence), span_of(fields.rho_g),
         span_of(fields.component_g), span_of(fields.grid_scratch), work.slab_work, work.stick_work,
         work.send_buf, work.recv_buf, work.plans);
-    abk::calc_vxc_gga(rho_slab, const_span_of(fields.rho_derivative),
+    adm::calc_vxc_gga(rho_slab, const_span_of(fields.rho_derivative),
                       const_span_of(fields.divergence), span_of(fields.vxc));
 }
 
@@ -310,7 +310,7 @@ struct Golden {
 };
 
 std::string golden_path(const char* name) {
-    return std::string(ABK_TEST_DATA_DIR) + "/xc_gga/" + name + ".txt";
+    return std::string(ADM_TEST_DATA_DIR) + "/xc_gga/" + name + ".txt";
 }
 
 bool load_golden(const std::string& path, Golden& golden) {
@@ -384,7 +384,7 @@ double relative_difference(std::span<const double> actual, std::span<const doubl
 }
 
 // 端到端 golden：从全局 [iz][iy][ix] 密度取本 rank 的 z-slab，跑整条管线比 exc/vxc。
-void check_pipeline_golden(const char* name, const abk::CommunicationDomain& cd) {
+void check_pipeline_golden(const char* name, const adm::CommunicationDomain& cd) {
     Golden golden;
     const std::string path = golden_path(name);
     ASSERT_TRUE(load_golden(path, golden)) << "基准文件缺失或格式错：" << path;
@@ -393,11 +393,11 @@ void check_pipeline_golden(const char* name, const abk::CommunicationDomain& cd)
     ASSERT_EQ(golden.reciprocal.size(), 9);
 
     const Layout layout = make_full_layout(golden.ngrid_x, golden.ngrid_y, golden.ngrid_z);
-    const abk::FftGridRankPartition part = make_partition(layout, cd);
-    ASSERT_TRUE(abk::is_fft_partition_valid(part));
+    const adm::FftGridRankPartition part = make_partition(layout, cd);
+    ASSERT_TRUE(adm::is_fft_partition_valid(part));
     ASSERT_EQ(layout.ngrid_x * layout.ngrid_y * layout.ngrid_z, golden.npt);
 
-    const abk::PlanewaveParallelMapping map = make_mapping(layout, part);
+    const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
     const std::vector<double> g_cart = make_g_cart(layout, map, golden.reciprocal);
     const std::size_t npt_loc = part.nplane_local * plane_size(layout);
     const std::size_t offset = part.plane_start[part.irank] * plane_size(layout);
@@ -424,11 +424,11 @@ void check_pipeline_golden(const char* name, const abk::CommunicationDomain& cd)
 
 // --- 门 1：谱算子解析锚点 --------------------------------------------------------------
 TEST(GgaTest, GradientMatchesAnalyticCosine) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const Layout layout = make_full_layout(5, 5, 5);
-    const abk::FftGridRankPartition part = make_partition(layout, cd);
-    ASSERT_TRUE(abk::is_fft_partition_valid(part));
-    const abk::PlanewaveParallelMapping map = make_mapping(layout, part);
+    const adm::FftGridRankPartition part = make_partition(layout, cd);
+    ASSERT_TRUE(adm::is_fft_partition_valid(part));
+    const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
     const std::vector<double> reciprocal{1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
     const std::vector<double> g_cart = make_g_cart(layout, map, reciprocal);
 
@@ -454,10 +454,10 @@ TEST(GgaTest, GradientMatchesAnalyticCosine) {
 }
 
 TEST(GgaTest, DivergenceMatchesAnalyticField) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const Layout layout = make_full_layout(5, 5, 5);
-    const abk::FftGridRankPartition part = make_partition(layout, cd);
-    const abk::PlanewaveParallelMapping map = make_mapping(layout, part);
+    const adm::FftGridRankPartition part = make_partition(layout, cd);
+    const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
     const std::vector<double> reciprocal{1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
     const std::vector<double> g_cart = make_g_cart(layout, map, reciprocal);
 
@@ -475,7 +475,7 @@ TEST(GgaTest, DivergenceMatchesAnalyticField) {
         fields.flux_z[index] = -0.9 * cosine_of(phase_two_z);
     }
     auto divergence_of = [&](Fields& target) {
-        abk::calc_field_divergence(
+        adm::calc_field_divergence(
             cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
             std::span<const std::int32_t>(layout.stick_columns.data(), layout.stick_columns.size()),
             g_cart, const_span_of(target.flux_x), const_span_of(target.flux_y),
@@ -523,7 +523,7 @@ TEST(GgaTest, ElementwiseKernelMatchesPythonGolden) {
     std::vector<double> exc(npt_count, 0.0);
     std::vector<double> rho_derivative(npt_count, 0.0);
     std::vector<double> sigma_derivative(npt_count, 0.0);
-    abk::calc_exc_vxc_gga(const_span_of(golden.rho), const_span_of(golden.sigma), span_of(exc),
+    adm::calc_exc_vxc_gga(const_span_of(golden.rho), const_span_of(golden.sigma), span_of(exc),
                           span_of(rho_derivative), span_of(sigma_derivative));
 
     double largest_exc = 0.0;
@@ -563,7 +563,7 @@ TEST(GgaTest, ElementwiseKernelMatchesPythonGolden) {
     const std::size_t chunk = 37;
     for (std::size_t start = 0; start < npt_count; start += chunk) {
         const std::size_t count = std::min(chunk, npt_count - start);
-        abk::calc_exc_vxc_gga(std::span<const double>(golden.rho.data() + start, count),
+        adm::calc_exc_vxc_gga(std::span<const double>(golden.rho.data() + start, count),
                               std::span<const double>(golden.sigma.data() + start, count),
                               std::span<double>(exc_split.data() + start, count),
                               std::span<double>(rho_derivative_split.data() + start, count),
@@ -583,12 +583,12 @@ TEST(GgaTest, ElementwiseKernelMatchesPythonGolden) {
 
 // --- 门 3：端到端同源（∇ρ→σ→libxc→通量→散度→组装）--------------------------------------
 TEST(GgaTest, PipelineMatchesPythonGolden) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     check_pipeline_golden("pbe_cubic5", cd);
 }
 
 TEST(GgaTest, VacuumMaskZeroesPipelineFields) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     check_pipeline_golden("pbe_cubic5_vacuum", cd);
 
     // 该 golden 的密度在真空点取 1e-15（<1e-14）：exc/vxc 必须精确 0，哪怕是谱散度把邻域
@@ -597,8 +597,8 @@ TEST(GgaTest, VacuumMaskZeroesPipelineFields) {
     const std::string path = golden_path("pbe_cubic5_vacuum");
     ASSERT_TRUE(load_golden(path, golden)) << path;
     const Layout layout = make_full_layout(golden.ngrid_x, golden.ngrid_y, golden.ngrid_z);
-    const abk::FftGridRankPartition part = make_partition(layout, cd);
-    const abk::PlanewaveParallelMapping map = make_mapping(layout, part);
+    const adm::FftGridRankPartition part = make_partition(layout, cd);
+    const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
     const std::vector<double> g_cart = make_g_cart(layout, map, golden.reciprocal);
     const std::size_t npt_loc = part.nplane_local * plane_size(layout);
     const std::size_t offset = part.plane_start[part.irank] * plane_size(layout);
@@ -619,20 +619,20 @@ TEST(GgaTest, VacuumMaskZeroesPipelineFields) {
     // 真空点按 z-slab 落在少数 rank 上：全局计数才有意义（不能用单 rank 的断言）。
     double local_vacuum = static_cast<double>(vacuum_count);
     double total_vacuum = 0.0;
-    abk::allreduce(cd, &local_vacuum, &total_vacuum, 1);
+    adm::allreduce(cd, &local_vacuum, &total_vacuum, 1);
     EXPECT_GT(total_vacuum, 0.0);
 }
 
 // --- 门 4：FD 硬门 v_xc = δE_xc/δρ（中心差分，P 个 rank 各钉自己 slab 的点）-------------
 TEST(GgaTest, FiniteDifferenceMatchesPotential) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     const std::string path = golden_path("pbe_cubic5");
     ASSERT_TRUE(load_golden(path, golden)) << path;
 
     const Layout layout = make_full_layout(golden.ngrid_x, golden.ngrid_y, golden.ngrid_z);
-    const abk::FftGridRankPartition part = make_partition(layout, cd);
-    const abk::PlanewaveParallelMapping map = make_mapping(layout, part);
+    const adm::FftGridRankPartition part = make_partition(layout, cd);
+    const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
     const std::vector<double> g_cart = make_g_cart(layout, map, golden.reciprocal);
     const std::size_t npt_loc = part.nplane_local * plane_size(layout);
     const std::size_t offset = part.plane_start[part.irank] * plane_size(layout);
@@ -653,7 +653,7 @@ TEST(GgaTest, FiniteDifferenceMatchesPotential) {
         }
         local *= integration_weight;
         double total = 0.0;
-        abk::allreduce(cd, &local, &total, 1);
+        adm::allreduce(cd, &local, &total, 1);
         return total;
     };
 
@@ -697,7 +697,7 @@ TEST(GgaTest, ElementwiseAssemblyAnchors) {
     const std::vector<double> gradient_y{3.0, 4.0};
     const std::vector<double> gradient_z{0.0, -1.0};
     std::vector<double> sigma(2, 0.0);
-    abk::calc_gga_sigma(const_span_of(gradient_x), const_span_of(gradient_y),
+    adm::calc_gga_sigma(const_span_of(gradient_x), const_span_of(gradient_y),
                         const_span_of(gradient_z), span_of(sigma));
     EXPECT_DOUBLE_EQ(sigma[0], 10.0); // 1² + 3² + 0²
     EXPECT_DOUBLE_EQ(sigma[1], 21.0); // 2² + 4² + 1²
@@ -706,7 +706,7 @@ TEST(GgaTest, ElementwiseAssemblyAnchors) {
     std::vector<double> flux_x(2, 0.0);
     std::vector<double> flux_y(2, 0.0);
     std::vector<double> flux_z(2, 0.0);
-    abk::calc_gga_flux(const_span_of(sigma_derivative), const_span_of(gradient_x),
+    adm::calc_gga_flux(const_span_of(sigma_derivative), const_span_of(gradient_x),
                        const_span_of(gradient_y), const_span_of(gradient_z), span_of(flux_x),
                        span_of(flux_y), span_of(flux_z));
     EXPECT_DOUBLE_EQ(flux_x[0], 4.0);  // 2·2·1
@@ -723,7 +723,7 @@ TEST(GgaTest, ElementwiseAssemblyAnchors) {
     const std::vector<double> rho_derivative{-0.5, -0.5, -0.5, -0.5, -0.5, -0.5};
     const std::vector<double> divergence{0.1, 0.2, 0.3, 0.4, 0.5, 0.6};
     std::vector<double> vxc(6, 0.0);
-    abk::calc_vxc_gga(const_span_of(rho), const_span_of(rho_derivative), const_span_of(divergence),
+    adm::calc_vxc_gga(const_span_of(rho), const_span_of(rho_derivative), const_span_of(divergence),
                       span_of(vxc));
     EXPECT_DOUBLE_EQ(vxc[0], -0.6);
     EXPECT_DOUBLE_EQ(vxc[4], -1.0);

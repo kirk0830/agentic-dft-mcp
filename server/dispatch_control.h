@@ -4,8 +4,8 @@
 #include <span>
 #include <vector>
 
-#include "abk/binding/cpu_calculation_context.h"
-#include "abk/rpc/codec.h"
+#include "adm/binding/cpu_calculation_context.h"
+#include "adm/rpc/codec.h"
 
 // ADR-0041 D3/D4（Stage M SPMD server 的 dispatch 面）。本函数只落**控制组**
 // （HELLO / PING / SHUTDOWN）与**生命周期组**（INIT / SETUP / PREPARE_* / CLEAN），
@@ -28,7 +28,7 @@
 //
 // 本函数在**所有 rank** 上跑同一份判断（payload 逐 rank 同字节 ⇒ 决策确定性一致）；
 // 任何集合调用（context.setup/prepare_*）之前必须完成该校验，否则半集合死锁。
-namespace abk {
+namespace adm {
 
 //: 语义失败状态码（回复信封 `[status][message]`；M3 client 只判 `status != 0`）。
 inline constexpr std::uint32_t SERVER_STATUS_BAD_REQUEST = 1u;
@@ -41,4 +41,4 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
                       std::span<const FieldValue> fields, bool& init_done, std::uint32_t& reply_op,
                       std::vector<std::uint8_t>& reply_payload, bool& shutdown);
 
-} // namespace abk
+} // namespace adm

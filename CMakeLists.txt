@@ -1,18 +1,18 @@
 cmake_minimum_required(VERSION 3.28)
-project(abacus_kernel VERSION 0.1.0 LANGUAGES CXX)
+project(adm_kernel VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 # ADR-0012：里程碑 1 主路径是 CPU MPI；关闭时退化为 serial 构建。
-option(ABK_HAS_MPI "启用 MPI 支持（k 点 / 能带 / 实空间分组）" ON)
+option(ADM_HAS_MPI "启用 MPI 支持（k 点 / 能带 / 实空间分组）" ON)
 # ADR-0014：pybind11 零拷贝绑定到 Python（abk-py 环境）。Python 侧 comm 为 serial/mock，
-# 故只能与 ABK_HAS_MPI=OFF 组合；构建说明见 bindings/CMakeLists.txt 与 docs/env/06-binding.md。
-option(ABK_BUILD_PYTHON "构建 pybind11 扩展 abk._core" OFF)
+# 故只能与 ADM_HAS_MPI=OFF 组合；构建说明见 bindings/CMakeLists.txt 与 docs/env/06-binding.md。
+option(ADM_BUILD_PYTHON "构建 pybind11 扩展 adm._core" OFF)
 # ADR-0041 D6：Stage M 双层 compute server（RPC client ↔ SPMD server）的 C++ 服务端 exe。
 # 默认 OFF（不进常规构建）；MPI OFF 构建同样产出 serial server（P=1 平凡分支，免 mpirun）。
-option(ABK_BUILD_SERVER "构建 Stage M compute server（server/abk_compute_server）" OFF)
+option(ADM_BUILD_SERVER "构建 Stage M compute server（server/adm_compute_server）" OFF)
 
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 
@@ -27,14 +27,14 @@ find_package(GTest REQUIRED)
 # ADR-0041 增补 A1：RPC payload codec 走 msgpack（纯头文件，MSGPACK_NO_BOOST）。
 # 用自带 Findmsgpack 而非 deb 的 msgpack-cxx config target（后者硬链 Boost::boost）。
 find_package(msgpack REQUIRED)
-if(ABK_HAS_MPI)
+if(ADM_HAS_MPI)
   find_package(MPI REQUIRED COMPONENTS CXX)
 endif()
 
 # 目录即语义（RULES §3）：core→存储/视图，geometry→几何剖分方案，parallel→通讯域/划分/通信，
 # pw→平面波索引映射与矩阵自由算符作用，fft→FFT 工作缓冲布局与重分布原语。
 # wave-1/03 交付 T001–T007 + 通信 free functions；wave-3/01 交付 slab↔stick 转置。
-add_library(abacus_kernel
+add_library(adm_kernel
   src/kernel_info.cpp
   src/core/buffer.cpp
   src/core/buffer_view.cpp
@@ -71,19 +71,19 @@ add_library(abacus_kernel
   src/scf/forces.cpp
   src/rpc/frame.cpp
   src/rpc/codec.cpp)
-add_library(abacus_kernel::abacus_kernel ALIAS abacus_kernel)
-target_include_directories(abacus_kernel PUBLIC "${PROJECT_SOURCE_DIR}/include")
+add_library(adm_kernel::adm_kernel ALIAS adm_kernel)
+target_include_directories(adm_kernel PUBLIC "${PROJECT_SOURCE_DIR}/include")
 
 # RULES §2：告警策略与 CI 一致。
-target_compile_options(abacus_kernel PRIVATE -Wall -Wextra -Wpedantic -Werror)
+target_compile_options(adm_kernel PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
 # ADR-0014（可 Python 化）：绑定时本静态库要被链进 Python 扩展（.so），故必须 PIC；
 # 纯 C++ 构建不付这份代价。
-if(ABK_BUILD_PYTHON)
-  set_target_properties(abacus_kernel PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(ADM_BUILD_PYTHON)
+  set_target_properties(adm_kernel PROPERTIES POSITION_INDEPENDENT_CODE ON)
 endif()
 
-target_link_libraries(abacus_kernel PUBLIC
+target_link_libraries(adm_kernel PUBLIC
   FFTW3::fftw3
   FFTW3::fftw3_threads
   OpenBLAS::OpenBLAS
@@ -91,18 +91,18 @@ target_link_libraries(abacus_kernel PUBLIC
   libxc::libxc
   msgpack::msgpack)
 
-if(ABK_HAS_MPI)
-  target_compile_definitions(abacus_kernel PUBLIC ABK_HAS_MPI)
-  target_link_libraries(abacus_kernel PUBLIC MPI::MPI_CXX)
+if(ADM_HAS_MPI)
+  target_compile_definitions(adm_kernel PUBLIC ADM_HAS_MPI)
+  target_link_libraries(adm_kernel PUBLIC MPI::MPI_CXX)
 endif()
 
 enable_testing()
 add_subdirectory(tests)
 
-if(ABK_BUILD_PYTHON)
+if(ADM_BUILD_PYTHON)
   add_subdirectory(bindings)
 endif()
 
-if(ABK_BUILD_SERVER)
+if(ADM_BUILD_SERVER)
   add_subdirectory(server)
 endif()

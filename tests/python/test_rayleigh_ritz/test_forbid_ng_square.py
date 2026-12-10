@@ -9,7 +9,7 @@
 
 import numpy as np
 
-from abk.scf.linear_algebra import diagonalize
+from adm.scf.linear_algebra import diagonalize
 
 from .conftest import _apply_dense, _orthonormal_subspace, rr
 

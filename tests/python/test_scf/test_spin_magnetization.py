@@ -39,17 +39,17 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
-from abk.scf import (  # noqa: E402
+from adm.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import (  # noqa: E402
     EigensolverStrategy,
     libxc,
     run_scf,
 )
-from abk.scf.input import prepare_input  # noqa: E402
-from abk.scf.mixing import mix_rho  # noqa: E402
-from abk.scf.planewave import enumerate_planewaves  # noqa: E402
-from abk.scf.potential import calc_structure_factor  # noqa: E402
-from abk.scf.run_scf import (  # noqa: E402
+from adm.scf.input import prepare_input  # noqa: E402
+from adm.scf.mixing import mix_rho  # noqa: E402
+from adm.scf.planewave import enumerate_planewaves  # noqa: E402
+from adm.scf.potential import calc_structure_factor  # noqa: E402
+from adm.scf.run_scf import (  # noqa: E402
     _calc_drho,
     _calc_spin_drho,
     _mix_density,
@@ -57,7 +57,7 @@ from abk.scf.run_scf import (  # noqa: E402
     _split_density_equally,
     _split_total_and_magnetization,
 )
-from abk.scf.run_scf._setup import (  # noqa: E402  (新步骤函数未进包命名空间)
+from adm.scf.run_scf._setup import (  # noqa: E402  (新步骤函数未进包命名空间)
     _calc_number_of_bands,
     _check_occupied_bands,
     _check_spin_seeding,
@@ -87,7 +87,7 @@ TOL_SEED_MOMENT = 1e-5
 def _seeded_spin_density(data):
     """复现驱动 setup 的播种：``ρ_total`` 与 ``ρ_mag`` 各一次赝密度叠加，再按 (ρ_total, m) 拆分。
 
-    ``data`` 须已含 ``nspin=2`` 与 ``initial_magnetization``（契约见 :mod:`abk.scf.input`）。
+    ``data`` 须已含 ``nspin=2`` 与 ``initial_magnetization``（契约见 :mod:`adm.scf.input`）。
     返回 ``(density (npt,2), total (npt,), cell_volume_per_point)``。
     """
     config = prepare_input(data)

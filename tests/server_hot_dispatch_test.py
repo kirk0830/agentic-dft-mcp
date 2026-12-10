@@ -33,7 +33,7 @@ TESTS_DIR = Path(__file__).resolve().parent
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
-from abk import rpc  # noqa: E402
+from adm import rpc  # noqa: E402
 from server_integration_test import (  # noqa: E402
     ANGULAR,
     CUTOFF,
@@ -57,9 +57,9 @@ from server_integration_test import (  # noqa: E402
     server_serial,
 )
 
-#: serial（`-DABK_HAS_MPI=OFF`）二进制：P=1 时与 MPI 二进制逐位比对用（未设则 skip）。
+#: serial（`-DADM_HAS_MPI=OFF`）二进制：P=1 时与 MPI 二进制逐位比对用（未设则 skip）。
 SERIAL_BIN = (
-    Path(os.environ["ABK_SERVER_BIN_SERIAL"]) if os.environ.get("ABK_SERVER_BIN_SERIAL") else None
+    Path(os.environ["ADM_SERVER_BIN_SERIAL"]) if os.environ.get("ADM_SERVER_BIN_SERIAL") else None
 )
 
 pytestmark = pytest.mark.skipif(
@@ -209,7 +209,7 @@ def test_metadata_matches_reference(server_serial) -> None:
 @pytest.mark.parametrize("ranks", [2, 4])
 def test_mpi_metadata_layout(ranks: int) -> None:
     """P=2/4：rank_nplane / wave_ngmax 由既有 allgather 拼成 rank 序表，且覆盖全局量。"""
-    directory = tempfile.mkdtemp(prefix="abk", dir="/tmp")
+    directory = tempfile.mkdtemp(prefix="adm", dir="/tmp")
     process, socket_path, log = spawn(directory, ranks=ranks)
     try:
         with closing(connect(socket_path)) as client:
@@ -463,10 +463,10 @@ def test_hot_dtype_mismatch(server_serial) -> None:
 def test_serial_mpi_transcripts() -> None:
     """同一请求脚本在 serial 与 `mpirun -n 1`（等价地：P=1 MPI 构建）上的回复逐位相同。"""
     if SERIAL_BIN is None or not SERIAL_BIN.exists():
-        pytest.skip("需 ABK_SERVER_BIN_SERIAL 指向 serial（ABK_HAS_MPI=OFF）构建")
+        pytest.skip("需 ADM_SERVER_BIN_SERIAL 指向 serial（ADM_HAS_MPI=OFF）构建")
     transcripts: list[list[object]] = []
     for binary, ranks in ((SERVER_BIN, 1), (SERIAL_BIN, 1)):
-        directory = tempfile.mkdtemp(prefix="abk", dir="/tmp")
+        directory = tempfile.mkdtemp(prefix="adm", dir="/tmp")
         process, socket_path, log = spawn(directory, ranks=ranks, binary=binary)
         try:
             with closing(connect(socket_path)) as client:
@@ -501,7 +501,7 @@ def test_mpi_hot_ops_complete(ranks: int) -> None:
     而**输出**仍可恢复拒绝（void reply 无回传通道）；本用例只钉后者 + "按单 rank 形状发的块
     因元素总数不符被拒"（这正是 M2c 的 interim 行为在新语义下的可观测面）。
     """
-    directory = tempfile.mkdtemp(prefix="abk", dir="/tmp")
+    directory = tempfile.mkdtemp(prefix="adm", dir="/tmp")
     process, socket_path, log = spawn(directory, ranks=ranks)
     try:
         with closing(connect(socket_path)) as client:

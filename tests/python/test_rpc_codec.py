@@ -24,8 +24,8 @@ import msgpack
 import numpy as np
 import pytest
 
-from abk import rpc
-from abk.rpc import codec, ops
+from adm import rpc
+from adm.rpc import codec, ops
 
 FRAME_DIR = Path(__file__).resolve().parents[1] / "data" / "rpc_frames"
 MANIFEST = FRAME_DIR / "manifest.txt"
@@ -211,7 +211,7 @@ def test_hello_semantics_accept_golden() -> None:
 
 # ---- G2③ 跨语言 echo --------------------------------------------------------------
 def _echo_binary() -> Path | None:
-    override = os.environ.get("ABK_RPC_ECHO")
+    override = os.environ.get("ADM_RPC_ECHO")
     if override:
         path = Path(override)
         return path if path.is_file() else None

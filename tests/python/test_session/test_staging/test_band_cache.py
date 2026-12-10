@@ -1,6 +1,6 @@
 """G1/G2/G4/G5 带缓存门：kinetic/g_shifted/kb_p/kb_c + k 加权密度（ADR-0039 T5a）。
 
-逐原语对 ``abk.scf``/``map_wave`` 显式对照（G1）；经驻留视图零拷贝写入后下游 ``hpsi`` 确实变（G2）；
+逐原语对 ``adm.scf``/``map_wave`` 显式对照（G1）；经驻留视图零拷贝写入后下游 ``hpsi`` 确实变（G2）；
 Si 2×2×2 MP 非 Γ 多 k 的球/动能与 ``enumerate_planewaves_at_k`` 一致、``Σ_k w_k`` 累加正确（G4）；
 多物种 KB 列块（SiC blockdiag 跨物种块零）+ H.LDA 多投影子 rank 5。
 """
@@ -9,17 +9,17 @@ from __future__ import annotations
 
 import numpy as np
 
-from abk.io import read_upf
-from abk.scf import calc_kb_factorization, calc_rho_from_wfc, enumerate_planewaves_at_k
-from abk.session import (
+from adm.io import read_upf
+from adm.scf import calc_kb_factorization, calc_rho_from_wfc, enumerate_planewaves_at_k
+from adm.session import (
     accumulate_rho,
     density_rows,
     init_gplusk_ekin_kb,
     gather_rows,
     wave_rows,
 )
-from abk.session._layout import mesh_point_count
-from abk.session._staging import _kb_factorization
+from adm.session._layout import mesh_point_count
+from adm.session._staging import _kb_factorization
 from si_fixtures import (
     SI_ANGULAR,
     SI_CELL_BOHR,

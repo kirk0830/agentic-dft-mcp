@@ -19,9 +19,9 @@ from contextlib import contextmanager
 import numpy as np
 import pytest
 
-from abk import rpc
-from abk.rpc import ops
-from abk.session._mpi import (
+from adm import rpc
+from adm.rpc import ops
+from adm.session._mpi import (
     KERNEL_STATUS_MAX,
     SEMANTIC_STATUS_BAND,
     ProtocolAbortError,
@@ -43,7 +43,7 @@ ANGULAR = np.array([0, 0, 1], dtype=np.int32)
 @contextmanager
 def stub_transport(response: bytes, hold: float = 0.2) -> Iterator[Transport]:
     """拉起一个只回固定字节（或干脆不回）的 Unix socket stub，返回连上它的 Transport。"""
-    directory = tempfile.mkdtemp(prefix="abk-stub-")
+    directory = tempfile.mkdtemp(prefix="adm-stub-")
     path = os.path.join(directory, "s.sock")
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     server.bind(path)

@@ -16,17 +16,17 @@
 #include <utility>
 #include <vector>
 
-#include "abk/binding/cpu_calculation_context.h"
-#include "abk/core/buffer.h"
-#include "abk/fft/fft_kernel.h"
-#include "abk/fft/fft_threads.h"
-#include "abk/geometry/real_space_partition_scheme.h"
-#include "abk/geometry/reciprocal_space_partition_scheme.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/parallel/fft_grid_rank_partition.h"
-#include "abk/pw/planewave_enumeration.h"
-#include "abk/pw/planewave_layout.h"
-#include "abk/pw/planewave_parallel_mapping.h"
+#include "adm/binding/cpu_calculation_context.h"
+#include "adm/core/buffer.h"
+#include "adm/fft/fft_kernel.h"
+#include "adm/fft/fft_threads.h"
+#include "adm/geometry/real_space_partition_scheme.h"
+#include "adm/geometry/reciprocal_space_partition_scheme.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/parallel/fft_grid_rank_partition.h"
+#include "adm/pw/planewave_enumeration.h"
+#include "adm/pw/planewave_layout.h"
+#include "adm/pw/planewave_parallel_mapping.h"
 
 // wave-3/16a-7-T2：绑定层驻留资源 ownership scope（CpuCalculationContext，纯 C++ 无 pybind）。
 // 本文件钉住：①setup 装配与独立 free-function 链逐项一致；②经访问器提取的独立参数喂既有
@@ -105,32 +105,32 @@ Geometry diamond_geometry(double cell, double cutoff, std::size_t nk_shift) {
 
 // --- free-function 参考链（独立构造，不复用 scope 内部 helper）---------------------------
 struct FreeChain {
-    abk::CommunicationDomain cd;
+    adm::CommunicationDomain cd;
     std::size_t ngrid_x = 0;
     std::size_t ngrid_y = 0;
     std::size_t ngrid_z = 0;
     double volume = 0.0;
-    abk::FftGridRankPartition wave;
-    abk::FftGridRankPartition density;
-    std::vector<abk::PlanewaveParallelMapping> maps;
-    abk::PlanewaveParallelMapping density_map;
+    adm::FftGridRankPartition wave;
+    adm::FftGridRankPartition density;
+    std::vector<adm::PlanewaveParallelMapping> maps;
+    adm::PlanewaveParallelMapping density_map;
     std::vector<Int> wave_columns;
     std::vector<Int> density_columns;
-    abk::Buffer<Complex> slab;
-    abk::Buffer<Complex> stick_wave;
-    abk::Buffer<Complex> stick_density;
-    abk::Buffer<Complex> send;
-    abk::Buffer<Complex> recv;
-    abk::Buffer<double> rho_grid;
-    abk::Buffer<Complex> potential;
-    abk::Buffer<Complex> rho_g;
-    abk::Buffer<fftw_plan> plans_wave;
-    abk::Buffer<fftw_plan> plans_density;
+    adm::Buffer<Complex> slab;
+    adm::Buffer<Complex> stick_wave;
+    adm::Buffer<Complex> stick_density;
+    adm::Buffer<Complex> send;
+    adm::Buffer<Complex> recv;
+    adm::Buffer<double> rho_grid;
+    adm::Buffer<Complex> potential;
+    adm::Buffer<Complex> rho_g;
+    adm::Buffer<fftw_plan> plans_wave;
+    adm::Buffer<fftw_plan> plans_density;
 
     FreeChain() = default;
     ~FreeChain() {
-        abk::destroy_fft_plans(plans_wave);
-        abk::destroy_fft_plans(plans_density);
+        adm::destroy_fft_plans(plans_wave);
+        adm::destroy_fft_plans(plans_density);
     }
     FreeChain(const FreeChain&) = delete;
     FreeChain& operator=(const FreeChain&) = delete;
@@ -145,10 +145,10 @@ void fill_full_columns(std::vector<Int>& columns, std::size_t ngrid_x, std::size
     }
 }
 
-abk::PlanewaveParallelMapping reference_single_k(std::span<const Int> g_index_glb,
+adm::PlanewaveParallelMapping reference_single_k(std::span<const Int> g_index_glb,
                                                  std::span<const Int> g_miller,
                                                  std::span<const Int> stick_columns,
-                                                 const abk::FftGridRankPartition& part,
+                                                 const adm::FftGridRankPartition& part,
                                                  std::span<const std::size_t> ngrid) {
     const std::size_t ng_k = g_index_glb.size();
     std::vector<Int> local_glb(ng_k, 0);
@@ -156,10 +156,10 @@ abk::PlanewaveParallelMapping reference_single_k(std::span<const Int> g_index_gl
     std::vector<Int> local_fft(ng_k, 0);
     std::vector<Int> local_grid(ng_k, 0);
     std::size_t ng_local = 0;
-    EXPECT_TRUE(abk::calc_k_local_mapping(g_index_glb, g_miller, stick_columns, part, ngrid,
+    EXPECT_TRUE(adm::calc_k_local_mapping(g_index_glb, g_miller, stick_columns, part, ngrid,
                                           local_glb, local_miller, local_fft, local_grid,
                                           ng_local));
-    abk::PlanewaveParallelMapping map;
+    adm::PlanewaveParallelMapping map;
     map.nk = 1U;
     map.ngmax = ng_local;
     map.ng_per_k.assign(1U, ng_local);
@@ -177,14 +177,14 @@ abk::PlanewaveParallelMapping reference_single_k(std::span<const Int> g_index_gl
 // 参考链用**一次性全 k** 枚举（与 scope 的逐 k 路径不同），增强 G1 独立性。
 void build_free_chain(const Geometry& geometry, int nthreads, FreeChain& chain) {
     std::array<std::size_t, 3> ngrid = {0U, 0U, 0U};
-    ASSERT_TRUE(abk::calc_padded_grid_shape(geometry.lattice, geometry.cutoff, ngrid));
+    ASSERT_TRUE(adm::calc_padded_grid_shape(geometry.lattice, geometry.cutoff, ngrid));
     chain.ngrid_x = ngrid[0];
     chain.ngrid_y = ngrid[1];
     chain.ngrid_z = ngrid[2];
 
     std::vector<double> reciprocal(9U, 0.0);
-    ASSERT_TRUE(abk::calc_reciprocal_lattice(geometry.lattice, reciprocal));
-    ASSERT_TRUE(abk::calc_cell_volume(geometry.lattice, chain.volume));
+    ASSERT_TRUE(adm::calc_reciprocal_lattice(geometry.lattice, reciprocal));
+    ASSERT_TRUE(adm::calc_cell_volume(geometry.lattice, chain.volume));
 
     const std::size_t nk = geometry.k_cart.size() / 3U;
     const std::size_t npt = ngrid[0] * ngrid[1] * ngrid[2];
@@ -194,7 +194,7 @@ void build_free_chain(const Geometry& geometry, int nthreads, FreeChain& chain) 
     std::vector<Int> miller_all(3U * nk * npt, -1);
     std::vector<std::size_t> ng_per_k(nk, 0U);
     std::size_t ngmax = 0;
-    ASSERT_TRUE(abk::calc_k_sphere_indices(reciprocal, ngrid, geometry.cutoff, geometry.k_cart,
+    ASSERT_TRUE(adm::calc_k_sphere_indices(reciprocal, ngrid, geometry.cutoff, geometry.k_cart,
                                            index_all, miller_all, ng_per_k, ngmax));
     std::size_t total = 0;
     for (const std::size_t count : ng_per_k) {
@@ -208,23 +208,23 @@ void build_free_chain(const Geometry& geometry, int nthreads, FreeChain& chain) 
     std::vector<std::size_t> union_lengths(nstick, 0U);
     std::size_t ns_union = 0;
     ASSERT_TRUE(
-        abk::calc_stick_union_table(index_all, ng_per_k, ngrid, columns, union_lengths, ns_union));
+        adm::calc_stick_union_table(index_all, ng_per_k, ngrid, columns, union_lengths, ns_union));
     columns.resize(2U * ns_union);
     union_lengths.resize(ns_union);
     chain.wave_columns = columns;
 
     std::vector<Int> parent_stick(nstick, -1);
-    ASSERT_TRUE(abk::calc_parent_stick_table(columns, ngrid, parent_stick));
+    ASSERT_TRUE(adm::calc_parent_stick_table(columns, ngrid, parent_stick));
 
     const std::size_t nrank = static_cast<std::size_t>(chain.cd.size());
     const std::size_t irank = static_cast<std::size_t>(chain.cd.rank());
     ASSERT_LE(nrank, ngrid[2]);
-    chain.wave = abk::build_fft_partition_balanced(union_lengths, ngrid[2], nrank, irank);
+    chain.wave = adm::build_fft_partition_balanced(union_lengths, ngrid[2], nrank, irank);
     const std::vector<std::size_t> full_lengths(nstick, ngrid[2]);
-    chain.density = abk::build_fft_partition_inherit(full_lengths, parent_stick, chain.wave,
+    chain.density = adm::build_fft_partition_inherit(full_lengths, parent_stick, chain.wave,
                                                      ngrid[2], nrank, irank);
-    ASSERT_TRUE(abk::is_fft_partition_valid(chain.wave));
-    ASSERT_TRUE(abk::is_fft_partition_valid(chain.density));
+    ASSERT_TRUE(adm::is_fft_partition_valid(chain.wave));
+    ASSERT_TRUE(adm::is_fft_partition_valid(chain.density));
 
     fill_full_columns(chain.density_columns, ngrid[0], ngrid[1]);
 
@@ -245,7 +245,7 @@ void build_free_chain(const Geometry& geometry, int nthreads, FreeChain& chain) 
     std::vector<Int> density_fft(ng_density, 0);
     std::vector<Int> density_grid(ng_density, 0);
     std::size_t published = 0;
-    ASSERT_TRUE(abk::calc_full_grid_mapping(chain.density, ngrid, density_glb, density_miller,
+    ASSERT_TRUE(adm::calc_full_grid_mapping(chain.density, ngrid, density_glb, density_miller,
                                             density_fft, density_grid, published));
     ASSERT_EQ(published, ng_density);
     chain.density_map.nk = 1U;
@@ -261,29 +261,29 @@ void build_free_chain(const Geometry& geometry, int nthreads, FreeChain& chain) 
     const std::size_t slab_count = nplane_local * ngrid[0] * ngrid[1];
     const std::size_t wave_stick = chain.wave.ns_local * ngrid[2];
     const std::size_t density_stick = chain.density.ns_local * ngrid[2];
-    const std::size_t scratch = abk::fft_transpose_scratch_count(chain.density, ngrid[2]);
+    const std::size_t scratch = adm::fft_transpose_scratch_count(chain.density, ngrid[2]);
 
-    chain.slab = abk::Buffer<Complex>(slab_count);
-    chain.stick_wave = abk::Buffer<Complex>(wave_stick);
-    chain.stick_density = abk::Buffer<Complex>(density_stick);
-    chain.send = abk::Buffer<Complex>(scratch);
-    chain.recv = abk::Buffer<Complex>(scratch);
-    chain.rho_grid = abk::Buffer<double>(slab_count);
-    chain.potential = abk::Buffer<Complex>(slab_count);
-    chain.rho_g = abk::Buffer<Complex>(ng_density);
-    chain.plans_wave = abk::Buffer<fftw_plan>(abk::FFT_PLAN_COUNT);
-    chain.plans_density = abk::Buffer<fftw_plan>(abk::FFT_PLAN_COUNT);
+    chain.slab = adm::Buffer<Complex>(slab_count);
+    chain.stick_wave = adm::Buffer<Complex>(wave_stick);
+    chain.stick_density = adm::Buffer<Complex>(density_stick);
+    chain.send = adm::Buffer<Complex>(scratch);
+    chain.recv = adm::Buffer<Complex>(scratch);
+    chain.rho_grid = adm::Buffer<double>(slab_count);
+    chain.potential = adm::Buffer<Complex>(slab_count);
+    chain.rho_g = adm::Buffer<Complex>(ng_density);
+    chain.plans_wave = adm::Buffer<fftw_plan>(adm::FFT_PLAN_COUNT);
+    chain.plans_density = adm::Buffer<fftw_plan>(adm::FFT_PLAN_COUNT);
 
-    abk::init_fft_threads(nthreads);
-    abk::make_fft_plans(ngrid[0], ngrid[1], ngrid[2], nplane_local, chain.wave.ns_local, chain.slab,
+    adm::init_fft_threads(nthreads);
+    adm::make_fft_plans(ngrid[0], ngrid[1], ngrid[2], nplane_local, chain.wave.ns_local, chain.slab,
                         chain.stick_wave, chain.plans_wave);
-    abk::make_fft_plans(ngrid[0], ngrid[1], ngrid[2], nplane_local, chain.density.ns_local,
+    adm::make_fft_plans(ngrid[0], ngrid[1], ngrid[2], nplane_local, chain.density.ns_local,
                         chain.slab, chain.stick_density, chain.plans_density);
 }
 
 // --- 逐项比较器 -------------------------------------------------------------------------
-void expect_partition_equal(const abk::FftGridRankPartition& actual,
-                            const abk::FftGridRankPartition& expected, const std::string& label) {
+void expect_partition_equal(const adm::FftGridRankPartition& actual,
+                            const adm::FftGridRankPartition& expected, const std::string& label) {
     EXPECT_EQ(actual.ns_total, expected.ns_total) << label;
     EXPECT_EQ(actual.nrank, expected.nrank) << label;
     EXPECT_EQ(actual.irank, expected.irank) << label;
@@ -301,8 +301,8 @@ void expect_partition_equal(const abk::FftGridRankPartition& actual,
     EXPECT_EQ(actual.recv_start, expected.recv_start) << label;
 }
 
-void expect_mapping_equal(const abk::PlanewaveParallelMapping& actual,
-                          const abk::PlanewaveParallelMapping& expected, const std::string& label) {
+void expect_mapping_equal(const adm::PlanewaveParallelMapping& actual,
+                          const adm::PlanewaveParallelMapping& expected, const std::string& label) {
     EXPECT_EQ(actual.nk, expected.nk) << label;
     EXPECT_EQ(actual.ngmax, expected.ngmax) << label;
     EXPECT_EQ(actual.ng_per_k, expected.ng_per_k) << label;
@@ -320,17 +320,17 @@ void expect_int_span_equal(std::span<const Int> actual, const std::vector<Int>& 
     }
 }
 
-void expect_plan_shape_equal(const abk::Buffer<fftw_plan>& actual,
-                             const abk::Buffer<fftw_plan>& expected, const std::string& label) {
+void expect_plan_shape_equal(const adm::Buffer<fftw_plan>& actual,
+                             const adm::Buffer<fftw_plan>& expected, const std::string& label) {
     ASSERT_EQ(actual.size(), expected.size()) << label;
-    EXPECT_EQ(actual.size(), abk::FFT_PLAN_COUNT) << label;
+    EXPECT_EQ(actual.size(), adm::FFT_PLAN_COUNT) << label;
     for (std::size_t slot = 0; slot < actual.size(); ++slot) {
         EXPECT_EQ(actual.data()[slot] != nullptr, expected.data()[slot] != nullptr)
             << label << " slot=" << slot;
     }
 }
 
-void expect_chain_matches(abk::CpuCalculationContext& scope, const FreeChain& chain) {
+void expect_chain_matches(adm::CpuCalculationContext& scope, const FreeChain& chain) {
     EXPECT_EQ(scope.ngrid_x(), chain.ngrid_x);
     EXPECT_EQ(scope.ngrid_y(), chain.ngrid_y);
     EXPECT_EQ(scope.ngrid_z(), chain.ngrid_z);
@@ -394,7 +394,7 @@ double max_norm(std::span<const Complex> field) {
 
 // 密度 fullmesh 布局往返：scope 路径与 free-chain 路径逐位比对，且往返回到输入。
 // scope 侧直接用**驻留场存储 span**（rho_g / potential_grid）作核参数，证场存储访问器可直接消费。
-void expect_density_roundtrip(abk::CpuCalculationContext& scope, FreeChain& chain, double seed) {
+void expect_density_roundtrip(adm::CpuCalculationContext& scope, FreeChain& chain, double seed) {
     const std::size_t slab_count = scope.slab_work().size();
     ASSERT_EQ(slab_count, chain.slab.size());
     ASSERT_GT(slab_count, 0U);
@@ -403,24 +403,24 @@ void expect_density_roundtrip(abk::CpuCalculationContext& scope, FreeChain& chai
     const std::vector<Complex> field = make_complex_field(slab_count, seed);
 
     std::span<Complex> scope_g = scope.rho_g();
-    abk::fft_grid_to_g(scope.comm(), scope.partition_density(), scope.map_density(),
+    adm::fft_grid_to_g(scope.comm(), scope.partition_density(), scope.map_density(),
                        scope.ngrid_x(), scope.ngrid_y(), scope.ngrid_z(),
                        scope.stick_columns_density(), field, scope_g, scope.slab_work(),
                        scope.stick_work_density(), scope.send_buf(), scope.recv_buf(),
                        scope.plans_density());
     std::span<Complex> scope_back = scope.potential_grid();
-    abk::fft_g_to_grid(scope.comm(), scope.partition_density(), scope.map_density(),
+    adm::fft_g_to_grid(scope.comm(), scope.partition_density(), scope.map_density(),
                        scope.ngrid_x(), scope.ngrid_y(), scope.ngrid_z(),
                        scope.stick_columns_density(), std::span<const Complex>(scope_g), scope_back,
                        scope.slab_work(), scope.stick_work_density(), scope.send_buf(),
                        scope.recv_buf(), scope.plans_density());
 
     std::vector<Complex> chain_g(chain.rho_g.size(), Complex(0.0, 0.0));
-    abk::fft_grid_to_g(chain.cd, chain.density, chain.density_map, chain.ngrid_x, chain.ngrid_y,
+    adm::fft_grid_to_g(chain.cd, chain.density, chain.density_map, chain.ngrid_x, chain.ngrid_y,
                        chain.ngrid_z, chain.density_columns, field, chain_g, chain.slab,
                        chain.stick_density, chain.send, chain.recv, chain.plans_density);
     std::vector<Complex> chain_back(slab_count, Complex(0.0, 0.0));
-    abk::fft_g_to_grid(chain.cd, chain.density, chain.density_map, chain.ngrid_x, chain.ngrid_y,
+    adm::fft_g_to_grid(chain.cd, chain.density, chain.density_map, chain.ngrid_x, chain.ngrid_y,
                        chain.ngrid_z, chain.density_columns, chain_g, chain_back, chain.slab,
                        chain.stick_density, chain.send, chain.recv, chain.plans_density);
 
@@ -433,32 +433,32 @@ void expect_density_roundtrip(abk::CpuCalculationContext& scope, FreeChain& chai
 }
 
 // 波函数并集布局逐 k 往返：g→grid→g 还原球内系数，且 scope 与 free-chain 一致。
-void expect_wave_roundtrip(abk::CpuCalculationContext& scope, FreeChain& chain, double seed) {
+void expect_wave_roundtrip(adm::CpuCalculationContext& scope, FreeChain& chain, double seed) {
     const std::size_t slab_count = scope.slab_work().size();
     ASSERT_EQ(scope.nk(), chain.maps.size());
     for (std::size_t ik = 0; ik < scope.nk(); ++ik) {
-        const abk::PlanewaveParallelMapping& map = scope.map_wave(ik);
+        const adm::PlanewaveParallelMapping& map = scope.map_wave(ik);
         const std::size_t ng = map.ngmax;
         const std::vector<Complex> coeff = make_complex_field(ng, seed + static_cast<double>(ik));
         const std::string label = "wave k=" + std::to_string(ik);
 
         std::span<Complex> scope_grid = scope.potential_grid(); // 共享 slab 驻留场作实空间工作场
-        abk::fft_g_to_grid(scope.comm(), scope.partition_wave(), map, scope.ngrid_x(),
+        adm::fft_g_to_grid(scope.comm(), scope.partition_wave(), map, scope.ngrid_x(),
                            scope.ngrid_y(), scope.ngrid_z(), scope.stick_columns_wave(), coeff,
                            scope_grid, scope.slab_work(), scope.stick_work_wave(), scope.send_buf(),
                            scope.recv_buf(), scope.plans_wave());
         std::vector<Complex> scope_back(ng, Complex(0.0, 0.0));
-        abk::fft_grid_to_g(scope.comm(), scope.partition_wave(), map, scope.ngrid_x(),
+        adm::fft_grid_to_g(scope.comm(), scope.partition_wave(), map, scope.ngrid_x(),
                            scope.ngrid_y(), scope.ngrid_z(), scope.stick_columns_wave(), scope_grid,
                            scope_back, scope.slab_work(), scope.stick_work_wave(), scope.send_buf(),
                            scope.recv_buf(), scope.plans_wave());
 
         std::vector<Complex> chain_grid(slab_count, Complex(0.0, 0.0));
-        abk::fft_g_to_grid(chain.cd, chain.wave, chain.maps[ik], chain.ngrid_x, chain.ngrid_y,
+        adm::fft_g_to_grid(chain.cd, chain.wave, chain.maps[ik], chain.ngrid_x, chain.ngrid_y,
                            chain.ngrid_z, chain.wave_columns, coeff, chain_grid, chain.slab,
                            chain.stick_wave, chain.send, chain.recv, chain.plans_wave);
         std::vector<Complex> chain_back(ng, Complex(0.0, 0.0));
-        abk::fft_grid_to_g(chain.cd, chain.wave, chain.maps[ik], chain.ngrid_x, chain.ngrid_y,
+        adm::fft_grid_to_g(chain.cd, chain.wave, chain.maps[ik], chain.ngrid_x, chain.ngrid_y,
                            chain.ngrid_z, chain.wave_columns, chain_grid, chain_back, chain.slab,
                            chain.stick_wave, chain.send, chain.recv, chain.plans_wave);
 
@@ -471,7 +471,7 @@ void expect_wave_roundtrip(abk::CpuCalculationContext& scope, FreeChain& chain, 
     }
 }
 
-std::vector<fftw_plan> snapshot_plans(const abk::Buffer<fftw_plan>& plans) {
+std::vector<fftw_plan> snapshot_plans(const adm::Buffer<fftw_plan>& plans) {
     std::vector<fftw_plan> handles(plans.size(), nullptr);
     for (std::size_t slot = 0; slot < plans.size(); ++slot) {
         handles[slot] = plans.data()[slot];
@@ -515,7 +515,7 @@ void operator delete[](void* memory, std::size_t) noexcept {
     ::operator delete(memory);
 }
 
-using abk::CpuCalculationContext;
+using adm::CpuCalculationContext;
 
 // G1：setup 装配 = 独立 free-function 链（划分/映射/棒表/plans 形状/场存储尺寸逐项一致）。
 TEST(CpuCalculationContext, SetupMatchesFreeChain) {
@@ -530,8 +530,8 @@ TEST(CpuCalculationContext, SetupMatchesFreeChain) {
     EXPECT_GT(scope.ngrid_z(), 0U);
     EXPECT_EQ(scope.nk(), 2U);
     EXPECT_EQ(scope.partition_wave().ns_total, chain.wave.ns_total);
-    EXPECT_TRUE(abk::is_mapping_valid(scope.map_density()));
-    EXPECT_TRUE(abk::mapping_fits_partition(scope.map_density(), scope.partition_density()));
+    EXPECT_TRUE(adm::is_mapping_valid(scope.map_density()));
+    EXPECT_TRUE(adm::mapping_fits_partition(scope.map_density(), scope.partition_density()));
 }
 
 // G2：经访问器提取的独立参数喂既有 FFT 核，density/wave 两布局往返与 free-chain 同输入一致。
@@ -595,14 +595,14 @@ TEST(CpuCalculationContext, RaiiZeroHotPathAlloc) {
     std::vector<Complex> scope_g(scope.rho_g().size(), Complex(0.0, 0.0));
     std::vector<Complex> chain_g(chain.rho_g.size(), Complex(0.0, 0.0));
     const std::size_t scope_allocations = count_allocations([&] {
-        abk::fft_grid_to_g(scope.comm(), scope.partition_density(), scope.map_density(),
+        adm::fft_grid_to_g(scope.comm(), scope.partition_density(), scope.map_density(),
                            scope.ngrid_x(), scope.ngrid_y(), scope.ngrid_z(),
                            scope.stick_columns_density(), field, scope_g, scope.slab_work(),
                            scope.stick_work_density(), scope.send_buf(), scope.recv_buf(),
                            scope.plans_density());
     });
     const std::size_t chain_allocations = count_allocations([&] {
-        abk::fft_grid_to_g(chain.cd, chain.density, chain.density_map, chain.ngrid_x, chain.ngrid_y,
+        adm::fft_grid_to_g(chain.cd, chain.density, chain.density_map, chain.ngrid_x, chain.ngrid_y,
                            chain.ngrid_z, chain.density_columns, field, chain_g, chain.slab,
                            chain.stick_density, chain.send, chain.recv, chain.plans_density);
     });
@@ -636,7 +636,7 @@ TEST(CpuCalculationContext, F7Rebuild) {
                                                scope.stick_columns_wave().end());
     const std::vector<fftw_plan> wave_handles_before = snapshot_plans(scope.plans_wave());
     const std::vector<fftw_plan> density_handles_before = snapshot_plans(scope.plans_density());
-    abk::Buffer<Complex>* slab_before = &scope.slab_work();
+    adm::Buffer<Complex>* slab_before = &scope.slab_work();
     const Complex* slab_data_before = scope.slab_work().data();
 
     // 仅 k 变（nk 2→3，第三点为 Γ 的重复）：球集合/几何不变 ⇒ plans 与工作缓冲必须原地保留。
@@ -646,18 +646,18 @@ TEST(CpuCalculationContext, F7Rebuild) {
     const auto sentinel = reinterpret_cast<fftw_plan>(static_cast<std::uintptr_t>(0x5a5a5a5aU));
     auto* wave_slots = const_cast<fftw_plan*>(scope.plans_wave().data());
     auto* density_slots = const_cast<fftw_plan*>(scope.plans_density().data());
-    for (std::size_t slot = 0; slot < abk::FFT_PLAN_COUNT; ++slot) {
+    for (std::size_t slot = 0; slot < adm::FFT_PLAN_COUNT; ++slot) {
         wave_slots[slot] = sentinel;
         density_slots[slot] = sentinel;
     }
     scope.setup(k_only.lattice, k_only.cutoff, k_only.k_cart);
     bool sentinels_intact = true;
-    for (std::size_t slot = 0; slot < abk::FFT_PLAN_COUNT; ++slot) {
+    for (std::size_t slot = 0; slot < adm::FFT_PLAN_COUNT; ++slot) {
         sentinels_intact =
             sentinels_intact && wave_slots[slot] == sentinel && density_slots[slot] == sentinel;
     }
     EXPECT_TRUE(sentinels_intact) << "仅 k 变不得触碰 plans 槽位（禁重建）";
-    for (std::size_t slot = 0; slot < abk::FFT_PLAN_COUNT; ++slot) {
+    for (std::size_t slot = 0; slot < adm::FFT_PLAN_COUNT; ++slot) {
         wave_slots[slot] = wave_handles_before[slot];
         density_slots[slot] = density_handles_before[slot];
     }
@@ -744,13 +744,13 @@ TEST(CpuCalculationContext, ThreadsConfig) {
         const std::size_t slab_count = scope.slab_work().size();
         const std::vector<Complex> coeff = make_complex_field(chain.rho_g.size(), 0.61);
         serial_back.assign(slab_count, Complex(0.0, 0.0));
-        abk::fft_g_to_grid(scope.comm(), scope.partition_density(), scope.map_density(),
+        adm::fft_g_to_grid(scope.comm(), scope.partition_density(), scope.map_density(),
                            scope.ngrid_x(), scope.ngrid_y(), scope.ngrid_z(),
                            scope.stick_columns_density(), coeff, serial_back, scope.slab_work(),
                            scope.stick_work_density(), scope.send_buf(), scope.recv_buf(),
                            scope.plans_density());
         std::vector<Complex> chain_back(slab_count, Complex(0.0, 0.0));
-        abk::fft_g_to_grid(chain.cd, chain.density, chain.density_map, chain.ngrid_x, chain.ngrid_y,
+        adm::fft_g_to_grid(chain.cd, chain.density, chain.density_map, chain.ngrid_x, chain.ngrid_y,
                            chain.ngrid_z, chain.density_columns, coeff, chain_back, chain.slab,
                            chain.stick_density, chain.send, chain.recv, chain.plans_density);
         // nthreads=1 与默认串行规划逐位相同（T1）：maxabs 必须恰为 0。
@@ -774,7 +774,7 @@ TEST(CpuCalculationContext, ThreadsConfig) {
         build_free_chain(geometry, 1, chain);
         const std::vector<Complex> coeff = make_complex_field(scope.rho_g().size(), 0.67);
         std::vector<Complex> multithreaded(scope.slab_work().size(), Complex(0.0, 0.0));
-        abk::fft_g_to_grid(scope.comm(), scope.partition_density(), scope.map_density(),
+        adm::fft_g_to_grid(scope.comm(), scope.partition_density(), scope.map_density(),
                            scope.ngrid_x(), scope.ngrid_y(), scope.ngrid_z(),
                            scope.stick_columns_density(), coeff, multithreaded, scope.slab_work(),
                            scope.stick_work_density(), scope.send_buf(), scope.recv_buf(),
@@ -784,12 +784,12 @@ TEST(CpuCalculationContext, ThreadsConfig) {
         }
     }
 
-    abk::init_fft_threads(1); // 复位全局 planner，避免影响同进程后续用例
+    adm::init_fft_threads(1); // 复位全局 planner，避免影响同进程后续用例
 }
 
 // G7：非法输入 assert 拒绝（death test；MPI 多进程下 forked 子进程不稳定，故单进程钉）。
 TEST(CpuCalculationContext, InvalidInputRejected) {
-    const abk::CommunicationDomain domain;
+    const adm::CommunicationDomain domain;
     if (domain.size() != 1) {
         GTEST_SKIP() << "非法输入 death test 只在单进程钉（MPI 多进程 forked 子进程不稳定）";
     }
@@ -846,7 +846,7 @@ TEST(CpuCalculationContext, InvalidInputRejected) {
 
     // 触网格边界：k 把球推到 frequency bound 之外。
     std::vector<double> reciprocal(9U, 0.0);
-    ASSERT_TRUE(abk::calc_reciprocal_lattice(cubic, reciprocal));
+    ASSERT_TRUE(adm::calc_reciprocal_lattice(cubic, reciprocal));
     const std::vector<double> push_k = {5.0 * reciprocal[0], 5.0 * reciprocal[1],
                                         5.0 * reciprocal[2]};
     EXPECT_DEATH(

@@ -1,7 +1,7 @@
 """k 并行 worker 显式上下文自测（任务卡 wave-4/07b-2；决策依据 ADR-0027 禁则 3）。
 
 被测：
-- ``python/abk/scf/run_scf/_kparallel.py`` 的 :func:`_solve_k_point`（**显式**收并行上下文 state，
+- ``python/adm/scf/run_scf/_kparallel.py`` 的 :func:`_solve_k_point`（**显式**收并行上下文 state，
   不再读模块全局）与 :class:`_KWorkerPool`（``_make_k_pool`` / ``map_k_points`` / ``_close_k_pool``）；
 - 可重入性：两个不同 state 的池并存、交错调用互不串扰；``close`` 后拒绝再用。
 
@@ -25,10 +25,10 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf import diagonalize  # noqa: E402  (须在 sys.path 修正后导入)
-from abk.scf.run_scf import _kparallel  # noqa: E402
-from abk.scf.run_scf._dense import _solve_k_point_local  # noqa: E402
-from abk.scf.run_scf._kparallel import (  # noqa: E402
+from adm.scf import diagonalize  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf.run_scf import _kparallel  # noqa: E402
+from adm.scf.run_scf._dense import _solve_k_point_local  # noqa: E402
+from adm.scf.run_scf._kparallel import (  # noqa: E402
     _close_k_pool,
     _make_k_pool,
     _solve_k_point,

@@ -1,9 +1,9 @@
 """生成结构因子内核的 **Python 对照基准**（任务卡 wave-3/06）。
 
-被测实现：``include/abk/scf/structure_factor.h::calc_structure_factor``
+被测实现：``include/adm/scf/structure_factor.h::calc_structure_factor``
 （``S(G) = Σ_a e^{−iG·R_a}``，离子位置单位权重，G 空间逐系数本地 elementwise）。
 
-对照基线是 **Python 串行参考** ``python/abk/scf/potential.py::calc_structure_factor``
+对照基线是 **Python 串行参考** ``python/adm/scf/potential.py::calc_structure_factor``
 （``np.exp(-1j * (g_cart @ atom_positions.T)).sum(axis=1)``），即任务卡硬门「C++ == Python ~1e-12」。
 Python 侧不因本卡改动。
 
@@ -31,10 +31,10 @@ from mpi4py import MPI
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf import BOHR_PER_ANGSTROM  # noqa: E402  (须在 sys.path 修正后导入)
-from abk.scf import planewave as pw  # noqa: E402
-from abk.scf import planewave_mpi as pwm  # noqa: E402
-from abk.scf.potential import calc_structure_factor  # noqa: E402
+from adm.scf import BOHR_PER_ANGSTROM  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import planewave as pw  # noqa: E402
+from adm.scf import planewave_mpi as pwm  # noqa: E402
+from adm.scf.potential import calc_structure_factor  # noqa: E402
 
 OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "structure_factor"
 

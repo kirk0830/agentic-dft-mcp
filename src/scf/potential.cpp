@@ -1,4 +1,4 @@
-#include "abk/scf/potential.h"
+#include "adm/scf/potential.h"
 
 #include <algorithm>
 #include <array>
@@ -10,9 +10,9 @@
 #include <string>
 #include <xc.h>
 
-#include "abk/scf/bessel.h"
+#include "adm/scf/bessel.h"
 
-namespace abk {
+namespace adm {
 
 namespace {
 
@@ -23,7 +23,7 @@ constexpr double COULOMB_FACTOR = 4.0 * std::numbers::pi;
 constexpr double OCCUPIED_RHO_THRESHOLD = 1e-14;
 
 // Perdew-Zunger (1981) 对 Ceperley-Alder 均匀电子气相关能的参数化（Hartree，e²=1）。
-// 数值精确复制 `python/abk/scf/potential.py` 顶部常量；Python 侧是本内核的契约权威。
+// 数值精确复制 `python/adm/scf/potential.py` 顶部常量；Python 侧是本内核的契约权威。
 constexpr double PZ_A = 0.0311;
 constexpr double PZ_B = -0.048;
 constexpr double PZ_C = 0.0020;
@@ -609,4 +609,4 @@ void calc_potential_grid(
                   slab_work, stick_work, send_buf, recv_buf, plans);
 }
 
-} // namespace abk
+} // namespace adm

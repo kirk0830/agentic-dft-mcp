@@ -32,19 +32,19 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.io import read_upf  # noqa: E402
-from abk.scf import (  # noqa: E402
+from adm.io import read_upf  # noqa: E402
+from adm.scf import (  # noqa: E402
     BOHR_PER_ANGSTROM,
     calc_forces,
     calc_force_ewald,
     run_scf,
 )
-from abk.validation import (  # noqa: E402
+from adm.validation import (  # noqa: E402
     EV_PER_HARTREE_BOHR,
     ForceFiniteDifferenceResult,
     validate_forces_fd,
 )
-from abk.validation._force_finite_difference import _pp_names  # noqa: E402
+from adm.validation._force_finite_difference import _pp_names  # noqa: E402
 
 from .conftest import PP_PATH, diamond_cell, si_input  # noqa: E402
 

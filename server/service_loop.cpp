@@ -9,23 +9,23 @@
 #include <string_view>
 #include <vector>
 
-#include "abk/parallel/communication_domain.h"
-#include "abk/rpc/codec.h"
-#include "abk/rpc/errors.h"
-#include "abk/rpc/frame.h"
-#include "abk/rpc/ops.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/rpc/codec.h"
+#include "adm/rpc/errors.h"
+#include "adm/rpc/frame.h"
+#include "adm/rpc/ops.h"
 
 #include "server/dispatch_control.h"
 #include "server/socket.h"
 
-#ifdef ABK_HAS_MPI
+#ifdef ADM_HAS_MPI
 #include <mpi.h>
 #endif
 
 #include <array>
 #include <cstdio>
 
-namespace abk {
+namespace adm {
 namespace {
 
 //: 收帧阶段的控制字 tag：这一轮有帧（value = 帧 length）／rank0 判定终止。
@@ -47,7 +47,7 @@ std::uint64_t abort_word(std::uint32_t code) {
 // 按字节广播（root=0）。用 MPI_BYTE 而非 comm_ops 的标量模板：wire 缓冲是无类型字节流，
 // 且 M2b 不改 comm_ops（scatterv 归 M2a）。单节点同构（ADR-0041 D6 client-owned mpirun）。
 void broadcast_bytes(const CommunicationDomain& comm, void* data, std::size_t count) {
-#ifdef ABK_HAS_MPI
+#ifdef ADM_HAS_MPI
     if (comm.size() <= 1 || count == 0) {
         return;
     }
@@ -196,4 +196,4 @@ void serve_rpc(CpuCalculationContext& context, int listen_socket, std::uint64_t 
     }
 }
 
-} // namespace abk
+} // namespace adm

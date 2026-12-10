@@ -32,7 +32,7 @@ sys.path.insert(0, str(REPO_ROOT / "python"))
 
 import numpy as np  # noqa: E402  (须在 sys.path 修正后导入，与其它 golden 脚本同序)
 
-from abk.scf import (  # noqa: E402
+from adm.scf import (  # noqa: E402
     calc_exc_vxc_gga_libxc,
     calc_exc_vxc_gga_spin_libxc,
     calc_grid_gradient,

@@ -28,9 +28,9 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-import numpy as np  # noqa: I001  (必须先于 abk：逐位对照与 BLAS 归约序相关)
+import numpy as np  # noqa: I001  (必须先于 adm：逐位对照与 BLAS 归约序相关)
 
-from abk.scf.input import prepare_input  # noqa: E402  (numpy 已载入，见上行)
+from adm.scf.input import prepare_input  # noqa: E402  (numpy 已载入，见上行)
 
 from tools.benchmark import cases, matrix, timing  # noqa: E402
 
@@ -71,7 +71,7 @@ def lane_env(ranks: int) -> dict[str, str]:
 
 def stage_kwargs(scf_kwargs: dict) -> dict:
     """``_reference._stage`` 的关键字（默认值一律取生产 ``_reference`` 的常量，防漂移）。"""
-    from abk.session import _reference
+    from adm.session import _reference
 
     return {
         "energy_tolerance": _reference.DEFAULT_ENERGY_TOLERANCE,
@@ -87,7 +87,7 @@ def stage_kwargs(scf_kwargs: dict) -> dict:
 
 def stage_full(session: Any, config: dict, scf_kwargs: dict) -> dict:
     """整段备料（生产 ``_reference._stage``，非测试夹具重造）：setup + prepare + 静态填表 + 初值。"""
-    from abk.session import _reference
+    from adm.session import _reference
 
     return _reference._stage(session, config, **stage_kwargs(scf_kwargs))
 
@@ -115,7 +115,7 @@ def exercise(session: Any, staged: dict) -> dict[str, np.ndarray]:
     （无迭代 ⇒ 无跨进程 ulp 漂移），这样 "P=1 逐位" 才有意义；Davidson 边界由
     :func:`davidson_evals` 单测。返回整场快照供两轨逐位对照。
     """
-    from abk.session import _reference, calc_vh_vloc_vxc
+    from adm.session import _reference, calc_vh_vloc_vxc
 
     calc_vh_vloc_vxc(
         session,
@@ -156,7 +156,7 @@ def davidson_evals(session: Any, staged: dict) -> dict:
 
 def p1_pin(case_name: str = "A_Gamma", ranks: int = 1) -> dict:
     """MPI P=1 vs threads-matched 的逐位钉门（三件事：逐位快照 / Davidson 边界 / 全链收敛量）。"""
-    from abk.session import Session
+    from adm.session import Session
 
     spec = cases.get(case_name)
     config = prepare_input(spec["data"])
@@ -265,10 +265,10 @@ def comm_probe(case_name: str, ranks: int, reps: int = 11) -> dict:
     三个尺度的 fetch 与一次完整"代"（``_reference._run_generation``，与生产同一函数）配对：
     ``kinetic``（波函数球 float64）/ ``wfc``（带×球 complex）/ ``rho_complex``（全网格 complex）。
     """
-    from abk.scf.kpoints import enumerate_kpoints
-    from abk.scf.planewave import enumerate_planewaves
-    from abk.session import Session
-    from abk.session import _reference
+    from adm.scf.kpoints import enumerate_kpoints
+    from adm.scf.planewave import enumerate_planewaves
+    from adm.session import Session
+    from adm.session import _reference
 
     spec = cases.get(case_name)
     config = prepare_input(spec["data"])

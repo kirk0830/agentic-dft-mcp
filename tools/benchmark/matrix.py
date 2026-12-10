@@ -143,7 +143,7 @@ def run_config(case_name: str, config_name: str, reps: int) -> dict:
     ``config`` 带 ``ranks`` ⇒ 驻留路径走 MPI 轨（``Session(backend="mpi", ...)``），并额外跑紧 tol
     主门；threads 轨（T6 原样）不跑紧门、不加字段。
     """
-    from abk.scf.input import prepare_input
+    from adm.scf.input import prepare_input
     from tools.benchmark import cases, timing
 
     import numpy as np
@@ -301,7 +301,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.mode == "run-config":
             record = run_config(args.case, args.config, args.reps)
         else:
-            from abk.scf.input import prepare_input
+            from adm.scf.input import prepare_input
             from tools.benchmark import cases
 
             spec = cases.get(args.case)

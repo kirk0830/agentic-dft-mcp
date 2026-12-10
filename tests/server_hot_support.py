@@ -12,7 +12,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from abk import rpc
+from adm import rpc
 from server_integration_test import (
     ANGULAR,
     CUTOFF,
@@ -34,12 +34,12 @@ HOT_STATUS_NOT_READY = 0x0100
 HOT_STATUS_BAD_REQUEST = 0x0101
 
 try:  # threads 轨参考 = 同一 C++ 核心的 in-process 入口（两侧一致性对照）
-    from abk import _core as _ABK_CORE  # noqa: PLC0415
+    from adm import _core as _ADM_CORE  # noqa: PLC0415
 except ImportError:  # pragma: no cover - 无扩展的环境只能用绝对值
-    _ABK_CORE = None
+    _ADM_CORE = None
 
 REFERENCE_SKIP = pytest.mark.skipif(
-    _ABK_CORE is None, reason="threads 轨参考需要 abk._core 扩展"
+    _ADM_CORE is None, reason="threads 轨参考需要 adm._core 扩展"
 )
 
 #: FETCH_METADATA 回复的 15 字段定序（M1 卡 §B2 冻结；与 REPLY_SCHEMA 逐项对应）。
@@ -75,7 +75,7 @@ def complex_zeros(shape: tuple[int, ...]) -> np.ndarray:
 
 def reference_session() -> Any:
     """threads 轨参考：与 server 走**同一** C++ 核心与同一准备序列（取值对照侧）。"""
-    from abk.session import Session  # noqa: PLC0415
+    from adm.session import Session  # noqa: PLC0415
 
     session = Session()
     session.setup(LATTICE, CUTOFF, K_CART.reshape(1, 3))

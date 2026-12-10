@@ -32,25 +32,25 @@ import numpy as np
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
-from abk.scf import hamiltonian_gpu as hg  # noqa: E402
-from abk.scf import planewave_gpu as pwg  # noqa: E402
-from abk.scf.density import calc_rho_from_atomic  # noqa: E402
-from abk.scf.input import BOHR_PER_ANGSTROM  # noqa: E402
-from abk.scf.kb import calc_kb_operator  # noqa: E402
-from abk.scf.planewave import (  # noqa: E402
+from adm.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import hamiltonian_gpu as hg  # noqa: E402
+from adm.scf import planewave_gpu as pwg  # noqa: E402
+from adm.scf.density import calc_rho_from_atomic  # noqa: E402
+from adm.scf.input import BOHR_PER_ANGSTROM  # noqa: E402
+from adm.scf.kb import calc_kb_operator  # noqa: E402
+from adm.scf.planewave import (  # noqa: E402
     enumerate_planewaves,
     enumerate_planewaves_at_k,
     fft_g_to_grid,
     fft_grid_to_g,
 )
-from abk.scf.potential import (  # noqa: E402
+from adm.scf.potential import (  # noqa: E402
     calc_exc_vxc_lda_pz,
     calc_structure_factor,
     calc_vhartree,
     calc_vloc,
 )
-from abk.scf.run_scf import _calc_hamiltonian  # noqa: E402
+from adm.scf.run_scf import _calc_hamiltonian  # noqa: E402
 
 PP_PATH = REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"
 LATTICE_ANGSTROM = 5.43

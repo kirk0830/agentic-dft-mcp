@@ -1,6 +1,6 @@
 """G1/G2/G5/G6 三势 staging 门：Hartree / 局域 / XC 与 agent 组装势（ADR-0039 T5a）。
 
-三势逐项对 ``abk.scf`` oracle（G1）；改 ``vxc_grid()`` 元素经 ``potential_grid()`` 下游势变（G2）；
+三势逐项对 ``adm.scf`` oracle（G1）；改 ``vxc_grid()`` 元素经 ``potential_grid()`` 下游势变（G2）；
 SiC 逐物种形状因子乘各自 ``S_κ`` 而非 species[0] 套全原子（G5）；NLCC 芯只进 XC、不进 Hartree（G6）。
 """
 
@@ -8,20 +8,20 @@ from __future__ import annotations
 
 import numpy as np
 
-from abk.scf import (
+from adm.scf import (
     calc_exc_vxc_lda_pz,
     calc_structure_factor,
     calc_vloc,
     enumerate_planewaves,
     fft_grid_to_g,
 )
-from abk.session import (
+from adm.session import (
     density_g_rows,
     density_rows,
     calc_vh_vloc_vxc,
     gather_rows,
 )
-from abk.session._layout import mesh_point_count, scatter_rows
+from adm.session._layout import mesh_point_count, scatter_rows
 from si_fixtures import SI_POSITIONS_BOHR, SI_SPECIES_INDEX
 
 from .conftest import (

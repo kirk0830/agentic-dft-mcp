@@ -28,8 +28,8 @@ import numpy as np
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk import rpc  # noqa: E402
-from abk.rpc import ops  # noqa: E402
+from adm import rpc  # noqa: E402
+from adm.rpc import ops  # noqa: E402
 
 DEFAULT_OUTPUT = REPO_ROOT / "tests" / "data" / "rpc_frames"
 
@@ -107,6 +107,8 @@ def _cases() -> list[dict]:
         _request(
             "hello_ack",
             ops.OP_HELLO_ACK,
+            # 历史 wire fixture 字面量，非生产名（ADR-0043 D1：golden 逐位门硬保留；生产名见
+            # server/dispatch_control.cpp 的 SERVER_VERSION）。
             [ops.VERSION, 4, ops.SERVER_FLAG_ENDIAN_MARKER, "abk-0.1.0"],
         ),
         _request("ping_request", ops.OP_PING, [0x1122334455667788]),

@@ -1,6 +1,6 @@
 """Ewald 离子-离子能自测（任务卡 wave-2/09；公式来源 docs/tasks/wave-0/10-report-vloc-tail-ewald.md §3）。
 
-被测：``python/abk/scf/ewald.py`` 的 ``calc_ewald_energy``（自由函数，四项配对
+被测：``python/adm/scf/ewald.py`` 的 ``calc_ewald_energy``（自由函数，四项配对
 ``E = ½(Σ_R + Σ_G − Σ_{G=0} − Σ_self)``）。
 
 期望值来源（不是实现自证）：
@@ -13,7 +13,7 @@
 
 注：α 无关性**需要足够的 ``G_max``**。倒空间求和被截断在 ``G_max = √(2·cutoff_rho)``，
 所以同一组 ``α`` 在小 ``cutoff_rho`` 下会显出 ``α`` 依赖（``test_alpha_independence_needs_gmax``
-把这条限制钉成显式断言）。α 与 :func:`abk.scf.potential.calc_vloc` 里 ``erf(r)`` 的隐式参数 1
+把这条限制钉成显式断言）。α 与 :func:`adm.scf.potential.calc_vloc` 里 ``erf(r)`` 的隐式参数 1
 无关，见 ``test_scf.py::test_calc_vloc_erf_parameter_is_not_ewald_alpha``。
 
 运行（abk-py 环境）：
@@ -31,7 +31,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf import BOHR_PER_ANGSTROM, calc_ewald_energy  # noqa: E402
+from adm.scf import BOHR_PER_ANGSTROM, calc_ewald_energy  # noqa: E402
 
 #: 文献 Madelung 常数（教科书值，独立于本实现）。
 MADELUNG_SIMPLE_CUBIC = 2.8372974794
@@ -162,7 +162,7 @@ def test_auto_alpha_selection_matches_cutoff():
 
 def test_auto_alpha_starts_at_report_initial_value():
     """选取规则从 2.90 起步、每次 −0.10（报告 §3.4；大 ``G_max`` 时第一个候选即满足门限）。"""
-    module = importlib.import_module("abk.scf.ewald")
+    module = importlib.import_module("adm.scf.ewald")
     assert module._select_alpha(1.0, 200.0) == pytest.approx(2.90)
     # 小 G_max 时逐步下降，且落在 0.1 的整数倍网格上
     small = module._select_alpha(8.0, 8.0)
@@ -202,11 +202,11 @@ def test_argument_validation():
 
 def test_run_scf_ewald_term_matches_direct_call():
     """集成口径：``run_scf`` 用 ``cutoff_rho = 4·cutoff_wfc`` 与 ``Z_a = z_valence`` 调一次。"""
-    from abk.io import read_upf
-    from abk.scf import run_scf
+    from adm.io import read_upf
+    from adm.scf import run_scf
 
     # ADR-0028 包化后 ``calc_ewald_energy`` 在驱动子模块里解析（"用在哪打在哪"）。
-    driver = importlib.import_module("abk.scf.run_scf._driver")
+    driver = importlib.import_module("adm.scf.run_scf._driver")
     captured = []
 
     def spy(cell, atom_positions, charges, cutoff_rho_hartree, alpha=None):

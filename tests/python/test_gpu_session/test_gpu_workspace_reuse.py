@@ -17,9 +17,9 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from abk.scf.input import prepare_input
-from abk.session import reference_scf
-from abk.session._gpu.fields import FIELDS, NONE
+from adm.scf.input import prepare_input
+from adm.session import reference_scf
+from adm.session._gpu.fields import FIELDS, NONE
 from gpu_cases import SI_EXPANSION, SI_NBAND, CASES, gpu_only, gpu_session, si_setup_args
 
 pytestmark = gpu_only

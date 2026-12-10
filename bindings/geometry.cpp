@@ -4,14 +4,14 @@
 #include <pybind11/stl.h>
 #include <string>
 
-#include "abk/geometry/real_space_partition_scheme.h"
-#include "abk/geometry/reciprocal_space_partition_scheme.h"
+#include "adm/geometry/real_space_partition_scheme.h"
+#include "adm/geometry/reciprocal_space_partition_scheme.h"
 
 #include "bindings.h"
 
 namespace py = pybind11;
 
-namespace abk::binding {
+namespace adm::binding {
 namespace {
 
 using GridPointCounts = std::array<std::size_t, 3>;
@@ -69,7 +69,7 @@ void expose_geometry(py::module_& scope) {
             },
             "晶格矢量行 = a1,a2,a3（Bohr）；形状必须是 3x3。")
         .def("__repr__", [](const RealSpacePartitionScheme& scheme) {
-            return "<abk.geometry.RealSpacePartitionScheme ngrid=(" +
+            return "<adm.geometry.RealSpacePartitionScheme ngrid=(" +
                    std::to_string(scheme.ngrid[0]) + ", " + std::to_string(scheme.ngrid[1]) + ", " +
                    std::to_string(scheme.ngrid[2]) + ")>";
         });
@@ -113,4 +113,4 @@ void expose_geometry(py::module_& scope) {
         "截断判据：g_cart 是笛卡尔 (G+k)（1/Bohr），返回其动能 |G+k|²/2 是否不超 cutoff。");
 }
 
-} // namespace abk::binding
+} // namespace adm::binding

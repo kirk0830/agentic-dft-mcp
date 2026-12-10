@@ -4,8 +4,8 @@
 #include <span>
 #include <vector>
 
-#include "abk/binding/cpu_calculation_context.h"
-#include "abk/rpc/codec.h"
+#include "adm/binding/cpu_calculation_context.h"
+#include "adm/rpc/codec.h"
 
 // ADR-0041 D3/D4/D7（Stage M SPMD server 的**热点组 + FETCH_METADATA** dispatch，M2c）。
 //
@@ -46,7 +46,7 @@
 //   热点 op 的 status ∈
 //     · `0`                           成功（结果字段按 M1 §B/T4 tuple 形状给出）
 //     · **核状态枚举值**（`DavidsonStatus` / `RayleighRitzStatus` / `ForcesStatus`）原样透传，
-//       值域 0..6（`BAD_SHAPE`/`BAD_PARAM`/…；语义见 `include/abk/scf/*.h`）
+//       值域 0..6（`BAD_SHAPE`/`BAD_PARAM`/…；语义见 `include/adm/scf/*.h`）
 //     · **server 语义拒绝带 0x0100 起**（与核枚举值域不相交，client 据此区分"请求被拒"与
 //       "核返回失败"）：
 //         HOT_STATUS_NOT_READY   = 0x0100  驻留就绪态/次序不符（缺 prepare_*、ik 越界）
@@ -85,7 +85,7 @@
 //
 // 本函数在**所有 rank** 上跑同一份判断（帧体逐 rank 同字节 ⇒ 决策确定性一致）；`FETCH_METADATA`
 // 的 allgather 是全 rank 集合调用，故它必须（也必然）在每帧的全 rank dispatch 里被调用。
-namespace abk {
+namespace adm {
 
 //: 驻留就绪态/次序不符（可恢复；0x0100 起与核状态枚举值域不相交）。
 inline constexpr std::uint32_t HOT_STATUS_NOT_READY = 0x0100u;
@@ -98,4 +98,4 @@ void dispatch_primitive_request(CpuCalculationContext& context, std::uint32_t re
                                 std::span<const FieldValue> fields, std::uint32_t& reply_op,
                                 std::vector<std::uint8_t>& reply_payload);
 
-} // namespace abk
+} // namespace adm

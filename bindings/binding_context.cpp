@@ -9,22 +9,22 @@
 #include <string>
 #include <vector>
 
-#include "abk/binding/context_kernels.h"
-#include "abk/binding/cpu_calculation_context.h"
+#include "adm/binding/context_kernels.h"
+#include "adm/binding/cpu_calculation_context.h"
 
 #include "array_bridge.h"
 #include "bindings.h"
 #include "span_bridge.h"
 
 // T4（ADR-0039 D1-D5 / :129-143）：把 T2 驻留 scope 的**生命周期/标量/对象/零拷贝视图**
-// 暴露成 Python 面。9 个热点核原语在 binding_kernels.cpp（同属本子模块 abk._core.binding）。
+// 暴露成 Python 面。9 个热点核原语在 binding_kernels.cpp（同属本子模块 adm._core.binding）。
 // 两条硬约束：①视图一律 owner-as-base（numpy base 链），**不用 keep_alive<0,N>**
 // （pybind11 3.1.0 的 SIGSEGV 陷阱，先例 core.cpp:84-86）；②build-py 是 Release/NDEBUG，
 // T2/T3 的 assert 守卫全部失效 ⇒ 绑定层对每个入口自做 O(1) 前置校验，把契约翻成 Python
 // 异常（先例 core.cpp:61-63 / array_bridge.h:105-106），不崩也不静默拷贝。
 namespace py = pybind11;
 
-namespace abk::binding {
+namespace adm::binding {
 namespace {
 
 using Complex = std::complex<double>;
@@ -770,4 +770,4 @@ void expose_binding(py::module_& scope) {
     expose_binding_kernels(wrapper);
 }
 
-} // namespace abk::binding
+} // namespace adm::binding

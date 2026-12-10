@@ -1,6 +1,6 @@
 """numpy CPU 矩阵自由 ``hpsi`` 自测（任务卡 wave-4/01，ADR-0023 决策 1/3/5）。
 
-被测：``python/abk/scf/hamiltonian.py``（矩阵自由 ``hpsi`` = 动能对角 + 势 FFT 实空间乘 +
+被测：``python/adm/scf/hamiltonian.py``（矩阵自由 ``hpsi`` = 动能对角 + 势 FFT 实空间乘 +
 KB GEMV；``calc_kb_factorization`` 给出 KB 的 ``P·C·P†`` 分解）。
 
 正确性判据（任务卡硬门）：
@@ -22,25 +22,25 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
-from abk.scf import hamiltonian as hn  # noqa: E402
-from abk.scf.density import calc_rho_from_atomic  # noqa: E402
-from abk.scf.input import BOHR_PER_ANGSTROM  # noqa: E402
-from abk.scf.kb import calc_kb_operator  # noqa: E402
-from abk.scf.kpoints import enumerate_kpoints  # noqa: E402
-from abk.scf.planewave import (  # noqa: E402
+from adm.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import hamiltonian as hn  # noqa: E402
+from adm.scf.density import calc_rho_from_atomic  # noqa: E402
+from adm.scf.input import BOHR_PER_ANGSTROM  # noqa: E402
+from adm.scf.kb import calc_kb_operator  # noqa: E402
+from adm.scf.kpoints import enumerate_kpoints  # noqa: E402
+from adm.scf.planewave import (  # noqa: E402
     enumerate_planewaves,
     enumerate_planewaves_at_k,
     fft_g_to_grid,
     fft_grid_to_g,
 )
-from abk.scf.potential import (  # noqa: E402
+from adm.scf.potential import (  # noqa: E402
     calc_exc_vxc_lda_pz,
     calc_structure_factor,
     calc_vhartree,
     calc_vloc,
 )
-from abk.scf.run_scf import _calc_hamiltonian, _calc_potential_matrix  # noqa: E402
+from adm.scf.run_scf import _calc_hamiltonian, _calc_potential_matrix  # noqa: E402
 
 #: 与 ``test_scf.py`` / ``test_gpu_hpsi.py`` 同一套 Si 参考体系。
 PP_PATH = REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"
@@ -601,7 +601,7 @@ def test_hpsi_rejects_bad_shapes(si_case):
 def _cupy_backend():
     """cupy 版被测对象；无 cupy / 设备不可用时 skip（abk-py 环境没有 cupy）。"""
     cupy = pytest.importorskip("cupy")
-    from abk.scf import hamiltonian_gpu, planewave_gpu
+    from adm.scf import hamiltonian_gpu, planewave_gpu
 
     if not planewave_gpu.gpu_available():
         pytest.skip("cupy 设备/cuFFT 不可用（无 GPU、驱动或版本不匹配）")

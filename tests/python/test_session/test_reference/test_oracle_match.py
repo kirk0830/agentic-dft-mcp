@@ -11,8 +11,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from abk.scf.input import prepare_input
-from abk.session import Session, reference_scf
+from adm.scf.input import prepare_input
+from adm.session import Session, reference_scf
 from test_scf.conftest import si_input
 
 from .conftest import ORACLE_TOL, SCF_KWARGS, assert_matches_oracle

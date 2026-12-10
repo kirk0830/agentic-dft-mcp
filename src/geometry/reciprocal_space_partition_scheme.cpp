@@ -1,4 +1,4 @@
-#include "abk/geometry/reciprocal_space_partition_scheme.h"
+#include "adm/geometry/reciprocal_space_partition_scheme.h"
 
 #include <algorithm>
 #include <array>
@@ -6,7 +6,7 @@
 #include <cstddef>
 #include <numbers>
 
-namespace abk {
+namespace adm {
 namespace {
 
 bool is_finite_cell(std::span<const double> lattice) noexcept {
@@ -131,4 +131,4 @@ bool calc_reciprocal_lattice(std::span<const double> lattice,
     return true;
 }
 
-} // namespace abk
+} // namespace adm

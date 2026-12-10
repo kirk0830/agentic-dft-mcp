@@ -18,14 +18,14 @@
 #include <string>
 #include <vector>
 
-#include "abk/binding/context_kernels.h"
-#include "abk/binding/cpu_calculation_context.h"
-#include "abk/core/buffer.h"
-#include "abk/parallel/comm_ops.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/scf/ewald.h"
-#include "abk/scf/forces.h"
-#include "abk/scf/kb.h"
+#include "adm/binding/context_kernels.h"
+#include "adm/binding/cpu_calculation_context.h"
+#include "adm/core/buffer.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/scf/ewald.h"
+#include "adm/scf/forces.h"
+#include "adm/scf/kb.h"
 
 // wave-3/16a-7-T3c：forces 热点装配（calc_forces，58 参）绑定到 T2/T3a/T3b 驻留 scope。本文件钉住：
 // ①context_forces 与手工提取同批访问器直调 calc_forces **逐位**一致（包装零新数值）；
@@ -56,12 +56,12 @@ constexpr Complex POISON_COMPLEX(1.0e300, -1.0e300);
 constexpr double SENTINEL = -12345.5;
 constexpr double TWO_PI = 6.283185307179586476925286766559;
 
-#ifndef ABK_TEST_DATA_DIR
-#define ABK_TEST_DATA_DIR "tests/data"
+#ifndef ADM_TEST_DATA_DIR
+#define ADM_TEST_DATA_DIR "tests/data"
 #endif
 
-const abk::CommunicationDomain& world() {
-    static const abk::CommunicationDomain DOMAIN;
+const adm::CommunicationDomain& world() {
+    static const adm::CommunicationDomain DOMAIN;
     return DOMAIN;
 }
 
@@ -214,7 +214,7 @@ std::vector<std::int64_t> read_integers(std::istringstream& stream) {
 }
 
 ForcesCase load_case(const std::string& name) {
-    const std::string path = std::string(ABK_TEST_DATA_DIR) + "/forces_assembly/" + name + ".txt";
+    const std::string path = std::string(ADM_TEST_DATA_DIR) + "/forces_assembly/" + name + ".txt";
     std::ifstream stream(path);
     EXPECT_TRUE(stream.good()) << "missing golden " << path;
     ForcesCase parsed;
@@ -442,7 +442,7 @@ double form_factor_energy(const ForcesCase& problem, std::size_t kappa,
     return problem.volume * sum;
 }
 
-double frozen_energy(const ForcesCase& problem, const abk::CommunicationDomain& cd,
+double frozen_energy(const ForcesCase& problem, const adm::CommunicationDomain& cd,
                      std::span<const double> positions) {
     double energy = 0.0;
     const std::span<const Complex> density(problem.density_g);
@@ -470,7 +470,7 @@ double frozen_energy(const ForcesCase& problem, const abk::CommunicationDomain& 
                 }
             }
         }
-        const std::size_t rank = abk::kb_column_rank(std::span<const int>(block.angular), atoms);
+        const std::size_t rank = adm::kb_column_rank(std::span<const int>(block.angular), atoms);
         if (rank == 0) {
             continue;
         }
@@ -491,7 +491,7 @@ double frozen_energy(const ForcesCase& problem, const abk::CommunicationDomain& 
         for (const KBlock& kblock : problem.kpoints) {
             const std::size_t ng_k = kblock.gk.size() / 3;
             const std::size_t nband = kblock.occupations.size();
-            abk::calc_kb_factorization(
+            adm::calc_kb_factorization(
                 std::span<const double>(block.beta_radial.data(), block.beta_radial.size()),
                 std::span<const int>(block.angular.data(), block.angular.size()),
                 std::span<const double>(block.dij.data(), block.dij.size()),
@@ -531,16 +531,16 @@ double frozen_energy(const ForcesCase& problem, const abk::CommunicationDomain& 
     // Ewald：同一 cell / 电荷 / cutoff。
     const std::span<const double> cell(problem.cell.data(), 9);
     const std::size_t g_capacity =
-        std::max<std::size_t>(abk::ewald_g_capacity(cell, problem.cutoff_rho_hartree), 1);
+        std::max<std::size_t>(adm::ewald_g_capacity(cell, problem.cutoff_rho_hartree), 1);
     double charge_total = 0.0;
     for (const double charge : problem.charges) {
         charge_total += charge;
     }
     const double g_max = std::sqrt(2.0 * problem.cutoff_rho_hartree);
     double alpha = -1.0;
-    EXPECT_EQ(abk::select_ewald_alpha(charge_total, g_max, alpha), abk::EwaldStatus::OK);
+    EXPECT_EQ(adm::select_ewald_alpha(charge_total, g_max, alpha), adm::EwaldStatus::OK);
     const std::size_t pair_capacity =
-        std::max<std::size_t>(abk::ewald_pair_capacity(cell, alpha, problem.natom), 1);
+        std::max<std::size_t>(adm::ewald_pair_capacity(cell, alpha, problem.natom), 1);
     std::vector<double> ewald_cart(3 * g_capacity);
     std::vector<double> ewald_squared(g_capacity);
     std::vector<Complex> ewald_structure(g_capacity);
@@ -548,7 +548,7 @@ double frozen_energy(const ForcesCase& problem, const abk::CommunicationDomain& 
     std::vector<double> pair_distances(pair_capacity);
     std::vector<double> pair_products(pair_capacity);
     double ewald_energy = 0.0;
-    EXPECT_EQ(abk::calc_ewald_energy(
+    EXPECT_EQ(adm::calc_ewald_energy(
                   cd, cell, positions, problem.charges, problem.cutoff_rho_hartree, alpha,
                   std::span<double>(ewald_cart.data(), ewald_cart.size()),
                   std::span<double>(ewald_squared.data(), ewald_squared.size()),
@@ -556,12 +556,12 @@ double frozen_energy(const ForcesCase& problem, const abk::CommunicationDomain& 
                   std::span<double>(pair_vectors.data(), pair_vectors.size()),
                   std::span<double>(pair_distances.data(), pair_distances.size()),
                   std::span<double>(pair_products.data(), pair_products.size()), ewald_energy),
-              abk::EwaldStatus::OK);
+              adm::EwaldStatus::OK);
     return energy + ewald_energy;
 }
 
 std::vector<double> finite_difference_force(const ForcesCase& problem,
-                                            const abk::CommunicationDomain& cd,
+                                            const adm::CommunicationDomain& cd,
                                             std::span<const double> positions, double step) {
     std::vector<double> force(problem.natom * 3, 0.0);
     std::vector<double> plus(positions.begin(), positions.end());
@@ -594,7 +594,7 @@ public:
         return valid_;
     }
 
-    abk::CpuCalculationContext& scope() {
+    adm::CpuCalculationContext& scope() {
         return scope_;
     }
 
@@ -623,13 +623,13 @@ public:
         return std::vector<double>(3U * problem_.natom, sentinel);
     }
 
-    abk::ForcesStatus execute(std::span<double> force_result) {
-        return abk::context_forces(scope_, species_labels(), angular_views(), presence(),
+    adm::ForcesStatus execute(std::span<double> force_result) {
+        return adm::context_forces(scope_, species_labels(), angular_views(), presence(),
                                    occupations(), kweights(), -1.0, force_result);
     }
 
     //: G1 free-chain：从**同一批访问器**手工提取 58 参直调 calc_forces（不经包装）。
-    abk::ForcesStatus execute_free_chain(std::span<double> force_result) {
+    adm::ForcesStatus execute_free_chain(std::span<double> force_result) {
         constexpr std::size_t MAX_K = 8;
         const std::size_t nk = scope_.nk();
         EXPECT_LE(nk, MAX_K);
@@ -644,7 +644,7 @@ public:
         const std::span<const double> vxc_slab = scope_.potential_ready()
                                                      ? std::span<const double>(scope_.vxc_grid())
                                                      : std::span<const double>();
-        return abk::calc_forces(
+        return adm::calc_forces(
             scope_.comm(), scope_.partition_density(), scope_.map_density(), scope_.ngrid_x(),
             scope_.ngrid_y(), scope_.ngrid_z(), scope_.stick_columns_density(),
             std::span<const double, 9>(scope_.reciprocal().data(), 9U), scope_.lattice(),
@@ -783,7 +783,7 @@ private:
                       scope_.grid_weights(kappa).begin());
         }
         // ρ_total / v_xc：Python 侧 staging 角色（一次 numpy 回填，非热点）。
-        const abk::FftGridRankPartition& partition = scope_.partition_density();
+        const adm::FftGridRankPartition& partition = scope_.partition_density();
         const std::size_t planes = scope_.ngrid_x() * scope_.ngrid_y();
         const std::size_t start = partition.plane_start[partition.irank] * planes;
         const std::size_t count = partition.nplane_local * planes;
@@ -801,7 +801,7 @@ private:
                                             problem_.triples[row * 3 + 1],
                                             problem_.triples[row * 3 + 2])] = row;
         }
-        const abk::PlanewaveParallelMapping& density_map = scope_.map_density();
+        const adm::PlanewaveParallelMapping& density_map = scope_.map_density();
         const std::size_t ng_density = scope_.ng_local_density();
         if (density_map.ngmax != ng_density || ng_density > problem_.ng()) {
             valid_ = false;
@@ -848,7 +848,7 @@ private:
                 }
                 golden_rows[grid_key_of_cartesian(problem_, cartesian)] = row;
             }
-            const abk::PlanewaveParallelMapping& map = scope_.map_wave(ik);
+            const adm::PlanewaveParallelMapping& map = scope_.map_wave(ik);
             const std::size_t ng_w = map.ngmax;
             std::vector<std::size_t> rows(ng_w, 0U);
             std::span<Complex> wavefunction = scope_.wfc(ik);
@@ -880,7 +880,7 @@ private:
     const ForcesCase& problem_;
     bool single_species_ = false;
     bool valid_ = true;
-    abk::CpuCalculationContext scope_;
+    adm::CpuCalculationContext scope_;
     std::vector<std::span<const double>> occupation_views_;
     std::vector<double> kweights_;
     std::vector<std::span<const int>> angular_views_;
@@ -902,11 +902,11 @@ TEST(ContextForces, WrapperMatchesFreeChain) {
 
         resident.poison_scratch();
         std::vector<double> wrapped = resident.result_buffer(SENTINEL);
-        ASSERT_EQ(resident.execute(wrapped), abk::ForcesStatus::OK) << name;
+        ASSERT_EQ(resident.execute(wrapped), adm::ForcesStatus::OK) << name;
 
         resident.poison_scratch();
         std::vector<double> free_chain = resident.result_buffer(SENTINEL);
-        ASSERT_EQ(resident.execute_free_chain(free_chain), abk::ForcesStatus::OK) << name;
+        ASSERT_EQ(resident.execute_free_chain(free_chain), adm::ForcesStatus::OK) << name;
 
         std::size_t mismatches = 0;
         for (std::size_t index = 0; index < wrapped.size(); ++index) {
@@ -926,13 +926,13 @@ TEST(ContextForces, WrapperMatchesFreeChain) {
 // G2：端到端对未修改 Python 参考 + 冻结场 FD 硬门（纯 h² ratio）
 // =================================================================================
 TEST(ContextForces, EndToEndVsPython) {
-    const abk::CommunicationDomain& cd = world();
+    const adm::CommunicationDomain& cd = world();
     for (const std::string& name : replayable_case_names()) {
         const ForcesCase problem = load_case(name);
         Resident resident(problem);
         ASSERT_TRUE(resident.valid()) << name;
         std::vector<double> force = resident.result_buffer(SENTINEL);
-        ASSERT_EQ(resident.execute(force), abk::ForcesStatus::OK) << name;
+        ASSERT_EQ(resident.execute(force), adm::ForcesStatus::OK) << name;
         const double deviation = max_deviation(force, problem.force_total);
         if (cd.rank() == 0) {
             std::cout << "[ context forces ] " << name << "  ranks=" << cd.size()
@@ -944,13 +944,13 @@ TEST(ContextForces, EndToEndVsPython) {
 }
 
 TEST(ContextForces, FrozenFieldFiniteDifference) {
-    const abk::CommunicationDomain& cd = world();
+    const adm::CommunicationDomain& cd = world();
     for (const std::string name : {"si_gamma", "triclinic_multi_atom"}) {
         const ForcesCase problem = load_case(name);
         Resident resident(problem);
         ASSERT_TRUE(resident.valid()) << name;
         std::vector<double> total = resident.result_buffer(SENTINEL);
-        ASSERT_EQ(resident.execute(total), abk::ForcesStatus::OK) << name;
+        ASSERT_EQ(resident.execute(total), adm::ForcesStatus::OK) << name;
         const std::vector<double> coarse =
             finite_difference_force(problem, cd, problem.positions, FD_STEP_COARSE);
         const std::vector<double> tight =
@@ -992,19 +992,19 @@ TEST(ContextForces, ZeroHotPathAlloc) {
     Resident resident(problem);
     ASSERT_TRUE(resident.valid());
     std::vector<double> warm = resident.result_buffer(SENTINEL);
-    ASSERT_EQ(resident.execute(warm), abk::ForcesStatus::OK); // 预热（FFTW/MPI 惰性初始化）
+    ASSERT_EQ(resident.execute(warm), adm::ForcesStatus::OK); // 预热（FFTW/MPI 惰性初始化）
     const std::vector<double> clean = warm;
 
     std::size_t wrapper_allocations = 0;
     {
         AllocationProbe probe;
-        EXPECT_EQ(resident.execute(warm), abk::ForcesStatus::OK);
+        EXPECT_EQ(resident.execute(warm), adm::ForcesStatus::OK);
         wrapper_allocations = probe.count();
     }
     std::size_t free_allocations = 0;
     {
         AllocationProbe probe;
-        EXPECT_EQ(resident.execute_free_chain(warm), abk::ForcesStatus::OK);
+        EXPECT_EQ(resident.execute_free_chain(warm), adm::ForcesStatus::OK);
         free_allocations = probe.count();
     }
     if (world().rank() == 0) {
@@ -1016,7 +1016,7 @@ TEST(ContextForces, ZeroHotPathAlloc) {
 
     // 脏 scratch 复用：全填 POISON 后重算，结果与干净运行**逐位**一致。
     resident.poison_scratch();
-    ASSERT_EQ(resident.execute(warm), abk::ForcesStatus::OK);
+    ASSERT_EQ(resident.execute(warm), adm::ForcesStatus::OK);
     for (std::size_t index = 0; index < clean.size(); ++index) {
         EXPECT_EQ(warm[index], clean[index]) << "index " << index;
     }
@@ -1026,14 +1026,14 @@ TEST(ContextForces, ZeroHotPathAlloc) {
 // G4：staging 真被消费（取错物种/错 UPF 量/错 k/ρ 扰动）+ 覆盖写 + presence=0 空 core
 // =================================================================================
 TEST(ContextForces, StagingConsumption) {
-    const abk::CommunicationDomain& cd = world();
+    const adm::CommunicationDomain& cd = world();
     const ForcesCase problem = load_case("two_species_scatter");
     Resident resident(problem);
     ASSERT_TRUE(resident.valid());
-    abk::CpuCalculationContext& scope = resident.scope();
+    adm::CpuCalculationContext& scope = resident.scope();
 
     std::vector<double> baseline = resident.result_buffer(SENTINEL);
-    ASSERT_EQ(resident.execute(baseline), abk::ForcesStatus::OK);
+    ASSERT_EQ(resident.execute(baseline), adm::ForcesStatus::OK);
     EXPECT_LT(max_deviation(baseline, problem.force_total), GOLDEN_TOL);
     const double scale = largest_magnitude(problem.force_total);
 
@@ -1049,7 +1049,7 @@ TEST(ContextForces, StagingConsumption) {
                   scope.vloc_form_factor(0).begin());
         std::copy(saved0.begin(), saved0.end(), scope.vloc_form_factor(1).begin());
         std::vector<double> mutated = resident.result_buffer(SENTINEL);
-        ASSERT_EQ(resident.execute(mutated), abk::ForcesStatus::OK);
+        ASSERT_EQ(resident.execute(mutated), adm::ForcesStatus::OK);
         const double gap = deviation_after(mutated);
         if (cd.rank() == 0) {
             std::cout << "[ staging wrong species ] gap=" << gap << "  scale=" << scale
@@ -1064,7 +1064,7 @@ TEST(ContextForces, StagingConsumption) {
             value *= 0.5;
         }
         std::vector<double> mutated = resident.result_buffer(SENTINEL);
-        ASSERT_EQ(resident.execute(mutated), abk::ForcesStatus::OK);
+        ASSERT_EQ(resident.execute(mutated), adm::ForcesStatus::OK);
         const double gap = deviation_after(mutated);
         if (cd.rank() == 0) {
             std::cout << "[ staging scaled dij ] gap=" << gap << "  scale=" << scale << std::endl;
@@ -1076,7 +1076,7 @@ TEST(ContextForces, StagingConsumption) {
     {
         std::fill(scope.beta_radial(1).begin(), scope.beta_radial(1).end(), 0.0);
         std::vector<double> mutated = resident.result_buffer(SENTINEL);
-        ASSERT_EQ(resident.execute(mutated), abk::ForcesStatus::OK);
+        ASSERT_EQ(resident.execute(mutated), adm::ForcesStatus::OK);
         EXPECT_GT(deviation_after(mutated), MUTATION_RELATIVE_GAP * scale);
         resident.refill_staging();
     }
@@ -1086,7 +1086,7 @@ TEST(ContextForces, StagingConsumption) {
             value *= 1.5;
         }
         std::vector<double> mutated = resident.result_buffer(SENTINEL);
-        ASSERT_EQ(resident.execute(mutated), abk::ForcesStatus::OK);
+        ASSERT_EQ(resident.execute(mutated), adm::ForcesStatus::OK);
         const double gap = deviation_after(mutated);
         if (cd.rank() == 0) {
             std::cout << "[ staging perturbed rho ] gap=" << gap << "  scale=" << scale
@@ -1098,7 +1098,7 @@ TEST(ContextForces, StagingConsumption) {
     // ⑤ force_result 覆盖写：第二调用不残留调用前内容。
     {
         std::vector<double> mutated = resident.result_buffer(SENTINEL);
-        ASSERT_EQ(resident.execute(mutated), abk::ForcesStatus::OK);
+        ASSERT_EQ(resident.execute(mutated), adm::ForcesStatus::OK);
         for (const double value : mutated) {
             EXPECT_NE(value, SENTINEL);
         }
@@ -1113,11 +1113,11 @@ TEST(ContextForces, StagingConsumption) {
         Resident two_k(multiprojector);
         ASSERT_TRUE(two_k.valid());
         std::vector<double> reference = two_k.result_buffer(SENTINEL);
-        ASSERT_EQ(two_k.execute(reference), abk::ForcesStatus::OK);
+        ASSERT_EQ(two_k.execute(reference), adm::ForcesStatus::OK);
         std::span<Complex> wavefunction = two_k.scope().wfc(0);
         std::fill(wavefunction.begin(), wavefunction.end(), Complex(0.0, 0.0));
         std::vector<double> mutated = two_k.result_buffer(SENTINEL);
-        ASSERT_EQ(two_k.execute(mutated), abk::ForcesStatus::OK);
+        ASSERT_EQ(two_k.execute(mutated), adm::ForcesStatus::OK);
         const double reference_scale = largest_magnitude(reference);
         const double gap = max_deviation(mutated, reference);
         if (cd.rank() == 0) {
@@ -1132,7 +1132,7 @@ TEST(ContextForces, StagingConsumption) {
 // G5：prepare/setup 守卫（death test；MPI 活跃合法 skip 循 T3a/T3b 先例）
 // =================================================================================
 TEST(ContextForces, PrepareGuard) {
-    const abk::CommunicationDomain domain;
+    const adm::CommunicationDomain domain;
     if (domain.size() != 1) {
         GTEST_SKIP() << "prepare 守卫 death test 只在单进程钉（MPI 多进程 forked 子进程不稳定）";
     }
@@ -1152,29 +1152,29 @@ TEST(ContextForces, PrepareGuard) {
     // ① 未 setup 直接调包装。
     EXPECT_DEATH(
         {
-            abk::CpuCalculationContext scope;
+            adm::CpuCalculationContext scope;
             std::vector<double> force(6, 0.0);
-            abk::context_forces(scope, labels, angular_views, presence_values, occupation_views,
+            adm::context_forces(scope, labels, angular_views, presence_values, occupation_views,
                                 weights, -1.0, force);
         },
         "");
     // ② setup 后未 prepare_forces（eigensolve/kb 已备）。
     EXPECT_DEATH(
         {
-            abk::CpuCalculationContext scope;
+            adm::CpuCalculationContext scope;
             scope.init(1);
             scope.setup(lattice, 1.0, k_cart);
             scope.prepare_eigensolve(NBAND, 2);
             scope.prepare_kb(angular, 2);
             std::vector<double> force(6, 0.0);
-            abk::context_forces(scope, labels, angular_views, presence_values, occupation_views,
+            adm::context_forces(scope, labels, angular_views, presence_values, occupation_views,
                                 weights, -1.0, force);
         },
         "");
     // ③ prepare_forces 缺 eigensolve/kb 前置。
     EXPECT_DEATH(
         {
-            abk::CpuCalculationContext scope;
+            adm::CpuCalculationContext scope;
             scope.init(1);
             scope.setup(lattice, 1.0, k_cart);
             scope.prepare_forces(2, angular_views, mesh_sizes, presence, labels, 4.0);
@@ -1183,7 +1183,7 @@ TEST(ContextForces, PrepareGuard) {
     // ④ setup 重跑（k 变）令 forces_ready 失效 ⇒ 拒。
     EXPECT_DEATH(
         {
-            abk::CpuCalculationContext scope;
+            adm::CpuCalculationContext scope;
             scope.init(1);
             scope.setup(lattice, 1.0, k_cart);
             scope.prepare_eigensolve(NBAND, 2);
@@ -1195,35 +1195,35 @@ TEST(ContextForces, PrepareGuard) {
             other_k[2] = -0.23;
             scope.setup(lattice, 1.0, other_k);
             std::vector<double> force(6, 0.0);
-            abk::context_forces(scope, labels, angular_views, presence_values, occupation_views,
+            adm::context_forces(scope, labels, angular_views, presence_values, occupation_views,
                                 weights, -1.0, force);
         },
         "");
     // ⑤ occupations outer ≠ nk。
     EXPECT_DEATH(
         {
-            abk::CpuCalculationContext scope;
+            adm::CpuCalculationContext scope;
             scope.init(1);
             scope.setup(lattice, 1.0, k_cart);
             scope.prepare_eigensolve(NBAND, 2);
             scope.prepare_kb(angular, 2);
             scope.prepare_forces(2, angular_views, mesh_sizes, presence, labels, 4.0);
             std::vector<double> force(6, 0.0);
-            abk::context_forces(scope, labels, angular_views, presence_values,
+            adm::context_forces(scope, labels, angular_views, presence_values,
                                 std::span<const std::span<const double>>(), weights, -1.0, force);
         },
         "");
     // ⑥ force_result 尺寸错。
     EXPECT_DEATH(
         {
-            abk::CpuCalculationContext scope;
+            adm::CpuCalculationContext scope;
             scope.init(1);
             scope.setup(lattice, 1.0, k_cart);
             scope.prepare_eigensolve(NBAND, 2);
             scope.prepare_kb(angular, 2);
             scope.prepare_forces(2, angular_views, mesh_sizes, presence, labels, 4.0);
             std::vector<double> force(5, 0.0);
-            abk::context_forces(scope, labels, angular_views, presence_values, occupation_views,
+            adm::context_forces(scope, labels, angular_views, presence_values, occupation_views,
                                 weights, -1.0, force);
         },
         "");
@@ -1233,7 +1233,7 @@ TEST(ContextForces, PrepareGuard) {
 // G6：退化集合（空 occupations / 单袋 list-of-1 / 零本地行 rank）+ 覆盖写
 // =================================================================================
 TEST(ContextForces, ResidentForcesStep) {
-    const abk::CommunicationDomain& cd = world();
+    const adm::CommunicationDomain& cd = world();
 
     // ① 空 occupations（nb_occ=0）：KB 分项恒 0，其余照常。
     {
@@ -1242,12 +1242,12 @@ TEST(ContextForces, ResidentForcesStep) {
         ASSERT_TRUE(resident.valid());
         resident.clear_occupations();
         std::vector<double> force = resident.result_buffer(SENTINEL);
-        ASSERT_EQ(resident.execute(force), abk::ForcesStatus::OK);
+        ASSERT_EQ(resident.execute(force), adm::ForcesStatus::OK);
         const std::vector<double> expected =
             difference_of(problem.force_total, problem.force_nonlocal);
         EXPECT_LT(max_deviation(force, expected), GOLDEN_TOL);
         std::vector<double> free_chain = resident.result_buffer(SENTINEL);
-        ASSERT_EQ(resident.execute_free_chain(free_chain), abk::ForcesStatus::OK);
+        ASSERT_EQ(resident.execute_free_chain(free_chain), adm::ForcesStatus::OK);
         EXPECT_EQ(max_deviation(force, free_chain), 0.0);
     }
 
@@ -1259,7 +1259,7 @@ TEST(ContextForces, ResidentForcesStep) {
         EXPECT_TRUE(resident.species_labels().empty());
         EXPECT_EQ(resident.scope().forces_nspecies(), 1U);
         std::vector<double> force = resident.result_buffer(SENTINEL);
-        ASSERT_EQ(resident.execute(force), abk::ForcesStatus::OK);
+        ASSERT_EQ(resident.execute(force), adm::ForcesStatus::OK);
         EXPECT_LT(max_deviation(force, problem.force_total), GOLDEN_TOL);
     }
 
@@ -1268,27 +1268,27 @@ TEST(ContextForces, ResidentForcesStep) {
         const ForcesCase problem = load_case(name);
         Resident resident(problem);
         ASSERT_TRUE(resident.valid()) << name;
-        const abk::CpuCalculationContext& scope = resident.scope();
+        const adm::CpuCalculationContext& scope = resident.scope();
         std::size_t local_zero_density = scope.map_density().ngmax == 0 ? 1U : 0U;
         std::size_t global_zero_density = 0;
-        abk::allreduce(cd, &local_zero_density, &global_zero_density, 1);
+        adm::allreduce(cd, &local_zero_density, &global_zero_density, 1);
         std::size_t local_zero_wave = 0U;
         for (std::size_t ik = 0; ik < scope.nk(); ++ik) {
             local_zero_wave += scope.map_wave(ik).ngmax == 0 ? 1U : 0U;
         }
         std::size_t global_zero_wave = 0;
-        abk::allreduce(cd, &local_zero_wave, &global_zero_wave, 1);
+        adm::allreduce(cd, &local_zero_wave, &global_zero_wave, 1);
         if (cd.rank() == 0) {
             std::cout << "[ zero-row ranks ] " << name << "  density=" << global_zero_density << "/"
                       << cd.size() << "  wave_k=" << global_zero_wave << std::endl;
         }
         std::vector<double> force = resident.result_buffer(SENTINEL);
-        ASSERT_EQ(resident.execute(force), abk::ForcesStatus::OK) << name;
+        ASSERT_EQ(resident.execute(force), adm::ForcesStatus::OK) << name;
         EXPECT_LT(max_deviation(force, problem.force_total), GOLDEN_TOL) << name;
 
         // 覆盖写 + 重复调用稳定性（scratch/场被复用；第二次结果逐位一致）。
         std::vector<double> again = resident.result_buffer(SENTINEL);
-        ASSERT_EQ(resident.execute(again), abk::ForcesStatus::OK) << name;
+        ASSERT_EQ(resident.execute(again), adm::ForcesStatus::OK) << name;
         EXPECT_EQ(max_deviation(force, again), 0.0) << name;
     }
 }

@@ -1,4 +1,4 @@
-#include "abk/geometry/real_space_partition_scheme.h"
+#include "adm/geometry/real_space_partition_scheme.h"
 
 #include <algorithm>
 #include <array>
@@ -7,7 +7,7 @@
 #include <cstdint>
 #include <numbers>
 
-namespace abk {
+namespace adm {
 namespace {
 
 //: 网格点数受 int32 全局索引约束：npt - 1 <= INT32_MAX。
@@ -100,4 +100,4 @@ bool calc_padded_grid_shape(std::span<const double> lattice, double cutoff,
     return true;
 }
 
-} // namespace abk
+} // namespace adm

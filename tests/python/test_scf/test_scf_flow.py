@@ -6,7 +6,7 @@
 import numpy as np
 import pytest
 
-from abk.scf import calc_spherical_bessel
+from adm.scf import calc_spherical_bessel
 
 
 # --------------------------------------------------------------------------- SCF 流程

@@ -18,7 +18,7 @@ from si_fixtures import (
     SI_CELL_BOHR,
     make_session,
 )
-from abk.session import Session
+from adm.session import Session
 
 
 def test_backend_defaults_are_threads() -> None:

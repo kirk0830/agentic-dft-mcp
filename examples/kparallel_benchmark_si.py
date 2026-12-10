@@ -20,7 +20,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf import run_scf  # noqa: E402  (须在 sys.path 修正后导入；纯示例脚本)
+from adm.scf import run_scf  # noqa: E402  (须在 sys.path 修正后导入；纯示例脚本)
 
 PP_PATH = REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"
 LATTICE_ANGSTROM = 5.43
@@ -28,7 +28,7 @@ CUTOFF_HARTREE = 8.0
 
 
 def si_input(kmesh):
-    """Si 金刚石原胞输入（几何用 Å，契约见 abk.scf.input）。"""
+    """Si 金刚石原胞输入（几何用 Å，契约见 adm.scf.input）。"""
     half = LATTICE_ANGSTROM / 2.0
     return {
         "cell": [[0.0, half, half], [half, 0.0, half], [half, half, 0.0]],

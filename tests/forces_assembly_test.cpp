@@ -19,17 +19,17 @@
 #include <utility>
 #include <vector>
 
-#include "abk/core/buffer.h"
-#include "abk/fft/fft_kernel.h"
-#include "abk/parallel/comm_ops.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/parallel/fft_grid_rank_partition.h"
-#include "abk/pw/planewave_parallel_mapping.h"
-#include "abk/scf/ewald.h"
-#include "abk/scf/forces.h"
-#include "abk/scf/kb.h"
+#include "adm/core/buffer.h"
+#include "adm/fft/fft_kernel.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/parallel/fft_grid_rank_partition.h"
+#include "adm/pw/planewave_parallel_mapping.h"
+#include "adm/scf/ewald.h"
+#include "adm/scf/forces.h"
+#include "adm/scf/kb.h"
 
-// C++ 总 Hellmann-Feynman 力装配（wave-3/16a-5）：镜像 Python `abk.scf.forces.calc_forces`，
+// C++ 总 Hellmann-Feynman 力装配（wave-3/16a-5）：镜像 Python `adm.scf.forces.calc_forces`，
 // Heavy（内部两次正向 FFT）。硬门：
 //  1. 与 Python 参考（**完整 FFT 网格**、同一装配序 local→KB→Ewald→nlcc；
 //     tools/gen_forces_assembly_golden.py 直接调用未修改的 Python `calc_forces`）对照：Si /
@@ -71,12 +71,12 @@ constexpr double FD_COARSE_TOL = 1e-2;
 constexpr double DIRTY_SCRATCH_VALUE = 1.0e300;
 constexpr double SENTINEL = -12345.5;
 
-#ifndef ABK_TEST_DATA_DIR
-#define ABK_TEST_DATA_DIR "tests/data"
+#ifndef ADM_TEST_DATA_DIR
+#define ADM_TEST_DATA_DIR "tests/data"
 #endif
 
-const abk::CommunicationDomain& world() {
-    static const abk::CommunicationDomain DOMAIN;
+const adm::CommunicationDomain& world() {
+    static const adm::CommunicationDomain DOMAIN;
     return DOMAIN;
 }
 
@@ -247,7 +247,7 @@ std::vector<std::int64_t> read_integers(std::istringstream& stream) {
 }
 
 ForcesCase load_case(const std::string& name) {
-    const std::string path = std::string(ABK_TEST_DATA_DIR) + "/forces_assembly/" + name + ".txt";
+    const std::string path = std::string(ADM_TEST_DATA_DIR) + "/forces_assembly/" + name + ".txt";
     std::ifstream stream(path);
     EXPECT_TRUE(stream.good()) << "missing golden " << path;
     ForcesCase parsed;
@@ -487,9 +487,9 @@ struct Options {
 //: 调用方 setup：布局 + 划分 + T003 map + FFT plan/工作缓冲 + 全部 scratch + 重排输入。
 class Assembly {
 public:
-    Assembly(const ForcesCase& problem, const abk::CommunicationDomain& cd, const Options& options)
+    Assembly(const ForcesCase& problem, const adm::CommunicationDomain& cd, const Options& options)
         : problem_(problem), cd_(cd), options_(options), layout_(make_layout(problem)),
-          partition_(abk::build_fft_partition_balanced(layout_.stick_len, layout_.ngrid_z,
+          partition_(adm::build_fft_partition_balanced(layout_.stick_len, layout_.ngrid_z,
                                                        static_cast<std::size_t>(cd.size()),
                                                        static_cast<std::size_t>(cd.rank()))),
           reciprocal_(reciprocal_of(problem.cell)), work_(layout_, partition_) {
@@ -502,11 +502,11 @@ public:
         build_scratch();
     }
 
-    abk::ForcesStatus execute() {
+    adm::ForcesStatus execute() {
         const std::size_t natom3 = problem_.natom * 3;
         const std::size_t delivered =
             natom3 - static_cast<std::size_t>(options_.force_result_shortfall);
-        return abk::calc_forces(
+        return adm::calc_forces(
             cd_, partition_, map_, layout_.ngrid_x, layout_.ngrid_y, layout_.ngrid_z,
             layout_.stick_columns, std::span<const double, 9>(reciprocal_.data(), 9),
             std::span<const double>(problem_.cell.data(), 9),
@@ -553,7 +553,7 @@ public:
             for (std::size_t index = 0; index < slab.size(); ++index) {
                 grid_scratch_[index] = Complex(slab[index], 0.0);
             }
-            abk::fft_grid_to_g(cd_, partition_, map_, layout_.ngrid_x, layout_.ngrid_y,
+            adm::fft_grid_to_g(cd_, partition_, map_, layout_.ngrid_x, layout_.ngrid_y,
                                layout_.ngrid_z, layout_.stick_columns,
                                std::span<const Complex>(grid_scratch_.data(), slab_count), field_g_,
                                work_.slab_work, work_.stick_work, work_.send_buf, work_.recv_buf,
@@ -585,10 +585,10 @@ public:
     std::vector<Complex>& field_g() {
         return field_g_;
     }
-    const abk::PlanewaveParallelMapping& mapping() const {
+    const adm::PlanewaveParallelMapping& mapping() const {
         return map_;
     }
-    const abk::FftGridRankPartition& partition() const {
+    const adm::FftGridRankPartition& partition() const {
         return partition_;
     }
     const std::vector<std::int32_t>& layout_columns() const {
@@ -630,28 +630,28 @@ public:
 
 private:
     struct Workspace {
-        Workspace(const Layout& layout, const abk::FftGridRankPartition& part)
+        Workspace(const Layout& layout, const adm::FftGridRankPartition& part)
             : slab_work(part.nplane_local * layout.ngrid_x * layout.ngrid_y),
               stick_work(part.ns_local * layout.ngrid_z),
-              send_buf(abk::fft_transpose_scratch_count(part, layout.ngrid_z)),
-              recv_buf(abk::fft_transpose_scratch_count(part, layout.ngrid_z)),
-              plans(abk::FFT_PLAN_COUNT) {
-            abk::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, part.nplane_local,
+              send_buf(adm::fft_transpose_scratch_count(part, layout.ngrid_z)),
+              recv_buf(adm::fft_transpose_scratch_count(part, layout.ngrid_z)),
+              plans(adm::FFT_PLAN_COUNT) {
+            adm::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, part.nplane_local,
                                 part.ns_local, slab_work, stick_work, plans);
         }
         ~Workspace() {
-            abk::destroy_fft_plans(plans);
+            adm::destroy_fft_plans(plans);
         }
         Workspace(const Workspace&) = delete;
         Workspace& operator=(const Workspace&) = delete;
         Workspace(Workspace&&) = delete;
         Workspace& operator=(Workspace&&) = delete;
 
-        abk::Buffer<Complex> slab_work;
-        abk::Buffer<Complex> stick_work;
-        abk::Buffer<Complex> send_buf;
-        abk::Buffer<Complex> recv_buf;
-        abk::Buffer<fftw_plan> plans;
+        adm::Buffer<Complex> slab_work;
+        adm::Buffer<Complex> stick_work;
+        adm::Buffer<Complex> send_buf;
+        adm::Buffer<Complex> recv_buf;
+        adm::Buffer<fftw_plan> plans;
     };
 
     void build_standard_inputs() {
@@ -968,7 +968,7 @@ private:
                     : static_cast<std::size_t>(std::count(species_.begin(), species_.end(),
                                                           static_cast<std::int32_t>(index)));
             rank =
-                std::max(rank, abk::kb_column_rank(std::span<const int>(angular_[index]), count));
+                std::max(rank, adm::kb_column_rank(std::span<const int>(angular_[index]), count));
         }
         return rank;
     }
@@ -987,7 +987,7 @@ private:
             problem_.natom * 3 + static_cast<std::size_t>(options_.force_buffer_padding), SENTINEL);
 
         const std::size_t ewald_capacity = std::max<std::size_t>(
-            abk::ewald_g_capacity(std::span<const double>(problem_.cell.data(), 9),
+            adm::ewald_g_capacity(std::span<const double>(problem_.cell.data(), 9),
                                   problem_.cutoff_rho_hartree),
             1);
         ewald_g_cart_.assign(3 * ewald_capacity, 0.0);
@@ -1022,13 +1022,13 @@ private:
     }
 
     const ForcesCase& problem_;
-    const abk::CommunicationDomain& cd_;
+    const adm::CommunicationDomain& cd_;
     Options options_;
     Layout layout_;
-    abk::FftGridRankPartition partition_;
+    adm::FftGridRankPartition partition_;
     std::array<double, 9> reciprocal_;
     Workspace work_;
-    abk::PlanewaveParallelMapping map_;
+    adm::PlanewaveParallelMapping map_;
     std::size_t active_rows_ = 0;
     std::size_t field_rows_ = 0;
     double volume_ = 0.0;
@@ -1092,10 +1092,10 @@ private:
     std::vector<Complex> kb_gradient_;
 };
 
-std::vector<double> execute_case(const ForcesCase& problem, const abk::CommunicationDomain& cd,
+std::vector<double> execute_case(const ForcesCase& problem, const adm::CommunicationDomain& cd,
                                  const Options& options) {
     Assembly assembly(problem, cd, options);
-    EXPECT_EQ(assembly.execute(), abk::ForcesStatus::OK);
+    EXPECT_EQ(assembly.execute(), adm::ForcesStatus::OK);
     return assembly.force_result();
 }
 
@@ -1126,7 +1126,7 @@ double form_factor_energy(const ForcesCase& problem, std::size_t kappa,
     return problem.volume * sum;
 }
 
-double frozen_energy(const ForcesCase& problem, const abk::CommunicationDomain& cd,
+double frozen_energy(const ForcesCase& problem, const adm::CommunicationDomain& cd,
                      std::span<const double> positions) {
     double energy = 0.0;
     const std::span<const Complex> density(problem.density_g);
@@ -1154,7 +1154,7 @@ double frozen_energy(const ForcesCase& problem, const abk::CommunicationDomain& 
                 }
             }
         }
-        const std::size_t rank = abk::kb_column_rank(std::span<const int>(block.angular), atoms);
+        const std::size_t rank = adm::kb_column_rank(std::span<const int>(block.angular), atoms);
         if (rank == 0) {
             continue;
         }
@@ -1174,7 +1174,7 @@ double frozen_energy(const ForcesCase& problem, const abk::CommunicationDomain& 
         for (const KBlock& kblock : problem.kpoints) {
             const std::size_t ng_k = kblock.gk.size() / 3;
             const std::size_t nband = kblock.occupations.size();
-            abk::calc_kb_factorization(
+            adm::calc_kb_factorization(
                 std::span<const double>(block.beta_radial.data(), block.beta_radial.size()),
                 std::span<const int>(block.angular.data(), block.angular.size()),
                 std::span<const double>(block.dij.data(), block.dij.size()),
@@ -1214,22 +1214,22 @@ double frozen_energy(const ForcesCase& problem, const abk::CommunicationDomain& 
     // Ewald：同一 cell / 电荷 / cutoff（α 与力侧同一自动规则）。
     const std::span<const double> cell(problem.cell.data(), 9);
     const std::size_t g_capacity =
-        std::max<std::size_t>(abk::ewald_g_capacity(cell, problem.cutoff_rho_hartree), 1);
+        std::max<std::size_t>(adm::ewald_g_capacity(cell, problem.cutoff_rho_hartree), 1);
     double charge_total = 0.0;
     for (const double charge : problem.charges) {
         charge_total += charge;
     }
     const double g_max = std::sqrt(2.0 * problem.cutoff_rho_hartree);
     double alpha = -1.0;
-    EXPECT_EQ(abk::select_ewald_alpha(charge_total, g_max, alpha), abk::EwaldStatus::OK);
+    EXPECT_EQ(adm::select_ewald_alpha(charge_total, g_max, alpha), adm::EwaldStatus::OK);
     const std::size_t pair_capacity =
-        std::max<std::size_t>(abk::ewald_pair_capacity(cell, alpha, problem.natom), 1);
+        std::max<std::size_t>(adm::ewald_pair_capacity(cell, alpha, problem.natom), 1);
     std::vector<double> ewald_cart(3 * g_capacity), ewald_squared(g_capacity);
     std::vector<Complex> ewald_structure(g_capacity);
     std::vector<double> pair_vectors(3 * pair_capacity), pair_distances(pair_capacity);
     std::vector<double> pair_products(pair_capacity);
     double ewald_energy = 0.0;
-    EXPECT_EQ(abk::calc_ewald_energy(
+    EXPECT_EQ(adm::calc_ewald_energy(
                   cd, cell, positions, problem.charges, problem.cutoff_rho_hartree, alpha,
                   std::span<double>(ewald_cart.data(), ewald_cart.size()),
                   std::span<double>(ewald_squared.data(), ewald_squared.size()),
@@ -1237,12 +1237,12 @@ double frozen_energy(const ForcesCase& problem, const abk::CommunicationDomain& 
                   std::span<double>(pair_vectors.data(), pair_vectors.size()),
                   std::span<double>(pair_distances.data(), pair_distances.size()),
                   std::span<double>(pair_products.data(), pair_products.size()), ewald_energy),
-              abk::EwaldStatus::OK);
+              adm::EwaldStatus::OK);
     return energy + ewald_energy;
 }
 
 std::vector<double> finite_difference_force(const ForcesCase& problem,
-                                            const abk::CommunicationDomain& cd,
+                                            const adm::CommunicationDomain& cd,
                                             std::span<const double> positions, double step) {
     std::vector<double> force(problem.natom * 3, 0.0);
     std::vector<double> plus(positions.begin(), positions.end());
@@ -1300,11 +1300,11 @@ const std::vector<std::string>& case_names() {
 // 1. golden 总力（P=1/2/4）
 // =================================================================================
 TEST(ForcesAssembly, GoldenTotalForce) {
-    const abk::CommunicationDomain& cd = world();
+    const adm::CommunicationDomain& cd = world();
     for (const std::string& name : case_names()) {
         const ForcesCase problem = load_case(name);
         Assembly assembly(problem, cd, Options{});
-        ASSERT_EQ(assembly.execute(), abk::ForcesStatus::OK) << name;
+        ASSERT_EQ(assembly.execute(), adm::ForcesStatus::OK) << name;
         const std::vector<double> total = assembly.force_result();
         const double deviation = max_deviation(total, problem.force_total);
         if (cd.rank() == 0) {
@@ -1320,11 +1320,11 @@ TEST(ForcesAssembly, GoldenTotalForce) {
 // 2. 分项分解：全量 − 缺项 == 该分项的 Python 值
 // =================================================================================
 TEST(ForcesAssembly, GoldenComponentDecomposition) {
-    const abk::CommunicationDomain& cd = world();
+    const adm::CommunicationDomain& cd = world();
     for (const std::string& name : case_names()) {
         const ForcesCase problem = load_case(name);
         Assembly full(problem, cd, Options{});
-        ASSERT_EQ(full.execute(), abk::ForcesStatus::OK) << name;
+        ASSERT_EQ(full.execute(), adm::ForcesStatus::OK) << name;
         const std::vector<double> total = full.force_result();
 
         Options no_local;
@@ -1364,11 +1364,11 @@ TEST(ForcesAssembly, GoldenComponentDecomposition) {
 // 3. 冻结场 FD 北极星（纯 h² ratio ≈ 4）
 // =================================================================================
 TEST(ForcesAssembly, FrozenFieldFiniteDifference) {
-    const abk::CommunicationDomain& cd = world();
+    const adm::CommunicationDomain& cd = world();
     for (const std::string name : {"si_gamma", "triclinic_multi_atom"}) {
         const ForcesCase problem = load_case(name);
         Assembly assembly(problem, cd, Options{});
-        ASSERT_EQ(assembly.execute(), abk::ForcesStatus::OK) << name;
+        ASSERT_EQ(assembly.execute(), adm::ForcesStatus::OK) << name;
         const std::vector<double> total = assembly.force_result();
         const std::vector<double> coarse =
             finite_difference_force(problem, cd, problem.positions, FD_STEP_COARSE);
@@ -1391,12 +1391,12 @@ TEST(ForcesAssembly, FrozenFieldFiniteDifference) {
 // 4. 抗变异指纹（相对 1e-3×scale）
 // =================================================================================
 TEST(ForcesAssembly, SignedCenteredTriplesRequired) {
-    const abk::CommunicationDomain& cd = world();
+    const adm::CommunicationDomain& cd = world();
     const ForcesCase problem = load_case("si_gamma");
     Options options;
     options.unsigned_triples = true;
     Assembly assembly(problem, cd, options);
-    ASSERT_EQ(assembly.execute(), abk::ForcesStatus::OK);
+    ASSERT_EQ(assembly.execute(), adm::ForcesStatus::OK);
     const double deviation = max_deviation(assembly.force_result(), problem.force_total);
     const double scale = largest_magnitude(problem.force_total);
     if (cd.rank() == 0) {
@@ -1409,7 +1409,7 @@ TEST(ForcesAssembly, SignedCenteredTriplesRequired) {
 TEST(ForcesAssembly, PositiveNyquistConventionDetected) {
     // 偶数网格：n/2 必须取负（numpy fftfreq）。Nyquist 行的力对该行符号不保证可辨，
     // 故用**产品实际产出的 g_cart** 逐行对照 golden（正约定在 Nyquist 行差 2|G|）。
-    const abk::CommunicationDomain& cd = world();
+    const adm::CommunicationDomain& cd = world();
     const ForcesCase problem = load_case("even_nyquist");
     const auto gauge_gap = [&problem](const Assembly& assembly) {
         const std::vector<std::size_t> rows = assembly.golden_row_of_local();
@@ -1423,13 +1423,13 @@ TEST(ForcesAssembly, PositiveNyquistConventionDetected) {
         return gap;
     };
     Assembly correct(problem, cd, Options{});
-    ASSERT_EQ(correct.execute(), abk::ForcesStatus::OK);
+    ASSERT_EQ(correct.execute(), adm::ForcesStatus::OK);
     EXPECT_LT(gauge_gap(correct), 1e-13);
 
     Options options;
     options.positive_nyquist = true;
     Assembly mutated(problem, cd, options);
-    ASSERT_EQ(mutated.execute(), abk::ForcesStatus::OK);
+    ASSERT_EQ(mutated.execute(), adm::ForcesStatus::OK);
     const double deviation = gauge_gap(mutated);
     const double scale = largest_magnitude(problem.g_cart);
     if (cd.rank() == 0) {
@@ -1441,7 +1441,7 @@ TEST(ForcesAssembly, PositiveNyquistConventionDetected) {
 
 TEST(ForcesAssembly, FullMeshRowsRequiredNotSphereTruncation) {
     // 反例只在 P=1 合法：球内行可能整根棒缺失，P>1 会出现 map.nk=0 且 ng_local>0 的非法组合。
-    const abk::CommunicationDomain& cd = world();
+    const adm::CommunicationDomain& cd = world();
     if (cd.size() != 1) {
         GTEST_SKIP() << "sphere-truncated negative control only valid at P=1";
     }
@@ -1449,7 +1449,7 @@ TEST(ForcesAssembly, FullMeshRowsRequiredNotSphereTruncation) {
     Options options;
     options.sphere_rows_only = true;
     Assembly assembly(problem, cd, options);
-    ASSERT_EQ(assembly.execute(), abk::ForcesStatus::OK);
+    ASSERT_EQ(assembly.execute(), adm::ForcesStatus::OK);
     const double deviation = max_deviation(assembly.force_result(), problem.force_total);
     const double scale = largest_magnitude(problem.force_total);
     if (cd.rank() == 0) {
@@ -1460,12 +1460,12 @@ TEST(ForcesAssembly, FullMeshRowsRequiredNotSphereTruncation) {
 }
 
 TEST(ForcesAssembly, SpeciesMaskCrossTalkFingerprint) {
-    const abk::CommunicationDomain& cd = world();
+    const adm::CommunicationDomain& cd = world();
     const ForcesCase problem = load_case("two_species_scatter");
     Options options;
     options.species_override.assign(problem.natom, 0);
     Assembly assembly(problem, cd, options);
-    ASSERT_EQ(assembly.execute(), abk::ForcesStatus::OK);
+    ASSERT_EQ(assembly.execute(), adm::ForcesStatus::OK);
     const double deviation = max_deviation(assembly.force_result(), problem.force_total);
     const double scale = largest_magnitude(problem.force_total);
     if (cd.rank() == 0) {
@@ -1476,10 +1476,10 @@ TEST(ForcesAssembly, SpeciesMaskCrossTalkFingerprint) {
 }
 
 TEST(ForcesAssembly, EwaldForceCalledOncePerAtom) {
-    const abk::CommunicationDomain& cd = world();
+    const adm::CommunicationDomain& cd = world();
     const ForcesCase problem = load_case("two_species_scatter");
     Assembly assembly(problem, cd, Options{});
-    ASSERT_EQ(assembly.execute(), abk::ForcesStatus::OK);
+    ASSERT_EQ(assembly.execute(), adm::ForcesStatus::OK);
     const std::vector<double> total = assembly.force_result();
     Options no_ewald;
     no_ewald.zero_charges = true;
@@ -1502,7 +1502,7 @@ TEST(ForcesAssembly, EwaldForceCalledOncePerAtom) {
 }
 
 TEST(ForcesAssembly, SingleSpeciesListOfOneAppliesToAllAtoms) {
-    const abk::CommunicationDomain& cd = world();
+    const adm::CommunicationDomain& cd = world();
     const ForcesCase problem = load_case("two_species_scatter");
     // 形态 A：vloc outer 长度 1 ⇒ 一个覆盖全原子的组（不是 "species 0"）。
     Options single;
@@ -1532,7 +1532,7 @@ TEST(ForcesAssembly, SingleSpeciesListOfOneAppliesToAllAtoms) {
 TEST(ForcesAssembly, FullMeshLayoutAndFieldScratch) {
     // 全网格划分：Σ ng0 = npt（不按 rank 复制），每 rank ng0 = ns_local·nz（或 0）；
     // 场 scratch 尾部哨兵证明只写 [nk][ngmax] 行；转置 scratch 公式自洽。
-    const abk::CommunicationDomain& cd = world();
+    const adm::CommunicationDomain& cd = world();
     for (const std::string name : {"si_gamma", "even_nyquist", "narrow_zero_row"}) {
         const ForcesCase problem = load_case(name);
         Options options;
@@ -1563,15 +1563,15 @@ TEST(ForcesAssembly, FullMeshLayoutAndFieldScratch) {
         }
         const std::size_t local_rows = assembly.active_rows();
         std::size_t global_rows = 0;
-        abk::allreduce(cd, &local_rows, &global_rows, 1);
+        adm::allreduce(cd, &local_rows, &global_rows, 1);
         EXPECT_EQ(global_rows, problem.ng()) << name;
         EXPECT_EQ(std::max(assembly.partition().ns_total * assembly.partition().nplane_local,
                            assembly.partition().ns_local * problem.ngrid_z),
-                  abk::fft_transpose_scratch_count(assembly.partition(), problem.ngrid_z))
+                  adm::fft_transpose_scratch_count(assembly.partition(), problem.ngrid_z))
             << name;
-        ASSERT_EQ(assembly.execute(), abk::ForcesStatus::OK) << name;
-        ASSERT_EQ(with_padding.execute(), abk::ForcesStatus::OK) << name;
-        ASSERT_EQ(trimmed.execute(), abk::ForcesStatus::OK) << name;
+        ASSERT_EQ(assembly.execute(), adm::ForcesStatus::OK) << name;
+        ASSERT_EQ(with_padding.execute(), adm::ForcesStatus::OK) << name;
+        ASSERT_EQ(trimmed.execute(), adm::ForcesStatus::OK) << name;
         EXPECT_LT(max_deviation(assembly.force_result(), problem.force_total), GOLDEN_TOL) << name;
         // padding 行（含非法三元组/棒位置哨兵）不参与任何分项：与删掉同批行的对照逐位一致。
         EXPECT_EQ(max_deviation(with_padding.force_result(), trimmed.force_result()), 0.0) << name;
@@ -1594,22 +1594,22 @@ TEST(ForcesAssembly, FullMeshLayoutAndFieldScratch) {
 
 TEST(ForcesAssembly, ZeroLocalRowRanksEnterCollectives) {
     // nx·ny < nrank ≤ nz：零本地 G 行 rank 仍须按同一顺序进入 NLCC 的 allreduce（否则死锁）。
-    const abk::CommunicationDomain& cd = world();
+    const adm::CommunicationDomain& cd = world();
     const ForcesCase problem = load_case("narrow_zero_row");
     Assembly assembly(problem, cd, Options{});
     const std::size_t local_zero = assembly.active_rows() == 0 ? 1U : 0U;
     std::size_t zero_ranks = 0;
-    abk::allreduce(cd, &local_zero, &zero_ranks, 1);
+    adm::allreduce(cd, &local_zero, &zero_ranks, 1);
     const std::size_t owners =
         std::min<std::size_t>(assembly.partition().ns_total, static_cast<std::size_t>(cd.size()));
     EXPECT_EQ(zero_ranks, static_cast<std::size_t>(cd.size()) - owners);
-    ASSERT_EQ(assembly.execute(), abk::ForcesStatus::OK);
+    ASSERT_EQ(assembly.execute(), adm::ForcesStatus::OK);
     EXPECT_LT(max_deviation(assembly.force_result(), problem.force_total), GOLDEN_TOL);
 }
 
 TEST(ForcesAssembly, KbSphereRowsPartitionedWithoutDuplication) {
     // KB 核全归约 overlap/gradient：逐 k 的 G 行必须跨 rank 无重复无遗漏，否则各 ×P、力 ×P²。
-    const abk::CommunicationDomain& cd = world();
+    const adm::CommunicationDomain& cd = world();
     const std::size_t size = static_cast<std::size_t>(cd.size());
     for (const std::string& name : case_names()) {
         const ForcesCase problem = load_case(name);
@@ -1625,8 +1625,8 @@ TEST(ForcesAssembly, KbSphereRowsPartitionedWithoutDuplication) {
             EXPECT_EQ(assembly.kb_local_vectors(ik).size(), 3 * count) << name;
             EXPECT_EQ(assembly.kb_local_wfc(ik).size(), nband * count) << name;
             EXPECT_LE(start + count, ng) << name;
-            abk::allgather(cd, &start, 1, gathered_start.data());
-            abk::allgather(cd, &count, 1, gathered_count.data());
+            adm::allgather(cd, &start, 1, gathered_start.data());
+            adm::allgather(cd, &count, 1, gathered_count.data());
             std::size_t covered = 0;
             for (std::size_t rank = 0; rank < size; ++rank) {
                 EXPECT_EQ(gathered_start[rank], slice_start(ng, rank, size)) << name;
@@ -1651,14 +1651,14 @@ TEST(ForcesAssembly, KbSphereRowsPartitionedWithoutDuplication) {
                 }
             }
         }
-        ASSERT_EQ(assembly.execute(), abk::ForcesStatus::OK) << name;
+        ASSERT_EQ(assembly.execute(), adm::ForcesStatus::OK) << name;
         EXPECT_LT(max_deviation(assembly.force_result(), problem.force_total), GOLDEN_TOL) << name;
     }
 }
 
 TEST(ForcesAssembly, ZeroLocalKbRowRanksEnterCollectives) {
     // 零本地 KB G 行 rank 仍须进同一批 allreduce（少进即挂死，跳过即漏项）。
-    const abk::CommunicationDomain& cd = world();
+    const adm::CommunicationDomain& cd = world();
     for (const std::string name : {"si_gamma", "h_multiprojector", "narrow_zero_row"}) {
         const ForcesCase problem = load_case(name);
         Options options;
@@ -1671,7 +1671,7 @@ TEST(ForcesAssembly, ZeroLocalKbRowRanksEnterCollectives) {
             }
         }
         std::size_t global_holders = 0;
-        abk::allreduce(cd, &holders, &global_holders, 1);
+        adm::allreduce(cd, &holders, &global_holders, 1);
         EXPECT_EQ(global_holders, 1U) << name;
         if (cd.rank() != 0) {
             for (std::size_t ik = 0; ik < assembly.kb_slice_count().size(); ++ik) {
@@ -1679,14 +1679,14 @@ TEST(ForcesAssembly, ZeroLocalKbRowRanksEnterCollectives) {
                 EXPECT_TRUE(assembly.kb_local_vectors(ik).empty()) << name;
             }
         }
-        ASSERT_EQ(assembly.execute(), abk::ForcesStatus::OK) << name;
+        ASSERT_EQ(assembly.execute(), adm::ForcesStatus::OK) << name;
         EXPECT_LT(max_deviation(assembly.force_result(), problem.force_total), GOLDEN_TOL) << name;
     }
 }
 
 TEST(ForcesAssembly, ReplicatedKbSphereRowsDetected) {
     // 负面对照：整球复制到每 rank（本卡修复前的夹具）必须被覆盖门与力门同时抓住。
-    const abk::CommunicationDomain& cd = world();
+    const adm::CommunicationDomain& cd = world();
     if (cd.size() == 1) {
         GTEST_SKIP() << "duplication is invisible at P=1";
     }
@@ -1697,9 +1697,9 @@ TEST(ForcesAssembly, ReplicatedKbSphereRowsDetected) {
     ASSERT_EQ(assembly.kb_slice_count().size(), 1U);
     std::size_t local = assembly.kb_slice_count()[0];
     std::size_t covered = 0;
-    abk::allreduce(cd, &local, &covered, 1);
+    adm::allreduce(cd, &local, &covered, 1);
     EXPECT_EQ(covered, static_cast<std::size_t>(cd.size()) * (problem.kpoints[0].gk.size() / 3));
-    ASSERT_EQ(assembly.execute(), abk::ForcesStatus::OK);
+    ASSERT_EQ(assembly.execute(), adm::ForcesStatus::OK);
     const double deviation = max_deviation(assembly.force_result(), problem.force_total);
     const double scale = largest_magnitude(problem.force_total);
     if (cd.rank() == 0) {
@@ -1722,15 +1722,15 @@ TEST(ForcesAssembly, MultiProjectorRankAndNlccSentinel) {
     EXPECT_EQ(block.angular.size(), 3U);
     EXPECT_EQ(s_channels, 2U);
     // l = [0, 0, 1] ⇒ 每原子 (2·1 + 1·3) = 5 列（同 l 多投影子是 NCPP 常态）。
-    EXPECT_EQ(abk::kb_column_rank(std::span<const int>(block.angular), problem.natom),
+    EXPECT_EQ(adm::kb_column_rank(std::span<const int>(block.angular), problem.natom),
               5 * problem.natom);
     // 无 NLCC 的物种：golden core 为空，presence 记为 0（整袋无芯 ⇒ 跳过 NLCC 与 vxc FFT），
     // 而 total 仍与 Python 一致。
     EXPECT_TRUE(block.core.empty());
     EXPECT_EQ(largest_magnitude(problem.force_nlcc), 0.0);
-    const abk::CommunicationDomain& cd = world();
+    const adm::CommunicationDomain& cd = world();
     Assembly assembly(problem, cd, Options{});
-    ASSERT_EQ(assembly.execute(), abk::ForcesStatus::OK);
+    ASSERT_EQ(assembly.execute(), adm::ForcesStatus::OK);
     EXPECT_LT(max_deviation(assembly.force_result(), problem.force_total), GOLDEN_TOL);
 }
 
@@ -1738,13 +1738,13 @@ TEST(ForcesAssembly, MultiProjectorRankAndNlccSentinel) {
 // 6. 守卫 / 退化
 // =================================================================================
 TEST(ForcesAssembly, ContractGuards) {
-    const abk::CommunicationDomain& cd = world();
+    const adm::CommunicationDomain& cd = world();
     // 逐物种 list（nspecies = 2）但空 species_index ⇒ MISSING_SPECIES_INDEX。
     {
         ForcesCase stripped = load_case("two_species_scatter");
         stripped.species_index.clear();
         Assembly assembly(stripped, cd, Options{});
-        EXPECT_EQ(assembly.execute(), abk::ForcesStatus::MISSING_SPECIES_INDEX);
+        EXPECT_EQ(assembly.execute(), adm::ForcesStatus::MISSING_SPECIES_INDEX);
     }
     // 有 core 却给空 vxc slab ⇒ MISSING_VXC（不静默丢 NLCC 分项）。
     {
@@ -1752,7 +1752,7 @@ TEST(ForcesAssembly, ContractGuards) {
         Options options;
         options.empty_vxc_slab = true;
         Assembly assembly(problem, cd, options);
-        EXPECT_EQ(assembly.execute(), abk::ForcesStatus::MISSING_VXC);
+        EXPECT_EQ(assembly.execute(), adm::ForcesStatus::MISSING_VXC);
     }
     // 输出 buffer 长度错 ⇒ BAD_SHAPE。
     {
@@ -1760,7 +1760,7 @@ TEST(ForcesAssembly, ContractGuards) {
         Options options;
         options.force_result_shortfall = 1;
         Assembly assembly(problem, cd, options);
-        EXPECT_EQ(assembly.execute(), abk::ForcesStatus::BAD_SHAPE);
+        EXPECT_EQ(assembly.execute(), adm::ForcesStatus::BAD_SHAPE);
     }
     // 非正体积 ⇒ BAD_VALUE。
     {
@@ -1768,7 +1768,7 @@ TEST(ForcesAssembly, ContractGuards) {
         Options options;
         options.volume_scale = 0.0;
         Assembly assembly(problem, cd, options);
-        EXPECT_EQ(assembly.execute(), abk::ForcesStatus::BAD_VALUE);
+        EXPECT_EQ(assembly.execute(), adm::ForcesStatus::BAD_VALUE);
     }
     // 空 k 列表：KB 分项为 0，其余照常（合法退化、不崩、有限）。
     {
@@ -1776,7 +1776,7 @@ TEST(ForcesAssembly, ContractGuards) {
         Options options;
         options.no_kpoints = true;
         Assembly assembly(problem, cd, options);
-        ASSERT_EQ(assembly.execute(), abk::ForcesStatus::OK);
+        ASSERT_EQ(assembly.execute(), adm::ForcesStatus::OK);
         const std::vector<double> force = assembly.force_result();
         const std::vector<double> expected =
             difference_of(problem.force_total, problem.force_nonlocal);
@@ -1791,22 +1791,22 @@ TEST(ForcesAssembly, ContractGuards) {
 // 7. 装配层无新增分配 + scratch 脏值复用逐位一致 + 输出尾部哨兵
 // =================================================================================
 TEST(ForcesAssembly, NoAddedAllocationAndScratchReuse) {
-    const abk::CommunicationDomain& cd = world();
+    const adm::CommunicationDomain& cd = world();
     const ForcesCase problem = load_case("si_gamma");
     Options options;
     options.force_buffer_padding = 4; // 尾部哨兵
     Assembly assembly(problem, cd, options);
-    ASSERT_EQ(assembly.execute(), abk::ForcesStatus::OK); // 预热（FFTW/MPI 首次惰性初始化）
+    ASSERT_EQ(assembly.execute(), adm::ForcesStatus::OK); // 预热（FFTW/MPI 首次惰性初始化）
     const std::vector<double> clean(assembly.forces().begin(), assembly.forces().end());
 
-    abk::ForcesStatus status = abk::ForcesStatus::OK;
+    adm::ForcesStatus status = adm::ForcesStatus::OK;
     std::size_t assembly_allocations = 0;
     {
         AllocationProbe probe;
         status = assembly.execute();
         assembly_allocations = probe.count();
     }
-    EXPECT_EQ(status, abk::ForcesStatus::OK);
+    EXPECT_EQ(status, adm::ForcesStatus::OK);
     // 对比基线＝同两次 fft_grid_to_g；残量为旧 FFT/MPI scratch（Debug 10/18，Release 2/10）。
     std::size_t fft_allocations = 0;
     {
@@ -1827,7 +1827,7 @@ TEST(ForcesAssembly, NoAddedAllocationAndScratchReuse) {
 
     // 脏 scratch 复用：全部填 1e300 后重算，结果与干净运行**逐位**一致。
     assembly.poison_scratch();
-    ASSERT_EQ(assembly.execute(), abk::ForcesStatus::OK);
+    ASSERT_EQ(assembly.execute(), adm::ForcesStatus::OK);
     for (std::size_t index = 0; index < clean.size(); ++index) {
         EXPECT_EQ(assembly.force_result()[index], clean[index]) << "index " << index;
     }
@@ -1839,7 +1839,7 @@ TEST(ForcesAssembly, NoAddedAllocationAndScratchReuse) {
 // =================================================================================
 TEST(ForcesAssembly, SingleBagIgnoresSpeciesLabels) {
     // 回归：全部逐物种 list 外层长度 1 ⇒ 单袋覆盖全原子，标签值不参与契约（Python 同）。
-    const abk::CommunicationDomain& cd = world();
+    const adm::CommunicationDomain& cd = world();
     const ForcesCase problem = load_case("si_gamma");
     Options zero_labels;
     zero_labels.species_override.assign(problem.natom, 0);
@@ -1851,10 +1851,10 @@ TEST(ForcesAssembly, SingleBagIgnoresSpeciesLabels) {
     empty_labels.empty_species_index = true;
 
     Assembly zero(problem, cd, zero_labels);
-    ASSERT_EQ(zero.execute(), abk::ForcesStatus::OK);
+    ASSERT_EQ(zero.execute(), adm::ForcesStatus::OK);
     for (const Options* options : {&nonzero_labels, &arbitrary_labels, &empty_labels}) {
         Assembly assembly(problem, cd, *options);
-        ASSERT_EQ(assembly.execute(), abk::ForcesStatus::OK);
+        ASSERT_EQ(assembly.execute(), adm::ForcesStatus::OK);
         EXPECT_EQ(max_deviation(assembly.force_result(), zero.force_result()), 0.0);
     }
     EXPECT_LT(max_deviation(zero.force_result(), problem.force_total), GOLDEN_TOL);
@@ -1862,7 +1862,7 @@ TEST(ForcesAssembly, SingleBagIgnoresSpeciesLabels) {
 
 TEST(ForcesAssembly, CoreSingletonBagAppliesToAllAtoms) {
     // core 单袋（outer 长度 1）== 同数据逐物种复刻；若误当 "species 0" 只有一个原子受力。
-    const abk::CommunicationDomain& cd = world();
+    const adm::CommunicationDomain& cd = world();
     const ForcesCase problem = load_case("two_species_scatter");
     Options singleton;
     singleton.core_species = {1};
@@ -1875,10 +1875,10 @@ TEST(ForcesAssembly, CoreSingletonBagAppliesToAllAtoms) {
     Assembly single(problem, cd, singleton);
     Assembly replicated(problem, cd, replica);
     Assembly absent(problem, cd, no_core);
-    ASSERT_EQ(reference.execute(), abk::ForcesStatus::OK);
-    ASSERT_EQ(single.execute(), abk::ForcesStatus::OK);
-    ASSERT_EQ(replicated.execute(), abk::ForcesStatus::OK);
-    ASSERT_EQ(absent.execute(), abk::ForcesStatus::OK);
+    ASSERT_EQ(reference.execute(), adm::ForcesStatus::OK);
+    ASSERT_EQ(single.execute(), adm::ForcesStatus::OK);
+    ASSERT_EQ(replicated.execute(), adm::ForcesStatus::OK);
+    ASSERT_EQ(absent.execute(), adm::ForcesStatus::OK);
     EXPECT_LT(max_deviation(reference.force_result(), problem.force_total), GOLDEN_TOL);
     // 整袋无芯 = golden total − golden NLCC（该例 species 0 本就无芯）。
     const std::vector<double> golden_without_core =
@@ -1896,7 +1896,7 @@ TEST(ForcesAssembly, CoreSingletonBagAppliesToAllAtoms) {
 
 TEST(ForcesAssembly, KbSingletonBagAppliesToAllAtoms) {
     // KB 单袋（outer 长度 1）== 同数据逐物种复刻（重复投影子/网格逐组一致 ⇒ 加法等价）。
-    const abk::CommunicationDomain& cd = world();
+    const adm::CommunicationDomain& cd = world();
     const ForcesCase problem = load_case("two_species_scatter");
     Options singleton;
     singleton.kb_species = {1};
@@ -1909,10 +1909,10 @@ TEST(ForcesAssembly, KbSingletonBagAppliesToAllAtoms) {
     Assembly single(problem, cd, singleton);
     Assembly replicated(problem, cd, replica);
     Assembly absent(problem, cd, no_kb);
-    ASSERT_EQ(reference.execute(), abk::ForcesStatus::OK);
-    ASSERT_EQ(single.execute(), abk::ForcesStatus::OK);
-    ASSERT_EQ(replicated.execute(), abk::ForcesStatus::OK);
-    ASSERT_EQ(absent.execute(), abk::ForcesStatus::OK);
+    ASSERT_EQ(reference.execute(), adm::ForcesStatus::OK);
+    ASSERT_EQ(single.execute(), adm::ForcesStatus::OK);
+    ASSERT_EQ(replicated.execute(), adm::ForcesStatus::OK);
+    ASSERT_EQ(absent.execute(), adm::ForcesStatus::OK);
     EXPECT_LT(max_deviation(reference.force_result(), problem.force_total), GOLDEN_TOL);
     EXPECT_LT(max_deviation(single.force_result(), replicated.force_result()), GOLDEN_TOL);
     const std::vector<double> delta =
@@ -1926,7 +1926,7 @@ TEST(ForcesAssembly, KbSingletonBagAppliesToAllAtoms) {
 
 TEST(ForcesAssembly, NoncontiguousSpeciesScatterViaPermutation) {
     // 置换后 species 组 [1,0,1] 不连续；力按置换映射回去必须一致（scatter 不依赖连续块）。
-    const abk::CommunicationDomain& cd = world();
+    const adm::CommunicationDomain& cd = world();
     const ForcesCase problem = load_case("two_species_scatter");
     const std::array<std::size_t, 3> permutation = {1, 0, 2};
     const ForcesCase shuffled = permuted_atoms(problem, std::span<const std::size_t>(permutation));
@@ -1935,8 +1935,8 @@ TEST(ForcesAssembly, NoncontiguousSpeciesScatterViaPermutation) {
     ASSERT_EQ(shuffled.species_index[2], 1);
     Assembly reference(problem, cd, Options{});
     Assembly permuted(shuffled, cd, Options{});
-    ASSERT_EQ(reference.execute(), abk::ForcesStatus::OK);
-    ASSERT_EQ(permuted.execute(), abk::ForcesStatus::OK);
+    ASSERT_EQ(reference.execute(), adm::ForcesStatus::OK);
+    ASSERT_EQ(permuted.execute(), adm::ForcesStatus::OK);
     EXPECT_LT(max_deviation(reference.force_result(), problem.force_total), GOLDEN_TOL);
     double gap = 0.0;
     for (std::size_t atom = 0; atom < problem.natom; ++atom) {
@@ -1952,43 +1952,43 @@ TEST(ForcesAssembly, NoncontiguousSpeciesScatterViaPermutation) {
 }
 
 TEST(ForcesAssembly, NormalizationBoundaryGuards) {
-    const abk::CommunicationDomain& cd = world();
+    const adm::CommunicationDomain& cd = world();
     const ForcesCase problem = load_case("two_species_scatter");
     {
         Options options;
         options.presence_shortfall = 1; // presence 与 core 外层长度不符
         Assembly assembly(problem, cd, options);
-        EXPECT_EQ(assembly.execute(), abk::ForcesStatus::BAD_SHAPE);
+        EXPECT_EQ(assembly.execute(), adm::ForcesStatus::BAD_SHAPE);
     }
     {
         Options options;
         options.presence_zero = true; // presence 说无芯却给非空 core
         Assembly assembly(problem, cd, options);
-        EXPECT_EQ(assembly.execute(), abk::ForcesStatus::BAD_SHAPE);
+        EXPECT_EQ(assembly.execute(), adm::ForcesStatus::BAD_SHAPE);
     }
     {
         Options options;
         options.empty_vxc_slab = true; // 有芯缺 vxc：不静默丢 NLCC 分项
         Assembly assembly(problem, cd, options);
-        EXPECT_EQ(assembly.execute(), abk::ForcesStatus::MISSING_VXC);
+        EXPECT_EQ(assembly.execute(), adm::ForcesStatus::MISSING_VXC);
     }
     {
         Options options;
         options.nonfinite_volume = true;
         Assembly assembly(problem, cd, options);
-        EXPECT_EQ(assembly.execute(), abk::ForcesStatus::BAD_VALUE);
+        EXPECT_EQ(assembly.execute(), adm::ForcesStatus::BAD_VALUE);
     }
     {
         Options options;
         options.nonfinite_rho_slab = true;
         Assembly assembly(problem, cd, options);
-        EXPECT_EQ(assembly.execute(), abk::ForcesStatus::BAD_VALUE);
+        EXPECT_EQ(assembly.execute(), adm::ForcesStatus::BAD_VALUE);
     }
     {
         Options options;
         options.clear_core_outer = true; // 外层全无芯 = 合法退化（跳过 NLCC 与 vxc FFT）
         Assembly assembly(problem, cd, options);
-        ASSERT_EQ(assembly.execute(), abk::ForcesStatus::OK);
+        ASSERT_EQ(assembly.execute(), adm::ForcesStatus::OK);
         EXPECT_LT(max_deviation(assembly.force_result(),
                                 difference_of(problem.force_total, problem.force_nlcc)),
                   GOLDEN_TOL);
@@ -1999,6 +1999,6 @@ TEST(ForcesAssembly, NormalizationBoundaryGuards) {
         Options options;
         options.species_override.assign(single.natom - 1, 1);
         Assembly assembly(single, cd, options);
-        EXPECT_EQ(assembly.execute(), abk::ForcesStatus::BAD_SHAPE);
+        EXPECT_EQ(assembly.execute(), adm::ForcesStatus::BAD_SHAPE);
     }
 }

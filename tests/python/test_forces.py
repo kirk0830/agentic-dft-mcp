@@ -1,6 +1,6 @@
 """Hellmann-Feynman 解析力自测（任务卡 wave-2/15）。
 
-被测：``python/abk/scf/forces.py``（``calc_force_local`` / ``calc_force_nonlocal`` /
+被测：``python/adm/scf/forces.py``（``calc_force_local`` / ``calc_force_nonlocal`` /
 ``calc_force_ewald`` / ``calc_force_nlcc`` / ``calc_forces``）与 ``run_scf`` 的 ``forces`` 注入点。
 
 期望值来源（**不是实现自证**）：中心差分的能量导数是独立于解析推导的数值锚点。
@@ -10,8 +10,8 @@
 
 - ``local``：``E_loc = Ω Re⟨ρ_val|V_loc(S)⟩``，``ρ_val`` 冻结（原子初猜密度，物理量级）；
 - ``nlcc``：``E_xc`` 的芯密度部分 ``= Ω Re⟨v_xc|ρ_core(S)⟩``，``v_xc`` 冻结；
-- ``ewald``：直接差分 :func:`abk.scf.ewald.calc_ewald_energy`（教材级能量，已验证）；
-- ``nonlocal``：直接差分 :func:`abk.scf.kb.calc_kb_operator` 的能量期望
+- ``ewald``：直接差分 :func:`adm.scf.ewald.calc_ewald_energy`（教材级能量，已验证）；
+- ``nonlocal``：直接差分 :func:`adm.scf.kb.calc_kb_operator` 的能量期望
   ``Σ_k w_k Σ_n f_nk⟨ψ_nk|V_KB(R)|ψ_nk⟩``（``ψ`` 冻结的随机归一化系数即可——导数与被测波函数无关）。
 
 这些冻结场差分检验的是"导数公式对不对"，与自洽与否无关，故可以在原子初猜密度上做（毫秒级）。
@@ -20,7 +20,7 @@
 单位：模块内部一律 Hartree / Bohr；断言里换算到 eV/Å（``EV_PER_HARTREE_BOHR``）便于阅读。
 
 关于"理想位力为零"：标准 Monkhorst-Pack 移位网格在**偶数** ``n`` 下不闭合于 fcc 点群
-（``n1·n2·n3 = 8`` 的网格只保持 12/48 个操作，见 ``python/abk/scf/kpoints.py`` 的约定说明，
+（``n1·n2·n3 = 8`` 的网格只保持 12/48 个操作，见 ``python/adm/scf/kpoints.py`` 的约定说明，
 本文件 ``test_mp_mesh_with_even_n_breaks_cubic_symmetry`` 钉住这条事实），所以偶数网格上理想
 金刚石结构的"残力"是**离散能量泛函**的对称性破缺（~1e-2 eV/Å），与力公式无关。故对称零
 断言只在 Γ-only（``1×1×1``，点群闭合）上做。
@@ -38,8 +38,8 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.io import read_upf  # noqa: E402
-from abk.scf import (  # noqa: E402
+from adm.io import read_upf  # noqa: E402
+from adm.scf import (  # noqa: E402
     BOHR_PER_ANGSTROM,
     HARTREE_TO_EV,
     calc_ewald_energy,

@@ -1,4 +1,4 @@
-#include "abk/scf/kb.h"
+#include "adm/scf/kb.h"
 
 #include <cassert>
 #include <cmath>
@@ -6,9 +6,9 @@
 #include <cstddef>
 #include <numbers>
 
-#include "abk/scf/bessel.h"
+#include "adm/scf/bessel.h"
 
-namespace abk {
+namespace adm {
 namespace {
 
 // (−i)^l 的精确值（ADR-0022 决策 1：不吸收隔壁的相位约定，用本仓库的 (−i)^l）。
@@ -229,4 +229,4 @@ void calc_kb_factorization(
     assert(column == rank && "列走查铺列数与 kb_column_rank 不一致");
 }
 
-} // namespace abk
+} // namespace adm

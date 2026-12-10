@@ -2,7 +2,7 @@
 
 钉住两条**不同**的 FFTW 线性化：density 实空间用 ``map_density().g_index_grid``，density 倒空间
 必须由 Miller 三元组重算 ``(mx·ny + my)·nz + mz``（错用 ``g_index_grid`` 当 G 空间会让倒空间场
-逐点错位）；波函数球内行序与 :func:`abk.scf.planewave.enumerate_planewaves_at_k` 的
+逐点错位）；波函数球内行序与 :func:`adm.scf.planewave.enumerate_planewaves_at_k` 的
 ``sphere_index`` 同索引空间。``scatter_rows``/``gather_rows`` 互为逆（roundtrip 逐位）。
 """
 
@@ -10,15 +10,15 @@ from __future__ import annotations
 
 import numpy as np
 
-from abk.scf import enumerate_planewaves
-from abk.session import (
+from adm.scf import enumerate_planewaves
+from adm.session import (
     density_g_rows,
     density_rows,
     gather_rows,
     scatter_rows,
     wave_rows,
 )
-from abk.session._layout import mesh_point_count
+from adm.session._layout import mesh_point_count
 from si_fixtures import SI_CELL_BOHR, SI_CUTOFF_HARTREE, make_session
 
 GRID_TOL = 0.0

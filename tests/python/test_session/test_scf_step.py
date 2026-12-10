@@ -25,8 +25,8 @@ from si_fixtures import (
     potential_staging,
     write_initial_guess,
 )
-from abk import _core
-from abk.scf import calc_rho_from_core, calc_structure_factor, fft_g_to_grid
+from adm import _core
+from adm.scf import calc_rho_from_core, calc_structure_factor, fft_g_to_grid
 
 
 def _core_density(session, basis, pseudopotential) -> np.ndarray:

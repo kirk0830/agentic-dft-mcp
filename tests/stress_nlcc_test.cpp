@@ -14,9 +14,9 @@
 #include <string>
 #include <vector>
 
-#include "abk/parallel/comm_ops.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/scf/stress.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/scf/stress.h"
 
 // 解析应力第三子卡：NLCC 芯密度项（report ⑦）+ type1/type0 径向核。
 // 硬门：
@@ -262,7 +262,7 @@ bool load_golden(const std::string& path, NlccGolden& golden) {
 }
 
 std::string golden_path(const std::string& name) {
-    return std::string(ABK_TEST_DATA_DIR) + "/stress_nlcc/" + name + ".txt";
+    return std::string(ADM_TEST_DATA_DIR) + "/stress_nlcc/" + name + ".txt";
 }
 
 struct BlockSlice {
@@ -354,16 +354,16 @@ NlccScratch make_scratch(std::size_t nmesh, std::size_t ng_local, double fill) {
     return scratch;
 }
 
-std::array<double, 6> call_nlcc(const abk::CommunicationDomain& cd, const NlccGolden& golden,
+std::array<double, 6> call_nlcc(const adm::CommunicationDomain& cd, const NlccGolden& golden,
                                 const LocalG& local, NlccScratch& scratch) {
     std::array<double, 7> output{};
     output[6] = 42.5; // 尾哨兵：内核只写 [0,6)
-    const abk::StressStatus status = abk::calc_stress_nlcc(
+    const adm::StressStatus status = adm::calc_stress_nlcc(
         cd, local.vxc_g, local.structure_factor, local.g_cart, local.g_squared, golden.grid_radius,
         golden.grid_weights, golden.core_radial, golden.nlcc_energy, golden.volume,
         scratch.derivative_integrand, scratch.radial_derivative, scratch.core_derivative,
         scratch.weights, std::span<double>(output.data(), 6));
-    EXPECT_EQ(status, abk::StressStatus::OK);
+    EXPECT_EQ(status, adm::StressStatus::OK);
     EXPECT_DOUBLE_EQ(output[6], 42.5) << "stress_6 只写 6 个分量";
     return to_array(std::span<const double>(output.data(), 6));
 }
@@ -382,7 +382,7 @@ TEST(CoreKernelAnchorTest, TransformMatchesClosedForm) {
     std::array<double, 4> transform{};
     std::array<double, 4> transform_scratch{};
     std::array<double, 3> integrand{};
-    abk::calc_rho_core_transform(g_squared, radius, weights, core_radial, volume, integrand,
+    adm::calc_rho_core_transform(g_squared, radius, weights, core_radial, volume, integrand,
                                  transform_scratch, transform);
     for (std::size_t index = 0; index < g_squared.size(); ++index) {
         const double g_norm = std::sqrt(g_squared[index]);
@@ -412,7 +412,7 @@ TEST(CoreKernelAnchorTest, DerivativeMatchesClosedFormAndFiniteDifference) {
     std::array<double, 4> derivative{};
     std::array<double, 4> radial_scratch{};
     std::array<double, 3> integrand{};
-    abk::calc_rho_core_derivative(g_squared, radius, weights, core_radial, volume, integrand,
+    adm::calc_rho_core_derivative(g_squared, radius, weights, core_radial, volume, integrand,
                                   radial_scratch, derivative);
     EXPECT_DOUBLE_EQ(derivative[0], 0.0) << "type0 在 G=0 必须为 0";
     for (std::size_t index = 1; index < g_squared.size(); ++index) {
@@ -438,9 +438,9 @@ TEST(CoreKernelAnchorTest, DerivativeMatchesClosedFormAndFiniteDifference) {
         std::array<double, 2> scratch{};
         std::array<double, 3> plus_integrand{};
         std::array<double, 3> minus_integrand{};
-        abk::calc_rho_core_transform(plus_squared, radius, weights, core_radial, volume,
+        adm::calc_rho_core_transform(plus_squared, radius, weights, core_radial, volume,
                                      plus_integrand, scratch, plus);
-        abk::calc_rho_core_transform(minus_squared, radius, weights, core_radial, volume,
+        adm::calc_rho_core_transform(minus_squared, radius, weights, core_radial, volume,
                                      minus_integrand, scratch, minus);
         const double expected = (plus[0] - minus[0]) / (2.0 * STEP);
         EXPECT_NEAR(derivative[index], expected, 1e-6 * std::max(1.0, std::abs(expected)))
@@ -450,7 +450,7 @@ TEST(CoreKernelAnchorTest, DerivativeMatchesClosedFormAndFiniteDifference) {
 
 TEST(CoreKernelAnchorTest, ZeroVectorCarriesDiagonalOnly) {
     // G 集只有 {0}：通量必须精确为 0（权重遮蔽，避免 1/|G| = 0/0 得 NaN），只剩下 −δ·E_cc/Ω。
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const std::array<double, 2> radius{1.0, 2.0};
     const std::array<double, 2> weights{0.5, 1.0};
     const std::array<double, 2> core_radial{-0.3, -0.1};
@@ -463,11 +463,11 @@ TEST(CoreKernelAnchorTest, ZeroVectorCarriesDiagonalOnly) {
     std::array<double, 1> core_derivative{};
     std::array<double, 1> flux_weights{};
     std::array<double, 6> stress{};
-    ASSERT_EQ(abk::calc_stress_nlcc(cd, vxc_g, structure_factor, g_cart, g_squared, radius, weights,
+    ASSERT_EQ(adm::calc_stress_nlcc(cd, vxc_g, structure_factor, g_cart, g_squared, radius, weights,
                                     core_radial, -6.0, 4.0, derivative_integrand, radial_derivative,
                                     core_derivative, flux_weights,
                                     std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
     for (std::size_t component = 0; component < 3; ++component) {
         EXPECT_NEAR(stress[component], 1.5, ANCHOR_TOL) << "G=0：−E_cc/Ω = 6/4";
     }
@@ -481,13 +481,13 @@ TEST(CoreKernelAnchorTest, ZeroVectorCarriesDiagonalOnly) {
 TEST(CoreEnergyConventionTest, TransformReproducesEnergyInput) {
     // 恒等式 E_cc = Ω·Σ_G Re[V_xc*(G)·S(G)]·ρ_c(G)（由 ρ_c(G) = (4π/Ω)∫r²ρ_c j₀ 推出）。
     // 该检验同时钉死 UPF ρ_c 的**体密度**口径（不乘 4πr²）与 4π/Ω 前缀。
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     NlccGolden golden;
     ASSERT_TRUE(load_golden(golden_path("si_triclinic_general"), golden));
     const BlockSlice slice = block_slice(golden.ng, cd.rank(), cd.size());
     const LocalG local = slice_g(golden, slice);
     NlccScratch scratch = make_scratch(golden.nmesh, local.ng, 0.0);
-    abk::calc_rho_core_transform(local.g_squared, golden.grid_radius, golden.grid_weights,
+    adm::calc_rho_core_transform(local.g_squared, golden.grid_radius, golden.grid_weights,
                                  golden.core_radial, golden.volume, scratch.derivative_integrand,
                                  scratch.weights, scratch.core_derivative);
     expect_arrays_close(
@@ -501,7 +501,7 @@ TEST(CoreEnergyConventionTest, TransformReproducesEnergyInput) {
                      scratch.core_derivative[ig];
     }
     double global_sum = 0.0;
-    abk::allreduce(cd, &local_sum, &global_sum, 1);
+    adm::allreduce(cd, &local_sum, &global_sum, 1);
     const double reconstructed = golden.volume * global_sum;
     EXPECT_NEAR(reconstructed, golden.nlcc_energy,
                 GOLDEN_ANALYTIC_TOL * std::abs(golden.nlcc_energy))
@@ -512,7 +512,7 @@ TEST(CoreEnergyConventionTest, TransformReproducesEnergyInput) {
 class NlccGoldenTest : public ::testing::TestWithParam<const char*> {};
 
 TEST_P(NlccGoldenTest, MatchesAnalyticAndFiniteDifference) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     NlccGolden golden;
     const std::string name = GetParam();
     ASSERT_TRUE(load_golden(golden_path(name), golden)) << "基准文件缺失或格式错：" << name;
@@ -533,7 +533,7 @@ TEST_P(NlccGoldenTest, MatchesAnalyticAndFiniteDifference) {
     EXPECT_NEAR(trace, golden.trace_central, GOLDEN_CENTRAL_TOL) << name << "：Tr σ^cc vs 体变 FD";
 
     // 径向核本身也逐点对 numpy 基准（分开测，定位失配到 type0/type1）。
-    abk::calc_rho_core_transform(local.g_squared, golden.grid_radius, golden.grid_weights,
+    adm::calc_rho_core_transform(local.g_squared, golden.grid_radius, golden.grid_weights,
                                  golden.core_radial, golden.volume, scratch.derivative_integrand,
                                  scratch.weights, scratch.core_derivative);
     for (std::size_t ig = 0; ig < local.ng; ++ig) {
@@ -542,7 +542,7 @@ TEST_P(NlccGoldenTest, MatchesAnalyticAndFiniteDifference) {
                     GOLDEN_ANALYTIC_TOL * std::max(1.0, std::abs(expected)))
             << name << " type1 index=" << ig;
     }
-    abk::calc_rho_core_derivative(local.g_squared, golden.grid_radius, golden.grid_weights,
+    adm::calc_rho_core_derivative(local.g_squared, golden.grid_radius, golden.grid_weights,
                                   golden.core_radial, golden.volume, scratch.derivative_integrand,
                                   scratch.radial_derivative, scratch.core_derivative);
     for (std::size_t ig = 0; ig < local.ng; ++ig) {
@@ -612,7 +612,7 @@ TEST(NlccDegenerateFiniteDifferenceTest, AssemblyMatchesIndependentEnergyDerivat
     // 小径向网格 + 含 G=0 的小 G 集：能量函数完全在测试侧用 j₀ 闭式重建（不调被测径向核）：
     //   E_cc(ε) = (4π/det(1+ε))·Σ_G Re[V*S]·Σ_k r_k²ρ_c(r_k)rab_k·j₀(|G(ε)|r_k)
     // G=0 只进对角（|G|=0 无通量），其 R(0) 有限——1/|G| 若未遮蔽会立刻 NaN。
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const std::array<double, 4> radius{0.6, 1.4, 2.7, 4.5};
     const std::array<double, 4> weights{0.4, 0.9, 1.8, 3.2};
     const double volume = 3.0;
@@ -679,12 +679,12 @@ TEST(NlccDegenerateFiniteDifferenceTest, AssemblyMatchesIndependentEnergyDerivat
     NlccScratch scratch = make_scratch(radius.size(), local_ng, 0.0);
 
     std::array<double, 6> stress{};
-    ASSERT_EQ(abk::calc_stress_nlcc(cd, local_vxc, local_factor, local_g_cart, local_g_squared,
+    ASSERT_EQ(adm::calc_stress_nlcc(cd, local_vxc, local_factor, local_g_cart, local_g_squared,
                                     radius, weights, core_radial, nlcc_energy, volume,
                                     scratch.derivative_integrand, scratch.radial_derivative,
                                     scratch.core_derivative, scratch.weights,
                                     std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
 
     constexpr double CENTRAL_STEP = 1e-4;
     constexpr std::array<std::array<std::size_t, 2>, 6> COMPONENT_PAIRS{
@@ -727,7 +727,7 @@ TEST(NlccDegenerateFiniteDifferenceTest, AssemblyMatchesIndependentEnergyDerivat
 
 // --- 硬门 6：立方对称 / 单原子大胞的非对角零 ------------------------------------------------
 TEST(NlccCubicSymmetryTest, DiagonalEqualAndOffDiagonalZero) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     for (const char* name : {"si_cubic_symmetric", "si_large_cell_isotropic"}) {
         NlccGolden golden;
         ASSERT_TRUE(load_golden(golden_path(name), golden)) << "基准文件缺失：" << name;
@@ -746,7 +746,7 @@ TEST(NlccCubicSymmetryTest, DiagonalEqualAndOffDiagonalZero) {
 
 // --- 硬门 7：归约抗变异（缺 allreduce：P=2 只看本地部分和，P=1 看 0）--------------------------
 TEST(NlccReductionTest, GlobalReductionIsObservable) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     NlccGolden golden;
     ASSERT_TRUE(load_golden(golden_path("si_triclinic_general"), golden));
     const BlockSlice slice = block_slice(golden.ng, cd.rank(), cd.size());
@@ -757,7 +757,7 @@ TEST(NlccReductionTest, GlobalReductionIsObservable) {
     // 本地部分和（只用本 rank 的 G 行 + 本地径向核，无 allreduce）——缺归约时这就是返回的东西。
     std::array<double, 6> local_only{0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
     if (local.ng > 0) {
-        abk::calc_rho_core_derivative(local.g_squared, golden.grid_radius, golden.grid_weights,
+        adm::calc_rho_core_derivative(local.g_squared, golden.grid_radius, golden.grid_weights,
                                       golden.core_radial, golden.volume,
                                       scratch.derivative_integrand, scratch.radial_derivative,
                                       scratch.core_derivative);
@@ -771,7 +771,7 @@ TEST(NlccReductionTest, GlobalReductionIsObservable) {
             scratch.weights[ig] =
                 -overlap * scratch.core_derivative[ig] / std::sqrt(local.g_squared[ig]);
         }
-        abk::calc_strain_coupling_6(std::span<const double>(scratch.weights.data(), local.ng),
+        adm::calc_strain_coupling_6(std::span<const double>(scratch.weights.data(), local.ng),
                                     local.g_cart,
                                     std::span<double>(local_only.data(), local_only.size()));
         for (std::size_t component = 0; component < 3; ++component) {
@@ -794,7 +794,7 @@ TEST(NlccReductionTest, GlobalReductionIsObservable) {
 
 // --- 硬门 8：空输入 / 形状守卫 / 非法值（ADR-0027 禁则 5）------------------------------------
 TEST(NlccGuardTest, EmptyAndBadInputs) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     std::array<double, 6> stress{};
     const std::array<double, 2> radius{1.0, 2.0};
     const std::array<double, 2> weights{0.5, 1.0};
@@ -803,12 +803,12 @@ TEST(NlccGuardTest, EmptyAndBadInputs) {
     std::array<double, 2> ng_scratch{};
 
     // 空 G 集（nmesh > 0）是合法退化：只剩 −δ·E_cc/Ω。
-    ASSERT_EQ(abk::calc_stress_nlcc(cd, std::span<const Complex>{}, std::span<const Complex>{},
+    ASSERT_EQ(adm::calc_stress_nlcc(cd, std::span<const Complex>{}, std::span<const Complex>{},
                                     std::span<const double>{}, std::span<const double>{}, radius,
                                     weights, core_radial, -6.0, 4.0, derivative_integrand,
                                     ng_scratch, ng_scratch, ng_scratch,
                                     std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
     for (std::size_t component = 0; component < 3; ++component) {
         EXPECT_NEAR(stress[component], 1.5, ANCHOR_TOL) << "空 G：−E_cc/Ω = 6/4";
     }
@@ -817,79 +817,79 @@ TEST(NlccGuardTest, EmptyAndBadInputs) {
     }
 
     // nmesh = 0 也是合法退化（径向网格空 ⇒ type0 全 0 ⇒ 只有对角项）。
-    ASSERT_EQ(abk::calc_stress_nlcc(cd, std::span<const Complex>{}, std::span<const Complex>{},
+    ASSERT_EQ(adm::calc_stress_nlcc(cd, std::span<const Complex>{}, std::span<const Complex>{},
                                     std::span<const double>{}, std::span<const double>{},
                                     std::span<const double>{}, std::span<const double>{},
                                     std::span<const double>{}, -6.0, 4.0, std::span<double>{},
                                     std::span<double>{}, std::span<double>{}, std::span<double>{},
                                     std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
     EXPECT_NEAR(stress[0], 1.5, ANCHOR_TOL);
 
     const std::array<double, 4> bad_g{1.0, 0.0, 0.0, 0.0}; // 不是 3 的整数倍
-    EXPECT_EQ(abk::calc_stress_nlcc(cd, std::span<const Complex>{}, std::span<const Complex>{},
+    EXPECT_EQ(adm::calc_stress_nlcc(cd, std::span<const Complex>{}, std::span<const Complex>{},
                                     bad_g, std::span<const double>{}, radius, weights, core_radial,
                                     0.0, 4.0, derivative_integrand, ng_scratch, ng_scratch,
                                     ng_scratch, std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::BAD_SHAPE);
+              adm::StressStatus::BAD_SHAPE);
 
     const std::array<double, 3> one_g{1.0, 0.0, 0.0};
     const std::array<double, 1> one_squared{1.0};
     const std::array<Complex, 1> one_complex{Complex(1.0, 0.0)};
     // stress_6 不是 6。
     std::array<double, 5> short_stress{};
-    EXPECT_EQ(abk::calc_stress_nlcc(cd, one_complex, one_complex, one_g, one_squared, radius,
+    EXPECT_EQ(adm::calc_stress_nlcc(cd, one_complex, one_complex, one_g, one_squared, radius,
                                     weights, core_radial, 0.0, 4.0, derivative_integrand,
                                     ng_scratch, ng_scratch, ng_scratch,
                                     std::span<double>(short_stress.data(), short_stress.size())),
-              abk::StressStatus::BAD_SHAPE);
+              adm::StressStatus::BAD_SHAPE);
     // |G|² 与 g_cart 不同长。
     const std::array<double, 2> two_squared{1.0, 2.0};
-    EXPECT_EQ(abk::calc_stress_nlcc(cd, one_complex, one_complex, one_g, two_squared, radius,
+    EXPECT_EQ(adm::calc_stress_nlcc(cd, one_complex, one_complex, one_g, two_squared, radius,
                                     weights, core_radial, 0.0, 4.0, derivative_integrand,
                                     ng_scratch, ng_scratch, ng_scratch,
                                     std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::BAD_SHAPE);
+              adm::StressStatus::BAD_SHAPE);
     // scratch 不足 ng。
-    EXPECT_EQ(abk::calc_stress_nlcc(cd, one_complex, one_complex, one_g, one_squared, radius,
+    EXPECT_EQ(adm::calc_stress_nlcc(cd, one_complex, one_complex, one_g, one_squared, radius,
                                     weights, core_radial, 0.0, 4.0, derivative_integrand,
                                     std::span<double>{}, std::span<double>{}, std::span<double>{},
                                     std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::BAD_SHAPE);
+              adm::StressStatus::BAD_SHAPE);
     // scratch 不足 nmesh。
-    EXPECT_EQ(abk::calc_stress_nlcc(cd, one_complex, one_complex, one_g, one_squared, radius,
+    EXPECT_EQ(adm::calc_stress_nlcc(cd, one_complex, one_complex, one_g, one_squared, radius,
                                     weights, core_radial, 0.0, 4.0, std::span<double>{}, ng_scratch,
                                     ng_scratch, ng_scratch,
                                     std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::BAD_SHAPE);
+              adm::StressStatus::BAD_SHAPE);
     // 径向网格与权重不同长。
     const std::array<double, 3> three_weights{0.5, 1.0, 1.5};
-    EXPECT_EQ(abk::calc_stress_nlcc(cd, one_complex, one_complex, one_g, one_squared, radius,
+    EXPECT_EQ(adm::calc_stress_nlcc(cd, one_complex, one_complex, one_g, one_squared, radius,
                                     three_weights, core_radial, 0.0, 4.0, derivative_integrand,
                                     ng_scratch, ng_scratch, ng_scratch,
                                     std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::BAD_SHAPE);
+              adm::StressStatus::BAD_SHAPE);
     // 体积非正 / 能量非有限。
-    EXPECT_EQ(abk::calc_stress_nlcc(cd, one_complex, one_complex, one_g, one_squared, radius,
+    EXPECT_EQ(adm::calc_stress_nlcc(cd, one_complex, one_complex, one_g, one_squared, radius,
                                     weights, core_radial, 0.0, -1.0, derivative_integrand,
                                     ng_scratch, ng_scratch, ng_scratch,
                                     std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::BAD_VALUE);
-    EXPECT_EQ(abk::calc_stress_nlcc(cd, one_complex, one_complex, one_g, one_squared, radius,
+              adm::StressStatus::BAD_VALUE);
+    EXPECT_EQ(adm::calc_stress_nlcc(cd, one_complex, one_complex, one_g, one_squared, radius,
                                     weights, core_radial, std::numeric_limits<double>::infinity(),
                                     4.0, derivative_integrand, ng_scratch, ng_scratch, ng_scratch,
                                     std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::BAD_VALUE);
-    EXPECT_EQ(abk::calc_stress_nlcc(cd, one_complex, one_complex, one_g, one_squared, radius,
+              adm::StressStatus::BAD_VALUE);
+    EXPECT_EQ(adm::calc_stress_nlcc(cd, one_complex, one_complex, one_g, one_squared, radius,
                                     weights, core_radial, std::numeric_limits<double>::quiet_NaN(),
                                     4.0, derivative_integrand, ng_scratch, ng_scratch, ng_scratch,
                                     std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::BAD_VALUE);
+              adm::StressStatus::BAD_VALUE);
 }
 
 // --- 硬门 9：零热路径分配 + scratch 复用逐位 --------------------------------------------------
 TEST(NlccMemoryTest, ZeroAllocationAndScratchReuse) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     NlccGolden golden;
     ASSERT_TRUE(load_golden(golden_path("si_triclinic_general"), golden));
     const BlockSlice slice = block_slice(golden.ng, cd.rank(), cd.size());
@@ -900,16 +900,16 @@ TEST(NlccMemoryTest, ZeroAllocationAndScratchReuse) {
     std::size_t allocations = 0;
     {
         AllocationProbe probe;
-        abk::calc_stress_nlcc(
+        adm::calc_stress_nlcc(
             cd, local.vxc_g, local.structure_factor, local.g_cart, local.g_squared,
             golden.grid_radius, golden.grid_weights, golden.core_radial, golden.nlcc_energy,
             golden.volume, scratch.derivative_integrand, scratch.radial_derivative,
             scratch.core_derivative, scratch.weights, std::span<double>(output.data(), 6));
-        abk::calc_rho_core_transform(local.g_squared, golden.grid_radius, golden.grid_weights,
+        adm::calc_rho_core_transform(local.g_squared, golden.grid_radius, golden.grid_weights,
                                      golden.core_radial, golden.volume,
                                      scratch.derivative_integrand, scratch.radial_derivative,
                                      scratch.core_derivative);
-        abk::calc_rho_core_derivative(local.g_squared, golden.grid_radius, golden.grid_weights,
+        adm::calc_rho_core_derivative(local.g_squared, golden.grid_radius, golden.grid_weights,
                                       golden.core_radial, golden.volume,
                                       scratch.derivative_integrand, scratch.radial_derivative,
                                       scratch.core_derivative);

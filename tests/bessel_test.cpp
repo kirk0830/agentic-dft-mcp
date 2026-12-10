@@ -13,9 +13,9 @@
 #include <string>
 #include <vector>
 
-#include "abk/core/buffer.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/scf/bessel.h"
+#include "adm/core/buffer.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/scf/bessel.h"
 
 namespace {
 
@@ -106,7 +106,7 @@ struct TransformGolden {
 };
 
 std::string golden_path(const std::string& name, int nrank) {
-    return std::string(ABK_TEST_DATA_DIR) + "/bessel/" + name + "_p" + std::to_string(nrank) +
+    return std::string(ADM_TEST_DATA_DIR) + "/bessel/" + name + "_p" + std::to_string(nrank) +
            ".txt";
 }
 
@@ -276,13 +276,13 @@ double recurrence_reference(int angular_momentum, double argument) {
 double bisect_zero(int angular_momentum, double left_edge, double right_edge) {
     double lower = left_edge;
     double upper = right_edge;
-    double value_lower = abk::calc_spherical_bessel(angular_momentum, lower);
+    double value_lower = adm::calc_spherical_bessel(angular_momentum, lower);
     for (int iteration = 0; iteration < 200; ++iteration) {
         const double middle = 0.5 * (lower + upper);
         if (middle == lower || middle == upper) {
             break;
         }
-        const double value = abk::calc_spherical_bessel(angular_momentum, middle);
+        const double value = adm::calc_spherical_bessel(angular_momentum, middle);
         if (value == 0.0) {
             return middle;
         }
@@ -299,7 +299,7 @@ double bisect_zero(int angular_momentum, double left_edge, double right_edge) {
 std::vector<double> spherical_bessel_values(int angular_momentum, std::span<const double> points) {
     std::vector<double> values(points.size());
     for (std::size_t index = 0; index < points.size(); ++index) {
-        values[index] = abk::calc_spherical_bessel(angular_momentum, points[index]);
+        values[index] = adm::calc_spherical_bessel(angular_momentum, points[index]);
     }
     return values;
 }
@@ -309,14 +309,14 @@ std::vector<double> transform_of(std::span<const double> integrand,
                                  std::span<const double> grid_radius, int angular_momentum,
                                  std::span<const double> g_norm) {
     std::vector<double> transform(g_norm.size());
-    abk::calc_radial_bessel_transform(integrand, grid_radius, angular_momentum, g_norm,
+    adm::calc_radial_bessel_transform(integrand, grid_radius, angular_momentum, g_norm,
                                       std::span<double>(transform));
     return transform;
 }
 
 // --- 硬门 1：l = 0 / 1 对 Python golden（x=0 / 近零 / 一般 / 大）----------------------------
 TEST(BesselTest, SphericalBesselMatchesPython) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     PointsGolden golden;
     const std::string path = golden_path("points", cd.size());
     ASSERT_TRUE(load_points_golden(path, golden)) << "基准文件缺失或格式错：" << path;
@@ -337,7 +337,7 @@ TEST(BesselTest, SphericalBesselMatchesPython) {
     for (std::size_t index = 0; index < golden.arguments.size(); ++index) {
         const double argument = golden.arguments[index];
         const double expect = golden.values_one[index];
-        const double actual = abk::calc_spherical_bessel(1, argument);
+        const double actual = adm::calc_spherical_bessel(1, argument);
         const double allowance =
             GOLDEN_TOL * std::abs(expect) + (argument > 0.0 ? 1e-15 / argument : POINT_FLOOR);
         EXPECT_LE(std::abs(actual - expect), allowance)
@@ -360,8 +360,8 @@ TEST(BesselTest, AnalyticClosureForOrderTwoAndThree) {
             (15.0 / (argument * argument * argument * argument) - 6.0 / (argument * argument)) *
                 std::sin(argument) -
             (15.0 / (argument * argument * argument) - 1.0 / argument) * cosine_of_argument;
-        const double actual_two = abk::calc_spherical_bessel(2, argument);
-        const double actual_three = abk::calc_spherical_bessel(3, argument);
+        const double actual_two = adm::calc_spherical_bessel(2, argument);
+        const double actual_three = adm::calc_spherical_bessel(3, argument);
         EXPECT_NEAR(actual_two, j_two, GOLDEN_TOL * std::abs(j_two) + POINT_FLOOR)
             << "x=" << argument;
         EXPECT_NEAR(actual_three, j_three, GOLDEN_TOL * std::abs(j_three) + POINT_FLOOR)
@@ -401,27 +401,27 @@ TEST(BesselTest, MatchesStdSphBesselUpToOrderTwenty) {
 
 // --- 硬门 4：x = 0 的解析极限（j₀(0) = 1、j_l>0(0) = 0，无 NaN/inf）-------------------------
 TEST(BesselTest, ZeroArgumentExactLimit) {
-    EXPECT_EQ(abk::calc_spherical_bessel(0, 0.0), 1.0);
+    EXPECT_EQ(adm::calc_spherical_bessel(0, 0.0), 1.0);
     for (int angular_momentum = 1; angular_momentum <= 20; ++angular_momentum) {
-        const double value = abk::calc_spherical_bessel(angular_momentum, 0.0);
+        const double value = adm::calc_spherical_bessel(angular_momentum, 0.0);
         EXPECT_EQ(value, 0.0) << "l=" << angular_momentum;
         EXPECT_TRUE(std::isfinite(value)) << "l=" << angular_momentum;
     }
     // 近零（< Python 的 1e-8 阈值）仍走级数且有限。
     for (double argument : {1e-300, 1e-100, 1e-9}) {
-        EXPECT_NEAR(abk::calc_spherical_bessel(0, argument), 1.0, POINT_FLOOR) << argument;
-        EXPECT_TRUE(std::isfinite(abk::calc_spherical_bessel(20, argument))) << argument;
+        EXPECT_NEAR(adm::calc_spherical_bessel(0, argument), 1.0, POINT_FLOOR) << argument;
+        EXPECT_TRUE(std::isfinite(adm::calc_spherical_bessel(20, argument))) << argument;
     }
     // j₁(x) ≈ x/3（Python 在 |x| < 1e-8 用同一近似，二者须一致到 ~1e-14）。
-    EXPECT_NEAR(abk::calc_spherical_bessel(1, 1e-9), 1e-9 / 3.0, 1e-22);
-    EXPECT_NEAR(abk::calc_spherical_bessel(1, 1e-12), 1e-12 / 3.0, 1e-25);
+    EXPECT_NEAR(adm::calc_spherical_bessel(1, 1e-9), 1e-9 / 3.0, 1e-22);
+    EXPECT_NEAR(adm::calc_spherical_bessel(1, 1e-12), 1e-12 / 3.0, 1e-25);
 }
 
 // --- 硬门 5：j₀ 的零点恰为 nπ（解析），残差在舍入级 ----------------------------------------
 TEST(BesselTest, OrderZeroZerosAtIntegerPi) {
     for (int multiple = 1; multiple <= 8; ++multiple) {
         const double argument = static_cast<double>(multiple) * std::numbers::pi;
-        EXPECT_LT(std::abs(abk::calc_spherical_bessel(0, argument)), ZERO_TOL) << "n=" << multiple;
+        EXPECT_LT(std::abs(adm::calc_spherical_bessel(0, argument)), ZERO_TOL) << "n=" << multiple;
     }
 }
 
@@ -430,9 +430,9 @@ TEST(BesselTest, HighOrderZerosSelfConsistent) {
     for (int angular_momentum = 2; angular_momentum <= 6; ++angular_momentum) {
         std::vector<double> zeros;
         double previous_argument = 0.05;
-        double previous_value = abk::calc_spherical_bessel(angular_momentum, previous_argument);
+        double previous_value = adm::calc_spherical_bessel(angular_momentum, previous_argument);
         for (double argument = 0.06; argument <= 40.0; argument += 0.01) {
-            const double value = abk::calc_spherical_bessel(angular_momentum, argument);
+            const double value = adm::calc_spherical_bessel(angular_momentum, argument);
             if ((value < 0.0) != (previous_value < 0.0)) {
                 zeros.push_back(bisect_zero(angular_momentum, previous_argument, argument));
             }
@@ -441,7 +441,7 @@ TEST(BesselTest, HighOrderZerosSelfConsistent) {
         }
         ASSERT_GE(zeros.size(), 4U) << "l=" << angular_momentum;
         for (double zero : zeros) {
-            EXPECT_LT(std::abs(abk::calc_spherical_bessel(angular_momentum, zero)), ZERO_TOL)
+            EXPECT_LT(std::abs(adm::calc_spherical_bessel(angular_momentum, zero)), ZERO_TOL)
                 << "l=" << angular_momentum << " zero=" << zero;
         }
     }
@@ -454,7 +454,7 @@ TEST(BesselTest, SeriesAndRecurrenceAgreeAtBranchBoundary) {
     for (int angular_momentum = 1; angular_momentum <= 20; ++angular_momentum) {
         for (double relative_offset : {1e-3, 1e-5, 1e-7}) {
             const double argument = static_cast<double>(angular_momentum) * (1.0 - relative_offset);
-            const double from_series = abk::calc_spherical_bessel(angular_momentum, argument);
+            const double from_series = adm::calc_spherical_bessel(angular_momentum, argument);
             const double from_recurrence = recurrence_reference(angular_momentum, argument);
             EXPECT_LE(std::abs(from_series - from_recurrence),
                       GOLDEN_TOL * std::abs(from_recurrence) + POINT_FLOOR)
@@ -477,7 +477,7 @@ TEST(BesselTest, TransformSingleMeshPointIsBessel) {
         for (std::size_t index = 0; index < g_norm.size(); ++index) {
             // 同一表达式 → 逐位相同（不是近似）。
             const double expect =
-                abk::calc_spherical_bessel(angular_momentum, g_norm[index] * grid_radius);
+                adm::calc_spherical_bessel(angular_momentum, g_norm[index] * grid_radius);
             EXPECT_DOUBLE_EQ(actual[index], expect)
                 << "l=" << angular_momentum << " q=" << g_norm[index];
         }
@@ -505,7 +505,7 @@ TEST(BesselTest, TransformZeroWavevectorAnalytic) {
 
 // --- 硬门 10：l = 0 / 1 变换对 Python golden（多 mesh + 单点，P = 1/2/4）--------------------
 TEST(BesselTest, TransformMatchesPython) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     int checked = 0;
     for (const char* name : {"uniform_mesh", "decaying_mesh", "single_point", "wide_q"}) {
         const std::string path = golden_path(name, cd.size());
@@ -535,23 +535,23 @@ TEST(BesselTest, TransformMatchesPython) {
 
 // --- 硬门 11：无通信本地独立 + 缓冲复用逐位 + 哨兵 + 零分配 + 空输入退化 ---------------------
 TEST(BesselTest, TransformLocalDeterministicAndMemoryBounded) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     TransformGolden golden;
     const std::string path = golden_path("uniform_mesh", cd.size());
     ASSERT_TRUE(load_transform_golden(path, golden)) << "基准文件缺失或格式错：" << path;
     const std::size_t npt = golden.npt;
 
     // 缓冲复用（ADR-0019）：同尺寸缓冲跨调用、结果逐位相同。
-    abk::Buffer<double> first(npt);
-    abk::Buffer<double> second(npt);
-    abk::calc_radial_bessel_transform(
+    adm::Buffer<double> first(npt);
+    adm::Buffer<double> second(npt);
+    adm::calc_radial_bessel_transform(
         std::span<const double>(golden.integrand), std::span<const double>(golden.grid_radius), 0,
         std::span<const double>(golden.g_norm), std::span<double>(first.data(), npt));
     // 逐 q O(1) 累加：内核调用期间不得有任何堆分配（物化稠密表就做不到）。
     std::size_t allocations = 0;
     {
         AllocationProbe probe;
-        abk::calc_radial_bessel_transform(
+        adm::calc_radial_bessel_transform(
             std::span<const double>(golden.integrand), std::span<const double>(golden.grid_radius),
             0, std::span<const double>(golden.g_norm), std::span<double>(second.data(), npt));
         allocations = probe.count();
@@ -562,19 +562,19 @@ TEST(BesselTest, TransformLocalDeterministicAndMemoryBounded) {
     }
 
     // 只写 [0, npt)：多给一个元素，末尾哨兵必须原样保留。
-    abk::Buffer<double> padded(npt + 1);
+    adm::Buffer<double> padded(npt + 1);
     padded.data()[npt] = 1234.5;
-    abk::calc_radial_bessel_transform(
+    adm::calc_radial_bessel_transform(
         std::span<const double>(golden.integrand), std::span<const double>(golden.grid_radius), 1,
         std::span<const double>(golden.g_norm), std::span<double>(padded.data(), npt));
     EXPECT_EQ(padded.data()[npt], 1234.5);
 
     // 空输入退化：npt == 0 / nmesh == 0 都不崩、不写。
-    abk::calc_radial_bessel_transform(std::span<const double>(golden.integrand),
+    adm::calc_radial_bessel_transform(std::span<const double>(golden.integrand),
                                       std::span<const double>(golden.grid_radius), 0,
                                       std::span<const double>{}, std::span<double>{});
-    abk::Buffer<double> zeros(npt);
-    abk::calc_radial_bessel_transform(std::span<const double>{}, std::span<const double>{}, 2,
+    adm::Buffer<double> zeros(npt);
+    adm::calc_radial_bessel_transform(std::span<const double>{}, std::span<const double>{}, 2,
                                       std::span<const double>(golden.g_norm),
                                       std::span<double>(zeros.data(), npt));
     for (std::size_t index = 0; index < npt; ++index) {

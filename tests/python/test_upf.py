@@ -1,6 +1,6 @@
 """UPF v2 解析器自测（任务卡 wave-2/02、wave-2/04、wave-2/06、wave-2/07）。
 
-被测：``python/abk/io/upf.py``（Python 先行 IO，ADR-0017 step2/3）。
+被测：``python/adm/io/upf.py``（Python 先行 IO，ADR-0017 step2/3）。
 期望值全部取自 docs/design/pp-data.md / tests/data/README.md 的实测格式事实（不是解析器自证）；
 wave-2/06 的单位事实取自 docs/tasks/wave-0/08-report-upf-local-nlcc-units.md（PP_LOCAL=Ry、
 PP_NLCC=Bohr⁻³ 体密度、PP_RHOATOM=4πr²ρ 径向密度）；
@@ -19,10 +19,10 @@ import numpy as np
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-# abk 目前无 __init__.py（packages 布局由绑定卡定），此处直接暴露 python/ 作命名空间包根。
+# adm 目前无 __init__.py（packages 布局由绑定卡定），此处直接暴露 python/ 作命名空间包根。
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.io import calc_rho_from_rhoatom, read_upf  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.io import calc_rho_from_rhoatom, read_upf  # noqa: E402  (须在 sys.path 修正后导入)
 
 DATA_DIR = REPO_ROOT / "tests" / "data"
 LDA_FILE = DATA_DIR / "Si.pz-n-nc.UPF"

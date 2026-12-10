@@ -26,7 +26,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf import (  # noqa: E402
+from adm.scf import (  # noqa: E402
     BOHR_PER_ANGSTROM,
     calc_stress,
     run_scf,

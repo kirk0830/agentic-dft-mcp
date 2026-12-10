@@ -8,7 +8,7 @@
 import numpy as np
 import pytest
 
-from abk.scf import (
+from adm.scf import (
     calc_kb_operator,
     calc_rho_from_atomic,
     calc_structure_factor,

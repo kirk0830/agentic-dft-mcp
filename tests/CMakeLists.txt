@@ -1,18 +1,18 @@
 include(GoogleTest)
 
 # 测试入口共享 main：MPI 构建下负责 MPI_Init/MPI_Finalize（CommunicationDomain 的前置条件）。
-add_library(abk_test_main STATIC test_main.cpp)
-target_link_libraries(abk_test_main PUBLIC GTest::gtest abacus_kernel::abacus_kernel)
-target_compile_options(abk_test_main PRIVATE -Wall -Wextra -Wpedantic -Werror)
+add_library(adm_test_main STATIC test_main.cpp)
+target_link_libraries(adm_test_main PUBLIC GTest::gtest adm_kernel::adm_kernel)
+target_compile_options(adm_test_main PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
 # 统一注册：单进程（gtest_discover_tests）+ MPI 构建下 2 rank 重跑同一二进制。
 # 用例自身按 CommunicationDomain::size() 自适应，故同一份代码在 1/2 rank 下都成立。
-function(abk_add_unit_test name)
+function(adm_add_unit_test name)
   add_executable(${name} ${name}.cpp)
-  target_link_libraries(${name} PRIVATE abk_test_main)
+  target_link_libraries(${name} PRIVATE adm_test_main)
   target_compile_options(${name} PRIVATE -Wall -Wextra -Wpedantic -Werror)
   gtest_discover_tests(${name})
-  if(ABK_HAS_MPI)
+  if(ADM_HAS_MPI)
     add_test(NAME ${name}_mpi2
              COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 ${MPIEXEC_PREFLAGS}
                      $<TARGET_FILE:${name}> ${MPIEXEC_POSTFLAGS})
@@ -22,24 +22,24 @@ function(abk_add_unit_test name)
   endif()
 endfunction()
 
-abk_add_unit_test(kernel_info_test)
-abk_add_unit_test(buffer_test)
-abk_add_unit_test(partition_scheme_test)
+adm_add_unit_test(kernel_info_test)
+adm_add_unit_test(buffer_test)
+adm_add_unit_test(partition_scheme_test)
 target_compile_definitions(partition_scheme_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-abk_add_unit_test(planewave_mapping_test)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+adm_add_unit_test(planewave_mapping_test)
 # 全局逐 k 球枚举与并集棒表：离散集合对 Python 参考基准，含空球/触边/容量拒绝。
-abk_add_unit_test(planewave_union_test)
+adm_add_unit_test(planewave_union_test)
 target_compile_definitions(planewave_union_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-abk_add_unit_test(fft_grid_rank_partition_test)
-abk_add_unit_test(communication_domain_test)
-abk_add_unit_test(comm_ops_test)
-abk_add_unit_test(fft_transpose_test)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+adm_add_unit_test(fft_grid_rank_partition_test)
+adm_add_unit_test(communication_domain_test)
+adm_add_unit_test(comm_ops_test)
+adm_add_unit_test(fft_transpose_test)
 # 转置测试含 Python wave-2/22 转置的基准对照（tests/data/fft_transpose，见其 README）。
 target_compile_definitions(fft_transpose_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：覆盖多段 z 切分与“零棒 rank”退化路径。
   add_test(NAME fft_transpose_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
@@ -50,10 +50,10 @@ endif()
 
 # 3-pass FFT 内核（单带）：含对 Python 参考的基准对照（tests/data/fft_kernel，
 # 见其 README；并行参考 = wave-2/22 mpi FFT，单轴用例 = 串行 numpy）。
-abk_add_unit_test(fft_kernel_test)
+adm_add_unit_test(fft_kernel_test)
 target_compile_definitions(fft_kernel_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：覆盖多段 z 切分、零棒 rank 与多 rank 归一化路径。
   add_test(NAME fft_kernel_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
@@ -64,10 +64,10 @@ endif()
 
 # 实空间密度内核（calc_rho_from_wfc，单 k 逐带）：含对 Python calc_rho_from_wfc 的基准对照
 # （tests/data/rho，见其 README；参考 = 串行 density.py，换序/按 rank 切 slab）。
-abk_add_unit_test(rho_test)
+adm_add_unit_test(rho_test)
 target_compile_definitions(rho_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：覆盖多段 z 切分、零棒 rank 与跨 rank 归一化路径。
   add_test(NAME rho_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
@@ -79,10 +79,10 @@ endif()
 # G 空间对角场 + Hartree 势（calc_g_squared_kinetic / calc_vhartree）：含对 Python 参考
 # （enumerate_planewaves 的 g_cart/g2/kinetic 与 potential.calc_vhartree）的基准对照
 # （tests/data/vh，见其 README；逐 G 量按 rank 取本地子集）。
-abk_add_unit_test(potential_test)
+adm_add_unit_test(potential_test)
 target_compile_definitions(potential_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：覆盖零本地系数 rank 与多 rank 本地子集一致。
   add_test(NAME potential_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
@@ -93,10 +93,10 @@ endif()
 
 # 实空间 XC LDA PZ（calc_exc_vxc_pz）：含对 Python calc_exc_vxc_lda_pz 的基准对照
 # （tests/data/xc，见其 README；逐格点 elementwise，按 rank 切实空间 slab）。
-abk_add_unit_test(xc_test)
+adm_add_unit_test(xc_test)
 target_compile_definitions(xc_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：覆盖 z 切段不均与各 rank 本地独立（无通信）。
   add_test(NAME xc_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
@@ -108,10 +108,10 @@ endif()
 # 自旋极化 XC LDA（calc_exc_vxc_spin，nspin=2 共线）：同源对拍 Python calc_exc_vxc_lda_spin
 # （tests/data/xc_spin，见其 README；rho 交错 2np、zk np、vrho 2np）+ ζ=0 退化 + ζ=±1 全极化
 # 闭式 + 总密度真空掩模 + nspin/尺寸校验不 abort。
-abk_add_unit_test(xc_spin_test)
+adm_add_unit_test(xc_spin_test)
 target_compile_definitions(xc_spin_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：z 切段不均下各 rank 独立（无通信）且真空/占据计数跨 rank 归约一致。
   add_test(NAME xc_spin_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
@@ -122,10 +122,10 @@ endif()
 
 # GGA PBE 交换关联（BL-gga-02）：谱梯度/散度解析锚点 + elementwise 同源（同一 libxc）+
 # 端到端 golden（tests/data/xc_gga，见其 README）+ FD 硬门 v_xc = δE_xc/δρ（离散自洽）。
-abk_add_unit_test(gga_test)
+adm_add_unit_test(gga_test)
 target_compile_definitions(gga_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：z-slab 不均（5 层 / 4 rank）下的逐 rank 梯度与跨 rank 集合散度。
   add_test(NAME gga_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
@@ -137,10 +137,10 @@ endif()
 # GGA PBE 共线自旋极化（BL-spin-02）：σ[3]=(uu,ud,dd)/交叉通量/vxc 的 elementwise 锚点 +
 # 同源 elementwise（calc_exc_vxc_gga nspin=2 ↔ 同一 libxc）+ 端到端 golden（tests/data/
 # xc_gga_spin，见其 README）+ 2-channel FD 硬门 δE/δρ_up 与 δE/δρ_down 各自独立。
-abk_add_unit_test(gga_spin_test)
+adm_add_unit_test(gga_spin_test)
 target_compile_definitions(gga_spin_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：每自旋梯度/散度是集合调用，z-slab 不均下两通道的谱算子各钉一遍。
   add_test(NAME gga_spin_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
@@ -151,10 +151,10 @@ endif()
 
 # 球 Bessel j_l（calc_spherical_bessel，通用 l）+ 径向变换（calc_radial_bessel_transform）：
 # 含对 Python 参考的基准对照（tests/data/bessel，见其 README；变换无通信，文件内容与 rank 数无关）。
-abk_add_unit_test(bessel_test)
+adm_add_unit_test(bessel_test)
 target_compile_definitions(bessel_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：覆盖各 rank 本地独立（无通信）与 P=4 的基准文件。
   add_test(NAME bessel_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
@@ -165,10 +165,10 @@ endif()
 
 # 结构因子 S(G)（calc_structure_factor，单位权重）：含对 Python calc_structure_factor 的基准对照
 # （tests/data/structure_factor，见其 README；逐 G 量按 rank 取本地子集，原子位置与 rank 无关）。
-abk_add_unit_test(structure_factor_test)
+adm_add_unit_test(structure_factor_test)
 target_compile_definitions(structure_factor_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：覆盖零本地系数 rank 与各 rank 本地独立（无通信）。
   add_test(NAME structure_factor_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
@@ -180,10 +180,10 @@ endif()
 # 局域赝势 V_loc(G)（calc_vloc，erf 尾解析扣除 + 结构因子 + 有限 G=0）：含对 Python calc_vloc 的
 # 基准对照（tests/data/vloc，见其 README；真实 Si UPF 的 PP_LOCAL + 三斜一般位置，逐 G 量按 rank
 # 取本地子集）。
-abk_add_unit_test(vloc_test)
+adm_add_unit_test(vloc_test)
 target_compile_definitions(vloc_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：覆盖零本地系数 rank 与各 rank 本地独立（无通信）。
   add_test(NAME vloc_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
@@ -196,10 +196,10 @@ endif()
 # 内核禁 ng×ng）+ 实球谐 helper（l=0,1）：含对 Python calc_kb_factorization 的基准对照与
 # 「(1/Ω)·P·C·P† == 稠密 calc_kb_operator」的交叉（tests/data/kb，见其 README；基准文件内容与
 # rank 数无关 = 各 rank 独立建自己 k 球的证据）。
-abk_add_unit_test(kb_test)
+adm_add_unit_test(kb_test)
 target_compile_definitions(kb_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：覆盖各 rank 本地独立（无通信）与 P=4 的基准文件。
   add_test(NAME kb_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
@@ -209,12 +209,12 @@ if(ABK_HAS_MPI)
 endif()
 
 # 矩阵自由 Hψ（动能 + 局域势（3-pass FFT）+ KB 三项算符和；ADR-0023 禁 ng×ng）：含对 Python
-# `abk.scf.hamiltonian`（wave-4/01）的总/分项基准对照、稠密 H@ψ 交叉（仅小 ng）、常势解析钉、
+# `adm.scf.hamiltonian`（wave-4/01）的总/分项基准对照、稠密 H@ψ 交叉（仅小 ng）、常势解析钉、
 # 三势线性、热路径零分配/禁 ng×ng 探针、分布 vs 串行一致（tests/data/hpsi，见其 README）。
-abk_add_unit_test(hpsi_test)
+adm_add_unit_test(hpsi_test)
 target_compile_definitions(hpsi_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：覆盖多段 z 切分、零棒 rank 与分布 FFT 的逐带集合路径。
   add_test(NAME hpsi_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
@@ -226,10 +226,10 @@ endif()
 # Hψ / KB 在波函数并集布局下的消费验证（测试-only，wave-3/16a-6a7）：a3 逐 k 本地 map + a4 setup +
 # a5 G+k/kinetic + calc_kb_factorization 产真实多投影子 P/C，钉三项/顶层对既有 hpsi golden、KB 同行序
 # 与行序敏感度、G+k=0 精确零列、零行/零棒 rank 集合参与、poison scratch/尾哨兵/nband==0 与短 scratch 拒绝。
-abk_add_unit_test(hpsi_dual_layout_test)
+adm_add_unit_test(hpsi_dual_layout_test)
 target_compile_definitions(hpsi_dual_layout_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：覆盖零行/零棒 rank 的逐带集合与 becp 全归约；集合调用须有限超时。
   add_test(NAME hpsi_dual_layout_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
@@ -243,31 +243,31 @@ if(ABK_HAS_MPI)
 endif()
 
 # 广义厄米本征原语（diagonalize，LAPACK zhegv/zheev 薄封装；ADR-0023 禁 ng×ng、ADR-0019
-# 工作区调用方预分配）：含对 Python `abk.scf.linear_algebra.diagonalize` 的基准对照（evals 逐元素
+# 工作区调用方预分配）：含对 Python `adm.scf.linear_algebra.diagonalize` 的基准对照（evals 逐元素
 # + 相位/简并无关判据：逐列残差、evecs† S evecs = I、简并子空间投影器）、正定护栏、形状守卫、
 # 「只读上三角」、热路径零分配探针与工作区复用哨兵（tests/data/diagonalize，见其 README）。
-abk_add_unit_test(linear_algebra_test)
+adm_add_unit_test(linear_algebra_test)
 target_compile_definitions(linear_algebra_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
 
 # 稠密矩阵资源 handle（DenseMatrix，T009）+ gemm free function（ADR-0029：资源 handle + linalg
 # free function，serial 行主序 host BLAS，BLACS/ScaLAPACK 分派预留）：含对 numpy 参考的基准对照
 # （transa/transb 全组合、alpha/beta、行主序 ld padding）、资源语义（拥有 RAII/引用零拷贝）、
 # 分派结构（serial 实测 / 分布式 NOT_IMPLEMENTED 非零桩）、形状守卫、热路径零分配探针
 # （tests/data/dense_matrix，见其 README）。
-abk_add_unit_test(dense_matrix_test)
+adm_add_unit_test(dense_matrix_test)
 target_compile_definitions(dense_matrix_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
 
 # Rayleigh-Ritz 子空间对角化（三步：hcc/scc 收缩 + 跨 rank allreduce + 广义本征 + 旋转；
 # ADR-0023 决策 1/4：禁 ng×ng、不正交广义保留 scc、相位一致）：含对 Python
-# `abk.scf.rayleigh_ritz`（wave-4/02）的基准对照（evals 逐元素 + 相位鲁棒矢量）、Rayleigh 商、
+# `adm.scf.rayleigh_ritz`（wave-4/02）的基准对照（evals 逐元素 + 相位鲁棒矢量）、Rayleigh 商、
 # 正交归一、朴素收缩复核 + 「本地部分和 ≠ 全局值」（缺 allreduce 的可观测性）、稠密全谱交叉、
 # 守卫/非正定护栏、热路径零分配/禁 ng×ng 探针（tests/data/rayleigh_ritz，见其 README）。
-abk_add_unit_test(rayleigh_ritz_test)
+adm_add_unit_test(rayleigh_ritz_test)
 target_compile_definitions(rayleigh_ritz_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：覆盖「零本地列的 rank」（ng < 4）与 hcc/scc 的跨 rank 归约。
   add_test(NAME rayleigh_ritz_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
@@ -278,14 +278,14 @@ endif()
 
 # block Davidson 迭代本征求解（matrix-free：算符/重叠都经回调，禁 ng×ng；Teter 预条件；
 # 残差范数用**全局** ng 范数；Euclidean 归一并保留非正交扩增；增量 notconv 扩增 + 缓存
-# Ritz 旋转的重启；ADR-0023 决策 1/4/6/7）：含对 Python `abk.scf.davidson`（wave-4/03）的基准
+# Ritz 旋转的重启；ADR-0023 决策 1/4/6/7）：含对 Python `adm.scf.davidson`（wave-4/03）的基准
 # 对照（evals 逐元素 + 相位鲁棒矢量 + niter/converged/扩增轨迹**精确**）、稠密广义全谱交叉、
 # Teter Hartree 解析钉、守卫/秩亏/非正定传播、热路径零分配/禁 ng×ng 探针、P>1 的「本地范数
 # ≈ 1/P」残差归约指纹（tests/data/davidson，见其 README）。
-abk_add_unit_test(davidson_test)
+adm_add_unit_test(davidson_test)
 target_compile_definitions(davidson_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：覆盖「零本地列的 rank」（ng < 4）与残差范数/算符作用的跨 rank 归约。
   add_test(NAME davidson_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
@@ -297,10 +297,10 @@ endif()
 # 解析应力（C++ 基础设施 + 动能/Hartree/XC 三项）：逐分项对照 Python 有限差分基准
 # （numpy FD，同一组固定 f_nk/ρ(G)/系数、只变形 G 与 Ω）、解析锚点、归约指纹、零热路径分配
 # （tests/data/stress，见其 README）。
-abk_add_unit_test(stress_test)
+adm_add_unit_test(stress_test)
 target_compile_definitions(stress_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：覆盖 G 行（ng=365/49）与实空间 slab（npt=512）在非整除下的余数分布。
   add_test(NAME stress_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
@@ -313,10 +313,10 @@ endif()
 # Python 独立前向 FD（固定 G 集合、只仿射变形、h = 1e-5；对角喂完整 GGA v_xc，通量复用
 # 已 FD 验证的 A = 2·vsigma·∇ρ），符号/因子由 FD 仲裁；∇ρ = 0 退化逐位 == LDA、对称性、
 # 掩码域、迹等式、归约指纹、零热路径分配（tests/data/stress_gga，见其 README）。
-abk_add_unit_test(stress_gga_test)
+adm_add_unit_test(stress_gga_test)
 target_compile_definitions(stress_gga_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：覆盖实空间 slab（npt = 216）非整除余数与池内 6 分量 allreduce。
   add_test(NAME stress_gga_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
@@ -330,10 +330,10 @@ endif()
 # nspin=1 核（机器精度）、交叉通道 vsigma_ud 漏交叉/错因子由 FD 拒绝、各向异性非对角、对称性、
 # 迹等式、总密度掩码（真空洞）、均匀 ∇ρ=0 逐位 0、U8 完整 v_xc^σ、归约指纹、零热路径分配
 # （tests/data/stress_gga_spin，见其 README）。
-abk_add_unit_test(stress_gga_spin_test)
+adm_add_unit_test(stress_gga_spin_test)
 target_compile_definitions(stress_gga_spin_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：覆盖实空间 slab（npt = 216）非整除余数与两通道池内 6 分量 allreduce。
   add_test(NAME stress_gga_spin_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
@@ -345,10 +345,10 @@ endif()
 # 解析应力第二子卡：局域赝势项（dṽ/dG² 导数核 + coupling_6 组装）。逐分量对照 Python
 # 独立前向 FD（固定 G 集合只仿射变形）、type3/库仑相对符号退化 FD 钉死、导数核闭式锚点、
 # 立方对称/G=0 跳过、归约指纹、零热路径分配（tests/data/stress_local，见其 README）。
-abk_add_unit_test(stress_local_test)
+adm_add_unit_test(stress_local_test)
 target_compile_definitions(stress_local_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：覆盖 G 行（ng=365/49）非整除、G=0 只落在 rank 0 的分布。
   add_test(NAME stress_local_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
@@ -361,10 +361,10 @@ endif()
 # 逐分量对照 Python 独立前向 FD（固定 G 集合只仿射变形）、通量符号由 FD vs 翻转解析值钉死、
 # 径向核闭式锚点与 type1→type0 中心差分、E_cc 输入口径、立方对称/G=0 遮蔽、归约指纹、
 # 零热路径分配（tests/data/stress_nlcc，见其 README）。
-abk_add_unit_test(stress_nlcc_test)
+adm_add_unit_test(stress_nlcc_test)
 target_compile_definitions(stress_nlcc_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：覆盖 G 行（ng=1021/365/49）非整除、G=0 只落在 rank 0 的分布。
   add_test(NAME stress_nlcc_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
@@ -378,10 +378,10 @@ endif()
 # pair 列表只仿射变形）与 numpy 解析值、四项能量口径可重建、rec/real 通量符号与背景项 Ω 幂由
 # FD 钉死（翻转/错幂变体）、退化算例（单原子 Q=Z / 两点电荷 Q=0）测试侧独立 FD、立方对称、
 # 归约域分层、G=0 掩码、零热路径分配（tests/data/stress_ewald，见其 README）。
-abk_add_unit_test(stress_ewald_test)
+adm_add_unit_test(stress_ewald_test)
 target_compile_definitions(stress_ewald_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：覆盖 G 行（ng=515/201/33/147）与 pair 行（6/202/128/28）双重非整除，
   # 以及 G=0 只落在 rank 0、空 pair 分片（P > npairs）等分布路径。
   add_test(NAME stress_ewald_test_mpi4
@@ -396,10 +396,10 @@ endif()
 # golden（复用 tests/data/stress_ewald，见其 README）、自动+显式 α 双路径、α 搜索钉死与失败
 # 状态码、抗变异（漏 self/background、4π/Ω 误乘 self、G=0/r=0 误入、逐物种 loop、漏 allreduce）、
 # 中性 Q=0 背景精确 0、空本地块、守卫、零热路径分配与 scratch 复用。
-abk_add_unit_test(ewald_energy_test)
+adm_add_unit_test(ewald_energy_test)
 target_compile_definitions(ewald_energy_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：G 球（ng=515/201/33/147）与 pair 列表（6/202/128/28）双重非整除，
   # 以及「只有 G=0 且落在非 0 rank」的空本地块退化。
   add_test(NAME ewald_energy_test_mpi4
@@ -413,10 +413,10 @@ endif()
 # 16a-1 枚举，全局耦合 decision 9）。硬门：力对 golden、力 vs 能量中心差分（纯 h² ratio ≈ 4，
 # 钉相位/符号）、ΣF=0、分项分解 + 抗变异（f' 漏项/因子 2/相位/漏项/G=0/逐物种/漏 allreduce）、
 # 中性 Q=0、守卫/退化、零热路径分配与 scratch 复用（tests/data/ewald_force，见其 README）。
-abk_add_unit_test(ewald_force_test)
+adm_add_unit_test(ewald_force_test)
 target_compile_definitions(ewald_force_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：G 球（ng=515/201/33/147）非整除、G=0 只落在 rank 0、translation 块切分
   # 双段合并、以及本地部分力 vs 全局力（漏 allreduce）指纹。
   add_test(NAME ewald_force_test_mpi4
@@ -431,10 +431,10 @@ endif()
 # 冻结场能量中心差分（纯 h² ratio ≈ 4，钉相位/conj/符号）、G=0 贡献精确 0、local/nlcc 同构、
 # 抗变异（漏 −iG/实虚部/相位/conj/Ω/负号/漏 allreduce）、守卫/退化、零热路径分配与 scratch 复用
 # （tests/data/form_factor_force，见其 README）。
-abk_add_unit_test(form_factor_force_test)
+adm_add_unit_test(form_factor_force_test)
 target_compile_definitions(form_factor_force_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：G 块（npt 27/8/12/8/18）非整除、显式空 G 块退化，以及本地部分力 vs
   # 全局力（漏 allreduce）指纹。
   add_test(NAME form_factor_force_test_mpi4
@@ -450,10 +450,10 @@ endif()
 # 仿射变形）、通量符号/错系数/report ⑤ 的 −ε_nk·q_ab 项由 FD 永久钉死、q_ab 闭式与厄米、
 # 退化算例测试侧独立 FD、立方对称、同口径归约指纹、守卫、零热路径分配与流式
 # （tests/data/stress_nonlocal，见其 README）。
-abk_add_unit_test(stress_nonlocal_test)
+adm_add_unit_test(stress_nonlocal_test)
 target_compile_definitions(stress_nonlocal_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：覆盖 G 行（ng=147/47/70）非整除、G+k=0 只落在 rank 0、以及
   # dbecp 全 G allreduce 与 6 分量通量归约的分布路径。
   add_test(NAME stress_nonlocal_test_mpi4
@@ -469,10 +469,10 @@ endif()
 # 漏项/错 k 权重/重复计数/翻符号（错变体与 FD 差 > 1e-4）；解析锚点（立方对称、单原子大胞、
 # Tr σ = (3/Ω)∂E/∂lnΩ 体变 FD 交叉、各项单独退化）；同口径归约（P=1/2/4 同一 golden）；
 # 守卫与零热路径分配（tests/data/stress_total，见其 README）。
-abk_add_unit_test(stress_total_test)
+adm_add_unit_test(stress_total_test)
 target_compile_definitions(stress_total_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：三份 golden 的 G 行（145/515/1045）、逐 k 球（142/140/515/1045）、
   # xc slab（512）与 Ewald G（145/515/1045）/ pair 行（202/28/0）都非整除（或空分片），
   # 且本层**不得**再 allreduce（多一次会让总应力在 P≥2 放大 P 倍，从而不等于同一份 golden）。
@@ -489,10 +489,10 @@ endif()
 # calc_kb_factorization + hpsi_kb 逐位一致且禁秩 1 坍缩、抗变异（漏 i/用 G/错 conj/f_nk²/漏
 # 1/Ω/漏第二项/漏 w_k/跨原子 D/秩 1 坍缩/漏 allreduce）、G+k=0 的 l ≥ 1 列精确 0、守卫/退化、
 # 零热路径分配与 scratch 复用（tests/data/kb_force，见其 README）。
-abk_add_unit_test(kb_force_test)
+adm_add_unit_test(kb_force_test)
 target_compile_definitions(kb_force_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：G 行（ng=113/104/195/70/151/81）非整除、G+k=0 只落在单个 rank、A/u
   # 两次全归约的分布路径，以及本地部分力 vs 全局力（漏 allreduce）指纹。
   add_test(NAME kb_force_test_mpi4
@@ -505,10 +505,10 @@ endif()
 # C++ 总力装配 `calc_forces`（wave-3/16a-5）：Heavy（内部两次正向 FFT），固定求和序
 # local → KB → Ewald（一次）→ NLCC；硬门 = 未修改 Python 全网格参考、分项分解、FD h²、
 # 抗变异、KB 行分片、NLCC presence、守卫、零热路径分配（tests/data/forces_assembly）。
-abk_add_unit_test(forces_assembly_test)
+adm_add_unit_test(forces_assembly_test)
 target_compile_definitions(forces_assembly_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：FFT 行数与 KB 球行数对 rank 数非整除，覆盖 padding/转置/逐物种 scatter；
   # KB overlap/gradient 各 ×P 归约 ⇒ 重复持行使二次型力 ×P²。错序会挂死，故设超时。
   add_test(NAME forces_assembly_test_mpi4
@@ -523,8 +523,8 @@ if(ABK_HAS_MPI)
 endif()
 
 # MPI 集成测试设有限超时，避免某 rank 跳过集合调用时永久挂起。
-abk_add_unit_test(empty_k_mapping_test)
-if(ABK_HAS_MPI)
+adm_add_unit_test(empty_k_mapping_test)
+if(ADM_HAS_MPI)
   add_test(NAME empty_k_mapping_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:empty_k_mapping_test> ${MPIEXEC_POSTFLAGS})
@@ -537,10 +537,10 @@ if(ABK_HAS_MPI)
 endif()
 
 # 双布局装配（parent_stick / 逐 k 本地四表 / fullmesh 四表）：离散索引对 numpy golden。
-abk_add_unit_test(planewave_layout_test)
+adm_add_unit_test(planewave_layout_test)
 target_compile_definitions(planewave_layout_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：覆盖零棒 rank、零行 rank 与 nrank>nz 的装配/内核门分层。
   add_test(NAME planewave_layout_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
@@ -556,10 +556,10 @@ endif()
 # 两布局 FFT plans/工作区生命周期契约（caller-owned setup，无 FFT 数值消费）：只读 6a3 golden
 # 构造 wave/density 两划分，钉共享 slab + 两 stick + 两套 plans + 一对 scratch、槽位互异/零棒槽位、
 # 重入与幂等 destroy、跨 k 换 map 不重建、尺寸断言拒绝（单进程 death test）与预算公式。
-abk_add_unit_test(fft_setup_lifecycle_test)
+adm_add_unit_test(fft_setup_lifecycle_test)
 target_compile_definitions(fft_setup_lifecycle_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：覆盖 tiny_gamma 的零棒 rank 与跨 rank 空行 k；集合调用须有限超时。
   add_test(NAME fft_setup_lifecycle_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
@@ -575,10 +575,10 @@ endif()
 # 两布局 FFT 数值消费（测试-only 验证卡）：wave 并集 + density fullmesh 往返（poison scratch/哨兵）、
 # 解析 DFT oracle、旧 fft_kernel nk=1 golden 交叉、跨布局同网格下标一致、P1↔P2/P4、
 # 密度 balanced↔inherit 等价、零棒/零行 rank 非零本地场、plans/ns_local 不匹配断言拒绝。
-abk_add_unit_test(fft_dual_layout_test)
+adm_add_unit_test(fft_dual_layout_test)
 target_compile_definitions(fft_dual_layout_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   add_test(NAME fft_dual_layout_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:fft_dual_layout_test> ${MPIEXEC_POSTFLAGS})
@@ -594,11 +594,11 @@ endif()
 # 钉 nthreads=1 与串行规划逐位相同（零 golden churn 的代数依据）、nthreads>1 在既有 GOLDEN_TOL 内、
 # 配置只对其后创建的 plan 生效（fftw_planner_nthreads + work-loop 回调双观测）、非法 nthreads 拒绝、
 # destroy 后 cleanup 不崩、既有 FFT golden 与生成器逐字节不变（摘要门）。
-abk_add_unit_test(fft_threads_test)
+adm_add_unit_test(fft_threads_test)
 target_compile_definitions(fft_threads_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data"
-  ABK_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data"
+  ADM_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：MPI 进程隔离下各 rank 独立配置 planner（nrank ≤ nz 的 1 层 z 切分）。
   add_test(NAME fft_threads_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
@@ -614,10 +614,10 @@ endif()
 # ρ(r) 在 a3 生产 wave 并集布局下的消费验证（测试-only 验证卡）：density.py 串行参考（按 rank
 # 切 slab）与解析 oracle、跨分布电荷守恒全局归约、零行/零棒 rank 非零 ρ、ρ(G) 密度布局正变换桥、
 # poison scratch/尾哨兵/空带集、非法输入断言拒。
-abk_add_unit_test(rho_dual_layout_test)
+adm_add_unit_test(rho_dual_layout_test)
 target_compile_definitions(rho_dual_layout_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   add_test(NAME rho_dual_layout_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:rho_dual_layout_test> ${MPIEXEC_POSTFLAGS})
@@ -633,10 +633,10 @@ endif()
 # calc_rho_from_atomic 的基准对照（tests/data/rho_atomic，真实 Si/H UPF 的 PP_RHOATOM + 金刚石/
 # 简立方）、G=0 电荷归一化、独立解析径向 oracle、/Ω 恰一次与负相位、scratch poison/尾哨兵、
 # 自旋加权 S 复用、空输入与尺寸断言拒。基准内容与 rank 数无关（内核无 comm，各 rank 复制独立）。
-abk_add_unit_test(rho_atomic_test)
+adm_add_unit_test(rho_atomic_test)
 target_compile_definitions(rho_atomic_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   add_test(NAME rho_atomic_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:rho_atomic_test> ${MPIEXEC_POSTFLAGS})
@@ -653,10 +653,10 @@ endif()
 # G=0 芯电荷=原始 N_eff·natom（**不归一化**硬门）、4πr² 预乘逐点 + 独立解析径向 oracle、同构委托
 # 6b、/Ω 恰一次与负相位、scratch poison/尾哨兵/零分配、无芯退化全零、空输入与尺寸断言拒。基准内容
 # 与 rank 数无关（内核无 comm，各 rank 复制独立）。
-abk_add_unit_test(rho_core_test)
+adm_add_unit_test(rho_core_test)
 target_compile_definitions(rho_core_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   add_test(NAME rho_core_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:rho_core_test> ${MPIEXEC_POSTFLAGS})
@@ -672,10 +672,10 @@ endif()
 # 真实多投影子 P/C + 真实 FFT plans 建 PW 上下文；钉适配器与直接顶层 hpsi 逐位相等、桥+既有
 # davidson 端到端对 numpy 稠密 golden（h_cubic H l=[0,0,1] / si_diamond / tri_sparse）、零行/
 # 零棒 rank 集合语义、批行数变化紧凑、毒化 scratch 尾哨兵与空带/空球守卫。
-abk_add_unit_test(matrixfree_test)
+adm_add_unit_test(matrixfree_test)
 target_compile_definitions(matrixfree_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   add_test(NAME matrixfree_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:matrixfree_test> ${MPIEXEC_POSTFLAGS})
@@ -691,10 +691,10 @@ endif()
 # （vh_g/vxc_grid/vloc_g 与 golden 同值）→ V(G) → V(r)；钉对 Python `_assemble_potential` +
 # `fft_g_to_grid` 的 golden（si_diamond / h_cubic / sparse_grid，P1/2/4）、零棒/零行 rank 集合
 # 语义、G=0 与真空锚点、毒化 scratch 尾哨兵、空球退化输入。
-abk_add_unit_test(potential_grid_test)
+adm_add_unit_test(potential_grid_test)
 target_compile_definitions(potential_grid_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   add_test(NAME potential_grid_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:potential_grid_test> ${MPIEXEC_POSTFLAGS})
@@ -712,8 +712,8 @@ endif()
 # 上引入额外分配、F7 重建判据（cell 变重建 plans / 仅 k 变保留 plans 槽位与缓冲地址）、
 # move-only 与多 session 独立、init(nthreads) 先于 make_fft_plans 且不每 session cleanup、
 # 非法输入 assert 拒绝（单进程 death test）。
-abk_add_unit_test(cpu_calculation_context_test)
-if(ABK_HAS_MPI)
+adm_add_unit_test(cpu_calculation_context_test)
+if(ADM_HAS_MPI)
   # 4 rank 额外重跑：覆盖零棒/零行 rank 的集合 FFT 路径与两 scope 的池内独立。
   add_test(NAME cpu_calculation_context_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
@@ -730,10 +730,10 @@ endif()
 # free-chain 逐位一致、端到端对 Python numpy golden（暖启动 RR 旁路 + 冷启动 davidson）、
 # 热路径分配不超 free-chain 基线、wfc ping-pong 不别名/未 OK 不交换/accept 纯奇偶交换、
 # prepare 守卫（单进程 death test）、per-k cache 行选择。
-abk_add_unit_test(context_kernels_test)
+adm_add_unit_test(context_kernels_test)
 target_compile_definitions(context_kernels_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   add_test(NAME context_kernels_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:context_kernels_test> ${MPIEXEC_POSTFLAGS})
@@ -748,10 +748,10 @@ endif()
 # rho/potential/fft 热点栈驻留绑定（wave-3/16a-7-T3b，ADR-0039 T3 边界/F-RHO）：4 包装 vs
 # 手工 free-chain 逐位一致、端到端对 Python 串行参考 + P=1 potential_grid golden、热路径零额外
 # 分配、staging 真被消费（取错势/错 k/置零 + ρ 覆盖写）、prepare/setup 守卫、全驻留 SCF 一步闭环。
-abk_add_unit_test(context_fields_test)
+adm_add_unit_test(context_fields_test)
 target_compile_definitions(context_fields_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   add_test(NAME context_fields_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:context_fields_test> ${MPIEXEC_POSTFLAGS})
@@ -767,10 +767,10 @@ endif()
 # 手工 free-chain 逐位一致（19 scratch 全 POISON）、端到端对未修改 Python golden + 冻结场 FD
 # 硬门、热路径零堆分配（无 applier 豁免）、staging 真被消费（错物种/错 UPF 量/错 k + ρ 扰动 +
 # 覆盖写 + presence=0 空 core）、prepare/setup 守卫、退化集合（空 occupations/单袋/零行 rank）。
-abk_add_unit_test(context_forces_test)
+adm_add_unit_test(context_forces_test)
 target_compile_definitions(context_forces_test PRIVATE
-  ABK_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-if(ABK_HAS_MPI)
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
   add_test(NAME context_forces_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:context_forces_test> ${MPIEXEC_POSTFLAGS})
@@ -785,8 +785,8 @@ endif()
 # 变长散播原语（wave-3/16a-7-M2a，ADR-0041 D4/F5/D7）：gatherv 的镜像，PUSH_FIELD 数据平面用。
 # 钉不均匀段长、零计数 rank、全 dtype（f64/c128/i32/i64/u8/bool）、非零 root 与非 root 不写
 # 本地尾哨兵，以及 scatterv∘gatherv 往返逐位恒等。
-abk_add_unit_test(comm_ops_scatterv_test)
-if(ABK_HAS_MPI)
+adm_add_unit_test(comm_ops_scatterv_test)
+if(ADM_HAS_MPI)
   add_test(NAME comm_ops_scatterv_test_mpi4
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:comm_ops_scatterv_test> ${MPIEXEC_POSTFLAGS})
@@ -801,12 +801,12 @@ endif()
 # RPC 线格式编解码（wave-3/16a-7-M1，ADR-0041 D1/D2/D3）：共享 golden 语料逐帧
 # decode→结构化值比对 + re-encode→逐字节比对、帧头/长度/上限/HELLO 语义错误路径、随机
 # 数组与 None 操作数往返。fixture 与 manifest 由 tools/gen_rpc_frames_golden.py 生成。
-abk_add_unit_test(rpc_codec_test)
+adm_add_unit_test(rpc_codec_test)
 target_compile_definitions(rpc_codec_test PRIVATE
-  ABK_RPC_FRAME_DIR="${PROJECT_SOURCE_DIR}/tests/data/rpc_frames")
+  ADM_RPC_FRAME_DIR="${PROJECT_SOURCE_DIR}/tests/data/rpc_frames")
 
 # 跨语言 echo 小工具（M1 G2③）：供 tests/python/test_rpc_codec.py 经 subprocess 调用，
 # 验证 C++ 侧对 Python 编码帧的 decode→re-encode 逐字节闭环；不进 bindings（M1 禁改）。
 add_executable(rpc_frame_echo rpc_frame_echo.cpp)
-target_link_libraries(rpc_frame_echo PRIVATE abacus_kernel::abacus_kernel)
+target_link_libraries(rpc_frame_echo PRIVATE adm_kernel::adm_kernel)
 target_compile_options(rpc_frame_echo PRIVATE -Wall -Wextra -Wpedantic -Werror)

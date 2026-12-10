@@ -6,7 +6,7 @@
 import numpy as np
 import pytest
 
-from abk.scf import diagonalize, mix_linear, mix_pulay, mix_rho
+from adm.scf import diagonalize, mix_linear, mix_pulay, mix_rho
 
 
 # --------------------------------------------------------------------------- 混合 / 对角化

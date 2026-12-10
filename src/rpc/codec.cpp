@@ -1,4 +1,4 @@
-#include "abk/rpc/codec.h"
+#include "adm/rpc/codec.h"
 
 #include <array>
 #include <bit>
@@ -17,7 +17,7 @@
 #include <type_traits>
 #include <vector>
 
-namespace abk {
+namespace adm {
 namespace {
 
 using Kind = FieldKind;
@@ -789,4 +789,4 @@ void check_hello_ack(std::span<const FieldValue> fields) {
     }
 }
 
-} // namespace abk
+} // namespace adm

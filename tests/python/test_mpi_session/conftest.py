@@ -1,7 +1,7 @@
 """M3a transport/进程生命周期测试夹具（Stage M Python 客户端，纯 socket 零 MPI）。
 
-server 二进制取 `ABK_SERVER_BIN`（默认 `build-server/server/abk_compute_server`，SPMD 构建）；
-纯 serial 用例优先用 `ABK_SERVER_BIN_SERIAL` / `build-server-off/server/abk_compute_server`
+server 二进制取 `ADM_SERVER_BIN`（默认 `build-server/server/adm_compute_server`，SPMD 构建）；
+纯 serial 用例优先用 `ADM_SERVER_BIN_SERIAL` / `build-server-off/server/adm_compute_server`
 （MPI OFF 构建）。缺二进制或缺 mpirun 的用例显式 skip，不算通过。
 
 运行前先导出伪根前缀（server 动态链 `libmpi.so.40` 等，见 `docs/env/08-server-build.md` §2）：
@@ -27,13 +27,13 @@ PYTHON_DIR = REPO_ROOT / "python"
 if str(PYTHON_DIR) not in sys.path:
     sys.path.insert(0, str(PYTHON_DIR))
 
-from abk.session._mpi import ServerProcess, mpirun_path  # noqa: E402
+from adm.session._mpi import ServerProcess, mpirun_path  # noqa: E402
 
 #: SPMD（MPI ON）构建，mpirun -n P 用例用。
-SERVER_BIN = Path(os.environ.get("ABK_SERVER_BIN", "build-server/server/abk_compute_server"))
+SERVER_BIN = Path(os.environ.get("ADM_SERVER_BIN", "build-server/server/adm_compute_server"))
 #: serial（MPI OFF）构建，纯 P=1 用例优先用；缺失时退回 SPMD 二进制的 ranks=1 分支。
 SERIAL_BIN = Path(
-    os.environ.get("ABK_SERVER_BIN_SERIAL", "build-server-off/server/abk_compute_server")
+    os.environ.get("ADM_SERVER_BIN_SERIAL", "build-server-off/server/adm_compute_server")
 )
 MPIRUN = mpirun_path()
 

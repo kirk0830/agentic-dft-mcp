@@ -8,8 +8,8 @@ import math
 import numpy as np
 import pytest
 
-from abk.scf import EigensolverStrategy, mix_rho
-from abk.scf.run_scf import (
+from adm.scf import EigensolverStrategy, mix_rho
+from adm.scf.run_scf import (
     _calc_band_energy,
     _calc_drho,
     _calc_energy_terms,

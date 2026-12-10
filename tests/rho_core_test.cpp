@@ -15,9 +15,9 @@
 #include <string>
 #include <vector>
 
-#include "abk/scf/potential.h"
-#include "abk/scf/rho.h"
-#include "abk/scf/structure_factor.h"
+#include "adm/scf/potential.h"
+#include "adm/scf/rho.h"
+#include "adm/scf/structure_factor.h"
 
 namespace {
 
@@ -85,7 +85,7 @@ public:
 };
 
 // --- golden 数据（tools/gen_rho_from_core_golden.py 生成，%.17g 落盘）----------------------
-// 参考是 Python 串行 `abk.scf.density.calc_rho_from_core`（真实有芯 Si UPF 的 PP_NLCC 体密度）。
+// 参考是 Python 串行 `adm.scf.density.calc_rho_from_core`（真实有芯 Si UPF 的 PP_NLCC 体密度）。
 struct Golden {
     std::size_t natom = 0;
     double volume = 0.0;
@@ -104,7 +104,7 @@ struct Golden {
 };
 
 std::string golden_path(const char* name) {
-    return std::string(ABK_TEST_DATA_DIR) + "/rho_core/" + name + ".txt";
+    return std::string(ADM_TEST_DATA_DIR) + "/rho_core/" + name + ".txt";
 }
 
 bool load_golden(const std::string& path, Golden& golden) {
@@ -202,7 +202,7 @@ void rho_core_call(std::span<const double> g_norm, std::span<const Complex> stru
                    std::span<const double> core_radial, double volume,
                    std::vector<double>& radial_density, std::vector<double>& integrand,
                    std::vector<double>& radial_sum, std::span<Complex> rho_g) {
-    abk::calc_rho_from_core(g_norm, structure_factor, grid_radius, grid_weights, core_radial,
+    adm::calc_rho_from_core(g_norm, structure_factor, grid_radius, grid_weights, core_radial,
                             volume, std::span<double>(radial_density.data(), radial_density.size()),
                             std::span<double>(integrand.data(), integrand.size()),
                             std::span<double>(radial_sum.data(), radial_sum.size()), rho_g);
@@ -396,7 +396,7 @@ TEST(RhoCoreTest, DelegatesToAtomic) {
     std::vector<double> atomic_integrand(golden.nmesh);
     std::vector<double> atomic_radial(golden.npt);
     std::vector<Complex> atomic(golden.npt);
-    abk::calc_rho_from_atomic(golden.g_norm, golden.structure_factor, golden.grid_radius,
+    adm::calc_rho_from_atomic(golden.g_norm, golden.structure_factor, golden.grid_radius,
                               golden.grid_weights, std::span<const double>(radial_density),
                               golden.volume, std::span<double>(atomic_integrand),
                               std::span<double>(atomic_radial), std::span<Complex>(atomic));
@@ -417,7 +417,7 @@ TEST(RhoCoreTest, VolumeOnceAndStructureFactorPhase) {
 
     // S 由 C++ 负相位内核重算（真实 g_cart 与原子位置），与 golden 的 Python S 交叉。
     std::vector<Complex> structure_factor(golden.npt);
-    abk::calc_structure_factor(golden.g_cart, golden.atom_positions,
+    adm::calc_structure_factor(golden.g_cart, golden.atom_positions,
                                std::span<Complex>(structure_factor));
     double largest = 0.0;
     EXPECT_LE(tolerance_ratio(structure_factor, golden.structure_factor, GOLDEN_TOL, largest), 1.0)
@@ -502,7 +502,7 @@ TEST(RhoCoreTest, ScratchReusePoisonSentinel) {
     std::vector<double> padded_radial(golden.npt + 1, -1.0);
     std::vector<Complex> padded_rho(golden.npt + 1);
     padded_rho[golden.npt] = Complex(123.5, -678.5);
-    abk::calc_rho_from_core(golden.g_norm, golden.structure_factor, golden.grid_radius,
+    adm::calc_rho_from_core(golden.g_norm, golden.structure_factor, golden.grid_radius,
                             golden.grid_weights, golden.core_radial, golden.volume,
                             std::span<double>(padded_density.data(), golden.nmesh),
                             std::span<double>(padded_integrand.data(), golden.nmesh),
@@ -540,7 +540,7 @@ TEST(RhoCoreTest, DegenerateEmpty) {
     const Golden& golden = golden_case("si_diamond");
     ASSERT_TRUE((golden.npt > 0));
 
-    abk::calc_rho_from_core(std::span<const double>{}, std::span<const Complex>{},
+    adm::calc_rho_from_core(std::span<const double>{}, std::span<const Complex>{},
                             std::span<const double>{}, std::span<const double>{},
                             std::span<const double>{}, golden.volume, std::span<double>{},
                             std::span<double>{}, std::span<double>{}, std::span<Complex>{});
@@ -548,7 +548,7 @@ TEST(RhoCoreTest, DegenerateEmpty) {
     // nmesh == 0：radial_sum 全零 ⇒ ρ_core 全零且有限（不进入径向求和）。
     std::vector<double> radial_sum(golden.npt, 42.0);
     std::vector<Complex> rho_g(golden.npt, Complex(-1.0, -1.0));
-    abk::calc_rho_from_core(golden.g_norm, golden.structure_factor, std::span<const double>{},
+    adm::calc_rho_from_core(golden.g_norm, golden.structure_factor, std::span<const double>{},
                             std::span<const double>{}, std::span<const double>{}, golden.volume,
                             std::span<double>{}, std::span<double>{}, std::span<double>(radial_sum),
                             std::span<Complex>(rho_g));
@@ -562,7 +562,7 @@ TEST(RhoCoreTest, DegenerateEmpty) {
 
 // --- 硬门 9：尺寸/体积不符即 debug assert 拒（单进程；MPI 下死亡测试不作为门）----------------
 TEST(RhoCoreTest, RejectsWrongSizes) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     if (cd.size() != 1) {
         GTEST_SKIP() << "尺寸断言死亡测试固定在单进程";
     }
@@ -583,7 +583,7 @@ TEST(RhoCoreTest, RejectsWrongSizes) {
                           double volume, std::span<double> density_span,
                           std::span<double> integrand_span, std::span<double> radial_span,
                           std::span<Complex> output) {
-        abk::calc_rho_from_core(norm_vector, factor_span, grid_radius, weight_vector, core_span,
+        adm::calc_rho_from_core(norm_vector, factor_span, grid_radius, weight_vector, core_span,
                                 volume, density_span, integrand_span, radial_span, output);
     };
     const auto norm_span = std::span<const double>(g_norm);

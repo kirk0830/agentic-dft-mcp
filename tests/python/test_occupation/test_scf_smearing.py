@@ -11,7 +11,7 @@
 import numpy as np
 import pytest
 
-from abk.scf import (
+from adm.scf import (
     HARTREE_TO_EV,
     EigensolverStrategy,
     calc_occ_fermi_entropy,

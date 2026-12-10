@@ -16,9 +16,9 @@
 #include <string>
 #include <vector>
 
-#include "abk/core/buffer.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/scf/kb.h"
+#include "adm/core/buffer.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/scf/kb.h"
 
 namespace {
 
@@ -93,8 +93,8 @@ public:
 };
 
 // --- golden 数据（tools/gen_kb_golden.py 生成，%.17g 落盘）----------------------------------
-// 参考是 Python `abk.scf.hamiltonian_gpu.calc_kb_factorization`（矩阵自由 P/C），
-// 稠密条目另附 `abk.scf.kb.calc_kb_operator` 的 (ng, ng) 矩阵（**已含 1/Ω**）。
+// 参考是 Python `adm.scf.hamiltonian_gpu.calc_kb_factorization`（矩阵自由 P/C），
+// 稠密条目另附 `adm.scf.kb.calc_kb_operator` 的 (ng, ng) 矩阵（**已含 1/Ω**）。
 struct GoldenWavevector {
     std::string label;
     double k_cart[3] = {0.0, 0.0, 0.0};
@@ -124,7 +124,7 @@ struct Golden {
 };
 
 std::string golden_path(const char* name, int nrank) {
-    return std::string(ABK_TEST_DATA_DIR) + "/kb/" + name + "_p" + std::to_string(nrank) + ".txt";
+    return std::string(ADM_TEST_DATA_DIR) + "/kb/" + name + "_p" + std::to_string(nrank) + ".txt";
 }
 
 bool golden_exists(const std::string& path) {
@@ -330,12 +330,12 @@ std::vector<ColumnKey> column_keys(const Golden& golden) {
 
 // --- 被测内核的一次调用（七条 scratch 全部由调用方预分配，ADR-0019）-------------------------
 struct Scratch {
-    abk::Buffer<double> g_norm;
-    abk::Buffer<double> unit_vectors;
-    abk::Buffer<double> integrand;
-    abk::Buffer<double> radial_fourier;
-    abk::Buffer<double> channel_fourier;
-    abk::Buffer<Complex> atom_phase;
+    adm::Buffer<double> g_norm;
+    adm::Buffer<double> unit_vectors;
+    adm::Buffer<double> integrand;
+    adm::Buffer<double> radial_fourier;
+    adm::Buffer<double> channel_fourier;
+    adm::Buffer<Complex> atom_phase;
 
     Scratch(std::size_t ng, std::size_t number_of_projectors, std::size_t nmesh)
         : g_norm(ng), unit_vectors(ng * 3), integrand(nmesh),
@@ -364,7 +364,7 @@ struct Scratch {
 
 void factorization_call(const Golden& golden, std::span<const double> g_shifted, Scratch& scratch,
                         std::span<Complex> projectors, std::span<double> channel_coupling) {
-    abk::calc_kb_factorization(
+    adm::calc_kb_factorization(
         std::span<const double>(golden.beta_radial.data(), golden.beta_radial.size()),
         std::span<const int>(golden.angular_momenta.data(), golden.angular_momenta.size()),
         std::span<const double>(golden.projector_coupling.data(), golden.projector_coupling.size()),
@@ -448,7 +448,7 @@ constexpr const char* CASES[] = {
 // --- 硬门 1：P/C == Python calc_kb_factorization（golden P=1/2/4，真实 Si UPF）--------------
 // 每个进程都验证全部用例：内核是纯 per-k 局部函数（无通信），结果不得依赖本进程的 rank 身份。
 TEST(KbTest, MatchesPythonFactorization) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     int checked = 0;
     for (const char* name : CASES) {
         Golden golden;
@@ -462,8 +462,8 @@ TEST(KbTest, MatchesPythonFactorization) {
         for (const GoldenWavevector& entry : golden.wavevectors) {
             ASSERT_EQ(entry.rank, rank) << name << " 的 rank 与 natom·Σ(2l+1) 不符";
             Scratch scratch(entry.ng, golden.number_of_projectors, golden.nmesh);
-            abk::Buffer<Complex> projectors(entry.ng * rank);
-            abk::Buffer<double> coupling(rank * rank);
+            adm::Buffer<Complex> projectors(entry.ng * rank);
+            adm::Buffer<double> coupling(rank * rank);
             factorization_call(
                 golden, std::span<const double>(entry.g_shifted.data(), entry.g_shifted.size()),
                 scratch, std::span<Complex>(projectors.data(), projectors.size()),
@@ -492,7 +492,7 @@ TEST(KbTest, MatchesPythonFactorization) {
 
 // --- 硬门 2：rank == natom·Σ_l(2l+1)，且耦合只在「同原子 + 同 (l, m)」通道内非零 ------------
 TEST(KbTest, RankAndCouplingBlockStructure) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     int checked = 0;
     for (const char* name : CASES) {
         Golden golden;
@@ -514,8 +514,8 @@ TEST(KbTest, RankAndCouplingBlockStructure) {
         for (const GoldenWavevector& entry : golden.wavevectors) {
             EXPECT_EQ(entry.rank, rank) << name;
             Scratch scratch(entry.ng, golden.number_of_projectors, golden.nmesh);
-            abk::Buffer<Complex> projectors(entry.ng * rank);
-            abk::Buffer<double> coupling(rank * rank);
+            adm::Buffer<Complex> projectors(entry.ng * rank);
+            adm::Buffer<double> coupling(rank * rank);
             factorization_call(
                 golden, std::span<const double>(entry.g_shifted.data(), entry.g_shifted.size()),
                 scratch, std::span<Complex>(projectors.data(), projectors.size()),
@@ -552,7 +552,7 @@ TEST(KbTest, RankAndCouplingBlockStructure) {
 //   (a) 同 (l, m, projector) 而原子不同的两列，比值必须是 e^{−i(G+k)·(R_b−R_a)}（逐原子相位）；
 //   (b) 同 (l=1, 原子, projector) 的 m=−1/0/1 三列，比值必须是 u_y : u_z : u_x（comp 映射）。
 TEST(KbTest, ColumnOrderPhaseAndMagneticMapping) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     const std::string path = golden_path("triclinic_general", cd.size());
     ASSERT_TRUE(load_golden(path, golden)) << "基准文件缺失或格式错：" << path;
@@ -560,8 +560,8 @@ TEST(KbTest, ColumnOrderPhaseAndMagneticMapping) {
     const GoldenWavevector& entry = golden.wavevectors.front();
     const std::size_t rank = expected_rank(golden);
     Scratch scratch(entry.ng, golden.number_of_projectors, golden.nmesh);
-    abk::Buffer<Complex> projectors(entry.ng * rank);
-    abk::Buffer<double> coupling(rank * rank);
+    adm::Buffer<Complex> projectors(entry.ng * rank);
+    adm::Buffer<double> coupling(rank * rank);
     factorization_call(golden,
                        std::span<const double>(entry.g_shifted.data(), entry.g_shifted.size()),
                        scratch, std::span<Complex>(projectors.data(), projectors.size()),
@@ -650,7 +650,7 @@ TEST(KbTest, ColumnOrderPhaseAndMagneticMapping) {
 
 // --- 硬门 4：矩阵自由 == 稠密（测试侧小 ng 展开）；且与错误式 β̃·S(G) 展开明显不同 -----------
 TEST(KbTest, MatrixFreeEqualsDense) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     const std::string path = golden_path("si_diamond_dense", cd.size());
     ASSERT_TRUE(load_golden(path, golden)) << "基准文件缺失或格式错：" << path;
@@ -659,8 +659,8 @@ TEST(KbTest, MatrixFreeEqualsDense) {
     ASSERT_FALSE(entry.dense.empty()) << "该用例应带稠密 KB 对照";
     const std::size_t rank = expected_rank(golden);
     Scratch scratch(entry.ng, golden.number_of_projectors, golden.nmesh);
-    abk::Buffer<Complex> projectors(entry.ng * rank);
-    abk::Buffer<double> coupling(rank * rank);
+    adm::Buffer<Complex> projectors(entry.ng * rank);
+    adm::Buffer<double> coupling(rank * rank);
     factorization_call(golden,
                        std::span<const double>(entry.g_shifted.data(), entry.g_shifted.size()),
                        scratch, std::span<Complex>(projectors.data(), projectors.size()),
@@ -754,14 +754,14 @@ TEST(KbTest, RealSphericalHarmonicAnalytic) {
     const double constant = 1.0 / std::sqrt(4.0 * std::numbers::pi);
     const double prefactor = std::sqrt(3.0 / (4.0 * std::numbers::pi));
 
-    abk::calc_real_spherical_harmonic(0, 0, std::span<const double>(unit_vectors),
+    adm::calc_real_spherical_harmonic(0, 0, std::span<const double>(unit_vectors),
                                       std::span<double>(harmonic));
     for (std::size_t ig = 0; ig < ng; ++ig) {
         EXPECT_DOUBLE_EQ(harmonic[ig], constant) << "ig=" << ig;
     }
     const int components[3] = {1, 2, 0}; // m = −1 → y, 0 → z, 1 → x
     for (int magnetic = -1; magnetic <= 1; ++magnetic) {
-        abk::calc_real_spherical_harmonic(1, magnetic, std::span<const double>(unit_vectors),
+        adm::calc_real_spherical_harmonic(1, magnetic, std::span<const double>(unit_vectors),
                                           std::span<double>(harmonic));
         for (std::size_t ig = 0; ig < ng; ++ig) {
             const double expect = prefactor * unit_vectors[ig * 3 + components[magnetic + 1]];
@@ -815,8 +815,8 @@ TEST(KbTest, RadialBetaUsesTwoRadiusPowers) {
         golden.wavevectors.clear();
         golden.wavevectors.push_back(entry);
         Scratch scratch(ng, 1, golden.nmesh);
-        abk::Buffer<Complex> projectors(ng * rank);
-        abk::Buffer<double> coupling(rank * rank);
+        adm::Buffer<Complex> projectors(ng * rank);
+        adm::Buffer<double> coupling(rank * rank);
         factorization_call(golden, std::span<const double>(g_shifted.data(), g_shifted.size()),
                            scratch, std::span<Complex>(projectors.data(), projectors.size()),
                            std::span<double>(coupling.data(), coupling.size()));
@@ -865,7 +865,7 @@ TEST(KbTest, RadialBetaUsesTwoRadiusPowers) {
 
 // --- 硬门 7：投影子自变量是 **G+k（g_shifted）**，不是 G -----------------------------------
 TEST(KbTest, ShiftedWavevectorIsNotBareG) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     const std::string path = golden_path("si_diamond", cd.size());
     ASSERT_TRUE(load_golden(path, golden)) << "基准文件缺失或格式错：" << path;
@@ -882,8 +882,8 @@ TEST(KbTest, ShiftedWavevectorIsNotBareG) {
     ASSERT_NE(general, nullptr) << "缺少非零 k 的基准条目";
     const std::size_t rank = expected_rank(golden);
     Scratch scratch(general->ng, golden.number_of_projectors, golden.nmesh);
-    abk::Buffer<Complex> projectors(general->ng * rank);
-    abk::Buffer<double> coupling(rank * rank);
+    adm::Buffer<Complex> projectors(general->ng * rank);
+    adm::Buffer<double> coupling(rank * rank);
     factorization_call(
         golden, std::span<const double>(general->g_shifted.data(), general->g_shifted.size()),
         scratch, std::span<Complex>(projectors.data(), projectors.size()),
@@ -903,7 +903,7 @@ TEST(KbTest, ShiftedWavevectorIsNotBareG) {
             unshifted_g[ig * 3 + component] -= general->k_cart[component];
         }
     }
-    abk::Buffer<Complex> mutated(general->ng * rank);
+    adm::Buffer<Complex> mutated(general->ng * rank);
     factorization_call(golden, std::span<const double>(unshifted_g.data(), unshifted_g.size()),
                        scratch, std::span<Complex>(mutated.data(), mutated.size()),
                        std::span<double>(coupling.data(), coupling.size()));
@@ -921,7 +921,7 @@ TEST(KbTest, ShiftedWavevectorIsNotBareG) {
 
 // --- 硬门 8：G+k = 0 的行，l ≥ 1 的 P 列精确为 0、l = 0 列非零 ------------------------------
 TEST(KbTest, ZeroShiftedRowsDropHigherChannels) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     const std::string path = golden_path("g_shifted_zero", cd.size());
     ASSERT_TRUE(load_golden(path, golden)) << "基准文件缺失或格式错：" << path;
@@ -929,8 +929,8 @@ TEST(KbTest, ZeroShiftedRowsDropHigherChannels) {
     const std::size_t rank = expected_rank(golden);
     const std::vector<ColumnKey> keys = column_keys(golden);
     Scratch scratch(entry.ng, golden.number_of_projectors, golden.nmesh);
-    abk::Buffer<Complex> projectors(entry.ng * rank);
-    abk::Buffer<double> coupling(rank * rank);
+    adm::Buffer<Complex> projectors(entry.ng * rank);
+    adm::Buffer<double> coupling(rank * rank);
     factorization_call(golden,
                        std::span<const double>(entry.g_shifted.data(), entry.g_shifted.size()),
                        scratch, std::span<Complex>(projectors.data(), projectors.size()),
@@ -967,7 +967,7 @@ TEST(KbTest, ZeroShiftedRowsDropHigherChannels) {
 //   (c) 用漏乘的 stride 重放同一批列：末行最后两列落到按错值分配的缓冲之外（哨兵被抓），
 //       且重排后的 P 与 golden 明显不同 ⇒ 抗变异（把 rank 改回漏乘必然被抓住）。
 TEST(KbTest, MultiProjectorRankGuardAndNoOverflow) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     const std::string path = golden_path("h_multi_projector", cd.size());
     ASSERT_TRUE(load_golden(path, golden)) << "基准文件缺失或格式错：" << path;
@@ -983,8 +983,8 @@ TEST(KbTest, MultiProjectorRankGuardAndNoOverflow) {
     const GoldenWavevector& entry = golden.wavevectors.front();
     const std::size_t ng = entry.ng;
     Scratch scratch(ng, golden.number_of_projectors, golden.nmesh);
-    abk::Buffer<Complex> projectors(ng * rank);
-    abk::Buffer<double> coupling(rank * rank);
+    adm::Buffer<Complex> projectors(ng * rank);
+    adm::Buffer<double> coupling(rank * rank);
     factorization_call(golden,
                        std::span<const double>(entry.g_shifted.data(), entry.g_shifted.size()),
                        scratch, std::span<Complex>(projectors.data(), projectors.size()),
@@ -1071,7 +1071,7 @@ TEST(KbTest, MultiProjectorRankGuardAndNoOverflow) {
 
 // --- 硬门 9：无通信本地独立 + scratch 复用逐位 + 哨兵 + 零分配（禁 ng×ng）+ 空输入退化 ------
 TEST(KbTest, LocalDeterministicAndMemoryBounded) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     const std::string path = golden_path("triclinic_general", cd.size());
     ASSERT_TRUE(load_golden(path, golden)) << "基准文件缺失或格式错：" << path;
@@ -1080,13 +1080,13 @@ TEST(KbTest, LocalDeterministicAndMemoryBounded) {
     const std::span<const double> g_shifted(entry.g_shifted.data(), entry.g_shifted.size());
 
     Scratch scratch(entry.ng, golden.number_of_projectors, golden.nmesh);
-    abk::Buffer<Complex> first(entry.ng * rank);
-    abk::Buffer<double> first_coupling(rank * rank);
+    adm::Buffer<Complex> first(entry.ng * rank);
+    adm::Buffer<double> first_coupling(rank * rank);
     factorization_call(golden, g_shifted, scratch, std::span<Complex>(first.data(), first.size()),
                        std::span<double>(first_coupling.data(), first_coupling.size()));
 
-    abk::Buffer<Complex> second(entry.ng * rank);
-    abk::Buffer<double> second_coupling(rank * rank);
+    adm::Buffer<Complex> second(entry.ng * rank);
+    adm::Buffer<double> second_coupling(rank * rank);
     std::size_t allocations = 0;
     {
         // 七条 scratch 与两个输出全由调用方给 ⇒ 内核调用期间不得有任何堆分配
@@ -1106,8 +1106,8 @@ TEST(KbTest, LocalDeterministicAndMemoryBounded) {
     }
 
     // 只写 [0, ng*rank) 与 [0, rank*rank)：多给一个元素，末尾哨兵必须原样保留。
-    abk::Buffer<Complex> padded(entry.ng * rank + 1);
-    abk::Buffer<double> padded_coupling(rank * rank + 1);
+    adm::Buffer<Complex> padded(entry.ng * rank + 1);
+    adm::Buffer<double> padded_coupling(rank * rank + 1);
     padded.data()[entry.ng * rank] = Complex(123.5, -678.5);
     padded_coupling.data()[rank * rank] = 42.5;
     factorization_call(golden, g_shifted, scratch,
@@ -1119,8 +1119,8 @@ TEST(KbTest, LocalDeterministicAndMemoryBounded) {
     // 空输入退化：ng == 0 / number_of_projectors == 0 / natom == 0 都不崩、不越界写。
     {
         Scratch empty(0, golden.number_of_projectors, golden.nmesh);
-        abk::Buffer<Complex> none(0);
-        abk::Buffer<double> coupling(rank * rank);
+        adm::Buffer<Complex> none(0);
+        adm::Buffer<double> coupling(rank * rank);
         factorization_call(golden, std::span<const double>{}, empty,
                            std::span<Complex>(none.data(), 0),
                            std::span<double>(coupling.data(), coupling.size()));
@@ -1144,8 +1144,8 @@ TEST(KbTest, LocalDeterministicAndMemoryBounded) {
         no_projector.projector_coupling.clear();
         Scratch empty(3, 0, golden.nmesh);
         const std::vector<double> vectors(9, 0.1);
-        abk::Buffer<Complex> none(0);
-        abk::Buffer<double> coupling(0);
+        adm::Buffer<Complex> none(0);
+        adm::Buffer<double> coupling(0);
         factorization_call(no_projector, std::span<const double>(vectors.data(), vectors.size()),
                            empty, std::span<Complex>(none.data(), 0),
                            std::span<double>(coupling.data(), 0));
@@ -1156,8 +1156,8 @@ TEST(KbTest, LocalDeterministicAndMemoryBounded) {
         no_atom.atom_positions.clear();
         Scratch empty(3, golden.number_of_projectors, golden.nmesh);
         const std::vector<double> vectors(9, 0.1);
-        abk::Buffer<Complex> none(0);
-        abk::Buffer<double> coupling(0);
+        adm::Buffer<Complex> none(0);
+        adm::Buffer<double> coupling(0);
         factorization_call(no_atom, std::span<const double>(vectors.data(), vectors.size()), empty,
                            std::span<Complex>(none.data(), 0),
                            std::span<double>(coupling.data(), 0));
@@ -1166,7 +1166,7 @@ TEST(KbTest, LocalDeterministicAndMemoryBounded) {
 
 // --- 无通信的旁证：基准文件内容与 rank 数无关（各 rank 独立建自己 k 球的 P/C）---------------
 TEST(KbTest, GoldenIsRankIndependent) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     if (cd.size() == 1) {
         GTEST_SKIP() << "单 rank 下没有可对照的另一份基准文件";
     }

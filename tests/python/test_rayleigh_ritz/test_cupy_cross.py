@@ -28,7 +28,7 @@ from .conftest import (
 def _cupy_backend():
     """cupy 版被测对象；无 cupy / 设备不可用时 skip（abk-py 环境没有 cupy）。"""
     cupy = pytest.importorskip("cupy")
-    from abk.scf import planewave_gpu, rayleigh_ritz_gpu
+    from adm.scf import planewave_gpu, rayleigh_ritz_gpu
 
     if not planewave_gpu.gpu_available():
         pytest.skip("cupy 设备/cuFFT 不可用（无 GPU、驱动或版本不匹配）")

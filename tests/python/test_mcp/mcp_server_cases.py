@@ -6,11 +6,11 @@
 - :func:`prepared_input` / :func:`wire` —— Si 金刚石 Γ-only 输入的两种口径（归一化 Bohr/Hartree
   与"上帧前 JSON 友好化"，因为 ``si_input`` 的 ``cell`` 是 ndarray）；
 - :func:`open_agent_scf` —— 任务卡 16c-3 的核心：**agent 即引擎**（F-ORCH）的逐轮原语 SCF 全走
-  ``tools/call``（禁在测试里拼 ``abk.session`` 的 SCF 组合）；
+  ``tools/call``（禁在测试里拼 ``adm.session`` 的 SCF 组合）；
 - :func:`threads_energy` / :func:`gpu_skip_reason` / :func:`mpi_skip_reason` —— 冒烟用例的对照
   基准与库条件判定（缺依赖显式 skip，绝不假装通过）。
 
-导入顺序：``numpy`` 先于 ``abk``（与本目录其它模块同一理由，见 ``mcp_cases`` docstring）。
+导入顺序：``numpy`` 先于 ``adm``（与本目录其它模块同一理由，见 ``mcp_cases`` docstring）。
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-import numpy as np  # noqa: I001  (必须先于 abk；见模块 docstring)
+import numpy as np  # noqa: I001  (必须先于 adm；见模块 docstring)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 _EXTRA_PATHS = (
@@ -34,8 +34,8 @@ for _extra in _EXTRA_PATHS:
     if str(_extra) not in sys.path:
         sys.path.insert(0, str(_extra))
 
-from abk.scf.input import prepare_input  # noqa: E402
-from abk.session import reference_scf  # noqa: E402
+from adm.scf.input import prepare_input  # noqa: E402
+from adm.session import reference_scf  # noqa: E402
 from mcp.client.client import Client  # noqa: E402
 from test_scf.conftest import si_input  # noqa: E402
 from test_session.test_reference.conftest import ORACLE_TOL, SCF_KWARGS  # noqa: E402
@@ -119,9 +119,9 @@ def wire(value: object) -> object:
 
 def close_all_sessions() -> None:
     """收尾：释放进程级注册表里的全部会话 + 清两张槽表（module 作用域夹具的 teardown）。"""
-    from abk.mcp import _tools_numeric
-    from abk.mcp._registry import default_registry
-    from abk.mcp._values import reset
+    from adm.mcp import _tools_numeric
+    from adm.mcp._registry import default_registry
+    from adm.mcp._values import reset
 
     table = default_registry()
     for session_id in table.session_ids():
@@ -150,7 +150,7 @@ async def open_agent_scf(
         scf_kwargs: ``max_iter`` / ``tol_drho`` / ``tol_energy`` 覆盖（缺省用 ``SCF_KWARGS``）；
             应力对照需要 ``reference_scf`` 的紧口径（``1e-11``）才能逐位比较解析值。
     """
-    from abk.mcp.server import build_server
+    from adm.mcp.server import build_server
 
     options = dict(SCF_KWARGS if scf_kwargs is None else scf_kwargs)
     server = build_server()
@@ -381,7 +381,7 @@ def threads_energy() -> float:
     """threads 轨参考环的能量（GPU 冒烟的对照基准；模块级缓存避免重复跑参考环）。"""
     cached = globals().get("_THREADS_ENERGY")
     if cached is None:
-        from abk.session import Session
+        from adm.session import Session
 
         session = Session()
         try:
@@ -402,11 +402,11 @@ def gpu_skip_reason() -> str | None:
 def mpi_skip_reason() -> str | None:
     """MPI 轨冒烟的库条件：客户端依赖可导入 + 二进制在 + mpirun 在 + ``ldd`` 无缺失库。"""
     try:
-        from abk.session._mpi import mpirun_path
+        from adm.session._mpi import mpirun_path
     except ImportError as error:  # RPC 客户端依赖（msgpack）只在装了的 env 里可用
         return f"MPI 轨客户端不可导入（{error}）：用装了 RPC 依赖的环境跑本用例"
 
-    binary = Path(os.environ.get("ABK_SERVER_BIN", "build-server/server/abk_compute_server"))
+    binary = Path(os.environ.get("ADM_SERVER_BIN", "build-server/server/adm_compute_server"))
     if not binary.is_absolute():
         binary = REPO_ROOT / binary
     if not binary.exists():

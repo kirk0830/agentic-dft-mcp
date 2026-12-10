@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-#include "abk/pw/planewave_enumeration.h"
+#include "adm/pw/planewave_enumeration.h"
 
 namespace {
 
@@ -72,7 +72,7 @@ std::size_t grid_point_total(const std::array<std::size_t, 3>& ngrid) {
 
 // golden 与 Python 参考逐项一致的离散集合门（Triples / Spheres / Union 三表同源）。
 TEST(PlanewaveEnumerationTest, MatchesPythonGolden) {
-    const std::string path = std::string(ABK_TEST_DATA_DIR) + "/planewave_union/cases.txt";
+    const std::string path = std::string(ADM_TEST_DATA_DIR) + "/planewave_union/cases.txt";
     std::ifstream stream(path);
     ASSERT_TRUE(stream) << path;
 
@@ -160,7 +160,7 @@ TEST(PlanewaveEnumerationTest, MatchesPythonGolden) {
 
         // 完整网格 triples。
         std::vector<std::int32_t> triples_result(3 * npt, 0);
-        ASSERT_TRUE(abk::calc_grid_miller_triples(ngrid, triples_result))
+        ASSERT_TRUE(adm::calc_grid_miller_triples(ngrid, triples_result))
             << case_name << ": triples";
         EXPECT_EQ(triples_result, triples_golden) << case_name;
 
@@ -170,7 +170,7 @@ TEST(PlanewaveEnumerationTest, MatchesPythonGolden) {
         std::vector<std::int32_t> g_miller_result(3 * total_rows, SENTINEL_INDEX);
         std::vector<std::size_t> ng_per_k(nk, SENTINEL_COUNT);
         std::size_t ngmax = SENTINEL_COUNT;
-        ASSERT_TRUE(abk::calc_k_sphere_indices(reciprocal, ngrid, cutoff, k_cart, g_index_result,
+        ASSERT_TRUE(adm::calc_k_sphere_indices(reciprocal, ngrid, cutoff, k_cart, g_index_result,
                                                g_miller_result, ng_per_k, ngmax))
             << case_name << ": sphere";
         EXPECT_EQ(g_index_result, g_index_golden) << case_name;
@@ -208,7 +208,7 @@ TEST(PlanewaveEnumerationTest, MatchesPythonGolden) {
         std::vector<std::int32_t> columns_result(2 * stick_capacity, SENTINEL_COLUMN);
         std::vector<std::size_t> lengths_result(stick_capacity, SENTINEL_COUNT);
         std::size_t ns_union = SENTINEL_COUNT;
-        ASSERT_TRUE(abk::calc_stick_union_table(g_index_golden, ng_golden, ngrid, columns_result,
+        ASSERT_TRUE(adm::calc_stick_union_table(g_index_golden, ng_golden, ngrid, columns_result,
                                                 lengths_result, ns_union))
             << case_name << ": union";
         EXPECT_EQ(ns_union, ns_golden) << case_name;
@@ -268,7 +268,7 @@ TEST(PlanewaveEnumerationTest, MatchesPythonGolden) {
 TEST(PlanewaveEnumerationTest, SignedFrequencyFollowsNumpyOrder) {
     const std::array<std::size_t, 3> ngrid = {4, 2, 5};
     std::vector<std::int32_t> triples(3 * 4 * 2 * 5, 0);
-    ASSERT_TRUE(abk::calc_grid_miller_triples(ngrid, triples));
+    ASSERT_TRUE(adm::calc_grid_miller_triples(ngrid, triples));
     const std::array<std::int32_t, 4> frequency_x = {0, 1, -2, -1};
     const std::array<std::int32_t, 2> frequency_y = {0, -1};
     const std::array<std::int32_t, 5> frequency_z = {0, 1, 2, -2, -1};
@@ -294,7 +294,7 @@ TEST(PlanewaveEnumerationTest, PinsSphereTolerance) {
     std::vector<std::int32_t> g_miller(24, SENTINEL_INDEX);
     std::vector<std::size_t> ng_per_k(1, SENTINEL_COUNT);
     std::size_t ngmax = SENTINEL_COUNT;
-    ASSERT_TRUE(abk::calc_k_sphere_indices(reciprocal, ngrid, cutoff, k_center, g_index_glb,
+    ASSERT_TRUE(adm::calc_k_sphere_indices(reciprocal, ngrid, cutoff, k_center, g_index_glb,
                                            g_miller, ng_per_k, ngmax));
     // Γ 点 + 三轴 ±1 共 7 个：|G|²/2 精确为 2.0，仅靠容差进入 cutoff 下方。
     EXPECT_EQ(ng_per_k[0], 7);
@@ -320,7 +320,7 @@ TEST(PlanewaveEnumerationTest, RejectsInvalidSphereInputs) {
         ngmax = SENTINEL_COUNT;
     };
 
-    EXPECT_TRUE(abk::calc_k_sphere_indices(reciprocal, ngrid, 0.3, k_cart, g_index_glb, g_miller,
+    EXPECT_TRUE(adm::calc_k_sphere_indices(reciprocal, ngrid, 0.3, k_cart, g_index_glb, g_miller,
                                            ng_per_k, ngmax));
     EXPECT_EQ(ng_per_k[0], total);
     reset_sphere_outputs();
@@ -328,56 +328,56 @@ TEST(PlanewaveEnumerationTest, RejectsInvalidSphereInputs) {
     {
         std::vector<double> short_reciprocal(8, 0.0);
         ngmax = SENTINEL_COUNT;
-        EXPECT_FALSE(abk::calc_k_sphere_indices(short_reciprocal, ngrid, 0.3, k_cart, g_index_glb,
+        EXPECT_FALSE(adm::calc_k_sphere_indices(short_reciprocal, ngrid, 0.3, k_cart, g_index_glb,
                                                 g_miller, ng_per_k, ngmax));
         expect_sphere_unchanged(g_index_glb, g_miller, ng_per_k, ngmax);
     }
     {
         const std::vector<double> bad_k = {0.125, 0.0};
-        EXPECT_FALSE(abk::calc_k_sphere_indices(reciprocal, ngrid, 0.3, bad_k, g_index_glb,
+        EXPECT_FALSE(adm::calc_k_sphere_indices(reciprocal, ngrid, 0.3, bad_k, g_index_glb,
                                                 g_miller, ng_per_k, ngmax));
         expect_sphere_unchanged(g_index_glb, g_miller, ng_per_k, ngmax);
     }
     {
         const std::vector<double> no_k;
-        EXPECT_FALSE(abk::calc_k_sphere_indices(reciprocal, ngrid, 0.3, no_k, g_index_glb, g_miller,
+        EXPECT_FALSE(adm::calc_k_sphere_indices(reciprocal, ngrid, 0.3, no_k, g_index_glb, g_miller,
                                                 ng_per_k, ngmax));
         expect_sphere_unchanged(g_index_glb, g_miller, ng_per_k, ngmax);
     }
     {
         std::vector<double> bad_reciprocal = reciprocal;
         bad_reciprocal[4] = std::numeric_limits<double>::infinity();
-        EXPECT_FALSE(abk::calc_k_sphere_indices(bad_reciprocal, ngrid, 0.3, k_cart, g_index_glb,
+        EXPECT_FALSE(adm::calc_k_sphere_indices(bad_reciprocal, ngrid, 0.3, k_cart, g_index_glb,
                                                 g_miller, ng_per_k, ngmax));
         expect_sphere_unchanged(g_index_glb, g_miller, ng_per_k, ngmax);
     }
     {
-        EXPECT_FALSE(abk::calc_k_sphere_indices(reciprocal, ngrid,
+        EXPECT_FALSE(adm::calc_k_sphere_indices(reciprocal, ngrid,
                                                 std::numeric_limits<double>::quiet_NaN(), k_cart,
                                                 g_index_glb, g_miller, ng_per_k, ngmax));
         expect_sphere_unchanged(g_index_glb, g_miller, ng_per_k, ngmax);
     }
     {
-        EXPECT_FALSE(abk::calc_k_sphere_indices(reciprocal, ngrid, -0.5, k_cart, g_index_glb,
+        EXPECT_FALSE(adm::calc_k_sphere_indices(reciprocal, ngrid, -0.5, k_cart, g_index_glb,
                                                 g_miller, ng_per_k, ngmax));
         expect_sphere_unchanged(g_index_glb, g_miller, ng_per_k, ngmax);
     }
     {
         const std::vector<double> bad_k = {std::numeric_limits<double>::infinity(), 0.0, 0.0};
-        EXPECT_FALSE(abk::calc_k_sphere_indices(reciprocal, ngrid, 0.3, bad_k, g_index_glb,
+        EXPECT_FALSE(adm::calc_k_sphere_indices(reciprocal, ngrid, 0.3, bad_k, g_index_glb,
                                                 g_miller, ng_per_k, ngmax));
         expect_sphere_unchanged(g_index_glb, g_miller, ng_per_k, ngmax);
     }
     {
         std::vector<std::size_t> wrong_counts(2, SENTINEL_COUNT);
-        EXPECT_FALSE(abk::calc_k_sphere_indices(reciprocal, ngrid, 0.3, k_cart, g_index_glb,
+        EXPECT_FALSE(adm::calc_k_sphere_indices(reciprocal, ngrid, 0.3, k_cart, g_index_glb,
                                                 g_miller, wrong_counts, ngmax));
         expect_all(wrong_counts, SENTINEL_COUNT);
         EXPECT_EQ(ngmax, SENTINEL_COUNT);
     }
     {
         std::vector<std::int32_t> short_index(total - 1, SENTINEL_INDEX);
-        EXPECT_FALSE(abk::calc_k_sphere_indices(reciprocal, ngrid, 0.3, k_cart, short_index,
+        EXPECT_FALSE(adm::calc_k_sphere_indices(reciprocal, ngrid, 0.3, k_cart, short_index,
                                                 g_miller, ng_per_k, ngmax));
         expect_all(short_index, SENTINEL_INDEX);
         expect_all(g_miller, SENTINEL_INDEX);
@@ -386,7 +386,7 @@ TEST(PlanewaveEnumerationTest, RejectsInvalidSphereInputs) {
     }
     {
         std::vector<std::int32_t> short_miller(3 * total - 1, SENTINEL_INDEX);
-        EXPECT_FALSE(abk::calc_k_sphere_indices(reciprocal, ngrid, 0.3, k_cart, g_index_glb,
+        EXPECT_FALSE(adm::calc_k_sphere_indices(reciprocal, ngrid, 0.3, k_cart, g_index_glb,
                                                 short_miller, ng_per_k, ngmax));
         expect_all(g_index_glb, SENTINEL_INDEX);
         expect_all(short_miller, SENTINEL_INDEX);
@@ -395,13 +395,13 @@ TEST(PlanewaveEnumerationTest, RejectsInvalidSphereInputs) {
     }
     {
         const std::array<std::size_t, 3> short_grid = {5, 5};
-        EXPECT_FALSE(abk::calc_k_sphere_indices(reciprocal, short_grid, 0.3, k_cart, g_index_glb,
+        EXPECT_FALSE(adm::calc_k_sphere_indices(reciprocal, short_grid, 0.3, k_cart, g_index_glb,
                                                 g_miller, ng_per_k, ngmax));
         expect_sphere_unchanged(g_index_glb, g_miller, ng_per_k, ngmax);
     }
     {
         const std::array<std::size_t, 3> zero_grid = {0, 5, 5};
-        EXPECT_FALSE(abk::calc_k_sphere_indices(reciprocal, zero_grid, 0.3, k_cart, g_index_glb,
+        EXPECT_FALSE(adm::calc_k_sphere_indices(reciprocal, zero_grid, 0.3, k_cart, g_index_glb,
                                                 g_miller, ng_per_k, ngmax));
         expect_sphere_unchanged(g_index_glb, g_miller, ng_per_k, ngmax);
     }
@@ -409,19 +409,19 @@ TEST(PlanewaveEnumerationTest, RejectsInvalidSphereInputs) {
         // npt - 1 超 int32：轴大小 > INT32_MAX + 1。
         const std::array<std::size_t, 3> huge_grid = {
             static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()) + 2, 1, 1};
-        EXPECT_FALSE(abk::calc_k_sphere_indices(reciprocal, huge_grid, 0.3, k_cart, g_index_glb,
+        EXPECT_FALSE(adm::calc_k_sphere_indices(reciprocal, huge_grid, 0.3, k_cart, g_index_glb,
                                                 g_miller, ng_per_k, ngmax));
         expect_sphere_unchanged(g_index_glb, g_miller, ng_per_k, ngmax);
     }
     {
         const std::array<std::size_t, 3> product_grid = {100000, 100000, 1};
-        EXPECT_FALSE(abk::calc_k_sphere_indices(reciprocal, product_grid, 0.3, k_cart, g_index_glb,
+        EXPECT_FALSE(adm::calc_k_sphere_indices(reciprocal, product_grid, 0.3, k_cart, g_index_glb,
                                                 g_miller, ng_per_k, ngmax));
         expect_sphere_unchanged(g_index_glb, g_miller, ng_per_k, ngmax);
     }
     {
         // 空球：cutoff = 0 且 k ≠ 0 时没有 |G+k|² = 0 的格点。
-        EXPECT_FALSE(abk::calc_k_sphere_indices(reciprocal, ngrid, 0.0, k_cart, g_index_glb,
+        EXPECT_FALSE(adm::calc_k_sphere_indices(reciprocal, ngrid, 0.0, k_cart, g_index_glb,
                                                 g_miller, ng_per_k, ngmax));
         expect_sphere_unchanged(g_index_glb, g_miller, ng_per_k, ngmax);
     }
@@ -430,7 +430,7 @@ TEST(PlanewaveEnumerationTest, RejectsInvalidSphereInputs) {
         const std::array<std::size_t, 3> single_grid = {1, 1, 1};
         const std::vector<double> zero_k = {0.0, 0.0, 0.0};
         std::vector<std::size_t> single_counts(1, SENTINEL_COUNT);
-        EXPECT_FALSE(abk::calc_k_sphere_indices(reciprocal, single_grid, 0.0, zero_k, g_index_glb,
+        EXPECT_FALSE(adm::calc_k_sphere_indices(reciprocal, single_grid, 0.0, zero_k, g_index_glb,
                                                 g_miller, single_counts, ngmax));
         expect_all(single_counts, SENTINEL_COUNT);
         EXPECT_EQ(ngmax, SENTINEL_COUNT);
@@ -438,7 +438,7 @@ TEST(PlanewaveEnumerationTest, RejectsInvalidSphereInputs) {
     {
         // 触边：显式 5×5×5 上 cutoff 大到含 Nyquist 轴点 |h| = 2。
         const std::vector<double> zero_k = {0.0, 0.0, 0.0};
-        EXPECT_FALSE(abk::calc_k_sphere_indices(reciprocal, ngrid, 0.6, zero_k, g_index_glb,
+        EXPECT_FALSE(adm::calc_k_sphere_indices(reciprocal, ngrid, 0.6, zero_k, g_index_glb,
                                                 g_miller, ng_per_k, ngmax));
         expect_sphere_unchanged(g_index_glb, g_miller, ng_per_k, ngmax);
     }
@@ -448,14 +448,14 @@ TEST(PlanewaveEnumerationTest, RejectsInvalidTriplesInputs) {
     {
         std::vector<std::int32_t> triples(3 * 8, SENTINEL_INDEX);
         const std::array<std::size_t, 3> ngrid = {2, 2, 2};
-        EXPECT_TRUE(abk::calc_grid_miller_triples(ngrid, triples));
+        EXPECT_TRUE(adm::calc_grid_miller_triples(ngrid, triples));
         std::vector<std::int32_t> short_triples(3 * 8 - 1, SENTINEL_INDEX);
-        EXPECT_FALSE(abk::calc_grid_miller_triples(ngrid, short_triples));
+        EXPECT_FALSE(adm::calc_grid_miller_triples(ngrid, short_triples));
         expect_all(short_triples, SENTINEL_INDEX);
         const std::array<std::size_t, 3> zero_grid = {2, 0, 2};
-        EXPECT_FALSE(abk::calc_grid_miller_triples(zero_grid, triples));
+        EXPECT_FALSE(adm::calc_grid_miller_triples(zero_grid, triples));
         const std::array<std::size_t, 2> short_grid = {2, 2};
-        EXPECT_FALSE(abk::calc_grid_miller_triples(short_grid, triples));
+        EXPECT_FALSE(adm::calc_grid_miller_triples(short_grid, triples));
     }
 }
 
@@ -466,7 +466,7 @@ TEST(PlanewaveEnumerationTest, RejectsInvalidUnionInputs) {
     std::vector<std::int32_t> stick_columns(2 * 4, SENTINEL_COLUMN);
     std::vector<std::size_t> stick_len(4, SENTINEL_COUNT);
     std::size_t ns_union = SENTINEL_COUNT;
-    ASSERT_TRUE(abk::calc_stick_union_table(g_index_glb, ng_per_k, ngrid, stick_columns, stick_len,
+    ASSERT_TRUE(adm::calc_stick_union_table(g_index_glb, ng_per_k, ngrid, stick_columns, stick_len,
                                             ns_union));
     EXPECT_EQ(ns_union, 1);
     EXPECT_EQ(stick_columns[0], 0);
@@ -478,28 +478,28 @@ TEST(PlanewaveEnumerationTest, RejectsInvalidUnionInputs) {
     {
         const std::array<std::size_t, 3> short_grid = {2, 2};
         ns_union = SENTINEL_COUNT;
-        EXPECT_FALSE(abk::calc_stick_union_table(g_index_glb, ng_per_k, short_grid, stick_columns,
+        EXPECT_FALSE(adm::calc_stick_union_table(g_index_glb, ng_per_k, short_grid, stick_columns,
                                                  stick_len, ns_union));
         EXPECT_EQ(ns_union, SENTINEL_COUNT);
     }
     {
         std::vector<std::int32_t> short_index = {0};
         ns_union = SENTINEL_COUNT;
-        EXPECT_FALSE(abk::calc_stick_union_table(short_index, ng_per_k, ngrid, stick_columns,
+        EXPECT_FALSE(adm::calc_stick_union_table(short_index, ng_per_k, ngrid, stick_columns,
                                                  stick_len, ns_union));
         EXPECT_EQ(ns_union, SENTINEL_COUNT);
     }
     {
         std::vector<std::int32_t> negative_index = {-1, 1};
         ns_union = SENTINEL_COUNT;
-        EXPECT_FALSE(abk::calc_stick_union_table(negative_index, ng_per_k, ngrid, stick_columns,
+        EXPECT_FALSE(adm::calc_stick_union_table(negative_index, ng_per_k, ngrid, stick_columns,
                                                  stick_len, ns_union));
         EXPECT_EQ(ns_union, SENTINEL_COUNT);
     }
     {
         std::vector<std::int32_t> out_of_range = {8, 1};
         ns_union = SENTINEL_COUNT;
-        EXPECT_FALSE(abk::calc_stick_union_table(out_of_range, ng_per_k, ngrid, stick_columns,
+        EXPECT_FALSE(adm::calc_stick_union_table(out_of_range, ng_per_k, ngrid, stick_columns,
                                                  stick_len, ns_union));
         EXPECT_EQ(ns_union, SENTINEL_COUNT);
     }
@@ -510,7 +510,7 @@ TEST(PlanewaveEnumerationTest, RejectsInvalidUnionInputs) {
         std::vector<std::int32_t> short_columns(2 * 2 - 1, SENTINEL_COLUMN);
         std::vector<std::size_t> ample_lengths(2, SENTINEL_COUNT);
         ns_union = SENTINEL_COUNT;
-        EXPECT_FALSE(abk::calc_stick_union_table(two_stick_index, two_stick_counts, ngrid,
+        EXPECT_FALSE(adm::calc_stick_union_table(two_stick_index, two_stick_counts, ngrid,
                                                  short_columns, ample_lengths, ns_union));
         expect_all(short_columns, SENTINEL_COLUMN);
         expect_all(ample_lengths, SENTINEL_COUNT);
@@ -522,7 +522,7 @@ TEST(PlanewaveEnumerationTest, RejectsInvalidUnionInputs) {
         std::vector<std::int32_t> ample_columns(2 * 2, SENTINEL_COLUMN);
         std::vector<std::size_t> short_lengths(1, SENTINEL_COUNT);
         ns_union = SENTINEL_COUNT;
-        EXPECT_FALSE(abk::calc_stick_union_table(two_stick_index, two_stick_counts, ngrid,
+        EXPECT_FALSE(adm::calc_stick_union_table(two_stick_index, two_stick_counts, ngrid,
                                                  ample_columns, short_lengths, ns_union));
         expect_all(ample_columns, SENTINEL_COLUMN);
         expect_all(short_lengths, SENTINEL_COUNT);
@@ -531,7 +531,7 @@ TEST(PlanewaveEnumerationTest, RejectsInvalidUnionInputs) {
     {
         std::vector<std::int32_t> no_index;
         std::vector<std::size_t> no_counts;
-        EXPECT_TRUE(abk::calc_stick_union_table(no_index, no_counts, ngrid, stick_columns,
+        EXPECT_TRUE(adm::calc_stick_union_table(no_index, no_counts, ngrid, stick_columns,
                                                 stick_len, ns_union));
         EXPECT_EQ(ns_union, 0);
     }
@@ -549,7 +549,7 @@ TEST(PlanewaveEnumerationTest, RepeatedCallsKeepResultsAndTail) {
     std::vector<std::size_t> ng_per_k(1, SENTINEL_COUNT);
     std::size_t ngmax = SENTINEL_COUNT;
 
-    ASSERT_TRUE(abk::calc_k_sphere_indices(reciprocal, ngrid, 0.3, k_first, g_index_glb, g_miller,
+    ASSERT_TRUE(adm::calc_k_sphere_indices(reciprocal, ngrid, 0.3, k_first, g_index_glb, g_miller,
                                            ng_per_k, ngmax));
     const std::vector<std::int32_t> first_index = g_index_glb;
     const std::vector<std::int32_t> first_miller = g_miller;
@@ -561,12 +561,12 @@ TEST(PlanewaveEnumerationTest, RepeatedCallsKeepResultsAndTail) {
         }
     }
 
-    ASSERT_TRUE(abk::calc_k_sphere_indices(reciprocal, ngrid, 0.4, k_second, g_index_glb, g_miller,
+    ASSERT_TRUE(adm::calc_k_sphere_indices(reciprocal, ngrid, 0.4, k_second, g_index_glb, g_miller,
                                            ng_per_k, ngmax));
     EXPECT_EQ(ngmax, ng_per_k[0]);
     EXPECT_GT(ng_per_k[0], first_count);
 
-    ASSERT_TRUE(abk::calc_k_sphere_indices(reciprocal, ngrid, 0.3, k_first, g_index_glb, g_miller,
+    ASSERT_TRUE(adm::calc_k_sphere_indices(reciprocal, ngrid, 0.3, k_first, g_index_glb, g_miller,
                                            ng_per_k, ngmax));
     for (std::size_t i = 0; i < first_count; ++i) {
         EXPECT_EQ(g_index_glb[i], first_index[i]);
@@ -577,12 +577,12 @@ TEST(PlanewaveEnumerationTest, RepeatedCallsKeepResultsAndTail) {
     EXPECT_EQ(ng_per_k[0], first_count);
 
     std::vector<std::int32_t> triples(3 * 125, SENTINEL_INDEX);
-    ASSERT_TRUE(abk::calc_grid_miller_triples(ngrid, triples));
+    ASSERT_TRUE(adm::calc_grid_miller_triples(ngrid, triples));
     const std::vector<std::int32_t> triples_first = triples;
     const std::array<std::size_t, 3> other_grid = {4, 2, 5};
     std::vector<std::int32_t> other_triples(3 * 40, SENTINEL_INDEX);
-    ASSERT_TRUE(abk::calc_grid_miller_triples(other_grid, other_triples));
-    ASSERT_TRUE(abk::calc_grid_miller_triples(ngrid, triples));
+    ASSERT_TRUE(adm::calc_grid_miller_triples(other_grid, other_triples));
+    ASSERT_TRUE(adm::calc_grid_miller_triples(ngrid, triples));
     EXPECT_EQ(triples, triples_first);
 }
 

@@ -138,7 +138,7 @@ def check_decl(decl: Decl, source: SourceFile, registered: frozenset) -> list[Fi
     if decl.kind == "variable" and len(name) < MIN_VARIABLE_LEN and name.lower() not in registered:
         report(CHECK_MIN_LEN, f"变量名长 {len(name)} < {MIN_VARIABLE_LEN} 且未登记短名")
 
-    # 缩写合规：常量/宏（单位符号、ABK_ 配置宏）与命名空间（项目短名）不查注册表。
+    # 缩写合规：常量/宏（单位符号、ADM_ 配置宏）与命名空间（项目短名）不查注册表。
     if decl.kind in ("variable", "function", "type"):
         unregistered: list[str] = []
         mis_cased: list[str] = []

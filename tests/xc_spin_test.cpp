@@ -14,12 +14,12 @@
 #include <utility>
 #include <vector>
 
-#include "abk/core/buffer.h"
-#include "abk/parallel/comm_ops.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/scf/potential.h"
+#include "adm/core/buffer.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/scf/potential.h"
 
-// BL-spin-01 的门（对应 Python `abk.scf.potential.calc_exc_vxc_lda_spin`）：
+// BL-spin-01 的门（对应 Python `adm.scf.potential.calc_exc_vxc_lda_spin`）：
 //   1. 同源 golden：`calc_exc_vxc_spin(2, …)` 对 Python ctypes libxc（同一 libxc.so.9 5.2.3）
 //      生成的 exc/vxc_up/vxc_down 基准（逐点 elementwise，只允许末位差）。
 //   2. nspin=1 超集：同一内核在 nspin=1 时与 calc_exc_vxc_libxc **逐位**相同（非极化回归不变）。
@@ -235,7 +235,7 @@ bool load_golden(const std::string& path, Golden& golden) {
 }
 
 std::string golden_path(const char* name, int nrank) {
-    return std::string(ABK_TEST_DATA_DIR) + "/xc_spin/" + name + "_spin_p" + std::to_string(nrank) +
+    return std::string(ADM_TEST_DATA_DIR) + "/xc_spin/" + name + "_spin_p" + std::to_string(nrank) +
            ".txt";
 }
 
@@ -272,7 +272,7 @@ std::vector<double> interleave_spins(std::span<const double> spin_up,
 }
 
 // --- 门 1：C++ libxc nspin=2 == Python libxc nspin=2（逐 rank 本地 slab）---------------------
-void check_golden_case(const char* name, const abk::CommunicationDomain& cd) {
+void check_golden_case(const char* name, const adm::CommunicationDomain& cd) {
     Golden golden;
     const std::string path = golden_path(name, cd.size());
     ASSERT_TRUE(load_golden(path, golden)) << "基准文件缺失或格式错：" << path;
@@ -283,10 +283,10 @@ void check_golden_case(const char* name, const abk::CommunicationDomain& cd) {
     const std::vector<double> density =
         interleave_spins(std::span<const double>(expected.rho_up.data(), point_count),
                          std::span<const double>(expected.rho_down.data(), point_count));
-    abk::Buffer<double> exc_buf(point_count);
-    abk::Buffer<double> derivative_buf(2 * point_count);
+    adm::Buffer<double> exc_buf(point_count);
+    adm::Buffer<double> derivative_buf(2 * point_count);
 
-    abk::calc_exc_vxc_spin(2, std::span<const double>(density.data(), density.size()),
+    adm::calc_exc_vxc_spin(2, std::span<const double>(density.data(), density.size()),
                            std::span<double>(exc_buf.data(), exc_buf.size()),
                            std::span<double>(derivative_buf.data(), derivative_buf.size()));
 
@@ -343,16 +343,16 @@ void check_golden_case(const char* name, const abk::CommunicationDomain& cd) {
     double global_vacuum = 0.0;
     double global_occupied = 0.0;
     double global_asymmetric = 0.0;
-    abk::allreduce(cd, &local_vacuum, &global_vacuum, 1);
-    abk::allreduce(cd, &local_occupied, &global_occupied, 1);
-    abk::allreduce(cd, &local_asymmetric, &global_asymmetric, 1);
+    adm::allreduce(cd, &local_vacuum, &global_vacuum, 1);
+    adm::allreduce(cd, &local_occupied, &global_occupied, 1);
+    adm::allreduce(cd, &local_asymmetric, &global_asymmetric, 1);
     EXPECT_GT(global_vacuum, 0.0) << "基准必须覆盖真空点";
     EXPECT_GT(global_occupied, 0.0) << "基准必须覆盖占据点";
     EXPECT_GT(global_asymmetric, 0.0) << "基准必须覆盖上下密度不等的格点";
 }
 
 TEST(XcSpinTest, MatchesPythonGolden) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     int checked = 0;
     for (const char* name : {"spread4x3x5", "threshold2x2x4"}) {
         const std::string path = golden_path(name, cd.size());
@@ -380,15 +380,15 @@ TEST(XcSpinTest, UnpolarizedChannelIsBitwiseIdenticalToLibxcKernel) {
                                       1e3,
                                       std::numeric_limits<double>::quiet_NaN()};
     const std::size_t point_count = density.size();
-    abk::Buffer<double> exc_reference(point_count);
-    abk::Buffer<double> vxc_reference(point_count);
-    abk::Buffer<double> exc_spin(point_count);
-    abk::Buffer<double> derivative_spin(point_count);
+    adm::Buffer<double> exc_reference(point_count);
+    adm::Buffer<double> vxc_reference(point_count);
+    adm::Buffer<double> exc_spin(point_count);
+    adm::Buffer<double> derivative_spin(point_count);
 
-    abk::calc_exc_vxc_libxc(std::span<const double>(density.data(), point_count),
+    adm::calc_exc_vxc_libxc(std::span<const double>(density.data(), point_count),
                             std::span<double>(exc_reference.data(), point_count),
                             std::span<double>(vxc_reference.data(), point_count));
-    abk::calc_exc_vxc_spin(1, std::span<const double>(density.data(), point_count),
+    adm::calc_exc_vxc_spin(1, std::span<const double>(density.data(), point_count),
                            std::span<double>(exc_spin.data(), point_count),
                            std::span<double>(derivative_spin.data(), point_count));
 
@@ -421,15 +421,15 @@ TEST(XcSpinTest, DegeneratesToUnpolarizedAtZeroPolarization) {
     const std::vector<double> interleaved =
         interleave_spins(std::span<const double>(spin_up.data(), point_count),
                          std::span<const double>(spin_down.data(), point_count));
-    abk::Buffer<double> exc_spin(point_count);
-    abk::Buffer<double> derivative_spin(2 * point_count);
-    abk::Buffer<double> exc_reference(point_count);
-    abk::Buffer<double> vxc_reference(point_count);
+    adm::Buffer<double> exc_spin(point_count);
+    adm::Buffer<double> derivative_spin(2 * point_count);
+    adm::Buffer<double> exc_reference(point_count);
+    adm::Buffer<double> vxc_reference(point_count);
 
-    abk::calc_exc_vxc_spin(2, std::span<const double>(interleaved.data(), interleaved.size()),
+    adm::calc_exc_vxc_spin(2, std::span<const double>(interleaved.data(), interleaved.size()),
                            std::span<double>(exc_spin.data(), point_count),
                            std::span<double>(derivative_spin.data(), 2 * point_count));
-    abk::calc_exc_vxc_libxc(std::span<const double>(density.data(), point_count),
+    adm::calc_exc_vxc_libxc(std::span<const double>(density.data(), point_count),
                             std::span<double>(exc_reference.data(), point_count),
                             std::span<double>(vxc_reference.data(), point_count));
 
@@ -478,9 +478,9 @@ TEST(XcSpinTest, ZeroPolarizationMatchesUnpolarizedPz81ClosedForm) {
     const std::vector<double> interleaved =
         interleave_spins(std::span<const double>(spin_up.data(), point_count),
                          std::span<const double>(spin_down.data(), point_count));
-    abk::Buffer<double> exc_buf(point_count);
-    abk::Buffer<double> derivative_buf(2 * point_count);
-    abk::calc_exc_vxc_spin(2, std::span<const double>(interleaved.data(), interleaved.size()),
+    adm::Buffer<double> exc_buf(point_count);
+    adm::Buffer<double> derivative_buf(2 * point_count);
+    adm::calc_exc_vxc_spin(2, std::span<const double>(interleaved.data(), interleaved.size()),
                            std::span<double>(exc_buf.data(), point_count),
                            std::span<double>(derivative_buf.data(), 2 * point_count));
 
@@ -525,9 +525,9 @@ TEST(XcSpinTest, FullPolarizationMatchesPz81PolarizedClosedForm) {
 
     for (int sign : {1, -1}) {
         const std::vector<double>& interleaved = sign == 1 ? interleaved_up : interleaved_down;
-        abk::Buffer<double> exc_buf(point_count);
-        abk::Buffer<double> derivative_buf(2 * point_count);
-        abk::calc_exc_vxc_spin(2, std::span<const double>(interleaved.data(), interleaved.size()),
+        adm::Buffer<double> exc_buf(point_count);
+        adm::Buffer<double> derivative_buf(2 * point_count);
+        adm::calc_exc_vxc_spin(2, std::span<const double>(interleaved.data(), interleaved.size()),
                                std::span<double>(exc_buf.data(), point_count),
                                std::span<double>(derivative_buf.data(), 2 * point_count));
         for (std::size_t index = 0; index < point_count; ++index) {
@@ -566,7 +566,7 @@ TEST(XcSpinTest, PotentialAsymmetryFollowsMajoritySpin) {
             std::span<const double>(&entry.first, 1), std::span<const double>(&entry.second, 1));
         double exc_value = 0.0;
         std::array<double, 2> derivative{};
-        abk::calc_exc_vxc_spin(2, std::span<const double>(interleaved.data(), interleaved.size()),
+        adm::calc_exc_vxc_spin(2, std::span<const double>(interleaved.data(), interleaved.size()),
                                std::span<double>(&exc_value, 1),
                                std::span<double>(derivative.data(), derivative.size()));
         EXPECT_TRUE(std::isfinite(exc_value));
@@ -610,9 +610,9 @@ TEST(XcSpinTest, VacuumMaskUsesTotalDensity) {
     const std::vector<double> interleaved =
         interleave_spins(std::span<const double>(spin_up.data(), point_count),
                          std::span<const double>(spin_down.data(), point_count));
-    abk::Buffer<double> exc_buf(point_count);
-    abk::Buffer<double> derivative_buf(2 * point_count);
-    abk::calc_exc_vxc_spin(2, std::span<const double>(interleaved.data(), interleaved.size()),
+    adm::Buffer<double> exc_buf(point_count);
+    adm::Buffer<double> derivative_buf(2 * point_count);
+    adm::calc_exc_vxc_spin(2, std::span<const double>(interleaved.data(), interleaved.size()),
                            std::span<double>(exc_buf.data(), point_count),
                            std::span<double>(derivative_buf.data(), 2 * point_count));
 
@@ -638,7 +638,7 @@ TEST(XcSpinTest, RejectsInvalidNspinAndSizesWithoutAborting) {
     std::vector<double> exc(point_count, 0.0);
     std::vector<double> derivative(3 * point_count, 0.0);
     for (const int invalid_nspin : {0, 3, -1, 4}) {
-        EXPECT_THROW(abk::calc_exc_vxc_spin(
+        EXPECT_THROW(adm::calc_exc_vxc_spin(
                          invalid_nspin, std::span<const double>(density.data(), density.size()),
                          std::span<double>(exc.data(), exc.size()),
                          std::span<double>(derivative.data(), derivative.size())),
@@ -650,24 +650,24 @@ TEST(XcSpinTest, RejectsInvalidNspinAndSizesWithoutAborting) {
     std::vector<double> unpolarized_density(point_count, 0.2);
     std::vector<double> unpolarized_derivative(point_count, 0.0);
     EXPECT_THROW(
-        abk::calc_exc_vxc_spin(2, std::span<const double>(unpolarized_density.data(), point_count),
+        adm::calc_exc_vxc_spin(2, std::span<const double>(unpolarized_density.data(), point_count),
                                std::span<double>(exc.data(), point_count),
                                std::span<double>(unpolarized_derivative.data(), point_count)),
         std::invalid_argument);
     // 势数组长度错（np 而非 2np）：同样拒绝。
     std::vector<double> polarized_density(2 * point_count, 0.2);
-    EXPECT_THROW(abk::calc_exc_vxc_spin(
+    EXPECT_THROW(adm::calc_exc_vxc_spin(
                      2, std::span<const double>(polarized_density.data(), 2 * point_count),
                      std::span<double>(exc.data(), point_count),
                      std::span<double>(unpolarized_derivative.data(), point_count)),
                  std::invalid_argument);
     // 合法尺寸不得抛（nspin=1 / 2 各一次）。
     EXPECT_NO_THROW(
-        abk::calc_exc_vxc_spin(1, std::span<const double>(unpolarized_density.data(), point_count),
+        adm::calc_exc_vxc_spin(1, std::span<const double>(unpolarized_density.data(), point_count),
                                std::span<double>(exc.data(), point_count),
                                std::span<double>(unpolarized_derivative.data(), point_count)));
     std::vector<double> polarized_derivative(2 * point_count, 0.0);
-    EXPECT_NO_THROW(abk::calc_exc_vxc_spin(
+    EXPECT_NO_THROW(adm::calc_exc_vxc_spin(
         2, std::span<const double>(polarized_density.data(), 2 * point_count),
         std::span<double>(exc.data(), point_count),
         std::span<double>(polarized_derivative.data(), 2 * point_count)));
@@ -683,7 +683,7 @@ TEST(XcSpinTest, RejectsInvalidNspinAndSizesWithoutAborting) {
         std::vector<double> consistent_exc(CONSISTENT_POINTS, 0.0);
         std::vector<double> consistent_derivative(channels * CONSISTENT_POINTS, 0.0);
         EXPECT_THROW(
-            abk::calc_exc_vxc_spin(
+            adm::calc_exc_vxc_spin(
                 invalid_nspin,
                 std::span<const double>(consistent_density.data(), consistent_density.size()),
                 std::span<double>(consistent_exc.data(), consistent_exc.size()),
@@ -693,7 +693,7 @@ TEST(XcSpinTest, RejectsInvalidNspinAndSizesWithoutAborting) {
     }
     // nspin=-1 同样由白名单拒绝（尺寸无法「自洽」：nspin·npt 在 size_t 下溢出，白名单
     // 先于尺寸校验命中）。
-    EXPECT_THROW(abk::calc_exc_vxc_spin(-1, std::span<const double>(density.data(), density.size()),
+    EXPECT_THROW(adm::calc_exc_vxc_spin(-1, std::span<const double>(density.data(), density.size()),
                                         std::span<double>(exc.data(), exc.size()),
                                         std::span<double>(derivative.data(), derivative.size())),
                  std::invalid_argument);
@@ -715,9 +715,9 @@ TEST(XcSpinTest, ElementwiseLocalityAndBufferReuse) {
     const std::vector<double> interleaved =
         interleave_spins(std::span<const double>(spin_up.data(), POINT_COUNT),
                          std::span<const double>(spin_down.data(), POINT_COUNT));
-    abk::Buffer<double> exc_full(POINT_COUNT);
-    abk::Buffer<double> derivative_full(2 * POINT_COUNT);
-    abk::calc_exc_vxc_spin(2, std::span<const double>(interleaved.data(), interleaved.size()),
+    adm::Buffer<double> exc_full(POINT_COUNT);
+    adm::Buffer<double> derivative_full(2 * POINT_COUNT);
+    adm::calc_exc_vxc_spin(2, std::span<const double>(interleaved.data(), interleaved.size()),
                            std::span<double>(exc_full.data(), POINT_COUNT),
                            std::span<double>(derivative_full.data(), 2 * POINT_COUNT));
 
@@ -727,7 +727,7 @@ TEST(XcSpinTest, ElementwiseLocalityAndBufferReuse) {
                                                    interleaved[2 * index + 1]};
         std::array<double, 1> single_exc{0.0};
         std::array<double, 2> single_derivative{0.0, 0.0};
-        abk::calc_exc_vxc_spin(
+        adm::calc_exc_vxc_spin(
             2, std::span<const double>(single_density.data(), single_density.size()),
             std::span<double>(single_exc.data(), single_exc.size()),
             std::span<double>(single_derivative.data(), single_derivative.size()));
@@ -742,7 +742,7 @@ TEST(XcSpinTest, ElementwiseLocalityAndBufferReuse) {
     const std::span<double> exc_span(exc_storage.data() + 1, POINT_COUNT);
     const std::span<double> derivative_span(derivative_storage.data() + 1, 2 * POINT_COUNT);
     for (int repeat = 0; repeat < 3; ++repeat) {
-        abk::calc_exc_vxc_spin(2, std::span<const double>(interleaved.data(), interleaved.size()),
+        adm::calc_exc_vxc_spin(2, std::span<const double>(interleaved.data(), interleaved.size()),
                                exc_span, derivative_span);
         for (std::size_t index = 0; index < POINT_COUNT; ++index) {
             EXPECT_EQ(exc_span[index], exc_full.data()[index]) << "index=" << index;
@@ -759,8 +759,8 @@ TEST(XcSpinTest, ElementwiseLocalityAndBufferReuse) {
 
 // --- 门 6：空 slab（本 rank 无格点）不崩、不写 ----------------------------------------------
 TEST(XcSpinTest, EmptySlabIsNoOp) {
-    abk::calc_exc_vxc_spin(1, std::span<const double>{}, std::span<double>{}, std::span<double>{});
-    abk::calc_exc_vxc_spin(2, std::span<const double>{}, std::span<double>{}, std::span<double>{});
+    adm::calc_exc_vxc_spin(1, std::span<const double>{}, std::span<double>{}, std::span<double>{});
+    adm::calc_exc_vxc_spin(2, std::span<const double>{}, std::span<double>{}, std::span<double>{});
     SUCCEED();
 }
 

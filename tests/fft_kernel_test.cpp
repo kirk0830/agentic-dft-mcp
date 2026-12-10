@@ -14,13 +14,13 @@
 #include <utility>
 #include <vector>
 
-#include "abk/core/buffer.h"
-#include "abk/fft/fft_kernel.h"
-#include "abk/fft/fft_transpose.h"
-#include "abk/parallel/comm_ops.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/parallel/fft_grid_rank_partition.h"
-#include "abk/pw/planewave_parallel_mapping.h"
+#include "adm/core/buffer.h"
+#include "adm/fft/fft_kernel.h"
+#include "adm/fft/fft_transpose.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/parallel/fft_grid_rank_partition.h"
+#include "adm/pw/planewave_parallel_mapping.h"
 
 namespace {
 
@@ -79,20 +79,20 @@ Layout make_cylinder_layout(std::size_t ngrid_x, std::size_t ngrid_y, std::size_
     return layout;
 }
 
-abk::FftGridRankPartition make_partition(const Layout& layout, const abk::CommunicationDomain& cd) {
-    return abk::build_fft_partition_balanced(layout.stick_len, layout.ngrid_z,
+adm::FftGridRankPartition make_partition(const Layout& layout, const adm::CommunicationDomain& cd) {
+    return adm::build_fft_partition_balanced(layout.stick_len, layout.ngrid_z,
                                              static_cast<std::size_t>(cd.size()),
                                              static_cast<std::size_t>(cd.rank()));
 }
 
-std::size_t scratch_count(const abk::FftGridRankPartition& part, std::size_t ngrid_z) {
+std::size_t scratch_count(const adm::FftGridRankPartition& part, std::size_t ngrid_z) {
     return std::max(part.ns_total * part.nplane_local, part.ns_local * ngrid_z);
 }
 
 // --- T003 映射：本 rank 的球内 G（局部系数序 = g_index_fft 升序，与 Python ig2isz 同序）--
-abk::PlanewaveParallelMapping make_mapping(const Layout& layout,
-                                           const abk::FftGridRankPartition& part) {
-    abk::PlanewaveParallelMapping map;
+adm::PlanewaveParallelMapping make_mapping(const Layout& layout,
+                                           const adm::FftGridRankPartition& part) {
+    adm::PlanewaveParallelMapping map;
     if (part.ng_local == 0) {
         return map; // 无本地系数：T003 的空映射（nk == 0），内核接受
     }
@@ -133,7 +133,7 @@ abk::PlanewaveParallelMapping make_mapping(const Layout& layout,
 }
 
 // 某 Miller 指标在本地系数序里的下标；不在球内则返回 map.ng_per_k[0]（越界哨兵）。
-std::size_t miller_position(const abk::PlanewaveParallelMapping& map, std::int32_t miller_x,
+std::size_t miller_position(const adm::PlanewaveParallelMapping& map, std::int32_t miller_x,
                             std::int32_t miller_y, std::int32_t miller_z) {
     if (map.nk == 0) {
         return 0;
@@ -150,40 +150,40 @@ std::size_t miller_position(const abk::PlanewaveParallelMapping& map, std::int32
 
 // --- 调用方 setup 期一次性装配：工作缓冲 + 转置 scratch + plan 缓存（ADR-0019 的用法示范）--
 struct Workspace {
-    Workspace(const Layout& layout, const abk::FftGridRankPartition& part)
+    Workspace(const Layout& layout, const adm::FftGridRankPartition& part)
         : slab_work(part.nplane_local * plane_size(layout)),
           stick_work(part.ns_local * layout.ngrid_z), send_buf(scratch_count(part, layout.ngrid_z)),
-          recv_buf(scratch_count(part, layout.ngrid_z)), plans(abk::FFT_PLAN_COUNT) {
-        abk::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, part.nplane_local,
+          recv_buf(scratch_count(part, layout.ngrid_z)), plans(adm::FFT_PLAN_COUNT) {
+        adm::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, part.nplane_local,
                             part.ns_local, slab_work, stick_work, plans);
     }
     ~Workspace() {
-        abk::destroy_fft_plans(plans);
+        adm::destroy_fft_plans(plans);
     }
     Workspace(const Workspace&) = delete;
     Workspace& operator=(const Workspace&) = delete;
     Workspace(Workspace&&) = delete;
     Workspace& operator=(Workspace&&) = delete;
 
-    abk::Buffer<Complex> slab_work;
-    abk::Buffer<Complex> stick_work;
-    abk::Buffer<Complex> send_buf;
-    abk::Buffer<Complex> recv_buf;
-    abk::Buffer<fftw_plan> plans;
+    adm::Buffer<Complex> slab_work;
+    adm::Buffer<Complex> stick_work;
+    adm::Buffer<Complex> send_buf;
+    adm::Buffer<Complex> recv_buf;
+    adm::Buffer<fftw_plan> plans;
 };
 
-void forward(const abk::CommunicationDomain& cd, const abk::FftGridRankPartition& part,
-             const abk::PlanewaveParallelMapping& map, const Layout& layout,
+void forward(const adm::CommunicationDomain& cd, const adm::FftGridRankPartition& part,
+             const adm::PlanewaveParallelMapping& map, const Layout& layout,
              std::span<const Complex> field_grid, std::span<Complex> field_g, Workspace& work) {
-    abk::fft_grid_to_g(cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
+    adm::fft_grid_to_g(cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
                        layout.stick_columns, field_grid, field_g, work.slab_work, work.stick_work,
                        work.send_buf, work.recv_buf, work.plans);
 }
 
-void inverse(const abk::CommunicationDomain& cd, const abk::FftGridRankPartition& part,
-             const abk::PlanewaveParallelMapping& map, const Layout& layout,
+void inverse(const adm::CommunicationDomain& cd, const adm::FftGridRankPartition& part,
+             const adm::PlanewaveParallelMapping& map, const Layout& layout,
              std::span<const Complex> field_g, std::span<Complex> field_grid, Workspace& work) {
-    abk::fft_g_to_grid(cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
+    adm::fft_g_to_grid(cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
                        layout.stick_columns, field_g, field_grid, work.slab_work, work.stick_work,
                        work.send_buf, work.recv_buf, work.plans);
 }
@@ -298,7 +298,7 @@ bool load_golden(const std::string& path, Golden& golden) {
                     golden.stick_len.push_back(read_size());
                 }
             } else if (key == "stick_columns") {
-                golden.stick_columns = read_int_list(golden.ns_total * abk::STICK_COLUMN_STRIDE);
+                golden.stick_columns = read_int_list(golden.ns_total * adm::STICK_COLUMN_STRIDE);
             } else if (key == "owner") {
                 golden.owner = read_int_list(golden.ns_total);
             } else if (key == "nplane") {
@@ -361,7 +361,7 @@ bool load_golden(const std::string& path, Golden& golden) {
 }
 
 std::string golden_path(const char* name, int nrank) {
-    return std::string(ABK_TEST_DATA_DIR) + "/fft_kernel/" + name + "_p" + std::to_string(nrank) +
+    return std::string(ADM_TEST_DATA_DIR) + "/fft_kernel/" + name + "_p" + std::to_string(nrank) +
            ".txt";
 }
 
@@ -381,8 +381,8 @@ Layout layout_of(const Golden& golden) {
 }
 
 // 用基准里的 T003 索引表装配映射（局部系数序即 Python 的 ig2isz 序）。
-abk::PlanewaveParallelMapping mapping_of(const GoldenRank& rank) {
-    abk::PlanewaveParallelMapping map;
+adm::PlanewaveParallelMapping mapping_of(const GoldenRank& rank) {
+    adm::PlanewaveParallelMapping map;
     if (rank.ng == 0) {
         return map;
     }
@@ -397,7 +397,7 @@ abk::PlanewaveParallelMapping mapping_of(const GoldenRank& rank) {
 }
 
 // --- 硬门 1：C++ 3-pass FFT == Python 参考（并行 wave-2/22 或串行 numpy 单轴） -------
-void check_golden_case(const char* name, const abk::CommunicationDomain& cd) {
+void check_golden_case(const char* name, const adm::CommunicationDomain& cd) {
     Golden golden;
     const std::string path = golden_path(name, cd.size());
     ASSERT_TRUE(load_golden(path, golden)) << "基准文件缺失或格式错：" << path;
@@ -405,8 +405,8 @@ void check_golden_case(const char* name, const abk::CommunicationDomain& cd) {
     ASSERT_FALSE(golden.reference.empty()) << "基准文件缺少 reference 标记";
 
     const Layout layout = layout_of(golden);
-    const abk::FftGridRankPartition part = make_partition(layout, cd);
-    ASSERT_TRUE(abk::is_fft_partition_valid(part));
+    const adm::FftGridRankPartition part = make_partition(layout, cd);
+    ASSERT_TRUE(adm::is_fft_partition_valid(part));
     // 同一划分：C++ 的贪心均衡与 Python 参考逐项一致。
     ASSERT_EQ(part.stick_owner, golden.owner) << name << " 划分与 Python 参考不一致";
     ASSERT_EQ(part.nplane_per_rank, golden.nplane) << name << " z-slab 切段与 Python 参考不一致";
@@ -418,13 +418,13 @@ void check_golden_case(const char* name, const abk::CommunicationDomain& cd) {
     ASSERT_EQ(expected.g_in.size(), part.ng_local);
     ASSERT_EQ(expected.g_index_fft.size(), part.ng_local);
 
-    const abk::PlanewaveParallelMapping map = mapping_of(expected);
-    ASSERT_TRUE(abk::is_mapping_valid(map));
+    const adm::PlanewaveParallelMapping map = mapping_of(expected);
+    ASSERT_TRUE(adm::is_mapping_valid(map));
     ASSERT_TRUE(
-        abk::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z));
+        adm::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z));
     Workspace work(layout, part);
-    abk::Buffer<Complex> grid_buf(expected.slab_in.size());
-    abk::Buffer<Complex> g_buf(part.ng_local);
+    adm::Buffer<Complex> grid_buf(expected.slab_in.size());
+    adm::Buffer<Complex> g_buf(part.ng_local);
 
     // 正向：slab → G（含 /npt 归一化）。
     std::copy(expected.slab_in.begin(), expected.slab_in.end(), grid_buf.data());
@@ -453,7 +453,7 @@ void check_golden_case(const char* name, const abk::CommunicationDomain& cd) {
 }
 
 TEST(FftKernelTest, MatchesPythonReference) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     int checked = 0;
     for (const char* name : {"grid4x3x5", "zero_stick", "si_tiny", "axis_x", "axis_y", "axis_z"}) {
         const std::string path = golden_path(name, cd.size());
@@ -470,7 +470,7 @@ TEST(FftKernelTest, MatchesPythonReference) {
 
 // 退化守护：零棒 rank 必须进集合操作（否则死锁），且其输出合法为空。
 TEST(FftKernelTest, ZeroStickRankStaysInCollective) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     if (cd.size() <= 2) {
         GTEST_SKIP() << "至少 3 个 rank 才可能有人一根球内棒都分不到（当前 " << cd.size() << "）";
     }
@@ -478,17 +478,17 @@ TEST(FftKernelTest, ZeroStickRankStaysInCollective) {
     layout.stick_columns = {0, 2, 1, 1}; // 两根球内棒（按全局棒号升序：2 < 4）
     layout.stick_len = {2, 3};
     layout.planes = {{1, 3}, {0, 1, 3}};
-    const abk::FftGridRankPartition part = make_partition(layout, cd);
-    ASSERT_TRUE(abk::is_fft_partition_valid(part));
+    const adm::FftGridRankPartition part = make_partition(layout, cd);
+    ASSERT_TRUE(adm::is_fft_partition_valid(part));
     ASSERT_LT(part.ns_total, part.nrank) << "本用例要求棒数少于 rank 数";
 
-    const abk::PlanewaveParallelMapping map = make_mapping(layout, part);
+    const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
     ASSERT_TRUE(
-        abk::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z));
+        adm::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z));
     Workspace work(layout, part);
     const std::size_t npt_loc = part.nplane_local * plane_size(layout);
-    abk::Buffer<Complex> grid_buf(npt_loc);
-    abk::Buffer<Complex> g_buf(part.ng_local);
+    adm::Buffer<Complex> grid_buf(npt_loc);
+    adm::Buffer<Complex> g_buf(part.ng_local);
 
     fill_random(std::span<Complex>(grid_buf.data(), grid_buf.size()), 101);
     forward(cd, part, map, layout, std::span<const Complex>(grid_buf.data(), grid_buf.size()),
@@ -499,7 +499,7 @@ TEST(FftKernelTest, ZeroStickRankStaysInCollective) {
 
     // 第二次正向必须**所有 rank 一起进**（零棒 rank 也是集合成员）——这正是本用例的主旨，
     // 故这里的调用点不允许按 ns_local 分支，比较与断言才按分支做。
-    abk::Buffer<Complex> g_back(part.ng_local);
+    adm::Buffer<Complex> g_back(part.ng_local);
     forward(cd, part, map, layout, std::span<const Complex>(grid_buf.data(), grid_buf.size()),
             std::span<Complex>(g_back.data(), g_back.size()), work);
 
@@ -527,12 +527,12 @@ TEST(FftKernelTest, ZeroStickRankStaysInCollective) {
 // 正向：场 = e^{+2πi(gx·ix/nx + gy·iy/ny + gz·iz/nz)} → 球内系数在 G=g 处为 1、其余为 0。
 // 这一条同时钉住 /npt 归一化、三个轴的 stride/batch 与 slab 的 x 最快索引序。
 TEST(FftKernelTest, ForwardSinglePlaneWavePicksOneCoefficient) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const Layout layout = make_cylinder_layout(6, 5, 4, 1);
-    const abk::FftGridRankPartition part = make_partition(layout, cd);
-    const abk::PlanewaveParallelMapping map = make_mapping(layout, part);
+    const adm::FftGridRankPartition part = make_partition(layout, cd);
+    const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
     ASSERT_TRUE(
-        abk::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z));
+        adm::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z));
 
     const std::size_t npt_plane = plane_size(layout);
     const auto miller_x = static_cast<std::int32_t>(layout.ngrid_x / 2 + 1);
@@ -543,8 +543,8 @@ TEST(FftKernelTest, ForwardSinglePlaneWavePicksOneCoefficient) {
     const bool holds_target = map.nk == 1 && target < map.ng_per_k[0];
 
     Workspace work(layout, part);
-    abk::Buffer<Complex> grid_buf(part.nplane_local * npt_plane);
-    abk::Buffer<Complex> g_buf(part.ng_local);
+    adm::Buffer<Complex> grid_buf(part.nplane_local * npt_plane);
+    adm::Buffer<Complex> g_buf(part.ng_local);
 
     constexpr double TWO_PI = 6.283185307179586476925286766559;
     for (std::size_t iplane = 0; iplane < part.nplane_local; ++iplane) {
@@ -581,16 +581,16 @@ TEST(FftKernelTest, ForwardSinglePlaneWavePicksOneCoefficient) {
 
 // 逆向：只在 G=g 放一个系数 → 全场恰为 e^{+2πi g·r}（无任何额外缩放 = 不乘 npt）。
 TEST(FftKernelTest, InverseSingleCoefficientGivesPlaneWave) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const Layout layout = make_cylinder_layout(6, 5, 4, 1);
-    const abk::FftGridRankPartition part = make_partition(layout, cd);
-    const abk::PlanewaveParallelMapping map = make_mapping(layout, part);
+    const adm::FftGridRankPartition part = make_partition(layout, cd);
+    const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
     ASSERT_TRUE(
-        abk::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z));
+        adm::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z));
     const std::size_t npt_plane = plane_size(layout);
     Workspace work(layout, part);
-    abk::Buffer<Complex> grid_buf(part.nplane_local * npt_plane);
-    abk::Buffer<Complex> g_buf(part.ng_local);
+    adm::Buffer<Complex> grid_buf(part.nplane_local * npt_plane);
+    adm::Buffer<Complex> g_buf(part.ng_local);
 
     const auto miller_x = static_cast<std::int32_t>(layout.ngrid_x / 2);
     const auto miller_y = static_cast<std::int32_t>(layout.ngrid_y / 2 + 1);
@@ -633,16 +633,16 @@ TEST(FftKernelTest, InverseSingleCoefficientGivesPlaneWave) {
 
 // 归一化契约：常量场 1 → 只有 G=0 为 1（正向除以 npt）；G=0 处系数 1 → 全场为 1（逆向不乘 npt）。
 TEST(FftKernelTest, NormalizationMatchesContract) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const Layout layout = make_cylinder_layout(4, 3, 5, 3); // 半径 3 ⇒ 球内含 (0,0) 棒（G=0）
-    const abk::FftGridRankPartition part = make_partition(layout, cd);
-    const abk::PlanewaveParallelMapping map = make_mapping(layout, part);
+    const adm::FftGridRankPartition part = make_partition(layout, cd);
+    const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
     ASSERT_TRUE(
-        abk::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z));
+        adm::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z));
     const std::size_t npt_loc = part.nplane_local * plane_size(layout);
     Workspace work(layout, part);
-    abk::Buffer<Complex> grid_buf(npt_loc);
-    abk::Buffer<Complex> g_buf(part.ng_local);
+    adm::Buffer<Complex> grid_buf(npt_loc);
+    adm::Buffer<Complex> g_buf(part.ng_local);
 
     const std::size_t local_count = map.ng_per_k.empty() ? 0 : map.ng_per_k[0];
     const std::size_t zero_position = miller_position(map, 0, 0, 0);
@@ -675,17 +675,17 @@ TEST(FftKernelTest, NormalizationMatchesContract) {
 
 // --- 硬门 3：round-trip（G 空间闭合；slab→G→slab 在球内支撑下闭合） ------------------
 TEST(FftKernelTest, RoundTripClosesInGSpace) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const Layout layout = make_cylinder_layout(5, 4, 6, 1);
-    const abk::FftGridRankPartition part = make_partition(layout, cd);
-    const abk::PlanewaveParallelMapping map = make_mapping(layout, part);
+    const adm::FftGridRankPartition part = make_partition(layout, cd);
+    const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
     ASSERT_TRUE(
-        abk::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z));
+        adm::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z));
     const std::size_t npt_loc = part.nplane_local * plane_size(layout);
     Workspace work(layout, part);
-    abk::Buffer<Complex> grid_buf(npt_loc);
-    abk::Buffer<Complex> g_buf(part.ng_local);
-    abk::Buffer<Complex> g_back(part.ng_local);
+    adm::Buffer<Complex> grid_buf(npt_loc);
+    adm::Buffer<Complex> g_buf(part.ng_local);
+    adm::Buffer<Complex> g_back(part.ng_local);
 
     fill_random(std::span<Complex>(g_buf.data(), g_buf.size()), 17);
     inverse(cd, part, map, layout, std::span<const Complex>(g_buf.data(), g_buf.size()),
@@ -700,7 +700,7 @@ TEST(FftKernelTest, RoundTripClosesInGSpace) {
         << "G→slab→G 相对差 " << difference << "（绝对 " << largest << "）";
 
     // slab→G→slab：起点取球内数据生成的场（球带限），round-trip 才闭合。
-    abk::Buffer<Complex> grid_back(npt_loc);
+    adm::Buffer<Complex> grid_back(npt_loc);
     forward(cd, part, map, layout, std::span<const Complex>(grid_buf.data(), grid_buf.size()),
             std::span<Complex>(g_buf.data(), g_buf.size()), work);
     inverse(cd, part, map, layout, std::span<const Complex>(g_buf.data(), g_buf.size()),
@@ -715,16 +715,16 @@ TEST(FftKernelTest, RoundTripClosesInGSpace) {
 
 // --- 硬门 4：plan/scratch 跨调用复用（ADR-0019：热路径零每次 plan 创建/大数组分配） ----
 TEST(FftKernelTest, PlansAndScratchAreReusedAcrossCalls) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const Layout layout = make_cylinder_layout(5, 4, 6, 1);
-    const abk::FftGridRankPartition part = make_partition(layout, cd);
-    const abk::PlanewaveParallelMapping map = make_mapping(layout, part);
+    const adm::FftGridRankPartition part = make_partition(layout, cd);
+    const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
     const std::size_t npt_loc = part.nplane_local * plane_size(layout);
     Workspace work(layout, part);
 
     // plan 槽位在建宏之后全部非空（除零棒 rank 的 z 方向），且地址在多次调用后不变。
-    std::vector<fftw_plan> plans_before(abk::FFT_PLAN_COUNT);
-    std::copy(work.plans.data(), work.plans.data() + abk::FFT_PLAN_COUNT, plans_before.begin());
+    std::vector<fftw_plan> plans_before(adm::FFT_PLAN_COUNT);
+    std::copy(work.plans.data(), work.plans.data() + adm::FFT_PLAN_COUNT, plans_before.begin());
     const Complex* slab_address = work.slab_work.data();
     const Complex* stick_address = work.stick_work.data();
     EXPECT_EQ(plans_before[0] != nullptr, true);
@@ -732,10 +732,10 @@ TEST(FftKernelTest, PlansAndScratchAreReusedAcrossCalls) {
     EXPECT_EQ(plans_before[2] != nullptr, true);
     EXPECT_EQ(plans_before[3] != nullptr, part.ns_local > 0);
 
-    abk::Buffer<Complex> grid_buf(npt_loc);
-    abk::Buffer<Complex> g_buf(part.ng_local);
-    abk::Buffer<Complex> g_first(part.ng_local);
-    abk::Buffer<Complex> g_repeat(part.ng_local);
+    adm::Buffer<Complex> grid_buf(npt_loc);
+    adm::Buffer<Complex> g_buf(part.ng_local);
+    adm::Buffer<Complex> g_first(part.ng_local);
+    adm::Buffer<Complex> g_repeat(part.ng_local);
     fill_random(std::span<Complex>(grid_buf.data(), grid_buf.size()), 31);
 
     forward(cd, part, map, layout, std::span<const Complex>(grid_buf.data(), grid_buf.size()),
@@ -751,34 +751,34 @@ TEST(FftKernelTest, PlansAndScratchAreReusedAcrossCalls) {
     }
 
     // 句柄与工作缓冲地址都没变 ⇒ 热路径没有重建 plan、没有重新分配大数组。
-    for (std::size_t slot = 0; slot < abk::FFT_PLAN_COUNT; ++slot) {
+    for (std::size_t slot = 0; slot < adm::FFT_PLAN_COUNT; ++slot) {
         EXPECT_EQ(work.plans.data()[slot], plans_before[slot]) << "slot=" << slot;
     }
     EXPECT_EQ(work.slab_work.data(), slab_address);
     EXPECT_EQ(work.stick_work.data(), stick_address);
 
     // 显式释放后槽位归空；重建不泄漏（重复 make_fft_plans 会先释放旧 plan）。
-    abk::destroy_fft_plans(work.plans);
-    for (std::size_t slot = 0; slot < abk::FFT_PLAN_COUNT; ++slot) {
+    adm::destroy_fft_plans(work.plans);
+    for (std::size_t slot = 0; slot < adm::FFT_PLAN_COUNT; ++slot) {
         EXPECT_EQ(work.plans.data()[slot], nullptr) << "slot=" << slot;
     }
-    abk::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, part.nplane_local,
+    adm::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, part.nplane_local,
                         part.ns_local, work.slab_work, work.stick_work, work.plans);
     EXPECT_NE(work.plans.data()[0], nullptr);
 }
 
 // --- 契约校验：单带单 k、nz ≥ rank 数、空映射只出现在无本地系数的 rank ----------------
 TEST(FftKernelTest, ValidatesKernelLayout) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const Layout layout = make_cylinder_layout(4, 3, 5, 1);
-    const abk::FftGridRankPartition part = make_partition(layout, cd);
-    const abk::PlanewaveParallelMapping map = make_mapping(layout, part);
+    const adm::FftGridRankPartition part = make_partition(layout, cd);
+    const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
 
     EXPECT_TRUE(
-        abk::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z));
+        adm::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z));
     // nk > 1：本卡单带单 k（批量 k 归后续卡）。
     if (part.ng_local > 0) {
-        abk::PlanewaveParallelMapping multi_k = map;
+        adm::PlanewaveParallelMapping multi_k = map;
         multi_k.nk = 2;
         multi_k.ngmax = part.ng_local;
         multi_k.ng_per_k.assign(2, 0);
@@ -786,19 +786,19 @@ TEST(FftKernelTest, ValidatesKernelLayout) {
         multi_k.g_index_glb.assign(part.ng_local * 2, 0);
         multi_k.g_index_fft.assign(part.ng_local * 2, 0);
         multi_k.g_index_grid.assign(part.ng_local * 2, 0);
-        EXPECT_TRUE(abk::is_mapping_valid(multi_k));
-        EXPECT_FALSE(abk::is_fft_kernel_valid(part, multi_k, layout.ngrid_x, layout.ngrid_y,
+        EXPECT_TRUE(adm::is_mapping_valid(multi_k));
+        EXPECT_FALSE(adm::is_fft_kernel_valid(part, multi_k, layout.ngrid_x, layout.ngrid_y,
                                               layout.ngrid_z));
     }
     // 每 rank 至少一个 z 平面：nz < rank 数必须被拒（同 Python 参考的前置条件）。
     if (cd.size() > 3) {
-        EXPECT_FALSE(abk::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, 3));
+        EXPECT_FALSE(adm::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, 3));
     }
     // 零网格维度。
-    EXPECT_FALSE(abk::is_fft_kernel_valid(part, map, 0, layout.ngrid_y, layout.ngrid_z));
+    EXPECT_FALSE(adm::is_fft_kernel_valid(part, map, 0, layout.ngrid_y, layout.ngrid_z));
     // 有本地系数却给了空映射。
     if (part.ng_local > 0) {
-        EXPECT_FALSE(abk::is_fft_kernel_valid(part, abk::PlanewaveParallelMapping{}, layout.ngrid_x,
+        EXPECT_FALSE(adm::is_fft_kernel_valid(part, adm::PlanewaveParallelMapping{}, layout.ngrid_x,
                                               layout.ngrid_y, layout.ngrid_z));
     }
 }

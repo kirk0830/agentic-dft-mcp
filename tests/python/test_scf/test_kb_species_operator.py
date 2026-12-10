@@ -28,15 +28,15 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
-from abk.scf import (  # noqa: E402
+from adm.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import (  # noqa: E402
     calc_kb_factorization,
     calc_kb_operator,
     prepare_input,
 )
-from abk.scf.planewave import enumerate_planewaves  # noqa: E402
-from abk.scf.run_scf._eigensolve import EigensolverStrategy  # noqa: E402
-from abk.scf.run_scf._setup import (  # noqa: E402
+from adm.scf.planewave import enumerate_planewaves  # noqa: E402
+from adm.scf.run_scf._eigensolve import EigensolverStrategy  # noqa: E402
+from adm.scf.run_scf._setup import (  # noqa: E402
     _kb_factorization_from_species,
     _kb_operator_from_species,
     _setup_k_bases,

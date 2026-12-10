@@ -32,7 +32,7 @@ for _path in (str(TESTS_DIR), str(PYTHON_DIR)):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
-from abk import rpc  # noqa: E402
+from adm import rpc  # noqa: E402
 from server_integration_test import (  # noqa: E402
     ANGULAR,
     EXPANSION,
@@ -83,7 +83,7 @@ MPI_RTOL = 1e-10
 MPI_ATOL = 1e-12
 
 #: P=1 的对照容差：数据平面搬运**逐位**（见 `tests/server_field_io_test.py` 与下面的落地校验），
-#: 但核结果跨**两份构建**（MPI server 二进制 vs `abk._core` 扩展）比较时 FMA 收缩顺序不同，
+#: 但核结果跨**两份构建**（MPI server 二进制 vs `adm._core` 扩展）比较时 FMA 收缩顺序不同，
 #: 实测最大偏差 ~2e-16 ⇒ 这里取 1e-13（远严于 1e-12 的 MPI 口径，且不可能掩盖搬运错误）。
 SERIAL_ATOL = 1e-13
 
@@ -280,7 +280,7 @@ def total(segments: list[np.ndarray]) -> complex:
 @MPI_CASE_SKIP
 @pytest.mark.parametrize("ranks", [2, 4])
 def test_mpi_numeric_match(ranks: int) -> None:
-    directory = tempfile.mkdtemp(prefix="abk", dir="/tmp")
+    directory = tempfile.mkdtemp(prefix="adm", dir="/tmp")
     process, socket_path, log = spawn(directory, ranks=ranks)
     try:
         with closing(connect(socket_path)) as client:

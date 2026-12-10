@@ -1,19 +1,19 @@
 """备料原语自测（任务卡 wave-5/16c-2；ADR-0042 D1/D2/D3）。
 
-被测：``python/abk/session/_prep.py`` 的五个 session 级备料原语——
+被测：``python/adm/session/_prep.py`` 的五个 session 级备料原语——
 ``read_upf`` / ``make_mp_kmesh`` / ``generate_gbas_k`` / ``estimate_nbands`` / ``calc_vnn``，
 以及它们回传的 metadata 简表（schema 五要素：物理语义 / 格式单位 / 溯源 / affordances / 句柄）。
 
 期望值来源（**不是实现自证**）：五个原语都是既有核的**薄包装**（禁复制公式，ADR-0019），故
 逐位对照的锚点是各自被包装的核，且这些核已有独立物理锚点的既有测试：
 
-- ``read_upf`` ↔ :func:`abk.io.upf.read_upf`（单位事实见 ``tests/python/test_upf.py``）；
-- ``make_mp_kmesh`` ↔ :func:`abk.scf.kpoints.enumerate_kpoints`（MP 移位定义见
+- ``read_upf`` ↔ :func:`adm.io.upf.read_upf`（单位事实见 ``tests/python/test_upf.py``）；
+- ``make_mp_kmesh`` ↔ :func:`adm.scf.kpoints.enumerate_kpoints`（MP 移位定义见
   ``tests/python/test_kpoints.py``），倒格矢取自 :func:`enumerate_planewaves` 的 ``reciprocal``；
 - ``generate_gbas_k`` ↔ ``enumerate_planewaves`` + ``enumerate_planewaves_at_k``，并交叉核对
   **C++ 驻留布局**（``session.map_wave(ik).ngmax``）——同一球的独立实现侧；
 - ``estimate_nbands`` ↔ ``run_scf._setup`` 的三个私有带数函数（只读 import，run_scf 零改）；
-- ``calc_vnn`` ↔ :func:`abk.scf.ewald.calc_ewald_energy`（Madelung 常数锚点见
+- ``calc_vnn`` ↔ :func:`adm.scf.ewald.calc_ewald_energy`（Madelung 常数锚点见
   ``tests/python/test_ewald.py``）。
 
 运行（abk-py 环境）：
@@ -26,16 +26,16 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from abk.io import read_upf as read_upf_kernel
-from abk.scf import enumerate_kpoints, enumerate_planewaves, enumerate_planewaves_at_k
-from abk.scf.ewald import calc_ewald_energy
-from abk.scf.run_scf._setup import (
+from adm.io import read_upf as read_upf_kernel
+from adm.scf import enumerate_kpoints, enumerate_planewaves, enumerate_planewaves_at_k
+from adm.scf.ewald import calc_ewald_energy
+from adm.scf.run_scf._setup import (
     DEFAULT_NBAND_SMEARING_FACTOR,
     _calc_number_of_bands,
     _check_number_of_bands,
     _check_occupied_bands,
 )
-from abk.session import (
+from adm.session import (
     calc_vnn,
     estimate_nbands,
     generate_gbas_k,

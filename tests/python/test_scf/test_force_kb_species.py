@@ -1,22 +1,22 @@
 """KB 非局域力逐物种 scatter + 冻结场 E_nl 双契约有限差分（backlog/MS-08b，ADR-0033 决策3/6/9，A11）。
 
-被测 = 组装层 :func:`abk.scf.forces.calc_forces` 的 KB 分项（``betas``/``dij``/``mesh`` 多态：
+被测 = 组装层 :func:`adm.scf.forces.calc_forces` 的 KB 分项（``betas``/``dij``/``mesh`` 多态：
 ``dij`` 为 ``ndarray`` ⇒ 单物种（归一化为 list-of-1 + 覆盖全原子的一组）；``list``（长度
 nspecies）⇒ 逐物种）与驱动装配
-:func:`abk.scf.run_scf._forces._calc_hellmann_feynman_forces`（逐物种 ``betas/dij/mesh``）。
+:func:`adm.scf.run_scf._forces._calc_hellmann_feynman_forces`（逐物种 ``betas/dij/mesh``）。
 **KB 数值 kernel ``calc_force_nonlocal``（含 ``_calc_kb_channel_sides``）一字不改**：每物种喂
 自己的投影子 + 自己的原子子集 ``positions[mask_κ]``，全局带（wfc/occupations/gk/kweights）
 原样透传，``forces[mask_κ] += term_κ``（原子行相互独立，ADR-0033 决策3）。
 
 核心硬门（北极星 FD 仲裁，ADR-0016）：多物种 KB 力 vs **独立参考** ``E_nl(R) = Σ_k w_k Σ_n
 f_nk ⟨ψ_nk|V_NL(R)|ψ_nk⟩`` 的冻结场中心差分 ``−∂E_nl/∂R``，其中 ``V_NL`` 由 MS-07
-:func:`abk.scf.run_scf._setup._kb_operator_from_species`（DENSE，逐物种 ``calc_kb_operator``
+:func:`adm.scf.run_scf._setup._kb_operator_from_species`（DENSE，逐物种 ``calc_kb_operator``
 叠加）重建——独立于 KB 力内部的 Bessel/球谐重推路径，两条契约必须给同一物理量。
 
 锚点体系（ADR-0033 决策9）：H+Si 异核 + ``[Si,H,Si]`` 混合胞，两个都把 H 沿 z 移出理想
 0.25（理想金刚石/高对称位力为零，不能作 FD 锚），力非零。
 
-``l ≥ 2`` 投影子继承 :mod:`abk.scf.kb` / :mod:`abk.scf.bessel` 的 ``NotImplementedError``
+``l ≥ 2`` 投影子继承 :mod:`adm.scf.kb` / :mod:`adm.scf.bessel` 的 ``NotImplementedError``
 （**非** ``ValueError``；ADR-0033 决策7 的支持域 l ≤ 1），本文件明示这一口径。
 
 ``nspecies == 1`` 全链路 ``run_scf`` vs ``git show HEAD`` 的 17 键逐位门在
@@ -39,7 +39,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf import (  # noqa: E402
+from adm.scf import (  # noqa: E402
     BOHR_PER_ANGSTROM,
     HARTREE_TO_EV,
     calc_force_ewald,
@@ -50,8 +50,8 @@ from abk.scf import (  # noqa: E402
     calc_kb_operator,
     run_scf,
 )
-from abk.scf.run_scf._forces import _calc_hellmann_feynman_forces  # noqa: E402
-from abk.scf.run_scf._setup import _kb_operator_from_species  # noqa: E402
+from adm.scf.run_scf._forces import _calc_hellmann_feynman_forces  # noqa: E402
+from adm.scf.run_scf._setup import _kb_operator_from_species  # noqa: E402
 
 from .conftest import H_PP_PATH, PP_PATH, h_input, si_input  # noqa: E402
 from .test_force_species_assembly import _force_call, _force_case  # noqa: E402

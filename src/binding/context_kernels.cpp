@@ -1,15 +1,15 @@
-#include "abk/binding/context_kernels.h"
+#include "adm/binding/context_kernels.h"
 
 #include <cassert>
 
-#include "abk/core/buffer.h"
-#include "abk/fft/fft_kernel.h"
-#include "abk/pw/hpsi.h"
-#include "abk/scf/matrixfree.h"
-#include "abk/scf/potential.h"
-#include "abk/scf/rho.h"
+#include "adm/core/buffer.h"
+#include "adm/fft/fft_kernel.h"
+#include "adm/pw/hpsi.h"
+#include "adm/scf/matrixfree.h"
+#include "adm/scf/potential.h"
+#include "adm/scf/rho.h"
 
-namespace abk {
+namespace adm {
 namespace {
 
 using Complex = std::complex<double>;
@@ -384,4 +384,4 @@ StressStatus context_stress_ewald(CpuCalculationContext& context, double ewald_r
         context.stress_ewald_weights(), stress_6);
 }
 
-} // namespace abk
+} // namespace adm

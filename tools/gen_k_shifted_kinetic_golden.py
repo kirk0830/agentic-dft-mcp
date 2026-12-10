@@ -11,8 +11,8 @@ import numpy as np
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf import kpoints as kp  # noqa: E402
-from abk.scf import planewave as pw  # noqa: E402
+from adm.scf import kpoints as kp  # noqa: E402
+from adm.scf import planewave as pw  # noqa: E402
 
 DEFAULT_OUTPUT = REPO_ROOT / "tests" / "data" / "k_shifted_kinetic" / "cases.txt"
 TOKENS_PER_LINE = 16

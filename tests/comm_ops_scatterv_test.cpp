@@ -6,8 +6,8 @@
 #include <memory>
 #include <vector>
 
-#include "abk/parallel/comm_ops.h"
-#include "abk/parallel/communication_domain.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/parallel/communication_domain.h"
 
 namespace {
 
@@ -106,7 +106,7 @@ constexpr std::size_t TAIL_SLACK = 2;
 
 // scatterv 后逐元素核对：本 rank 收到 full[starts[rank] .. +counts[rank])，且 recv 尾部哨兵不动。
 template <typename T>
-void verify_segments(const abk::CommunicationDomain& cd, const SegmentPlan& plan, int root = 0) {
+void verify_segments(const adm::CommunicationDomain& cd, const SegmentPlan& plan, int root = 0) {
     const std::size_t local = plan.counts[static_cast<std::size_t>(cd.rank())];
 
     std::unique_ptr<T[]> full(new T[plan.total]);
@@ -124,7 +124,7 @@ void verify_segments(const abk::CommunicationDomain& cd, const SegmentPlan& plan
         recv[idx] = sample<T>::make(plan.total + TAIL_SLACK + idx);
     }
 
-    abk::scatterv(cd, full.get(), plan.counts.data(), plan.starts.data(), recv.get(), local, root);
+    adm::scatterv(cd, full.get(), plan.counts.data(), plan.starts.data(), recv.get(), local, root);
 
     const std::size_t start = plan.starts[static_cast<std::size_t>(cd.rank())];
     for (std::size_t idx = 0; idx < local; ++idx) {
@@ -137,7 +137,7 @@ void verify_segments(const abk::CommunicationDomain& cd, const SegmentPlan& plan
 
 // scatterv ∘ gatherv 往返：scatter 分段再 gather 重构，重构全量与原始全量逐位相等。
 template <typename T>
-void verify_roundtrip(const abk::CommunicationDomain& cd, const SegmentPlan& plan) {
+void verify_roundtrip(const adm::CommunicationDomain& cd, const SegmentPlan& plan) {
     const std::size_t local = plan.counts[static_cast<std::size_t>(cd.rank())];
 
     std::unique_ptr<T[]> full(new T[plan.total]);
@@ -146,13 +146,13 @@ void verify_roundtrip(const abk::CommunicationDomain& cd, const SegmentPlan& pla
     }
 
     std::unique_ptr<T[]> recv(new T[local + 1]);
-    abk::scatterv(cd, full.get(), plan.counts.data(), plan.starts.data(), recv.get(), local, 0);
+    adm::scatterv(cd, full.get(), plan.counts.data(), plan.starts.data(), recv.get(), local, 0);
 
     std::unique_ptr<T[]> rebuilt(new T[plan.total + 1]);
     for (std::size_t idx = 0; idx < plan.total + 1; ++idx) {
         rebuilt[idx] = sample<T>::make(plan.total + idx);
     }
-    abk::gatherv(cd, recv.get(), local, rebuilt.get(), plan.counts.data(), plan.starts.data(), 0);
+    adm::gatherv(cd, recv.get(), local, rebuilt.get(), plan.counts.data(), plan.starts.data(), 0);
 
     if (cd.rank() == 0) {
         EXPECT_EQ(std::memcmp(rebuilt.get(), full.get(), plan.total * sizeof(T)), 0)
@@ -161,7 +161,7 @@ void verify_roundtrip(const abk::CommunicationDomain& cd, const SegmentPlan& pla
 }
 
 TEST(CommOpsScattervTest, ScattervDeliversUnevenSegments) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const SegmentPlan plan = make_uneven_plan(cd.size());
     if (cd.size() > 1) {
         EXPECT_EQ(plan.counts[1], 0U); // 覆盖「零计数 rank」同时参与集合调用
@@ -170,12 +170,12 @@ TEST(CommOpsScattervTest, ScattervDeliversUnevenSegments) {
 }
 
 TEST(CommOpsScattervTest, ScattervAcceptsZeroCountSegmentsOnSeveralRanks) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     verify_segments<std::int32_t>(cd, make_sparse_plan(cd.size()));
 }
 
 TEST(CommOpsScattervTest, ScattervCoversAllDtypes) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const SegmentPlan plan = make_uneven_plan(cd.size());
     verify_segments<double>(cd, plan);
     verify_segments<std::complex<double>>(cd, plan);
@@ -186,12 +186,12 @@ TEST(CommOpsScattervTest, ScattervCoversAllDtypes) {
 }
 
 TEST(CommOpsScattervTest, ScattervHonoursNonZeroRoot) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     verify_segments<double>(cd, make_uneven_plan(cd.size()), cd.size() - 1);
 }
 
 TEST(CommOpsScattervTest, ScattervGathervRoundTripIsBitwiseIdentity) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const SegmentPlan plan = make_uneven_plan(cd.size());
     verify_roundtrip<double>(cd, plan);
     verify_roundtrip<std::complex<double>>(cd, plan);

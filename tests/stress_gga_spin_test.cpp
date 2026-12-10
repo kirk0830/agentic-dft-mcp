@@ -1,6 +1,6 @@
 // 自旋极化（nspin = 2 共线）GGA XC 应力的硬门（BL-stress-gga-02）。
 //
-// 被测：``abk::calc_stress_xc_spin``（per-channel 对角）与 ``abk::calc_stress_flux_spin``
+// 被测：``adm::calc_stress_xc_spin``（per-channel 对角）与 ``adm::calc_stress_flux_spin``
 // （GGA 交叉通道通量，stress.h / src/scf/stress_gga_spin.cpp）。完整自旋 XC 应力 6 矢量 =
 // 对角 **加** 通量；对照 ``tools/gen_stress_gga_spin_golden.py`` 的**独立前向 FD**（固定 G
 // 集合、每通道仿射变形、半入口径）与 numpy 解析转写。符号/交叉因子由 FD 仲裁，report 只作
@@ -36,8 +36,8 @@
 #include <string>
 #include <vector>
 
-#include "abk/parallel/communication_domain.h"
-#include "abk/scf/stress.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/scf/stress.h"
 
 namespace {
 
@@ -249,7 +249,7 @@ bool contains_degenerate_arrays(const Golden& golden) {
 }
 
 std::string golden_path(const std::string& name) {
-    return std::string(ABK_TEST_DATA_DIR) + "/stress_gga_spin/" + name + ".txt";
+    return std::string(ADM_TEST_DATA_DIR) + "/stress_gga_spin/" + name + ".txt";
 }
 
 struct BlockSlice {
@@ -276,33 +276,33 @@ std::array<double, 6> to_array(std::span<const double> values) {
     return result;
 }
 
-std::array<double, 6> call_diagonal(const abk::CommunicationDomain& cd, const Golden& golden,
+std::array<double, 6> call_diagonal(const adm::CommunicationDomain& cd, const Golden& golden,
                                     const BlockSlice& slice, const std::vector<double>& vxc_up,
                                     const std::vector<double>& vxc_down, double exc_energy) {
     std::array<double, 7> output{};
     output[6] = WRITE_SENTINEL;
-    const abk::StressStatus status = abk::calc_stress_xc_spin(
+    const adm::StressStatus status = adm::calc_stress_xc_spin(
         cd, exc_energy, slab_of(vxc_up, slice), slab_of(golden.lookup("rho_up"), slice),
         slab_of(vxc_down, slice), slab_of(golden.lookup("rho_down"), slice), golden.volume,
         golden.npt, std::span<double>(output.data(), 6));
-    EXPECT_EQ(status, abk::StressStatus::OK);
+    EXPECT_EQ(status, adm::StressStatus::OK);
     EXPECT_DOUBLE_EQ(output[6], WRITE_SENTINEL) << "stress_6 只写 6 个分量";
     return to_array(std::span<const double>(output.data(), 6));
 }
 
-std::array<double, 6> call_diagonal_golden(const abk::CommunicationDomain& cd, const Golden& golden,
+std::array<double, 6> call_diagonal_golden(const adm::CommunicationDomain& cd, const Golden& golden,
                                            const BlockSlice& slice) {
     return call_diagonal(cd, golden, slice, golden.lookup("vxc_up"), golden.lookup("vxc_down"),
                          golden.exc_energy);
 }
 
-std::array<double, 6> call_flux(const abk::CommunicationDomain& cd, const Golden& golden,
+std::array<double, 6> call_flux(const adm::CommunicationDomain& cd, const Golden& golden,
                                 const BlockSlice& slice,
                                 const std::array<std::vector<double>, 3>& flux_up,
                                 const std::array<std::vector<double>, 3>& flux_down) {
     std::array<double, 7> output{};
     output[6] = WRITE_SENTINEL;
-    const abk::StressStatus status = abk::calc_stress_flux_spin(
+    const adm::StressStatus status = adm::calc_stress_flux_spin(
         cd, slab_of(flux_up[0], slice), slab_of(flux_up[1], slice), slab_of(flux_up[2], slice),
         slab_of(flux_down[0], slice), slab_of(flux_down[1], slice), slab_of(flux_down[2], slice),
         slab_of(golden.lookup("gradient_up_x"), slice),
@@ -312,7 +312,7 @@ std::array<double, 6> call_flux(const abk::CommunicationDomain& cd, const Golden
         slab_of(golden.lookup("gradient_down_y"), slice),
         slab_of(golden.lookup("gradient_down_z"), slice), golden.volume, golden.npt,
         std::span<double>(output.data(), 6));
-    EXPECT_EQ(status, abk::StressStatus::OK);
+    EXPECT_EQ(status, adm::StressStatus::OK);
     EXPECT_DOUBLE_EQ(output[6], WRITE_SENTINEL) << "stress_6 只写 6 个分量";
     return to_array(std::span<const double>(output.data(), 6));
 }
@@ -326,7 +326,7 @@ std::array<std::vector<double>, 3> golden_flux_down(const Golden& golden) {
             golden.lookup("flux_down_z")};
 }
 
-std::array<double, 6> call_flux_golden(const abk::CommunicationDomain& cd, const Golden& golden,
+std::array<double, 6> call_flux_golden(const adm::CommunicationDomain& cd, const Golden& golden,
                                        const BlockSlice& slice) {
     return call_flux(cd, golden, slice, golden_flux_up(golden), golden_flux_down(golden));
 }
@@ -372,7 +372,7 @@ shifted_cross_flux(const Golden& golden, const std::array<std::vector<double>, 3
 class SpinStressGoldenTest : public ::testing::TestWithParam<const char*> {};
 
 TEST_P(SpinStressGoldenTest, MatchesAnalyticFluxAndFiniteDifference) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     const std::string name = GetParam();
     ASSERT_TRUE(load_golden(golden_path(name), golden)) << "基准缺失或格式错：" << name;
@@ -409,7 +409,7 @@ INSTANTIATE_TEST_SUITE_P(Golden, SpinStressGoldenTest,
 
 // --- 门 2：符号/因子 FD 仲裁（负号通量由 FD 唯一选中）--------------------------------------
 TEST(SpinStressSignTest, FluxSignAndFactorArePinnedByFiniteDifference) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     for (const char* name :
          {"spin_zeta0_anisotropic", "spin_polarized_anisotropic", "spin_vacuum"}) {
         Golden golden;
@@ -441,7 +441,7 @@ TEST(SpinStressSignTest, FluxSignAndFactorArePinnedByFiniteDifference) {
 
 // --- 门 3：ζ=0 退化 —— 自旋核 == 未改动的 nspin=1 核（机器精度）-----------------------------
 TEST(SpinStressZetaZeroTest, DegeneratesToNspinOneKernels) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     for (const char* name : {"spin_zeta0_isotropic", "spin_zeta0_anisotropic"}) {
         Golden golden;
         ASSERT_TRUE(load_golden(golden_path(name), golden)) << name;
@@ -454,25 +454,25 @@ TEST(SpinStressZetaZeroTest, DegeneratesToNspinOneKernels) {
 
         // nspin=1 核（本卡零改）：用同一 rho_total / vxc_total / A_total / ∇ρ_total。
         std::array<double, 7> output{};
-        ASSERT_EQ(abk::calc_stress_xc(cd, golden.exc_energy_total,
+        ASSERT_EQ(adm::calc_stress_xc(cd, golden.exc_energy_total,
                                       slab_of(golden.lookup("vxc_total"), slice),
                                       slab_of(golden.lookup("rho_total"), slice), golden.volume,
                                       golden.npt, std::span<double>(output.data(), 6)),
-                  abk::StressStatus::OK);
+                  adm::StressStatus::OK);
         const std::array<double, 6> single_diagonal =
             to_array(std::span<const double>(output.data(), 6));
 
         const std::array<std::vector<double>, 3> flux_total = {golden.lookup("flux_total_x"),
                                                                golden.lookup("flux_total_y"),
                                                                golden.lookup("flux_total_z")};
-        ASSERT_EQ(abk::calc_stress_gga_flux(
+        ASSERT_EQ(adm::calc_stress_gga_flux(
                       cd, slab_of(flux_total[0], slice), slab_of(flux_total[1], slice),
                       slab_of(flux_total[2], slice),
                       slab_of(golden.lookup("gradient_total_x"), slice),
                       slab_of(golden.lookup("gradient_total_y"), slice),
                       slab_of(golden.lookup("gradient_total_z"), slice), golden.volume, golden.npt,
                       std::span<double>(output.data(), 6)),
-                  abk::StressStatus::OK);
+                  adm::StressStatus::OK);
         const std::array<double, 6> single_flux =
             to_array(std::span<const double>(output.data(), 6));
 
@@ -494,7 +494,7 @@ TEST(SpinStressZetaZeroTest, DegeneratesToNspinOneKernels) {
 
 // --- 门 4：交叉通道 vsigma_ud —— 漏交叉 / 错因子 2 被 FD 拒绝 --------------------------------
 TEST(SpinStressCrossChannelTest, MissingOrDoubledCrossChannelIsRejectedByFiniteDifference) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     for (const char* name : {"spin_zeta0_anisotropic", "spin_polarized_anisotropic"}) {
         Golden golden;
         ASSERT_TRUE(load_golden(golden_path(name), golden)) << name;
@@ -540,7 +540,7 @@ TEST(SpinStressCrossChannelTest, MissingOrDoubledCrossChannelIsRejectedByFiniteD
 
 // --- 门 10：U8 自旋 —— 对角必须喂完整 v_xc^σ = vrho_σ − ∇·A_σ --------------------------------
 TEST(SpinStressU8Test, DiagonalMustUseFullSpinGgaPotential) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     for (const char* name : {"spin_zeta0_anisotropic", "spin_polarized_anisotropic"}) {
         Golden golden;
         ASSERT_TRUE(load_golden(golden_path(name), golden)) << name;
@@ -598,7 +598,7 @@ TEST(SpinStressSymmetryTest, FluxTensorIsSymmetric) {
 
 // --- 门 9：均匀 ∇ρ = 0 ⇒ 通量逐位 0 ⇒ 自旋 XC 应力逐位 == 对角项 -----------------------------
 TEST(SpinStressDegenerateTest, ZeroGradientIsBitwiseDiagonal) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     ASSERT_TRUE(load_golden(golden_path("spin_uniform"), golden));
     const BlockSlice slice = block_slice(golden.npt, cd.rank(), cd.size());
@@ -615,7 +615,7 @@ TEST(SpinStressDegenerateTest, ZeroGradientIsBitwiseDiagonal) {
 
 // --- 门 8：掩码域（A 已按总密度占据掩码归零 ⇒ 真空点不进通量；全零 A ⇒ 纯对角）--------------
 TEST(SpinStressMaskTest, MaskedFluxPointsLeaveOnlyOccupiedContribution) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     ASSERT_TRUE(load_golden(golden_path("spin_vacuum"), golden));
     const BlockSlice slice = block_slice(golden.npt, cd.rank(), cd.size());
@@ -697,7 +697,7 @@ TEST(SpinStressMaskTest, MaskedFluxPointsLeaveOnlyOccupiedContribution) {
 
 // --- 门 11：归约（本地部分和 vs 全局值；缺 allreduce 在 P ≥ 2 被抓）-------------------------
 TEST(SpinStressReductionTest, GlobalReductionIsObservable) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     ASSERT_TRUE(load_golden(golden_path("spin_polarized_anisotropic"), golden));
     const BlockSlice slice = block_slice(golden.npt, cd.rank(), cd.size());
@@ -740,7 +740,7 @@ TEST(SpinStressReductionTest, GlobalReductionIsObservable) {
 
 // --- 门 12a：守卫（ADR-0027 禁则 5：任何写入前返回，输出不被零桩污染）-----------------------
 TEST(SpinStressGuardTest, BadInputsLeaveOutputUntouched) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const std::array<double, 6> stress_sentinel{WRITE_SENTINEL, WRITE_SENTINEL, WRITE_SENTINEL,
                                                 WRITE_SENTINEL, WRITE_SENTINEL, WRITE_SENTINEL};
     std::array<double, 6> stress = stress_sentinel;
@@ -751,39 +751,39 @@ TEST(SpinStressGuardTest, BadInputsLeaveOutputUntouched) {
     const std::span<double> output(stress.data(), 6);
 
     // 对角核形状守卫：stress_6 不是 6 / 通道 slab 不同长。
-    EXPECT_EQ(abk::calc_stress_xc_spin(cd, 1.0, one, one, one, one, 8.0, 1,
+    EXPECT_EQ(adm::calc_stress_xc_spin(cd, 1.0, one, one, one, one, 8.0, 1,
                                        std::span<double>(short_output.data(), 5)),
-              abk::StressStatus::BAD_SHAPE);
-    EXPECT_EQ(abk::calc_stress_xc_spin(cd, 1.0, one, one, one, two, 8.0, 1, output),
-              abk::StressStatus::BAD_SHAPE);
+              adm::StressStatus::BAD_SHAPE);
+    EXPECT_EQ(adm::calc_stress_xc_spin(cd, 1.0, one, one, one, two, 8.0, 1, output),
+              adm::StressStatus::BAD_SHAPE);
     // 对角核数值守卫：体积非正 / E_xc 非有限 / npt = 0 / 输入非有限。
-    EXPECT_EQ(abk::calc_stress_xc_spin(cd, 1.0, one, one, one, one, -1.0, 1, output),
-              abk::StressStatus::BAD_VALUE);
-    EXPECT_EQ(abk::calc_stress_xc_spin(cd, std::numeric_limits<double>::infinity(), one, one, one,
+    EXPECT_EQ(adm::calc_stress_xc_spin(cd, 1.0, one, one, one, one, -1.0, 1, output),
+              adm::StressStatus::BAD_VALUE);
+    EXPECT_EQ(adm::calc_stress_xc_spin(cd, std::numeric_limits<double>::infinity(), one, one, one,
                                        one, 8.0, 1, output),
-              abk::StressStatus::BAD_VALUE);
-    EXPECT_EQ(abk::calc_stress_xc_spin(cd, 1.0, one, one, one, one, 8.0, 0, output),
-              abk::StressStatus::BAD_VALUE);
-    EXPECT_EQ(abk::calc_stress_xc_spin(cd, 1.0, nan_value, one, one, one, 8.0, 1, output),
-              abk::StressStatus::BAD_VALUE);
+              adm::StressStatus::BAD_VALUE);
+    EXPECT_EQ(adm::calc_stress_xc_spin(cd, 1.0, one, one, one, one, 8.0, 0, output),
+              adm::StressStatus::BAD_VALUE);
+    EXPECT_EQ(adm::calc_stress_xc_spin(cd, 1.0, nan_value, one, one, one, 8.0, 1, output),
+              adm::StressStatus::BAD_VALUE);
 
     // 通量核形状守卫：stress_6 不是 6 / 分量 slab 不同长。
-    EXPECT_EQ(abk::calc_stress_flux_spin(cd, one, one, one, one, one, one, one, one, one, one, one,
+    EXPECT_EQ(adm::calc_stress_flux_spin(cd, one, one, one, one, one, one, one, one, one, one, one,
                                          one, 8.0, 1, std::span<double>(short_output.data(), 5)),
-              abk::StressStatus::BAD_SHAPE);
-    EXPECT_EQ(abk::calc_stress_flux_spin(cd, two, one, one, one, one, one, one, one, one, one, one,
+              adm::StressStatus::BAD_SHAPE);
+    EXPECT_EQ(adm::calc_stress_flux_spin(cd, two, one, one, one, one, one, one, one, one, one, one,
                                          one, 8.0, 2, output),
-              abk::StressStatus::BAD_SHAPE);
+              adm::StressStatus::BAD_SHAPE);
     // 通量核数值守卫：体积非正 / npt = 0 / 输入非有限。
-    EXPECT_EQ(abk::calc_stress_flux_spin(cd, one, one, one, one, one, one, one, one, one, one, one,
+    EXPECT_EQ(adm::calc_stress_flux_spin(cd, one, one, one, one, one, one, one, one, one, one, one,
                                          one, -1.0, 1, output),
-              abk::StressStatus::BAD_VALUE);
-    EXPECT_EQ(abk::calc_stress_flux_spin(cd, one, one, one, one, one, one, one, one, one, one, one,
+              adm::StressStatus::BAD_VALUE);
+    EXPECT_EQ(adm::calc_stress_flux_spin(cd, one, one, one, one, one, one, one, one, one, one, one,
                                          one, 8.0, 0, output),
-              abk::StressStatus::BAD_VALUE);
-    EXPECT_EQ(abk::calc_stress_flux_spin(cd, nan_value, one, one, one, one, one, one, one, one, one,
+              adm::StressStatus::BAD_VALUE);
+    EXPECT_EQ(adm::calc_stress_flux_spin(cd, nan_value, one, one, one, one, one, one, one, one, one,
                                          one, one, 8.0, 1, output),
-              abk::StressStatus::BAD_VALUE);
+              adm::StressStatus::BAD_VALUE);
     for (std::size_t component = 0; component < 6; ++component) {
         EXPECT_EQ(stress[component], stress_sentinel[component])
             << "出错时 stress_6 不得被修改 component=" << component;
@@ -791,21 +791,21 @@ TEST(SpinStressGuardTest, BadInputsLeaveOutputUntouched) {
 
     // 空 slab 是合法退化：仍参与归约，结果为 0。
     std::array<double, 6> empty_output{};
-    EXPECT_EQ(abk::calc_stress_xc_spin(cd, 0.0, std::span<const double>{},
+    EXPECT_EQ(adm::calc_stress_xc_spin(cd, 0.0, std::span<const double>{},
                                        std::span<const double>{}, std::span<const double>{},
                                        std::span<const double>{}, 8.0, 1,
                                        std::span<double>(empty_output.data(), 6)),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
     for (const double value : empty_output) {
         EXPECT_EQ(value, 0.0);
     }
-    EXPECT_EQ(abk::calc_stress_flux_spin(
+    EXPECT_EQ(adm::calc_stress_flux_spin(
                   cd, std::span<const double>{}, std::span<const double>{},
                   std::span<const double>{}, std::span<const double>{}, std::span<const double>{},
                   std::span<const double>{}, std::span<const double>{}, std::span<const double>{},
                   std::span<const double>{}, std::span<const double>{}, std::span<const double>{},
                   std::span<const double>{}, 8.0, 1, std::span<double>(empty_output.data(), 6)),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
     for (const double value : empty_output) {
         EXPECT_EQ(value, 0.0);
     }
@@ -813,7 +813,7 @@ TEST(SpinStressGuardTest, BadInputsLeaveOutputUntouched) {
 
 // --- 门 12b：零热路径分配 + 重复调用逐位一致 -------------------------------------------------
 TEST(SpinStressMemoryTest, ZeroAllocationAndDeterministic) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     ASSERT_TRUE(load_golden(golden_path("spin_polarized_anisotropic"), golden));
     const BlockSlice slice = block_slice(golden.npt, cd.rank(), cd.size());

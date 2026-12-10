@@ -2,10 +2,10 @@
 
 被测实现：
 
-- ``include/abk/scf/bessel.h::calc_spherical_bessel``（C++ 通用 l，Python 参考只覆盖 l=0/1）
-- ``include/abk/scf/bessel.h::calc_radial_bessel_transform``（离散求和 ``f(q) = Σ_k integrand_k·j_l(q·r_k)``）
+- ``include/adm/scf/bessel.h::calc_spherical_bessel``（C++ 通用 l，Python 参考只覆盖 l=0/1）
+- ``include/adm/scf/bessel.h::calc_radial_bessel_transform``（离散求和 ``f(q) = Σ_k integrand_k·j_l(q·r_k)``）
 
-对照基线是 **Python 串行参考** ``python/abk/scf/bessel.py``（``calc_spherical_bessel`` /
+对照基线是 **Python 串行参考** ``python/adm/scf/bessel.py``（``calc_spherical_bessel`` /
 ``calc_radial_bessel_transform``），即任务卡硬门「C++ == Python ~1e-12」。Python 侧不因本卡改动。
 
 两个产物：
@@ -37,7 +37,7 @@ from mpi4py import MPI
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf.bessel import calc_radial_bessel_transform, calc_spherical_bessel  # noqa: E402
+from adm.scf.bessel import calc_radial_bessel_transform, calc_spherical_bessel  # noqa: E402
 
 OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "bessel"
 

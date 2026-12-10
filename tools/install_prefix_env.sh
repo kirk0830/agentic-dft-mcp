@@ -12,13 +12,13 @@
 # 用法：tools/install_prefix_env.sh [--force-extract]
 set -euo pipefail
 
-ROOT="${ABK_DEPS_ROOT:-$HOME/soft/abk-deps}"
+ROOT="${ADM_DEPS_ROOT:-$HOME/soft/abk-deps}"
 CACHE="$ROOT/.cache/debs"
-MODULE_DIR="${MODULEPATH_FIRST:-$HOME/soft/modulefiles}/abk"
+MODULE_DIR="${MODULEPATH_FIRST:-$HOME/soft/modulefiles}/adm"
 MODULE_VERSION="0.1.0"
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-repo_modulefile="$script_dir/modulefiles/abk/$MODULE_VERSION.lua"
+repo_modulefile="$script_dir/modulefiles/adm/$MODULE_VERSION.lua"
 
 force_extract=0
 [ "${1:-}" = "--force-extract" ] && force_extract=1
@@ -199,4 +199,4 @@ mkdir -p "$MODULE_DIR"
 cp "$repo_modulefile" "$MODULE_DIR/$MODULE_VERSION.lua"
 
 echo "--- 完成。验证："
-echo "    module load abk && cmake --version && mpirun --version"
+echo "    module load adm && cmake --version && mpirun --version"

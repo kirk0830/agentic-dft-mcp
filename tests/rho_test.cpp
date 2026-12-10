@@ -14,14 +14,14 @@
 #include <utility>
 #include <vector>
 
-#include "abk/core/buffer.h"
-#include "abk/fft/fft_kernel.h"
-#include "abk/fft/fft_transpose.h"
-#include "abk/parallel/comm_ops.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/parallel/fft_grid_rank_partition.h"
-#include "abk/pw/planewave_parallel_mapping.h"
-#include "abk/scf/rho.h"
+#include "adm/core/buffer.h"
+#include "adm/fft/fft_kernel.h"
+#include "adm/fft/fft_transpose.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/parallel/fft_grid_rank_partition.h"
+#include "adm/pw/planewave_parallel_mapping.h"
+#include "adm/scf/rho.h"
 
 namespace {
 
@@ -78,19 +78,19 @@ Layout make_cylinder_layout(std::size_t ngrid_x, std::size_t ngrid_y, std::size_
     return layout;
 }
 
-abk::FftGridRankPartition make_partition(const Layout& layout, const abk::CommunicationDomain& cd) {
-    return abk::build_fft_partition_balanced(layout.stick_len, layout.ngrid_z,
+adm::FftGridRankPartition make_partition(const Layout& layout, const adm::CommunicationDomain& cd) {
+    return adm::build_fft_partition_balanced(layout.stick_len, layout.ngrid_z,
                                              static_cast<std::size_t>(cd.size()),
                                              static_cast<std::size_t>(cd.rank()));
 }
 
-std::size_t scratch_count(const abk::FftGridRankPartition& part, std::size_t ngrid_z) {
+std::size_t scratch_count(const adm::FftGridRankPartition& part, std::size_t ngrid_z) {
     return std::max(part.ns_total * part.nplane_local, part.ns_local * ngrid_z);
 }
 
-abk::PlanewaveParallelMapping make_mapping(const Layout& layout,
-                                           const abk::FftGridRankPartition& part) {
-    abk::PlanewaveParallelMapping map;
+adm::PlanewaveParallelMapping make_mapping(const Layout& layout,
+                                           const adm::FftGridRankPartition& part) {
+    adm::PlanewaveParallelMapping map;
     if (part.ng_local == 0) {
         return map;
     }
@@ -130,7 +130,7 @@ abk::PlanewaveParallelMapping make_mapping(const Layout& layout,
     return map;
 }
 
-std::size_t miller_position(const abk::PlanewaveParallelMapping& map, std::int32_t miller_x,
+std::size_t miller_position(const adm::PlanewaveParallelMapping& map, std::int32_t miller_x,
                             std::int32_t miller_y, std::int32_t miller_z) {
     if (map.nk == 0) {
         return 0;
@@ -147,33 +147,33 @@ std::size_t miller_position(const abk::PlanewaveParallelMapping& map, std::int32
 
 // --- 调用方 setup 期一次性装配：工作缓冲 + 转置 scratch + plan 缓存（ADR-0019 的用法示范）--
 struct Workspace {
-    Workspace(const Layout& layout, const abk::FftGridRankPartition& part)
+    Workspace(const Layout& layout, const adm::FftGridRankPartition& part)
         : slab_work(part.nplane_local * plane_size(layout)),
           stick_work(part.ns_local * layout.ngrid_z), send_buf(scratch_count(part, layout.ngrid_z)),
-          recv_buf(scratch_count(part, layout.ngrid_z)), plans(abk::FFT_PLAN_COUNT) {
-        abk::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, part.nplane_local,
+          recv_buf(scratch_count(part, layout.ngrid_z)), plans(adm::FFT_PLAN_COUNT) {
+        adm::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, part.nplane_local,
                             part.ns_local, slab_work, stick_work, plans);
     }
     ~Workspace() {
-        abk::destroy_fft_plans(plans);
+        adm::destroy_fft_plans(plans);
     }
     Workspace(const Workspace&) = delete;
     Workspace& operator=(const Workspace&) = delete;
     Workspace(Workspace&&) = delete;
     Workspace& operator=(Workspace&&) = delete;
 
-    abk::Buffer<Complex> slab_work;
-    abk::Buffer<Complex> stick_work;
-    abk::Buffer<Complex> send_buf;
-    abk::Buffer<Complex> recv_buf;
-    abk::Buffer<fftw_plan> plans;
+    adm::Buffer<Complex> slab_work;
+    adm::Buffer<Complex> stick_work;
+    adm::Buffer<Complex> send_buf;
+    adm::Buffer<Complex> recv_buf;
+    adm::Buffer<fftw_plan> plans;
 };
 
-void call_rho(const abk::CommunicationDomain& cd, const abk::FftGridRankPartition& part,
-              const abk::PlanewaveParallelMapping& map, const Layout& layout,
+void call_rho(const adm::CommunicationDomain& cd, const adm::FftGridRankPartition& part,
+              const adm::PlanewaveParallelMapping& map, const Layout& layout,
               std::span<const Complex> wfc, std::span<const double> occ, double volume,
               std::span<double> rho, Workspace& work) {
-    abk::calc_rho_from_wfc(cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
+    adm::calc_rho_from_wfc(cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
                            layout.stick_columns, wfc, occ, volume, rho, work.slab_work,
                            work.stick_work, work.send_buf, work.recv_buf, work.plans);
 }
@@ -300,7 +300,7 @@ bool load_golden(const std::string& path, Golden& golden) {
             } else if (key == "stick_len") {
                 golden.stick_len = read_size_list(golden.ns_total);
             } else if (key == "stick_columns") {
-                golden.stick_columns = read_int_list(golden.ns_total * abk::STICK_COLUMN_STRIDE);
+                golden.stick_columns = read_int_list(golden.ns_total * adm::STICK_COLUMN_STRIDE);
             } else if (key == "owner") {
                 golden.owner = read_int_list(golden.ns_total);
             } else if (key == "nplane") {
@@ -345,7 +345,7 @@ bool load_golden(const std::string& path, Golden& golden) {
 }
 
 std::string golden_path(const char* name, int nrank) {
-    return std::string(ABK_TEST_DATA_DIR) + "/rho/" + name + "_p" + std::to_string(nrank) + ".txt";
+    return std::string(ADM_TEST_DATA_DIR) + "/rho/" + name + "_p" + std::to_string(nrank) + ".txt";
 }
 
 bool golden_exists(const std::string& path) {
@@ -363,9 +363,9 @@ Layout layout_of(const Golden& golden) {
     return layout;
 }
 
-abk::PlanewaveParallelMapping
-mapping_of(const GoldenRank& rank, const abk::FftGridRankPartition& part, const Layout& layout) {
-    abk::PlanewaveParallelMapping map;
+adm::PlanewaveParallelMapping
+mapping_of(const GoldenRank& rank, const adm::FftGridRankPartition& part, const Layout& layout) {
+    adm::PlanewaveParallelMapping map;
     if (rank.ng == 0) {
         return map; // 零棒 rank：T003 空映射（nk == 0）
     }
@@ -396,15 +396,15 @@ mapping_of(const GoldenRank& rank, const abk::FftGridRankPartition& part, const 
 }
 
 // --- 硬门 1：C++ calc_rho_from_wfc == Python calc_rho_from_wfc（serial_rho golden） -----
-void check_golden_case(const char* name, const abk::CommunicationDomain& cd) {
+void check_golden_case(const char* name, const adm::CommunicationDomain& cd) {
     Golden golden;
     const std::string path = golden_path(name, cd.size());
     ASSERT_TRUE(load_golden(path, golden)) << "基准文件缺失或格式错：" << path;
     ASSERT_EQ(golden.nrank, static_cast<std::size_t>(cd.size()));
 
     const Layout layout = layout_of(golden);
-    const abk::FftGridRankPartition part = make_partition(layout, cd);
-    ASSERT_TRUE(abk::is_fft_partition_valid(part));
+    const adm::FftGridRankPartition part = make_partition(layout, cd);
+    ASSERT_TRUE(adm::is_fft_partition_valid(part));
     ASSERT_EQ(part.stick_owner, golden.owner) << name << " 划分与 Python 参考不一致";
     ASSERT_EQ(part.nplane_per_rank, golden.nplane) << name << " z-slab 切段与 Python 参考不一致";
 
@@ -414,10 +414,10 @@ void check_golden_case(const char* name, const abk::CommunicationDomain& cd) {
     ASSERT_EQ(expected.wfc.size(), golden.nband * part.ng_local);
     ASSERT_EQ(expected.rho.size(), expected.npt_loc);
 
-    const abk::PlanewaveParallelMapping map = mapping_of(expected, part, layout);
+    const adm::PlanewaveParallelMapping map = mapping_of(expected, part, layout);
     Workspace work(layout, part);
-    abk::Buffer<Complex> wfc_buf(expected.wfc.size());
-    abk::Buffer<double> rho_buf(expected.npt_loc);
+    adm::Buffer<Complex> wfc_buf(expected.wfc.size());
+    adm::Buffer<double> rho_buf(expected.npt_loc);
     std::copy(expected.wfc.begin(), expected.wfc.end(), wfc_buf.data());
 
     call_rho(cd, part, map, layout, std::span<const Complex>(wfc_buf.data(), wfc_buf.size()),
@@ -438,7 +438,7 @@ void check_golden_case(const char* name, const abk::CommunicationDomain& cd) {
 }
 
 TEST(RhoTest, MatchesPythonReference) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     int checked = 0;
     for (const char* name : {"grid4x3x5", "zero_stick", "si_tiny"}) {
         const std::string path = golden_path(name, cd.size());
@@ -455,17 +455,17 @@ TEST(RhoTest, MatchesPythonReference) {
 
 // --- 硬门 2：归一化 Σ_r ρ·dV == Σ_i f_i（跨 rank 求和；dV = volume/npt）----------------
 TEST(RhoTest, NormalizationSumRhoEqualsSumOccupation) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const Layout layout = make_cylinder_layout(5, 4, 6, 1);
-    const abk::FftGridRankPartition part = make_partition(layout, cd);
-    const abk::PlanewaveParallelMapping map = make_mapping(layout, part);
+    const adm::FftGridRankPartition part = make_partition(layout, cd);
+    const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
     const std::size_t npt = layout.ngrid_x * layout.ngrid_y * layout.ngrid_z;
     const std::size_t npt_loc = part.nplane_local * plane_size(layout);
     const double volume = 33.0;
     const std::vector<double> occ{1.7, 0.9};
     Workspace work(layout, part);
-    abk::Buffer<Complex> wfc_buf(occ.size() * map.ngmax);
-    abk::Buffer<double> rho_buf(npt_loc);
+    adm::Buffer<Complex> wfc_buf(occ.size() * map.ngmax);
+    adm::Buffer<double> rho_buf(npt_loc);
     fill_random(std::span<Complex>(wfc_buf.data(), wfc_buf.size()), 53);
 
     // 逐带把系数归一到 Σ_G|c_G|²=1（Parseval：∫|ψ|²dr=Σ_G|c_G|²），故 ∫ρ dr = Σ_i occ_i。
@@ -477,7 +477,7 @@ TEST(RhoTest, NormalizationSumRhoEqualsSumOccupation) {
         }
     }
     std::vector<double> global_sum(occ.size(), 0.0);
-    abk::allreduce(cd, local_sum.data(), global_sum.data(), occ.size());
+    adm::allreduce(cd, local_sum.data(), global_sum.data(), occ.size());
     for (std::size_t ib = 0; ib < occ.size(); ++ib) {
         const double scale = 1.0 / std::sqrt(global_sum[ib]);
         for (std::size_t ig = 0; ig < map.ngmax; ++ig) {
@@ -495,7 +495,7 @@ TEST(RhoTest, NormalizationSumRhoEqualsSumOccupation) {
     }
     const double point_volume = volume / static_cast<double>(npt);
     double total = 0.0;
-    abk::allreduce(cd, &local, &total, 1);
+    adm::allreduce(cd, &local, &total, 1);
     const double integrated = total * point_volume;
     const double sum_occ = 1.7 + 0.9;
     EXPECT_LE(std::abs(integrated - sum_occ), ANALYTIC_TOL)
@@ -504,10 +504,10 @@ TEST(RhoTest, NormalizationSumRhoEqualsSumOccupation) {
 
 // --- 硬门 3：解析单平面波 |ψ|² = 1/volume（钉住 ψ 的 √volume 因子与常数幅度）----------
 TEST(RhoTest, SinglePlaneWaveGivesConstantDensity) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const Layout layout = make_cylinder_layout(6, 5, 4, 1);
-    const abk::FftGridRankPartition part = make_partition(layout, cd);
-    const abk::PlanewaveParallelMapping map = make_mapping(layout, part);
+    const adm::FftGridRankPartition part = make_partition(layout, cd);
+    const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
     const std::size_t npt_loc = part.nplane_local * plane_size(layout);
     const double volume = 8.0;
     const std::vector<double> occ{1.0};
@@ -518,8 +518,8 @@ TEST(RhoTest, SinglePlaneWaveGivesConstantDensity) {
     const std::size_t local_count = map.ng_per_k.empty() ? 0 : map.ng_per_k[0];
 
     Workspace work(layout, part);
-    abk::Buffer<Complex> wfc_buf(map.ngmax);
-    abk::Buffer<double> rho_buf(npt_loc);
+    adm::Buffer<Complex> wfc_buf(map.ngmax);
+    adm::Buffer<double> rho_buf(npt_loc);
     std::fill_n(wfc_buf.data(), wfc_buf.size(), Complex(0.0, 0.0));
     if (target < local_count) {
         wfc_buf.data()[target] = Complex(1.0, 0.0); // 只在一个 G 放单位系数
@@ -539,27 +539,27 @@ TEST(RhoTest, SinglePlaneWaveGivesConstantDensity) {
 
 // --- 硬门 4：占据 0 的带不贡献（同 wfc 下 2 带 occ=(f,0) == 1 带 occ=(f)）-------------
 TEST(RhoTest, ZeroOccupationBandContributesNothing) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const Layout layout = make_cylinder_layout(5, 4, 6, 1);
-    const abk::FftGridRankPartition part = make_partition(layout, cd);
-    const abk::PlanewaveParallelMapping map = make_mapping(layout, part);
+    const adm::FftGridRankPartition part = make_partition(layout, cd);
+    const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
     const std::size_t npt_loc = part.nplane_local * plane_size(layout);
     const double volume = 20.0;
     Workspace work(layout, part);
 
-    abk::Buffer<Complex> wfc_two(2 * map.ngmax);
+    adm::Buffer<Complex> wfc_two(2 * map.ngmax);
     fill_random(std::span<Complex>(wfc_two.data(), wfc_two.size()), 71);
     const std::vector<double> occ_two{1.4, 0.0};
-    abk::Buffer<double> rho_two(npt_loc);
+    adm::Buffer<double> rho_two(npt_loc);
     call_rho(cd, part, map, layout, std::span<const Complex>(wfc_two.data(), wfc_two.size()),
              std::span<const double>(occ_two.data(), occ_two.size()), volume,
              std::span<double>(rho_two.data(), rho_two.size()), work);
 
     // 单带：只取第 0 带系数，occ = 1.4。
-    abk::Buffer<Complex> wfc_one(map.ngmax);
+    adm::Buffer<Complex> wfc_one(map.ngmax);
     std::copy_n(wfc_two.data(), map.ngmax, wfc_one.data());
     const std::vector<double> occ_one{1.4};
-    abk::Buffer<double> rho_one(npt_loc);
+    adm::Buffer<double> rho_one(npt_loc);
     call_rho(cd, part, map, layout, std::span<const Complex>(wfc_one.data(), wfc_one.size()),
              std::span<const double>(occ_one.data(), occ_one.size()), volume,
              std::span<double>(rho_one.data(), rho_one.size()), work);
@@ -574,13 +574,13 @@ TEST(RhoTest, ZeroOccupationBandContributesNothing) {
 
 // --- 硬门 5：空占据集（nb=0）→ ρ 恒 0，且各 rank 一致地不进任何集合操作 ---------------
 TEST(RhoTest, EmptyBandSetGivesZeroDensity) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const Layout layout = make_cylinder_layout(4, 3, 5, 1);
-    const abk::FftGridRankPartition part = make_partition(layout, cd);
-    const abk::PlanewaveParallelMapping map = make_mapping(layout, part);
+    const adm::FftGridRankPartition part = make_partition(layout, cd);
+    const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
     const std::size_t npt_loc = part.nplane_local * plane_size(layout);
     Workspace work(layout, part);
-    abk::Buffer<double> rho_buf(npt_loc);
+    adm::Buffer<double> rho_buf(npt_loc);
     std::fill_n(rho_buf.data(), rho_buf.size(), 123.0); // 预填非零，验证被清零
 
     call_rho(cd, part, map, layout, std::span<const Complex>{}, std::span<const double>{}, 10.0,
@@ -592,23 +592,23 @@ TEST(RhoTest, EmptyBandSetGivesZeroDensity) {
 
 // --- 硬门 6：plan/scratch 跨带、跨调用复用（ADR-0019：热路径零每次 plan 重/大分配）---
 TEST(RhoTest, PlansAndScratchAreReusedAcrossBandsAndCalls) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const Layout layout = make_cylinder_layout(5, 4, 6, 1);
-    const abk::FftGridRankPartition part = make_partition(layout, cd);
-    const abk::PlanewaveParallelMapping map = make_mapping(layout, part);
+    const adm::FftGridRankPartition part = make_partition(layout, cd);
+    const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
     const std::size_t npt_loc = part.nplane_local * plane_size(layout);
     Workspace work(layout, part);
 
-    std::vector<fftw_plan> plans_before(abk::FFT_PLAN_COUNT);
-    std::copy(work.plans.data(), work.plans.data() + abk::FFT_PLAN_COUNT, plans_before.begin());
+    std::vector<fftw_plan> plans_before(adm::FFT_PLAN_COUNT);
+    std::copy(work.plans.data(), work.plans.data() + adm::FFT_PLAN_COUNT, plans_before.begin());
     const Complex* slab_address = work.slab_work.data();
     const Complex* stick_address = work.stick_work.data();
 
     const std::vector<double> occ{1.1, 0.8, 0.3}; // 3 带：逐带复用 plan/scratch
-    abk::Buffer<Complex> wfc_buf(occ.size() * map.ngmax);
+    adm::Buffer<Complex> wfc_buf(occ.size() * map.ngmax);
     fill_random(std::span<Complex>(wfc_buf.data(), wfc_buf.size()), 91);
-    abk::Buffer<double> rho_first(npt_loc);
-    abk::Buffer<double> rho_repeat(npt_loc);
+    adm::Buffer<double> rho_first(npt_loc);
+    adm::Buffer<double> rho_repeat(npt_loc);
 
     call_rho(cd, part, map, layout, std::span<const Complex>(wfc_buf.data(), wfc_buf.size()),
              std::span<const double>(occ.data(), occ.size()), 30.0,
@@ -624,7 +624,7 @@ TEST(RhoTest, PlansAndScratchAreReusedAcrossBandsAndCalls) {
     }
 
     // 句柄与工作缓冲地址都没变 ⇒ 热路径没有重建 plan、没有重新分配大数组。
-    for (std::size_t slot = 0; slot < abk::FFT_PLAN_COUNT; ++slot) {
+    for (std::size_t slot = 0; slot < adm::FFT_PLAN_COUNT; ++slot) {
         EXPECT_EQ(work.plans.data()[slot], plans_before[slot]) << "slot=" << slot;
     }
     EXPECT_EQ(work.slab_work.data(), slab_address);

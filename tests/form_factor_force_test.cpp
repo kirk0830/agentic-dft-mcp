@@ -12,11 +12,11 @@
 #include <string>
 #include <vector>
 
-#include "abk/parallel/comm_ops.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/scf/forces.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/scf/forces.h"
 
-// C++ form-factor 力（wave-3/16a-3）：镜像 Python `abk.scf.forces` 的 `_calc_form_factor_force`
+// C++ form-factor 力（wave-3/16a-3）：镜像 Python `adm.scf.forces` 的 `_calc_form_factor_force`
 // / `calc_force_local` / `calc_force_nlcc`。硬门：
 //  1. force_local / force_nlcc 对 golden（Python 值，生成时已用冻结场中心差分交叉校验）；
 //  2. **冻结场 FD 自洽（北极星）**：力 vs 测试侧自建 E = Ω Re Σ field*·f·S(G) 的中心差分，
@@ -206,7 +206,7 @@ bool load_golden(const std::string& path, ForceGolden& golden) {
 }
 
 std::string golden_path(const std::string& name) {
-    return std::string(ABK_TEST_DATA_DIR) + "/form_factor_force/" + name + ".txt";
+    return std::string(ADM_TEST_DATA_DIR) + "/form_factor_force/" + name + ".txt";
 }
 
 // --- 本 rank 的 G 块（调用方按 block_slice 切分；内核只看本地 span + cd 归约）-----------------
@@ -218,7 +218,7 @@ struct LocalBlock {
     std::span<const Complex> core_form_factor;
 };
 
-LocalBlock local_block(const ForceGolden& golden, const abk::CommunicationDomain& cd) {
+LocalBlock local_block(const ForceGolden& golden, const adm::CommunicationDomain& cd) {
     const std::size_t total = golden.npt;
     const std::size_t rank = static_cast<std::size_t>(cd.rank());
     const std::size_t size = static_cast<std::size_t>(cd.size());
@@ -231,17 +231,17 @@ LocalBlock local_block(const ForceGolden& golden, const abk::CommunicationDomain
             std::span<const Complex>(golden.core_form_factor.data() + start, count)};
 }
 
-abk::FormFactorForceStatus call_local(const abk::CommunicationDomain& cd, const ForceGolden& golden,
+adm::FormFactorForceStatus call_local(const adm::CommunicationDomain& cd, const ForceGolden& golden,
                                       const LocalBlock& block, std::span<double> force_work,
                                       std::span<double> force_result) {
-    return abk::calc_force_local(cd, golden.positions, block.g_cart, block.density_g,
+    return adm::calc_force_local(cd, golden.positions, block.g_cart, block.density_g,
                                  block.vloc_form_factor, golden.volume, force_work, force_result);
 }
 
-abk::FormFactorForceStatus call_nlcc(const abk::CommunicationDomain& cd, const ForceGolden& golden,
+adm::FormFactorForceStatus call_nlcc(const adm::CommunicationDomain& cd, const ForceGolden& golden,
                                      const LocalBlock& block, std::span<double> force_work,
                                      std::span<double> force_result) {
-    return abk::calc_force_nlcc(cd, golden.positions, block.g_cart, block.vxc_g,
+    return adm::calc_force_nlcc(cd, golden.positions, block.g_cart, block.vxc_g,
                                 block.core_form_factor, golden.volume, force_work, force_result);
 }
 
@@ -312,7 +312,7 @@ enum class AlgebraVariant {
     NO_REDUCE,            // 漏 allreduce（P ≥ 2 指纹）
 };
 
-std::vector<double> build_algebra(const abk::CommunicationDomain& cd, const ForceGolden& golden,
+std::vector<double> build_algebra(const adm::CommunicationDomain& cd, const ForceGolden& golden,
                                   const LocalBlock& block, AlgebraVariant variant) {
     const std::size_t npt = block.density_g.size();
     const std::size_t natom = golden.natom;
@@ -353,7 +353,7 @@ std::vector<double> build_algebra(const abk::CommunicationDomain& cd, const Forc
     if (variant == AlgebraVariant::NO_REDUCE) {
         return local;
     }
-    abk::allreduce(cd, local.data(), global.data(), local.size());
+    adm::allreduce(cd, local.data(), global.data(), local.size());
     return global;
 }
 
@@ -361,7 +361,7 @@ std::vector<double> build_algebra(const abk::CommunicationDomain& cd, const Forc
 class FormFactorForceGoldenTest : public ::testing::TestWithParam<const char*> {};
 
 TEST_P(FormFactorForceGoldenTest, MatchesGoldenLocalAndNlcc) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     ForceGolden golden;
     const std::string name = GetParam();
     ASSERT_TRUE(load_golden(golden_path(name), golden)) << "基准文件缺失或格式错：" << name;
@@ -370,7 +370,7 @@ TEST_P(FormFactorForceGoldenTest, MatchesGoldenLocalAndNlcc) {
 
     std::vector<double> work(fields, 0.0);
     std::vector<double> result(fields, std::numeric_limits<double>::quiet_NaN());
-    ASSERT_EQ(call_local(cd, golden, block, work, result), abk::FormFactorForceStatus::OK) << name;
+    ASSERT_EQ(call_local(cd, golden, block, work, result), adm::FormFactorForceStatus::OK) << name;
     EXPECT_NEAR(max_difference(result, golden.force_local), 0.0, GOLDEN_FORCE_TOL)
         << name << "：calc_force_local vs golden force_local";
     for (const double value : result) {
@@ -378,7 +378,7 @@ TEST_P(FormFactorForceGoldenTest, MatchesGoldenLocalAndNlcc) {
     }
 
     std::fill(result.begin(), result.end(), std::numeric_limits<double>::quiet_NaN());
-    ASSERT_EQ(call_nlcc(cd, golden, block, work, result), abk::FormFactorForceStatus::OK) << name;
+    ASSERT_EQ(call_nlcc(cd, golden, block, work, result), adm::FormFactorForceStatus::OK) << name;
     EXPECT_NEAR(max_difference(result, golden.force_nlcc), 0.0, GOLDEN_FORCE_TOL)
         << name << "：calc_force_nlcc vs golden force_nlcc";
     for (const double value : result) {
@@ -393,7 +393,7 @@ INSTANTIATE_TEST_SUITE_P(Golden, FormFactorForceGoldenTest,
 
 // --- 硬门 2：冻结场 FD 自洽（北极星：纯 h² ratio ≈ 4）----------------------------------------
 TEST(FormFactorForceFiniteDifferenceTest, MatchesFrozenFieldEnergyWithQuadraticScaling) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     ForceGolden golden;
     ASSERT_TRUE(load_golden(golden_path("triclinic_multi_atom"), golden));
     const LocalBlock block = local_block(golden, cd);
@@ -402,8 +402,8 @@ TEST(FormFactorForceFiniteDifferenceTest, MatchesFrozenFieldEnergyWithQuadraticS
     std::vector<double> work(fields, 0.0);
     std::vector<double> local_force(fields, 0.0);
     std::vector<double> nlcc_force(fields, 0.0);
-    ASSERT_EQ(call_local(cd, golden, block, work, local_force), abk::FormFactorForceStatus::OK);
-    ASSERT_EQ(call_nlcc(cd, golden, block, work, nlcc_force), abk::FormFactorForceStatus::OK);
+    ASSERT_EQ(call_local(cd, golden, block, work, local_force), adm::FormFactorForceStatus::OK);
+    ASSERT_EQ(call_nlcc(cd, golden, block, work, nlcc_force), adm::FormFactorForceStatus::OK);
 
     const auto check = [&](const std::vector<double>& kernel, const std::vector<Complex>& field,
                            const std::vector<Complex>& form, const char* label) {
@@ -436,7 +436,7 @@ TEST(FormFactorForceFiniteDifferenceTest, MatchesFrozenFieldEnergyWithQuadraticS
 
 // --- 硬门 3：G = 0 贡献精确 0 -----------------------------------------------------------------
 TEST(FormFactorForceZeroModeTest, ZeroWavevectorContributesExactlyZero) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
 
     // (a) zero_mode_only：field/f 只在 G=0 非零 ⇒ force 精确 0（−iG = 0）。
     ForceGolden zero_golden;
@@ -445,13 +445,13 @@ TEST(FormFactorForceZeroModeTest, ZeroWavevectorContributesExactlyZero) {
     std::vector<double> zero_work(zero_golden.natom * 3, 0.0);
     std::vector<double> zero_result(zero_golden.natom * 3, 1.0);
     ASSERT_EQ(call_local(cd, zero_golden, zero_block, zero_work, zero_result),
-              abk::FormFactorForceStatus::OK);
+              adm::FormFactorForceStatus::OK);
     for (const double value : zero_result) {
         EXPECT_DOUBLE_EQ(value, 0.0) << "仅 G=0 场 ⇒ 局域力精确 0";
     }
     std::fill(zero_result.begin(), zero_result.end(), 1.0);
     ASSERT_EQ(call_nlcc(cd, zero_golden, zero_block, zero_work, zero_result),
-              abk::FormFactorForceStatus::OK);
+              adm::FormFactorForceStatus::OK);
     for (const double value : zero_result) {
         EXPECT_DOUBLE_EQ(value, 0.0) << "仅 G=0 场 ⇒ NLCC 力精确 0";
     }
@@ -463,7 +463,7 @@ TEST(FormFactorForceZeroModeTest, ZeroWavevectorContributesExactlyZero) {
     std::vector<double> work(fields, 0.0);
     std::vector<double> reference(fields, 0.0);
     ASSERT_EQ(call_local(cd, golden, local_block(golden, cd), work, reference),
-              abk::FormFactorForceStatus::OK);
+              adm::FormFactorForceStatus::OK);
     std::size_t origin = 0;
     for (std::size_t ig = 0; ig < golden.npt; ++ig) {
         if (golden.g_cart[ig * 3] == 0.0 && golden.g_cart[ig * 3 + 1] == 0.0 &&
@@ -476,7 +476,7 @@ TEST(FormFactorForceZeroModeTest, ZeroWavevectorContributesExactlyZero) {
     perturbed.vloc_form_factor[origin] *= -2.0;
     std::vector<double> shifted(fields, 0.0);
     ASSERT_EQ(call_local(cd, perturbed, local_block(perturbed, cd), work, shifted),
-              abk::FormFactorForceStatus::OK);
+              adm::FormFactorForceStatus::OK);
     EXPECT_LT(max_difference(shifted, reference), DECOMPOSITION_TOL)
         << "G=0 行不应贡献力（−iG = 0）";
 
@@ -490,7 +490,7 @@ TEST(FormFactorForceZeroModeTest, ZeroWavevectorContributesExactlyZero) {
     }
     std::vector<double> masked_result(fields, 1.0);
     ASSERT_EQ(call_local(cd, masked, local_block(masked, cd), work, masked_result),
-              abk::FormFactorForceStatus::OK);
+              adm::FormFactorForceStatus::OK);
     for (const double value : masked_result) {
         EXPECT_DOUBLE_EQ(value, 0.0) << "只留 G=0 行 ⇒ 力精确 0";
     }
@@ -498,7 +498,7 @@ TEST(FormFactorForceZeroModeTest, ZeroWavevectorContributesExactlyZero) {
 
 // --- 硬门 4：local / nlcc 同构（wrapper == 直调代数，逐位）------------------------------------
 TEST(FormFactorForceWrapperTest, WrappersEqualDirectAlgebra) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     ForceGolden golden;
     ASSERT_TRUE(load_golden(golden_path("complex_form_factor"), golden));
     const LocalBlock block = local_block(golden, cd);
@@ -507,18 +507,18 @@ TEST(FormFactorForceWrapperTest, WrappersEqualDirectAlgebra) {
     std::vector<double> work(fields, 0.0);
     std::vector<double> wrapper(fields, 0.0);
     std::vector<double> direct(fields, 0.0);
-    ASSERT_EQ(call_local(cd, golden, block, work, wrapper), abk::FormFactorForceStatus::OK);
-    ASSERT_EQ(abk::calc_form_factor_force(cd, golden.positions, block.g_cart, block.density_g,
+    ASSERT_EQ(call_local(cd, golden, block, work, wrapper), adm::FormFactorForceStatus::OK);
+    ASSERT_EQ(adm::calc_form_factor_force(cd, golden.positions, block.g_cart, block.density_g,
                                           block.vloc_form_factor, golden.volume, work, direct),
-              abk::FormFactorForceStatus::OK);
+              adm::FormFactorForceStatus::OK);
     for (std::size_t index = 0; index < fields; ++index) {
         EXPECT_EQ(wrapper[index], direct[index]) << "calc_force_local 与代数内核逐位不同";
     }
 
-    ASSERT_EQ(call_nlcc(cd, golden, block, work, wrapper), abk::FormFactorForceStatus::OK);
-    ASSERT_EQ(abk::calc_form_factor_force(cd, golden.positions, block.g_cart, block.vxc_g,
+    ASSERT_EQ(call_nlcc(cd, golden, block, work, wrapper), adm::FormFactorForceStatus::OK);
+    ASSERT_EQ(adm::calc_form_factor_force(cd, golden.positions, block.g_cart, block.vxc_g,
                                           block.core_form_factor, golden.volume, work, direct),
-              abk::FormFactorForceStatus::OK);
+              adm::FormFactorForceStatus::OK);
     for (std::size_t index = 0; index < fields; ++index) {
         EXPECT_EQ(wrapper[index], direct[index]) << "calc_force_nlcc 与代数内核逐位不同";
     }
@@ -526,7 +526,7 @@ TEST(FormFactorForceWrapperTest, WrappersEqualDirectAlgebra) {
 
 // --- 硬门 5：抗变异（严格代数重建 + 错项必须显著偏离）-----------------------------------------
 TEST(FormFactorForceMutationTest, WrongTermsDeviateSignificantly) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     for (const char* name : {"triclinic_multi_atom", "complex_form_factor", "si_realistic"}) {
         ForceGolden golden;
         ASSERT_TRUE(load_golden(golden_path(name), golden)) << name;
@@ -534,7 +534,7 @@ TEST(FormFactorForceMutationTest, WrongTermsDeviateSignificantly) {
         const std::size_t fields = golden.natom * 3;
         std::vector<double> work(fields, 0.0);
         std::vector<double> kernel(fields, 0.0);
-        ASSERT_EQ(call_local(cd, golden, block, work, kernel), abk::FormFactorForceStatus::OK);
+        ASSERT_EQ(call_local(cd, golden, block, work, kernel), adm::FormFactorForceStatus::OK);
 
         // 严格代数重建（测试侧独立实现）必须逐位/近逐位重建内核力。
         const std::vector<double> rebuilt =
@@ -567,7 +567,7 @@ TEST(FormFactorForceMutationTest, WrongTermsDeviateSignificantly) {
 
 // --- 硬门 6：守卫 / 退化 ---------------------------------------------------------------------
 TEST(FormFactorForceGuardTest, RejectsBadShapesAndValues) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     std::vector<double> positions{0.0, 0.0, 0.0};
     std::vector<double> g_cart{0.0, 0.0, 0.0};
     std::vector<Complex> field{Complex(1.0, 0.0)};
@@ -579,57 +579,57 @@ TEST(FormFactorForceGuardTest, RejectsBadShapesAndValues) {
                           std::span<const Complex> local_field, std::span<const Complex> local_form,
                           double volume, std::span<double> local_work,
                           std::span<double> local_result) {
-        return abk::calc_form_factor_force(cd, local_positions, local_g, local_field, local_form,
+        return adm::calc_form_factor_force(cd, local_positions, local_g, local_field, local_form,
                                            volume, local_work, local_result);
     };
 
     // 形状。
     EXPECT_EQ(
         call(std::span<const double>(positions.data(), 2), g_cart, field, form, 1.0, work, result),
-        abk::FormFactorForceStatus::BAD_SHAPE);
+        adm::FormFactorForceStatus::BAD_SHAPE);
     EXPECT_EQ(
         call(positions, std::span<const double>(g_cart.data(), 2), field, form, 1.0, work, result),
-        abk::FormFactorForceStatus::BAD_SHAPE);
+        adm::FormFactorForceStatus::BAD_SHAPE);
     EXPECT_EQ(
         call(positions, g_cart, std::span<const Complex>(field.data(), 0), form, 1.0, work, result),
-        abk::FormFactorForceStatus::BAD_SHAPE);
+        adm::FormFactorForceStatus::BAD_SHAPE);
     EXPECT_EQ(
         call(positions, g_cart, field, std::span<const Complex>(form.data(), 0), 1.0, work, result),
-        abk::FormFactorForceStatus::BAD_SHAPE);
+        adm::FormFactorForceStatus::BAD_SHAPE);
     EXPECT_EQ(call(positions, g_cart, field, form, 1.0, std::span<double>(work.data(), 2), result),
-              abk::FormFactorForceStatus::BAD_SHAPE);
+              adm::FormFactorForceStatus::BAD_SHAPE);
     EXPECT_EQ(call(positions, g_cart, field, form, 1.0, work, std::span<double>(result.data(), 2)),
-              abk::FormFactorForceStatus::BAD_SHAPE);
+              adm::FormFactorForceStatus::BAD_SHAPE);
 
     // 数值非法：体积 / 位置 / g_cart / field / form。
     EXPECT_EQ(call(positions, g_cart, field, form, 0.0, work, result),
-              abk::FormFactorForceStatus::BAD_VALUE);
+              adm::FormFactorForceStatus::BAD_VALUE);
     EXPECT_EQ(call(positions, g_cart, field, form, -1.0, work, result),
-              abk::FormFactorForceStatus::BAD_VALUE);
+              adm::FormFactorForceStatus::BAD_VALUE);
     EXPECT_EQ(call(positions, g_cart, field, form, std::numeric_limits<double>::quiet_NaN(), work,
                    result),
-              abk::FormFactorForceStatus::BAD_VALUE);
+              adm::FormFactorForceStatus::BAD_VALUE);
     EXPECT_EQ(
         call(positions, g_cart, field, form, std::numeric_limits<double>::infinity(), work, result),
-        abk::FormFactorForceStatus::BAD_VALUE);
+        adm::FormFactorForceStatus::BAD_VALUE);
     std::vector<double> invalid_positions = positions;
     invalid_positions[1] = std::numeric_limits<double>::infinity();
     EXPECT_EQ(call(invalid_positions, g_cart, field, form, 1.0, work, result),
-              abk::FormFactorForceStatus::BAD_VALUE);
+              adm::FormFactorForceStatus::BAD_VALUE);
     std::vector<double> invalid_g = g_cart;
     invalid_g[2] = std::numeric_limits<double>::quiet_NaN();
     EXPECT_EQ(call(positions, invalid_g, field, form, 1.0, work, result),
-              abk::FormFactorForceStatus::BAD_VALUE);
+              adm::FormFactorForceStatus::BAD_VALUE);
     std::vector<Complex> invalid_field{Complex(std::numeric_limits<double>::quiet_NaN(), 0.0)};
     EXPECT_EQ(call(positions, g_cart, invalid_field, form, 1.0, work, result),
-              abk::FormFactorForceStatus::BAD_VALUE);
+              adm::FormFactorForceStatus::BAD_VALUE);
     std::vector<Complex> invalid_form{Complex(0.0, std::numeric_limits<double>::infinity())};
     EXPECT_EQ(call(positions, g_cart, field, invalid_form, 1.0, work, result),
-              abk::FormFactorForceStatus::BAD_VALUE);
+              adm::FormFactorForceStatus::BAD_VALUE);
 }
 
 TEST(FormFactorForceDegenerateTest, EmptyGEmptyPositionsAndSingletonStayFinite) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     std::vector<double> positions{0.5, -0.25, 0.125};
     std::vector<double> g_cart{0.3, -0.2, 0.1};
     std::vector<Complex> field{Complex(0.4, -0.7)};
@@ -639,8 +639,8 @@ TEST(FormFactorForceDegenerateTest, EmptyGEmptyPositionsAndSingletonStayFinite) 
 
     // 空 G 块（npt = 0）：合法退化，力精确 0 且有限。
     EXPECT_EQ(
-        abk::calc_force_local(cd, positions, std::span<const double>(), {}, {}, 2.0, work, result),
-        abk::FormFactorForceStatus::OK);
+        adm::calc_force_local(cd, positions, std::span<const double>(), {}, {}, 2.0, work, result),
+        adm::FormFactorForceStatus::OK);
     for (const double value : result) {
         EXPECT_TRUE(std::isfinite(value));
         EXPECT_DOUBLE_EQ(value, 0.0) << "空 G 块 ⇒ 力 0";
@@ -650,14 +650,14 @@ TEST(FormFactorForceDegenerateTest, EmptyGEmptyPositionsAndSingletonStayFinite) 
     std::vector<double> empty_positions;
     std::vector<double> empty_work;
     std::vector<double> empty_force;
-    EXPECT_EQ(abk::calc_force_nlcc(cd, empty_positions, g_cart, field, form, 2.0, empty_work,
+    EXPECT_EQ(adm::calc_force_nlcc(cd, empty_positions, g_cart, field, form, 2.0, empty_work,
                                    empty_force),
-              abk::FormFactorForceStatus::OK);
+              adm::FormFactorForceStatus::OK);
     EXPECT_TRUE(empty_force.empty());
 
     // 单原子单 G：有限输出。
-    EXPECT_EQ(abk::calc_force_local(cd, positions, g_cart, field, form, 2.0, work, result),
-              abk::FormFactorForceStatus::OK);
+    EXPECT_EQ(adm::calc_force_local(cd, positions, g_cart, field, form, 2.0, work, result),
+              adm::FormFactorForceStatus::OK);
     for (const double value : result) {
         EXPECT_TRUE(std::isfinite(value));
     }
@@ -665,7 +665,7 @@ TEST(FormFactorForceDegenerateTest, EmptyGEmptyPositionsAndSingletonStayFinite) 
 
 // --- 硬门 7：零热路径分配 + scratch 复用 + 尾部哨兵 ------------------------------------------
 TEST(FormFactorForceMemoryTest, ZeroAllocationScratchReuseAndTailSentinels) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     ForceGolden golden;
     ASSERT_TRUE(load_golden(golden_path("triclinic_multi_atom"), golden));
     const LocalBlock block = local_block(golden, cd);
@@ -690,13 +690,13 @@ TEST(FormFactorForceMemoryTest, ZeroAllocationScratchReuseAndTailSentinels) {
     std::size_t allocations = 0;
     {
         AllocationProbe probe;
-        const abk::FormFactorForceStatus status = abk::calc_force_local(
+        const adm::FormFactorForceStatus status = adm::calc_force_local(
             cd, golden.positions, std::span<const double>(g_cart.data(), g_size),
             std::span<const Complex>(field.data(), field_size),
             std::span<const Complex>(form.data(), field_size), golden.volume,
             std::span<double>(work.data(), fields), std::span<double>(result.data(), fields));
         allocations = probe.count();
-        EXPECT_EQ(status, abk::FormFactorForceStatus::OK);
+        EXPECT_EQ(status, adm::FormFactorForceStatus::OK);
     }
     EXPECT_EQ(allocations, 0U) << "内核不分配内存（逐 G 逐原子 O(1)）";
     EXPECT_NEAR(max_difference(std::vector<double>(result.begin(), result.begin() + fields),
@@ -722,9 +722,9 @@ TEST(FormFactorForceMemoryTest, ZeroAllocationScratchReuseAndTailSentinels) {
     std::vector<double> fresh_result(fields, 0.0);
     std::vector<double> dirty_result(fields, DIRTY_SCRATCH_VALUE);
     ASSERT_EQ(call_local(cd, golden, block, fresh_work, fresh_result),
-              abk::FormFactorForceStatus::OK);
+              adm::FormFactorForceStatus::OK);
     ASSERT_EQ(call_local(cd, golden, block, dirty_work, dirty_result),
-              abk::FormFactorForceStatus::OK);
+              adm::FormFactorForceStatus::OK);
     for (std::size_t index = 0; index < fields; ++index) {
         EXPECT_EQ(fresh_result[index], dirty_result[index])
             << "scratch 旧内容被读入 index=" << index;

@@ -1,9 +1,9 @@
-#include "abk/rpc/frame.h"
+#include "adm/rpc/frame.h"
 
 #include <bit>
 #include <string>
 
-namespace abk {
+namespace adm {
 namespace {
 
 [[noreturn]] void reject(const std::string& reason) {
@@ -139,4 +139,4 @@ std::vector<std::uint8_t> write_frame(std::uint32_t op, std::span<const std::uin
     return output;
 }
 
-} // namespace abk
+} // namespace adm

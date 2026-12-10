@@ -1,4 +1,4 @@
-#include "abk/scf/dense_matrix.h"
+#include "adm/scf/dense_matrix.h"
 
 #include <cassert>
 #include <cblas.h>
@@ -7,7 +7,7 @@
 #include <cstddef>
 #include <span>
 
-namespace abk {
+namespace adm {
 namespace {
 
 static_assert(sizeof(std::complex<double>) == 2 * sizeof(double) &&
@@ -172,4 +172,4 @@ GemmStatus gemm(Transpose trans_left, Transpose trans_right, std::complex<double
     return GemmStatus::OK;
 }
 
-} // namespace abk
+} // namespace adm

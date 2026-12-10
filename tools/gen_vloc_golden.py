@@ -1,12 +1,12 @@
 """生成局域赝势内核的 **Python 对照基准**（任务卡 wave-3/08）。
 
-被测实现：``include/abk/scf/potential.h::calc_vloc``
+被测实现：``include/adm/scf/potential.h::calc_vloc``
 （UPF 局域赝势的倒空间值，长程 ``−Z/r`` 尾解析扣除 + 结构因子 + 有限的 ``G=0`` 分量 α_Z）。
 
-对照基线是 **Python 串行参考** ``python/abk/scf/potential.py::calc_vloc``，即任务卡硬门
+对照基线是 **Python 串行参考** ``python/adm/scf/potential.py::calc_vloc``，即任务卡硬门
 「C++ == Python ~1e-12」。Python 侧不因本卡改动。
 
-径向数据来自真实 UPF（``tests/data/Si.pz-n-nc.UPF``，``abk.io.read_upf`` 产
+径向数据来自真实 UPF（``tests/data/Si.pz-n-nc.UPF``，``adm.io.read_upf`` 产
 ``mesh.r`` / ``mesh.rab`` / ``local``（已换算到 Hartree）/ ``header.z_valence``），
 故被测量含真实赝势的芯区结构与大 r 的裸库仑尾（短程化正是针对它）。
 
@@ -34,11 +34,11 @@ from mpi4py import MPI
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.io import read_upf  # noqa: E402
-from abk.scf import BOHR_PER_ANGSTROM  # noqa: E402  (须在 sys.path 修正后导入)
-from abk.scf import planewave as pw  # noqa: E402
-from abk.scf import planewave_mpi as pwm  # noqa: E402
-from abk.scf.potential import calc_structure_factor, calc_vloc  # noqa: E402
+from adm.io import read_upf  # noqa: E402
+from adm.scf import BOHR_PER_ANGSTROM  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import planewave as pw  # noqa: E402
+from adm.scf import planewave_mpi as pwm  # noqa: E402
+from adm.scf.potential import calc_structure_factor, calc_vloc  # noqa: E402
 
 OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "vloc"
 #: wave-1 解析出的 Si 赝势（PP_LOCAL 来自文件，Ry 已在 I/O 边界换算成 Hartree）。

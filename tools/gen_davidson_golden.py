@@ -1,9 +1,9 @@
 """生成 C++ block Davidson 迭代本征求解器的 **Python 对照基准**（任务卡 wave-3/14）。
 
-被测实现：``include/abk/scf/davidson.h::davidson``（矩阵自由子空间迭代：RR → 逐带收敛 →
+被测实现：``include/adm/scf/davidson.h::davidson``（矩阵自由子空间迭代：RR → 逐带收敛 →
 残差（缓存）→ Teter 预条件 → Euclidean 归一（全局范数）→ 增量扩增 / 重启）。
 
-对照基线是 **Python 参考** ``python/abk/scf/davidson.py::davidson``（wave-4/03 已验收），即任务卡
+对照基线是 **Python 参考** ``python/adm/scf/davidson.py::davidson``（wave-4/03 已验收），即任务卡
 硬门「C++ == Python ~1e-10」。Python 侧不因本卡改动（ADR-0017）。
 
 **算符怎么给**：基准的 ``apply_h`` 是**测试侧稠密算符**（Hermitian ``H`` 行主序，谱范数归一，
@@ -36,9 +36,9 @@ import numpy as np
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-#: 模块对象（``abk.scf.davidson`` 这个名字在包里已被同名 free function 覆盖，故用 importlib 取
+#: 模块对象（``adm.scf.davidson`` 这个名字在包里已被同名 free function 覆盖，故用 importlib 取
 #: 模块本体：它是被测对象，也是"抓 RR 子空间维 / apply_h 行数"的挂载点）。
-davidson_module = importlib.import_module("abk.scf.davidson")
+davidson_module = importlib.import_module("adm.scf.davidson")
 
 OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "davidson"
 #: 固定随机种子：生成即确定（重跑逐位相同）。

@@ -1,7 +1,7 @@
 """生成实空间 XC LDA PZ 内核 ``calc_exc_vxc_lda_pz`` 的 **Python 对照基准**（任务卡 wave-3/05）。
 
-被测实现：``include/abk/scf/potential.h`` 的 ``calc_exc_vxc_lda_pz``（实空间逐格点 ε_xc / v_xc）。
-对照基线是 **Python 串行参考** ``python/abk/scf/potential.py::calc_exc_vxc_lda_pz``，即任务卡硬门
+被测实现：``include/adm/scf/potential.h`` 的 ``calc_exc_vxc_lda_pz``（实空间逐格点 ε_xc / v_xc）。
+对照基线是 **Python 串行参考** ``python/adm/scf/potential.py::calc_exc_vxc_lda_pz``，即任务卡硬门
 「C++ exc/vxc == Python ~1e-12」。Python 侧**不**因本卡改动。
 
 本内核是**逐格点 elementwise**、与 G 空间/FFT 无关，故基准只需一份实空间 ρ slab：按
@@ -34,8 +34,8 @@ from mpi4py import MPI
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf import planewave_mpi as pwm  # noqa: E402  (须在 sys.path 修正后导入)
-from abk.scf.potential import calc_exc_vxc_lda_pz  # noqa: E402
+from adm.scf import planewave_mpi as pwm  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf.potential import calc_exc_vxc_lda_pz  # noqa: E402
 
 OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "xc"
 #: 对数分布 ρ 的种子（与 rank 无关：各 rank 只取自己那段 z 的切片）。

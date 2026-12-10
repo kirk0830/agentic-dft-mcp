@@ -8,9 +8,9 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-#include "abk/rpc/errors.h"
+#include "adm/rpc/errors.h"
 
-namespace abk {
+namespace adm {
 namespace {
 
 //: 错误消息带 errno 文本（边界层诊断；不含任何业务语义）。
@@ -110,4 +110,4 @@ void close_socket(int socket_handle) noexcept {
     }
 }
 
-} // namespace abk
+} // namespace adm

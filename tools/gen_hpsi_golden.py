@@ -1,11 +1,11 @@
 """生成 C++ 矩阵自由 ``hpsi`` 内核的 **Python 对照基准**（任务卡 wave-3/10）。
 
-被测实现：``include/abk/pw/hpsi.h``（``hpsi`` / ``hpsi_kinetic`` / ``hpsi_potential`` / ``hpsi_kb``，
-三项算符和，禁 ng×ng）。对照基线是 **Python 参考** ``python/abk/scf/hamiltonian.py``
+被测实现：``include/adm/pw/hpsi.h``（``hpsi`` / ``hpsi_kinetic`` / ``hpsi_potential`` / ``hpsi_kb``，
+三项算符和，禁 ng×ng）。对照基线是 **Python 参考** ``python/adm/scf/hamiltonian.py``
 （wave-4/01 已验收、生产矩阵自由路径的权威实现），即任务卡硬门「C++ hpsi == Python hpsi ~1e-12」，
 且**分项**分别对 ``hpsi_kinetic`` / ``hpsi_potential`` / ``hpsi_kb``。
 
-势的表示（C++ 接口裁决见 ``include/abk/pw/hpsi.h`` 的注释）：C++ 收**实空间** ``V(r)``
+势的表示（C++ 接口裁决见 ``include/adm/pw/hpsi.h`` 的注释）：C++ 收**实空间** ``V(r)``
 （k 无关、周期；G→R 属势装配），Python 参考收 ``V(G)`` 全网格。故本脚本对同一份 ``V(G)``
 两路产出：``potential_grid = fft_g_to_grid(V_g, grid_shape)``（= Σ_G V(G)e^{iG·r}，与 02 FFT 的
 逆变换同口径）喂 C++，``V_g`` 喂 Python——两边乘的是**同一个** ``V(r)``（同一个 numpy 函数），
@@ -43,42 +43,42 @@ sys.path.insert(0, str(REPO_ROOT / "python"))
 
 
 def _load_numeric_scf():
-    """导入 ``abk.scf`` 的**数值子模块**，跳过该包的 ``__init__``。
+    """导入 ``adm.scf`` 的**数值子模块**，跳过该包的 ``__init__``。
 
-    为什么：``abk/scf/__init__.py`` 把 SCF 驱动（run_scf / stress / occupation）一并导入，
+    为什么：``adm/scf/__init__.py`` 把 SCF 驱动（run_scf / stress / occupation）一并导入，
     而 ``occupation.py`` 用 ``scipy.optimize.brentq``（wave-4/04 引入），本脚本却必须在带
     mpi4py 的解释器里跑（golden 要按 MPI 分布切系数）——该 env 没有 scipy，装包属共享环境
     变更（禁）。本脚本只用 numpy 数值子模块（hamiltonian / potential / kb / planewave /
-    density），故登记一个只带 ``__path__`` 的轻量 ``abk.scf`` 包对象即可让 ``abk.scf.*``
+    density），故登记一个只带 ``__path__`` 的轻量 ``adm.scf`` 包对象即可让 ``adm.scf.*``
     正常解析；**不伪造任何数值**（scipy 只被 scf 驱动器用到，这里一概不碰）。
     """
-    import abk
+    import adm
 
-    package_name = "abk.scf"
+    package_name = "adm.scf"
     if package_name not in sys.modules:
         package = types.ModuleType(package_name)
-        package.__path__ = [str(Path(abk.__file__).resolve().parent / "scf")]
+        package.__path__ = [str(Path(adm.__file__).resolve().parent / "scf")]
         package.__package__ = package_name
         sys.modules[package_name] = package
-        setattr(abk, "scf", package)
+        setattr(adm, "scf", package)
     return package_name
 
 
 _LOAD_SCF = _load_numeric_scf()
 
-from abk.io import read_upf  # noqa: E402
-from abk.scf.density import calc_rho_from_atomic  # noqa: E402
-from abk.scf.hamiltonian import (  # noqa: E402
+from adm.io import read_upf  # noqa: E402
+from adm.scf.density import calc_rho_from_atomic  # noqa: E402
+from adm.scf.hamiltonian import (  # noqa: E402
     calc_kb_factorization,
     hpsi,
     hpsi_kb,
     hpsi_kinetic,
     hpsi_potential,
 )
-from abk.scf.input import BOHR_PER_ANGSTROM  # noqa: E402
-from abk.scf.kb import calc_kb_operator  # noqa: E402
-from abk.scf.planewave import fft_g_to_grid, fft_grid_to_g  # noqa: E402
-from abk.scf.potential import (  # noqa: E402
+from adm.scf.input import BOHR_PER_ANGSTROM  # noqa: E402
+from adm.scf.kb import calc_kb_operator  # noqa: E402
+from adm.scf.planewave import fft_g_to_grid, fft_grid_to_g  # noqa: E402
+from adm.scf.potential import (  # noqa: E402
     calc_exc_vxc_lda_pz,
     calc_structure_factor,
     calc_vhartree,

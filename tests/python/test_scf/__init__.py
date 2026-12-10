@@ -1,6 +1,6 @@
 """Python 参考 SCF 流程自测（任务卡 wave-2/03 / wave-2/08 / wave-2/09 / wave-2/12）。
 
-被测：``python/abk/scf/``（numpy 参考 kernels + ``run_scf`` 驱动，ADR-0017 step2/3）。
+被测：``python/adm/scf/``（numpy 参考 kernels + ``run_scf`` 驱动，ADR-0017 step2/3）。
 
 期望值来源（不是实现自证）：
 - ``j₀``/``j₁`` 与傅里叶变换：解析积分（Gaussian 的 ``∫r²Ve^{-αr²}j₀`` 闭式）；

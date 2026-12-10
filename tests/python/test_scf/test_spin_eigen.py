@@ -35,7 +35,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf import (  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import (  # noqa: E402  (须在 sys.path 修正后导入)
     EigensolverStrategy,
     calc_exc_vxc_lda_libxc,
     calc_exc_vxc_lda_pz,
@@ -48,10 +48,10 @@ from abk.scf import (  # noqa: E402  (须在 sys.path 修正后导入)
     hpsi,
     libxc,
 )
-from abk.scf.davidson import davidson  # noqa: E402
-from abk.scf.input import prepare_input  # noqa: E402
-from abk.scf.planewave import fft_grid_to_g  # noqa: E402
-from abk.scf.run_scf import (  # noqa: E402
+from adm.scf.davidson import davidson  # noqa: E402
+from adm.scf.input import prepare_input  # noqa: E402
+from adm.scf.planewave import fft_grid_to_g  # noqa: E402
+from adm.scf.run_scf import (  # noqa: E402
     _assemble_potential,
     _calc_hartree_potential,
     _calc_xc_grids,
@@ -63,7 +63,7 @@ from abk.scf.run_scf import (  # noqa: E402
     _setup_kpoints,
     _solve_eigenvalues,
 )
-from abk.scf.run_scf._eigensolve import (  # noqa: E402
+from adm.scf.run_scf._eigensolve import (  # noqa: E402
     _split_previous_evecs,
     _split_spin_channels,
 )

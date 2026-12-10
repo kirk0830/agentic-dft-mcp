@@ -1,6 +1,6 @@
 // GGA（PBE）XC 应力 vsigma 通量项的硬门（BL-stress-gga-01）。
 //
-// 被测：``abk::calc_stress_gga_flux``（stress.h / src/scf/stress_gga.cpp）。完整 GGA XC 应力
+// 被测：``adm::calc_stress_gga_flux``（stress.h / src/scf/stress_gga.cpp）。完整 GGA XC 应力
 // = ``calc_stress_xc``（对角，喂 GGA E_xc + 完整 v_xc = vrho − ∇·A + ρ_val）**加** 本项目
 // 通量 6 矢量；两条门都对照 ``tools/gen_stress_gga_golden.py`` 的**独立前向 FD**（固定 G
 // 集合、仿射变形、半入口径）与 numpy 解析转写。符号/因子由 FD 仲裁，report 只作 cross-check。
@@ -31,8 +31,8 @@
 #include <string>
 #include <vector>
 
-#include "abk/parallel/communication_domain.h"
-#include "abk/scf/stress.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/scf/stress.h"
 
 namespace {
 
@@ -226,7 +226,7 @@ bool load_golden(const std::string& path, Golden& golden) {
 }
 
 std::string golden_path(const std::string& name) {
-    return std::string(ABK_TEST_DATA_DIR) + "/stress_gga/" + name + ".txt";
+    return std::string(ADM_TEST_DATA_DIR) + "/stress_gga/" + name + ".txt";
 }
 
 struct BlockSlice {
@@ -253,35 +253,35 @@ std::array<double, 6> to_array(std::span<const double> values) {
     return result;
 }
 
-std::array<double, 6> call_diagonal(const abk::CommunicationDomain& cd, const Golden& golden,
+std::array<double, 6> call_diagonal(const adm::CommunicationDomain& cd, const Golden& golden,
                                     const BlockSlice& slice) {
     std::array<double, 7> output{};
     output[6] = WRITE_SENTINEL;
-    const abk::StressStatus status = abk::calc_stress_xc(
+    const adm::StressStatus status = adm::calc_stress_xc(
         cd, golden.exc_energy, slab_of(golden.vxc, slice), slab_of(golden.rho, slice),
         golden.volume, golden.npt, std::span<double>(output.data(), 6));
-    EXPECT_EQ(status, abk::StressStatus::OK);
+    EXPECT_EQ(status, adm::StressStatus::OK);
     EXPECT_DOUBLE_EQ(output[6], WRITE_SENTINEL) << "stress_6 只写 6 个分量";
     return to_array(std::span<const double>(output.data(), 6));
 }
 
 std::array<double, 6>
-call_flux(const abk::CommunicationDomain& cd, const Golden& golden, const BlockSlice& slice,
+call_flux(const adm::CommunicationDomain& cd, const Golden& golden, const BlockSlice& slice,
           const std::vector<double>& flux_x, const std::vector<double>& flux_y,
           const std::vector<double>& flux_z, const std::vector<double>& gradient_x,
           const std::vector<double>& gradient_y, const std::vector<double>& gradient_z) {
     std::array<double, 7> output{};
     output[6] = WRITE_SENTINEL;
-    const abk::StressStatus status = abk::calc_stress_gga_flux(
+    const adm::StressStatus status = adm::calc_stress_gga_flux(
         cd, slab_of(flux_x, slice), slab_of(flux_y, slice), slab_of(flux_z, slice),
         slab_of(gradient_x, slice), slab_of(gradient_y, slice), slab_of(gradient_z, slice),
         golden.volume, golden.npt, std::span<double>(output.data(), 6));
-    EXPECT_EQ(status, abk::StressStatus::OK);
+    EXPECT_EQ(status, adm::StressStatus::OK);
     EXPECT_DOUBLE_EQ(output[6], WRITE_SENTINEL) << "stress_6 只写 6 个分量";
     return to_array(std::span<const double>(output.data(), 6));
 }
 
-std::array<double, 6> call_flux_golden(const abk::CommunicationDomain& cd, const Golden& golden,
+std::array<double, 6> call_flux_golden(const adm::CommunicationDomain& cd, const Golden& golden,
                                        const BlockSlice& slice) {
     return call_flux(cd, golden, slice, golden.flux_x, golden.flux_y, golden.flux_z,
                      golden.gradient_x, golden.gradient_y, golden.gradient_z);
@@ -300,7 +300,7 @@ void expect_close(std::span<const double> actual, const std::array<double, 6>& e
 class GgaStressGoldenTest : public ::testing::TestWithParam<const char*> {};
 
 TEST_P(GgaStressGoldenTest, MatchesAnalyticFluxAndFiniteDifference) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     const std::string name = GetParam();
     ASSERT_TRUE(load_golden(golden_path(name), golden)) << "基准缺失或格式错：" << name;
@@ -329,7 +329,7 @@ INSTANTIATE_TEST_SUITE_P(Golden, GgaStressGoldenTest,
 
 // --- 门 2：符号/因子 FD 仲裁（先用负号实现，FD 唯一选中它）----------------------------------
 TEST(GgaStressSignTest, FluxSignIsPinnedByFiniteDifference) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     for (const char* name : {"pbe_isotropic", "pbe_anisotropic"}) {
         Golden golden;
         ASSERT_TRUE(load_golden(golden_path(name), golden)) << name;
@@ -365,7 +365,7 @@ TEST(GgaStressSignTest, FluxSignIsPinnedByFiniteDifference) {
 
 // --- 门 2b：U8 —— 对角项必须喂**完整** GGA v_xc = vrho − ∇·A（不是仅 vrho）---------------
 TEST(GgaStressU8Test, DiagonalMustUseFullGgaPotential) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     ASSERT_TRUE(load_golden(golden_path("pbe_anisotropic"), golden));
     const BlockSlice slice = block_slice(golden.npt, cd.rank(), cd.size());
@@ -373,10 +373,10 @@ TEST(GgaStressU8Test, DiagonalMustUseFullGgaPotential) {
 
     // 错口径：只用 vrho（漏掉通量散度 −∇·A）做 ∫v·ρ。
     std::array<double, 7> output{};
-    ASSERT_EQ(abk::calc_stress_xc(cd, golden.exc_energy, slab_of(golden.vrho, slice),
+    ASSERT_EQ(adm::calc_stress_xc(cd, golden.exc_energy, slab_of(golden.vrho, slice),
                                   slab_of(golden.rho, slice), golden.volume, golden.npt,
                                   std::span<double>(output.data(), 6)),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
     double deviation = 0.0;
     for (std::size_t component = 0; component < 3; ++component) {
         deviation = std::max(
@@ -388,7 +388,7 @@ TEST(GgaStressU8Test, DiagonalMustUseFullGgaPotential) {
 
 // --- 门 3：∇ρ = 0 退化 ⇒ 通量逐位 0 ⇒ GGA XC 应力逐位 == LDA 对角 ---------------------------
 TEST(GgaStressDegenerateTest, ZeroGradientIsBitwiseLda) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     ASSERT_TRUE(load_golden(golden_path("pbe_uniform"), golden));
     const BlockSlice slice = block_slice(golden.npt, cd.rank(), cd.size());
@@ -450,7 +450,7 @@ TEST(GgaStressSymmetryTest, FluxTensorIsSymmetric) {
 
 // --- 门 5：掩码域复用（A 已按占据掩码归零 ⇒ 真空梯度不进通量；全零 A ⇒ 纯 LDA）------------
 TEST(GgaStressMaskTest, MaskedFluxPointsLeaveOnlyOccupiedContribution) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     ASSERT_TRUE(load_golden(golden_path("pbe_anisotropic"), golden));
     const BlockSlice slice = block_slice(golden.npt, cd.rank(), cd.size());
@@ -503,7 +503,7 @@ TEST(GgaStressMaskTest, MaskedFluxPointsLeaveOnlyOccupiedContribution) {
 
 // --- 门 6：归约（本地部分和 vs 全局值；缺 allreduce 在 P ≥ 2 被抓）-------------------------
 TEST(GgaStressReductionTest, GlobalReductionIsObservable) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     ASSERT_TRUE(load_golden(golden_path("pbe_anisotropic"), golden));
     const BlockSlice slice = block_slice(golden.npt, cd.rank(), cd.size());
@@ -536,7 +536,7 @@ TEST(GgaStressReductionTest, GlobalReductionIsObservable) {
 
 // --- 门 7：守卫（ADR-0027 禁则 5：任何写入前返回，输出不被零桩污染）-------------------------
 TEST(GgaStressGuardTest, BadInputsLeaveOutputUntouched) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const std::array<double, 6> stress_sentinel{WRITE_SENTINEL, WRITE_SENTINEL, WRITE_SENTINEL,
                                                 WRITE_SENTINEL, WRITE_SENTINEL, WRITE_SENTINEL};
     std::array<double, 6> stress = stress_sentinel;
@@ -546,24 +546,24 @@ TEST(GgaStressGuardTest, BadInputsLeaveOutputUntouched) {
     std::array<double, 5> short_output{};
 
     // 形状守卫：stress_6 不是 6。
-    EXPECT_EQ(abk::calc_stress_gga_flux(cd, one, one, one, one, one, one, 8.0, 1,
+    EXPECT_EQ(adm::calc_stress_gga_flux(cd, one, one, one, one, one, one, 8.0, 1,
                                         std::span<double>(short_output.data(), 5)),
-              abk::StressStatus::BAD_SHAPE);
+              adm::StressStatus::BAD_SHAPE);
     // 形状守卫：分量 slab 长度不一致。
-    EXPECT_EQ(abk::calc_stress_gga_flux(cd, two, one, one, one, one, one, 8.0, 2,
+    EXPECT_EQ(adm::calc_stress_gga_flux(cd, two, one, one, one, one, one, 8.0, 2,
                                         std::span<double>(stress.data(), 6)),
-              abk::StressStatus::BAD_SHAPE);
+              adm::StressStatus::BAD_SHAPE);
     // 数值守卫：体积非正 / npt = 0。
-    EXPECT_EQ(abk::calc_stress_gga_flux(cd, one, one, one, one, one, one, -1.0, 1,
+    EXPECT_EQ(adm::calc_stress_gga_flux(cd, one, one, one, one, one, one, -1.0, 1,
                                         std::span<double>(stress.data(), 6)),
-              abk::StressStatus::BAD_VALUE);
-    EXPECT_EQ(abk::calc_stress_gga_flux(cd, one, one, one, one, one, one, 8.0, 0,
+              adm::StressStatus::BAD_VALUE);
+    EXPECT_EQ(adm::calc_stress_gga_flux(cd, one, one, one, one, one, one, 8.0, 0,
                                         std::span<double>(stress.data(), 6)),
-              abk::StressStatus::BAD_VALUE);
+              adm::StressStatus::BAD_VALUE);
     // 数值守卫：输入非有限。各 rank 持有同一份 1 点输入，均在 allreduce 前返回（无死锁）。
-    EXPECT_EQ(abk::calc_stress_gga_flux(cd, nan_value, one, one, one, one, one, 8.0, 1,
+    EXPECT_EQ(adm::calc_stress_gga_flux(cd, nan_value, one, one, one, one, one, 8.0, 1,
                                         std::span<double>(stress.data(), 6)),
-              abk::StressStatus::BAD_VALUE);
+              adm::StressStatus::BAD_VALUE);
     for (std::size_t component = 0; component < 6; ++component) {
         EXPECT_EQ(stress[component], stress_sentinel[component])
             << "出错时 stress_6 不得被修改 component=" << component;
@@ -571,11 +571,11 @@ TEST(GgaStressGuardTest, BadInputsLeaveOutputUntouched) {
 
     // 空 slab 是合法退化：仍参与归约，结果 0。
     std::array<double, 6> empty_output{};
-    EXPECT_EQ(abk::calc_stress_gga_flux(cd, std::span<const double>{}, std::span<const double>{},
+    EXPECT_EQ(adm::calc_stress_gga_flux(cd, std::span<const double>{}, std::span<const double>{},
                                         std::span<const double>{}, std::span<const double>{},
                                         std::span<const double>{}, std::span<const double>{}, 8.0,
                                         1, std::span<double>(empty_output.data(), 6)),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
     for (const double value : empty_output) {
         EXPECT_EQ(value, 0.0);
     }
@@ -583,7 +583,7 @@ TEST(GgaStressGuardTest, BadInputsLeaveOutputUntouched) {
 
 // --- 门 8：零热路径分配 + 重复调用逐位一致 ---------------------------------------------------
 TEST(GgaStressMemoryTest, ZeroAllocationAndDeterministic) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     ASSERT_TRUE(load_golden(golden_path("pbe_anisotropic"), golden));
     const BlockSlice slice = block_slice(golden.npt, cd.rank(), cd.size());

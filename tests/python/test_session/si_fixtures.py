@@ -6,7 +6,7 @@
 测试模块一律 ``from si_fixtures import ...``，pytest fixture 本体仍留在 ``conftest.py``。
 
 复用 ``tests/python/test_scf/conftest.py`` 的体系常量/helper（Si 5.43 Å、cutoff 8 Ha）与
-``abk.scf`` 的矩阵自由 oracle。夹具里的 numpy 填充公式（kinetic = |G+k|²/2、KB 因子化、
+``adm.scf`` 的矩阵自由 oracle。夹具里的 numpy 填充公式（kinetic = |G+k|²/2、KB 因子化、
 三势）是**测试夹具**，不是生产原语（生产填充归 T5，ADR-0039:136-143）。
 
 布局约定（serial）：波函数球内行经 ``map_wave(ik).g_index_glb`` 直接对齐 numpy C-order 展平网格；
@@ -26,11 +26,11 @@ if str(REPO_ROOT / "python") not in sys.path:
 if str(REPO_ROOT / "tests" / "python") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "tests" / "python"))
 
-# 导入顺序即数值契约：numpy 必须先于 abk 载入。abk._core 与 numpy 各自带一份 BLAS，
+# 导入顺序即数值契约：numpy 必须先于 adm 载入。adm._core 与 numpy 各自带一份 BLAS，
 # 先载谁决定后续归约走哪份库，逐位 golden 基线（test_reference/test_bitwise_golden.py）
-# 就是按"numpy 先"录的。此处 numpy 已在文件头导入，勿把 abk 导入上移。
-from abk.io import read_upf  # noqa: E402
-from abk.scf import (  # noqa: E402
+# 就是按"numpy 先"录的。此处 numpy 已在文件头导入，勿把 adm 导入上移。
+from adm.io import read_upf  # noqa: E402
+from adm.scf import (  # noqa: E402
     BOHR_PER_ANGSTROM,
     calc_exc_vxc_lda_pz,
     calc_kb_factorization,
@@ -46,8 +46,8 @@ from abk.scf import (  # noqa: E402
     hpsi,
     run_scf,
 )
-from abk.scf.ewald import _select_alpha  # noqa: E402  (Ewald 分裂参数与能量侧同一规则)
-from abk.session import Session  # noqa: E402
+from adm.scf.ewald import _select_alpha  # noqa: E402  (Ewald 分裂参数与能量侧同一规则)
+from adm.session import Session  # noqa: E402
 from test_scf.conftest import (  # noqa: E402  (Si 金刚石体系常量)
     PP_PATH,
     SI_CUTOFF_HARTREE,

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from abk.mcp import (
+from adm.mcp import (
     RegistryError,
     SessionRegistry,
     close_session,
@@ -20,7 +20,7 @@ from abk.mcp import (
     open_session,
     parse_handle,
 )
-from abk.mcp._registry import BAD_HANDLE, UNKNOWN_SESSION
+from adm.mcp._registry import BAD_HANDLE, UNKNOWN_SESSION
 
 
 def test_open_issues_short_ids_in_order(registry: SessionRegistry) -> None:

@@ -3,7 +3,7 @@
 **agent 即引擎**（F-ORCH / ADR-0021）是本卡的核心断言：Si 金刚石 Γ-only 的 SCF 里每一步都是一次
 ``tools/call``（init → 备料 → setup → allocate_* → 三组 init → 逐轮 三势/potential_grid/solve_warm/
 占据/ρ 累加/能量/Δρ/收敛/混合 → 写回驻留 → 力），不调 ``run_scf_to_convergence``、也不在测试里拼
-``abk.session`` 的 SCF 组合。收敛量对 :func:`abk.session.reference_scf`（冻结参考环）打 1e-8 容差：
+``adm.session`` 的 SCF 组合。收敛量对 :func:`adm.session.reference_scf`（冻结参考环）打 1e-8 容差：
 能量 / 自由能 / 熵 / 力 / 逐 k 谱与占据，外加**逐代能量与 Δρ 轨迹**（证明是同一组合，不是另一条
 数值路线）。
 
@@ -19,7 +19,7 @@
 共用 helper（``Bridge`` / ``open_agent_scf`` / 库条件判定）在 ``mcp_server_cases.py``；``mcp`` 缺失的
 环境（如 abk-py）由模块级 ``importorskip`` 优雅跳过——**禁** hard import 失败。
 
-导入顺序：``numpy`` 先于 ``abk``（见 ``mcp_cases`` docstring）。
+导入顺序：``numpy`` 先于 ``adm``（见 ``mcp_cases`` docstring）。
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ import asyncio
 import sys
 from pathlib import Path
 
-import numpy as np  # noqa: I001  (必须先于 abk；见模块 docstring)
+import numpy as np  # noqa: I001  (必须先于 adm；见模块 docstring)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 for _extra in (
@@ -44,8 +44,8 @@ import pytest  # noqa: E402
 
 pytest.importorskip("mcp", reason="MCP 端到端测试需要 mcp SDK（abk-gpu 已装；abk-py 无则跳过）")
 
-from abk.mcp.server import build_server  # noqa: E402
-from abk.session import reference_scf  # noqa: E402
+from adm.mcp.server import build_server  # noqa: E402
+from adm.session import reference_scf  # noqa: E402
 from mcp.client.client import Client  # noqa: E402
 from mcp_server_cases import (  # noqa: E402
     SAME_COMPOSITION_TOL,
@@ -74,8 +74,8 @@ def agent_scf() -> dict:
 
 @pytest.fixture(scope="module")
 def oracle() -> dict:
-    """``abk.session.reference_scf`` 在同一构型上的收敛量（冻结参考环，非产品入口）。"""
-    from abk.session import Session
+    """``adm.session.reference_scf`` 在同一构型上的收敛量（冻结参考环，非产品入口）。"""
+    from adm.session import Session
 
     session = Session()
     try:

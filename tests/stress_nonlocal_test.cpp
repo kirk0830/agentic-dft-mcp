@@ -15,10 +15,10 @@
 #include <string>
 #include <vector>
 
-#include "abk/parallel/comm_ops.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/scf/kb.h"
-#include "abk/scf/stress.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/scf/kb.h"
+#include "adm/scf/stress.h"
 
 // 解析应力第五子卡：Kleinman-Bylander 非局域赝势项（report ⑤）+ ∂β̃/∂ε 导数核 + 投影子重叠
 // q_ab = P†P（后者只作钉死 report 陷阱的操作数）。硬门：
@@ -343,7 +343,7 @@ bool load_golden(const std::string& path, NonlocalGolden& golden) {
 }
 
 std::string golden_path(const std::string& name) {
-    return std::string(ABK_TEST_DATA_DIR) + "/stress_nonlocal/" + name + ".txt";
+    return std::string(ADM_TEST_DATA_DIR) + "/stress_nonlocal/" + name + ".txt";
 }
 
 struct BlockSlice {
@@ -433,10 +433,10 @@ NonlocalScratch make_scratch(const NonlocalGolden& golden, std::size_t ng_local,
     return scratch;
 }
 
-abk::StressStatus invoke_nonlocal(const abk::CommunicationDomain& cd, const NonlocalGolden& golden,
+adm::StressStatus invoke_nonlocal(const adm::CommunicationDomain& cd, const NonlocalGolden& golden,
                                   const LocalWaves& local, NonlocalScratch& scratch,
                                   std::span<double> stress_6) {
-    return abk::calc_stress_nonlocal(
+    return adm::calc_stress_nonlocal(
         cd, golden.occupation, local.wfc_bands, golden.kb_overlap, golden.beta_radial,
         golden.angular_momenta, golden.channel_coupling, golden.atom_positions, local.g_shifted,
         golden.grid_radius, golden.grid_weights, golden.volume, scratch.g_norm,
@@ -445,13 +445,13 @@ abk::StressStatus invoke_nonlocal(const abk::CommunicationDomain& cd, const Nonl
         scratch.kb_derivative_local, stress_6);
 }
 
-std::array<double, 6> call_nonlocal(const abk::CommunicationDomain& cd,
+std::array<double, 6> call_nonlocal(const adm::CommunicationDomain& cd,
                                     const NonlocalGolden& golden, const LocalWaves& local,
                                     NonlocalScratch& scratch) {
     std::array<double, 7> output{};
     output[6] = 42.5; // 尾哨兵：内核只写 [0,6)
     EXPECT_EQ(invoke_nonlocal(cd, golden, local, scratch, std::span<double>(output.data(), 6)),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
     EXPECT_DOUBLE_EQ(output[6], 42.5) << "stress_6 只写 6 个分量";
     return to_array(std::span<const double>(output.data(), 6));
 }
@@ -484,7 +484,7 @@ FactorizationScratch make_factorization_scratch(std::size_t ng, std::size_t nmes
 
 void call_factorization(const NonlocalGolden& golden, std::span<const double> g_shifted,
                         std::span<const double> atom_positions, FactorizationScratch& scratch) {
-    abk::calc_kb_factorization(
+    adm::calc_kb_factorization(
         golden.beta_radial, golden.angular_momenta, golden.projector_coupling, atom_positions,
         g_shifted, golden.grid_radius, golden.grid_weights, scratch.g_norm, scratch.unit_vectors,
         scratch.integrand, scratch.radial_fourier, scratch.channel_fourier, scratch.atom_phase,
@@ -580,7 +580,7 @@ TEST(KbRadialDerivativeTest, SinglePointGridMatchesClosedForm) {
     std::array<double, 2 * 4> derivative{};
     std::array<double, 1> integrand{};
 
-    abk::calc_kb_radial_derivative(beta_radial, angular_momenta, radius, weights, g_norm, integrand,
+    adm::calc_kb_radial_derivative(beta_radial, angular_momenta, radius, weights, g_norm, integrand,
                                    std::span<double>(radial.data(), radial.size()),
                                    std::span<double>(derivative.data(), derivative.size()));
     const double measure = 1.7 * 0.8;
@@ -627,13 +627,13 @@ TEST(KbRadialDerivativeTest, DerivativeMatchesCentralDifference) {
         std::array<double, 2> radial_plus{};
         std::array<double, 2> radial_minus{};
         std::array<double, 4> integrand{};
-        abk::calc_kb_radial_derivative(beta_radial, angular_momenta, radius, weights, center,
+        adm::calc_kb_radial_derivative(beta_radial, angular_momenta, radius, weights, center,
                                        integrand, std::span<double>(radial.data(), 2),
                                        std::span<double>(derivative.data(), 2));
-        abk::calc_kb_radial_derivative(beta_radial, angular_momenta, radius, weights, plus,
+        adm::calc_kb_radial_derivative(beta_radial, angular_momenta, radius, weights, plus,
                                        integrand, std::span<double>(radial_plus.data(), 2),
                                        std::span<double>(unused.data(), 2));
-        abk::calc_kb_radial_derivative(beta_radial, angular_momenta, radius, weights, minus,
+        adm::calc_kb_radial_derivative(beta_radial, angular_momenta, radius, weights, minus,
                                        integrand, std::span<double>(radial_minus.data(), 2),
                                        std::span<double>(unused.data(), 2));
         for (std::size_t projector = 0; projector < 2; ++projector) {
@@ -667,7 +667,7 @@ TEST(KbRadialDerivativeTest, GaussianBetaMatchesContinuousTransform) {
     std::array<double, 4> radial{};
     std::array<double, 4> derivative{};
     std::vector<double> integrand(COUNT);
-    abk::calc_kb_radial_derivative(beta_radial, angular_momenta, radius, weights, g_norm, integrand,
+    adm::calc_kb_radial_derivative(beta_radial, angular_momenta, radius, weights, g_norm, integrand,
                                    std::span<double>(radial.data(), 4),
                                    std::span<double>(derivative.data(), 4));
     const double gaussian_norm =
@@ -689,7 +689,7 @@ TEST(KbRadialDerivativeTest, GaussianBetaMatchesContinuousTransform) {
 // 硬门 2：∂P/∂ε 逐列对 calc_kb_factorization 的独立中心差分
 // =====================================================================================
 TEST(KbProjectorDerivativeTest, MatchesFiniteDifferenceOfFactorization) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     NonlocalGolden golden;
     ASSERT_TRUE(load_golden(golden_path("si_triclinic_general"), golden));
     const BlockSlice slice = block_slice(golden.ng, cd.rank(), cd.size());
@@ -724,7 +724,7 @@ TEST(KbProjectorDerivativeTest, MatchesFiniteDifferenceOfFactorization) {
     std::vector<double> integrand(golden.nmesh, 0.0);
     std::vector<double> radial_fourier(golden.nproj * ng, 0.0);
     std::vector<double> radial_derivative(golden.nproj * ng, 0.0);
-    abk::calc_kb_radial_derivative(golden.beta_radial, golden.angular_momenta, golden.grid_radius,
+    adm::calc_kb_radial_derivative(golden.beta_radial, golden.angular_momenta, golden.grid_radius,
                                    golden.grid_weights, g_norm, integrand, radial_fourier,
                                    radial_derivative);
     std::vector<double> harmonic(ng, 0.0);
@@ -743,9 +743,9 @@ TEST(KbProjectorDerivativeTest, MatchesFiniteDifferenceOfFactorization) {
     ASSERT_GT(reference_scale, 0.0);
 
     for (std::size_t component = 0; component < 6; ++component) {
-        const std::size_t rows = abk::STRAIN_COMPONENTS[component][0];
-        const std::size_t columns = abk::STRAIN_COMPONENTS[component][1];
-        abk::calc_kb_projector_derivative(
+        const std::size_t rows = adm::STRAIN_COMPONENTS[component][0];
+        const std::size_t columns = adm::STRAIN_COMPONENTS[component][1];
+        adm::calc_kb_projector_derivative(
             golden.angular_momenta, golden.atom_positions, local.g_shifted, g_norm, unit_vectors,
             radial_fourier, radial_derivative, rows, columns, harmonic, atom_phase, derivative);
 
@@ -791,7 +791,7 @@ TEST(KbProjectorDerivativeTest, ZeroShiftedVectorHasZeroDerivative) {
     std::array<double, 2 * 2> radial_fourier{};
     std::array<double, 2 * 2> radial_derivative{};
     std::array<double, 1> integrand{};
-    abk::calc_kb_radial_derivative(beta_radial, angular_momenta, radius, weights, g_norm, integrand,
+    adm::calc_kb_radial_derivative(beta_radial, angular_momenta, radius, weights, g_norm, integrand,
                                    std::span<double>(radial_fourier.data(), 4),
                                    std::span<double>(radial_derivative.data(), 4));
     std::array<double, 2> harmonic{};
@@ -800,9 +800,9 @@ TEST(KbProjectorDerivativeTest, ZeroShiftedVectorHasZeroDerivative) {
     std::array<Complex, 2 * RANK> derivative{};
     bool sensitive = false;
     for (std::size_t component = 0; component < 6; ++component) {
-        const std::size_t rows = abk::STRAIN_COMPONENTS[component][0];
-        const std::size_t columns = abk::STRAIN_COMPONENTS[component][1];
-        abk::calc_kb_projector_derivative(angular_momenta, position, g_shifted, g_norm,
+        const std::size_t rows = adm::STRAIN_COMPONENTS[component][0];
+        const std::size_t columns = adm::STRAIN_COMPONENTS[component][1];
+        adm::calc_kb_projector_derivative(angular_momenta, position, g_shifted, g_norm,
                                           unit_vectors,
                                           std::span<const double>(radial_fourier.data(), 4),
                                           std::span<const double>(radial_derivative.data(), 4),
@@ -839,7 +839,7 @@ TEST(KbProjectorOverlapTest, SingleProjectorMatchesClosedForm) {
     FactorizationScratch scratch = make_factorization_scratch(3, 1, 1, 1);
     call_factorization(synthetic, std::span<const double>(g_shifted.data(), 9), position, scratch);
     std::array<Complex, 1> overlap{};
-    abk::calc_kb_projector_overlap(scratch.projectors, 1, overlap);
+    adm::calc_kb_projector_overlap(scratch.projectors, 1, overlap);
     const double measure = 1.3 * 0.7;
     double expected = 0.0;
     for (const double norm : g_norm) {
@@ -853,7 +853,7 @@ TEST(KbProjectorOverlapTest, SingleProjectorMatchesClosedForm) {
 }
 
 TEST(KbProjectorOverlapTest, MatchesGoldenAndIsHermitian) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     for (const char* name : {"si_triclinic_general", "si_cubic_symmetric"}) {
         NonlocalGolden golden;
         ASSERT_TRUE(load_golden(golden_path(name), golden)) << "基准文件缺失：" << name;
@@ -869,9 +869,9 @@ TEST(KbProjectorOverlapTest, MatchesGoldenAndIsHermitian) {
             make_factorization_scratch(slice.size(), golden.nmesh, golden.nproj, golden.rank);
         call_factorization(golden, local_reference, golden.atom_positions, scratch);
         std::vector<Complex> local_overlap(golden.rank * golden.rank, Complex(0.0, 0.0));
-        abk::calc_kb_projector_overlap(scratch.projectors, golden.rank, local_overlap);
+        adm::calc_kb_projector_overlap(scratch.projectors, golden.rank, local_overlap);
         std::vector<Complex> global_overlap(golden.rank * golden.rank, Complex(0.0, 0.0));
-        abk::allreduce(cd, local_overlap.data(), global_overlap.data(), local_overlap.size());
+        adm::allreduce(cd, local_overlap.data(), global_overlap.data(), local_overlap.size());
         for (std::size_t index = 0; index < global_overlap.size(); ++index) {
             const Complex expected = golden.projector_overlap[index];
             EXPECT_NEAR(global_overlap[index].real(), expected.real(),
@@ -896,7 +896,7 @@ TEST(KbProjectorOverlapTest, MatchesGoldenAndIsHermitian) {
 }
 
 TEST(KbProjectorOverlapTest, EmptyRankDegenerates) {
-    abk::calc_kb_projector_overlap(std::span<const Complex>{}, 0, std::span<Complex>{});
+    adm::calc_kb_projector_overlap(std::span<const Complex>{}, 0, std::span<Complex>{});
     std::array<Complex, 1> unused{Complex(3.0, 4.0)};
     EXPECT_DOUBLE_EQ(unused[0].real(), 3.0) << "rank = 0 合法退化，不写输出";
 }
@@ -907,7 +907,7 @@ TEST(KbProjectorOverlapTest, EmptyRankDegenerates) {
 class KbGoldenTest : public ::testing::TestWithParam<const char*> {};
 
 TEST_P(KbGoldenTest, MatchesAnalyticAndFiniteDifference) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     NonlocalGolden golden;
     const std::string name = GetParam();
     ASSERT_TRUE(load_golden(golden_path(name), golden)) << "基准文件缺失或格式错：" << name;
@@ -930,7 +930,7 @@ INSTANTIATE_TEST_SUITE_P(Golden, KbGoldenTest,
                                            "si_small_cell_strong_flux", "h_multi_projector"));
 
 TEST(KbCubicSymmetryTest, DiagonalEqualAndOffDiagonalZero) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     NonlocalGolden golden;
     ASSERT_TRUE(load_golden(golden_path("si_cubic_symmetric"), golden));
     ASSERT_TRUE(golden.impose_cubic);
@@ -1228,7 +1228,7 @@ TEST(KbDegenerateFiniteDifferenceTest, AssemblyMatchesIndependentEnergyDerivativ
     // 小算例（含 G+k = 0、s/p 混合、两原子相位、跨投影子 D_ij）：能量在测试侧用闭式 j 与手写
     // 实球谐完全重建，与内核的 6 个分量做中心差分对照。核里任何漏项/错系数（含 report ⑤ 的
     // q 项、通量符号、重复 2）都会在这里被 FD 否决。
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     SyntheticSystem system = make_synthetic_system();
     const std::size_t nproj = system.angular_momenta.size();
     const std::size_t rank = synthetic_rank(system);
@@ -1307,8 +1307,8 @@ TEST(KbDegenerateFiniteDifferenceTest, AssemblyMatchesIndependentEnergyDerivativ
     const std::array<double, 9> identity{1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
     std::array<double, 6> finite_difference{};
     for (std::size_t component = 0; component < 6; ++component) {
-        const std::size_t rows = abk::STRAIN_COMPONENTS[component][0];
-        const std::size_t columns = abk::STRAIN_COMPONENTS[component][1];
+        const std::size_t rows = adm::STRAIN_COMPONENTS[component][0];
+        const std::size_t columns = adm::STRAIN_COMPONENTS[component][1];
         const double entry = rows == columns ? CENTRAL_STEP : 0.5 * CENTRAL_STEP;
         const double plus = synthetic_energy(system, coupling, waves, NBAND, occupations, g_shifted,
                                              symmetric_factor(rows, columns, entry));
@@ -1342,8 +1342,8 @@ TEST(KbDegenerateFiniteDifferenceTest, AssemblyMatchesIndependentEnergyDerivativ
     std::array<double, 6> flipped{};
     std::array<double, 6> with_overlap{};
     for (std::size_t component = 0; component < 6; ++component) {
-        const std::size_t rows = abk::STRAIN_COMPONENTS[component][0];
-        const std::size_t columns = abk::STRAIN_COMPONENTS[component][1];
+        const std::size_t rows = adm::STRAIN_COMPONENTS[component][0];
+        const std::size_t columns = adm::STRAIN_COMPONENTS[component][1];
         constexpr double STEP = 1e-4;
         const std::vector<Complex> plus_becp = synthetic_becp(
             synthetic_projectors(
@@ -1405,7 +1405,7 @@ TEST(KbDegenerateFiniteDifferenceTest, AssemblyMatchesIndependentEnergyDerivativ
 // 硬门 7：归约抗变异（同口径：本地部分和也必须加同一个对角项）
 // =====================================================================================
 TEST(KbReductionTest, GlobalReductionIsObservable) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     NonlocalGolden golden;
     ASSERT_TRUE(load_golden(golden_path("si_triclinic_general"), golden));
     const BlockSlice slice = block_slice(golden.ng, cd.rank(), cd.size());
@@ -1434,7 +1434,7 @@ TEST(KbReductionTest, GlobalReductionIsObservable) {
     std::vector<double> integrand(golden.nmesh, 0.0);
     std::vector<double> radial_fourier(golden.nproj * local.ng, 0.0);
     std::vector<double> radial_derivative(golden.nproj * local.ng, 0.0);
-    abk::calc_kb_radial_derivative(golden.beta_radial, golden.angular_momenta, golden.grid_radius,
+    adm::calc_kb_radial_derivative(golden.beta_radial, golden.angular_momenta, golden.grid_radius,
                                    golden.grid_weights, g_norm, integrand, radial_fourier,
                                    radial_derivative);
     std::vector<double> harmonic(local.ng, 0.0);
@@ -1462,9 +1462,9 @@ TEST(KbReductionTest, GlobalReductionIsObservable) {
     std::array<double, 6> local_flux{0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
     std::array<double, 6> local_only{0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
     for (std::size_t component = 0; component < 6; ++component) {
-        const std::size_t rows = abk::STRAIN_COMPONENTS[component][0];
-        const std::size_t columns = abk::STRAIN_COMPONENTS[component][1];
-        abk::calc_kb_projector_derivative(
+        const std::size_t rows = adm::STRAIN_COMPONENTS[component][0];
+        const std::size_t columns = adm::STRAIN_COMPONENTS[component][1];
+        adm::calc_kb_projector_derivative(
             golden.angular_momenta, golden.atom_positions, local.g_shifted, g_norm, unit_vectors,
             radial_fourier, radial_derivative, rows, columns, harmonic, atom_phase, derivative);
         std::vector<Complex> local_derivative(golden.nband * golden.rank, Complex(0.0, 0.0));
@@ -1505,7 +1505,7 @@ TEST(KbReductionTest, GlobalReductionIsObservable) {
     // P 倍放大陷阱（先 allreduce dbecp 再收缩）时 global = P×通量 + 对角 ≠ correct_global，
     // 差 (P−1)×通量。两者均被此断言直接抓住。
     std::array<double, 6> global_flux{0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-    abk::allreduce(cd, local_flux.data(), global_flux.data(), 6);
+    adm::allreduce(cd, local_flux.data(), global_flux.data(), 6);
     std::array<double, 6> correct_global = global_flux;
     for (std::size_t component = 0; component < 3; ++component) {
         correct_global[component] += -weighted_energy / (golden.volume * golden.volume);
@@ -1532,7 +1532,7 @@ TEST(KbReductionTest, GlobalReductionIsObservable) {
 // 硬门 8：空输入 / 形状守卫 / 非法值
 // =====================================================================================
 TEST(KbGuardTest, EmptyAndBadInputs) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     std::array<double, 6> stress{};
     const std::array<double, 1> radius{1.0};
     const std::array<double, 1> weights{0.5};
@@ -1559,7 +1559,7 @@ TEST(KbGuardTest, EmptyAndBadInputs) {
                             std::span<const double> radii, std::span<const double> mesh_weights,
                             double volume, std::span<const double> vectors,
                             std::span<double> output) {
-        return abk::calc_stress_nonlocal(
+        return adm::calc_stress_nonlocal(
             cd, occupations, waves, overlap, beta_radial, angular_momenta, coefficients, position,
             vectors, radii, mesh_weights, volume, scratch.g_norm, scratch.unit_vectors,
             scratch.integrand, scratch.radial_fourier, scratch.radial_derivative, scratch.harmonic,
@@ -1569,7 +1569,7 @@ TEST(KbGuardTest, EmptyAndBadInputs) {
     // 空 G 集（本地无 G）：合法退化，只剩对角项 −δ·G_k/Ω²。
     ASSERT_EQ(invoke(occupation, std::span<const Complex>{}, kb_overlap, coupling, radius, weights,
                      2.0, std::span<const double>{}, std::span<double>(stress.data(), 6)),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
     const double expected_diagonal = -std::norm(kb_overlap[0]) * coupling[0] / 4.0;
     for (std::size_t component = 0; component < 3; ++component) {
         EXPECT_NEAR(stress[component], expected_diagonal, ANCHOR_TOL * std::abs(expected_diagonal));
@@ -1582,7 +1582,7 @@ TEST(KbGuardTest, EmptyAndBadInputs) {
     ASSERT_EQ(invoke(std::span<const double>{}, std::span<const Complex>{},
                      std::span<const Complex>{}, coupling, radius, weights, 2.0, g_shifted,
                      std::span<double>(stress.data(), 6)),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
     for (const double value : stress) {
         EXPECT_DOUBLE_EQ(value, 0.0);
     }
@@ -1591,40 +1591,40 @@ TEST(KbGuardTest, EmptyAndBadInputs) {
     const std::array<double, 4> bad_vectors{1.0, 0.0, 0.0, 0.0};
     EXPECT_EQ(invoke(occupation, wfc_bands, kb_overlap, coupling, radius, weights, 2.0, bad_vectors,
                      std::span<double>(stress.data(), 6)),
-              abk::StressStatus::BAD_SHAPE);
+              adm::StressStatus::BAD_SHAPE);
     EXPECT_EQ(invoke(occupation, std::span<const Complex>{}, kb_overlap, coupling, radius, weights,
                      2.0, g_shifted, std::span<double>(stress.data(), 6)),
-              abk::StressStatus::BAD_SHAPE);
+              adm::StressStatus::BAD_SHAPE);
     EXPECT_EQ(invoke(occupation, wfc_bands, kb_overlap, std::span<const double>{}, radius, weights,
                      2.0, g_shifted, std::span<double>(stress.data(), 6)),
-              abk::StressStatus::BAD_SHAPE);
+              adm::StressStatus::BAD_SHAPE);
     EXPECT_EQ(invoke(occupation, wfc_bands, kb_overlap, coupling, std::span<const double>{},
                      std::span<const double>{}, 2.0, g_shifted,
                      std::span<double>(stress.data(), 6)),
-              abk::StressStatus::BAD_SHAPE);
+              adm::StressStatus::BAD_SHAPE);
     EXPECT_EQ(invoke(occupation, wfc_bands, kb_overlap, coupling, radius, weights, 2.0, g_shifted,
                      std::span<double>(stress.data(), 5)),
-              abk::StressStatus::BAD_SHAPE);
+              adm::StressStatus::BAD_SHAPE);
 
     // 非法值：体积非正 / 占据数非有限 / C 非有限。
     EXPECT_EQ(invoke(occupation, wfc_bands, kb_overlap, coupling, radius, weights, -1.0, g_shifted,
                      std::span<double>(stress.data(), 6)),
-              abk::StressStatus::BAD_VALUE);
+              adm::StressStatus::BAD_VALUE);
     const std::array<double, 1> bad_occupation{std::numeric_limits<double>::quiet_NaN()};
     EXPECT_EQ(invoke(bad_occupation, wfc_bands, kb_overlap, coupling, radius, weights, 2.0,
                      g_shifted, std::span<double>(stress.data(), 6)),
-              abk::StressStatus::BAD_VALUE);
+              adm::StressStatus::BAD_VALUE);
     const std::array<double, 1> bad_coupling{std::numeric_limits<double>::infinity()};
     EXPECT_EQ(invoke(occupation, wfc_bands, kb_overlap, bad_coupling, radius, weights, 2.0,
                      g_shifted, std::span<double>(stress.data(), 6)),
-              abk::StressStatus::BAD_VALUE);
+              adm::StressStatus::BAD_VALUE);
 }
 
 // =====================================================================================
 // 硬门 9：零热路径分配 / scratch 复用 / 流式（不物化 dbecp 与 ng×ng）
 // =====================================================================================
 TEST(KbMemoryTest, ZeroAllocationAndScratchReuse) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     NonlocalGolden golden;
     ASSERT_TRUE(load_golden(golden_path("si_triclinic_general"), golden));
     const BlockSlice slice = block_slice(golden.ng, cd.rank(), cd.size());
@@ -1636,7 +1636,7 @@ TEST(KbMemoryTest, ZeroAllocationAndScratchReuse) {
     std::size_t allocation_status = 0;
     {
         AllocationProbe probe;
-        allocation_status = static_cast<std::size_t>(abk::calc_stress_nonlocal(
+        allocation_status = static_cast<std::size_t>(adm::calc_stress_nonlocal(
             cd, golden.occupation, local.wfc_bands, golden.kb_overlap, golden.beta_radial,
             golden.angular_momenta, golden.channel_coupling, golden.atom_positions, local.g_shifted,
             golden.grid_radius, golden.grid_weights, golden.volume, scratch.g_norm,
@@ -1646,7 +1646,7 @@ TEST(KbMemoryTest, ZeroAllocationAndScratchReuse) {
             std::span<double>(output.data(), 6)));
         allocations = probe.count();
     }
-    EXPECT_EQ(allocation_status, static_cast<std::size_t>(abk::StressStatus::OK));
+    EXPECT_EQ(allocation_status, static_cast<std::size_t>(adm::StressStatus::OK));
     EXPECT_EQ(allocations, 0U)
         << "内核不得分配内存（scratch/输出由调用方复用，禁 ng×ng、禁物化 dbecp 全张量）";
 
@@ -1691,7 +1691,7 @@ TEST(KbMemoryTest, ZeroAllocationAndScratchReuse) {
     guarded_output[6] = 42.5;
     ASSERT_EQ(
         invoke_nonlocal(cd, golden, local, guarded, std::span<double>(guarded_output.data(), 6)),
-        abk::StressStatus::OK);
+        adm::StressStatus::OK);
     EXPECT_DOUBLE_EQ(guarded_output[6], 42.5);
     const auto check_double_tail = [&](const std::vector<double>& values, std::size_t used,
                                        const char* label) {
@@ -1721,7 +1721,7 @@ TEST(KbMemoryTest, ZeroAllocationAndScratchReuse) {
 TEST(KbMemoryTest, StreamingLargeSphereDoesNotMaterializeDerivative) {
     // 大 G 球（ng = 20000）+ rank = 12 + 2 带：若内核物化 (6, nb, ng, rank) 或 ng×ng，
     // 必然触发一次 ~20 MB / ~6 GB 的堆分配 → 零分配探针与 finite 结果同时否决。
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     constexpr std::size_t NG = 20000;
     constexpr std::size_t NATOM = 3;
     constexpr std::size_t NPROJ = 2;
@@ -1788,7 +1788,7 @@ TEST(KbMemoryTest, StreamingLargeSphereDoesNotMaterializeDerivative) {
             invoke_nonlocal(cd, layout, local, scratch, std::span<double>(stress.data(), 6)));
         allocations = probe.count();
     }
-    EXPECT_EQ(allocation_status, static_cast<std::size_t>(abk::StressStatus::OK));
+    EXPECT_EQ(allocation_status, static_cast<std::size_t>(adm::StressStatus::OK));
     EXPECT_EQ(allocations, 0U)
         << "大球算例出现堆分配：可能物化了 (6, nb, ng, rank) 的 dbecp 或 ng×ng";
     for (const double value : stress) {

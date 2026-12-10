@@ -17,22 +17,22 @@
 #include <string>
 #include <vector>
 
-#include "abk/binding/context_kernels.h"
-#include "abk/binding/cpu_calculation_context.h"
-#include "abk/core/buffer.h"
-#include "abk/parallel/comm_ops.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/parallel/fft_grid_rank_partition.h"
-#include "abk/pw/hpsi.h"
-#include "abk/pw/planewave_layout.h"
-#include "abk/pw/planewave_parallel_mapping.h"
-#include "abk/scf/davidson.h"
-#include "abk/scf/dense_matrix.h"
-#include "abk/scf/kb.h"
-#include "abk/scf/linear_algebra.h"
-#include "abk/scf/matrixfree.h"
-#include "abk/scf/potential.h"
-#include "abk/scf/rayleigh_ritz.h"
+#include "adm/binding/context_kernels.h"
+#include "adm/binding/cpu_calculation_context.h"
+#include "adm/core/buffer.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/parallel/fft_grid_rank_partition.h"
+#include "adm/pw/hpsi.h"
+#include "adm/pw/planewave_layout.h"
+#include "adm/pw/planewave_parallel_mapping.h"
+#include "adm/scf/davidson.h"
+#include "adm/scf/dense_matrix.h"
+#include "adm/scf/kb.h"
+#include "adm/scf/linear_algebra.h"
+#include "adm/scf/matrixfree.h"
+#include "adm/scf/potential.h"
+#include "adm/scf/rayleigh_ritz.h"
 
 // wave-3/16a-7-T3a：本征求解热点栈（davidson/hpsi/RR）绑定到 T2 驻留 scope。
 // 本文件钉住：①包装与手工提取访问器直调 free-chain 逐位一致；②端到端 evals/psi 对 Python
@@ -185,7 +185,7 @@ struct Golden {
 };
 
 bool load_golden(const std::string& name, Golden& golden) {
-    const std::string path = std::string(ABK_TEST_DATA_DIR) + "/matrixfree/" + name + ".txt";
+    const std::string path = std::string(ADM_TEST_DATA_DIR) + "/matrixfree/" + name + ".txt";
     Tokens tokens(path);
     if (!tokens.valid()) {
         return false;
@@ -261,7 +261,7 @@ struct Tables {
 };
 
 bool load_tables(const std::string& name, Tables& tables) {
-    const std::string path = std::string(ABK_TEST_DATA_DIR) + "/kb/" + name + "_p1.txt";
+    const std::string path = std::string(ADM_TEST_DATA_DIR) + "/kb/" + name + "_p1.txt";
     Tokens tokens(path);
     if (!tokens.valid()) {
         return false;
@@ -346,30 +346,30 @@ struct Geometry {
     std::vector<double> k_cart;
 };
 
-std::span<const double, 9> reciprocal9(const abk::CpuCalculationContext& scope) {
+std::span<const double, 9> reciprocal9(const adm::CpuCalculationContext& scope) {
     return std::span<const double, 9>(scope.reciprocal().data(), 9U);
 }
 
-std::span<Complex> buffer_span(abk::Buffer<Complex>& buffer) {
+std::span<Complex> buffer_span(adm::Buffer<Complex>& buffer) {
     return std::span<Complex>(buffer.data(), buffer.size());
 }
 
-abk::DenseMatrix buffer_prefix(abk::Buffer<Complex>& buffer, std::size_t rows, std::size_t cols) {
-    return abk::DenseMatrix(rows, cols, cols, std::span<Complex>(buffer.data(), rows * cols));
+adm::DenseMatrix buffer_prefix(adm::Buffer<Complex>& buffer, std::size_t rows, std::size_t cols) {
+    return adm::DenseMatrix(rows, cols, cols, std::span<Complex>(buffer.data(), rows * cols));
 }
 
 // --- 已建核填 cache（B1 可选原语：T3a 测试侧用它们填 scope cache 验包装消费） -----------------
-void fill_kinetic_shifted(abk::CpuCalculationContext& scope, std::span<const double> k_cart) {
+void fill_kinetic_shifted(adm::CpuCalculationContext& scope, std::span<const double> k_cart) {
     std::vector<double> g_squared;
     for (std::size_t ik = 0; ik < scope.nk(); ++ik) {
         g_squared.assign(scope.kinetic(ik).size(), 0.0);
-        abk::calc_k_shifted_kinetic(scope.map_wave(ik), reciprocal9(scope),
+        adm::calc_k_shifted_kinetic(scope.map_wave(ik), reciprocal9(scope),
                                     k_cart.subspan(3U * ik, 3U), scope.g_shifted(ik), g_squared,
                                     scope.kinetic(ik));
     }
 }
 
-void fill_kb_golden(abk::CpuCalculationContext& scope, const Tables& tables) {
+void fill_kb_golden(adm::CpuCalculationContext& scope, const Tables& tables) {
     const std::size_t nmesh = tables.grid_radius.size();
     for (std::size_t ik = 0; ik < scope.nk(); ++ik) {
         const std::size_t ng = scope.map_wave(ik).ngmax;
@@ -379,7 +379,7 @@ void fill_kb_golden(abk::CpuCalculationContext& scope, const Tables& tables) {
         std::vector<double> radial_fourier(tables.number_of_projectors * ng, 0.0);
         std::vector<double> channel_fourier(tables.number_of_projectors * ng, 0.0);
         std::vector<Complex> atom_phase(ng, Complex(0.0, 0.0));
-        abk::calc_kb_factorization(tables.beta_radial, tables.angular_momenta,
+        adm::calc_kb_factorization(tables.beta_radial, tables.angular_momenta,
                                    tables.projector_coupling, tables.atom_positions,
                                    scope.g_shifted(ik), tables.grid_radius, tables.grid_weights,
                                    g_norm, unit_vectors, integrand, radial_fourier, channel_fourier,
@@ -388,7 +388,7 @@ void fill_kb_golden(abk::CpuCalculationContext& scope, const Tables& tables) {
 }
 
 //: 合成 per-k cache（非物理，只为验证包装消费正确行；真生产填充归 Python 原语）。
-void fill_synthetic_kb(abk::CpuCalculationContext& scope) {
+void fill_synthetic_kb(adm::CpuCalculationContext& scope) {
     const std::size_t rank = scope.kb_rank();
     for (std::size_t ik = 0; ik < scope.nk(); ++ik) {
         std::span<Complex> projectors = scope.kb_p(ik);
@@ -414,9 +414,9 @@ void fill_synthetic_kb(abk::CpuCalculationContext& scope) {
 }
 
 //: 解析势 V(r) = v0 + 2·v1·Σ_i cos(2π x_i/n_i)（与 matrixfree golden 同源）。
-void fill_potential(abk::CpuCalculationContext& scope, double offset, double amplitude) {
+void fill_potential(adm::CpuCalculationContext& scope, double offset, double amplitude) {
     constexpr double FULL_TURN = 6.283185307179586476925286766559;
-    const abk::FftGridRankPartition& part = scope.partition_density();
+    const adm::FftGridRankPartition& part = scope.partition_density();
     std::span<Complex> potential = scope.potential_grid();
     const std::size_t ngrid[3] = {scope.ngrid_x(), scope.ngrid_y(), scope.ngrid_z()};
     const std::size_t first_plane = part.plane_start[part.irank];
@@ -437,7 +437,7 @@ void fill_potential(abk::CpuCalculationContext& scope, double offset, double amp
 }
 
 //: 首代初猜（镜像 _calc_initial_guess：最低 kinetic 的 nband 个本地行取单位矢）。
-void write_initial_guess(abk::CpuCalculationContext& scope, std::size_t ik, std::size_t nband) {
+void write_initial_guess(adm::CpuCalculationContext& scope, std::size_t ik, std::size_t nband) {
     std::span<Complex> front = scope.wfc(ik);
     std::fill_n(front.data(), front.size(), Complex(0.0, 0.0));
     std::span<double> kinetic = scope.kinetic(ik);
@@ -456,7 +456,7 @@ void write_initial_guess(abk::CpuCalculationContext& scope, std::size_t ik, std:
 }
 
 //: golden 本征矢 → wfc front（行序经 g_index_glb 映到 golden 全局序）。
-std::vector<std::size_t> row_ordinals(const abk::PlanewaveParallelMapping& map,
+std::vector<std::size_t> row_ordinals(const adm::PlanewaveParallelMapping& map,
                                       const Golden& golden) {
     std::vector<std::size_t> ordinals(map.ngmax, 0U);
     for (std::size_t row = 0; row < map.ngmax; ++row) {
@@ -470,7 +470,7 @@ std::vector<std::size_t> row_ordinals(const abk::PlanewaveParallelMapping& map,
     return ordinals;
 }
 
-void write_golden_psi(abk::CpuCalculationContext& scope, std::size_t ik, const Golden& golden,
+void write_golden_psi(adm::CpuCalculationContext& scope, std::size_t ik, const Golden& golden,
                       const std::vector<std::size_t>& ordinals) {
     std::span<Complex> front = scope.wfc(ik);
     const std::size_t ng = scope.map_wave(ik).ngmax;
@@ -486,27 +486,27 @@ struct Subspace {
     Subspace(std::size_t nband, std::size_t ng)
         : vcc(nband, nband), hcc(nband, nband), scc(nband, nband), subspace_product(nband, nband),
           evecs_all(nband, nband), evals_all(nband, 0.0),
-          work(abk::diagonalize_work_size(nband), Complex(0.0, 0.0)),
-          real_work(abk::diagonalize_real_work_size(nband), 0.0) {
+          work(adm::diagonalize_work_size(nband), Complex(0.0, 0.0)),
+          real_work(adm::diagonalize_real_work_size(nband), 0.0) {
         (void)ng;
     }
-    abk::DenseMatrix vcc;
-    abk::DenseMatrix hcc;
-    abk::DenseMatrix scc;
-    abk::DenseMatrix subspace_product;
-    abk::DenseMatrix evecs_all;
+    adm::DenseMatrix vcc;
+    adm::DenseMatrix hcc;
+    adm::DenseMatrix scc;
+    adm::DenseMatrix subspace_product;
+    adm::DenseMatrix evecs_all;
     std::vector<double> evals_all;
     std::vector<Complex> work;
     std::vector<double> real_work;
 };
 
 //: 暖启动判据的公共算式：min_band ‖P⁻¹(Hψ − εψ)‖（Python `_calc_rayleigh_ritz_once` 同口径）。
-double residual_norm(abk::CpuCalculationContext& scope, std::size_t ik, std::size_t nband,
+double residual_norm(adm::CpuCalculationContext& scope, std::size_t ik, std::size_t nband,
                      std::span<const Complex> vectors, std::span<const Complex> applied) {
     const std::size_t ng = scope.map_wave(ik).ngmax;
     std::span<const double> evals = scope.evals(ik);
     std::vector<double> preconditioner(ng, 0.0);
-    (void)abk::teter_preconditioner(scope.kinetic(ik), preconditioner);
+    (void)adm::teter_preconditioner(scope.kinetic(ik), preconditioner);
     std::vector<double> local(nband, 0.0);
     std::vector<double> global(nband, 0.0);
     for (std::size_t band = 0; band < nband; ++band) {
@@ -517,7 +517,7 @@ double residual_norm(abk::CpuCalculationContext& scope, std::size_t ik, std::siz
             local[band] += std::norm(residual);
         }
     }
-    abk::allreduce(scope.comm(), local.data(), global.data(), nband);
+    adm::allreduce(scope.comm(), local.data(), global.data(), nband);
     double smallest = std::numeric_limits<double>::infinity();
     for (std::size_t band = 0; band < nband; ++band) {
         smallest = std::min(smallest, std::sqrt(global[band]));
@@ -526,15 +526,15 @@ double residual_norm(abk::CpuCalculationContext& scope, std::size_t ik, std::siz
 }
 
 //: RR 旋转后的候选（wfc_back / hpsi_rotated 驻留缓冲）上的判据值。
-double guarded_residual_norm(abk::CpuCalculationContext& scope, std::size_t ik, std::size_t nband) {
+double guarded_residual_norm(adm::CpuCalculationContext& scope, std::size_t ik, std::size_t nband) {
     const std::size_t ng = scope.map_wave(ik).ngmax;
-    const abk::Buffer<Complex>& rotated_buffer = scope.hpsi_rotated();
+    const adm::Buffer<Complex>& rotated_buffer = scope.hpsi_rotated();
     return residual_norm(scope, ik, nband, scope.wfc_back(ik),
                          std::span<const Complex>(rotated_buffer.data(), nband * ng));
 }
 
 // --- 相位鲁棒本征矢对照（同一物理矢量，相位是本征求解的自由度） --------------------------------
-std::vector<Complex> global_phases(const abk::CommunicationDomain& cd,
+std::vector<Complex> global_phases(const adm::CommunicationDomain& cd,
                                    std::span<const Complex> computed, std::size_t nband,
                                    std::size_t ng, const Golden& golden,
                                    const std::vector<std::size_t>& ordinals) {
@@ -546,7 +546,7 @@ std::vector<Complex> global_phases(const abk::CommunicationDomain& cd,
             local[band] += std::conj(expected) * computed[band * ng + column];
         }
     }
-    abk::allreduce(cd, local.data(), global.data(), nband);
+    adm::allreduce(cd, local.data(), global.data(), nband);
     for (std::size_t band = 0; band < nband; ++band) {
         const double magnitude = std::abs(global[band]);
         global[band] = magnitude > 0.0 ? global[band] / magnitude : Complex(1.0, 0.0);
@@ -571,12 +571,12 @@ double psi_deviation(std::span<const Complex> computed, std::size_t nband, std::
 
 //: 包装 vs free-chain：手工从访问器提取参数直调 hpsi/davidson（不经过包装）。
 struct FreeChain {
-    FreeChain(abk::CpuCalculationContext& scope, std::size_t ik)
+    FreeChain(adm::CpuCalculationContext& scope, std::size_t ik)
         : map(scope.map_wave(ik)), ng(map.ngmax), nband(scope.nband()),
           nbase_x(scope.expansion_factor() * scope.nband()) {}
 
-    abk::DavidsonApplier applier(abk::CpuCalculationContext& scope, std::size_t ik) {
-        return abk::make_hpsi_applier(
+    adm::DavidsonApplier applier(adm::CpuCalculationContext& scope, std::size_t ik) {
+        return adm::make_hpsi_applier(
             scope.comm(), scope.partition_wave(), scope.map_wave(ik), scope.ngrid_x(),
             scope.ngrid_y(), scope.ngrid_z(), scope.stick_columns_wave(), scope.kinetic(ik),
             scope.potential_grid(), scope.kb_p(ik), scope.kb_rank(), scope.kb_c(), scope.volume(),
@@ -585,10 +585,10 @@ struct FreeChain {
             buffer_span(scope.kb_overlap()), buffer_span(scope.kb_projected()));
     }
 
-    void hpsi_direct(abk::CpuCalculationContext& scope, std::size_t ik,
+    void hpsi_direct(adm::CpuCalculationContext& scope, std::size_t ik,
                      std::span<const Complex> coefficients, std::size_t band_count,
                      std::span<Complex> result) {
-        abk::hpsi(scope.comm(), scope.partition_wave(), scope.map_wave(ik), scope.ngrid_x(),
+        adm::hpsi(scope.comm(), scope.partition_wave(), scope.map_wave(ik), scope.ngrid_x(),
                   scope.ngrid_y(), scope.ngrid_z(), scope.stick_columns_wave(), coefficients,
                   band_count, scope.kinetic(ik), scope.potential_grid(), scope.kb_p(ik),
                   scope.kb_rank(), scope.kb_c(), scope.volume(), result, scope.slab_work(),
@@ -597,7 +597,7 @@ struct FreeChain {
                   buffer_span(scope.kb_projected()));
     }
 
-    const abk::PlanewaveParallelMapping& map;
+    const adm::PlanewaveParallelMapping& map;
     std::size_t ng = 0;
     std::size_t nband = 0;
     std::size_t nbase_x = 0;
@@ -667,7 +667,7 @@ SyntheticCase synthetic_case() {
     return scenario;
 }
 
-void prepare_scope(abk::CpuCalculationContext& scope, const SyntheticCase& scenario,
+void prepare_scope(adm::CpuCalculationContext& scope, const SyntheticCase& scenario,
                    std::size_t nband, std::size_t expansion_factor) {
     scope.init(1);
     scope.setup(scenario.lattice, scenario.cutoff, scenario.k_cart);
@@ -675,13 +675,13 @@ void prepare_scope(abk::CpuCalculationContext& scope, const SyntheticCase& scena
     scope.prepare_kb(scenario.angular_momenta, scenario.natom);
 }
 
-void fill_synthetic_case(abk::CpuCalculationContext& scope, const SyntheticCase& scenario) {
+void fill_synthetic_case(adm::CpuCalculationContext& scope, const SyntheticCase& scenario) {
     fill_kinetic_shifted(scope, scenario.k_cart);
     fill_synthetic_kb(scope);
     fill_potential(scope, scenario.potential_offset, scenario.potential_amplitude);
 }
 
-void write_pattern(abk::CpuCalculationContext& scope, std::size_t ik, std::size_t nband) {
+void write_pattern(adm::CpuCalculationContext& scope, std::size_t ik, std::size_t nband) {
     std::span<Complex> front = scope.wfc(ik);
     for (std::size_t index = 0; index < nband * scope.map_wave(ik).ngmax; ++index) {
         front[index] = Complex(std::cos(0.13 * static_cast<double>(index) + 0.3),
@@ -730,7 +730,7 @@ Comparison compare_reals(std::span<const double> left, std::span<const double> r
 
 void expect_psi_close(std::span<const Complex> computed, std::size_t nband, std::size_t ng,
                       const Golden& golden, const std::vector<std::size_t>& ordinals,
-                      const abk::CommunicationDomain& cd, const char* label) {
+                      const adm::CommunicationDomain& cd, const char* label) {
     const std::vector<Complex> phases = global_phases(cd, computed, nband, ng, golden, ordinals);
     const double largest = psi_deviation(computed, nband, ng, golden, ordinals, phases);
     EXPECT_LE(largest, PSI_FLOOR) << label << " psi 最大绝对偏差 " << largest;
@@ -747,7 +747,7 @@ TEST(ContextKernels, WrapperMatchesFreeChain) {
     constexpr std::size_t EXPANSION_FACTOR = 2;
     const std::size_t nbase_x = EXPANSION_FACTOR * NBAND;
 
-    abk::CpuCalculationContext scope;
+    adm::CpuCalculationContext scope;
     prepare_scope(scope, scenario, NBAND, EXPANSION_FACTOR);
     ASSERT_TRUE(scope.eigensolve_ready());
     ASSERT_TRUE(scope.kb_ready());
@@ -767,35 +767,35 @@ TEST(ContextKernels, WrapperMatchesFreeChain) {
     write_initial_guess(scope, ik, NBAND);
     std::array<bool, 8> wrapper_converged{};
     std::size_t wrapper_niter = 0;
-    const abk::DavidsonStatus wrapper_status =
-        abk::context_eigensolve(scope, ik, NBAND, 1e-12, 200, EXPANSION_FACTOR, 0,
+    const adm::DavidsonStatus wrapper_status =
+        adm::context_eigensolve(scope, ik, NBAND, 1e-12, 200, EXPANSION_FACTOR, 0,
                                 std::span<bool>(wrapper_converged.data(), NBAND), wrapper_niter);
-    ASSERT_EQ(wrapper_status, abk::DavidsonStatus::OK);
+    ASSERT_EQ(wrapper_status, adm::DavidsonStatus::OK);
     const std::vector<double> wrapper_evals(scope.evals(ik).begin(), scope.evals(ik).end());
     const std::vector<Complex> wrapper_psi(scope.wfc(ik).begin(), scope.wfc(ik).end());
 
     write_initial_guess(scope, ik, NBAND);
-    abk::DenseMatrix psi(nbase_x, ng);
-    abk::DenseMatrix hpsi(nbase_x, ng);
-    abk::DenseMatrix spsi(0, 0);
-    abk::DenseMatrix correction(NBAND, ng);
-    abk::DenseMatrix psi_rotated(NBAND, ng);
-    abk::DenseMatrix hpsi_rotated(NBAND, ng);
-    abk::DenseMatrix spsi_rotated(0, 0);
+    adm::DenseMatrix psi(nbase_x, ng);
+    adm::DenseMatrix hpsi(nbase_x, ng);
+    adm::DenseMatrix spsi(0, 0);
+    adm::DenseMatrix correction(NBAND, ng);
+    adm::DenseMatrix psi_rotated(NBAND, ng);
+    adm::DenseMatrix hpsi_rotated(NBAND, ng);
+    adm::DenseMatrix spsi_rotated(0, 0);
     std::vector<double> chain_evals(NBAND, 0.0);
     std::array<bool, 8> chain_converged{};
     std::size_t chain_niter = 0;
-    std::vector<Complex> chain_davidson_workspace(abk::davidson_work_size(nbase_x, NBAND));
-    std::vector<double> chain_real(abk::davidson_real_work_size(ng, nbase_x, NBAND));
-    const abk::DenseMatrix psi_init(NBAND, ng, ng, scope.wfc(ik));
-    const abk::DavidsonApplier chain_applier = chain.applier(scope, ik);
-    const abk::DavidsonApplier chain_overlap;
-    ASSERT_EQ(abk::davidson(scope.comm(), chain_applier, chain_overlap, psi_init, NBAND,
+    std::vector<Complex> chain_davidson_workspace(adm::davidson_work_size(nbase_x, NBAND));
+    std::vector<double> chain_real(adm::davidson_real_work_size(ng, nbase_x, NBAND));
+    const adm::DenseMatrix psi_init(NBAND, ng, ng, scope.wfc(ik));
+    const adm::DavidsonApplier chain_applier = chain.applier(scope, ik);
+    const adm::DavidsonApplier chain_overlap;
+    ASSERT_EQ(adm::davidson(scope.comm(), chain_applier, chain_overlap, psi_init, NBAND,
                             scope.kinetic(ik), 1e-12, 200, EXPANSION_FACTOR, 0, psi, hpsi, spsi,
                             correction, psi_rotated, hpsi_rotated, spsi_rotated, chain_evals,
                             std::span<bool>(chain_converged.data(), NBAND), chain_niter,
                             chain_davidson_workspace, chain_real),
-              abk::DavidsonStatus::OK);
+              adm::DavidsonStatus::OK);
     EXPECT_EQ(wrapper_niter, chain_niter) << "包装与自由链迭代轮数不同";
     for (std::size_t band = 0; band < NBAND; ++band) {
         EXPECT_EQ(wrapper_converged[band], chain_converged[band]) << "band " << band;
@@ -816,11 +816,11 @@ TEST(ContextKernels, WrapperMatchesFreeChain) {
     }
     std::vector<Complex> wrapper_hpsi(NBAND * ng, Complex(0.0, 0.0));
     {
-        const abk::DenseMatrix psi_borrowed(
+        const adm::DenseMatrix psi_borrowed(
             NBAND, ng, ng, std::span<Complex>(coefficients.data(), coefficients.size()));
-        abk::DenseMatrix result_borrowed(
+        adm::DenseMatrix result_borrowed(
             NBAND, ng, ng, std::span<Complex>(wrapper_hpsi.data(), wrapper_hpsi.size()));
-        abk::context_hpsi(scope, ik, psi_borrowed, result_borrowed);
+        adm::context_hpsi(scope, ik, psi_borrowed, result_borrowed);
     }
     std::vector<Complex> direct_hpsi(NBAND * ng, Complex(0.0, 0.0));
     chain.hpsi_direct(scope, ik, coefficients, NBAND, direct_hpsi);
@@ -830,17 +830,17 @@ TEST(ContextKernels, WrapperMatchesFreeChain) {
     // ③ rayleigh_ritz：包装（front/back 驻留 + hpsi_apply）vs 自由链（caller 矩阵）
     std::copy(coefficients.begin(), coefficients.end(), scope.wfc(ik).begin());
     {
-        const abk::DenseMatrix psi_borrowed(NBAND, ng, ng, scope.wfc(ik));
-        abk::DenseMatrix applied_borrowed = buffer_prefix(scope.hpsi_apply(), NBAND, ng);
-        abk::context_hpsi(scope, ik, psi_borrowed, applied_borrowed);
+        const adm::DenseMatrix psi_borrowed(NBAND, ng, ng, scope.wfc(ik));
+        adm::DenseMatrix applied_borrowed = buffer_prefix(scope.hpsi_apply(), NBAND, ng);
+        adm::context_hpsi(scope, ik, psi_borrowed, applied_borrowed);
     }
     Subspace wrapper_subspace(NBAND, ng);
-    ASSERT_EQ(abk::context_rayleigh_ritz(scope, ik, NBAND, scope.evals(ik), wrapper_subspace.vcc,
+    ASSERT_EQ(adm::context_rayleigh_ritz(scope, ik, NBAND, scope.evals(ik), wrapper_subspace.vcc,
                                          wrapper_subspace.hcc, wrapper_subspace.scc,
                                          wrapper_subspace.subspace_product,
                                          wrapper_subspace.evals_all, wrapper_subspace.evecs_all,
                                          wrapper_subspace.work, wrapper_subspace.real_work),
-              abk::RayleighRitzStatus::OK);
+              adm::RayleighRitzStatus::OK);
     const std::vector<double> wrapper_subspace_evals(scope.evals(ik).begin(),
                                                      scope.evals(ik).end());
     const std::vector<Complex> wrapper_rotated(scope.wfc_back(ik).begin(),
@@ -852,19 +852,19 @@ TEST(ContextKernels, WrapperMatchesFreeChain) {
     chain.hpsi_direct(scope, ik, coefficients, NBAND, direct_applied);
     Subspace chain_subspace(NBAND, ng);
     std::vector<double> chain_subspace_evals(NBAND, 0.0);
-    const abk::DenseMatrix direct_psi(NBAND, ng, ng,
+    const adm::DenseMatrix direct_psi(NBAND, ng, ng,
                                       std::span<Complex>(coefficients.data(), coefficients.size()));
-    const abk::DenseMatrix direct_hpsi_in(
+    const adm::DenseMatrix direct_hpsi_in(
         NBAND, ng, ng, std::span<Complex>(direct_applied.data(), direct_applied.size()));
-    abk::DenseMatrix direct_rotated(NBAND, ng);
-    abk::DenseMatrix direct_hpsi_rotated(NBAND, ng);
-    ASSERT_EQ(abk::rayleigh_ritz(scope.comm(), direct_psi, direct_hpsi_in, abk::DenseMatrix(0, 0),
+    adm::DenseMatrix direct_rotated(NBAND, ng);
+    adm::DenseMatrix direct_hpsi_rotated(NBAND, ng);
+    ASSERT_EQ(adm::rayleigh_ritz(scope.comm(), direct_psi, direct_hpsi_in, adm::DenseMatrix(0, 0),
                                  NBAND, chain_subspace_evals, direct_rotated, direct_hpsi_rotated,
                                  chain_subspace.vcc, chain_subspace.hcc, chain_subspace.scc,
                                  chain_subspace.subspace_product, chain_subspace.evals_all,
                                  chain_subspace.evecs_all, chain_subspace.work,
                                  chain_subspace.real_work),
-              abk::RayleighRitzStatus::OK);
+              adm::RayleighRitzStatus::OK);
     for (std::size_t band = 0; band < NBAND; ++band) {
         EXPECT_EQ(wrapper_subspace_evals[band], chain_subspace_evals[band]) << "RR band " << band;
     }
@@ -898,7 +898,7 @@ TEST(ContextKernels, EndToEndVsPython) {
 
         const std::vector<double> lattice(golden.cell.begin(), golden.cell.end());
         const std::vector<double> k_cart(golden.k_cart.begin(), golden.k_cart.end());
-        abk::CpuCalculationContext scope;
+        adm::CpuCalculationContext scope;
         scope.init(1);
         scope.setup(lattice, golden.cutoff, k_cart);
         ASSERT_EQ(scope.ngrid_x(), golden.ngrid_x) << name;
@@ -921,7 +921,7 @@ TEST(ContextKernels, EndToEndVsPython) {
         std::vector<Int> reference_grid(golden.ng_global);
         std::size_t reference_ng = 0;
         const std::array<std::size_t, 3> ngrid{scope.ngrid_x(), scope.ngrid_y(), scope.ngrid_z()};
-        ASSERT_TRUE(abk::calc_k_local_mapping(golden.sphere_flat, golden.sphere_miller,
+        ASSERT_TRUE(adm::calc_k_local_mapping(golden.sphere_flat, golden.sphere_miller,
                                               scope.stick_columns_wave(), scope.partition_wave(),
                                               ngrid, reference_glb, reference_miller, reference_fft,
                                               reference_grid, reference_ng))
@@ -940,21 +940,21 @@ TEST(ContextKernels, EndToEndVsPython) {
         // A. 暖启动旁路：hpsi → RR → guarded residual（测试侧模拟 Python 编排，T4 才暴露原语）
         write_golden_psi(scope, ik, golden, ordinals);
         {
-            const abk::DenseMatrix psi_borrowed(nband, ng, ng, scope.wfc(ik));
-            abk::DenseMatrix applied_borrowed = buffer_prefix(scope.hpsi_apply(), nband, ng);
-            abk::context_hpsi(scope, ik, psi_borrowed, applied_borrowed);
+            const adm::DenseMatrix psi_borrowed(nband, ng, ng, scope.wfc(ik));
+            adm::DenseMatrix applied_borrowed = buffer_prefix(scope.hpsi_apply(), nband, ng);
+            adm::context_hpsi(scope, ik, psi_borrowed, applied_borrowed);
         }
         Subspace subspace(nband, ng);
-        ASSERT_EQ(abk::context_rayleigh_ritz(scope, ik, nband, scope.evals(ik), subspace.vcc,
+        ASSERT_EQ(adm::context_rayleigh_ritz(scope, ik, nband, scope.evals(ik), subspace.vcc,
                                              subspace.hcc, subspace.scc, subspace.subspace_product,
                                              subspace.evals_all, subspace.evecs_all, subspace.work,
                                              subspace.real_work),
-                  abk::RayleighRitzStatus::OK)
+                  adm::RayleighRitzStatus::OK)
             << name;
         const double guarded = guarded_residual_norm(scope, ik, nband);
-        EXPECT_LT(guarded, 10.0 * abk::RANK_DEFICIENT_NORM)
+        EXPECT_LT(guarded, 10.0 * adm::RANK_DEFICIENT_NORM)
             << name << " 暖启动旁路判据未触发（guarded=" << guarded << "）";
-        abk::context_accept_wfc(scope, ik);
+        adm::context_accept_wfc(scope, ik);
         for (std::size_t band = 0; band < nband; ++band) {
             const double difference = std::abs(scope.evals(ik)[band] - golden.evals[band]);
             EXPECT_LE(difference, EIGEN_TOL * std::abs(golden.evals[band]) + EIGEN_FLOOR)
@@ -967,9 +967,9 @@ TEST(ContextKernels, EndToEndVsPython) {
         write_initial_guess(scope, ik, nband);
         std::array<bool, 64> converged{};
         std::size_t niter = 0;
-        ASSERT_EQ(abk::context_eigensolve(scope, ik, nband, 1e-12, 200, 2, golden.ng_global,
+        ASSERT_EQ(adm::context_eigensolve(scope, ik, nband, 1e-12, 200, 2, golden.ng_global,
                                           std::span<bool>(converged.data(), nband), niter),
-                  abk::DavidsonStatus::OK)
+                  adm::DavidsonStatus::OK)
             << name;
         for (std::size_t band = 0; band < nband; ++band) {
             const double difference = std::abs(scope.evals(ik)[band] - golden.evals[band]);
@@ -992,7 +992,7 @@ TEST(ContextKernels, ZeroHotPathAlloc) {
     constexpr std::size_t EXPANSION_FACTOR = 2;
     const std::size_t nbase_x = EXPANSION_FACTOR * NBAND;
 
-    abk::CpuCalculationContext scope;
+    adm::CpuCalculationContext scope;
     prepare_scope(scope, scenario, NBAND, EXPANSION_FACTOR);
     fill_synthetic_case(scope, scenario);
     const std::size_t ik = 0;
@@ -1008,7 +1008,7 @@ TEST(ContextKernels, ZeroHotPathAlloc) {
     {
         AllocationProbe probe;
         {
-            abk::CpuCalculationContext lifetime;
+            adm::CpuCalculationContext lifetime;
             lifetime.init(1);
             lifetime.setup(scenario.lattice, scenario.cutoff, scenario.k_cart);
             const std::size_t before = probe.count();
@@ -1026,30 +1026,30 @@ TEST(ContextKernels, ZeroHotPathAlloc) {
     std::array<bool, 8> converged{};
     std::size_t niter = 0;
     const std::size_t wrapper_allocations = count_allocations([&] {
-        (void)abk::context_eigensolve(scope, ik, NBAND, 1e-12, 100, EXPANSION_FACTOR, 0,
+        (void)adm::context_eigensolve(scope, ik, NBAND, 1e-12, 100, EXPANSION_FACTOR, 0,
                                       std::span<bool>(converged.data(), NBAND), niter);
     });
 
     write_initial_guess(scope, ik, NBAND);
     FreeChain chain(scope, ik);
-    abk::DenseMatrix psi(nbase_x, ng);
-    abk::DenseMatrix hpsi(nbase_x, ng);
-    abk::DenseMatrix spsi(0, 0);
-    abk::DenseMatrix correction(NBAND, ng);
-    abk::DenseMatrix psi_rotated(NBAND, ng);
-    abk::DenseMatrix hpsi_rotated(NBAND, ng);
-    abk::DenseMatrix spsi_rotated(0, 0);
+    adm::DenseMatrix psi(nbase_x, ng);
+    adm::DenseMatrix hpsi(nbase_x, ng);
+    adm::DenseMatrix spsi(0, 0);
+    adm::DenseMatrix correction(NBAND, ng);
+    adm::DenseMatrix psi_rotated(NBAND, ng);
+    adm::DenseMatrix hpsi_rotated(NBAND, ng);
+    adm::DenseMatrix spsi_rotated(0, 0);
     std::vector<double> chain_evals(NBAND, 0.0);
     std::array<bool, 8> chain_converged{};
     std::size_t chain_niter = 0;
-    std::vector<Complex> chain_davidson_workspace(abk::davidson_work_size(nbase_x, NBAND));
-    std::vector<double> chain_real(abk::davidson_real_work_size(ng, nbase_x, NBAND));
-    const abk::DenseMatrix psi_init(NBAND, ng, ng, scope.wfc(ik));
-    const abk::DavidsonApplier chain_overlap;
+    std::vector<Complex> chain_davidson_workspace(adm::davidson_work_size(nbase_x, NBAND));
+    std::vector<double> chain_real(adm::davidson_real_work_size(ng, nbase_x, NBAND));
+    const adm::DenseMatrix psi_init(NBAND, ng, ng, scope.wfc(ik));
+    const adm::DavidsonApplier chain_overlap;
     // WHY: applier 构造进计数区内，与包装侧 make_hpsi_applier 同口径（否则基线少算那次构造）。
     const std::size_t chain_allocations = count_allocations([&] {
-        const abk::DavidsonApplier chain_applier = chain.applier(scope, ik);
-        (void)abk::davidson(scope.comm(), chain_applier, chain_overlap, psi_init, NBAND,
+        const adm::DavidsonApplier chain_applier = chain.applier(scope, ik);
+        (void)adm::davidson(scope.comm(), chain_applier, chain_overlap, psi_init, NBAND,
                             scope.kinetic(ik), 1e-12, 100, EXPANSION_FACTOR, 0, psi, hpsi, spsi,
                             correction, psi_rotated, hpsi_rotated, spsi_rotated, chain_evals,
                             std::span<bool>(chain_converged.data(), NBAND), chain_niter,
@@ -1070,7 +1070,7 @@ TEST(ContextKernels, PingPongAliasing) {
     constexpr std::size_t NBAND = 3;
     constexpr std::size_t EXPANSION_FACTOR = 2;
 
-    abk::CpuCalculationContext scope;
+    adm::CpuCalculationContext scope;
     prepare_scope(scope, scenario, NBAND, EXPANSION_FACTOR);
     fill_synthetic_case(scope, scenario);
     const std::size_t ik = 0;
@@ -1088,16 +1088,16 @@ TEST(ContextKernels, PingPongAliasing) {
     const Complex* const front_pointer = scope.wfc(ik).data();
     const Complex* const back_pointer = scope.wfc_back(ik).data();
     {
-        const abk::DenseMatrix psi_borrowed(NBAND, ng, ng, scope.wfc(ik));
-        abk::DenseMatrix applied_borrowed = buffer_prefix(scope.hpsi_apply(), NBAND, ng);
-        abk::context_hpsi(scope, ik, psi_borrowed, applied_borrowed);
+        const adm::DenseMatrix psi_borrowed(NBAND, ng, ng, scope.wfc(ik));
+        adm::DenseMatrix applied_borrowed = buffer_prefix(scope.hpsi_apply(), NBAND, ng);
+        adm::context_hpsi(scope, ik, psi_borrowed, applied_borrowed);
     }
     Subspace subspace(NBAND, ng);
-    ASSERT_EQ(abk::context_rayleigh_ritz(scope, ik, NBAND, scope.evals(ik), subspace.vcc,
+    ASSERT_EQ(adm::context_rayleigh_ritz(scope, ik, NBAND, scope.evals(ik), subspace.vcc,
                                          subspace.hcc, subspace.scc, subspace.subspace_product,
                                          subspace.evals_all, subspace.evecs_all, subspace.work,
                                          subspace.real_work),
-              abk::RayleighRitzStatus::OK);
+              adm::RayleighRitzStatus::OK);
     EXPECT_EQ(scope.wfc(ik).data(), front_pointer) << "RR 不得交换 ping-pong";
     EXPECT_EQ(compare_spans(scope.wfc(ik), front_before).mismatches, 0U) << "RR 不得改写 front";
     const std::vector<Complex> rotated(scope.wfc_back(ik).begin(), scope.wfc_back(ik).end());
@@ -1105,7 +1105,7 @@ TEST(ContextKernels, PingPongAliasing) {
         << "RR 应把旋转结果写进 back";
 
     // ③ accept = 纯奇偶交换（指针互换、零拷贝）
-    abk::context_accept_wfc(scope, ik);
+    adm::context_accept_wfc(scope, ik);
     EXPECT_EQ(scope.wfc(ik).data(), back_pointer) << "accept 未把 back 提升为 front";
     EXPECT_EQ(scope.wfc_back(ik).data(), front_pointer) << "accept 未把旧 front 降为 back";
     EXPECT_EQ(compare_spans(scope.wfc(ik), rotated).mismatches, 0U);
@@ -1115,15 +1115,15 @@ TEST(ContextKernels, PingPongAliasing) {
     write_initial_guess(scope, ik, NBAND);
     std::array<bool, 8> converged{};
     std::size_t niter = 0;
-    ASSERT_EQ(abk::context_eigensolve(scope, ik, NBAND, 1e-12, 200, EXPANSION_FACTOR, 0,
+    ASSERT_EQ(adm::context_eigensolve(scope, ik, NBAND, 1e-12, 200, EXPANSION_FACTOR, 0,
                                       std::span<bool>(converged.data(), NBAND), niter),
-              abk::DavidsonStatus::OK);
+              adm::DavidsonStatus::OK);
     EXPECT_EQ(scope.wfc(ik).data(), front_pointer) << "OK 后应把 back 提升为 front";
     EXPECT_NE(scope.wfc(ik).data(), scope.wfc_back(ik).data());
     {
-        const abk::DenseMatrix psi_borrowed(NBAND, ng, ng, scope.wfc(ik));
-        abk::DenseMatrix applied_borrowed = buffer_prefix(scope.hpsi_apply(), NBAND, ng);
-        abk::context_hpsi(scope, ik, psi_borrowed, applied_borrowed);
+        const adm::DenseMatrix psi_borrowed(NBAND, ng, ng, scope.wfc(ik));
+        adm::DenseMatrix applied_borrowed = buffer_prefix(scope.hpsi_apply(), NBAND, ng);
+        adm::context_hpsi(scope, ik, psi_borrowed, applied_borrowed);
     }
     const double front_residual =
         residual_norm(scope, ik, NBAND, scope.wfc(ik),
@@ -1135,9 +1135,9 @@ TEST(ContextKernels, PingPongAliasing) {
     const std::vector<Complex> accepted(scope.wfc(ik).begin(), scope.wfc(ik).end());
     std::array<bool, 8> bad_converged{};
     std::size_t bad_niter = 0;
-    EXPECT_EQ(abk::context_eigensolve(scope, ik, NBAND, 1e-12, 0, EXPANSION_FACTOR, 0,
+    EXPECT_EQ(adm::context_eigensolve(scope, ik, NBAND, 1e-12, 0, EXPANSION_FACTOR, 0,
                                       std::span<bool>(bad_converged.data(), NBAND), bad_niter),
-              abk::DavidsonStatus::BAD_PARAM);
+              adm::DavidsonStatus::BAD_PARAM);
     EXPECT_EQ(scope.wfc(ik).data(), accepted_pointer) << "非 OK 不得交换 ping-pong";
     EXPECT_EQ(compare_spans(scope.wfc(ik), accepted).mismatches, 0U);
 }
@@ -1146,7 +1146,7 @@ TEST(ContextKernels, PingPongAliasing) {
 // G5：prepare 守卫（未 setup/未 prepare/ik 越界/F7 重 setup 后 prepare 失效）
 // ============================================================================================
 TEST(ContextKernels, PrepareGuard) {
-    const abk::CommunicationDomain domain;
+    const adm::CommunicationDomain domain;
     if (domain.size() != 1) {
         GTEST_SKIP() << "prepare 守卫 death test 只在单进程钉（MPI 多进程 forked 子进程不稳定）";
     }
@@ -1160,42 +1160,42 @@ TEST(ContextKernels, PrepareGuard) {
     // ① 未 prepare（cache/工作区全缺）
     EXPECT_DEATH(
         {
-            abk::CpuCalculationContext scope;
+            adm::CpuCalculationContext scope;
             scope.init(1);
             scope.setup(cubic, 1.0, k_cart);
             std::size_t niter = 0;
-            (void)abk::context_eigensolve(scope, 0, NBAND, 1e-10, 5, 2, 0,
+            (void)adm::context_eigensolve(scope, 0, NBAND, 1e-10, 5, 2, 0,
                                           std::span<bool>(converged.data(), NBAND), niter);
         },
         "");
     // ② 只 prepare_eigensolve（KB 分解缺）
     EXPECT_DEATH(
         {
-            abk::CpuCalculationContext scope;
+            adm::CpuCalculationContext scope;
             scope.init(1);
             scope.setup(cubic, 1.0, k_cart);
             scope.prepare_eigensolve(NBAND, 2);
             std::size_t niter = 0;
-            (void)abk::context_eigensolve(scope, 0, NBAND, 1e-10, 5, 2, 0,
+            (void)adm::context_eigensolve(scope, 0, NBAND, 1e-10, 5, 2, 0,
                                           std::span<bool>(converged.data(), NBAND), niter);
         },
         "");
     // ③ 只 prepare_kb（Davidson 工作区缺）
     EXPECT_DEATH(
         {
-            abk::CpuCalculationContext scope;
+            adm::CpuCalculationContext scope;
             scope.init(1);
             scope.setup(cubic, 1.0, k_cart);
             scope.prepare_kb(angular_momenta, 2);
             std::size_t niter = 0;
-            (void)abk::context_eigensolve(scope, 0, NBAND, 1e-10, 5, 2, 0,
+            (void)adm::context_eigensolve(scope, 0, NBAND, 1e-10, 5, 2, 0,
                                           std::span<bool>(converged.data(), NBAND), niter);
         },
         "");
     // ④ ik 越界（nk == 1）
     EXPECT_DEATH(
         {
-            abk::CpuCalculationContext scope;
+            adm::CpuCalculationContext scope;
             scope.init(1);
             scope.setup(cubic, 1.0, k_cart);
             scope.prepare_eigensolve(NBAND, 2);
@@ -1203,17 +1203,17 @@ TEST(ContextKernels, PrepareGuard) {
             const std::size_t ng = scope.map_wave(0).ngmax;
             std::vector<Complex> coefficients(NBAND * ng, Complex(0.0, 0.0));
             std::vector<Complex> result(NBAND * ng, Complex(0.0, 0.0));
-            const abk::DenseMatrix psi_borrowed(
+            const adm::DenseMatrix psi_borrowed(
                 NBAND, ng, ng, std::span<Complex>(coefficients.data(), coefficients.size()));
-            abk::DenseMatrix result_borrowed(NBAND, ng, ng,
+            adm::DenseMatrix result_borrowed(NBAND, ng, ng,
                                              std::span<Complex>(result.data(), result.size()));
-            abk::context_hpsi(scope, 3, psi_borrowed, result_borrowed);
+            adm::context_hpsi(scope, 3, psi_borrowed, result_borrowed);
         },
         "");
     // ⑤ F7：换 k 重 setup ⇒ 旧 prepare 全部失效（尺寸/地址前提变了）
     EXPECT_DEATH(
         {
-            abk::CpuCalculationContext scope;
+            adm::CpuCalculationContext scope;
             scope.init(1);
             scope.setup(cubic, 1.0, k_cart);
             scope.prepare_eigensolve(NBAND, 2);
@@ -1224,13 +1224,13 @@ TEST(ContextKernels, PrepareGuard) {
             other_k[2] = -0.23;
             scope.setup(cubic, 1.0, other_k);
             std::size_t niter = 0;
-            (void)abk::context_eigensolve(scope, 0, NBAND, 1e-10, 5, 2, 0,
+            (void)adm::context_eigensolve(scope, 0, NBAND, 1e-10, 5, 2, 0,
                                           std::span<bool>(converged.data(), NBAND), niter);
         },
         "");
 
     // 对照：完整 prepare 后同一调用不触发守卫
-    abk::CpuCalculationContext scope;
+    adm::CpuCalculationContext scope;
     scope.init(1);
     scope.setup(cubic, 1.0, k_cart);
     scope.prepare_eigensolve(NBAND, 2);
@@ -1239,11 +1239,11 @@ TEST(ContextKernels, PrepareGuard) {
     ASSERT_GT(ng, 0U);
     std::vector<Complex> coefficients(NBAND * ng, Complex(0.0, 0.0));
     std::vector<Complex> result(NBAND * ng, Complex(0.0, 0.0));
-    const abk::DenseMatrix psi_borrowed(
+    const adm::DenseMatrix psi_borrowed(
         NBAND, ng, ng, std::span<Complex>(coefficients.data(), coefficients.size()));
-    abk::DenseMatrix result_borrowed(NBAND, ng, ng,
+    adm::DenseMatrix result_borrowed(NBAND, ng, ng,
                                      std::span<Complex>(result.data(), result.size()));
-    EXPECT_NO_THROW(abk::context_hpsi(scope, 0, psi_borrowed, result_borrowed));
+    EXPECT_NO_THROW(adm::context_hpsi(scope, 0, psi_borrowed, result_borrowed));
 }
 
 // ============================================================================================
@@ -1257,7 +1257,7 @@ TEST(ContextKernels, CacheConsumption) {
     constexpr std::size_t NBAND = 2;
     constexpr std::size_t EXPANSION_FACTOR = 2;
 
-    abk::CpuCalculationContext scope;
+    adm::CpuCalculationContext scope;
     scope.init(1);
     scope.setup(cubic, 1.0, k_cart);
     ASSERT_EQ(scope.nk(), 2U);
@@ -1297,10 +1297,10 @@ TEST(ContextKernels, CacheConsumption) {
         write_pattern(scope, ik, NBAND);
         std::vector<Complex> wrapper_result(NBAND * ng, Complex(0.0, 0.0));
         {
-            const abk::DenseMatrix psi_borrowed(NBAND, ng, ng, scope.wfc(ik));
-            abk::DenseMatrix result_borrowed(
+            const adm::DenseMatrix psi_borrowed(NBAND, ng, ng, scope.wfc(ik));
+            adm::DenseMatrix result_borrowed(
                 NBAND, ng, ng, std::span<Complex>(wrapper_result.data(), wrapper_result.size()));
-            abk::context_hpsi(scope, ik, psi_borrowed, result_borrowed);
+            adm::context_hpsi(scope, ik, psi_borrowed, result_borrowed);
         }
         std::vector<Complex> direct_result(NBAND * ng, Complex(0.0, 0.0));
         FreeChain chain(scope, ik);
@@ -1320,7 +1320,7 @@ TEST(ContextKernels, CacheConsumption) {
 
     // 取错行：用 k=1 的 kinetic/P 作用于 k=0 的系数 ⇒ 结果必须改变
     std::vector<Complex> wrong_row(NBAND * ng, Complex(0.0, 0.0));
-    abk::hpsi(scope.comm(), scope.partition_wave(), scope.map_wave(0), scope.ngrid_x(),
+    adm::hpsi(scope.comm(), scope.partition_wave(), scope.map_wave(0), scope.ngrid_x(),
               scope.ngrid_y(), scope.ngrid_z(), scope.stick_columns_wave(), scope.wfc(0), NBAND,
               scope.kinetic(1), scope.potential_grid(), scope.kb_p(1), scope.kb_rank(),
               scope.kb_c(), scope.volume(), wrong_row, scope.slab_work(), scope.stick_work_wave(),
@@ -1336,7 +1336,7 @@ TEST(ContextKernels, CacheConsumption) {
         scaled_coupling[is * rank + is] *= 4.0;
     }
     std::vector<Complex> scaled(NBAND * ng, Complex(0.0, 0.0));
-    abk::hpsi(scope.comm(), scope.partition_wave(), scope.map_wave(0), scope.ngrid_x(),
+    adm::hpsi(scope.comm(), scope.partition_wave(), scope.map_wave(0), scope.ngrid_x(),
               scope.ngrid_y(), scope.ngrid_z(), scope.stick_columns_wave(), scope.wfc(0), NBAND,
               scope.kinetic(0), scope.potential_grid(), scope.kb_p(0), scope.kb_rank(),
               scaled_coupling, scope.volume(), scaled, scope.slab_work(), scope.stick_work_wave(),

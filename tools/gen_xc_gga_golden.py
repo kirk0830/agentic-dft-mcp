@@ -4,7 +4,7 @@
 
 1. ``pbe_cubic5.txt`` / ``pbe_cubic5_vacuum.txt`` —— **整条管线**（谱梯度 → σ → libxc GGA
    → 通量 → 谱散度 → v_xc）的 Python 参考。被测是 C++ 侧五个 free function 的组合
-   （``include/abk/scf/gga.h`` + ``potential.h::calc_exc_vxc_gga``）。判据 1e-12（FFTW 与
+   （``include/adm/scf/gga.h`` + ``potential.h::calc_exc_vxc_gga``）。判据 1e-12（FFTW 与
    numpy pocketfft 的舍入差，非逐位）。
 2. ``pbe_elementwise.txt`` —— **libxc GGA 调用契约**本身：给定 (ρ, σ) 逐点返回 exc=εx+εc、
    vrho、vsigma。两侧调同一个 ``libxc.so.9`` 5.2.3，判据 1e-15（应逐位相同）。
@@ -30,7 +30,7 @@ sys.path.insert(0, str(REPO_ROOT / "python"))
 
 import numpy as np  # noqa: E402  (须在 sys.path 修正后导入，与其它 golden 脚本同序)
 
-from abk.scf import calc_exc_vxc_gga_libxc, libxc  # noqa: E402
+from adm.scf import calc_exc_vxc_gga_libxc, libxc  # noqa: E402
 
 DATA_DIR = REPO_ROOT / "tests" / "data" / "xc_gga"
 #: 网格点数（每轴）：5 点 ⇒ 频率 {0,±1,±2}，足以承载三个方向的谐波且小到秒级。
@@ -89,7 +89,7 @@ def _write_pipeline(name, density, g_cart, shape):
 
 def _write_elementwise(density, g_cart, shape):
     """libxc GGA 调用契约：ρ 与合成 σ（覆盖 0 … 大值、含真空点）→ exc/vrho/vsigma 之和。"""
-    from abk.scf.planewave import calc_grid_gradient
+    from adm.scf.planewave import calc_grid_gradient
 
     gradient = calc_grid_gradient(density, g_cart, shape)
     sigma = np.einsum("ia,ia->i", gradient, gradient)

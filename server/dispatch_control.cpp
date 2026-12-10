@@ -7,18 +7,18 @@
 #include <string_view>
 #include <vector>
 
-#include "abk/parallel/communication_domain.h"
-#include "abk/rpc/errors.h"
-#include "abk/rpc/ops.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/rpc/errors.h"
+#include "adm/rpc/ops.h"
 
 #include "server/dispatch_hot.h"
 #include "server/field_io.h"
 
-namespace abk {
+namespace adm {
 namespace {
 
 //: HELLO_ACK 的 `server_version`（§B2 第 4 字段：server 构建版本串）。
-constexpr std::string_view SERVER_VERSION = "abk_compute_server/0.1.0";
+constexpr std::string_view SERVER_VERSION = "adm_compute_server/0.1.0";
 //: FFTW 线程数防御上限（客户端逻辑错误，不是物理约束；context.init 只要求 >= 1）。
 constexpr std::uint64_t MAX_THREADS = 1024;
 //: 能带数防御上限（防病态请求触发巨量分配；物理上远小于此）。
@@ -110,13 +110,13 @@ std::vector<std::uint8_t> bytes_of(const FieldValue& value, std::string_view wha
 //: 语义失败 → 可恢复的 `[status][message]` 回复（context 保持完好）。
 void answer_status(std::uint32_t request_op, std::uint32_t status, std::string_view message,
                    std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
-    reply_op = abk::reply_op(request_op);
+    reply_op = adm::reply_op(request_op);
     reply_payload = encode_reply(request_op, status, {}, std::string(message));
 }
 
 void answer_success(std::uint32_t request_op, std::uint32_t& reply_op,
                     std::vector<std::uint8_t>& reply_payload) {
-    reply_op = abk::reply_op(request_op);
+    reply_op = adm::reply_op(request_op);
     reply_payload = encode_reply(request_op, 0, {}, "");
 }
 
@@ -462,4 +462,4 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
     }
 }
 
-} // namespace abk
+} // namespace adm

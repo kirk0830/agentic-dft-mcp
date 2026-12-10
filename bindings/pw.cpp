@@ -3,15 +3,15 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
-#include "abk/core/buffer.h"
-#include "abk/pw/planewave_parallel_mapping.h"
+#include "adm/core/buffer.h"
+#include "adm/pw/planewave_parallel_mapping.h"
 
 #include "array_bridge.h"
 #include "bindings.h"
 
 namespace py = pybind11;
 
-namespace abk::binding {
+namespace adm::binding {
 
 void expose_pw(py::module_& scope) {
     // T003：每 k 点已枚举平面波索引集（纯索引/映射；不含物理量、不含划分）。
@@ -79,4 +79,4 @@ void expose_pw(py::module_& scope) {
         "同上；本重载接受 complex128 buffer（波函数系数）。");
 }
 
-} // namespace abk::binding
+} // namespace adm::binding

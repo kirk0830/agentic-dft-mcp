@@ -10,8 +10,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from abk.io import read_upf
-from abk.scf import (
+from adm.io import read_upf
+from adm.scf import (
     BOHR_PER_ANGSTROM,
     calc_rho_from_atomic,
     calc_structure_factor,
@@ -19,7 +19,7 @@ from abk.scf import (
     enumerate_kpoints,
     fft_g_to_grid,
 )
-from abk.session import (
+from adm.session import (
     Session,
     init_gplusk_ekin_kb,
     fill_forces_staging,

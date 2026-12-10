@@ -1,4 +1,4 @@
-#include "abk/scf/linear_algebra.h"
+#include "adm/scf/linear_algebra.h"
 
 #include <algorithm>
 #include <cassert>
@@ -26,7 +26,7 @@ void zhegv(const int*, const char*, const char*, const int*, std::complex<double
            int*) asm("zhegv_");
 }
 
-namespace abk {
+namespace adm {
 namespace {
 
 static_assert(sizeof(std::complex<double>) == 2 * sizeof(double),
@@ -141,4 +141,4 @@ DiagonalizeStatus diagonalize(std::span<const std::complex<double>> hamiltonian,
     return DiagonalizeStatus::OK;
 }
 
-} // namespace abk
+} // namespace adm

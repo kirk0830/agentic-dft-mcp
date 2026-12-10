@@ -1,7 +1,7 @@
 """生成 C++ 共线自旋极化 LDA 内核 ``calc_exc_vxc_spin`` 的 **Python 对照基准**（任务卡 BL-spin-01）。
 
-被测实现：``include/abk/scf/potential.h`` 的 ``calc_exc_vxc_spin``（C++ 直调 libxc 5.2.3，
-``nspin = 2``、rho/vrho 按格点交错）。对照基线：``python/abk/scf/potential.py`` 的
+被测实现：``include/adm/scf/potential.h`` 的 ``calc_exc_vxc_spin``（C++ 直调 libxc 5.2.3，
+``nspin = 2``、rho/vrho 按格点交错）。对照基线：``python/adm/scf/potential.py`` 的
 ``calc_exc_vxc_lda_spin``（ctypes 包**同一个** ``libxc.so.9`` 5.2.3，ADR-0031）。二者同源，
 故这是「Python libxc nspin=2 == C++ libxc nspin=2」的逐位/紧容差硬门。
 
@@ -40,7 +40,7 @@ sys.path.insert(0, str(REPO_ROOT / "python"))
 
 import numpy as np  # noqa: E402  (须在 sys.path 修正后再导入，与其它 golden 脚本同序)
 
-from abk.scf.potential import calc_exc_vxc_lda_libxc, calc_exc_vxc_lda_spin  # noqa: E402
+from adm.scf.potential import calc_exc_vxc_lda_libxc, calc_exc_vxc_lda_spin  # noqa: E402
 
 SOURCE_DIR = REPO_ROOT / "tests" / "data" / "xc"
 OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "xc_spin"

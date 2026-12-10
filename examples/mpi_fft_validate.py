@@ -1,7 +1,7 @@
 """并行 FFT 正确性验证脚本（任务卡 wave-2/22）：``mpiexec -n P python examples/mpi_fft_validate.py``。
 
-被测：``python/abk/scf/planewave_mpi.py``（mpi4py 的 z-slab ↔ z-pencil 分解 + Alltoallv 转置 +
-单带 3-pass 并行 FFT）。验证方式：**与串行 numpy 参考实现**（``abk.scf.planewave``）逐项对照，
+被测：``python/adm/scf/planewave_mpi.py``（mpi4py 的 z-slab ↔ z-pencil 分解 + Alltoallv 转置 +
+单带 3-pass 并行 FFT）。验证方式：**与串行 numpy 参考实现**（``adm.scf.planewave``）逐项对照，
 局部数据用 Allgatherv 拼回完整网格（z-slab 是 z 连续切，按 rank 序拼接即完整网格）。
 
 正确性硬门（任务卡）：
@@ -34,9 +34,9 @@ from mpi4py import MPI
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf import BOHR_PER_ANGSTROM  # noqa: E402  (须在 sys.path 修正后导入)
-from abk.scf import planewave as pw  # noqa: E402
-from abk.scf import planewave_mpi as pwm  # noqa: E402
+from adm.scf import BOHR_PER_ANGSTROM  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import planewave as pw  # noqa: E402
+from adm.scf import planewave_mpi as pwm  # noqa: E402
 
 #: Si 金刚石 fcc 原胞晶格常数（Å），与 tests/python 的基准体系一致。
 SI_LATTICE_ANGSTROM = 5.43
@@ -264,7 +264,7 @@ def main():
     recorder = Recorder(comm)
     if comm.Get_rank() == 0:
         print(
-            f"abk 并行 FFT 验证：mpiexec -n {comm.Get_size()}"
+            f"adm 并行 FFT 验证：mpiexec -n {comm.Get_size()}"
             f"（mpi4py {MPI.Get_library_version().splitlines()[0]}，numpy {np.__version__}）",
             flush=True,
         )

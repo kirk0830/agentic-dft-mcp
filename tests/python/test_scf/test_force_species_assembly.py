@@ -1,7 +1,7 @@
 """力契约扩展 + 局域/NLCC 逐物种 scatter（backlog/MS-08a，ADR-0033 决策3/6/9，A10/A12）。
 
-被测 = 组装层 :func:`abk.scf.forces.calc_forces`（19 个位置参数 + keyword-only
-``species_index``）与驱动装配 :func:`abk.scf.run_scf._forces._calc_hellmann_feynman_forces`
+被测 = 组装层 :func:`adm.scf.forces.calc_forces`（19 个位置参数 + keyword-only
+``species_index``）与驱动装配 :func:`adm.scf.run_scf._forces._calc_hellmann_feynman_forces`
 （逐物种 ``S ≡ 1`` 形状因子）。**四项数值 kernel 一字不改**：
 
 - 局域 / NLCC 形状因子逐物种（``calc_vloc(ones, mesh_κ, local_κ, Z_κ)`` /
@@ -31,8 +31,8 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
-from abk.scf import (  # noqa: E402
+from adm.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import (  # noqa: E402
     calc_exc_vxc_lda_pz,
     calc_force_ewald,
     calc_force_local,
@@ -48,12 +48,12 @@ from abk.scf import (  # noqa: E402
     fft_grid_to_g,
     prepare_input,
 )
-from abk.scf.forces import (  # noqa: E402  (私有 scatter helper)
+from adm.scf.forces import (  # noqa: E402  (私有 scatter helper)
     _local_force_scatter,
     _nlcc_force_scatter,
     _requires_vxc,
 )
-from abk.scf.run_scf._setup import _setup_k_bases, _setup_kpoints  # noqa: E402
+from adm.scf.run_scf._setup import _setup_k_bases, _setup_kpoints  # noqa: E402
 
 from .conftest import H_PP_PATH, PP_PATH, h_input, si_input  # noqa: E402
 

@@ -7,15 +7,15 @@
 #include <string>
 #include <vector>
 
-#include "abk/core/buffer.h"
-#include "abk/core/buffer_view.h"
+#include "adm/core/buffer.h"
+#include "adm/core/buffer_view.h"
 
 #include "array_bridge.h"
 #include "bindings.h"
 
 namespace py = pybind11;
 
-namespace abk::binding {
+namespace adm::binding {
 namespace {
 
 // T006 Buffer 的 Python 形态：只暴露存储语义（size / scalar_name / 零拷贝 numpy）。
@@ -38,7 +38,7 @@ void expose_buffer(py::module_& scope, const char* class_name, const char* descr
             "numpy", [](py::object self) { return numpy_from_buffer(self.cast<Storage&>(), self); },
             "一维零拷贝 numpy 视图；数组以本 Buffer 对象为 base，存储生命周期与数组绑定。")
         .def("__repr__", [class_name](const Storage& buf) {
-            return std::string("<abk.core.") + class_name + " size=" + std::to_string(buf.size()) +
+            return std::string("<adm.core.") + class_name + " size=" + std::to_string(buf.size()) +
                    ">";
         });
 }
@@ -98,7 +98,7 @@ void expose_view_bridge(py::module_& scope) {
             if (py::isinstance<Buffer<std::complex<double>>>(buffer)) {
                 return view_array<std::complex<double>>(buffer, shape, stride, read_only);
             }
-            throw py::type_error("make_view 的第一个参数必须是 abk.core.BufferFloat64/Complex128");
+            throw py::type_error("make_view 的第一个参数必须是 adm.core.BufferFloat64/Complex128");
         },
         py::arg("buffer"), py::arg("shape"), py::arg("strides") = py::none(),
         py::arg("read_only") = false,
@@ -118,4 +118,4 @@ void expose_core(py::module_& scope) {
     expose_view_bridge(scope);
 }
 
-} // namespace abk::binding
+} // namespace adm::binding

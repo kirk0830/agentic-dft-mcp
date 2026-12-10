@@ -10,7 +10,7 @@ import math
 import numpy as np
 import pytest
 
-from abk.scf import (
+from adm.scf import (
     EigensolverStrategy,
     calc_exc_vxc_lda_pz,
     calc_kb_operator,
@@ -203,7 +203,7 @@ def test_calc_vloc_erf_parameter_is_not_ewald_alpha(si_planewaves, si_pseudopote
 
     测试内独立重写一遍公式（自建 ``sinc`` 代替被测模块的 ``j₀``），用 μ = 0.5 对比实现里的
     μ = 1：两者只在"减一点再加一点"的精度上不同。这条同时记录该 μ 与 Ewald 的分裂参数 α
-    **数学上无关**（后者见 :mod:`abk.scf.ewald`）。
+    **数学上无关**（后者见 :mod:`adm.scf.ewald`）。
     """
     mesh = si_pseudopotential["mesh"]
     z_valence = float(si_pseudopotential["header"]["z_valence"])
@@ -254,7 +254,7 @@ def test_vloc_g0_in_hamiltonian_shifts_eigenvalues_only(si_pseudopotential, monk
     ``tests/python/test_run_scf_matrixfree.py`` 的 matches_dense golden 钉。
     """
     # ADR-0028 包化后 ``calc_vloc`` 在驱动子模块里解析（"用在哪打在哪"），故替换点打 ``_driver``。
-    driver = importlib.import_module("abk.scf.run_scf._driver")
+    driver = importlib.import_module("adm.scf.run_scf._driver")
     kept = run_scf(si_input(), max_iter=4, eigensolver=EigensolverStrategy.DENSE)
 
     pws = kept["pws"]

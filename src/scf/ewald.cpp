@@ -1,4 +1,4 @@
-#include "abk/scf/ewald.h"
+#include "adm/scf/ewald.h"
 
 #include <algorithm>
 #include <array>
@@ -8,10 +8,10 @@
 #include <numbers>
 #include <span>
 
-#include "abk/parallel/comm_ops.h"
-#include "abk/scf/structure_factor.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/scf/structure_factor.h"
 
-namespace abk {
+namespace adm {
 namespace {
 
 //: 库仑因子 4π（e² = 1、Hartree；与 scf/stress.cpp 同一约定）。
@@ -625,4 +625,4 @@ EwaldStatus calc_force_ewald(const CommunicationDomain& cd, std::span<const doub
     return EwaldStatus::OK;
 }
 
-} // namespace abk
+} // namespace adm

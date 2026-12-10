@@ -14,11 +14,11 @@
 #include <string>
 #include <vector>
 
-#include "abk/parallel/comm_ops.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/scf/ewald.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/scf/ewald.h"
 
-// C++ Ewald 离子-离子能（wave-3/16a-1）：镜像 Python `abk.scf.ewald.calc_ewald_energy`。
+// C++ Ewald 离子-离子能（wave-3/16a-1）：镜像 Python `adm.scf.ewald.calc_ewald_energy`。
 // 硬门：
 //  1. 总能对 golden `ewald_energy`（已对 Python 交叉校验 1e-11），自动 α（cubic/triclinic）
 //     与显式 α（compact/neutral）双路径；
@@ -246,7 +246,7 @@ bool load_golden(const std::string& path, EwaldGolden& golden) {
 }
 
 std::string golden_path(const std::string& name) {
-    return std::string(ABK_TEST_DATA_DIR) + "/stress_ewald/" + name + ".txt";
+    return std::string(ADM_TEST_DATA_DIR) + "/stress_ewald/" + name + ".txt";
 }
 
 // --- 用例定义：与 tools/gen_stress_ewald_golden.py 的 CASES 逐字节一致 ------------------------
@@ -339,9 +339,9 @@ EwaldBuffer make_buffer(const EwaldCase& ewald_case, double alpha, double fill,
                         std::size_t g_slack = 0, std::size_t pair_slack = 0) {
     EwaldBuffer buffer;
     const std::size_t g_capacity =
-        abk::ewald_g_capacity(ewald_case.cell, ewald_case.cutoff) + g_slack;
+        adm::ewald_g_capacity(ewald_case.cell, ewald_case.cutoff) + g_slack;
     const std::size_t pair_capacity =
-        abk::ewald_pair_capacity(ewald_case.cell, alpha, ewald_case.charges.size()) + pair_slack;
+        adm::ewald_pair_capacity(ewald_case.cell, alpha, ewald_case.charges.size()) + pair_slack;
     buffer.g_cart.assign(g_capacity * 3, fill);
     buffer.g_squared.assign(g_capacity, fill);
     buffer.charge_structure_factor.assign(g_capacity, Complex(fill, fill));
@@ -351,11 +351,11 @@ EwaldBuffer make_buffer(const EwaldCase& ewald_case, double alpha, double fill,
     return buffer;
 }
 
-abk::EwaldStatus call_energy(const abk::CommunicationDomain& cd, const EwaldCase& ewald_case,
+adm::EwaldStatus call_energy(const adm::CommunicationDomain& cd, const EwaldCase& ewald_case,
                              const std::vector<double>& positions, double alpha,
                              EwaldBuffer& buffer, double& energy) {
     energy = std::numeric_limits<double>::quiet_NaN();
-    return abk::calc_ewald_energy(cd, ewald_case.cell, positions, ewald_case.charges,
+    return adm::calc_ewald_energy(cd, ewald_case.cell, positions, ewald_case.charges,
                                   ewald_case.cutoff, alpha, buffer.g_cart, buffer.g_squared,
                                   buffer.charge_structure_factor, buffer.pair_vectors,
                                   buffer.pair_distances, buffer.pair_charge_products, energy);
@@ -385,7 +385,7 @@ double charge_squares_of(const EwaldCase& ewald_case) {
 }
 
 //: 从**内核自枚举**的本地块独立重建四个分项（各 rank 本地部分和 + allreduce）。
-EnergyTerms compute_terms(const abk::CommunicationDomain& cd, const EwaldBuffer& buffer,
+EnergyTerms compute_terms(const adm::CommunicationDomain& cd, const EwaldBuffer& buffer,
                           std::size_t g_count, std::size_t pair_count, double alpha,
                           const EwaldCase& ewald_case) {
     const double volume = std::abs(ewald_case.cell[0] * (ewald_case.cell[4] * ewald_case.cell[8] -
@@ -404,7 +404,7 @@ EnergyTerms compute_terms(const abk::CommunicationDomain& cd, const EwaldBuffer&
                             std::exp(-0.25 * squared / alpha) / squared;
     }
     double global_reciprocal = 0.0;
-    abk::allreduce(cd, &local_reciprocal, &global_reciprocal, 1);
+    adm::allreduce(cd, &local_reciprocal, &global_reciprocal, 1);
     EnergyTerms terms;
     terms.reciprocal = 2.0 * std::numbers::pi / volume * global_reciprocal;
 
@@ -416,7 +416,7 @@ EnergyTerms compute_terms(const abk::CommunicationDomain& cd, const EwaldBuffer&
             buffer.pair_charge_products[pair_index] * std::erfc(root_alpha * distance) / distance;
     }
     double global_real = 0.0;
-    abk::allreduce(cd, &local_real, &global_real, 1);
+    adm::allreduce(cd, &local_real, &global_real, 1);
     terms.real = 0.5 * global_real;
 
     const double charge_total = charge_total_of(ewald_case);
@@ -436,7 +436,7 @@ double determinant_of(const std::array<double, 9>& cell) {
 class EwaldEnergyGoldenTest : public ::testing::TestWithParam<const char*> {};
 
 TEST_P(EwaldEnergyGoldenTest, MatchesGoldenEnergyTermsAndEnumeration) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     EwaldGolden golden;
     const std::string name = GetParam();
     ASSERT_TRUE(load_golden(golden_path(name), golden)) << "基准文件缺失或格式错：" << name;
@@ -452,14 +452,14 @@ TEST_P(EwaldEnergyGoldenTest, MatchesGoldenEnergyTermsAndEnumeration) {
     // 自动 α 路径钉死：生产用例（cubic/triclinic）必须选出 golden 的 α。
     if (ewald_case.alpha <= 0.0) {
         double selected = 0.0;
-        ASSERT_EQ(abk::select_ewald_alpha(charge_total, g_max, selected), abk::EwaldStatus::OK);
+        ASSERT_EQ(adm::select_ewald_alpha(charge_total, g_max, selected), adm::EwaldStatus::OK);
         EXPECT_NEAR(selected, golden.alpha, 1e-12) << name << "：自动 α 与 golden 不符";
     }
 
     EwaldBuffer buffer = make_buffer(ewald_case, golden.alpha, 0.0);
     double energy = 0.0;
     ASSERT_EQ(call_energy(cd, ewald_case, positions, ewald_case.alpha, buffer, energy),
-              abk::EwaldStatus::OK)
+              adm::EwaldStatus::OK)
         << name;
     EXPECT_TRUE(std::isfinite(energy)) << name;
     EXPECT_NEAR(energy, golden.ewald_energy, GOLDEN_ENERGY_TOL)
@@ -471,7 +471,7 @@ TEST_P(EwaldEnergyGoldenTest, MatchesGoldenEnergyTermsAndEnumeration) {
         double explicit_energy = 0.0;
         ASSERT_EQ(
             call_energy(cd, ewald_case, positions, golden.alpha, explicit_buffer, explicit_energy),
-            abk::EwaldStatus::OK);
+            adm::EwaldStatus::OK);
         EXPECT_NEAR(explicit_energy, energy, GOLDEN_ENERGY_TOL)
             << name << "：显式 α 与自动 α 路径不一致";
     }
@@ -480,14 +480,14 @@ TEST_P(EwaldEnergyGoldenTest, MatchesGoldenEnergyTermsAndEnumeration) {
     const BlockSlice g_slice = block_slice(golden.ng, cd.rank(), cd.size());
     const BlockSlice pair_slice = block_slice(golden.npairs, cd.rank(), cd.size());
     std::size_t g_count = 0;
-    ASSERT_EQ(abk::enumerate_ewald_g(cd, ewald_case.cell, positions, ewald_case.charges,
+    ASSERT_EQ(adm::enumerate_ewald_g(cd, ewald_case.cell, positions, ewald_case.charges,
                                      ewald_case.cutoff, buffer.g_cart, buffer.g_squared,
                                      buffer.charge_structure_factor, g_count),
-              abk::EwaldStatus::OK);
+              adm::EwaldStatus::OK);
     EXPECT_EQ(g_count, g_slice.size()) << name << "：本地 G 块大小与 golden 切分不符";
     double global_g_count = static_cast<double>(g_count);
     double reduced_g_count = 0.0;
-    abk::allreduce(cd, &global_g_count, &reduced_g_count, 1);
+    adm::allreduce(cd, &global_g_count, &reduced_g_count, 1);
     EXPECT_EQ(static_cast<std::size_t>(std::llround(reduced_g_count)), golden.ng) << name;
 
     for (std::size_t local = 0; local < g_count; ++local) {
@@ -516,14 +516,14 @@ TEST_P(EwaldEnergyGoldenTest, MatchesGoldenEnergyTermsAndEnumeration) {
     }
 
     std::size_t pair_count = 0;
-    ASSERT_EQ(abk::enumerate_ewald_pairs(cd, ewald_case.cell, positions, ewald_case.charges,
+    ASSERT_EQ(adm::enumerate_ewald_pairs(cd, ewald_case.cell, positions, ewald_case.charges,
                                          golden.alpha, buffer.pair_vectors, buffer.pair_distances,
                                          buffer.pair_charge_products, pair_count),
-              abk::EwaldStatus::OK);
+              adm::EwaldStatus::OK);
     EXPECT_EQ(pair_count, pair_slice.size()) << name << "：本地 pair 块大小与 golden 切分不符";
     double global_pair_count = static_cast<double>(pair_count);
     double reduced_pair_count = 0.0;
-    abk::allreduce(cd, &global_pair_count, &reduced_pair_count, 1);
+    adm::allreduce(cd, &global_pair_count, &reduced_pair_count, 1);
     EXPECT_EQ(static_cast<std::size_t>(std::llround(reduced_pair_count)), golden.npairs) << name;
 
     for (std::size_t local = 0; local < pair_count; ++local) {
@@ -569,8 +569,8 @@ TEST(EwaldAlphaTest, ProductionRuleGateAndFailure) {
     for (const EwaldGolden* golden : {&cubic, &triclinic}) {
         double alpha = 0.0;
         ASSERT_EQ(
-            abk::select_ewald_alpha(golden->total_charge, std::sqrt(2.0 * golden->cutoff), alpha),
-            abk::EwaldStatus::OK);
+            adm::select_ewald_alpha(golden->total_charge, std::sqrt(2.0 * golden->cutoff), alpha),
+            adm::EwaldStatus::OK);
         EXPECT_NEAR(alpha, golden->alpha, 1e-12) << golden->name << "：生产 α 规则";
         const auto truncation_error = [](double charge_total, double g_max, double value) {
             const double tail = std::erfc(g_max / (2.0 * std::sqrt(value)));
@@ -586,36 +586,36 @@ TEST(EwaldAlphaTest, ProductionRuleGateAndFailure) {
 
     // G_max 太小 / 电荷太多：α 降到下界仍不满足 ⇒ 显式失败状态码（不静默返回坏数）。
     double alpha = 0.0;
-    EXPECT_EQ(abk::select_ewald_alpha(1.0, 1e-6, alpha), abk::EwaldStatus::ALPHA_NOT_FOUND);
-    EXPECT_EQ(abk::select_ewald_alpha(1e6, 0.5, alpha), abk::EwaldStatus::ALPHA_NOT_FOUND);
-    EXPECT_EQ(abk::select_ewald_alpha(1.0, 0.0, alpha), abk::EwaldStatus::BAD_VALUE);
-    EXPECT_EQ(abk::select_ewald_alpha(std::numeric_limits<double>::quiet_NaN(), 1.0, alpha),
-              abk::EwaldStatus::BAD_VALUE);
+    EXPECT_EQ(adm::select_ewald_alpha(1.0, 1e-6, alpha), adm::EwaldStatus::ALPHA_NOT_FOUND);
+    EXPECT_EQ(adm::select_ewald_alpha(1e6, 0.5, alpha), adm::EwaldStatus::ALPHA_NOT_FOUND);
+    EXPECT_EQ(adm::select_ewald_alpha(1.0, 0.0, alpha), adm::EwaldStatus::BAD_VALUE);
+    EXPECT_EQ(adm::select_ewald_alpha(std::numeric_limits<double>::quiet_NaN(), 1.0, alpha),
+              adm::EwaldStatus::BAD_VALUE);
 }
 
 TEST(EwaldAlphaTest, EnergyIsAlphaIndependentWithinSupport) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const EwaldCase ewald_case = find_case("cubic_symmetric");
     const std::vector<double> positions = positions_from_fractional(ewald_case);
     double selected = 0.0;
-    ASSERT_EQ(abk::select_ewald_alpha(charge_total_of(ewald_case),
+    ASSERT_EQ(adm::select_ewald_alpha(charge_total_of(ewald_case),
                                       std::sqrt(2.0 * ewald_case.cutoff), selected),
-              abk::EwaldStatus::OK);
+              adm::EwaldStatus::OK);
     EwaldBuffer auto_buffer = make_buffer(ewald_case, selected, 0.0);
     double auto_energy = 0.0;
     ASSERT_EQ(call_energy(cd, ewald_case, positions, 0.0, auto_buffer, auto_energy),
-              abk::EwaldStatus::OK);
+              adm::EwaldStatus::OK);
     EwaldBuffer explicit_buffer = make_buffer(ewald_case, 0.25, 0.0);
     double explicit_energy = 0.0;
     ASSERT_EQ(call_energy(cd, ewald_case, positions, 0.25, explicit_buffer, explicit_energy),
-              abk::EwaldStatus::OK);
+              adm::EwaldStatus::OK);
     EXPECT_NEAR(auto_energy, explicit_energy, 1e-6)
         << "G_max 支撑得住时能量应与 α 无关（截断误差 ~2e-7）";
 }
 
 // --- 硬门 5：抗变异（用自枚举数据构造错项，量级必须显著）---------------------------------------
 TEST(EwaldMutationTest, WrongTermsDeviateFromGolden) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     for (const char* name :
          {"cubic_symmetric", "triclinic_general", "compact_triclinic", "neutral_two_sites"}) {
         EwaldGolden golden;
@@ -625,18 +625,18 @@ TEST(EwaldMutationTest, WrongTermsDeviateFromGolden) {
         EwaldBuffer buffer = make_buffer(ewald_case, golden.alpha, 0.0);
         double energy = 0.0;
         ASSERT_EQ(call_energy(cd, ewald_case, positions, golden.alpha, buffer, energy),
-                  abk::EwaldStatus::OK);
+                  adm::EwaldStatus::OK);
         std::size_t g_count = 0;
-        ASSERT_EQ(abk::enumerate_ewald_g(cd, ewald_case.cell, positions, ewald_case.charges,
+        ASSERT_EQ(adm::enumerate_ewald_g(cd, ewald_case.cell, positions, ewald_case.charges,
                                          ewald_case.cutoff, buffer.g_cart, buffer.g_squared,
                                          buffer.charge_structure_factor, g_count),
-                  abk::EwaldStatus::OK);
+                  adm::EwaldStatus::OK);
         std::size_t pair_count = 0;
-        ASSERT_EQ(abk::enumerate_ewald_pairs(cd, ewald_case.cell, positions, ewald_case.charges,
+        ASSERT_EQ(adm::enumerate_ewald_pairs(cd, ewald_case.cell, positions, ewald_case.charges,
                                              golden.alpha, buffer.pair_vectors,
                                              buffer.pair_distances, buffer.pair_charge_products,
                                              pair_count),
-                  abk::EwaldStatus::OK);
+                  adm::EwaldStatus::OK);
         const EnergyTerms terms =
             compute_terms(cd, buffer, g_count, pair_count, golden.alpha, ewald_case);
         const double charge_total = charge_total_of(ewald_case);
@@ -668,7 +668,7 @@ TEST(EwaldMutationTest, WrongTermsDeviateFromGolden) {
                                     std::exp(-0.25 * squared / golden.alpha) / squared;
         }
         double global_with_zero = 0.0;
-        abk::allreduce(cd, &reciprocal_with_zero, &global_with_zero, 1);
+        adm::allreduce(cd, &reciprocal_with_zero, &global_with_zero, 1);
         const double energy_with_zero =
             0.5 * (COULOMB_FACTOR / volume * global_with_zero + 2.0 * terms.real +
                    2.0 * terms.background + 2.0 * terms.self);
@@ -712,7 +712,7 @@ TEST(EwaldMutationTest, WrongTermsDeviateFromGolden) {
 
 // --- 硬门 6：全局耦合（decision 9）-----------------------------------------------------------
 TEST(EwaldCouplingTest, PerSpeciesLoopIsDetectablyWrong) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     for (const char* name :
          {"cubic_symmetric", "triclinic_general", "compact_triclinic", "neutral_two_sites"}) {
         EwaldGolden golden;
@@ -722,7 +722,7 @@ TEST(EwaldCouplingTest, PerSpeciesLoopIsDetectablyWrong) {
         EwaldBuffer buffer = make_buffer(ewald_case, golden.alpha, 0.0);
         double energy = 0.0;
         ASSERT_EQ(call_energy(cd, ewald_case, positions, golden.alpha, buffer, energy),
-                  abk::EwaldStatus::OK);
+                  adm::EwaldStatus::OK);
         EXPECT_NEAR(energy, golden.ewald_energy, GOLDEN_ENERGY_TOL)
             << name << "：逐原子 charges 直接进全局 Ewald（无 species 维）";
 
@@ -736,7 +736,7 @@ TEST(EwaldCouplingTest, PerSpeciesLoopIsDetectablyWrong) {
             double single_energy = 0.0;
             ASSERT_EQ(
                 call_energy(cd, single, positions, golden.alpha, single_buffer, single_energy),
-                abk::EwaldStatus::OK);
+                adm::EwaldStatus::OK);
             species_sum += single_energy;
         }
         if (ewald_case.charges.size() == 1) {
@@ -750,7 +750,7 @@ TEST(EwaldCouplingTest, PerSpeciesLoopIsDetectablyWrong) {
 }
 
 TEST(EwaldCouplingTest, NeutralSystemHasExactZeroBackground) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     EwaldGolden golden;
     ASSERT_TRUE(load_golden(golden_path("neutral_two_sites"), golden));
     const EwaldCase ewald_case = find_case("neutral_two_sites");
@@ -764,130 +764,130 @@ TEST(EwaldCouplingTest, NeutralSystemHasExactZeroBackground) {
 
 // --- 硬门 7：守卫 / 状态码 -------------------------------------------------------------------
 TEST(EwaldGuardTest, RejectsBadShapesValuesAndAlphaFailure) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const EwaldCase cubic = find_case("cubic_symmetric");
     const std::vector<double> positions = positions_from_fractional(cubic);
     const std::array<double, 9> singular{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
 
     EwaldBuffer buffer = make_buffer(cubic, 0.3, 0.0);
     double energy = 0.0;
-    EXPECT_EQ(abk::calc_ewald_energy(cd, std::span<const double>(cubic.cell.data(), 8), positions,
+    EXPECT_EQ(adm::calc_ewald_energy(cd, std::span<const double>(cubic.cell.data(), 8), positions,
                                      cubic.charges, cubic.cutoff, 0.3, buffer.g_cart,
                                      buffer.g_squared, buffer.charge_structure_factor,
                                      buffer.pair_vectors, buffer.pair_distances,
                                      buffer.pair_charge_products, energy),
-              abk::EwaldStatus::BAD_SHAPE);
-    EXPECT_EQ(abk::calc_ewald_energy(
+              adm::EwaldStatus::BAD_SHAPE);
+    EXPECT_EQ(adm::calc_ewald_energy(
                   cd, cubic.cell, positions, cubic.charges, cubic.cutoff, 0.3,
                   std::span<double>(buffer.g_cart.data(), buffer.g_cart.size() - 1),
                   buffer.g_squared, buffer.charge_structure_factor, buffer.pair_vectors,
                   buffer.pair_distances, buffer.pair_charge_products, energy),
-              abk::EwaldStatus::BAD_SHAPE);
-    EXPECT_EQ(abk::calc_ewald_energy(cd, cubic.cell, positions, cubic.charges, cubic.cutoff, 0.3,
+              adm::EwaldStatus::BAD_SHAPE);
+    EXPECT_EQ(adm::calc_ewald_energy(cd, cubic.cell, positions, cubic.charges, cubic.cutoff, 0.3,
                                      buffer.g_cart, buffer.g_squared,
                                      buffer.charge_structure_factor, buffer.pair_vectors,
                                      std::span<double>{}, buffer.pair_charge_products, energy),
-              abk::EwaldStatus::BAD_SHAPE);
-    EXPECT_EQ(abk::calc_ewald_energy(cd, cubic.cell, positions, cubic.charges, cubic.cutoff, 0.3,
+              adm::EwaldStatus::BAD_SHAPE);
+    EXPECT_EQ(adm::calc_ewald_energy(cd, cubic.cell, positions, cubic.charges, cubic.cutoff, 0.3,
                                      buffer.g_cart, buffer.g_squared,
                                      buffer.charge_structure_factor, buffer.pair_vectors,
                                      buffer.pair_distances, std::span<double>{}, energy),
-              abk::EwaldStatus::BAD_SHAPE);
+              adm::EwaldStatus::BAD_SHAPE);
     // 容量不足：只给 3 个 double 的 g_cart（capacity = 1）。
     std::vector<double> narrow_g_cart(3, 0.0);
     std::vector<double> narrow_g_squared(1, 0.0);
     std::vector<Complex> narrow_structure(1, Complex(0.0, 0.0));
-    EXPECT_EQ(abk::calc_ewald_energy(cd, cubic.cell, positions, cubic.charges, cubic.cutoff, 0.3,
+    EXPECT_EQ(adm::calc_ewald_energy(cd, cubic.cell, positions, cubic.charges, cubic.cutoff, 0.3,
                                      narrow_g_cart, narrow_g_squared, narrow_structure,
                                      buffer.pair_vectors, buffer.pair_distances,
                                      buffer.pair_charge_products, energy),
-              abk::EwaldStatus::BAD_SHAPE);
+              adm::EwaldStatus::BAD_SHAPE);
     EXPECT_EQ(
-        abk::calc_ewald_energy(cd, cubic.cell, positions, cubic.charges, cubic.cutoff, 0.3,
+        adm::calc_ewald_energy(cd, cubic.cell, positions, cubic.charges, cubic.cutoff, 0.3,
                                buffer.g_cart, buffer.g_squared, buffer.charge_structure_factor,
                                std::span<double>(buffer.pair_vectors.data(), 2),
                                std::span<double>(buffer.pair_distances.data(), 0),
                                std::span<double>(buffer.pair_charge_products.data(), 0), energy),
-        abk::EwaldStatus::BAD_SHAPE);
+        adm::EwaldStatus::BAD_SHAPE);
 
     // 数值非法。
-    EXPECT_EQ(abk::calc_ewald_energy(cd, singular, positions, cubic.charges, cubic.cutoff, 0.3,
+    EXPECT_EQ(adm::calc_ewald_energy(cd, singular, positions, cubic.charges, cubic.cutoff, 0.3,
                                      buffer.g_cart, buffer.g_squared,
                                      buffer.charge_structure_factor, buffer.pair_vectors,
                                      buffer.pair_distances, buffer.pair_charge_products, energy),
-              abk::EwaldStatus::BAD_VALUE);
-    EXPECT_EQ(abk::calc_ewald_energy(cd, cubic.cell, positions, cubic.charges, 0.0, 0.3,
+              adm::EwaldStatus::BAD_VALUE);
+    EXPECT_EQ(adm::calc_ewald_energy(cd, cubic.cell, positions, cubic.charges, 0.0, 0.3,
                                      buffer.g_cart, buffer.g_squared,
                                      buffer.charge_structure_factor, buffer.pair_vectors,
                                      buffer.pair_distances, buffer.pair_charge_products, energy),
-              abk::EwaldStatus::BAD_VALUE);
-    EXPECT_EQ(abk::calc_ewald_energy(cd, cubic.cell, positions, cubic.charges,
+              adm::EwaldStatus::BAD_VALUE);
+    EXPECT_EQ(adm::calc_ewald_energy(cd, cubic.cell, positions, cubic.charges,
                                      std::numeric_limits<double>::quiet_NaN(), 0.3, buffer.g_cart,
                                      buffer.g_squared, buffer.charge_structure_factor,
                                      buffer.pair_vectors, buffer.pair_distances,
                                      buffer.pair_charge_products, energy),
-              abk::EwaldStatus::BAD_VALUE);
-    EXPECT_EQ(abk::calc_ewald_energy(cd, cubic.cell, positions, cubic.charges, cubic.cutoff,
+              adm::EwaldStatus::BAD_VALUE);
+    EXPECT_EQ(adm::calc_ewald_energy(cd, cubic.cell, positions, cubic.charges, cubic.cutoff,
                                      std::numeric_limits<double>::infinity(), buffer.g_cart,
                                      buffer.g_squared, buffer.charge_structure_factor,
                                      buffer.pair_vectors, buffer.pair_distances,
                                      buffer.pair_charge_products, energy),
-              abk::EwaldStatus::BAD_VALUE);
+              adm::EwaldStatus::BAD_VALUE);
     std::vector<double> invalid_charges = cubic.charges;
     invalid_charges[0] = std::numeric_limits<double>::quiet_NaN();
-    EXPECT_EQ(abk::calc_ewald_energy(cd, cubic.cell, positions, invalid_charges, cubic.cutoff, 0.3,
+    EXPECT_EQ(adm::calc_ewald_energy(cd, cubic.cell, positions, invalid_charges, cubic.cutoff, 0.3,
                                      buffer.g_cart, buffer.g_squared,
                                      buffer.charge_structure_factor, buffer.pair_vectors,
                                      buffer.pair_distances, buffer.pair_charge_products, energy),
-              abk::EwaldStatus::BAD_VALUE);
+              adm::EwaldStatus::BAD_VALUE);
 
     // 自动 α 失败（G_max 太小）⇒ 显式状态码，不静默返回坏数。
-    EXPECT_EQ(abk::calc_ewald_energy(cd, cubic.cell, positions, cubic.charges, 1e-12, 0.0,
+    EXPECT_EQ(adm::calc_ewald_energy(cd, cubic.cell, positions, cubic.charges, 1e-12, 0.0,
                                      buffer.g_cart, buffer.g_squared,
                                      buffer.charge_structure_factor, buffer.pair_vectors,
                                      buffer.pair_distances, buffer.pair_charge_products, energy),
-              abk::EwaldStatus::ALPHA_NOT_FOUND);
+              adm::EwaldStatus::ALPHA_NOT_FOUND);
 
     // 容量 helper 对非法输入返回 0。
-    EXPECT_EQ(abk::ewald_g_capacity(singular, 8.0), 0U);
-    EXPECT_EQ(abk::ewald_g_capacity(cubic.cell, -1.0), 0U);
-    EXPECT_EQ(abk::ewald_pair_capacity(singular, 0.3, 1), 0U);
-    EXPECT_EQ(abk::ewald_pair_capacity(cubic.cell, -0.3, 1), 0U);
-    EXPECT_EQ(abk::ewald_pair_capacity(cubic.cell, 0.3, 0), 0U);
+    EXPECT_EQ(adm::ewald_g_capacity(singular, 8.0), 0U);
+    EXPECT_EQ(adm::ewald_g_capacity(cubic.cell, -1.0), 0U);
+    EXPECT_EQ(adm::ewald_pair_capacity(singular, 0.3, 1), 0U);
+    EXPECT_EQ(adm::ewald_pair_capacity(cubic.cell, -0.3, 1), 0U);
+    EXPECT_EQ(adm::ewald_pair_capacity(cubic.cell, 0.3, 0), 0U);
 }
 
 // --- 硬门 8：空本地块 / 全空 pair 列表的合法退化 ----------------------------------------------
 TEST(EwaldDegenerateTest, EmptyLocalBlocksAndNoPairsStayFinite) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     // G_max 极小 ⇒ 全局只有 G=0（P=4 时只落在 rank 3）；α 极大 ⇒ r_max = 0.4 < 最近镜像 50。
     EwaldCase degenerate{"degenerate", {50.0, 0.0, 0.0, 0.0, 50.0, 0.0, 0.0, 0.0, 50.0},
                          {1.0},        {0.0, 0.0, 0.0},
                          1e-3,         100.0};
     const std::vector<double> positions = positions_from_fractional(degenerate);
     EwaldBuffer buffer = make_buffer(degenerate, degenerate.alpha, 0.0);
-    EXPECT_EQ(abk::ewald_g_capacity(degenerate.cell, degenerate.cutoff), 27U);
-    EXPECT_EQ(abk::ewald_pair_capacity(degenerate.cell, degenerate.alpha, 1), 27U);
+    EXPECT_EQ(adm::ewald_g_capacity(degenerate.cell, degenerate.cutoff), 27U);
+    EXPECT_EQ(adm::ewald_pair_capacity(degenerate.cell, degenerate.alpha, 1), 27U);
 
     std::size_t g_count = 0;
-    ASSERT_EQ(abk::enumerate_ewald_g(cd, degenerate.cell, positions, degenerate.charges,
+    ASSERT_EQ(adm::enumerate_ewald_g(cd, degenerate.cell, positions, degenerate.charges,
                                      degenerate.cutoff, buffer.g_cart, buffer.g_squared,
                                      buffer.charge_structure_factor, g_count),
-              abk::EwaldStatus::OK);
+              adm::EwaldStatus::OK);
     double local_g_count = static_cast<double>(g_count);
     double total_g_count = 0.0;
-    abk::allreduce(cd, &local_g_count, &total_g_count, 1);
+    adm::allreduce(cd, &local_g_count, &total_g_count, 1);
     EXPECT_EQ(static_cast<std::size_t>(std::llround(total_g_count)), 1U) << "只有 G = 0";
     std::size_t pair_count = 0;
-    ASSERT_EQ(abk::enumerate_ewald_pairs(cd, degenerate.cell, positions, degenerate.charges,
+    ASSERT_EQ(adm::enumerate_ewald_pairs(cd, degenerate.cell, positions, degenerate.charges,
                                          degenerate.alpha, buffer.pair_vectors,
                                          buffer.pair_distances, buffer.pair_charge_products,
                                          pair_count),
-              abk::EwaldStatus::OK);
+              adm::EwaldStatus::OK);
     EXPECT_EQ(pair_count, 0U) << "α 极大 ⇒ r_max 内无周期镜像 pair";
 
     double energy = 0.0;
     ASSERT_EQ(call_energy(cd, degenerate, positions, degenerate.alpha, buffer, energy),
-              abk::EwaldStatus::OK);
+              adm::EwaldStatus::OK);
     const double volume = 125000.0;
     const double background = COULOMB_FACTOR / volume * degenerate.charges[0] *
                               degenerate.charges[0] / (4.0 * degenerate.alpha);
@@ -901,7 +901,7 @@ TEST(EwaldDegenerateTest, EmptyLocalBlocksAndNoPairsStayFinite) {
 
 // --- 硬门 9：零热路径分配 + scratch 复用（含尾部哨兵）------------------------------------------
 TEST(EwaldMemoryTest, ZeroAllocationScratchReuseAndTailSentinels) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     EwaldGolden golden;
     ASSERT_TRUE(load_golden(golden_path("triclinic_general"), golden));
     const EwaldCase ewald_case = find_case("triclinic_general");
@@ -915,10 +915,10 @@ TEST(EwaldMemoryTest, ZeroAllocationScratchReuseAndTailSentinels) {
     std::size_t allocations = 0;
     {
         AllocationProbe probe;
-        const abk::EwaldStatus status =
+        const adm::EwaldStatus status =
             call_energy(cd, ewald_case, positions, golden.alpha, buffer, energy);
         allocations = probe.count();
-        EXPECT_EQ(status, abk::EwaldStatus::OK);
+        EXPECT_EQ(status, adm::EwaldStatus::OK);
     }
     EXPECT_EQ(allocations, 0U)
         << "内核不分配内存（枚举写调用方 scratch，逐 G/逐 pair O(1)，禁稠密表）";
@@ -941,9 +941,9 @@ TEST(EwaldMemoryTest, ZeroAllocationScratchReuseAndTailSentinels) {
     double fresh_energy = 0.0;
     double dirty_energy = 0.0;
     ASSERT_EQ(call_energy(cd, ewald_case, positions, golden.alpha, fresh, fresh_energy),
-              abk::EwaldStatus::OK);
+              adm::EwaldStatus::OK);
     ASSERT_EQ(call_energy(cd, ewald_case, positions, golden.alpha, dirty, dirty_energy),
-              abk::EwaldStatus::OK);
+              adm::EwaldStatus::OK);
     EXPECT_EQ(fresh_energy, dirty_energy) << "scratch 旧内容被读入";
 }
 

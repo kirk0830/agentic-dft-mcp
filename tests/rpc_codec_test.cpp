@@ -15,13 +15,13 @@
 #include <type_traits>
 #include <vector>
 
-#include "abk/rpc/codec.h"
-#include "abk/rpc/errors.h"
-#include "abk/rpc/frame.h"
-#include "abk/rpc/ops.h"
+#include "adm/rpc/codec.h"
+#include "adm/rpc/errors.h"
+#include "adm/rpc/frame.h"
+#include "adm/rpc/ops.h"
 
-#ifndef ABK_RPC_FRAME_DIR
-#error "ABK_RPC_FRAME_DIR 未定义（tests/CMakeLists.txt 应传入 tests/data/rpc_frames）"
+#ifndef ADM_RPC_FRAME_DIR
+#error "ADM_RPC_FRAME_DIR 未定义（tests/CMakeLists.txt 应传入 tests/data/rpc_frames）"
 #endif
 
 // M1（ADR-0041 D1/D3 + 增补 A1 msgpack）codec 门：
@@ -38,17 +38,17 @@ namespace {
 static_assert(sizeof(std::complex<double>) == 16,
               "complex128 wire 约定 = interleaved re/im 两个 float64");
 static_assert(alignof(std::complex<double>) == 8);
-static_assert(abk::FRAME_HEAD_BYTES == 12);
-static_assert(abk::DEFAULT_MAX_FRAME_BYTES == (1ull << 30));
-static_assert(abk::RPC_REPLY_BIT == 0x80000000u);
+static_assert(adm::FRAME_HEAD_BYTES == 12);
+static_assert(adm::DEFAULT_MAX_FRAME_BYTES == (1ull << 30));
+static_assert(adm::RPC_REPLY_BIT == 0x80000000u);
 // M1 卡 §B2 错误分类：帧错与协议错必须可区分（M2 dispatch 靠类型决定 ERROR 帧 vs 拆链）。
-static_assert(std::is_base_of_v<std::runtime_error, abk::RpcFrameError>);
-static_assert(std::is_base_of_v<std::runtime_error, abk::RpcProtocolError>);
-static_assert(!std::is_base_of_v<abk::RpcProtocolError, abk::RpcFrameError>);
-static_assert(!std::is_base_of_v<abk::RpcFrameError, abk::RpcProtocolError>);
+static_assert(std::is_base_of_v<std::runtime_error, adm::RpcFrameError>);
+static_assert(std::is_base_of_v<std::runtime_error, adm::RpcProtocolError>);
+static_assert(!std::is_base_of_v<adm::RpcProtocolError, adm::RpcFrameError>);
+static_assert(!std::is_base_of_v<adm::RpcFrameError, adm::RpcProtocolError>);
 
 struct ExpectArray {
-    std::uint8_t dtype_code = abk::DTYPE_FLOAT64;
+    std::uint8_t dtype_code = adm::DTYPE_FLOAT64;
     std::vector<std::uint64_t> shape;
     std::vector<double> real_values;
     std::vector<std::int64_t> integer_values;
@@ -170,22 +170,22 @@ std::string strip_leading_spaces(const std::string& text) {
 
 std::uint8_t dtype_code(const std::string& name) {
     if (name == "float64") {
-        return abk::DTYPE_FLOAT64;
+        return adm::DTYPE_FLOAT64;
     }
     if (name == "complex128") {
-        return abk::DTYPE_COMPLEX128;
+        return adm::DTYPE_COMPLEX128;
     }
     if (name == "int32") {
-        return abk::DTYPE_INT32;
+        return adm::DTYPE_INT32;
     }
     if (name == "int64") {
-        return abk::DTYPE_INT64;
+        return adm::DTYPE_INT64;
     }
     if (name == "uint8") {
-        return abk::DTYPE_UINT8;
+        return adm::DTYPE_UINT8;
     }
     if (name == "bool") {
-        return abk::DTYPE_BOOL;
+        return adm::DTYPE_BOOL;
     }
     manifest_reject("未知 dtype 名 " + name);
 }
@@ -325,77 +325,77 @@ std::vector<std::uint8_t> read_fixture(const std::string& path) {
                                      std::istreambuf_iterator<char>());
 }
 
-abk::FieldKind field_kind(const std::string& token) {
+adm::FieldKind field_kind(const std::string& token) {
     if (token == "u16") {
-        return abk::FieldKind::U16;
+        return adm::FieldKind::U16;
     }
     if (token == "u32") {
-        return abk::FieldKind::U32;
+        return adm::FieldKind::U32;
     }
     if (token == "u64") {
-        return abk::FieldKind::U64;
+        return adm::FieldKind::U64;
     }
     if (token == "i32") {
-        return abk::FieldKind::I32;
+        return adm::FieldKind::I32;
     }
     if (token == "f64") {
-        return abk::FieldKind::F64;
+        return adm::FieldKind::F64;
     }
     if (token == "str") {
-        return abk::FieldKind::STRING;
+        return adm::FieldKind::STRING;
     }
     manifest_reject("未知字段种类 " + token);
 }
 
-void compare_array(const ExpectArray& expected, const abk::ArrayBlock& actual) {
+void compare_array(const ExpectArray& expected, const adm::ArrayBlock& actual) {
     ASSERT_EQ(actual.dtype_code, expected.dtype_code);
-    ASSERT_EQ(actual.flags, abk::ARRAY_FLAG_CONTIGUOUS);
+    ASSERT_EQ(actual.flags, adm::ARRAY_FLAG_CONTIGUOUS);
     ASSERT_EQ(actual.shape, expected.shape);
     const std::span<const std::uint8_t> block_content(actual.data);
     std::size_t offset = 0;
-    if (expected.dtype_code == abk::DTYPE_FLOAT64) {
+    if (expected.dtype_code == adm::DTYPE_FLOAT64) {
         for (const double value : expected.real_values) {
-            EXPECT_EQ(abk::read_float64(block_content, offset), value);
+            EXPECT_EQ(adm::read_float64(block_content, offset), value);
         }
-    } else if (expected.dtype_code == abk::DTYPE_COMPLEX128) {
+    } else if (expected.dtype_code == adm::DTYPE_COMPLEX128) {
         for (std::size_t index = 0; index + 1 < expected.real_values.size(); index += 2) {
-            EXPECT_EQ(abk::read_float64(block_content, offset), expected.real_values[index]);
-            EXPECT_EQ(abk::read_float64(block_content, offset), expected.real_values[index + 1]);
+            EXPECT_EQ(adm::read_float64(block_content, offset), expected.real_values[index]);
+            EXPECT_EQ(adm::read_float64(block_content, offset), expected.real_values[index + 1]);
         }
-    } else if (expected.dtype_code == abk::DTYPE_INT32) {
+    } else if (expected.dtype_code == adm::DTYPE_INT32) {
         for (const std::int64_t value : expected.integer_values) {
             const std::int32_t parsed =
-                std::bit_cast<std::int32_t>(abk::read_uint32(block_content, offset));
+                std::bit_cast<std::int32_t>(adm::read_uint32(block_content, offset));
             EXPECT_EQ(static_cast<std::int64_t>(parsed), value);
         }
-    } else if (expected.dtype_code == abk::DTYPE_INT64) {
+    } else if (expected.dtype_code == adm::DTYPE_INT64) {
         for (const std::int64_t value : expected.integer_values) {
             const std::int64_t parsed =
-                std::bit_cast<std::int64_t>(abk::read_uint64(block_content, offset));
+                std::bit_cast<std::int64_t>(adm::read_uint64(block_content, offset));
             EXPECT_EQ(parsed, value);
         }
     } else {
         for (const std::int64_t value : expected.integer_values) {
-            EXPECT_EQ(static_cast<std::int64_t>(abk::read_uint8(block_content, offset)), value);
+            EXPECT_EQ(static_cast<std::int64_t>(adm::read_uint8(block_content, offset)), value);
         }
     }
     EXPECT_EQ(offset, block_content.size());
 }
 
-void compare_field(const ExpectField& expected, const abk::FieldValue& actual) {
+void compare_field(const ExpectField& expected, const adm::FieldValue& actual) {
     if (expected.kind == "optional_none") {
-        EXPECT_EQ(actual.kind, abk::FieldKind::OPTIONAL_ARRAY);
+        EXPECT_EQ(actual.kind, adm::FieldKind::OPTIONAL_ARRAY);
         EXPECT_FALSE(actual.present);
         return;
     }
     if (expected.kind == "optional_array") {
-        EXPECT_EQ(actual.kind, abk::FieldKind::OPTIONAL_ARRAY);
+        EXPECT_EQ(actual.kind, adm::FieldKind::OPTIONAL_ARRAY);
         EXPECT_TRUE(actual.present);
         compare_array(expected.array, actual.array);
         return;
     }
     if (expected.kind == "ragged") {
-        EXPECT_EQ(actual.kind, abk::FieldKind::RAGGED);
+        EXPECT_EQ(actual.kind, adm::FieldKind::RAGGED);
         ASSERT_EQ(actual.items.size(), expected.items.size());
         EXPECT_EQ(actual.items.size(), expected.item_count);
         for (std::size_t index = 0; index < expected.items.size(); ++index) {
@@ -404,7 +404,7 @@ void compare_field(const ExpectField& expected, const abk::FieldValue& actual) {
         return;
     }
     if (expected.kind == "array") {
-        EXPECT_EQ(actual.kind, abk::FieldKind::ARRAY);
+        EXPECT_EQ(actual.kind, adm::FieldKind::ARRAY);
         compare_array(expected.array, actual.array);
         return;
     }
@@ -419,7 +419,7 @@ void compare_field(const ExpectField& expected, const abk::FieldValue& actual) {
 }
 
 void compare_fields(const std::vector<ExpectField>& expected,
-                    const std::vector<abk::FieldValue>& actual) {
+                    const std::vector<adm::FieldValue>& actual) {
     ASSERT_EQ(actual.size(), expected.size());
     for (std::size_t index = 0; index < expected.size(); ++index) {
         compare_field(expected[index], actual[index]);
@@ -428,10 +428,10 @@ void compare_fields(const std::vector<ExpectField>& expected,
 
 std::uint32_t frame_op_of(const ExpectCase& entry) {
     if (entry.kind == "reply") {
-        return abk::reply_op(entry.op);
+        return adm::reply_op(entry.op);
     }
     if (entry.kind == "error") {
-        return abk::OP_ERROR;
+        return adm::OP_ERROR;
     }
     return entry.op;
 }
@@ -442,24 +442,24 @@ std::vector<std::uint8_t> payload_copy(std::span<const std::uint8_t> payload) {
 
 std::size_t dtype_bytes(std::uint8_t code) {
     switch (code) {
-    case abk::DTYPE_FLOAT64:
+    case adm::DTYPE_FLOAT64:
         return 8;
-    case abk::DTYPE_COMPLEX128:
+    case adm::DTYPE_COMPLEX128:
         return 16;
-    case abk::DTYPE_INT32:
+    case adm::DTYPE_INT32:
         return 4;
-    case abk::DTYPE_INT64:
+    case adm::DTYPE_INT64:
         return 8;
     default:
         return 1;
     }
 }
 
-abk::ArrayBlock random_block(std::mt19937& engine, std::uint32_t trial) {
-    static constexpr std::uint8_t CODES[] = {abk::DTYPE_FLOAT64, abk::DTYPE_COMPLEX128,
-                                             abk::DTYPE_INT32,   abk::DTYPE_INT64,
-                                             abk::DTYPE_UINT8,   abk::DTYPE_BOOL};
-    abk::ArrayBlock block;
+adm::ArrayBlock random_block(std::mt19937& engine, std::uint32_t trial) {
+    static constexpr std::uint8_t CODES[] = {adm::DTYPE_FLOAT64, adm::DTYPE_COMPLEX128,
+                                             adm::DTYPE_INT32,   adm::DTYPE_INT64,
+                                             adm::DTYPE_UINT8,   adm::DTYPE_BOOL};
+    adm::ArrayBlock block;
     block.dtype_code = CODES[trial % 6];
     block.shape.resize(engine() % 4);
     std::uint64_t count = 1;
@@ -474,9 +474,9 @@ abk::ArrayBlock random_block(std::mt19937& engine, std::uint32_t trial) {
     return block;
 }
 
-abk::FieldValue scalar_field(std::int64_t integer) {
-    abk::FieldValue value;
-    value.kind = abk::FieldKind::U32;
+adm::FieldValue scalar_field(std::int64_t integer) {
+    adm::FieldValue value;
+    value.kind = adm::FieldKind::U32;
     value.integer = integer;
     return value;
 }
@@ -501,7 +501,7 @@ std::vector<std::uint8_t> as_ext_object(const std::vector<std::uint8_t>& body,
         bytes.push_back(static_cast<std::uint8_t>(total));
     } else {
         bytes.push_back(0xC8u);
-        abk::write_uint16(bytes, static_cast<std::uint16_t>(total));
+        adm::write_uint16(bytes, static_cast<std::uint16_t>(total));
     }
     bytes.push_back(static_cast<std::uint8_t>(extension_code));
     bytes.insert(bytes.end(), body.begin(), body.end());
@@ -514,7 +514,7 @@ std::vector<std::uint8_t> descriptor(std::uint8_t code, std::uint8_t depth, std:
                                      const std::vector<std::uint64_t>& shape) {
     std::vector<std::uint8_t> body{code, depth, flags, reserved};
     for (const std::uint64_t dim : shape) {
-        abk::write_uint64(body, dim);
+        adm::write_uint64(body, dim);
     }
     return body;
 }
@@ -523,48 +523,48 @@ std::vector<std::uint8_t> descriptor(std::uint8_t code, std::uint8_t depth, std:
 
 TEST(RpcCodecLayout, LePrimitives) {
     std::vector<std::uint8_t> two;
-    abk::write_uint16(two, 0x0102u);
+    adm::write_uint16(two, 0x0102u);
     EXPECT_EQ(two, (std::vector<std::uint8_t>{0x02, 0x01}));
 
     std::vector<std::uint8_t> four;
-    abk::write_uint32(four, 0x01020304u);
+    adm::write_uint32(four, 0x01020304u);
     EXPECT_EQ(four, (std::vector<std::uint8_t>{0x04, 0x03, 0x02, 0x01}));
 
     std::vector<std::uint8_t> eight;
-    abk::write_float64(eight, 1.0);
+    adm::write_float64(eight, 1.0);
     EXPECT_EQ(eight, (std::vector<std::uint8_t>{0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x3F}));
 
     std::size_t offset = 0;
-    EXPECT_EQ(abk::read_uint32(four, offset), 0x01020304u);
+    EXPECT_EQ(adm::read_uint32(four, offset), 0x01020304u);
     EXPECT_EQ(offset, 4u);
     offset = 0;
-    EXPECT_EQ(abk::read_float64(eight, offset), 1.0);
+    EXPECT_EQ(adm::read_float64(eight, offset), 1.0);
 }
 
 TEST(RpcCodecLayout, ComplexWireIsInterleavedLe) {
     // G3：complex128 上 wire = re,im 各一个 LE float64（不是两个独立数组）。
-    abk::ArrayBlock block;
-    block.dtype_code = abk::DTYPE_COMPLEX128;
+    adm::ArrayBlock block;
+    block.dtype_code = adm::DTYPE_COMPLEX128;
     block.shape = {1};
     const std::complex<double> value(1.0, -2.0);
     block.data.resize(sizeof(value));
     std::memcpy(block.data.data(), &value, sizeof(value));
 
     std::vector<std::uint8_t> bytes;
-    abk::write_array(bytes, block);
+    adm::write_array(bytes, block);
     // ext 体 = 表头 4 + shape 8 + raw 16 = 28 字节 ⇒ ext8 头（0xc7, len, ext type）。
-    constexpr std::size_t BODY_BYTES = abk::ARRAY_HEADER_BYTES + 8u + 16u;
+    constexpr std::size_t BODY_BYTES = adm::ARRAY_HEADER_BYTES + 8u + 16u;
     ASSERT_EQ(bytes.size(), 3u + BODY_BYTES);
     EXPECT_EQ(bytes[0], 0xC7u);
     EXPECT_EQ(bytes[1], static_cast<std::uint8_t>(BODY_BYTES));
-    EXPECT_EQ(bytes[2], static_cast<std::uint8_t>(abk::EXT_TYPE_ARRAY));
-    std::size_t offset = 3u + abk::ARRAY_HEADER_BYTES + 8u;
-    EXPECT_EQ(abk::read_float64(bytes, offset), 1.0);
-    EXPECT_EQ(abk::read_float64(bytes, offset), -2.0);
+    EXPECT_EQ(bytes[2], static_cast<std::uint8_t>(adm::EXT_TYPE_ARRAY));
+    std::size_t offset = 3u + adm::ARRAY_HEADER_BYTES + 8u;
+    EXPECT_EQ(adm::read_float64(bytes, offset), 1.0);
+    EXPECT_EQ(adm::read_float64(bytes, offset), -2.0);
     EXPECT_EQ(offset, bytes.size());
 
     std::size_t cursor = 0;
-    const abk::ArrayBlock decoded = abk::read_array(bytes, cursor);
+    const adm::ArrayBlock decoded = adm::read_array(bytes, cursor);
     ASSERT_EQ(decoded.shape, std::vector<std::uint64_t>{1u});
     EXPECT_EQ(decoded.data, block.data);
 }
@@ -579,7 +579,7 @@ TEST(RpcCodecLayout, Sha256Works) {
 }
 
 TEST(RpcCodecGolden, MatchesGoldenFixtures) {
-    const std::string directory = ABK_RPC_FRAME_DIR;
+    const std::string directory = ADM_RPC_FRAME_DIR;
     const std::vector<ExpectCase> cases = parse_manifest(directory + "/manifest.txt");
     ASSERT_FALSE(cases.empty());
     for (const ExpectCase& entry : cases) {
@@ -590,26 +590,26 @@ TEST(RpcCodecGolden, MatchesGoldenFixtures) {
         ASSERT_EQ(entry.digest.size(), 64u);
         EXPECT_EQ(digest_text(bytes), entry.digest);
 
-        const abk::FrameHead head = abk::read_frame_head(bytes);
+        const adm::FrameHead head = adm::read_frame_head(bytes);
         EXPECT_EQ(head.op, frame_op_of(entry));
-        const std::span<const std::uint8_t> payload = abk::frame_payload(bytes, head);
-        EXPECT_EQ(head.length, payload.size() + abk::MIN_FRAME_LENGTH);
+        const std::span<const std::uint8_t> payload = adm::frame_payload(bytes, head);
+        EXPECT_EQ(head.length, payload.size() + adm::MIN_FRAME_LENGTH);
 
         std::vector<std::uint8_t> reencoded;
         if (entry.kind == "request") {
-            const std::vector<abk::FieldValue> fields = abk::decode_payload(entry.op, payload);
+            const std::vector<adm::FieldValue> fields = adm::decode_payload(entry.op, payload);
             compare_fields(entry.fields, fields);
-            if (entry.op == abk::OP_HELLO) {
-                EXPECT_NO_THROW(abk::check_hello(fields));
-            } else if (entry.op == abk::OP_HELLO_ACK) {
-                EXPECT_NO_THROW(abk::check_hello_ack(fields));
+            if (entry.op == adm::OP_HELLO) {
+                EXPECT_NO_THROW(adm::check_hello(fields));
+            } else if (entry.op == adm::OP_HELLO_ACK) {
+                EXPECT_NO_THROW(adm::check_hello_ack(fields));
             }
-            reencoded = abk::encode_payload(entry.op, fields);
+            reencoded = adm::encode_payload(entry.op, fields);
         } else if (entry.kind == "reply") {
             std::uint32_t status = 0;
             std::string message;
-            const std::vector<abk::FieldValue> fields =
-                abk::decode_reply(entry.op, payload, status, message);
+            const std::vector<adm::FieldValue> fields =
+                adm::decode_reply(entry.op, payload, status, message);
             EXPECT_EQ(status, entry.status);
             EXPECT_EQ(message, entry.message);
             if (status == 0) {
@@ -617,22 +617,22 @@ TEST(RpcCodecGolden, MatchesGoldenFixtures) {
             } else {
                 EXPECT_TRUE(fields.empty());
             }
-            reencoded = abk::encode_reply(entry.op, status, fields, message);
+            reencoded = adm::encode_reply(entry.op, status, fields, message);
         } else {
             std::string message;
-            const std::uint32_t status = abk::decode_error(payload, message);
+            const std::uint32_t status = adm::decode_error(payload, message);
             EXPECT_EQ(status, entry.status);
             EXPECT_EQ(message, entry.message);
-            reencoded = abk::encode_error(status, message);
+            reencoded = adm::encode_error(status, message);
         }
         EXPECT_EQ(payload_copy(payload), reencoded);
-        EXPECT_EQ(abk::write_frame(head.op, reencoded), bytes);
+        EXPECT_EQ(adm::write_frame(head.op, reencoded), bytes);
     }
 }
 
 TEST(RpcCodecGolden, CoversEveryFixtureOnDisk) {
     // 防语料漂移：目录里的 *.bin 必须全部登记在 manifest（增补 A1 作废旧 raw 语料）。
-    const std::filesystem::path directory(ABK_RPC_FRAME_DIR);
+    const std::filesystem::path directory(ADM_RPC_FRAME_DIR);
     const std::vector<ExpectCase> cases = parse_manifest(directory.string() + "/manifest.txt");
     std::vector<std::string> registered;
     registered.reserve(cases.size());
@@ -652,223 +652,224 @@ TEST(RpcCodecGolden, CoversEveryFixtureOnDisk) {
 
 TEST(RpcCodecErrors, MalformedFrames) {
     std::vector<std::uint8_t> payload;
-    abk::write_uint32(payload, 4);
-    const std::vector<std::uint8_t> frame = abk::write_frame(abk::OP_INIT, payload);
+    adm::write_uint32(payload, 4);
+    const std::vector<std::uint8_t> frame = adm::write_frame(adm::OP_INIT, payload);
 
     const std::vector<std::uint8_t> half(frame.begin(), frame.begin() + 8);
-    EXPECT_THROW(abk::read_frame_head(half), abk::RpcFrameError);
+    EXPECT_THROW(adm::read_frame_head(half), adm::RpcFrameError);
 
     std::vector<std::uint8_t> truncated(frame.begin(), frame.end() - 1);
-    EXPECT_THROW(abk::read_frame_head(truncated), abk::RpcFrameError);
+    EXPECT_THROW(adm::read_frame_head(truncated), adm::RpcFrameError);
 
     std::vector<std::uint8_t> trailing = frame;
     trailing.push_back(0);
-    EXPECT_THROW(abk::read_frame_head(trailing), abk::RpcFrameError);
+    EXPECT_THROW(adm::read_frame_head(trailing), adm::RpcFrameError);
 
     const std::vector<std::uint8_t> too_short_length{3, 0, 0, 0, 0, 0, 0, 0};
-    EXPECT_THROW(abk::read_frame_length(too_short_length), abk::RpcFrameError);
+    EXPECT_THROW(adm::read_frame_length(too_short_length), adm::RpcFrameError);
 
     // 帧长上限（默认 1 GiB；显式传 4 更小）：两端都要拒。
     const std::vector<std::uint8_t> huge_length{0, 0, 0, 0, 0, 1, 0, 0};
-    EXPECT_THROW(abk::read_frame_length(huge_length), abk::RpcFrameError);
-    EXPECT_THROW(abk::write_frame(abk::OP_INIT, payload, 4), abk::RpcFrameError);
+    EXPECT_THROW(adm::read_frame_length(huge_length), adm::RpcFrameError);
+    EXPECT_THROW(adm::write_frame(adm::OP_INIT, payload, 4), adm::RpcFrameError);
 }
 
 TEST(RpcCodecErrors, BadDescriptors) {
     // 未知 dtype_code。
     std::size_t offset = 0;
     const std::vector<std::uint8_t> bad_dtype =
-        as_ext_object(descriptor(9, 1, abk::ARRAY_FLAG_CONTIGUOUS, 0, {0}), abk::EXT_TYPE_ARRAY);
-    EXPECT_THROW(abk::read_array(bad_dtype, offset), abk::RpcProtocolError);
+        as_ext_object(descriptor(9, 1, adm::ARRAY_FLAG_CONTIGUOUS, 0, {0}), adm::EXT_TYPE_ARRAY);
+    EXPECT_THROW(adm::read_array(bad_dtype, offset), adm::RpcProtocolError);
 
     // flags 必须为 bit0（C 连续）；reserved 必须为 0；depth 上限 8。
     const std::vector<std::uint8_t> bad_flags =
-        as_ext_object(descriptor(0, 1, 2, 0, {0}), abk::EXT_TYPE_ARRAY);
+        as_ext_object(descriptor(0, 1, 2, 0, {0}), adm::EXT_TYPE_ARRAY);
     const std::vector<std::uint8_t> bad_reserved =
-        as_ext_object(descriptor(0, 1, abk::ARRAY_FLAG_CONTIGUOUS, 5, {0}), abk::EXT_TYPE_ARRAY);
+        as_ext_object(descriptor(0, 1, adm::ARRAY_FLAG_CONTIGUOUS, 5, {0}), adm::EXT_TYPE_ARRAY);
     const std::vector<std::uint8_t> bad_depth =
-        as_ext_object(descriptor(0, 9, abk::ARRAY_FLAG_CONTIGUOUS, 0, {}), abk::EXT_TYPE_ARRAY);
+        as_ext_object(descriptor(0, 9, adm::ARRAY_FLAG_CONTIGUOUS, 0, {}), adm::EXT_TYPE_ARRAY);
     for (const std::vector<std::uint8_t>& block : {bad_flags, bad_reserved, bad_depth}) {
         std::size_t cursor = 0;
-        EXPECT_THROW(abk::read_array(block, cursor), abk::RpcProtocolError);
+        EXPECT_THROW(adm::read_array(block, cursor), adm::RpcProtocolError);
     }
 
     // 未知 ext type（0x02 未登记）。
     const std::vector<std::uint8_t> unknown_ext =
-        as_ext_object(descriptor(0, 1, abk::ARRAY_FLAG_CONTIGUOUS, 0, {0}), 0x02);
+        as_ext_object(descriptor(0, 1, adm::ARRAY_FLAG_CONTIGUOUS, 0, {0}), 0x02);
     std::size_t cursor = 0;
-    EXPECT_THROW(abk::read_array(unknown_ext, cursor), abk::RpcProtocolError);
+    EXPECT_THROW(adm::read_array(unknown_ext, cursor), adm::RpcProtocolError);
 
     // shape 截断（声明 depth=2，只给 1 个维度）。
     const std::vector<std::uint8_t> short_shape =
-        as_ext_object(descriptor(0, 2, abk::ARRAY_FLAG_CONTIGUOUS, 0, {1}), abk::EXT_TYPE_ARRAY);
+        as_ext_object(descriptor(0, 2, adm::ARRAY_FLAG_CONTIGUOUS, 0, {1}), adm::EXT_TYPE_ARRAY);
     cursor = 0;
-    EXPECT_THROW(abk::read_array(short_shape, cursor), abk::RpcProtocolError);
+    EXPECT_THROW(adm::read_array(short_shape, cursor), adm::RpcProtocolError);
 
     // 声明 shape[4] f64（32 字节）但 raw 截断：先校验字节数再分配（防 OOM）。
-    std::vector<std::uint8_t> short_raw = descriptor(0, 1, abk::ARRAY_FLAG_CONTIGUOUS, 0, {4});
+    std::vector<std::uint8_t> short_raw = descriptor(0, 1, adm::ARRAY_FLAG_CONTIGUOUS, 0, {4});
     short_raw.resize(short_raw.size() + 8);
-    const std::vector<std::uint8_t> truncated_block = as_ext_object(short_raw, abk::EXT_TYPE_ARRAY);
+    const std::vector<std::uint8_t> truncated_block = as_ext_object(short_raw, adm::EXT_TYPE_ARRAY);
     cursor = 0;
-    EXPECT_THROW(abk::read_array(truncated_block, cursor), abk::RpcProtocolError);
+    EXPECT_THROW(adm::read_array(truncated_block, cursor), adm::RpcProtocolError);
 
     // shape 乘积溢出 u64：先拒、不预分配。
     const std::uint64_t limit = std::numeric_limits<std::uint64_t>::max();
     const std::vector<std::uint8_t> overflow = as_ext_object(
-        descriptor(0, 2, abk::ARRAY_FLAG_CONTIGUOUS, 0, {limit, limit}), abk::EXT_TYPE_ARRAY);
+        descriptor(0, 2, adm::ARRAY_FLAG_CONTIGUOUS, 0, {limit, limit}), adm::EXT_TYPE_ARRAY);
     cursor = 0;
-    EXPECT_THROW(abk::read_array(overflow, cursor), abk::RpcProtocolError);
+    EXPECT_THROW(adm::read_array(overflow, cursor), adm::RpcProtocolError);
 }
 
 TEST(RpcCodecErrors, BadPayloadContainers) {
     // 未知 op（0x0999 未登记）。
     const std::vector<std::uint8_t> empty_array{0x90};
-    const std::vector<std::uint8_t> bad_op = abk::write_frame(0x0999u, empty_array);
-    const abk::FrameHead head = abk::read_frame_head(bad_op);
-    EXPECT_THROW(abk::decode_payload(head.op, abk::frame_payload(bad_op, head)),
-                 abk::RpcProtocolError);
+    const std::vector<std::uint8_t> bad_op = adm::write_frame(0x0999u, empty_array);
+    const adm::FrameHead head = adm::read_frame_head(bad_op);
+    EXPECT_THROW(adm::decode_payload(head.op, adm::frame_payload(bad_op, head)),
+                 adm::RpcProtocolError);
 
     // 命名 map 禁用于 op payload（增补 A1：定序 array）。
     const std::vector<std::uint8_t> named_map{0x81, 0xA1, 0x61, 0x01};
-    EXPECT_THROW(abk::decode_payload(abk::OP_INIT, named_map), abk::RpcProtocolError);
+    EXPECT_THROW(adm::decode_payload(adm::OP_INIT, named_map), adm::RpcProtocolError);
 
     // 元素数与 schema 不符（INIT 需要 1 个 u32）。
     const std::vector<std::uint8_t> missing{0x90};
-    EXPECT_THROW(abk::decode_payload(abk::OP_INIT, missing), abk::RpcProtocolError);
+    EXPECT_THROW(adm::decode_payload(adm::OP_INIT, missing), adm::RpcProtocolError);
 
     // 类型不符（INIT 的 n_threads 给了 str）。
     const std::vector<std::uint8_t> wrong_type{0x91, 0xA1, 0x61};
-    EXPECT_THROW(abk::decode_payload(abk::OP_INIT, wrong_type), abk::RpcProtocolError);
+    EXPECT_THROW(adm::decode_payload(adm::OP_INIT, wrong_type), adm::RpcProtocolError);
 
     // 截断：合法 payload 砍掉最后一个字节。
     const std::vector<std::uint8_t> trailing_source{0x91, 0x02};
     const std::vector<std::uint8_t> shortened(trailing_source.begin(), trailing_source.end() - 1);
-    EXPECT_THROW(abk::decode_payload(abk::OP_INIT, shortened), abk::RpcProtocolError);
+    EXPECT_THROW(adm::decode_payload(adm::OP_INIT, shortened), adm::RpcProtocolError);
 
     // 尾随字节：status=0 的 HPSI 回复多一个字节。
     const std::vector<std::uint8_t> trailing_reply{0x91, 0x00, 0x07};
     std::uint32_t status = 0;
     std::string message;
-    EXPECT_THROW(abk::decode_reply(abk::OP_HPSI, trailing_reply, status, message),
-                 abk::RpcProtocolError);
+    EXPECT_THROW(adm::decode_reply(adm::OP_HPSI, trailing_reply, status, message),
+                 adm::RpcProtocolError);
 
     // 巨量 ragged 项（array32 声明 0xffff0000 项）：解包上限先拒，不分配。
     const std::vector<std::uint8_t> huge_ragged{0x93, 0xCD, 0x00, 0x01, 0x00,
                                                 0xDD, 0xFF, 0xFF, 0x00, 0x00};
-    EXPECT_THROW(abk::decode_payload(abk::OP_PUSH_FIELD, huge_ragged), abk::RpcProtocolError);
+    EXPECT_THROW(adm::decode_payload(adm::OP_PUSH_FIELD, huge_ragged), adm::RpcProtocolError);
 
     // 控制帧不使用回复信封。
-    EXPECT_THROW(abk::decode_reply(abk::OP_PING, empty_array, status, message),
-                 abk::RpcProtocolError);
-    EXPECT_THROW(abk::encode_reply(abk::OP_PING, 0, {}), abk::RpcProtocolError);
+    EXPECT_THROW(adm::decode_reply(adm::OP_PING, empty_array, status, message),
+                 adm::RpcProtocolError);
+    EXPECT_THROW(adm::encode_reply(adm::OP_PING, 0, {}), adm::RpcProtocolError);
 
     // ERROR payload 形状必须是 [status][message] 两元素。
     const std::vector<std::uint8_t> bad_error{0x91, 0x04};
-    EXPECT_THROW(abk::decode_error(bad_error, message), abk::RpcProtocolError);
+    EXPECT_THROW(adm::decode_error(bad_error, message), adm::RpcProtocolError);
 }
 
 TEST(RpcCodecErrors, BadEncodingRequests) {
-    EXPECT_THROW(abk::encode_payload(abk::OP_INIT, {}), abk::RpcProtocolError);
-    const std::vector<abk::FieldValue> negative{scalar_field(-1)};
-    EXPECT_THROW(abk::encode_payload(abk::OP_INIT, negative), abk::RpcProtocolError);
-    EXPECT_THROW(abk::encode_payload(abk::reply_op(abk::OP_INIT), negative), abk::RpcProtocolError);
-    EXPECT_THROW(abk::encode_reply(abk::OP_HPSI, 0, {}, "unexpected"), abk::RpcProtocolError);
-    const std::vector<abk::FieldValue> stray_result{scalar_field(1)};
-    EXPECT_THROW(abk::encode_reply(abk::OP_HPSI, 3, stray_result, "boom"), abk::RpcProtocolError);
-    EXPECT_THROW(abk::encode_error(0, "boom"), abk::RpcProtocolError);
+    EXPECT_THROW(adm::encode_payload(adm::OP_INIT, {}), adm::RpcProtocolError);
+    const std::vector<adm::FieldValue> negative{scalar_field(-1)};
+    EXPECT_THROW(adm::encode_payload(adm::OP_INIT, negative), adm::RpcProtocolError);
+    EXPECT_THROW(adm::encode_payload(adm::reply_op(adm::OP_INIT), negative), adm::RpcProtocolError);
+    EXPECT_THROW(adm::encode_reply(adm::OP_HPSI, 0, {}, "unexpected"), adm::RpcProtocolError);
+    const std::vector<adm::FieldValue> stray_result{scalar_field(1)};
+    EXPECT_THROW(adm::encode_reply(adm::OP_HPSI, 3, stray_result, "boom"), adm::RpcProtocolError);
+    EXPECT_THROW(adm::encode_error(0, "boom"), adm::RpcProtocolError);
 
     // 数组 raw 字节数与 dtype/shape 不符 → 拒（编码侧同一边界）。
-    abk::ArrayBlock mismatched;
+    adm::ArrayBlock mismatched;
     mismatched.shape = {4};
     mismatched.data.resize(8);
-    abk::FieldValue bad_block;
-    bad_block.kind = abk::FieldKind::ARRAY;
+    adm::FieldValue bad_block;
+    bad_block.kind = adm::FieldKind::ARRAY;
     bad_block.array = mismatched;
-    EXPECT_THROW(abk::encode_payload(abk::OP_PREPARE_KB,
-                                     std::vector<abk::FieldValue>{bad_block, scalar_field(1)}),
-                 abk::RpcProtocolError);
+    EXPECT_THROW(adm::encode_payload(adm::OP_PREPARE_KB,
+                                     std::vector<adm::FieldValue>{bad_block, scalar_field(1)}),
+                 adm::RpcProtocolError);
 
     // F-order 视图（flags 非 C 连续）必须由调用方物化后才能上 wire。
-    abk::ArrayBlock forder;
+    adm::ArrayBlock forder;
     forder.flags = 0x02;
     forder.shape = {2};
     forder.data.resize(16);
     std::vector<std::uint8_t> forder_bytes;
-    EXPECT_THROW(abk::write_array(forder_bytes, forder), abk::RpcProtocolError);
+    EXPECT_THROW(adm::write_array(forder_bytes, forder), adm::RpcProtocolError);
 }
 
 TEST(RpcCodecErrors, HelloSemantics) {
-    abk::FieldValue endian_field = scalar_field(abk::RPC_ENDIAN_MARKER);
-    endian_field.kind = abk::FieldKind::U16;
-    const std::vector<abk::FieldValue> hello_wrong_magic{
-        scalar_field(1), scalar_field(abk::RPC_VERSION), endian_field};
+    adm::FieldValue endian_field = scalar_field(adm::RPC_ENDIAN_MARKER);
+    endian_field.kind = adm::FieldKind::U16;
+    const std::vector<adm::FieldValue> hello_wrong_magic{
+        scalar_field(1), scalar_field(adm::RPC_VERSION), endian_field};
     const std::vector<std::uint8_t> wrong_magic =
-        abk::encode_payload(abk::OP_HELLO, hello_wrong_magic);
-    EXPECT_THROW(abk::check_hello(abk::decode_payload(abk::OP_HELLO, wrong_magic)),
-                 abk::RpcProtocolError);
+        adm::encode_payload(adm::OP_HELLO, hello_wrong_magic);
+    EXPECT_THROW(adm::check_hello(adm::decode_payload(adm::OP_HELLO, wrong_magic)),
+                 adm::RpcProtocolError);
 
-    std::vector<abk::FieldValue> bad_version(3);
-    bad_version[0] = scalar_field(abk::RPC_MAGIC);
-    bad_version[1] = scalar_field(abk::RPC_VERSION + 1);
-    bad_version[2].kind = abk::FieldKind::U16;
-    bad_version[2].integer = abk::RPC_ENDIAN_MARKER;
-    EXPECT_THROW(abk::check_hello(bad_version), abk::RpcProtocolError);
+    std::vector<adm::FieldValue> bad_version(3);
+    bad_version[0] = scalar_field(adm::RPC_MAGIC);
+    bad_version[1] = scalar_field(adm::RPC_VERSION + 1);
+    bad_version[2].kind = adm::FieldKind::U16;
+    bad_version[2].integer = adm::RPC_ENDIAN_MARKER;
+    EXPECT_THROW(adm::check_hello(bad_version), adm::RpcProtocolError);
 
-    std::vector<abk::FieldValue> bad_endian(3);
-    bad_endian[0] = scalar_field(abk::RPC_MAGIC);
-    bad_endian[1] = scalar_field(abk::RPC_VERSION);
-    bad_endian[2].kind = abk::FieldKind::U16;
+    std::vector<adm::FieldValue> bad_endian(3);
+    bad_endian[0] = scalar_field(adm::RPC_MAGIC);
+    bad_endian[1] = scalar_field(adm::RPC_VERSION);
+    bad_endian[2].kind = adm::FieldKind::U16;
     bad_endian[2].integer = 0x0201;
-    EXPECT_THROW(abk::check_hello(bad_endian), abk::RpcProtocolError);
+    EXPECT_THROW(adm::check_hello(bad_endian), adm::RpcProtocolError);
 
     // HELLO_ACK 四字段冻结序：[version][nrank][server_flags][server_version]。
-    std::vector<abk::FieldValue> bad_ack(4);
-    bad_ack[0] = scalar_field(abk::RPC_VERSION + 1);
+    std::vector<adm::FieldValue> bad_ack(4);
+    bad_ack[0] = scalar_field(adm::RPC_VERSION + 1);
     bad_ack[1] = scalar_field(2);
-    bad_ack[2] = scalar_field(abk::SERVER_FLAG_ENDIAN_MARKER);
-    bad_ack[3].kind = abk::FieldKind::STRING;
+    bad_ack[2] = scalar_field(adm::SERVER_FLAG_ENDIAN_MARKER);
+    bad_ack[3].kind = adm::FieldKind::STRING;
+    // 历史 wire fixture 字面量，非生产名（ADR-0043 D1：golden 逐位门硬保留）。
     bad_ack[3].text = "abk-0.1.0";
-    EXPECT_THROW(abk::check_hello_ack(bad_ack), abk::RpcProtocolError);
+    EXPECT_THROW(adm::check_hello_ack(bad_ack), adm::RpcProtocolError);
 
-    std::vector<abk::FieldValue> zero_rank = bad_ack;
-    zero_rank[0] = scalar_field(abk::RPC_VERSION);
+    std::vector<adm::FieldValue> zero_rank = bad_ack;
+    zero_rank[0] = scalar_field(adm::RPC_VERSION);
     zero_rank[1] = scalar_field(0);
-    EXPECT_THROW(abk::check_hello_ack(zero_rank), abk::RpcProtocolError);
+    EXPECT_THROW(adm::check_hello_ack(zero_rank), adm::RpcProtocolError);
 
-    std::vector<abk::FieldValue> unknown_flag = bad_ack;
-    unknown_flag[0] = scalar_field(abk::RPC_VERSION);
+    std::vector<adm::FieldValue> unknown_flag = bad_ack;
+    unknown_flag[0] = scalar_field(adm::RPC_VERSION);
     unknown_flag[1] = scalar_field(1);
     unknown_flag[2] = scalar_field(0x2u);
-    EXPECT_THROW(abk::check_hello_ack(unknown_flag), abk::RpcProtocolError);
+    EXPECT_THROW(adm::check_hello_ack(unknown_flag), adm::RpcProtocolError);
 
-    std::vector<abk::FieldValue> text_version = bad_ack;
-    text_version[0] = scalar_field(abk::RPC_VERSION);
+    std::vector<adm::FieldValue> text_version = bad_ack;
+    text_version[0] = scalar_field(adm::RPC_VERSION);
     text_version[1] = scalar_field(1);
-    text_version[2] = scalar_field(abk::SERVER_FLAG_ENDIAN_MARKER);
-    text_version[3].kind = abk::FieldKind::U32;
+    text_version[2] = scalar_field(adm::SERVER_FLAG_ENDIAN_MARKER);
+    text_version[3].kind = adm::FieldKind::U32;
     text_version[3].text.clear();
-    EXPECT_THROW(abk::check_hello_ack(text_version), abk::RpcProtocolError);
+    EXPECT_THROW(adm::check_hello_ack(text_version), adm::RpcProtocolError);
 
     // 三字段（旧 raw 时代形态）不再合法。
-    const std::vector<abk::FieldValue> legacy_ack{scalar_field(abk::RPC_VERSION), scalar_field(1),
-                                                  scalar_field(abk::SERVER_FLAG_ENDIAN_MARKER)};
-    EXPECT_THROW(abk::check_hello_ack(legacy_ack), abk::RpcProtocolError);
+    const std::vector<adm::FieldValue> legacy_ack{scalar_field(adm::RPC_VERSION), scalar_field(1),
+                                                  scalar_field(adm::SERVER_FLAG_ENDIAN_MARKER)};
+    EXPECT_THROW(adm::check_hello_ack(legacy_ack), adm::RpcProtocolError);
 }
 
 TEST(RpcCodecFuzz, RandomArraysRoundTrip) {
     std::mt19937 engine(20261209);
     for (std::uint32_t trial = 0; trial < 300; ++trial) {
-        const abk::ArrayBlock block = random_block(engine, trial);
+        const adm::ArrayBlock block = random_block(engine, trial);
         std::vector<std::uint8_t> payload;
-        abk::write_array(payload, block);
+        adm::write_array(payload, block);
         std::size_t offset = 0;
-        const abk::ArrayBlock decoded = abk::read_array(payload, offset);
+        const adm::ArrayBlock decoded = adm::read_array(payload, offset);
         EXPECT_EQ(offset, payload.size());
         EXPECT_EQ(decoded.dtype_code, block.dtype_code);
         EXPECT_EQ(decoded.shape, block.shape);
         EXPECT_EQ(decoded.data, block.data);
         std::vector<std::uint8_t> reencoded;
-        abk::write_array(reencoded, decoded);
+        adm::write_array(reencoded, decoded);
         EXPECT_EQ(reencoded, payload);
     }
 }
@@ -876,17 +877,17 @@ TEST(RpcCodecFuzz, RandomArraysRoundTrip) {
 TEST(RpcCodecFuzz, RandomOperandAndScalarRoundTrip) {
     std::mt19937 engine(7);
     for (std::uint32_t trial = 0; trial < 120; ++trial) {
-        std::vector<abk::FieldValue> fields(3);
+        std::vector<adm::FieldValue> fields(3);
         fields[0] = scalar_field(engine() % 1000);
-        const abk::ArrayBlock block = random_block(engine, trial);
+        const adm::ArrayBlock block = random_block(engine, trial);
         for (int slot = 1; slot <= 2; ++slot) {
-            fields[static_cast<std::size_t>(slot)].kind = abk::FieldKind::OPTIONAL_ARRAY;
+            fields[static_cast<std::size_t>(slot)].kind = adm::FieldKind::OPTIONAL_ARRAY;
             fields[static_cast<std::size_t>(slot)].present = (engine() % 2) == 1;
             fields[static_cast<std::size_t>(slot)].array = block;
         }
-        const std::vector<std::uint8_t> payload = abk::encode_payload(abk::OP_HPSI, fields);
-        const std::vector<abk::FieldValue> decoded = abk::decode_payload(abk::OP_HPSI, payload);
-        EXPECT_EQ(abk::encode_payload(abk::OP_HPSI, decoded), payload);
+        const std::vector<std::uint8_t> payload = adm::encode_payload(adm::OP_HPSI, fields);
+        const std::vector<adm::FieldValue> decoded = adm::decode_payload(adm::OP_HPSI, payload);
+        EXPECT_EQ(adm::encode_payload(adm::OP_HPSI, decoded), payload);
         EXPECT_EQ(decoded[1].present, fields[1].present);
         EXPECT_EQ(decoded[2].present, fields[2].present);
     }

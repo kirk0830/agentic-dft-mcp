@@ -3,7 +3,7 @@
 ``calc_structure_factor(g_cart, atom_positions, weights=None)``：
 ``None`` ⇒ 单位权重（必须与 HEAD 版逐位相同）；``(natom,)`` ⇒ ``Σ_a w_a e^{−iG·R_a}``。
 
-对照基线是 ``git show HEAD:python/abk/scf/potential.py`` 的原函数（本卡前的实现）——
+对照基线是 ``git show HEAD:python/adm/scf/potential.py`` 的原函数（本卡前的实现）——
 ``None`` 分支的求和式与求和序是既有契约，用 ``array_equal``（逐位）而非容差。
 """
 
@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from abk.scf import BOHR_PER_ANGSTROM, calc_structure_factor, enumerate_planewaves
+from adm.scf import BOHR_PER_ANGSTROM, calc_structure_factor, enumerate_planewaves
 
 from .conftest import (
     H_CELL_ANGSTROM,
@@ -28,15 +28,15 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 def _head_calc_structure_factor():
     """加载 HEAD 版 ``potential.py`` 的 ``calc_structure_factor``（逐位回归基线）。"""
     source = subprocess.run(
-        ["git", "show", "HEAD:python/abk/scf/potential.py"],
+        ["git", "show", "HEAD:python/adm/scf/potential.py"],
         cwd=REPO_ROOT,
         check=True,
         capture_output=True,
         text=True,
     ).stdout
     # 相对导入（from . import libxc）按 __package__ 解析；__name__ 只用于区分。
-    namespace = {"__name__": "abk.scf._head_potential", "__package__": "abk.scf"}
-    exec(compile(source, "HEAD:python/abk/scf/potential.py", "exec"), namespace)
+    namespace = {"__name__": "adm.scf._head_potential", "__package__": "adm.scf"}
+    exec(compile(source, "HEAD:python/adm/scf/potential.py", "exec"), namespace)
     return namespace["calc_structure_factor"]
 
 

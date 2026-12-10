@@ -10,8 +10,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 from gpu_cases import CASES, gpu_only, gpu_session
-from abk.scf.input import prepare_input
-from abk.session import reference_scf
+from adm.scf.input import prepare_input
+from adm.session import reference_scf
 
 pytestmark = gpu_only
 

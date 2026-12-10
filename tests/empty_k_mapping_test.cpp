@@ -7,15 +7,15 @@
 #include <span>
 #include <vector>
 
-#include "abk/core/buffer.h"
-#include "abk/fft/fft_kernel.h"
-#include "abk/fft/fft_transpose.h"
-#include "abk/parallel/comm_ops.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/parallel/fft_grid_rank_partition.h"
-#include "abk/pw/hpsi.h"
-#include "abk/pw/planewave_parallel_mapping.h"
-#include "abk/scf/rho.h"
+#include "adm/core/buffer.h"
+#include "adm/fft/fft_kernel.h"
+#include "adm/fft/fft_transpose.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/parallel/fft_grid_rank_partition.h"
+#include "adm/pw/hpsi.h"
+#include "adm/pw/planewave_parallel_mapping.h"
+#include "adm/scf/rho.h"
 
 // ADR-0035 零本地行：空 G rank 的本地场/rho 非零；active 集合为合成标注，非物理球枚举。
 
@@ -85,7 +85,7 @@ std::size_t wrapped_difference(std::int32_t coordinate, std::int32_t shift, std:
     return static_cast<std::size_t>(remainder < 0 ? remainder + converted : remainder);
 }
 
-bool column_is_active(const abk::FftGridRankPartition& part, std::size_t empty_rank,
+bool column_is_active(const adm::FftGridRankPartition& part, std::size_t empty_rank,
                       std::size_t column_x, std::size_t column_y) {
     const std::size_t stick = column_x * GRID_Y + column_y;
     return static_cast<std::size_t>(part.stick_owner[stick]) != empty_rank;
@@ -132,10 +132,10 @@ double coupling_value(std::size_t target, std::size_t source) {
 }
 
 // 空 G rank 用紧凑零行，其余 rank 用其全部本地行（合成 active 集）。
-abk::PlanewaveParallelMapping make_single_k_mapping(const abk::FftGridRankPartition& part,
+adm::PlanewaveParallelMapping make_single_k_mapping(const adm::FftGridRankPartition& part,
                                                     const std::vector<std::int32_t>& stick_columns,
                                                     std::size_t empty_rank) {
-    abk::PlanewaveParallelMapping map;
+    adm::PlanewaveParallelMapping map;
     map.nk = 1;
     map.ng_per_k.assign(1, 0);
     if (part.irank == empty_rank) {
@@ -155,8 +155,8 @@ abk::PlanewaveParallelMapping make_single_k_mapping(const abk::FftGridRankPartit
         if (part.stick_owner[istick] != static_cast<std::int32_t>(part.irank)) {
             continue;
         }
-        const std::int32_t column_x = stick_columns[istick * abk::STICK_COLUMN_STRIDE];
-        const std::int32_t column_y = stick_columns[istick * abk::STICK_COLUMN_STRIDE + 1];
+        const std::int32_t column_x = stick_columns[istick * adm::STICK_COLUMN_STRIDE];
+        const std::int32_t column_y = stick_columns[istick * adm::STICK_COLUMN_STRIDE + 1];
         for (std::int32_t plane_z = 0; plane_z < static_cast<std::int32_t>(GRID_Z); ++plane_z) {
             map.g_miller_index[row * 3 + 0] = signed_frequency(column_x, GRID_X);
             map.g_miller_index[row * 3 + 1] = signed_frequency(column_y, GRID_Y);
@@ -178,24 +178,24 @@ abk::PlanewaveParallelMapping make_single_k_mapping(const abk::FftGridRankPartit
     return map;
 }
 
-abk::PlanewaveParallelMapping make_all_empty_mapping() {
-    abk::PlanewaveParallelMapping map;
+adm::PlanewaveParallelMapping make_all_empty_mapping() {
+    adm::PlanewaveParallelMapping map;
     map.nk = 1;
     map.ngmax = 0;
     map.ng_per_k = {0};
     return map;
 }
 
-void poison(abk::Buffer<Complex>& buffer) {
+void poison(adm::Buffer<Complex>& buffer) {
     std::fill_n(buffer.data(), buffer.size(), Complex(1234.5, -987.25));
 }
 
-void poison(abk::Buffer<double>& buffer) {
+void poison(adm::Buffer<double>& buffer) {
     std::fill_n(buffer.data(), buffer.size(), -4242.0);
 }
 
 // 独立解析 Fourier 和：u(r) = Σ_{G active} c_G e^{+iG·r}（与 FFT 实现无关的直算参考）。
-Complex expect_field(const abk::FftGridRankPartition& part, std::size_t empty_rank,
+Complex expect_field(const adm::FftGridRankPartition& part, std::size_t empty_rank,
                      std::size_t band, std::size_t grid_z, std::size_t column_y,
                      std::size_t column_x) {
     Complex sum{};
@@ -215,7 +215,7 @@ Complex expect_field(const abk::FftGridRankPartition& part, std::size_t empty_ra
     return sum;
 }
 
-double active_coefficient_norm(const abk::FftGridRankPartition& part, std::size_t empty_rank,
+double active_coefficient_norm(const adm::FftGridRankPartition& part, std::size_t empty_rank,
                                std::size_t band) {
     double sum = 0.0;
     for (std::int32_t active_x = 0; active_x < static_cast<std::int32_t>(GRID_X); ++active_x) {
@@ -234,7 +234,7 @@ double active_coefficient_norm(const abk::FftGridRankPartition& part, std::size_
 }
 
 // 全局 becp = P†ψ（空 G rank 的 P 行为零长，但它仍须进 allreduce；故参考直接按全球 G 求和）。
-Complex band_becp(const abk::FftGridRankPartition& part, std::size_t empty_rank, std::size_t band,
+Complex band_becp(const adm::FftGridRankPartition& part, std::size_t empty_rank, std::size_t band,
                   std::size_t rank_index) {
     Complex sum{};
     for (std::int32_t active_x = 0; active_x < static_cast<std::int32_t>(GRID_X); ++active_x) {
@@ -253,7 +253,7 @@ Complex band_becp(const abk::FftGridRankPartition& part, std::size_t empty_rank,
     return sum;
 }
 
-Complex band_becp_coupled(const abk::FftGridRankPartition& part, std::size_t empty_rank,
+Complex band_becp_coupled(const adm::FftGridRankPartition& part, std::size_t empty_rank,
                           std::size_t band, std::size_t target) {
     Complex sum{};
     for (std::size_t source = 0; source < KB_RANK; ++source) {
@@ -263,7 +263,7 @@ Complex band_becp_coupled(const abk::FftGridRankPartition& part, std::size_t emp
 }
 
 // 直接收缩参考：kinetic·ψ + (v0·ψ_G + v1·ψ_{G-m}) + (1/Ω)·P·C·P†ψ。
-Complex expect_hpsi(const abk::FftGridRankPartition& part, std::size_t empty_rank, std::size_t band,
+Complex expect_hpsi(const adm::FftGridRankPartition& part, std::size_t empty_rank, std::size_t band,
                     std::int32_t grid_x, std::int32_t grid_y, std::int32_t grid_z) {
     const Complex coefficient = global_coefficient(band, grid_x, grid_y, grid_z);
     Complex total = kinetic_value(grid_x, grid_y, grid_z) * coefficient;
@@ -286,8 +286,8 @@ Complex expect_hpsi(const abk::FftGridRankPartition& part, std::size_t empty_ran
     return total;
 }
 
-void fill_potential_grid(abk::Buffer<Complex>& potential_grid,
-                         const abk::FftGridRankPartition& part) {
+void fill_potential_grid(adm::Buffer<Complex>& potential_grid,
+                         const adm::FftGridRankPartition& part) {
     const std::size_t npt_plane = plane_size();
     for (std::size_t iplane = 0; iplane < part.nplane_local; ++iplane) {
         const std::size_t grid_z = part.plane_start[part.irank] + iplane;
@@ -304,19 +304,19 @@ void fill_potential_grid(abk::Buffer<Complex>& potential_grid,
 }
 
 // 一张单 k map 的完整消费链：FFT 逆/正变换、rho、hpsi（动能+局域势+KB）。
-void check_single_k_chain(const abk::CommunicationDomain& cd, const abk::FftGridRankPartition& part,
+void check_single_k_chain(const adm::CommunicationDomain& cd, const adm::FftGridRankPartition& part,
                           const std::vector<std::int32_t>& stick_columns, std::size_t empty_rank,
-                          abk::Buffer<Complex>& slab_work, abk::Buffer<Complex>& stick_work,
-                          abk::Buffer<Complex>& send_buf, abk::Buffer<Complex>& recv_buf,
-                          const abk::Buffer<fftw_plan>& plans) {
+                          adm::Buffer<Complex>& slab_work, adm::Buffer<Complex>& stick_work,
+                          adm::Buffer<Complex>& send_buf, adm::Buffer<Complex>& recv_buf,
+                          const adm::Buffer<fftw_plan>& plans) {
     const std::size_t npt_plane = plane_size();
     const std::size_t npt_loc = part.nplane_local * npt_plane;
-    const abk::PlanewaveParallelMapping map =
+    const adm::PlanewaveParallelMapping map =
         make_single_k_mapping(part, stick_columns, empty_rank);
 
-    EXPECT_TRUE(abk::is_mapping_valid(map));
-    EXPECT_TRUE(abk::mapping_fits_partition(map, part));
-    EXPECT_TRUE(abk::is_fft_kernel_valid(part, map, GRID_X, GRID_Y, GRID_Z));
+    EXPECT_TRUE(adm::is_mapping_valid(map));
+    EXPECT_TRUE(adm::mapping_fits_partition(map, part));
+    EXPECT_TRUE(adm::is_fft_kernel_valid(part, map, GRID_X, GRID_Y, GRID_Z));
     if (part.irank == empty_rank) {
         EXPECT_GT(part.ns_local, 0U) << "空 G rank 必须持有棒（不是零棒退化）";
         EXPECT_GT(part.ng_local, 0U) << "空 G rank 仍有本地平面波容量";
@@ -333,7 +333,7 @@ void check_single_k_chain(const abk::CommunicationDomain& cd, const abk::FftGrid
     }
 
     // 本 rank 的系数（全局同一公式）；空 rank 为零长缓冲。
-    abk::Buffer<Complex> coefficients(BAND_COUNT * map.ngmax);
+    adm::Buffer<Complex> coefficients(BAND_COUNT * map.ngmax);
     for (std::size_t ib = 0; ib < BAND_COUNT; ++ib) {
         for (std::size_t ig = 0; ig < map.ngmax; ++ig) {
             const std::int32_t grid_x = grid_index_of(map.g_miller_index[ig * 3 + 0], GRID_X);
@@ -345,7 +345,7 @@ void check_single_k_chain(const abk::CommunicationDomain& cd, const abk::FftGrid
     }
 
     // 逆变换：每个本地 slab 点对独立解析 Fourier 和；脏 scratch 不得影响结果。
-    abk::Buffer<Complex> slab(npt_loc);
+    adm::Buffer<Complex> slab(npt_loc);
     double largest_field_difference = 0.0;
     double largest_field_value = 0.0;
     for (std::size_t ib = 0; ib < BAND_COUNT; ++ib) {
@@ -354,7 +354,7 @@ void check_single_k_chain(const abk::CommunicationDomain& cd, const abk::FftGrid
         poison(send_buf);
         poison(recv_buf);
         std::fill_n(slab.data(), slab.size(), Complex{});
-        abk::fft_g_to_grid(
+        adm::fft_g_to_grid(
             cd, part, map, GRID_X, GRID_Y, GRID_Z, stick_columns,
             std::span<const Complex>(coefficients.data() + ib * map.ngmax, map.ngmax),
             std::span<Complex>(slab.data(), slab.size()), slab_work, stick_work, send_buf, recv_buf,
@@ -379,13 +379,13 @@ void check_single_k_chain(const abk::CommunicationDomain& cd, const abk::FftGrid
         largest_field_difference = std::max(largest_field_difference, largest);
 
         // 正变换应返回本 rank 的 active 系数；尾哨兵不得被写。
-        abk::Buffer<Complex> recovered(map.ngmax + 1);
+        adm::Buffer<Complex> recovered(map.ngmax + 1);
         std::fill_n(recovered.data(), recovered.size(), Complex(777.0, -777.0));
         poison(slab_work);
         poison(stick_work);
         poison(send_buf);
         poison(recv_buf);
-        abk::fft_grid_to_g(cd, part, map, GRID_X, GRID_Y, GRID_Z, stick_columns,
+        adm::fft_grid_to_g(cd, part, map, GRID_X, GRID_Y, GRID_Z, stick_columns,
                            std::span<const Complex>(slab.data(), slab.size()),
                            std::span<Complex>(recovered.data(), recovered.size()), slab_work,
                            stick_work, send_buf, recv_buf, plans);
@@ -405,16 +405,16 @@ void check_single_k_chain(const abk::CommunicationDomain& cd, const abk::FftGrid
         << largest_field_difference;
 
     // rho：Σ occ·|u|²/Ω，空 G rank 的本地 rho 仍非零；全局积分电荷等于 Σ occ·Σ|c|²。
-    abk::Buffer<double> occupation(BAND_COUNT);
+    adm::Buffer<double> occupation(BAND_COUNT);
     occupation.data()[0] = 1.0;
     occupation.data()[1] = 0.7;
-    abk::Buffer<double> rho(npt_loc);
+    adm::Buffer<double> rho(npt_loc);
     poison(rho);
     poison(slab_work);
     poison(stick_work);
     poison(send_buf);
     poison(recv_buf);
-    abk::calc_rho_from_wfc(cd, part, map, GRID_X, GRID_Y, GRID_Z, stick_columns,
+    adm::calc_rho_from_wfc(cd, part, map, GRID_X, GRID_Y, GRID_Z, stick_columns,
                            std::span<const Complex>(coefficients.data(), coefficients.size()),
                            std::span<const double>(occupation.data(), occupation.size()),
                            cell_volume(), std::span<double>(rho.data(), rho.size()), slab_work,
@@ -450,15 +450,15 @@ void check_single_k_chain(const abk::CommunicationDomain& cd, const abk::FftGrid
     }
     local_charge *= cell_volume() / static_cast<double>(npt_total());
     double global_charge = 0.0;
-    abk::allreduce(cd, &local_charge, &global_charge, 1);
+    adm::allreduce(cd, &local_charge, &global_charge, 1);
     const double expect_charge =
         active_coefficient_norm(part, empty_rank, 0) * occupation.data()[0] +
         active_coefficient_norm(part, empty_rank, 1) * occupation.data()[1];
     EXPECT_LE(std::abs(global_charge - expect_charge), ANALYTIC_TOL) << "全局积分电荷";
 
     // hpsi：动能 + 非零局域势 + 非零 KB 秩/耦合的直接收缩参考。
-    abk::Buffer<double> kinetic(map.ngmax);
-    abk::Buffer<Complex> potential_grid(npt_loc);
+    adm::Buffer<double> kinetic(map.ngmax);
+    adm::Buffer<Complex> potential_grid(npt_loc);
     fill_potential_grid(potential_grid, part);
     double largest_potential = 0.0;
     for (std::size_t index = 0; index < potential_grid.size(); ++index) {
@@ -466,8 +466,8 @@ void check_single_k_chain(const abk::CommunicationDomain& cd, const abk::FftGrid
     }
     EXPECT_GT(largest_potential, 0.1) << "局域势必须非零（禁止用零势绕开势项）";
 
-    abk::Buffer<Complex> kb_projectors(map.ngmax * KB_RANK);
-    abk::Buffer<double> kb_coupling(KB_RANK * KB_RANK);
+    adm::Buffer<Complex> kb_projectors(map.ngmax * KB_RANK);
+    adm::Buffer<double> kb_coupling(KB_RANK * KB_RANK);
     for (std::size_t ig = 0; ig < map.ngmax; ++ig) {
         const std::int32_t grid_x = grid_index_of(map.g_miller_index[ig * 3 + 0], GRID_X);
         const std::int32_t grid_y = grid_index_of(map.g_miller_index[ig * 3 + 1], GRID_Y);
@@ -485,19 +485,19 @@ void check_single_k_chain(const abk::CommunicationDomain& cd, const abk::FftGrid
     }
     EXPECT_EQ(kb_projectors.size(), map.ngmax * KB_RANK) << "空 G rank 的 projector 表须零长";
 
-    abk::Buffer<Complex> result(BAND_COUNT * map.ngmax);
+    adm::Buffer<Complex> result(BAND_COUNT * map.ngmax);
     poison(result);
-    abk::Buffer<Complex> band_potential(map.ngmax + 1);
+    adm::Buffer<Complex> band_potential(map.ngmax + 1);
     std::fill_n(band_potential.data(), band_potential.size(), Complex(333.0, -333.0));
-    abk::Buffer<Complex> kb_overlap(KB_RANK + 1);
+    adm::Buffer<Complex> kb_overlap(KB_RANK + 1);
     std::fill_n(kb_overlap.data(), kb_overlap.size(), Complex(444.0, -444.0));
-    abk::Buffer<Complex> kb_projected(KB_RANK + 1);
+    adm::Buffer<Complex> kb_projected(KB_RANK + 1);
     std::fill_n(kb_projected.data(), kb_projected.size(), Complex(444.0, -444.0));
     poison(slab_work);
     poison(stick_work);
     poison(send_buf);
     poison(recv_buf);
-    abk::hpsi(cd, part, map, GRID_X, GRID_Y, GRID_Z, stick_columns,
+    adm::hpsi(cd, part, map, GRID_X, GRID_Y, GRID_Z, stick_columns,
               std::span<const Complex>(coefficients.data(), coefficients.size()), BAND_COUNT,
               std::span<const double>(kinetic.data(), kinetic.size()),
               std::span<const Complex>(potential_grid.data(), potential_grid.size()),
@@ -527,25 +527,25 @@ void check_single_k_chain(const abk::CommunicationDomain& cd, const abk::FftGrid
 }
 
 // 全 rank 全零输入的退化例；不是“局部场为零”的唯一数学可能。
-void check_zero_coefficients(const abk::CommunicationDomain& cd,
-                             const abk::FftGridRankPartition& part,
+void check_zero_coefficients(const adm::CommunicationDomain& cd,
+                             const adm::FftGridRankPartition& part,
                              const std::vector<std::int32_t>& stick_columns,
-                             abk::Buffer<Complex>& slab_work, abk::Buffer<Complex>& stick_work,
-                             abk::Buffer<Complex>& send_buf, abk::Buffer<Complex>& recv_buf,
-                             const abk::Buffer<fftw_plan>& plans) {
-    const abk::PlanewaveParallelMapping map = make_all_empty_mapping();
-    EXPECT_TRUE(abk::is_mapping_valid(map));
-    EXPECT_TRUE(abk::mapping_fits_partition(map, part));
-    EXPECT_TRUE(abk::is_fft_kernel_valid(part, map, GRID_X, GRID_Y, GRID_Z));
+                             adm::Buffer<Complex>& slab_work, adm::Buffer<Complex>& stick_work,
+                             adm::Buffer<Complex>& send_buf, adm::Buffer<Complex>& recv_buf,
+                             const adm::Buffer<fftw_plan>& plans) {
+    const adm::PlanewaveParallelMapping map = make_all_empty_mapping();
+    EXPECT_TRUE(adm::is_mapping_valid(map));
+    EXPECT_TRUE(adm::mapping_fits_partition(map, part));
+    EXPECT_TRUE(adm::is_fft_kernel_valid(part, map, GRID_X, GRID_Y, GRID_Z));
 
-    abk::Buffer<Complex> zero_coefficients(1);
-    abk::Buffer<Complex> slab(part.nplane_local * plane_size());
+    adm::Buffer<Complex> zero_coefficients(1);
+    adm::Buffer<Complex> slab(part.nplane_local * plane_size());
     std::fill_n(slab.data(), slab.size(), Complex(1.0, 1.0));
     poison(slab_work);
     poison(stick_work);
     poison(send_buf);
     poison(recv_buf);
-    abk::fft_g_to_grid(cd, part, map, GRID_X, GRID_Y, GRID_Z, stick_columns,
+    adm::fft_g_to_grid(cd, part, map, GRID_X, GRID_Y, GRID_Z, stick_columns,
                        std::span<const Complex>(zero_coefficients.data(), 0),
                        std::span<Complex>(slab.data(), slab.size()), slab_work, stick_work,
                        send_buf, recv_buf, plans);
@@ -565,41 +565,41 @@ TEST(EmptyKMappingTest, EmptyLocalRowsKeepNonzeroGlobalField) {
     EXPECT_EQ(signed_frequency(2, 3), -1);
     EXPECT_EQ(signed_frequency(3, 5), -2);
     EXPECT_EQ(signed_frequency(3, 6), -3);
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     if (cd.size() > static_cast<int>(GRID_Z)) {
         GTEST_SKIP() << "每 rank 至少一层 z-slab（要求 nrank ≤ nz=" << GRID_Z << "）";
     }
     const std::vector<std::int32_t> stick_columns = full_stick_columns();
     const std::vector<std::size_t> stick_len = full_stick_len();
-    const abk::FftGridRankPartition part =
-        abk::build_fft_partition_balanced(stick_len, GRID_Z, static_cast<std::size_t>(cd.size()),
+    const adm::FftGridRankPartition part =
+        adm::build_fft_partition_balanced(stick_len, GRID_Z, static_cast<std::size_t>(cd.size()),
                                           static_cast<std::size_t>(cd.rank()));
-    ASSERT_TRUE(abk::is_fft_partition_valid(part));
+    ASSERT_TRUE(adm::is_fft_partition_valid(part));
     ASSERT_GT(part.nplane_local, 0U);
     if (cd.size() > 1) {
         ASSERT_GT(part.ns_local, 0U) << "多 rank 下每个 rank 都必须分到棒（用例前置）";
     }
 
     // 真实非空 part 上的多 k 全空表：结构/容量合法，但现有单 k FFT 必须拒绝。
-    abk::PlanewaveParallelMapping multi_k_empty;
+    adm::PlanewaveParallelMapping multi_k_empty;
     multi_k_empty.nk = 2;
     multi_k_empty.ngmax = 0;
     multi_k_empty.ng_per_k = {0, 0};
-    EXPECT_TRUE(abk::is_mapping_valid(multi_k_empty));
-    EXPECT_TRUE(abk::mapping_fits_partition(multi_k_empty, part));
-    EXPECT_FALSE(abk::is_fft_kernel_valid(part, multi_k_empty, GRID_X, GRID_Y, GRID_Z));
+    EXPECT_TRUE(adm::is_mapping_valid(multi_k_empty));
+    EXPECT_TRUE(adm::mapping_fits_partition(multi_k_empty, part));
+    EXPECT_FALSE(adm::is_fft_kernel_valid(part, multi_k_empty, GRID_X, GRID_Y, GRID_Z));
 
     const std::size_t npt_plane = plane_size();
     const std::size_t scratch = std::max(part.ns_total * part.nplane_local, part.ns_local * GRID_Z);
-    abk::Buffer<Complex> slab_work(part.nplane_local * npt_plane);
-    abk::Buffer<Complex> stick_work(part.ns_local * GRID_Z);
-    abk::Buffer<Complex> send_buf(scratch);
-    abk::Buffer<Complex> recv_buf(scratch);
-    abk::Buffer<fftw_plan> plans(abk::FFT_PLAN_COUNT);
-    abk::make_fft_plans(GRID_X, GRID_Y, GRID_Z, part.nplane_local, part.ns_local, slab_work,
+    adm::Buffer<Complex> slab_work(part.nplane_local * npt_plane);
+    adm::Buffer<Complex> stick_work(part.ns_local * GRID_Z);
+    adm::Buffer<Complex> send_buf(scratch);
+    adm::Buffer<Complex> recv_buf(scratch);
+    adm::Buffer<fftw_plan> plans(adm::FFT_PLAN_COUNT);
+    adm::make_fft_plans(GRID_X, GRID_Y, GRID_Z, part.nplane_local, part.ns_local, slab_work,
                         stick_work, plans);
-    std::vector<fftw_plan> plan_snapshot(abk::FFT_PLAN_COUNT);
-    std::copy(plans.data(), plans.data() + abk::FFT_PLAN_COUNT, plan_snapshot.begin());
+    std::vector<fftw_plan> plan_snapshot(adm::FFT_PLAN_COUNT);
+    std::copy(plans.data(), plans.data() + adm::FFT_PLAN_COUNT, plan_snapshot.begin());
 
     // 第一张单 k：P=1 没有“其他 rank”，故用全 active 非空参考；P≥2 让 rank 0 空行。
     const std::size_t first_empty = cd.size() > 1 ? 0U : part.nrank;
@@ -613,8 +613,8 @@ TEST(EmptyKMappingTest, EmptyLocalRowsKeepNonzeroGlobalField) {
     check_zero_coefficients(cd, part, stick_columns, slab_work, stick_work, send_buf, recv_buf,
                             plans);
 
-    for (std::size_t slot = 0; slot < abk::FFT_PLAN_COUNT; ++slot) {
+    for (std::size_t slot = 0; slot < adm::FFT_PLAN_COUNT; ++slot) {
         EXPECT_EQ(plans.data()[slot], plan_snapshot[slot]) << "跨 k 不得重建 plans，slot=" << slot;
     }
-    abk::destroy_fft_plans(plans);
+    adm::destroy_fft_plans(plans);
 }

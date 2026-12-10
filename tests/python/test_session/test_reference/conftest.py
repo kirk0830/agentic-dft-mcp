@@ -21,9 +21,9 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 if str(REPO_ROOT / "python") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf import run_scf  # noqa: E402
-from abk.scf.input import prepare_input  # noqa: E402
-from abk.session import Session, reference_scf  # noqa: E402
+from adm.scf import run_scf  # noqa: E402
+from adm.scf.input import prepare_input  # noqa: E402
+from adm.session import Session, reference_scf  # noqa: E402
 from test_scf.conftest import (  # noqa: E402  (Si 体系常量 / 输入构造)
     DATA_DIR,
     H_CELL_ANGSTROM,

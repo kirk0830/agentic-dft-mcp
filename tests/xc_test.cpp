@@ -13,9 +13,9 @@
 #include <utility>
 #include <vector>
 
-#include "abk/core/buffer.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/scf/potential.h"
+#include "adm/core/buffer.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/scf/potential.h"
 
 namespace {
 
@@ -26,7 +26,7 @@ constexpr double CLOSED_FORM_TOL = 1e-14;
 //: 真空判据（与 Python/内核逐字一致）：rho > 1e-14 才算占据。
 constexpr double OCCUPIED_RHO_THRESHOLD = 1e-14;
 
-//: PZ1981 对 Ceperley-Alder 均匀电子气的拟合常数（与 python/abk/scf/potential.py 一致）。
+//: PZ1981 对 Ceperley-Alder 均匀电子气的拟合常数（与 python/adm/scf/potential.py 一致）。
 //: 本文件把它们再写一遍是**独立转写**（第二份阅读文献闭式），用于交叉验证内核；
 //: 内核侧的权威基准仍是 Python 参考（golden，GOLDEN_TOL）。
 constexpr double PZ_A = 0.0311;
@@ -174,7 +174,7 @@ bool load_golden(const std::string& path, Golden& golden) {
 }
 
 std::string golden_path(const char* name, int nrank) {
-    return std::string(ABK_TEST_DATA_DIR) + "/xc/" + name + "_p" + std::to_string(nrank) + ".txt";
+    return std::string(ADM_TEST_DATA_DIR) + "/xc/" + name + "_p" + std::to_string(nrank) + ".txt";
 }
 
 bool golden_exists(const std::string& path) {
@@ -199,17 +199,17 @@ double relative_difference(std::span<const double> actual, std::span<const doubl
 }
 
 // --- 硬门 1：C++ == Python（exc / vxc，逐 rank 本地 slab）----------------------------------
-void check_golden_case(const char* name, const abk::CommunicationDomain& cd) {
+void check_golden_case(const char* name, const adm::CommunicationDomain& cd) {
     Golden golden;
     const std::string path = golden_path(name, cd.size());
     ASSERT_TRUE(load_golden(path, golden)) << "基准文件缺失或格式错：" << path;
     ASSERT_EQ(golden.nrank, static_cast<std::size_t>(cd.size()));
 
     const GoldenRank& expected = golden.ranks[static_cast<std::size_t>(cd.rank())];
-    abk::Buffer<double> exc_buf(expected.npt_loc);
-    abk::Buffer<double> vxc_buf(expected.npt_loc);
+    adm::Buffer<double> exc_buf(expected.npt_loc);
+    adm::Buffer<double> vxc_buf(expected.npt_loc);
 
-    abk::calc_exc_vxc_pz(std::span<const double>(expected.rho.data(), expected.rho.size()),
+    adm::calc_exc_vxc_pz(std::span<const double>(expected.rho.data(), expected.rho.size()),
                          std::span<double>(exc_buf.data(), exc_buf.size()),
                          std::span<double>(vxc_buf.data(), vxc_buf.size()));
 
@@ -240,7 +240,7 @@ void check_golden_case(const char* name, const abk::CommunicationDomain& cd) {
 }
 
 TEST(XcTest, MatchesPythonReference) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     int checked = 0;
     for (const char* name : {"spread4x3x5", "threshold2x2x4"}) {
         const std::string path = golden_path(name, cd.size());
@@ -264,9 +264,9 @@ TEST(XcTest, AnalyticExchangeAndCorrelationClosedForms) {
     for (const double rs : radii) {
         rho.push_back(3.0 / (4.0 * std::numbers::pi * rs * rs * rs)); // ρ = 3/(4π rs³)
     }
-    abk::Buffer<double> exc_buf(rho.size());
-    abk::Buffer<double> vxc_buf(rho.size());
-    abk::calc_exc_vxc_pz(std::span<const double>(rho.data(), rho.size()),
+    adm::Buffer<double> exc_buf(rho.size());
+    adm::Buffer<double> vxc_buf(rho.size());
+    adm::calc_exc_vxc_pz(std::span<const double>(rho.data(), rho.size()),
                          std::span<double>(exc_buf.data(), exc_buf.size()),
                          std::span<double>(vxc_buf.data(), vxc_buf.size()));
 
@@ -296,9 +296,9 @@ TEST(XcTest, PotentialIsEnergyMinusRsOverThreeDerivative) {
             3.0 / (4.0 * std::numbers::pi * (rs - step) * (rs - step) * (rs - step)),
             3.0 / (4.0 * std::numbers::pi * rs * rs * rs),
             3.0 / (4.0 * std::numbers::pi * (rs + step) * (rs + step) * (rs + step))};
-        abk::Buffer<double> exc_buf(shells.size());
-        abk::Buffer<double> vxc_buf(shells.size());
-        abk::calc_exc_vxc_pz(std::span<const double>(shells.data(), shells.size()),
+        adm::Buffer<double> exc_buf(shells.size());
+        adm::Buffer<double> vxc_buf(shells.size());
+        adm::calc_exc_vxc_pz(std::span<const double>(shells.data(), shells.size()),
                              std::span<double>(exc_buf.data(), exc_buf.size()),
                              std::span<double>(vxc_buf.data(), vxc_buf.size()));
         const double derivative = (exc_buf.data()[2] - exc_buf.data()[0]) / (2.0 * step); // dε/drs
@@ -313,9 +313,9 @@ TEST(XcTest, BranchSelectionAtRsOne) {
     // 两侧取 1±3e-12 的密度偏移（对数/有理两支各一侧），避开 1 ulp 量级的 cbrt 舍入。
     const std::vector<double> rho{critical_rho * (1.0 + 3e-12), critical_rho,
                                   critical_rho * (1.0 - 3e-12)};
-    abk::Buffer<double> exc_buf(rho.size());
-    abk::Buffer<double> vxc_buf(rho.size());
-    abk::calc_exc_vxc_pz(std::span<const double>(rho.data(), rho.size()),
+    adm::Buffer<double> exc_buf(rho.size());
+    adm::Buffer<double> vxc_buf(rho.size());
+    adm::calc_exc_vxc_pz(std::span<const double>(rho.data(), rho.size()),
                          std::span<double>(exc_buf.data(), exc_buf.size()),
                          std::span<double>(vxc_buf.data(), vxc_buf.size()));
 
@@ -354,9 +354,9 @@ TEST(XcTest, VacuumThresholdIsExclusive) {
     const double above = std::nextafter(OCCUPIED_RHO_THRESHOLD, 1.0);
     const double below = std::nextafter(OCCUPIED_RHO_THRESHOLD, 0.0);
     const std::vector<double> rho{0.0, 5e-324, 1e-300, below, OCCUPIED_RHO_THRESHOLD, above};
-    abk::Buffer<double> exc_buf(rho.size());
-    abk::Buffer<double> vxc_buf(rho.size());
-    abk::calc_exc_vxc_pz(std::span<const double>(rho.data(), rho.size()),
+    adm::Buffer<double> exc_buf(rho.size());
+    adm::Buffer<double> vxc_buf(rho.size());
+    adm::calc_exc_vxc_pz(std::span<const double>(rho.data(), rho.size()),
                          std::span<double>(exc_buf.data(), exc_buf.size()),
                          std::span<double>(vxc_buf.data(), vxc_buf.size()));
 
@@ -376,18 +376,18 @@ TEST(XcTest, VacuumThresholdIsExclusive) {
 TEST(XcTest, ElementwiseLocalityAndBufferReuse) {
     const std::vector<double> full{0.0, 1e-14, 1e-3, 0.1,   3.0 / (4.0 * std::numbers::pi),
                                    0.5, 1.0,   1e3,  2e-14, 0.02};
-    abk::Buffer<double> exc_full(full.size());
-    abk::Buffer<double> vxc_full(full.size());
-    abk::Buffer<double> exc_part(full.size());
-    abk::Buffer<double> vxc_part(full.size());
+    adm::Buffer<double> exc_full(full.size());
+    adm::Buffer<double> vxc_full(full.size());
+    adm::Buffer<double> exc_part(full.size());
+    adm::Buffer<double> vxc_part(full.size());
 
-    abk::calc_exc_vxc_pz(std::span<const double>(full.data(), full.size()),
+    adm::calc_exc_vxc_pz(std::span<const double>(full.data(), full.size()),
                          std::span<double>(exc_full.data(), exc_full.size()),
                          std::span<double>(vxc_full.data(), vxc_full.size()));
 
     // 同一个元素单独算（本 rank 本地、无邻居效应）必须与整段一致：逐格点、无通信。
     for (std::size_t index = 0; index < full.size(); ++index) {
-        abk::calc_exc_vxc_pz(std::span<const double>(full.data() + index, 1),
+        adm::calc_exc_vxc_pz(std::span<const double>(full.data() + index, 1),
                              std::span<double>(exc_part.data() + index, 1),
                              std::span<double>(vxc_part.data() + index, 1));
         EXPECT_EQ(exc_part.data()[index], exc_full.data()[index]) << "index=" << index;
@@ -400,7 +400,7 @@ TEST(XcTest, ElementwiseLocalityAndBufferReuse) {
     const std::span<double> exc_span(exc_storage.data() + 1, full.size());
     const std::span<double> vxc_span(vxc_storage.data() + 1, full.size());
     for (int repeat = 0; repeat < 3; ++repeat) {
-        abk::calc_exc_vxc_pz(std::span<const double>(full.data(), full.size()), exc_span, vxc_span);
+        adm::calc_exc_vxc_pz(std::span<const double>(full.data(), full.size()), exc_span, vxc_span);
         for (std::size_t index = 0; index < full.size(); ++index) {
             EXPECT_EQ(exc_span[index], exc_full.data()[index]) << "index=" << index;
             EXPECT_EQ(vxc_span[index], vxc_full.data()[index]) << "index=" << index;
@@ -414,7 +414,7 @@ TEST(XcTest, ElementwiseLocalityAndBufferReuse) {
 
 // --- 硬门 7：空 slab（本 rank 无格点）不崩、不写 -------------------------------------------
 TEST(XcTest, EmptySlabIsNoOp) {
-    abk::calc_exc_vxc_pz(std::span<const double>{}, std::span<double>{}, std::span<double>{});
+    adm::calc_exc_vxc_pz(std::span<const double>{}, std::span<double>{}, std::span<double>{});
     SUCCEED();
 }
 
@@ -431,7 +431,7 @@ constexpr double LIBXC_GOLDEN_TOL = 1e-15;
 //: 用错泛函（如 LDA_C_PZ_MOD=10）或错单位会远超这条线。
 constexpr double LIBXC_PZ_TOL = 1e-14;
 
-void check_libxc_golden_case(const char* name, const abk::CommunicationDomain& cd) {
+void check_libxc_golden_case(const char* name, const adm::CommunicationDomain& cd) {
     Golden golden;
     const std::string path = golden_path(name, cd.size());
     ASSERT_TRUE(load_golden(path, golden)) << "基准文件缺失或格式错：" << path;
@@ -439,15 +439,15 @@ void check_libxc_golden_case(const char* name, const abk::CommunicationDomain& c
 
     const GoldenRank& expected = golden.ranks[static_cast<std::size_t>(cd.rank())];
     const std::size_t npt_loc = expected.npt_loc;
-    abk::Buffer<double> exc_buf(npt_loc);
-    abk::Buffer<double> vxc_buf(npt_loc);
-    abk::Buffer<double> pz_exc_buf(npt_loc);
-    abk::Buffer<double> pz_vxc_buf(npt_loc);
+    adm::Buffer<double> exc_buf(npt_loc);
+    adm::Buffer<double> vxc_buf(npt_loc);
+    adm::Buffer<double> pz_exc_buf(npt_loc);
+    adm::Buffer<double> pz_vxc_buf(npt_loc);
     const std::span<const double> rho(expected.rho.data(), expected.rho.size());
 
-    abk::calc_exc_vxc_libxc(rho, std::span<double>(exc_buf.data(), npt_loc),
+    adm::calc_exc_vxc_libxc(rho, std::span<double>(exc_buf.data(), npt_loc),
                             std::span<double>(vxc_buf.data(), npt_loc));
-    abk::calc_exc_vxc_pz(rho, std::span<double>(pz_exc_buf.data(), npt_loc),
+    adm::calc_exc_vxc_pz(rho, std::span<double>(pz_exc_buf.data(), npt_loc),
                          std::span<double>(pz_vxc_buf.data(), npt_loc));
 
     // 硬门 ①：C++ libxc == Python libxc（基准 reference 为 python_calc_exc_vxc_lda_libxc）。
@@ -490,7 +490,7 @@ void check_libxc_golden_case(const char* name, const abk::CommunicationDomain& c
 }
 
 TEST(XcTest, LibxcMatchesPythonLibxcAndHardcodedPz) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     int checked = 0;
     for (const char* name : {"spread4x3x5_libxc", "threshold2x2x4_libxc"}) {
         const std::string path = golden_path(name, cd.size());
@@ -510,14 +510,14 @@ TEST(XcTest, LibxcBranchSelectionAtRsOne) {
     const double critical_rho = 3.0 / (4.0 * std::numbers::pi); // rs = 1 对应的密度
     const std::vector<double> rho{critical_rho * (1.0 + 3e-12), critical_rho,
                                   critical_rho * (1.0 - 3e-12)};
-    abk::Buffer<double> exc_libxc(rho.size());
-    abk::Buffer<double> vxc_libxc(rho.size());
-    abk::Buffer<double> exc_pz(rho.size());
-    abk::Buffer<double> vxc_pz(rho.size());
-    abk::calc_exc_vxc_libxc(std::span<const double>(rho.data(), rho.size()),
+    adm::Buffer<double> exc_libxc(rho.size());
+    adm::Buffer<double> vxc_libxc(rho.size());
+    adm::Buffer<double> exc_pz(rho.size());
+    adm::Buffer<double> vxc_pz(rho.size());
+    adm::calc_exc_vxc_libxc(std::span<const double>(rho.data(), rho.size()),
                             std::span<double>(exc_libxc.data(), exc_libxc.size()),
                             std::span<double>(vxc_libxc.data(), vxc_libxc.size()));
-    abk::calc_exc_vxc_pz(std::span<const double>(rho.data(), rho.size()),
+    adm::calc_exc_vxc_pz(std::span<const double>(rho.data(), rho.size()),
                          std::span<double>(exc_pz.data(), exc_pz.size()),
                          std::span<double>(vxc_pz.data(), vxc_pz.size()));
 
@@ -536,9 +536,9 @@ TEST(XcTest, LibxcVacuumThresholdIsExclusive) {
     const double invalid_density = std::numeric_limits<double>::quiet_NaN();
     const std::vector<double> rho{
         0.0, 5e-324, 1e-300, -1.0, OCCUPIED_RHO_THRESHOLD, invalid_density, above};
-    abk::Buffer<double> exc_buf(rho.size());
-    abk::Buffer<double> vxc_buf(rho.size());
-    abk::calc_exc_vxc_libxc(std::span<const double>(rho.data(), rho.size()),
+    adm::Buffer<double> exc_buf(rho.size());
+    adm::Buffer<double> vxc_buf(rho.size());
+    adm::calc_exc_vxc_libxc(std::span<const double>(rho.data(), rho.size()),
                             std::span<double>(exc_buf.data(), exc_buf.size()),
                             std::span<double>(vxc_buf.data(), vxc_buf.size()));
     for (std::size_t index = 0; index < 6; ++index) {
@@ -553,14 +553,14 @@ TEST(XcTest, LibxcVacuumThresholdIsExclusive) {
     // 与硬编码的差会跳到 ~1.6e-5；本内核关掉 libxc 掩码，故必须仍落在同泛函判据内。
     const std::vector<double> neighbourhood{above, 1.1e-14, 1.5e-14, 2e-14, 4e-14};
     const std::size_t near_count = neighbourhood.size();
-    abk::Buffer<double> near_libxc_exc(near_count);
-    abk::Buffer<double> near_libxc_vxc(near_count);
-    abk::Buffer<double> near_pz_exc(near_count);
-    abk::Buffer<double> near_pz_vxc(near_count);
+    adm::Buffer<double> near_libxc_exc(near_count);
+    adm::Buffer<double> near_libxc_vxc(near_count);
+    adm::Buffer<double> near_pz_exc(near_count);
+    adm::Buffer<double> near_pz_vxc(near_count);
     const std::span<const double> near_rho(neighbourhood.data(), near_count);
-    abk::calc_exc_vxc_libxc(near_rho, std::span<double>(near_libxc_exc.data(), near_count),
+    adm::calc_exc_vxc_libxc(near_rho, std::span<double>(near_libxc_exc.data(), near_count),
                             std::span<double>(near_libxc_vxc.data(), near_count));
-    abk::calc_exc_vxc_pz(near_rho, std::span<double>(near_pz_exc.data(), near_count),
+    adm::calc_exc_vxc_pz(near_rho, std::span<double>(near_pz_exc.data(), near_count),
                          std::span<double>(near_pz_vxc.data(), near_count));
     for (std::size_t index = 0; index < near_count; ++index) {
         EXPECT_NEAR(near_libxc_exc.data()[index], near_pz_exc.data()[index], LIBXC_PZ_TOL)
@@ -575,18 +575,18 @@ TEST(XcTest, LibxcElementwiseLocalityAndBufferReuse) {
     const std::vector<double> full{0.0,   1e-14, 1e-3, 0.1,   3.0 / (4.0 * std::numbers::pi),
                                    0.5,   1.0,   1e3,  2e-14, 0.02,
                                    1e-13, 7.5};
-    abk::Buffer<double> exc_full(full.size());
-    abk::Buffer<double> vxc_full(full.size());
-    abk::Buffer<double> exc_part(full.size());
-    abk::Buffer<double> vxc_part(full.size());
+    adm::Buffer<double> exc_full(full.size());
+    adm::Buffer<double> vxc_full(full.size());
+    adm::Buffer<double> exc_part(full.size());
+    adm::Buffer<double> vxc_part(full.size());
 
-    abk::calc_exc_vxc_libxc(std::span<const double>(full.data(), full.size()),
+    adm::calc_exc_vxc_libxc(std::span<const double>(full.data(), full.size()),
                             std::span<double>(exc_full.data(), exc_full.size()),
                             std::span<double>(vxc_full.data(), vxc_full.size()));
 
     // 单点单独调（libxc 内部按块循环的边界情形）必须与整段逐位一致：逐点、无跨点状态。
     for (std::size_t index = 0; index < full.size(); ++index) {
-        abk::calc_exc_vxc_libxc(std::span<const double>(full.data() + index, 1),
+        adm::calc_exc_vxc_libxc(std::span<const double>(full.data() + index, 1),
                                 std::span<double>(exc_part.data() + index, 1),
                                 std::span<double>(vxc_part.data() + index, 1));
         EXPECT_EQ(exc_part.data()[index], exc_full.data()[index]) << "index=" << index;
@@ -598,16 +598,16 @@ TEST(XcTest, LibxcElementwiseLocalityAndBufferReuse) {
     for (std::size_t index = 0; index < long_rho.size(); ++index) {
         long_rho[index] = 1e-3 * static_cast<double>(1 + index % 97);
     }
-    abk::Buffer<double> long_exc(long_rho.size());
-    abk::Buffer<double> long_vxc(long_rho.size());
-    abk::calc_exc_vxc_libxc(std::span<const double>(long_rho.data(), long_rho.size()),
+    adm::Buffer<double> long_exc(long_rho.size());
+    adm::Buffer<double> long_vxc(long_rho.size());
+    adm::calc_exc_vxc_libxc(std::span<const double>(long_rho.data(), long_rho.size()),
                             std::span<double>(long_exc.data(), long_exc.size()),
                             std::span<double>(long_vxc.data(), long_vxc.size()));
     for (std::size_t index = 0; index < long_rho.size(); ++index) {
         const double single_rho = long_rho[index];
-        abk::Buffer<double> single_exc(1);
-        abk::Buffer<double> single_vxc(1);
-        abk::calc_exc_vxc_libxc(std::span<const double>(&single_rho, 1),
+        adm::Buffer<double> single_exc(1);
+        adm::Buffer<double> single_vxc(1);
+        adm::calc_exc_vxc_libxc(std::span<const double>(&single_rho, 1),
                                 std::span<double>(single_exc.data(), 1),
                                 std::span<double>(single_vxc.data(), 1));
         ASSERT_EQ(single_exc.data()[0], long_exc.data()[index]) << "index=" << index;
@@ -620,7 +620,7 @@ TEST(XcTest, LibxcElementwiseLocalityAndBufferReuse) {
     const std::span<double> exc_span(exc_storage.data() + 1, full.size());
     const std::span<double> vxc_span(vxc_storage.data() + 1, full.size());
     for (int repeat = 0; repeat < 3; ++repeat) {
-        abk::calc_exc_vxc_libxc(std::span<const double>(full.data(), full.size()), exc_span,
+        adm::calc_exc_vxc_libxc(std::span<const double>(full.data(), full.size()), exc_span,
                                 vxc_span);
         for (std::size_t index = 0; index < full.size(); ++index) {
             EXPECT_EQ(exc_span[index], exc_full.data()[index]) << "index=" << index;
@@ -635,7 +635,7 @@ TEST(XcTest, LibxcElementwiseLocalityAndBufferReuse) {
 
 // --- 硬门 11：libxc 路径空 slab 不崩（本 rank 无格点时不调 libxc、不写）-------------------
 TEST(XcTest, LibxcEmptySlabIsNoOp) {
-    abk::calc_exc_vxc_libxc(std::span<const double>{}, std::span<double>{}, std::span<double>{});
+    adm::calc_exc_vxc_libxc(std::span<const double>{}, std::span<double>{}, std::span<double>{});
     SUCCEED();
 }
 

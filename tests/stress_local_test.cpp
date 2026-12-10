@@ -14,8 +14,8 @@
 #include <string>
 #include <vector>
 
-#include "abk/parallel/communication_domain.h"
-#include "abk/scf/stress.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/scf/stress.h"
 
 // 解析应力第二子卡：局域赝势项（report ②）+ dṽ/dG² 导数核。
 // 硬门：
@@ -255,7 +255,7 @@ bool load_golden(const std::string& path, Golden& golden) {
 }
 
 std::string golden_path(const std::string& name) {
-    return std::string(ABK_TEST_DATA_DIR) + "/stress_local/" + name + ".txt";
+    return std::string(ADM_TEST_DATA_DIR) + "/stress_local/" + name + ".txt";
 }
 
 struct BlockSlice {
@@ -337,16 +337,16 @@ LocalScratch make_scratch(std::size_t nmesh, std::size_t ng_local, double fill) 
     return scratch;
 }
 
-std::array<double, 6> call_local(const abk::CommunicationDomain& cd, const Golden& golden,
+std::array<double, 6> call_local(const adm::CommunicationDomain& cd, const Golden& golden,
                                  const LocalG& local, LocalScratch& scratch) {
     std::array<double, 7> output{};
     output[6] = 42.5; // 尾哨兵：内核只写 [0,6)
-    const abk::StressStatus status = abk::calc_stress_local(
+    const adm::StressStatus status = adm::calc_stress_local(
         cd, local.rho_g, local.structure_factor, local.g_cart, local.g_squared, golden.grid_radius,
         golden.grid_weights, golden.local_radial, golden.local_energy, golden.volume,
         golden.valence_charge, scratch.derivative_integrand, scratch.radial_derivative,
         scratch.derivative, scratch.weights, std::span<double>(output.data(), 6));
-    EXPECT_EQ(status, abk::StressStatus::OK);
+    EXPECT_EQ(status, adm::StressStatus::OK);
     EXPECT_DOUBLE_EQ(output[6], 42.5) << "stress_6 只写 6 个分量";
     return to_array(std::span<const double>(output.data(), 6));
 }
@@ -355,7 +355,7 @@ std::array<double, 6> call_local(const abk::CommunicationDomain& cd, const Golde
 class LocalGoldenTest : public ::testing::TestWithParam<const char*> {};
 
 TEST_P(LocalGoldenTest, MatchesAnalyticAndFiniteDifference) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     const std::string name = GetParam();
     ASSERT_TRUE(load_golden(golden_path(name), golden)) << "基准文件缺失或格式错：" << name;
@@ -417,7 +417,7 @@ TEST(DerivativeKernelAnchorTest, Type3TermSignAndFactor) {
     std::array<double, 4> derivative{};
     std::array<double, 4> radial_scratch{};
     std::array<double, 1> derivative_integrand{};
-    abk::calc_vloc_derivative(g_squared, radius, weights, local_radial, volume, 0.0,
+    adm::calc_vloc_derivative(g_squared, radius, weights, local_radial, volume, 0.0,
                               derivative_integrand, radial_scratch, derivative);
     EXPECT_DOUBLE_EQ(derivative[0], 0.0);
     for (std::size_t index = 1; index < g_squared.size(); ++index) {
@@ -443,7 +443,7 @@ TEST(DerivativeKernelAnchorTest, CoulombTermSignAndFactor) {
     std::array<double, 3> derivative{};
     std::array<double, 3> radial_scratch{};
     std::array<double, 3> derivative_integrand{};
-    abk::calc_vloc_derivative(g_squared, radius, weights, local_radial, volume, valence_charge,
+    adm::calc_vloc_derivative(g_squared, radius, weights, local_radial, volume, valence_charge,
                               derivative_integrand, radial_scratch, derivative);
     EXPECT_DOUBLE_EQ(derivative[0], 0.0);
     for (std::size_t index = 1; index < g_squared.size(); ++index) {
@@ -485,7 +485,7 @@ std::array<double, 9> invert_matrix(const std::array<double, 9>& matrix) {
 TEST(DegenerateFiniteDifferenceTest, AssemblyMatchesIndependentEnergyDerivative) {
     // 小径向网格 + 小 G 集：短程化核 A·r·e^{−r²} 与真实库仑尾同时存在，两项量级相当，
     // 相对符号若弄反 FD 立刻分离。能量函数完全在测试侧用 j₀ 闭式重建（不调被测导数核）。
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const std::array<double, 4> radius{0.5, 1.2, 2.5, 5.0};
     const std::array<double, 4> weights{0.35, 0.9, 1.7, 3.0};
     const double valence_charge = 2.0;
@@ -566,12 +566,12 @@ TEST(DegenerateFiniteDifferenceTest, AssemblyMatchesIndependentEnergyDerivative)
     LocalScratch scratch = make_scratch(radius.size(), local.ng, 0.0);
 
     std::array<double, 6> stress{};
-    ASSERT_EQ(abk::calc_stress_local(cd, local.rho_g, local.structure_factor, local.g_cart,
+    ASSERT_EQ(adm::calc_stress_local(cd, local.rho_g, local.structure_factor, local.g_cart,
                                      local.g_squared, radius, weights, local_radial, local_energy,
                                      volume, valence_charge, scratch.derivative_integrand,
                                      scratch.radial_derivative, scratch.derivative, scratch.weights,
                                      std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
 
     constexpr double CENTRAL_STEP = 1e-4;
     constexpr std::array<std::array<std::size_t, 2>, 6> COMPONENT_PAIRS{
@@ -598,7 +598,7 @@ TEST(DegenerateFiniteDifferenceTest, AssemblyMatchesIndependentEnergyDerivative)
 
 // --- 硬门 5：立方对称 + G=0（单原子大胞锚点）-------------------------------------------------
 TEST(LocalCubicSymmetryTest, DiagonalEqualAndOffDiagonalZero) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     for (const char* name : {"si_cubic_symmetric", "si_large_cell_coulomb"}) {
         Golden golden;
         ASSERT_TRUE(load_golden(golden_path(name), golden)) << "基准文件缺失：" << name;
@@ -617,7 +617,7 @@ TEST(LocalCubicSymmetryTest, DiagonalEqualAndOffDiagonalZero) {
 
 // --- 硬门 6：归约抗变异（缺 allreduce：P=2 只看本地部分和，P=1 看 0）--------------------------
 TEST(LocalReductionTest, GlobalReductionIsObservable) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     ASSERT_TRUE(load_golden(golden_path("si_triclinic_general"), golden));
     const BlockSlice slice = block_slice(golden.ng, cd.rank(), cd.size());
@@ -628,7 +628,7 @@ TEST(LocalReductionTest, GlobalReductionIsObservable) {
     // 本地部分和（只用本 rank 的 G 行 + 本地导数核，无 allreduce）——缺归约时这就是返回的东西。
     std::array<double, 6> local_only{0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
     if (local.ng > 0) {
-        abk::calc_vloc_derivative(local.g_squared, golden.grid_radius, golden.grid_weights,
+        adm::calc_vloc_derivative(local.g_squared, golden.grid_radius, golden.grid_weights,
                                   golden.local_radial, golden.volume, golden.valence_charge,
                                   scratch.derivative_integrand, scratch.radial_derivative,
                                   scratch.derivative);
@@ -641,7 +641,7 @@ TEST(LocalReductionTest, GlobalReductionIsObservable) {
                 std::real(std::conj(local.rho_g[ig]) * local.structure_factor[ig]);
             scratch.weights[ig] = -2.0 * scratch.derivative[ig] * overlap;
         }
-        abk::calc_strain_coupling_6(std::span<const double>(scratch.weights.data(), local.ng),
+        adm::calc_strain_coupling_6(std::span<const double>(scratch.weights.data(), local.ng),
                                     local.g_cart,
                                     std::span<double>(local_only.data(), local_only.size()));
         for (std::size_t component = 0; component < 3; ++component) {
@@ -664,7 +664,7 @@ TEST(LocalReductionTest, GlobalReductionIsObservable) {
 
 // --- 硬门 7：空输入 / 形状守卫 / 非法值（ADR-0027 禁则 5）------------------------------------
 TEST(LocalGuardTest, EmptyAndBadInputs) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     std::array<double, 6> stress{};
     const std::array<double, 2> radius{1.0, 2.0};
     const std::array<double, 2> weights{0.5, 1.0};
@@ -673,12 +673,12 @@ TEST(LocalGuardTest, EmptyAndBadInputs) {
     std::array<double, 2> ng_scratch{};
 
     // 空 G 集（nmesh > 0）是合法退化：只剩 −δ·E_loc/Ω。
-    ASSERT_EQ(abk::calc_stress_local(cd, std::span<const Complex>{}, std::span<const Complex>{},
+    ASSERT_EQ(adm::calc_stress_local(cd, std::span<const Complex>{}, std::span<const Complex>{},
                                      std::span<const double>{}, std::span<const double>{}, radius,
                                      weights, local_radial, -6.0, 4.0, 2.0, derivative_integrand,
                                      ng_scratch, ng_scratch, ng_scratch,
                                      std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
     for (std::size_t component = 0; component < 3; ++component) {
         EXPECT_NEAR(stress[component], 1.5, ANCHOR_TOL) << "空 G：−E_loc/Ω = 6/4";
     }
@@ -687,53 +687,53 @@ TEST(LocalGuardTest, EmptyAndBadInputs) {
     }
 
     // nmesh = 0 也是合法退化（径向网格空 ⇒ 导数 0 ⇒ 只有对角项）。
-    ASSERT_EQ(abk::calc_stress_local(cd, std::span<const Complex>{}, std::span<const Complex>{},
+    ASSERT_EQ(adm::calc_stress_local(cd, std::span<const Complex>{}, std::span<const Complex>{},
                                      std::span<const double>{}, std::span<const double>{},
                                      std::span<const double>{}, std::span<const double>{},
                                      std::span<const double>{}, -6.0, 4.0, 2.0, std::span<double>{},
                                      std::span<double>{}, std::span<double>{}, std::span<double>{},
                                      std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
     EXPECT_NEAR(stress[0], 1.5, ANCHOR_TOL);
 
     const std::array<double, 4> bad_g{1.0, 0.0, 0.0, 0.0}; // 不是 3 的整数倍
-    EXPECT_EQ(abk::calc_stress_local(cd, std::span<const Complex>{}, std::span<const Complex>{},
+    EXPECT_EQ(adm::calc_stress_local(cd, std::span<const Complex>{}, std::span<const Complex>{},
                                      bad_g, std::span<const double>{}, radius, weights,
                                      local_radial, 0.0, 4.0, 2.0, derivative_integrand, ng_scratch,
                                      ng_scratch, ng_scratch,
                                      std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::BAD_SHAPE);
+              adm::StressStatus::BAD_SHAPE);
 
     const std::array<double, 3> one_g{1.0, 0.0, 0.0};
     const std::array<double, 1> one_squared{1.0};
     const std::array<Complex, 1> one_factor{Complex(1.0, 0.0)};
     // scratch 不足 ng。
-    EXPECT_EQ(abk::calc_stress_local(cd, one_factor, one_factor, one_g, one_squared, radius,
+    EXPECT_EQ(adm::calc_stress_local(cd, one_factor, one_factor, one_g, one_squared, radius,
                                      weights, local_radial, 0.0, 4.0, 2.0, derivative_integrand,
                                      std::span<double>{}, std::span<double>{}, std::span<double>{},
                                      std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::BAD_SHAPE);
+              adm::StressStatus::BAD_SHAPE);
     // 体积非正 / 能量非有限 / Z 为负。
-    EXPECT_EQ(abk::calc_stress_local(cd, one_factor, one_factor, one_g, one_squared, radius,
+    EXPECT_EQ(adm::calc_stress_local(cd, one_factor, one_factor, one_g, one_squared, radius,
                                      weights, local_radial, 0.0, -1.0, 2.0, derivative_integrand,
                                      ng_scratch, ng_scratch, ng_scratch,
                                      std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::BAD_VALUE);
-    EXPECT_EQ(abk::calc_stress_local(cd, one_factor, one_factor, one_g, one_squared, radius,
+              adm::StressStatus::BAD_VALUE);
+    EXPECT_EQ(adm::calc_stress_local(cd, one_factor, one_factor, one_g, one_squared, radius,
                                      weights, local_radial, std::numeric_limits<double>::infinity(),
                                      4.0, 2.0, derivative_integrand, ng_scratch, ng_scratch,
                                      ng_scratch, std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::BAD_VALUE);
-    EXPECT_EQ(abk::calc_stress_local(cd, one_factor, one_factor, one_g, one_squared, radius,
+              adm::StressStatus::BAD_VALUE);
+    EXPECT_EQ(adm::calc_stress_local(cd, one_factor, one_factor, one_g, one_squared, radius,
                                      weights, local_radial, 0.0, 4.0, -1.0, derivative_integrand,
                                      ng_scratch, ng_scratch, ng_scratch,
                                      std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::BAD_VALUE);
+              adm::StressStatus::BAD_VALUE);
 }
 
 // --- 硬门 8：零热路径分配 + scratch 复用逐位 ------------------------------------------------
 TEST(LocalMemoryTest, ZeroAllocationAndScratchReuse) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     ASSERT_TRUE(load_golden(golden_path("si_triclinic_general"), golden));
     const BlockSlice slice = block_slice(golden.ng, cd.rank(), cd.size());
@@ -744,13 +744,13 @@ TEST(LocalMemoryTest, ZeroAllocationAndScratchReuse) {
     std::size_t allocations = 0;
     {
         AllocationProbe probe;
-        abk::calc_stress_local(cd, local.rho_g, local.structure_factor, local.g_cart,
+        adm::calc_stress_local(cd, local.rho_g, local.structure_factor, local.g_cart,
                                local.g_squared, golden.grid_radius, golden.grid_weights,
                                golden.local_radial, golden.local_energy, golden.volume,
                                golden.valence_charge, scratch.derivative_integrand,
                                scratch.radial_derivative, scratch.derivative, scratch.weights,
                                std::span<double>(output.data(), 6));
-        abk::calc_vloc_derivative(local.g_squared, golden.grid_radius, golden.grid_weights,
+        adm::calc_vloc_derivative(local.g_squared, golden.grid_radius, golden.grid_weights,
                                   golden.local_radial, golden.volume, golden.valence_charge,
                                   scratch.derivative_integrand, scratch.radial_derivative,
                                   scratch.derivative);

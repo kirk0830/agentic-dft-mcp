@@ -1,14 +1,14 @@
 """生成 KB 非局域力（``calc_force_nonlocal``）的 Python 基准（wave-3/16a-4）。
 
-被测实现：``include/abk/scf/forces.h`` 的 ``calc_force_nonlocal``。基准值取
-``abk.scf.forces.calc_force_nonlocal``（wave-2/15 已验收），并对**同一份**冻结波函数做
+被测实现：``include/adm/scf/forces.h`` 的 ``calc_force_nonlocal``。基准值取
+``adm.scf.forces.calc_force_nonlocal``（wave-2/15 已验收），并对**同一份**冻结波函数做
 独立的**冻结场中心差分**交叉校验：
 
     E_nl(R) = Σ_k w_k Σ_n f_nk · (1/Ω)·becp_n(R)†·C·becp_n(R)
     becp_n(R) = Σ_G conj(P[G,a](R))·ψ_nG,   P[G,a](R) = β̃_p(G+k)·e^{−i(G+k)·R_a}
 
 ``ψ``（平面波系数）与 ``f_nk`` 冻结，只有 P 的相位随原子位置变；``P/C`` 由
-``abk.scf.hamiltonian_gpu.calc_kb_factorization``（与 C++ ``calc_kb_factorization`` 同一分解、
+``adm.scf.hamiltonian_gpu.calc_kb_factorization``（与 C++ ``calc_kb_factorization`` 同一分解、
 同一列序 (l, m, atom, projector)）给出，故 FD 钉死的正是本内核用的那对算子：
 ``F_a = −[E(R+h e) − E(R−h e)]/(2h)`` 必须与解析式
 ``−(1/Ω)Σ_k w_k Σ_n f_nk Σ_ij D_ij Re[conj(u_i)A_j + conj(A_i)u_j]`` 一致。
@@ -35,11 +35,11 @@ import numpy as np
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.io import read_upf  # noqa: E402
-from abk.scf import BOHR_PER_ANGSTROM  # noqa: E402
-from abk.scf import planewave as pw  # noqa: E402
-from abk.scf.forces import calc_force_nonlocal  # noqa: E402
-from abk.scf.hamiltonian_gpu import calc_kb_factorization  # noqa: E402
+from adm.io import read_upf  # noqa: E402
+from adm.scf import BOHR_PER_ANGSTROM  # noqa: E402
+from adm.scf import planewave as pw  # noqa: E402
+from adm.scf.forces import calc_force_nonlocal  # noqa: E402
+from adm.scf.hamiltonian_gpu import calc_kb_factorization  # noqa: E402
 
 OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "kb_force"
 UPF_SI = REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"

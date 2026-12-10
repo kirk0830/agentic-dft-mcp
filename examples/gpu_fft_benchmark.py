@@ -26,8 +26,8 @@ import numpy as np
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf import planewave as pw  # noqa: E402  (须在 sys.path 修正后导入)
-from abk.scf import planewave_gpu as pwg  # noqa: E402
+from adm.scf import planewave as pw  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import planewave_gpu as pwg  # noqa: E402
 
 #: 网格扫描：21³ 是 Si 参考（wave-2/19 的 padded 网格），其余按体积递增。
 GRID_SHAPES = [(21, 21, 21), (40, 40, 40), (64, 64, 64), (100, 100, 100)]

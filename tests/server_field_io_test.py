@@ -28,7 +28,7 @@ for _path in (str(TESTS_DIR), str(PYTHON_DIR)):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
-from abk import rpc  # noqa: E402
+from adm import rpc  # noqa: E402
 from server_integration_test import (  # noqa: E402
     MPI_CASE_SKIP,
     NBAND,
@@ -218,7 +218,7 @@ def test_unknown_field_aborts(server_serial) -> None:
 @pytest.mark.parametrize("ranks", [2, 4])
 def test_mpi_roundtrip_bitwise(ranks: int) -> None:
     """P>1：26 场逐段往返逐位（逐 rank 段长不同 ⇒ 真测 ragged allgather/scatterv）。"""
-    directory = tempfile.mkdtemp(prefix="abk", dir="/tmp")
+    directory = tempfile.mkdtemp(prefix="adm", dir="/tmp")
     process, socket_path, log = spawn(directory, ranks=ranks)
     try:
         with closing(connect(socket_path)) as client:
@@ -257,7 +257,7 @@ def test_mpi_explicit_operand(ranks: int) -> None:
     用两条路径喂进核（显式整块 vs 驻留默认视图），结果必须逐位相同 —— 这既证明解锁路径
     真的把数据分下去了，也证明它与 None 路径不产生第二套语义。
     """
-    directory = tempfile.mkdtemp(prefix="abk", dir="/tmp")
+    directory = tempfile.mkdtemp(prefix="adm", dir="/tmp")
     process, socket_path, log = spawn(directory, ranks=ranks)
     try:
         with closing(connect(socket_path)) as client:

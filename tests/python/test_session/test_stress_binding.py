@@ -1,12 +1,12 @@
 """T3c-4b：解析应力的 **threads 绑定路径** 自测（``allocate_stress`` → staging → 七项求和）。
 
-被测（只测装配）：``python/abk/session/_stress.py`` 的 staging 装配 + 逐 k 核调用 + 七项求和，
+被测（只测装配）：``python/adm/session/_stress.py`` 的 staging 装配 + 逐 k 核调用 + 七项求和，
 以及它调的 ``context_stress_*`` 七个绑定原语（``src/binding/context_kernels.cpp``）。数值核
 ``src/scf/stress*.cpp`` 本卡**零改**，其 golden 钉死仍在 ctest。
 
 **G 集合口径（为什么必须喂同一批行）**：绑定核对 ``rho_g()`` / ``stress_g_cart()`` 的**整批驻留行**
 求和（threads 轨密度布局是 fullmesh ⇒ ``ng_local_density == npt``，本体系 9261 行），而
-:func:`abk.scf.stress_analytic.calc_stress_analytic` 缺省按 cutoff **重枚举球**（本体系 515 行）。
+:func:`adm.scf.stress_analytic.calc_stress_analytic` 缺省按 cutoff **重枚举球**（本体系 515 行）。
 两者不是同一集合，直接相减得到的是"截断差"而不是实现差。故参考侧显式传 ``g_cart`` = 驻留行序的
 G、``rho_g`` = 驻留视图——同一批输入下逐项比对才是可判等的（这也是 ``_stress`` 模块 docstring
 里"对照时须喂同一批 g_cart"的落地）。
@@ -20,7 +20,7 @@ G、``rho_g`` = 驻留视图——同一批输入下逐项比对才是可判等�
    是**两个各自已被钉住的实现**之间的一致性余量，不是自证。
 2. **k 权重只乘一次 / 全局项只加一次**：kweights 翻倍重跑装配，逐 k 两项必须恰好 ×2、五项全局项
    必须逐位不变（Python k 循环唯一可能犯的约定错误）。
-3. **总闭合**：绑定路径**总**应力 vs 全 SCF 有限差分 :func:`abk.scf.stress.calc_stress`，容差
+3. **总闭合**：绑定路径**总**应力 vs 全 SCF 有限差分 :func:`adm.scf.stress.calc_stress`，容差
    ``1e-3`` Hartree/Bohr³（16c-4a 口径）。来源是两条腿枚举的 G 集合不同（绑定侧驻留全网格 vs
    FD 侧按应变重枚举硬截断球）⇒ 壳层跳变（BL-stress-analytic-06 :28-31 / ADR-0042 D7）；
    公式本身在同批次输入下只差 1e-12（腿 1）。这一腿钉住跨项约定（k 权重、全局项次数、1/Ω 幂）。
@@ -53,18 +53,18 @@ from si_fixtures import (
     si_input,
 )
 
-from abk.scf import calc_rho_from_core, calc_structure_factor, fft_g_to_grid, fft_grid_to_g
-from abk.scf import prepare_input
-from abk.scf.potential import calc_exc_vxc_lda_pz
-from abk.scf.stress import calc_stress
-from abk.scf.stress_analytic import (
+from adm.scf import calc_rho_from_core, calc_structure_factor, fft_g_to_grid, fft_grid_to_g
+from adm.scf import prepare_input
+from adm.scf.potential import calc_exc_vxc_lda_pz
+from adm.scf.stress import calc_stress
+from adm.scf.stress_analytic import (
     STRAIN_COMPONENTS,
     calc_stress_analytic,
     ewald_reference,
 )
-from abk.session import Session, reference_scf
-from abk.session._layout import density_g_rows, density_rows, mesh_point_count, scatter_rows
-from abk.session._stress import allocate_stress, init_stress_staging, stress_terms
+from adm.session import Session, reference_scf
+from adm.session._layout import density_g_rows, density_rows, mesh_point_count, scatter_rows
+from adm.session._stress import allocate_stress, init_stress_staging, stress_terms
 
 #: 参考 SCF 的收敛门（与 test_stress_analytic.py 的 closed-loop 同一档：应力是能量二阶量）。
 TIGHT_SCF = {"max_iter": 200, "tol_drho": 1e-11, "tol_energy": 1e-11}
@@ -436,8 +436,8 @@ def test_stress_ewald_count_beyond_capacity_is_rejected() -> None:
 
 
 def test_voigt_order_is_the_strain_component_order() -> None:
-    """``voigt_to_matrix`` 是参考 :func:`abk.scf.stress_analytic.voigt` 的逆，且序与 golden 一致。"""
-    from abk.session._stress import voigt_to_matrix
+    """``voigt_to_matrix`` 是参考 :func:`adm.scf.stress_analytic.voigt` 的逆，且序与 golden 一致。"""
+    from adm.session._stress import voigt_to_matrix
 
     stress_6 = np.arange(1.0, 7.0)
     matrix = voigt_to_matrix(stress_6)

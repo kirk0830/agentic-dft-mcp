@@ -1,0 +1,264 @@
+"""非热点归约：k 求和密度、占据数、能量装配、残差/收敛/混合（ADR-0039 T5a）。
+
+返回值一律是**小量或 caller-owned numpy**（标量 / dict / 调用方自备的累加缓冲），禁 ng×ng 生产
+矩阵。能量/收敛/混合公式的唯一实现在 ``adm.scf.run_scf`` 的私函数里（无 public 等价），故本模块
+**只读 import** 它们 + 零拷适配器：从驻留视图取 numpy 直接喂，不改 privates 一字，公式逐位同源
+（F-SEAM：``run_scf`` 是冻结 oracle，禁改不禁只读 import）。
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+from adm.scf import mixing as mixing_kernel
+from adm.scf.occupation import calc_occ_fermi_entropy
+from adm.scf.potential import calc_exc_vxc_lda_pz
+from adm.scf.run_scf._convergence import _calc_drho, _check_convergence, _mix_density
+from adm.scf.run_scf._eigensolve import EigensolverStrategy
+from adm.scf.run_scf._energy import (
+    _calc_band_energy,
+    _calc_energy_terms,
+    _calc_kinetic_energy,
+    _calc_nonlocal_energy,
+)
+from adm.scf.run_scf._occupation import _calc_occupation
+
+from ._layout import density_g_rows, density_rows, gather_rows, mesh_point_count, scatter_rows
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from numpy.typing import NDArray
+
+    from ._facade import Session
+
+
+def accumulate_rho(
+    session: Session,
+    occupations_by_k: Sequence[NDArray[np.float64]],
+    kweights: NDArray[np.float64],
+    rho_grid: NDArray[np.float64] | None = None,
+) -> NDArray[np.float64]:
+    """``ρ(r) = Σ_k w_k Σ_n f_nk|ψ_nk(r)|²``，累加进 caller-owned 全网格（C-order）。
+
+    物理量：**实空间**价密度 ρ(r)，单位 Bohr⁻³（``Σ_k w_k Σ_n f_nk = N_e`` 时
+    ``Ω/npt·Σρ = N_e``）。返回 shape ``(npt,)`` float64 C-order 全网格（npt 见
+    :class:`adm.session.Session` 的记号约定），**不写回**驻留视图——驻留 ``rho_grid()``
+    是 C++ 布局行序且每 k 被覆盖写，故不能当累加器。
+
+    ``occupations_by_k`` 逐个 k 给一维占据（已含自旋简并、**未**乘 ``w_k``，长度 ≤ ``nband``）；
+    单 k 密度由 ``rho_from_wfc`` 求（**覆盖写**驻留 ``rho_grid()``），故每 k 取视图经布局桥散射到
+    C-order 再乘 ``w_k`` 累加。``rho_grid`` 缺省时新建零缓冲（调用方持有返回值），给定则就地累加。
+
+    ``wfc`` 操作数传 ``None``：按 M2c RHO_FROM_WFC 的 None 哨兵口径由实现自己取驻留 ``wfc(ik)``
+    前 ``occupation.size`` 行（threads 轨即原切片，逐位同源；MPI 轨零跨界）。
+    """
+    real_rows = density_rows(session)
+    npt = mesh_point_count(session)
+    total_density = np.zeros(npt) if rho_grid is None else rho_grid
+    for ik in range(int(session.nk)):
+        occupation = np.asarray(occupations_by_k[ik], dtype=np.float64)
+        session.rho_from_wfc(ik, None, occupation)
+        contribution = scatter_rows(np.asarray(session.rho_grid()), real_rows, npt)
+        total_density += float(kweights[ik]) * contribution
+    return total_density
+
+
+def calc_occupation(
+    session: Session,
+    kweights: NDArray[np.float64],
+    n_electrons: float,
+    sigma: float,
+    evals_by_k: Sequence[NDArray[np.float64]] | None = None,
+    method: str = "fermi-dirac",
+) -> tuple[list[NDArray[np.float64]], list[int], float | None, float]:
+    """占据数 / 每 k 带数 / Fermi 能 / 电子熵，复用 ``run_scf._occupation._calc_occupation``。
+
+    物理量：``f_nk``（无量纲，**已含自旋简并** ``degeneracy=2/nspin``，``nspin=1``）与 ``ε_nk``
+    （Hartree）的 Fermi-Dirac/Gaussian 占据；``μ``（Hartree，跨全部 k **统一**求根：晶体只有一个
+    电子库）；电子熵 ``S``（自然对数单位，无量纲；Mermin 自由能 ``F = E − σS``，``σ = k_BT``
+    Hartree）。``σ = 0`` 固定整数占据（返 ``fermi_energy=None``、``entropy=0``），``σ > 0`` 走注入的
+    :func:`adm.scf.occupation.calc_occ_fermi_entropy`（分数占据 + 唯一 μ）。
+
+    返回 ``(occupation, number_of_bands, fermi_energy, entropy)``：``occupation`` 逐 k 一维、
+    shape ``(nbands,)``、**未**乘 ``w_k``（容量为谱容量）；``number_of_bands`` 逐 k 占据带数
+    （计算带能/能量项用）；故 ``Σ_k w_k Σ_n occ = n_electrons`` 是求根约束本身（精确到 brentq 容差，
+    非折半近似）。``evals_by_k`` 缺省从驻留 ``evals(ik)`` 取（shape ``(nband,)``）；显式传入时可为
+    caller-owned 小数组（长度可短于 ``nband``）。本函数**不写**任何驻留视图。
+    """
+    if evals_by_k is None:
+        spectra = [session.evals(ik) for ik in range(int(session.nk))]
+    else:
+        spectra = list(evals_by_k)
+    occupation, number_of_bands, fermi_energy, entropy = _calc_occupation(
+        spectra,
+        float(n_electrons),
+        int(np.ceil(float(n_electrons) / 2.0)),
+        float(sigma),
+        method,
+        kweights,
+        calc_occ_fermi_entropy,
+    )
+    return occupation, number_of_bands, fermi_energy, float(entropy)
+
+
+def _band_energies(
+    session: Session,
+    occupations_by_k: Sequence[NDArray[np.float64]],
+    number_of_bands: Sequence[int],
+    kweights: NDArray[np.float64],
+) -> tuple[float, float, float]:
+    """三项 k-求和能量（动能 / KB 非局域 / 带能），逐位复用 ``run_scf`` 的取用口径。
+
+    ``evecs_all[ik] = wfc(ik).T`` 是免费 F-连续视图（核里按 ``[:, :nband].T`` 取回 ``(nband, ng)``
+    的球内系数）；``k_bases`` 只用到 ``kinetic``；KB 数据取驻留 ``kb_p(ik)/kb_c()``。
+    """
+    nk = int(session.nk)
+    evecs_all = [session.wfc(ik).T for ik in range(nk)]
+    k_bases = [{"kinetic": session.kinetic(ik)} for ik in range(nk)]
+    evals_all = [session.evals(ik) for ik in range(nk)]
+    kb_data = [(session.kb_p(ik), session.kb_c()) for ik in range(nk)]
+    counts = [int(value) for value in number_of_bands]
+    kinetic = _calc_kinetic_energy(k_bases, evecs_all, occupations_by_k, counts, kweights)
+    nonlocal_energy = _calc_nonlocal_energy(
+        kb_data,
+        evecs_all,
+        occupations_by_k,
+        counts,
+        kweights,
+        float(session.volume),
+        EigensolverStrategy.MATRIX_FREE,
+    )
+    band = _calc_band_energy(evals_all, occupations_by_k, counts, kweights)
+    return float(kinetic), float(nonlocal_energy), float(band)
+
+
+def calc_energy(
+    session: Session,
+    occupations_by_k: Sequence[NDArray[np.float64]],
+    kweights: NDArray[np.float64],
+    ewald_energy: float,
+    entropy: float = 0.0,
+    smearing_sigma: float = 0.0,
+    rho_val_grid: NDArray[np.float64] | None = None,
+    rho_total_grid: NDArray[np.float64] | None = None,
+    exc_grid: NDArray[np.float64] | None = None,
+    number_of_bands: Sequence[int] | None = None,
+) -> dict[str, float]:
+    """能量装配：驻留势与密度零拷取出，调 ``run_scf._energy._calc_energy_terms``。
+
+    物理量：总能量 ``E_total`` 与 Mermin 自由能 ``F = E − σS``，单位 Hartree。加和顺序
+    （kinetic + vloc + hartree + xc + nonlocal + ewald）由该 privates 固定，勿重排；
+    ``E_xc = ∫ρ_total·ε_xc`` 是 ``ρ_total`` 的泛函、``∫ρ_val·v_xc`` 取价密度（NLCC 芯只进 XC）。
+    ``rho_g()`` 须与 ``rho_val_grid`` 对应（:func:`adm.session.calc_vh_vloc_vxc` 顺带把它填好）；
+    ``rho_val_grid`` 缺省取驻留 ``rho_grid()``（散射到 C-order），``rho_total_grid`` 缺省等于价密度
+    （NLCC 关），``exc_grid`` 缺省由 ``calc_exc_vxc_lda_pz(ρ_total)`` 给出。
+
+    前置：三势 staging 已由 :func:`adm.session.calc_vh_vloc_vxc` 填好（读 ``rho_g``/``vh_g``/
+    ``vloc_g``/``vxc_grid`` 四个驻留视图），本征值/占据已由 ``calc_occupation`` 给出。
+    ``ewald_energy`` 是**离子-离子**静电能（Hartree，caller 备料侧算一次，
+    :func:`adm.scf.ewald.calc_ewald_energy`）；
+    ``entropy``（无量纲）与 ``smearing_sigma``（Hartree）成对传入。
+
+    返回 ``run_scf`` 同名标量 dict：各能量分项（``kinetic``/``vloc``/``hartree``/``xc``/
+    ``nonlocal``/``ewald``/``band``/``rho_vxc``）+ ``energy``（``E_total``）+ ``free_energy``（``F``）。
+    全为 Python float，无驻留写入。
+    """
+    npt = mesh_point_count(session)
+    real_rows = density_rows(session)
+    g_rows = density_g_rows(session)
+    if rho_val_grid is None:
+        rho_val = gather_rows(np.asarray(session.rho_grid()), real_rows)
+    else:
+        rho_val = np.asarray(rho_val_grid, dtype=np.float64)
+    rho_total = rho_val if rho_total_grid is None else np.asarray(rho_total_grid, dtype=np.float64)
+    if exc_grid is None:
+        exc_grid = calc_exc_vxc_lda_pz(rho_total)[0]
+    if number_of_bands is None:
+        counts = [int(np.count_nonzero(values)) for values in occupations_by_k]
+    else:
+        counts = [int(value) for value in number_of_bands]
+    kinetic, nonlocal_energy, band = _band_energies(session, occupations_by_k, counts, kweights)
+    terms, total, free = _calc_energy_terms(
+        scatter_rows(np.asarray(session.rho_g()), g_rows, npt),
+        scatter_rows(np.asarray(session.vh_g()), g_rows, npt),
+        scatter_rows(np.asarray(session.vloc_g()), g_rows, npt),
+        rho_val,
+        rho_total,
+        np.asarray(exc_grid, dtype=np.float64),
+        scatter_rows(np.asarray(session.vxc_grid()), real_rows, npt),
+        float(session.volume),
+        float(session.volume) / float(npt),
+        kinetic,
+        nonlocal_energy,
+        band,
+        float(ewald_energy),
+        float(entropy),
+        float(smearing_sigma),
+    )
+    return {**terms, "energy": float(total), "free_energy": float(free)}
+
+
+def calc_drho(
+    session: Session,
+    rho_new: NDArray[np.float64],
+    rho_old: NDArray[np.float64],
+    number_of_electrons: float,
+) -> float:
+    """密度残差 ``‖Δρ‖/N_e``（体积归一化，收敛判据量；与 ``run_scf`` 同一公式）。
+
+    物理量：``drho``（**无量纲**，每电子的密度残差）。两个入参都是**实空间**价密度 ρ(r)
+    （Bohr⁻³，shape ``(npt,)`` C-order 全网格，caller-owned）；``‖·‖₂`` 取网格积分意义下的范数
+    （每点乘 ``Ω/npt``）。返回 Python float；与 ``check_rho_e_conv`` 的 ``tol_drho`` 同量纲。
+    """
+    difference = np.asarray(rho_new, dtype=np.float64) - np.asarray(rho_old, dtype=np.float64)
+    cell_volume_per_point = float(session.volume) / float(mesh_point_count(session))
+    return _calc_drho(difference, cell_volume_per_point, float(number_of_electrons))
+
+
+def check_rho_e_conv(
+    drho: float,
+    free_energy: float,
+    previous_free_energy: float | None,
+    tol_drho: float,
+    tol_energy: float,
+) -> bool:
+    """双判据收敛检查，返回 Python bool（不写驻留、不改状态）。
+
+    物理：``drho``（无量纲，:func:`calc_drho` 的输出）与 ``tol_drho`` 同量纲；``free_energy`` /
+    ``previous_free_energy`` 是 **Hartree** 的自由能 ``F``（Mermin），``tol_energy`` 同量纲。
+    判据 = ``drho < tol_drho`` **且** ``|F − F_prev| < tol_energy``（两个都过关才算收敛）。
+    首步 ``previous_free_energy=None`` ⇒ 恒 False（没有上一代可比，不能判收敛）。
+    """
+    return bool(
+        _check_convergence(drho, free_energy, previous_free_energy, tol_drho, tol_energy)
+    )
+
+
+def mix_rho(
+    rho_out: NDArray[np.float64],
+    rho_in: NDArray[np.float64],
+    history: list,
+    method: str = "pulay",
+    alpha: float = 0.4,
+    history_size: int = 8,
+) -> tuple[NDArray[np.float64], list]:
+    """混合一步：返回 ``(ρ_next, 更新后的历史)``，历史由返回值传递（caller-owned）。
+
+    物理：``ρ_next(r)`` 是**实空间**价密度（Bohr⁻³，shape ``(npt,)`` C-order 全网格，无量纲权重
+    ``alpha`` 是线性混合系数）。``method="pulay"`` 用 Krylov 历史（``rho_out−rho_in`` 残差最小化），
+    历史奇异时核内降级为线性混合；``method="linear"`` 直接 ``ρ_in + α(ρ_out−ρ_in)``。
+    **公式唯一实现**在 :func:`adm.scf.mixing.mix_rho`（本函数只是 session 级适配器：把
+    ``(rho_out, rho_in, history, method, alpha, history_size)`` 记账扩展成 ``run_scf`` 的
+    ``_mix_density`` 口径，逐位同源、禁复制公式）。
+
+    ``history`` 元素是 ``(rho_out, rho_out − rho_in)`` 的**引用**（与 ``run_scf`` 同一记账），故调用
+    方不得就地改写已入历史的数组——每步用新数组。返回的 ``ρ_next`` 是**新数组**（caller-owned），
+    不写任何驻留视图：写回驻留 ``rho_grid()`` 是调用方显式动作（``push_rho_grid``）。
+    """
+    difference = np.asarray(rho_out, dtype=np.float64) - np.asarray(rho_in, dtype=np.float64)
+    return _mix_density(
+        rho_out, rho_in, difference, history, method, alpha, history_size, mixing_kernel.mix_rho
+    )

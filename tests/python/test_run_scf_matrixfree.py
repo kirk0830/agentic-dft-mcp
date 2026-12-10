@@ -1,6 +1,6 @@
 """run_scf 矩阵自由本征求解器集成自测（任务卡 wave-4/06；ADR-0023/0025/0017/0027/0028）。
 
-被测：``abk.scf.run_scf`` 的**本征策略分派**（:class:`EigensolverStrategy`：``MATRIX_FREE``
+被测：``adm.scf.run_scf`` 的**本征策略分派**（:class:`EigensolverStrategy`：``MATRIX_FREE``
 = PW 生产默认，``DENSE`` = 小 ng golden）、``nband`` 自动策略与护栏、KB ``(P, C)`` 分解 +
 非局域能量 P/C 三明治、暖启动（跨 SCF 复用上一代本征矢）、返回契约（``evals``/``occupation``
 长度 ``ng → nband``）。
@@ -14,7 +14,7 @@
 - 策略枚举 / 自动策略 / 护栏是**契约**：非法枚举值必须 raise（禁则 5，拼错不得静默落默认）、
   ``nband`` 不得少于占据带数也不得超出各 k 球平面波数。
 - KB 契约：``(P, C, Ω)`` 与稠密 ``calc_kb_operator`` 的关系是 ``H_KB = P·C·P†/Ω``
-  （:func:`abk.scf.hamiltonian.hpsi_kb` 的口径），在测试内独立重算。
+  （:func:`adm.scf.hamiltonian.hpsi_kb` 的口径），在测试内独立重算。
 - 暖启动：Davidson 的迭代轮数（kernel 返回的 ``niter``）是"是否复用了上一代本征矢"的直观测度。
 
 宽容差只在一处出现且带理由：smearing 用例里 Davidson 子空间**最边缘**的那一带未占据
@@ -35,8 +35,8 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
-from abk.scf import (  # noqa: E402
+from adm.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import (  # noqa: E402
     EigensolverStrategy,
     calc_exc_vxc_lda_pz,
     calc_kb_factorization,
@@ -45,9 +45,9 @@ from abk.scf import (  # noqa: E402
     calc_vloc,
     run_scf,
 )
-from abk.scf.davidson import davidson  # noqa: E402
-from abk.scf.input import prepare_input  # noqa: E402
-from abk.scf.run_scf import (  # noqa: E402
+from adm.scf.davidson import davidson  # noqa: E402
+from adm.scf.input import prepare_input  # noqa: E402
+from adm.scf.run_scf import (  # noqa: E402
     _assemble_potential,
     _calc_hartree_potential,
     _calc_initial_guess,
@@ -514,12 +514,12 @@ def _is_ng_square(shape, ng):
 
 def test_matrixfree_production_path_never_materializes_ng_square(monkeypatch):
     """ADR-0023 硬门：生产路径（``hpsi``/RR/Davidson/KB ``(P, C)``）不得出现 ``ng×ng`` 分配。"""
-    hamiltonian = importlib.import_module("abk.scf.hamiltonian")
-    davidson_module = importlib.import_module("abk.scf.davidson")
-    rayleigh_ritz = importlib.import_module("abk.scf.rayleigh_ritz")
-    matrixfree = importlib.import_module("abk.scf.run_scf._matrixfree")
-    dense = importlib.import_module("abk.scf.run_scf._dense")
-    setup = importlib.import_module("abk.scf.run_scf._setup")
+    hamiltonian = importlib.import_module("adm.scf.hamiltonian")
+    davidson_module = importlib.import_module("adm.scf.davidson")
+    rayleigh_ritz = importlib.import_module("adm.scf.rayleigh_ritz")
+    matrixfree = importlib.import_module("adm.scf.run_scf._matrixfree")
+    dense = importlib.import_module("adm.scf.run_scf._dense")
+    setup = importlib.import_module("adm.scf.run_scf._setup")
 
     probes = []
     for module in (hamiltonian, davidson_module, rayleigh_ritz, matrixfree):

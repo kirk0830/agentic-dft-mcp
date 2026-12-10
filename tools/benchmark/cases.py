@@ -1,7 +1,7 @@
 """benchmark 负载定义（16a-7-T6）。
 
 复用 profiling 五案（A_Γ / B_222 / C_333 / D_sup222）+ SiC 多物种 + 轻量多步复用案。
-输入一律是 ``abk.scf.run_scf`` 的裸输入 dict（Å），参考环经 ``prepare_input`` 归一化。
+输入一律是 ``adm.scf.run_scf`` 的裸输入 dict（Å），参考环经 ``prepare_input`` 归一化。
 数值取自 ``docs/tasks/wave-3/16a-7-t6-benchmark.md``（profiling case 定义），赝势用 tests/data。
 """
 

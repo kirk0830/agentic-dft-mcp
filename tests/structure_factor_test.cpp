@@ -14,9 +14,9 @@
 #include <string>
 #include <vector>
 
-#include "abk/core/buffer.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/scf/structure_factor.h"
+#include "adm/core/buffer.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/scf/structure_factor.h"
 
 namespace {
 
@@ -131,7 +131,7 @@ bool load_golden(const std::string& path, Golden& golden) {
 }
 
 std::string golden_path(const char* name, int nrank) {
-    return std::string(ABK_TEST_DATA_DIR) + "/structure_factor/" + name + "_p" +
+    return std::string(ADM_TEST_DATA_DIR) + "/structure_factor/" + name + "_p" +
            std::to_string(nrank) + ".txt";
 }
 
@@ -161,7 +161,7 @@ double relative_difference_complex(std::span<const Complex> actual, std::span<co
 std::vector<Complex> structure_factor_of(std::span<const double> g_cart,
                                          std::span<const double> atom_positions) {
     std::vector<Complex> factor(g_cart.size() / 3);
-    abk::calc_structure_factor(g_cart, atom_positions, std::span<Complex>(factor));
+    adm::calc_structure_factor(g_cart, atom_positions, std::span<Complex>(factor));
     return factor;
 }
 
@@ -170,7 +170,7 @@ std::vector<Complex> weighted_structure_factor_of(std::span<const double> g_cart
                                                   std::span<const double> atom_positions,
                                                   std::span<const double> weights) {
     std::vector<Complex> factor(g_cart.size() / 3);
-    abk::calc_structure_factor(g_cart, atom_positions, std::span<Complex>(factor), weights);
+    adm::calc_structure_factor(g_cart, atom_positions, std::span<Complex>(factor), weights);
     return factor;
 }
 
@@ -199,7 +199,7 @@ std::vector<Complex> weighted_reference_of(std::span<const double> g_cart,
 // --- 硬门 1：C++ == Python（每个 rank 的局部 G 子集），且各 rank 本地独立 --------------------
 // 每个进程都验证**所有 rank** 的切片：内核是纯局部 elementwise 函数，结果不得依赖本进程的
 // rank 身份（这也顺带证明无通信——没有任何跨 rank 依赖参与结果）。
-void check_golden_case(const char* name, const abk::CommunicationDomain& cd) {
+void check_golden_case(const char* name, const adm::CommunicationDomain& cd) {
     Golden golden;
     const std::string path = golden_path(name, cd.size());
     ASSERT_TRUE(load_golden(path, golden)) << "基准文件缺失或格式错：" << path;
@@ -228,7 +228,7 @@ void check_golden_case(const char* name, const abk::CommunicationDomain& cd) {
 }
 
 TEST(StructureFactorTest, MatchesPythonReference) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     int checked = 0;
     for (const char* name : {"single_atom", "si_diamond", "triclinic_asym", "small_sphere"}) {
         const std::string path = golden_path(name, cd.size());
@@ -259,7 +259,7 @@ TEST(StructureFactorTest, ZeroGGivesAtomCount) {
     }
 
     // 真实基准：球内确实含 G=0（simple cubic / fcc / 三斜都含原点），逐 rank 检查该行。
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     for (const char* name : {"single_atom", "si_diamond", "triclinic_asym", "small_sphere"}) {
         Golden golden;
         const std::string path = golden_path(name, cd.size());
@@ -374,7 +374,7 @@ TEST(StructureFactorTest, UnitWeightAndCubicAnalytic) {
 
 // --- 硬门 5：无通信 / 本地独立（每进程算同一份输入必需同结果）+ 只写调用方给的 span ----------
 TEST(StructureFactorTest, LocalDeterministicAndBufferBound) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     const std::string path = golden_path("triclinic_asym", cd.size());
     if (!load_golden(path, golden)) {
@@ -386,18 +386,18 @@ TEST(StructureFactorTest, LocalDeterministicAndBufferBound) {
                                             golden.atom_positions.size());
 
     // 缓冲复用（ADR-0019）：同尺寸缓冲跨调用、结果逐位相同；尾部哨兵不被越界写。
-    abk::Buffer<Complex> factor_buf(expect.ng);
-    abk::Buffer<Complex> repeat_buf(expect.ng);
-    abk::calc_structure_factor(g_cart, positions, std::span<Complex>(factor_buf.data(), expect.ng));
-    abk::calc_structure_factor(g_cart, positions, std::span<Complex>(repeat_buf.data(), expect.ng));
+    adm::Buffer<Complex> factor_buf(expect.ng);
+    adm::Buffer<Complex> repeat_buf(expect.ng);
+    adm::calc_structure_factor(g_cart, positions, std::span<Complex>(factor_buf.data(), expect.ng));
+    adm::calc_structure_factor(g_cart, positions, std::span<Complex>(repeat_buf.data(), expect.ng));
     for (std::size_t ig = 0; ig < expect.ng; ++ig) {
         EXPECT_EQ(factor_buf.data()[ig], repeat_buf.data()[ig]) << "ig=" << ig;
     }
 
     // 只写 [0, ng)：多给一个元素，末尾哨兵必须原样保留。
-    abk::Buffer<Complex> padded(expect.ng + 1);
+    adm::Buffer<Complex> padded(expect.ng + 1);
     padded.data()[expect.ng] = Complex(123.5, -678.5);
-    abk::calc_structure_factor(g_cart, positions, std::span<Complex>(padded.data(), expect.ng));
+    adm::calc_structure_factor(g_cart, positions, std::span<Complex>(padded.data(), expect.ng));
     EXPECT_EQ(padded.data()[expect.ng], Complex(123.5, -678.5));
 
     // 原子顺序不影响结果（内层求和可交换）：倒序重排后与参考差在舍入级。
@@ -417,9 +417,9 @@ TEST(StructureFactorTest, LocalDeterministicAndBufferBound) {
         << "原子顺序置换后最大绝对差 " << largest;
 
     // 空输入退化路径：ng == 0 / natom == 0 都不崩；无原子时 S(G) 恒为 0。
-    abk::calc_structure_factor(std::span<const double>{}, positions, std::span<Complex>{});
+    adm::calc_structure_factor(std::span<const double>{}, positions, std::span<Complex>{});
     std::vector<Complex> no_atoms(expect.ng);
-    abk::calc_structure_factor(g_cart, std::span<const double>{}, std::span<Complex>(no_atoms));
+    adm::calc_structure_factor(g_cart, std::span<const double>{}, std::span<Complex>(no_atoms));
     for (const Complex& value : no_atoms) {
         EXPECT_EQ(value, Complex(0.0, 0.0));
     }
@@ -427,7 +427,7 @@ TEST(StructureFactorTest, LocalDeterministicAndBufferBound) {
 
 // --- 硬门 6（MS-02）：默认空 span（单位权重）与既有 3 参调用逐位相同 ----------------------
 TEST(StructureFactorTest, EmptyWeightsMatchLegacyCall) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     const std::string path = golden_path("triclinic_asym", cd.size());
     if (!load_golden(path, golden)) {
@@ -467,7 +467,7 @@ TEST(StructureFactorTest, UnitWeightsSpanMatchEmptySpan) {
 
 // --- 硬门 8：非空权重对独立参考（std::exp 路径）~1e-12，逐 rank 本地 G（无通信）------------
 TEST(StructureFactorTest, WeightedMatchesIndependentReference) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     const std::string path = golden_path("triclinic_asym", cd.size());
     if (!load_golden(path, golden)) {
@@ -499,7 +499,7 @@ TEST(StructureFactorTest, WeightedMatchesIndependentReference) {
 
 // --- 硬门 9：per-species mask ≡ 只对该子集原子求单位权重和（S_κ 语义）----------------------
 TEST(StructureFactorTest, PerSpeciesMaskEqualsAtomSubset) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     const std::string path = golden_path("triclinic_asym", cd.size());
     if (!load_golden(path, golden)) {

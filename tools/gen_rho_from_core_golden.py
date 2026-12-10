@@ -1,17 +1,17 @@
 """生成原子芯密度装配核的 **Python 对照基准**（任务卡 wave-3/16a-6c）。
 
-被测实现：``include/abk/scf/rho.h::calc_rho_from_core``（单物种 NLCC 倒空间芯密度
+被测实现：``include/adm/scf/rho.h::calc_rho_from_core``（单物种 NLCC 倒空间芯密度
 ``ρ_core(G) = (1/Ω) Σ_k [4π r_k²ρ_c(r_k)]·rab_k·j₀(G·r_k) · S(G)``）。
 
-对照基线是 **Python 串行参考** ``python/abk/scf/density.py::calc_rho_from_core``，即任务卡硬门
+对照基线是 **Python 串行参考** ``python/adm/scf/density.py::calc_rho_from_core``，即任务卡硬门
 「C++ == Python ~1e-12」（bessel 求和序与 Python BLAS dot 不同，非逐位）。Python 侧不因本卡改动。
 
 径向数据来自真实有芯 UPF：``tests/data/Si.pz-n-nc.UPF``（Si 金刚石，``PP_NLCC`` 存在），取
 ``mesh.r`` / ``mesh.rab`` / ``nlcc``（**体密度** ρ_c，Bohr⁻³，不含 4πr²）与
 ``header.z_valence``；``core_charge`` 是原始有效芯电荷 ``Σ 4πr²ρ_c·rab``（Si TM 约 1.6976，
 **不是** z_valence），供测试侧钉「不归一化」。倒格矢用
-``abk.scf.planewave.enumerate_planewaves``（Γ 球），结构因子用
-``abk.scf.potential.calc_structure_factor``（负相位）。
+``adm.scf.planewave.enumerate_planewaves``（Γ 球），结构因子用
+``adm.scf.potential.calc_structure_factor``（负相位）。
 
 内核**无通信**：输入（径向网格、core 体密度、Ω、整份 g_norm 与 S）各 rank 复制，故基准文件内容
 与 rank 数无关，本生成器纯串行生成一份（测试在 1/2/4 rank 下读同一文件）。
@@ -33,11 +33,11 @@ import numpy as np
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.io import read_upf  # noqa: E402
-from abk.scf import BOHR_PER_ANGSTROM  # noqa: E402
-from abk.scf import planewave as pw  # noqa: E402
-from abk.scf.density import calc_rho_from_core  # noqa: E402
-from abk.scf.potential import calc_structure_factor  # noqa: E402
+from adm.io import read_upf  # noqa: E402
+from adm.scf import BOHR_PER_ANGSTROM  # noqa: E402
+from adm.scf import planewave as pw  # noqa: E402
+from adm.scf.density import calc_rho_from_core  # noqa: E402
+from adm.scf.potential import calc_structure_factor  # noqa: E402
 
 OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "rho_core"
 

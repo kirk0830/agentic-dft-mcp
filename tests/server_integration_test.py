@@ -8,12 +8,12 @@ malformed 帧 → ERROR + ABORT、语义失败（二次 INIT / 未 setup 就 pre
 `tests/server_hot_dispatch_test.py`（ADR-0028 代码行硬门要求拆分）；本模块的常量与 harness
 （`spawn` / `connect` / `call` / 生命周期助手 / `server_serial` fixture）被其复用。
 
-client 侧只用 `abk.rpc`（帧 + op + msgpack 编解码），与 M3 真实 transport 同源；本卡不建
+client 侧只用 `adm.rpc`（帧 + op + msgpack 编解码），与 M3 真实 transport 同源；本卡不建
 transport（M3 才建），故这里自己写最小 socket 客户端（仅测试内，非生产代码）。
 
-server 二进制取 `ABK_SERVER_BIN`（默认 `build-server/server/abk_compute_server`）：
-`cmake -S . -B build-server -DABK_HAS_MPI=ON -DABK_BUILD_SERVER=ON && cmake --build build-server`
-（serial 版用 `-DABK_HAS_MPI=OFF`）。mpirun 用例在找不到 mpirun 时 skip。
+server 二进制取 `ADM_SERVER_BIN`（默认 `build-server/server/adm_compute_server`）：
+`cmake -S . -B build-server -DADM_HAS_MPI=ON -DADM_BUILD_SERVER=ON && cmake --build build-server`
+（serial 版用 `-DADM_HAS_MPI=OFF`）。mpirun 用例在找不到 mpirun 时 skip。
 """
 
 from __future__ import annotations
@@ -37,9 +37,9 @@ PYTHON_DIR = Path(__file__).resolve().parents[1] / "python"
 if str(PYTHON_DIR) not in sys.path:
     sys.path.insert(0, str(PYTHON_DIR))
 
-from abk import rpc  # noqa: E402
+from adm import rpc  # noqa: E402
 
-SERVER_BIN = Path(os.environ.get("ABK_SERVER_BIN", "build-server/server/abk_compute_server"))
+SERVER_BIN = Path(os.environ.get("ADM_SERVER_BIN", "build-server/server/adm_compute_server"))
 MPIRUN = shutil.which("mpirun") or shutil.which("mpiexec")
 READY_TIMEOUT = 60.0
 REPLY_TIMEOUT = 60.0
@@ -66,7 +66,7 @@ pytestmark = pytest.mark.skipif(
 
 
 def uses_mpi(binary: Path) -> bool:
-    """serial server（ABK_HAS_MPI=OFF）不读 mpirun 的 rank 数（borrowed world 退化为单 rank）
+    """serial server（ADM_HAS_MPI=OFF）不读 mpirun 的 rank 数（borrowed world 退化为单 rank）
     ⇒ 对 serial 二进制跑 `mpirun -n P` 只是重复起 P 个独立 server，mpirun 用例对其无意义。"""
     try:
         listing = subprocess.run(["ldd", str(binary)], capture_output=True, text=True, check=False)
@@ -140,7 +140,7 @@ def wait_exit(process: subprocess.Popen, log: dict[str, list[str]]) -> int:
 @pytest.fixture()
 def server_serial() -> tuple[subprocess.Popen, str, dict[str, list[str]]]:
     """serial（MPI OFF 或 mpirun -n 1）server；WSL2 sun_path ≤ 108 ⇒ 路径放短临时目录。"""
-    directory = tempfile.mkdtemp(prefix="abk", dir="/tmp")
+    directory = tempfile.mkdtemp(prefix="adm", dir="/tmp")
     process, socket_path, log = spawn(directory, ranks=1)
     try:
         yield process, socket_path, log
@@ -149,7 +149,7 @@ def server_serial() -> tuple[subprocess.Popen, str, dict[str, list[str]]]:
         shutil.rmtree(directory, ignore_errors=True)
 
 
-# ---- 最小 client（`abk.rpc` 编解码 + 裸 socket 锁步） ---------------------------------------
+# ---- 最小 client（`adm.rpc` 编解码 + 裸 socket 锁步） ---------------------------------------
 
 
 def connect(socket_path: str) -> socket.socket:
@@ -352,7 +352,7 @@ def test_unknown_op_aborts(server_serial) -> None:
 @MPI_CASE_SKIP
 @pytest.mark.parametrize("ranks", [2, 4])
 def test_mpi_lifecycle(ranks: int) -> None:
-    directory = tempfile.mkdtemp(prefix="abk", dir="/tmp")
+    directory = tempfile.mkdtemp(prefix="adm", dir="/tmp")
     process, socket_path, log = spawn(directory, ranks=ranks)
     try:
         with closing(connect(socket_path)) as client:
@@ -370,7 +370,7 @@ def test_mpi_lifecycle(ranks: int) -> None:
 @pytest.mark.parametrize("ranks", [2, 4])
 def test_mpi_client_aborts(ranks: int) -> None:
     """实测 mpirun peer-death：kill-client → EOF → ABORT 广播 → 全 rank 退出（worker 不卡 bcast）。"""
-    directory = tempfile.mkdtemp(prefix="abk", dir="/tmp")
+    directory = tempfile.mkdtemp(prefix="adm", dir="/tmp")
     process, socket_path, log = spawn(directory, ranks=ranks)
     try:
         client = connect(socket_path)
@@ -385,7 +385,7 @@ def test_mpi_client_aborts(ranks: int) -> None:
 @MPI_CASE_SKIP
 def test_mpi_op_aborts() -> None:
     """全 rank 同 decode 失败的 ABORT 路径（P=2）：worker 不得卡在下一个广播。"""
-    directory = tempfile.mkdtemp(prefix="abk", dir="/tmp")
+    directory = tempfile.mkdtemp(prefix="adm", dir="/tmp")
     process, socket_path, log = spawn(directory, ranks=2)
     try:
         with closing(connect(socket_path)) as client:

@@ -3,16 +3,16 @@
 #include <pybind11/stl.h>
 #include <string>
 
-#include "abk/parallel/communication_domain.h"
-#include "abk/parallel/fft_grid_rank_partition.h"
-#include "abk/parallel/mpi_request.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/parallel/fft_grid_rank_partition.h"
+#include "adm/parallel/mpi_request.h"
 
 #include "array_bridge.h"
 #include "bindings.h"
 
 namespace py = pybind11;
 
-namespace abk::binding {
+namespace adm::binding {
 
 void expose_parallel(py::module_& scope) {
     scope.attr("has_mpi") = false; // 本扩展只从 serial 构建产出（ADR-0014：Python 侧 comm 为 mock）
@@ -27,7 +27,7 @@ void expose_parallel(py::module_& scope) {
         .def_property_readonly("rank", &CommunicationDomain::rank, "domain-local rank。")
         .def_property_readonly("size", &CommunicationDomain::size, "domain-local rank 数。")
         .def("__repr__", [](const CommunicationDomain& cd) {
-            return "<abk.parallel.CommunicationDomain rank=" + std::to_string(cd.rank()) +
+            return "<adm.parallel.CommunicationDomain rank=" + std::to_string(cd.rank()) +
                    " size=" + std::to_string(cd.size()) + ">";
         });
 
@@ -91,4 +91,4 @@ void expose_parallel(py::module_& scope) {
               "debug 校验：表宽、owner 值域、计数与前缀和、Alltoallv 公式、本地标量自洽。");
 }
 
-} // namespace abk::binding
+} // namespace adm::binding

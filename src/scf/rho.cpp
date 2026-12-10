@@ -1,14 +1,14 @@
-#include "abk/scf/rho.h"
+#include "adm/scf/rho.h"
 
 #include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <numbers>
 
-#include "abk/fft/fft_kernel.h"
-#include "abk/scf/bessel.h"
+#include "adm/fft/fft_kernel.h"
+#include "adm/scf/bessel.h"
 
-namespace abk {
+namespace adm {
 
 void calc_rho_from_wfc(const CommunicationDomain& cd, const FftGridRankPartition& part,
                        const PlanewaveParallelMapping& map, std::size_t ngrid_x,
@@ -101,4 +101,4 @@ void calc_rho_from_core(std::span<const double> g_norm,
                          volume, integrand, radial_sum, rho_g);
 }
 
-} // namespace abk
+} // namespace adm

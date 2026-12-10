@@ -9,8 +9,8 @@ import importlib
 import numpy as np
 import pytest
 
-from abk.io import read_upf
-from abk.scf import (
+from adm.io import read_upf
+from adm.scf import (
     calc_exc_vxc_lda_pz,
     calc_rho_from_core,
     calc_structure_factor,
@@ -149,7 +149,7 @@ def test_run_scf_without_nlcc_section_matches_nlcc_off(si_pseudopotential, si_sc
     assert read_upf(DATA_DIR / "Si_ONCV_PBE-1.0.upf")["nlcc"] is None
 
     # 同上：``read_upf`` 也在驱动子模块里解析（ADR-0028 包化，替换点打在用它的那一层）。
-    driver = importlib.import_module("abk.scf.run_scf._driver")
+    driver = importlib.import_module("adm.scf.run_scf._driver")
     monkeypatch.setattr(driver, "read_upf", lambda path: dict(si_pseudopotential, nlcc=None))
     # 即便显式 use_nlcc=True，缺 PP_NLCC 段也只能走 ρ_total = ρ_val
     result = run_scf(si_input(), max_iter=200, tol_drho=1e-8, tol_energy=1e-8, use_nlcc=True)

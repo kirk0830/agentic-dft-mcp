@@ -1,6 +1,6 @@
 """LDA 自旋解析力（BL-spin-07；ADR-0032 决策6，ADR-0008，ADR-0016）。
 
-被测（**驱动/装配层**——``abk.scf.forces`` 的 19 位置参 + keyword-only ``species_index``
+被测（**驱动/装配层**——``adm.scf.forces`` 的 19 位置参 + keyword-only ``species_index``
 ``calc_forces`` 与四项实现**零改**）：
 
 - ``run_scf._forces``：``_assemble_force_bands``（逐 k 拼接两通道带/占据）与
@@ -48,8 +48,8 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
-from abk.scf import (  # noqa: E402
+from adm.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import (  # noqa: E402
     BOHR_PER_ANGSTROM,
     calc_exc_vxc_lda_spin,
     calc_force_local,
@@ -66,11 +66,11 @@ from abk.scf import (  # noqa: E402
     libxc,
     run_scf,
 )
-from abk.scf.run_scf._forces import (  # noqa: E402  (私有装配步骤未进包命名空间)
+from adm.scf.run_scf._forces import (  # noqa: E402  (私有装配步骤未进包命名空间)
     _assemble_force_bands,
     _calc_hellmann_feynman_forces,
 )
-from abk.validation import EV_PER_HARTREE_BOHR, validate_forces_fd  # noqa: E402
+from adm.validation import EV_PER_HARTREE_BOHR, validate_forces_fd  # noqa: E402
 
 from .conftest import (  # noqa: E402  (包级共享体系 helper)
     H_CUTOFF_HARTREE,

@@ -30,7 +30,7 @@ for _path in (str(REPO_ROOT), str(REPO_ROOT / "python")):
 from tools.benchmark import matrix, mpi_measure, timing  # noqa: E402
 
 SERVER_BIN = REPO_ROOT / os.environ.get(
-    "ABK_SERVER_BIN", "build-server/server/abk_compute_server"
+    "ADM_SERVER_BIN", "build-server/server/adm_compute_server"
 )
 
 

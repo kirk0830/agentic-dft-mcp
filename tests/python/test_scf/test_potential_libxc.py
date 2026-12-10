@@ -1,7 +1,7 @@
 """libxc 接入管线：ctypes 直包 C libxc 5.2.3 与现硬编码 LDA PZ 的同源对拍（任务卡 BL-gga-01）。
 
-被测：``abk.scf.potential.calc_exc_vxc_lda_libxc``（ctypes 路径）与 ``abk.scf.libxc`` 桥。
-对照基线：``abk.scf.potential.calc_exc_vxc_lda_pz``（wave-3/05 accepted 的闭式硬编码，本卡不改）。
+被测：``adm.scf.potential.calc_exc_vxc_lda_libxc``（ctypes 路径）与 ``adm.scf.libxc`` 桥。
+对照基线：``adm.scf.potential.calc_exc_vxc_lda_pz``（wave-3/05 accepted 的闭式硬编码，本卡不改）。
 
 判据（任务卡 + ADR-0031）：
   - **同一泛函对拍** ``TEXTBOOK_TOL = 1e-12``（任务卡硬门）；实测 ~2e-16，故另设
@@ -17,7 +17,7 @@ C++ 侧的同一接入（``calc_exc_vxc_libxc``）与 pytest 路径共用同一�
 import numpy as np
 import pytest
 
-from abk.scf import calc_exc_vxc_lda_libxc, calc_exc_vxc_lda_pz, libxc
+from adm.scf import calc_exc_vxc_lda_libxc, calc_exc_vxc_lda_pz, libxc
 
 #: 任务卡硬门：与硬编码 reference 的判据（相对差，口径同 C++ golden）。
 TEXTBOOK_TOL = 1e-12
@@ -30,11 +30,11 @@ RS_ONE_DENSITY = 3.0 / (4.0 * np.pi)
 
 try:
     _LIBXC_PATH = libxc.library_path()
-except OSError:  # 依赖前缀缺失/未设 ABK_LIBXC_PATH：C++ 侧仍由 ctest 覆盖同一接入
+except OSError:  # 依赖前缀缺失/未设 ADM_LIBXC_PATH：C++ 侧仍由 ctest 覆盖同一接入
     _LIBXC_PATH = None
 
 pytestmark = pytest.mark.skipif(
-    _LIBXC_PATH is None, reason="找不到 C libxc（libxc.so.9）；见 abk.scf.libxc.library_path"
+    _LIBXC_PATH is None, reason="找不到 C libxc（libxc.so.9）；见 adm.scf.libxc.library_path"
 )
 
 

@@ -2,15 +2,15 @@
 
 被测（**只做透传，不改数值**）：
 
-- :func:`abk.scf.stress.calc_stress` 的可选 ``input_options`` 加法扩展：缺省 ⇒ 输入 dict 与既有
+- :func:`adm.scf.stress.calc_stress` 的可选 ``input_options`` 加法扩展：缺省 ⇒ 输入 dict 与既有
   6 键逐位相同；给出 ⇒ 追加并入（自旋键 ``nspin`` / ``uks`` / ``npol`` /
   ``initial_magnetization``）。
-- :class:`abk.ase.Calculator` 的 ``pp_path`` 多态保留（不再 ``str`` 强转破坏 ``list`` / ``dict``）
+- :class:`adm.ase.Calculator` 的 ``pp_path`` 多态保留（不再 ``str`` 强转破坏 ``list`` / ``dict``）
   与 ``input_options`` 透传到 ``run_scf`` 及应力注入点。
 
 期望值来源（**不跑真 SCF**，与 :mod:`test_stress` 的注入核探针同一模式）：
 
-1. 注入核捕获传给 ``run_scf`` 的输入 dict，再经**边界** :func:`abk.scf.input.prepare_input`
+1. 注入核捕获传给 ``run_scf`` 的输入 dict，再经**边界** :func:`adm.scf.input.prepare_input`
    归一化，断言 ``pp_paths`` / ``species_index`` / ``species_symbols`` 与自旋键正确到达。
    这样绕开流级守卫（MS-11 移除），不付 12 次 SCF 的成本。
 2. 抗变异：把正确 dict 人为改回旧缺陷（``str`` 强转多物种 ``pp_path`` / 漏转发自旋键 /
@@ -32,14 +32,14 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf import calc_stress, prepare_input  # noqa: E402
+from adm.scf import calc_stress, prepare_input  # noqa: E402
 
 from .conftest import H_PP_PATH, PP_PATH  # noqa: E402
 
-ase = pytest.importorskip("ase", reason="abk.ase 需要 ASE（micromamba install -n abk-py ... ase）")
+ase = pytest.importorskip("ase", reason="adm.ase 需要 ASE（micromamba install -n abk-py ... ase）")
 from ase import Atoms  # noqa: E402
 
-from abk.ase import Calculator  # noqa: E402
+from adm.ase import Calculator  # noqa: E402
 
 CUTOFF = 8.0  # Hartree（与 test_stress.py 同一配置）
 STRAIN_STEP = 1e-3
@@ -272,7 +272,7 @@ def test_ase_build_input_forwards_spin_keys():
 
 
 def install_fake_run_scf(monkeypatch: pytest.MonkeyPatch, seen: dict) -> None:
-    """替换 ``abk.ase.run_scf``：把输入 dict 记进 ``seen``，返回零能量/零力（不跑 SCF）。"""
+    """替换 ``adm.ase.run_scf``：把输入 dict 记进 ``seen``，返回零能量/零力（不跑 SCF）。"""
 
     def fake_run_scf(data: dict, **kwargs: object) -> dict:
         seen.update(data)
@@ -282,7 +282,7 @@ def install_fake_run_scf(monkeypatch: pytest.MonkeyPatch, seen: dict) -> None:
             "forces": np.zeros((2, 3), dtype=np.float64),
         }
 
-    monkeypatch.setattr("abk.ase.run_scf", fake_run_scf)
+    monkeypatch.setattr("adm.ase.run_scf", fake_run_scf)
 
 
 def test_ase_forwards_spin_keys_to_run_scf_and_stress(monkeypatch: pytest.MonkeyPatch):

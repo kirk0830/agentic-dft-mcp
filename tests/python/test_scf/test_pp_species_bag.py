@@ -28,11 +28,11 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
-from abk.scf import prepare_input, run_scf  # noqa: E402
-# ``abk.scf`` 命名空间把 ``run_scf`` 绑成函数（grandfather），子包须经 importlib 取模块对象。
-driver_module = importlib.import_module("abk.scf.run_scf._driver")  # noqa: E402
-from abk.scf.run_scf._setup import (  # noqa: E402
+from adm.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import prepare_input, run_scf  # noqa: E402
+# ``adm.scf`` 命名空间把 ``run_scf`` 绑成函数（grandfather），子包须经 importlib 取模块对象。
+driver_module = importlib.import_module("adm.scf.run_scf._driver")  # noqa: E402
+from adm.scf.run_scf._setup import (  # noqa: E402
     _validate_pp_content,
     _validate_species_bag,
 )
@@ -86,29 +86,29 @@ def _load_head_run_scf():
     ``_forces`` 的装配函数签名，HEAD 驱动 + HEAD 装配 + 当前 ``calc_forces``（19 位置参缺省
     ``species_index``）才是旧基线。
     """
-    setup_source = _git_show("python/abk/scf/run_scf/_setup.py")
-    forces_source = _git_show("python/abk/scf/run_scf/_forces.py")
-    driver_source = _git_show("python/abk/scf/run_scf/_driver.py")
+    setup_source = _git_show("python/adm/scf/run_scf/_setup.py")
+    forces_source = _git_show("python/adm/scf/run_scf/_forces.py")
+    driver_source = _git_show("python/adm/scf/run_scf/_driver.py")
 
-    head_setup = types.ModuleType("abk.scf.run_scf._head_setup")
-    head_setup.__package__ = "abk.scf.run_scf"
+    head_setup = types.ModuleType("adm.scf.run_scf._head_setup")
+    head_setup.__package__ = "adm.scf.run_scf"
     exec(compile(setup_source, "HEAD:_setup.py", "exec"), head_setup.__dict__)
 
-    head_forces = types.ModuleType("abk.scf.run_scf._head_forces")
-    head_forces.__package__ = "abk.scf.run_scf"
+    head_forces = types.ModuleType("adm.scf.run_scf._head_forces")
+    head_forces.__package__ = "adm.scf.run_scf"
     exec(compile(forces_source, "HEAD:_forces.py", "exec"), head_forces.__dict__)
 
-    head_driver = types.ModuleType("abk.scf.run_scf._head_driver")
-    head_driver.__package__ = "abk.scf.run_scf"
-    shadowed_setup = sys.modules["abk.scf.run_scf._setup"]
-    shadowed_forces = sys.modules["abk.scf.run_scf._forces"]
-    sys.modules["abk.scf.run_scf._setup"] = head_setup
-    sys.modules["abk.scf.run_scf._forces"] = head_forces
+    head_driver = types.ModuleType("adm.scf.run_scf._head_driver")
+    head_driver.__package__ = "adm.scf.run_scf"
+    shadowed_setup = sys.modules["adm.scf.run_scf._setup"]
+    shadowed_forces = sys.modules["adm.scf.run_scf._forces"]
+    sys.modules["adm.scf.run_scf._setup"] = head_setup
+    sys.modules["adm.scf.run_scf._forces"] = head_forces
     try:
         exec(compile(driver_source, "HEAD:_driver.py", "exec"), head_driver.__dict__)
     finally:
-        sys.modules["abk.scf.run_scf._setup"] = shadowed_setup
-        sys.modules["abk.scf.run_scf._forces"] = shadowed_forces
+        sys.modules["adm.scf.run_scf._setup"] = shadowed_setup
+        sys.modules["adm.scf.run_scf._forces"] = shadowed_forces
     return head_driver.run_scf
 
 

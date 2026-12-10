@@ -3,13 +3,13 @@
 #include <cstddef>
 #include <span>
 
-#include "abk/parallel/comm_ops.h"
-#include "abk/scf/stress.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/scf/stress.h"
 
 // ADR-0013 分层的 scf 层：GGA XC 应力的 vsigma 通量项（应力核的加法扩展，独立翻译单元——
 // stress.cpp 的 LDA 对角核/总装/其他分项保持逐字不变，见 BL-stress-gga-01）。
 
-namespace abk {
+namespace adm {
 
 StressStatus calc_stress_gga_flux(const CommunicationDomain& cd, std::span<const double> flux_x,
                                   std::span<const double> flux_y, std::span<const double> flux_z,
@@ -62,4 +62,4 @@ StressStatus calc_stress_gga_flux(const CommunicationDomain& cd, std::span<const
     return StressStatus::OK;
 }
 
-} // namespace abk
+} // namespace adm

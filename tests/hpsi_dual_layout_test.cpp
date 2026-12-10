@@ -16,17 +16,17 @@
 #include <string>
 #include <vector>
 
-#include "abk/core/buffer.h"
-#include "abk/fft/fft_kernel.h"
-#include "abk/fft/fft_transpose.h"
-#include "abk/parallel/comm_ops.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/parallel/fft_grid_rank_partition.h"
-#include "abk/pw/hpsi.h"
-#include "abk/pw/planewave_layout.h"
-#include "abk/pw/planewave_parallel_mapping.h"
-#include "abk/scf/kb.h"
-#include "abk/scf/potential.h"
+#include "adm/core/buffer.h"
+#include "adm/fft/fft_kernel.h"
+#include "adm/fft/fft_transpose.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/parallel/fft_grid_rank_partition.h"
+#include "adm/pw/hpsi.h"
+#include "adm/pw/planewave_layout.h"
+#include "adm/pw/planewave_parallel_mapping.h"
+#include "adm/scf/kb.h"
+#include "adm/scf/potential.h"
 
 // 任务卡 wave-3/16a-6a7：Hψ / KB 在波函数并集布局下的**消费验证**（测试-only）。
 // 输入全部由已验收内核独立产出：a3 `calc_k_local_mapping` 建逐 k 本地 map、a5
@@ -38,7 +38,7 @@ namespace {
 using Complex = std::complex<double>;
 using Int = std::int32_t;
 
-//: 对 Python 参考（`abk.scf.hamiltonian`）的判据：C++ 3-pass FFT 与 pocketfft 的舍入不同。
+//: 对 Python 参考（`adm.scf.hamiltonian`）的判据：C++ 3-pass FFT 与 pocketfft 的舍入不同。
 constexpr double GOLDEN_TOL = 1e-12;
 //: 近零分量的绝对地板（对称相消）。
 constexpr double GOLDEN_FLOOR = 1e-12;
@@ -157,7 +157,7 @@ struct HamiltonianGolden {
 };
 
 std::string hpsi_golden_path(const char* name, std::size_t nrank) {
-    return std::string(ABK_TEST_DATA_DIR) + "/hpsi/" + name + "_p" + std::to_string(nrank) + ".txt";
+    return std::string(ADM_TEST_DATA_DIR) + "/hpsi/" + name + "_p" + std::to_string(nrank) + ".txt";
 }
 
 bool load_hpsi_golden(const std::string& path, HamiltonianGolden& golden) {
@@ -192,7 +192,7 @@ bool load_hpsi_golden(const std::string& path, HamiltonianGolden& golden) {
             } else if (key == "stick_len") {
                 golden.stick_len = tokens.size_list(golden.ns_total);
             } else if (key == "stick_columns") {
-                golden.stick_columns = tokens.int_list(golden.ns_total * abk::STICK_COLUMN_STRIDE);
+                golden.stick_columns = tokens.int_list(golden.ns_total * adm::STICK_COLUMN_STRIDE);
             } else if (key == "owner") {
                 golden.owner = tokens.int_list(golden.ns_total);
             } else if (key == "nplane") {
@@ -285,7 +285,7 @@ struct ProjectorTables {
 };
 
 std::string kb_golden_path(const char* name) {
-    return std::string(ABK_TEST_DATA_DIR) + "/kb/" + name + "_p1.txt";
+    return std::string(ADM_TEST_DATA_DIR) + "/kb/" + name + "_p1.txt";
 }
 
 bool load_projector_tables(const std::string& path, ProjectorTables& tables) {
@@ -391,35 +391,35 @@ std::size_t plane_size(const Layout& layout) {
     return layout.ngrid_x * layout.ngrid_y;
 }
 
-abk::FftGridRankPartition make_partition(const Layout& layout, const abk::CommunicationDomain& cd) {
-    return abk::build_fft_partition_balanced(layout.stick_len, layout.ngrid_z,
+adm::FftGridRankPartition make_partition(const Layout& layout, const adm::CommunicationDomain& cd) {
+    return adm::build_fft_partition_balanced(layout.stick_len, layout.ngrid_z,
                                              static_cast<std::size_t>(cd.size()),
                                              static_cast<std::size_t>(cd.rank()));
 }
 
 struct Workspace {
-    Workspace(const Layout& layout, const abk::FftGridRankPartition& part)
+    Workspace(const Layout& layout, const adm::FftGridRankPartition& part)
         : slab_work(part.nplane_local * plane_size(layout)),
           stick_work(part.ns_local * layout.ngrid_z),
           send_buf(std::max(part.ns_total * part.nplane_local, part.ns_local * layout.ngrid_z)),
           recv_buf(std::max(part.ns_total * part.nplane_local, part.ns_local * layout.ngrid_z)),
-          plans(abk::FFT_PLAN_COUNT) {
-        abk::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, part.nplane_local,
+          plans(adm::FFT_PLAN_COUNT) {
+        adm::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, part.nplane_local,
                             part.ns_local, slab_work, stick_work, plans);
     }
     ~Workspace() {
-        abk::destroy_fft_plans(plans);
+        adm::destroy_fft_plans(plans);
     }
     Workspace(const Workspace&) = delete;
     Workspace& operator=(const Workspace&) = delete;
     Workspace(Workspace&&) = delete;
     Workspace& operator=(Workspace&&) = delete;
 
-    abk::Buffer<Complex> slab_work;
-    abk::Buffer<Complex> stick_work;
-    abk::Buffer<Complex> send_buf;
-    abk::Buffer<Complex> recv_buf;
-    abk::Buffer<fftw_plan> plans;
+    adm::Buffer<Complex> slab_work;
+    adm::Buffer<Complex> stick_work;
+    adm::Buffer<Complex> send_buf;
+    adm::Buffer<Complex> recv_buf;
+    adm::Buffer<fftw_plan> plans;
 };
 
 std::span<const Complex> const_span(const std::vector<Complex>& values) {
@@ -521,7 +521,7 @@ bool reconstruct_sphere(const HamiltonianGolden& serial, const Layout& layout, S
 
 //: a3 逐 k 本地 map（nk=1）；零本地行退化为 nk=1/ngmax=0 的空 map（ADR-0035 合法）。
 bool make_local_mapping(const Sphere& sphere, const Layout& layout,
-                        const abk::FftGridRankPartition& part, abk::PlanewaveParallelMapping& map) {
+                        const adm::FftGridRankPartition& part, adm::PlanewaveParallelMapping& map) {
     const std::size_t ng_k = sphere.flat.size();
     std::vector<Int> local_glb(ng_k);
     std::vector<Int> local_miller(3 * ng_k);
@@ -529,16 +529,16 @@ bool make_local_mapping(const Sphere& sphere, const Layout& layout,
     std::vector<Int> local_grid(ng_k);
     const std::array<std::size_t, 3> ngrid{layout.ngrid_x, layout.ngrid_y, layout.ngrid_z};
     std::size_t ng_local = 0;
-    if (!abk::calc_k_local_mapping(sphere.flat, sphere.miller, layout.stick_columns, part, ngrid,
+    if (!adm::calc_k_local_mapping(sphere.flat, sphere.miller, layout.stick_columns, part, ngrid,
                                    local_glb, local_miller, local_fft, local_grid, ng_local)) {
         return false;
     }
-    map = abk::PlanewaveParallelMapping{};
+    map = adm::PlanewaveParallelMapping{};
     map.nk = 1;
     map.ngmax = ng_local;
     map.ng_per_k.assign(1, ng_local);
     if (ng_local == 0) {
-        return abk::is_mapping_valid(map);
+        return adm::is_mapping_valid(map);
     }
     // a3 把前 ng_local 项填成本 rank 的行；缓冲按全局球长预分配，只能取前 ng_local 项。
     const auto local_count = static_cast<std::ptrdiff_t>(ng_local);
@@ -546,12 +546,12 @@ bool make_local_mapping(const Sphere& sphere, const Layout& layout,
     map.g_index_glb.assign(local_glb.begin(), local_glb.begin() + local_count);
     map.g_index_fft.assign(local_fft.begin(), local_fft.begin() + local_count);
     map.g_index_grid.assign(local_grid.begin(), local_grid.begin() + local_count);
-    return abk::is_mapping_valid(map) &&
-           abk::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z);
+    return adm::is_mapping_valid(map) &&
+           adm::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z);
 }
 
 //: 本地行 → 全局球 ordinal（生产 flat 语义 ↔ golden ordinal 语义的显式 searchsorted 置换）。
-std::vector<std::size_t> row_ordinals(const abk::PlanewaveParallelMapping& map,
+std::vector<std::size_t> row_ordinals(const adm::PlanewaveParallelMapping& map,
                                       const Sphere& sphere) {
     std::vector<std::size_t> ordinals(map.ngmax);
     for (std::size_t row = 0; row < map.ngmax; ++row) {
@@ -571,14 +571,14 @@ std::vector<std::size_t> ordinal_rows(const HamiltonianRank& entry, std::size_t 
 }
 
 // --- a5：G+k 与 kinetic（非合成，调用已验收内核） --------------------------------------------
-void shifted_kinetic(const abk::PlanewaveParallelMapping& map,
+void shifted_kinetic(const adm::PlanewaveParallelMapping& map,
                      std::span<const double, 9> reciprocal, std::span<const double> k_cart,
                      std::vector<double>& g_shifted, std::vector<double>& kinetic) {
     const std::size_t count = map.nk * map.ngmax;
-    abk::Buffer<double> shifted_buf(3 * count);
-    abk::Buffer<double> squared_buf(count);
-    abk::Buffer<double> kinetic_buf(count);
-    abk::calc_k_shifted_kinetic(map, reciprocal, k_cart,
+    adm::Buffer<double> shifted_buf(3 * count);
+    adm::Buffer<double> squared_buf(count);
+    adm::Buffer<double> kinetic_buf(count);
+    adm::calc_k_shifted_kinetic(map, reciprocal, k_cart,
                                 std::span<double>(shifted_buf.data(), shifted_buf.size()),
                                 std::span<double>(squared_buf.data(), squared_buf.size()),
                                 std::span<double>(kinetic_buf.data(), kinetic_buf.size()));
@@ -593,12 +593,12 @@ struct FactorScratch {
           radial_fourier(number_of_projectors * ng), channel_fourier(number_of_projectors * ng),
           atom_phase(ng) {}
 
-    abk::Buffer<double> g_norm;
-    abk::Buffer<double> unit_vectors;
-    abk::Buffer<double> integrand;
-    abk::Buffer<double> radial_fourier;
-    abk::Buffer<double> channel_fourier;
-    abk::Buffer<Complex> atom_phase;
+    adm::Buffer<double> g_norm;
+    adm::Buffer<double> unit_vectors;
+    adm::Buffer<double> integrand;
+    adm::Buffer<double> radial_fourier;
+    adm::Buffer<double> channel_fourier;
+    adm::Buffer<Complex> atom_phase;
 };
 
 void factorization(const ProjectorTables& tables, std::span<const double> atom_positions,
@@ -610,7 +610,7 @@ void factorization(const ProjectorTables& tables, std::span<const double> atom_p
     FactorScratch scratch(ng, tables.number_of_projectors, tables.grid_radius.size());
     projectors.assign(ng * rank, Complex(0.0, 0.0));
     coupling.assign(rank * rank, 0.0);
-    abk::calc_kb_factorization(
+    adm::calc_kb_factorization(
         std::span<const double>(tables.beta_radial.data(), tables.beta_radial.size()),
         std::span<const int>(tables.angular_momenta.data(), tables.angular_momenta.size()),
         std::span<const double>(tables.projector_coupling.data(), tables.projector_coupling.size()),
@@ -679,7 +679,7 @@ double largest_difference(std::span<const Complex> left, std::span<const Complex
     return left.size() == right.size() ? largest : std::numeric_limits<double>::infinity();
 }
 
-void poison(abk::Buffer<Complex>& buffer) {
+void poison(adm::Buffer<Complex>& buffer) {
     for (std::size_t index = 0; index < buffer.size(); ++index) {
         buffer.data()[index] = POISON;
     }
@@ -689,8 +689,8 @@ void poison(abk::Buffer<Complex>& buffer) {
 struct HamiltonianSetup {
     HamiltonianGolden golden;
     Layout layout;
-    abk::FftGridRankPartition part;
-    abk::PlanewaveParallelMapping map;
+    adm::FftGridRankPartition part;
+    adm::PlanewaveParallelMapping map;
     std::vector<double> g_shifted;
     std::vector<double> kinetic;
     std::vector<Complex> coefficients; // 已按 a3 本地行序重排
@@ -701,7 +701,7 @@ struct HamiltonianSetup {
     std::unique_ptr<Workspace> work;
 };
 
-bool prepare(const char* name, const abk::CommunicationDomain& cd, HamiltonianSetup& setup) {
+bool prepare(const char* name, const adm::CommunicationDomain& cd, HamiltonianSetup& setup) {
     const std::string parallel_path = hpsi_golden_path(name, static_cast<std::size_t>(cd.size()));
     const std::string serial_path = hpsi_golden_path(name, 1);
     if (!load_hpsi_golden(parallel_path, setup.golden)) {
@@ -720,7 +720,7 @@ bool prepare(const char* name, const abk::CommunicationDomain& cd, HamiltonianSe
     setup.layout.stick_len = setup.golden.stick_len;
     setup.layout.stick_columns = setup.golden.stick_columns;
     setup.part = make_partition(setup.layout, cd);
-    if (!abk::is_fft_partition_valid(setup.part) || setup.part.stick_owner != setup.golden.owner ||
+    if (!adm::is_fft_partition_valid(setup.part) || setup.part.stick_owner != setup.golden.owner ||
         setup.part.nplane_per_rank != setup.golden.nplane) {
         return false;
     }
@@ -764,35 +764,35 @@ bool prepare(const char* name, const abk::CommunicationDomain& cd, HamiltonianSe
 // --- 三项与顶层的调用包装（scratch 全部来自 setup） ------------------------------------------
 void call_kinetic(const HamiltonianSetup& setup, std::span<const Complex> coefficients,
                   std::size_t nband, std::span<Complex> result) {
-    abk::hpsi_kinetic(coefficients, const_span(setup.kinetic), nband, result);
+    adm::hpsi_kinetic(coefficients, const_span(setup.kinetic), nband, result);
 }
 
-void call_potential(const abk::CommunicationDomain& cd, HamiltonianSetup& setup,
+void call_potential(const adm::CommunicationDomain& cd, HamiltonianSetup& setup,
                     std::span<const Complex> coefficients, std::span<const Complex> potential,
                     std::size_t nband, std::span<Complex> result,
                     std::span<Complex> band_potential) {
-    abk::hpsi_potential(cd, setup.part, setup.map, setup.layout.ngrid_x, setup.layout.ngrid_y,
+    adm::hpsi_potential(cd, setup.part, setup.map, setup.layout.ngrid_x, setup.layout.ngrid_y,
                         setup.layout.ngrid_z, column_span(setup.layout), coefficients, nband,
                         potential, result, band_potential, setup.work->slab_work,
                         setup.work->stick_work, setup.work->send_buf, setup.work->recv_buf,
                         setup.work->plans);
 }
 
-void call_kb(const abk::CommunicationDomain& cd, const HamiltonianSetup& setup,
+void call_kb(const adm::CommunicationDomain& cd, const HamiltonianSetup& setup,
              std::span<const Complex> coefficients, std::span<const Complex> projectors,
              std::span<const double> coupling, std::size_t kb_rank, std::size_t nband,
              std::span<Complex> result, std::span<Complex> overlap, std::span<Complex> projected) {
-    abk::hpsi_kb(cd, coefficients, nband, projectors, kb_rank, coupling, setup.golden.volume,
+    adm::hpsi_kb(cd, coefficients, nband, projectors, kb_rank, coupling, setup.golden.volume,
                  result, overlap, projected);
 }
 
-void call_full(const abk::CommunicationDomain& cd, HamiltonianSetup& setup,
+void call_full(const adm::CommunicationDomain& cd, HamiltonianSetup& setup,
                std::span<const Complex> coefficients, std::span<const Complex> potential,
                std::span<const Complex> projectors, std::span<const double> coupling,
                std::size_t kb_rank, std::size_t nband, std::span<Complex> result,
                std::span<Complex> overlap, std::span<Complex> projected,
                std::span<Complex> band_potential) {
-    abk::hpsi(cd, setup.part, setup.map, setup.layout.ngrid_x, setup.layout.ngrid_y,
+    adm::hpsi(cd, setup.part, setup.map, setup.layout.ngrid_x, setup.layout.ngrid_y,
               setup.layout.ngrid_z, column_span(setup.layout), coefficients, nband,
               const_span(setup.kinetic), potential, projectors, kb_rank, coupling,
               setup.golden.volume, result, setup.work->slab_work, setup.work->stick_work,
@@ -850,7 +850,7 @@ void advance_rows(Tokens& tokens, std::size_t count, std::size_t width) {
 }
 
 bool read_layout_cases(std::vector<LayoutCase>& records) {
-    const std::string path = std::string(ABK_TEST_DATA_DIR) + "/planewave_layout/cases.txt";
+    const std::string path = std::string(ADM_TEST_DATA_DIR) + "/planewave_layout/cases.txt";
     Tokens tokens(path);
     if (!tokens.valid() || tokens.word() != "version" || tokens.size() != 1) {
         return false;
@@ -959,7 +959,7 @@ const LayoutCase* find_layout_case(const std::vector<LayoutCase>& records, const
 // 硬门 1：a5 kinetic + factorization P/C + 三项/顶层 对既有 hpsi golden（si_k 非零 k、si_gamma）
 // ============================================================================================
 TEST(HpsiDualLayoutTest, GoldenCrossesA5KineticAndFactorization) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     int checked = 0;
     for (const char* name : {"si_k", "si_gamma"}) {
         HamiltonianSetup setup;
@@ -1071,7 +1071,7 @@ TEST(HpsiDualLayoutTest, GoldenCrossesA5KineticAndFactorization) {
 // 硬门 2：KB 行序敏感度（P 与 coefficients 同步置换 ⇒ 结果同步置换；只置换其一 ⇒ 结果改变）
 // ============================================================================================
 TEST(HpsiDualLayoutTest, KbRowOrderSensitivity) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     HamiltonianSetup setup;
     ASSERT_TRUE(prepare("si_k", cd, setup));
     const std::size_t ng = setup.map.ngmax;
@@ -1176,7 +1176,7 @@ TEST(HpsiDualLayoutTest, MultiProjectorHardGate) {
         << "l=0 通道在 G+k=0 行不得被一并清零";
 
     // Si 的 P 行序：G+k=0 行的 l>=1 列（2..7）精确 0，l=0 列（0,1）非零。
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     HamiltonianSetup setup;
     ASSERT_TRUE(prepare("si_gamma", cd, setup));
     const std::size_t ng = setup.map.ngmax;
@@ -1209,7 +1209,7 @@ TEST(HpsiDualLayoutTest, MultiProjectorHardGate) {
 // 硬门 4：零行 / 零棒 rank 仍逐带进集合（becp 全归约不死锁）；零 G rank 的 KB 秩非零
 // ============================================================================================
 TEST(HpsiDualLayoutTest, ZeroRowAndZeroStickRanksEnterCollectiveCalls) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     std::vector<LayoutCase> records;
     ASSERT_TRUE(read_layout_cases(records));
     const LayoutCase* small = find_layout_case(records, "sparse_shift");
@@ -1223,13 +1223,13 @@ TEST(HpsiDualLayoutTest, ZeroRowAndZeroStickRanksEnterCollectiveCalls) {
     layout.ngrid_z = small->ngrid[2];
     layout.stick_len = small->union_lengths;
     layout.stick_columns = small->union_columns;
-    const abk::FftGridRankPartition part = make_partition(layout, cd);
-    ASSERT_TRUE(abk::is_fft_partition_valid(part));
+    const adm::FftGridRankPartition part = make_partition(layout, cd);
+    ASSERT_TRUE(adm::is_fft_partition_valid(part));
 
     Sphere sphere;
     sphere.flat = small->sphere_index[0];
     sphere.miller = small->sphere_miller[0];
-    abk::PlanewaveParallelMapping map;
+    adm::PlanewaveParallelMapping map;
     ASSERT_TRUE(make_local_mapping(sphere, layout, part, map));
 
     std::vector<double> g_shifted(3 * map.ngmax, 0.0);
@@ -1274,7 +1274,7 @@ TEST(HpsiDualLayoutTest, ZeroRowAndZeroStickRanksEnterCollectiveCalls) {
     std::vector<Complex> projected(kb_rank);
     std::vector<Complex> band_potential(map.ngmax);
     Workspace work(layout, part);
-    abk::hpsi(cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, column_span(layout),
+    adm::hpsi(cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, column_span(layout),
               const_span(coefficients), nband, const_span(kinetic), const_span(potential),
               const_span(projectors), kb_rank, const_span(coupling), 17.5, mutable_span(result),
               work.slab_work, work.stick_work, work.send_buf, work.recv_buf, work.plans,
@@ -1288,8 +1288,8 @@ TEST(HpsiDualLayoutTest, ZeroRowAndZeroStickRanksEnterCollectiveCalls) {
     const std::size_t local_zero_row = (part.ns_local > 0 && map.ngmax == 0) ? 1U : 0U;
     std::size_t global_zero_stick = 0;
     std::size_t global_zero_row = 0;
-    abk::allreduce(cd, &local_zero_stick, &global_zero_stick, 1);
-    abk::allreduce(cd, &local_zero_row, &global_zero_row, 1);
+    adm::allreduce(cd, &local_zero_stick, &global_zero_stick, 1);
+    adm::allreduce(cd, &local_zero_row, &global_zero_row, 1);
     if (nrank >= 4) {
         EXPECT_GT(global_zero_stick, 0U) << "sparse_shift（3 棒，P4）必须有零棒 rank";
         EXPECT_GT(global_zero_row, 0U) << "sparse_shift ik=0 必须有零行 rank（ns_local>0, ng=0）";
@@ -1303,7 +1303,7 @@ TEST(HpsiDualLayoutTest, ZeroRowAndZeroStickRanksEnterCollectiveCalls) {
 // 硬门 5：poison scratch 不影响结果；输出尾哨兵不被写；nband==0 安全
 // ============================================================================================
 TEST(HpsiDualLayoutTest, PoisonScratchTailSentinelAndEmptyBands) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     HamiltonianSetup setup;
     ASSERT_TRUE(prepare("si_gamma", cd, setup));
     const std::size_t ng = setup.map.ngmax;
@@ -1343,13 +1343,13 @@ TEST(HpsiDualLayoutTest, PoisonScratchTailSentinelAndEmptyBands) {
     // nband==0：三项与顶层都同时不进入集合操作（各 rank 安全返回）。
     const std::span<Complex> empty_complex{};
     const std::span<double> empty_real{};
-    abk::hpsi(cd, setup.part, setup.map, setup.layout.ngrid_x, setup.layout.ngrid_y,
+    adm::hpsi(cd, setup.part, setup.map, setup.layout.ngrid_x, setup.layout.ngrid_y,
               setup.layout.ngrid_z, column_span(setup.layout), empty_complex, 0, empty_real,
               const_span(entry.potential_grid), empty_complex, 0, empty_real, setup.golden.volume,
               empty_complex, setup.work->slab_work, setup.work->stick_work, setup.work->send_buf,
               setup.work->recv_buf, setup.work->plans, empty_complex, empty_complex, empty_complex);
-    abk::hpsi_kinetic(empty_complex, empty_real, 0, empty_complex);
-    abk::hpsi_kb(cd, empty_complex, 0, empty_complex, 0, empty_real, setup.golden.volume,
+    adm::hpsi_kinetic(empty_complex, empty_real, 0, empty_complex);
+    adm::hpsi_kb(cd, empty_complex, 0, empty_complex, 0, empty_real, setup.golden.volume,
                  empty_complex, empty_complex, empty_complex);
     SUCCEED();
 }
@@ -1358,7 +1358,7 @@ TEST(HpsiDualLayoutTest, PoisonScratchTailSentinelAndEmptyBands) {
 // 反例：band_potential scratch < ng ⇒ 断言拒（单进程 death test，仿既有先例）
 // ============================================================================================
 TEST(HpsiDualLayoutTest, RejectsShortBandScratch) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     HamiltonianSetup setup;
     ASSERT_TRUE(prepare("si_k", cd, setup));
     const std::size_t ng = setup.map.ngmax;

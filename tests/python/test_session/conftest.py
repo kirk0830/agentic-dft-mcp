@@ -15,9 +15,9 @@ if str(REPO_ROOT / "python") not in sys.path:
 if str(REPO_ROOT / "tests" / "python") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "tests" / "python"))
 
-# 不经 conftest 直接 import abk：``si_fixtures`` 保证 numpy 先于 abk 载入（逐位 golden 的
+# 不经 conftest 直接 import adm：``si_fixtures`` 保证 numpy 先于 adm 载入（逐位 golden 的
 # 数值前提，见该模块注释）。破坏这一顺序会让 test_reference 的 sha256 基线在最后 1 ulp 上红。
-from si_fixtures import (  # noqa: E402  (Si 体系共享常量 / helper / abk 依赖)
+from si_fixtures import (  # noqa: E402  (Si 体系共享常量 / helper / adm 依赖)
     EIGEN_TOL,
     PP_PATH,
     SI_ANGULAR,

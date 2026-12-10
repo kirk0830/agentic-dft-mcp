@@ -15,12 +15,12 @@
 #include <utility>
 #include <vector>
 
-#include "abk/core/buffer.h"
-#include "abk/fft/fft_transpose.h"
-#include "abk/parallel/comm_ops.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/parallel/fft_grid_rank_partition.h"
-#include "abk/pw/planewave_parallel_mapping.h"
+#include "adm/core/buffer.h"
+#include "adm/fft/fft_transpose.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/parallel/fft_grid_rank_partition.h"
+#include "adm/pw/planewave_parallel_mapping.h"
 
 namespace {
 
@@ -80,8 +80,8 @@ std::size_t plane_size(const Layout& layout) {
 }
 
 // T005 划分：各 rank 独立算同一份全局表（与 Python 参考的贪心一致）。
-abk::FftGridRankPartition make_partition(const Layout& layout, const abk::CommunicationDomain& cd) {
-    return abk::build_fft_partition_balanced(layout.sticks.length, layout.ngrid_z,
+adm::FftGridRankPartition make_partition(const Layout& layout, const adm::CommunicationDomain& cd) {
+    return adm::build_fft_partition_balanced(layout.sticks.length, layout.ngrid_z,
                                              static_cast<std::size_t>(cd.size()),
                                              static_cast<std::size_t>(cd.rank()));
 }
@@ -94,7 +94,7 @@ std::size_t total_of(const std::vector<std::size_t>& counts) {
     return total;
 }
 
-std::size_t scratch_count(const abk::FftGridRankPartition& part, std::size_t ngrid_z) {
+std::size_t scratch_count(const adm::FftGridRankPartition& part, std::size_t ngrid_z) {
     // 两方向的发送/接收总长互为交换，取大者即可两个方向复用同一对 scratch。
     return std::max(part.ns_total * part.nplane_local, part.ns_local * ngrid_z);
 }
@@ -106,7 +106,7 @@ Complex global_value(std::size_t column, std::size_t iplane) {
 }
 
 void fill_slab_pattern(std::span<Complex> slab, const Layout& layout,
-                       const abk::FftGridRankPartition& part) {
+                       const adm::FftGridRankPartition& part) {
     const std::size_t npt_plane = plane_size(layout);
     std::fill(slab.begin(), slab.end(), Complex(-777.0, -777.0)); // 球外列的哨兵：必须被丢弃
     for (std::size_t istick = 0; istick < part.ns_total; ++istick) {
@@ -160,25 +160,25 @@ std::set<std::size_t> inside_columns(const Layout& layout) {
 }
 
 // 空的 T003 映射：转置与 k 无关，校验函数接受空映射（不伪造 k 过滤）。
-abk::PlanewaveParallelMapping empty_mapping() {
-    return abk::PlanewaveParallelMapping{};
+adm::PlanewaveParallelMapping empty_mapping() {
+    return adm::PlanewaveParallelMapping{};
 }
 
 // --- 覆盖性：Σnplane = nz，且各 rank 的球内棒是球内棒集合的一个划分（无重无漏） -------
 TEST(FftTransposeTest, PartitionCoversGridAndSticks) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const Layout layout = make_layout(6, 5, 7);
-    const abk::FftGridRankPartition part = make_partition(layout, cd);
-    ASSERT_TRUE(abk::is_fft_partition_valid(part));
+    const adm::FftGridRankPartition part = make_partition(layout, cd);
+    ASSERT_TRUE(adm::is_fft_partition_valid(part));
 
     std::size_t nplane_sum = 0;
     const std::size_t nplane_one = part.nplane_local;
-    abk::allreduce(cd, &nplane_one, &nplane_sum, 1);
+    adm::allreduce(cd, &nplane_one, &nplane_sum, 1);
     EXPECT_EQ(nplane_sum, layout.ngrid_z) << "Σ nplane 必须等于 nz（z-slab 连续切段无缺口）";
 
     std::size_t ng_sum = 0;
     const std::size_t ng_one = part.ng_local;
-    abk::allreduce(cd, &ng_one, &ng_sum, 1);
+    adm::allreduce(cd, &ng_one, &ng_sum, 1);
     EXPECT_EQ(ng_sum, total_of(layout.sticks.length)) << "Σ ng 必须等于球内平面波总数";
 
     // 各 rank 的本地棒（(column_x,column_y) 对）收集到 root，核对并集 == 球内棒集合。
@@ -189,12 +189,12 @@ TEST(FftTransposeTest, PartitionCoversGridAndSticks) {
             owned.push_back(layout.sticks.columns[istick * 2 + 1]);
         }
     }
-    EXPECT_EQ(owned.size(), part.ns_local * abk::STICK_COLUMN_STRIDE);
+    EXPECT_EQ(owned.size(), part.ns_local * adm::STICK_COLUMN_STRIDE);
 
     const std::size_t nrank = part.nrank;
     std::vector<std::size_t> counts(nrank, 0);
     const std::size_t owned_count = owned.size();
-    abk::allgather(cd, &owned_count, 1, counts.data());
+    adm::allgather(cd, &owned_count, 1, counts.data());
     std::vector<std::size_t> starts(nrank, 0);
     for (std::size_t jrank = 1; jrank < nrank; ++jrank) {
         starts[jrank] = starts[jrank - 1] + counts[jrank - 1];
@@ -203,14 +203,14 @@ TEST(FftTransposeTest, PartitionCoversGridAndSticks) {
     std::int32_t spare = 0;
     const std::int32_t* send_begin = owned.empty() ? &spare : owned.data();
     std::int32_t* recv_begin = gathered.empty() ? &spare : gathered.data();
-    abk::gatherv(cd, send_begin, owned.size(), recv_begin, counts.data(), starts.data(), 0);
+    adm::gatherv(cd, send_begin, owned.size(), recv_begin, counts.data(), starts.data(), 0);
 
     int verdict = 0;
     if (cd.rank() == 0) {
         std::set<std::pair<std::int32_t, std::int32_t>> merged;
-        bool well_formed = gathered.size() % abk::STICK_COLUMN_STRIDE == 0;
+        bool well_formed = gathered.size() % adm::STICK_COLUMN_STRIDE == 0;
         for (std::size_t offset = 0; well_formed && offset < gathered.size();
-             offset += abk::STICK_COLUMN_STRIDE) {
+             offset += adm::STICK_COLUMN_STRIDE) {
             const auto column = std::make_pair(gathered[offset], gathered[offset + 1]);
             well_formed = merged.insert(column).second; // 重复列即失败
         }
@@ -223,16 +223,16 @@ TEST(FftTransposeTest, PartitionCoversGridAndSticks) {
         EXPECT_TRUE(well_formed) << "同一根棒只能归一个 rank（无重）";
         EXPECT_EQ(merged.size(), expect.size()) << "球内棒必须全部分出去（无漏）";
     }
-    abk::bcast(cd, &verdict, 1, 0);
+    adm::bcast(cd, &verdict, 1, 0);
     EXPECT_EQ(verdict, 1) << "各 rank 的球内棒并集必须等于球内棒集合（无重无漏）";
 }
 
 // --- 计数方向：两方向互为交换（wave-0/01 §5.2） --------------------------------------
 TEST(FftTransposeTest, CountsSwapBetweenDirections) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const Layout layout = make_layout(6, 5, 7);
-    const abk::FftGridRankPartition part = make_partition(layout, cd);
-    ASSERT_TRUE(abk::is_fft_partition_valid(part));
+    const adm::FftGridRankPartition part = make_partition(layout, cd);
+    ASSERT_TRUE(adm::is_fft_partition_valid(part));
 
     for (std::size_t jrank = 0; jrank < part.nrank; ++jrank) {
         // stick→slab（T005 原向）：我发我的棒 × 对方平面；我收对方棒 × 我的平面。
@@ -253,20 +253,20 @@ TEST(FftTransposeTest, CountsSwapBetweenDirections) {
 
 // --- 全局模式：球内数据正确落到（本 rank 的）棒上 + 反向回到 slab 列 ------------------
 TEST(FftTransposeTest, GlobalPatternMovesIntoSticksAndBack) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const Layout layout = make_layout(6, 5, 7);
-    const abk::FftGridRankPartition part = make_partition(layout, cd);
-    ASSERT_TRUE(abk::is_fft_partition_valid(part));
-    const abk::PlanewaveParallelMapping map = empty_mapping();
+    const adm::FftGridRankPartition part = make_partition(layout, cd);
+    ASSERT_TRUE(adm::is_fft_partition_valid(part));
+    const adm::PlanewaveParallelMapping map = empty_mapping();
 
     const std::size_t npt_plane = plane_size(layout);
-    abk::Buffer<Complex> slab_buf(part.nplane_local * npt_plane);
-    abk::Buffer<Complex> stick_buf(part.ns_local * layout.ngrid_z);
-    abk::Buffer<Complex> send_buf(scratch_count(part, layout.ngrid_z));
-    abk::Buffer<Complex> recv_buf(scratch_count(part, layout.ngrid_z));
+    adm::Buffer<Complex> slab_buf(part.nplane_local * npt_plane);
+    adm::Buffer<Complex> stick_buf(part.ns_local * layout.ngrid_z);
+    adm::Buffer<Complex> send_buf(scratch_count(part, layout.ngrid_z));
+    adm::Buffer<Complex> recv_buf(scratch_count(part, layout.ngrid_z));
 
     fill_slab_pattern(std::span<Complex>(slab_buf.data(), slab_buf.size()), layout, part);
-    abk::transpose_slab_to_stick(
+    adm::transpose_slab_to_stick(
         cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, layout.sticks.columns,
         std::span<const Complex>(slab_buf.data(), slab_buf.size()),
         std::span<Complex>(stick_buf.data(), stick_buf.size()), send_buf, recv_buf);
@@ -287,7 +287,7 @@ TEST(FftTransposeTest, GlobalPatternMovesIntoSticksAndBack) {
     EXPECT_EQ(row, part.ns_local);
 
     // 反向：把同一模式灌进棒，转置回 slab 后球内列必须逐一复原、球外列必须恰好为 0。
-    abk::transpose_stick_to_slab(
+    adm::transpose_stick_to_slab(
         cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, layout.sticks.columns,
         std::span<const Complex>(stick_buf.data(), stick_buf.size()),
         std::span<Complex>(slab_buf.data(), slab_buf.size()), send_buf, recv_buf);
@@ -309,27 +309,27 @@ TEST(FftTransposeTest, GlobalPatternMovesIntoSticksAndBack) {
 
 // --- round-trip：纯重排，必须逐位（差 0） -------------------------------------------
 TEST(FftTransposeTest, RoundTripKeepsSlabInsideColumns) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const Layout layout = make_layout(6, 5, 7);
-    const abk::FftGridRankPartition part = make_partition(layout, cd);
-    ASSERT_TRUE(abk::is_fft_partition_valid(part));
-    const abk::PlanewaveParallelMapping map = empty_mapping();
+    const adm::FftGridRankPartition part = make_partition(layout, cd);
+    ASSERT_TRUE(adm::is_fft_partition_valid(part));
+    const adm::PlanewaveParallelMapping map = empty_mapping();
 
     const std::size_t npt_plane = plane_size(layout);
     const std::size_t npt_local = part.nplane_local * npt_plane;
-    abk::Buffer<Complex> slab_buf(npt_local);
-    abk::Buffer<Complex> back_buf(npt_local);
-    abk::Buffer<Complex> stick_buf(part.ns_local * layout.ngrid_z);
-    abk::Buffer<Complex> send_buf(scratch_count(part, layout.ngrid_z));
-    abk::Buffer<Complex> recv_buf(scratch_count(part, layout.ngrid_z));
+    adm::Buffer<Complex> slab_buf(npt_local);
+    adm::Buffer<Complex> back_buf(npt_local);
+    adm::Buffer<Complex> stick_buf(part.ns_local * layout.ngrid_z);
+    adm::Buffer<Complex> send_buf(scratch_count(part, layout.ngrid_z));
+    adm::Buffer<Complex> recv_buf(scratch_count(part, layout.ngrid_z));
 
     // 球外列也灌数据：转置必须把它们丢掉（球外系数按基组约定恒 0）。
     fill_slab_random(std::span<Complex>(slab_buf.data(), slab_buf.size()), 17);
-    abk::transpose_slab_to_stick(
+    adm::transpose_slab_to_stick(
         cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, layout.sticks.columns,
         std::span<const Complex>(slab_buf.data(), slab_buf.size()),
         std::span<Complex>(stick_buf.data(), stick_buf.size()), send_buf, recv_buf);
-    abk::transpose_stick_to_slab(
+    adm::transpose_stick_to_slab(
         cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, layout.sticks.columns,
         std::span<const Complex>(stick_buf.data(), stick_buf.size()),
         std::span<Complex>(back_buf.data(), back_buf.size()), send_buf, recv_buf);
@@ -356,25 +356,25 @@ TEST(FftTransposeTest, RoundTripKeepsSlabInsideColumns) {
 }
 
 TEST(FftTransposeTest, RoundTripKeepsStickValues) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const Layout layout = make_layout(6, 5, 7);
-    const abk::FftGridRankPartition part = make_partition(layout, cd);
-    ASSERT_TRUE(abk::is_fft_partition_valid(part));
-    const abk::PlanewaveParallelMapping map = empty_mapping();
+    const adm::FftGridRankPartition part = make_partition(layout, cd);
+    ASSERT_TRUE(adm::is_fft_partition_valid(part));
+    const adm::PlanewaveParallelMapping map = empty_mapping();
 
     const std::size_t stick_size = part.ns_local * layout.ngrid_z;
-    abk::Buffer<Complex> stick_buf(stick_size);
-    abk::Buffer<Complex> back_buf(stick_size);
-    abk::Buffer<Complex> slab_buf(part.nplane_local * plane_size(layout));
-    abk::Buffer<Complex> send_buf(scratch_count(part, layout.ngrid_z));
-    abk::Buffer<Complex> recv_buf(scratch_count(part, layout.ngrid_z));
+    adm::Buffer<Complex> stick_buf(stick_size);
+    adm::Buffer<Complex> back_buf(stick_size);
+    adm::Buffer<Complex> slab_buf(part.nplane_local * plane_size(layout));
+    adm::Buffer<Complex> send_buf(scratch_count(part, layout.ngrid_z));
+    adm::Buffer<Complex> recv_buf(scratch_count(part, layout.ngrid_z));
 
     fill_stick_random(std::span<Complex>(stick_buf.data(), stick_buf.size()), 31);
-    abk::transpose_stick_to_slab(
+    adm::transpose_stick_to_slab(
         cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, layout.sticks.columns,
         std::span<const Complex>(stick_buf.data(), stick_buf.size()),
         std::span<Complex>(slab_buf.data(), slab_buf.size()), send_buf, recv_buf);
-    abk::transpose_slab_to_stick(
+    adm::transpose_slab_to_stick(
         cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, layout.sticks.columns,
         std::span<const Complex>(slab_buf.data(), slab_buf.size()),
         std::span<Complex>(back_buf.data(), back_buf.size()), send_buf, recv_buf);
@@ -390,7 +390,7 @@ TEST(FftTransposeTest, RoundTripKeepsStickValues) {
 
 // --- 退化守护：零棒 rank 也必须进集合操作（否则死锁） --------------------------------
 TEST(FftTransposeTest, ZeroStickRankStaysInCollective) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     if (cd.size() <= 2) {
         GTEST_SKIP() << "至少 3 个 rank 才可能有人一根球内棒都分不到（当前 " << cd.size() << "）";
     }
@@ -402,23 +402,23 @@ TEST(FftTransposeTest, ZeroStickRankStaysInCollective) {
     sparse.ngrid_z = layout.ngrid_z;
     sparse.sticks.columns = {0, 2, 1, 1}; // 两根球内棒
     sparse.sticks.length = {2, 3};
-    const abk::FftGridRankPartition part = make_partition(sparse, cd);
-    ASSERT_TRUE(abk::is_fft_partition_valid(part));
+    const adm::FftGridRankPartition part = make_partition(sparse, cd);
+    ASSERT_TRUE(adm::is_fft_partition_valid(part));
     ASSERT_LT(part.ns_total, part.nrank) << "本用例要求棒数少于 rank 数";
 
-    const abk::PlanewaveParallelMapping map = empty_mapping();
+    const adm::PlanewaveParallelMapping map = empty_mapping();
     const std::size_t npt_plane = plane_size(sparse);
-    abk::Buffer<Complex> slab_buf(part.nplane_local * npt_plane);
-    abk::Buffer<Complex> stick_buf(part.ns_local * sparse.ngrid_z);
-    abk::Buffer<Complex> send_buf(scratch_count(part, sparse.ngrid_z));
-    abk::Buffer<Complex> recv_buf(scratch_count(part, sparse.ngrid_z));
+    adm::Buffer<Complex> slab_buf(part.nplane_local * npt_plane);
+    adm::Buffer<Complex> stick_buf(part.ns_local * sparse.ngrid_z);
+    adm::Buffer<Complex> send_buf(scratch_count(part, sparse.ngrid_z));
+    adm::Buffer<Complex> recv_buf(scratch_count(part, sparse.ngrid_z));
 
     fill_slab_pattern(std::span<Complex>(slab_buf.data(), slab_buf.size()), sparse, part);
-    abk::transpose_slab_to_stick(
+    adm::transpose_slab_to_stick(
         cd, part, map, sparse.ngrid_x, sparse.ngrid_y, sparse.ngrid_z, sparse.sticks.columns,
         std::span<const Complex>(slab_buf.data(), slab_buf.size()),
         std::span<Complex>(stick_buf.data(), stick_buf.size()), send_buf, recv_buf);
-    abk::transpose_stick_to_slab(
+    adm::transpose_stick_to_slab(
         cd, part, map, sparse.ngrid_x, sparse.ngrid_y, sparse.ngrid_z, sparse.sticks.columns,
         std::span<const Complex>(stick_buf.data(), stick_buf.size()),
         std::span<Complex>(slab_buf.data(), slab_buf.size()), send_buf, recv_buf);
@@ -447,27 +447,27 @@ TEST(FftTransposeTest, ZeroStickRankStaysInCollective) {
 
 // --- P == 1：平凡分支，等价于纯本地重排（无 MPI 调用路径） ---------------------------
 TEST(FftTransposeTest, SingleRankIsPureLocalReorder) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     if (cd.size() != 1) {
         GTEST_SKIP() << "只验单 rank（当前 " << cd.size() << "）";
     }
     const Layout layout = make_layout(5, 4, 6);
-    const abk::FftGridRankPartition part = make_partition(layout, cd);
-    ASSERT_TRUE(abk::is_fft_partition_valid(part));
-    const abk::PlanewaveParallelMapping map = empty_mapping();
+    const adm::FftGridRankPartition part = make_partition(layout, cd);
+    ASSERT_TRUE(adm::is_fft_partition_valid(part));
+    const adm::PlanewaveParallelMapping map = empty_mapping();
 
     const std::size_t npt_plane = plane_size(layout);
     // 单 rank 时 slab 覆盖整个网格、stick 覆盖全部球内棒。
     ASSERT_EQ(part.nplane_local, layout.ngrid_z);
     ASSERT_EQ(part.ns_local, part.ns_total);
 
-    abk::Buffer<Complex> slab_buf(part.nplane_local * npt_plane);
-    abk::Buffer<Complex> stick_buf(part.ns_local * layout.ngrid_z);
-    abk::Buffer<Complex> send_buf(scratch_count(part, layout.ngrid_z));
-    abk::Buffer<Complex> recv_buf(scratch_count(part, layout.ngrid_z));
+    adm::Buffer<Complex> slab_buf(part.nplane_local * npt_plane);
+    adm::Buffer<Complex> stick_buf(part.ns_local * layout.ngrid_z);
+    adm::Buffer<Complex> send_buf(scratch_count(part, layout.ngrid_z));
+    adm::Buffer<Complex> recv_buf(scratch_count(part, layout.ngrid_z));
 
     fill_slab_random(std::span<Complex>(slab_buf.data(), slab_buf.size()), 53);
-    abk::transpose_slab_to_stick(
+    adm::transpose_slab_to_stick(
         cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, layout.sticks.columns,
         std::span<const Complex>(slab_buf.data(), slab_buf.size()),
         std::span<Complex>(stick_buf.data(), stick_buf.size()), send_buf, recv_buf);
@@ -484,11 +484,11 @@ TEST(FftTransposeTest, SingleRankIsPureLocalReorder) {
 }
 
 // --- T003 与转置布局的一致性校验（正反用例） ---------------------------------------
-abk::PlanewaveParallelMapping make_mapping(const Layout& layout,
-                                           const abk::FftGridRankPartition& part) {
+adm::PlanewaveParallelMapping make_mapping(const Layout& layout,
+                                           const adm::FftGridRankPartition& part) {
     // 只为校验器构造最小映射：一个 k、每根本地棒取一个球内 G（g_index_fft = 本地棒序*nz+iplane）。
     // 零棒 rank 上没有 k 行可放，按 T003 约定用空映射（nk==0, ngmax==0）。
-    abk::PlanewaveParallelMapping map;
+    adm::PlanewaveParallelMapping map;
     if (part.ns_local == 0) {
         return map;
     }
@@ -514,49 +514,49 @@ abk::PlanewaveParallelMapping make_mapping(const Layout& layout,
 }
 
 TEST(FftTransposeTest, ValidatesLayoutConsistency) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const Layout layout = make_layout(6, 5, 7);
-    const abk::FftGridRankPartition part = make_partition(layout, cd);
-    ASSERT_TRUE(abk::is_fft_partition_valid(part));
-    const abk::PlanewaveParallelMapping map = make_mapping(layout, part);
+    const adm::FftGridRankPartition part = make_partition(layout, cd);
+    ASSERT_TRUE(adm::is_fft_partition_valid(part));
+    const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
 
-    EXPECT_TRUE(abk::is_transpose_layout_valid(map, part, layout.ngrid_x, layout.ngrid_y,
+    EXPECT_TRUE(adm::is_transpose_layout_valid(map, part, layout.ngrid_x, layout.ngrid_y,
                                                layout.ngrid_z, layout.sticks.columns));
     // 空映射合法：转置与 k 无关。
-    EXPECT_TRUE(abk::is_transpose_layout_valid(abk::PlanewaveParallelMapping{}, part,
+    EXPECT_TRUE(adm::is_transpose_layout_valid(adm::PlanewaveParallelMapping{}, part,
                                                layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
                                                layout.sticks.columns));
 
     { // 棒坐标表长度不符
         std::vector<std::int32_t> bad(layout.sticks.columns.begin(),
                                       layout.sticks.columns.end() - 1);
-        EXPECT_FALSE(abk::is_transpose_layout_valid(map, part, layout.ngrid_x, layout.ngrid_y,
+        EXPECT_FALSE(adm::is_transpose_layout_valid(map, part, layout.ngrid_x, layout.ngrid_y,
                                                     layout.ngrid_z, bad));
     }
     { // 棒坐标越界
         std::vector<std::int32_t> bad = layout.sticks.columns;
         bad[0] = static_cast<std::int32_t>(layout.ngrid_x);
-        EXPECT_FALSE(abk::is_transpose_layout_valid(map, part, layout.ngrid_x, layout.ngrid_y,
+        EXPECT_FALSE(adm::is_transpose_layout_valid(map, part, layout.ngrid_x, layout.ngrid_y,
                                                     layout.ngrid_z, bad));
     }
     { // 两根棒占同一列（重复）
         std::vector<std::int32_t> bad = layout.sticks.columns;
         bad[2] = bad[0];
         bad[3] = bad[1];
-        EXPECT_FALSE(abk::is_transpose_layout_valid(map, part, layout.ngrid_x, layout.ngrid_y,
+        EXPECT_FALSE(adm::is_transpose_layout_valid(map, part, layout.ngrid_x, layout.ngrid_y,
                                                     layout.ngrid_z, bad));
     }
     if (layout.sticks.length.size() >= 2) { // 表序被打乱（不再按全局棒号升序）
         std::vector<std::int32_t> bad = layout.sticks.columns;
         std::swap(bad[0], bad[2]);
         std::swap(bad[1], bad[3]);
-        EXPECT_FALSE(abk::is_transpose_layout_valid(map, part, layout.ngrid_x, layout.ngrid_y,
+        EXPECT_FALSE(adm::is_transpose_layout_valid(map, part, layout.ngrid_x, layout.ngrid_y,
                                                     layout.ngrid_z, bad));
     }
     if (part.ns_local > 0) { // T003 用了 z 最快序（与 slab x 最快混淆）→ 必须被抓到
-        abk::PlanewaveParallelMapping bad = map;
+        adm::PlanewaveParallelMapping bad = map;
         bad.g_index_grid[0] += 1;
-        EXPECT_FALSE(abk::is_transpose_layout_valid(bad, part, layout.ngrid_x, layout.ngrid_y,
+        EXPECT_FALSE(adm::is_transpose_layout_valid(bad, part, layout.ngrid_x, layout.ngrid_y,
                                                     layout.ngrid_z, layout.sticks.columns));
     }
 }
@@ -623,7 +623,7 @@ bool load_golden(const std::string& path, Golden& golden) {
                     golden.stick_len.push_back(read_size());
                 }
             } else if (key == "stick_columns") {
-                for (std::size_t index = 0; index < golden.ns_total * abk::STICK_COLUMN_STRIDE;
+                for (std::size_t index = 0; index < golden.ns_total * adm::STICK_COLUMN_STRIDE;
                      ++index) {
                     golden.stick_columns.push_back(read_int());
                 }
@@ -666,11 +666,11 @@ bool load_golden(const std::string& path, Golden& golden) {
 }
 
 std::string golden_path(const char* name, int nrank) {
-    return std::string(ABK_TEST_DATA_DIR) + "/fft_transpose/" + name + "_p" +
+    return std::string(ADM_TEST_DATA_DIR) + "/fft_transpose/" + name + "_p" +
            std::to_string(nrank) + ".txt";
 }
 
-void check_golden_case(const char* name, const abk::CommunicationDomain& cd) {
+void check_golden_case(const char* name, const adm::CommunicationDomain& cd) {
     Golden golden;
     ASSERT_TRUE(load_golden(golden_path(name, cd.size()), golden))
         << "基准文件缺失：" << golden_path(name, cd.size());
@@ -685,8 +685,8 @@ void check_golden_case(const char* name, const abk::CommunicationDomain& cd) {
         built.sticks.length = golden.stick_len;
         return built;
     }();
-    const abk::FftGridRankPartition part = make_partition(layout, cd);
-    ASSERT_TRUE(abk::is_fft_partition_valid(part));
+    const adm::FftGridRankPartition part = make_partition(layout, cd);
+    ASSERT_TRUE(adm::is_fft_partition_valid(part));
     // 同一划分：C++ 的贪心均衡必须与 Python 参考的 _balanced_owner 逐项一致。
     ASSERT_EQ(part.stick_owner, golden.owner) << "C++ 划分与 Python 参考不一致：" << name;
     ASSERT_EQ(part.nplane_per_rank, golden.nplane) << "z-slab 切段与 Python 参考不一致：" << name;
@@ -698,15 +698,15 @@ void check_golden_case(const char* name, const abk::CommunicationDomain& cd) {
     ASSERT_EQ(rank_data.stick_in.size(), part.ns_local * layout.ngrid_z);
     ASSERT_EQ(rank_data.stick_out.size(), part.ns_local * layout.ngrid_z);
 
-    const abk::PlanewaveParallelMapping map = empty_mapping();
-    abk::Buffer<Complex> slab_buf(rank_data.slab_in.size());
-    abk::Buffer<Complex> stick_buf(rank_data.stick_in.size());
-    abk::Buffer<Complex> send_buf(scratch_count(part, layout.ngrid_z));
-    abk::Buffer<Complex> recv_buf(scratch_count(part, layout.ngrid_z));
+    const adm::PlanewaveParallelMapping map = empty_mapping();
+    adm::Buffer<Complex> slab_buf(rank_data.slab_in.size());
+    adm::Buffer<Complex> stick_buf(rank_data.stick_in.size());
+    adm::Buffer<Complex> send_buf(scratch_count(part, layout.ngrid_z));
+    adm::Buffer<Complex> recv_buf(scratch_count(part, layout.ngrid_z));
 
     // 正方向：slab → stick。
     std::copy(rank_data.slab_in.begin(), rank_data.slab_in.end(), slab_buf.data());
-    abk::transpose_slab_to_stick(
+    adm::transpose_slab_to_stick(
         cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, layout.sticks.columns,
         std::span<const Complex>(slab_buf.data(), slab_buf.size()),
         std::span<Complex>(stick_buf.data(), stick_buf.size()), send_buf, recv_buf);
@@ -718,7 +718,7 @@ void check_golden_case(const char* name, const abk::CommunicationDomain& cd) {
 
     // 反方向：stick → slab。
     std::copy(rank_data.stick_in.begin(), rank_data.stick_in.end(), stick_buf.data());
-    abk::transpose_stick_to_slab(
+    adm::transpose_stick_to_slab(
         cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, layout.sticks.columns,
         std::span<const Complex>(stick_buf.data(), stick_buf.size()),
         std::span<Complex>(slab_buf.data(), slab_buf.size()), send_buf, recv_buf);
@@ -736,7 +736,7 @@ bool golden_exists(const std::string& path) {
 }
 
 TEST(FftTransposeTest, MatchesPythonReferenceBitwise) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     int checked = 0;
     for (const char* name : {"grid4x3x5", "zero_stick", "si_tiny"}) {
         const std::string path = golden_path(name, cd.size());

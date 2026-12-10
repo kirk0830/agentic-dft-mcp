@@ -297,3 +297,13 @@ wire field_id 整数值**零改**（golden 帧逐位不变为硬门），只改�
 | ewg | Ewald sum G (sphere) | Ewald 求和球内的 G 集合：应力 staging 的 `FIELD_STRESS_EWG_CART`（3·n 分量）/ `FIELD_STRESS_EWG_SQUARED`（G² 模方）/ `FIELD_STRESS_EWG_SFAC`（S_Z(G)）三表共用；与密度球 `FIELD_STRESS_G_*` 区分——前者是 Ewald 参考表的枚举域，后者是密度行序的 G | 已登记 | 批23：借 `ew`+`g` 合并成段，纯为满足 RULES §3 下划线 ≤3；语义唯一无碰撞（`g`=单个倒格矢，`ewg`=Ewald 球内 G 集合） |
 | sfac | structure factor | 结构因子 S(G)=Σ_j exp(iG·r_j)：`FIELD_STRESS_EWG_SFAC`（Ewald 侧，电荷加权 S_Z(G)）；密度侧仍写全称 `FIELD_STRESS_STRUCTURE_FACTOR`（长度合规不改） | 已登记 | 批23：段长压缩所需；与已登记 `vnn`/`ekin` 同批风格（只用于标识符，文档仍写 structure factor） |
 | qprod | charge products | pair 电荷积 Z_i·Z_j：`FIELD_STRESS_PAIR_QPROD`（Ewald 实空间 pair 表的第三列，与 `PAIR_VECTORS`/`PAIR_DISTANCES` 同序） | 已登记 | 批23：原 `PAIR_CHARGE_PRODUCTS` 总长 33 > 32；`q` = charge（本项目内尚无 `q` 语义占用），与 `pp`（赝势）不碰撞 |
+
+## 批24（wave-6/17a 项目短名：abk→adm）——implementor 依卡登记，待编排者验收
+卡 `docs/tasks/wave-6/17a-adm-atomic-rename.md` 项6 + ADR-0043 D1/D3：项目短名由 `abk` 改为 `adm`，
+成为根命名空间（`namespace adm`）、Python 包名（`adm.*`）、CMake 项目/库名（`adm_kernel`）、
+server 二进制名（`adm_compute_server`）与 `SERVER_NAME`（`adm-scf`）。**逐位门不破**：`RPC_MAGIC` 数值、
+wire field_id/op 整数值、golden 帧内容与 `tests/data/rpc_frames/` 的 `"abk-0.1.0"` 历史 fixture 字面量零改。
+
+| 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
+|---|---|---|---|---|
+| adm | agentic-dft-mcp | 项目短名：根命名空间 `adm::`、Python 包 `adm`、CMake 项目/库 `adm_kernel`、server `adm_compute_server`（`SERVER_NAME` = `adm-scf`） | 已登记 | 批24：ADR-0043 D1/D3；`a`gentic `d`ft `m`cp 首字母，并谐音 Adam（双关，README 叙事）。非可拆段缩写，命名空间/项目短名不查段长 |

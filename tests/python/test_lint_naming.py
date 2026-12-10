@@ -48,7 +48,7 @@ COMPLIANT_SOURCE = """
 
 #include <cstddef>
 
-namespace abk {
+namespace adm {
 
 class CommunicationDomain {};
 
@@ -64,7 +64,7 @@ void mix_density(double* density, const double* wfc) {
     (void)nbands;
 }
 
-} // namespace abk
+} // namespace adm
 """
 
 
@@ -163,14 +163,14 @@ class LintNamingTest(unittest.TestCase):
 
     def test_registered_short_index_and_alias_are_exempt(self) -> None:
         self.write_source(
-            "namespace abk {\n"
+            "namespace adm {\n"
             "void use_short_names(Buffer& buf, BufferView& vw, int ik) {\n"
             "    (void)buf; (void)vw; (void)ik;\n"
             "    for (int i = 0; i < 2; ++i) {\n"
             "        (void)i;\n"
             "    }\n"
             "}\n"
-            "} // namespace abk\n"
+            "} // namespace adm\n"
         )
         self.assert_clean(self.run_lint())
 
@@ -178,14 +178,14 @@ class LintNamingTest(unittest.TestCase):
         # nrank_ 去掉尾 `_` 后是已登记缩写，且长度/下划线都不越界。
         self.write_registry(dict(FIXTURE_ABBREVIATIONS, nrank="number of ranks"))
         self.write_source(
-            "namespace abk {\n"
+            "namespace adm {\n"
             "class RankCounter {\n"
             "  public:\n"
             "    int nrank() const;\n"
             "  private:\n"
             "    int nrank_;\n"
             "};\n"
-            "} // namespace abk\n"
+            "} // namespace adm\n"
         )
         self.assert_clean(self.run_lint())
 
@@ -193,48 +193,48 @@ class LintNamingTest(unittest.TestCase):
 
     def test_detects_total_length(self) -> None:
         identifier = "a" * 16 + "_" + "b" * 16  # 33 字符，段长与下划线数都合规
-        self.write_source(f"namespace abk {{\nint {identifier} = 0;\n}} // namespace abk\n")
+        self.write_source(f"namespace adm {{\nint {identifier} = 0;\n}} // namespace adm\n")
         self.assert_detected(self.run_lint(), "naming-total-length", identifier)
 
     def test_detects_segment_length(self) -> None:
         identifier = "b" * 17
-        self.write_source(f"namespace abk {{\nint {identifier} = 0;\n}} // namespace abk\n")
+        self.write_source(f"namespace adm {{\nint {identifier} = 0;\n}} // namespace adm\n")
         self.assert_detected(self.run_lint(), "naming-segment-length", identifier)
 
     def test_detects_underscore_count(self) -> None:
         identifier = "a_b_c_d_e"  # 4 个下划线 > 3
-        self.write_source(f"namespace abk {{\nint {identifier} = 0;\n}} // namespace abk\n")
+        self.write_source(f"namespace adm {{\nint {identifier} = 0;\n}} // namespace adm\n")
         self.assert_detected(self.run_lint(), "naming-underscore-count", identifier)
 
     def test_detects_underscore_form(self) -> None:
-        self.write_source("namespace abk {\nint _hidden = 0;\n} // namespace abk\n")
+        self.write_source("namespace adm {\nint _hidden = 0;\n} // namespace adm\n")
         self.assert_detected(self.run_lint(), "naming-underscore-form", "_hidden")
 
-        self.write_source("namespace abk {\nint __double = 0;\n} // namespace abk\n")
+        self.write_source("namespace adm {\nint __double = 0;\n} // namespace adm\n")
         self.assert_detected(self.run_lint(), "naming-underscore-form", "__double")
 
     def test_detects_pascal_type_with_underscore(self) -> None:
-        self.write_source("namespace abk {\nclass Bad_Name {};\n} // namespace abk\n")
+        self.write_source("namespace adm {\nclass Bad_Name {};\n} // namespace adm\n")
         self.assert_detected(self.run_lint(), "naming-underscore-form", "Bad_Name")
 
     def test_detects_unregistered_abbreviation(self) -> None:
-        self.write_source("namespace abk {\nint vec = 0;\n} // namespace abk\n")
+        self.write_source("namespace adm {\nint vec = 0;\n} // namespace adm\n")
         self.assert_detected(self.run_lint(), "naming-abbr-unregistered", "vec")
 
     def test_detects_single_letter_variable(self) -> None:
-        self.write_source("namespace abk {\nint x = 0;\n} // namespace abk\n")
+        self.write_source("namespace adm {\nint x = 0;\n} // namespace adm\n")
         self.assert_detected(self.run_lint(), "naming-min-length", "x")
 
     def test_detects_abbreviation_case_in_type(self) -> None:
-        self.write_source("namespace abk {\nclass FFTPlan {};\n} // namespace abk\n")
+        self.write_source("namespace adm {\nclass FFTPlan {};\n} // namespace adm\n")
         self.assert_detected(self.run_lint(), "naming-abbr-case", "FFTPlan")
 
     def test_comment_and_string_content_ignored(self) -> None:
         self.write_source(
-            "namespace abk {\n"
+            "namespace adm {\n"
             '// int vec = 0; 超长注释 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n'
             'const char* text = "int vec = 0; aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";\n'
-            "} // namespace abk\n"
+            "} // namespace adm\n"
         )
         self.assert_clean(self.run_lint())
 
@@ -245,9 +245,9 @@ class LintNamingTest(unittest.TestCase):
             [("vec", "naming-abbr-unregistered", "评估脚本沿用既有短名", "reviewer", "2026-12-05")]
         )
         self.write_source(
-            "namespace abk {\n"
+            "namespace adm {\n"
             "int vec = 0;  // NOLINT(naming-abbr-unregistered): 评估脚本沿用既有短名\n"
-            "} // namespace abk\n"
+            "} // namespace adm\n"
         )
         self.assert_clean(self.run_lint())
 
@@ -256,10 +256,10 @@ class LintNamingTest(unittest.TestCase):
             [("vec", "naming-abbr-unregistered", "外部接口拼写固定", "reviewer", "2026-12-05")]
         )
         self.write_source(
-            "namespace abk {\n"
+            "namespace adm {\n"
             "// NOLINT(naming-abbr-unregistered): 外部接口拼写固定\n"
             "int vec = 0;\n"
-            "} // namespace abk\n"
+            "} // namespace adm\n"
         )
         self.assert_clean(self.run_lint())
 
@@ -268,7 +268,7 @@ class LintNamingTest(unittest.TestCase):
             [("vec", "naming-abbr-unregistered", "理由", "reviewer", "2026-12-05")]
         )
         self.write_source(
-            "namespace abk {\nint vec = 0;  // NOLINT(naming-abbr-unregistered)\n} // namespace abk\n"
+            "namespace adm {\nint vec = 0;  // NOLINT(naming-abbr-unregistered)\n} // namespace adm\n"
         )
         result = self.run_lint()
         self.assertIn("naming-exemption-invalid", result.stdout)
@@ -276,7 +276,7 @@ class LintNamingTest(unittest.TestCase):
 
     def test_nolint_without_registration_is_rejected(self) -> None:
         self.write_source(
-            "namespace abk {\nint vec = 0;  // NOLINT(naming-abbr-unregistered): 没登记\n} // namespace abk\n"
+            "namespace adm {\nint vec = 0;  // NOLINT(naming-abbr-unregistered): 没登记\n} // namespace adm\n"
         )
         self.assert_detected(self.run_lint(), "naming-exemption-unregistered", "vec")
 
@@ -354,13 +354,13 @@ class LintNamingTest(unittest.TestCase):
 
     def test_escaped_pipe_row_registers_abbreviation_without_false_report(self) -> None:
         self.write_registry_text(self.registry_markdown_with(self.KB_ESCAPED_ROW))
-        self.write_source("namespace abk {\nint kb = 0;\n} // namespace abk\n")
+        self.write_source("namespace adm {\nint kb = 0;\n} // namespace adm\n")
         self.assert_clean(self.run_lint())
 
     def test_registry_row_with_escaped_pipe_still_reports_unregistered(self) -> None:
         # 反向保护：parser 放宽后不得把未登记的疑似缩写放过去。
         self.write_registry_text(self.registry_markdown_with(self.KB_ESCAPED_ROW))
-        self.write_source("namespace abk {\nint vec = 0;\n} // namespace abk\n")
+        self.write_source("namespace adm {\nint vec = 0;\n} // namespace adm\n")
         self.assert_detected(self.run_lint(), "naming-abbr-unregistered", "vec")
 
     # --- 真实仓库冒烟 ---------------------------------------------------------

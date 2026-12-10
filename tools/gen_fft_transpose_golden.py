@@ -1,9 +1,9 @@
 """生成 C++ slab↔stick 转置的 **Python 逐位对照基准**（任务卡 wave-3/01）。
 
-被对照的实现是 ``python/abk/scf/planewave_mpi.py``（wave-2/22）：
+被对照的实现是 ``python/adm/scf/planewave_mpi.py``（wave-2/22）：
 :func:`transpose_slab_to_stick` / :func:`transpose_stick_to_slab`。生成的文本文件由
 ``tests/fft_transpose_test.cpp`` 读取，逐位（差 0）比对 C++ 的
-``abk::transpose_slab_to_stick`` / ``abk::transpose_stick_to_slab``。
+``adm::transpose_slab_to_stick`` / ``adm::transpose_stick_to_slab``。
 
 为什么把基准落盘：C++ 单测不能依赖 mpi4py，而"对 Python 逐位对照"是硬门。落盘后 C++ 侧
 只需按本 rank 读自己那一段（``rank <r>`` 段），无需任何 Python 运行期依赖。
@@ -29,9 +29,9 @@ from mpi4py import MPI
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf import BOHR_PER_ANGSTROM  # noqa: E402  (须在 sys.path 修正后导入)
-from abk.scf import planewave as pw  # noqa: E402
-from abk.scf import planewave_mpi as pwm  # noqa: E402
+from adm.scf import BOHR_PER_ANGSTROM  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import planewave as pw  # noqa: E402
+from adm.scf import planewave_mpi as pwm  # noqa: E402
 
 OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "fft_transpose"
 #: 随机数据种子基数（与 P 和 rank 一起决定，保证可复现）。

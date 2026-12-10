@@ -1,4 +1,4 @@
-#include "abk/scf/forces.h"
+#include "adm/scf/forces.h"
 
 #include <algorithm>
 #include <cmath>
@@ -6,13 +6,13 @@
 #include <cstddef>
 #include <span>
 
-#include "abk/fft/fft_kernel.h"
-#include "abk/parallel/comm_ops.h"
-#include "abk/scf/ewald.h"
-#include "abk/scf/kb.h"
-#include "abk/scf/potential.h"
+#include "adm/fft/fft_kernel.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/scf/ewald.h"
+#include "adm/scf/kb.h"
+#include "adm/scf/potential.h"
 
-namespace abk {
+namespace adm {
 namespace {
 
 bool is_finite(double value) {
@@ -729,4 +729,4 @@ ForcesStatus calc_forces(
     return ForcesStatus::OK;
 }
 
-} // namespace abk
+} // namespace adm

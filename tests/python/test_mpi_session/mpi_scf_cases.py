@@ -6,7 +6,7 @@ Si / 多 k / SiC / 展宽的输入构造、SCF 收敛门（``SCF_KWARGS`` / ``SI
 （``test_session/test_reference/conftest.py``），Si 几何常量取自 ``test_session/si_fixtures.py``。
 本模块只加"怎么起 MPI server、跑完怎么收尸、驻留场怎么取"这类测试基础设施。
 
-导入顺序即数值契约：``numpy`` 必须先于 ``abk`` 载入（逐位对照与 BLAS 归约序相关，与
+导入顺序即数值契约：``numpy`` 必须先于 ``adm`` 载入（逐位对照与 BLAS 归约序相关，与
 ``test_session/si_fixtures.py`` 的同款注释同一个理由）。
 
 **P=1 逐位对照的实测边界**（本文件服务于 gate 5）：staging 推送 / ``FETCH_FIELD`` 归并 /
@@ -26,7 +26,7 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path
 
-import numpy as np  # noqa: I001  (必须先于 abk；见模块 docstring)
+import numpy as np  # noqa: I001  (必须先于 adm；见模块 docstring)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 _EXTRA_PATHS = (REPO_ROOT / "python", REPO_ROOT / "tests" / "python", REPO_ROOT / "tests" / "python" / "test_session")
@@ -36,9 +36,9 @@ for _extra in _EXTRA_PATHS:
 
 import pytest  # noqa: E402
 
-from abk.scf import enumerate_kpoints, enumerate_planewaves, run_scf  # noqa: E402
-from abk.scf.input import prepare_input  # noqa: E402
-from abk.session import (  # noqa: E402
+from adm.scf import enumerate_kpoints, enumerate_planewaves, run_scf  # noqa: E402
+from adm.scf.input import prepare_input  # noqa: E402
+from adm.session import (  # noqa: E402
     Session,
     init_gplusk_ekin_kb,
     fill_forces_staging,
@@ -78,13 +78,13 @@ ALL_RANKS = (1, 2, 4)
 
 
 def _resolve_binary(raw: str) -> Path:
-    """``ABK_SERVER_BIN`` → 绝对路径（相对路径按仓库根解析，避免测试 cwd 漂移）。"""
+    """``ADM_SERVER_BIN`` → 绝对路径（相对路径按仓库根解析，避免测试 cwd 漂移）。"""
     path = Path(raw)
     return path if path.is_absolute() else REPO_ROOT / path
 
 
 #: server 二进制（SPMD 构建；``mpirun -n P`` 与单 rank 直跑都用它）。
-SERVER_BIN = _resolve_binary(os.environ.get("ABK_SERVER_BIN", "build-server/server/abk_compute_server"))
+SERVER_BIN = _resolve_binary(os.environ.get("ADM_SERVER_BIN", "build-server/server/adm_compute_server"))
 MPIRUN = shutil.which("mpirun")
 
 
@@ -175,7 +175,7 @@ def threads_reference(name: str) -> dict:
 
 
 def si_setup_args(kmesh: tuple[int, int, int] = (1, 1, 1)) -> tuple[np.ndarray, float, np.ndarray]:
-    """Si 体系的 setup 入参 ``(cell, cutoff, k_cart)``：几何取夹具，k 点取 ``abk.scf`` 纯函数。"""
+    """Si 体系的 setup 入参 ``(cell, cutoff, k_cart)``：几何取夹具，k 点取 ``adm.scf`` 纯函数。"""
     basis = enumerate_planewaves(SI_CELL_BOHR, SI_CUTOFF_HARTREE)
     kpoints = enumerate_kpoints(list(kmesh), basis["reciprocal"])
     return SI_CELL_BOHR, SI_CUTOFF_HARTREE, np.asarray(kpoints["k_cart"], dtype=np.float64)

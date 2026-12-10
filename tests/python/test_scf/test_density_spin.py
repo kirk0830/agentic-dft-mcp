@@ -8,8 +8,8 @@
 import numpy as np
 import pytest
 
-from abk.scf import calc_rho_from_wfc
-from abk.scf.density import calc_rho_from_wfc_spin
+from adm.scf import calc_rho_from_wfc
+from adm.scf.density import calc_rho_from_wfc_spin
 
 
 def _flat_coefficients(pws, sphere_values):
@@ -209,7 +209,7 @@ def test_calc_rho_from_wfc_spin_rejects_bad_inputs(si_planewaves):
 
 def test_calc_rho_from_wfc_spin_is_exported_from_package_namespace():
     """BL-spin-05 补 BL-spin-04 的导出缺口：包命名空间可见、与 density 模块是同一对象。"""
-    import abk.scf
+    import adm.scf
 
-    assert abk.scf.calc_rho_from_wfc_spin is calc_rho_from_wfc_spin
-    assert "calc_rho_from_wfc_spin" in abk.scf.__all__
+    assert adm.scf.calc_rho_from_wfc_spin is calc_rho_from_wfc_spin
+    assert "calc_rho_from_wfc_spin" in adm.scf.__all__

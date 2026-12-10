@@ -6,9 +6,9 @@
 #include <string>
 #include <vector>
 
-#include "abk/binding/context_kernels.h"
-#include "abk/scf/dense_matrix.h"
-#include "abk/scf/linear_algebra.h"
+#include "adm/binding/context_kernels.h"
+#include "adm/scf/dense_matrix.h"
+#include "adm/scf/linear_algebra.h"
 
 #include "bindings.h"
 #include "span_bridge.h"
@@ -19,7 +19,7 @@
 // 暖启动旁路 / psi_init 选择 / 残差护栏比较一律留 Python（context_kernels.h:13-17 已裁）。
 namespace py = pybind11;
 
-namespace abk::binding {
+namespace adm::binding {
 namespace {
 
 using Complex = std::complex<double>;
@@ -561,4 +561,4 @@ void expose_binding_kernels(py::class_<CpuCalculationContext>& wrapper) {
             "上界见 stress_ewald_g_capacity/stress_ewald_pair_capacity。返回 (status, stress_6[6])。");
 }
 
-} // namespace abk::binding
+} // namespace adm::binding

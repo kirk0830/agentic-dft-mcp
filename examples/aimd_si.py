@@ -1,6 +1,6 @@
 """AIMD 端到端冒烟测试（任务卡 wave-2/17；ADR-0016 定位 = ASE 计算器跑 AIMD）。
 
-做两件事，都只用公有接口（``abk.ase.Calculator`` + ``ase.md``），不改任何能量/力 kernel：
+做两件事，都只用公有接口（``adm.ase.Calculator`` + ``ase.md``），不改任何能量/力 kernel：
 
 1. **k 网格对称评估**：理想金刚石位（``a = 5.43 Å``）上的各原子残力 ``max|F|`` 与静水压
    ``p = −Tr(σ)/3``，对比 Γ-only / 2×2×2 标准 MP / 3×3×3 标准 MP。理想位上真力为零，
@@ -43,7 +43,7 @@ from ase.md.langevin import Langevin  # noqa: E402
 from ase.md.verlet import VelocityVerlet  # noqa: E402
 from ase.md.velocitydistribution import thermalize_momenta  # noqa: E402
 
-from abk.ase import Calculator  # noqa: E402
+from adm.ase import Calculator  # noqa: E402
 
 #: 实验金刚石晶格常数（Å）；理想位残力对照用，不做结构优化。
 SI_LATTICE_ANGSTROM = 5.43
@@ -69,7 +69,7 @@ def build_si_diamond(lattice=SI_LATTICE_ANGSTROM):
 
 
 def make_calculator(kmesh, cutoff=CUTOFF_HARTREE, pp_path=PP_PATH):
-    """按 k 网格尺寸建 ``abk.ase.Calculator``（``kmesh`` 是完整 MP 网格，无对称约化）。"""
+    """按 k 网格尺寸建 ``adm.ase.Calculator``（``kmesh`` 是完整 MP 网格，无对称约化）。"""
     return Calculator(
         cutoff=cutoff,
         pp_path=str(pp_path),
@@ -239,7 +239,7 @@ def print_summary(prefix, summary):
 
 def parse_arguments(argv=None):
     """命令行参数（默认 = 本机实测那组配置）。"""
-    parser = argparse.ArgumentParser(description="abk ASE 计算器 AIMD 冒烟测试（Si 金刚石 2 原子）")
+    parser = argparse.ArgumentParser(description="adm ASE 计算器 AIMD 冒烟测试（Si 金刚石 2 原子）")
     parser.add_argument("--kmesh", default="3,3,3", help="完整 MP 网格，如 3,3,3（默认）或 1,1,1")
     parser.add_argument("--steps", type=int, default=25, help="MD 步数（默认 25）")
     parser.add_argument("--timestep-fs", type=float, default=1.0, help="时间步长 [fs]（默认 1.0）")

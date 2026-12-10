@@ -1,4 +1,4 @@
-#include "abk/pw/planewave_enumeration.h"
+#include "adm/pw/planewave_enumeration.h"
 
 #include <array>
 #include <cmath>
@@ -8,7 +8,7 @@
 #include <new>
 #include <vector>
 
-namespace abk {
+namespace adm {
 namespace {
 
 // 与 Python 参考一致的单精度修正：恰在球面的分量不因舍入被丢掉。
@@ -280,4 +280,4 @@ bool calc_stick_union_table(std::span<const std::int32_t> g_index_glb,
     }
 }
 
-} // namespace abk
+} // namespace adm

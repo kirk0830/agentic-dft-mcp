@@ -2,9 +2,9 @@
 
 # Python 侧 comm 为 serial/mock（ADR-0014），故扩展只从 serial 构建产出：
 # MPI 构建下 CommunicationDomain 的默认构造要 MPI_Comm_rank，而 Python 进程没有 MPI_Init。
-if(ABK_HAS_MPI)
+if(ADM_HAS_MPI)
   message(FATAL_ERROR
-    "ABK_BUILD_PYTHON=ON 需要 serial 构建（-DABK_HAS_MPI=OFF）："
+    "ADM_BUILD_PYTHON=ON 需要 serial 构建（-DADM_HAS_MPI=OFF）："
     "ADR-0014 规定 Python 侧通讯为 serial/mock，mpi4py 桥接后置。")
 endif()
 
@@ -32,13 +32,13 @@ pybind11_add_module(_core
   pw.cpp
   binding_context.cpp
   binding_kernels.cpp)
-target_link_libraries(_core PRIVATE abacus_kernel::abacus_kernel)
+target_link_libraries(_core PRIVATE adm_kernel::adm_kernel)
 target_include_directories(_core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_options(_core PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
-# 产物直接落到包目录 python/abk/，`import abk` 即可加载（源码树内的 *.so 已被 .gitignore 排除）。
+# 产物直接落到包目录 python/adm/，`import adm` 即可加载（源码树内的 *.so 已被 .gitignore 排除）。
 set_target_properties(_core PROPERTIES
-  LIBRARY_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/python/abk")
+  LIBRARY_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/python/adm")
 
 # pytest 挂在 ctest 下：`ctest` 一并覆盖 Python 侧零拷贝/生命周期回归（RULES §7 测试栈）。
 add_test(NAME python_bindings

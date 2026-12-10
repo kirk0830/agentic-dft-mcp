@@ -1,0 +1,208 @@
+"""RPC codec 的协议常量与 per-op 字段 schema（ADR-0041 D1/D2/D3 + 增补 A1）。
+
+与 C++ `include/adm/rpc/{ops.h,codec.h}` **逐字节镜像**：op 码、dtype_code、字段种类与 per-op
+字段序两边必须一致（golden 帧语料 `tests/data/rpc_frames/` 是机械证据）。本模块不含 IO。
+"""
+
+from __future__ import annotations
+
+# ---- 帧与协议（ADR-0041 D1） ------------------------------------------------------
+REPLY_BIT = 0x80000000
+MAGIC = 0x314B4241
+VERSION = 1
+ENDIAN_MARKER = 0x0102
+#: HELLO_ACK 的 `server_flags` 预留位 BF0 =「对端已校验 endian_marker」，其余位必须为 0。
+SERVER_FLAG_ENDIAN_MARKER = 1 << 0
+
+DEFAULT_MAX_FRAME_BYTES = 1 << 30
+FRAME_HEAD_BYTES = 12
+FRAME_LENGTH_BYTES = 8
+MIN_FRAME_LENGTH = 4
+
+# ---- 控制帧（0x00xx） ------------------------------------------------------------
+OP_HELLO = 0x0001
+OP_HELLO_ACK = 0x0002
+OP_PING = 0x0003
+OP_PONG = 0x0004
+OP_SHUTDOWN = 0x0005
+OP_ERROR = 0x0006
+OP_ABORT = 0x0007
+
+# ---- 生命周期（0x01xx） ----------------------------------------------------------
+OP_INIT = 0x0100
+OP_SETUP = 0x0101
+OP_PREPARE_EIGENSOLVE = 0x0102
+OP_PREPARE_KB = 0x0103
+OP_PREPARE_RHO = 0x0104
+OP_PREPARE_POTENTIAL = 0x0105
+OP_PREPARE_FORCES = 0x0106
+OP_CLEAN = 0x0107
+#: 应力 staging 预分配（4b 的 ``prepare_stress``；16c-4c 补的 MPI 轨生命周期帧）。
+OP_PREPARE_STRESS = 0x0108
+
+# ---- 热点原语（0x02xx） ----------------------------------------------------------
+OP_EIGENSOLVE = 0x0200
+OP_HPSI = 0x0201
+OP_RAYLEIGH_RITZ = 0x0202
+OP_ACCEPT_WFC = 0x0203
+OP_RHO_FROM_WFC = 0x0204
+OP_POTENTIAL_GRID = 0x0205
+OP_GRID_TO_G = 0x0206
+OP_G_TO_GRID = 0x0207
+OP_FORCES = 0x0208
+#: 应力七分项（16c-4c）：逐 k 两项 + 全局五项；都调 4b 的 ``context_stress_*`` 绑定。
+OP_STRESS_KINETIC = 0x0209
+OP_STRESS_NONLOCAL = 0x020A
+OP_STRESS_HARTREE = 0x020B
+OP_STRESS_XC = 0x020C
+OP_STRESS_LOCAL = 0x020D
+OP_STRESS_NLCC = 0x020E
+OP_STRESS_EWALD = 0x020F
+
+# ---- 数据平面（0x03xx） ----------------------------------------------------------
+OP_FETCH_METADATA = 0x0300
+OP_FETCH_FIELD = 0x0301
+OP_PUSH_FIELD = 0x0302
+
+# ---- FETCH_METADATA ready 位 -----------------------------------------------------
+READY_SETUP = 1 << 0
+READY_EIGENSOLVE = 1 << 1
+READY_KB = 1 << 2
+READY_RHO = 1 << 3
+READY_POTENTIAL = 1 << 4
+READY_FORCES = 1 << 5
+#: 应力 staging（``prepare_stress``）就绪位（16c-4c 纯追加：位宽不变、schema 不变）。
+READY_STRESS = 1 << 6
+
+# ---- 驻留场 id（FETCH_FIELD/PUSH_FIELD） ----------------------------------------
+FIELD_EVALS = 0x0001
+FIELD_KINETIC = 0x0002
+FIELD_G_SHIFTED = 0x0003
+FIELD_KB_P = 0x0004
+FIELD_KB_C = 0x0005
+FIELD_RHO_GRID = 0x0006
+FIELD_RHO_COMPLEX = 0x0007
+FIELD_RHO_G = 0x0008
+FIELD_VH_G = 0x0009
+FIELD_VLOC_G = 0x000A
+FIELD_VXC_GRID = 0x000B
+FIELD_VXC_COMPLEX = 0x000C
+FIELD_VXC_G = 0x000D
+FIELD_POTENTIAL_GRID_FIELD = 0x000E
+FIELD_WFC = 0x000F
+FIELD_WFC_BACK = 0x0010
+FIELD_HPSI_APPLY = 0x0011
+FIELD_HPSI_ROTATED = 0x0012
+FIELD_POSITIONS = 0x0013
+FIELD_CHARGES = 0x0014
+FIELD_BETA_RADIAL = 0x0015
+FIELD_PROJECTOR_COUPLING = 0x0016
+FIELD_GRID_RADIUS = 0x0017
+FIELD_GRID_WEIGHTS = 0x0018
+FIELD_VLOC_FORM_FACTOR = 0x0019
+FIELD_CORE_FORM_FACTOR = 0x001A
+# ---- 应力 staging（16c-4c；T3c-4b 的 12 张表，单物种 ⇒ 全部无索引槽）---------------
+FIELD_STRESS_G_CART = 0x001B
+FIELD_STRESS_G_SQUARED = 0x001C
+FIELD_STRESS_STRUCTURE_FACTOR = 0x001D
+FIELD_STRESS_VXC_G = 0x001E
+#: Ewald 六表按**块分段**承载（容量尺寸驻留，本 rank 只填前缀，见 ``_mpi/fields.BLOCKS``）。
+FIELD_STRESS_EWG_CART = 0x001F
+FIELD_STRESS_EWG_SQUARED = 0x0020
+FIELD_STRESS_EWG_SFAC = 0x0021
+FIELD_STRESS_PAIR_VECTORS = 0x0022
+FIELD_STRESS_PAIR_DISTANCES = 0x0023
+FIELD_STRESS_PAIR_QPROD = 0x0024
+FIELD_STRESS_LOCAL_RADIAL = 0x0025
+FIELD_STRESS_CORE_RADIAL = 0x0026
+
+# ---- 字段种类 token（不上 wire，只决定编解码动作） --------------------------------
+U16 = "u16"
+U32 = "u32"
+U64 = "u64"
+I32 = "i32"
+F64 = "f64"
+STRING = "str"
+ARRAY = "array"
+OPTIONAL_ARRAY = "optional_array"
+RAGGED = "ragged"
+
+#: 请求/控制帧 payload 的 per-op 固定序（与 codec C++ SCHEMAS 表逐项对应）。
+#: `OP_ABORT` 刻意不在表内（卡 §B2）：rank0→workers 内部广播，不上 socket、无 codec schema。
+REQUEST_SCHEMA: dict[int, tuple[str, ...]] = {
+    OP_HELLO: (U32, U32, U16),
+    OP_HELLO_ACK: (U32, U32, U32, STRING),
+    OP_PING: (U64,),
+    OP_PONG: (U64,),
+    OP_SHUTDOWN: (),
+    OP_INIT: (U32,),
+    OP_SETUP: (ARRAY, F64, ARRAY),
+    OP_PREPARE_EIGENSOLVE: (U32, U32),
+    OP_PREPARE_KB: (ARRAY, U32),
+    OP_PREPARE_RHO: (),
+    OP_PREPARE_POTENTIAL: (),
+    OP_PREPARE_FORCES: (U32, RAGGED, RAGGED, ARRAY, ARRAY, F64),
+    OP_PREPARE_STRESS: (F64,),
+    OP_CLEAN: (),
+    OP_EIGENSOLVE: (U32, U32, F64, U32, U32, U32),
+    OP_HPSI: (U32, OPTIONAL_ARRAY, OPTIONAL_ARRAY),
+    OP_RAYLEIGH_RITZ: (U32, U32),
+    OP_ACCEPT_WFC: (U32,),
+    OP_RHO_FROM_WFC: (U32, OPTIONAL_ARRAY, ARRAY),
+    OP_POTENTIAL_GRID: (),
+    OP_GRID_TO_G: (OPTIONAL_ARRAY, OPTIONAL_ARRAY),
+    OP_G_TO_GRID: (OPTIONAL_ARRAY, OPTIONAL_ARRAY),
+    OP_FORCES: (ARRAY, RAGGED, ARRAY, RAGGED, ARRAY, F64),
+    OP_STRESS_KINETIC: (U32, ARRAY),
+    OP_STRESS_NONLOCAL: (U32, ARRAY, ARRAY, ARRAY),
+    OP_STRESS_HARTREE: (F64,),
+    OP_STRESS_XC: (F64,),
+    OP_STRESS_LOCAL: (F64,),
+    OP_STRESS_NLCC: (F64,),
+    OP_STRESS_EWALD: (F64, F64, U64, U64),
+    OP_FETCH_METADATA: (),
+    OP_FETCH_FIELD: (U16, I32),
+    OP_PUSH_FIELD: (U16, I32, RAGGED),
+}
+
+#: 回复 payload 的 per-op 字段序（**不含** [u32 status] 前缀；status != 0 时无结果字段）。
+REPLY_SCHEMA: dict[int, tuple[str, ...]] = {
+    OP_INIT: (),
+    OP_SETUP: (),
+    OP_PREPARE_EIGENSOLVE: (),
+    OP_PREPARE_KB: (),
+    OP_PREPARE_RHO: (),
+    OP_PREPARE_POTENTIAL: (),
+    OP_PREPARE_FORCES: (),
+    OP_PREPARE_STRESS: (),
+    OP_CLEAN: (),
+    OP_EIGENSOLVE: (ARRAY, U64),
+    OP_HPSI: (),
+    OP_RAYLEIGH_RITZ: (ARRAY, ARRAY, ARRAY),
+    OP_ACCEPT_WFC: (),
+    OP_RHO_FROM_WFC: (),
+    OP_POTENTIAL_GRID: (),
+    OP_GRID_TO_G: (),
+    OP_G_TO_GRID: (),
+    OP_FORCES: (ARRAY,),
+    OP_STRESS_KINETIC: (ARRAY,),
+    OP_STRESS_NONLOCAL: (ARRAY,),
+    OP_STRESS_HARTREE: (ARRAY,),
+    OP_STRESS_XC: (ARRAY,),
+    OP_STRESS_LOCAL: (ARRAY,),
+    OP_STRESS_NLCC: (ARRAY,),
+    OP_STRESS_EWALD: (ARRAY,),
+    OP_FETCH_METADATA: (U32, U32, U32, F64, U32, U32, U32, U32, U32, U64, U32, U32, U32, ARRAY, ARRAY),
+    OP_FETCH_FIELD: (RAGGED,),
+    OP_PUSH_FIELD: (),
+}
+
+
+def reply_op(op: int) -> int:
+    """回复帧 op：请求 op | REPLY_BIT。"""
+    return op | REPLY_BIT
+
+
+def is_reply_op(op: int) -> bool:
+    """该 op 是否为回复帧。"""
+    return bool(op & REPLY_BIT)

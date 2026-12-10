@@ -34,7 +34,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf import (  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import (  # noqa: E402  (须在 sys.path 修正后导入)
     BOHR_PER_ANGSTROM,
     EigensolverStrategy,
     HARTREE_TO_EV,
@@ -45,8 +45,8 @@ from abk.scf import (  # noqa: E402  (须在 sys.path 修正后导入)
     libxc,
     run_scf,
 )
-from abk.scf.occupation import calc_occ_fermi_entropy  # noqa: E402
-from abk.scf.run_scf import (  # noqa: E402
+from adm.scf.occupation import calc_occ_fermi_entropy  # noqa: E402
+from adm.scf.run_scf import (  # noqa: E402
     _calc_band_energy,
     _calc_energy_terms,
     _calc_kinetic_energy,
@@ -59,7 +59,7 @@ from abk.scf.run_scf import (  # noqa: E402
     _split_density_equally,
 )
 
-from abk.scf.run_scf._setup import _check_spin_seeding  # noqa: E402  (新门未进包命名空间)
+from adm.scf.run_scf._setup import _check_spin_seeding  # noqa: E402  (新门未进包命名空间)
 
 from .conftest import si_input  # noqa: E402  (包级共享常量/体系 helper)
 

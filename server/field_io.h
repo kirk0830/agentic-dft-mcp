@@ -8,9 +8,9 @@
 #include <string_view>
 #include <vector>
 
-#include "abk/binding/cpu_calculation_context.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/rpc/codec.h"
+#include "adm/binding/cpu_calculation_context.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/rpc/codec.h"
 
 // ADR-0041 D3/D4/D7 + M2d 卡：**数据平面**（FETCH_FIELD 0x0301 / PUSH_FIELD 0x0302）。
 //
@@ -71,7 +71,7 @@
 //   （`ng_w(ik)` / `slab` / `ng_density` 都是逐 rank 量）。元素总数与 allgather 期望不符 →
 //   可恢复 `0x0101`（决策逐 rank 一致）。显式**输出**操作数在 P>1 时写**驻留默认缓冲**（与其
 //   同形 None 路径一致）：void 回复无法承载跨界数据，写临时缓冲只会让结果静默丢失。
-namespace abk {
+namespace adm {
 
 //: 处理 FETCH_FIELD 0x0301 / PUSH_FIELD 0x0302；其它 op 由调用方前置分流。
 void dispatch_field_request(CpuCalculationContext& context, std::uint32_t request_op,
@@ -108,4 +108,4 @@ explicit_input_operand(const CpuCalculationContext& context, const ArrayBlock& b
                        std::uint8_t dtype_code, std::span<const std::uint64_t> local_shape,
                        std::size_t local_elements, std::string_view what, std::string& reason);
 
-} // namespace abk
+} // namespace adm

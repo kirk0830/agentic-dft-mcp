@@ -18,9 +18,9 @@ from pathlib import Path
 
 import pytest
 
-from abk import rpc
-from abk.rpc import ops
-from abk.session._mpi import (
+from adm import rpc
+from adm.rpc import ops
+from adm.session._mpi import (
     EXIT_PROTOCOL,
     EXIT_USAGE,
     ServerDeadError,
@@ -32,10 +32,10 @@ from abk.session._mpi import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-PACKAGE_DIR = REPO_ROOT / "python" / "abk" / "session" / "_mpi"
-SERVER_BIN = Path(os.environ.get("ABK_SERVER_BIN", "build-server/server/abk_compute_server"))
+PACKAGE_DIR = REPO_ROOT / "python" / "adm" / "session" / "_mpi"
+SERVER_BIN = Path(os.environ.get("ADM_SERVER_BIN", "build-server/server/adm_compute_server"))
 SERIAL_BIN = Path(
-    os.environ.get("ABK_SERVER_BIN_SERIAL", "build-server-off/server/abk_compute_server")
+    os.environ.get("ADM_SERVER_BIN_SERIAL", "build-server-off/server/adm_compute_server")
 )
 
 
@@ -190,13 +190,13 @@ def test_usage_exit_code_two_live() -> None:
 
 
 def test_missing_binary_startup_error() -> None:
-    process = ServerProcess(server_binary="build-server/does-not-exist/abk_compute_server")
+    process = ServerProcess(server_binary="build-server/does-not-exist/adm_compute_server")
     with pytest.raises(ServerStartupError):
         process.start()
 
 
 def test_socket_path_too_long_rejected() -> None:
-    process = ServerProcess(server_binary="build-server/server/abk_compute_server",
+    process = ServerProcess(server_binary="build-server/server/adm_compute_server",
                             socket_directory="/tmp/" + "x" * 100)
     with pytest.raises(ServerStartupError):
         process.start()
@@ -206,11 +206,11 @@ def test_socket_path_too_long_rejected() -> None:
 
 
 def test_env_injected_into_every_rank(server_factory) -> None:
-    process = server_factory(ranks=2, env={"ABK_M3A_TRANSPORT_PROBE": "m3a"})
+    process = server_factory(ranks=2, env={"ADM_M3A_TRANSPORT_PROBE": "m3a"})
     pids = process.child_pids()
     assert len(pids) >= 3, f"应有 mpirun + 2 rank：{pids}"
     for pid in pids:
-        assert b"ABK_M3A_TRANSPORT_PROBE=m3a" in _environ_of(pid), pid
+        assert b"ADM_M3A_TRANSPORT_PROBE=m3a" in _environ_of(pid), pid
     assert process.shutdown() == 0
 
 
@@ -228,7 +228,7 @@ def _imported_modules(path: Path) -> set[str]:
 def test_client_never_imports_mpi4py() -> None:
     for path in sorted(PACKAGE_DIR.glob("*.py")):
         assert "mpi4py" not in _imported_modules(path), path
-    code = "import sys, abk.session._mpi; print('mpi4py' in sys.modules)"
+    code = "import sys, adm.session._mpi; print('mpi4py' in sys.modules)"
     environment = dict(os.environ)
     environment["PYTHONPATH"] = str(REPO_ROOT / "python")
     result = subprocess.run(

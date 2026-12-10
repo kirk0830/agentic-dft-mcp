@@ -1,9 +1,9 @@
-#include "abk/parallel/fft_grid_rank_partition.h"
+#include "adm/parallel/fft_grid_rank_partition.h"
 
 #include <algorithm>
 #include <cassert>
 
-namespace abk {
+namespace adm {
 namespace {
 
 // z 向连续切段：前 ngrid_z % nrank 个 rank 多一层（wave-0/01 §5.1 的 slab 规则）。
@@ -239,4 +239,4 @@ bool is_fft_partition_valid(const FftGridRankPartition& part) {
     return true;
 }
 
-} // namespace abk
+} // namespace adm

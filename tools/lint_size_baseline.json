@@ -5,7 +5,7 @@
   "files": [],
   "package_exemptions": [
     {
-      "path": "python/abk/__init__.py",
+      "path": "python/adm/__init__.py",
       "reason": "ADR-0017 可选扩展装配：_core 缺失时用 try/except + __getattr__ 给出可执行修复提示，无法用纯重导出表达；包级装配例外，非业务逻辑（算法/数值全部在子模块）",
       "date": "2026-12-05"
     }

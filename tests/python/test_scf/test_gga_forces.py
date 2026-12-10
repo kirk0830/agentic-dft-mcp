@@ -2,7 +2,7 @@
 
 **纯验证卡：产品代码零改**。被测链路：
 
-- ``abk.scf.forces.calc_forces`` 的 19 位置参 + keyword-only ``species_index`` 签名与四项实现
+- ``adm.scf.forces.calc_forces`` 的 19 位置参 + keyword-only ``species_index`` 签名与四项实现
   不变；GGA 的 ``v_xc = v_ρ − ∇·A`` 与
   LDA 自旋势同形 ``(npt, nspin)``，故 BL-spin-07 的装配（局域项喂**总价密度**、``v_xc`` 只进
   NLCC 芯力取**通道平均**、KB 力逐 k **拼接两通道带/占据**）对 GGA **形状泛化**，无一行改动。
@@ -44,8 +44,8 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
-from abk.scf import (  # noqa: E402
+from adm.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import (  # noqa: E402
     BOHR_PER_ANGSTROM,
     EigensolverStrategy,
     calc_force_local,
@@ -57,8 +57,8 @@ from abk.scf import (  # noqa: E402
     libxc,
     run_scf,
 )
-from abk.scf.run_scf._forces import _calc_hellmann_feynman_forces  # noqa: E402
-from abk.validation import EV_PER_HARTREE_BOHR, validate_forces_fd  # noqa: E402
+from adm.scf.run_scf._forces import _calc_hellmann_feynman_forces  # noqa: E402
+from adm.validation import EV_PER_HARTREE_BOHR, validate_forces_fd  # noqa: E402
 
 from .conftest import DATA_DIR, PP_PATH, SI_LATTICE_ANGSTROM, diamond_cell  # noqa: E402
 

@@ -1,9 +1,9 @@
 """G1 暖启动判定门：RR 旁路 / Davidson 双分支 + 判据对 ``_matrixfree`` oracle 同口径 + 视图重取。
 
-判据的权威实现在 ``abk.scf.run_scf._matrixfree._calc_rayleigh_ritz_once``（预条件后逐带残差最小值
+判据的权威实现在 ``adm.scf.run_scf._matrixfree._calc_rayleigh_ritz_once``（预条件后逐带残差最小值
 vs ``WARM_START_GUARD_MARGIN · RANK_DEFICIENT_NORM``）；本文件用**同一批 kernel** 构造"已是不变
 子空间"（对固定势做一次稠密谱分解，取最低 ``nband`` 个本征矢）与"被扰动子空间"（QR 正交化的随机
-扰动），钉住 :func:`abk.session.solve_warm` 的两个分支与 accept 后的指针语义。
+扰动），钉住 :func:`adm.session.solve_warm` 的两个分支与 accept 后的指针语义。
 
 稠密谱分解只在**测试**里出现（小体系 ``ng=283``，逐块 ``hpsi`` 拼装）；生产路径仍禁 ng×ng。
 """
@@ -13,19 +13,19 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from abk import _core
-from abk.scf import calc_rho_from_core, calc_structure_factor, fft_g_to_grid
-from abk.scf.davidson import RANK_DEFICIENT_NORM
-from abk.scf.run_scf._matrixfree import (
+from adm import _core
+from adm.scf import calc_rho_from_core, calc_structure_factor, fft_g_to_grid
+from adm.scf.davidson import RANK_DEFICIENT_NORM
+from adm.scf.run_scf._matrixfree import (
     WARM_START_GUARD_MARGIN,
     _calc_rayleigh_ritz_once,
 )
-from abk.session import (
+from adm.session import (
     WARM_START_RESIDUAL_NORM,
     init_wfc,
     solve_warm,
 )
-from abk.session._warmstart import _calc_guarded_residual
+from adm.session._warmstart import _calc_guarded_residual
 from si_fixtures import (
     SI_ANGULAR,
     SI_EXPANSION,

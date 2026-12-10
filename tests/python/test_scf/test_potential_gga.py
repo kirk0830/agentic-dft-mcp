@@ -1,7 +1,7 @@
 """GGA PBE 交换关联能量 + 势（任务卡 BL-gga-02）。
 
-被测：``abk.scf.potential.calc_exc_vxc_gga_libxc``（libxc GGA + 谱梯度/散度势）及其两块
-积木 ``abk.scf.planewave.calc_grid_gradient`` / ``calc_grid_divergence``。
+被测：``adm.scf.potential.calc_exc_vxc_gga_libxc``（libxc GGA + 谱梯度/散度势）及其两块
+积木 ``adm.scf.planewave.calc_grid_gradient`` / ``calc_grid_divergence``。
 
 判据（任务卡硬门 + ADR-0031）：
 
@@ -19,13 +19,13 @@
 import numpy as np
 import pytest
 
-from abk.scf import (
+from adm.scf import (
     calc_exc_vxc_gga_libxc,
     calc_grid_divergence,
     calc_grid_gradient,
     libxc,
 )
-from abk.scf.planewave import fft_grid_to_g
+from adm.scf.planewave import fft_grid_to_g
 
 #: 真空判据（与 ``calc_exc_vxc_lda_pz`` / ``calc_exc_vxc_lda_libxc`` 逐字一致）。
 VACUUM_THRESHOLD = 1e-14
@@ -41,11 +41,11 @@ PBE_MU = 0.2195149727645171
 
 try:
     _LIBXC_PATH = libxc.library_path()
-except OSError:  # 依赖前缀缺失/未设 ABK_LIBXC_PATH：C++ 侧仍由 ctest 覆盖同一接入
+except OSError:  # 依赖前缀缺失/未设 ADM_LIBXC_PATH：C++ 侧仍由 ctest 覆盖同一接入
     _LIBXC_PATH = None
 
 pytestmark = pytest.mark.skipif(
-    _LIBXC_PATH is None, reason="找不到 C libxc（libxc.so.9）；见 abk.scf.libxc.library_path"
+    _LIBXC_PATH is None, reason="找不到 C libxc（libxc.so.9）；见 adm.scf.libxc.library_path"
 )
 
 

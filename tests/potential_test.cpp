@@ -15,13 +15,13 @@
 #include <string>
 #include <vector>
 
-#include "abk/core/buffer.h"
-#include "abk/fft/fft_transpose.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/parallel/fft_grid_rank_partition.h"
-#include "abk/pw/planewave_layout.h"
-#include "abk/pw/planewave_parallel_mapping.h"
-#include "abk/scf/potential.h"
+#include "adm/core/buffer.h"
+#include "adm/fft/fft_transpose.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/parallel/fft_grid_rank_partition.h"
+#include "adm/pw/planewave_layout.h"
+#include "adm/pw/planewave_parallel_mapping.h"
+#include "adm/scf/potential.h"
 
 namespace {
 
@@ -126,7 +126,7 @@ bool load_golden(const std::string& path, Golden& golden) {
             } else if (key == "stick_len") {
                 golden.stick_len = read_size_list(golden.ns_total);
             } else if (key == "stick_columns") {
-                golden.stick_columns = read_int_list(golden.ns_total * abk::STICK_COLUMN_STRIDE);
+                golden.stick_columns = read_int_list(golden.ns_total * adm::STICK_COLUMN_STRIDE);
             } else if (key == "owner") {
                 golden.owner = read_int_list(golden.ns_total);
             } else if (key == "nplane") {
@@ -203,7 +203,7 @@ bool load_golden(const std::string& path, Golden& golden) {
 }
 
 std::string golden_path(const char* name, int nrank) {
-    return std::string(ABK_TEST_DATA_DIR) + "/vh/" + name + "_p" + std::to_string(nrank) + ".txt";
+    return std::string(ADM_TEST_DATA_DIR) + "/vh/" + name + "_p" + std::to_string(nrank) + ".txt";
 }
 
 bool golden_exists(const std::string& path) {
@@ -211,15 +211,15 @@ bool golden_exists(const std::string& path) {
     return static_cast<bool>(file);
 }
 
-abk::FftGridRankPartition make_partition(const Golden& golden, const abk::CommunicationDomain& cd) {
-    return abk::build_fft_partition_balanced(golden.stick_len, golden.ngrid_z,
+adm::FftGridRankPartition make_partition(const Golden& golden, const adm::CommunicationDomain& cd) {
+    return adm::build_fft_partition_balanced(golden.stick_len, golden.ngrid_z,
                                              static_cast<std::size_t>(cd.size()),
                                              static_cast<std::size_t>(cd.rank()));
 }
 
 // 本 rank 的 T003 映射：只装索引（Miller 指标 + 本地系数序），物理量由被测 free function 算。
-abk::PlanewaveParallelMapping mapping_of(const GoldenRank& rank) {
-    abk::PlanewaveParallelMapping map;
+adm::PlanewaveParallelMapping mapping_of(const GoldenRank& rank) {
+    adm::PlanewaveParallelMapping map;
     if (rank.ng == 0) {
         return map; // 零系数 rank：T003 空映射（nk == 0）
     }
@@ -266,31 +266,31 @@ double relative_difference_complex(std::span<const Complex> actual, std::span<co
 }
 
 // --- 硬门 1：C++ == Python（g_cart / |G|² / 动能对角 / vh）--------------------------------
-void check_golden_case(const char* name, const abk::CommunicationDomain& cd) {
+void check_golden_case(const char* name, const adm::CommunicationDomain& cd) {
     Golden golden;
     const std::string path = golden_path(name, cd.size());
     ASSERT_TRUE(load_golden(path, golden)) << "基准文件缺失或格式错：" << path;
     ASSERT_EQ(golden.nrank, static_cast<std::size_t>(cd.size()));
 
-    const abk::FftGridRankPartition part = make_partition(golden, cd);
-    ASSERT_TRUE(abk::is_fft_partition_valid(part));
+    const adm::FftGridRankPartition part = make_partition(golden, cd);
+    ASSERT_TRUE(adm::is_fft_partition_valid(part));
     ASSERT_EQ(part.stick_owner, golden.owner) << name << " 划分与 Python 参考不一致";
     ASSERT_EQ(part.nplane_per_rank, golden.nplane) << name << " z-slab 切段与 Python 参考不一致";
 
     const GoldenRank& expected = golden.ranks[static_cast<std::size_t>(cd.rank())];
     ASSERT_EQ(expected.ng, part.ng_local);
 
-    const abk::PlanewaveParallelMapping map = mapping_of(expected);
-    ASSERT_TRUE(abk::is_mapping_valid(map));
-    ASSERT_TRUE(abk::mapping_fits_partition(map, part));
+    const adm::PlanewaveParallelMapping map = mapping_of(expected);
+    ASSERT_TRUE(adm::is_mapping_valid(map));
+    ASSERT_TRUE(adm::mapping_fits_partition(map, part));
 
     const std::size_t ng = expected.ng;
-    abk::Buffer<double> g_cart_buf(3 * ng);
-    abk::Buffer<double> g_squared_buf(ng);
-    abk::Buffer<double> kinetic_buf(ng);
-    abk::Buffer<Complex> vh_buf(ng);
+    adm::Buffer<double> g_cart_buf(3 * ng);
+    adm::Buffer<double> g_squared_buf(ng);
+    adm::Buffer<double> kinetic_buf(ng);
+    adm::Buffer<Complex> vh_buf(ng);
 
-    abk::calc_g_squared_kinetic(map, std::span<const double, 9>(golden.reciprocal),
+    adm::calc_g_squared_kinetic(map, std::span<const double, 9>(golden.reciprocal),
                                 std::span<double>(g_cart_buf.data(), g_cart_buf.size()),
                                 std::span<double>(g_squared_buf.data(), g_squared_buf.size()),
                                 std::span<double>(kinetic_buf.data(), kinetic_buf.size()));
@@ -316,7 +316,7 @@ void check_golden_case(const char* name, const abk::CommunicationDomain& cd) {
         << name << "（P=" << cd.size() << "）kinetic 最大绝对差 " << largest_kinetic;
 
     // Hartree 势：直接消费上面的 |G|²（真实调用链），对照 Python calc_vhartree。
-    abk::calc_vhartree(std::span<const Complex>(expected.rho_g.data(), expected.rho_g.size()),
+    adm::calc_vhartree(std::span<const Complex>(expected.rho_g.data(), expected.rho_g.size()),
                        std::span<const double>(g_squared_buf.data(), g_squared_buf.size()),
                        std::span<Complex>(vh_buf.data(), vh_buf.size()));
     double largest_vh = 0.0;
@@ -328,7 +328,7 @@ void check_golden_case(const char* name, const abk::CommunicationDomain& cd) {
 }
 
 TEST(PotentialTest, MatchesPythonReference) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     int checked = 0;
     for (const char* name : {"cubic", "si_fcc", "triclinic"}) {
         const std::string path = golden_path(name, cd.size());
@@ -345,20 +345,20 @@ TEST(PotentialTest, MatchesPythonReference) {
 
 // --- 硬门 2：立方 cell 解析 |G|²=(2π/a)²(h²+k²+l²)、kinetic=|G|²/2（逐 rank 本地独立）----
 TEST(PotentialTest, CubicSphereMatchesAnalytic) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     const std::string path = golden_path("cubic", cd.size());
     if (!load_golden(path, golden)) {
         GTEST_SKIP() << "缺少 P=" << cd.size() << " 的 cubic 基准文件";
     }
     const GoldenRank& expected = golden.ranks[static_cast<std::size_t>(cd.rank())];
-    const abk::PlanewaveParallelMapping map = mapping_of(expected);
+    const adm::PlanewaveParallelMapping map = mapping_of(expected);
     const std::size_t ng = expected.ng;
-    abk::Buffer<double> g_cart_buf(3 * ng);
-    abk::Buffer<double> g_squared_buf(ng);
-    abk::Buffer<double> kinetic_buf(ng);
+    adm::Buffer<double> g_cart_buf(3 * ng);
+    adm::Buffer<double> g_squared_buf(ng);
+    adm::Buffer<double> kinetic_buf(ng);
 
-    abk::calc_g_squared_kinetic(map, std::span<const double, 9>(golden.reciprocal),
+    adm::calc_g_squared_kinetic(map, std::span<const double, 9>(golden.reciprocal),
                                 std::span<double>(g_cart_buf.data(), g_cart_buf.size()),
                                 std::span<double>(g_squared_buf.data(), g_squared_buf.size()),
                                 std::span<double>(kinetic_buf.data(), kinetic_buf.size()));
@@ -385,7 +385,7 @@ TEST(PotentialTest, CubicSphereMatchesAnalytic) {
 
 // --- 硬门 3：G=0 分量精确置零（中性化）；非零 G 精确 4πρ/|G|² --------------------------
 TEST(PotentialTest, ZeroGCoefficientIsNeutralized) {
-    abk::PlanewaveParallelMapping map;
+    adm::PlanewaveParallelMapping map;
     map.nk = 1;
     map.ngmax = 3;
     map.ng_per_k.assign(1, 3);
@@ -396,10 +396,10 @@ TEST(PotentialTest, ZeroGCoefficientIsNeutralized) {
 
     // 非正交倒格基本矢：连带验证 g_cart = M @ reciprocal 的分量组合。
     const std::array<double, 9> reciprocal{1.5, 0.25, 0.0, -0.5, 2.0, 0.75, 0.125, -0.25, 1.0};
-    abk::Buffer<double> g_cart_buf(9);
-    abk::Buffer<double> g_squared_buf(3);
-    abk::Buffer<double> kinetic_buf(3);
-    abk::calc_g_squared_kinetic(map, std::span<const double, 9>(reciprocal),
+    adm::Buffer<double> g_cart_buf(9);
+    adm::Buffer<double> g_squared_buf(3);
+    adm::Buffer<double> kinetic_buf(3);
+    adm::calc_g_squared_kinetic(map, std::span<const double, 9>(reciprocal),
                                 std::span<double>(g_cart_buf.data(), g_cart_buf.size()),
                                 std::span<double>(g_squared_buf.data(), g_squared_buf.size()),
                                 std::span<double>(kinetic_buf.data(), kinetic_buf.size()));
@@ -407,8 +407,8 @@ TEST(PotentialTest, ZeroGCoefficientIsNeutralized) {
     EXPECT_EQ(kinetic_buf.data()[0], 0.0);
 
     const std::vector<Complex> rho_g{Complex(3.0, 4.0), Complex(1.0, -2.0), Complex(-0.5, 0.25)};
-    abk::Buffer<Complex> vh_buf(rho_g.size());
-    abk::calc_vhartree(std::span<const Complex>(rho_g.data(), rho_g.size()),
+    adm::Buffer<Complex> vh_buf(rho_g.size());
+    adm::calc_vhartree(std::span<const Complex>(rho_g.data(), rho_g.size()),
                        std::span<const double>(g_squared_buf.data(), g_squared_buf.size()),
                        std::span<Complex>(vh_buf.data(), vh_buf.size()));
 
@@ -438,7 +438,7 @@ TEST(PotentialTest, ZeroGCoefficientIsNeutralized) {
 
 // --- 硬门 4：尾部 padding 置零（ng_per_k < ngmax 时不携带物理量）-------------------------
 TEST(PotentialTest, PaddingEntriesAreZeroed) {
-    abk::PlanewaveParallelMapping map;
+    adm::PlanewaveParallelMapping map;
     map.nk = 2;
     map.ngmax = 3;
     map.ng_per_k = {2, 1};
@@ -448,14 +448,14 @@ TEST(PotentialTest, PaddingEntriesAreZeroed) {
     map.g_index_grid.assign(6, 0);
 
     const std::array<double, 9> reciprocal{2.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 2.0};
-    abk::Buffer<double> g_cart_buf(3 * map.nk * map.ngmax);
-    abk::Buffer<double> g_squared_buf(map.nk * map.ngmax);
-    abk::Buffer<double> kinetic_buf(map.nk * map.ngmax);
+    adm::Buffer<double> g_cart_buf(3 * map.nk * map.ngmax);
+    adm::Buffer<double> g_squared_buf(map.nk * map.ngmax);
+    adm::Buffer<double> kinetic_buf(map.nk * map.ngmax);
     std::fill_n(g_cart_buf.data(), g_cart_buf.size(), 123.0);
     std::fill_n(g_squared_buf.data(), g_squared_buf.size(), 123.0);
     std::fill_n(kinetic_buf.data(), kinetic_buf.size(), 123.0);
 
-    abk::calc_g_squared_kinetic(map, std::span<const double, 9>(reciprocal),
+    adm::calc_g_squared_kinetic(map, std::span<const double, 9>(reciprocal),
                                 std::span<double>(g_cart_buf.data(), g_cart_buf.size()),
                                 std::span<double>(g_squared_buf.data(), g_squared_buf.size()),
                                 std::span<double>(kinetic_buf.data(), kinetic_buf.size()));
@@ -476,17 +476,17 @@ TEST(PotentialTest, PaddingEntriesAreZeroed) {
 
 // --- 硬门 5：本 rank 无本地系数（T003 空映射 nk=0）时不写任何东西、不崩 -------------------
 TEST(PotentialTest, EmptyMapWritesNothing) {
-    const abk::PlanewaveParallelMapping map; // nk == 0：本 rank 球内没有系数
+    const adm::PlanewaveParallelMapping map; // nk == 0：本 rank 球内没有系数
     const std::array<double, 9> reciprocal{1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
-    abk::calc_g_squared_kinetic(map, std::span<const double, 9>(reciprocal), std::span<double>{},
+    adm::calc_g_squared_kinetic(map, std::span<const double, 9>(reciprocal), std::span<double>{},
                                 std::span<double>{}, std::span<double>{});
-    abk::calc_vhartree(std::span<const Complex>{}, std::span<const double>{}, std::span<Complex>{});
-    EXPECT_TRUE(abk::is_mapping_valid(map));
+    adm::calc_vhartree(std::span<const Complex>{}, std::span<const double>{}, std::span<Complex>{});
+    EXPECT_TRUE(adm::is_mapping_valid(map));
 }
 
 // --- 硬门 6：输出缓冲调用方复用（ADR-0019）——重复调用逐位相同且不改写缓冲尺寸 -----------
 TEST(PotentialTest, OutputBuffersAreReusedAcrossCalls) {
-    abk::PlanewaveParallelMapping map;
+    adm::PlanewaveParallelMapping map;
     map.nk = 1;
     map.ngmax = 4;
     map.ng_per_k.assign(1, 4);
@@ -496,22 +496,22 @@ TEST(PotentialTest, OutputBuffersAreReusedAcrossCalls) {
     map.g_index_grid.assign(4, 0);
 
     const std::array<double, 9> reciprocal{0.9, 0.1, 0.0, 0.0, 1.1, 0.2, 0.05, 0.0, 1.3};
-    abk::Buffer<double> g_cart_buf(12);
-    abk::Buffer<double> g_squared_buf(4);
-    abk::Buffer<double> kinetic_buf(4);
-    abk::Buffer<Complex> vh_buf(4);
-    abk::Buffer<double> g_squared_repeat(4);
-    abk::Buffer<double> kinetic_repeat(4);
-    abk::Buffer<Complex> vh_repeat(4);
+    adm::Buffer<double> g_cart_buf(12);
+    adm::Buffer<double> g_squared_buf(4);
+    adm::Buffer<double> kinetic_buf(4);
+    adm::Buffer<Complex> vh_buf(4);
+    adm::Buffer<double> g_squared_repeat(4);
+    adm::Buffer<double> kinetic_repeat(4);
+    adm::Buffer<Complex> vh_repeat(4);
     const std::vector<Complex> rho_g{Complex(1.0, 0.5), Complex(-0.25, 0.75), Complex(2.0, -1.0),
                                      Complex(0.0, 1.0)};
 
     for (int repeat = 0; repeat < 3; ++repeat) {
-        abk::calc_g_squared_kinetic(map, std::span<const double, 9>(reciprocal),
+        adm::calc_g_squared_kinetic(map, std::span<const double, 9>(reciprocal),
                                     std::span<double>(g_cart_buf.data(), g_cart_buf.size()),
                                     std::span<double>(g_squared_buf.data(), g_squared_buf.size()),
                                     std::span<double>(kinetic_buf.data(), kinetic_buf.size()));
-        abk::calc_vhartree(std::span<const Complex>(rho_g.data(), rho_g.size()),
+        adm::calc_vhartree(std::span<const Complex>(rho_g.data(), rho_g.size()),
                            std::span<const double>(g_squared_buf.data(), g_squared_buf.size()),
                            std::span<Complex>(vh_buf.data(), vh_buf.size()));
         if (repeat == 0) {
@@ -675,8 +675,8 @@ bool read_shifted_cases(const std::string& path, std::vector<ShiftedCase>& cases
 }
 
 // 每 k 的全局球 map：nk=1、ngmax=ng_k，物理量由被测 free function 算。
-abk::PlanewaveParallelMapping sphere_mapping(const ShiftedSphere& sphere) {
-    abk::PlanewaveParallelMapping map;
+adm::PlanewaveParallelMapping sphere_mapping(const ShiftedSphere& sphere) {
+    adm::PlanewaveParallelMapping map;
     if (sphere.ng == 0) {
         return map;
     }
@@ -691,12 +691,12 @@ abk::PlanewaveParallelMapping sphere_mapping(const ShiftedSphere& sphere) {
 }
 
 // 一个 case 的全部 k 装进单个 map（nk>1、ngmax=max ng_k）；padding 行放哨兵指标。
-abk::PlanewaveParallelMapping multi_k_mapping(const ShiftedCase& entry, std::size_t& ngmax) {
+adm::PlanewaveParallelMapping multi_k_mapping(const ShiftedCase& entry, std::size_t& ngmax) {
     ngmax = 0;
     for (const ShiftedSphere& sphere : entry.spheres) {
         ngmax = std::max(ngmax, sphere.ng);
     }
-    abk::PlanewaveParallelMapping map;
+    adm::PlanewaveParallelMapping map;
     map.nk = entry.spheres.size();
     map.ngmax = ngmax;
     map.ng_per_k.assign(map.nk, 0);
@@ -720,7 +720,7 @@ void expect_shifted_close(double actual, double expected, const std::string& lab
 
 std::vector<ShiftedCase> load_shifted_golden() {
     std::vector<ShiftedCase> cases;
-    const std::string path = std::string(ABK_TEST_DATA_DIR) + "/k_shifted_kinetic/cases.txt";
+    const std::string path = std::string(ADM_TEST_DATA_DIR) + "/k_shifted_kinetic/cases.txt";
     if (!read_shifted_cases(path, cases)) {
         cases.clear();
     }
@@ -737,11 +737,11 @@ TEST(PotentialTest, KShiftedKineticMatchesPythonReference) {
         for (std::size_t ik = 0; ik < entry.spheres.size(); ++ik) {
             const ShiftedSphere& sphere = entry.spheres[ik];
             ASSERT_GT(sphere.ng, 0U) << entry.name;
-            const abk::PlanewaveParallelMapping map = sphere_mapping(sphere);
-            abk::Buffer<double> shifted_buf(3 * sphere.ng);
-            abk::Buffer<double> squared_buf(sphere.ng);
-            abk::Buffer<double> kinetic_buf(sphere.ng);
-            abk::calc_k_shifted_kinetic(map, std::span<const double, 9>(entry.reciprocal),
+            const adm::PlanewaveParallelMapping map = sphere_mapping(sphere);
+            adm::Buffer<double> shifted_buf(3 * sphere.ng);
+            adm::Buffer<double> squared_buf(sphere.ng);
+            adm::Buffer<double> kinetic_buf(sphere.ng);
+            adm::calc_k_shifted_kinetic(map, std::span<const double, 9>(entry.reciprocal),
                                         std::span<const double>(entry.k_cart.data() + 3 * ik, 3),
                                         std::span<double>(shifted_buf.data(), shifted_buf.size()),
                                         std::span<double>(squared_buf.data(), squared_buf.size()),
@@ -768,12 +768,12 @@ TEST(PotentialTest, KShiftedKineticCoversMultipleKPoints) {
     for (const ShiftedCase& entry : cases) {
         ASSERT_GT(entry.spheres.size(), 0U) << entry.name;
         std::size_t ngmax = 0;
-        const abk::PlanewaveParallelMapping map = multi_k_mapping(entry, ngmax);
+        const adm::PlanewaveParallelMapping map = multi_k_mapping(entry, ngmax);
         const std::size_t entry_count = map.nk * map.ngmax;
-        abk::Buffer<double> shifted_buf(3 * entry_count);
-        abk::Buffer<double> squared_buf(entry_count);
-        abk::Buffer<double> kinetic_buf(entry_count);
-        abk::calc_k_shifted_kinetic(
+        adm::Buffer<double> shifted_buf(3 * entry_count);
+        adm::Buffer<double> squared_buf(entry_count);
+        adm::Buffer<double> kinetic_buf(entry_count);
+        adm::calc_k_shifted_kinetic(
             map, std::span<const double, 9>(entry.reciprocal),
             std::span<const double>(entry.k_cart.data(), entry.k_cart.size()),
             std::span<double>(shifted_buf.data(), shifted_buf.size()),
@@ -782,7 +782,7 @@ TEST(PotentialTest, KShiftedKineticCoversMultipleKPoints) {
         for (std::size_t ik = 0; ik < map.nk; ++ik) {
             const ShiftedSphere& sphere = entry.spheres[ik];
             const std::string label = entry.name + " ik=" + std::to_string(ik);
-            const std::size_t row = abk::pw_row_offset(map, ik);
+            const std::size_t row = adm::pw_row_offset(map, ik);
             for (std::size_t ig = 0; ig < ngmax; ++ig) {
                 const std::size_t position = row + ig;
                 if (ig < sphere.ng) {
@@ -819,18 +819,18 @@ TEST(PotentialTest, KShiftedKineticReducesToGammaSibling) {
     ASSERT_NE(gamma, nullptr) << "golden 缺 Γ 点 case";
     ASSERT_EQ(gamma->spheres.size(), 1U);
     const ShiftedSphere& sphere = gamma->spheres[0];
-    const abk::PlanewaveParallelMapping map = sphere_mapping(sphere);
-    abk::Buffer<double> g_cart_buf(3 * sphere.ng);
-    abk::Buffer<double> squared_buf(sphere.ng);
-    abk::Buffer<double> kinetic_buf(sphere.ng);
-    abk::Buffer<double> shifted_buf(3 * sphere.ng);
-    abk::Buffer<double> shifted_squared_buf(sphere.ng);
-    abk::Buffer<double> shifted_kinetic_buf(sphere.ng);
-    abk::calc_g_squared_kinetic(map, std::span<const double, 9>(gamma->reciprocal),
+    const adm::PlanewaveParallelMapping map = sphere_mapping(sphere);
+    adm::Buffer<double> g_cart_buf(3 * sphere.ng);
+    adm::Buffer<double> squared_buf(sphere.ng);
+    adm::Buffer<double> kinetic_buf(sphere.ng);
+    adm::Buffer<double> shifted_buf(3 * sphere.ng);
+    adm::Buffer<double> shifted_squared_buf(sphere.ng);
+    adm::Buffer<double> shifted_kinetic_buf(sphere.ng);
+    adm::calc_g_squared_kinetic(map, std::span<const double, 9>(gamma->reciprocal),
                                 std::span<double>(g_cart_buf.data(), g_cart_buf.size()),
                                 std::span<double>(squared_buf.data(), squared_buf.size()),
                                 std::span<double>(kinetic_buf.data(), kinetic_buf.size()));
-    abk::calc_k_shifted_kinetic(
+    adm::calc_k_shifted_kinetic(
         map, std::span<const double, 9>(gamma->reciprocal),
         std::span<const double>(gamma->k_cart.data(), 3),
         std::span<double>(shifted_buf.data(), shifted_buf.size()),
@@ -854,7 +854,7 @@ TEST(PotentialTest, KShiftedKineticZeroesPadding) {
     ASSERT_EQ(cases.size(), 6U) << "缺少 tests/data/k_shifted_kinetic/cases.txt";
     const ShiftedSphere& sphere = cases.front().spheres.front();
     const std::size_t ngmax = sphere.ng + 2;
-    abk::PlanewaveParallelMapping map;
+    adm::PlanewaveParallelMapping map;
     map.nk = 1;
     map.ngmax = ngmax;
     map.ng_per_k.assign(1, sphere.ng);
@@ -864,13 +864,13 @@ TEST(PotentialTest, KShiftedKineticZeroesPadding) {
     map.g_index_fft.assign(ngmax, 0);
     map.g_index_grid.assign(ngmax, 0);
 
-    abk::Buffer<double> shifted_buf(3 * ngmax);
-    abk::Buffer<double> squared_buf(ngmax);
-    abk::Buffer<double> kinetic_buf(ngmax);
+    adm::Buffer<double> shifted_buf(3 * ngmax);
+    adm::Buffer<double> squared_buf(ngmax);
+    adm::Buffer<double> kinetic_buf(ngmax);
     std::fill_n(shifted_buf.data(), shifted_buf.size(), 123.0);
     std::fill_n(squared_buf.data(), squared_buf.size(), 123.0);
     std::fill_n(kinetic_buf.data(), kinetic_buf.size(), 123.0);
-    abk::calc_k_shifted_kinetic(map, std::span<const double, 9>(cases.front().reciprocal),
+    adm::calc_k_shifted_kinetic(map, std::span<const double, 9>(cases.front().reciprocal),
                                 std::span<const double>(cases.front().k_cart.data(), 3),
                                 std::span<double>(shifted_buf.data(), shifted_buf.size()),
                                 std::span<double>(squared_buf.data(), squared_buf.size()),
@@ -905,9 +905,9 @@ TEST(PotentialTest, KShiftedKineticConsumesLocalMapping) {
                 continue;
             }
             for (std::size_t irank = 0; irank < nrank; ++irank) {
-                const abk::FftGridRankPartition part = abk::build_fft_partition_balanced(
+                const adm::FftGridRankPartition part = adm::build_fft_partition_balanced(
                     entry.union_lengths, entry.ngrid[2], nrank, irank);
-                ASSERT_TRUE(abk::is_fft_partition_valid(part)) << entry.name;
+                ASSERT_TRUE(adm::is_fft_partition_valid(part)) << entry.name;
                 for (std::size_t ik = 0; ik < entry.spheres.size(); ++ik) {
                     const ShiftedSphere& sphere = entry.spheres[ik];
                     std::vector<std::int32_t> local_glb(sphere.ng + TAIL, -777);
@@ -915,12 +915,12 @@ TEST(PotentialTest, KShiftedKineticConsumesLocalMapping) {
                     std::vector<std::int32_t> local_fft(sphere.ng + TAIL, -777);
                     std::vector<std::int32_t> local_grid(sphere.ng + TAIL, -777);
                     std::size_t ng_local = 999999;
-                    ASSERT_TRUE(abk::calc_k_local_mapping(
+                    ASSERT_TRUE(adm::calc_k_local_mapping(
                         sphere.index, sphere.miller, entry.union_columns, part, entry.ngrid,
                         local_glb, local_miller, local_fft, local_grid, ng_local))
                         << entry.name << " ik=" << ik;
 
-                    abk::PlanewaveParallelMapping map;
+                    adm::PlanewaveParallelMapping map;
                     map.nk = 1;
                     map.ngmax = ng_local;
                     map.ng_per_k.assign(1, ng_local);
@@ -931,10 +931,10 @@ TEST(PotentialTest, KShiftedKineticConsumesLocalMapping) {
                     map.g_index_fft.assign(ng_local, 0);
                     map.g_index_grid.assign(ng_local, 0);
 
-                    abk::Buffer<double> shifted_buf(3 * ng_local);
-                    abk::Buffer<double> squared_buf(ng_local);
-                    abk::Buffer<double> kinetic_buf(ng_local);
-                    abk::calc_k_shifted_kinetic(
+                    adm::Buffer<double> shifted_buf(3 * ng_local);
+                    adm::Buffer<double> squared_buf(ng_local);
+                    adm::Buffer<double> kinetic_buf(ng_local);
+                    adm::calc_k_shifted_kinetic(
                         map, std::span<const double, 9>(entry.reciprocal),
                         std::span<const double>(entry.k_cart.data() + 3 * ik, 3),
                         std::span<double>(shifted_buf.data(), shifted_buf.size()),
@@ -970,14 +970,14 @@ TEST(PotentialTest, KShiftedKineticConsumesLocalMapping) {
 // 硬门 12：nk=0（及 nk>0/ngmax=0 空行）不写、不崩，输出哨兵不变。
 TEST(PotentialTest, KShiftedKineticEmptyMapWritesNothing) {
     const std::array<double, 9> reciprocal{1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
-    abk::Buffer<double> shifted_buf(4);
-    abk::Buffer<double> squared_buf(2);
-    abk::Buffer<double> kinetic_buf(2);
+    adm::Buffer<double> shifted_buf(4);
+    adm::Buffer<double> squared_buf(2);
+    adm::Buffer<double> kinetic_buf(2);
     std::fill_n(shifted_buf.data(), shifted_buf.size(), 555.0);
     std::fill_n(squared_buf.data(), squared_buf.size(), 555.0);
     std::fill_n(kinetic_buf.data(), kinetic_buf.size(), 555.0);
-    const abk::PlanewaveParallelMapping map;
-    abk::calc_k_shifted_kinetic(map, std::span<const double, 9>(reciprocal),
+    const adm::PlanewaveParallelMapping map;
+    adm::calc_k_shifted_kinetic(map, std::span<const double, 9>(reciprocal),
                                 std::span<const double>{}, std::span<double>{}, std::span<double>{},
                                 std::span<double>{});
     for (std::size_t index = 0; index < shifted_buf.size(); ++index) {
@@ -987,12 +987,12 @@ TEST(PotentialTest, KShiftedKineticEmptyMapWritesNothing) {
     EXPECT_EQ(kinetic_buf.data()[0], 555.0);
 
     // ADR-0035 空本地行：nk>0、ngmax==0、每 k 计数为 0，同样不写。
-    abk::PlanewaveParallelMapping empty_rows;
+    adm::PlanewaveParallelMapping empty_rows;
     empty_rows.nk = 2;
     empty_rows.ngmax = 0;
     empty_rows.ng_per_k.assign(2, 0);
     const std::vector<double> k_cart(6, 0.25);
-    abk::calc_k_shifted_kinetic(empty_rows, std::span<const double, 9>(reciprocal),
+    adm::calc_k_shifted_kinetic(empty_rows, std::span<const double, 9>(reciprocal),
                                 std::span<const double>(k_cart), std::span<double>{},
                                 std::span<double>{}, std::span<double>{});
     EXPECT_EQ(shifted_buf.data()[0], 555.0);
@@ -1011,7 +1011,7 @@ TEST(PotentialTest, KShiftedKineticRepeatedCallsKeepTail) {
     }
     ASSERT_NE(chosen, nullptr);
     std::size_t ngmax = 0;
-    const abk::PlanewaveParallelMapping map = multi_k_mapping(*chosen, ngmax);
+    const adm::PlanewaveParallelMapping map = multi_k_mapping(*chosen, ngmax);
     const std::size_t entry_count = map.nk * map.ngmax;
     constexpr std::size_t TAIL = 3;
     std::vector<double> shifted_storage(3 * entry_count + TAIL, 999.0);
@@ -1020,7 +1020,7 @@ TEST(PotentialTest, KShiftedKineticRepeatedCallsKeepTail) {
     std::vector<double> k_cart = chosen->k_cart;
     std::array<double, 9> reciprocal = chosen->reciprocal;
     const auto apply_kernel = [&]() {
-        abk::calc_k_shifted_kinetic(map, std::span<const double, 9>(reciprocal),
+        adm::calc_k_shifted_kinetic(map, std::span<const double, 9>(reciprocal),
                                     std::span<const double>(k_cart.data(), k_cart.size()),
                                     std::span<double>(shifted_storage.data(), 3 * entry_count),
                                     std::span<double>(squared_storage.data(), entry_count),
@@ -1059,11 +1059,11 @@ TEST(PotentialTest, KShiftedKineticRepeatedCallsKeepTail) {
 
 // 硬门 14：尺寸不符即 debug assert 拒（单进程；MPI fork 下的死亡测试不作为门）。
 TEST(PotentialTest, KShiftedKineticRejectsWrongSizes) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     if (cd.size() != 1) {
         GTEST_SKIP() << "尺寸断言死亡测试固定在单进程";
     }
-    abk::PlanewaveParallelMapping map;
+    adm::PlanewaveParallelMapping map;
     map.nk = 1;
     map.ngmax = 2;
     map.ng_per_k.assign(1, 2);
@@ -1073,9 +1073,9 @@ TEST(PotentialTest, KShiftedKineticRejectsWrongSizes) {
     map.g_index_grid.assign(2, 0);
     const std::array<double, 9> reciprocal{1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
     const std::vector<double> k_cart{0.1, 0.2, 0.3};
-    abk::Buffer<double> shifted_buf(6);
-    abk::Buffer<double> squared_buf(2);
-    abk::Buffer<double> kinetic_buf(2);
+    adm::Buffer<double> shifted_buf(6);
+    adm::Buffer<double> squared_buf(2);
+    adm::Buffer<double> kinetic_buf(2);
 
     const auto shifted = [&shifted_buf](std::size_t count) {
         return std::span<double>(shifted_buf.data(), count);
@@ -1087,37 +1087,37 @@ TEST(PotentialTest, KShiftedKineticRejectsWrongSizes) {
         return std::span<double>(kinetic_buf.data(), count);
     };
 
-    EXPECT_DEATH(abk::calc_k_shifted_kinetic(map, std::span<const double, 9>(reciprocal),
+    EXPECT_DEATH(adm::calc_k_shifted_kinetic(map, std::span<const double, 9>(reciprocal),
                                              std::span<const double>(k_cart), shifted(5),
                                              squared(2), kinetic(2)),
                  "");
-    EXPECT_DEATH(abk::calc_k_shifted_kinetic(map, std::span<const double, 9>(reciprocal),
+    EXPECT_DEATH(adm::calc_k_shifted_kinetic(map, std::span<const double, 9>(reciprocal),
                                              std::span<const double>(k_cart), shifted(6),
                                              squared(3), kinetic(2)),
                  "");
-    EXPECT_DEATH(abk::calc_k_shifted_kinetic(map, std::span<const double, 9>(reciprocal),
+    EXPECT_DEATH(adm::calc_k_shifted_kinetic(map, std::span<const double, 9>(reciprocal),
                                              std::span<const double>(k_cart), shifted(6),
                                              squared(2), kinetic(1)),
                  "");
     {
-        abk::PlanewaveParallelMapping short_miller = map;
+        adm::PlanewaveParallelMapping short_miller = map;
         short_miller.g_miller_index.pop_back();
-        EXPECT_DEATH(abk::calc_k_shifted_kinetic(
+        EXPECT_DEATH(adm::calc_k_shifted_kinetic(
                          short_miller, std::span<const double, 9>(reciprocal),
                          std::span<const double>(k_cart), shifted(6), squared(2), kinetic(2)),
                      "");
     }
     {
-        abk::PlanewaveParallelMapping short_counts = map;
+        adm::PlanewaveParallelMapping short_counts = map;
         short_counts.ng_per_k.clear();
-        EXPECT_DEATH(abk::calc_k_shifted_kinetic(
+        EXPECT_DEATH(adm::calc_k_shifted_kinetic(
                          short_counts, std::span<const double, 9>(reciprocal),
                          std::span<const double>(k_cart), shifted(6), squared(2), kinetic(2)),
                      "");
     }
     {
         const std::vector<double> short_k{0.1, 0.2};
-        EXPECT_DEATH(abk::calc_k_shifted_kinetic(map, std::span<const double, 9>(reciprocal),
+        EXPECT_DEATH(adm::calc_k_shifted_kinetic(map, std::span<const double, 9>(reciprocal),
                                                  std::span<const double>(short_k), shifted(6),
                                                  squared(2), kinetic(2)),
                      "");

@@ -2,7 +2,7 @@
 
 §零拷：T5a 填充原语写的是**驻留视图**（``np.shares_memory`` 钉住同一缓冲），归约原语的累加缓冲 /
 混合历史由调用方持有（返回值传递），能量装配不就地改输入。
-§原语独立：本文件用 ``abk.session`` 的公开原语**从头写一个 SCF 循环**（不 import
+§原语独立：本文件用 ``adm.session`` 的公开原语**从头写一个 SCF 循环**（不 import
 ``reference_scf``，也不 import 它的 ``_stage``），验证它收敛到与 ``run_scf`` oracle 和
 ``reference_scf`` 相同的收敛量——参考环只是这串原语的组合，不是隐藏 monolith。
 """
@@ -12,20 +12,20 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from abk.scf import (
+from adm.scf import (
     calc_ewald_energy,
     enumerate_kpoints,
     enumerate_planewaves,
 )
-from abk.scf.davidson import DEFAULT_EXPANSION_FACTOR
-from abk.scf.ewald import _select_alpha
-from abk.scf.run_scf._setup import (
+from adm.scf.davidson import DEFAULT_EXPANSION_FACTOR
+from adm.scf.ewald import _select_alpha
+from adm.scf.run_scf._setup import (
     DEFAULT_NBAND_SMEARING_FACTOR,
     _calc_number_of_bands,
     _setup_ewald,
 )
-from abk.io import read_upf
-from abk.session import (
+from adm.io import read_upf
+from adm.session import (
     Session,
     accumulate_rho,
     calc_energy,
@@ -42,8 +42,8 @@ from abk.session import (
     init_wfc,
     solve_warm,
 )
-from abk.session._layout import mesh_point_count
-from abk.session._reference import _angular_by_species, _flat_angular
+from adm.session._layout import mesh_point_count
+from adm.session._reference import _angular_by_species, _flat_angular
 from si_fixtures import (
     SI_ANGULAR,
     SI_CUTOFF_HARTREE,
@@ -56,7 +56,7 @@ from si_fixtures import (
 from .conftest import ORACLE_TOL, SCF_KWARGS, run_reference
 from test_scf.conftest import si_input
 
-from abk.scf.input import prepare_input
+from adm.scf.input import prepare_input
 
 #: 参考环与手写循环的轨迹一致性容差（同一批原语、同一加和顺序）。
 SAME_COMPOSITION_TOL = 1e-8
@@ -185,7 +185,7 @@ def test_mix_rho_history_is_caller_owned(staged_session) -> None:
 
 
 def _run_manual_loop(config: dict) -> dict:
-    """只用 ``abk.session`` 公开原语手写一次 Si Γ SCF（不触碰 ``reference_scf``）。
+    """只用 ``adm.session`` 公开原语手写一次 Si Γ SCF（不触碰 ``reference_scf``）。
 
     顺序与 skill 文档一致：setup → allocate_* → 三组 init → init_wfc → 每代
     （calc_vh_vloc_vxc → potential_grid → 逐 k solve_warm → 占据 → ρ 累加 → 能量 → drho → 收敛 →

@@ -1,7 +1,7 @@
 """smearing / 分数占据自测（任务卡 wave-2/10；谱判据重标 wave-2/12；ADR-0008；张量接口 + brentq 见 wave-4/04 / ADR-0025）。
 
 被测：
-- ``python/abk/scf/occupation.py`` 的 :func:`calc_occ_fermi_entropy`（温度展宽占据 + Fermi 能 + 电子熵，
+- ``python/adm/scf/occupation.py`` 的 :func:`calc_occ_fermi_entropy`（温度展宽占据 + Fermi 能 + 电子熵，
   ``(nspin, nk, nbands)`` 张量接口、brentq 电荷精确求根、与带数解耦、ragged 有效带掩码）；
 - ``run_scf`` 的有限温度（Mermin）组装：``F = E_total − σ·S``、自由能与恒等式、收敛判据。
 
@@ -45,7 +45,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf import EigensolverStrategy, run_scf  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import EigensolverStrategy, run_scf  # noqa: E402  (须在 sys.path 修正后导入)
 
 DATA_DIR = REPO_ROOT / "tests" / "data"
 PP_PATH = DATA_DIR / "Si.pz-n-nc.UPF"
@@ -68,7 +68,7 @@ def diamond_cell(length_angstrom):
 
 
 def si_input(cutoff=SI_CUTOFF_HARTREE, **overrides):
-    """Si 金刚石 Gamma-only 输入 dict（几何 Å，契约见 abk.scf.input）。"""
+    """Si 金刚石 Gamma-only 输入 dict（几何 Å，契约见 adm.scf.input）。"""
     data = {
         "cell": diamond_cell(SI_LATTICE_ANGSTROM),
         "atoms": {

@@ -1,24 +1,24 @@
-# 打包声明（v0.1.0，ADR-0042 D8）：包名仍是 `abk`（FP-02 仓库改名是独立后续任务）。
+# 打包声明（v0.1.0）：包名 `adm`（ADR-0043 D1 改名落地；ADR-0042 D8 的 `abk` 打包声明已成历史）。
 #
 # 产品入口只有一条：`agentic-dft-mcp` 控制台脚本 = MCP server 的 stdio 启动器
-# （`abk.mcp.server:main`，45 个 SCF 原语 tool）。`run_scf` 是冻结 oracle，不是入口。
+# （`adm.mcp.server:main`，45 个 SCF 原语 tool）。`run_scf` 是冻结 oracle，不是入口。
 #
-# **C++ 绑定先构建再装包**：`abk._core`（pybind11 扩展）由 CMake 构建到源码树
-# `python/abk/_core*.so`，本文件不改这一点——现环境约定是
+# **C++ 绑定先构建再装包**：`adm._core`（pybind11 扩展）由 CMake 构建到源码树
+# `python/adm/_core*.so`，本文件不改这一点——现环境约定是
 #
-#     cmake -S . -B build-py -DABK_HAS_MPI=OFF -DABK_BUILD_PYTHON=ON -G Ninja
+#     cmake -S . -B build-py -DADM_HAS_MPI=OFF -DADM_BUILD_PYTHON=ON -G Ninja
 #     cmake --build build-py
 #     <env>/bin/python -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple -e .
 #
-# 扩展是可选加速面（ADR-0017 Python-first）：未构建时纯 Python 子模块（abk.io / abk.mcp /
-# abk.scf 的 numpy 参考路径）照常可导入，只有访问 abk.core/geometry/parallel/pw 才 ImportError。
+# 扩展是可选加速面（ADR-0017 Python-first）：未构建时纯 Python 子模块（adm.io / adm.mcp /
+# adm.scf 的 numpy 参考路径）照常可导入，只有访问 adm.core/geometry/parallel/pw 才 ImportError。
 
 [build-system]
 requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "abk"
+name = "adm"
 version = "0.1.0"
 description = "abacus-kernel: 周期性 DFT 核心库（agent-as-engine 的 MCP 原语 server）"
 readme = "README.md"
@@ -34,23 +34,23 @@ classifiers = [
 dependencies = ["numpy>=1.24"]
 
 [project.optional-dependencies]
-# MCP server 层：官方 SDK + 其 pydantic 模型层（只有 abk/mcp/server.py 在函数内 import）。
+# MCP server 层：官方 SDK + 其 pydantic 模型层（只有 adm/mcp/server.py 在函数内 import）。
 mcp = ["mcp>=2.3", "pydantic>=2"]
 # RPC 客户端（Stage M MPI 轨的纯 socket client）依赖；缺它时 mpi 轨显式不可用而非静默降级。
 rpc = ["msgpack>=1.0"]
 
 [project.scripts]
-agentic-dft-mcp = "abk.mcp.server:main"
+agentic-dft-mcp = "adm.mcp.server:main"
 
 [tool.setuptools]
 package-dir = { "" = "python" }
-# 不打包 CMake 侧源码；扩展由 cmake 构建后**就地**落在 python/abk/（见文件头）。
+# 不打包 CMake 侧源码；扩展由 cmake 构建后**就地**落在 python/adm/（见文件头）。
 include-package-data = false
 
 [tool.setuptools.packages.find]
 where = ["python"]
-include = ["abk*"]
+include = ["adm*"]
 
 [tool.setuptools.package-data]
 # 就地构建的 pybind11 扩展（`_core.cpython-<abi>-<platform>.so`）随包分发；纯 Python 安装可无。
-abk = ["*.so"]
+adm = ["*.so"]

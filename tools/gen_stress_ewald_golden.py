@@ -1,9 +1,9 @@
 """生成解析应力**Ewald 离子-离子项**（report ⑥，第四子卡）的 Python 有限差分 + 解析双基准。
 
-被测实现：``include/abk/scf/stress.h`` 的 ``calc_stress_ewald``。
+被测实现：``include/adm/scf/stress.h`` 的 ``calc_stress_ewald``。
 
 统一约定（σ = +(1/Ω)∂E/∂ε，拉伸正、Hartree、e2 = 1；与 stress-01/02/03 同一套）。
-Ewald 能量取 :mod:`abk.scf.ewald` 的同一分解（本生成器逐项镜像它，并用它做交叉校验）：
+Ewald 能量取 :mod:`adm.scf.ewald` 的同一分解（本生成器逐项镜像它，并用它做交叉校验）：
 
     E_ewald  = ½·[Σ_R + Σ_G − Σ_{G=0} − Σ_self]
     Σ_G      = (4π/Ω)·Σ_{G≠0} |S_Z(G)|²·e^{−G²/4α}/G²,   S_Z(G) = Σ_a Z_a e^{iG·R_a}
@@ -45,7 +45,7 @@ import numpy as np
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf.ewald import _RADIUS_FACTOR, _select_alpha, calc_ewald_energy  # noqa: E402
+from adm.scf.ewald import _RADIUS_FACTOR, _select_alpha, calc_ewald_energy  # noqa: E402
 
 OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "stress_ewald"
 
@@ -68,7 +68,7 @@ def reciprocal_lattice(cell):
 
 
 def g_sphere(cell, cutoff):
-    """与 ``abk.scf.ewald._calc_reciprocal_sum`` 同一 G 球（含 G = 0，供本核的掩码路径）。"""
+    """与 ``adm.scf.ewald._calc_reciprocal_sum`` 同一 G 球（含 G = 0，供本核的掩码路径）。"""
     g_max = math.sqrt(2.0 * float(cutoff))
     half_width = np.ceil(g_max * np.linalg.norm(cell, axis=1) / (2.0 * np.pi)).astype(int)
     triples = np.stack(
@@ -87,7 +87,7 @@ def charge_structure_factor(g_cart, positions, charges):
 
 
 def pair_list(cell, positions, charges, alpha):
-    """镜像 ``abk.scf.ewald._calc_real_sum``：固定分数壳层 rmax = 4/√α 内的周期镜像 pair。"""
+    """镜像 ``adm.scf.ewald._calc_real_sum``：固定分数壳层 rmax = 4/√α 内的周期镜像 pair。"""
     reciprocal = reciprocal_lattice(cell)
     r_max = _RADIUS_FACTOR / math.sqrt(alpha)
     width = np.ceil(r_max * np.linalg.norm(reciprocal, axis=1) / (2.0 * np.pi)).astype(int)
@@ -271,7 +271,7 @@ CASES = (
         "charges": (4.0,),
         "positions": origin_positions,
         "cutoff": 8.0,
-        "alpha": None,  # 生产路径：abk.scf.ewald._select_alpha
+        "alpha": None,  # 生产路径：adm.scf.ewald._select_alpha
         "symmetric": True,
     },
     {
@@ -331,7 +331,7 @@ def build_case(case):
     python_energy = calc_ewald_energy(cell, positions, charges, case["cutoff"], alpha=alpha)
     mirror_energy = reference.energy()
     assert abs(mirror_energy - python_energy) < 1e-11 * max(1.0, abs(python_energy)), (
-        f"{case['name']}: 镜像能量 {mirror_energy} != abk.scf.ewald {python_energy}"
+        f"{case['name']}: 镜像能量 {mirror_energy} != adm.scf.ewald {python_energy}"
     )
     return reference, alpha, python_energy
 

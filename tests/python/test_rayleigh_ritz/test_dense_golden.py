@@ -11,8 +11,8 @@
 import numpy as np
 import pytest
 
-from abk.scf import hamiltonian as hn
-from abk.scf.linear_algebra import diagonalize
+from adm.scf import hamiltonian as hn
+from adm.scf.linear_algebra import diagonalize
 
 from .conftest import (
     NBANDS,

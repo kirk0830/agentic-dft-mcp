@@ -1,6 +1,6 @@
-#include "abk/parallel/mpi_request.h"
+#include "adm/parallel/mpi_request.h"
 
-namespace abk {
+namespace adm {
 
 MpiRequest::MpiRequest() noexcept = default;
 
@@ -8,12 +8,12 @@ MpiRequest::~MpiRequest() {
     wait();
 }
 
-#ifdef ABK_HAS_MPI
+#ifdef ADM_HAS_MPI
 MpiRequest::MpiRequest(MPI_Request request) noexcept : request_(request), active_(true) {}
 #endif
 
 void MpiRequest::wait() noexcept {
-#ifdef ABK_HAS_MPI
+#ifdef ADM_HAS_MPI
     if (!active_) {
         return;
     }
@@ -24,7 +24,7 @@ void MpiRequest::wait() noexcept {
 }
 
 MpiRequest::MpiRequest(MpiRequest&& other) noexcept : active_(other.active_) {
-#ifdef ABK_HAS_MPI
+#ifdef ADM_HAS_MPI
     request_ = other.request_;
     other.request_ = MPI_REQUEST_NULL;
 #endif
@@ -36,7 +36,7 @@ MpiRequest& MpiRequest::operator=(MpiRequest&& other) noexcept {
         return *this;
     }
     wait();
-#ifdef ABK_HAS_MPI
+#ifdef ADM_HAS_MPI
     request_ = other.request_;
     other.request_ = MPI_REQUEST_NULL;
 #endif
@@ -45,4 +45,4 @@ MpiRequest& MpiRequest::operator=(MpiRequest&& other) noexcept {
     return *this;
 }
 
-} // namespace abk
+} // namespace adm

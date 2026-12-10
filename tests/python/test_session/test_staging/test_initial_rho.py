@@ -1,6 +1,6 @@
 """G1 初始猜测门：逐物种原子赝密度 +（可选）NLCC 芯密度（ADR-0039 T5a）。
 
-核对 ``init_rho_from_atomic`` 写出的价密度/NLCC 芯密度与 ``abk.scf`` 逐物种叠加 oracle 一致，且价电子数
+核对 ``init_rho_from_atomic`` 写出的价密度/NLCC 芯密度与 ``adm.scf`` 逐物种叠加 oracle 一致，且价电子数
 按各物种 z_valence 累加（species[0] 套全原子会给出错误电子数）。
 """
 
@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import numpy as np
 
-from abk.io import read_upf
-from abk.session import Session, density_rows, init_rho_from_atomic, gather_rows
-from abk.session._layout import mesh_point_count
+from adm.io import read_upf
+from adm.session import Session, density_rows, init_rho_from_atomic, gather_rows
+from adm.session._layout import mesh_point_count
 from si_fixtures import (
     SI_CELL_BOHR,
     SI_CUTOFF_HARTREE,

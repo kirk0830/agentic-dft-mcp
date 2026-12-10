@@ -16,12 +16,12 @@
 #include <string>
 #include <vector>
 
-#include "abk/core/buffer.h"
-#include "abk/fft/fft_kernel.h"
-#include "abk/fft/fft_threads.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/parallel/fft_grid_rank_partition.h"
-#include "abk/pw/planewave_parallel_mapping.h"
+#include "adm/core/buffer.h"
+#include "adm/fft/fft_kernel.h"
+#include "adm/fft/fft_threads.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/parallel/fft_grid_rank_partition.h"
+#include "adm/pw/planewave_parallel_mapping.h"
 
 // wave-3/16a-7-T1：FFTW threads 使能（init_fft_threads / cleanup_fft_threads）只配置 FFTW 的
 // 全局 planner，既有 3-pass FFT 核（make_fft_plans / fft_grid_to_g / fft_g_to_grid）零改动。
@@ -101,20 +101,20 @@ Layout make_layout(const Case& item) {
     return make_cylinder_layout(item.ngrid_x, item.ngrid_y, item.ngrid_z, item.radius);
 }
 
-abk::FftGridRankPartition make_partition(const Layout& layout, const abk::CommunicationDomain& cd) {
-    return abk::build_fft_partition_balanced(layout.stick_len, layout.ngrid_z,
+adm::FftGridRankPartition make_partition(const Layout& layout, const adm::CommunicationDomain& cd) {
+    return adm::build_fft_partition_balanced(layout.stick_len, layout.ngrid_z,
                                              static_cast<std::size_t>(cd.size()),
                                              static_cast<std::size_t>(cd.rank()));
 }
 
-std::size_t scratch_count(const abk::FftGridRankPartition& part, std::size_t ngrid_z) {
+std::size_t scratch_count(const adm::FftGridRankPartition& part, std::size_t ngrid_z) {
     return std::max(part.ns_total * part.nplane_local, part.ns_local * ngrid_z);
 }
 
 // --- T003 映射：本 rank 球内系数的 g_index_fft（stick 位置），与 fft_kernel_test 同构造 --
-abk::PlanewaveParallelMapping make_mapping(const Layout& layout,
-                                           const abk::FftGridRankPartition& part) {
-    abk::PlanewaveParallelMapping map;
+adm::PlanewaveParallelMapping make_mapping(const Layout& layout,
+                                           const adm::FftGridRankPartition& part) {
+    adm::PlanewaveParallelMapping map;
     if (part.ng_local == 0) {
         return map;
     }
@@ -156,40 +156,40 @@ abk::PlanewaveParallelMapping make_mapping(const Layout& layout,
 
 // --- setup 期一次性装配：工作缓冲 + 转置 scratch + plan 缓存（plan 绑定缓冲地址） --------
 struct Workspace {
-    Workspace(const Layout& layout, const abk::FftGridRankPartition& part)
+    Workspace(const Layout& layout, const adm::FftGridRankPartition& part)
         : slab_work(part.nplane_local * plane_size(layout)),
           stick_work(part.ns_local * layout.ngrid_z), send_buf(scratch_count(part, layout.ngrid_z)),
-          recv_buf(scratch_count(part, layout.ngrid_z)), plans(abk::FFT_PLAN_COUNT) {
-        abk::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, part.nplane_local,
+          recv_buf(scratch_count(part, layout.ngrid_z)), plans(adm::FFT_PLAN_COUNT) {
+        adm::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, part.nplane_local,
                             part.ns_local, slab_work, stick_work, plans);
     }
     ~Workspace() {
-        abk::destroy_fft_plans(plans);
+        adm::destroy_fft_plans(plans);
     }
     Workspace(const Workspace&) = delete;
     Workspace& operator=(const Workspace&) = delete;
     Workspace(Workspace&&) = delete;
     Workspace& operator=(Workspace&&) = delete;
 
-    abk::Buffer<Complex> slab_work;
-    abk::Buffer<Complex> stick_work;
-    abk::Buffer<Complex> send_buf;
-    abk::Buffer<Complex> recv_buf;
-    abk::Buffer<fftw_plan> plans;
+    adm::Buffer<Complex> slab_work;
+    adm::Buffer<Complex> stick_work;
+    adm::Buffer<Complex> send_buf;
+    adm::Buffer<Complex> recv_buf;
+    adm::Buffer<fftw_plan> plans;
 };
 
-void forward(const abk::CommunicationDomain& cd, const abk::FftGridRankPartition& part,
-             const abk::PlanewaveParallelMapping& map, const Layout& layout,
+void forward(const adm::CommunicationDomain& cd, const adm::FftGridRankPartition& part,
+             const adm::PlanewaveParallelMapping& map, const Layout& layout,
              std::span<const Complex> field_grid, std::span<Complex> field_g, Workspace& work) {
-    abk::fft_grid_to_g(cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
+    adm::fft_grid_to_g(cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
                        layout.stick_columns, field_grid, field_g, work.slab_work, work.stick_work,
                        work.send_buf, work.recv_buf, work.plans);
 }
 
-void inverse(const abk::CommunicationDomain& cd, const abk::FftGridRankPartition& part,
-             const abk::PlanewaveParallelMapping& map, const Layout& layout,
+void inverse(const adm::CommunicationDomain& cd, const adm::FftGridRankPartition& part,
+             const adm::PlanewaveParallelMapping& map, const Layout& layout,
              std::span<const Complex> field_g, std::span<Complex> field_grid, Workspace& work) {
-    abk::fft_g_to_grid(cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
+    adm::fft_g_to_grid(cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
                        layout.stick_columns, field_g, field_grid, work.slab_work, work.stick_work,
                        work.send_buf, work.recv_buf, work.plans);
 }
@@ -271,7 +271,10 @@ void serial_work_loop(void* (*work)(char*), char* jobdata, std::size_t element_s
 // 本卡不改 golden 及其生成器；下面的摘要常量 = 交付时 tests/data/fft_kernel/* 与
 // tools/gen_fft_golden.py 的 FNV-1a 64 指纹。任何"悄悄重生成 golden / 放宽容差"都会改这里，
 // 从而必须先改测试常量并在任务卡里说明理由。合法重生成 golden 时须同步更新该基线。
-constexpr std::uint64_t GOLDEN_DIGEST = 14577655507208309172ULL;
+// 基线更新记录：wave-6/17a（ADR-0043 改名批）——`tools/gen_fft_golden.py` 的 import/路径字串
+// 由 abk→adm（`from adm.scf import ...`），`tests/data/fft_kernel/*` 字节零改（digest 只随生成器
+// 文本变），故按"合法变更同步基线"规则更新常量。
+constexpr std::uint64_t GOLDEN_DIGEST = 18267017294339822584ULL;
 constexpr std::uint64_t FNV_OFFSET_BASIS = 14695981039346656037ULL;
 constexpr std::uint64_t FNV_PRIME = 1099511628211ULL;
 
@@ -297,11 +300,11 @@ std::string read_whole_file(const std::filesystem::path& path) {
 // T1（核心逐位门）：nthreads=1 的规划与默认串行规划必须**逐位**相同——这是"threads 使能不引入
 // 任何数值差"的代数依据，也是既有 golden 在默认（串行）配置下零 churn 的前提。
 TEST(FftThreadsTest, SerialBitwiseIdentical) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     for (const Case& item : fft_cases()) {
         const Layout layout = make_layout(item);
-        const abk::FftGridRankPartition part = make_partition(layout, cd);
-        const abk::PlanewaveParallelMapping map = make_mapping(layout, part);
+        const adm::FftGridRankPartition part = make_partition(layout, cd);
+        const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
 
         std::vector<Complex> field_grid(part.nplane_local * plane_size(layout));
         fill_random(field_grid, 11U + item.ngrid_x * 7U + item.ngrid_y);
@@ -317,7 +320,7 @@ TEST(FftThreadsTest, SerialBitwiseIdentical) {
             inverse(cd, part, map, layout, serial_g, serial_grid, work);
         }
         // 对照：nthreads=1（配置线程支持但线程数=串行）。
-        abk::init_fft_threads(1);
+        adm::init_fft_threads(1);
         {
             Workspace work(layout, part);
             forward(cd, part, map, layout, field_grid, threaded_g, work);
@@ -336,11 +339,11 @@ TEST(FftThreadsTest, SerialBitwiseIdentical) {
 // T2（容差门）：nthreads>1 只允许 FFTW 内部求和序带来的舍入差（实测应 ~1e-16 量级，
 // GOLDEN_TOL=1e-12 有数量级余量）。同时钉住全局 planner 确实收到 nthreads（防参数被忽略的回退）。
 TEST(FftThreadsTest, MultiThreadWithinTolerance) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     for (const Case& item : fft_cases()) {
         const Layout layout = make_layout(item);
-        const abk::FftGridRankPartition part = make_partition(layout, cd);
-        const abk::PlanewaveParallelMapping map = make_mapping(layout, part);
+        const adm::FftGridRankPartition part = make_partition(layout, cd);
+        const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
 
         std::vector<Complex> field_grid(part.nplane_local * plane_size(layout));
         fill_random(field_grid, 23U + item.ngrid_z * 5U);
@@ -351,7 +354,7 @@ TEST(FftThreadsTest, MultiThreadWithinTolerance) {
             Workspace work(layout, part);
             forward(cd, part, map, layout, field_grid, serial_g, work);
         }
-        abk::init_fft_threads(THREAD_COUNT);
+        adm::init_fft_threads(THREAD_COUNT);
         EXPECT_EQ(fftw_planner_nthreads(), THREAD_COUNT) << "全局 planner 未收到请求的线程数";
         {
             Workspace work(layout, part);
@@ -379,11 +382,11 @@ TEST(FftThreadsTest, MultiThreadWithinTolerance) {
 //  - 重配后新建的 plan 数值在容差内，且执行期确实走多线程 work-loop（探针 calls>0、items>1），
 //    而旧 plan 的执行路径仍是单 work item（探针不被调用）。
 TEST(FftThreadsTest, PlannerConfigBeforePlan) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const Case item{6U, 6U, 4U, 2};
     const Layout layout = make_layout(item);
-    const abk::FftGridRankPartition part = make_partition(layout, cd);
-    const abk::PlanewaveParallelMapping map = make_mapping(layout, part);
+    const adm::FftGridRankPartition part = make_partition(layout, cd);
+    const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
 
     std::vector<Complex> field_grid(part.nplane_local * plane_size(layout));
     fill_random(field_grid, 37U);
@@ -391,13 +394,13 @@ TEST(FftThreadsTest, PlannerConfigBeforePlan) {
     std::vector<Complex> rerun_g(part.ng_local);
     std::vector<Complex> fresh_g(part.ng_local);
 
-    abk::init_fft_threads(1);
+    adm::init_fft_threads(1);
     EXPECT_EQ(fftw_planner_nthreads(), 1);
     Workspace old_work(layout, part);
     forward(cd, part, map, layout, field_grid, first_g, old_work);
 
     // 重配全局 planner：只对之后创建的 plan 生效。
-    abk::init_fft_threads(THREAD_COUNT);
+    adm::init_fft_threads(THREAD_COUNT);
     EXPECT_EQ(fftw_planner_nthreads(), THREAD_COUNT);
 
     ThreadLoopProbe probe;
@@ -423,25 +426,25 @@ TEST(FftThreadsTest, PlannerConfigBeforePlan) {
 // T4（入参护栏）：nthreads<1 由 assert 拒绝（单进程 death test；MPI 多进程下 forked
 // 子进程不稳定）。
 TEST(FftThreadsTest, InvalidNthreadsRejected) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     if (cd.size() != 1) {
         GTEST_SKIP() << "入参门 death test 只在单进程钉（MPI 多进程下 forked 子进程不稳定）";
     }
-    EXPECT_DEATH(abk::init_fft_threads(0), "");
-    EXPECT_DEATH(abk::init_fft_threads(-3), "");
+    EXPECT_DEATH(adm::init_fft_threads(0), "");
+    EXPECT_DEATH(adm::init_fft_threads(-3), "");
 }
 
 // T5（生命周期门）：进程 teardown 语义 = 所有 plan 已 destroy_fft_plans 之后才
 // cleanup_fft_threads。 本用例只钉"此时 cleanup 不崩、不触发 FFTW 内部状态错乱"；cleanup 之后再
 // init 的契约未定义，故意不测。
 TEST(FftThreadsTest, CleanupAfterDestroy) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const Case item{6U, 6U, 4U, 2};
     const Layout layout = make_layout(item);
-    const abk::FftGridRankPartition part = make_partition(layout, cd);
-    const abk::PlanewaveParallelMapping map = make_mapping(layout, part);
+    const adm::FftGridRankPartition part = make_partition(layout, cd);
+    const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
 
-    abk::init_fft_threads(2);
+    adm::init_fft_threads(2);
     {
         std::vector<Complex> field_grid(part.nplane_local * plane_size(layout));
         fill_random(field_grid, 41U);
@@ -449,14 +452,14 @@ TEST(FftThreadsTest, CleanupAfterDestroy) {
         Workspace work(layout, part);
         forward(cd, part, map, layout, field_grid, field_g, work);
     } // plans 在此销毁：cleanup 之前必须已无 plan
-    abk::cleanup_fft_threads();
+    adm::cleanup_fft_threads();
     SUCCEED(); // 走到这里即"destroy 后 cleanup"未崩溃
 }
 
 // T6（零 churn 门）：既有 FFT golden 与生成器逐字节不变（本卡不重生成、不放宽容差）。
 TEST(FftThreadsTest, ExistingGoldenZeroChurn) {
     const std::filesystem::path golden_path =
-        std::filesystem::path(ABK_TEST_DATA_DIR) / "fft_kernel";
+        std::filesystem::path(ADM_TEST_DATA_DIR) / "fft_kernel";
     ASSERT_TRUE(std::filesystem::is_directory(golden_path)) << golden_path;
     std::vector<std::filesystem::path> files;
     for (const auto& entry : std::filesystem::directory_iterator(golden_path)) {
@@ -465,7 +468,7 @@ TEST(FftThreadsTest, ExistingGoldenZeroChurn) {
         }
     }
     ASSERT_FALSE(files.empty());
-    files.push_back(std::filesystem::path(ABK_SOURCE_DIR) / "tools" / "gen_fft_golden.py");
+    files.push_back(std::filesystem::path(ADM_SOURCE_DIR) / "tools" / "gen_fft_golden.py");
     std::sort(files.begin(), files.end());
 
     std::uint64_t digest = FNV_OFFSET_BASIS;

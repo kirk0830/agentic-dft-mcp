@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-#include "abk/binding/cpu_calculation_context.h"
+#include "adm/binding/cpu_calculation_context.h"
 
 // ADR-0041 D4（SPMD service loop）：free function，无新 class。
 //
@@ -20,8 +20,8 @@
 //
 // `max_frame_bytes` 须 ≤ INT_MAX（单条 MPI 消息上限）；rank0 accept 单连接锁步，v1 一个
 // server 只服务一个 session。
-namespace abk {
+namespace adm {
 
 void serve_rpc(CpuCalculationContext& context, int listen_socket, std::uint64_t max_frame_bytes);
 
-} // namespace abk
+} // namespace adm

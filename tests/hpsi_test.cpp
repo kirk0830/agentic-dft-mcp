@@ -17,19 +17,19 @@
 #include <string>
 #include <vector>
 
-#include "abk/core/buffer.h"
-#include "abk/fft/fft_kernel.h"
-#include "abk/fft/fft_transpose.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/parallel/fft_grid_rank_partition.h"
-#include "abk/pw/hpsi.h"
-#include "abk/pw/planewave_parallel_mapping.h"
+#include "adm/core/buffer.h"
+#include "adm/fft/fft_kernel.h"
+#include "adm/fft/fft_transpose.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/parallel/fft_grid_rank_partition.h"
+#include "adm/pw/hpsi.h"
+#include "adm/pw/planewave_parallel_mapping.h"
 
 namespace {
 
 using Complex = std::complex<double>;
 
-//: 对 Python 参考（`abk.scf.hamiltonian`）的判据：C++ 3-pass FFT 与 pocketfft 的舍入不同，非逐位。
+//: 对 Python 参考（`adm.scf.hamiltonian`）的判据：C++ 3-pass FFT 与 pocketfft 的舍入不同，非逐位。
 constexpr double GOLDEN_TOL = 1e-12;
 //: 同上的绝对地板：某些分量的 golden 值接近 0（对称相消），纯相对判据会被放得没有意义。
 constexpr double GOLDEN_FLOOR = 1e-12;
@@ -115,7 +115,7 @@ public:
 };
 
 // --- golden 数据（tools/gen_hpsi_golden.py 生成，%.17g 落盘；格式见 tests/data/hpsi/README.md）--
-// 参考是 Python `abk.scf.hamiltonian`（wave-4/01 已验收）：`hpsi` 与三个分项 `hpsi_kinetic` /
+// 参考是 Python `adm.scf.hamiltonian`（wave-4/01 已验收）：`hpsi` 与三个分项 `hpsi_kinetic` /
 // `hpsi_potential` / `hpsi_kb`。势按实空间 V(r) slab 给出（C++ 接口口径），另附 G 表象三势分开的
 // 三份 V(r) 以钉「三势求和」。稠密 H（仅 dense_small）与全局波函数在用例级。
 struct GoldenRank {
@@ -159,7 +159,7 @@ struct Golden {
 };
 
 std::string golden_path(const char* name, int nrank) {
-    return std::string(ABK_TEST_DATA_DIR) + "/hpsi/" + name + "_p" + std::to_string(nrank) + ".txt";
+    return std::string(ADM_TEST_DATA_DIR) + "/hpsi/" + name + "_p" + std::to_string(nrank) + ".txt";
 }
 
 bool golden_exists(const std::string& path) {
@@ -237,7 +237,7 @@ bool load_golden(const std::string& path, Golden& golden) {
             } else if (key == "stick_len") {
                 golden.stick_len = read_size_list(golden.ns_total);
             } else if (key == "stick_columns") {
-                golden.stick_columns = read_int_list(golden.ns_total * abk::STICK_COLUMN_STRIDE);
+                golden.stick_columns = read_int_list(golden.ns_total * adm::STICK_COLUMN_STRIDE);
             } else if (key == "owner") {
                 golden.owner = read_int_list(golden.ns_total);
             } else if (key == "nplane") {
@@ -348,7 +348,7 @@ bool load_golden(const std::string& path, Golden& golden) {
         return false;
     }
     if (golden.stick_len.size() != golden.ns_total ||
-        golden.stick_columns.size() != golden.ns_total * abk::STICK_COLUMN_STRIDE ||
+        golden.stick_columns.size() != golden.ns_total * adm::STICK_COLUMN_STRIDE ||
         golden.owner.size() != golden.ns_total || golden.nplane.size() != golden.nrank) {
         return false;
     }
@@ -401,19 +401,19 @@ Layout layout_of(const Golden& golden) {
     return layout;
 }
 
-abk::FftGridRankPartition make_partition(const Layout& layout, const abk::CommunicationDomain& cd) {
-    return abk::build_fft_partition_balanced(layout.stick_len, layout.ngrid_z,
+adm::FftGridRankPartition make_partition(const Layout& layout, const adm::CommunicationDomain& cd) {
+    return adm::build_fft_partition_balanced(layout.stick_len, layout.ngrid_z,
                                              static_cast<std::size_t>(cd.size()),
                                              static_cast<std::size_t>(cd.rank()));
 }
 
-std::size_t scratch_count(const abk::FftGridRankPartition& part, std::size_t ngrid_z) {
+std::size_t scratch_count(const adm::FftGridRankPartition& part, std::size_t ngrid_z) {
     return std::max(part.ns_total * part.nplane_local, part.ns_local * ngrid_z);
 }
 
-abk::PlanewaveParallelMapping
-mapping_of(const GoldenRank& rank, const abk::FftGridRankPartition& part, const Layout& layout) {
-    abk::PlanewaveParallelMapping map;
+adm::PlanewaveParallelMapping
+mapping_of(const GoldenRank& rank, const adm::FftGridRankPartition& part, const Layout& layout) {
+    adm::PlanewaveParallelMapping map;
     if (rank.ng == 0) {
         return map; // 零本地系数 rank：T003 空映射（nk == 0）
     }
@@ -446,34 +446,34 @@ mapping_of(const GoldenRank& rank, const abk::FftGridRankPartition& part, const 
 
 // --- 调用方 setup 期一次性装配：slab/stick 工作缓冲 + 转置 scratch + plan 缓存（ADR-0019）------
 struct Workspace {
-    Workspace(const Layout& layout, const abk::FftGridRankPartition& part)
+    Workspace(const Layout& layout, const adm::FftGridRankPartition& part)
         : slab_work(part.nplane_local * plane_size(layout)),
           stick_work(part.ns_local * layout.ngrid_z), send_buf(scratch_count(part, layout.ngrid_z)),
-          recv_buf(scratch_count(part, layout.ngrid_z)), plans(abk::FFT_PLAN_COUNT) {
-        abk::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, part.nplane_local,
+          recv_buf(scratch_count(part, layout.ngrid_z)), plans(adm::FFT_PLAN_COUNT) {
+        adm::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, part.nplane_local,
                             part.ns_local, slab_work, stick_work, plans);
     }
     ~Workspace() {
-        abk::destroy_fft_plans(plans);
+        adm::destroy_fft_plans(plans);
     }
     Workspace(const Workspace&) = delete;
     Workspace& operator=(const Workspace&) = delete;
     Workspace(Workspace&&) = delete;
     Workspace& operator=(Workspace&&) = delete;
 
-    abk::Buffer<Complex> slab_work;
-    abk::Buffer<Complex> stick_work;
-    abk::Buffer<Complex> send_buf;
-    abk::Buffer<Complex> recv_buf;
-    abk::Buffer<fftw_plan> plans;
+    adm::Buffer<Complex> slab_work;
+    adm::Buffer<Complex> stick_work;
+    adm::Buffer<Complex> send_buf;
+    adm::Buffer<Complex> recv_buf;
+    adm::Buffer<fftw_plan> plans;
 };
 
 // --- 一个用例在本 rank 上的全部输入 + 装配好的 scratch --------------------------------------
 struct Case {
     Golden golden;
     Layout layout;
-    abk::FftGridRankPartition part;
-    abk::PlanewaveParallelMapping map;
+    adm::FftGridRankPartition part;
+    adm::PlanewaveParallelMapping map;
     const GoldenRank* entry = nullptr;
     std::vector<double> kinetic;         // |G+k|²/2（测试侧从 g_shifted 独立重算）
     std::vector<Complex> band_potential; // 单带势项 scratch（≥ ng，逐带复用）
@@ -481,7 +481,7 @@ struct Case {
 };
 
 //: 载入 golden 并按本 rank 装配；文件缺失（如 P=3）返回 false ⇒ 调用方跳过而不误报。
-bool load_case(const char* name, const abk::CommunicationDomain& cd, Case& test_case) {
+bool load_case(const char* name, const adm::CommunicationDomain& cd, Case& test_case) {
     const std::string path = golden_path(name, cd.size());
     if (!golden_exists(path)) {
         return false;
@@ -526,20 +526,20 @@ std::span<const std::int32_t> stick_span(const Layout& layout) {
     return {layout.stick_columns.data(), layout.stick_columns.size()};
 }
 
-std::span<Complex> buffer_span(abk::Buffer<Complex>& buffer) {
+std::span<Complex> buffer_span(adm::Buffer<Complex>& buffer) {
     return {buffer.data(), buffer.size()};
 }
 
 // --- 三个 helper 与薄 sum 驱动的薄包装（scratch 由调用方给；nband 显式传入以便测退化路径）-----
 void call_kinetic(std::span<const Complex> coefficients, std::span<const double> kinetic,
                   std::size_t nband, std::span<Complex> result) {
-    abk::hpsi_kinetic(coefficients, kinetic, nband, result);
+    adm::hpsi_kinetic(coefficients, kinetic, nband, result);
 }
 
-void call_potential(const abk::CommunicationDomain& cd, Case& test_case,
+void call_potential(const adm::CommunicationDomain& cd, Case& test_case,
                     std::span<const Complex> coefficients, std::span<const Complex> potential_grid,
                     std::size_t nband, std::span<Complex> result) {
-    abk::hpsi_potential(cd, test_case.part, test_case.map, test_case.layout.ngrid_x,
+    adm::hpsi_potential(cd, test_case.part, test_case.map, test_case.layout.ngrid_x,
                         test_case.layout.ngrid_y, test_case.layout.ngrid_z,
                         stick_span(test_case.layout), coefficients, nband, potential_grid, result,
                         mutable_span(test_case.band_potential), test_case.work->slab_work,
@@ -547,21 +547,21 @@ void call_potential(const abk::CommunicationDomain& cd, Case& test_case,
                         test_case.work->recv_buf, test_case.work->plans);
 }
 
-void call_kb(const abk::CommunicationDomain& cd, const Case& test_case,
+void call_kb(const adm::CommunicationDomain& cd, const Case& test_case,
              std::span<const Complex> coefficients, std::span<const Complex> projectors,
              std::span<const double> channel_coupling, std::size_t nband, std::span<Complex> result,
              std::span<Complex> kb_overlap, std::span<Complex> kb_projected) {
-    abk::hpsi_kb(cd, coefficients, nband, projectors, test_case.entry->kb_rank, channel_coupling,
+    adm::hpsi_kb(cd, coefficients, nband, projectors, test_case.entry->kb_rank, channel_coupling,
                  test_case.golden.volume, result, kb_overlap, kb_projected);
 }
 
-void call_hpsi(const abk::CommunicationDomain& cd, Case& test_case,
+void call_hpsi(const adm::CommunicationDomain& cd, Case& test_case,
                std::span<const Complex> coefficients, std::span<const double> kinetic,
                std::span<const Complex> potential_grid, std::span<const Complex> projectors,
                std::span<const double> channel_coupling, std::size_t nband,
                std::span<Complex> result, std::span<Complex> kb_overlap,
                std::span<Complex> kb_projected) {
-    abk::hpsi(cd, test_case.part, test_case.map, test_case.layout.ngrid_x, test_case.layout.ngrid_y,
+    adm::hpsi(cd, test_case.part, test_case.map, test_case.layout.ngrid_x, test_case.layout.ngrid_y,
               test_case.layout.ngrid_z, stick_span(test_case.layout), coefficients, nband, kinetic,
               potential_grid, projectors, test_case.entry->kb_rank, channel_coupling,
               test_case.golden.volume, result, test_case.work->slab_work,
@@ -571,11 +571,11 @@ void call_hpsi(const abk::CommunicationDomain& cd, Case& test_case,
 }
 
 //: 无 KB 的 Hψ（kb_rank == 0）：用于解析钉与退化路径，不依赖 golden 的投影子。
-void call_hpsi_without_kb(const abk::CommunicationDomain& cd, Case& test_case,
+void call_hpsi_without_kb(const adm::CommunicationDomain& cd, Case& test_case,
                           std::span<const Complex> coefficients, std::span<const double> kinetic,
                           std::span<const Complex> potential_grid, std::size_t nband,
                           std::span<Complex> result) {
-    abk::hpsi(cd, test_case.part, test_case.map, test_case.layout.ngrid_x, test_case.layout.ngrid_y,
+    adm::hpsi(cd, test_case.part, test_case.map, test_case.layout.ngrid_x, test_case.layout.ngrid_y,
               test_case.layout.ngrid_z, stick_span(test_case.layout), coefficients, nband, kinetic,
               potential_grid, std::span<const Complex>{}, /*kb_rank=*/0, std::span<const double>{},
               test_case.golden.volume, result, test_case.work->slab_work,
@@ -631,7 +631,7 @@ constexpr const char* CASES[] = {"si_gamma", "si_k", "si_cubic_k", "triclinic_k"
 // --- 硬门 1：Hψ == Python `hpsi`（golden P=1/2/4；总势 + 三个分项在同一份数据上）-------------
 // 每个进程只验证自己那一份本地行（黄金数据是逐 rank 的），故 P=1/2/4 下都成立。
 TEST(HpsiTest, MatchesPythonReference) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     int checked = 0;
     for (const char* name : CASES) {
         Case test_case;
@@ -671,7 +671,7 @@ TEST(HpsiTest, MatchesPythonReference) {
 
 // --- 硬门 2：三个分项分别 == Python `hpsi_kinetic`/`hpsi_potential`/`hpsi_kb`，且和 == 总和 ---
 TEST(HpsiTest, TermsMatchPythonReference) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     int checked = 0;
     for (const char* name : CASES) {
         Case test_case;
@@ -729,7 +729,7 @@ TEST(HpsiTest, TermsMatchPythonReference) {
 
 // --- 硬门 3：动能自变量是 **|G+k|²/2**（Hartree），不是 |G+k|²、也不是 |G|² --------------------
 TEST(HpsiTest, KineticUsesHalfSquaredShiftedWavevector) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Case test_case;
     const std::string path = golden_path("si_k", cd.size());
     if (!golden_exists(path)) {
@@ -789,7 +789,7 @@ TEST(HpsiTest, KineticUsesHalfSquaredShiftedWavevector) {
 
 // --- 硬门 4：矩阵自由 == 稠密 H（**只在小 ng 用例的测试侧展开 ng×ng**）---------------------
 TEST(HpsiTest, MatrixFreeEqualsDenseHamiltonian) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Case test_case;
     const std::string path = golden_path("dense_small", cd.size());
     if (!golden_exists(path)) {
@@ -838,7 +838,7 @@ TEST(HpsiTest, MatrixFreeEqualsDenseHamiltonian) {
 // V(r) ≡ c ⇒ V(G_i−G_j) = c·δ_ij（球心 padded，差矢不折叠）⇒ Hψ = (kinetic + c)·ψ。
 // 若势项漏乘/多乘 npt 或乘了两次，结果立刻偏离解析式。
 TEST(HpsiTest, ConstantPotentialShiftsKinetic) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Case test_case;
     if (!load_case("si_k", cd, test_case)) {
         GTEST_SKIP() << "缺少 P=" << cd.size() << " 的 si_k 基准文件";
@@ -870,7 +870,7 @@ TEST(HpsiTest, ConstantPotentialShiftsKinetic) {
 
 // --- 硬门 6：三势求和（vloc + vh + vxc）线性等价；漏任一势都会被判据抓住 --------------------
 TEST(HpsiTest, PotentialTermsSumLinearly) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Case test_case;
     if (!load_case("si_k", cd, test_case)) {
         GTEST_SKIP() << "缺少 P=" << cd.size() << " 的 si_k 基准文件";
@@ -926,7 +926,7 @@ constexpr double SENTINEL_MAGNITUDE = 1e300;
 
 // --- 硬门 7：scratch 复用逐位（脏 scratch 不影响结果）+ 哨兵不越界 + plan 绑定不变 ------------
 TEST(HpsiTest, ScratchReuseIsBitwiseAndSentinelSafe) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Case test_case;
     if (!load_case("triclinic_k", cd, test_case)) {
         GTEST_SKIP() << "缺少 P=" << cd.size() << " 的 triclinic_k 基准文件";
@@ -986,7 +986,7 @@ TEST(HpsiTest, ScratchReuseIsBitwiseAndSentinelSafe) {
 
 // --- 硬门 8：热路径零分配 + 禁 ng×ng（最大单次分配 < 一张 ng×ng 复数矩阵）--------------------
 TEST(HpsiTest, NoHotPathAllocationNorDenseMaterialization) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Case test_case;
     if (!load_case("si_k", cd, test_case)) {
         GTEST_SKIP() << "缺少 P=" << cd.size() << " 的 si_k 基准文件";
@@ -1040,7 +1040,7 @@ TEST(HpsiTest, NoHotPathAllocationNorDenseMaterialization) {
 
 // --- 硬门 9：空输入 / 零本地系数 / 无投影子 的退化路径安全 -----------------------------------
 TEST(HpsiTest, EmptyInputsAreSafe) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Case test_case;
     if (!load_case("si_gamma", cd, test_case)) {
         GTEST_SKIP() << "缺少 P=" << cd.size() << " 的 si_gamma 基准文件";
@@ -1052,7 +1052,7 @@ TEST(HpsiTest, EmptyInputsAreSafe) {
         std::size_t allocations = 0;
         {
             AllocationProbe probe;
-            abk::hpsi(cd, test_case.part, test_case.map, test_case.layout.ngrid_x,
+            adm::hpsi(cd, test_case.part, test_case.map, test_case.layout.ngrid_x,
                       test_case.layout.ngrid_y, test_case.layout.ngrid_z,
                       stick_span(test_case.layout), std::span<const Complex>{},
                       /*nband=*/0, std::span<const double>{}, std::span<const Complex>{},
@@ -1077,7 +1077,7 @@ TEST(HpsiTest, EmptyInputsAreSafe) {
                              std::span<const Complex>(coefficients.data(), coefficients.size()),
                              const_span(test_case.kinetic), const_span(entry.potential_grid), 1,
                              mutable_span(result));
-        abk::hpsi_kinetic(std::span<const Complex>(coefficients.data(), coefficients.size()),
+        adm::hpsi_kinetic(std::span<const Complex>(coefficients.data(), coefficients.size()),
                           const_span(test_case.kinetic), 1, mutable_span(kinetic_result));
         call_potential(cd, test_case,
                        std::span<const Complex>(coefficients.data(), coefficients.size()),
@@ -1115,7 +1115,7 @@ TEST(HpsiTest, EmptyInputsAreSafe) {
 
 // --- 硬门 10：分布 FFT 消费正确（P>1 的本地行 == P=1 串行 golden 的对应行）-------------------
 TEST(HpsiTest, DistributedRunsAgreeWithSerialGolden) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     if (cd.size() == 1) {
         GTEST_SKIP() << "单 rank 下没有可对照的另一份基准文件";
     }
@@ -1124,7 +1124,7 @@ TEST(HpsiTest, DistributedRunsAgreeWithSerialGolden) {
     if (!load_case("si_k", cd, parallel)) {
         GTEST_SKIP() << "缺少 P=" << cd.size() << " 的 si_k 基准文件";
     }
-    ASSERT_TRUE(load_case("si_k", abk::CommunicationDomain{}, serial))
+    ASSERT_TRUE(load_case("si_k", adm::CommunicationDomain{}, serial))
         << "缺少 P=1 的 si_k 基准文件（分布结果要按 g_index_glb 对到串行行）";
     const GoldenRank& entry = *parallel.entry;
     const GoldenRank& serial_entry = *serial.entry;
@@ -1163,14 +1163,14 @@ TEST(HpsiTest, DistributedRunsAgreeWithSerialGolden) {
 
 // --- 结构：golden 的划分与 T005 的构建器一致（其余用例的判据以此为前提）-----------------------
 TEST(HpsiTest, GoldenPartitionMatchesKernelBuilders) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     int checked = 0;
     for (const char* name : CASES) {
         Case test_case;
         if (!load_case(name, cd, test_case)) {
             continue;
         }
-        EXPECT_TRUE(abk::is_fft_partition_valid(test_case.part)) << name;
+        EXPECT_TRUE(adm::is_fft_partition_valid(test_case.part)) << name;
         EXPECT_EQ(test_case.part.stick_owner, test_case.golden.owner)
             << name << " 棒归属与 Python 参考不一致";
         EXPECT_EQ(test_case.part.nplane_per_rank, test_case.golden.nplane)

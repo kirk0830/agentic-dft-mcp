@@ -9,20 +9,20 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from abk.mcp import SCALAR_NAMES, resident_bytes, session_status
-from abk.mcp._data import READY_BITS, measure_bytes
-from abk.mcp._fields import GROUPS
-from abk.session import Session
+from adm.mcp import SCALAR_NAMES, resident_bytes, session_status
+from adm.mcp._data import READY_BITS, measure_bytes
+from adm.mcp._fields import GROUPS
+from adm.session import Session
 
 #: 需要 k 索引的场（``residency_bytes`` 独立复算用；与 registry 的索引槽语义同源）。
 _PER_K = frozenset({"wfc", "wfc_back", "hpsi_apply", "evals", "kinetic", "g_shifted", "kb_p"})
 
 
 def _wire_ready_bits() -> dict[str, int]:
-    """wire 契约的 ready 位（``abk.rpc`` 包 ``__init__`` 拉 msgpack codec ⇒ 惰性 import，
+    """wire 契约的 ready 位（``adm.rpc`` 包 ``__init__`` 拉 msgpack codec ⇒ 惰性 import，
     使本模块在只装 numpy 的 env 里仍可收集；缺 msgpack 时这两个用例 skip 而非整模块报错）。"""
     pytest.importorskip("msgpack")
-    from abk.rpc import ops  # noqa: PLC0415 - 见 docstring：延迟到用时才拉 codec
+    from adm.rpc import ops  # noqa: PLC0415 - 见 docstring：延迟到用时才拉 codec
 
     return {group: getattr(ops, f"READY_{group.upper()}") for group in GROUPS}
 

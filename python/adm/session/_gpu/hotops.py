@@ -1,0 +1,410 @@
+"""``GpuSession`` 的 9 个热点核原语（ADR-0030 增补 A1 契约 1「同形原语面」）。
+
+本模块是 mixin：**不持状态、不加数值**，只把既有 cupy 原语（``davidson_gpu`` /
+``rayleigh_ritz_gpu`` / ``hamiltonian_gpu`` / ``planewave_gpu``）包装成 threads 轨同名的
+ik/句柄式原语，并把结果写回驻留 device 槽。cupy 原语的物理公式一行不改（F-SEAM）；会话内
+唯一的数值组合是两段没有 C++/cupy 对应 entry 的胶水（``rho_from_wfc`` 的 ``Σ f|ψ|²`` 与
+``potential_grid`` 的 ``V(G) = (vh + fft(vxc)) + vloc``），逐行对照冻结实现并在方法 docstring
+注明锚点。``forces`` 没有 cupy 版力核，取驻留快照后调冻结的 numpy Hellmann-Feynman 核。
+
+入口守卫统一走 :meth:`adm.session._gpu.session.GpuSession._open_workspace`（返回
+:class:`adm.session._gpu.workspace.GpuWorkspace`）；需要 cupy 构造/搬运函数的调用点从
+``workspace.cupy`` 取句柄——两个语义不混用。
+"""
+
+from __future__ import annotations
+
+import math
+import warnings
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+from adm.scf.davidson_gpu import davidson as davidson_gpu
+from adm.scf.ewald import _select_alpha
+from adm.scf.forces import calc_forces
+from adm.scf.hamiltonian_gpu import hpsi as hpsi_gpu
+from adm.scf.planewave_gpu import fft_g_to_grid, fft_grid_to_g
+from adm.scf.rayleigh_ritz_gpu import rayleigh_ritz as rayleigh_ritz_gpu
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from numpy.typing import NDArray
+
+    from .layout import GpuLayout
+    from .workspace import GpuWorkspace
+
+#: 逐带密度累加的 band 分块（``rho_from_wfc`` 一次只物化 ``chunk × npt``，控制显存峰值）。
+RHO_BAND_CHUNK = 8
+
+
+class HotOps:
+    """9 个热点核原语 mixin（成功路径与 threads 轨同一物理，差别只在执行体）。"""
+
+    if TYPE_CHECKING:  # 运行期由 GpuSession 提供（mixin 只声明依赖，不复制实现）
+        _layout: GpuLayout | None
+        _workspace: GpuWorkspace | None
+
+        def _open_workspace(self) -> GpuWorkspace: ...
+        def _check_ik(self, ik: int, what: str) -> int: ...
+        def _check_points(self, size: int, what: str) -> None: ...
+        def _operator(self, ik: int): ...
+        def _refresh(self, name: str, index: int | None = None) -> None: ...
+        def _status(self, enum_name: str, member: str) -> object: ...
+        def accept_wfc(self, ik: int) -> None: ...
+        def wfc(self, ik: int) -> NDArray[np.complex128]: ...
+        def g_shifted(self, ik: int) -> NDArray[np.float64]: ...
+        def rho_grid(self) -> NDArray[np.float64]: ...
+        def vxc_grid(self) -> NDArray[np.float64]: ...
+        def positions(self) -> NDArray[np.float64]: ...
+        def charges(self) -> NDArray[np.float64]: ...
+        def beta_radial(self, kappa: int) -> NDArray[np.float64]: ...
+        def projector_coupling(self, kappa: int) -> NDArray[np.float64]: ...
+        def grid_radius(self, kappa: int) -> NDArray[np.float64]: ...
+        def grid_weights(self, kappa: int) -> NDArray[np.float64]: ...
+        def vloc_form_factor(self, kappa: int) -> NDArray[np.complex128]: ...
+        def core_form_factor(self, kappa: int) -> NDArray[np.complex128]: ...
+
+    def eigensolve(
+        self,
+        ik: int,
+        nband: int,
+        energy_tolerance: float,
+        max_iterations: int,
+        expansion_factor: int,
+        max_subspace: int,
+    ) -> tuple[object, NDArray[np.bool_], int]:
+        """一次 block Davidson；返回 (status, converged[nband], niter)。**仅 OK 时内部已 accept**。
+
+        ``psi_init`` = 驻留 ``wfc(ik)``（front），Ritz 矢量写 ``wfc_back(ik)``；与 threads 轨同一
+        ping-pong 语义。内核护栏失败（残差线性相关，``davidson_gpu`` 的 ``ValueError``）映射成
+        ``DavidsonStatus.RANK_DEFICIENT`` 并**显式告警**（不静默把失败当成功）。
+        """
+        workspace = self._open_workspace()
+        cupy = workspace.cupy
+        key = self._check_ik(ik, "eigensolve")
+        band = int(nband)
+        if band != workspace.nband:
+            raise ValueError(f"eigensolve 的 nband 必须等于 allocate_eigensolve 的 {workspace.nband}")
+        factor = int(expansion_factor)
+        if factor != workspace.expansion_factor:
+            raise ValueError(
+                "eigensolve 的 expansion_factor 必须等于 allocate_eigensolve 的 "
+                f"{workspace.expansion_factor}"
+            )
+        if not float(energy_tolerance) > 0.0:
+            raise ValueError("energy_tolerance 必须为正（Hartree）")
+        iterations = int(max_iterations)
+        if iterations < 1:
+            raise ValueError("max_iterations 至少为 1")
+        guard = factor * band
+        if int(max_subspace) <= guard:
+            raise ValueError(
+                f"nbase_x {guard} >= max_subspace {int(max_subspace)}: "
+                "the Davidson subspace would exceed the full plane-wave space"
+            )
+        apply_h = self._operator(key)
+        try:
+            evals, psi_ritz, hpsi_ritz, niter, converged = davidson_gpu(
+                apply_h,
+                workspace.array("wfc", key),
+                band,
+                workspace.array("kinetic", key),
+                energy_tolerance=float(energy_tolerance),
+                max_iterations=iterations,
+                expansion_factor=factor,
+                max_subspace=int(max_subspace),
+            )
+        except ValueError as error:
+            warnings.warn(
+                f"GPU Davidson 秩亏护栏触发（映射为 DavidsonStatus.RANK_DEFICIENT）：{error}",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            return self._status("DavidsonStatus", "RANK_DEFICIENT"), np.zeros(band, dtype=bool), 0
+        workspace.array("wfc_back", key)[...] = psi_ritz
+        workspace.array("hpsi_rotated", key)[...] = hpsi_ritz
+        workspace.array("evals", key)[...] = evals
+        self._refresh("wfc_back", key)
+        self._refresh("hpsi_rotated", key)
+        self._refresh("evals", key)
+        self.accept_wfc(key)
+        return (
+            self._status("DavidsonStatus", "OK"),
+            cupy.asnumpy(converged).astype(bool),
+            int(niter),
+        )
+
+    def hpsi(
+        self,
+        ik: int,
+        psi: NDArray[np.complex128] | None = None,
+        result: NDArray[np.complex128] | None = None,
+    ) -> None:
+        """result ← H·psi（两者 (nband, ng_w(ik)) complex128 C 连续，不得别名）。
+
+        ``psi=None`` ⇒ 驻留 ``wfc(ik)``（front）；``result=None`` ⇒ 驻留 ``hpsi_apply(ik)``
+        （与 threads/MPI 轨同一 None 哨兵语义）。显式 ``result`` 时**只**写调用方数组（threads
+        轨同一行为：``hpsi_apply`` 不动）。
+        """
+        workspace = self._open_workspace()
+        cupy = workspace.cupy
+        key = self._check_ik(ik, "hpsi")
+        coefficients = (
+            workspace.array("wfc", key)
+            if psi is None
+            else cupy.asarray(psi, dtype=cupy.complex128)
+        )
+        applied = self._operator(key)(coefficients)
+        if result is None:
+            workspace.array("hpsi_apply", key)[...] = applied
+            self._refresh("hpsi_apply", key)
+            return
+        np.copyto(np.asarray(result), cupy.asnumpy(applied))
+
+    def rayleigh_ritz(
+        self, ik: int, nband: int
+    ) -> tuple[object, NDArray[np.float64], NDArray[np.float64], NDArray[np.complex128]]:
+        """一次子空间 RR（hpsi 须先填好 ``hpsi_apply(ik)``）；不自动 accept。
+
+        Ritz 矢量写 ``wfc_back(ik)``、旋转后的 ``Hψ`` 写 ``hpsi_rotated(ik)``（threads 轨同一
+        槽位）；``evals_all`` 与 ``evals`` 同为 ``nband``（serial 的 ``nstart == nband``）。
+        """
+        workspace = self._open_workspace()
+        cupy = workspace.cupy
+        key = self._check_ik(ik, "rayleigh_ritz")
+        band = int(nband)
+        if band != workspace.nband:
+            raise ValueError(
+                f"rayleigh_ritz 的 nband 必须等于 allocate_eigensolve 的 {workspace.nband}"
+            )
+        evals, psi_rotated, hpsi_rotated, vcc = rayleigh_ritz_gpu(
+            workspace.array("wfc", key), workspace.array("hpsi_apply", key), band
+        )
+        workspace.array("wfc_back", key)[...] = psi_rotated
+        workspace.array("hpsi_rotated", key)[...] = hpsi_rotated
+        self._refresh("wfc_back", key)
+        self._refresh("hpsi_rotated", key)
+        return (
+            self._status("RayleighRitzStatus", "OK"),
+            cupy.asnumpy(evals),
+            cupy.asnumpy(evals),
+            cupy.asnumpy(vcc),
+        )
+
+    def accept_wfc(self, ik: int) -> None:
+        """把 wfc_back(ik) 提升为 front（换 device 指针）；之后 wfc(ik) 快照须重取。"""
+        workspace = self._open_workspace()
+        key = self._check_ik(ik, "accept_wfc")
+        workspace.swap("wfc", "wfc_back", key)
+        self._refresh("wfc", key)
+        self._refresh("wfc_back", key)
+
+    def rho_from_wfc(
+        self,
+        ik: int,
+        wfc_borrowed: NDArray[np.complex128] | None = None,
+        occupation: NDArray[np.float64] | None = None,
+    ) -> None:
+        """单 k 价密度覆盖写 ``rho_grid()``；``wfc_borrowed=None`` ⇒ 驻留 ``wfc(ik)[:nb_occ]``。
+
+        数值 = ``adm.scf.density.calc_rho_from_wfc`` 的逐行镜像
+        （``ψ(r) = fft_g_to_grid(ψ_G)/√Ω``、``ρ = Σ_i f_i|ψ_i|²``），FFT 走冻结的 cuFFT 原语；
+        逐带按 :data:`RHO_BAND_CHUNK` 分块累加（显存峰值 ``chunk×npt``，8 GB 预算约束）。
+        """
+        workspace = self._open_workspace()
+        cupy = workspace.cupy
+        key = self._check_ik(ik, "rho_from_wfc")
+        if occupation is None:
+            raise TypeError("rho_from_wfc 需要 occupation（None 只放宽 wfc_borrowed 操作数）")
+        weights = cupy.asarray(np.asarray(occupation, dtype=np.float64).reshape(-1))
+        bands = int(weights.size)
+        if bands < 1:
+            raise ValueError("occupation 不能为空")
+        if wfc_borrowed is None:
+            coefficients = workspace.array("wfc", key)[:bands]
+        else:
+            coefficients = cupy.asarray(wfc_borrowed, dtype=cupy.complex128)
+        layout = self._layout
+        ng = layout.ng(key)
+        if coefficients.shape != (bands, ng):
+            raise ValueError(
+                f"wfc_borrowed shape {coefficients.shape} != (nb, ng) = ({bands}, {ng})"
+            )
+        sphere = layout.sphere_index(key)
+        scale = cupy.sqrt(float(layout.volume))
+        total = cupy.zeros(layout.npt, dtype=cupy.float64)
+        for start in range(0, bands, RHO_BAND_CHUNK):
+            stop = min(start + RHO_BAND_CHUNK, bands)
+            block = cupy.zeros((stop - start, layout.npt), dtype=cupy.complex128)
+            block[:, sphere] = coefficients[start:stop]
+            psi_grid = fft_g_to_grid(block, layout.grid_shape) / scale
+            total += cupy.sum(weights[start:stop, None] * cupy.abs(psi_grid) ** 2, axis=0)
+        workspace.array("rho_grid")[...] = total
+        self._refresh("rho_grid")
+
+    def potential_grid(self) -> None:
+        """三势 assembly：``V(G) = (vh_g + fft(vxc_grid)) + vloc_g`` → ``V(r)``（全驻留，无参数）。
+
+        逐行镜像 ``src/scf/potential.cpp::calc_potential_grid`` 的 ①-④（含左结合求和序）与
+        ``run_scf._potential._assemble_potential`` 的同一表达式：``vxc_grid`` 实→复 → 正 FFT →
+        ``(vh + vxc) + vloc`` → 逆 FFT。驻留 ``potential_g``（V(G)，hpsi 的操作数）与
+        ``potential_grid_field``（V(r)，访问器/诊断）都由这两步给出。
+        """
+        workspace = self._open_workspace()
+        workspace.require("potential")
+        layout = self._layout
+        vxc_complex = workspace.array("vxc_complex")
+        vxc_complex[...] = workspace.array("vxc_grid")
+        vxc_g = workspace.array("vxc_g")
+        vxc_g[...] = fft_grid_to_g(vxc_complex, layout.grid_shape)
+        vxc_g[...] = (workspace.array("vh_g") + vxc_g) + workspace.array("vloc_g")
+        workspace.array("potential_g")[...] = vxc_g
+        workspace.array("potential_grid_field")[...] = fft_g_to_grid(vxc_g, layout.grid_shape)
+        self._refresh("potential_grid_field")
+        self._refresh("vxc_complex")
+        self._refresh("vxc_g")
+
+    def grid_to_g(
+        self,
+        field_grid: NDArray[np.complex128] | None = None,
+        field_g: NDArray[np.complex128] | None = None,
+    ) -> None:
+        """density 布局实空间 → 倒空间（缺省 ``rho_complex()`` → ``rho_g()``）。"""
+        workspace = self._open_workspace()
+        cupy = workspace.cupy
+        if field_grid is None:
+            workspace.require("rho")
+            grid = workspace.array("rho_complex")
+        else:
+            grid = cupy.asarray(field_grid, dtype=cupy.complex128).reshape(-1)
+            self._check_points(grid.size, "field_grid")
+        transformed = fft_grid_to_g(grid, self._layout.grid_shape)
+        if field_g is None:
+            workspace.array("rho_g")[...] = transformed
+            self._refresh("rho_g")
+            return
+        np.copyto(np.asarray(field_g), cupy.asnumpy(transformed))
+
+    def g_to_grid(
+        self,
+        field_g: NDArray[np.complex128] | None = None,
+        field_grid: NDArray[np.complex128] | None = None,
+    ) -> None:
+        """density 布局倒空间 → 实空间（缺省 ``rho_g()`` → ``rho_complex()``）。"""
+        workspace = self._open_workspace()
+        cupy = workspace.cupy
+        if field_g is None:
+            spectral = workspace.array("rho_g")
+        else:
+            spectral = cupy.asarray(field_g, dtype=cupy.complex128).reshape(-1)
+            self._check_points(spectral.size, "field_g")
+        transformed = fft_g_to_grid(spectral, self._layout.grid_shape)
+        if field_grid is None:
+            workspace.require("rho")
+            workspace.array("rho_complex")[...] = transformed
+            self._refresh("rho_complex")
+            return
+        np.copyto(np.asarray(field_grid), cupy.asnumpy(transformed))
+
+    def forces(
+        self,
+        species_index: NDArray[np.int32],
+        angular_by_species: Sequence[NDArray[np.int32]],
+        presence: NDArray[np.uint8],
+        occupations_by_k: Sequence[NDArray[np.float64]],
+        kweights: NDArray[np.float64],
+        alpha: float,
+    ) -> tuple[object, NDArray[np.float64]]:
+        """总 Hellmann-Feynman 力；返回 (status, force_result[natom, 3] Hartree/Bohr)。
+
+        GPU 轨道没有 cupy 版的力核，故取驻留快照后调**冻结的** numpy 核
+        :func:`adm.scf.forces.calc_forces`（物理仍只有那一份实现）。``alpha`` 由该核按
+        ``_select_alpha(ΣZ, √(2·4·cutoff_rho))`` 自动选取（与 ``_reference._calc_forces`` 同一
+        规则），故调用方给的 ``alpha`` 必须与之一致：不一致即 ``ValueError``（**不静默忽略**一个
+        会改变 Ewald 分裂的参数）。
+        """
+        workspace = self._open_workspace()
+        workspace.require("forces")
+        layout = self._layout
+        cutoff_rho = 4.0 * float(workspace.cutoff_rho_hartree)
+        charges = np.asarray(self.charges(), dtype=np.float64)
+        expected = float(_select_alpha(float(np.sum(charges)), math.sqrt(2.0 * cutoff_rho)))
+        if not math.isclose(float(alpha), expected, rel_tol=1e-12, abs_tol=0.0):
+            raise ValueError(
+                f"alpha={alpha!r} 与 GPU 轨的 Ewald 分裂规则 {expected!r} 不符"
+                "（calc_forces 按 _select_alpha(ΣZ, √(2·4·cutoff_rho)) 自动选取）"
+            )
+        index = np.asarray(species_index, dtype=np.int32).reshape(-1)
+        momenta = [np.asarray(item, dtype=np.int32).reshape(-1) for item in angular_by_species]
+        if len(momenta) != workspace.nspecies:
+            raise ValueError(
+                f"angular_by_species 的物种数 {len(momenta)} 须等于 allocate_forces 的 "
+                f"{workspace.nspecies}"
+            )
+        betas = []
+        dij = []
+        mesh_r = []
+        mesh_rab = []
+        vloc = []
+        core = []
+        for kappa in range(workspace.nspecies):
+            size = workspace.radial_sizes[kappa]
+            flat = np.asarray(self.beta_radial(kappa), dtype=np.float64)
+            angular = momenta[kappa]
+            if flat.size != int(angular.size) * size:
+                raise ValueError(
+                    f"物种 {kappa} 的 beta_radial 长度 {flat.size} != nproj·nmesh "
+                    f"{int(angular.size) * size}"
+                )
+            betas.append(
+                [
+                    {
+                        "radial": flat[slot * size: (slot + 1) * size],
+                        "angular_momentum": int(angular[slot]),
+                    }
+                    for slot in range(int(angular.size))
+                ]
+            )
+            dij.append(
+                np.asarray(self.projector_coupling(kappa), dtype=np.float64).reshape(
+                    int(angular.size), int(angular.size)
+                )
+            )
+            mesh_r.append(np.asarray(self.grid_radius(kappa), dtype=np.float64))
+            mesh_rab.append(np.asarray(self.grid_weights(kappa), dtype=np.float64))
+            vloc.append(np.asarray(self.vloc_form_factor(kappa), dtype=np.complex128))
+            core.append(
+                None
+                if int(workspace.presence[kappa]) == 0
+                else np.asarray(self.core_form_factor(kappa), dtype=np.complex128)
+            )
+        bands = [
+            np.array(self.wfc(ik)[: int(np.asarray(occupation).size)])
+            for ik, occupation in enumerate(occupations_by_k)
+        ]
+        shifted = [self.g_shifted(ik) for ik in range(int(layout.nk))]
+        result = calc_forces(
+            layout.lattice,
+            self.positions(),
+            float(layout.volume),
+            layout.g_cart,
+            layout.grid_shape,
+            np.asarray(self.rho_grid(), dtype=np.float64),
+            np.asarray(self.vxc_grid(), dtype=np.float64),
+            vloc,
+            core,
+            betas,
+            dij,
+            mesh_r,
+            mesh_rab,
+            bands,
+            [np.asarray(item, dtype=np.float64) for item in occupations_by_k],
+            shifted,
+            np.asarray(kweights, dtype=np.float64),
+            charges,
+            cutoff_rho,
+            species_index=index,
+        )
+        return self._status("ForcesStatus", "OK"), np.asarray(result, dtype=np.float64)

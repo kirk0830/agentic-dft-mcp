@@ -1,6 +1,6 @@
 """生成势组装核的 **Python 对照基准**（任务卡 wave-3/16a-6e）。
 
-被测实现：``include/abk/scf/potential.h::calc_potential_grid``
+被测实现：``include/adm/scf/potential.h::calc_potential_grid``
 （三势独立输入 ``vh_g``（G 空间）/ ``vxc_grid``（实空间 double）/ ``vloc_g``（G 空间）
 → 两次 FFT + G 空间求和 → ``V(r)``）。
 
@@ -9,8 +9,8 @@
     V(G) = _assemble_potential(vh_g, vxc_grid, vloc_g, grid_shape)   # = vh + fft(vxc) + vloc
     V(r) = fft_g_to_grid(V(G), grid_shape)                          # = npt·ifftn(V(G))
 
-即 ``python/abk/scf/run_scf/_potential.py::_assemble_potential`` 与
-``python/abk/scf/planewave.py::fft_g_to_grid`` 逐字调用，**独立于 C++ 核**。三势本身只用来造
+即 ``python/adm/scf/run_scf/_potential.py::_assemble_potential`` 与
+``python/adm/scf/planewave.py::fft_g_to_grid`` 逐字调用，**独立于 C++ 核**。三势本身只用来造
 输入：``vh_g`` 由 ``calc_vhartree(fft(ρ))``、``vxc_grid`` 由 ``calc_exc_vxc_lda_pz(ρ)``、
 ``vloc_g`` 由真实 UPF 的 ``calc_vloc`` —— 都已在各自卡验收，落盘后 C++ 侧**用同值回调**，
 从而隔离「组装」本身的正确性。
@@ -33,7 +33,7 @@ slab/stick 索引，把全局数组切成本地输入/输出落盘 —— 分布
 from __future__ import annotations
 
 # golden 必须逐字节可复现：多线程 BLAS 的求和序不确定，故在 import numpy 之前钉成单线程
-# （numpy 在 import 时读取这些变量；须先于所有 abk/numpy 间接导入）。
+# （numpy 在 import 时读取这些变量；须先于所有 adm/numpy 间接导入）。
 import os
 
 for _var in (
@@ -53,17 +53,17 @@ import numpy as np
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.io import read_upf  # noqa: E402
-from abk.scf import BOHR_PER_ANGSTROM  # noqa: E402  (须在 sys.path 修正后导入)
-from abk.scf import planewave as pw  # noqa: E402
-from abk.scf import planewave_mpi as pwm  # noqa: E402
-from abk.scf.potential import (  # noqa: E402
+from adm.io import read_upf  # noqa: E402
+from adm.scf import BOHR_PER_ANGSTROM  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import planewave as pw  # noqa: E402
+from adm.scf import planewave_mpi as pwm  # noqa: E402
+from adm.scf.potential import (  # noqa: E402
     calc_exc_vxc_lda_pz,
     calc_structure_factor,
     calc_vhartree,
     calc_vloc,
 )
-from abk.scf.run_scf._potential import _assemble_potential  # noqa: E402
+from adm.scf.run_scf._potential import _assemble_potential  # noqa: E402
 
 OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "potential_grid"
 SI_UPF_PATH = REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"

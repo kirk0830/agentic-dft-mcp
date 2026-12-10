@@ -133,9 +133,9 @@ def _git_sha() -> str:
 
 def _linked_lines(pattern: str) -> list[str]:
     try:
-        import abk
+        import adm
 
-        core = Path(abk.__file__).parent
+        core = Path(adm.__file__).parent
         library = next(core.glob("_core*.so"))
         output = subprocess.check_output(["ldd", str(library)], text=True)
         return [line.strip() for line in output.splitlines() if pattern in line]

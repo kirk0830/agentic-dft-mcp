@@ -1,9 +1,9 @@
 """生成 Ewald 离子-离子**力**的 Python 基准（wave-3/16a-2）。
 
-被测实现：``include/abk/scf/ewald.h`` 的 ``calc_force_ewald``。
-基准值取 :func:`abk.scf.forces.calc_force_ewald`（wave-2/15 已验收），并做两重交叉校验：
+被测实现：``include/adm/scf/ewald.h`` 的 ``calc_force_ewald``。
+基准值取 :func:`adm.scf.forces.calc_force_ewald`（wave-2/15 已验收），并做两重交叉校验：
 
-1. **中心差分**：``−[E(R+h)−E(R−h)]/(2h)`` 用 ``abk.scf.ewald.calc_ewald_energy`` 独立复算
+1. **中心差分**：``−[E(R+h)−E(R−h)]/(2h)`` 用 ``adm.scf.ewald.calc_ewald_energy`` 独立复算
    （同一 α / 同一截断），钉死力与能量的一致性（相位/符号/总因子）；
 2. **平移不变**：``Σ_a F_a = 0`` 到收敛精度（``|·| < 1e-10``）。
 
@@ -26,8 +26,8 @@ import numpy as np
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf.ewald import _select_alpha, calc_ewald_energy  # noqa: E402
-from abk.scf.forces import calc_force_ewald  # noqa: E402
+from adm.scf.ewald import _select_alpha, calc_ewald_energy  # noqa: E402
+from adm.scf.forces import calc_force_ewald  # noqa: E402
 
 OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "ewald_force"
 
@@ -82,7 +82,7 @@ CASES = (
         "charges": (4.0,),
         "positions": origin_positions,
         "cutoff": 8.0,
-        "alpha": None,  # 生产路径：abk.scf.ewald._select_alpha
+        "alpha": None,  # 生产路径：adm.scf.ewald._select_alpha
     },
     {
         "name": "triclinic_general",

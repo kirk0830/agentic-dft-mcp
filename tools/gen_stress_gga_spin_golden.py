@@ -1,6 +1,6 @@
 """生成**自旋极化（nspin = 2 共线）GGA XC 应力**的 Python 解析 + 独立前向 FD 双基准。
 
-被测实现：``include/abk/scf/stress.h`` 的 ``calc_stress_xc_spin``（per-channel 对角，BL-stress
+被测实现：``include/adm/scf/stress.h`` 的 ``calc_stress_xc_spin``（per-channel 对角，BL-stress
 -gga-02）与 ``calc_stress_flux_spin``（GGA 交叉通道通量）。完整自旋 XC 应力 = 对角 + 通量。
 
 物理（本仓库约定 σ = +(1/Ω)∂E/∂ε，拉伸正、Hartree、e2 = 1）：
@@ -38,8 +38,8 @@ import numpy as np
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf import calc_exc_vxc_gga_libxc, calc_exc_vxc_gga_spin_libxc, libxc  # noqa: E402
-from abk.scf.planewave import calc_grid_gradient  # noqa: E402
+from adm.scf import calc_exc_vxc_gga_libxc, calc_exc_vxc_gga_spin_libxc, libxc  # noqa: E402
+from adm.scf.planewave import calc_grid_gradient  # noqa: E402
 
 DATA_DIR = REPO_ROOT / "tests" / "data" / "stress_gga_spin"
 

@@ -14,8 +14,8 @@
 #include <string>
 #include <vector>
 
-#include "abk/parallel/communication_domain.h"
-#include "abk/scf/stress.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/scf/stress.h"
 
 // 解析应力第六子卡（收官）：七项总装 `calc_stress_total`。
 // 硬门：
@@ -432,7 +432,7 @@ bool load_golden(const std::string& path, TotalGolden& golden) {
 }
 
 std::string golden_path(const std::string& name) {
-    return std::string(ABK_TEST_DATA_DIR) + "/stress_total/" + name + ".txt";
+    return std::string(ADM_TEST_DATA_DIR) + "/stress_total/" + name + ".txt";
 }
 
 struct BlockSlice {
@@ -586,19 +586,19 @@ struct Assembled {
     std::array<double, 6> total{};
 };
 
-std::array<double, 6> call_kinetic(const abk::CommunicationDomain& cd,
+std::array<double, 6> call_kinetic(const adm::CommunicationDomain& cd,
                                    std::span<const double> occupation, const LocalWaves& local,
                                    double volume, std::vector<double>& scratch) {
     std::array<double, 7> output{};
     output[6] = 42.5; // 尾哨兵：内核只写 [0,6)
-    EXPECT_EQ(abk::calc_stress_kinetic(cd, occupation, local.wfc_bands, local.g_shifted, volume,
+    EXPECT_EQ(adm::calc_stress_kinetic(cd, occupation, local.wfc_bands, local.g_shifted, volume,
                                        scratch, std::span<double>(output.data(), 6)),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
     EXPECT_DOUBLE_EQ(output[6], 42.5);
     return to_array(std::span<const double>(output.data(), 6));
 }
 
-std::array<double, 6> call_nonlocal(const abk::CommunicationDomain& cd, const TotalGolden& golden,
+std::array<double, 6> call_nonlocal(const adm::CommunicationDomain& cd, const TotalGolden& golden,
                                     const KState& state, const LocalWaves& local) {
     const std::size_t ng = std::max(local.ng, std::size_t{1});
     const std::size_t nmesh = std::max(golden.nmesh, std::size_t{1});
@@ -616,43 +616,43 @@ std::array<double, 6> call_nonlocal(const abk::CommunicationDomain& cd, const To
     std::vector<Complex> kb_derivative_local(nband * rank, Complex(0.0, 0.0));
     std::array<double, 7> output{};
     output[6] = 42.5;
-    EXPECT_EQ(abk::calc_stress_nonlocal(
+    EXPECT_EQ(adm::calc_stress_nonlocal(
                   cd, state.occupation, local.wfc_bands, state.kb_overlap, golden.beta_radial,
                   golden.angular_momenta, golden.channel_coupling, golden.atom_positions,
                   local.g_shifted, golden.grid_radius, golden.grid_weights, golden.volume, g_norm,
                   unit_vectors, integrand, radial_fourier, radial_derivative, harmonic, atom_phase,
                   projector_derivative, kb_derivative_local, std::span<double>(output.data(), 6)),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
     EXPECT_DOUBLE_EQ(output[6], 42.5);
     return to_array(std::span<const double>(output.data(), 6));
 }
 
-std::array<double, 6> call_hartree(const abk::CommunicationDomain& cd, const TotalGolden& golden,
+std::array<double, 6> call_hartree(const adm::CommunicationDomain& cd, const TotalGolden& golden,
                                    const LocalSphere& local, std::vector<double>& scratch) {
     std::array<double, 7> output{};
     output[6] = 42.5;
-    EXPECT_EQ(abk::calc_stress_hartree(cd, local.rho_g, local.g_cart, golden.hartree_energy,
+    EXPECT_EQ(adm::calc_stress_hartree(cd, local.rho_g, local.g_cart, golden.hartree_energy,
                                        golden.volume, scratch, std::span<double>(output.data(), 6)),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
     EXPECT_DOUBLE_EQ(output[6], 42.5);
     return to_array(std::span<const double>(output.data(), 6));
 }
 
-std::array<double, 6> call_exchange_correlation(const abk::CommunicationDomain& cd,
+std::array<double, 6> call_exchange_correlation(const adm::CommunicationDomain& cd,
                                                 const TotalGolden& golden,
                                                 const BlockSlice& slab_slice) {
     const std::span<const double> rho(golden.rho_slab.data() + slab_slice.start, slab_slice.size());
     const std::span<const double> vxc(golden.vxc_slab.data() + slab_slice.start, slab_slice.size());
     std::array<double, 7> output{};
     output[6] = 42.5;
-    EXPECT_EQ(abk::calc_stress_xc(cd, golden.exchange_correlation_energy, vxc, rho, golden.volume,
+    EXPECT_EQ(adm::calc_stress_xc(cd, golden.exchange_correlation_energy, vxc, rho, golden.volume,
                                   golden.npt, std::span<double>(output.data(), 6)),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
     EXPECT_DOUBLE_EQ(output[6], 42.5);
     return to_array(std::span<const double>(output.data(), 6));
 }
 
-std::array<double, 6> call_local(const abk::CommunicationDomain& cd, const TotalGolden& golden,
+std::array<double, 6> call_local(const adm::CommunicationDomain& cd, const TotalGolden& golden,
                                  const LocalSphere& local) {
     const std::size_t ng = std::max(local.ng, std::size_t{1});
     const std::size_t nmesh = std::max(golden.nmesh, std::size_t{1});
@@ -662,17 +662,17 @@ std::array<double, 6> call_local(const abk::CommunicationDomain& cd, const Total
     std::vector<double> weights(ng, 0.0);
     std::array<double, 7> output{};
     output[6] = 42.5;
-    EXPECT_EQ(abk::calc_stress_local(cd, local.rho_g, local.structure_factor, local.g_cart,
+    EXPECT_EQ(adm::calc_stress_local(cd, local.rho_g, local.structure_factor, local.g_cart,
                                      local.g_squared, golden.grid_radius, golden.grid_weights,
                                      golden.local_radial, golden.local_energy, golden.volume,
                                      golden.valence_charge, derivative_integrand, radial_derivative,
                                      derivative, weights, std::span<double>(output.data(), 6)),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
     EXPECT_DOUBLE_EQ(output[6], 42.5);
     return to_array(std::span<const double>(output.data(), 6));
 }
 
-std::array<double, 6> call_nlcc(const abk::CommunicationDomain& cd, const TotalGolden& golden,
+std::array<double, 6> call_nlcc(const adm::CommunicationDomain& cd, const TotalGolden& golden,
                                 const LocalSphere& local) {
     const std::size_t ng = std::max(local.ng, std::size_t{1});
     const std::size_t nmesh = std::max(golden.nmesh, std::size_t{1});
@@ -682,34 +682,34 @@ std::array<double, 6> call_nlcc(const abk::CommunicationDomain& cd, const TotalG
     std::vector<double> weights(ng, 0.0);
     std::array<double, 7> output{};
     output[6] = 42.5;
-    EXPECT_EQ(abk::calc_stress_nlcc(cd, local.vxc_g, local.structure_factor, local.g_cart,
+    EXPECT_EQ(adm::calc_stress_nlcc(cd, local.vxc_g, local.structure_factor, local.g_cart,
                                     local.g_squared, golden.grid_radius, golden.grid_weights,
                                     golden.core_radial, golden.nlcc_energy, golden.volume,
                                     derivative_integrand, radial_derivative, core_derivative,
                                     weights, std::span<double>(output.data(), 6)),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
     EXPECT_DOUBLE_EQ(output[6], 42.5);
     return to_array(std::span<const double>(output.data(), 6));
 }
 
-std::array<double, 6> call_ewald(const abk::CommunicationDomain& cd, const TotalGolden& golden,
+std::array<double, 6> call_ewald(const adm::CommunicationDomain& cd, const TotalGolden& golden,
                                  const LocalEwald& local) {
     const std::size_t needed = std::max({local.ng, local.npairs, std::size_t{1}});
     std::vector<double> scratch(needed, 0.0);
     std::array<double, 7> output{};
     output[6] = 42.5;
-    EXPECT_EQ(abk::calc_stress_ewald(cd, local.charge_structure_factor, local.g_cart,
+    EXPECT_EQ(adm::calc_stress_ewald(cd, local.charge_structure_factor, local.g_cart,
                                      local.g_squared, golden.alpha, golden.ewald_reciprocal_energy,
                                      golden.total_charge, golden.volume, local.pair_vectors,
                                      local.pair_distances, local.pair_charge_products, scratch,
                                      std::span<double>(output.data(), 6)),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
     EXPECT_DOUBLE_EQ(output[6], 42.5);
     return to_array(std::span<const double>(output.data(), 6));
 }
 
 //: 完整总装：七个分项内核逐 k / 全局调用一次，再 `calc_stress_total` 按 k 权重求和。
-Assembled assemble(const abk::CommunicationDomain& cd, const TotalGolden& golden) {
+Assembled assemble(const adm::CommunicationDomain& cd, const TotalGolden& golden) {
     Assembled assembled;
     assembled.kinetic.resize(golden.nk);
     assembled.nonlocal.resize(golden.nk);
@@ -743,11 +743,11 @@ Assembled assemble(const abk::CommunicationDomain& cd, const TotalGolden& golden
                                              block_slice(pairs, cd.rank(), cd.size())));
     std::array<double, 7> output{};
     output[6] = 42.5;
-    EXPECT_EQ(abk::calc_stress_total(golden.volume, golden.k_weights, kinetic_by_k, nonlocal_by_k,
+    EXPECT_EQ(adm::calc_stress_total(golden.volume, golden.k_weights, kinetic_by_k, nonlocal_by_k,
                                      assembled.hartree, assembled.exchange_correlation,
                                      assembled.local, assembled.nlcc, assembled.ewald,
                                      std::span<double>(output.data(), 6)),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
     EXPECT_DOUBLE_EQ(output[6], 42.5);
     assembled.total = to_array(std::span<const double>(output.data(), 6));
     return assembled;
@@ -759,7 +759,7 @@ Assembled assemble(const abk::CommunicationDomain& cd, const TotalGolden& golden
 class StressTotalGoldenTest : public ::testing::TestWithParam<const char*> {};
 
 TEST_P(StressTotalGoldenTest, MatchesAnalyticAndIndependentTotalFiniteDifference) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     TotalGolden golden;
     const std::string name = GetParam();
     ASSERT_TRUE(load_golden(golden_path(name), golden)) << "基准文件缺失或格式错：" << name;
@@ -802,7 +802,7 @@ INSTANTIATE_TEST_SUITE_P(StressTotalCases, StressTotalGoldenTest,
 class StressTotalPinningTest : public ::testing::Test {
 protected:
     void SetUp() override {
-        const abk::CommunicationDomain cd;
+        const adm::CommunicationDomain cd;
         ASSERT_TRUE(load_golden(golden_path("triclinic_general"), golden));
         (void)cd;
     }
@@ -818,7 +818,7 @@ protected:
 };
 
 TEST_F(StressTotalPinningTest, MissingEwaldTermIsRejectedByTotalFiniteDifference) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const Assembled assembled = assemble(cd, golden);
     std::array<double, 6> wrong{};
     for (std::size_t component = 0; component < 6; ++component) {
@@ -831,7 +831,7 @@ TEST_F(StressTotalPinningTest, MissingEwaldTermIsRejectedByTotalFiniteDifference
 }
 
 TEST_F(StressTotalPinningTest, UnitKWeightIsRejectedByTotalFiniteDifference) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const Assembled assembled = assemble(cd, golden);
     std::array<double, 6> wrong = assembled.hartree;
     for (std::size_t component = 0; component < 6; ++component) {
@@ -852,7 +852,7 @@ TEST_F(StressTotalPinningTest, UnitKWeightIsRejectedByTotalFiniteDifference) {
 }
 
 TEST_F(StressTotalPinningTest, DuplicateHartreeIsRejectedByTotalFiniteDifference) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const Assembled assembled = assemble(cd, golden);
     std::array<double, 6> wrong{};
     for (std::size_t component = 0; component < 6; ++component) {
@@ -865,7 +865,7 @@ TEST_F(StressTotalPinningTest, DuplicateHartreeIsRejectedByTotalFiniteDifference
 }
 
 TEST_F(StressTotalPinningTest, ConventionMismatchIsRejectedByTotalFiniteDifference) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const Assembled assembled = assemble(cd, golden);
     // 正确的七项之和必须落在总 FD 容差内（约定一致）。
     expect_fd_close(assembled);
@@ -896,7 +896,7 @@ TEST_F(StressTotalPinningTest, ConventionMismatchIsRejectedByTotalFiniteDifferen
 }
 
 TEST_F(StressTotalPinningTest, FlippedEwaldSignIsRejectedByTotalFiniteDifference) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const Assembled assembled = assemble(cd, golden);
     std::array<double, 6> wrong{};
     for (std::size_t component = 0; component < 6; ++component) {
@@ -914,7 +914,7 @@ TEST_F(StressTotalPinningTest, FlippedEwaldSignIsRejectedByTotalFiniteDifference
 class StressTotalAnchorTest : public ::testing::TestWithParam<const char*> {};
 
 TEST_P(StressTotalAnchorTest, CubicLikeSymmetryHasEqualDiagonalAndZeroOffDiagonal) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     TotalGolden golden;
     const std::string name = GetParam();
     ASSERT_TRUE(load_golden(golden_path(name), golden)) << name;
@@ -954,10 +954,10 @@ TEST(StressTotalDegenerateTest, TotalEqualsTheOnlyNonzeroTerm) {
             std::span<const double> ewald) {
             std::array<double, 7> output{};
             output[6] = 42.5;
-            EXPECT_EQ(abk::calc_stress_total(1.0, weights, kinetic_input, nonlocal_input, hartree,
+            EXPECT_EQ(adm::calc_stress_total(1.0, weights, kinetic_input, nonlocal_input, hartree,
                                              exchange_correlation, local, nlcc, ewald,
                                              std::span<double>(output.data(), 6)),
-                      abk::StressStatus::OK);
+                      adm::StressStatus::OK);
             EXPECT_DOUBLE_EQ(output[6], 42.5);
             return to_array(std::span<const double>(output.data(), 6));
         };
@@ -973,10 +973,10 @@ TEST(StressTotalDegenerateTest, TotalEqualsTheOnlyNonzeroTerm) {
     const std::vector<double> no_weights;
     EXPECT_TRUE(total_of(zero12, zero12, zero, zero, zero, zero, zero) == zero);
     std::array<double, 7> output{};
-    EXPECT_EQ(abk::calc_stress_total(1.0, no_weights, std::span<const double>{},
+    EXPECT_EQ(adm::calc_stress_total(1.0, no_weights, std::span<const double>{},
                                      std::span<const double>{}, zero, zero, zero, zero, zero,
                                      std::span<double>(output.data(), 6)),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
     EXPECT_TRUE(to_array(std::span<const double>(output.data(), 6)) == zero);
 }
 
@@ -984,7 +984,7 @@ TEST(StressTotalDegenerateTest, TotalEqualsTheOnlyNonzeroTerm) {
 // 硬门 4：同口径归约（k 权重在逐 k 全局值上乘一次；P = 1/2/4 同一 golden）
 // =====================================================================================
 TEST(StressTotalReductionTest, WeightedKSumUsesGlobalPerKValues) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     TotalGolden golden;
     ASSERT_TRUE(load_golden(golden_path("triclinic_general"), golden));
     const Assembled assembled = assemble(cd, golden);
@@ -1026,33 +1026,33 @@ TEST(StressTotalGuardTest, ShapeAndValueGuardsLeaveOutputUntouched) {
     const auto invoke = [&](double volume, std::span<const double> weight_span,
                             std::span<const double> kinetic_span,
                             std::span<const double> nonlocal_span, std::span<const double> one) {
-        return abk::calc_stress_total(volume, weight_span, kinetic_span, nonlocal_span, one, one,
+        return adm::calc_stress_total(volume, weight_span, kinetic_span, nonlocal_span, one, one,
                                       one, one, one, std::span<double>(output.data(), 6));
     };
     const std::array<double, 5> five{};
     // 形状错：stress_6 不是 6。
-    EXPECT_EQ(abk::calc_stress_total(1.0, weights, kinetic, nonlocal, six, six, six, six, six,
+    EXPECT_EQ(adm::calc_stress_total(1.0, weights, kinetic, nonlocal, six, six, six, six, six,
                                      std::span<double>(output.data(), 5)),
-              abk::StressStatus::BAD_SHAPE);
+              adm::StressStatus::BAD_SHAPE);
     // 形状错：全局项不是 6。
-    EXPECT_EQ(invoke(1.0, weights, kinetic, nonlocal, five), abk::StressStatus::BAD_SHAPE);
+    EXPECT_EQ(invoke(1.0, weights, kinetic, nonlocal, five), adm::StressStatus::BAD_SHAPE);
     // 形状错：逐 k 数组长度 != 6·nk。
     EXPECT_EQ(invoke(1.0, weights, std::span<const double>(kinetic.data(), 6), nonlocal, six),
-              abk::StressStatus::BAD_SHAPE);
+              adm::StressStatus::BAD_SHAPE);
     // 数值错：Ω 非正 / 非有限。
-    EXPECT_EQ(invoke(0.0, weights, kinetic, nonlocal, six), abk::StressStatus::BAD_VALUE);
-    EXPECT_EQ(invoke(-8.0, weights, kinetic, nonlocal, six), abk::StressStatus::BAD_VALUE);
+    EXPECT_EQ(invoke(0.0, weights, kinetic, nonlocal, six), adm::StressStatus::BAD_VALUE);
+    EXPECT_EQ(invoke(-8.0, weights, kinetic, nonlocal, six), adm::StressStatus::BAD_VALUE);
     EXPECT_EQ(invoke(std::numeric_limits<double>::quiet_NaN(), weights, kinetic, nonlocal, six),
-              abk::StressStatus::BAD_VALUE);
+              adm::StressStatus::BAD_VALUE);
     // 数值错：k 权重负 / 非有限。
     const std::vector<double> negative_weights{0.5, -0.5};
-    EXPECT_EQ(invoke(1.0, negative_weights, kinetic, nonlocal, six), abk::StressStatus::BAD_VALUE);
+    EXPECT_EQ(invoke(1.0, negative_weights, kinetic, nonlocal, six), adm::StressStatus::BAD_VALUE);
     const std::vector<double> nan_weights{0.5, std::numeric_limits<double>::quiet_NaN()};
-    EXPECT_EQ(invoke(1.0, nan_weights, kinetic, nonlocal, six), abk::StressStatus::BAD_VALUE);
+    EXPECT_EQ(invoke(1.0, nan_weights, kinetic, nonlocal, six), adm::StressStatus::BAD_VALUE);
     // 数值错：贡献非有限。
     std::vector<double> dirty_kinetic = kinetic;
     dirty_kinetic[3] = std::numeric_limits<double>::infinity();
-    EXPECT_EQ(invoke(1.0, weights, dirty_kinetic, nonlocal, six), abk::StressStatus::BAD_VALUE);
+    EXPECT_EQ(invoke(1.0, weights, dirty_kinetic, nonlocal, six), adm::StressStatus::BAD_VALUE);
     // 以上错误都不得写输出（不用零桩假装成功）。
     EXPECT_DOUBLE_EQ(output[6], 42.5);
     for (std::size_t component = 0; component < 6; ++component) {
@@ -1072,9 +1072,9 @@ TEST(StressTotalMemoryTest, ZeroAllocationAndOverwriteOnly) {
     output[7] = -7.5;
     {
         const AllocationProbe probe;
-        EXPECT_EQ(abk::calc_stress_total(8.0, weights, kinetic, nonlocal, six, six, six, six, six,
+        EXPECT_EQ(adm::calc_stress_total(8.0, weights, kinetic, nonlocal, six, six, six, six, six,
                                          std::span<double>(output.data(), 6)),
-                  abk::StressStatus::OK);
+                  adm::StressStatus::OK);
         EXPECT_EQ(probe.count(), 0U) << "calc_stress_total 热路径发生了堆分配";
     }
     EXPECT_DOUBLE_EQ(output[6], 42.5) << "只写 [0,6)";

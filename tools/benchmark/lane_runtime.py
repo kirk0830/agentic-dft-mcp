@@ -62,13 +62,13 @@ def measure_fft_kernel(
     含 socket 往返与 gather/scatter 数据面；且 ``rho_complex[:] = 1.0`` 只写本地快照，server 驻留
     缓冲仍是它自己的内容（本例全零）——两轨的毫秒数**不互比**，各自只说明"该 backend 下每调用多贵"。
     """
-    from abk.scf.kpoints import enumerate_kpoints
-    from abk.scf.planewave import (
+    from adm.scf.kpoints import enumerate_kpoints
+    from adm.scf.planewave import (
         enumerate_planewaves,
         fft_g_to_grid,
         fft_grid_to_g,
     )
-    from abk.session import Session
+    from adm.session import Session
 
     pws = enumerate_planewaves(config["cell"], config["cutoff_hartree"])
     kpoints = enumerate_kpoints(config["kmesh"], pws["reciprocal"])

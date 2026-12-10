@@ -1,12 +1,12 @@
-#include "abk/pw/hpsi.h"
+#include "adm/pw/hpsi.h"
 
 #include <algorithm>
 #include <cassert>
 
-#include "abk/fft/fft_kernel.h"
-#include "abk/parallel/comm_ops.h"
+#include "adm/fft/fft_kernel.h"
+#include "adm/parallel/comm_ops.h"
 
-namespace abk {
+namespace adm {
 namespace {
 
 // 系数/输出的共同布局不变量：nband 行 × ng 列（T003 行主序，行内 = 本地球内系数序）。
@@ -170,4 +170,4 @@ void hpsi(const CommunicationDomain& cd, const FftGridRankPartition& part,
             kb_overlap, kb_projected);
 }
 
-} // namespace abk
+} // namespace adm

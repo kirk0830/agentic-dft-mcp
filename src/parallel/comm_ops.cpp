@@ -1,9 +1,9 @@
-#include "abk/parallel/comm_ops.h"
+#include "adm/parallel/comm_ops.h"
 
-namespace abk {
+namespace adm {
 
 void barrier(const CommunicationDomain& cd) noexcept {
-#ifdef ABK_HAS_MPI
+#ifdef ADM_HAS_MPI
     if (cd.size() == 1) {
         return;
     }
@@ -13,4 +13,4 @@ void barrier(const CommunicationDomain& cd) noexcept {
 #endif
 }
 
-} // namespace abk
+} // namespace adm

@@ -1,7 +1,7 @@
-"""解析应力生产参考自测（``abk.scf.stress_analytic`` 七项 + 总装 + Session 取数 + FD 闭环）。
+"""解析应力生产参考自测（``adm.scf.stress_analytic`` 七项 + 总装 + Session 取数 + FD 闭环）。
 
-**被测**：``python/abk/scf/stress_analytic.py``（七项 numpy 组装 + k 循环 + Session 视图适配）
-与 ``python/abk/validation/_stress_finite_difference.py``（应力 FD harness）。
+**被测**：``python/adm/scf/stress_analytic.py``（七项 numpy 组装 + k 循环 + Session 视图适配）
+与 ``python/adm/validation/_stress_finite_difference.py``（应力 FD harness）。
 
 **期望值来源（独立于被测实现，不是自证）**
 
@@ -13,7 +13,7 @@
    用本实现的**逐项分解**重建同一批错应力，断言 (a) 与文件记录的错值到 ``1e-12`` 一致（分解口径
    相同），(b) 与 ``fd_*`` 的差远大于容差。这是 C++ 验收里同一批 TrapPinning 的 Python 侧版本。
 3. **全 SCF 闭环**：参考 SCF（Session 原语面）→ 解析应力 vs 重枚举 G 球的 FD 应力
-   （``abk.scf.stress.calc_stress``）。容差 **1e-3 Hartree/Bohr³**，来源是硬截断 G 球重枚举的壳层
+   （``adm.scf.stress.calc_stress``）。容差 **1e-3 Hartree/Bohr³**，来源是硬截断 G 球重枚举的壳层
    跳变（BL report :28-31）：与解析式同源、固定 G 集合的 numpy FD 只差 ``2.6e-16``（见上条），
    故 1e-3 里没有公式误差的空间，只有截断工程偏差。位形取金刚石理想位：两原子都坐落在反演
    中心 ⇒ 解析力恒等于零（点群对称），固定分数坐标的应力因此就是全导数，闭环可用 F ≈ 0 的
@@ -37,9 +37,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT / "python") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf import BOHR_PER_ANGSTROM, HARTREE_TO_EV, prepare_input  # noqa: E402
-from abk.scf.stress import calc_stress  # noqa: E402
-from abk.scf.stress_analytic import (  # noqa: E402
+from adm.scf import BOHR_PER_ANGSTROM, HARTREE_TO_EV, prepare_input  # noqa: E402
+from adm.scf.stress import calc_stress  # noqa: E402
+from adm.scf.stress_analytic import (  # noqa: E402
     STRAIN_COMPONENTS,
     calc_stress_analytic,
     calc_stress_ewald_analytic,
@@ -48,8 +48,8 @@ from abk.scf.stress_analytic import (  # noqa: E402
     stress_state_from_reference,
     voigt,
 )
-from abk.session import Session, reference_scf  # noqa: E402
-from abk.validation import (  # noqa: E402
+from adm.session import Session, reference_scf  # noqa: E402
+from adm.validation import (  # noqa: E402
     DEFAULT_TOLERANCE_HARTREE_PER_BOHR3,
     validate_stress_fd,
 )
@@ -611,7 +611,7 @@ def test_closed_loop_respects_cubic_symmetry_and_pressure_sign(closed_loop):
     # 判据已由上面两条断言守住（对角等价 < 1e-8、非对角 < 1e-8），此处只钉对称矩阵本身。
     assert np.allclose(analytic, analytic.T, rtol=0.0, atol=1e-12)
     assert np.allclose(np.diag(finite_difference), diagonal, rtol=0.0, atol=LOOP_TOL)
-    # 单位换算与 ``abk.ase.STRESS_TO_EV_PER_ANGSTROM3`` 同口径：Hartree/Bohr³ × HARTREE_TO_EV ×
+    # 单位换算与 ``adm.ase.STRESS_TO_EV_PER_ANGSTROM3`` 同口径：Hartree/Bohr³ × HARTREE_TO_EV ×
     # BOHR_PER_ANGSTROM³ → eV/Å³（每个 Bohr³ 含 BOHR_PER_ANGSTROM³ 个 Å³，故是**乘**不是除）；
     # 1 eV/Å³ = 160.2177 GPa。
     pressure_gpa = (
@@ -634,7 +634,7 @@ def test_validation_harness_unlocked_and_self_describing():
     assert np.isnan(result.finite_difference_stress[0, 1])
     assert result.pressure_analytic_hartree_per_bohr3 > 0.0
     metadata = result.to_metadata()
-    assert metadata["schema_version"] == "abk.validation.stress-finite-difference/v1"
+    assert metadata["schema_version"] == "adm.validation.stress-finite-difference/v1"
     assert metadata["quantity"] == "stress"
     assert metadata["units"]["stress"] == "hartree/bohr^3"
     assert metadata["values"]["voigt_order"] == [[0, 0], [1, 1], [2, 2], [1, 2], [0, 2], [0, 1]]

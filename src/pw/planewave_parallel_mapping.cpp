@@ -1,6 +1,6 @@
-#include "abk/pw/planewave_parallel_mapping.h"
+#include "adm/pw/planewave_parallel_mapping.h"
 
-namespace abk {
+namespace adm {
 
 std::size_t pw_row_offset(const PlanewaveParallelMapping& map, std::size_t ik) noexcept {
     return ik * map.ngmax;
@@ -36,4 +36,4 @@ bool mapping_fits_partition(const PlanewaveParallelMapping& map,
     return map.ngmax <= part.ng_local;
 }
 
-} // namespace abk
+} // namespace adm

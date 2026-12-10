@@ -15,7 +15,7 @@
 // 那会让"共享内存"契约在热路径上悄悄失守，故本层不用它做入参）。
 // 先例：core.cpp:61-63（NDEBUG 下绑定层必须自己判越界）、array_bridge.h:105-106（不静默产
 // 空视图）。
-namespace abk::binding {
+namespace adm::binding {
 
 // 元素 dtype 精确匹配 + C 连续（+ 必须是 numpy 数组，list 一律拒绝以免隐式拷贝）。
 inline pybind11::array checked_array(const pybind11::handle& object, const pybind11::dtype& element,
@@ -149,4 +149,4 @@ pybind11::array_t<T> zeroed_matrix(std::size_t rows, std::size_t cols) {
 // numpy bool 与 C++ bool 的逐字节同构（输入桥接的尺寸前提，先例 array_bridge.h numpy_dtype）。
 static_assert(sizeof(bool) == 1, "numpy bool_ 为 1 字节，输入桥按逐字节解释");
 
-} // namespace abk::binding
+} // namespace adm::binding

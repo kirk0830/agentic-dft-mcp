@@ -45,12 +45,12 @@ too-many-lines 按总行数），也没人检查"包化后 __init__.py 只重导
   `__init__.py` 顶层语句只允许：模块 docstring / `import` / `from ... import ...`（非 `*`）/
   单个 `__all__` 赋值。其余（带体 def/class/if/try/for/with/其他赋值/表达式语句）即业务逻辑。
   例外：`package_exemptions` 登记的包（须写理由 + 日期），用于包级装配确实无法用纯重导出表达的
-  场合（如 abk/__init__.py 的可选扩展装配，ADR-0017）；条目失效同样报 stale。
+  场合（如 adm/__init__.py 的可选扩展装配，ADR-0017）；条目失效同样报 stale。
   "公开 API 可导入"的机械核对 = `__all__` 中每个名字必须由该文件的 import 绑定（不实际导入，
   以免执行重依赖；有 `import *` 时无法核对，先按 star-import 报错）。
 
 用法：
-  python3 tools/lint_python_size.py                      # 默认扫 python/abk、tests、tools
+  python3 tools/lint_python_size.py                      # 默认扫 python/adm、tests、tools
   python3 tools/lint_python_size.py tests/python         # 扫指定文件/目录
   python3 tools/lint_python_size.py --emit-over-limit    # 只打印超限文件与代码行数（生成 baseline 用）
 
@@ -75,7 +75,7 @@ from pathlib import Path
 #: ADR-0028 §1 的硬上限（代码部分，不含空行/纯注释/docstring）。
 MAX_CODE_LINES = 500
 
-DEFAULT_SCAN_DIRS = ("python/abk", "tests", "tools")
+DEFAULT_SCAN_DIRS = ("python/adm", "tests", "tools")
 BASELINE_RELPATH = "tools/lint_size_baseline.json"
 
 CHECK_OVER_LIMIT = "python-size-over-limit"
@@ -500,7 +500,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="abacus-kernel Python 文件代码行上限 lint：ADR-0028 500 代码行门 + 包化重导出契约",
     )
-    parser.add_argument("paths", nargs="*", help="待检查文件/目录（默认 python/abk tests tools）")
+    parser.add_argument("paths", nargs="*", help="待检查文件/目录（默认 python/adm tests tools）")
     parser.add_argument(
         "--root",
         default=str(Path(__file__).resolve().parent.parent),

@@ -7,9 +7,9 @@
 #include <string>
 #include <vector>
 
-#include "abk/rpc/codec.h"
-#include "abk/rpc/frame.h"
-#include "abk/rpc/ops.h"
+#include "adm/rpc/codec.h"
+#include "adm/rpc/frame.h"
+#include "adm/rpc/ops.h"
 
 // M1 G2③ 跨语言 echo 载体：读一帧 → decode → re-encode → 写回。
 // tests/python/test_rpc_codec.py 用 subprocess 让 Python 编码的帧经此 C++ 往返，
@@ -35,25 +35,25 @@ void write_binary(const std::string& path, const std::vector<std::uint8_t>& byte
 }
 
 std::vector<std::uint8_t> reencode(const std::vector<std::uint8_t>& bytes) {
-    const abk::FrameHead head = abk::read_frame_head(bytes);
-    const std::span<const std::uint8_t> payload = abk::frame_payload(bytes, head);
+    const adm::FrameHead head = adm::read_frame_head(bytes);
+    const std::span<const std::uint8_t> payload = adm::frame_payload(bytes, head);
     std::vector<std::uint8_t> encoded;
-    if (head.op == abk::OP_ERROR) {
+    if (head.op == adm::OP_ERROR) {
         std::string message;
-        const std::uint32_t status = abk::decode_error(payload, message);
-        encoded = abk::encode_error(status, message);
-    } else if (abk::is_reply_op(head.op)) {
-        const std::uint32_t request_op = head.op & ~abk::RPC_REPLY_BIT;
+        const std::uint32_t status = adm::decode_error(payload, message);
+        encoded = adm::encode_error(status, message);
+    } else if (adm::is_reply_op(head.op)) {
+        const std::uint32_t request_op = head.op & ~adm::RPC_REPLY_BIT;
         std::uint32_t status = 0;
         std::string message;
-        const std::vector<abk::FieldValue> fields =
-            abk::decode_reply(request_op, payload, status, message);
-        encoded = abk::encode_reply(request_op, status, fields, message);
+        const std::vector<adm::FieldValue> fields =
+            adm::decode_reply(request_op, payload, status, message);
+        encoded = adm::encode_reply(request_op, status, fields, message);
     } else {
-        const std::vector<abk::FieldValue> fields = abk::decode_payload(head.op, payload);
-        encoded = abk::encode_payload(head.op, fields);
+        const std::vector<adm::FieldValue> fields = adm::decode_payload(head.op, payload);
+        encoded = adm::encode_payload(head.op, fields);
     }
-    return abk::write_frame(head.op, encoded);
+    return adm::write_frame(head.op, encoded);
 }
 
 } // namespace

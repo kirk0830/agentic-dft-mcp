@@ -1,6 +1,6 @@
 """07a 门 1：GpuSession 的原语面逐方法同形于 threads 轨（编排层不换形态）。
 
-对照基准是 :class:`abk.session._threads.ThreadsSession`（``CpuCalculationContext`` 的 Python 面，
+对照基准是 :class:`adm.session._threads.ThreadsSession`（``CpuCalculationContext`` 的 Python 面，
 已被 threads 轨全量验收冻结）。本模块只做**静态面**对照（名字集 + 参数表），不跑数值：
 
 - 名字集：threads 的每个公开名在 GPU 轨都必须存在；GPU 轨唯一允许的额外名字是

@@ -28,8 +28,8 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
-from abk.scf import (  # noqa: E402
+from adm.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import (  # noqa: E402
     calc_rho_from_atomic,
     calc_rho_from_core,
     calc_structure_factor,
@@ -38,7 +38,7 @@ from abk.scf import (  # noqa: E402
     fft_g_to_grid,
     prepare_input,
 )
-from abk.scf.run_scf._setup import (  # noqa: E402
+from adm.scf.run_scf._setup import (  # noqa: E402
     _core_grid_from_species,
     _rho_grid_from_species,
     _setup_core_density,

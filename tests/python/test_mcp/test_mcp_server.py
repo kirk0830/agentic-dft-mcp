@@ -2,7 +2,7 @@
 
 三块内容（任务卡 ``docs/tasks/wave-5/16c-3-mcp-server-wiring.md`` 验收标准 1）：
 
-1. **tool 面清单**：``tools/list`` 逐名等于 :data:`abk.mcp.server.TOOL_NAMES`（45 = 12 session +
+1. **tool 面清单**：``tools/list`` 逐名等于 :data:`adm.mcp.server.TOOL_NAMES`（45 = 12 session +
    5 备料 + 10 热点核 + 13 非热点 + 2 数据平面 + 3 skill/验证），description 非空、带物理要素与
    可供性（ADR-0042 D5：描述取自原语 docstring，禁另写一份），且带会话的 tool 首参是 ``session_id``。
 2. **数据平面回环**：``inspect_field`` → ``push_field`` 同名回写（小数组内联往返不丢值）。
@@ -13,7 +13,7 @@ agent 逐轮编排的数值门（对 reference_scf 1e-8）在 ``test_mcp_server_
 ``mcp_server_cases.py``（唯一命名，避免 sibling 裸名碰撞）。``mcp`` 缺失的环境（如 abk-py）由
 模块级 ``importorskip`` 优雅跳过——**禁** hard import 失败。
 
-导入顺序：``numpy`` 先于 ``abk``（见 ``mcp_cases`` docstring）。
+导入顺序：``numpy`` 先于 ``adm``（见 ``mcp_cases`` docstring）。
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ import asyncio
 import sys
 from pathlib import Path
 
-import numpy as np  # noqa: I001  (必须先于 abk；见模块 docstring)
+import numpy as np  # noqa: I001  (必须先于 adm；见模块 docstring)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 for _extra in (
@@ -38,7 +38,7 @@ import pytest  # noqa: E402
 
 pytest.importorskip("mcp", reason="MCP 端到端测试需要 mcp SDK（abk-gpu 已装；abk-py 无则跳过）")
 
-from abk.mcp.server import TOOL_COUNT, TOOL_NAMES, build_server  # noqa: E402
+from adm.mcp.server import TOOL_COUNT, TOOL_NAMES, build_server  # noqa: E402
 from mcp.client.client import Client  # noqa: E402
 from mcp_server_cases import Bridge, close_all_sessions, prepared_input  # noqa: E402
 

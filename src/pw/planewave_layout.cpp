@@ -1,9 +1,9 @@
-#include "abk/pw/planewave_layout.h"
+#include "adm/pw/planewave_layout.h"
 
 #include <limits>
 #include <new>
 
-namespace abk {
+namespace adm {
 namespace {
 
 // 棒表列对宽度，与 fft 层 STICK_COLUMN_STRIDE 同一 (column_x, column_y) 表示。
@@ -267,4 +267,4 @@ bool calc_full_grid_mapping(const FftGridRankPartition& part, std::span<const st
     return true;
 }
 
-} // namespace abk
+} // namespace adm

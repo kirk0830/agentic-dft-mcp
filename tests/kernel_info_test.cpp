@@ -1,11 +1,11 @@
 #include <gtest/gtest.h>
 
-#include "abk/kernel_info.h"
+#include "adm/kernel_info.h"
 
 namespace {
 
 TEST(KernelInfoTest, ReportsProjectName) {
-    EXPECT_EQ(abk::kernel_name(), "abacus-kernel");
+    EXPECT_EQ(adm::kernel_name(), "abacus-kernel");
 }
 
 } // namespace

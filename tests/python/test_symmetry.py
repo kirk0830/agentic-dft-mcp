@@ -1,6 +1,6 @@
 """对称性约化自测（任务卡 wave-2/18；决策依据 ADR-0018）。
 
-被测（``python/abk/scf/symmetry.py`` + ``run_scf`` 的 ``use_symmetry`` 开关）：
+被测（``python/adm/scf/symmetry.py`` + ``run_scf`` 的 ``use_symmetry`` 开关）：
 
 - :func:`calc_symmetry_ops` —— 空间群操作（spglib 探测的部分）；
 - :func:`calc_ir_kpoints` —— 完整 MP 网格 → ir-k + 权重（**我们**的折叠）；
@@ -44,8 +44,8 @@ sys.path.insert(0, str(REPO_ROOT / "python"))
 
 spglib = pytest.importorskip("spglib")
 
-from abk.io import read_upf  # noqa: E402
-from abk.scf import (  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.io import read_upf  # noqa: E402
+from adm.scf import (  # noqa: E402  (须在 sys.path 修正后导入)
     BOHR_PER_ANGSTROM,
     EigensolverStrategy,
     calc_ir_kpoints,
@@ -101,7 +101,7 @@ def diamond_positions(length_angstrom, displacement_angstrom=0.0):
 
 
 def si_input(kmesh=(1, 1, 1), displacement_angstrom=0.0):
-    """Si 金刚石输入 dict（几何 Å，契约见 abk.scf.input）。"""
+    """Si 金刚石输入 dict（几何 Å，契约见 adm.scf.input）。"""
     return {
         "cell": diamond_cell(SI_LATTICE_ANGSTROM),
         "atoms": {

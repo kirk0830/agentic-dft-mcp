@@ -1,12 +1,12 @@
-#include "abk/fft/fft_kernel.h"
+#include "adm/fft/fft_kernel.h"
 
 #include <algorithm>
 #include <cassert>
 #include <limits>
 
-#include "abk/fft/fft_transpose.h"
+#include "adm/fft/fft_transpose.h"
 
-namespace abk {
+namespace adm {
 namespace {
 
 // plan 槽位（见头文件的排布说明）：0=正向平面内、1=正向 z、2=逆向平面内、3=逆向 z。
@@ -215,4 +215,4 @@ void fft_g_to_grid(const CommunicationDomain& cd, const FftGridRankPartition& pa
     std::copy_n(slab_work.data(), field_grid.size(), field_grid.begin());
 }
 
-} // namespace abk
+} // namespace adm

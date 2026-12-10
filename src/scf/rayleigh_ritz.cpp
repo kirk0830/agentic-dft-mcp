@@ -1,13 +1,13 @@
-#include "abk/scf/rayleigh_ritz.h"
+#include "adm/scf/rayleigh_ritz.h"
 
 #include <complex>
 #include <cstddef>
 #include <span>
 
-#include "abk/parallel/comm_ops.h"
-#include "abk/scf/linear_algebra.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/scf/linear_algebra.h"
 
-// 三步的实现顺序与 Python 参考 `abk.scf.rayleigh_ritz`
+// 三步的实现顺序与 Python 参考 `adm.scf.rayleigh_ritz`
 // 逐句对应（见头文件的裁决 (b)/(c)/(d)）：
 //   gemm 收缩（本地部分和）→ allreduce → 逐元共轭 → 厄米对称化 →
 //   diagonalize → 取最低 nband → 旋转（transpose 非 conj）。
@@ -20,7 +20,7 @@
 //   ③ 旋转用 `TRANSPOSE` 而**不是** `CONJUGATE_TRANSPOSE`（后者破坏
 //   `vcc† scc vcc = I`）。
 
-namespace abk {
+namespace adm {
 namespace {
 
 using Complex = std::complex<double>;
@@ -214,4 +214,4 @@ RayleighRitzStatus rayleigh_ritz(const CommunicationDomain& cd, const DenseMatri
                                         vcc, hpsi, Complex(0.0, 0.0), hpsi_rotated));
 }
 
-} // namespace abk
+} // namespace adm

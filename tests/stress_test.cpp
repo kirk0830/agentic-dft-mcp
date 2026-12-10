@@ -14,8 +14,8 @@
 #include <string>
 #include <vector>
 
-#include "abk/parallel/communication_domain.h"
-#include "abk/scf/stress.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/scf/stress.h"
 
 namespace {
 
@@ -267,7 +267,7 @@ bool load_golden(const std::string& path, Golden& golden) {
 }
 
 std::string golden_path(const std::string& name) {
-    return std::string(ABK_TEST_DATA_DIR) + "/stress/" + name + ".txt";
+    return std::string(ADM_TEST_DATA_DIR) + "/stress/" + name + ".txt";
 }
 
 struct BlockSlice {
@@ -331,40 +331,40 @@ void expect_close(std::span<const double> actual, const std::array<double, 6>& e
     }
 }
 
-std::array<double, 6> call_kinetic(const abk::CommunicationDomain& cd, const Golden& golden,
+std::array<double, 6> call_kinetic(const adm::CommunicationDomain& cd, const Golden& golden,
                                    const LocalWavefunctions& local, std::vector<double>& scratch) {
     std::array<double, 7> output{};
     output[6] = 42.5; // 尾部哨兵：内核只写 [0,6)
-    const abk::StressStatus status = abk::calc_stress_kinetic(
+    const adm::StressStatus status = adm::calc_stress_kinetic(
         cd, golden.occupation, local.psi, local.g_shifted, golden.volume,
         std::span<double>(scratch.data(), scratch.size()), std::span<double>(output.data(), 6));
-    EXPECT_EQ(status, abk::StressStatus::OK);
+    EXPECT_EQ(status, adm::StressStatus::OK);
     EXPECT_DOUBLE_EQ(output[6], 42.5) << "stress_6 只写 6 个分量";
     return to_array(std::span<const double>(output.data(), 6));
 }
 
-std::array<double, 6> call_hartree(const abk::CommunicationDomain& cd, const Golden& golden,
+std::array<double, 6> call_hartree(const adm::CommunicationDomain& cd, const Golden& golden,
                                    const LocalWavefunctions& local, std::vector<double>& scratch) {
     std::array<double, 7> output{};
     output[6] = 42.5;
-    const abk::StressStatus status = abk::calc_stress_hartree(
+    const adm::StressStatus status = adm::calc_stress_hartree(
         cd, local.rho_g, local.g_cart, golden.hartree_energy, golden.volume,
         std::span<double>(scratch.data(), scratch.size()), std::span<double>(output.data(), 6));
-    EXPECT_EQ(status, abk::StressStatus::OK);
+    EXPECT_EQ(status, adm::StressStatus::OK);
     EXPECT_DOUBLE_EQ(output[6], 42.5) << "stress_6 只写 6 个分量";
     return to_array(std::span<const double>(output.data(), 6));
 }
 
-std::array<double, 6> call_xc(const abk::CommunicationDomain& cd, const Golden& golden,
+std::array<double, 6> call_xc(const adm::CommunicationDomain& cd, const Golden& golden,
                               const BlockSlice& slab_slice) {
     const std::span<const double> vxc(golden.vxc_slab.data() + slab_slice.start, slab_slice.size());
     const std::span<const double> rho(golden.rho_slab.data() + slab_slice.start, slab_slice.size());
     std::array<double, 7> output{};
     output[6] = 42.5;
-    const abk::StressStatus status =
-        abk::calc_stress_xc(cd, golden.exc_energy, vxc, rho, golden.volume, golden.npt,
+    const adm::StressStatus status =
+        adm::calc_stress_xc(cd, golden.exc_energy, vxc, rho, golden.volume, golden.npt,
                             std::span<double>(output.data(), 6));
-    EXPECT_EQ(status, abk::StressStatus::OK);
+    EXPECT_EQ(status, adm::StressStatus::OK);
     EXPECT_DOUBLE_EQ(output[6], 42.5) << "stress_6 只写 6 个分量";
     return to_array(std::span<const double>(output.data(), 6));
 }
@@ -373,7 +373,7 @@ std::array<double, 6> call_xc(const abk::CommunicationDomain& cd, const Golden& 
 class StressGoldenTest : public ::testing::TestWithParam<const char*> {};
 
 TEST_P(StressGoldenTest, MatchesAnalyticAndFiniteDifference) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     const std::string name = GetParam();
     ASSERT_TRUE(load_golden(golden_path(name), golden)) << "基准文件缺失或格式错：" << name;
@@ -402,7 +402,7 @@ INSTANTIATE_TEST_SUITE_P(Golden, StressGoldenTest,
 
 // --- 硬门 2：迹等式（解析锚点 d）-------------------------------------------------------------
 TEST(StressTraceTest, TraceIdentitiesAndVolumeScaling) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     for (const char* name : {"cubic_random", "cubic_symmetric", "triclinic_general"}) {
         Golden golden;
         ASSERT_TRUE(load_golden(golden_path(name), golden)) << "基准文件缺失：" << name;
@@ -443,7 +443,7 @@ TEST(StressTraceTest, TraceIdentitiesAndVolumeScaling) {
 
 // --- 硬门 3：立方对称锚点（report 验证策略 c）------------------------------------------------
 TEST(StressAnchorTest, CubicSymmetry) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     ASSERT_TRUE(load_golden(golden_path("cubic_symmetric"), golden));
     ASSERT_TRUE(golden.impose_cubic);
@@ -469,7 +469,7 @@ TEST(StrainCouplingPrimitiveTest, VoigtOrderAndWeightSum) {
     const std::array<double, 3> direction{2.0, 3.0, 5.0};
     const std::array<double, 1> weight{1.0};
     const double weight_sum =
-        abk::calc_strain_coupling_6(std::span<const double>(weight.data(), weight.size()),
+        adm::calc_strain_coupling_6(std::span<const double>(weight.data(), weight.size()),
                                     std::span<const double>(direction.data(), direction.size()),
                                     std::span<double>(coupling.data(), coupling.size()));
     EXPECT_DOUBLE_EQ(weight_sum, 1.0);
@@ -485,7 +485,7 @@ TEST(StrainCouplingPrimitiveTest, VoigtOrderAndWeightSum) {
     const std::array<double, 6> directions{1.0, 0.0, 0.0, std::numeric_limits<double>::quiet_NaN(),
                                            0.0, 0.0};
     const double sum =
-        abk::calc_strain_coupling_6(std::span<const double>(weights.data(), weights.size()),
+        adm::calc_strain_coupling_6(std::span<const double>(weights.data(), weights.size()),
                                     std::span<const double>(directions.data(), directions.size()),
                                     std::span<double>(coupling.data(), coupling.size()));
     EXPECT_DOUBLE_EQ(sum, 2.0);
@@ -496,7 +496,7 @@ TEST(StrainCouplingPrimitiveTest, VoigtOrderAndWeightSum) {
 
     // 空输入：全 0、返回 0。
     const double empty_sum =
-        abk::calc_strain_coupling_6(std::span<const double>{}, std::span<const double>{},
+        adm::calc_strain_coupling_6(std::span<const double>{}, std::span<const double>{},
                                     std::span<double>(coupling.data(), coupling.size()));
     EXPECT_DOUBLE_EQ(empty_sum, 0.0);
     for (const double value : coupling) {
@@ -506,7 +506,7 @@ TEST(StrainCouplingPrimitiveTest, VoigtOrderAndWeightSum) {
 
 // --- 硬门 5：解析锚点 a/b（均匀电子气 + 单原子/立方对称的最小集）----------------------------
 TEST(StressAnchorTest, UniformElectronGasExchangeOnly) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const double density = 0.8;                             // Bohr⁻³（均匀气）
     const double volume = 512.0;                            // Bohr³
     const std::size_t npt = 64;                             // 全局网格点数
@@ -523,10 +523,10 @@ TEST(StressAnchorTest, UniformElectronGasExchangeOnly) {
     const std::span<const double> vxc_slab(vxc_full.data() + slab_slice.start, slab_slice.size());
 
     std::array<double, 6> output{};
-    const abk::StressStatus status =
-        abk::calc_stress_xc(cd, exc_energy, vxc_slab, rho_slab, volume, npt,
+    const adm::StressStatus status =
+        adm::calc_stress_xc(cd, exc_energy, vxc_slab, rho_slab, volume, npt,
                             std::span<double>(output.data(), output.size()));
-    ASSERT_EQ(status, abk::StressStatus::OK);
+    ASSERT_EQ(status, adm::StressStatus::OK);
     // σ_ii = −(1/3)·c·n^{4/3}（均匀气交换能的解析对角；非对角精确 0）。
     const double expected = -(1.0 / 3.0) * exchange_prefactor * density * density_root; // n^{4/3}
     for (std::size_t index = 0; index < 3; ++index) {
@@ -538,7 +538,7 @@ TEST(StressAnchorTest, UniformElectronGasExchangeOnly) {
 }
 
 TEST(StressAnchorTest, SymmetricKineticAndHartreeMinimalSet) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const double volume = 64.0;
     // 六个 q = ±e_i（k=0）：Σ_G q_iq_j = 2δ_ij，非对角精确 0。
     const std::array<double, 18> directions{1.0, 0.0,  0.0, -1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
@@ -554,9 +554,9 @@ TEST(StressAnchorTest, SymmetricKineticAndHartreeMinimalSet) {
     const std::array<double, 1> occupation{2.0};
     std::vector<double> scratch(std::max(slice.size(), std::size_t{1}));
     std::array<double, 6> kinetic{};
-    ASSERT_EQ(abk::calc_stress_kinetic(cd, occupation, psi_local, q_local, volume, scratch,
+    ASSERT_EQ(adm::calc_stress_kinetic(cd, occupation, psi_local, q_local, volume, scratch,
                                        std::span<double>(kinetic.data(), kinetic.size())),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
     for (std::size_t index = 0; index < 3; ++index) {
         EXPECT_NEAR(kinetic[index], -(2.0 / 3.0) / volume, ANCHOR_TOL);
     }
@@ -581,10 +581,10 @@ TEST(StressAnchorTest, SymmetricKineticAndHartreeMinimalSet) {
     std::vector<double> hartree_scratch(std::max(g_slice.size(), std::size_t{1}));
     const double hartree_energy = 2.0 * std::numbers::pi * volume * 6.0;
     std::array<double, 6> hartree{};
-    ASSERT_EQ(abk::calc_stress_hartree(cd, rho_local, g_local, hartree_energy, volume,
+    ASSERT_EQ(adm::calc_stress_hartree(cd, rho_local, g_local, hartree_energy, volume,
                                        hartree_scratch,
                                        std::span<double>(hartree.data(), hartree.size())),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
     for (std::size_t index = 0; index < 3; ++index) {
         EXPECT_NEAR(hartree[index], -4.0 * std::numbers::pi, 1e-10);
     }
@@ -596,7 +596,7 @@ TEST(StressAnchorTest, SymmetricKineticAndHartreeMinimalSet) {
 
 // --- 硬门 6：G=0 精确跳过（漏跳会发散/污染）--------------------------------------------------
 TEST(StressReductionTest, HartreeSkipsZeroVector) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const double volume = 100.0;
     const std::array<double, 12> g_full{0.0, 0.0, 0.0, 1.5, 0.0, 0.0, 0.0, 1.5, 0.0, 0.0, 0.0, 1.5};
     const std::array<Complex, 4> rho_full{Complex(5.0, 0.0), Complex(0.4, -0.3), Complex(-0.2, 0.8),
@@ -617,9 +617,9 @@ TEST(StressReductionTest, HartreeSkipsZeroVector) {
                                    rho_full.begin() + static_cast<std::ptrdiff_t>(slice.stop));
     std::vector<double> scratch(std::max(slice.size(), std::size_t{1}));
     std::array<double, 6> stress{};
-    ASSERT_EQ(abk::calc_stress_hartree(cd, rho_local, g_local, expected_energy, volume, scratch,
+    ASSERT_EQ(adm::calc_stress_hartree(cd, rho_local, g_local, expected_energy, volume, scratch,
                                        std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
     for (const double value : stress) {
         EXPECT_TRUE(std::isfinite(value)) << "G=0 未跳过会发散";
     }
@@ -628,7 +628,7 @@ TEST(StressReductionTest, HartreeSkipsZeroVector) {
 
 // --- 硬门 7：归约抗变异（缺 allreduce：P=2 只看本地部分和，P=1 看 0）--------------------------
 TEST(StressReductionTest, GlobalReductionIsObservable) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     ASSERT_TRUE(load_golden(golden_path("cubic_random"), golden));
     const BlockSlice slice = block_slice(golden.ng, cd.rank(), cd.size());
@@ -672,57 +672,57 @@ TEST(StressReductionTest, GlobalReductionIsObservable) {
 
 // --- 硬门 8：空输入 / 形状守卫 / 非法值（ADR-0027 禁则 5）------------------------------------
 TEST(StressGuardTest, EmptyAndBadInputs) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     std::array<double, 6> stress{};
     std::vector<double> scratch(4, 0.0);
 
-    EXPECT_EQ(abk::calc_stress_kinetic(cd, std::span<const double>{}, std::span<const Complex>{},
+    EXPECT_EQ(adm::calc_stress_kinetic(cd, std::span<const double>{}, std::span<const Complex>{},
                                        std::span<const double>{}, 8.0, std::span<double>{},
                                        std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
     for (const double value : stress) {
         EXPECT_DOUBLE_EQ(value, 0.0);
     }
 
     const std::array<double, 2> occupation{1.0, 2.0};
     std::vector<Complex> psi(3, Complex(1.0, 0.0)); // 不是 nband 的整数倍
-    EXPECT_EQ(abk::calc_stress_kinetic(cd, occupation, psi, std::span<const double>{}, 8.0, scratch,
+    EXPECT_EQ(adm::calc_stress_kinetic(cd, occupation, psi, std::span<const double>{}, 8.0, scratch,
                                        std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::BAD_SHAPE);
+              adm::StressStatus::BAD_SHAPE);
 
-    EXPECT_EQ(abk::calc_stress_kinetic(cd, occupation, psi, std::span<const double>{}, -1.0,
+    EXPECT_EQ(adm::calc_stress_kinetic(cd, occupation, psi, std::span<const double>{}, -1.0,
                                        scratch, std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::BAD_VALUE); // 体积先于形状校验（数值入参非法）
+              adm::StressStatus::BAD_VALUE); // 体积先于形状校验（数值入参非法）
 
     const std::array<double, 4> bad_g{1.0, 0.0, 0.0, 0.0}; // 不是 3 的整数倍
-    EXPECT_EQ(abk::calc_stress_hartree(cd, std::span<const Complex>{}, bad_g, 0.0, 8.0,
+    EXPECT_EQ(adm::calc_stress_hartree(cd, std::span<const Complex>{}, bad_g, 0.0, 8.0,
                                        std::span<double>{},
                                        std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::BAD_SHAPE);
+              adm::StressStatus::BAD_SHAPE);
 
-    EXPECT_EQ(abk::calc_stress_hartree(cd, std::span<const Complex>{}, std::span<const double>{},
+    EXPECT_EQ(adm::calc_stress_hartree(cd, std::span<const Complex>{}, std::span<const double>{},
                                        0.0, -1.0, std::span<double>(scratch.data(), 0),
                                        std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::BAD_VALUE);
+              adm::StressStatus::BAD_VALUE);
 
     const std::array<double, 2> rho_slab{1.0, 0.5};
     std::array<double, 3> vxc_slab{1.0, 2.0, 3.0};
-    EXPECT_EQ(abk::calc_stress_xc(cd, 0.0, vxc_slab, rho_slab, 8.0, 2,
+    EXPECT_EQ(adm::calc_stress_xc(cd, 0.0, vxc_slab, rho_slab, 8.0, 2,
                                   std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::BAD_SHAPE);
-    EXPECT_EQ(abk::calc_stress_xc(cd, 0.0, std::span<const double>(rho_slab.data(), 2),
+              adm::StressStatus::BAD_SHAPE);
+    EXPECT_EQ(adm::calc_stress_xc(cd, 0.0, std::span<const double>(rho_slab.data(), 2),
                                   std::span<const double>(rho_slab.data(), 2), 8.0, 0,
                                   std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::BAD_VALUE);
-    EXPECT_EQ(abk::calc_stress_xc(cd, 0.0, std::span<const double>(rho_slab.data(), 2),
+              adm::StressStatus::BAD_VALUE);
+    EXPECT_EQ(adm::calc_stress_xc(cd, 0.0, std::span<const double>(rho_slab.data(), 2),
                                   std::span<const double>(rho_slab.data(), 2), 8.0, 2,
                                   std::span<double>(stress.data(), 5)),
-              abk::StressStatus::BAD_SHAPE);
+              adm::StressStatus::BAD_SHAPE);
 }
 
 // --- 硬门 9：零热路径分配 + scratch 复用逐位 + 禁 ng×ng --------------------------------------
 TEST(StressMemoryTest, ZeroAllocationAndScratchReuse) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Golden golden;
     ASSERT_TRUE(load_golden(golden_path("triclinic_general"), golden));
     const BlockSlice wave_slice = block_slice(golden.ng, cd.rank(), cd.size());
@@ -734,11 +734,11 @@ TEST(StressMemoryTest, ZeroAllocationAndScratchReuse) {
     std::size_t allocations = 0;
     {
         AllocationProbe probe;
-        abk::calc_stress_kinetic(cd, golden.occupation, local.psi, local.g_shifted, golden.volume,
+        adm::calc_stress_kinetic(cd, golden.occupation, local.psi, local.g_shifted, golden.volume,
                                  scratch, std::span<double>(output.data(), 6));
-        abk::calc_stress_hartree(cd, local.rho_g, local.g_cart, golden.hartree_energy,
+        adm::calc_stress_hartree(cd, local.rho_g, local.g_cart, golden.hartree_energy,
                                  golden.volume, scratch, std::span<double>(output.data(), 6));
-        abk::calc_stress_xc(
+        adm::calc_stress_xc(
             cd, golden.exc_energy,
             std::span<const double>(golden.vxc_slab.data() + slab_slice.start, slab_slice.size()),
             std::span<const double>(golden.rho_slab.data() + slab_slice.start, slab_slice.size()),

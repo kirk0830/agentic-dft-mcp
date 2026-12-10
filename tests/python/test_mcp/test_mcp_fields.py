@@ -2,9 +2,9 @@
 
 对照基准有三处，都是既有的权威：
 
-- ``abk.session._gpu.fields.FIELDS``（27 项：GPU 轨的 **device** prepare 组映射）；
-- ``abk.session._mpi.fields.FIELDS``（38 项：GPU 少 ``potential_g``，多 12 项 stress E 组）；
-- ``abk.session.Session`` 的公开面（38 项读访问器 + 31 个 ``push_*`` 写入口）。
+- ``adm.session._gpu.fields.FIELDS``（27 项：GPU 轨的 **device** prepare 组映射）；
+- ``adm.session._mpi.fields.FIELDS``（38 项：GPU 少 ``potential_g``，多 12 项 stress E 组）；
+- ``adm.session.Session`` 的公开面（38 项读访问器 + 31 个 ``push_*`` 写入口）。
 
 **stress 组豁免**：12 项 E 组 staging 在 GPU 轨的载体是 host staging
 （``_gpu/workspace.StressStaging``）而不是 device prepare 组，故它不在 ``_gpu/fields.py`` 的设备
@@ -18,7 +18,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from abk.mcp import (
+from adm.mcp import (
     AFFORDANCES,
     FIELDS,
     GROUPS,
@@ -29,7 +29,7 @@ from abk.mcp import (
     reachable,
     spec_of_field,
 )
-from abk.mcp._fields import (
+from adm.mcp._fields import (
     KPOINT,
     NONE,
     SPACE_RECIPROCAL,
@@ -38,9 +38,9 @@ from abk.mcp._fields import (
     SPECIES,
     describe_shape,
 )
-from abk.session import Session
-from abk.session._gpu import fields as gpu_fields
-from abk.session._gpu.fields import FIELDS as GPU_FIELDS
+from adm.session import Session
+from adm.session._gpu import fields as gpu_fields
+from adm.session._gpu.fields import FIELDS as GPU_FIELDS
 
 #: mpi 传输表的索引槽 token（``k`` 是 wire 口径）→ registry 的语义 token。
 _MPI_INDEX = {"none": NONE, "k": KPOINT, "species": SPECIES}
@@ -55,10 +55,10 @@ def _stress_names() -> set[str]:
 
 
 def _mpi_fields() -> dict[str, object]:
-    """mpi 轨的传输表：``abk.session._mpi`` 包会拉 ``abk.rpc`` → msgpack codec，故惰性 import；
+    """mpi 轨的传输表：``adm.session._mpi`` 包会拉 ``adm.rpc`` → msgpack codec，故惰性 import；
     无 msgpack 的 env（如 abk-gpu）里这三条对齐用例 skip，而不是整个模块收集失败。"""
     pytest.importorskip("msgpack")
-    from abk.session._mpi.fields import FIELDS as mpi_fields  # noqa: PLC0415 - 见 docstring
+    from adm.session._mpi.fields import FIELDS as mpi_fields  # noqa: PLC0415 - 见 docstring
 
     return mpi_fields
 

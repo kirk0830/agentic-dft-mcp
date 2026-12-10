@@ -2,12 +2,12 @@
 
 #include <pybind11/pybind11.h>
 
-#include "abk/binding/cpu_calculation_context.h"
+#include "adm/binding/cpu_calculation_context.h"
 
-// ADR-0014：语义目录 → Python 子模块一一映射（src/<layer>/ ↔ abk.<layer>）。
+// ADR-0014：语义目录 → Python 子模块一一映射（src/<layer>/ ↔ adm.<layer>）。
 // 每个 layer 一个注册入口，由 module.cpp 在创建子模块后调用；绑定代码按 layer 分文件，
 // 与内核目录同构，避免一个巨型绑定 TU（不引入绑定层的 god object）。
-namespace abk::binding {
+namespace adm::binding {
 
 void expose_core(pybind11::module_& scope);
 void expose_geometry(pybind11::module_& scope);
@@ -18,4 +18,4 @@ void expose_pw(pybind11::module_& scope);
 void expose_binding(pybind11::module_& scope);
 void expose_binding_kernels(pybind11::class_<CpuCalculationContext>& wrapper);
 
-} // namespace abk::binding
+} // namespace adm::binding

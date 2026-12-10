@@ -20,7 +20,7 @@ from si_fixtures import (
     potential_staging,
     write_initial_guess,
 )
-from abk import _core
+from adm import _core
 
 
 def _allocate_all(session: object, nband: int = SI_NBAND) -> None:

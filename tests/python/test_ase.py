@@ -1,6 +1,6 @@
 """ASE Calculator 自测（任务卡 wave-2/03 §4、wave-2/15、wave-2/16）。
 
-被测：``python/abk/ase.py``。断言：
+被测：``python/adm/ase.py``。断言：
 
 1. ``calculate`` 返回的单点能 = ``run_scf`` 的能量 × ``HARTREE_TO_EV``（单位只在边界换算）；
 2. ``forces`` = ``run_scf`` 的力 × ``HARTREE_TO_EV·BOHR_PER_ANGSTROM``（Hartree/Bohr → eV/Å）；
@@ -26,13 +26,13 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-ase = pytest.importorskip("ase", reason="abk.ase 需要 ASE（micromamba install -n abk-py ... ase）")
+ase = pytest.importorskip("ase", reason="adm.ase 需要 ASE（micromamba install -n abk-py ... ase）")
 
 from ase import Atoms  # noqa: E402
 
-from abk.ase import Calculator, full_to_voigt_stress  # noqa: E402
-from abk.scf import BOHR_PER_ANGSTROM, HARTREE_TO_EV, run_scf  # noqa: E402
-from abk.scf.stress import calc_stress  # noqa: E402
+from adm.ase import Calculator, full_to_voigt_stress  # noqa: E402
+from adm.scf import BOHR_PER_ANGSTROM, HARTREE_TO_EV, run_scf  # noqa: E402
+from adm.scf.stress import calc_stress  # noqa: E402
 
 PP_PATH = REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"
 LATTICE = 5.43  # Å
@@ -159,7 +159,7 @@ def test_calculator_stress_voigt_order_and_units():
 
 
 def test_calculator_stress_matches_run_scf_and_eos_anchor():
-    """stress：与 ``abk.scf.stress.calc_stress`` 逐位一致，且静水压对上 Γ-only EOS 锚点。"""
+    """stress：与 ``adm.scf.stress.calc_stress`` 逐位一致，且静水压对上 Γ-only EOS 锚点。"""
     atoms = si_atoms()
     options = {"max_iter": 200, "tol_drho": 1e-11, "tol_energy": 1e-11}
     atoms.calc = Calculator(cutoff=CUTOFF, pp_path=PP_PATH, scf_options=options)

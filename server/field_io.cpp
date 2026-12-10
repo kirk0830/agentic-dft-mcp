@@ -4,9 +4,9 @@
 #include <complex>
 #include <cstring>
 
-#include "abk/parallel/comm_ops.h"
-#include "abk/rpc/errors.h"
-#include "abk/rpc/ops.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/rpc/errors.h"
+#include "adm/rpc/ops.h"
 
 #include "server/dispatch_hot.h"
 
@@ -16,7 +16,7 @@
 // 铁律（ADR-0041 D4/D7 + M2d 反目标）：**纯通信 + 驻留视图读写**——本文件不得出现任何数值
 // 运算/fusion/归约；唯一的集合通信是 allgather（逐 rank 段长表）、gatherv（FETCH 收段）与
 // scatterv（PUSH 散段），全部经 `comm_ops` 既有原语。
-namespace abk {
+namespace adm {
 namespace {
 
 constexpr int FIELD_INDEX_NONE = 0;    //: `ik` 必须为 -1（M1 §B 冻结）。
@@ -55,13 +55,13 @@ void require_kind(const FieldValue& value, FieldKind kind, std::string_view what
 
 void answer_status(std::uint32_t request_op, std::uint32_t status, std::string_view message,
                    std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
-    reply_op = abk::reply_op(request_op);
+    reply_op = adm::reply_op(request_op);
     reply_payload = encode_reply(request_op, status, {}, std::string(message));
 }
 
 void answer_success(std::uint32_t request_op, std::uint32_t& reply_op,
                     std::vector<std::uint8_t>& reply_payload) {
-    reply_op = abk::reply_op(request_op);
+    reply_op = adm::reply_op(request_op);
     reply_payload = encode_reply(request_op, 0, {}, "");
 }
 
@@ -418,7 +418,7 @@ void fetch_segments(const CommunicationDomain& comm, std::span<const std::uint8_
     value.kind = FieldKind::RAGGED;
     value.present = true;
     value.items = std::move(items);
-    reply_op = abk::reply_op(OP_FETCH_FIELD);
+    reply_op = adm::reply_op(OP_FETCH_FIELD);
     reply_payload = encode_reply(OP_FETCH_FIELD, 0, std::span<const FieldValue>(&value, 1), "");
 }
 
@@ -691,4 +691,4 @@ void dispatch_field_request(CpuCalculationContext& context, std::uint32_t reques
     }
 }
 
-} // namespace abk
+} // namespace adm

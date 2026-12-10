@@ -1,4 +1,4 @@
-#include "abk/scf/stress.h"
+#include "adm/scf/stress.h"
 
 #include <array>
 #include <cassert>
@@ -7,11 +7,11 @@
 #include <cstddef>
 #include <numbers>
 
-#include "abk/parallel/comm_ops.h"
-#include "abk/scf/bessel.h"
-#include "abk/scf/kb.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/scf/bessel.h"
+#include "adm/scf/kb.h"
 
-namespace abk {
+namespace adm {
 namespace {
 
 //: 库仑因子 4π（e²=1、Hartree 原子单位；与 scf/potential.cpp 同一约定）。局域赝势的
@@ -938,4 +938,4 @@ StressStatus calc_stress_total(double volume, std::span<const double> k_weights,
     return StressStatus::OK;
 }
 
-} // namespace abk
+} // namespace adm

@@ -1,6 +1,6 @@
 """生成解析应力**NLCC 芯密度项**（report ⑦，第三子卡）的 Python 有限差分 + 解析双基准。
 
-被测实现：``include/abk/scf/stress.h`` 的 ``calc_stress_nlcc``、
+被测实现：``include/adm/scf/stress.h`` 的 ``calc_stress_nlcc``、
 ``calc_rho_core_transform``（type1）与 ``calc_rho_core_derivative``（type0）。
 
 统一约定（σ = +(1/Ω)∂E/∂ε，拉伸正、Hartree、e2 = 1；与 stress-01/02 同一套）：
@@ -38,9 +38,9 @@ import numpy as np
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.io import read_upf  # noqa: E402
-from abk.scf.planewave import enumerate_planewaves  # noqa: E402
-from abk.scf.potential import calc_structure_factor  # noqa: E402
+from adm.io import read_upf  # noqa: E402
+from adm.scf.planewave import enumerate_planewaves  # noqa: E402
+from adm.scf.potential import calc_structure_factor  # noqa: E402
 
 OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "stress_nlcc"
 UPF_PATH = REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"

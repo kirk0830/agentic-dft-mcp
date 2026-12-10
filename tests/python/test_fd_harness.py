@@ -1,6 +1,6 @@
 """力 FD 验证 harness 自测（任务卡 backlog/BL-fd-validation-harness）。
 
-被测：``abk.validation.validate_forces_fd`` / ``ForceFiniteDifferenceResult.to_metadata``。
+被测：``adm.validation.validate_forces_fd`` / ``ForceFiniteDifferenceResult.to_metadata``。
 应力侧 ``validate_stress_fd`` 的冒烟 / metadata 覆盖在 ``tests/python/test_stress_analytic.py``
 （16c-4a 解锁），本文件不再持有"Phase 2 占位"范围门。
 
@@ -32,8 +32,8 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf import BOHR_PER_ANGSTROM, calc_force_ewald, calc_forces  # noqa: E402
-from abk.validation import (  # noqa: E402
+from adm.scf import BOHR_PER_ANGSTROM, calc_force_ewald, calc_forces  # noqa: E402
+from adm.validation import (  # noqa: E402
     EV_PER_HARTREE_BOHR,
     EV_PER_HARTREE_PER_BOHR3,
     ForceFiniteDifferenceResult,
@@ -279,7 +279,7 @@ def test_metadata_schema_golden(gamma_component_result):
         "data_reuse",
         "handles",
     }
-    assert metadata["schema_version"] == "abk.validation.force-finite-difference/v1"
+    assert metadata["schema_version"] == "adm.validation.force-finite-difference/v1"
     assert metadata["quantity"] == "force"
     assert metadata["units"] == {
         "force": "hartree/bohr",
@@ -338,8 +338,8 @@ def test_metadata_schema_golden(gamma_component_result):
     assert set(metadata["data_reuse"]) == {
         "reference_scf", "perturbed_scf", "force_stress_sharing"
     }
-    assert metadata["handles"]["force_kernel"] == "abk.scf.calc_forces"
-    assert metadata["handles"]["scf_driver"] == "abk.scf.run_scf"
+    assert metadata["handles"]["force_kernel"] == "adm.scf.calc_forces"
+    assert metadata["handles"]["scf_driver"] == "adm.scf.run_scf"
 
     # MCP-ready：严格 JSON（allow_nan=False 会拒绝 NaN/Infinity），且往返无损。
     serialized = json.dumps(metadata, allow_nan=False)
@@ -431,7 +431,7 @@ def test_stress_unit_conversion_matches_ase():
     ``BOHR_PER_ANGSTROM`` 是"每 Å 的 Bohr 数"，故 Bohr³ = Å³ / ``BOHR_PER_ANGSTROM³``；
     除以它会把因子反成 4.03（≈1/45），metadata 里的 eV/Å³ 次要单位随之错 45 倍。
     """
-    from abk.ase import STRESS_TO_EV_PER_ANGSTROM3
+    from adm.ase import STRESS_TO_EV_PER_ANGSTROM3
 
     assert EV_PER_HARTREE_PER_BOHR3 == pytest.approx(183.63, rel=1e-3)
     assert EV_PER_HARTREE_PER_BOHR3 == pytest.approx(STRESS_TO_EV_PER_ANGSTROM3, rel=1e-12)

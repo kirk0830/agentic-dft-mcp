@@ -1,4 +1,4 @@
-"""占据 kernel 单测：``abk.scf.occupation.calc_occ_fermi_entropy``。
+"""占据 kernel 单测：``adm.scf.occupation.calc_occ_fermi_entropy``。
 
 原 ``tests/python/test_occupation.py`` 的"占据 kernel"段（ADR-0028 §3 包化拆分，纯搬移：
 断言 / 容差 / 参数化 / 参考数据一字未改）。期望值来源（不是实现自证）见包级契约文档
@@ -14,7 +14,7 @@ import math
 import numpy as np
 import pytest
 
-from abk.scf import calc_occ_fermi_entropy
+from adm.scf import calc_occ_fermi_entropy
 
 # --------------------------------------------------------------------------- 占据 kernel
 

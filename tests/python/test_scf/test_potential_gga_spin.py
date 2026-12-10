@@ -1,6 +1,6 @@
 """GGA PBE 共线自旋极化（nspin=2）交换关联能量 + 上下势（任务卡 BL-spin-02）。
 
-被测：``abk.scf.potential.calc_exc_vxc_gga_spin_libxc``、``abk.scf.libxc.calc_gga_exc_vxc_spin``
+被测：``adm.scf.potential.calc_exc_vxc_gga_spin_libxc``、``adm.scf.libxc.calc_gga_exc_vxc_spin``
 （libxc GGA nspin=2 的 σ 三分量交错契约）与既有的谱求导积木（每自旋调一次）。
 
 判据（任务卡硬门 + 接口先行实测）：
@@ -23,7 +23,7 @@
 import numpy as np
 import pytest
 
-from abk.scf import (
+from adm.scf import (
     calc_exc_vxc_gga_libxc,
     calc_exc_vxc_gga_spin_libxc,
     calc_grid_divergence,
@@ -44,11 +44,11 @@ LAYOUT_TOL = 1e-14
 
 try:
     _LIBXC_PATH = libxc.library_path()
-except OSError:  # 依赖前缀缺失/未设 ABK_LIBXC_PATH：C++ 侧仍由 ctest 覆盖同一接入
+except OSError:  # 依赖前缀缺失/未设 ADM_LIBXC_PATH：C++ 侧仍由 ctest 覆盖同一接入
     _LIBXC_PATH = None
 
 pytestmark = pytest.mark.skipif(
-    _LIBXC_PATH is None, reason="找不到 C libxc（libxc.so.9）；见 abk.scf.libxc.library_path"
+    _LIBXC_PATH is None, reason="找不到 C libxc（libxc.so.9）；见 adm.scf.libxc.library_path"
 )
 
 

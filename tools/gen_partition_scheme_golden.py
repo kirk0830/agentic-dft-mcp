@@ -11,8 +11,8 @@ import numpy as np
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf import BOHR_PER_ANGSTROM  # noqa: E402
-from abk.scf import planewave as pw  # noqa: E402
+from adm.scf import BOHR_PER_ANGSTROM  # noqa: E402
+from adm.scf import planewave as pw  # noqa: E402
 
 DEFAULT_OUTPUT = REPO_ROOT / "tests" / "data" / "partition_scheme" / "geometry.txt"
 

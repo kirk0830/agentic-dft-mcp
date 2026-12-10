@@ -14,9 +14,9 @@
 #include <string>
 #include <vector>
 
-#include "abk/parallel/comm_ops.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/scf/stress.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/scf/stress.h"
 
 // 解析应力第四子卡：Ewald 离子-离子项（report ⑥：倒空间 + 实空间 pair + G=0 背景）。
 // 硬门：
@@ -269,7 +269,7 @@ bool load_golden(const std::string& path, EwaldGolden& golden) {
 }
 
 std::string golden_path(const std::string& name) {
-    return std::string(ABK_TEST_DATA_DIR) + "/stress_ewald/" + name + ".txt";
+    return std::string(ADM_TEST_DATA_DIR) + "/stress_ewald/" + name + ".txt";
 }
 
 struct BlockSlice {
@@ -343,16 +343,16 @@ std::vector<double> make_scratch(std::size_t ng, std::size_t npairs, double fill
     return std::vector<double>(needed, fill);
 }
 
-std::array<double, 6> call_ewald(const abk::CommunicationDomain& cd, const EwaldGolden& golden,
+std::array<double, 6> call_ewald(const adm::CommunicationDomain& cd, const EwaldGolden& golden,
                                  const LocalEwald& local, std::vector<double>& scratch) {
     std::array<double, 7> output{};
     output[6] = 42.5; // 尾哨兵：内核只写 [0,6)
-    const abk::StressStatus status = abk::calc_stress_ewald(
+    const adm::StressStatus status = adm::calc_stress_ewald(
         cd, local.charge_structure_factor, local.g_cart, local.g_squared, golden.alpha,
         golden.reciprocal_energy, golden.total_charge, golden.volume, local.pair_vectors,
         local.pair_distances, local.pair_charge_products, scratch,
         std::span<double>(output.data(), 6));
-    EXPECT_EQ(status, abk::StressStatus::OK);
+    EXPECT_EQ(status, adm::StressStatus::OK);
     EXPECT_DOUBLE_EQ(output[6], 42.5) << "stress_6 只写 6 个分量";
     return to_array(std::span<const double>(output.data(), 6));
 }
@@ -361,7 +361,7 @@ std::array<double, 6> call_ewald(const abk::CommunicationDomain& cd, const Ewald
 class EwaldGoldenTest : public ::testing::TestWithParam<const char*> {};
 
 TEST_P(EwaldGoldenTest, MatchesAnalyticAndFiniteDifference) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     EwaldGolden golden;
     const std::string name = GetParam();
     ASSERT_TRUE(load_golden(golden_path(name), golden)) << "基准文件缺失或格式错：" << name;
@@ -394,7 +394,7 @@ TEST_P(EwaldGoldenTest, MatchesAnalyticAndFiniteDifference) {
                             std::exp(-0.25 * squared / golden.alpha) / squared;
     }
     double global_reciprocal = 0.0;
-    abk::allreduce(cd, &local_reciprocal, &global_reciprocal, 1);
+    adm::allreduce(cd, &local_reciprocal, &global_reciprocal, 1);
     const double reciprocal_energy = 2.0 * std::numbers::pi / golden.volume * global_reciprocal;
     EXPECT_NEAR(reciprocal_energy, golden.reciprocal_energy,
                 ANCHOR_TOL * std::max(1.0, std::abs(golden.reciprocal_energy)))
@@ -407,7 +407,7 @@ TEST_P(EwaldGoldenTest, MatchesAnalyticAndFiniteDifference) {
                       std::erfc(std::sqrt(golden.alpha) * distance) / distance;
     }
     double global_real = 0.0;
-    abk::allreduce(cd, &local_real, &global_real, 1);
+    adm::allreduce(cd, &local_real, &global_real, 1);
     const double real_energy = 0.5 * global_real;
     EXPECT_NEAR(real_energy, golden.real_energy,
                 ANCHOR_TOL * std::max(1.0, std::abs(golden.real_energy)))
@@ -424,7 +424,7 @@ TEST_P(EwaldGoldenTest, MatchesAnalyticAndFiniteDifference) {
                 ANCHOR_TOL * std::max(1.0, std::abs(golden.self_energy)))
         << name << "：Σ_self 口径（−√(α/π)ΣZ_a²）";
 
-    // 四项相加必须回到 Python `abk.scf.ewald.calc_ewald_energy` 的总能量（生成器已交叉校验）。
+    // 四项相加必须回到 Python `adm.scf.ewald.calc_ewald_energy` 的总能量（生成器已交叉校验）。
     const double total = reciprocal_energy + real_energy + background_energy + self_energy;
     EXPECT_NEAR(total, golden.ewald_energy,
                 ANCHOR_TOL * std::max(1.0, std::abs(golden.ewald_energy)))
@@ -729,7 +729,7 @@ std::array<double, 6> degenerate_finite_difference(const DegenerateEwald& system
 
 //: 退化算例的共同断言：内核 vs 测试侧独立 FD、错 Ω 幂与翻转符号的可分辨性。
 void expect_degenerate_matches(const DegenerateEwald& system, const std::string& label) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const std::size_t ng = system.charge_structure_factor.size();
     const std::size_t pair_count = system.pair_distances.size();
     ASSERT_GT(ng, 1U) << label;
@@ -770,12 +770,12 @@ void expect_degenerate_matches(const DegenerateEwald& system, const std::string&
         make_scratch(local_g_squared.size(), local_pair_distances.size(), 0.0);
 
     std::array<double, 6> stress{};
-    ASSERT_EQ(abk::calc_stress_ewald(cd, local_structure, local_g_cart, local_g_squared,
+    ASSERT_EQ(adm::calc_stress_ewald(cd, local_structure, local_g_cart, local_g_squared,
                                      system.alpha, system.reciprocal_energy(), system.total_charge,
                                      system.volume, local_pair_vectors, local_pair_distances,
                                      local_pair_products, scratch,
                                      std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
 
     constexpr double CENTRAL_STEP = 1e-4;
     const std::array<double, 6> finite_difference =
@@ -837,7 +837,7 @@ TEST(EwaldDegenerateFiniteDifferenceTest, TwoPointChargesMatchIndependentEnergyD
 
 // --- 硬门 5：立方对称（对角相等、非对角为零）-----------------------------------------------
 TEST(EwaldCubicSymmetryTest, DiagonalEqualAndOffDiagonalZero) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     EwaldGolden golden;
     ASSERT_TRUE(load_golden(golden_path("cubic_symmetric"), golden));
     ASSERT_TRUE(golden.impose_cubic);
@@ -854,7 +854,7 @@ TEST(EwaldCubicSymmetryTest, DiagonalEqualAndOffDiagonalZero) {
 
 // --- 硬门 6：归约域分层（G 球与 pair 列表都按 rank 切；对角/背景只加一次）---------------------
 TEST(EwaldReductionTest, PartialSumsAndGlobalScalarsAreObservable) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     EwaldGolden golden;
     ASSERT_TRUE(load_golden(golden_path("triclinic_general"), golden));
     const LocalEwald local = slice_ewald(golden, block_slice(golden.ng, cd.rank(), cd.size()),
@@ -875,7 +875,7 @@ TEST(EwaldReductionTest, PartialSumsAndGlobalScalarsAreObservable) {
                                 (0.25 * squared / golden.alpha + 1.0) / (squared * squared)
                           : 0.0;
     }
-    abk::calc_strain_coupling_6(std::span<const double>(scratch.data(), local.ng), local.g_cart,
+    adm::calc_strain_coupling_6(std::span<const double>(scratch.data(), local.ng), local.g_cart,
                                 std::span<double>(coupling.data(), coupling.size()));
     for (std::size_t component = 0; component < 6; ++component) {
         local_only[component] += coupling[component];
@@ -890,7 +890,7 @@ TEST(EwaldReductionTest, PartialSumsAndGlobalScalarsAreObservable) {
         scratch[pair_index] =
             -0.5 / golden.volume * local.pair_charge_products[pair_index] * kernel;
     }
-    abk::calc_strain_coupling_6(std::span<const double>(scratch.data(), local.npairs),
+    adm::calc_strain_coupling_6(std::span<const double>(scratch.data(), local.npairs),
                                 local.pair_vectors,
                                 std::span<double>(coupling.data(), coupling.size()));
     for (std::size_t component = 0; component < 6; ++component) {
@@ -930,7 +930,7 @@ TEST(EwaldReductionTest, PartialSumsAndGlobalScalarsAreObservable) {
 
 // --- 硬门 7：G = 0 掩码 / 空输入 / 形状守卫 / 非法值（ADR-0027 禁则 5）-------------------------
 TEST(EwaldGuardTest, ZeroVectorAndEmptyInputsCarryDiagonalOnly) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     std::array<double, 6> stress{};
     const double alpha = 0.4;
     const double volume = 4.0;
@@ -945,12 +945,12 @@ TEST(EwaldGuardTest, ZeroVectorAndEmptyInputsCarryDiagonalOnly) {
     const std::array<double, 1> zero_squared{0.0};
     const std::array<Complex, 1> one_structure{Complex(2.0, 0.5)};
     std::array<double, 1> flux_weights{};
-    ASSERT_EQ(abk::calc_stress_ewald(cd, one_structure, zero_g, zero_squared, alpha,
+    ASSERT_EQ(adm::calc_stress_ewald(cd, one_structure, zero_g, zero_squared, alpha,
                                      reciprocal_energy, total_charge, volume,
                                      std::span<const double>{}, std::span<const double>{},
                                      std::span<const double>{}, flux_weights,
                                      std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
     EXPECT_DOUBLE_EQ(flux_weights[0], 0.0) << "G=0 的 1/G⁴ 权重必须显式遮蔽";
     for (std::size_t component = 0; component < 3; ++component) {
         EXPECT_NEAR(stress[component], diagonal, ANCHOR_TOL) << "G=0：−E_rec/Ω + πQ²/(2αΩ²)";
@@ -960,28 +960,28 @@ TEST(EwaldGuardTest, ZeroVectorAndEmptyInputsCarryDiagonalOnly) {
     }
 
     // 空 G 集 + 空 pair 列表（P 任意）也是合法退化：只剩对角项，仍参与 allreduce。
-    ASSERT_EQ(abk::calc_stress_ewald(
+    ASSERT_EQ(adm::calc_stress_ewald(
                   cd, std::span<const Complex>{}, std::span<const double>{},
                   std::span<const double>{}, alpha, reciprocal_energy, total_charge, volume,
                   std::span<const double>{}, std::span<const double>{}, std::span<const double>{},
                   std::span<double>{}, std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
     for (std::size_t component = 0; component < 3; ++component) {
         EXPECT_NEAR(stress[component], diagonal, ANCHOR_TOL) << "空输入：对角只加一次";
     }
 
     // Q = 0 时背景项精确为 0（中性体系）。
-    ASSERT_EQ(abk::calc_stress_ewald(cd, std::span<const Complex>{}, std::span<const double>{},
+    ASSERT_EQ(adm::calc_stress_ewald(cd, std::span<const Complex>{}, std::span<const double>{},
                                      std::span<const double>{}, alpha, reciprocal_energy, 0.0,
                                      volume, std::span<const double>{}, std::span<const double>{},
                                      std::span<const double>{}, std::span<double>{},
                                      std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
     EXPECT_NEAR(stress[0], -reciprocal_energy / volume, ANCHOR_TOL) << "Q=0：背景项必须消失";
 }
 
 TEST(EwaldGuardTest, RejectsBadShapesAndValues) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     std::array<double, 6> stress{};
     std::array<double, 1> scratch{};
     const std::array<double, 3> one_g{1.0, 0.0, 0.0};
@@ -997,7 +997,7 @@ TEST(EwaldGuardTest, RejectsBadShapesAndValues) {
                           std::span<const double> pair_distances,
                           std::span<const double> pair_products, std::span<double> weights,
                           std::span<double> output) {
-        return abk::calc_stress_ewald(cd, structure, g_cart, g_squared, alpha, energy, charge,
+        return adm::calc_stress_ewald(cd, structure, g_cart, g_squared, alpha, energy, charge,
                                       volume, pair_vectors, pair_distances, pair_products, weights,
                                       output);
     };
@@ -1007,71 +1007,71 @@ TEST(EwaldGuardTest, RejectsBadShapesAndValues) {
     EXPECT_EQ(call(one_structure, one_g, one_squared, 1.0, 0.0, 1.0, 1.0, one_pair, one_distance,
                    one_product, scratch,
                    std::span<double>(short_stress.data(), short_stress.size())),
-              abk::StressStatus::BAD_SHAPE);
+              adm::StressStatus::BAD_SHAPE);
     // g_cart 不是 3 的整数倍。
     const std::array<double, 4> bad_g{1.0, 0.0, 0.0, 0.0};
     EXPECT_EQ(call(one_structure, bad_g, one_squared, 1.0, 0.0, 1.0, 1.0, one_pair, one_distance,
                    one_product, scratch, std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::BAD_SHAPE);
+              adm::StressStatus::BAD_SHAPE);
     // pair_vectors 不是 3 的整数倍。
     const std::array<double, 4> bad_pair{1.0, 0.0, 0.0, 0.0};
     EXPECT_EQ(call(one_structure, one_g, one_squared, 1.0, 0.0, 1.0, 1.0, bad_pair, one_distance,
                    one_product, scratch, std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::BAD_SHAPE);
+              adm::StressStatus::BAD_SHAPE);
     // |G|² 与 g_cart 不同长。
     const std::array<double, 2> two_squared{1.0, 2.0};
     EXPECT_EQ(call(one_structure, one_g, two_squared, 1.0, 0.0, 1.0, 1.0, one_pair, one_distance,
                    one_product, scratch, std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::BAD_SHAPE);
+              adm::StressStatus::BAD_SHAPE);
     // S_Z 与 g_cart 不同长。
     EXPECT_EQ(call(std::span<const Complex>{}, one_g, one_squared, 1.0, 0.0, 1.0, 1.0, one_pair,
                    one_distance, one_product, scratch,
                    std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::BAD_SHAPE);
+              adm::StressStatus::BAD_SHAPE);
     // pair 距离 / 电荷积与 pair 矢量不同长。
     EXPECT_EQ(call(one_structure, one_g, one_squared, 1.0, 0.0, 1.0, 1.0, one_pair,
                    std::span<const double>{}, one_product, scratch,
                    std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::BAD_SHAPE);
+              adm::StressStatus::BAD_SHAPE);
     // scratch 不足 max(ng, npairs)。
     EXPECT_EQ(call(one_structure, one_g, one_squared, 1.0, 0.0, 1.0, 1.0, one_pair, one_distance,
                    one_product, std::span<double>{},
                    std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::BAD_SHAPE);
+              adm::StressStatus::BAD_SHAPE);
     // 体积非正 / α 非正或非有限 / 能量非有限 / 电荷非有限。
     EXPECT_EQ(call(one_structure, one_g, one_squared, 1.0, 0.0, 1.0, -1.0, one_pair, one_distance,
                    one_product, scratch, std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::BAD_VALUE);
+              adm::StressStatus::BAD_VALUE);
     EXPECT_EQ(call(one_structure, one_g, one_squared, 0.0, 0.0, 1.0, 1.0, one_pair, one_distance,
                    one_product, scratch, std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::BAD_VALUE);
+              adm::StressStatus::BAD_VALUE);
     EXPECT_EQ(call(one_structure, one_g, one_squared, 1.0, std::numeric_limits<double>::infinity(),
                    1.0, 1.0, one_pair, one_distance, one_product, scratch,
                    std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::BAD_VALUE);
+              adm::StressStatus::BAD_VALUE);
     EXPECT_EQ(call(one_structure, one_g, one_squared, 1.0, 0.0,
                    std::numeric_limits<double>::quiet_NaN(), 1.0, one_pair, one_distance,
                    one_product, scratch, std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::BAD_VALUE);
+              adm::StressStatus::BAD_VALUE);
     // pair 距离 ≤ 0 会让 erfc/r³ 发散。
     const std::array<double, 1> zero_distance{0.0};
     EXPECT_EQ(call(one_structure, one_g, one_squared, 1.0, 0.0, 1.0, 1.0, one_pair, zero_distance,
                    one_product, scratch, std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::BAD_VALUE);
+              adm::StressStatus::BAD_VALUE);
     const std::array<double, 1> negative_distance{-1.0};
     EXPECT_EQ(call(one_structure, one_g, one_squared, 1.0, 0.0, 1.0, 1.0, one_pair,
                    negative_distance, one_product, scratch,
                    std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::BAD_VALUE);
+              adm::StressStatus::BAD_VALUE);
     // 合法最小输入回到 OK。
     EXPECT_EQ(call(one_structure, one_g, one_squared, 1.0, 0.0, 1.0, 1.0, one_pair, one_distance,
                    one_product, scratch, std::span<double>(stress.data(), stress.size())),
-              abk::StressStatus::OK);
+              adm::StressStatus::OK);
 }
 
 // --- 硬门 8：零热路径分配 + scratch 复用逐位 --------------------------------------------------
 TEST(EwaldMemoryTest, ZeroAllocationAndScratchReuse) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     EwaldGolden golden;
     ASSERT_TRUE(load_golden(golden_path("triclinic_general"), golden));
     const LocalEwald local = slice_ewald(golden, block_slice(golden.ng, cd.rank(), cd.size()),
@@ -1082,7 +1082,7 @@ TEST(EwaldMemoryTest, ZeroAllocationAndScratchReuse) {
     std::size_t allocations = 0;
     {
         AllocationProbe probe;
-        abk::calc_stress_ewald(cd, local.charge_structure_factor, local.g_cart, local.g_squared,
+        adm::calc_stress_ewald(cd, local.charge_structure_factor, local.g_cart, local.g_squared,
                                golden.alpha, golden.reciprocal_energy, golden.total_charge,
                                golden.volume, local.pair_vectors, local.pair_distances,
                                local.pair_charge_products, scratch,

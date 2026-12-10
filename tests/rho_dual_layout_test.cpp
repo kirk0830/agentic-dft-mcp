@@ -17,14 +17,14 @@
 #include <utility>
 #include <vector>
 
-#include "abk/core/buffer.h"
-#include "abk/fft/fft_kernel.h"
-#include "abk/parallel/comm_ops.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/parallel/fft_grid_rank_partition.h"
-#include "abk/pw/planewave_layout.h"
-#include "abk/pw/planewave_parallel_mapping.h"
-#include "abk/scf/rho.h"
+#include "adm/core/buffer.h"
+#include "adm/fft/fft_kernel.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/parallel/fft_grid_rank_partition.h"
+#include "adm/pw/planewave_layout.h"
+#include "adm/pw/planewave_parallel_mapping.h"
+#include "adm/scf/rho.h"
 
 // 任务卡 wave-3/16a-6a8：ρ(r) 在 a3 生产 wave 并集布局下的消费验证（测试-only）。
 // 输入全部由已验收内核独立产出：a3 `calc_k_local_mapping` 建逐 k 本地 map、a4 划分/setup、
@@ -136,7 +136,7 @@ void advance_rows(Tokens& tokens, std::size_t count, std::size_t width) {
 }
 
 bool read_layout_cases(std::vector<LayoutCase>& records) {
-    const std::string path = std::string(ABK_TEST_DATA_DIR) + "/planewave_layout/cases.txt";
+    const std::string path = std::string(ADM_TEST_DATA_DIR) + "/planewave_layout/cases.txt";
     Tokens tokens(path);
     if (!tokens.valid() || tokens.word() != "version" || tokens.size() != 1) {
         return false;
@@ -332,8 +332,8 @@ std::vector<Complex> sphere_values(const Sphere& sphere, std::size_t nband) {
 
 // --- 两布局划分 + caller-owned 工作区（a4 setup 形状） --------------------------------------
 struct DualParts {
-    abk::FftGridRankPartition wave;
-    abk::FftGridRankPartition density;
+    adm::FftGridRankPartition wave;
+    adm::FftGridRankPartition density;
     std::vector<Int> full_columns;
 };
 
@@ -341,18 +341,18 @@ bool build_parts(const Layout& layout, std::size_t nrank, std::size_t irank, Dua
     const std::size_t nstick = layout.ngrid_x * layout.ngrid_y;
     const std::array<std::size_t, 3> ngrid{layout.ngrid_x, layout.ngrid_y, layout.ngrid_z};
     std::vector<Int> parent(nstick, -1);
-    if (!abk::calc_parent_stick_table(layout.stick_columns, ngrid, parent)) {
+    if (!adm::calc_parent_stick_table(layout.stick_columns, ngrid, parent)) {
         return false;
     }
-    parts.wave = abk::build_fft_partition_balanced(layout.stick_len, layout.ngrid_z, nrank, irank);
+    parts.wave = adm::build_fft_partition_balanced(layout.stick_len, layout.ngrid_z, nrank, irank);
     const std::vector<std::size_t> full_lengths(nstick, layout.ngrid_z);
-    parts.density = abk::build_fft_partition_inherit(full_lengths, parent, parts.wave,
+    parts.density = adm::build_fft_partition_inherit(full_lengths, parent, parts.wave,
                                                      layout.ngrid_z, nrank, irank);
     parts.full_columns = full_stick_columns(nstick, layout.ngrid_y);
-    return abk::is_fft_partition_valid(parts.wave) && abk::is_fft_partition_valid(parts.density);
+    return adm::is_fft_partition_valid(parts.wave) && adm::is_fft_partition_valid(parts.density);
 }
 
-std::size_t scratch_count(const abk::FftGridRankPartition& part, std::size_t ngrid_z) {
+std::size_t scratch_count(const adm::FftGridRankPartition& part, std::size_t ngrid_z) {
     return std::max(part.ns_total * part.nplane_local, part.ns_local * ngrid_z);
 }
 
@@ -363,36 +363,36 @@ struct Workspace {
           stick_density(parts.density.ns_local * layout.ngrid_z),
           send_buf(std::max(scratch_count(parts.wave, layout.ngrid_z),
                             scratch_count(parts.density, layout.ngrid_z))),
-          recv_buf(send_buf.size()), plans_wave(abk::FFT_PLAN_COUNT),
-          plans_density(abk::FFT_PLAN_COUNT) {
-        abk::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, parts.wave.nplane_local,
+          recv_buf(send_buf.size()), plans_wave(adm::FFT_PLAN_COUNT),
+          plans_density(adm::FFT_PLAN_COUNT) {
+        adm::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, parts.wave.nplane_local,
                             parts.wave.ns_local, slab_work, stick_wave, plans_wave);
-        abk::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
+        adm::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
                             parts.density.nplane_local, parts.density.ns_local, slab_work,
                             stick_density, plans_density);
     }
     ~Workspace() {
-        abk::destroy_fft_plans(plans_wave);
-        abk::destroy_fft_plans(plans_density);
+        adm::destroy_fft_plans(plans_wave);
+        adm::destroy_fft_plans(plans_density);
     }
     Workspace(const Workspace&) = delete;
     Workspace& operator=(const Workspace&) = delete;
     Workspace(Workspace&&) = delete;
     Workspace& operator=(Workspace&&) = delete;
 
-    abk::Buffer<Complex> slab_work;
-    abk::Buffer<Complex> stick_wave;
-    abk::Buffer<Complex> stick_density;
-    abk::Buffer<Complex> send_buf;
-    abk::Buffer<Complex> recv_buf;
-    abk::Buffer<fftw_plan> plans_wave;
-    abk::Buffer<fftw_plan> plans_density;
+    adm::Buffer<Complex> slab_work;
+    adm::Buffer<Complex> stick_wave;
+    adm::Buffer<Complex> stick_density;
+    adm::Buffer<Complex> send_buf;
+    adm::Buffer<Complex> recv_buf;
+    adm::Buffer<fftw_plan> plans_wave;
+    adm::Buffer<fftw_plan> plans_density;
 };
 
 // --- a3 逐 k 本地 map（nk=1）；零本地行退化为 nk=1/ngmax=0 的空 map（ADR-0035 合法）----------
 bool make_single_k_mapping(const Sphere& sphere, const Layout& layout,
-                           const abk::FftGridRankPartition& part,
-                           abk::PlanewaveParallelMapping& map) {
+                           const adm::FftGridRankPartition& part,
+                           adm::PlanewaveParallelMapping& map) {
     const std::size_t ng_k = sphere.flat.size();
     std::vector<Int> local_glb(ng_k);
     std::vector<Int> local_miller(3 * ng_k);
@@ -400,28 +400,28 @@ bool make_single_k_mapping(const Sphere& sphere, const Layout& layout,
     std::vector<Int> local_grid(ng_k);
     const std::array<std::size_t, 3> ngrid{layout.ngrid_x, layout.ngrid_y, layout.ngrid_z};
     std::size_t ng_local = 0;
-    if (!abk::calc_k_local_mapping(sphere.flat, sphere.miller, layout.stick_columns, part, ngrid,
+    if (!adm::calc_k_local_mapping(sphere.flat, sphere.miller, layout.stick_columns, part, ngrid,
                                    local_glb, local_miller, local_fft, local_grid, ng_local)) {
         return false;
     }
-    map = abk::PlanewaveParallelMapping{};
+    map = adm::PlanewaveParallelMapping{};
     map.nk = 1;
     map.ngmax = ng_local;
     map.ng_per_k.assign(1, ng_local);
     if (ng_local == 0) {
-        return abk::is_mapping_valid(map);
+        return adm::is_mapping_valid(map);
     }
     const auto local_count = static_cast<std::ptrdiff_t>(ng_local);
     map.g_miller_index.assign(local_miller.begin(), local_miller.begin() + 3 * local_count);
     map.g_index_glb.assign(local_glb.begin(), local_glb.begin() + local_count);
     map.g_index_fft.assign(local_fft.begin(), local_fft.begin() + local_count);
     map.g_index_grid.assign(local_grid.begin(), local_grid.begin() + local_count);
-    return abk::is_mapping_valid(map) &&
-           abk::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z);
+    return adm::is_mapping_valid(map) &&
+           adm::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z);
 }
 
-bool make_density_mapping(const Layout& layout, const abk::FftGridRankPartition& part,
-                          abk::PlanewaveParallelMapping& map) {
+bool make_density_mapping(const Layout& layout, const adm::FftGridRankPartition& part,
+                          adm::PlanewaveParallelMapping& map) {
     const std::size_t count = npt_total(layout);
     std::vector<Int> local_glb(count, -1);
     std::vector<Int> local_miller(3 * count, -1);
@@ -429,11 +429,11 @@ bool make_density_mapping(const Layout& layout, const abk::FftGridRankPartition&
     std::vector<Int> local_grid(count, -1);
     std::size_t ng_local = 0;
     const std::array<std::size_t, 3> ngrid{layout.ngrid_x, layout.ngrid_y, layout.ngrid_z};
-    if (!abk::calc_full_grid_mapping(part, ngrid, local_glb, local_miller, local_fft, local_grid,
+    if (!adm::calc_full_grid_mapping(part, ngrid, local_glb, local_miller, local_fft, local_grid,
                                      ng_local)) {
         return false;
     }
-    map = abk::PlanewaveParallelMapping{};
+    map = adm::PlanewaveParallelMapping{};
     map.nk = 1;
     map.ngmax = ng_local;
     map.ng_per_k.assign(1, ng_local);
@@ -442,12 +442,12 @@ bool make_density_mapping(const Layout& layout, const abk::FftGridRankPartition&
     map.g_index_glb.assign(local_glb.begin(), local_glb.begin() + local_count);
     map.g_index_fft.assign(local_fft.begin(), local_fft.begin() + local_count);
     map.g_index_grid.assign(local_grid.begin(), local_grid.begin() + local_count);
-    return abk::is_mapping_valid(map) &&
-           abk::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z);
+    return adm::is_mapping_valid(map) &&
+           adm::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z);
 }
 
 //: 本地行 → 全局球 ordinal（生产 flat 语义 ↔ golden/参考 ordinal 语义的显式 searchsorted 置换）。
-std::vector<std::size_t> row_ordinals(const abk::PlanewaveParallelMapping& map,
+std::vector<std::size_t> row_ordinals(const adm::PlanewaveParallelMapping& map,
                                       const Sphere& sphere) {
     std::vector<std::size_t> ordinals(map.ngmax);
     for (std::size_t row = 0; row < map.ngmax; ++row) {
@@ -458,7 +458,7 @@ std::vector<std::size_t> row_ordinals(const abk::PlanewaveParallelMapping& map,
     return ordinals;
 }
 
-std::vector<Complex> local_wfc(const abk::PlanewaveParallelMapping& map,
+std::vector<Complex> local_wfc(const adm::PlanewaveParallelMapping& map,
                                const std::vector<std::size_t>& ordinals,
                                const std::vector<Complex>& values, std::size_t ng,
                                std::size_t nband) {
@@ -480,7 +480,7 @@ std::vector<Complex> band_values(const std::vector<Complex>& values, std::size_t
 //: density.py 串行参考（直接 Fourier 和 → 本 rank 的 z-slab，x 最快 [iz][iy][ix]）。
 std::vector<double> reference_slab(const Layout& layout, const Sphere& sphere,
                                    const std::vector<Complex>& values, std::span<const double> occ,
-                                   double volume, const abk::FftGridRankPartition& part) {
+                                   double volume, const adm::FftGridRankPartition& part) {
     const std::size_t ng = sphere.flat.size();
     const std::size_t npt_plane = plane_size(layout);
     const std::size_t plane_base = part.plane_start[part.irank];
@@ -509,25 +509,25 @@ std::vector<double> reference_slab(const Layout& layout, const Sphere& sphere,
 }
 
 // --- 调用包装（scratch 全部来自 setup） -----------------------------------------------------
-void call_rho(const abk::CommunicationDomain& cd, const Layout& layout, const DualParts& parts,
-              const abk::PlanewaveParallelMapping& map, std::span<const Complex> wfc,
+void call_rho(const adm::CommunicationDomain& cd, const Layout& layout, const DualParts& parts,
+              const adm::PlanewaveParallelMapping& map, std::span<const Complex> wfc,
               std::span<const double> occ, double volume, std::span<double> rho, Workspace& work) {
-    abk::calc_rho_from_wfc(cd, parts.wave, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
+    adm::calc_rho_from_wfc(cd, parts.wave, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
                            layout.stick_columns, wfc, occ, volume, rho, work.slab_work,
                            work.stick_wave, work.send_buf, work.recv_buf, work.plans_wave);
 }
 
-void forward_density(const abk::CommunicationDomain& cd, const Layout& layout,
-                     const DualParts& parts, const abk::PlanewaveParallelMapping& map,
+void forward_density(const adm::CommunicationDomain& cd, const Layout& layout,
+                     const DualParts& parts, const adm::PlanewaveParallelMapping& map,
                      std::span<const Complex> field_grid, std::span<Complex> field_g,
                      Workspace& work) {
-    abk::fft_grid_to_g(cd, parts.density, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
+    adm::fft_grid_to_g(cd, parts.density, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
                        parts.full_columns, field_grid, field_g, work.slab_work, work.stick_density,
                        work.send_buf, work.recv_buf, work.plans_density);
 }
 
 // --- 判据 / 归约 --------------------------------------------------------------------------
-void poison(abk::Buffer<Complex>& buffer) {
+void poison(adm::Buffer<Complex>& buffer) {
     std::fill_n(buffer.data(), buffer.size(), POISON);
 }
 
@@ -557,19 +557,19 @@ double largest_rho(std::span<const double> rho, bool& finite) {
     return largest;
 }
 
-double integrated_charge(const abk::CommunicationDomain& cd, std::span<const double> rho,
+double integrated_charge(const adm::CommunicationDomain& cd, std::span<const double> rho,
                          double volume, std::size_t npt) {
     double local = 0.0;
     for (const double value : rho) {
         local += value;
     }
     double total = 0.0;
-    abk::allreduce(cd, &local, &total, 1);
+    adm::allreduce(cd, &local, &total, 1);
     return total * volume / static_cast<double>(npt);
 }
 
 //: 逐带全局归一（Σ_G|c|²=1，Parseval 保证 Σρ·dV=Σocc），返回每带缩放因子（各 rank 一致）。
-std::vector<double> band_scales(const abk::CommunicationDomain& cd, std::span<const Complex> wfc,
+std::vector<double> band_scales(const adm::CommunicationDomain& cd, std::span<const Complex> wfc,
                                 std::size_t ng, std::size_t nband) {
     std::vector<double> scales(nband, 1.0);
     for (std::size_t band = 0; band < nband; ++band) {
@@ -578,7 +578,7 @@ std::vector<double> band_scales(const abk::CommunicationDomain& cd, std::span<co
             local += std::norm(wfc[band * ng + row]);
         }
         double total = 0.0;
-        abk::allreduce(cd, &local, &total, 1);
+        adm::allreduce(cd, &local, &total, 1);
         scales[band] = total > 0.0 ? 1.0 / std::sqrt(total) : 0.0;
     }
     return scales;
@@ -605,8 +605,8 @@ std::vector<Complex> scaled_values(const std::vector<Complex>& values, std::size
 }
 
 //: 本地 ρ slab → 全局实空间网格表（全局位置 = iz·nx·ny + iy·nx + ix），allreduce 后各 rank 同表。
-std::vector<double> gather_global_rho(const abk::CommunicationDomain& cd, const Layout& layout,
-                                      const abk::FftGridRankPartition& part,
+std::vector<double> gather_global_rho(const adm::CommunicationDomain& cd, const Layout& layout,
+                                      const adm::FftGridRankPartition& part,
                                       std::span<const double> slab) {
     const std::size_t npt_plane = plane_size(layout);
     std::vector<double> local(npt_total(layout), 0.0);
@@ -617,7 +617,7 @@ std::vector<double> gather_global_rho(const abk::CommunicationDomain& cd, const 
         }
     }
     std::vector<double> global(local.size(), 0.0);
-    abk::allreduce(cd, local.data(), global.data(), local.size());
+    adm::allreduce(cd, local.data(), global.data(), local.size());
     return global;
 }
 
@@ -711,7 +711,7 @@ bool load_rho_golden(const std::string& path, RhoGolden& golden) {
 
 //: 用旧 P=1 基准（Python density.py 产出）钉住本测试的参考公式，再把公式用于 a3 并集布局。
 void check_reference_anchor() {
-    const std::string path = std::string(ABK_TEST_DATA_DIR) + "/rho/grid4x3x5_p1.txt";
+    const std::string path = std::string(ADM_TEST_DATA_DIR) + "/rho/grid4x3x5_p1.txt";
     RhoGolden golden;
     ASSERT_TRUE(load_rho_golden(path, golden)) << "缺少既有 rho 基准：" << path;
     ASSERT_EQ(golden.nrank, 1U);
@@ -721,9 +721,9 @@ void check_reference_anchor() {
     layout.ngrid_z = golden.ngrid_z;
     layout.stick_len = golden.stick_len;
     layout.stick_columns = golden.stick_columns;
-    const abk::FftGridRankPartition part =
-        abk::build_fft_partition_balanced(layout.stick_len, layout.ngrid_z, 1, 0);
-    ASSERT_TRUE(abk::is_fft_partition_valid(part));
+    const adm::FftGridRankPartition part =
+        adm::build_fft_partition_balanced(layout.stick_len, layout.ngrid_z, 1, 0);
+    ASSERT_TRUE(adm::is_fft_partition_valid(part));
     ASSERT_EQ(part.stick_owner, golden.owner);
     ASSERT_EQ(part.nplane_per_rank, golden.nplane);
     const RhoGoldenRank& entry = golden.ranks[0];
@@ -779,7 +779,7 @@ void check_reference_anchor() {
 
 // 门 1：a3 nk=1 波函数并集布局 ρ(r) 对 density.py 串行参考（按 rank 切 slab）+ 解析 oracle。
 TEST(RhoDualLayoutTest, RhoMatchesReferenceInUnionLayout) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     check_reference_anchor();
     std::vector<LayoutCase> records;
     ASSERT_TRUE(read_layout_cases(records));
@@ -793,7 +793,7 @@ TEST(RhoDualLayoutTest, RhoMatchesReferenceInUnionLayout) {
         DualParts parts;
         ASSERT_TRUE(build_parts(layout, nrank, static_cast<std::size_t>(cd.rank()), parts));
         const Sphere sphere = sphere_of(*record, wanted.second);
-        abk::PlanewaveParallelMapping map;
+        adm::PlanewaveParallelMapping map;
         ASSERT_TRUE(make_single_k_mapping(sphere, layout, parts.wave, map)) << wanted.first;
 
         const std::size_t nband = 3;
@@ -837,8 +837,8 @@ TEST(RhoDualLayoutTest, RhoMatchesReferenceInUnionLayout) {
         }
         double total = 0.0;
         double expect_total = 0.0;
-        abk::allreduce(cd, &local_total, &total, 1);
-        abk::allreduce(cd, &local_expect, &expect_total, 1);
+        adm::allreduce(cd, &local_total, &total, 1);
+        adm::allreduce(cd, &local_expect, &expect_total, 1);
         EXPECT_LE(std::abs(total - expect_total), GLOBAL_TOL) << wanted.first << " 全局 ρ 和不一致";
 
         // occ 缩放：occ×2 ⇒ ρ×2。
@@ -893,7 +893,7 @@ TEST(RhoDualLayoutTest, RhoMatchesReferenceInUnionLayout) {
 
 // 门 2：电荷守恒跨分布并集（全局 allreduce Σρ·dV == Σocc）+ 解析单平面波常密度。
 TEST(RhoDualLayoutTest, ChargeConservationAcrossDistributedUnion) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     std::vector<LayoutCase> records;
     ASSERT_TRUE(read_layout_cases(records));
     const std::size_t nrank = static_cast<std::size_t>(cd.size());
@@ -907,7 +907,7 @@ TEST(RhoDualLayoutTest, ChargeConservationAcrossDistributedUnion) {
         DualParts parts;
         ASSERT_TRUE(build_parts(layout, nrank, static_cast<std::size_t>(cd.rank()), parts));
         const Sphere sphere = sphere_of(*record, wanted.second);
-        abk::PlanewaveParallelMapping map;
+        adm::PlanewaveParallelMapping map;
         ASSERT_TRUE(make_single_k_mapping(sphere, layout, parts.wave, map)) << wanted.first;
         const std::size_t nband = 3;
         const std::vector<Complex> values = sphere_values(sphere, nband);
@@ -938,7 +938,7 @@ TEST(RhoDualLayoutTest, ChargeConservationAcrossDistributedUnion) {
     DualParts parts;
     ASSERT_TRUE(build_parts(layout, nrank, static_cast<std::size_t>(cd.rank()), parts));
     const Sphere sphere = sphere_of(*record, 0U);
-    abk::PlanewaveParallelMapping map;
+    adm::PlanewaveParallelMapping map;
     ASSERT_TRUE(make_single_k_mapping(sphere, layout, parts.wave, map));
     const double volume = 8.0;
     const std::vector<double> occ{1.0};
@@ -962,7 +962,7 @@ TEST(RhoDualLayoutTest, ChargeConservationAcrossDistributedUnion) {
 
 // 门 3：零行 rank（ns_local>0 但该 k ngmax==0）与零棒 rank（ns_local==0）本地 ρ 非零且进集合。
 TEST(RhoDualLayoutTest, ZeroRowAndZeroStickRanksKeepNonzeroRho) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     std::vector<LayoutCase> records;
     ASSERT_TRUE(read_layout_cases(records));
     const std::size_t nrank = static_cast<std::size_t>(cd.size());
@@ -977,7 +977,7 @@ TEST(RhoDualLayoutTest, ZeroRowAndZeroStickRanksKeepNonzeroRho) {
         DualParts parts;
         ASSERT_TRUE(build_parts(layout, nrank, static_cast<std::size_t>(cd.rank()), parts));
         const Sphere sphere = sphere_of(*record, ik);
-        abk::PlanewaveParallelMapping map;
+        adm::PlanewaveParallelMapping map;
         ASSERT_TRUE(make_single_k_mapping(sphere, layout, parts.wave, map)) << name;
         const std::size_t nband = 2;
         const std::vector<double> occ{1.0, 0.5};
@@ -1014,8 +1014,8 @@ TEST(RhoDualLayoutTest, ZeroRowAndZeroStickRanksKeepNonzeroRho) {
         const std::size_t local_zero_row = (parts.wave.ns_local > 0 && map.ngmax == 0) ? 1U : 0U;
         std::size_t global_zero_stick = 0;
         std::size_t global_zero_row = 0;
-        abk::allreduce(cd, &local_zero_stick, &global_zero_stick, 1);
-        abk::allreduce(cd, &local_zero_row, &global_zero_row, 1);
+        adm::allreduce(cd, &local_zero_stick, &global_zero_stick, 1);
+        adm::allreduce(cd, &local_zero_row, &global_zero_row, 1);
         zero_stick_total = global_zero_stick;
         zero_row_total = global_zero_row;
     };
@@ -1042,7 +1042,7 @@ TEST(RhoDualLayoutTest, ZeroRowAndZeroStickRanksKeepNonzeroRho) {
 
 // 门 4：ρ(G) 密度桥（wave 布局产 ρ(r) → gather 全局网格 → density fullmesh 切 slab → 正变换）。
 TEST(RhoDualLayoutTest, RhoForwardTransformsInDensityLayout) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     std::vector<LayoutCase> records;
     ASSERT_TRUE(read_layout_cases(records));
     const LayoutCase* record = find_layout_case(records, "gamma_cubic");
@@ -1052,7 +1052,7 @@ TEST(RhoDualLayoutTest, RhoForwardTransformsInDensityLayout) {
     DualParts parts;
     ASSERT_TRUE(build_parts(layout, nrank, static_cast<std::size_t>(cd.rank()), parts));
     const Sphere sphere = sphere_of(*record, 0U);
-    abk::PlanewaveParallelMapping wave_map;
+    adm::PlanewaveParallelMapping wave_map;
     ASSERT_TRUE(make_single_k_mapping(sphere, layout, parts.wave, wave_map));
 
     const std::size_t nband = 2;
@@ -1102,7 +1102,7 @@ TEST(RhoDualLayoutTest, RhoForwardTransformsInDensityLayout) {
     EXPECT_LE(largest_cross / scale, CROSS_TOL)
         << "跨布局（density slab）ρ(r) 与同一网格位置的参考不一致，最大绝对差 " << largest_cross;
 
-    abk::PlanewaveParallelMapping density_map;
+    adm::PlanewaveParallelMapping density_map;
     ASSERT_TRUE(make_density_mapping(layout, parts.density, density_map));
     ASSERT_EQ(density_map.ngmax, parts.density.ng_local);
     std::vector<Complex> rho_g(density_map.ngmax, Complex{});
@@ -1118,7 +1118,7 @@ TEST(RhoDualLayoutTest, RhoForwardTransformsInDensityLayout) {
         }
     }
     Complex zero_g{};
-    abk::allreduce(cd, &local_zero, &zero_g, 1);
+    adm::allreduce(cd, &local_zero, &zero_g, 1);
     const std::size_t npt = npt_total(layout);
     double rho_local_sum = 0.0;
     for (const double value : global) {
@@ -1158,7 +1158,7 @@ TEST(RhoDualLayoutTest, RhoForwardTransformsInDensityLayout) {
 
 // 门 5：poison scratch 不影响 ρ；rho 尾哨兵不被写；空带集 / 全零占据 → ρ 全零。
 TEST(RhoDualLayoutTest, PoisonScratchTailSentinelAndEmptyBands) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     std::vector<LayoutCase> records;
     ASSERT_TRUE(read_layout_cases(records));
     const LayoutCase* record = find_layout_case(records, "gamma_cubic");
@@ -1168,7 +1168,7 @@ TEST(RhoDualLayoutTest, PoisonScratchTailSentinelAndEmptyBands) {
     DualParts parts;
     ASSERT_TRUE(build_parts(layout, nrank, static_cast<std::size_t>(cd.rank()), parts));
     const Sphere sphere = sphere_of(*record, 0U);
-    abk::PlanewaveParallelMapping map;
+    adm::PlanewaveParallelMapping map;
     ASSERT_TRUE(make_single_k_mapping(sphere, layout, parts.wave, map));
     const std::size_t nband = 3;
     const std::vector<Complex> values = sphere_values(sphere, nband);
@@ -1197,7 +1197,7 @@ TEST(RhoDualLayoutTest, PoisonScratchTailSentinelAndEmptyBands) {
             << "poison 过的 scratch 影响了 ρ（同输入同内核须完全覆盖）index=" << index;
     }
 
-    abk::Buffer<double> guarded(npt_loc + 1);
+    adm::Buffer<double> guarded(npt_loc + 1);
     std::fill_n(guarded.data(), guarded.size(), -42.0);
     call_rho(cd, layout, parts, map, std::span<const Complex>(wfc.data(), wfc.size()),
              std::span<const double>(occ.data(), occ.size()), volume,
@@ -1223,7 +1223,7 @@ TEST(RhoDualLayoutTest, PoisonScratchTailSentinelAndEmptyBands) {
 
 // 门 6：非法输入断言拒（单进程 death test，仿 a6 先例）。
 TEST(RhoDualLayoutTest, RejectsInvalidInputs) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     if (cd.size() != 1) {
         GTEST_SKIP() << "尺寸/契约 death test 只在单进程钉（MPI 多 fork 子进程不稳定）";
     }
@@ -1235,7 +1235,7 @@ TEST(RhoDualLayoutTest, RejectsInvalidInputs) {
     DualParts parts;
     ASSERT_TRUE(build_parts(layout, 1U, 0U, parts));
     const Sphere sphere = sphere_of(*record, 0U);
-    abk::PlanewaveParallelMapping map;
+    adm::PlanewaveParallelMapping map;
     ASSERT_TRUE(make_single_k_mapping(sphere, layout, parts.wave, map));
     ASSERT_GT(map.ngmax, 1U);
     const std::size_t nband = 2;
@@ -1253,7 +1253,7 @@ TEST(RhoDualLayoutTest, RejectsInvalidInputs) {
                  "");
 
     // map.nk > 1：单 k 约束拒绝。
-    abk::PlanewaveParallelMapping multi_k = map;
+    adm::PlanewaveParallelMapping multi_k = map;
     multi_k.nk = 2;
     EXPECT_DEATH(call_rho(cd, layout, parts, multi_k,
                           std::span<const Complex>(wfc.data(), wfc.size()),
@@ -1268,8 +1268,8 @@ TEST(RhoDualLayoutTest, RejectsInvalidInputs) {
                  "");
 
     // slab_work 尺寸不符。
-    abk::Buffer<Complex> short_slab(npt_loc - 1);
-    EXPECT_DEATH(abk::calc_rho_from_wfc(
+    adm::Buffer<Complex> short_slab(npt_loc - 1);
+    EXPECT_DEATH(adm::calc_rho_from_wfc(
                      cd, parts.wave, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
                      layout.stick_columns, std::span<const Complex>(wfc.data(), wfc.size()),
                      std::span<const double>(occ.data(), occ.size()), 10.0,

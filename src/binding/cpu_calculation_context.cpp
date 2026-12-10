@@ -1,21 +1,21 @@
-#include "abk/binding/cpu_calculation_context.h"
+#include "adm/binding/cpu_calculation_context.h"
 
 #include <algorithm>
 #include <cassert>
 #include <limits>
 #include <utility>
 
-#include "abk/fft/fft_kernel.h"
-#include "abk/fft/fft_threads.h"
-#include "abk/geometry/real_space_partition_scheme.h"
-#include "abk/geometry/reciprocal_space_partition_scheme.h"
-#include "abk/pw/planewave_enumeration.h"
-#include "abk/pw/planewave_layout.h"
-#include "abk/scf/davidson.h"
-#include "abk/scf/ewald.h"
-#include "abk/scf/kb.h"
+#include "adm/fft/fft_kernel.h"
+#include "adm/fft/fft_threads.h"
+#include "adm/geometry/real_space_partition_scheme.h"
+#include "adm/geometry/reciprocal_space_partition_scheme.h"
+#include "adm/pw/planewave_enumeration.h"
+#include "adm/pw/planewave_layout.h"
+#include "adm/scf/davidson.h"
+#include "adm/scf/ewald.h"
+#include "adm/scf/kb.h"
 
-namespace abk {
+namespace adm {
 namespace {
 
 using Complex = std::complex<double>;
@@ -1400,4 +1400,4 @@ std::span<Complex> CpuCalculationContext::stress_kb_derivative_local() noexcept 
                               stress_kb_derivative_local_.size());
 }
 
-} // namespace abk
+} // namespace adm

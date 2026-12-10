@@ -1,7 +1,7 @@
 """生成 wave-3/16a-6f「hpsi → DavidsonApplier 适配桥」的**独立 numpy 本征基准**。
 
-被测：``include/abk/scf/matrixfree.h::make_hpsi_applier`` 返回的闭包 + 既有 C++ ``davidson``。
-基准：在**同一 PW 哈密顿量**上（小 ng）用 Python 参考 ``abk.scf.hamiltonian.hpsi`` 作用于单位矢
+被测：``include/adm/scf/matrixfree.h::make_hpsi_applier`` 返回的闭包 + 既有 C++ ``davidson``。
+基准：在**同一 PW 哈密顿量**上（小 ng）用 Python 参考 ``adm.scf.hamiltonian.hpsi`` 作用于单位矢
 装配 ``ng × ng`` 稠密 H，再 ``numpy.linalg.eigh`` 取最低 ``nband`` 个本征对。它独立于 C++
 ``davidson`` 与适配桥本身（ADR-0023：稠密 H 只作小 ng 测试 golden，PW 生产永不物化）。
 
@@ -32,23 +32,23 @@ sys.path.insert(0, str(REPO_ROOT / "python"))
 
 
 def _load_numeric_scf():
-    """导入 ``abk.scf`` 数值子模块，跳过拉入 scipy 的包 ``__init__``（同 gen_hpsi_golden）。"""
-    import abk
+    """导入 ``adm.scf`` 数值子模块，跳过拉入 scipy 的包 ``__init__``（同 gen_hpsi_golden）。"""
+    import adm
 
-    package_name = "abk.scf"
+    package_name = "adm.scf"
     if package_name not in sys.modules:
         package = types.ModuleType(package_name)
-        package.__path__ = [str(Path(abk.__file__).resolve().parent / "scf")]
+        package.__path__ = [str(Path(adm.__file__).resolve().parent / "scf")]
         package.__package__ = package_name
         sys.modules[package_name] = package
-        setattr(abk, "scf", package)
+        setattr(adm, "scf", package)
     return package_name
 
 
 _LOAD_SCF = _load_numeric_scf()
 
-from abk.io import read_upf  # noqa: E402
-from abk.scf.hamiltonian import calc_kb_factorization, hpsi  # noqa: E402
+from adm.io import read_upf  # noqa: E402
+from adm.scf.hamiltonian import calc_kb_factorization, hpsi  # noqa: E402
 
 pw = importlib.import_module(f"{_LOAD_SCF}.planewave")
 

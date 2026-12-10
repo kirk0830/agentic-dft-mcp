@@ -1,9 +1,9 @@
-#include "abk/parallel/communication_domain.h"
+#include "adm/parallel/communication_domain.h"
 
-namespace abk {
+namespace adm {
 
 CommunicationDomain::CommunicationDomain() noexcept {
-#ifdef ABK_HAS_MPI
+#ifdef ADM_HAS_MPI
     handle_ = MPI_COMM_WORLD;
     MPI_Comm_rank(handle_, &rank_);
     MPI_Comm_size(handle_, &size_);
@@ -11,7 +11,7 @@ CommunicationDomain::CommunicationDomain() noexcept {
 }
 
 CommunicationDomain::~CommunicationDomain() {
-#ifdef ABK_HAS_MPI
+#ifdef ADM_HAS_MPI
     if (owned_ && handle_ != MPI_COMM_NULL) {
         MPI_Comm_free(&handle_);
     }
@@ -20,7 +20,7 @@ CommunicationDomain::~CommunicationDomain() {
 
 CommunicationDomain::CommunicationDomain(CommunicationDomain&& other) noexcept
     : rank_(other.rank_), size_(other.size_), owned_(other.owned_) {
-#ifdef ABK_HAS_MPI
+#ifdef ADM_HAS_MPI
     handle_ = other.handle_;
     other.handle_ = MPI_COMM_NULL;
 #endif
@@ -31,7 +31,7 @@ CommunicationDomain& CommunicationDomain::operator=(CommunicationDomain&& other)
     if (this == &other) {
         return *this;
     }
-#ifdef ABK_HAS_MPI
+#ifdef ADM_HAS_MPI
     if (owned_ && handle_ != MPI_COMM_NULL) {
         MPI_Comm_free(&handle_);
     }
@@ -45,7 +45,7 @@ CommunicationDomain& CommunicationDomain::operator=(CommunicationDomain&& other)
     return *this;
 }
 
-#ifdef ABK_HAS_MPI
+#ifdef ADM_HAS_MPI
 CommunicationDomain::CommunicationDomain(MPI_Comm handle, bool owned) noexcept
     : handle_(handle), owned_(owned) {
     MPI_Comm_rank(handle_, &rank_);
@@ -56,7 +56,7 @@ CommunicationDomain::CommunicationDomain(bool owned) noexcept : owned_(owned) {}
 #endif
 
 CommunicationDomain split_comm(const CommunicationDomain& parent, int color, int key) noexcept {
-#ifdef ABK_HAS_MPI
+#ifdef ADM_HAS_MPI
     MPI_Comm child = MPI_COMM_NULL;
     MPI_Comm_split(parent.handle(), color, key, &child);
     return CommunicationDomain(child, true);
@@ -69,7 +69,7 @@ CommunicationDomain split_comm(const CommunicationDomain& parent, int color, int
 }
 
 CommunicationDomain duplicate_comm(const CommunicationDomain& parent) noexcept {
-#ifdef ABK_HAS_MPI
+#ifdef ADM_HAS_MPI
     MPI_Comm child = MPI_COMM_NULL;
     MPI_Comm_dup(parent.handle(), &child);
     return CommunicationDomain(child, true);
@@ -79,4 +79,4 @@ CommunicationDomain duplicate_comm(const CommunicationDomain& parent) noexcept {
 #endif
 }
 
-} // namespace abk
+} // namespace adm

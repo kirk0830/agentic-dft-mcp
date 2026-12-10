@@ -13,23 +13,23 @@
 #include <string>
 #include <vector>
 
-#include "abk/parallel/comm_ops.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/scf/davidson.h"
-#include "abk/scf/dense_matrix.h"
-#include "abk/scf/linear_algebra.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/scf/davidson.h"
+#include "adm/scf/dense_matrix.h"
+#include "adm/scf/linear_algebra.h"
 
 namespace {
 
 using Complex = std::complex<double>;
-using abk::allreduce;
-using abk::CommunicationDomain;
-using abk::DenseMatrix;
-using abk::gemm;
-using abk::GemmStatus;
-using abk::Transpose;
+using adm::allreduce;
+using adm::CommunicationDomain;
+using adm::DenseMatrix;
+using adm::gemm;
+using adm::GemmStatus;
+using adm::Transpose;
 
-//: 对 Python 参考 `abk.scf.davidson` 的硬门（任务卡 ~1e-10）。
+//: 对 Python 参考 `adm.scf.davidson` 的硬门（任务卡 ~1e-10）。
 //: 两条本征路径（numpy 的 `S^{-1/2}`+eigh vs 本内核 zhegv）每轮的差是舍入量级，
 //: 迭代把它按收敛因子放大后仍 ~1e-12；1e-10 是「紧」的（任何实现错误的量级是
 //: 1e-3 以上：漏 Teter / Ry 单位 / 缺残差归约 / 漏重启都会改整条轨迹）。
@@ -108,7 +108,7 @@ public:
 };
 
 // --- golden 数据（tools/gen_davidson_golden.py 生成，%.17g / 复数 re-im 对落盘）---------
-// 参考是 Python `abk.scf.davidson`（wave-4/03）。算符是**测试侧稠密** Hermitian H（扮演
+// 参考是 Python `adm.scf.davidson`（wave-4/03）。算符是**测试侧稠密** Hermitian H（扮演
 // 生产 `hamiltonian.hpsi` 闭包的位置；PW 生产禁 ng×ng，ADR-0023 决策 1），可选合成 SPD
 // 重叠 S（`apply_s` 接口位）。`growth`/`applied` 是纯整数迭代轨迹：前者 = 每轮 RR 的子空间
 // 维数（重启与增量扩增的直接证据），后者 = 每次 `apply_h` 的行数（"只对新方向调算符"的
@@ -134,7 +134,7 @@ struct Golden {
 };
 
 std::string golden_path(const std::string& name) {
-    return std::string(ABK_TEST_DATA_DIR) + "/davidson/" + name + ".txt";
+    return std::string(ADM_TEST_DATA_DIR) + "/davidson/" + name + ".txt";
 }
 
 bool load_golden(const std::string& path, Golden& golden) {
@@ -401,8 +401,8 @@ struct Workspace {
           spsi(with_overlap ? nbase_x : 0, with_overlap ? ng_local : 0),
           correction(nband, ng_local), psi_rotated(nband, ng_local), hpsi_rotated(nband, ng_local),
           spsi_rotated(with_overlap ? nband : 0, with_overlap ? ng_local : 0), evals(nband),
-          subspace_work(abk::davidson_work_size(nbase_x, nband)),
-          real_work(abk::davidson_real_work_size(ng_local, nbase_x, nband)) {}
+          subspace_work(adm::davidson_work_size(nbase_x, nband)),
+          real_work(adm::davidson_real_work_size(ng_local, nbase_x, nband)) {}
 
     DenseMatrix psi;          // (nbase_x, ng_local) 子空间
     DenseMatrix hpsi;         // (nbase_x, ng_local)
@@ -501,7 +501,7 @@ constexpr const char* CONVERGED_CASES[] = {"ncpp_main", "ncpp_single_band", "ncp
 
 // --- 硬门 1：evals/niter/converged/轨迹 == Python `davidson`；矢量相位鲁棒 ----------------
 TEST(DavidsonTest, MatchesPythonGolden) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     int checked = 0;
     int cross_cases = 0;
     for (const char* name : CASES) {
@@ -524,12 +524,12 @@ TEST(DavidsonTest, MatchesPythonGolden) {
                                       test_case.nbase_x);
         Recorder recorder(cd, golden.nband, test_case.nbase_x, test_case.nbase_x, workspace.psi,
                           golden.max_iterations);
-        const abk::DavidsonApplier apply_h = [&operator_h, &recorder](const DenseMatrix& vectors,
+        const adm::DavidsonApplier apply_h = [&operator_h, &recorder](const DenseMatrix& vectors,
                                                                       DenseMatrix& applied) {
             recorder.record(vectors);
             operator_h.apply(vectors, applied);
         };
-        const abk::DavidsonApplier apply_s = [&operator_s](const DenseMatrix& vectors,
+        const adm::DavidsonApplier apply_s = [&operator_s](const DenseMatrix& vectors,
                                                            DenseMatrix& applied) {
             operator_s.apply(vectors, applied);
         };
@@ -538,15 +538,15 @@ TEST(DavidsonTest, MatchesPythonGolden) {
         for (std::size_t column = 0; column < test_case.count; ++column) {
             kinetic_local[column] = golden.kinetic[test_case.offset + column];
         }
-        const abk::DavidsonStatus status = abk::davidson(
-            cd, apply_h, with_overlap_enabled ? apply_s : abk::DavidsonApplier{}, guess,
+        const adm::DavidsonStatus status = adm::davidson(
+            cd, apply_h, with_overlap_enabled ? apply_s : adm::DavidsonApplier{}, guess,
             golden.nband, kinetic_local, golden.energy_tolerance, golden.max_iterations,
             golden.expansion_factor, 0, workspace.psi, workspace.hpsi, workspace.spsi,
             workspace.correction, workspace.psi_rotated, workspace.hpsi_rotated,
             workspace.spsi_rotated, workspace.evals,
             std::span<bool>(workspace.converged.data(), golden.nband), workspace.niter,
             workspace.subspace_work, workspace.real_work);
-        if (status != abk::DavidsonStatus::OK || operator_h.status != abk::GemmStatus::OK) {
+        if (status != adm::DavidsonStatus::OK || operator_h.status != adm::GemmStatus::OK) {
             // 非 OK 时立刻打印（各 rank 的状态必须一致；若不一致，继续往下会把后续
             // allreduce 挂死，故直接跳过这一例）。
             std::printf("davidson_test: %-20s P=%d rank=%d 状态 %d gemm %d\n", name, cd.size(),
@@ -653,7 +653,7 @@ TEST(DavidsonTest, MatchesPythonGolden) {
 // 与 RR 的同类判据同构：收敛用例的 evals 必须逐 ε 等于稠密 `H`（S=I）或广义 `(H, S)` 的最低
 // nband。这条同时钉住「取最低而非最高」与「谱没被预条件改写」。
 TEST(DavidsonTest, DenseSpectrumCrossCheck) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     int checked = 0;
     for (const char* name : CONVERGED_CASES) {
         Case test_case;
@@ -664,14 +664,14 @@ TEST(DavidsonTest, DenseSpectrumCrossCheck) {
         const std::size_t ng = golden.ng;
         std::vector<double> full_evals(ng);
         std::vector<Complex> full_evecs(ng * ng);
-        std::vector<Complex> work(abk::diagonalize_work_size(ng));
-        std::vector<double> real_work(abk::diagonalize_real_work_size(ng));
+        std::vector<Complex> work(adm::diagonalize_work_size(ng));
+        std::vector<double> real_work(adm::diagonalize_real_work_size(ng));
         const std::span<const Complex> overlap =
             golden.with_overlap ? const_span(golden.overlap) : std::span<const Complex>{};
-        ASSERT_EQ(abk::diagonalize(const_span(golden.operator_of), overlap,
+        ASSERT_EQ(adm::diagonalize(const_span(golden.operator_of), overlap,
                                    std::span<double>(full_evals), std::span<Complex>(full_evecs),
                                    std::span<Complex>(work), std::span<double>(real_work)),
-                  abk::DiagonalizeStatus::OK)
+                  adm::DiagonalizeStatus::OK)
             << name;
 
         Workspace workspace(golden.nband, test_case.count, test_case.nbase_x, golden.with_overlap);
@@ -682,11 +682,11 @@ TEST(DavidsonTest, DenseSpectrumCrossCheck) {
             golden.with_overlap
                 ? DistributedOperator(cd, golden.overlap, ng, test_case.nbase_x)
                 : DistributedOperator(cd, std::vector<Complex>(ng * ng), ng, test_case.nbase_x);
-        const abk::DavidsonApplier apply_h = [&operator_h](const DenseMatrix& vectors,
+        const adm::DavidsonApplier apply_h = [&operator_h](const DenseMatrix& vectors,
                                                            DenseMatrix& applied) {
             operator_h.apply(vectors, applied);
         };
-        const abk::DavidsonApplier apply_s = [&operator_s](const DenseMatrix& vectors,
+        const adm::DavidsonApplier apply_s = [&operator_s](const DenseMatrix& vectors,
                                                            DenseMatrix& applied) {
             operator_s.apply(vectors, applied);
         };
@@ -694,7 +694,7 @@ TEST(DavidsonTest, DenseSpectrumCrossCheck) {
         for (std::size_t column = 0; column < test_case.count; ++column) {
             kinetic_local[column] = golden.kinetic[test_case.offset + column];
         }
-        ASSERT_EQ(abk::davidson(cd, apply_h, golden.with_overlap ? apply_s : abk::DavidsonApplier{},
+        ASSERT_EQ(adm::davidson(cd, apply_h, golden.with_overlap ? apply_s : adm::DavidsonApplier{},
                                 guess, golden.nband, kinetic_local, golden.energy_tolerance,
                                 golden.max_iterations, golden.expansion_factor, 0, workspace.psi,
                                 workspace.hpsi, workspace.spsi, workspace.correction,
@@ -702,7 +702,7 @@ TEST(DavidsonTest, DenseSpectrumCrossCheck) {
                                 workspace.spsi_rotated, workspace.evals,
                                 std::span<bool>(workspace.converged.data(), golden.nband),
                                 workspace.niter, workspace.subspace_work, workspace.real_work),
-                  abk::DavidsonStatus::OK)
+                  adm::DavidsonStatus::OK)
             << name;
         const double scale = std::max(std::abs(full_evals.front()), 1.0);
         for (std::size_t band = 0; band < golden.nband; ++band) {
@@ -723,8 +723,8 @@ TEST(DavidsonTest, TeterPreconditionerMatchesHartreeAnalytic) {
     const std::vector<double> kinetic{0.0, 0.25, 0.5, 1.0, 2.0, 5.5, 37.0};
     std::vector<double> factor(kinetic.size(), 0.0);
     ASSERT_EQ(
-        abk::teter_preconditioner(std::span<const double>(kinetic), std::span<double>(factor)),
-        abk::DavidsonStatus::OK);
+        adm::teter_preconditioner(std::span<const double>(kinetic), std::span<double>(factor)),
+        adm::DavidsonStatus::OK);
     double worst = 0.0;
     double rydberg_worst = 0.0;
     for (std::size_t idx = 0; idx < kinetic.size(); ++idx) {
@@ -748,23 +748,23 @@ TEST(DavidsonTest, TeterPreconditionerMatchesHartreeAnalytic) {
     // 形状守卫：长度不符 ⇒ BAD_SHAPE（不静默只算前半段）。
     std::vector<double> shorter(kinetic.size() - 1, 0.0);
     EXPECT_EQ(
-        abk::teter_preconditioner(std::span<const double>(kinetic), std::span<double>(shorter)),
-        abk::DavidsonStatus::BAD_SHAPE);
+        adm::teter_preconditioner(std::span<const double>(kinetic), std::span<double>(shorter)),
+        adm::DavidsonStatus::BAD_SHAPE);
     // 零本地列（该 rank 无球内 G）是合法输入，不是错误。
-    EXPECT_EQ(abk::teter_preconditioner(std::span<const double>{}, std::span<double>{}),
-              abk::DavidsonStatus::OK);
+    EXPECT_EQ(adm::teter_preconditioner(std::span<const double>{}, std::span<double>{}),
+              adm::DavidsonStatus::OK);
 }
 
 // --- 护栏：参数 / 形状 ⇒ 状态码，且输出**不被改写**（不写零桩）------------------------------
 TEST(DavidsonTest, RejectsIllegalArguments) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Case test_case;
     if (!load_case("ncpp_main", cd, test_case)) {
         GTEST_SKIP() << "缺少 ncpp_main 基准";
     }
     const Golden& golden = test_case.golden;
     DistributedOperator operator_h(cd, golden.operator_of, golden.ng, test_case.nbase_x);
-    const abk::DavidsonApplier apply_h = [&operator_h](const DenseMatrix& vectors,
+    const adm::DavidsonApplier apply_h = [&operator_h](const DenseMatrix& vectors,
                                                        DenseMatrix& applied) {
         operator_h.apply(vectors, applied);
     };
@@ -772,10 +772,10 @@ TEST(DavidsonTest, RejectsIllegalArguments) {
     for (std::size_t column = 0; column < test_case.count; ++column) {
         kinetic_local[column] = golden.kinetic[test_case.offset + column];
     }
-    auto call = [&](Workspace& workspace, const abk::DavidsonApplier& applier,
+    auto call = [&](Workspace& workspace, const adm::DavidsonApplier& applier,
                     const DenseMatrix& guess, std::size_t nband, double tolerance,
                     std::size_t iterations, std::size_t factor, std::size_t max_subspace) {
-        return abk::davidson(cd, applier, abk::DavidsonApplier{}, guess, nband, kinetic_local,
+        return adm::davidson(cd, applier, adm::DavidsonApplier{}, guess, nband, kinetic_local,
                              tolerance, iterations, factor, max_subspace, workspace.psi,
                              workspace.hpsi, workspace.spsi, workspace.correction,
                              workspace.psi_rotated, workspace.hpsi_rotated, workspace.spsi_rotated,
@@ -791,22 +791,22 @@ TEST(DavidsonTest, RejectsIllegalArguments) {
         Workspace workspace(nband, test_case.count, nbase_x, false);
         DenseMatrix guess(nband, test_case.count);
         EXPECT_EQ(call(workspace, apply_h, guess, nband, 1e-10, 10, 1, 0),
-                  abk::DavidsonStatus::BAD_PARAM)
+                  adm::DavidsonStatus::BAD_PARAM)
             << "expansion_factor < 2";
         EXPECT_EQ(call(workspace, apply_h, guess, nband, 1e-10, 0, 2, 0),
-                  abk::DavidsonStatus::BAD_PARAM)
+                  adm::DavidsonStatus::BAD_PARAM)
             << "max_iterations < 1";
         EXPECT_EQ(call(workspace, apply_h, guess, nband, 0.0, 10, 2, 0),
-                  abk::DavidsonStatus::BAD_PARAM)
+                  adm::DavidsonStatus::BAD_PARAM)
             << "energy_tolerance <= 0";
         EXPECT_EQ(call(workspace, apply_h, guess, 0, 1e-10, 10, 2, 0),
-                  abk::DavidsonStatus::BAD_PARAM)
+                  adm::DavidsonStatus::BAD_PARAM)
             << "nband < 1";
         EXPECT_EQ(call(workspace, apply_h, guess, nband, 1e-10, 10, 2, nbase_x),
-                  abk::DavidsonStatus::BAD_PARAM)
+                  adm::DavidsonStatus::BAD_PARAM)
             << "nbase_x >= max_subspace（子空间超全 PW 空间）";
-        EXPECT_EQ(call(workspace, abk::DavidsonApplier{}, guess, nband, 1e-10, 10, 2, 0),
-                  abk::DavidsonStatus::BAD_PARAM)
+        EXPECT_EQ(call(workspace, adm::DavidsonApplier{}, guess, nband, 1e-10, 10, 2, 0),
+                  adm::DavidsonStatus::BAD_PARAM)
             << "apply_h 缺失";
     }
     // BAD_SHAPE 一族 + 输出不被改写。
@@ -817,20 +817,20 @@ TEST(DavidsonTest, RejectsIllegalArguments) {
         std::fill_n(workspace.psi_rotated.data(), nband * test_case.count, sentinel);
         DenseMatrix short_guess(nband - 1, test_case.count);
         EXPECT_EQ(call(workspace, apply_h, short_guess, nband, 1e-10, 10, 2, 0),
-                  abk::DavidsonStatus::BAD_SHAPE)
+                  adm::DavidsonStatus::BAD_SHAPE)
             << "psi_init 行数 != nband";
         DenseMatrix padded_guess(nband, test_case.count + 1);
         EXPECT_EQ(call(workspace, apply_h, padded_guess, nband, 1e-10, 10, 2, 0),
-                  abk::DavidsonStatus::BAD_SHAPE)
+                  adm::DavidsonStatus::BAD_SHAPE)
             << "psi_init 列数 != kinetic 长度";
         Workspace broken(nband, test_case.count, nbase_x, true);
-        EXPECT_EQ(abk::davidson(cd, apply_h, abk::DavidsonApplier{}, guess, nband, kinetic_local,
+        EXPECT_EQ(adm::davidson(cd, apply_h, adm::DavidsonApplier{}, guess, nband, kinetic_local,
                                 1e-10, 10, 2, 0, broken.psi, broken.hpsi, broken.spsi,
                                 broken.correction, broken.psi_rotated, broken.hpsi_rotated,
                                 broken.spsi_rotated, broken.evals,
                                 std::span<bool>(broken.converged.data(), nband), broken.niter,
                                 broken.subspace_work, broken.real_work),
-                  abk::DavidsonStatus::BAD_SHAPE)
+                  adm::DavidsonStatus::BAD_SHAPE)
             << "apply_s 缺省却给了非空 spsi 工作区";
         for (std::size_t idx = 0; idx < nband * test_case.count; ++idx) {
             ASSERT_EQ(workspace.psi_rotated.data()[idx], sentinel)
@@ -841,7 +841,7 @@ TEST(DavidsonTest, RejectsIllegalArguments) {
 
 // --- 秩亏护栏（决策 6）：扩增方向范数 < 1e-12 必须如实报错，不静默继续 ---------------------
 TEST(DavidsonTest, RankDeficiencyIsReported) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Case test_case;
     if (!load_case("ncpp_main", cd, test_case)) {
         GTEST_SKIP() << "缺少 ncpp_main 基准";
@@ -851,9 +851,9 @@ TEST(DavidsonTest, RankDeficiencyIsReported) {
     for (std::size_t column = 0; column < test_case.count; ++column) {
         kinetic_local[column] = golden.kinetic[test_case.offset + column];
     }
-    auto invoke = [&](Workspace& workspace, const abk::DavidsonApplier& applier,
+    auto invoke = [&](Workspace& workspace, const adm::DavidsonApplier& applier,
                       const DenseMatrix& guess) {
-        return abk::davidson(cd, applier, abk::DavidsonApplier{}, guess, golden.nband,
+        return adm::davidson(cd, applier, adm::DavidsonApplier{}, guess, golden.nband,
                              kinetic_local, 1e-10, 50, 2, 0, workspace.psi, workspace.hpsi,
                              workspace.spsi, workspace.correction, workspace.psi_rotated,
                              workspace.hpsi_rotated, workspace.spsi_rotated, workspace.evals,
@@ -863,13 +863,13 @@ TEST(DavidsonTest, RankDeficiencyIsReported) {
 
     // ① 零算符：残差恒为零 ⇒ 秩亏（不是"收敛"）。
     {
-        const abk::DavidsonApplier zero = [](const DenseMatrix& vectors, DenseMatrix& applied) {
+        const adm::DavidsonApplier zero = [](const DenseMatrix& vectors, DenseMatrix& applied) {
             std::fill_n(applied.data(), vectors.rows() * applied.ld(), Complex(0.0, 0.0));
         };
         Workspace workspace(golden.nband, test_case.count, test_case.nbase_x, false);
         DenseMatrix guess(golden.nband, test_case.count);
         copy_local_columns(golden.psi_init, golden.nband, golden.ng, test_case.offset, guess);
-        EXPECT_EQ(invoke(workspace, zero, guess), abk::DavidsonStatus::RANK_DEFICIENT)
+        EXPECT_EQ(invoke(workspace, zero, guess), adm::DavidsonStatus::RANK_DEFICIENT)
             << "零算符应报秩亏（决策 6：不静默给错误物理）";
     }
     // ② 猜测恰是最低 nband 个精确本征矢：残差在舍入层为零 ⇒ 秩亏。
@@ -877,12 +877,12 @@ TEST(DavidsonTest, RankDeficiencyIsReported) {
         const std::size_t ng = golden.ng;
         std::vector<double> full_evals(ng);
         std::vector<Complex> full_evecs(ng * ng);
-        std::vector<Complex> work(abk::diagonalize_work_size(ng));
-        std::vector<double> real_work(abk::diagonalize_real_work_size(ng));
-        ASSERT_EQ(abk::diagonalize(const_span(golden.operator_of), std::span<const Complex>{},
+        std::vector<Complex> work(adm::diagonalize_work_size(ng));
+        std::vector<double> real_work(adm::diagonalize_real_work_size(ng));
+        ASSERT_EQ(adm::diagonalize(const_span(golden.operator_of), std::span<const Complex>{},
                                    std::span<double>(full_evals), std::span<Complex>(full_evecs),
                                    std::span<Complex>(work), std::span<double>(real_work)),
-                  abk::DiagonalizeStatus::OK);
+                  adm::DiagonalizeStatus::OK);
         DenseMatrix guess(golden.nband, test_case.count);
         for (std::size_t band = 0; band < golden.nband; ++band) {
             for (std::size_t column = 0; column < test_case.count; ++column) {
@@ -891,31 +891,31 @@ TEST(DavidsonTest, RankDeficiencyIsReported) {
             }
         }
         DistributedOperator operator_h(cd, golden.operator_of, ng, test_case.nbase_x);
-        const abk::DavidsonApplier apply_h = [&operator_h](const DenseMatrix& vectors,
+        const adm::DavidsonApplier apply_h = [&operator_h](const DenseMatrix& vectors,
                                                            DenseMatrix& applied) {
             operator_h.apply(vectors, applied);
         };
         Workspace workspace(golden.nband, test_case.count, test_case.nbase_x, false);
-        EXPECT_EQ(invoke(workspace, apply_h, guess), abk::DavidsonStatus::RANK_DEFICIENT)
+        EXPECT_EQ(invoke(workspace, apply_h, guess), adm::DavidsonStatus::RANK_DEFICIENT)
             << "精确本征基的残差为零，应报秩亏";
     }
 }
 
 // --- 传播 3/13 的状态码：scc 非正定必须如实报错（不静默给另一组谱）-------------------------
 TEST(DavidsonTest, PropagatesNotPositiveDefinite) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Case test_case;
     if (!load_case("spsi_scaled", cd, test_case)) {
         GTEST_SKIP() << "缺少 spsi_scaled 基准";
     }
     const Golden& golden = test_case.golden;
     DistributedOperator operator_h(cd, golden.operator_of, golden.ng, test_case.nbase_x);
-    const abk::DavidsonApplier apply_h = [&operator_h](const DenseMatrix& vectors,
+    const adm::DavidsonApplier apply_h = [&operator_h](const DenseMatrix& vectors,
                                                        DenseMatrix& applied) {
         operator_h.apply(vectors, applied);
     };
     // Sψ ≡ 0 ⇒ scc = 0（半正定但奇异）⇒ RR 的 zhegv Cholesky 在主元 0 就失败。
-    const abk::DavidsonApplier zero_overlap = [](const DenseMatrix& vectors, DenseMatrix& applied) {
+    const adm::DavidsonApplier zero_overlap = [](const DenseMatrix& vectors, DenseMatrix& applied) {
         std::fill_n(applied.data(), vectors.rows() * applied.ld(), Complex(0.0, 0.0));
     };
     Workspace workspace(golden.nband, test_case.count, test_case.nbase_x, true);
@@ -925,20 +925,20 @@ TEST(DavidsonTest, PropagatesNotPositiveDefinite) {
     for (std::size_t column = 0; column < test_case.count; ++column) {
         kinetic_local[column] = golden.kinetic[test_case.offset + column];
     }
-    EXPECT_EQ(abk::davidson(cd, apply_h, zero_overlap, guess, golden.nband, kinetic_local, 1e-10,
+    EXPECT_EQ(adm::davidson(cd, apply_h, zero_overlap, guess, golden.nband, kinetic_local, 1e-10,
                             50, 2, 0, workspace.psi, workspace.hpsi, workspace.spsi,
                             workspace.correction, workspace.psi_rotated, workspace.hpsi_rotated,
                             workspace.spsi_rotated, workspace.evals,
                             std::span<bool>(workspace.converged.data(), golden.nband),
                             workspace.niter, workspace.subspace_work, workspace.real_work),
-              abk::DavidsonStatus::NOT_POSITIVE_DEFINITE);
+              adm::DavidsonStatus::NOT_POSITIVE_DEFINITE);
 }
 
 // --- 热路径零分配 + 禁 ng×ng（ADR-0019 / ADR-0023）----------------------------------------
 // 只在 P=1 上断言「零分配」：MPI 库内部缓冲不属本内核的分配（P>1 时 Allreduce 可能自行分配）。
 // P=1 覆盖同一份 Davidson/RR 代码路径（借用视图 + gemm + allreduce 的平凡分支）。
 TEST(DavidsonTest, HotPathDoesNotAllocate) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Case test_case;
     if (!load_case("ncpp_main", cd, test_case)) {
         GTEST_SKIP() << "缺少 ncpp_main 基准";
@@ -953,7 +953,7 @@ TEST(DavidsonTest, HotPathDoesNotAllocate) {
     DistributedOperator operator_h(cd, golden.operator_of, golden.ng, test_case.nbase_x);
     Recorder recorder(cd, golden.nband, test_case.nbase_x, test_case.nbase_x, workspace.psi,
                       golden.max_iterations);
-    const abk::DavidsonApplier apply_h = [&operator_h, &recorder](const DenseMatrix& vectors,
+    const adm::DavidsonApplier apply_h = [&operator_h, &recorder](const DenseMatrix& vectors,
                                                                   DenseMatrix& applied) {
         recorder.record(vectors);
         operator_h.apply(vectors, applied);
@@ -965,12 +965,12 @@ TEST(DavidsonTest, HotPathDoesNotAllocate) {
     // 预热：首次 gemm（OpenBLAS 线程池）/ MPI 惰性初始化不属于「每轮」的分配。
     (void)operator_h.apply(guess, workspace.psi_rotated);
 
-    abk::DavidsonStatus status = abk::DavidsonStatus::BAD_SHAPE;
+    adm::DavidsonStatus status = adm::DavidsonStatus::BAD_SHAPE;
     std::size_t observed_count = 0;
     std::size_t observed_largest = 0;
     {
         AllocationProbe probe;
-        status = abk::davidson(cd, apply_h, abk::DavidsonApplier{}, guess, golden.nband,
+        status = adm::davidson(cd, apply_h, adm::DavidsonApplier{}, guess, golden.nband,
                                kinetic_local, golden.energy_tolerance, golden.max_iterations,
                                golden.expansion_factor, 0, workspace.psi, workspace.hpsi,
                                workspace.spsi, workspace.correction, workspace.psi_rotated,
@@ -980,7 +980,7 @@ TEST(DavidsonTest, HotPathDoesNotAllocate) {
         observed_count = probe.count();
         observed_largest = probe.largest();
     }
-    ASSERT_EQ(status, abk::DavidsonStatus::OK);
+    ASSERT_EQ(status, adm::DavidsonStatus::OK);
     EXPECT_EQ(observed_count, 0u) << "Davidson 在热路径上发生了堆分配（工作区应全部预分配）";
     // 禁 ng×ng：物化 (ng, ng) 复数至少是一次 16·ng² 字节的分配。
     EXPECT_LT(observed_largest, 16 * golden.ng * golden.ng) << "出现了 ng×ng 量级的分配";

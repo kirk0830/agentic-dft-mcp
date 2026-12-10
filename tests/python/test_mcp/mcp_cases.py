@@ -4,7 +4,7 @@
 数据平面原语 ``inspect_field``/``push_field``/``session_status``、facade 三轨同形追加成员），
 不跑 SCF 数值。故 Si 几何只作"有一个合法 setup 的 session"用，物理量一律不比对。
 
-导入顺序：``numpy`` 先于 ``abk``（与 ``si_fixtures`` 同一理由：``abk._core`` 与 numpy 各带
+导入顺序：``numpy`` 先于 ``adm``（与 ``si_fixtures`` 同一理由：``adm._core`` 与 numpy 各带
 一份 BLAS，逐位 golden 基线按"numpy 先"录；本目录不做逐位比对，但保持同一顺序以免偶发差异）。
 """
 
@@ -13,7 +13,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-import numpy as np  # noqa: I001  (必须先于 abk；见模块 docstring)
+import numpy as np  # noqa: I001  (必须先于 adm；见模块 docstring)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 _EXTRA_PATHS = (
@@ -25,7 +25,7 @@ for _extra in _EXTRA_PATHS:
     if str(_extra) not in sys.path:
         sys.path.insert(0, str(_extra))
 
-from abk.mcp import SessionRegistry  # noqa: E402
+from adm.mcp import SessionRegistry  # noqa: E402
 from si_fixtures import (  # noqa: E402  (Si 几何 + threads 轨 session 构造)
     SI_ANGULAR,
     SI_EXPANSION,

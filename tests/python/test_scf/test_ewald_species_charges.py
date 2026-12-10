@@ -4,7 +4,7 @@
 
 - ``run_scf._setup._setup_ewald``：从 PP 袋读逐物种价电子数 ``z_per_species``，按边界派生的
   ``species_index`` 取逐原子电荷 ``atom_charges = z_per_species[species_index]``，再喂
-  :func:`abk.scf.ewald.calc_ewald_energy`。``nspecies == 1`` 时逐位等于原 ``np.full(natom, z)``
+  :func:`adm.scf.ewald.calc_ewald_energy`。``nspecies == 1`` 时逐位等于原 ``np.full(natom, z)``
   （退化由构造，决策3）。
 - driver：``number_of_electrons = float(atom_charges.sum())``（Σ_a Z_κ(a)）；带数函数
   ``_check_occupied_bands`` / ``_calc_number_of_bands`` **不改**，消费 ``N_e = ΣZ`` 自然随之。
@@ -30,9 +30,9 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
-from abk.scf import calc_ewald_energy, prepare_input  # noqa: E402
-from abk.scf.run_scf._setup import (  # noqa: E402
+from adm.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import calc_ewald_energy, prepare_input  # noqa: E402
+from adm.scf.run_scf._setup import (  # noqa: E402
     _calc_number_of_bands,
     _check_occupied_bands,
     _setup_ewald,

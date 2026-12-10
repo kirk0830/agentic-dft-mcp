@@ -1,4 +1,4 @@
-#include "abk/scf/davidson.h"
+#include "adm/scf/davidson.h"
 
 #include <algorithm>
 #include <cassert>
@@ -7,11 +7,11 @@
 #include <cstddef>
 #include <span>
 
-#include "abk/parallel/comm_ops.h"
-#include "abk/scf/linear_algebra.h"
-#include "abk/scf/rayleigh_ritz.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/scf/linear_algebra.h"
+#include "adm/scf/rayleigh_ritz.h"
 
-// 迭代体与 Python 参考 `abk.scf.davidson` 逐句对应（见头文件「迭代 9 步」）。两个「只能用
+// 迭代体与 Python 参考 `adm.scf.davidson` 逐句对应（见头文件「迭代 9 步」）。两个「只能用
 // 缓存」的地方各留一条注释：残差**不重调** apply_h（决策 4），重启**不重调** apply_h。
 //
 // 每轮的借用视图（DenseMatrix 的引用模式，零分配）：
@@ -19,7 +19,7 @@
 //   - 子空间方阵（hcc/scc/product/evecs_all）与 vcc：借用 scratch 的**前 nstart²/nstart·nband
 //     个元素、ld = nstart/nband**（内容是 scratch，布局不必跨轮稳定；RR 要求紧凑）。
 
-namespace abk {
+namespace adm {
 namespace {
 
 using Complex = std::complex<double>;
@@ -319,4 +319,4 @@ DavidsonStatus davidson(const CommunicationDomain& cd, const DavidsonApplier& ap
     return DavidsonStatus::OK;
 }
 
-} // namespace abk
+} // namespace adm

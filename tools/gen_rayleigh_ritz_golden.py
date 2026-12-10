@@ -1,9 +1,9 @@
 """生成 C++ Rayleigh-Ritz 子空间对角化原语的 **Python 对照基准**（任务卡 wave-3/13）。
 
-被测实现：``include/abk/scf/rayleigh_ritz.h::rayleigh_ritz``（一次子空间对角化：hcc/scc 组装 →
+被测实现：``include/adm/scf/rayleigh_ritz.h::rayleigh_ritz``（一次子空间对角化：hcc/scc 组装 →
 广义本征 → 旋转；``nstart × nstart`` 子空间量，**禁 ng×ng**，ADR-0023 决策 1）。
 
-对照基线是 **Python 参考** ``python/abk/scf/rayleigh_ritz.py::rayleigh_ritz``（wave-4/02 已验收），
+对照基线是 **Python 参考** ``python/adm/scf/rayleigh_ritz.py::rayleigh_ritz``（wave-4/02 已验收），
 即任务卡硬门「C++ == Python ~1e-12」。Python 侧不因本卡改动（ADR-0017）。
 
 **为什么 psi_rotated/vcc 必须相位鲁棒对照**：子空间本征矢的相位由实现自由选择（C++ 走 LAPACK
@@ -37,7 +37,7 @@ import numpy as np
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf.rayleigh_ritz import rayleigh_ritz  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf.rayleigh_ritz import rayleigh_ritz  # noqa: E402  (须在 sys.path 修正后导入)
 
 OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "rayleigh_ritz"
 #: 固定随机种子：生成即确定（重跑逐位相同）。

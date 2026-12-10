@@ -1,12 +1,12 @@
 """生成 G 空间对角场 + Hartree 势内核的 **Python 对照基准**（任务卡 wave-3/04）。
 
-被测实现：``include/abk/scf/potential.h``
+被测实现：``include/adm/scf/potential.h``
   - ``calc_g_squared_kinetic``（Miller 指标 + 倒格基本矢 → g_cart / |G|² / 动能对角）；
   - ``calc_vhartree``（vh(G)=4πρ(G)/|G|²，G=0 → 0）。
 对照基线是 **Python 串行参考**：
-  - ``python/abk/scf/planewave.py::enumerate_planewaves`` 的 ``g_cart`` / ``g2`` / ``kinetic``
+  - ``python/adm/scf/planewave.py::enumerate_planewaves`` 的 ``g_cart`` / ``g2`` / ``kinetic``
     （``reciprocal = 2π·inv(cell).T``、``g_cart = triples @ reciprocal``、``kinetic = g2/2``）；
-  - ``python/abk/scf/potential.py::calc_vhartree``。
+  - ``python/adm/scf/potential.py::calc_vhartree``。
 即任务卡硬门「C++ == Python ~1e-12」。Python 侧不因本卡改动。
 
 与本 rank 相关的只有**索引划分**（``planewave_mpi.decompose_sticks``，与 wave-3/02/03 同一份
@@ -33,10 +33,10 @@ from mpi4py import MPI
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf import BOHR_PER_ANGSTROM  # noqa: E402  (须在 sys.path 修正后导入)
-from abk.scf import planewave as pw  # noqa: E402
-from abk.scf import planewave_mpi as pwm  # noqa: E402
-from abk.scf.potential import calc_vhartree  # noqa: E402
+from adm.scf import BOHR_PER_ANGSTROM  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import planewave as pw  # noqa: E402
+from adm.scf import planewave_mpi as pwm  # noqa: E402
+from adm.scf.potential import calc_vhartree  # noqa: E402
 
 OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "vh"
 #: 密度系数种子（与 rank 无关：各 rank 只取自己那一列子集）。

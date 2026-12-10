@@ -8,8 +8,8 @@
 #include <type_traits>
 #include <vector>
 
-#include "abk/core/buffer.h"
-#include "abk/core/buffer_view.h"
+#include "adm/core/buffer.h"
+#include "adm/core/buffer_view.h"
 
 // ADR-0014：C++ 存储 ↔ numpy 的零拷贝桥。
 // 跨语言只传 pointer + shape + stride + dtype + lifetime token（numpy 数组的 base 对象），
@@ -19,7 +19,7 @@
 //   数组.base = 持有内存的 Python 对象（Buffer 实例，或 keep_alive 串到 Buffer 的视图实例）。
 //   numpy 数组析构 → base 引用计数归零 → C++ 对象析构 → 内存释放；顺序由引用计数保证，
 //   不依赖 Python 侧的删除顺序。
-namespace abk::binding {
+namespace adm::binding {
 
 // 单一元素的 numpy dtype：double → float64、complex<double> → complex128（ADR-0014 的标量集）。
 template <typename T>
@@ -129,4 +129,4 @@ void expose_vector_field(pybind11::class_<Record>& wrapper, const char* name,
         description);
 }
 
-} // namespace abk::binding
+} // namespace adm::binding

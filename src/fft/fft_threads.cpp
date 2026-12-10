@@ -1,9 +1,9 @@
-#include "abk/fft/fft_threads.h"
+#include "adm/fft/fft_threads.h"
 
 #include <cassert>
 #include <fftw3.h>
 
-namespace abk {
+namespace adm {
 
 void init_fft_threads(int nthreads) {
     assert(nthreads >= 1 && "FFTW 线程数至少为 1");
@@ -22,4 +22,4 @@ void cleanup_fft_threads() noexcept {
     fftw_cleanup_threads();
 }
 
-} // namespace abk
+} // namespace adm

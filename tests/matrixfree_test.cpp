@@ -16,19 +16,19 @@
 #include <string>
 #include <vector>
 
-#include "abk/core/buffer.h"
-#include "abk/fft/fft_kernel.h"
-#include "abk/parallel/comm_ops.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/parallel/fft_grid_rank_partition.h"
-#include "abk/pw/hpsi.h"
-#include "abk/pw/planewave_layout.h"
-#include "abk/pw/planewave_parallel_mapping.h"
-#include "abk/scf/davidson.h"
-#include "abk/scf/dense_matrix.h"
-#include "abk/scf/kb.h"
-#include "abk/scf/matrixfree.h"
-#include "abk/scf/potential.h"
+#include "adm/core/buffer.h"
+#include "adm/fft/fft_kernel.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/parallel/fft_grid_rank_partition.h"
+#include "adm/pw/hpsi.h"
+#include "adm/pw/planewave_layout.h"
+#include "adm/pw/planewave_parallel_mapping.h"
+#include "adm/scf/davidson.h"
+#include "adm/scf/dense_matrix.h"
+#include "adm/scf/kb.h"
+#include "adm/scf/matrixfree.h"
+#include "adm/scf/potential.h"
 
 // 任务卡 wave-3/16a-6f：pw 顶层 `hpsi` → `DavidsonApplier` 适配桥。测试-only，输入全部由已验收
 // 内核独立产出：a3 本地映射、a5 G+k/kinetic、calc_kb_factorization 的真实多投影子 P/C、真实
@@ -144,7 +144,7 @@ struct Golden {
 };
 
 bool load_golden(const std::string& name, Golden& golden) {
-    const std::string path = std::string(ABK_TEST_DATA_DIR) + "/matrixfree/" + name + ".txt";
+    const std::string path = std::string(ADM_TEST_DATA_DIR) + "/matrixfree/" + name + ".txt";
     Tokens tokens(path);
     if (!tokens.valid()) {
         return false;
@@ -220,7 +220,7 @@ struct Tables {
 };
 
 bool load_tables(const std::string& name, Tables& tables) {
-    const std::string path = std::string(ABK_TEST_DATA_DIR) + "/kb/" + name + "_p1.txt";
+    const std::string path = std::string(ADM_TEST_DATA_DIR) + "/kb/" + name + "_p1.txt";
     Tokens tokens(path);
     if (!tokens.valid()) {
         return false;
@@ -342,35 +342,35 @@ std::span<const Int> column_span(const Layout& layout) {
     return {layout.stick_columns.data(), layout.stick_columns.size()};
 }
 
-abk::FftGridRankPartition make_partition(const Layout& layout, const abk::CommunicationDomain& cd) {
-    return abk::build_fft_partition_balanced(layout.stick_len, layout.ngrid_z,
+adm::FftGridRankPartition make_partition(const Layout& layout, const adm::CommunicationDomain& cd) {
+    return adm::build_fft_partition_balanced(layout.stick_len, layout.ngrid_z,
                                              static_cast<std::size_t>(cd.size()),
                                              static_cast<std::size_t>(cd.rank()));
 }
 
 struct Workspace {
-    Workspace(const Layout& layout, const abk::FftGridRankPartition& part)
+    Workspace(const Layout& layout, const adm::FftGridRankPartition& part)
         : slab_work(part.nplane_local * plane_size(layout)),
           stick_work(part.ns_local * layout.ngrid_z),
           send_buf(std::max(part.ns_total * part.nplane_local, part.ns_local * layout.ngrid_z)),
           recv_buf(std::max(part.ns_total * part.nplane_local, part.ns_local * layout.ngrid_z)),
-          plans(abk::FFT_PLAN_COUNT) {
-        abk::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, part.nplane_local,
+          plans(adm::FFT_PLAN_COUNT) {
+        adm::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, part.nplane_local,
                             part.ns_local, slab_work, stick_work, plans);
     }
     ~Workspace() {
-        abk::destroy_fft_plans(plans);
+        adm::destroy_fft_plans(plans);
     }
     Workspace(const Workspace&) = delete;
     Workspace& operator=(const Workspace&) = delete;
     Workspace(Workspace&&) = delete;
     Workspace& operator=(Workspace&&) = delete;
 
-    abk::Buffer<Complex> slab_work;
-    abk::Buffer<Complex> stick_work;
-    abk::Buffer<Complex> send_buf;
-    abk::Buffer<Complex> recv_buf;
-    abk::Buffer<fftw_plan> plans;
+    adm::Buffer<Complex> slab_work;
+    adm::Buffer<Complex> stick_work;
+    adm::Buffer<Complex> send_buf;
+    adm::Buffer<Complex> recv_buf;
+    adm::Buffer<fftw_plan> plans;
 };
 
 std::span<const Complex> const_span(const std::vector<Complex>& values) {
@@ -420,8 +420,8 @@ std::array<double, 9> reciprocal_of(const std::array<double, 9>& cell) {
 
 //: a3 逐 k 本地映射（nk=1）；零本地行退化为 nk=1/ngmax=0 的空 map（ADR-0035 合法）。
 bool make_local_mapping(const Golden& golden, const Layout& layout,
-                        const abk::FftGridRankPartition& part,
-                        abk::PlanewaveParallelMapping& map) {
+                        const adm::FftGridRankPartition& part,
+                        adm::PlanewaveParallelMapping& map) {
     const std::size_t ng_k = golden.sphere_flat.size();
     std::vector<Int> local_glb(ng_k);
     std::vector<Int> local_miller(3 * ng_k);
@@ -429,28 +429,28 @@ bool make_local_mapping(const Golden& golden, const Layout& layout,
     std::vector<Int> local_grid(ng_k);
     const std::array<std::size_t, 3> ngrid{layout.ngrid_x, layout.ngrid_y, layout.ngrid_z};
     std::size_t ng_local = 0;
-    if (!abk::calc_k_local_mapping(golden.sphere_flat, golden.sphere_miller,
+    if (!adm::calc_k_local_mapping(golden.sphere_flat, golden.sphere_miller,
                                    layout.stick_columns, part, ngrid, local_glb, local_miller,
                                    local_fft, local_grid, ng_local)) {
         return false;
     }
-    map = abk::PlanewaveParallelMapping{};
+    map = adm::PlanewaveParallelMapping{};
     map.nk = 1;
     map.ngmax = ng_local;
     map.ng_per_k.assign(1, ng_local);
     if (ng_local == 0) {
-        return abk::is_mapping_valid(map);
+        return adm::is_mapping_valid(map);
     }
     const auto count = static_cast<std::ptrdiff_t>(ng_local);
     map.g_miller_index.assign(local_miller.begin(), local_miller.begin() + 3 * count);
     map.g_index_glb.assign(local_glb.begin(), local_glb.begin() + count);
     map.g_index_fft.assign(local_fft.begin(), local_fft.begin() + count);
     map.g_index_grid.assign(local_grid.begin(), local_grid.begin() + count);
-    return abk::is_mapping_valid(map) &&
-           abk::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z);
+    return adm::is_mapping_valid(map) &&
+           adm::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z);
 }
 
-std::vector<std::size_t> row_ordinals(const abk::PlanewaveParallelMapping& map,
+std::vector<std::size_t> row_ordinals(const adm::PlanewaveParallelMapping& map,
                                       const Golden& golden) {
     std::vector<std::size_t> ordinals(map.ngmax);
     for (std::size_t row = 0; row < map.ngmax; ++row) {
@@ -462,14 +462,14 @@ std::vector<std::size_t> row_ordinals(const abk::PlanewaveParallelMapping& map,
 }
 
 // --- a5：G+k 与 kinetic（非合成，调用已验收内核） --------------------------------------------
-void shifted_kinetic(const abk::PlanewaveParallelMapping& map,
+void shifted_kinetic(const adm::PlanewaveParallelMapping& map,
                      std::span<const double, 9> reciprocal, std::span<const double> k_cart,
                      std::vector<double>& g_shifted, std::vector<double>& kinetic) {
     const std::size_t count = map.nk * map.ngmax;
-    abk::Buffer<double> shifted_buf(3 * count);
-    abk::Buffer<double> squared_buf(count);
-    abk::Buffer<double> kinetic_buf(count);
-    abk::calc_k_shifted_kinetic(map, reciprocal, k_cart,
+    adm::Buffer<double> shifted_buf(3 * count);
+    adm::Buffer<double> squared_buf(count);
+    adm::Buffer<double> kinetic_buf(count);
+    adm::calc_k_shifted_kinetic(map, reciprocal, k_cart,
                                 std::span<double>(shifted_buf.data(), shifted_buf.size()),
                                 std::span<double>(squared_buf.data(), squared_buf.size()),
                                 std::span<double>(kinetic_buf.data(), kinetic_buf.size()));
@@ -484,12 +484,12 @@ struct FactorScratch {
           radial_fourier(number_of_projectors * ng), channel_fourier(number_of_projectors * ng),
           atom_phase(ng) {}
 
-    abk::Buffer<double> g_norm;
-    abk::Buffer<double> unit_vectors;
-    abk::Buffer<double> integrand;
-    abk::Buffer<double> radial_fourier;
-    abk::Buffer<double> channel_fourier;
-    abk::Buffer<Complex> atom_phase;
+    adm::Buffer<double> g_norm;
+    adm::Buffer<double> unit_vectors;
+    adm::Buffer<double> integrand;
+    adm::Buffer<double> radial_fourier;
+    adm::Buffer<double> channel_fourier;
+    adm::Buffer<Complex> atom_phase;
 };
 
 void factorization(const Tables& tables, std::span<const double> atom_positions,
@@ -501,7 +501,7 @@ void factorization(const Tables& tables, std::span<const double> atom_positions,
     FactorScratch scratch(ng, tables.number_of_projectors, tables.grid_radius.size());
     projectors.assign(ng * rank, Complex(0.0, 0.0));
     coupling.assign(rank * rank, 0.0);
-    abk::calc_kb_factorization(
+    adm::calc_kb_factorization(
         std::span<const double>(tables.beta_radial.data(), tables.beta_radial.size()),
         std::span<const int>(tables.angular_momenta.data(), tables.angular_momenta.size()),
         std::span<const double>(tables.projector_coupling.data(), tables.projector_coupling.size()),
@@ -523,8 +523,8 @@ struct Context {
     Golden golden;
     Tables tables;
     Layout layout;
-    abk::FftGridRankPartition part;
-    abk::PlanewaveParallelMapping map;
+    adm::FftGridRankPartition part;
+    adm::PlanewaveParallelMapping map;
     std::vector<double> kinetic;
     std::vector<double> g_shifted;
     std::vector<Complex> projectors;
@@ -543,7 +543,7 @@ struct Context {
 };
 
 //: 解析势 V(r) = v0 + 2·v1·Σ_i cos(2π x_i/n_i)，逐格点（与本仓库 Python golden 的 V(G) 同源）。
-void build_potential(const Golden& golden, const abk::FftGridRankPartition& part,
+void build_potential(const Golden& golden, const adm::FftGridRankPartition& part,
                      std::vector<Complex>& potential) {
     constexpr double full_turn = 6.283185307179586476925286766559;
     const std::size_t ngrid[3] = {golden.ngrid_x, golden.ngrid_y, golden.ngrid_z};
@@ -569,7 +569,7 @@ void build_potential(const Golden& golden, const abk::FftGridRankPartition& part
     }
 }
 
-bool prepare(const std::string& name, const abk::CommunicationDomain& cd, Context& context) {
+bool prepare(const std::string& name, const adm::CommunicationDomain& cd, Context& context) {
     if (!load_golden(name, context.golden)) {
         return false;
     }
@@ -580,7 +580,7 @@ bool prepare(const std::string& name, const abk::CommunicationDomain& cd, Contex
         return false;
     }
     context.part = make_partition(context.layout, cd);
-    if (!abk::is_fft_partition_valid(context.part)) {
+    if (!adm::is_fft_partition_valid(context.part)) {
         return false;
     }
     if (!make_local_mapping(context.golden, context.layout, context.part, context.map)) {
@@ -609,10 +609,10 @@ bool prepare(const std::string& name, const abk::CommunicationDomain& cd, Contex
 }
 
 //: 顶层 hpsi 的直接调用（桥的对照）。
-void call_direct(const abk::CommunicationDomain& cd, Context& context,
+void call_direct(const adm::CommunicationDomain& cd, Context& context,
                  std::span<const Complex> coefficients, std::size_t batch,
                  std::span<Complex> result) {
-    abk::hpsi(cd, context.part, context.map, context.layout.ngrid_x, context.layout.ngrid_y,
+    adm::hpsi(cd, context.part, context.map, context.layout.ngrid_x, context.layout.ngrid_y,
               context.layout.ngrid_z, column_span(context.layout), coefficients, batch,
               const_span(context.kinetic), const_span(context.potential),
               const_span(context.projectors), context.kb_rank, const_span(context.coupling),
@@ -622,8 +622,8 @@ void call_direct(const abk::CommunicationDomain& cd, Context& context,
               mutable_span(context.kb_projected));
 }
 
-abk::DavidsonApplier make_applier(Context& context, const abk::CommunicationDomain& cd) {
-    return abk::make_hpsi_applier(
+adm::DavidsonApplier make_applier(Context& context, const adm::CommunicationDomain& cd) {
+    return adm::make_hpsi_applier(
         cd, context.part, context.map, context.layout.ngrid_x, context.layout.ngrid_y,
         context.layout.ngrid_z, column_span(context.layout), const_span(context.kinetic),
         const_span(context.potential), const_span(context.projectors), context.kb_rank,
@@ -645,8 +645,8 @@ void clobber_stack() {
 }
 
 // --- 相位鲁棒本征矢量对照（同一物理矢量，LAPACK/numpy 相位是自由度） ------------------------
-std::vector<Complex> global_phases(const abk::CommunicationDomain& cd,
-                                   const abk::DenseMatrix& computed, const Golden& golden,
+std::vector<Complex> global_phases(const adm::CommunicationDomain& cd,
+                                   const adm::DenseMatrix& computed, const Golden& golden,
                                    const std::vector<std::size_t>& ordinals) {
     const std::size_t bands = computed.rows();
     std::vector<Complex> local(bands, Complex(0.0, 0.0));
@@ -657,7 +657,7 @@ std::vector<Complex> global_phases(const abk::CommunicationDomain& cd,
             local[band] += std::conj(expected) * computed.data()[band * computed.ld() + column];
         }
     }
-    abk::allreduce(cd, local.data(), global.data(), bands);
+    adm::allreduce(cd, local.data(), global.data(), bands);
     for (std::size_t band = 0; band < bands; ++band) {
         const double magnitude = std::abs(global[band]);
         global[band] = magnitude > 0.0 ? global[band] / magnitude : Complex(1.0, 0.0);
@@ -667,7 +667,7 @@ std::vector<Complex> global_phases(const abk::CommunicationDomain& cd,
 
 //: 从本 rank 的本地行（含全局 ordinal）与全局 golden 计算相位对齐后的最大绝对偏差。
 void vector_deviation(const Golden& golden, const std::vector<std::size_t>& ordinals,
-                      const abk::DenseMatrix& rotated, std::span<const Complex> phases,
+                      const adm::DenseMatrix& rotated, std::span<const Complex> phases,
                       double& largest) {
     largest = 0.0;
     for (std::size_t band = 0; band < rotated.rows(); ++band) {
@@ -686,16 +686,16 @@ struct DavidsonWorkspace {
         : psi(nbase_x, ng_local), hpsi(nbase_x, ng_local), spsi(0, 0), correction(nband, ng_local),
           psi_rotated(nband, ng_local), hpsi_rotated(nband, ng_local), spsi_rotated(0, 0),
           evals(nband),
-          subspace_work(abk::davidson_work_size(nbase_x, nband)),
-          real_work(abk::davidson_real_work_size(ng_local, nbase_x, nband)) {}
+          subspace_work(adm::davidson_work_size(nbase_x, nband)),
+          real_work(adm::davidson_real_work_size(ng_local, nbase_x, nband)) {}
 
-    abk::DenseMatrix psi;
-    abk::DenseMatrix hpsi;
-    abk::DenseMatrix spsi;
-    abk::DenseMatrix correction;
-    abk::DenseMatrix psi_rotated;
-    abk::DenseMatrix hpsi_rotated;
-    abk::DenseMatrix spsi_rotated;
+    adm::DenseMatrix psi;
+    adm::DenseMatrix hpsi;
+    adm::DenseMatrix spsi;
+    adm::DenseMatrix correction;
+    adm::DenseMatrix psi_rotated;
+    adm::DenseMatrix hpsi_rotated;
+    adm::DenseMatrix spsi_rotated;
     std::vector<double> evals;
     std::array<bool, 64> converged{};
     std::vector<Complex> subspace_work;
@@ -704,9 +704,9 @@ struct DavidsonWorkspace {
 };
 
 //: test-side 初猜（镜像 _calc_initial_guess：最低 kinetic 的 nband 个全局行取单位矢）。
-abk::DenseMatrix initial_guess(const Context& context) {
+adm::DenseMatrix initial_guess(const Context& context) {
     const std::size_t nband = context.golden.nband;
-    abk::DenseMatrix guess(nband, context.ng());
+    adm::DenseMatrix guess(nband, context.ng());
     std::fill_n(guess.data(), nband * context.ng(), Complex(0.0, 0.0));
     for (std::size_t band = 0; band < nband; ++band) {
         const std::size_t target = context.golden.psi_init_index[band];
@@ -725,7 +725,7 @@ abk::DenseMatrix initial_guess(const Context& context) {
 // T1：适配器与直接调顶层 hpsi 逐位相等（batch = nband 与 nbase_x；多投影子 H + 非 Γ k）
 // ============================================================================================
 TEST(MatrixfreeTest, AdapterEquivalence) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     int checked = 0;
     for (const char* name : {"h_cubic", "si_diamond"}) {
         Context context;
@@ -740,17 +740,17 @@ TEST(MatrixfreeTest, AdapterEquivalence) {
             ASSERT_EQ(context.kb_rank, 8U);
         }
 
-        abk::DavidsonApplier applier = make_applier(context, cd);
+        adm::DavidsonApplier applier = make_applier(context, cd);
         clobber_stack(); // span 若按引用捕获，这里之后读到的是失效栈帧
 
         for (const std::size_t batch : {nband, 2 * nband}) {
-            abk::DenseMatrix vectors(batch, ng);
+            adm::DenseMatrix vectors(batch, ng);
             for (std::size_t index = 0; index < batch * ng; ++index) {
                 vectors.data()[index] =
                     Complex(std::cos(0.13 * static_cast<double>(index) + 0.3),
                             std::sin(0.07 * static_cast<double>(index) + 0.9));
             }
-            abk::DenseMatrix applied(batch, ng);
+            adm::DenseMatrix applied(batch, ng);
             std::fill_n(applied.data(), batch * ng, POISON);
             applier(vectors, applied);
 
@@ -771,7 +771,7 @@ TEST(MatrixfreeTest, AdapterEquivalence) {
 // T2：桥 + 既有 davidson 端到端本征，对独立 numpy 稠密 golden（多投影子 H/Si + 非 Γ k）
 // ============================================================================================
 TEST(MatrixfreeTest, EndToEndEigensolve) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     int checked = 0;
     for (const char* name : {"h_cubic", "si_diamond"}) {
         Context context;
@@ -780,18 +780,18 @@ TEST(MatrixfreeTest, EndToEndEigensolve) {
         const std::size_t nbase_x = 2 * nband;
         ASSERT_LT(nbase_x, context.golden.ng_global) << name << "：子空间上限超全 PW 空间";
 
-        abk::DavidsonApplier apply_h = make_applier(context, cd);
-        const abk::DavidsonApplier apply_s; // 空 = S = I（NCPP）
-        abk::DenseMatrix guess = initial_guess(context);
+        adm::DavidsonApplier apply_h = make_applier(context, cd);
+        const adm::DavidsonApplier apply_s; // 空 = S = I（NCPP）
+        adm::DenseMatrix guess = initial_guess(context);
         DavidsonWorkspace workspace(nband, context.ng(), nbase_x);
-        abk::DavidsonStatus status = abk::davidson(
+        adm::DavidsonStatus status = adm::davidson(
             cd, apply_h, apply_s, guess, nband, const_span(context.kinetic), 1e-12, 200, 2, 0,
             workspace.psi, workspace.hpsi, workspace.spsi, workspace.correction,
             workspace.psi_rotated, workspace.hpsi_rotated, workspace.spsi_rotated,
             workspace.evals, std::span<bool>(workspace.converged.data(), nband), workspace.niter,
             workspace.subspace_work,
             workspace.real_work);
-        ASSERT_EQ(status, abk::DavidsonStatus::OK) << name;
+        ASSERT_EQ(status, adm::DavidsonStatus::OK) << name;
 
         const std::vector<Complex> phases =
             global_phases(cd, workspace.psi_rotated, context.golden, context.ordinals);
@@ -821,7 +821,7 @@ TEST(MatrixfreeTest, EndToEndEigensolve) {
 // T3：零本地行 / 零棒 rank 的集合语义（P4 的 tri_sparse 必有零棒 rank），全局 evals 正确
 // ============================================================================================
 TEST(MatrixfreeTest, ZeroLocalRowRanksEnterCollective) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Context context;
     ASSERT_TRUE(prepare("tri_sparse", cd, context)) << "tri_sparse 装配失败";
     const std::size_t nband = context.golden.nband;
@@ -831,24 +831,24 @@ TEST(MatrixfreeTest, ZeroLocalRowRanksEnterCollective) {
     std::size_t global_zero_row = 0;
     const std::size_t local_zero_stick = context.part.ns_local == 0 ? 1U : 0U;
     const std::size_t local_zero_row = context.ng() == 0 ? 1U : 0U;
-    abk::allreduce(cd, &local_zero_stick, &global_zero_stick, 1);
-    abk::allreduce(cd, &local_zero_row, &global_zero_row, 1);
+    adm::allreduce(cd, &local_zero_stick, &global_zero_stick, 1);
+    adm::allreduce(cd, &local_zero_row, &global_zero_row, 1);
     if (static_cast<std::size_t>(cd.size()) >= 4) {
         EXPECT_GT(global_zero_stick, 0U) << "tri_sparse（3 棒，P4）必须有零棒 rank";
         EXPECT_GT(global_zero_row, 0U) << "tri_sparse（3 棒，P4）必须有零行 rank";
     }
 
-    abk::DavidsonApplier apply_h = make_applier(context, cd);
-    const abk::DavidsonApplier apply_s;
-    abk::DenseMatrix guess = initial_guess(context);
+    adm::DavidsonApplier apply_h = make_applier(context, cd);
+    const adm::DavidsonApplier apply_s;
+    adm::DenseMatrix guess = initial_guess(context);
     DavidsonWorkspace workspace(nband, context.ng(), nbase_x);
-    abk::DavidsonStatus status = abk::davidson(
+    adm::DavidsonStatus status = adm::davidson(
         cd, apply_h, apply_s, guess, nband, const_span(context.kinetic), 1e-12, 200, 2, 0,
         workspace.psi, workspace.hpsi, workspace.spsi, workspace.correction,
         workspace.psi_rotated, workspace.hpsi_rotated, workspace.spsi_rotated, workspace.evals,
         std::span<bool>(workspace.converged.data(), nband), workspace.niter,
         workspace.subspace_work, workspace.real_work);
-    ASSERT_EQ(status, abk::DavidsonStatus::OK);
+    ASSERT_EQ(status, adm::DavidsonStatus::OK);
     for (std::size_t band = 0; band < nband; ++band) {
         ASSERT_TRUE(std::isfinite(workspace.evals[band]));
         const double difference = std::abs(workspace.evals[band] - context.golden.evals[band]);
@@ -861,17 +861,17 @@ TEST(MatrixfreeTest, ZeroLocalRowRanksEnterCollective) {
 // T4：davidson 迭代中批行数 nband→nbase_x 变化、紧凑；探针仅记录，不改被测逻辑
 // ============================================================================================
 TEST(MatrixfreeTest, BatchVariationCompact) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Context context;
     ASSERT_TRUE(prepare("h_cubic", cd, context));
     const std::size_t nband = context.golden.nband;
     const std::size_t nbase_x = 2 * nband;
 
-    abk::DavidsonApplier bridge = make_applier(context, cd);
+    adm::DavidsonApplier bridge = make_applier(context, cd);
     std::vector<std::size_t> batches;
     std::size_t largest_batch = 0;
-    const abk::DavidsonApplier apply_h = [&](const abk::DenseMatrix& vectors,
-                                             abk::DenseMatrix& applied) {
+    const adm::DavidsonApplier apply_h = [&](const adm::DenseMatrix& vectors,
+                                             adm::DenseMatrix& applied) {
         EXPECT_EQ(applied.rows(), vectors.rows());
         EXPECT_EQ(applied.cols(), vectors.cols());
         EXPECT_EQ(applied.ld(), applied.cols()) << "applied 必须紧凑（ld == cols）";
@@ -879,16 +879,16 @@ TEST(MatrixfreeTest, BatchVariationCompact) {
         largest_batch = std::max(largest_batch, vectors.rows());
         bridge(vectors, applied);
     };
-    const abk::DavidsonApplier apply_s;
-    abk::DenseMatrix guess = initial_guess(context);
+    const adm::DavidsonApplier apply_s;
+    adm::DenseMatrix guess = initial_guess(context);
     DavidsonWorkspace workspace(nband, context.ng(), nbase_x);
-    abk::DavidsonStatus status = abk::davidson(
+    adm::DavidsonStatus status = adm::davidson(
         cd, apply_h, apply_s, guess, nband, const_span(context.kinetic), 1e-12, 200, 2, 0,
         workspace.psi, workspace.hpsi, workspace.spsi, workspace.correction,
         workspace.psi_rotated, workspace.hpsi_rotated, workspace.spsi_rotated, workspace.evals,
         std::span<bool>(workspace.converged.data(), nband), workspace.niter,
         workspace.subspace_work, workspace.real_work);
-    ASSERT_EQ(status, abk::DavidsonStatus::OK);
+    ASSERT_EQ(status, adm::DavidsonStatus::OK);
     ASSERT_FALSE(batches.empty());
     EXPECT_EQ(batches.front(), nband) << "首次作用在 psi_init 的 nband 行";
     EXPECT_LT(largest_batch, nbase_x + 1) << "批行数不得超过子空间容量";
@@ -900,13 +900,13 @@ TEST(MatrixfreeTest, BatchVariationCompact) {
     // span 大小 = batch·ng 而非固定 nband·ng：逐批（含 batch > nband）与直接 hpsi 逐位比。
     const std::size_t ng = context.ng();
     for (std::size_t batch = 1; batch <= nbase_x; ++batch) {
-        abk::DenseMatrix vectors(batch, ng);
+        adm::DenseMatrix vectors(batch, ng);
         for (std::size_t index = 0; index < batch * ng; ++index) {
             vectors.data()[index] =
                 Complex(std::cos(0.21 * static_cast<double>(index) + 0.4),
                         std::sin(0.11 * static_cast<double>(index) + 0.2));
         }
-        abk::DenseMatrix applied(batch, ng);
+        adm::DenseMatrix applied(batch, ng);
         std::fill_n(applied.data(), batch * ng, POISON);
         bridge(vectors, applied);
         std::vector<Complex> direct(batch * ng, Complex(0.0, 0.0));
@@ -923,7 +923,7 @@ TEST(MatrixfreeTest, BatchVariationCompact) {
 // T5：毒化 scratch 尾哨兵（applied / band_potential / kb_overlap / kb_projected 尾不被改写）
 // ============================================================================================
 TEST(MatrixfreeTest, PoisonScratchTailSentinels) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Context context;
     ASSERT_TRUE(prepare("h_cubic", cd, context));
     const std::size_t ng = context.ng();
@@ -933,7 +933,7 @@ TEST(MatrixfreeTest, PoisonScratchTailSentinels) {
     std::vector<Complex> band_potential(ng + 2, POISON);
     std::vector<Complex> kb_overlap(context.kb_rank + 2, POISON);
     std::vector<Complex> kb_projected(context.kb_rank + 2, POISON);
-    abk::DavidsonApplier applier = abk::make_hpsi_applier(
+    adm::DavidsonApplier applier = adm::make_hpsi_applier(
         cd, context.part, context.map, context.layout.ngrid_x, context.layout.ngrid_y,
         context.layout.ngrid_z, column_span(context.layout), const_span(context.kinetic),
         const_span(context.potential), const_span(context.projectors), context.kb_rank,
@@ -943,13 +943,13 @@ TEST(MatrixfreeTest, PoisonScratchTailSentinels) {
         std::span<Complex>(kb_overlap.data(), context.kb_rank),
         std::span<Complex>(kb_projected.data(), context.kb_rank));
 
-    abk::DenseMatrix vectors(batch, ng);
+    adm::DenseMatrix vectors(batch, ng);
     for (std::size_t index = 0; index < batch * ng; ++index) {
         vectors.data()[index] =
             Complex(std::cos(0.17 * static_cast<double>(index)), std::sin(0.23 * static_cast<double>(index)));
     }
     std::vector<Complex> guarded(batch * ng + 2, POISON);
-    abk::DenseMatrix applied(batch, ng, ng, std::span<Complex>(guarded.data(), batch * ng));
+    adm::DenseMatrix applied(batch, ng, ng, std::span<Complex>(guarded.data(), batch * ng));
     applier(vectors, applied);
 
     EXPECT_EQ(guarded[batch * ng], POISON) << "applied 尾哨兵被越界写";
@@ -971,25 +971,25 @@ TEST(MatrixfreeTest, PoisonScratchTailSentinels) {
 // T6：空带（nband==0）与空球（ng_local==0）守卫
 // ============================================================================================
 TEST(MatrixfreeTest, EmptyBandsAndEmptySphere) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Context context;
     ASSERT_TRUE(prepare("tri_sparse", cd, context));
 
-    abk::DavidsonApplier applier = make_applier(context, cd);
+    adm::DavidsonApplier applier = make_applier(context, cd);
     // nband == 0：各 rank 同时不进入 hpsi 的逐带集合操作（安全返回）。
-    abk::DenseMatrix no_bands(0, context.ng());
-    abk::DenseMatrix no_output(0, context.ng());
+    adm::DenseMatrix no_bands(0, context.ng());
+    adm::DenseMatrix no_output(0, context.ng());
     applier(no_bands, no_output);
     EXPECT_EQ(no_output.rows(), 0U);
 
     // ng_local == 0 的 rank：空 span 照常进入 hpsi（零本地行但仍参与 allreduce / alltoallv），
     // 所有 rank 必须一起调用同一批行数，故不在本地分支跳过。
-    abk::DenseMatrix one_band(1, context.ng());
+    adm::DenseMatrix one_band(1, context.ng());
     for (std::size_t index = 0; index < context.ng(); ++index) {
         one_band.data()[index] = Complex(std::cos(0.3 * static_cast<double>(index)),
                                          std::sin(0.2 * static_cast<double>(index)));
     }
-    abk::DenseMatrix one_applied(1, context.ng());
+    adm::DenseMatrix one_applied(1, context.ng());
     applier(one_band, one_applied);
     std::vector<Complex> direct(context.ng(), Complex(0.0, 0.0));
     call_direct(cd, context, std::span<const Complex>(one_band.data(), context.ng()), 1,

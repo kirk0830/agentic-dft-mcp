@@ -14,16 +14,16 @@
 #include <string_view>
 #include <vector>
 
-#include "abk/binding/context_kernels.h"
-#include "abk/parallel/comm_ops.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/rpc/errors.h"
-#include "abk/rpc/ops.h"
-#include "abk/scf/davidson.h"
-#include "abk/scf/dense_matrix.h"
-#include "abk/scf/forces.h"
-#include "abk/scf/linear_algebra.h"
-#include "abk/scf/rayleigh_ritz.h"
+#include "adm/binding/context_kernels.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/rpc/errors.h"
+#include "adm/rpc/ops.h"
+#include "adm/scf/davidson.h"
+#include "adm/scf/dense_matrix.h"
+#include "adm/scf/forces.h"
+#include "adm/scf/linear_algebra.h"
+#include "adm/scf/rayleigh_ritz.h"
 
 #include "server/field_io.h"
 
@@ -40,7 +40,7 @@
 // `server/field_io.h` 的通用路径（client 发 rank 序分段的 1-D 整块 → `scatterv` 分发到各 rank
 // 本地缓冲，总元素数由 allgather 校验）；输出操作数在 P>1 仍可恢复拒绝（reply 是 void，没有
 // 回传通道，导流 None 驻留视图 + FETCH_FIELD）。None 哨兵路径与 P=1 语义**逐字不变**。
-namespace abk {
+namespace adm {
 namespace {
 
 using Complex = std::complex<double>;
@@ -145,13 +145,13 @@ bool shape_is(const ArrayBlock& block, std::initializer_list<std::uint64_t> shap
 
 void answer_result(std::uint32_t request_op, std::span<const FieldValue> fields,
                    std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
-    reply_op = abk::reply_op(request_op);
+    reply_op = adm::reply_op(request_op);
     reply_payload = encode_reply(request_op, 0, fields, "");
 }
 
 void answer_status(std::uint32_t request_op, std::uint32_t status, std::string_view message,
                    std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
-    reply_op = abk::reply_op(request_op);
+    reply_op = adm::reply_op(request_op);
     reply_payload = encode_reply(request_op, status, {}, message);
 }
 
@@ -1123,4 +1123,4 @@ void dispatch_primitive_request(CpuCalculationContext& context, std::uint32_t re
     }
 }
 
-} // namespace abk
+} // namespace adm

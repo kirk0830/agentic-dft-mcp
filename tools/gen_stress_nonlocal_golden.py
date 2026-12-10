@@ -1,6 +1,6 @@
 """生成解析应力 **KB 非局域赝势项**（report ⑤，第五子卡）的 Python 有限差分 + 解析双基准。
 
-被测实现：``include/abk/scf/stress.h`` 的 ``calc_stress_nonlocal``、``calc_kb_radial_derivative``、
+被测实现：``include/adm/scf/stress.h`` 的 ``calc_stress_nonlocal``、``calc_kb_radial_derivative``、
 ``calc_kb_projector_derivative`` 与 ``calc_kb_projector_overlap``。
 
 统一约定（σ = +(1/Ω)∂E/∂ε，拉伸正、Hartree、e2 = 1；与 stress-01..04 同一套）。固定参考胞
@@ -44,10 +44,10 @@ import numpy as np
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.io import read_upf  # noqa: E402
-from abk.scf.kb import calc_kb_operator  # noqa: E402
-from abk.scf.hamiltonian_gpu import calc_kb_factorization  # noqa: E402
-from abk.scf.planewave import enumerate_planewaves, enumerate_planewaves_at_k  # noqa: E402
+from adm.io import read_upf  # noqa: E402
+from adm.scf.kb import calc_kb_operator  # noqa: E402
+from adm.scf.hamiltonian_gpu import calc_kb_factorization  # noqa: E402
+from adm.scf.planewave import enumerate_planewaves, enumerate_planewaves_at_k  # noqa: E402
 
 OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "stress_nonlocal"
 UPF_PATH = REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"

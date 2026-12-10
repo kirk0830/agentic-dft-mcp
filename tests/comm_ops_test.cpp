@@ -4,8 +4,8 @@
 #include <gtest/gtest.h>
 #include <vector>
 
-#include "abk/parallel/comm_ops.h"
-#include "abk/parallel/communication_domain.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/parallel/communication_domain.h"
 
 namespace {
 
@@ -16,40 +16,40 @@ double expected_rank_sum(int nrank) {
 }
 
 TEST(CommOpsTest, AllreduceSumsAcrossRanks) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const double base = static_cast<double>(cd.rank() + 1);
     const std::vector<double> send = {base, 2.0 * base};
     std::vector<double> recv(send.size(), 0.0);
 
-    abk::allreduce(cd, send.data(), recv.data(), send.size());
+    adm::allreduce(cd, send.data(), recv.data(), send.size());
 
     EXPECT_DOUBLE_EQ(recv[0], expected_rank_sum(cd.size()));
     EXPECT_DOUBLE_EQ(recv[1], 2.0 * expected_rank_sum(cd.size()));
 }
 
 TEST(CommOpsTest, AllreduceWorksForComplexAndInteger) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const std::complex<double> send_complex(1.0, static_cast<double>(cd.rank()));
     std::complex<double> recv_complex(0.0, 0.0);
-    abk::allreduce(cd, &send_complex, &recv_complex, 1);
+    adm::allreduce(cd, &send_complex, &recv_complex, 1);
     const double nrank = static_cast<double>(cd.size());
     EXPECT_DOUBLE_EQ(recv_complex.real(), nrank);
     EXPECT_DOUBLE_EQ(recv_complex.imag(), expected_rank_sum(cd.size()) - nrank);
 
     const std::int32_t send_int = cd.rank() + 1;
     std::int32_t recv_int = 0;
-    abk::allreduce(cd, &send_int, &recv_int, 1);
+    adm::allreduce(cd, &send_int, &recv_int, 1);
     EXPECT_EQ(recv_int, static_cast<std::int32_t>(expected_rank_sum(cd.size())));
 }
 
 TEST(CommOpsTest, BcastDistributesRootData) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     std::vector<double> data = {0.0, 0.0, 0.0};
     if (cd.rank() == 0) {
         data = {1.5, -2.5, 3.5};
     }
 
-    abk::bcast(cd, data.data(), data.size(), 0);
+    adm::bcast(cd, data.data(), data.size(), 0);
 
     EXPECT_DOUBLE_EQ(data[0], 1.5);
     EXPECT_DOUBLE_EQ(data[1], -2.5);
@@ -57,11 +57,11 @@ TEST(CommOpsTest, BcastDistributesRootData) {
 }
 
 TEST(CommOpsTest, ReduceSumsToRootOnly) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const double send = static_cast<double>(cd.rank() + 1);
     double recv = -1.0;
 
-    abk::reduce(cd, &send, &recv, 1, 0);
+    adm::reduce(cd, &send, &recv, 1, 0);
 
     if (cd.rank() == 0) {
         EXPECT_DOUBLE_EQ(recv, expected_rank_sum(cd.size()));
@@ -71,11 +71,11 @@ TEST(CommOpsTest, ReduceSumsToRootOnly) {
 }
 
 TEST(CommOpsTest, AllgathersOneValuePerRank) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const std::int32_t send = static_cast<std::int32_t>(cd.rank()) * 10;
     std::vector<std::int32_t> recv(static_cast<std::size_t>(cd.size()), -1);
 
-    abk::allgather(cd, &send, 1, recv.data());
+    adm::allgather(cd, &send, 1, recv.data());
 
     for (int irank = 0; irank < cd.size(); ++irank) {
         EXPECT_EQ(recv[static_cast<std::size_t>(irank)], irank * 10);
@@ -83,7 +83,7 @@ TEST(CommOpsTest, AllgathersOneValuePerRank) {
 }
 
 TEST(CommOpsTest, GathervCollectsVariableBlocks) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const int nrank = cd.size();
 
     std::vector<std::size_t> counts(static_cast<std::size_t>(nrank), 0);
@@ -102,7 +102,7 @@ TEST(CommOpsTest, GathervCollectsVariableBlocks) {
     }
     std::vector<std::int32_t> recv(total, -1);
 
-    abk::gatherv(cd, send.data(), send.size(), recv.data(), counts.data(), starts.data(), 0);
+    adm::gatherv(cd, send.data(), send.size(), recv.data(), counts.data(), starts.data(), 0);
 
     if (cd.rank() == 0) {
         for (int irank = 0; irank < nrank; ++irank) {
@@ -115,7 +115,7 @@ TEST(CommOpsTest, GathervCollectsVariableBlocks) {
 }
 
 TEST(CommOpsTest, AlltoallvExchangesPerRankBlocks) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     const int nrank = cd.size();
     const std::size_t width = static_cast<std::size_t>(nrank);
 
@@ -146,7 +146,7 @@ TEST(CommOpsTest, AlltoallvExchangesPerRankBlocks) {
     }
     std::vector<double> recv(received, -1.0);
 
-    abk::alltoallv(cd, send.data(), send_count.data(), send_start.data(), recv.data(),
+    adm::alltoallv(cd, send.data(), send_count.data(), send_start.data(), recv.data(),
                    recv_count.data(), recv_start.data());
 
     for (int irank = 0; irank < nrank; ++irank) {
@@ -158,14 +158,14 @@ TEST(CommOpsTest, AlltoallvExchangesPerRankBlocks) {
 }
 
 TEST(CommOpsTest, BarrierReturns) {
-    const abk::CommunicationDomain cd;
-    abk::barrier(cd);
-    abk::barrier(cd);
+    const adm::CommunicationDomain cd;
+    adm::barrier(cd);
+    adm::barrier(cd);
     SUCCEED();
 }
 
 TEST(CommOpsTest, IsendIrecvRoundTripBetweenNeighbours) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     if (cd.size() < 2) {
         GTEST_SKIP() << "非阻塞 send/recv 需要 ≥2 rank（mpirun -n 2）";
     }
@@ -177,8 +177,8 @@ TEST(CommOpsTest, IsendIrecvRoundTripBetweenNeighbours) {
     const std::vector<double> send = {static_cast<double>(me), 2.0 * me};
     std::vector<double> recv(2, -1.0);
 
-    abk::MpiRequest send_request = abk::isend(cd, send.data(), send.size(), next_rank, 7);
-    abk::MpiRequest recv_request = abk::irecv(cd, recv.data(), recv.size(), back_rank, 7);
+    adm::MpiRequest send_request = adm::isend(cd, send.data(), send.size(), next_rank, 7);
+    adm::MpiRequest recv_request = adm::irecv(cd, recv.data(), recv.size(), back_rank, 7);
     EXPECT_TRUE(send_request.is_active());
     EXPECT_TRUE(recv_request.is_active());
 
@@ -192,7 +192,7 @@ TEST(CommOpsTest, IsendIrecvRoundTripBetweenNeighbours) {
 }
 
 TEST(CommOpsTest, RequestDestructorWaitsForCompletion) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     if (cd.size() < 2) {
         GTEST_SKIP() << "非阻塞 send/recv 需要 ≥2 rank（mpirun -n 2）";
     }
@@ -205,19 +205,19 @@ TEST(CommOpsTest, RequestDestructorWaitsForCompletion) {
     std::vector<std::int32_t> recv = {-1};
     {
         // 不显式 wait：靠 MpiRequest 析构保证在飞请求完成（防悬挂）。
-        abk::MpiRequest send_request = abk::isend(cd, send.data(), send.size(), next_rank, 11);
-        abk::MpiRequest recv_request = abk::irecv(cd, recv.data(), recv.size(), back_rank, 11);
+        adm::MpiRequest send_request = adm::isend(cd, send.data(), send.size(), next_rank, 11);
+        adm::MpiRequest recv_request = adm::irecv(cd, recv.data(), recv.size(), back_rank, 11);
     }
     EXPECT_EQ(recv[0], back_rank * 3);
 }
 
 TEST(CommOpsTest, MockRequestsCompleteImmediately) {
-#ifndef ABK_HAS_MPI
+#ifndef ADM_HAS_MPI
     // mock 构建无 MPI：非阻塞原语立即完成、句柄为空，且重复 wait 安全。
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     std::vector<double> data = {1.0};
-    abk::MpiRequest send_request = abk::isend(cd, data.data(), data.size(), 0, 3);
-    abk::MpiRequest recv_request = abk::irecv(cd, data.data(), data.size(), 0, 3);
+    adm::MpiRequest send_request = adm::isend(cd, data.data(), data.size(), 0, 3);
+    adm::MpiRequest recv_request = adm::irecv(cd, data.data(), data.size(), 0, 3);
     EXPECT_FALSE(send_request.is_active());
     EXPECT_FALSE(recv_request.is_active());
     send_request.wait();

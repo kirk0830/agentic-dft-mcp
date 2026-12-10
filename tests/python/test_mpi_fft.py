@@ -1,6 +1,6 @@
 """并行 FFT（mpi4py）自测：分解 + Alltoallv 转置 + 单带 3-pass FFT 对串行 numpy 验证（任务卡 wave-2/22）。
 
-被测：``python/abk/scf/planewave_mpi.py``；验证逻辑住在 ``examples/mpi_fft_validate.py``（真多 rank
+被测：``python/adm/scf/planewave_mpi.py``；验证逻辑住在 ``examples/mpi_fft_validate.py``（真多 rank
 断言必须跑在 ``mpiexec`` 下，pytest 进程内无法伪造 rank 拓扑），本模块以 subprocess 调用它。
 
 无 ``mpi4py`` 或找不到 ``mpiexec``/``mpirun`` 时整个模块 skip：**abk-py 环境没有 mpi4py 也没有

@@ -8,7 +8,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from abk.mcp import (
+from adm.mcp import (
     INLINE_ELEMENT_LIMIT,
     SCHEMA_VERSION,
     STATUS_PLACEHOLDERS,
@@ -18,9 +18,9 @@ from abk.mcp import (
     status_diagnostics,
     status_string,
 )
-from abk.mcp._metadata import error_metadata, inline_payload
+from adm.mcp._metadata import error_metadata, inline_payload
 
-from abk._core import binding
+from adm._core import binding
 
 #: 三张表要覆盖的枚举类（C++ 侧状态码来源；三轨同一对象）。
 ENUM_NAMES = ("DavidsonStatus", "RayleighRitzStatus", "ForcesStatus")

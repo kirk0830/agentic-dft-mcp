@@ -15,7 +15,7 @@
 #include <utility>
 #include <vector>
 
-#include "abk/scf/dense_matrix.h"
+#include "adm/scf/dense_matrix.h"
 
 namespace {
 
@@ -99,8 +99,8 @@ public:
 // （行主序 `[i*ld + j]`，padding 是有限的 1e6 量级垃圾值），故「把行主序当列主序」「忽略 ld」
 // 这两类实现错误都可逐元素观测，且能判「内核有没有动 padding」。
 struct Golden {
-    abk::Transpose trans_left = abk::Transpose::NONE;
-    abk::Transpose trans_right = abk::Transpose::NONE;
+    adm::Transpose trans_left = adm::Transpose::NONE;
+    adm::Transpose trans_right = adm::Transpose::NONE;
     Complex alpha{0.0, 0.0};
     Complex beta{0.0, 0.0};
     std::size_t left_rows = 0;
@@ -119,20 +119,20 @@ struct Golden {
 };
 
 std::string golden_path(const std::string& name) {
-    return std::string(ABK_TEST_DATA_DIR) + "/dense_matrix/" + name + ".txt";
+    return std::string(ADM_TEST_DATA_DIR) + "/dense_matrix/" + name + ".txt";
 }
 
-bool parse_transpose(const std::string& token, abk::Transpose& transpose) {
+bool parse_transpose(const std::string& token, adm::Transpose& transpose) {
     if (token == "N") {
-        transpose = abk::Transpose::NONE;
+        transpose = adm::Transpose::NONE;
         return true;
     }
     if (token == "T") {
-        transpose = abk::Transpose::TRANSPOSE;
+        transpose = adm::Transpose::TRANSPOSE;
         return true;
     }
     if (token == "C") {
-        transpose = abk::Transpose::CONJUGATE_TRANSPOSE;
+        transpose = adm::Transpose::CONJUGATE_TRANSPOSE;
         return true;
     }
     return false;
@@ -224,16 +224,16 @@ bool load_golden(const std::string& path, Golden& golden) {
 
 //: 用 golden 的**整个存储缓冲**（含 padding）建一个拥有模式的矩阵：先按 rows×ld 分配，再整块
 //: 拷入，故 padding 里的垃圾值也原样到位（内核若读它，结果必然错）。
-abk::DenseMatrix make_matrix(std::size_t rows, std::size_t cols, std::size_t ld,
+adm::DenseMatrix make_matrix(std::size_t rows, std::size_t cols, std::size_t ld,
                              const std::vector<Complex>& storage) {
-    abk::DenseMatrix matrix(rows, cols, ld);
+    adm::DenseMatrix matrix(rows, cols, ld);
     for (std::size_t index = 0; index < storage.size(); ++index) {
         matrix.data()[index] = storage[index];
     }
     return matrix;
 }
 
-double effective_deviation(const abk::DenseMatrix& product, std::span<const Complex> expected,
+double effective_deviation(const adm::DenseMatrix& product, std::span<const Complex> expected,
                            std::size_t cols) {
     double worst = 0.0;
     for (std::size_t row = 0; row < product.rows(); ++row) {
@@ -247,7 +247,7 @@ double effective_deviation(const abk::DenseMatrix& product, std::span<const Comp
 }
 
 //: padding 必须在 gemm 后**逐位**等于 gemm 前的 C（padding 不属矩阵值）。
-double padding_deviation(const abk::DenseMatrix& product, const Golden& golden) {
+double padding_deviation(const adm::DenseMatrix& product, const Golden& golden) {
     double worst = 0.0;
     for (std::size_t row = 0; row < golden.product_rows; ++row) {
         for (std::size_t column = golden.product_cols; column < golden.product_ld; ++column) {
@@ -297,16 +297,16 @@ TEST(DenseMatrixGemm, GoldenMatchesNumpy) {
         Golden golden;
         ASSERT_TRUE(load_golden(golden_path(name), golden))
             << "golden 缺失或格式不符: " << golden_path(name);
-        abk::DenseMatrix left =
+        adm::DenseMatrix left =
             make_matrix(golden.left_rows, golden.left_cols, golden.left_ld, golden.left);
-        abk::DenseMatrix right =
+        adm::DenseMatrix right =
             make_matrix(golden.right_rows, golden.right_cols, golden.right_ld, golden.right);
-        abk::DenseMatrix product = make_matrix(golden.product_rows, golden.product_cols,
+        adm::DenseMatrix product = make_matrix(golden.product_rows, golden.product_cols,
                                                golden.product_ld, golden.product_in);
 
-        ASSERT_EQ(abk::gemm(golden.trans_left, golden.trans_right, golden.alpha, left, right,
+        ASSERT_EQ(adm::gemm(golden.trans_left, golden.trans_right, golden.alpha, left, right,
                             golden.beta, product),
-                  abk::GemmStatus::OK);
+                  adm::GemmStatus::OK);
         EXPECT_LE(effective_deviation(product, effective_reference(golden), golden.product_cols),
                   GOLDEN_TOL)
             << "对 numpy 参考超差";
@@ -329,21 +329,21 @@ TEST(DenseMatrixGemm, RowMajorLeadingDimensionIsHonoured) {
     std::vector<Complex> identity_storage{Complex(1.0, 0.0), Complex(0.0, 0.0), Complex(0.0, 0.0),
                                           Complex(1.0, 0.0)};
 
-    abk::DenseMatrix left = make_matrix(2, 2, ld_left, left_storage);
-    abk::DenseMatrix right = make_matrix(2, 2, 2, identity_storage);
-    abk::DenseMatrix product(2, 2);
-    ASSERT_EQ(abk::gemm(abk::Transpose::NONE, abk::Transpose::NONE, Complex(1.0, 0.0), left, right,
+    adm::DenseMatrix left = make_matrix(2, 2, ld_left, left_storage);
+    adm::DenseMatrix right = make_matrix(2, 2, 2, identity_storage);
+    adm::DenseMatrix product(2, 2);
+    ASSERT_EQ(adm::gemm(adm::Transpose::NONE, adm::Transpose::NONE, Complex(1.0, 0.0), left, right,
                         Complex(0.0, 0.0), product),
-              abk::GemmStatus::OK);
+              adm::GemmStatus::OK);
     EXPECT_EQ(product.data()[0], Complex(1.0, 0.0));
     EXPECT_EQ(product.data()[1], Complex(2.0, 0.0));
     EXPECT_EQ(product.data()[1 * 2 + 0], Complex(3.0, 0.0));
     EXPECT_EQ(product.data()[1 * 2 + 1], Complex(4.0, 0.0));
 
     // 同一 A 的转置由 trans 参数表达（而非布局猜测）：op(A) = Aᵀ ⇒ [[1, 3], [2, 4]]。
-    ASSERT_EQ(abk::gemm(abk::Transpose::TRANSPOSE, abk::Transpose::NONE, Complex(1.0, 0.0), left,
+    ASSERT_EQ(adm::gemm(adm::Transpose::TRANSPOSE, adm::Transpose::NONE, Complex(1.0, 0.0), left,
                         right, Complex(0.0, 0.0), product),
-              abk::GemmStatus::OK);
+              adm::GemmStatus::OK);
     EXPECT_EQ(product.data()[0], Complex(1.0, 0.0));
     EXPECT_EQ(product.data()[1], Complex(3.0, 0.0));
     EXPECT_EQ(product.data()[1 * 2 + 0], Complex(2.0, 0.0));
@@ -358,19 +358,19 @@ TEST(DenseMatrixGemm, ConjugateTransposeConjugates) {
                                       Complex(1.0, 0.0)};
     std::vector<Complex> right_storage{Complex(1.0, 2.0), Complex(0.0, 0.0), Complex(0.0, 0.0),
                                        Complex(1.0, -3.0)};
-    abk::DenseMatrix left = make_matrix(2, 2, 2, left_storage);
-    abk::DenseMatrix right = make_matrix(2, 2, 2, right_storage);
-    abk::DenseMatrix product(2, 2);
+    adm::DenseMatrix left = make_matrix(2, 2, 2, left_storage);
+    adm::DenseMatrix right = make_matrix(2, 2, 2, right_storage);
+    adm::DenseMatrix product(2, 2);
 
-    ASSERT_EQ(abk::gemm(abk::Transpose::NONE, abk::Transpose::TRANSPOSE, Complex(1.0, 0.0), left,
+    ASSERT_EQ(adm::gemm(adm::Transpose::NONE, adm::Transpose::TRANSPOSE, Complex(1.0, 0.0), left,
                         right, Complex(0.0, 0.0), product),
-              abk::GemmStatus::OK);
+              adm::GemmStatus::OK);
     const Complex transpose_entry = product.data()[1 * 2 + 1];
     EXPECT_LE(std::abs(transpose_entry - Complex(1.0, -3.0)), ANALYTIC_TOL);
 
-    ASSERT_EQ(abk::gemm(abk::Transpose::NONE, abk::Transpose::CONJUGATE_TRANSPOSE,
+    ASSERT_EQ(adm::gemm(adm::Transpose::NONE, adm::Transpose::CONJUGATE_TRANSPOSE,
                         Complex(1.0, 0.0), left, right, Complex(0.0, 0.0), product),
-              abk::GemmStatus::OK);
+              adm::GemmStatus::OK);
     const Complex conjugate_entry = product.data()[1 * 2 + 1];
     EXPECT_LE(std::abs(conjugate_entry - Complex(1.0, 3.0)), ANALYTIC_TOL);
     // 上三角外积元也必须是共轭后的值 (1+i)(1−2i) = 3 − i。
@@ -387,14 +387,14 @@ TEST(DenseMatrixGemm, AlphaAndBetaScaleCorrectly) {
                                        Complex(-2.0, 0.5)};
     const std::vector<Complex> product_initial{Complex(1.0, 1.0), Complex(-2.0, 3.0),
                                                Complex(0.5, -0.5), Complex(4.0, 0.0)};
-    abk::DenseMatrix left = make_matrix(2, 2, 2, left_storage);
-    abk::DenseMatrix right = make_matrix(2, 2, 2, right_storage);
+    adm::DenseMatrix left = make_matrix(2, 2, 2, left_storage);
+    adm::DenseMatrix right = make_matrix(2, 2, 2, right_storage);
 
     const Complex beta(2.0, -1.5);
-    abk::DenseMatrix zero_alpha_product = make_matrix(2, 2, 2, product_initial);
-    ASSERT_EQ(abk::gemm(abk::Transpose::NONE, abk::Transpose::NONE, Complex(0.0, 0.0), left, right,
+    adm::DenseMatrix zero_alpha_product = make_matrix(2, 2, 2, product_initial);
+    ASSERT_EQ(adm::gemm(adm::Transpose::NONE, adm::Transpose::NONE, Complex(0.0, 0.0), left, right,
                         beta, zero_alpha_product),
-              abk::GemmStatus::OK);
+              adm::GemmStatus::OK);
     for (std::size_t index = 0; index < product_initial.size(); ++index) {
         EXPECT_LE(std::abs(zero_alpha_product.data()[index] - beta * product_initial[index]),
                   ANALYTIC_TOL);
@@ -403,10 +403,10 @@ TEST(DenseMatrixGemm, AlphaAndBetaScaleCorrectly) {
     // beta = 0：C 的旧值是 1e6 量级垃圾，结果必须与它无关（= alpha·A·B）。
     std::vector<Complex> garbage(4, Complex(PADDING_SCALE, PADDING_SCALE));
     const Complex alpha(0.5, 0.25);
-    abk::DenseMatrix zero_beta_product = make_matrix(2, 2, 2, garbage);
-    ASSERT_EQ(abk::gemm(abk::Transpose::NONE, abk::Transpose::NONE, alpha, left, right,
+    adm::DenseMatrix zero_beta_product = make_matrix(2, 2, 2, garbage);
+    ASSERT_EQ(adm::gemm(adm::Transpose::NONE, adm::Transpose::NONE, alpha, left, right,
                         Complex(0.0, 0.0), zero_beta_product),
-              abk::GemmStatus::OK);
+              adm::GemmStatus::OK);
     for (std::size_t row = 0; row < 2; ++row) {
         for (std::size_t column = 0; column < 2; ++column) {
             Complex sum(0.0, 0.0);
@@ -419,10 +419,10 @@ TEST(DenseMatrixGemm, AlphaAndBetaScaleCorrectly) {
     }
 
     // alpha = beta = 0 ⇒ C 全零（不是保留旧值）。
-    abk::DenseMatrix zeroed = make_matrix(2, 2, 2, product_initial);
-    ASSERT_EQ(abk::gemm(abk::Transpose::NONE, abk::Transpose::NONE, Complex(0.0, 0.0), left, right,
+    adm::DenseMatrix zeroed = make_matrix(2, 2, 2, product_initial);
+    ASSERT_EQ(adm::gemm(adm::Transpose::NONE, adm::Transpose::NONE, Complex(0.0, 0.0), left, right,
                         Complex(0.0, 0.0), zeroed),
-              abk::GemmStatus::OK);
+              adm::GemmStatus::OK);
     for (std::size_t index = 0; index < product_initial.size(); ++index) {
         EXPECT_EQ(zeroed.data()[index], Complex(0.0, 0.0));
     }
@@ -435,38 +435,38 @@ TEST(DenseMatrixGemm, ShapeGuardsAreReported) {
     const std::vector<Complex> three_by_two(6, Complex(2.0, 0.0));
     const Complex sentinel(7.5, -3.5);
 
-    abk::DenseMatrix left = make_matrix(2, 3, 3, two_by_three); // op(A) = 2×3
-    abk::DenseMatrix right = make_matrix(2, 2, 2, two_by_two);  // op(B) = 2×2（内维不符）
-    abk::DenseMatrix matched_right = make_matrix(3, 2, 2, three_by_two); // op(B) = 3×2
-    abk::DenseMatrix product = make_matrix(2, 2, 2, std::vector<Complex>(4, sentinel));
+    adm::DenseMatrix left = make_matrix(2, 3, 3, two_by_three); // op(A) = 2×3
+    adm::DenseMatrix right = make_matrix(2, 2, 2, two_by_two);  // op(B) = 2×2（内维不符）
+    adm::DenseMatrix matched_right = make_matrix(3, 2, 2, three_by_two); // op(B) = 3×2
+    adm::DenseMatrix product = make_matrix(2, 2, 2, std::vector<Complex>(4, sentinel));
 
     // ① 内维不符（op(A) 的列 3 ≠ op(B) 的行 2）。
-    EXPECT_EQ(abk::gemm(abk::Transpose::NONE, abk::Transpose::NONE, Complex(1.0, 0.0), left, right,
+    EXPECT_EQ(adm::gemm(adm::Transpose::NONE, adm::Transpose::NONE, Complex(1.0, 0.0), left, right,
                         Complex(0.0, 0.0), product),
-              abk::GemmStatus::BAD_SHAPE);
+              adm::GemmStatus::BAD_SHAPE);
     // ② C 的形状不是 op(A)·op(B)（行数不符）。
-    abk::DenseMatrix three_row_product = make_matrix(3, 2, 2, std::vector<Complex>(6, sentinel));
-    EXPECT_EQ(abk::gemm(abk::Transpose::NONE, abk::Transpose::NONE, Complex(1.0, 0.0), left,
+    adm::DenseMatrix three_row_product = make_matrix(3, 2, 2, std::vector<Complex>(6, sentinel));
+    EXPECT_EQ(adm::gemm(adm::Transpose::NONE, adm::Transpose::NONE, Complex(1.0, 0.0), left,
                         matched_right, Complex(0.0, 0.0), three_row_product),
-              abk::GemmStatus::BAD_SHAPE);
+              adm::GemmStatus::BAD_SHAPE);
     // ③ C 的列数不符（2×3 而非 2×2）。
-    abk::DenseMatrix three_column_product = make_matrix(2, 3, 3, std::vector<Complex>(6, sentinel));
-    EXPECT_EQ(abk::gemm(abk::Transpose::NONE, abk::Transpose::NONE, Complex(1.0, 0.0), left,
+    adm::DenseMatrix three_column_product = make_matrix(2, 3, 3, std::vector<Complex>(6, sentinel));
+    EXPECT_EQ(adm::gemm(adm::Transpose::NONE, adm::Transpose::NONE, Complex(1.0, 0.0), left,
                         matched_right, Complex(0.0, 0.0), three_column_product),
-              abk::GemmStatus::BAD_SHAPE);
+              adm::GemmStatus::BAD_SHAPE);
     // ④ 非法前导维（ld = 2 < cols = 3）：不是静默按 cols 走，而是报错。
-    abk::DenseMatrix bad_ld_left(2, 3, 2);
-    EXPECT_EQ(abk::gemm(abk::Transpose::NONE, abk::Transpose::NONE, Complex(1.0, 0.0), bad_ld_left,
+    adm::DenseMatrix bad_ld_left(2, 3, 2);
+    EXPECT_EQ(adm::gemm(adm::Transpose::NONE, adm::Transpose::NONE, Complex(1.0, 0.0), bad_ld_left,
                         matched_right, Complex(0.0, 0.0), product),
-              abk::GemmStatus::BAD_SHAPE);
-    abk::DenseMatrix bad_ld_product(2, 2, 1);
-    EXPECT_EQ(abk::gemm(abk::Transpose::NONE, abk::Transpose::NONE, Complex(1.0, 0.0), left,
+              adm::GemmStatus::BAD_SHAPE);
+    adm::DenseMatrix bad_ld_product(2, 2, 1);
+    EXPECT_EQ(adm::gemm(adm::Transpose::NONE, adm::Transpose::NONE, Complex(1.0, 0.0), left,
                         matched_right, Complex(0.0, 0.0), bad_ld_product),
-              abk::GemmStatus::BAD_SHAPE);
+              adm::GemmStatus::BAD_SHAPE);
     // ⑤ 转置改变 op 的形状：同一个 A 用 transa = 'T' 后是 3×2，与 op(B) = 3×2 的内维不符。
-    EXPECT_EQ(abk::gemm(abk::Transpose::TRANSPOSE, abk::Transpose::NONE, Complex(1.0, 0.0), left,
+    EXPECT_EQ(adm::gemm(adm::Transpose::TRANSPOSE, adm::Transpose::NONE, Complex(1.0, 0.0), left,
                         matched_right, Complex(0.0, 0.0), product),
-              abk::GemmStatus::BAD_SHAPE);
+              adm::GemmStatus::BAD_SHAPE);
 
     // 守卫失败时 product 的内容不被改写（"没算" 与 "算出别的" 必须可区分）。
     for (std::size_t index = 0; index < 4; ++index) {
@@ -474,32 +474,32 @@ TEST(DenseMatrixGemm, ShapeGuardsAreReported) {
     }
 
     // 对照：同样的操作数在形状正确时是 OK（证明上面的 BAD_SHAPE 不是守卫过严）。
-    EXPECT_EQ(abk::gemm(abk::Transpose::NONE, abk::Transpose::NONE, Complex(1.0, 0.0), left,
+    EXPECT_EQ(adm::gemm(adm::Transpose::NONE, adm::Transpose::NONE, Complex(1.0, 0.0), left,
                         matched_right, Complex(0.0, 0.0), product),
-              abk::GemmStatus::OK);
+              adm::GemmStatus::OK);
 }
 
 // --- 退化维：空积是 no-op；k == 0 时按定义只剩 beta·C --------------------------------------
 TEST(DenseMatrixGemm, EmptyInnerDimensionScalesProductOnly) {
     // m == 0：没有任何输出元素，OK 且不调 BLAS。
-    abk::DenseMatrix empty_left(0, 3, 3);
+    adm::DenseMatrix empty_left(0, 3, 3);
     std::vector<Complex> three_by_two(6, Complex(1.0, 0.0));
-    abk::DenseMatrix right = make_matrix(3, 2, 2, three_by_two);
-    abk::DenseMatrix empty_product(0, 2, 2);
-    EXPECT_EQ(abk::gemm(abk::Transpose::NONE, abk::Transpose::NONE, Complex(1.0, 0.0), empty_left,
+    adm::DenseMatrix right = make_matrix(3, 2, 2, three_by_two);
+    adm::DenseMatrix empty_product(0, 2, 2);
+    EXPECT_EQ(adm::gemm(adm::Transpose::NONE, adm::Transpose::NONE, Complex(1.0, 0.0), empty_left,
                         right, Complex(1.0, 0.0), empty_product),
-              abk::GemmStatus::OK);
+              adm::GemmStatus::OK);
 
     // k == 0：A 是 2×0、B 是 0×2 ⇒ C = beta·C（内积项按定义为 0）。
-    abk::DenseMatrix zero_inner_left(2, 0, 1);
-    abk::DenseMatrix zero_inner_right(0, 2, 2);
+    adm::DenseMatrix zero_inner_left(2, 0, 1);
+    adm::DenseMatrix zero_inner_right(0, 2, 2);
     const std::vector<Complex> initial{Complex(1.0, 1.0), Complex(-2.0, 3.0), Complex(0.5, -0.5),
                                        Complex(4.0, 0.0)};
-    abk::DenseMatrix product = make_matrix(2, 2, 2, initial);
+    adm::DenseMatrix product = make_matrix(2, 2, 2, initial);
     const Complex beta(3.0, -0.5);
-    EXPECT_EQ(abk::gemm(abk::Transpose::NONE, abk::Transpose::NONE, Complex(2.0, 0.0),
+    EXPECT_EQ(adm::gemm(adm::Transpose::NONE, adm::Transpose::NONE, Complex(2.0, 0.0),
                         zero_inner_left, zero_inner_right, beta, product),
-              abk::GemmStatus::OK);
+              adm::GemmStatus::OK);
     for (std::size_t index = 0; index < initial.size(); ++index) {
         EXPECT_LE(std::abs(product.data()[index] - beta * initial[index]), ANALYTIC_TOL);
     }
@@ -509,29 +509,29 @@ TEST(DenseMatrixGemm, EmptyInnerDimensionScalesProductOnly) {
 // --- 禁则 5：明确报错，不静默零桩）；无句柄 ⇒ serial cblas_zgemm 实测 OK ---------------------
 TEST(DenseMatrixGemm, DistributedRouteIsReportedNotImplemented) {
     std::vector<Complex> two_by_two(4, Complex(1.0, 0.0));
-    abk::DenseMatrix left = make_matrix(2, 2, 2, two_by_two);
-    abk::DenseMatrix right = make_matrix(2, 2, 2, two_by_two);
+    adm::DenseMatrix left = make_matrix(2, 2, 2, two_by_two);
+    adm::DenseMatrix right = make_matrix(2, 2, 2, two_by_two);
     const Complex sentinel(7.5, -3.5);
-    abk::DenseMatrix product = make_matrix(2, 2, 2, std::vector<Complex>(4, sentinel));
+    adm::DenseMatrix product = make_matrix(2, 2, 2, std::vector<Complex>(4, sentinel));
 
     // 基线：无 BLACS ⇒ serial 路径（本卡唯一已实现路径）。
     ASSERT_EQ(left.blacs(), nullptr);
     ASSERT_EQ(right.blacs(), nullptr);
     ASSERT_EQ(product.blacs(), nullptr);
-    ASSERT_EQ(abk::gemm(abk::Transpose::NONE, abk::Transpose::NONE, Complex(1.0, 0.0), left, right,
+    ASSERT_EQ(adm::gemm(adm::Transpose::NONE, adm::Transpose::NONE, Complex(1.0, 0.0), left, right,
                         Complex(0.0, 0.0), product),
-              abk::GemmStatus::OK);
+              adm::GemmStatus::OK);
     for (std::size_t index = 0; index < 4; ++index) {
         EXPECT_EQ(product.data()[index], Complex(2.0, 0.0)) << "serial 路径的结果不对";
     }
 
     // 任一操作数带分布句柄 ⇒ 明确 "未实现"，且不改写 C（不假装算成零）。
-    abk::BlacsHandle handle;
-    abk::DenseMatrix distributed_product = make_matrix(2, 2, 2, std::vector<Complex>(4, sentinel));
+    adm::BlacsHandle handle;
+    adm::DenseMatrix distributed_product = make_matrix(2, 2, 2, std::vector<Complex>(4, sentinel));
     left.attach_blacs(&handle);
-    EXPECT_EQ(abk::gemm(abk::Transpose::NONE, abk::Transpose::NONE, Complex(1.0, 0.0), left, right,
+    EXPECT_EQ(adm::gemm(adm::Transpose::NONE, adm::Transpose::NONE, Complex(1.0, 0.0), left, right,
                         Complex(0.0, 0.0), distributed_product),
-              abk::GemmStatus::NOT_IMPLEMENTED);
+              adm::GemmStatus::NOT_IMPLEMENTED);
     for (std::size_t index = 0; index < 4; ++index) {
         EXPECT_EQ(distributed_product.data()[index], sentinel) << "分布式路径写了零桩结果";
     }
@@ -539,14 +539,14 @@ TEST(DenseMatrixGemm, DistributedRouteIsReportedNotImplemented) {
     // 句柄挂在 B / C 上同样走分布式分支（分派查全部三个操作数）。
     left.attach_blacs(nullptr);
     right.attach_blacs(&handle);
-    EXPECT_EQ(abk::gemm(abk::Transpose::NONE, abk::Transpose::NONE, Complex(1.0, 0.0), left, right,
+    EXPECT_EQ(adm::gemm(adm::Transpose::NONE, adm::Transpose::NONE, Complex(1.0, 0.0), left, right,
                         Complex(0.0, 0.0), distributed_product),
-              abk::GemmStatus::NOT_IMPLEMENTED);
+              adm::GemmStatus::NOT_IMPLEMENTED);
     right.attach_blacs(nullptr);
     distributed_product.attach_blacs(&handle);
-    EXPECT_EQ(abk::gemm(abk::Transpose::NONE, abk::Transpose::NONE, Complex(1.0, 0.0), left, right,
+    EXPECT_EQ(adm::gemm(adm::Transpose::NONE, adm::Transpose::NONE, Complex(1.0, 0.0), left, right,
                         Complex(0.0, 0.0), distributed_product),
-              abk::GemmStatus::NOT_IMPLEMENTED);
+              adm::GemmStatus::NOT_IMPLEMENTED);
     EXPECT_EQ(distributed_product.blacs(), &handle);
 }
 
@@ -556,24 +556,24 @@ TEST(DenseMatrixGemm, KernelDoesNotAllocate) {
     for (std::size_t index = 0; index < eight_by_eight.size(); ++index) {
         eight_by_eight[index] = Complex(0.1 * static_cast<double>(index), -0.05 * index);
     }
-    abk::DenseMatrix left = make_matrix(8, 8, 8, eight_by_eight);
-    abk::DenseMatrix right = make_matrix(8, 8, 8, eight_by_eight);
-    abk::DenseMatrix product = make_matrix(8, 8, 8, eight_by_eight);
+    adm::DenseMatrix left = make_matrix(8, 8, 8, eight_by_eight);
+    adm::DenseMatrix right = make_matrix(8, 8, 8, eight_by_eight);
+    adm::DenseMatrix product = make_matrix(8, 8, 8, eight_by_eight);
 
     // 预热：OpenBLAS 首次调用会初始化线程池（一次性），不属热路径行为。
-    ASSERT_EQ(abk::gemm(abk::Transpose::NONE, abk::Transpose::NONE, Complex(1.0, 0.0), left, right,
+    ASSERT_EQ(adm::gemm(adm::Transpose::NONE, adm::Transpose::NONE, Complex(1.0, 0.0), left, right,
                         Complex(0.0, 0.0), product),
-              abk::GemmStatus::OK);
+              adm::GemmStatus::OK);
 
-    abk::GemmStatus status = abk::GemmStatus::BAD_SHAPE;
+    adm::GemmStatus status = adm::GemmStatus::BAD_SHAPE;
     std::size_t allocations = 0;
     {
         AllocationProbe probe;
-        status = abk::gemm(abk::Transpose::CONJUGATE_TRANSPOSE, abk::Transpose::CONJUGATE_TRANSPOSE,
+        status = adm::gemm(adm::Transpose::CONJUGATE_TRANSPOSE, adm::Transpose::CONJUGATE_TRANSPOSE,
                            Complex(0.5, 0.25), left, right, Complex(1.0, 0.0), product);
         allocations = probe.allocations();
     }
-    EXPECT_EQ(status, abk::GemmStatus::OK);
+    EXPECT_EQ(status, adm::GemmStatus::OK);
     EXPECT_EQ(allocations, 0U) << "gemm 在热路径上分配了内存（违 ADR-0019）";
 }
 
@@ -582,7 +582,7 @@ TEST(DenseMatrixResource, OwningModeAllocatesOnceAndExposesLayout) {
     std::size_t allocations = 0;
     {
         AllocationProbe probe;
-        abk::DenseMatrix measured(4, 5, 7);
+        adm::DenseMatrix measured(4, 5, 7);
         allocations = probe.allocations();
         EXPECT_EQ(measured.rows(), 4U);
         EXPECT_EQ(measured.cols(), 5U);
@@ -592,26 +592,26 @@ TEST(DenseMatrixResource, OwningModeAllocatesOnceAndExposesLayout) {
         measured.data()[2 * 7 + 3] = Complex(1.5, -2.5);
         EXPECT_EQ(measured.data()[2 * 7 + 3], Complex(1.5, -2.5));
         // 视图（T007）反映同一块存储：shape {rows, cols}、stride {ld, 1}。
-        const abk::BufferView<Complex> view = measured.view();
+        const adm::BufferView<Complex> view = measured.view();
         EXPECT_EQ(view.rank, 2U);
         EXPECT_EQ(view.shape[0], 4U);
         EXPECT_EQ(view.shape[1], 5U);
         EXPECT_EQ(view.stride[0], 7U);
         EXPECT_EQ(view.stride[1], 1U);
         EXPECT_EQ(view.data, measured.data());
-        EXPECT_EQ(abk::view_size(view), 20U);
-        EXPECT_EQ(abk::view_at(view, 2, 3), Complex(1.5, -2.5));
+        EXPECT_EQ(adm::view_size(view), 20U);
+        EXPECT_EQ(adm::view_at(view, 2, 3), Complex(1.5, -2.5));
         // BLACS 字段是 step4 预留：本卡恒空（= serial host）。
         EXPECT_EQ(measured.blacs(), nullptr);
     }
     EXPECT_GT(allocations, 0U) << "拥有模式须在构造期分配 storage";
     // 紧凑构造（缺省 ld = cols）。
-    const abk::DenseMatrix compact(3, 3);
+    const adm::DenseMatrix compact(3, 3);
     EXPECT_EQ(compact.ld(), 3U);
     // 空矩阵（0 行）：空视图（rank 0），不撞 build_view 的越界判据；data() 为空。
-    const abk::DenseMatrix empty(0, 3, 3);
+    const adm::DenseMatrix empty(0, 3, 3);
     EXPECT_EQ(empty.view().rank, 0U);
-    EXPECT_EQ(abk::view_size(empty.view()), 0U);
+    EXPECT_EQ(adm::view_size(empty.view()), 0U);
     EXPECT_EQ(empty.data(), nullptr);
 }
 
@@ -621,7 +621,7 @@ TEST(DenseMatrixResource, BorrowedModeIsZeroCopy) {
     std::size_t allocations = 0;
     {
         AllocationProbe probe;
-        abk::DenseMatrix borrowed(2, 3, ld, external);
+        adm::DenseMatrix borrowed(2, 3, ld, external);
         allocations = probe.allocations();
         EXPECT_EQ(borrowed.data(), external.data()) << "引用模式必须零拷贝（指向外部存储）";
         EXPECT_EQ(borrowed.rows(), 2U);
@@ -644,7 +644,7 @@ TEST(DenseMatrixResource, OwnedStorageIsReleasedByDestructor) {
     {
         AllocationProbe probe;
         {
-            abk::DenseMatrix matrix(6, 6, 6);
+            adm::DenseMatrix matrix(6, 6, 6);
             matrix.data()[0] = Complex(1.0, 0.0);
             allocations = probe.allocations();
         }
@@ -655,15 +655,15 @@ TEST(DenseMatrixResource, OwnedStorageIsReleasedByDestructor) {
 }
 
 TEST(DenseMatrixResource, CopyIsDisabledAndMoveTransfersHandle) {
-    static_assert(!std::is_copy_constructible_v<abk::DenseMatrix>,
+    static_assert(!std::is_copy_constructible_v<adm::DenseMatrix>,
                   "矩阵资源的隐式深拷贝是隐藏成本，复制须显式");
-    static_assert(!std::is_copy_assignable_v<abk::DenseMatrix>);
-    static_assert(std::is_move_constructible_v<abk::DenseMatrix>);
+    static_assert(!std::is_copy_assignable_v<adm::DenseMatrix>);
+    static_assert(std::is_move_constructible_v<adm::DenseMatrix>);
 
-    abk::DenseMatrix source(3, 3);
+    adm::DenseMatrix source(3, 3);
     source.data()[4] = Complex(0.5, -0.5);
     const Complex* storage = source.data();
-    abk::DenseMatrix moved = std::move(source);
+    adm::DenseMatrix moved = std::move(source);
     EXPECT_EQ(moved.data(), storage) << "移动应转移同一块 storage（非重新分配）";
     EXPECT_EQ(moved.data()[4], Complex(0.5, -0.5));
     EXPECT_EQ(moved.rows(), 3U);

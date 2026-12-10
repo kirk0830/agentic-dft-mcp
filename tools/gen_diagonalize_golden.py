@@ -1,10 +1,10 @@
 """生成广义厄米本征原语的 **Python 对照基准**（任务卡 wave-3/11）。
 
-被测实现：``include/abk/scf/linear_algebra.h::diagonalize``
+被测实现：``include/adm/scf/linear_algebra.h::diagonalize``
 （全局厄米 / 广义厄米问题 ``H c = ε S c`` 的薄 LAPACK 封装，``nstart × nstart`` 稠密小矩阵，
 **禁 ng×ng**，ADR-0023 决策 1）。
 
-对照基线是 **Python 参考** ``python/abk/scf/linear_algebra.py::diagonalize``，即任务卡硬门
+对照基线是 **Python 参考** ``python/adm/scf/linear_algebra.py::diagonalize``，即任务卡硬门
 「C++ == Python ~1e-12」。Python 侧不因本卡改动（ADR-0017）。
 
 本原语**无 MPI、无 G 维**：矩阵在各 rank replicated、串行调用（子空间原语，不碰 FFT），
@@ -36,7 +36,7 @@ import numpy as np
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf.linear_algebra import diagonalize  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf.linear_algebra import diagonalize  # noqa: E402  (须在 sys.path 修正后导入)
 
 OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "diagonalize"
 

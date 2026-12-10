@@ -1,6 +1,6 @@
 """生成稠密矩阵 gemm 原语的 **Python 对照基准**（任务卡 wave-3/12）。
 
-被测实现：``include/abk/scf/dense_matrix.h::gemm``
+被测实现：``include/adm/scf/dense_matrix.h::gemm``
 （``product ← alpha·op(left)·op(right) + beta·product``，复数、**host 行主序**，serial 走
 OpenBLAS ``cblas_zgemm``；子空间尺度小矩阵，**禁 ng×ng**，ADR-0023 决策 1/7）。
 

@@ -1,6 +1,6 @@
 """16c-5 发布门（二）：``calc_stress``/``validate_stress_fd`` 经 MCP 的应力闭环。
 
-**门的三条腿**（全部走 ``tools/call``，不在测试里拼 ``abk.session`` 的应力组合）：
+**门的三条腿**（全部走 ``tools/call``，不在测试里拼 ``adm.session`` 的应力组合）：
 
 1. **agent 式逐轮 SCF**（``use_nlcc=False``，与 FD harness 同一物理口径）跑到紧收敛；
 2. ``allocate_stress(alpha)`` → ``calc_stress``：七项解析应力经 MCP 回 ``(3, 3)`` + Voigt 6；
@@ -26,7 +26,7 @@ import asyncio
 import sys
 from pathlib import Path
 
-import numpy as np  # noqa: I001  (必须先于 abk；见 mcp_cases 模块 docstring)
+import numpy as np  # noqa: I001  (必须先于 adm；见 mcp_cases 模块 docstring)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 for _extra in (
@@ -42,8 +42,8 @@ import pytest  # noqa: E402
 
 pytest.importorskip("mcp", reason="MCP 端到端测试需要 mcp SDK（abk-gpu 已装；abk-py 无则跳过）")
 
-from abk.mcp.server import build_server  # noqa: E402
-from abk.scf.stress_analytic import ewald_reference  # noqa: E402
+from adm.mcp.server import build_server  # noqa: E402
+from adm.scf.stress_analytic import ewald_reference  # noqa: E402
 from mcp.client.client import Client  # noqa: E402
 from mcp_server_cases import (  # noqa: E402
     Bridge,
@@ -144,7 +144,7 @@ def test_calc_stress_agrees_with_numpy_reference_within_shell_jump_band(
 ) -> None:
     """MCP 解析应力 vs harness 解析侧：同一收敛态，**不同 G 球枚举来源**，差值在壳层跳变带内。
 
-    两条 Python 编排取数口径不同（``abk/session/_stress.py`` 头部钉死）：生产入口读**驻留密度行序**
+    两条 Python 编排取数口径不同（``adm/session/_stress.py`` 头部钉死）：生产入口读**驻留密度行序**
     的 G，harness 的 ``stress_state_from_reference`` 按截断**重枚举**球。故两者不必逐位相等——
     实测本次 Si Γ 构型差 ``1.1e-4`` Hartree/Bohr³，落在 ADR-0042 D7 的 ``1e-3`` 张力带内。
     真正的判据是下面两条分别对 FD 的闭合，本用例只防"两条参考实现整体不一致"（差一个量级即错）。
@@ -182,7 +182,7 @@ def test_calc_stress_closes_against_finite_difference(stress_loop: dict) -> None
 def test_validate_stress_fd_tool_reports_pass_and_affordances(stress_loop: dict) -> None:
     """harness tool 自身的判据：``passed=True``、容差 = 1e-3、SCF 次数 7（1 参考 + 3 分量 × 2）。"""
     record = stress_loop["fd"]
-    assert record["schema_version"] == "abk.validation.stress-finite-difference/v1"
+    assert record["schema_version"] == "adm.validation.stress-finite-difference/v1"
     assert record["quantity"] == "stress"
     assert record["provenance"]["tool"] == "validate_stress_fd"
     assert record["verification"]["passed"] is True

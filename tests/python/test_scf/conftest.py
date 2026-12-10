@@ -22,8 +22,8 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
-from abk.scf import (  # noqa: E402
+from adm.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import (  # noqa: E402
     BOHR_PER_ANGSTROM,
     enumerate_planewaves,
     run_scf,
@@ -54,7 +54,7 @@ def diamond_cell(length_angstrom):
 
 
 def si_input(cutoff=SI_CUTOFF_HARTREE, **overrides):
-    """Si 金刚石 Gamma-only 输入 dict（几何 Å，契约见 abk.scf.input）。"""
+    """Si 金刚石 Gamma-only 输入 dict（几何 Å，契约见 adm.scf.input）。"""
     data = {
         "cell": diamond_cell(SI_LATTICE_ANGSTROM),
         "atoms": {

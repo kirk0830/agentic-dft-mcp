@@ -5,7 +5,7 @@
 - 「push∘fetch 恒等 **P2/4**」：19 个 ``push_X`` 写点（M3c 冻结写契约面）逐个推入确定性 ramp
   再取回，要求**逐位相等**（cover 四种归并口径 + 逆置换）。
 - 「fetch/push 非公开 affordance（grep 无暴露）；快照 stale-after-mutation 重取纪律」：公开面
-  （facade / ``MpiSession`` / ``abk.session.__all__``）不得出现 fetch/pull 入口；``FETCH_FIELD`` /
+  （facade / ``MpiSession`` / ``adm.session.__all__``）不得出现 fetch/pull 入口；``FETCH_FIELD`` /
   ``PUSH_FIELD`` 的引用只准落在 ``_mpi`` 数据平面 plumbing 与 ``rpc`` 编解码注册表；访问器每次
   调用都重新取数（无场数据缓存），客户端改写不回流，驻留场被原语写入后仍存活的快照就地刷新
   （复现 threads 视图的别名可见性）。
@@ -31,8 +31,8 @@ from mpi_scf_cases import (
     si_setup_args,
 )
 
-from abk.session import Session
-from abk.session._mpi.session import MpiSession
+from adm.session import Session
+from adm.session._mpi.session import MpiSession
 
 
 # ---- gate 3：push∘fetch 恒等 ---------------------------------------------------------------
@@ -148,10 +148,10 @@ def test_scalar_accessors_follow_lifecycle() -> None:
 #: plumbing（``fields`` 收发、``metadata`` 标量快照、``session`` 内部读写原语）。放宽这份白名单
 #: 等于把 fetch/push 升格为公开 affordance（ADR-0041 D7 明确禁止），须先回到卡面裁决。
 _PLUMBING_FILES = {
-    "abk/rpc/ops.py",
-    "abk/session/_mpi/fields.py",
-    "abk/session/_mpi/metadata.py",
-    "abk/session/_mpi/session.py",
+    "adm/rpc/ops.py",
+    "adm/session/_mpi/fields.py",
+    "adm/session/_mpi/metadata.py",
+    "adm/session/_mpi/session.py",
 }
 _PLUMBING_TOKENS = (
     "OP_FETCH_FIELD",
@@ -163,12 +163,12 @@ _PLUMBING_TOKENS = (
 
 
 def test_fetch_push_not_public_affordance() -> None:
-    """公开面（facade / MpiSession / abk.session.__all__）没有任何 fetch/pull 入口。"""
+    """公开面（facade / MpiSession / adm.session.__all__）没有任何 fetch/pull 入口。"""
     public = {name for name in dir(Session) if not name.startswith("_")}
     mpi_public = {name for name in dir(MpiSession) if not name.startswith("_")}
     leaked = [name for name in public | mpi_public if "fetch" in name.lower() or "pull" in name.lower()]
     assert leaked == []
-    import abk.session as session_package
+    import adm.session as session_package
 
     assert not [name for name in session_package.__all__ if "fetch" in name.lower()]
 
@@ -176,7 +176,7 @@ def test_fetch_push_not_public_affordance() -> None:
 def test_fetch_push_sources_confined_to_plumbing() -> None:
     """源码级（grep）：这两个 op 与归并收发只出现在 ``_mpi`` plumbing + ``rpc`` 注册表里。"""
     offenders = []
-    for path in sorted((REPO_ROOT / "python" / "abk").rglob("*.py")):
+    for path in sorted((REPO_ROOT / "python" / "adm").rglob("*.py")):
         relative = path.relative_to(REPO_ROOT / "python").as_posix()
         text = path.read_text(encoding="utf-8")
         if relative not in _PLUMBING_FILES and any(token in text for token in _PLUMBING_TOKENS):

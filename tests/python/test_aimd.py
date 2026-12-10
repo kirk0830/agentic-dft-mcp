@@ -1,4 +1,4 @@
-"""AIMD 集成自测（任务卡 wave-2/17）：ASE MD 驱动 ``abk.ase.Calculator`` 的短跑回归。
+"""AIMD 集成自测（任务卡 wave-2/17）：ASE MD 驱动 ``adm.ase.Calculator`` 的短跑回归。
 
 长跑（20–30 步、每步 1 次 SCF 数秒）**不进常规套件**，只在 ``examples/aimd_si.py``
 （可复现脚本）与 ``docs/design/aimd-smoke-test.md``（实测记录）里。这里只钉住"集成能跑通"
@@ -30,7 +30,7 @@ from ase import Atoms, units  # noqa: E402
 from ase.md.velocitydistribution import thermalize_momenta  # noqa: E402
 from ase.md.verlet import VelocityVerlet  # noqa: E402
 
-from abk.ase import Calculator  # noqa: E402
+from adm.ase import Calculator  # noqa: E402
 
 PP_PATH = REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"
 LATTICE = 5.43  # Å

@@ -9,13 +9,13 @@
 #include <string>
 #include <vector>
 
-#include "abk/fft/fft_kernel.h"
-#include "abk/fft/fft_transpose.h"
-#include "abk/parallel/comm_ops.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/parallel/fft_grid_rank_partition.h"
-#include "abk/pw/planewave_layout.h"
-#include "abk/pw/planewave_parallel_mapping.h"
+#include "adm/fft/fft_kernel.h"
+#include "adm/fft/fft_transpose.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/parallel/fft_grid_rank_partition.h"
+#include "adm/pw/planewave_layout.h"
+#include "adm/pw/planewave_parallel_mapping.h"
 
 // ADR-0035 双布局装配：parent_stick / 逐 k 本地四表 / fullmesh 四表，离散索引逐项对 golden。
 
@@ -88,11 +88,11 @@ bool read_rows(std::ifstream& stream, const char* marker, std::size_t ng, bool w
 }
 
 // 无 allgatherv 原语时用 allgather(计数) + gatherv + bcast 拼出等价集合操作（不新增通信框架）。
-std::vector<Int> all_gatherv(const abk::CommunicationDomain& cd, const std::vector<Int>& local) {
+std::vector<Int> all_gatherv(const adm::CommunicationDomain& cd, const std::vector<Int>& local) {
     const std::size_t nrank = static_cast<std::size_t>(cd.size());
     std::size_t local_count = local.size();
     std::vector<std::size_t> counts(nrank, 0U);
-    abk::allgather(cd, &local_count, 1U, counts.data());
+    adm::allgather(cd, &local_count, 1U, counts.data());
     std::vector<std::size_t> starts(nrank, 0U);
     std::size_t total = 0U;
     for (std::size_t jrank = 0; jrank < nrank; ++jrank) {
@@ -101,8 +101,8 @@ std::vector<Int> all_gatherv(const abk::CommunicationDomain& cd, const std::vect
     }
     const std::size_t joined_capacity = total + 1U;
     std::vector<Int> joined(joined_capacity);
-    abk::gatherv(cd, local.data(), local.size(), joined.data(), counts.data(), starts.data(), 0);
-    abk::bcast(cd, joined.data(), total, 0);
+    adm::gatherv(cd, local.data(), local.size(), joined.data(), counts.data(), starts.data(), 0);
+    adm::bcast(cd, joined.data(), total, 0);
     joined.resize(total);
     return joined;
 }
@@ -136,12 +136,12 @@ void expect_rows(std::size_t ng_local, const std::vector<Int>& local_glb,
 }
 
 // caller 机械装填 T003（nk=1, ngmax=ng_local）后四校验器须全 true。
-void check_filled_mapping(const abk::FftGridRankPartition& part, std::span<const Int> columns,
+void check_filled_mapping(const adm::FftGridRankPartition& part, std::span<const Int> columns,
                           std::size_t ng_local, const std::vector<Int>& local_glb,
                           const std::vector<Int>& local_miller, const std::vector<Int>& g_index_fft,
                           const std::vector<Int>& g_index_grid,
                           const std::array<std::size_t, 3>& ngrid) {
-    abk::PlanewaveParallelMapping map;
+    adm::PlanewaveParallelMapping map;
     map.nk = 1;
     map.ngmax = ng_local;
     map.ng_per_k.assign(1U, ng_local);
@@ -153,11 +153,11 @@ void check_filled_mapping(const abk::FftGridRankPartition& part, std::span<const
                            g_index_fft.begin() + static_cast<std::ptrdiff_t>(ng_local));
     map.g_index_grid.assign(g_index_grid.begin(),
                             g_index_grid.begin() + static_cast<std::ptrdiff_t>(ng_local));
-    EXPECT_TRUE(abk::is_mapping_valid(map));
-    EXPECT_TRUE(abk::mapping_fits_partition(map, part));
-    EXPECT_TRUE(abk::is_transpose_layout_valid(map, part, ngrid[0], ngrid[1], ngrid[2], columns));
+    EXPECT_TRUE(adm::is_mapping_valid(map));
+    EXPECT_TRUE(adm::mapping_fits_partition(map, part));
+    EXPECT_TRUE(adm::is_transpose_layout_valid(map, part, ngrid[0], ngrid[1], ngrid[2], columns));
     if (part.nrank <= ngrid[2]) {
-        EXPECT_TRUE(abk::is_fft_kernel_valid(part, map, ngrid[0], ngrid[1], ngrid[2]));
+        EXPECT_TRUE(adm::is_fft_kernel_valid(part, map, ngrid[0], ngrid[1], ngrid[2]));
     }
 }
 
@@ -174,7 +174,7 @@ std::vector<Int> full_stick_columns(std::size_t nstick, std::size_t ngrid_y) {
 
 // 主门：每 rank 的 parent_stick / 逐 k 四表 / fullmesh 四表与独立 numpy golden 逐项精确相等。
 TEST(PlanewaveLayoutTest, MatchesGolden) {
-    const std::string path = std::string(ABK_TEST_DATA_DIR) + "/planewave_layout/cases.txt";
+    const std::string path = std::string(ADM_TEST_DATA_DIR) + "/planewave_layout/cases.txt";
     std::ifstream stream(path);
     ASSERT_TRUE(stream) << path;
 
@@ -187,7 +187,7 @@ TEST(PlanewaveLayoutTest, MatchesGolden) {
     ASSERT_TRUE(read_size(stream, case_count));
     ASSERT_EQ(case_count, 8U);
 
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     std::size_t zero_row_count = 0;
     std::size_t zero_stick_count = 0;
 
@@ -245,7 +245,7 @@ TEST(PlanewaveLayoutTest, MatchesGolden) {
         ASSERT_TRUE(read_int32s(stream, expected_parent)) << case_name;
 
         std::vector<Int> parent_table(nstick, SENTINEL_INDEX);
-        ASSERT_TRUE(abk::calc_parent_stick_table(columns, ngrid, parent_table)) << case_name;
+        ASSERT_TRUE(adm::calc_parent_stick_table(columns, ngrid, parent_table)) << case_name;
         EXPECT_EQ(parent_table, expected_parent) << case_name;
         for (std::size_t istick = 0; istick < ns_union; ++istick) {
             const auto global_stick = static_cast<std::size_t>(columns[2U * istick]) * ngrid[1] +
@@ -274,17 +274,17 @@ TEST(PlanewaveLayoutTest, MatchesGolden) {
             ASSERT_TRUE(read_marker(stream, "density_owner"));
             ASSERT_TRUE(read_int32s(stream, density_owner)) << case_name;
 
-            std::vector<abk::FftGridRankPartition> wave_parts(nrank);
-            std::vector<abk::FftGridRankPartition> density_parts(nrank);
+            std::vector<adm::FftGridRankPartition> wave_parts(nrank);
+            std::vector<adm::FftGridRankPartition> density_parts(nrank);
             std::size_t wave_rows_total = 0;
             for (std::size_t irank = 0; irank < nrank; ++irank) {
                 wave_parts[irank] =
-                    abk::build_fft_partition_balanced(union_lengths, ngrid[2], nrank, irank);
-                ASSERT_TRUE(abk::is_fft_partition_valid(wave_parts[irank])) << case_name;
+                    adm::build_fft_partition_balanced(union_lengths, ngrid[2], nrank, irank);
+                ASSERT_TRUE(adm::is_fft_partition_valid(wave_parts[irank])) << case_name;
                 EXPECT_EQ(wave_parts[irank].stick_owner, wave_owner) << case_name;
-                density_parts[irank] = abk::build_fft_partition_inherit(
+                density_parts[irank] = adm::build_fft_partition_inherit(
                     full_lengths, parent_table, wave_parts[irank], ngrid[2], nrank, irank);
-                ASSERT_TRUE(abk::is_fft_partition_valid(density_parts[irank])) << case_name;
+                ASSERT_TRUE(adm::is_fft_partition_valid(density_parts[irank])) << case_name;
                 EXPECT_EQ(density_parts[irank].stick_owner, density_owner) << case_name;
                 EXPECT_EQ(density_parts[irank].ns_total, nstick) << case_name;
                 EXPECT_EQ(density_parts[irank].ng_local, density_parts[irank].ns_local * ngrid[2])
@@ -340,7 +340,7 @@ TEST(PlanewaveLayoutTest, MatchesGolden) {
                     std::vector<Int> local_fft(ng_k + TAIL, SENTINEL_INDEX);
                     std::vector<Int> local_grid(ng_k + TAIL, SENTINEL_INDEX);
                     std::size_t ng_local = SENTINEL_COUNT;
-                    ASSERT_TRUE(abk::calc_k_local_mapping(
+                    ASSERT_TRUE(adm::calc_k_local_mapping(
                         sphere_index[ik], sphere_miller[ik], columns, wave_parts[irank], ngrid,
                         local_glb, local_miller, local_fft, local_grid, ng_local))
                         << label << " k=" << ik;
@@ -396,7 +396,7 @@ TEST(PlanewaveLayoutTest, MatchesGolden) {
                 std::vector<Int> local_fft(npt + TAIL, SENTINEL_INDEX);
                 std::vector<Int> local_grid(npt + TAIL, SENTINEL_INDEX);
                 std::size_t ng_local = SENTINEL_COUNT;
-                ASSERT_TRUE(abk::calc_full_grid_mapping(density_parts[irank], ngrid, local_glb,
+                ASSERT_TRUE(adm::calc_full_grid_mapping(density_parts[irank], ngrid, local_glb,
                                                         local_miller, local_fft, local_grid,
                                                         ng_local))
                     << label;
@@ -429,11 +429,11 @@ TEST(PlanewaveLayoutTest, MatchesGolden) {
                 std::vector<Int> local_fft(ng_k + TAIL, SENTINEL_INDEX);
                 std::vector<Int> local_grid(ng_k + TAIL, SENTINEL_INDEX);
                 std::size_t ng_local = SENTINEL_COUNT;
-                ASSERT_TRUE(abk::calc_k_local_mapping(
+                ASSERT_TRUE(adm::calc_k_local_mapping(
                     sphere_index[ik], sphere_miller[ik], columns, wave_parts[self_rank], ngrid,
                     local_glb, local_miller, local_fft, local_grid, ng_local));
                 std::size_t total = 0;
-                abk::allreduce(cd, &ng_local, &total, 1U);
+                adm::allreduce(cd, &ng_local, &total, 1U);
                 EXPECT_EQ(total, ng_k) << case_name << " Σng_local != ng_k k=" << ik;
                 std::vector<Int> published(
                     local_glb.begin(), local_glb.begin() + static_cast<std::ptrdiff_t>(ng_local));
@@ -447,10 +447,10 @@ TEST(PlanewaveLayoutTest, MatchesGolden) {
             std::vector<Int> full_fft(npt + TAIL, SENTINEL_INDEX);
             std::vector<Int> full_grid(npt + TAIL, SENTINEL_INDEX);
             std::size_t ng_full = SENTINEL_COUNT;
-            ASSERT_TRUE(abk::calc_full_grid_mapping(density_parts[self_rank], ngrid, full_glb,
+            ASSERT_TRUE(adm::calc_full_grid_mapping(density_parts[self_rank], ngrid, full_glb,
                                                     full_miller, full_fft, full_grid, ng_full));
             std::size_t total_full = 0;
-            abk::allreduce(cd, &ng_full, &total_full, 1U);
+            adm::allreduce(cd, &ng_full, &total_full, 1U);
             EXPECT_EQ(total_full, npt) << case_name << " Σ fullmesh ng_local != npt";
             std::vector<Int> published_full(
                 full_glb.begin(), full_glb.begin() + static_cast<std::ptrdiff_t>(ng_full));
@@ -474,12 +474,12 @@ TEST(PlanewaveLayoutTest, RejectsInvalidInputs) {
     const std::size_t nstick = 4;
     const std::vector<Int> columns = {0, 0, 0, 1, 1, 0};
     const std::vector<std::size_t> union_lengths = {2, 2, 2};
-    const abk::FftGridRankPartition wave =
-        abk::build_fft_partition_balanced(union_lengths, ngrid[2], 2, 0);
-    const abk::FftGridRankPartition wave_other =
-        abk::build_fft_partition_balanced(union_lengths, ngrid[2], 2, 1);
-    ASSERT_TRUE(abk::is_fft_partition_valid(wave));
-    ASSERT_TRUE(abk::is_fft_partition_valid(wave_other));
+    const adm::FftGridRankPartition wave =
+        adm::build_fft_partition_balanced(union_lengths, ngrid[2], 2, 0);
+    const adm::FftGridRankPartition wave_other =
+        adm::build_fft_partition_balanced(union_lengths, ngrid[2], 2, 1);
+    ASSERT_TRUE(adm::is_fft_partition_valid(wave));
+    ASSERT_TRUE(adm::is_fft_partition_valid(wave_other));
     const std::vector<Int> sphere_glb = {0, 1, 2, 3, 4, 5};
     const std::vector<Int> sphere_miller(3U * sphere_glb.size(), 0);
     const std::size_t ng_k = sphere_glb.size();
@@ -504,7 +504,7 @@ TEST(PlanewaveLayoutTest, RejectsInvalidInputs) {
     };
 
     std::size_t ng_local = SENTINEL_COUNT;
-    ASSERT_TRUE(abk::calc_k_local_mapping(sphere_glb, sphere_miller, columns, wave, ngrid,
+    ASSERT_TRUE(adm::calc_k_local_mapping(sphere_glb, sphere_miller, columns, wave, ngrid,
                                           local_glb, local_miller, local_fft, local_grid,
                                           ng_local));
     EXPECT_EQ(ng_local, wave.ng_local);
@@ -521,7 +521,7 @@ TEST(PlanewaveLayoutTest, RejectsInvalidInputs) {
     ng_local = SENTINEL_COUNT;
     const std::vector<Int> rank1_sphere = {0, 1, 4, 5};
     const std::vector<Int> rank1_miller(3U * rank1_sphere.size(), 0);
-    ASSERT_TRUE(abk::calc_k_local_mapping(rank1_sphere, rank1_miller, columns, wave_other, ngrid,
+    ASSERT_TRUE(adm::calc_k_local_mapping(rank1_sphere, rank1_miller, columns, wave_other, ngrid,
                                           local_glb, local_miller, local_fft, local_grid,
                                           ng_local));
     EXPECT_EQ(ng_local, 0U);
@@ -530,14 +530,14 @@ TEST(PlanewaveLayoutTest, RejectsInvalidInputs) {
     {
         const std::array<std::size_t, 3> short_grid = {2, 2};
         ng_local = SENTINEL_COUNT;
-        EXPECT_FALSE(abk::calc_k_local_mapping(sphere_glb, sphere_miller, columns, wave, short_grid,
+        EXPECT_FALSE(adm::calc_k_local_mapping(sphere_glb, sphere_miller, columns, wave, short_grid,
                                                local_glb, local_miller, local_fft, local_grid,
                                                ng_local));
         EXPECT_EQ(ng_local, SENTINEL_COUNT);
     }
     {
         const std::array<std::size_t, 3> zero_grid = {2, 0, 2};
-        EXPECT_FALSE(abk::calc_k_local_mapping(sphere_glb, sphere_miller, columns, wave, zero_grid,
+        EXPECT_FALSE(adm::calc_k_local_mapping(sphere_glb, sphere_miller, columns, wave, zero_grid,
                                                local_glb, local_miller, local_fft, local_grid,
                                                ng_local));
         expect_k_unchanged();
@@ -546,7 +546,7 @@ TEST(PlanewaveLayoutTest, RejectsInvalidInputs) {
     {
         const std::array<std::size_t, 3> huge_grid = {
             static_cast<std::size_t>(std::numeric_limits<Int>::max()) + 2U, 1, 1};
-        EXPECT_FALSE(abk::calc_k_local_mapping(sphere_glb, sphere_miller, columns, wave, huge_grid,
+        EXPECT_FALSE(adm::calc_k_local_mapping(sphere_glb, sphere_miller, columns, wave, huge_grid,
                                                local_glb, local_miller, local_fft, local_grid,
                                                ng_local));
         EXPECT_EQ(ng_local, SENTINEL_COUNT);
@@ -554,21 +554,21 @@ TEST(PlanewaveLayoutTest, RejectsInvalidInputs) {
     {
         const std::vector<Int> no_index;
         const std::vector<Int> no_miller;
-        EXPECT_FALSE(abk::calc_k_local_mapping(no_index, no_miller, columns, wave, ngrid, local_glb,
+        EXPECT_FALSE(adm::calc_k_local_mapping(no_index, no_miller, columns, wave, ngrid, local_glb,
                                                local_miller, local_fft, local_grid, ng_local));
         EXPECT_EQ(ng_local, SENTINEL_COUNT);
     }
     {
         const std::size_t cramped_miller = 3U * ng_k - 1U;
         const std::vector<Int> short_miller(cramped_miller);
-        EXPECT_FALSE(abk::calc_k_local_mapping(sphere_glb, short_miller, columns, wave, ngrid,
+        EXPECT_FALSE(adm::calc_k_local_mapping(sphere_glb, short_miller, columns, wave, ngrid,
                                                local_glb, local_miller, local_fft, local_grid,
                                                ng_local));
         EXPECT_EQ(ng_local, SENTINEL_COUNT);
     }
     {
         std::vector<Int> short_columns(columns.begin(), columns.end() - 1);
-        EXPECT_FALSE(abk::calc_k_local_mapping(sphere_glb, sphere_miller, short_columns, wave,
+        EXPECT_FALSE(adm::calc_k_local_mapping(sphere_glb, sphere_miller, short_columns, wave,
                                                ngrid, local_glb, local_miller, local_fft,
                                                local_grid, ng_local));
         EXPECT_EQ(ng_local, SENTINEL_COUNT);
@@ -577,7 +577,7 @@ TEST(PlanewaveLayoutTest, RejectsInvalidInputs) {
         std::vector<Int> unsorted = columns;
         std::swap(unsorted[0], unsorted[4]);
         std::swap(unsorted[1], unsorted[5]); // 棒 (0,0) 与 (1,0) 换位 → 全局棒号降序
-        EXPECT_FALSE(abk::calc_k_local_mapping(sphere_glb, sphere_miller, unsorted, wave, ngrid,
+        EXPECT_FALSE(adm::calc_k_local_mapping(sphere_glb, sphere_miller, unsorted, wave, ngrid,
                                                local_glb, local_miller, local_fft, local_grid,
                                                ng_local));
         EXPECT_EQ(ng_local, SENTINEL_COUNT);
@@ -585,7 +585,7 @@ TEST(PlanewaveLayoutTest, RejectsInvalidInputs) {
     {
         std::vector<Int> out_of_range = columns;
         out_of_range[2] = 2; // column_x = 2 >= ngrid_x
-        EXPECT_FALSE(abk::calc_k_local_mapping(sphere_glb, sphere_miller, out_of_range, wave, ngrid,
+        EXPECT_FALSE(adm::calc_k_local_mapping(sphere_glb, sphere_miller, out_of_range, wave, ngrid,
                                                local_glb, local_miller, local_fft, local_grid,
                                                ng_local));
         EXPECT_EQ(ng_local, SENTINEL_COUNT);
@@ -593,7 +593,7 @@ TEST(PlanewaveLayoutTest, RejectsInvalidInputs) {
     {
         std::vector<Int> unsorted_index = sphere_glb;
         std::swap(unsorted_index[0], unsorted_index[1]);
-        EXPECT_FALSE(abk::calc_k_local_mapping(unsorted_index, sphere_miller, columns, wave, ngrid,
+        EXPECT_FALSE(adm::calc_k_local_mapping(unsorted_index, sphere_miller, columns, wave, ngrid,
                                                local_glb, local_miller, local_fft, local_grid,
                                                ng_local));
         EXPECT_EQ(ng_local, SENTINEL_COUNT);
@@ -601,7 +601,7 @@ TEST(PlanewaveLayoutTest, RejectsInvalidInputs) {
     {
         std::vector<Int> out_of_range_index = sphere_glb;
         out_of_range_index[0] = static_cast<Int>(npt);
-        EXPECT_FALSE(abk::calc_k_local_mapping(out_of_range_index, sphere_miller, columns, wave,
+        EXPECT_FALSE(adm::calc_k_local_mapping(out_of_range_index, sphere_miller, columns, wave,
                                                ngrid, local_glb, local_miller, local_fft,
                                                local_grid, ng_local));
         EXPECT_EQ(ng_local, SENTINEL_COUNT);
@@ -609,7 +609,7 @@ TEST(PlanewaveLayoutTest, RejectsInvalidInputs) {
     {
         std::vector<Int> negative_index = sphere_glb;
         negative_index[0] = -1;
-        EXPECT_FALSE(abk::calc_k_local_mapping(negative_index, sphere_miller, columns, wave, ngrid,
+        EXPECT_FALSE(adm::calc_k_local_mapping(negative_index, sphere_miller, columns, wave, ngrid,
                                                local_glb, local_miller, local_fft, local_grid,
                                                ng_local));
         EXPECT_EQ(ng_local, SENTINEL_COUNT);
@@ -618,51 +618,51 @@ TEST(PlanewaveLayoutTest, RejectsInvalidInputs) {
         // 输入棒不在并集表：棒 3 = (1,1) 不在 columns。
         const std::vector<Int> outside_index = {6};
         const std::vector<Int> outside_miller(3U, 0);
-        EXPECT_FALSE(abk::calc_k_local_mapping(outside_index, outside_miller, columns, wave, ngrid,
+        EXPECT_FALSE(adm::calc_k_local_mapping(outside_index, outside_miller, columns, wave, ngrid,
                                                local_glb, local_miller, local_fft, local_grid,
                                                ng_local));
         EXPECT_EQ(ng_local, SENTINEL_COUNT);
         expect_k_unchanged();
     }
     {
-        abk::FftGridRankPartition invalid = wave;
+        adm::FftGridRankPartition invalid = wave;
         invalid.nrank = 0;
-        EXPECT_FALSE(abk::calc_k_local_mapping(sphere_glb, sphere_miller, columns, invalid, ngrid,
+        EXPECT_FALSE(adm::calc_k_local_mapping(sphere_glb, sphere_miller, columns, invalid, ngrid,
                                                local_glb, local_miller, local_fft, local_grid,
                                                ng_local));
         EXPECT_EQ(ng_local, SENTINEL_COUNT);
     }
     {
-        abk::FftGridRankPartition invalid = wave;
+        adm::FftGridRankPartition invalid = wave;
         invalid.irank = invalid.nrank;
-        EXPECT_FALSE(abk::calc_k_local_mapping(sphere_glb, sphere_miller, columns, invalid, ngrid,
+        EXPECT_FALSE(adm::calc_k_local_mapping(sphere_glb, sphere_miller, columns, invalid, ngrid,
                                                local_glb, local_miller, local_fft, local_grid,
                                                ng_local));
         EXPECT_EQ(ng_local, SENTINEL_COUNT);
     }
     {
-        abk::FftGridRankPartition invalid = wave;
+        adm::FftGridRankPartition invalid = wave;
         invalid.stick_owner[0] = 2; // owner >= nrank
-        EXPECT_FALSE(abk::calc_k_local_mapping(sphere_glb, sphere_miller, columns, invalid, ngrid,
+        EXPECT_FALSE(adm::calc_k_local_mapping(sphere_glb, sphere_miller, columns, invalid, ngrid,
                                                local_glb, local_miller, local_fft, local_grid,
                                                ng_local));
         EXPECT_EQ(ng_local, SENTINEL_COUNT);
     }
     {
-        abk::FftGridRankPartition invalid = wave;
+        adm::FftGridRankPartition invalid = wave;
         invalid.ns_per_rank[0] += 1; // 计数漂移
-        EXPECT_FALSE(abk::calc_k_local_mapping(sphere_glb, sphere_miller, columns, invalid, ngrid,
+        EXPECT_FALSE(adm::calc_k_local_mapping(sphere_glb, sphere_miller, columns, invalid, ngrid,
                                                local_glb, local_miller, local_fft, local_grid,
                                                ng_local));
         EXPECT_EQ(ng_local, SENTINEL_COUNT);
     }
     {
         // 输入与划分不一致：ng_local 上限被压低到低于实际保留行数。
-        abk::FftGridRankPartition cramped = wave;
+        adm::FftGridRankPartition cramped = wave;
         cramped.ng_per_rank[0] = cramped.ns_local;
         cramped.ng_local = cramped.ns_local;
-        ASSERT_TRUE(abk::is_fft_partition_valid(cramped));
-        EXPECT_FALSE(abk::calc_k_local_mapping(sphere_glb, sphere_miller, columns, cramped, ngrid,
+        ASSERT_TRUE(adm::is_fft_partition_valid(cramped));
+        EXPECT_FALSE(adm::calc_k_local_mapping(sphere_glb, sphere_miller, columns, cramped, ngrid,
                                                local_glb, local_miller, local_fft, local_grid,
                                                ng_local));
         EXPECT_EQ(ng_local, SENTINEL_COUNT);
@@ -670,7 +670,7 @@ TEST(PlanewaveLayoutTest, RejectsInvalidInputs) {
     {
         std::vector<Int> short_glb = fresh(ng_k - 1U);
         std::vector<Int> short_miller_out = fresh(3U * ng_k);
-        EXPECT_FALSE(abk::calc_k_local_mapping(sphere_glb, sphere_miller, columns, wave, ngrid,
+        EXPECT_FALSE(adm::calc_k_local_mapping(sphere_glb, sphere_miller, columns, wave, ngrid,
                                                short_glb, short_miller_out, local_fft, local_grid,
                                                ng_local));
         expect_tail(short_glb, 0U, SENTINEL_INDEX, "容量不足 local_glb");
@@ -678,21 +678,21 @@ TEST(PlanewaveLayoutTest, RejectsInvalidInputs) {
     }
     {
         std::vector<Int> short_miller_out = fresh(3U * ng_k - 1U);
-        EXPECT_FALSE(abk::calc_k_local_mapping(sphere_glb, sphere_miller, columns, wave, ngrid,
+        EXPECT_FALSE(adm::calc_k_local_mapping(sphere_glb, sphere_miller, columns, wave, ngrid,
                                                local_glb, short_miller_out, local_fft, local_grid,
                                                ng_local));
         EXPECT_EQ(ng_local, SENTINEL_COUNT);
     }
     {
         std::vector<Int> short_fft = fresh(ng_k - 1U);
-        EXPECT_FALSE(abk::calc_k_local_mapping(sphere_glb, sphere_miller, columns, wave, ngrid,
+        EXPECT_FALSE(adm::calc_k_local_mapping(sphere_glb, sphere_miller, columns, wave, ngrid,
                                                local_glb, local_miller, short_fft, local_grid,
                                                ng_local));
         EXPECT_EQ(ng_local, SENTINEL_COUNT);
     }
     {
         std::vector<Int> short_grid = fresh(ng_k - 1U);
-        EXPECT_FALSE(abk::calc_k_local_mapping(sphere_glb, sphere_miller, columns, wave, ngrid,
+        EXPECT_FALSE(adm::calc_k_local_mapping(sphere_glb, sphere_miller, columns, wave, ngrid,
                                                local_glb, local_miller, local_fft, short_grid,
                                                ng_local));
         EXPECT_EQ(ng_local, SENTINEL_COUNT);
@@ -700,40 +700,40 @@ TEST(PlanewaveLayoutTest, RejectsInvalidInputs) {
 
     // ---- calc_parent_stick_table ----
     std::vector<Int> parent_table(nstick, SENTINEL_INDEX);
-    ASSERT_TRUE(abk::calc_parent_stick_table(columns, ngrid, parent_table));
+    ASSERT_TRUE(adm::calc_parent_stick_table(columns, ngrid, parent_table));
     EXPECT_EQ(parent_table[0], 0);
     EXPECT_EQ(parent_table[1], 1);
     EXPECT_EQ(parent_table[2], 2);
     EXPECT_EQ(parent_table[3], -1);
     {
         std::vector<Int> short_parent = fresh(nstick - 1U);
-        EXPECT_FALSE(abk::calc_parent_stick_table(columns, ngrid, short_parent));
+        EXPECT_FALSE(adm::calc_parent_stick_table(columns, ngrid, short_parent));
         expect_tail(short_parent, 0U, SENTINEL_INDEX, "parent 容量不符");
     }
     // 拒绝路径不得写调用者表：每次先复位哨兵再调用。
     std::fill(parent_table.begin(), parent_table.end(), SENTINEL_INDEX);
     {
         const std::array<std::size_t, 3> zero_grid = {2, 2, 0};
-        EXPECT_FALSE(abk::calc_parent_stick_table(columns, zero_grid, parent_table));
+        EXPECT_FALSE(adm::calc_parent_stick_table(columns, zero_grid, parent_table));
         expect_tail(parent_table, 0U, SENTINEL_INDEX, "parent 拒绝后");
     }
     {
         std::vector<Int> unsorted = columns;
         std::swap(unsorted[0], unsorted[4]);
         std::swap(unsorted[1], unsorted[5]); // 全局棒号降序，非法
-        EXPECT_FALSE(abk::calc_parent_stick_table(unsorted, ngrid, parent_table));
+        EXPECT_FALSE(adm::calc_parent_stick_table(unsorted, ngrid, parent_table));
         expect_tail(parent_table, 0U, SENTINEL_INDEX, "parent 拒绝后");
     }
     {
         std::vector<Int> out_of_range = columns;
         out_of_range[4] = 0;
         out_of_range[5] = 2; // column_y = 2 >= ngrid_y
-        EXPECT_FALSE(abk::calc_parent_stick_table(out_of_range, ngrid, parent_table));
+        EXPECT_FALSE(adm::calc_parent_stick_table(out_of_range, ngrid, parent_table));
         expect_tail(parent_table, 0U, SENTINEL_INDEX, "parent 拒绝后");
     }
     {
         const std::vector<Int> no_columns;
-        EXPECT_TRUE(abk::calc_parent_stick_table(no_columns, ngrid, parent_table));
+        EXPECT_TRUE(adm::calc_parent_stick_table(no_columns, ngrid, parent_table));
         for (const Int value : parent_table) {
             EXPECT_EQ(value, -1) << "空并集必须全 -1";
         }
@@ -741,11 +741,11 @@ TEST(PlanewaveLayoutTest, RejectsInvalidInputs) {
 
     // ---- calc_full_grid_mapping ----
     std::vector<Int> expected_parent(nstick, -1);
-    ASSERT_TRUE(abk::calc_parent_stick_table(columns, ngrid, expected_parent));
+    ASSERT_TRUE(adm::calc_parent_stick_table(columns, ngrid, expected_parent));
     const std::vector<std::size_t> full_lengths(nstick, ngrid[2]);
-    const abk::FftGridRankPartition density =
-        abk::build_fft_partition_inherit(full_lengths, expected_parent, wave, ngrid[2], 2, 0);
-    ASSERT_TRUE(abk::is_fft_partition_valid(density));
+    const adm::FftGridRankPartition density =
+        adm::build_fft_partition_inherit(full_lengths, expected_parent, wave, ngrid[2], 2, 0);
+    ASSERT_TRUE(adm::is_fft_partition_valid(density));
     const std::vector<Int> full_columns = full_stick_columns(nstick, ngrid[1]);
     std::vector<Int> full_glb = fresh(npt + TAIL);
     std::vector<Int> full_miller = fresh(3U * npt + 3U * TAIL);
@@ -758,7 +758,7 @@ TEST(PlanewaveLayoutTest, RejectsInvalidInputs) {
         std::fill(full_grid.begin(), full_grid.end(), SENTINEL_INDEX);
     };
     ng_local = SENTINEL_COUNT;
-    ASSERT_TRUE(abk::calc_full_grid_mapping(density, ngrid, full_glb, full_miller, full_fft,
+    ASSERT_TRUE(adm::calc_full_grid_mapping(density, ngrid, full_glb, full_miller, full_fft,
                                             full_grid, ng_local));
     EXPECT_EQ(ng_local, density.ng_local);
     EXPECT_EQ(ng_local, density.ns_local * ngrid[2]);
@@ -771,30 +771,30 @@ TEST(PlanewaveLayoutTest, RejectsInvalidInputs) {
     reset_full();
     {
         ng_local = SENTINEL_COUNT;
-        EXPECT_FALSE(abk::calc_full_grid_mapping(wave, ngrid, full_glb, full_miller, full_fft,
+        EXPECT_FALSE(adm::calc_full_grid_mapping(wave, ngrid, full_glb, full_miller, full_fft,
                                                  full_grid, ng_local));
         expect_tail(full_glb, 0U, SENTINEL_INDEX, "full 拒绝后");
         EXPECT_EQ(ng_local, SENTINEL_COUNT);
     }
     {
-        abk::FftGridRankPartition wrong_count = density;
+        adm::FftGridRankPartition wrong_count = density;
         wrong_count.ng_per_rank[0] += 1;
         wrong_count.ng_local += 1;
-        ASSERT_TRUE(abk::is_fft_partition_valid(wrong_count));
-        EXPECT_FALSE(abk::calc_full_grid_mapping(wrong_count, ngrid, full_glb, full_miller,
+        ASSERT_TRUE(adm::is_fft_partition_valid(wrong_count));
+        EXPECT_FALSE(adm::calc_full_grid_mapping(wrong_count, ngrid, full_glb, full_miller,
                                                  full_fft, full_grid, ng_local));
         EXPECT_EQ(ng_local, SENTINEL_COUNT);
     }
     {
-        abk::FftGridRankPartition invalid = density;
+        adm::FftGridRankPartition invalid = density;
         invalid.irank = invalid.nrank;
-        EXPECT_FALSE(abk::calc_full_grid_mapping(invalid, ngrid, full_glb, full_miller, full_fft,
+        EXPECT_FALSE(adm::calc_full_grid_mapping(invalid, ngrid, full_glb, full_miller, full_fft,
                                                  full_grid, ng_local));
         EXPECT_EQ(ng_local, SENTINEL_COUNT);
     }
     {
         const std::array<std::size_t, 3> zero_grid = {0, 2, 2};
-        EXPECT_FALSE(abk::calc_full_grid_mapping(density, zero_grid, full_glb, full_miller,
+        EXPECT_FALSE(adm::calc_full_grid_mapping(density, zero_grid, full_glb, full_miller,
                                                  full_fft, full_grid, ng_local));
         EXPECT_EQ(ng_local, SENTINEL_COUNT);
     }
@@ -802,26 +802,26 @@ TEST(PlanewaveLayoutTest, RejectsInvalidInputs) {
         // 容量门按 part.ng_local（= ns_local*nz）判定，非全网格点数。
         const std::size_t short_capacity = density.ng_local - 1U;
         std::vector<Int> short_glb = fresh(short_capacity);
-        EXPECT_FALSE(abk::calc_full_grid_mapping(density, ngrid, short_glb, full_miller, full_fft,
+        EXPECT_FALSE(adm::calc_full_grid_mapping(density, ngrid, short_glb, full_miller, full_fft,
                                                  full_grid, ng_local));
         expect_tail(short_glb, 0U, SENTINEL_INDEX, "full 容量不足");
         EXPECT_EQ(ng_local, SENTINEL_COUNT);
     }
     {
         std::vector<Int> short_miller = fresh(3U * (density.ng_local - 1U));
-        EXPECT_FALSE(abk::calc_full_grid_mapping(density, ngrid, full_glb, short_miller, full_fft,
+        EXPECT_FALSE(adm::calc_full_grid_mapping(density, ngrid, full_glb, short_miller, full_fft,
                                                  full_grid, ng_local));
         EXPECT_EQ(ng_local, SENTINEL_COUNT);
     }
     {
         std::vector<Int> short_fft = fresh(density.ng_local - 1U);
-        EXPECT_FALSE(abk::calc_full_grid_mapping(density, ngrid, full_glb, full_miller, short_fft,
+        EXPECT_FALSE(adm::calc_full_grid_mapping(density, ngrid, full_glb, full_miller, short_fft,
                                                  full_grid, ng_local));
         EXPECT_EQ(ng_local, SENTINEL_COUNT);
     }
     {
         std::vector<Int> short_grid = fresh(density.ng_local - 1U);
-        EXPECT_FALSE(abk::calc_full_grid_mapping(density, ngrid, full_glb, full_miller, full_fft,
+        EXPECT_FALSE(adm::calc_full_grid_mapping(density, ngrid, full_glb, full_miller, full_fft,
                                                  short_grid, ng_local));
         EXPECT_EQ(ng_local, SENTINEL_COUNT);
     }
@@ -836,41 +836,41 @@ TEST(PlanewaveLayoutTest, PinsKernelGateAboveZPlanes) {
     const std::vector<Int> sphere_miller = {0, 0, 0, 0, 0, -1, 0, -1, 0};
     const std::vector<Int> full_columns = full_stick_columns(2, ngrid[1]);
     std::vector<Int> expected_parent(2, -1);
-    ASSERT_TRUE(abk::calc_parent_stick_table(columns, ngrid, expected_parent));
+    ASSERT_TRUE(adm::calc_parent_stick_table(columns, ngrid, expected_parent));
     const std::vector<std::size_t> full_lengths(2, ngrid[2]);
     const std::size_t npt = 2U * ngrid[2];
 
     const std::array<std::size_t, 2> rank_counts = {2U, 4U};
     for (const std::size_t nrank : rank_counts) {
         const std::size_t irank = 0;
-        const abk::FftGridRankPartition wave =
-            abk::build_fft_partition_balanced(union_lengths, ngrid[2], nrank, irank);
-        ASSERT_TRUE(abk::is_fft_partition_valid(wave));
+        const adm::FftGridRankPartition wave =
+            adm::build_fft_partition_balanced(union_lengths, ngrid[2], nrank, irank);
+        ASSERT_TRUE(adm::is_fft_partition_valid(wave));
         std::vector<Int> local_glb(sphere_glb.size() + TAIL, SENTINEL_INDEX);
         std::vector<Int> local_miller(3U * sphere_glb.size() + 3U * TAIL, SENTINEL_INDEX);
         std::vector<Int> local_fft(sphere_glb.size() + TAIL, SENTINEL_INDEX);
         std::vector<Int> local_grid(sphere_glb.size() + TAIL, SENTINEL_INDEX);
         std::size_t ng_local = SENTINEL_COUNT;
-        ASSERT_TRUE(abk::calc_k_local_mapping(sphere_glb, sphere_miller, columns, wave, ngrid,
+        ASSERT_TRUE(adm::calc_k_local_mapping(sphere_glb, sphere_miller, columns, wave, ngrid,
                                               local_glb, local_miller, local_fft, local_grid,
                                               ng_local))
             << "nrank=" << nrank;
         EXPECT_EQ(ng_local, wave.ng_local) << "nrank=" << nrank;
 
-        const abk::FftGridRankPartition density = abk::build_fft_partition_inherit(
+        const adm::FftGridRankPartition density = adm::build_fft_partition_inherit(
             full_lengths, expected_parent, wave, ngrid[2], nrank, irank);
-        ASSERT_TRUE(abk::is_fft_partition_valid(density));
+        ASSERT_TRUE(adm::is_fft_partition_valid(density));
         std::vector<Int> full_glb(npt + TAIL, SENTINEL_INDEX);
         std::vector<Int> full_miller(3U * npt + 3U * TAIL, SENTINEL_INDEX);
         std::vector<Int> full_fft(npt + TAIL, SENTINEL_INDEX);
         std::vector<Int> full_grid(npt + TAIL, SENTINEL_INDEX);
         std::size_t ng_full = SENTINEL_COUNT;
-        ASSERT_TRUE(abk::calc_full_grid_mapping(density, ngrid, full_glb, full_miller, full_fft,
+        ASSERT_TRUE(adm::calc_full_grid_mapping(density, ngrid, full_glb, full_miller, full_fft,
                                                 full_grid, ng_full))
             << "nrank=" << nrank;
         EXPECT_EQ(ng_full, density.ng_local) << "nrank=" << nrank;
 
-        abk::PlanewaveParallelMapping map;
+        adm::PlanewaveParallelMapping map;
         map.nk = 1;
         map.ngmax = ng_full;
         map.ng_per_k.assign(1U, ng_full);
@@ -882,12 +882,12 @@ TEST(PlanewaveLayoutTest, PinsKernelGateAboveZPlanes) {
                                full_fft.begin() + static_cast<std::ptrdiff_t>(ng_full));
         map.g_index_grid.assign(full_grid.begin(),
                                 full_grid.begin() + static_cast<std::ptrdiff_t>(ng_full));
-        EXPECT_TRUE(abk::is_mapping_valid(map)) << "nrank=" << nrank;
-        EXPECT_TRUE(abk::mapping_fits_partition(map, density)) << "nrank=" << nrank;
-        EXPECT_TRUE(abk::is_transpose_layout_valid(map, density, ngrid[0], ngrid[1], ngrid[2],
+        EXPECT_TRUE(adm::is_mapping_valid(map)) << "nrank=" << nrank;
+        EXPECT_TRUE(adm::mapping_fits_partition(map, density)) << "nrank=" << nrank;
+        EXPECT_TRUE(adm::is_transpose_layout_valid(map, density, ngrid[0], ngrid[1], ngrid[2],
                                                    full_columns))
             << "nrank=" << nrank;
-        EXPECT_EQ(abk::is_fft_kernel_valid(density, map, ngrid[0], ngrid[1], ngrid[2]),
+        EXPECT_EQ(adm::is_fft_kernel_valid(density, map, ngrid[0], ngrid[1], ngrid[2]),
                   nrank <= ngrid[2])
             << "nrank=" << nrank << " nz=" << ngrid[2];
     }
@@ -898,8 +898,8 @@ TEST(PlanewaveLayoutTest, RepeatedCallsKeepTail) {
     const std::array<std::size_t, 3> ngrid = {2, 2, 2};
     const std::vector<Int> columns = {0, 0, 0, 1, 1, 0};
     const std::vector<std::size_t> union_lengths = {2, 2, 2};
-    const abk::FftGridRankPartition wave =
-        abk::build_fft_partition_balanced(union_lengths, ngrid[2], 2, 0);
+    const adm::FftGridRankPartition wave =
+        adm::build_fft_partition_balanced(union_lengths, ngrid[2], 2, 0);
     const std::vector<Int> sphere_glb = {0, 1, 2, 3, 4, 5};
     const std::vector<Int> sphere_miller(3U * sphere_glb.size(), 0);
     const std::size_t ng_k = sphere_glb.size();
@@ -909,7 +909,7 @@ TEST(PlanewaveLayoutTest, RepeatedCallsKeepTail) {
     std::vector<Int> local_grid(ng_k + TAIL, SENTINEL_INDEX);
     std::size_t ng_local = SENTINEL_COUNT;
 
-    ASSERT_TRUE(abk::calc_k_local_mapping(sphere_glb, sphere_miller, columns, wave, ngrid,
+    ASSERT_TRUE(adm::calc_k_local_mapping(sphere_glb, sphere_miller, columns, wave, ngrid,
                                           local_glb, local_miller, local_fft, local_grid,
                                           ng_local));
     EXPECT_EQ(ng_local, wave.ng_local);
@@ -921,7 +921,7 @@ TEST(PlanewaveLayoutTest, RepeatedCallsKeepTail) {
     // 换到棒 1 的行（本 rank 零行）：不写表，上一结果原样保留。
     const std::vector<Int> stick1_sphere = {2, 3};
     const std::vector<Int> stick1_miller(3U * stick1_sphere.size(), 0);
-    ASSERT_TRUE(abk::calc_k_local_mapping(stick1_sphere, stick1_miller, columns, wave, ngrid,
+    ASSERT_TRUE(adm::calc_k_local_mapping(stick1_sphere, stick1_miller, columns, wave, ngrid,
                                           local_glb, local_miller, local_fft, local_grid,
                                           ng_local));
     EXPECT_EQ(ng_local, 0U);
@@ -935,10 +935,10 @@ TEST(PlanewaveLayoutTest, RepeatedCallsKeepTail) {
     std::size_t other_local = SENTINEL_COUNT;
     const std::vector<Int> single_sphere = {0};
     const std::vector<Int> single_miller(3U, 0);
-    ASSERT_TRUE(abk::calc_k_local_mapping(single_sphere, single_miller, columns, wave, other_grid,
+    ASSERT_TRUE(adm::calc_k_local_mapping(single_sphere, single_miller, columns, wave, other_grid,
                                           local_glb, local_miller, local_fft, local_grid,
                                           other_local));
-    ASSERT_TRUE(abk::calc_k_local_mapping(sphere_glb, sphere_miller, columns, wave, ngrid,
+    ASSERT_TRUE(adm::calc_k_local_mapping(sphere_glb, sphere_miller, columns, wave, ngrid,
                                           local_glb, local_miller, local_fft, local_grid,
                                           ng_local));
     EXPECT_EQ(ng_local, wave.ng_local);
@@ -948,11 +948,11 @@ TEST(PlanewaveLayoutTest, RepeatedCallsKeepTail) {
     EXPECT_EQ(local_miller, first_miller);
 
     std::vector<Int> parent_table(4, SENTINEL_INDEX);
-    ASSERT_TRUE(abk::calc_parent_stick_table(columns, ngrid, parent_table));
+    ASSERT_TRUE(adm::calc_parent_stick_table(columns, ngrid, parent_table));
     const std::vector<Int> first_parent = parent_table;
     const std::array<std::size_t, 3> other_grid_shape = {2, 2, 3};
     std::vector<Int> other_parent(4, SENTINEL_INDEX);
-    ASSERT_TRUE(abk::calc_parent_stick_table(columns, other_grid_shape, other_parent));
-    ASSERT_TRUE(abk::calc_parent_stick_table(columns, ngrid, parent_table));
+    ASSERT_TRUE(adm::calc_parent_stick_table(columns, other_grid_shape, other_parent));
+    ASSERT_TRUE(adm::calc_parent_stick_table(columns, ngrid, parent_table));
     EXPECT_EQ(parent_table, first_parent);
 }

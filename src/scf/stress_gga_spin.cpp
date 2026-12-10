@@ -3,14 +3,14 @@
 #include <cstddef>
 #include <span>
 
-#include "abk/parallel/comm_ops.h"
-#include "abk/scf/stress.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/scf/stress.h"
 
 // ADR-0013 分层的 scf 层：自旋（nspin = 2 共线）XC 应力的 per-channel 对角项与 GGA 交叉
 // 通道通量项（应力核的加法扩展，独立翻译单元——stress.cpp 的 LDA 对角核/总装、stress_gga.cpp
 // 的 nspin=1 通量核、gga.h 与势管线保持逐字不变，见 BL-stress-gga-02）。
 
-namespace abk {
+namespace adm {
 
 StressStatus calc_stress_xc_spin(const CommunicationDomain& cd, double exchange_correlation_energy,
                                  std::span<const double> vxc_up_slab,
@@ -123,4 +123,4 @@ calc_stress_flux_spin(const CommunicationDomain& cd, std::span<const double> flu
     return StressStatus::OK;
 }
 
-} // namespace abk
+} // namespace adm

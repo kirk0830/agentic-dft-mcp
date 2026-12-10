@@ -60,11 +60,11 @@ CheckOptions:
     value: lower_case
   - key: readability-identifier-naming.PrivateMemberSuffix
     value: '_'
-  # 宏禁止，唯一例外是 ABK_ 配置宏（RULES §3）
+  # 宏禁止，唯一例外是 ADM_ 配置宏（RULES §3）
   - key: readability-identifier-naming.MacroDefinitionCase
     value: UPPER_CASE
   - key: readability-identifier-naming.MacroDefinitionPrefix
-    value: 'ABK_'
+    value: 'ADM_'
   # 注册短别名与短索引（docs/design/abbreviations.md 已登记）豁免最小长度
   - key: readability-identifier-naming.VariableIgnoredRegexp
     value: '^(cd|ig|ik|ib|ipol|ns|ng|nb|nk|npt|buf|vw|irank|nrank|ngrid|npol)$'

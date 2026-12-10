@@ -10,10 +10,10 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from abk.io import read_upf
-from abk.scf import BOHR_PER_ANGSTROM
-from abk.session import Session
-from abk.session._reference import _angular_by_species, _flat_angular
+from adm.io import read_upf
+from adm.scf import BOHR_PER_ANGSTROM
+from adm.session import Session
+from adm.session._reference import _angular_by_species, _flat_angular
 from test_scf.conftest import PP_PATH, diamond_cell
 
 from .conftest import (

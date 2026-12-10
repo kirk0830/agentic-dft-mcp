@@ -3,7 +3,7 @@
 被测（**驱动层接线**，kernel 本体零改：``potential.py`` / ``_potential.py`` / ``_energy.py`` /
 ``forces.py`` 一字未动）：
 
-- ``abk.scf.input``：``SUPPORTED_XC`` 开放 ``"pbe"``（默认仍 ``"lda_pz"``）。
+- ``adm.scf.input``：``SUPPORTED_XC`` 开放 ``"pbe"``（默认仍 ``"lda_pz"``）。
 - ``run_scf._setup``：``_resolve_calc_exc_vxc`` 的 ``xc`` × ``nspin`` 二维解析（LDA/GGA ×
   非极化/极化四格）、``_is_gga``（注入点参数形状）、``_validate_pseudopotential`` 的
   ``xc``-aware 泛函门（pp-data.md：赝势生成泛函须与 XC 同族）。
@@ -45,7 +45,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf import (  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import (  # noqa: E402  (须在 sys.path 修正后导入)
     BOHR_PER_ANGSTROM,
     EigensolverStrategy,
     HARTREE_TO_EV,
@@ -57,8 +57,8 @@ from abk.scf import (  # noqa: E402  (须在 sys.path 修正后导入)
     prepare_input,
     run_scf,
 )
-from abk.scf.run_scf import _resolve_calc_exc_vxc  # noqa: E402
-from abk.scf.run_scf._setup import _is_gga  # noqa: E402  (新步骤函数未进包命名空间)
+from adm.scf.run_scf import _resolve_calc_exc_vxc  # noqa: E402
+from adm.scf.run_scf._setup import _is_gga  # noqa: E402  (新步骤函数未进包命名空间)
 
 from .conftest import DATA_DIR, PP_PATH, si_input  # noqa: E402  (包级共享常量/体系 helper)
 
@@ -88,7 +88,7 @@ EV_PER_HARTREE_BOHR = HARTREE_TO_EV * BOHR_PER_ANGSTROM
 
 
 def si_pbe_input(**overrides):
-    """Si 金刚石 + PBE 赝势输入 dict（``xc="pbe"``；契约见 :mod:`abk.scf.input`）。"""
+    """Si 金刚石 + PBE 赝势输入 dict（``xc="pbe"``；契约见 :mod:`adm.scf.input`）。"""
     data = {"xc": "pbe", "pp_path": str(PBE_PP_PATH)}
     data.update(overrides)
     return si_input(**data)

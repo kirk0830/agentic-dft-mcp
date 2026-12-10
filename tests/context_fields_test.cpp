@@ -16,17 +16,17 @@
 #include <string>
 #include <vector>
 
-#include "abk/binding/context_kernels.h"
-#include "abk/binding/cpu_calculation_context.h"
-#include "abk/core/buffer.h"
-#include "abk/parallel/comm_ops.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/parallel/fft_grid_rank_partition.h"
-#include "abk/pw/planewave_enumeration.h"
-#include "abk/pw/planewave_layout.h"
-#include "abk/pw/planewave_parallel_mapping.h"
-#include "abk/scf/potential.h"
-#include "abk/scf/rho.h"
+#include "adm/binding/context_kernels.h"
+#include "adm/binding/cpu_calculation_context.h"
+#include "adm/core/buffer.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/parallel/fft_grid_rank_partition.h"
+#include "adm/pw/planewave_enumeration.h"
+#include "adm/pw/planewave_layout.h"
+#include "adm/pw/planewave_parallel_mapping.h"
+#include "adm/scf/potential.h"
+#include "adm/scf/rho.h"
 
 // wave-3/16a-7-T3b：rho/potential/fft 热点栈（calc_rho_from_wfc / calc_potential_grid /
 // fft_grid_to_g / fft_g_to_grid）绑定到 T2/T3a 驻留 scope。本文件钉住：①4 包装与手工提取
@@ -186,7 +186,7 @@ Scenario two_k_scenario() {
     return scenario;
 }
 
-void prepare_scope(abk::CpuCalculationContext& scope, const Scenario& scenario, std::size_t nband,
+void prepare_scope(adm::CpuCalculationContext& scope, const Scenario& scenario, std::size_t nband,
                    std::size_t expansion_factor) {
     scope.init(1);
     scope.setup(scenario.lattice, scenario.cutoff, scenario.k_cart);
@@ -197,7 +197,7 @@ void prepare_scope(abk::CpuCalculationContext& scope, const Scenario& scenario, 
 }
 
 // --- 几何 / 判据工具 -------------------------------------------------------------------------
-std::span<const double, 9> reciprocal9(const abk::CpuCalculationContext& scope) {
+std::span<const double, 9> reciprocal9(const adm::CpuCalculationContext& scope) {
     return std::span<const double, 9>(scope.reciprocal().data(), 9U);
 }
 
@@ -312,18 +312,18 @@ Complex band_coefficient(std::size_t band, Int miller_x, Int miller_y, Int mille
                      0.43 * static_cast<double>(miller_z) + 0.9 * static_cast<double>(band)));
 }
 
-void fill_kinetic_shifted(abk::CpuCalculationContext& scope, std::span<const double> k_cart) {
+void fill_kinetic_shifted(adm::CpuCalculationContext& scope, std::span<const double> k_cart) {
     std::vector<double> g_squared;
     for (std::size_t ik = 0; ik < scope.nk(); ++ik) {
         g_squared.assign(scope.kinetic(ik).size(), 0.0);
-        abk::calc_k_shifted_kinetic(scope.map_wave(ik), reciprocal9(scope),
+        adm::calc_k_shifted_kinetic(scope.map_wave(ik), reciprocal9(scope),
                                     k_cart.subspan(3U * ik, 3U), scope.g_shifted(ik), g_squared,
                                     scope.kinetic(ik));
     }
 }
 
 //: 合成 per-k KB cache（非物理，只为满足 prepare/consume 契约；真生产填充归 Python）。
-void fill_synthetic_kb(abk::CpuCalculationContext& scope) {
+void fill_synthetic_kb(adm::CpuCalculationContext& scope) {
     const std::size_t rank = scope.kb_rank();
     for (std::size_t ik = 0; ik < scope.nk(); ++ik) {
         std::span<Complex> projectors = scope.kb_p(ik);
@@ -348,8 +348,8 @@ void fill_synthetic_kb(abk::CpuCalculationContext& scope) {
 }
 
 //: 解析实空间势 V(r) = v0 + 2·v1·Σ_i cos(2π x_i/n_i)（首代 eigensolve 的注入势）。
-void fill_analytic_potential(abk::CpuCalculationContext& scope, double offset, double amplitude) {
-    const abk::FftGridRankPartition& part = scope.partition_density();
+void fill_analytic_potential(adm::CpuCalculationContext& scope, double offset, double amplitude) {
+    const adm::FftGridRankPartition& part = scope.partition_density();
     std::span<Complex> potential = scope.potential_grid();
     const std::size_t ngrid[3] = {scope.ngrid_x(), scope.ngrid_y(), scope.ngrid_z()};
     const std::size_t first_plane = part.plane_start[part.irank];
@@ -370,7 +370,7 @@ void fill_analytic_potential(abk::CpuCalculationContext& scope, double offset, d
 }
 
 //: 首代初猜（镜像 _calc_initial_guess：最低 kinetic 的 nband 个本地行取单位矢）。
-void write_initial_guess(abk::CpuCalculationContext& scope, std::size_t ik, std::size_t nband) {
+void write_initial_guess(adm::CpuCalculationContext& scope, std::size_t ik, std::size_t nband) {
     std::span<Complex> front = scope.wfc(ik);
     std::fill_n(front.data(), front.size(), Complex(0.0, 0.0));
     std::span<double> kinetic = scope.kinetic(ik);
@@ -394,7 +394,7 @@ struct Sphere {
     std::vector<Int> miller; // [3*ng]
 };
 
-Sphere wave_sphere(const abk::CpuCalculationContext& scope, const Scenario& scenario,
+Sphere wave_sphere(const adm::CpuCalculationContext& scope, const Scenario& scenario,
                    std::size_t ik) {
     const std::size_t npt = scope.ngrid_x() * scope.ngrid_y() * scope.ngrid_z();
     std::vector<Int> flat(npt, 0);
@@ -403,7 +403,7 @@ Sphere wave_sphere(const abk::CpuCalculationContext& scope, const Scenario& scen
     std::size_t largest = 0;
     const std::array<std::size_t, 3> ngrid{scope.ngrid_x(), scope.ngrid_y(), scope.ngrid_z()};
     const bool valid =
-        abk::calc_k_sphere_indices(reciprocal9(scope), ngrid, scenario.cutoff,
+        adm::calc_k_sphere_indices(reciprocal9(scope), ngrid, scenario.cutoff,
                                    std::span<const double>(scenario.k_cart.data() + 3U * ik, 3U),
                                    flat, miller, per_k, largest);
     EXPECT_TRUE(valid) << "参考球枚举失败";
@@ -437,10 +437,10 @@ Complex normalized_band_coefficient(std::size_t band, Int miller_x, Int miller_y
 }
 
 //: 按全局球写本地 wfc 行（全局公式；可选逐带归一化因子，各 rank 用同一值）。
-void write_band_pattern(abk::CpuCalculationContext& scope, std::size_t ik, std::size_t nband,
+void write_band_pattern(adm::CpuCalculationContext& scope, std::size_t ik, std::size_t nband,
                         std::span<const double> norms = {}) {
     std::span<Complex> front = scope.wfc(ik);
-    const abk::PlanewaveParallelMapping& map = scope.map_wave(ik);
+    const adm::PlanewaveParallelMapping& map = scope.map_wave(ik);
     for (std::size_t band = 0; band < nband; ++band) {
         for (std::size_t row = 0; row < map.ngmax; ++row) {
             front[band * map.ngmax + row] = normalized_band_coefficient(
@@ -451,14 +451,14 @@ void write_band_pattern(abk::CpuCalculationContext& scope, std::size_t ik, std::
 }
 
 //: density.py 串行参考（直接 Fourier 和 → 本 rank 的 z-slab，x 最快 [iz][iy][ix]）。
-std::vector<double> reference_density_slab(abk::CpuCalculationContext& scope, const Sphere& sphere,
+std::vector<double> reference_density_slab(adm::CpuCalculationContext& scope, const Sphere& sphere,
                                            std::size_t nband, std::span<const double> occupation,
                                            std::span<const double> norms = {}) {
     const std::size_t ng = sphere.flat.size();
     const std::size_t ngrid_x = scope.ngrid_x();
     const std::size_t ngrid_y = scope.ngrid_y();
     const std::size_t ngrid_z = scope.ngrid_z();
-    const abk::FftGridRankPartition& part = scope.partition_wave();
+    const adm::FftGridRankPartition& part = scope.partition_wave();
     const std::size_t npt_plane = ngrid_x * ngrid_y;
     const std::size_t plane_base = part.plane_start[part.irank];
     const double inverse_volume = 1.0 / scope.volume();
@@ -496,14 +496,14 @@ std::vector<double> reference_density_slab(abk::CpuCalculationContext& scope, co
 }
 
 //: _assemble_potential + fft_g_to_grid 的串行参考：全网格 V(G)（flat 序 = g_index_glb）。
-std::vector<Complex> reference_potential_g_global(abk::CpuCalculationContext& scope) {
+std::vector<Complex> reference_potential_g_global(adm::CpuCalculationContext& scope) {
     const std::size_t ngrid_x = scope.ngrid_x();
     const std::size_t ngrid_y = scope.ngrid_y();
     const std::size_t ngrid_z = scope.ngrid_z();
     const std::size_t npt = ngrid_x * ngrid_y * ngrid_z;
     const std::array<std::size_t, 3> ngrid{ngrid_x, ngrid_y, ngrid_z};
     std::vector<Int> miller(3U * npt, 0);
-    EXPECT_TRUE(abk::calc_grid_miller_triples(ngrid, miller));
+    EXPECT_TRUE(adm::calc_grid_miller_triples(ngrid, miller));
     std::vector<Complex> potential_g(npt, Complex(0.0, 0.0));
     for (std::size_t flat = 0; flat < npt; ++flat) {
         const Int miller_x = miller[3U * flat];
@@ -530,7 +530,7 @@ std::vector<Complex> reference_potential_g_global(abk::CpuCalculationContext& sc
 }
 
 //: V(r) = Σ_G V(G)·e^{+iG·r} 在本 rank density slab 上（直接求和，不依赖 C++ FFT）。
-std::vector<Complex> reference_potential_grid_local(abk::CpuCalculationContext& scope,
+std::vector<Complex> reference_potential_grid_local(adm::CpuCalculationContext& scope,
                                                     const std::vector<Complex>& potential_g) {
     const std::size_t ngrid_x = scope.ngrid_x();
     const std::size_t ngrid_y = scope.ngrid_y();
@@ -538,8 +538,8 @@ std::vector<Complex> reference_potential_grid_local(abk::CpuCalculationContext& 
     const std::size_t npt = ngrid_x * ngrid_y * ngrid_z;
     const std::array<std::size_t, 3> ngrid{ngrid_x, ngrid_y, ngrid_z};
     std::vector<Int> miller(3U * npt, 0);
-    EXPECT_TRUE(abk::calc_grid_miller_triples(ngrid, miller));
-    const abk::FftGridRankPartition& part = scope.partition_density();
+    EXPECT_TRUE(adm::calc_grid_miller_triples(ngrid, miller));
+    const adm::FftGridRankPartition& part = scope.partition_density();
     const std::size_t npt_plane = ngrid_x * ngrid_y;
     std::vector<Complex> slab(part.nplane_local * npt_plane, Complex(0.0, 0.0));
     constexpr std::size_t MILLER_STRIDE = 3U;
@@ -563,8 +563,8 @@ std::vector<Complex> reference_potential_grid_local(abk::CpuCalculationContext& 
 }
 
 //: 按解析三势填 scope staging（Python B1 填充的测试侧替身）。
-void fill_staging_from_analytic(abk::CpuCalculationContext& scope) {
-    const abk::PlanewaveParallelMapping& map = scope.map_density();
+void fill_staging_from_analytic(adm::CpuCalculationContext& scope) {
+    const adm::PlanewaveParallelMapping& map = scope.map_density();
     std::span<Complex> hartree = scope.vh_g();
     std::span<Complex> local = scope.vloc_g();
     for (std::size_t row = 0; row < map.ngmax; ++row) {
@@ -575,7 +575,7 @@ void fill_staging_from_analytic(abk::CpuCalculationContext& scope) {
             analytic_vloc_g(map.g_miller_index[3U * row], map.g_miller_index[3U * row + 1U],
                             map.g_miller_index[3U * row + 2U]);
     }
-    const abk::FftGridRankPartition& part = scope.partition_density();
+    const adm::FftGridRankPartition& part = scope.partition_density();
     const std::size_t ngrid_x = scope.ngrid_x();
     const std::size_t ngrid_y = scope.ngrid_y();
     const std::size_t ngrid_z = scope.ngrid_z();
@@ -592,7 +592,7 @@ void fill_staging_from_analytic(abk::CpuCalculationContext& scope) {
 }
 
 //: dV 加权的本 rank 电荷贡献（Σρ·dV），返回全局和（allreduce）。
-double global_charge(const abk::CommunicationDomain& cd, std::span<const double> density,
+double global_charge(const adm::CommunicationDomain& cd, std::span<const double> density,
                      double volume, std::size_t npt) {
     double local = 0.0;
     for (const double value : density) {
@@ -600,7 +600,7 @@ double global_charge(const abk::CommunicationDomain& cd, std::span<const double>
     }
     local *= volume / static_cast<double>(npt);
     double total = 0.0;
-    abk::allreduce(cd, &local, &total, 1U);
+    adm::allreduce(cd, &local, &total, 1U);
     return total;
 }
 
@@ -697,21 +697,21 @@ bool load_golden_anchor(const std::string& path, GoldenAnchor& golden) {
 }
 
 //: 4 包装与手工 free-chain 的同输入直调（G1 用；不经过包装）。
-void free_chain_density(abk::CpuCalculationContext& scope, std::size_t ik,
+void free_chain_density(adm::CpuCalculationContext& scope, std::size_t ik,
                         std::span<const Complex> wfc_borrowed, std::span<const double> occupation,
                         std::span<double> rho_output) {
-    abk::calc_rho_from_wfc(scope.comm(), scope.partition_wave(), scope.map_wave(ik),
+    adm::calc_rho_from_wfc(scope.comm(), scope.partition_wave(), scope.map_wave(ik),
                            scope.ngrid_x(), scope.ngrid_y(), scope.ngrid_z(),
                            scope.stick_columns_wave(), wfc_borrowed, occupation, scope.volume(),
                            rho_output, scope.slab_work(), scope.stick_work_wave(), scope.send_buf(),
                            scope.recv_buf(), scope.plans_wave());
 }
 
-void free_chain_potential(abk::CpuCalculationContext& scope, std::span<const Complex> hartree,
+void free_chain_potential(adm::CpuCalculationContext& scope, std::span<const Complex> hartree,
                           std::span<const double> exchange_correlation,
                           std::span<const Complex> local, std::span<Complex> potential_output,
                           std::span<Complex> complex_scratch, std::span<Complex> g_scratch) {
-    abk::calc_potential_grid(scope.comm(), scope.partition_density(), scope.map_density(),
+    adm::calc_potential_grid(scope.comm(), scope.partition_density(), scope.map_density(),
                              scope.ngrid_x(), scope.ngrid_y(), scope.ngrid_z(),
                              scope.stick_columns_density(), hartree, exchange_correlation, local,
                              potential_output, complex_scratch, g_scratch, scope.slab_work(),
@@ -763,7 +763,7 @@ TEST(ContextFields, WrapperMatchesFreeChain) {
     constexpr std::size_t NBAND = 3;
     constexpr std::size_t EXPANSION_FACTOR = 2;
 
-    abk::CpuCalculationContext scope;
+    adm::CpuCalculationContext scope;
     prepare_scope(scope, scenario, NBAND, EXPANSION_FACTOR);
     fill_kinetic_shifted(scope, scenario.k_cart);
     fill_synthetic_kb(scope);
@@ -778,7 +778,7 @@ TEST(ContextFields, WrapperMatchesFreeChain) {
 
     // ① ρ_k：先 POISON 输出缓冲，包装覆盖写后必须等于自由链结果（非 POISON）。
     std::fill(scope.rho_grid().begin(), scope.rho_grid().end(), POISON.real());
-    abk::context_rho_from_wfc(scope, ik, wavefunction, occupation);
+    adm::context_rho_from_wfc(scope, ik, wavefunction, occupation);
     const std::vector<double> wrapper_density(scope.rho_grid().begin(), scope.rho_grid().end());
     std::vector<double> free_density(wrapper_density.size(), 0.0);
     free_chain_density(scope, ik, wavefunction, occupation, free_density);
@@ -796,7 +796,7 @@ TEST(ContextFields, WrapperMatchesFreeChain) {
     fill_staging_from_analytic(scope);
     std::fill(scope.vxc_complex().begin(), scope.vxc_complex().end(), POISON);
     std::fill(scope.vxc_g().begin(), scope.vxc_g().end(), POISON);
-    abk::context_potential_grid(scope);
+    adm::context_potential_grid(scope);
     const std::vector<Complex> wrapper_potential(scope.potential_grid().begin(),
                                                  scope.potential_grid().end());
     const std::vector<Complex> wrapper_potential_g(scope.vxc_g().begin(), scope.vxc_g().end());
@@ -817,9 +817,9 @@ TEST(ContextFields, WrapperMatchesFreeChain) {
                                           std::sin(0.17 * static_cast<double>(position)));
     }
     std::vector<Complex> wrapper_g(scope.ng_local_density(), Complex(0.0, 0.0));
-    abk::context_grid_to_g(scope, complex_field, wrapper_g);
+    adm::context_grid_to_g(scope, complex_field, wrapper_g);
     std::vector<Complex> free_g(scope.ng_local_density(), Complex(0.0, 0.0));
-    abk::fft_grid_to_g(scope.comm(), scope.partition_density(), scope.map_density(),
+    adm::fft_grid_to_g(scope.comm(), scope.partition_density(), scope.map_density(),
                        scope.ngrid_x(), scope.ngrid_y(), scope.ngrid_z(),
                        scope.stick_columns_density(), complex_field, free_g, scope.slab_work(),
                        scope.stick_work_density(), scope.send_buf(), scope.recv_buf(),
@@ -831,9 +831,9 @@ TEST(ContextFields, WrapperMatchesFreeChain) {
         wrapper_g[row] = band_coefficient(0, static_cast<Int>(row), 0, 1);
     }
     std::vector<Complex> wrapper_grid(complex_field.size(), Complex(0.0, 0.0));
-    abk::context_g_to_grid(scope, wrapper_g, wrapper_grid);
+    adm::context_g_to_grid(scope, wrapper_g, wrapper_grid);
     std::vector<Complex> free_grid(complex_field.size(), Complex(0.0, 0.0));
-    abk::fft_g_to_grid(scope.comm(), scope.partition_density(), scope.map_density(),
+    adm::fft_g_to_grid(scope.comm(), scope.partition_density(), scope.map_density(),
                        scope.ngrid_x(), scope.ngrid_y(), scope.ngrid_z(),
                        scope.stick_columns_density(), wrapper_g, free_grid, scope.slab_work(),
                        scope.stick_work_density(), scope.send_buf(), scope.recv_buf(),
@@ -849,7 +849,7 @@ TEST(ContextFields, EndToEndVsPython) {
     for (const Scenario& scenario : {hydrogen_like(), silicon_like(), two_k_scenario()}) {
         constexpr std::size_t NBAND = 3;
         constexpr std::size_t EXPANSION_FACTOR = 2;
-        abk::CpuCalculationContext scope;
+        adm::CpuCalculationContext scope;
         prepare_scope(scope, scenario, NBAND, EXPANSION_FACTOR);
         fill_kinetic_shifted(scope, scenario.k_cart);
         fill_synthetic_kb(scope);
@@ -865,7 +865,7 @@ TEST(ContextFields, EndToEndVsPython) {
             std::span<const Complex>(scope.wfc(ik).data(), NBAND * ng);
 
         // ① ρ_k 对 density.py 串行公式（直接 Fourier 和）。
-        abk::context_rho_from_wfc(scope, ik, wavefunction, occupation);
+        adm::context_rho_from_wfc(scope, ik, wavefunction, occupation);
         const std::vector<double> reference_density =
             reference_density_slab(scope, sphere, NBAND, occupation, norms);
         ASSERT_EQ(reference_density.size(), scope.rho_grid().size());
@@ -890,11 +890,11 @@ TEST(ContextFields, EndToEndVsPython) {
 
         // ③ V(r)/V(G) 对 _assemble_potential 串行参考（正向 vxc FFT + 逆变换直接求和）。
         fill_staging_from_analytic(scope);
-        abk::context_potential_grid(scope);
+        adm::context_potential_grid(scope);
         const std::vector<Complex> reference_g = reference_potential_g_global(scope);
         const std::vector<Complex> reference_grid =
             reference_potential_grid_local(scope, reference_g);
-        const abk::PlanewaveParallelMapping& density_map = scope.map_density();
+        const adm::PlanewaveParallelMapping& density_map = scope.map_density();
         std::vector<Complex> reference_local_g(density_map.ngmax, Complex(0.0, 0.0));
         for (std::size_t row = 0; row < density_map.ngmax; ++row) {
             reference_local_g[row] =
@@ -921,7 +921,7 @@ TEST(ContextFields, EndToEndVsPython) {
                 const Sphere local_sphere = wave_sphere(scope, scenario, ik_index);
                 const std::vector<double> local_norms = band_norms(local_sphere, NBAND);
                 write_band_pattern(scope, ik_index, NBAND, local_norms);
-                abk::context_rho_from_wfc(
+                adm::context_rho_from_wfc(
                     scope, ik_index,
                     std::span<const Complex>(scope.wfc(ik_index).data(), NBAND * local_ng),
                     occupation);
@@ -938,14 +938,14 @@ TEST(ContextFields, EndToEndVsPython) {
     }
 
     // ⑤ P=1 复用既有 potential_grid golden（真 Python numpy 参考；网格与划分须一致）。
-    const abk::CommunicationDomain domain;
+    const adm::CommunicationDomain domain;
     if (domain.size() == 1) {
         GoldenAnchor golden;
-        const std::string path = std::string(ABK_TEST_DATA_DIR) + "/potential_grid/h_cubic_p1.txt";
+        const std::string path = std::string(ADM_TEST_DATA_DIR) + "/potential_grid/h_cubic_p1.txt";
         ASSERT_TRUE(load_golden_anchor(path, golden)) << path;
         const std::vector<double> lattice = {8.0, 0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0, 8.0};
         const std::vector<double> k_cart = {0.31, -0.47, 0.23};
-        abk::CpuCalculationContext anchor;
+        adm::CpuCalculationContext anchor;
         anchor.init(1);
         anchor.setup(lattice, 2.0, k_cart);
         anchor.prepare_potential();
@@ -959,7 +959,7 @@ TEST(ContextFields, EndToEndVsPython) {
         std::copy(golden.vh_g.begin(), golden.vh_g.end(), anchor.vh_g().begin());
         std::copy(golden.vloc_g.begin(), golden.vloc_g.end(), anchor.vloc_g().begin());
         std::copy(golden.vxc_grid.begin(), golden.vxc_grid.end(), anchor.vxc_grid().begin());
-        abk::context_potential_grid(anchor);
+        adm::context_potential_grid(anchor);
         double grid_largest = 0.0;
         const double grid_difference = relative_complex_difference(
             anchor.potential_grid(),
@@ -991,7 +991,7 @@ TEST(ContextFields, ZeroHotPathAlloc) {
     {
         AllocationProbe probe;
         {
-            abk::CpuCalculationContext lifetime;
+            adm::CpuCalculationContext lifetime;
             lifetime.init(1);
             lifetime.setup(scenario.lattice, scenario.cutoff, scenario.k_cart);
             const std::size_t before = probe.count();
@@ -1004,7 +1004,7 @@ TEST(ContextFields, ZeroHotPathAlloc) {
     EXPECT_GT(prepare_allocations, 0U) << "prepare_rho/prepare_potential 必须一次性建好驻留缓冲";
     EXPECT_EQ(lifetime_outstanding, 0U) << "scope 析构后仍有未释放分配（含 T3b C 组/ρ staging）";
 
-    abk::CpuCalculationContext scope;
+    adm::CpuCalculationContext scope;
     prepare_scope(scope, scenario, NBAND, EXPANSION_FACTOR);
     fill_kinetic_shifted(scope, scenario.k_cart);
     fill_synthetic_kb(scope);
@@ -1020,7 +1020,7 @@ TEST(ContextFields, ZeroHotPathAlloc) {
     // ρ 包装 vs 自由链（输出缓冲两侧都在计数区外）。
     std::vector<double> free_density(slab_count, 0.0);
     const std::size_t rho_wrapper_allocations =
-        count_allocations([&] { abk::context_rho_from_wfc(scope, ik, wavefunction, occupation); });
+        count_allocations([&] { adm::context_rho_from_wfc(scope, ik, wavefunction, occupation); });
     const std::size_t rho_chain_allocations = count_allocations(
         [&] { free_chain_density(scope, ik, wavefunction, occupation, free_density); });
     EXPECT_EQ(rho_wrapper_allocations, rho_chain_allocations)
@@ -1031,7 +1031,7 @@ TEST(ContextFields, ZeroHotPathAlloc) {
     std::vector<Complex> free_complex_scratch(slab_count, Complex(0.0, 0.0));
     std::vector<Complex> free_g_scratch(scope.ng_local_density(), Complex(0.0, 0.0));
     const std::size_t potential_wrapper_allocations =
-        count_allocations([&] { abk::context_potential_grid(scope); });
+        count_allocations([&] { adm::context_potential_grid(scope); });
     const std::size_t potential_chain_allocations = count_allocations([&] {
         free_chain_potential(scope, scope.vh_g(), scope.vxc_grid(), scope.vloc_g(), free_potential,
                              free_complex_scratch, free_g_scratch);
@@ -1044,9 +1044,9 @@ TEST(ContextFields, ZeroHotPathAlloc) {
     std::vector<Complex> free_g(scope.ng_local_density(), Complex(0.0, 0.0));
     std::vector<Complex> free_grid(slab_count, Complex(0.0, 0.0));
     const std::size_t forward_wrapper_allocations =
-        count_allocations([&] { abk::context_grid_to_g(scope, scope.rho_complex(), free_g); });
+        count_allocations([&] { adm::context_grid_to_g(scope, scope.rho_complex(), free_g); });
     const std::size_t forward_chain_allocations = count_allocations([&] {
-        abk::fft_grid_to_g(scope.comm(), scope.partition_density(), scope.map_density(),
+        adm::fft_grid_to_g(scope.comm(), scope.partition_density(), scope.map_density(),
                            scope.ngrid_x(), scope.ngrid_y(), scope.ngrid_z(),
                            scope.stick_columns_density(), scope.rho_complex(), free_g,
                            scope.slab_work(), scope.stick_work_density(), scope.send_buf(),
@@ -1056,9 +1056,9 @@ TEST(ContextFields, ZeroHotPathAlloc) {
         << "fft_grid_to_g 包装热路径分配 " << forward_wrapper_allocations << " ≠ 基线 "
         << forward_chain_allocations;
     const std::size_t backward_wrapper_allocations =
-        count_allocations([&] { abk::context_g_to_grid(scope, free_g, free_grid); });
+        count_allocations([&] { adm::context_g_to_grid(scope, free_g, free_grid); });
     const std::size_t backward_chain_allocations = count_allocations([&] {
-        abk::fft_g_to_grid(scope.comm(), scope.partition_density(), scope.map_density(),
+        adm::fft_g_to_grid(scope.comm(), scope.partition_density(), scope.map_density(),
                            scope.ngrid_x(), scope.ngrid_y(), scope.ngrid_z(),
                            scope.stick_columns_density(), free_g, free_grid, scope.slab_work(),
                            scope.stick_work_density(), scope.send_buf(), scope.recv_buf(),
@@ -1077,7 +1077,7 @@ TEST(ContextFields, StagingConsumption) {
     constexpr std::size_t NBAND = 2;
     constexpr std::size_t EXPANSION_FACTOR = 2;
 
-    abk::CpuCalculationContext scope;
+    adm::CpuCalculationContext scope;
     prepare_scope(scope, scenario, NBAND, EXPANSION_FACTOR);
     fill_kinetic_shifted(scope, scenario.k_cart);
     fill_synthetic_kb(scope);
@@ -1090,14 +1090,14 @@ TEST(ContextFields, StagingConsumption) {
 
     // ① ρ 覆盖写语义：第二 k 的结果不得残留第一 k 的贡献；重复调用逐位稳定。
     write_band_pattern(scope, 0, NBAND);
-    abk::context_rho_from_wfc(
+    adm::context_rho_from_wfc(
         scope, 0, std::span<const Complex>(scope.wfc(0).data(), NBAND * ng_first), occupation);
     const std::vector<double> density_first(scope.rho_grid().begin(), scope.rho_grid().end());
     write_band_pattern(scope, 1, NBAND);
-    abk::context_rho_from_wfc(
+    adm::context_rho_from_wfc(
         scope, 1, std::span<const Complex>(scope.wfc(1).data(), NBAND * ng_second), occupation);
     const std::vector<double> density_second(scope.rho_grid().begin(), scope.rho_grid().end());
-    abk::context_rho_from_wfc(
+    adm::context_rho_from_wfc(
         scope, 1, std::span<const Complex>(scope.wfc(1).data(), NBAND * ng_second), occupation);
     const std::vector<double> density_repeat(scope.rho_grid().begin(), scope.rho_grid().end());
     EXPECT_EQ(compare_reals(density_second, density_repeat).mismatches, 0U)
@@ -1107,7 +1107,7 @@ TEST(ContextFields, StagingConsumption) {
             << "两个不同 k 的 ρ_k 逐位相同 ⇒ wfc 借用视图未被消费";
         // 取错 k：ik=0 配 k=1 的 wfc 行 ⇒ 结果必须改变。
         const std::vector<double> correct(scope.rho_grid().begin(), scope.rho_grid().end());
-        abk::context_rho_from_wfc(
+        adm::context_rho_from_wfc(
             scope, 0, std::span<const Complex>(scope.wfc(1).data(), NBAND * ng_first), occupation);
         EXPECT_GT(compare_reals(correct, scope.rho_grid()).mismatches, 0U)
             << "取错 k 的 wfc 行结果不变 ⇒ wfc 未被消费";
@@ -1116,38 +1116,38 @@ TEST(ContextFields, StagingConsumption) {
     // ② 三势 staging 被消费：逐项置零 ⇒ V(r) 必须改变（vh 与 vloc 在求和里对称，故用置零
     //    而非互换来区分「漏掉某一路」；互换 addend 在数学上恒等，无法作为消费证据）。
     fill_staging_from_analytic(scope);
-    abk::context_potential_grid(scope);
+    adm::context_potential_grid(scope);
     const std::vector<Complex> baseline(scope.potential_grid().begin(),
                                         scope.potential_grid().end());
     const std::vector<Complex> saved_vh(scope.vh_g().begin(), scope.vh_g().end());
     std::fill(scope.vh_g().begin(), scope.vh_g().end(), Complex(0.0, 0.0));
-    abk::context_potential_grid(scope);
+    adm::context_potential_grid(scope);
     EXPECT_GT(compare_spans(baseline, scope.potential_grid()).largest, 1e-6)
         << "vh_g 置零后 V(r) 不变 ⇒ Hartree staging 未被消费";
     std::copy(saved_vh.begin(), saved_vh.end(), scope.vh_g().begin());
 
     fill_staging_from_analytic(scope);
-    abk::context_potential_grid(scope);
+    adm::context_potential_grid(scope);
     const std::vector<Complex> baseline_local(scope.potential_grid().begin(),
                                               scope.potential_grid().end());
     std::fill(scope.vloc_g().begin(), scope.vloc_g().end(), Complex(0.0, 0.0));
-    abk::context_potential_grid(scope);
+    adm::context_potential_grid(scope);
     EXPECT_GT(compare_spans(baseline_local, scope.potential_grid()).largest, 1e-6)
         << "vloc_g 置零后 V(r) 不变 ⇒ 局域势 staging 未被消费";
 
     // ③ vxc staging 置零 ⇒ V(r) 必须改变。
     fill_staging_from_analytic(scope);
-    abk::context_potential_grid(scope);
+    adm::context_potential_grid(scope);
     const std::vector<Complex> baseline_restored(scope.potential_grid().begin(),
                                                  scope.potential_grid().end());
     std::fill(scope.vxc_grid().begin(), scope.vxc_grid().end(), 0.0);
-    abk::context_potential_grid(scope);
+    adm::context_potential_grid(scope);
     EXPECT_GT(compare_spans(baseline_restored, scope.potential_grid()).largest, 1e-6)
         << "vxc_grid 置零后 V(r) 不变 ⇒ vxc staging 未被消费";
 
     // ④ 返回后 vxc_g == V(G)（对 _assemble_potential 串行参考）。
     fill_staging_from_analytic(scope);
-    abk::context_potential_grid(scope);
+    adm::context_potential_grid(scope);
     const std::vector<Complex> reference_g = reference_potential_g_global(scope);
     std::vector<Complex> reference_local_g(scope.map_density().ngmax, Complex(0.0, 0.0));
     for (std::size_t row = 0; row < scope.map_density().ngmax; ++row) {
@@ -1164,7 +1164,7 @@ TEST(ContextFields, StagingConsumption) {
 // G5：prepare/setup 守卫（death test；MPI 活跃合法 skip 循 T3a 先例）
 // ============================================================================================
 TEST(ContextFields, PrepareGuard) {
-    const abk::CommunicationDomain domain;
+    const adm::CommunicationDomain domain;
     if (domain.size() != 1) {
         GTEST_SKIP() << "prepare 守卫 death test 只在单进程钉（MPI 多进程 forked 子进程不稳定）";
     }
@@ -1176,46 +1176,46 @@ TEST(ContextFields, PrepareGuard) {
     // ① 未 setup 调 fft 包装（setup_done 守卫）。
     EXPECT_DEATH(
         {
-            abk::CpuCalculationContext scope;
-            abk::context_grid_to_g(scope, std::span<const Complex>(), std::span<Complex>());
+            adm::CpuCalculationContext scope;
+            adm::context_grid_to_g(scope, std::span<const Complex>(), std::span<Complex>());
         },
         "");
     // ② 未 prepare_potential 调 potential 包装。
     EXPECT_DEATH(
         {
-            abk::CpuCalculationContext scope;
+            adm::CpuCalculationContext scope;
             scope.init(1);
             scope.setup(cubic, 1.0, k_cart);
-            abk::context_potential_grid(scope);
+            adm::context_potential_grid(scope);
         },
         "");
     // ③ 未 prepare_eigensolve 调 ρ 包装。
     EXPECT_DEATH(
         {
-            abk::CpuCalculationContext scope;
+            adm::CpuCalculationContext scope;
             scope.init(1);
             scope.setup(cubic, 1.0, k_cart);
             scope.prepare_rho();
-            abk::context_rho_from_wfc(scope, 0, std::span<const Complex>(),
+            adm::context_rho_from_wfc(scope, 0, std::span<const Complex>(),
                                       std::span<const double>());
         },
         "");
     // ④ ik 越界（nk == 1）。
     EXPECT_DEATH(
         {
-            abk::CpuCalculationContext scope;
+            adm::CpuCalculationContext scope;
             scope.init(1);
             scope.setup(cubic, 1.0, k_cart);
             scope.prepare_eigensolve(NBAND, 2);
             scope.prepare_rho();
-            abk::context_rho_from_wfc(scope, 3, std::span<const Complex>(),
+            adm::context_rho_from_wfc(scope, 3, std::span<const Complex>(),
                                       std::span<const double>());
         },
         "");
     // ⑤ 重 setup（F7）令 prepare_potential 失效 ⇒ 拒。
     EXPECT_DEATH(
         {
-            abk::CpuCalculationContext scope;
+            adm::CpuCalculationContext scope;
             scope.init(1);
             scope.setup(cubic, 1.0, k_cart);
             scope.prepare_potential();
@@ -1224,12 +1224,12 @@ TEST(ContextFields, PrepareGuard) {
             other_k[1] = 0.47;
             other_k[2] = -0.23;
             scope.setup(cubic, 1.0, other_k);
-            abk::context_potential_grid(scope);
+            adm::context_potential_grid(scope);
         },
         "");
 
     // 对照组：完整 prepare 后四个包装均不触发守卫。
-    abk::CpuCalculationContext scope;
+    adm::CpuCalculationContext scope;
     scope.init(1);
     scope.setup(cubic, 1.0, k_cart);
     scope.prepare_eigensolve(NBAND, 2);
@@ -1240,14 +1240,14 @@ TEST(ContextFields, PrepareGuard) {
     ASSERT_GT(ng, 0U);
     const std::vector<double> occupation = {1.0, 1.0};
     std::vector<Complex> wavefunction(NBAND * ng, Complex(0.0, 0.0));
-    EXPECT_NO_THROW(abk::context_rho_from_wfc(
+    EXPECT_NO_THROW(adm::context_rho_from_wfc(
         scope, 0, std::span<const Complex>(wavefunction.data(), wavefunction.size()), occupation));
-    EXPECT_NO_THROW(abk::context_potential_grid(scope));
+    EXPECT_NO_THROW(adm::context_potential_grid(scope));
     const std::size_t slab_count = scope.nplane_local() * scope.ngrid_x() * scope.ngrid_y();
     std::vector<Complex> field_grid(slab_count, Complex(0.0, 0.0));
     std::vector<Complex> field_g(scope.ng_local_density(), Complex(0.0, 0.0));
-    EXPECT_NO_THROW(abk::context_grid_to_g(scope, field_grid, field_g));
-    EXPECT_NO_THROW(abk::context_g_to_grid(scope, field_g, field_grid));
+    EXPECT_NO_THROW(adm::context_grid_to_g(scope, field_grid, field_g));
+    EXPECT_NO_THROW(adm::context_g_to_grid(scope, field_g, field_grid));
 }
 
 // ============================================================================================
@@ -1260,7 +1260,7 @@ TEST(ContextFields, ResidentScfStep) {
     const std::vector<double> weights = {0.5, 0.5};
     const std::vector<double> occupation = {2.0, 2.0};
 
-    abk::CpuCalculationContext scope;
+    adm::CpuCalculationContext scope;
     prepare_scope(scope, scenario, NBAND, EXPANSION_FACTOR);
     fill_kinetic_shifted(scope, scenario.k_cart);
     fill_synthetic_kb(scope);
@@ -1275,9 +1275,9 @@ TEST(ContextFields, ResidentScfStep) {
         write_initial_guess(scope, ik, NBAND);
         std::array<bool, 8> converged{};
         std::size_t niter = 0;
-        ASSERT_EQ(abk::context_eigensolve(scope, ik, NBAND, 1e-12, 200, EXPANSION_FACTOR, 0,
+        ASSERT_EQ(adm::context_eigensolve(scope, ik, NBAND, 1e-12, 200, EXPANSION_FACTOR, 0,
                                           std::span<bool>(converged.data(), NBAND), niter),
-                  abk::DavidsonStatus::OK)
+                  adm::DavidsonStatus::OK)
             << "ik=" << ik;
         first_evals.push_back(scope.evals(ik)[0]);
     }
@@ -1286,7 +1286,7 @@ TEST(ContextFields, ResidentScfStep) {
     std::vector<double> accumulated(scope.rho_grid().size(), 0.0);
     for (std::size_t ik = 0; ik < scope.nk(); ++ik) {
         const std::size_t ng = scope.map_wave(ik).ngmax;
-        abk::context_rho_from_wfc(
+        adm::context_rho_from_wfc(
             scope, ik, std::span<const Complex>(scope.wfc(ik).data(), NBAND * ng), occupation);
         for (std::size_t position = 0; position < accumulated.size(); ++position) {
             accumulated[position] += weights[ik] * scope.rho_grid()[position];
@@ -1306,16 +1306,16 @@ TEST(ContextFields, ResidentScfStep) {
     for (std::size_t position = 0; position < accumulated.size(); ++position) {
         complex_density[position] = Complex(accumulated[position], 0.0);
     }
-    abk::context_grid_to_g(scope, complex_density, scope.rho_g());
+    adm::context_grid_to_g(scope, complex_density, scope.rho_g());
     std::vector<Complex> roundtrip(accumulated.size(), Complex(0.0, 0.0));
-    abk::context_g_to_grid(scope, scope.rho_g(), roundtrip);
+    adm::context_g_to_grid(scope, scope.rho_g(), roundtrip);
     double roundtrip_largest = 0.0;
     EXPECT_LE(relative_complex_difference(roundtrip, complex_density, roundtrip_largest),
               REFERENCE_TOL)
         << "ρ(G) 往返相对偏差 " << roundtrip_largest;
 
     // Python 侧三势 numpy 填充（测试替身）：Hartree 4πρ(G)/g²、局域解析、LDA 型 vxc。
-    const abk::PlanewaveParallelMapping& density_map = scope.map_density();
+    const adm::PlanewaveParallelMapping& density_map = scope.map_density();
     std::span<Complex> hartree = scope.vh_g();
     std::span<Complex> local = scope.vloc_g();
     const std::span<Complex> density_g = scope.rho_g();
@@ -1334,7 +1334,7 @@ TEST(ContextFields, ResidentScfStep) {
         hartree[row] = g_squared > 0.0 ? FOUR_PI * density_g[row] / g_squared : Complex(0.0, 0.0);
         local[row] = analytic_vloc_g(miller_x, miller_y, miller_z);
     }
-    const abk::FftGridRankPartition& density_part = scope.partition_density();
+    const adm::FftGridRankPartition& density_part = scope.partition_density();
     std::span<double> exchange_correlation = scope.vxc_grid();
     for (std::size_t plane = 0; plane < density_part.nplane_local; ++plane) {
         for (std::size_t grid_y = 0; grid_y < scope.ngrid_y(); ++grid_y) {
@@ -1347,7 +1347,7 @@ TEST(ContextFields, ResidentScfStep) {
             }
         }
     }
-    abk::context_potential_grid(scope);
+    adm::context_potential_grid(scope);
     for (const Complex value : scope.potential_grid()) {
         ASSERT_TRUE(std::isfinite(value.real()) && std::isfinite(value.imag()));
     }
@@ -1356,16 +1356,16 @@ TEST(ContextFields, ResidentScfStep) {
     for (std::size_t ik = 0; ik < scope.nk(); ++ik) {
         std::array<bool, 8> converged{};
         std::size_t niter = 0;
-        ASSERT_EQ(abk::context_eigensolve(scope, ik, NBAND, 1e-12, 200, EXPANSION_FACTOR, 0,
+        ASSERT_EQ(adm::context_eigensolve(scope, ik, NBAND, 1e-12, 200, EXPANSION_FACTOR, 0,
                                           std::span<bool>(converged.data(), NBAND), niter),
-                  abk::DavidsonStatus::OK)
+                  adm::DavidsonStatus::OK)
             << "ik=" << ik;
         EXPECT_GT(std::abs(scope.evals(ik)[0] - first_evals[ik]), 1e-6)
             << "ik=" << ik << " 更新势后本征值未改变";
     }
 
     // 空 occupation（nb=0）退化：所有 rank 一起进，ρ 输出全零。
-    abk::context_rho_from_wfc(scope, 0, std::span<const Complex>(), std::span<const double>());
+    adm::context_rho_from_wfc(scope, 0, std::span<const Complex>(), std::span<const double>());
     double largest_density = 0.0;
     for (const double value : scope.rho_grid()) {
         largest_density = std::max(largest_density, std::abs(value));
@@ -1375,6 +1375,6 @@ TEST(ContextFields, ResidentScfStep) {
     // 零棒/零行 rank：本 rank 若无本地波函数行，上面的所有集合调用已走退化路径。
     double local_zero_rows = scope.map_wave(0).ngmax == 0U ? 1.0 : 0.0;
     double zero_row_ranks = 0.0;
-    abk::allreduce(scope.comm(), &local_zero_rows, &zero_row_ranks, 1U);
+    adm::allreduce(scope.comm(), &local_zero_rows, &zero_row_ranks, 1U);
     (void)zero_row_ranks; // >0 时本测试即已在零行 rank 上跑过全部集合包装
 }

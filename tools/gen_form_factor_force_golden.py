@@ -1,7 +1,7 @@
 """生成 form-factor 力（局域赝势力 + NLCC 芯力）的 Python 基准（wave-3/16a-3）。
 
-被测实现：``include/abk/scf/forces.h`` 的 ``calc_force_local`` / ``calc_force_nlcc``
-（共用 ``calc_form_factor_force`` 代数）。基准值取 ``abk.scf.forces.calc_force_local`` /
+被测实现：``include/adm/scf/forces.h`` 的 ``calc_force_local`` / ``calc_force_nlcc``
+（共用 ``calc_form_factor_force`` 代数）。基准值取 ``adm.scf.forces.calc_force_local`` /
 ``calc_force_nlcc``（wave-2/15 已验收），每例做**冻结场中心差分**交叉校验：
 
     E_loc  = Ω Re Σ_G ρ_val*(G)·ṽ_loc(G)·S(G),   S(G) = Σ_a e^{−iG·R_a}
@@ -30,9 +30,9 @@ import numpy as np
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.io import read_upf  # noqa: E402
-from abk.scf import calc_rho_from_core, calc_vloc  # noqa: E402
-from abk.scf.forces import calc_force_local, calc_force_nlcc  # noqa: E402
+from adm.io import read_upf  # noqa: E402
+from adm.scf import calc_rho_from_core, calc_vloc  # noqa: E402
+from adm.scf.forces import calc_force_local, calc_force_nlcc  # noqa: E402
 
 OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "form_factor_force"
 UPF_PATH = REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"

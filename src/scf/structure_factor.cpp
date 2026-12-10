@@ -1,10 +1,10 @@
-#include "abk/scf/structure_factor.h"
+#include "adm/scf/structure_factor.h"
 
 #include <cassert>
 #include <cmath>
 #include <cstddef>
 
-namespace abk {
+namespace adm {
 
 void calc_structure_factor(std::span<const double> g_cart, std::span<const double> atom_positions,
                            std::span<std::complex<double>> structure_factor,
@@ -35,4 +35,4 @@ void calc_structure_factor(std::span<const double> g_cart, std::span<const doubl
     }
 }
 
-} // namespace abk
+} // namespace adm

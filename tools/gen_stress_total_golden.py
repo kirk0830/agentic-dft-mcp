@@ -1,6 +1,6 @@
 """生成 C++ 解析应力**总装**（七项求和）的 Python 有限差分 + 解析双基准。
 
-被测实现：``include/abk/scf/stress.h`` 的 ``calc_stress_total``（第六子卡，收官）。
+被测实现：``include/adm/scf/stress.h`` 的 ``calc_stress_total``（第六子卡，收官）。
 
 本生成器的**唯一新增物理**是「七项能量加在一起」这一件事；各分项能量函数直接复用
 此前五个生成器（``gen_stress_golden`` / ``_local_`` / ``_nlcc_`` / ``_ewald_`` /
@@ -50,9 +50,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 sys.path.insert(0, str(REPO_ROOT / "tools"))
 
-from abk.io import read_upf  # noqa: E402
-from abk.scf.planewave import enumerate_planewaves, enumerate_planewaves_at_k  # noqa: E402
-from abk.scf.potential import calc_exc_vxc_lda_pz, calc_structure_factor  # noqa: E402
+from adm.io import read_upf  # noqa: E402
+from adm.scf.planewave import enumerate_planewaves, enumerate_planewaves_at_k  # noqa: E402
+from adm.scf.potential import calc_exc_vxc_lda_pz, calc_structure_factor  # noqa: E402
 
 import gen_stress_golden as basic  # noqa: E402
 import gen_stress_ewald_golden as ewaldterm  # noqa: E402

@@ -1,9 +1,9 @@
 """k 点取样自测（任务卡 wave-2/14；决策依据 ADR-0008 全 MP 无对称约化）。
 
 被测：
-- ``python/abk/scf/kpoints.py`` 的 :func:`enumerate_kpoints`（完整 MP 网格 + 等权重）；
-- ``python/abk/scf/planewave.py`` 的 :func:`enumerate_planewaves_at_k`（per-k ``|G+k|²/2 ≤ cutoff`` 球）；
-- ``python/abk/scf/occupation.py`` 的 k 加权分支（``kweights``，全局 Fermi 能）；
+- ``python/adm/scf/kpoints.py`` 的 :func:`enumerate_kpoints`（完整 MP 网格 + 等权重）；
+- ``python/adm/scf/planewave.py`` 的 :func:`enumerate_planewaves_at_k`（per-k ``|G+k|²/2 ≤ cutoff`` 球）；
+- ``python/adm/scf/occupation.py`` 的 k 加权分支（``kweights``，全局 Fermi 能）；
 - ``run_scf`` 的 k 循环（per-k 对角化、k 加权密度/能量、全局占据）。
 
 期望值来源（不是实现自证）：
@@ -35,7 +35,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf import (  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import (  # noqa: E402  (须在 sys.path 修正后导入)
     BOHR_PER_ANGSTROM,
     EigensolverStrategy,
     calc_kb_operator,
@@ -72,7 +72,7 @@ def diamond_cell(length_angstrom):
 
 
 def si_input(cutoff=SI_CUTOFF_HARTREE, lattice=SI_LATTICE_ANGSTROM, kmesh=(1, 1, 1), **overrides):
-    """Si 金刚石输入 dict（几何 Å，契约见 abk.scf.input）。"""
+    """Si 金刚石输入 dict（几何 Å，契约见 adm.scf.input）。"""
     data = {
         "cell": diamond_cell(lattice),
         "atoms": {

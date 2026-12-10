@@ -1,6 +1,6 @@
 """共线自旋极化 LDA XC（BL-spin-01）：Python ctypes 桥的物理锚点与运行期校验。
 
-被测：``abk.scf.potential.calc_exc_vxc_lda_spin``、``abk.scf.libxc.calc_exc_vxc_spin`` 与
+被测：``adm.scf.potential.calc_exc_vxc_lda_spin``、``adm.scf.libxc.calc_exc_vxc_spin`` 与
 ``libxc._evaluate`` 的 nspin/尺寸前置校验。权威参考是**同一个** ``libxc.so.9`` 5.2.3：本文件
 只钉物理（自旋标度、ζ 退化/端点、上下势方向、总密度真空掩码）与契约（nspin 校验不 abort、
 布局、生命周期、求和顺序）。Python ↔ C++ 的同源对拍见 ``tests/xc_spin_test.cpp`` +
@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from abk.scf import calc_exc_vxc_lda_libxc, calc_exc_vxc_lda_spin, libxc
+from adm.scf import calc_exc_vxc_lda_libxc, calc_exc_vxc_lda_spin, libxc
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DATA_DIR = REPO_ROOT / "tests" / "data" / "xc_spin"
@@ -44,11 +44,11 @@ PZ_POLARIZED = (0.01555, -0.0269, 0.0007, -0.0048, 1.3981, 0.2611, -0.0843)
 
 try:
     _LIBXC_PATH = libxc.library_path()
-except OSError:  # 依赖前缀缺失/未设 ABK_LIBXC_PATH：C++ 侧仍由 ctest 覆盖同一接入
+except OSError:  # 依赖前缀缺失/未设 ADM_LIBXC_PATH：C++ 侧仍由 ctest 覆盖同一接入
     _LIBXC_PATH = None
 
 pytestmark = pytest.mark.skipif(
-    _LIBXC_PATH is None, reason="找不到 C libxc（libxc.so.9）；见 abk.scf.libxc.library_path"
+    _LIBXC_PATH is None, reason="找不到 C libxc（libxc.so.9）；见 adm.scf.libxc.library_path"
 )
 
 

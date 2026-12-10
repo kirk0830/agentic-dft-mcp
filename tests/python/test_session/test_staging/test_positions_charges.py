@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from abk.session import set_positions_charges
+from adm.session import set_positions_charges
 from si_fixtures import (
     SI_ANGULAR,
     SI_CUTOFF_RHO,

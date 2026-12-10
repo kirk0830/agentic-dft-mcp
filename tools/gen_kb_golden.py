@@ -1,20 +1,20 @@
 """生成 KB 矩阵自由分解内核的 **Python 对照基准**（任务卡 wave-3/09）。
 
-被测实现：``include/abk/scf/kb.h::calc_kb_factorization``
+被测实现：``include/adm/scf/kb.h::calc_kb_factorization``
 （Kleinman-Bylander 非局域算符的矩阵自由分解 ``H_KB = (1/Ω)·P·C·P†``：投影子 P ``(ng, rank)`` +
 耦合 C ``(rank, rank)``，**内核不构造 ng×ng**）。
 
-对照基线是 **Python 串行参考** ``python/abk/scf/hamiltonian_gpu.py::calc_kb_factorization``
+对照基线是 **Python 串行参考** ``python/adm/scf/hamiltonian_gpu.py::calc_kb_factorization``
 （矩阵自由路径的权威实现），即任务卡硬门「C++ == Python ~1e-12」；Python 侧不因本卡改动。
 
-额外的稠密交叉（``dense <条目>``）：``python/abk/scf/kb.py::calc_kb_operator`` 给出稠密
+额外的稠密交叉（``dense <条目>``）：``python/adm/scf/kb.py::calc_kb_operator`` 给出稠密
 ``(ng, ng)`` 的 ``⟨G|V_NL|G'⟩``（**已含 1/Ω**）。测试侧展开 ``(1/Ω)·P·C·P†`` 必须逐点等于它，
 这就是「矩阵自由 == 稠密」的同物理证据。稠密条目只在 **ng 很小**的用例上生成（本脚本里
 ``si_diamond_dense`` 的 cutoff = 1 Ha → ng ≈ 15），否则 ng² 会把基准文件撑爆。
 
 径向数据来自真实 UPF：Si 用例用 ``tests/data/Si.pz-n-nc.UPF``（s + p，l 各异 ⇒ rank 4/原子），
 同 l 多投影子用例用 ``tests/data/H.LDA.UPF``（ONCV，``l = [0, 0, 1]``，两个 s + 一个 p ⇒
-rank 5/原子）。``abk.io.read_upf`` 产 ``nonlocal.beta[i].radial`` = r·β(r)（文件原样）、
+rank 5/原子）。``adm.io.read_upf`` 产 ``nonlocal.beta[i].radial`` = r·β(r)（文件原样）、
 ``nonlocal.dij``（Hartree）、``mesh.r`` / ``mesh.rab``。rank 由 Python 的实际列数给出
 （``projectors.shape[1]``）——它是「同 l 多投影子每 (l,m,atom,projector) 各一列」的权威计数，
 C++ 侧 ``kb_column_rank`` 必须与之相等。
@@ -43,11 +43,11 @@ from mpi4py import MPI
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.io import read_upf  # noqa: E402
-from abk.scf import BOHR_PER_ANGSTROM  # noqa: E402  (须在 sys.path 修正后导入)
-from abk.scf import planewave as pw  # noqa: E402
-from abk.scf.hamiltonian_gpu import calc_kb_factorization  # noqa: E402
-from abk.scf.kb import calc_kb_operator  # noqa: E402
+from adm.io import read_upf  # noqa: E402
+from adm.scf import BOHR_PER_ANGSTROM  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import planewave as pw  # noqa: E402
+from adm.scf.hamiltonian_gpu import calc_kb_factorization  # noqa: E402
+from adm.scf.kb import calc_kb_operator  # noqa: E402
 
 OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "kb"
 #: wave-1 解析出的 Si 赝势（beta/dij 是真实数据：s 与 p 两个投影子，l 各异）。

@@ -8,7 +8,7 @@ import json
 import numpy as np
 import pytest
 
-from abk.scf import prepare_input, read_input, run_scf
+from adm.scf import prepare_input, read_input, run_scf
 
 from .conftest import BOHR_PER_ANGSTROM, SI_LATTICE_ANGSTROM, diamond_cell, h_input, si_input
 from .conftest import H_PP_PATH, PP_PATH

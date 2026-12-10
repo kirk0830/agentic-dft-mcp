@@ -1,10 +1,10 @@
 """生成解析应力三项（动能/Hartree/XC）的 **Python 有限差分 + 解析** 双基准。
 
-被测实现：``include/abk/scf/stress.h`` 的
+被测实现：``include/adm/scf/stress.h`` 的
   - ``calc_stress_kinetic`` / ``calc_stress_hartree`` / ``calc_stress_xc``；
   - ``calc_strain_coupling_6``（Voigt 6 应变通量原语）。
 
-为什么不用 ``python/abk/scf/stress.py`` 的总应力：它把七项（含局域/KB/Ewald/NLCC）的 12 次
+为什么不用 ``python/adm/scf/stress.py`` 的总应力：它把七项（含局域/KB/Ewald/NLCC）的 12 次
 SCF 揉在一个总能量里，**无法逐分项**；而本卡只实现三项，总应力也还不可比。任务卡允许
 「对 Python stress.py 或独立 FD」，故这里对每一项写**独立的前向有限差分**（numpy），严格按
 ``stress.py`` 的同一差分定义：
@@ -41,8 +41,8 @@ import numpy as np
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf.planewave import enumerate_planewaves, enumerate_planewaves_at_k  # noqa: E402
-from abk.scf.potential import calc_exc_vxc_lda_pz  # noqa: E402
+from adm.scf.planewave import enumerate_planewaves, enumerate_planewaves_at_k  # noqa: E402
+from adm.scf.potential import calc_exc_vxc_lda_pz  # noqa: E402
 
 OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "stress"
 
@@ -69,7 +69,7 @@ def triclinic_cell():
 def strain_tensor(component, strain):
     """对称应变张量（**ASE 数值应力同一约定**）：i≠j 时每边写 strain/2（总扰动 = strain）。
 
-    ``python/abk/scf/stress.py`` 非对角**现亦半格** ``ε_ij = ε_ji = h/2`` 除 ``2h``
+    ``python/adm/scf/stress.py`` 非对角**现亦半格** ``ε_ij = ε_ji = h/2`` 除 ``2h``
     （BL-stress-py-voigt-fix 已修原全格 2× bug），与本函数、ASE ``calculate_numerical_stress``
     的 ``±0.5·eps`` 每边除 ``2·eps``、C++ 解析应力**同口径**。本卡公式（唯一原语
     ∂|G+k|²/∂ε_ij = −2q_iq_j）是**矩阵元导数**，FD 用 ASE 半边约定严格同源。

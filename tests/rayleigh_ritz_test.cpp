@@ -12,17 +12,17 @@
 #include <string>
 #include <vector>
 
-#include "abk/parallel/comm_ops.h"
-#include "abk/parallel/communication_domain.h"
-#include "abk/scf/dense_matrix.h"
-#include "abk/scf/linear_algebra.h"
-#include "abk/scf/rayleigh_ritz.h"
+#include "adm/parallel/comm_ops.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/scf/dense_matrix.h"
+#include "adm/scf/linear_algebra.h"
+#include "adm/scf/rayleigh_ritz.h"
 
 namespace {
 
 using Complex = std::complex<double>;
 
-//: 对 Python 参考 `abk.scf.rayleigh_ritz` 的判据（任务卡硬门 ~1e-12）。
+//: 对 Python 参考 `adm.scf.rayleigh_ritz` 的判据（任务卡硬门 ~1e-12）。
 //: 两条本征路径（Python 的 `S^{-1/2}`+eigh vs 本内核的 LAPACK
 //: zhegv）的**本征值**差、Rayleigh 商、正交归一、
 //: 相位对齐后的矢量差的量级都是 `cond(scc)·ε_machine·‖hcc‖`：
@@ -108,7 +108,7 @@ public:
 };
 
 // --- golden 数据（tools/gen_rayleigh_ritz_golden.py 生成，%.17g / 复数 re-im
-// 对落盘）--------- 参考是 Python `abk.scf.rayleigh_ritz`（wave-4/02）。
+// 对落盘）--------- 参考是 Python `adm.scf.rayleigh_ritz`（wave-4/02）。
 // 输入（psi/hpsi/spsi）与参考输出全部落盘，
 // 因为本征矢的相位跨实现不可比（LAPACK zhegv vs numpy eigh），
 // 只能用相位无关判据对照：
@@ -137,7 +137,7 @@ struct Golden {
 };
 
 std::string golden_path(const std::string& name) {
-    return std::string(ABK_TEST_DATA_DIR) + "/rayleigh_ritz/" + name + ".txt";
+    return std::string(ADM_TEST_DATA_DIR) + "/rayleigh_ritz/" + name + ".txt";
 }
 
 bool load_golden(const std::string& path, Golden& golden) {
@@ -247,28 +247,28 @@ struct Buffers {
           spsi(with_spsi ? nstart : 0, with_spsi ? ng_local : 0), psi_rotated(nband, ng_local),
           hpsi_rotated(nband, ng_local), vcc(nstart, nband), hcc(nstart, nstart),
           scc(nstart, nstart), subspace_product(nstart, nstart), evecs_all(nstart, nstart),
-          evals(nband), evals_all(nstart), work(abk::diagonalize_work_size(nstart)),
-          real_work(abk::diagonalize_real_work_size(nstart)) {}
+          evals(nband), evals_all(nstart), work(adm::diagonalize_work_size(nstart)),
+          real_work(adm::diagonalize_real_work_size(nstart)) {}
 
-    abk::DenseMatrix psi;              // (nstart, ng_local) 本地列
-    abk::DenseMatrix hpsi;             // (nstart, ng_local)
-    abk::DenseMatrix spsi;             // (nstart, ng_local)；0×0 = NCPP
-    abk::DenseMatrix psi_rotated;      // (nband, ng_local)
-    abk::DenseMatrix hpsi_rotated;     // (nband, ng_local)
-    abk::DenseMatrix vcc;              // (nstart, nband)
-    abk::DenseMatrix hcc;              // (nstart, nstart)
-    abk::DenseMatrix scc;              // (nstart, nstart)
-    abk::DenseMatrix subspace_product; // (nstart, nstart)
-    abk::DenseMatrix evecs_all;        // (nstart, nstart)
+    adm::DenseMatrix psi;              // (nstart, ng_local) 本地列
+    adm::DenseMatrix hpsi;             // (nstart, ng_local)
+    adm::DenseMatrix spsi;             // (nstart, ng_local)；0×0 = NCPP
+    adm::DenseMatrix psi_rotated;      // (nband, ng_local)
+    adm::DenseMatrix hpsi_rotated;     // (nband, ng_local)
+    adm::DenseMatrix vcc;              // (nstart, nband)
+    adm::DenseMatrix hcc;              // (nstart, nstart)
+    adm::DenseMatrix scc;              // (nstart, nstart)
+    adm::DenseMatrix subspace_product; // (nstart, nstart)
+    adm::DenseMatrix evecs_all;        // (nstart, nstart)
     std::vector<double> evals;         // [nband]
     std::vector<double> evals_all;     // [nstart]
     std::vector<Complex> work;         // diagonalize 复数工作区
     std::vector<double> real_work;     // diagonalize 实值工作区
 };
 
-abk::RayleighRitzStatus call(const abk::CommunicationDomain& cd, Buffers& buffers,
+adm::RayleighRitzStatus call(const adm::CommunicationDomain& cd, Buffers& buffers,
                              std::size_t nband) {
-    return abk::rayleigh_ritz(cd, buffers.psi, buffers.hpsi, buffers.spsi, nband, buffers.evals,
+    return adm::rayleigh_ritz(cd, buffers.psi, buffers.hpsi, buffers.spsi, nband, buffers.evals,
                               buffers.psi_rotated, buffers.hpsi_rotated, buffers.vcc, buffers.hcc,
                               buffers.scc, buffers.subspace_product, buffers.evals_all,
                               buffers.evecs_all, buffers.work, buffers.real_work);
@@ -280,7 +280,7 @@ struct Case {
     std::size_t count = 0;
 };
 
-bool load_case(const char* name, const abk::CommunicationDomain& cd, Case& test_case) {
+bool load_case(const char* name, const adm::CommunicationDomain& cd, Case& test_case) {
     if (!load_golden(golden_path(name), test_case.golden)) {
         return false;
     }
@@ -292,7 +292,7 @@ bool load_case(const char* name, const abk::CommunicationDomain& cd, Case& test_
 //: 本 rank 的局部列拷贝（全局 `[row·stride + offset + column]` → 紧凑
 //: `[row·count + column]`）。
 void copy_local_columns(const std::vector<Complex>& global, std::size_t rows, std::size_t stride,
-                        std::size_t offset, abk::DenseMatrix& target) {
+                        std::size_t offset, adm::DenseMatrix& target) {
     Complex* element = target.data();
     const std::size_t count = target.cols();
     for (std::size_t row = 0; row < rows; ++row) {
@@ -306,7 +306,7 @@ std::span<const Complex> const_span(const std::vector<Complex>& values) {
     return std::span<const Complex>(values.data(), values.size());
 }
 
-std::vector<Complex> matrix_column(const abk::DenseMatrix& matrix, std::size_t column) {
+std::vector<Complex> matrix_column(const adm::DenseMatrix& matrix, std::size_t column) {
     std::vector<Complex> values(matrix.rows());
     for (std::size_t row = 0; row < matrix.rows(); ++row) {
         values[row] = matrix.data()[row * matrix.ld() + column];
@@ -314,7 +314,7 @@ std::vector<Complex> matrix_column(const abk::DenseMatrix& matrix, std::size_t c
     return values;
 }
 
-std::vector<Complex> matrix_row(const abk::DenseMatrix& matrix, std::size_t row) {
+std::vector<Complex> matrix_row(const adm::DenseMatrix& matrix, std::size_t row) {
     std::vector<Complex> values(matrix.cols());
     for (std::size_t column = 0; column < matrix.cols(); ++column) {
         values[column] = matrix.data()[row * matrix.ld() + column];
@@ -373,16 +373,16 @@ std::vector<Complex> naive_contraction(std::span<const Complex> left, std::size_
 
 //: 跨 rank 求和（测试侧的判据要全局量：Rayleigh 商、正交归一 Gram、
 //: 朴素收缩）。
-void sum_over_ranks(const abk::CommunicationDomain& cd, const std::vector<Complex>& local,
+void sum_over_ranks(const adm::CommunicationDomain& cd, const std::vector<Complex>& local,
                     std::vector<Complex>& global) {
     global.assign(local.size(), Complex(0.0, 0.0));
-    abk::allreduce(cd, local.data(), global.data(), local.size());
+    adm::allreduce(cd, local.data(), global.data(), local.size());
 }
 
-void sum_over_ranks(const abk::CommunicationDomain& cd, const std::vector<double>& local,
+void sum_over_ranks(const adm::CommunicationDomain& cd, const std::vector<double>& local,
                     std::vector<double>& global) {
     global.assign(local.size(), 0.0);
-    abk::allreduce(cd, local.data(), global.data(), local.size());
+    adm::allreduce(cd, local.data(), global.data(), local.size());
 }
 
 constexpr const char* CASES[] = {"ncpp_subspace", "ncpp_restart",          "ncpp_single_band",
@@ -398,7 +398,7 @@ constexpr const char* RAYLEIGH_CASES[] = {"ncpp_subspace", "ncpp_restart",      
 
 // --- 硬门 1：evals + 相位鲁棒矢量 == Python `rayleigh_ritz` -----------------------------
 TEST(RayleighRitzTest, MatchesPythonReference) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     int checked = 0;
     for (const char* name : CASES) {
         Case test_case;
@@ -414,7 +414,7 @@ TEST(RayleighRitzTest, MatchesPythonReference) {
                                buffers.spsi);
         }
 
-        ASSERT_EQ(call(cd, buffers, golden.nband), abk::RayleighRitzStatus::OK) << name;
+        ASSERT_EQ(call(cd, buffers, golden.nband), adm::RayleighRitzStatus::OK) << name;
 
         // evals：升序 Hartree，相位不变 ⇒ 逐元素直接比。
         double largest_value = 0.0;
@@ -447,7 +447,7 @@ TEST(RayleighRitzTest, MatchesPythonReference) {
                                        alignment, GOLDEN_TOL, GOLDEN_FLOOR, largest_vector));
 
             for (std::size_t component = 0; component < 2; ++component) {
-                const abk::DenseMatrix& computed =
+                const adm::DenseMatrix& computed =
                     component == 0 ? buffers.psi_rotated : buffers.hpsi_rotated;
                 const std::vector<Complex>& reference =
                     component == 0 ? golden.psi_rotated : golden.hpsi_rotated;
@@ -479,7 +479,7 @@ TEST(RayleighRitzTest, MatchesPythonReference) {
 // conj）」与「psi_rotated/hpsi_rotated 是同一旋转」：若旋转用了共轭转置，
 // `Σ_G conj(psi_rot)[k,G]·hpsi_rot[k,G]` 不再等于 ε_k。
 TEST(RayleighRitzTest, RayleighQuotientMatchesEvals) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     int checked = 0;
     for (const char* name : RAYLEIGH_CASES) {
         Case test_case;
@@ -494,7 +494,7 @@ TEST(RayleighRitzTest, RayleighQuotientMatchesEvals) {
             copy_local_columns(golden.spsi, golden.nstart, golden.ng, test_case.offset,
                                buffers.spsi);
         }
-        ASSERT_EQ(call(cd, buffers, golden.nband), abk::RayleighRitzStatus::OK) << name;
+        ASSERT_EQ(call(cd, buffers, golden.nband), adm::RayleighRitzStatus::OK) << name;
 
         std::vector<Complex> local_product(golden.nband, Complex(0.0, 0.0));
         for (std::size_t band = 0; band < golden.nband; ++band) {
@@ -527,7 +527,7 @@ TEST(RayleighRitzTest, RayleighQuotientMatchesEvals) {
 // 通用：vcc† scc vcc = I（scc 取基准值，vcc 是 replicated 的，
 // 故无需通信）--------------
 TEST(RayleighRitzTest, RotatedSubspaceIsOrthonormal) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     int checked = 0;
     for (const char* name : CASES) {
         Case test_case;
@@ -542,7 +542,7 @@ TEST(RayleighRitzTest, RotatedSubspaceIsOrthonormal) {
             copy_local_columns(golden.spsi, golden.nstart, golden.ng, test_case.offset,
                                buffers.spsi);
         }
-        ASSERT_EQ(call(cd, buffers, golden.nband), abk::RayleighRitzStatus::OK) << name;
+        ASSERT_EQ(call(cd, buffers, golden.nband), adm::RayleighRitzStatus::OK) << name;
 
         // vcc† scc vcc = I（广义本征的 LAPACK 契约；NCPP 下 scc 是 ψ†ψ）。
         for (std::size_t first = 0; first < golden.nband; ++first) {
@@ -607,7 +607,7 @@ TEST(RayleighRitzTest, RotatedSubspaceIsOrthonormal) {
 //    说明本用例在该分布下抓不到缺归约的实现错误。
 // ③ evals 是 replicated 的：各 rank 的求和 / P 必须等于本 rank 的 evals。
 TEST(RayleighRitzTest, SubspaceMatrixAndEvalsAcrossRanks) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     int checked = 0;
     for (const char* name : CASES) {
         Case test_case;
@@ -622,7 +622,7 @@ TEST(RayleighRitzTest, SubspaceMatrixAndEvalsAcrossRanks) {
             copy_local_columns(golden.spsi, golden.nstart, golden.ng, test_case.offset,
                                buffers.spsi);
         }
-        ASSERT_EQ(call(cd, buffers, golden.nband), abk::RayleighRitzStatus::OK) << name;
+        ASSERT_EQ(call(cd, buffers, golden.nband), adm::RayleighRitzStatus::OK) << name;
 
         std::vector<Complex> local_psi(buffers.psi.data(),
                                        buffers.psi.data() + golden.nstart * test_case.count);
@@ -704,7 +704,7 @@ TEST(RayleighRitzTest, SubspaceMatrixAndEvalsAcrossRanks) {
 // 的标准问题）独立算全谱，最低 nband 必须逐 ε 等于 RR 的输出，且
 // psi_rotated 的行（= H 在 G 表象的本征矢）与全谱本征矢逐带相位对齐。
 TEST(RayleighRitzTest, FullSpectrumCrossCheck) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Case test_case;
     if (!load_case("ncpp_full_span", cd, test_case)) {
         GTEST_SKIP() << "缺少 ncpp_full_span 基准";
@@ -715,16 +715,16 @@ TEST(RayleighRitzTest, FullSpectrumCrossCheck) {
     Buffers buffers(golden.nstart, test_case.count, golden.nband, golden.with_spsi);
     copy_local_columns(golden.psi, golden.nstart, golden.ng, test_case.offset, buffers.psi);
     copy_local_columns(golden.hpsi, golden.nstart, golden.ng, test_case.offset, buffers.hpsi);
-    ASSERT_EQ(call(cd, buffers, golden.nband), abk::RayleighRitzStatus::OK);
+    ASSERT_EQ(call(cd, buffers, golden.nband), adm::RayleighRitzStatus::OK);
 
     std::vector<double> full_evals(golden.ng);
     std::vector<Complex> full_evecs(golden.ng * golden.ng);
-    std::vector<Complex> full_work(abk::diagonalize_work_size(golden.ng));
-    std::vector<double> full_real_work(abk::diagonalize_real_work_size(golden.ng));
-    ASSERT_EQ(abk::diagonalize(const_span(golden.dense_matrix), std::span<const Complex>{},
+    std::vector<Complex> full_work(adm::diagonalize_work_size(golden.ng));
+    std::vector<double> full_real_work(adm::diagonalize_real_work_size(golden.ng));
+    ASSERT_EQ(adm::diagonalize(const_span(golden.dense_matrix), std::span<const Complex>{},
                                std::span<double>(full_evals), std::span<Complex>(full_evecs),
                                std::span<Complex>(full_work), std::span<double>(full_real_work)),
-              abk::DiagonalizeStatus::OK);
+              adm::DiagonalizeStatus::OK);
 
     for (std::size_t band = 0; band < golden.nband; ++band) {
         EXPECT_NEAR(buffers.evals[band], full_evals[band],
@@ -758,7 +758,7 @@ TEST(RayleighRitzTest, FullSpectrumCrossCheck) {
 // 故基准专门构造一份**非厄米作用** 的 hpsi（ψ†Hψ 的非厄米部分 O(1)）：
 // 内核若把矩阵原样交给 LAPACK，谱/本征矢会错 O(1)。
 TEST(RayleighRitzTest, SymmetrizesSubspaceMatrices) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Case test_case;
     if (!load_case("applied_not_hermitian", cd, test_case)) {
         GTEST_SKIP() << "缺少 applied_not_hermitian 基准";
@@ -789,7 +789,7 @@ TEST(RayleighRitzTest, SymmetrizesSubspaceMatrices) {
     }
     EXPECT_GT(unsymmetrized_asymmetry, 0.1) << "用例的 ψ†Hψ 接近厄米，抓不到「漏对称化」";
 
-    ASSERT_EQ(call(cd, buffers, golden.nband), abk::RayleighRitzStatus::OK);
+    ASSERT_EQ(call(cd, buffers, golden.nband), adm::RayleighRitzStatus::OK);
 
     // ② 内核产出的 hcc 必须严格厄米（对称化的直接证据），且等于
     // 0.5·(raw + raw†)。
@@ -833,7 +833,7 @@ TEST(RayleighRitzTest, SymmetrizesSubspaceMatrices) {
 
 // --- 守卫：非法 nband / 形状不符 ⇒ 状态码，且输出**不被改写**（不写零桩）----------------------
 TEST(RayleighRitzTest, RejectsIllegalRequest) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Case test_case;
     if (!load_case("ncpp_subspace", cd, test_case)) {
         GTEST_SKIP() << "缺少 ncpp_subspace 基准";
@@ -847,12 +847,12 @@ TEST(RayleighRitzTest, RejectsIllegalRequest) {
         const Complex sentinel(3.5, -2.25);
         std::fill(buffers.psi_rotated.data(),
                   buffers.psi_rotated.data() + golden.nband * test_case.count, sentinel);
-        EXPECT_EQ(abk::rayleigh_ritz(cd, buffers.psi, buffers.hpsi, buffers.spsi, requested,
+        EXPECT_EQ(adm::rayleigh_ritz(cd, buffers.psi, buffers.hpsi, buffers.spsi, requested,
                                      buffers.evals, buffers.psi_rotated, buffers.hpsi_rotated,
                                      buffers.vcc, buffers.hcc, buffers.scc,
                                      buffers.subspace_product, buffers.evals_all, buffers.evecs_all,
                                      buffers.work, buffers.real_work),
-                  abk::RayleighRitzStatus::BAD_SHAPE)
+                  adm::RayleighRitzStatus::BAD_SHAPE)
             << "nband = " << requested;
         for (std::size_t idx = 0; idx < golden.nband * test_case.count; ++idx) {
             ASSERT_EQ(buffers.psi_rotated.data()[idx], sentinel)
@@ -867,40 +867,40 @@ TEST(RayleighRitzTest, RejectsIllegalRequest) {
         copy_local_columns(golden.psi, golden.nstart, golden.ng, test_case.offset, buffers.psi);
         copy_local_columns(golden.hpsi, golden.nstart, golden.ng, test_case.offset, buffers.hpsi);
         copy_local_columns(golden.hpsi, golden.nstart, golden.ng, test_case.offset, buffers.spsi);
-        abk::DenseMatrix broken_hpsi(golden.nstart + 1, test_case.count);
-        EXPECT_EQ(abk::rayleigh_ritz(cd, buffers.psi, broken_hpsi, buffers.spsi, golden.nband,
+        adm::DenseMatrix broken_hpsi(golden.nstart + 1, test_case.count);
+        EXPECT_EQ(adm::rayleigh_ritz(cd, buffers.psi, broken_hpsi, buffers.spsi, golden.nband,
                                      buffers.evals, buffers.psi_rotated, buffers.hpsi_rotated,
                                      buffers.vcc, buffers.hcc, buffers.scc,
                                      buffers.subspace_product, buffers.evals_all, buffers.evecs_all,
                                      buffers.work, buffers.real_work),
-                  abk::RayleighRitzStatus::BAD_SHAPE)
+                  adm::RayleighRitzStatus::BAD_SHAPE)
             << "hpsi 形状不符";
 
-        abk::DenseMatrix broken_vcc(golden.nstart, golden.nband + 1);
-        EXPECT_EQ(abk::rayleigh_ritz(cd, buffers.psi, buffers.hpsi, buffers.spsi, golden.nband,
+        adm::DenseMatrix broken_vcc(golden.nstart, golden.nband + 1);
+        EXPECT_EQ(adm::rayleigh_ritz(cd, buffers.psi, buffers.hpsi, buffers.spsi, golden.nband,
                                      buffers.evals, buffers.psi_rotated, buffers.hpsi_rotated,
                                      broken_vcc, buffers.hcc, buffers.scc, buffers.subspace_product,
                                      buffers.evals_all, buffers.evecs_all, buffers.work,
                                      buffers.real_work),
-                  abk::RayleighRitzStatus::BAD_SHAPE)
+                  adm::RayleighRitzStatus::BAD_SHAPE)
             << "vcc 形状不符";
 
-        EXPECT_EQ(abk::rayleigh_ritz(cd, buffers.psi, buffers.hpsi, buffers.spsi, golden.nband,
+        EXPECT_EQ(adm::rayleigh_ritz(cd, buffers.psi, buffers.hpsi, buffers.spsi, golden.nband,
                                      std::span<double>(buffers.evals).first(golden.nband - 1),
                                      buffers.psi_rotated, buffers.hpsi_rotated, buffers.vcc,
                                      buffers.hcc, buffers.scc, buffers.subspace_product,
                                      buffers.evals_all, buffers.evecs_all, buffers.work,
                                      buffers.real_work),
-                  abk::RayleighRitzStatus::BAD_SHAPE)
+                  adm::RayleighRitzStatus::BAD_SHAPE)
             << "evals 长度不符";
 
-        abk::DenseMatrix broken_spsi(golden.nstart, test_case.count + 1);
-        EXPECT_EQ(abk::rayleigh_ritz(cd, buffers.psi, buffers.hpsi, broken_spsi, golden.nband,
+        adm::DenseMatrix broken_spsi(golden.nstart, test_case.count + 1);
+        EXPECT_EQ(adm::rayleigh_ritz(cd, buffers.psi, buffers.hpsi, broken_spsi, golden.nband,
                                      buffers.evals, buffers.psi_rotated, buffers.hpsi_rotated,
                                      buffers.vcc, buffers.hcc, buffers.scc,
                                      buffers.subspace_product, buffers.evals_all, buffers.evecs_all,
                                      buffers.work, buffers.real_work),
-                  abk::RayleighRitzStatus::BAD_SHAPE)
+                  adm::RayleighRitzStatus::BAD_SHAPE)
             << "spsi 形状不符";
     }
 }
@@ -910,7 +910,7 @@ TEST(RayleighRitzTest, RejectsIllegalRequest) {
 // -- `spsi = 0` ⇒ `scc = 0`（半正定但奇异）⇒ LAPACK zhegv 的 Cholesky
 // 在第一个主元就失败。
 TEST(RayleighRitzTest, PropagatesNotPositiveDefinite) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Case test_case;
     if (!load_case("ncpp_subspace", cd, test_case)) {
         GTEST_SKIP() << "缺少 ncpp_subspace 基准";
@@ -921,12 +921,12 @@ TEST(RayleighRitzTest, PropagatesNotPositiveDefinite) {
     copy_local_columns(golden.hpsi, golden.nstart, golden.ng, test_case.offset, buffers.hpsi);
     std::fill(buffers.spsi.data(), buffers.spsi.data() + golden.nstart * test_case.count,
               Complex(0.0, 0.0));
-    EXPECT_EQ(call(cd, buffers, golden.nband), abk::RayleighRitzStatus::NOT_POSITIVE_DEFINITE);
+    EXPECT_EQ(call(cd, buffers, golden.nband), adm::RayleighRitzStatus::NOT_POSITIVE_DEFINITE);
 }
 
 // --- 接口钉：空 spsi（NCPP S=I）与显式 spsi = psi 必须逐位一致 -------------------
 TEST(RayleighRitzTest, NcppDefaultEqualsExplicitOverlap) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Case test_case;
     if (!load_case("ncpp_subspace", cd, test_case)) {
         GTEST_SKIP() << "缺少 ncpp_subspace 基准";
@@ -940,8 +940,8 @@ TEST(RayleighRitzTest, NcppDefaultEqualsExplicitOverlap) {
     }
     copy_local_columns(golden.psi, golden.nstart, golden.ng, test_case.offset,
                        explicit_overlap.spsi);
-    ASSERT_EQ(call(cd, implicit, golden.nband), abk::RayleighRitzStatus::OK);
-    ASSERT_EQ(call(cd, explicit_overlap, golden.nband), abk::RayleighRitzStatus::OK);
+    ASSERT_EQ(call(cd, implicit, golden.nband), adm::RayleighRitzStatus::OK);
+    ASSERT_EQ(call(cd, explicit_overlap, golden.nband), adm::RayleighRitzStatus::OK);
     for (std::size_t band = 0; band < golden.nband; ++band) {
         EXPECT_NEAR(implicit.evals[band], explicit_overlap.evals[band], ANALYTIC_TOL);
     }
@@ -959,7 +959,7 @@ TEST(RayleighRitzTest, NcppDefaultEqualsExplicitOverlap) {
 // 库内部缓冲不属本内核的分配（P>1 时 MPI_Allreduce 可能自行分配，那与 RR
 // 无关）。P=1 覆盖同一份 RR 代码路径（gemm + diagonalize + 逐元循环）。
 TEST(RayleighRitzTest, HotPathDoesNotAllocate) {
-    const abk::CommunicationDomain cd;
+    const adm::CommunicationDomain cd;
     Case test_case;
     if (!load_case("ncpp_large", cd, test_case)) {
         GTEST_SKIP() << "缺少 ncpp_large 基准";
@@ -976,7 +976,7 @@ TEST(RayleighRitzTest, HotPathDoesNotAllocate) {
         copy_local_columns(golden.spsi, golden.nstart, golden.ng, test_case.offset, buffers.spsi);
     }
 
-    abk::RayleighRitzStatus status = abk::RayleighRitzStatus::BAD_SHAPE;
+    adm::RayleighRitzStatus status = adm::RayleighRitzStatus::BAD_SHAPE;
     std::size_t observed_count = 0;
     std::size_t observed_largest = 0;
     {
@@ -985,7 +985,7 @@ TEST(RayleighRitzTest, HotPathDoesNotAllocate) {
         observed_count = probe.count();
         observed_largest = probe.largest();
     }
-    ASSERT_EQ(status, abk::RayleighRitzStatus::OK);
+    ASSERT_EQ(status, adm::RayleighRitzStatus::OK);
     EXPECT_EQ(observed_count, 0u) << "RR 在热路径上发生了堆分配（工作区应全部由调用方预分配）";
     // 禁 ng×ng：物化 (ng, ng) 复数至少是一次 16·ng² 字节的分配。
     EXPECT_LT(observed_largest, 16 * golden.ng * golden.ng) << "出现了 ng×ng 量级的分配";

@@ -1,8 +1,8 @@
 """生成 C++ 实空间密度内核 ``calc_rho_from_wfc`` 的 **Python 对照基准**（任务卡 wave-3/03）。
 
-被测实现：``include/abk/scf/rho.h`` 的 ``calc_rho_from_wfc``（单 k、逐带循环调用 wave-3/02
+被测实现：``include/adm/scf/rho.h`` 的 ``calc_rho_from_wfc``（单 k、逐带循环调用 wave-3/02
 单带 3-pass FFT）。对照基线是 **Python 串行参考**
-``python/abk/scf/density.py::calc_rho_from_wfc``（``ρ=Σ_i f_i|ψ_i|²``、``ψ=fft_g_to_grid/√volume``），
+``python/adm/scf/density.py::calc_rho_from_wfc``（``ρ=Σ_i f_i|ψ_i|²``、``ψ=fft_g_to_grid/√volume``），
 即任务卡硬门「C++ rho == Python calc_rho_from_wfc ~1e-12」。
 
 索引序陷阱（``docs/design/python-scf-flow.md`` §3.16）：Python 串行 ``reshape(nx,ny,nz)`` C 序是
@@ -33,10 +33,10 @@ from mpi4py import MPI
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.scf import BOHR_PER_ANGSTROM  # noqa: E402  (须在 sys.path 修正后导入)
-from abk.scf import planewave as pw  # noqa: E402
-from abk.scf import planewave_mpi as pwm  # noqa: E402
-from abk.scf.density import calc_rho_from_wfc  # noqa: E402
+from adm.scf import BOHR_PER_ANGSTROM  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import planewave as pw  # noqa: E402
+from adm.scf import planewave_mpi as pwm  # noqa: E402
+from adm.scf.density import calc_rho_from_wfc  # noqa: E402
 
 OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "rho"
 #: 随机数据种子基数（与 P 和 rank 一起决定，保证可复现）。

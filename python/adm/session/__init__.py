@@ -1,0 +1,91 @@
+"""adm.session —— backend-agnostic SCF 原语 facade（ADR-0039 D1-D5，T4；ADR-0041 D7/F7；ADR-0042 D3/D4）。
+
+接缝 = **原语方法面**（名字 / 参数 / 返回 tuple 形状）：三计算轨**同形**实现同一面——
+``threads``（in-process 多线程 FFTW/OpenBLAS，``ThreadsSession``）、``mpi``（Stage M RPC 计算服务器
+客户端，纯 socket 零 MPI，``MpiSession``）、``gpu``（cupy 驻留，``GpuSession``）。故调用方按本面
+书写的编排代码**不随 backend 改写**。公开入口 :class:`Session` 是**组合委托薄 facade**
+（``_facade.py``）：``Session(backend="threads"|"mpi"|"gpu", ...)`` 逐方法委托到对应实现类。
+
+三轨**视图语义差异**（同一 API，取数形态不同；docstring 各自注明）：
+``threads`` = 零拷贝驻留 numpy 视图；``mpi`` = FETCH_FIELD 归并**快照**（每次调用新取）；``gpu`` =
+``cupy.asnumpy`` **副本** + ``_refresh`` 就地刷新（复现 threads 的别名可见性）。
+
+原语分层（F-ORCH：agent 逐轮亲自编排，无一键 monolith）：
+
+- **备料**（``read_upf`` / ``make_mp_kmesh`` / ``generate_gbas_k`` / ``estimate_nbands`` /
+  ``calc_vnn``，``_prep.py``）：setup **之前**的一次性纯数据准备（不持 session 句柄，回纯值 +
+  简表 metadata；ADR-0042 D1/D2）；
+- **分配**（``session.setup`` / ``allocate_*``，纯内存，无数值）；
+- **热点核**（``eigensolve`` / ``hpsi`` / ``rayleigh_ritz`` / ``rho_from_wfc`` / ``potential_grid`` /
+  ``grid_to_g`` / ``g_to_grid`` / ``forces``，C++ 或 cupy 实现）；
+- **非热点数值原语**（本模块导出的 ``calc_*`` / ``init_*`` / ``set_*`` / ``mix_rho`` / ``solve_warm``，
+  Python numpy，禁 fusion）。
+
+写点统一走 ``push_X``（threads = 零拷贝视图写 / MPI = scatterv / GPU = device 槽下发）。
+``run_scf`` 是冻结 oracle，不是产品入口（F-SEAM）。
+"""
+
+from ._facade import Session
+from ._layout import density_g_rows, density_rows, gather_rows, scatter_rows, wave_rows
+from ._prep import (
+    calc_vnn,
+    estimate_nbands,
+    generate_gbas_k,
+    make_mp_kmesh,
+    read_upf,
+)
+from ._reduce import (
+    accumulate_rho,
+    calc_drho,
+    calc_energy,
+    calc_occupation,
+    check_rho_e_conv,
+    mix_rho,
+)
+from ._reference import reference_scf
+from ._stress import allocate_stress, calc_stress, init_stress_staging, stress_terms
+from ._staging import (
+    calc_vh_vloc_vxc,
+    fill_forces_staging,
+    init_gplusk_ekin_kb,
+    init_kbproj_vloc_core_tables,
+    init_rho_from_atomic,
+    set_positions_charges,
+)
+from ._threads import ThreadsSession
+from ._warmstart import WARM_START_RESIDUAL_NORM, init_wfc, solve_warm
+
+__all__ = [
+    "Session",
+    "ThreadsSession",
+    "WARM_START_RESIDUAL_NORM",
+    "accumulate_rho",
+    "allocate_stress",
+    "calc_drho",
+    "calc_energy",
+    "calc_occupation",
+    "calc_stress",
+    "calc_vh_vloc_vxc",
+    "calc_vnn",
+    "check_rho_e_conv",
+    "density_g_rows",
+    "density_rows",
+    "estimate_nbands",
+    "fill_forces_staging",
+    "gather_rows",
+    "generate_gbas_k",
+    "init_gplusk_ekin_kb",
+    "init_kbproj_vloc_core_tables",
+    "init_rho_from_atomic",
+    "init_stress_staging",
+    "init_wfc",
+    "make_mp_kmesh",
+    "mix_rho",
+    "read_upf",
+    "reference_scf",
+    "scatter_rows",
+    "set_positions_charges",
+    "solve_warm",
+    "stress_terms",
+    "wave_rows",
+]

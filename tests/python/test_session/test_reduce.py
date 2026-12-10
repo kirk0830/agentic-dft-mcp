@@ -11,7 +11,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from abk.scf import (
+from adm.scf import (
     calc_ewald_energy,
     calc_occ_fermi_entropy,
     calc_rho_from_core,
@@ -19,7 +19,7 @@ from abk.scf import (
     fft_g_to_grid,
     mix_rho as kernel_mix_rho,
 )
-from abk.session import (
+from adm.session import (
     Session,
     accumulate_rho,
     calc_energy,
@@ -33,7 +33,7 @@ from abk.session import (
     gather_rows,
     mix_rho,
 )
-from abk.session._layout import mesh_point_count
+from adm.session._layout import mesh_point_count
 from si_fixtures import (
     SI_ANGULAR,
     SI_CELL_BOHR,

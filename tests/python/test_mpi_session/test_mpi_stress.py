@@ -1,6 +1,6 @@
 """16c-4c（第三棒）：MPI 轨解析应力的端到端对照（``calc_stress`` → 七项 ``OP_STRESS_*`` + 归约）。
 
-被测对象是**同一份** Python 编排（``python/abk/session/_stress.py``）在 MPI 后端下跑通：
+被测对象是**同一份** Python 编排（``python/adm/session/_stress.py``）在 MPI 后端下跑通：
 12 张 staging 表经 push RPC 推入（密度球表按 density 行序归并、Ewald 六表按块前缀推送）、
 七个热点原语走 ``OP_STRESS_*``、k 循环与七项求和在客户端。数值核 ``src/scf/stress*.cpp`` 三棒
 **零改**，其 golden 钉死仍在 ctest；本文件只钉「MPI 轨装配 + 归约不改变结果」。
@@ -8,7 +8,7 @@
 **期望值口径**（与 ``tests/python/test_session/test_stress_binding.py`` 同一套对照，只换后端）：
 
 1. **同批次 numpy 参考**（每 rank 各一份）：把**本站合并后的驻留量**原样喂
-   :func:`abk.scf.stress_analytic.calc_stress_analytic`——逐项与总装都对照 ``TERM_TOL``/``TOTAL_TOL``。
+   :func:`adm.scf.stress_analytic.calc_stress_analytic`——逐项与总装都对照 ``TERM_TOL``/``TOTAL_TOL``。
    G 集合必须是**驻留密度行序**那一批（``ng_local_density``，本体系 9261 行）：参考的缺省行为
    是按 cutoff 重枚举球（本体系 515 行），与核实际求和的集合不同，直接相减得到的是"截断差"
    而不是实现差。参考侧自身已被钉住（numpy 参考 ↔ golden ``1e-12``、golden 解析 ↔ FD ``1e-6``，
@@ -50,9 +50,9 @@ from mpi_scf_cases import (
     si_input,
 )
 
-from abk.scf.input import prepare_input
-from abk.scf.stress_analytic import calc_stress_analytic, ewald_reference
-from abk.session import (
+from adm.scf.input import prepare_input
+from adm.scf.stress_analytic import calc_stress_analytic, ewald_reference
+from adm.session import (
     Session,
     allocate_stress,
     calc_stress,
@@ -60,8 +60,8 @@ from abk.session import (
     reference_scf,
     stress_terms,
 )
-from abk.session._layout import density_rows, mesh_point_count, scatter_rows
-from abk.session._mpi.transport import RpcStatusError
+from adm.session._layout import density_rows, mesh_point_count, scatter_rows
+from adm.session._mpi.transport import RpcStatusError
 
 #: 参考 SCF 的收敛门（与 ``test_stress_binding.py`` 同一档：应力是能量二阶量）。
 TIGHT_SCF = {"max_iter": 200, "tol_drho": 1e-11, "tol_energy": 1e-11}
@@ -255,7 +255,7 @@ def test_stress_primitives_require_allocate_stress() -> None:
     两个层次都钉住（16c-4c 措辞统一）：
     - Python 生产入口 ``calc_stress`` 自己的守卫（消息含 ``allocate_stress``）；
     - 七个 ``OP_STRESS_*`` 原语的 server 就绪守卫（``RpcStatusError``，消息经
-      ``abk.session._guard.guard_message`` 转译成公开名：``stress_kinetic`` 等 + ``allocate_stress``，
+      ``adm.session._guard.guard_message`` 转译成公开名：``stress_kinetic`` 等 + ``allocate_stress``，
       四个全局项共用的通用令牌 ``STRESS`` 也换成各自的公开名）；
     - ``allocate_stress`` 自身失败时，C++ 帧名 ``PREPARE_STRESS`` 同样被改写为
       面向用户的 ``allocate_stress``（服务端消息本体不动）。

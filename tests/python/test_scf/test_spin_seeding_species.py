@@ -29,15 +29,15 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
-from abk.scf import (  # noqa: E402
+from adm.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import (  # noqa: E402
     calc_rho_from_atomic,
     enumerate_planewaves,
     fft_g_to_grid,
     prepare_input,
 )
-from abk.scf.ewald import calc_ewald_energy  # noqa: E402
-from abk.scf.run_scf._setup import (  # noqa: E402
+from adm.scf.ewald import calc_ewald_energy  # noqa: E402
+from adm.scf.run_scf._setup import (  # noqa: E402
     _check_spin_seeding,
     _magnetization_factors_from_species,
     _magnetization_structure_factor,

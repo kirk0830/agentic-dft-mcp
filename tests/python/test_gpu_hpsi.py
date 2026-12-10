@@ -1,6 +1,6 @@
 """GPU 矩阵自由 ``hpsi`` 自测：三项分别与稠密哈密顿量对齐（任务卡 wave-2/21）。
 
-被测：``python/abk/scf/hamiltonian_gpu.py``（矩阵自由 ``hpsi`` = 动能对角 + 势 FFT 实空间乘 +
+被测：``python/adm/scf/hamiltonian_gpu.py``（矩阵自由 ``hpsi`` = 动能对角 + 势 FFT 实空间乘 +
 KB GEMV；``calc_kb_factorization`` 给出 KB 的 ``P·C·P†`` 分解）。
 
 无 cupy 或设备/cuFFT 不可用时整个模块 skip（**abk-py 环境没有 cupy**，故常规套件里这些用例
@@ -21,29 +21,29 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from abk.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
-from abk.scf import hamiltonian_gpu as hg  # noqa: E402
-from abk.scf.density import calc_rho_from_atomic  # noqa: E402
-from abk.scf.input import BOHR_PER_ANGSTROM  # noqa: E402
-from abk.scf.kb import calc_kb_operator  # noqa: E402
-from abk.scf.kpoints import enumerate_kpoints  # noqa: E402
-from abk.scf.planewave import (  # noqa: E402
+from adm.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import hamiltonian_gpu as hg  # noqa: E402
+from adm.scf.density import calc_rho_from_atomic  # noqa: E402
+from adm.scf.input import BOHR_PER_ANGSTROM  # noqa: E402
+from adm.scf.kb import calc_kb_operator  # noqa: E402
+from adm.scf.kpoints import enumerate_kpoints  # noqa: E402
+from adm.scf.planewave import (  # noqa: E402
     enumerate_planewaves,
     enumerate_planewaves_at_k,
     fft_g_to_grid,
     fft_grid_to_g,
 )
-from abk.scf.potential import (  # noqa: E402
+from adm.scf.potential import (  # noqa: E402
     calc_exc_vxc_lda_pz,
     calc_structure_factor,
     calc_vhartree,
     calc_vloc,
 )
-from abk.scf.run_scf import _calc_hamiltonian, _calc_potential_matrix  # noqa: E402
+from adm.scf.run_scf import _calc_hamiltonian, _calc_potential_matrix  # noqa: E402
 
 cupy = pytest.importorskip("cupy")
 
-from abk.scf import planewave_gpu as pwg  # noqa: E402
+from adm.scf import planewave_gpu as pwg  # noqa: E402
 
 pytestmark = pytest.mark.skipif(
     not pwg.gpu_available(), reason="cupy 设备/cuFFT 不可用（无 GPU、驱动或版本不匹配）"
