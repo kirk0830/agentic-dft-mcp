@@ -142,6 +142,23 @@ class Session:
         """
         self._impl.clean()
 
+    def close(self) -> None:
+        """结束本 session 并交还全部系统资源（幂等；**不是** SCF 步骤，是收尾路径的入口）。
+
+        与 :meth:`clean` 的区别在**范围**：``clean`` 只清计算上下文（mpi 轨的 server 子进程与
+        连接仍活着，故可再次 ``setup()`` 重开）；``close`` 连会话载体一起收：
+
+        - threads / gpu：委托 ``clean()``（释放驻留缓冲与 FFT plan；本对象仍可 ``setup()`` 重开）；
+        - mpi：``clean()`` 之外还关 transport 并停 server 子进程、回收其临时目录 ⇒ 之后本对象
+          不可再用（进程退出前或释放集群名额时的最后一步）。
+
+        单位/物理量：无（生命周期操作，不产生数值）。幂等：重复调用不报错。
+        """
+        if self.backend == "mpi":
+            self._impl.close()
+            return
+        self._impl.clean()
+
     def allocate_eigensolve(self, nband: int, expansion_factor: int) -> None:
         """分配 eigensolve 组（**纯内存，无数值**）：逐 k 的波函数/本征值驻留缓冲。
 
@@ -416,6 +433,36 @@ class Session:
     def closed(self) -> bool:
         """``clean()`` 后为 True（驻留资源已释放；除 ``setup()`` 外入口均 ``RuntimeError``）。"""
         return self._impl.closed
+
+    @property
+    def n_ranks(self) -> int:
+        """并行 rank 数（无量纲计数）：mpi 轨 = server 子进程的 ``mpirun -n P``；其余轨恒 1。
+
+        threads 轨的并行维度是 ``n_threads``（进程内 FFTW/OpenBLAS 线程），gpu 轨是单设备，
+        两者都不是 rank 并行，故为 1。用途：判断 ``nplane_local`` / ``ng_local_density`` 是
+        **全局等价量**（mpi 轨按 ADR-0041 D7 给串行等价量）还是本进程真值。
+        """
+        if self.backend == "mpi":
+            return int(self._impl.n_ranks)
+        return 1
+
+    @property
+    def residency_bytes(self) -> int:
+        """驻留缓冲字节账（单位 **byte**；内存/显存预算诊断，**不是**物理量、不做单位换算）。
+
+        口径按 backend（账在 Python 侧算，零 C++ 改动）：
+
+        - threads：registry 驱动逐已就绪组的已暴露场累加 ``nbytes``（含逐 k / 逐物种槽；视图零
+          拷贝故测量近乎免费）；
+        - gpu：device 侧既有真值（``GpuSession.residency_bytes``）；
+        - mpi：registry 形状规则估算（layout 尺寸场精确；逐物种 ragged 径向表尺寸只在 server
+          侧，本层**不**为了诊断发起数据平面传输 ⇒ 该口径是下界）。
+
+        ``clean()`` 之后为 0。非物理量：不要拿它参与能量/力的任何换算。
+        """
+        from abk.mcp._data import resident_bytes  # 惰性：abk.mcp 反向依赖 abk.session
+
+        return resident_bytes(self)
 
     @property
     def ngrid_x(self) -> int:

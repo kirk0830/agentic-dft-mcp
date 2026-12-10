@@ -10,8 +10,11 @@
 ``threads`` = 零拷贝驻留 numpy 视图；``mpi`` = FETCH_FIELD 归并**快照**（每次调用新取）；``gpu`` =
 ``cupy.asnumpy`` **副本** + ``_refresh`` 就地刷新（复现 threads 的别名可见性）。
 
-原语分三层（F-ORCH：agent 逐轮亲自编排，无一键 monolith）：
+原语分层（F-ORCH：agent 逐轮亲自编排，无一键 monolith）：
 
+- **备料**（``read_upf`` / ``make_mp_kmesh`` / ``generate_gbas_k`` / ``estimate_nbands`` /
+  ``calc_vnn``，``_prep.py``）：setup **之前**的一次性纯数据准备（不持 session 句柄，回纯值 +
+  简表 metadata；ADR-0042 D1/D2）；
 - **分配**（``session.setup`` / ``allocate_*``，纯内存，无数值）；
 - **热点核**（``eigensolve`` / ``hpsi`` / ``rayleigh_ritz`` / ``rho_from_wfc`` / ``potential_grid`` /
   ``grid_to_g`` / ``g_to_grid`` / ``forces``，C++ 或 cupy 实现）；
@@ -24,6 +27,13 @@
 
 from ._facade import Session
 from ._layout import density_g_rows, density_rows, gather_rows, scatter_rows, wave_rows
+from ._prep import (
+    calc_vnn,
+    estimate_nbands,
+    generate_gbas_k,
+    make_mp_kmesh,
+    read_upf,
+)
 from ._reduce import (
     accumulate_rho,
     calc_drho,
@@ -53,16 +63,21 @@ __all__ = [
     "calc_energy",
     "calc_occupation",
     "calc_vh_vloc_vxc",
+    "calc_vnn",
     "check_rho_e_conv",
     "density_g_rows",
     "density_rows",
+    "estimate_nbands",
     "fill_forces_staging",
     "gather_rows",
+    "generate_gbas_k",
     "init_gplusk_ekin_kb",
     "init_kbproj_vloc_core_tables",
     "init_rho_from_atomic",
     "init_wfc",
+    "make_mp_kmesh",
     "mix_rho",
+    "read_upf",
     "reference_scf",
     "scatter_rows",
     "set_positions_charges",

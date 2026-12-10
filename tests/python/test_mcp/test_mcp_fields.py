@@ -1,0 +1,181 @@
+"""权威 field registry 的完整性与**三轨一致性**（16c-1 卡验收标准 1 的 field 部分）。
+
+对照基准有三处，都是既有的权威：
+
+- ``abk.session._gpu.fields.FIELDS``（27 项：GPU 轨的 prepare 组映射）；
+- ``abk.session._mpi.fields.FIELDS``（26 项：GPU 少 ``potential_g``）；
+- ``abk.session.Session`` 的公开面（26 项读访问器 + 19 个 ``push_*`` 写入口）。
+
+registry 是**新增的单一权威**，故这些对照是"新表不得与既有表漂移"的机械门。
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from abk.mcp import (
+    AFFORDANCES,
+    FIELDS,
+    GROUPS,
+    Sizing,
+    element_count,
+    exposed_fields,
+    internal_names,
+    reachable,
+    spec_of_field,
+)
+from abk.mcp._fields import (
+    KPOINT,
+    NONE,
+    SPACE_RECIPROCAL,
+    SPACE_REAL,
+    SPACE_TABLE,
+    SPECIES,
+    describe_shape,
+)
+from abk.session import Session
+from abk.session._gpu import fields as gpu_fields
+from abk.session._gpu.fields import FIELDS as GPU_FIELDS
+
+#: mpi 传输表的索引槽 token（``k`` 是 wire 口径）→ registry 的语义 token。
+_MPI_INDEX = {"none": NONE, "k": KPOINT, "species": SPECIES}
+
+#: 一项两套尺寸的估算上下文（纯数据，不依赖任何 session）。
+_SIZING = Sizing(npt=8, nband=3, kb_rank=4, natom=2, nspecies=1, ng_w=(5,))
+
+
+def _mpi_fields() -> dict[str, object]:
+    """mpi 轨的传输表：``abk.session._mpi`` 包会拉 ``abk.rpc`` → msgpack codec，故惰性 import；
+    无 msgpack 的 env（如 abk-gpu）里这三条对齐用例 skip，而不是整个模块收集失败。"""
+    pytest.importorskip("msgpack")
+    from abk.session._mpi.fields import FIELDS as mpi_fields  # noqa: PLC0415 - 见 docstring
+
+    return mpi_fields
+
+
+def test_registry_registers_27_fields() -> None:
+    """27 项 = 26 项三轨公共 + gpu-only ``potential_g``（``hpsi_rotated`` 是内部槽之一）。"""
+    assert len(FIELDS) == 27
+
+
+def test_authoritative_names_equal_gpu_transport_table() -> None:
+    """gpu 传输表与新权威表**同名集**（多一项少一项都是漂移）。"""
+    assert set(FIELDS) == set(GPU_FIELDS)
+
+
+def test_mpi_transport_table_is_registry_minus_gpu_only_field() -> None:
+    """mpi 传输表 = 权威表去掉 gpu-only 的 ``potential_g``。"""
+    assert set(_mpi_fields()) == set(FIELDS) - {"potential_g"}
+
+
+def test_dtypes_match_both_transport_tables() -> None:
+    """同一场在三处的 dtype 逐项相同（dtype 是 metadata 的格式要素来源，绝不可分歧）。"""
+    mpi_fields = _mpi_fields()
+    for name, spec in FIELDS.items():
+        assert np.dtype(spec.dtype) == np.dtype(GPU_FIELDS[name].dtype), name
+        if name in mpi_fields:
+            assert np.dtype(spec.dtype) == np.dtype(mpi_fields[name].dtype), name
+
+
+def test_index_kinds_match_both_transport_tables() -> None:
+    """索引槽语义（无索引/逐 k/逐物种）三处一致——不一致会让 kappa/ik 传错槽。"""
+    mpi_fields = _mpi_fields()
+    for name, spec in FIELDS.items():
+        assert spec.index == GPU_FIELDS[name].kind, name
+        if name in mpi_fields:
+            assert spec.index == _MPI_INDEX[mpi_fields[name].index_kind], name
+
+
+def test_groups_match_gpu_prepare_groups() -> None:
+    """allocate 组归属与 GPU 轨的 prepare 组逐项相同（就绪位/生命周期靠它对齐）。"""
+    for name, spec in FIELDS.items():
+        assert spec.group == GPU_FIELDS[name].group, name
+        assert spec.group in GROUPS
+
+
+def test_potential_g_is_gpu_only_with_hint() -> None:
+    """已知不一致处置之一：``potential_g`` 登记为 gpu-only，且带替代字段提示。"""
+    spec = spec_of_field("potential_g")
+    assert spec.backends == frozenset({"gpu"})
+    assert not spec.internal
+    assert "potential_grid_field" in spec.hint
+    assert not reachable(spec, "threads") and not reachable(spec, "mpi")
+
+
+def test_hpsi_rotated_is_internal_only() -> None:
+    """已知不一致处置之二：``hpsi_rotated`` 有驻留场无公开访问器 ⇒ internal-only。"""
+    assert internal_names() == ("hpsi_rotated",)
+    assert spec_of_field("hpsi_rotated").internal is True
+    assert not hasattr(Session, "hpsi_rotated")
+
+
+def test_all_other_fields_reachable_on_three_tracks() -> None:
+    """除 ``potential_g`` 外全部三轨可达（三轨同形面的 registry 侧声明）。"""
+    narrow = {name for name, spec in FIELDS.items() if spec.backends != frozenset(
+        {"threads", "mpi", "gpu"}
+    )}
+    assert narrow == {"potential_g"}
+
+
+def test_exposed_fields_have_facade_readers_except_potential_g() -> None:
+    """可暴露场都有 facade 读访问器；唯一例外是 gpu-only 的 ``potential_g``（无公开访问器）。
+
+    这条例外是"已知不一致"的诚实记录：``potential_g`` 在三轨都只是内部槽，故数据平面对它也
+    报 ``no_reader``（见 ``test_mcp_data.test_read_field_reports_missing_reader``）。
+    """
+    missing = {spec.name for spec in exposed_fields() if not hasattr(Session, spec.name)}
+    assert missing == {"potential_g"}
+
+
+def test_pushable_matches_facade_write_points() -> None:
+    """``pushable`` 标记与 facade 上真实存在的 ``push_*`` 写入口**逐项相等**（19 个）。"""
+    declared = {spec.name for spec in FIELDS.values() if spec.pushable}
+    with_writer = {name for name in FIELDS if hasattr(Session, "push_" + name)}
+    assert declared == with_writer
+    assert len(declared) == 19
+
+
+def test_field_affordance_actions_have_rationale() -> None:
+    """场登记行只写 action 名；每个 action 在唯一理由表里都必须有条目（否则 metadata 缺理由）。"""
+    unknown = sorted({action for spec in FIELDS.values() for action in spec.affordances} - set(AFFORDANCES))
+    assert unknown == []
+
+
+def test_every_field_declares_physical_and_format_contract() -> None:
+    """五要素的静态部分（符号/描述/单位/空间/索引/形状规则）没有空洞。"""
+    for spec in FIELDS.values():
+        assert spec.symbol and spec.description and spec.units, spec.name
+        assert spec.space in (SPACE_REAL, SPACE_RECIPROCAL, SPACE_TABLE), spec.name
+        assert spec.index in (NONE, KPOINT, SPECIES), spec.name
+        assert describe_shape(spec), spec.name
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("rho_grid", 8),
+        ("evals", 3),
+        ("positions", 6),
+        ("charges", 2),
+        ("kb_c", 16),
+        ("wfc", 15),
+        ("g_shifted", 15),
+        ("kb_p", 20),
+        ("beta_radial", 0),
+        ("core_form_factor", 8),
+    ],
+)
+def test_element_count_follows_shape_rule(name: str, expected: int) -> None:
+    """shape 规则 → 元素数（逐物种 ragged 表本地不可知 ⇒ 0，调用方须文档化下界）。"""
+    assert element_count(spec_of_field(name), _SIZING, 0) == expected
+
+
+def test_unknown_field_name_raises_lookup_error() -> None:
+    with pytest.raises(LookupError, match="未登记的驻留场"):
+        spec_of_field("not_a_field")
+
+
+def test_gpu_index_tokens_are_the_same_words() -> None:
+    """gpu 传输表的 kind token 与 registry 语义 token 逐字相同（无需映射表，少一层漂移面）。"""
+    assert (gpu_fields.NONE, gpu_fields.KPOINT, gpu_fields.SPECIES) == (NONE, KPOINT, SPECIES)

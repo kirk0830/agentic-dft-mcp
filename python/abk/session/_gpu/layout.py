@@ -3,8 +3,9 @@
 与 MPI 轨（``_mpi/layout.py`` 要建跨 rank 置换表）不同，GPU 轨没有划分：整张 FFT 网格与整个球都
 在设备上，故「驻留行序 == 串行口径行序」逐位成立（ADR-0035 行主序双布局）。本模块因此只做两件事：
 
-1. **枚举**——直接复用 numpy 参考实现的球/网格枚举（``enumerate_planewaves`` /
-   ``enumerate_planewaves_at_k``，ADR-0019 不复制公式）。故 GPU 轨的球与 ``run_scf`` oracle
+1. **枚举**——直接复用备料原语 :func:`abk.session._prep.generate_gbas_k`（它薄包装 numpy 参考
+   实现的球/网格枚举 ``enumerate_planewaves`` / ``enumerate_planewaves_at_k``，ADR-0019 不复制
+   公式；ADR-0042 D2：setup 内部流程改调备料原语）。故 GPU 轨的球与 ``run_scf`` oracle
    的球**逐位同一组**（同一份 ``integer_triples`` / ``sphere_index``），这就是数值门的布局前提。
 2. **映射对象**——交出与 threads/MPI 轨同形的 ``PlanewaveMap`` 等价物（``ngmax`` /
    ``g_index_glb`` / ``g_miller_index`` / ``g_index_fft`` / ``g_index_grid``），使
@@ -26,7 +27,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from abk.scf.planewave import enumerate_planewaves, enumerate_planewaves_at_k
+from .._prep import generate_gbas_k
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -68,8 +69,10 @@ class GpuLayout:
         self.lattice = cell
         self.cutoff = float(cutoff)
         self.k_cart = points
-        # 网格/球枚举的唯一实现在 numpy 参考实现里（ADR-0019：不复制公式，只消费）。
-        self.basis = enumerate_planewaves(cell, self.cutoff)
+        # 网格/球枚举的唯一实现在 numpy 参考实现里（ADR-0019：不复制公式，只消费）；
+        # 备料原语 generate_gbas_k 是它的 session 级薄包装（ADR-0042 D2）。
+        gbas = generate_gbas_k(cell, self.cutoff, points)[0]
+        self.basis = gbas["pws"]
         self.grid_shape = tuple(int(axis) for axis in self.basis["grid_shape"])
         self.npt = int(self.basis["npt"])
         self.volume = float(self.basis["volume"])
@@ -78,12 +81,7 @@ class GpuLayout:
             -1, 3
         )
         self.g_cart = np.asarray(self.basis["g_cart"], dtype=np.float64).reshape(-1, 3)
-        self._bases = [
-            enumerate_planewaves_at_k(
-                self.basis["integer_triples"], self.basis["g_cart"], self.cutoff, point
-            )
-            for point in points
-        ]
+        self._bases = gbas["k_bases"]
         self._sphere = [
             np.asarray(item["sphere_index"], dtype=np.int32).reshape(-1) for item in self._bases
         ]

@@ -1,0 +1,275 @@
+"""五要素 metadata builder + status 枚举映射 + affordances 静态表（schema §2/§5 的实现）。
+
+产出的是**自描述 JSON 字典**（``json.dumps`` 直接可用）：物理语义（quantity/symbol/
+physical_description）、格式（dtype/shape/layout/space/单位/归一化）、上下文与溯源
+（session/backend/scf_step/kpoint/spin + 产出 tool 与输入句柄）、可供性（affordances）、
+句柄（``buf://``）。数据平面本体不在这里（见 :mod:`abk.mcp._data`）。
+
+三条硬口径：
+
+1. **小数组内联阈值 = :data:`INLINE_ELEMENT_LIMIT`（4096 元素）**。≤ 阈值内联进 ``data``，
+   超阈值 ``data=None`` 只回句柄 + shape/dtype——阈值是**传输预算护栏**，不是物理约定
+   （schema §1）。复数数组内联为 ``{"real": …, "imag": …}``（JSON 无复数类型）。
+2. **status 枚举 → 字符串**：pybind11 枚举不可 JSON 化，本模块给出三张映射表（含「非 OK 时
+   占位返回值」口径的说明），供 agent 判定"是算错还是没算"。
+3. **affordances 只从物理数据流推导**（ADR-0013：密度→势→对角化→占据→混合→收敛；
+   力/应力→AIMD/结构优化）。每项 ``action``（tool 名）+ ``rationale``（物理理由），
+   范式样板是 ``abk.validation._result``（全仓首个 §2b 实例化）。
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from ._fields import FieldSpec, describe_shape
+from ._registry import make_handle
+
+#: schema 版本（ADR-0042 D9；结构变更时递增并在此注记迁移口径）。
+SCHEMA_VERSION = "1"
+
+#: 小数组内联阈值（**元素数**，schema §1 的传输预算护栏）。
+INLINE_ELEMENT_LIMIT = 4096
+
+#: 三轨视图语义差异（schema §3 要求**文档化进 metadata**：agent 据此决定何时重取视图）。
+VIEW_SEMANTICS: dict[str, str] = {
+    "threads": (
+        "零拷贝驻留视图：写入即被核看见；setup/allocate_*/clean/accept_wfc 后缓冲重建或换指针，"
+        "旧视图须重取"
+    ),
+    "mpi": (
+        "数据平面归并快照：每次取数是新快照（server 驻留段按规范全序归并），"
+        "存活的旧快照在核写入后就地刷新"
+    ),
+    "gpu": (
+        "device 副本：取数即 cupy.asnumpy 拷回主机（与驻留缓冲脱钩）；存活快照靠 _refresh "
+        "就地刷新以复现 threads 的别名可见性"
+    ),
+}
+
+#: status 枚举 → JSON 字符串（table-driven：C++ 侧新增状态而本表未登记即报错，不静默透传）。
+STATUS_STRINGS: dict[str, dict[str, str]] = {
+    "DavidsonStatus": {
+        "OK": "ok",
+        "BAD_SHAPE": "bad_shape",
+        "BAD_PARAM": "bad_param",
+        "RANK_DEFICIENT": "rank_deficient",
+        "NOT_IMPLEMENTED": "not_implemented",
+        "NOT_POSITIVE_DEFINITE": "not_positive_definite",
+        "SOLVER_FAILED": "solver_failed",
+    },
+    "RayleighRitzStatus": {
+        "OK": "ok",
+        "BAD_SHAPE": "bad_shape",
+        "NOT_IMPLEMENTED": "not_implemented",
+        "NOT_POSITIVE_DEFINITE": "not_positive_definite",
+        "SOLVER_FAILED": "solver_failed",
+    },
+    "ForcesStatus": {
+        "OK": "ok",
+        "BAD_SHAPE": "bad_shape",
+        "BAD_VALUE": "bad_value",
+        "MISSING_SPECIES_INDEX": "missing_species_index",
+        "MISSING_VXC": "missing_vxc",
+        "KERNEL_FAILED": "kernel_failed",
+    },
+}
+
+#: 非 OK 时的**占位返回值**口径（三轨不同，见 ``Session`` 类 docstring）：先判 status 再看数据。
+STATUS_PLACEHOLDERS: dict[str, str] = {
+    "DavidsonStatus": (
+        "非 OK 时的返回不可信：threads/gpu 是内核写下的残留值（gpu 的秩亏护栏映射 "
+        "RANK_DEFICIENT + converged 全 False）；mpi 是形状正确的占位值（converged 全 False、niter=0）"
+    ),
+    "RayleighRitzStatus": (
+        "非 OK 时 evals/evecs_all 不可信：mpi 给占位（evals 全 0、evecs_all 单位阵）；"
+        "threads/gpu 是残留值。且 RR 结果落在 wfc_back，须显式 accept_wfc 才成为 front"
+    ),
+    "ForcesStatus": (
+        "非 OK 时不返回可信力：mpi 给全 0 占位；threads/gpu 是残留值。"
+        "常见成因见状态名（BAD_VALUE 数值入参非法 / MISSING_VXC 缺 v_xc / KERNEL_FAILED 子核失败）"
+    ),
+}
+
+#: 可供性理由表：action（= tool 名）→ rationale（物理理由）。**唯一权威**；
+#: 场登记行只写 action 名（:data:`abk.mcp._fields.FIELDS`），两边由测试机械对照。
+AFFORDANCES: dict[str, str] = {
+    # ---- session 生命周期 ----
+    "open_session": "开一个计算轨会话（threads 进程内 / mpi 计算服务器 / gpu 设备驻留）",
+    "list_sessions": "看当前存活的会话（句柄里的 session id 是否还有效）",
+    "session_status": "取 21 标量 + 就绪位 + 内存/并行诊断，判断下一步原语是否合法",
+    "setup": "备料几何（晶格/截断/k 点）：划分、映射、FFT 计划、场存储；重 setup 会让全部视图失效",
+    "allocate_eigensolve": "按带数与子空间倍数分配波函数/本征值驻留缓冲（纯内存，无数值）",
+    "allocate_kb": "分配动能/G+k/KB 投影子与耦合矩阵驻留缓冲（纯内存，无数值）",
+    "allocate_rho": "分配 ρ(r) 的复数加宽 FFT 缓冲（grid_to_g 的实空间操作数）",
+    "allocate_potential": "分配三势分量驻留槽（vh_g / vloc_g / vxc_grid + scratch）",
+    "allocate_forces": "分配力所需的逐物种 ragged 表与位置/电荷槽",
+    "clean": "释放驻留缓冲与 FFT 计划（mpi 轨 server 仍活着，可重 setup）",
+    # ---- 数据平面 ----
+    "inspect_field": "取本场数据快照 + 元信息（大数组只回句柄，不复制；超过内联阈值时 data 为 null）",
+    "push_field": "把 caller-owned 数值写回驻留槽（混合推进/暖启动/坐标与表格更新）",
+    # ---- staging / 内容初始化 ----
+    "init_gplusk_ekin_kb": "按该 k 球行序填 G+k、动能 |G+k|²/2、KB 投影子 P 与耦合矩阵 D_ij",
+    "init_kbproj_vloc_core_tables": "填逐物种 r·β / D_ij / 径向网格与权重 / vloc 与 NLCC 芯形状因子",
+    "init_rho_from_atomic": "把原子赝密度叠加成初始 ρ(r)（G 空间求和后 iFFT 写实空间）",
+    "init_wfc": "写最低动能平面波初猜进 wfc（首代起点；之后用上一代 front）",
+    "set_positions_charges": "纯赋值离子位置/价电荷（每离子步可重调；换几何后须重填几何相关表）",
+    # ---- 每代原语 ----
+    "calc_vh_vloc_vxc": "由 ρ_val(G) 重算三势分量（每迭代一次；**不**合并成总势）",
+    "potential_grid": "把三势 assemble 成总势 V(r)/V(G)（hpsi 的操作数；与上一项不可合并）",
+    "hpsi": "矩阵自由 H·ψ 作用（不物化 ng×ng；Davidson/RR 的外层步）",
+    "rayleigh_ritz": "子空间 Rayleigh-Ritz 对角化（读 hpsi_apply，Ritz 矢量写 wfc_back）",
+    "eigensolve": "一次 block Davidson 本征求解（自洽内层最贵的一步；OK 时内部 accept）",
+    "accept_wfc": "把 wfc_back 提升为 front（奇偶换指针，无数值运算）",
+    "solve_warm": "暖启动：RR 旁路（残差足够小）否则回退 Davidson；返回 evals 副本",
+    "rho_from_wfc": "单 k 由占据加权波函数算 ρ(r)（**覆盖写** rho_grid，故不能当累加器）",
+    "accumulate_rho": "跨 k 按 k 权加权益密度（覆盖写驻留 rho_grid，返回 caller-owned 数组）",
+    "calc_occupation": "由 ε_nk 与 k 权算占据（Fermi-Dirac/展宽；决定电荷是否守恒）",
+    "calc_energy": "装配总能/自由能分量表（收敛判据与报告都消费它）",
+    "calc_drho": "本次与上次密度的差范数（收敛判据之一）",
+    "check_rho_e_conv": "双判据收敛（drho < tol_drho 且 |ΔF| < tol_energy）",
+    "mix_rho": "Pulay/线性混合出下一代密度（历史元素是引用，每代须用新数组）",
+    # ---- 收敛后 ----
+    "forces": "解析 Hellmann-Feynman 力（AIMD/结构优化的驱动量；status 非 OK 不可信）",
+    "calc_stress": "解析应力七分项（变胞优化/AIMD 的驱动量；与力共享驻留中间量）",
+    "validate_forces_fd": "力 vs 全 SCF 能量导数中心差分比对（验证实现而非用于动力学）",
+    "grid_to_g": "实空间 → 倒空间正 FFT（1/npt 归一；密度进 Hartree 前的必经一步）",
+    "g_to_grid": "倒空间 → 实空间逆 FFT（×npt；建势/取密度网格值）",
+}
+
+#: 数据平面通用可供性（每条 metadata 都附，agent 无需记工具名即可继续探索）。
+_GENERIC_ACTIONS = ("inspect_field", "session_status")
+
+
+def status_string(status: object) -> str:
+    """pybind11 status 枚举 → JSON 字符串（未登记的枚举/成员即 ``LookupError``）。"""
+    enum_name = type(status).__name__
+    table = STATUS_STRINGS.get(enum_name)
+    member = str(getattr(status, "name", ""))
+    if table is None or member not in table:
+        raise LookupError(
+            f"未登记的 status 枚举 {enum_name}.{member}：先加到 abk.mcp._metadata.STATUS_STRINGS"
+        )
+    return table[member]
+
+
+def status_diagnostics(status: object) -> dict:
+    """status → 可直接进 metadata ``diagnostics`` 的字典（含非 OK 占位值口径）。"""
+    enum_name = type(status).__name__
+    text = status_string(status)
+    return {
+        "status": text,
+        "status_enum": f"{enum_name}.{getattr(status, 'name', '')}",
+        "status_ok": text == "ok",
+        "status_placeholder_note": STATUS_PLACEHOLDERS.get(enum_name, ""),
+    }
+
+
+def inline_payload(values: object) -> object:
+    """小数组内联（≤ :data:`INLINE_ELEMENT_LIMIT` 元素）→ JSON 可序列化载荷；超阈值 → ``None``。"""
+    array = np.asarray(values)
+    if int(array.size) > INLINE_ELEMENT_LIMIT:
+        return None
+    if np.iscomplexobj(array):
+        return {"real": array.real.tolist(), "imag": array.imag.tolist()}
+    return array.tolist()
+
+
+def affordance_entries(spec: FieldSpec) -> list[dict]:
+    """该场的可供性列表（字段专属 + 通用数据平面 + 可写时才有的 ``push_field``）。"""
+    actions = list(spec.affordances) + list(_GENERIC_ACTIONS)
+    if spec.pushable:
+        actions.append("push_field")
+    seen: list[str] = []
+    for action in actions:
+        if action not in seen:
+            seen.append(action)
+    return [{"action": action, "rationale": AFFORDANCES[action]} for action in seen]
+
+
+def hint_entries(actions: tuple[str, ...]) -> list[dict]:
+    """错误 metadata / 诊断用的提示条目（action 取 :data:`AFFORDANCES` 的理由）。"""
+    return [{"action": action, "rationale": AFFORDANCES[action]} for action in actions]
+
+
+def build_metadata(
+    spec: FieldSpec,
+    values: object,
+    *,
+    session_id: str,
+    backend: str,
+    tool: str,
+    inputs: tuple[str, ...] = (),
+    scf_step: int | None = None,
+    kpoint: int | None = None,
+    kappa: int | None = None,
+    spin: int = 0,
+    diagnostics: dict | None = None,
+) -> dict:
+    """五要素自描述 metadata（``values`` 是该场当前值，只用于 shape/dtype 与内联判断）。"""
+    array = np.asarray(values)
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "quantity": spec.name,
+        "symbol": spec.symbol,
+        "physical_description": spec.description,
+        "units": spec.units,
+        "format": {
+            "dtype": np.dtype(spec.dtype).name,
+            "shape": list(array.shape),
+            "layout": spec.layout,
+            "space": spec.space,
+            "shape_rule": describe_shape(spec),
+            "normalization": spec.normalization,
+        },
+        "context": {
+            "session_id": session_id,
+            "backend": backend,
+            "scf_step": scf_step,
+            "kpoint": kpoint,
+            "kappa": kappa,
+            "spin": spin,
+            "view_semantics": VIEW_SEMANTICS.get(backend, ""),
+        },
+        "provenance": {"tool": tool, "inputs": list(inputs)},
+        "diagnostics": dict(diagnostics or {}),
+        "affordances": affordance_entries(spec),
+        "handles": {spec.name: make_handle(session_id, spec.name)},
+        "data": inline_payload(array),
+    }
+
+
+def error_metadata(
+    *,
+    quantity: str,
+    code: str,
+    message: str,
+    tool: str,
+    session_id: str | None = None,
+    backend: str = "",
+    spec: FieldSpec | None = None,
+    affordances: tuple[str, ...] = ("list_sessions", "inspect_field"),
+) -> dict:
+    """解析失败的 metadata（形状与成功路径同构，agent 不必分支解析；错误在 ``error`` 段）。"""
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "quantity": quantity,
+        "symbol": spec.symbol if spec is not None else "",
+        "physical_description": spec.description if spec is not None else "",
+        "units": spec.units if spec is not None else "",
+        "format": {},
+        "context": {
+            "session_id": session_id,
+            "backend": backend,
+            "scf_step": None,
+            "kpoint": None,
+            "kappa": None,
+            "spin": 0,
+            "view_semantics": VIEW_SEMANTICS.get(backend, ""),
+        },
+        "provenance": {"tool": tool, "inputs": []},
+        "diagnostics": {},
+        "error": {"code": code, "message": message},
+        "affordances": hint_entries(affordances),
+        "handles": {},
+        "data": None,
+    }

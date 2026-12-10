@@ -1,7 +1,8 @@
 """力 FD 验证 harness 自测（任务卡 backlog/BL-fd-validation-harness）。
 
-被测：``abk.validation.validate_forces_fd`` / ``ForceFiniteDifferenceResult.to_metadata`` /
-``validate_stress_fd``（Phase 2 预留占位）。
+被测：``abk.validation.validate_forces_fd`` / ``ForceFiniteDifferenceResult.to_metadata``。
+应力侧 ``validate_stress_fd`` 的冒烟 / metadata 覆盖在 ``tests/python/test_stress_analytic.py``
+（16c-4a 解锁），本文件不再持有"Phase 2 占位"范围门。
 
 期望值来源：全 SCF 总能中心差分是独立于解析推导的数值锚点（物理同 ``tests/python/test_forces.py``；
 本文件**不动**该文件的 26 个既有测试）。本文件测的是"harness 是否正确地把这一对照包装成
@@ -34,9 +35,9 @@ sys.path.insert(0, str(REPO_ROOT / "python"))
 from abk.scf import BOHR_PER_ANGSTROM, calc_force_ewald, calc_forces  # noqa: E402
 from abk.validation import (  # noqa: E402
     EV_PER_HARTREE_BOHR,
+    EV_PER_HARTREE_PER_BOHR3,
     ForceFiniteDifferenceResult,
     validate_forces_fd,
-    validate_stress_fd,
 )
 
 PP_PATH = REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"
@@ -424,7 +425,13 @@ def test_invalid_arguments_are_rejected():
         validate_forces_fd(config, components=[(7, 0)])
 
 
-def test_stress_validation_is_reserved_not_implemented():
-    """范围门：stress 验证是 Phase 2 预留，显式 NotImplementedError（非零值假实现）。"""
-    with pytest.raises(NotImplementedError):
-        validate_stress_fd(diamond_config((1, 1, 1)))
+def test_stress_unit_conversion_matches_ase():
+    """单位换算钉死：1 Hartree/Bohr³ ≈ 183.6 eV/Å³（乘 ``BOHR_PER_ANGSTROM³``，非除）。
+
+    ``BOHR_PER_ANGSTROM`` 是"每 Å 的 Bohr 数"，故 Bohr³ = Å³ / ``BOHR_PER_ANGSTROM³``；
+    除以它会把因子反成 4.03（≈1/45），metadata 里的 eV/Å³ 次要单位随之错 45 倍。
+    """
+    from abk.ase import STRESS_TO_EV_PER_ANGSTROM3
+
+    assert EV_PER_HARTREE_PER_BOHR3 == pytest.approx(183.63, rel=1e-3)
+    assert EV_PER_HARTREE_PER_BOHR3 == pytest.approx(STRESS_TO_EV_PER_ANGSTROM3, rel=1e-12)

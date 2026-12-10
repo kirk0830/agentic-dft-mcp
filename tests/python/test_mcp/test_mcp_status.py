@@ -1,0 +1,148 @@
+"""``session_status`` 诊断 + facade 三轨同形追加入口（16c-1 卡验收标准 1 的 status 部分）。
+
+facade 追加的三个成员（``residency_bytes`` / ``n_ranks`` / ``close``）在**本 env**只能验证
+threads 轨真值；gpu/mpi 分支的口径由各自 env 的套件覆盖（GPU 显存真值 / MPI server 停机）。
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from abk.mcp import SCALAR_NAMES, resident_bytes, session_status
+from abk.mcp._data import READY_BITS, measure_bytes
+from abk.mcp._fields import GROUPS
+from abk.session import Session
+
+#: 需要 k 索引的场（``residency_bytes`` 独立复算用；与 registry 的索引槽语义同源）。
+_PER_K = frozenset({"wfc", "wfc_back", "hpsi_apply", "evals", "kinetic", "g_shifted", "kb_p"})
+
+
+def _wire_ready_bits() -> dict[str, int]:
+    """wire 契约的 ready 位（``abk.rpc`` 包 ``__init__`` 拉 msgpack codec ⇒ 惰性 import，
+    使本模块在只装 numpy 的 env 里仍可收集；缺 msgpack 时这两个用例 skip 而非整模块报错）。"""
+    pytest.importorskip("msgpack")
+    from abk.rpc import ops  # noqa: PLC0415 - 见 docstring：延迟到用时才拉 codec
+
+    return {group: getattr(ops, f"READY_{group.upper()}") for group in GROUPS}
+
+
+def test_ready_bits_match_wire() -> None:
+    """本层的就绪位与 wire 契约逐位相同（两处定义由这条把守，防止位序漂移）。"""
+    assert READY_BITS == _wire_ready_bits()
+
+
+def test_status_reports_21_scalars(session_id: str, registry, thread_session) -> None:
+    """21 标量逐个等于 facade 属性（折叠入口不得自己发明口径）。"""
+    metadata = session_status(session_id, registry=registry)
+    scalars = metadata["scalars"]
+    assert len(SCALAR_NAMES) == 21
+    assert list(scalars) == list(SCALAR_NAMES)
+    for name in SCALAR_NAMES:
+        assert scalars[name] == getattr(thread_session, name), name
+
+
+def test_status_ready_mask_follows_allocate_groups(session_id: str, registry) -> None:
+    """就绪位掩码与 6 个就绪位一一对应（setup + 四组已分配；力组未分配）。"""
+    mask = session_status(session_id, registry=registry)["ready_mask"]
+    wire = _wire_ready_bits()
+    expected = wire["setup"] | wire["eigensolve"] | wire["kb"] | wire["rho"] | wire["potential"]
+    assert mask == expected
+    assert not mask & READY_BITS["forces"]
+
+
+def test_status_diagnostics_carry_budget_and_parallelism(session_id: str, registry) -> None:
+    """诊断三项：backend / residency_bytes（byte 账）/ n_ranks（threads 恒 1）。"""
+    metadata = session_status(session_id, registry=registry)
+    diagnostics = metadata["diagnostics"]
+    assert diagnostics["backend"] == "threads"
+    assert diagnostics["n_ranks"] == 1
+    assert diagnostics["residency_bytes"] > 0
+
+
+def test_status_handles_cover_ready_exposed_fields_only(session_id: str, registry) -> None:
+    """句柄表只列"本轨可达 + 已就绪 + 非内部"的场（agent 据此知道什么能立刻取）。"""
+    handles = session_status(session_id, registry=registry)["handles"]
+    assert "rho_g" in handles and "wfc" in handles and "vh_g" in handles
+    assert handles["rho_g"] == f"buf://session/{session_id}/rho_g"
+    assert "potential_g" not in handles
+    assert "hpsi_rotated" not in handles
+    assert "positions" not in handles
+    for field, handle in handles.items():
+        assert handle == f"buf://session/{session_id}/{field}"
+
+
+def test_status_unknown_session_is_error_metadata(registry) -> None:
+    metadata = session_status("s-nope", registry=registry)
+    assert metadata["error"]["code"] == "unknown_session"
+    assert metadata["handles"] == {}
+    assert "scalars" not in metadata
+
+
+def test_status_after_close_is_error_metadata(session_id: str, registry, thread_session) -> None:
+    """close 之后问状态：回 ``session_closed`` 错误 metadata（标量已不可读，不能崩）。"""
+    thread_session.close()
+    metadata = session_status(session_id, registry=registry)
+    assert metadata["error"]["code"] == "session_closed"
+    assert metadata["context"]["backend"] == "threads"
+    assert [entry["action"] for entry in metadata["affordances"]] == ["setup", "open_session"]
+    assert "scalars" not in metadata
+
+
+def test_resident_bytes_accounts_every_ready_exposed_field(registry, thread_session) -> None:
+    """threads 口径 = registry 驱动逐场 ``nbytes`` 之和（独立复算对照，不是自证）。"""
+    expected = 0
+    for name in ("rho_grid", "rho_g", "potential_grid_field", "wfc", "wfc_back", "hpsi_apply",
+                 "evals", "kinetic", "g_shifted", "kb_p", "kb_c", "rho_complex", "vh_g",
+                 "vloc_g", "vxc_grid", "vxc_complex", "vxc_g"):
+        if name in _PER_K:
+            expected += int(np.asarray(getattr(thread_session, name)(0)).nbytes)
+        else:
+            expected += int(np.asarray(getattr(thread_session, name)()).nbytes)
+    assert thread_session.residency_bytes == expected
+    assert measure_bytes(thread_session) == expected
+    assert resident_bytes(thread_session) == expected
+
+
+def test_residency_bytes_grows_with_allocation(registry) -> None:
+    """纯分配就涨字节（诊断要对"分配了没"敏感），clean 后归零。"""
+    session = Session()
+    session.setup((np.eye(3) * 10.0).ravel(), 5.0, np.zeros((1, 3)))
+    after_setup = session.residency_bytes
+    session.allocate_eigensolve(4, 2)
+    after_eigensolve = session.residency_bytes
+    assert 0 < after_setup < after_eigensolve
+    session.close()
+    assert session.residency_bytes == 0
+
+
+def test_n_ranks_is_one_for_non_mpi_tracks() -> None:
+    """threads/gpu 的并行维度不是 rank 并行（threads 用 ``n_threads``，gpu 是单设备）。"""
+    session = Session()
+    try:
+        assert session.backend == "threads"
+        assert session.n_ranks == 1
+    finally:
+        session.close()
+
+
+def test_close_frees_and_is_idempotent() -> None:
+    """``close`` 幂等；关闭后 ``closed`` 为真、字节账为 0（收尾路径不得抛错）。"""
+    session = Session()
+    session.close()
+    assert session.closed is True
+    session.close()
+    assert session.closed is True
+    assert session.residency_bytes == 0
+    with pytest.raises(RuntimeError):
+        session.rho_grid()
+
+
+def test_close_then_setup_reopens_on_non_mpi_track() -> None:
+    """threads 轨 ``close`` 只清计算上下文 ⇒ 可重 setup 重开（与 mpi 停机语义不同）。"""
+    session = Session()
+    session.setup((np.eye(3) * 10.0).ravel(), 5.0, np.zeros((1, 3)))
+    session.close()
+    session.setup((np.eye(3) * 10.0).ravel(), 5.0, np.zeros((1, 3)))
+    assert session.closed is False and session.setup_done is True
+    session.close()

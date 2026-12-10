@@ -24,25 +24,24 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from abk import _core
-from abk.io import read_upf
 from abk.scf.davidson import (
     DEFAULT_ENERGY_TOLERANCE,
     DEFAULT_EXPANSION_FACTOR,
     DEFAULT_MAX_ITERATIONS,
 )
-from abk.scf.ewald import _select_alpha, calc_ewald_energy
-from abk.scf.kpoints import enumerate_kpoints
-from abk.scf.planewave import enumerate_planewaves
+from abk.scf.ewald import _select_alpha
 from abk.scf.run_scf._result import _assemble_result
-from abk.scf.run_scf._setup import (
-    DEFAULT_NBAND_SMEARING_FACTOR,
-    _calc_number_of_bands,
-    _check_number_of_bands,
-    _check_occupied_bands,
-    _setup_ewald,
-)
+from abk.scf.run_scf._setup import DEFAULT_NBAND_SMEARING_FACTOR
 
 from ._layout import density_rows, gather_rows, mesh_point_count
+from ._prep import (
+    _species_atom_charges,
+    calc_vnn,
+    estimate_nbands,
+    generate_gbas_k,
+    make_mp_kmesh,
+    read_upf,
+)
 from ._reduce import (
     accumulate_rho,
     calc_energy,
@@ -110,12 +109,13 @@ def _stage(
 ) -> dict:
     """备料一次：setup + 四组 prepare + 静态填表 + 初始 ρ，返回逐代不变的部分。
 
-    与 ``run_scf`` 的 setup 段同源：k 点/Ewald/带数策略复用其纯函数，几何与赝势事实只读
-    ``read_upf``/``enumerate_planewaves``。返回的 dict 是 caller-owned plain data（不捆绑行为）。
+    与 ``run_scf`` 的 setup 段同源：五个**备料原语**（``_prep``）逐个调用——``read_upf``（赝势袋）、
+    ``make_mp_kmesh``（全 MP 网格）、``generate_gbas_k``（G 球）、``calc_vnn``（离子静电能）、
+    ``estimate_nbands``（带数策略 + 容量守卫）。它们都是既有核的薄包装（禁 fusion、禁复制公式），
+    故此处的数值与逐位不变；返回的 dict 是 caller-owned plain data（不捆绑行为）。
     """
-    species = [read_upf(path) for path in config["pp_paths"]]
-    pws = enumerate_planewaves(config["cell"], config["cutoff_hartree"])
-    kpoints = enumerate_kpoints(config["kmesh"], pws["reciprocal"])
+    species = [read_upf(path)[0] for path in config["pp_paths"]]
+    kpoints, _ = make_mp_kmesh(config["cell"], config["kmesh"])
     positions = np.asarray(config["atom_positions"], dtype=np.float64)
     species_index = np.asarray(config["species_index"], dtype=np.int32)
     kweights = np.asarray(kpoints["weights"], dtype=np.float64)
@@ -124,23 +124,29 @@ def _stage(
         [1 if pseudopotential["nlcc"] is not None else 0 for pseudopotential in species],
         dtype=np.uint8,
     )
-    ewald_energy, atom_charges = _setup_ewald(
-        config, positions, species, species_index, calc_ewald_energy
+    atom_charges = _species_atom_charges(species, species_index)
+    cutoff_rho_hartree = 4.0 * float(config["cutoff_hartree"])
+    ewald_energy, _ = calc_vnn(
+        config["cell"], positions, atom_charges, cutoff_rho_hartree
     )
     number_of_electrons = float(atom_charges.sum())
-    cutoff_rho_hartree = 4.0 * float(config["cutoff_hartree"])
+    pws = generate_gbas_k(config["cell"], config["cutoff_hartree"], kpoints["k_cart"])[0]["pws"]
 
     session.setup(np.asarray(config["cell"]).ravel(), config["cutoff_hartree"], kpoints["k_cart"])
     if int(session.nk) != len(kpoints["k_cart"]):
         raise ValueError(f"session.nk {int(session.nk)} != kpoints {len(kpoints['k_cart'])}")
     spheres = [{"ng": int(session.map_wave(ik).ngmax)} for ik in range(int(session.nk))]
-    number_of_occupied = _check_occupied_bands(
-        number_of_electrons, spheres, kpoints, 1, smearing_sigma
+    band_plan, _ = estimate_nbands(
+        number_of_electrons,
+        nspin=1,
+        smearing_sigma=smearing_sigma,
+        nband=nband,
+        smearing_factor=nband_smearing_factor,
+        k_bases=spheres,
+        k_cart=kpoints["k_cart"],
     )
-    band_count = _calc_number_of_bands(
-        number_of_electrons, smearing_sigma, nband, nband_smearing_factor, 1
-    )
-    _check_number_of_bands(band_count, spheres, number_of_occupied, kpoints)
+    band_count = band_plan["nband"]
+    number_of_occupied = band_plan["number_of_occupied"]
 
     session.allocate_eigensolve(band_count, expansion_factor)
     session.allocate_kb(_flat_angular(angular_by_species, species_index), 1)

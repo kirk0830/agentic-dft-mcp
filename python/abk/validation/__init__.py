@@ -4,25 +4,26 @@
 config-agnostic 的检查，并把结果组装成**自描述物理 metadata**（物理语义 / 单位 / 数值 /
 验证参数 / affordances / handles），使 agent 拿到回传即可判断实现正确性与下一步动作。
 
-当前实现（本卡）：**力**的全 SCF 中心差分验证
+当前实现：**力**的全 SCF 中心差分验证
 :func:`abk.validation.validate_forces_fd` —— 参考构型跑一次 ``abk.scf.run_scf`` 取解析力
 （Hellmann-Feynman 四项之和），再逐分量 ±h 扰动位置各跑一次紧 SCF，用总能中心差分给出
 ``F_a = −dE/dR_a`` 的数值锚点，逐分量比对并给出 pass/fail 与噪声底估计。
 
-**预留**：:func:`abk.validation.validate_stress_fd`（应力 FD 验证，Phase 2：待 C++ 解析应力
-七项齐 + 总装 + 绑定）。本卡只留接口与同步预留的 metadata 契约，**不实现**应力差分。力与应力
-共享中间量（ρ(G)/S(G)/径向表/q=G+k/Y_lm/vkb/becp/v_xc/ψ/f/ε）到最后一层微分之前，参考构型的
-SCF 状态算一次即可供两者使用——这一 sense 记录在 :mod:`abk.validation.force_finite_difference`
-的 metadata ``data_reuse`` 与 :mod:`abk.validation.stress_finite_difference` 的文档里。
+**应力**的全 SCF 中心差分验证
+:func:`abk.validation.validate_stress_fd` —— 与力同一套 sense：参考 SCF 只跑一次，解析应力经
+Session 视图（ρ(G)/ρ(r)/ψ_nk(G)/G+k/径向表）在 :mod:`abk.scf.stress_analytic` 里七项组装；
+FD 侧逐 Voigt 分量 ±h 变胞（分数坐标不动）重跑紧 SCF，取总能中心差分。缺省容差 ``1e-3``
+Hartree/Bohr³，来源是硬截断 G 球重枚举的壳层跳变（详见该模块文档）。本 harness 与解析侧同为
+``nspin=1`` / LDA / NCPP 单物种，且 **NLCC 关闭**（芯密度无 Session 视图）。
 
 包结构（ADR-0028 ≤500 代码行/文件，包 ``__init__`` 只重导出）：
 
-==========================  ==========================================================
-:mod:`._perturbation`       构型的位置扰动（Cartesian 口径，含 fractional 输入换算）
-:mod:`._result`             ``ForceFiniteDifferenceResult`` 结果容器 + metadata schema + affordances
-:mod:`._force_finite_difference`  ``validate_forces_fd`` 编排（参考 SCF → 逐分量 FD → 判定）
-:mod:`._stress_finite_difference` ``validate_stress_fd`` 预留占位（Phase 2，非实现）
-==========================  ==========================================================
+===============================  ======================================================
+:mod:`._perturbation`            构型的位置扰动（Cartesian 口径，含 fractional 输入换算）
+:mod:`._result`                  ``ForceFiniteDifferenceResult`` + force metadata schema
+:mod:`._force_finite_difference` ``validate_forces_fd`` 编排（参考 SCF → 逐分量 FD → 判定）
+:mod:`._stress_finite_difference` ``validate_stress_fd`` 编排 + ``StressFiniteDifferenceResult``
+===============================  ======================================================
 """
 
 from __future__ import annotations
@@ -34,13 +35,23 @@ from ._force_finite_difference import (
     validate_forces_fd,
 )
 from ._result import ForceFiniteDifferenceResult
-from ._stress_finite_difference import validate_stress_fd
+from ._stress_finite_difference import (
+    DEFAULT_STEP_STRAIN,
+    DEFAULT_TOLERANCE_HARTREE_PER_BOHR3,
+    EV_PER_HARTREE_PER_BOHR3,
+    StressFiniteDifferenceResult,
+    validate_stress_fd,
+)
 
 __all__ = [
     "DEFAULT_STEP_ANGSTROM",
+    "DEFAULT_STEP_STRAIN",
     "DEFAULT_TOLERANCE_EV_PER_ANGSTROM",
+    "DEFAULT_TOLERANCE_HARTREE_PER_BOHR3",
     "EV_PER_HARTREE_BOHR",
+    "EV_PER_HARTREE_PER_BOHR3",
     "ForceFiniteDifferenceResult",
+    "StressFiniteDifferenceResult",
     "validate_forces_fd",
     "validate_stress_fd",
 ]

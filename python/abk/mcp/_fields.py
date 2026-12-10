@@ -1,0 +1,346 @@
+"""单一权威驻留场 registry —— "有哪些驻留场、各是什么物理量"的唯一来源（ADR-0042 D9）。
+
+权威 schema：``docs/design/mcp-metadata-schema.md`` §4。本表合并三处既有字段表
+（``session/_gpu/fields.py`` 27 项、``session/_mpi/fields.py`` 26 项、``rpc/ops.py`` 的
+``FIELD_*`` 常量），并**消除已知不一致**：
+
+- ``potential_g``（GPU 独有内部势槽）：登记为 **gpu-only**，threads/mpi 轨 ``inspect_field``
+  报「不可达」错误 metadata + 替代字段提示（``hint``）；
+- ``hpsi_rotated``（有驻留场、无公开访问器）：登记为 **internal-only**，不经 ``inspect_field`` 暴露。
+
+三处既有表**保留**为传输映射（gpu 的 prepare 组 / mpi 的 field_id 与归并口径 / rpc 的 op 码），
+本表不接管它们；两边的一致性（名字集 / dtype / 索引槽语义 / 组归属）由
+``tests/python/test_mcp/test_mcp_fields.py`` 机械对照。
+
+每项登记的是**格式与语义**（schema §2 五要素里"格式"与"物理语义"两项的数据源）：
+name / dtype / shape 规则 / 索引槽语义 / 空间（ADR-0042 D4：实空间裸名、倒空间 ``_g``）/
+单位 / 归一化 / 布局行序 / 所属 allocate 组 / 三轨可达性 / 可供性（action 名，理由表在
+:mod:`abk.mcp._metadata`）。
+
+**不含数值、不含 IO、不 import mcp/pydantic**（16c-1 卡：本层是原语基础设施）。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
+
+#: 索引槽语义：无索引 / 逐 k / 逐物种（与 gpu/mpi 两侧的 kind 逐项一致）。
+NONE = "none"
+KPOINT = "kpoint"
+SPECIES = "species"
+
+#: 空间（ADR-0042 D4）：实空间裸名 / 倒空间 ``_g`` / 非网格表格（逐原子、逐物种、逐带）。
+SPACE_REAL = "r"
+SPACE_RECIPROCAL = "g"
+SPACE_TABLE = "table"
+
+#: shape 规则 token（元素数的求值规则，见 :func:`element_count`）。
+NPT = "npt"
+NPT_SPECIES = "npt_species"
+NGW = "ngw"
+NGW3 = "ngw3"
+NGW_KBRANK = "ngw_kb_rank"
+KBRANK2 = "kb_rank_sq"
+NBAND_NGW = "nband_ngw"
+NBAND = "nband"
+NATOM3 = "natom3"
+NATOM = "natom"
+SPECIES_NMESH = "species_nmesh"
+SPECIES_BETA = "species_nproj_nmesh"
+SPECIES_NPROJ2 = "species_nproj_sq"
+
+#: 三轨（与 ``Session(backend=...)`` 取值逐字相同）。
+THREADS = "threads"
+MPI = "mpi"
+GPU = "gpu"
+ALL_TRACKS = frozenset({THREADS, MPI, GPU})
+
+#: allocate 组（与 ``allocate_*`` 名字一一对应；``setup`` 组由 ``setup`` 分配）。
+GROUPS = ("setup", "eigensolve", "kb", "rho", "potential", "forces")
+
+
+@dataclass(frozen=True)
+class FieldSpec:
+    """一项驻留场的登记行（纯数据；零行为）。
+
+    ``dtype`` 是该场的**唯一**数值类型口径（写入路径按它收敛，读侧按它自描述）；
+    ``shape`` 是元素数求值规则 token（不是具体 shape——具体 shape 随体系/k 点变）；
+    ``affordances`` 只存 action 名，理由（rationale）在 :data:`abk.mcp._metadata.AFFORDANCES`。
+    """
+
+    name: str
+    dtype: object
+    shape: str
+    index: str
+    space: str
+    units: str
+    group: str
+    symbol: str
+    description: str
+    affordances: tuple[str, ...]
+    normalization: str = ""
+    layout: str = ""
+    backends: frozenset[str] = ALL_TRACKS
+    pushable: bool = False
+    internal: bool = False
+    hint: str = ""
+
+
+def _f(
+    name: str,
+    dtype: object,
+    shape: str,
+    index: str,
+    space: str,
+    units: str,
+    group: str,
+    symbol: str,
+    description: str,
+    affordances: tuple[str, ...],
+    *,
+    normalization: str = "",
+    layout: str = "",
+    backends: frozenset[str] = ALL_TRACKS,
+    pushable: bool = False,
+    internal: bool = False,
+    hint: str = "",
+) -> FieldSpec:
+    """登记行构造器（只为让 27 行的表读起来是一张表，不含逻辑）。"""
+    return FieldSpec(
+        name=name,
+        dtype=dtype,
+        shape=shape,
+        index=index,
+        space=space,
+        units=units,
+        group=group,
+        symbol=symbol,
+        description=description,
+        affordances=affordances,
+        normalization=normalization,
+        layout=layout,
+        backends=backends,
+        pushable=pushable,
+        internal=internal,
+        hint=hint,
+    )
+
+
+_SLAB_R = "density 实空间行序（C++ slab 布局；非 C-order 网格，须经布局桥）"
+_SLAB_G = "density 倒空间行序（含 padding 全网格，FFT 频率序）"
+_STICK_G = "wave 布局球内行序（行号 ↔ global G 下标见 map_wave(ik)）"
+
+#: 权威驻留场表（名 → 登记行）。27 项 = 26 项三轨公共 + ``potential_g``（gpu-only）+ 内部
+#: ``hpsi_rotated``（internal-only；它同时在三轨都存在，只是不经数据平面暴露）。
+FIELDS: dict[str, FieldSpec] = {
+    spec.name: spec
+    for spec in (
+        # ---- setup 组 ------------------------------------------------------------
+        _f("rho_grid", np.float64, NPT, NONE, SPACE_REAL, "Bohr^-3", "setup", "ρ_val(r)",
+           "实空间价密度（自旋简并占据已含；NLCC 芯密度不进价密度）",
+           ("grid_to_g", "calc_vh_vloc_vxc", "forces", "calc_energy"), pushable=True,
+           normalization="ρ(r)=Σ_nk w_k f_nk|ψ_nk(r)|²（单 k 覆盖写；跨 k 由 accumulate_rho）",
+           layout=_SLAB_R),
+        _f("rho_g", np.complex128, NPT, NONE, SPACE_RECIPROCAL, "dimensionless", "setup", "ρ_val(G)",
+           "倒空间价密度系数（Hartree 势的源；G=0 分量即 N_e/Ω）",
+           ("calc_vh_vloc_vxc", "accumulate_rho", "calc_energy"),
+           normalization="ρ(G)=(1/Ω)∫ρ(r)e^{-iG·r}dr，与 grid_to_g 的 1/npt 约定配对",
+           layout=_SLAB_G),
+        _f("potential_grid_field", np.complex128, NPT, NONE, SPACE_REAL, "Hartree", "setup", "V(r)",
+           "实空间总势 V_H+V_loc+V_xc（物理为实，虚部是 FFT 舍入）",
+           ("hpsi", "calc_stress", "grid_to_g"), layout=_SLAB_R),
+        _f("potential_g", np.complex128, NPT, NONE, SPACE_RECIPROCAL, "Hartree", "setup", "V(G)",
+           "倒空间总势（hpsi 的实际操作数）",
+           ("hpsi", "rayleigh_ritz"), layout=_SLAB_G, backends=frozenset({GPU}),
+           hint="potential_g 是 gpu 轨内部势槽（workspace 驻留、无公开访问器）：threads/mpi 轨不"
+                "驻留该场，任何轨都不经数据平面取它——要取势请用 potential_grid_field（V(r)）"
+                "或三个分量 vh_g / vloc_g / vxc_g"),
+        # ---- eigensolve 组 -------------------------------------------------------
+        _f("wfc", np.complex128, NBAND_NGW, KPOINT, SPACE_RECIPROCAL, "dimensionless",
+           "eigensolve", "ψ_nk(G)",
+           "球内波函数 front 系数（eigensolve/accept_wfc 会奇偶换 front ⇄ back）",
+           ("hpsi", "rho_from_wfc", "rayleigh_ritz"), pushable=True,
+           normalization="Σ_G|ψ_nk(G)|²=1；ψ(r)=(1/√Ω)Σ_Gψ_G e^{iG·r}", layout=_STICK_G),
+        _f("wfc_back", np.complex128, NBAND_NGW, KPOINT, SPACE_RECIPROCAL, "dimensionless",
+           "eigensolve", "ψ_back(G)",
+           "ping-pong 的另一半（Davidson/RR 写 Ritz 矢量；accept_wfc 才提升为 front）",
+           ("accept_wfc", "rayleigh_ritz"), normalization="同 wfc", layout=_STICK_G),
+        _f("hpsi_apply", np.complex128, NBAND_NGW, KPOINT, SPACE_RECIPROCAL, "Hartree", "eigensolve",
+           "(Hψ)_nk(G)", "矩阵自由 H·ψ 的驻留结果槽（hpsi 的 result=None 目标）",
+           ("rayleigh_ritz", "hpsi"), layout=_STICK_G),
+        _f("hpsi_rotated", np.complex128, NBAND_NGW, KPOINT, SPACE_RECIPROCAL, "Hartree",
+           "eigensolve", "(Hψ')_nk(G)",
+           "子空间旋转后的 Hψ（rayleigh_ritz 内部 scratch）",
+           (), layout=_STICK_G, internal=True),
+        _f("evals", np.float64, NBAND, KPOINT, SPACE_TABLE, "Hartree", "eigensolve", "ε_nk",
+           "本征值（升序，最低带在前）", ("calc_occupation", "calc_energy", "solve_warm"),
+           pushable=True, normalization="按带升序排列；非 OK 时三轨占位值不同（见 status 口径）",
+           layout="逐 k 一维 (nband,)"),
+        # ---- kb 组 ---------------------------------------------------------------
+        _f("kinetic", np.float64, NGW, KPOINT, SPACE_RECIPROCAL, "Hartree", "kb", "|G+k|²/2",
+           "动能对角（同时是 Davidson/Teter 预条件器输入）", ("hpsi", "eigensolve"),
+           pushable=True, normalization="ħ²/2m=1（原子单位）", layout="球内一维，行序同 wfc"),
+        _f("g_shifted", np.float64, NGW3, KPOINT, SPACE_RECIPROCAL, "Bohr^-1", "kb", "G+k",
+           "球内平移波矢（动能与 KB 投影子自变量的来源；非 Γ 点下 ≠ G）",
+           ("init_kbproj_vloc_core_tables", "forces"), pushable=True,
+           normalization="笛卡尔分量，逐行 (gx, gy, gz)", layout="球内 (ng_w(ik), 3) C 连续"),
+        _f("kb_p", np.complex128, NGW_KBRANK, KPOINT, SPACE_RECIPROCAL, "dimensionless", "kb", "P",
+           "KB 投影子矩阵 P[G,(a,i)]=β̃_i(G+k)e^{-i(G+k)·R_a}",
+           ("hpsi", "eigensolve", "forces"), pushable=True,
+           normalization="H_KB=(1/Ω)·P·C·P†（矩阵自由，不物化 ng×ng）",
+           layout="球内 (ng_w(ik), kb_rank) C 连续"),
+        _f("kb_c", np.float64, KBRANK2, NONE, SPACE_TABLE, "Hartree", "kb", "D_ij",
+           "KB 耦合矩阵（块对角，跨物种块恒 0）", ("hpsi", "eigensolve", "forces"), pushable=True,
+           normalization="只依赖赝势（与 k/几何无关）", layout="(kb_rank, kb_rank) 行主序"),
+        # ---- rho 组 --------------------------------------------------------------
+        _f("rho_complex", np.complex128, NPT, NONE, SPACE_REAL, "Bohr^-3", "rho", "ρ(r) (complex)",
+           "ρ(r) 的复数加宽 FFT 缓冲（grid_to_g 的缺省实空间操作数；虚部应 0）",
+           ("grid_to_g", "g_to_grid"), pushable=True, layout=_SLAB_R),
+        # ---- potential 组 --------------------------------------------------------
+        _f("vh_g", np.complex128, NPT, NONE, SPACE_RECIPROCAL, "Hartree", "potential", "V_H(G)",
+           "Hartree 势（只由价密度产生；NLCC 芯不进 Hartree）",
+           ("potential_grid", "calc_stress"), pushable=True,
+           normalization="V_H(G)=4πρ_val(G)/G²，G=0 置 0（背景中性化吸收）", layout=_SLAB_G),
+        _f("vloc_g", np.complex128, NPT, NONE, SPACE_RECIPROCAL, "Hartree", "potential", "V_loc(G)",
+           "局域赝势（含有限 G=0 分量 α_Z，必须留在 H 里）",
+           ("potential_grid", "forces"), pushable=True,
+           normalization="V_loc(G)=Σ_κ Ṽ_κ(G)·S_κ(G)（结构因子随离子位置变）", layout=_SLAB_G),
+        _f("vxc_grid", np.float64, NPT, NONE, SPACE_REAL, "Hartree", "potential", "v_xc(r)",
+           "XC 势（输入密度是 ρ_val+ρ_core；NLCC 芯只进 XC）", ("potential_grid", "forces"),
+           pushable=True, normalization="局域 LDA/GGA 泛函在 ρ_val+ρ_core 上的求值", layout=_SLAB_R),
+        _f("vxc_complex", np.complex128, NPT, NONE, SPACE_REAL, "Hartree", "potential", "v_xc(r)",
+           "v_xc(r) 的复数加宽 scratch（potential_grid assembly 的中间量）", ("potential_grid",),
+           layout=_SLAB_R),
+        _f("vxc_g", np.complex128, NPT, NONE, SPACE_RECIPROCAL, "Hartree", "potential", "V_xc(G)",
+           "倒空间 XC 势；assembly 内部中间量与结果共用槽（读前确认最近一次 assembly 意图）",
+           ("potential_grid", "calc_stress"), layout=_SLAB_G),
+        # ---- forces 组 -----------------------------------------------------------
+        _f("positions", np.float64, NATOM3, NONE, SPACE_REAL, "Bohr", "forces", "R_a",
+           "离子笛卡尔位置（每离子步可重调）", ("forces", "set_positions_charges"), pushable=True,
+           layout="(natom, 3) 行主序"),
+        _f("charges", np.float64, NATOM, NONE, SPACE_TABLE, "dimensionless", "forces", "Z_κ(a)",
+           "逐原子价电荷（N_e=Σ_a Z_κ(a) 是 SCF 守恒量；Ewald 与力共用口径）",
+           ("forces", "set_positions_charges"), pushable=True, layout="(natom,) 一维"),
+        _f("beta_radial", np.float64, SPECIES_BETA, SPECIES, SPACE_TABLE, "UPF table", "forces",
+           "r·β(r)", "物种 KB 投影子径向表（逐投影子串接的 ragged flat）",
+           ("forces", "init_kbproj_vloc_core_tables"), pushable=True,
+           normalization="UPF PP_BETA 原样表（r·β(r)；径向测度另带 r，见 grid_weights）",
+           layout="逐物种 (nproj·nmesh,) 一维；各投影子 nmesh 可不同"),
+        _f("projector_coupling", np.float64, SPECIES_NPROJ2, SPECIES, SPACE_TABLE, "Hartree", "forces",
+           "D_ij", "物种 KB 耦合矩阵（按行摊平）", ("forces", "init_kbproj_vloc_core_tables"),
+           pushable=True, layout="逐物种 (nproj²,) 一维（读侧按 nproj×nproj reshape）"),
+        _f("grid_radius", np.float64, SPECIES_NMESH, SPECIES, SPACE_TABLE, "Bohr", "forces", "r_k",
+           "物种赝势径向网格（UPF 自带，不插值）", ("forces", "init_kbproj_vloc_core_tables"),
+           pushable=True, layout="逐物种 (nmesh,) 一维"),
+        _f("grid_weights", np.float64, SPECIES_NMESH, SPECIES, SPACE_TABLE, "Bohr^2", "forces", "w_k",
+           "径向求积权重（∫fdr≈Σ_k f(r_k)w_k；r² 已吸收进 r·β / 4πr²ρ 表）",
+           ("forces", "init_kbproj_vloc_core_tables"), pushable=True,
+           layout="逐物种 (nmesh,) 一维"),
+        _f("vloc_form_factor", np.complex128, NPT, SPECIES, SPACE_RECIPROCAL, "Hartree", "forces",
+           "Ṽ_κ(G)", "物种局域赝势形状因子（**单位**结构因子求值 S_κ≡1）",
+           ("potential_grid", "forces", "init_kbproj_vloc_core_tables"), pushable=True,
+           layout=_SLAB_G),
+        _f("core_form_factor", np.complex128, NPT, SPECIES, SPACE_RECIPROCAL, "dimensionless",
+           "forces", "ρ_core,κ(G)",
+           "NLCC 芯密度形状因子；presence=0 的物种槽长为 0（空表即无芯，读侧以 .size 判分支）",
+           ("potential_grid", "forces", "init_kbproj_vloc_core_tables"), pushable=True,
+           normalization="同 rho_g 的系数口径（ρ_core 的 G 空间系数）", layout=_SLAB_G),
+    )
+}
+
+
+@dataclass(frozen=True)
+class Sizing:
+    """registry 形状规则的求值上下文（纯数据；估算用，不需要真实驻留缓冲）。"""
+
+    npt: int
+    nband: int
+    kb_rank: int
+    natom: int
+    nspecies: int
+    ng_w: tuple[int, ...]
+
+
+def spec_of_field(name: str) -> FieldSpec:
+    """场名 → 登记行；未登记名是``LookupError``（不静默造默认）。"""
+    try:
+        return FIELDS[name]
+    except KeyError as error:
+        raise LookupError(f"未登记的驻留场 {name!r}：权威表是 abk.mcp._fields.FIELDS") from error
+
+
+def exposed_fields() -> tuple[FieldSpec, ...]:
+    """数据平面可暴露的场（按登记序；internal-only 项被滤掉）。"""
+    return tuple(spec for spec in FIELDS.values() if not spec.internal)
+
+
+def internal_names() -> tuple[str, ...]:
+    """internal-only 场名（有驻留缓冲、无数据平面入口）。"""
+    return tuple(spec.name for spec in FIELDS.values() if spec.internal)
+
+
+def reachable(spec: FieldSpec, backend: str) -> bool:
+    """该场在此 backend 上是否有可用驻留缓冲（三轨可达性）。"""
+    return backend in spec.backends
+
+
+def element_count(spec: FieldSpec, sizing: Sizing, index: int | None = None) -> int:
+    """按 shape 规则给元素数；**逐物种 ragged 表**的尺寸本地不可知 ⇒ 0（调用方须文档化下界）。"""
+    shape = spec.shape
+    if shape == NPT:
+        return int(sizing.npt)
+    if shape == NPT_SPECIES:
+        return int(sizing.npt) * int(sizing.nspecies)
+    if shape == NBAND:
+        return int(sizing.nband)
+    if shape == NATOM:
+        return int(sizing.natom)
+    if shape == NATOM3:
+        return 3 * int(sizing.natom)
+    if shape == KBRANK2:
+        return int(sizing.kb_rank) ** 2
+    ngw = int(sizing.ng_w[int(index or 0)]) if sizing.ng_w else 0
+    if shape == NGW:
+        return ngw
+    if shape == NGW3:
+        return 3 * ngw
+    if shape == NGW_KBRANK:
+        return ngw * int(sizing.kb_rank)
+    if shape == NBAND_NGW:
+        return int(sizing.nband) * ngw
+    return 0
+
+
+def itemsize_of(spec: FieldSpec) -> int:
+    """该场单元素字节数（dtype 口径的机械换算）。"""
+    return int(np.dtype(spec.dtype).itemsize)
+
+
+def describe_shape(spec: FieldSpec) -> str:
+    """shape 规则的自描述文本（进 metadata 的 ``format`` 段；不是具体 shape）。"""
+    return {
+        NPT: "(npt,) 全 padded 网格点数",
+        NPT_SPECIES: "(npt,) 逐物种一份（nspecies 份）",
+        NGW: "(ng_w(ik),) 该 k 球内平面波数",
+        NGW3: "(ng_w(ik), 3)",
+        NGW_KBRANK: "(ng_w(ik), kb_rank)",
+        KBRANK2: "(kb_rank, kb_rank)",
+        NBAND_NGW: "(nband, ng_w(ik))",
+        NBAND: "(nband,)",
+        NATOM3: "(natom, 3)",
+        NATOM: "(natom,)",
+        SPECIES_NMESH: "(nmesh,) 逐物种",
+        SPECIES_BETA: "(nproj·nmesh,) 逐物种 ragged flat",
+        SPECIES_NPROJ2: "(nproj²,) 逐物种",
+    }[spec.shape]
+
+
+def array_of(values: NDArray[np.generic], spec: FieldSpec) -> NDArray[np.generic]:
+    """把写入值收敛到该场 dtype（不做静默 reshape：形状契约由各轨实现校验）。"""
+    return np.asarray(values, dtype=spec.dtype)
