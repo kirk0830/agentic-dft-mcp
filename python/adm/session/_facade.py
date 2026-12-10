@@ -238,7 +238,8 @@ class Session:
             radial_sizes: 逐物种赝势径向网格点数 ``nmesh``（Bohr 网格长度）。
             presence: ``(nspecies,)`` uint8，1 = 该物种有 NLCC 芯表。
             species_index: ``(natom,)`` int32，逐原子 → 物种号（长度须为 ``natom``，或 0 表示单物种
-                退化）。**不驻留**（``forces`` 的 caller-owned 入参）。
+                退化）。threads 轨不驻留（``forces`` 的 caller-owned 入参）；GPU 轨留存同一份事实，
+                供 ``allocate_stress`` 派生逐物种 ``positions_κ`` 槽长（不对外暴露成视图）。
             cutoff_rho_hartree: 电荷密度截断，单位 **Hartree**（惯例 ``4·cutoff``）；Ewald 分裂与力核
                 的密度 FFT 网格据此定。
 

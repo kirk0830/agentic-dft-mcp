@@ -1,9 +1,9 @@
 """T3c-4b：解析应力的 **GPU 轨** 自测（``_gpu/stress.py`` 七原语 → 冻结 numpy 解析核）。
 
-被测（只测装配）：``GpuSession`` 的 12 张 host staging 表 + 七个 ``stress_*`` 原语，以及
+被测（只测装配）：``GpuSession`` 的逐物种 **device** staging 表 + 七个 ``stress_*`` 原语，以及
 :mod:`adm.session._stress` 在这条轨上的同一套装配（``allocate_stress`` → ``init_stress_staging``
-→ ``stress_terms``）。GPU 轨**没有 cupy 应力核**（卡面明令）：原语把驻留量/ staging 取快照后交给
-:mod:`adm.scf.stress_analytic` 的冻结解析核，故本卡在数值上"零新公式"，测的是**包装语义**：
+→ ``stress_terms``）。GPU 轨**没有 cupy 应力核**（卡面明令）：原语把驻留量/ staging 取 host 快照后
+交给 :mod:`adm.scf.stress_analytic` 的冻结解析核，故本卡在数值上"零新公式"，测的是**包装语义**：
 
 - **能量标量口径**：C++ 核只把 ``E_H``/``E_xc``/``E_loc``/``E_rec``/``E_cc`` 放在对角
   （``σ += I·(E_given − E_internal)·s/Ω``，``s`` = ＋1 仅 XC）。GPU 轨由 Python 做同一替换
@@ -27,7 +27,8 @@
    故这是"两条独立数值实现 + 两个几乎相同的电子态"之间的交叉验证。
 3. **k 权重只乘一次 / 全局项只加一次**：kweights 翻倍重跑，逐 k 两项恰好 ×2、五项全局项逐位不变。
 
-范围：``nspin=1`` / LDA(``lda_pz``) / NCPP **单物种**；NLCC 项在 GPU 轨按 ``ρ_val`` 口径算
+范围：``nspin=1`` / LDA(``lda_pz``) / NCPP **单物种**（多物种的逐物种面见
+``test_gpu_stress_species.py``，wave-7/18c）；NLCC 项在 GPU 轨按 ``ρ_val`` 口径算
 （无芯密度驻留槽位），``use_nlcc=False`` 时恒为零矩阵。
 
 运行（abk-gpu 环境；见 ``docs/env`` 的 NV / CUDA_PATH 段）：
@@ -341,18 +342,37 @@ def test_resetup_invalidates_stress_staging() -> None:
         session.clean()
 
 
-def test_allocate_stress_rejects_bad_alpha_and_multispecies() -> None:
-    """``alpha`` 必须为正（Bohr⁻²）；多物种被拒（``stress.h`` 单物种假设）。"""
+def test_allocate_stress_requires_positive_alpha() -> None:
+    """``alpha`` 必须为正（Bohr⁻²，Ewald 分裂参数）。"""
     session = _forces_ready_session()
     try:
         with pytest.raises(ValueError, match="alpha"):
             _impl(session).allocate_stress(0.0)
     finally:
         session.clean()
+
+
+def test_allocate_stress_accepts_multiple_species_slots() -> None:
+    """18c：多物种不再被拒（``stress.h`` 单物种假设已由逐物种槽位解除）。
+
+    旧断言「``alpha`` 必须为正 + 多物种被拒」后的后半条随 ``allocate_stress`` 的守卫解除而作废；
+    新的可观测契约是 **槽数 = ``allocate_forces`` 的物种数**（逐物种表各一槽）。
+    """
     multi = _forces_ready_session(species=2)
     try:
-        with pytest.raises(ValueError, match="单物种"):
-            _impl(multi).allocate_stress(0.25)
+        impl = _impl(multi)
+        impl.allocate_stress(0.25)
+        assert impl.stress_nspecies == 2
+        assert [impl.stress_species_radial_size(kappa) for kappa in (0, 1)] == [4, 4]
+        width = sum(2 * int(momentum) + 1 for momentum in SI_ANGULAR)
+        assert [impl.stress_species_projector_count(kappa) for kappa in (0, 1)] == [
+            SI_ANGULAR.size,
+            SI_ANGULAR.size,
+        ]
+        # 每物种 1 原子（``_allocate_groups`` 把 natom=2 均分给 2 个物种）⇒ rank = 1 × 该物种列宽。
+        assert [impl.stress_species_kb_rank(kappa) for kappa in (0, 1)] == [width, width]
+        with pytest.raises(IndexError, match="物种槽"):
+            impl.stress_local_radial(2)
     finally:
         multi.clean()
 

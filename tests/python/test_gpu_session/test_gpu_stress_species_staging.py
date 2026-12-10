@@ -1,0 +1,174 @@
+"""wave-7/18c：多物种应力 **staging 槽位**的 GPU 轨自测（纯备料，不跑 SCF）。
+
+与 ``test_gpu_stress_species.py`` 的分工：那边是**数值**（七项/总装 vs numpy 参考 + 两个陷阱钉）；
+这里只测**槽位形状与锚点**——逐物种 ``kappa`` 序 == ``species_index`` 取值域、``kb_p`` 的物种列块
+按 ``rank_κ`` 前缀和切、写点形状/越界守卫、``residency_bytes`` 的 device 记账与 ``clean()`` 归零。
+
+不跑 SCF 的理由：槽位形状由 ``allocate_forces`` 的 ``natom_κ``/``nmesh_κ``/列宽决定，与自洽密度无关；
+用 3 原子 2 物种（H 2 原子 + Si 1 原子）构型即可钉住"一个物种多原子 + 逐物种列宽不同"。
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+from gpu_cases import Session, gpu_only
+from si_fixtures import PP_PATH, read_upf
+from test_scf.conftest import H_PP_PATH
+
+from adm.scf import calc_kb_factorization, calc_structure_factor
+from adm.scf.stress_analytic import ewald_reference
+from adm.session._reference import _angular_by_species, _flat_angular
+from adm.session._stress import allocate_stress, init_stress_staging, stress_g_cart_rows
+from adm.session._stress_species import _species_columns
+
+pytestmark = gpu_only
+
+SHAPE_CELL = np.array([[8.0, 0.0, 0.0], [1.0, 9.0, 0.0], [0.3, 0.7, 10.0]])
+SHAPE_CUTOFF = 20.0
+
+
+def _shape_case():
+    """3 原子 2 物种（H 2 原子 + Si 1 原子）：逐物种宽度不同且一个物种多原子。"""
+    fractional = np.array([[0.05, 0.07, 0.09], [0.55, 0.42, 0.31], [0.28, 0.66, 0.75]])
+    bags = [read_upf(str(H_PP_PATH)), read_upf(str(PP_PATH))]
+    return fractional @ SHAPE_CELL, bags, np.array([0, 0, 1], dtype=np.int32)
+
+
+def _shape_session(positions, bags, index):
+    """setup + 五组备料（含 forces 的逐物种槽位）但**不**跑 SCF 的 session（纯 staging 形状测）。"""
+    session = Session(backend="gpu")
+    session.setup(SHAPE_CELL.ravel(), SHAPE_CUTOFF, np.zeros((1, 3)))
+    angular = _angular_by_species(bags)
+    session.allocate_eigensolve(8, 4)
+    session.allocate_kb(_flat_angular(angular, index), 1)
+    session.allocate_rho()
+    session.allocate_potential()
+    session.allocate_forces(
+        positions.shape[0],
+        angular,
+        [bag["mesh"]["r"].size for bag in bags],
+        np.array([bag["nlcc"] is not None for bag in bags], dtype=np.uint8),
+        index,
+        4.0 * SHAPE_CUTOFF,
+    )
+    return session
+
+
+def _shape_charges(bags, index) -> np.ndarray:
+    return np.array([float(bags[int(kappa)]["header"]["z_valence"]) for kappa in index])
+
+
+def _shape_ewald(positions, bags, index) -> dict:
+    volume = float(abs(np.linalg.det(SHAPE_CELL)))
+    return ewald_reference(
+        SHAPE_CELL, positions, _shape_charges(bags, index), SHAPE_CUTOFF, volume
+    )
+
+
+def test_kb_column_blocks_are_species_major() -> None:
+    """``kb_p(ik)`` 的逐物种列块 == 该物种自己的 ``calc_kb_factorization``（列序/偏移锚）。"""
+    positions, bags, index = _shape_case()
+    session = _shape_session(positions, bags, index)
+    try:
+        impl = session._impl
+        q_cart = np.asarray(session.g_shifted(0), dtype=np.float64)
+        factors = [
+            calc_kb_factorization(
+                bag["nonlocal"]["beta"],
+                bag["nonlocal"]["dij"],
+                positions[index == kappa],
+                q_cart,
+                np.asarray(bag["mesh"]["r"]),
+                np.asarray(bag["mesh"]["rab"]),
+            )
+            for kappa, bag in enumerate(bags)
+        ]
+        session.push_kb_p(0, np.hstack([projectors for projectors, _ in factors]))
+        couplings = np.zeros_like(np.asarray(session.kb_c(), dtype=np.float64))
+        offset = 0
+        for _, coupling in factors:
+            rank = coupling.shape[0]
+            couplings[offset: offset + rank, offset: offset + rank] = coupling
+            offset += rank
+        session.push_kb_c(couplings)
+        ewald = _shape_ewald(positions, bags, index)
+        allocate_stress(session, float(ewald["alpha"]))
+        init_stress_staging(
+            session, bags, positions, _shape_charges(bags, index), ewald, species_index=index
+        )
+        resident = np.asarray(session.kb_p(0), dtype=np.complex128)
+        columns = _species_columns(impl, len(bags))
+        for kappa, (projectors, coupling) in enumerate(factors):
+            assert np.array_equal(resident[:, columns[kappa]], projectors), kappa
+            rank = coupling.shape[0]
+            assert np.array_equal(
+                np.asarray(impl.stress_kb_coupling(kappa)).reshape(rank, rank), coupling
+            ), kappa
+    finally:
+        session.clean()
+
+
+def test_staging_write_shape_and_slot_guards() -> None:
+    """写点形状守卫与逐物种槽越界守卫（错槽写入会静默错位，故显式拒）。"""
+    positions, bags, index = _shape_case()
+    session = _shape_session(positions, bags, index)
+    try:
+        impl = session._impl
+        with pytest.raises(RuntimeError, match="allocate_stress"):
+            impl.stress_local(0.0, 0)
+        allocate_stress(session, float(_shape_ewald(positions, bags, index)["alpha"]))
+        with pytest.raises(ValueError, match="形状"):
+            impl.push_stress_local_radial(np.zeros(3), 0)
+        with pytest.raises(ValueError, match="形状"):
+            impl.push_stress_structure_factor(np.zeros(3), 0)
+        with pytest.raises(IndexError, match="物种槽"):
+            impl.push_stress_positions(2, np.zeros((1, 3)))
+        with pytest.raises(IndexError, match="物种槽"):
+            impl.push_stress_valence_charge(2, 4.0)
+        with pytest.raises(IndexError, match="物种槽"):
+            impl.stress_local_radial(2)
+    finally:
+        session.clean()
+
+
+def test_residency_bytes_returns_to_zero_after_clean() -> None:
+    """``clean()`` 后驻留归零（staging 是 device 驻留，不是泄漏的 host/device 数组）。"""
+    positions, bags, index = _shape_case()
+    session = _shape_session(positions, bags, index)
+    impl = session._impl
+    try:
+        before = int(impl.residency_bytes())
+        allocate_stress(session, float(_shape_ewald(positions, bags, index)["alpha"]))
+        assert int(impl.residency_bytes()) > before
+    finally:
+        session.clean()
+    assert int(impl.residency_bytes()) == 0
+
+
+def test_structure_factor_slots_follow_species_subsets() -> None:
+    """逐物种 ``S_κ`` 槽：只含本物种原子（``S_κ(0) = natom_κ``），禁混入他物种原子。"""
+    positions, bags, index = _shape_case()
+    session = _shape_session(positions, bags, index)
+    try:
+        impl = session._impl
+        ewald = _shape_ewald(positions, bags, index)
+        allocate_stress(session, float(ewald["alpha"]))
+        init_stress_staging(
+            session, bags, positions, _shape_charges(bags, index), ewald, species_index=index
+        )
+        g_cart = stress_g_cart_rows(session)
+        for kappa in range(len(bags)):
+            subset = positions[index == kappa]
+            assert np.array_equal(
+                np.asarray(impl.stress_structure_factor(kappa)),
+                calc_structure_factor(g_cart, subset),
+            ), kappa
+            assert np.asarray(impl.stress_structure_factor(kappa))[0].real == float(
+                subset.shape[0]
+            )
+            assert np.array_equal(
+                np.asarray(impl.stress_positions(kappa)).reshape(-1, 3), subset
+            )
+    finally:
+        session.clean()

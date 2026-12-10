@@ -18,14 +18,17 @@ cupy 数组时全程留在设备上，ADR-0014/0017）。
 矩阵，驻留总量是 ``O(npt)`` 个标量场 + ``O(nband·ng)`` 个球内场；``vram_bytes()`` 交出实测
 驻留字节数供审计（单测按体系上界钉住）。
 
-**唯一例外是应力 staging**（:class:`StressStaging`，``allocate_stress``）：GPU 轨没有 cupy 应力
-核，七个 ``stress_*`` 原语委托冻结的 numpy 解析核（``_gpu/stress.py``），故那 12 张表是 **host
-numpy**，不进 ``vram_bytes``——放设备只会多一次搬运，没有设备侧消费者。
+**应力 staging 也是 device 驻留**（:class:`StressStaging`，``allocate_stress``）：GPU 轨没有 cupy
+应力核，七个 ``stress_*`` 原语委托冻结的 numpy 解析核（``_gpu/stress.py``），故 staging 只在
+消费时经**显式** ``cupy.asnumpy`` 取一份 host 副本（禁 cupy 隐式转换）。表放在设备上的理由是
+**显存预算可见**（8 GB 预算）：逐物种槽位（``nspecies`` 倍的 ``S_κ``/``V_loc,κ``/``ρ_c,κ``/
+``positions_κ``/``Z_κ``/``D_κ``）随物种数增长，经 :meth:`vram_bytes` 计入
+``GpuSession.residency_bytes`` 诊断，而不是藏在一块 host 内存里无人记账。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields as dataclass_fields
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -62,32 +65,72 @@ def kb_column_rank(angular_momenta: NDArray[np.integer], natom: int) -> int:
     return int(natom) * int(total)
 
 
+#: 逐物种应力表名（各物种一槽，长度/宽度可逐物种不同；其余表为全体系共用）。
+SPECIES_TABLES = (
+    "structure_factor",
+    "local_radial",
+    "core_radial",
+    "positions",
+    "valence_charge",
+    "kb_coupling",
+)
+
+
 @dataclass
 class StressStaging:
-    """应力 staging 的 12 张表（**host numpy**，逐表同义于 C++ ``prepare_stress`` 的 E 组）。
+    """应力 staging 表（**cupy device 驻留**，逐表同义于 C++ ``prepare_stress`` 的 E 组）。
 
-    内容由 Python 备料填（``adm.session._stress.init_stress_staging``），消费方是
-    :mod:`adm.session._gpu.stress` 里委托冻结 numpy 解析核的七个原语——故这些表不进
-    :meth:`GpuWorkspace.vram_bytes`（不是设备驻留）。
+    内容由 Python 备料填（``adm.session._stress.init_stress_staging``，经 ``push_stress_*``），
+    消费方是 :mod:`adm.session._gpu.stress` 里委托冻结 numpy 解析核的七个原语——故每个消费者
+    都要**显式** ``cupy.asnumpy``（禁隐式转换）。这些表计入 :meth:`GpuWorkspace.vram_bytes`
+    （显存预算诊断：逐物种槽位随 ``nspecies`` 增长）。
 
-    Ewald 三表（``ewald_g_cart`` / ``ewald_g_squared`` / ``ewald_structure_factor``）与 pair 三表
-    **可增长**：C++ 侧按 ``ewald_g_capacity``/``ewald_pair_capacity`` 预分配上界，而 GPU 轨没有
-    对应的计数原语（不复制公式）⇒ 首次 ``push`` 定长，同长后续写只覆盖前缀。
+    共用表：``g_cart``/``g_squared``/``vxc_g``（密度行序全网格）与 Ewald/pair 六表。
+    逐物种表（:data:`SPECIES_TABLES`）：``structure_factor``（``S_κ``）/``local_radial``
+    （``V_loc,κ``）/``core_radial``（``ρ_c,κ``，无芯物种留全 0）/``positions``（``(natom_κ, 3)``）/
+    ``valence_charge``（``Z_κ`` 标量槽，长 1）/``kb_coupling``（``D_κ`` 块，``rank_κ²`` 行主序）。
+
+    Ewald 三表与 pair 三表**可增长**：C++ 侧按 ``ewald_g_capacity``/``ewald_pair_capacity`` 预分配
+    上界，而 GPU 轨没有对应的计数原语（不复制公式）⇒ 首次 ``push`` 定长，同长后续写只覆盖前缀。
     """
 
     alpha: float
-    g_cart: NDArray[np.float64]
-    g_squared: NDArray[np.float64]
-    structure_factor: NDArray[np.complex128]
-    vxc_g: NDArray[np.complex128]
-    local_radial: NDArray[np.float64]
-    core_radial: NDArray[np.float64]
-    ewald_g_cart: NDArray[np.float64]
-    ewald_g_squared: NDArray[np.float64]
-    ewald_structure_factor: NDArray[np.complex128]
-    pair_vectors: NDArray[np.float64]
-    pair_distances: NDArray[np.float64]
-    pair_charge_products: NDArray[np.float64]
+    g_cart: Any
+    g_squared: Any
+    vxc_g: Any
+    structure_factor: list
+    local_radial: list
+    core_radial: list
+    positions: list
+    valence_charge: list
+    kb_coupling: list
+    ewald_g_cart: Any
+    ewald_g_squared: Any
+    ewald_structure_factor: Any
+    pair_vectors: Any
+    pair_distances: Any
+    pair_charge_products: Any
+
+    def slot(self, name: str, kappa: int = 0) -> Any:
+        """按表名取槽：逐物种表取第 ``kappa`` 项（越界即 ``IndexError``），共用表忽略 ``kappa``。"""
+        table = getattr(self, name)
+        if name not in SPECIES_TABLES:
+            return table
+        key = int(kappa)
+        if not 0 <= key < len(table):
+            raise IndexError(
+                f"应力 staging 表 {name!r} 的物种槽 {key} 越界（allocate_stress 定了 {len(table)} 槽）"
+            )
+        return table[key]
+
+    def nbytes(self) -> int:
+        """本 staging 占用的 device 字节数（``alpha`` 这类标量字段不计）。"""
+        total = 0
+        for field in dataclass_fields(self):
+            value = getattr(self, field.name)
+            items = value if isinstance(value, list) else [value]
+            total += sum(int(getattr(item, "nbytes", 0)) for item in items)
+        return total
 
 
 class GpuWorkspace:
@@ -201,12 +244,23 @@ class GpuWorkspace:
         radial_sizes: list[int],
         presence: NDArray[np.uint8],
         cutoff_rho_hartree: float,
+        species_index: NDArray[np.int32] | None = None,
     ) -> None:
-        """``allocate_forces``：D-staging 的驻留槽（形状逐项镜像 C++ ``allocate_forces``）。"""
+        """``allocate_forces``：D-staging 的驻留槽（形状逐项镜像 C++ ``allocate_forces``）。
+
+        ``species_index`` 是 caller-owned 的 ``(natom,)`` 逐原子物种号：threads 轨同样不把它做成
+        可读视图，但 C++ 在 prepare 时保留同一份事实派生出逐物种原子子集；这里也**留存**它，
+        因为应力 staging 的逐物种 ``positions_κ`` 槽长 ``natom_κ`` 只能在 ``allocate_stress`` 时由它算。
+        """
         cupy = self._cupy
         momenta = [np.asarray(item, dtype=np.int32).reshape(-1) for item in angular_by_species]
         sizes = [int(item) for item in radial_sizes]
         mask = np.asarray(presence, dtype=np.uint8).reshape(-1)
+        index = (
+            np.zeros(0, dtype=np.int64)
+            if species_index is None
+            else np.asarray(species_index, dtype=np.int64).reshape(-1)
+        )
         if len(momenta) != len(sizes) or len(momenta) != mask.size:
             raise ValueError(
                 f"angular_by_species({len(momenta)}) / radial_sizes({len(sizes)}) / "
@@ -214,6 +268,10 @@ class GpuWorkspace:
             )
         if int(natom) < 1:
             raise ValueError(f"natom 至少为 1（收到 {natom}）")
+        if index.size not in (0, int(natom)):
+            raise ValueError(
+                f"species_index 长度须为 0（单物种退化）或 natom（{int(natom)}），收到 {index.size}"
+            )
         if not float(cutoff_rho_hartree) > 0.0:
             raise ValueError(f"cutoff_rho_hartree 必须为正（收到 {cutoff_rho_hartree}）")
         self._field("positions", (int(natom), 3), cupy.float64)
@@ -239,45 +297,107 @@ class GpuWorkspace:
         self.angular_by_species = momenta
         self.radial_sizes = sizes
         self.presence = mask.copy()
+        self.species_index = index.copy()
         self.cutoff_rho_hartree = float(cutoff_rho_hartree)
         self._ready["forces"] = True
 
     def allocate_stress(self, alpha: float) -> None:
-        """``allocate_stress``：应力 staging（**host numpy**，见 :class:`StressStaging`）。
+        """``allocate_stress``：应力 staging（**device 驻留**，逐物种槽位，见 :class:`StressStaging`）。
 
         与 C++ ``prepare_stress`` 同一前置链（setup + eigensolve + kb + forces：应力与力共享同一份
-        UPF 表/positions/charges，只在最后一层微分分叉），且只支持**单物种** NCPP（``stress.h``
-        假设）。``alpha``（Bohr⁻²）在参考胞选定后视为常数并驻留（不随应变重选，否则会多出
-        ``∂α/∂ε`` 项）。
+        UPF 表/positions/charges，只在最后一层微分分叉）。逐物种槽位由 ``allocate_forces`` 登记的
+        ``angular_by_species``/``radial_sizes``/``species_index`` 决定（``nspecies`` 任意）：同一个
+        调用把各族表的形状从 1 份扩到 ``nspecies`` 份，**槽数与物种数同域**。``alpha``（Bohr⁻²）在
+        参考胞选定后视为常数并驻留（不随应变重选，否则会多出 ``∂α/∂ε`` 项）。
         """
         self.require("setup", "eigensolve", "kb", "forces")
         value = float(alpha)
         if not value > 0.0:
             raise ValueError(f"alpha 必须为正（Bohr⁻²，Ewald 分裂参数），收到 {alpha}")
-        if int(self.nspecies) != 1:
+        sizes = [int(item) for item in self.radial_sizes]
+        if not sizes:
             raise ValueError(
-                f"应力只实现 NCPP 单物种（stress.h 假设），allocate_forces 登记了 {self.nspecies} 个物种"
+                "应力 staging 需要逐物种表：allocate_forces 未登记任何物种（radial_sizes 为空）"
             )
-        radial_size = int(self.radial_sizes[0])
-        if radial_size < 1:
-            raise ValueError(f"径向网格点数至少为 1（收到 {radial_size}）")
+        if any(size < 1 for size in sizes):
+            raise ValueError(f"径向网格点数至少为 1（收到 {sizes}）")
+        cupy = self._cupy
         npt = int(self.npt)
+        counts = self._species_atom_counts()
+        ranks = [
+            kb_column_rank(momenta, atoms)
+            for momenta, atoms in zip(self.angular_by_species, counts)
+        ]
+        previous = self.stress
         self.stress = StressStaging(
             alpha=value,
             # 密度行序：GPU 轨 map_density() 恒等 ⇒ 行序即 C-order 展平网格下标（整网格 npt 行）。
-            g_cart=np.zeros((npt, 3), dtype=np.float64),
-            g_squared=np.zeros(npt, dtype=np.float64),
-            structure_factor=np.zeros(npt, dtype=np.complex128),
-            vxc_g=np.zeros(npt, dtype=np.complex128),
-            local_radial=np.zeros(radial_size, dtype=np.float64),
-            core_radial=np.zeros(radial_size, dtype=np.float64),
-            ewald_g_cart=np.zeros((0, 3), dtype=np.float64),
-            ewald_g_squared=np.zeros(0, dtype=np.float64),
-            ewald_structure_factor=np.zeros(0, dtype=np.complex128),
-            pair_vectors=np.zeros((0, 3), dtype=np.float64),
-            pair_distances=np.zeros(0, dtype=np.float64),
-            pair_charge_products=np.zeros(0, dtype=np.float64),
+            g_cart=self._reuse(previous, "g_cart", (npt, 3), cupy.float64),
+            g_squared=self._reuse(previous, "g_squared", npt, cupy.float64),
+            vxc_g=self._reuse(previous, "vxc_g", npt, cupy.complex128),
+            structure_factor=self._reuse_list(
+                previous, "structure_factor", [(npt,)] * len(sizes), cupy.complex128
+            ),
+            local_radial=self._reuse_list(
+                previous, "local_radial", [(size,) for size in sizes], cupy.float64
+            ),
+            # 无芯物种（无 PP_NLCC）槽留全 0（staging 契约；驱动层据此跳过 ⑦）。
+            core_radial=self._reuse_list(
+                previous, "core_radial", [(size,) for size in sizes], cupy.float64
+            ),
+            positions=self._reuse_list(
+                previous, "positions", [(atoms, 3) for atoms in counts], cupy.float64
+            ),
+            valence_charge=self._reuse_list(
+                previous, "valence_charge", [(1,)] * len(sizes), cupy.float64
+            ),
+            kb_coupling=self._reuse_list(
+                previous, "kb_coupling", [(rank * rank,) for rank in ranks], cupy.float64
+            ),
+            ewald_g_cart=self._reuse(previous, "ewald_g_cart", (0, 3), cupy.float64),
+            ewald_g_squared=self._reuse(previous, "ewald_g_squared", 0, cupy.float64),
+            ewald_structure_factor=self._reuse(
+                previous, "ewald_structure_factor", 0, cupy.complex128
+            ),
+            pair_vectors=self._reuse(previous, "pair_vectors", (0, 3), cupy.float64),
+            pair_distances=self._reuse(previous, "pair_distances", 0, cupy.float64),
+            pair_charge_products=self._reuse(
+                previous, "pair_charge_products", 0, cupy.float64
+            ),
         )
+
+    def stress_bytes(self) -> int:
+        """应力 staging 的 device 字节数（逐物种槽位随 ``nspecies`` 增长的增量在此可见）。"""
+        staging = self.stress
+        return 0 if staging is None else int(staging.nbytes())
+
+    def _species_atom_counts(self) -> list[int]:
+        """逐物种原子数 ``natom_κ``（``species_index`` 须非降序聚簇；ADR-0033 决策5 的物种-major 前提）。"""
+        index = np.asarray(self.species_index, dtype=np.int64).reshape(-1)
+        if index.size == int(self.natom):
+            return [int(np.count_nonzero(index == kappa)) for kappa in range(int(self.nspecies))]
+        if int(self.nspecies) == 1:
+            return [int(self.natom)]
+        raise ValueError(
+            f"多物种应力 staging 需要 species_index (natom = {int(self.natom)},)，"
+            f"收到 {index.size} 项（allocate_forces 的物种序与原子分组不同源）"
+        )
+
+    def _reuse(self, previous: StressStaging | None, name: str, shape: Any, dtype: Any) -> Any:
+        """单一应力表的分配/复用（同形同 dtype ⇒ 原地 zero-fill 复用，否则新分配）。"""
+        stored = None if previous is None else getattr(previous, name)
+        return self._slot(stored, shape, dtype)
+
+    def _reuse_list(
+        self, previous: StressStaging | None, name: str, shapes: list, dtype: Any
+    ) -> list:
+        """逐物种应力表的分配/复用（槽数变即裁/增，形状变只重分配该槽）。"""
+        stored = None if previous is None else getattr(previous, name)
+        kept = stored if isinstance(stored, list) else []
+        return [
+            self._slot(kept[index] if index < len(kept) else None, shape, dtype)
+            for index, shape in enumerate(shapes)
+        ]
 
     # ---- 生命周期 -----------------------------------------------------------------
     def rebind(self, layout: GpuLayout) -> None:
@@ -301,9 +421,10 @@ class GpuWorkspace:
         self.nspecies = 0
         self.angular_by_species: list[NDArray[np.int32]] = []
         self.radial_sizes: list[int] = []
+        self.species_index = np.zeros(0, dtype=np.int64)
         self.presence = np.zeros(0, dtype=np.uint8)
         self.cutoff_rho_hartree = 0.0
-        # 应力 staging 是 host numpy（非设备驻留）；换几何/重入 setup/clean 一律作废，须重 allocate。
+        # 应力 staging 是 device 驻留（逐物种槽位）；换几何/重入 setup/clean 一律作废，须重 allocate。
         self.stress: StressStaging | None = None
 
     def release(self) -> None:
@@ -372,9 +493,9 @@ class GpuWorkspace:
 
     # ---- 审计 ---------------------------------------------------------------------
     def vram_bytes(self) -> int:
-        """当前驻留的 device 字节数（显存预算审计；``clean()`` 后为 0）。"""
+        """当前驻留的 device 字节数（显存预算审计；含应力 staging，``clean()`` 后为 0）。"""
         total = 0
         for stored in self._data.values():
             items = stored if isinstance(stored, list) else [stored]
             total += sum(int(item.nbytes) for item in items)
-        return total
+        return total + self.stress_bytes()

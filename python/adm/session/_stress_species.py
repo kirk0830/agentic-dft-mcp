@@ -20,8 +20,9 @@
   物种 ``κ`` 的列块 = ``[Σ_{κ'<κ} rank_κ', Σ_{κ'≤κ} rank_κ')``，与
   ``stress_kb_coupling(kappa)`` 的 ``D_κ`` 块同序 ⇒ ``becp_κ = c†P[:, 块]`` 与该物种投影子列序一致。
 
-范围：``nspin=1`` / LDA（``lda_pz``）/ NCPP / 任意物种数，**仅 threads 轨**（逐物种原语面
-``stress_species_*`` + ``kappa`` 参数是 threads 的 C++ 驻留能力；GPU/MPI 轨归 18c/18d）。
+范围：``nspin=1`` / LDA（``lda_pz``）/ NCPP / 任意物种数，**threads 与 GPU 两轨已同形**（逐物种
+原语面 ``stress_species_*`` + ``kappa`` 参数：threads 是 C++ 驻留能力，GPU 是 device 逐物种槽位；
+MPI 轨归 18d）。
 本模块不新造公式：E_loc,κ / E_cc,κ 分别由 :func:`adm.scf.potential.calc_vloc` 与
 :func:`adm.scf.stress_analytic.calc_stress_nlcc_core_energy` 从**驻留 staging** 算出（与参考
 SCF / 解析参考同一个公开函数）。

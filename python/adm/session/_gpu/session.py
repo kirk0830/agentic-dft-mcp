@@ -173,19 +173,18 @@ class GpuSession(
         cutoff_rho_hartree: float,
     ) -> None:
         self._open_workspace().allocate_forces(
-            natom, list(angular_by_species), list(radial_sizes), presence, cutoff_rho_hartree
+            natom,
+            list(angular_by_species),
+            list(radial_sizes),
+            presence,
+            cutoff_rho_hartree,
+            np.asarray(species_index, dtype=np.int64).reshape(-1),
         )
-        # species_index 是 ``forces`` 的 caller-owned 入参（threads 轨也不驻留它）；这里只校验长度。
-        index = np.asarray(species_index, dtype=np.int32).reshape(-1)
-        if index.size not in (0, int(natom)):
-            raise ValueError(
-                f"species_index 长度须为 0（单物种）或 natom（{int(natom)}），收到 {index.size}"
-            )
         self._live.clear()
 
     # ---- GPU 轨 affordance（facade 之外，供审计/诊断） -----------------------------
     def residency_bytes(self) -> int:
-        """当前 device 驻留字节数（显存预算审计；``clean()`` 后为 0）。"""
+        """当前 device 驻留字节数（显存预算审计；含应力 staging 的逐物种槽位，``clean()`` 后为 0）。"""
         if self._workspace is None:
             return 0
         return int(self._workspace.vram_bytes())

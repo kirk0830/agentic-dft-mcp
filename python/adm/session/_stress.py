@@ -19,13 +19,14 @@ G 集合口径：密度球内 G 取**驻留密度行序**（``map_density`` 的 
 核实际求和的那一批行——与 ``stress_analytic`` 的“按截断重枚举球”不同源，对照时须喂同一批
 ``g_cart``（见 ``tests/python/test_session/test_stress_binding.py``）。
 
-三 backend 共用本模块：threads/MPI 轨的 12 张表驻留在 C++（设备侧无消费者），GPU 轨的表是
-host numpy（该轨无 cupy 应力核，七个原语委托冻结的 numpy 解析核，见 ``_gpu/stress.py``）；
+三 backend 共用本模块：threads/MPI 轨的 12 张表驻留在 C++（设备侧无消费者），GPU 轨的表**驻留
+device**（该轨无 cupy 应力核，七个原语按逐物种槽位经显式 ``cupy.asnumpy`` 取 host 副本委托冻结的
+numpy 解析核，见 ``_gpu/stress.py``；``residency_bytes`` 因此会计入这份增量）；
 ``stress_ewald_*_capacity`` 在 GPU 轨为 ``None``（表可增长）。
 
 范围：``nspin=1`` / LDA（``lda_pz``）/ NCPP；**物种数任意**（多物种的 ④⑤⑦ 逐物种调核累加在
-:mod:`adm.session._stress_species`，逐物种原语面目前只有 threads 轨——GPU/MPI 轨归 18c/18d）。
-NLCC 项标实验性。
+:mod:`adm.session._stress_species`，逐物种原语面 threads（18b）/ GPU（18c）两轨已同形，MPI 轨归
+18d）。NLCC 项标实验性。
 
 生产入口 :func:`calc_stress` 是 :func:`stress_terms` 的薄封装（三轨同一份 Python 编排）；
 它**不上 facade、不注册 MCP tool**（tool 面归 16c-3，ADR-0042 D5）。
