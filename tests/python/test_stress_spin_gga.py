@@ -422,6 +422,7 @@ def _cubic_pbe_state():
     }
 
 
+@needs_libxc
 @pytest.mark.parametrize("path", GGA_CASES, ids=lambda path: path.stem)
 def test_gga_assembly_reproduces_golden_total_from_the_density(path):
     """**只给密度**：③ 的组装（口径现算 ``E_xc``/``Σv·ρ`` + ``A`` 通量）等于 golden 总装。
@@ -448,6 +449,7 @@ def test_gga_assembly_reproduces_golden_total_from_the_density(path):
     assert np.array_equal(flux_given, flux)
 
 
+@needs_libxc
 @pytest.mark.parametrize("path", SPIN_CASES, ids=lambda path: path.stem)
 def test_spin_assembly_reproduces_golden_total_from_the_density(path):
     """自旋分支：``rho_spin_grid`` → per-channel 对角 + 交叉通道通量 = golden 总装。"""
@@ -484,6 +486,7 @@ def test_lda_scalar_state_keeps_the_legacy_xc_path():
     assert set(stress.terms()) == set(TERM_NAMES)  # 七项名不变（xc_flux 只是诊断场）
 
 
+@needs_libxc
 def test_spin_lda_assembly_degenerates_to_the_scalar_kernel():
     """ζ=0（``ρ_up = ρ_down = ρ/2``）的 per-channel 对角项 == nspin=1 LDA-PZ 标量式。"""
     density = _density_grid()
@@ -494,6 +497,7 @@ def test_spin_lda_assembly_degenerates_to_the_scalar_kernel():
     assert np.array_equal(flux, np.zeros((3, 3)))
 
 
+@needs_libxc
 def test_reference_xc_scalars_are_used_verbatim():
     """给出参考 SCF 标量时直接用：``xc_energy`` 加 Δ ⇒ 对角整体平移 ``Δ/Ω``（不重算 XC）。"""
     state = _cubic_pbe_state()
