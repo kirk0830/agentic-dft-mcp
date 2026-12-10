@@ -27,7 +27,6 @@ from __future__ import annotations
 from enum import Enum
 
 from ._dense import _solve_k_point_local
-from ._kparallel import _solve_k_point
 from ._matrixfree import _solve_matrixfree_all
 from ._potential import _check_spin_grid
 
@@ -172,7 +171,8 @@ def _solve_dense_all(k_bases, kb_matrices, potential_g, grid_shape, diagonalize_
     """稠密策略：逐 k 装配 ``H`` 再全谱对角化，返回 ``(evals_all, evecs_all)``（各 ``ng``）。
 
     ``k_pool is None`` 在本进程串行（与引入 k 并行前逐位相同）；否则把 ``(ik, potential_g)``
-    分发给 worker（``map`` 保序，故 k 求和顺序与串行一致）。
+    分发给 worker，并由池按 ``ik`` 还原顺序，故 k 求和顺序与串行一致。并行上下文（k 球 / KB
+    矩阵 / 对角化 kernel）由池显式持有，本函数只送当步的势。
     """
     if k_pool is None:
         solutions = [
@@ -180,7 +180,5 @@ def _solve_dense_all(k_bases, kb_matrices, potential_g, grid_shape, diagonalize_
             for basis, kb_matrix in zip(k_bases, kb_matrices)
         ]
     else:
-        solutions = k_pool.map(
-            _solve_k_point, [(ik, potential_g) for ik in range(len(k_bases))]
-        )
+        solutions = k_pool.map_k_points(potential_g, len(k_bases))
     return [solution[0] for solution in solutions], [solution[1] for solution in solutions]

@@ -9,7 +9,7 @@
 时是 ir-k = 4 k。串行基线是 ``n_workers=1``。
 
 注意：串行路径用父进程默认的多线程 BLAS，worker 里把 OpenBLAS 钉到 1 线程（fork 后继承的
-线程池会退化，见 ``run_scf._init_k_worker``），故两者数值只到 ULP 级一致（测试容差 1e-11）。
+线程池会退化，见 ``run_scf._k_worker_main``），故两者数值只到 ULP 级一致（测试容差 1e-11）。
 """
 
 import os

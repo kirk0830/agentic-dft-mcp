@@ -5,7 +5,8 @@
 ``abk.session.Session`` 的编排代码在三个 backend 之间不换形态。差别只在**执行体**：
 
 - 驻留句柄 → :class:`abk.session._gpu.workspace.GpuWorkspace`（cupy device 数组，C++
-  ``CpuCalculationContext`` 的 GPU 对应物）；单次 SCF 驻留，``clean()`` 整批释放。
+  ``CpuCalculationContext`` 的 GPU 对应物）；同形缓冲**跨运行复用**（重入 ``setup`` 不清空
+  device 内存，``clean()`` 才整批释放）。
 - 9 个热点原语 → **只消费**既有 cupy 原语（ADR-0019 不复制公式）：``hamiltonian_gpu.hpsi``
   （矩阵自由 H 作用）、``rayleigh_ritz_gpu.rayleigh_ritz``、``davidson_gpu.davidson``、
   ``planewave_gpu.fft_grid_to_g`` / ``fft_g_to_grid``；包装见 ``_gpu/hotops.py``。
@@ -76,8 +77,8 @@ class GpuSession(HotOps, ScalarAccessors, ObjectAccessors, ViewAccessors, WriteA
         n_threads: 与 threads 轨同名的构造参数；GPU 轨的并行度由设备/W 决定，本参数只做记录
             与 ``n_threads`` 属性回读（不对应任何 CUDA 配置）。
 
-    ``clean()`` 后除 ``setup()`` 外的入口一律 ``RuntimeError``；``setup()`` 可重入（重建布局与
-    驻留缓冲 ⇒ 已 ``prepare_*`` 的组失效，须重 prepare）。
+    ``clean()`` 后除 ``setup()`` 外的入口一律 ``RuntimeError``；``setup()`` 可重入（**保留同形
+    device 缓冲**、重建布局 ⇒ 已 ``prepare_*`` 的组失效，须重 prepare；见 ``GpuWorkspace.rebind``）。
     """
 
     def __init__(self, backend: str = "gpu", n_threads: int = 1) -> None:
@@ -108,11 +109,18 @@ class GpuSession(HotOps, ScalarAccessors, ObjectAccessors, ViewAccessors, WriteA
         cutoff: float,
         k_cart: NDArray[np.float64],
     ) -> None:
-        """备料一次：几何 → 球/网格枚举（numpy 参考实现）→ device 驻留标量场（可重入）。"""
-        if self._workspace is not None:
-            self._workspace.release()
+        """备料一次：几何 → 球/网格枚举（numpy 参考实现）→ device 驻留标量场（可重入）。
+
+        重入时**复用同一 workspace**（跨 SCF 运行的 device 缓冲保留，``allocate_*`` 逐场按
+        shape/dtype zero-fill 复用；形状变才重分配），不先整批 release——整批释放只发生在
+        ``clean()``。已 ``prepare_*`` 的组在重入后失效（须重 prepare）。
+        """
         layout = GpuLayout(lattice, cutoff, k_cart)
-        workspace = GpuWorkspace(layout)
+        workspace = self._workspace
+        if workspace is None:
+            workspace = GpuWorkspace(layout)
+        else:
+            workspace.rebind(layout)
         workspace.allocate_setup()
         self._layout = layout
         self._workspace = workspace

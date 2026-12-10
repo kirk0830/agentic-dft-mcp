@@ -1,8 +1,13 @@
 """``GpuWorkspace``：GPU 轨的驻留句柄（device 数组 + 分组生命周期）。
 
 它是 C++ ``CpuCalculationContext``（RAII 驻留内存）的 **GPU 对应物**（ADR-0030 增补 A1 契约 2）：
-一次 SCF 的驻留缓冲全部在 ``setup`` / ``prepare_*`` 时按组分配，``clean()`` 时整批释放；跨 SCF
-复用（换几何再 setup 时保留同形缓冲）与 k 并行设备驻留是 **07b 卡**，本卡只做单次 SCF 驻留。
+一次 SCF 的驻留缓冲全部在 ``setup`` / ``prepare_*`` 时按组分配，``clean()`` 时整批释放。
+
+**跨运行复用（07b-1）**：``allocate_*`` 幂等——同 shape/dtype 的同名槽**原地 zero-fill 复用**
+（device 指针不变，不重新分配），异形槽才重新分配；``rebind`` 换几何时只更新布局尺寸并让已
+``prepare_*`` 的组失效，**不释放** device 内存 ⇒ 同一 session 连跑两次 SCF 不再整体重分配。
+复用必须清零：残留值漏进下一次运行会让结果静默偏离，故每个复用槽都先 ``fill(0)``。
+``clean()`` 仍是显式整批 teardown（``release``）。k 点 stream 并行按 ADR-0037 后置（profiling 驱动）。
 
 本类只做**存储与就绪记账**，不含任何物理：分配形状来自 :class:`abk.session._gpu.layout.GpuLayout`
 （球长/网格），数值一律由 ``session`` 的热点核与 ``push_X`` 写点填。所有数组是 **cupy device
@@ -60,16 +65,7 @@ class GpuWorkspace:
         self.layout = layout
         self.npt = int(layout.npt)
         self._data: dict[str, Any] = {}
-        self._ready: dict[str, bool] = {name: False for name in fields.GROUPS}
-        self.nband = 0
-        self.expansion_factor = 0
-        self.kb_rank = 0
-        self.natom = 0
-        self.nspecies = 0
-        self.angular_by_species: list[NDArray[np.int32]] = []
-        self.radial_sizes: list[int] = []
-        self.presence = np.zeros(0, dtype=np.uint8)
-        self.cutoff_rho_hartree = 0.0
+        self._reset_state()
 
     @property
     def cupy(self):
@@ -80,15 +76,43 @@ class GpuWorkspace:
         """
         return self._cupy
 
+    # ---- 分配工具（同形槽 zero-fill 复用） -----------------------------------------
+    def _slot(self, previous: Any, shape: Any, dtype: Any) -> Any:
+        """取一个驻留槽：同形同 dtype ⇒ **原地 zero-fill 复用**（device 指针不变），否则新分配。
+
+        复用**必须**清零——上一运行的残留值若被本次运行读到，结果会静默偏离（卡面「跨运行污染」）；
+        逐位门只能兜底，正确性不靠兜底。
+        """
+        wanted = (int(shape),) if isinstance(shape, int) else tuple(int(size) for size in shape)
+        if previous is not None and tuple(previous.shape) == wanted and previous.dtype == dtype:
+            previous.fill(0)
+            return previous
+        return self._cupy.zeros(wanted, dtype=dtype)
+
+    def _field(self, name: str, shape: Any, dtype: Any) -> None:
+        """无索引场的分配/复用（名即槽键）。"""
+        self._data[name] = self._slot(self._data.get(name), shape, dtype)
+
+    def _per_index(self, name: str, shapes: tuple, dtype: Any) -> list:
+        """逐 k/逐物种场的逐项分配/复用（项数变即裁/增，形状变只重分配该项）。"""
+        previous = self._data.get(name)
+        kept = previous if isinstance(previous, list) else []
+        slots = [
+            self._slot(kept[index] if index < len(kept) else None, shape, dtype)
+            for index, shape in enumerate(shapes)
+        ]
+        self._data[name] = slots
+        return slots
+
     # ---- 分组分配 -----------------------------------------------------------------
     def allocate_setup(self) -> None:
         """``setup``：整网格标量场（实空间密度 / 密度 G / 实空间势 / 内部 V(G)）。"""
         cupy = self._cupy
         npt = self.npt
-        self._data["rho_grid"] = cupy.zeros(npt, dtype=cupy.float64)
-        self._data["rho_g"] = cupy.zeros(npt, dtype=cupy.complex128)
-        self._data["potential_grid_field"] = cupy.zeros(npt, dtype=cupy.complex128)
-        self._data["potential_g"] = cupy.zeros(npt, dtype=cupy.complex128)
+        self._field("rho_grid", npt, cupy.float64)
+        self._field("rho_g", npt, cupy.complex128)
+        self._field("potential_grid_field", npt, cupy.complex128)
+        self._field("potential_g", npt, cupy.complex128)
         self._ready["setup"] = True
 
     def allocate_eigensolve(self, nband: int, expansion_factor: int) -> None:
@@ -101,11 +125,10 @@ class GpuWorkspace:
         if factor < 2:
             raise ValueError(f"expansion_factor 至少为 2（收到 {expansion_factor}）")
         ng_per_k = self.layout.ng_per_k()
+        shapes = [(band, ng) for ng in ng_per_k]
         for name in ("wfc", "wfc_back", "hpsi_apply", "hpsi_rotated"):
-            self._data[name] = [
-                cupy.zeros((band, ng), dtype=cupy.complex128) for ng in ng_per_k
-            ]
-        self._data["evals"] = [cupy.zeros(band, dtype=cupy.float64) for _ in ng_per_k]
+            self._per_index(name, shapes, cupy.complex128)
+        self._per_index("evals", [(band,) for _ in ng_per_k], cupy.float64)
         self.nband = band
         self.expansion_factor = factor
         self._ready["eigensolve"] = True
@@ -115,27 +138,27 @@ class GpuWorkspace:
         cupy = self._cupy
         rank = kb_column_rank(angular_momenta, natom)
         ng_per_k = self.layout.ng_per_k()
-        self._data["kinetic"] = [cupy.zeros(ng, dtype=cupy.float64) for ng in ng_per_k]
-        self._data["g_shifted"] = [cupy.zeros((ng, 3), dtype=cupy.float64) for ng in ng_per_k]
-        self._data["kb_p"] = [cupy.zeros((ng, rank), dtype=cupy.complex128) for ng in ng_per_k]
-        self._data["kb_c"] = cupy.zeros((rank, rank), dtype=cupy.float64)
+        self._per_index("kinetic", [(ng,) for ng in ng_per_k], cupy.float64)
+        self._per_index("g_shifted", [(ng, 3) for ng in ng_per_k], cupy.float64)
+        self._per_index("kb_p", [(ng, rank) for ng in ng_per_k], cupy.complex128)
+        self._field("kb_c", (rank, rank), cupy.float64)
         self.kb_rank = rank
         self._ready["kb"] = True
 
     def allocate_rho(self) -> None:
         """``prepare_rho``：``rho_complex``（grid_to_g 的缺省实空间操作数）。"""
-        self._data["rho_complex"] = self._cupy.zeros(self.npt, dtype=self._cupy.complex128)
+        self._field("rho_complex", self.npt, self._cupy.complex128)
         self._ready["rho"] = True
 
     def allocate_potential(self) -> None:
         """``prepare_potential``：三势独立输入（``vh_g`` / ``vloc_g`` / ``vxc_grid``）+ scratch。"""
         cupy = self._cupy
         npt = self.npt
-        self._data["vh_g"] = cupy.zeros(npt, dtype=cupy.complex128)
-        self._data["vloc_g"] = cupy.zeros(npt, dtype=cupy.complex128)
-        self._data["vxc_grid"] = cupy.zeros(npt, dtype=cupy.float64)
-        self._data["vxc_complex"] = cupy.zeros(npt, dtype=cupy.complex128)
-        self._data["vxc_g"] = cupy.zeros(npt, dtype=cupy.complex128)
+        self._field("vh_g", npt, cupy.complex128)
+        self._field("vloc_g", npt, cupy.complex128)
+        self._field("vxc_grid", npt, cupy.float64)
+        self._field("vxc_complex", npt, cupy.complex128)
+        self._field("vxc_g", npt, cupy.complex128)
         self._ready["potential"] = True
 
     def allocate_forces(
@@ -160,28 +183,24 @@ class GpuWorkspace:
             raise ValueError(f"natom 至少为 1（收到 {natom}）")
         if not float(cutoff_rho_hartree) > 0.0:
             raise ValueError(f"cutoff_rho_hartree 必须为正（收到 {cutoff_rho_hartree}）")
-        self._data["positions"] = cupy.zeros((int(natom), 3), dtype=cupy.float64)
-        self._data["charges"] = cupy.zeros(int(natom), dtype=cupy.float64)
-        self._data["beta_radial"] = [
-            cupy.zeros(int(item.size) * size, dtype=cupy.float64)
-            for item, size in zip(momenta, sizes)
-        ]
-        self._data["projector_coupling"] = [
-            cupy.zeros(int(item.size) ** 2, dtype=cupy.float64) for item in momenta
-        ]
-        self._data["grid_radius"] = [
-            cupy.zeros(size, dtype=cupy.float64) for size in sizes
-        ]
-        self._data["grid_weights"] = [
-            cupy.zeros(size, dtype=cupy.float64) for size in sizes
-        ]
-        self._data["vloc_form_factor"] = [
-            cupy.zeros(self.npt, dtype=cupy.complex128) for _ in sizes
-        ]
+        self._field("positions", (int(natom), 3), cupy.float64)
+        self._field("charges", int(natom), cupy.float64)
+        self._per_index(
+            "beta_radial", [(int(item.size) * size,) for item, size in zip(momenta, sizes)],
+            cupy.float64,
+        )
+        self._per_index(
+            "projector_coupling", [(int(item.size) ** 2,) for item in momenta], cupy.float64
+        )
+        self._per_index("grid_radius", [(size,) for size in sizes], cupy.float64)
+        self._per_index("grid_weights", [(size,) for size in sizes], cupy.float64)
+        self._per_index("vloc_form_factor", [(self.npt,) for _ in sizes], cupy.complex128)
         # presence=0（该物种无 NLCC）⇒ 槽长度 0（threads 轨同为空视图，staging 以 .size 判分支）。
-        self._data["core_form_factor"] = [
-            cupy.zeros(self.npt if int(flag) else 0, dtype=cupy.complex128) for flag in mask
-        ]
+        self._per_index(
+            "core_form_factor",
+            [(self.npt if int(flag) else 0,) for flag in mask],
+            cupy.complex128,
+        )
         self.natom = int(natom)
         self.nspecies = len(sizes)
         self.angular_by_species = momenta
@@ -191,19 +210,34 @@ class GpuWorkspace:
         self._ready["forces"] = True
 
     # ---- 生命周期 -----------------------------------------------------------------
-    def release(self) -> None:
-        """整批释放（``clean()`` / 重入 ``setup()``）；之后 ``array`` 入口一律 RuntimeError。"""
-        self._data.clear()
+    def rebind(self, layout: GpuLayout) -> None:
+        """换一次几何但**保留同形 device 缓冲**（跨 SCF 运行复用；``clean()`` 不走这里）。
+
+        只更新布局/网格尺寸并让已 ``prepare_*`` 的组失效（未重 prepare 前 ``array`` 一律
+        ``RuntimeError``，保住「重入 setup ⇒ 须重 prepare」的旧契约）；device 内存**不释放**，
+        随后的 ``allocate_*`` 逐场按 shape/dtype 复用并 zero-fill。
+        """
+        self.layout = layout
+        self.npt = int(layout.npt)
+        self._reset_state()
+
+    def _reset_state(self) -> None:
+        """就绪位 + 几何/尺寸记账归零（**不含** ``_data``：缓冲去留由调用方决定）。"""
         self._ready = {name: False for name in fields.GROUPS}
         self.nband = 0
         self.expansion_factor = 0
         self.kb_rank = 0
         self.natom = 0
         self.nspecies = 0
-        self.angular_by_species = []
-        self.radial_sizes = []
+        self.angular_by_species: list[NDArray[np.int32]] = []
+        self.radial_sizes: list[int] = []
         self.presence = np.zeros(0, dtype=np.uint8)
         self.cutoff_rho_hartree = 0.0
+
+    def release(self) -> None:
+        """整批释放（``clean()``）；之后 ``array`` 入口一律 RuntimeError。"""
+        self._data.clear()
+        self._reset_state()
 
     def require(self, *groups: str) -> None:
         """组就绪守卫：未 ``prepare_*`` 就调热核是调用方的顺序错误（``RuntimeError``）。"""
@@ -215,10 +249,15 @@ class GpuWorkspace:
         return bool(self._ready.get(group, False))
 
     # ---- 存储访问 -----------------------------------------------------------------
-    def array(self, name: str, index: int | None = None):
+    def array(self, name: str, index: int | None = None) -> Any:
         """按场名取 device 数组（逐 k/逐物种场取列表项；缺索引/未分配即报错）。"""
         spec = fields.spec_of(name)
         key = fields.require_index(spec, index)
+        if not self._ready.get(spec.group, False):
+            # 换几何重入 setup 后缓冲仍在，但其形状只对旧布局成立 ⇒ 未重 prepare 前不得被读。
+            raise RuntimeError(
+                f"驻留组 {spec.group!r} 未就绪（场 {name!r}）：须先完成对应 setup/prepare_*"
+            )
         try:
             stored = self._data[name]
         except KeyError as error:
@@ -235,7 +274,11 @@ class GpuWorkspace:
 
     def arrays(self, name: str) -> list:
         """逐 k/逐物种场的全部项（只读消费用；非列表场即 TypeError）。"""
-        fields.spec_of(name)
+        spec = fields.spec_of(name)
+        if not self._ready.get(spec.group, False):
+            raise RuntimeError(
+                f"驻留组 {spec.group!r} 未就绪（场 {name!r}）：须先完成对应 setup/prepare_*"
+            )
         stored = self._data.get(name)
         if not isinstance(stored, list):
             raise TypeError(f"场 {name!r} 不是逐索引场")

@@ -509,7 +509,7 @@ def _assert_results_close(reference, candidate, rtol=1e-11, atol=1e-11):
     """并行 vs 串行：同一 H、同一 k 求和顺序，差异只来自 BLAS 线程数的浮点 ULP。
 
     worker 里把 OpenBLAS 线程钉到 1（否则 fork 后继承的 BLAS 线程池在子进程里退化，见
-    ``run_scf._init_k_worker``），而父进程的串行路径用默认多线程 BLAS；``eigh`` 在两种线程数下
+    ``run_scf._k_worker_main``），而父进程的串行路径用默认多线程 BLAS；``eigh`` 在两种线程数下
     给出 ULP 级不同的本征矢（正交变换的求和顺序不同）。实测 2×2×2：``|ΔE| ≤ 2e-15``、
     ``max|Δε| ≤ 3e-14``、``max|Δρ| ≤ 4e-16``、``max|ΔF| ≤ 1e-15``，全部远小于这里的容差。
     对照实验（``OPENBLAS_NUM_THREADS=1`` 让父进程也单线程）下两者**逐位相同**，说明差异

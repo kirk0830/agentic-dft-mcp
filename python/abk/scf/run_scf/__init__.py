@@ -155,7 +155,7 @@ from ._io import _print_iteration, _print_nlcc_disabled
 from ._kparallel import (
     _check_n_workers,
     _close_k_pool,
-    _init_k_worker,
+    _k_worker_main,
     _limit_worker_blas_threads,
     _make_k_pool,
     _solve_k_point,
