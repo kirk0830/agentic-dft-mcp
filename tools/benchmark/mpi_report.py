@@ -1,4 +1,4 @@
-"""Stage M M4 报告汇总：matrix / comm / p1-pin 三份 JSONL → ``docs/benchmarks`` md + 精简 JSON。
+"""Stage M M4 报告汇总：matrix / comm / p1-pin 三份 JSONL → ``.qoder/benchmarks`` md + 精简 JSON。
 
 只做**数据整形**，不重算任何物理量：所有数字都来自
 :mod:`tools.benchmark.matrix`（耗时 / 正确性门 / L2 / 紧 tol 主门）与
@@ -14,7 +14,7 @@
 
     python -m tools.benchmark.mpi_report --records /tmp/adm-benchmark-m4/records.jsonl \\
         --comm /tmp/adm-benchmark-m4/comm.jsonl --pin /tmp/adm-benchmark-m4/p1_pin.jsonl \\
-        --outdir docs/benchmarks --name stage-m-mpi-benchmark
+        --outdir .qoder/benchmarks --name stage-m-mpi-benchmark
 """
 
 from __future__ import annotations
@@ -75,7 +75,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--records", required=True, help="matrix JSONL（计时 + 门）")
     parser.add_argument("--comm", default=None, help="通信 microbench JSONL")
     parser.add_argument("--pin", default=None, help="P=1 钉门 JSONL")
-    parser.add_argument("--outdir", default="docs/benchmarks", help="输出目录")
+    parser.add_argument("--outdir", default=".qoder/benchmarks", help="输出目录")
     parser.add_argument("--name", default="stage-m-mpi-benchmark", help="输出文件名（无扩展）")
     args = parser.parse_args(argv)
 

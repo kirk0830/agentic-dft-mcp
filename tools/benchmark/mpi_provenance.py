@@ -61,7 +61,7 @@ def reproduce_lines(records: list[dict], name: str) -> list[str]:
         "# 报告",
         "python -m tools.benchmark.mpi_report --records /tmp/adm-benchmark-m4/records.jsonl \\",
         "    --comm /tmp/adm-benchmark-m4/comm.jsonl --pin /tmp/adm-benchmark-m4/p1_pin.jsonl \\",
-        f"    --outdir docs/benchmarks --name {name}",
+        f"    --outdir .qoder/benchmarks --name {name}",
         "```",
         "线程配额：MPI 轨每 rank 的 `OPENBLAS_NUM_THREADS`/`OMP_NUM_THREADS` 经 "
         "`MpiSession(env=...)` 注入 server 子进程，P×BLAS×FFTW ≤ 12（核数）；threads 轨沿用 T6 "

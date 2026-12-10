@@ -177,19 +177,19 @@ def main(argv: list[str] | None = None) -> int:
         default=str(Path(__file__).resolve().parent.parent),
         help="仓库根目录（用于定位默认路径与文档）",
     )
-    parser.add_argument("--registry", help="缩写注册表路径（默认 <root>/docs/design/abbreviations.md）")
+    parser.add_argument("--registry", help="缩写注册表路径（默认 <root>/tools/naming/abbreviations.md）")
     parser.add_argument(
-        "--exemptions", help="豁免登记表路径（默认 <root>/docs/design/naming-exemptions.md）"
+        "--exemptions", help="豁免登记表路径（默认 <root>/tools/naming/naming-exemptions.md）"
     )
     parser.add_argument("-q", "--quiet", action="store_true", help="只输出统计")
     arguments = parser.parse_args(argv)
 
     root = Path(arguments.root).resolve()
-    registry_path = Path(arguments.registry).resolve() if arguments.registry else root / "docs/design/abbreviations.md"
+    registry_path = Path(arguments.registry).resolve() if arguments.registry else root / "tools/naming/abbreviations.md"
     exemptions_path = (
         Path(arguments.exemptions).resolve()
         if arguments.exemptions
-        else root / "docs/design/naming-exemptions.md"
+        else root / "tools/naming/naming-exemptions.md"
     )
 
     if not registry_path.exists():

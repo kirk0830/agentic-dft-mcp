@@ -44,7 +44,7 @@ CHECK_EXEMPT_STALE = "naming-exemption-stale"
 
 #: 非缩写的普通英文短词（政策无关的语言事实，非缩写白名单）。
 #: 只放"本身就是一个完整英文词"的段；buf/vec/tmp/ptr 之类的短写一律不放，
-#: 它们必须走 docs/design/abbreviations.md 登记。
+#: 它们必须走 tools/naming/abbreviations.md 登记。
 #: 例外：`calc` 是 RULES §3 明定的物理量计算前缀（calc_<量>），按普通词处理。
 #: 补录记录：`slab`（wave-3/01）—— 与已收录的 slot/spin/step 同类的完整英文词，
 #: 是"实空间 z 向连续切片"的通用叫法；它不是缩写，故按本文档 §4 补进本表而非注册表。

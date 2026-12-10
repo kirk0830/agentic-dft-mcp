@@ -2,7 +2,7 @@
 
 > Bringing intelligence into DFT engine.
 
-[中文](../README.md) | **English**
+[中文](README.md) | **English**
 
 We have all been wondering: what does the arrival of the AI-coding era mean for tool development
 in computational chemistry and condensed matter physics?
@@ -60,8 +60,7 @@ entry point. SCF is decomposed into one tool per step — diagonalization, densi
 occupation, mixing, convergence check — and the agent, drawing on its own computational chemistry
 knowledge, strings them together round by round, personally.
 
-What makes the primitives orchestrable by an agent is that every return value is **self-describing**
-(schema: [`design/mcp-metadata-schema.md`](design/mcp-metadata-schema.md)):
+What makes the primitives orchestrable by an agent is that every return value is **self-describing**:
 
 | Element | Content |
 |---|---|
@@ -205,13 +204,7 @@ PYTHONPATH=python ~/data/micromamba/envs/adm-gpu/bin/python -m adm.mcp          
 PYTHONPATH=python ~/data/micromamba/envs/adm-gpu/bin/python -m adm.mcp stdio    # explicit transport
 ```
 
-How the agent orchestrates (tool-name mapping, round-by-round sequences, affordance usage, when
-handles must be re-fetched) is documented in
-[`design/agent-scf-orchestration.md`](design/agent-scf-orchestration.md) §9.
-
 ### 3.6 The tool surface (45 tools, v0.1.0)
-
-Full inventory, naming, and adjudication basis: `design/mcp-metadata-schema.md` §7 (ADR-0042 D1/D2).
 
 | Family | Count | Tools |
 |---|---|---|
@@ -248,8 +241,8 @@ engineering (GPU k-point stream parallelism, profiling-driven optimization, work
 semantics), erf smooth cutoff, symmetrization (`symmetrize_rho_g`), and stress coverage for
 multi-species / spin / GGA.
 
-The complete follow-up list and progress live in [`dashboard.json`](dashboard.json) and
-[`../CHANGELOG.md`](../CHANGELOG.md); this document promises only what has actually been run.
+The complete changelog lives in [`CHANGELOG.md`](CHANGELOG.md); this document promises only what
+has actually been run.
 
 ## 5. Acknowledgment
 
@@ -259,12 +252,5 @@ adm v0.1.0 was completed entirely with the support of the Qoder open-source supp
 
 | Topic | File |
 |---|---|
-| Resuming work & workflow (entry for new sessions) | [`GUIDE.md`](GUIDE.md) |
-| North star: product positioning and philosophy of agent-as-DFT-engine | [`adr/0021-northstar-agentic-dft-mcp.md`](adr/0021-northstar-agentic-dft-mcp.md) |
-| MCP tool-layer design (tool surface / naming / backends / v0.1.0 scope) | [`adr/0042-mcp-tool-layer-design.md`](adr/0042-mcp-tool-layer-design.md) |
-| Independent identity: the name `adm`, README philosophy, CI | [`adr/0043-adm-rename-readme-ci.md`](adr/0043-adm-rename-readme-ci.md) |
-| Metadata schema and tool inventory (§7) | [`design/mcp-metadata-schema.md`](design/mcp-metadata-schema.md) |
-| Agent orchestration guide (round sequences / calling via MCP / physical guardrails, §9) | [`design/agent-scf-orchestration.md`](design/agent-scf-orchestration.md) |
-| Environments (mirrors / dependencies / bindings / server / msgpack) | `env/` (`02-packages.md` §6 is the Python dependency ledger) |
-| Progress dashboard and changelog | [`dashboard.json`](dashboard.json), [`../CHANGELOG.md`](../CHANGELOG.md) |
-| Development rules | [`../RULES.md`](../RULES.md), [`../AGENTS.md`](../AGENTS.md) |
+| Changelog | [`CHANGELOG.md`](CHANGELOG.md) |
+| Development rules | [`RULES.md`](RULES.md), [`AGENTS.md`](AGENTS.md) |

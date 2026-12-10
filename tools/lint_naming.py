@@ -35,7 +35,7 @@ readability-identifier-length 只管**最小**长度；"总长 / 段长 / 下划
 
 豁免：`// NOLINT(naming-xxx): 理由` 写在声明同一行，或独占一行放在声明上一行；
 理由缺失视为无效豁免；被豁免的 (标识符, check) 必须登记在
-docs/design/naming-exemptions.md，否则报 naming-exemption-unregistered；
+tools/naming/naming-exemptions.md，否则报 naming-exemption-unregistered；
 登记了却没人用则报 naming-exemption-stale。
 
 用法：

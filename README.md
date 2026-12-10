@@ -2,7 +2,7 @@
 
 > Bringing intelligence into DFT engine.
 
-**中文 | [English](docs/README.en.md)**
+**中文 | [English](README.en.md)**
 
 我们都在想，AI-coding 时代的到来，对计算化学与凝聚态物理领域的工具开发，究竟意味着什么。
 
@@ -45,8 +45,7 @@ v0.1.0 的 server 只暴露**原语（primitive）**，不提供"一键跑完整
 本仓库里只是冻结的参考实现（oracle），不是产品入口。SCF 被拆成对角化、密度、势、占据、混合、
 收敛判定等一步一 tool，agent 凭自身的计算化学知识，一轮一轮亲自把它们串起来。
 
-原语之所以能被 agent 编排，靠的是每条回传都**自描述**（schema 见
-[`docs/design/mcp-metadata-schema.md`](docs/design/mcp-metadata-schema.md)）：
+原语之所以能被 agent 编排，靠的是每条回传都**自描述**：
 
 | 要素 | 内容 |
 |---|---|
@@ -176,12 +175,7 @@ PYTHONPATH=python ~/data/micromamba/envs/adm-gpu/bin/python -m adm.mcp          
 PYTHONPATH=python ~/data/micromamba/envs/adm-gpu/bin/python -m adm.mcp stdio    # 显式 transport
 ```
 
-agent 侧怎么编排（tool 名映射、逐轮序列、affordances 用法、句柄何时必须重取）见
-[`docs/design/agent-scf-orchestration.md`](docs/design/agent-scf-orchestration.md) §9。
-
 ### 3.6 tool 面（45 个，v0.1.0）
-
-完整清单、命名与裁决依据：`docs/design/mcp-metadata-schema.md` §7（ADR-0042 D1/D2）。
 
 | 族 | 数量 | tool |
 |---|---|---|
@@ -215,8 +209,7 @@ agent 侧怎么编排（tool 名映射、逐轮序列、affordances 用法、句
 （GPU k 点 stream 并行、profiling 驱动的优化、worker 硬崩溃语义）、erf 平滑截断、对称化
 （`symmetrize_rho_g`）、多物种／自旋／GGA 的应力覆盖。
 
-完整的 follow-up 清单与进度以 [`docs/dashboard.json`](docs/dashboard.json) 与
-[`CHANGELOG.md`](CHANGELOG.md) 为准；本文只承诺已经跑通的东西。
+完整的变更记录以 [`CHANGELOG.md`](CHANGELOG.md) 为准；本文只承诺已经跑通的东西。
 
 ## 5. 致谢
 
@@ -226,12 +219,5 @@ adm v0.1.0 完全由 Qoder 开源支持项目支持完成。
 
 | 主题 | 文件 |
 |---|---|
-| 断点续做与工作流（新会话入口） | [`docs/GUIDE.md`](docs/GUIDE.md) |
-| 北极星：agent-as-DFT-engine 的产品定位与理念 | [`docs/adr/0021-northstar-agentic-dft-mcp.md`](docs/adr/0021-northstar-agentic-dft-mcp.md) |
-| MCP tool 层设计（tool 面/命名/backend/v0.1.0 范围） | [`docs/adr/0042-mcp-tool-layer-design.md`](docs/adr/0042-mcp-tool-layer-design.md) |
-| 独立身份：`adm` 之名、README 理念、CI | [`docs/adr/0043-adm-rename-readme-ci.md`](docs/adr/0043-adm-rename-readme-ci.md) |
-| metadata schema 与 tool 面清单（§7） | [`docs/design/mcp-metadata-schema.md`](docs/design/mcp-metadata-schema.md) |
-| agent 编排指南（逐轮序列 / 经 MCP 调用 / 物理护栏，§9） | [`docs/design/agent-scf-orchestration.md`](docs/design/agent-scf-orchestration.md) |
-| 环境（镜像/依赖/绑定/server/msgpack） | `docs/env/`（`02-packages.md` §6 是 Python 依赖总账） |
-| 进度看板与变更记录 | [`docs/dashboard.json`](docs/dashboard.json)、[`CHANGELOG.md`](CHANGELOG.md) |
+| 变更记录 | [`CHANGELOG.md`](CHANGELOG.md) |
 | 开发规范 | [`RULES.md`](RULES.md)、[`AGENTS.md`](AGENTS.md) |

@@ -140,7 +140,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install C++ dependencies (docs/env/02-packages.md)
+      - name: Install C++ dependencies (.qoder/docs/env/02-packages.md)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \

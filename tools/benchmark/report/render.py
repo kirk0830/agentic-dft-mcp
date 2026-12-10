@@ -52,7 +52,7 @@ def render_markdown(summary: dict) -> str:
         "python tools/benchmark/matrix.py --mode run-matrix --reps 3 \\\n"
         "    --out /tmp/adm-benchmark-t6/records.jsonl\n"
         "python -m tools.benchmark.report \\\n"
-        "    --input /tmp/adm-benchmark-t6/records.jsonl --outdir docs/benchmarks\n"
+        "    --input /tmp/adm-benchmark-t6/records.jsonl --outdir .qoder/benchmarks\n"
         "```\n"
         "三配置矩阵：`serial`（BLAS=1/FFTW=1）、`matched`（BLAS=12/FFTW=1）、"
         "`fftw2/4/6/12`（BLAS=12 + FFTW 线程扫描）。每配置 warm-up 1 次 + 计时 3 次取中位数、报极差。"

@@ -26,3 +26,6 @@ __pycache__/
 .vscode/
 .idea/
 *.swp
+
+# 本地私有文档与产物（ADR-0044 docs 私有化：.qoder/docs、.qoder/benchmarks）
+.qoder/

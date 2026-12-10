@@ -47,7 +47,7 @@
   （如 `calc_rho_from_wfc` vs `calc_rho_from_atomic`，避免 calc_rho 歧义）。**原语名字只含内禀语义，
   调用者语境/参考系不入名**（如 `diagonalize` 不含 subspace；subspace/Rayleigh-Ritz 属 davidson 调用层）。
 - 【已定】变量命名公约（用户确认）：
-  - 缩写：**严格注册表**——仅 `docs/design/abbreviations.md` 登记的缩写可用，未登记禁用，
+  - 缩写：**严格注册表**——仅 `tools/naming/abbreviations.md` 登记的缩写可用，未登记禁用，
     新缩写经讨论登记，注册表须防碰撞（一缩写一语义）。标准领域缩写也须登记（种子待批）。
   - 大小写：类型 PascalCase（**尽可能全称**，自解释），**缩写按词**（Fft/Xc/Pw/Mpi/Gpu，非 FFT/XC/PW）；
     变量/函数 snake_case；常量 UPPER_SNAKE_CASE（配置宏保留 ADM_ 前缀以区分）；宏禁止（配置宏例外）。
@@ -124,7 +124,7 @@
 ## 8. 仓库管理【待议】
 - 提案：git init；`main` 受保护；短生命周期 `feat/*` / `fix/*` 分支；Conventional Commits。
 - ADR 门禁：架构变更必须先有被接受的 ADR。
-- 任务卡与验收记录入库（`docs/tasks/`），保证可追溯。
+- 任务卡与验收记录入库（`.qoder/docs/tasks/`，本地私有，ADR-0044），保证可追溯。
 - 【已定】依赖获取：apt 国内镜像（aliyun/TUNA/USTC）+ TUNA nvidia-cuda 镜像 WSL-Ubuntu
   仓库（ADR-0006）；未打包依赖须 vendored + 锁版本 + 校验和 + ADR 批准；禁止直连国外源。
 

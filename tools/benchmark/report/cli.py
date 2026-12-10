@@ -1,4 +1,4 @@
-"""``tools.benchmark.report`` CLI：读 matrix JSONL，写 ``docs/benchmarks`` md + 精简 JSON。"""
+"""``tools.benchmark.report`` CLI：读 matrix JSONL，写 ``.qoder/benchmarks`` md + 精简 JSON。"""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from .summary import REPO_ROOT, build_summary, load_records
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="16a-7-T6 报告汇总")
     parser.add_argument("--input", required=True, help="matrix JSONL 文件或目录")
-    parser.add_argument("--outdir", default=str(REPO_ROOT / "docs" / "benchmarks"))
+    parser.add_argument("--outdir", default=str(REPO_ROOT / ".qoder" / "benchmarks"))
     parser.add_argument("--name", default="16a-7-t6-benchmark")
     args = parser.parse_args(argv)
 
