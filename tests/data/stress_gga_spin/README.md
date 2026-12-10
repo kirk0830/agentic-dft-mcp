@@ -1,7 +1,7 @@
 # tests/data/stress_gga_spin — 自旋（nspin = 2 共线）GGA XC 应力的 FD + 解析双基准
 
 本目录数据由 `tools/gen_stress_gga_spin_golden.py` 生成，供 `tests/stress_gga_spin_test.cpp`
-使用。被测对象是 `include/abk/scf/stress.h` 的两个**加法**扩展（BL-stress-gga-02）：
+使用。被测对象是 `include/adm/scf/stress.h` 的两个**加法**扩展（BL-stress-gga-02）：
 
     σ^xc,spin_ij = +δ_ij·(E_xc_total − Σ_s ∫ v_xc^s·ρ_s dr)/Ω
     σ^flux,spin_ij = −(1/npt)·Σ_grid [A_up,i·∂_jρ_up + A_down,i·∂_jρ_down]
@@ -69,8 +69,8 @@
 ## 来源（provenance）
 
 - 生成脚本：`tools/gen_stress_gga_spin_golden.py`（本仓库，串行 numpy；复用
-  `abk.scf.planewave.calc_grid_gradient`、`abk.scf.libxc` 的 nspin=2 PBE 求值与
-  `abk.scf.calc_exc_vxc_gga_spin_libxc`）。
+  `adm.scf.planewave.calc_grid_gradient`、`adm.scf.libxc` 的 nspin=2 PBE 求值与
+  `adm.scf.calc_exc_vxc_gga_spin_libxc`）。
 - `A_up/A_down` 与 `vsigma_uu/ud/dd` 用与 `gga.h::calc_gga_flux_spin` **同源**的
   libxc nspin=2 求值 + 谱梯度直接构造；本仓库势管线（BL-spin-02）已把该组合 FD 钉死。
 - 生成命令（仓库根目录）：

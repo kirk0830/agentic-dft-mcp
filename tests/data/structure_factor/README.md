@@ -2,14 +2,14 @@
 
 本目录数据由 `tools/gen_structure_factor_golden.py` 生成，供
 `tests/structure_factor_test.cpp :: StructureFactorTest.MatchesPythonReference`（及解析用例，
-见该文件的其余 TEST）对照。被测对象是 `include/abk/scf/structure_factor.h` 的
+见该文件的其余 TEST）对照。被测对象是 `include/adm/scf/structure_factor.h` 的
 `calc_structure_factor`，验收见任务卡 `docs/tasks/wave-3/06-cpp-structure-factor.md`。
 
 ## 来源（provenance）
 
 - 生成脚本：`tools/gen_structure_factor_golden.py`（本仓库），`reference` 恒为
   `python_calc_structure_factor`。
-- 参考实现：`python/abk/scf/potential.py::calc_structure_factor`
+- 参考实现：`python/adm/scf/potential.py::calc_structure_factor`
   （`np.exp(-1j * (g_cart @ atom_positions.T)).sum(axis=1)`）。
   Python 侧**不**因本卡改动。
 - 生成命令（仓库根目录，P 必须与文件后缀一致）：

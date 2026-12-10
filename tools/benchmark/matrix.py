@@ -15,9 +15,9 @@ MPI 轨配置（M4，ADR-0041 D8，``Session(backend="mpi", n_ranks=P, env=...)`
 
 用法（父进程）：
     python tools/benchmark/matrix.py --mode run-matrix --reps 3 \\
-        --out /tmp/abk-benchmark-t6/records.jsonl
+        --out /tmp/adm-benchmark-t6/records.jsonl
     python tools/benchmark/matrix.py --mode run-matrix --reps 3 --configs mpi_p1,mpi_p2,mpi_p4 \\
-        --out /tmp/abk-benchmark-m4/records.jsonl
+        --out /tmp/adm-benchmark-m4/records.jsonl
 
 子进程入口（由父进程自动调用）：
     python tools/benchmark/matrix.py --mode run-config --case A_Gamma --config serial ...

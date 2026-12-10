@@ -1,7 +1,7 @@
 # tests/data/xc_spin — 共线自旋极化 LDA XC 内核的 Python 基准值
 
 本目录数据由 `tools/gen_xc_spin_golden.py` 生成，供 `tests/xc_spin_test.cpp`
-（`calc_exc_vxc_spin` 的 golden/锚点/校验用例）对照。被测对象是 `include/abk/scf/potential.h`
+（`calc_exc_vxc_spin` 的 golden/锚点/校验用例）对照。被测对象是 `include/adm/scf/potential.h`
 的 `calc_exc_vxc_spin`（C++ 直调 libxc 5.2.3，`nspin = 2`、rho/vrho 按格点交错），验收见任务卡
 `docs/tasks/backlog/BL-spin-01.md`。
 
@@ -9,7 +9,7 @@
 
 - 生成脚本：`tools/gen_xc_spin_golden.py`（本仓库），`reference` 恒为
   `python_calc_exc_vxc_lda_spin`。
-- 参考实现：`python/abk/scf/potential.py::calc_exc_vxc_lda_spin`（ctypes 包**同一个**
+- 参考实现：`python/adm/scf/potential.py::calc_exc_vxc_lda_spin`（ctypes 包**同一个**
   `libxc.so.9` 5.2.3，ADR-0031：`XC_LDA_X=1` + `XC_LDA_C_PZ=9`，`nspin = XC_POLARIZED = 2`）。
   故这是「Python libxc nspin=2 == C++ libxc nspin=2」的同源硬门，不引入版本差。
 - 总密度**不重新生成**：直接读 `tests/data/xc/<case>_p<P>.txt`（wave-3/05 硬编码 PZ 基准）

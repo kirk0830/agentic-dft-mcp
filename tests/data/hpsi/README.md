@@ -1,7 +1,7 @@
 # tests/data/hpsi — 矩阵自由 `Hψ` 三项算符和的 Python 基准值
 
 本目录数据由 `tools/gen_hpsi_golden.py` 生成，供 `tests/hpsi_test.cpp` 对照。被测对象是
-`include/abk/pw/hpsi.h` 的四个自由函数：
+`include/adm/pw/hpsi.h` 的四个自由函数：
 
 - `hpsi_kinetic` — 动能对角 `out += kinetic·ψ`（`kinetic = |G+k|²/2`，Hartree，无 FFT）；
 - `hpsi_potential` — 局域势 `V(G_i−G_j)ψ_j` 经 3-pass FFT（scatter 球内 → `u_k(r)` → 乘
@@ -14,13 +14,13 @@
 ## 来源（provenance）
 
 - 生成脚本：`tools/gen_hpsi_golden.py`（本仓库）。参考实现为 wave-4/01 已验收的 Python 矩阵自由
-  路径 `python/abk/scf/hamiltonian.py`（`hpsi` / `hpsi_kinetic` / `hpsi_potential` / `hpsi_kb`），
+  路径 `python/adm/scf/hamiltonian.py`（`hpsi` / `hpsi_kinetic` / `hpsi_potential` / `hpsi_kb`），
   Python 侧**不**因本卡改动。
 - 势的物理来源是生产装配的三项（ML 注入粒度，ADR-0023 决策 5）：`vloc` = UPF PP_LOCAL
   （`calc_vloc`，erf 尾解析扣除）、`vh` = `4πρ/|G|²`（初始原子赝密度 `calc_rho_from_atomic`）、
   `vxc` = LDA-PZ 实空间 `v_xc` 的倒空间像。三份**分开**存（`potential_vloc/vh/vxc`），另有合并的总势
-  `potential_grid`。赝势取真实 `tests/data/Si.pz-n-nc.UPF`（`abk.io.read_upf`）。
-- 势的表示：C++ 接口收**实空间** `V(r)`（k 无关，见 `include/abk/pw/hpsi.h` 的裁决注释），
+  `potential_grid`。赝势取真实 `tests/data/Si.pz-n-nc.UPF`（`adm.io.read_upf`）。
+- 势的表示：C++ 接口收**实空间** `V(r)`（k 无关，见 `include/adm/pw/hpsi.h` 的裁决注释），
   Python 参考收 `V(G)`。脚本对同一份 `V(G)` 两路产出（`potential_grid = fft_g_to_grid(V_g)` 喂
   C++），两边乘的是同一个 `V(r)`，故对照只差 C++ 3-pass FFT 与 pocketfft 的舍入。
 - 稠密交叉（仅 `dense_small`）：`calc_kb_operator`（**已含 1/Ω**）+ `diag(kinetic)` +
@@ -35,8 +35,8 @@
   done
   ```
 
-  注：脚本在导入 `abk.scf` 的**数值子模块**时跳过该包的 `__init__`（`_load_numeric_scf`），因为
-  `abk/scf/__init__.py` 会连带导入 SCF 驱动而其中 `occupation.py` 需要 scipy，而带 mpi4py 的环境
+  注：脚本在导入 `adm.scf` 的**数值子模块**时跳过该包的 `__init__`（`_load_numeric_scf`），因为
+  `adm/scf/__init__.py` 会连带导入 SCF 驱动而其中 `occupation.py` 需要 scipy，而带 mpi4py 的环境
   （`abk-mpi`）没有 scipy、且装包属共享环境变更。脚本只用 numpy 数值子模块，故不伪造任何数值。
 
 ## 用例

@@ -1,14 +1,14 @@
 # tests/data/xc — 实空间 XC LDA PZ 内核的 Python 基准值
 
 本目录数据由 `tools/gen_xc_golden.py` 生成，供 `tests/xc_test.cpp :: XcTest.MatchesPythonReference`
-（及解析/分支/阈值用例）对照。被测对象是 `include/abk/scf/potential.h` 的 `calc_exc_vxc_pz`
+（及解析/分支/阈值用例）对照。被测对象是 `include/adm/scf/potential.h` 的 `calc_exc_vxc_pz`
 （C++ 合规名；Python 参考仍名 `calc_exc_vxc_lda_pz`，见下 provenance），
 验收见任务卡 `docs/tasks/wave-3/05-cpp-xc-lda-pz.md`。
 
 ## 来源（provenance）
 
 - 生成脚本：`tools/gen_xc_golden.py`（本仓库），`reference` 恒为 `python_calc_exc_vxc_lda_pz`。
-- 参考实现：`python/abk/scf/potential.py::calc_exc_vxc_lda_pz`（PZ1981 参数化；
+- 参考实现：`python/adm/scf/potential.py::calc_exc_vxc_lda_pz`（PZ1981 参数化；
   `occupied = ρ > 1e-14`、`rs = (3/(4πρ))^{1/3}`、`rs<1` 对数支 / `rs>=1` 有理支、
   真空 `ε_xc = v_xc = 0`）。Python 侧**不**因本卡改动。
 - 生成命令（仓库根目录，P 必须与文件后缀一致）：

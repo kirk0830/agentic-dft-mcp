@@ -19,7 +19,7 @@
 - `StressTotalGuardTest` / `StressTotalMemoryTest` — 形状/数值守卫（输出不被写、尾哨兵不动）
   与零热路径分配（`nk = 1024` 仍 0 次堆分配，本层看不到 `ng`，**不存在 ng×ng**）。
 
-被测对象是 `include/abk/scf/stress.h` 的 `calc_stress_total`（thin accumulator，
+被测对象是 `include/adm/scf/stress.h` 的 `calc_stress_total`（thin accumulator，
 见该头「第六子卡」注释的接口裁决）；它**不**计算七项、**不**做通信，只负责 k 加权与求和。
 验收见任务卡 `docs/tasks/backlog/BL-stress-analytic-06.md`。
 
@@ -71,7 +71,7 @@ Voigt 序 xx/yy/zz/yz/xz/xy）：
 σ_total = Σ_k w_k·[σ_kin(k) + σ_nl(k)] + σ_H + σ_xc + σ_loc + σ_cc + σ_ewald
 ```
 
-逐项定义与各自的 `−δ·E_term/Ω` 对角项见 `include/abk/scf/stress.h`；本卡**不再补任何对角**
+逐项定义与各自的 `−δ·E_term/Ω` 对角项见 `include/adm/scf/stress.h`；本卡**不再补任何对角**
 （每一项在自己的内核里对归约结果加**一次**）。
 
 ## 约定一致性为什么必须由**总** FD 钉死
@@ -148,7 +148,7 @@ NLCC 用**池内** `cd`，Ewald 用覆盖 G 球 + pair 所有者的 `cd`。因�
 本地加权求和即得全 k 和。**本层若再加一次 allreduce 就会把总应力放大 P 倍**——这不是可以用
 测试侧构造出来的错误（分项内核无法关掉自己的归约），而是由：
 
-- `abk_add_unit_test` 自带的 **MPI 2 rank** 重跑、`stress_total_test_mpi4` 的 **4 rank** 重跑，
+- `adm_add_unit_test` 自带的 **MPI 2 rank** 重跑、`stress_total_test_mpi4` 的 **4 rank** 重跑，
 - 三者都必须等于**同一份** golden 的 `analytic_total`（1e-12），
 
 共同钉住。手动验证：`mpirun -n 1/2/4 ./stress_total_test` 全绿。

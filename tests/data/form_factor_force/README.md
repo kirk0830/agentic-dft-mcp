@@ -1,7 +1,7 @@
 # tests/data/form_factor_force — form-factor 力（局域赝势力 + NLCC 芯力）的 Python 基准
 
 本目录数据由 `tools/gen_form_factor_force_golden.py` 生成，供 `tests/form_factor_force_test.cpp`
-使用（wave-3/16a-3）。被测对象是 `include/abk/scf/forces.h` 的 `calc_force_local` /
+使用（wave-3/16a-3）。被测对象是 `include/adm/scf/forces.h` 的 `calc_force_local` /
 `calc_force_nlcc`（共用 `calc_form_factor_force` 代数）：
 
 ```
@@ -10,7 +10,7 @@ local: field = ρ_val(G)，f = ṽ_loc(G)（calc_vloc 的 S ≡ 1 输出）
 nlcc : field = v_xc(G) ，f = f_c(G)  （calc_rho_from_core 的 S ≡ 1 输出）
 ```
 
-- `Golden/FormFactorForceGoldenTest.*` — C++ 力对 Python `abk.scf.forces.calc_force_local` /
+- `Golden/FormFactorForceGoldenTest.*` — C++ 力对 Python `adm.scf.forces.calc_force_local` /
   `calc_force_nlcc`（5 用例参数化，P = 1/2/4 块切分）；
 - `FormFactorForceFiniteDifferenceTest` — 力 vs 测试侧自建 **冻结场能量**
   `E = Ω Re Σ_G field*·f·S(G)` 的中心差分，纯 h² ratio ≈ 4；
@@ -28,12 +28,12 @@ nlcc : field = v_xc(G) ，f = f_c(G)  （calc_rho_from_core 的 S ≡ 1 输出�
 ## 来源（provenance）
 
 - 生成脚本：`tools/gen_form_factor_force_golden.py`（本仓库，纯串行 numpy，无随机数）。
-- 基准值：`abk.scf.forces.calc_force_local` / `calc_force_nlcc`（wave-2/15 已验收的 Python
+- 基准值：`adm.scf.forces.calc_force_local` / `calc_force_nlcc`（wave-2/15 已验收的 Python
   参考），单位 Hartree/Bohr。
 - 生成时交叉校验（断言，失败即中止）：**冻结场中心差分** `−[E(R+h)−E(R−h)]/(2h)`，
   `h = 1e-5` Bohr，容差 `1e-6`；实测 `max|F−FD|` 见下表（1e-9 量级 = 双精度差分舍入底噪）。
 - `si_realistic` 的 `ṽ_loc` / `f_c` 来自真实 Si UPF（`tests/data/Si.pz-n-nc.UPF` 经
-  `abk.io.read_upf`），用 `calc_vloc(g_cart, ones, ...)` / `calc_rho_from_core(|G|, ones, ...)`
+  `adm.io.read_upf`），用 `calc_vloc(g_cart, ones, ...)` / `calc_rho_from_core(|G|, ones, ...)`
   取**单原子**变换（S ≡ 1）；`field_g` 仍是解析合成的复相位 Gauss 场。
 - `g_cart` 取中心化 FFT 网格 `b = 2π·A^{-T}`（含 G = 0），是 `fft_grid_to_g` 的真实网格子集。
 - 生成命令（仓库根目录，纯串行，与 rank 数无关；sha256 前后一致已核对）：

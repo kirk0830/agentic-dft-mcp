@@ -2,15 +2,15 @@
 
 本目录数据由 `tools/gen_xc_gga_spin_golden.py` 生成，供 `tests/gga_spin_test.cpp`
 （`calc_exc_vxc_gga(nspin=2)` / `calc_gga_sigma_spin` / `calc_gga_flux_spin` /
-`calc_vxc_gga_spin` 的 golden 用例）对照。被测对象见 `include/abk/scf/gga.h` 与
-`include/abk/scf/potential.h`（C++ 直调 libxc 5.2.3，`nspin = 2`，rho/vrho 按格点交错、
+`calc_vxc_gga_spin` 的 golden 用例）对照。被测对象见 `include/adm/scf/gga.h` 与
+`include/adm/scf/potential.h`（C++ 直调 libxc 5.2.3，`nspin = 2`，rho/vrho 按格点交错、
 sigma/vsigma 按格点交错三分量），验收见任务卡 `docs/tasks/backlog/BL-spin-02.md`。
 
 ## 来源（provenance）
 
 - 生成脚本：`tools/gen_xc_gga_spin_golden.py`（本仓库）。
-- 参考实现：`python/abk/scf/potential.py::calc_exc_vxc_gga_spin_libxc` 与
-  `python/abk/scf/libxc.py::calc_gga_exc_vxc_spin`（ctypes 包**同一个** `libxc.so.9` 5.2.3，
+- 参考实现：`python/adm/scf/potential.py::calc_exc_vxc_gga_spin_libxc` 与
+  `python/adm/scf/libxc.py::calc_gga_exc_vxc_spin`（ctypes 包**同一个** `libxc.so.9` 5.2.3，
   ADR-0031：`XC_GGA_X_PBE=101` + `XC_GGA_C_PBE=130`，`nspin = XC_POLARIZED = 2`）。
   故这是「Python libxc nspin=2 == C++ libxc nspin=2」的同源硬门，不引入版本差。
 - 生成命令（仓库根目录）：

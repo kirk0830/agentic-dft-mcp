@@ -8,7 +8,7 @@
 - `StressAnchorTest.*` / `StressReductionTest.*` / `StressGuardTest.*` /
   `StressMemoryTest.*` — 锚点、归约、守卫、零分配（不读数据文件或只读一个用例）。
 
-被测对象是 `include/abk/scf/stress.h` 的 `calc_stress_kinetic` / `calc_stress_hartree` /
+被测对象是 `include/adm/scf/stress.h` 的 `calc_stress_kinetic` / `calc_stress_hartree` /
 `calc_stress_xc`，以及原语 `calc_strain_coupling_6`。验收见任务卡
 `docs/tasks/backlog/BL-stress-analytic-01.md`。
 
@@ -16,10 +16,10 @@
 
 - 生成脚本：`tools/gen_stress_golden.py`（本仓库，串行 numpy），`reference` 恒为
   `python_stress_term_finite_difference`。
-- 复用的 Python 参考：`abk.scf.planewave.enumerate_planewaves` /
+- 复用的 Python 参考：`adm.scf.planewave.enumerate_planewaves` /
   `enumerate_planewaves_at_k`（G 球枚举，与 C++ `enumerate_planewaves` 同一截断定义）、
-  `abk.scf.potential.calc_exc_vxc_lda_pz`（PZ1981 的 ε_xc，仅用于生成 XC 能量）。
-- Python 侧**不**因本卡改动。特别注意：本生成器**不复用** `python/abk/scf/stress.py` 的
+  `adm.scf.potential.calc_exc_vxc_lda_pz`（PZ1981 的 ε_xc，仅用于生成 XC 能量）。
+- Python 侧**不**因本卡改动。特别注意：本生成器**不复用** `python/adm/scf/stress.py` 的
   `calc_strain_tensor`，原因见下节「非对角差分约定」。
 - 生成命令（仓库根目录，纯串行，与 rank 数无关）：
 
@@ -31,7 +31,7 @@
 
 ## 为什么是「逐分项独立 FD」而不是 `stress.py` 的总应力
 
-`python/abk/scf/stress.py` 把七项（动能、Hartree、XC、局域、KB 非局域、Ewald、NLCC）的
+`python/adm/scf/stress.py` 把七项（动能、Hartree、XC、局域、KB 非局域、Ewald、NLCC）的
 12 次 SCF 揉进一个总能量，**无法逐分项验证**；本卡只实现三项，总应力也还不可比。故本目录对
 三项各写独立的前向差分（能量函数只含该项），并固定参考胞的
 `{f_nk, ψ(G), ρ(G), ρ(r), v_xc(r)}` 与 G 集合，只让
@@ -60,7 +60,7 @@ E_xc(ε)  = Ω(ε)/npt · Σ_r ε_xc(ρ_r/det) · (ρ_r/det)              （PZ 
 这正是 ASE `ase.stress.calculate_numerical_stress` 的约定（`±0.5·eps` per entry，除
 `2·eps`；已对 ASE 3.30.0 源码核实）。
 
-**已修复（BL-stress-py-voigt-fix，2026-12-06）**：`python/abk/scf/stress.py::calc_strain_tensor`
+**已修复（BL-stress-py-voigt-fix，2026-12-06）**：`python/adm/scf/stress.py::calc_strain_tensor`
 曾对非对角分量写 `ε_ij = ε_ji = h` 再除 `2h`（对称方向 `(ε_ij+ε_ji)/2` 的导数，等于矩阵元
 导数的 **2 倍**，非对角与任务卡公式有精确 2× 差异；对角与迹不受影响）。现该函数改为半格
 `ε_ij = ε_ji = h/2` 除 `2hΩ`，得矩阵元导数 `σ_ij`（真张量分量），与本 golden FD（ASE 半格）

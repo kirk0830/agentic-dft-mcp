@@ -2,7 +2,7 @@
 
 本目录数据由 `tools/gen_fft_golden.py` 生成，供
 `tests/fft_kernel_test.cpp :: FftKernelTest.MatchesPythonReference` 对照。
-被测对象是 C++ 单带 3-pass FFT 内核 `include/abk/fft/fft_kernel.h`
+被测对象是 C++ 单带 3-pass FFT 内核 `include/adm/fft/fft_kernel.h`
 （`fft_grid_to_g` / `fft_g_to_grid`），验收见任务卡
 `docs/tasks/wave-3/02-cpp-3pass-fft.md`。
 
@@ -13,8 +13,8 @@
 
   | `reference` | Python 侧 | 用途 |
   |---|---|---|
-  | `mpi` | `python/abk/scf/planewave_mpi.py`（wave-2/22）`fft_grid_to_g_mpi` / `fft_g_to_grid_mpi` | 与并行参考同一 slab/z-pencil 分布、同一 3-pass 变换序 ⇒ 硬门「C++ == Python mpi FFT ~1e-12」 |
-  | `serial` | `python/abk/scf/planewave.py` `fft_grid_to_g` / `fft_g_to_grid` | 只用于单轴分项用例（另两轴长度为 1，1D 变换退化为恒等） |
+  | `mpi` | `python/adm/scf/planewave_mpi.py`（wave-2/22）`fft_grid_to_g_mpi` / `fft_g_to_grid_mpi` | 与并行参考同一 slab/z-pencil 分布、同一 3-pass 变换序 ⇒ 硬门「C++ == Python mpi FFT ~1e-12」 |
+  | `serial` | `python/adm/scf/planewave.py` `fft_grid_to_g` / `fft_g_to_grid` | 只用于单轴分项用例（另两轴长度为 1，1D 变换退化为恒等） |
 
   Python 侧**不**因本波次改动。
 - 生成命令（在仓库根目录，P 必须与文件后缀一致）：

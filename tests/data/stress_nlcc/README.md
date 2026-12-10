@@ -11,7 +11,7 @@
 - `NlccCubicSymmetryTest` / `NlccReductionTest` / `NlccGuardTest` / `NlccMemoryTest`
   — 立方对称、归约指纹、守卫、零热路径分配。
 
-被测对象是 `include/abk/scf/stress.h` 的 `calc_stress_nlcc`、`calc_rho_core_transform`
+被测对象是 `include/adm/scf/stress.h` 的 `calc_stress_nlcc`、`calc_rho_core_transform`
 （type1）与 `calc_rho_core_derivative`（type0）；复用既有 `calc_radial_bessel_transform`
 与 `calc_strain_coupling_6`，**不改** bessel/vloc/structure_factor/stress-01/02。
 验收见任务卡 `docs/tasks/backlog/BL-stress-analytic-03.md`。
@@ -20,10 +20,10 @@
 
 - 生成脚本：`tools/gen_stress_nlcc_golden.py`（本仓库，串行 numpy）。
 - 径向数据来自真实 UPF：`tests/data/Si.pz-n-nc.UPF` 的 `mesh.r` / `mesh.rab` / `nlcc`
-  （`PP_NLCC` 的 ρ_c(r)，Bohr⁻³ 体密度），经 `abk.io.read_upf` 读出。
-- G 球与体积：`abk.scf.planewave.enumerate_planewaves`（与 C++ 同一截断定义），
+  （`PP_NLCC` 的 ρ_c(r)，Bohr⁻³ 体密度），经 `adm.io.read_upf` 读出。
+- G 球与体积：`adm.scf.planewave.enumerate_planewaves`（与 C++ 同一截断定义），
   取 `sphere_index` 的球内分量（不是完整 padded FFT 网格）。
-- 结构因子：`abk.scf.potential.calc_structure_factor`（单位权重，非电荷权重）。
+- 结构因子：`adm.scf.potential.calc_structure_factor`（单位权重，非电荷权重）。
 - `V_xc(G)` 是**调用方构造的冻结输入**（本项不重算 v_xc/FFT/E_cc）：各向同性用例取
   实数 `1/(1+|G|²)`，三斜用例取固定种子随机复数（幅度 0.2）。
 - Python 侧**不**因本卡改动。

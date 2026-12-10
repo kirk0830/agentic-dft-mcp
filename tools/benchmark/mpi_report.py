@@ -12,8 +12,8 @@
 
 用法::
 
-    python -m tools.benchmark.mpi_report --records /tmp/abk-benchmark-m4/records.jsonl \\
-        --comm /tmp/abk-benchmark-m4/comm.jsonl --pin /tmp/abk-benchmark-m4/p1_pin.jsonl \\
+    python -m tools.benchmark.mpi_report --records /tmp/adm-benchmark-m4/records.jsonl \\
+        --comm /tmp/adm-benchmark-m4/comm.jsonl --pin /tmp/adm-benchmark-m4/p1_pin.jsonl \\
         --outdir docs/benchmarks --name stage-m-mpi-benchmark
 """
 

@@ -43,24 +43,24 @@ def reproduce_lines(records: list[dict], name: str) -> list[str]:
         "OPAL_PREFIX=$P",
         "# 计时 + 正确性门（每 (负载, 配置) 独立子进程串行；warm-up 1 + 计时 3 次取中位数）",
         f"python tools/benchmark/matrix.py --mode run-matrix --reps 3 --cases {','.join(cases)} \\",
-        f"    --configs {configs} --out /tmp/abk-benchmark-m4/records.jsonl",
+        f"    --configs {configs} --out /tmp/adm-benchmark-m4/records.jsonl",
         "# P=1 逐位钉门（每负载一份，追加到同一 JSONL）",
     ]
     for case in cases:
         lines += [
             f"python -m tools.benchmark.mpi_measure --mode p1-pin --case {case} \\",
-            "    --out /tmp/abk-benchmark-m4/p1_pin.jsonl",
+            "    --out /tmp/adm-benchmark-m4/p1_pin.jsonl",
         ]
     lines.append("# 通信成本 microbench（每负载 × ranks 1,2,4，追加到同一 JSONL）")
     for case in cases:
         lines += [
             f"python -m tools.benchmark.mpi_measure --mode comm --case {case} --ranks 1,2,4 \\",
-            "    --out /tmp/abk-benchmark-m4/comm.jsonl",
+            "    --out /tmp/adm-benchmark-m4/comm.jsonl",
         ]
     lines += [
         "# 报告",
-        "python -m tools.benchmark.mpi_report --records /tmp/abk-benchmark-m4/records.jsonl \\",
-        "    --comm /tmp/abk-benchmark-m4/comm.jsonl --pin /tmp/abk-benchmark-m4/p1_pin.jsonl \\",
+        "python -m tools.benchmark.mpi_report --records /tmp/adm-benchmark-m4/records.jsonl \\",
+        "    --comm /tmp/adm-benchmark-m4/comm.jsonl --pin /tmp/adm-benchmark-m4/p1_pin.jsonl \\",
         f"    --outdir docs/benchmarks --name {name}",
         "```",
         "线程配额：MPI 轨每 rank 的 `OPENBLAS_NUM_THREADS`/`OMP_NUM_THREADS` 经 "

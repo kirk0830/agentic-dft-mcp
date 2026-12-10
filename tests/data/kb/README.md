@@ -1,7 +1,7 @@
 # tests/data/kb — KB 非局域算符「矩阵自由分解」的 Python 基准值
 
 本目录数据由 `tools/gen_kb_golden.py` 生成，供 `tests/kb_test.cpp` 对照。被测对象是
-`include/abk/scf/kb.h` 的 `calc_kb_factorization`（以及只服务 KB 的实球谐
+`include/adm/scf/kb.h` 的 `calc_kb_factorization`（以及只服务 KB 的实球谐
 `calc_real_spherical_harmonic`），验收见任务卡 `docs/tasks/wave-3/09-cpp-kb-operator.md`。
 
 被测语义：Kleinman-Bylander 非局域算符的**矩阵自由**形式 `H_KB = (1/Ω)·P·C·P†`，
@@ -10,11 +10,11 @@
 ## 来源（provenance）
 
 - 生成脚本：`tools/gen_kb_golden.py`（本仓库）。参考实现：
-  - `python/abk/scf/hamiltonian_gpu.py::calc_kb_factorization` — P / C 的权威基线（硬门 1）；
-  - `python/abk/scf/kb.py::calc_kb_operator` — 稠密 `⟨G|V_NL|G'⟩`（**已含 1/Ω**），供
+  - `python/adm/scf/hamiltonian_gpu.py::calc_kb_factorization` — P / C 的权威基线（硬门 1）；
+  - `python/adm/scf/kb.py::calc_kb_operator` — 稠密 `⟨G|V_NL|G'⟩`（**已含 1/Ω**），供
     测试侧展开 `(1/Ω)·P·C·P†` 的交叉核对（硬门 2）。
   Python 侧**不**因本卡改动（ADR-0022 决策 1）。
-- 径向数据来自真实 UPF（`abk.io.read_upf` 得 `nonlocal.beta[i].radial` = **r·β(r)**（文件原样）、
+- 径向数据来自真实 UPF（`adm.io.read_upf` 得 `nonlocal.beta[i].radial` = **r·β(r)**（文件原样）、
   `nonlocal.dij`（Hartree）、`mesh.r` / `mesh.rab`）：
   - Si 用例用 `tests/data/Si.pz-n-nc.UPF`（s + p，`l` 各异，`number_of_proj 2` → rank 4/原子）；
   - 同 l 多投影子用例用 `tests/data/H.LDA.UPF`（ONCV，`l = [0, 0, 1]`：两个 s + 一个 p →

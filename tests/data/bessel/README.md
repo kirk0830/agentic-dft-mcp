@@ -2,13 +2,13 @@
 
 本目录数据由 `tools/gen_bessel_golden.py` 生成，供 `tests/bessel_test.cpp` 中
 `BesselTest.SphericalBesselMatchesPython` / `BesselTest.TransformMatchesPython` 对照。
-被测对象是 `include/abk/scf/bessel.h` 的 `calc_spherical_bessel` 与
+被测对象是 `include/adm/scf/bessel.h` 的 `calc_spherical_bessel` 与
 `calc_radial_bessel_transform`，验收见任务卡 `docs/tasks/wave-3/07-cpp-radial-bessel.md`。
 
 ## 来源（provenance）
 
 - 生成脚本：`tools/gen_bessel_golden.py`（本仓库）。参考实现：
-  `python/abk/scf/bessel.py`（Python 侧**不**因本卡改动，ADR-0022 决策 1）。
+  `python/adm/scf/bessel.py`（Python 侧**不**因本卡改动，ADR-0022 决策 1）。
 - 生成命令（仓库根目录）：
 
   ```

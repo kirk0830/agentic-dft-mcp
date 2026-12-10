@@ -1,7 +1,7 @@
 # tests/data/diagonalize — 广义厄米本征问题 `H c = ε S c` 的 Python 基准值
 
 本目录数据由 `tools/gen_diagonalize_golden.py` 生成，供 `tests/linear_algebra_test.cpp` 对照。
-被测对象是 `include/abk/scf/linear_algebra.h` 的唯一原语：
+被测对象是 `include/adm/scf/linear_algebra.h` 的唯一原语：
 
 - `diagonalize` — 广义厄米本征问题 `H c = ε S c`（`S` 为空 span 时退化为标准问题 `H c = ε c`），
   薄 LAPACK 封装（`zhegv` / `zheev`），输出升序 evals 与 **S-正交归一**的 evecs。
@@ -12,7 +12,7 @@ nstart = 数十）的稠密小矩阵；**内核永不碰 ng×ng**（ADR-0023 决
 ## 来源（provenance）
 
 - 生成脚本：`tools/gen_diagonalize_golden.py`（本仓库）。参考实现为 Python
-  `python/abk/scf/linear_algebra.py::diagonalize`（S = I → `numpy.linalg.eigh`；广义 →
+  `python/adm/scf/linear_algebra.py::diagonalize`（S = I → `numpy.linalg.eigh`；广义 →
   `eigh(S)` 取 `S^{-1/2}`、`eigh(S^{-1/2} H S^{-1/2})`、乘回）。Python 侧**不**因本卡改动（ADR-0017）。
 - 生成命令（仓库根目录；纯 numpy，不需要 MPI）：
 

@@ -1,15 +1,15 @@
 # tests/data/vloc — 局域赝势内核的 Python 基准值
 
 本目录数据由 `tools/gen_vloc_golden.py` 生成，供 `tests/vloc_test.cpp` 中对 Python 参考的对照。
-被测对象是 `include/abk/scf/potential.h` 的 `calc_vloc`（UPF 局域赝势的倒空间值：
+被测对象是 `include/adm/scf/potential.h` 的 `calc_vloc`（UPF 局域赝势的倒空间值：
 长程 `−Z/r` 尾解析扣除 + 单位权重结构因子 + 有限的 `G=0` 分量 α_Z），
 验收见任务卡 `docs/tasks/wave-3/08-cpp-vloc.md`。
 
 ## 来源（provenance）
 
 - 生成脚本：`tools/gen_vloc_golden.py`（本仓库）。参考实现：
-  `python/abk/scf/potential.py::calc_vloc`（Python 侧**不**因本卡改动，ADR-0017）。
-- 径向数据：`tests/data/Si.pz-n-nc.UPF` 经 `abk.io.read_upf` 解析——
+  `python/adm/scf/potential.py::calc_vloc`（Python 侧**不**因本卡改动，ADR-0017）。
+- 径向数据：`tests/data/Si.pz-n-nc.UPF` 经 `adm.io.read_upf` 解析——
   `mesh.r` / `mesh.rab`（Bohr）、`local`（PP_LOCAL，Ry 已在 I/O 边界换算成 Hartree）、
   `header.z_valence`。故被测量含真实赝势的芯区结构与大 r 的裸库仑尾（短程化针对它）。
 - 生成命令（仓库根目录）：

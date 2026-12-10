@@ -1,7 +1,7 @@
 # tests/data/stress_gga — GGA（PBE）XC 应力 vsigma 通量项的 FD + 解析双基准
 
 本目录数据由 `tools/gen_stress_gga_golden.py` 生成，供 `tests/stress_gga_test.cpp` 使用。
-被测对象是 `include/abk/scf/stress.h` 的 `calc_stress_gga_flux`（BL-stress-gga-01）：
+被测对象是 `include/adm/scf/stress.h` 的 `calc_stress_gga_flux`（BL-stress-gga-01）：
 
     σ^flux_ij = −(1/Ω)·∫ A_i·(∂_jρ) dr = −(1/npt)·Σ_grid A_i·(∂_jρ),   A = 2·vsigma·∇ρ
 
@@ -42,10 +42,10 @@
 ## 来源（provenance）
 
 - 生成脚本：`tools/gen_stress_gga_golden.py`（本仓库，串行 numpy；复用
-  `abk.scf.planewave.calc_grid_gradient` 与 `abk.scf.libxc` 的 PBE X/C 求值）。
+  `adm.scf.planewave.calc_grid_gradient` 与 `adm.scf.libxc` 的 PBE X/C 求值）。
 - 通量场 `A` 直接复用**本仓库 GGA 势管线**的 `2·vsigma·∇ρ`（已被 `gga_test` 的
   v_xc FD 硬门验证），不重新引入 vsigma 标量（绕开因子 2 语义陷阱）。
-- `v_xc` 用 `abk.scf.calc_exc_vxc_gga_libxc` 的完整值（含谱散度 −∇·A 与占据掩码）；
+- `v_xc` 用 `adm.scf.calc_exc_vxc_gga_libxc` 的完整值（含谱散度 −∇·A 与占据掩码）；
   另存 `vrho` 仅用于 U8 反例测试。
 - 生成命令（仓库根目录）：
 

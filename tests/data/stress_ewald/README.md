@@ -11,22 +11,22 @@
 - `EwaldCubicSymmetryTest` / `EwaldReductionTest` / `EwaldGuardTest` / `EwaldMemoryTest`
   — 立方对称、归约域分层指纹、守卫（G=0 掩码 / 空输入 / 非法值）、零热路径分配。
 
-被测对象是 `include/abk/scf/stress.h` 的 `calc_stress_ewald`；复用既有
+被测对象是 `include/adm/scf/stress.h` 的 `calc_stress_ewald`；复用既有
 `calc_strain_coupling_6` 与 `StressStatus` 约定边界，**不改** structure_factor /
-stress-01/02/03 / Python `abk.scf.ewald`。验收见任务卡
+stress-01/02/03 / Python `adm.scf.ewald`。验收见任务卡
 `docs/tasks/backlog/BL-stress-analytic-04.md`。
 
 ## 来源（provenance）
 
 - 生成脚本：`tools/gen_stress_ewald_golden.py`（本仓库，串行 numpy；`math.erfc` 向量化，
   不引入 scipy）。
-- G 球与 α：镜像 `abk.scf.ewald._calc_reciprocal_sum` 的枚举定义（`|G|² ≤ 2·cutoff`、
-  含 G=0），α 走生产路径 `abk.scf.ewald._select_alpha`（`cubic_symmetric` /
+- G 球与 α：镜像 `adm.scf.ewald._calc_reciprocal_sum` 的枚举定义（`|G|² ≤ 2·cutoff`、
+  含 G=0），α 走生产路径 `adm.scf.ewald._select_alpha`（`cubic_symmetric` /
   `triclinic_general`）或显式给定（`compact_triclinic` / `neutral_two_sites`，把实空间
   壳层推到 `erfc(√α r)` 可分辨）。
-- pair 列表：镜像 `abk.scf.ewald._calc_real_sum`（`_RADIUS_FACTOR/√α`，跳过 `r ≤ 1e-12`）。
+- pair 列表：镜像 `adm.scf.ewald._calc_real_sum`（`_RADIUS_FACTOR/√α`，跳过 `r ≤ 1e-12`）。
 - 结构因子：电荷权重 `S_Z(G) = Σ_a Z_a e^{iG·R_a}`（每晶胞，无量纲）。
-- 镜像能量在生成时与 `abk.scf.ewald.calc_ewald_energy(cell, positions, charges, cutoff,
+- 镜像能量在生成时与 `adm.scf.ewald.calc_ewald_energy(cell, positions, charges, cutoff,
   alpha=alpha)` 交叉校验（相对 1e-11），故 `ewald_energy` 字段即 Python 参考总能量。
 - Python 侧**不**因本卡改动。
 - 生成命令（仓库根目录，纯串行，与 rank 数无关）：
@@ -72,7 +72,7 @@ Hartree/Bohr³（同用例 rec 通量整体偏大约 713 倍），实空间与�
 **② G=0/本底项的系数与 Ω 幂：`+δ·πQ²/(2αΩ²)`（= `4πQ²/(8αΩ²)`）。**
 推导：`Σ_{G=0} = (4π/Ω)Q²/(4α)` ⇒ `E_bg = −½Σ_{G=0} = −(2π/Ω)Q²/(4α)`；
 `∂E_bg/∂ε_ij = −(2π)Q²/(4α)·∂(1/Ω)/∂ε_ij = −(2π)Q²/(4α)·(−δ_ij/Ω²) = +2πQ²δ_ij/(4αΩ²)`
-⇒ `σ^bg_ij = +δ_ij·πQ²/(2αΩ²)`。α 单位 Bohr⁻²（与 `abk.scf.ewald` 一致）。
+⇒ `σ^bg_ij = +δ_ij·πQ²/(2αΩ²)`。α 单位 Bohr⁻²（与 `adm.scf.ewald` 一致）。
 report 只写「∝ Q²/(αΩ²)」，未给系数与幂次；生成器的 `background_power=1` 变体
 （把 Ω² 写成 Ω¹）提供了钉死证据。
 
@@ -157,7 +157,7 @@ ewald_reciprocal_energy <Σ_G/2>          # (2π/Ω)Σ|S_Z|²e^{−G²/4α}/G²�
 ewald_real_energy <Σ_R/2>
 ewald_background_energy <−Σ_{G=0}/2>     # 负值
 ewald_self_energy <−Σ_self/2>            # 负值
-ewald_energy <E_ewald>                   # 与 abk.scf.ewald.calc_ewald_energy 交叉校验
+ewald_energy <E_ewald>                   # 与 adm.scf.ewald.calc_ewald_energy 交叉校验
 g_cart <3·ng> <Gx Gy Gz>...              # 含 G=0 行（全 0）
 g_squared <ng> <|G|²>...
 charge_structure_factor <2·ng> <Re Im>...   # 电荷权重 S_Z(G)

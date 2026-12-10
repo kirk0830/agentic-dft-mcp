@@ -10,7 +10,7 @@
 - `LocalCubicSymmetryTest` / `LocalReductionTest` / `LocalGuardTest` / `LocalMemoryTest`
   — 立方对称、归约指纹、守卫、零热路径分配。
 
-被测对象是 `include/abk/scf/stress.h` 的 `calc_stress_local` 与导数核
+被测对象是 `include/adm/scf/stress.h` 的 `calc_stress_local` 与导数核
 `calc_vloc_derivative`（后者复用现有 `calc_vloc` 的径向网格与短程化核，**不改 calc_vloc**）。
 验收见任务卡 `docs/tasks/backlog/BL-stress-analytic-02.md`。
 
@@ -18,11 +18,11 @@
 
 - 生成脚本：`tools/gen_stress_local_golden.py`（本仓库，串行 numpy）。
 - 径向数据来自真实 UPF：`tests/data/Si.pz-n-nc.UPF` 的 `mesh.r` / `mesh.rab` / `local`
-  （Hartree）与 `z_valence = 4`，经 `abk.io.read_upf` 读出；即被测量含真实赝势的芯区
+  （Hartree）与 `z_valence = 4`，经 `adm.io.read_upf` 读出；即被测量含真实赝势的芯区
   结构与**大 r 的裸库仑尾**（短程化正是针对它）。
-- G 球与体积：`abk.scf.planewave.enumerate_planewaves`（与 C++ 同一截断定义），
+- G 球与体积：`adm.scf.planewave.enumerate_planewaves`（与 C++ 同一截断定义），
   取 `sphere_index` 的球内分量（不是完整 padded FFT 网格）。
-- 结构因子：`abk.scf.potential.calc_structure_factor`（单位权重，非电荷权重）。
+- 结构因子：`adm.scf.potential.calc_structure_factor`（单位权重，非电荷权重）。
 - Python 侧**不**因本卡改动。
 - 生成命令（仓库根目录，纯串行，与 rank 数无关）：
 

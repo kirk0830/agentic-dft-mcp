@@ -1,7 +1,7 @@
 # tests/data/rayleigh_ritz — Rayleigh-Ritz 子空间对角化的 Python 基准值
 
 本目录数据由 `tools/gen_rayleigh_ritz_golden.py` 生成，供 `tests/rayleigh_ritz_test.cpp` 对照。
-被测对象是 `include/abk/scf/rayleigh_ritz.h` 的 `rayleigh_ritz` free function：一次 Rayleigh-Ritz
+被测对象是 `include/adm/scf/rayleigh_ritz.h` 的 `rayleigh_ritz` free function：一次 Rayleigh-Ritz
 子空间对角化的三步（`hcc`/`scc` 收缩 + 跨 rank 归约 → 广义本征 → 旋转）。
 
 验收见任务卡 `docs/tasks/wave-3/13-cpp-rayleigh-ritz.md`。原语只做子空间代数
@@ -11,7 +11,7 @@
 ## 来源（provenance）
 
 - 生成脚本：`tools/gen_rayleigh_ritz_golden.py`（本仓库）。参考实现是 **Python**
-  `abk.scf.rayleigh_ritz.rayleigh_ritz`（wave-4/02 已验收，`python/abk/scf/rayleigh_ritz.py`）；
+  `adm.scf.rayleigh_ritz.rayleigh_ritz`（wave-4/02 已验收，`python/adm/scf/rayleigh_ritz.py`）；
   Python 侧**不**因本卡改动（ADR-0017）。
 - 生成命令（仓库根目录；纯 numpy，不需要 MPI）：
 

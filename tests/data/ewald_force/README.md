@@ -3,7 +3,7 @@
 本目录数据由 `tools/gen_ewald_force_golden.py` 生成，供 `tests/ewald_force_test.cpp` 使用：
 
 - `Golden/EwaldForceGoldenTest.*` — C++ `calc_force_ewald` 对 Python
-  `abk.scf.forces.calc_force_ewald` 的力值（4 用例参数化，自动 + 显式 α 双路径）；
+  `adm.scf.forces.calc_force_ewald` 的力值（4 用例参数化，自动 + 显式 α 双路径）；
 - `EwaldForceFiniteDifferenceTest` — 力 vs C++ `calc_ewald_energy` 中心差分，纯 h² ratio ≈ 4；
 - `EwaldForceTranslationTest` — `Σ_a F_a = 0`（平移不变，含中性 Q=0）；
 - `EwaldForceMutationTest` — 倒空间 + 实空间分项重建内核力，再逐项注入错项（f' 漏第二项 /
@@ -13,7 +13,7 @@
 - `EwaldForceGuardTest` / `EwaldForceDegenerateTest` / `EwaldForceMemoryTest` — 守卫状态码、
   空 G 球 / 无 pair 力 = 0、零热路径分配 + scratch 复用 + 尾部哨兵。
 
-被测对象是 `include/abk/scf/ewald.h` 的 `calc_force_ewald`，复用 16a-1 的 α 搜索 / G 球枚举
+被测对象是 `include/adm/scf/ewald.h` 的 `calc_force_ewald`，复用 16a-1 的 α 搜索 / G 球枚举
 （`enumerate_ewald_g`，负相位 S_Z'）/ 容量 helper，**不改** Python / 16a-1 能量 API /
 stress_ewald 数据。验收见任务卡 `docs/tasks/wave-3/16a-2-cpp-ewald-force.md`。
 
@@ -21,10 +21,10 @@ stress_ewald 数据。验收见任务卡 `docs/tasks/wave-3/16a-2-cpp-ewald-forc
 
 - 生成脚本：`tools/gen_ewald_force_golden.py`（本仓库，纯串行 numpy；`math.erfc` 向量化，
   不引入 scipy）。
-- 基准值：`abk.scf.forces.calc_force_ewald(cell, positions, charges, cutoff, alpha=alpha)`
+- 基准值：`adm.scf.forces.calc_force_ewald(cell, positions, charges, cutoff, alpha=alpha)`
   （wave-2/15 已验收的 Python 参考），单位 Hartree/Bohr。
 - 生成时两重交叉校验（断言，失败即中止）：
-  1. **能量中心差分** `−[E(R+h)−E(R−h)]/(2h)`（`abk.scf.ewald.calc_ewald_energy`，同一 α /
+  1. **能量中心差分** `−[E(R+h)−E(R−h)]/(2h)`（`adm.scf.ewald.calc_ewald_energy`，同一 α /
      同一截断，`FD_STEP = 1e-5` Bohr），容差 `1e-7`；实测 `max|force−fd|` 见下表；
   2. **平移不变** `Σ_a F_a = 0`，容差 `1e-10`。
 - 用例与 `tools/gen_stress_ewald_golden.py` 的 4 个配置同构型（cell / charges / 分数坐标 /
@@ -60,7 +60,7 @@ F_a = −∂E/∂τ_a = −½·[∂Σ_R/∂τ_a + ∂Σ_G/∂τ_a]              
 
 `cubic_symmetric`（单原子在原点）力精确为 0（对称锚点，覆盖 ΣF=0 与 trivial 分支）；其余三例
 覆盖复数 S_Z、实空间占优、中性 Q=0。生产用例（`cubic_symmetric` / `triclinic_general`）走
-`abk.scf.ewald._select_alpha`（选中 0.2）；`compact_triclinic` / `neutral_two_sites` 用显式 α
+`adm.scf.ewald._select_alpha`（选中 0.2）；`compact_triclinic` / `neutral_two_sites` 用显式 α
 （把实空间壳层推到 `erfc(√α r)` 可分辨，与 stress_ewald 同口径）。
 
 ## 文件格式

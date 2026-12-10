@@ -1,4 +1,4 @@
-"""相位计时 harness（移植 ``/tmp/abk-scf-profiling-2026-12-08/instrument.py``，16a-7-T6）。
+"""相位计时 harness（移植自历史路径 ``/tmp/abk-scf-profiling-2026-12-08/instrument.py``，16a-7-T6）。
 
 计时**全经运行时 monkeypatch**：Python 参考路径包 ``adm.scf`` 步骤函数，C++ 驻留路径包
 ``adm.session`` 的 facade 方法 / ``_reference`` 命名空间原语。生产文件（C++ 核 / binding /

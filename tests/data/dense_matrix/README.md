@@ -1,7 +1,7 @@
 # tests/data/dense_matrix — 稠密矩阵 gemm 的 numpy 基准值
 
 本目录数据由 `tools/gen_dense_matrix_golden.py` 生成，供 `tests/dense_matrix_test.cpp` 对照。
-被测对象是 `include/abk/scf/dense_matrix.h` 的 gemm free function：
+被测对象是 `include/adm/scf/dense_matrix.h` 的 gemm free function：
 
 - `gemm` — `product ← alpha·op(left)·op(right) + beta·product`（复数、**host 行主序**、
   `trans ∈ {N, T, C}`，`C` = 共轭转置），serial 路径走 OpenBLAS `cblas_zgemm`

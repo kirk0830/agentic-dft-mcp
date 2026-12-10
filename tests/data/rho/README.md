@@ -2,13 +2,13 @@
 
 本目录数据由 `tools/gen_rho_golden.py` 生成，供
 `tests/rho_test.cpp :: RhoTest.MatchesPythonReference` 对照。被测对象是 C++ 单 k 逐带密度内核
-`include/abk/scf/rho.h`（`calc_rho_from_wfc`），验收见任务卡
+`include/adm/scf/rho.h`（`calc_rho_from_wfc`），验收见任务卡
 `docs/tasks/wave-3/03-cpp-density-kernel.md`。
 
 ## 来源（provenance）
 
 - 生成脚本：`tools/gen_rho_golden.py`（本仓库），`reference` 恒为 `serial_rho`。
-- 参考实现：`python/abk/scf/density.py::calc_rho_from_wfc`（`ρ=Σ_i f_i|ψ_i|²`、
+- 参考实现：`python/adm/scf/density.py::calc_rho_from_wfc`（`ρ=Σ_i f_i|ψ_i|²`、
   `ψ=fft_g_to_grid/√volume`）。Python 侧**不**因本波次改动。
 - 生成命令（仓库根目录，P 必须与文件后缀一致）：
 

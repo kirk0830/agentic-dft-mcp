@@ -1,7 +1,7 @@
 # tests/data/davidson — block Davidson 迭代本征求解的 Python 基准值
 
 本目录数据由 `tools/gen_davidson_golden.py` 生成，供 `tests/davidson_test.cpp` 对照。
-被测对象是 `include/abk/scf/davidson.h` 的 `davidson` free function：matrix-free 的 block
+被测对象是 `include/adm/scf/davidson.h` 的 `davidson` free function：matrix-free 的 block
 Davidson（`Hψ`/`Sψ` 都经回调，算符只作用于已有方向；子空间里的 `hcc`/`scc`/广义本征/旋转
 全部复用 3/13 的 `rayleigh_ritz`）。
 
@@ -11,7 +11,7 @@ Davidson（`Hψ`/`Sψ` 都经回调，算符只作用于已有方向；子空间
 ## 来源（provenance）
 
 - 生成脚本：`tools/gen_davidson_golden.py`（本仓库）。参考实现是 **Python**
-  `abk.scf.davidson.davidson`（wave-4/03 已验收，`python/abk/scf/davidson.py`）；
+  `adm.scf.davidson.davidson`（wave-4/03 已验收，`python/adm/scf/davidson.py`）；
   Python 侧**不**因本卡改动（ADR-0017）。脚本用 `importlib` 取模块并在**同一模块对象**上
   替换 `rayleigh_ritz`/包装 `apply_h` 以记录迭代轨迹（不解引用副本），故记录到的是真实调用序列。
 - 生成命令（仓库根目录；纯 numpy，不需要 MPI）：

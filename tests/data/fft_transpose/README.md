@@ -2,14 +2,14 @@
 
 本目录数据由 `tools/gen_fft_transpose_golden.py` 生成，供
 `tests/fft_transpose_test.cpp :: FftTransposeTest.MatchesPythonReferenceBitwise` 逐位对照。
-被测对象是 C++ 转置 `include/abk/fft/fft_transpose.h`
+被测对象是 C++ 转置 `include/adm/fft/fft_transpose.h`
 （`transpose_slab_to_stick` / `transpose_stick_to_slab`），验收见任务卡
 `docs/tasks/wave-3/01-cpp-fft-transpose.md`。
 
 ## 来源（provenance）
 
 - 生成脚本：`tools/gen_fft_transpose_golden.py`（本仓库）。
-- 生成依据：Python 参考实现 `python/abk/scf/planewave_mpi.py`
+- 生成依据：Python 参考实现 `python/adm/scf/planewave_mpi.py`
   （`decompose_slab` / `decompose_sticks` / `transpose_slab_to_stick` /
   `transpose_stick_to_slab` / `_balanced_owner`），即 wave-2/22 的串并行转置对照基线。
   Python 侧**不**因本波次改动。

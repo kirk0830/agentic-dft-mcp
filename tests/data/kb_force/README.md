@@ -1,10 +1,10 @@
 # kb_force — C++ `calc_force_nonlocal` 基准（wave-3/16a-4）
 
-被测实现：`include/abk/scf/forces.h` 的 `calc_force_nonlocal`（KB 非局域力，**解析相位导数**：
+被测实现：`include/adm/scf/forces.h` 的 `calc_force_nonlocal`（KB 非局域力，**解析相位导数**：
 `A = P†ψ`、`u = i·Σ_G (G+k)·conj(P)ψ`，力 `= −(1/Ω)Σ_k w_k Σ_n f_nk Σ_ij D_ij
 Re[conj(u_i)A_j + conj(A_i)u_j]`，**无球谐/贝塞尔导数**）。
 
-基准值来自 Python 参考实现 `abk.scf.forces.calc_force_nonlocal`（wave-2/15 已验收），并在生成
+基准值来自 Python 参考实现 `adm.scf.forces.calc_force_nonlocal`（wave-2/15 已验收），并在生成
 时用**同一份冻结波函数**的**能量中心差分**独立交叉校验：
 
 ```
@@ -97,7 +97,7 @@ tight(1e-5) 偏差 9.4e-12 … 3.2e-11。
 
 ## 已知限制（重要，阻塞项）
 
-`include/abk/scf/kb.h` 的 rank 约定是 `natom·Σ_{l∈唯一值}(2l+1)`（**每个 l 通道按一列记账**），
+`include/adm/scf/kb.h` 的 rank 约定是 `natom·Σ_{l∈唯一值}(2l+1)`（**每个 l 通道按一列记账**），
 而 `calc_kb_factorization` 的列走查按 `channel_projectors` 铺列。于是**同一 l 上有多个投影子**
 （`H.LDA` = `l(0,0,1)`、`C.LDA` = `(0,0,1,1)`、`Si_ONCV_PBE` = `(0,0,1,1)`）时列数多于 rank，
 内核会越界写调用方的 `projectors` 缓冲（wave-3/09 的缺陷，不是本卡引入；本卡禁止修改

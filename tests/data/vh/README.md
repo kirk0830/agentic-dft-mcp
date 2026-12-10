@@ -2,15 +2,15 @@
 
 本目录数据由 `tools/gen_vh_golden.py` 生成，供
 `tests/potential_test.cpp :: PotentialTest.MatchesPythonReference`（及解析用例）对照。被测对象是
-`include/abk/scf/potential.h` 的 `calc_g_squared_kinetic` 与 `calc_vhartree`，验收见任务卡
+`include/adm/scf/potential.h` 的 `calc_g_squared_kinetic` 与 `calc_vhartree`，验收见任务卡
 `docs/tasks/wave-3/04-cpp-g2-kinetic-vhartree.md`。
 
 ## 来源（provenance）
 
 - 生成脚本：`tools/gen_vh_golden.py`（本仓库），`reference` 恒为 `python_calc_vhartree`。
-- 参考实现：`python/abk/scf/planewave.py::enumerate_planewaves`（`reciprocal = 2π·inv(cell).T`、
+- 参考实现：`python/adm/scf/planewave.py::enumerate_planewaves`（`reciprocal = 2π·inv(cell).T`、
   `g_cart = triples @ reciprocal`、`g2 = |g_cart|²`、`kinetic = g2/2`）与
-  `python/abk/scf/potential.py::calc_vhartree`（`vh = 4πρ/|G|²`，`G=0 → 0`）。Python 侧**不**因本卡改动。
+  `python/adm/scf/potential.py::calc_vhartree`（`vh = 4πρ/|G|²`，`G=0 → 0`）。Python 侧**不**因本卡改动。
 - 生成命令（仓库根目录，P 必须与文件后缀一致）：
 
   ```

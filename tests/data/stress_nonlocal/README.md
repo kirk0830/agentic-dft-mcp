@@ -15,9 +15,9 @@
 - `KbDegenerateFiniteDifferenceTest.AssemblyMatchesIndependentEnergyDerivative`
   — 测试侧**完全独立**重建 P/C/能量（闭式 j₀/j₁ + 实球谐 + 相位）并做前向 FD。
 
-被测对象是 `include/abk/scf/stress.h` 的 `calc_stress_nonlocal`、
+被测对象是 `include/adm/scf/stress.h` 的 `calc_stress_nonlocal`、
 `calc_kb_radial_derivative`、`calc_kb_projector_derivative` 与 `calc_kb_projector_overlap`；
-复用 `abk/scf/kb.h` 的 P/G+k、C、径向球坐标变换、实球谐与 `bessel.h` 的 j_l，**不改**它们。
+复用 `adm/scf/kb.h` 的 P/G+k、C、径向球坐标变换、实球谐与 `bessel.h` 的 j_l，**不改**它们。
 验收见任务卡 `docs/tasks/backlog/BL-stress-analytic-05.md`。
 
 ## 来源（provenance）
@@ -27,9 +27,9 @@
   `tests/data/H.LDA.UPF`；取各文件 `nonlocal.beta`（r·β(r)）、`nonlocal.dij`（Hartree，作为
   投影子耦合 C 的原料）与 `mesh.r` / `mesh.rab`。角量子数 `l ∈ {0, 1}`（其余 l 未实现，与
   `kb.h` 同域）。H 的 `l = [0, 0, 1]` 使 rank = 5/原子（Si 的 l 各异 → 4/原子）。
-- 投影子 P 与通道耦合 C：直接调 `abk.scf.hamiltonian_gpu.calc_kb_factorization`
-  （与 C++ / `kb.h` 同一分解），能量侧另有 `abk.scf.kb.calc_kb_operator` 的稠密交叉校验。
-- 平面波球与 Ω：`abk.scf.planewave.enumerate_planewaves`（参考胞）与
+- 投影子 P 与通道耦合 C：直接调 `adm.scf.hamiltonian_gpu.calc_kb_factorization`
+  （与 C++ / `kb.h` 同一分解），能量侧另有 `adm.scf.kb.calc_kb_operator` 的稠密交叉校验。
+- 平面波球与 Ω：`adm.scf.planewave.enumerate_planewaves`（参考胞）与
   `enumerate_planewaves_at_k`（k 偏移后的 G+k 集）；参考 G 集（`reference_g_cart`，bare 球）
   用于 q_ab = P†P 的**固定**操作数。
 - 波函数系数 c_nG：无随机或固定种子 `SEED = 20261206`（随机用例的 rng 为
