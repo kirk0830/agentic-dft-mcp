@@ -95,8 +95,10 @@ STATUS_PLACEHOLDERS: dict[str, str] = {
 AFFORDANCES: dict[str, str] = {
     # ---- session 生命周期 ----
     "open_session": "开一个计算轨会话（threads 进程内 / mpi 计算服务器 / gpu 设备驻留）",
+    "init_session": "开一个计算轨会话（MCP tool 名；threads 进程内 / mpi 计算服务器 / gpu 设备驻留）",
     "list_sessions": "看当前存活的会话（句柄里的 session id 是否还有效）",
     "session_status": "取 21 标量 + 就绪位 + 内存/并行诊断，判断下一步原语是否合法",
+    "close": "结束会话并交还系统资源（mpi 轨连 server 子进程一起收；之后不可复用）",
     "setup": "备料几何（晶格/截断/k 点）：划分、映射、FFT 计划、场存储；重 setup 会让全部视图失效",
     "allocate_eigensolve": "按带数与子空间倍数分配波函数/本征值驻留缓冲（纯内存，无数值）",
     "allocate_kb": "分配动能/G+k/KB 投影子与耦合矩阵驻留缓冲（纯内存，无数值）",
@@ -134,12 +136,65 @@ AFFORDANCES: dict[str, str] = {
     "forces": "解析 Hellmann-Feynman 力（AIMD/结构优化的驱动量；status 非 OK 不可信）",
     "calc_stress": "解析应力七分项（变胞优化/AIMD 的驱动量；与力共享驻留中间量）",
     "validate_forces_fd": "力 vs 全 SCF 能量导数中心差分比对（验证实现而非用于动力学）",
+    "validate_stress_fd": "应力 vs 应变中心差分比对（验证实现而非用于变胞优化驱动）",
+    "run_scf_to_convergence": "一键跑收敛环（参考 oracle 路径；agent 自己想控每轮粒度时改逐原语编排）",
+    # ---- 备料（setup 之前的纯数据准备，无会话） ----
+    "read_upf": "读赝势文件成赝势袋（径向表/投影子/NLCC/局域势；后续 setup 与填表的唯一来源）",
+    "make_mp_kmesh": "由晶格与 k 网格尺寸枚举 MP k 点与权重（k_cart Bohr⁻¹）",
+    "generate_gbas_k": "按截断枚举每个 k 的 G 球（平面波基；决定 nband 容量与内存预算）",
+    "estimate_nbands": "按电子数与展宽策略定带数（含容量守卫；setup 前必算）",
+    "calc_vnn": "离子-离子 Ewald 静电能（总能的一个加项；备料期算一次）",
     "grid_to_g": "实空间 → 倒空间正 FFT（1/npt 归一；密度进 Hartree 前的必经一步）",
     "g_to_grid": "倒空间 → 实空间逆 FFT（×npt；建势/取密度网格值）",
 }
 
 #: 数据平面通用可供性（每条 metadata 都附，agent 无需记工具名即可继续探索）。
 _GENERIC_ACTIONS = ("inspect_field", "session_status")
+
+#: ``describe_quantity`` 的"未给"哨兵（``data=None`` 是**合法**取值，不能拿 None 当缺省）。
+_ABSENT = object()
+
+
+def describe_quantity(
+    quantity: str,
+    symbol: str,
+    description: str,
+    units: str,
+    *,
+    fmt: dict | None = None,
+    provenance: dict | None = None,
+    diagnostics: dict | None = None,
+    affordances: Sequence[dict] | None = None,
+    context: dict | None = None,
+    handles: dict | None = None,
+    data: object = _ABSENT,
+) -> dict:
+    """五要素骨架（**不绑定驻留场**）：备料纯值、tool 级结果、验证记录共用这唯一实现。
+
+    ``_prep._describe``（16c-2 预留缝："16c-3 统一接 metadata builder 时只替换实现"）与 MCP server
+    的 tool 级 metadata 都调这里，故 schema 版本 / 键名 / 五要素口径只有一处可漂移。
+
+    ``context`` / ``handles`` / ``data`` 只在**给定**时出现：备料原语发生在 ``setup`` 之前，既无
+    session 上下文也无句柄，键缺席比"空对象"更诚实（agent 读 ``"handles" in metadata`` 即可分支）。
+    """
+    record = {
+        "schema_version": SCHEMA_VERSION,
+        "quantity": quantity,
+        "symbol": symbol,
+        "physical_description": description,
+        "units": units,
+        "format": dict(fmt or {}),
+        "provenance": dict(provenance or {"tool": quantity}),
+        "diagnostics": dict(diagnostics or {}),
+        "affordances": [dict(item) for item in (affordances or [])],
+    }
+    if context is not None:
+        record["context"] = dict(context)
+    if handles is not None:
+        record["handles"] = dict(handles)
+    if data is not _ABSENT:
+        record["data"] = data
+    return record
 
 
 def status_string(status: object) -> str:

@@ -1,0 +1,229 @@
+"""16c-3 端到端门（二）：agent 式逐轮原语 SCF + skill 对照 + GPU/MPI 冒烟。
+
+**agent 即引擎**（F-ORCH / ADR-0021）是本卡的核心断言：Si 金刚石 Γ-only 的 SCF 里每一步都是一次
+``tools/call``（init → 备料 → setup → allocate_* → 三组 init → 逐轮 三势/potential_grid/solve_warm/
+占据/ρ 累加/能量/Δρ/收敛/混合 → 写回驻留 → 力），不调 ``run_scf_to_convergence``、也不在测试里拼
+``abk.session`` 的 SCF 组合。收敛量对 :func:`abk.session.reference_scf`（冻结参考环）打 1e-8 容差：
+能量 / 自由能 / 熵 / 力 / 逐 k 谱与占据，外加**逐代能量与 Δρ 轨迹**（证明是同一组合，不是另一条
+数值路线）。
+
+另外两条：
+- **skill 是可选封装**：``run_scf_to_convergence`` 在同一构型上复现同一收敛量；
+- **GPU / MPI 冒烟**：GPU 走 skill 路径对照 threads 参考环能量；MPI 只做握手/状态/setup 接线冒烟
+  （物理门归 ``test_mpi_session``）。缺依赖/缺二进制的环境显式 skip，绝不假装通过。
+
+共用 helper（``Bridge`` / ``open_agent_scf`` / 库条件判定）在 ``mcp_server_cases.py``；``mcp`` 缺失的
+环境（如 abk-py）由模块级 ``importorskip`` 优雅跳过——**禁** hard import 失败。
+
+导入顺序：``numpy`` 先于 ``abk``（见 ``mcp_cases`` docstring）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+from pathlib import Path
+
+import numpy as np  # noqa: I001  (必须先于 abk；见模块 docstring)
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+for _extra in (
+    REPO_ROOT / "python",
+    REPO_ROOT / "tests" / "python",
+    REPO_ROOT / "tests" / "python" / "test_session",
+    REPO_ROOT / "tests" / "python" / "test_gpu_session",
+):
+    if str(_extra) not in sys.path:
+        sys.path.insert(0, str(_extra))
+
+import pytest  # noqa: E402
+
+pytest.importorskip("mcp", reason="MCP 端到端测试需要 mcp SDK（abk-gpu 已装；abk-py 无则跳过）")
+
+from abk.mcp.server import build_server  # noqa: E402
+from abk.session import reference_scf  # noqa: E402
+from mcp.client.client import Client  # noqa: E402
+from mcp_server_cases import (  # noqa: E402
+    SAME_COMPOSITION_TOL,
+    SCF_KWARGS,
+    TOL,
+    Bridge,
+    close_all_sessions,
+    gpu_skip_reason,
+    mpi_skip_reason,
+    open_agent_scf,
+    prepared_input,
+    raw_input,
+    threads_energy,
+    wire,
+)
+from si_fixtures import SI_NBAND  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def agent_scf() -> dict:
+    """一次 MCP 逐轮 SCF 的收敛量（module 作用域：SCF 是秒级，三条断言共用一份）。"""
+    result = asyncio.run(open_agent_scf(prepared_input()))
+    yield result
+    close_all_sessions()
+
+
+@pytest.fixture(scope="module")
+def oracle() -> dict:
+    """``abk.session.reference_scf`` 在同一构型上的收敛量（冻结参考环，非产品入口）。"""
+    from abk.session import Session
+
+    session = Session()
+    try:
+        return reference_scf(session, prepared_input(), **SCF_KWARGS)
+    finally:
+        session.clean()
+
+
+# --------------------------------------------------------------------------------------
+# 1. agent 式逐轮原语 SCF
+# --------------------------------------------------------------------------------------
+
+
+def test_agent_primitive_scf_converges(agent_scf: dict) -> None:
+    """逐轮原语跑到收敛：带数/迭代数/力状态是"真收敛"，不是零占位。"""
+    assert agent_scf["converged"] is True
+    assert agent_scf["n_iterations"] > 1
+    assert agent_scf["nband"] == SI_NBAND
+    assert agent_scf["n_electrons"] == pytest.approx(8.0)
+    assert agent_scf["forces_status"] == "ok", agent_scf["forces_status"]
+    assert np.any(agent_scf["forces"] != 0.0)
+
+
+def test_agent_primitive_scf_matches_reference(agent_scf: dict, oracle: dict) -> None:
+    """能量/自由能/熵/力/逐 k 谱与占据对 ``reference_scf`` 打 1e-8 容差（同一物理）。"""
+    assert oracle["converged"] is True
+    assert agent_scf["energy"] == pytest.approx(oracle["energy"], abs=TOL)
+    assert agent_scf["free_energy"] == pytest.approx(oracle["free_energy"], abs=TOL)
+    assert agent_scf["entropy"] == pytest.approx(oracle["entropy"], abs=TOL)
+    assert np.allclose(agent_scf["forces"], np.asarray(oracle["forces"]), atol=TOL, rtol=0.0)
+    assert np.allclose(
+        agent_scf["evals"], np.asarray(oracle["evals"]).reshape(-1), atol=TOL, rtol=0.0
+    )
+    assert np.allclose(
+        agent_scf["occupation"],
+        np.asarray(oracle["occupation"]).reshape(-1),
+        atol=TOL,
+        rtol=0.0,
+    )
+
+
+def test_agent_primitive_scf_matches_reference_composition(agent_scf: dict, oracle: dict) -> None:
+    """逐代能量/Δρ 轨迹与参考环一致：MCP 编排是**同一组合**，不是另一条数值路线。"""
+    reference_energy = [float(value) for value in oracle["energy_history"]]
+    reference_drho = [float(value) for value in oracle["drho_history"]]
+    assert len(agent_scf["energy_history"]) == len(reference_energy)
+    assert np.allclose(agent_scf["energy_history"], reference_energy, atol=SAME_COMPOSITION_TOL)
+    assert np.allclose(agent_scf["drho_history"], reference_drho, atol=SAME_COMPOSITION_TOL)
+
+
+# --------------------------------------------------------------------------------------
+# 2. skill 路径（可选封装）：同一构型复现同一收敛量
+# --------------------------------------------------------------------------------------
+
+
+def test_skill_run_scf_matches_reference(oracle: dict) -> None:
+    """``run_scf_to_convergence`` 包 ``reference_scf``：同一构型同一收敛量（1e-8）。"""
+
+    async def scenario() -> dict:
+        async with Client(build_server()) as client:
+            bridge = Bridge(client)
+            opened = await bridge.call("init_session", backend="threads", n_threads=1)
+            session_id = str(opened["context"]["session_id"])
+            try:
+                return await bridge.call(
+                    "run_scf_to_convergence", session_id=session_id, config=wire(raw_input())
+                )
+            finally:
+                await bridge.call("close", session_id=session_id)
+
+    skill = asyncio.run(scenario())
+    assert skill["data"]["converged"] is True
+    assert skill["data"]["n_iterations"] == oracle["n_iterations"]
+    assert skill["data"]["energy"] == pytest.approx(oracle["energy"], abs=TOL)
+    assert skill["data"]["free_energy"] == pytest.approx(oracle["free_energy"], abs=TOL)
+    assert np.allclose(
+        np.asarray(skill["data"]["forces"], dtype=np.float64),
+        np.asarray(oracle["forces"]),
+        atol=TOL,
+        rtol=0.0,
+    )
+    # 参考环的 ρ 也回成会话槽句柄（skill 之后仍可继续编排，例如 calc_stress）。
+    assert skill["handles"]["rho_in"].startswith("buf://session/")
+
+
+# --------------------------------------------------------------------------------------
+# 3. GPU / MPI 冒烟（缺依赖或缺失二进制时显式 skip）
+# --------------------------------------------------------------------------------------
+
+
+def test_gpu_smoke_skill_path() -> None:
+    """GPU 轨冒烟：``init_session(backend="gpu")`` + skill 路径跑同一 Si 构型，能量对参考环。"""
+    reason = gpu_skip_reason()
+    if reason is not None:
+        pytest.skip(reason)
+
+    async def scenario() -> dict:
+        async with Client(build_server()) as client:
+            bridge = Bridge(client)
+            opened = await bridge.call("init_session", backend="gpu", n_threads=1)
+            assert "error" not in opened, opened.get("error")
+            session_id = str(opened["context"]["session_id"])
+            assert opened["context"]["backend"] == "gpu"
+            try:
+                return await bridge.call(
+                    "run_scf_to_convergence",
+                    session_id=session_id,
+                    config=wire(raw_input()),
+                    **SCF_KWARGS,
+                )
+            finally:
+                await bridge.call("close", session_id=session_id)
+
+    skill = asyncio.run(scenario())
+    assert skill["data"]["converged"] is True
+    assert float(skill["data"]["energy"]) == pytest.approx(threads_energy(), abs=TOL)
+
+
+def test_mpi_smoke_session_and_setup() -> None:
+    """MPI 轨冒烟：``init_session(backend="mpi")`` 起 server 子进程 → 状态 → setup → close。
+
+    只做接线冒烟（握手/标量/几何面经 MCP 往返），数值正确性归 ``test_mpi_session``——本卡不重复
+    它的物理门。client 零 MPI：mpi 轨的计算子进程由 server 自己拉起。
+    """
+    reason = mpi_skip_reason()
+    if reason is not None:
+        pytest.skip(reason)
+
+    config = prepared_input()
+
+    async def scenario() -> dict:
+        async with Client(build_server()) as client:
+            bridge = Bridge(client)
+            opened = await bridge.call("init_session", backend="mpi", n_ranks=1, rpc_timeout=120.0)
+            assert "error" not in opened, opened.get("error")
+            session_id = str(opened["context"]["session_id"])
+            try:
+                status = await bridge.call("session_status", session_id=session_id)
+                setup = await bridge.call(
+                    "setup",
+                    session_id=session_id,
+                    lattice=np.asarray(config["cell"], dtype=np.float64).ravel().tolist(),
+                    cutoff=float(config["cutoff_hartree"]),
+                    k_cart=[[0.0, 0.0, 0.0]],
+                )
+                return {"opened": opened, "status": status, "setup": setup}
+            finally:
+                await bridge.call("close", session_id=session_id)
+
+    smoked = asyncio.run(scenario())
+    assert smoked["opened"]["context"]["backend"] == "mpi"
+    assert smoked["status"]["diagnostics"]["n_ranks"] == 1
+    assert smoked["status"]["ready_mask"] >= 1
+    assert "error" not in smoked["setup"], smoked["setup"].get("error")
+    assert int(smoked["setup"]["data"]["nk"]) == 1

@@ -36,6 +36,7 @@ from collections.abc import Sequence
 import numpy as np
 
 from abk.io import read_upf as _read_upf_file
+from abk.mcp import describe_quantity
 from abk.scf.ewald import calc_ewald_energy
 from abk.scf.kpoints import enumerate_kpoints
 from abk.scf.planewave import enumerate_planewaves, enumerate_planewaves_at_k
@@ -61,7 +62,7 @@ def _describe(
     affordances: Sequence[dict] | None = None,
     provenance: dict | None = None,
 ) -> dict:
-    """组装一条自包含 metadata（五要素简表；16c-3 接统一 builder 前的本地实现）。
+    """组装一条自包含 metadata（16c-3 起委托统一 builder :func:`abk.mcp.describe_quantity`）。
 
     Args
         quantity / symbol: 物理量身份与符号（如 ``"ewald_ion_ion_energy"`` / ``"E_vnn"``）。
@@ -74,19 +75,19 @@ def _describe(
 
     Returns
         dict，键 ``schema_version`` / ``quantity`` / ``symbol`` / ``physical_description`` /
-        ``units`` / ``format`` / ``provenance`` / ``diagnostics`` / ``affordances``。
+        ``units`` / ``format`` / ``provenance`` / ``diagnostics`` / ``affordances``
+        （五要素简表；备料发生在 setup 之前，故无 ``context`` / ``handles`` 段）。
     """
-    return {
-        "schema_version": SCHEMA_VERSION,
-        "quantity": quantity,
-        "symbol": symbol,
-        "physical_description": description,
-        "units": units,
-        "format": dict(fmt or {}),
-        "provenance": dict(provenance or {"tool": quantity}),
-        "diagnostics": dict(diagnostics or {}),
-        "affordances": [dict(item) for item in (affordances or [])],
-    }
+    return describe_quantity(
+        quantity,
+        symbol,
+        description,
+        units,
+        fmt=fmt,
+        provenance=provenance,
+        diagnostics=diagnostics,
+        affordances=affordances,
+    )
 
 
 def _reciprocal_from_cell(cell) -> np.ndarray:

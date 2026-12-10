@@ -45,6 +45,7 @@ from ._metadata import (
     STATUS_PLACEHOLDERS,
     STATUS_STRINGS,
     VIEW_SEMANTICS,
+    describe_quantity,
     status_diagnostics,
     status_string,
 )
@@ -77,6 +78,7 @@ __all__ = [
     "Sizing",
     "close_session",
     "default_registry",
+    "describe_quantity",
     "element_count",
     "exposed_fields",
     "get_session",
