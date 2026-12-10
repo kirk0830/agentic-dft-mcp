@@ -141,6 +141,11 @@ void expose_binding(py::module_& scope) {
                "多物种但缺 species_index。")
         .value("MISSING_VXC", ForcesStatus::MISSING_VXC, "有芯物种但 vxc_slab 为空。")
         .value("KERNEL_FAILED", ForcesStatus::KERNEL_FAILED, "某个子内核失败。");
+    py::enum_<StressStatus>(scope, "StressStatus", "应力分项核的返回状态。")
+        .value("OK", StressStatus::OK, "成功。")
+        .value("BAD_SHAPE", StressStatus::BAD_SHAPE, "span 长度不满足契约（含 stress_6 非 6）。")
+        .value("BAD_VALUE", StressStatus::BAD_VALUE,
+               "数值入参非法：体积 ≤ 0/非有限、能量非有限、npt == 0。");
 
     py::class_<CpuCalculationContext> wrapper(
         scope, "CpuCalculationContext",
@@ -621,7 +626,146 @@ void expose_binding(py::module_& scope) {
                 return complex_flat(std::move(self), context.core_form_factor(kappa));
             },
             py::arg("kappa"),
-            "物种 kappa 的芯形状因子（长 ng_local_density；presence=0 的物种恒为空）可写。");
+            "物种 kappa 的芯形状因子（长 ng_local_density；presence=0 的物种恒为空）可写。")
+
+        // ---- T3c-4b：stress 备料 + staging 视图（只 own 存储，内容由 Python 填）----
+        .def(
+            "prepare_stress",
+            [](CpuCalculationContext& context, double alpha) {
+                require_setup(context, "prepare_stress");
+                require_ready(context.eigensolve_ready(), "prepare_stress");
+                require_ready(context.kb_ready(), "prepare_stress");
+                require_ready(context.forces_ready(), "prepare_stress");
+                if (!(alpha > 0.0)) {
+                    throw py::value_error("alpha 必须为正（Bohr^-2；Ewald pair 列表容量上界）");
+                }
+                if (context.forces_nspecies() != 1U) {
+                    throw py::value_error(
+                        "应力只实现 NCPP 单物种（stress.h 单物种假设）：prepare_forces 须为单物种");
+                }
+                context.prepare_stress(alpha);
+            },
+            py::arg("alpha"),
+            "备料 E 组：七个应力分项的 staging + 导数/通量 scratch + Ewald 表。\n"
+            "alpha（Bohr^-2）只用于 pair 列表容量上界并驻留供 Ewald 项复用。\n"
+            "须 setup + prepare_eigensolve + prepare_kb + prepare_forces 之后（应力与力共享\n"
+            "同一份 UPF 表/positions/charges，只在最后一层微分分叉）。")
+        .def_property_readonly("stress_ready", &CpuCalculationContext::stress_ready,
+                               "prepare_stress 是否已完成。")
+        .def_property_readonly("stress_alpha", &CpuCalculationContext::stress_alpha,
+                               "prepare_stress 时驻留的 Ewald 分裂参数 α（Bohr^-2）。")
+        .def_property_readonly("stress_ewald_g_capacity",
+                               &CpuCalculationContext::stress_ewald_g_capacity,
+                               "Ewald G 球容量上界（含 G=0 行；staging 表长度）。")
+        .def_property_readonly("stress_ewald_pair_capacity",
+                               &CpuCalculationContext::stress_ewald_pair_capacity,
+                               "Ewald pair 列表容量上界（staging 表长度）。")
+        .def_property_readonly("stress_projector_count", &CpuCalculationContext::stress_projector_count,
+                               "单物种投影子数 nproj（beta_radial 的表行数）。")
+        .def_property_readonly("stress_radial_size", &CpuCalculationContext::stress_radial_size,
+                               "单物种径向网格点数 nmesh。")
+        .def(
+            "stress_g_cart",
+            [](py::object self) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.stress_ready(), "stress_g_cart");
+                const std::span<double> values = context.stress_g_cart();
+                return matrix_view(std::move(self), py::dtype::of<double>(), values.data(),
+                                   values.size() / 3, 3, false);
+            },
+            "本 rank 密度球内 G (ng_local_density, 3)（Bohr^-1），Python 填。")
+        .def(
+            "stress_g_squared",
+            [](py::object self) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.stress_ready(), "stress_g_squared");
+                return double_flat(std::move(self), context.stress_g_squared());
+            },
+            "对应 |G|^2（长 ng_local_density，Bohr^-2），Python 填。")
+        .def(
+            "stress_structure_factor",
+            [](py::object self) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.stress_ready(), "stress_structure_factor");
+                return complex_flat(std::move(self), context.stress_structure_factor());
+            },
+            "单位权重结构因子 S(G)（长 ng_local_density），Python 填（local/NLCC 项）。")
+        .def(
+            "stress_vxc_g",
+            [](py::object self) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.stress_ready(), "stress_vxc_g");
+                return complex_flat(std::move(self), context.stress_vxc_g());
+            },
+            "纯 V_xc(G)（长 ng_local_density），Python 用一次 FFT 填（NLCC 项自变量）。")
+        .def(
+            "stress_ewald_g_cart",
+            [](py::object self) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.stress_ready(), "stress_ewald_g_cart");
+                const std::span<double> values = context.stress_ewald_g_cart();
+                return matrix_view(std::move(self), py::dtype::of<double>(), values.data(),
+                                   values.size() / 3, 3, false);
+            },
+            "Ewald G 球 (capacity, 3)（Bohr^-1，前 g_count 行有效），Python 填。")
+        .def(
+            "stress_ewald_g_squared",
+            [](py::object self) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.stress_ready(), "stress_ewald_g_squared");
+                return double_flat(std::move(self), context.stress_ewald_g_squared());
+            },
+            "Ewald G 球的 |G|^2（长 capacity），Python 填。")
+        .def(
+            "stress_ewald_structure_factor",
+            [](py::object self) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.stress_ready(), "stress_ewald_structure_factor");
+                return complex_flat(std::move(self), context.stress_ewald_structure_factor());
+            },
+            "电荷权重结构因子 S_Z(G)（长 capacity），Python 填。")
+        .def(
+            "stress_pair_vectors",
+            [](py::object self) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.stress_ready(), "stress_pair_vectors");
+                const std::span<double> values = context.stress_pair_vectors();
+                return matrix_view(std::move(self), py::dtype::of<double>(), values.data(),
+                                   values.size() / 3, 3, false);
+            },
+            "Ewald pair 矢量 R+τ_a−τ_b (pair_capacity, 3)（Bohr），Python 填。")
+        .def(
+            "stress_pair_distances",
+            [](py::object self) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.stress_ready(), "stress_pair_distances");
+                return double_flat(std::move(self), context.stress_pair_distances());
+            },
+            "pair 距离 r（长 pair_capacity，Bohr；r → 0 自能项须排除），Python 填。")
+        .def(
+            "stress_pair_charge_products",
+            [](py::object self) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.stress_ready(), "stress_pair_charge_products");
+                return double_flat(std::move(self), context.stress_pair_charge_products());
+            },
+            "pair 电荷积 Z_a·Z_b（长 pair_capacity），Python 填。")
+        .def(
+            "stress_local_radial",
+            [](py::object self) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.stress_ready(), "stress_local_radial");
+                return double_flat(std::move(self), context.stress_local_radial());
+            },
+            "单物种局域赝势 V_loc(r)（长 nmesh，Hartree；UPF 已换算），Python 填。")
+        .def(
+            "stress_core_radial",
+            [](py::object self) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.stress_ready(), "stress_core_radial");
+                return double_flat(std::move(self), context.stress_core_radial());
+            },
+            "单物种 NLCC 芯**体**密度 ρ_c(r)（长 nmesh，Bohr^-3，read_upf 原样），Python 填。");
 
     expose_binding_kernels(wrapper);
 }

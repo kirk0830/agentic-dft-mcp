@@ -206,6 +206,57 @@ public:
     std::span<std::span<const std::complex<double>>> wfc_band_views() noexcept;
     std::span<std::span<const double>> g_shifted_views() noexcept;
 
+    // ---- T3c-4b（stress 驻留绑定，纯追加；T2/T3a/T3b/T3c 既有签名不变）----
+    // 备料 E 组：七个应力分项的 staging + 导数/通量 scratch + Ewald 表（G 球与 pair 列表）。
+    // 纯尺寸计算 + Buffer 构造，**不调数值核**；须 setup + prepare_eigensolve + prepare_kb +
+    // prepare_forces（应力与力共享同一份 UPF 表/positions/charges，只在最后一层微分分叉）。
+    // alpha 只用于 pair 列表容量上界（`ewald_pair_capacity`），并驻留供 ewald 原语复用
+    // （α 按参考胞选定后视为常数，不随应变重选）。可重入。
+    void prepare_stress(double alpha);
+    bool stress_ready() const noexcept;
+    double stress_alpha() const noexcept;
+    // 容量/形状记账（Python staging 填写的填充上界与表形状）。
+    std::size_t stress_ewald_g_capacity() const noexcept;
+    std::size_t stress_ewald_pair_capacity() const noexcept;
+    std::size_t stress_projector_count() const noexcept; // nproj（单物种）
+    std::size_t stress_radial_size() const noexcept;     // nmesh（单物种）
+
+    // E-staging 视图（非 const：内容由 Python 非热点原语填）。长度见各条注释；
+    // G 球/结构因子/Ewald 表都是**本 rank 的球内行**，写出界由调用方保证。
+    std::span<double> stress_g_cart() noexcept;                               // 3·ng_density
+    std::span<double> stress_g_squared() noexcept;                            // ng_density
+    std::span<std::complex<double>> stress_structure_factor() noexcept;       // ng_density
+    std::span<std::complex<double>> stress_vxc_g() noexcept;                  // ng_density
+    std::span<double> stress_ewald_g_cart() noexcept;                         // 3·cap
+    std::span<double> stress_ewald_g_squared() noexcept;                      // cap
+    std::span<std::complex<double>> stress_ewald_structure_factor() noexcept; // cap
+    std::span<double> stress_pair_vectors() noexcept;                         // 3·pair_cap
+    std::span<double> stress_pair_distances() noexcept;                       // pair_cap
+    std::span<double> stress_pair_charge_products() noexcept;                 // pair_cap
+    // UPF 径向表（单物种 kappa = 0）：V_loc(r) 与 NLCC 芯**体**密度 ρ_c(r)，各 nmesh。
+    std::span<double> stress_local_radial() noexcept;
+    std::span<double> stress_core_radial() noexcept;
+
+    // E-scratch（核写）视图；容量按 include/abk/scf/stress.h 的逐项契约。
+    std::span<double> stress_weights() noexcept;                      // ng_density
+    std::span<double> stress_local_deriv_integrand() noexcept;   // nmesh
+    std::span<double> stress_local_radial_derivative() noexcept;      // ng_density
+    std::span<double> stress_local_derivative() noexcept;             // ng_density
+    std::span<double> stress_core_derivative_integrand() noexcept;    // nmesh
+    std::span<double> stress_core_radial_derivative() noexcept;       // ng_density
+    std::span<double> stress_core_derivative() noexcept;              // ng_density
+    std::span<double> stress_ewald_weights() noexcept;                // max(cap, pair_cap)
+    std::span<double> stress_kinetic_weights() noexcept;              // ng_w_max
+    std::span<double> stress_kb_g_norm() noexcept;                    // ng_w_max
+    std::span<double> stress_kb_unit_vectors() noexcept;              // 3·ng_w_max
+    std::span<double> stress_kb_integrand() noexcept;                 // nmesh
+    std::span<double> stress_kb_radial_fourier() noexcept;            // nproj·ng_w_max
+    std::span<double> stress_kb_radial_derivative() noexcept;         // nproj·ng_w_max
+    std::span<double> stress_kb_harmonic() noexcept;                  // ng_w_max
+    std::span<std::complex<double>> stress_kb_atom_phase() noexcept;  // ng_w_max
+    std::span<std::complex<double>> stress_kb_projector_derivative() noexcept; // ng_w_max·rank
+    std::span<std::complex<double>> stress_kb_derivative_local() noexcept;     // nband·rank
+
 private:
     // 释放 T3a A/B 组（setup 重建/clean 时）；标志复位，故 prepare 须重跑。
     void release_prepared() noexcept;
@@ -312,6 +363,43 @@ private:
     std::size_t nspecies_forces_ = 0;
     double cutoff_rho_hartree_ = 0.0;
     bool forces_ready_ = false;
+    // T3c-4b E 组：10 条 staging（Python 填）+ 17 条 scratch（核写）+ Ewald 表容量。
+    Buffer<double> stress_g_cart_;
+    Buffer<double> stress_g_squared_;
+    Buffer<std::complex<double>> stress_structure_factor_;
+    Buffer<std::complex<double>> stress_vxc_g_;
+    Buffer<double> stress_ewald_g_cart_;
+    Buffer<double> stress_ewald_g_squared_;
+    Buffer<std::complex<double>> stress_ewald_structure_factor_;
+    Buffer<double> stress_pair_vectors_;
+    Buffer<double> stress_pair_distances_;
+    Buffer<double> stress_pair_charge_products_;
+    Buffer<double> stress_local_radial_;
+    Buffer<double> stress_core_radial_;
+    Buffer<double> stress_weights_;
+    Buffer<double> stress_local_deriv_integrand_;
+    Buffer<double> stress_local_radial_derivative_;
+    Buffer<double> stress_local_derivative_;
+    Buffer<double> stress_core_derivative_integrand_;
+    Buffer<double> stress_core_radial_derivative_;
+    Buffer<double> stress_core_derivative_;
+    Buffer<double> stress_ewald_weights_;
+    Buffer<double> stress_kinetic_weights_;
+    Buffer<double> stress_kb_g_norm_;
+    Buffer<double> stress_kb_unit_vectors_;
+    Buffer<double> stress_kb_integrand_;
+    Buffer<double> stress_kb_radial_fourier_;
+    Buffer<double> stress_kb_radial_derivative_;
+    Buffer<double> stress_kb_harmonic_;
+    Buffer<std::complex<double>> stress_kb_atom_phase_;
+    Buffer<std::complex<double>> stress_kb_projector_derivative_;
+    Buffer<std::complex<double>> stress_kb_derivative_local_;
+    std::size_t stress_ewald_g_capacity_ = 0;
+    std::size_t stress_pair_capacity_ = 0;
+    std::size_t stress_projectors_ = 0;
+    std::size_t stress_radial_ = 0;
+    double stress_alpha_ = 0.0;
+    bool stress_ready_ = false;
     Buffer<fftw_plan> plans_wave_; // 最后声明：析构先于工作缓冲
     Buffer<fftw_plan> plans_density_;
     int n_threads_ = 1;

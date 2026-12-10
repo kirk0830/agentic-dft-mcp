@@ -457,6 +457,43 @@ void CpuCalculationContext::release_prepared() noexcept {
     std::vector<std::span<const double>>().swap(weights_species_views_);
     std::vector<std::span<const Complex>>().swap(wfc_band_views_);
     std::vector<std::span<const double>>().swap(g_shifted_views_);
+    // T3c-4b E 组（stress）：staging + scratch + Ewald 表 + 记账。
+    stress_g_cart_ = Buffer<double>();
+    stress_g_squared_ = Buffer<double>();
+    stress_structure_factor_ = Buffer<Complex>();
+    stress_vxc_g_ = Buffer<Complex>();
+    stress_ewald_g_cart_ = Buffer<double>();
+    stress_ewald_g_squared_ = Buffer<double>();
+    stress_ewald_structure_factor_ = Buffer<Complex>();
+    stress_pair_vectors_ = Buffer<double>();
+    stress_pair_distances_ = Buffer<double>();
+    stress_pair_charge_products_ = Buffer<double>();
+    stress_local_radial_ = Buffer<double>();
+    stress_core_radial_ = Buffer<double>();
+    stress_weights_ = Buffer<double>();
+    stress_local_deriv_integrand_ = Buffer<double>();
+    stress_local_radial_derivative_ = Buffer<double>();
+    stress_local_derivative_ = Buffer<double>();
+    stress_core_derivative_integrand_ = Buffer<double>();
+    stress_core_radial_derivative_ = Buffer<double>();
+    stress_core_derivative_ = Buffer<double>();
+    stress_ewald_weights_ = Buffer<double>();
+    stress_kinetic_weights_ = Buffer<double>();
+    stress_kb_g_norm_ = Buffer<double>();
+    stress_kb_unit_vectors_ = Buffer<double>();
+    stress_kb_integrand_ = Buffer<double>();
+    stress_kb_radial_fourier_ = Buffer<double>();
+    stress_kb_radial_derivative_ = Buffer<double>();
+    stress_kb_harmonic_ = Buffer<double>();
+    stress_kb_atom_phase_ = Buffer<Complex>();
+    stress_kb_projector_derivative_ = Buffer<Complex>();
+    stress_kb_derivative_local_ = Buffer<Complex>();
+    stress_ewald_g_capacity_ = 0U;
+    stress_pair_capacity_ = 0U;
+    stress_projectors_ = 0U;
+    stress_radial_ = 0U;
+    stress_alpha_ = 0.0;
+    stress_ready_ = false;
     natom_forces_ = 0U;
     nspecies_forces_ = 0U;
     cutoff_rho_hartree_ = 0.0;
@@ -1112,6 +1149,255 @@ std::span<std::span<const Complex>> CpuCalculationContext::wfc_band_views() noex
 std::span<std::span<const double>> CpuCalculationContext::g_shifted_views() noexcept {
     assert(forces_ready_ && "g_shifted_views 须先 prepare_forces");
     return std::span<std::span<const double>>(g_shifted_views_.data(), g_shifted_views_.size());
+}
+
+// ---- T3c-4b：stress 驻留（纯追加） ---------------------------------------------------------
+
+void CpuCalculationContext::prepare_stress(double alpha) {
+    assert(setup_done_ && "prepare_stress 须在 setup 之后");
+    assert(eigensolve_ready_ && "prepare_stress 须在 prepare_eigensolve 之后（消费 nband_）");
+    assert(kb_ready_ && "prepare_stress 须在 prepare_kb 之后（消费 kb_rank_）");
+    assert(forces_ready_ && "prepare_stress 须在 prepare_forces 之后（共享 UPF 表/positions）");
+    assert(nspecies_forces_ == 1U && "应力只做单物种（stress.h 单物种假设）");
+    assert(alpha > 0.0 && "alpha 必须为正（Bohr^-2；Ewald pair 列表容量上界）");
+    const std::size_t radial_size = grid_radius_.empty() ? 0U : grid_radius_[0].size();
+    assert(radial_size >= 1U && "径向网格点数至少为 1");
+    const std::size_t projectors = beta_radial_.empty() ? 0U : beta_radial_[0].size() / radial_size;
+    assert(projectors >= 1U && "投影子数至少为 1（beta_radial 须为 nproj·nmesh）");
+
+    const std::size_t ng_d = ng_local_density_;
+    const std::size_t ng_w_max = wave_max();
+    const std::size_t rank = kb_rank_;
+    const std::span<const double> cell(lattice_.data(), lattice_.size());
+    const std::size_t g_capacity = ewald_g_capacity(cell, cutoff_rho_hartree_);
+    assert(g_capacity > 0U && "Ewald G 球容量为 0（cell 退化或 cutoff 非法）");
+    const std::size_t pair_capacity = ewald_pair_capacity(cell, alpha, natom_forces_);
+    assert(pair_capacity > 0U && "Ewald pair 容量为 0（cell/α 非法）");
+    const std::size_t ewald_weights = std::max(g_capacity, pair_capacity);
+
+    // staging（Python 填）：球内 G/结构因子/v_xc(G) + Ewald G 球 + pair 列表。
+    stress_g_cart_ = Buffer<double>(SPHERE_K_STRIDE * ng_d);
+    stress_g_squared_ = Buffer<double>(ng_d);
+    stress_structure_factor_ = Buffer<Complex>(ng_d);
+    stress_vxc_g_ = Buffer<Complex>(ng_d);
+    stress_ewald_g_cart_ = Buffer<double>(SPHERE_K_STRIDE * g_capacity);
+    stress_ewald_g_squared_ = Buffer<double>(g_capacity);
+    stress_ewald_structure_factor_ = Buffer<Complex>(g_capacity);
+    stress_pair_vectors_ = Buffer<double>(SPHERE_K_STRIDE * pair_capacity);
+    stress_pair_distances_ = Buffer<double>(pair_capacity);
+    stress_pair_charge_products_ = Buffer<double>(pair_capacity);
+    stress_local_radial_ = Buffer<double>(radial_size);
+    stress_core_radial_ = Buffer<double>(radial_size);
+    // scratch（核写）：五个全局项的通量权重 + 局域/NLCC 导数链 + Ewald 权重。
+    stress_weights_ = Buffer<double>(ng_d);
+    stress_local_deriv_integrand_ = Buffer<double>(radial_size);
+    stress_local_radial_derivative_ = Buffer<double>(ng_d);
+    stress_local_derivative_ = Buffer<double>(ng_d);
+    stress_core_derivative_integrand_ = Buffer<double>(radial_size);
+    stress_core_radial_derivative_ = Buffer<double>(ng_d);
+    stress_core_derivative_ = Buffer<double>(ng_d);
+    stress_ewald_weights_ = Buffer<double>(ewald_weights);
+    // 逐 k 项（动能/非局域）的 scratch：都按本 rank 最大球长定价。
+    stress_kinetic_weights_ = Buffer<double>(ng_w_max);
+    stress_kb_g_norm_ = Buffer<double>(ng_w_max);
+    stress_kb_unit_vectors_ = Buffer<double>(SPHERE_K_STRIDE * ng_w_max);
+    stress_kb_integrand_ = Buffer<double>(radial_size);
+    stress_kb_radial_fourier_ = Buffer<double>(projectors * ng_w_max);
+    stress_kb_radial_derivative_ = Buffer<double>(projectors * ng_w_max);
+    stress_kb_harmonic_ = Buffer<double>(ng_w_max);
+    stress_kb_atom_phase_ = Buffer<Complex>(ng_w_max);
+    stress_kb_projector_derivative_ = Buffer<Complex>(ng_w_max * rank);
+    stress_kb_derivative_local_ = Buffer<Complex>(nband_ * rank);
+
+    stress_ewald_g_capacity_ = g_capacity;
+    stress_pair_capacity_ = pair_capacity;
+    stress_projectors_ = projectors;
+    stress_radial_ = radial_size;
+    stress_alpha_ = alpha;
+    stress_ready_ = true;
+}
+
+bool CpuCalculationContext::stress_ready() const noexcept {
+    return stress_ready_;
+}
+
+double CpuCalculationContext::stress_alpha() const noexcept {
+    return stress_alpha_;
+}
+
+std::size_t CpuCalculationContext::stress_ewald_g_capacity() const noexcept {
+    return stress_ewald_g_capacity_;
+}
+
+std::size_t CpuCalculationContext::stress_ewald_pair_capacity() const noexcept {
+    return stress_pair_capacity_;
+}
+
+std::size_t CpuCalculationContext::stress_projector_count() const noexcept {
+    return stress_projectors_;
+}
+
+std::size_t CpuCalculationContext::stress_radial_size() const noexcept {
+    return stress_radial_;
+}
+
+std::span<double> CpuCalculationContext::stress_g_cart() noexcept {
+    assert(stress_ready_ && "stress_g_cart 须先 prepare_stress");
+    return std::span<double>(stress_g_cart_.data(), stress_g_cart_.size());
+}
+
+std::span<double> CpuCalculationContext::stress_g_squared() noexcept {
+    assert(stress_ready_ && "stress_g_squared 须先 prepare_stress");
+    return std::span<double>(stress_g_squared_.data(), stress_g_squared_.size());
+}
+
+std::span<Complex> CpuCalculationContext::stress_structure_factor() noexcept {
+    assert(stress_ready_ && "stress_structure_factor 须先 prepare_stress");
+    return std::span<Complex>(stress_structure_factor_.data(), stress_structure_factor_.size());
+}
+
+std::span<Complex> CpuCalculationContext::stress_vxc_g() noexcept {
+    assert(stress_ready_ && "stress_vxc_g 须先 prepare_stress");
+    return std::span<Complex>(stress_vxc_g_.data(), stress_vxc_g_.size());
+}
+
+std::span<double> CpuCalculationContext::stress_ewald_g_cart() noexcept {
+    assert(stress_ready_ && "stress_ewald_g_cart 须先 prepare_stress");
+    return std::span<double>(stress_ewald_g_cart_.data(), stress_ewald_g_cart_.size());
+}
+
+std::span<double> CpuCalculationContext::stress_ewald_g_squared() noexcept {
+    assert(stress_ready_ && "stress_ewald_g_squared 须先 prepare_stress");
+    return std::span<double>(stress_ewald_g_squared_.data(), stress_ewald_g_squared_.size());
+}
+
+std::span<Complex> CpuCalculationContext::stress_ewald_structure_factor() noexcept {
+    assert(stress_ready_ && "stress_ewald_structure_factor 须先 prepare_stress");
+    return std::span<Complex>(stress_ewald_structure_factor_.data(),
+                              stress_ewald_structure_factor_.size());
+}
+
+std::span<double> CpuCalculationContext::stress_pair_vectors() noexcept {
+    assert(stress_ready_ && "stress_pair_vectors 须先 prepare_stress");
+    return std::span<double>(stress_pair_vectors_.data(), stress_pair_vectors_.size());
+}
+
+std::span<double> CpuCalculationContext::stress_pair_distances() noexcept {
+    assert(stress_ready_ && "stress_pair_distances 须先 prepare_stress");
+    return std::span<double>(stress_pair_distances_.data(), stress_pair_distances_.size());
+}
+
+std::span<double> CpuCalculationContext::stress_pair_charge_products() noexcept {
+    assert(stress_ready_ && "stress_pair_charge_products 须先 prepare_stress");
+    return std::span<double>(stress_pair_charge_products_.data(),
+                             stress_pair_charge_products_.size());
+}
+
+std::span<double> CpuCalculationContext::stress_local_radial() noexcept {
+    assert(stress_ready_ && "stress_local_radial 须先 prepare_stress");
+    return std::span<double>(stress_local_radial_.data(), stress_local_radial_.size());
+}
+
+std::span<double> CpuCalculationContext::stress_core_radial() noexcept {
+    assert(stress_ready_ && "stress_core_radial 须先 prepare_stress");
+    return std::span<double>(stress_core_radial_.data(), stress_core_radial_.size());
+}
+
+std::span<double> CpuCalculationContext::stress_weights() noexcept {
+    assert(stress_ready_ && "stress_weights 须先 prepare_stress");
+    return std::span<double>(stress_weights_.data(), stress_weights_.size());
+}
+
+std::span<double> CpuCalculationContext::stress_local_deriv_integrand() noexcept {
+    assert(stress_ready_ && "stress_local_deriv_integrand 须先 prepare_stress");
+    return std::span<double>(stress_local_deriv_integrand_.data(),
+                             stress_local_deriv_integrand_.size());
+}
+
+std::span<double> CpuCalculationContext::stress_local_radial_derivative() noexcept {
+    assert(stress_ready_ && "stress_local_radial_derivative 须先 prepare_stress");
+    return std::span<double>(stress_local_radial_derivative_.data(),
+                             stress_local_radial_derivative_.size());
+}
+
+std::span<double> CpuCalculationContext::stress_local_derivative() noexcept {
+    assert(stress_ready_ && "stress_local_derivative 须先 prepare_stress");
+    return std::span<double>(stress_local_derivative_.data(), stress_local_derivative_.size());
+}
+
+std::span<double> CpuCalculationContext::stress_core_derivative_integrand() noexcept {
+    assert(stress_ready_ && "stress_core_derivative_integrand 须先 prepare_stress");
+    return std::span<double>(stress_core_derivative_integrand_.data(),
+                             stress_core_derivative_integrand_.size());
+}
+
+std::span<double> CpuCalculationContext::stress_core_radial_derivative() noexcept {
+    assert(stress_ready_ && "stress_core_radial_derivative 须先 prepare_stress");
+    return std::span<double>(stress_core_radial_derivative_.data(),
+                             stress_core_radial_derivative_.size());
+}
+
+std::span<double> CpuCalculationContext::stress_core_derivative() noexcept {
+    assert(stress_ready_ && "stress_core_derivative 须先 prepare_stress");
+    return std::span<double>(stress_core_derivative_.data(), stress_core_derivative_.size());
+}
+
+std::span<double> CpuCalculationContext::stress_ewald_weights() noexcept {
+    assert(stress_ready_ && "stress_ewald_weights 须先 prepare_stress");
+    return std::span<double>(stress_ewald_weights_.data(), stress_ewald_weights_.size());
+}
+
+std::span<double> CpuCalculationContext::stress_kinetic_weights() noexcept {
+    assert(stress_ready_ && "stress_kinetic_weights 须先 prepare_stress");
+    return std::span<double>(stress_kinetic_weights_.data(), stress_kinetic_weights_.size());
+}
+
+std::span<double> CpuCalculationContext::stress_kb_g_norm() noexcept {
+    assert(stress_ready_ && "stress_kb_g_norm 须先 prepare_stress");
+    return std::span<double>(stress_kb_g_norm_.data(), stress_kb_g_norm_.size());
+}
+
+std::span<double> CpuCalculationContext::stress_kb_unit_vectors() noexcept {
+    assert(stress_ready_ && "stress_kb_unit_vectors 须先 prepare_stress");
+    return std::span<double>(stress_kb_unit_vectors_.data(), stress_kb_unit_vectors_.size());
+}
+
+std::span<double> CpuCalculationContext::stress_kb_integrand() noexcept {
+    assert(stress_ready_ && "stress_kb_integrand 须先 prepare_stress");
+    return std::span<double>(stress_kb_integrand_.data(), stress_kb_integrand_.size());
+}
+
+std::span<double> CpuCalculationContext::stress_kb_radial_fourier() noexcept {
+    assert(stress_ready_ && "stress_kb_radial_fourier 须先 prepare_stress");
+    return std::span<double>(stress_kb_radial_fourier_.data(), stress_kb_radial_fourier_.size());
+}
+
+std::span<double> CpuCalculationContext::stress_kb_radial_derivative() noexcept {
+    assert(stress_ready_ && "stress_kb_radial_derivative 须先 prepare_stress");
+    return std::span<double>(stress_kb_radial_derivative_.data(),
+                             stress_kb_radial_derivative_.size());
+}
+
+std::span<double> CpuCalculationContext::stress_kb_harmonic() noexcept {
+    assert(stress_ready_ && "stress_kb_harmonic 须先 prepare_stress");
+    return std::span<double>(stress_kb_harmonic_.data(), stress_kb_harmonic_.size());
+}
+
+std::span<Complex> CpuCalculationContext::stress_kb_atom_phase() noexcept {
+    assert(stress_ready_ && "stress_kb_atom_phase 须先 prepare_stress");
+    return std::span<Complex>(stress_kb_atom_phase_.data(), stress_kb_atom_phase_.size());
+}
+
+std::span<Complex> CpuCalculationContext::stress_kb_projector_derivative() noexcept {
+    assert(stress_ready_ && "stress_kb_projector_derivative 须先 prepare_stress");
+    return std::span<Complex>(stress_kb_projector_derivative_.data(),
+                              stress_kb_projector_derivative_.size());
+}
+
+std::span<Complex> CpuCalculationContext::stress_kb_derivative_local() noexcept {
+    assert(stress_ready_ && "stress_kb_derivative_local 须先 prepare_stress");
+    return std::span<Complex>(stress_kb_derivative_local_.data(),
+                              stress_kb_derivative_local_.size());
 }
 
 } // namespace abk

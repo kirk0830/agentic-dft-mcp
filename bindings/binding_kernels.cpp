@@ -59,6 +59,54 @@ void require_disjoint(const void* left, std::size_t left_bytes, const void* righ
     }
 }
 
+void require_stress(const CpuCalculationContext& context, const char* what) {
+    if (!context.setup_done()) {
+        throw std::runtime_error(std::string(what) + " 须先 setup");
+    }
+    require_ready(context.eigensolve_ready(), what);
+    require_ready(context.kb_ready(), what);
+    require_ready(context.forces_ready(), what);
+    require_ready(context.stress_ready(), what);
+}
+
+// (nb_occ,) 占据数：带数可少不可多（evals 升序前缀），故长度只给上界不给定值。
+std::span<const double> band_occupation(const CpuCalculationContext& context, py::handle object,
+                                        const char* what) {
+    py::array array = checked_array(object, py::dtype::of<double>(), what);
+    if (array.ndim() != 1) {
+        throw py::value_error(std::string(what) + " 必须是一维数组");
+    }
+    const auto count = static_cast<std::size_t>(array.size());
+    if (count > context.nband()) {
+        throw py::value_error(std::string(what) + " 的带数不得超过 nband（" +
+                              std::to_string(context.nband()) + "）");
+    }
+    return {static_cast<const double*>(array.data()), count};
+}
+
+// becp (nb_occ, kb_rank) complex：调用方给全局量（hpsi_kb 已归约），本层只验形状。
+std::span<const Complex> kb_overlap_span(const CpuCalculationContext& context, py::handle object,
+                                         std::size_t occupied) {
+    py::array array = checked_array(object, py::dtype::of<Complex>(), "kb_overlap");
+    const std::size_t rank = context.kb_rank();
+    const bool matches = array.ndim() == 2 &&
+                         static_cast<std::size_t>(array.shape(0)) == occupied &&
+                         static_cast<std::size_t>(array.shape(1)) == rank;
+    if (!matches) {
+        throw py::value_error("kb_overlap 形状必须为 (nb_occ, kb_rank) = (" +
+                              std::to_string(occupied) + ", " + std::to_string(rank) + ")");
+    }
+    return {static_cast<const Complex*>(array.data()), occupied * rank};
+}
+
+// 6 分量输出（小量跨界，非热路径）。
+std::span<double> stress_output(py::array_t<double>& result) {
+    if (result.size() != 6) {
+        throw py::value_error("stress_6 输出长度必须为 6");
+    }
+    return {result.mutable_data(), 6U};
+}
+
 } // namespace
 
 void expose_binding_kernels(py::class_<CpuCalculationContext>& wrapper) {
@@ -344,7 +392,173 @@ void expose_binding_kernels(py::class_<CpuCalculationContext>& wrapper) {
             "输入均为零拷贝借用：species_index int32（空=单物种）、angular_by_species\n"
             "list[int32]、presence uint8、occupations_by_k list[float64]（外长 nk）、kweights\n"
             "float64 (nk,)。返回 (status, force_result[natom,3] Hartree/Bohr)。\n"
-            "**ρ_total 约定**：调用前 Python 把累加价密度写进 rho_grid()。");
+            "**ρ_total 约定**：调用前 Python 把累加价密度写进 rho_grid()。")
+
+        // ---- T3c-4b：应力七分项（逐 k 两项 + 全局五项）。数值核零改，k 权重/求和在 Python ----
+        .def(
+            "stress_kinetic",
+            [](CpuCalculationContext& context, std::size_t ik, py::handle occupation) {
+                require_stress(context, "stress_kinetic");
+                if (ik >= context.nk()) {
+                    throw py::value_error("stress_kinetic 的 ik 越界（nk = " +
+                                          std::to_string(context.nk()) + "）");
+                }
+                const std::span<const double> occupied =
+                    band_occupation(context, occupation, "occupation");
+                py::array_t<double> stress_6 = zeroed_array<double>(6);
+                std::span<double> values = stress_output(stress_6);
+                StressStatus status = StressStatus::BAD_SHAPE;
+                {
+                    py::gil_scoped_release release;
+                    status = context_stress_kinetic(context, ik, occupied, values);
+                }
+                return py::make_tuple(status, stress_6);
+            },
+            py::arg("ik"), py::arg("occupation"),
+            "动能应力项（单 k；本 rank 球内 Σ_G 2(G+k)_i(G+k)_j|∇c|²/…，随核内 6 分量 allreduce）。\n"
+            "occupation float64 (nb_occ,) f_nk（零拷贝；f = 0 的带核内跳过，k 权重**不**在此乘）。\n"
+            "返回 (status, stress_6[6] Hartree/Bohr³)，Voigt 序 xx,yy,zz,yz,xz,xy。")
+
+        .def(
+            "stress_nonlocal",
+            [](CpuCalculationContext& context, std::size_t ik, py::handle occupation,
+               py::handle angular_by_species, py::handle kb_overlap) {
+                require_stress(context, "stress_nonlocal");
+                if (ik >= context.nk()) {
+                    throw py::value_error("stress_nonlocal 的 ik 越界（nk = " +
+                                          std::to_string(context.nk()) + "）");
+                }
+                const std::span<const double> occupied =
+                    band_occupation(context, occupation, "occupation");
+                const std::vector<std::span<const std::int32_t>> angular =
+                    const_flat_spans<std::int32_t>(angular_by_species, "angular_by_species");
+                if (angular.size() != 1U) {
+                    throw py::value_error("angular_by_species 必须是单元素 list（应力只实现单物种）");
+                }
+                const std::span<const std::int32_t> angular_values = angular.front();
+                if (angular_values.size() != context.stress_projector_count()) {
+                    throw py::value_error(
+                        "angular_by_species[0] 长度必须为 nproj（" +
+                        std::to_string(context.stress_projector_count()) + "），实际 " +
+                        std::to_string(angular_values.size()));
+                }
+                const std::span<const Complex> overlap =
+                    kb_overlap_span(context, kb_overlap, occupied.size());
+                py::array_t<double> stress_6 = zeroed_array<double>(6);
+                std::span<double> values = stress_output(stress_6);
+                StressStatus status = StressStatus::BAD_SHAPE;
+                {
+                    py::gil_scoped_release release;
+                    status = context_stress_nonlocal(
+                        context, ik, occupied,
+                        std::span<const int>(angular_values.data(), angular_values.size()), overlap,
+                        values);
+                }
+                return py::make_tuple(status, stress_6);
+            },
+            py::arg("ik"), py::arg("occupation"), py::arg("angular_by_species"),
+            py::arg("kb_overlap"),
+            "KB 非局域应力项（单 k；NCPP 口径；C 取 kb_c() 驻留，UPF 径向表/positions 取 forces\n"
+            "staging）。kb_overlap = becp (nb_occ, kb_rank) complex **全局量**（调用方由驻留 wfc 与\n"
+            "kb_p 收缩得到，核不重算 hpsi_kb）。返回 (status, stress_6[6])。")
+
+        .def(
+            "stress_hartree",
+            [](CpuCalculationContext& context, double hartree_energy) {
+                require_stress(context, "stress_hartree");
+                require_ready(context.rho_ready(), "stress_hartree（ρ(G) 驻留）");
+                py::array_t<double> stress_6 = zeroed_array<double>(6);
+                std::span<double> values = stress_output(stress_6);
+                StressStatus status = StressStatus::BAD_SHAPE;
+                {
+                    py::gil_scoped_release release;
+                    status = context_stress_hartree(context, hartree_energy, values);
+                }
+                return py::make_tuple(status, stress_6);
+            },
+            py::arg("hartree_energy"),
+            "Hartree 应力项（全局；ρ(G) 取 rho_g() 驻留，G 球取 stress staging）。\n"
+            "hartree_energy = E_H（Hartree）。返回 (status, stress_6[6])。")
+
+        .def(
+            "stress_xc",
+            [](CpuCalculationContext& context, double exchange_correlation_energy) {
+                require_stress(context, "stress_xc");
+                require_ready(context.potential_ready(), "stress_xc（V_xc(r) 驻留）");
+                py::array_t<double> stress_6 = zeroed_array<double>(6);
+                std::span<double> values = stress_output(stress_6);
+                StressStatus status = StressStatus::BAD_SHAPE;
+                {
+                    py::gil_scoped_release release;
+                    status = context_stress_xc(context, exchange_correlation_energy, values);
+                }
+                return py::make_tuple(status, stress_6);
+            },
+            py::arg("exchange_correlation_energy"),
+            "XC（LDA）应力项（全局；v_xc(r) 取 potential 组 vxc_grid()、ρ_val(r) 取 rho_grid()）。\n"
+            "返回 (status, stress_6[6])。")
+
+        .def(
+            "stress_local",
+            [](CpuCalculationContext& context, double local_energy) {
+                require_stress(context, "stress_local");
+                require_ready(context.rho_ready(), "stress_local（ρ(G) 驻留）");
+                py::array_t<double> stress_6 = zeroed_array<double>(6);
+                std::span<double> values = stress_output(stress_6);
+                StressStatus status = StressStatus::BAD_SHAPE;
+                {
+                    py::gil_scoped_release release;
+                    status = context_stress_local(context, local_energy, values);
+                }
+                return py::make_tuple(status, stress_6);
+            },
+            py::arg("local_energy"),
+            "局域赝势应力项（全局；S(G)/|G|² 取 stress staging，V_loc(r)/网格取 forces staging，\n"
+            "Z_valence 取 charges()）。返回 (status, stress_6[6])。")
+
+        .def(
+            "stress_nlcc",
+            [](CpuCalculationContext& context, double nlcc_energy) {
+                require_stress(context, "stress_nlcc");
+                py::array_t<double> stress_6 = zeroed_array<double>(6);
+                std::span<double> values = stress_output(stress_6);
+                StressStatus status = StressStatus::BAD_SHAPE;
+                {
+                    py::gil_scoped_release release;
+                    status = context_stress_nlcc(context, nlcc_energy, values);
+                }
+                return py::make_tuple(status, stress_6);
+            },
+            py::arg("nlcc_energy"),
+            "NLCC 芯密度应力项（实验性；v_xc(G) 取 stress_vxc_g() staging —— 是**纯** V_xc(G)，\n"
+            "不是 potential 组组装后的总 V(G)；S(G) 与 ρ_c(r) 亦取 staging）。返回 (status, stress_6[6])。")
+
+        .def(
+            "stress_ewald",
+            [](CpuCalculationContext& context, double ewald_reciprocal_energy, double total_charge,
+               std::size_t g_count, std::size_t pair_count) {
+                require_stress(context, "stress_ewald");
+                if (g_count > context.stress_ewald_g_capacity() ||
+                    pair_count > context.stress_ewald_pair_capacity()) {
+                    throw py::value_error("g_count/pair_count 超出 prepare_stress 分配的 Ewald 容量（" +
+                                          std::to_string(context.stress_ewald_g_capacity()) + "/" +
+                                          std::to_string(context.stress_ewald_pair_capacity()) + "）");
+                }
+                py::array_t<double> stress_6 = zeroed_array<double>(6);
+                std::span<double> values = stress_output(stress_6);
+                StressStatus status = StressStatus::BAD_SHAPE;
+                {
+                    py::gil_scoped_release release;
+                    status = context_stress_ewald(context, ewald_reciprocal_energy, total_charge,
+                                                  g_count, pair_count, values);
+                }
+                return py::make_tuple(status, stress_6);
+            },
+            py::arg("ewald_reciprocal_energy"), py::arg("total_charge"), py::arg("g_count"),
+            py::arg("pair_count"),
+            "Ewald 应力项（全局；S_Z(G)/G 球/pair 表取 stress staging，α 用 prepare_stress 驻留值）。\n"
+            "g_count/pair_count 是本 rank 表**实际填充**的条目数（G 球含 G=0 行；pair 已排除 r→0），\n"
+            "上界见 stress_ewald_g_capacity/stress_ewald_pair_capacity。返回 (status, stress_6[6])。");
 }
 
 } // namespace abk::binding

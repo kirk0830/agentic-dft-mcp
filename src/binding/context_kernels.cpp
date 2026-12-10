@@ -263,4 +263,125 @@ ForcesStatus context_forces(CpuCalculationContext& context,
         context.kb_force_gradient(), force_result);
 }
 
+// ---- T3c-4b：stress 驻留绑定（纯提取参数 → 既有核；无 k 循环、无 fusion）----------------------
+
+namespace {
+
+// 七个应力原语的共同前置守卫（未 prepare 的组在 debug 下拒绝）。
+void require_stress(const CpuCalculationContext& context) {
+    assert(context.setup_done() && "stress 原语须先 setup");
+    assert(context.eigensolve_ready() && "stress 原语须先 prepare_eigensolve");
+    assert(context.kb_ready() && "stress 原语须先 prepare_kb");
+    assert(context.forces_ready() && "stress 原语须先 prepare_forces（共享 UPF 表/positions）");
+    assert(context.stress_ready() && "stress 原语须先 prepare_stress");
+}
+
+// 逐 k 项的 psi：占据带是 evals 升序的前缀 ⇒ wfc(ik) 的前 nb_occ 行，零拷贝。
+std::span<const Complex> occupied_bands(const CpuCalculationContext& context, std::size_t ik,
+                                        std::size_t occupied) {
+    const std::size_t ng_w = context.map_wave(ik).ngmax;
+    assert(occupied <= context.nband() && "占据带数不得超过 nband()");
+    const std::span<const Complex> wfc = context.wfc(ik);
+    assert(wfc.size() == context.nband() * ng_w && "wfc(ik) 尺寸须为 nband×ng_w(ik)");
+    return std::span<const Complex>(wfc.data(), occupied * ng_w);
+}
+
+} // namespace
+
+StressStatus context_stress_kinetic(CpuCalculationContext& context, std::size_t ik,
+                                    std::span<const double> occupation,
+                                    std::span<double> stress_6) {
+    require_stress(context);
+    assert(ik < context.nk() && "stress_kinetic 的 k 点下标越界");
+    assert(stress_6.size() == 6 && "stress_6 须为 6");
+    return calc_stress_kinetic(context.comm(), occupation,
+                               occupied_bands(context, ik, occupation.size()),
+                               context.g_shifted(ik), context.volume(),
+                               context.stress_kinetic_weights(), stress_6);
+}
+
+StressStatus context_stress_nonlocal(CpuCalculationContext& context, std::size_t ik,
+                                     std::span<const double> occupation,
+                                     std::span<const int> angular_momenta,
+                                     std::span<const std::complex<double>> kb_overlap,
+                                     std::span<double> stress_6) {
+    require_stress(context);
+    assert(ik < context.nk() && "stress_nonlocal 的 k 点下标越界");
+    assert(stress_6.size() == 6 && "stress_6 须为 6");
+    const std::size_t rank = context.kb_rank();
+    assert(kb_overlap.size() == occupation.size() * rank && "kb_overlap 须为 (nb_occ, kb_rank)");
+    return calc_stress_nonlocal(
+        context.comm(), occupation, occupied_bands(context, ik, occupation.size()), kb_overlap,
+        context.beta_radial(0), angular_momenta, context.kb_c(), context.positions(),
+        context.g_shifted(ik), context.grid_radius(0), context.grid_weights(0), context.volume(),
+        context.stress_kb_g_norm(), context.stress_kb_unit_vectors(), context.stress_kb_integrand(),
+        context.stress_kb_radial_fourier(), context.stress_kb_radial_derivative(),
+        context.stress_kb_harmonic(), context.stress_kb_atom_phase(),
+        context.stress_kb_projector_derivative(), context.stress_kb_derivative_local(), stress_6);
+}
+
+StressStatus context_stress_hartree(CpuCalculationContext& context, double hartree_energy,
+                                    std::span<double> stress_6) {
+    require_stress(context);
+    assert(stress_6.size() == 6 && "stress_6 须为 6");
+    return calc_stress_hartree(context.comm(), context.rho_g(), context.stress_g_cart(),
+                               hartree_energy, context.volume(), context.stress_weights(),
+                               stress_6);
+}
+
+StressStatus context_stress_xc(CpuCalculationContext& context, double exchange_correlation_energy,
+                               std::span<double> stress_6) {
+    require_stress(context);
+    assert(context.potential_ready() && "stress_xc 须先 prepare_potential（V_xc(r) 驻留）");
+    assert(stress_6.size() == 6 && "stress_6 须为 6");
+    const std::size_t npt = context.ngrid_x() * context.ngrid_y() * context.ngrid_z();
+    return calc_stress_xc(context.comm(), exchange_correlation_energy, context.vxc_grid(),
+                          context.rho_grid(), context.volume(), npt, stress_6);
+}
+
+StressStatus context_stress_local(CpuCalculationContext& context, double local_energy,
+                                  std::span<double> stress_6) {
+    require_stress(context);
+    assert(stress_6.size() == 6 && "stress_6 须为 6");
+    const std::span<const double> charges = context.charges();
+    assert(charges.size() >= 1 && "positions/charges staging 须先填（prepare_forces）");
+    return calc_stress_local(
+        context.comm(), context.rho_g(), context.stress_structure_factor(),
+        context.stress_g_cart(), context.stress_g_squared(), context.grid_radius(0),
+        context.grid_weights(0), context.stress_local_radial(), local_energy, context.volume(),
+        charges[0], context.stress_local_deriv_integrand(),
+        context.stress_local_radial_derivative(), context.stress_local_derivative(),
+        context.stress_weights(), stress_6);
+}
+
+StressStatus context_stress_nlcc(CpuCalculationContext& context, double nlcc_energy,
+                                 std::span<double> stress_6) {
+    require_stress(context);
+    assert(stress_6.size() == 6 && "stress_6 须为 6");
+    return calc_stress_nlcc(
+        context.comm(), context.stress_vxc_g(), context.stress_structure_factor(),
+        context.stress_g_cart(), context.stress_g_squared(), context.grid_radius(0),
+        context.grid_weights(0), context.stress_core_radial(), nlcc_energy, context.volume(),
+        context.stress_core_derivative_integrand(), context.stress_core_radial_derivative(),
+        context.stress_core_derivative(), context.stress_weights(), stress_6);
+}
+
+StressStatus context_stress_ewald(CpuCalculationContext& context, double ewald_reciprocal_energy,
+                                  double total_charge, std::size_t g_count,
+                                  std::size_t pair_count, std::span<double> stress_6) {
+    require_stress(context);
+    assert(stress_6.size() == 6 && "stress_6 须为 6");
+    assert(g_count <= context.stress_ewald_g_capacity() && "g_count 超出 Ewald G 球容量");
+    assert(pair_count <= context.stress_ewald_pair_capacity() && "pair_count 超出 pair 列表容量");
+    return calc_stress_ewald(
+        context.comm(), context.stress_ewald_structure_factor().first(g_count),
+        context.stress_ewald_g_cart().first(3U * g_count),
+        context.stress_ewald_g_squared().first(g_count), context.stress_alpha(),
+        ewald_reciprocal_energy, total_charge, context.volume(),
+        context.stress_pair_vectors().first(3U * pair_count),
+        context.stress_pair_distances().first(pair_count),
+        context.stress_pair_charge_products().first(pair_count),
+        context.stress_ewald_weights(), stress_6);
+}
+
 } // namespace abk

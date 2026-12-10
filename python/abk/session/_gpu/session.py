@@ -15,6 +15,8 @@
   → ``V(r)``）；两段各自逐行对照冻结实现并在方法 docstring 注明锚点。
 - ``forces`` 在 GPU 上没有 cupy 原语：按「驻留快照 → 冻结的 numpy Hellman-Feynman 核
   （``abk.scf.forces.calc_forces``）」组织，物理仍只有那一份实现。
+- 七个 ``stress_*`` 与 ``forces`` 同一模式（**无 cupy 应力核**）：驻留量 + host staging → 冻结的
+  numpy 解析核（``abk.scf.stress_analytic``）；能量标量由调用方给并按对角替换，见 ``_gpu/stress.py``。
 
 **视图 = 快照 + 别名刷新**（与 MPI 轨同源）：访问器每次 ``cupy.asnumpy`` 交出**新 numpy 副本**，
 仍存活的副本登记在 ``self._live``（weakref），驻留场被核写入后就地刷新——从而复现 threads 轨
@@ -34,7 +36,8 @@
 
 **实现拆分（ADR-0028 尺寸门）**：本模块只留核心 + 生命周期 + 内部守卫/读写；9 个热点原语见
 ``_gpu/hotops.py``，标量/对象/几何访问器见 ``_gpu/scalars.py``，视图访问器与 ``push_X`` 写点见
-``_gpu/accessors.py``。mixin 不持状态，状态仍全在本类 ``__init__``。
+``_gpu/accessors.py``，七个应力原语与 12 张 staging 表的读写见 ``_gpu/stress.py``。mixin 不持
+状态，状态仍全在本类 ``__init__``（应力 host staging 归 ``GpuWorkspace.stress``）。
 """
 
 from __future__ import annotations
@@ -51,6 +54,7 @@ from .accessors import ViewAccessors, WriteAccessors
 from .hotops import HotOps
 from .layout import GpuLayout
 from .scalars import ObjectAccessors, ScalarAccessors
+from .stress import StressOps
 from .workspace import GpuWorkspace, _import_cupy
 
 if TYPE_CHECKING:
@@ -66,11 +70,18 @@ _NO_CORE_MESSAGE = (
 )
 
 
-class GpuSession(HotOps, ScalarAccessors, ObjectAccessors, ViewAccessors, WriteAccessors):
+class GpuSession(
+    HotOps,
+    StressOps,
+    ScalarAccessors,
+    ObjectAccessors,
+    ViewAccessors,
+    WriteAccessors,
+):
     """GPU 驻留轨（cupy CLI）SCF 原语面。
 
     典型顺序：构造 → setup → allocate_eigensolve / allocate_kb / allocate_rho /
-    allocate_potential / allocate_forces → 原语循环 → clean。
+    allocate_potential / allocate_forces / allocate_stress → 原语循环 → clean。
 
     参数：
         backend: 固定 ``"gpu"``（facade 传名用）。

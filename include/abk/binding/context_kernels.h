@@ -9,6 +9,7 @@
 #include "abk/scf/dense_matrix.h"
 #include "abk/scf/forces.h"
 #include "abk/scf/rayleigh_ritz.h"
+#include "abk/scf/stress.h"
 
 // T010（docs/design/type-register.md）：绑定层 context_* 包装（ADR-0039 T3a）。
 // 包装 = 从 CpuCalculationContext 的访问器提取**彼此独立**的 span/map/partition/comm →
@@ -85,5 +86,56 @@ ForcesStatus context_forces(CpuCalculationContext& context,
                             std::span<const std::span<const double>> occupations_by_k,
                             std::span<const double> kweights, double alpha,
                             std::span<double> force_result);
+
+// ---- T3c-4b：stress 驻留绑定（纯追加；无 fusion、无新数值、无 k 循环）----
+// 七个解析应力分项各一个原语：从 CpuCalculationContext 取**彼此独立**的 span →
+// 调 include/abk/scf/stress.h 的既有 free function（数值核零改）→ StressStatus 原样透传。
+// 逐 k 项（动能/非局域）由调用方按 ik 逐点调用；**k 加权求和留 Python**（calc_stress_total
+// 是 thin accumulator，BL-stress-analytic-06 裁决），本层不含任何 k 编排。
+//
+// 共同守卫：setup + eigensolve + kb + forces + stress（prepare_stress）已完成；stress_6 长 6。
+// 大场（G 球/结构因子/v_xc(G)/Ewald 表/pair 列表）全驻留、内容由 Python 非热点原语填
+// （T010 口径：scope 只 own 存储），跨界只有 6 分量。
+//
+// 逐 k 动能项：occupation = f_nk（长度 nb_occ ≤ nband）；psi 取 wfc(ik) 前 nb_occ 行，
+// g_shifted(ik) 驻留；weights scratch 驻留。
+StressStatus context_stress_kinetic(CpuCalculationContext& context, std::size_t ik,
+                                    std::span<const double> occupation,
+                                    std::span<double> stress_6);
+
+// 逐 k 非局域（NCPP）项：becp = ⟨ψ_n|β_a⟩ (nb_occ, kb_rank) 是**调用方给的全局量**
+// （Python 由驻留 wfc 与 kb_p 收缩得到；核不重算 hpsi_kb）；C 取 kb_c() 驻留、UPF 径向表/
+// positions/网格取 forces staging（单物种 kappa = 0）。
+StressStatus context_stress_nonlocal(CpuCalculationContext& context, std::size_t ik,
+                                     std::span<const double> occupation,
+                                     std::span<const int> angular_momenta,
+                                     std::span<const std::complex<double>> kb_overlap,
+                                     std::span<double> stress_6);
+
+// Hartree 项：ρ(G) 取 rho_g() 驻留、G 球与 |G|² 取 stress staging；hartree_energy 是 E_H
+// （Hartree，含 G=0 的零点约定由调用方保证，核只跳 |G|² > 0 的流量项）。
+StressStatus context_stress_hartree(CpuCalculationContext& context, double hartree_energy,
+                                    std::span<double> stress_6);
+
+// XC（LDA）项：v_xc(r) 取 potential 组 vxc_grid() 驻留（须 prepare_potential）、ρ_val(r) 取
+// rho_grid()；exchange_correlation_energy 是 E_xc（与两块 slab 同一胞）。
+StressStatus context_stress_xc(CpuCalculationContext& context, double exchange_correlation_energy,
+                               std::span<double> stress_6);
+
+// 局域赝势项：local_energy 是 E_loc（含 G=0）；V_loc(r)/网格取 stress+forces staging。
+StressStatus context_stress_local(CpuCalculationContext& context, double local_energy,
+                                  std::span<double> stress_6);
+
+// NLCC 芯密度项（实验性）：v_xc(G) 取 stress staging（Python 一次 FFT 填入，**不是** potential
+// 组组装后的总 V(G)）；nlcc_energy 是 E_cc。
+StressStatus context_stress_nlcc(CpuCalculationContext& context, double nlcc_energy,
+                                 std::span<double> stress_6);
+
+// Ewald 项：α 用 prepare_stress 驻留值（参考胞选定后视为常数）；g_count/pair_count 是本 rank
+// staging 表**实际填充**的条目数（G 球含 G=0 行；pair 列表已排除 r → 0），上界见
+// stress_ewald_g_capacity()/stress_ewald_pair_capacity()。
+StressStatus context_stress_ewald(CpuCalculationContext& context, double ewald_reciprocal_energy,
+                                  double total_charge, std::size_t g_count,
+                                  std::size_t pair_count, std::span<double> stress_6);
 
 } // namespace abk

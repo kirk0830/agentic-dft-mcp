@@ -17,10 +17,15 @@ cupy 数组时全程留在设备上，ADR-0014/0017）。
 显存纪律（8.52 GB sm_120 预算，卡面「禁一次性物化巨量数组」）：本类从不分配 ``ng×ng`` 稠密
 矩阵，驻留总量是 ``O(npt)`` 个标量场 + ``O(nband·ng)`` 个球内场；``vram_bytes()`` 交出实测
 驻留字节数供审计（单测按体系上界钉住）。
+
+**唯一例外是应力 staging**（:class:`StressStaging`，``allocate_stress``）：GPU 轨没有 cupy 应力
+核，七个 ``stress_*`` 原语委托冻结的 numpy 解析核（``_gpu/stress.py``），故那 12 张表是 **host
+numpy**，不进 ``vram_bytes``——放设备只会多一次搬运，没有设备侧消费者。
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -55,6 +60,34 @@ def kb_column_rank(angular_momenta: NDArray[np.integer], natom: int) -> int:
         channels = int(np.count_nonzero(momenta == value))
         total += channels * (2 * int(value) + 1)
     return int(natom) * int(total)
+
+
+@dataclass
+class StressStaging:
+    """应力 staging 的 12 张表（**host numpy**，逐表同义于 C++ ``prepare_stress`` 的 E 组）。
+
+    内容由 Python 备料填（``abk.session._stress.init_stress_staging``），消费方是
+    :mod:`abk.session._gpu.stress` 里委托冻结 numpy 解析核的七个原语——故这些表不进
+    :meth:`GpuWorkspace.vram_bytes`（不是设备驻留）。
+
+    Ewald 三表（``ewald_g_cart`` / ``ewald_g_squared`` / ``ewald_structure_factor``）与 pair 三表
+    **可增长**：C++ 侧按 ``ewald_g_capacity``/``ewald_pair_capacity`` 预分配上界，而 GPU 轨没有
+    对应的计数原语（不复制公式）⇒ 首次 ``push`` 定长，同长后续写只覆盖前缀。
+    """
+
+    alpha: float
+    g_cart: NDArray[np.float64]
+    g_squared: NDArray[np.float64]
+    structure_factor: NDArray[np.complex128]
+    vxc_g: NDArray[np.complex128]
+    local_radial: NDArray[np.float64]
+    core_radial: NDArray[np.float64]
+    ewald_g_cart: NDArray[np.float64]
+    ewald_g_squared: NDArray[np.float64]
+    ewald_structure_factor: NDArray[np.complex128]
+    pair_vectors: NDArray[np.float64]
+    pair_distances: NDArray[np.float64]
+    pair_charge_products: NDArray[np.float64]
 
 
 class GpuWorkspace:
@@ -209,6 +242,43 @@ class GpuWorkspace:
         self.cutoff_rho_hartree = float(cutoff_rho_hartree)
         self._ready["forces"] = True
 
+    def allocate_stress(self, alpha: float) -> None:
+        """``allocate_stress``：应力 staging（**host numpy**，见 :class:`StressStaging`）。
+
+        与 C++ ``prepare_stress`` 同一前置链（setup + eigensolve + kb + forces：应力与力共享同一份
+        UPF 表/positions/charges，只在最后一层微分分叉），且只支持**单物种** NCPP（``stress.h``
+        假设）。``alpha``（Bohr⁻²）在参考胞选定后视为常数并驻留（不随应变重选，否则会多出
+        ``∂α/∂ε`` 项）。
+        """
+        self.require("setup", "eigensolve", "kb", "forces")
+        value = float(alpha)
+        if not value > 0.0:
+            raise ValueError(f"alpha 必须为正（Bohr⁻²，Ewald 分裂参数），收到 {alpha}")
+        if int(self.nspecies) != 1:
+            raise ValueError(
+                f"应力只实现 NCPP 单物种（stress.h 假设），allocate_forces 登记了 {self.nspecies} 个物种"
+            )
+        radial_size = int(self.radial_sizes[0])
+        if radial_size < 1:
+            raise ValueError(f"径向网格点数至少为 1（收到 {radial_size}）")
+        npt = int(self.npt)
+        self.stress = StressStaging(
+            alpha=value,
+            # 密度行序：GPU 轨 map_density() 恒等 ⇒ 行序即 C-order 展平网格下标（整网格 npt 行）。
+            g_cart=np.zeros((npt, 3), dtype=np.float64),
+            g_squared=np.zeros(npt, dtype=np.float64),
+            structure_factor=np.zeros(npt, dtype=np.complex128),
+            vxc_g=np.zeros(npt, dtype=np.complex128),
+            local_radial=np.zeros(radial_size, dtype=np.float64),
+            core_radial=np.zeros(radial_size, dtype=np.float64),
+            ewald_g_cart=np.zeros((0, 3), dtype=np.float64),
+            ewald_g_squared=np.zeros(0, dtype=np.float64),
+            ewald_structure_factor=np.zeros(0, dtype=np.complex128),
+            pair_vectors=np.zeros((0, 3), dtype=np.float64),
+            pair_distances=np.zeros(0, dtype=np.float64),
+            pair_charge_products=np.zeros(0, dtype=np.float64),
+        )
+
     # ---- 生命周期 -----------------------------------------------------------------
     def rebind(self, layout: GpuLayout) -> None:
         """换一次几何但**保留同形 device 缓冲**（跨 SCF 运行复用；``clean()`` 不走这里）。
@@ -233,6 +303,8 @@ class GpuWorkspace:
         self.radial_sizes: list[int] = []
         self.presence = np.zeros(0, dtype=np.uint8)
         self.cutoff_rho_hartree = 0.0
+        # 应力 staging 是 host numpy（非设备驻留）；换几何/重入 setup/clean 一律作废，须重 allocate。
+        self.stress: StressStaging | None = None
 
     def release(self) -> None:
         """整批释放（``clean()``）；之后 ``array`` 入口一律 RuntimeError。"""
@@ -247,6 +319,13 @@ class GpuWorkspace:
 
     def ready(self, group: str) -> bool:
         return bool(self._ready.get(group, False))
+
+    def require_stress(self) -> StressStaging:
+        """应力 staging 守卫：未 ``allocate_stress`` 就调原语是调用方的顺序错误。"""
+        staging = self.stress
+        if staging is None:
+            raise RuntimeError("驻留组 'stress' 尚未分配：须先 allocate_stress(alpha)")
+        return staging
 
     # ---- 存储访问 -----------------------------------------------------------------
     def array(self, name: str, index: int | None = None) -> Any:
