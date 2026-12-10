@@ -1,0 +1,166 @@
+# GitHub Actions CI（任务卡 docs/tasks/wave-6/17d-github-actions-ci.md；ADR-0043 D4）。
+#
+# 触发面：pull_request（合并前门）+ push 到 main（合并后门）。
+# 托管 ubuntu-latest、**CPU-only** 三层分工：
+#
+#   lint         命名 lint + Python 体量 lint（纯 stdlib，秒级）
+#   python-pure  纯 Python 面（numpy 参考核 / UPF io / 头文件数据 / 命名 lint 壳测试），不构建 C++
+#   build-ctest  C++ 内核构建 + ctest（**experimental**：跨机逐位 golden ulp 风险，见该 job 注释）
+#
+# 与本地门的边界：**CI 不替代**本地三环境全量验收（docs/GUIDE.md §4）。托管 runner 没有 GPU
+# （cupy）、MPI（mpirun）与预装 abk-* 环境，需要 C++ 扩展 adm._core 的绑定/会话/端到端测试
+# 在 python-pure 里显式 exclude（清单与理由见该 job），靠 python-pure 只覆盖不依赖扩展的那一层。
+# GPU/MPI 测试本身自带 importorskip，天然跳过。
+
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# 只读仓库：本 workflow 不发布、不写 PR、不碰 secrets。
+permissions:
+  contents: read
+
+env:
+  # 托管 runner 用默认 PyPI（ADR-0043 D4：runner 不受本机国内镜像约束域限制）。
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  # ------------------------------------------------------------------------------------
+  # 1. lint：两个纯 stdlib 检查器，零第三方依赖，直接跑脚本即门。
+  #    tools/lint_naming.py        —— RULES §2 命名（缩写登记 / 豁免 / 声明命名）
+  #    tools/lint_python_size.py   —— ADR-0028 §1/§2 代码行硬门 + 包 __init__ 重导出契约
+  # ------------------------------------------------------------------------------------
+  lint:
+    name: lint (naming + python-size)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Naming lint (RULES §2)
+        run: python3 tools/lint_naming.py
+
+      - name: Python size lint (ADR-0028)
+        run: python3 tools/lint_python_size.py
+
+  # ------------------------------------------------------------------------------------
+  # 2. python-pure：不构建 C++ 扩展的那一层。
+  #    conftest.py 把 python/ 塞进 sys.path，故**不需要** pip install 本包。
+  #    依赖：numpy（数值参考核）+ ase/spglib/msgpack（测试内 importorskip 的对象；装上就让这些
+  #    模块真跑而不是静默跳过）+ pytest/pytest-timeout（pytest.ini 的全局超时）。
+  #    mcp 按卡装：装上后 test_mcp/ 的端到端用例不再被 importorskip 跳过，而它们要 adm._core，
+  #    故该目录进 ignore 清单（当前 mcp 在本 job 无其它消费者，属为后续无扩展 MCP 层测试预留）。
+  # ------------------------------------------------------------------------------------
+  python-pure:
+    name: python-pure (no C++ extension)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # pybind11 只是 tests/python/test_smoke.py 的环境探针（import pybind11），不参与本 job 构建。
+      - name: Install pure-Python test dependencies
+        run: |
+          python3 -m pip install numpy pytest pytest-timeout msgpack ase mcp spglib pybind11
+
+      # `-m "not slow"` = pytest.ini 注册的日常快跑档（慢重积分端到端留给本地全量门）。
+      #
+      # ---ignore：需要 C++ 扩展 adm._core（或要在同进程里 spawn compute server）的目录/文件。
+      #    托管 runner 不构建 C++，这些用例在本地 abk-py/abk-gpu/abk-mpi 三环境门里跑：
+      #      test_bindings_*      直接构造 adm.core/geometry/parallel/pw 绑定对象
+      #      test_session/        夹具 si_fixtures 导入 adm.session（`from adm import _core` 硬依赖）
+      #      test_mcp/            conftest→mcp_cases→si_fixtures 同一硬依赖（装 mcp 后 importorskip 不再跳过）
+      #      test_gpu_session/    gpu_cases 模块级导入 adm._core
+      #      test_mpi_session/    夹具 spawn server 二进制（runner 无该二进制，会挂到超时）
+      #
+      # test_lint_python_size.py / test_run_scf_matrixfree.py 已不在 ignore 清单：前者用 importlib
+      # 载入 tools/lint_python_size.py，壳测试已按标准模式登记 sys.modules（此前 CPython 3.12/3.13
+      # 收集期 AttributeError 的根因），后者实测纯要求 numpy 即可跑，二者本 job 全覆盖。
+      #
+      # ---deselect：
+      #   · test_stress_analytic 的 3 条用例经 adm.validation→Session 需要 adm._core（其余用例纯 numpy）。
+      #   · test_symmetry::test_full_grid_path_unchanged 是**逐位 golden**（repr 到最后一比特），
+      #     实测在 pip numpy 轮子（自带 OpenBLAS 构建）上给出 1 ulp 差异
+      #     （-9.052818928087012 vs 记录 -9.052818928087023），与录制环境（micromamba numpy）不同源。
+      #     **不放宽容差、不改 golden**：本条由本地三环境门覆盖；是否改判据属编排者裁决。
+      - name: pytest (pure-Python subset)
+        run: |
+          python3 -m pytest tests/python -m "not slow" -q \
+            --ignore=tests/python/test_bindings_core.py \
+            --ignore=tests/python/test_bindings_geometry.py \
+            --ignore=tests/python/test_bindings_package.py \
+            --ignore=tests/python/test_bindings_parallel.py \
+            --ignore=tests/python/test_bindings_pw.py \
+            --ignore=tests/python/test_session \
+            --ignore=tests/python/test_mcp \
+            --ignore=tests/python/test_gpu_session \
+            --ignore=tests/python/test_mpi_session \
+            --deselect "tests/python/test_stress_analytic.py::test_validation_harness_unlocked_and_self_describing" \
+            --deselect "tests/python/test_stress_analytic.py::test_closed_loop_analytic_matches_full_scf_finite_difference" \
+            --deselect "tests/python/test_stress_analytic.py::test_closed_loop_respects_cubic_symmetry_and_pressure_sign" \
+            --deselect "tests/python/test_symmetry.py::test_full_grid_path_unchanged"
+
+  # ------------------------------------------------------------------------------------
+  # 3. build-ctest：C++ 内核 + gtest 单元测试。
+  #
+  #    *** EXPERIMENTAL（continue-on-error）***：
+  #    ctest 里有一族「逐位 golden」对照（能量 repr/== 到最后一比特），归约顺序随 BLAS 内核
+  #    （OpenBLAS 按 runner 的 CPU 特性走 AVX2/AVX512 不同实现）与 OMP 线程数变化，托管 runner 与
+  #    本机不是同一台机器 ⇒ 存在 ulp 级差异风险（tests/python/conftest.py 记录的同一教训）。
+  #    首版因此设为非阻塞观察 job：红了先看差多少，**禁在本 workflow 里放宽容差或改 golden**——
+  #    由编排者裁决（任务卡 17d「跨机逐位 golden ulp 风险」条）。首跑稳定绿后可去掉
+  #    `continue-on-error`，属编排者裁决而非本文件自主放宽。
+  #
+  #    ADM_HAS_MPI=OFF 首版：托管 runner 单进程即可覆盖内核/几何/平面波/FFT 全链；MPI 2/4 rank
+  #    重跑（tests/CMakeLists.txt 的 *_mpi2/_mpi4）留给本地 abk-mpi 门。翻转 ON 只需改下面一行。
+  #    ADM_BUILD_PYTHON=ON：构建 adm._core（绑定源码也纳入编译门）；但它挂的 ctest 项
+  #    `python_bindings` 会跑**全量** pytest 套件（含需要 GPU/MPI/环境的用例），故 -E 排除，
+  #    纯 Python 面已由上一个 job 覆盖。
+  # ------------------------------------------------------------------------------------
+  build-ctest:
+    name: build + ctest (experimental, cross-runner ulp risk)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install C++ dependencies (docs/env/02-packages.md)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build build-essential pkg-config \
+            libfftw3-dev libopenblas-dev liblapack-dev libxc-dev \
+            libgtest-dev libeigen3-dev libmsgpack-cxx-dev libopenmpi-dev
+
+      - name: Install pybind11 (pip)
+        run: python3 -m pip install pybind11
+
+      - name: Configure (serial, in-tree _core)
+        run: |
+          cmake -S . -B build-ci -G Ninja \
+            -DADM_HAS_MPI=OFF \
+            -DADM_BUILD_PYTHON=ON \
+            -DPython_EXECUTABLE="$(command -v python3)" \
+            -Dpybind11_DIR="$(python3 -m pybind11 --cmakedir)"
+
+      - name: Build
+        run: cmake --build build-ci --parallel "$(nproc)"
+
+      - name: ctest
+        run: ctest --test-dir build-ci --output-on-failure -E python_bindings

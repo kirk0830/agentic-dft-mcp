@@ -22,7 +22,7 @@ SUBMODULES = ("core", "geometry", "parallel", "pw")
 
 
 def test_kernel_name_comes_from_the_cpp_library():
-    assert adm.kernel_name == "abacus-kernel"
+    assert adm.kernel_name == "adm"
 
 
 def test_extension_module_is_inside_the_package():

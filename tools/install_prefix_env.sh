@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 把 abacus-kernel 里程碑 1 的 CPU 依赖安装到用户前缀（无 root），并安装 Lmod modulefile。
+# 把 adm 里程碑 1 的 CPU 依赖安装到用户前缀（无 root），并安装 Lmod modulefile。
 # 依据：ADR-0006（国内镜像）、ADR-0012（CPU 优先，不装 CUDA）、docs/env/04-modulefile.md。
 #
 # 设计要点：

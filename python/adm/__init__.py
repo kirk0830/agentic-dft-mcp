@@ -1,4 +1,4 @@
-"""adm —— abacus-kernel 的 Python 面（ADR-0014：PySCF 样板 + pybind11 共享内存）。
+"""adm —— agentic-dft-mcp 的 Python 面（ADR-0014：PySCF 样板 + pybind11 共享内存）。
 
 子模块与内核语义目录一一映射（ADR-0014 / ADR-0017）：
 

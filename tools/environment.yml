@@ -1,4 +1,4 @@
-# abacus-kernel Python 测试环境定义（RULES §7 / ADR-0014）。
+# adm Python 测试环境定义（RULES §7 / ADR-0014）。
 # 由 tools/setup_python_env.sh 消费；channel 只能是国内镜像（ADR-0006 硬约束）。
 # 版本锁定为 wave-1/05 实测解析结果（精确版本与 build 见 docs/env/05-python.md）。
 name: abk-py

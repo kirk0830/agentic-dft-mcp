@@ -1,7 +1,8 @@
-# AGENTS.md — abacus-kernel AI 协作宪章
+# AGENTS.md — adm（agentic-dft-mcp）AI 协作宪章
 
 ## 项目定位
-abacus-kernel：从零重写的周期性 DFT 核心库（决策见 `docs/adr/0002`）。
+**adm**（agentic-dft-mcp，短名 = a-gentic d-ft m-cp 首字母，谐音 Adam；原名 abacus-kernel 已废，ADR-0043）：
+从零重写的周期性 DFT 核心库（决策见 `docs/adr/0002`）。
 目标：为方法开发提供干净、可测试、GPU 友好的内核。本仓库不受 abacus-develop 任何代码模式约束。
 **产品形态（ADR-0021/0039，F-ORCH）**：agentic-dft-mcp = MCP server 暴露 SCF **原语 tool**，**agent 一轮一轮亲自编排**（agent 即引擎，非 call 一个 run_scf monolith）；run_scf 仅 Python 参考/oracle。C++ 只**热点核 + RAII 驻留内存**（CpuCalculationContext），非热点数值留 Python 原语，**禁未经允许 fusion**（F-RHO/F-MIX）。权威边界见 ADR-0021/0036/0038/0039 增补 + ADR-0040（push 存档安全门）+ ADR-0041（Stage M MPI 计算服务器，accepted）+ dashboard `next_action` 当前段。
 

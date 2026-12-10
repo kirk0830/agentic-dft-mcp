@@ -105,7 +105,7 @@ ADR-0029 裁决 2 明定的业内通用名（非子代理自造）。编排者�
 cols（与已收录 rows 成对，语义唯一）均属**规范内登记**（卡/ADR 已写定，非架构改名），**接受保留**。
 | 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
 |---|---|---|---|---|
-| gemm | general matrix multiply | 通用稠密矩阵乘 `alpha·op(A)·op(B) + beta·C`（BLAS 3 级例程的标准名）；`abk::gemm` free function、`GemmStatus` | 已登记 | 批10：wave-3/12；业内通用名（同 hpsi/kb 类，RULES §3 要求业内名优先）；ADR-0029 裁决 2 与任务卡均写定 `gemm`，非自造缩写 |
+| gemm | general matrix multiply | 通用稠密矩阵乘 `alpha·op(A)·op(B) + beta·C`（BLAS 3 级例程的标准名）；`adm::gemm` free function、`GemmStatus` | 已登记 | 批10：wave-3/12；业内通用名（同 hpsi/kb 类，RULES §3 要求业内名优先）；ADR-0029 裁决 2 与任务卡均写定 `gemm`，非自造缩写 |
 | ld | leading dimension | 行主序前导维/存储步长（元素为单位；元素 (i,j) 在 `i·ld + j`，`ld ≥ cols`）；`DenseMatrix::ld()` | 已登记 | 批10：wave-3/12；BLAS/LAPACK 通用名（`lda/ldb/ldc`）；与 `dim`（维度）严格区分：ld 是存储步长，不是维数；任务卡明定访问器名 `ld()` |
 | cols | columns | 矩阵列数（与已收录的 `rows` 成对） | 已登记 | 批10：wave-3/12；`rows` 早已在 PLAIN_SHORT_WORDS，若只收 `rows` 不收 `cols` 会逼调用方给同一对起两种风格的名字；语义唯一（列数） |
 
@@ -171,7 +171,7 @@ cols（与已收录 rows 成对，语义唯一）均属**规范内登记**（卡
 ## 批16（BL-gga-01 libxc 接入管线）——accepted（编排者裁决 2026-12-06）
 `libxc` 是**交换关联泛函库专名**（library of exchange-correlation functionals，>4 字符 lint 启发式不报，
 但属新增记号须登记备合规）。本仓库经 ctypes 包本地 C libxc 5.2.3（ADR-0031 零安装），Python 模块
-`python/abk/scf/libxc.py`、函数 `calc_exc_vxc_lda_libxc`（Python）/ `calc_exc_vxc_libxc`（C++）。
+`python/adm/scf/libxc.py`、函数 `calc_exc_vxc_lda_libxc`（Python）/ `calc_exc_vxc_libxc`（C++）。
 **命名裁决**：Python `calc_exc_vxc_lda_libxc`（4 下划线超 RULES §3 ≤3）**接受**，循 `calc_exc_vxc_lda_pz`
 先例（批7 pz 条目：Python 保留 lda 4 下划线祖父化，C++ 删 lda 3 下划线合规）；此处 `lda` 段**有语义**
 （区分未来 GGA sibling `calc_exc_vxc_gga_libxc`），与 pz 并列对称可读，不删。C++ `calc_exc_vxc_libxc`
@@ -239,7 +239,7 @@ M1 卡 `docs/tasks/wave-3/16a-7-m1-rpc-codec.md` §A/§B/§C 与 ADR-0041 D1/D3 
 msgpack 载荷。`Rpc`（3 字）、`op`（2 字）、`ack`（3 字）、`ext`（3 字）是**标准协议/序列化术语**（同
 `scf`/`fft`/`fd` 类，RULES §3「标准领域缩写也须登记」），且已是卡/ADR 写定的名字（`RpcFrameError`/
 `RpcProtocolError`/`RpcStream`/`reply_op`/`HELLO_ACK`/`EXT_TYPE_ARRAY`），改名会与卡和 Python 侧
-（`python/abk/rpc/`）契约漂移，故登记而非改名。语义均唯一、互不碰撞：`op` = operation（帧头 op 码 /
+（`python/adm/rpc/`）契约漂移，故登记而非改名。语义均唯一、互不碰撞：`op` = operation（帧头 op 码 /
 op 表），与已登记 `ops`（symmetry operations，只作 `symmetry_ops` 段）不冲突——后者是空间群操作集合，
 前者是 RPC 操作码，语境完全不同（本条只在 rpc 域使用）。`msgpack`（7 字，>4 不触发启发式）作库专名登记
 备合规（同批16 `libxc` 先例）。
@@ -249,7 +249,7 @@ op 表），与已登记 `ops`（symmetry operations，只作 `symmetry_ops` 段
 `host`→`native`、`wire_bytes_count`→`declared_bytes`、`low/high`→`minimum/maximum`。
 | 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
 |---|---|---|---|---|
-| rpc | remote procedure call | 远程过程调用（Stage M 计算服务协议）：`include/abk/rpc/`、`python/abk/rpc/`、`RpcFrameError`/`RpcProtocolError`/`RpcStream`、帧头 op 码 | 已登记 | 批20：M1 卡 §A + ADR-0041 D1；标准领域缩写（同 scf/fft 类）；PascalCase 按词作 `Rpc`（非 `RPC`） |
+| rpc | remote procedure call | 远程过程调用（Stage M 计算服务协议）：`include/adm/rpc/`、`python/adm/rpc/`、`RpcFrameError`/`RpcProtocolError`/`RpcStream`、帧头 op 码 | 已登记 | 批20：M1 卡 §A + ADR-0041 D1；标准领域缩写（同 scf/fft 类）；PascalCase 按词作 `Rpc`（非 `RPC`） |
 | op | operation | RPC 操作码：帧头 `op`（u32）、`reply_op`/`is_reply_op`/`request_op`、op 表与 per-op schema | 已登记 | 批20：M1 卡 §B；与已登记 `ops`（symmetry operations，只作 symmetry_ops 段）语境不同不碰撞：op=操作码，ops=空间群操作集合 |
 | ack | acknowledgement | 握手确认帧：`HELLO_ACK`（op 0x0002）、`check_hello_ack`、`SERVER_FLAG_ENDIAN_MARKER` 所在回复 | 已登记 | 批20：M1 卡 §B2（HELLO_ACK 四字段冻结点）；协议标准术语 |
 | ext | extension | msgpack 扩展类型：numpy 数组走 ext type 0x01（`EXT_TYPE_ARRAY`、`ext_body`、`packer.pack_ext`） | 已登记 | 批20：M1 卡 §C + 增补 A1；msgpack 规范术语（fixext/ext8/16/32） |
@@ -277,15 +277,15 @@ op 表），与已登记 `ops`（symmetry operations，只作 `symmetry_ops` 段
 
 | 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
 |---|---|---|---|---|
-| mp | Monkhorst-Pack | k 网格取样方案：`kmesh` 展开的**完整** MP 网格（`abk.scf.kpoints.enumerate_kpoints`，标准移位 `k_i=(2m−n−1)/(2n)`；不做对称约化，ADR-0008） | 已登记 | 批22：卡面登记项；当前只出现在文档/注释（标识符侧仍写 `kmesh`/`kpoints`），登记备后续命名合规 |
+| mp | Monkhorst-Pack | k 网格取样方案：`kmesh` 展开的**完整** MP 网格（`adm.scf.kpoints.enumerate_kpoints`，标准移位 `k_i=(2m−n−1)/(2n)`；不做对称约化，ADR-0008） | 已登记 | 批22：卡面登记项；当前只出现在文档/注释（标识符侧仍写 `kmesh`/`kpoints`），登记备后续命名合规 |
 | gbas | G basis | 倒空间（G）基组：某 k 球内平面波集合（`|G+k|²/2 ≤ cutoff`），即 `wfc`/`kinetic` 的列/行所在的基 | 已登记 | 批22：卡面登记项；当前仅文档术语，标识符侧用 `ng_w(ik)`/`sphere`/球内行序表述 |
-| vnn | nuclear-nuclear (ion-ion) potential energy | **离子-离子**静电能（Ewald 求和，Hartree）：`abk.scf.ewald.calc_ewald_energy` 的输出，`calc_energy` 的 `ewald_energy` 入参 | 已登记 | 批22：卡面登记项；内核函数名保持 `calc_ewald_energy`（既有名，不改），本缩写只用于文档/简称 |
+| vnn | nuclear-nuclear (ion-ion) potential energy | **离子-离子**静电能（Ewald 求和，Hartree）：`adm.scf.ewald.calc_ewald_energy` 的输出，`calc_energy` 的 `ewald_energy` 入参 | 已登记 | 批22：卡面登记项；内核函数名保持 `calc_ewald_energy`（既有名，不改），本缩写只用于文档/简称 |
 | ekin | kinetic energy | 动能：对角 `kinetic(ik) = |G+k|²/2`（Hartree，ħ²/2m=1），也是 Davidson 预条件器的输入 | 已登记 | 批22：出现在 `init_gplusk_ekin_kb`（公共原语名）；与已登记 `kinetic`（C++ buffer 名）同义不同形，逐字面区分是无量纲别名不碰撞 |
 | kbproj | Kleinman-Bylander projector | KB 非局域赝势投影子表：`β` 径向表 / `D_ij` 耦合 / 形状因子等逐物种 ragged 表 | 已登记 | 批22：出现在 `init_kbproj_vloc_core_tables`；与已登记 `kb`（可分离形式算符）配合：`kb` 指形式，`kbproj` 指逐物种投影子**表** |
 | gplusk | G + k | 平移波矢 `G+k`（Bohr⁻¹）：动能与 KB 投影子自变量的来源，`g_shifted(ik)` 视图即它 | 已登记 | 批22：出现在 `init_gplusk_ekin_kb`；强调它**不是** `G`（非 Γ 点下不同），故不简写为 `g` |
 
 ## 批23（wave-5/16c-4c 应力 staging 场常量改名：把超 RULES §3 长度/下划线限的常量压回合规）——implementor 依卡登记，待编排者验收
-卡 `docs/tasks/wave-5/16c-4c-*.md` 项1：`include/abk/rpc/ops.h` 的四个应力 staging 场常量
+卡 `docs/tasks/wave-5/16c-4c-*.md` 项1：`include/adm/rpc/ops.h` 的四个应力 staging 场常量
 （原 `FIELD_STRESS_EWALD_G_CART` / `_EWALD_G_SQUARED` / `_EWALD_STRUCTURE_FACTOR` /
 `_PAIR_CHARGE_PRODUCTS`）总长 >32 或下划线 4 个 >3，`tools/lint_naming.py` 报 6 条。压缩时**优先复用
 既有登记缩写**：`ew` 未登记且单用不足以压段数（`FIELD_STRESS_EW_G_CART` 仍 4 下划线），故把

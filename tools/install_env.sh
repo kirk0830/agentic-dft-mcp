@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 安装 abacus-kernel 里程碑 1 的 CPU 依赖（ADR-0006 / ADR-0012）。
+# 安装 adm 里程碑 1 的 CPU 依赖（ADR-0006 / ADR-0012）。
 # 幂等：已安装的包跳过；不装 CUDA、不装驱动、不触碰任何国外源。
 # 用法：sudo tools/install_env.sh
 set -euo pipefail

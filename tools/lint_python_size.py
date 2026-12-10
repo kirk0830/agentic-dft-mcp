@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""abacus-kernel Python 文件代码行上限 lint（ADR-0028 §1/§2/§4/§5）。
+"""adm Python 文件代码行上限 lint（ADR-0028 §1/§2/§4/§5）。
 
 检查项（check 名，报告里原样出现）：
 
@@ -498,7 +498,7 @@ def load_baseline(path: Path) -> Baseline:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="abacus-kernel Python 文件代码行上限 lint：ADR-0028 500 代码行门 + 包化重导出契约",
+        description="adm Python 文件代码行上限 lint：ADR-0028 500 代码行门 + 包化重导出契约",
     )
     parser.add_argument("paths", nargs="*", help="待检查文件/目录（默认 python/adm tests tools）")
     parser.add_argument(

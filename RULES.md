@@ -1,4 +1,4 @@
-# RULES.md — abacus-kernel 工程规范 v0.1
+# RULES.md — adm（agentic-dft-mcp）工程规范 v0.1
 
 状态标记：【已定】= 用户已确认；【待议】= 提案，待讨论后转【已定】（重大项另立 ADR）。
 
@@ -25,15 +25,15 @@
 | 私有成员 | 尾下划线 | `grid_` |
 | 编译期常量 | UPPER_SNAKE_CASE | `BOHR_PER_ANGSTROM` |
 | 模板参数 | PascalCase | `typename Scalar` |
-| 命名空间 | 全小写，根命名空间提案 `abk` | `abk::scf` |
-| 宏 | 禁止（`#pragma once` 代替 include guard）；**配置宏例外**（CMake 定义、`ABK_` 前缀，如 `ABK_HAS_MPI`）；`_MPI` 等保留标识符禁用 | — |
+| 命名空间 | 全小写，根命名空间 = 项目短名 `adm`（ADR-0043） | `adm::scf` |
+| 宏 | 禁止（`#pragma once` 代替 include guard）；**配置宏例外**（CMake 定义、`ADM_` 前缀，如 `ADM_HAS_MPI`）；`_MPI` 等保留标识符禁用 | — |
 - 物理量命名必须体现单位或采用强类型（提案：内部原子单位制，见 §5）。
 - 【已定】文件结构即语义（用户定）：目录路径读作 "c of b of a"（src/scf/davidson.cpp = davidson of scf of src）；
   目录名 snake_case 语义层级；**禁止无意义前缀**（module/source 等，隔壁污染）。文件局部 helper 用
   static free function 置于消费它的 .cpp（如 orthogonalize），不进公共 API。
 - 【已定】**名不重复路径域语义**（ADR-0024，用户 2026-12-05）：函数/类型名不重复 import 路径（包/模块）已携带的**域语境**——
   路径既给域（scf/pw/pp/xc 等），名只补「区分自身所需」的动作+对象/方法，不复述域（避免不良语义扩散）。
-  反例 `from abk.scf import run_scf` = "run_scf of scf of abk"，scf 域重复（A 类违例）；正例 `abk.scf.run`、`os.path.join`。
+  反例 `from adm.scf import run_scf` = "run_scf of scf of adm"，scf 域重复（A 类违例）；正例 `adm.scf.run`、`os.path.join`。
   **判定**：重复 token 是**域语境**（A 类，原则禁止，新命名当场否）还是**动作对象**（B 类，受 calc_<具体量> 保护，容忍模块=对象结构冗余如 stress.calc_stress）。
   存量 run_scf grandfather 留 FP-02 待执行改名；前瞻即刻生效，新命名 bargain 须念 "c of b of a" 查域 token 重复。
 - 【已定】容器命名原则（ADR-0009）：容器名可指称其索引空间（planewave / grid / band 等
@@ -50,7 +50,7 @@
   - 缩写：**严格注册表**——仅 `docs/design/abbreviations.md` 登记的缩写可用，未登记禁用，
     新缩写经讨论登记，注册表须防碰撞（一缩写一语义）。标准领域缩写也须登记（种子待批）。
   - 大小写：类型 PascalCase（**尽可能全称**，自解释），**缩写按词**（Fft/Xc/Pw/Mpi/Gpu，非 FFT/XC/PW）；
-    变量/函数 snake_case；常量 UPPER_SNAKE_CASE（配置宏保留 ABK_ 前缀以区分）；宏禁止（配置宏例外）。
+    变量/函数 snake_case；常量 UPPER_SNAKE_CASE（配置宏保留 ADM_ 前缀以区分）；宏禁止（配置宏例外）。
   - 实例短别名：类型名全称自解释时，实例变量可用注册短别名（如 cd = CommunicationDomain）；别名须登记注册表。
   - 下划线：snake_case 词间单 `_`；私有成员尾单 `_`（不计入数量上限）；禁前导/双/连续下划线。
   - 硬上限（已定，可豁免）：标识符总长 ≤ 32 字符；每段（snake 词 / Pascal 大写词）≤ 16 字符
@@ -58,7 +58,7 @@
   - 检查：`readability-identifier-naming`（大小写/前后缀，现成）+ `readability-identifier-length`
     （**最小**长度，现成）；**最大长度/段长/下划线数/缩写合规需自研 lint**（clang-tidy 无现成最大长度检查）。
   - 豁免：`// NOLINT(具体check)` + 理由注释 + 登记 naming-exemptions + 人工评审批准。
-- 【已定】**文件路径标识符命名公约**（用户 2026-12-06）：持有文件路径的标识符 = **`f` 前缀（file 标记，非缩写）+ 格式/类型 token 直连，中间无下划线**——`fupf`（UPF 文件）、`fpsp`（赝势文件，**格式无关，用户选定优先**，不绑定 UPF，未来 psp8 等通用）、`fjson`（json 文件）等。格式 token（psp/upf/json）按注册表/PLAIN_SHORT_WORDS 合规（psp 批18 登记，与 `pp` 赝势概念区分：psp 专指文件路径 token）。**渐进推行**（用户裁决）：**新增/修改的内部路径变量与新代码即用 f 风格**；**用户输入契约键 `pp_path`/`pp_paths` 保留**（向后兼容既有 json/examples/ase/stress 下游，不破坏 MS-01..03 已验收契约）；现有内部名随后续卡逐步统一（可选独立 retrofit 卡）。复数/容器形式（如 `fpsps`）per-card bargain。与 ADR-0024（名不重复路径域语义）协同：f+格式 token 若与模块域重复（如 `abk.io.upf` 内 `fupf`）优先格式无关 `fpsp` 或 per-card 裁决。
+- 【已定】**文件路径标识符命名公约**（用户 2026-12-06）：持有文件路径的标识符 = **`f` 前缀（file 标记，非缩写）+ 格式/类型 token 直连，中间无下划线**——`fupf`（UPF 文件）、`fpsp`（赝势文件，**格式无关，用户选定优先**，不绑定 UPF，未来 psp8 等通用）、`fjson`（json 文件）等。格式 token（psp/upf/json）按注册表/PLAIN_SHORT_WORDS 合规（psp 批18 登记，与 `pp` 赝势概念区分：psp 专指文件路径 token）。**渐进推行**（用户裁决）：**新增/修改的内部路径变量与新代码即用 f 风格**；**用户输入契约键 `pp_path`/`pp_paths` 保留**（向后兼容既有 json/examples/ase/stress 下游，不破坏 MS-01..03 已验收契约）；现有内部名随后续卡逐步统一（可选独立 retrofit 卡）。复数/容器形式（如 `fpsps`）per-card bargain。与 ADR-0024（名不重复路径域语义）协同：f+格式 token 若与模块域重复（如 `adm.io.upf` 内 `fupf`）优先格式无关 `fpsp` 或 per-card 裁决。
 - 【已定】**编号双义规避（书写规约）**（用户 2026-12-09 裁决）：`M1–M4` 在本文档体系内有**两个含义**——Stage-M 卡号（RPC codec / SPMD server / client / benchmark）与各卡「变异门」测试编号。书写时必须消歧：**Stage-M 卡号称「Stage-M M1」（或卡号「16a-7-m1」），变异门称「变异门 M1–M4」**，禁裸用 `M1`/`M2`/`M3`/`M4`。同一道理适用于其它可能双义的短编号（如 `T1`–`T6` 既是绑定子卡号又是类型档案号）：首次出现须带限定前缀。
 
 ## 4. 代码标准【部分已定】

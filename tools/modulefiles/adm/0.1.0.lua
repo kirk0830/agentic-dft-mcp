@@ -1,4 +1,4 @@
--- Lmod modulefile: abacus-kernel 的 CPU 依赖栈（无 root 安装，deb 解包到用户前缀）。
+-- Lmod modulefile: adm（agentic-dft-mcp）的 CPU 依赖栈（无 root 安装，deb 解包到用户前缀）。
 -- 安装记录见 docs/env/04-modulefile.md；安装脚本见 tools/install_prefix_env.sh。
 -- 前缀为"伪根"布局：<root>/usr/{bin,include,lib,share}，与 apt 包内路径一致，
 -- 因此 .pc 文件与 CMake 配置文件只需把 /usr 前缀改写为 <root>/usr 即可工作。
@@ -6,11 +6,11 @@
 local root = "/home/huangyike/soft/abk-deps"
 local prefix = pathJoin(root, "usr")
 
-whatis("abacus-kernel CPU 依赖栈（cmake/ninja/FFTW/OpenBLAS/LAPACK/OpenMPI/libxc/GTest/Eigen/clang 工具），用户前缀无 root")
+whatis("adm（agentic-dft-mcp）CPU 依赖栈（cmake/ninja/FFTW/OpenBLAS/LAPACK/OpenMPI/libxc/GTest/Eigen/clang 工具），用户前缀无 root")
 whatis("前缀: " .. root)
 
 help([[
-abacus-kernel 里程碑 1 的 CPU 依赖栈（ADR-0006 国内镜像 / ADR-0012 CPU 优先）。
+adm（agentic-dft-mcp）里程碑 1 的 CPU 依赖栈（ADR-0006 国内镜像 / ADR-0012 CPU 优先）。
 
   module load adm        -- 激活 cmake 3.28.3 / ninja 1.11.1 / OpenMPI 4.1.6 等
   module unload adm      -- 撤销全部环境改动

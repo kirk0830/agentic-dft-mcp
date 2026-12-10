@@ -29,6 +29,10 @@ def _load_lint_module():
     """把 tools/lint_python_size.py 当模块载入，供度量口径单测直接调用。"""
     spec = importlib.util.spec_from_file_location("lint_python_size_under_test", LINT)
     module = importlib.util.module_from_spec(spec)
+    # 必须先登记 sys.modules：被载入模块含 @dataclasses.dataclass，CPython 3.12/3.13 的
+    # dataclasses._is_type 会按模块名反查 sys.modules（`sys.modules.get(...).__dict__`），
+    # 未登记时取到 None 而抛 AttributeError。
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 

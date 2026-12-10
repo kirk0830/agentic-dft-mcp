@@ -165,7 +165,7 @@ def _suppress(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="abacus-kernel 命名 lint：RULES §3 硬上限 + 严格缩写注册表",
+        description="adm 命名 lint：RULES §3 硬上限 + 严格缩写注册表",
     )
     parser.add_argument(
         "paths",

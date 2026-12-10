@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""abacus-kernel 命名 lint（RULES §3 命名硬上限 + 严格缩写注册表）。
+"""adm 命名 lint（RULES §3 命名硬上限 + 严格缩写注册表）。
 
 为什么自研：clang-tidy（LLVM 18）的 readability-identifier-naming 只管大小写/前后缀，
 readability-identifier-length 只管**最小**长度；"总长 / 段长 / 下划线数 / 缩写合规"

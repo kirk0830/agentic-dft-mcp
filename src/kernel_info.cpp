@@ -3,7 +3,7 @@
 namespace adm {
 
 std::string_view kernel_name() noexcept {
-    return "abacus-kernel";
+    return "adm";
 }
 
 } // namespace adm

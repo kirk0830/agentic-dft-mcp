@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 创建 abacus-kernel 的 Python 测试环境 abk-py（RULES §7 / ADR-0014 / ADR-0006）。
+# 创建 adm 的 Python 测试环境 abk-py（RULES §7 / ADR-0014 / ADR-0006）。
 # 幂等：环境已存在时只做增量同步，不删除、不重建已有的环境。
 # 全部用户空间完成（无 root），channel 锁定国内镜像（TUNA conda-forge）。
 # 用法：tools/setup_python_env.sh
