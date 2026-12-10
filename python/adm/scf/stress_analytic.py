@@ -5,8 +5,12 @@ C++ 解析应力核（``include/adm/scf/stress.h`` 的七项 free function + ``c
 driver 层，ADR-0015/0019 分层——C++ ``calc_stress_total`` 只是 thin accumulator，不做 k 循环），
 供 SCF 编排驱动（agent 一轮一轮）取用，也是 :mod:`adm.validation` 应力 FD harness 的解析侧。
 
-**范围（与 C++ 核现行生产范围一致）**：``nspin=1`` + LDA（``lda_pz``）+ **NCPP 单物种**
-（``stress.h`` 的单物种假设；多物种/自旋/GGA 未接，缺口审计见 ``docs/tasks/wave-5`` 16c-4a）。
+**范围**：``nspin=1`` + LDA（``lda_pz``）+ NCPP。**任意物种数**：局域 ④ / KB 非局域 ⑤ /
+NLCC ⑦ 三项对逐物种势线性，故由驱动层逐物种调同一批分项核再累加
+（:mod:`adm.scf.stress_multispecies`，kernel 零改，ADR-0033 决策3 的同一模式）；其余四项只依赖
+总密度或逐原子电荷，天然多物种安全。自旋/GGA 未接（自旋驻留环与 GGA 梯度项另立卡；
+缺口审计见 ``docs/tasks/wave-5`` 16c-4a）。C++ 侧 ``stress.h`` 的 binding staging 仍是单物种形状
+（``docs/tasks/backlog/BL-stress-multispecies.md``），**与本文 Python 参考层的多物种能力无关**。
 NLCC 项按 BL report 口径**标实验性**（隔壁自述未测且缺 G = 0 项）。
 
 物理契约（照 C++ 验收约定，**不照抄 report 公式**——report 曾三次出错，均靠 FD 钉死纠正）：
@@ -550,14 +554,19 @@ def _structure_factor(state, g_cart):
 
 
 def calc_stress_analytic(state: Mapping[str, Any]) -> StressAnalytic:
-    """七项解析应力总装（``nspin=1`` / LDA / NCPP 单物种；Hartree/Bohr³，拉伸为正）。
+    """七项解析应力总装（``nspin=1`` / LDA / NCPP，任意物种数；Hartree/Bohr³，拉伸为正）。
 
     ``state`` 是普通 mapping（纯 numpy 入参；生产路径见 :func:`stress_state_from_reference`）。
     **可选键缺失即跳过对应项并留零矩阵**（单项对照可只喂该项输入，见各键后缀）：
 
     - ``volume``：晶胞体积（Bohr³）；缺省取 ``|det cell|``。几乎所有项都需要。
     - ``cell``：``(3, 3)`` 晶格矢量（行，**Bohr**）——只在需要枚举 G 球/构造 Ewald 时必需。
-    - ``positions``：``(natom, 3)`` 离子坐标（**Bohr**；分数坐标不随应变 ⇒ 应力无位移项）[⑤⑥]。
+    - ``positions``：``(natom, 3)`` 离子坐标（**Bohr**；分数坐标不随应变 ⇒ 应力无位移项）[④⑤⑥⑦]。
+    - ``species``：**多物种**分支的逐物种表列表（局域径向 / KB 投影子 / 可选芯密度；契约见
+      :mod:`adm.scf.stress_multispecies` 的模块文档）。给出它时 ④⑤⑦ 由驱动层逐物种调核累加，
+      扁平的单物种键必须缺席（混写即报错）；②③⑥ 与 ``g_cart``/``rho_g``/``charges`` 一律共享
+      （它们在物理上就只依赖总密度与逐原子电荷）。缺省（无 ``species``）走单物种扁平键。
+    - ``species_index``：``(natom,)`` 原子 → 物种下标（边界派生，恰好配 ``species`` 用）。
     - ``charges``：``(natom,)`` 逐原子价电荷 ``Z_κ``（无量纲）[⑥]。
     - ``cutoff``：动能截断（**Hartree**），枚举参考 G 球 / Ewald 球 / α [②④⑤⑥⑦]。
     - ``g_cart``：``(ng, 3)`` 参考 G 球（球内）；缺省按 ``enumerate_planewaves`` [②④⑦]。
@@ -591,7 +600,8 @@ def calc_stress_analytic(state: Mapping[str, Any]) -> StressAnalytic:
     cutoff = float(state["cutoff"])
     k_states = _k_states(state)
     has_density = "rho_g" in state or "rho_grid" in state
-    g_cart = _sphere(state, cutoff) if (has_density or "core_radial" in state) else None
+    g_cart = _sphere(state, cutoff) if (
+        has_density or "core_radial" in state or "species" in state) else None
     rho_g = _density_in_g(state, g_cart, cutoff) if has_density else None
 
     terms = {name: np.zeros((3, 3)) for name in TERM_NAMES}
@@ -601,6 +611,12 @@ def calc_stress_analytic(state: Mapping[str, Any]) -> StressAnalytic:
     if "rho_grid" in state:
         terms["xc"] = calc_stress_xc_analytic(
             state["rho_grid"], volume, state.get("rho_core_grid"))
+    if "species" in state:
+        # 多物种：④⑤⑦ 由驱动层逐物种调同一批分项核再累加（kernel 零改，见 stress_multispecies）。
+        from .stress_multispecies import calc_stress_species_terms
+
+        terms.update(calc_stress_species_terms(
+            state, g_cart, rho_g, k_states, volume, cutoff))
     if "local_radial" in state and rho_g is not None:
         terms["local"] = calc_stress_local_analytic(
             g_cart, rho_g, _structure_factor(state, g_cart), _local_radial(state), volume)
@@ -664,25 +680,28 @@ def stress_state_from_reference(session, reference, *, use_nlcc=None, rho_core_g
 
     Returns
         可直接喂 :func:`calc_stress_analytic` 的 ``state``（纯 numpy；Bohr / Hartree）。
+        **单物种**回落既有扁平键（10 个键，逐位不变）；**多物种**给 ``species``（逐物种表列表）+
+        ``species_index``，其余键（``cell``/``positions``/``charges``/``rho_g``/``rho_grid``/
+        ``k_states``…）两种口径相同。
 
     Raises
-        NotImplementedError: 多物种（``stress.h`` 单物种假设）/ 自旋（``rho_spin`` 非 None）/
-            ``use_nlcc`` 与芯密度不自洽。
+        NotImplementedError: 自旋（``rho_spin`` 非 None）/ ``use_nlcc`` 与芯密度不自洽。
     """
     from adm.io import read_upf
     from adm.session._layout import density_g_rows, density_rows
 
+    from .stress_multispecies import flat_species_tables, species_tables_list
+
     if reference.get("rho_spin") is not None:
         raise NotImplementedError("解析应力只实现 nspin=1（自旋应力核另立卡，ADR-0032 后续）")
     config = reference["config"]
-    if len(config["pp_paths"]) != 1:
-        raise NotImplementedError(
-            f"解析应力只实现 NCPP 单物种（stress.h 单物种假设），收到 {len(config['pp_paths'])} 个赝势")
-    upf = read_upf(config["pp_paths"][0])
+    pseudopotentials = [read_upf(path) for path in config["pp_paths"]]
     if use_nlcc and rho_core_grid is None:
         raise NotImplementedError(
             "use_nlcc=True 需要 caller-owned rho_core_grid（Session 视图没有芯密度槽位）")
-    if use_nlcc is None and upf["nlcc"] is not None:
+    if use_nlcc is None and any(
+        pseudopotential["nlcc"] is not None for pseudopotential in pseudopotentials
+    ):
         raise NotImplementedError(
             "赝势带 PP_NLCC：请显式声明参考 SCF 的 NLCC 口径（use_nlcc=False，或 "
             "use_nlcc=True + rho_core_grid），本适配器不猜 SCF 的 XC 输入密度")
@@ -703,7 +722,6 @@ def stress_state_from_reference(session, reference, *, use_nlcc=None, rho_core_g
     if not isinstance(occupations, (list, tuple)):
         occupations = [occupations]
     k_weights = np.asarray(reference["kpoints"]["weights"], dtype=np.float64)
-    nonlocal_data = upf["nonlocal"]
     state = {
         "cell": cell,
         "positions": positions,
@@ -713,15 +731,6 @@ def stress_state_from_reference(session, reference, *, use_nlcc=None, rho_core_g
         "g_cart": np.asarray(pws["g_cart"][index], dtype=np.float64),
         "rho_g": rho_g_full[index],
         "rho_grid": rho_grid_full,
-        "grid_radius": np.asarray(upf["mesh"]["r"], dtype=np.float64),
-        "grid_weights": np.asarray(upf["mesh"]["rab"], dtype=np.float64),
-        "local_radial": np.asarray(upf["local"], dtype=np.float64),
-        "valence_charge": float(upf["header"]["z_valence"]),
-        "beta_radial": np.stack(
-            [np.asarray(beta["radial"], dtype=np.float64) for beta in nonlocal_data["beta"]]),
-        "angular_momenta": np.array(
-            [int(beta["angular_momentum"]) for beta in nonlocal_data["beta"]], dtype=np.int64),
-        "projector_coupling": np.asarray(nonlocal_data["dij"], dtype=np.float64),
         "k_states": [
             {
                 "coefficients": np.asarray(session.wfc(ik), dtype=np.complex128),
@@ -732,7 +741,13 @@ def stress_state_from_reference(session, reference, *, use_nlcc=None, rho_core_g
             for ik in range(len(occupations))
         ],
     }
+    if len(pseudopotentials) == 1:
+        # 单物种：扁平键（既有契约逐位不变；``core_radial`` 只在 use_nlcc 且该赝势有 PP_NLCC 时出现）。
+        state.update(flat_species_tables(pseudopotentials[0], use_nlcc=bool(use_nlcc)))
+    else:
+        # 多物种（ADR-0033）：逐物种表 + 边界派生的 species_index；④⑤⑦ 由驱动层逐物种调核累加。
+        state["species"] = species_tables_list(pseudopotentials, use_nlcc=bool(use_nlcc))
+        state["species_index"] = np.asarray(config["species_index"], dtype=np.int64)
     if use_nlcc:
         state["rho_core_grid"] = np.asarray(rho_core_grid, dtype=np.float64)
-        state["core_radial"] = np.asarray(upf["nlcc"], dtype=np.float64)
     return state

@@ -19,8 +19,9 @@
    中心 ⇒ 解析力恒等于零（点群对称），固定分数坐标的应力因此就是全导数，闭环可用 F ≈ 0 的
    构型比较（任务卡要求）；``nlcc_included=False`` 两侧统一（芯密度没有 Session 视图）。
 
-**范围**：``nspin=1`` / LDA(``lda_pz``) / NCPP 单物种；NLCC 项在本文件只对 golden 数据钉死
-（标实验性）。
+**范围**：``nspin=1`` / LDA(``lda_pz``) / NCPP，**任意物种数**（多物种的逐物种累加在
+``tests/python/test_stress_multispecies.py``；本文件守单物种锚点）；NLCC 项在本文件只对 golden
+数据钉死（标实验性）。
 
 运行（abk-py 环境；全程约 40 s，含 16 次紧 SCF）：
     micromamba run -n abk-py python -m pytest tests/python/test_stress_analytic.py
@@ -538,12 +539,9 @@ def test_state_adapter_rejects_spin_polarised():
         stress_state_from_reference(None, _reference_stub(rho_spin=[np.zeros(2)]))
 
 
-def test_state_adapter_rejects_multi_species():
-    """范围门：多物种应力未实现（单物种假设见回传审计）⇒ 显式 NotImplementedError。"""
-    stub = _reference_stub(config={"pp_paths": [str(PP_PATH), str(PP_PATH)],
-                                   "cutoff_hartree": CUTOFF_HARTREE})
-    with pytest.raises(NotImplementedError, match="单物种"):
-        stress_state_from_reference(None, stub)
+# 多物种的范围门已按 wave-7/18a 移除（适配器改为输出 ``species`` + ``species_index``）：
+# 原来这里钉「``pp_paths != 1`` ⇒ NotImplementedError("单物种")」的用例随之作废，正向覆盖
+# （逐物种表、混写拒绝、闭环 FD）在 ``tests/python/test_stress_multispecies.py``。
 
 
 def test_state_adapter_refuses_to_guess_nlcc_scope():

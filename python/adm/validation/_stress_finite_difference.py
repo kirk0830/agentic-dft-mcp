@@ -22,11 +22,12 @@
 通量项近似这部分跳变，差值与 ``E_cut`` 的收敛程度同量级。故本 harness 的 config-agnostic 缺省
 容差取 ``1e-3`` Hartree/Bohr³（≈0.4 GPa）；erf 平滑截断是 v0.1.0 后的 follow-up，届时可收紧。
 
-**本卡范围（如实记录）**：``nspin=1`` + LDA（``lda_pz``）+ **NCPP 单物种**（``stress.h`` 的单
-物种假设；多物种/自旋/GGA 未接）。**NLCC 默认关闭**：芯密度 ``ρ_c`` 没有 Session 视图
-（``init_rho_from_atomic`` 填的是 caller-owned 缓冲、``reference_scf`` 不返回它），解析侧
-⑦ 无输入，故参考 SCF 与 FD 两侧统一 ``use_nlcc=False``；NLCC 应力式只在 golden 数据上钉死
-（标实验性）。
+**本卡范围（如实记录）**：``nspin=1`` + LDA（``lda_pz``）+ NCPP，**任意物种数**（局域/KB 非局域/
+NLCC 三项由驱动层逐物种调核累加，见 :mod:`adm.scf.stress_multispecies`；动能/Hartree/XC/Ewald
+本就只依赖总密度或逐原子电荷）。自旋与 GGA 仍不接（另立卡）。**NLCC 默认关闭**：芯密度 ``ρ_c``
+没有 Session 视图（``init_rho_from_atomic`` 填的是 caller-owned 缓冲、``reference_scf`` 不返回
+它），解析侧 ⑦ 无输入，故参考 SCF 与 FD 两侧统一 ``use_nlcc=False``；NLCC 应力式只在 golden
+数据上钉死（标实验性）。
 """
 
 from __future__ import annotations
@@ -366,7 +367,7 @@ def validate_stress_fd(
     Args
         config: ``run_scf`` 的输入 dict（Å 输入契约见 :mod:`adm.scf.input`：
             ``cell`` / ``atoms`` / ``kmesh`` / ``cutoff`` / ``xc`` / ``pp_path``）。不焊死体系；
-            输入不被修改。范围 = 解析应力的范围（``nspin=1`` / ``lda_pz`` / NCPP 单物种）。
+            输入不被修改。范围 = 解析应力的范围（``nspin=1`` / ``lda_pz`` / NCPP，**任意物种数**）。
         step_strain: 中心差分步长（**无量纲**应变），默认 ``1e-3``；非对角按半格对称展开
             （``ε_ij = ε_ji = h/2``），与 :func:`adm.scf.stress.calc_stress` 同口径。
         tolerance_hartree_per_bohr3: pass/fail 容差（Hartree/Bohr³）；``None`` = 缺省 ``1e-3``
@@ -385,7 +386,7 @@ def validate_stress_fd(
     Raises
         ValueError: 步长 / 容差非正，或 ``components`` 为空 / 越界。
         NotImplementedError: ``scf_kwargs`` 要求 ``use_nlcc=True``（解析侧无芯密度视图），或
-            构型超出解析应力范围（自旋 / 多物种）。
+            构型超出解析应力范围（自旋 / GGA）。
     """
     step = float(step_strain)
     if step <= 0.0:
