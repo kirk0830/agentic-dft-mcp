@@ -45,6 +45,7 @@ import numpy as np
 
 from adm.rpc import ops
 
+from .._expression import ExpressionOps, OperatorExpression
 from .._guard import guard_message
 from . import fields
 from .hotops import HotOps
@@ -66,7 +67,9 @@ _CLOSED_PROCESS_MESSAGE = "server 已关闭（close）：须新建 Session"
 #: 缺省 rank 数（``Session(backend="mpi", n_ranks=...)`` 未给时读它，再缺省 1）。
 RANKS_ENV = "ADM_MPI_RANKS"
 
-class MpiSession(HotOps, ScalarAccessors, ObjectAccessors, ViewAccessors, WriteAccessors):
+class MpiSession(
+    HotOps, ExpressionOps, ScalarAccessors, ObjectAccessors, ViewAccessors, WriteAccessors
+):
     """MPI 轨（RPC 计算服务器客户端）SCF 原语面。
 
     典型顺序：构造（起 server + HELLO + INIT）→ setup → allocate_eigensolve / allocate_kb /
@@ -120,6 +123,8 @@ class MpiSession(HotOps, ScalarAccessors, ObjectAccessors, ViewAccessors, WriteA
         self._stress_rank_by_species: list[int] = []
         self._block_rows: dict[str, int] = {}
         self._live: dict[tuple[str, int], list[weakref.ref]] = {}
+        # 算符表达式是会话状态（type-register T018）：默认 `[K, Vloc, Vh, Vxc, KB]`，惰性。
+        self._expression = OperatorExpression()
         self._process: ServerProcess | None = ServerProcess(
             ranks=ranks, server_binary=server_binary, env=env, **options
         )
@@ -364,6 +369,10 @@ class MpiSession(HotOps, ScalarAccessors, ObjectAccessors, ViewAccessors, WriteA
             self._block_rows[name] = int(np.asarray(values).reshape(-1, max(int(width), 1)).shape[0])
         self._refresh(name, index)
         return np.asarray(values)
+
+    def _expression_store(self, ik: int, values: NDArray[np.generic]) -> None:
+        """act 结果写回驻留 ``hpsi_apply(ik)``（MPI 轨 = 逆置换 + ``PUSH_FIELD`` 显式下发）。"""
+        self._write("hpsi_apply", ik, values, rows=int(self.nband))
 
     def _remember(self, name: str, index: int | None, array: NDArray[np.generic]) -> None:
         """登记手交出去的快照（weakref：调用方丢引用即自然摘除，不持内存）。"""

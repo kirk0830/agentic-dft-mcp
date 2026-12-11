@@ -298,8 +298,54 @@ class Session:
         操作数缺省（None 哨兵，三轨同义）：``psi=None`` ⇒ 驻留 ``wfc(ik)`` front；``result=None`` ⇒
         驻留 ``hpsi_apply(ik)``（显式传数组时驻留槽不动）。mpi 轨 P>1 时显式 ``result`` 走「写驻留
         默认缓冲 → FETCH_FIELD → 拷进调用方数组」（server 无回传通道）。
+
+        **语义 = 求值当前算符表达式**（ADR-0046 D2，惰性求值的边界）：默认表达式
+        ``[K, Vloc, Vh, Vxc, KB]`` 整段委托快路径（``potential_grid()`` 合并势 → 单次 IFFT →
+        薄 sum kinetic→potential→kb），三轨**逐位**；被编辑过的非默认表达式走 **numpy 参考组合**
+        （host 侧，势项按项序左结合后单次 FFT 往返，复用 ``adm.scf.hamiltonian`` 参考核）——
+        数值与快路径不等（多 FFT 往返），自身对照容差 1e-12。表达式视图见 :meth:`expression_view`，
+        增删项见 :meth:`edit_operator_expression`（要逐位请 ``op='reset'`` 回默认）。
         """
         self._impl.hpsi(ik, psi, result)
+
+    # ---- 算符表达式（会话状态数据；ADR-0046 D2，type-register T018） -----------------
+    def expression_view(self) -> dict[str, object]:
+        """当前算符表达式视图：项名 / kind / 顺序 / 每项契约 / 是否默认 / act 路径。
+
+        表达式是 ``H = K + Vloc + Vh + Vxc + KB + …`` 的**声明**（只加号），会话状态数据而非物理量：
+        默认项序 ``[K, Vloc, Vh, Vxc, KB]`` 只是 ``hpsi`` 舍入误差内等价的一种物理分解（introspection
+        用）。``is_default`` 为真 ⇒ act 走 fast-path（整段委托 ``hpsi``，**逐位**）；为假 ⇒ act 走
+        reference-composition（numpy 参考组合，数值与快路径不等，要逐位请 ``reset``）。
+
+        返回：``items`` 每项 = ``name`` / ``kind`` / ``order`` / 五要素契约（``quantity`` / ``symbol`` /
+        ``physical_description`` / ``units`` / ``format``）+ ``operands``（读哪些驻留操作数）+
+        ``act``（该项在 act 里怎么作用）；另含 ``is_default`` / ``act_path`` / ``act_description`` /
+        ``default_names`` / ``builtin_kinds`` / ``custom_kind_support``。不触驻留资源（``setup`` 前可读）。
+        """
+        return self._impl.expression_view()
+
+    def edit_operator_expression(
+        self, op: str, name: str | None = None, kind: str | None = None
+    ) -> dict[str, object]:
+        """编辑算符表达式（``op='add' | 'remove' | 'reset'``），返回编辑后的表达式视图。
+
+        物理：表达式是 ``H = K + Vloc + Vh + Vxc + KB + …`` 的**算符和声明**（只加号；每项带五要素
+        契约）。**编辑是声明式的（惰性）**：只改项列表，不改变任何驻留量、不触发求值；下一次
+        :meth:`hpsi` 才按新表达式作用（act 是求值边界，kernel 可在 act 内合并可精确合并的项）。
+
+        参数：
+            op: ``add`` 追加一项（需 ``name`` + ``kind``）；``remove`` 按项名删一项（需 ``name``）；
+                ``reset`` 回默认表达式 ``[K, Vloc, Vh, Vxc, KB]``（⇒ act 逐位回快路径）。
+            name: 项名（**唯一**；默认项名 = ``kinetic`` / ``vloc`` / ``vh`` / ``vxc`` / ``kb``）。
+            kind: 内置算符 kind：``kinetic``（G 空间对角 |G+k|²/2）/ ``vloc``（局域赝势）/
+                ``vh``（Hartree）/ ``vxc``（XC，实空间 v_xc(r) 升 G 空间）/ ``kb``（KB 非局域）。
+                同一 kind 可重复出现（加法语义下即该项的倍数）。
+
+        前置：无（表达式是会话状态；``setup`` 之前也可编辑）。act 需要对应组就绪：``kinetic``/ψ 要
+        ``eigensolve`` 组，``vloc``/``vh``/``vxc`` 要 ``potential`` 组 + 三势驻留，``kb`` 要 ``kb`` 组。
+        非法 kind（含自定义项，属 wave-9/20c）/ 重名 / 未知项名 / 删到空一律显式报错。
+        """
+        return self._impl.edit_operator_expression(op, name=name, kind=kind)
 
     def rayleigh_ritz(
         self, ik: int, nband: int

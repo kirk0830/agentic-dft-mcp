@@ -50,6 +50,7 @@ import numpy as np
 from adm import _BUILD_HINT, _core
 from adm.scf.hamiltonian_gpu import hpsi as hpsi_cupy
 
+from .._expression import ExpressionOps, OperatorExpression
 from .accessors import ViewAccessors, WriteAccessors
 from .hotops import HotOps
 from .layout import GpuLayout
@@ -73,6 +74,7 @@ _NO_CORE_MESSAGE = (
 class GpuSession(
     HotOps,
     StressOps,
+    ExpressionOps,
     ScalarAccessors,
     ObjectAccessors,
     ViewAccessors,
@@ -112,6 +114,8 @@ class GpuSession(
         self._layout: GpuLayout | None = None
         self._workspace: GpuWorkspace | None = None
         self._live: dict[tuple[str, int], list[weakref.ref]] = {}
+        # 算符表达式是会话状态（type-register T018）：默认 `[K, Vloc, Vh, Vxc, KB]`，惰性。
+        self._expression = OperatorExpression()
 
     # ---- 生命周期 -----------------------------------------------------------------
     def setup(
@@ -264,6 +268,10 @@ class GpuSession(
         target[...] = workspace.cupy.asarray(array)
         self._refresh(name, index)
         return array
+
+    def _expression_store(self, ik: int, values: NDArray) -> None:
+        """act 结果写回驻留 ``hpsi_apply(ik)``（GPU 轨 = host numpy → device 槽 + 快照刷新）。"""
+        self._store("hpsi_apply", ik, values)
 
     def _refresh(self, name: str, index: int | None = None) -> None:
         """驻留场被写入后，把仍存活的 numpy 快照就地刷新（复现 threads 视图别名语义）。"""

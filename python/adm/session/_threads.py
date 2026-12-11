@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 from adm import _BUILD_HINT, _core
 
+from ._expression import ExpressionOps, OperatorExpression
 from ._guard import require_stress
 from ._threads_stress import ThreadsStressOps
 
@@ -38,7 +39,7 @@ def _write(view: Any, values: Any) -> Any:
     return view
 
 
-class ThreadsSession(ThreadsStressOps):
+class ThreadsSession(ExpressionOps, ThreadsStressOps):
     """threads 轨（in-process 多线程 FFTW/OpenBLAS）SCF 原语面。
 
     典型顺序：构造 → setup → allocate_eigensolve / allocate_kb / allocate_rho /
@@ -70,6 +71,8 @@ class ThreadsSession(ThreadsStressOps):
         self._closed = False
         self._context = _core.binding.CpuCalculationContext()
         self._context.init(self._n_threads)
+        # 算符表达式是会话状态（type-register T018）：默认 `[K, Vloc, Vh, Vxc, KB]`，惰性。
+        self._expression = OperatorExpression()
 
     # ---- 生命周期 -----------------------------------------------------------------
     def setup(
@@ -153,14 +156,25 @@ class ThreadsSession(ThreadsStressOps):
         """result ← H·psi（两者 (nband, ng_w(ik)) complex128 C 连续，不得别名）。
 
         ``psi=None`` ⇒ 驻留 ``wfc(ik)``（front）；``result=None`` ⇒ 驻留 ``hpsi_apply(ik)``
-        （M2c HPSI 的 None 哨兵语义，threads 轨零跨界同形）。
+        （M2c HPSI 的 None 哨兵语义，threads 轨零跨界同形）。**语义 = 求值当前算符表达式**
+        （ADR-0046 D2）：默认表达式整段委托 C++ ``hpsi``（逐位）；非默认表达式走
+        ``_expression_act`` 的 numpy 参考组合（host 侧，与 gpu/mpi 轨同一 free function）。
         """
         context = self._open_context()
+        if not self._expression.is_default:
+            self._expression_act(ik, psi, result)
+            return
         context.hpsi(
             ik,
             self.wfc(ik) if psi is None else psi,
             self.hpsi_apply(ik) if result is None else result,
         )
+
+    def _expression_store(
+        self, ik: int, values: NDArray[np.complex128]
+    ) -> None:
+        """act 结果写回驻留 ``hpsi_apply(ik)``（threads 轨 = 零拷贝视图写）。"""
+        _write(self.hpsi_apply(ik), values)
 
     def rayleigh_ritz(
         self, ik: int, nband: int
