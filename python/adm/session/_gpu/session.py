@@ -1,7 +1,7 @@
 """``GpuSession``：GPU 驻留轨的第三 backend（wave-4/07a，ADR-0030 增补 A1）。
 
 **同形镜像**：本类逐方法镜像 :class:`adm.session._threads.ThreadsSession` 的**原语面**（生命周期 /
-9 个热点核原语 / 标量访问器 / 对象访问器 / 视图访问器 / 19 个 ``push_X`` 写点），使
+9 个热点核原语 / 标量访问器 / 对象访问器 / 视图访问器 / 20 个 ``push_X`` 写点），使
 ``adm.session.Session`` 的编排代码在三个 backend 之间不换形态。差别只在**执行体**：
 
 - 驻留句柄 → :class:`adm.session._gpu.workspace.GpuWorkspace`（cupy device 数组，C++

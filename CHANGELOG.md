@@ -7,6 +7,14 @@
 
 ### 新增
 
+- **对称性两 tool（wave-8/19d，2026-12-11）**：`calc_symmetry_ops`（备料期 spglib 探测空间群操作，
+  回旋转/平移 + 空间群溯源自检量，大产物走 `buf://prep/` 句柄；spglib 缺失回
+  `error.code = missing_dependency`，不静默降级、也不把它变成硬依赖）与 `symmetrize_rho_g`
+  （会话内把倒空间价密度投回对称子空间：逐自旋通道群平均，g 列表由 `density_g_rows` 的 Miller
+  三元组给出、**不假设行序**；诊断报 `max|Δρ(G)|` 与 `G=0` 电荷不变；单通道结果经布局桥写回驻留
+  `rho_g`）。tool 面 45 → **47**（备料 6 / 非热点 14）。
+- **`push_rho_g` 写入口（三轨同形）**：`rho_g` 从只读场变为可写场，写入口 19 → **20**；零新 wire
+  op / 零 C++ 核改（`FIELD_RHO_G` 在 server 侧本就可写）。
 - **应力完整性（wave-7，2026-12-11）**：解析应力支持**任意物种数**（局域/KB 非局域/NLCC 三项
   驱动层逐物种调核累加，C++ 分项核公式零改）× **共线自旋**（`nspin=2`）× **GGA（PBE）**；
   驻留参考环与 MCP skill `run_scf_to_convergence` 同步解锁；`calc_stress` 增 `stress_state` /

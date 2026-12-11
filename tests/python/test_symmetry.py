@@ -222,7 +222,7 @@ def spglib_orbit_partition(mesh_size, cell, fractional, numbers):
 
     两个约定细节（弄反会得到"看起来不同"的划分，其实是另一个网格）：
 
-    - ``is_shift``：本仓库的 MP 网格是标准移位 ``(2m − n − 1)/(2n)``——奇数 ``n`` 以 Γ 为中心
+    - ``is_shift``：本仓库的 MP 网格是标准移位 ``(2m + 1 − n)/(2n)``——奇数 ``n`` 以 Γ 为中心
       ⇒ spglib 的 ``is_shift = 0``；偶数 ``n`` 是半格移位 ⇒ ``is_shift = 1``。
     - spglib 的 ``mapping`` 是它自己的网格序，**不能按位置逐个比**；要比的是划分（按标签分组
       得到的"同轨道 k 集合"），并用 ``k = (address + shift/2)/n`` 把网格点换到本仓库下标上。

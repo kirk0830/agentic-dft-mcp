@@ -8,7 +8,7 @@
 
 期望值来源（不是实现自证）：
 
-- MP 移位 ``(2m − n − 1)/(2n)`` 的定义（教科书 Monkhorst-Pack，含网格点数与 ``Σ w_k = 1``）；
+- MP 移位 ``(2m + 1 − n)/(2n)`` 的定义（教科书 Monkhorst-Pack，含网格点数与 ``Σ w_k = 1``）；
 - per-k 球：测试内**独立重算** ``G = h·2π inv(cell)ᵀ``、``k = k_frac·2π inv(cell)ᵀ``，在整数立方体
   上暴力枚举 ``|G+k|²/2 ≤ cutoff``，与 kernel 给出的三元组集合逐一比对；
 - 自由电子气：``ε(k) = |G+k|²/2`` 解析（无势时 H 对角，最低带 = 最近 G 的 ``|k|²/2``）；
@@ -112,7 +112,7 @@ def brute_force_sphere(cell_bohr, cutoff_hartree, k_fractional, half):
 
 
 def test_enumerate_kpoints_mp_shift_and_uniform_weights(si_planewaves):
-    """标准 MP 移位 ``(2m−n−1)/(2n)``、点数 ``n1n2n3``、权重全等且 ``Σ w_k = 1``。"""
+    """标准 MP 移位 ``(2m+1−n)/(2n)``、点数 ``n1n2n3``、权重全等且 ``Σ w_k = 1``。"""
     reciprocal = si_planewaves["reciprocal"]
 
     # Γ-only：单点、k = 0、权重 1（既有路径的退化条件）
@@ -132,7 +132,7 @@ def test_enumerate_kpoints_mp_shift_and_uniform_weights(si_planewaves):
         # 权重：全等 1/nk，和为 1（无对称性约化 ⇒ 不可能出现不等权）
         assert np.allclose(grid["weights"], 1.0 / expected, rtol=0.0, atol=0.0)
         assert np.sum(grid["weights"]) == pytest.approx(1.0, abs=1e-14)
-        # 每轴的取值必须正好是 (2m−n−1)/(2n)
+        # 每轴的取值必须正好是 (2m+1−n)/(2n)
         for axis, count in enumerate(kmesh):
             expected_axis = (2.0 * np.arange(count) + 1.0 - count) / (2.0 * count)
             assert np.array_equal(np.unique(grid["k_fractional"][:, axis]), np.sort(expected_axis))

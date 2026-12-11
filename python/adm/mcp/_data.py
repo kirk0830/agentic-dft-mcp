@@ -7,7 +7,7 @@
 
 三条口径：
 
-- ``inspect_field`` / ``push_field`` 是 30 视图 + 19 写入口的**折叠入口**（ADR-0042 D2：field 名
+- ``inspect_field`` / ``push_field`` 是 30 视图 + 20 写入口的**折叠入口**（ADR-0042 D2：field 名
   参数化），参数域 = :data:`adm.mcp._fields.FIELDS`（单一权威 registry）。
 - ``session_status`` 是 21 标量 + 就绪位 + 诊断的折叠入口（含 GPU 显存 ``residency_bytes``、
   MPI ``n_ranks``）。
@@ -393,7 +393,7 @@ def resident_handles(session: object, session_id: str) -> dict[str, str]:
 def session_status(
     session_id: str, *, scf_step: int | None = None, registry: SessionRegistry | None = None
 ) -> dict:
-    """会话状态：**21 标量 + 就绪位 + 诊断 + 可取场句柄表**（21 视图/19 push/21 标量的折叠入口）。
+    """会话状态：**21 标量 + 就绪位 + 诊断 + 可取场句柄表**（21 视图/20 push/21 标量的折叠入口）。
 
     参数：
         session_id: 会话 id。

@@ -74,6 +74,9 @@ class WriteAccessors:
     def push_rho_grid(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
         return self._write("rho_grid", None, values)
 
+    def push_rho_g(self, values: NDArray[np.complex128]) -> NDArray[np.complex128]:
+        return self._write("rho_g", None, values)
+
     def push_vh_g(self, values: NDArray[np.complex128]) -> NDArray[np.complex128]:
         return self._write("vh_g", None, values)
 

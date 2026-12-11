@@ -887,6 +887,14 @@ class Session:
         """
         return self._impl.push_rho_grid(values)
 
+    def push_rho_g(self, values: NDArray[np.complex128]) -> NDArray[np.complex128]:
+        """写 ``rho_g()``（``(npt,)`` complex128 的**倒空间**价密度系数），返回写入的数组。
+
+        归一化同 :meth:`rho_g`（``ρ(G)=(1/Ω)∫ρ(r)e^{-iG·r}dr`` 的离散对应）。典型用途：把
+        群平均后的对称密度写回，使下一代势由对称密度产生（``grid_to_g`` 之外的显式注入点）。
+        """
+        return self._impl.push_rho_g(values)
+
     def push_vh_g(self, values: NDArray[np.complex128]) -> NDArray[np.complex128]:
         """写 ``vh_g()``（``(npt,)`` complex128 **Hartree** 的 ``V_H(G)``），返回写入的数组。"""
         return self._impl.push_vh_g(values)

@@ -150,11 +150,11 @@ def test_exposed_fields_have_facade_readers_except_potential_g() -> None:
 
 
 def test_pushable_matches_facade_write_points() -> None:
-    """``pushable`` 标记与 facade 上真实存在的 ``push_*`` 写入口**逐项相等**（34 个）。"""
+    """``pushable`` 标记与 facade 上真实存在的 ``push_*`` 写入口**逐项相等**（35 个）。"""
     declared = {spec.name for spec in FIELDS.values() if spec.pushable}
     with_writer = {name for name in FIELDS if hasattr(Session, "push_" + name)}
     assert declared == with_writer
-    assert len(declared) == 34
+    assert len(declared) == 35
 
 
 def test_field_affordance_actions_have_rationale() -> None:

@@ -2,8 +2,8 @@
 
 对应卡面两条门：
 
-- 「push∘fetch 恒等 **P2/4**」：19 个 ``push_X`` 写点（M3c 冻结写契约面）逐个推入确定性 ramp
-  再取回，要求**逐位相等**（cover 四种归并口径 + 逆置换）。
+- 「push∘fetch 恒等 **P2/4**」：20 个 ``push_X`` 写点（M3c 冻结写契约面 + wave-8/19d 的
+  ``push_rho_g``）逐个推入确定性 ramp 再取回，要求**逐位相等**（cover 四种归并口径 + 逆置换）。
 - 「fetch/push 非公开 affordance（grep 无暴露）；快照 stale-after-mutation 重取纪律」：公开面
   （facade / ``MpiSession`` / ``adm.session.__all__``）不得出现 fetch/pull 入口；``FETCH_FIELD`` /
   ``PUSH_FIELD`` 的引用只准落在 ``_mpi`` 数据平面 plumbing 与 ``rpc`` 编解码注册表；访问器每次
@@ -40,7 +40,7 @@ from adm.session._mpi.session import MpiSession
 
 @pytest.mark.parametrize("ranks", ALL_RANKS)
 def test_push_fetch_identity_all_write_points(ranks: int) -> None:
-    """19 个写点逐个 ramp 推入 → 取回逐位相等（P=1 归并退化为恒等，P>1 走逆置换再归并）。"""
+    """20 个写点逐个 ramp 推入 → 取回逐位相等（P=1 归并退化为恒等，P>1 走逆置换再归并）。"""
     with mpi_session(ranks) as session:
         prepare_si_session(session)
         for name, (pusher, accessor) in PUSH_CASES.items():

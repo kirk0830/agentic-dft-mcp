@@ -240,7 +240,7 @@ FIELD_ACCESSORS: dict[str, object] = {
     "charges": lambda session: session.charges(),
 }
 
-#: 写点（``push_X``）→ 读点对照：19 个 push_X 全覆盖（M3c 冻结的写契约面）。
+#: 写点（``push_X``）→ 读点对照：20 个 push_X 全覆盖（M3c 冻结的写契约面 + wave-8/19d 的 rho_g）。
 PUSH_CASES: dict[str, tuple[object, object]] = {
     "g_shifted": (lambda s, v: s.push_g_shifted(0, v), lambda s: s.g_shifted(0)),
     "kinetic": (lambda s, v: s.push_kinetic(0, v), lambda s: s.kinetic(0)),
@@ -263,6 +263,7 @@ PUSH_CASES: dict[str, tuple[object, object]] = {
     ),
     "rho_complex": (lambda s, v: s.push_rho_complex(v), lambda s: s.rho_complex()),
     "rho_grid": (lambda s, v: s.push_rho_grid(v), lambda s: s.rho_grid()),
+    "rho_g": (lambda s, v: s.push_rho_g(v), lambda s: s.rho_g()),
     "vh_g": (lambda s, v: s.push_vh_g(v), lambda s: s.vh_g()),
     "vloc_g": (lambda s, v: s.push_vloc_g(v), lambda s: s.vloc_g()),
     "vxc_grid": (lambda s, v: s.push_vxc_grid(v), lambda s: s.vxc_grid()),

@@ -19,7 +19,8 @@
 - **热点核**（``eigensolve`` / ``hpsi`` / ``rayleigh_ritz`` / ``rho_from_wfc`` / ``potential_grid`` /
   ``grid_to_g`` / ``g_to_grid`` / ``forces``，C++ 或 cupy 实现）；
 - **非热点数值原语**（本模块导出的 ``calc_*`` / ``init_*`` / ``set_*`` / ``mix_rho`` / ``solve_warm``，
-  Python numpy，禁 fusion）。
+  Python numpy，禁 fusion）。对称性一路在 ``_symmetry.py``（``density_g_triples`` 布局桥 +
+  ``symmetrize_channels`` 逐通道群平均；MCP 面是 ``calc_symmetry_ops`` / ``symmetrize_rho_g``）。
 
 写点统一走 ``push_X``（threads = 零拷贝视图写 / MPI = scatterv / GPU = device 槽下发）。
 ``run_scf`` 是冻结 oracle，不是产品入口（F-SEAM）。
@@ -44,6 +45,7 @@ from ._reduce import (
 )
 from ._reference import reference_scf
 from ._stress import allocate_stress, calc_stress, init_stress_staging, stress_terms
+from ._symmetry import density_g_triples, symmetrize_channels
 from ._staging import (
     calc_vh_vloc_vxc,
     fill_forces_staging,
@@ -69,6 +71,7 @@ __all__ = [
     "calc_vnn",
     "check_rho_e_conv",
     "density_g_rows",
+    "density_g_triples",
     "density_rows",
     "estimate_nbands",
     "fill_forces_staging",
@@ -87,5 +90,6 @@ __all__ = [
     "set_positions_charges",
     "solve_warm",
     "stress_terms",
+    "symmetrize_channels",
     "wave_rows",
 ]

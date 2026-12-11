@@ -2,8 +2,8 @@
 
 三块内容（任务卡 ``docs/tasks/wave-5/16c-3-mcp-server-wiring.md`` 验收标准 1）：
 
-1. **tool 面清单**：``tools/list`` 逐名等于 :data:`adm.mcp.server.TOOL_NAMES`（45 = 12 session +
-   5 备料 + 10 热点核 + 13 非热点 + 2 数据平面 + 3 skill/验证），description 非空、带物理要素与
+1. **tool 面清单**：``tools/list`` 逐名等于 :data:`adm.mcp.server.TOOL_NAMES`（47 = 12 session +
+   6 备料 + 10 热点核 + 14 非热点 + 2 数据平面 + 3 skill/验证），description 非空、带物理要素与
    可供性（ADR-0042 D5：描述取自原语 docstring，禁另写一份），且带会话的 tool 首参是 ``session_id``。
 2. **数据平面回环**：``inspect_field`` → ``push_field`` 同名回写（小数组内联往返不丢值）。
 3. **错误同构**：未知会话 / 未知场 / 只读场的失败也是五要素 metadata（``error.code`` + 可供性），
@@ -54,20 +54,21 @@ def _run(coroutine_factory):
 
 
 def test_tools_list_matches_tool_names() -> None:
-    """``tools/list`` 的 45 个名字与顺序逐字等于 :data:`TOOL_NAMES`（注册序即清单序）。"""
+    """``tools/list`` 的 47 个名字与顺序逐字等于 :data:`TOOL_NAMES`（注册序即清单序）。"""
 
     async def scenario() -> list[object]:
         async with Client(build_server()) as client:
             return await Bridge(client).listing()
 
     tools = _run(scenario)
-    assert len(tools) == TOOL_COUNT == 45
+    assert len(tools) == TOOL_COUNT == 47
     assert tuple(tool.name for tool in tools) == TOOL_NAMES
-    # run_scf 是冻结 oracle、symmetrize 后置：都不在 tool 面上（ADR-0042 D2 折叠裁决）。
+    # run_scf 是冻结 oracle、fill_forces_staging 是内部组合：都不在 tool 面上（ADR-0042 D2 折叠裁决）。
     names = {tool.name for tool in tools}
     assert "run_scf" not in names
-    assert "symmetrize" not in names
     assert "fill_forces_staging" not in names
+    # 对称性两 tool 在面上（wave-8/19d）：备料探测 + 会话群平均。
+    assert {"calc_symmetry_ops", "symmetrize_rho_g"} <= names
 
 
 def test_tool_descriptions_carry_physics_and_affordances() -> None:
@@ -114,6 +115,7 @@ def test_tools_list_schemas_expose_session_id_first() -> None:
         "generate_gbas_k",
         "estimate_nbands",
         "calc_vnn",
+        "calc_symmetry_ops",
         "check_rho_e_conv",
         "validate_forces_fd",
         "validate_stress_fd",

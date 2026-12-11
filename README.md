@@ -175,25 +175,26 @@ PYTHONPATH=python ~/data/micromamba/envs/adm-gpu/bin/python -m adm.mcp          
 PYTHONPATH=python ~/data/micromamba/envs/adm-gpu/bin/python -m adm.mcp stdio    # 显式 transport
 ```
 
-### 3.6 tool 面（45 个，v0.1.0）
+### 3.6 tool 面（47 个，v0.1.0）
 
 | 族 | 数量 | tool |
 |---|---|---|
 | session 管理与分配 | 12 | `init_session` `list_sessions` `session_status` `setup` `clean` `close` `allocate_eigensolve` `allocate_kb` `allocate_rho` `allocate_potential` `allocate_forces` `allocate_stress` |
-| setup 备料（无会话） | 5 | `read_upf` `make_mp_kmesh` `generate_gbas_k` `estimate_nbands` `calc_vnn` |
+| setup 备料（无会话） | 6 | `read_upf` `make_mp_kmesh` `generate_gbas_k` `estimate_nbands` `calc_vnn` `calc_symmetry_ops` |
 | 热点核 | 10 | `eigensolve` `hpsi` `rayleigh_ritz` `accept_wfc` `rho_from_wfc` `potential_grid` `grid_to_g` `g_to_grid` `forces` `calc_stress` |
-| 非热点数值 | 13 | `calc_occupation` `accumulate_rho` `calc_energy` `calc_drho` `check_rho_e_conv` `mix_rho` `init_wfc` `solve_warm` `init_rho_from_atomic` `init_kbproj_vloc_core_tables` `init_gplusk_ekin_kb` `calc_vh_vloc_vxc` `set_positions_charges` |
-| 数据平面 | 2 | `inspect_field` `push_field`（30 个视图 + 19 个写入口折叠于此，字段名参数化） |
+| 非热点数值 | 14 | `calc_occupation` `accumulate_rho` `calc_energy` `calc_drho` `check_rho_e_conv` `mix_rho` `init_wfc` `solve_warm` `init_rho_from_atomic` `init_kbproj_vloc_core_tables` `init_gplusk_ekin_kb` `calc_vh_vloc_vxc` `set_positions_charges` `symmetrize_rho_g` |
+| 数据平面 | 2 | `inspect_field` `push_field`（30 个视图 + 20 个写入口折叠于此，字段名参数化） |
 | skill / 验证 | 3 | `run_scf_to_convergence`（可选封装，包装 `reference_scf`）`validate_forces_fd` `validate_stress_fd` |
 
 **不暴露**：`run_scf`（冻结 oracle，非产品入口）、`fill_forces_staging`（组合内部化）、
-`symmetrize`（后置）、21 个标量属性（并入 `session_status`）。tool description 由原语 docstring +
+21 个标量属性（并入 `session_status`）。tool description 由原语 docstring +
 可供性理由**生成**（单一来源）。
 
 ## 4. 这是早期版本
 
 **已覆盖**（PW-KS-DFT 的 SCF 闭环）：`nspin ∈ {1,2}`（共线自旋）/ LDA-PZ 与 PBE / 模守恒赝势
-（NCPP，含 NLCC 的 XC 输入）/ **任意物种数** / 无对称约化；单位一律 Bohr 与 Hartree（能量 Hartree、
+（NCPP，含 NLCC 的 XC 输入）/ **任意物种数** / ir-k 折叠尚未接入（倒空间密度对称化经
+`symmetrize_rho_g` 可选）；单位一律 Bohr 与 Hartree（能量 Hartree、
 力 Hartree/Bohr、应力 Hartree/Bohr³）。
 
 **v0.1.0 发布门实测**（2026-12-10，`adm-gpu` + `adm-py`）：
@@ -212,8 +213,8 @@ PYTHONPATH=python ~/data/micromamba/envs/adm-gpu/bin/python -m adm.mcp stdio    
 多物种×GGA 的 FD 对照格受限于单份 PBE 赝势数据而缺格注明（状态级两物种表示已覆盖正交性）。
 
 **之后的版本**：代码结构整理（本仓库仍在从零重写的早期阶段，接口先于实现收口）、高性能工程
-（GPU k 点 stream 并行、profiling 驱动的优化、worker 硬崩溃语义）、erf 平滑截断、对称化
-（`symmetrize_rho_g`）。
+（GPU k 点 stream 并行、profiling 驱动的优化、worker 硬崩溃语义）、erf 平滑截断、ir-k 折叠
+（对称化后的密度/力约化）。
 
 完整的变更记录以 [`CHANGELOG.md`](CHANGELOG.md) 为准；本文只承诺已经跑通的东西。
 

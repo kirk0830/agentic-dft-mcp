@@ -144,6 +144,7 @@ AFFORDANCES: dict[str, str] = {
     "generate_gbas_k": "按截断枚举每个 k 的 G 球（平面波基；决定 nband 容量与内存预算）",
     "estimate_nbands": "按电子数与展宽策略定带数（含容量守卫；setup 前必算）",
     "calc_vnn": "离子-离子 Ewald 静电能（总能的一个加项；备料期算一次）",
+    "symmetrize_rho_g": "把倒空间价密度投回空间群对称子空间（群平均；修偶数网格破缺，可写回驻留）",
     "grid_to_g": "实空间 → 倒空间正 FFT（1/npt 归一；密度进 Hartree 前的必经一步）",
     "g_to_grid": "倒空间 → 实空间逆 FFT（×npt；建势/取密度网格值）",
 }

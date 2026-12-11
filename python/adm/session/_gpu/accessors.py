@@ -107,7 +107,7 @@ class ViewAccessors:
 
 
 class WriteAccessors:
-    """``push_X`` 写点 mixin（19 个写点，与 threads/MPI 轨同名同参）。"""
+    """``push_X`` 写点 mixin（20 个写点，与 threads/MPI 轨同名同参）。"""
 
     if TYPE_CHECKING:  # 运行期由 GpuSession 提供
         def _store(
@@ -149,6 +149,9 @@ class WriteAccessors:
 
     def push_rho_grid(self, values: NDArray) -> NDArray:
         return self._store("rho_grid", None, values)
+
+    def push_rho_g(self, values: NDArray) -> NDArray:
+        return self._store("rho_g", None, values)
 
     def push_vh_g(self, values: NDArray) -> NDArray:
         return self._store("vh_g", None, values)

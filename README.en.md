@@ -204,26 +204,27 @@ PYTHONPATH=python ~/data/micromamba/envs/adm-gpu/bin/python -m adm.mcp          
 PYTHONPATH=python ~/data/micromamba/envs/adm-gpu/bin/python -m adm.mcp stdio    # explicit transport
 ```
 
-### 3.6 The tool surface (45 tools, v0.1.0)
+### 3.6 The tool surface (47 tools, v0.1.0)
 
 | Family | Count | Tools |
 |---|---|---|
 | Session management & allocation | 12 | `init_session` `list_sessions` `session_status` `setup` `clean` `close` `allocate_eigensolve` `allocate_kb` `allocate_rho` `allocate_potential` `allocate_forces` `allocate_stress` |
-| Setup preparation (sessionless) | 5 | `read_upf` `make_mp_kmesh` `generate_gbas_k` `estimate_nbands` `calc_vnn` |
+| Setup preparation (sessionless) | 6 | `read_upf` `make_mp_kmesh` `generate_gbas_k` `estimate_nbands` `calc_vnn` `calc_symmetry_ops` |
 | Hot kernels | 10 | `eigensolve` `hpsi` `rayleigh_ritz` `accept_wfc` `rho_from_wfc` `potential_grid` `grid_to_g` `g_to_grid` `forces` `calc_stress` |
-| Non-hot numerics | 13 | `calc_occupation` `accumulate_rho` `calc_energy` `calc_drho` `check_rho_e_conv` `mix_rho` `init_wfc` `solve_warm` `init_rho_from_atomic` `init_kbproj_vloc_core_tables` `init_gplusk_ekin_kb` `calc_vh_vloc_vxc` `set_positions_charges` |
-| Data plane | 2 | `inspect_field` `push_field` (30 views + 19 write entry points folded here, parameterized by field name) |
+| Non-hot numerics | 14 | `calc_occupation` `accumulate_rho` `calc_energy` `calc_drho` `check_rho_e_conv` `mix_rho` `init_wfc` `solve_warm` `init_rho_from_atomic` `init_kbproj_vloc_core_tables` `init_gplusk_ekin_kb` `calc_vh_vloc_vxc` `set_positions_charges` `symmetrize_rho_g` |
+| Data plane | 2 | `inspect_field` `push_field` (30 views + 20 write entry points folded here, parameterized by field name) |
 | Skills / validation | 3 | `run_scf_to_convergence` (optional wrapper around `reference_scf`) `validate_forces_fd` `validate_stress_fd` |
 
 **Not exposed**: `run_scf` (frozen oracle, not a product entry), `fill_forces_staging` (composite
-internalized), `symmetrize` (deferred), the 21 scalar properties (merged into `session_status`).
+internalized), the 21 scalar properties (merged into `session_status`).
 Tool descriptions are **generated** from primitive docstrings + affordance rationales (single source).
 
 ## 4. This is an early version
 
 **Covered** (the SCF loop of PW-KS-DFT): `nspin ∈ {1,2}` (collinear spin) / LDA-PZ and PBE /
 norm-conserving pseudopotentials (NCPP, with NLCC as XC input) / **any number of species** /
-no symmetry reduction; units are Bohr and Hartree throughout (energy Hartree, forces Hartree/Bohr,
+no ir-k folding yet (reciprocal-space density symmetrization is available via `symmetrize_rho_g`);
+units are Bohr and Hartree throughout (energy Hartree, forces Hartree/Bohr,
 stress Hartree/Bohr³).
 
 **v0.1.0 release-gate measurements** (2026-12-10, `adm-gpu` + `adm-py`):
@@ -246,7 +247,7 @@ pseudopotential dataset (a state-level two-species representation already covers
 **Later versions**: code-structure consolidation (this repository is still in the
 early stage of a from-scratch rewrite; interfaces settle before implementations), high-performance
 engineering (GPU k-point stream parallelism, profiling-driven optimization, worker hard-crash
-semantics), erf smooth cutoff, and symmetrization (`symmetrize_rho_g`).
+semantics), erf smooth cutoff, and ir-k folding (reduction of the symmetrized density/forces).
 
 The complete changelog lives in [`CHANGELOG.md`](CHANGELOG.md); this document promises only what
 has actually been run.

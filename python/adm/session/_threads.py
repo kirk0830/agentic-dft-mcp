@@ -652,6 +652,10 @@ class ThreadsSession(ThreadsStressOps):
         """写 ``rho_grid()``（实空间价密度），返回写入的视图。"""
         return _write(self.rho_grid(), values)
 
+    def push_rho_g(self, values: NDArray[np.complex128]) -> NDArray[np.complex128]:
+        """写 ``rho_g()``（倒空间价密度），返回写入的视图。"""
+        return _write(self.rho_g(), values)
+
     def push_vh_g(self, values: NDArray[np.complex128]) -> NDArray[np.complex128]:
         """写 ``vh_g()``（Hartree 势 G 空间），返回写入的视图。"""
         return _write(self.vh_g(), values)

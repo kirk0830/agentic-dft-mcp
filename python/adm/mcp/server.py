@@ -1,4 +1,4 @@
-"""MCP server 装配：把 45 个 SCF 原语 tool 注册到一个 :class:`MCPServer`（ADR-0042 D1/D2）。
+"""MCP server 装配：把 47 个 SCF 原语 tool 注册到一个 :class:`MCPServer`（ADR-0042 D1/D2）。
 
 产品形态（F-ORCH / ADR-0021）：**agent 一轮一轮亲自编排**，server 只暴露原语。故本文件**没有**
 SCF 流程：它只做三件事——建 server、按族注册 tool（描述取目标原语 docstring，单一来源）、跑 stdio。
@@ -7,15 +7,15 @@ tool 分五族 + 两个折叠面（见 ``docs/design/mcp-metadata-schema.md`` §
 
 - session 管理与分配：``init_session`` … ``allocate_stress``
 - setup 备料（无会话）：``read_upf`` / ``make_mp_kmesh`` / ``generate_gbas_k`` /
-  ``estimate_nbands`` / ``calc_vnn``
+  ``estimate_nbands`` / ``calc_vnn`` / ``calc_symmetry_ops``
 - 热点核：``eigensolve`` … ``calc_stress``
-- 非热点数值：``calc_occupation`` … ``set_positions_charges``
+- 非热点数值：``calc_occupation`` … ``set_positions_charges`` / ``symmetrize_rho_g``
 - 数据平面：``inspect_field`` / ``push_field``
 - skill / 验证：``run_scf_to_convergence`` / ``validate_forces_fd`` / ``validate_stress_fd``
 
 **不注册**：``run_scf``（冻结 oracle 非产品入口）、``fill_forces_staging``（等价两步已暴露）、
-``symmetrize``（后置）、30 视图 / 19 push / 21 标量的逐个 tool（已折叠进 ``inspect_field`` /
-``push_field`` / ``session_status``）。
+30 视图 / 20 push / 21 标量的逐个 tool（已折叠进 ``inspect_field`` / ``push_field`` /
+``session_status``）。
 
 启动依赖：``mcp``（+ 其 pydantic）只在这一层 import；``adm.mcp`` 其余模块保持零依赖，故无 ``mcp``
 的环境（如 abk-py）仍可测 tool 逻辑，只是 :func:`build_server` 会 ``ImportError``。
@@ -73,10 +73,20 @@ from adm.session import (
     set_positions_charges,
     solve_warm,
 )
+from adm.scf.symmetry import calc_symmetry_ops
 from adm.validation import validate_forces_fd as force_harness
 from adm.validation import validate_stress_fd as stress_harness
 
-from . import _data, _tools_data, _tools_kernel, _tools_numeric, _tools_prep, _tools_session, _tools_skill
+from . import (
+    _data,
+    _tools_data,
+    _tools_kernel,
+    _tools_numeric,
+    _tools_prep,
+    _tools_session,
+    _tools_skill,
+    _tools_symmetry,
+)
 from ._registry import list_sessions as registry_sessions
 from ._wiring import describe_tool
 
@@ -88,11 +98,13 @@ SERVER_INSTRUCTIONS = (
     "周期性 DFT（LDA-PZ / NCPP）SCF 原语服务器：**你是编排者**，一轮一轮自己调原语（agent 即引擎）。\n"
     "\n"
     "典型顺序（每条都是独立 tool，禁跳步）：\n"
-    "read_upf/make_mp_kmesh/generate_gbas_k/estimate_nbands/calc_vnn（备料，无会话）→ "
+    "read_upf/make_mp_kmesh/generate_gbas_k/estimate_nbands/calc_vnn（备料，无会话；\n"
+    "需要密度对称化时另加 calc_symmetry_ops）→ "
     "init_session → setup → allocate_* → init_gplusk_ekin_kb / init_kbproj_vloc_core_tables / "
     "set_positions_charges / init_rho_from_atomic / init_wfc（每 k）→ 每代：calc_vh_vloc_vxc → "
     "potential_grid → 逐 k solve_warm → calc_occupation → accumulate_rho → calc_energy → calc_drho → "
-    "check_rho_e_conv → mix_rho（写回驻留用 push_field）→ 收敛后 forces / calc_stress。\n"
+    "check_rho_e_conv → mix_rho（写回驻留用 push_field；对称性路径在 push 前可插 symmetrize_rho_g）"
+    "→ 收敛后 forces / calc_stress。\n"
     "\n"
     "单位：长度 Bohr、能量 Hartree、k 与 G Bohr⁻¹、力 Hartree/Bohr、应力 Hartree/Bohr³。\n"
     "大数组只回句柄 ``buf://session/<id>/<field>``（驻留场）或 ``buf://prep/<kind><n>``（备料/会话槽）："
@@ -142,6 +154,11 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...]]] = {
     "generate_gbas_k": (_tools_prep.generate_gbas_k, generate_gbas_k, ("estimate_nbands", "setup")),
     "estimate_nbands": (_tools_prep.estimate_nbands, estimate_nbands, ("allocate_eigensolve",)),
     "calc_vnn": (_tools_prep.calc_vnn, calc_vnn, ("calc_energy",)),
+    "calc_symmetry_ops": (
+        _tools_symmetry.calc_symmetry_ops,
+        calc_symmetry_ops,
+        ("symmetrize_rho_g",),
+    ),
     # ---- 热点核 ----
     "eigensolve": (_tools_kernel.eigensolve, Session.eigensolve, ("calc_occupation", "inspect_field")),
     "hpsi": (_tools_kernel.hpsi, Session.hpsi, ("rayleigh_ritz", "inspect_field")),
@@ -199,6 +216,11 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...]]] = {
         set_positions_charges,
         ("init_kbproj_vloc_core_tables", "inspect_field"),
     ),
+    "symmetrize_rho_g": (
+        _tools_symmetry.symmetrize_rho_g,
+        _tools_symmetry.symmetrize_channels,
+        ("push_field", "calc_vh_vloc_vxc", "inspect_field"),
+    ),
     # ---- 数据平面 ----
     "inspect_field": (_tools_data.inspect_field, _data.inspect_field, ("push_field", "session_status")),
     "push_field": (_tools_data.push_field, _data.push_field, ("inspect_field", "calc_drho")),
@@ -223,7 +245,7 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...]]] = {
 #: tool 面清单（顺序即注册顺序；测试与文档都用它当"清单一致"的判据）。
 TOOL_NAMES: tuple[str, ...] = tuple(_SPEC)
 
-#: tool 数（45 = 12 session + 5 备料 + 10 热点核 + 13 非热点 + 2 数据平面 + 3 skill/验证）。
+#: tool 数（47 = 12 session + 6 备料 + 10 热点核 + 14 非热点 + 2 数据平面 + 3 skill/验证）。
 TOOL_COUNT = len(TOOL_NAMES)
 
 
@@ -234,7 +256,7 @@ def tool_description(name: str) -> str:
 
 
 def register(mcp: Any) -> None:
-    """把 45 个 tool 逐个挂到 ``mcp``（:class:`mcp.server.mcpserver.MCPServer`）。"""
+    """把 47 个 tool 逐个挂到 ``mcp``（:class:`mcp.server.mcpserver.MCPServer`）。"""
     for name, (fn, _target, actions) in _SPEC.items():
         mcp.add_tool(fn, name=name, description=describe_tool(_SPEC[name][1], actions))
 
