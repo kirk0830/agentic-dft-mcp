@@ -100,11 +100,12 @@ def read_upf(path: str) -> dict:
 
 
 @wired
-def make_mp_kmesh(cell: Any = None, divisions: Any = None) -> dict:
+def make_mp_kmesh(cell: Any = None, divisions: Any = None, shift: Any = None) -> dict:
     """见 ``adm.session.make_mp_kmesh``。"""
     kpoints, metadata = prep_kmesh(
         np.asarray(_array(cell), dtype=np.float64).reshape(3, 3),
         [int(value) for value in np.asarray(_array(divisions)).reshape(-1)],
+        None if shift is None else _array(shift),
     )
     return _enrich(
         metadata,

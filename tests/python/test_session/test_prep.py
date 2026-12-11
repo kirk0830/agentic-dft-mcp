@@ -124,10 +124,73 @@ def test_make_mp_kmesh_odd_grid_contains_gamma() -> None:
     assert np.array_equal(kmesh["k_cart"][gamma_rows][0], np.zeros(3))
 
 
-def test_make_mp_kmesh_rejects_bad_cell_and_undeclared_shift() -> None:
-    """签名诚实：只实现标准 MP 移位 ⇒ 不声明 ``shift``（传入即 ``TypeError``）；坏晶胞 ``ValueError``。"""
-    with pytest.raises(TypeError):
-        make_mp_kmesh(SI_CELL_BOHR, MP_DIVISIONS, shift=(0.5, 0.0, 0.0))
+def _legacy_mp_grid(divisions) -> np.ndarray:
+    """旧标准 MP 网格的**独立重算**：``k_i = (2m + 1 − n_i)/(2n_i)``（不调用被测实现）。"""
+    axes = [
+        (2.0 * np.arange(int(count)) + 1.0 - float(count)) / (2.0 * float(count))
+        for count in divisions
+    ]
+    return np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, 3)
+
+
+def test_make_mp_kmesh_default_shift_is_bitwise_legacy_grid() -> None:
+    """缺省移位 ``None`` / ``(0,0,0)`` 逐位等于旧公式网格（ADR-0042 增补 A1 缺省条款）。"""
+    basis = enumerate_planewaves(SI_CELL_BOHR, SI_CUTOFF_HARTREE)
+    expected = _legacy_mp_grid(MP_DIVISIONS)
+    expected_weights = np.full(expected.shape[0], 1.0 / float(np.prod(MP_DIVISIONS)))
+    for shift in (None, (0.0, 0.0, 0.0), [0, 0, 0]):
+        kmesh, metadata = make_mp_kmesh(SI_CELL_BOHR, MP_DIVISIONS, shift)
+        assert np.array_equal(kmesh["k_fractional"], expected), shift
+        assert np.array_equal(kmesh["k_cart"], expected @ basis["reciprocal"]), shift
+        assert np.array_equal(kmesh["weights"], expected_weights), shift
+        assert metadata["diagnostics"]["shift"] == [0.0, 0.0, 0.0]
+    # 内核层同一缺省等价：显式零移位 == 不传 shift
+    explicit = enumerate_kpoints(MP_DIVISIONS, basis["reciprocal"], (0.0, 0.0, 0.0))
+    implicit = enumerate_kpoints(MP_DIVISIONS, basis["reciprocal"])
+    assert np.array_equal(explicit["k_fractional"], implicit["k_fractional"])
+    assert np.array_equal(explicit["k_fractional"], expected)
+
+
+def test_make_mp_kmesh_general_shift_matches_analytic_grid() -> None:
+    """手算小网格：n=(2,2,2)、s=(1,0,0) ⇒ x ∋ {0, 0.5}，y/z = {−0.25, 0.25}。"""
+    kmesh, metadata = make_mp_kmesh(SI_CELL_BOHR, (2, 2, 2), (1.0, 0.0, 0.0))
+    expected = np.array(
+        [
+            [kx, ky, kz]
+            for kx in (0.0, 0.5)
+            for ky in (-0.25, 0.25)
+            for kz in (-0.25, 0.25)
+        ]
+    )
+    assert np.array_equal(kmesh["k_fractional"], expected)
+    assert np.array_equal(np.unique(kmesh["k_fractional"][:, 0]), np.array([0.0, 0.5]))
+    assert int(kmesh["nk"]) == 8
+    assert float(np.sum(kmesh["weights"])) == pytest.approx(1.0, rel=0.0, abs=1e-15)
+    assert metadata["diagnostics"]["shift"] == [1.0, 0.0, 0.0]
+    # 移位只动该轴：另两轴与缺省网格逐位相同
+    default, _ = make_mp_kmesh(SI_CELL_BOHR, (2, 2, 2))
+    assert np.array_equal(kmesh["k_fractional"][:, 1:], default["k_fractional"][:, 1:])
+
+
+def test_make_mp_kmesh_all_axes_shift_contains_gamma_on_even_grid() -> None:
+    """s=(1,1,1) 偶数 n=2 ⇒ 每轴 {0, 0.5}，网格含 Γ（标准 MP 的偶数网格不含）。"""
+    default, _ = make_mp_kmesh(SI_CELL_BOHR, (2, 2, 2))
+    assert not np.any(np.all(default["k_fractional"] == 0.0, axis=1))
+    kmesh, _ = make_mp_kmesh(SI_CELL_BOHR, (2, 2, 2), shift=(1, 1, 1))
+    gamma_rows = np.all(kmesh["k_fractional"] == 0.0, axis=1)
+    assert int(np.count_nonzero(gamma_rows)) == 1
+    assert np.array_equal(kmesh["k_cart"][gamma_rows][0], np.zeros(3))
+    assert np.array_equal(np.unique(kmesh["k_fractional"][:, 0]), np.array([0.0, 0.5]))
+
+
+def test_make_mp_kmesh_validates_cell_and_shift() -> None:
+    """合法 shift 被接受；非法 shift（长度非 3 / 非数值）与坏晶胞一律 ``ValueError``。"""
+    kmesh, metadata = make_mp_kmesh(SI_CELL_BOHR, MP_DIVISIONS, shift=(0.5, 0.0, 0.0))
+    assert int(kmesh["nk"]) == 8
+    assert metadata["diagnostics"]["shift"] == [0.5, 0.0, 0.0]
+    for bad in ((0.5, 0.0), (0.5, 0.0, 0.0, 0.0), ("left", 0.0, 0.0)):
+        with pytest.raises(ValueError):
+            make_mp_kmesh(SI_CELL_BOHR, MP_DIVISIONS, shift=bad)
     with pytest.raises(ValueError):
         make_mp_kmesh(np.eye(2), MP_DIVISIONS)
     with pytest.raises(ValueError):

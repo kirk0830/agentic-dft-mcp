@@ -195,20 +195,22 @@ def read_upf(path) -> tuple[dict, dict]:
     return species, metadata
 
 
-def make_mp_kmesh(cell, divisions) -> tuple[dict, dict]:
+def make_mp_kmesh(cell, divisions, shift=None) -> tuple[dict, dict]:
     """展开**完整** Monkhorst-Pack k 网格（无对称约化，ADR-0008）+ metadata。
 
     薄包装 :func:`adm.scf.kpoints.enumerate_kpoints`：``divisions`` 是各方向 k 点数，网格取
-    **标准 MP 移位** ``k_i = (2m − n − 1)/(2n)``（奇数 n 含 Γ，偶数 n 不含 Γ），每点**等权重**
-    ``1/(n1·n2·n3)``，``Σ_k w_k = 1``。晶胞只在需要 ``reciprocal`` 时用到（几何约定见
-    :func:`_reciprocal_from_cell`）。
+    ``k_i = (2m + 1 − n_i + s_i)/(2n_i)``（``m = 0 … n_i − 1``；``s_i = 0`` 时奇数 n 含 Γ、偶数 n
+    不含 Γ），每点**等权重** ``1/(n1·n2·n3)``，``Σ_k w_k = 1``。晶胞只在需要 ``reciprocal`` 时用到
+    （几何约定见 :func:`_reciprocal_from_cell`）。
 
-    只提供标准 MP 移位（ADR-0008）：内核 ``enumerate_kpoints`` 未实现一般（非零）移位，故本原语
-    **不声明** ``shift`` 参数——一般移位待内核支持后另议（签名诚实优先于占位参数）。
+    一般移位（ADR-0042 增补 A1）：``shift = (s1, s2, s3)`` 为无量纲分数坐标偏移，进公式的
+    ``s_i/(2n_i)``——``None``（缺省）与 ``(0, 0, 0)`` 逐位等于标准 MP，``s_i = 1`` 让该轴网格整体
+    平移 ``1/(2n_i)``（偶数 ``n_i`` 也含 Γ）。不做对称约化（ir-k 折叠不在本原语范围）。
 
     Args
         cell: (3, 3) 晶格矢量（行是 ``a_i``，**Bohr**）。
         divisions: (3,) 正整数网格尺寸 ``(n1, n2, n3)``。
+        shift: 可选 (3,) 一般移位（无量纲；``None`` = 标准 MP）。
 
     Returns
         ``(kmesh, metadata)``：
@@ -216,19 +218,26 @@ def make_mp_kmesh(cell, divisions) -> tuple[dict, dict]:
         - ``kmesh``：``enumerate_kpoints`` 的原样 dict——``kmesh`` / ``nk`` / ``k_fractional``
           (nk, 3) 分数坐标 / ``k_cart`` (nk, 3) 笛卡尔波矢 **Bohr⁻¹** / ``weights`` (nk,)
           等权重（``Σ w_k = 1``）。
-        - ``metadata``：五要素简表；``diagnostics`` 带 ``kmesh`` / ``nk`` / 是否对称约化（恒 False）。
+        - ``metadata``：五要素简表；``diagnostics`` 带 ``kmesh`` / ``nk`` / 实际 ``shift``（缺省回显
+          ``[0, 0, 0]``）/ 是否对称约化（恒 False）。
 
     Raises
-        ValueError: ``divisions`` 不是三个正整数，或 ``cell`` 形状/体积非法。
+        ValueError: ``divisions`` 不是三个正整数，``shift`` 不是三个实数，或 ``cell`` 形状/体积非法。
     """
     reciprocal = _reciprocal_from_cell(cell)
-    kmesh = enumerate_kpoints(divisions, reciprocal)
+    kmesh = enumerate_kpoints(divisions, reciprocal, shift)
+    shift_echo = (
+        [0.0, 0.0, 0.0]
+        if shift is None
+        else [float(value) for value in np.asarray(shift, dtype=np.float64).reshape(-1)]
+    )
     metadata = _describe(
         "monkhorst_pack_kmesh",
         "K_MP = {k_i}",
         (
             "完整 Monkhorst-Pack k 网格（**不做对称约化**，ADR-0008）：每个 k 点等权重，"
-            "分数坐标取标准 MP 移位 (2m−n−1)/(2n)，笛卡尔波矢 k = k_frac·b（b_i·a_j = 2πδ_ij）"
+            "分数坐标取移位 (2m+1−n+s)/(2n)（s = 0 即标准 MP；s_i = 1 时该轴含 Γ），"
+            "笛卡尔波矢 k = k_frac·b（b_i·a_j = 2πδ_ij）"
         ),
         "k_fractional: dimensionless（分数坐标）; k_cart: bohr^-1; weights: dimensionless（Σ w_k = 1）",
         fmt={
@@ -240,7 +249,7 @@ def make_mp_kmesh(cell, divisions) -> tuple[dict, dict]:
         diagnostics={
             "kmesh": list(kmesh["kmesh"]),
             "nk": int(kmesh["nk"]),
-            "shift": [0.0, 0.0, 0.0],  # 标准 MP 移位（ADR-0008），唯一受支持的取值
+            "shift": shift_echo,
             "symmetry_reduction": False,
         },
         affordances=[
