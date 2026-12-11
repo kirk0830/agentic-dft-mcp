@@ -341,8 +341,13 @@ def calc_stress_nonlocal_analytic(k_states, kb_data, volume):
                 angular_momenta, positions, q_cart, radial, radial_derivative, row, column))
             flux = float(occupation @ np.real(
                 np.einsum("na,ab,nb->n", np.conj(dbecp), coupling, becp)))
-            matrix[row, column] += float(state["k_weight"]) * (
+            contribution = float(state["k_weight"]) * (
                 -float(row == column) * energy + 2.0 * flux) * inverse_volume_squared
+            matrix[row, column] += contribution
+            if row != column:
+                # 剪切分量同样属于 ``(column, row)``（应力张量对称）：Voigt 上三角只写一次
+                # 会留下零下三角，全 ``(3, 3)`` 对比（FD harness）因此出现伪偏差。
+                matrix[column, row] += contribution
     return matrix
 
 

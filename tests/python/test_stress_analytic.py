@@ -427,6 +427,23 @@ def test_overlap_eigenvalue_term_is_excluded_for_ncpp(path):
 
 
 @pytest.mark.parametrize("path", NONLOCAL_CASES, ids=lambda path: path.stem)
+def test_nonlocal_matrix_is_mirrored_on_both_triangles(path):
+    """⑤ KB 的 ``(3, 3)`` 输出对称：剪切分量同时写 ``[row, column]`` 与 ``[column, row]``。
+
+    修复前只写 Voigt 上三角（下三角留 0），FD harness 比完整 ``(3, 3)`` 时对三斜/剪切胞
+    出现伪偏差（BL-stress-voigt-symmetric-fill）。``si_triclinic_general`` 有非零剪切分量
+    ⇒ 本断言对该 golden 有区分度；立方/近立方 case 的剪切分量是数值噪声，仅作逐位一致检查。
+    """
+    state = _nonlocal_state(_read(path))
+    matrix = calc_stress_nonlocal_analytic(
+        state["k_states"], _kb_data(state, state["angular_momenta"]), state["volume"])
+    assert np.array_equal(matrix, matrix.T)
+    if path.stem == "si_triclinic_general":
+        assert max(abs(matrix[row, column])
+                   for row, column in ((0, 1), (0, 2), (1, 2))) > 1e-6
+
+
+@pytest.mark.parametrize("path", NONLOCAL_CASES, ids=lambda path: path.stem)
 def test_nonlocal_flux_and_scale_traps_are_pinned(path):
     """⑤ 的 ``2×`` 通量错系数与整体翻号必须被 FD 否决（``analytic_doubled``/``analytic_flipped``）。"""
     raw = _read(path)

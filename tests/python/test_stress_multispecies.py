@@ -258,6 +258,24 @@ def test_nonlocal_vs_golden(golden):
              _array(raw, "analytic_nonlocal", 6), _array(raw, "fd_nonlocal", 6))
 
 
+@pytest.mark.parametrize("path", GOLDEN_CASES, ids=lambda path: path.stem)
+def test_nonlocal_sum_is_mirrored_on_both_triangles(path):
+    """⑤ 逐物种累加继承镜像填充：``_sum_nonlocal`` 的 ``(3, 3)`` 必须对称。
+
+    修复前每个物种只给上三角贡献，累加后下三角整体为零（BL-stress-voigt-symmetric-fill）；
+    两个 golden 构型都有非零剪切分量，故本断言同时钉住"有区分度"。
+    """
+    raw = _read(path)
+    state = _state(raw)
+    matrix = calc_stress_species_terms(
+        state, state["g_cart"], state["rho_g"], state["k_states"], state["volume"],
+        state["cutoff"])["nonlocal_kb"]
+    assert np.array_equal(matrix, matrix.T)
+    off_diagonal = max(
+        abs(matrix[row, column]) for row, column in ((0, 1), (0, 2), (1, 2)))
+    assert off_diagonal > 1e-6, f"该 golden 应有非零剪切分量，实测最大 {off_diagonal:.3e}"
+
+
 def test_three_terms_total_vs_golden(golden):
     """三项之和：逐物种累加后与 golden 总装（及 golden 自身 FD 之和）一致。"""
     raw, state = golden
