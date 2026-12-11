@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+from time import perf_counter
 from typing import Any
 
 import numpy as np
@@ -25,7 +26,15 @@ from adm.session import Session
 from adm.session import calc_stress as stress_of
 from adm.session import init_stress_staging
 
-from ._custom_act import applied_block, awaiting_block, custom_items, resolve_contributions
+from ._custom_act import (
+    applied_block,
+    awaiting_block,
+    custom_items,
+    resolve_contributions,
+    structured_block,
+    structured_items,
+)
+from ._performance import meter_for
 from ._registry import RegistryError
 from ._values import BAD_ARGUMENT, resolve_array
 from ._metadata import hint_entries
@@ -197,29 +206,42 @@ def hpsi(
     result: Any = None,
     custom_contribution: dict | None = None,
 ) -> dict:
-    """见 ``adm.session.Session.hpsi``（含 wave-9/20c 自定义项两轮协议）。
+    """见 ``adm.session.Session.hpsi``（含 wave-9/20c 自定义项两轮协议 + 20d 结构快路径）。
 
-    表达式含 ``kind='custom'`` 项时本 tool 就是两轮协议的边界：
+    表达式含 **``kind='custom'`` 代理项**（契约无 ``structure``）时本 tool 就是两轮协议的边界：
 
-    - **phase 1**（``custom_contribution=None``）：内置项照常参考组合，每个自定义项的操作数经
+    - **phase 1**（``custom_contribution=None``）：内置项照常参考组合，每个代理项的操作数经
       bulk transport 导出，metadata ``status="awaiting_custom_contribution"`` +
       ``diagnostics.custom_act``（操作数描述符 + pending 视图 + 浮点口径）；
     - **phase 2**（``custom_contribution={项名: 句柄/内联/shm 载荷}``）：契约校验（shape / dtype /
       布局与单位声明）后按表达式项序左结合累加，metadata ``status="custom_contribution_applied"``。
       校验失败回同构 ``error.code="contract_violation"``，pending 保留可重交。
+
+    表达式只有**结构快路径项**（契约带 ``structure``）时**单轮完成**：server 侧直接算
+    ``table(G)·ψ``，metadata ``status="structured_fast_path"``（无 awaiting、无 client 往返）。
     """
     session = session_of(session_id)
     explicit = _operand(result, session_id)
     coefficients = _operand(psi, session_id)
     items = custom_items(session)
+    structured = structured_items(session)
     resolved = None
+    resolve_ms = 0.0
     if custom_contribution is not None:
         act_shape = np.shape(
             session.wfc(int(ik)) if coefficients is None else coefficients
         )
+        begin = perf_counter()
         resolved = resolve_contributions(custom_contribution, session_id, act_shape)
+        resolve_ms = (perf_counter() - begin) * 1000.0
     session.hpsi(int(ik), coefficients, explicit, custom_contribution=resolved)
+    if resolved is not None:
+        meter_for(str(session_id)).round_phase2(resolve_ms, applied=True)
     record = _hpsi_record(session, session_id, int(ik), explicit)
+    if structured:
+        record["diagnostics"]["structured_act"] = structured_block(structured)
+        if not items:
+            record["status"] = record["diagnostics"]["structured_act"]["status"]
     if not items:
         return record
     record["diagnostics"]["custom_act"] = (

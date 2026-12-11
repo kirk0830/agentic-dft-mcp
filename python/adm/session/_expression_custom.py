@@ -17,14 +17,23 @@
 
 本模块只放**声明与校验**（纯 numpy，不触驻留资源、不 import ``adm.mcp``）；act 的数值路径在
 :mod:`adm.session._expression` 的 ``ExpressionOps._expression_act``。
+
+**声明式结构快路径**（wave-9/20d，ADR-0046 D5）：自定义项契约可扩 ``structure`` 声明，首期一种
+``g_diagonal``（G 空间对角乘 ``贡献 = table(G)·ψ``，``table`` 经句柄/内联给出、驻留会话槽）。
+结构声明是**数据不是代码**（agent 不上交任何可执行内容）⇒ server 侧直接执行，含结构项的表达式
+act **单轮完成**（无 awaiting、无 client 往返）；取代价是该项没有 client 侧执行环的传输/两轮开销。
+其余结构类（实空间局域 / 可分离 rank-k / 径向表）不在本期，见 ``.qoder/docs/design/future-plans.md``。
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from time import perf_counter
 from typing import TYPE_CHECKING
 
 import numpy as np
+
+from . import _metering
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -43,6 +52,9 @@ __all__ = [
     "FLOAT_ORDER_NOTE",
     "GROUP_OF_OPERAND",
     "OPERAND_EXPORT_NOTE",
+    "STRUCTURED",
+    "STRUCTURED_ACT",
+    "STRUCTURES",
     "ContractViolation",
     "accumulate",
     "check_contribution",
@@ -52,6 +64,7 @@ __all__ = [
     "require_pending",
     "signature_of",
     "start_pending",
+    "structured_contribution",
     "validate_contributions",
 ]
 
@@ -65,9 +78,25 @@ CUSTOM_OUTPUT_SHAPE: tuple[str, ...] = ("nband", "ng_w(ik)")
 CUSTOM_OUTPUT_DTYPE = "complex128"
 #: 自定义项在 act 里的动作标签（项契约记录的 ``act`` 字段）。
 CUSTOM_ACT = "agent_client_contribution"
+#: 结构声明项在 act 里的动作标签（server 侧直接执行：声明是数据，不是代码）。
+STRUCTURED_ACT = "server_side_structure_multiply"
+#: 首期结构类（``g_diagonal``：G 空间对角乘 ``table(G)·ψ``）。其余结构类在 backlog，未实现即报错。
+STRUCTURES: dict[str, dict[str, object]] = {
+    "g_diagonal": {
+        "quantity": "diagonal_structure_operator",
+        "act": STRUCTURED_ACT,
+        "operands": ["psi"],
+        "description": (
+            "G 空间对角结构：贡献 = table(G)·ψ（table 经句柄/内联声明、驻留会话槽；"
+            "server 侧单轮执行，无 client 往返；GPU 轨在 device 上对角乘）"
+        ),
+    },
+}
 #: 两轮协议的状态标签（进 metadata ``status``；与 ``_generated`` 文档同一词）。
 AWAITING = "awaiting_custom_contribution"
 APPLIED = "custom_contribution_applied"
+#: 结构快路径的状态标签（server 侧单轮执行，无 awaiting；与两轮协议状态并列可读）。
+STRUCTURED = "structured_fast_path"
 
 #: 浮点口径（写进 phase 2 metadata：agent 要逐位就得回默认表达式）。
 FLOAT_ORDER_NOTE = (
@@ -185,16 +214,26 @@ class ContractViolation(ValueError):
 # --------------------------------------------------------------------------------------
 
 
-def parse_custom_contract(name: str, contract: object) -> dict[str, object]:
+def parse_custom_contract(
+    name: str,
+    contract: object,
+    table: object = None,
+) -> dict[str, object]:
     """``kind="custom"`` 的契约声明 → 项契约记录（五要素 metadata，MCP/type-register 同源）。
 
     契约（缺任何一项即 :class:`ContractViolation`）：
 
     - ``inputs``：非空场名列表（``CUSTOM_OPERANDS`` 的键；``psi`` 亦在其中），决定 phase 1
-      导出哪些操作数（最小必要，显存/带宽预算意识）；
+      导出哪些操作数（最小必要，显存/带宽预算意识）；声明 ``structure`` 时只有 ``psi``
+      （结构项 server 侧执行，不导出操作数）；
     - ``output``：``shape``（必须 = ``["nband", "ng_w(ik)"]``，否则累加不进 ``Hψ``）、``dtype``
       （必须 ``complex128``）、``units``（非空声明）、``layout``（非空声明）；
-    - 可选 ``physical_description`` / ``quantity`` / ``symbol``（缺省从项名生成）。
+    - 可选 ``physical_description`` / ``quantity`` / ``symbol``（缺省从项名生成）；
+    - 可选 ``structure``：首期只有 ``"g_diagonal"``（需 ``table`` = 对角值数组，由 MCP 层解析
+      句柄/内联后传入 ``table``，``table_handle`` 是它的 ``buf://`` 引用）。
+
+    声明 ``structure`` 的项是**结构快路径**：server 侧单轮执行，不进两轮 client 环
+    （:func:`signature_of` 也把结构/表指纹算进去，编辑即让旧 pending 失效）。
     """
     key = str(name).strip()
     if not isinstance(contract, Mapping):
@@ -203,6 +242,9 @@ def parse_custom_contract(name: str, contract: object) -> dict[str, object]:
             "用 edit_operator_expression(op='add', name=..., kind='custom', contract={...})。"
             "server 只持名字与契约，agent 的 apply 代码留在自己进程"
         )
+    structure = str(contract.get("structure") or "").strip()
+    if structure:
+        return _structured_record(key, contract, structure, table)
     inputs = _parse_inputs(key, contract.get("inputs"))
     output = _parse_output(key, contract.get("output"))
     description = str(contract.get("physical_description") or "").strip() or (
@@ -222,7 +264,83 @@ def parse_custom_contract(name: str, contract: object) -> dict[str, object]:
         },
         "operands": list(inputs),
         "act": CUSTOM_ACT,
+        "structure": "",
         "contract": {"inputs": list(inputs), "output": dict(output)},
+    }
+
+
+def _structured_record(
+    name: str,
+    contract: Mapping[str, object],
+    structure: str,
+    table: object,
+) -> dict[str, object]:
+    """``structure`` 声明 → 结构项记录（首期 ``g_diagonal``；表驻留会话槽，只存指纹不存数组）。"""
+    spec = STRUCTURES.get(structure)
+    if spec is None:
+        raise ContractViolation(
+            f"自定义项 {name!r} 声明了未实现的 structure={structure!r}：本期只有 "
+            f"{', '.join(STRUCTURES)}（g_diagonal = G 空间对角乘）；实空间局域 / 可分离 rank-k / "
+            "径向表结构在 backlog（机制同构扩展）。不要传结构声明，去掉 structure 走两轮 client 环"
+        )
+    declared = contract.get("inputs")
+    inputs = tuple(str(item) for item in declared) if isinstance(declared, (list, tuple)) else ()
+    if inputs and list(inputs) != ["psi"]:
+        raise ContractViolation(
+            f"结构项 {name!r} 只接受 inputs=['psi']（结构声明 server 侧执行，不导出操作数）；"
+            f"收到 {list(inputs)}"
+        )
+    output = _parse_output(name, contract.get("output"))
+    table_record = _parse_table(name, table, str(contract.get("table") or ""))
+    description = str(contract.get("physical_description") or "").strip() or (
+        f"结构快路径项 {name!r}（structure='g_diagonal'）：贡献 = table(G)·ψ，"
+        "server 侧单轮执行（声明是数据不是代码：无 awaiting、无 client 往返）"
+    )
+    return {
+        "quantity": str(contract.get("quantity") or str(spec["quantity"])),
+        "symbol": str(contract.get("symbol") or name),
+        "physical_description": description,
+        "units": output["units"],
+        "format": {
+            "dtype": output["dtype"],
+            "shape": list(output["shape"]),
+            "layout": output["layout"],
+            "units": output["units"],
+        },
+        "operands": list(spec["operands"]),
+        "act": str(spec["act"]),
+        "structure": structure,
+        "contract": {
+            "inputs": ["psi"],
+            "output": dict(output),
+            "structure": structure,
+            "table": table_record,
+        },
+    }
+
+
+def _parse_table(name: str, table: object, table_handle: str) -> dict[str, object]:
+    """``g_diagonal`` 的对角表：一维数值数组（float64/complex128），按 ``ng_w(ik)`` 校验在 act 边界。"""
+    if table is None:
+        raise ContractViolation(
+            f"结构项 {name!r} 需要 table（table(G) 对角值，按 k 一维、长度 = ng_w(ik)）："
+            "经会话槽句柄或内联数值给出；MCP 层会把表存进会话槽并回 buf:// 句柄"
+        )
+    values = np.asarray(table)
+    if values.ndim != 1 or int(values.size) < 1:
+        raise ContractViolation(
+            f"结构项 {name!r} 的 table 必须是一维非空数组（table(G) 长度 = ng_w(ik)），"
+            f"收到 shape={tuple(values.shape)}（二维表 = 多个 k 各一行不支持：每个 k 各声明一项）"
+        )
+    if values.dtype.kind not in "fc":
+        raise ContractViolation(
+            f"结构项 {name!r} 的 table dtype={values.dtype.name!r} 不是数值类型："
+            "用 float64（对角算符）或 complex128"
+        )
+    return {
+        "handle": str(table_handle),
+        "shape": [int(size) for size in values.shape],
+        "dtype": np.dtype(values.dtype).name,
     }
 
 
@@ -307,20 +425,24 @@ def _parse_output(name: str, declared: object) -> dict[str, object]:
 
 
 def signature_of(items: Sequence[Mapping[str, object]]) -> tuple[object, ...]:
-    """自定义项集合的指纹（项名/操作数/output 声明）：表达式被编辑即与 pending 不一致。"""
+    """自定义项集合的指纹（项名/结构/操作数/表/output 声明）：表达式被编辑即与 pending 不一致。"""
     signature: list[object] = []
     for item in items:
         contract = item.get("contract") or {}
         output = contract.get("output") or {}
+        table = contract.get("table") or {}
         signature.append(
             (
                 str(item["name"]),
                 str(item["kind"]),
+                str(contract.get("structure") or ""),
                 tuple(str(operand) for operand in contract.get("inputs", ())),
                 str(output.get("dtype", "")),
                 tuple(str(token) for token in output.get("shape", ())),
                 str(output.get("layout", "")),
                 str(output.get("units", "")),
+                tuple(int(size) for size in table.get("shape", ())),
+                str(table.get("dtype", "")),
             )
         )
     return tuple(signature)
@@ -467,3 +589,52 @@ def operand_value(
         return np.asarray(session.wfc(int(ik)) if coefficients is None else coefficients)
     accessor = getattr(session, str(operand))
     return np.asarray(accessor(int(ik)) if bool(spec["kpoint"]) else accessor())
+
+
+# --------------------------------------------------------------------------------------
+# 结构快路径（声明式：server 侧单轮执行；首期 g_diagonal）
+# --------------------------------------------------------------------------------------
+
+
+def structured_contribution(
+    session: object,
+    coefficients: NDArray[np.complex128],
+    entries: Sequence[Mapping[str, object]],
+) -> NDArray[np.complex128] | None:
+    """结构项贡献之和（按表达式项序左结合）；无结构项返回 ``None``。
+
+    ``entries`` 是 ``(项记录, 对角表 ndarray)`` 序列——表驻留在 ``OperatorExpression._tables``
+    （不进 JSON metadata），故由调用方成对传入。每项耗时记进会话计量（``share="structured"``：
+    这是**独占**耗时，含 GPU 轨的 device 对角乘）。
+    """
+    total: np.ndarray | None = None
+    for item, table in entries:
+        name = str(item["name"])
+        begin = perf_counter()
+        term = _diagonal_term(session, coefficients, table, name)
+        _metering.note_item_ms(session, name, (perf_counter() - begin) * 1000.0, share="structured")
+        total = term if total is None else total + term
+    return total
+
+
+def _diagonal_term(
+    session: object,
+    coefficients: NDArray[np.complex128],
+    table: object,
+    name: str,
+) -> NDArray[np.complex128]:
+    """``table(G)·ψ``：一维表逐行乘（行 = 球内平面波，与 ψ 的行序相同）；GPU 轨交 device 对角乘。"""
+    psi = np.asarray(coefficients, dtype=np.complex128)
+    values = np.asarray(table)
+    width = int(psi.shape[1]) if psi.ndim == 2 else -1
+    if values.ndim != 1 or int(values.size) != width:
+        raise ContractViolation(
+            f"结构项 {name!r} 的 table 长度 {int(values.size)} 与本次 ψ 的 ng_w(ik)={width} 不符："
+            "g_diagonal 表按 k 给（每个 k 一份表；不同 ng_w 的 k 请各声明一项）"
+        )
+    dense = values.astype(np.complex128, copy=False).reshape(1, -1)
+    worker = getattr(session, "_structured_diag", None)
+    if callable(worker):
+        # GPU 轨：把**原表**交给 device 对角乘（表对象跨 act 复用才能命中 device 缓存）。
+        return np.asarray(worker(psi, values), dtype=np.complex128)
+    return psi * dense

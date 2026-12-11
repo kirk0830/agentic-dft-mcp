@@ -37,6 +37,7 @@ from ._metadata import (
     status_diagnostics,
 )
 from ._registry import RegistryError, default_registry, make_handle, require_index
+from ._performance import finish_cost, meter_for, start_cost
 
 __all__ = [
     "jsonable",
@@ -312,6 +313,10 @@ def wired(fn):
 
     ``session_id`` 是首参的 tool 在错误 metadata 里带上该会话的 backend 与视图语义，agent 才能
     判断"是轨不可达还是参数错"；备料/验证类纯函数无会话，走无会话错误形状。
+
+    **性能理智面**（ADR-0046 D5；wave-9/20d）：成功与失败回传都在这里装 ``cost``
+    （``wall_ms`` + GPU 轨 ``device_ms``），并记进会话计量环——agent 读一次返回就知道这一步
+    花了多少毫秒，``performance_report`` 消费同一份记录（计量不可伪造：agent 无法写入）。
     """
     name = fn.__name__
     first = next(iter(inspect.signature(fn).parameters), None)
@@ -321,18 +326,31 @@ def wired(fn):
         session_id = None
         if first == "session_id":
             session_id = args[0] if args else kwargs.get("session_id")
+        session = default_registry().find(session_id) if session_id is not None else None
+        clock = start_cost(session)
         try:
-            return fn(*args, **kwargs)
+            result = fn(*args, **kwargs)
         except RegistryError as error:
-            return tool_error(name, error.code, error.message, session_id=session_id)
+            result = tool_error(name, error.code, error.message, session_id=session_id)
         except (RuntimeError, ValueError, TypeError, NotImplementedError) as error:
             # 异常自带 ``code`` 时透传（契约同构错误面，如自定义项 ``contract_violation``）：
             # 同一类失败在三轨/各 tool 边界必须是同一 code，agent 才能按 code 分支重试。
-            return tool_error(
+            result = tool_error(
                 name,
                 getattr(error, "code", "primitive_error"),
                 f"{type(error).__name__}: {error}",
                 session_id=session_id,
             )
+        cost = finish_cost(clock)
+        failed = isinstance(result, dict) and bool(result.get("error"))
+        meter_for(str(session_id) if session is not None else None).record(
+            name,
+            cost,
+            error=failed,
+            backend="" if session is None else backend_of(session),
+        )
+        if isinstance(result, dict):
+            result["cost"] = cost
+        return result
 
     return wrapper

@@ -46,13 +46,36 @@
   `hpsi(custom_contribution={项名: 句柄/内联/shm 载荷})` 再调一次，kernel 按契约校验
   （shape / dtype / 布局与单位声明）后**按表达式项序左结合**累加到参考组合结果上，回
   `status = custom_contribution_applied`。校验失败同构报错且 pending 保留可重交；
-  `tools/list` 仍 **48 逐字**（只扩 `hpsi` 入参）；零 C++ 改动、零新 wire op（RPC golden 逐位不变）。
+  自定义项不新增 tool（只扩 `hpsi` 入参）；零 C++ 改动、零新 wire op（RPC golden 逐位不变）。
+- **性能理智面（ADR-0046 D5，性能真值 oracle）**：每个 tool 回传都带 `cost`
+  （`wall_ms` + `clock`；GPU 轨另带 CUDA event 实测的 `device_ms`，起点先排空设备，
+  异步核不用裸墙钟低估），**失败回传同样带**；计量常开但廉价（一次 `perf_counter` + 字典自增）。
+- **新 tool `performance_report`（只读；tool 面 48 → 49）**：入参 `session_id`（缺省 = 进程级环，
+  无会话 tool 与失败调用不隐身）/ `window`（`recent` 条数，默认 32、上限 = 环形容量 256）/
+  `reset`（**只清计量，物理态不变**）。报告内容：逐原语调用数 + 累计/均值/最大耗时 + 失败数；
+  逐算符项 act 次数/耗时（归因口径 `share`：组共享 / 独占 / 两轮 / 结构）；transport 搬运次数、
+  字节数、拷贝次数、通道分布（shm vs socket）与逐 tool 分解；自定义项两轮耗时拆分
+  （phase 1 导出 / agent 间隙 / phase 2 校验累加）；结构快路径汇总；热项排名；**由计量数字生成的
+  矫正建议**（声明结构 / 固化热原语 / 批处理 transport）。存储 = 每会话有界环形（256 次调用 /
+  64 轮 / 64 条项历史），`clean` 清零。
+- **诚实计量（MPI 双时钟）**：client RPC 往返墙钟**必报**（逐操作码分解）；server 核内耗时走
+  opt-in `init_session(meter_server=True)` 的**客户端估计**（往返总耗时 − 空转基线，标
+  `exact=false`）；缺省关，**不新增任何 wire 帧，默认帧逐位不变**（RPC golden 门）。
+- **声明式结构快路径 `g_diagonal`**：自定义项契约加 `structure="g_diagonal"` + `table`
+  （贡献 = `table(G)·ψ` 对角乘，表经句柄/内联给出、驻留会话槽）⇒ 该项由 server 侧**单轮**执行
+  （无 awaiting、无操作数导出、无贡献回传；GPU 轨在 device 上对角乘）。声明是**数据不是代码**。
+  落地实证：同一 `α·动能` 自定义项，20c 两轮 client 环 vs `g_diagonal` 单轮快路径，
+  threads / GPU / MPI 三轨结果 **≤1e-12** 一致且贡献真进 act；快路径 bulk transport 往返 **0**
+  （两轮环 exports ≥ 2 + imports ≥ 1），单次 act 耗时约为整轮环的 1/2–1/3。MPI 轨的结构项走
+  client 参考组合（server 侧执行需新 wire op，本版零 C++ 改动；报告 `structured.note` 诚实注明）。
+- **文档**：`docs/design/mcp-metadata-schema.md` 新增性能理智面小节（`cost` / 报告字段 /
+  环形容量 / `structure` 声明）；README 中英 §3.6 表 48 → 49。
 
 ### 不变
 
-- tool 面 **48**（其中 bulk 通道本身不新增 tool，算符表达式 +1 见上）；4096 内联阈值不放宽；
-  MPI RPC wire / codec 帧 / golden 逐位不变；三轨（threads/gpu/mpi）round-trip 逐位一致
-  （`max|Δ| == 0`）。
+- tool 面 **49**（其中 bulk 通道与结构快路径本身不新增 tool，performance_report +1 见上）；
+  4096 内联阈值不放宽；MPI RPC wire / codec 帧 / golden 逐位不变（性能计量与结构快路径零 C++
+  改动、零新 wire op）；三轨（threads/gpu/mpi）round-trip 逐位一致（`max|Δ| == 0`）。
 
 ## [0.1.0] - 2026-12-11
 

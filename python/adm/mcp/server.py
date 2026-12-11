@@ -1,9 +1,9 @@
-"""MCP server 装配：把 48 个 SCF 原语 tool 注册到一个 :class:`MCPServer`（ADR-0042 D1/D2）。
+"""MCP server 装配：把 49 个 SCF 原语 tool 注册到一个 :class:`MCPServer`（ADR-0042 D1/D2）。
 
 产品形态（F-ORCH / ADR-0021）：**agent 一轮一轮亲自编排**，server 只暴露原语。故本文件**没有**
 SCF 流程：它只做三件事——建 server、按族注册 tool（描述取目标原语 docstring，单一来源）、跑 stdio。
 
-tool 分六族 + 两个折叠面（见 ``docs/design/mcp-metadata-schema.md`` §7）：
+tool 分七族 + 两个折叠面（见 ``docs/design/mcp-metadata-schema.md`` §7）：
 
 - session 管理与分配：``init_session`` … ``allocate_stress``
 - 算符表达式：``edit_operator_expression``（会话状态；ADR-0046 D2，视图折叠进 ``session_status``）
@@ -12,6 +12,7 @@ tool 分六族 + 两个折叠面（见 ``docs/design/mcp-metadata-schema.md`` §
 - 热点核：``eigensolve`` … ``calc_stress``
 - 非热点数值：``calc_occupation`` … ``set_positions_charges`` / ``symmetrize_rho_g``
 - 数据平面：``inspect_field`` / ``push_field``
+- 性能理智：``performance_report``（只读计量报告；ADR-0046 D5，wave-9/20d）
 - skill / 验证：``run_scf_to_convergence`` / ``validate_forces_fd`` / ``validate_stress_fd``
 
 **不注册**：``run_scf``（冻结 oracle 非产品入口）、``fill_forces_staging``（等价两步已暴露）、
@@ -84,6 +85,7 @@ from . import (
     _tools_expression,
     _tools_kernel,
     _tools_numeric,
+    _tools_performance,
     _tools_prep,
     _tools_session,
     _tools_skill,
@@ -244,6 +246,12 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...]]] = {
     # ---- 数据平面 ----
     "inspect_field": (_tools_data.inspect_field, _data.inspect_field, ("push_field", "session_status")),
     "push_field": (_tools_data.push_field, _data.push_field, ("inspect_field", "calc_drho")),
+    # ---- 性能理智（只读计量报告；ADR-0046 D5，wave-9/20d） ----
+    "performance_report": (
+        _tools_performance.performance_report,
+        _tools_performance.performance_report,
+        ("session_status", "hpsi"),
+    ),
     # ---- skill / 验证 ----
     "run_scf_to_convergence": (
         _tools_skill.run_scf_to_convergence,
@@ -265,8 +273,8 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...]]] = {
 #: tool 面清单（顺序即注册顺序；测试与文档都用它当"清单一致"的判据）。
 TOOL_NAMES: tuple[str, ...] = tuple(_SPEC)
 
-#: tool 数（48 = 12 session + 1 算符表达式 + 6 备料 + 10 热点核 + 14 非热点 + 2 数据平面
-#: + 3 skill/验证）。
+#: tool 数（49 = 12 session + 1 算符表达式 + 6 备料 + 10 热点核 + 14 非热点 + 2 数据平面
+#: + 1 性能理智 + 3 skill/验证）。
 TOOL_COUNT = len(TOOL_NAMES)
 
 
@@ -277,7 +285,7 @@ def tool_description(name: str) -> str:
 
 
 def register(mcp: Any) -> None:
-    """把 48 个 tool 逐个挂到 ``mcp``（:class:`mcp.server.mcpserver.MCPServer`）。"""
+    """把 49 个 tool 逐个挂到 ``mcp``（:class:`mcp.server.mcpserver.MCPServer`）。"""
     for name, (fn, _target, actions) in _SPEC.items():
         mcp.add_tool(fn, name=name, description=describe_tool(_SPEC[name][1], actions))
 

@@ -16,7 +16,7 @@
    **pending 保留**，随后合法重交成功（可重交性）。
 6. **pending 语义**：重复 phase 1 取代旧 pending（``superseded``）；编辑使 pending 失效
    （``pending_invalidated``）；reset 清 pending；无 pending 提交显式报错。
-7. **冻结面**：``tools/list`` 仍 48 逐字（hpsi 只是入参扩展，不新增 tool）。
+7. **冻结面**：``tools/list`` 仍 49 逐字（hpsi 只是入参扩展，不新增 tool）。
 
 **三轨**：threads / gpu / mpi（P=1 真跑，禁假 skip）。缺依赖的轨显式 skip，绝不假装通过。
 
@@ -105,7 +105,7 @@ BETA_CONTRACT = {
     },
 }
 
-#: 冻结 tool 面（48，逐字；自定义项只扩 hpsi 入参，不新增 tool）。
+#: 冻结 tool 面（49，逐字；自定义项只扩 hpsi 入参，不新增 tool）。
 FROZEN_TOOLS = (
     "init_session", "list_sessions", "session_status", "setup", "clean", "close",
     "allocate_eigensolve", "allocate_kb", "allocate_rho", "allocate_potential",
@@ -116,7 +116,8 @@ FROZEN_TOOLS = (
     "calc_energy", "calc_drho", "check_rho_e_conv", "mix_rho", "init_wfc", "solve_warm",
     "init_rho_from_atomic", "init_kbproj_vloc_core_tables", "init_gplusk_ekin_kb",
     "calc_vh_vloc_vxc", "set_positions_charges", "symmetrize_rho_g", "inspect_field",
-    "push_field", "run_scf_to_convergence", "validate_forces_fd", "validate_stress_fd",
+    "push_field", "performance_report", "run_scf_to_convergence", "validate_forces_fd",
+    "validate_stress_fd",
 )
 
 #: 项级契约记录的物理五要素（与 metadata schema 同一组键）。
@@ -481,7 +482,7 @@ def test_pending_replace_edit_and_reset_semantics(backend: str) -> None:
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.timeout(1800)
 def test_custom_metadata_and_frozen_tool_surface(backend: str) -> None:
-    """``tools/list`` 仍 48 逐字；phase 1/2 的 metadata 五要素 + 描述符 + 指引齐全。"""
+    """``tools/list`` 仍 49 逐字；phase 1/2 的 metadata 五要素 + 描述符 + 指引齐全。"""
     reason = _skip_reason(backend)
     if reason is not None:
         pytest.skip(reason)

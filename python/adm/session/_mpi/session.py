@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import os
 import weakref
+from time import perf_counter
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -66,6 +67,14 @@ _CLOSED_MESSAGE = "Session 已 clean：驻留资源已释放，须重新 setup +
 _CLOSED_PROCESS_MESSAGE = "server 已关闭（close）：须新建 Session"
 #: 缺省 rank 数（``Session(backend="mpi", n_ranks=...)`` 未给时读它，再缺省 1）。
 RANKS_ENV = "ADM_MPI_RANKS"
+
+#: wire 操作码 → 报告里的短名（``OP_HPSI`` → ``hpsi``；从 :mod:`adm.rpc.ops` 机械生成，无手写表）。
+_RPC_OP_NAMES = {
+    int(value): name[3:].lower()
+    for name, value in vars(ops).items()
+    if name.startswith("OP_") and isinstance(value, int)
+}
+
 
 class MpiSession(
     HotOps, ExpressionOps, ScalarAccessors, ObjectAccessors, ViewAccessors, WriteAccessors
@@ -95,6 +104,7 @@ class MpiSession(
         env: dict[str, str] | None = None,
         *,
         n_threads: int = 1,
+        meter_server: bool = False,
         backend: str = "mpi",
     ) -> None:
         if backend != "mpi":
@@ -127,12 +137,17 @@ class MpiSession(
         self._expression = OperatorExpression()
         # 两轮自定义项协议的 pending 态（wave-9/20c）：至多一个，第二段提交后清空。
         self._expression_pending: dict[str, object] | None = None
+        # RPC 计量（wave-9/20d）：client 往返墙钟必报；server 核内耗时靠 opt-in 客户端估计。
+        self._meter_server = bool(meter_server)
+        self._rpc_meter: dict[str, object] = {"calls": 0, "ms": 0.0, "by_op": {}, "baseline_ms": None}
         self._process: ServerProcess | None = ServerProcess(
             ranks=ranks, server_binary=server_binary, env=env, **options
         )
         try:
             self._process.start()
             self._ok(ops.OP_INIT, [self._n_threads])
+            if self._meter_server:
+                self._rpc_baseline()
         except Exception:
             self._process.close()
             self._process = None
@@ -264,11 +279,87 @@ class MpiSession(
 
     # ---- 内部：RPC 分层 -----------------------------------------------------------
     def _call(self, op: int, payload: Sequence[object] = ()) -> tuple[int, list[object], str]:
-        """锁步请求（传输层故障升级为 ``ServerDeadError``，见 ``process.ServerProcess.call``）。"""
+        """锁步请求（传输层故障升级为 ``ServerDeadError``，见 ``process.ServerProcess.call``）。
+
+        每次往返都记进 RPC 计量（wave-9/20d：client 往返墙钟**必报**，是 honest 计量的下限）。
+        """
         process = self._process
         if process is None:
             raise RuntimeError(_CLOSED_PROCESS_MESSAGE)
-        return process.call(op, payload)
+        start = perf_counter()
+        try:
+            return process.call(op, payload)
+        finally:
+            self._note_rpc(int(op), (perf_counter() - start) * 1000.0)
+
+    def _note_rpc(self, op: int, ms: float) -> None:
+        """一次 RPC 往返记进双时钟视图（``by_op`` 逐操作码累计；无分配、无锁）。"""
+        meter = self._rpc_meter
+        meter["calls"] = int(meter["calls"]) + 1
+        meter["ms"] = float(meter["ms"]) + float(ms)
+        name = _RPC_OP_NAMES.get(op, f"op{op:#06x}")
+        record = meter["by_op"].setdefault(name, {"op": name, "calls": 0, "ms": 0.0})
+        record["calls"] += 1
+        record["ms"] += float(ms)
+
+    def _rpc_baseline(self) -> None:
+        """opt-in 计量基线：空转往返（``FETCH_METADATA``）3 次均值。
+
+        用途只有一个：把「server 核内耗时」估成 ``往返总耗时 − 基线×调用数``。这是**客户端估计**
+        （``exact=False``），因为 wire 回复没有计时字段、server 侧没有计时设施（本卡零 C++ 改动）。
+        """
+        process = self._process
+        if process is None:
+            return
+        samples: list[float] = []
+        for _ in range(3):
+            start = perf_counter()
+            process.call(ops.OP_FETCH_METADATA, [])
+            samples.append((perf_counter() - start) * 1000.0)
+        self._rpc_meter["baseline_ms"] = float(np.mean(samples))
+
+    def rpc_view(self) -> dict[str, object]:
+        """MPI 双时钟视图（``performance_report`` 消费）：client 往返必报 + server 核内估计。"""
+        meter = self._rpc_meter
+        calls = int(meter["calls"])
+        total = float(meter["ms"])
+        baseline = meter.get("baseline_ms")
+        by_op = sorted(
+            (dict(record) for record in meter["by_op"].values()),
+            key=lambda item: float(item["ms"]),
+            reverse=True,
+        )
+        view: dict[str, object] = {
+            "clock": "client_rpc_roundtrip",
+            "calls": calls,
+            "total_ms": round(total, 4),
+            "mean_ms": round(total / calls, 4) if calls else 0.0,
+            "by_op": by_op,
+        }
+        if self._meter_server and baseline is not None:
+            view["server_clock"] = {
+                "opt_in": True,
+                "source": "client_estimate",
+                "exact": False,
+                "baseline_ms": round(float(baseline), 4),
+                "estimate_ms": round(max(0.0, total - float(baseline) * calls), 4),
+                "note": (
+                    "server 核内耗时 = 往返总耗时 − 空转基线×调用数（客户端估计，exact=false）："
+                    "精确值需要 wire 计时字段 + server 侧计时设施，本卡零 C++ 改动 ⇒ 只给估计；"
+                    "client 往返墙钟（clock/total_ms/mean_ms）是逐次实测，不受旗标影响"
+                ),
+            }
+        else:
+            view["server_clock"] = {
+                "opt_in": False,
+                "source": "unavailable",
+                "exact": False,
+                "note": (
+                    "server 核内耗时未采集：需 init_session(meter_server=True) 打开 opt-in 估计；"
+                    "精确值待 wire 计时扩展（本卡零 C++ 改动）"
+                ),
+            }
+        return view
 
     def _ok(self, op: int, payload: Sequence[object] = ()) -> tuple[int, list[object]]:
         """请求 + 状态判定（可恢复语义拒绝 → ``RpcStatusError``；热点核状态透传）。"""

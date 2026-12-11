@@ -182,21 +182,26 @@ PYTHONPATH=python ~/data/micromamba/envs/adm-gpu/bin/python -m adm.mcp          
 PYTHONPATH=python ~/data/micromamba/envs/adm-gpu/bin/python -m adm.mcp stdio    # 显式 transport
 ```
 
-### 3.6 tool 面（48 个）
+### 3.6 tool 面（49 个）
 
 | 族 | 数量 | tool |
 |---|---|---|
 | session 管理与分配 | 12 | `init_session` `list_sessions` `session_status` `setup` `clean` `close` `allocate_eigensolve` `allocate_kb` `allocate_rho` `allocate_potential` `allocate_forces` `allocate_stress` |
-| 算符表达式（会话状态） | 1 | `edit_operator_expression`（`op=add/remove/reset`；只加号、惰性：下一次 `hpsi` 才求值；`reset` 回默认表达式才逐位）。`kind="custom"` 带契约声明接入 agent 自写算符：**代码永不进 server**，两轮 `hpsi`（第一次导出操作数并回 `awaiting_custom_contribution`，agent 在自己进程算好贡献后经 `custom_contribution=` 提交） |
+| 算符表达式（会话状态） | 1 | `edit_operator_expression`（`op=add/remove/reset`；只加号、惰性：下一次 `hpsi` 才求值；`reset` 回默认表达式才逐位）。`kind="custom"` 带契约声明接入 agent 自写算符：**代码永不进 server**，两轮 `hpsi`（第一次导出操作数并回 `awaiting_custom_contribution`，agent 在自己进程算好贡献后经 `custom_contribution=` 提交）；契约加 `structure="g_diagonal"` + `table` 则声明**结构快路径**（`table(G)·ψ` 由 server 侧单轮执行，无 awaiting、无 client 往返） |
 | setup 备料（无会话） | 6 | `read_upf` `make_mp_kmesh` `generate_gbas_k` `estimate_nbands` `calc_vnn` `calc_symmetry_ops` |
 | 热点核 | 10 | `eigensolve` `hpsi` `rayleigh_ritz` `accept_wfc` `rho_from_wfc` `potential_grid` `grid_to_g` `g_to_grid` `forces` `calc_stress` |
 | 非热点数值 | 14 | `calc_occupation` `accumulate_rho` `calc_energy` `calc_drho` `check_rho_e_conv` `mix_rho` `init_wfc` `solve_warm` `init_rho_from_atomic` `init_kbproj_vloc_core_tables` `init_gplusk_ekin_kb` `calc_vh_vloc_vxc` `set_positions_charges` `symmetrize_rho_g` |
 | 数据平面 | 2 | `inspect_field` `push_field`（30 个视图 + 20 个写入口折叠于此，字段名参数化） |
+| 性能理智 | 1 | `performance_report`（逐原语/逐算符项的调用数与耗时、transport 字节/通道分布、自定义项两轮耗时拆分、热项排名与矫正建议；只读，`reset` 只清计量） |
 | skill / 验证 | 3 | `run_scf_to_convergence`（可选封装，包装 `reference_scf`）`validate_forces_fd` `validate_stress_fd` |
 
 **不暴露**：`run_scf`（冻结 oracle，非产品入口）、`fill_forces_staging`（组合内部化）、
 21 个标量属性（并入 `session_status`）。tool description 由原语 docstring +
 可供性理由**生成**（单一来源）。
+
+**性能理智面**（性能真值 oracle，先测再改）：每个 tool 回传都带 `cost.wall_ms`（GPU 轨另带
+CUDA event 实测的 `device_ms`），`performance_report` 把这些计量机械汇总成「哪一步贵、贵在哪」
+——agent 读数字决定矫正动作（声明结构快路径 / 固化热原语 / 批处理 transport），不靠提示词自觉。
 
 ## 4. 这是早期版本
 
@@ -213,7 +218,7 @@ PYTHONPATH=python ~/data/micromamba/envs/adm-gpu/bin/python -m adm.mcp stdio    
 | skill 路径 `run_scf_to_convergence` 同构型 | 同一收敛量（迭代数相同） |
 | threads / gpu / mpi 三轨 | 各跑一遍同一构型；mpi 轨经 MCP 真跑，能量对 threads 参考环 1e-8 |
 | `calc_stress` 经 MCP 对 FD harness | 对角分量与全 SCF 能量应变导数差 ~4e-9 Hartree/Bohr³（容差 1e-3） |
-| `pip install -e .` + 入口 stdio 握手 | `tools/list` 45 个名字与注册表逐字相同，`server_info = adm-scf/0.1.0` |
+| `pip install -e .` + 入口 stdio 握手 | `tools/list` 49 个名字与注册表逐字相同，`server_info = adm-scf/0.1.0` |
 
 **应力完整性实测**（wave-7，2026-12-11）：解析应力覆盖**多物种 × 共线自旋 × GGA**，经 MCP 三轨
 （threads/GPU/MPI）收官矩阵——对 Python 参考腿 15/15 ≤1e-12；对全 SCF 应变有限差分腿：

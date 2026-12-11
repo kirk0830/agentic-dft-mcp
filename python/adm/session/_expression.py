@@ -29,20 +29,27 @@ GEMV 三明治。数值 ≠ 快路径（多 FFT 往返）⇒ 自身对照容差 
 （参考组合）；各 backend session 的 ``__init__`` 持一份 ``self._expression``，
 :class:`ExpressionOps` 是**不持状态**的 mixin（与 T015 同纪律），act 分派落在各轨自己的
 ``hpsi`` 里（默认分支逐字保留既有调用）。
+
+**声明式结构快路径**（wave-9/20d，ADR-0046 D5）：自定义项契约可扩 ``structure``（首期
+``g_diagonal`` = ``table(G)·ψ`` 对角乘，表驻留在本对象的 ``_tables``）。结构项是**数据声明**，
+server 侧直接执行 ⇒ 含它的表达式 act **单轮完成**（无 awaiting、无 client 往返；GPU 轨交
+``_structured_diag`` 在 device 上乘）。逐项 act 次数/耗时记在 ``_meter``（:mod:`adm.session._metering`），
+``performance_report`` 消费它。
 """
 
 from __future__ import annotations
 
+from time import perf_counter
 from typing import TYPE_CHECKING
 
 import numpy as np
 
-from adm.scf.hamiltonian import hpsi_kb, hpsi_kinetic, hpsi_potential
-from adm.scf.planewave import fft_grid_to_g
-
+from . import _metering
+from ._expression_compose import POTENTIAL_KINDS, compose_hpsi
 from ._expression_custom import (
     CUSTOM_KIND,
     GROUP_OF_OPERAND,
+    STRUCTURES,
     ContractViolation,
     accumulate,
     parse_custom_contract,
@@ -50,9 +57,9 @@ from ._expression_custom import (
     require_pending,
     signature_of,
     start_pending,
+    structured_contribution,
     validate_contributions,
 )
-from ._layout import density_g_rows, density_rows, scatter_rows, wave_rows
 
 if TYPE_CHECKING:  # pragma: no cover - 仅类型检查
     from collections.abc import Mapping, Sequence
@@ -82,6 +89,7 @@ ACT_DESCRIPTION = (
     "(vh+vxc)+vloc 单次 IFFT → 薄 sum kinetic→potential→kb），三轨逐位。"
     "非默认表达式 = reference-composition：host numpy 参考组合（复用 adm.scf.hamiltonian "
     "参考核；势项按项序左结合后单次 FFT 往返），数值与快路径不等（多 FFT 往返）。"
+    "声明 structure 的项（如 g_diagonal）由 server 侧单轮执行（无 awaiting、无 client 往返）。"
     "要逐位请 op='reset' 回默认表达式。"
 )
 
@@ -216,6 +224,10 @@ class OperatorExpression:
 
     def __init__(self, items: Sequence[tuple[str, str]] | None = None) -> None:
         self._items: list[dict[str, object]] = []
+        #: 结构项的对角表（项名 → ndarray；驻留内存，**不进** JSON metadata，只留 handle/shape/dtype）
+        self._tables: dict[str, np.ndarray] = {}
+        #: 逐项 act 计量（wave-9/20d；``clean`` 清零，见 :func:`adm.session._metering.clear_meter`）
+        self._meter: dict = _metering.new_meter()
         for name, kind in DEFAULT_ITEMS if items is None else items:
             self._items.append(self._record(name, kind))
 
@@ -236,15 +248,30 @@ class OperatorExpression:
         return tuple(kind for kind in self.kinds if kind in BUILTIN_KINDS)
 
     @property
+    def builtin_names(self) -> tuple[str, ...]:
+        """内置项名按项序（与 :attr:`builtin_kinds` **逐位对应**：组合计时的项归因用）。"""
+        return tuple(str(item["name"]) for item in self._items if str(item["kind"]) in BUILTIN_KINDS)
+
+    @property
     def custom_items(self) -> tuple[dict[str, object], ...]:
-        """自定义项记录按项序（含 ``order`` = 在表达式里的序号；phase 1 导出/校验用）。"""
+        """**两轮协议**的自定义项记录按项序（``order`` = 表达式序号；结构项不在其中）。"""
         records: list[dict[str, object]] = []
         for order, item in enumerate(self._items):
-            if str(item["kind"]) == CUSTOM_KIND:
+            if str(item["kind"]) == CUSTOM_KIND and not item.get("structure"):
                 record = dict(item)
                 record["order"] = order
                 records.append(record)
         return tuple(records)
+
+    def structured_entries(self) -> tuple[tuple[dict[str, object], np.ndarray], ...]:
+        """结构快路径项 ``(记录, 对角表)`` 按项序（server 侧单轮执行；表不进 metadata）。"""
+        entries: list[tuple[dict[str, object], np.ndarray]] = []
+        for order, item in enumerate(self._items):
+            if item.get("structure"):
+                record = dict(item)
+                record["order"] = order
+                entries.append((record, self._tables[str(item["name"])]))
+        return tuple(entries)
 
     @property
     def is_default(self) -> bool:
@@ -271,12 +298,23 @@ class OperatorExpression:
                 "wave-9/20c：kind='custom' + contract 声明（inputs/output 契约，两轮 client 执行环，"
                 "代码永不进 server）"
             ),
+            "structure_support": (
+                "wave-9/20d：contract 加 structure 声明即 server 侧单轮执行（本期 "
+                f"{', '.join(STRUCTURES)}；表驻留会话槽；其余结构类在 backlog）"
+            ),
+            "structures": list(STRUCTURES),
         }
 
     # ---- 编辑（声明式、惰性：只改项列表，不触发求值） -------------------------------
-    def add(self, name: str, kind: str, contract: Mapping[str, object] | None = None) -> OperatorExpression:
-        """追加一项（项名唯一；内置五项，或 ``kind='custom'`` + 契约声明）——只改声明。"""
-        self._items.append(self._record(name, kind, contract))
+    def add(
+        self,
+        name: str,
+        kind: str,
+        contract: Mapping[str, object] | None = None,
+        table: object = None,
+    ) -> OperatorExpression:
+        """追加一项（项名唯一；内置五项，或 ``kind='custom'`` + 契约/结构声明）——只改声明。"""
+        self._items.append(self._record(name, kind, contract, table))
         return self
 
     def remove(self, name: str) -> OperatorExpression:
@@ -290,18 +328,24 @@ class OperatorExpression:
                 "不能删到空表达式：空算符和的 Hψ 恒为零（无物理意义）；要回默认表达式请 op='reset'"
             )
         self._items = keep
+        self._tables.pop(key, None)
         return self
 
     def reset(self) -> OperatorExpression:
         """回默认表达式 ``[K, Vloc, Vh, Vxc, KB]``（默认 ⇒ act 整段委托现 ``hpsi``，逐位）。"""
         self._items = []
+        self._tables.clear()
         for name, kind in DEFAULT_ITEMS:
             self._items.append(self._record(name, kind))
         return self
 
     # ---- 内部 ---------------------------------------------------------------------
     def _record(
-        self, name: str, kind: str, contract: Mapping[str, object] | None = None
+        self,
+        name: str,
+        kind: str,
+        contract: Mapping[str, object] | None = None,
+        table: object = None,
     ) -> dict[str, object]:
         key = str(name).strip()
         if not key:
@@ -311,101 +355,19 @@ class OperatorExpression:
                 f"项名 {key!r} 已存在（项名唯一）：要改该项请先 op='remove' 再 op='add'"
             )
         if str(kind) == CUSTOM_KIND:
-            record = parse_custom_contract(key, contract)
+            record = parse_custom_contract(key, contract, table)
+            if record.get("structure"):
+                self._tables[key] = np.asarray(table)
         else:
-            if contract is not None:
+            if contract is not None or table is not None:
                 raise ValueError(
-                    f"只有 kind='custom' 接受 contract 声明（内置 kind {str(kind)!r} 的契约固定，"
-                    "见 contract_of）；自定义项要声明 inputs/output"
+                    f"只有 kind='custom' 接受 contract/structure 声明（内置 kind {str(kind)!r} 的契约"
+                    "固定，见 contract_of）；自定义项要声明 inputs/output（或 structure + table）"
                 )
             record = contract_of(kind)
         record["name"] = key
         record["kind"] = str(kind)
         return record
-
-
-def compose_hpsi(
-    session: object,
-    ik: int,
-    coefficients: NDArray[np.complex128],
-    kinds: Sequence[str],
-) -> NDArray[np.complex128]:
-    """按表达式项序做 numpy 参考组合（非默认 act；复用 ``adm.scf.hamiltonian`` 参考核，只读）。
-
-    组合口径（与默认快路径的同名物理量一致，差别只在浮点结合序与 FFT 往返次数）：
-
-    - 动能（``kinetic``）：G 空间对角乘 ``|G+k|²/2 · ψ``，无 FFT；重复项 = 该项倍数；
-    - 势项（``vloc``/``vh``/``vxc``）：每项各自升到 G 空间（``vxc`` 由实空间 ``vxc_grid`` 经
-      ``fft_grid_to_g``），按**项序左结合**求和后**单次** scatter→IFFT→乘→FFT→gather；
-    - KB（``kb``）：矩阵自由 GEMV 三明治 ``P·(C·(P†ψ))/Ω``，重复项 = 该项倍数；
-    - 三组按**首次出现的项序**累加（只影响浮点结合序，差异 ≪ 1e-12）。
-
-    操作数经 session 的既有读路径取（threads 视图 / gpu 快照 / mpi 归并），布局桥把驻留行序
-    （density 实/倒空间、wave 球内）翻成 numpy C-order 全网格——与 :mod:`adm.session._layout`
-    同一口径，禁在这里二次推导行序。
-    """
-    order = tuple(str(kind) for kind in kinds)
-    batch = np.asarray(coefficients, dtype=np.complex128)
-    grid_shape = (int(session.ngrid_x), int(session.ngrid_y), int(session.ngrid_z))
-    npt = grid_shape[0] * grid_shape[1] * grid_shape[2]
-    sphere_index = wave_rows(session, int(ik))
-
-    terms: dict[str, np.ndarray] = {}
-    kinetic_count = order.count("kinetic")
-    if kinetic_count:
-        kinetic_term = np.asarray(hpsi_kinetic(batch, session.kinetic(ik)), dtype=np.complex128)
-        terms["kinetic"] = kinetic_term * kinetic_count if kinetic_count > 1 else kinetic_term
-
-    potential_items = [kind for kind in order if kind in POTENTIAL_KINDS]
-    if potential_items:
-        total_g: np.ndarray | None = None
-        for kind in potential_items:
-            values = _potential_g(session, kind, grid_shape, npt)
-            total_g = values if total_g is None else total_g + values
-        terms["potential"] = np.asarray(
-            hpsi_potential(batch, total_g, sphere_index, grid_shape), dtype=np.complex128
-        )
-
-    kb_count = order.count("kb")
-    if kb_count:
-        kb_term = np.asarray(
-            hpsi_kb(batch, session.kb_p(ik), session.kb_c(), float(session.volume)),
-            dtype=np.complex128,
-        )
-        terms["kb"] = kb_term * kb_count if kb_count > 1 else kb_term
-
-    result: np.ndarray | None = None
-    seen: set[str] = set()
-    for kind in order:
-        group = _GROUP_OF[kind]
-        if group in seen:
-            continue
-        seen.add(group)
-        term = terms[group]
-        result = term.copy() if result is None else result + term
-    if result is None:  # pragma: no cover - OperatorExpression.remove 已禁止删到空
-        raise ValueError("表达式为空：没有任何算符项可作用（要回默认请 op='reset'）")
-    return result
-
-
-def _potential_g(
-    session: object,
-    kind: str,
-    grid_shape: tuple[int, int, int],
-    npt: int,
-) -> NDArray[np.complex128]:
-    """单项势 → C-order 全网格 G 空间系数（density 行序桥 + ``fft_grid_to_g`` 归一化）。"""
-    if kind == "vxc":
-        # vxc 驻留在实空间（density 实空间行序）：先 scatter 到 C-order，再 fftn/npt 升到 G 空间。
-        real_values = scatter_rows(
-            np.asarray(session.vxc_grid(), dtype=np.float64), density_rows(session), npt
-        )
-        return np.asarray(fft_grid_to_g(real_values, grid_shape), dtype=np.complex128)
-    source = session.vloc_g() if kind == "vloc" else session.vh_g()
-    values = scatter_rows(
-        np.asarray(source, dtype=np.complex128), density_g_rows(session), npt
-    )
-    return np.asarray(values, dtype=np.complex128)
 
 
 #: kind → act 需要的 allocate 组（非默认 act 取的是**驻留操作数**，不是现算的）。
@@ -468,6 +430,7 @@ class ExpressionOps:
         name: str | None = None,
         kind: str | None = None,
         contract: Mapping[str, object] | None = None,
+        table: object = None,
     ) -> dict[str, object]:
         """编辑算符表达式（``op='add' | 'remove' | 'reset'``），返回编辑后的表达式视图。
 
@@ -478,7 +441,10 @@ class ExpressionOps:
             kind: ``kinetic`` / ``vloc`` / ``vh`` / ``vxc`` / ``kb``；或 ``custom``（agent 自写
                 代码叶子，需 ``contract``：``inputs`` 场名列表 + ``output`` 的 shape/dtype/units/
                 layout，见 :func:`adm.session._expression_custom.parse_custom_contract`）。
-            contract: 仅 ``kind='custom'`` 使用；server 只存声明，代码永不进 server。
+            contract: 仅 ``kind='custom'`` 使用；server 只存声明，代码永不进 server。加
+                ``structure="g_diagonal"`` 即声明**结构快路径**（server 侧单轮执行，表经 ``table``）。
+            table: 结构项的对角表（``g_diagonal`` 的 ``table(G)``，一维、长度 = ``ng_w(ik)``；
+                MCP 层解析句柄/内联后传入；驻留本对象，不进 JSON metadata）。
 
         **编辑不改变任何驻留量、不触发求值**：下一次 ``hpsi`` 才按新表达式作用（act 是求值边界）。
         编辑/reset 使已存在的自定义项 pending act 失效（视图 ``pending_invalidated`` 注明）。
@@ -490,9 +456,9 @@ class ExpressionOps:
             if name is None or kind is None:
                 raise ValueError(
                     "op='add' 需要 name 与 kind（内置五项 kinetic/vloc/vh/vxc/kb；自定义项用 "
-                    "kind='custom' + contract 声明）"
+                    "kind='custom' + contract 声明，或 contract 里加 structure 声明结构快路径）"
                 )
-            self._expression.add(name, kind, contract=contract)
+            self._expression.add(name, kind, contract=contract, table=table)
         elif action == "remove":
             if name is None:
                 raise ValueError("op='remove' 需要 name（默认项名 = kinetic/vloc/vh/vxc/kb）")
@@ -516,12 +482,12 @@ class ExpressionOps:
         result: NDArray[np.complex128] | None,
         custom_contribution: Mapping[str, object] | None = None,
     ) -> None:
-        """表达式 act：纯内置 = numpy 参考组合；含自定义项 = 两轮协议（ADR-0046 D4）。
+        """表达式 act：纯内置/结构 = 单轮参考组合；含**代理项**（两轮）才要 agent 贡献。
 
-        phase 1（``custom_contribution is None``）：内置项参考组合写回 + 记 pending；
-        phase 2：契约校验 → 内置参考组合 + 各项贡献按表达式项序左结合 → 写回并清 pending。
+        phase 1（``custom_contribution is None``）：内置项参考组合 + 结构项（server 侧单轮）写回
+        + 记 pending；phase 2：契约校验 → 基础组合 + 各项贡献按表达式项序左结合 → 写回并清 pending。
+        全程计时记进会话计量（:mod:`adm.session._metering`）。
         """
-        kinds = self._expression.kinds
         custom_items = self._expression.custom_items
         coefficients = self.wfc(ik) if psi is None else psi
         builtin = self._expression.builtin_kinds
@@ -536,15 +502,16 @@ class ExpressionOps:
         if not custom_items:
             if custom_contribution is not None:
                 raise ContractViolation(
-                    "表达式里没有 kind='custom' 项：custom_contribution 无处可加；"
-                    "先用 edit_operator_expression(op='add', kind='custom', contract=...) 注册"
+                    "表达式里没有需要 agent 贡献的 kind='custom' 项：custom_contribution 无处可加；"
+                    "把该项的 contract 加上 structure 声明（server 侧单轮执行），或去掉 structure "
+                    "走两轮 client 环"
                 )
-            self._write_act(ik, result, compose_hpsi(self, int(ik), coefficients, kinds))
+            self._write_act(ik, result, self._act_values(int(ik), coefficients, builtin))
             return
         shape = np.shape(coefficients)
         if custom_contribution is None:
             self._expression_pending = start_pending(self._pending, int(ik), custom_items)
-            self._write_act(ik, result, _compose_builtin(self, int(ik), coefficients, builtin))
+            self._write_act(ik, result, self._act_values(int(ik), coefficients, builtin))
             return
         pending = self._pending
         if pending is not None and pending.get("signature") != signature_of(custom_items):
@@ -552,9 +519,39 @@ class ExpressionOps:
             pending = None
         require_pending(pending, int(ik))
         validated = validate_contributions(custom_items, custom_contribution, shape)
-        base = _compose_builtin(self, int(ik), coefficients, builtin)
+        base = self._act_values(int(ik), coefficients, builtin)
         self._write_act(ik, result, accumulate(base, custom_items, validated))
         self._expression_pending = None
+
+    def _act_values(
+        self,
+        ik: int,
+        coefficients: NDArray[np.complex128],
+        kinds: Sequence[str],
+    ) -> NDArray[np.complex128]:
+        """一次 act 的数值组合：内置组参考组合 + 结构项按项序左结合；总耗时按项计量。"""
+        start = perf_counter()
+        values = _compose_builtin(
+            self, ik, coefficients, kinds, self._expression.builtin_names
+        )
+        entries = self._expression.structured_entries()
+        extra = structured_contribution(self, coefficients, entries)
+        if extra is not None:
+            values = values + extra
+        pairs = tuple(zip(self._expression.names, self._expression.kinds))
+        elapsed = (perf_counter() - start) * 1000.0
+        _metering.note_act(
+            self,
+            elapsed,
+            pairs,
+            structured=bool(entries),
+            structured_items=tuple(str(item["name"]) for item, _table in entries),
+        )
+        return values
+
+    def clear_meter(self) -> None:
+        """清零本会话的 act 计量（``clean`` 调用；物理态不变——计量不是物理状态）。"""
+        _metering.clear_meter(self)
 
     def _require_expression_ready(
         self, kinds: Sequence[str], operands: Sequence[str] = ()
@@ -562,6 +559,8 @@ class ExpressionOps:
         """组就绪守卫：缺组时点名缺哪一组（非默认 act 取的是**驻留操作数**，不是现算的）。"""
         groups = {_KIND_GROUP[kind] for kind in kinds if kind in _KIND_GROUP}
         groups.update(GROUP_OF_OPERAND[str(op)] for op in operands if str(op) in GROUP_OF_OPERAND)
+        if self._expression.structured_entries() and "eigensolve" not in groups:
+            groups.add("eigensolve")  # 结构项也要 ψ（nband × ng_w(ik) 的行序与 hpsi 输出相同）
         if "eigensolve" in groups and not bool(self.eigensolve_ready):
             raise RuntimeError(
                 "非默认算符表达式 act 需要 eigensolve 组（ψ 与 kinetic 行）："
@@ -600,8 +599,9 @@ def _compose_builtin(
     ik: int,
     coefficients: NDArray[np.complex128],
     kinds: Sequence[str],
+    names: Sequence[str] | None = None,
 ) -> NDArray[np.complex128]:
     """内置项参考组合；只有自定义项时基底是全零（贡献本身构成整个 ``Hψ``）。"""
     if not kinds:
         return np.zeros_like(np.asarray(coefficients), dtype=np.complex128)
-    return compose_hpsi(session, int(ik), coefficients, kinds)
+    return compose_hpsi(session, int(ik), coefficients, kinds, names)

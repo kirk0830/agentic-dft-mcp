@@ -143,6 +143,11 @@ AFFORDANCES: dict[str, str] = {
     "validate_forces_fd": "力 vs 全 SCF 能量导数中心差分比对（验证实现而非用于动力学）",
     "validate_stress_fd": "应力 vs 应变中心差分比对（验证实现而非用于变胞优化驱动）",
     "run_scf_to_convergence": "一键跑收敛环（参考 oracle 路径；agent 自己想控每轮粒度时改逐原语编排）",
+    # ---- 性能理智面（ADR-0046 D5；wave-9/20d） ----
+    "performance_report": (
+        "读逐原语/逐算符项的调用数与耗时、transport 字节/通道、两轮拆分与矫正建议"
+        "（性能真值 oracle：先测再改）"
+    ),
     # ---- 备料（setup 之前的纯数据准备，无会话） ----
     "read_upf": "读赝势文件成赝势袋（径向表/投影子/NLCC/局域势；后续 setup 与填表的唯一来源）",
     "make_mp_kmesh": "由晶格与 k 网格尺寸枚举 MP k 点与权重（k_cart Bohr⁻¹）",
