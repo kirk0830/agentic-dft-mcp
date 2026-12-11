@@ -1,6 +1,9 @@
-# agentic-dft-mcp（`adm`，v0.1.0）
+# agentic-dft-mcp（`adm`）
 
 > Bringing intelligence into DFT engine.
+
+[![version](https://img.shields.io/github/v/tag/kirk0830/agentic-dft-mcp?label=version&sort=semver)](https://github.com/kirk0830/agentic-dft-mcp/tags)
+[![CI](https://github.com/kirk0830/agentic-dft-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/kirk0830/agentic-dft-mcp/actions/workflows/ci.yml)
 
 **中文 | [English](README.en.md)**
 
@@ -175,7 +178,7 @@ PYTHONPATH=python ~/data/micromamba/envs/adm-gpu/bin/python -m adm.mcp          
 PYTHONPATH=python ~/data/micromamba/envs/adm-gpu/bin/python -m adm.mcp stdio    # 显式 transport
 ```
 
-### 3.6 tool 面（47 个，v0.1.0）
+### 3.6 tool 面（47 个）
 
 | 族 | 数量 | tool |
 |---|---|---|
