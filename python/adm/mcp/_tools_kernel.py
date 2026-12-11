@@ -25,6 +25,7 @@ from adm.session import Session
 from adm.session import calc_stress as stress_of
 from adm.session import init_stress_staging
 
+from ._custom_act import applied_block, awaiting_block, custom_items, resolve_contributions
 from ._registry import RegistryError
 from ._values import BAD_ARGUMENT, resolve_array
 from ._metadata import hint_entries
@@ -162,15 +163,19 @@ def eigensolve(
     return record
 
 
-@wired
-def hpsi(session_id: str, ik: int = 0, psi: Any = None, result: Any = None) -> dict:
-    """见 ``adm.session.Session.hpsi``。"""
-    session = session_of(session_id)
-    explicit = _operand(result, session_id)
-    session.hpsi(int(ik), _operand(psi, session_id), explicit)
+#: phase 1 metadata 的下一步指引（card 语言：跑你自己的代码 → 提交贡献 → 再调 hpsi）。
+_HPSI_CUSTOM_GUIDE = (
+    "phase 1 已导出本表达式各项的操作数（diagnostics.custom_act.items[*].operands 的 transport "
+    "描述符，attach 后只读）：在 agent 进程用自己的代码算贡献（(nband, ng_w(ik)) complex128，"
+    "与 hpsi 输出同布局），再带 custom_contribution={项名: 句柄或内联/shm 载荷} 调一次 hpsi"
+)
+
+
+def _hpsi_record(session: object, session_id: str, ik: int, explicit: object) -> dict:
+    """hpsi 的 metadata 基线：显式 ``result`` 时驻留槽没被写，只能回 tool 级摘要。"""
     if explicit is None:
         return _field("hpsi", session_id, "hpsi_apply", kpoint=int(ik))
-    record = tool_meta(
+    return tool_meta(
         "hpsi",
         Session.hpsi,
         session,
@@ -182,6 +187,51 @@ def hpsi(session_id: str, ik: int = 0, psi: Any = None, result: Any = None) -> d
         handles={"hpsi_apply": materialise(session_id, "hpsi_apply", explicit)},
         actions=_NEXT["hpsi"],
     )
+
+
+@wired
+def hpsi(
+    session_id: str,
+    ik: int = 0,
+    psi: Any = None,
+    result: Any = None,
+    custom_contribution: dict | None = None,
+) -> dict:
+    """见 ``adm.session.Session.hpsi``（含 wave-9/20c 自定义项两轮协议）。
+
+    表达式含 ``kind='custom'`` 项时本 tool 就是两轮协议的边界：
+
+    - **phase 1**（``custom_contribution=None``）：内置项照常参考组合，每个自定义项的操作数经
+      bulk transport 导出，metadata ``status="awaiting_custom_contribution"`` +
+      ``diagnostics.custom_act``（操作数描述符 + pending 视图 + 浮点口径）；
+    - **phase 2**（``custom_contribution={项名: 句柄/内联/shm 载荷}``）：契约校验（shape / dtype /
+      布局与单位声明）后按表达式项序左结合累加，metadata ``status="custom_contribution_applied"``。
+      校验失败回同构 ``error.code="contract_violation"``，pending 保留可重交。
+    """
+    session = session_of(session_id)
+    explicit = _operand(result, session_id)
+    coefficients = _operand(psi, session_id)
+    items = custom_items(session)
+    resolved = None
+    if custom_contribution is not None:
+        act_shape = np.shape(
+            session.wfc(int(ik)) if coefficients is None else coefficients
+        )
+        resolved = resolve_contributions(custom_contribution, session_id, act_shape)
+    session.hpsi(int(ik), coefficients, explicit, custom_contribution=resolved)
+    record = _hpsi_record(session, session_id, int(ik), explicit)
+    if not items:
+        return record
+    record["diagnostics"]["custom_act"] = (
+        awaiting_block(session, session_id, int(ik), items, coefficients)
+        if resolved is None
+        else applied_block(int(ik), items, resolved)
+    )
+    record["status"] = record["diagnostics"]["custom_act"]["status"]
+    if resolved is None:
+        record["affordances"] = [
+            {"action": "hpsi", "rationale": _HPSI_CUSTOM_GUIDE}
+        ] + [entry for entry in record["affordances"] if entry.get("action") != "hpsi"]
     return record
 
 

@@ -326,9 +326,11 @@ def wired(fn):
         except RegistryError as error:
             return tool_error(name, error.code, error.message, session_id=session_id)
         except (RuntimeError, ValueError, TypeError, NotImplementedError) as error:
+            # 异常自带 ``code`` 时透传（契约同构错误面，如自定义项 ``contract_violation``）：
+            # 同一类失败在三轨/各 tool 边界必须是同一 code，agent 才能按 code 分支重试。
             return tool_error(
                 name,
-                "primitive_error",
+                getattr(error, "code", "primitive_error"),
                 f"{type(error).__name__}: {error}",
                 session_id=session_id,
             )

@@ -28,7 +28,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from numpy.typing import NDArray
 
@@ -289,6 +289,7 @@ class Session:
         ik: int,
         psi: NDArray[np.complex128] | None = None,
         result: NDArray[np.complex128] | None = None,
+        custom_contribution: Mapping[str, object] | None = None,
     ) -> None:
         """矩阵自由 ``H·ψ`` 作用（不物化 ng×ng 稠密 H），结果覆盖写 ``result``，**无返回**。
 
@@ -305,8 +306,15 @@ class Session:
         （host 侧，势项按项序左结合后单次 FFT 往返，复用 ``adm.scf.hamiltonian`` 参考核）——
         数值与快路径不等（多 FFT 往返），自身对照容差 1e-12。表达式视图见 :meth:`expression_view`，
         增删项见 :meth:`edit_operator_expression`（要逐位请 ``op='reset'`` 回默认）。
+
+        **自定义项两轮协议**（wave-9/20c，``kind="custom"``）：
+        ① 第一段（``custom_contribution=None`` 且表达式含自定义项）⇒ 内置项照常 numpy 参考组合，
+        每个自定义项的操作数经 bulk transport 导出（MCP 层给描述符），``result`` 里**不含**自定义
+        项贡献，会话留下 pending 态（同 ik 至多一个，重复第一段走「替换 + 元数据注明」）；② 第二段
+        （``custom_contribution={项名: 数组}``）⇒ 按声明契约校验（shape / dtype / layout / units）后
+        按表达式项序**左结合**累加到内置参考结果上。代码永不进 server：agent 自己跑代码算贡献。
         """
-        self._impl.hpsi(ik, psi, result)
+        self._impl.hpsi(ik, psi, result, custom_contribution)
 
     # ---- 算符表达式（会话状态数据；ADR-0046 D2，type-register T018） -----------------
     def expression_view(self) -> dict[str, object]:
@@ -325,7 +333,11 @@ class Session:
         return self._impl.expression_view()
 
     def edit_operator_expression(
-        self, op: str, name: str | None = None, kind: str | None = None
+        self,
+        op: str,
+        name: str | None = None,
+        kind: str | None = None,
+        contract: Mapping[str, object] | None = None,
     ) -> dict[str, object]:
         """编辑算符表达式（``op='add' | 'remove' | 'reset'``），返回编辑后的表达式视图。
 
@@ -338,14 +350,22 @@ class Session:
                 ``reset`` 回默认表达式 ``[K, Vloc, Vh, Vxc, KB]``（⇒ act 逐位回快路径）。
             name: 项名（**唯一**；默认项名 = ``kinetic`` / ``vloc`` / ``vh`` / ``vxc`` / ``kb``）。
             kind: 内置算符 kind：``kinetic``（G 空间对角 |G+k|²/2）/ ``vloc``（局域赝势）/
-                ``vh``（Hartree）/ ``vxc``（XC，实空间 v_xc(r) 升 G 空间）/ ``kb``（KB 非局域）。
+                ``vh``（Hartree）/ ``vxc``（XC，实空间 v_xc(r) 升 G 空间）/ ``kb``（KB 非局域）/
+                ``custom``（agent 客户端自写算符，**须**配 ``contract``）。
                 同一 kind 可重复出现（加法语义下即该项的倍数）。
+            contract: ``kind='custom'`` 的契约声明（wave-9/20c）：``inputs``（驻留操作数名列表，
+                可含 ``psi``）/ ``output``（``shape`` / ``dtype`` / ``units`` / ``layout`` 四键）+
+                可选 ``physical_description``。契约只存元数据，**代码永不进 server**。内置 kind 禁带
+                ``contract``。
 
         前置：无（表达式是会话状态；``setup`` 之前也可编辑）。act 需要对应组就绪：``kinetic``/ψ 要
-        ``eigensolve`` 组，``vloc``/``vh``/``vxc`` 要 ``potential`` 组 + 三势驻留，``kb`` 要 ``kb`` 组。
-        非法 kind（含自定义项，属 wave-9/20c）/ 重名 / 未知项名 / 删到空一律显式报错。
+        ``eigensolve`` 组，``vloc``/``vh``/``vxc`` 要 ``potential`` 组 + 三势驻留，``kb`` 要 ``kb`` 组，
+        自定义项要其 ``inputs`` 声明的操作数所属组。重名 / 未知项名 / 删到空 / 契约残缺一律显式报错；
+        编辑会使已有 pending 态失效（元数据注明）。
         """
-        return self._impl.edit_operator_expression(op, name=name, kind=kind)
+        return self._impl.edit_operator_expression(
+            op, name=name, kind=kind, contract=contract
+        )
 
     def rayleigh_ritz(
         self, ik: int, nband: int

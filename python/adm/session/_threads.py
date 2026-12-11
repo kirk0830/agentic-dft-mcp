@@ -27,6 +27,8 @@ from ._guard import require_stress
 from ._threads_stress import ThreadsStressOps
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     import numpy as np
     from numpy.typing import NDArray
 
@@ -73,6 +75,8 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps):
         self._context.init(self._n_threads)
         # 算符表达式是会话状态（type-register T018）：默认 `[K, Vloc, Vh, Vxc, KB]`，惰性。
         self._expression = OperatorExpression()
+        # 两轮自定义项协议的 pending 态（wave-9/20c）：至多一个，第二段提交后清空。
+        self._expression_pending: dict[str, object] | None = None
 
     # ---- 生命周期 -----------------------------------------------------------------
     def setup(
@@ -152,6 +156,7 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps):
         ik: int,
         psi: NDArray[np.complex128] | None = None,
         result: NDArray[np.complex128] | None = None,
+        custom_contribution: Mapping[str, object] | None = None,
     ) -> None:
         """result ← H·psi（两者 (nband, ng_w(ik)) complex128 C 连续，不得别名）。
 
@@ -159,10 +164,12 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps):
         （M2c HPSI 的 None 哨兵语义，threads 轨零跨界同形）。**语义 = 求值当前算符表达式**
         （ADR-0046 D2）：默认表达式整段委托 C++ ``hpsi``（逐位）；非默认表达式走
         ``_expression_act`` 的 numpy 参考组合（host 侧，与 gpu/mpi 轨同一 free function）。
+        ``custom_contribution`` 非 None ⇒ 进两轮协议第二段（wave-9/20c：表达式含
+        ``kind="custom"`` 项时由 agent 客户端提交贡献，server 只做契约校验 + 按项序左结合）。
         """
         context = self._open_context()
-        if not self._expression.is_default:
-            self._expression_act(ik, psi, result)
+        if custom_contribution is not None or not self._expression.is_default:
+            self._expression_act(ik, psi, result, custom_contribution)
             return
         context.hpsi(
             ik,
