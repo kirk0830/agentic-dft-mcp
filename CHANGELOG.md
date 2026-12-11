@@ -3,47 +3,7 @@
 格式：`## [版本] - YYYY-MM-DD`；只记**对外可见**的变化（产品入口 / tool 面 / 物理能力 / 环境前置）。
 内部重构与卡级细节在 `.qoder/docs/tasks/` 与 `.qoder/docs/adr/`（本地私有，ADR-0044），不在此重复。
 
-## [未发布]
-
-### 新增
-
-- **对称性两 tool（wave-8/19d，2026-12-11）**：`calc_symmetry_ops`（备料期 spglib 探测空间群操作，
-  回旋转/平移 + 空间群溯源自检量，大产物走 `buf://prep/` 句柄；spglib 缺失回
-  `error.code = missing_dependency`，不静默降级、也不把它变成硬依赖）与 `symmetrize_rho_g`
-  （会话内把倒空间价密度投回对称子空间：逐自旋通道群平均，g 列表由 `density_g_rows` 的 Miller
-  三元组给出、**不假设行序**；诊断报 `max|Δρ(G)|` 与 `G=0` 电荷不变；单通道结果经布局桥写回驻留
-  `rho_g`）。tool 面 45 → **47**（备料 6 / 非热点 14）。
-- **`push_rho_g` 写入口（三轨同形）**：`rho_g` 从只读场变为可写场，写入口 19 → **20**；零新 wire
-  op / 零 C++ 核改（`FIELD_RHO_G` 在 server 侧本就可写）。
-- **k 网格一般移位（wave-8/19c，2026-12-11）**：`make_mp_kmesh` 增 `shift` 入参，
-  `k_i = (2m + 1 − n + s_i)/(2n_i)`；缺省（`shift=None`）逐位等于标准 MP，`s_i=1` 该轴含 Γ
-  （偶数网格也是）。内核/原语/MCP tool 三层同参。
-- **应力完整性（wave-7，2026-12-11）**：解析应力支持**任意物种数**（局域/KB 非局域/NLCC 三项
-  驱动层逐物种调核累加，C++ 分项核公式零改）× **共线自旋**（`nspin=2`）× **GGA（PBE）**；
-  驻留参考环与 MCP skill `run_scf_to_convergence` 同步解锁；`calc_stress` 增 `stress_state` /
-  `species_index` 入参（自旋/GGA 取数面经句柄图）。三轨（threads/GPU/MPI）原语面同形。
-- **收官矩阵经 MCP 三轨实测**：对 Python 参考腿 15/15 ≤1e-12；对全 SCF 应变 FD 腿
-  多物种 LDA 9.0e-5 / 自旋 LDA 1.2e-10 / GGA 3.1e-7 / 自旋 GGA 3.1e-7 Hartree/Bohr³（容差 1e-3 未放宽）。
-
-### 变更
-
-- **解析应力非局域核对称填充（wave-8/19b，2026-12-11）**：Python 参考层 3×3 矩阵下三角镜像补齐
-  （此前只写上三角），三斜/剪切胞 FD 闭环解锁（剪切 Si 胞实测 1.7e-5，容差 1e-3 未放宽）；
-  C++ Voigt-6 输出与 GPU 轨数值不受影响。
-- **README 动态胶囊（wave-8/19e，2026-12-11）**：中英文标题去掉写死版本号，改动态版本徽章
-  （读最新 tag）+ CI 状态徽章；§3.6 标题版本字样同步清除（带日期的历史实测记录保留）。
-- **内部工作记录私有化（ADR-0044，用户裁决）**：`docs/` 整体移入 `.qoder/docs/`（不入 git），
-  并从全部历史抹除（历史重写 + main/tag 强更，一次性例外）；公开例外：英文 README 移根目录
-  `README.en.md`、命名 lint 注册表移 `tools/naming/`。旧 commit SHA 以本地备份镜像考古。
-
-### 已知边界
-
-- 多物种×GGA 的 FD 对照受限于单份 PBE 赝势数据（状态级两物种表示覆盖正交性；异元素数据待补）。
-- 应力 FD 闭环已解锁三斜/剪切胞（19b 对称填充）；残差仍由硬截断 G 球壳层跳变主导
-  （erf 平滑截断为 follow-up）。
-- 自旋+smearing 的 ζ=0 绝缘体边界偏差在查（BL-stress-spin-smear-fd；开壳层 H+Si 自旋+smearing 已闭合 4.4e-6）。
-
-## [0.1.0] - 2026-12-10
+## [0.1.0] - 2026-12-11
 
 首个产品版本，以 **adm** 之名发布：**agentic-dft-mcp** = MCP server 暴露 SCF 原语 tool，agent 逐轮编排
 （ADR-0021 F-ORCH / ADR-0042 D8）。短名 **adm** = a-gentic d-ft m-cp 首字母，谐音 Adam（第一个人类）——
@@ -52,10 +12,13 @@
 > **版本口径（ADR-0043 D2，用户 2026-12-10 裁决）**：改名批 + README 重写 + CI **并入本 0.1.0 节**，
 > 不另开 0.2.0；完工验收后把 `v0.1.0` tag 平移到含上述内容的 commit。此前以旧名 `abk` 打的 `v0.1.0`
 > tag 点（commit `3f65e56`，16c 发布门全绿）**留作历史**，不再代表当前 0.1.0 内容。
+> **增补（用户 2026-12-11 裁决）**：wave-7 应力完整性 + wave-8（Voigt 对称填充 / k 网格一般移位 /
+> 对称性两 tool / README 动态胶囊）同口径并入本节，不另开 0.2.0；`v0.1.0` tag 平移到 wave-8
+> 收官且 CI 绿的 commit。
 
 ### 新增
 
-- **MCP 原语服务器（45 个 tool）**：session 管理 12 + setup 备料 5 + 热点核 10 + 非热点数值 13 +
+- **MCP 原语服务器（47 个 tool）**：session 管理 12 + setup 备料 6 + 热点核 10 + 非热点数值 14 +
   数据平面 2（`inspect_field` / `push_field`）+ skill/验证 3。`run_scf` 仍是冻结 oracle，不暴露。
 - **自描述 metadata**（`docs/design/mcp-metadata-schema.md`）：每条回传带物理语义/格式单位/上下文
   溯源/affordances/句柄五要素；失败同构（`error.code`）。
@@ -77,23 +40,63 @@
 - **文档**：仓库 `README.md`（定位/快速开始/tool 面/三 backend/范围与 follow-up）；
   `docs/design/agent-scf-orchestration.md` §9「经 MCP tool 调用」（agent 指南）；
   活文档（GUIDE / RULES / AGENTS / docs/design / docs/env）同步 adm 名（历史文档保留旧名）。
+- **应力完整性（wave-7，2026-12-11）**：解析应力支持**任意物种数**（局域/KB 非局域/NLCC 三项
+  驱动层逐物种调核累加，C++ 分项核公式零改）× **共线自旋**（`nspin=2`）× **GGA（PBE）**；
+  驻留参考环与 MCP skill `run_scf_to_convergence` 同步解锁；`calc_stress` 增 `stress_state` /
+  `species_index` 入参（自旋/GGA 取数面经句柄图）。三轨（threads/GPU/MPI）原语面同形。
+- **收官矩阵经 MCP 三轨实测**：对 Python 参考腿 15/15 ≤1e-12；对全 SCF 应变 FD 腿
+  多物种 LDA 9.0e-5 / 自旋 LDA 1.2e-10 / GGA 3.1e-7 / 自旋 GGA 3.1e-7 Hartree/Bohr³（容差 1e-3 未放宽）。
+- **对称性两 tool（wave-8/19d，2026-12-11）**：`calc_symmetry_ops`（备料期 spglib 探测空间群操作，
+  回旋转/平移 + 空间群溯源自检量，大产物走 `buf://prep/` 句柄；spglib 缺失回
+  `error.code = missing_dependency`，不静默降级、也不把它变成硬依赖）与 `symmetrize_rho_g`
+  （会话内把倒空间价密度投回对称子空间：逐自旋通道群平均，g 列表由 `density_g_rows` 的 Miller
+  三元组给出、**不假设行序**；诊断报 `max|Δρ(G)|` 与 `G=0` 电荷不变；单通道结果经布局桥写回驻留
+  `rho_g`）。tool 面 45 → **47**（备料 6 / 非热点 14）。
+- **`push_rho_g` 写入口（三轨同形）**：`rho_g` 从只读场变为可写场，写入口 19 → **20**；零新 wire
+  op / 零 C++ 核改（`FIELD_RHO_G` 在 server 侧本就可写）。
+- **k 网格一般移位（wave-8/19c，2026-12-11）**：`make_mp_kmesh` 增 `shift` 入参，
+  `k_i = (2m + 1 − n + s_i)/(2n_i)`；缺省（`shift=None`）逐位等于标准 MP，`s_i=1` 该轴含 Γ
+  （偶数网格也是）。内核/原语/MCP tool 三层同参。
+
+### 变更
+
+- **解析应力非局域核对称填充（wave-8/19b，2026-12-11）**：Python 参考层 3×3 矩阵下三角镜像补齐
+  （此前只写上三角），三斜/剪切胞 FD 闭环解锁（剪切 Si 胞实测 1.7e-5，容差 1e-3 未放宽）；
+  C++ Voigt-6 输出与 GPU 轨数值不受影响。
+- **README 动态胶囊（wave-8/19e，2026-12-11）**：中英文标题去掉写死版本号，改动态版本徽章
+  （读最新 tag）+ CI 状态徽章；§3.6 标题版本字样同步清除（带日期的历史实测记录保留）。
+- **内部工作记录私有化（ADR-0044，用户裁决）**：`docs/` 整体移入 `.qoder/docs/`（不入 git），
+  并从全部历史抹除（历史重写 + main/tag 强更，一次性例外）；公开例外：英文 README 移根目录
+  `README.en.md`、命名 lint 注册表移 `tools/naming/`。旧 commit SHA 以本地备份镜像考古。
+
+### 已知边界
+
+- 多物种×GGA 的 FD 对照受限于单份 PBE 赝势数据（状态级两物种表示覆盖正交性；异元素数据待补）。
+- 应力 FD 闭环已解锁三斜/剪切胞（19b 对称填充）；残差仍由硬截断 G 球壳层跳变主导
+  （erf 平滑截断为 follow-up）。
+- 自旋+smearing 的 ζ=0 绝缘体边界偏差在查（BL-stress-spin-smear-fd；开壳层 H+Si 自旋+smearing 已闭合 4.4e-6）。
 
 ### 环境前置
 
 - `abk-gpu` 环境新增 `mcp 2.3.0`、`pydantic 2.14.4`、`msgpack 1.2.4`（TUNA 镜像，记录见
   `docs/env/02-packages.md` §6）。单 server 进程覆盖 threads / mpi / gpu 三 backend。
 - mpi 轨需 `build-server*/server/adm_compute_server` 与伪根前缀环境（`docs/env/08-server-build.md` §2）。
+- 对称性两 tool 需 `spglib`（**可选依赖**，三环境已装 2.8.0；缺失时显式 `missing_dependency`
+  报错指路，不是硬依赖）。
 
-### 已验证（发布门，2026-12-10）
+### 已验证（发布门 2026-12-10；wave-8 收官门 2026-12-11）
 
 - agent 式逐轮原语 SCF 对 `reference_scf`：能量/自由能/熵/力/逐 k 谱与占据/逐代轨迹 1e-8 内一致。
 - 三 backend 各跑一遍同一 Si 构型（threads / gpu / mpi 经 MCP 真跑），能量对 threads 参考环 1e-8。
 - `calc_stress` 经 MCP 与 FD harness 闭环（对角差 ~4e-9，容差 1e-3）。
 - `pip install -e .` 后入口 stdio 握手 + `tools/list` 与注册表逐字相同；`server_info = adm-scf/0.1.0`。
+- wave-8 收官门：全量 1301/0、GPU 144/0、MPI 189/0、MCP 134/0；对称化三轨对 oracle G 空间逐位 0 /
+  实空间 ≤1.1e-16，写回后继续 SCF 收敛不破坏；三斜剪切胞 FD 1.7e-5；kmesh 缺省逐位等价；
+  RPC golden 逐位不变；`tools/list` 47 与注册表逐字相同。
 
 ### 不在本版本
 
-GPU k 点 stream 并行 / profiling 驱动优化 / worker 硬崩溃语义 / erf 平滑截断 / 对称化
-（`symmetrize_rho_g`）/ 多物种·自旋·GGA 应力 / 任何 fusion（永久反目标）。
+GPU k 点 stream 并行 / profiling 驱动优化 / worker 硬崩溃语义 / erf 平滑截断 / ir-k 折叠 /
+任何 fusion（永久反目标）。
 注：**micromamba 环境名 `abk-py`/`abk-gpu`/`abk-mpi` 与依赖前缀 `~/soft/abk-deps` 是历史遗留标签**，
 本版本未改名（改名涉及环境重建，另议，ADR-0043 D1）。
