@@ -16,6 +16,12 @@
   禁止把内存诊断变成一次数据平面传输）。
 
 本模块不写 SCF 循环（F-ORCH：编排是 agent 的事），也不 import mcp/pydantic。
+
+**bulk transport（ADR-0046 D3）**：``inspect_field`` 的 ``transport`` 入参把任意尺寸场回传
+**transport 描述符**（shm 段名或 socket endpoint+token，``data=None``），``push_field`` 的 ``data``
+载荷接受 shm 引用 ``{"shm": …}`` 或 socket 模式 ``{"socket": true}``；两者都经
+:mod:`adm.bulk_transport`（backend 无关：export 在 ``read_field`` 之上，import 在 ``write_field``
+之上——GPU 走既有 D2H 快照、MPI 走既有归并口径）。缺省 ``transport=None`` 逐位保持原行为。
 """
 
 from __future__ import annotations
@@ -24,6 +30,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from .. import bulk_transport
 from ._fields import (
     FIELDS,
     GROUPS,
@@ -173,16 +180,22 @@ def read_field(session: object, spec: FieldSpec, index: int | None) -> NDArray[n
     return np.asarray(reader(index) if index is not None else reader())
 
 
-def write_field(
-    session: object, spec: FieldSpec, index: int | None, values: object
-) -> NDArray[np.generic]:
-    """按索引槽写驻留（经既有 ``push_<field>`` 写入口；只读场报 ``READ_ONLY_FIELD``）。"""
+def writer_of(session: object, spec: FieldSpec) -> object:
+    """该场的 ``push_<field>`` 写入口；只读场报 ``READ_ONLY_FIELD``（不静默丢弃）。"""
     writer = getattr(session, "push_" + spec.name, None)
     if not callable(writer):
         raise RegistryError(
             READ_ONLY_FIELD,
             f"{spec.name!r} 只由内核写（无 push_ 入口）：可写场见 registry 的 pushable 标记",
         )
+    return writer
+
+
+def write_field(
+    session: object, spec: FieldSpec, index: int | None, values: object
+) -> NDArray[np.generic]:
+    """按索引槽写驻留（经既有 ``push_<field>`` 写入口；只读场报 ``READ_ONLY_FIELD``）。"""
+    writer = writer_of(session, spec)
     array = array_of(values, spec)
     return np.asarray(writer(index, array) if index is not None else writer(array))
 
@@ -264,6 +277,33 @@ def _failure(
     )
 
 
+def _transport_failure(
+    error: bulk_transport.TransportError,
+    *,
+    field: str,
+    tool: str,
+    session_id: str | None,
+    session: object | None,
+    spec: FieldSpec | None = None,
+) -> dict:
+    """bulk transport 失败 → 错误 metadata（``error.code`` 取 transport 的显式分类，禁静默降级）。
+
+    ``affordances`` 指路两条：``session_status``（诊断里的 ``transport`` 能力表）与本次 tool
+    本身（重试/换传输方式）。
+    """
+    backend = "" if session is None else str(getattr(session, "backend", ""))
+    return error_metadata(
+        quantity=str(field),
+        code=error.code,
+        message=error.message,
+        tool=tool,
+        session_id=session_id,
+        backend=backend,
+        spec=spec if spec is not None else FIELDS.get(str(field)),
+        affordances=("session_status", tool),
+    )
+
+
 def inspect_field(
     session_id: str,
     field: str,
@@ -272,6 +312,7 @@ def inspect_field(
     *,
     scf_step: int | None = None,
     spin: int = 0,
+    transport: str | None = None,
     registry: SessionRegistry | None = None,
 ) -> dict:
     """取一个驻留场的**数据快照 + 自描述 metadata**（大数组只回句柄）。
@@ -283,11 +324,18 @@ def inspect_field(
         kappa: 逐物种场的物种号（``beta_radial`` / ``vloc_form_factor`` 等必须给）。
         scf_step: 自洽轮次（调用方记账；进 ``context.scf_step``，非物理量）。
         spin: 自旋通道号（非磁性闭壳层恒 0；进 ``context.spin``）。
+        transport: bulk 通道偏好（``None``/空 = 现行为：≤4096 内联、超限只回句柄）。
+            ``"shm"`` = POSIX 共享内存优先（任意尺寸回段名描述符，``data=None``）；
+            ``"socket"`` = unix socket raw bytes（回 endpoint+token）。shm 放不下或不可用时
+            按尺寸预算/能力表退 socket；两者皆不可用回 ``error.code``（不静默降级）。
         registry: 会话表（缺省用进程级表；测试自建实例以免互相污染）。
 
     返回：五要素 metadata dict。元素数 ≤ 4096 时 ``data`` 内联（复数拆 real/imag），超阈值
-    ``data=None``（只给句柄 + shape/dtype）。失败（未知会话/未知场/内部场/轨不可达/缺索引）
-    返回同构 dict，错误在 ``error`` 段 + ``affordances`` 给出下一步该调什么。
+    ``data=None``（只给句柄 + shape/dtype）。给了 ``transport`` 时 ``data`` 恒为 ``None``，
+    载荷经 ``transport`` 段（``kind`` / ``name`` 或 ``endpoint``+``token`` / ``shape`` / ``dtype`` /
+    ``nbytes`` / ``direction``）交给 agent：shm 段用 ``adm.bulk_transport.attach_export``
+    零拷贝映射，socket 端点用 ``recv_export`` 接收。失败（未知会话/未知场/内部场/轨不可达/
+    缺索引/传输不可用）返回同构 dict，错误在 ``error`` 段 + ``affordances`` 给出下一步该调什么。
 
     三轨视图差异写在 ``context.view_semantics``（threads 零拷贝 / MPI 快照 / GPU 副本）。
     """
@@ -301,18 +349,56 @@ def inspect_field(
     except RegistryError as error:
         return _failure(error, field=field, tool="inspect_field", session_id=session_id,
                         session=session)
+    backend = str(getattr(resolved, "backend", ""))
+    diagnostics = {"elements": int(values.size), "bytes": int(values.nbytes)}
+    if transport not in (None, ""):
+        try:
+            descriptor = bulk_transport.export(
+                values,
+                session_id=str(session_id),
+                field=spec.name,
+                requested=str(transport),
+            )
+        except bulk_transport.TransportError as error:
+            return _transport_failure(
+                error, field=field, tool="inspect_field", session_id=session_id,
+                session=session, spec=spec,
+            )
+        diagnostics.update(
+            {
+                "transport_kind": descriptor["kind"],
+                "transport_direction": descriptor["direction"],
+                "transport_bytes": descriptor["nbytes"],
+            }
+        )
+        record = build_metadata(
+            spec,
+            values,
+            session_id=str(session_id),
+            backend=backend,
+            tool="inspect_field",
+            inputs=(make_handle(session_id, spec.name),),
+            scf_step=scf_step,
+            kpoint=kpoint,
+            kappa=kappa,
+            spin=int(spin),
+            diagnostics=diagnostics,
+            inline=False,
+        )
+        record["transport"] = descriptor
+        return record
     return build_metadata(
         spec,
         values,
         session_id=str(session_id),
-        backend=str(getattr(resolved, "backend", "")),
+        backend=backend,
         tool="inspect_field",
         inputs=(make_handle(session_id, spec.name),),
         scf_step=scf_step,
         kpoint=kpoint,
         kappa=kappa,
         spin=int(spin),
-        diagnostics={"elements": int(values.size), "bytes": int(values.nbytes)},
+        diagnostics=diagnostics,
     )
 
 
@@ -325,6 +411,7 @@ def push_field(
     *,
     scf_step: int | None = None,
     spin: int = 0,
+    transport: dict | None = None,
     registry: SessionRegistry | None = None,
 ) -> dict:
     """把 caller-owned 数值写回驻留槽（经既有 ``push_<field>``），回写入域的 metadata。
@@ -332,6 +419,9 @@ def push_field(
     参数：
         session_id / field / kpoint / kappa / scf_step / spin / registry: 同 :func:`inspect_field`。
         data: 要写的数组；按该场登记的 dtype 收敛（不做静默 reshape——形状契约由各轨实现校验）。
+            tool 面另接受 bulk 载荷：``{"shm": "<段名>"}``（agent 自建段，server 拷出后立即
+            unlink）或 ``{"socket": true}``（回 endpoint+token，agent 连接发送）。
+        transport: 本层已在传输层消费掉那份载荷时的描述符（只是回执，不参与数值路径）。
 
     返回：五要素 metadata（``provenance.tool="push_field"``；``data`` 是**写入值**的内联，
     不读回驻留 ⇒ MPI 轨不会因为回读多付一次传输）。只读场（``wfc_back`` / ``hpsi_apply`` /
@@ -347,7 +437,16 @@ def push_field(
     except RegistryError as error:
         return _failure(error, field=field, tool="push_field", session_id=session_id,
                         session=session)
-    return build_metadata(
+    diagnostics = {"elements": int(values.size), "bytes": int(values.nbytes)}
+    if transport is not None:
+        diagnostics.update(
+            {
+                "transport_kind": transport.get("kind"),
+                "transport_direction": transport.get("direction"),
+                "transport_bytes": transport.get("nbytes"),
+            }
+        )
+    record = build_metadata(
         spec,
         values,
         session_id=str(session_id),
@@ -358,8 +457,73 @@ def push_field(
         kpoint=kpoint,
         kappa=kappa,
         spin=int(spin),
-        diagnostics={"elements": int(values.size), "bytes": int(values.nbytes)},
+        diagnostics=diagnostics,
     )
+    if transport is not None:
+        record["transport"] = dict(transport)
+    return record
+
+
+def push_field_socket(
+    session_id: str,
+    field: str,
+    kpoint: int | None = None,
+    kappa: int | None = None,
+    *,
+    scf_step: int | None = None,
+    spin: int = 0,
+    registry: SessionRegistry | None = None,
+) -> dict:
+    """``push_field`` 的 socket 模式：**回 endpoint+token**，agent 连接发送后由后台写入驻留。
+
+    写入发生在接收完成时（MCP 一轮一响，agent 拿不到同步返回值），故 metadata 的
+    ``transport.direction="import"`` 且 ``format.shape=None``（形状由 agent 的连接头部给出）；
+    发送完成后用 :func:`inspect_field` 复核驻留值。解析错误（未知会话/只读场/未分配/传输
+    不可用）照旧回同构错误 metadata，不建作业。
+    """
+    table = default_registry() if registry is None else registry
+    session = table.find(session_id)
+    try:
+        resolved, spec = table.resolve(session_id, field)
+        index = require_index(spec, kpoint, kappa)
+        require_group(resolved, spec)
+        writer_of(resolved, spec)  # 只读场在开作业前就拒绝（不留悬空端点）
+        descriptor = bulk_transport.import_socket(
+            dtype=spec.dtype,
+            receiver=lambda array: write_field(resolved, spec, index, array),
+            session_id=str(session_id),
+            field=spec.name,
+        )
+    except RegistryError as error:
+        return _failure(error, field=field, tool="push_field", session_id=session_id,
+                        session=session)
+    except bulk_transport.TransportError as error:
+        return _transport_failure(
+            error, field=field, tool="push_field", session_id=session_id, session=session,
+            spec=None,
+        )
+    record = build_metadata(
+        spec,
+        None,
+        session_id=str(session_id),
+        backend=str(getattr(resolved, "backend", "")),
+        tool="push_field",
+        inputs=(make_handle(session_id, spec.name),),
+        scf_step=scf_step,
+        kpoint=kpoint,
+        kappa=kappa,
+        spin=int(spin),
+        diagnostics={
+            "transport_kind": descriptor["kind"],
+            "transport_direction": descriptor["direction"],
+            "deferred": True,
+            "note": "写入发生在 agent 连接端点发送完成时：之后用 inspect_field 复核驻留值",
+        },
+        shape=None,
+        inline=False,
+    )
+    record["transport"] = descriptor
+    return record
 
 
 #: 组 → 就绪位掩码位。位序取 :data:`adm.mcp._fields.GROUPS` 的登记序，与 wire 契约
@@ -405,7 +569,9 @@ def session_status(
     ``nplane_local`` / ``ng_local_density`` / 6 个就绪位 / ``forces_natom`` /
     ``forces_nspecies`` / ``forces_cutoff_rho_hartree`` Hartree）；``ready_mask`` 是 6 位掩码；
     ``diagnostics`` 带 ``backend`` / ``residency_bytes``（byte，内存/显存预算）/ ``n_ranks``
-    （并行 rank 数，threads/gpu 恒 1）；``handles`` 是当前可取的场句柄表。
+    （并行 rank 数，threads/gpu 恒 1）/ ``transport``（bulk 通道能力表：shm 可用性+容量、
+    socket 监听目录；agent 据此决定 ``inspect_field(transport=...)`` 走哪条）；``handles`` 是当前
+    可取的场句柄表。
     """
     table = default_registry() if registry is None else registry
     session = table.find(session_id)
@@ -447,6 +613,7 @@ def session_status(
             "backend": backend,
             "residency_bytes": resident_bytes(session),
             "n_ranks": int(session.n_ranks),
+            "transport": bulk_transport.probe(),
         },
         "affordances": hint_entries(
             ("setup", "allocate_eigensolve", "allocate_rho", "inspect_field", "clean")

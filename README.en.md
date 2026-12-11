@@ -78,6 +78,14 @@ directly; fields with tens of thousands of numbers never travel through JSON. Fa
 exception but **isomorphic** metadata (`error.code` + `affordances`), so the agent need not write a
 separate branch just to diagnose errors.
 
+Very large arrays additionally have a **zero-disk bulk channel**: `inspect_field(transport="shm")`
+returns a `transport` descriptor, and the agent uses `adm.bulk_transport.attach_export` to map it
+zero-copy in its own process (`/dev/shm`, owner-only); for write-back, `push_field` accepts
+`{"shm": <segment name>}` or `{"socket": true}` (a unix socket fallback with a one-shot token).
+When shm cannot fit or is unavailable, the channel automatically falls back to socket based on the
+size budget; if neither is available it surfaces an explicit `error.code` — the 4096 threshold and
+the tool surface both stay unchanged.
+
 **The division of labor is clear**: physical guardrails (conservation, convergence criteria,
 GPU/memory budgets, unit conventions) are enforced by the kernel — the agent cannot improvise
 physics. But the **freedom of orchestration** belongs entirely to the agent: ordering, whether to

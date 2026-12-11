@@ -146,6 +146,10 @@ def setup(session_id: str, lattice: Any = None, cutoff: float = 0.0, k_cart: Any
 def clean(session_id: str) -> dict:
     """见 ``adm.session.Session.clean``。"""
     session = default_registry().get(session_id)
+    # bulk transport 的 export 段指向即将释放的驻留缓冲：先 unlink 再 clean（ADR-0046 D3）。
+    from adm import bulk_transport
+
+    bulk_transport.release_session(str(session_id))
     session.clean()
     record = tool_meta(
         "clean",

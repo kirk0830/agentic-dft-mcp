@@ -262,9 +262,22 @@ def build_metadata(
     kappa: int | None = None,
     spin: int = 0,
     diagnostics: dict | None = None,
+    shape: object = _ABSENT,
+    inline: bool = True,
 ) -> dict:
-    """五要素自描述 metadata（``values`` 是该场当前值，只用于 shape/dtype 与内联判断）。"""
+    """五要素自描述 metadata（``values`` 是该场当前值，只用于 shape/dtype 与内联判断）。
+
+    ``shape`` 缺省（:data:`_ABSENT`）取 ``values`` 的实际形状；显式 ``None`` 表示"形状尚未
+    可知"（socket import 方向：形状由 agent 的连接头部给出）。``inline=False`` 时不内联
+    ``data``（bulk transport 模式：载荷在段/连接里，不重复进 JSON）。
+    """
     array = np.asarray(values)
+    if shape is _ABSENT:
+        resolved_shape: list[int] | None = list(array.shape)
+    elif shape is None:
+        resolved_shape = None
+    else:
+        resolved_shape = [int(value) for value in shape]
     return {
         "schema_version": SCHEMA_VERSION,
         "quantity": spec.name,
@@ -273,7 +286,7 @@ def build_metadata(
         "units": spec.units,
         "format": {
             "dtype": np.dtype(spec.dtype).name,
-            "shape": list(array.shape),
+            "shape": resolved_shape,
             "layout": spec.layout,
             "space": spec.space,
             "shape_rule": describe_shape(spec),
@@ -292,7 +305,7 @@ def build_metadata(
         "diagnostics": dict(diagnostics or {}),
         "affordances": affordance_entries(spec),
         "handles": {spec.name: make_handle(session_id, spec.name)},
-        "data": inline_payload(array),
+        "data": inline_payload(array) if inline else None,
     }
 
 
