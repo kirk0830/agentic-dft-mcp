@@ -121,8 +121,11 @@
 - 回归：关键物理量存 golden 参考值（含容差与来源说明）。
 - 编排者验收清单：契约符合 / 规范符合 / 测试充分 / 无越界（未触碰隔壁仓库、未引入未批准依赖）。
 
-## 8. 仓库管理【待议】
-- 提案：git init；`main` 受保护；短生命周期 `feat/*` / `fix/*` 分支；Conventional Commits。
+## 8. 仓库管理【已定，ADR-0045，用户 2026-12-11 裁决】
+- `main` 受 GitHub branch protection 保护；一切改动走短生命周期 `feat/*` / `fix/*` 分支 →
+  push 分支 → PR → CI 检查绿 → merge；Conventional Commits。直推 main 退休
+  （ADR-0044 D2 历史重写强更为已执行完毕的一次性例外）。
+- 发布 tag 在 merge 后的 main commit 上打/平移并 push tag。
 - ADR 门禁：架构变更必须先有被接受的 ADR。
 - 任务卡与验收记录入库（`.qoder/docs/tasks/`，本地私有，ADR-0044），保证可追溯。
 - 【已定】依赖获取：apt 国内镜像（aliyun/TUNA/USTC）+ TUNA nvidia-cuda 镜像 WSL-Ubuntu

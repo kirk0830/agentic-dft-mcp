@@ -41,6 +41,7 @@
 **dashboard 滚动规则（机制 A 权威单点 + 滚动窗口）**：`dashboard.json` 的 `next_action` 只保留 ≤2000 字符的**「当前」段**（活跃卡 + 下一步 + 未决须问用户的问题 + 最近验收锚点 + 权威声明），**整段替换制**，禁 append 混写。每验收一卡：旧「当前」段**逐字**滚入 `.qoder/docs/history/` 存档文件头部，「当前」段重写为最新状态。存档只供考古，**新会话禁读**。
 
 **push 存档安全门（ADR-0040，用户 2026-12-09 裁决）**：committed-code handoff（push/PR/merge）前的**隐式 L3 安全审查门 standing 预授权跳过**——编排者不再每次询问，直接 skip + push。**显式 `/security-scan` 请求仍正常路由**（不在预授权范围）。其它 push 前职责不变（变更已 commit、`.zed/` 不提交、不 force-push main〔superseded by ADR-0044 D2 一次性例外，2026-12-10：docs 私有化历史重写强更 main+tag，执行后规则恢复〕、敏感文件不提交）。
+〔**直推 main 路线退休（ADR-0045，用户 2026-12-11 裁决）**：v0.1.0 发布后 main 受 branch protection 保护，一切改动走 `feat/*`/`fix/*` 分支 → push 分支 → PR → CI 检查绿 → merge；standing「修到绿为止」口径 = PR 检查绿；发布 tag 在 merge 后的 main commit 上打/平移。〕
 
 ## 文档地图
 - `.qoder/docs/GUIDE.md` — **断点续做向导（新会话入口）**：引用 dashboard + 文档体系 + 工作流 + 环境命令 + 续做步骤
