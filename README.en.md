@@ -215,11 +215,12 @@ PYTHONPATH=python ~/data/micromamba/envs/adm-gpu/bin/python -m adm.mcp          
 PYTHONPATH=python ~/data/micromamba/envs/adm-gpu/bin/python -m adm.mcp stdio    # explicit transport
 ```
 
-### 3.6 The tool surface (47 tools)
+### 3.6 The tool surface (48 tools)
 
 | Family | Count | Tools |
 |---|---|---|
 | Session management & allocation | 12 | `init_session` `list_sessions` `session_status` `setup` `clean` `close` `allocate_eigensolve` `allocate_kb` `allocate_rho` `allocate_potential` `allocate_forces` `allocate_stress` |
+| Operator expression (session state) | 1 | `edit_operator_expression` (`op=add/remove/reset`; additions only, lazy: the next `hpsi` evaluates it; only `reset` back to the default expression is bitwise) |
 | Setup preparation (sessionless) | 6 | `read_upf` `make_mp_kmesh` `generate_gbas_k` `estimate_nbands` `calc_vnn` `calc_symmetry_ops` |
 | Hot kernels | 10 | `eigensolve` `hpsi` `rayleigh_ritz` `accept_wfc` `rho_from_wfc` `potential_grid` `grid_to_g` `g_to_grid` `forces` `calc_stress` |
 | Non-hot numerics | 14 | `calc_occupation` `accumulate_rho` `calc_energy` `calc_drho` `check_rho_e_conv` `mix_rho` `init_wfc` `solve_warm` `init_rho_from_atomic` `init_kbproj_vloc_core_tables` `init_gplusk_ekin_kb` `calc_vh_vloc_vxc` `set_positions_charges` `symmetrize_rho_g` |

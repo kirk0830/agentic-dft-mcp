@@ -570,8 +570,9 @@ def session_status(
     ``forces_nspecies`` / ``forces_cutoff_rho_hartree`` Hartree）；``ready_mask`` 是 6 位掩码；
     ``diagnostics`` 带 ``backend`` / ``residency_bytes``（byte，内存/显存预算）/ ``n_ranks``
     （并行 rank 数，threads/gpu 恒 1）/ ``transport``（bulk 通道能力表：shm 可用性+容量、
-    socket 监听目录；agent 据此决定 ``inspect_field(transport=...)`` 走哪条）；``handles`` 是当前
-    可取的场句柄表。
+    socket 监听目录；agent 据此决定 ``inspect_field(transport=...)`` 走哪条）；
+    ``handles`` 是当前可取的场句柄表；``expression`` 是算符表达式视图（项名/kind/顺序/每项契约/
+    ``is_default`` / ``act_path`` = ``fast-path`` 或 ``reference-composition``；ADR-0046 D2）。
     """
     table = default_registry() if registry is None else registry
     session = table.find(session_id)
@@ -596,7 +597,9 @@ def session_status(
         "schema_version": SCHEMA_VERSION,
         "quantity": "session_status",
         "symbol": "",
-        "physical_description": "会话状态：21 标量 + 就绪位 + 内存/并行诊断 + 可取场句柄",
+        "physical_description": (
+            "会话状态：21 标量 + 就绪位 + 内存/并行诊断 + 可取场句柄 + 算符表达式视图"
+        ),
         "units": "",
         "format": {},
         "context": {
@@ -621,5 +624,6 @@ def session_status(
         "scalars": {name: _scalar_value(session, name) for name in SCALAR_NAMES},
         "ready_mask": ready_mask_of(session),
         "handles": resident_handles(session, str(session_id)),
+        "expression": session.expression_view(),
         "data": None,
     }

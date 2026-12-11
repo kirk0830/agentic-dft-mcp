@@ -24,11 +24,23 @@
 - **client 助手** `adm.bulk_transport`：纯 numpy + 标准库（不 import server / mcp），
   `attach_export` / `detach` / `make_import` / `import_payload` / `recv_export` / `send_import`。
 - **文档**：`docs/design/mcp-metadata-schema.md` 新增 §8 bulk transport 契约；README 数据平面对应一句。
+- **算符表达式（OperatorExpression，ADR-0046 D2）**：会话状态数据
+  `H = K + Vloc + Vh + Vxc + KB`（只加号；项名唯一；内置五项 `kinetic` / `vloc` / `vh` / `vxc` / `kb`），
+  构造与编辑是声明式的（**惰性**——求值边界是 `hpsi`，签名不变、语义 = 求值当前表达式）。
+  默认表达式**整段委托**既有 `hpsi`（`potential_grid()` 合并势 → 单次 IFFT → 薄 sum），三轨
+  **逐位**不变；编辑后的非默认表达式走 host 侧 numpy **参考组合**（复用 `adm.scf.hamiltonian`
+  参考核，势项按项序左结合后单次 FFT 往返），自身对照容差 1e-12——多 FFT 往返 ⇒ 数值 ≠ 快路径，
+  要逐位请 `reset` 回默认。
+- **新 tool** `edit_operator_expression`（`op=add/remove/reset`；`kind` 限内置五项），表达式视图
+  （项名 / kind / 顺序 / 每项契约 / `is_default` / `act_path`）折叠进 `session_status.expression`。
+  **tool 面 47 → 48**。零 C++ 改动、零新 wire op（RPC golden 逐位不变）；自定义项（agent 自写
+  代码叶子）留待后续。
 
 ### 不变
 
-- tool 面保持 **47**；4096 内联阈值不放宽；MPI RPC wire / codec 帧 / golden 逐位不变；
-  三轨（threads/gpu/mpi）round-trip 逐位一致（`max|Δ| == 0`）。
+- tool 面 **48**（其中 bulk 通道本身不新增 tool，算符表达式 +1 见上）；4096 内联阈值不放宽；
+  MPI RPC wire / codec 帧 / golden 逐位不变；三轨（threads/gpu/mpi）round-trip 逐位一致
+  （`max|Δ| == 0`）。
 
 ## [0.1.0] - 2026-12-11
 

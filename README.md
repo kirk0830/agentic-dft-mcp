@@ -182,11 +182,12 @@ PYTHONPATH=python ~/data/micromamba/envs/adm-gpu/bin/python -m adm.mcp          
 PYTHONPATH=python ~/data/micromamba/envs/adm-gpu/bin/python -m adm.mcp stdio    # 显式 transport
 ```
 
-### 3.6 tool 面（47 个）
+### 3.6 tool 面（48 个）
 
 | 族 | 数量 | tool |
 |---|---|---|
 | session 管理与分配 | 12 | `init_session` `list_sessions` `session_status` `setup` `clean` `close` `allocate_eigensolve` `allocate_kb` `allocate_rho` `allocate_potential` `allocate_forces` `allocate_stress` |
+| 算符表达式（会话状态） | 1 | `edit_operator_expression`（`op=add/remove/reset`；只加号、惰性：下一次 `hpsi` 才求值；`reset` 回默认表达式才逐位） |
 | setup 备料（无会话） | 6 | `read_upf` `make_mp_kmesh` `generate_gbas_k` `estimate_nbands` `calc_vnn` `calc_symmetry_ops` |
 | 热点核 | 10 | `eigensolve` `hpsi` `rayleigh_ritz` `accept_wfc` `rho_from_wfc` `potential_grid` `grid_to_g` `g_to_grid` `forces` `calc_stress` |
 | 非热点数值 | 14 | `calc_occupation` `accumulate_rho` `calc_energy` `calc_drho` `check_rho_e_conv` `mix_rho` `init_wfc` `solve_warm` `init_rho_from_atomic` `init_kbproj_vloc_core_tables` `init_gplusk_ekin_kb` `calc_vh_vloc_vxc` `set_positions_charges` `symmetrize_rho_g` |

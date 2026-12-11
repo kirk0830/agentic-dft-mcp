@@ -1,11 +1,12 @@
-"""MCP server 装配：把 47 个 SCF 原语 tool 注册到一个 :class:`MCPServer`（ADR-0042 D1/D2）。
+"""MCP server 装配：把 48 个 SCF 原语 tool 注册到一个 :class:`MCPServer`（ADR-0042 D1/D2）。
 
 产品形态（F-ORCH / ADR-0021）：**agent 一轮一轮亲自编排**，server 只暴露原语。故本文件**没有**
 SCF 流程：它只做三件事——建 server、按族注册 tool（描述取目标原语 docstring，单一来源）、跑 stdio。
 
-tool 分五族 + 两个折叠面（见 ``docs/design/mcp-metadata-schema.md`` §7）：
+tool 分六族 + 两个折叠面（见 ``docs/design/mcp-metadata-schema.md`` §7）：
 
 - session 管理与分配：``init_session`` … ``allocate_stress``
+- 算符表达式：``edit_operator_expression``（会话状态；ADR-0046 D2，视图折叠进 ``session_status``）
 - setup 备料（无会话）：``read_upf`` / ``make_mp_kmesh`` / ``generate_gbas_k`` /
   ``estimate_nbands`` / ``calc_vnn`` / ``calc_symmetry_ops``
 - 热点核：``eigensolve`` … ``calc_stress``
@@ -80,6 +81,7 @@ from adm.validation import validate_stress_fd as stress_harness
 from . import (
     _data,
     _tools_data,
+    _tools_expression,
     _tools_kernel,
     _tools_numeric,
     _tools_prep,
@@ -126,7 +128,11 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...]]] = {
     # ---- session 管理与分配 ----
     "init_session": (_tools_session.init_session, Session.__init__, ("setup", "session_status")),
     "list_sessions": (_tools_session.list_sessions, registry_sessions, ("session_status",)),
-    "session_status": (_tools_session.session_status, _data.session_status, ("inspect_field", "setup")),
+    "session_status": (
+        _tools_session.session_status,
+        _data.session_status,
+        ("inspect_field", "edit_operator_expression", "setup"),
+    ),
     "setup": (
         _tools_session.setup,
         Session.setup,
@@ -152,6 +158,12 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...]]] = {
         ("set_positions_charges", "init_kbproj_vloc_core_tables", "forces"),
     ),
     "allocate_stress": (_tools_session.allocate_stress, Session.allocate_stress, ("calc_stress",)),
+    # ---- 算符表达式（会话状态；ADR-0046 D2） ----
+    "edit_operator_expression": (
+        _tools_expression.edit_operator_expression,
+        Session.edit_operator_expression,
+        ("hpsi", "session_status"),
+    ),
     # ---- setup 备料（无会话） ----
     "read_upf": (_tools_prep.read_upf, read_upf, ("allocate_kb", "init_kbproj_vloc_core_tables")),
     "make_mp_kmesh": (_tools_prep.make_mp_kmesh, make_mp_kmesh, ("setup", "generate_gbas_k")),
@@ -165,7 +177,11 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...]]] = {
     ),
     # ---- 热点核 ----
     "eigensolve": (_tools_kernel.eigensolve, Session.eigensolve, ("calc_occupation", "inspect_field")),
-    "hpsi": (_tools_kernel.hpsi, Session.hpsi, ("rayleigh_ritz", "inspect_field")),
+    "hpsi": (
+        _tools_kernel.hpsi,
+        Session.hpsi,
+        ("rayleigh_ritz", "inspect_field", "edit_operator_expression"),
+    ),
     "rayleigh_ritz": (_tools_kernel.rayleigh_ritz, Session.rayleigh_ritz, ("accept_wfc",)),
     "accept_wfc": (_tools_kernel.accept_wfc, Session.accept_wfc, ("solve_warm", "eigensolve")),
     "rho_from_wfc": (_tools_kernel.rho_from_wfc, Session.rho_from_wfc, ("accumulate_rho", "calc_drho")),
@@ -249,7 +265,8 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...]]] = {
 #: tool 面清单（顺序即注册顺序；测试与文档都用它当"清单一致"的判据）。
 TOOL_NAMES: tuple[str, ...] = tuple(_SPEC)
 
-#: tool 数（47 = 12 session + 6 备料 + 10 热点核 + 14 非热点 + 2 数据平面 + 3 skill/验证）。
+#: tool 数（48 = 12 session + 1 算符表达式 + 6 备料 + 10 热点核 + 14 非热点 + 2 数据平面
+#: + 3 skill/验证）。
 TOOL_COUNT = len(TOOL_NAMES)
 
 
@@ -260,7 +277,7 @@ def tool_description(name: str) -> str:
 
 
 def register(mcp: Any) -> None:
-    """把 47 个 tool 逐个挂到 ``mcp``（:class:`mcp.server.mcpserver.MCPServer`）。"""
+    """把 48 个 tool 逐个挂到 ``mcp``（:class:`mcp.server.mcpserver.MCPServer`）。"""
     for name, (fn, _target, actions) in _SPEC.items():
         mcp.add_tool(fn, name=name, description=describe_tool(_SPEC[name][1], actions))
 

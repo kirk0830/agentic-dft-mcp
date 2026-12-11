@@ -146,11 +146,16 @@ class HotOps:
 
         ``psi=None`` ⇒ 驻留 ``wfc(ik)``（front）；``result=None`` ⇒ 驻留 ``hpsi_apply(ik)``
         （与 threads/MPI 轨同一 None 哨兵语义）。显式 ``result`` 时**只**写调用方数组（threads
-        轨同一行为：``hpsi_apply`` 不动）。
+        轨同一行为：``hpsi_apply`` 不动）。**语义 = 求值当前算符表达式**（ADR-0046 D2）：默认
+        表达式整段委托 cupy ``hpsi``（逐位）；非默认表达式走 ``_expression_act`` 的 numpy
+        参考组合（host 侧，与 threads/mpi 同一 free function）。
         """
         workspace = self._open_workspace()
         cupy = workspace.cupy
         key = self._check_ik(ik, "hpsi")
+        if not self._expression.is_default:
+            self._expression_act(key, psi, result)
+            return
         coefficients = (
             workspace.array("wfc", key)
             if psi is None

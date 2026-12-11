@@ -107,6 +107,11 @@ AFFORDANCES: dict[str, str] = {
     "allocate_forces": "分配力所需的逐物种 ragged 表与位置/电荷槽",
     "allocate_stress": "按 α 预分配应力 E 组 staging（Ewald 表按 α 定容量；须在力之后调用）",
     "clean": "释放驻留缓冲与 FFT 计划（mpi 轨 server 仍活着，可重 setup）",
+    # ---- 算符表达式（会话状态；ADR-0046 D2） ----
+    "edit_operator_expression": (
+        "编辑算符表达式 H = K + Vloc + Vh + Vxc + KB（只加号、惰性：下一次 hpsi 才求值；"
+        "reset 回默认快路径才逐位）"
+    ),
     # ---- 数据平面 ----
     "inspect_field": "取本场数据快照 + 元信息（大数组只回句柄，不复制；超过内联阈值时 data 为 null）",
     "push_field": "把 caller-owned 数值写回驻留槽（混合推进/暖启动/坐标与表格更新）",
