@@ -110,6 +110,10 @@ SERVER_INSTRUCTIONS = (
     "大数组只回句柄 ``buf://session/<id>/<field>``（驻留场）或 ``buf://prep/<kind><n>``（备料/会话槽）："
     "把句柄字符串当参数传回即可，不要试图把几万个数的 JSON 搬来搬去；元素数 ≤4096 时会内联在 "
     "metadata 的 ``data`` 里。\n"
+    "要把 >4096 元素的场拿到 agent 自己的 numpy：``inspect_field(transport=\"shm\")`` 回 transport "
+    "描述符（``adm.bulk_transport.attach_export`` 零拷贝映射），写回用 ``push_field`` 的 "
+    "``{\"shm\": 段名}`` 载荷或 ``{\"socket\": true}``（socket 模式回 endpoint+token，agent 连接发送）；"
+    "shm 与 socket 都不可用时回 ``error.code``，不会静默降级。\n"
     "每条返回值都是自描述 metadata：``physical_description``（是什么）、``format``（dtype/shape/布局）、"
     "``units``、``context``（会话/后端/视图语义）、``diagnostics``（status 枚举字符串 + 诊断量）、"
     "``affordances``（下一步该调谁）、``handles``、``error``（失败时，``code`` 机器可读）。\n"
@@ -263,6 +267,11 @@ def register(mcp: Any) -> None:
 
 def build_server(name: str = SERVER_NAME, version: str = "0.1.0") -> Any:
     """构造并注册好 tool 的 server（**唯一** import ``mcp`` 的地方：无该依赖的环境在此报错）。"""
+    from adm import bulk_transport
+
+    # 崩掉的旧 server 留下的 shm 段 / socket 文件：启动时按命名空间扫一次（ADR-0046 D3）。
+    bulk_transport.sweep_orphans()
+
     from mcp.server.mcpserver import MCPServer
 
     mcp = MCPServer(name=name, version=version, instructions=SERVER_INSTRUCTIONS)

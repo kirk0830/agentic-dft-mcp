@@ -3,6 +3,33 @@
 格式：`## [版本] - YYYY-MM-DD`；只记**对外可见**的变化（产品入口 / tool 面 / 物理能力 / 环境前置）。
 内部重构与卡级细节在 `.qoder/docs/tasks/` 与 `.qoder/docs/adr/`（本地私有，ADR-0044），不在此重复。
 
+## [未发布]
+
+### 新增
+
+- **数据平面零盘 bulk 通道（ADR-0046 D3）**：`inspect_field` 增可选 `transport` 参数
+  （`"shm"` / `"socket"`；缺省 `None` 行为逐位不变——≤4096 内联、超限只回句柄）。
+  给 `transport` 时任意尺寸的场回 **transport 描述符**（`kind` / `name` 或 `endpoint`+`token` /
+  `shape` / `dtype` / `nbytes` / `direction`）且 `data` 为 `null`；agent 用
+  `adm.bulk_transport.attach_export(name, shape, dtype)` 在自己进程里**零拷贝**映射 `/dev/shm`
+  段（owner-only 0600，段名 `adm-<pid>-<sid>-<field>-<seq>`）。
+- **写回**：`push_field` 的 `data` 另接受 `{"shm": "<段名>"}`（或直接
+  `adm.bulk_transport.import_payload(array)` 的载荷：段名 + shape/dtype）与 `{"socket": true}`。
+  shm 段被 server 拷进驻留后**立即 unlink**；socket 模式回 `endpoint`+`token`（一次性），
+  agent `send_import(...)` 发送后由后台写入驻留。
+- **选路与诊断**：`/dev/shm` 优先；单场 `nbytes > 可用容量//2` 或 shm 不可用时自动退 unix socket
+  （owner-only 监听目录、一次性 token、独立小头部，不触 MPI RPC wire）；两者皆不可用回显式
+  `error.code = transport_unavailable`（禁静默降级）。能力表进
+  `session_status.diagnostics.transport`；崩溃残留由 server 启动清扫（只删 `adm-<dead-pid>-*` 且同 uid）。
+- **client 助手** `adm.bulk_transport`：纯 numpy + 标准库（不 import server / mcp），
+  `attach_export` / `detach` / `make_import` / `import_payload` / `recv_export` / `send_import`。
+- **文档**：`docs/design/mcp-metadata-schema.md` 新增 §8 bulk transport 契约；README 数据平面对应一句。
+
+### 不变
+
+- tool 面保持 **47**；4096 内联阈值不放宽；MPI RPC wire / codec 帧 / golden 逐位不变；
+  三轨（threads/gpu/mpi）round-trip 逐位一致（`max|Δ| == 0`）。
+
 ## [0.1.0] - 2026-12-11
 
 首个产品版本，以 **adm** 之名发布：**agentic-dft-mcp** = MCP server 暴露 SCF 原语 tool，agent 逐轮编排

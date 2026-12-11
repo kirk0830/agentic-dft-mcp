@@ -29,11 +29,19 @@ from __future__ import annotations
 
 import numpy as np
 
+from .. import bulk_transport as _transport
+
 from ._fields import NPT, NPT3, SPACE_REAL, FIELDS
 from ._registry import BAD_HANDLE, RegistryError, make_handle, parse_handle
 
 #: 备料产物的句柄前缀（进程内、与 session 无关：备料是 setup 之前的纯数据）。
 PREP_PREFIX = "buf://prep/"
+
+#: bulk transport 载荷键（ADR-0046 D3）：``{"shm": "<段名>"}`` / ``{"socket": true}``。
+#: 只被 ``push_field`` 接受（其余数组入参仍要会话槽句柄或内联载荷）。
+#: 常量本身归 ``adm.bulk_transport``（client 与 server 共用的载荷契约），此处只重导出名字。
+SHM_KEY = _transport.SHM_KEY
+SOCKET_KEY = _transport.SOCKET_KEY
 
 #: 把驻留**字段**句柄当数组入参的错误 code（布局行序 ≠ caller-owned C-order，禁静默换序）。
 RESIDENT_AS_ARG = "resident_field_as_argument"
@@ -144,9 +152,31 @@ def is_handle(reference: object) -> bool:
     return isinstance(reference, str) and reference.startswith("buf://")
 
 
+def transport_payload(data: object) -> tuple[str, dict] | None:
+    """识别 bulk transport 载荷（ADR-0046 D3）：``("shm", {…})`` / ``("socket", {…})`` / ``None``。
+
+    只认两种形状——``{"shm": "<段名>", "shape": …, "dtype": …}``（agent 自建段引用）与
+    ``{"socket": true}``（socket 模式，tool 回 endpoint+token 后 agent 连接发送）。
+    其余 dict（含既有 ``{"real": …, "imag": …}`` 内联）原样返回 ``None``，走既有路径。
+    """
+    if not isinstance(data, dict) or not data:
+        return None
+    if SHM_KEY in data:
+        return "shm", dict(data)
+    if data.get(SOCKET_KEY) is True or str(data.get("transport", "")) == "socket":
+        return "socket", dict(data)
+    return None
+
+
 def array_payload(values: object) -> np.ndarray:
     """JSON 载荷 → numpy：普通嵌套列表直转；``{"real": …, "imag": …}`` 还原复数（内联格式的逆）。"""
     if isinstance(values, dict):
+        if SHM_KEY in values or SOCKET_KEY in values:
+            raise RegistryError(
+                BAD_ARGUMENT,
+                "bulk transport 载荷（{shm}/{socket}）只被 push_field 接受：其它原语的数组入参"
+                "请用会话槽句柄或内联 {real, imag} / 嵌套列表",
+            )
         real = np.asarray(values.get("real", []), dtype=np.float64)
         imag = np.asarray(values.get("imag", []), dtype=np.float64)
         if real.shape != imag.shape:

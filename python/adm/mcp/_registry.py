@@ -115,6 +115,10 @@ class SessionRegistry:
     def close(self, session_id: str) -> None:
         """注销并释放（委托 session 的 ``close()``：threads/gpu 清驻留，mpi 连 server 一起收）。"""
         session = self.get(session_id)
+        # bulk transport 的 export 段随会话消失（ADR-0046 D3：clean/close 时 unlink）。
+        from adm import bulk_transport
+
+        bulk_transport.release_session(str(session_id))
         del self._sessions[str(session_id)]
         close = getattr(session, "close", None)
         if callable(close):

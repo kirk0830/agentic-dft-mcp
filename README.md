@@ -60,6 +60,10 @@ v0.1.0 的 server 只暴露**原语（primitive）**，不提供"一键跑完整
 
 小数组（元素数 ≤ 4096，如本征值／占据／力／小矩阵）直接内联；几万个数的场绝不走 JSON。失败不是
 异常，而是**同构**的 metadata（`error.code` + `affordances`），agent 不必为查错写另一条分支。
+超大数组另有**零盘 bulk 通道**：`inspect_field(transport="shm")` 回 `transport` 描述符，用
+`adm.bulk_transport.attach_export` 在自己的进程里零拷贝映射（`/dev/shm`，owner-only）；写回用
+`push_field` 收 `{"shm": 段名}` 或 `{"socket": true}`（unix socket 退路，一次性 token）。shm 放不
+下或不可用时按尺寸预算自动退 socket，两者皆不可用则显式 `error.code`——阈值 4096 与工具面都不变。
 
 **分工是清楚的**：物理护栏（守恒、收敛判据、显存／内存预算、单位约定）由 kernel 强制，agent 不能
 即兴改物理；而**编排自由度**完全在 agent 手里——先后顺序、要不要重取视图、用哪条路径、什么时候
