@@ -33,8 +33,20 @@
   要逐位请 `reset` 回默认。
 - **新 tool** `edit_operator_expression`（`op=add/remove/reset`；`kind` 限内置五项），表达式视图
   （项名 / kind / 顺序 / 每项契约 / `is_default` / `act_path`）折叠进 `session_status.expression`。
-  **tool 面 47 → 48**。零 C++ 改动、零新 wire op（RPC golden 逐位不变）；自定义项（agent 自写
-  代码叶子）留待后续。
+  **tool 面 47 → 48**。零 C++ 改动、零新 wire op（RPC golden 逐位不变）。
+- **自定义算符项（agent 自写代码叶子，ADR-0046 D1/D4）**：`edit_operator_expression` 的
+  `kind="custom"` 接受契约声明 `contract={inputs, output}`（`inputs` = 所需驻留场名列表 +
+  `psi`；`output` = `shape` / `dtype` / `units` / `layout`）。server 只持**名字 + 契约**，
+  **代码永不进 server**；契约缺项/未知操作数/与 `Hψ` 输出不兼容一律 `error.code =
+  contract_violation`。
+- **两轮 `hpsi` client 执行环**：表达式含自定义项时，第一次 `hpsi`（不给
+  `custom_contribution`）让内置项走 numpy 参考组合、把各项声明的操作数经 bulk transport 导出
+  （`diagnostics.custom_act.items[*].operands` 的 transport 描述符），回 `status =
+  awaiting_custom_contribution` + 提交指引；agent 在自己进程算好贡献后带
+  `hpsi(custom_contribution={项名: 句柄/内联/shm 载荷})` 再调一次，kernel 按契约校验
+  （shape / dtype / 布局与单位声明）后**按表达式项序左结合**累加到参考组合结果上，回
+  `status = custom_contribution_applied`。校验失败同构报错且 pending 保留可重交；
+  `tools/list` 仍 **48 逐字**（只扩 `hpsi` 入参）；零 C++ 改动、零新 wire op（RPC golden 逐位不变）。
 
 ### 不变
 

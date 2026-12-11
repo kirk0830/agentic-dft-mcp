@@ -25,10 +25,17 @@ def edit_operator_expression(
     op: str = "reset",
     name: str | None = None,
     kind: str | None = None,
+    contract: dict | None = None,
 ) -> dict:
-    """见 ``adm.session.Session.edit_operator_expression``。"""
+    """见 ``adm.session.Session.edit_operator_expression``。
+
+    ``kind="custom"`` 必须带 ``contract``（wave-9/20c）：``inputs``（驻留操作数名 + ``psi``）/
+    ``output``（``shape``/``dtype``/``units``/``layout``）/ 可选 ``physical_description``。契约只
+    存元数据，**代码永不进 server**——agent 在客户端自己算贡献，经 ``hpsi(custom_contribution=...)``
+    提交（两轮协议第二段）。
+    """
     session = default_registry().get(session_id)
-    view = session.edit_operator_expression(str(op), name=name, kind=kind)
+    view = session.edit_operator_expression(str(op), name=name, kind=kind, contract=contract)
     return tool_meta(
         "edit_operator_expression",
         Session.edit_operator_expression,

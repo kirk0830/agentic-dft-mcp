@@ -22,7 +22,7 @@ from .._stress import channel_major
 from .transport import RpcStatusError
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from numpy.typing import NDArray
 
@@ -113,6 +113,7 @@ class HotOps:
         ik: int,
         psi: NDArray[np.complex128] | None = None,
         result: NDArray[np.complex128] | None = None,
+        custom_contribution: Mapping[str, object] | None = None,
     ) -> None:
         """result ← H·psi（两者 (nband, ng_w(ik)) complex128，不得别名）。
 
@@ -121,9 +122,11 @@ class HotOps:
         当前算符表达式**（ADR-0046 D2）：默认表达式整段委托 RPC ``HPSI``（与 threads 逐位，P=1）；
         非默认表达式走 ``_expression_act`` 的 numpy 参考组合（host 侧，操作数经
         ``FETCH_FIELD`` 归并取，结果经 ``PUSH_FIELD`` 写回——**零新 wire op**）。
+        ``custom_contribution`` 非 None ⇒ 进两轮协议第二段（wave-9/20c：表达式含
+        ``kind="custom"`` 项时 agent 客户端提交贡献，server 只做契约校验 + 按项序左结合）。
         """
-        if not self._expression.is_default:
-            self._expression_act(ik, psi, result)
+        if custom_contribution is not None or not self._expression.is_default:
+            self._expression_act(ik, psi, result, custom_contribution)
             return
         operand = None if psi is None else self._wave_operand(ik, psi)
         self._open(ops.OP_HPSI, [int(ik), operand, None])

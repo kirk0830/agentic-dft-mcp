@@ -116,6 +116,8 @@ class GpuSession(
         self._live: dict[tuple[str, int], list[weakref.ref]] = {}
         # 算符表达式是会话状态（type-register T018）：默认 `[K, Vloc, Vh, Vxc, KB]`，惰性。
         self._expression = OperatorExpression()
+        # 两轮自定义项协议的 pending 态（wave-9/20c）：至多一个，第二段提交后清空。
+        self._expression_pending: dict[str, object] | None = None
 
     # ---- 生命周期 -----------------------------------------------------------------
     def setup(

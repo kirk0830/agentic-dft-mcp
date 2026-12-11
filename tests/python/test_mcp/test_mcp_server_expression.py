@@ -389,9 +389,10 @@ def test_expression_tool_contract_and_session_status_view(backend: str) -> None:
     actions = {entry["action"] for entry in edit_record["affordances"]}
     assert {"hpsi", "session_status"} <= actions
 
-    # custom kind：显式报错指路 wave-9/20c（不静默接受、不执行任何自定义代码）。
+    # custom kind 缺契约：显式报错指路 wave-9/20c（不静默接受、不执行任何自定义代码）。
+    # wave-9/20c 起 `custom` 是合法 kind，但必须带 contract 声明；缺契约 = contract_violation。
     custom_record = measured["custom_record"]
-    assert custom_record["error"]["code"] == "primitive_error"
+    assert custom_record["error"]["code"] == "contract_violation"
     assert "20c" in custom_record["error"]["message"]
     for key in METADATA_FIVE:
         assert key in custom_record, f"{backend}: 自定义 kind 错误 metadata 缺五要素键 {key!r}"
