@@ -34,6 +34,7 @@ from ._data import (
     push_field_socket as data_push_field_socket,
 )
 from ._fields import FIELDS
+from ._performance import meter_for
 from ._wiring import retarget, session_of, tool_error, wired
 
 __all__ = ["inspect_field", "push_field"]
@@ -60,7 +61,9 @@ def _shm_values(
         from ._data import read_field
 
         shape = np.asarray(read_field(session, spec, index)).shape
-    return bulk_transport.consume_import(name, shape, spec.dtype)
+    values = bulk_transport.consume_import(name, shape, spec.dtype)
+    meter_for(str(session_id)).note_transport("import", "shm", int(values.nbytes), "push_field")
+    return values
 
 
 def _push_values(data: Any, session: object, session_id: str, spec: object, index: int | None):

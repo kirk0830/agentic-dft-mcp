@@ -215,21 +215,28 @@ PYTHONPATH=python ~/data/micromamba/envs/adm-gpu/bin/python -m adm.mcp          
 PYTHONPATH=python ~/data/micromamba/envs/adm-gpu/bin/python -m adm.mcp stdio    # explicit transport
 ```
 
-### 3.6 The tool surface (48 tools)
+### 3.6 The tool surface (49 tools)
 
 | Family | Count | Tools |
 |---|---|---|
 | Session management & allocation | 12 | `init_session` `list_sessions` `session_status` `setup` `clean` `close` `allocate_eigensolve` `allocate_kb` `allocate_rho` `allocate_potential` `allocate_forces` `allocate_stress` |
-| Operator expression (session state) | 1 | `edit_operator_expression` (`op=add/remove/reset`; additions only, lazy: the next `hpsi` evaluates it; only `reset` back to the default expression is bitwise). `kind="custom"` with a contract declaration plugs in agent-written operators: **code never enters the server** — two-round `hpsi` (first call exports the declared operands and returns `awaiting_custom_contribution`; the agent computes the contribution in its own process and submits it via `custom_contribution=`) |
+| Operator expression (session state) | 1 | `edit_operator_expression` (`op=add/remove/reset`; additions only, lazy: the next `hpsi` evaluates it; only `reset` back to the default expression is bitwise). `kind="custom"` with a contract declaration plugs in agent-written operators: **code never enters the server** — two-round `hpsi` (first call exports the declared operands and returns `awaiting_custom_contribution`; the agent computes the contribution in its own process and submits it via `custom_contribution=`). Adding `structure="g_diagonal"` + `table` to the contract declares a **structured fast path** (`table(G)·ψ`, executed server-side in a single round: no awaiting, no client round-trip) |
 | Setup preparation (sessionless) | 6 | `read_upf` `make_mp_kmesh` `generate_gbas_k` `estimate_nbands` `calc_vnn` `calc_symmetry_ops` |
 | Hot kernels | 10 | `eigensolve` `hpsi` `rayleigh_ritz` `accept_wfc` `rho_from_wfc` `potential_grid` `grid_to_g` `g_to_grid` `forces` `calc_stress` |
 | Non-hot numerics | 14 | `calc_occupation` `accumulate_rho` `calc_energy` `calc_drho` `check_rho_e_conv` `mix_rho` `init_wfc` `solve_warm` `init_rho_from_atomic` `init_kbproj_vloc_core_tables` `init_gplusk_ekin_kb` `calc_vh_vloc_vxc` `set_positions_charges` `symmetrize_rho_g` |
 | Data plane | 2 | `inspect_field` `push_field` (30 views + 20 write entry points folded here, parameterized by field name) |
+| Performance sanity | 1 | `performance_report` (per-primitive / per-operator-term call counts and timings, transport bytes/channel mix, two-round split of custom terms, hot ranking and corrective suggestions; read-only, `reset` clears metering only) |
 | Skills / validation | 3 | `run_scf_to_convergence` (optional wrapper around `reference_scf`) `validate_forces_fd` `validate_stress_fd` |
 
 **Not exposed**: `run_scf` (frozen oracle, not a product entry), `fill_forces_staging` (composite
 internalized), the 21 scalar properties (merged into `session_status`).
 Tool descriptions are **generated** from primitive docstrings + affordance rationales (single source).
+
+**Performance sanity** (a performance-truth oracle: measure first, then fix): every tool return carries
+`cost.wall_ms` (the GPU track additionally reports CUDA-event-measured `device_ms`), and
+`performance_report` mechanically aggregates those measurements into "which step is expensive, and
+where" — the agent reads the numbers and picks the correction (declare a structured fast path,
+solidify a hot primitive, batch transport) instead of relying on prompt-level self-awareness.
 
 ## 4. This is an early version
 
@@ -247,7 +254,7 @@ stress Hartree/Bohr³).
 | Skill path `run_scf_to_convergence`, same configuration | Same converged quantities (identical iteration count) |
 | threads / gpu / mpi, all three tracks | Each runs the same configuration; the mpi track runs for real through MCP, energy vs the threads reference within 1e-8 |
 | `calc_stress` through MCP vs the FD harness | Diagonal components differ from the full-SCF energy-strain derivative by ~4e-9 Hartree/Bohr³ (tolerance 1e-3) |
-| `pip install -e .` + entry-point stdio handshake | `tools/list`: 45 names verbatim identical to the registry; `server_info = adm-scf/0.1.0` |
+| `pip install -e .` + entry-point stdio handshake | `tools/list`: 49 names verbatim identical to the registry; `server_info = adm-scf/0.1.0` |
 
 **Stress-completeness measurements** (wave-7, 2026-12-11): analytic stress covers
 **multi-species × collinear spin × GGA**, verified through MCP on all three tracks

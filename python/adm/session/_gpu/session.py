@@ -118,6 +118,8 @@ class GpuSession(
         self._expression = OperatorExpression()
         # 两轮自定义项协议的 pending 态（wave-9/20c）：至多一个，第二段提交后清空。
         self._expression_pending: dict[str, object] | None = None
+        # 结构快路径（wave-9/20d）的对角表 device 副本：按原表对象 id 缓存（表达式编辑即换表）。
+        self._device_tables: dict[int, object] = {}
 
     # ---- 生命周期 -----------------------------------------------------------------
     def setup(
@@ -151,6 +153,7 @@ class GpuSession(
         self._workspace = None
         self._layout = None
         self._live.clear()
+        self._device_tables.clear()
         self._closed = True
 
     def allocate_eigensolve(self, nband: int, expansion_factor: int) -> None:
@@ -274,6 +277,23 @@ class GpuSession(
     def _expression_store(self, ik: int, values: NDArray) -> None:
         """act 结果写回驻留 ``hpsi_apply(ik)``（GPU 轨 = host numpy → device 槽 + 快照刷新）。"""
         self._store("hpsi_apply", ik, values)
+
+    def _structured_diag(self, coefficients: NDArray, table: NDArray) -> NDArray:
+        """结构快路径的 device 对角乘（wave-9/20d）：``table(G)·ψ`` 在 GPU 上算。
+
+        act 的操作数与结果都是 host numpy 口径，故 ψ 上传/结果拷回不可避免；**对角乘本身在
+        device 上**（cupy），表按**原表对象 id** 缓存上 device（同一表达式反复 act 只上传一次；
+        表达式编辑换表对象即自然失效，``clean`` 清空）。跨 act 复用是这里唯一的缓存，无物理状态。
+        """
+        workspace = self._open_workspace()
+        cupy = workspace.cupy
+        key = int(id(table))
+        cached = self._device_tables.get(key)
+        if cached is None:
+            values = np.asarray(table).astype(np.complex128, copy=False).reshape(1, -1)
+            cached = cupy.asarray(values)
+            self._device_tables[key] = cached
+        return cupy.asnumpy(cupy.asarray(np.asarray(coefficients, dtype=np.complex128)) * cached)
 
     def _refresh(self, name: str, index: int | None = None) -> None:
         """驻留场被写入后，把仍存活的 numpy 快照就地刷新（复现 threads 视图别名语义）。"""

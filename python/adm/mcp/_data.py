@@ -54,6 +54,7 @@ from ._metadata import (
     error_metadata,
     hint_entries,
 )
+from ._performance import meter_for
 from ._registry import (
     BAD_HANDLE,
     GROUP_NOT_READY,
@@ -364,6 +365,9 @@ def inspect_field(
                 error, field=field, tool="inspect_field", session_id=session_id,
                 session=session, spec=spec,
             )
+        meter_for(str(session_id)).note_transport(
+            "export", str(descriptor["kind"]), int(descriptor["nbytes"]), "inspect_field"
+        )
         diagnostics.update(
             {
                 "transport_kind": descriptor["kind"],

@@ -14,10 +14,11 @@ from typing import Any
 
 import numpy as np
 
-from adm.session import Session
+from adm.session import Session, _metering
 
 from ._data import ready_mask_of, session_status as status_of
 from ._metadata import hint_entries
+from ._performance import meter_for
 from ._registry import default_registry, list_sessions as registry_sessions
 from ._values import resolve_array
 from ._wiring import backend_of, global_meta, retarget, tool_meta, wired
@@ -70,6 +71,7 @@ def init_session(
     rpc_timeout: float | None = None,
     server_binary: str | None = None,
     env: dict[str, str] | None = None,
+    meter_server: bool = False,
 ) -> dict:
     """见 ``adm.session.Session.__init__``。"""
     options: dict[str, Any] = {"n_threads": int(n_threads)}
@@ -80,6 +82,7 @@ def init_session(
                 "rpc_timeout": rpc_timeout,
                 "server_binary": server_binary,
                 "env": env,
+                "meter_server": bool(meter_server),
             }
         )
     session_id = default_registry().open(backend, **options)
@@ -151,6 +154,9 @@ def clean(session_id: str) -> dict:
 
     bulk_transport.release_session(str(session_id))
     session.clean()
+    # clean 之后会话回到「未分配」：计量环清零（容量不变，schema 声明值不变）。
+    meter_for(str(session_id)).clear()
+    _metering.clear_meter(getattr(session, "_impl", session))
     record = tool_meta(
         "clean",
         Session.clean,

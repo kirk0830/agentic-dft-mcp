@@ -123,6 +123,10 @@ class SessionRegistry:
         close = getattr(session, "close", None)
         if callable(close):
             close()
+        # 已关闭的 id 不再有 report 可查（计量环随会话消失，不泄漏到后续 id）。
+        from ._performance import forget_meter
+
+        forget_meter(str(session_id))
 
     def resolve(self, session_id: str, field: str) -> tuple[object, FieldSpec]:
         """``(id, field)`` → ``(session, spec)``；未知会话/未知场/内部场/轨不可达一律报错。"""

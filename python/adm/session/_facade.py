@@ -76,9 +76,13 @@ class Session:
         rpc_timeout: float | None = None,
         server_binary: str | None = None,
         env: dict[str, str] | None = None,
+        meter_server: bool = False,
     ) -> None:
         """按 ``backend`` 惰性构造实现类；未知 backend 抛 ``NotImplementedError``，依赖缺失抛
-        ``ImportError``（信息里点名缺哪个实现类）。构造 mpi 轨即起 server 子进程并握手。"""
+        ``ImportError``（信息里点名缺哪个实现类）。构造 mpi 轨即起 server 子进程并握手。
+
+        ``meter_server``（wave-9/20d，mpi 轨有效）：打开 server 核内耗时的**客户端估计**
+        （往返总耗时 − 空转基线）；缺省关，wire 帧逐位不变。client 往返墙钟始终计量。"""
         if backend == "threads":
             from ._threads import ThreadsSession
 
@@ -97,6 +101,7 @@ class Session:
                 rpc_timeout=rpc_timeout,
                 server_binary=server_binary,
                 env=env,
+                meter_server=bool(meter_server),
             )
             return
         if backend == "gpu":
@@ -338,6 +343,7 @@ class Session:
         name: str | None = None,
         kind: str | None = None,
         contract: Mapping[str, object] | None = None,
+        table: object = None,
     ) -> dict[str, object]:
         """编辑算符表达式（``op='add' | 'remove' | 'reset'``），返回编辑后的表达式视图。
 
@@ -356,15 +362,18 @@ class Session:
             contract: ``kind='custom'`` 的契约声明（wave-9/20c）：``inputs``（驻留操作数名列表，
                 可含 ``psi``）/ ``output``（``shape`` / ``dtype`` / ``units`` / ``layout`` 四键）+
                 可选 ``physical_description``。契约只存元数据，**代码永不进 server**。内置 kind 禁带
-                ``contract``。
+                ``contract``。契约里加 ``structure="g_diagonal"`` 即声明**结构快路径**（server 侧
+                单轮执行，对角表由 ``table`` 传入）。
+            table: 结构项的对角表（``g_diagonal`` 的 ``table(G)``，一维、长度 = ``ng_w(ik)``；
+                表驻留会话槽，不进 JSON metadata）。MCP 层负责解析句柄/内联后传入。
 
         前置：无（表达式是会话状态；``setup`` 之前也可编辑）。act 需要对应组就绪：``kinetic``/ψ 要
         ``eigensolve`` 组，``vloc``/``vh``/``vxc`` 要 ``potential`` 组 + 三势驻留，``kb`` 要 ``kb`` 组，
-        自定义项要其 ``inputs`` 声明的操作数所属组。重名 / 未知项名 / 删到空 / 契约残缺一律显式报错；
-        编辑会使已有 pending 态失效（元数据注明）。
+        自定义项要其 ``inputs`` 声明的操作数所属组（结构项要 ``eigensolve`` 组的 ψ）。重名 / 未知项名 /
+        删到空 / 契约残缺一律显式报错；编辑会使已有 pending 态失效（元数据注明）。
         """
         return self._impl.edit_operator_expression(
-            op, name=name, kind=kind, contract=contract
+            op, name=name, kind=kind, contract=contract, table=table
         )
 
     def rayleigh_ritz(

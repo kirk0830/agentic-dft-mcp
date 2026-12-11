@@ -353,7 +353,7 @@ def test_socket_fallback_chain_is_real(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_tool_surface_and_inline_threshold_are_untouched() -> None:
-    """tool 面 48（bulk 通道本身不新增 tool）；缺省 4096 内联路径不变（小数组仍内联、大数组仍只回句柄）。"""
+    """tool 面 49（bulk 通道本身不新增 tool）；缺省 4096 内联路径不变（小数组仍内联、大数组仍只回句柄）。"""
 
     async def scenario() -> tuple[int, dict, dict, dict]:
         async with Client(build_server()) as client:
@@ -379,7 +379,7 @@ def test_tool_surface_and_inline_threshold_are_untouched() -> None:
                 await bridge.call("close", session_id=session_id)
 
     count, small_default, small_transport, large_default = asyncio.run(scenario())
-    assert count == 48, "bulk transport 本身不新增 tool（wave-9/20b 算符表达式 +1 已计入）"
+    assert count == 49, "bulk transport 本身不新增 tool（wave-9/20b 算符表达式 +1 已计入）"
     assert small_default["data"] is not None, "缺省路径 ≤4096 元素仍内联（阈值不放宽）"
     assert small_transport["data"] is None, "显式 transport 时即使小数组也走通道"
     assert small_transport["transport"]["nbytes"] == 2 * 8

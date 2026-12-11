@@ -19,6 +19,7 @@ MCP 数据平面的概念），故两轮协议的"传输"半段在这里，"声�
 from __future__ import annotations
 
 from collections.abc import Mapping
+from time import perf_counter
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -32,10 +33,12 @@ from adm.session._expression_custom import (
     CUSTOM_OUTPUT_DTYPE,
     FLOAT_ORDER_NOTE,
     OPERAND_EXPORT_NOTE,
+    STRUCTURED,
     ContractViolation,
     operand_value,
 )
 
+from ._performance import meter_for
 from ._values import resolve_array, transport_payload
 
 if TYPE_CHECKING:
@@ -48,13 +51,52 @@ __all__ = [
     "export_operands",
     "pending_of",
     "resolve_contributions",
+    "structured_block",
+    "structured_items",
 ]
 
 
 def custom_items(session: object) -> list[dict[str, object]]:
-    """表达式里的自定义项记录（按项序；``order`` 是它在整个表达式里的序号）。"""
+    """表达式里走**两轮协议**的自定义项记录（按项序；结构项不在其中，它们 server 侧单轮执行）。"""
     view = session.expression_view()
-    return [dict(item) for item in view.get("items", ()) if str(item.get("kind")) == CUSTOM_KIND]
+    return [
+        dict(item)
+        for item in view.get("items", ())
+        if str(item.get("kind")) == CUSTOM_KIND and not item.get("structure")
+    ]
+
+
+def structured_items(session: object) -> list[dict[str, object]]:
+    """表达式里**结构快路径**项记录（按项序；``structure`` 声明 + 表指纹）。"""
+    view = session.expression_view()
+    return [
+        dict(item)
+        for item in view.get("items", ())
+        if str(item.get("kind")) == CUSTOM_KIND and item.get("structure")
+    ]
+
+
+def structured_block(items: Sequence[Mapping[str, object]]) -> dict[str, object]:
+    """结构快路径项的 metadata 块（单轮：``status="structured_fast_path"``，无 pending）。"""
+    return {
+        "status": STRUCTURED,
+        "items": [
+            {
+                "name": str(item["name"]),
+                "order": int(item.get("order", 0)),
+                "structure": str(item.get("structure")),
+                "act": str(item.get("act")),
+                "table": dict((item.get("contract") or {}).get("table") or {}),
+            }
+            for item in items
+        ],
+        "pending": None,
+        "note": (
+            "结构声明是数据不是代码：server 侧单轮执行（table(G)·ψ 对角乘），"
+            "无操作数导出、无贡献回传；GPU 轨在 device 上乘。要两轮 client 环请去掉 structure"
+        ),
+        "float_order": FLOAT_ORDER_NOTE,
+    }
 
 
 def pending_of(session: object) -> dict[str, object] | None:
@@ -74,7 +116,10 @@ def export_operands(
     段名 = ``custom<表达式序号>-<操作数名>``（与 agent 起的项名无关，故任意项名都不破命名约束；
     同一 ``(session, field)`` 重复 export 原地覆盖，旧 view 须重取）。导出值一律是**当前驻留值**
     的副本（shm 写入），agent attach 后只读。
+
+    导出耗时与字节数记进性能计量（``custom_rounds`` 的 ``phase1_export_ms`` + ``transport`` 账）。
     """
+    begin = perf_counter()
     exported: list[dict[str, object]] = []
     for item in items:
         contract = item.get("contract") or {}
@@ -91,6 +136,9 @@ def export_operands(
             record["units"] = str(spec["units"])
             record["description"] = str(spec["description"])
             operands[name] = record
+            meter_for(str(session_id)).note_transport(
+                "export", str(record.get("kind")), int(record.get("nbytes", 0)), "hpsi.custom_export"
+            )
         exported.append(
             {
                 "name": str(item["name"]),
@@ -101,6 +149,9 @@ def export_operands(
                 "operands": operands,
             }
         )
+    meter_for(str(session_id)).round_phase1(
+        int(ik), [str(item["name"]) for item in items], (perf_counter() - begin) * 1000.0
+    )
     return exported
 
 
@@ -193,5 +244,8 @@ def resolve_contributions(
             record.get(bulk_transport.SHM_KEY),
             shape if dims is None else dims,
             CUSTOM_OUTPUT_DTYPE,
+        )
+        meter_for(str(session_id)).note_transport(
+            "import", "shm", int(np.asarray(resolved[name]).nbytes), "hpsi.custom_contribution"
         )
     return resolved
