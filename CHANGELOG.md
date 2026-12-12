@@ -101,6 +101,11 @@
   `hpsi(custom_contribution=...)` 载荷（shm / inline）；契约漂移与输出违约回同构
   `contract_violation`、代码文件完整性回 `mod_format_error`。**代码不进 server**、零 C++ 改动、
   零新 wire op、tool 面不变。
+- **RSI 固化累积环端到端实证（ADR-0048 D8）**：三轨（threads/gpu/mpi）集成 demo 走通
+  measure→modify→validate→persist→reload→measure——两轮自定义项（α·动能）由 `performance_report`
+  的 `custom_rounds`/`transport`/`declare_structure` 建议浮现，改声明 `structure='g_diagonal'` 后
+  结构快路径与两轮 act 逐位一致、再测量 `custom_rounds` 零新增；存成**无 code_refs** 的 mod
+  （结构项 + 对角表 npy）后新会话 load 即单轮复现改善、**无需 client 代码重挂**，表 sha256 逐位。
 
 ### 不变
 
