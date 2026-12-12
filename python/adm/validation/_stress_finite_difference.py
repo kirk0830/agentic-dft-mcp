@@ -36,9 +36,7 @@
 但真 SCF 的 FD 每步**重新枚举硬截断 G 球**：落在 ``|G+k|²/2 = E_cut`` 附近的分量进出基组会
 让能量在 ``h`` 尺度上跳变（BL report :28-31 的工程偏差，非公式错）。解析侧只能近似这部分跳变，
 差值与 ``E_cut`` 的收敛程度同量级。故本 harness 的 config-agnostic 缺省容差取 ``1e-3``
-Hartree/Bohr³（≈0.4 GPa）；erf 平滑截断是 v0.1.0 后的 follow-up，届时可收紧。〔superseded by
-wave-10/21c 用户裁决 2026-12-12：erf 平滑 unphysical 已退休，上句 follow-up 承诺作废；壳层跳变族
-归截断收敛 + ADR-0042 D7 带内接受，Pulay principled 处理见 21e〕
+Hartree/Bohr³（≈0.4 GPa）。
 
 **逐腿收敛门（wave-10/21a-fix）**：FD 的前提是两条应变腿都**自洽收敛**——不收敛时
 ``E(±h)`` 是极限环上两点的能量差，``(E(+h)−E(−h))/2h`` 只是振荡幅度，不是应变导数。
@@ -148,9 +146,7 @@ DATA_REUSE = {
     "basis_truncation": (
         "FD 扰动重枚举硬截断 G 球，解析侧固定参考 G 批（nspin=1/LDA 为驻留密度行、自旋/GGA "
         "为重枚举球）不含应变下的进出基组分量，只用通量项近似其壳层跳变；故缺省容差 "
-        "1e-3 Hartree/Bohr^3，erf 平滑截断为 v0.1.0 follow-up〔该 follow-up 已废：superseded by "
-        "wave-10/21c 用户裁决 2026-12-12，erf 平滑 unphysical 已退休；壳层跳变族归截断收敛 + "
-        "ADR-0042 D7 带内接受，Pulay principled 处理见 21e〕"
+        "1e-3 Hartree/Bohr^3"
     ),
 }
 

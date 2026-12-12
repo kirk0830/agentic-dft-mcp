@@ -6,9 +6,7 @@
 2. ``allocate_stress(alpha)`` → ``calc_stress``：七项解析应力经 MCP 回 ``(3, 3)`` + Voigt 6；
 3. ``validate_stress_fd``（harness tool，内部 1 次参考 + 6 次扰动静 SCF）回的
    ``values.finite_difference_stress`` 与 ② 的解析值在 **1e-3 Hartree/Bohr³** 内闭合
-   （ADR-0042 D7 容差裁决：硬截断 G 球重枚举的壳层跳变，erf 平滑留 follow-up〔superseded by
-   wave-10/21c 用户裁决 2026-12-12：erf 平滑 unphysical 已退休，上句 follow-up 作废；壳层跳变族归
-   截断收敛 + ADR-0042 D7 带内接受，Pulay principled 处理见 21e〕）。
+   （ADR-0042 D7 容差裁决：硬截断 G 球重枚举的壳层跳变）。
 
 另外把 ② 与 harness 的**解析侧**（``values.analytic_stress``）钉在同一容差带（``1e-3``）：两条
 Python 编排取数口径不同（生产入口读驻留密度行序的 G，harness 按截断重枚举球），故不必逐位相等；
