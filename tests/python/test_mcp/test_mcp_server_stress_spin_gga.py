@@ -9,11 +9,18 @@ a          C.LDA.UPF + Si.pz-n-nc.UPF         lda_pz    1      多物种（C + S
 b          Si.pz-n-nc.UPF                     lda_pz    2      Mermin 展宽 0.02 Ha
 c          Si_ONCV_PBE-1.0.upf                pbe       1      GGA 单通道
 d          Si_ONCV_PBE-1.0.upf                pbe       2      GGA 自旋
-e          Si_ONCV_PBE-1.0.upf × 2（两物种）   pbe       2      多物种 × GGA × 自旋
+e          C_ONCV_PBE-1.0.upf + Si_ONCV_PBE    pbe       2      多物种 × GGA × 自旋（3C-SiC）
 =========  ================================  ========  =====  ============================
 
-``tests/data`` 只有一份 PBE 赝势，故 e 格把金刚石位拆成 ``["Si", "X"]`` 两个物种、两份赝势都指向
-同一 UPF：逐物种 ④⑤⑦ 与 GGA/自旋项是直积，拆开后总装必须逐位不变（本格即该不变量的 MCP 侧证据）。
+e 格现用**真实** C + Si 闪锌矿（3C-SiC，PBE 平衡晶格 ``a=4.36 Å``，ΣZ=8 偶 ⇒ 闭壳层 ζ=0）：
+两份同族 ONCV PBE 赝势（Schlipf-Gygi 库，``tests/data`` 新增 ``C_ONCV_PBE-1.0.upf``），
+逐物种 ④⑤⑦ 与 GGA/自旋项是直积，两物种总装必须逐位不变（本格即该不变量的 MCP 侧证据）。
+
+〔考古注（wave-10/21d 之前）〕``tests/data`` 曾只有一份 PBE 赝势（``Si_ONCV_PBE-1.0.upf``），
+故 e 格当时把金刚石位拆成 ``["Si", "X"]`` 两个物种、两份赝势都指向同一 UPF——参考腿（Session
+状态级两物种表示）可跑，但 FD 腿（``run_scf``，config 级带 species 校验）因 ``Symbol 'X'`` ≠
+赝势元素 ``'Si'`` 不可构造而 skip。21d 补齐真 C PBE UPF 后该格升级为真实多物种 GGA 自旋检验，
+断言逻辑（``1e-12``）不变。
 
 **每格每轨断言什么**
 
@@ -37,9 +44,8 @@ GGA/自旋的 XC 对角项用 ``volume/npt·Σ_s v_xc^s ρ_s``——与 C++ 核 
 收敛（18a 的同一构型也如此）；``smearing_sigma=0.02``（Mermin）60 代收敛。展宽只改占据（应力对
 占据线性），不改变被测的七项装配。
 
-FD 腿（``validate_stress_fd`` tool，``@pytest.mark.slow``）：**四格**（a/b/c/d）解析 vs 全 SCF 应变中心差分
+FD 腿（``validate_stress_fd`` tool，``@pytest.mark.slow``）：**五格**（a/b/c/d/e）解析 vs 全 SCF 应变中心差分
 对角三格 ``≤ 1e-3`` Hartree/Bohr³（ADR-0042 D7：硬截断 G 球重枚举的壳层跳变，**不放宽**）。
-e 格（多物种 × PBE × 自旋）在 config 级不可构造，FD 腿跳过并说明（见 ``FD_MISSING``）；参考腿保留该格。
 
 **FD 腿为何与参考腿用不同构型/关键字**（``FD_OVERRIDES``）：参考腿查的是 MCP 取数面/装配与 Python
 参考的逐位一致性，构型必须钉死；FD 腿查的是**解析核对全 SCF 应变中心差分**，不经过 MCP 取数面，故
@@ -56,9 +62,13 @@ e 格（多物种 × PBE × 自旋）在 config 级不可构造，FD 腿跳过�
   **σ 须 ≪ 带隙，否则 FD 腿振荡**：``ζ≈0`` 绝缘体在 ``σ ≳ gap/10`` 时占据被推到带簇上，应变腿
   混相不收敛（实测 Si₂ 金刚石 ``σ=0.02`` Ha 腿停在 drho~3e-3）；harness 的逐腿收敛门
   （wave-10/21a-fix）会把这类分量标 ``leg_not_converged`` 并排除出 worst，不当物理偏差报告。
-- **e 格**：``tests/data`` 只有一份 PBE 赝势（``Si_ONCV_PBE-1.0.upf``），config 级「两物种 × PBE」
-  不可构造——``Symbol 'X'`` 与赝势元素 ``'Si'`` 不符会被 ``run_scf`` 的 species 校验拒绝
-  （参考腿走 Session 状态级两物种表示，不受此限，故参考腿保留该格）。
+- **e 格**：已启用（wave-10/21d）。构型是真实 3C-SiC 闪锌矿 PBE，``a=4.36 Å``（PBE 平衡晶格），
+  ``σ=0``（8 价电子闭壳层 ζ=0 绝缘体，PBE 带隙 ~0.1 Ha；展宽在物理上无必要，且按 21a 教训
+  ``σ`` 须 ≪ 带隙）、``cutoff=20`` Ha、``max_iter=400``。实测（本机 CPU 参考腿）参考 SCF 收敛、
+  对角三分量 FD 腿全部收敛（逐腿 35–44 代，``drho ≤ 1e-10``），``max|analytic-fd| = 9.6e-5``
+  Hartree/Bohr³（``FD_TOL=1e-3`` 不变）。故 FD 腿直接沿用 ``CASES`` 构型，无需 ``FD_OVERRIDES``。
+  〔考古注〕21d 之前 ``tests/data`` 只有一份 PBE 赝势，config 级「两物种 × PBE」不可构造——
+  ``Symbol 'X'`` 与赝势元素 ``'Si'`` 不符会被 ``run_scf`` 的 species 校验拒绝，e 格 FD 腿曾整格 skip。
 """
 
 from __future__ import annotations
@@ -109,6 +119,8 @@ DATA_DIR = REPO_ROOT / "tests" / "data"
 C_LDA = DATA_DIR / "C.LDA.UPF"
 SI_LDA = DATA_DIR / "Si.pz-n-nc.UPF"
 SI_PBE = DATA_DIR / "Si_ONCV_PBE-1.0.upf"
+#: 异元素 PBE UPF（wave-10/21d 采集；Schlipf-Gygi 库，与 ``SI_PBE`` 同族 ONCV PBE）。
+C_PBE = DATA_DIR / "C_ONCV_PBE-1.0.upf"
 
 #: 解析 vs 参考的容差（Hartree/Bohr³）：同一收敛态 + 同一 G 行 + 同一 ewald ⇒ 只余求和次序噪声。
 SAME_STATE_TOL = 1e-12
@@ -171,7 +183,9 @@ CASES = {
     "c_si_pbe_nspin1": (_diamond(["Si", "Si"], str(SI_PBE), "pbe"), GGA_SCF),
     "d_si_pbe_nspin2": (_diamond(["Si", "Si"], str(SI_PBE), "pbe", 2), GGA_SCF),
     "e_multispecies_pbe_nspin2": (
-        _diamond(["Si", "X"], [str(SI_PBE), str(SI_PBE)], "pbe", 2),
+        # 真实 3C-SiC 闪锌矿 PBE 构型（a=4.36 Å = PBE 平衡晶格）；σ=0（ζ=0 闭壳层绝缘体），
+        # 同一构型同时供参考腿与 FD 腿（实测两腿均收敛，见模块 docstring 的 e 格条）。
+        _diamond(["C", "Si"], [str(C_PBE), str(SI_PBE)], "pbe", 2, lattice_angstrom=4.36),
         GGA_SCF,
     ),
 }
@@ -203,14 +217,9 @@ FD_OVERRIDES = {
     ),
 }
 
-#: FD 腿无法构造的格（跳过并说明；参考腿保留该格）。
-FD_MISSING = {
-    "e_multispecies_pbe_nspin2": (
-        "单 PBE UPF（tests/data 只有 Si_ONCV_PBE-1.0.upf），config 级多物种 PBE 不可构造："
-        "Symbol 'X' 与赝势元素 'Si' 不符会被 run_scf 的 species 校验拒绝；"
-        "参考腿的状态级两物种表示已覆盖该正交性。"
-    ),
-}
+#: FD 腿无法构造的格（跳过并说明；参考腿保留该格）。wave-10/21d 补齐真 C PBE UPF 后暂空：
+#: 五格全部可构造（机制保留，供将来新增不可构造构型）。
+FD_MISSING = {}
 
 
 def _fd_case(case):
