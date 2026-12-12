@@ -29,9 +29,19 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT / "python") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "python"))
 
+import adm  # noqa: E402
 from adm.scf import libxc  # noqa: E402
 from adm.validation import _stress_finite_difference as harness  # noqa: E402
 from adm.validation import validate_stress_fd  # noqa: E402
+
+#: ``validate_stress_fd`` 内部起 ``Session``，缺扩展时 ``ThreadsSession`` 构造即抛 ImportError
+#: （python-pure CI 层不构建 C++）⇒ 整文件挂模块级 skip（同 ``gpu_cases`` 的 ``adm._core`` 探针口径）。
+_HAS_CORE = getattr(adm, "_core", None) is not None
+
+pytestmark = pytest.mark.skipif(
+    not _HAS_CORE,
+    reason="缺 C++ 扩展 adm._core（validate_stress_fd 需要 Session；python-pure 层不构建扩展）",
+)
 
 try:
     libxc.library_path()
