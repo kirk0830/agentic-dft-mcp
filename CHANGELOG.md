@@ -94,6 +94,13 @@
   逐字一致、表 npy round-trip 数值逐位（float64/complex128）、`schema_version` 不符显式 error
   （v1 不自动迁移）、自定义项契约复用 `parse_custom_contract` 校验；代码只存引用不复制不执行。
   纯 Python 数据层（不依赖 `_core`），save/load/list 三 tool 与 client 代码重挂后置。
+- **admmod client 代码重挂助手（ADR-0048 D4）**：`adm.session._mod_client` 在 **client 进程**
+  加载 `load_mod` 回传的 `code_refs`（约定见模块 docstring：模块级 `TERM` 项名 +
+  `contribute(operands) -> (nband, ng_w(ik)) complex128`），`compute_contributions` 用注册代码
+  算 phase 1 awaiting 块的操作数贡献、`contribution_payload` 编码成 phase 2
+  `hpsi(custom_contribution=...)` 载荷（shm / inline）；契约漂移与输出违约回同构
+  `contract_violation`、代码文件完整性回 `mod_format_error`。**代码不进 server**、零 C++ 改动、
+  零新 wire op、tool 面不变。
 
 ### 不变
 
