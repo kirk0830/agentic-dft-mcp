@@ -1,0 +1,33 @@
+# adm C++ 依赖获取规格（ADR-0051 D1/D2/D7 + 增补 A1：conda-forge hybrid 路线）。
+#
+# 本文件是 **C++ 依赖的输入规格**，不是锁：锁 = tools/conda-lock.yml（conda-lock 生成，
+# 精确版本 + build + sha256 + channel）。由 tools/setup_deps_env.sh 从锁创建专用 env `adm-deps`
+# （与 abk-py / abk-gpu 分离，反传染 ADR-0051 D7）。
+#
+# channel 只能是国内镜像（ADR-0006 硬约束，TUNA conda-forge）。
+# 每个依赖都钉到 **精确 build**：conda-forge 会为同一版本重建多个 build（编译器/flags/线程
+# 变体不同），只钉版本会让锁在不同时间解析到不同二进制——那是逐位 golden 的漂移源。
+#
+# 分层 pin（ADR-0049 D4 保留）：
+#   * msgpack-cxx（pin，header-only；conda 包自带 Boost config target ⇒ Findmsgpack MODULE 抢占）
+#   * fftw / openblas / openmpi（abi 档；版本钉死但接受漂移可见）
+#   * eigen / gtest（record 档，只记录）
+#   * libxc 5.2.3 **不在本文件**：conda-forge 只有其 python 绑定构建，无纯 C 5.2.3；
+#     由同一安装脚本源码构建纯 C 进本 env 前缀（ADR-0051 A1.1，revival ADR-0049 D10）。
+#   * LAPACK **不在本文件**：openblas 自带 LAPACK 符号（ADR-0051 A1.2，撤独立 lapack 包）。
+name: adm-deps
+channels:
+  - https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud/conda-forge
+dependencies:
+  # RPC payload codec（ADR-0041 增补 A1）：header-only，构建侧只用头文件 + MSGPACK_NO_BOOST。
+  - msgpack-cxx=6.1.0=hdf5bd4b_3
+  # 双精度 FFT（含 libfftw3_threads）；nompi 变体：MPI 并行走本库自己的通信原语。
+  - fftw=3.3.10=nompi_h3b011a4_112
+  # BLAS + LAPACK（pthread 变体，对应 deb 时代 libopenblas0-pthread）。
+  - openblas=0.3.26=pthreads_h7a3da1a_0
+  - libopenblas=0.3.26=pthreads_h413a1c8_0
+  # Stage M 计算服务器的 MPI 实现（专用 env ⇒ 与 abk-mpi 的 mpich 不冲突）。
+  - openmpi=4.1.6=hc5af2df_101
+  # 测试 oracle / 框架（record 档）。
+  - eigen=3.4.0=h54a6638_2
+  - gtest=1.14.0=h434a139_2

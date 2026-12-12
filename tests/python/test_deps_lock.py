@@ -1,13 +1,15 @@
-"""deps 锁文件契约自测（ADR-0049 D1/D4/D9；任务卡 wave-12/23c 获取契约层）。
+"""deps 锁文件契约自测（ADR-0051 D2/D4；ADR-0049 D1/D4/D9 的机型延续）。
 
-被测：``tools/deps-lock.json`` —— 依赖获取的唯一权威清单。断言锁文件**内部一致性**与
-安装脚本依赖的字段契约（不联网、不读伪根、不构建）：
+被测：``tools/deps-lock.json``（schema 2，hybrid 依赖获取的唯一 pin 表）与
+``tools/conda-lock.yml``（conda 闭包的精确版本+build+SHA256）。断言**内部一致性**与安装脚本
+依赖的字段契约（不联网、不建 env、不构建）：
 
-- schema / 基线发行版与架构固定，installer 指向本仓库脚本；
-- 每个 active deb 条目带精确版本 + 64 位十六进制 SHA256 + 国内镜像 pool 路径 + 合法 tier；
-- 镜像清单非空且全部是国内镜像（ADR-0006）；
-- ``pins`` 表与对应 deb 条目版本一致（防两处漂移）；
-- libxc 源码构建条目已留 schema 但尚未激活（wave-12/23d 才切）。
+- schema / installer / conda 环境名与平台固定；
+- conda channel 与 libxc 源都是国内镜像（ADR-0006）；
+- 每个 pin 条目的 tier 合法、带 package/version/abi_version；pin 档只允许 libxc/msgpack；
+- libxc 源码条目带 64 位 SHA256 + 国内 mirror tarball URL + 纯 C 构建参数；
+- LAPACK 由 OpenBLAS 提供（版本与 openblas pin 一致，ADR-0051 A1.2）；
+- ``pins`` 的 conda 包版本与 ``tools/conda-lock.yml`` 里同名包版本+sha256 一致（防两处漂移）。
 """
 
 from __future__ import annotations
@@ -16,77 +18,118 @@ import json
 import re
 from pathlib import Path
 
-LOCK_PATH = Path(__file__).resolve().parents[2] / "tools" / "deps-lock.json"
-DOMESTIC_MIRROR = re.compile(
-    r"^https://mirrors\.(?:ustc\.edu\.cn|tuna\.tsinghua\.edu\.cn|aliyun\.com)/ubuntu$"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+LOCK_PATH = REPO_ROOT / "tools" / "deps-lock.json"
+CONDA_LOCK_PATH = REPO_ROOT / "tools" / "conda-lock.yml"
+CONDA_ENV_PATH = REPO_ROOT / "tools" / "deps-environment.yml"
+SETUP_SCRIPT = REPO_ROOT / "tools" / "setup_deps_env.sh"
+DOMESTIC_CONDA = re.compile(
+    r"^https://mirrors\.(?:ustc\.edu\.cn|tuna\.tsinghua\.edu\.cn|aliyun\.com)/anaconda/cloud/conda-forge$"
+)
+DOMESTIC_UBUNTU = re.compile(
+    r"^https://mirrors\.(?:ustc\.edu\.cn|tuna\.tsinghua\.edu\.cn|aliyun\.com)/ubuntu/"
 )
 DIGEST = re.compile(r"^[0-9a-f]{64}$")
-TIERS = frozenset({"pin", "abi", "record", "tool", "transitive"})
+TIERS = frozenset({"pin", "abi", "record", "source"})
 
 
 def _load_lock():
     return json.loads(LOCK_PATH.read_text(encoding="utf-8"))
 
 
-def _active_debs(lock):
-    return {
-        artifact["name"]: artifact
-        for artifact in lock["artifacts"]
-        if artifact["type"] == "deb" and artifact.get("active", True)
-    }
+def _conda_lock_packages():
+    """从 conda-lock.yml 抓 ``name/version/sha256``（不引入 PyYAML：缩进状态机足够）。"""
+    packages = {}
+    name = version = sha256 = None
+
+    def flush():
+        if name and version:
+            packages[name] = {"version": version, "sha256": sha256}
+
+    for line in CONDA_LOCK_PATH.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("- name: "):
+            flush()
+            name, version, sha256 = stripped[len("- name: ") :], None, None
+        elif name and stripped.startswith("version: ") and version is None:
+            version = stripped[len("version: ") :].strip("'\"")
+        elif name and stripped.startswith("sha256: ") and sha256 is None:
+            sha256 = stripped[len("sha256: ") :].strip("'\"")
+    flush()
+    return packages
 
 
-def test_lock_declares_schema_and_baseline():
+def test_lock_declares_schema_installer_and_conda_env():
     lock = _load_lock()
-    assert lock["schema"] == "adm-deps-lock/1"
-    assert lock["installer"] == "tools/install_prefix_env.sh"
-    assert lock["baseline"]["distro"] == "ubuntu"
-    assert lock["baseline"]["release"] == "noble"
-    assert lock["baseline"]["architecture"] == "amd64"
+    assert lock["schema"] == "adm-deps-lock/2"
+    assert lock["installer"] == "tools/setup_deps_env.sh"
+    conda = lock["conda"]
+    assert conda["env_name"] == "adm-deps"
+    assert conda["platform"] == "linux-64"
+    assert DOMESTIC_CONDA.match(conda["channel"]), conda["channel"]
+    for key in ("environment", "lockfile"):
+        assert (REPO_ROOT / conda[key]).is_file(), key
+    assert SETUP_SCRIPT.is_file(), "installer 脚本必须存在"
 
 
-def test_mirrors_are_domestic_only():
-    mirrors = _load_lock()["mirrors"]["preferred"]
-    assert mirrors, "锁文件必须至少给出一个国内镜像"
-    assert all(DOMESTIC_MIRROR.match(mirror) for mirror in mirrors), mirrors
-
-
-def test_every_deb_entry_is_exact_and_verifiable():
-    debs = _active_debs(_load_lock())
-    assert debs, "锁文件必须包含 active deb 条目"
-    for name, artifact in debs.items():
-        assert artifact["version"], name
-        assert DIGEST.match(artifact["sha256"]), name
-        assert artifact["tier"] in TIERS, name
-        assert artifact["kind"] in {"direct", "transitive"}, name
-        assert artifact["filename"].endswith(".deb"), name
-        assert artifact["pool_path"].startswith("pool/"), name
-        assert artifact["pool_path"].endswith("/" + artifact["filename"]), name
-        assert artifact["size"] > 0, name
-
-
-def test_pin_table_matches_deb_entries():
-    lock = _load_lock()
-    debs = _active_debs(lock)
-    for symbol, pin in lock["pins"].items():
-        assert pin["tier"] in TIERS, symbol
-        assert debs[pin["deb"]]["version"] == pin["version"], symbol
-
-
-def test_pinned_dependencies_are_marked_pin():
+def test_pin_entries_are_complete_and_tiered():
     pins = _load_lock()["pins"]
-    for symbol in ("libxc", "msgpack_cxx"):
-        assert pins[symbol]["tier"] == "pin", symbol
+    assert pins, "锁文件必须给出 pin 表"
+    for symbol, pin in pins.items():
+        assert pin["tier"] in TIERS, symbol
+        for field in ("package", "version"):
+            assert pin[field], (symbol, field)
+        if pin["tier"] == "abi":
+            assert pin.get("abi_version") or pin.get("soname"), symbol
+    # pin 档 = 版本强耦合的最小集合（D4）：只允许 libxc 与 msgpack。
+    assert {s for s, p in pins.items() if p["tier"] == "pin"} == {"libxc", "msgpack_cxx"}
+    assert pins["libxc"]["version"] == "5.2.3"
+    assert pins["msgpack_cxx"]["version"] == "6.1.0"
 
 
-def test_libxc_source_entry_is_reserved_not_active():
-    lock = _load_lock()
-    sources = {
-        artifact["name"]: artifact
-        for artifact in lock["artifacts"]
-        if artifact["type"] == "source"
-    }
-    libxc = sources["libxc"]
-    assert libxc["active"] is False
-    assert "23d" in libxc["reserved_for"]
-    assert "23d" in lock["pins"]["libxc"]["source_build"]
+def test_libxc_source_entry_is_domestic_and_pure_c():
+    pins = _load_lock()["pins"]
+    source = pins["libxc"]["source"]
+    assert DOMESTIC_UBUNTU.match(source["url"]), source["url"]
+    assert source["filename"].endswith(".orig.tar.gz"), source["filename"]
+    assert DIGEST.match(source["sha256"]), source["sha256"]
+    assert source["size"] > 0
+    build = source["build"]
+    for flag in ("BUILD_SHARED_LIBS=ON", "ENABLE_PYTHON=OFF", "ENABLE_FORTRAN=OFF", "ENABLE_XHOST=OFF"):
+        assert flag in build, flag
+    assert source["installs"], "必须声明落地产物（libxc.so/xc.h/libxc.pc）"
+
+
+def test_lapack_is_provided_by_openblas():
+    pins = _load_lock()["pins"]
+    assert pins["openblas"]["provides_lapack"] is True
+    assert pins["lapack"]["version"] == pins["openblas"]["version"], "LAPACK/OpenBLAS 版本必须同源"
+    assert "openblas" in pins["lapack"]["package"], pins["lapack"]["package"]
+
+
+def test_conda_pins_match_conda_lock():
+    pins = _load_lock()["pins"]
+    conda_packages = _conda_lock_packages()
+    for symbol, pin in pins.items():
+        if "source" in pin or symbol == "lapack":
+            continue
+        package = pin["package"]
+        assert package in conda_packages, (symbol, package)
+        assert conda_packages[package]["version"] == pin["version"], symbol
+        assert DIGEST.match(conda_packages[package]["sha256"] or ""), symbol
+        assert pin["build"], symbol
+
+
+def test_conda_lock_urls_are_domestic():
+    for line in CONDA_LOCK_PATH.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("url: "):
+            url = stripped[len("url: ") :]
+            assert DOMESTIC_CONDA.match(url.rsplit("/", 2)[0]), url
+
+
+def test_python_section_keeps_single_authority():
+    python = _load_lock()["python"]
+    assert python["authoritative_env"] == "abk-py"
+    assert python["gpu_track_env"] == "abk-gpu"
+    assert (REPO_ROOT / python["spec"]).is_file(), python["spec"]

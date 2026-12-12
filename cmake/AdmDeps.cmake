@@ -1,13 +1,15 @@
 # AdmDeps.cmake：adm 依赖闸门的单点实现（ADR-0049 D2 搜索排他 / D3 configure 版本断言 /
-# D5 反传染纪律）。由 cmake/Find{libxc,msgpack,FFTW3,OpenBLAS}.cmake 与根 CMakeLists.txt include。
+# D5 反传染纪律）。由 cmake/Find{libxc,msgpack,FFTW3,OpenBLAS,LAPACK}.cmake 与根 CMakeLists.txt include。
 #
 # 权威来源（禁在本文件二次编写版本号）：
-#   · 依赖根：ADM_DEPS_ROOT（默认 ~/soft/abk-deps，伪根布局 <root>/usr/...）或其 CMAKE_PREFIX_PATH。
-#   · 版本 pin：repo-tracked tools/deps-lock.json 的 pins 表（ADR-0049 D9 锁文件即 pin 表）。
+#   · 依赖根：ADM_DEPS_ROOT 或其 CMAKE_PREFIX_PATH。ADR-0051 D1/D7 起根 = **专用 conda env 前缀**
+#     （<env>/{include,lib,lib/pkgconfig}，扁平布局）；<root>/usr/... 的旧 deb 伪根布局仍兼容
+#     （ADR-0049 D1 的伪根由 ADR-0051 D1/D4 supersede，仅为过渡期共存保留候选，不再由任何脚本生成）。
+#   · 版本 pin：repo-tracked tools/deps-lock.json 的 pins 表（ADR-0051 D2 锁文件即 pin 表）。
 include_guard(GLOBAL)
 
 # ---------------------------------------------------------------------------
-# 锁文件位置：ADM_DEPS_LOCK（与 tools/install_prefix_env.sh 同名变量一致）可覆盖，
+# 锁文件位置：ADM_DEPS_LOCK（与 tools/setup_deps_env.sh 同名变量一致）可覆盖，
 # 默认仓库内 tools/deps-lock.json。
 # ---------------------------------------------------------------------------
 if(NOT ADM_DEPS_LOCK_FILE)
@@ -26,34 +28,51 @@ get_filename_component(ADM_DEPS_LOCK_FILE "${ADM_DEPS_LOCK_FILE}" ABSOLUTE)
 # 系统/conda 版本无从泄漏；根缺失时 FATAL_ERROR——忘 module load 从「静默降级到系统版本」
 # 变成 configure 显式失败。
 #
+# 布局（ADR-0051 A1.3）：conda env 是扁平前缀 <env>/{include,lib,lib/pkgconfig}；旧 deb 伪根是
+# <root>/usr/{include,lib,lib/x86_64-linux-gnu}。两种都试，<root>/usr 存在时优先（过渡期共存）。
+#
 # 输出（PARENT_SCOPE）：
-#   ADM_DEPS_PREFIXES      权威前缀列表（通常 <root>/usr）
+#   ADM_DEPS_PREFIXES      权威前缀列表（conda env 前缀 / 旧伪根的 <root>/usr）
 #   ADM_DEPS_INCLUDE_DIRS  排他 include 候选（<prefix>/include）
-#   ADM_DEPS_LIBRARY_DIRS  排他库候选（<prefix>/lib/x86_64-linux-gnu、<prefix>/lib）
+#   ADM_DEPS_LIBRARY_DIRS  排他库候选（<prefix>/lib、<prefix>/lib/x86_64-linux-gnu）
 # ---------------------------------------------------------------------------
 function(adm_deps_require_root)
-  set(prefixes "")
+  set(roots "")
   if(DEFINED ENV{ADM_DEPS_ROOT} AND NOT "$ENV{ADM_DEPS_ROOT}" STREQUAL "")
-    list(APPEND prefixes "$ENV{ADM_DEPS_ROOT}/usr")
+    list(APPEND roots "$ENV{ADM_DEPS_ROOT}")
   elseif(ADM_DEPS_ROOT)
-    list(APPEND prefixes "${ADM_DEPS_ROOT}/usr")
+    list(APPEND roots "${ADM_DEPS_ROOT}")
   elseif(CMAKE_PREFIX_PATH)
-    list(APPEND prefixes ${CMAKE_PREFIX_PATH})
+    list(APPEND roots ${CMAKE_PREFIX_PATH})
   endif()
 
-  if(NOT prefixes)
+  if(NOT roots)
     message(FATAL_ERROR
       "未设置依赖根：ADM_DEPS_ROOT 与 CMAKE_PREFIX_PATH 都为空。\n"
       "adm 的依赖搜索是排他的（ADR-0049 D2：单一权威根）：本机请先 `module load adm`\n"
-      "（设 ADM_DEPS_ROOT 与 CMAKE_PREFIX_PATH=<root>/usr，root 默认 ~/soft/abk-deps），\n"
+      "（设 ADM_DEPS_ROOT 与 CMAKE_PREFIX_PATH=<deps env 前缀>，默认\n"
+      "$HOME/data/micromamba/envs/adm-deps；本机用 tools/setup_deps_env.sh 建立），\n"
       "或在 configure 时显式传 -DADM_DEPS_ROOT=<依赖根>。禁回落到系统/conda 版本。")
+  endif()
+
+  set(prefixes "")
+  foreach(root IN LISTS roots)
+    get_filename_component(_adm_root_abs "${root}" ABSOLUTE)
+    # 布局探测：deb 伪根的 <root>/usr 优先；conda env 扁平前缀直接就是 root。
+    if(EXISTS "${_adm_root_abs}/usr/include" OR EXISTS "${_adm_root_abs}/usr/lib")
+      list(APPEND prefixes "${_adm_root_abs}/usr")
+    endif()
+    list(APPEND prefixes "${_adm_root_abs}")
+  endforeach()
+  if(prefixes)
+    list(REMOVE_DUPLICATES prefixes)
   endif()
 
   set(include_dirs "")
   set(library_dirs "")
   foreach(prefix IN LISTS prefixes)
     list(APPEND include_dirs "${prefix}/include")
-    list(APPEND library_dirs "${prefix}/lib/x86_64-linux-gnu" "${prefix}/lib")
+    list(APPEND library_dirs "${prefix}/lib" "${prefix}/lib/x86_64-linux-gnu")
   endforeach()
 
   set(ADM_DEPS_PREFIXES "${prefixes}" PARENT_SCOPE)
@@ -74,7 +93,7 @@ function(_adm_deps_load_pins)
   if(NOT EXISTS "${ADM_DEPS_LOCK_FILE}")
     message(FATAL_ERROR
       "依赖锁文件缺失：${ADM_DEPS_LOCK_FILE}\n"
-      "它是单一权威根的版本来源（ADR-0049 D9，repo-tracked），禁绕过。")
+      "它是单一权威根的版本来源（ADR-0051 D2，repo-tracked），禁绕过。")
   endif()
 
   find_program(ADM_PYTHON3_EXECUTABLE NAMES python3)
@@ -90,10 +109,10 @@ import sys
 
 with open(sys.argv[1], encoding="utf-8") as fh:
     lock = json.load(fh)
-if lock.get("schema") != "adm-deps-lock/1":
+if lock.get("schema") != "adm-deps-lock/2":
     sys.exit("不认识的锁文件 schema: %r" % (lock.get("schema"),))
 for key, pin in lock["pins"].items():
-    for field in ("tier", "deb", "version", "abi_version"):
+    for field in ("tier", "package", "version", "abi_version"):
         print("%s|%s|%s" % (key, field, pin.get(field, "")))
 ]=]
       "${ADM_DEPS_LOCK_FILE}"
@@ -120,20 +139,21 @@ for key, pin in lock["pins"].items():
   set_property(GLOBAL PROPERTY ADM_DEPS_PINS_LOADED TRUE)
 endfunction()
 
-# adm_deps_pin(<依赖键> <字段> <输出变量>)：字段取 tier / deb / version / abi_version。
+# adm_deps_pin(<依赖键> <字段> <输出变量>)：字段取 tier / package / version / abi_version。
 function(adm_deps_pin key field out_var)
   _adm_deps_load_pins()
   get_property(_adm_value GLOBAL PROPERTY "ADM_DEPS_PIN_${key}_${field}")
   set(${out_var} "${_adm_value}" PARENT_SCOPE)
 endfunction()
 
-# 锁文件的 deb 版本 → 上游版本（5.2.3-1ubuntu1 → 5.2.3；6.1.0-1build1 → 6.1.0）。
+# 锁文件的 pin 版本 → 上游版本（conda 版本本就等于上游；保留裁掉 "-"/"+" 后缀的归一化，
+# 便于将来 pin 带 build 后缀时断言仍取上游三段版本）。
 function(adm_deps_pin_upstream_version key out_var)
-  adm_deps_pin(${key} version _adm_deb_version)
-  if(_adm_deb_version STREQUAL "")
-    message(FATAL_ERROR "锁文件 pins 缺 ${key}.version（ADR-0049 D9）")
+  adm_deps_pin(${key} version _adm_lock_version)
+  if(_adm_lock_version STREQUAL "")
+    message(FATAL_ERROR "锁文件 pins 缺 ${key}.version（ADR-0051 D2）")
   endif()
-  string(REGEX REPLACE "-.*$" "" _adm_upstream "${_adm_deb_version}")
+  string(REGEX REPLACE "[-+].*$" "" _adm_upstream "${_adm_lock_version}")
   set(${out_var} "${_adm_upstream}" PARENT_SCOPE)
 endfunction()
 
@@ -143,20 +163,20 @@ endfunction()
 # ---------------------------------------------------------------------------
 function(adm_deps_assert_pin key display_name actual hit_path)
   adm_deps_pin_upstream_version(${key} expected)
-  adm_deps_pin(${key} deb expected_deb)
+  adm_deps_pin(${key} package expected_package)
 
   if("${actual}" STREQUAL "")
     message(FATAL_ERROR
       "${display_name}：无法确定命中版本，configure 版本断言无法执行（ADR-0049 D3）。\n"
-      "  期望锁文件 pin：${expected}（${expected_deb}，${ADM_DEPS_LOCK_FILE}）\n"
+      "  期望锁文件 pin：${expected}（${expected_package}，${ADM_DEPS_LOCK_FILE}）\n"
       "  命中位置：${hit_path}\n"
-      "请确认权威根完整（tools/install_prefix_env.sh）且未混入系统/conda 的另一套安装。")
+      "请确认权威根完整（tools/setup_deps_env.sh）且未混入系统/conda 的另一套安装。")
   endif()
 
   if(NOT "${actual}" STREQUAL "${expected}")
     message(FATAL_ERROR
       "${display_name} 版本与锁文件 pin 不符（ADR-0049 D3 configure 断言）。\n"
-      "  期望：${expected}（${expected_deb}，${ADM_DEPS_LOCK_FILE}）\n"
+      "  期望：${expected}（${expected_package}，${ADM_DEPS_LOCK_FILE}）\n"
       "  实际命中：${actual}\n"
       "  命中绝对路径：${hit_path}\n"
       "版本漂移在本项目里不是「换个库继续跑」：请修依赖根/锁文件并经评审，禁静默接受。")

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 分阶段 Python 测试 runner —— 本地门 / CI 三轨 / 子代理共用同一入口（ADR-0050 D5）。
 #
-# 为什么要有这个脚本：环境（伪根 PATH/LD_LIBRARY_PATH/OPAL_PREFIX、compute server 二进制、
+# 为什么要有这个脚本：环境（依赖根 PATH/LD_LIBRARY_PATH/OPAL_PREFIX、compute server 二进制、
 # 可选 GPU 的 NV 库/CUDA_PATH）与「哪些用例能并行」是两件反复被试错的事。conftest.py 已记录：
 #   * **不要** export OMP_NUM_THREADS / OPENBLAS_NUM_THREADS=1 —— 会改 BLAS 归约顺序，让逐位
 #     golden 在最后 1-2 ulp 上红（实测 -n12 + OMP=1 ⇒ 5 条红）；
@@ -23,7 +23,8 @@
 # 环境变量（都有可用默认）：
 #   ADM_PYTHON            解释器（默认：$HOME/data/micromamba/envs/abk-py/bin/python，缺则 python3；
 #                         指向 abk-gpu 的解释器时自动补 NV 库与 CUDA_PATH）
-#   ADM_DEPS_ROOT         依赖伪根（默认 ~/soft/abk-deps；不存在只警告，纯 Python 面照跑）
+#   ADM_DEPS_ROOT         依赖根（默认 ~/data/micromamba/envs/adm-deps，conda 扁平前缀；
+#                         旧伪根 ~/soft/abk-deps/usr 仍识别；不存在只警告，纯 Python 面照跑）
 #   ADM_TEST_JOBS_FAST    fast 并行 worker 数（默认 12）
 #   ADM_TEST_JOBS_GATE    gate 纯测试阶段 worker 数（默认 4；设 0 = 串行，最可靠）
 #   ADM_SERVER_BIN / ADM_SERVER_BIN_SERIAL   compute server 二进制（未设且 build-server*/
@@ -78,16 +79,39 @@ command -v "$py" >/dev/null 2>&1 || {
 }
 
 # ---------------------------------------------------------------------------
-# 依赖伪根（ADR-0049：configure 的 D2 闸门与 server 动态库都靠它；纯 Python 面可缺）
+# 依赖根（ADR-0049 D2 的 configure 闸门与 server 动态库都靠它；纯 Python 面可缺）。
+# ADR-0051 D1/D7：默认根 = 专用 deps env 前缀（conda 扁平布局 <env>/{bin,include,lib}）；
+# 旧 deb 伪根 <root>/usr 仍识别（过渡期共存，不再由任何脚本生成）。
 # ---------------------------------------------------------------------------
-deps_root="${ADM_DEPS_ROOT:-$HOME/soft/abk-deps}"
+deps_root="${ADM_DEPS_ROOT:-}"
+if [ -z "$deps_root" ]; then
+    if [ -d "$HOME/data/micromamba/envs/adm-deps/include" ]; then
+        deps_root="$HOME/data/micromamba/envs/adm-deps"
+    else
+        deps_root="$HOME/soft/abk-deps"
+    fi
+fi
 if [ -d "$deps_root/usr" ]; then
-    export ADM_DEPS_ROOT="$deps_root"
-    export PATH="$deps_root/usr/bin:$PATH"
-    export LD_LIBRARY_PATH="$deps_root/usr/lib/x86_64-linux-gnu:$deps_root/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-    export OPAL_PREFIX="$deps_root/usr"
+    deps_prefix="$deps_root/usr"
+    deps_libdirs="$deps_prefix/lib/x86_64-linux-gnu:$deps_prefix/lib"
+elif [ -d "$deps_root/include" ] && [ -d "$deps_root/lib" ]; then
+    deps_prefix="$deps_root"
+    deps_libdirs="$deps_prefix/lib"
 else
-    echo "--- 警告：伪根 $deps_root/usr 不存在；跳过伪根环境（需伪根的用例会 skip 或失败）" >&2
+    deps_prefix=""
+    deps_libdirs=""
+fi
+if [ -n "$deps_prefix" ]; then
+    export ADM_DEPS_ROOT="$deps_root"
+    export PATH="$deps_prefix/bin:$PATH"
+    export LD_LIBRARY_PATH="$deps_libdirs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    # conda 的 OpenMPI 二进制与 deb 一样硬编码系统路径，OPAL_PREFIX 指向实际前缀；
+    # conda 的 mpicxx wrapper 默认找 conda 交叉编译器，指向系统 gcc/g++（仅在未显式指定时）。
+    export OPAL_PREFIX="$deps_prefix"
+    export OMPI_CC="${OMPI_CC:-gcc}"
+    export OMPI_CXX="${OMPI_CXX:-g++}"
+else
+    echo "--- 警告：依赖根 $deps_root 既无 usr/ 也无 include/+lib/；跳过依赖环境（需依赖的用例会 skip 或失败）" >&2
 fi
 
 # ---------------------------------------------------------------------------

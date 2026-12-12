@@ -1,53 +1,53 @@
--- Lmod modulefile: adm（agentic-dft-mcp）的 CPU 依赖栈（无 root 安装，deb 解包到用户前缀）。
--- 安装记录见 docs/env/04-modulefile.md；安装脚本见 tools/install_prefix_env.sh。
--- 前缀为"伪根"布局：<root>/usr/{bin,include,lib,share}，与 apt 包内路径一致，
--- 因此 .pc 文件与 CMake 配置文件只需把 /usr 前缀改写为 <root>/usr 即可工作。
+-- Lmod modulefile: adm（agentic-dft-mcp）的 C++ 依赖栈。
+-- ADR-0051 D1/D7：依赖 = 专用 conda env `adm-deps`（conda-forge TUNA 预编译 + libxc 5.2.3
+-- 源码构建进同一前缀），与系统/apt 及 Python env（abk-py/abk-gpu）隔离。建立脚本：
+-- tools/setup_deps_env.sh。布局是 conda 扁平前缀：<env>/{bin,include,lib,lib/pkgconfig}。
+-- 少量构建工具（cmake/ninja/clang-format/clang-tidy）不在依赖 env 内，仍由用户空间的
+-- 工具前缀提供（tool-only，与依赖获取路线无关）。
 
-local root = "/home/huangyike/soft/abk-deps"
-local prefix = pathJoin(root, "usr")
+local env_root = "/home/huangyike/data/micromamba/envs/adm-deps"
+local tool_prefix = "/home/huangyike/soft/abk-deps/usr"
 
-whatis("adm（agentic-dft-mcp）CPU 依赖栈（cmake/ninja/FFTW/OpenBLAS/LAPACK/OpenMPI/libxc/GTest/Eigen/clang 工具），用户前缀无 root")
-whatis("前缀: " .. root)
+whatis("adm（agentic-dft-mcp）C++ 依赖栈：conda env adm-deps（FFTW/OpenBLAS+LAPACK/OpenMPI/Eigen/GTest/msgpack-cxx + 源码构建 libxc 5.2.3）")
+whatis("前缀: " .. env_root)
 
 help([[
-adm（agentic-dft-mcp）里程碑 1 的 CPU 依赖栈（ADR-0006 国内镜像 / ADR-0012 CPU 优先）。
+adm（agentic-dft-mcp）的 C++ 依赖栈（ADR-0051 hybrid 依赖获取 / ADR-0006 国内镜像）。
 
-  module load adm        -- 激活 cmake 3.28.3 / ninja 1.11.1 / OpenMPI 4.1.6 等
+  module load adm        -- 激活 adm-deps（FFTW 3.3.10 / OpenBLAS 0.3.26 / OpenMPI 4.1.6 /
+                             Eigen 3.4.0 / GTest 1.14.0 / msgpack-cxx 6.1.0 / libxc 5.2.3）
   module unload adm      -- 撤销全部环境改动
 
-激活后可直接 cmake configure + build + ctest（ADM_HAS_MPI 开/关皆可），
-mpirun / mpicxx / clang-format / clang-tidy 亦在 PATH 上。
+激活后 cmake configure 会设 ADM_DEPS_ROOT 与 CMAKE_PREFIX_PATH（ADR-0049 D2 排他搜索闸门），
+可直接 build + ctest（ADM_HAS_MPI 开/关皆可）。cmake / ninja / clang-format / clang-tidy
+来自用户空间工具前缀。
 ]])
 
--- 可执行工具：cmake / ninja / mpirun / mpicxx / clang-format / clang-tidy
-prepend_path("PATH", pathJoin(prefix, "bin"))
+-- 构建工具（cmake/ninja/clang-format/clang-tidy）+ 依赖 env 的可执行（mpirun 等）
+prepend_path("PATH", pathJoin(tool_prefix, "bin"))
+prepend_path("PATH", pathJoin(env_root, "bin"))
 
--- 运行期共享库。openblas-pthread 子目录需单列：OpenBLAS 的 .so 实体在该目录，
--- 前缀根目录下的 libblas.so.3 / liblapack.so.3 / libopenblas.so 是指向它的兼容符号链接。
-prepend_path("LD_LIBRARY_PATH", pathJoin(prefix, "lib/x86_64-linux-gnu"))
-prepend_path("LD_LIBRARY_PATH", pathJoin(prefix, "lib/x86_64-linux-gnu/openblas-pthread"))
+-- 运行期共享库：conda 扁平布局只有 lib/（没有多架构 lib/x86_64-linux-gnu）
+prepend_path("LD_LIBRARY_PATH", pathJoin(env_root, "lib"))
 
--- CMake 探测（GTest / Eigen3 的 config 包靠它定位；find_path/find_library 亦回落到此）
-prepend_path("CMAKE_PREFIX_PATH", prefix)
+-- CMake 探测：Eigen3Config 在 <env>/share/eigen3/cmake，GTest/fftw3/openblas/msgpack 在 <env>/lib/cmake
+prepend_path("CMAKE_PREFIX_PATH", env_root)
 
--- pkg-config 探测（FFTW / libxc / OpenMPI 只有 .pc）；.pc 内的 prefix 已改写为实际前缀，
--- 故不需要 PKG_CONFIG_SYSROOT_DIR（避免污染系统 pkg-config 行为）。
-prepend_path("PKG_CONFIG_PATH", pathJoin(prefix, "lib/x86_64-linux-gnu/pkgconfig"))
-prepend_path("PKG_CONFIG_PATH", pathJoin(prefix, "share/pkgconfig"))
+-- pkg-config 探测：libxc（源码构建）与 fftw3 的 .pc 都在 <env>/lib/pkgconfig
+prepend_path("PKG_CONFIG_PATH", pathJoin(env_root, "lib/pkgconfig"))
 
--- 依赖根的显式契约变量：仓库内 Find 模块不依赖它们（走 pkg-config + CMAKE_PREFIX_PATH），
--- 但下游脚本与人工排查需要，且 RULES 要求依赖位置可追溯。
-setenv("ADM_DEPS_ROOT", root)
-setenv("FFTW_ROOT", prefix)
-setenv("OPENBLAS_ROOT", prefix)
-setenv("LAPACK_ROOT", prefix)
-setenv("LIBXC_ROOT", prefix)
-setenv("EIGEN3_ROOT", prefix)
-setenv("GTEST_ROOT", prefix)
-setenv("MPI_HOME", prefix)
+-- 依赖根的显式契约变量（cmake/AdmDeps.cmake 的 D2 闸门读 ADM_DEPS_ROOT；仓库内 Find 模块
+-- 不依赖 *_ROOT，但下游脚本与人工排查需要，且 RULES 要求依赖位置可追溯）
+setenv("ADM_DEPS_ROOT", env_root)
+setenv("FFTW_ROOT", env_root)
+setenv("OPENBLAS_ROOT", env_root)
+setenv("LAPACK_ROOT", env_root)
+setenv("LIBXC_ROOT", env_root)
+setenv("EIGEN3_ROOT", env_root)
+setenv("GTEST_ROOT", env_root)
+setenv("MPI_HOME", env_root)
 
--- Open MPI 重定位：二进制内硬编码 /usr，OPAL_PREFIX 告诉它运行时资源在用户前缀。
-setenv("OPAL_PREFIX", prefix)
--- PMIx 的帮助文件目录同样硬编码 /usr/.../pmix2/share/pmix（本前缀不可写 /usr），
--- 缺失时 mpirun 会在 stderr 打印一段 help 缺失告警，故静音该告警（仅提示，不影响运行）。
-setenv("PMIX_MCA_pcompress_base_silence_warning", "1")
+-- conda 的 mpicxx wrapper 默认指向 conda 交叉编译器；指向系统 gcc/g++（本机 13.3）。
+-- conda OpenMPI 已按前缀重定位，不再需要 OPAL_PREFIX / PMIx 告警静音。
+setenv("OMPI_CC", "gcc")
+setenv("OMPI_CXX", "g++")

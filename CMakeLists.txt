@@ -31,21 +31,24 @@ option(ADM_BUILD_SERVER "构建 Stage M compute server（server/adm_compute_serv
 
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 
-# ADR-0049 D5（反传染纪律，正式条款）：依赖的获取/版本/搜索收敛在 cmake/Find* + 权威伪根 + 锁文件，
-# 不传染进主库逻辑——自带 Find MODULE 抢先于上游 deb config（msgpack-cxx 硬链 Boost::boost 是反例）；
+# ADR-0049 D5（反传染纪律，正式条款）：依赖的获取/版本/搜索收敛在 cmake/Find* + 权威根 + 锁文件，
+# 不传染进主库逻辑——自带 Find MODULE 抢先于上游 config（msgpack-cxx 硬链 Boost::boost 是反例）；
 # 单包获取不解析依赖闭包；imported target 只暴露必需面（禁 INTERFACE_LINK_LIBRARIES）；
-# 前缀隔离见 bindings/CMakeLists.txt（禁把整个 conda/系统前缀塞进 CMAKE_PREFIX_PATH）。
+# 前缀隔离见 bindings/CMakeLists.txt（ADR-0051 D7：CMAKE_PREFIX_PATH 只放**C++ 专用 deps env**
+# 前缀本身；禁把 Python env（abk-py）/系统前缀整段塞入，否则 FFTW/libxc 会解到另一套库）。
 #
 # ADR-0049 D2（统一搜索闸门）：先过闸门——依赖根缺失即 FATAL_ERROR，忘 module load 不再
-# 静默降级到系统版本。四个自带 Find 模块随后只在 <root>/usr 下排他搜索。
+# 静默降级到系统版本。四个自带 Find 模块 + FindLAPACK 随后只在权威根下排他搜索。
 include(AdmDeps)
 adm_deps_require_root()
 
-# 依赖清单见 ADR-0006 / ADR-0012，安装记录见 docs/env/；版本 pin 的唯一权威是
-# tools/deps-lock.json（ADR-0049 D9），本文件不重复写版本号。
+# 依赖清单见 ADR-0051（conda-forge hybrid 获取）与 ADR-0012（CPU 优先），安装记录见 docs/env/；
+# 版本 pin 的唯一权威是 tools/deps-lock.json（ADR-0051 D2），本文件不重复写版本号。
 find_package(PkgConfig REQUIRED)
 find_package(FFTW3 REQUIRED)
 find_package(OpenBLAS REQUIRED)
+# ADR-0051 A1.2：LAPACK 由 OpenBLAS 提供（撤独立 lapack 包）；cmake/FindLAPACK.cmake 覆盖内置
+# 模块，把 LAPACK 面收进同一权威根并导出 LAPACK::LAPACK。
 find_package(LAPACK REQUIRED)
 # ADR-0049 D3：libxc 的 API 兼容下界（5.2）是 find_package VERSION 的唯一表达；
 # 精确 pin（5.2.3）由 Findlibxc 在 configure 期断言。
@@ -53,8 +56,10 @@ find_package(libxc 5.2 REQUIRED)
 find_package(Eigen3 REQUIRED)  # 仅作测试 oracle（record 档，不 pin）
 find_package(GTest REQUIRED)   # record 档，不 pin
 # ADR-0041 增补 A1：RPC payload codec 走 msgpack（纯头文件，MSGPACK_NO_BOOST）。
-# 用自带 Findmsgpack 而非 deb 的 msgpack-cxx config target（后者硬链 Boost::boost，D5 §1）。
-find_package(msgpack 6.1 REQUIRED)
+# **MODULE 模式是硬要求**（ADR-0049 D5 §1）：conda-forge 的 msgpack-cxx config target 无条件
+# INTERFACE_LINK_LIBRARIES Boost::boost + find_dependency(Boost)，让它在解析路径上就等于把
+# Boost 传染进链接行。自带 Findmsgpack 抢先，且其内部断言拒绝任何传递链接依赖。
+find_package(msgpack 6.1 REQUIRED MODULE)
 if(ADM_HAS_MPI)
   # ADR-0049 D3/D4：MPI_CXX_VERSION 是 MPI **标准**版本（如 3.1），不是实现版本；
   # 要记录 OpenMPI 的 4.1.6 需打开实现版本探测（configure 期多一次 try_run，仅 MPI 构建）。
@@ -64,10 +69,8 @@ endif()
 
 # ADR-0049 D3/D4：abi 档依赖（LAPACK / OpenMPI）把命中版本记录到 configure 日志——版本可放宽，
 # 但漂移必须可见（FFTW plan/舍入与 OpenMPI 归约序进逐位 golden 族）。libxc/msgpack 的 pin
-# 断言已在各自 Find 模块内完成，不符即 FATAL_ERROR。
-adm_deps_read_pc_version(lapack-netlib _adm_lapack_pc_version _adm_lapack_pc_file)
-adm_deps_report_abi(lapack "LAPACK" "${_adm_lapack_pc_version}"
-                    "${LAPACK_LIBRARIES}（版本来源 ${_adm_lapack_pc_file}）")
+# 断言已在各自 Find 模块内完成，不符即 FATAL_ERROR；LAPACK 的版本记录在
+# cmake/FindLAPACK.cmake（实现族 = OpenBLAS，ADR-0051 A1.2/A1.4）。
 if(ADM_HAS_MPI)
   set(_adm_openmpi_version "${MPI_CXX_LIBRARY_VERSION_STRING}")
   if(_adm_openmpi_version MATCHES "([0-9]+\\.[0-9]+\\.[0-9]+)")

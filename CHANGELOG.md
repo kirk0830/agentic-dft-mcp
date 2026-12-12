@@ -107,6 +107,16 @@
   结构快路径与两轮 act 逐位一致、再测量 `custom_rounds` 零新增；存成**无 code_refs** 的 mod
   （结构项 + 对角表 npy）后新会话 load 即单轮复现改善、**无需 client 代码重挂**，表 sha256 逐位。
 
+- **依赖获取改为 hybrid：conda-forge + libxc 源码 + OpenBLAS 提供 LAPACK（ADR-0051 D1/D2/D7/A1）**：
+  新增 `tools/setup_deps_env.sh` 建立**专用 C++ 依赖 env**（`adm-deps`，与 Python env 隔离）——conda-forge
+  国内镜像包按 `tools/conda-lock.yml`（repo-tracked，精确版本+build+SHA256）认锁安装 FFTW 3.3.10 /
+  OpenBLAS 0.3.26（含 LAPACK）/ OpenMPI 4.1.6 / Eigen 3.4.0 / GTest 1.14.0 / msgpack-cxx 6.1.0；
+  libxc 5.2.3 从 TUNA ubuntu pool 取源码做**纯 C** 构建（SHA256 锁定，不取 python 绑定、不跳 6.x），
+  装进同一前缀；`cmake/FindLAPACK.cmake` 让 LAPACK 只认 OpenBLAS，`Findmsgpack` 以 MODULE 抢占
+  conda config 的 `Boost::boost` 传递依赖并断言不挂 Boost；`tools/deps-lock.json` 升级为
+  `adm-deps-lock/2`（D3 断言 pin 的机读来源）；deb 伪根获取路线（`tools/install_prefix_env.sh`）退休。
+  `ADM_DEPS_ROOT` 语义改为 conda env 扁平前缀（旧 `<root>/usr` 过渡期仍识别）。零数值核改动，
+  tool 面不变，golden 逐位不变。
 - **依赖获取锁文件（ADR-0049 D9/D1）**：新增 repo-tracked `tools/deps-lock.json`——76 个 deb 的精确版本 +
   SHA256 + 国内镜像 pool 路径 + 分层 pin 表（libxc/msgpack pin，FFTW/OpenBLAS/LAPACK/OpenMPI ABI 级记录，
   含 libxc 源码构建占位 schema）；`tools/install_prefix_env.sh` 改为一律按锁文件精确版本获取并校验锁文件
