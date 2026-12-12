@@ -146,6 +146,13 @@
   cmake 3.x 不加该 flag、构建产物与参数不变。
   零数值核改动，golden 逐位不变。
 
+### 修复
+
+- **CI 运行期钉单线程确定性**：`build-ctest` 的 ctest 步与三轨（threading/libxc/mpi）测试运行步设
+  `OPENBLAS_NUM_THREADS=1` / `OMP_NUM_THREADS=1`——托管 runner 多线程 BLAS 使特征向量简并子空间旋转
+  与归约序非确定，导致容差型 C++ 测试 O(1) 级假红与 Python oracle ~1e-8 超容差；本地门（含逐位
+  golden）口径不变（runner 脚本仍不钉线程），零容差/golden/数值核改动。
+
 ### 不变
 
 - tool 面 **49**（其中 bulk 通道与结构快路径本身不新增 tool，performance_report +1 见上）；

@@ -141,6 +141,8 @@ jobs:
   #    本机不是同一台机器 ⇒ 存在 ulp 级差异风险（tests/python/conftest.py 记录的同一教训）。
   #    首版因此设为非阻塞观察 job：红了先看差多少，**禁在本 workflow 里放宽容差或改 golden**。
   #    首跑稳定绿后可去掉 `continue-on-error`，属编排者裁决而非本文件自主放宽。
+  #    OMP/BLAS 线程数这一维已在 ctest 步钉死（OPENBLAS_NUM_THREADS/OMP_NUM_THREADS=1）；
+  #    仍可能残留的是跨 CPU 的 BLAS 内核选择（AVX2 vs AVX512）差异，故观察期保留。
   #
   #    ADM_HAS_MPI=OFF：单进程覆盖内核/几何/平面波/FFT 全链；MPI 2/4 rank 重跑
   #    （tests/CMakeLists.txt 的 *_mpi2/_mpi4）**首版不进 CI**（4 rank × 600 s 风险），
@@ -234,7 +236,14 @@ jobs:
       - name: Build
         run: cmake --build build-ci --parallel "$(nproc)"
 
+      # CI 口径：运行期钉单线程。托管 runner（4 核）上 OpenBLAS 默认多线程 ⇒ 特征向量在简并
+      # 子空间里的旋转与归约顺序非确定 ⇒ 容差型 C++ 测试（KbForceProjectorConsistency /
+      # KbForceMutation / Vloc ratio 等）出现 O(1) 级差异；本机单线程稳定故本地门绿。
+      # 只钉**运行期**（configure/build 与线程数无关），禁改容差 / golden / 数值核。
       - name: ctest
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+          OMP_NUM_THREADS: "1"
         run: ctest --test-dir build-ci --output-on-failure -E python_bindings
 
   # ------------------------------------------------------------------------------------
@@ -250,6 +259,12 @@ jobs:
   #    测试入口统一 tools/run_python_tests.sh 的对应模式（ADR-0050 D5：六模式，永不钉线程数，
   #    bitwise/subprocess 目录串行）。该脚本自己从 ADM_DEPS_ROOT 导 PATH/LD_LIBRARY_PATH/
   #    OPAL_PREFIX/ADM_SERVER_BIN，故这里只给 ADM_PYTHON。
+  #
+  #    **CI 口径例外——运行步钉单线程确定性**：runner 脚本「永不钉线程」是为**本机**逐位 golden
+  #    保留 BLAS 归约序（conftest 教训：本机 OMP=1 会让逐位 golden 红）；CI 无逐位 golden
+  #    （R1-R3 已 deselect，`-m "not bitwise"` 兜底），跨机多线程反而是 oracle 容差测试（~1e-8）
+  #    非确定差异的来源。脚本既**不设置也不 unset** 线程 env，故在 Run * track 运行步给
+  #    OPENBLAS_NUM_THREADS=1 / OMP_NUM_THREADS=1 即生效，本机默认口径不变。
   # ------------------------------------------------------------------------------------
   tracks:
     name: track-${{ matrix.track }} (experimental, cross-runner ulp risk)
@@ -341,6 +356,9 @@ jobs:
 
       - name: Run threading track
         if: matrix.track == 'threading'
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+          OMP_NUM_THREADS: "1"
         run: |
           ADM_PYTHON=python3 bash tools/run_python_tests.sh threading \
             --deselect "tests/python/test_session/test_reference/test_bitwise_golden.py::test_reference_terminal_arrays_are_bitwise_stable"
@@ -350,6 +368,9 @@ jobs:
       #    <env>/lib）。R3（libxc 版本 + BLAS 双敏感）显式 deselect。
       - name: Run libxc track
         if: matrix.track == 'libxc'
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+          OMP_NUM_THREADS: "1"
         run: |
           ADM_PYTHON=python3 bash tools/run_python_tests.sh libxc \
             --deselect "tests/python/test_scf/test_gga_forces.py::test_nspin1_lda_forces_are_bitwise_unchanged"
@@ -375,6 +396,11 @@ jobs:
 
       - name: Run mpi track
         if: matrix.track == 'mpi'
+        # 线程 env 经 ServerProcess._environment()（dict(os.environ)）传给 mpirun 与各 rank，
+        # 无需 -x；mpirun 默认把自身环境转发给本地 rank。
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+          OMP_NUM_THREADS: "1"
         run: |
           # test_mpi_session 无录制长小数（同 run client-vs-server 逐位，ORACLE_TOL=1e-8），
           # 故这里没有 R1-R3 可 deselect；跨机 ulp 风险仍由 continue-on-error 兜底。
