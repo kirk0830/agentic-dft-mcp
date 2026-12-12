@@ -197,7 +197,19 @@ else
     echo "--- 构建 libxc ${libxc_version}（纯 C，安装进 ${env_root}）"
     # ENABLE_XHOST=OFF：与发行版构建的通用指令集一致，避免 -march=native 引入逐位漂移。
     # 禁用 Python/Fortran 绑定：本仓库只需要 C 库 + C 头（ADR-0051 A1.1）。
+    # cmake 4.x 已移除 CMake<3.5 兼容，而 libxc 5.2.3 的 CMakeLists 声明 cmake_minimum_required
+    # 低于 3.5：主版本 ≥4 时用 CMAKE_POLICY_VERSION_MINIMUM 放宽策略下限（cmake 3.x 不认该变量，
+    # 传了会有 unused-variable 警告，故按主版本条件追加）。
+    cmake_policy_flags=()
+    cmake_major=$(cmake --version | sed -nE '1s/^[^0-9]*([0-9]+).*/\1/p')
+    case "${cmake_major}" in
+        '' | *[!0-9]*) cmake_major=0 ;;
+    esac
+    if [ "${cmake_major}" -ge 4 ]; then
+        cmake_policy_flags+=(-DCMAKE_POLICY_VERSION_MINIMUM=3.5)
+    fi
     cmake -S "${build_dir}" -B "${build_dir}/build" \
+        "${cmake_policy_flags[@]}" \
         -DCMAKE_BUILD_TYPE=Release \
         -DBUILD_SHARED_LIBS=ON \
         -DBUILD_TESTING=OFF \

@@ -141,6 +141,9 @@
   不可达才按 ADR-0043 D4 用公开源兜底（本机仍强制国内镜像）。三轨 job 处 experimental 观察期并显式
   deselect 三条跨机不可复现的逐位 golden（本地 `tools/run_python_tests.sh bitwise` 保留哨兵）；
   `tools/run_python_tests.sh` 的依赖封装默认取 conda 扁平前缀（`<env>/{bin,lib,lib/pkgconfig}`，无 `/usr`）。
+  libxc 5.2.3 源码构建对 cmake 4.x 兼容：`tools/setup_deps_env.sh` 检测到 cmake 主版本 ≥4 时追加
+  `-DCMAKE_POLICY_VERSION_MINIMUM=3.5`（cmake 4 移除了 CMake<3.5 兼容，libxc 5.2.3 声明低于该下限），
+  cmake 3.x 不加该 flag、构建产物与参数不变。
   零数值核改动，golden 逐位不变。
 
 ### 不变
