@@ -18,6 +18,7 @@
 #include "adm/scf/davidson.h"
 #include "adm/scf/dense_matrix.h"
 #include "adm/scf/linear_algebra.h"
+#include "allocation_probe.h"
 
 namespace {
 
@@ -38,74 +39,6 @@ constexpr double GOLDEN_TOL = 1e-10;
 constexpr double GOLDEN_FLOOR = 1e-12;
 //: 逐带收敛/归一/交叉 Gram 的内部恒等式判据（同一批数据的解析关系）。
 constexpr double IDENTITY_TOL = 1e-12;
-
-// --- 热路径零分配 / 禁 ng×ng 旁证（ADR-0019 / ADR-0023）------------------------------
-// 替换全局 operator new/delete 只做计数（分配仍走 malloc/free），并记录单次分配的最大
-// 字节数：物化一张 ng×ng 复数矩阵至少需要一次 16·ng² 字节的分配，故「最大单次分配
-// < 16·ng²」就是「没有 ng×ng」的可判据形式。
-std::atomic<std::size_t> allocation_count{0};
-std::atomic<std::size_t> allocation_largest{0};
-std::atomic<bool> tracking_enabled{false};
-
-} // namespace
-
-void* operator new(std::size_t size) {
-    if (tracking_enabled.load(std::memory_order_relaxed)) {
-        allocation_count.fetch_add(1, std::memory_order_relaxed);
-        std::size_t observed = allocation_largest.load(std::memory_order_relaxed);
-        while (observed < size && !allocation_largest.compare_exchange_weak(
-                                      observed, size, std::memory_order_relaxed)) {
-        }
-    }
-    void* memory = std::malloc(size == 0 ? 1 : size);
-    if (memory == nullptr) {
-        throw std::bad_alloc();
-    }
-    return memory;
-}
-
-void* operator new[](std::size_t size) {
-    return ::operator new(size);
-}
-
-void operator delete(void* memory) noexcept {
-    std::free(memory);
-}
-
-void operator delete[](void* memory) noexcept {
-    std::free(memory);
-}
-
-void operator delete(void* memory, std::size_t) noexcept {
-    std::free(memory);
-}
-
-void operator delete[](void* memory, std::size_t) noexcept {
-    std::free(memory);
-}
-
-namespace {
-
-class AllocationProbe {
-public:
-    AllocationProbe() {
-        allocation_count.store(0, std::memory_order_relaxed);
-        allocation_largest.store(0, std::memory_order_relaxed);
-        tracking_enabled.store(true, std::memory_order_relaxed);
-    }
-    ~AllocationProbe() {
-        tracking_enabled.store(false, std::memory_order_relaxed);
-    }
-    AllocationProbe(const AllocationProbe&) = delete;
-    AllocationProbe& operator=(const AllocationProbe&) = delete;
-
-    std::size_t count() const {
-        return allocation_count.load(std::memory_order_relaxed);
-    }
-    std::size_t largest() const {
-        return allocation_largest.load(std::memory_order_relaxed);
-    }
-};
 
 // --- golden 数据（tools/gen_davidson_golden.py 生成，%.17g / 复数 re-im 对落盘）---------
 // 参考是 Python `adm.scf.davidson`（wave-4/03）。算符是**测试侧稠密** Hermitian H（扮演

@@ -33,6 +33,7 @@
 #include "adm/scf/matrixfree.h"
 #include "adm/scf/potential.h"
 #include "adm/scf/rayleigh_ritz.h"
+#include "allocation_probe.h"
 
 // wave-3/16a-7-T3a：本征求解热点栈（davidson/hpsi/RR）绑定到 T2 驻留 scope。
 // 本文件钉住：①包装与手工提取访问器直调 free-chain 逐位一致；②端到端 evals/psi 对 Python
@@ -52,33 +53,6 @@ constexpr double EIGEN_TOL = 1e-10;
 constexpr double EIGEN_FLOOR = 1e-12;
 //: 本征矢绝对地板（davidson 停机判据是 |Δε|，矢量精度 ~ sqrt(Δε/gap)）。
 constexpr double PSI_FLOOR = 1e-5;
-
-// --- 热路径零分配旁证（ADR-0019）：替换全局 operator new/delete 只计数 --------------------
-std::atomic<std::size_t> allocation_count{0};
-std::atomic<std::size_t> deallocation_count{0};
-std::atomic<bool> tracking_enabled{false};
-
-class AllocationProbe {
-public:
-    AllocationProbe() {
-        allocation_count.store(0, std::memory_order_relaxed);
-        deallocation_count.store(0, std::memory_order_relaxed);
-        tracking_enabled.store(true, std::memory_order_relaxed);
-    }
-    ~AllocationProbe() {
-        tracking_enabled.store(false, std::memory_order_relaxed);
-    }
-    AllocationProbe(const AllocationProbe&) = delete;
-    AllocationProbe& operator=(const AllocationProbe&) = delete;
-
-    std::size_t count() const {
-        return allocation_count.load(std::memory_order_relaxed);
-    }
-    std::size_t outstanding() const {
-        return allocation_count.load(std::memory_order_relaxed) -
-               deallocation_count.load(std::memory_order_relaxed);
-    }
-};
 
 template <typename Runner>
 std::size_t count_allocations(Runner&& runner) {
@@ -604,40 +578,6 @@ struct FreeChain {
 };
 
 } // namespace
-
-void* operator new(std::size_t size) {
-    if (tracking_enabled.load(std::memory_order_relaxed)) {
-        allocation_count.fetch_add(1, std::memory_order_relaxed);
-    }
-    void* memory = std::malloc(size);
-    if (memory == nullptr) {
-        throw std::bad_alloc();
-    }
-    return memory;
-}
-
-void* operator new[](std::size_t size) {
-    return ::operator new(size);
-}
-
-void operator delete(void* memory) noexcept {
-    if (memory != nullptr && tracking_enabled.load(std::memory_order_relaxed)) {
-        deallocation_count.fetch_add(1, std::memory_order_relaxed);
-    }
-    std::free(memory);
-}
-
-void operator delete[](void* memory) noexcept {
-    ::operator delete(memory);
-}
-
-void operator delete(void* memory, std::size_t) noexcept {
-    ::operator delete(memory);
-}
-
-void operator delete[](void* memory, std::size_t) noexcept {
-    ::operator delete(memory);
-}
 
 // ============================================================================================
 // 合成注入用例（cache 由测试侧用既有核填；生产填充归 Python 原语，见卡）

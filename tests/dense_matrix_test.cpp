@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "adm/scf/dense_matrix.h"
+#include "allocation_probe.h"
 
 namespace {
 
@@ -29,70 +30,6 @@ constexpr double GOLDEN_TOL = 1e-12;
 constexpr double ANALYTIC_TOL = 1e-15;
 //: padding 判据：padding 内容不属矩阵值，任何算法都不得读写它 ⇒ 逐位相等。
 constexpr double PADDING_SCALE = 1.0e6;
-
-// --- 热路径零分配的旁证（ADR-0019：serial gemm 无工作区、无分配）-------------------------
-std::atomic<std::size_t> allocation_count{0};
-std::atomic<std::size_t> deallocation_count{0};
-std::atomic<bool> tracking_enabled{false};
-
-} // namespace
-
-void* operator new(std::size_t size) {
-    if (tracking_enabled.load(std::memory_order_relaxed)) {
-        allocation_count.fetch_add(1, std::memory_order_relaxed);
-    }
-    void* memory = std::malloc(size);
-    if (memory == nullptr) {
-        throw std::bad_alloc();
-    }
-    return memory;
-}
-
-void* operator new[](std::size_t size) {
-    return ::operator new(size);
-}
-
-void operator delete(void* memory) noexcept {
-    if (tracking_enabled.load(std::memory_order_relaxed)) {
-        deallocation_count.fetch_add(1, std::memory_order_relaxed);
-    }
-    std::free(memory);
-}
-
-void operator delete[](void* memory) noexcept {
-    ::operator delete(memory);
-}
-
-void operator delete(void* memory, std::size_t) noexcept {
-    ::operator delete(memory);
-}
-
-void operator delete[](void* memory, std::size_t) noexcept {
-    ::operator delete(memory);
-}
-
-namespace {
-
-class AllocationProbe {
-public:
-    AllocationProbe() {
-        allocation_count.store(0, std::memory_order_relaxed);
-        deallocation_count.store(0, std::memory_order_relaxed);
-        tracking_enabled.store(true, std::memory_order_relaxed);
-    }
-    ~AllocationProbe() {
-        tracking_enabled.store(false, std::memory_order_relaxed);
-    }
-    AllocationProbe(const AllocationProbe&) = delete;
-    AllocationProbe& operator=(const AllocationProbe&) = delete;
-
-    std::size_t allocations() const {
-        return allocation_count.load(std::memory_order_relaxed);
-    }
-    std::size_t deallocations() const {
-        return deallocation_count.load(std::memory_order_relaxed);
-    }
-};
 
 // --- golden 数据（tools/gen_dense_matrix_golden.py 生成，%.17g / 复数 re-im 对落盘）--------
 // 参考是 numpy 的 `alpha·op(A)·op(B) + beta·C`。A/B/C 落**整个带 padding 的存储缓冲**

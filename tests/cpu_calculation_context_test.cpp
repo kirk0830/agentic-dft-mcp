@@ -27,6 +27,7 @@
 #include "adm/pw/planewave_enumeration.h"
 #include "adm/pw/planewave_layout.h"
 #include "adm/pw/planewave_parallel_mapping.h"
+#include "allocation_probe.h"
 
 // wave-3/16a-7-T2：绑定层驻留资源 ownership scope（CpuCalculationContext，纯 C++ 无 pybind）。
 // 本文件钉住：①setup 装配与独立 free-function 链逐项一致；②经访问器提取的独立参数喂既有
@@ -42,33 +43,6 @@ using Int = std::int32_t;
 
 //: 与既有 FFT/两布局测试同一判据（非逐位，吸收求和序舍入）。
 constexpr double GOLDEN_TOL = 1e-12;
-
-// --- 热路径零分配旁证（ADR-0019）：替换全局 operator new/delete 只计数 --------------------
-std::atomic<std::size_t> allocation_count{0};
-std::atomic<std::size_t> deallocation_count{0};
-std::atomic<bool> tracking_enabled{false};
-
-class AllocationProbe {
-public:
-    AllocationProbe() {
-        allocation_count.store(0, std::memory_order_relaxed);
-        deallocation_count.store(0, std::memory_order_relaxed);
-        tracking_enabled.store(true, std::memory_order_relaxed);
-    }
-    ~AllocationProbe() {
-        tracking_enabled.store(false, std::memory_order_relaxed);
-    }
-    AllocationProbe(const AllocationProbe&) = delete;
-    AllocationProbe& operator=(const AllocationProbe&) = delete;
-
-    std::size_t count() const {
-        return allocation_count.load(std::memory_order_relaxed);
-    }
-    std::size_t outstanding() const {
-        return allocation_count.load(std::memory_order_relaxed) -
-               deallocation_count.load(std::memory_order_relaxed);
-    }
-};
 
 template <typename Runner>
 std::size_t count_allocations(Runner&& runner) {
@@ -480,40 +454,6 @@ std::vector<fftw_plan> snapshot_plans(const adm::Buffer<fftw_plan>& plans) {
 }
 
 } // namespace
-
-void* operator new(std::size_t size) {
-    if (tracking_enabled.load(std::memory_order_relaxed)) {
-        allocation_count.fetch_add(1, std::memory_order_relaxed);
-    }
-    void* memory = std::malloc(size);
-    if (memory == nullptr) {
-        throw std::bad_alloc();
-    }
-    return memory;
-}
-
-void* operator new[](std::size_t size) {
-    return ::operator new(size);
-}
-
-void operator delete(void* memory) noexcept {
-    if (memory != nullptr && tracking_enabled.load(std::memory_order_relaxed)) {
-        deallocation_count.fetch_add(1, std::memory_order_relaxed);
-    }
-    std::free(memory);
-}
-
-void operator delete[](void* memory) noexcept {
-    ::operator delete(memory);
-}
-
-void operator delete(void* memory, std::size_t) noexcept {
-    ::operator delete(memory);
-}
-
-void operator delete[](void* memory, std::size_t) noexcept {
-    ::operator delete(memory);
-}
 
 using adm::CpuCalculationContext;
 

@@ -38,6 +38,7 @@
 
 #include "adm/parallel/communication_domain.h"
 #include "adm/scf/stress.h"
+#include "allocation_probe.h"
 
 namespace {
 
@@ -57,62 +58,6 @@ constexpr double REDUCTION_FINGERPRINT = 1e-2;
 constexpr double SYMMETRY_TOL = 1e-14;
 //: 输出写入边界哨兵。
 constexpr double WRITE_SENTINEL = 7.5;
-
-// --- 热路径零分配探针（ADR-0019）------------------------------------------------------------
-std::atomic<std::size_t> allocation_count{0};
-std::atomic<bool> tracking_enabled{false};
-
-class AllocationProbe {
-public:
-    AllocationProbe() {
-        allocation_count.store(0, std::memory_order_relaxed);
-        tracking_enabled.store(true, std::memory_order_relaxed);
-    }
-    ~AllocationProbe() {
-        tracking_enabled.store(false, std::memory_order_relaxed);
-    }
-    AllocationProbe(const AllocationProbe&) = delete;
-    AllocationProbe& operator=(const AllocationProbe&) = delete;
-    std::size_t count() const {
-        return allocation_count.load(std::memory_order_relaxed);
-    }
-};
-
-} // namespace
-
-void* operator new(std::size_t size) {
-    if (tracking_enabled.load(std::memory_order_relaxed)) {
-        allocation_count.fetch_add(1, std::memory_order_relaxed);
-    }
-    void* memory = std::malloc(size);
-    if (memory == nullptr) {
-        throw std::bad_alloc();
-    }
-    return memory;
-}
-
-void* operator new[](std::size_t size) {
-    return ::operator new(size);
-}
-
-void operator delete(void* memory) noexcept {
-    std::free(memory);
-}
-
-void operator delete[](void* memory) noexcept {
-    std::free(memory);
-}
-
-void operator delete(void* memory, std::size_t) noexcept {
-    std::free(memory);
-}
-
-void operator delete[](void* memory, std::size_t) noexcept {
-    std::free(memory);
-}
-
-namespace {
-
 //: golden 的向量键（每份文件含全局数组；测试按 rank 块切 slab）。
 const std::array<const char*, 21> REQUIRED_VECTORS = {
     "rho_up",        "rho_down",      "vxc_up",          "vxc_down",        "vrho_up",

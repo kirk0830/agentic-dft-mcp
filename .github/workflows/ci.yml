@@ -127,6 +127,20 @@ jobs:
   #    ADM_BUILD_PYTHON=ON：构建 adm._core（绑定源码也纳入编译门）；但它挂的 ctest 项
   #    `python_bindings` 会跑**全量** pytest 套件（含需要 GPU/MPI/环境的用例），故 -E 排除，
   #    纯 Python 面已由上一个 job 覆盖。
+  #
+  #    依赖来源（ADR-0049 D1/D2/D6/D9）：**不再**用 apt 装库，改跑 tools/install_prefix_env.sh
+  #    按 tools/deps-lock.json 把依赖落成 $HOME/soft/abk-deps 伪根（<root>/usr/...），并导出
+  #    ADM_DEPS_ROOT / CMAKE_PREFIX_PATH——这样 configure 期 D2 搜索闸门（缺根即 FATAL_ERROR、
+  #    自带 Find 模块排他搜索）在 CI 真的生效，与本地 module load adm 走同一条获取/版本路径。
+  #    runner 不受 ADR-0006 国内镜像约束域，故用 ADM_ALLOW_ANY_MIRROR=1 显式豁免（D6 约定）。
+  #    **副作用（有意）**：本 job 同时是「托管 runner 能否直连国内镜像」的可达性探针——该步骤
+  #    失败说明镜像不可达，属环境事实，禁在 CI 里改源绕开（回报编排者，见任务卡 23e/23f）。
+  #    CMAKE_BUILD_TYPE 仍留默认（-O0）：ADR-0049 D7 的 Release 默认当前**未落地**，
+  #    Release+NDEBUG 在冻结内核上暴露一批 assert-only unused-* 诊断（修复待裁决），
+  #    详见根 CMakeLists.txt 的 -Werror 注释；禁在此处 cache-only 加 -Wno-* 蒙混。
+  #    基线耦合：伪根的 deb 集合钉在 lock 的 baseline（ubuntu/noble/amd64），故 runner 发行版
+  #    与之不符时 install_prefix_env.sh 会**响亮失败**（不静默混系统库）；若 ubuntu-latest 迁移，
+  #    由编排者更新锁文件基线（禁在 CI 里改判据绕过）。
   # ------------------------------------------------------------------------------------
   build-ctest:
     name: build + ctest (experimental, cross-runner ulp risk)
@@ -140,13 +154,25 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install C++ dependencies (.qoder/docs/env/02-packages.md)
+      # 只装工具链：库（fftw/openblas/lapack/libxc/gtest/eigen/msgpack/openmpi）全部由锁文件伪根提供。
+      - name: Install toolchain (ADR-0049 D1 — 库不来自 apt)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build build-essential pkg-config \
-            libfftw3-dev libopenblas-dev liblapack-dev libxc-dev \
-            libgtest-dev libeigen3-dev libmsgpack-cxx-dev libopenmpi-dev
+            cmake ninja-build build-essential pkg-config curl
+
+      # 伪根填充 + 导出闸门环境。失败即 runner-镜像不可达（见上方注释），不作降级重试。
+      - name: Fetch deps from lock file into pseudo-root (ADR-0049 D1/D9)
+        run: |
+          set -euo pipefail
+          root="$HOME/soft/abk-deps"
+          ADM_ALLOW_ANY_MIRROR=1 ADM_DEPS_ROOT="$root" bash tools/install_prefix_env.sh
+          {
+            echo "ADM_DEPS_ROOT=$root"
+            echo "CMAKE_PREFIX_PATH=$root/usr"
+            echo "PKG_CONFIG_PATH=$root/usr/lib/x86_64-linux-gnu/pkgconfig"
+            echo "LD_LIBRARY_PATH=$root/usr/lib/x86_64-linux-gnu:$root/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          } >> "$GITHUB_ENV"
 
       - name: Install pybind11 (pip)
         run: python3 -m pip install pybind11

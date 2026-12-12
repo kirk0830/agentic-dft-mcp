@@ -19,6 +19,7 @@
 #include "adm/parallel/communication_domain.h"
 #include "adm/scf/kb.h"
 #include "adm/scf/stress.h"
+#include "allocation_probe.h"
 
 // 解析应力第五子卡：Kleinman-Bylander 非局域赝势项（report ⑤）+ ∂β̃/∂ε 导数核 + 投影子重叠
 // q_ab = P†P（后者只作钉死 report 陷阱的操作数）。硬门：
@@ -58,26 +59,6 @@ constexpr double REDUCTION_FINGERPRINT = 1e-2;
 constexpr double DIRTY_SCRATCH_VALUE = 1e300;
 //: 库仑因子 4π（e² = 1，Hartree）。
 constexpr double COULOMB_FACTOR = 4.0 * std::numbers::pi;
-
-// --- 热路径零分配探针（ADR-0019：scratch/输出全由调用方给）-------------------------------
-std::atomic<std::size_t> allocation_count{0};
-std::atomic<bool> tracking_enabled{false};
-
-class AllocationProbe {
-public:
-    AllocationProbe() {
-        allocation_count.store(0, std::memory_order_relaxed);
-        tracking_enabled.store(true, std::memory_order_relaxed);
-    }
-    ~AllocationProbe() {
-        tracking_enabled.store(false, std::memory_order_relaxed);
-    }
-    AllocationProbe(const AllocationProbe&) = delete;
-    AllocationProbe& operator=(const AllocationProbe&) = delete;
-    std::size_t count() const {
-        return allocation_count.load(std::memory_order_relaxed);
-    }
-};
 
 //: 球 Bessel j₀/j₁ 与 j₁' 的独立闭式（测试侧，不调被测 bessel，避免同源）。
 double j_zero(double argument) {
@@ -123,42 +104,6 @@ Complex channel_phase(int angular_momentum) {
 double norm3(const double* row) {
     return std::sqrt(row[0] * row[0] + row[1] * row[1] + row[2] * row[2]);
 }
-
-} // namespace
-
-void* operator new(std::size_t size) {
-    if (tracking_enabled.load(std::memory_order_relaxed)) {
-        allocation_count.fetch_add(1, std::memory_order_relaxed);
-    }
-    void* memory = std::malloc(size);
-    if (memory == nullptr) {
-        throw std::bad_alloc();
-    }
-    return memory;
-}
-
-void* operator new[](std::size_t size) {
-    return ::operator new(size);
-}
-
-void operator delete(void* memory) noexcept {
-    std::free(memory);
-}
-
-void operator delete[](void* memory) noexcept {
-    std::free(memory);
-}
-
-void operator delete(void* memory, std::size_t) noexcept {
-    std::free(memory);
-}
-
-void operator delete[](void* memory, std::size_t) noexcept {
-    std::free(memory);
-}
-
-namespace {
-
 // --- golden 数据（tools/gen_stress_nonlocal_golden.py 生成；全局 G 行按块切给各 rank）-------
 struct NonlocalGolden {
     std::string name;

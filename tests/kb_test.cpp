@@ -19,6 +19,7 @@
 #include "adm/core/buffer.h"
 #include "adm/parallel/communication_domain.h"
 #include "adm/scf/kb.h"
+#include "allocation_probe.h"
 
 namespace {
 
@@ -33,64 +34,6 @@ constexpr double GOLDEN_FLOOR = 1e-12;
 constexpr double SYNTHETIC_TOL = 1e-11;
 //: 抗秩坍缩的判据：错误式（β̃·S(G)）与稠密 KB 的偏差**必须**占密集矩阵量级的显著比例。
 constexpr double COLLAPSE_RATIO = 0.1;
-
-// --- 热路径零分配的旁证（ADR-0019：scratch 全由调用方给，内核不分配）-----------------------
-// 替换全局 operator new/delete 只做计数（分配本身仍走 malloc/free）。探针窗口内分配次数为 0
-// 同时证明「没有物化 ng×ng」（那至少需要一次按 ng² 大小的分配）。
-std::atomic<std::size_t> allocation_count{0};
-std::atomic<bool> tracking_enabled{false};
-
-} // namespace
-
-void* operator new(std::size_t size) {
-    if (tracking_enabled.load(std::memory_order_relaxed)) {
-        allocation_count.fetch_add(1, std::memory_order_relaxed);
-    }
-    void* memory = std::malloc(size);
-    if (memory == nullptr) {
-        throw std::bad_alloc();
-    }
-    return memory;
-}
-
-void* operator new[](std::size_t size) {
-    return ::operator new(size);
-}
-
-void operator delete(void* memory) noexcept {
-    std::free(memory);
-}
-
-void operator delete[](void* memory) noexcept {
-    std::free(memory);
-}
-
-void operator delete(void* memory, std::size_t) noexcept {
-    std::free(memory);
-}
-
-void operator delete[](void* memory, std::size_t) noexcept {
-    std::free(memory);
-}
-
-namespace {
-
-class AllocationProbe {
-public:
-    AllocationProbe() {
-        allocation_count.store(0, std::memory_order_relaxed);
-        tracking_enabled.store(true, std::memory_order_relaxed);
-    }
-    ~AllocationProbe() {
-        tracking_enabled.store(false, std::memory_order_relaxed);
-    }
-    AllocationProbe(const AllocationProbe&) = delete;
-    AllocationProbe& operator=(const AllocationProbe&) = delete;
-
-    std::size_t count() const {
-        return allocation_count.load(std::memory_order_relaxed);
-    }
-};
 
 // --- golden 数据（tools/gen_kb_golden.py 生成，%.17g 落盘）----------------------------------
 // 参考是 Python `adm.scf.hamiltonian_gpu.calc_kb_factorization`（矩阵自由 P/C），

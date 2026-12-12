@@ -1,7 +1,9 @@
 include(GoogleTest)
 
 # 测试入口共享 main：MPI 构建下负责 MPI_Init/MPI_Finalize（CommunicationDomain 的前置条件）。
-add_library(adm_test_main STATIC test_main.cpp)
+# allocation_probe.cpp 是全局 operator new/delete 计数探针的独立 TU：替换定义与测试调用必须分属
+# 不同翻译单元，否则 GCC -O3 会报同 TU 的 mismatched-new-delete 误报（禁 -Wno-*，ADR-0049 D7）。
+add_library(adm_test_main STATIC test_main.cpp allocation_probe.cpp)
 target_link_libraries(adm_test_main PUBLIC GTest::gtest adm_kernel::adm_kernel)
 target_compile_options(adm_test_main PRIVATE -Wall -Wextra -Wpedantic -Werror)
 

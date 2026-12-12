@@ -16,6 +16,7 @@
 #include "adm/core/buffer.h"
 #include "adm/parallel/communication_domain.h"
 #include "adm/scf/bessel.h"
+#include "allocation_probe.h"
 
 namespace {
 
@@ -29,64 +30,6 @@ constexpr double STD_FLOOR = 1e-13;
 constexpr double TRANSFORM_FLOOR = 1e-12;
 //: 零点自洽判据：括号法把零点夹到机器精度后，j_l 的残差应是舍入级。
 constexpr double ZERO_TOL = 1e-14;
-
-// --- 热路径零分配的旁证（ADR-0019：逐 q 标量累加，O(1) 额外内存）--------------------------
-// 替换全局 operator new/delete 只做计数（分配本身仍走 malloc/free），在探针窗口内统计
-// 内核调用期间的分配次数：逐 q O(1) 累加 → 0 次；若物化 (npt, nmesh) 稠密表 → 至少 1 次。
-std::atomic<std::size_t> allocation_count{0};
-std::atomic<bool> tracking_enabled{false};
-
-} // namespace
-
-void* operator new(std::size_t size) {
-    if (tracking_enabled.load(std::memory_order_relaxed)) {
-        allocation_count.fetch_add(1, std::memory_order_relaxed);
-    }
-    void* memory = std::malloc(size);
-    if (memory == nullptr) {
-        throw std::bad_alloc();
-    }
-    return memory;
-}
-
-void* operator new[](std::size_t size) {
-    return ::operator new(size);
-}
-
-void operator delete(void* memory) noexcept {
-    std::free(memory);
-}
-
-void operator delete[](void* memory) noexcept {
-    std::free(memory);
-}
-
-void operator delete(void* memory, std::size_t) noexcept {
-    std::free(memory);
-}
-
-void operator delete[](void* memory, std::size_t) noexcept {
-    std::free(memory);
-}
-
-namespace {
-
-class AllocationProbe {
-public:
-    AllocationProbe() {
-        allocation_count.store(0, std::memory_order_relaxed);
-        tracking_enabled.store(true, std::memory_order_relaxed);
-    }
-    ~AllocationProbe() {
-        tracking_enabled.store(false, std::memory_order_relaxed);
-    }
-    AllocationProbe(const AllocationProbe&) = delete;
-    AllocationProbe& operator=(const AllocationProbe&) = delete;
-
-    std::size_t count() const {
-        return allocation_count.load(std::memory_order_relaxed);
-    }
-};
 
 // --- golden 数据（tools/gen_bessel_golden.py 生成，%.17g 落盘）-------------------------------
 struct PointsGolden {
