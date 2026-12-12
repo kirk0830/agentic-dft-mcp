@@ -80,6 +80,10 @@
   批次**的 G 球/行序（与生产 `calc_stress` 核同源），与生产解析应力的解析-解析对照从 ~1e-4 压到
   ≤1e-8；metadata `system.g_sphere_source` 标出该口径（无会话的纯 numpy 路径保留重枚举旧口径并
   显式标注）。零物理改动、FD 容差 1e-3 不变、RPC golden 逐位不变。
+- **应力矩阵多物种 GGA 自旋 FD 格启用**：`tests/data` 补入异元素 `C_ONCV_PBE-1.0.upf`
+  （与 `Si_ONCV_PBE` 同族 Schlipf-Gygi ONCV PBE，CC BY-SA 4.0；provenance 见 `tests/data/README.md`），
+  18f 矩阵 e 格（C+Si 闪锌矿 PBE `a=4.36 Å`、`nspin=2`）的 FD 腿由 skip 转为实测闭环
+  （对角三分量 `max|analytic-fd| = 9.6e-5` Hartree/Bohr³，容差 1e-3 不变）。
 
 ### 不变
 
