@@ -76,6 +76,10 @@
   `status="leg_not_converged"` 与 `n_iterations`/`drho` 证据），**不入 worst 统计**；总判定
   `verification.verdict` 区分「收敛失败」与「真超差（`tolerance_exceeded`）」，全分量无效抛
   `RuntimeError` 并提示 `smearing_sigma ≪ 带隙`。零物理改动、RPC golden 逐位不变。
+- **应力 FD 验证 G 球口径对齐**：`validate_stress_fd` 的解析腿（`nspin=1`/LDA）改用**驻留密度行
+  批次**的 G 球/行序（与生产 `calc_stress` 核同源），与生产解析应力的解析-解析对照从 ~1e-4 压到
+  ≤1e-8；metadata `system.g_sphere_source` 标出该口径（无会话的纯 numpy 路径保留重枚举旧口径并
+  显式标注）。零物理改动、FD 容差 1e-3 不变、RPC golden 逐位不变。
 
 ### 不变
 

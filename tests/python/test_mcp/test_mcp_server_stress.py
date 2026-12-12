@@ -6,11 +6,17 @@
 2. ``allocate_stress(alpha)`` → ``calc_stress``：七项解析应力经 MCP 回 ``(3, 3)`` + Voigt 6；
 3. ``validate_stress_fd``（harness tool，内部 1 次参考 + 6 次扰动静 SCF）回的
    ``values.finite_difference_stress`` 与 ② 的解析值在 **1e-3 Hartree/Bohr³** 内闭合
-   （ADR-0042 D7 容差裁决：硬截断 G 球重枚举的壳层跳变，erf 平滑留 follow-up）。
+   （ADR-0042 D7 容差裁决：硬截断 G 球重枚举的壳层跳变，erf 平滑留 follow-up〔superseded by
+   wave-10/21c 用户裁决 2026-12-12：erf 平滑 unphysical 已退休，上句 follow-up 作废；壳层跳变族归
+   截断收敛 + ADR-0042 D7 带内接受，Pulay principled 处理见 21e〕）。
 
 另外把 ② 与 harness 的**解析侧**（``values.analytic_stress``）钉在同一容差带（``1e-3``）：两条
 Python 编排取数口径不同（生产入口读驻留密度行序的 G，harness 按截断重枚举球），故不必逐位相等；
 但差一个量级就说明有一条取数错了。真正的判据仍是 ③ 的 FD 闭合。
+
+〔wave-10/21b〕上述"不同 G 球来源"已被对齐：``nspin=1`` + LDA 的 harness 解析腿现覆写
+``g_cart``/``rho_g`` 为**驻留密度行批次**（与生产 ``calc_stress`` 核同一批行），故解析-解析
+对照应压到 ``1e-8`` 级（不再是 ``1e-4`` 壳层跳变带；旧 1.136e-4 为对齐前考古数字）。
 
 **为什么要 ``use_nlcc=False``**：解析应力的 NLCC 项缺芯密度视图（``rho_core`` 是 caller-owned），
 harness 两侧统一关它；MCP 侧的 SCF 必须同样关，否则两边不是同一个收敛态（这不是"少测一项"，
@@ -58,6 +64,9 @@ from mcp_server_cases import (  # noqa: E402
 TIGHT_SCF = {"max_iter": 200, "tol_drho": 1e-11, "tol_energy": 1e-11}
 #: 解析 vs FD 的容差（Hartree/Bohr³；ADR-0042 D7 + harness 缺省）。
 FD_TOL = 1e-3
+#: 解析-解析（生产 ``calc_stress`` vs harness 解析腿）容差：G 球同批次后应到 1e-8 级
+#: （wave-10/21b；对齐前是 1.136e-4 的壳层跳变带）。
+ALIGNED_TOL = 1e-8
 
 
 @pytest.fixture(scope="module")
@@ -142,20 +151,25 @@ def test_calc_stress_returns_self_describing_matrix(stress_loop: dict) -> None:
 def test_calc_stress_agrees_with_numpy_reference_within_shell_jump_band(
     stress_loop: dict,
 ) -> None:
-    """MCP 解析应力 vs harness 解析侧：同一收敛态，**不同 G 球枚举来源**，差值在壳层跳变带内。
+    """MCP 解析应力 vs harness 解析侧：同一收敛态、**同一批 G 球**（驻留密度行），差 ``≤1e-8``。
 
-    两条 Python 编排取数口径不同（``adm/session/_stress.py`` 头部钉死）：生产入口读**驻留密度行序**
-    的 G，harness 的 ``stress_state_from_reference`` 按截断**重枚举**球。故两者不必逐位相等——
-    实测本次 Si Γ 构型差 ``1.1e-4`` Hartree/Bohr³，落在 ADR-0042 D7 的 ``1e-3`` 张力带内。
-    真正的判据是下面两条分别对 FD 的闭合，本用例只防"两条参考实现整体不一致"（差一个量级即错）。
+    wave-10/21b：harness 的 ``nspin=1``/LDA 解析腿现把 ``g_cart``/``rho_g`` 覆写为驻留密度行批次
+    （与生产 ``calc_stress`` 核实际求和的那一批行同源），故解析-解析对照从"截断差"回到"实现差"。
+    对齐前两者枚举的 G 集合不同（驻留全网格 vs 重枚举球），实测差 ``1.136e-4`` Hartree/Bohr³
+    （旧 assert 口径 ``FD_TOL=1e-3``）——该数字仅留考古，不再是判据。
+    真正的物理判据仍是下面两条分别对 FD 的闭合。
     """
     mine = np.asarray(stress_loop["stress"]["data"]["stress"], dtype=np.float64)
     reference = np.asarray(stress_loop["fd"]["values"]["analytic_stress"], dtype=np.float64)
     deviation = float(np.max(np.abs(mine - reference)))
-    assert deviation < FD_TOL, (
-        f"max|mcp - numpy reference| = {deviation:.3e} >= {FD_TOL:.1e}：两条参考实现不一致，"
-        "先查 G 球来源（驻留密度行序 vs 重枚举）再谈应力公式"
+    # 解析腿确已切到驻留密度行批次（诊断可区分两种口径）。
+    assert stress_loop["fd"]["system"]["g_sphere_source"] == "resident_density_rows"
+    assert deviation < ALIGNED_TOL, (
+        f"max|mcp - numpy reference| = {deviation:.3e} >= {ALIGNED_TOL:.1e}：两条解析实现"
+        "在同批次 G 球下应到 1e-8 级；先查 G 球来源（system.g_sphere_source）再谈应力公式"
     )
+    print(f"[21b] max|mcp - harness analytic| = {deviation:.3e} Ha/Bohr^3 "
+          f"(g_sphere_source={stress_loop['fd']['system']['g_sphere_source']})")
 
 
 def test_calc_stress_closes_against_finite_difference(stress_loop: dict) -> None:

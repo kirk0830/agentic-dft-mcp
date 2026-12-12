@@ -19,13 +19,26 @@
    两者之差就是下面的容差来源。
 3. 逐分量 ``max|analytic − fd|`` 与容差比对给出 pass/fail。
 
+**G 球口径对齐驻留密度行（wave-10/21b）**：解析腿的 ``g_cart`` / ``rho_g`` 必须与**驻留密度
+行**同批次（``session.map_density().g_miller_index × 倒格矢``，即生产 :func:`adm.session._stress.calc_stress`
+核实际求和的那一批行），否则两者枚举的 G 集合不同，对照测到的是"截断差"而非实现差。
+故 ``nspin=1`` / ``lda_pz`` 的驻留视图分支在组装 state 后**显式覆写** ``g_cart``/``rho_g`` 为
+驻留行批次（``stress_g_cart_rows`` + ``session.rho_g()``，行序一致）；metadata 的
+``system.g_sphere_source="resident_density_rows"`` 标出该口径。
+**无会话的纯 numpy 调用路径**（``nspin=2`` / GGA 走 ``reference_scf_with_wfc`` + 注入波函数）
+保留 ``stress_state_from_reference`` 的旧口径（按截断重枚举球），metadata 标
+``g_sphere_source="enumerated_planewave_sphere"`` 以区分——该分支的解析-解析对照不适用本卡的
+≤1e-8 断言。
+
 **容差为什么是 1e-3 Hartree/Bohr³（不是 1e-6）**：与解析式**同源**的 numpy FD（固定参考 G
 集合，只仿射变形 ``G(ε)/Ω(ε)/ρ→ρ/det``）与解析应力吻合到 **2.6e-16**（golden 数据，
 ``tests/data/stress_total/``），C++ 侧同口径实测 ``≤1.3e-9``（BL-stress-analytic-06 记录）。
 但真 SCF 的 FD 每步**重新枚举硬截断 G 球**：落在 ``|G+k|²/2 = E_cut`` 附近的分量进出基组会
-让能量在 ``h`` 尺度上跳变（BL report :28-31 的工程偏差，非公式错）。解析侧的固定参考球只能用
-通量项近似这部分跳变，差值与 ``E_cut`` 的收敛程度同量级。故本 harness 的 config-agnostic 缺省
-容差取 ``1e-3`` Hartree/Bohr³（≈0.4 GPa）；erf 平滑截断是 v0.1.0 后的 follow-up，届时可收紧。
+让能量在 ``h`` 尺度上跳变（BL report :28-31 的工程偏差，非公式错）。解析侧只能近似这部分跳变，
+差值与 ``E_cut`` 的收敛程度同量级。故本 harness 的 config-agnostic 缺省容差取 ``1e-3``
+Hartree/Bohr³（≈0.4 GPa）；erf 平滑截断是 v0.1.0 后的 follow-up，届时可收紧。〔superseded by
+wave-10/21c 用户裁决 2026-12-12：erf 平滑 unphysical 已退休，上句 follow-up 承诺作废；壳层跳变族
+归截断收敛 + ADR-0042 D7 带内接受，Pulay principled 处理见 21e〕
 
 **逐腿收敛门（wave-10/21a-fix）**：FD 的前提是两条应变腿都**自洽收敛**——不收敛时
 ``E(±h)`` 是极限环上两点的能量差，``(E(+h)−E(−h))/2h`` 只是振荡幅度，不是应变导数。
@@ -71,6 +84,7 @@ from adm.scf.stress_analytic import (
 )
 from adm.scf.stress_run_scf import reference_scf_with_wfc
 from adm.session import Session, reference_scf
+from adm.session._stress import stress_g_cart_rows
 
 from ._perturbation import cartesian_positions_angstrom
 
@@ -92,6 +106,22 @@ STATUS_TOLERANCE_EXCEEDED = "tolerance_exceeded"
 STATUS_LEG_NOT_CONVERGED = "leg_not_converged"
 #: 参考 SCF（解析侧取数面）不收敛：解析应力本身不是收敛态的导数。
 STATUS_REFERENCE_NOT_CONVERGED = "reference_not_converged"
+
+#: 解析腿 G 球来源：驻留密度行批次（与生产 ``calc_stress`` 核同一批行，wave-10/21b）。
+G_SPHERE_RESIDENT = "resident_density_rows"
+#: 解析腿 G 球来源：按截断重枚举球（无会话的纯 numpy 路径保留旧口径）。
+G_SPHERE_ENUMERATED = "enumerated_planewave_sphere"
+#: G 球来源的人话解释（机制 F：枚举值首次出现须可读）。
+_G_SPHERE_MEANINGS = {
+    G_SPHERE_RESIDENT: (
+        "解析腿 G 球/行序取自驻留密度行（map_density 的 Miller 三元组 × 倒格矢），与生产 "
+        "calc_stress 核实际求和的那一批行同批次；解析-解析对照可到 1e-8 级"
+    ),
+    G_SPHERE_ENUMERATED: (
+        "解析腿 G 球按 cutoff 重枚举（无会话的纯 numpy 路径旧口径）；与驻留行批次枚举的 G 集合"
+        "不同，解析-解析对照不适用 1e-8 断言（差异属硬截断壳层跳变带）"
+    ),
+}
 
 SCHEMA_VERSION = "adm.validation.stress-finite-difference/v1"
 QUANTITY = "stress"
@@ -116,8 +146,11 @@ DATA_REUSE = {
         "= 2 * 检查分量数 次 SCF（六个分量 12 次）"
     ),
     "basis_truncation": (
-        "FD 扰动重枚举硬截断 G 球（含完整基组截断应力），解析侧固定参考球只用通量项近似其"
-        "壳层跳变；故缺省容差 1e-3 Hartree/Bohr^3，erf 平滑截断为 v0.1.0 follow-up"
+        "FD 扰动重枚举硬截断 G 球，解析侧固定参考 G 批（nspin=1/LDA 为驻留密度行、自旋/GGA "
+        "为重枚举球）不含应变下的进出基组分量，只用通量项近似其壳层跳变；故缺省容差 "
+        "1e-3 Hartree/Bohr^3，erf 平滑截断为 v0.1.0 follow-up〔该 follow-up 已废：superseded by "
+        "wave-10/21c 用户裁决 2026-12-12，erf 平滑 unphysical 已退休；壳层跳变族归截断收敛 + "
+        "ADR-0042 D7 带内接受，Pulay principled 处理见 21e〕"
     ),
 }
 
@@ -194,6 +227,8 @@ class StressFiniteDifferenceResult:
     #: 逐 Voigt 分量诊断（下标 → ``status`` / ``fd_stress`` / ``abs_deviation`` / ``legs`` 证据）；
     #: 无效分量 ``fd_stress`` / ``abs_deviation`` 为 ``None``，**禁入 worst 统计**。
     component_status: Mapping[int, Mapping[str, Any]] = field(default_factory=dict)
+    #: 解析腿 G 球来源（:data:`G_SPHERE_RESIDENT` / :data:`G_SPHERE_ENUMERATED`）。
+    g_sphere_source: str = G_SPHERE_ENUMERATED
 
     @property
     def invalid_components(self):
@@ -256,6 +291,9 @@ class StressFiniteDifferenceResult:
                 "spin_polarised": bool(self.spin_polarised),
                 "xc_functional": self.xc_functional,
                 "nlcc_included": False,
+                "g_sphere_source": self.g_sphere_source,
+                "g_sphere_meaning": _G_SPHERE_MEANINGS.get(
+                    self.g_sphere_source, self.g_sphere_source),
             },
             "values": {
                 "voigt_order": [list(component) for component in STRAIN_COMPONENTS],
@@ -542,18 +580,25 @@ def validate_stress_fd(
         try:
             reference = reference_scf(session, prepare_input(config), **options)
             state = stress_state_from_reference(session, reference, use_nlcc=False)
+            # G 球/行序对齐**驻留密度行批次**（与生产 ``_stress.calc_stress`` 核同一批行，
+            # wave-10/21b）：解析-解析对照从"截断差"回到"实现差"（≤1e-8）。
+            state["g_cart"] = np.asarray(stress_g_cart_rows(session), dtype=np.float64)
+            state["rho_g"] = np.asarray(session.rho_g(), dtype=np.complex128)
             analytic = calc_stress_analytic(state).total
         finally:
             session.clean()
         reference_driver = "adm.session.reference_scf"
+        g_sphere_source = G_SPHERE_RESIDENT
     else:
         # 自旋 / GGA：驻留环（reference_scf）仍限 nspin=1 / lda_pz，改由冻结 oracle run_scf +
         # calc_rho 注入点捕获的球内波函数组 state。此处 ``session`` 传 None：该分支的取数面
         # 全在 reference 上（波函数/逐通道密度/全网格 G 由 result 提供），不读驻留视图。
+        # 无会话 ⇒ 保留 ``stress_state_from_reference`` 的旧口径（按截断重枚举球）。
         reference, _ = reference_scf_with_wfc(config, **options)
         state = stress_state_from_reference(None, reference, use_nlcc=False)
         analytic = calc_stress_analytic(state).total
         reference_driver = "adm.scf.run_scf"
+        g_sphere_source = G_SPHERE_ENUMERATED
 
     finite_difference = np.full((3, 3), np.nan)
     reference_converged = bool(reference["converged"])
@@ -634,11 +679,13 @@ def validate_stress_fd(
         xc_functional=xc,
         verdict=verdict,
         component_status=components_status,
+        g_sphere_source=g_sphere_source,
         handles={
             "scf_driver": "adm.scf.run_scf",
             "stress_kernel": "adm.scf.stress_analytic.calc_stress_analytic",
             "pseudopotential": pp_names,
             "reference_energy_hartree": float(reference[energy_key]),
             "reference_scf": reference_driver,
+            "g_sphere_source": g_sphere_source,
         },
     )
