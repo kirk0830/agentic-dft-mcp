@@ -84,6 +84,11 @@
   （与 `Si_ONCV_PBE` 同族 Schlipf-Gygi ONCV PBE，CC BY-SA 4.0；provenance 见 `tests/data/README.md`），
   18f 矩阵 e 格（C+Si 闪锌矿 PBE `a=4.36 Å`、`nspin=2`）的 FD 腿由 skip 转为实测闭环
   （对角三分量 `max|analytic-fd| = 9.6e-5` Hartree/Bohr³，容差 1e-3 不变）。
+- **admmod 数据地基（ADR-0048 D3/D4/D6/D7）**：用户级 mod 包格式（`~/.adm/mods/<name>/` 下
+  `manifest.json` + `tables/*.npy` + `code/*.py`）与表达式声明 / 结构表序列化——声明 round-trip
+  逐字一致、表 npy round-trip 数值逐位（float64/complex128）、`schema_version` 不符显式 error
+  （v1 不自动迁移）、自定义项契约复用 `parse_custom_contract` 校验；代码只存引用不复制不执行。
+  纯 Python 数据层（不依赖 `_core`），save/load/list 三 tool 与 client 代码重挂后置。
 
 ### 不变
 
