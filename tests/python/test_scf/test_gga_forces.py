@@ -407,6 +407,7 @@ def test_nspin1_gga_forces_match_full_scf_finite_difference():
 
 
 @needs_libxc
+@pytest.mark.bitwise
 def test_nspin1_lda_forces_are_bitwise_unchanged():
     """默认 ``xc="lda_pz"`` 位移构型：forces/能量/Ewald 逐位等于 07 基线（产品代码零改）。"""
     result = run_scf(_si_displaced_config(xc="lda_pz"), **GGA_SCF)

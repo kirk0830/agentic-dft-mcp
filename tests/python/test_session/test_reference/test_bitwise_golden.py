@@ -78,6 +78,7 @@ def _assert_bitwise(result: dict, expected: dict, label: str) -> None:
         assert _sha(result[key]) == expected[key], f"{label}: {key} sha256 变了（写形态改动了数值）"
 
 
+@pytest.mark.bitwise
 @pytest.mark.parametrize(
     ("label", "fixture_name"),
     [

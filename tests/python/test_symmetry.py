@@ -601,6 +601,7 @@ def test_even_mesh_force_symmetry_recovered():
     assert abs(folded["energy"] - full["energy"]) < 5e-3
 
 
+@pytest.mark.bitwise
 def test_full_grid_path_unchanged():
     """默认（``use_symmetry=False``）的 Γ-only 基线**逐位**不变，且没有任何对称化被偷偷施加。
 
