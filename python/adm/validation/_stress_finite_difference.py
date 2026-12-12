@@ -27,6 +27,20 @@
 通量项近似这部分跳变，差值与 ``E_cut`` 的收敛程度同量级。故本 harness 的 config-agnostic 缺省
 容差取 ``1e-3`` Hartree/Bohr³（≈0.4 GPa）；erf 平滑截断是 v0.1.0 后的 follow-up，届时可收紧。
 
+**逐腿收敛门（wave-10/21a-fix）**：FD 的前提是两条应变腿都**自洽收敛**——不收敛时
+``E(±h)`` 是极限环上两点的能量差，``(E(+h)−E(−h))/2h`` 只是振荡幅度，不是应变导数。
+故 :func:`_sample_component` 逐腿检查 ``converged``：任一腿不收敛 ⇒ 该分量 FD
+**标无效**（``finite_difference_stress`` 置 NaN + ``verification.components`` 记
+``status="leg_not_converged"`` 与该腿的 ``n_iterations``/``drho`` 证据），**禁入 worst 统计**。
+总判定的 ``verification.verdict`` 因此区分两态：``leg_not_converged``（收敛失败，**不是**
+解析应力的物理偏差）vs ``tolerance_exceeded``（腿都收敛、偏差真超容差）。全部分量无效时
+``validate_stress_fd`` 显式抛 ``RuntimeError`` 指路（提示 ``smearing_sigma`` 须 ≪ 带隙）。
+
+**什么构型会触发**：``ζ≈0`` 绝缘体 + 与带隙可比的大 ``smearing_sigma``（实测 Si₂ 金刚石
+Γ-only、nspin=2、``σ=0.02`` Ha 时杂隙 ≈ 3.9σ，占据被推到带簇上，应变腿间混相振荡；
+``σ=0.005`` 全闭合 3.2e-7 量级）。**σ 须 ≪ 带隙**，否则 FD 腿振荡（见
+``.qoder/docs/tasks/backlog/BL-stress-spin-smear-fd.md``）。
+
 **本卡范围（如实记录）**：``nspin ∈ {1, 2}``（共线自旋 LSDA/PBE）+ ``xc ∈ {lda_pz, pbe}`` + NCPP，
 **任意物种数**（局域/KB 非局域/NLCC 三项由驱动层逐物种调核累加，见
 :mod:`adm.scf.stress_multispecies`；动能/Hartree/XC/Ewald 本就只依赖总密度或逐原子电荷）。
@@ -71,6 +85,13 @@ DEFAULT_TOLERANCE_HARTREE_PER_BOHR3 = 1e-3
 EV_PER_HARTREE_PER_BOHR3 = HARTREE_TO_EV * BOHR_PER_ANGSTROM**3
 #: FD 对能量噪声敏感：默认用紧 SCF（差分把能量残差放大 ``1/2h``）。
 DEFAULT_SCF_KWARGS = {"max_iter": 200, "tol_drho": 1e-11, "tol_energy": 1e-11}
+
+#: 逐分量状态（``verification.components[*].status``）：有效且闭合 / 有效但超容差 / FD 腿不收敛。
+STATUS_OK = "ok"
+STATUS_TOLERANCE_EXCEEDED = "tolerance_exceeded"
+STATUS_LEG_NOT_CONVERGED = "leg_not_converged"
+#: 参考 SCF（解析侧取数面）不收敛：解析应力本身不是收敛态的导数。
+STATUS_REFERENCE_NOT_CONVERGED = "reference_not_converged"
 
 SCHEMA_VERSION = "adm.validation.stress-finite-difference/v1"
 QUANTITY = "stress"
@@ -167,6 +188,21 @@ class StressFiniteDifferenceResult:
     spin_polarised: bool = False
     xc_functional: str = "lda_pz"
     handles: Mapping[str, Any] = field(default_factory=dict)
+    #: 总判定（``"ok"`` / ``"leg_not_converged"`` / ``"reference_not_converged"`` /
+    #: ``"tolerance_exceeded"``）：收敛失败与物理超差必须可区分。
+    verdict: str = STATUS_OK
+    #: 逐 Voigt 分量诊断（下标 → ``status`` / ``fd_stress`` / ``abs_deviation`` / ``legs`` 证据）；
+    #: 无效分量 ``fd_stress`` / ``abs_deviation`` 为 ``None``，**禁入 worst 统计**。
+    component_status: Mapping[int, Mapping[str, Any]] = field(default_factory=dict)
+
+    @property
+    def invalid_components(self):
+        """FD 腿未收敛（无效）的 Voigt 下标；这些分量不参与 worst 统计与物理偏差报告。"""
+        return tuple(
+            index
+            for index in self.checked_components
+            if not self.component_status.get(index, {}).get("converged", True)
+        )
 
     @property
     def pressure_analytic_hartree_per_bohr3(self):
@@ -180,10 +216,20 @@ class StressFiniteDifferenceResult:
             mask[row, column] = mask[column, row] = True
         return mask
 
+    def _valid_mask(self):
+        """已检查 **且** FD 有效（两条腿都收敛）的分量掩码；无效分量的垃圾数字不进 worst。"""
+        mask = np.zeros((3, 3), dtype=bool)
+        for index in self.checked_components:
+            if index in self.invalid_components:
+                continue
+            row, column = STRAIN_COMPONENTS[index]
+            mask[row, column] = mask[column, row] = True
+        return mask
+
     @property
     def max_abs_deviation_hartree_per_bohr3(self):
-        """已检查分量的最大绝对偏差（Hartree/Bohr³）；无检查分量时为 NaN。"""
-        masked = np.where(self._checked_mask(), self.deviation, np.nan)
+        """**有效**分量的最大绝对偏差（Hartree/Bohr³）；无有效分量时为 NaN。"""
+        masked = np.where(self._valid_mask(), self.deviation, np.nan)
         return float(np.nanmax(masked)) if np.any(np.isfinite(masked)) else float("nan")
 
     def voigt(self, name="analytic"):
@@ -243,37 +289,69 @@ class StressFiniteDifferenceResult:
                     {"voigt_index": int(index), "tensor": list(STRAIN_COMPONENTS[index])}
                     for index in self.checked_components
                 ],
+                "verdict": self.verdict,
+                "verdict_meaning": _VERDICT_MEANINGS.get(self.verdict, self.verdict),
+                "invalid_components": [int(index) for index in self.invalid_components],
+                "components": [
+                    dict(self.component_status.get(index, {})) for index in self.checked_components
+                ],
                 "scf_runs": len(self.scf_convergence.get("n_iterations", [])),
                 "noise_floor": dict(self.noise_floor),
                 "scf_convergence": dict(self.scf_convergence),
                 "passed": bool(self.passed),
             },
-            "affordances": _build_affordances(self.passed),
+            "affordances": _build_affordances(self.passed, self.verdict),
             "data_reuse": dict(DATA_REUSE),
             "handles": dict(self.handles),
         }
 
 
-def _build_affordances(passed):
+#: ``verification.verdict`` 的人话解释（编号/枚举首次出现须可读，机制 F）。
+_VERDICT_MEANINGS = {
+    STATUS_OK: "所有已检查分量的两条应变腿都收敛，且偏差 ≤ 容差",
+    STATUS_LEG_NOT_CONVERGED: (
+        "至少一个应变分量的某条 FD 腿 SCF 不收敛：该分量 FD 是未收敛迭代之间的能量差，"
+        "不是应变导数，已标无效（None）且不入 worst 统计——这是收敛失败，不是解析应力的物理偏差"
+    ),
+    STATUS_REFERENCE_NOT_CONVERGED: (
+        "参考 SCF（解析应力取数面）不收敛：解析应力不是收敛态的导数，先修参考 SCF 再看 FD"
+    ),
+    STATUS_TOLERANCE_EXCEEDED: (
+        "所有 FD 腿都收敛但 max|analytic-fd| 超容差：这是真的物理/截断偏差（如硬截断壳层跳变），"
+        "先提高 cutoff 再查解析实现"
+    ),
+}
+
+
+def _build_affordances(passed, verdict=STATUS_OK):
     """把"拿到这份验证结果能做什么"显式回传（ADR-0021 §2b 可供性）。"""
     if passed:
-        verdict = {
+        verdict_entry = {
             "action": "use_analytic_stress",
             "rationale": (
                 "解析应力与全 SCF 能量应变导数在给定容差内一致：可用于变胞弛豫 / 状态方程 / "
                 "作为 C++ 应力内核的参考值"
             ),
         }
-    else:
-        verdict = {
+    elif verdict == STATUS_TOLERANCE_EXCEEDED:
+        verdict_entry = {
             "action": "do_not_trust_analytic_stress",
             "rationale": (
                 "解析应力与能量应变导数不一致：先看 values.abs_deviation 的逐分量分布（整列偏移 "
                 "⇒ 漏项或符号错；只对角偏移 ⇒ 体变项/归一化口径错），不要用它驱动变胞"
             ),
         }
-    return [
-        verdict,
+    else:
+        # 收敛失败（腿 / 参考 SCF）：FD 或解析侧根本没到自洽态，物理偏差无从谈起。
+        verdict_entry = {
+            "action": "fix_scf_convergence_before_judging_stress",
+            "rationale": (
+                "FD 腿或参考 SCF 未收敛：报告里没有可信的物理偏差，先让 SCF 收敛再谈对错。"
+                "verification.components[*].legs 给出每条腿的 n_iterations / drho / 残差证据"
+            ),
+        }
+    affordances = [
+        verdict_entry,
         {
             "action": "inspect_per_component_deviation",
             "rationale": (
@@ -296,6 +374,16 @@ def _build_affordances(passed):
             ),
         },
     ]
+    if not passed and verdict in (STATUS_LEG_NOT_CONVERGED, STATUS_REFERENCE_NOT_CONVERGED):
+        affordances.append({
+            "action": "reduce_smearing_sigma_below_band_gap",
+            "rationale": (
+                "应变腿 SCF 振荡的典型病因是 smearing_sigma 与带隙可比（σ 须 ≪ 带隙）：ζ≈0 的"
+                "绝缘体在 σ ≈ gap/10 以上会把占据推到带簇上，应变腿间混相、FD 腿不收敛。"
+                "把 smearing_sigma 降到 ≪ gap（或对绝缘体关闭展宽）后重跑；不要靠放宽容差绕过"
+            ),
+        })
+    return affordances
 
 
 def _scf_convergence(options, converged, iterations, nspin, xc):
@@ -327,12 +415,16 @@ def _noise_floor(energy_residual, step, volume_bohr3):
 
 
 def _sample_component(config, geometry, index, step, options, energy_key):
-    """单个 Voigt 分量的中心差分应力（Hartree/Bohr³）+ 两次 SCF 的收敛/噪声摘要。"""
+    """单个 Voigt 分量的中心差分应力（Hartree/Bohr³）+ 逐腿 SCF 收敛/噪声证据。
+
+    **逐腿收敛门**：任一腿不收敛时该腿的 ``E(±h)`` 不是自洽能量（如 ζ≈0 绝缘体 + 大
+    ``smearing_sigma`` 的混相极限环），中心差分变成振荡幅度而非应变导数，故此分量返回
+    ``nan``（显式无效态）；腿的 ``converged`` / ``n_iterations`` / ``drho`` 证据回传供诊断。
+    """
     cell, positions = geometry
     total = []
-    iterations = []
+    legs = []
     residual = 0.0
-    converged = True
     for sign in (+1.0, -1.0):
         strained_cell, strained_positions = calc_strained_geometry(
             cell, positions, STRAIN_COMPONENTS[index], sign * step
@@ -349,14 +441,25 @@ def _sample_component(config, geometry, index, step, options, energy_key):
             },
             **options,
         )
+        drho = np.asarray(result.get("drho_history", []), dtype=np.float64)
+        legs.append({
+            "sign": float(sign),
+            "converged": bool(result["converged"]),
+            "n_iterations": int(result["n_iterations"]),
+            "drho": float(drho[-1]) if drho.size else None,
+            "energy_residual": _energy_residual(result),
+        })
         total.append(float(result[energy_key]))
-        iterations.append(int(result["n_iterations"]))
         residual = max(residual, _energy_residual(result))
-        converged = converged and bool(result["converged"])
+    converged = all(leg["converged"] for leg in legs)
     volume = float(abs(np.linalg.det(np.asarray(cell, dtype=np.float64)))) * BOHR_PER_ANGSTROM**3
     value = (total[0] - total[1]) / (2.0 * step * volume)
-    return float(value), {"converged": converged, "n_iterations": iterations,
-                          "energy_residual": residual}
+    return (float(value) if converged else float("nan")), {
+        "converged": converged,
+        "legs": legs,
+        "n_iterations": [leg["n_iterations"] for leg in legs],
+        "energy_residual": residual,
+    }
 
 
 def _pp_names(pp_path, symbols):
@@ -398,11 +501,15 @@ def validate_stress_fd(
     Returns
         :class:`StressFiniteDifferenceResult`：``analytic_stress`` /
         ``finite_difference_stress`` / ``deviation``（未检查分量 NaN）+ ``passed`` + 压力 /
-        噪声底 / SCF 收敛 + ``to_metadata()``（JSON-ready）。
+        噪声底 / SCF 收敛 + ``verdict``（``leg_not_converged`` vs ``tolerance_exceeded``）+
+        ``component_status``（逐腿 ``n_iterations``/``drho`` 证据）+ ``to_metadata()``（JSON-ready）。
+        **FD 腿不收敛的分量 FD 置 NaN 并排除出 worst 统计**（见模块文档"逐腿收敛门"）。
 
     Raises
         ValueError: 步长 / 容差非正，或 ``components`` 为空 / 越界；``use_symmetry=True``。
         NotImplementedError: ``scf_kwargs`` 要求 ``use_nlcc=True``（解析侧无芯密度视图）。
+        RuntimeError: **所有**已检查分量的 FD 腿都不收敛（无可信偏差可报告）；错误信息给出
+            诊断证据位置与 ``smearing_sigma ≪ 带隙`` 的指路。
     """
     step = float(step_strain)
     if step <= 0.0:
@@ -449,25 +556,64 @@ def validate_stress_fd(
         reference_driver = "adm.scf.run_scf"
 
     finite_difference = np.full((3, 3), np.nan)
-    converged = bool(reference["converged"])
+    reference_converged = bool(reference["converged"])
     energy_residual = _energy_residual(reference)
     iterations = [int(reference["n_iterations"])]
+    components_status: dict[int, dict[str, Any]] = {}
     for index in checked:
         value, summary = _sample_component(
             config, (cell_angstrom, positions_angstrom), index, step, options, energy_key
         )
         row, column = STRAIN_COMPONENTS[index]
         finite_difference[row, column] = finite_difference[column, row] = value
-        converged = converged and summary["converged"]
+        components_status[index] = {
+            "voigt_index": int(index),
+            "tensor": list(STRAIN_COMPONENTS[index]),
+            "converged": bool(summary["converged"]),
+            "fd_stress": None if math.isnan(value) else float(value),
+            "abs_deviation": None,
+            "status": STATUS_OK if summary["converged"] else STATUS_LEG_NOT_CONVERGED,
+            "legs": list(summary["legs"]),
+        }
         energy_residual = max(energy_residual, summary["energy_residual"])
         iterations.extend(summary["n_iterations"])
 
+    # 无效分量（腿不收敛）的 FD 是垃圾数字：只留 ``None`` 证据，禁入 worst / 超差判定。
+    invalid = tuple(
+        index for index in checked if not components_status[index]["converged"]
+    )
+    if invalid and len(invalid) == len(checked):
+        raise RuntimeError(
+            "validate_stress_fd: 所有已检查分量 "
+            f"{[int(index) for index in checked]} 的 FD 腿都不收敛，FD 给不出应变导数"
+            "（诊断证据见各腿 n_iterations/drho）。常见病因：smearing_sigma 与带隙可比——"
+            "ζ≈0 绝缘体在 σ ≳ gap/10 时占据被推到带簇上，应变腿间混相振荡（实测 Si₂ 金刚石 "
+            "σ=0.02 Ha 不收敛、σ=0.005 Ha 全闭合）。请把 smearing_sigma 降到 ≪ 带隙（或对"
+            "绝缘体关闭展宽）后重跑；不要靠放宽 tolerance 绕过。"
+        )
     deviation = np.abs(analytic - finite_difference)
-    mask = np.zeros((3, 3), dtype=bool)
+    valid_deviations = []
     for index in checked:
         row, column = STRAIN_COMPONENTS[index]
-        mask[row, column] = mask[column, row] = True
-    worst = float(np.nanmax(np.where(mask, deviation, np.nan)))
+        record = components_status[index]
+        if record["converged"]:
+            record["abs_deviation"] = float(deviation[row, column])
+            record["status"] = (
+                STATUS_TOLERANCE_EXCEEDED
+                if deviation[row, column] > tolerance
+                else STATUS_OK
+            )
+            valid_deviations.append(record["abs_deviation"])
+    worst = max(valid_deviations) if valid_deviations else float("nan")
+    if invalid:
+        verdict = STATUS_LEG_NOT_CONVERGED
+    elif not reference_converged:
+        verdict = STATUS_REFERENCE_NOT_CONVERGED
+    elif worst > tolerance:
+        verdict = STATUS_TOLERANCE_EXCEEDED
+    else:
+        verdict = STATUS_OK
+    converged = bool(reference_converged and not invalid)
     symbols = tuple(str(symbol) for symbol in config["atoms"]["symbols"])
     pp_names = _pp_names(config["pp_path"], symbols)
     return StressFiniteDifferenceResult(
@@ -486,6 +632,8 @@ def validate_stress_fd(
         passed=bool(converged and worst <= tolerance),
         spin_polarised=bool(nspin == 2),
         xc_functional=xc,
+        verdict=verdict,
+        component_status=components_status,
         handles={
             "scf_driver": "adm.scf.run_scf",
             "stress_kernel": "adm.scf.stress_analytic.calc_stress_analytic",
