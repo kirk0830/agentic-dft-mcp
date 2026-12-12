@@ -2,8 +2,8 @@
 
 三块内容（任务卡 ``docs/tasks/wave-5/16c-3-mcp-server-wiring.md`` 验收标准 1）：
 
-1. **tool 面清单**：``tools/list`` 逐名等于 :data:`adm.mcp.server.TOOL_NAMES`（49 = 12 session +
-   1 算符表达式 + 6 备料 + 10 热点核 + 14 非热点 + 2 数据平面 + 1 性能理智 + 3 skill/验证），description 非空、
+1. **tool 面清单**：``tools/list`` 逐名等于 :data:`adm.mcp.server.TOOL_NAMES`（52 = 12 session +
+   1 算符表达式 + 3 admmod 持久化 + 6 备料 + 10 热点核 + 14 非热点 + 2 数据平面 + 1 性能理智 + 3 skill/验证），description 非空、
    带物理要素与可供性（ADR-0042 D5：描述取自原语 docstring，禁另写一份），且带会话的 tool 首参是
    ``session_id``。
 2. **数据平面回环**：``inspect_field`` → ``push_field`` 同名回写（小数组内联往返不丢值）。
@@ -55,14 +55,14 @@ def _run(coroutine_factory):
 
 
 def test_tools_list_matches_tool_names() -> None:
-    """``tools/list`` 的 49 个名字与顺序逐字等于 :data:`TOOL_NAMES`（注册序即清单序）。"""
+    """``tools/list`` 的 52 个名字与顺序逐字等于 :data:`TOOL_NAMES`（注册序即清单序）。"""
 
     async def scenario() -> list[object]:
         async with Client(build_server()) as client:
             return await Bridge(client).listing()
 
     tools = _run(scenario)
-    assert len(tools) == TOOL_COUNT == 49
+    assert len(tools) == TOOL_COUNT == 52
     assert tuple(tool.name for tool in tools) == TOOL_NAMES
     # run_scf 是冻结 oracle、fill_forces_staging 是内部组合：都不在 tool 面上（ADR-0042 D2 折叠裁决）。
     names = {tool.name for tool in tools}
@@ -118,6 +118,8 @@ def test_tools_list_schemas_expose_session_id_first() -> None:
         "calc_vnn",
         "calc_symmetry_ops",
         "check_rho_e_conv",
+        # admmod 枚举：不作用于某个已有会话（save/load 要 session_id，list 不要）。
+        "list_mods",
         "validate_forces_fd",
         "validate_stress_fd",
     }

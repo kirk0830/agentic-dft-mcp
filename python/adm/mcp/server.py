@@ -1,12 +1,13 @@
-"""MCP server 装配：把 49 个 SCF 原语 tool 注册到一个 :class:`MCPServer`（ADR-0042 D1/D2）。
+"""MCP server 装配：把 52 个 SCF 原语 tool 注册到一个 :class:`MCPServer`（ADR-0042 D1/D2）。
 
 产品形态（F-ORCH / ADR-0021）：**agent 一轮一轮亲自编排**，server 只暴露原语。故本文件**没有**
 SCF 流程：它只做三件事——建 server、按族注册 tool（描述取目标原语 docstring，单一来源）、跑 stdio。
 
-tool 分七族 + 两个折叠面（见 ``docs/design/mcp-metadata-schema.md`` §7）：
+tool 分八族 + 两个折叠面（见 ``docs/design/mcp-metadata-schema.md`` §7）：
 
 - session 管理与分配：``init_session`` … ``allocate_stress``
 - 算符表达式：``edit_operator_expression``（会话状态；ADR-0046 D2，视图折叠进 ``session_status``）
+- admmod 持久化：``save_mod`` / ``load_mod`` / ``list_mods``（RSI persist/reload；ADR-0048 D5）
 - setup 备料（无会话）：``read_upf`` / ``make_mp_kmesh`` / ``generate_gbas_k`` /
   ``estimate_nbands`` / ``calc_vnn`` / ``calc_symmetry_ops``
 - 热点核：``eigensolve`` … ``calc_stress``
@@ -84,6 +85,7 @@ from . import (
     _tools_data,
     _tools_expression,
     _tools_kernel,
+    _tools_mod,
     _tools_numeric,
     _tools_performance,
     _tools_prep,
@@ -121,7 +123,12 @@ SERVER_INSTRUCTIONS = (
     "每条返回值都是自描述 metadata：``physical_description``（是什么）、``format``（dtype/shape/布局）、"
     "``units``、``context``（会话/后端/视图语义）、``diagnostics``（status 枚举字符串 + 诊断量）、"
     "``affordances``（下一步该调谁）、``handles``、``error``（失败时，``code`` 机器可读）。\n"
-    "失败不是异常而是同构 metadata（``error.code``）：先读 ``affordances`` 再改参数或补前置。"
+    "失败不是异常而是同构 metadata（``error.code``）：先读 ``affordances`` 再改参数或补前置。\n"
+    "\n"
+    "admmod（RSI 持久化环）：算符表达式 + 结构表可存成个人 mod 包（``save_mod`` → ``~/.adm/mods/<name>/``，"
+    "manifest.json + tables/*.npy + code/*.py），跨会话新进程里 ``load_mod`` 重建表达式与表、把 code "
+    "引用回给你自己重挂（``list_mods`` 枚举）。mod 里写什么算符、怎么组织粒度是**你的创作自由**；"
+    "机制只保证容器可存载 + 契约校验 + 三轨同形，server 永不执行 mod 代码。"
 )
 
 #: 工具名 → (实现函数, 描述来源对象, 可供性)。
@@ -166,6 +173,18 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...]]] = {
         Session.edit_operator_expression,
         ("hpsi", "session_status"),
     ),
+    # ---- admmod 持久化（RSI persist/reload；ADR-0048 D5） ----
+    "save_mod": (
+        _tools_mod.save_mod,
+        _tools_mod.save_mod,
+        ("load_mod", "edit_operator_expression"),
+    ),
+    "load_mod": (
+        _tools_mod.load_mod,
+        _tools_mod.load_mod,
+        ("edit_operator_expression", "hpsi", "session_status"),
+    ),
+    "list_mods": (_tools_mod.list_mods, _tools_mod.list_mods, ("load_mod", "save_mod")),
     # ---- setup 备料（无会话） ----
     "read_upf": (_tools_prep.read_upf, read_upf, ("allocate_kb", "init_kbproj_vloc_core_tables")),
     "make_mp_kmesh": (_tools_prep.make_mp_kmesh, make_mp_kmesh, ("setup", "generate_gbas_k")),
@@ -273,8 +292,8 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...]]] = {
 #: tool 面清单（顺序即注册顺序；测试与文档都用它当"清单一致"的判据）。
 TOOL_NAMES: tuple[str, ...] = tuple(_SPEC)
 
-#: tool 数（49 = 12 session + 1 算符表达式 + 6 备料 + 10 热点核 + 14 非热点 + 2 数据平面
-#: + 1 性能理智 + 3 skill/验证）。
+#: tool 数（52 = 12 session + 1 算符表达式 + 3 admmod 持久化 + 6 备料 + 10 热点核
+#: + 14 非热点 + 2 数据平面 + 1 性能理智 + 3 skill/验证）。
 TOOL_COUNT = len(TOOL_NAMES)
 
 
@@ -285,7 +304,7 @@ def tool_description(name: str) -> str:
 
 
 def register(mcp: Any) -> None:
-    """把 49 个 tool 逐个挂到 ``mcp``（:class:`mcp.server.mcpserver.MCPServer`）。"""
+    """把 52 个 tool 逐个挂到 ``mcp``（:class:`mcp.server.mcpserver.MCPServer`）。"""
     for name, (fn, _target, actions) in _SPEC.items():
         mcp.add_tool(fn, name=name, description=describe_tool(_SPEC[name][1], actions))
 

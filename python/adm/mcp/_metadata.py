@@ -112,6 +112,16 @@ AFFORDANCES: dict[str, str] = {
         "编辑算符表达式 H = K + Vloc + Vh + Vxc + KB（只加号、惰性：下一次 hpsi 才求值；"
         "reset 回默认快路径才逐位）"
     ),
+    # ---- admmod 持久化（ADR-0048 D5/D8；RSI persist/reload 环） ----
+    "save_mod": (
+        "把当前表达式声明 + 结构表存成个人 mod 包（跨会话/换进程后可 load；"
+        "code 复制进包，server 不执行）"
+    ),
+    "load_mod": (
+        "从 mod 包重建表达式与结构表（mode 缺省 replace=整体替换；append=按名去重并进当前表达式），"
+        "并回 code 引用给 client 自己重挂（server 不执行代码）"
+    ),
+    "list_mods": "枚举 ~/.adm/mods 下可用的 mod 包（name/version/provenance/项数；不加载不执行）",
     # ---- 数据平面 ----
     "inspect_field": "取本场数据快照 + 元信息（大数组只回句柄，不复制；超过内联阈值时 data 为 null）",
     "push_field": "把 caller-owned 数值写回驻留槽（混合推进/暖启动/坐标与表格更新）",

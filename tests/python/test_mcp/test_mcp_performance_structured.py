@@ -20,7 +20,7 @@ MPI 轨诚实口径（卡内契约 7）：server 侧执行需新 wire op，本�
 侧参考组合执行（ψ 经既有 FETCH 路径取回，**不是** bulk transport），报告 ``structured.note`` 注明
 「快路径待 wire 扩展」；实证以 threads/GPU 的数字为准。
 
-冻结面：``tools/list`` 仍 49 逐字（快路径只扩 ``edit_operator_expression`` 契约，不新增 tool）。
+冻结面：``tools/list`` 52 逐字（wave-11 admmod +3；结构快路径只扩 ``edit_operator_expression`` 契约，不新增 tool）。
 
 运行（abk-gpu + MCP SDK + GPU/MPI 环境）：
 
@@ -100,11 +100,12 @@ TWO_ROUND_CONTRACT = {
     "physical_description": "α·动能对角修正（agent 客户端自写算符，两轮环）",
 }
 
-#: 冻结 tool 面（49 逐字；快路径不新增 tool）。
+#: 冻结 tool 面（52 逐字；wave-11 admmod 持久化 +3；快路径不新增 tool）。
 FROZEN_TOOLS = (
     "init_session", "list_sessions", "session_status", "setup", "clean", "close",
     "allocate_eigensolve", "allocate_kb", "allocate_rho", "allocate_potential",
-    "allocate_forces", "allocate_stress", "edit_operator_expression", "read_upf",
+    "allocate_forces", "allocate_stress", "edit_operator_expression", "save_mod", "load_mod",
+    "list_mods", "read_upf",
     "make_mp_kmesh", "generate_gbas_k", "estimate_nbands", "calc_vnn", "calc_symmetry_ops",
     "eigensolve", "hpsi", "rayleigh_ritz", "accept_wfc", "rho_from_wfc", "potential_grid",
     "grid_to_g", "g_to_grid", "forces", "calc_stress", "calc_occupation", "accumulate_rho",
@@ -455,8 +456,8 @@ def test_fast_path_is_transport_free_and_cheaper(backend: str) -> None:
 
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.timeout(1800)
-def test_frozen_tool_surface_is_49_on_every_track(backend: str) -> None:
-    """``tools/list`` 逐字 49（三轨同形）：快路径只扩契约，不新增 tool 面。"""
+def test_frozen_tool_surface_is_52_on_every_track(backend: str) -> None:
+    """``tools/list`` 逐字 52（三轨同形）：快路径只扩契约，不新增 tool 面（admmod 三 tool 已计入）。"""
     reason = _skip_reason(backend)
     if reason is not None:
         pytest.skip(reason)
