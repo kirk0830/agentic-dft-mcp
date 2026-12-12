@@ -71,6 +71,12 @@
 - **文档**：`docs/design/mcp-metadata-schema.md` 新增性能理智面小节（`cost` / 报告字段 /
   环形容量 / `structure` 声明）；README 中英 §3.6 表 48 → 49。
 
+- **应力 FD 验证收敛门**：`validate_stress_fd` 逐腿检查应变 SCF 收敛——任一腿不收敛时该分量
+  FD 标无效（`finite_difference_stress` 为 `null` + `verification.components` 记
+  `status="leg_not_converged"` 与 `n_iterations`/`drho` 证据），**不入 worst 统计**；总判定
+  `verification.verdict` 区分「收敛失败」与「真超差（`tolerance_exceeded`）」，全分量无效抛
+  `RuntimeError` 并提示 `smearing_sigma ≪ 带隙`。零物理改动、RPC golden 逐位不变。
+
 ### 不变
 
 - tool 面 **49**（其中 bulk 通道与结构快路径本身不新增 tool，performance_report +1 见上）；
