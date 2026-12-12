@@ -7,6 +7,11 @@
 
 ### 新增
 
+- **admmod 持久化三 tool（ADR-0048）**：`save_mod` / `load_mod` / `list_mods` 把会话算符表达式
+  声明 + 结构对角表存成个人 mod 包（`~/.adm/mods/<name>/`：`manifest.json` + `tables/*.npy` +
+  `code/*.py` 副本），跨会话/换进程 `load_mod` 重建表达式与表、把 code 引用回给 client 自己重挂
+  （**server 永不执行 mod 代码**）；`list_mods` 枚举可用 mod。契约/schema_version/表指纹违约回同构
+  `error.code`。**tool 面 49 → 52**。零 C++ 改动、零新 wire op（RPC golden 逐位不变）。
 - **数据平面零盘 bulk 通道（ADR-0046 D3）**：`inspect_field` 增可选 `transport` 参数
   （`"shm"` / `"socket"`；缺省 `None` 行为逐位不变——≤4096 内联、超限只回句柄）。
   给 `transport` 时任意尺寸的场回 **transport 描述符**（`kind` / `name` 或 `endpoint`+`token` /

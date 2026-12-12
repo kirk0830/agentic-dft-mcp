@@ -307,3 +307,14 @@ wire field_id/op 整数值、golden 帧内容与 `tests/data/rpc_frames/` 的 `"
 | 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
 |---|---|---|---|---|
 | adm | agentic-dft-mcp | 项目短名：根命名空间 `adm::`、Python 包 `adm`、CMake 项目/库 `adm_kernel`、server `adm_compute_server`（`SERVER_NAME` = `adm-scf`） | 已登记 | 批24：ADR-0043 D1/D3；`a`gentic `d`ft `m`cp 首字母，并谐音 Adam（双关，README 叙事）。非可拆段缩写，命名空间/项目短名不查段长 |
+
+## 批25（wave-11/22c admmod 三 tool：save_mod / load_mod / list_mods）——implementor 依卡登记，待编排者验收
+卡 `.qoder/docs/tasks/wave-11/22c-admmod-tools.md` + ADR-0048 D1/D5：机制名 `admmod`，产物单位
+`mod`（customization/game-mod 义，非 module 缩写）；MCP tool 名 `save_mod` / `load_mod` /
+`list_mods` 由卡面写定。`mod` 为 3 字段，按"疑似缩写"登记；`mods` 是复数形，注册表不做复数展开，一并登记。
+
+| 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
+|---|---|---|---|---|
+| mod | modification (game-mod sense) | 个人化持久化产物单位（非 Python module）：一个 mod = 一个目录（manifest.json + tables/*.npy + code/*.py），存算符表达式声明 + 结构表 + code 引用 | 已登记 | 批25：ADR-0048 D1/D3 用户亲裁命名（modding 机制同构，避 `harness`/`module` 碰撞）；MCP tool `save_mod`/`load_mod` |
+| mods | modifications (plural) | `mod` 的复数形，出现在 `list_mods`（枚举可用 mod 包） | 已登记 | 批25：注册表不自动展开复数（`is_plain_word` 只对普通英文词做复数），故显式登记 |
+| admmod | adm modding | adm 的 modding 机制全称：数据层 `adm.session._mod` + MCP 面三 tool + mod 包格式 | 已登记 | 批25：ADR-0048 D1；非可拆段（同 `adm` 项目短名），文档/注释用 |
