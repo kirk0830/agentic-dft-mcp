@@ -107,6 +107,13 @@
   结构快路径与两轮 act 逐位一致、再测量 `custom_rounds` 零新增；存成**无 code_refs** 的 mod
   （结构项 + 对角表 npy）后新会话 load 即单轮复现改善、**无需 client 代码重挂**，表 sha256 逐位。
 
+- **依赖获取锁文件（ADR-0049 D9/D1）**：新增 repo-tracked `tools/deps-lock.json`——76 个 deb 的精确版本 +
+  SHA256 + 国内镜像 pool 路径 + 分层 pin 表（libxc/msgpack pin，FFTW/OpenBLAS/LAPACK/OpenMPI ABI 级记录，
+  含 libxc 源码构建占位 schema）；`tools/install_prefix_env.sh` 改为一律按锁文件精确版本获取并校验锁文件
+  SHA256（不再追踪 apt 候选、禁静默回退）、逐包落地判定（新增/升级包能解包）、补 apt-get update、新增
+  runner 镜像豁免 `ADM_ALLOW_ANY_MIRROR=1`（默认 OFF 仍强制国内镜像）；`tools/environment.yml` 精确 pin
+  扩到 msgpack/mcp/pydantic（abk-py 为 Python 依赖单一权威清单）。零数值核改动，golden 逐位不变。
+
 ### 不变
 
 - tool 面 **49**（其中 bulk 通道与结构快路径本身不新增 tool，performance_report +1 见上）；
