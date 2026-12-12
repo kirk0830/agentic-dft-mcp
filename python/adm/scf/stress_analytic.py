@@ -34,7 +34,7 @@ NLCC 项按 BL report 口径**标实验性**（隔壁自述未测且缺 G = 0 �
   （``dX/dG²·G_iG_j``）之和就是 Pulay/基组应力：**不重枚举 G 球、无独立 Pulay 模块**。
 - **硬截断局限**（工程偏差，非公式错）：参考球固定 ⇒ 解析应力 vs 重枚举 G 球的 FD 在小 ``h``
   下有壳层跳变量级的差（BL report :28-31）；:mod:`adm.validation` 应力 harness 因此把总闭合
-  容差放宽到 ``1e-3`` Hartree/Bohr³ 级并注明来源。erf 平滑截断是 v0.1.0 后 follow-up。
+  容差放宽到 ``1e-3`` Hartree/Bohr³ 级并注明来源。
 
 用法（生产路径，经 Session facade 视图取数，backend-agnostic）::
 

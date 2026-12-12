@@ -142,6 +142,9 @@ def test_leg_not_converged_invalidates_component_and_skips_worst(monkeypatch):
     assert metadata["values"]["abs_deviation"][2][2] is None
     assert metadata["values"]["max_abs_deviation"]["hartree_per_bohr3"] == pytest.approx(
         expected_worst, rel=1e-12)
+    # wave-10/21b：nspin=1/LDA 走驻留密度行批次，metadata 显式标口径（可区分重枚举旧口径）。
+    assert metadata["system"]["g_sphere_source"] == harness.G_SPHERE_RESIDENT
+    assert metadata["system"]["g_sphere_meaning"]
     actions = [entry["action"] for entry in metadata["affordances"]]
     assert "fix_scf_convergence_before_judging_stress" in actions
     assert "reduce_smearing_sigma_below_band_gap" in actions
