@@ -18,6 +18,7 @@
 #include "adm/core/buffer.h"
 #include "adm/parallel/communication_domain.h"
 #include "adm/scf/potential.h"
+#include "allocation_probe.h"
 
 namespace {
 
@@ -34,62 +35,6 @@ constexpr double TRICK_TOL = 1e-10;
 //: 合成库仑网格（V = −Z/r）上的判据：瓶颈是**离散求积残差**（一阶，20000 点实测 ~1e-7 相对），
 //: 不是实现精度；漏加回 / 符号错 / exp 因子错都是 O(1) 差异。
 constexpr double QUADRATURE_TOL = 1e-5;
-
-// --- 热路径零分配的旁证（ADR-0019：scratch 全由调用方给，内核不分配）-----------------------
-std::atomic<std::size_t> allocation_count{0};
-std::atomic<bool> tracking_enabled{false};
-
-} // namespace
-
-void* operator new(std::size_t size) {
-    if (tracking_enabled.load(std::memory_order_relaxed)) {
-        allocation_count.fetch_add(1, std::memory_order_relaxed);
-    }
-    void* memory = std::malloc(size);
-    if (memory == nullptr) {
-        throw std::bad_alloc();
-    }
-    return memory;
-}
-
-void* operator new[](std::size_t size) {
-    return ::operator new(size);
-}
-
-void operator delete(void* memory) noexcept {
-    std::free(memory);
-}
-
-void operator delete[](void* memory) noexcept {
-    std::free(memory);
-}
-
-void operator delete(void* memory, std::size_t) noexcept {
-    std::free(memory);
-}
-
-void operator delete[](void* memory, std::size_t) noexcept {
-    std::free(memory);
-}
-
-namespace {
-
-class AllocationProbe {
-public:
-    AllocationProbe() {
-        allocation_count.store(0, std::memory_order_relaxed);
-        tracking_enabled.store(true, std::memory_order_relaxed);
-    }
-    ~AllocationProbe() {
-        tracking_enabled.store(false, std::memory_order_relaxed);
-    }
-    AllocationProbe(const AllocationProbe&) = delete;
-    AllocationProbe& operator=(const AllocationProbe&) = delete;
-
-    std::size_t count() const {
-        return allocation_count.load(std::memory_order_relaxed);
-    }
-};
 
 // --- golden 数据（tools/gen_vloc_golden.py 生成，%.17g 落盘）---------------------------------
 // 参考是 Python 串行 `adm.scf.potential.calc_vloc`（wave-1 Si UPF 的真实 PP_LOCAL）。

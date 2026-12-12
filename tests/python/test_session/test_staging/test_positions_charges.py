@@ -12,6 +12,8 @@ from adm.session import set_positions_charges
 from si_fixtures import (
     SI_ANGULAR,
     SI_CUTOFF_RHO,
+    SI_EXPANSION,
+    SI_NBAND,
     SI_POSITIONS_BOHR,
     SI_SPECIES_INDEX,
     make_session,
@@ -34,6 +36,10 @@ def test_positions_and_charges_from_species(si_staged) -> None:
 def test_positions_charges_primitive_is_direct_write(si_pseudopotential) -> None:
     session = make_session()
     try:
+        # prepare_forces 的驻留前置（release 构建保留 assert 后为硬契约）：力组按 nband/波函数
+        # 与本 rank 的 g_shifted 尺寸定容，故须先 allocate_eigensolve + allocate_kb。
+        session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
+        session.allocate_kb(SI_ANGULAR, 2)
         session.allocate_forces(
             2,
             [SI_ANGULAR],

@@ -17,6 +17,7 @@
 #include "adm/parallel/comm_ops.h"
 #include "adm/parallel/communication_domain.h"
 #include "adm/scf/ewald.h"
+#include "allocation_probe.h"
 
 // C++ Ewald 离子-离子力（wave-3/16a-2）：镜像 Python `adm.scf.forces.calc_force_ewald`。
 // 硬门：
@@ -42,62 +43,6 @@ constexpr double MUTATION_GAP = 1e-3;
 constexpr double REDUCTION_FINGERPRINT = 1e-2;
 constexpr double DIRTY_SCRATCH_VALUE = 1e300;
 constexpr double COULOMB_FACTOR = 4.0 * std::numbers::pi;
-
-// --- 热路径零分配探针（ADR-0019：scratch 全由调用方给）--------------------------------------
-std::atomic<std::size_t> allocation_count{0};
-std::atomic<bool> tracking_enabled{false};
-
-class AllocationProbe {
-public:
-    AllocationProbe() {
-        allocation_count.store(0, std::memory_order_relaxed);
-        tracking_enabled.store(true, std::memory_order_relaxed);
-    }
-    ~AllocationProbe() {
-        tracking_enabled.store(false, std::memory_order_relaxed);
-    }
-    AllocationProbe(const AllocationProbe&) = delete;
-    AllocationProbe& operator=(const AllocationProbe&) = delete;
-    std::size_t count() const {
-        return allocation_count.load(std::memory_order_relaxed);
-    }
-};
-
-} // namespace
-
-void* operator new(std::size_t size) {
-    if (tracking_enabled.load(std::memory_order_relaxed)) {
-        allocation_count.fetch_add(1, std::memory_order_relaxed);
-    }
-    void* memory = std::malloc(size);
-    if (memory == nullptr) {
-        throw std::bad_alloc();
-    }
-    return memory;
-}
-
-void* operator new[](std::size_t size) {
-    return ::operator new(size);
-}
-
-void operator delete(void* memory) noexcept {
-    std::free(memory);
-}
-
-void operator delete[](void* memory) noexcept {
-    std::free(memory);
-}
-
-void operator delete(void* memory, std::size_t) noexcept {
-    std::free(memory);
-}
-
-void operator delete[](void* memory, std::size_t) noexcept {
-    std::free(memory);
-}
-
-namespace {
-
 // --- golden（tools/gen_ewald_force_golden.py 生成）--------------------------------------------
 struct ForceGolden {
     std::string name;

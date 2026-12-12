@@ -24,6 +24,7 @@
 #include "adm/parallel/fft_grid_rank_partition.h"
 #include "adm/pw/hpsi.h"
 #include "adm/pw/planewave_parallel_mapping.h"
+#include "allocation_probe.h"
 
 namespace {
 
@@ -39,80 +40,6 @@ constexpr double ANALYTIC_TOL = 1e-12;
 constexpr double LINEARITY_TOL = 1e-12;
 //: 抗退化判据：错误式与正确结果的偏差**必须**占正确结果幅度的显著比例。
 constexpr double COLLAPSE_RATIO = 0.1;
-
-// --- 热路径零分配 / 禁 ng×ng 的旁证（ADR-0019 / ADR-0023）------------------------------------
-// 替换全局 operator new/delete 只做计数（分配本身仍走 malloc/free）。这里同时记录**单次分配的
-// 最大字节数**：物化一张 ng×ng 复数矩阵至少需要一次 16·ng² 字节的分配，故"最大单次分配 < 16·ng²"
-// 就是"没有 ng×ng"的可判据形式（总字节数会被 wave-3/02 FFT 层的 debug 断言小向量抬高，见下）。
-std::atomic<std::size_t> allocation_count{0};
-std::atomic<std::size_t> allocation_bytes{0};
-std::atomic<std::size_t> allocation_largest{0};
-std::atomic<bool> tracking_enabled{false};
-
-} // namespace
-
-void* operator new(std::size_t size) {
-    if (tracking_enabled.load(std::memory_order_relaxed)) {
-        allocation_count.fetch_add(1, std::memory_order_relaxed);
-        allocation_bytes.fetch_add(size, std::memory_order_relaxed);
-        std::size_t observed = allocation_largest.load(std::memory_order_relaxed);
-        while (observed < size && !allocation_largest.compare_exchange_weak(
-                                      observed, size, std::memory_order_relaxed)) {
-        }
-    }
-    void* memory = std::malloc(size == 0 ? 1 : size);
-    if (memory == nullptr) {
-        throw std::bad_alloc();
-    }
-    return memory;
-}
-
-void* operator new[](std::size_t size) {
-    return ::operator new(size);
-}
-
-void operator delete(void* memory) noexcept {
-    std::free(memory);
-}
-
-void operator delete[](void* memory) noexcept {
-    std::free(memory);
-}
-
-void operator delete(void* memory, std::size_t) noexcept {
-    std::free(memory);
-}
-
-void operator delete[](void* memory, std::size_t) noexcept {
-    std::free(memory);
-}
-
-namespace {
-
-class AllocationProbe {
-public:
-    AllocationProbe() {
-        allocation_count.store(0, std::memory_order_relaxed);
-        allocation_bytes.store(0, std::memory_order_relaxed);
-        allocation_largest.store(0, std::memory_order_relaxed);
-        tracking_enabled.store(true, std::memory_order_relaxed);
-    }
-    ~AllocationProbe() {
-        tracking_enabled.store(false, std::memory_order_relaxed);
-    }
-    AllocationProbe(const AllocationProbe&) = delete;
-    AllocationProbe& operator=(const AllocationProbe&) = delete;
-
-    std::size_t count() const {
-        return allocation_count.load(std::memory_order_relaxed);
-    }
-    std::size_t bytes() const {
-        return allocation_bytes.load(std::memory_order_relaxed);
-    }
-    std::size_t largest() const {
-        return allocation_largest.load(std::memory_order_relaxed);
-    }
-};
 
 // --- golden 数据（tools/gen_hpsi_golden.py 生成，%.17g 落盘；格式见 tests/data/hpsi/README.md）--
 // 参考是 Python `adm.scf.hamiltonian`（wave-4/01 已验收）：`hpsi` 与三个分项 `hpsi_kinetic` /

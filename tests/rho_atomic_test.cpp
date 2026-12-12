@@ -18,6 +18,7 @@
 #include "adm/scf/potential.h"
 #include "adm/scf/rho.h"
 #include "adm/scf/structure_factor.h"
+#include "allocation_probe.h"
 
 namespace {
 
@@ -29,62 +30,6 @@ constexpr double GOLDEN_TOL = 1e-12;
 constexpr double ANALYTIC_TOL = 1e-12;
 //: UPF 文件保证 Σ rhoatom·rab ≈ z_valence（离散网格，实测残差 ~1e-6 相对量级）。
 constexpr double UPF_CHARGE_TOL = 1e-5;
-
-// --- 热路径零分配的旁证（ADR-0019：scratch 全由调用方给，内核不分配）-----------------------
-std::atomic<std::size_t> allocation_count{0};
-std::atomic<bool> tracking_enabled{false};
-
-} // namespace
-
-void* operator new(std::size_t size) {
-    if (tracking_enabled.load(std::memory_order_relaxed)) {
-        allocation_count.fetch_add(1, std::memory_order_relaxed);
-    }
-    void* memory = std::malloc(size);
-    if (memory == nullptr) {
-        throw std::bad_alloc();
-    }
-    return memory;
-}
-
-void* operator new[](std::size_t size) {
-    return ::operator new(size);
-}
-
-void operator delete(void* memory) noexcept {
-    std::free(memory);
-}
-
-void operator delete[](void* memory) noexcept {
-    std::free(memory);
-}
-
-void operator delete(void* memory, std::size_t) noexcept {
-    std::free(memory);
-}
-
-void operator delete[](void* memory, std::size_t) noexcept {
-    std::free(memory);
-}
-
-namespace {
-
-class AllocationProbe {
-public:
-    AllocationProbe() {
-        allocation_count.store(0, std::memory_order_relaxed);
-        tracking_enabled.store(true, std::memory_order_relaxed);
-    }
-    ~AllocationProbe() {
-        tracking_enabled.store(false, std::memory_order_relaxed);
-    }
-    AllocationProbe(const AllocationProbe&) = delete;
-    AllocationProbe& operator=(const AllocationProbe&) = delete;
-
-    std::size_t count() const {
-        return allocation_count.load(std::memory_order_relaxed);
-    }
-};
 
 // --- golden 数据（tools/gen_rho_from_atomic_golden.py 生成，%.17g 落盘）--------------------
 // 参考是 Python 串行 `adm.scf.density.calc_rho_from_atomic`（真实 Si/H UPF 的 PP_RHOATOM）。

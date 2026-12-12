@@ -16,6 +16,7 @@
 
 #include "adm/parallel/communication_domain.h"
 #include "adm/scf/stress.h"
+#include "allocation_probe.h"
 
 // 解析应力第六子卡（收官）：七项总装 `calc_stress_total`。
 // 硬门：
@@ -45,62 +46,6 @@ constexpr double PINNING_MIN_GAP = 1e-4;
 constexpr double ANCHOR_TOL = 1e-12;
 //: k 权重指纹：未加权 k 和与正确总应力的最小差距（实测 2.2e-2）。
 constexpr double REDUCTION_FINGERPRINT = 1e-2;
-
-// --- 热路径零分配探针（ADR-0019：scratch/输出全由调用方给）-------------------------------
-std::atomic<std::size_t> allocation_count{0};
-std::atomic<bool> tracking_enabled{false};
-
-class AllocationProbe {
-public:
-    AllocationProbe() {
-        allocation_count.store(0, std::memory_order_relaxed);
-        tracking_enabled.store(true, std::memory_order_relaxed);
-    }
-    ~AllocationProbe() {
-        tracking_enabled.store(false, std::memory_order_relaxed);
-    }
-    AllocationProbe(const AllocationProbe&) = delete;
-    AllocationProbe& operator=(const AllocationProbe&) = delete;
-    std::size_t count() const {
-        return allocation_count.load(std::memory_order_relaxed);
-    }
-};
-
-} // namespace
-
-void* operator new(std::size_t size) {
-    if (tracking_enabled.load(std::memory_order_relaxed)) {
-        allocation_count.fetch_add(1, std::memory_order_relaxed);
-    }
-    void* memory = std::malloc(size);
-    if (memory == nullptr) {
-        throw std::bad_alloc();
-    }
-    return memory;
-}
-
-void* operator new[](std::size_t size) {
-    return ::operator new(size);
-}
-
-void operator delete(void* memory) noexcept {
-    std::free(memory);
-}
-
-void operator delete[](void* memory) noexcept {
-    std::free(memory);
-}
-
-void operator delete(void* memory, std::size_t) noexcept {
-    std::free(memory);
-}
-
-void operator delete[](void* memory, std::size_t) noexcept {
-    std::free(memory);
-}
-
-namespace {
-
 // --- golden 数据（tools/gen_stress_total_golden.py 生成；全局数组按块切给各 rank）---------
 struct KState {
     std::size_t ng = 0;

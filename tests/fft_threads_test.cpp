@@ -407,7 +407,12 @@ TEST(FftThreadsTest, PlannerConfigBeforePlan) {
     adm::init_fft_threads(THREAD_COUNT);
     EXPECT_EQ(fftw_planner_nthreads(), THREAD_COUNT);
 
-    ThreadLoopProbe probe;
+    // FFTW 的 work-loop 回调是**进程级全局**状态且没有"恢复默认"的公开 API：本用例装上去之后，
+    // 同一进程里后续用例执行多线程 plan 时仍会调到这里。若探针放栈上，测试返回后回调就指向已销毁
+    // 的栈帧（悬垂指针），后续用例写探针即栈内存破坏——-O3 下实测会让 CleanupAfterDestroy 抛
+    // std::bad_alloc（-O0 侥幸不炸）。故探针取静态生存期，每次进本用例先清零。
+    static ThreadLoopProbe probe;
+    probe = ThreadLoopProbe{};
     fftw_threads_set_callback(serial_work_loop, &probe);
 
     forward(cd, part, map, layout, field_grid, rerun_g, old_work);

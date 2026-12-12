@@ -113,6 +113,16 @@
   SHA256（不再追踪 apt 候选、禁静默回退）、逐包落地判定（新增/升级包能解包）、补 apt-get update、新增
   runner 镜像豁免 `ADM_ALLOW_ANY_MIRROR=1`（默认 OFF 仍强制国内镜像）；`tools/environment.yml` 精确 pin
   扩到 msgpack/mcp/pydantic（abk-py 为 Python 依赖单一权威清单）。零数值核改动，golden 逐位不变。
+- **依赖强制层（ADR-0049 D2/D3/D4/D5）**：四个自带 Find 模块（libxc / msgpack / FFTW3 / OpenBLAS）改为
+  **排他搜索**——只认权威根 `<ADM_DEPS_ROOT>/usr`（`NO_DEFAULT_PATH`），根缺席即 configure 期
+  `FATAL_ERROR`（忘 `module load adm` 不再静默降到系统版本）；libxc 与 msgpack 按
+  `tools/deps-lock.json` 的 pin **在 configure 期断言版本**（不符即报错并打印实际命中文件的绝对路径），
+  ABI 档（FFTW / OpenBLAS / LAPACK / OpenMPI）把命中版本记进 configure 日志使漂移可见。
+  环境前置因此变硬：构建必须先有伪根（`tools/install_prefix_env.sh` + `module load adm`）。
+  零数值核改动，golden 逐位不变。
+- **编译面同源（ADR-0049 D7）**：构建默认显式落到 `Release`（`-O3`）但**不定义 `NDEBUG`**——assert 保留，
+  科学代码的契约检查在发布构建里同样生效；测试的分配计数探针抽到独立翻译单元，消除 GCC `-O3` 下
+  mismatched-new-delete 的同 TU 误报（修代码而非 `-Wno-*` 抑制）。零数值核改动，golden 逐位不变。
 
 ### 不变
 

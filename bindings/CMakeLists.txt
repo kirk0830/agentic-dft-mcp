@@ -9,8 +9,9 @@ if(ADM_HAS_MPI)
 endif()
 
 # Python / pybind11 都取自 micromamba 环境 abk-py（docs/env/05-python.md、docs/env/06-binding.md）。
-# 显式只把 pybind11 的 cmake 目录塞进去，不把整个 conda 前缀加进 CMAKE_PREFIX_PATH——
-# 否则 FFTW/libxc/OpenBLAS 可能被解析到 conda 的另一套库上。
+# ADR-0049 D5 §4（前缀隔离，正式条款）：显式只把 pybind11 的 cmake 目录塞进去，不把整个 conda
+# 前缀加进 CMAKE_PREFIX_PATH——否则 FFTW/libxc/OpenBLAS 可能被解析到 conda 的另一套库上
+# （依赖搜索已由 ADR-0049 D2 闸门排他限定在单一权威根；此处是 Python 侧对应的既有防线）。
 if(NOT Python_EXECUTABLE AND DEFINED ENV{CONDA_PREFIX} AND EXISTS "$ENV{CONDA_PREFIX}/bin/python")
   set(Python_EXECUTABLE "$ENV{CONDA_PREFIX}/bin/python" CACHE FILEPATH "Python 解释器（abk-py 环境）")
 endif()
