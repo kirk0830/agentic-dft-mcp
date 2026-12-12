@@ -1,11 +1,15 @@
-# Findlibxc：Ubuntu 的 libxc-dev 只提供 pkg-config 元数据（libxc.pc），无 CMake config。
+# Findlibxc：libxc 5.2.3 由 tools/setup_deps_env.sh **源码构建**进专用 conda env 前缀
+# （ADR-0051 A1.1：conda-forge 无纯 C 5.2.3 构建；revival ADR-0049 D10），仍只提供 pkg-config
+# 元数据（<prefix>/lib/pkgconfig/libxc.pc），无（可用的）CMake config——上游 CMake 安装的
+# LibxcConfig 是 config 模式目标，本仓库按 D5 纪律不走它。
 #
-# ADR-0049 D2（统一搜索闸门）：只在单一权威根（ADM_DEPS_ROOT → <root>/usr）里搜 xc.h / libxc.so，
+# ADR-0049 D2（统一搜索闸门）：只在单一权威根（ADM_DEPS_ROOT / CMAKE_PREFIX_PATH → conda env
+#   前缀 <env>/{include,lib}，兼容旧 deb 伪根 <root>/usr/...）里搜 xc.h / libxc.so，
 #   NO_DEFAULT_PATH；根缺失由 cmake/AdmDeps.cmake 直接 FATAL_ERROR（不再静默降级系统版本）。
 # ADR-0049 D3（configure 版本断言）：libxc.pc 的 Version 必须等于 tools/deps-lock.json 的 pin，
 #   不符 FATAL_ERROR 并打印实际命中绝对路径——libxc 版本漂移会让 Python 桥的 ctypes
 #   FUNC_STORAGE_BYTES 结构体契约欠分配（内存踩踏，不是干净报错）。
-# ADR-0049 D5（反传染纪律）：不读上游 deb 的任何 CMake config；imported target 只暴露
+# ADR-0049 D5（反传染纪律）：不读上游的任何 CMake config；imported target 只暴露
 #   location + include，禁 INTERFACE_LINK_LIBRARIES 传递耦合。
 include(AdmDeps)
 adm_deps_require_root()
@@ -21,8 +25,8 @@ adm_deps_read_pc_version(libxc libxc_VERSION libxc_PC_FILE)
 if((libxc_LIBRARY OR libxc_INCLUDE_DIR) AND NOT libxc_PC_FILE)
   message(FATAL_ERROR
     "libxc 在权威根里命中了 ${libxc_LIBRARY} / ${libxc_INCLUDE_DIR}，但没有 libxc.pc，\n"
-    "无法执行 ADR-0049 D3 的 configure 版本断言。请用 tools/install_prefix_env.sh 重建前缀\n"
-    "（libxc-dev 提供 <prefix>/lib/x86_64-linux-gnu/pkgconfig/libxc.pc）。")
+    "无法执行 ADR-0049 D3 的 configure 版本断言。请用 tools/setup_deps_env.sh 重建 deps env\n"
+    "（libxc 源码构建安装 <prefix>/lib/pkgconfig/libxc.pc，ADR-0051 A1.1）。")
 endif()
 
 include(FindPackageHandleStandardArgs)

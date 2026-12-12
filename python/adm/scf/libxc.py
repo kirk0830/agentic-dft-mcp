@@ -1,7 +1,8 @@
 """C libxc 5.2.3 的 ctypes 桥（零安装）——LDA 交换关联求值后端（ADR-0031）。
 
-为什么用 ctypes 而不是 pylibxc / pybind11：C libxc 5.2.3 已装在依赖前缀
-（``~/soft/abk-deps/usr``，零安装），且 C++ 侧早已链接**同一份** ``libxc.so.9``
+为什么用 ctypes 而不是 pylibxc / pybind11：C libxc 5.2.3 由源码构建装进 C++ 专用依赖
+env 前缀（``$ADM_DEPS_ROOT``，默认 ``~/data/micromamba/envs/adm-deps``；ADR-0051 A1.1），
+且 C++ 侧早已链接**同一份** ``libxc.so.9``
 （``CMakeLists.txt`` 的 ``libxc::libxc``）。ctypes 直包同一个二进制 ⇒ Python 与 C++ 落在
 同一个 5.2.3 上，同源对拍不引入版本差（ADR-0031 决策 1）。
 
@@ -42,8 +43,9 @@
 
 1. 环境变量 ``ADM_LIBXC_PATH``（绝对路径，显式覆盖）；
 2. ``ctypes.util.find_library("xc")``（ldconfig 已注册的系统安装）；
-3. 依赖前缀 ``$ADM_DEPS_ROOT``（默认 ``$HOME/soft/abk-deps``）下 ``usr/lib*`` 的
-   ``libxc.so.9`` / ``libxc.so``（``tools/install_prefix_env.sh`` 的伪根布局）。
+3. 依赖根 ``$ADM_DEPS_ROOT``（默认 ``~/data/micromamba/envs/adm-deps``，conda 扁平前缀；
+   旧 deb 伪根 ``<root>/usr`` 仍识别）下的 ``lib`` / ``lib64`` / ``lib/<tuple>``
+   （``tools/setup_deps_env.sh`` 的前缀布局）。
 
 abk-py 环境的 ``LD_LIBRARY_PATH`` 不含依赖前缀，故第 1/3 条是常规路径：纯 dlopen 绝对路径，
 不需要改共享 env、也不需要装任何包。``libxc.so.9`` 自身只依赖 libc/libm，故 dlopen 即成功。
@@ -97,8 +99,13 @@ _DOUBLE_POINTER = ctypes.POINTER(ctypes.c_double)
 
 
 def _library_search_directories():
-    """依赖前缀下可能放 ``libxc.so.9`` 的目录（多架构布局 ``lib/<tuple>/`` 优先）。"""
-    prefix = Path(os.environ.get("ADM_DEPS_ROOT", Path.home() / "soft" / "abk-deps")) / "usr"
+    """依赖根下可能放 ``libxc.so.9`` 的目录（conda 扁平前缀；旧伪根 ``<root>/usr`` 兼容）。"""
+    root = Path.home() / "data" / "micromamba" / "envs" / "adm-deps"
+    if "ADM_DEPS_ROOT" in os.environ:
+        root = Path(os.environ["ADM_DEPS_ROOT"])
+    elif not root.is_dir():
+        root = Path.home() / "soft" / "abk-deps"
+    prefix = root / "usr" if (root / "usr").is_dir() else root
     directories = sorted(prefix.glob("lib/*-linux-gnu*"))  # 多架构：lib/x86_64-linux-gnu
     return [*directories, prefix / "lib", prefix / "lib64"]
 

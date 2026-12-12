@@ -1,16 +1,20 @@
-# FindOpenBLAS：Ubuntu 24.04 的 libopenblas-dev 无可移植 CMake config（其配置文件只导出
-# 硬编码 /usr 的变量、无 imported target），库落在多架构子目录 openblas-pthread/，
-# 故手写查找并导出惯用的 OpenBLAS::OpenBLAS。
+# FindOpenBLAS：openblas 0.3.26（conda-forge, TUNA, **pthread 变体**）提供 libopenblas.so、
+# cblas.h / openblas_config.h 与 lib/cmake/openblas 的 config；本仓库只走自带 MODULE，
+# 不取上游 config（D5：imported target 只暴露 location + include）。
 #
-# ADR-0049 D2：只在单一权威根（<root>/usr/{include,lib/x86_64-linux-gnu,lib}）里搜，
-#   NO_DEFAULT_PATH；根缺失由 cmake/AdmDeps.cmake 直接 FATAL_ERROR。
+# ADR-0051 A1.2：LAPACK 由 OpenBLAS 提供（撤独立 lapack 包）——libopenblas 内含 netlib
+#   LAPACK 符号；LAPACK 面由 cmake/FindLAPACK.cmake 单独导出（同一个库，两个语义面）。
+# ADR-0049 D2：只在单一权威根（conda env 的 <env>/{include,lib}；兼容旧伪根
+#   <root>/usr/{include,lib,lib/x86_64-linux-gnu}）里搜，NO_DEFAULT_PATH；根缺失由
+#   cmake/AdmDeps.cmake 直接 FATAL_ERROR。
 # ADR-0049 D3/D4：OpenBLAS 是 abi 档——版本可放宽但漂移必须在 configure 日志可见
 #   （BLAS 实现/指令集选择影响归约序与逐位 golden），版本取自 openblas_config.h 的
-#   OPENBLAS_VERSION 宏。
+#   OPENBLAS_VERSION 宏（openblas.pc 的 Version 是 `${version}` 模板变量，不可直读）。
 # ADR-0049 D5：imported target 只暴露 location + include，禁 INTERFACE_LINK_LIBRARIES。
 include(AdmDeps)
 adm_deps_require_root()
 
+# conda 布局实体在 <prefix>/lib/libopenblas.so；deb 伪根在 openblas-pthread/ 子目录。
 find_library(OpenBLAS_LIBRARY
   NAMES openblas
   PATH_SUFFIXES openblas-pthread openblas

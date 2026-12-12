@@ -1,9 +1,11 @@
-# FindFFTW3：Ubuntu 的 libfftw3-dev 只提供 pkg-config 元数据（fftw3.pc），无 CMake config。
+# FindFFTW3：fftw 3.3.10（conda-forge, TUNA, nompi）提供头文件与 pkg-config 元数据
+# （<env>/include/fftw3.h、<env>/lib/pkgconfig/fftw3.pc），本仓库不走其上游 config。
 # 里程碑 1 只用双精度（RULES §5），故仅导出 FFTW3::fftw3 与线程库 FFTW3::fftw3_threads；
 # float / long double 待需要时再补。
 #
-# ADR-0049 D2：只在单一权威根（<root>/usr/{include,lib/x86_64-linux-gnu,lib}）里搜，
-#   NO_DEFAULT_PATH；根缺失由 cmake/AdmDeps.cmake 直接 FATAL_ERROR。
+# ADR-0049 D2：只在单一权威根（conda env 的 <env>/{include,lib}；兼容旧伪根
+#   <root>/usr/{include,lib,lib/x86_64-linux-gnu}）里搜，NO_DEFAULT_PATH；根缺失由
+#   cmake/AdmDeps.cmake 直接 FATAL_ERROR。
 # ADR-0049 D3/D4：FFTW3 是 abi 档——版本可放宽但漂移必须在 configure 日志可见
 #   （FFTW plan/舍入进逐位 golden 族），版本取自权威根里的 fftw3.pc。
 # ADR-0049 D5：imported target 只暴露 location + include，禁 INTERFACE_LINK_LIBRARIES。
