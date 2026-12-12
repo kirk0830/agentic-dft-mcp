@@ -34,6 +34,9 @@
 # 例：  tools/run_python_tests.sh fast
 #       ADM_PYTHON=$HOME/data/micromamba/envs/abk-gpu/bin/python tools/run_python_tests.sh bitwise
 #       tools/run_python_tests.sh gate -k test_session
+# CI 三轨（ADR-0050 D2/D3）：CI 先把 deps 落成 conda env `adm-deps`（tools/setup_deps_env.sh），
+# 再 `ADM_PYTHON=python3 tools/run_python_tests.sh threading|libxc|mpi`；本脚本从 ADM_DEPS_ROOT
+# 统一导出 PATH/LD_LIBRARY_PATH/PKG_CONFIG_PATH/OPAL_PREFIX/ADM_SERVER_BIN，CI 与本地门同源。
 set -euo pipefail
 
 usage() {
@@ -105,6 +108,11 @@ if [ -n "$deps_prefix" ]; then
     export ADM_DEPS_ROOT="$deps_root"
     export PATH="$deps_prefix/bin:$PATH"
     export LD_LIBRARY_PATH="$deps_libdirs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    # conda 扁平前缀的 .pc 都在 <env>/lib/pkgconfig（D3 版本断言的同一来源）；子代理/CI 若
+    # 在同一 shell 里续做 configure，PKG_CONFIG_PATH 与依赖根保持同源。
+    if [ -d "$deps_prefix/lib/pkgconfig" ]; then
+        export PKG_CONFIG_PATH="$deps_prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+    fi
     # conda 的 OpenMPI 二进制与 deb 一样硬编码系统路径，OPAL_PREFIX 指向实际前缀；
     # conda 的 mpicxx wrapper 默认找 conda 交叉编译器，指向系统 gcc/g++（仅在未显式指定时）。
     export OPAL_PREFIX="$deps_prefix"

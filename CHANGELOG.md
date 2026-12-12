@@ -133,6 +133,15 @@
 - **编译面同源（ADR-0049 D7）**：构建默认显式落到 `Release`（`-O3`）但**不定义 `NDEBUG`**——assert 保留，
   科学代码的契约检查在发布构建里同样生效；测试的分配计数探针抽到独立翻译单元，消除 GCC `-O3` 下
   mismatched-new-delete 的同 TU 误报（修代码而非 `-Wno-*` 抑制）。零数值核改动，golden 逐位不变。
+- **CI 依赖获取迁 conda + 三轨 Python 端到端覆盖（ADR-0051 D5 / ADR-0050 D2/D3）**：
+  `.github/workflows/ci.yml` 的 C++ 构建 job 与新增的 threading / libxc / mpi 三轨 Python 端到端 job
+  一律经 `tools/setup_deps_env.sh` 建 conda env `adm-deps`（conda-forge 闭包 + libxc 5.2.3 源码纯 C 构建），
+  不再有 deb 伪根 / 发行版 baseline 耦合（runner 发行版无关，不再 pin noble）；设置脚本 channel 参数化
+  （`ADM_CONDA_CHANNEL` / `ADM_LIBXC_MIRROR_BASE`，锁内 URL 前缀改写、sha256 不变），runner 先探 TUNA、
+  不可达才按 ADR-0043 D4 用公开源兜底（本机仍强制国内镜像）。三轨 job 处 experimental 观察期并显式
+  deselect 三条跨机不可复现的逐位 golden（本地 `tools/run_python_tests.sh bitwise` 保留哨兵）；
+  `tools/run_python_tests.sh` 的依赖封装默认取 conda 扁平前缀（`<env>/{bin,lib,lib/pkgconfig}`，无 `/usr`）。
+  零数值核改动，golden 逐位不变。
 
 ### 不变
 
