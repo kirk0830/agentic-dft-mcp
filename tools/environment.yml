@@ -1,6 +1,10 @@
 # adm Python 测试环境定义（RULES §7 / ADR-0014）。
 # 由 tools/setup_python_env.sh 消费；channel 只能是国内镜像（ADR-0006 硬约束）。
-# 版本锁定为 wave-1/05 实测解析结果（精确版本与 build 见 docs/env/05-python.md）。
+# 本文件是 **Python 依赖的单一权威清单**（ADR-0049 D4/D9）：精确 pin 与 tools/deps-lock.json
+# 的 python.conda_pins 一一对应；abk-py 为唯一权威环境，abk-gpu（GPU 轨）中的
+# msgpack / mcp / pydantic 必须与本文件同一精确版本。pyproject.toml 保持区间（发布元数据）。
+# 版本锁定为 wave-1/05 实测解析结果（精确版本与 build 见 docs/env/05-python.md）；
+# msgpack/mcp/pydantic 为 ADR-0049 D4 扩展项（msgpack 导入名 = msgpack，conda 包名 = msgpack-python）。
 name: abk-py
 channels:
   - https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud/conda-forge
@@ -12,3 +16,8 @@ dependencies:
   - pytest-xdist=3.8.0
   - pytest-cov=7.1.0
   - pytest-benchmark=5.3.1
+  # RPC payload 序列化（ADR-0041 增补 A1）：RPC client / mpi 轨。
+  - msgpack-python=1.2.4
+  # MCP server 层（ADR-0042 D5/D6）：官方 SDK + 其 pydantic 模型层。
+  - mcp=2.3.0
+  - pydantic=2.14.4
