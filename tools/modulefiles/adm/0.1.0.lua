@@ -29,6 +29,13 @@ prepend_path("PATH", pathJoin(env_root, "bin"))
 
 -- 运行期共享库：conda 扁平布局只有 lib/（没有多架构 lib/x86_64-linux-gnu）
 prepend_path("LD_LIBRARY_PATH", pathJoin(env_root, "lib"))
+-- 工具前缀的 cmake 链接 libarchive.so.13（实体 libarchive.so.13.7.2 只在其多架构子目录，
+-- 系统未装 libarchive13），不加这一行 module load adm 后 cmake 直接报 cannot open shared object。
+-- 必须 append 不能 prepend：该目录另含第二套 OpenMPI 4.1.x、FFTW 与 pthread 版 OpenBLAS，
+-- 排到 conda lib 之前会顶替锁文件版本 ⇒ libopen-pal 与 conda OpenMPI 的 MCA 组件混用致
+-- MPI_Init abort（opal_shmem_base_select failed），且 FFTW/OpenBLAS 被换构建会让数值测量
+-- 静默偏离锁文件依赖。conda 优先、此目录只作兜底。
+append_path("LD_LIBRARY_PATH", pathJoin(tool_prefix, "lib/x86_64-linux-gnu"))
 
 -- CMake 探测：Eigen3Config 在 <env>/share/eigen3/cmake，GTest/fftw3/openblas/msgpack 在 <env>/lib/cmake
 prepend_path("CMAKE_PREFIX_PATH", env_root)
