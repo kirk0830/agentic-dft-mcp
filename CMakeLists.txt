@@ -109,6 +109,7 @@ add_library(adm_kernel
   src/scf/structure_factor.cpp
   src/scf/bessel.cpp
   src/scf/kb.cpp
+  src/scf/gf_spherical_harmonic.cpp
   src/scf/linear_algebra.cpp
   src/scf/dense_matrix.cpp
   src/scf/rayleigh_ritz.cpp

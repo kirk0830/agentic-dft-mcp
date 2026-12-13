@@ -326,7 +326,7 @@ wire field_id/op 整数值、golden 帧内容与 `tests/data/rpc_frames/` 的 `"
 
 | 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
 |---|---|---|---|---|
-| gf | ⟨G|f⟩ projection | 原子中心函数到平面波的投影核：`gf_projection.py` / `calc_gf_projection` / `test_gf_*.py`（ADR-0052 通用 ⟨G|f⟩ 核）；与 `g`（倒格矢）/`f`（函数）组合记号，非独立物理量 | 已登记 | 批26：wave-14/25a；任务卡/ADR 已写定 API 名，语义唯一无碰撞；Python 命名 lint 默认不扫 python/adm，登记备合规 |
+| gf | ⟨G,f⟩ projection | 原子中心函数到平面波的投影核：`gf_projection.py` / `calc_gf_projection` / `test_gf_*.py`（ADR-0052 通用 ⟨G,f⟩ 核）；与 `g`（倒格矢）/`f`（函数）组合记号，非独立物理量 | 已登记 | 批26：wave-14/25a；任务卡/ADR 已写定 API 名，语义唯一无碰撞；Python 命名 lint 默认不扫 python/adm，登记备合规 |
 
 ## 批27（wave-14/25a-i 径向样条重采样前端）——implementor 依卡登记
 任务卡 `.qoder/docs/tasks/wave-14/25a-i-radial-resample.md`：新公共函数 `calc_gf_from_upf`
