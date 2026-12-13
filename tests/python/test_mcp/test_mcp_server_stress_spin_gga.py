@@ -20,14 +20,14 @@ e 格现用**真实** C + Si 闪锌矿（3C-SiC，PBE 平衡晶格 ``a=4.36 Å``
 故 e 格当时把金刚石位拆成 ``["Si", "X"]`` 两个物种、两份赝势都指向同一 UPF——参考腿（Session
 状态级两物种表示）可跑，但 FD 腿（``run_scf``，config 级带 species 校验）因 ``Symbol 'X'`` ≠
 赝势元素 ``'Si'`` 不可构造而 skip。21d 补齐真 C PBE UPF 后该格升级为真实多物种 GGA 自旋检验，
-断言逻辑（``1e-12``）不变。
+断言逻辑（同一收敛态对 18e 参考）不变〔判据形态在 wave-12/23k-b 改为 house norm，见常量注释〕。
 
 **每格每轨断言什么**
 
 1. ``run_scf_to_convergence``（skill tool，``use_nlcc=False``）收敛；
 2. ``allocate_stress(alpha)`` → ``calc_stress(stress_state=…)`` 回的 ``stress`` 与 **18e Python 参考**
    （``adm.scf.stress_analytic.calc_stress_analytic``）的六个独立分量（Voigt ``xx,yy,zz,yz,xz,xy``）
-   在 ``1e-12`` Hartree/Bohr³ 内一致；
+   在 ``SAME_STATE_FLOOR + SAME_STATE_RTOL[backend]·max|σ|`` 内一致（house norm；见常量注释）；
 3. 矩阵对称（工具契约）且非零（对照有区分度）。
 
 **参考态为什么必须来自同一收敛态**：``adm/session/_stress.py`` 头部钉死生产入口读**驻留密度行序**的
@@ -122,8 +122,26 @@ SI_PBE = DATA_DIR / "Si_ONCV_PBE-1.0.upf"
 #: 异元素 PBE UPF（wave-10/21d 采集；Schlipf-Gygi 库，与 ``SI_PBE`` 同族 ONCV PBE）。
 C_PBE = DATA_DIR / "C_ONCV_PBE-1.0.upf"
 
-#: 解析 vs 参考的容差（Hartree/Bohr³）：同一收敛态 + 同一 G 行 + 同一 ewald ⇒ 只余求和次序噪声。
-SAME_STATE_TOL = 1e-12
+#: 解析 vs 参考的判据：``SAME_STATE_FLOOR + SAME_STATE_RTOL[backend]·max|matrix|``（house norm，
+#: C++ 侧 ``stress_total_test.cpp:870-873`` / ``stress_nonlocal_test.cpp:887-891`` 的 ``TOL·scale`` 同一形态）。
+#:
+#: 为什么不再用绝对 1e-12（ADR-0050 A1.1①）：应力张量是**对消主导**量——对角分量由 O(10) 的能量项
+#: 相减得到，本门实测 |σ| 只有 ``8.3e-4``（e 格近平衡 3C-SiC）到 ``1.7e-3``（b 格），而对角项的组装
+#: 中间量是 O(1) 的 ``ρ·v_xc`` 体积分；绝对界定了 ``1e-12`` 就等于要求相对 ``1e-9``，低于跨机
+#: （另一份 libxc / 另一套 BLAS 派发）的求和序残差——CI 实测 e/threads ``2.647e-12`` 红。
+#:
+#: 为什么按后端分档（ADR-0050 A1.1②「serial 严格 / MPI 放松」）：threads/gpu 的归约序在单进程内
+#: 确定（GPU 只是另一处核），mpi 后端的结果要过 server 子进程的 allreduce（``n_ranks=1`` 时归约树
+#: 退化，仍多一层进程边界与序列化）⇒ 同一判据一刀切只能取最松或最紧。
+#:
+#: 定档（本机 abk-gpu + adm-deps libxc 5.2.3，5 格 × 3 后端实测；见 CHANGELOG wave-12/23k-b）：
+#: 本机最坏 ``max|mcp-reference| = 6.5e-13``（e/mpi，相对 ``max|matrix|`` = ``7.8e-10``）；
+#: CI 最坏 ``2.647e-12``（e/threads，相对 ``3.2e-9``）。取 ``threads/gpu = 1e-7`` ⇒ 对 CI 最坏
+#: 有 **32×** 裕度；``mpi = 5e-7``（= threads 档 × 5；本机 mpi/threads 最坏比实测 1.4×，留 3.5×
+#: 覆盖 CI  runner 的跨机归约差异）⇒ 对 CI 最坏有 158× 裕度。真实实现差异（漏项/错系数）是
+#: ``1e-3`` Hartree/Bohr³ 档（``FD_TOL``），故 1e-7 相对量级不会掩盖任何公式错。
+SAME_STATE_FLOOR = 1e-12
+SAME_STATE_RTOL = {"threads": 1e-7, "gpu": 1e-7, "mpi": 5e-7}
 #: 解析 vs 全 SCF FD 的容差（ADR-0042 D7；与 16c-5 应力门、FD harness 同一数字）。
 FD_TOL = 1e-3
 
@@ -455,24 +473,28 @@ async def _measure(case, backend):
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("case", sorted(CASES))
 def test_calc_stress_matches_python_reference_on_shared_converged_state(case, backend):
-    """五格 × 三轨：``calc_stress`` 的六个独立分量对 18e Python 参考 ``≤ 1e-12``。"""
+    """五格 × 三轨：``calc_stress`` 的六个独立分量对 18e Python 参考在 ``TOL·max|σ|`` 内。"""
     reason = _skip_reason(backend)
     if reason is not None:
         pytest.skip(reason)
     measured = asyncio.run(_measure(case, backend))
     deviation = float(np.max(np.abs(measured["mine"] - measured["reference"])))
+    matrix = measured["matrix"]
+    scale = float(np.max(np.abs(matrix)))
+    tolerance = SAME_STATE_FLOOR + SAME_STATE_RTOL[backend] * scale
     print(
         f"[{case}/{backend}] max|mcp-reference| = {deviation:.3e} "
+        f"(max|matrix| = {scale:.3e}, tolerance = {tolerance:.3e}) "
         f"voigt={np.array2string(measured['mine'], precision=8)}"
     )
-    assert deviation <= SAME_STATE_TOL, (
-        f"{case}/{backend}: max|mcp-reference| = {deviation:.3e} > {SAME_STATE_TOL:.0e} "
-        "（先查 G 行来源与 ewald 字典是否与 staging 同源，再谈应力公式）"
+    assert deviation <= tolerance, (
+        f"{case}/{backend}: max|mcp-reference| = {deviation:.3e} > "
+        f"{SAME_STATE_FLOOR:.0e} + {SAME_STATE_RTOL[backend]:.0e}·max|matrix| = {tolerance:.3e}"
+        f"（先查 G 行来源与 ewald 字典是否与 staging 同源，再谈应力公式）"
     )
     # 工具契约：矩阵对称（半格口径）、非零（对照有区分度）、自诊断与构型一致。
-    matrix = measured["matrix"]
     assert np.array_equal(matrix, matrix.T), "应力张量必须对称"
-    assert float(np.max(np.abs(matrix))) > 1e-4, "恒为零矩阵 ⇒ 本对照没有区分度"
+    assert scale > 1e-4, "恒为零矩阵 ⇒ 本对照没有区分度"
     diagnostics = measured["diagnostics"]
     assert int(diagnostics.get("nspin", measured["nspin"])) == measured["nspin"]
     assert str(diagnostics.get("xc", measured["xc"])) == measured["xc"]
