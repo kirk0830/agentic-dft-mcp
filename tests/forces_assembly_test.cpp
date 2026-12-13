@@ -29,6 +29,7 @@
 #include "adm/scf/forces.h"
 #include "adm/scf/kb.h"
 #include "allocation_probe.h"
+#include "tolerance_mode.h"
 
 // C++ 总 Hellmann-Feynman 力装配（wave-3/16a-5）：镜像 Python `adm.scf.forces.calc_forces`，
 // Heavy（内部两次正向 FFT）。硬门：
@@ -59,8 +60,18 @@ namespace {
 
 using Complex = std::complex<double>;
 
-//: 与 golden 的绝对容差（Hartree/Bohr）。全网格上实测 P=1 ~4e-15、P=4 ~2e-14。
-constexpr double GOLDEN_TOL = 1e-11;
+//: 与 golden 的 house-norm 容差（Hartree/Bohr）：allowance = tol·max(1, max|F|)，按被判定力
+//: 的量级归一（旧版是裸绝对 1e-11，跨求和序/平台对 O(10) 力不够稳）。旧版绝对实测
+//: P=1 ~4e-15、P=4 ~2e-14；force_total 最大 4.337e1。
+//: 本机 GCC14 实测（serial + _mpi2/_mpi4，全部 golden 判据逐处取最坏）：归一后最大偏差
+//:   5.88e-15（serial 5.88e-15 / mpi2 5.88e-15 / mpi4 5.88e-15，出现在小 |F| 用例）。
+//: serial 档求和序写死 ⇒ 选定 1e-12，裕度 1.7e2×。
+//: MPI 档须吸收 src/scf/forces.cpp:104 的 allreduce 归约树重排：≤21 个 double、树深 ≤3，
+//:   重排残差 ≲ 3·eps·max|F| ≈ 2.9e-14（绝对）⇒ 归一 ≲ 6.7e-16，叠在 golden 噪声上
+//:   不可分离（实测 MPI 与 serial 同为 5.88e-15）⇒ 选定 1e-11，裕度 1.7e3×。
+//: 接卡 A 分档机制（ADR-0050 A1.1②）；三工具链矩阵由 CI 验证，红则按实测回填。
+constexpr double GOLDEN_SERIAL_TOL = 1e-12;
+constexpr double GOLDEN_MPI_TOL = 1e-11;
 //: 抗变异/指纹判据一律相对该量的量级（实测真错都 ≫ 1e-3）。
 constexpr double MUTATION_RELATIVE_GAP = 1e-3;
 //: 冻结场 FD 的纯 h² 判据与上界。
@@ -1246,18 +1257,21 @@ const std::vector<std::string>& case_names() {
 // =================================================================================
 TEST(ForcesAssembly, GoldenTotalForce) {
     const adm::CommunicationDomain& cd = world();
+    // house norm + serial/MPI 分档（卡 A 机制）：先算常数再比较，禁断言内反复选档。
+    const double tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
     for (const std::string& name : case_names()) {
         const ForcesCase problem = load_case(name);
         Assembly assembly(problem, cd, Options{});
         ASSERT_EQ(assembly.execute(), adm::ForcesStatus::OK) << name;
         const std::vector<double> total = assembly.force_result();
         const double deviation = max_deviation(total, problem.force_total);
+        const double scale = std::max(1.0, largest_magnitude(problem.force_total));
         if (cd.rank() == 0) {
             std::cout << "[ golden total ] " << name << "  ranks=" << cd.size()
                       << "  max|F|=" << largest_magnitude(total) << "  max dev=" << deviation
                       << std::endl;
         }
-        EXPECT_LT(deviation, GOLDEN_TOL) << name;
+        EXPECT_LT(deviation, tol * scale) << name;
     }
 }
 
@@ -1266,6 +1280,7 @@ TEST(ForcesAssembly, GoldenTotalForce) {
 // =================================================================================
 TEST(ForcesAssembly, GoldenComponentDecomposition) {
     const adm::CommunicationDomain& cd = world();
+    const double tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
     for (const std::string& name : case_names()) {
         const ForcesCase problem = load_case(name);
         Assembly full(problem, cd, Options{});
@@ -1298,10 +1313,11 @@ TEST(ForcesAssembly, GoldenComponentDecomposition) {
                       << "  nonlocal=" << kb_error << "  ewald=" << ewald_error
                       << "  nlcc=" << nlcc_error << std::endl;
         }
-        EXPECT_LT(local_error, GOLDEN_TOL) << name;
-        EXPECT_LT(nlcc_error, GOLDEN_TOL) << name;
-        EXPECT_LT(kb_error, GOLDEN_TOL) << name;
-        EXPECT_LT(ewald_error, GOLDEN_TOL) << name;
+        // 每个分项按自身 golden 向量的量级归一（house norm），再乘分档常数。
+        EXPECT_LT(local_error, tol * std::max(1.0, largest_magnitude(problem.force_local))) << name;
+        EXPECT_LT(nlcc_error, tol * std::max(1.0, largest_magnitude(problem.force_nlcc))) << name;
+        EXPECT_LT(kb_error, tol * std::max(1.0, largest_magnitude(problem.force_nonlocal))) << name;
+        EXPECT_LT(ewald_error, tol * std::max(1.0, largest_magnitude(problem.force_ewald))) << name;
     }
 }
 
@@ -1367,9 +1383,12 @@ TEST(ForcesAssembly, PositiveNyquistConventionDetected) {
         }
         return gap;
     };
+    const double tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
     Assembly correct(problem, cd, Options{});
     ASSERT_EQ(correct.execute(), adm::ForcesStatus::OK);
-    EXPECT_LT(gauge_gap(correct), 1e-13);
+    // g_cart 按自身量级归一（house norm）：g_cart 由整数 Miller 指数×倒格矢确定，
+    // 不是力，但同属按量级归一的相对判据（旧版裸 1e-13 绝对）。
+    EXPECT_LT(gauge_gap(correct), tol * std::max(1.0, largest_magnitude(problem.g_cart)));
 
     Options options;
     options.positive_nyquist = true;
@@ -1422,6 +1441,7 @@ TEST(ForcesAssembly, SpeciesMaskCrossTalkFingerprint) {
 
 TEST(ForcesAssembly, EwaldForceCalledOncePerAtom) {
     const adm::CommunicationDomain& cd = world();
+    const double tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
     const ForcesCase problem = load_case("two_species_scatter");
     Assembly assembly(problem, cd, Options{});
     ASSERT_EQ(assembly.execute(), adm::ForcesStatus::OK);
@@ -1442,12 +1462,13 @@ TEST(ForcesAssembly, EwaldForceCalledOncePerAtom) {
                   << "  dev_from_nspecies_scaled=" << scaled_deviation << "  scale=" << scale
                   << std::endl;
     }
-    EXPECT_LT(deviation, GOLDEN_TOL);
+    EXPECT_LT(deviation, tol * std::max(1.0, largest_magnitude(problem.force_ewald)));
     EXPECT_GT(scaled_deviation, MUTATION_RELATIVE_GAP * scale);
 }
 
 TEST(ForcesAssembly, SingleSpeciesListOfOneAppliesToAllAtoms) {
     const adm::CommunicationDomain& cd = world();
+    const double tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
     const ForcesCase problem = load_case("two_species_scatter");
     // 形态 A：vloc outer 长度 1 ⇒ 一个覆盖全原子的组（不是 "species 0"）。
     Options single;
@@ -1470,7 +1491,7 @@ TEST(ForcesAssembly, SingleSpeciesListOfOneAppliesToAllAtoms) {
         std::cout << "[ list-of-1 ] |replicated-single|=" << equivalence
                   << "  |single-zero|=" << localization << "  scale=" << scale << std::endl;
     }
-    EXPECT_LT(equivalence, GOLDEN_TOL);
+    EXPECT_LT(equivalence, tol * std::max(1.0, largest_magnitude(problem.force_total)));
     EXPECT_GT(localization, MUTATION_RELATIVE_GAP * scale);
 }
 
@@ -1478,6 +1499,7 @@ TEST(ForcesAssembly, FullMeshLayoutAndFieldScratch) {
     // 全网格划分：Σ ng0 = npt（不按 rank 复制），每 rank ng0 = ns_local·nz（或 0）；
     // 场 scratch 尾部哨兵证明只写 [nk][ngmax] 行；转置 scratch 公式自洽。
     const adm::CommunicationDomain& cd = world();
+    const double tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
     for (const std::string name : {"si_gamma", "even_nyquist", "narrow_zero_row"}) {
         const ForcesCase problem = load_case(name);
         Options options;
@@ -1517,7 +1539,8 @@ TEST(ForcesAssembly, FullMeshLayoutAndFieldScratch) {
         ASSERT_EQ(assembly.execute(), adm::ForcesStatus::OK) << name;
         ASSERT_EQ(with_padding.execute(), adm::ForcesStatus::OK) << name;
         ASSERT_EQ(trimmed.execute(), adm::ForcesStatus::OK) << name;
-        EXPECT_LT(max_deviation(assembly.force_result(), problem.force_total), GOLDEN_TOL) << name;
+        EXPECT_LT(max_deviation(assembly.force_result(), problem.force_total),
+                  tol * std::max(1.0, largest_magnitude(problem.force_total))) << name;
         // padding 行（含非法三元组/棒位置哨兵）不参与任何分项：与删掉同批行的对照逐位一致。
         EXPECT_EQ(max_deviation(with_padding.force_result(), trimmed.force_result()), 0.0) << name;
         for (const double value : with_padding.force_result()) {
@@ -1540,6 +1563,7 @@ TEST(ForcesAssembly, FullMeshLayoutAndFieldScratch) {
 TEST(ForcesAssembly, ZeroLocalRowRanksEnterCollectives) {
     // nx·ny < nrank ≤ nz：零本地 G 行 rank 仍须按同一顺序进入 NLCC 的 allreduce（否则死锁）。
     const adm::CommunicationDomain& cd = world();
+    const double tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
     const ForcesCase problem = load_case("narrow_zero_row");
     Assembly assembly(problem, cd, Options{});
     const std::size_t local_zero = assembly.active_rows() == 0 ? 1U : 0U;
@@ -1549,12 +1573,14 @@ TEST(ForcesAssembly, ZeroLocalRowRanksEnterCollectives) {
         std::min<std::size_t>(assembly.partition().ns_total, static_cast<std::size_t>(cd.size()));
     EXPECT_EQ(zero_ranks, static_cast<std::size_t>(cd.size()) - owners);
     ASSERT_EQ(assembly.execute(), adm::ForcesStatus::OK);
-    EXPECT_LT(max_deviation(assembly.force_result(), problem.force_total), GOLDEN_TOL);
+    EXPECT_LT(max_deviation(assembly.force_result(), problem.force_total),
+              tol * std::max(1.0, largest_magnitude(problem.force_total)));
 }
 
 TEST(ForcesAssembly, KbSphereRowsPartitionedWithoutDuplication) {
     // KB 核全归约 overlap/gradient：逐 k 的 G 行必须跨 rank 无重复无遗漏，否则各 ×P、力 ×P²。
     const adm::CommunicationDomain& cd = world();
+    const double tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
     const std::size_t size = static_cast<std::size_t>(cd.size());
     for (const std::string& name : case_names()) {
         const ForcesCase problem = load_case(name);
@@ -1597,13 +1623,15 @@ TEST(ForcesAssembly, KbSphereRowsPartitionedWithoutDuplication) {
             }
         }
         ASSERT_EQ(assembly.execute(), adm::ForcesStatus::OK) << name;
-        EXPECT_LT(max_deviation(assembly.force_result(), problem.force_total), GOLDEN_TOL) << name;
+        EXPECT_LT(max_deviation(assembly.force_result(), problem.force_total),
+                  tol * std::max(1.0, largest_magnitude(problem.force_total))) << name;
     }
 }
 
 TEST(ForcesAssembly, ZeroLocalKbRowRanksEnterCollectives) {
     // 零本地 KB G 行 rank 仍须进同一批 allreduce（少进即挂死，跳过即漏项）。
     const adm::CommunicationDomain& cd = world();
+    const double tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
     for (const std::string name : {"si_gamma", "h_multiprojector", "narrow_zero_row"}) {
         const ForcesCase problem = load_case(name);
         Options options;
@@ -1625,7 +1653,8 @@ TEST(ForcesAssembly, ZeroLocalKbRowRanksEnterCollectives) {
             }
         }
         ASSERT_EQ(assembly.execute(), adm::ForcesStatus::OK) << name;
-        EXPECT_LT(max_deviation(assembly.force_result(), problem.force_total), GOLDEN_TOL) << name;
+        EXPECT_LT(max_deviation(assembly.force_result(), problem.force_total),
+                  tol * std::max(1.0, largest_magnitude(problem.force_total))) << name;
     }
 }
 
@@ -1674,9 +1703,11 @@ TEST(ForcesAssembly, MultiProjectorRankAndNlccSentinel) {
     EXPECT_TRUE(block.core.empty());
     EXPECT_EQ(largest_magnitude(problem.force_nlcc), 0.0);
     const adm::CommunicationDomain& cd = world();
+    const double tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
     Assembly assembly(problem, cd, Options{});
     ASSERT_EQ(assembly.execute(), adm::ForcesStatus::OK);
-    EXPECT_LT(max_deviation(assembly.force_result(), problem.force_total), GOLDEN_TOL);
+    EXPECT_LT(max_deviation(assembly.force_result(), problem.force_total),
+              tol * std::max(1.0, largest_magnitude(problem.force_total)));
 }
 
 // =================================================================================
@@ -1684,6 +1715,7 @@ TEST(ForcesAssembly, MultiProjectorRankAndNlccSentinel) {
 // =================================================================================
 TEST(ForcesAssembly, ContractGuards) {
     const adm::CommunicationDomain& cd = world();
+    const double tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
     // 逐物种 list（nspecies = 2）但空 species_index ⇒ MISSING_SPECIES_INDEX。
     {
         ForcesCase stripped = load_case("two_species_scatter");
@@ -1725,7 +1757,8 @@ TEST(ForcesAssembly, ContractGuards) {
         const std::vector<double> force = assembly.force_result();
         const std::vector<double> expected =
             difference_of(problem.force_total, problem.force_nonlocal);
-        EXPECT_LT(max_deviation(force, expected), GOLDEN_TOL);
+        EXPECT_LT(max_deviation(force, expected),
+                  tol * std::max(1.0, largest_magnitude(expected)));
         for (const double value : force) {
             EXPECT_TRUE(std::isfinite(value));
         }
@@ -1785,6 +1818,7 @@ TEST(ForcesAssembly, NoAddedAllocationAndScratchReuse) {
 TEST(ForcesAssembly, SingleBagIgnoresSpeciesLabels) {
     // 回归：全部逐物种 list 外层长度 1 ⇒ 单袋覆盖全原子，标签值不参与契约（Python 同）。
     const adm::CommunicationDomain& cd = world();
+    const double tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
     const ForcesCase problem = load_case("si_gamma");
     Options zero_labels;
     zero_labels.species_override.assign(problem.natom, 0);
@@ -1802,12 +1836,14 @@ TEST(ForcesAssembly, SingleBagIgnoresSpeciesLabels) {
         ASSERT_EQ(assembly.execute(), adm::ForcesStatus::OK);
         EXPECT_EQ(max_deviation(assembly.force_result(), zero.force_result()), 0.0);
     }
-    EXPECT_LT(max_deviation(zero.force_result(), problem.force_total), GOLDEN_TOL);
+    EXPECT_LT(max_deviation(zero.force_result(), problem.force_total),
+              tol * std::max(1.0, largest_magnitude(problem.force_total)));
 }
 
 TEST(ForcesAssembly, CoreSingletonBagAppliesToAllAtoms) {
     // core 单袋（outer 长度 1）== 同数据逐物种复刻；若误当 "species 0" 只有一个原子受力。
     const adm::CommunicationDomain& cd = world();
+    const double tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
     const ForcesCase problem = load_case("two_species_scatter");
     Options singleton;
     singleton.core_species = {1};
@@ -1824,12 +1860,15 @@ TEST(ForcesAssembly, CoreSingletonBagAppliesToAllAtoms) {
     ASSERT_EQ(single.execute(), adm::ForcesStatus::OK);
     ASSERT_EQ(replicated.execute(), adm::ForcesStatus::OK);
     ASSERT_EQ(absent.execute(), adm::ForcesStatus::OK);
-    EXPECT_LT(max_deviation(reference.force_result(), problem.force_total), GOLDEN_TOL);
+    EXPECT_LT(max_deviation(reference.force_result(), problem.force_total),
+              tol * std::max(1.0, largest_magnitude(problem.force_total)));
     // 整袋无芯 = golden total − golden NLCC（该例 species 0 本就无芯）。
     const std::vector<double> golden_without_core =
         difference_of(problem.force_total, problem.force_nlcc);
-    EXPECT_LT(max_deviation(absent.force_result(), golden_without_core), GOLDEN_TOL);
-    EXPECT_LT(max_deviation(single.force_result(), replicated.force_result()), GOLDEN_TOL);
+    EXPECT_LT(max_deviation(absent.force_result(), golden_without_core),
+              tol * std::max(1.0, largest_magnitude(golden_without_core)));
+    EXPECT_LT(max_deviation(single.force_result(), replicated.force_result()),
+              tol * std::max(1.0, largest_magnitude(problem.force_total)));
     const std::vector<double> delta =
         difference_of(replicated.force_result(), absent.force_result());
     const std::vector<double> per_atom = largest_by_atom(delta, problem.natom);
@@ -1842,6 +1881,7 @@ TEST(ForcesAssembly, CoreSingletonBagAppliesToAllAtoms) {
 TEST(ForcesAssembly, KbSingletonBagAppliesToAllAtoms) {
     // KB 单袋（outer 长度 1）== 同数据逐物种复刻（重复投影子/网格逐组一致 ⇒ 加法等价）。
     const adm::CommunicationDomain& cd = world();
+    const double tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
     const ForcesCase problem = load_case("two_species_scatter");
     Options singleton;
     singleton.kb_species = {1};
@@ -1858,8 +1898,10 @@ TEST(ForcesAssembly, KbSingletonBagAppliesToAllAtoms) {
     ASSERT_EQ(single.execute(), adm::ForcesStatus::OK);
     ASSERT_EQ(replicated.execute(), adm::ForcesStatus::OK);
     ASSERT_EQ(absent.execute(), adm::ForcesStatus::OK);
-    EXPECT_LT(max_deviation(reference.force_result(), problem.force_total), GOLDEN_TOL);
-    EXPECT_LT(max_deviation(single.force_result(), replicated.force_result()), GOLDEN_TOL);
+    EXPECT_LT(max_deviation(reference.force_result(), problem.force_total),
+              tol * std::max(1.0, largest_magnitude(problem.force_total)));
+    EXPECT_LT(max_deviation(single.force_result(), replicated.force_result()),
+              tol * std::max(1.0, largest_magnitude(problem.force_total)));
     const std::vector<double> delta =
         difference_of(replicated.force_result(), absent.force_result());
     const std::vector<double> per_atom = largest_by_atom(delta, problem.natom);
@@ -1872,6 +1914,7 @@ TEST(ForcesAssembly, KbSingletonBagAppliesToAllAtoms) {
 TEST(ForcesAssembly, NoncontiguousSpeciesScatterViaPermutation) {
     // 置换后 species 组 [1,0,1] 不连续；力按置换映射回去必须一致（scatter 不依赖连续块）。
     const adm::CommunicationDomain& cd = world();
+    const double tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
     const ForcesCase problem = load_case("two_species_scatter");
     const std::array<std::size_t, 3> permutation = {1, 0, 2};
     const ForcesCase shuffled = permuted_atoms(problem, std::span<const std::size_t>(permutation));
@@ -1882,7 +1925,8 @@ TEST(ForcesAssembly, NoncontiguousSpeciesScatterViaPermutation) {
     Assembly permuted(shuffled, cd, Options{});
     ASSERT_EQ(reference.execute(), adm::ForcesStatus::OK);
     ASSERT_EQ(permuted.execute(), adm::ForcesStatus::OK);
-    EXPECT_LT(max_deviation(reference.force_result(), problem.force_total), GOLDEN_TOL);
+    EXPECT_LT(max_deviation(reference.force_result(), problem.force_total),
+              tol * std::max(1.0, largest_magnitude(problem.force_total)));
     double gap = 0.0;
     for (std::size_t atom = 0; atom < problem.natom; ++atom) {
         for (std::size_t component = 0; component < 3; ++component) {
@@ -1893,11 +1937,12 @@ TEST(ForcesAssembly, NoncontiguousSpeciesScatterViaPermutation) {
     if (cd.rank() == 0) {
         std::cout << "[ noncontiguous scatter ] gap=" << gap << std::endl;
     }
-    EXPECT_LT(gap, GOLDEN_TOL);
+    EXPECT_LT(gap, tol * std::max(1.0, largest_magnitude(problem.force_total)));
 }
 
 TEST(ForcesAssembly, NormalizationBoundaryGuards) {
     const adm::CommunicationDomain& cd = world();
+    const double tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
     const ForcesCase problem = load_case("two_species_scatter");
     {
         Options options;
@@ -1934,9 +1979,10 @@ TEST(ForcesAssembly, NormalizationBoundaryGuards) {
         options.clear_core_outer = true; // 外层全无芯 = 合法退化（跳过 NLCC 与 vxc FFT）
         Assembly assembly(problem, cd, options);
         ASSERT_EQ(assembly.execute(), adm::ForcesStatus::OK);
-        EXPECT_LT(max_deviation(assembly.force_result(),
-                                difference_of(problem.force_total, problem.force_nlcc)),
-                  GOLDEN_TOL);
+        const std::vector<double> expected_no_nlcc =
+            difference_of(problem.force_total, problem.force_nlcc);
+        EXPECT_LT(max_deviation(assembly.force_result(), expected_no_nlcc),
+                  tol * std::max(1.0, largest_magnitude(expected_no_nlcc)));
     }
     {
         // 单袋形态标签被忽略，但给出 species_index 时长度仍须 natom（shape 约束保留）。

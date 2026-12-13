@@ -17,7 +17,9 @@
 #include "adm/scf/dense_matrix.h"
 #include "adm/scf/linear_algebra.h"
 #include "adm/scf/rayleigh_ritz.h"
+
 #include "allocation_probe.h"
+#include "tolerance_mode.h"
 
 namespace {
 
@@ -36,7 +38,23 @@ constexpr double GOLDEN_TOL = 1e-12;
 constexpr double GOLDEN_FLOOR = 1e-12;
 //: 解析用例（空 overlap vs 显式 spsi = psi）判据：
 //: 两路只差同一份输入的不同传入方式。
+//: 注意：ANALYTIC_TOL 仍被 :881 的本征矢相位先例使用（同一次 LAPACK 调用应逐位相同），
+//: 该处是**不可比量/逐位哨兵**，按先例保持不动（diagonalize/README.md:64-67）。
 constexpr double ANALYTIC_TOL = 1e-15;
+//: 解析判据（两本征路径互等的 evals :877、vcc†sccvcc=I :490）：rel·|expect|+floor，
+//: 两处都是**纯局部量、无跨 rank 归约** ⇒ 两档同值。
+//: 本机 GCC14 实测（serial + _mpi2/_mpi4 最坏）1.55e-15，两路 evals 差逐位 0
+//: ⇒ 选定 1e-13 / floor 1e-14，|expect|=1 时 allowance 1.1e-13，裕度 ≥7.1e1×。
+constexpr double ANALYTIC_REL_SERIAL_TOL = 1e-13;
+constexpr double ANALYTIC_REL_MPI_TOL = 1e-13;
+constexpr double ANALYTIC_FLOOR = 1e-14;
+//: 跨 rank 求和判据（:514 sum_over_ranks，锚 src/scf/rayleigh_ritz.cpp:118 的 allreduce）：
+//: serial 档求和序写死严格；MPI 档须吸收归约树重排（≤nband² 项的部分和，残差 ≲ eps·项数）。
+//: 本机 GCC14 实测 serial 8.88e-16 / mpi2·mpi4 1.55e-15 ⇒ 选定 1e-13/1e-12 + floor 1e-14，
+//: 对角元裕度 ≥7.1e1×、非对角（expect=0）裕度 ≥6.5×。
+constexpr double SUM_SERIAL_TOL = 1e-13;
+constexpr double SUM_MPI_TOL = 1e-12;
+constexpr double SUM_FLOOR = 1e-14;
 
 // --- golden 数据（tools/gen_rayleigh_ritz_golden.py 生成，%.17g / 复数 re-im
 // 对落盘）--------- 参考是 Python `adm.scf.rayleigh_ritz`（wave-4/02）。
@@ -459,6 +477,8 @@ TEST(RayleighRitzTest, RayleighQuotientMatchesEvals) {
 // 故无需通信）--------------
 TEST(RayleighRitzTest, RotatedSubspaceIsOrthonormal) {
     const adm::CommunicationDomain cd;
+    const double analytic_tol = adm_test::select_tol(ANALYTIC_REL_SERIAL_TOL, ANALYTIC_REL_MPI_TOL);
+    const double sum_tol = adm_test::select_tol(SUM_SERIAL_TOL, SUM_MPI_TOL);
     int checked = 0;
     for (const char* name : CASES) {
         Case test_case;
@@ -487,7 +507,8 @@ TEST(RayleighRitzTest, RotatedSubspaceIsOrthonormal) {
                     }
                 }
                 const double expected = first == second ? 1.0 : 0.0;
-                EXPECT_NEAR(std::abs(total - Complex(expected, 0.0)), ANALYTIC_TOL, ANALYTIC_TOL)
+                EXPECT_LE(std::abs(total - Complex(expected, 0.0)),
+                          analytic_tol * std::abs(expected) + ANALYTIC_FLOOR)
                     << name << " vcc†sccvcc[" << first << "," << second << "] = " << total;
             }
         }
@@ -511,9 +532,9 @@ TEST(RayleighRitzTest, RotatedSubspaceIsOrthonormal) {
         for (std::size_t row = 0; row < golden.nband; ++row) {
             for (std::size_t other = 0; other < golden.nband; ++other) {
                 const double expected = row == other ? 1.0 : 0.0;
-                EXPECT_NEAR(
+                EXPECT_LE(
                     std::abs(global_overlap[row * golden.nband + other] - Complex(expected, 0.0)),
-                    GOLDEN_TOL, GOLDEN_TOL)
+                    sum_tol * std::abs(expected) + SUM_FLOOR)
                     << name << " psi_rotated†psi_rotated[" << row << "," << other
                     << "] = " << global_overlap[row * golden.nband + other];
             }
@@ -858,6 +879,7 @@ TEST(RayleighRitzTest, PropagatesNotPositiveDefinite) {
 // --- 接口钉：空 spsi（NCPP S=I）与显式 spsi = psi 必须逐位一致 -------------------
 TEST(RayleighRitzTest, NcppDefaultEqualsExplicitOverlap) {
     const adm::CommunicationDomain cd;
+    const double analytic_tol = adm_test::select_tol(ANALYTIC_REL_SERIAL_TOL, ANALYTIC_REL_MPI_TOL);
     Case test_case;
     if (!load_case("ncpp_subspace", cd, test_case)) {
         GTEST_SKIP() << "缺少 ncpp_subspace 基准";
@@ -874,7 +896,8 @@ TEST(RayleighRitzTest, NcppDefaultEqualsExplicitOverlap) {
     ASSERT_EQ(call(cd, implicit, golden.nband), adm::RayleighRitzStatus::OK);
     ASSERT_EQ(call(cd, explicit_overlap, golden.nband), adm::RayleighRitzStatus::OK);
     for (std::size_t band = 0; band < golden.nband; ++band) {
-        EXPECT_NEAR(implicit.evals[band], explicit_overlap.evals[band], ANALYTIC_TOL);
+        EXPECT_LE(std::abs(implicit.evals[band] - explicit_overlap.evals[band]),
+                  analytic_tol * std::abs(explicit_overlap.evals[band]) + ANALYTIC_FLOOR);
     }
     for (std::size_t idx = 0; idx < golden.nstart * golden.nband; ++idx) {
         EXPECT_NEAR(std::abs(implicit.vcc.data()[idx] - explicit_overlap.vcc.data()[idx]),

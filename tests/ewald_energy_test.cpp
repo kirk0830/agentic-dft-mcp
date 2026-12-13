@@ -18,6 +18,7 @@
 #include "adm/parallel/communication_domain.h"
 #include "adm/scf/ewald.h"
 #include "allocation_probe.h"
+#include "tolerance_mode.h"
 
 // C++ Ewald 离子-离子能（wave-3/16a-1）：镜像 Python `adm.scf.ewald.calc_ewald_energy`。
 // 硬门：
@@ -36,9 +37,18 @@ namespace {
 
 using Complex = std::complex<double>;
 
-constexpr double GOLDEN_ENERGY_TOL = 1e-11;
-constexpr double GOLDEN_TERM_TOL = 1e-12;
-constexpr double GOLDEN_INPUT_TOL = 1e-12;
+//: 与 golden 的 house-norm 容差（Hartree）：allowance = tol·max(1, |参考量|)，按被判定量量级归一
+//: （旧版是裸绝对 1e-11/1e-12；Ewald 实/倒双重和 + src/scf/ewald.cpp:493 标量 allreduce 强对消，
+//: 总能 −2.32…−14.71，四分项各自 O(1) 相减 ⇒ 绝对界低于平台对消残差）。
+//: 本机 GCC14 实测（serial + _mpi2/_mpi4，全部 golden 判据逐处取最坏）：归一后最大偏差
+//:   1.47e-14（serial 1.47e-14 / mpi2 1.47e-14 / mpi4 1.47e-14）。
+//: serial 档求和序写死 ⇒ 选定 1e-12，裕度 6.8e1×。
+//: MPI 档须吸收 ewald.cpp:493 的 allreduce 归约树重排（本地实测与 serial 同值，跨构建差异另计）
+//:   ⇒ 选定 1e-11，裕度 6.8e2×。
+//: 接卡 A 分档机制（ADR-0050 A1.1②）；三工具链矩阵由 CI 验证，红则按实测回填。
+constexpr double GOLDEN_SERIAL_TOL = 1e-12;
+constexpr double GOLDEN_MPI_TOL = 1e-11;
+//: P=1 "本地即全局" 的解析锚（相对形态）保持不动，旧恒定值保留供其使用。
 constexpr double ANCHOR_TOL = 1e-12;
 constexpr double MUTATION_GAP = 1e-3;
 constexpr double REDUCTION_FINGERPRINT = 1e-2;
@@ -388,17 +398,29 @@ TEST_P(EwaldEnergyGoldenTest, MatchesGoldenEnergyTermsAndEnumeration) {
     const EwaldCase ewald_case = find_case(name);
     ASSERT_NE(ewald_case.name, nullptr) << name;
     const std::vector<double> positions = positions_from_fractional(ewald_case);
+    // house norm + serial/MPI 分档（卡 A 机制）：先算常数再比较，禁断言内反复选档。
+    const double tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
+    const auto near_golden = [&](double actual, double reference, const char* label,
+                                 std::size_t index) {
+        EXPECT_NEAR(actual, reference,
+                    tol * std::max(1.0, std::abs(reference)))
+            << name << " " << label << " index=" << index;
+    };
 
     const double charge_total = charge_total_of(ewald_case);
     const double g_max = std::sqrt(2.0 * ewald_case.cutoff);
-    ASSERT_NEAR(charge_total, golden.total_charge, ANCHOR_TOL);
-    ASSERT_NEAR(charge_squares_of(ewald_case), golden.charge_squares, ANCHOR_TOL);
+    ASSERT_NEAR(charge_total, golden.total_charge,
+                tol * std::max(1.0, std::abs(golden.total_charge)));
+    ASSERT_NEAR(charge_squares_of(ewald_case), golden.charge_squares,
+                tol * std::max(1.0, std::abs(golden.charge_squares)));
 
     // 自动 α 路径钉死：生产用例（cubic/triclinic）必须选出 golden 的 α。
     if (ewald_case.alpha <= 0.0) {
         double selected = 0.0;
         ASSERT_EQ(adm::select_ewald_alpha(charge_total, g_max, selected), adm::EwaldStatus::OK);
-        EXPECT_NEAR(selected, golden.alpha, 1e-12) << name << "：自动 α 与 golden 不符";
+        EXPECT_NEAR(selected, golden.alpha,
+                    tol * std::max(1.0, std::abs(golden.alpha)))
+            << name << "：自动 α 与 golden 不符";
     }
 
     EwaldBuffer buffer = make_buffer(ewald_case, golden.alpha, 0.0);
@@ -407,7 +429,8 @@ TEST_P(EwaldEnergyGoldenTest, MatchesGoldenEnergyTermsAndEnumeration) {
               adm::EwaldStatus::OK)
         << name;
     EXPECT_TRUE(std::isfinite(energy)) << name;
-    EXPECT_NEAR(energy, golden.ewald_energy, GOLDEN_ENERGY_TOL)
+    EXPECT_NEAR(energy, golden.ewald_energy,
+                tol * std::max(1.0, std::abs(golden.ewald_energy)))
         << name << "：calc_ewald_energy vs golden ewald_energy";
 
     // 双路径：自动 α 用例（入参 NaN）再喂同一 α 的显式值，两条入参路径必须同结果。
@@ -417,7 +440,8 @@ TEST_P(EwaldEnergyGoldenTest, MatchesGoldenEnergyTermsAndEnumeration) {
         ASSERT_EQ(
             call_energy(cd, ewald_case, positions, golden.alpha, explicit_buffer, explicit_energy),
             adm::EwaldStatus::OK);
-        EXPECT_NEAR(explicit_energy, energy, GOLDEN_ENERGY_TOL)
+        EXPECT_NEAR(explicit_energy, energy,
+                    tol * std::max(1.0, std::abs(energy)))
             << name << "：显式 α 与自动 α 路径不一致";
     }
 
@@ -439,25 +463,20 @@ TEST_P(EwaldEnergyGoldenTest, MatchesGoldenEnergyTermsAndEnumeration) {
         const std::size_t global = g_slice.start + local;
         for (std::size_t coordinate = 0; coordinate < 3; ++coordinate) {
             const double expected = golden.g_cart[global * 3 + coordinate];
-            EXPECT_NEAR(buffer.g_cart[local * 3 + coordinate], expected, GOLDEN_INPUT_TOL)
-                << name << " g_cart index=" << global;
+            near_golden(buffer.g_cart[local * 3 + coordinate], expected, "g_cart", global);
         }
         double squared = 0.0;
         for (std::size_t coordinate = 0; coordinate < 3; ++coordinate) {
             const double value = buffer.g_cart[local * 3 + coordinate];
             squared += value * value;
         }
-        EXPECT_NEAR(buffer.g_squared[local], golden.g_squared[global], GOLDEN_INPUT_TOL)
-            << name << " g_squared index=" << global;
-        EXPECT_NEAR(buffer.g_squared[local], squared, GOLDEN_INPUT_TOL)
-            << name << " g_squared 与 |g_cart|² 不一致 index=" << global;
+        near_golden(buffer.g_squared[local], golden.g_squared[global], "g_squared", global);
+        near_golden(buffer.g_squared[local], squared, "g_squared vs |g_cart|^2", global);
         // S_Z：structure_factor 是负相位 e^{−iG·R}，golden 是正相位 ⇒ 实部同、虚部反号。
         const Complex expected = golden.charge_structure_factor[global];
         const Complex actual = buffer.charge_structure_factor[local];
-        EXPECT_NEAR(actual.real(), expected.real(), GOLDEN_INPUT_TOL)
-            << name << " S_Z 实部 index=" << global;
-        EXPECT_NEAR(actual.imag(), -expected.imag(), GOLDEN_INPUT_TOL)
-            << name << " S_Z 虚部（负相位 = Python 正相位共轭）index=" << global;
+        near_golden(actual.real(), expected.real(), "S_Z real", global);
+        near_golden(actual.imag(), -expected.imag(), "S_Z imag", global);
     }
 
     std::size_t pair_count = 0;
@@ -475,28 +494,26 @@ TEST_P(EwaldEnergyGoldenTest, MatchesGoldenEnergyTermsAndEnumeration) {
         const std::size_t global = pair_slice.start + local;
         for (std::size_t coordinate = 0; coordinate < 3; ++coordinate) {
             const double expected = golden.pair_vectors[global * 3 + coordinate];
-            EXPECT_NEAR(buffer.pair_vectors[local * 3 + coordinate], expected, GOLDEN_INPUT_TOL)
-                << name << " pair_vectors index=" << global;
+            near_golden(buffer.pair_vectors[local * 3 + coordinate], expected, "pair_vectors",
+                        global);
         }
         const double expected_distance = golden.pair_distances[global];
-        EXPECT_NEAR(buffer.pair_distances[local], expected_distance, GOLDEN_INPUT_TOL)
-            << name << " pair_distances index=" << global;
+        near_golden(buffer.pair_distances[local], expected_distance, "pair_distances", global);
         EXPECT_GT(buffer.pair_distances[local], 1e-12) << name << "：r = 0 自能项必须被排除";
-        EXPECT_NEAR(buffer.pair_charge_products[local], golden.pair_charge_products[global],
-                    GOLDEN_INPUT_TOL)
-            << name << " pair_charge_products index=" << global;
+        near_golden(buffer.pair_charge_products[local], golden.pair_charge_products[global],
+                    "pair_charge_products", global);
     }
 
     // 四分项对 golden（从自枚举数据独立重建）。
     const EnergyTerms terms =
         compute_terms(cd, buffer, g_count, pair_count, golden.alpha, ewald_case);
-    EXPECT_NEAR(terms.reciprocal, golden.reciprocal_energy, GOLDEN_TERM_TOL) << name << " Σ_G/2";
-    EXPECT_NEAR(terms.real, golden.real_energy, GOLDEN_TERM_TOL) << name << " Σ_R/2";
-    EXPECT_NEAR(terms.background, golden.background_energy, GOLDEN_TERM_TOL)
-        << name << " −Σ_{G=0}/2";
-    EXPECT_NEAR(terms.self, golden.self_energy, GOLDEN_TERM_TOL) << name << " −Σ_self/2";
-    EXPECT_NEAR(terms.reciprocal + terms.real + terms.background + terms.self, golden.ewald_energy,
-                GOLDEN_ENERGY_TOL)
+    near_golden(terms.reciprocal, golden.reciprocal_energy, "Σ_G/2", 0);
+    near_golden(terms.real, golden.real_energy, "Σ_R/2", 0);
+    near_golden(terms.background, golden.background_energy, "−Σ_{G=0}/2", 0);
+    near_golden(terms.self, golden.self_energy, "−Σ_self/2", 0);
+    const double terms_sum = terms.reciprocal + terms.real + terms.background + terms.self;
+    EXPECT_NEAR(terms_sum, golden.ewald_energy,
+                tol * std::max(1.0, std::abs(golden.ewald_energy)))
         << name << "：四项分解与 Python 参考总能量不一致";
 }
 
@@ -506,6 +523,7 @@ INSTANTIATE_TEST_SUITE_P(Golden, EwaldEnergyGoldenTest,
 
 // --- 硬门 4：α 搜索钉死 ----------------------------------------------------------------------
 TEST(EwaldAlphaTest, ProductionRuleGateAndFailure) {
+    const double tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
     EwaldGolden cubic;
     ASSERT_TRUE(load_golden(golden_path("cubic_symmetric"), cubic));
     EwaldGolden triclinic;
@@ -516,7 +534,9 @@ TEST(EwaldAlphaTest, ProductionRuleGateAndFailure) {
         ASSERT_EQ(
             adm::select_ewald_alpha(golden->total_charge, std::sqrt(2.0 * golden->cutoff), alpha),
             adm::EwaldStatus::OK);
-        EXPECT_NEAR(alpha, golden->alpha, 1e-12) << golden->name << "：生产 α 规则";
+        EXPECT_NEAR(alpha, golden->alpha,
+                    tol * std::max(1.0, std::abs(golden->alpha)))
+            << golden->name << "：生产 α 规则";
         const auto truncation_error = [](double charge_total, double g_max, double value) {
             const double tail = std::erfc(g_max / (2.0 * std::sqrt(value)));
             return 2.0 * charge_total * charge_total * std::sqrt(2.0 * value / std::numbers::pi) *
@@ -658,6 +678,7 @@ TEST(EwaldMutationTest, WrongTermsDeviateFromGolden) {
 // --- 硬门 6：全局耦合（decision 9）-----------------------------------------------------------
 TEST(EwaldCouplingTest, PerSpeciesLoopIsDetectablyWrong) {
     const adm::CommunicationDomain cd;
+    const double tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
     for (const char* name :
          {"cubic_symmetric", "triclinic_general", "compact_triclinic", "neutral_two_sites"}) {
         EwaldGolden golden;
@@ -668,7 +689,8 @@ TEST(EwaldCouplingTest, PerSpeciesLoopIsDetectablyWrong) {
         double energy = 0.0;
         ASSERT_EQ(call_energy(cd, ewald_case, positions, golden.alpha, buffer, energy),
                   adm::EwaldStatus::OK);
-        EXPECT_NEAR(energy, golden.ewald_energy, GOLDEN_ENERGY_TOL)
+        EXPECT_NEAR(energy, golden.ewald_energy,
+                    tol * std::max(1.0, std::abs(golden.ewald_energy)))
             << name << "：逐原子 charges 直接进全局 Ewald（无 species 维）";
 
         // 逐物种 loop 的错误做法：对每个原子单独算一份 Ewald 再相加（跨物种 pair 全漏）。
@@ -847,6 +869,7 @@ TEST(EwaldDegenerateTest, EmptyLocalBlocksAndNoPairsStayFinite) {
 // --- 硬门 9：零热路径分配 + scratch 复用（含尾部哨兵）------------------------------------------
 TEST(EwaldMemoryTest, ZeroAllocationScratchReuseAndTailSentinels) {
     const adm::CommunicationDomain cd;
+    const double tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
     EwaldGolden golden;
     ASSERT_TRUE(load_golden(golden_path("triclinic_general"), golden));
     const EwaldCase ewald_case = find_case("triclinic_general");
@@ -867,7 +890,8 @@ TEST(EwaldMemoryTest, ZeroAllocationScratchReuseAndTailSentinels) {
     }
     EXPECT_EQ(allocations, 0U)
         << "内核不分配内存（枚举写调用方 scratch，逐 G/逐 pair O(1)，禁稠密表）";
-    EXPECT_NEAR(energy, golden.ewald_energy, GOLDEN_ENERGY_TOL);
+    EXPECT_NEAR(energy, golden.ewald_energy,
+                tol * std::max(1.0, std::abs(golden.ewald_energy)));
 
     // 尾部哨兵：内核只写本 rank 块，未用容量保持原值。
     for (std::size_t index = g_capacity; index < buffer.g_squared.size(); ++index) {

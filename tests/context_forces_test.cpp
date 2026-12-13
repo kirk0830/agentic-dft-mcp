@@ -27,6 +27,7 @@
 #include "adm/scf/forces.h"
 #include "adm/scf/kb.h"
 #include "allocation_probe.h"
+#include "tolerance_mode.h"
 
 // wave-3/16a-7-T3c：forces 热点装配（calc_forces，58 参）绑定到 T2/T3a/T3b 驻留 scope。本文件钉住：
 // ①context_forces 与手工提取同批访问器直调 calc_forces **逐位**一致（包装零新数值）；
@@ -42,8 +43,15 @@ namespace {
 using Complex = std::complex<double>;
 using Int = std::int32_t;
 
-//: 与 golden 的绝对容差（Hartree/Bohr）；forces_assembly 全网格实测 P=1 ~4e-15。
-constexpr double GOLDEN_TOL = 1e-11;
+//: 与 golden 的 house-norm 容差（Hartree/Bohr）：allowance = tol·max(1, max|F|)，按力向量量级归一
+//: （旧版为裸绝对 1e-11，实测绝对 P=1 ~4e-15，force_total 最大 4.337e1）。
+//: 本机 GCC14 实测（serial + _mpi2/_mpi4，全部 golden 判据逐处取最坏）：归一后最大偏差
+//:   5.82e-15（serial / mpi2 / mpi4 同；小 |F| 用例）。serial 档求和序写死 ⇒ 选定 1e-12，裕度 1.7e2×。
+//: MPI 档须吸收 src/scf/forces.cpp:104 的 allreduce 归约树重排（≤21 double、树深 ≤3，重排残差
+//:   ≲ 3·eps·max|F| ≈ 2.9e-14 绝对 ⇒ 归一 ≲ 6.7e-16，与 golden 噪声不可分离）⇒ 选定 1e-11，裕度 1.7e3×。
+//: 接卡 A 分档机制（ADR-0050 A1.1②）；三工具链矩阵由 CI 验证，红则按实测回填。
+constexpr double GOLDEN_SERIAL_TOL = 1e-12;
+constexpr double GOLDEN_MPI_TOL = 1e-11;
 //: 抗变异/指纹判据相对该量的量级（实测真错都 ≫ 1e-3）。
 constexpr double MUTATION_RELATIVE_GAP = 1e-3;
 //: 冻结场 FD 的纯 h² 判据与步长。
@@ -830,6 +838,7 @@ private:
 // G1：包装 vs 手工 free-chain **逐位**一致（staging/scratch 先 POISON 证消费/覆盖写）
 // =================================================================================
 TEST(ContextForces, WrapperMatchesFreeChain) {
+    const double tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
     for (const std::string& name : replayable_case_names()) {
         const ForcesCase problem = load_case(name);
         Resident resident(problem);
@@ -853,7 +862,8 @@ TEST(ContextForces, WrapperMatchesFreeChain) {
             EXPECT_TRUE(std::isfinite(value)) << name;
             EXPECT_NE(value, SENTINEL) << name;
         }
-        EXPECT_LT(max_deviation(wrapped, problem.force_total), GOLDEN_TOL) << name;
+        EXPECT_LT(max_deviation(wrapped, problem.force_total),
+                  tol * std::max(1.0, largest_magnitude(problem.force_total))) << name;
     }
 }
 
@@ -862,6 +872,7 @@ TEST(ContextForces, WrapperMatchesFreeChain) {
 // =================================================================================
 TEST(ContextForces, EndToEndVsPython) {
     const adm::CommunicationDomain& cd = world();
+    const double tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
     for (const std::string& name : replayable_case_names()) {
         const ForcesCase problem = load_case(name);
         Resident resident(problem);
@@ -874,7 +885,7 @@ TEST(ContextForces, EndToEndVsPython) {
                       << "  max|F|=" << largest_magnitude(force) << "  max dev=" << deviation
                       << std::endl;
         }
-        EXPECT_LT(deviation, GOLDEN_TOL) << name;
+        EXPECT_LT(deviation, tol * std::max(1.0, largest_magnitude(problem.force_total))) << name;
     }
 }
 
@@ -962,6 +973,7 @@ TEST(ContextForces, ZeroHotPathAlloc) {
 // =================================================================================
 TEST(ContextForces, StagingConsumption) {
     const adm::CommunicationDomain& cd = world();
+    const double tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
     const ForcesCase problem = load_case("two_species_scatter");
     Resident resident(problem);
     ASSERT_TRUE(resident.valid());
@@ -969,7 +981,8 @@ TEST(ContextForces, StagingConsumption) {
 
     std::vector<double> baseline = resident.result_buffer(SENTINEL);
     ASSERT_EQ(resident.execute(baseline), adm::ForcesStatus::OK);
-    EXPECT_LT(max_deviation(baseline, problem.force_total), GOLDEN_TOL);
+    EXPECT_LT(max_deviation(baseline, problem.force_total),
+              tol * std::max(1.0, largest_magnitude(problem.force_total)));
     const double scale = largest_magnitude(problem.force_total);
 
     const auto deviation_after = [&](const std::vector<double>& candidate) {
@@ -1169,6 +1182,7 @@ TEST(ContextForces, PrepareGuard) {
 // =================================================================================
 TEST(ContextForces, ResidentForcesStep) {
     const adm::CommunicationDomain& cd = world();
+    const double tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
 
     // ① 空 occupations（nb_occ=0）：KB 分项恒 0，其余照常。
     {
@@ -1180,7 +1194,8 @@ TEST(ContextForces, ResidentForcesStep) {
         ASSERT_EQ(resident.execute(force), adm::ForcesStatus::OK);
         const std::vector<double> expected =
             difference_of(problem.force_total, problem.force_nonlocal);
-        EXPECT_LT(max_deviation(force, expected), GOLDEN_TOL);
+        EXPECT_LT(max_deviation(force, expected),
+                  tol * std::max(1.0, largest_magnitude(expected)));
         std::vector<double> free_chain = resident.result_buffer(SENTINEL);
         ASSERT_EQ(resident.execute_free_chain(free_chain), adm::ForcesStatus::OK);
         EXPECT_EQ(max_deviation(force, free_chain), 0.0);
@@ -1195,7 +1210,8 @@ TEST(ContextForces, ResidentForcesStep) {
         EXPECT_EQ(resident.scope().forces_nspecies(), 1U);
         std::vector<double> force = resident.result_buffer(SENTINEL);
         ASSERT_EQ(resident.execute(force), adm::ForcesStatus::OK);
-        EXPECT_LT(max_deviation(force, problem.force_total), GOLDEN_TOL);
+        EXPECT_LT(max_deviation(force, problem.force_total),
+                  tol * std::max(1.0, largest_magnitude(problem.force_total)));
     }
 
     // ③ 每用例：零本地行/零本地 k 球行 rank 仍按同一序进入集合通信（结果仍对 Python 参考）。
@@ -1219,7 +1235,8 @@ TEST(ContextForces, ResidentForcesStep) {
         }
         std::vector<double> force = resident.result_buffer(SENTINEL);
         ASSERT_EQ(resident.execute(force), adm::ForcesStatus::OK) << name;
-        EXPECT_LT(max_deviation(force, problem.force_total), GOLDEN_TOL) << name;
+        EXPECT_LT(max_deviation(force, problem.force_total),
+                  tol * std::max(1.0, largest_magnitude(problem.force_total))) << name;
 
         // 覆盖写 + 重复调用稳定性（scratch/场被复用；第二次结果逐位一致）。
         std::vector<double> again = resident.result_buffer(SENTINEL);

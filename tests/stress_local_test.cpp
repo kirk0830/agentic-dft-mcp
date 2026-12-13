@@ -16,7 +16,9 @@
 
 #include "adm/parallel/communication_domain.h"
 #include "adm/scf/stress.h"
+
 #include "allocation_probe.h"
+#include "tolerance_mode.h"
 
 // 解析应力第二子卡：局域赝势项（report ②）+ dṽ/dG² 导数核。
 // 硬门：
@@ -35,6 +37,15 @@ constexpr double GOLDEN_ANALYTIC_TOL = 1e-12;
 constexpr double GOLDEN_CENTRAL_TOL = 1e-6;
 //: 解析锚点（闭式导数 / 对称构造）判据。
 constexpr double ANCHOR_TOL = 1e-12;
+//: 对称构造 / 空输入锚点的 house-norm 判据（allowance = tol·max(1, |参考量级|)）：旧版裸
+//: 1e-12；该量经 allreduce 归约树重排，接 serial/MPI 分档（ADR-0050 A1.1②）。近零非对角
+//: 沿用同一绝对底，禁当对消量相对化。
+//: 本机 GCC14 实测（scope 7 判据逐处取最坏）：归一后最大偏差 3.47e-16
+//:   （serial 3.47e-16 / _mpi2 8.33e-17 / _mpi4 2.78e-17，立方对称对角相等）。
+//: serial 档求和序写死 ⇒ 选定 1e-12，裕度 2.9e3×；MPI 档须吸收归约树重排 ⇒ 选定 1e-11，
+//:   裕度 2.9e4×。三工具链矩阵由 CI 验证，红则按实测回填。
+constexpr double ANCHOR_SERIAL_TOL = 1e-12;
+constexpr double ANCHOR_MPI_TOL = 1e-11;
 //: 符号钉死的最小可观测差距：翻转相对符号后解析值偏离 FD 的量级应远大于此。
 constexpr double SIGN_PINNING_MIN_GAP = 1e-2;
 //: 归约抗变异指纹：本地部分和与全局值的差必须显著（缺 allreduce 时 P=2 只看本地）。
@@ -544,6 +555,7 @@ TEST(DegenerateFiniteDifferenceTest, AssemblyMatchesIndependentEnergyDerivative)
 // --- 硬门 5：立方对称 + G=0（单原子大胞锚点）-------------------------------------------------
 TEST(LocalCubicSymmetryTest, DiagonalEqualAndOffDiagonalZero) {
     const adm::CommunicationDomain cd;
+    const double tol = adm_test::select_tol(ANCHOR_SERIAL_TOL, ANCHOR_MPI_TOL);
     for (const char* name : {"si_cubic_symmetric", "si_large_cell_coulomb"}) {
         Golden golden;
         ASSERT_TRUE(load_golden(golden_path(name), golden)) << "基准文件缺失：" << name;
@@ -552,11 +564,13 @@ TEST(LocalCubicSymmetryTest, DiagonalEqualAndOffDiagonalZero) {
         const LocalG local = slice_g(golden, slice);
         LocalScratch scratch = make_scratch(golden.nmesh, local.ng, 0.0);
         const std::array<double, 6> stress = call_local(cd, golden, local, scratch);
-        EXPECT_NEAR(stress[0], stress[1], ANCHOR_TOL) << name << "：σ_xx = σ_yy";
-        EXPECT_NEAR(stress[0], stress[2], ANCHOR_TOL) << name << "：σ_xx = σ_zz";
-        EXPECT_NEAR(stress[3], 0.0, ANCHOR_TOL) << name << "：立方对称 σ_yz = 0";
-        EXPECT_NEAR(stress[4], 0.0, ANCHOR_TOL) << name << "：立方对称 σ_xz = 0";
-        EXPECT_NEAR(stress[5], 0.0, ANCHOR_TOL) << name << "：立方对称 σ_xy = 0";
+        const double scale =
+            std::max({1.0, std::abs(stress[0]), std::abs(stress[1]), std::abs(stress[2])});
+        EXPECT_NEAR(stress[0], stress[1], tol * scale) << name << "：σ_xx = σ_yy";
+        EXPECT_NEAR(stress[0], stress[2], tol * scale) << name << "：σ_xx = σ_zz";
+        EXPECT_NEAR(stress[3], 0.0, tol * scale) << name << "：立方对称 σ_yz = 0";
+        EXPECT_NEAR(stress[4], 0.0, tol * scale) << name << "：立方对称 σ_xz = 0";
+        EXPECT_NEAR(stress[5], 0.0, tol * scale) << name << "：立方对称 σ_xy = 0";
     }
 }
 
@@ -624,8 +638,10 @@ TEST(LocalGuardTest, EmptyAndBadInputs) {
                                      ng_scratch, ng_scratch, ng_scratch,
                                      std::span<double>(stress.data(), stress.size())),
               adm::StressStatus::OK);
+    const double tol = adm_test::select_tol(ANCHOR_SERIAL_TOL, ANCHOR_MPI_TOL);
+    const double scale = std::max(1.0, 1.5); // −E_loc/Ω = 1.5（按应力分量量级归一）
     for (std::size_t component = 0; component < 3; ++component) {
-        EXPECT_NEAR(stress[component], 1.5, ANCHOR_TOL) << "空 G：−E_loc/Ω = 6/4";
+        EXPECT_NEAR(stress[component], 1.5, tol * scale) << "空 G：−E_loc/Ω = 6/4";
     }
     for (std::size_t component = 3; component < 6; ++component) {
         EXPECT_DOUBLE_EQ(stress[component], 0.0);
@@ -639,7 +655,7 @@ TEST(LocalGuardTest, EmptyAndBadInputs) {
                                      std::span<double>{}, std::span<double>{}, std::span<double>{},
                                      std::span<double>(stress.data(), stress.size())),
               adm::StressStatus::OK);
-    EXPECT_NEAR(stress[0], 1.5, ANCHOR_TOL);
+    EXPECT_NEAR(stress[0], 1.5, tol * scale);
 
     const std::array<double, 4> bad_g{1.0, 0.0, 0.0, 0.0}; // 不是 3 的整数倍
     EXPECT_EQ(adm::calc_stress_local(cd, std::span<const Complex>{}, std::span<const Complex>{},

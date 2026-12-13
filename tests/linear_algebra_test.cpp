@@ -14,7 +14,9 @@
 #include <vector>
 
 #include "adm/scf/linear_algebra.h"
+
 #include "allocation_probe.h"
+#include "tolerance_mode.h"
 
 namespace {
 
@@ -23,11 +25,21 @@ using Complex = std::complex<double>;
 //: 对 Python 参考 `adm.scf.linear_algebra.diagonalize` 的判据（任务卡硬门 ~1e-12）。
 //: 两条 PD 稳健路径（Python 的 S^{-1/2}+eigh vs 本内核的 LAPACK zhegv/Cholesky）的**本征值**差、
 //: 残差、S-正交归一、子空间投影器四个量的量级都是 `cond(S)·ε_machine·‖H‖`：良态 S（cond ≲ 1e2）
-//: 实测 ≲ 1e-14，病态 S（cond ~1e4、‖H‖ = 1）实测 ≲ 3.2e-13（最坏项是投影器）。故 1e-12 对全部
-//: 用例都成立且仍是「紧」的（远小于任何实现错误的量级：漏 S 是 O(1)、读错三角是 O(1)）。
-constexpr double GOLDEN_TOL = 1e-12;
-//: 解析参考判据（对角 H/S、标量×I 等与内核同表达式的用例，只剩舍入）。
-constexpr double ANALYTIC_TOL = 1e-15;
+//: 实测 ≲ 1e-14，病态 S（cond ~1e4、‖H‖ = 1）实测 ≲ 3.2e-13（最坏项是投影器）。
+//: 本征值 O(1e0-1e2) ⇒ 改 rel·|expect| + floor；其余三量按 house norm 归一（量级 O(1)）。
+//: diagonalize 是**纯局部 LAPACK 调用、无跨 rank 归约** ⇒ 跨构建差异两档同值
+//: （ADR-0050 A1.1②）。本机 GCC14 实测（serial + _mpi2 最坏）：投影器 3.13e-13、
+//: S-正交归一 1.85e-13、本征值 3.77e-14、列残差 3.74e-14 ⇒ 选定 1e-12 + floor 1e-14，
+//: 最紧裕度 3.2×（仍远小于任何实现错误：漏 S 是 O(1)、读错三角是 O(1)）。
+constexpr double GOLDEN_SERIAL_TOL = 1e-12;
+constexpr double GOLDEN_MPI_TOL = 1e-12;
+constexpr double GOLDEN_FLOOR = 1e-14;
+//: 解析参考判据（对角 H/S、标量×I 等与内核同表达式的用例，只剩舍入）：
+//: rel·|expect| + floor；本机实测 2.22e-16（serial + _mpi2）⇒ 选定 1e-13 / floor 1e-14，
+//: 裕度 ≥4.5e2×。
+constexpr double ANALYTIC_SERIAL_TOL = 1e-13;
+constexpr double ANALYTIC_MPI_TOL = 1e-13;
+constexpr double ANALYTIC_FLOOR = 1e-14;
 //: 简并簇判据：相邻参考本征值差 ≤ 此值即视为同一简并子空间（黄金数据的简并簇实测差 ~1e-16，
 //: 其余用例最小间隙 ≥ 3e-5，故 1e-6 干净地把两者分开）。
 constexpr double CLUSTER_GAP = 1e-6;
@@ -145,6 +157,15 @@ double entry_deviation(std::span<const double> tested, std::span<const double> r
     return worst;
 }
 
+//: 参考量级（house norm）：至少 1，避免小 expect 把相对 allowance 压到机器 eps 以下。
+double reference_scale(std::span<const double> reference) {
+    double scale = 1.0;
+    for (const double value : reference) {
+        scale = std::max(scale, std::abs(value));
+    }
+    return scale;
+}
+
 //: `‖E† S E − I‖_∞`：S-正交归一（S = I 时退化为普通正交归一）。
 double orthonormality_deviation(std::size_t dim, std::span<const Complex> metric,
                                 std::span<const Complex> evecs) {
@@ -255,20 +276,27 @@ TEST(LinearAlgebraDiagonalize, GoldenSpectrumMatchesPython) {
         EXPECT_TRUE(std::is_sorted(evals.begin(), evals.end())) << "evals 未升序";
 
         const std::vector<Complex> metric = metric_matrix(golden);
-        EXPECT_LE(entry_deviation(evals, golden.evals), GOLDEN_TOL) << "对 Python 本征值超差";
-        EXPECT_LE(orthonormality_deviation(golden.dimension, metric, evecs), GOLDEN_TOL)
+        const double golden_tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
+        // 本征值 O(1e0-1e2) 且简并敏感 ⇒ 按 |expect| 相对化；evec 的三种相位无关判据
+        // 仍按原形态（残差 / S-正交归一 / 子空间投影器），只把绝对界按 house norm 归一。
+        EXPECT_LE(entry_deviation(evals, golden.evals),
+                  golden_tol * reference_scale(golden.evals) + GOLDEN_FLOOR)
+            << "对 Python 本征值超差";
+        EXPECT_LE(orthonormality_deviation(golden.dimension, metric, evecs),
+                  golden_tol + GOLDEN_FLOOR)
             << "evecs 未 S-正交归一";
         EXPECT_LE(column_residual(golden.dimension, golden.hamiltonian, metric, evals, evecs),
-                  GOLDEN_TOL)
+                  golden_tol + GOLDEN_FLOOR)
             << "逐列残差 H·c_j − ε_j·S·c_j 超差";
         EXPECT_LE(projector_deviation(golden.dimension, metric, golden.evals, golden.evecs, evecs),
-                  GOLDEN_TOL)
+                  golden_tol + GOLDEN_FLOOR)
             << "简并子空间投影器与 Python 不一致";
 
         // S = I 时 S-正交归一退化为普通正交归一（标准厄米本征），显式钉住这条退化关系。
         if (!golden.with_overlap) {
             const std::vector<Complex> identity = metric_matrix(golden);
-            EXPECT_LE(orthonormality_deviation(golden.dimension, identity, evecs), GOLDEN_TOL);
+            EXPECT_LE(orthonormality_deviation(golden.dimension, identity, evecs),
+                      golden_tol + GOLDEN_FLOOR);
         }
     }
 }
@@ -294,8 +322,10 @@ TEST(LinearAlgebraDiagonalize, DiagonalMatricesGiveRatioSpectrum) {
     std::vector<Complex> evecs(dim * dim, Complex(0.0, 0.0));
     ASSERT_EQ(call_diagonalize(hamiltonian, overlap, evals, evecs, workspace),
               adm::DiagonalizeStatus::OK);
-    EXPECT_LE(entry_deviation(evals, expected), ANALYTIC_TOL);
-    EXPECT_LE(orthonormality_deviation(dim, overlap, evecs), ANALYTIC_TOL);
+    const double analytic_tol = adm_test::select_tol(ANALYTIC_SERIAL_TOL, ANALYTIC_MPI_TOL);
+    EXPECT_LE(entry_deviation(evals, expected),
+              analytic_tol * reference_scale(expected) + ANALYTIC_FLOOR);
+    EXPECT_LE(orthonormality_deviation(dim, overlap, evecs), analytic_tol + ANALYTIC_FLOOR);
 }
 
 TEST(LinearAlgebraDiagonalize, ScaledIdentityOverlapPreservesDegeneracy) {
@@ -314,16 +344,19 @@ TEST(LinearAlgebraDiagonalize, ScaledIdentityOverlapPreservesDegeneracy) {
     std::vector<Complex> evecs(dim * dim, Complex(0.0, 0.0));
     ASSERT_EQ(call_diagonalize(hamiltonian, overlap, evals, evecs, workspace),
               adm::DiagonalizeStatus::OK);
+    const double analytic_tol = adm_test::select_tol(ANALYTIC_SERIAL_TOL, ANALYTIC_MPI_TOL);
     const std::vector<double> expected(dim, hamiltonian_diagonal / overlap_diagonal);
-    EXPECT_LE(entry_deviation(evals, expected), ANALYTIC_TOL);
-    EXPECT_LE(orthonormality_deviation(dim, overlap, evecs), ANALYTIC_TOL);
+    EXPECT_LE(entry_deviation(evals, expected),
+              analytic_tol * reference_scale(expected) + ANALYTIC_FLOOR);
+    EXPECT_LE(orthonormality_deviation(dim, overlap, evecs), analytic_tol + ANALYTIC_FLOOR);
 
     // 同一 H 走标准路径（S = I）⇒ ε ≡ 2.5：钉住「S=I 退化标准厄米本征」这条分支。
     const std::vector<Complex> no_overlap;
     ASSERT_EQ(call_diagonalize(hamiltonian, no_overlap, evals, evecs, workspace),
               adm::DiagonalizeStatus::OK);
     const std::vector<double> standard_expected(dim, hamiltonian_diagonal);
-    EXPECT_LE(entry_deviation(evals, standard_expected), ANALYTIC_TOL);
+    EXPECT_LE(entry_deviation(evals, standard_expected),
+              analytic_tol * reference_scale(standard_expected) + ANALYTIC_FLOOR);
 }
 
 // --- 正定护栏（Python 参考同语义：`ValueError("overlap matrix is not positive definite")`）----

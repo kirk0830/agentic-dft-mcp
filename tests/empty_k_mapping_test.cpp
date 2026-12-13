@@ -17,6 +17,8 @@
 #include "adm/pw/planewave_parallel_mapping.h"
 #include "adm/scf/rho.h"
 
+#include "tolerance_mode.h"
+
 // ADR-0035 零本地行：空 G rank 的本地场/rho 非零；active 集合为合成标注，非物理球枚举。
 
 namespace {
@@ -28,7 +30,18 @@ constexpr std::size_t GRID_Y = 3;
 constexpr std::size_t GRID_Z = 5;
 constexpr std::size_t BAND_COUNT = 2; // 至少两带，不得用 nband=0 绕开逐带集合路径
 constexpr std::size_t KB_RANK = 2; // 非零投影子秩，不得用 kb_rank=0 绕开 overlap 归约
-constexpr double ANALYTIC_TOL = 1e-12;
+//: 逆/正 FFT、ρ、hpsi vs 解析 Fourier 和/直接收缩：按参考量级相对化 + floor
+//: （这些是本地 elementwise + FFT transpose 重分布，无跨 rank 求和序 ⇒ 两档同值）。
+//: 本机 GCC14 实测（serial + _mpi2/_mpi4 最坏）：本地 Fourier 场 1.34e-13、ρ 1.07e-14、
+//: 积分电荷 7.11e-15、hpsi 9.16e-16、正变换系数 3.37e-16 ⇒ 选定 1e-12·|ref| + floor 1e-14，
+//: |ref| O(1e-1) 时裕度 ≥7×。
+constexpr double ANALYTIC_SERIAL_TOL = 1e-12;
+constexpr double ANALYTIC_MPI_TOL = 1e-12;
+constexpr double ANALYTIC_FLOOR = 1e-14;
+//: 全局积分电荷经 allreduce（:453）⇒ 接分档，按 expect_charge 量级相对化 + floor。
+constexpr double CHARGE_SERIAL_TOL = 1e-12;
+constexpr double CHARGE_MPI_TOL = 1e-11;
+constexpr double CHARGE_FLOOR = 1e-14;
 constexpr double TWO_PI = 6.283185307179586476925286766559;
 
 constexpr std::int32_t POTENTIAL_MODE_X = 1;
@@ -309,6 +322,8 @@ void check_single_k_chain(const adm::CommunicationDomain& cd, const adm::FftGrid
                           adm::Buffer<Complex>& slab_work, adm::Buffer<Complex>& stick_work,
                           adm::Buffer<Complex>& send_buf, adm::Buffer<Complex>& recv_buf,
                           const adm::Buffer<fftw_plan>& plans) {
+    const double analytic_tol = adm_test::select_tol(ANALYTIC_SERIAL_TOL, ANALYTIC_MPI_TOL);
+    const double charge_tol = adm_test::select_tol(CHARGE_SERIAL_TOL, CHARGE_MPI_TOL);
     const std::size_t npt_plane = plane_size();
     const std::size_t npt_loc = part.nplane_local * npt_plane;
     const adm::PlanewaveParallelMapping map =
@@ -374,7 +389,7 @@ void check_single_k_chain(const adm::CommunicationDomain& cd, const adm::FftGrid
                 }
             }
         }
-        EXPECT_LE(largest, ANALYTIC_TOL)
+        EXPECT_LE(largest, analytic_tol * largest_field_value + ANALYTIC_FLOOR)
             << "单 k 逆变换 slab vs 解析 Fourier 和（band=" << ib << "）";
         largest_field_difference = std::max(largest_field_difference, largest);
 
@@ -390,13 +405,16 @@ void check_single_k_chain(const adm::CommunicationDomain& cd, const adm::FftGrid
                            std::span<Complex>(recovered.data(), recovered.size()), slab_work,
                            stick_work, send_buf, recv_buf, plans);
         double largest_coefficient = 0.0;
+        double largest_coefficient_scale = 0.0;
         for (std::size_t ig = 0; ig < map.ngmax; ++ig) {
             const double error =
                 std::abs(recovered.data()[ig] - coefficients.data()[ib * map.ngmax + ig]);
             EXPECT_TRUE(std::isfinite(error)) << "band=" << ib << " ig=" << ig;
             largest_coefficient = std::max(largest_coefficient, error);
+            largest_coefficient_scale = std::max(
+                largest_coefficient_scale, std::abs(coefficients.data()[ib * map.ngmax + ig]));
         }
-        EXPECT_LE(largest_coefficient, ANALYTIC_TOL)
+        EXPECT_LE(largest_coefficient, analytic_tol * largest_coefficient_scale + ANALYTIC_FLOOR)
             << "单 k 正变换回 active 系数（band=" << ib << "）";
         EXPECT_EQ(recovered.data()[map.ngmax], Complex(777.0, -777.0)) << "正变换输出尾哨兵被写";
     }
@@ -440,7 +458,8 @@ void check_single_k_chain(const adm::CommunicationDomain& cd, const adm::FftGrid
             }
         }
     }
-    EXPECT_LE(largest_rho, ANALYTIC_TOL) << "calc_rho_from_wfc vs 解析 Σ occ|u|²/Ω";
+    EXPECT_LE(largest_rho, analytic_tol * largest_density + ANALYTIC_FLOOR)
+        << "calc_rho_from_wfc vs 解析 Σ occ|u|²/Ω";
     EXPECT_GT(largest_density, 1e-3)
         << "空 G rank 的本地 rho 必须非零（转置收到其他 rank 的非零贡献）";
 
@@ -454,7 +473,9 @@ void check_single_k_chain(const adm::CommunicationDomain& cd, const adm::FftGrid
     const double expect_charge =
         active_coefficient_norm(part, empty_rank, 0) * occupation.data()[0] +
         active_coefficient_norm(part, empty_rank, 1) * occupation.data()[1];
-    EXPECT_LE(std::abs(global_charge - expect_charge), ANALYTIC_TOL) << "全局积分电荷";
+    EXPECT_LE(std::abs(global_charge - expect_charge),
+              charge_tol * std::abs(expect_charge) + CHARGE_FLOOR)
+        << "全局积分电荷";
 
     // hpsi：动能 + 非零局域势 + 非零 KB 秩/耦合的直接收缩参考。
     adm::Buffer<double> kinetic(map.ngmax);
@@ -509,6 +530,7 @@ void check_single_k_chain(const adm::CommunicationDomain& cd, const adm::FftGrid
               std::span<Complex>(kb_projected.data(), kb_projected.size()));
 
     double largest_hpsi = 0.0;
+    double largest_hpsi_scale = 0.0;
     for (std::size_t ib = 0; ib < BAND_COUNT; ++ib) {
         for (std::size_t ig = 0; ig < map.ngmax; ++ig) {
             const std::int32_t grid_x = grid_index_of(map.g_miller_index[ig * 3 + 0], GRID_X);
@@ -518,9 +540,11 @@ void check_single_k_chain(const adm::CommunicationDomain& cd, const adm::FftGrid
             const double error = std::abs(result.data()[ib * map.ngmax + ig] - expect);
             EXPECT_TRUE(std::isfinite(error)) << "band=" << ib << " ig=" << ig;
             largest_hpsi = std::max(largest_hpsi, error);
+            largest_hpsi_scale = std::max(largest_hpsi_scale, std::abs(expect));
         }
     }
-    EXPECT_LE(largest_hpsi, ANALYTIC_TOL) << "hpsi vs 直接收缩参考（动能+局域势+KB）";
+    EXPECT_LE(largest_hpsi, analytic_tol * largest_hpsi_scale + ANALYTIC_FLOOR)
+        << "hpsi vs 直接收缩参考（动能+局域势+KB）";
     EXPECT_EQ(band_potential.data()[map.ngmax], Complex(333.0, -333.0)) << "势项 scratch 尾哨兵";
     EXPECT_EQ(kb_overlap.data()[KB_RANK], Complex(444.0, -444.0)) << "KB overlap 尾哨兵";
     EXPECT_EQ(kb_projected.data()[KB_RANK], Complex(444.0, -444.0)) << "KB scratch 尾哨兵";

@@ -18,7 +18,9 @@
 #include "adm/scf/davidson.h"
 #include "adm/scf/dense_matrix.h"
 #include "adm/scf/linear_algebra.h"
+
 #include "allocation_probe.h"
+#include "tolerance_mode.h"
 
 namespace {
 
@@ -39,6 +41,14 @@ constexpr double GOLDEN_TOL = 1e-10;
 constexpr double GOLDEN_FLOOR = 1e-12;
 //: 逐带收敛/归一/交叉 Gram 的内部恒等式判据（同一批数据的解析关系）。
 constexpr double IDENTITY_TOL = 1e-12;
+//: Teter 预条件解析判据（:667/:675）：P(x)=1+x+sqrt(1+(x−1)²) 与内核同表达式，只剩 sqrt
+//: 舍入；照 :642 的 1e-8*scale 样板按 |expect| 量级相对化。Teter 是**纯标量 elementwise
+//: 函数、无跨 rank 归约** ⇒ 两档同值。本机 GCC14 实测（serial + _mpi2/_mpi4）max|Δ|=0、
+//: 相对偏差 worst=0（同表达式逐位一致）⇒ 选定 1e-13 / floor 1e-14（裕度 ≫1e2×，
+//: 仍是紧界：单位错用 Ry 会差 O(1)）。
+constexpr double TETER_SERIAL_TOL = 1e-13;
+constexpr double TETER_MPI_TOL = 1e-13;
+constexpr double TETER_FLOOR = 1e-14;
 
 // --- golden 数据（tools/gen_davidson_golden.py 生成，%.17g / 复数 re-im 对落盘）---------
 // 参考是 Python `adm.scf.davidson`（wave-4/03）。算符是**测试侧稠密** Hermitian H（扮演
@@ -653,6 +663,7 @@ TEST(DavidsonTest, DenseSpectrumCrossCheck) {
 // 漏 1/2（Ry 约定 x = |G+k|²）在小 x 处差 ~2 倍，故解析对照抓得到；另外预条件只影响速率、
 // 不影响谱（上一条的稠密交叉即证据，任何实现都收敛到同一 evals）。
 TEST(DavidsonTest, TeterPreconditionerMatchesHartreeAnalytic) {
+    const double teter_tol = adm_test::select_tol(TETER_SERIAL_TOL, TETER_MPI_TOL);
     const std::vector<double> kinetic{0.0, 0.25, 0.5, 1.0, 2.0, 5.5, 37.0};
     std::vector<double> factor(kinetic.size(), 0.0);
     ASSERT_EQ(
@@ -664,7 +675,8 @@ TEST(DavidsonTest, TeterPreconditionerMatchesHartreeAnalytic) {
         const double kinetic_energy = kinetic[idx];
         const double expected =
             1.0 + kinetic_energy + std::sqrt(1.0 + (kinetic_energy - 1.0) * (kinetic_energy - 1.0));
-        EXPECT_NEAR(factor[idx], expected, 1e-15) << "x = " << kinetic_energy;
+        EXPECT_LE(std::abs(factor[idx] - expected), teter_tol * std::abs(expected) + TETER_FLOOR)
+            << "x = " << kinetic_energy;
         worst = std::max(worst, std::abs(factor[idx] / expected - 1.0));
         // Ry 误用（漏 1/2）：x → 2x。球内大幅偏离 ⇒ 解析钉抓得到。
         const double rydberg =
@@ -672,7 +684,7 @@ TEST(DavidsonTest, TeterPreconditionerMatchesHartreeAnalytic) {
             std::sqrt(1.0 + (2.0 * kinetic_energy - 1.0) * (2.0 * kinetic_energy - 1.0));
         rydberg_worst = std::max(rydberg_worst, std::abs(rydberg / expected - 1.0));
     }
-    EXPECT_LT(worst, 1e-14);
+    EXPECT_LT(worst, teter_tol) << "Teter 相对偏差超界（worst = " << worst << "）";
     EXPECT_GT(rydberg_worst, 0.5) << "Ry 变体与 Hartree 版本的差别太小，解析钉抓不到单位错误";
     // P > 0：可安全做除数（x=0 ⇒ P=2）。
     for (const double value : factor) {

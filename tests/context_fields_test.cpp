@@ -27,7 +27,9 @@
 #include "adm/pw/planewave_parallel_mapping.h"
 #include "adm/scf/potential.h"
 #include "adm/scf/rho.h"
+
 #include "allocation_probe.h"
+#include "tolerance_mode.h"
 
 // wave-3/16a-7-T3b：rho/potential/fft 热点栈（calc_rho_from_wfc / calc_potential_grid /
 // fft_grid_to_g / fft_g_to_grid）绑定到 T2/T3a 驻留 scope。本文件钉住：①4 包装与手工提取
@@ -43,11 +45,21 @@ using Complex = std::complex<double>;
 using Int = std::int32_t;
 
 //: 对 Python 串行参考的判据（直接 Fourier 和 vs C++ 3-pass FFTW 的舍入/求和序差）。
-constexpr double REFERENCE_TOL = 1e-10;
-//: 复用既有 potential_grid golden 的判据（同 potential_grid_test）。
-constexpr double GOLDEN_TOL = 1e-12;
-//: 电荷守恒判据（本征矢归一 + 分布式求和的舍入）。
-constexpr double CHARGE_TOL = 1e-8;
+//: relative_*_difference 已按 max(1, max|expect|) 归一；ρ/V 场是本地 FFT + 逐元运算、
+//: 无跨 rank 归约（FFT transpose 只重分布不求和）⇒ 跨构建差异两档同值。
+//: 本机 GCC14 实测（serial + _mpi2/_mpi4 最坏）：V(r) 4.06e-15、V(G) 2.29e-16、
+//: ρ 1.25e-16、往返 1.73e-17 ⇒ 选定 1e-10，最紧裕度 2.5e4×。
+constexpr double REFERENCE_SERIAL_TOL = 1e-10;
+constexpr double REFERENCE_MPI_TOL = 1e-10;
+//: 复用既有 potential_grid golden 的判据（同 potential_grid_test，P=1 专用、无归约）。
+constexpr double GOLDEN_SERIAL_TOL = 1e-12;
+constexpr double GOLDEN_MPI_TOL = 1e-12;
+//: 电荷守恒判据：global_charge 走 allreduce ⇒ 接分档，按 Σocc 量级相对化 + floor。
+//: 本机 GCC14 实测（serial + _mpi2/_mpi4 最坏）|ΔQ| = 4.44e-15（Σocc ≈ 4.25/8.5）⇒
+//: serial 选定 1e-10·|Q| + floor 1e-12（裕度 ≥9.6e4×）、MPI 1e-9·|Q| + floor（裕度 ≥9.6e5×）。
+constexpr double CHARGE_SERIAL_TOL = 1e-10;
+constexpr double CHARGE_MPI_TOL = 1e-9;
+constexpr double CHARGE_FLOOR = 1e-12;
 constexpr double TWO_PI = 6.283185307179586476925286766559;
 constexpr double FOUR_PI = 12.566370614359172953850573533118;
 constexpr Complex POISON(1234.5, -987.25);
@@ -786,6 +798,9 @@ TEST(ContextFields, WrapperMatchesFreeChain) {
 // G2：端到端对 Python 串行参考（density.py / _assemble_potential 公式）+ P=1 golden 锚定
 // ============================================================================================
 TEST(ContextFields, EndToEndVsPython) {
+    const double reference_tol = adm_test::select_tol(REFERENCE_SERIAL_TOL, REFERENCE_MPI_TOL);
+    const double golden_tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
+    const double charge_tol = adm_test::select_tol(CHARGE_SERIAL_TOL, CHARGE_MPI_TOL);
     for (const Scenario& scenario : {hydrogen_like(), silicon_like(), two_k_scenario()}) {
         constexpr std::size_t NBAND = 3;
         constexpr std::size_t EXPANSION_FACTOR = 2;
@@ -814,7 +829,7 @@ TEST(ContextFields, EndToEndVsPython) {
             scope.rho_grid(),
             std::span<const double>(reference_density.data(), reference_density.size()),
             density_largest);
-        EXPECT_LE(density_difference, REFERENCE_TOL)
+        EXPECT_LE(density_difference, reference_tol)
             << "ρ_k 对 Python 参考相对偏差 " << density_difference << "（最大绝对差 "
             << density_largest << "）";
 
@@ -825,7 +840,8 @@ TEST(ContextFields, EndToEndVsPython) {
         }
         const double density_charge =
             global_charge(scope.comm(), scope.rho_grid(), scope.volume(), npt);
-        EXPECT_LE(std::abs(density_charge - expected_charge), CHARGE_TOL)
+        EXPECT_LE(std::abs(density_charge - expected_charge),
+                  charge_tol * std::abs(expected_charge) + CHARGE_FLOOR)
             << "ρ_k 电荷 " << density_charge << " ≠ Σocc " << expected_charge;
 
         // ③ V(r)/V(G) 对 _assemble_potential 串行参考（正向 vxc FFT + 逆变换直接求和）。
@@ -843,12 +859,12 @@ TEST(ContextFields, EndToEndVsPython) {
         double potential_g_largest = 0.0;
         const double potential_g_difference =
             relative_complex_difference(scope.vxc_g(), reference_local_g, potential_g_largest);
-        EXPECT_LE(potential_g_difference, REFERENCE_TOL)
+        EXPECT_LE(potential_g_difference, reference_tol)
             << "V(G) 对 Python 参考相对偏差 " << potential_g_difference;
         double potential_grid_largest = 0.0;
         const double potential_grid_difference = relative_complex_difference(
             scope.potential_grid(), reference_grid, potential_grid_largest);
-        EXPECT_LE(potential_grid_difference, REFERENCE_TOL)
+        EXPECT_LE(potential_grid_difference, reference_tol)
             << "V(r) 对 Python 参考相对偏差 " << potential_grid_difference;
 
         // ④ Python k-累加（rho_grid += w_k·ρ_k，本地 elementwise 无 allreduce）电荷守恒。
@@ -872,7 +888,8 @@ TEST(ContextFields, EndToEndVsPython) {
             }
             const double accumulated_charge =
                 global_charge(scope.comm(), accumulated, scope.volume(), npt);
-            EXPECT_LE(std::abs(accumulated_charge - expected_accumulated), CHARGE_TOL)
+            EXPECT_LE(std::abs(accumulated_charge - expected_accumulated),
+                      charge_tol * std::abs(expected_accumulated) + CHARGE_FLOOR)
                 << "k-累加后电荷 " << accumulated_charge << " ≠ " << expected_accumulated;
         }
     }
@@ -905,13 +922,13 @@ TEST(ContextFields, EndToEndVsPython) {
             anchor.potential_grid(),
             std::span<const Complex>(golden.potential_grid.data(), golden.potential_grid.size()),
             grid_largest);
-        EXPECT_LE(grid_difference, GOLDEN_TOL) << "P=1 golden V(r) 相对偏差 " << grid_difference;
+        EXPECT_LE(grid_difference, golden_tol) << "P=1 golden V(r) 相对偏差 " << grid_difference;
         double anchor_g_largest = 0.0;
         const double anchor_g_difference = relative_complex_difference(
             anchor.vxc_g(),
             std::span<const Complex>(golden.potential_g.data(), golden.potential_g.size()),
             anchor_g_largest);
-        EXPECT_LE(anchor_g_difference, GOLDEN_TOL)
+        EXPECT_LE(anchor_g_difference, golden_tol)
             << "P=1 golden V(G) 相对偏差 " << anchor_g_difference;
     }
 }
@@ -1013,6 +1030,7 @@ TEST(ContextFields, ZeroHotPathAlloc) {
 // G4：staging 真被消费（取错势/错 k/置零反向断言 + ρ 覆盖写语义 + vxc_g == V(G)）
 // ============================================================================================
 TEST(ContextFields, StagingConsumption) {
+    const double reference_tol = adm_test::select_tol(REFERENCE_SERIAL_TOL, REFERENCE_MPI_TOL);
     Scenario scenario = two_k_scenario();
     constexpr std::size_t NBAND = 2;
     constexpr std::size_t EXPANSION_FACTOR = 2;
@@ -1096,7 +1114,7 @@ TEST(ContextFields, StagingConsumption) {
     }
     double g_largest = 0.0;
     EXPECT_LE(relative_complex_difference(scope.vxc_g(), reference_local_g, g_largest),
-              REFERENCE_TOL)
+              reference_tol)
         << "返回后 vxc_g 不持 V(G)（最大绝对差 " << g_largest << "）";
 }
 
@@ -1194,6 +1212,8 @@ TEST(ContextFields, PrepareGuard) {
 // G6：全驻留一步 SCF 闭环（eigensolve→rho→Python 累加/填 staging→potential→再 eigensolve）
 // ============================================================================================
 TEST(ContextFields, ResidentScfStep) {
+    const double reference_tol = adm_test::select_tol(REFERENCE_SERIAL_TOL, REFERENCE_MPI_TOL);
+    const double charge_tol = adm_test::select_tol(CHARGE_SERIAL_TOL, CHARGE_MPI_TOL);
     Scenario scenario = two_k_scenario();
     constexpr std::size_t NBAND = 2;
     constexpr std::size_t EXPANSION_FACTOR = 2;
@@ -1238,7 +1258,8 @@ TEST(ContextFields, ResidentScfStep) {
     }
     expected_charge *= (weights[0] + weights[1]);
     const double accumulated_charge = global_charge(scope.comm(), accumulated, scope.volume(), npt);
-    EXPECT_LE(std::abs(accumulated_charge - expected_charge), CHARGE_TOL)
+    EXPECT_LE(std::abs(accumulated_charge - expected_charge),
+              charge_tol * std::abs(expected_charge) + CHARGE_FLOOR)
         << "驻留闭环电荷 " << accumulated_charge << " ≠ " << expected_charge;
 
     // Python 侧实→复加宽（非热点）→ 独立 FFT 正向原语得 ρ(G) → 逆变换往返校验。
@@ -1251,7 +1272,7 @@ TEST(ContextFields, ResidentScfStep) {
     adm::context_g_to_grid(scope, scope.rho_g(), roundtrip);
     double roundtrip_largest = 0.0;
     EXPECT_LE(relative_complex_difference(roundtrip, complex_density, roundtrip_largest),
-              REFERENCE_TOL)
+              reference_tol)
         << "ρ(G) 往返相对偏差 " << roundtrip_largest;
 
     // Python 侧三势 numpy 填充（测试替身）：Hartree 4πρ(G)/g²、局域解析、LDA 型 vxc。
