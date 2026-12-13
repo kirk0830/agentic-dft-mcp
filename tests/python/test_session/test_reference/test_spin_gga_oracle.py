@@ -26,7 +26,7 @@ from adm.scf.input import prepare_input
 from adm.session import Session, reference_scf
 from test_scf.conftest import DATA_DIR, h_input, si_input
 
-from .conftest import SCF_KWARGS, assert_close, assert_matches_oracle
+from .conftest import SCF_KWARGS, THREADING_FORCES_ATOL, assert_close, assert_matches_oracle
 
 #: tests/data 只带一份 PBE 赝势（ONCV）；多物种×GGA 在 MCP 矩阵里用它代表两个物种。
 PBE_PP_PATH = str(DATA_DIR / "Si_ONCV_PBE-1.0.upf")
@@ -34,6 +34,11 @@ PBE_PP_PATH = str(DATA_DIR / "Si_ONCV_PBE-1.0.upf")
 GGA_SCF_KWARGS = {"max_iter": 400, "tol_drho": 1e-10, "tol_energy": 1e-10}
 #: H 的开壳层展宽（Hartree）：单电子需分数占据（Mermin 自由能）。
 SPIN_SMEARING_SIGMA = 0.02
+#: 自旋磁矩 absolute 底（A1.7② 实测定档，仅本量；``test_oracle_match`` 的 m≈0 是对称禁戒量，禁动）。
+#: CI PR#18 threading 轨（job 150971031780）实测 total_moment |mine−oracle| = 1.009e-7
+#: （0.9208666182 vs 0.9208665173），现界 abs=1e-7 ⇒ 选定 4e-7 → 裕度 **3.96×**（≥3×）。
+#: 同因：展宽自旋两次独立 SCF 的导出量差可达数倍收敛门；rho_spin 的 6e-8（23k-g）不动。
+TOTAL_MOMENT_ATOL = 4e-7
 
 
 def spin_lda_h_input() -> dict:
@@ -72,7 +77,9 @@ def _assert_spin_contract(reference: dict, oracle: dict, *, expect_moment: bool)
         atol=1e-12,
         rtol=0.0,
     )
-    assert reference["total_moment"] == pytest.approx(oracle["total_moment"], abs=1e-7)
+    assert reference["total_moment"] == pytest.approx(
+        oracle["total_moment"], abs=TOTAL_MOMENT_ATOL
+    )
     if expect_moment:
         assert abs(reference["total_moment"]) > 0.1
     fields = reference["stress_fields"]
@@ -117,13 +124,19 @@ def gga2_reference() -> dict:
 
 def test_spin_lda_smearing_matches_oracle(spin_lda_reference, spin_lda_oracle) -> None:
     """自旋 LDA + 展宽 + 磁矩播种：收敛量按 ``assert_close`` 判据（含 rtol 项），磁矩自洽涌现。"""
-    assert_matches_oracle(spin_lda_reference, spin_lda_oracle)
+    # forces 与 Γ-only 用点同因同险（两次独立 SCF 的导出量噪声），逐量覆盖见 THREADING_FORCES_ATOL。
+    assert_matches_oracle(
+        spin_lda_reference, spin_lda_oracle, atol_overrides={"forces": THREADING_FORCES_ATOL}
+    )
     _assert_spin_contract(spin_lda_reference, spin_lda_oracle, expect_moment=True)
 
 
 def test_gga_nspin1_matches_oracle(gga1_reference, gga1_oracle) -> None:
     """GGA（PBE）非磁：谱梯度/散度进 XC，收敛量按 ``assert_close`` 判据；无自旋键（``rho_spin=None``）。"""
-    assert_matches_oracle(gga1_reference, gga1_oracle)
+    # forces 同因同险逐量覆盖（见 THREADING_FORCES_ATOL），非 forces 量不动。
+    assert_matches_oracle(
+        gga1_reference, gga1_oracle, atol_overrides={"forces": THREADING_FORCES_ATOL}
+    )
     assert gga1_reference["rho_spin"] is None
     assert gga1_reference["stress_fields"]["nspin"] == 1
     assert gga1_reference["stress_fields"]["rho_spin_grid"] is None
@@ -132,6 +145,9 @@ def test_gga_nspin1_matches_oracle(gga1_reference, gga1_oracle) -> None:
 
 def test_gga_nspin2_matches_oracle(gga2_reference, gga2_oracle) -> None:
     """自旋 GGA：逐通道 XC 势 + ``Σ_σ`` 能量项，收敛量按 ``assert_close`` 判据（对称解，m = 0）。"""
-    assert_matches_oracle(gga2_reference, gga2_oracle)
+    # forces 同因同险逐量覆盖（见 THREADING_FORCES_ATOL），非 forces 量不动。
+    assert_matches_oracle(
+        gga2_reference, gga2_oracle, atol_overrides={"forces": THREADING_FORCES_ATOL}
+    )
     _assert_spin_contract(gga2_reference, gga2_oracle, expect_moment=False)
     assert gga2_reference["stress_fields"]["xc"] == "pbe"

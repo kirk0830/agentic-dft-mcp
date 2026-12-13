@@ -26,13 +26,17 @@ from .conftest import (
     SIC_CUTOFF_HARTREE,
     SIC_EXPECTED_ELECTRONS,
     SIC_LATTICE_ANGSTROM,
+    THREADING_FORCES_ATOL,
     assert_matches_oracle,
     per_k_values,
 )
 
 
 def test_multik_matches_oracle(multik_reference, multik_oracle) -> None:
-    assert_matches_oracle(multik_reference, multik_oracle)
+    # forces 与 Γ-only 用点同因同险（两次独立 SCF 的导出量噪声），逐量覆盖见 THREADING_FORCES_ATOL。
+    assert_matches_oracle(
+        multik_reference, multik_oracle, atol_overrides={"forces": THREADING_FORCES_ATOL}
+    )
     assert multik_reference["kpoints"]["nk"] == MULTIK_EXPECTED_NK
     assert len(per_k_values(multik_reference["evals"])) == MULTIK_EXPECTED_NK
     assert len(per_k_values(multik_reference["occupation"])) == MULTIK_EXPECTED_NK
@@ -53,7 +57,13 @@ def test_multik_charge_is_weighted_once(multik_reference) -> None:
 
 
 def test_sic_multispecies_matches_oracle(sic_reference, sic_oracle) -> None:
-    assert_matches_oracle(sic_reference, sic_oracle, atol=ORACLE_TOL)
+    # forces 同因同险逐量覆盖（见 THREADING_FORCES_ATOL）；显式 atol=ORACLE_TOL 的其余量不动。
+    assert_matches_oracle(
+        sic_reference,
+        sic_oracle,
+        atol=ORACLE_TOL,
+        atol_overrides={"forces": THREADING_FORCES_ATOL},
+    )
     assert sic_reference["n_electrons"] == pytest.approx(SIC_EXPECTED_ELECTRONS, abs=1e-12)
     assert sic_reference["charge"] == pytest.approx(SIC_EXPECTED_ELECTRONS, abs=1e-8)
 

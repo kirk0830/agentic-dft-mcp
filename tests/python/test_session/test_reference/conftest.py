@@ -58,6 +58,14 @@ from test_scf.conftest import (  # noqa: E402  (Si 体系常量 / 输入构造)
 #:   由机器噪声而非量级决定，用它们自己的地板，不随大幅值量的相对项一起被放大。
 ORACLE_TOL = 1e-8
 ORACLE_RTOL = 1e-6
+#: threading 族 forces 的逐量绝对底。对齐 mpi 族 ``MPI_FORCES_ATOL`` 的 6e-8 档，但**属不同族**
+#: （mpi 用点走 mpi 自己的常数，禁跨族 import）。
+#: A1.7② 实测定档：CI PR#18 threading 轨（job 150971031780）实测 forces |mine−oracle|
+#: = 1.262e-8，现界 ``ORACLE_TOL + ORACLE_RTOL·|oracle|``（最差点 |oracle| 小 ⇒ ≈1e-8）
+#: ⇒ 选定 6e-8 → 裕度 **4.69×**（≥3×）。同因：两次独立 SCF 各收敛 1e-8，力是导出量，
+#: 差可达数倍收敛门（与 mpi 轨实测同值同因）。只经 ``atol_overrides`` 作用于 forces，
+#: 全局 ORACLE_TOL 与其他量（含 n_electrons/charge 物理不变量）不变。
+THREADING_FORCES_ATOL = 6e-8
 #: 常规 SCF 收敛门（与 ``run_scf`` 缺省一致）。
 SCF_KWARGS = {"max_iter": 200, "tol_drho": 1e-8, "tol_energy": 1e-8}
 

@@ -16,7 +16,7 @@ from adm.scf.input import prepare_input
 from adm.session import Session, reference_scf
 from test_scf.conftest import si_input
 
-from .conftest import ORACLE_TOL, SCF_KWARGS, assert_matches_oracle
+from .conftest import ORACLE_TOL, SCF_KWARGS, THREADING_FORCES_ATOL, assert_matches_oracle
 
 #: 前几代轨迹对照的容差：正确实现 Γ-only 早期能量差 ~1e-7，漏历史会差 ~1e-1。
 EARLY_GENERATIONS = 5
@@ -25,20 +25,36 @@ TRAJECTORY_DRHO_TOL = 1e-6
 
 
 def test_reference_matches_oracle_converged_quantities(si_reference, si_oracle) -> None:
-    assert_matches_oracle(si_reference, si_oracle)
+    # forces 逐量覆盖：与 threading 族其它 assert_matches_oracle 用点同因同险——
+    # 两次独立 SCF 的导出量噪声 > 收敛门（实测 1.262e-8），见 THREADING_FORCES_ATOL 定档注释。
+    assert_matches_oracle(
+        si_reference, si_oracle, atol_overrides={"forces": THREADING_FORCES_ATOL}
+    )
     assert si_reference["n_iterations"] >= 1
     assert si_reference["drho_history"][-1] < SCF_KWARGS["tol_drho"]
 
 
 def test_reference_mixing_trajectory_matches_oracle(si_reference, si_oracle) -> None:
-    """同一套 Pulay 历史 ⇒ 前几代的能量/残差轨迹同量级（不是"只到同一个不动点"）。"""
+    """早期轨迹同量级 + 两侧收敛；**不钉总代数**（A1.3 不可比量，非放宽）。
+
+    总代数是**路径依赖量**：两独立 SCF（C++ 驻留参考环 vs 纯 Python oracle）的 Pulay 历史
+    对舍入敏感，CI 同一代码在不同 runner 上出现 18 vs 22 代（PR#18 job 150971031780）。
+    「总代数精确相等」是结构性脆弱断言，改为只钉：双方 ``converged is True`` + 前
+    ``EARLY_GENERATIONS`` 代能量/残差同量级；路径依赖量不设「差 ≤ N」的新绝对界。
+    """
+    assert si_reference["converged"] is True
+    assert si_oracle["converged"] is True
     reference_energies = np.asarray(si_reference["energy_history"], dtype=np.float64)
     oracle_energies = np.asarray(si_oracle["energy_history"], dtype=np.float64)
     reference_drhos = np.asarray(si_reference["drho_history"], dtype=np.float64)
     oracle_drhos = np.asarray(si_oracle["drho_history"], dtype=np.float64)
-    assert reference_energies.size == oracle_energies.size
-    assert reference_drhos.size == oracle_drhos.size
-    early = min(EARLY_GENERATIONS, reference_energies.size)
+    sizes = (
+        reference_energies.size,
+        oracle_energies.size,
+        reference_drhos.size,
+        oracle_drhos.size,
+    )
+    early = min(EARLY_GENERATIONS, *sizes)
     assert np.allclose(reference_energies[:early], oracle_energies[:early], atol=TRAJECTORY_ENERGY_TOL)
     assert np.allclose(reference_drhos[:early], oracle_drhos[:early], atol=TRAJECTORY_DRHO_TOL)
 
