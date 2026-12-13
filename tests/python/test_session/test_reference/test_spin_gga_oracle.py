@@ -1,6 +1,7 @@
 """G2 扩展：驻留参考环对 oracle 的自旋走线（``nspin=2`` × ``xc ∈ {lda_pz, pbe}``）。
 
-三个构型各钉一组收敛量（能量 / 自由能 / 熵 / μ / 力 / 密度 / 逐 k 谱与占据），容差 1e-8：
+三个构型各钉一组收敛量（能量 / 自由能 / 熵 / μ / 力 / 密度 / 逐 k 谱与占据），判据见
+``conftest.assert_close``（``atol 1e-8 + rtol 1e-6·|oracle|``，ADR-0050 A1.1①）：
 
 - ``spin_lda_h``：H 原子立方盒、``nspin=2`` + Mermin 展宽（``σ = 0.02``）+ 初始磁矩播种 1 μ_B
   ——开壳层单电子，磁矩自洽涌现（``m ≈ 0.92``），同时走通"播种破对称 → 双流混合"；
@@ -8,9 +9,11 @@
 - ``gga2_si``：Si 金刚石 PBE + ``nspin=2``（固定整数占据）——自旋 GGA 的逐通道势与 ``Σ_σ``
   能量；偶数价电子、无播种 ⇒ 两通道对称（``m = 0``），核路径仍逐通道走一遍。
 
-自旋/GG A 的 SCF 比 LDA 非磁更敏感，故 GGA 构型用 ``tol = 1e-10`` 的紧收敛（两种实现都收敛到
-同一不动点附近后，``≤1e-8`` 的对照才有意义）。``stress_fields``（收敛态应力取数面）是自旋/GGA
-的**附加**诊断键，只在受支持的物理上出现。
+自旋/GGA 的 SCF 比 LDA 非磁更敏感，故 GGA 构型用 ``tol = 1e-10`` 的紧收敛（两种实现都收敛到
+同一不动点附近后，``atol 1e-8`` 档的对照才有意义）。自旋 LDA 构型跑的是常规 ``SCF_KWARGS``
+（``tol = 1e-8``）：两次独立 SCF 的差天然是**收敛残差的量级**，故判据不能停在 ``1e-8`` 绝对界上
+（CI 实测 ``1.8e-8`` = 1.8× 收敛门），必须带按量级归一的相对项——见 ``conftest.ORACLE_RTOL``
+的定档注释。``stress_fields``（收敛态应力取数面）是自旋/GGA 的**附加**诊断键，只在受支持的物理上出现。
 """
 
 from __future__ import annotations
@@ -23,7 +26,7 @@ from adm.scf.input import prepare_input
 from adm.session import Session, reference_scf
 from test_scf.conftest import DATA_DIR, h_input, si_input
 
-from .conftest import ORACLE_TOL, SCF_KWARGS, assert_matches_oracle
+from .conftest import SCF_KWARGS, assert_close, assert_matches_oracle
 
 #: tests/data 只带一份 PBE 赝势（ONCV）；多物种×GGA 在 MCP 矩阵里用它代表两个物种。
 PBE_PP_PATH = str(DATA_DIR / "Si_ONCV_PBE-1.0.upf")
@@ -57,9 +60,11 @@ def _assert_spin_contract(reference: dict, oracle: dict, *, expect_moment: bool)
     """自旋返回契约：``rho_spin`` 双通道、``total_moment`` 同号同量级、附加应力取数面。"""
     assert reference["rho_spin"] is not None
     assert np.asarray(reference["rho_spin"]).shape[-1] == 2
-    assert np.allclose(
-        reference["rho_spin"], oracle["rho_spin"], atol=ORACLE_TOL, rtol=0.0
-    )
+    # rho_spin 是 smearing 分数占据下两次独立 SCF 的导出量：分数占据/自旋通道的噪声
+    # 高于收敛门，且最差点 |oracle| 很小 ⇒ 全局 ORACLE_TOL=1e-8 的绝对底不可达。
+    # 实测 1.634e-8（CI threading job 150937874329）/ 1.8e-8（ADR A1.7④）取大者
+    # → 本量 atol 选定 6e-8 → 裕度 3.33×（≥3×，A1.7②）；ORACLE_TOL 全局不变。
+    assert_close(reference["rho_spin"], oracle["rho_spin"], atol=6e-8, label="rho_spin")
     # 总密度 = 两通道之和（返回契约：``rho_grid`` 始终是总价密度）。
     assert np.allclose(
         np.asarray(reference["rho_spin"]).sum(axis=-1),
@@ -111,13 +116,13 @@ def gga2_reference() -> dict:
 
 
 def test_spin_lda_smearing_matches_oracle(spin_lda_reference, spin_lda_oracle) -> None:
-    """自旋 LDA + 展宽 + 磁矩播种：收敛量 ≤1e-8，磁矩自洽涌现。"""
+    """自旋 LDA + 展宽 + 磁矩播种：收敛量按 ``assert_close`` 判据（含 rtol 项），磁矩自洽涌现。"""
     assert_matches_oracle(spin_lda_reference, spin_lda_oracle)
     _assert_spin_contract(spin_lda_reference, spin_lda_oracle, expect_moment=True)
 
 
 def test_gga_nspin1_matches_oracle(gga1_reference, gga1_oracle) -> None:
-    """GGA（PBE）非磁：谱梯度/散度进 XC，收敛量 ≤1e-8；无自旋键（``rho_spin=None``）。"""
+    """GGA（PBE）非磁：谱梯度/散度进 XC，收敛量按 ``assert_close`` 判据；无自旋键（``rho_spin=None``）。"""
     assert_matches_oracle(gga1_reference, gga1_oracle)
     assert gga1_reference["rho_spin"] is None
     assert gga1_reference["stress_fields"]["nspin"] == 1
@@ -126,7 +131,7 @@ def test_gga_nspin1_matches_oracle(gga1_reference, gga1_oracle) -> None:
 
 
 def test_gga_nspin2_matches_oracle(gga2_reference, gga2_oracle) -> None:
-    """自旋 GGA：逐通道 XC 势 + ``Σ_σ`` 能量项，收敛量 ≤1e-8（对称解，m = 0）。"""
+    """自旋 GGA：逐通道 XC 势 + ``Σ_σ`` 能量项，收敛量按 ``assert_close`` 判据（对称解，m = 0）。"""
     assert_matches_oracle(gga2_reference, gga2_oracle)
     _assert_spin_contract(gga2_reference, gga2_oracle, expect_moment=False)
     assert gga2_reference["stress_fields"]["xc"] == "pbe"

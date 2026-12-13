@@ -420,16 +420,30 @@ TEST(XcTest, EmptySlabIsNoOp) {
 
 // === libxc 接入管线（BL-gga-01 / ADR-0031）：同一 LDA 场的 C 库来源 ==========================
 //
-// 三条硬门：① C++ libxc == Python libxc（同源 5.2.3，判据 1e-15；实测逐位相同）
-//           ② C++ libxc == C++ 硬编码 PZ（同一 PZ81 参数化，实测绝对差 ~2e-15）
+// 三条硬门：① C++ libxc == Python libxc（同源 5.2.3，判据 LIBXC_GOLDEN_TOL）
+//           ② C++ libxc == C++ 硬编码 PZ（同一 PZ81 参数化，判据 LIBXC_PZ_TOL）
 //           ③ 锚点/阈值/逐点局部性/缓冲复用（libxc 路径自己的分支语义）。
+//
+// **前提勘误（ADR-0050 A1.2 / ADR-0051 D5）**：原判据的前提是「C++ 与 Python 调同一个
+// ``libxc.so.9`` ⇒ 逐点逐位相同（留 1e-15）」。该前提已失效：C++ 侧是 conda **源码构建**的
+// libxc 5.2.3（ADR-0051 D5），Python 侧 golden 由另一份构建生成 ⇒ 两侧 libm/向量化不同，
+// 逐位相同不再有保证。故判据一律改为 house norm 相对界 ``max|Δ| / max(1, max|expect|)``。
+// **这是跨构建差异、不是归约序差异 ⇒ serial 与 MPI 档同值**（A1.2 第三条账，不接
+// ``adm_test::select_tol`` 分档）。
 
-//: 同源对拍判据：C++ 与 Python 调同一个 ``libxc.so.9``，逐点结果应当逐位相同；留 1e-15 只为
-//: 不把 future libxc 的求值顺序变动钉成测试失败（同一二进制下实测差 = 0）。
-constexpr double LIBXC_GOLDEN_TOL = 1e-15;
-//: libxc 的 LDA_X+LDA_C_PZ 与硬编码 PZ81 是**同一参数化**，只差浮点求值路径（实测 ~2e-15）。
-//: 用错泛函（如 LDA_C_PZ_MOD=10）或错单位会远超这条线。
-constexpr double LIBXC_PZ_TOL = 1e-14;
+//: 同源对拍判据（跨构建）。本机（conda 源码构建 + 已入库 golden）实测**逐位相同**（rel = 0），
+//: 故 1e-13（≈450 ulp）只为吸收另一份 libxc 构建的超越函数求值差（1 ulp = 2.2e-16；相关能链
+//: 十余次 log/cbrt ⇒ 预算 ~数十 ulp），仍比「用错泛函 id / 错单位」的 O(1e-2..1e0) 偏离小 11 个
+//: 数量级以上。
+constexpr double LIBXC_GOLDEN_TOL = 1e-13;
+//: libxc 的 LDA_X+LDA_C_PZ 与硬编码 PZ81 是**同一参数化**，只差浮点求值路径：本机实测 house
+//: norm 相对差 <= 2.0e-16（绝对 <= 8.9e-16）。跨构建时两侧 libm 都变 ⇒ 取 1e-12（~4500 ulp，
+//: 实测值的 5000 倍余量）。用错泛函（如 LDA_C_PZ_MOD=10）或错单位会远超这条线。
+constexpr double LIBXC_PZ_TOL = 1e-12;
+//: 同进程内「单点 vs 整段」局部性判据：两侧是同一二进制、同一输入，只可能因 libxc 内部跨点
+//: 状态而不同（那是 O(1) 偏离）；本机实测差 = 0。按 house norm 给 1e-13 是为不把 future libxc
+//: 对长度 1 与长度 N 分别向量化的差异钉成失败（原为逐位 ``EXPECT_EQ``，见 ADR-0050 A1.2）。
+constexpr double LIBXC_LOCALITY_TOL = 1e-13;
 
 void check_libxc_golden_case(const char* name, const adm::CommunicationDomain& cd) {
     Golden golden;
@@ -524,7 +538,8 @@ TEST(XcTest, LibxcBranchSelectionAtRsOne) {
     const double libxc_branch_change = exc_libxc.data()[0] - exc_libxc.data()[2];
     const double pz_branch_change = exc_pz.data()[0] - exc_pz.data()[2];
     // 两条路径的支间跳变必须一致（同拟合），且量级就是 PZ81 固有的 ~3e-5（不得被容差掩盖）。
-    EXPECT_NEAR(libxc_branch_change, pz_branch_change, GOLDEN_TOL)
+    // 实测：两侧跳变 3.206638e-05，差 = 0。
+    EXPECT_NEAR(libxc_branch_change, pz_branch_change, LIBXC_PZ_TOL)
         << "libxc 与硬编码在 rs=1 的支间跳变不一致";
     EXPECT_GT(std::abs(libxc_branch_change), 1e-6) << "跳变消失 ⇒ 分支判据或泛函 id 疑似错";
     EXPECT_LT(std::abs(libxc_branch_change), 1e-4);
@@ -584,13 +599,17 @@ TEST(XcTest, LibxcElementwiseLocalityAndBufferReuse) {
                             std::span<double>(exc_full.data(), exc_full.size()),
                             std::span<double>(vxc_full.data(), vxc_full.size()));
 
-    // 单点单独调（libxc 内部按块循环的边界情形）必须与整段逐位一致：逐点、无跨点状态。
+    // 单点单独调（libxc 内部按块循环的边界情形）必须与整段一致：逐点、无跨点状态。
     for (std::size_t index = 0; index < full.size(); ++index) {
         adm::calc_exc_vxc_libxc(std::span<const double>(full.data() + index, 1),
                                 std::span<double>(exc_part.data() + index, 1),
                                 std::span<double>(vxc_part.data() + index, 1));
-        EXPECT_EQ(exc_part.data()[index], exc_full.data()[index]) << "index=" << index;
-        EXPECT_EQ(vxc_part.data()[index], vxc_full.data()[index]) << "index=" << index;
+        EXPECT_NEAR(exc_part.data()[index], exc_full.data()[index],
+                    LIBXC_LOCALITY_TOL * std::max(1.0, std::abs(exc_full.data()[index])))
+            << "index=" << index;
+        EXPECT_NEAR(vxc_part.data()[index], vxc_full.data()[index],
+                    LIBXC_LOCALITY_TOL * std::max(1.0, std::abs(vxc_full.data()[index])))
+            << "index=" << index;
     }
 
     // 跨块边界（内核按栈缓冲分块调 libxc）：远多于一块的长 slab 上与逐点结果必须逐位一致。

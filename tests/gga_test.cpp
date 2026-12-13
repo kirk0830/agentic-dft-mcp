@@ -38,8 +38,13 @@ using Complex = std::complex<double>;
 
 //: 端到端 golden 判据（FFTW vs numpy pocketfft 的舍入，非逐位；同 rho_test）。
 constexpr double PIPELINE_TOL = 1e-12;
-//: 逐格点 elementwise 内核判据（同一 libxc 同一输入，逐点求值）。
-constexpr double ELEMENTWISE_TOL = 1e-15;
+//: 逐格点 elementwise 内核判据（同一 libxc 输入，逐点求值）。判据形态是 house norm
+//: ``max|Δ|/max(1, max|expect|)``。**跨构建账（ADR-0050 A1.2 / ADR-0051 D5）**：C++ 侧 libxc 是
+//: conda 源码构建、Python 侧 golden 由另一份构建生成 ⇒「同一 libxc.so.9 ⇒ 逐位相同（1e-15）」
+//: 的前提已失效。本机实测逐位相同（rel = 0）；GGA 的 PBE 相关项含 σ/ρ 的有理+对数链与密度
+//: 导数对消，跨构建预算按 ~数十 ulp 的放大算 ⇒ 取 1e-12（≈4500 ulp），仍比漏项/错系数的
+//: O(1e-2..1e0) 偏离小 10 个数量级以上。**两档同值**：跨构建不是归约序，不走 select_tol 分档。
+constexpr double ELEMENTWISE_TOL = 1e-12;
 //: 解析锚点（网格上精确的三角场，谱导数为精确值）。
 constexpr double ANALYTIC_TOL = 1e-12;
 //: FD 硬门：解析 v_xc 与 δE/δρ 的绝对差（离散自洽，实测 ~1e-10）。

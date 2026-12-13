@@ -33,14 +33,19 @@
 
 namespace {
 
-//: 同源对拍判据：C++ 与 Python 调同一个 ``libxc.so.9``，逐点结果应当逐位相同；留 1e-15 只为
-//: 不把 future libxc 的求值顺序变动钉成测试失败（同一二进制下实测差 = 0）。
-constexpr double LIBXC_GOLDEN_TOL = 1e-15;
-//: ζ=0 退化判据：nspin=1 与 nspin=2 是 libxc 内不同求值路径（自旋标度 vs 直接），实测差
-//: <= 1 ulp（~2e-16 绝对）。用同一量级而不是 array_equal。
-constexpr double ZETA_ZERO_TOL = 1e-15;
-//: ζ=0 对**非极化 PZ81 闭式**（不经 libxc 非极化路径）的判据：换参路径只差末位，实测 <= 1e-14。
-constexpr double ZERO_POLARIZATION_CLOSED_TOL = 1e-14;
+//: 同源对拍判据（跨构建，ADR-0050 A1.2 / ADR-0051 D5）：C++ 侧 libxc 是 conda **源码构建**，
+//: Python 侧 golden 由另一份构建生成 ⇒「同一 ``libxc.so.9`` ⇒ 逐位相同」的前提已失效，判据改
+//: house norm 相对界。本机实测逐位相同（rel = 0）；1e-13（≈450 ulp）只为吸收另一份构建的
+//: 超越函数求值差，仍比用错泛函/错单位的 O(1e-2..1e0) 偏离小 11 个数量级以上。
+constexpr double LIBXC_GOLDEN_TOL = 1e-13;
+//: ζ=0 退化判据：nspin=1 与 nspin=2 是 libxc 内**不同求值路径**（自旋标度 vs 直接）。本机实测
+//: house norm 相对差 <= 3.0e-17（绝对 <= 2.2e-16）；跨构建时两条路径的舍入各自漂移，故取
+//: 1e-13（≈450 ulp，实测值 3000 倍余量）。用同一量级而不是 array_equal。
+constexpr double ZETA_ZERO_TOL = 1e-13;
+//: ζ=0 对**非极化 PZ81 闭式**（不经 libxc 非极化路径）的判据：一侧是 libxc 内部求值、另一侧是
+//: 本文件的 log/sqrt 展开 ⇒ 两侧 libm 都随构建变。本机实测绝对差 <= 4.4e-16（值 O(0.1..1)）；
+//: 取 1e-12（~250 倍余量），仍能抓住换参路径错误（那会到 1e-2 量级）。
+constexpr double ZERO_POLARIZATION_CLOSED_TOL = 1e-12;
 //: PZ81 全极化闭式的独立转写判据：libxc 的 ζ 插值端点与本闭式的实测相对差
 //: <= 1.1e-11（rs=8，仅来自 libxc 内部求值路径）；rs <= 3 时 <= 6.4e-13。
 constexpr double POLARIZED_CLOSED_FORM_TOL = 1e-10;

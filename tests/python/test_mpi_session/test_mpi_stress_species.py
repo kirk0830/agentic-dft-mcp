@@ -12,15 +12,17 @@
 **期望值来源（三条腿，互不引用被测装配的数值）**
 
 - **同批次 numpy 参考**：``calc_stress_analytic`` 的多物种分支（``state["species"]`` = 逐物种袋），
-  喂**同一批驻留行**的 ``g_cart``/``rho_g``/``wfc``/``g_shifted``。容差 ``1e-12``（18d 验收线）。
+  喂**同一批驻留行**的 ``g_cart``/``rho_g``/``wfc``/``g_shifted``。判据 = ``FLOOR + RTOL[P]·max|参考|``
+  （house norm，按 P 分档；定档见常量注释）。
 - **参考侧自身已被两条腿钉住**：``tests/python/test_stress_multispecies.py`` 断言「18a 实现 ↔ golden
   ``analytic_*``」``1e-12`` 且「golden ``analytic_*`` ↔ golden ``fd_*``」``1e-6``；C++ 数值核 ↔ golden
   由 ctest 的 ``stress_local_test``/``stress_nonlocal_test``/``stress_nlcc_test`` 钉。故这里的
-  ``1e-12`` 是**两个各自已被钉住的实现**之间的一致性余量，不是自证（FD 腿归 18a）。
+  判据是**两个各自已被钉住的实现**之间的一致性余量，不是自证（FD 腿归 18a）。
 - **跨 rank 指纹**（P=2/4 vs P=1）：逐 rank 部分和 → 全局 6 分量的归约不得引入偏差。这一腿不能
   要求"总装逐位"：跨进程 SCF 收敛量差来自 Davidson 迭代（``mpi_scf_cases`` 模块文档记录 ~1.2e-13
-  本征值差），差异在进应力核之前就存在。故断言的量是 ``(装配差) - (两侧参考差)`` ≤ ``1e-12``，
-  并按 16c-4c 先例把输入差兜在 ``1e-9`` 以内（实测输入差 h2si P=2 为 7.1e-12、装配增量 ≤ 1e-13）。
+  本征值差），差异在进应力核之前就存在。故断言的量是 ``(装配差) - (两侧参考差)`` ≤ ``FLOOR + RTOL[P]·max|P=1 参考|``，
+  并按 16c-4c 先例把输入差兜在 ``1e-9`` 以内（本机实测输入差最坏 h2si P=2 ``7.1e-12``、
+  装配增量最坏 c_si P=4 ``1.05e-13``；见 ``FINGERPRINT_RTOL`` 的定档注释）。
 
 **两个构型（与 18a/18b 同族，覆盖不同物种形貌）**
 
@@ -82,11 +84,34 @@ from adm.session._stress_species import _local_energies, _species_columns
 
 #: 参考 SCF 的收敛门（与 ``test_stress_binding_species.py`` 同一档：应力是能量二阶量）。
 TIGHT_SCF = {"max_iter": 300, "tol_drho": 1e-11, "tol_energy": 1e-11}
-#: 逐项 / 总装 vs 同批次 numpy 参考（18d 验收线）。
-TERM_TOL = 1e-12
-TOTAL_TOL = 1e-12
-#: 跨 rank 归约指纹（P=2/4 vs P=1；跨进程 SCF 差异已含在内）。
-FINGERPRINT_TOL = 1e-12
+#: 逐项 / 总装 vs 同批次 numpy 参考的判据：``FLOOR + RTOL[ranks]·max|参考|``（house norm，
+#: ADR-0050 A1.1①②；C++ 侧 ``stress_total_test.cpp:870-873`` 的 ``TOL·scale`` 同一形态）。
+#:
+#: 为什么不是纯绝对 1e-12（旧形态 = 18d 验收线）：七项是**对消主导**量——``xc`` 项 = 均匀网格上
+#: ``v_xc·ρ`` 体积分再除以体积，中间量 O(1)、结果 O(1e-3)～O(1e-2)；绝对 1e-12 对 ``1e-2`` 量级
+#: 等价于要求相对 1e-10，而本机实测相对差已到 ``1.5e-11``（c_si 的 ``xc``/总装，P=1）⇒ 余量仅
+#: 十余倍，跨机（另一套 BLAS 派发 / libxc 构建）的求和序残差即可越过。
+#:
+#: 为什么按 P 分档（ADR-0050 A1.1②「serial 严格 / MPI 放松」）：P=1 的求和序在单进程内确定，
+#: P≥2 的每一项都要过 ``allreduce`` 归约树（归约树形状随 P 变，且跨进程）⇒ 同一判据一刀切只能
+#: 取最松或最紧。
+#:
+#: 定档（本机 adm-deps OpenMPI 4.1.6 + adm-deps libxc 5.2.3，2 构型 × P∈{1,2,4} 实测；见
+#: CHANGELOG wave-12/23k-b）：逐项/总装最坏相对差 P=1 ``1.5e-11``（c_si 的 xc 与总装）、
+#: P=2 ``8.0e-12``、P=4 ``3.5e-14``。取 ``TERM_RTOL[1] = 1e-10``（对 P=1 最坏偏差的判据界
+#: 有 **16×** 裕度）、``TERM_RTOL[2] = TERM_RTOL[4] = 1e-9``（对 P=2 最坏 **143×**）——
+#: 余量最大的 P=4 之所以与 P=2 同档，是因为归约树差异随 P 单调增大而非随实测抖动走。
+#: ``FLOOR`` 保留 ``1e-12``：小量项（``nlcc`` ``O(1e-3)``、对称禁戒分量）的差是机器噪声驱动
+#: （实测 ``≤2.4e-17``），用相对项会把它们放到 ``1e-15`` 的地板上——那是不可达的绝对地板。
+TERM_FLOOR = 1e-12
+TERM_RTOL = {1: 1e-10, 2: 1e-9, 4: 1e-9}
+#: 总装判据与逐项同形态（总装是七项之和，量级 ``O(1e-2)``；实测最坏相对差同 ``TERM_RTOL`` 的档）。
+TOTAL_FLOOR = 1e-12
+TOTAL_RTOL = {1: 1e-10, 2: 1e-9, 4: 1e-9}
+#: 跨 rank 归约指纹（P=2/4 vs P=1）：比的是**扣掉输入差之后**的装配增量（见对应用例 docstring）。
+#: P=2 实测 ``5.6e-12``（相对 P=1 总装量级）、P=4 ``1.2e-11`` ⇒ 取 ``1e-10``/``1e-9``（38×/93×）。
+FINGERPRINT_FLOOR = 1e-12
+FINGERPRINT_RTOL = {2: 1e-10, 4: 1e-9}
 #: G=0 对角放大错值的最小可区分差（实测 ~1e-2，见 ``test_local_diagonal_uses_per_species_energy``）。
 TRAP_TOL = 1e-3
 #: 六项（⑦ 单独一节）。
@@ -124,6 +149,12 @@ CASES = (
 
 
 # --------------------------------------------------------------------------- 共享 helper
+def _tolerance(reference, rtol: float, floor: float) -> float:
+    """``floor + rtol·max|reference|``（house norm；定档见常量注释）。"""
+    scale = float(np.max(np.abs(np.asarray(reference, dtype=np.float64))))
+    return floor + rtol * scale
+
+
 def _occupations(reference: dict) -> list[np.ndarray]:
     """``reference["occupation"]``：单 k 是一维数组（``run_scf`` 契约），统一成 per-k list。"""
     items = reference["occupation"]
@@ -329,8 +360,9 @@ def test_term_matches_reference_on_identical_rows(request, case_name, ranks, nam
     expected = voigt(np.asarray(case["expected_terms"][name], dtype=np.float64))
     assert float(np.max(np.abs(expected))) > 1e-6, f"{name}: 参考项恒为零 ⇒ 本对照没有区分度"
     deviation = float(np.max(np.abs(mine - expected)))
-    assert deviation < TERM_TOL, (
-        f"P={ranks} {case_name} {name}: |binding - reference| = {deviation:.3e}"
+    tolerance = _tolerance(expected, TERM_RTOL[ranks], TERM_FLOOR)
+    assert deviation < tolerance, (
+        f"P={ranks} {case_name} {name}: |binding - reference| = {deviation:.3e} >= {tolerance:.3e}"
     )
 
 
@@ -343,8 +375,9 @@ def test_total_matches_reference_total(request, case_name, ranks) -> None:
     expected = voigt(np.asarray(case["expected_total"], dtype=np.float64))
     assert float(np.max(np.abs(expected))) > 1e-3, "参考总装恒为零 ⇒ 本对照没有区分度"
     deviation = float(np.max(np.abs(mine - expected)))
-    assert deviation < TOTAL_TOL, (
-        f"P={ranks} {case_name} total: |binding - reference| = {deviation:.3e}"
+    tolerance = _tolerance(expected, TOTAL_RTOL[ranks], TOTAL_FLOOR)
+    assert deviation < tolerance, (
+        f"P={ranks} {case_name} total: |binding - reference| = {deviation:.3e} >= {tolerance:.3e}"
     )
 
 
@@ -390,8 +423,9 @@ def test_cross_rank_fingerprint_matches_single_rank(request, case_name, ranks) -
     assert input_gap < 1e-9, (
         f"P={ranks} {case_name}: 跨进程 SCF 输入差 {input_gap:.3e} 超出 16c-4c 先例的 1e-9 余量"
     )
-    assert assembly_gap < FINGERPRINT_TOL, (
-        f"P={ranks} {case_name} vs P=1: 装配增量 = {assembly_gap:.3e}"
+    tolerance = _tolerance(baseline, FINGERPRINT_RTOL[ranks], FINGERPRINT_FLOOR)
+    assert assembly_gap < tolerance, (
+        f"P={ranks} {case_name} vs P=1: 装配增量 = {assembly_gap:.3e} >= {tolerance:.3e}"
         f"（总装差 {float(np.max(np.abs(mine - baseline))):.3e}，输入差 {input_gap:.3e}）"
     )
 
@@ -412,13 +446,15 @@ def test_local_energy_decomposition_sums_to_scf_vloc(request, case_name) -> None
 def test_local_diagonal_uses_per_species_energy(request, case_name) -> None:
     """G=0 对角陷阱：每物种都喂**总** ``E_loc`` 会让对角被放大 ``nspecies`` 倍。
 
-    (a) 错值与正确装配差 ≥ ``1e-3``（有区分度）；(b) 正确装配与参考差 ≤ ``1e-12``；
+    (a) 错值与正确装配差 ≥ ``1e-3``（有区分度）；(b) 正确装配与参考差在 house norm 判据内；
     (c) 差异只在**对角**（通量部分与 ``E_loc`` 无关）。
     """
     case = request.getfixturevalue(case_name)[1]
     correct = np.asarray(case["terms"]["local"], dtype=np.float64)
     expected = voigt(np.asarray(case["expected_terms"]["local"], dtype=np.float64))
-    assert float(np.max(np.abs(voigt(correct) - expected))) < TERM_TOL
+    assert float(np.max(np.abs(voigt(correct) - expected))) < _tolerance(
+        expected, TERM_RTOL[1], TERM_FLOOR
+    )
     assert float(np.max(np.abs(case["wrong_local"] - correct))) > TRAP_TOL
     off_diagonal = np.ones((3, 3), dtype=bool)
     np.fill_diagonal(off_diagonal, False)
@@ -427,13 +463,16 @@ def test_local_diagonal_uses_per_species_energy(request, case_name) -> None:
 
 @pytest.mark.parametrize("case_name", CASE_FIXTURES)
 def test_nlcc_matches_reference_and_spares_coreless_species(request, case_name) -> None:
-    """⑦ 逐物种：无 ``PP_NLCC`` 的物种贡献 0 且被跳过；有芯物种的贡献复现参考（``1e-12``）。"""
+    """⑦ 逐物种：无 ``PP_NLCC`` 的物种贡献 0 且被跳过；有芯物种的贡献复现参考（house norm 判据）。"""
     case = request.getfixturevalue(case_name)[1]
     mine = voigt(np.asarray(case["nlcc"], dtype=np.float64))
     expected = voigt(np.asarray(case["expected_nlcc"], dtype=np.float64))
     assert float(np.max(np.abs(expected))) > 1e-6, "参考 ⑦ 恒为零 ⇒ 本对照没有区分度"
     deviation = float(np.max(np.abs(mine - expected)))
-    assert deviation < TERM_TOL, f"{case_name} ⑦: |binding - reference| = {deviation:.3e}"
+    tolerance = _tolerance(expected, TERM_RTOL[1], TERM_FLOOR)
+    assert deviation < tolerance, (
+        f"{case_name} ⑦: |binding - reference| = {deviation:.3e} >= {tolerance:.3e}"
+    )
 
 
 # --------------------------------------------- 腿 4：逐物种槽位语义（接口先行，无 SCF）

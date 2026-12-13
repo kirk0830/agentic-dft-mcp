@@ -40,8 +40,16 @@ using Complex = std::complex<double>;
 
 //: 端到端 golden 判据（FFTW vs numpy pocketfft 的舍入，非逐位）。
 constexpr double PIPELINE_TOL = 1e-12;
-//: 逐格点 elementwise 内核判据（同一 libxc 同一输入、同一分块边界）。
-constexpr double ELEMENTWISE_TOL = 1e-15;
+//: 逐格点 elementwise 内核判据（同一 libxc 输入，逐点求值）。判据形态是 house norm
+//: ``max|Δ|/max(1, max|expect|)``。**跨构建账（ADR-0050 A1.2 / ADR-0051 D5）**：C++ 侧 libxc 是
+//: conda 源码构建、Python 侧 golden 由另一份构建生成 ⇒「同一 libxc.so.9 ⇒ 逐位相同（1e-15）」
+//: 的前提已失效。本机实测逐位相同（rel = 0）；GGA 的 PBE 相关项含 σ/ρ 的有理+对数链与密度
+//: 导数对消，跨构建预算按 ~数十 ulp 的放大算 ⇒ 取 1e-12（≈4500 ulp），仍比漏项/错系数的
+//: O(1e-2..1e0) 偏离小 10 个数量级以上。**两档同值**：跨构建不是归约序，不走 select_tol 分档。
+constexpr double ELEMENTWISE_TOL = 1e-12;
+//: ζ=0 退化判据：nspin=1 与 nspin=2 是 libxc 内**不同求值路径**。本机实测绝对差 <= 2.2e-16；
+//: 两侧路径的舍入跨构建各自漂移 ⇒ 取 1e-12（实测值 ~4500 倍余量）。
+constexpr double ZETA_ZERO_TOL = 1e-12;
 //: 2-channel FD 硬门：解析势与 δE/δρ 的绝对差（实测 ~1e-9）。
 constexpr double FD_TOL = 1e-8;
 constexpr double FD_STEP = 1e-5;
@@ -717,10 +725,11 @@ TEST(GgaSpinTest, ZetaZeroReducesToUnpolarized) {
             adm::calc_exc_vxc_gga(const_span_of(plain_rho), const_span_of(plain_sigma),
                                   span_of(plain_exc), span_of(plain_rho_derivative),
                                   span_of(plain_vsigma));
-            EXPECT_NEAR(spin_exc[0], plain_exc[0], 1e-13) << "ρ=" << density << " σ=" << sigma;
-            EXPECT_NEAR(spin_rho_derivative[0], plain_rho_derivative[0], 1e-13)
+            EXPECT_NEAR(spin_exc[0], plain_exc[0], ZETA_ZERO_TOL)
                 << "ρ=" << density << " σ=" << sigma;
-            EXPECT_NEAR(spin_rho_derivative[1], plain_rho_derivative[0], 1e-13)
+            EXPECT_NEAR(spin_rho_derivative[0], plain_rho_derivative[0], ZETA_ZERO_TOL)
+                << "ρ=" << density << " σ=" << sigma;
+            EXPECT_NEAR(spin_rho_derivative[1], plain_rho_derivative[0], ZETA_ZERO_TOL)
                 << "ρ=" << density << " σ=" << sigma;
         }
     }

@@ -133,6 +133,72 @@
 - **编译面同源（ADR-0049 D7）**：构建默认显式落到 `Release`（`-O3`）但**不定义 `NDEBUG`**——assert 保留，
   科学代码的契约检查在发布构建里同样生效；测试的分配计数探针抽到独立翻译单元，消除 GCC `-O3` 下
   mismatched-new-delete 的同 TU 误报（修代码而非 `-Wno-*` 抑制）。零数值核改动，golden 逐位不变。
+- **CI 依赖获取迁 conda + 三轨 Python 端到端覆盖（ADR-0051 D5 / ADR-0050 D2/D3）**：
+  `.github/workflows/ci.yml` 的 C++ 构建 job 与新增的 threading / libxc / mpi 三轨 Python 端到端 job
+  一律经 `tools/setup_deps_env.sh` 建 conda env `adm-deps`（conda-forge 闭包 + libxc 5.2.3 源码纯 C 构建），
+  不再有 deb 伪根 / 发行版 baseline 耦合（runner 发行版无关，不再 pin noble）；设置脚本 channel 参数化
+  （`ADM_CONDA_CHANNEL` / `ADM_LIBXC_MIRROR_BASE`，锁内 URL 前缀改写、sha256 不变），runner 先探 TUNA、
+  不可达才按 ADR-0043 D4 用公开源兜底（本机仍强制国内镜像）。三轨 job 处 experimental 观察期并显式
+  deselect 三条跨机不可复现的逐位 golden（本地 `tools/run_python_tests.sh bitwise` 保留哨兵）；
+  `tools/run_python_tests.sh` 的依赖封装默认取 conda 扁平前缀（`<env>/{bin,lib,lib/pkgconfig}`，无 `/usr`）。
+  libxc 5.2.3 源码构建对 cmake 4.x 兼容：`tools/setup_deps_env.sh` 检测到 cmake 主版本 ≥4 时追加
+  `-DCMAKE_POLICY_VERSION_MINIMUM=3.5`（cmake 4 移除了 CMake<3.5 兼容，libxc 5.2.3 声明低于该下限），
+  cmake 3.x 不加该 flag、构建产物与参数不变。
+  零数值核改动，golden 逐位不变。
+
+### 修复
+
+- **C++ 测试容差改「相对 + 绝对底」并新增 serial/MPI 分档机制（ADR-0050 A1.1①②③、A1.2）**：
+  测试层新增运行期分档——ctest 给全部多 rank 变体注入 `ADM_TEST_MPI_MODE=1`，测试入口启动时冻结档位，
+  新助手头 `tests/tolerance_mode.h` 提供 `mpi_mode()` / `select_tol(serial, mpi)`：**serial 档仍可逐位、
+  MPI 档退到相对**（allreduce 归约树重排部分和），另配自证测试用 rank 数独立对账档位。
+  六个测试文件（`vloc` / `kb_force` / `xc` / `xc_spin` / `gga` / `gga_spin`）判据改 house norm
+  `tol·max(1,|ref|)`：`vloc` 的 **`1e-60` 不可达地板换成物理下界 `4·eps·Z`**（erf 尾是两个 O(Z) 量
+  精确对消，残差下界由机器 eps 决定，旧值本机为 0 纯属巧合）、小 `|vloc|` 点补绝对底；
+  libxc 族 `1e-15` 逐位改 `1e-13`/`1e-12` 相对——**「C++ 与 Python 调同一份 `libxc.so.9`」的前提已被
+  ADR-0051 D5 的 conda 源码构建破坏**，属跨构建差异而非归约序差异，故两档同值。
+  该保留的逐位判据（真空点精确 0、同二进制重复性、结构零）全部保留。每个常数按实测最坏偏差或
+  物理下界推导定档并附裕度。零产品代码改动，golden 逐位不变（`a1c80de6…`），逐位哨兵未放松。
+- **Python oracle 判据改「相对 + 绝对底」形态（ADR-0050 A1.1①②）**：三处测试判据从「纯绝对」改为
+  house norm——参考环与 `run_scf` 的统一对照 helper（`test_session/test_reference/conftest.py`
+  的 `assert_matches_oracle`）由 `1e-8` 绝对改为 `1e-8 + 1e-6·|oracle|`；自旋/GGA 与应力 golden
+  两族的既有常数同形态补相对项（`GOLDEN_RTOL = 1e-10`）；MCP 解析应力对 Python 参考的对照按
+  `max|σ|` 归一并按后端分档（threads/gpu `1e-7`、mpi `5e-7`）。理由：这些被测量是对消主导、
+  或两次独立 SCF 之差落在收敛残差量级的量，绝对界低于跨机求和序残差（另一份 libxc / 另一套 BLAS
+  派发）——CI 实测 3 条假红（threading 2 + mpi 1）；新常数按本机实测最坏偏差定档并附裕度。
+  零产品代码（`src/`、`python/adm/`）改动，golden 逐位不变（`a1c80de6…`），逐位哨兵未放松。
+- **CI 运行期钉单线程确定性**：`build-ctest` 的 ctest 步与三轨（threading/libxc/mpi）测试运行步设
+  `OPENBLAS_NUM_THREADS=1` / `OMP_NUM_THREADS=1`——托管 runner 多线程 BLAS 使特征向量简并子空间旋转
+  与归约序非确定，导致容差型 C++ 测试 O(1) 级假红与 Python oracle ~1e-8 超容差；本地门（含逐位
+  golden）口径不变（runner 脚本仍不钉线程），零容差/golden/数值核改动。
+- **CI 构建 job pin noble 工具链（ADR-0051 A2.1）**：`ubuntu-latest` 已升 resolute 26.04（apt 侧
+  GCC 15 + cmake 4.2.3），与本机 noble（GCC 13.3 / cmake 3.28）漂移——GCC 15 新增 `-Werror` 告警
+  打挂 mpi 轨构建。故 `build-ctest` 与 `tracks` 三轨 job 的 `runs-on` 改 `ubuntu-24.04`（工具链对齐
+  本机）；`lint` / `python-pure` 不依赖 C++ 工具链，仍用 `ubuntu-latest`。依赖获取仍全走 conda env，
+  发行版无关，零容差/golden/数值核改动。
+- **CI 多编译器并行矩阵 + mpi 轨超订修（ADR-0050 A1.4 / A1.7①④）**：`build-ctest` 铺**并行**矩阵
+  noble × GCC **12 / 13 / 14 三档阻塞门** + `ubuntu-latest`（resolute）**GCC 15 观察档**
+  （`continue-on-error`，不阻塞；它同时换了 glibc，属混淆变量观察档）。矩阵是新容差常数的实测回归
+  验收面——**noble 三档本来就绿，故「修对与否」看 GCC 15 观察档是否转绿**。另新增 GCC 15 下
+  compute-server 双树构建的**告警采集 job**（只构建不跑测试、非阻塞），为 `-Werror`/`-Wstringop`
+  根因诊断采原文。mpi 轨修 **OpenMPI slot 不足**：托管 runner 4 vCPU 在 OpenMPI 按物理核计 slot
+  ⇒ 只有 2 slot，`mpirun -n 4` 启动失败并毒化一次性建 ranks=1/2/4 的夹具（连带 P=1/P=2 红）。
+  修法是 CI 运行步给 `OMPI_MCA_rmaps_base_oversubscribe=1`（**不是** `mpirun --oversubscribe`——
+  MPICH/Hydra 不认该 flag，无条件写进产品代码会打红本机门）；**产品代码零改**，mpi 轨时限 45→60 min。
+
+### 环境前置
+
+- **本机多编译器工具链经 Lmod 管理（ADR-0050 A1.7②）**：新增 `gcc/12.4.0`、`gcc/14.2.0` 两个
+  modulefile（仓库源 `tools/modulefiles/gcc/`，生效位置 `~/soft/modulefiles/gcc/`；apt 装
+  `gcc-12`/`g++-12`/`gcc-14`/`g++-14`，USTC noble 镜像，与 CI 同包同构建）。`family("compiler")`
+  互斥切换，覆盖 `CC`/`CXX`/`OMPI_CC`/`OMPI_CXX`（后者必需：conda 的 `mpicxx` wrapper 靠它选底层
+  编译器，不覆盖则 MPI 构建仍走系统 GCC 13）。加载顺序 `module load adm` 后再 `module load gcc/<ver>`。
+  系统默认 `gcc` 仍是 13.3，未被改动。
+- **`module load adm` 后 cmake 不可用已修**：`adm/0.1.0.lua` 原只把 conda env 的扁平 `lib/` 加进
+  `LD_LIBRARY_PATH`，漏了工具前缀的多架构目录（`libarchive.so.13` 实体在那儿，系统未装）⇒
+  `cmake` 报 `cannot open shared object file`。现补该路径，且**必须 `append_path` 不能 `prepend_path`**：
+  工具前缀内另含第二套 OpenMPI 4.1.x / FFTW / pthread 版 OpenBLAS，排到 conda 之前会顶替锁文件版本
+  ⇒ `MPI_Init` abort（`opal_shmem_base_select failed`）且数值测量静默偏离锁文件依赖。
 
 ### 不变
 

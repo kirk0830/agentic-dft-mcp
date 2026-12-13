@@ -18,6 +18,7 @@
 #include "adm/core/buffer.h"
 #include "adm/parallel/communication_domain.h"
 #include "adm/scf/potential.h"
+
 #include "allocation_probe.h"
 
 namespace {
@@ -25,6 +26,10 @@ namespace {
 using Complex = std::complex<double>;
 
 //: 对 Python golden 的判据（参考的 numpy 成对求和 + BLAS dot 与本实现的顺序求和不同，非逐位）。
+//: 纯相对不够：golden 里有一批 |vloc| 极小（< 1e-6，最小 2.32e-18）的对称禁戒 G，它们的绝对
+//: 允许偏差会是 1e-30 量级（低于 double 的物理残差下界 ⇒ 不可达）。故按本文件的量级归一：
+//: 允许偏差 = GOLDEN_TOL·|期望值| + vloc_floor（见 check_golden_case：按 G=0 对消前量级
+//: 推出的绝对底，与 potential_grid_test 的 max|Δ|/max(1,max|expect|) 同一 house norm）。
 constexpr double GOLDEN_TOL = 1e-12;
 //: 解析参考（G=0 的 α_Z、单位权重装配、erf 尾对消）判据：与内核同表达式、序也相同，只剩舍入。
 constexpr double ANALYTIC_TOL = 1e-13;
@@ -284,12 +289,32 @@ void check_golden_case(const char* name, const adm::CommunicationDomain& cd) {
                   std::span<const Complex>(expect.structure_factor.data(),
                                            expect.structure_factor.size()),
                   golden.valence_charge, scratch, std::span<Complex>(actual));
+        // 小 |vloc| 点的绝对底不能取「输出量级 × GOLDEN_TOL」：zero_wavevector_only 的唯一
+        // 输出就是 G=0 点（S(0)=natom=3，vloc(0)=(4π/Ω)·α_Z·natom），而 α_Z = Σ r(rV+Z)rab
+        // 由 r·V ≈ −Z 与 Z 两项对消而来 ⇒ 输出量级本身已是被对消掉的小量，地板须按**对消前**
+        // 量级：两侧独立实现的 α_Z 差 ≤ 2·eps·Z·Σ r·rab，再乘组装因子 (4π/Ω)·natom；
+        // 沿用 alpha_floor（ErfTailCancellationForCoulombPotential）的 4× 裕度系数 ⇒ 8×。
+        // 实测最大偏差 2.58313336e-14（CI GCC15/resolute，job 150937874335；zero_wavevector_only
+        // P=1 rank 0 的唯一 G=0 点）→ 选定 8·eps·Z·(4π/Ω)·natom·Σ r·rab（该用例 1.06e-11）
+        // → 裕度 409×（≥10×，ADR-0050 A1.7②）；仍是绝对小量，不影响 O(1e-6) 真错的判别。
+        double radial_cancellation_scale = 0.0;
+        for (std::size_t index = 0; index < golden.nmesh; ++index) {
+            radial_cancellation_scale += golden.grid_radius[index] * golden.grid_weights[index];
+        }
+        const double prefactor = 4.0 * std::numbers::pi / golden.volume;
+        const double vloc_floor = 8.0 * std::numeric_limits<double>::epsilon() *
+                                  golden.valence_charge * prefactor *
+                                  static_cast<double>(golden.natom) * radial_cancellation_scale;
+        double scale = 0.0;
+        for (const Complex value : expect.vloc_g) {
+            scale = std::max(scale, std::abs(value));
+        }
         double largest = 0.0;
         const double ratio = tolerance_ratio(
             actual, std::span<const Complex>(expect.vloc_g.data(), expect.vloc_g.size()),
-            GOLDEN_TOL, 0.0, largest);
+            GOLDEN_TOL, vloc_floor, largest);
         EXPECT_LE(ratio, 1.0) << name << "（P=" << cd.size() << " rank " << irank << "）最大绝对差 "
-                              << largest;
+                              << largest << " 量级 " << scale;
     }
 }
 
@@ -400,6 +425,17 @@ TEST(VlocTest, ErfTailCancellationForCoulombPotential) {
               std::span<Complex>(actual));
 
     const double prefactor = 4.0 * std::numbers::pi / radial_grid.volume;
+    // 对消残差的物理下界（不是拍脑袋的绝对地板）：G=0 的 α_Z = Σ r·(r·V + Z)·rab 里，
+    // r·V = fl(r·fl(−Z/r)) 与 Z 是两个 O(Z) 量，两次舍入使二者之差 ≤ 2·eps·Z；逐项乘 r·rab
+    // 后**同相**累计的最坏值 = 2·eps·Z·Σ r·rab（本网格 Σ r·rab = 72、Z = 4 ⇒ 1.3e-13，
+    // 实测残差 4.0e-15）。地板取该上界的 4 倍作裕度。任何真实错误（erf 漏进 G=0 分支、
+    // 漏 Z、符号错）都偏离 O(Z·Σ r·rab) 的量级，远超这条线。
+    double cancellation_scale = 0.0;
+    for (std::size_t index = 0; index < grid_size; ++index) {
+        cancellation_scale += radial_grid.grid_radius[index] * radial_grid.grid_weights[index];
+    }
+    const double alpha_floor =
+        8.0 * std::numeric_limits<double>::epsilon() * valence_charge * cancellation_scale;
     for (std::size_t ig = 0; ig < g_squared.size(); ++ig) {
         if (g_squared[ig] > 0.0) {
             // 解析库仑 form factor（裸库仑 r²V 的 j₀ 变换，**不含任何 erf/exp 加回项**）：
@@ -410,15 +446,23 @@ TEST(VlocTest, ErfTailCancellationForCoulombPotential) {
             continue;
         }
         // G = 0：α_Z = Σ r(rV + Z)rab = Σ r(−Z + Z)rab = 0（**只有 G=0 分支不含 erf 才成立**）。
-        EXPECT_LT(std::abs(scratch.form_factor.data()[ig]), 1e-12)
-            << "G=0 的 α_Z 必须不含 erf（否则 Σ r(rV+Z)rab 远离 0）";
-        EXPECT_LT(std::abs(actual[ig]), 1e-10) << "G=0 的 V_loc 应为 0（纯库仑势的平均）";
+        EXPECT_LT(std::abs(scratch.form_factor.data()[ig]), alpha_floor)
+            << "G=0 的 α_Z 必须不含 erf（否则 Σ r(rV+Z)rab 远离 0）；地板 " << alpha_floor;
+        // V_loc(0) = prefactor·α_Z·S(0)，S(0) = 1（单位权重）⇒ 地板按同一 α 界换算。
+        EXPECT_LT(std::abs(actual[ig]), prefactor * alpha_floor)
+            << "G=0 的 V_loc 应为 0（纯库仑势的平均）";
     }
 
     // 短程化验证：被积核 r·V + Z·erf(r) = −Z·erfc(r) 在大 r 处指数衰减到 0（scratch 可观察）。
     const double* short_range = scratch.short_range.data();
-    EXPECT_LT(std::abs(short_range[grid_size - 1]), 1e-60)
-        << "大 r 处 short_range 应指数衰减（短程化失败会留下 −Z 常数尾）";
+    // 大 r 处 erf(r) 在 double 里精确等于 1（r = 12 时 erfc(12) ≈ 1.4e-64，加不到 1 上），
+    // 故这一项不是"渐近小量"而是**两个 O(Z) 量精确对消**：fl(r·V) 与 Z·erf 各含一次舍入
+    // ⇒ 残差 ≤ 2·eps·Z（Z = 4 时 1.8e-15），取 4 倍裕度。旧判据 1e-60 永不可达
+    // （本机为 0 只因该网格上 fl(r·fl(Z/r)) 恰好逐位等于 Z，是运气）。
+    const double short_range_floor = 4.0 * std::numeric_limits<double>::epsilon() * valence_charge;
+    EXPECT_LT(std::abs(short_range[grid_size - 1]), short_range_floor)
+        << "大 r 处 short_range 应指数衰减（短程化失败会留下 −Z 常数尾）；地板 "
+        << short_range_floor;
     for (std::size_t index = 0; index < grid_size; ++index) {
         const double complement_value = std::erfc(radial_grid.grid_radius[index]);
         const double reference = -valence_charge * complement_value; // 精确恒等式，非近似

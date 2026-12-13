@@ -84,7 +84,22 @@ LDA_H_PP = DATA_DIR / "H.LDA.UPF"
 LDA_SI_PP = DATA_DIR / "Si.pz-n-nc.UPF"
 PBE_SI_PP = DATA_DIR / "Si_ONCV_PBE-1.0.upf"
 
-GOLDEN_TOL = 1e-12  # 本实现 vs golden analytic_*（同源独立转写；实测机器精度）
+#: 本实现 vs golden ``analytic_*`` 的判据：``GOLDEN_TOL + GOLDEN_RTOL·max|golden|``（house norm，
+#: ADR-0050 A1.1①/③；C++ 侧 ``stress_total_test.cpp:870-873`` 的 ``TOL·scale`` 同一形态）。
+#:
+#: 为什么不是纯绝对（libxc 轨必跑本文件，审计 §4 标「最高敏感」）：``analytic_*`` 是对**同一批场**
+#: （``rho``/``vxc``/``vsigma``/``gradient``/``flux``）的代数转写，本实现与 golden 的差本应只有
+#: 机器噪声——但**两边的场来自不同 libxc 构建**（ADR-0051 D5：C++ 侧 conda 源码 5.2.3、Python 侧
+#: 另一份）时，``vsigma`` 的相对差会按 ``A = 2·vsigma·∇ρ`` 传进通量项，而通量项本身是 O(1e-4) 的
+#: 小量（对消后），绝对 1e-12 界对小量等价于相对 1e-8 —— 与「同一 libxc.so」的旧前提绑定。
+#:
+#: 定档（本机 abk-py + adm-deps libxc 5.2.3 实测，见 CHANGELOG wave-12/23k-b）：71 个比对点的
+#: 最坏偏差 ``1.4e-19``（绝对）/ ``1.8e-15``（相对 ``max|golden|``），45/71 点逐位相同；``max|golden|``
+#: 到 ``9.8e-1``。取 ``GOLDEN_RTOL = 1e-10`` ⇒ 对角/总装量级（``O(1e-1)``）的界 ``2.6e-11``，对本机
+#: 最坏相对偏差有 **1.8e4×** 裕度，也为跨 libxc 构建的 ``vsigma`` 差留出 4 个量级；``GOLDEN_TOL`` 保留
+#: ``1e-12`` 作**小量/对称禁戒分量**（``analytic_flux`` 的 O(1e-5–1e-3)、off-diagonal 近零）的绝对底。
+GOLDEN_TOL = 1e-12
+GOLDEN_RTOL = 1e-10
 GOLDEN_FD_TOL = 1e-6  # golden analytic_* vs golden fd_*（固定 G 集合、h = 1e-5）
 TRAP_TOL = 1e-6  # 错约定与 FD 的最小可区分差（实测 1e-5~1e-3 量级）
 LOOP_TOL = 1e-3  # 解析 vs 重枚举 G 球的 FD（硬截断壳层跳变；ADR-0042 D7 放宽裁决）
@@ -187,10 +202,17 @@ def _golden_grid():
     return triples @ (2.0 * np.pi * np.linalg.inv(GOLDEN_CELL).T)
 
 
+def _golden_bound(golden) -> float:
+    """``GOLDEN_TOL + GOLDEN_RTOL·max|golden|``（house norm；定档见常量注释）。"""
+    values = np.asarray(golden, dtype=np.float64)
+    return GOLDEN_TOL + GOLDEN_RTOL * float(np.max(np.abs(values)))
+
+
 def _penalty(label, mine, golden, fd=None):
     """``mine ≈ golden`` 断言 + golden 自身的 ``fd`` 交叉验证；返回实测偏差。"""
     difference = float(np.max(np.abs(np.asarray(mine) - np.asarray(golden))))
-    assert difference < GOLDEN_TOL, f"{label}: |mine-golden| = {difference:.3e}"
+    bound = _golden_bound(golden)
+    assert difference < bound, f"{label}: |mine-golden| = {difference:.3e} >= {bound:.3e}"
     if fd is not None:
         verify = float(np.max(np.abs(np.asarray(golden) - np.asarray(fd))))
         assert verify < GOLDEN_FD_TOL, (
@@ -267,12 +289,12 @@ def test_zeta0_spin_kernels_degenerate_to_the_scalar_kernels(path):
     scalar_diagonal = calc_stress_xc_diagonal(energy, integral, volume)
     spin_diagonal = calc_stress_xc_spin(
         energy, total_potential[:, None], total_density[:, None], volume, npt)
-    assert np.max(np.abs(spin_diagonal - scalar_diagonal)) < GOLDEN_TOL
+    assert np.max(np.abs(spin_diagonal - scalar_diagonal)) < _golden_bound(scalar_diagonal)
     gradient = _cartesian(raw, ("gradient_total",) * 3, npt)
     flux = _cartesian(raw, ("flux_total",) * 3, npt)
     scalar_flux = calc_stress_gga_flux(flux, gradient, npt)
     spin_flux = calc_stress_flux_spin(flux[:, None], gradient[:, None], npt)
-    assert np.max(np.abs(spin_flux - scalar_flux)) < GOLDEN_TOL
+    assert np.max(np.abs(spin_flux - scalar_flux)) < _golden_bound(scalar_flux)
     _penalty("zeta0 flux", voigt(spin_flux), _array(raw, "analytic_flux", 6))
 
 
@@ -305,8 +327,8 @@ def test_flux_field_reproduces_the_golden_gradient_and_flux(path):
         case = _spin_case(path)
         density, gradient, flux = case["density"], case["gradient"], case["flux"]
     computed_gradient, computed_flux = gga_flux_field(density, _golden_grid(), GRID_SHAPE)
-    assert np.max(np.abs(computed_gradient - gradient)) < GOLDEN_TOL
-    assert np.max(np.abs(computed_flux - flux)) < GOLDEN_TOL
+    assert np.max(np.abs(computed_gradient - gradient)) < _golden_bound(gradient)
+    assert np.max(np.abs(computed_flux - flux)) < _golden_bound(flux)
 
 
 @needs_libxc
@@ -349,7 +371,9 @@ def test_cross_channel_vsigma_is_pinned_by_fd(path):
         _flux_from_vsigma(case["vsigma"], gradient), gradient, case["npt"])
     assert np.max(np.abs(voigt(diagonal + correct) - finite_difference)) < GOLDEN_FD_TOL
     # 重建的通量场必须与 golden 的 A 逐位一致（系数口径的唯一性）。
-    assert np.max(np.abs(_flux_from_vsigma(case["vsigma"], gradient) - case["flux"])) < GOLDEN_TOL
+    assert np.max(
+        np.abs(_flux_from_vsigma(case["vsigma"], gradient) - case["flux"])
+    ) < _golden_bound(case["flux"])
     for label, cross in (("missing cross", 0.0), ("double cross", 2.0), ("flipped cross", -1.0)):
         variant = calc_stress_flux_spin(
             _flux_from_vsigma(case["vsigma"], gradient, cross), gradient, case["npt"])
@@ -445,7 +469,7 @@ def test_gga_assembly_reproduces_golden_total_from_the_density(path):
         "rho_vxc_integral": volume / case["npt"] * float(np.sum(case["vxc"] * case["rho"])),
     }
     xc_given, flux_given = calc_stress_xc_terms(weighted, volume)
-    assert np.max(np.abs(xc_given - xc)) < GOLDEN_TOL
+    assert np.max(np.abs(xc_given - xc)) < _golden_bound(xc)
     assert np.array_equal(flux_given, flux)
 
 
@@ -493,7 +517,8 @@ def test_spin_lda_assembly_degenerates_to_the_scalar_kernel():
     volume = float(np.linalg.det(GOLDEN_CELL))
     state = {"volume": volume, "rho_spin_grid": np.stack([density / 2.0, density / 2.0], axis=-1)}
     xc, flux = calc_stress_xc_terms(state, volume)
-    assert np.max(np.abs(xc - calc_stress_xc_analytic(density, volume))) < GOLDEN_TOL
+    scalar = calc_stress_xc_analytic(density, volume)
+    assert np.max(np.abs(xc - scalar)) < _golden_bound(scalar)
     assert np.array_equal(flux, np.zeros((3, 3)))
 
 

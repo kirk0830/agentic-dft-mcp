@@ -17,7 +17,9 @@
 #include "adm/pw/hpsi.h"
 #include "adm/scf/forces.h"
 #include "adm/scf/kb.h"
+
 #include "allocation_probe.h"
+#include "tolerance_mode.h"
 
 // C++ KB 非局域力（wave-3/16a-4）：镜像 Python `adm.scf.forces.calc_force_nonlocal`
 // （解析相位导数 A/u 二次型，复用 calc_kb_factorization 的 P/C）。硬门：
@@ -52,6 +54,17 @@ constexpr double GOLDEN_FORCE_TOL = 1e-11;
 constexpr double MUTATION_RELATIVE_GAP = 1e-3;
 constexpr double REDUCTION_RELATIVE_GAP = 1e-3;
 constexpr double GRADIENT_RELATIVE_GAP = 1e-3;
+// 「同一个量的两条独立求值路径」判据（内核 A vs hpsi_kb 的 becp、内核 u vs 测试侧重构、
+// 测试侧代数重建内核力、以及代数恒等变异的零偏离）：按被判定量量级归一
+// （allowance = tol·max(1, |参考量|)，与 potential_grid_test 的 house norm 同形），
+// 并接 serial/MPI 分档（ADR-0050 A1.1②）：
+//   serial 档两条路径的求和序都在同一进程里写死 ⇒ 只剩舍入；
+//   MPI 档还要吸收 allreduce 归约树重排带来的部分和差异。
+// 实测（GCC 14，单线程 BLAS）：|ΔA|/max|A| = 0（P=1/2/4 全 0，max|A| = 8.13）、
+// |Δu|/max|u| = 0 / 6.2e-16 / 1.1e-15（P=1/2/4，max|u| = 11.8）、
+// 重建与恒等变异的 |ΔF| ≤ 6.9e-17（max|F| = 0.13~0.23）。选档留 1e2~1e3 倍裕度。
+constexpr double CROSS_PATH_SERIAL_TOL = 1e-13;
+constexpr double CROSS_PATH_MPI_TOL = 1e-11;
 // 冻结场 FD 的纯 h² 判据（步长减半偏差应≈降为 1/4）与两个绝对上界。
 constexpr double FINITE_DIFFERENCE_RATIO_LOW = 3.5;
 constexpr double FINITE_DIFFERENCE_RATIO_HIGH = 4.5;
@@ -589,6 +602,8 @@ TEST(KbForceProjectorConsistencyTest, ProjectorsMatchFactorizationAndBecp) {
     std::vector<Complex> kb_result(ng, Complex(0.0, 0.0));
     std::vector<Complex> kb_overlap(golden.rank, Complex(0.0, 0.0));
     std::vector<Complex> kb_projected(golden.rank, Complex(0.0, 0.0));
+    // 判据按 |A| 量级归一 + 分档：A 是跨 rank 全归约后的全局量，MPI 档须吸收归约序（见常量注释）。
+    const double overlap_tol = adm_test::select_tol(CROSS_PATH_SERIAL_TOL, CROSS_PATH_MPI_TOL);
     for (std::size_t band = 0; band < nband; ++band) {
         std::fill(kb_result.begin(), kb_result.end(), Complex(0.0, 0.0));
         std::span<const Complex> coefficients(local.wfc_bands[0].data() + band * ng, ng);
@@ -598,8 +613,9 @@ TEST(KbForceProjectorConsistencyTest, ProjectorsMatchFactorizationAndBecp) {
             std::span<const double>(scratch.channel_coupling.data(), golden.rank * golden.rank),
             golden.volume, kb_result, kb_overlap, kb_projected);
         for (std::size_t column = 0; column < golden.rank; ++column) {
-            EXPECT_LT(std::abs(kb_overlap[column] - scratch.projection[column * nband + band]),
-                      1e-12)
+            const Complex reference_value = scratch.projection[column * nband + band];
+            EXPECT_LT(std::abs(kb_overlap[column] - reference_value),
+                      overlap_tol * std::max(1.0, std::abs(reference_value)))
                 << "A 与 hpsi_kb 的 becp 不一致 band=" << band << " column=" << column;
         }
     }
@@ -647,14 +663,16 @@ TEST(KbForceProjectorConsistencyTest, ProjectorsMatchFactorizationAndBecp) {
     }
     double u_gap = 0.0;
     double u_scale = 0.0;
+    // u 的量级 O(10)（本用例 max|u| = 11.8）：旧判据 1e-12 绝对 = 8e-14 相对，
+    // 跨 rank 归约下不可达 ⇒ 改按 |u| 量级归一 + 分档（同 A 的判据）。
+    const double gradient_tol = adm_test::select_tol(CROSS_PATH_SERIAL_TOL, CROSS_PATH_MPI_TOL);
     for (std::size_t index = 0; index < 3 * golden.rank * nband; ++index) {
-        EXPECT_LT(std::abs(reference_u[index] - scratch.gradient[index]), 1e-12)
+        EXPECT_LT(std::abs(reference_u[index] - scratch.gradient[index]),
+                  gradient_tol * std::max(1.0, std::abs(reference_u[index])))
             << "u 与 i·Σ(G+k)conj(P)ψ 不一致 index=" << index;
         u_gap = std::max(u_gap, std::abs(reference_u_with_g[index] - scratch.gradient[index]));
         u_scale = std::max(u_scale, std::abs(reference_u[index]));
     }
-    // q 取 G 而非 G+k 只在 u 上可见（力级因 C 对角而恰好对消，见抗变异测试的恒等断言），
-    // 故这里按 u 的量级做相对判据：实测 u_gap / max|u| ~ O(1e-1)，1e-3 的相对界稳稳抓住。
     // q 取 G 而非 G+k 只在 u 上可见（力级因 C 对角而恰好对消，见抗变异测试的恒等断言），
     // 故这里按 u 的量级做相对判据：本用例实测 u_gap=3.33、max|u|=11.8（比值 0.28），
     // 1e-3 的相对界（≈0.012）是该偏离的 1/282，仍稳稳抓住 q 取错的 O(1) 偏离。
@@ -951,7 +969,10 @@ TEST(KbForceMutationTest, WrongTermsDeviateSignificantly) {
 
         const std::vector<double> rebuilt =
             build_algebra(cd, golden, local, AlgebraVariant::CORRECT);
-        EXPECT_LT(max_difference(rebuilt, kernel), 1e-10) << name << "：测试侧代数未能重建内核力";
+        // 测试侧代数 vs 内核：两侧都是 O(|F|) 项的和，只差相加顺序 ⇒ 按 |F| 量级归一 + 分档。
+        const double path_tol = adm_test::select_tol(CROSS_PATH_SERIAL_TOL, CROSS_PATH_MPI_TOL);
+        EXPECT_LT(max_difference(rebuilt, kernel), path_tol * std::max(1.0, max_component(kernel)))
+            << name << "：测试侧代数未能重建内核力";
 
         bool unit_weights = true;
         for (const double weight : golden.kweights) {
@@ -975,8 +996,10 @@ TEST(KbForceMutationTest, WrongTermsDeviateSignificantly) {
                 continue;
             }
             if (variant == AlgebraVariant::MISSING_KWEIGHT && unit_weights) {
-                // 全是单位权重时"漏 w_k"在代数上恒等于正确式（不是漏洞，是该用例的退化）。
-                EXPECT_LT(gap, 1e-10) << name << "：单位权重下漏 w_k 应不可分辨";
+                // 全是单位权重时"漏 w_k"在代数上恒等于正确式（不是漏洞，是该用例的退化）：
+                // 允许的偏离只剩两条求和路径的舍入 ⇒ 同一 CROSS_PATH 判据（按 |F| 量级归一）。
+                EXPECT_LT(gap, path_tol * std::max(1.0, force_scale))
+                    << name << "：单位权重下漏 w_k 应不可分辨";
                 continue;
             }
             EXPECT_GT(gap, MUTATION_RELATIVE_GAP * force_scale)
@@ -995,7 +1018,9 @@ TEST(KbForceMutationTest, WrongTermsDeviateSignificantly) {
                 << name << "：本地部分力与全局力几乎相同，抓不到缺 allreduce；实测 " << local_gap
                 << " force_scale=" << force_scale;
         } else {
-            EXPECT_LT(local_gap, 1e-10) << name << "：P=1 时本地即全局";
+            // P=1：本地部分和即全局值，允许的偏离只剩两条求和路径的舍入（同一 CROSS_PATH 判据）。
+            EXPECT_LT(local_gap, path_tol * std::max(1.0, force_scale))
+                << name << "：P=1 时本地即全局";
         }
     }
 }

@@ -10,9 +10,16 @@ sigma/vsigma 按格点交错三分量），验收见任务卡 `docs/tasks/backlo
 
 - 生成脚本：`tools/gen_xc_gga_spin_golden.py`（本仓库）。
 - 参考实现：`python/adm/scf/potential.py::calc_exc_vxc_gga_spin_libxc` 与
-  `python/adm/scf/libxc.py::calc_gga_exc_vxc_spin`（ctypes 包**同一个** `libxc.so.9` 5.2.3，
+  `python/adm/scf/libxc.py::calc_gga_exc_vxc_spin`（ctypes 包 libxc 5.2.3，
   ADR-0031：`XC_GGA_X_PBE=101` + `XC_GGA_C_PBE=130`，`nspin = XC_POLARIZED = 2`）。
-  故这是「Python libxc nspin=2 == C++ libxc nspin=2」的同源硬门，不引入版本差。
+- **前提勘误〔2026-12，ADR-0050 A1.2 / ADR-0051 D5〕**：本节原写「两边 ctypes 包**同一个**
+  `libxc.so.9` 5.2.3 ⇒ 同源硬门，**不引入版本差**，并据此把 elementwise 判据钉成 1e-15。
+  该前提**已失效**：C++ 侧 libxc 由 conda **源码构建**（ADR-0051 D5），而这里的 golden 由
+  另一份 libxc 构建（生成时的环境）产出 ⇒ 两侧的 libm/向量化/浮点求值顺序都不同，
+  「逐点逐位相同」不再有保证。判据因此改为 house norm 相对界
+  `max|Δ| / max(1, max|期望|) <= 1e-12`（见下「容差」节）；本机（当前构建）实测仍逐位相同，
+  但那只是巧合，不是契约。**这是跨构建差异、不是归约序差异 ⇒ serial 与 MPI 档同值**
+  （ADR-0050 A1.2，第三条账）。
 - 生成命令（仓库根目录）：
 
   ```

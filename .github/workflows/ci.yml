@@ -1,16 +1,45 @@
-# GitHub Actions CI（任务卡 docs/tasks/wave-6/17d-github-actions-ci.md；ADR-0043 D4）。
+# GitHub Actions CI（ADR-0043 D4 / ADR-0050 D1-D6 / ADR-0051 D5）。
 #
 # 触发面：pull_request（合并前门）+ push 到 main（合并后门）。
-# 托管 ubuntu-latest、**CPU-only** 三层分工：
+# 托管 runner、**CPU-only**，五个 block：
 #
 #   lint         命名 lint + Python 体量 lint（纯 stdlib，秒级）
-#   python-pure  纯 Python 面（numpy 参考核 / UPF io / 头文件数据 / 命名 lint 壳测试），不构建 C++
-#   build-ctest  C++ 内核构建 + ctest（**experimental**：跨机逐位 golden ulp 风险，见该 job 注释）
+#   python-pure  纯 Python 面（numpy 参考核 / UPF io / 头文件数据），不构建 C++
+#   build-ctest  C++ 内核构建 + ctest，**多编译器并行矩阵**（ADR-0050 A1.4 + A1.7①）：
+#                noble × GCC 12/13/14 **三档阻塞门** + GCC 15（resolute）**观察档**（continue-on-error）
+#   tracks       三轨 Python 端到端：threading / libxc / mpi（**experimental**，ADR-0050 D2/D3）
+#   build-server-gcc15  GCC 15 下 compute-server 双树构建**观察 / 数据采集** job（只构建不跑测试、
+#                非阻塞）：为 -Werror / -Wstringop 告警根因诊断卡采集原文（ADR-0050 A1.7① 背景②）
 #
-# 与本地门的边界：**CI 不替代**本地三环境全量验收（docs/GUIDE.md §4）。托管 runner 没有 GPU
-# （cupy）、MPI（mpirun）与预装 abk-* 环境，需要 C++ 扩展 adm._core 的绑定/会话/端到端测试
-# 在 python-pure 里显式 exclude（清单与理由见该 job），靠 python-pure 只覆盖不依赖扩展的那一层。
-# GPU/MPI 测试本身自带 importorskip，天然跳过。
+# 依赖获取（ADR-0051 D5）：C++ 依赖全部来自 conda env `adm-deps`（tools/setup_deps_env.sh：
+# conda-forge 闭包 + libxc 5.2.3 源码纯 C 构建 + LAPACK 由 OpenBLAS 提供），**不再**有 deb 伪根
+# / apt 库 / 发行版 baseline 耦合 ⇒ runner 发行版无关（`ubuntu-latest` 随 GitHub 升级即可，
+# 无需 pin ubuntu-24.04；ADR-0050 D4 的 pin noble 已被 ADR-0051 D5 supersede）。
+# 〔勘误（ADR-0051 A2.1，2026-12-13）：**依赖获取**仍发行版无关，但 `ubuntu-latest` 已升 resolute
+# 26.04（apt 侧 GCC 15 + cmake 4.2.3）与本机 noble（GCC 13.3 / cmake 3.28）漂移，GCC 15 新增
+# -Werror 告警打挂 mpi 轨构建 ⇒ **依赖 C++ 工具链的 job（build-ctest / tracks）重新 pin
+# ubuntu-24.04**；lint / python-pure 不依赖 C++ 工具链，仍用 `ubuntu-latest`。〕
+# 〔矩阵（ADR-0050 A1.7①，2026-12-13）：`build-ctest` 在 pin 的 noble 上铺 **GCC 12/13/14 三档
+# 并行阻塞门**（同 glibc/libm，只变编译器 ⇒ 变量隔离干净），另加 `ubuntu-latest`（resolute 26.04）
+# **GCC 15 观察档**（continue-on-error，不阻塞）。GCC 15 档同时换了 glibc（2.41 vs noble 2.39）
+# ⇒ 属**混淆变量观察档**，禁当纯编译器对照。矩阵是「多编译器全绿」验收面（ADR-0050 A1.4）。〕
+# 需要 C++ 依赖的 job 统一步骤：装工具链（apt 只提供 cmake/ninja/编译器）→ 装 micromamba →
+# 探 TUNA 可达性 → tools/setup_deps_env.sh 建 env → 导出 ADM_DEPS_ROOT/CMAKE_PREFIX_PATH。
+# 镜像口径：runner 不受本机国内镜像约束（ADR-0043 D4），故 TUNA 不可达时用公开 conda-forge
+# 兜底（ADM_ALLOW_ANY_MIRROR=1 豁免核对，ADR-0049 D6）；包内容仍由锁文件的 sha256 钉死。
+#
+# 逐位 golden（ADR-0050 D3「b→a」phase b）：3 条录制逐位测试（下称 R1-R3）在最后 1-2 ulp 上
+# 随跨机 BLAS dispatch / OMP 线程数 / libxc 构建漂移，**跨机器不可复现**。故：
+#   * 每条都在**收集它的那个 job**里显式 `--deselect`（R1→python-pure，R2→threading 轨，
+#     R3→libxc 轨；mpi 轨无录制逐位），并用 continue-on-error 观察（红了先看差多少）；
+#   * 逐位哨兵**本地保留**（tools/run_python_tests.sh bitwise），CI 永不跑逐位；
+#   * **禁在 workflow 放宽容差或改 golden**——判据变更属编排者裁决，不是本文件的自主放宽。
+#   R1 tests/python/test_symmetry.py::test_full_grid_path_unchanged（python-pure 已 deselect）
+#   R2 tests/python/test_session/test_reference/test_bitwise_golden.py::test_reference_terminal_arrays_are_bitwise_stable
+#   R3 tests/python/test_scf/test_gga_forces.py::test_nspin1_lda_forces_are_bitwise_unchanged
+#
+# 与本地门的边界：**CI 不替代**本地三环境全量验收（docs/GUIDE.md §4），CI 是早期回归网。
+# GPU 轨 local-only 不上 CI（ADR-0050 D1：托管 runner 无 GPU）。
 
 name: ci
 
@@ -77,12 +106,14 @@ jobs:
       # `-m "not slow"` = pytest.ini 注册的日常快跑档（慢重积分端到端留给本地全量门）。
       #
       # ---ignore：需要 C++ 扩展 adm._core（或要在同进程里 spawn compute server）的目录/文件。
-      #    托管 runner 不构建 C++，这些用例在本地 abk-py/abk-gpu/abk-mpi 三环境门里跑：
+      #    托管 runner 本 job 不构建 C++，这些用例归 tracks 三轨 job 与本地三环境门：
       #      test_bindings_*      直接构造 adm.core/geometry/parallel/pw 绑定对象
       #      test_session/        夹具 si_fixtures 导入 adm.session（`from adm import _core` 硬依赖）
       #      test_mcp/            conftest→mcp_cases→si_fixtures 同一硬依赖（装 mcp 后 importorskip 不再跳过）
       #      test_gpu_session/    gpu_cases 模块级导入 adm._core
-      #      test_mpi_session/    夹具 spawn server 二进制（runner 无该二进制，会挂到超时）
+      #      test_mpi_session/    夹具 spawn server 二进制；本 job 没有该二进制时 conftest 的
+      #                           **三层 skip** 会让用例显式跳过（缺二进制 / 缺 mpirun / server_problem），
+      #                           **不是挂到超时**（旧注释勘误，任务卡 23a 核实）
       #
       # test_lint_python_size.py / test_run_scf_matrixfree.py 已不在 ignore 清单：前者用 importlib
       # 载入 tools/lint_python_size.py，壳测试已按标准模式登记 sys.modules（此前 CPython 3.12/3.13
@@ -90,10 +121,11 @@ jobs:
       #
       # ---deselect：
       #   · test_stress_analytic 的 3 条用例经 adm.validation→Session 需要 adm._core（其余用例纯 numpy）。
-      #   · test_symmetry::test_full_grid_path_unchanged 是**逐位 golden**（repr 到最后一比特），
+      #   · R1（test_symmetry::test_full_grid_path_unchanged）是逐位 golden（repr 到最后一比特），
       #     实测在 pip numpy 轮子（自带 OpenBLAS 构建）上给出 1 ulp 差异
       #     （-9.052818928087012 vs 记录 -9.052818928087023），与录制环境（micromamba numpy）不同源。
-      #     **不放宽容差、不改 golden**：本条由本地三环境门覆盖；是否改判据属编排者裁决。
+      #     **不放宽容差、不改 golden**：本条由本地三环境门覆盖。
+      #   R2 在 test_session/（本 job ignore）、R3 无 libxc 时自 skip，故此处只需 R1 的 deselect。
       - name: pytest (pure-Python subset)
         run: |
           python3 -m pytest tests/python -m "not slow" -q \
@@ -112,40 +144,61 @@ jobs:
             --deselect "tests/python/test_symmetry.py::test_full_grid_path_unchanged"
 
   # ------------------------------------------------------------------------------------
-  # 3. build-ctest：C++ 内核 + gtest 单元测试。
+  # 3. build-ctest：C++ 内核 + gtest 单元测试，**多编译器并行矩阵**（ADR-0050 A1.4 + A1.7①）。
   #
-  #    *** EXPERIMENTAL（continue-on-error）***：
-  #    ctest 里有一族「逐位 golden」对照（能量 repr/== 到最后一比特），归约顺序随 BLAS 内核
-  #    （OpenBLAS 按 runner 的 CPU 特性走 AVX2/AVX512 不同实现）与 OMP 线程数变化，托管 runner 与
-  #    本机不是同一台机器 ⇒ 存在 ulp 级差异风险（tests/python/conftest.py 记录的同一教训）。
-  #    首版因此设为非阻塞观察 job：红了先看差多少，**禁在本 workflow 里放宽容差或改 golden**——
-  #    由编排者裁决（任务卡 17d「跨机逐位 golden ulp 风险」条）。首跑稳定绿后可去掉
-  #    `continue-on-error`，属编排者裁决而非本文件自主放宽。
+  #    矩阵四档（`matrix.include` + `fail-fast: false` ⇒ **并行 job，wall-clock≈max 而非 sum**）：
+  #      GCC 12 / 13 / 14 × ubuntu-24.04（noble）→ `experimental: false` = **阻塞门**
+  #      GCC 15           × ubuntu-latest（resolute 26.04）→ `experimental: true` = 观察档
+  #    三档 noble 同 glibc/libm、只变编译器（apt `gcc-12` 12.4 / 默认 13.3 / apt `gcc-14` 14.2），
+  #    变量隔离干净；GCC 15 档同时换了 glibc（2.41 vs noble 2.39）⇒ **混淆变量观察档**。
+  #    矩阵是新容差常数的实测回归验收面：「矩阵全绿」口径 = 12/13/14 三档 + 三轨绿（GCC 15 除外）。
   #
-  #    ADM_HAS_MPI=OFF 首版：托管 runner 单进程即可覆盖内核/几何/平面波/FFT 全链；MPI 2/4 rank
-  #    重跑（tests/CMakeLists.txt 的 *_mpi2/_mpi4）留给本地 abk-mpi 门。翻转 ON 只需改下面一行。
+  #    〔勘误（ADR-0050 A1 / A1.6，2026-12-13）：本节原「首版因此设为非阻塞观察 job
+  #    （continue-on-error）」的描述对 **GCC 12/13/14 三档已失效**——A1.7① 明确裁决三档为
+  #    **并行阻塞门**，故 `continue-on-error` 改为 `${{ matrix.experimental }}`（只有 GCC 15 档仍
+  #    非阻塞）。「红了先看差多少」的观察期语义只保留给 GCC 15 档（转正归编排者后续裁决）。
+  #    原先「靠 continue-on-error 兜跨机 ulp 风险」的思路由**修测试容差设计**（ADR-0050 A1，
+  #    卡 A/B 在测试代码层执行）取代，不再靠 deselect 糊（A1.7⑤）。〕
+  #
+  #    跨机 ulp 风险仍在（ctest 一族「逐位 golden」对照能量 repr/== 到最后一字节，归约顺序随 BLAS
+  #    内核 AVX2/AVX512 与 OMP 线程数变化）：OMP/BLAS 线程数这一维已在 ctest 步钉死
+  #    （OPENBLAS_NUM_THREADS/OMP_NUM_THREADS=1），残留的跨 CPU BLAS 内核选择差异由本矩阵实测覆盖。
+  #    容差设计变更在**测试代码层**经 ADR-0050 A1/A1.6 授权（卡 A/B 做）；
+  #    **禁在本 workflow 里放宽容差或改 golden**（判据变更属编排者裁决，不是本文件的自主放宽）。
+  #
+  #    ADM_HAS_MPI=OFF：单进程覆盖内核/几何/平面波/FFT 全链；MPI 2/4 rank 重跑
+  #    （tests/CMakeLists.txt 的 *_mpi2/_mpi4）**首版不进 CI**（4 rank × 600 s 风险，ADR-0050 D2），
+  #    Python 侧的 MPI 会话由 tracks 的 mpi 轨覆盖。
   #    ADM_BUILD_PYTHON=ON：构建 adm._core（绑定源码也纳入编译门）；但它挂的 ctest 项
-  #    `python_bindings` 会跑**全量** pytest 套件（含需要 GPU/MPI/环境的用例），故 -E 排除，
-  #    纯 Python 面已由上一个 job 覆盖。
-  #
-  #    依赖来源（ADR-0049 D1/D2/D6/D9）：**不再**用 apt 装库，改跑 tools/install_prefix_env.sh
-  #    按 tools/deps-lock.json 把依赖落成 $HOME/soft/abk-deps 伪根（<root>/usr/...），并导出
-  #    ADM_DEPS_ROOT / CMAKE_PREFIX_PATH——这样 configure 期 D2 搜索闸门（缺根即 FATAL_ERROR、
-  #    自带 Find 模块排他搜索）在 CI 真的生效，与本地 module load adm 走同一条获取/版本路径。
-  #    runner 不受 ADR-0006 国内镜像约束域，故用 ADM_ALLOW_ANY_MIRROR=1 显式豁免（D6 约定）。
-  #    **副作用（有意）**：本 job 同时是「托管 runner 能否直连国内镜像」的可达性探针——该步骤
-  #    失败说明镜像不可达，属环境事实，禁在 CI 里改源绕开（回报编排者，见任务卡 23e/23f）。
-  #    CMAKE_BUILD_TYPE 仍留默认（-O0）：ADR-0049 D7 的 Release 默认当前**未落地**，
-  #    Release+NDEBUG 在冻结内核上暴露一批 assert-only unused-* 诊断（修复待裁决），
-  #    详见根 CMakeLists.txt 的 -Werror 注释；禁在此处 cache-only 加 -Wno-* 蒙混。
-  #    基线耦合：伪根的 deb 集合钉在 lock 的 baseline（ubuntu/noble/amd64），故 runner 发行版
-  #    与之不符时 install_prefix_env.sh 会**响亮失败**（不静默混系统库）；若 ubuntu-latest 迁移，
-  #    由编排者更新锁文件基线（禁在 CI 里改判据绕过）。
+  #    `python_bindings` 会跑**全量** pytest 套件（含需要 GPU/MPI/环境的用例），故 -E 排除。
+  #    CMAKE_BUILD_TYPE 留空即走根 CMakeLists 的默认 Release（-O3 且不定义 NDEBUG，ADR-0049 D7）。
   # ------------------------------------------------------------------------------------
   build-ctest:
-    name: build + ctest (experimental, cross-runner ulp risk)
-    runs-on: ubuntu-latest
-    continue-on-error: true
+    # job 名带 GCC 版本，PR 检查面能区分档位（GCC 15 档额外带 experimental 标记）。
+    name: "build + ctest (GCC ${{ matrix.gcc }}${{ matrix.experimental && ', experimental' || '' }})"
+    # pin noble 对齐本机 apt 工具链（GCC 13.3 / cmake 3.28），消 resolute 26.04 GCC 15 / cmake 4
+    # 漂移（ADR-0051 A2.1）；依赖仍全部来自 conda env（发行版无关）。
+    # GCC 15 观察档例外：它**故意**跑 `ubuntu-latest`（= resolute，GCC 15）作混淆变量观察档。
+    runs-on: ${{ matrix.runs-on }}
+    # 只有 GCC 15 观察档非阻塞；GCC 12/13/14 三档为阻塞门（ADR-0050 A1.7①）。
+    continue-on-error: ${{ matrix.experimental }}
+    # 四档并行（fail-fast: false）：任一档红不影响其它档跑完，便于一次看到全部编译器表现。
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - gcc: 12
+            runs-on: ubuntu-24.04
+            experimental: false
+          - gcc: 13
+            runs-on: ubuntu-24.04
+            experimental: false
+          - gcc: 14
+            runs-on: ubuntu-24.04
+            experimental: false
+          - gcc: 15
+            runs-on: ubuntu-latest
+            experimental: true
     steps:
       - uses: actions/checkout@v4
 
@@ -154,39 +207,423 @@ jobs:
         with:
           python-version: "3.12"
 
-      # 只装工具链：库（fftw/openblas/lapack/libxc/gtest/eigen/msgpack/openmpi）全部由锁文件伪根提供。
-      - name: Install toolchain (ADR-0049 D1 — 库不来自 apt)
+      # 工具链来自 apt（cmake/ninja/编译器）；**库**全部由 conda env 提供（ADR-0051 D5）。
+      # 编译器按矩阵档装：noble 默认是 gcc-13，故三档都显式装一份，保证档位=实际编译器。
+      - name: Install toolchain (apt, build tools only)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build build-essential pkg-config curl
+            cmake ninja-build build-essential pkg-config curl bzip2 \
+            gcc-${{ matrix.gcc }} g++-${{ matrix.gcc }}
+          gcc-${{ matrix.gcc }} --version | head -1
+          g++-${{ matrix.gcc }} --version | head -1
 
-      # 伪根填充 + 导出闸门环境。失败即 runner-镜像不可达（见上方注释），不作降级重试。
-      - name: Fetch deps from lock file into pseudo-root (ADR-0049 D1/D9)
+      - name: Install micromamba
         run: |
           set -euo pipefail
-          root="$HOME/soft/abk-deps"
-          ADM_ALLOW_ANY_MIRROR=1 ADM_DEPS_ROOT="$root" bash tools/install_prefix_env.sh
+          mkdir -p "$HOME/.local/bin"
+          # micromamba 只是安装器；版本由 tools/conda-lock.yml 的 sha256 钉死，安装器本身不钉。
+          curl -Ls https://micro.mamba.pm/api/micromamba/linux-64/latest \
+            | tar -xj -C "$HOME/.local/bin" --strip-components=1 bin/micromamba
+          "$HOME/.local/bin/micromamba" --version
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # runner 不受本机国内镜像约束（ADR-0043 D4）：先探 TUNA conda-forge / TUNA ubuntu pool
+      # 是否可达，不可达才退公开源（ADM_ALLOW_ANY_MIRROR=1，ADR-0049 D6）。锁文件 sha256 保证
+      # 换镜像不改包内容；两条都不可达则 job 红——属环境事实，回报编排者，禁在此改判据。
+      - name: Probe TUNA mirrors (fallback to public sources if unreachable)
+        run: |
+          set -euo pipefail
+          channel="https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud/conda-forge"
+          libxc_mirror="https://mirrors.tuna.tsinghua.edu.cn/ubuntu/pool/universe/libx/libxc"
+          public_channel="https://conda.anaconda.org/conda-forge"
+          public_libxc="https://archive.ubuntu.com/ubuntu/pool/universe/libx/libxc"
+          if curl -fsSI --max-time 20 "${channel}/linux-64/repodata.json" >/dev/null; then
+            echo "--- TUNA conda-forge 可达"
+          else
+            echo "::notice::TUNA conda-forge 不可达，runner 改用公开 conda-forge（ADR-0043 D4）"
+            channel="${public_channel}"
+          fi
+          if curl -fsSI --max-time 20 "${libxc_mirror}/libxc_5.2.3.orig.tar.gz" >/dev/null; then
+            echo "--- TUNA ubuntu pool 可达"
+          else
+            echo "::notice::TUNA ubuntu pool 不可达，runner 改用公开 ubuntu archive（ADR-0043 D4）"
+            libxc_mirror="${public_libxc}"
+          fi
           {
-            echo "ADM_DEPS_ROOT=$root"
-            echo "CMAKE_PREFIX_PATH=$root/usr"
-            echo "PKG_CONFIG_PATH=$root/usr/lib/x86_64-linux-gnu/pkgconfig"
-            echo "LD_LIBRARY_PATH=$root/usr/lib/x86_64-linux-gnu:$root/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            echo "ADM_CONDA_CHANNEL=${channel}"
+            echo "ADM_LIBXC_MIRROR_BASE=${libxc_mirror}"
           } >> "$GITHUB_ENV"
+
+      # conda env `adm-deps`：锁文件闭包 + libxc 5.2.3 源码构建（发行版无关，ADR-0051 D5）。
+      - name: Fetch deps into conda env adm-deps (ADR-0051 D5)
+        run: |
+          set -euo pipefail
+          ADM_ALLOW_ANY_MIRROR=1 bash tools/setup_deps_env.sh
+          env_root="$HOME/data/micromamba/envs/adm-deps"
+          {
+            echo "ADM_DEPS_ROOT=$env_root"
+            echo "CMAKE_PREFIX_PATH=$env_root"
+            echo "PKG_CONFIG_PATH=$env_root/lib/pkgconfig"
+            echo "LD_LIBRARY_PATH=$env_root/lib"
+          } >> "$GITHUB_ENV"
+          # conda env 的 bin 里有 mpicc/mpicxx/mpirun（FindMPI 靠 PATH 上的 wrapper 定位实现）。
+          echo "$env_root/bin" >> "$GITHUB_PATH"
 
       - name: Install pybind11 (pip)
         run: python3 -m pip install pybind11
 
+      # 显式指定矩阵档的编译器（apt 的 gcc-13 是 noble 默认，其它档靠这一步才真正切换；
+      # 不指定时 CMake 会用 PATH 上的默认 gcc，矩阵就退化成同一档跑四遍）。
       - name: Configure (serial, in-tree _core)
         run: |
           cmake -S . -B build-ci -G Ninja \
             -DADM_HAS_MPI=OFF \
             -DADM_BUILD_PYTHON=ON \
+            -DCMAKE_C_COMPILER=gcc-${{ matrix.gcc }} \
+            -DCMAKE_CXX_COMPILER=g++-${{ matrix.gcc }} \
             -DPython_EXECUTABLE="$(command -v python3)" \
             -Dpybind11_DIR="$(python3 -m pybind11 --cmakedir)"
 
       - name: Build
         run: cmake --build build-ci --parallel "$(nproc)"
 
+      # CI 口径：运行期钉单线程。托管 runner（4 核）上 OpenBLAS 默认多线程 ⇒ 特征向量在简并
+      # 子空间里的旋转与归约顺序非确定 ⇒ 容差型 C++ 测试（KbForceProjectorConsistency /
+      # KbForceMutation / Vloc ratio 等）出现 O(1) 级差异；本机单线程稳定故本地门绿。
+      # 只钉**运行期**（configure/build 与线程数无关），禁改容差 / golden / 数值核。
+      # 〔勘误（ADR-0050 A1 / A1.6，2026-12-13）：其中的「禁改容差」是**本 workflow 自身**的约束
+      # （判据不放宽）；测试层容差设计（对消主导量改相对容差、修不可达绝对地板）已经用户裁决
+      # 授权修复，由卡 A/B 在 tests/ 里执行，不属本文件放宽容差。〕
+      # 〔superseded by ADR-0050 A1.8①，2026-12-13：该归因对 vloc_test/kb_force_test 已实测否证——
+      #   这两个二进制不链 libopenblas（ldd），钉单线程后 GCC15 档仍红，本机逐位相等且 ASan/UBSan 干净。
+      #   O(1) 实为 resolute 面既有可移植性缺陷，见卡 23k-e §7.2。钉线程 env 本身保留：
+      #   对链 BLAS 的 9 个会话核族二进制仍可能有效，不在本勘误范围。〕
       - name: ctest
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+          OMP_NUM_THREADS: "1"
         run: ctest --test-dir build-ci --output-on-failure -E python_bindings
+
+  # ------------------------------------------------------------------------------------
+  # 4. tracks：三轨 Python 端到端覆盖（ADR-0050 D2）。矩阵三档，**experimental**
+  #    （continue-on-error，ADR-0050 D3 phase b）+ 显式 deselect 逐位 golden R1-R3。
+  #
+  #    threading  _core（MPI=OFF + Python=ON）+ test_bindings_* / test_session / test_mcp
+  #    libxc      run_scf 数值面（纯 numpy + ctypes 桥，ADR-0031；要 libxc 库，不要 _core）
+  #    mpi        双构建树（build-server-off: MPI=OFF+Python=ON+serial server；
+  #               build-server: MPI=ON+server）+ mpirun + P=1/多 rank 会话测试；
+  #               **首版排除 C++ MPI ctest**（_mpi2/_mpi4，4 rank × 600 s 风险，ADR-0050 D2）
+  #
+  #    测试入口统一 tools/run_python_tests.sh 的对应模式（ADR-0050 D5：六模式，永不钉线程数，
+  #    bitwise/subprocess 目录串行）。该脚本自己从 ADM_DEPS_ROOT 导 PATH/LD_LIBRARY_PATH/
+  #    OPAL_PREFIX/ADM_SERVER_BIN，故这里只给 ADM_PYTHON。
+  #
+  #    **CI 口径例外——运行步钉单线程确定性**：runner 脚本「永不钉线程」是为**本机**逐位 golden
+  #    保留 BLAS 归约序（conftest 教训：本机 OMP=1 会让逐位 golden 红）；CI 无逐位 golden
+  #    （R1-R3 已 deselect，`-m "not bitwise"` 兜底），跨机多线程反而是 oracle 容差测试（~1e-8）
+  #    非确定差异的来源。脚本既**不设置也不 unset** 线程 env，故在 Run * track 运行步给
+  #    OPENBLAS_NUM_THREADS=1 / OMP_NUM_THREADS=1 即生效，本机默认口径不变。
+  # ------------------------------------------------------------------------------------
+  tracks:
+    name: track-${{ matrix.track }} (experimental, cross-runner ulp risk)
+    # pin noble 对齐本机 apt 工具链（GCC 13.3 / cmake 3.28），消 resolute 26.04 GCC 15 / cmake 4
+    # 漂移（ADR-0051 A2.1）；依赖仍全部来自 conda env（发行版无关）。
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    # mpi 轨独占 60 min 裕度（原 45 min）：过去的一次 29m32s 不是真跑满，而是 mpi 轨 P=4 启动
+    # 即失败的「快退」耗时（OpenMPI slot 不足，见 Run mpi track 步的超订修）。超订修好后 4 rank
+    # 会真跑数值，且 2 物理核上 4 rank 超订本身更慢 ⇒ 需要更多时间，不能沿用旧的 45 min。
+    # threading / libxc 两轨远快于此，这个上限对它们只是安全边界。
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        track: [threading, libxc, mpi]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install toolchain (apt, build tools only)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build build-essential pkg-config curl bzip2
+
+      - name: Install micromamba
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          curl -Ls https://micro.mamba.pm/api/micromamba/linux-64/latest \
+            | tar -xj -C "$HOME/.local/bin" --strip-components=1 bin/micromamba
+          "$HOME/.local/bin/micromamba" --version
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Probe TUNA mirrors (fallback to public sources if unreachable)
+        run: |
+          set -euo pipefail
+          channel="https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud/conda-forge"
+          libxc_mirror="https://mirrors.tuna.tsinghua.edu.cn/ubuntu/pool/universe/libx/libxc"
+          public_channel="https://conda.anaconda.org/conda-forge"
+          public_libxc="https://archive.ubuntu.com/ubuntu/pool/universe/libx/libxc"
+          if curl -fsSI --max-time 20 "${channel}/linux-64/repodata.json" >/dev/null; then
+            echo "--- TUNA conda-forge 可达"
+          else
+            echo "::notice::TUNA conda-forge 不可达，runner 改用公开 conda-forge（ADR-0043 D4）"
+            channel="${public_channel}"
+          fi
+          if curl -fsSI --max-time 20 "${libxc_mirror}/libxc_5.2.3.orig.tar.gz" >/dev/null; then
+            echo "--- TUNA ubuntu pool 可达"
+          else
+            echo "::notice::TUNA ubuntu pool 不可达，runner 改用公开 ubuntu archive（ADR-0043 D4）"
+            libxc_mirror="${public_libxc}"
+          fi
+          {
+            echo "ADM_CONDA_CHANNEL=${channel}"
+            echo "ADM_LIBXC_MIRROR_BASE=${libxc_mirror}"
+          } >> "$GITHUB_ENV"
+
+      - name: Fetch deps into conda env adm-deps (ADR-0051 D5)
+        run: |
+          set -euo pipefail
+          ADM_ALLOW_ANY_MIRROR=1 bash tools/setup_deps_env.sh
+          env_root="$HOME/data/micromamba/envs/adm-deps"
+          {
+            echo "ADM_DEPS_ROOT=$env_root"
+            echo "CMAKE_PREFIX_PATH=$env_root"
+            echo "PKG_CONFIG_PATH=$env_root/lib/pkgconfig"
+            echo "LD_LIBRARY_PATH=$env_root/lib"
+          } >> "$GITHUB_ENV"
+          # conda env 的 bin 里有 mpicc/mpicxx/mpirun（FindMPI 靠 PATH 上的 wrapper 定位实现）。
+          echo "$env_root/bin" >> "$GITHUB_PATH"
+
+      - name: Install Python test dependencies
+        run: |
+          python3 -m pip install numpy pytest pytest-timeout pytest-xdist \
+            msgpack ase mcp spglib pybind11
+
+      # -- threading：_core（MPI=OFF）解锁 test_bindings_* / test_session / test_mcp。
+      #    R2（test_session/test_reference/test_bitwise_golden.py）在此轨收集范围，显式 deselect；
+      #    模式本身另有 `-m "not bitwise"` 兜底（双保险，逐位永不进 CI）。
+      - name: Build _core (threading tree)
+        if: matrix.track == 'threading'
+        run: |
+          cmake -S . -B build-py -G Ninja \
+            -DADM_HAS_MPI=OFF \
+            -DADM_BUILD_PYTHON=ON \
+            -DPython_EXECUTABLE="$(command -v python3)" \
+            -Dpybind11_DIR="$(python3 -m pybind11 --cmakedir)"
+          cmake --build build-py --parallel "$(nproc)"
+
+      - name: Run threading track
+        if: matrix.track == 'threading'
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+          OMP_NUM_THREADS: "1"
+        run: |
+          ADM_PYTHON=python3 bash tools/run_python_tests.sh threading \
+            --deselect "tests/python/test_session/test_reference/test_bitwise_golden.py::test_reference_terminal_arrays_are_bitwise_stable"
+
+      # -- libxc：run_scf 参考链（纯 numpy + ctypes 桥）不需要 _core 构建，但要 libxc 库；
+      #    ADM_DEPS_ROOT 指向的 conda env 里就有源码构建的 5.2.3（python/adm/scf/libxc.py 搜
+      #    <env>/lib）。R3（libxc 版本 + BLAS 双敏感）显式 deselect。
+      - name: Run libxc track
+        if: matrix.track == 'libxc'
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+          OMP_NUM_THREADS: "1"
+        run: |
+          ADM_PYTHON=python3 bash tools/run_python_tests.sh libxc \
+            --deselect "tests/python/test_scf/test_gga_forces.py::test_nspin1_lda_forces_are_bitwise_unchanged"
+
+      # -- mpi：双构建树。build-server-off 产 serial server（P=1 直连）+ _core（会话层要）；
+      #    build-server 产 MPI server（mpirun -n P）。runner 脚本从这两个 build 目录自动导出
+      #    ADM_SERVER_BIN_SERIAL / ADM_SERVER_BIN。
+      - name: Build MPI track trees (serial server + _core, MPI server)
+        if: matrix.track == 'mpi'
+        run: |
+          cmake -S . -B build-server-off -G Ninja \
+            -DADM_HAS_MPI=OFF \
+            -DADM_BUILD_PYTHON=ON \
+            -DADM_BUILD_SERVER=ON \
+            -DPython_EXECUTABLE="$(command -v python3)" \
+            -Dpybind11_DIR="$(python3 -m pybind11 --cmakedir)"
+          cmake --build build-server-off --parallel "$(nproc)"
+          cmake -S . -B build-server -G Ninja \
+            -DADM_HAS_MPI=ON \
+            -DADM_BUILD_PYTHON=OFF \
+            -DADM_BUILD_SERVER=ON
+          cmake --build build-server --parallel "$(nproc)"
+
+      - name: Run mpi track
+        if: matrix.track == 'mpi'
+        # 线程 env 经 ServerProcess._environment()（dict(os.environ)）传给 mpirun 与各 rank，
+        # 无需 -x；mpirun 默认把自身环境转发给本地 rank。
+        #
+        # OMPI_MCA_rmaps_base_oversubscribe=1（ADR-0050 A1.7④ 的落地形态）：
+        #   托管 runner 是 4 vCPU，但 OpenMPI 4.1.6（conda `adm-deps` 提供）**按物理核计 slot**
+        #   ⇒ 只有 2 slot；P=4 的会话直接报 `There are not enough slots available in the system
+        #   to satisfy the 4 slots` 而**启动失败**（该失败会毒化一次性建 ranks=1/2/4 的夹具，
+        #   连带 P=1/P=2 用例一起红）。
+        #   为何走 env 而不是 `mpirun --oversubscribe`：本机 MPI（abk-mpi）是 **MPICH 5.0.2
+        #   （Hydra）**，实测 `--oversubscribe` 报 `unrecognized argument oversubscribe` 直接失败
+        #   ⇒ 无条件写进产品代码会把本机门打红。MPICH 忽略 `OMPI_MCA_*`，故 env 层修法两套 MPI 通吃，
+        #   产品代码零改。该 MCA 参数经 `ompi_info --param rmaps base --level 9` 确认存在于 4.1.6。
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+          OMP_NUM_THREADS: "1"
+          OMPI_MCA_rmaps_base_oversubscribe: "1"
+        run: |
+          # test_mpi_session 无录制长小数（同 run client-vs-server 逐位，ORACLE_TOL=1e-8），
+          # 故这里没有 R1-R3 可 deselect；跨机 ulp 风险仍由 continue-on-error 兜底。
+          ADM_PYTHON=python3 bash tools/run_python_tests.sh mpi
+
+  # ------------------------------------------------------------------------------------
+  # 5. build-server-gcc15：GCC 15 下的 compute-server **构建观察 / 数据采集** job
+  #    （ADR-0050 A1.7① 背景②：resolute GCC 15 报 `new_allocator.h` 的 -Wstringop 类告警，
+  #    撞全仓 -Werror 打挂 mpi 轨构建）。
+  #
+  #    本 job 的唯一产出是**告警原文**，供后续 investigator 诊断卡判根因
+  #    （本仓代码 vs conda libstdc++ 头）。因此：
+  #      * `continue-on-error: true` —— 红不阻塞 PR，属观察档；
+  #      * **只构建、不跑测试** —— 这是数据采集，不是覆盖门；
+  #      * **禁修告警、禁加 -Wno-*、禁改 src/**（ADR-0049 D7 明禁抑制；修它待诊断后用户裁决）。
+  #
+  #    构建双树与 tracks 的 mpi 轨一致（build-server-off: MPI=OFF+Python=ON+SERVER=ON；
+  #    build-server: MPI=ON+SERVER=ON），且**两棵都要尝试**：第一棵失败也继续第二棵，
+  #    最后以非零退出（`set +e` + 失败计数），确保一次 job 采到尽可能多的告警。
+  # ------------------------------------------------------------------------------------
+  build-server-gcc15:
+    name: build compute server (GCC 15, experimental diagnosis)
+    # `ubuntu-latest` 现为 resolute 26.04（默认 GCC 15）——这正是暴露该告警的工具链；
+    # 故本 job **故意不 pin noble**（contrast: build-ctest / tracks 仍 pin noble，ADR-0051 A2.1）。
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    # 双树构建串行（每棵 ~数分钟）；给足裕度，超时会影响另两条结论的采集。
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install toolchain (apt, build tools only)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build build-essential pkg-config curl bzip2
+          # 记录实际编译器版本：本 job 断言的是「GCC 15 的告警」，版本须落在日志里可核。
+          gcc --version | head -1
+          g++ --version | head -1
+          cmake --version | head -1
+
+      - name: Install micromamba
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          curl -Ls https://micro.mamba.pm/api/micromamba/linux-64/latest \
+            | tar -xj -C "$HOME/.local/bin" --strip-components=1 bin/micromamba
+          "$HOME/.local/bin/micromamba" --version
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Probe TUNA mirrors (fallback to public sources if unreachable)
+        run: |
+          set -euo pipefail
+          channel="https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud/conda-forge"
+          libxc_mirror="https://mirrors.tuna.tsinghua.edu.cn/ubuntu/pool/universe/libx/libxc"
+          public_channel="https://conda.anaconda.org/conda-forge"
+          public_libxc="https://archive.ubuntu.com/ubuntu/pool/universe/libx/libxc"
+          if curl -fsSI --max-time 20 "${channel}/linux-64/repodata.json" >/dev/null; then
+            echo "--- TUNA conda-forge 可达"
+          else
+            echo "::notice::TUNA conda-forge 不可达，runner 改用公开 conda-forge（ADR-0043 D4）"
+            channel="${public_channel}"
+          fi
+          if curl -fsSI --max-time 20 "${libxc_mirror}/libxc_5.2.3.orig.tar.gz" >/dev/null; then
+            echo "--- TUNA ubuntu pool 可达"
+          else
+            echo "::notice::TUNA ubuntu pool 不可达，runner 改用公开 ubuntu archive（ADR-0043 D4）"
+            libxc_mirror="${public_libxc}"
+          fi
+          {
+            echo "ADM_CONDA_CHANNEL=${channel}"
+            echo "ADM_LIBXC_MIRROR_BASE=${libxc_mirror}"
+          } >> "$GITHUB_ENV"
+
+      - name: Fetch deps into conda env adm-deps (ADR-0051 D5)
+        run: |
+          set -euo pipefail
+          ADM_ALLOW_ANY_MIRROR=1 bash tools/setup_deps_env.sh
+          env_root="$HOME/data/micromamba/envs/adm-deps"
+          {
+            echo "ADM_DEPS_ROOT=$env_root"
+            echo "CMAKE_PREFIX_PATH=$env_root"
+            echo "PKG_CONFIG_PATH=$env_root/lib/pkgconfig"
+            echo "LD_LIBRARY_PATH=$env_root/lib"
+          } >> "$GITHUB_ENV"
+          echo "$env_root/bin" >> "$GITHUB_PATH"
+
+      - name: Install pybind11 (pip)
+        run: python3 -m pip install pybind11
+
+      # `set +e`：本 job 允许构建失败（它正是来采失败原文的），但**两棵树都要尝试**，
+      # 故不能用默认的 `bash -e` 让第一棵失败即中断；末尾用失败计数还原非零退出。
+      - name: Build both trees, collect warnings (do not fail fast)
+        run: |
+          set +e
+          fails=0
+          c_compiler="$(command -v gcc)"
+          cxx_compiler="$(command -v g++)"
+          build_tree() {
+            local tree="$1"
+            shift
+            echo "=== [${tree}] configure（编译器：$("$c_compiler" --version | head -1)）"
+            cmake -S . -B "$tree" -G Ninja "$@" 2>&1 | tee "${tree}-configure.log"
+            local rc=${PIPESTATUS[0]}
+            if [ "$rc" -ne 0 ]; then
+              echo "::warning::${tree} configure 失败（exit ${rc}），仍继续下一棵树"
+              fails=$((fails + 1))
+              return 0
+            fi
+            echo "=== [${tree}] build"
+            cmake --build "$tree" --parallel 4 2>&1 | tee "${tree}-build.log"
+            rc=${PIPESTATUS[0]}
+            if [ "$rc" -ne 0 ]; then
+              echo "::warning::${tree} build 失败（exit ${rc}）"
+              fails=$((fails + 1))
+            fi
+            return 0
+          }
+
+          build_tree build-server-off \
+            -DADM_HAS_MPI=OFF \
+            -DADM_BUILD_PYTHON=ON \
+            -DADM_BUILD_SERVER=ON \
+            -DCMAKE_C_COMPILER="$c_compiler" \
+            -DCMAKE_CXX_COMPILER="$cxx_compiler" \
+            -DPython_EXECUTABLE="$(command -v python3)" \
+            -Dpybind11_DIR="$(python3 -m pybind11 --cmakedir)"
+
+          build_tree build-server \
+            -DADM_HAS_MPI=ON \
+            -DADM_BUILD_PYTHON=OFF \
+            -DADM_BUILD_SERVER=ON \
+            -DCMAKE_C_COMPILER="$c_compiler" \
+            -DCMAKE_CXX_COMPILER="$cxx_compiler"
+
+          # 告警原文汇总：诊断卡直接看这一段即可（完整日志留在上面各步输出与 *.log 文件里）。
+          echo "=== GCC 15 告警 / 错误原文汇总（供诊断卡）"
+          grep -nE "warning:|error:" build-server*-configure.log build-server*-build.log 2>/dev/null | head -400 \
+            || echo "--- 未匹配到 warning:/error: 行"
+
+          if [ "$fails" -ne 0 ]; then
+            echo "::warning::共 ${fails} 个构建阶段失败（本 job 为 GCC 15 观察/数据采集，不阻塞 PR）"
+            exit 1
+          fi
+          echo "=== 两棵树均构建成功（GCC 15 下无 -Werror 阻断）"
