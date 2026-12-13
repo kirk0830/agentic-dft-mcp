@@ -152,6 +152,11 @@
   `OPENBLAS_NUM_THREADS=1` / `OMP_NUM_THREADS=1`——托管 runner 多线程 BLAS 使特征向量简并子空间旋转
   与归约序非确定，导致容差型 C++ 测试 O(1) 级假红与 Python oracle ~1e-8 超容差；本地门（含逐位
   golden）口径不变（runner 脚本仍不钉线程），零容差/golden/数值核改动。
+- **CI 构建 job pin noble 工具链（ADR-0051 A2.1）**：`ubuntu-latest` 已升 resolute 26.04（apt 侧
+  GCC 15 + cmake 4.2.3），与本机 noble（GCC 13.3 / cmake 3.28）漂移——GCC 15 新增 `-Werror` 告警
+  打挂 mpi 轨构建。故 `build-ctest` 与 `tracks` 三轨 job 的 `runs-on` 改 `ubuntu-24.04`（工具链对齐
+  本机）；`lint` / `python-pure` 不依赖 C++ 工具链，仍用 `ubuntu-latest`。依赖获取仍全走 conda env，
+  发行版无关，零容差/golden/数值核改动。
 
 ### 不变
 

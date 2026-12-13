@@ -12,6 +12,10 @@
 # conda-forge 闭包 + libxc 5.2.3 源码纯 C 构建 + LAPACK 由 OpenBLAS 提供），**不再**有 deb 伪根
 # / apt 库 / 发行版 baseline 耦合 ⇒ runner 发行版无关（`ubuntu-latest` 随 GitHub 升级即可，
 # 无需 pin ubuntu-24.04；ADR-0050 D4 的 pin noble 已被 ADR-0051 D5 supersede）。
+# 〔勘误（ADR-0051 A2.1，2026-12-13）：**依赖获取**仍发行版无关，但 `ubuntu-latest` 已升 resolute
+# 26.04（apt 侧 GCC 15 + cmake 4.2.3）与本机 noble（GCC 13.3 / cmake 3.28）漂移，GCC 15 新增
+# -Werror 告警打挂 mpi 轨构建 ⇒ **依赖 C++ 工具链的 job（build-ctest / tracks）重新 pin
+# ubuntu-24.04**；lint / python-pure 不依赖 C++ 工具链，仍用 `ubuntu-latest`。〕
 # 需要 C++ 依赖的 job 统一步骤：装工具链（apt 只提供 cmake/ninja/编译器）→ 装 micromamba →
 # 探 TUNA 可达性 → tools/setup_deps_env.sh 建 env → 导出 ADM_DEPS_ROOT/CMAKE_PREFIX_PATH。
 # 镜像口径：runner 不受本机国内镜像约束（ADR-0043 D4），故 TUNA 不可达时用公开 conda-forge
@@ -153,7 +157,9 @@ jobs:
   # ------------------------------------------------------------------------------------
   build-ctest:
     name: build + ctest (experimental, cross-runner ulp risk)
-    runs-on: ubuntu-latest
+    # pin noble 对齐本机 apt 工具链（GCC 13.3 / cmake 3.28），消 resolute 26.04 GCC 15 / cmake 4
+    # 漂移（ADR-0051 A2.1）；依赖仍全部来自 conda env（发行版无关）。
+    runs-on: ubuntu-24.04
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
@@ -268,7 +274,9 @@ jobs:
   # ------------------------------------------------------------------------------------
   tracks:
     name: track-${{ matrix.track }} (experimental, cross-runner ulp risk)
-    runs-on: ubuntu-latest
+    # pin noble 对齐本机 apt 工具链（GCC 13.3 / cmake 3.28），消 resolute 26.04 GCC 15 / cmake 4
+    # 漂移（ADR-0051 A2.1）；依赖仍全部来自 conda env（发行版无关）。
+    runs-on: ubuntu-24.04
     continue-on-error: true
     timeout-minutes: 45
     strategy:
