@@ -275,6 +275,10 @@ jobs:
 
       # 显式指定矩阵档的编译器（apt 的 gcc-13 是 noble 默认，其它档靠这一步才真正切换；
       # 不指定时 CMake 会用 PATH 上的默认 gcc，矩阵就退化成同一档跑四遍）。
+      # GCC15 观察档（resolute apt g++-15 15.2.0-16ubuntu1）确证 SLP 向量化错编 kb_force_test
+      # 的测试侧分量循环（sanitizer 净 + -O2/-O3 同值红 + 关 SLP 即绿 + GCC14 绿；上游机制家族
+      # PR126225）⇒ 仅该档注入 -fno-tree-slp-vectorize 规避，使观察档 2 条 KbForce 红转绿
+      # （ADR-0050 A1.10）。noble 12/13/14 阻塞门 flags 空（不变、仍行使 SLP）；观察档地位不变。
       - name: Configure (serial, in-tree _core)
         run: |
           cmake -S . -B build-ci -G Ninja \
@@ -282,6 +286,7 @@ jobs:
             -DADM_BUILD_PYTHON=ON \
             -DCMAKE_C_COMPILER=gcc-${{ matrix.gcc }} \
             -DCMAKE_CXX_COMPILER=g++-${{ matrix.gcc }} \
+            -DCMAKE_CXX_FLAGS="${{ matrix.gcc == 15 && '-fno-tree-slp-vectorize' || '' }}" \
             -DPython_EXECUTABLE="$(command -v python3)" \
             -Dpybind11_DIR="$(python3 -m pybind11 --cmakedir)"
 
