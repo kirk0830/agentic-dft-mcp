@@ -24,6 +24,12 @@ from si_fixtures import (
     scatter_rows,
 )
 
+#: 往返/派生量判据的相对项（house norm ``atol + HOUSE_RTOL·|reference|``，卡 B ``assert_close``
+#: 同形；复用卡 B ``GOLDEN_RTOL = 1e-10`` 同值，禁重复校准；与 rank 无关，不接 MPI 分档）。
+#: A1.7② 实测定档：本机 abk-py 实测 hpsi 对照 dev = 0.0 @ scale 9.75、密度往返 dev = 6.94e-17
+#: @ scale 7.02e-2 ⇒ 选定 1e-10，裕度 ≫3×；原绝对底 1e-14 保留作小量地板。
+HOUSE_RTOL = 1e-10
+
 
 def test_repeated_views_alias_same_memory(si_resident) -> None:
     session = si_resident["session"]
@@ -94,7 +100,7 @@ def test_python_staging_is_consumed_by_cpp_hpsi() -> None:
     psi = rng.standard_normal((SI_NBAND, waves)) + 1j * rng.standard_normal((SI_NBAND, waves))
     result = np.zeros_like(psi)
     session.hpsi(0, psi, result)
-    assert np.allclose(result, kinetic[None, :] * psi, rtol=0.0, atol=1e-14)
+    assert np.allclose(result, kinetic[None, :] * psi, rtol=HOUSE_RTOL, atol=1e-14)
 
 
 def test_cpp_density_is_read_back_bitwise(si_resident) -> None:
@@ -103,9 +109,9 @@ def test_cpp_density_is_read_back_bitwise(si_resident) -> None:
     rows = density_rows(session)
     density_grid = gather_rows(session.rho_grid(), rows)
     reference = density_from_wfc(session, 0)
-    assert np.allclose(density_grid, reference, rtol=0.0, atol=1e-14)
+    assert np.allclose(density_grid, reference, rtol=HOUSE_RTOL, atol=1e-14)
     roundtrip = scatter_rows(session.rho_grid(), rows, session.ngrid_x * session.ngrid_y * session.ngrid_z)
-    assert np.allclose(roundtrip, reference, rtol=0.0, atol=1e-14)
+    assert np.allclose(roundtrip, reference, rtol=HOUSE_RTOL, atol=1e-14)
 
 
 def test_accept_wfc_rebinds_views_to_back_buffer() -> None:

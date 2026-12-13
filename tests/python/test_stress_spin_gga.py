@@ -654,11 +654,17 @@ def _split_species(state, count=2):
 @pytest.mark.slow
 @needs_libxc
 def test_multispecies_gga_closed_loop():
-    """多物种 × GGA：逐物种循环与 GGA 项正交（直积），拆物种后解析应力逐位不变且闭环保真。
+    """多物种 × GGA：逐物种循环与 GGA 项正交（直积）；本地同构建拆分不变性哨兵 + FD 闭环保真。
 
     ``tests/data`` 只有一份 PBE 赝势（``Si_ONCV_PBE-1.0.upf``），故"多物种"取同一赝势的两物种表示
     （每个原子一物种）：④⑤⑦ 走逐物种循环，③ 走 GGA 对角+通量，两者无共享状态。若逐物种循环
     误用总结构因子 / 总 ``E_loc`` / 全原子 KB，拆物种后的总装必然偏离单物种值。
+
+    拆分不变性的诚实口径：这里是**本地同构建拆分不变性哨兵**——同核不同物种循环分组
+    （单物种扁平 state vs ``_split_species`` 拆逐原子一物种）并非代数恒等，分组噪声在同机
+    同 libxc 构建下确定性，但**非跨机逐位声明**（旧 docstring「逐位不变」无跨机证据，已勘误）。
+    本机实测 ``max|single.total - multiple.total| = 7.264e-18``（见下方 print，@slow 不进三轨），
+    纯绝对 ``GOLDEN_TOL = 1e-12`` 判据保留，裕度 ≫3×（ADR-0050 A1.1① 不适用：本地哨兵非对消量）。
     """
     config = _si_pbe_config(1)
     result, _ = reference_scf_with_wfc(config, **GGA_SCF)

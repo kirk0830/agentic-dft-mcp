@@ -44,6 +44,12 @@ EIGEN_TOL_TIGHT = 1e-13
 EVAL_TOL = 1e-10
 #: 扰动幅度：足以让预条件残差升到 ~1e-1，远超 1e-11 阈值。
 PERTURBATION_SCALE = 0.05
+#: 本征值/正交性对照的相对项（house norm ``atol + HOUSE_RTOL·|reference|``，卡 B ``assert_close``
+#: 同形；复用卡 B ``ORACLE_RTOL = 1e-6`` 同值，禁重复校准；与 rank 无关，不接 MPI 分档）。
+#: A1.7② 实测定档：本机 abk-py 实测最坏 ``max|Δeval| = 3.33e-13`` @ scale 2.59e-1
+#: （相对 1.28e-12），正交/往返量 dev ≤ 1.6e-15 @ scale O(1) ⇒ 选定 1e-6，裕度 ≫3×；
+#: 原绝对底（``EVAL_TOL`` / 1e-14 / 1e-12）全部保留作小量地板。
+HOUSE_RTOL = 1e-6
 
 
 def _core_density(session, basis, pseudopotential) -> np.ndarray:
@@ -141,7 +147,7 @@ def test_init_wfc_writes_lowest_kinetic_unit_vectors(warm_setup) -> None:
     expected = np.zeros_like(front)
     expected[np.arange(SI_NBAND), picks] = 1.0
     assert np.array_equal(front, expected)
-    assert np.allclose(front @ front.conj().T, np.eye(SI_NBAND), atol=1e-14)
+    assert np.allclose(front @ front.conj().T, np.eye(SI_NBAND), rtol=HOUSE_RTOL, atol=1e-14)
 
 
 def test_empty_front_is_rejected(invariant_front) -> None:
@@ -163,7 +169,7 @@ def test_invariant_subspace_takes_rr_bypass(invariant_front) -> None:
     )
     assert used_rr_bypass is True
     assert status == _core.binding.RayleighRitzStatus.OK
-    assert np.allclose(evals, invariant_front["dense_evals"][:SI_NBAND], atol=EVAL_TOL)
+    assert np.allclose(evals, invariant_front["dense_evals"][:SI_NBAND], rtol=HOUSE_RTOL, atol=EVAL_TOL)
 
 
 def test_perturbed_subspace_falls_to_davidson(perturbed_front) -> None:
@@ -177,7 +183,7 @@ def test_perturbed_subspace_falls_to_davidson(perturbed_front) -> None:
     )
     assert used_rr_bypass is False
     assert status == _core.binding.DavidsonStatus.OK
-    assert np.allclose(evals, perturbed_front["dense_evals"][:SI_NBAND], atol=EVAL_TOL)
+    assert np.allclose(evals, perturbed_front["dense_evals"][:SI_NBAND], rtol=HOUSE_RTOL, atol=EVAL_TOL)
 
 
 @pytest.mark.parametrize("front_fixture", ["invariant_front", "perturbed_front"])
@@ -198,7 +204,7 @@ def test_criterion_matches_matrixfree_oracle(warm_setup, front_fixture, request)
     evals_oracle, _psi_ritz, residual_oracle = _calc_rayleigh_ritz_once(
         apply_h, coefficients, SI_NBAND, np.asarray(session.kinetic(0))
     )
-    assert np.allclose(evals_module, evals_oracle, atol=EVAL_TOL)
+    assert np.allclose(evals_module, evals_oracle, rtol=HOUSE_RTOL, atol=EVAL_TOL)
     assert (residual_module < WARM_START_RESIDUAL_NORM) == (
         residual_oracle < WARM_START_RESIDUAL_NORM
     )
@@ -222,8 +228,9 @@ def test_accept_swaps_wfc_front_and_evals_views(invariant_front) -> None:
     assert not np.shares_memory(old_front, new_front)
     assert not np.shares_memory(new_front, session.wfc_back(0))
     assert not np.shares_memory(evals, session.evals(0))
-    assert np.allclose(np.asarray(session.evals(0)), evals, atol=1e-14)
+    assert np.allclose(np.asarray(session.evals(0)), evals, rtol=HOUSE_RTOL, atol=1e-14)
     assert np.allclose(
-        np.asarray(new_front) @ np.asarray(new_front).conj().T, np.eye(SI_NBAND), atol=1e-12
+        np.asarray(new_front) @ np.asarray(new_front).conj().T, np.eye(SI_NBAND),
+        rtol=HOUSE_RTOL, atol=1e-12
     )
-    assert np.allclose(evals, invariant_front["dense_evals"][:SI_NBAND], atol=EVAL_TOL)
+    assert np.allclose(evals, invariant_front["dense_evals"][:SI_NBAND], rtol=HOUSE_RTOL, atol=EVAL_TOL)

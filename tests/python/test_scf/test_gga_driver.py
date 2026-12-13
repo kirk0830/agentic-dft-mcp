@@ -84,6 +84,11 @@ TOL_ZETA0_DENSITY = 1e-7
 TOL_ZETA0_SPECTRUM = 1e-8
 #: GGA 力经 07 的容差（eV/Å）：理想金刚石位置残力实测 ~1e-12（ζ=0 与播种解一致到 4e-12）。
 TOL_FORCE_EV_PER_ANGSTROM = 1e-4
+#: XC 能量 vs 同核重算的相对项（house norm ``abs + XC_RTOL·|reference|``，卡 B ``assert_close``
+#: 同形；复用卡 B ``GOLDEN_RTOL = 1e-10`` 同值，禁重复校准；与 rank 无关，不接 MPI 分档）。
+#: A1.7② 实测定档：本机 abk-py + libxc 实测 ``dif = 0.0``（模块 docstring 记录）@ |xc| O(1) ⇒
+#: 选定 1e-10，裕度 ≫3×；原绝对底 1e-12 保留作小量地板；ζ=0 硬门等物理判据不动。
+XC_RTOL = 1e-10
 EV_PER_HARTREE_BOHR = HARTREE_TO_EV * BOHR_PER_ANGSTROM
 
 
@@ -144,7 +149,7 @@ def test_nspin1_gga_scf_converges_and_uses_the_gga_kernel():
         result["rho_grid"], pws["g_cart"], tuple(pws["grid_shape"])
     )
     recomputed_xc = (pws["volume"] / pws["npt"]) * np.sum(result["rho_grid"] * exc)
-    assert terms["xc"] == pytest.approx(recomputed_xc, rel=0.0, abs=1e-12)
+    assert terms["xc"] == pytest.approx(recomputed_xc, rel=XC_RTOL, abs=1e-12)
     assert terms["xc"] < 0.0 and np.all(np.isfinite(vxc))
 
     # 自洽恒等式：H 里的 v_xc（含 GGA 散度项）与能量里的 v_xc 必须是同一个场（实测 |gap| ≤ 5e-9）。

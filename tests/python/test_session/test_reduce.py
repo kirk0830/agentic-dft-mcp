@@ -49,6 +49,15 @@ from si_fixtures import (
 
 ENERGY_TOL = 1e-6
 DENSITY_TOL = 1e-6
+#: 能量/密度归约 vs run_scf 的相对项（house norm ``atol + SCF_RTOL·|reference|``，卡 B ``assert_close``
+#: 同形；复用卡 B ``ORACLE_RTOL = 1e-6`` 同值，禁重复校准；与 rank 无关，不接 MPI 分档）。
+#: A1.7② 实测定档：本机 abk-py 归约链实测最坏 ``max|ΔE| = 3.93e-8`` @ scale 9.05（相对 4.3e-9）、
+#: ``max|Δρ| = 4.18e-8`` @ scale 1.22e-1（相对 3.4e-7）⇒ 选定 1e-6，裕度 27×~230×（≥3×）。
+#: 物理不变量（``Σρ`` / ``n_electrons``）与反证量（``not isclose``）保持纯绝对，不动。
+SCF_RTOL = 1e-6
+#: 同核现算 / 闭式解析式对照的相对项（house norm，卡 B ``GOLDEN_RTOL = 1e-10`` 同值禁用重复校准）。
+#: A1.7② 实测定档：本机 abk-py 实测 dev ≤ 8.9e-16 @ scale O(1e0)，选定 1e-10，裕度 ≫3×。
+ANALYTIC_RTOL = 1e-10
 #: σ>0 分支的电子数取 6（4 条带容量 8，Fermi 能在谱内可括；固定整数占据分支仍用 8）。
 SMEARING_ELECTRONS = 6.0
 EIGEN_TOL_TIGHT = 1e-13
@@ -149,14 +158,14 @@ def test_energy_terms_match_run_scf(si_energy) -> None:
     reference = si_energy["scf"]["energy_terms"]
     assert set(reference).issubset(energy)
     for key, expected in reference.items():
-        assert np.isclose(energy[key], expected, rtol=0.0, atol=ENERGY_TOL), key
+        assert np.isclose(energy[key], expected, rtol=SCF_RTOL, atol=ENERGY_TOL), key
 
 
 def test_total_and_free_energy_match_run_scf(si_energy) -> None:
     energy = si_energy["energy"]
     scf = si_energy["scf"]
-    assert np.isclose(energy["energy"], scf["energy"], rtol=0.0, atol=ENERGY_TOL)
-    assert np.isclose(energy["free_energy"], scf["free_energy"], rtol=0.0, atol=ENERGY_TOL)
+    assert np.isclose(energy["energy"], scf["energy"], rtol=SCF_RTOL, atol=ENERGY_TOL)
+    assert np.isclose(energy["free_energy"], scf["free_energy"], rtol=SCF_RTOL, atol=ENERGY_TOL)
     assert energy["free_energy"] == energy["energy"]
 
 
@@ -171,7 +180,7 @@ def test_energy_reads_resident_density_by_default(si_energy) -> None:
     )
     explicit = si_energy["energy"]
     for key, value in explicit.items():
-        assert np.isclose(with_default[key], value, rtol=0.0, atol=1e-10), key
+        assert np.isclose(with_default[key], value, rtol=ANALYTIC_RTOL, atol=1e-10), key
 
 
 def test_xc_term_needs_total_density(si_energy) -> None:
@@ -186,7 +195,7 @@ def test_xc_term_needs_total_density(si_energy) -> None:
     assert not np.isclose(without_core["xc"], si_energy["energy"]["xc"], rtol=0.0, atol=1e-6)
     for key in ("kinetic", "vloc", "hartree", "nonlocal", "ewald", "rho_vxc"):
         assert np.isclose(
-            without_core[key], si_energy["energy"][key], rtol=0.0, atol=1e-10
+            without_core[key], si_energy["energy"][key], rtol=ANALYTIC_RTOL, atol=1e-10
         ), key
 
 
@@ -214,9 +223,9 @@ def test_occupation_smearing_branch_matches_kernel(si_energy) -> None:
     expected_occ, expected_fermi, expected_entropy = calc_occ_fermi_entropy(
         spectrum, n_electrons, sigma, method="fermi-dirac", nspin=1, kweights=SI_KWEIGHTS
     )
-    assert np.allclose(occupations[0], expected_occ[0, 0], rtol=0.0, atol=1e-12)
-    assert np.isclose(fermi_energy, expected_fermi, rtol=0.0, atol=1e-12)
-    assert np.isclose(entropy, expected_entropy, rtol=0.0, atol=1e-12)
+    assert np.allclose(occupations[0], expected_occ[0, 0], rtol=ANALYTIC_RTOL, atol=1e-12)
+    assert np.isclose(fermi_energy, expected_fermi, rtol=ANALYTIC_RTOL, atol=1e-12)
+    assert np.isclose(entropy, expected_entropy, rtol=ANALYTIC_RTOL, atol=1e-12)
     assert counts == [int(np.count_nonzero(expected_occ[0, 0]))]
     assert entropy > 0.0
     assert np.isclose(float(np.sum(occupations[0])), n_electrons, atol=1e-9)
@@ -249,9 +258,9 @@ def test_occupation_pads_ragged_spectra(si_energy) -> None:
     )
     for ik, values in enumerate(evals_by_k):
         assert np.allclose(occupations[ik], expected_occ[0, ik, : values.size],
-                           rtol=0.0, atol=1e-12)
-    assert np.isclose(fermi_energy, expected_fermi, rtol=0.0, atol=1e-12)
-    assert np.isclose(entropy, expected_entropy, rtol=0.0, atol=1e-12)
+                           rtol=ANALYTIC_RTOL, atol=1e-12)
+    assert np.isclose(fermi_energy, expected_fermi, rtol=ANALYTIC_RTOL, atol=1e-12)
+    assert np.isclose(entropy, expected_entropy, rtol=ANALYTIC_RTOL, atol=1e-12)
     assert np.isclose(
         float(sum(kweights[ik] * np.sum(occupations[ik]) for ik in range(2))),
         n_electrons,
@@ -269,7 +278,7 @@ def test_accumulate_rho_reproduces_scf_density(si_energy) -> None:
     accumulated = accumulate_rho(session, si_energy["occupations"], SI_KWEIGHTS)
     assert accumulated.shape == (npt,)
     assert not np.shares_memory(accumulated, session.rho_grid())
-    assert np.allclose(accumulated, si_energy["rho_val"], rtol=0.0, atol=DENSITY_TOL)
+    assert np.allclose(accumulated, si_energy["rho_val"], rtol=SCF_RTOL, atol=DENSITY_TOL)
     assert not np.array_equal(np.asarray(session.rho_grid()), resident_before)
     electrons = float(np.sum(accumulated) * session.volume / npt)
     assert np.isclose(electrons, float(si_energy["scf"]["n_electrons"]), atol=1e-8)
@@ -289,7 +298,7 @@ def test_calc_drho_matches_analytic_formula(si_energy) -> None:
         np.sqrt(session.volume / npt * np.sum(difference**2)) / n_electrons
     )
     assert np.isclose(
-        calc_drho(session, rho_new, rho_old, n_electrons), expected, rtol=0.0, atol=1e-15
+        calc_drho(session, rho_new, rho_old, n_electrons), expected, rtol=ANALYTIC_RTOL, atol=1e-15
     )
     assert calc_drho(session, rho_new, rho_new, n_electrons) == 0.0
 
@@ -308,9 +317,9 @@ def test_mix_rho_first_step_is_linear() -> None:
     rho_in = np.ones(11)
     rho_out = np.full(11, 2.0)
     mixed, history = mix_rho(rho_out, rho_in, [], alpha=0.4)
-    assert np.allclose(mixed, rho_in + 0.4 * (rho_out - rho_in), rtol=0.0, atol=1e-15)
+    assert np.allclose(mixed, rho_in + 0.4 * (rho_out - rho_in), rtol=ANALYTIC_RTOL, atol=1e-15)
     assert np.allclose(mixed, kernel_mix_rho(rho_out, rho_in, [], method="pulay", alpha=0.4),
-                       rtol=0.0, atol=1e-15)
+                       rtol=ANALYTIC_RTOL, atol=1e-15)
     assert len(history) == 1
     recorded_out, recorded_residual = history[0]
     assert np.shares_memory(recorded_out, rho_out)

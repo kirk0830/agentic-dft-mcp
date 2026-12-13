@@ -37,6 +37,11 @@ PP_PATH = DATA_DIR / "Si.pz-n-nc.UPF"
 STRAIN_STEP = 1e-3
 LOOP_TOL = 1e-3
 TIGHT_SCF = {"max_iter": 300, "tol_drho": 1e-11, "tol_energy": 1e-11}
+#: 解析应力对称归零判据的相对项（house norm ``atol + SYMMETRY_RTOL·|ref|``，卡 B ``assert_close``
+#: 同形；复用卡 B ``GOLDEN_RTOL = 1e-10`` 同值，禁重复校准；与 rank 无关，不接 MPI 分档）。
+#: A1.7② 实测定档：本机 abk-py 实测对称破缺 ``~1e-18``（模块 docstring 记录）、剪切非对角 O(4e-5) ⇒
+#: 选定 1e-10，绝对底 1e-12 仍主导，裕度 ≫3×；FD 闭环 ``LOOP_TOL=1e-3`` 不动（ADR-0042 D7）。
+SYMMETRY_RTOL = 1e-10
 
 
 @pytest.mark.slow
@@ -68,4 +73,5 @@ def test_closed_loop_on_sheared_triclinic_cell():
     assert off_diagonal > 1e-5, f"剪切分量太小（{off_diagonal:.3e}）⇒ 本格没有区分度"
     # 19b：下三角必须有与上三角相同的贡献（修复前 ⑤ 只写上三角）。其余六项核的对称破缺只
     # 来自浮点累加顺序，故 atol 取 1e-12；缺项是 O(1e-4)。
-    assert np.allclose(result.analytic_stress, result.analytic_stress.T, rtol=0.0, atol=1e-12)
+    assert np.allclose(result.analytic_stress, result.analytic_stress.T,
+                       rtol=SYMMETRY_RTOL, atol=1e-12)
