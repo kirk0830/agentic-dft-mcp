@@ -96,9 +96,11 @@ class Context:
     build_dir: Path
     work_dir: Path
     source: Path
+    variant_dir: Path  # original source's directory: quoted includes are source-relative
     compile_args: list[str]
     compile_cwd: Path
     obj_path: Path
+    obj_rel: str  # relative object token as emitted by ninja / CMake
     link_args: list[str]
     link_cwd: Path
     flags: list[str] = field(default_factory=list)
@@ -142,9 +144,12 @@ class Reducer:
         if count:
             self.budget.note()
         self.variant_no += 1
-        src = self.ctx.work_dir / f"variant-{tag}.cpp"
-        obj = self.ctx.work_dir / f"variant-{tag}.o"
-        binary = self.ctx.work_dir / f"variant-{tag}.bin"
+        # Keep every variant next to the original TU: "allocation_probe.h" etc. are
+        # quoted siblings found via GCC's source-relative search, not via CMake -I.
+        safe_tag = re.sub(r"[^A-Za-z0-9_.-]+", "-", tag)
+        src = self.ctx.variant_dir / f"diag-gcc15-variant-{safe_tag}.cpp"
+        obj = self.ctx.work_dir / f"variant-{safe_tag}.o"
+        binary = self.ctx.work_dir / f"variant-{safe_tag}.bin"
         src.write_text(source_text, encoding="utf-8")
 
         compile_args = list(self.ctx.compile_args)
@@ -178,6 +183,8 @@ class Reducer:
             result["compile_ok"] = True
 
             link_args = list(self.ctx.link_args)
+            # ninja emits the object as a build-dir-relative token; replace both forms.
+            link_args = self._replace_token(link_args, self.ctx.obj_rel, str(obj))
             link_args = self._replace_token(link_args, str(self.ctx.obj_path), str(obj))
             link_args = self._replace_after(link_args, "-o", str(binary))
             if compiler is not None:
@@ -369,15 +376,11 @@ def find_context(args: argparse.Namespace) -> Context:
     compile_args = list(entry.get("arguments") or shlex.split(entry["command"]))
     source_token = next((token for token in compile_args if token.endswith(source.name)), str(source))
     compile_args = Reducer._replace_token(compile_args, source_token, str(source))
-    if "output" in entry:
-        obj_path = Path(entry["output"])
-        if not obj_path.is_absolute():
-            obj_path = compile_cwd / obj_path
-    else:
-        out_index = compile_args.index("-o")
-        obj_path = Path(compile_args[out_index + 1])
-        if not obj_path.is_absolute():
-            obj_path = compile_cwd / obj_path
+    out_index = compile_args.index("-o")
+    obj_rel = str(compile_args[out_index + 1])  # exact token ninja uses for this object
+    obj_path = Path(obj_rel)
+    if not obj_path.is_absolute():
+        obj_path = compile_cwd / obj_path
     compile_args = [str(arg) for arg in compile_args]
     compile_args.extend(MASK_WARNINGS)  # warning-only: allow deletion-induced unused warnings
 
@@ -388,6 +391,12 @@ def find_context(args: argparse.Namespace) -> Context:
     link_candidates = []
     for command in commands:
         tokens = shlex.split(command)
+        # ninja renders link rules as ": && <compiler> ... && <post-build>"; strip the
+        # shell-only prefix/suffix so subprocess can exec the tokens directly.
+        while tokens and tokens[0] in (":", "&&"):
+            tokens.pop(0)
+        if "&&" in tokens:
+            tokens = tokens[:tokens.index("&&")]
         for index, token in enumerate(tokens[:-1]):
             if token == "-o" and tokens[index + 1].endswith("kb_force_test"):
                 link_candidates.append(tokens)
@@ -396,8 +405,9 @@ def find_context(args: argparse.Namespace) -> Context:
         raise RuntimeError("ninja -t commands 找不到 kb_force_test 链接命令")
     link_args = link_candidates[-1]
     return Context(build_dir=build_dir, work_dir=work_dir, source=source,
+                   variant_dir=source.parent,
                    compile_args=compile_args, compile_cwd=compile_cwd,
-                   obj_path=obj_path.resolve(), link_args=link_args,
+                   obj_path=obj_path.resolve(), obj_rel=obj_rel, link_args=link_args,
                    link_cwd=build_dir)
 
 
@@ -430,6 +440,22 @@ def main() -> int:
     baseline = reducer.evaluate(original_text, "baseline", count=False)
     reducer.log(f"baseline: compile_rc={baseline['compile_rc']} link_rc={baseline['link_rc']} "
                 f"run_rc={baseline['run_rc']} interesting={baseline['interesting']}")
+    # A compile/link error is a script/command defect, NOT baseline-green: keep the
+    # verdicts distinct and echo stderr so the caller can tell the two apart.
+    if not baseline["compile_ok"]:
+        detail = baseline["error"] or "(no stderr captured)"
+        reducer.log("BASELINE-COMPILE-FAIL: compile error != baseline-green; mechanism C stop")
+        reducer.log("stderr tail follows:\n" + detail)
+        (artifact_dir / "report.txt").write_text(
+            "BASELINE-COMPILE-FAIL\n" + detail + "\n", encoding="utf-8")
+        return 4
+    if not baseline["link_ok"]:
+        detail = baseline["error"] or "(no stderr captured)"
+        reducer.log("BASELINE-LINK-FAIL: link error != baseline-green; mechanism C stop")
+        reducer.log("stderr tail follows:\n" + detail)
+        (artifact_dir / "report.txt").write_text(
+            "BASELINE-LINK-FAIL\n" + detail + "\n", encoding="utf-8")
+        return 4
     if not baseline["interesting"]:
         reducer.log("BASELINE-NOT-RED inside reducer: mechanism C stop")
         (artifact_dir / "report.txt").write_text("BASELINE-NOT-RED\n", encoding="utf-8")
@@ -547,11 +573,15 @@ inline void fail(const char* expr, const char* file, int line) {
 
     # ---- vect dump key lines
     dump_dir = artifact_dir / "vect-dump"; dump_dir.mkdir(parents=True, exist_ok=True)
-    dump_source = dump_dir / "mre-dump.cpp"; dump_source.write_text(mre_text, encoding="utf-8")
+    dump_source = ctx.variant_dir / "diag-gcc15-vect-dump.cpp"
+    dump_source.write_text(mre_text, encoding="utf-8")
     dump_compile = Reducer._replace_token(list(ctx.compile_args), str(ctx.source), str(dump_source))
     dump_compile[dump_compile.index("-o"):dump_compile.index("-o") + 2] = [
         "-fdump-tree-vect-details", "-o", str(dump_dir / "mre.o")]
-    dump_run = reducer.run(dump_compile, dump_dir, timeout=300)
+    try:
+        dump_run = reducer.run(dump_compile, dump_dir, timeout=300)
+    finally:
+        dump_source.unlink(missing_ok=True)
     vect_lines: list[str] = []
     for dump_file in sorted(dump_dir.glob("*.vect")):
         for line in dump_file.read_text(encoding="utf-8", errors="replace").splitlines():
