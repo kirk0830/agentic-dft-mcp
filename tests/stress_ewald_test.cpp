@@ -17,7 +17,9 @@
 #include "adm/parallel/comm_ops.h"
 #include "adm/parallel/communication_domain.h"
 #include "adm/scf/stress.h"
+
 #include "allocation_probe.h"
+#include "tolerance_mode.h"
 
 // 解析应力第四子卡：Ewald 离子-离子项（report ⑥：倒空间 + 实空间 pair + G=0 背景）。
 // 硬门：
@@ -40,6 +42,16 @@ constexpr double GOLDEN_ANALYTIC_TOL = 1e-12;
 constexpr double GOLDEN_CENTRAL_TOL = 1e-6;
 //: 解析锚点（能量口径 / G=0 / 立方对称）判据。
 constexpr double ANCHOR_TOL = 1e-12;
+//: 立方对称 / G=0 / 空输入 / Q=0 锚点的 house-norm 判据（allowance = tol·max(1, |参考量级|)）：
+//: 旧版裸 1e-12；Ewald 应力经 allreduce 归约树重排，接 serial/MPI 分档（ADR-0050 A1.1②）。
+//: 近零非对角沿用同一绝对底，禁当对消量相对化。
+//: 本机 GCC14 实测（scope 8 判据逐处取最坏）：归一后最大偏差 2.60e-18
+//:   （serial 2.60e-18 / _mpi2 8.67e-19 / _mpi4 1.73e-18，立方对称对角相等）；
+//:   G=0 / 空输入 / Q=0 三项归约残差恰为 0（逐位对消）。
+//: serial 档求和序写死 ⇒ 选定 1e-12，裕度 3.8e5×；MPI 档须吸收归约树重排 ⇒ 选定 1e-11，
+//:   裕度 3.8e6×。三工具链矩阵由 CI 验证，红则按实测回填。
+constexpr double ANCHOR_SERIAL_TOL = 1e-12;
+constexpr double ANCHOR_MPI_TOL = 1e-11;
 //: 符号钉死「该项存在」的门限：翻转后解析值与正确值的差超过此值才要求 FD 判据。
 constexpr double PINNING_TERM_FLOOR = 1e-3;
 //: 背景项错 Ω 幂（Ω² → Ω¹）的最小可观测差距（Q ≠ 0 的退化算例实测 ≥1e-2 量级）。
@@ -789,12 +801,15 @@ TEST(EwaldCubicSymmetryTest, DiagonalEqualAndOffDiagonalZero) {
     const LocalEwald local = slice_ewald(golden, block_slice(golden.ng, cd.rank(), cd.size()),
                                          block_slice(golden.npairs, cd.rank(), cd.size()));
     std::vector<double> scratch = make_scratch(local.ng, local.npairs, 0.0);
+    const double tol = adm_test::select_tol(ANCHOR_SERIAL_TOL, ANCHOR_MPI_TOL);
     const std::array<double, 6> stress = call_ewald(cd, golden, local, scratch);
-    EXPECT_NEAR(stress[0], stress[1], ANCHOR_TOL) << "立方对称 σ_xx = σ_yy";
-    EXPECT_NEAR(stress[0], stress[2], ANCHOR_TOL) << "立方对称 σ_xx = σ_zz";
-    EXPECT_NEAR(stress[3], 0.0, ANCHOR_TOL) << "立方对称 σ_yz = 0";
-    EXPECT_NEAR(stress[4], 0.0, ANCHOR_TOL) << "立方对称 σ_xz = 0";
-    EXPECT_NEAR(stress[5], 0.0, ANCHOR_TOL) << "立方对称 σ_xy = 0";
+    const double scale =
+        std::max({1.0, std::abs(stress[0]), std::abs(stress[1]), std::abs(stress[2])});
+    EXPECT_NEAR(stress[0], stress[1], tol * scale) << "立方对称 σ_xx = σ_yy";
+    EXPECT_NEAR(stress[0], stress[2], tol * scale) << "立方对称 σ_xx = σ_zz";
+    EXPECT_NEAR(stress[3], 0.0, tol * scale) << "立方对称 σ_yz = 0";
+    EXPECT_NEAR(stress[4], 0.0, tol * scale) << "立方对称 σ_xz = 0";
+    EXPECT_NEAR(stress[5], 0.0, tol * scale) << "立方对称 σ_xy = 0";
 }
 
 // --- 硬门 6：归约域分层（G 球与 pair 列表都按 rank 切；对角/背景只加一次）---------------------
@@ -897,8 +912,10 @@ TEST(EwaldGuardTest, ZeroVectorAndEmptyInputsCarryDiagonalOnly) {
                                      std::span<double>(stress.data(), stress.size())),
               adm::StressStatus::OK);
     EXPECT_DOUBLE_EQ(flux_weights[0], 0.0) << "G=0 的 1/G⁴ 权重必须显式遮蔽";
+    const double tol = adm_test::select_tol(ANCHOR_SERIAL_TOL, ANCHOR_MPI_TOL);
+    const double scale = std::max(1.0, std::abs(diagonal));
     for (std::size_t component = 0; component < 3; ++component) {
-        EXPECT_NEAR(stress[component], diagonal, ANCHOR_TOL) << "G=0：−E_rec/Ω + πQ²/(2αΩ²)";
+        EXPECT_NEAR(stress[component], diagonal, tol * scale) << "G=0：−E_rec/Ω + πQ²/(2αΩ²)";
     }
     for (std::size_t component = 3; component < 6; ++component) {
         EXPECT_DOUBLE_EQ(stress[component], 0.0) << "G=0 不得产生通量";
@@ -912,7 +929,7 @@ TEST(EwaldGuardTest, ZeroVectorAndEmptyInputsCarryDiagonalOnly) {
                   std::span<double>{}, std::span<double>(stress.data(), stress.size())),
               adm::StressStatus::OK);
     for (std::size_t component = 0; component < 3; ++component) {
-        EXPECT_NEAR(stress[component], diagonal, ANCHOR_TOL) << "空输入：对角只加一次";
+        EXPECT_NEAR(stress[component], diagonal, tol * scale) << "空输入：对角只加一次";
     }
 
     // Q = 0 时背景项精确为 0（中性体系）。
@@ -922,7 +939,9 @@ TEST(EwaldGuardTest, ZeroVectorAndEmptyInputsCarryDiagonalOnly) {
                                      std::span<const double>{}, std::span<double>{},
                                      std::span<double>(stress.data(), stress.size())),
               adm::StressStatus::OK);
-    EXPECT_NEAR(stress[0], -reciprocal_energy / volume, ANCHOR_TOL) << "Q=0：背景项必须消失";
+    const double neutral_scale = std::max(1.0, std::abs(reciprocal_energy / volume));
+    EXPECT_NEAR(stress[0], -reciprocal_energy / volume, tol * neutral_scale)
+        << "Q=0：背景项必须消失";
 }
 
 TEST(EwaldGuardTest, RejectsBadShapesAndValues) {

@@ -18,15 +18,28 @@
 #include "adm/parallel/communication_domain.h"
 #include "adm/scf/structure_factor.h"
 
+#include "tolerance_mode.h"
+
 namespace {
 
 using Complex = std::complex<double>;
 
 //: 对 Python 参考的判据（numpy 的 `exp(-1j*(g@R.T)).sum(axis=1)` 与本实现的逐原子累加求和路径
-//: 不同，非逐位）。
-constexpr double GOLDEN_TOL = 1e-12;
-//: 解析参考（G=0 → natom、单原子模 1、晶格平移相位 2π 整数倍）判据。
-constexpr double ANALYTIC_TOL = 1e-15;
+//: 不同，非逐位）。S(G)=Σρ_j e^{iG·R_j} 是**纯局部 elementwise 函数、无跨 rank 归约**
+//: （golden 按 rank 切片但每片独立算）⇒ 跨 rank 差异不在分档机制内，两档同值。
+//: 判据已是相对形态 max|Δ|/max(1,max|S|)（见 relative_difference_complex）。
+//: 本机 GCC14 实测（serial + _mpi2/_mpi4 逐 rank 取最坏）：归一偏差 4.44e-16
+//: ⇒ 选定 1e-12，裕度 2.3e3×。
+constexpr double GOLDEN_SERIAL_TOL = 1e-12;
+constexpr double GOLDEN_MPI_TOL = 1e-12;
+//: 解析参考（G=0 → natom、单原子模 1、晶格平移/立方手性相位 2π 整数倍）判据：
+//: rel·|expect| + floor。单位根和是 O(1) 对消量（奇数 parity 期望为 0），floor 覆盖
+//: 相位 O(10) 的舍入残差，不能拍脑袋放宽。
+//: 本机 GCC14 实测最大残差 7.35e-16（立方平移相消的 imag）⇒ rel 1e-13 + floor 1e-14，
+//: |expect|=1 时 allowance 1.1e-13，裕度 ≥1.5e2×。
+constexpr double ANALYTIC_SERIAL_TOL = 1e-13;
+constexpr double ANALYTIC_MPI_TOL = 1e-13;
+constexpr double ANALYTIC_FLOOR = 1e-14;
 
 // --- 对 Python 参考的基准数据（golden，tools/gen_structure_factor_golden.py 生成）----------
 struct GoldenRank {
@@ -207,6 +220,7 @@ void check_golden_case(const char* name, const adm::CommunicationDomain& cd) {
 
     const std::span<const double> positions(golden.atom_positions.data(),
                                             golden.atom_positions.size());
+    const double golden_tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
     for (std::size_t irank = 0; irank < golden.ranks.size(); ++irank) {
         const GoldenRank& expect = golden.ranks[irank];
         const std::vector<Complex> actual = structure_factor_of(
@@ -217,11 +231,12 @@ void check_golden_case(const char* name, const adm::CommunicationDomain& cd) {
                                         std::span<const Complex>(expect.structure_factor.data(),
                                                                  expect.structure_factor.size()),
                                         largest);
-        EXPECT_LE(difference, GOLDEN_TOL)
+        EXPECT_LE(difference, golden_tol)
             << name << "（P=" << cd.size() << " rank " << irank << "）最大绝对差 " << largest;
-        // 单位权重：|S(G)| ≤ natom（不乘电荷 Z，否则上限会被突破）。
+        // 单位权重：|S(G)| ≤ natom（不乘电荷 Z，否则上限会被突破）。上界按 natom 量级相对化。
         for (std::size_t ig = 0; ig < actual.size(); ++ig) {
-            EXPECT_LE(std::abs(actual[ig]), static_cast<double>(golden.natom) * (1.0 + 1e-14))
+            EXPECT_LE(std::abs(actual[ig]),
+                      static_cast<double>(golden.natom) * (1.0 + golden_tol) + ANALYTIC_FLOOR)
                 << name << " rank " << irank << " ig=" << ig;
         }
     }
@@ -292,6 +307,7 @@ TEST(StructureFactorTest, ZeroGGivesAtomCount) {
 
 // --- 硬门 3：单原子解析（R=0 → S ≡ 1；R≠0 → |S| = 1 且相位 = −G·R，负号不可反）------------
 TEST(StructureFactorTest, SingleAtomAnalyticPhase) {
+    const double analytic_tol = adm_test::select_tol(ANALYTIC_SERIAL_TOL, ANALYTIC_MPI_TOL);
     const std::vector<double> origin{0.0, 0.0, 0.0};
     const std::vector<double> g_cart{0.0, 0.0, 0.0, 0.5, -1.25, 2.0, -3.0, 0.75, 1.5};
     const std::vector<Complex> at_origin =
@@ -311,8 +327,9 @@ TEST(StructureFactorTest, SingleAtomAnalyticPhase) {
         structure_factor_of(std::span<const double>(g_right_angle.data(), g_right_angle.size()),
                             std::span<const double>(position.data(), position.size()));
     ASSERT_EQ(quarter.size(), 1U);
-    EXPECT_NEAR(quarter[0].real(), 0.0, ANALYTIC_TOL);
-    EXPECT_NEAR(quarter[0].imag(), -1.0, ANALYTIC_TOL) << "相位符号必须是 e^{−iG·R}";
+    EXPECT_LE(std::abs(quarter[0].real()), ANALYTIC_FLOOR);
+    EXPECT_LE(std::abs(quarter[0].imag() - (-1.0)), analytic_tol * 1.0 + ANALYTIC_FLOOR)
+        << "相位符号必须是 e^{−iG·R}";
 
     // 单原子模恒为 1（不论位置），且逐分量等于 e^{−iG·R} 的独立参考。
     const std::vector<double> g_general{1.3, -0.7, 2.9, -0.25, 4.5, -6.25, 0.0, 0.0, 1.75};
@@ -325,19 +342,25 @@ TEST(StructureFactorTest, SingleAtomAnalyticPhase) {
             row[0] * position[0] + row[1] * position[1] + row[2] * position[2];
         // 显式负号：与 Python 的 exp(-1j·(G·R)) 同。
         const Complex reference = std::polar(1.0, -phase_argument);
-        EXPECT_NEAR(general[ig].real(), reference.real(), ANALYTIC_TOL) << "ig=" << ig;
-        EXPECT_NEAR(general[ig].imag(), reference.imag(), ANALYTIC_TOL) << "ig=" << ig;
-        EXPECT_NEAR(std::abs(general[ig]), 1.0, ANALYTIC_TOL) << "ig=" << ig;
+        EXPECT_LE(std::abs(general[ig].real() - reference.real()),
+                  analytic_tol * std::abs(reference.real()) + ANALYTIC_FLOOR)
+            << "ig=" << ig;
+        EXPECT_LE(std::abs(general[ig].imag() - reference.imag()),
+                  analytic_tol * std::abs(reference.imag()) + ANALYTIC_FLOOR)
+            << "ig=" << ig;
+        EXPECT_LE(std::abs(std::abs(general[ig]) - 1.0), analytic_tol + ANALYTIC_FLOOR)
+            << "ig=" << ig;
     }
-    EXPECT_NEAR(
-        structure_factor_of(std::span<const double>(g_right_angle.data(), g_right_angle.size()),
-                            std::span<const double>(position.data(), position.size()))[0]
-            .real(),
-        0.0, ANALYTIC_TOL);
+    EXPECT_LE(std::abs(structure_factor_of(
+                           std::span<const double>(g_right_angle.data(), g_right_angle.size()),
+                           std::span<const double>(position.data(), position.size()))[0]
+                           .real()),
+              ANALYTIC_FLOOR);
 }
 
 // --- 硬门 4：单位权重（晶格平移不改变相位；不乘 Z）+ 立方解析 1+(−1)^{h+k+l} ----------------
 TEST(StructureFactorTest, UnitWeightAndCubicAnalytic) {
+    const double analytic_tol = adm_test::select_tol(ANALYTIC_SERIAL_TOL, ANALYTIC_MPI_TOL);
     // 简单立方 a = 8 Bohr：b_i = (2π/a)e_i，两原子取原点与 (a/2,a/2,a/2) ⇒
     // S(G) = 1 + (−1)^{h+k+l}：偶和 → 2，奇和 → 0（单位权重；若误乘 Z 则变成 2Z / 0）。
     const double scale = 2.0 * std::numbers::pi / 8.0;
@@ -357,8 +380,11 @@ TEST(StructureFactorTest, UnitWeightAndCubicAnalytic) {
     for (std::size_t ig = 0; ig < miller.size(); ++ig) {
         const int parity = (miller[ig][0] + miller[ig][1] + miller[ig][2]) % 2;
         const double expect = (parity == 0) ? 2.0 : 0.0;
-        EXPECT_NEAR(factor[ig].real(), expect, 1e-14) << "ig=" << ig;
-        EXPECT_NEAR(factor[ig].imag(), 0.0, 1e-14) << "ig=" << ig;
+        // 奇数 parity 的两个单位根相消（期望恰为 0）⇒ 用 floor 覆盖 O(10) 相位的舍入残差。
+        EXPECT_LE(std::abs(factor[ig].real() - expect),
+                  analytic_tol * std::abs(expect) + ANALYTIC_FLOOR)
+            << "ig=" << ig;
+        EXPECT_LE(std::abs(factor[ig].imag()), ANALYTIC_FLOOR) << "ig=" << ig;
     }
 
     // 晶格平移：两原子相差一个 cell 矢量（a,0,0），对所有整数 (h,k,l) 相位差 = 2πh ⇒ S = 2。
@@ -367,8 +393,9 @@ TEST(StructureFactorTest, UnitWeightAndCubicAnalytic) {
         structure_factor_of(std::span<const double>(g_cart.data(), g_cart.size()),
                             std::span<const double>(translated.data(), translated.size()));
     for (std::size_t ig = 0; ig < periodic.size(); ++ig) {
-        EXPECT_NEAR(periodic[ig].real(), 2.0, 1e-13) << "ig=" << ig; // = natom，不是 natom·Z
-        EXPECT_NEAR(periodic[ig].imag(), 0.0, 1e-13) << "ig=" << ig;
+        EXPECT_LE(std::abs(periodic[ig].real() - 2.0), analytic_tol * 2.0 + ANALYTIC_FLOOR)
+            << "ig=" << ig; // = natom，不是 natom·Z
+        EXPECT_LE(std::abs(periodic[ig].imag()), ANALYTIC_FLOOR) << "ig=" << ig;
     }
 }
 
@@ -408,12 +435,13 @@ TEST(StructureFactorTest, LocalDeterministicAndBufferBound) {
     }
     const std::vector<Complex> permuted_factor =
         structure_factor_of(g_cart, std::span<const double>(permuted.data(), permuted.size()));
+    const double golden_tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
     double largest = 0.0;
     EXPECT_LE(relative_difference_complex(permuted_factor,
                                           std::span<const Complex>(expect.structure_factor.data(),
                                                                    expect.structure_factor.size()),
                                           largest),
-              1e-12)
+              golden_tol)
         << "原子顺序置换后最大绝对差 " << largest;
 
     // 空输入退化路径：ng == 0 / natom == 0 都不崩；无原子时 S(G) 恒为 0。
@@ -490,8 +518,9 @@ TEST(StructureFactorTest, WeightedMatchesIndependentReference) {
             const std::vector<Complex> actual =
                 weighted_structure_factor_of(g_cart, positions, span);
             const std::vector<Complex> reference = weighted_reference_of(g_cart, positions, span);
+            const double golden_tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
             double largest = 0.0;
-            EXPECT_LE(relative_difference_complex(actual, reference, largest), GOLDEN_TOL)
+            EXPECT_LE(relative_difference_complex(actual, reference, largest), golden_tol)
                 << "P=" << cd.size() << " 最大绝对差 " << largest;
         }
     }
@@ -545,10 +574,11 @@ TEST(StructureFactorTest, PerSpeciesMaskEqualsAtomSubset) {
                 summed[ig] += part[ig];
             }
         }
+        const double mask_tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
         double largest = 0.0;
         EXPECT_LE(
             relative_difference_complex(summed, structure_factor_of(g_cart, positions), largest),
-            1e-13)
+            mask_tol)
             << "PerSpeciesMaskSum P=" << cd.size() << " 最大绝对差 " << largest;
     }
 }

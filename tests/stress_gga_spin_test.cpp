@@ -38,7 +38,9 @@
 
 #include "adm/parallel/communication_domain.h"
 #include "adm/scf/stress.h"
+
 #include "allocation_probe.h"
+#include "tolerance_mode.h"
 
 namespace {
 
@@ -56,6 +58,12 @@ constexpr double DEGENERACY_TOL = 1e-12;
 constexpr double REDUCTION_FINGERPRINT = 1e-2;
 //: 对称性（反对称部分应为机器零）。
 constexpr double SYMMETRY_TOL = 1e-14;
+//: 各向同性锚点的非对角通量绝对底（旧版裸 1e-15）：对称归零量（golden 1e-21..1e-34），
+//: 语义是「机器零哨兵」而非对消量 ⇒ 保留绝对底、禁相对化（卡 D3 契约 §3.2）。
+//: 本机 GCC14 实测 |Σoff-diag|：1.90e-20（serial / _mpi2 / _mpi4 三档同值，归约序不放大
+//: 反对称残差，与 golden 1e-21..1e-34 同量级）⇒ 两档同值选定 1e-15，裕度 5.3e4×。
+constexpr double SHEAR_ZERO_SERIAL_TOL = 1e-15;
+constexpr double SHEAR_ZERO_MPI_TOL = 1e-15;
 //: 输出写入边界哨兵。
 constexpr double WRITE_SENTINEL = 7.5;
 //: golden 的向量键（每份文件含全局数组；测试按 rank 块切 slab）。
@@ -338,10 +346,11 @@ TEST_P(SpinStressGoldenTest, MatchesAnalyticFluxAndFiniteDifference) {
     EXPECT_NEAR(trace, golden.trace_fd_xc, FINITE_DIFFERENCE_TOL * std::max(1.0, std::abs(trace)))
         << name << "：迹等式 vs 体变 FD";
 
-    // 各向同性锚点：非对角通量机器零；各向异性：非对角必须非零（非空断言）。
+    // 各向同性锚点：非对角通量机器零（绝对底，禁相对化）；各向异性：非对角必须非零。
     const double shear_components = std::abs(flux[3]) + std::abs(flux[4]) + std::abs(flux[5]);
+    const double shear_tol = adm_test::select_tol(SHEAR_ZERO_SERIAL_TOL, SHEAR_ZERO_MPI_TOL);
     if (std::string(name) == "spin_zeta0_isotropic") {
-        EXPECT_LT(shear_components, 1e-15) << name << "：立方对称非对角通量应机器零";
+        EXPECT_LT(shear_components, shear_tol) << name << "：立方对称非对角通量应机器零";
     } else if (std::string(name) != "spin_uniform") {
         EXPECT_GT(shear_components, 1e-7) << name << "：各向异性非对角通量必须非零";
     }

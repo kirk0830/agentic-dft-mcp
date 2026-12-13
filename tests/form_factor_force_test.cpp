@@ -16,6 +16,7 @@
 #include "adm/parallel/communication_domain.h"
 #include "adm/scf/forces.h"
 #include "allocation_probe.h"
+#include "tolerance_mode.h"
 
 // C++ form-factor 力（wave-3/16a-3）：镜像 Python `adm.scf.forces` 的 `_calc_form_factor_force`
 // / `calc_force_local` / `calc_force_nlcc`。硬门：
@@ -32,8 +33,24 @@ namespace {
 
 using Complex = std::complex<double>;
 
-constexpr double GOLDEN_FORCE_TOL = 1e-12;
-constexpr double DECOMPOSITION_TOL = 1e-12;
+//: house-norm 容差：allowance = tol·max(1, max|F|)，按力向量量级归一（旧版为裸绝对 1e-12）。
+//: serial 档求和序确定 ⇒ 严格、MPI 档须吸收 src/scf/forces.cpp:104 的 allreduce 归约树重排
+//: （残差已含在实测内）。接卡 A 分档机制（ADR-0050 A1.1②）；三工具链矩阵由 CI 验证。
+//: 本机 GCC14 实测（serial + _mpi2/_mpi4，全部 golden 判据逐处取最坏）：归一偏差最大
+//:   2.55e-16（serial/mpi2 的 force_local，memory 判据同）⇒ serial 选定 1e-13，裕度 3.9e2×；
+//:   MPI 选定 1e-11，裕度 3.9e4×。
+constexpr double GOLDEN_FORCE_SERIAL_TOL = 1e-13;
+constexpr double GOLDEN_FORCE_MPI_TOL = 1e-11;
+//: 分解判据（G=0 行扰动不变 / 测试侧代数重建内核力 / P=1 本地即全局）：同一 house norm。
+//: 实测最大偏差 3.06e-16（serial；MPI 1.53e-16）⇒ serial 选定 1e-13，裕度 3.3e2×；
+//:   MPI 选定 1e-11，裕度 3.3e4×。
+constexpr double DECOMPOSITION_SERIAL_TOL = 1e-13;
+constexpr double DECOMPOSITION_MPI_TOL = 1e-11;
+//: 跨语言 FD 交叉校验（测试侧显式和 vs 生成器落盘 FD，h=1e-5；旧版为裸绝对 1e-9）：
+//: 按 FD 力自身量级归一（house norm）。此量不经 LocalBlock/归约、rank 无关 ⇒ 两档同值。
+//: 实测最大偏差 8.99e-11（nlcc_fd；local_fd 5.10e-11，三档一致）⇒ 选定 1e-9，裕度 1.1e1×。
+constexpr double FD_CROSS_SERIAL_TOL = 1e-9;
+constexpr double FD_CROSS_MPI_TOL = 1e-9;
 constexpr double MUTATION_GAP = 1e-3;
 constexpr double REDUCTION_FINGERPRINT = 1e-2;
 constexpr double DIRTY_SCRATCH_VALUE = 1e300;
@@ -307,6 +324,7 @@ class FormFactorForceGoldenTest : public ::testing::TestWithParam<const char*> {
 
 TEST_P(FormFactorForceGoldenTest, MatchesGoldenLocalAndNlcc) {
     const adm::CommunicationDomain cd;
+    const double tol = adm_test::select_tol(GOLDEN_FORCE_SERIAL_TOL, GOLDEN_FORCE_MPI_TOL);
     ForceGolden golden;
     const std::string name = GetParam();
     ASSERT_TRUE(load_golden(golden_path(name), golden)) << "基准文件缺失或格式错：" << name;
@@ -316,7 +334,8 @@ TEST_P(FormFactorForceGoldenTest, MatchesGoldenLocalAndNlcc) {
     std::vector<double> work(fields, 0.0);
     std::vector<double> result(fields, std::numeric_limits<double>::quiet_NaN());
     ASSERT_EQ(call_local(cd, golden, block, work, result), adm::FormFactorForceStatus::OK) << name;
-    EXPECT_NEAR(max_difference(result, golden.force_local), 0.0, GOLDEN_FORCE_TOL)
+    EXPECT_LT(max_difference(result, golden.force_local),
+              tol * std::max(1.0, max_component(golden.force_local)))
         << name << "：calc_force_local vs golden force_local";
     for (const double value : result) {
         EXPECT_TRUE(std::isfinite(value)) << name;
@@ -324,7 +343,8 @@ TEST_P(FormFactorForceGoldenTest, MatchesGoldenLocalAndNlcc) {
 
     std::fill(result.begin(), result.end(), std::numeric_limits<double>::quiet_NaN());
     ASSERT_EQ(call_nlcc(cd, golden, block, work, result), adm::FormFactorForceStatus::OK) << name;
-    EXPECT_NEAR(max_difference(result, golden.force_nlcc), 0.0, GOLDEN_FORCE_TOL)
+    EXPECT_LT(max_difference(result, golden.force_nlcc),
+              tol * std::max(1.0, max_component(golden.force_nlcc)))
         << name << "：calc_force_nlcc vs golden force_nlcc";
     for (const double value : result) {
         EXPECT_TRUE(std::isfinite(value)) << name;
@@ -339,6 +359,7 @@ INSTANTIATE_TEST_SUITE_P(Golden, FormFactorForceGoldenTest,
 // --- 硬门 2：冻结场 FD 自洽（北极星：纯 h² ratio ≈ 4）----------------------------------------
 TEST(FormFactorForceFiniteDifferenceTest, MatchesFrozenFieldEnergyWithQuadraticScaling) {
     const adm::CommunicationDomain cd;
+    const double fd_tol = adm_test::select_tol(FD_CROSS_SERIAL_TOL, FD_CROSS_MPI_TOL);
     ForceGolden golden;
     ASSERT_TRUE(load_golden(golden_path("triclinic_multi_atom"), golden));
     const LocalBlock block = local_block(golden, cd);
@@ -368,20 +389,24 @@ TEST(FormFactorForceFiniteDifferenceTest, MatchesFrozenFieldEnergyWithQuadraticS
     check(local_force, golden.density_g, golden.vloc_form_factor, "force_local");
     check(nlcc_force, golden.vxc_g, golden.core_form_factor, "force_nlcc");
 
-    // 与生成器落盘的 FD 证据一致（跨语言交叉校验）。
-    EXPECT_LT(max_difference(frozen_finite_difference(golden, golden.positions, golden.density_g,
-                                                      golden.vloc_form_factor, 1e-5),
-                             golden.force_local_finite_difference),
-              1e-9);
-    EXPECT_LT(max_difference(frozen_finite_difference(golden, golden.positions, golden.vxc_g,
-                                                      golden.core_form_factor, 1e-5),
-                             golden.force_nlcc_finite_difference),
-              1e-9);
+    // 与生成器落盘的 FD 证据一致（跨语言交叉校验）：按 FD 力自身量级归一（house norm）。
+    const double local_fd =
+        max_difference(frozen_finite_difference(golden, golden.positions, golden.density_g,
+                                                golden.vloc_form_factor, 1e-5),
+                       golden.force_local_finite_difference);
+    const double nlcc_fd =
+        max_difference(frozen_finite_difference(golden, golden.positions, golden.vxc_g,
+                                                golden.core_form_factor, 1e-5),
+                       golden.force_nlcc_finite_difference);
+    EXPECT_LT(local_fd,
+              fd_tol * std::max(1.0, max_component(golden.force_local_finite_difference)));
+    EXPECT_LT(nlcc_fd, fd_tol * std::max(1.0, max_component(golden.force_nlcc_finite_difference)));
 }
 
 // --- 硬门 3：G = 0 贡献精确 0 -----------------------------------------------------------------
 TEST(FormFactorForceZeroModeTest, ZeroWavevectorContributesExactlyZero) {
     const adm::CommunicationDomain cd;
+    const double tol = adm_test::select_tol(DECOMPOSITION_SERIAL_TOL, DECOMPOSITION_MPI_TOL);
 
     // (a) zero_mode_only：field/f 只在 G=0 非零 ⇒ force 精确 0（−iG = 0）。
     ForceGolden zero_golden;
@@ -422,7 +447,7 @@ TEST(FormFactorForceZeroModeTest, ZeroWavevectorContributesExactlyZero) {
     std::vector<double> shifted(fields, 0.0);
     ASSERT_EQ(call_local(cd, perturbed, local_block(perturbed, cd), work, shifted),
               adm::FormFactorForceStatus::OK);
-    EXPECT_LT(max_difference(shifted, reference), DECOMPOSITION_TOL)
+    EXPECT_LT(max_difference(shifted, reference), tol * std::max(1.0, max_component(reference)))
         << "G=0 行不应贡献力（−iG = 0）";
 
     // (c) 把一般场里除 G=0 外的所有行清零 ⇒ 力精确 0。
@@ -472,6 +497,7 @@ TEST(FormFactorForceWrapperTest, WrappersEqualDirectAlgebra) {
 // --- 硬门 5：抗变异（严格代数重建 + 错项必须显著偏离）-----------------------------------------
 TEST(FormFactorForceMutationTest, WrongTermsDeviateSignificantly) {
     const adm::CommunicationDomain cd;
+    const double tol = adm_test::select_tol(DECOMPOSITION_SERIAL_TOL, DECOMPOSITION_MPI_TOL);
     for (const char* name : {"triclinic_multi_atom", "complex_form_factor", "si_realistic"}) {
         ForceGolden golden;
         ASSERT_TRUE(load_golden(golden_path(name), golden)) << name;
@@ -484,7 +510,7 @@ TEST(FormFactorForceMutationTest, WrongTermsDeviateSignificantly) {
         // 严格代数重建（测试侧独立实现）必须逐位/近逐位重建内核力。
         const std::vector<double> rebuilt =
             build_algebra(cd, golden, block, AlgebraVariant::CORRECT);
-        EXPECT_LT(max_difference(rebuilt, kernel), DECOMPOSITION_TOL)
+        EXPECT_LT(max_difference(rebuilt, kernel), tol * std::max(1.0, max_component(kernel)))
             << name << "：测试侧代数未能重建内核力";
 
         for (const AlgebraVariant variant :
@@ -505,7 +531,8 @@ TEST(FormFactorForceMutationTest, WrongTermsDeviateSignificantly) {
             EXPECT_GT(local_gap, REDUCTION_FINGERPRINT * std::max(max_component(kernel), 1e-12))
                 << name << "：本地部分力与全局力几乎相同，抓不到缺 allreduce；实测 " << local_gap;
         } else {
-            EXPECT_LT(local_gap, DECOMPOSITION_TOL) << name << "：P=1 时本地即全局";
+            EXPECT_LT(local_gap, tol * std::max(1.0, max_component(kernel)))
+                << name << "：P=1 时本地即全局";
         }
     }
 }
@@ -611,6 +638,7 @@ TEST(FormFactorForceDegenerateTest, EmptyGEmptyPositionsAndSingletonStayFinite) 
 // --- 硬门 7：零热路径分配 + scratch 复用 + 尾部哨兵 ------------------------------------------
 TEST(FormFactorForceMemoryTest, ZeroAllocationScratchReuseAndTailSentinels) {
     const adm::CommunicationDomain cd;
+    const double tol = adm_test::select_tol(GOLDEN_FORCE_SERIAL_TOL, GOLDEN_FORCE_MPI_TOL);
     ForceGolden golden;
     ASSERT_TRUE(load_golden(golden_path("triclinic_multi_atom"), golden));
     const LocalBlock block = local_block(golden, cd);
@@ -644,9 +672,9 @@ TEST(FormFactorForceMemoryTest, ZeroAllocationScratchReuseAndTailSentinels) {
         EXPECT_EQ(status, adm::FormFactorForceStatus::OK);
     }
     EXPECT_EQ(allocations, 0U) << "内核不分配内存（逐 G 逐原子 O(1)）";
-    EXPECT_NEAR(max_difference(std::vector<double>(result.begin(), result.begin() + fields),
-                               golden.force_local),
-                0.0, GOLDEN_FORCE_TOL);
+    EXPECT_LT(max_difference(std::vector<double>(result.begin(), result.begin() + fields),
+                             golden.force_local),
+              tol * std::max(1.0, max_component(golden.force_local)));
 
     // 尾部哨兵：逻辑长度之外保持原值。
     for (std::size_t index = g_size; index < g_cart.size(); ++index) {

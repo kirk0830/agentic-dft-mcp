@@ -16,7 +16,9 @@
 
 #include "adm/parallel/communication_domain.h"
 #include "adm/scf/stress.h"
+
 #include "allocation_probe.h"
+#include "tolerance_mode.h"
 
 namespace {
 
@@ -27,8 +29,16 @@ constexpr double GOLDEN_ANALYTIC_TOL = 1e-12;
 //: 对 Python 有限差分基准的判据：h = 1e-3 固定 G 集合，实测最大偏差 ~1.5e-7
 //: （见 tests/data/stress/README.md 的测量表），取 1e-6 留一个量级余量。
 constexpr double GOLDEN_CENTRAL_TOL = 1e-6;
-//: 解析锚点（手工构造的均匀气/对称集）判据：只差求和舍入。
-constexpr double ANCHOR_TOL = 1e-12;
+//: 解析锚点 / 迹恒等式的 house-norm 判据（allowance = tol·max(1, |参考量级|)）：旧版是裸
+//: ANCHOR_TOL=1e-12 与迹 1e-10；改 house norm 并接 serial/MPI 分档（src/scf/stress.cpp 三处
+//: allreduce 归约树重排，ADR-0050 A1.1②）。近零非对角沿用同一绝对底，禁当对消量相对化。
+//: 本机 GCC14 实测（scope 10 判据逐处取最坏）：归一后最大偏差 8.33e-16
+//:   （serial 8.33e-16 / _mpi2 3.33e-16 / _mpi4 2.67e-16，出现在立方对称对角相等）。
+//: serial 档求和序写死 ⇒ 选定 1e-12，裕度 1.2e3×；MPI 档须吸收归约树重排（本机 2/4 rank
+//:   未放大，跨 rank 项数/树深变化仍留档）⇒ 选定 1e-11，裕度 1.2e4×。
+//: 三工具链矩阵由 CI 验证，红则按实测回填。
+constexpr double ANCHOR_SERIAL_TOL = 1e-12;
+constexpr double ANCHOR_MPI_TOL = 1e-11;
 //: 归约抗变异指纹：本地部分和与全局值的差必须显著（缺 allreduce 时 P=2 只看本地）。
 constexpr double REDUCTION_FINGERPRINT = 1e-2;
 //: 脏 scratch 的哨兵量级（具名常量，避免字面量被命名 lint 误读成缩写段）。
@@ -397,14 +407,18 @@ TEST(StressAnchorTest, CubicSymmetry) {
     const BlockSlice slab_slice = block_slice(golden.npt, cd.rank(), cd.size());
     std::vector<double> scratch(std::max(local.ng, std::size_t{1}));
 
+    const double tol = adm_test::select_tol(ANCHOR_SERIAL_TOL, ANCHOR_MPI_TOL);
     for (const std::array<double, 6>& values :
          {call_kinetic(cd, golden, local, scratch), call_hartree(cd, golden, local, scratch),
           call_xc(cd, golden, slab_slice)}) {
-        EXPECT_NEAR(values[0], values[1], ANCHOR_TOL);
-        EXPECT_NEAR(values[0], values[2], ANCHOR_TOL);
-        EXPECT_NEAR(values[3], 0.0, ANCHOR_TOL) << "立方对称：σ_yz = 0";
-        EXPECT_NEAR(values[4], 0.0, ANCHOR_TOL) << "立方对称：σ_xz = 0";
-        EXPECT_NEAR(values[5], 0.0, ANCHOR_TOL) << "立方对称：σ_xy = 0";
+        // scale 按对角分量量级归一；近零非对角沿用同一绝对底语义，禁当对消量相对化。
+        const double scale =
+            std::max({1.0, std::abs(values[0]), std::abs(values[1]), std::abs(values[2])});
+        EXPECT_NEAR(values[0], values[1], tol * scale);
+        EXPECT_NEAR(values[0], values[2], tol * scale);
+        EXPECT_NEAR(values[3], 0.0, tol * scale) << "立方对称：σ_yz = 0";
+        EXPECT_NEAR(values[4], 0.0, tol * scale) << "立方对称：σ_xz = 0";
+        EXPECT_NEAR(values[5], 0.0, tol * scale) << "立方对称：σ_xy = 0";
     }
 }
 
@@ -474,8 +488,10 @@ TEST(StressAnchorTest, UniformElectronGasExchangeOnly) {
     ASSERT_EQ(status, adm::StressStatus::OK);
     // σ_ii = −(1/3)·c·n^{4/3}（均匀气交换能的解析对角；非对角精确 0）。
     const double expected = -(1.0 / 3.0) * exchange_prefactor * density * density_root; // n^{4/3}
+    const double tol = adm_test::select_tol(ANCHOR_SERIAL_TOL, ANCHOR_MPI_TOL);
+    const double scale = std::max(1.0, std::abs(expected));
     for (std::size_t index = 0; index < 3; ++index) {
-        EXPECT_NEAR(output[index], expected, ANCHOR_TOL) << "均匀气对角 " << index;
+        EXPECT_NEAR(output[index], expected, tol * scale) << "均匀气对角 " << index;
     }
     for (std::size_t index = 3; index < 6; ++index) {
         EXPECT_DOUBLE_EQ(output[index], 0.0);
@@ -502,11 +518,14 @@ TEST(StressAnchorTest, SymmetricKineticAndHartreeMinimalSet) {
     ASSERT_EQ(adm::calc_stress_kinetic(cd, occupation, psi_local, q_local, volume, scratch,
                                        std::span<double>(kinetic.data(), kinetic.size())),
               adm::StressStatus::OK);
+    const double tol = adm_test::select_tol(ANCHOR_SERIAL_TOL, ANCHOR_MPI_TOL);
+    const double kinetic_diagonal = -(2.0 / 3.0) / volume;
+    const double kinetic_scale = std::max(1.0, std::abs(kinetic_diagonal));
     for (std::size_t index = 0; index < 3; ++index) {
-        EXPECT_NEAR(kinetic[index], -(2.0 / 3.0) / volume, ANCHOR_TOL);
+        EXPECT_NEAR(kinetic[index], kinetic_diagonal, tol * kinetic_scale);
     }
     for (std::size_t index = 3; index < 6; ++index) {
-        EXPECT_NEAR(kinetic[index], 0.0, ANCHOR_TOL);
+        EXPECT_NEAR(kinetic[index], 0.0, tol * kinetic_scale);
     }
 
     // Hartree：G=±e_i 上 ρ=1，另加一个 G=0 的 ρ=7（必须被跳过）。
@@ -530,13 +549,17 @@ TEST(StressAnchorTest, SymmetricKineticAndHartreeMinimalSet) {
                                        hartree_scratch,
                                        std::span<double>(hartree.data(), hartree.size())),
               adm::StressStatus::OK);
+    const double hartree_diagonal = -4.0 * std::numbers::pi;
+    const double scale = std::max(1.0, std::abs(hartree_diagonal));
     for (std::size_t index = 0; index < 3; ++index) {
-        EXPECT_NEAR(hartree[index], -4.0 * std::numbers::pi, 1e-10);
+        EXPECT_NEAR(hartree[index], hartree_diagonal, tol * scale);
     }
     for (std::size_t index = 3; index < 6; ++index) {
-        EXPECT_NEAR(hartree[index], 0.0, 1e-10);
+        EXPECT_NEAR(hartree[index], 0.0, tol * scale);
     }
-    EXPECT_NEAR(hartree[0] + hartree[1] + hartree[2], -hartree_energy / volume, 1e-10);
+    const double trace_expected = -hartree_energy / volume;
+    const double trace_scale = std::max(1.0, std::abs(trace_expected));
+    EXPECT_NEAR(hartree[0] + hartree[1] + hartree[2], trace_expected, tol * trace_scale);
 }
 
 // --- 硬门 6：G=0 精确跳过（漏跳会发散/污染）--------------------------------------------------
@@ -568,7 +591,10 @@ TEST(StressReductionTest, HartreeSkipsZeroVector) {
     for (const double value : stress) {
         EXPECT_TRUE(std::isfinite(value)) << "G=0 未跳过会发散";
     }
-    EXPECT_NEAR(stress[0] + stress[1] + stress[2], -expected_energy / volume, 1e-10);
+    const double tol = adm_test::select_tol(ANCHOR_SERIAL_TOL, ANCHOR_MPI_TOL);
+    const double trace_expected = -expected_energy / volume;
+    const double trace_scale = std::max(1.0, std::abs(trace_expected));
+    EXPECT_NEAR(stress[0] + stress[1] + stress[2], trace_expected, tol * trace_scale);
 }
 
 // --- 硬门 7：归约抗变异（缺 allreduce：P=2 只看本地部分和，P=1 看 0）--------------------------

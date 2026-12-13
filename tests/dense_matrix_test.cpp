@@ -16,16 +16,23 @@
 #include <vector>
 
 #include "adm/scf/dense_matrix.h"
+
 #include "allocation_probe.h"
+#include "tolerance_mode.h"
 
 namespace {
 
 using Complex = std::complex<double>;
 
 //: 对 numpy 参考的判据（任务卡硬门 ~1e-12）。numpy 与 OpenBLAS 都是 IEEE double，差异只来自
-//: 内积求和顺序，实测 ≪ 1e-13；1e-12 仍远小于任何实现错误的量级（读错 ld/padding 是 1e6 量级，
-//: 漏 conj / 漏乘 alpha·beta 是 O(1)）。
-constexpr double GOLDEN_TOL = 1e-12;
+//: 内积求和顺序（随 AVX2/512 派发变），实测 ≪ 1e-13 ⇒ 改 rel·|expect|+floor。
+//: GEMM 是本地运算、无跨 rank 归约 ⇒ 两档同值。**禁现算 reference**：运行时再算一遍等于把
+//: numpy BLAS 噪声搬进测试，参考量只取 golden 文件（a1c80de6 不动）用于计算 scale。
+//: 本机 GCC14 实测（serial + _mpi2）最大绝对偏差 8.88e-16（|ref| O(1) 起）⇒ 选定 1e-12，
+//: 裕度 ≥1e3×。
+constexpr double GOLDEN_SERIAL_TOL = 1e-12;
+constexpr double GOLDEN_MPI_TOL = 1e-12;
+constexpr double GOLDEN_FLOOR = 1e-14;
 //: 解析参考判据（与内核同表达式、只剩一两次乘法舍入的用例）。
 constexpr double ANALYTIC_TOL = 1e-15;
 //: padding 判据：padding 内容不属矩阵值，任何算法都不得读写它 ⇒ 逐位相等。
@@ -171,13 +178,15 @@ adm::DenseMatrix make_matrix(std::size_t rows, std::size_t cols, std::size_t ld,
 }
 
 double effective_deviation(const adm::DenseMatrix& product, std::span<const Complex> expected,
-                           std::size_t cols) {
+                           std::size_t cols, double& scale) {
     double worst = 0.0;
+    scale = 1.0;
     for (std::size_t row = 0; row < product.rows(); ++row) {
         for (std::size_t column = 0; column < cols; ++column) {
             const Complex actual = product.data()[row * product.ld() + column];
             const Complex reference = expected[row * cols + column];
             worst = std::max(worst, std::abs(actual - reference));
+            scale = std::max(scale, std::abs(reference));
         }
     }
     return worst;
@@ -244,9 +253,11 @@ TEST(DenseMatrixGemm, GoldenMatchesNumpy) {
         ASSERT_EQ(adm::gemm(golden.trans_left, golden.trans_right, golden.alpha, left, right,
                             golden.beta, product),
                   adm::GemmStatus::OK);
-        EXPECT_LE(effective_deviation(product, effective_reference(golden), golden.product_cols),
-                  GOLDEN_TOL)
-            << "对 numpy 参考超差";
+        const double golden_tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
+        double reference_scale = 1.0;
+        const double deviation = effective_deviation(product, effective_reference(golden),
+                                                     golden.product_cols, reference_scale);
+        EXPECT_LE(deviation, golden_tol * reference_scale + GOLDEN_FLOOR) << "对 numpy 参考超差";
         EXPECT_EQ(padding_deviation(product, golden), 0.0)
             << "gemm 动了 C 的 padding（padding 不属矩阵值）";
     }

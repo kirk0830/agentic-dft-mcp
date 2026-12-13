@@ -18,6 +18,7 @@
 #include "adm/parallel/communication_domain.h"
 #include "adm/scf/ewald.h"
 #include "allocation_probe.h"
+#include "tolerance_mode.h"
 
 // C++ Ewald 离子-离子力（wave-3/16a-2）：镜像 Python `adm.scf.forces.calc_force_ewald`。
 // 硬门：
@@ -36,9 +37,16 @@ namespace {
 
 using Complex = std::complex<double>;
 
-constexpr double GOLDEN_FORCE_TOL = 1e-11;
-constexpr double DECOMPOSITION_TOL = 1e-12;
-constexpr double FORCE_SUM_TOL = 1e-10;
+//: 与 golden / 分项重建 / ΣF=0 的 house-norm 容差（Hartree/Bohr）：allowance = tol·max(1, max|F|)，
+//: 按力模归一（旧版裸绝对 1e-11/1e-12；ΣF=0 旧 1e-10 未按力尺度归一，动量对消残差随力模缩放）。
+//: 力经 src/scf/ewald.cpp:621 allreduce 归约（natom*3 个 double），量级 O(1e0-1e1)。
+//: 本机 GCC14 实测（serial + _mpi2/_mpi4，全部判据逐处取最坏）：归一后最大偏差
+//:   6.24e-16（serial 6.24e-16 / mpi2 4.99e-16 / mpi4 4.99e-16）。
+//: serial 档求和序写死 ⇒ 选定 1e-12，裕度 1.6e3×。
+//: MPI 档须吸收 ewald.cpp:621 的 allreduce 归约树重排 ⇒ 选定 1e-11，裕度 1.6e4×。
+//: 接卡 A 分档机制（ADR-0050 A1.1②）；三工具链矩阵由 CI 验证，红则按实测回填。
+constexpr double GOLDEN_SERIAL_TOL = 1e-12;
+constexpr double GOLDEN_MPI_TOL = 1e-11;
 constexpr double MUTATION_GAP = 1e-3;
 constexpr double REDUCTION_FINGERPRINT = 1e-2;
 constexpr double DIRTY_SCRATCH_VALUE = 1e300;
@@ -455,13 +463,17 @@ TEST_P(EwaldForceGoldenTest, MatchesGoldenAutoAndExplicitAlpha) {
     ASSERT_NE(force_case.name, nullptr) << name;
     const std::vector<double> positions = positions_from_fractional(force_case);
     ASSERT_EQ(force_case.charges.size(), golden.natom);
+    // house norm + serial/MPI 分档（卡 A 机制）：先算常数再比较，禁断言内反复选档。
+    const double tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
 
     if (force_case.alpha <= 0.0) {
         double selected = 0.0;
         ASSERT_EQ(adm::select_ewald_alpha(charge_total_of(force_case),
                                           std::sqrt(2.0 * force_case.cutoff), selected),
                   adm::EwaldStatus::OK);
-        EXPECT_NEAR(selected, golden.alpha, 1e-12) << name << "：自动 α 与 golden 不符";
+        EXPECT_NEAR(selected, golden.alpha,
+                    tol * std::max(1.0, std::abs(golden.alpha)))
+            << name << "：自动 α 与 golden 不符";
     }
 
     // 生产路径（自动 α：入参 0）。
@@ -469,7 +481,9 @@ TEST_P(EwaldForceGoldenTest, MatchesGoldenAutoAndExplicitAlpha) {
     ASSERT_EQ(call_force(cd, force_case, positions, force_case.alpha, auto_buffer),
               adm::EwaldStatus::OK)
         << name;
-    EXPECT_NEAR(max_difference(auto_buffer.force_result, golden.force), 0.0, GOLDEN_FORCE_TOL)
+    const double auto_scale = std::max(1.0, max_component(golden.force));
+    const double auto_deviation = max_difference(auto_buffer.force_result, golden.force);
+    EXPECT_LT(auto_deviation, tol * auto_scale)
         << name << "：calc_force_ewald vs golden force_ewald";
     for (const double value : auto_buffer.force_result) {
         EXPECT_TRUE(std::isfinite(value)) << name;
@@ -479,8 +493,10 @@ TEST_P(EwaldForceGoldenTest, MatchesGoldenAutoAndExplicitAlpha) {
     ForceBuffer explicit_buffer = make_buffer(force_case, 0.0);
     ASSERT_EQ(call_force(cd, force_case, positions, golden.alpha, explicit_buffer),
               adm::EwaldStatus::OK);
-    EXPECT_NEAR(max_difference(explicit_buffer.force_result, auto_buffer.force_result), 0.0,
-                GOLDEN_FORCE_TOL)
+    const double cross_scale = std::max(1.0, max_component(auto_buffer.force_result));
+    const double cross_deviation =
+        max_difference(explicit_buffer.force_result, auto_buffer.force_result);
+    EXPECT_LT(cross_deviation, tol * cross_scale)
         << name << "：显式 α 与自动 α 路径不一致";
 }
 
@@ -534,6 +550,7 @@ TEST(EwaldForceFiniteDifferenceTest, MatchesEnergyCentralDifferenceWithQuadratic
 // --- 硬门 3：Σ_a F_a = 0 ---------------------------------------------------------------------
 TEST(EwaldForceTranslationTest, SumOfForcesVanishes) {
     const adm::CommunicationDomain cd;
+    const double tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
     for (const char* name :
          {"cubic_symmetric", "triclinic_general", "compact_triclinic", "neutral_two_sites"}) {
         ForceGolden golden;
@@ -553,13 +570,17 @@ TEST(EwaldForceTranslationTest, SumOfForcesVanishes) {
         for (const double component : sum) {
             gap = std::max(gap, std::abs(component));
         }
-        EXPECT_LT(gap, FORCE_SUM_TOL) << name << "：Σ_a F_a 应为 0；实测 " << gap;
+        // ΣF=0 是对消残差，须按力模归一（旧裸绝对 1e-10 与力尺度脱钩）。
+        const double sum_scale = std::max(1.0, max_component(buffer.force_result));
+        EXPECT_LT(gap, tol * sum_scale)
+            << name << "：Σ_a F_a 应为 0；实测 " << gap;
     }
 }
 
 // --- 硬门 4：抗变异（分项分解 + 错项必须显著偏离）---------------------------------------------
 TEST(EwaldForceMutationTest, DecompositionAndWrongTermsDeviate) {
     const adm::CommunicationDomain cd;
+    const double tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
     for (const char* name : {"triclinic_general", "compact_triclinic", "neutral_two_sites"}) {
         ForceGolden golden;
         ASSERT_TRUE(load_golden(golden_path(name), golden)) << name;
@@ -579,7 +600,9 @@ TEST(EwaldForceMutationTest, DecompositionAndWrongTermsDeviate) {
         for (std::size_t index = 0; index < sum.size(); ++index) {
             sum[index] = reciprocal[index] + real[index];
         }
-        EXPECT_LT(max_difference(sum, kernel), DECOMPOSITION_TOL)
+        const double decomp_scale = std::max(1.0, max_component(kernel));
+        const double decomposition_deviation = max_difference(sum, kernel);
+        EXPECT_LT(decomposition_deviation, tol * decomp_scale)
             << name << "：倒空间 + 实空间分项未能重建内核力（相位约定不一致）";
 
         // ① 漏 f'(r) 第二项。
@@ -638,7 +661,8 @@ TEST(EwaldForceMutationTest, DecompositionAndWrongTermsDeviate) {
                       REDUCTION_FINGERPRINT * std::max(max_component(kernel), 1e-12))
                 << name << "：本地部分力与全局力几乎相同，抓不到缺 allreduce";
         } else {
-            EXPECT_LT(max_difference(local_force, kernel), DECOMPOSITION_TOL)
+            const double local_deviation = max_difference(local_force, kernel);
+            EXPECT_LT(local_deviation, tol * decomp_scale)
                 << name << "：P=1 时本地即全局";
         }
     }
@@ -647,6 +671,7 @@ TEST(EwaldForceMutationTest, DecompositionAndWrongTermsDeviate) {
 // --- 硬门 5：全局耦合（decision 9：逐物种 loop 可分辨）----------------------------------------
 TEST(EwaldForceCouplingTest, PerSpeciesLoopIsDetectablyWrong) {
     const adm::CommunicationDomain cd;
+    const double tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
     for (const char* name : {"triclinic_general", "compact_triclinic", "neutral_two_sites"}) {
         ForceGolden golden;
         ASSERT_TRUE(load_golden(golden_path(name), golden)) << name;
@@ -670,7 +695,9 @@ TEST(EwaldForceCouplingTest, PerSpeciesLoopIsDetectablyWrong) {
             }
         }
         if (force_case.charges.size() == 1) {
-            EXPECT_LT(max_difference(species_sum, kernel), DECOMPOSITION_TOL)
+            const double species_deviation = max_difference(species_sum, kernel);
+            const double species_scale = std::max(1.0, max_component(kernel));
+            EXPECT_LT(species_deviation, tol * species_scale)
                 << name << "：单物种时两者必须相同";
         } else {
             EXPECT_GT(max_difference(species_sum, kernel), MUTATION_GAP)
@@ -682,6 +709,7 @@ TEST(EwaldForceCouplingTest, PerSpeciesLoopIsDetectablyWrong) {
 
 TEST(EwaldForceCouplingTest, NeutralSystemStaysFiniteWithZeroSum) {
     const adm::CommunicationDomain cd;
+    const double tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
     ForceGolden golden;
     ASSERT_TRUE(load_golden(golden_path("neutral_two_sites"), golden));
     const ForceCase force_case = find_case("neutral_two_sites");
@@ -693,7 +721,9 @@ TEST(EwaldForceCouplingTest, NeutralSystemStaysFiniteWithZeroSum) {
         EXPECT_TRUE(std::isfinite(value)) << "中性 Q=0 出力必须有限";
     }
     const double sum = buffer.force_result[0] + buffer.force_result[3];
-    EXPECT_NEAR(sum, 0.0, FORCE_SUM_TOL) << "Q=0 两体 ΣF = 0";
+    // ΣF=0 按力模归一（非裸 1e-10）。
+    const double sum_scale = std::max(1.0, max_component(buffer.force_result));
+    EXPECT_NEAR(sum, 0.0, tol * sum_scale) << "Q=0 两体 ΣF = 0";
 }
 
 // --- 硬门 6：守卫 / 退化 ---------------------------------------------------------------------
@@ -783,6 +813,7 @@ TEST(EwaldForceDegenerateTest, EmptySphereAndNoPairsGiveZeroForce) {
 // --- 硬门 7：零热路径分配 + scratch 复用 + 尾部哨兵 ------------------------------------------
 TEST(EwaldForceMemoryTest, ZeroAllocationScratchReuseAndTailSentinels) {
     const adm::CommunicationDomain cd;
+    const double tol = adm_test::select_tol(GOLDEN_SERIAL_TOL, GOLDEN_MPI_TOL);
     ForceGolden golden;
     ASSERT_TRUE(load_golden(golden_path("triclinic_general"), golden));
     const ForceCase force_case = find_case("triclinic_general");
@@ -799,7 +830,9 @@ TEST(EwaldForceMemoryTest, ZeroAllocationScratchReuseAndTailSentinels) {
         EXPECT_EQ(status, adm::EwaldStatus::OK);
     }
     EXPECT_EQ(allocations, 0U) << "内核不分配内存（逐 G 逐原子 / 逐 (translation,a,b) O(1) 流式）";
-    EXPECT_NEAR(max_difference(buffer.force_result, golden.force), 0.0, GOLDEN_FORCE_TOL);
+    const double memory_scale = std::max(1.0, max_component(golden.force));
+    const double memory_deviation = max_difference(buffer.force_result, golden.force);
+    EXPECT_LT(memory_deviation, tol * memory_scale);
 
     // 尾部哨兵：内核只写本 rank 块，未用容量保持原值。
     for (std::size_t index = g_capacity; index < buffer.g_squared.size(); ++index) {
