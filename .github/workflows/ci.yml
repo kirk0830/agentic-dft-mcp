@@ -1,7 +1,7 @@
 # GitHub Actions CI（ADR-0043 D4 / ADR-0050 D1-D6 / ADR-0051 D5）。
 #
 # 触发面：pull_request（合并前门）+ push 到 main（合并后门）。
-# 托管 runner、**CPU-only**，五个 block：
+# 托管 runner、**CPU-only**，六个 block（最后一个为**临时**诊断 block）：
 #
 #   lint         命名 lint + Python 体量 lint（纯 stdlib，秒级）
 #   python-pure  纯 Python 面（numpy 参考核 / UPF io / 头文件数据），不构建 C++
@@ -10,6 +10,8 @@
 #   tracks       三轨 Python 端到端：threading / libxc / mpi（**experimental**，ADR-0050 D2/D3）
 #   build-server-gcc15  GCC 15 下 compute-server 双树构建**观察 / 数据采集** job（只构建不跑测试、
 #                非阻塞）：为 -Werror / -Wstringop 告警根因诊断卡采集原文（ADR-0050 A1.7① 背景②）
+#   ctest-diag-gcc15    **临时** GCC 15 诊断档（`-O0` / ASan+UBSan，ADR-0050 A1.8③）：
+#                根因查明后**必须移除**，禁长期留存；红了不阻塞（只采数据）
 #
 # 依赖获取（ADR-0051 D5）：C++ 依赖全部来自 conda env `adm-deps`（tools/setup_deps_env.sh：
 # conda-forge 闭包 + libxc 5.2.3 源码纯 C 构建 + LAPACK 由 OpenBLAS 提供），**不再**有 deb 伪根
@@ -295,11 +297,148 @@ jobs:
       # 〔勘误（ADR-0050 A1 / A1.6，2026-12-13）：其中的「禁改容差」是**本 workflow 自身**的约束
       # （判据不放宽）；测试层容差设计（对消主导量改相对容差、修不可达绝对地板）已经用户裁决
       # 授权修复，由卡 A/B 在 tests/ 里执行，不属本文件放宽容差。〕
+      # 〔superseded by ADR-0050 A1.8①，2026-12-13：该归因对 vloc_test/kb_force_test 已实测否证——
+      #   这两个二进制不链 libopenblas（ldd），钉单线程后 GCC15 档仍红，本机逐位相等且 ASan/UBSan 干净。
+      #   O(1) 实为 resolute 面既有可移植性缺陷，见卡 23k-e §7.2。钉线程 env 本身保留：
+      #   对链 BLAS 的 9 个会话核族二进制仍可能有效，不在本勘误范围。〕
       - name: ctest
         env:
           OPENBLAS_NUM_THREADS: "1"
           OMP_NUM_THREADS: "1"
+          # 临时诊断（ADR-0050 A1.8③）：根因查明后必须移除，禁长期留存。
+          # 只在 GCC 15（resolute）观察档开：打印 kb_force 的输入指纹供与本机基线对账；
+          # 其余三档取空串 ⇒ tests/kb_force_test.cpp 的门控判定为「关」，输出逐字不变。
+          ADM_TEST_DIAG_FINGERPRINT: ${{ matrix.gcc == 15 && '1' || '' }}
         run: ctest --test-dir build-ci --output-on-failure -E python_bindings
+
+  # ------------------------------------------------------------------------------------
+  # 3b. ctest-diag-gcc15（**临时 / TEMPORARY diag**）：GCC 15/resolute 面 O(1) 错值的 bisect 诊断档。
+  #
+  #    临时诊断（ADR-0050 A1.8③）：根因查明后必须移除，禁长期留存。
+  #
+  #    为什么：GCC 15 观察档 3 条红里有 2 条是 **O(1) 错值**（相对差 61%–200%），本机复现不了
+  #    （卡 23k-e §7.2 F1–F6：本机逐位相等、ASan/UBSan 干净、四优化档全绿，而 CI 侧 |ref| 本身
+  #    就与本机不同 ⇒ 分歧在**输入侧**）。既然本机已到边界，就只能回到 resolute runner 上做
+  #    单变量 bisect。两个变体（同 `matrix.include` + `fail-fast: false`，并行两 job）：
+  #      o0        `-O0`（Debug：assert 保留、**不定义 NDEBUG**）→ **转绿 = 优化器/UB 面；
+  #                仍红 = 输入/数据/平台面**（信息量最高的一刀）
+  #      sanitizer `-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined`
+  #                → 抓只在 resolute 面显形的 UB
+  #    两者都跑**全量 ctest**（`-E python_bindings`，与 GCC 15 观察档同口径），以便同时看到
+  #    「只有这 3 条红」还是「更多条红」。ctest env 里另开 `ADM_TEST_DIAG_FINGERPRINT=1`，
+  #    让 kb_force_test 打印输入指纹（变体 C，代码见 tests/kb_force_test.cpp）与本机基线对账。
+  #
+  #    契约（ADR-0050 A1.8③）：**全部 continue-on-error**（红了不阻塞 PR，只是数据）；
+  #    **禁改容差 / golden / 数值核**；**禁 -Wno-* / 禁 -DNDEBUG**；**禁据此把 GCC 15 转正**。
+  #    `ASAN_OPTIONS` 里 `alloc_dealloc_mismatch=0` 是必须的：本机已见该误报（混 conda 与系统
+  #    libstdc++），不是本仓越界；`detect_leaks=0` 同理（进程级分配器混源自带噪声）。
+  # ------------------------------------------------------------------------------------
+  ctest-diag-gcc15:
+    name: "TEMPORARY diag ctest (GCC 15, ${{ matrix.variant }})"
+    # 与 GCC 15 观察档**同一面**（ubuntu-latest = resolute 26.04，apt 默认 GCC 15）：
+    # 诊断必须落在出错的那个平台上，否则变量就不是单变量了。
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: o0
+            build_type: Debug
+            cxx_flags: "-O0"
+          - variant: sanitizer
+            build_type: Debug
+            cxx_flags: "-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install toolchain (apt, build tools only)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build build-essential pkg-config curl bzip2
+          # 记录实际编译器版本：诊断结论必须能锚到一个具体编译器。
+          gcc --version | head -1
+          g++ --version | head -1
+
+      - name: Install micromamba
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          curl -Ls https://micro.mamba.pm/api/micromamba/linux-64/latest \
+            | tar -xj -C "$HOME/.local/bin" --strip-components=1 bin/micromamba
+          "$HOME/.local/bin/micromamba" --version
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Probe TUNA mirrors (fallback to public sources if unreachable)
+        run: |
+          set -euo pipefail
+          channel="https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud/conda-forge"
+          libxc_mirror="https://mirrors.tuna.tsinghua.edu.cn/ubuntu/pool/universe/libx/libxc"
+          public_channel="https://conda.anaconda.org/conda-forge"
+          public_libxc="https://archive.ubuntu.com/ubuntu/pool/universe/libx/libxc"
+          if curl -fsSI --max-time 20 "${channel}/linux-64/repodata.json" >/dev/null; then
+            echo "--- TUNA conda-forge 可达"
+          else
+            echo "::notice::TUNA conda-forge 不可达，runner 改用公开 conda-forge（ADR-0043 D4）"
+            channel="${public_channel}"
+          fi
+          if curl -fsSI --max-time 20 "${libxc_mirror}/libxc_5.2.3.orig.tar.gz" >/dev/null; then
+            echo "--- TUNA ubuntu pool 可达"
+          else
+            echo "::notice::TUNA ubuntu pool 不可达，runner 改用公开 ubuntu archive（ADR-0043 D4）"
+            libxc_mirror="${public_libxc}"
+          fi
+          {
+            echo "ADM_CONDA_CHANNEL=${channel}"
+            echo "ADM_LIBXC_MIRROR_BASE=${libxc_mirror}"
+          } >> "$GITHUB_ENV"
+
+      - name: Fetch deps into conda env adm-deps (ADR-0051 D5)
+        run: |
+          set -euo pipefail
+          ADM_ALLOW_ANY_MIRROR=1 bash tools/setup_deps_env.sh
+          env_root="$HOME/data/micromamba/envs/adm-deps"
+          {
+            echo "ADM_DEPS_ROOT=$env_root"
+            echo "CMAKE_PREFIX_PATH=$env_root"
+            echo "PKG_CONFIG_PATH=$env_root/lib/pkgconfig"
+            echo "LD_LIBRARY_PATH=$env_root/lib"
+          } >> "$GITHUB_ENV"
+          echo "$env_root/bin" >> "$GITHUB_PATH"
+
+      - name: Install pybind11 (pip)
+        run: python3 -m pip install pybind11
+
+      # 变体只改优化档 / sanitizer，其余（MPI=OFF + PYTHON=ON）与 GCC 15 观察档逐字同口径，
+      # 保证「红/绿」的差别只能归因到本变体改的那一维。
+      - name: Configure (temporary diag variant)
+        run: |
+          cmake -S . -B build-diag -G Ninja \
+            -DADM_HAS_MPI=OFF \
+            -DADM_BUILD_PYTHON=ON \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DCMAKE_CXX_FLAGS="${{ matrix.cxx_flags }}" \
+            -DPython_EXECUTABLE="$(command -v python3)" \
+            -Dpybind11_DIR="$(python3 -m pybind11 --cmakedir)"
+
+      - name: Build
+        run: cmake --build build-diag --parallel "$(nproc)"
+
+      - name: ctest (temporary diag variant)
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+          OMP_NUM_THREADS: "1"
+          ADM_TEST_DIAG_FINGERPRINT: "1"
+          ASAN_OPTIONS: alloc_dealloc_mismatch=0:detect_leaks=0
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=0
+        run: ctest --test-dir build-diag --output-on-failure -E python_bindings
 
   # ------------------------------------------------------------------------------------
   # 4. tracks：三轨 Python 端到端覆盖（ADR-0050 D2）。矩阵三档，**experimental**

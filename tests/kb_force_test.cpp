@@ -6,6 +6,8 @@
 #include <cstdlib>
 #include <fstream>
 #include <gtest/gtest.h>
+#include <iomanip>
+#include <iostream>
 #include <iterator>
 #include <limits>
 #include <span>
@@ -408,6 +410,81 @@ double max_difference(const std::vector<double>& left, const std::vector<double>
     return maximum;
 }
 
+// --- 临时诊断（ADR-0050 A1.8③）：根因查明后必须移除 -----------------------------------------
+// 为什么：GCC 15/resolute 面上 kb_force 的 O(1) 错值本机复现不了（卡 23k-e §7.2 F1-F6：
+// 本机逐位相等、CI 侧 |ref| 本身就不同 ⇒ 分歧在输入侧），只能靠「CI 指纹 vs 本机指纹」同口径
+// 对账，判断分歧落在 **golden 加载 / factorization / kernel** 哪一段。
+//
+// 门控：仅当环境变量 ADM_TEST_DIAG_FINGERPRINT 非空时打印，默认静默 ⇒ 本机门与既有 CI 档
+// （noble 三档、三轨）的输出逐字不变。该 env 只由 ci.yml 的 GCC 15 观察档注入。
+//
+// checksum 刻意用「逐元素绝对值求和 + 逐元素实部求和 + 逐元素虚部求和」的**固定求和序**：
+// 跨机可对账的前提是同一个确定的标量，禁哈希（容器/随机序不可比）。
+struct ComplexChecksum {
+    double magnitude_sum = 0.0;
+    double real_sum = 0.0;
+    double imaginary_sum = 0.0;
+};
+
+ComplexChecksum complex_checksum(std::span<const Complex> values) {
+    ComplexChecksum checksum;
+    for (const Complex& value : values) {
+        checksum.magnitude_sum += std::abs(value);
+        checksum.real_sum += value.real();
+        checksum.imaginary_sum += value.imag();
+    }
+    return checksum;
+}
+
+bool fingerprint_enabled() {
+    const char* value = std::getenv("ADM_TEST_DIAG_FINGERPRINT");
+    return value != nullptr && value[0] != '\0';
+}
+
+// 打印该结构实例的输入侧指纹（含 kernel 落盘的 gradient）。full_ng 口径与 (b2) 一致：
+// factorization 在全 G 球上重建一次 P（纯局部计算，不做归约），故各 rank 打印的 P 指纹应相同，
+// 而 gradient 指纹按 rank 分块不同 ⇒ 两者一起看即可区分「全局输入不同」与「本 rank 分块不同」。
+void print_input_fingerprint(const adm::CommunicationDomain& cd, const KbForceGolden& golden,
+                             std::size_t ik, const KbScratch& scratch) {
+    if (!fingerprint_enabled()) {
+        return;
+    }
+    const KEntry& entry = golden.entries[ik];
+    const std::size_t full_ng = entry.g_shifted.size() / 3;
+    std::vector<Complex> full_projectors(full_ng * golden.rank, Complex(0.0, 0.0));
+    std::vector<double> full_coupling(golden.rank * golden.rank, 0.0);
+    {
+        std::vector<double> full_g_norm(full_ng, 0.0);
+        std::vector<double> full_unit(3 * full_ng, 0.0);
+        std::vector<double> full_integrand(golden.nmesh, 0.0);
+        std::vector<double> full_radial(golden.nproj * full_ng, 0.0);
+        std::vector<double> full_channel(golden.nproj * full_ng, 0.0);
+        std::vector<Complex> full_phase(full_ng, Complex(0.0, 0.0));
+        adm::calc_kb_factorization(golden.beta_radial, golden.angular_momenta,
+                                   golden.projector_coupling, golden.atom_positions,
+                                   entry.g_shifted, golden.grid_radius, golden.grid_weights,
+                                   full_g_norm, full_unit, full_integrand, full_radial,
+                                   full_channel, full_phase, full_projectors, full_coupling);
+    }
+    const ComplexChecksum projector_checksum = complex_checksum(full_projectors);
+    const ComplexChecksum wfc_checksum = complex_checksum(entry.wfc_bands);
+    const ComplexChecksum gradient_checksum = complex_checksum(scratch.gradient);
+
+    const std::streamsize previous_precision = std::cout.precision(17);
+    std::cout << "[fingerprint] case=" << golden.name << " proc=" << cd.rank() << "/" << cd.size()
+              << " golden.rank=" << golden.rank << " entry.nband=" << entry.nband
+              << " full_ng=" << full_ng << " golden.nmesh=" << golden.nmesh
+              << " golden.nproj=" << golden.nproj << " k_cart=(" << golden.k_cart[3 * ik] << ","
+              << golden.k_cart[3 * ik + 1] << "," << golden.k_cart[3 * ik + 2] << ")"
+              << " projectors=|z|" << projector_checksum.magnitude_sum
+              << " re=" << projector_checksum.real_sum << " im=" << projector_checksum.imaginary_sum
+              << " wfc=|z|" << wfc_checksum.magnitude_sum << " re=" << wfc_checksum.real_sum
+              << " im=" << wfc_checksum.imaginary_sum << " gradient=|z|"
+              << gradient_checksum.magnitude_sum << " re=" << gradient_checksum.real_sum
+              << " im=" << gradient_checksum.imaginary_sum << std::endl;
+    std::cout.precision(previous_precision);
+}
+
 // --- 测试侧独立能量：E_nl = Σ_k w_k Σ_n f_nk·(1/Ω)·becp†C·becp（P 由 calc_kb_factorization 建，
 //     ψ/f 冻结，只有 P 的相位随 positions 变）----------------------------------------------
 double frozen_energy(const adm::CommunicationDomain& cd, const KbForceGolden& golden,
@@ -571,6 +648,8 @@ TEST(KbForceProjectorConsistencyTest, ProjectorsMatchFactorizationAndBecp) {
     scratch.resize(golden, local);
     const std::vector<double> force = kernel_force(cd, golden, local, scratch);
     ASSERT_EQ(force.size(), golden.natom * 3);
+    // 临时诊断（ADR-0050 A1.8③）：根因查明后必须移除——env 门控打印输入指纹（默认不打印）。
+    print_input_fingerprint(cd, golden, 0, scratch);
 
     const KEntry& entry = golden.entries[0];
     const std::size_t ng = local.g_shifted[0].size() / 3;
@@ -966,6 +1045,8 @@ TEST(KbForceMutationTest, WrongTermsDeviateSignificantly) {
         KbScratch scratch;
         scratch.resize(golden, local);
         const std::vector<double> kernel = kernel_force(cd, golden, local, scratch);
+        // 临时诊断（ADR-0050 A1.8③）：根因查明后必须移除——env 门控打印输入指纹（默认不打印）。
+        print_input_fingerprint(cd, golden, 0, scratch);
 
         const std::vector<double> rebuilt =
             build_algebra(cd, golden, local, AlgebraVariant::CORRECT);
