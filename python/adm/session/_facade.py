@@ -481,8 +481,13 @@ class Session:
             presence: ``(nspecies,)`` uint8，1 = 有 NLCC 芯。
             occupations_by_k: 逐 k 占据（长度 ≤ ``nband``；力只用占据加权，不重算 μ）。
             kweights: ``(nk,)`` float64，``Σ_k w_k = 1``（漏乘会让力整体偏 ``nk`` 倍）。
-            alpha: Ewald 分裂参数（Bohr⁻¹，惯例由 ``ΣZ`` 与 ``4·cutoff`` 选）；GPU 轨校验它与该规则
-                一致，不一致即 ``ValueError``（不静默忽略）。
+            alpha: Ewald 分裂参数（Bohr⁻¹）：惯例由 ``ΣZ`` 与 ``cutoff_rho``（密度截断，
+                ``g_max=√(2·cutoff_rho)``；见 ``forces_cutoff_rho_hartree``）选；GPU 轨校验它与该
+                规则一致，不一致即 ``ValueError``（不静默忽略）。
+                〔superseded by ADR-0030 A2，2026-12-13：旧文档写的「与 ``4·cutoff`` 选」把 NCPP
+                的 4×（密度截断 = 4·波函数截断）在 caller 侧又乘了一次，与能量侧
+                （``ewald.py`` ``g_max=√(2·cutoff_rho)``）分裂；``cutoff_rho`` 已是密度截断，
+                下游禁再乘 NCPP 因子。〕
 
         前置：``allocate_forces`` + staging 已填（位置/电荷/形状因子）+ 收敛态 ``rho_grid`` 与
         ``vxc_grid`` 就位（力核读驻留，不读 push 数组）。

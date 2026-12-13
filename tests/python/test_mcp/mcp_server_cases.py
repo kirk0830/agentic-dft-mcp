@@ -135,6 +135,11 @@ async def open_agent_scf(
     *,
     use_nlcc: bool = True,
     scf_kwargs: dict | None = None,
+    backend: str = "threads",
+    session_args: dict | None = None,
+    mix_method: str = "pulay",
+    mix_alpha: float = 0.4,
+    mix_history_size: int = 8,
 ) -> dict:
     """经 MCP 逐轮编排跑一次 Si Γ SCF，返回收敛量与中途元数据（**不** close：供数据平面用例）。
 
@@ -149,6 +154,12 @@ async def open_agent_scf(
             ``False`` = 应力 FD harness 的口径（解析侧没有芯密度视图，两侧必须同一物理）。
         scf_kwargs: ``max_iter`` / ``tol_drho`` / ``tol_energy`` 覆盖（缺省用 ``SCF_KWARGS``）；
             应力对照需要 ``reference_scf`` 的紧口径（``1e-11``）才能逐位比较解析值。
+        backend: ``init_session`` 后端（缺省 ``"threads"``；缺省值逐字保持旧行为）。
+        session_args: 后端专属 ``init_session`` 入参覆盖（缺省 ``{"n_threads": 1}`` 逐字旧行为）；
+            MPI 轨传 ``{"n_ranks": 1, "rpc_timeout": 120.0}``（client 零 MPI）。
+        mix_method: 混合方法（缺省 ``"pulay"`` 逐字旧行为）；``"linear"`` 走线性混合。
+        mix_alpha: 线性混合系数 / Pulay 降级系数（缺省 ``0.4`` 逐字旧行为）。
+        mix_history_size: Pulay 历史长度（缺省 ``8`` 逐字旧行为）。
     """
     from adm.mcp.server import build_server
 
@@ -191,7 +202,9 @@ async def open_agent_scf(
         presence = [1 if species["has_nlcc"] else 0]
 
         # ---- 会话：setup + 六组分配 ----
-        opened = await bridge.call("init_session", backend="threads", n_threads=1)
+        opened = await bridge.call(
+            "init_session", backend=backend, **(session_args or {"n_threads": 1})
+        )
         session_id = str(opened["context"]["session_id"])
         await bridge.call(
             "setup",
@@ -331,9 +344,9 @@ async def open_agent_scf(
                 session_id=session_id,
                 rho_out=rho_out,
                 rho_in=rho_in,
-                method="pulay",
-                alpha=0.4,
-                history_size=8,
+                method=mix_method,
+                alpha=mix_alpha,
+                history_size=mix_history_size,
             )
             rho_in = str(mixed["handles"]["rho_in"])
 

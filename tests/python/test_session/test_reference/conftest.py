@@ -58,6 +58,14 @@ from test_scf.conftest import (  # noqa: E402  (Si 体系常量 / 输入构造)
 #:   由机器噪声而非量级决定，用它们自己的地板，不随大幅值量的相对项一起被放大。
 ORACLE_TOL = 1e-8
 ORACLE_RTOL = 1e-6
+#: threading 族 forces 的逐量绝对底。对齐 mpi 族 ``MPI_FORCES_ATOL`` 的 6e-8 档，但**属不同族**
+#: （mpi 用点走 mpi 自己的常数，禁跨族 import）。
+#: A1.7② 实测定档：CI PR#18 threading 轨（job 150971031780）实测 forces |mine−oracle|
+#: = 1.262e-8，现界 ``ORACLE_TOL + ORACLE_RTOL·|oracle|``（最差点 |oracle| 小 ⇒ ≈1e-8）
+#: ⇒ 选定 6e-8 → 裕度 **4.69×**（≥3×）。同因：两次独立 SCF 各收敛 1e-8，力是导出量，
+#: 差可达数倍收敛门（与 mpi 轨实测同值同因）。只经 ``atol_overrides`` 作用于 forces，
+#: 全局 ORACLE_TOL 与其他量（含 n_electrons/charge 物理不变量）不变。
+THREADING_FORCES_ATOL = 6e-8
 #: 常规 SCF 收敛门（与 ``run_scf`` 缺省一致）。
 SCF_KWARGS = {"max_iter": 200, "tol_drho": 1e-8, "tol_energy": 1e-8}
 
@@ -127,24 +135,30 @@ def assert_close(mine, oracle, *, atol: float = ORACLE_TOL, rtol: float = ORACLE
 
 
 def assert_matches_oracle(reference: dict, oracle: dict, *, atol: float = ORACLE_TOL,
-                          rtol: float = ORACLE_RTOL) -> None:
+                          rtol: float = ORACLE_RTOL,
+                          atol_overrides: dict[str, float] | None = None) -> None:
     """收敛量逐项对照（迭代数可异；比能量/自由能/熵/μ/力/密度/电荷/逐 k 谱与占据）。
 
     判据统一走 :func:`assert_close`（``atol + rtol·|oracle|``）——**单一口子**，禁在各用例里散改。
+    ``atol_overrides`` 允许**按量**抬高绝对底（逐量覆盖，默认空 = 行为逐字不变）；只作用于走
+    :func:`assert_close` 的对消量，不触碰 ``n_electrons``/``charge`` 的物理不变量纯绝对判据。
     ``n_electrons`` 与 ``charge`` 是**物理不变量**（``∫ρ = ΣZ``，两侧用同一批解析价电荷），实测差
     ``≤ 2.7e-15``，不是对消主导量，故保持绝对判据不放宽（ADR-0050 A1.1① 只针对对消残差）。
     """
+    overrides = atol_overrides or {}
     assert reference["converged"] is True
     assert oracle["converged"] is True
     for key in ("energy", "free_energy", "entropy"):
-        assert_close(reference[key], oracle[key], atol=atol, rtol=rtol, label=key)
+        assert_close(reference[key], oracle[key], atol=overrides.get(key, atol), rtol=rtol,
+                     label=key)
     if oracle["fermi_energy"] is None:
         assert reference["fermi_energy"] is None
     else:
-        assert_close(reference["fermi_energy"], oracle["fermi_energy"], atol=atol, rtol=rtol,
-                     label="fermi_energy")
+        assert_close(reference["fermi_energy"], oracle["fermi_energy"],
+                     atol=overrides.get("fermi_energy", atol), rtol=rtol, label="fermi_energy")
     for key in ("forces", "rho_grid"):
-        assert_close(reference[key], oracle[key], atol=atol, rtol=rtol, label=key)
+        assert_close(reference[key], oracle[key], atol=overrides.get(key, atol), rtol=rtol,
+                     label=key)
     assert reference["n_electrons"] == pytest.approx(oracle["n_electrons"], abs=1e-12)
     # 电荷中性：∫ρ = ΣZ（参考环的 charge 由 caller-owned 密度现算）。
     assert reference["charge"] == pytest.approx(reference["n_electrons"], abs=1e-8)
@@ -152,14 +166,16 @@ def assert_matches_oracle(reference: dict, oracle: dict, *, atol: float = ORACLE
     oracle_spectra = per_k_values(oracle["evals"])
     assert len(reference_spectra) == len(oracle_spectra)
     for ik, (reference_band, oracle_band) in enumerate(zip(reference_spectra, oracle_spectra)):
-        assert_close(reference_band, oracle_band, atol=atol, rtol=rtol, label=f"evals[{ik}]")
+        assert_close(reference_band, oracle_band, atol=overrides.get("evals", atol), rtol=rtol,
+                     label=f"evals[{ik}]")
     reference_occupations = per_k_values(reference["occupation"])
     oracle_occupations = per_k_values(oracle["occupation"])
     assert len(reference_occupations) == len(oracle_occupations)
     for ik, (reference_occupation, oracle_occupation) in enumerate(
         zip(reference_occupations, oracle_occupations)
     ):
-        assert_close(reference_occupation, oracle_occupation, atol=atol, rtol=rtol,
+        assert_close(reference_occupation, oracle_occupation,
+                     atol=overrides.get("occupation", atol), rtol=rtol,
                      label=f"occupation[{ik}]")
 
 

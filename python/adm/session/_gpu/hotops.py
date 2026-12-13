@@ -328,20 +328,31 @@ class HotOps:
 
         GPU 轨道没有 cupy 版的力核，故取驻留快照后调**冻结的** numpy 核
         :func:`adm.scf.forces.calc_forces`（物理仍只有那一份实现）。``alpha`` 由该核按
-        ``_select_alpha(ΣZ, √(2·4·cutoff_rho))`` 自动选取（与 ``_reference._calc_forces`` 同一
-        规则），故调用方给的 ``alpha`` 必须与之一致：不一致即 ``ValueError``（**不静默忽略**一个
-        会改变 Ewald 分裂的参数）。
+        ``_select_alpha(ΣZ, √(2·cutoff_rho_hartree))`` 自动选取（与 ``_reference._calc_forces``
+        同一规则）。``alpha <= 0``（含 MCP tool 缺省 0.0）= **自动哨兵**，精确镜像 C++
+        ``src/scf/ewald.cpp:526`` 的 ``!(splitting > 0.0)``（threads/mpi 同语义）：直接解析为
+        上述规则值，不另校验；只有 ``alpha > 0`` 才要求与规则值 ``isclose``（rel_tol=1e-12），
+        不匹配即 ``ValueError``（**不静默忽略**一个会改变 Ewald 分裂的参数）。
+
+        〔superseded by ADR-0030 A2，2026-12-13：旧陈述的 ``√(2·4·cutoff_rho)`` 把 NCPP 的
+        4×（密度截断 = 4·波函数截断）在 caller 侧又乘了一次——``cutoff_rho_hartree`` 已是密度
+        截断，下游 convention-agnostic。本轨与能量侧/线程轨同规则 ⇒ 同一 (α, g_max) 参数对。〕
         """
         workspace = self._open_workspace()
         workspace.require("forces")
         layout = self._layout
-        cutoff_rho = 4.0 * float(workspace.cutoff_rho_hartree)
+        cutoff_rho = float(workspace.cutoff_rho_hartree)
         charges = np.asarray(self.charges(), dtype=np.float64)
         expected = float(_select_alpha(float(np.sum(charges)), math.sqrt(2.0 * cutoff_rho)))
+        # 自动哨兵：alpha<=0（含 MCP forces tool 缺省 0.0）镜像 C++ ewald.cpp:526 的
+        # !(splitting > 0.0) → 取规则值；threads/mpi 已如此，gpu 对齐后跨轨一致（A2.6）。
+        # 正 alpha 仍走原 isclose 校验（rel_tol=1e-12），逐位哨兵不放松。
+        if not (float(alpha) > 0.0):
+            alpha = expected
         if not math.isclose(float(alpha), expected, rel_tol=1e-12, abs_tol=0.0):
             raise ValueError(
                 f"alpha={alpha!r} 与 GPU 轨的 Ewald 分裂规则 {expected!r} 不符"
-                "（calc_forces 按 _select_alpha(ΣZ, √(2·4·cutoff_rho)) 自动选取）"
+                "（calc_forces 按 _select_alpha(ΣZ, √(2·cutoff_rho_hartree)) 自动选取）"
             )
         index = np.asarray(species_index, dtype=np.int32).reshape(-1)
         momenta = [np.asarray(item, dtype=np.int32).reshape(-1) for item in angular_by_species]

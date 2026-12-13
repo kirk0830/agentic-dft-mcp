@@ -9,6 +9,11 @@
 2026-12-09 的 M3c 重构**之前**（现役 abk-py 构建：numpy 参考 + C++ ``_core`` 绑定）。
 跨构建/跨 CPU dispatch 的 bitwise 相同不在此门承诺范围（那是 golden 表的职责），故基线只钉
 "同构建前后必须一致"。
+
+**基线变更记录**：2026-12-13（ADR-0030 A2 Ewald 截断接口修：caller alpha 由 2.9 对齐能量侧 0.8）
+只再生成三个体系的 ``forces`` 哈希——力数组的两个求和（实/倒空间）中间量随 alpha 变，对消后
+仍与旧值差最后几 ulp（对称几何力恒 ~1e-16，故仅位变、量不变）。其余 key（能量/自由能/熵/电子数/
+能量与 drho 历史/密度网格/谱/占据/迭代数）逐字未动：alpha 只进 ``session.forces``，不进 SCF 能量路径。
 """
 
 from __future__ import annotations
@@ -29,7 +34,7 @@ BASELINE = {
         "energy_history": "7a413492fcffa31359cb80e7fdad2999ff54d4b76bf55e4f3c19458be2f11613",
         "drho_history": "d75af7784dd87c732ec79b762622c65bb9e0110fefd7d135b34719616b19605a",
         "rho_grid": "068332391ab22ffe3d9453e426573bab7c4d5c69dd41f7cc439b0e8a73395ee4",
-        "forces": "0b62eb5437f7011ec19dc9279e2432e948a810c4efd87a3f83a4811bc6f172d7",
+        "forces": "7240221b28af767ea1d576965c135634eff9fba0e39d185e509bbefa7018077d",
         "evals": "f05781ec624b3efcf7e10e3c0704326990d89f88b9611ab016fcba1ba05c6f98",
         "occupation": "cd34cc32a2fbe9220600b249a3fe6562dc85f45cad9f1ddd32b535591fb78415",
     },
@@ -42,7 +47,7 @@ BASELINE = {
         "energy_history": "f0b9b991c11cb2f21ce949b7504ef5912104ded0f1d3a8f2504aa51e88f2ec86",
         "drho_history": "de88415bb2a6b61d46f433db651aef688fe94c1baac528b2585b3f35a842a000",
         "rho_grid": "9c913bb227b568c6d9e19b0959fb283c3d0c4f824405c22bfd546bc2fcadb710",
-        "forces": "ce56c0d738b0cbddf4bbf58dc9c243c67ce1ddab553d2aead42a1ecfb657cd1f",
+        "forces": "7c571321d54cb175fd87a1584449aebb5d34d5f72cc24c05d91d462d48afb4d2",
         "evals": "c617368429b8fd5f9274ad951d41adf22d27e697405c04e4ce6f9cd4254f5190",
         "occupation": "b17f803f8827b5906e19d56acdf8cb58eb2ddf299ea73ae6b51b6a3df175c79b",
     },
@@ -55,7 +60,7 @@ BASELINE = {
         "energy_history": "9ffcc48c56db74e2e8e97b9fbd077c20da10d45c064f09a66f0fe889a4021841",
         "drho_history": "a341e5a37e8398b64c83d1658b246d6ef9d2aa41b996d80d874662570340eb46",
         "rho_grid": "e90ce84da970bfadc4b3387844af0366e5d0d07d06a86886f3403d97abe0d9ac",
-        "forces": "2b64842a856a9f2e65624cb53284d1e9775a9d29d8ae1e2e3532bdad07eab56c",
+        "forces": "77231eb1c84cde5afd0694f5ee713ed9ce9c535e6a6cb69f72510f825899deef",
         "evals": "bff8722fe7b815d9d6dc1fb858eef9b5ffc3f0ffe8f85d379d875cf82df97b5d",
         "occupation": "cd34cc32a2fbe9220600b249a3fe6562dc85f45cad9f1ddd32b535591fb78415",
     },

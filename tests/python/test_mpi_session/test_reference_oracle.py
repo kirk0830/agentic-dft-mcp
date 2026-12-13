@@ -21,6 +21,7 @@ import pytest
 from mpi_scf_cases import (
     ALL_RANKS,
     CASE_NAMES,
+    MPI_FORCES_ATOL,
     ORACLE_TOL,
     SI_NBAND,
     assert_matches_oracle,
@@ -49,17 +50,23 @@ def scf_case(request: pytest.FixtureRequest) -> tuple[str, dict]:
 
 @pytest.mark.parametrize("ranks", ALL_RANKS)
 def test_reference_scf_matches_oracle(scf_case: tuple[str, dict], ranks: int) -> None:
-    """紧 tol 1e-8：能量/自由能/熵/μ/力/密度/电荷/逐 k 谱与占据全部对得上 oracle。"""
+    """紧 tol 1e-8：能量/自由能/熵/μ/力/密度/电荷/逐 k 谱与占据全部对得上 oracle。
+
+    forces 绝对底按 A1.7② 实测定档抬到 6e-8（见 :data:`MPI_FORCES_ATOL`）：两独立 SCF 导出量差
+    = 数倍收敛门，1e-8 对该量偏薄；其余量仍走 ORACLE_TOL/ORACLE_RTOL。
+    """
     name, oracle = scf_case
     reference = mpi_reference(name, ranks)
-    assert_matches_oracle(reference, oracle, atol=ORACLE_TOL)
+    assert_matches_oracle(reference, oracle, atol=ORACLE_TOL,
+                          atol_overrides={"forces": MPI_FORCES_ATOL})
 
 
 def test_p1_full_chain_matches_threads() -> None:
     """P=1 MPI 与 threads 跑同一参考环：收敛量在 oracle 容差内一致（同一原语面的全链对照）。"""
     threads_result = threads_reference("si-gamma")
     mpi_result = mpi_reference("si-gamma", 1)
-    assert_matches_oracle(mpi_result, threads_result, atol=ORACLE_TOL)
+    assert_matches_oracle(mpi_result, threads_result, atol=ORACLE_TOL,
+                          atol_overrides={"forces": MPI_FORCES_ATOL})
 
 
 def test_p1_eigensolve_kernel_parity() -> None:

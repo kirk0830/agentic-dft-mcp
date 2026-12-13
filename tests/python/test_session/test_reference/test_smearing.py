@@ -10,14 +10,23 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from .conftest import ORACLE_TOL, SMEARING_SIGMA, assert_matches_oracle, per_k_values
+from .conftest import (
+    ORACLE_TOL,
+    SMEARING_SIGMA,
+    THREADING_FORCES_ATOL,
+    assert_matches_oracle,
+    per_k_values,
+)
 
 #: Si Γ 展宽下的自动带数（``ceil(1.4 · 8/2) = 6``）。
 SMEARING_NBAND = 6
 
 
 def test_mermin_matches_oracle(sigma_reference, sigma_oracle) -> None:
-    assert_matches_oracle(sigma_reference, sigma_oracle)
+    # forces 与 Γ-only 用点同因同险（两次独立 SCF 的导出量噪声），逐量覆盖见 THREADING_FORCES_ATOL。
+    assert_matches_oracle(
+        sigma_reference, sigma_oracle, atol_overrides={"forces": THREADING_FORCES_ATOL}
+    )
     assert sigma_reference["fermi_energy"] is not None
     assert sigma_reference["fermi_energy"] == pytest.approx(
         sigma_oracle["fermi_energy"], abs=ORACLE_TOL
