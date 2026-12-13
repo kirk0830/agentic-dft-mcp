@@ -324,10 +324,17 @@ def _run_generation_single(
 
 
 def _alpha(session: Session) -> float:
-    """Ewald 分裂参数：与能量侧同一规则（``_select_alpha(ΣZ, √(2·4·cutoff_ρ))``）。"""
+    """Ewald 分裂参数：与能量侧同一规则 ``_select_alpha(ΣZ, √(2·cutoff_rho_hartree))``。
+
+    〔superseded by ADR-0030 A2，2026-12-13：旧陈述写的 ``√(2·4·cutoff_ρ)`` 把 NCPP 约定的
+    4×（密度截断 = 4·波函数截断）**又乘了一次**——``forces_cutoff_rho_hartree`` 本身已是密度截断
+    （输入制备层只施加一次），下游 convention-agnostic。双重套用会选到 α=2.9 而力核仍按
+    g_max=√(2·cutoff_ρ) 截断 ⇒ 落进 (2.9, 8) 坏对，非对称几何力带 ~2e-3 截断误差。
+    Si 体系正确值为 (α, g_max) = (0.8, 8)，与 ``ewald.py`` 能量侧同参数对。〕
+    """
     charges = np.asarray(session.charges())
     return _select_alpha(
-        float(np.sum(charges)), np.sqrt(2.0 * 4.0 * float(session.forces_cutoff_rho_hartree))
+        float(np.sum(charges)), np.sqrt(2.0 * float(session.forces_cutoff_rho_hartree))
     )
 
 
