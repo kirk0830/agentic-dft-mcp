@@ -33,6 +33,11 @@ VACUUM_THRESHOLD = 1e-14
 FD_TOL = 1e-8
 #: 解析锚点容差（numpy FFT 与闭式的舍入）。
 ANALYTIC_TOL = 1e-12
+#: 手工组装 vs 管线（同一 libxc 求值路径）的相对项（口径 ``_relative_difference`` 分母含 1 绝对地板）。
+#: A1.7② 实测定档 + 跨构建补底：本机 abk-py + libxc 5.2.3 实测逐位/相对 ≤ 1e-15（模块判据记录）；
+#: 旧硬编码 1e-15 无跨构建余量 ⇒ 选定 1e-13，与卡 A ``gga`` 族 ELEMENTWISE_TOL 同值（禁重复校准），
+#: 裕度本机 ≥100×（≥3×）。跨构建差异与 rank 无关（非归约量）⇒ 两档同值，不接 MPI 分档。
+ASSEMBLY_TOL = 1e-13
 #: FD 步长（中心差分；h=1e-5 时截断 h²·f'''/6，远小于容差）。
 FD_STEP = 1e-5
 #: PBE 增强因子的两个常数（Perdew-Burke-Ernzerhof 1996）。
@@ -230,7 +235,7 @@ def test_single_functional_sum_is_reproducible_and_masked():
     # 与手工组装（同一组积木）逐位一致。
     piece_exc, vrho, vsigma, gradient, divergence = _gga_pieces(density)
     assert np.array_equal(exc, piece_exc)
-    assert _relative_difference(vxc, vrho - divergence) <= 1e-15
+    assert _relative_difference(vxc, vrho - divergence) <= ASSEMBLY_TOL
 
 
 def test_gradient_grid_contract_rejects_bad_shapes():

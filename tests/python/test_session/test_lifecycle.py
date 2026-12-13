@@ -22,6 +22,12 @@ from si_fixtures import (
 )
 from adm import _core
 
+#: 两套会话的本征值对照相对项（house norm ``atol + HOUSE_RTOL·|reference|``，卡 B ``assert_close``
+#: 同形；复用卡 B ``GOLDEN_RTOL = 1e-10`` 同值，禁重复校准；与 rank 无关，不接 MPI 分档）。
+#: A1.7② 实测定档：本机 abk-py 两套独立会话实测 ``max|Δeval| = 0.0`` @ scale 2.99e-1 ⇒
+#: 选定 1e-10（界 ``1e-12/1e-10 + 1e-10·2.99e-1``），裕度 ≫3×；原绝对底保留作小量地板。
+HOUSE_RTOL = 1e-10
+
 
 def _allocate_all(session: object, nband: int = SI_NBAND) -> None:
     session.allocate_eigensolve(nband, SI_EXPANSION)
@@ -63,7 +69,7 @@ def test_dual_sessions_are_independent(si_pseudopotential, si_basis) -> None:
     _allocate_all(session_third)
     status_third, evals_third = _first_generation(session_third, si_basis, si_pseudopotential)
     assert status_third == _core.binding.DavidsonStatus.OK
-    assert np.allclose(evals_third, evals_second, rtol=0.0, atol=1e-12)
+    assert np.allclose(evals_third, evals_second, rtol=HOUSE_RTOL, atol=1e-12)
 
 
 def test_clean_then_setup_rebuilds_f7_chain(si_pseudopotential, si_basis) -> None:
@@ -85,7 +91,7 @@ def test_clean_then_setup_rebuilds_f7_chain(si_pseudopotential, si_basis) -> Non
     _allocate_all(session)
     status_second, evals_second = _first_generation(session, si_basis, si_pseudopotential)
     assert status_second == _core.binding.DavidsonStatus.OK
-    assert np.allclose(evals_second, evals_first, rtol=0.0, atol=1e-10)
+    assert np.allclose(evals_second, evals_first, rtol=HOUSE_RTOL, atol=1e-10)
 
 
 def test_accept_wfc_swaps_pointer_and_keeps_old_views() -> None:

@@ -49,6 +49,7 @@ pytest.importorskip("mcp", reason="MCP 端到端测试需要 mcp SDK（abk-gpu �
 from adm.mcp.server import build_server  # noqa: E402
 from adm.scf.stress_analytic import ewald_reference  # noqa: E402
 from mcp.client.client import Client  # noqa: E402
+from test_session.test_reference.conftest import assert_close  # noqa: E402  (卡 B 助手，禁另造)
 from mcp_server_cases import (  # noqa: E402
     Bridge,
     close_all_sessions,
@@ -62,9 +63,13 @@ from mcp_server_cases import (  # noqa: E402
 TIGHT_SCF = {"max_iter": 200, "tol_drho": 1e-11, "tol_energy": 1e-11}
 #: 解析 vs FD 的容差（Hartree/Bohr³；ADR-0042 D7 + harness 缺省）。
 FD_TOL = 1e-3
-#: 解析-解析（生产 ``calc_stress`` vs harness 解析腿）容差：G 球同批次后应到 1e-8 级
-#: （wave-10/21b；对齐前是 1.136e-4 的壳层跳变带）。
+#: 解析-解析（生产 ``calc_stress`` vs harness 解析腿）判据 = ``ALIGNED_TOL + ALIGNED_RTOL·scale``
+#: （house norm，卡 B ``assert_close`` 单一口子；G 球同批次后到 1e-8 级，旧 1.136e-4 为壳层跳变带）。
 ALIGNED_TOL = 1e-8
+#: 相对项复用卡 B ``SAME_STATE_RTOL[threads/gpu] = 1e-7`` 同值（应力 house norm 已定档，禁重复校准）。
+#: A1.7② 实测定档：本机 abk-gpu + MCP 门实测 ``max|mcp - harness analytic| = 2.063e-10``、
+#: ``max|matrix| = 1.600e-3`` ⇒ 选定界 ``1e-8 + 1e-7·1.6e-3 = 1.016e-8``，裕度 **49×**（≥3×）。
+ALIGNED_RTOL = 1e-7
 
 
 @pytest.fixture(scope="module")
@@ -162,10 +167,8 @@ def test_calc_stress_agrees_with_numpy_reference_within_shell_jump_band(
     deviation = float(np.max(np.abs(mine - reference)))
     # 解析腿确已切到驻留密度行批次（诊断可区分两种口径）。
     assert stress_loop["fd"]["system"]["g_sphere_source"] == "resident_density_rows"
-    assert deviation < ALIGNED_TOL, (
-        f"max|mcp - numpy reference| = {deviation:.3e} >= {ALIGNED_TOL:.1e}：两条解析实现"
-        "在同批次 G 球下应到 1e-8 级；先查 G 球来源（system.g_sphere_source）再谈应力公式"
-    )
+    assert_close(mine, reference, atol=ALIGNED_TOL, rtol=ALIGNED_RTOL,
+                 label="mcp vs harness analytic")
     print(f"[21b] max|mcp - harness analytic| = {deviation:.3e} Ha/Bohr^3 "
           f"(g_sphere_source={stress_loop['fd']['system']['g_sphere_source']})")
 

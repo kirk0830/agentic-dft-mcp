@@ -39,8 +39,11 @@ FD_TOL = 1e-8
 FD_STEP = 1e-5
 #: 解析/降级锚点容差（numpy FFT 与闭式的舍入）。
 ANALYTIC_TOL = 1e-12
-#: 布局身份判据：同一 libxc 的两条求值路径，实测 ≤ 2e-16。
-LAYOUT_TOL = 1e-14
+#: 布局身份判据（相对 ``max|Δ|/max(1, max|期望|)``，分母已含 1 绝对地板）：同一 libxc 的两条
+#: 求值路径，本机实测 ≤ 2e-16（模块 docstring 记录）；旧 1e-14 跨 libxc 构建余量薄 ⇒
+#: A1.7② 实测定档 + 跨构建补底，选定 **1e-13**，与卡 A ``gga_spin`` 族同值（禁重复校准），
+#: 裕度本机 ≥500×（≥3×）。跨构建差异与 rank 无关（非归约量）⇒ 两档同值，不接 MPI 分档。
+LAYOUT_TOL = 1e-13
 
 try:
     _LIBXC_PATH = libxc.library_path()
@@ -326,6 +329,6 @@ def test_manual_assembly_matches_pipeline_bitwise():
     density = _spin_density(COORDS)
     exc, vxc = calc_exc_vxc_gga_spin_libxc(density, G_CART, GRID_SHAPE)
     piece_exc, vrho, _, _, _, divergence_up, divergence_down = _gga_spin_pieces(density)
-    assert _relative_difference(exc, piece_exc) <= 1e-15
-    assert _relative_difference(vxc[:, 0], vrho[:, 0] - divergence_up) <= 1e-15
-    assert _relative_difference(vxc[:, 1], vrho[:, 1] - divergence_down) <= 1e-15
+    assert _relative_difference(exc, piece_exc) <= LAYOUT_TOL
+    assert _relative_difference(vxc[:, 0], vrho[:, 0] - divergence_up) <= LAYOUT_TOL
+    assert _relative_difference(vxc[:, 1], vrho[:, 1] - divergence_down) <= LAYOUT_TOL

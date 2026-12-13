@@ -72,6 +72,12 @@ HA_BOHR_TO_EV_ANGSTROM = 27.211386245988 / 0.529177210903
 SI_GAMMA_ENERGY_SIGMA0 = -9.052818928087023
 #: 密度带限：两个 ``|G+k| ≤ G_max`` 的波函数之积支撑在 ``|G| ≤ 2G_max``。
 BAND_LIMIT = 2.0 * np.sqrt(2.0 * SI_CUTOFF_HARTREE)
+#: 度量保持 / 两种求和口径能量的相对项（house norm，卡 B ``assert_close`` 同形；
+#: 复用卡 B ``GOLDEN_RTOL = 1e-10`` 同值，禁重复校准；与 rank 无关，不接 MPI 分档）。
+#: A1.7② 实测定档：本机 abk-py 实测度量保真 dev = 0.0 @ scale 5.26e1；ir-k vs 全网格
+#: 能量实测 ``2.1e-10 Ha``（模块 docstring 记录）@ scale O(9) ⇒ 选定 1e-10，
+#: 配合保留的绝对底（1e-10 Ha）裕度 ≥4.8×（≥3×）；电荷/权重等物理不变量保持纯绝对。
+HOUSE_RTOL = 1e-10
 
 
 # --------------------------------------------------------------------------- 几何与工具
@@ -182,7 +188,7 @@ def test_calc_symmetry_ops_diamond_group():
     # 独立性质 (a)：保分数坐标度规（等价于"映射是等距"）
     metric = cell @ cell.T
     for rotation in rotations:
-        assert np.allclose(rotation.T @ metric @ rotation, metric, atol=1e-10)
+        assert np.allclose(rotation.T @ metric @ rotation, metric, rtol=HOUSE_RTOL, atol=1e-10)
 
     # 独立性质 (b)：把原子集合映到自身
     for rotation, translation in zip(rotations, translations):
@@ -555,8 +561,8 @@ def test_ir_matches_full_grid_3x3x3(full_grid_3x3x3, ir_grid_3x3x3):
     ), "金刚石 3×3×3 的轨道大小（1 = Γ；含时间反演成员）"
 
     # 总能：变分平稳 ⇒ 两种求和口径在自洽点一致（实测 2.1e-10 Ha）
-    assert folded["energy"] == pytest.approx(full["energy"], abs=1e-9)
-    assert folded["free_energy"] == pytest.approx(full["free_energy"], abs=1e-9)
+    assert folded["energy"] == pytest.approx(full["energy"], rel=HOUSE_RTOL, abs=1e-9)
+    assert folded["free_energy"] == pytest.approx(full["free_energy"], rel=HOUSE_RTOL, abs=1e-9)
     assert folded["converged"] is True and full["converged"] is True
     assert folded["charge"] == pytest.approx(full["charge"], abs=1e-9)
     assert folded["charge"] == pytest.approx(8.0, abs=1e-9)

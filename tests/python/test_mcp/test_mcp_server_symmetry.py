@@ -87,6 +87,7 @@ from si_fixtures import (  # noqa: E402
     SI_K_CART,
     SI_POSITIONS_BOHR,
 )
+from test_session.test_reference.conftest import assert_close  # noqa: E402  (卡 B 助手，禁另造)
 
 BACKENDS = ("threads", "gpu", "mpi")
 #: 逐 backend 的 ``init_session`` 入参（mpi 轨由 server 自己拉起计算子进程，client 零 MPI）。
@@ -96,8 +97,14 @@ SESSION_ARGS = {
     "mpi": {"n_ranks": 1, "rpc_timeout": 120.0},
 }
 
-#: MCP 路径 vs oracle 的逐元素容差（同一核 + 同一输入；三轨只差 FFT/归约序）。
+#: MCP 路径 vs oracle 的逐元素判据 = ``ORACLE_TOL + ORACLE_RTOL·|oracle|``（house norm，
+#: 卡 B ``assert_close`` 单一口子；同一核 + 同一输入，三轨只差 FFT/归约序）。
 ORACLE_TOL = 1e-12
+#: 相对项复用卡 B ``GOLDEN_RTOL = 1e-10`` 同值（跨构建 house norm 已定档，禁重复校准；与 rank 无关，
+#: 三轨同值，不接 MPI 分档）。A1.7② 实测定档：本机 abk-gpu 三轨实测 G 空间 ``max|mcp-oracle| = 0.0``、
+#: 实空间口径 ``6.939e-17 ~ 1.110e-16``（量级 O(1e-1)）⇒ 选定界 ``1e-12 + 1e-10·|oracle|``，
+#: 裕度 ≥1e6×（≥3×）。跨构建差异只补这一档，不放宽物理不变量（``CHARGE_TOL`` 保持纯绝对）。
+ORACLE_RTOL = 1e-10
 #: 群平均是投影算子 ⇒ 已对称输入再对称化只差舍入。
 IDEMPOTENT_TOL = 1e-12
 #: ``G = 0`` 电荷守恒（只差群平均那一层舍入）。
@@ -321,7 +328,7 @@ async def _measure(backend: str) -> dict:
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_symmetrize_rho_g_matches_oracle_on_all_tracks(backend: str) -> None:
-    """三轨：写回的对称密度 == oracle 内部对称化口径（``≤ 1e-12``）+ 诊断/幂等/继续 SCF。"""
+    """三轨：写回的对称密度 == oracle 内部对称化口径（house norm）+ 诊断/幂等/继续 SCF。"""
     reason = _skip_reason(backend)
     if reason is not None:
         pytest.skip(reason)
@@ -360,10 +367,11 @@ def test_symmetrize_rho_g_matches_oracle_on_all_tracks(backend: str) -> None:
         f"idem = {float(measured['again']['max_delta_rho_g']):.3e} "
         f"drho = {measured['continued']['drho']:.3e}"
     )
-    assert deviation <= ORACLE_TOL, (
-        f"{backend}: max|mcp-oracle| = {deviation:.3e} > {ORACLE_TOL:.0e}"
-        "（先查布局桥 / 三元组 / 操作表来源是否与 oracle 同源）"
-    )
+    # 卡 B 助手只判实量：复数数组逐实/虚部各走一次 house norm，保留虚部区分度（不静默丢虚部）。
+    assert_close(measured["symmetrized"].real, oracle.real, atol=ORACLE_TOL, rtol=ORACLE_RTOL,
+                 label=f"{backend}: mcp-oracle rho(G) real")
+    assert_close(measured["symmetrized"].imag, oracle.imag, atol=ORACLE_TOL, rtol=ORACLE_RTOL,
+                 label=f"{backend}: mcp-oracle rho(G) imag")
 
     # 更直接的 oracle 引用：``run_scf`` 内部的实空间对称化（只读调用，禁改 oracle）。
     # 它内部就是 ``ρ(r) → fft_grid_to_g → calc_symmetrized_rho_g(..., pws 三元组) → fft_g_to_grid``
@@ -375,9 +383,8 @@ def test_symmetrize_rho_g_matches_oracle_on_all_tracks(backend: str) -> None:
     mcp_grid = np.real(fft_g_to_grid(measured["symmetrized"], pws["grid_shape"]))
     grid_deviation = float(np.max(np.abs(mcp_grid - oracle_grid)))
     print(f"[{backend}] max|mcp-oracle-rho(r)| = {grid_deviation:.3e}")
-    assert grid_deviation <= ORACLE_TOL, (
-        f"{backend}: 实空间口径 max|mcp-oracle| = {grid_deviation:.3e} > {ORACLE_TOL:.0e}"
-    )
+    assert_close(mcp_grid, oracle_grid, atol=ORACLE_TOL, rtol=ORACLE_RTOL,
+                 label=f"{backend}: mcp-oracle rho(r)")
 
     # 诊断断言：通道/操作数/改变量/G=0 电荷守恒/write_back 标签
     assert int(diagnostics["channels"]) == 1
@@ -515,7 +522,10 @@ def test_multichannel_and_write_back_false_do_not_touch_resident() -> None:
         reference = calc_symmetrized_rho_g(
             two_channel[:, channel], measured["ops"], triples, grid_shape
         )
-        assert np.max(np.abs(slot[:, channel] - reference)) <= ORACLE_TOL
+        assert_close(slot[:, channel].real, reference.real, atol=ORACLE_TOL, rtol=ORACLE_RTOL,
+                     label=f"multichannel slot[{channel}] vs oracle real")
+        assert_close(slot[:, channel].imag, reference.imag, atol=ORACLE_TOL, rtol=ORACLE_RTOL,
+                     label=f"multichannel slot[{channel}] vs oracle imag")
 
 
 def test_calc_symmetry_ops_missing_spglib_returns_missing_dependency(monkeypatch) -> None:

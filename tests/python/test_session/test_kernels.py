@@ -43,6 +43,13 @@ from adm.scf import (
     rayleigh_ritz,
 )
 
+#: C++ 原语 vs Python oracle 对照的相对项（house norm ``atol + HOUSE_RTOL·|reference|``，
+#: 卡 B ``assert_close`` 同形；复用卡 B ``GOLDEN_RTOL = 1e-10`` 同值，禁重复校准；与 rank 无关，
+#: 不接 MPI 分档）。A1.7② 实测定档：本机 abk-py 九原语全量实测最坏相对偏差
+#: ``1.92e-9``（力近零量，绝对底 1e-12 仍主导）/ 典型 ``O(1e-15)`` @ scale O(1e-1~1e1)
+#: ⇒ 选定 1e-10，裕度 ≫3×；原绝对底（1e-10~1e-14）全部保留作小量地板。
+HOUSE_RTOL = 1e-10
+
 
 @pytest.fixture(scope="module")
 def staged(si_pseudopotential, si_basis):
@@ -140,7 +147,7 @@ def test_eigensolve_caller_out_and_self_consistency(staged) -> None:
     assert np.allclose(overlap, np.eye(SI_NBAND), atol=1e-12)
     reference_hpsi = hpsi_reference(session, staged["basis"], 0, wfc, staged["staging"]["potential_g"])
     quotients = np.diag(wfc.conj() @ reference_hpsi.T)
-    assert np.allclose(evals, quotients.real, rtol=0.0, atol=1e-12)
+    assert np.allclose(evals, quotients.real, rtol=HOUSE_RTOL, atol=1e-12)
 
 
 def test_eigensolve_lowest_band_matches_davidson_oracle(staged) -> None:
@@ -207,7 +214,7 @@ def test_hpsi_matches_oracle(staged) -> None:
     reference = hpsi_reference(
         session, staged["basis"], 0, np.asarray(session.wfc(0)), staged["staging"]["potential_g"]
     )
-    assert np.allclose(got, reference, rtol=0.0, atol=1e-14)
+    assert np.allclose(got, reference, rtol=HOUSE_RTOL, atol=1e-14)
 
 
 def test_rayleigh_ritz_matches_oracle_and_keeps_front(staged) -> None:
@@ -221,7 +228,7 @@ def test_rayleigh_ritz_matches_oracle_and_keeps_front(staged) -> None:
     wfc = np.asarray(session.wfc(0)).copy()
     hpsi_batch = np.asarray(session.hpsi_apply(0)).copy()
     evals_reference, _psi, _hpsi, _vcc = rayleigh_ritz(wfc, hpsi_batch, SI_NBAND)
-    assert np.allclose(evals_output, evals_reference, rtol=0.0, atol=1e-13)
+    assert np.allclose(evals_output, evals_reference, rtol=HOUSE_RTOL, atol=1e-13)
 
     overlap = evecs_all.conj().T @ evecs_all
     assert np.allclose(overlap, np.eye(SI_NBAND), atol=1e-10)
@@ -233,7 +240,7 @@ def test_rho_from_wfc_matches_oracle(staged) -> None:
     session.rho_from_wfc(0, session.wfc(0), SI_OCCUPATION)
     rows = density_rows(session)
     got = gather_rows(session.rho_grid(), rows)
-    assert np.allclose(got, staged["rho_full"], rtol=0.0, atol=1e-14)
+    assert np.allclose(got, staged["rho_full"], rtol=HOUSE_RTOL, atol=1e-14)
 
 
 def test_fft_roundtrip_matches_oracle(staged) -> None:
@@ -245,10 +252,10 @@ def test_fft_roundtrip_matches_oracle(staged) -> None:
     session.grid_to_g(session.rho_complex(), session.rho_g())
     rho_grid_full = scatter_rows(session.rho_grid(), rows, basis["npt"])
     reference_g = fft_grid_to_g(rho_grid_full, basis["grid_shape"])
-    assert np.allclose(gather_rows(session.rho_g(), g_rows), reference_g, rtol=0.0, atol=1e-14)
+    assert np.allclose(gather_rows(session.rho_g(), g_rows), reference_g, rtol=HOUSE_RTOL, atol=1e-14)
 
     session.g_to_grid(session.rho_g(), session.rho_complex())
-    assert np.allclose(session.rho_complex(), session.rho_grid(), rtol=0.0, atol=1e-13)
+    assert np.allclose(session.rho_complex(), session.rho_grid(), rtol=HOUSE_RTOL, atol=1e-13)
 
 
 def test_potential_grid_matches_oracle(staged) -> None:
@@ -257,9 +264,9 @@ def test_potential_grid_matches_oracle(staged) -> None:
     staging = staged["staging"]
     potential_r = fft_g_to_grid(staging["potential_g"], basis["grid_shape"])
     got = scatter_rows(session.potential_grid_field(), density_rows(session), basis["npt"])
-    assert np.allclose(got, potential_r, rtol=0.0, atol=1e-12)
+    assert np.allclose(got, potential_r, rtol=HOUSE_RTOL, atol=1e-12)
     vxc_g = gather_rows(session.vxc_g(), density_g_rows(session))
-    assert np.allclose(vxc_g, staging["potential_g"], rtol=0.0, atol=1e-12)
+    assert np.allclose(vxc_g, staging["potential_g"], rtol=HOUSE_RTOL, atol=1e-12)
 
 
 def test_forces_matches_oracle(staged) -> None:
@@ -267,7 +274,7 @@ def test_forces_matches_oracle(staged) -> None:
     status, force_result = staged["forces"]
     assert status == _core.binding.ForcesStatus.OK
     assert force_result.shape == (2, 3)
-    assert np.allclose(force_result, staged["forces_reference"], rtol=0.0, atol=1e-12)
+    assert np.allclose(force_result, staged["forces_reference"], rtol=HOUSE_RTOL, atol=1e-12)
 
 
 @pytest.fixture(scope="module")
@@ -313,8 +320,8 @@ def test_non_gamma_sphere_and_hpsi(non_gamma) -> None:
     wfc = np.asarray(session.wfc(1)).copy()
     session.hpsi(1, wfc, session.hpsi_apply(1))
     reference = hpsi_reference(session, basis, 1, wfc, non_gamma["staging"]["potential_g"])
-    assert np.allclose(np.asarray(session.hpsi_apply(1)), reference, rtol=0.0, atol=1e-14)
+    assert np.allclose(np.asarray(session.hpsi_apply(1)), reference, rtol=HOUSE_RTOL, atol=1e-14)
 
     evals = np.asarray(session.evals(1)).copy()
     quotients = np.diag(wfc.conj() @ reference.T)
-    assert np.allclose(evals, quotients.real, rtol=0.0, atol=1e-12)
+    assert np.allclose(evals, quotients.real, rtol=HOUSE_RTOL, atol=1e-12)

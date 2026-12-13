@@ -4,9 +4,10 @@
 对照基线：``adm.scf.potential.calc_exc_vxc_lda_pz``（wave-3/05 accepted 的闭式硬编码，本卡不改）。
 
 判据（任务卡 + ADR-0031）：
-  - **同一泛函对拍** ``TEXTBOOK_TOL = 1e-12``（任务卡硬门）；实测 ~2e-16，故另设
-    ``SAME_FUNCTIONAL_TOL = 1e-14`` 收紧——libxc 的 ``LDA_X``+``LDA_C_PZ`` 与本仓库硬编码是
-    **同一 PZ81 参数化**，只差浮点求值路径。用错泛函（如 PZ_MOD=10）会远超这条线。
+  - **同一泛函对拍** ``TEXTBOOK_TOL = 1e-12``（任务卡硬门）；实测 ~2e-16，另设
+    ``SAME_FUNCTIONAL_TOL = 1e-13``（跨 libxc 构建补底，见常量注释）——libxc 的 ``LDA_X``+
+    ``LDA_C_PZ`` 与本仓库硬编码是**同一 PZ81 参数化**，只差浮点求值路径。
+    用错泛函（如 PZ_MOD=10）会远超这条线。
   - 真空判据与 reference 逐字一致（``ρ > 1e-14``），且**以本侧掩码为准**（libxc 的
     ``dens_threshold`` 只是安全网，见 ``test_vacuum_mask_is_authoritative_over_libxc``）。
 
@@ -21,8 +22,12 @@ from adm.scf import calc_exc_vxc_lda_libxc, calc_exc_vxc_lda_pz, libxc
 
 #: 任务卡硬门：与硬编码 reference 的判据（相对差，口径同 C++ golden）。
 TEXTBOOK_TOL = 1e-12
-#: 同一 PZ81 参数化的判据（实测 ~2e-16；错泛函/错单位会远超）。
-SAME_FUNCTIONAL_TOL = 1e-14
+#: 同一 PZ81 参数化的判据（相对 ``max|Δ|/max(1, max|期望|)``，分母已含 1 的绝对地板）。
+#: A1.7② 实测定档 + 跨构建补底：本机 abk-py + libxc 5.2.3 实测 ``~2e-16``（模块 docstring 记录）；
+#: 旧 1e-14 仅 ~45 ulp，跨 libxc 构建（CI conda 源码 vs 本机）余量薄 ⇒ 选定 **1e-13**，
+#: 与卡 A ``xc`` 族跨构建定档同值（禁重复校准），裕度本机 **500×**（≥3×）。
+#: 跨构建差异与 rank 无关（非归约量）⇒ 两档同值，不接 MPI 分档；错泛函/错单位仍远超这条线。
+SAME_FUNCTIONAL_TOL = 1e-13
 #: 真空判据（与 ``calc_exc_vxc_lda_pz`` 逐字一致）。
 VACUUM_THRESHOLD = 1e-14
 #: ``rs = 1`` 对应密度：PZ81 两支分界（对数支 / 有理支）。
