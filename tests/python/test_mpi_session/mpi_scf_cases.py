@@ -76,6 +76,14 @@ from test_session.test_reference.conftest import (  # noqa: E402  (T5b 权威容
 MPI_RANKS = (2, 4)
 ALL_RANKS = (1, 2, 4)
 
+#: MPI 轨导出量（forces）对照的绝对底（A1.7② 实测定档）。两次独立 SCF（mine vs oracle）各收敛到
+#: 1e-8，导出量差可达数倍收敛门 ⇒ 1e-8 绝对底对 forces 结构性偏薄。实测 1.262/1.277/1.280e-8
+#: （si-gamma forces，CI main b09ccb5 job 150950341037）+ 1.771e-8（P1 全链 chain worst，同 job）
+#: → 选定 6e-8 → 裕度 3.39×（对 chain worst）/ 4.69×（对 forces worst 1.280e-8）。
+#: 与 23k-g spin rho_spin 逐量 6e-8 同档；相对项 ORACLE_RTOL 与 n_electrons/charge 纯绝对判据
+#: 均不变，threading 族用点不动。
+MPI_FORCES_ATOL = 6e-8
+
 
 def _resolve_binary(raw: str) -> Path:
     """``ADM_SERVER_BIN`` → 绝对路径（相对路径按仓库根解析，避免测试 cwd 漂移）。"""

@@ -127,24 +127,30 @@ def assert_close(mine, oracle, *, atol: float = ORACLE_TOL, rtol: float = ORACLE
 
 
 def assert_matches_oracle(reference: dict, oracle: dict, *, atol: float = ORACLE_TOL,
-                          rtol: float = ORACLE_RTOL) -> None:
+                          rtol: float = ORACLE_RTOL,
+                          atol_overrides: dict[str, float] | None = None) -> None:
     """收敛量逐项对照（迭代数可异；比能量/自由能/熵/μ/力/密度/电荷/逐 k 谱与占据）。
 
     判据统一走 :func:`assert_close`（``atol + rtol·|oracle|``）——**单一口子**，禁在各用例里散改。
+    ``atol_overrides`` 允许**按量**抬高绝对底（逐量覆盖，默认空 = 行为逐字不变）；只作用于走
+    :func:`assert_close` 的对消量，不触碰 ``n_electrons``/``charge`` 的物理不变量纯绝对判据。
     ``n_electrons`` 与 ``charge`` 是**物理不变量**（``∫ρ = ΣZ``，两侧用同一批解析价电荷），实测差
     ``≤ 2.7e-15``，不是对消主导量，故保持绝对判据不放宽（ADR-0050 A1.1① 只针对对消残差）。
     """
+    overrides = atol_overrides or {}
     assert reference["converged"] is True
     assert oracle["converged"] is True
     for key in ("energy", "free_energy", "entropy"):
-        assert_close(reference[key], oracle[key], atol=atol, rtol=rtol, label=key)
+        assert_close(reference[key], oracle[key], atol=overrides.get(key, atol), rtol=rtol,
+                     label=key)
     if oracle["fermi_energy"] is None:
         assert reference["fermi_energy"] is None
     else:
-        assert_close(reference["fermi_energy"], oracle["fermi_energy"], atol=atol, rtol=rtol,
-                     label="fermi_energy")
+        assert_close(reference["fermi_energy"], oracle["fermi_energy"],
+                     atol=overrides.get("fermi_energy", atol), rtol=rtol, label="fermi_energy")
     for key in ("forces", "rho_grid"):
-        assert_close(reference[key], oracle[key], atol=atol, rtol=rtol, label=key)
+        assert_close(reference[key], oracle[key], atol=overrides.get(key, atol), rtol=rtol,
+                     label=key)
     assert reference["n_electrons"] == pytest.approx(oracle["n_electrons"], abs=1e-12)
     # 电荷中性：∫ρ = ΣZ（参考环的 charge 由 caller-owned 密度现算）。
     assert reference["charge"] == pytest.approx(reference["n_electrons"], abs=1e-8)
@@ -152,14 +158,16 @@ def assert_matches_oracle(reference: dict, oracle: dict, *, atol: float = ORACLE
     oracle_spectra = per_k_values(oracle["evals"])
     assert len(reference_spectra) == len(oracle_spectra)
     for ik, (reference_band, oracle_band) in enumerate(zip(reference_spectra, oracle_spectra)):
-        assert_close(reference_band, oracle_band, atol=atol, rtol=rtol, label=f"evals[{ik}]")
+        assert_close(reference_band, oracle_band, atol=overrides.get("evals", atol), rtol=rtol,
+                     label=f"evals[{ik}]")
     reference_occupations = per_k_values(reference["occupation"])
     oracle_occupations = per_k_values(oracle["occupation"])
     assert len(reference_occupations) == len(oracle_occupations)
     for ik, (reference_occupation, oracle_occupation) in enumerate(
         zip(reference_occupations, oracle_occupations)
     ):
-        assert_close(reference_occupation, oracle_occupation, atol=atol, rtol=rtol,
+        assert_close(reference_occupation, oracle_occupation,
+                     atol=overrides.get("occupation", atol), rtol=rtol,
                      label=f"occupation[{ik}]")
 
 
