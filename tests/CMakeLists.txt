@@ -19,8 +19,11 @@ function(adm_add_unit_test name)
              COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 ${MPIEXEC_PREFLAGS}
                      $<TARGET_FILE:${name}> ${MPIEXEC_POSTFLAGS})
     # 用户前缀里的 OpenMPI 会尝试加载未安装的 fabric 组件并打印告警（仅提示，不影响运行）。
+    # ADM_TEST_MPI_MODE=1 打开 serial/MPI 容差分档（ADR-0050 A1.1②）：多 rank 变体下 allreduce
+    # 的归约树改变了部分和与相加顺序，故该变体只保留按量级归一的判据（tests/tolerance_mode.h）。
+    # serial 变体（上面的 gtest_discover_tests）不带该变量 ⇒ 仍走严格档。
     set_tests_properties(${name}_mpi2 PROPERTIES
-      ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+      ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
   endif()
 endfunction()
 
@@ -36,6 +39,9 @@ target_compile_definitions(planewave_union_test PRIVATE
   ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
 adm_add_unit_test(fft_grid_rank_partition_test)
 adm_add_unit_test(communication_domain_test)
+# serial/MPI 容差分档机制的机制自证（ADR-0050 A1.1②）：档位必须与本次 ctest 变体的 rank 数一致
+# （serial 变体 1 rank → 严格档；_mpi2 变体 2 rank → 放松档）。实现见 tests/tolerance_mode.h。
+adm_add_unit_test(tolerance_mode_test)
 adm_add_unit_test(comm_ops_test)
 adm_add_unit_test(fft_transpose_test)
 # 转置测试含 Python wave-2/22 转置的基准对照（tests/data/fft_transpose，见其 README）。
@@ -47,7 +53,7 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:fft_transpose_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(fft_transpose_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
 endif()
 
 # 3-pass FFT 内核（单带）：含对 Python 参考的基准对照（tests/data/fft_kernel，
@@ -61,7 +67,7 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:fft_kernel_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(fft_kernel_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
 endif()
 
 # 实空间密度内核（calc_rho_from_wfc，单 k 逐带）：含对 Python calc_rho_from_wfc 的基准对照
@@ -75,7 +81,7 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:rho_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(rho_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
 endif()
 
 # G 空间对角场 + Hartree 势（calc_g_squared_kinetic / calc_vhartree）：含对 Python 参考
@@ -90,7 +96,7 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:potential_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(potential_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
 endif()
 
 # 实空间 XC LDA PZ（calc_exc_vxc_pz）：含对 Python calc_exc_vxc_lda_pz 的基准对照
@@ -104,7 +110,7 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:xc_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(xc_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
 endif()
 
 # 自旋极化 XC LDA（calc_exc_vxc_spin，nspin=2 共线）：同源对拍 Python calc_exc_vxc_lda_spin
@@ -119,7 +125,7 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:xc_spin_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(xc_spin_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
 endif()
 
 # GGA PBE 交换关联（BL-gga-02）：谱梯度/散度解析锚点 + elementwise 同源（同一 libxc）+
@@ -133,7 +139,7 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:gga_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(gga_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
 endif()
 
 # GGA PBE 共线自旋极化（BL-spin-02）：σ[3]=(uu,ud,dd)/交叉通量/vxc 的 elementwise 锚点 +
@@ -148,7 +154,7 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:gga_spin_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(gga_spin_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
 endif()
 
 # 球 Bessel j_l（calc_spherical_bessel，通用 l）+ 径向变换（calc_radial_bessel_transform）：
@@ -162,7 +168,7 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:bessel_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(bessel_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
 endif()
 
 # 结构因子 S(G)（calc_structure_factor，单位权重）：含对 Python calc_structure_factor 的基准对照
@@ -176,7 +182,7 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:structure_factor_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(structure_factor_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
 endif()
 
 # 局域赝势 V_loc(G)（calc_vloc，erf 尾解析扣除 + 结构因子 + 有限 G=0）：含对 Python calc_vloc 的
@@ -191,7 +197,7 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:vloc_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(vloc_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
 endif()
 
 # KB 非局域算符的矩阵自由分解（calc_kb_factorization：投影子 P (ng,rank) + 耦合 C (rank,rank)，
@@ -207,7 +213,7 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:kb_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(kb_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
 endif()
 
 # 矩阵自由 Hψ（动能 + 局域势（3-pass FFT）+ KB 三项算符和；ADR-0023 禁 ng×ng）：含对 Python
@@ -222,7 +228,7 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:hpsi_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(hpsi_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
 endif()
 
 # Hψ / KB 在波函数并集布局下的消费验证（测试-only，wave-3/16a-6a7）：a3 逐 k 本地 map + a4 setup +
@@ -237,10 +243,10 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:hpsi_dual_layout_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(hpsi_dual_layout_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
   set_tests_properties(hpsi_dual_layout_test_mpi2 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
 endif()
 
@@ -275,7 +281,7 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:rayleigh_ritz_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(rayleigh_ritz_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
 endif()
 
 # block Davidson 迭代本征求解（matrix-free：算符/重叠都经回调，禁 ng×ng；Teter 预条件；
@@ -293,7 +299,7 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:davidson_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(davidson_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
 endif()
 
 # 解析应力（C++ 基础设施 + 动能/Hartree/XC 三项）：逐分项对照 Python 有限差分基准
@@ -308,7 +314,7 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:stress_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(stress_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
 endif()
 
 # 解析应力 GGA 扩展：XC vsigma 通量项（σ = ∇ρ·∇ρ 的各向异性贡献）。通量核逐分量对照
@@ -324,7 +330,7 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:stress_gga_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(stress_gga_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
 endif()
 
 # 解析应力 GGA 扩展（自旋）：nspin = 2 共线 XC 应力（per-channel 对角 + 交叉通道通量）。
@@ -341,7 +347,7 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:stress_gga_spin_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(stress_gga_spin_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
 endif()
 
 # 解析应力第二子卡：局域赝势项（dṽ/dG² 导数核 + coupling_6 组装）。逐分量对照 Python
@@ -356,7 +362,7 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:stress_local_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(stress_local_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
 endif()
 
 # 解析应力第三子卡：NLCC 芯密度项（type1 ρ_c(G) / type0 dρ_c/dG + coupling_6 组装）。
@@ -372,7 +378,7 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:stress_nlcc_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(stress_nlcc_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
 endif()
 
 # 解析应力第四子卡：Ewald 离子-离子项（倒空间通量 (4π/Ω²) + 实空间 pair 通量 +
@@ -390,7 +396,7 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:stress_ewald_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(stress_ewald_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
 endif()
 
 # C++ Ewald 离子-离子能（calc_ewald_energy：α 搜索 + G 球电荷结构因子 + 周期镜像 pair 枚举 +
@@ -408,7 +414,7 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:ewald_energy_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(ewald_energy_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
 endif()
 
 # C++ Ewald 离子-离子力（calc_force_ewald：实空间 f'(r) 两项 + 倒空间 ∂|S_Z|² 相位导数，复用
@@ -425,7 +431,7 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:ewald_force_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(ewald_force_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
 endif()
 
 # C++ form-factor 力（calc_force_local / calc_force_nlcc，共用 −Ω Re Σ_G field*·f·(−iG)e^{−iG·R_a}
@@ -443,7 +449,7 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:form_factor_force_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(form_factor_force_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
 endif()
 
 # 解析应力第五子卡：KB 非局域赝势项（∂β̃/∂ε 角向+径向导数核 + 投影子重叠 q_ab = P†P +
@@ -462,7 +468,7 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:stress_nonlocal_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(stress_nonlocal_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
 endif()
 
 # 解析应力第六子卡（收官）：七项总装 `calc_stress_total`（thin accumulator）。硬门：C++ 用七个
@@ -482,7 +488,7 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:stress_total_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(stress_total_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
 endif()
 
 # C++ KB 非局域力 `calc_force_nonlocal`（A = P†ψ、u = i·Σ_G q·conj(P)ψ，力 = −(1/Ω)Σ_k w_k
@@ -501,7 +507,7 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:kb_force_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(kb_force_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0")
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
 endif()
 
 # C++ 总力装配 `calc_forces`（wave-3/16a-5）：Heavy（内部两次正向 FFT），固定求和序
@@ -517,10 +523,10 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:forces_assembly_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(forces_assembly_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 600)
   set_tests_properties(forces_assembly_test_mpi2 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 600)
 endif()
 
@@ -531,10 +537,10 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:empty_k_mapping_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(empty_k_mapping_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
   set_tests_properties(empty_k_mapping_test_mpi2 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
 endif()
 
@@ -548,10 +554,10 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:planewave_layout_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(planewave_layout_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
   set_tests_properties(planewave_layout_test_mpi2 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
 endif()
 
@@ -567,10 +573,10 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:fft_setup_lifecycle_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(fft_setup_lifecycle_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
   set_tests_properties(fft_setup_lifecycle_test_mpi2 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
 endif()
 
@@ -585,10 +591,10 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:fft_dual_layout_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(fft_dual_layout_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
   set_tests_properties(fft_dual_layout_test_mpi2 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
 endif()
 
@@ -606,10 +612,10 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:fft_threads_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(fft_threads_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
   set_tests_properties(fft_threads_test_mpi2 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
 endif()
 
@@ -624,10 +630,10 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:rho_dual_layout_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(rho_dual_layout_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
   set_tests_properties(rho_dual_layout_test_mpi2 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
 endif()
 
@@ -643,10 +649,10 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:rho_atomic_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(rho_atomic_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
   set_tests_properties(rho_atomic_test_mpi2 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
 endif()
 
@@ -663,10 +669,10 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:rho_core_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(rho_core_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
   set_tests_properties(rho_core_test_mpi2 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
 endif()
 
@@ -682,10 +688,10 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:matrixfree_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(matrixfree_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
   set_tests_properties(matrixfree_test_mpi2 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
 endif()
 
@@ -701,10 +707,10 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:potential_grid_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(potential_grid_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
   set_tests_properties(potential_grid_test_mpi2 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
 endif()
 
@@ -721,10 +727,10 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:cpu_calculation_context_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(cpu_calculation_context_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
   set_tests_properties(cpu_calculation_context_test_mpi2 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
 endif()
 
@@ -740,10 +746,10 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:context_kernels_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(context_kernels_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
   set_tests_properties(context_kernels_test_mpi2 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
 endif()
 
@@ -758,10 +764,10 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:context_fields_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(context_fields_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
   set_tests_properties(context_fields_test_mpi2 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
 endif()
 
@@ -777,10 +783,10 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:context_forces_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(context_forces_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
   set_tests_properties(context_forces_test_mpi2 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
 endif()
 
@@ -793,10 +799,10 @@ if(ADM_HAS_MPI)
            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
                    $<TARGET_FILE:comm_ops_scatterv_test> ${MPIEXEC_POSTFLAGS})
   set_tests_properties(comm_ops_scatterv_test_mpi4 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
   set_tests_properties(comm_ops_scatterv_test_mpi2 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0"
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
 endif()
 
