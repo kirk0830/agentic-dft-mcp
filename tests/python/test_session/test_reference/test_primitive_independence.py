@@ -53,7 +53,7 @@ from si_fixtures import (
     SI_SPECIES_INDEX,
     make_session,
 )
-from .conftest import ORACLE_TOL, SCF_KWARGS, run_reference
+from .conftest import ORACLE_TOL, SCF_KWARGS, THREADING_FORCES_ATOL, run_reference
 from test_scf.conftest import si_input
 
 from adm.scf.input import prepare_input
@@ -344,7 +344,10 @@ def test_primitive_loop_converges_like_oracle(manual_loop_result, si_oracle) -> 
     assert manual["energy"] == pytest.approx(si_oracle["energy"], abs=ORACLE_ENERGY_ATOL)
     assert manual["charge"] == pytest.approx(manual["n_electrons"], abs=1e-8)
     assert manual["charge"] == pytest.approx(si_oracle["n_electrons"], abs=1e-8)
-    assert np.allclose(manual["forces"], si_oracle["forces"], atol=ORACLE_TOL, rtol=0.0)
+    # forces 用点定档（A1.7②）：实测 1.262e-8（PR#19 job 151009390220）→ 选定 6e-8 →
+    # 裕度 4.75×，与 23k-h/i 同值同因同档（两独立 SCF 各收敛 1e-8，力为导出量）。
+    # 其余量（rho_grid/evals/energy/charge）判据不动。
+    assert np.allclose(manual["forces"], si_oracle["forces"], atol=THREADING_FORCES_ATOL, rtol=0.0)
     assert np.allclose(manual["rho_grid"], si_oracle["rho_grid"], atol=ORACLE_TOL, rtol=0.0)
     assert np.allclose(manual["evals"], np.asarray(si_oracle["evals"]), atol=ORACLE_TOL, rtol=0.0)
 
