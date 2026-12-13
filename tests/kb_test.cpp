@@ -19,6 +19,7 @@
 #include "adm/core/buffer.h"
 #include "adm/parallel/communication_domain.h"
 #include "adm/scf/kb.h"
+
 #include "allocation_probe.h"
 
 namespace {
@@ -732,7 +733,8 @@ TEST(KbTest, RadialBetaUsesTwoRadiusPowers) {
     golden.grid_radius.resize(golden.nmesh);
     golden.grid_weights.resize(golden.nmesh);
     golden.beta_radial.resize(golden.nmesh);
-    golden.projector_coupling = {0.75};
+    // GCC 12 对「vector = 单元素 initializer_list」误报 array-bounds，13/14 无；assign 等价
+    golden.projector_coupling.assign(1, 0.75);
     const double step = 8.0 / static_cast<double>(golden.nmesh);
     for (std::size_t index = 0; index < golden.nmesh; ++index) {
         const double radius = step * static_cast<double>(index + 1);
@@ -747,7 +749,8 @@ TEST(KbTest, RadialBetaUsesTwoRadiusPowers) {
     const std::size_t ng = g_shifted.size() / 3;
 
     for (const int angular_momentum : {0, 1}) {
-        golden.angular_momenta = {angular_momentum};
+        // GCC 12 对「vector = 单元素 initializer_list」误报 array-bounds，13/14 无；assign 等价
+        golden.angular_momenta.assign(1, angular_momentum);
         // rank = natom·Σ(2l+1) = 2l+1：单个投影子也会展开成 2l+1 个 m 通道（列序 m 升序）。
         const std::size_t rank = static_cast<std::size_t>(2 * angular_momentum + 1);
         GoldenWavevector entry;

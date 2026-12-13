@@ -19,6 +19,7 @@
 #include "adm/parallel/communication_domain.h"
 #include "adm/scf/kb.h"
 #include "adm/scf/stress.h"
+
 #include "allocation_probe.h"
 
 // 解析应力第五子卡：Kleinman-Bylander 非局域赝势项（report ⑤）+ ∂β̃/∂ε 导数核 + 投影子重叠
@@ -775,11 +776,12 @@ TEST(KbProjectorOverlapTest, SingleProjectorMatchesClosedForm) {
     const std::array<double, 3> g_norm{0.0, 1.0, 2.0};
     const std::array<double, 3> position{0.0, 0.0, 0.0};
     NonlocalGolden synthetic;
-    synthetic.angular_momenta = {0};
-    synthetic.beta_radial = {0.6};
-    synthetic.projector_coupling = {1.0};
-    synthetic.grid_radius = {1.3};
-    synthetic.grid_weights = {0.7};
+    // GCC 12 对「vector = 单元素 initializer_list」误报 array-bounds，13/14 无；assign 等价
+    synthetic.angular_momenta.assign(1, 0);
+    synthetic.beta_radial.assign(1, 0.6);
+    synthetic.projector_coupling.assign(1, 1.0);
+    synthetic.grid_radius.assign(1, 1.3);
+    synthetic.grid_weights.assign(1, 0.7);
     synthetic.atom_positions = {0.0, 0.0, 0.0};
     FactorizationScratch scratch = make_factorization_scratch(3, 1, 1, 1);
     call_factorization(synthetic, std::span<const double>(g_shifted.data(), 9), position, scratch);
