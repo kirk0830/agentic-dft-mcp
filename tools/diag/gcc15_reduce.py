@@ -546,11 +546,10 @@ inline void fail(const char* expr, const char* file, int line) {
         matrix_lines.append(msg := f"{label}: {verdict} (rc={result['run_rc']})"); reducer.log("matrix: " + msg)
 
     # ---- vect dump key lines
-    dump_dir = artifact_dir / "vect-dump"
-    dump_dir.mkdir(parents=True, exist_ok=True)
-    dump_compile = list(ctx.compile_args)
-    out_index = dump_compile.index("-o")
-    dump_compile[out_index:out_index + 2] = [
+    dump_dir = artifact_dir / "vect-dump"; dump_dir.mkdir(parents=True, exist_ok=True)
+    dump_source = dump_dir / "mre-dump.cpp"; dump_source.write_text(mre_text, encoding="utf-8")
+    dump_compile = Reducer._replace_token(list(ctx.compile_args), str(ctx.source), str(dump_source))
+    dump_compile[dump_compile.index("-o"):dump_compile.index("-o") + 2] = [
         "-fdump-tree-vect-details", "-o", str(dump_dir / "mre.o")]
     dump_run = reducer.run(dump_compile, dump_dir, timeout=300)
     vect_lines: list[str] = []
