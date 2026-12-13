@@ -60,7 +60,11 @@ def _assert_spin_contract(reference: dict, oracle: dict, *, expect_moment: bool)
     """自旋返回契约：``rho_spin`` 双通道、``total_moment`` 同号同量级、附加应力取数面。"""
     assert reference["rho_spin"] is not None
     assert np.asarray(reference["rho_spin"]).shape[-1] == 2
-    assert_close(reference["rho_spin"], oracle["rho_spin"], label="rho_spin")
+    # rho_spin 是 smearing 分数占据下两次独立 SCF 的导出量：分数占据/自旋通道的噪声
+    # 高于收敛门，且最差点 |oracle| 很小 ⇒ 全局 ORACLE_TOL=1e-8 的绝对底不可达。
+    # 实测 1.634e-8（CI threading job 150937874329）/ 1.8e-8（ADR A1.7④）取大者
+    # → 本量 atol 选定 6e-8 → 裕度 3.33×（≥3×，A1.7②）；ORACLE_TOL 全局不变。
+    assert_close(reference["rho_spin"], oracle["rho_spin"], atol=6e-8, label="rho_spin")
     # 总密度 = 两通道之和（返回契约：``rho_grid`` 始终是总价密度）。
     assert np.allclose(
         np.asarray(reference["rho_spin"]).sum(axis=-1),

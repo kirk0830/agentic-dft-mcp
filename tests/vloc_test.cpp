@@ -28,8 +28,8 @@ using Complex = std::complex<double>;
 //: 对 Python golden 的判据（参考的 numpy 成对求和 + BLAS dot 与本实现的顺序求和不同，非逐位）。
 //: 纯相对不够：golden 里有一批 |vloc| 极小（< 1e-6，最小 2.32e-18）的对称禁戒 G，它们的绝对
 //: 允许偏差会是 1e-30 量级（低于 double 的物理残差下界 ⇒ 不可达）。故按本文件的量级归一：
-//: 允许偏差 = GOLDEN_TOL·|期望值| + GOLDEN_TOL·max|期望值|（后者即小值点的绝对底，
-//: 与 potential_grid_test 的 max|Δ|/max(1,max|expect|) 同一 house norm）。
+//: 允许偏差 = GOLDEN_TOL·|期望值| + vloc_floor（见 check_golden_case：按 G=0 对消前量级
+//: 推出的绝对底，与 potential_grid_test 的 max|Δ|/max(1,max|expect|) 同一 house norm）。
 constexpr double GOLDEN_TOL = 1e-12;
 //: 解析参考（G=0 的 α_Z、单位权重装配、erf 尾对消）判据：与内核同表达式、序也相同，只剩舍入。
 constexpr double ANALYTIC_TOL = 1e-13;
@@ -289,7 +289,22 @@ void check_golden_case(const char* name, const adm::CommunicationDomain& cd) {
                   std::span<const Complex>(expect.structure_factor.data(),
                                            expect.structure_factor.size()),
                   golden.valence_charge, scratch, std::span<Complex>(actual));
-        // 小 |vloc| 点的绝对底 = 本文件量级 × GOLDEN_TOL（见 GOLDEN_TOL 注释）。
+        // 小 |vloc| 点的绝对底不能取「输出量级 × GOLDEN_TOL」：zero_wavevector_only 的唯一
+        // 输出就是 G=0 点（S(0)=natom=3，vloc(0)=(4π/Ω)·α_Z·natom），而 α_Z = Σ r(rV+Z)rab
+        // 由 r·V ≈ −Z 与 Z 两项对消而来 ⇒ 输出量级本身已是被对消掉的小量，地板须按**对消前**
+        // 量级：两侧独立实现的 α_Z 差 ≤ 2·eps·Z·Σ r·rab，再乘组装因子 (4π/Ω)·natom；
+        // 沿用 alpha_floor（ErfTailCancellationForCoulombPotential）的 4× 裕度系数 ⇒ 8×。
+        // 实测最大偏差 2.58313336e-14（CI GCC15/resolute，job 150937874335；zero_wavevector_only
+        // P=1 rank 0 的唯一 G=0 点）→ 选定 8·eps·Z·(4π/Ω)·natom·Σ r·rab（该用例 1.06e-11）
+        // → 裕度 409×（≥10×，ADR-0050 A1.7②）；仍是绝对小量，不影响 O(1e-6) 真错的判别。
+        double radial_cancellation_scale = 0.0;
+        for (std::size_t index = 0; index < golden.nmesh; ++index) {
+            radial_cancellation_scale += golden.grid_radius[index] * golden.grid_weights[index];
+        }
+        const double prefactor = 4.0 * std::numbers::pi / golden.volume;
+        const double vloc_floor = 8.0 * std::numeric_limits<double>::epsilon() *
+                                  golden.valence_charge * prefactor *
+                                  static_cast<double>(golden.natom) * radial_cancellation_scale;
         double scale = 0.0;
         for (const Complex value : expect.vloc_g) {
             scale = std::max(scale, std::abs(value));
@@ -297,7 +312,7 @@ void check_golden_case(const char* name, const adm::CommunicationDomain& cd) {
         double largest = 0.0;
         const double ratio = tolerance_ratio(
             actual, std::span<const Complex>(expect.vloc_g.data(), expect.vloc_g.size()),
-            GOLDEN_TOL, GOLDEN_TOL * scale, largest);
+            GOLDEN_TOL, vloc_floor, largest);
         EXPECT_LE(ratio, 1.0) << name << "（P=" << cd.size() << " rank " << irank << "）最大绝对差 "
                               << largest << " 量级 " << scale;
     }
