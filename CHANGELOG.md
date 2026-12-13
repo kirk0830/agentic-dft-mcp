@@ -3,7 +3,7 @@
 格式：`## [版本] - YYYY-MM-DD`；只记**对外可见**的变化（产品入口 / tool 面 / 物理能力 / 环境前置）。
 内部重构与卡级细节在 `.qoder/docs/tasks/` 与 `.qoder/docs/adr/`（本地私有，ADR-0044），不在此重复。
 
-## [未发布]
+## [0.1.1] - 2026-12-13
 
 ### 新增
 
@@ -148,6 +148,14 @@
 
 ### 修复
 
+- **Ewald 截断接口契约修（ADR-0030 A2）**：`session.forces` / MCP `forces` 的 caller 侧 Ewald
+  分裂参数 α 此前**双重套用 NCPP 4×**（密度截断已是 4·波函数截断，caller 又乘一次）⇒ 选到
+  α=2.9 而力核按 `g_max=√(2·cutoff_rho)` 截断，落进坏参数对——**非平衡（位移）几何下力带
+  ~2e-3 Ha/Bohr 截断误差**（既有对照全在对称平衡几何、力按对称恒 0，故从未暴露）。现 caller α
+  对齐能量侧同一规则 `_select_alpha(ΣZ, √(2·cutoff_rho))`，三轨 + FD harness 同参数对，位移几何
+  机器精度重合；GPU 轨把 α≤0 当**自动哨兵**（镜像 C++ 力核语义），MCP `forces` 缺省 α 跨轨一致
+  合法。纯 Python session 层改动、C++ 核零改；threads 逐位 golden 仅 forces 三哈希随修复再生成
+  （其余逐字不变），RPC wire golden 不变。新增位移几何跨轨回归用例堵对称零力盲区。
 - **C++ 测试容差改「相对 + 绝对底」并新增 serial/MPI 分档机制（ADR-0050 A1.1①②③、A1.2）**：
   测试层新增运行期分档——ctest 给全部多 rank 变体注入 `ADM_TEST_MPI_MODE=1`，测试入口启动时冻结档位，
   新助手头 `tests/tolerance_mode.h` 提供 `mpi_mode()` / `select_tol(serial, mpi)`：**serial 档仍可逐位、
@@ -194,6 +202,12 @@
   互斥切换，覆盖 `CC`/`CXX`/`OMPI_CC`/`OMPI_CXX`（后者必需：conda 的 `mpicxx` wrapper 靠它选底层
   编译器，不覆盖则 MPI 构建仍走系统 GCC 13）。加载顺序 `module load adm` 后再 `module load gcc/<ver>`。
   系统默认 `gcc` 仍是 13.3，未被改动。
+- **新增 `gcc/15.2.0` modulefile（conda-forge 构建，诊断用）**：仓库源
+  `tools/modulefiles/gcc/15.2.0.lua`，生效位置同上；编译器经 micromamba 装 `gxx_linux-64=15.2`
+  （TUNA 镜像，独立 env `gcc15`，不动 adm-deps 锁版本）。与 apt 档差异：conda 二进制在 env/bin，
+  modulefile `prepend_path` PATH 与 LD_LIBRARY_PATH（运行期 libstdc++）。用途：GCC 15 观察档
+  错编（上游机制家族 PR126225 在案）的本地诊断复现面；**注意 CI 观察档是 resolute apt 构建
+  （15.2.0-16ubuntu1），与 conda 构建（-20）不同源**，本地 conda 档全量复现为绿。
 - **`module load adm` 后 cmake 不可用已修**：`adm/0.1.0.lua` 原只把 conda env 的扁平 `lib/` 加进
   `LD_LIBRARY_PATH`，漏了工具前缀的多架构目录（`libarchive.so.13` 实体在那儿，系统未装）⇒
   `cmake` 报 `cannot open shared object file`。现补该路径，且**必须 `append_path` 不能 `prepend_path`**：
@@ -202,7 +216,7 @@
 
 ### 不变
 
-- tool 面 **49**（其中 bulk 通道与结构快路径本身不新增 tool，performance_report +1 见上）；
+- tool 面 **52**（bulk 通道与结构快路径本身不新增 tool；performance_report +1、admmod 持久化 +3 见上）；
   4096 内联阈值不放宽；MPI RPC wire / codec 帧 / golden 逐位不变（性能计量与结构快路径零 C++
   改动、零新 wire op）；三轨（threads/gpu/mpi）round-trip 逐位一致（`max|Δ| == 0`）。
 
