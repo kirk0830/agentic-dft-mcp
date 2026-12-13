@@ -740,14 +740,17 @@ jobs:
           echo "=== baseline failure signature (must be O(1) x/y, z ok) ==="
           grep -nE 'FAILED|不一致|未能重建|恒等|本地即全局' build-mre/baseline-run.log | head -60
 
-      # 单 job 内完成 ddmin（S1 删无关代码 → S2 最小化 include → S3 尝试自包含 → S4 去 gtest）
+      # 单 job 内完成 ddmin（第三轮 baseline = 零 adm/gtest 头依赖的 standalone MRE；
+      # S1 删无关代码 → S2 include → S3 adm 头扫描〔已全内联〕→ S4 去 gtest〔已无〕）
       # + sanitizer 门 + 判别矩阵 + vect dump；MRE/日志全文打印到 job log 并 upload-artifact。
+      # 注：--filter 保留仅作诊断记录，plain main 忽略 argv；红判据 = rc≠0 且 u 重构 O(1) x/y 签名
+      #     （去掉第二轮「两个 gtest 用例必须都失败」导致 -O2 误标绿的缺陷）。
       - name: Reduce TU to MRE (ddmin + matrix + sanitizer + vect dump)
         run: |
           set -euo pipefail
           python3 tools/diag/gcc15_reduce.py \
             --build-dir build-mre \
-            --source tests/kb_force_test.cpp \
+            --source tools/diag/gcc15_standalone_mre.cpp \
             --filter 'KbForceProjectorConsistencyTest.ProjectorsMatchFactorizationAndBecp:KbForceMutationTest.WrongTermsDeviateSignificantly' \
             --max-variants 600 \
             --artifact-dir build-mre/diag-artifacts

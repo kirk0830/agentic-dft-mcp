@@ -4,17 +4,19 @@
 Lives only on branch diag/gcc15-mre.  Deletes with the branch; never merge to main.
 
 Workflow (single CI job, no per-variant CI round):
-  S1  ddmin over top-level chunks of tests/kb_force_test.cpp (keep both red cases)
-  S2  ddmin over #include lines (record which headers are required)
-  S3  sweep remaining adm headers: compile-required / trigger-required / removable
-  S4  best-effort gtest -> plain main (only if S3 yields a self-contained TU)
-  +   sanitizer gate, discrimination matrix, vect dump key lines
+  round 1/2: ddmin over tests/kb_force_test.cpp -> 999-line TU still holding adm/gtest headers
+  round 3 (this file): the baseline source is tools/diag/gcc15_standalone_mre.cpp — a
+    zero-adm/gtest-header single TU whose only adm dependency is the prebuilt library oracle.
+    S1 ddmin over top-level chunks, S2 over #include lines, S3 over adm headers (all already
+    inlined => none), S4 skipped (no gtest), then sanitizer + matrix + vect dump.
 
-Interestingness (unchanged from the task contract):
+Interestingness (round-3 contract, task card 23k-n section 12):
   g++-15 -O3 with the *same codegen flags* as the baseline compiles the variant TU,
-  links against the baseline prebuilt library, and the two target gtest cases are
-  still RED with the O(1) signature.  Deletion-induced unused-* warnings are masked
-  with -Wno-unused-* (warning flags only; no effect on codegen or the red criterion).
+  links against the baseline prebuilt library, runs plain main, and gets rc != 0 with the
+  u-reconstruction O(1) x/y signature on stdout.  A single failing component suffices
+  (the old "both gtest cases must fail" requirement was the -O2 mislabel bug).
+  Deletion-induced unused-* warnings are masked with -Wno-unused-* (warning flags only;
+  no effect on codegen or the red criterion).
 """
 
 from __future__ import annotations
@@ -32,20 +34,24 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+# Diagnostic-only: the baseline source is the standalone plain-main MRE.  Kept for the
+# CLI --filter argument (ignored by plain main) and for report compatibility.
 TARGET_TESTS = [
     "KbForceProjectorConsistencyTest.ProjectorsMatchFactorizationAndBecp",
     "KbForceMutationTest.WrongTermsDeviateSignificantly",
 ]
 
-# Failure messages pinned in tests/kb_force_test.cpp; at least one must survive so a
-# variant that is red for an unrelated reason (missing golden, link error, ...) is
-# never accepted as interesting.
+# Failure messages printed by the standalone MRE on a genuine u-reconstruction gap.
+# Requiring one of them keeps a variant red for an unrelated reason (missing golden,
+# link error, kernel status error, ...) from ever being accepted as interesting.
 SIGNATURES = [
     "u 与 i·Σ(G+k)conj(P)ψ 不一致",
-    "测试侧代数未能重建内核力",
-    "u 用 G 在力级应与正确式同值",
-    "P=1 时本地即全局",
+    "U_RECONSTRUCTION_O1_XY",
 ]
+
+# The round-3 interestingness contract: rc != 0 AND an O(1) x/y u gap.  The x/y counter
+# in the MRE's summary separates the real SLP signature from any z-only noise.
+XY_GAP_RE = re.compile(r"U_RECONSTRUCTION_O1_XY: xy=(\d+) z=(\d+) total=(\d+)")
 
 DECL_RE = re.compile(
     r"^(TEST(_F|_P)?|INSTANTIATE_TEST_SUITE_P|struct|class|enum|using|constexpr|"
@@ -208,7 +214,8 @@ class Reducer:
                 return result
             result["link_ok"] = True
 
-            run_cmd = [str(binary), "--gtest_filter=" + ":".join(TARGET_TESTS)]
+            # Plain main ignores argv; no gtest filter needed for the standalone MRE.
+            run_cmd = [str(binary)]
             try:
                 ran = self.run(run_cmd, self.ctx.link_cwd, env=run_env, timeout=180)
             except subprocess.TimeoutExpired:
@@ -228,10 +235,14 @@ class Reducer:
 
     @staticmethod
     def is_red(output: str, returncode: int) -> bool:
+        # Round-3 fix: a single failing component + the O(1) x/y signature is enough;
+        # requiring BOTH gtest cases to fail mislabelled -O2 (which is equally miscompiled)
+        # as GREEN in round 2.
         if returncode == 0:
             return False
-        if not all(f"[  FAILED  ] {name}" in output for name in TARGET_TESTS):
-            return False
+        match = XY_GAP_RE.search(output)
+        if match and int(match.group(1)) > 0:
+            return True
         return any(signature in output for signature in SIGNATURES)
 
     @staticmethod
@@ -370,12 +381,38 @@ def find_context(args: argparse.Namespace) -> Context:
 
     compile_db = json.loads((build_dir / "compile_commands.json").read_text(encoding="utf-8"))
     entry = next((item for item in compile_db if str(item.get("file", "")).endswith(source.name)), None)
+    borrowed = False
+    if entry is None:
+        # The standalone MRE is a diagnostic-only .cpp with no CMake target: borrow the
+        # exact kb_force_test.cpp compile command (all -I/-D/-std/-O3 flags) and only
+        # swap out the source token.  Never hand-build a minimal flag set (round-1 defect).
+        entry = next((item for item in compile_db
+                      if str(item.get("file", "")).endswith("kb_force_test.cpp")), None)
+        borrowed = True
     if entry is None:
         raise RuntimeError("compile_commands.json 找不到 kb_force_test.cpp 条目")
     compile_cwd = Path(entry["directory"]).resolve()
     compile_args = list(entry.get("arguments") or shlex.split(entry["command"]))
-    source_token = next((token for token in compile_args if token.endswith(source.name)), str(source))
+    db_source_name = Path(entry["file"]).name
+    source_token = next((token for token in compile_args if token.endswith(db_source_name)),
+                        str(source))
     compile_args = Reducer._replace_token(compile_args, source_token, str(source))
+    # Dependency-generation / C++-module-scan flags are not codegen flags.  Strip them so a
+    # variant source (which has no CMake modmap) compiles with the *same* -O3/-std flags.
+    # The CI apt g++-15 command has none of these; the local conda g++-15 does.
+    normalized: list[str] = []
+    scan = 0
+    while scan < len(compile_args):
+        token = str(compile_args[scan])
+        if token in ("-MT", "-MF"):
+            scan += 2
+            continue
+        if token.startswith(("-fmodule", "-fdeps-format")) or token in ("-MD", "-MMD"):
+            scan += 1
+            continue
+        normalized.append(token)
+        scan += 1
+    compile_args = normalized
     out_index = compile_args.index("-o")
     obj_rel = str(compile_args[out_index + 1])  # exact token ninja uses for this object
     obj_path = Path(obj_rel)
@@ -415,7 +452,7 @@ def main() -> int:
     global TARGET_TESTS  # noqa: PLW0603 - single-run CLI script
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", required=True)
-    parser.add_argument("--source", default="tests/kb_force_test.cpp")
+    parser.add_argument("--source", default="tools/diag/gcc15_standalone_mre.cpp")
     parser.add_argument("--filter", dest="gtest_filter", default=":".join(TARGET_TESTS))
     parser.add_argument("--artifact-dir", default=None)
     parser.add_argument("--max-variants", type=int, default=600)
@@ -572,23 +609,48 @@ inline void fail(const char* expr, const char* file, int line) {
         matrix_lines.append(msg := f"{label}: {verdict} (rc={result['run_rc']})"); reducer.log("matrix: " + msg)
 
     # ---- vect dump key lines
+    # Round-2 defect: reusing the full compile command kept -MT/-MF/-fmodule-mapper, so the
+    # dump compile failed (rc=1) and the only file was a dependency .d.  Strip dependency
+    # and module flags, keep the exact -O3/-std codegen flags, then scan every dump file.
     dump_dir = artifact_dir / "vect-dump"; dump_dir.mkdir(parents=True, exist_ok=True)
+    for stale in list(dump_dir.iterdir()):
+        if stale.is_file():
+            stale.unlink()
     dump_source = ctx.variant_dir / "diag-gcc15-vect-dump.cpp"
     dump_source.write_text(mre_text, encoding="utf-8")
-    dump_compile = Reducer._replace_token(list(ctx.compile_args), str(ctx.source), str(dump_source))
-    dump_compile[dump_compile.index("-o"):dump_compile.index("-o") + 2] = [
-        "-fdump-tree-vect-details", "-o", str(dump_dir / "mre.o")]
+    dump_compile: list[str] = []
+    tokens = list(ctx.compile_args)
+    index = 0
+    while index < len(tokens):
+        token = str(tokens[index])
+        if token in ("-MT", "-MF"):
+            index += 2
+            continue
+        if token.startswith(("-fmodule", "-fdeps-format")) or token in ("-MD", "-MMD"):
+            index += 1
+            continue
+        if token == "-o":
+            dump_compile.extend(["-fdump-tree-vect-details", "-o", str(dump_dir / "mre.o")])
+            index += 2
+            continue
+        dump_compile.append(str(dump_source) if token == str(ctx.source) else token)
+        index += 1
     try:
         dump_run = reducer.run(dump_compile, dump_dir, timeout=300)
     finally:
         dump_source.unlink(missing_ok=True)
+    (artifact_dir / "vect-dump.compile.log").write_text(
+        dump_run.stdout + dump_run.stderr, encoding="utf-8", errors="replace")
     vect_lines: list[str] = []
-    for dump_file in sorted(dump_dir.glob("*.vect")):
+    for dump_file in sorted(dump_dir.iterdir()):
+        if not dump_file.is_file() or dump_file.name == "mre.o":
+            continue
         for line in dump_file.read_text(encoding="utf-8", errors="replace").splitlines():
-            if re.search(r"vectorized|not vectorized|SLP|VOID|complex", line, re.I):
+            if re.search(r"vectoriz|SLP|vect_|not vectorized|complex", line, re.I):
                 vect_lines.append(f"{dump_file.name}: {line.strip()}")
     vect_lines = vect_lines[:120]
-    reducer.log(f"vect dump: rc={dump_run.returncode} key_lines={len(vect_lines)}")
+    reducer.log(f"vect dump: rc={dump_run.returncode} key_lines={len(vect_lines)} "
+                f"(files={[p.name for p in sorted(dump_dir.iterdir())]})")
 
     # ---- final report; MRE full text goes to the job log verbatim
     report = [
