@@ -34,10 +34,11 @@ from ._custom_act import (
     structured_block,
     structured_items,
 )
+from ._fields import spec_of_field
 from ._performance import meter_for
-from ._registry import RegistryError
+from ._registry import RegistryError, make_handle
 from ._values import BAD_ARGUMENT, resolve_array
-from ._metadata import hint_entries
+from ._metadata import build_metadata, hint_entries
 from ._wiring import (
     field_meta,
     materialise,
@@ -60,6 +61,7 @@ __all__ = [
     "g_to_grid",
     "forces",
     "calc_stress",
+    "pwproj",
 ]
 
 
@@ -134,6 +136,7 @@ _NEXT: dict[str, tuple[str, ...]] = {
     "g_to_grid": ("calc_energy", "inspect_field"),
     "forces": ("calc_stress", "validate_forces_fd", "session_status"),
     "calc_stress": ("validate_stress_fd", "session_status"),
+    "pwproj": ("inspect_field", "session_status"),
 }
 
 
@@ -469,3 +472,56 @@ def calc_stress(
         diagnostics=diagnostics,
         actions=_NEXT["calc_stress"],
     )
+
+
+def _pwproj_record(session: object, session_id: str, ik: int) -> dict:
+    """P 驻留视图的字段级 metadata：句柄 + 形状/列块，**data 恒 None**（禁返数组本体）。
+
+    形状取自驻留视图本身（零拷贝、只问 shape）；列块元数据取自 F 组备料登记的小标量，
+    全是可 JSON 化的 int/list。``inline=False`` 是 ADR-0053 D1 的机械保证：即便 P 小于
+    4096 元素也不进 ``data``，agent 要数值必须走 ``inspect_field`` / ``buf://`` 句柄。
+    """
+    spec = spec_of_field("pwproj_p")
+    values = np.asarray(session.pwproj_p(int(ik)))
+    nspecies = int(session.pwproj_nspecies)
+    record = build_metadata(
+        spec,
+        values,
+        session_id=str(session_id),
+        backend=str(getattr(session, "backend", "")),
+        tool="pwproj",
+        inputs=(make_handle(str(session_id), spec.name),),
+        kpoint=int(ik),
+        diagnostics={
+            "ik": int(ik),
+            "shape": [int(size) for size in values.shape],
+            "ncol": int(session.pwproj_column_total),
+            "natom": int(session.pwproj_natom),
+            "columns_by_species": [int(session.pwproj_columns(kappa)) for kappa in range(nspecies)],
+            "angular_by_species": [
+                np.asarray(session.pwproj_angular_momenta(kappa), dtype=np.int32).tolist()
+                for kappa in range(nspecies)
+            ],
+            "radial_indices_by_species": [
+                np.asarray(session.pwproj_radial_indices(kappa), dtype=np.int32).tolist()
+                for kappa in range(nspecies)
+            ],
+            "column_order": "(l,ζ)→m→atom；物种升序相接",
+        },
+        inline=False,
+    )
+    record["affordances"] = hint_entries(_NEXT["pwproj"])
+    return record
+
+
+@wired
+def pwproj(session_id: str, ik: int = 0) -> dict:
+    """见 ``adm.session.Session.pwproj``（独立原语，禁与 hpsi/rho/forces fusion）。
+
+    逐 k 算 ⟨G+k|f⟩ 并覆盖写 C++ 驻留 ``pwproj_p(ik)``，返回该场的 ``buf://`` 句柄 +
+    形状/列块元数据；**不返回 P 数组本体**（ADR-0053 D1）。取数走既有数据平面
+    ``inspect_field``（句柄语义：threads 零拷贝视图 / mpi 快照 / gpu 副本）。
+    """
+    session = session_of(session_id)
+    session.pwproj(int(ik))
+    return _pwproj_record(session, session_id, int(ik))

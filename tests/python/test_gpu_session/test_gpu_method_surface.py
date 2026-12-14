@@ -16,6 +16,18 @@ import inspect
 from gpu_cases import SURFACE_GAP, GpuSession, ThreadsSession, public_surface
 
 
+#: pwproj F 组（wave-14/25c-2）本卡只 threads 轨驻留（ADR-0052 D7：GPU/MPI 为后续卡）。
+#: 这是**显式登记的单向豁免**，不是 GPU 轨缺实现——名字逐项列全，漂移即红。
+THREADS_ONLY_PWPROJ = frozenset(
+    {
+        "allocate_pwproj", "pwproj", "pwproj_ready", "pwproj_natom", "pwproj_nspecies",
+        "pwproj_column_total", "pwproj_columns", "pwproj_radial", "pwproj_angular_momenta",
+        "pwproj_radial_indices", "pwproj_grid_radius", "pwproj_grid_weights", "pwproj_p",
+        "push_pwproj_radial", "push_pwproj_grid_radius", "push_pwproj_grid_weights",
+    }
+)
+
+
 def _parameter_table(member: object) -> list[tuple[str, object, object]] | None:
     """``(参数名, 种类, 默认值)`` 序列；不可内省（property/非可调用）时给 ``None``。"""
     try:
@@ -26,9 +38,12 @@ def _parameter_table(member: object) -> list[tuple[str, object, object]] | None:
 
 
 def test_gpu_surface_covers_threads_surface() -> None:
-    """threads 轨的每个公开名 GPU 轨都有（同形面缺失即编排层会在 GPU 轨崩掉）。"""
-    missing = sorted(set(public_surface(ThreadsSession)) - set(public_surface(GpuSession)))
-    assert missing == [], f"GpuSession 缺 threads 轨的公开原语/访问器：{missing}"
+    """threads 的每个公开名 GPU 都有；唯一例外是本卡 threads-only 的 pwproj F 组（已逐项登记）。"""
+    gap = set(public_surface(ThreadsSession)) - set(public_surface(GpuSession))
+    assert gap == THREADS_ONLY_PWPROJ, (
+        f"GPU 轨同形面漂移：缺 {sorted(gap - THREADS_ONLY_PWPROJ)}，"
+        f"多余豁免 {sorted(THREADS_ONLY_PWPROJ - gap)}"
+    )
 
 
 def test_gpu_surface_extra_names_are_declared() -> None:

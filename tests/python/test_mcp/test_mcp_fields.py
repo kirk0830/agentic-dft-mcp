@@ -54,6 +54,11 @@ def _stress_names() -> set[str]:
     return {spec.name for spec in FIELDS.values() if spec.group == "stress"}
 
 
+def _pwproj_names() -> set[str]:
+    """pwproj 组（F 组 6 项）的名字集：本卡只 threads 轨驻留，不在 gpu/mpi 传输表里。"""
+    return {spec.name for spec in FIELDS.values() if spec.group == "pwproj"}
+
+
 def _mpi_fields() -> dict[str, object]:
     """mpi 轨的传输表：``adm.session._mpi`` 包会拉 ``adm.rpc`` → msgpack codec，故惰性 import；
     无 msgpack 的 env（如 abk-gpu）里这三条对齐用例 skip，而不是整个模块收集失败。"""
@@ -63,25 +68,27 @@ def _mpi_fields() -> dict[str, object]:
     return mpi_fields
 
 
-def test_registry_registers_42_fields() -> None:
-    """42 项 = 26 项 device 组公共 + gpu-only ``potential_g`` + 15 项 stress E 组 staging。"""
-    assert len(FIELDS) == 42
+def test_registry_registers_48_fields() -> None:
+    """48 项 = 26 项 device 组公共 + gpu-only ``potential_g`` + 15 项 stress E 组 + 6 项 pwproj F 组。"""
+    assert len(FIELDS) == 48
 
 
 def test_authoritative_names_equal_gpu_transport_table() -> None:
-    """gpu **device** 传输表与权威表去掉 stress 组后**同名集**（多一项少一项都是漂移）。"""
-    assert set(FIELDS) - _stress_names() == set(GPU_FIELDS)
+    """gpu **device** 传输表与权威表去掉 stress / pwproj 组后**同名集**（多一项少一项都是漂移）。"""
+    assert set(FIELDS) - _stress_names() - _pwproj_names() == set(GPU_FIELDS)
 
 
 def test_mpi_transport_table_is_registry_minus_gpu_only_field() -> None:
-    """mpi 传输表 = 权威表去掉 gpu-only 的 ``potential_g``（stress 组在 wire 上也要有 id）。"""
-    assert set(_mpi_fields()) == set(FIELDS) - {"potential_g"}
+    """mpi 传输表 = 权威表去掉 gpu-only ``potential_g`` 与本卡 threads-only 的 pwproj 组。"""
+    assert set(_mpi_fields()) == set(FIELDS) - {"potential_g"} - _pwproj_names()
 
 
 def test_dtypes_match_both_transport_tables() -> None:
     """同一场在三处的 dtype 逐项相同（dtype 是 metadata 的格式要素来源，绝不可分歧）。"""
     mpi_fields = _mpi_fields()
     for name, spec in FIELDS.items():
+        if name in _pwproj_names():  # F 组本卡只 threads 轨，无三轨传输表对照
+            continue
         if name in GPU_FIELDS:
             assert np.dtype(spec.dtype) == np.dtype(GPU_FIELDS[name].dtype), name
         if name in mpi_fields:
@@ -125,11 +132,11 @@ def test_hpsi_rotated_is_internal_only() -> None:
 
 
 def test_all_other_fields_reachable_on_three_tracks() -> None:
-    """除 ``potential_g`` 外全部三轨可达（三轨同形面的 registry 侧声明）。"""
+    """三轨可达的例外只有 ``potential_g``（gpu-only）与本卡 threads-only 的 pwproj 组。"""
     narrow = {name for name, spec in FIELDS.items() if spec.backends != frozenset(
         {"threads", "mpi", "gpu"}
     )}
-    assert narrow == {"potential_g"}
+    assert narrow == {"potential_g"} | _pwproj_names()
 
 
 def test_stress_group_has_accessors_on_three_tracks() -> None:
@@ -150,11 +157,11 @@ def test_exposed_fields_have_facade_readers_except_potential_g() -> None:
 
 
 def test_pushable_matches_facade_write_points() -> None:
-    """``pushable`` 标记与 facade 上真实存在的 ``push_*`` 写入口**逐项相等**（35 个）。"""
+    """``pushable`` 标记与 facade 上真实存在的 ``push_*`` 写入口**逐项相等**（38 个）。"""
     declared = {spec.name for spec in FIELDS.values() if spec.pushable}
     with_writer = {name for name in FIELDS if hasattr(Session, "push_" + name)}
     assert declared == with_writer
-    assert len(declared) == 35
+    assert len(declared) == 38
 
 
 def test_field_affordance_actions_have_rationale() -> None:
@@ -203,3 +210,29 @@ def test_unknown_field_name_raises_lookup_error() -> None:
 def test_gpu_index_tokens_are_the_same_words() -> None:
     """gpu 传输表的 kind token 与 registry 语义 token 逐字相同（无需映射表，少一层漂移面）。"""
     assert (gpu_fields.NONE, gpu_fields.KPOINT, gpu_fields.SPECIES) == (NONE, KPOINT, SPECIES)
+
+
+def test_pwproj_group_registration() -> None:
+    """F 组 6 项登记：dtype/索引/pushable 契约（P 只读，禁 Python 算完 push；ADR-0053 D3）。"""
+    assert len(_pwproj_names()) == 6
+    expected = {
+        "pwproj_radial": (np.dtype(np.float64), SPECIES, True),
+        "pwproj_grid_radius": (np.dtype(np.float64), SPECIES, True),
+        "pwproj_grid_weights": (np.dtype(np.float64), SPECIES, True),
+        "pwproj_angular_momenta": (np.dtype(np.int32), SPECIES, False),
+        "pwproj_radial_indices": (np.dtype(np.int32), SPECIES, False),
+        "pwproj_p": (np.dtype(np.complex128), KPOINT, False),
+    }
+    for name, (dtype, index, pushable) in expected.items():
+        spec = spec_of_field(name)
+        assert spec.group == "pwproj", name
+        assert np.dtype(spec.dtype) == dtype and spec.index == index, name
+        assert spec.pushable is pushable, name
+        assert spec.backends == frozenset({"threads"}), name
+    assert spec_of_field("pwproj_p").space == SPACE_RECIPROCAL
+
+
+def test_pwproj_element_count_is_locally_unknowable() -> None:
+    """F 组尺寸都依赖驻留侧通道/列数，客户端估算一律取 0 下界（同 ragged 表口径）。"""
+    for name in _pwproj_names():
+        assert element_count(spec_of_field(name), _SIZING, 0) == 0, name

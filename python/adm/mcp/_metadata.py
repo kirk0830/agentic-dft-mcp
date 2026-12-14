@@ -106,6 +106,7 @@ AFFORDANCES: dict[str, str] = {
     "allocate_potential": "分配三势分量驻留槽（vh_g / vloc_g / vxc_grid + scratch）",
     "allocate_forces": "分配力所需的逐物种 ragged 表与位置/电荷槽",
     "allocate_stress": "按 α 预分配应力 E 组 staging（Ewald 表按 α 定容量；须在力之后调用）",
+    "allocate_pwproj": "分配 pwproj F 组 staging 与逐 k 投影系数槽（纯内存；须在 KB/力之后）",
     "clean": "释放驻留缓冲与 FFT 计划（mpi 轨 server 仍活着，可重 setup）",
     # ---- 算符表达式（会话状态；ADR-0046 D2） ----
     "edit_operator_expression": (
@@ -132,6 +133,8 @@ AFFORDANCES: dict[str, str] = {
     "init_wfc": "写最低动能平面波初猜进 wfc（首代起点；之后用上一代 front）",
     "set_positions_charges": "纯赋值离子位置/价电荷（每离子步可重调；换几何后须重填几何相关表）",
     "init_stress_staging": "填应力 E 组 12 张表（G/|G|²/结构因子/径向表/Ewald 参考；无新公式）",
+    "init_pwproj_tables": "填 pwproj F 组逐物种 r·f / 径向网格 / 权重小表（默认 UPF rab 路线，重采样 opt-in）",
+    "pwproj": "逐 k 算 ⟨G+k|f⟩ 投影并覆盖写驻留 P（返回句柄+列块元数据，不回传 P 数组本体）",
     # ---- 每代原语 ----
     "calc_vh_vloc_vxc": "由 ρ_val(G) 重算三势分量（每迭代一次；**不**合并成总势）",
     "potential_grid": "把三势 assemble 成总势 V(r)/V(G)（hpsi 的操作数；与上一项不可合并）",

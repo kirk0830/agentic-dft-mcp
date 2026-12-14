@@ -27,13 +27,15 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from ._pwproj import PwprojOps
+
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     from numpy.typing import NDArray
 
 
-class Session:
+class Session(PwprojOps):
     """backend-agnostic SCF 原语 facade（组合委托，见模块 docstring）。
 
     参数：

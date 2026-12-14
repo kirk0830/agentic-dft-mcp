@@ -1,4 +1,4 @@
-"""MCP server 装配：把 52 个 SCF 原语 tool 注册到一个 :class:`MCPServer`（ADR-0042 D1/D2）。
+"""MCP server 装配：把 54 个 SCF 原语 tool 注册到一个 :class:`MCPServer`（ADR-0042 D1/D2）。
 
 产品形态（F-ORCH / ADR-0021）：**agent 一轮一轮亲自编排**，server 只暴露原语。故本文件**没有**
 SCF 流程：它只做三件事——建 server、按族注册 tool（描述取目标原语 docstring，单一来源）、跑 stdio。
@@ -67,6 +67,7 @@ from adm.session import (
     generate_gbas_k,
     init_gplusk_ekin_kb,
     init_kbproj_vloc_core_tables,
+    init_pwproj_tables,
     init_rho_from_atomic,
     init_wfc,
     make_mp_kmesh,
@@ -107,7 +108,9 @@ SERVER_INSTRUCTIONS = (
     "read_upf/make_mp_kmesh/generate_gbas_k/estimate_nbands/calc_vnn（备料，无会话；\n"
     "需要密度对称化时另加 calc_symmetry_ops）→ "
     "init_session → setup → allocate_* → init_gplusk_ekin_kb / init_kbproj_vloc_core_tables / "
-    "set_positions_charges / init_rho_from_atomic / init_wfc（每 k）→ 每代：calc_vh_vloc_vxc → "
+    "set_positions_charges / init_rho_from_atomic / init_wfc（每 k）→ ⟨G|f⟩ 投影另走 "
+    "init_pwproj_tables → pwproj(ik)（独立原语，只回 buf:// 句柄+列块元数据，不回传 P 本体）→ "
+    "每代：calc_vh_vloc_vxc → "
     "potential_grid → 逐 k solve_warm → calc_occupation → accumulate_rho → calc_energy → calc_drho → "
     "check_rho_e_conv → mix_rho（写回驻留用 push_field；对称性路径在 push 前可插 symmetrize_rho_g）"
     "→ 收敛后 forces / calc_stress。\n"
@@ -211,6 +214,7 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...]]] = {
     "g_to_grid": (_tools_kernel.g_to_grid, Session.g_to_grid, ("calc_energy", "inspect_field")),
     "forces": (_tools_kernel.forces, Session.forces, ("calc_stress", "validate_forces_fd")),
     "calc_stress": (_tools_kernel.calc_stress, calc_stress, ("validate_stress_fd", "session_status")),
+    "pwproj": (_tools_kernel.pwproj, Session.pwproj, ("inspect_field", "session_status")),
     # ---- 非热点数值 ----
     "calc_occupation": (
         _tools_numeric.calc_occupation,
@@ -241,6 +245,11 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...]]] = {
         _tools_numeric.init_kbproj_vloc_core_tables,
         init_kbproj_vloc_core_tables,
         ("forces", "calc_vh_vloc_vxc"),
+    ),
+    "init_pwproj_tables": (
+        _tools_numeric.init_pwproj_tables,
+        init_pwproj_tables,
+        ("pwproj", "inspect_field"),
     ),
     "init_gplusk_ekin_kb": (
         _tools_numeric.init_gplusk_ekin_kb,
@@ -292,8 +301,8 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...]]] = {
 #: tool 面清单（顺序即注册顺序；测试与文档都用它当"清单一致"的判据）。
 TOOL_NAMES: tuple[str, ...] = tuple(_SPEC)
 
-#: tool 数（52 = 12 session + 1 算符表达式 + 3 admmod 持久化 + 6 备料 + 10 热点核
-#: + 14 非热点 + 2 数据平面 + 1 性能理智 + 3 skill/验证）。
+#: tool 数（54 = 12 session + 1 算符表达式 + 3 admmod 持久化 + 6 备料 + 11 热点核
+#: + 15 非热点 + 2 数据平面 + 1 性能理智 + 3 skill/验证；wave-14/25c-2 加 pwproj 两枚）。
 TOOL_COUNT = len(TOOL_NAMES)
 
 
@@ -304,7 +313,7 @@ def tool_description(name: str) -> str:
 
 
 def register(mcp: Any) -> None:
-    """把 52 个 tool 逐个挂到 ``mcp``（:class:`mcp.server.mcpserver.MCPServer`）。"""
+    """把 54 个 tool 逐个挂到 ``mcp``（:class:`mcp.server.mcpserver.MCPServer`）。"""
     for name, (fn, _target, actions) in _SPEC.items():
         mcp.add_tool(fn, name=name, description=describe_tool(_SPEC[name][1], actions))
 

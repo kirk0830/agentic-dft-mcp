@@ -51,6 +51,7 @@ from ._staging import (
     fill_forces_staging,
     init_gplusk_ekin_kb,
     init_kbproj_vloc_core_tables,
+    init_pwproj_tables,
     init_rho_from_atomic,
     set_positions_charges,
 )
@@ -79,6 +80,7 @@ __all__ = [
     "generate_gbas_k",
     "init_gplusk_ekin_kb",
     "init_kbproj_vloc_core_tables",
+    "init_pwproj_tables",
     "init_rho_from_atomic",
     "init_stress_staging",
     "init_wfc",

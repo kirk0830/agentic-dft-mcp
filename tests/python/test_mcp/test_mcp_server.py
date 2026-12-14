@@ -62,7 +62,7 @@ def test_tools_list_matches_tool_names() -> None:
             return await Bridge(client).listing()
 
     tools = _run(scenario)
-    assert len(tools) == TOOL_COUNT == 52
+    assert len(tools) == TOOL_COUNT == 54
     assert tuple(tool.name for tool in tools) == TOOL_NAMES
     # run_scf 是冻结 oracle、fill_forces_staging 是内部组合：都不在 tool 面上（ADR-0042 D2 折叠裁决）。
     names = {tool.name for tool in tools}

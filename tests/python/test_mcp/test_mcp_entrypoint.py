@@ -92,7 +92,7 @@ def test_entry_script_handshake_and_tool_list() -> None:
     name, version, names, record = asyncio.run(scenario())
     assert name == SERVER_NAME == "adm-scf"
     assert version == EXPECTED_VERSION
-    assert len(names) == TOOL_COUNT == 52
+    assert len(names) == TOOL_COUNT == 54
     assert tuple(names) == TOOL_NAMES
     # 一次真 agent 调用：返回值是自描述 metadata（不是裸标量），证明子进程里装了真东西。
     assert record["schema_version"] == "1"
