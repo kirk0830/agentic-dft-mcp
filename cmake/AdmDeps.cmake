@@ -81,6 +81,101 @@ function(adm_deps_require_root)
 endfunction()
 
 # ---------------------------------------------------------------------------
+# configure 期路径落根护栏（D2 排他搜索的二次防线）：所有已解析依赖命中路径 realpath
+# 规范化后必须位于 ADM_DEPS_PREFIXES 之下；越界即 FATAL_ERROR 并打印实际路径。
+# 动机：旧 build 目录的混血 CMakeCache（如 OPENBLAS_LIBRARY 指向旧 ~/soft/abk-deps/usr）
+# 会让 find_library 直接沿用缓存值，绕过 D2 排他搜索；统一入口在全部 find_package 完成后
+# 复核命中路径，防止旧前缀/混合依赖再次进入构建。
+# 变量不存在 / 为空 / -NOTFOUND 时跳过（各 Find 模块已用 REQUIRED 兜底）；路径不存在时按
+# 词法绝对路径参与落根判定（越界仍报错）。
+# ---------------------------------------------------------------------------
+function(adm_deps_assert_paths_in_root)
+  if(NOT ADM_DEPS_PREFIXES)
+    message(FATAL_ERROR
+      "ADM_DEPS_PREFIXES 为空：请先调用 adm_deps_require_root()（ADR-0049 D2）。")
+  endif()
+
+  # 允许前缀：同时收词法绝对路径与 realpath 规范化路径（路径不存在时仍可判定）。
+  set(_adm_allowed_prefixes "")
+  foreach(_adm_prefix IN LISTS ADM_DEPS_PREFIXES)
+    if("${_adm_prefix}" STREQUAL "")
+      continue()
+    endif()
+    get_filename_component(_adm_prefix_abs "${_adm_prefix}" ABSOLUTE)
+    list(APPEND _adm_allowed_prefixes "${_adm_prefix_abs}")
+    if(EXISTS "${_adm_prefix}")
+      file(REAL_PATH "${_adm_prefix}" _adm_prefix_real)
+      list(APPEND _adm_allowed_prefixes "${_adm_prefix_real}")
+    endif()
+  endforeach()
+  list(REMOVE_DUPLICATES _adm_allowed_prefixes)
+
+  set(_adm_dep_path_vars
+    FFTW3_LIBRARY
+    FFTW3_THREADS_LIBRARY
+    FFTW3_INCLUDE_DIR
+    FFTW3_PC_FILE
+    OpenBLAS_LIBRARY
+    OpenBLAS_INCLUDE_DIR
+    LAPACK_LIBRARY
+    libxc_LIBRARY
+    libxc_INCLUDE_DIR
+    msgpack_INCLUDE_DIR
+    Eigen3_DIR
+    GTest_DIR)
+
+  foreach(_adm_var IN LISTS _adm_dep_path_vars)
+    if(NOT DEFINED ${_adm_var})
+      continue()
+    endif()
+    set(_adm_value "${${_adm_var}}")
+    if("${_adm_value}" STREQUAL "" OR "${_adm_value}" MATCHES "-NOTFOUND$")
+      continue()
+    endif()
+    foreach(_adm_hit IN LISTS _adm_value)
+      if("${_adm_hit}" STREQUAL "" OR "${_adm_hit}" MATCHES "-NOTFOUND$")
+        continue()
+      endif()
+      get_filename_component(_adm_hit_abs "${_adm_hit}" ABSOLUTE)
+      if(EXISTS "${_adm_hit}")
+        file(REAL_PATH "${_adm_hit}" _adm_hit_norm)
+      else()
+        set(_adm_hit_norm "${_adm_hit_abs}")
+      endif()
+
+      set(_adm_inside FALSE)
+      foreach(_adm_prefix IN LISTS _adm_allowed_prefixes)
+        string(FIND "${_adm_hit_norm}" "${_adm_prefix}" _adm_pos)
+        if(NOT _adm_pos EQUAL 0)
+          continue()
+        endif()
+        if("${_adm_hit_norm}" STREQUAL "${_adm_prefix}")
+          set(_adm_inside TRUE)
+          break()
+        endif()
+        string(LENGTH "${_adm_prefix}" _adm_prefix_len)
+        string(SUBSTRING "${_adm_hit_norm}" ${_adm_prefix_len} 1 _adm_sep)
+        if("${_adm_sep}" STREQUAL "/")
+          set(_adm_inside TRUE)
+          break()
+        endif()
+      endforeach()
+
+      if(NOT _adm_inside)
+        message(FATAL_ERROR
+          "依赖命中路径越出权威根（ADR-0049 D2 排他搜索 / 混血缓存护栏）：\n"
+          "  变量：${_adm_var}\n"
+          "  实际路径：${_adm_hit}\n"
+          "  规范化路径：${_adm_hit_norm}\n"
+          "  允许的权威前缀（ADM_DEPS_PREFIXES）：${_adm_allowed_prefixes}\n"
+          "旧前缀（如 ~/soft/abk-deps/usr）不得作为依赖来源（ADR-0051）；\n"
+          "请删除旧 build 目录后重新 configure（禁沿用混血 CMakeCache）。")
+      endif()
+    endforeach()
+  endforeach()
+endfunction()
+
+# ---------------------------------------------------------------------------
 # 锁文件 pin 表读取（D3）：python3 一次性解析 tools/deps-lock.json，存入 GLOBAL 属性
 # ADM_DEPS_PIN_<依赖>_<字段>。不在 CMake 里复制版本号——锁文件是唯一权威（D9）。
 # ---------------------------------------------------------------------------

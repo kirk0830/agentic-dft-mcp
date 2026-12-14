@@ -10,10 +10,18 @@
 跨构建/跨 CPU dispatch 的 bitwise 相同不在此门承诺范围（那是 golden 表的职责），故基线只钉
 "同构建前后必须一致"。
 
-**基线变更记录**：2026-12-13（ADR-0030 A2 Ewald 截断接口修：caller alpha 由 2.9 对齐能量侧 0.8）
+**基线变更记录**：
+- 2026-12-13（ADR-0030 A2 Ewald 截断接口修：caller alpha 由 2.9 对齐能量侧 0.8）
 只再生成三个体系的 ``forces`` 哈希——力数组的两个求和（实/倒空间）中间量随 alpha 变，对消后
 仍与旧值差最后几 ulp（对称几何力恒 ~1e-16，故仅位变、量不变）。其余 key（能量/自由能/熵/电子数/
 能量与 drho 历史/密度网格/谱/占据/迭代数）逐字未动：alpha 只进 ``session.forces``，不进 SCF 能量路径。
+- 2026-12-15：单 OpenBLAS 0.3.26 环境统一（2026-12-14；``abk-py`` 与 ``adm-deps`` 同一 inode、
+单映射 12 线程；inode 证据见 ``env-repair-python-openblas-align.md`` 回传）后重录三个体系全部字段：
+si_gamma ``energy`` -9.05281890715253 → -9.05281890706374（``n_iterations`` 18 不变）；
+si_multik ``energy`` -9.684254184889184 → -9.684254184889179（19 不变）；
+sic ``n_iterations`` 55 → 52、``energy`` -10.197659957285113 → -10.197659957286549；
+三体系的 6 个 sha256 中仅 ``occupation`` 未变，其余 5 个（``energy_history`` / ``drho_history`` /
+``rho_grid`` / ``forces`` / ``evals``）均变。跨构建/跨 CPU dispatch 的 bitwise 相同仍不在本门承诺范围。
 """
 
 from __future__ import annotations
@@ -27,41 +35,41 @@ import pytest
 BASELINE = {
     "si_gamma": {
         "n_iterations": 18,
-        "energy": -9.05281890715253,
-        "free_energy": -9.05281890715253,
+        "energy": -9.05281890706374,
+        "free_energy": -9.05281890706374,
         "entropy": 0.0,
         "n_electrons": 8.0,
-        "energy_history": "7a413492fcffa31359cb80e7fdad2999ff54d4b76bf55e4f3c19458be2f11613",
-        "drho_history": "d75af7784dd87c732ec79b762622c65bb9e0110fefd7d135b34719616b19605a",
-        "rho_grid": "068332391ab22ffe3d9453e426573bab7c4d5c69dd41f7cc439b0e8a73395ee4",
-        "forces": "7240221b28af767ea1d576965c135634eff9fba0e39d185e509bbefa7018077d",
-        "evals": "f05781ec624b3efcf7e10e3c0704326990d89f88b9611ab016fcba1ba05c6f98",
+        "energy_history": "547042393d993b926a95c6a9b398fe265e05579d3702836138177fe1b5fef83b",
+        "drho_history": "2c3bacf8b5420c5d7fc212ddf44a35ccc8b221209a8151bd6ab1cd8f51f8d167",
+        "rho_grid": "07008e50c61aa303f09605d04c7a9e8f94eeb71ef4ae7f736266bb949b8c1dcc",
+        "forces": "ee406b4788747cd8e9181f4a764b15ed195a5a1a50b76448da7e37c4d618cbd3",
+        "evals": "652d854e4ab4e1ce5b12551a3e4229ed4cd699e54006cef4d26437756ab81fe7",
         "occupation": "cd34cc32a2fbe9220600b249a3fe6562dc85f45cad9f1ddd32b535591fb78415",
     },
     "si_multik": {
         "n_iterations": 19,
-        "energy": -9.684254184889184,
-        "free_energy": -9.684254184889184,
+        "energy": -9.684254184889179,
+        "free_energy": -9.684254184889179,
         "entropy": 0.0,
         "n_electrons": 8.0,
-        "energy_history": "f0b9b991c11cb2f21ce949b7504ef5912104ded0f1d3a8f2504aa51e88f2ec86",
-        "drho_history": "de88415bb2a6b61d46f433db651aef688fe94c1baac528b2585b3f35a842a000",
-        "rho_grid": "9c913bb227b568c6d9e19b0959fb283c3d0c4f824405c22bfd546bc2fcadb710",
-        "forces": "7c571321d54cb175fd87a1584449aebb5d34d5f72cc24c05d91d462d48afb4d2",
-        "evals": "c617368429b8fd5f9274ad951d41adf22d27e697405c04e4ce6f9cd4254f5190",
+        "energy_history": "5b23eb32aae33ae3d31906e6060bfd4f8245e71a1c70543504af09c451d87fdd",
+        "drho_history": "927e4453f11c14fbecf54f0e77a60004e981041619582a19dec802c3e23dd710",
+        "rho_grid": "73d098e1551842f66ded330cc27f8a047c2bfa085aa6c1cf832a05ad3df31f81",
+        "forces": "b6dd546ee99f3ab5e23ff0f8da3afd13be45591a3dbec01f4c3427582b4d84d6",
+        "evals": "15ab3e938456266aede396e1adc032f1a04d82fd6bad7fdf494d2e655c3ecd64",
         "occupation": "b17f803f8827b5906e19d56acdf8cb58eb2ddf299ea73ae6b51b6a3df175c79b",
     },
     "sic": {
-        "n_iterations": 55,
-        "energy": -10.197659957285113,
-        "free_energy": -10.197659957285113,
+        "n_iterations": 52,
+        "energy": -10.197659957286549,
+        "free_energy": -10.197659957286549,
         "entropy": 0.0,
         "n_electrons": 8.0,
-        "energy_history": "9ffcc48c56db74e2e8e97b9fbd077c20da10d45c064f09a66f0fe889a4021841",
-        "drho_history": "a341e5a37e8398b64c83d1658b246d6ef9d2aa41b996d80d874662570340eb46",
-        "rho_grid": "e90ce84da970bfadc4b3387844af0366e5d0d07d06a86886f3403d97abe0d9ac",
-        "forces": "77231eb1c84cde5afd0694f5ee713ed9ce9c535e6a6cb69f72510f825899deef",
-        "evals": "bff8722fe7b815d9d6dc1fb858eef9b5ffc3f0ffe8f85d379d875cf82df97b5d",
+        "energy_history": "49216b885e6b4c082436defe24c96b3bbc47d94912f0d759d677eea0348ff00a",
+        "drho_history": "c41cf0f6cfe1528aaeb54db0eb322235905724e146ba46b5c0ef4be2786ddad4",
+        "rho_grid": "5541bbe97b64c5231299a2c87be3fc59bfeba477782844ad126de3a6a0a2d442",
+        "forces": "623658e303bf1f34f40a4204b6977572a62ccd6670eed30079a7759c7303c0da",
+        "evals": "fef30238f6011ba3c649eeedb07952983df9959c868c42ab96f058f8eff44c94",
         "occupation": "cd34cc32a2fbe9220600b249a3fe6562dc85f45cad9f1ddd32b535591fb78415",
     },
 }

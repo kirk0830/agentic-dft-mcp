@@ -88,8 +88,11 @@ class MpiSession(
         n_ranks: server 的 rank 数（``mpirun -n P``；``None`` 时读 ``ADM_MPI_RANKS``，再缺省 1）。
         rpc_timeout: 单次 RPC 超时（秒；``None`` 用 transport 缺省）。
         server_binary: server 可执行文件（``None`` 用 ``ADM_SERVER_BIN`` 或构建目录缺省）。
-        env: 注入**各 rank** 的环境变量（``P×BLAS×FFTW`` 配额等，ADR-0041 D6/D8）。
-        n_threads: 每个 rank 内 FFTW 全局 planner 的线程数（``INIT`` 只在进程内生效一次）。
+        env: 注入**各 rank** 的环境变量（``P×BLAS×FFTW`` 配额等，ADR-0041 D6/D8）；
+            显式线程键覆盖默认配额（默认由 :mod:`adm.thread_policy` 按
+            ``P × blas × n_threads ≤ ADM_THREAD_BUDGET``/``os.cpu_count()`` 注入三键）。
+        n_threads: 每个 rank 内 FFTW 全局 planner 的线程数（``INIT`` 只在进程内生效一次）；
+            同时计入默认 BLAS 线程配额 ``P × blas × n_threads ≤ budget``。
         backend: 固定 ``"mpi"``（facade 传名用）。
 
     ``clean()`` 只清 server 的驻留资源（``Session`` 语义，可再 ``setup``）；``close()`` 关进程与连接
@@ -141,7 +144,11 @@ class MpiSession(
         self._meter_server = bool(meter_server)
         self._rpc_meter: dict[str, object] = {"calls": 0, "ms": 0.0, "by_op": {}, "baseline_ms": None}
         self._process: ServerProcess | None = ServerProcess(
-            ranks=ranks, server_binary=server_binary, env=env, **options
+            ranks=ranks,
+            server_binary=server_binary,
+            env=env,
+            n_threads=self._n_threads,
+            **options,
         )
         try:
             self._process.start()

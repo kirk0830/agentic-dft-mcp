@@ -15,6 +15,8 @@ import traceback
 
 import numpy as np
 
+from adm.thread_policy import set_current_process_blas_threads
+
 from ._dense import _calc_hamiltonian
 
 #: 取结果时的单次等待上限（秒）：只用于在队列暂时为空时轮询 worker 存活，不限制单 k 耗时。
@@ -37,29 +39,10 @@ def _limit_worker_blas_threads():
 
     k 并行的并行度已经在**进程**层，每个 worker 再开 ``cpu_count`` 个 BLAS 线程只会过度订阅；
     更糟的是 fork 后继承的 BLAS 线程池在子进程里会退化（实测 numpy 2.5 / OpenBLAS 0.3.34：
-    283² 的 ``eigh`` 从 ~4 ms 变 ~1.5 s）。非 OpenBLAS 后端 / 加载失败时静默跳过，不影响正确性。
+    283² 的 ``eigh`` 从 ~4 ms 变 ~1.5 s）。实现唯一收口在
+    :func:`adm.thread_policy.set_current_process_blas_threads`（本函数只是薄包装）。
     """
-    import ctypes
-    import ctypes.util
-
-    candidates = ["libopenblas.so.0", "libopenblas.so"]
-    found = ctypes.util.find_library("openblas")
-    if found:
-        candidates.append(found)
-    for candidate in candidates:
-        try:
-            library = ctypes.CDLL(candidate)
-        except OSError:
-            continue
-        for name in (
-            "openblas_set_num_threads",
-            "openblas_set_num_threads64_",
-            "scipy_openblas_set_num_threads",
-        ):
-            if hasattr(library, name):
-                getattr(library, name)(1)
-                return
-    return
+    return set_current_process_blas_threads(1)
 
 
 def _solve_k_point(state, task):
