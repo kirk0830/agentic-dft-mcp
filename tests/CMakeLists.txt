@@ -825,6 +825,23 @@ if(ADM_HAS_MPI)
     TIMEOUT 300)
 endif()
 
+# KB 序投影子 P 的驻留侧就地算（wave-14/25d-1）：prepare_kb_from_pwproj 纯索引置换备料 +
+# context_kb_from_pwproj wrapper（pwproj → 列序置换 → 既有 kb_p）。含对 tests/data/kb 既有
+# Python oracle golden 的 P 逐列 ≤1e-12（Si/H/G+k=0）、多物种袋（真实 Si+H）逐物种块对
+# calc_kb_factorization 列块、置换表契约手工钉死、零秩/空球退化、备料校验门与调用守卫
+# （death test）、零分配/覆盖写/scratch 毒化/kb_c 不被触碰。
+adm_add_unit_test(context_kb_from_pwproj_test)
+target_compile_definitions(context_kb_from_pwproj_test PRIVATE
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
+  add_test(NAME context_kb_from_pwproj_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:context_kb_from_pwproj_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(context_kb_from_pwproj_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
+    TIMEOUT 300)
+endif()
+
 # 变长散播原语（wave-3/16a-7-M2a，ADR-0041 D4/F5/D7）：gatherv 的镜像，PUSH_FIELD 数据平面用。
 # 钉不均匀段长、零计数 rank、全 dtype（f64/c128/i32/i64/u8/bool）、非零 root 与非 root 不写
 # 本地尾哨兵，以及 scatterv∘gatherv 往返逐位恒等。

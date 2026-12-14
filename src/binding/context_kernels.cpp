@@ -500,4 +500,40 @@ void context_pwproj(CpuCalculationContext& context, std::size_t ik) {
     }
 }
 
+// ---- wave-14/25d-1：KB 序 P 就地算（pwproj → 列序置换 → 既有 kb_p；纯索引重排） -------------
+
+void context_kb_from_pwproj(CpuCalculationContext& context, std::size_t ik) {
+    assert(context.setup_done() && "context_kb_from_pwproj 须先 setup");
+    assert(context.kb_ready() && "context_kb_from_pwproj 须先 prepare_kb（kb_p 槽）");
+    assert(context.forces_ready() && "context_kb_from_pwproj 须先 prepare_forces（positions）");
+    assert(context.pwproj_ready() && "context_kb_from_pwproj 须先 prepare_pwproj");
+    assert(context.kb_from_pwproj_ready() &&
+           "context_kb_from_pwproj 须先 prepare_kb_from_pwproj（列序置换表）");
+    assert(ik < context.nk() && "context_kb_from_pwproj 的 k 点下标越界");
+
+    // ① pwproj 驻留侧算 P（覆盖写 pwproj_p(ik)；数值唯一来源 = 既有 calc_pwproj）。
+    context_pwproj(context, ik);
+
+    // ② 纯索引重排：kb_p(ik) 的第 j 列 ← pwproj_p(ik) 的第 columns[j] 列（行序不动）。
+    const std::size_t ng = context.map_wave(ik).ngmax;
+    const std::size_t rank = context.kb_rank();
+    const std::size_t column_total = context.pwproj_column_total();
+    std::span<Complex> target = context.kb_p(ik);
+    const std::span<const Complex> source = context.pwproj_p(ik);
+    const std::span<const std::size_t> columns = context.kb_from_pwproj_columns();
+    assert(target.size() == ng * rank && "kb_p(ik) 须为 (ng_w(ik), kb_rank())");
+    assert(source.size() == ng * column_total && "pwproj_p(ik) 须为 (ng_w(ik), Σ_κ ncol_κ)");
+    assert(columns.size() == rank && "列序置换表长须等于 kb_rank()");
+    if (ng == 0U || rank == 0U) {
+        return; // 空球 / 零秩退化：无元素可写（scratch 也不必触碰）
+    }
+    for (std::size_t row = 0; row < ng; ++row) {
+        const Complex* input = source.data() + row * column_total;
+        Complex* output = target.data() + row * rank;
+        for (std::size_t column = 0; column < rank; ++column) {
+            output[column] = input[columns[column]];
+        }
+    }
+}
+
 } // namespace adm

@@ -521,6 +521,9 @@ void CpuCalculationContext::release_prepared() noexcept {
     pwproj_natom_ = 0U;
     pwproj_column_total_ = 0U;
     pwproj_ready_ = false;
+    // wave-14/25d-1 G 组（KB 列置换表）：随 F 组一起作废（列布局的派生量）。
+    std::vector<std::size_t>().swap(kb_from_pwproj_columns_);
+    kb_from_pwproj_ready_ = false;
     natom_forces_ = 0U;
     nspecies_forces_ = 0U;
     cutoff_rho_hartree_ = 0.0;
@@ -1595,6 +1598,9 @@ void CpuCalculationContext::prepare_pwproj(
     const std::size_t ng_w_max = wave_max();
     assert(max_columns == 0U || ng_w_max <= std::numeric_limits<std::size_t>::max() / max_columns);
 
+    // 25d-1 G 组：列布局重建 ⇒ 由旧布局推出的 KB 列置换表作废（须重跑 prepare_kb_from_pwproj）。
+    kb_from_pwproj_ready_ = false;
+
     pwproj_radial_.clear();
     pwproj_angular_momenta_.clear();
     pwproj_radial_indices_.clear();
@@ -1738,6 +1744,122 @@ std::span<double> CpuCalculationContext::pwproj_harmonic() noexcept {
 std::span<Complex> CpuCalculationContext::pwproj_block() noexcept {
     assert(pwproj_ready_ && "pwproj_block 须先 prepare_pwproj");
     return std::span<Complex>(pwproj_block_.data(), pwproj_block_.size());
+}
+
+// ---- wave-14/25d-1：KB 序 P 就地算的列序置换备料（纯索引计算，无新数值） ---------------------
+
+void CpuCalculationContext::prepare_kb_from_pwproj(std::size_t natom,
+                                                   std::span<const std::int32_t> species_index) {
+    assert(setup_done_ && "prepare_kb_from_pwproj 须在 setup 之后");
+    assert(kb_ready_ && "prepare_kb_from_pwproj 须在 prepare_kb 之后（kb_rank 的权威来源）");
+    assert(forces_ready_ && "prepare_kb_from_pwproj 须在 prepare_forces 之后（原子数记账）");
+    assert(pwproj_ready_ && "prepare_kb_from_pwproj 须在 prepare_pwproj 之后（通道表来源）");
+    if (natom < 1U) {
+        throw std::invalid_argument("prepare_kb_from_pwproj: natom 至少为 1");
+    }
+    if (natom != natom_forces_ || natom != pwproj_natom_) {
+        throw std::invalid_argument(
+            "prepare_kb_from_pwproj: natom 须等于 prepare_forces/prepare_pwproj 的原子数；当前 "
+            "prepare_forces " +
+            std::to_string(natom_forces_) + "、prepare_pwproj " + std::to_string(pwproj_natom_) +
+            "，收到 " + std::to_string(natom));
+    }
+    const std::size_t nspecies = pwproj_columns_by_species_.size();
+    if (species_index.empty()) {
+        if (nspecies != 1U) {
+            throw std::invalid_argument(
+                "prepare_kb_from_pwproj: 空 species_index 表示单袋，通道族数须为 1；当前 " +
+                std::to_string(nspecies));
+        }
+    } else if (species_index.size() != natom) {
+        throw std::invalid_argument(
+            "prepare_kb_from_pwproj: species_index 须为空（单袋）或长度 natom；当前 " +
+            std::to_string(species_index.size()) + "，natom " + std::to_string(natom));
+    }
+
+    // 逐物种原子表（全局原子下标升序）与逐物种列秩（**消费既有 kb_column_rank，不重实现**）。
+    std::vector<std::vector<std::size_t>> atoms_by_species(nspecies);
+    for (std::size_t atom = 0; atom < natom; ++atom) {
+        const std::int32_t label = species_index.empty() ? 0 : species_index[atom];
+        if (label < 0 || static_cast<std::size_t>(label) >= nspecies) {
+            throw std::invalid_argument(
+                "prepare_kb_from_pwproj: species_index 的物种标签越界（原子 " +
+                std::to_string(atom) + " 标签 " + std::to_string(label) + "，通道族数 " +
+                std::to_string(nspecies) + "）");
+        }
+        atoms_by_species[static_cast<std::size_t>(label)].push_back(atom);
+    }
+    std::vector<std::size_t> rank_by_species(nspecies, 0U);
+    std::vector<std::size_t> block_offset(nspecies, 0U);
+    std::size_t total_rank = 0U;
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        rank_by_species[kappa] =
+            kb_column_rank(pwproj_angular_momenta_[kappa], atoms_by_species[kappa].size());
+        block_offset[kappa] = total_rank;
+        total_rank += rank_by_species[kappa];
+    }
+    if (total_rank != kb_rank_) {
+        throw std::invalid_argument("prepare_kb_from_pwproj: 置换后列数 " +
+                                    std::to_string(total_rank) + " != prepare_kb 的 kb_rank " +
+                                    std::to_string(kb_rank_) +
+                                    "（pwproj 通道族须与 prepare_kb 的 KB 投影子同源）");
+    }
+
+    // 构造置换表：KB 列 j 取自 pwproj_p(ik) 的第 columns[j] 列（**纯索引重排**）。
+    // KB 块内：l 升序去重 → m → 该物种原子（全局下标升序）→ 该 l 的投影子（ζ 升序）。
+    // pwproj 块内：通道 c 起始列 + (m + l_c)·natom + 原子（**全部** natom 原子，每物种共享）。
+    std::vector<std::size_t> columns(total_rank, 0U);
+    std::vector<std::size_t> channel_offsets;
+    std::size_t pwproj_block = 0U;
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        const std::vector<int>& angular = pwproj_angular_momenta_[kappa];
+        const std::vector<std::size_t>& atoms = atoms_by_species[kappa];
+        channel_offsets.assign(angular.size(), 0U);
+        std::size_t offset = 0U;
+        for (std::size_t channel = 0; channel < angular.size(); ++channel) {
+            channel_offsets[channel] = offset;
+            offset += static_cast<std::size_t>(2 * angular[channel] + 1) * natom;
+        }
+        std::size_t kb_column = block_offset[kappa];
+        std::size_t channel = 0U;
+        while (channel < angular.size()) {
+            const int angular_momentum = angular[channel];
+            std::size_t group = 0U;
+            while (channel + group < angular.size() &&
+                   angular[channel + group] == angular_momentum) {
+                ++group;
+            }
+            for (int magnetic = -angular_momentum; magnetic <= angular_momentum; ++magnetic) {
+                for (const std::size_t atom : atoms) {
+                    for (std::size_t projector = 0; projector < group; ++projector) {
+                        const std::size_t source_channel = channel + projector;
+                        columns[kb_column] =
+                            pwproj_block + channel_offsets[source_channel] +
+                            static_cast<std::size_t>(magnetic + angular_momentum) * natom + atom;
+                        ++kb_column;
+                    }
+                }
+            }
+            channel += group;
+        }
+        assert(kb_column == block_offset[kappa] + rank_by_species[kappa] &&
+               "KB 块内列数与 kb_column_rank 不一致");
+        pwproj_block += pwproj_columns_by_species_[kappa];
+    }
+    assert(pwproj_block == pwproj_column_total_ && "pwproj 列块记账与列总长不一致");
+
+    kb_from_pwproj_columns_ = std::move(columns);
+    kb_from_pwproj_ready_ = true;
+}
+
+bool CpuCalculationContext::kb_from_pwproj_ready() const noexcept {
+    return kb_from_pwproj_ready_;
+}
+
+std::span<const std::size_t> CpuCalculationContext::kb_from_pwproj_columns() const noexcept {
+    assert(kb_from_pwproj_ready_ && "kb_from_pwproj_columns 须先 prepare_kb_from_pwproj");
+    return std::span<const std::size_t>(kb_from_pwproj_columns_.data(),
+                                        kb_from_pwproj_columns_.size());
 }
 
 } // namespace adm
