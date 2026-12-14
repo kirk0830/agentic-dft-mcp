@@ -940,7 +940,40 @@ void expose_binding(py::module_& scope) {
             },
             py::arg("ik"),
             "第 ik 个 k 的投影系数 P (ng_w(ik), pwproj_column_total()) complex128，可写；\n"
-            "由 pwproj(ik) 覆盖写（列块按物种升序相接）。驻留视图，不搬运 G 规模数据。");
+            "由 pwproj(ik) 覆盖写（列块按物种升序相接）。驻留视图，不搬运 G 规模数据。")
+
+        // ---- wave-14/25d-1：KB 序 P 就地算的列序置换备料（纯索引，无新数值）----
+        .def(
+            "prepare_kb_from_pwproj",
+            [](CpuCalculationContext& context, std::size_t natom, py::handle species_index) {
+                require_setup(context, "prepare_kb_from_pwproj");
+                require_ready(context.kb_ready(), "prepare_kb_from_pwproj");
+                require_ready(context.forces_ready(), "prepare_kb_from_pwproj");
+                require_ready(context.pwproj_ready(), "prepare_kb_from_pwproj");
+                if (natom < 1) {
+                    throw py::value_error("natom 至少为 1");
+                }
+                py::array index_array =
+                    checked_array(species_index, py::dtype::of<std::int32_t>(), "species_index");
+                if (index_array.ndim() != 1 ||
+                    (index_array.size() != 0 &&
+                     static_cast<std::size_t>(index_array.size()) != natom)) {
+                    throw py::value_error("species_index 必须是一维且长度为空或 natom");
+                }
+                const std::span<const std::int32_t> labels(
+                    static_cast<const std::int32_t*>(index_array.data()),
+                    static_cast<std::size_t>(index_array.size()));
+                context.prepare_kb_from_pwproj(natom, labels);
+            },
+            py::arg("natom"), py::arg("species_index"),
+            "备料 G 组：KB 列 → pwproj 列的置换表（纯索引计算，不调数值核）。\n"
+            "species_index int32（空=单袋，须恰好一个通道族；否则长 natom、标签 < 通道族数）。\n"
+            "校验 Σ_κ kb_column_rank(该物种通道 l 表, 该物种原子数) == kb_rank（不符 "
+            "ValueError）。\n"
+            "须 setup + prepare_kb + prepare_forces + prepare_pwproj "
+            "之后；重跑上游备料后须重跑本项。")
+        .def_property_readonly("kb_from_pwproj_ready", &CpuCalculationContext::kb_from_pwproj_ready,
+                               "prepare_kb_from_pwproj 是否已完成（置换表就绪）。");
 
     expose_binding_kernels(wrapper);
     expose_pwproj(scope);

@@ -181,4 +181,15 @@ StressStatus context_stress_flux_spin(CpuCalculationContext& context,
 // G 规模数据全程在本 rank 驻留侧产生与消费。
 void context_pwproj(CpuCalculationContext& context, std::size_t ik);
 
+// ---- wave-14/25d-1：KB 序 P 就地算（消费 F 组 pwproj 输出 → 列序置换写既有 kb_p）----
+// 一步完成「pwproj 驻留侧算 P + 列序置换写 kb_p(ik)」：调 context_pwproj（**覆盖写**
+// pwproj_p(ik)）后按 prepare_kb_from_pwproj 驻留的置换表把列重排进 kb_p(ik)（**纯索引重排，
+// 无新数值**，数值只来自既有 calc_pwproj）。KB 列序 = kb.h:93-98（物种 κ 块升序 → l → m →
+// 该物种原子 → 投影子）；pwproj 列序 = (l,ζ) → m → 全部原子。
+// **C（D_ij 耦合）不在本原语**：rank² 小表由 Python 组装 push（ADR-0053 D1 允许小规模下行）。
+// 守卫：setup + kb_ready + forces_ready + pwproj_ready + kb_from_pwproj_ready + ik < nk()。
+// 空球（ng_w(ik) == 0）/ 零秩（kb_rank() == 0）是合法退化：不写、不崩。scratch 全用 F 组
+// 定尺缓冲 ⇒ 本层零堆分配、无通信（per-k 局部量，各 rank 独立算自己的球）。
+void context_kb_from_pwproj(CpuCalculationContext& context, std::size_t ik);
+
 } // namespace adm

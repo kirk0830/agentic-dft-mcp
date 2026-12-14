@@ -312,6 +312,27 @@ public:
     std::span<double> pwproj_harmonic() noexcept;       // ng_w_max
     std::span<std::complex<double>> pwproj_block() noexcept; // ng_w_max·max_κ ncol_κ（逐物种中转）
 
+    // ---- wave-14/25d-1：KB 序 P 就地算的列序置换备料（纯追加；kb_p/kb_c 槽、prepare_kb 零改）----
+    // 备料 G 组：算好并驻留 **KB 列序 → pwproj 列序** 的置换表（纯尺寸/索引计算，不调数值核；
+    // 可重入）。行序不动（两者都是本 rank 的 ng_w(ik) 行），只重排列。
+    //
+    // KB 列序（kb.h:93-98，逐物种整袋）：物种 κ 升序块相接；块内 = l 升序去重 → m=−l..+l →
+    //   **该物种的原子**（全局原子下标升序）→ 该 l 的投影子（全局索引升序 = ζ 升序）。
+    // pwproj 列序（pwproj.h:23-26）：物种 κ 升序块相接；块内 = (l,ζ) 升序通道 → m → **全部**
+    //   natom 原子（每物种通道族作用于全部原子）。
+    // 故置换 = 逐物种把该物种原子从 pwproj 块挑出并按 KB 序重排（**纯索引重排，无新数值**）。
+    //
+    // 校验（备料期，std::invalid_argument → 绑定层 ValueError；失败路径不动已备料状态）：
+    //   natom 须等于 prepare_forces / prepare_pwproj 的原子数；通道族数 = pwproj 物种数；
+    //   species_index 为空 = 单袋（此时通道族数须为 1）；按标签求逐物种原子数后，
+    //   Σ_κ kb_column_rank(该物种通道 l 表, 该物种原子数) 须等于 prepare_kb 的 kb_rank()
+    //   （**消费既有 kb_column_rank 计数，不重实现**）。
+    // 重跑 prepare_kb / prepare_pwproj / prepare_forces 后须重跑本备料（列布局变了）。
+    void prepare_kb_from_pwproj(std::size_t natom, std::span<const std::int32_t> species_index);
+    bool kb_from_pwproj_ready() const noexcept;
+    // 置换表（长 kb_rank()）：第 j 个 KB 列取自 `pwproj_p(ik)` 的第 `[j]` 列（纯索引，只读）。
+    std::span<const std::size_t> kb_from_pwproj_columns() const noexcept;
+
 private:
     // 释放 T3a A/B 组（setup 重建/clean 时）；标志复位，故 prepare 须重跑。
     void release_prepared() noexcept;
@@ -482,6 +503,9 @@ private:
     std::size_t pwproj_natom_ = 0;
     std::size_t pwproj_column_total_ = 0;
     bool pwproj_ready_ = false;
+    // wave-14/25d-1 G 组：KB 列 → pwproj 列的置换表（整数元数据，非 Buffer；prepare 期一次定尺）。
+    std::vector<std::size_t> kb_from_pwproj_columns_;
+    bool kb_from_pwproj_ready_ = false;
     Buffer<fftw_plan> plans_wave_; // 最后声明：析构先于工作缓冲
     Buffer<fftw_plan> plans_density_;
     int n_threads_ = 1;

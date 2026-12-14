@@ -687,7 +687,31 @@ void expose_binding_kernels(py::class_<CpuCalculationContext>& wrapper) {
             "complex128 行主序；列块按物种升序相接，块内 (l,ζ)→m→atom）。消费驻留 g_shifted(ik)\n"
             "（G+k）+ positions() + pwproj staging；scratch 全来自 F 组定尺缓冲，本层零分配、\n"
             "无通信。G+k=0 的 l≥1 列精确 0（内核契约）。须先 prepare_kb/prepare_forces/\n"
-            "prepare_pwproj 并由 Python 填好 staging。");
+            "prepare_pwproj 并由 Python 填好 staging。")
+
+        // ---- wave-14/25d-1：KB 序 P 就地算（pwproj 输出 → 列序置换 → 既有 kb_p(ik)）----
+        .def(
+            "kb_from_pwproj",
+            [](CpuCalculationContext& context, std::size_t ik) {
+                if (!context.setup_done()) {
+                    throw std::runtime_error("kb_from_pwproj 须先 setup");
+                }
+                require_ready(context.kb_ready(), "kb_from_pwproj（kb_p 槽）");
+                require_ready(context.forces_ready(), "kb_from_pwproj（positions 驻留）");
+                require_ready(context.pwproj_ready(), "kb_from_pwproj");
+                require_ready(context.kb_from_pwproj_ready(), "kb_from_pwproj（列序置换表）");
+                if (ik >= context.nk()) {
+                    throw py::value_error(
+                        "kb_from_pwproj 的 ik 越界（nk = " + std::to_string(context.nk()) + "）");
+                }
+                py::gil_scoped_release release;
+                context_kb_from_pwproj(context, ik);
+            },
+            py::arg("ik"),
+            "KB 序投影子 P 就地算：先 pwproj(ik)（覆盖写 pwproj_p），再按 prepare_kb_from_pwproj\n"
+            "的置换表把列重排进 **既有 kb_p(ik)**（(ng_w(ik), kb_rank) complex128；KB 列序 =\n"
+            "物种块升序 → l → m → 该物种原子 → 投影子）。纯索引重排无新数值；C（D_ij）仍由\n"
+            "Python 组装 push。零分配、无通信；空球/零秩退化不写。");
 }
 
 // wave-14/25b-2：通用 ⟨G|f⟩ 投影核的 free-function 绑定（非 context 方法——本核无驻留状态，
