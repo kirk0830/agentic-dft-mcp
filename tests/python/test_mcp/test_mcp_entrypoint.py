@@ -4,7 +4,7 @@
 
 1. 分发元数据在位且版本 = ``0.1.0``（``importlib.metadata``，只读 site-packages 记录）；
 2. 控制台脚本 ``agentic-dft-mcp`` 在位（入口点 ``adm.mcp.server:main``）；
-3. 真起**子进程**走 stdio 握手：``server_info`` 名字/版本、``tools/list`` 52 个名字与顺序逐字等于
+3. 真起**子进程**走 stdio 握手：``server_info`` 名字/版本、``tools/list`` 54 个名字与顺序逐字等于
    :data:`adm.mcp.server.TOOL_NAMES`、一次真 ``tools/call`` 回自描述 metadata。
 
 in-process 测试证明不了这两件事：入口脚本是否存在、子进程能否在没有 ``PYTHONPATH`` 的干净环境里

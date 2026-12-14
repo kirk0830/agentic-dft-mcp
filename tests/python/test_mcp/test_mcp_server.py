@@ -2,8 +2,8 @@
 
 三块内容（任务卡 ``docs/tasks/wave-5/16c-3-mcp-server-wiring.md`` 验收标准 1）：
 
-1. **tool 面清单**：``tools/list`` 逐名等于 :data:`adm.mcp.server.TOOL_NAMES`（52 = 12 session +
-   1 算符表达式 + 3 admmod 持久化 + 6 备料 + 10 热点核 + 14 非热点 + 2 数据平面 + 1 性能理智 + 3 skill/验证），description 非空、
+1. **tool 面清单**：``tools/list`` 逐名等于 :data:`adm.mcp.server.TOOL_NAMES`（54 = 12 session +
+   1 算符表达式 + 3 admmod 持久化 + 6 备料 + 11 热点核 + 15 非热点 + 2 数据平面 + 1 性能理智 + 3 skill/验证），description 非空、
    带物理要素与可供性（ADR-0042 D5：描述取自原语 docstring，禁另写一份），且带会话的 tool 首参是
    ``session_id``。
 2. **数据平面回环**：``inspect_field`` → ``push_field`` 同名回写（小数组内联往返不丢值）。
@@ -55,7 +55,7 @@ def _run(coroutine_factory):
 
 
 def test_tools_list_matches_tool_names() -> None:
-    """``tools/list`` 的 52 个名字与顺序逐字等于 :data:`TOOL_NAMES`（注册序即清单序）。"""
+    """``tools/list`` 的 54 个名字与顺序逐字等于 :data:`TOOL_NAMES`（注册序即清单序）。"""
 
     async def scenario() -> list[object]:
         async with Client(build_server()) as client:

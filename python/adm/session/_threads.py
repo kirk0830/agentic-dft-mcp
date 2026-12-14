@@ -24,7 +24,8 @@ from adm import _BUILD_HINT, _core
 
 from ._expression import ExpressionOps, OperatorExpression
 from ._guard import require_stress
-from ._pwproj import PwprojOps; from ._threads_stress import ThreadsStressOps  # 同行双导入：守 ADR-0028 500 行硬门
+from ._pwproj import PwprojOps
+from ._threads_stress import ThreadsStressOps
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -177,9 +178,7 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, PwprojOps):
             self.hpsi_apply(ik) if result is None else result,
         )
 
-    def _expression_store(
-        self, ik: int, values: NDArray[np.complex128]
-    ) -> None:
+    def _expression_store(self, ik: int, values: NDArray[np.complex128]) -> None:
         """act 结果写回驻留 ``hpsi_apply(ik)``（threads 轨 = 零拷贝视图写）。"""
         _write(self.hpsi_apply(ik), values)
 

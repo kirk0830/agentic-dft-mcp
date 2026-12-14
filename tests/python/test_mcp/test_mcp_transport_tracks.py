@@ -353,7 +353,7 @@ def test_socket_fallback_chain_is_real(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_tool_surface_and_inline_threshold_are_untouched() -> None:
-    """tool 面 52（bulk 通道本身不新增 tool；wave-11 admmod +3 已计）；缺省 4096 内联路径不变。"""
+    """tool 面 54（bulk 通道本身不新增 tool；wave-11 admmod +3、25c-2 pwproj +2 已计）；缺省 4096 内联路径不变。"""
 
     async def scenario() -> tuple[int, dict, dict, dict]:
         async with Client(build_server()) as client:
