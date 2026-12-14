@@ -1,0 +1,188 @@
+"""25d-2：threads 轨 staging 切驻留算 P（取消 G 规模 push_kb_p）+ e2e。
+
+钉住四件事（ADR-0053 D3 / 机制 G）：
+
+1. threads 轨 ``init_gplusk_ekin_kb`` 后 ``kb_p(ik)`` 对 Python oracle ``_kb_factorization``
+   逐元素 ≤ 1e-12（Si 真 β natom≥2 多 k 含 Γ、H 多投影子、Si+H 多物种袋）；
+2. **push_kb_p 零调用**（spy 计数）—— G 规模 P 不再跨 Python↔C++ 边界；``kb_from_pwproj_ready``
+   就绪，证明 P 走 25d-1 驻留原语；
+3. ``kb_c()`` 与 oracle 逐位一致（rank² 小表仍 Python 组装 push，合规）；
+4. 旧路径（无驻留能力轨如 GPU/MPI，卡绑定临时豁免）逐位不变：强制回退时 push_kb_p 恰好每 k 一次，
+   数值仍对 oracle 一致；下游 ``hpsi`` 消费 kb_p 不变（既有 session 测试覆盖，不在本文件重造）。
+
+不依赖 mcp SDK；直接调会话/暂存原语（25c-2 e2e 先例）。需 build-py 已构建 ``adm._core``。
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from typing import TYPE_CHECKING
+from unittest.mock import patch
+
+import numpy as np  # noqa: I001  (先于 adm，与仓库既有 BLAS 逐位口径一致)
+
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
+for _extra in (REPO_ROOT / "python", REPO_ROOT / "tests" / "python"):
+    if str(_extra) not in sys.path:
+        sys.path.insert(0, str(_extra))
+
+import pytest  # noqa: E402
+
+pytest.importorskip("adm._core", reason="需要 C++ 扩展 adm._core（cmake --build build-py）")
+
+from adm.io import read_upf  # noqa: E402
+from adm.session import Session, fill_forces_staging, init_gplusk_ekin_kb  # noqa: E402
+from adm.session._staging import _kb_factorization  # noqa: E402
+
+DATA_DIR = REPO_ROOT / "tests" / "data"
+SI_PATH = DATA_DIR / "Si.pz-n-nc.UPF"
+H_PATH = DATA_DIR / "H.LDA.UPF"
+
+
+def _channels(pseudopotential: dict) -> NDArray[np.int32]:
+    """UPF β → 逐通道角动量 l（按 (l,ζ) 升序；ζ 排列与备料同规则）。"""
+    zeta_by_l: dict[int, int] = {}
+    parsed: list[tuple[int, int]] = []
+    for beta in pseudopotential["nonlocal"]["beta"]:
+        angular = int(beta["angular_momentum"])
+        zeta = int(zeta_by_l.get(angular, 0))
+        zeta_by_l[angular] = zeta + 1
+        parsed.append((angular, zeta))
+    parsed.sort()
+    return np.asarray([angular for angular, _ in parsed], dtype=np.int32)
+
+
+def _flat_angular(
+    angular_by_species: list[NDArray[np.int32]], labels: NDArray[np.int32]
+) -> NDArray[np.int32]:
+    """逐原子角动量平铺（``allocate_kb(_flat, 1)`` 得全系统 KB 秩，沿 _reference 先例）。"""
+    return np.concatenate([angular_by_species[int(kappa)] for kappa in labels])
+
+
+def _build_session(
+    species_bag: list[dict],
+    labels: NDArray[np.int32],
+    positions: NDArray[np.float64],
+    k_cart: NDArray[np.float64],
+    *,
+    cell_size: float,
+    cutoff: float,
+) -> Session:
+    """setup + 全 allocate + 位置/表备料（驻留算 P 的绑定守卫由 allocate_forces 满足）。"""
+    natom = int(positions.shape[0])
+    angular_by_species = [_channels(pseudopotential) for pseudopotential in species_bag]
+    radial_sizes = [int(np.asarray(pp["mesh"]["r"]).size) for pp in species_bag]
+    presence = np.zeros(len(species_bag), dtype=np.uint8)
+    session = Session()
+    session.setup(np.ravel(cell_size * np.eye(3), order="C"), cutoff, k_cart)
+    session.allocate_eigensolve(6, 2)
+    session.allocate_kb(_flat_angular(angular_by_species, labels), 1)
+    session.allocate_rho()
+    session.allocate_potential()
+    session.allocate_forces(
+        natom, angular_by_species, radial_sizes, presence, labels, 4.0 * cutoff
+    )
+    fill_forces_staging(session, species_bag, labels, positions)
+    return session
+
+
+def _assert_matches_oracle(
+    session: Session,
+    species_bag: list[dict],
+    labels: NDArray[np.int32],
+    positions: NDArray[np.float64],
+) -> float:
+    """逐 k 比 kb_p 对 oracle（返回最大误差）+ kb_c 逐位一致。"""
+    errors: list[float] = []
+    for ik in range(int(session.nk)):
+        shifted = np.asarray(session.g_shifted(ik))
+        expected, _ = _kb_factorization(species_bag, labels, positions, shifted)
+        actual = np.asarray(session.kb_p(ik))
+        assert actual.shape == expected.shape
+        errors.append(float(np.max(np.abs(actual - expected))))
+    expected_c = _kb_factorization(species_bag, labels, positions, np.zeros((1, 3)))[1]
+    np.testing.assert_array_equal(np.asarray(session.kb_c()), expected_c)
+    return max(errors)
+
+
+def _run_resident_case(
+    species_bag: list[dict],
+    labels: list[int],
+    positions: list[list[float]] | NDArray[np.float64],
+    k_cart: list[list[float]] | NDArray[np.float64],
+    *,
+    cell_size: float = 16.0,
+    cutoff: float = 8.0,
+) -> float:
+    """threads 轨 staging → push_kb_p 零调用断言 + 驻留就绪 + oracle 误差。"""
+    labels_arr = np.asarray(labels, dtype=np.int32)
+    positions_arr = np.asarray(positions, dtype=np.float64)
+    k_cart_arr = np.asarray(k_cart, dtype=np.float64)
+    session = _build_session(
+        species_bag, labels_arr, positions_arr, k_cart_arr, cell_size=cell_size, cutoff=cutoff
+    )
+    with patch.object(session, "push_kb_p", wraps=session.push_kb_p) as spy:
+        init_gplusk_ekin_kb(session, species_bag, labels_arr, positions_arr, k_cart_arr)
+    assert spy.call_count == 0, "threads 轨 G 规模 P 不再 push_kb_p（ADR-0053 D3）"
+    assert session.pwproj_ready, "驻留算 P 须先备料 pwproj F 组"
+    error = _assert_matches_oracle(session, species_bag, labels_arr, positions_arr)
+    print(f"kb_resident: kb_p 对 oracle 最大绝对误差 {error:.3e}（判据 1e-12）")
+    session.clean()
+    return error
+
+
+def test_si_multik_resident_matches_oracle() -> None:
+    """Si 真 β（natom=3、l=0/1）+ 多 k 含 Γ：kb_p 误差 ≤ 1e-12、push_kb_p 零调用。"""
+    silicon = read_upf(str(SI_PATH))
+    error = _run_resident_case(
+        [silicon],
+        [0, 0, 0],
+        [[0.2, 0.3, 0.4], [3.1, 2.7, 1.9], [5.4, 1.2, 6.3]],
+        [[0.0, 0.0, 0.0], [0.11, -0.07, 0.05], [0.23, 0.13, -0.09]],
+    )
+    assert error <= 1e-12
+
+
+def test_h_multiprojector_resident_matches_oracle() -> None:
+    """H.LDA 三投影子（l=0 ζ=0/1 + l=1）natom=2 多 k：误差 ≤ 1e-12。"""
+    hydrogen = read_upf(str(H_PATH))
+    error = _run_resident_case(
+        [hydrogen],
+        [0, 0],
+        [[0.3, 0.4, 0.5], [5.1, 4.7, 3.9]],
+        [[0.07, -0.03, 0.11], [-0.13, 0.09, -0.05]],
+        cutoff=10.0,
+    )
+    assert error <= 1e-12
+
+
+def test_multispecies_si_h_resident_matches_oracle() -> None:
+    """Si+H 多物种袋（3 原子、物种块对角）：逐物种块误差 ≤ 1e-12。"""
+    silicon = read_upf(str(SI_PATH))
+    hydrogen = read_upf(str(H_PATH))
+    error = _run_resident_case(
+        [silicon, hydrogen],
+        [0, 0, 1],
+        [[0.0, 0.0, 0.0], [2.7, 2.7, 2.7], [1.3, -0.7, 2.1]],
+        [[0.0, 0.0, 0.0], [0.31, -0.47, 0.23]],
+    )
+    assert error <= 1e-12
+
+
+def test_legacy_fallback_still_pushes_kb_p() -> None:
+    """无驻留能力轨（GPU/MPI 临时豁免）：强制回退时 push_kb_p 每 k 一次且数值不变。"""
+    silicon = read_upf(str(SI_PATH))
+    labels = np.asarray([0, 0], dtype=np.int32)
+    positions = np.asarray([[0.2, 0.3, 0.4], [3.1, 2.7, 1.9]], dtype=np.float64)
+    k_cart = np.asarray([[0.0, 0.0, 0.0], [0.11, -0.07, 0.05]], dtype=np.float64)
+    session = _build_session([silicon], labels, positions, k_cart, cell_size=16.0, cutoff=8.0)
+    with patch("adm.session._staging._kb_resident_context", return_value=None):
+        with patch.object(session, "push_kb_p", wraps=session.push_kb_p) as spy:
+            init_gplusk_ekin_kb(session, [silicon], labels, positions, k_cart)
+    assert spy.call_count == int(session.nk)
+    assert _assert_matches_oracle(session, [silicon], labels, positions) <= 1e-12
+    session.clean()

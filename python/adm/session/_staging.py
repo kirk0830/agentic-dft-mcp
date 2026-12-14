@@ -80,12 +80,80 @@ def _kb_factorization(
     return np.hstack([projectors for projectors, _ in blocks]), coupling_all
 
 
+def _kb_resident_context(session: Session) -> object | None:
+    """驻留侧算 P 的能力判据：底层 ``CpuCalculationContext`` 暴露 ``kb_from_pwproj`` 即新路径。
+
+    沿 :meth:`adm.session.PwprojOps._pwproj_context` 的 ``_impl`` → ``_context`` 取法（禁
+    ``isinstance`` 硬编码脆判）。threads 轨有该绑定 → 返回 context；GPU/MPI 轨无 → ``None``
+    → 旧路径（卡绑定临时豁免，ADR-0052 D7；后续迁移义务登记 future-plans）。
+    """
+    owner = getattr(session, "_impl", session)
+    context = getattr(owner, "_context", None)
+    if context is None or not callable(getattr(context, "kb_from_pwproj", None)):
+        return None
+    return context
+
+
+def _init_kb_resident(
+    session: Session,
+    context: object,
+    species_bag: Sequence[dict],
+    species_index: NDArray[np.integer],
+    positions: NDArray[np.float64],
+    vectors: NDArray[np.float64],
+    reciprocal: NDArray[np.float64],
+) -> None:
+    """threads 轨：P 驻留侧就地算（禁 G 规模 push）+ Python 组装 C（ADR-0053 D3）。
+
+    只消费 25d-1 绑定 ``prepare_kb_from_pwproj`` / ``kb_from_pwproj(ik)``（纯投影+列序置换，
+    机制 G 禁重实现）；pwproj 径向小表备料复用 :func:`init_pwproj_tables`（禁第二份）。
+    ``positions`` 是本函数既有入参——驻留 P 必须与之一致（旧路径同一物理），故先写驻留位；
+    绑定守卫 ``prepare_forces`` 由调用方 ``allocate_forces`` 满足（沿既有调用序，禁绕过守卫）。
+    """
+    session.push_positions(np.asarray(positions, dtype=np.float64))
+    init_pwproj_tables(session, species_bag)
+    context.prepare_kb_from_pwproj(
+        int(session.forces_natom), np.asarray(species_index, dtype=np.int32)
+    )
+    for ik in range(int(session.nk)):
+        triples = np.asarray(session.map_wave(ik).g_miller_index, dtype=np.float64).reshape(-1, 3)
+        session.push_g_shifted(ik, triples @ reciprocal + vectors[ik])
+        shifted = np.asarray(session.g_shifted(ik))
+        session.push_kinetic(ik, 0.5 * np.einsum("ij,ij->i", shifted, shifted))
+        # 驻留原语内部先 pwproj(ik) 再列序置换覆盖写 kb_p(ik)；禁 push_kb_p（ADR-0053 D3）。
+        context.kb_from_pwproj(ik)
+    # C 与 k 无关：复用 :func:`_kb_factorization` 仅取耦合块（单行哑 gk，P 丢弃），rank² 小表一次 push。
+    _, coupling = _kb_factorization(species_bag, species_index, positions, np.zeros((1, 3)))
+    session.push_kb_c(coupling)
+
+
+def _init_kb_legacy(
+    session: Session,
+    species_bag: Sequence[dict],
+    species_index: NDArray[np.integer],
+    positions: NDArray[np.float64],
+    vectors: NDArray[np.float64],
+    reciprocal: NDArray[np.float64],
+) -> None:
+    """旧路径（GPU/MPI 卡绑定临时豁免）：逐 k Python 算 P 再 push_kb_p/push_kb_c，行为逐位不变。"""
+    for ik in range(int(session.nk)):
+        triples = np.asarray(session.map_wave(ik).g_miller_index, dtype=np.float64).reshape(-1, 3)
+        session.push_g_shifted(ik, triples @ reciprocal + vectors[ik])
+        shifted = np.asarray(session.g_shifted(ik))
+        session.push_kinetic(ik, 0.5 * np.einsum("ij,ij->i", shifted, shifted))
+        projectors, coupling = _kb_factorization(species_bag, species_index, positions, shifted)
+        session.push_kb_p(ik, projectors)
+        session.push_kb_c(coupling)
+
+
 def init_gplusk_ekin_kb(
     session: Session,
     species_bag: Sequence[dict],
     species_index: NDArray[np.integer],
     positions: NDArray[np.float64],
     k_cart: NDArray[np.float64],
+    *,
+    resident_p: bool = True,
 ) -> None:
     """逐 k 填 ``kinetic = |G+k|²/2``、``g_shifted = G+k``、``kb_p(ik)``、``kb_c()``（写驻留，无返回）。
 
@@ -98,24 +166,26 @@ def init_gplusk_ekin_kb(
       - ``kb_c()``：``(kb_rank, kb_rank)`` float64，KB 耦合矩阵 ``D_ij``（Hartree，块对角，跨物种块
         恒 0）。
 
-    前置：``setup`` + ``allocate_eigensolve`` / ``allocate_kb``（视图存在）+ 位置/赝势事实已备。
-    时间尺度：**每 setup 一次**（这些量只依赖几何与赝势，SCF 迭代内不变）。先写驻留视图再从视图
-    读回喂 kernel，故下游消费的正是这里填的值（零拷贝；MPI 轨 push 是 scatterv，语义同）。
+    前置：``setup`` + ``allocate_eigensolve`` / ``allocate_kb`` / ``allocate_forces``（视图存在）+
+    位置/赝势事实已备。时间尺度：**每 setup 一次**（这些量只依赖几何与赝势，SCF 迭代内不变）。
+    先写驻留视图再从视图读回喂 kernel，故下游消费的正是这里填的值（零拷贝；MPI 轨 push 是
+    scatterv，语义同）。
+
+    **轨道分派（25d-2）**：threads 轨有驻留 ``kb_from_pwproj`` 能力 ⇒ ``P`` 在 C++ 驻留侧就地算
+    （小径向表下行 → 驻留算 P → 列序置换写既有 ``kb_p``），**Python 不再算 P 也不 push_kb_p**
+    （ADR-0053 D3）；``positions`` 入参仍由本函数写入驻留位，供驻留投影用。GPU/MPI 轨暂走旧路径
+    （卡绑定临时豁免，ADR-0052 D7），行为逐位不变。``resident_p=False`` 显式固定旧路径——Python
+    参考/oracle（``reference_scf``）合法持有 G 规模数组（ADR-0053 D2），其逐位基线不随生产轨切换。
     """
     reciprocal = np.asarray(session.reciprocal(), dtype=np.float64).reshape(3, 3)
     vectors = np.asarray(k_cart, dtype=np.float64)
     if vectors.shape != (int(session.nk), 3):
         raise ValueError(f"k_cart must be ({int(session.nk)}, 3), got {vectors.shape}")
-    for ik in range(int(session.nk)):
-        triples = np.asarray(session.map_wave(ik).g_miller_index, dtype=np.float64).reshape(-1, 3)
-        session.push_g_shifted(ik, triples @ reciprocal + vectors[ik])
-        shifted = np.asarray(session.g_shifted(ik))
-        session.push_kinetic(ik, 0.5 * np.einsum("ij,ij->i", shifted, shifted))
-        projectors, coupling = _kb_factorization(
-            species_bag, species_index, positions, shifted
-        )
-        session.push_kb_p(ik, projectors)
-        session.push_kb_c(coupling)
+    context = _kb_resident_context(session) if resident_p else None
+    if context is not None:
+        _init_kb_resident(session, context, species_bag, species_index, positions, vectors, reciprocal)
+    else:
+        _init_kb_legacy(session, species_bag, species_index, positions, vectors, reciprocal)
 
 
 def _fill_radial_tables(session: Session, kappa: int, pseudopotential: dict) -> None:
