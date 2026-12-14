@@ -14,8 +14,8 @@
 #include <utility>
 #include <vector>
 
-#include "adm/scf/gf_spherical_harmonic.h"
 #include "adm/scf/kb.h"
+#include "adm/scf/spherical_harmonic.h"
 
 #include "allocation_probe.h"
 
@@ -29,7 +29,7 @@ constexpr double CROSS_TOL = 1e-15;
 //: 抗变异判据：错误 convention 与 golden 的最大偏差须超过量级的 10%。
 constexpr double MUTATION_RATIO = 0.1;
 
-// --- golden 数据（tools/gen_gf_spherical_harmonic_golden.py 生成，%.17g 落盘）----------------
+// --- golden 数据（tools/gen_spherical_harmonic_golden.py 生成，%.17g 落盘）----------------
 struct GoldenChannel {
     int angular_momentum = 0;
     int magnetic = 0;
@@ -43,7 +43,7 @@ struct Golden {
 };
 
 std::string golden_path() {
-    return std::string(ADM_TEST_DATA_DIR) + "/gf_spherical_harmonic/harmonics.txt";
+    return std::string(ADM_TEST_DATA_DIR) + "/spherical_harmonic/harmonics.txt";
 }
 
 bool load_golden(Golden& golden) {
@@ -85,12 +85,12 @@ bool load_golden(Golden& golden) {
                 channel.values = read_double_list(read_size());
                 golden.channels.push_back(std::move(channel));
             } else {
-                std::fprintf(stderr, "gf_spherical_harmonic_test: 未知键 %s\n", key.c_str());
+                std::fprintf(stderr, "spherical_harmonic_test: 未知键 %s\n", key.c_str());
                 return false;
             }
         }
     } catch (const std::exception& error) {
-        std::fprintf(stderr, "gf_spherical_harmonic_test: 解析异常 %s\n", error.what());
+        std::fprintf(stderr, "spherical_harmonic_test: 解析异常 %s\n", error.what());
         return false;
     }
     if (golden.ndirections == 0 || golden.directions.size() != 3 * golden.ndirections) {
@@ -119,8 +119,7 @@ const GoldenChannel* find_channel(const Golden& golden, int angular_momentum, in
 std::vector<double> evaluate(int angular_momentum, int magnetic,
                              std::span<const double> directions) {
     std::vector<double> values(directions.size() / 3);
-    adm::calc_gf_spherical_harmonic(angular_momentum, magnetic, directions,
-                                    std::span<double>(values));
+    adm::calc_spherical_harmonic(angular_momentum, magnetic, directions, std::span<double>(values));
     return values;
 }
 
@@ -179,7 +178,7 @@ std::vector<std::pair<double, double>> gauss_legendre(int count) {
 }
 
 // --- 硬门 1：l≤2 笛卡尔锚点（全正号 comp 映射与 D2 归一常数）---------------------------------
-TEST(GfSphericalHarmonicTest, CartesianAnchorsUpToL2) {
+TEST(SphericalHarmonicTest, CartesianAnchorsUpToL2) {
     const std::vector<double> directions{
         0.0, 1.0,   0.0, // y
         0.0, 0.0,   1.0, // z
@@ -243,7 +242,7 @@ TEST(GfSphericalHarmonicTest, CartesianAnchorsUpToL2) {
 }
 
 // --- 硬门 2：正交归一数值积分（cosθ Gauss-Legendre × φ 均匀）l≤4 ------------------------------
-TEST(GfSphericalHarmonicTest, OrthonormalUpToL4) {
+TEST(SphericalHarmonicTest, OrthonormalUpToL4) {
     constexpr int QUADRATURE_ORDER = 12;
     constexpr int AZIMUTHAL_COUNT = 16;
     const auto nodes = gauss_legendre(QUADRATURE_ORDER);
@@ -292,7 +291,7 @@ TEST(GfSphericalHarmonicTest, OrthonormalUpToL4) {
 }
 
 // --- 硬门 3：l≤1 对 kb.h 既有实现逐值 ≤1e-15（kb 侧只读）-----------------------------------
-TEST(GfSphericalHarmonicTest, MatchesKbForL01) {
+TEST(SphericalHarmonicTest, MatchesKbForL01) {
     Golden golden;
     ASSERT_TRUE(load_golden(golden)) << "基准文件缺失或格式错：" << golden_path();
     const std::span<const double> directions(golden.directions);
@@ -310,7 +309,7 @@ TEST(GfSphericalHarmonicTest, MatchesKbForL01) {
 }
 
 // --- 硬门 4：Python golden 交叉 l=0..6 × 方向集 rtol ≤1e-12 ---------------------------------
-TEST(GfSphericalHarmonicTest, MatchesPythonGolden) {
+TEST(SphericalHarmonicTest, MatchesPythonGolden) {
     Golden golden;
     ASSERT_TRUE(load_golden(golden)) << "基准文件缺失或格式错：" << golden_path();
     const std::span<const double> directions(golden.directions);
@@ -333,13 +332,13 @@ TEST(GfSphericalHarmonicTest, MatchesPythonGolden) {
         EXPECT_LE(ratio, 1.0) << "l=" << channel.angular_momentum << " m=" << channel.magnetic
                               << " 最大绝对差 " << largest;
     }
-    std::printf("gf_spherical_harmonic_test: golden l=0..6 通道 %zu × 方向 %zu，最大绝对差 %.3e\n",
+    std::printf("spherical_harmonic_test: golden l=0..6 通道 %zu × 方向 %zu，最大绝对差 %.3e\n",
                 golden.channels.size(), golden.ndirections, global_largest);
     EXPECT_LE(global_ratio, 1.0);
 }
 
 // --- 硬门 5：抗变异 ≥3（CS 相位 / sin-cos 互换 / 归一漏 √2）-----------------------------------
-TEST(GfSphericalHarmonicTest, RejectsThreeConventionMutations) {
+TEST(SphericalHarmonicTest, RejectsThreeConventionMutations) {
     Golden golden;
     ASSERT_TRUE(load_golden(golden)) << "基准文件缺失或格式错：" << golden_path();
     double scale = 0.0;
@@ -404,7 +403,7 @@ TEST(GfSphericalHarmonicTest, RejectsThreeConventionMutations) {
 }
 
 // --- 硬门 6：零向量契约 / 零分配 / 尾哨兵 ---------------------------------------------------
-TEST(GfSphericalHarmonicTest, ZeroVectorNoAllocationAndSentinel) {
+TEST(SphericalHarmonicTest, ZeroVectorNoAllocationAndSentinel) {
     const std::vector<double> directions{
         0.0, 0.0, 0.0, // 零向量
         0.0, 0.0, 0.0, // 零向量
@@ -425,14 +424,14 @@ TEST(GfSphericalHarmonicTest, ZeroVectorNoAllocationAndSentinel) {
     }
 
     std::vector<double> output(4, 123.5);
-    adm::calc_gf_spherical_harmonic(3, 2, std::span<const double>(directions),
-                                    std::span<double>(output.data(), 3));
+    adm::calc_spherical_harmonic(3, 2, std::span<const double>(directions),
+                                 std::span<double>(output.data(), 3));
     EXPECT_DOUBLE_EQ(output[3], 123.5) << "尾哨兵被写穿";
     std::size_t allocations = 0;
     {
         AllocationProbe probe;
-        adm::calc_gf_spherical_harmonic(3, 2, std::span<const double>(directions),
-                                        std::span<double>(output.data(), 3));
+        adm::calc_spherical_harmonic(3, 2, std::span<const double>(directions),
+                                     std::span<double>(output.data(), 3));
         allocations = probe.count();
     }
     EXPECT_EQ(allocations, 0U) << "内核不应分配内存";

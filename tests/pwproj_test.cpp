@@ -17,13 +17,13 @@
 #include <vector>
 
 #include "adm/scf/bessel.h"
-#include "adm/scf/gf_projection.h"
+#include "adm/scf/pwproj.h"
 
 #include "allocation_probe.h"
 
 namespace {
 
-//: golden（tools/gen_gf_projection_golden.py 调 25a Python oracle 生成）判据：
+//: golden（tools/gen_pwproj_golden.py 调 25a Python oracle 生成）判据：
 //: 逐元素 |actual−expect| ≤ rtol·|expect| + floor。实测定档（本机 gcc14）：4 用例最大绝对差
 //: 9.6e-15，故 floor = 1e-14 已足（两侧唯一的方法差异是 SBT 求和序 C++ 串行 vs Python BLAS dot
 //: 与 j_l 尾项，~1e-15 量级）。
@@ -55,7 +55,7 @@ struct GoldenCase {
 };
 
 std::string golden_path() {
-    return std::string(ADM_TEST_DATA_DIR) + "/gf_projection/projection.txt";
+    return std::string(ADM_TEST_DATA_DIR) + "/pwproj/projection.txt";
 }
 
 bool load_golden(std::vector<GoldenCase>& cases) {
@@ -131,13 +131,13 @@ bool load_golden(std::vector<GoldenCase>& cases) {
                 } else if (key == "column_count") {
                     current.column_count = count;
                 } else {
-                    std::fprintf(stderr, "gf_projection_test: 未知键 %s\n", key.c_str());
+                    std::fprintf(stderr, "pwproj_test: 未知键 %s\n", key.c_str());
                     return false;
                 }
             }
         }
     } catch (const std::exception& error) {
-        std::fprintf(stderr, "gf_projection_test: 解析异常 %s\n", error.what());
+        std::fprintf(stderr, "pwproj_test: 解析异常 %s\n", error.what());
         return false;
     }
     for (const GoldenCase& item : cases) {
@@ -169,16 +169,16 @@ evaluate_projection(std::span<const double> radial_table, std::span<const int> a
                     std::span<const double> grid_weights) {
     const std::size_t ng = g_shifted.size() / 3;
     ProjectionResult result;
-    result.column_count = adm::gf_column_count(angular_momenta, atom_positions.size() / 3);
+    result.column_count = adm::pwproj_column_count(angular_momenta, atom_positions.size() / 3);
     result.values.assign(ng * result.column_count, {0.0, 0.0});
     std::vector<double> g_norm(ng);
     std::vector<double> unit_vectors(3 * ng);
     std::vector<double> integrand(grid_radius.size());
     std::vector<double> radial_fourier(ng);
     std::vector<double> harmonic(ng);
-    adm::calc_gf_projection(radial_table, angular_momenta, radial_indices, atom_positions,
-                            g_shifted, grid_radius, grid_weights, g_norm, unit_vectors, integrand,
-                            radial_fourier, harmonic, result.values);
+    adm::calc_pwproj(radial_table, angular_momenta, radial_indices, atom_positions, g_shifted,
+                     grid_radius, grid_weights, g_norm, unit_vectors, integrand, radial_fourier,
+                     harmonic, result.values);
     return result;
 }
 
@@ -240,7 +240,7 @@ std::vector<double> gaussian_radial(const std::vector<double>& radius, int angul
 }
 
 // --- 硬门 1：golden 逐列交叉（Si/H 真实 β natom≥2 + 合成 l=2,3 + G+k=0）----------------------
-TEST(GfProjectionTest, MatchesPythonGoldenAllCases) {
+TEST(PwprojTest, MatchesPythonGoldenAllCases) {
     std::vector<GoldenCase> cases;
     ASSERT_TRUE(load_golden(cases)) << "基准文件缺失或格式错：" << golden_path();
     ASSERT_EQ(cases.size(), 4U);
@@ -253,7 +253,8 @@ TEST(GfProjectionTest, MatchesPythonGoldenAllCases) {
     for (const GoldenCase& item : cases) {
         const ProjectionResult actual = evaluate_projection(item);
         ASSERT_EQ(actual.column_count, item.column_count) << item.name;
-        ASSERT_EQ(adm::gf_column_count(item.angular_momenta, item.atom_count), item.column_count)
+        ASSERT_EQ(adm::pwproj_column_count(item.angular_momenta, item.atom_count),
+                  item.column_count)
             << item.name;
         double largest = 0.0;
         const double ratio =
@@ -263,13 +264,13 @@ TEST(GfProjectionTest, MatchesPythonGoldenAllCases) {
         EXPECT_LE(ratio, 1.0) << item.name << "（ng=" << item.ng << "，ncol=" << item.column_count
                               << "，最大绝对差 " << largest << "）";
     }
-    std::printf("gf_projection_test: golden %zu 个用例，最大绝对差 %.3e，最大判据比 %.3e\n",
-                cases.size(), global_largest, global_ratio);
+    std::printf("pwproj_test: golden %zu 个用例，最大绝对差 %.3e，最大判据比 %.3e\n", cases.size(),
+                global_largest, global_ratio);
     EXPECT_LE(global_ratio, 1.0);
 }
 
 // --- 硬门 2：列序钉死（ζ / atom / m 三个维度各自独立）----------------------------------------
-TEST(GfProjectionTest, ColumnOrderPinsZetaAndAtom) {
+TEST(PwprojTest, ColumnOrderPinsZetaAndAtom) {
     // 两个 l=0 通道（ζ=0,1）× 两个原子：列序必须是 [ζ0·atom0, ζ0·atom1, ζ1·atom0, ζ1·atom1]。
     const std::vector<double> radius = uniform_radius(200, 0.05);
     const std::vector<double> weights(radius.size(), 0.05);
@@ -330,7 +331,7 @@ TEST(GfProjectionTest, ColumnOrderPinsZetaAndAtom) {
     }
 }
 
-TEST(GfProjectionTest, ColumnOrderPinsMagnetic) {
+TEST(PwprojTest, ColumnOrderPinsMagnetic) {
     // 单通道 l=1 × 单原子（相位恒 1）：列序必须是 m=−1,0,+1 → (y,z,x) 分量（ADR-0052 D2 全正号）。
     const std::vector<double> radius = uniform_radius(300, 0.04);
     const std::vector<double> weights(radius.size(), 0.04);
@@ -354,7 +355,7 @@ TEST(GfProjectionTest, ColumnOrderPinsMagnetic) {
     EXPECT_NEAR((magnetic_plus / magnetic_zero).imag(), 0.0, PIN_TOL);
 }
 
-TEST(GfProjectionTest, MultiAtomPhaseMatchesStructureFactor) {
+TEST(PwprojTest, MultiAtomPhaseMatchesStructureFactor) {
     // 两原子、一通道 l=0：col1 = col0·e^{−i(G+k)·(τ1−τ0)}（漏相位或错符号立刻不等）。
     const std::vector<double> radius = uniform_radius(200, 0.05);
     const std::vector<double> weights(radius.size(), 0.05);
@@ -381,7 +382,7 @@ TEST(GfProjectionTest, MultiAtomPhaseMatchesStructureFactor) {
 }
 
 // --- 硬门 3：G+k = 0（l≥1 列精确 0、l=0 正常且逐原子同相）--------------------------------------
-TEST(GfProjectionTest, ZeroVectorZeroesLGeOneKeepsLZero) {
+TEST(PwprojTest, ZeroVectorZeroesLGeOneKeepsLZero) {
     const std::vector<double> radius = uniform_radius(200, 0.05);
     const std::vector<double> weights(radius.size(), 0.05);
     const std::vector<double> radial_zero = gaussian_radial(radius, 0, 1.0);
@@ -412,7 +413,7 @@ TEST(GfProjectionTest, ZeroVectorZeroesLGeOneKeepsLZero) {
 }
 
 // --- 硬门 4：抗变异 ≥3（相位符号 / 漏一个 r / 列序互换）----------------------------------------
-TEST(GfProjectionTest, RejectsThreeMutations) {
+TEST(PwprojTest, RejectsThreeMutations) {
     std::vector<GoldenCase> cases;
     ASSERT_TRUE(load_golden(cases)) << golden_path();
     const GoldenCase* item = find_case(cases, "gaussian_l23");
@@ -511,7 +512,7 @@ TEST(GfProjectionTest, RejectsThreeMutations) {
 }
 
 // --- 硬门 5：scratch 契约 / 尾哨兵 / 毒化 / 零分配 ---------------------------------------------
-TEST(GfProjectionTest, ScratchContractSentinelPoisonAndZeroAllocation) {
+TEST(PwprojTest, ScratchContractSentinelPoisonAndZeroAllocation) {
     const std::vector<double> radius = uniform_radius(150, 0.06);
     const std::vector<double> weights(radius.size(), 0.06);
     const std::vector<double> radial_zero = gaussian_radial(radius, 0, 1.0);
@@ -536,48 +537,46 @@ TEST(GfProjectionTest, ScratchContractSentinelPoisonAndZeroAllocation) {
     std::vector<double> harmonic(ng);
     std::vector<std::complex<double>> output(ng * column_count);
     auto call = [&]() {
-        adm::calc_gf_projection(radial_table, angular_momenta, radial_indices, atom_positions,
-                                g_shifted, radius, weights, g_norm, unit_vectors, integrand,
-                                radial_fourier, harmonic, output);
+        adm::calc_pwproj(radial_table, angular_momenta, radial_indices, atom_positions, g_shifted,
+                         radius, weights, g_norm, unit_vectors, integrand, radial_fourier, harmonic,
+                         output);
     };
-    EXPECT_THROW(adm::calc_gf_projection(radial_table, angular_momenta, radial_indices,
-                                         atom_positions, g_shifted, radius, weights,
-                                         std::span<double>(g_norm.data(), ng - 1), unit_vectors,
-                                         integrand, radial_fourier, harmonic, output),
+    EXPECT_THROW(adm::calc_pwproj(radial_table, angular_momenta, radial_indices, atom_positions,
+                                  g_shifted, radius, weights,
+                                  std::span<double>(g_norm.data(), ng - 1), unit_vectors, integrand,
+                                  radial_fourier, harmonic, output),
                  std::invalid_argument);
-    EXPECT_THROW(adm::calc_gf_projection(radial_table, angular_momenta, radial_indices,
-                                         atom_positions, g_shifted, radius, weights, g_norm,
-                                         std::span<double>(unit_vectors.data(), 3 * ng - 1),
-                                         integrand, radial_fourier, harmonic, output),
+    EXPECT_THROW(adm::calc_pwproj(radial_table, angular_momenta, radial_indices, atom_positions,
+                                  g_shifted, radius, weights, g_norm,
+                                  std::span<double>(unit_vectors.data(), 3 * ng - 1), integrand,
+                                  radial_fourier, harmonic, output),
                  std::invalid_argument);
-    EXPECT_THROW(adm::calc_gf_projection(radial_table, angular_momenta, radial_indices,
-                                         atom_positions, g_shifted, radius, weights, g_norm,
-                                         unit_vectors,
-                                         std::span<double>(integrand.data(), radius.size() - 1),
-                                         radial_fourier, harmonic, output),
+    EXPECT_THROW(adm::calc_pwproj(radial_table, angular_momenta, radial_indices, atom_positions,
+                                  g_shifted, radius, weights, g_norm, unit_vectors,
+                                  std::span<double>(integrand.data(), radius.size() - 1),
+                                  radial_fourier, harmonic, output),
+                 std::invalid_argument);
+    EXPECT_THROW(adm::calc_pwproj(radial_table, angular_momenta, radial_indices, atom_positions,
+                                  g_shifted, radius, weights, g_norm, unit_vectors, integrand,
+                                  std::span<double>(radial_fourier.data(), ng - 1), harmonic,
+                                  output),
+                 std::invalid_argument);
+    EXPECT_THROW(adm::calc_pwproj(radial_table, angular_momenta, radial_indices, atom_positions,
+                                  g_shifted, radius, weights, g_norm, unit_vectors, integrand,
+                                  radial_fourier, std::span<double>(harmonic.data(), ng - 1),
+                                  output),
                  std::invalid_argument);
     EXPECT_THROW(
-        adm::calc_gf_projection(radial_table, angular_momenta, radial_indices, atom_positions,
-                                g_shifted, radius, weights, g_norm, unit_vectors, integrand,
-                                std::span<double>(radial_fourier.data(), ng - 1), harmonic, output),
+        adm::calc_pwproj(radial_table, angular_momenta, radial_indices, atom_positions, g_shifted,
+                         radius, weights, g_norm, unit_vectors, integrand, radial_fourier, harmonic,
+                         std::span<std::complex<double>>(output.data(), ng * column_count - 1)),
         std::invalid_argument);
-    EXPECT_THROW(adm::calc_gf_projection(radial_table, angular_momenta, radial_indices,
-                                         atom_positions, g_shifted, radius, weights, g_norm,
-                                         unit_vectors, integrand, radial_fourier,
-                                         std::span<double>(harmonic.data(), ng - 1), output),
-                 std::invalid_argument);
-    EXPECT_THROW(adm::calc_gf_projection(
-                     radial_table, angular_momenta, radial_indices, atom_positions, g_shifted,
-                     radius, weights, g_norm, unit_vectors, integrand, radial_fourier, harmonic,
-                     std::span<std::complex<double>>(output.data(), ng * column_count - 1)),
-                 std::invalid_argument);
 
     // 尾哨兵：输出缓冲多留一格，调用只覆盖前 ng·ncol 个元素。
     std::vector<std::complex<double>> sentinel(ng * column_count + 1, {9.5, -8.5});
-    adm::calc_gf_projection(radial_table, angular_momenta, radial_indices, atom_positions,
-                            g_shifted, radius, weights, g_norm, unit_vectors, integrand,
-                            radial_fourier, harmonic,
-                            std::span<std::complex<double>>(sentinel.data(), ng * column_count));
+    adm::calc_pwproj(radial_table, angular_momenta, radial_indices, atom_positions, g_shifted,
+                     radius, weights, g_norm, unit_vectors, integrand, radial_fourier, harmonic,
+                     std::span<std::complex<double>>(sentinel.data(), ng * column_count));
     EXPECT_EQ(sentinel.back(), std::complex<double>(9.5, -8.5)) << "尾哨兵被写穿";
 
     // 毒化 scratch：全部填 POISON_VALUE 后结果必须与干净 scratch 逐位相同（证明先写后读）。
@@ -587,10 +586,9 @@ TEST(GfProjectionTest, ScratchContractSentinelPoisonAndZeroAllocation) {
     std::vector<double> poisoned_fourier(ng, POISON_VALUE);
     std::vector<double> poisoned_harmonic(ng, POISON_VALUE);
     std::vector<std::complex<double>> poisoned_output(ng * column_count, {7.0, 7.0});
-    adm::calc_gf_projection(radial_table, angular_momenta, radial_indices, atom_positions,
-                            g_shifted, radius, weights, poisoned, poisoned_vectors,
-                            poisoned_integrand, poisoned_fourier, poisoned_harmonic,
-                            poisoned_output);
+    adm::calc_pwproj(radial_table, angular_momenta, radial_indices, atom_positions, g_shifted,
+                     radius, weights, poisoned, poisoned_vectors, poisoned_integrand,
+                     poisoned_fourier, poisoned_harmonic, poisoned_output);
     for (std::size_t index = 0; index < poisoned_output.size(); ++index) {
         EXPECT_EQ(poisoned_output[index], reference.values[index])
             << "毒化 scratch 影响结果 index=" << index;
@@ -610,7 +608,7 @@ TEST(GfProjectionTest, ScratchContractSentinelPoisonAndZeroAllocation) {
 }
 
 // --- 硬门 6：非法输入显式拒绝（禁静默 stub / 禁越界）----------------------------------------
-TEST(GfProjectionTest, RejectsInvalidInputs) {
+TEST(PwprojTest, RejectsInvalidInputs) {
     const std::vector<double> radius = uniform_radius(20, 0.1);
     const std::vector<double> weights(radius.size(), 0.1);
     const std::vector<double> radial = gaussian_radial(radius, 0, 1.0);
@@ -624,22 +622,22 @@ TEST(GfProjectionTest, RejectsInvalidInputs) {
     std::vector<double> harmonic(ng);
     std::vector<std::complex<double>> output(ng);
 
-    // 负 l / 负 ζ（gf_column_count 是列数的权威计数，也必须拒绝）。
+    // 负 l / 负 ζ（pwproj_column_count 是列数的权威计数，也必须拒绝）。
     {
         const std::vector<int> negative_l{-1};
         const std::vector<int> zero_zeta{0};
-        EXPECT_THROW(adm::gf_column_count(negative_l, 1), std::invalid_argument);
-        EXPECT_THROW(adm::calc_gf_projection(radial, negative_l, zero_zeta, atom_positions,
-                                             g_shifted, radius, weights, g_norm, unit_vectors,
-                                             integrand, radial_fourier, harmonic, output),
+        EXPECT_THROW(adm::pwproj_column_count(negative_l, 1), std::invalid_argument);
+        EXPECT_THROW(adm::calc_pwproj(radial, negative_l, zero_zeta, atom_positions, g_shifted,
+                                      radius, weights, g_norm, unit_vectors, integrand,
+                                      radial_fourier, harmonic, output),
                      std::invalid_argument);
     }
     {
         const std::vector<int> zero_l{0};
         const std::vector<int> negative_zeta{-1};
-        EXPECT_THROW(adm::calc_gf_projection(radial, zero_l, negative_zeta, atom_positions,
-                                             g_shifted, radius, weights, g_norm, unit_vectors,
-                                             integrand, radial_fourier, harmonic, output),
+        EXPECT_THROW(adm::calc_pwproj(radial, zero_l, negative_zeta, atom_positions, g_shifted,
+                                      radius, weights, g_norm, unit_vectors, integrand,
+                                      radial_fourier, harmonic, output),
                      std::invalid_argument);
     }
     // 乱序通道（(l,ζ) 降序）：零分配约束下不重排，必须显式拒绝。
@@ -649,16 +647,16 @@ TEST(GfProjectionTest, RejectsInvalidInputs) {
         const std::vector<int> zero_zeta{0, 0};
         std::vector<std::complex<double>> two_output(ng * 4, {0.0, 0.0});
         const std::vector<int> descending_l{1, 0};
-        EXPECT_THROW(adm::calc_gf_projection(two_radial, descending_l, zero_zeta, atom_positions,
-                                             g_shifted, radius, weights, g_norm, unit_vectors,
-                                             integrand, radial_fourier, harmonic, two_output),
+        EXPECT_THROW(adm::calc_pwproj(two_radial, descending_l, zero_zeta, atom_positions,
+                                      g_shifted, radius, weights, g_norm, unit_vectors, integrand,
+                                      radial_fourier, harmonic, two_output),
                      std::invalid_argument);
         const std::vector<int> same_l{0, 0};
         const std::vector<int> descending_zeta{1, 0};
-        EXPECT_THROW(adm::calc_gf_projection(two_radial, same_l, descending_zeta, atom_positions,
-                                             g_shifted, radius, weights, g_norm, unit_vectors,
-                                             integrand, radial_fourier, harmonic,
-                                             std::span<std::complex<double>>(two_output.data(), 2)),
+        EXPECT_THROW(adm::calc_pwproj(two_radial, same_l, descending_zeta, atom_positions,
+                                      g_shifted, radius, weights, g_norm, unit_vectors, integrand,
+                                      radial_fourier, harmonic,
+                                      std::span<std::complex<double>>(two_output.data(), 2)),
                      std::invalid_argument);
     }
     // radial_table 长度与 (channel_count, grid_size) 不符。
@@ -666,16 +664,16 @@ TEST(GfProjectionTest, RejectsInvalidInputs) {
         const std::vector<int> zero_l{0};
         const std::vector<int> zero_zeta{0};
         std::vector<double> short_radial(radial.begin(), radial.end() - 1);
-        EXPECT_THROW(adm::calc_gf_projection(short_radial, zero_l, zero_zeta, atom_positions,
-                                             g_shifted, radius, weights, g_norm, unit_vectors,
-                                             integrand, radial_fourier, harmonic, output),
+        EXPECT_THROW(adm::calc_pwproj(short_radial, zero_l, zero_zeta, atom_positions, g_shifted,
+                                      radius, weights, g_norm, unit_vectors, integrand,
+                                      radial_fourier, harmonic, output),
                      std::invalid_argument);
     }
     // 列数计数契约：l=0,1 × 3 原子 = (1+3)·3 = 12。
     {
         const std::vector<int> angular_momenta{0, 1};
-        EXPECT_EQ(adm::gf_column_count(angular_momenta, 3), 12U);
-        EXPECT_EQ(adm::gf_column_count(angular_momenta, 0), 0U);
+        EXPECT_EQ(adm::pwproj_column_count(angular_momenta, 3), 12U);
+        EXPECT_EQ(adm::pwproj_column_count(angular_momenta, 0), 0U);
     }
 }
 

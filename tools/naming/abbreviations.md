@@ -319,20 +319,21 @@ wire field_id/op 整数值、golden 帧内容与 `tests/data/rpc_frames/` 的 `"
 | mods | modifications (plural) | `mod` 的复数形，出现在 `list_mods`（枚举可用 mod 包） | 已登记 | 批25：注册表不自动展开复数（`is_plain_word` 只对普通英文词做复数），故显式登记 |
 | admmod | adm modding | adm 的 modding 机制全称：数据层 `adm.session._mod` + MCP 面三 tool + mod 包格式 | 已登记 | 批25：ADR-0048 D1；非可拆段（同 `adm` 项目短名），文档/注释用 |
 
-## 批26（wave-14/25a 通用 ⟨G|f⟩ 投影核 Python oracle）——implementor 依卡登记，待编排者验收
-任务卡 `.qoder/docs/tasks/wave-14/25a-gf-python-reference.md` + ADR-0052 D2/D3：新模块 `gf_projection.py`、
-公共函数 `calc_gf_projection` 与测试文件名用 `gf`（⟨G|f⟩ 原子中心函数平面波投影的约定记号）。
-`gf` 为 2 字段，按「疑似缩写」登记；语义唯一（全仓无其它 `gf` 语义占用），不登记 `ylm`（实现用全称 spherical_harmonic）。
-
-| 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
-|---|---|---|---|---|
-| gf | ⟨G,f⟩ projection | 原子中心函数到平面波的投影核：`gf_projection.py` / `calc_gf_projection` / `test_gf_*.py`（ADR-0052 通用 ⟨G,f⟩ 核）；与 `g`（倒格矢）/`f`（函数）组合记号，非独立物理量 | 已登记 | 批26：wave-14/25a；任务卡/ADR 已写定 API 名，语义唯一无碰撞；Python 命名 lint 默认不扫 python/adm，登记备合规 |
-
 ## 批27（wave-14/25a-i 径向样条重采样前端）——implementor 依卡登记
-任务卡 `.qoder/docs/tasks/wave-14/25a-i-radial-resample.md`：新公共函数 `calc_gf_from_upf`
+任务卡 `.qoder/docs/tasks/wave-14/25a-i-radial-resample.md`：新公共函数 `calc_pwproj_from_upf`
 用格式专名 `upf`（UPF v2 赝势格式；与批18 文件格式 token 族一致，`upf.py`/`read_upf` 先例）。
 `upf` 为 3 字格式 token，语义唯一（专指该格式，不泛化为任意赝势），一缩写一语义不碰撞。
 
 | 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
 |---|---|---|---|---|
-| upf | UltraSoft Pseudopotential format | UPF v2 赝势格式专名：`calc_gf_from_upf` opt-in 适配器（read_upf 输出 r·β 原样）；与 `pp`（赝势概念）/ `psp`（路径 token，格式无关）区分——`upf` 专指该格式 | 已登记 | 批27：wave-14/25a-i；任务卡钦定 UPF 适配器入口；格式 token 现役先例 upf.py/read_upf，登记备 Python lint 合规 |
+| upf | UltraSoft Pseudopotential format | UPF v2 赝势格式专名：`calc_pwproj_from_upf` opt-in 适配器（read_upf 输出 r·β 原样）；与 `pp`（赝势概念）/ `psp`（路径 token，格式无关）区分——`upf` 专指该格式 | 已登记 | 批27：wave-14/25a-i；任务卡钦定 UPF 适配器入口；格式 token 现役先例 upf.py/read_upf，登记备 Python lint 合规 |
+
+## 批28（wave-14/25r 通用 ⟨G,f⟩ 投影核族改名 pwproj）——implementor 依卡登记，待编排者验收
+任务卡 `.qoder/docs/tasks/wave-14/25r-pwproj-rename.md`（承接原批26 登记）：用户裁决旧名语义不透明，
+通用 ⟨G,f⟩ 投影核族全量改名 pwproj，函数名 `calc_pwproj`（禁 `calc_pwproj_projection` 语义重复）。
+`pwproj` 为非通用英文词组，按「疑似缩写」登记；语义唯一（全仓无其它 pwproj 占用），
+记号 ⟨G,f⟩ 沿原批26 修复先例（表内用逗号替 ASCII 竖线，避免分列）。
+
+| 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
+|---|---|---|---|---|
+| pwproj | plane-wave projection | 原子中心函数到平面波的投影核：`pwproj.py` / `calc_pwproj` / `test_pwproj.py`（ADR-0052 通用 ⟨G,f⟩ 核）；与 `g`（倒格矢）/`f`（函数）组合记号，非独立物理量 | 已登记 | 批28：wave-14/25r；取代原批26 的旧名登记（机制 G 零残留），任务卡/用户已裁决 API 名，语义唯一无碰撞 |

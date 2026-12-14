@@ -1,9 +1,9 @@
 """生成通用 ⟨G|f⟩ 投影核 C++ 实现的 **Python 对照基准**（任务卡 wave-14/25b-2）。
 
-被测实现：``include/adm/scf/gf_projection.h::calc_gf_projection``
+被测实现：``include/adm/scf/pwproj.h::calc_pwproj``
 （组装层：4π(−i)^l·y_lm(Ĝ+k)·F_{lζ}(|G+k|)·e^{−i(G+k)·τ_a}，列序 (l,ζ) → m → atom）。
 
-对照基线是 **Python oracle** ``python/adm/scf/gf_projection.py::calc_gf_projection``
+对照基线是 **Python oracle** ``python/adm/scf/pwproj.py::calc_pwproj``
 （ADR-0052 D5：Python 参考实现保留作 oracle；本脚本只调用它产数据，不改 Python 生产代码）。
 
 用例刻意覆盖三类风险：
@@ -21,9 +21,9 @@ G 球沿 ``planewave.py`` 的枚举先例（``enumerate_planewaves`` + ``enumera
 
 用法（abk-py 环境，单线程 BLAS 已在 import numpy 前钉死）::
 
-    micromamba run -n abk-py python tools/gen_gf_projection_golden.py
+    micromamba run -n abk-py python tools/gen_pwproj_golden.py
 
-输出：``tests/data/gf_projection/projection.txt``（``%.17g`` 落盘，可精确回读）。
+输出：``tests/data/pwproj/projection.txt``（``%.17g`` 落盘，可精确回读）。
 """
 
 from __future__ import annotations
@@ -52,9 +52,9 @@ sys.path.insert(0, str(REPO_ROOT / "python"))
 from adm.io import read_upf  # noqa: E402
 from adm.scf import BOHR_PER_ANGSTROM  # noqa: E402
 from adm.scf import planewave as pw  # noqa: E402
-from adm.scf.gf_projection import calc_gf_projection  # noqa: E402
+from adm.scf.pwproj import calc_pwproj  # noqa: E402
 
-OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "gf_projection"
+OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "pwproj"
 SI_UPF_PATH = REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"
 H_UPF_PATH = REPO_ROOT / "tests" / "data" / "H.LDA.UPF"
 
@@ -169,9 +169,9 @@ def format_complex(values):
 
 
 def main() -> int:
-    lines = ["version 1", "reference python_adm_scf_gf_projection"]
+    lines = ["version 1", "reference python_adm_scf_pwproj"]
     for name, channels, mesh_r, mesh_rab, positions, gk_cart in build_cases():
-        projection = calc_gf_projection(channels, positions, gk_cart, mesh_r, mesh_rab)
+        projection = calc_pwproj(channels, positions, gk_cart, mesh_r, mesh_rab)
         # 通道表按 (l, ζ) 升序铺列（C++ 核要求同序输入；此处与 oracle 的排序结果对齐）。
         ordered = sorted(channels, key=lambda item: (item["angular_momentum"], item["zeta_index"]))
         radial_table = np.stack([item["radial"] for item in ordered], axis=0)

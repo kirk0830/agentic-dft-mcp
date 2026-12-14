@@ -2,7 +2,7 @@
 
 把任意径向采样 ``(x, y)``（或等间距 ``(y, dx)``）经三次样条（not-a-knot）重建后，
 重采样到**与 q 无关**的复合 Gauss-Legendre 格点，产出 ``(mesh_r, mesh_rab, values)``
-小表，可直接喂 :func:`adm.scf.gf_projection.calc_gf_projection`。
+小表，可直接喂 :func:`adm.scf.pwproj.calc_pwproj`。
 
 ``q_max`` 是格点尺寸的**唯一**依据：调用方从 setup 标量元数据算
 ``q_max = sqrt(2·ecut) + max|k|``（ecut 为 Hartree → Bohr⁻¹），**该依据须随结果表声明**。
@@ -97,7 +97,7 @@ def calc_radial_resample_uniform(
     )
 
 
-def calc_gf_from_f(
+def calc_pwproj_from_f(
     samples_x: np.ndarray,
     samples_y: np.ndarray,
     q_max: float,
@@ -109,7 +109,7 @@ def calc_gf_from_f(
     """一般 ``f(r)`` 采样（非 r× 约定）→ ⟨G|f⟩ 投影用三元组。
 
     返回 ``(radial, mesh_r, mesh_rab)``，其中 ``radial = mesh_r·values`` 补上 r× 约定，
-    与 :func:`adm.scf.gf_projection.calc_gf_projection` 的输入契约一致。
+    与 :func:`adm.scf.pwproj.calc_pwproj` 的输入契约一致。
     """
     mesh_r, mesh_rab, values = calc_radial_resample(
         samples_x,
@@ -123,7 +123,7 @@ def calc_gf_from_f(
     return mesh_r * values, mesh_r, mesh_rab
 
 
-def calc_gf_from_upf(
+def calc_pwproj_from_upf(
     beta: dict,
     mesh: dict,
     q_max: float,

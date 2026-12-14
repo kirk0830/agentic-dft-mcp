@@ -18,13 +18,13 @@ sys.path.insert(0, str(REPO_ROOT / "python"))
 from adm.io import read_upf  # noqa: E402
 from adm.scf import (  # noqa: E402
     BOHR_PER_ANGSTROM,
-    calc_gf_projection,
+    calc_pwproj,
     calc_real_spherical_harmonic,
 )
 from adm.scf.planewave import enumerate_planewaves  # noqa: E402
 from adm.scf.radial_resample import (  # noqa: E402
-    calc_gf_from_f,
-    calc_gf_from_upf,
+    calc_pwproj_from_f,
+    calc_pwproj_from_upf,
     calc_radial_resample,
     calc_radial_resample_uniform,
 )
@@ -156,10 +156,10 @@ def test_gaussian_analytic_anchor_via_resample_l0_to_l3():
     for angular_momentum in range(4):
         # 一般 f 采样（非 r×）：f(r)=e^{−αr²}·r^l；适配器补 r× 后喂投影核。
         samples_y = np.exp(-alpha * samples_x**2) * samples_x**angular_momentum
-        radial, mesh_r, mesh_rab = calc_gf_from_f(
+        radial, mesh_r, mesh_rab = calc_pwproj_from_f(
             samples_x, samples_y, q_max, support_end=samples_x[-1]
         )
-        actual = calc_gf_projection(
+        actual = calc_pwproj(
             [{"radial": radial, "angular_momentum": angular_momentum, "zeta_index": 0}],
             tau.reshape(1, 3),
             gk_cart,
@@ -228,14 +228,14 @@ def test_upf_optin_vs_rab_difference_measured(case):
         {"radial": np.asarray(beta["radial"]), "angular_momentum": l, "zeta_index": z}
         for l, z, beta in specs
     ]
-    rab_result = calc_gf_projection(rab_channels, positions, gk_cart, mesh["r"], mesh["rab"])
+    rab_result = calc_pwproj(rab_channels, positions, gk_cart, mesh["r"], mesh["rab"])
 
     q_max = np.sqrt(2.0 * cutoff) + float(np.max(np.linalg.norm(gk_cart, axis=1)))
     optin_columns = []
     for angular_momentum, zeta_index, beta in specs:
-        radial, mesh_r, mesh_rab = calc_gf_from_upf(beta, mesh, q_max)
+        radial, mesh_r, mesh_rab = calc_pwproj_from_upf(beta, mesh, q_max)
         optin_columns.append(
-            calc_gf_projection(
+            calc_pwproj(
                 [{
                     "radial": radial,
                     "angular_momentum": angular_momentum,
@@ -272,7 +272,7 @@ def test_mutations_are_caught():
     )
 
     def projected(radial, mesh_r, mesh_rab):
-        return calc_gf_projection(
+        return calc_pwproj(
             [{"radial": radial, "angular_momentum": 0, "zeta_index": 0}],
             tau,
             gk_cart,
@@ -285,7 +285,7 @@ def test_mutations_are_caught():
 
     # 基准：一般 f 高斯采样（dx=0.002，rmax=8）。
     samples_x = np.arange(0.002, 8.0, 0.002)
-    radial, mesh_r, mesh_rab = calc_gf_from_f(
+    radial, mesh_r, mesh_rab = calc_pwproj_from_f(
         samples_x, np.exp(-samples_x**2), q_max, support_end=samples_x[-1]
     )
     reference = projected(radial, mesh_r, mesh_rab)
@@ -318,7 +318,7 @@ def test_mutations_are_caught():
     for grid_q in (16.0, 8.0):
         spacing = np.pi / (4.0 * grid_q)
         samples = np.arange(spacing, 8.0, spacing)
-        coarse_r, coarse_grid, coarse_w = calc_gf_from_f(
+        coarse_r, coarse_grid, coarse_w = calc_pwproj_from_f(
             samples, np.exp(-samples**2), grid_q, support_end=samples[-1]
         )
         errors.append(relative_error(projected(coarse_r, coarse_grid, coarse_w)))
@@ -333,8 +333,8 @@ def test_new_functions_fully_typed_and_named_within_budget():
     functions = (
         calc_radial_resample,
         calc_radial_resample_uniform,
-        calc_gf_from_f,
-        calc_gf_from_upf,
+        calc_pwproj_from_f,
+        calc_pwproj_from_upf,
     )
     for function in functions:
         signature = inspect.signature(function)

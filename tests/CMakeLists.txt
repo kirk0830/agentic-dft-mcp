@@ -216,19 +216,19 @@ if(ADM_HAS_MPI)
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
 endif()
 
-# 一般 l 实球谐（calc_gf_spherical_harmonic，ADR-0052 D2 convention；gf 新模块，kb.h/kb.cpp 一字不动）：
-# 含对 25a Python oracle 的 golden 交叉（tests/data/gf_spherical_harmonic，见 gen 脚本）、
+# 一般 l 实球谐（calc_spherical_harmonic，ADR-0052 D2 convention；pwproj 家族新模块，kb.h/kb.cpp 一字不动）：
+# 含对 25a Python oracle 的 golden 交叉（tests/data/spherical_harmonic，见 gen 脚本）、
 # l≤2 笛卡尔锚点 / l≤4 正交归一 / l≤1 对 kb 逐值 / 三类 convention 抗变异 / 零向量 / 零分配。
-adm_add_unit_test(gf_spherical_harmonic_test)
-target_compile_definitions(gf_spherical_harmonic_test PRIVATE
+adm_add_unit_test(spherical_harmonic_test)
+target_compile_definitions(spherical_harmonic_test PRIVATE
   ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
 
-# 通用 ⟨G|f⟩ 投影核（calc_gf_projection，ADR-0052 D1-D5 组装层；消费 gf_spherical_harmonic +
-# radial_bessel_transform，不重实现）：对 25a Python oracle 的 golden 交叉（tests/data/gf_projection，
+# 通用 ⟨G|f⟩ 投影核（calc_pwproj，ADR-0052 D1-D5 组装层；消费 spherical_harmonic +
+# radial_bessel_transform，不重实现）：对 25a Python oracle 的 golden 交叉（tests/data/pwproj，
 # Si/H 真实 β natom≥2 + 合成 l=2,3 + G+k=0 用例）、列序 (l,ζ)/m/atom 三分钉死、逐原子相位、
 # 四类抗变异（相位符号/漏 r/atom 列序/m 列序）、scratch 契约/尾哨兵/毒化/零分配、非法输入拒绝。
-adm_add_unit_test(gf_projection_test)
-target_compile_definitions(gf_projection_test PRIVATE
+adm_add_unit_test(pwproj_test)
+target_compile_definitions(pwproj_test PRIVATE
   ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
 
 # 矩阵自由 Hψ（动能 + 局域势（3-pass FFT）+ KB 三项算符和；ADR-0023 禁 ng×ng）：含对 Python

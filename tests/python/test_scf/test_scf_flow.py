@@ -65,7 +65,7 @@ def test_calc_spherical_bessel_limits():
     assert np.allclose(j1[2:], np.sin(x[2:]) / x[2:] ** 2 - np.cos(x[2:]) / x[2:], atol=1e-12)
     assert j1[1] == pytest.approx(1e-12 / 3.0)
     # ADR-0052 D3：l≥2 已支持（旧「只 l=0,1」scope 作废，新级数/递推分支取代硬拒）。
-    # 逐值对 scipy 的 l=0..20 交叉验证见 test_gf_bessel.py。
+    # 逐值对 scipy 的 l=0..20 交叉验证见 test_bessel_general.py。
     j2 = calc_spherical_bessel(2, x)
     assert np.all(np.isfinite(j2))
     assert j2[0] == pytest.approx(0.0)

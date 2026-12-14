@@ -1,5 +1,5 @@
 version 1
-reference python_adm_scf_gf_projection
+reference python_adm_scf_pwproj
 case si_diamond
 channel_count 2
 angular_momenta 2 0 1

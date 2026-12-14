@@ -5,7 +5,7 @@
 #include <span>
 
 // ADR-0052 D1-D5：通用 ⟨G|f⟩ 原子中心函数平面波投影核的**组装层**（free function）。
-// 对应 Python oracle `adm.scf.gf_projection.calc_gf_projection`（wave-14/25a，逐列同序）。
+// 对应 Python oracle `adm.scf.pwproj.calc_pwproj`（wave-14/25a，逐列同序）。
 //
 // 公式（ADR-0052 D2 唯一权威，沿仓库 e^{−iG·r} FFT 约定）：
 //
@@ -16,12 +16,12 @@
 // （表自带一个 + 测度再带一个），与 kb.h 的 β̃ 同契约。
 //
 // 机制 G 消费声明（AGENTS.md 取代闭合规则）：本核**只做组装**，两个数值积木均消费既有实现：
-//   - 角向：`calc_gf_spherical_harmonic`（gf_spherical_harmonic.h，25b-1，D2 convention）；
+//   - 角向：`calc_spherical_harmonic`（spherical_harmonic.h，25b-1，D2 convention）；
 //   - 径向：`calc_radial_bessel_transform`（bessel.h，ADR-0022 离散求和契约，j_l 通用 l）。
 // **不重实现**球谐/SBT/径向变换，也不存在 per-caller 专用版本。
 //
 // 列序（钉死，与 Python oracle 逐列一致）：通道按 (l, ζ) 升序 → m = −l..+l 升序 → atom 升序；
-//   column_count = Σ_channels (2l+1)·atom_count（见 `gf_column_count`）。
+//   column_count = Σ_channels (2l+1)·atom_count（见 `pwproj_column_count`）。
 //   **输入通道须已按 (l, ζ) 升序排好**：核内排序需要堆分配，违反 ADR-0019 零分配；
 //   乱序输入显式拒绝（std::invalid_argument），禁静默重排（静默重排会让调用方的列映射错位）。
 //
@@ -52,18 +52,18 @@
 
 namespace adm {
 
-void calc_gf_projection(std::span<const double> radial_table, std::span<const int> angular_momenta,
-                        std::span<const int> radial_indices, std::span<const double> atom_positions,
-                        std::span<const double> g_shifted, std::span<const double> grid_radius,
-                        std::span<const double> grid_weights, std::span<double> g_norm,
-                        std::span<double> unit_vectors, std::span<double> integrand,
-                        std::span<double> radial_fourier, std::span<double> harmonic,
-                        std::span<std::complex<double>> projection);
+void calc_pwproj(std::span<const double> radial_table, std::span<const int> angular_momenta,
+                 std::span<const int> radial_indices, std::span<const double> atom_positions,
+                 std::span<const double> g_shifted, std::span<const double> grid_radius,
+                 std::span<const double> grid_weights, std::span<double> g_norm,
+                 std::span<double> unit_vectors, std::span<double> integrand,
+                 std::span<double> radial_fourier, std::span<double> harmonic,
+                 std::span<std::complex<double>> projection);
 
 // 投影矩阵的列数（**纯计数**，无分配、无热路径开销）：column_count = atom_count·Σ(2l+1)。
 //
 // 绑定层/测试侧用它预分配 `projection`，避免先算一遍再数（与 kb_column_rank 同一先例）。
 // `angular_momenta` 中出现负 l 时抛 std::invalid_argument（禁静默当成 0 列）。
-std::size_t gf_column_count(std::span<const int> angular_momenta, std::size_t atom_count);
+std::size_t pwproj_column_count(std::span<const int> angular_momenta, std::size_t atom_count);
 
 } // namespace adm

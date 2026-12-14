@@ -29,7 +29,7 @@ kernel 清单（全部 free function，独立数组参数，可单独测试或�
 :func:`calc_ewald_energy`     离子-离子 Ewald 能（四项配对，α 无关）
 :func:`calc_kb_operator`      Kleinman-Bylander 非局域算符（DIJ + r×β 的 FT）
 :func:`calc_real_spherical_harmonic`  一般 l 实球谐（ADR-0052 D2 convention）
-:func:`calc_gf_projection`  通用 ⟨G｜f⟩ 投影系数（列序 (l,ζ,m,atom)）
+:func:`calc_pwproj`  通用 ⟨G｜f⟩ 投影系数（列序 (l,ζ,m,atom)）
 :func:`hpsi`                  哈密顿量作用 Hψ（矩阵自由：动能 + 局域势 + KB，numpy）
 :func:`calc_rho_from_wfc`     从波函数累积密度
 :func:`calc_rho_from_wfc_spin` 自旋分辨价电子密度（通道末轴 (npt,nspin)；BL-spin-04）
@@ -59,7 +59,7 @@ kernel 清单（全部 free function，独立数组参数，可单独测试或�
 """
 
 from .bessel import calc_spherical_bessel
-from .gf_projection import calc_gf_projection
+from .pwproj import calc_pwproj
 from .density import (
     calc_rho_from_atomic,
     calc_rho_from_core,
@@ -134,7 +134,7 @@ __all__ = [
     "calc_force_nlcc",
     "calc_force_nonlocal",
     "calc_forces",
-    "calc_gf_projection",
+    "calc_pwproj",
     "calc_ir_kpoints",
     "calc_kb_factorization",
     "calc_kb_operator",

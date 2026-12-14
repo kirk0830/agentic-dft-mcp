@@ -1,4 +1,4 @@
-#include "adm/scf/gf_spherical_harmonic.h"
+#include "adm/scf/spherical_harmonic.h"
 
 #include <cassert>
 #include <cmath>
@@ -54,8 +54,8 @@ double associated_legendre(int order, int angular_momentum, double cos_theta, do
 
 } // namespace
 
-void calc_gf_spherical_harmonic(int angular_momentum, int magnetic,
-                                std::span<const double> unit_vectors, std::span<double> harmonic) {
+void calc_spherical_harmonic(int angular_momentum, int magnetic,
+                             std::span<const double> unit_vectors, std::span<double> harmonic) {
     assert(angular_momentum >= 0 && "l 须非负");
     assert(magnetic >= -angular_momentum && magnetic <= angular_momentum && "|m| 须 ≤ l");
     assert(unit_vectors.size() % 3 == 0 && "unit_vectors 须为 [ng*3] 行主序");
