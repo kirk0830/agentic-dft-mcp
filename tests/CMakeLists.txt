@@ -216,6 +216,13 @@ if(ADM_HAS_MPI)
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
 endif()
 
+# 一般 l 实球谐（calc_gf_spherical_harmonic，ADR-0052 D2 convention；gf 新模块，kb.h/kb.cpp 一字不动）：
+# 含对 25a Python oracle 的 golden 交叉（tests/data/gf_spherical_harmonic，见 gen 脚本）、
+# l≤2 笛卡尔锚点 / l≤4 正交归一 / l≤1 对 kb 逐值 / 三类 convention 抗变异 / 零向量 / 零分配。
+adm_add_unit_test(gf_spherical_harmonic_test)
+target_compile_definitions(gf_spherical_harmonic_test PRIVATE
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+
 # 矩阵自由 Hψ（动能 + 局域势（3-pass FFT）+ KB 三项算符和；ADR-0023 禁 ng×ng）：含对 Python
 # `adm.scf.hamiltonian`（wave-4/01）的总/分项基准对照、稠密 H@ψ 交叉（仅小 ng）、常势解析钉、
 # 三势线性、热路径零分配/禁 ng×ng 探针、分布 vs 串行一致（tests/data/hpsi，见其 README）。
