@@ -186,6 +186,43 @@ def test_usage_exit_code_two_live() -> None:
     assert isinstance(error, ServerUsageError)
 
 
+@pytest.mark.skipif(not (SERIAL_BIN.exists() or SERVER_BIN.exists()), reason="缺 server 二进制")
+def test_server_startup_rejects_thread_oversubscription(tmp_path: Path) -> None:
+    """server 启动期自检：P×OpenBLAS 线程 > ADM_THREAD_BUDGET ⇒ 退出 2（不进入 READY）。"""
+    binary = SERIAL_BIN if SERIAL_BIN.exists() else SERVER_BIN
+    environment = dict(os.environ)
+    environment["ADM_THREAD_BUDGET"] = "1"
+    environment["OPENBLAS_NUM_THREADS"] = "2"
+    result = subprocess.run(
+        [str(binary), "--socket-path", str(tmp_path / "thread-guard.sock")],
+        capture_output=True,
+        text=True,
+        env=environment,
+        check=False,
+    )
+    assert result.returncode == EXIT_USAGE, result.stderr
+    assert "线程超订" in result.stderr, result.stderr
+    assert "ADM_THREAD_BUDGET" in result.stderr, result.stderr
+
+
+@pytest.mark.skipif(not (SERIAL_BIN.exists() or SERVER_BIN.exists()), reason="缺 server 二进制")
+@pytest.mark.parametrize("value", ["0", "-2", "abc"])
+def test_server_startup_rejects_invalid_thread_budget(value: str, tmp_path: Path) -> None:
+    """显式非法 ADM_THREAD_BUDGET（非正整数）⇒ 退出 2 + 清晰错误。"""
+    binary = SERIAL_BIN if SERIAL_BIN.exists() else SERVER_BIN
+    environment = dict(os.environ)
+    environment["ADM_THREAD_BUDGET"] = value
+    result = subprocess.run(
+        [str(binary), "--socket-path", str(tmp_path / "thread-budget-invalid.sock")],
+        capture_output=True,
+        text=True,
+        env=environment,
+        check=False,
+    )
+    assert result.returncode == EXIT_USAGE, result.stderr
+    assert "ADM_THREAD_BUDGET" in result.stderr, result.stderr
+
+
 # ---- 启动期错误与路径守卫 ------------------------------------------------------------------
 
 
@@ -205,13 +242,119 @@ def test_socket_path_too_long_rejected() -> None:
 # ---- env 注入各 rank + 客户端零 mpi4py ------------------------------------------------------
 
 
-def test_env_injected_into_every_rank(server_factory) -> None:
+THREAD_ENV_KEYS = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS")
+
+
+def test_environment_applies_default_rank_quota(monkeypatch: pytest.MonkeyPatch) -> None:
+    """不启动进程：ranks=2 / n_threads=1 / budget=12 ⇒ 三键默认都是 6。"""
+    monkeypatch.setenv("ADM_THREAD_BUDGET", "12")
+    monkeypatch.delenv("ADM_THREAD_STRICT", raising=False)
+    for key in THREAD_ENV_KEYS:
+        monkeypatch.delenv(key, raising=False)
+    environment = ServerProcess(ranks=2)._environment()
+    assert {key: environment[key] for key in THREAD_ENV_KEYS} == {
+        key: "6" for key in THREAD_ENV_KEYS
+    }
+    with_fft = ServerProcess(ranks=2, n_threads=2)._environment()
+    assert {key: with_fft[key] for key in THREAD_ENV_KEYS} == {
+        key: "3" for key in THREAD_ENV_KEYS
+    }
+
+
+def test_environment_caller_thread_env_overrides_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ADM_THREAD_BUDGET", "12")
+    monkeypatch.delenv("ADM_THREAD_STRICT", raising=False)
+    for key in THREAD_ENV_KEYS:
+        monkeypatch.delenv(key, raising=False)
+    process = ServerProcess(ranks=2, env={"OPENBLAS_NUM_THREADS": "4"})
+    environment = process._environment()
+    assert environment["OPENBLAS_NUM_THREADS"] == "4"
+    assert environment["OMP_NUM_THREADS"] == "6"
+    assert environment["MKL_NUM_THREADS"] == "6"
+
+
+def test_environment_passes_resolved_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """解析出的 ADM_THREAD_BUDGET 写入子进程 env；caller 显式给出则保留 caller 值。"""
+    monkeypatch.setenv("ADM_THREAD_BUDGET", "12")
+    monkeypatch.delenv("ADM_THREAD_STRICT", raising=False)
+    for key in THREAD_ENV_KEYS:
+        monkeypatch.delenv(key, raising=False)
+    assert ServerProcess(ranks=1)._environment()["ADM_THREAD_BUDGET"] == "12"
+    caller = ServerProcess(ranks=1, env={"ADM_THREAD_BUDGET": "7"})._environment()
+    assert caller["ADM_THREAD_BUDGET"] == "7"
+
+
+def test_env_injected_into_every_rank(server_factory, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ADM_THREAD_BUDGET", "12")
+    monkeypatch.delenv("ADM_THREAD_STRICT", raising=False)
     process = server_factory(ranks=2, env={"ADM_M3A_TRANSPORT_PROBE": "m3a"})
     pids = process.child_pids()
     assert len(pids) >= 3, f"应有 mpirun + 2 rank：{pids}"
     for pid in pids:
-        assert b"ADM_M3A_TRANSPORT_PROBE=m3a" in _environ_of(pid), pid
+        environ = _environ_of(pid)
+        assert b"ADM_M3A_TRANSPORT_PROBE=m3a" in environ, pid
+        assert b"OPENBLAS_NUM_THREADS=6" in environ, pid
     assert process.shutdown() == 0
+
+
+def test_facade_mpi_forwards_n_threads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """facade 的 mpi 分支把 n_threads 转发给 MpiSession（monkeypatch，不起真 server/mpirun）。"""
+    import adm.session._mpi.session as mpi_session_module
+    from adm.session import Session
+
+    captured: dict[str, object] = {}
+
+    class _FakeMpiSession:
+        def __init__(self, **kwargs: object) -> None:
+            captured.update(kwargs)
+
+        @property
+        def backend(self) -> str:
+            return "mpi"
+
+    monkeypatch.setattr(mpi_session_module, "MpiSession", _FakeMpiSession)
+    session = Session(
+        backend="mpi",
+        n_threads=3,
+        n_ranks=2,
+        rpc_timeout=5.5,
+        server_binary="server-bin",
+        env={"OPENBLAS_NUM_THREADS": "4"},
+        meter_server=True,
+    )
+    assert session.backend == "mpi"
+    assert captured["n_threads"] == 3
+    assert captured["n_ranks"] == 2
+    assert captured["rpc_timeout"] == 5.5
+    assert captured["server_binary"] == "server-bin"
+    assert captured["env"] == {"OPENBLAS_NUM_THREADS": "4"}
+    assert captured["meter_server"] is True
+
+
+def test_mpi_session_passes_n_threads_to_server_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    """MpiSession 构造 ServerProcess 时传 n_threads=self._n_threads（monkeypatch，不启动进程）。"""
+    import adm.session._mpi.session as mpi_session_module
+
+    captured: dict[str, object] = {}
+
+    class _FakeServerProcess:
+        def __init__(self, **kwargs: object) -> None:
+            captured.update(kwargs)
+
+        def start(self) -> None:
+            return None
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(mpi_session_module, "ServerProcess", _FakeServerProcess)
+    monkeypatch.setattr(
+        mpi_session_module.MpiSession, "_ok", lambda self, op, payload=(): None
+    )
+    session = mpi_session_module.MpiSession(n_ranks=2, n_threads=3)
+    assert captured["ranks"] == 2
+    assert captured["n_threads"] == 3
+    assert session.n_ranks == 2
 
 
 def _imported_modules(path: Path) -> set[str]:

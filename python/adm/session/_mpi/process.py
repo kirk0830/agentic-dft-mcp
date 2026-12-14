@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import IO
 
 from adm.rpc import ops
+from adm.thread_policy import merge_rank_env, resolve_cpu_budget
 
 from .transport import (
     DEFAULT_RPC_TIMEOUT,
@@ -125,7 +126,13 @@ def default_socket_path(directory: str) -> str:
 
 
 class ServerProcess:
-    """一个 mpirun（或 serial）server 子进程 + 它那条锁步连接的完整生命周期。"""
+    """一个 mpirun（或 serial）server 子进程 + 它那条锁步连接的完整生命周期。
+
+    线程配额：默认由 :func:`adm.thread_policy.merge_rank_env` 按
+    ``P × blas × n_threads ≤ ADM_THREAD_BUDGET``（缺省 ``os.cpu_count()``）注入
+    ``OPENBLAS_NUM_THREADS`` / ``OMP_NUM_THREADS`` / ``MKL_NUM_THREADS`` 三键（ADR-0041 D5/D8）；
+    ``env`` 的显式线程键覆盖默认配额（超预算默认 ``RuntimeWarning``，``ADM_THREAD_STRICT=1`` 抛错）。
+    """
 
     def __init__(
         self,
@@ -139,10 +146,14 @@ class ServerProcess:
         rpc_timeout: float = DEFAULT_RPC_TIMEOUT,
         max_frame_bytes: int | None = None,
         socket_directory: str | None = None,
+        n_threads: int = 1,
     ) -> None:
         if ranks < 1:
             raise ValueError(f"ranks 必须 ≥ 1（收到 {ranks}）")
+        if int(n_threads) < 1:
+            raise ValueError(f"n_threads 必须 ≥ 1（收到 {n_threads}）")
         self.ranks = ranks
+        self.n_threads = int(n_threads)
         self.server_binary = Path(server_binary or DEFAULT_SERVER_BIN)
         self._mpirun = mpirun if mpirun is not None else mpirun_path()
         #: 经 subprocess 注入**各 rank**（P×blas×fft 配额等，ADR-0041 D6/D8；M4 配置矩阵用）。
@@ -258,7 +269,10 @@ class ServerProcess:
         environment = dict(os.environ)
         # OpenMPI 在伪根安装下会刷组件加载告警，与服务器无关（docs/env/08 §3.2）。
         environment.setdefault("OMPI_MCA_mca_base_component_show_load_errors", "0")
-        environment.update(self.env)
+        # 线程配额唯一注入点：默认 P×blas×fft ≤ ADM_THREAD_BUDGET 打底，self.env 显式键覆盖。
+        environment.update(merge_rank_env(self.env, self.ranks, self.n_threads))
+        # 把解析出的预算透传给子进程，保证 client/server 预算同源；caller 显式给出则保留。
+        environment.setdefault("ADM_THREAD_BUDGET", str(resolve_cpu_budget()))
         return environment
 
     def _launch(self) -> None:

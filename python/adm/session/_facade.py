@@ -41,8 +41,10 @@ class Session(PwprojOps):
     参数：
         backend: ``"threads"``（in-process 多线程 FFTW/OpenBLAS）、``"mpi"``（Stage M RPC 计算
             服务器客户端，纯 socket 零 MPI）、``"gpu"``（cupy device 驻留）之一。
-        n_threads: threads 轨的 FFTW 线程数（进程一次初始化；多 session 共享全局配置）。GPU 轨只
-            记录数值，不对应 CUDA 配置。
+        n_threads: threads 轨的 FFTW 线程数（进程一次初始化；多 session 共享全局配置）。
+            mpi 轨为每 rank FFTW planner 线程数（默认 1，并入默认线程配额
+            ``P × blas × n_threads ≤ ADM_THREAD_BUDGET``/``os.cpu_count()``）。GPU 轨只记录数值，
+            不对应 CUDA 配置。
         n_ranks / rpc_timeout / server_binary / env: mpi 轨构造参数（其余轨忽略）。
 
     **记号约定**（本文件其余 docstring 共用；全部原子单位 RULES §5）：
@@ -103,6 +105,7 @@ class Session(PwprojOps):
                 rpc_timeout=rpc_timeout,
                 server_binary=server_binary,
                 env=env,
+                n_threads=n_threads,
                 meter_server=bool(meter_server),
             )
             return
