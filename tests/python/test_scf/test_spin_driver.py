@@ -357,7 +357,15 @@ def test_zeta0_spin_scf_degenerates_to_nspin1(eigensolver, cutoff):
     返回契约另钉：``rho_spin`` 两通道逐位相等、``total_moment`` 恰为 0、``forces`` 是 (natom, 3)
     且退化到 ``nspin=1`` 的力（BL-spin-07：总密度 + 平均 ``v_xc`` + 拼接 KB 带 ⇒ 容差级）。
     """
-    options = dict(max_iter=200, eigensolver=eigensolver)
+    # 线程归约序/收敛噪声：默认 SCF 收敛门 1e-8 下，1 线程 BLAS 归约序使 nspin=1/2 收敛轨迹分叉
+    # （迭代 22 vs 18），原差 1.119e-8 > TOL_ZETA0_ENERGY=1e-8（12 线程下 22 vs 22 差 8.5e-10）。
+    # 收紧该测试的收敛门（不改断言容差）：实测 1 线程差 5.48e-11、12 线程差 9.08e-12。
+    options = dict(
+        max_iter=200,
+        eigensolver=eigensolver,
+        tol_drho=1e-10,
+        tol_energy=1e-10,
+    )
     reference = run_scf(si_input(cutoff=cutoff, nspin=1), **options)
     spin = run_scf(si_input(cutoff=cutoff, nspin=2), **options)
 

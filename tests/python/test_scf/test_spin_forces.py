@@ -426,9 +426,14 @@ def test_nlcc_core_force_uses_the_mean_spin_vxc_frozen_field(assembly_system):
 @needs_libxc
 def test_si_seeded_spin_forces_match_full_scf_finite_difference():
     """Si 播种破对称 + nspin=2：解析力 vs 总能中心差分（实测 1.4e-7 eV/Å）。"""
+    # FD 力用 h=1e-4 Å，能量残差被放大 1/(2h_bohr) ≈ 1.36e5 eV/Å per Ha：
+    # 1e-8 Ha 噪声上限 ~1.4e-3 eV/Å 已远超 TOTAL_FD_TOLERANCE=1e-5，故 1e-6/1e-8 不够。
+    # 单 OpenBLAS 0.3.26 栈下 TIGHT_SCF 的 1e-11 在 200 步内不收敛（5 次 SCF 有 1 次
+    # converged=False）；1e-10 实测 61–95 步全部收敛，最大 FD 偏差 5.06e-7 eV/Å < 1e-5。
+    # 只放宽本测试的 scf_kwargs（保留 max_iter=200）；TIGHT_SCF 本体与其他测试不动。
     result = validate_forces_fd(
         _si_displaced_config(nspin=2, initial_magnetization=[0.5, 0.5]),
-        scf_kwargs=TIGHT_SCF,
+        scf_kwargs={**TIGHT_SCF, "tol_drho": 1e-10, "tol_energy": 1e-10},
         components=[(1, 0), (1, 1)],
     )
     assert result.passed and result.scf_convergence["converged"]

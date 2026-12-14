@@ -2,15 +2,23 @@
 # 分阶段 Python 测试 runner —— 本地门 / CI 三轨 / 子代理共用同一入口（ADR-0050 D5）。
 #
 # 为什么要有这个脚本：环境（依赖根 PATH/LD_LIBRARY_PATH/OPAL_PREFIX、compute server 二进制、
-# 可选 GPU 的 NV 库/CUDA_PATH）与「哪些用例能并行」是两件反复被试错的事。conftest.py 已记录：
-#   * **不要** export OMP_NUM_THREADS / OPENBLAS_NUM_THREADS=1 —— 会改 BLAS 归约顺序，让逐位
-#     golden 在最后 1-2 ulp 上红（实测 -n12 + OMP=1 ⇒ 5 条红）；
+# 可选 GPU 的 NV 库/CUDA_PATH）与「哪些用例能并行」是两件反复被试错的事。当前环境与线程口径：
+#   * 依赖环境已统一为**单 OpenBLAS 0.3.26**（abk-py 与 adm-deps 同一 inode；numpy 先 / adm 先
+#     两种导入序均单映射；默认 12 线程，OPENBLAS_NUM_THREADS=1 时为 1 线程）；
+#   * **不要** export OMP_NUM_THREADS / OPENBLAS_NUM_THREADS=1 到全局 —— 会改 BLAS 归约顺序，
+#     让逐位 golden 在最后 1-2 ulp 上红（实测钉 1 线程 ⇒ 5 条红）；
 #   * 逐位 golden（`-m bitwise`：R1 纯 numpy 对称性基线 / R2 会话终态 sha256 / R3 LDA 力基线）
-#     必须**串行**且不钉线程数；
-#   * 本机 12 核 / 19 GB 下 `-n 12` 不钉线程 = 12 worker × 12 BLAS 线程抢 12 核 ⇒ 27 min +
-#     node down + 假红；可靠路径是串行（全量 12 min）或克制的 worker 数。
-# 本脚本因此：**从不**写线程数环境变量；并行阶段 worker 数克制（可覆盖）；bitwise 与
-# subprocess 目录（MPI / GPU / MCP 会 spawn 子进程）一律串行。
+#     必须**串行**且不钉线程数（可复现性来自「不并行 + 不改归约序」）；
+#   * 并行策略（已裁决：保留并行 + 超订 fail-fast）：`fast` 与 `gate` 阶段 1 继续用 xdist；
+#     每 worker 默认 1 线程（ADM_TEST_WORKER_THREADS，默认 1）；配额口径
+#     W × T ≤ ADM_THREAD_BUDGET（缺省 nproc=12，与 adm.thread_policy.resolve_cpu_budget 同语义）；
+#     W × T > B 时在启动 pytest 前打印错误并 exit 2；通过后仅为该次 pytest 调用注入
+#     OPENBLAS_NUM_THREADS / OMP_NUM_THREADS / MKL_NUM_THREADS=T（不污染其它阶段/模式）。
+#     workers<=1（含 0 = 串行）或 xdist 不可用时保持串行、不注入线程 env。
+#   * 直接 `pytest -n` 未钉线程同样被 tests/python/conftest.py 的 pytest_configure guard 拦截
+#     （PYTEST_XDIST_WORKER_COUNT × 实际线程 env > budget ⇒ UsageError 快速失败）。
+# 本脚本不全局 export 线程数环境变量；默认 jobs 不变（fast 12 / gate 4，可由 env 覆盖并受 fail-fast
+# 约束）；bitwise 与 subprocess 目录/文件（MPI / GPU / MCP 会 spawn 子进程）一律串行。
 #
 # 模式：
 #   fast       纯测试全并行（`-m "not slow and not bitwise"`，排除 subprocess 目录）——日常快跑
@@ -25,22 +33,31 @@
 #                         指向 abk-gpu 的解释器时自动补 NV 库与 CUDA_PATH）
 #   ADM_DEPS_ROOT         依赖根（默认 ~/data/micromamba/envs/adm-deps，conda 扁平前缀；
 #                         旧伪根 ~/soft/abk-deps/usr 仍识别；不存在只警告，纯 Python 面照跑）
-#   ADM_TEST_JOBS_FAST    fast 并行 worker 数（默认 12）
+#   ADM_TEST_JOBS_FAST    fast 并行 worker 数（默认 12；设 0/1 = 串行）
 #   ADM_TEST_JOBS_GATE    gate 纯测试阶段 worker 数（默认 4；设 0 = 串行，最可靠）
+#   ADM_TEST_WORKER_THREADS  并行阶段每个 xdist worker 的线程数（默认 1；正整数）
+#   ADM_THREAD_BUDGET     并行 CPU 预算（缺省 nproc；正整数；与 thread_policy.resolve_cpu_budget
+#                         同语义；并行阶段要求 W × T ≤ B，超限 fail-fast exit 2）
+#   ADM_THREAD_STRICT     严格线程配额开关（默认 1：ServerProcess 显式线程 env 超预算时
+#                         ValueError；显式设 0 可退回 warning；不覆盖已有非空值）
 #   ADM_SERVER_BIN / ADM_SERVER_BIN_SERIAL   compute server 二进制（未设且 build-server*/
 #                         存在时自动导出；缺失的用例由 conftest 显式 skip，不算通过）
 #
 # 用法：tools/run_python_tests.sh <mode> [额外 pytest 参数...]
 # 例：  tools/run_python_tests.sh fast
 #       ADM_PYTHON=$HOME/data/micromamba/envs/abk-gpu/bin/python tools/run_python_tests.sh bitwise
+#       ADM_THREAD_BUDGET=8 ADM_TEST_JOBS_FAST=8 tools/run_python_tests.sh fast -k test_smoke
 #       tools/run_python_tests.sh gate -k test_session
 # CI 三轨（ADR-0050 D2/D3）：CI 先把 deps 落成 conda env `adm-deps`（tools/setup_deps_env.sh），
 # 再 `ADM_PYTHON=python3 tools/run_python_tests.sh threading|libxc|mpi`；本脚本从 ADM_DEPS_ROOT
 # 统一导出 PATH/LD_LIBRARY_PATH/PKG_CONFIG_PATH/OPAL_PREFIX/ADM_SERVER_BIN，CI 与本地门同源。
 set -euo pipefail
 
+# 严格模式默认开：ServerProcess 显式线程 env 超预算时 ValueError（用户显式设 0 可关闭；不覆盖已有非空值）。
+export ADM_THREAD_STRICT="${ADM_THREAD_STRICT:-1}"
+
 usage() {
-    sed -n '2,40p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+    awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}" >&2
 }
 
 mode="${1:-}"
@@ -149,26 +166,92 @@ if [ -z "${ADM_SERVER_BIN_SERIAL:-}" ] &&
 fi
 
 # ---------------------------------------------------------------------------
-# 并行参数（xdist 缺失就退回串行；**永不**设置线程数环境变量）
+# 并行参数与线程配额（xdist 缺失或 workers<=1 退回串行；仅并行阶段校验并注入线程 env）
 # ---------------------------------------------------------------------------
 have_xdist=0
 if "$py" -c 'import xdist' >/dev/null 2>&1; then
     have_xdist=1
 fi
 
-# parallel_args <workers>：把 worker 数翻译成 pytest 参数（0/非正数 = 串行）
-parallel_args() {
-    local workers="$1"
-    if [ "$have_xdist" -eq 1 ] && [ "$workers" -gt 1 ] 2>/dev/null; then
-        printf '%s\n' "-n" "$workers" "--dist" "loadscope"
-    fi
+trim_ws() {
+    local value="$1"
+    value="${value#"${value%%[![:space:]]*}"}"
+    value="${value%"${value##*[![:space:]]}"}"
+    printf '%s' "$value"
 }
 
-#: 会 spawn 子进程（MPI server / GPU / MCP）的目录：并行阶段排除，gate 阶段串行单跑。
-subprocess_dirs=(tests/python/test_mpi_session tests/python/test_gpu_session tests/python/test_mcp)
+is_positive_int() {
+    [[ "$1" =~ ^[1-9][0-9]*$ ]]
+}
+
+# prepare_parallel_phase <workers>：设置 parallel_jobs_args 与 thread_env_args（仅并行阶段）。
+# workers 须为非负整数（0/1 或 xdist 缺失 = 串行：不注入线程 env，保持现状）。
+# 并行阶段：T=ADM_TEST_WORKER_THREADS（默认 1）、B=ADM_THREAD_BUDGET（缺省 nproc）；
+# W × T > B ⇒ 打印错误并 exit 2（尚未启动 pytest，fail-fast）。
+parallel_jobs_args=()
+thread_env_args=()
+prepare_parallel_phase() {
+    local workers
+    workers="$(trim_ws "$1")"
+    parallel_jobs_args=()
+    thread_env_args=()
+    if ! [[ "$workers" =~ ^[0-9]+$ ]]; then
+        echo "错误：并行 worker 数必须是非负整数（收到 $1）；ADM_TEST_JOBS_FAST/GATE 须为非负整数" >&2
+        exit 2
+    fi
+    if [ "$have_xdist" -ne 1 ] || [ "$workers" -le 1 ]; then
+        return 0
+    fi
+
+    local threads budget_raw budget total
+    threads="$(trim_ws "${ADM_TEST_WORKER_THREADS:-1}")"
+    if [ -z "$threads" ]; then
+        threads=1
+    fi
+    if ! is_positive_int "$threads"; then
+        echo "错误：ADM_TEST_WORKER_THREADS 必须是正整数（收到 ${ADM_TEST_WORKER_THREADS:-}）" >&2
+        exit 2
+    fi
+
+    budget_raw="$(trim_ws "${ADM_THREAD_BUDGET:-}")"
+    if [ -z "$budget_raw" ]; then
+        budget="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)"
+        budget="$(trim_ws "$budget")"
+    else
+        budget="$budget_raw"
+    fi
+    if ! is_positive_int "$budget"; then
+        echo "错误：ADM_THREAD_BUDGET 必须是正整数（收到 ${ADM_THREAD_BUDGET:-}）" >&2
+        exit 2
+    fi
+
+    total=$((workers * threads))
+    if [ "$total" -gt "$budget" ]; then
+        echo "错误：并行线程超订（oversubscription，fail-fast）：workers=$workers × threads_per_worker=$threads = total=$total > budget=$budget" >&2
+        echo "  修复建议：降低 worker 数（ADM_TEST_JOBS_FAST/GATE 或 pytest -n）、调低 ADM_TEST_WORKER_THREADS（默认 1），或提高 ADM_THREAD_BUDGET；未启动 pytest。" >&2
+        exit 2
+    fi
+    echo "=== 并行线程配额：workers=$workers × $threads = $total ≤ budget=$budget"
+    parallel_jobs_args=(-n "$workers" --dist loadscope)
+    thread_env_args=(env OPENBLAS_NUM_THREADS="$threads" OMP_NUM_THREADS="$threads" MKL_NUM_THREADS="$threads")
+}
+
+#: 会 spawn 子进程（MPI server / GPU / MCP）或占用单卡 GPU 的目录/文件：并行阶段排除，
+#: gate 阶段串行单跑。顶层 GPU 文件与 test_gpu_session/ 同理——cupy 环境里多 worker 会抢
+#: 同一块 RTX 5060，故一并钉在串行阶段（abk-py 无 cupy 时这些模块 importorskip 免收集）。
+#: test_mpi_fft.py 会 spawn `mpiexec -n 1/2/4`（abk-py 当前无 mpi4py 会 skip，装了就必须进
+#: 串行组）。
+subprocess_dirs=(
+    tests/python/test_mpi_session
+    tests/python/test_mpi_fft.py
+    tests/python/test_gpu_session
+    tests/python/test_mcp
+    tests/python/test_gpu_fft.py
+    tests/python/test_gpu_hpsi.py
+)
 ignore_args=()
-for dir in "${subprocess_dirs[@]}"; do
-    ignore_args+=("--ignore=$dir")
+for target in "${subprocess_dirs[@]}"; do
+    ignore_args+=("--ignore=$target")
 done
 
 pytest_run() {
@@ -176,25 +259,32 @@ pytest_run() {
     "$py" -m pytest "$@"
 }
 
+pytest_run_quota() {
+    # 仅 fast / gate 阶段 1 使用；thread_env_args 为空时等价 pytest_run（串行，不注入）。
+    echo "--- [$mode] pytest $*"
+    "${thread_env_args[@]}" "$py" -m pytest "$@"
+}
+
 echo "=== adm runner：mode=$mode  python=$py  deps_root=${ADM_DEPS_ROOT:-<无>}"
 echo "=== server: ${ADM_SERVER_BIN:-<无>} / ${ADM_SERVER_BIN_SERIAL:-<无>}"
-echo "=== xdist=$have_xdist（线程数环境变量不设置：conftest 教训）"
+echo "=== xdist=$have_xdist（并行阶段注入线程配额；逐位 golden/串行阶段不注入）"
 
 case "$mode" in
     fast)
-        mapfile -t jobs_args < <(parallel_args "${ADM_TEST_JOBS_FAST:-12}")
-        pytest_run tests/python -m "not slow and not bitwise" \
-            "${ignore_args[@]}" "${jobs_args[@]}" "$@"
+        prepare_parallel_phase "${ADM_TEST_JOBS_FAST:-12}"
+        pytest_run_quota tests/python -m "not slow and not bitwise" \
+            "${ignore_args[@]}" "${parallel_jobs_args[@]}" "$@"
         ;;
     gate)
-        # 阶段 1：纯测试全量（含 slow）并行；逐位 golden 与 subprocess 目录留给后面串行。
-        mapfile -t jobs_args < <(parallel_args "${ADM_TEST_JOBS_GATE:-4}")
-        pytest_run tests/python -m "not bitwise" "${ignore_args[@]}" "${jobs_args[@]}" "$@"
+        # 阶段 1：纯测试全量（含 slow）并行（带线程配额）；逐位 golden 与 subprocess 目录留给后面串行。
+        prepare_parallel_phase "${ADM_TEST_JOBS_GATE:-4}"
+        pytest_run_quota tests/python -m "not bitwise" "${ignore_args[@]}" \
+            "${parallel_jobs_args[@]}" "$@"
         # 阶段 2：逐位 golden 串行、不钉线程数（可复现性来自「不并行 + 不改归约序」）。
         pytest_run tests/python -m bitwise "${ignore_args[@]}" "$@"
-        # 阶段 3：subprocess 目录逐个串行（超订风险最高的一层）。
-        for dir in "${subprocess_dirs[@]}"; do
-            pytest_run "$dir" "$@"
+        # 阶段 3：subprocess 目录/文件逐个串行（超订风险最高的一层）。
+        for target in "${subprocess_dirs[@]}"; do
+            pytest_run "$target" "$@"
         done
         ;;
     bitwise)
