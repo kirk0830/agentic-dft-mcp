@@ -267,3 +267,36 @@ def test_new_functions_fully_typed_and_named_within_budget():
         for name, parameter in signature.parameters.items():
             assert parameter.annotation is not inspect.Parameter.empty, (function.__name__, name)
         assert function.__name__.lstrip("_").count("_") <= 3, function.__name__
+
+
+# ------------------------------------------------------------------ ⑥ C++ 核与 oracle 交叉（pybind）
+
+def _cpp_projection(channels, positions, gk_cart, mesh_r, mesh_rab):
+    """调 C++ 核（``adm._core.binding.calc_gf_projection``）；扩展未构建则 skip。
+
+    通道须按 (l, ζ) 升序（C++ 核零分配、不重排乱序输入）；列序/公式与 oracle 逐列一致。
+    """
+    core = pytest.importorskip("adm._core")
+    ordered = sorted(channels, key=lambda item: (item["angular_momentum"], item["zeta_index"]))
+    return core.binding.calc_gf_projection(
+        np.stack([np.asarray(item["radial"], dtype=np.float64) for item in ordered]),
+        np.array([int(item["angular_momentum"]) for item in ordered], dtype=np.int32),
+        np.array([int(item["zeta_index"]) for item in ordered], dtype=np.int32),
+        np.ascontiguousarray(positions, dtype=np.float64),
+        np.ascontiguousarray(gk_cart, dtype=np.float64),
+        np.ascontiguousarray(mesh_r, dtype=np.float64),
+        np.ascontiguousarray(mesh_rab, dtype=np.float64),
+    )
+
+
+@pytest.mark.parametrize("case", ["si", "h"], ids=["si", "h"])
+def test_cpp_kernel_matches_python_oracle(case):
+    """C++ 投影核（pybind 导出）对 Python oracle 逐列 rtol≤1e-12（Si/H，natom≥2）。"""
+    pseudopotential, positions, gk_cart = _si_case() if case == "si" else _h_case()
+    mesh = pseudopotential["mesh"]
+    channels = _channels_from_pp(pseudopotential)
+    expected = calc_gf_projection(channels, positions, gk_cart, mesh["r"], mesh["rab"])
+    actual = _cpp_projection(channels, positions, gk_cart, mesh["r"], mesh["rab"])
+    assert actual.dtype == np.complex128
+    assert actual.shape == expected.shape
+    np.testing.assert_allclose(actual, expected, rtol=TOL_CROSS, atol=1e-13)

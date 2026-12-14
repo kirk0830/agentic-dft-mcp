@@ -8,6 +8,7 @@
 
 #include "adm/binding/context_kernels.h"
 #include "adm/scf/dense_matrix.h"
+#include "adm/scf/gf_projection.h"
 #include "adm/scf/linear_algebra.h"
 
 #include "bindings.h"
@@ -663,6 +664,89 @@ void expose_binding_kernels(py::class_<CpuCalculationContext>& wrapper) {
             "自旋 GGA XC 的**交叉通道通量项**（全局；消费势管线已算好的 A_up/A_down）。\n"
             "flux/gradient 各长 6·slab，行主序 [up_x, up_y, up_z, down_x, down_y, down_z]。\n"
             "交叉通道 vsigma_ud 无因子 2（系数已由 A 吸收）。返回 (status, stress_6[6])。");
+}
+
+// wave-14/25b-2：通用 ⟨G|f⟩ 投影核的 free-function 绑定（非 context 方法——本核无驻留状态，
+// 入口只做 numpy→span 借用 + 代调用方预分配输出/scratch，数值全在 C++ 核内）。
+// 列序与 Python oracle `adm.scf.gf_projection.calc_gf_projection` 逐列一致，供测试侧对拍。
+void expose_gf_projection(py::module_& scope) {
+    scope.def(
+        "calc_gf_projection",
+        [](py::handle radial_table, py::handle angular_momenta, py::handle radial_indices,
+           py::handle atom_positions, py::handle g_shifted, py::handle grid_radius,
+           py::handle grid_weights) {
+            py::array table = checked_array(radial_table, py::dtype::of<double>(), "radial_table");
+            if (table.ndim() != 2) {
+                throw py::value_error("radial_table 必须是 (channel_count, grid_size) 二维数组");
+            }
+            const std::size_t channel_count = static_cast<std::size_t>(table.shape(0));
+            const std::size_t grid_size = static_cast<std::size_t>(table.shape(1));
+
+            py::array momenta_array =
+                checked_array(angular_momenta, py::dtype::of<int>(), "angular_momenta");
+            if (momenta_array.ndim() != 1 ||
+                static_cast<std::size_t>(momenta_array.size()) != channel_count) {
+                throw py::value_error("angular_momenta 必须是长度 channel_count 的一维 int32 数组");
+            }
+            py::array indices_array =
+                checked_array(radial_indices, py::dtype::of<int>(), "radial_indices");
+            if (indices_array.ndim() != 1 ||
+                static_cast<std::size_t>(indices_array.size()) != channel_count) {
+                throw py::value_error("radial_indices 必须是长度 channel_count 的一维 int32 数组");
+            }
+
+            py::array position_array =
+                checked_array(atom_positions, py::dtype::of<double>(), "atom_positions");
+            if (position_array.ndim() != 2 || position_array.shape(1) != 3) {
+                throw py::value_error("atom_positions 必须是 (atom_count, 3) 二维 float64 数组");
+            }
+            const std::size_t atom_count = static_cast<std::size_t>(position_array.shape(0));
+
+            py::array vector_array = checked_array(g_shifted, py::dtype::of<double>(), "g_shifted");
+            if (vector_array.ndim() != 2 || vector_array.shape(1) != 3) {
+                throw py::value_error("g_shifted 必须是 (ng, 3) 二维 float64 数组");
+            }
+            const std::size_t ng = static_cast<std::size_t>(vector_array.shape(0));
+
+            const std::span<const int> momenta(static_cast<const int*>(momenta_array.data()),
+                                               channel_count);
+            const std::span<const int> indices(static_cast<const int*>(indices_array.data()),
+                                               channel_count);
+            const std::span<const double> radius =
+                const_flat_span<double>(grid_radius, "grid_radius", grid_size);
+            const std::span<const double> weights =
+                const_flat_span<double>(grid_weights, "grid_weights", grid_size);
+            const std::size_t column_count = adm::gf_column_count(momenta, atom_count);
+
+            // 绑定层代调用方预分配：输出 + 五条 scratch（核内本身零堆分配，ADR-0019）。
+            py::array_t<Complex> projection = zeroed_matrix<Complex>(ng, column_count);
+            py::array_t<double> g_norm = zeroed_array<double>(ng);
+            py::array_t<double> unit_vectors = zeroed_array<double>(3 * ng);
+            py::array_t<double> integrand = zeroed_array<double>(grid_size);
+            py::array_t<double> radial_fourier = zeroed_array<double>(ng);
+            py::array_t<double> harmonic = zeroed_array<double>(ng);
+            {
+                py::gil_scoped_release release;
+                adm::calc_gf_projection(
+                    {static_cast<const double*>(table.data()), channel_count * grid_size}, momenta,
+                    indices, {static_cast<const double*>(position_array.data()), 3 * atom_count},
+                    {static_cast<const double*>(vector_array.data()), 3 * ng}, radius, weights,
+                    {g_norm.mutable_data(), ng}, {unit_vectors.mutable_data(), 3 * ng},
+                    {integrand.mutable_data(), grid_size}, {radial_fourier.mutable_data(), ng},
+                    {harmonic.mutable_data(), ng}, {projection.mutable_data(), ng * column_count});
+            }
+            return projection;
+        },
+        py::arg("radial_table"), py::arg("angular_momenta"), py::arg("radial_indices"),
+        py::arg("atom_positions"), py::arg("g_shifted"), py::arg("grid_radius"),
+        py::arg("grid_weights"),
+        "通用 ⟨G|f⟩ 投影系数（ADR-0052 D2；组装层，消费 calc_gf_spherical_harmonic +\n"
+        "calc_radial_bessel_transform）。radial_table = (channel_count, grid_size) 的 r·f(r)，\n"
+        "angular_momenta/radial_indices = 每通道 (l, ζ)（**须按 (l, ζ) 升序**，乱序 "
+        "ValueError），\n"
+        "g_shifted = (ng, 3) 的 G+k，grid_radius/grid_weights = UPF 径向网格与 rab。\n"
+        "返回 (ng, Σ(2l+1)·atom_count) complex128，列序 (l,ζ) → m → atom；G+k=0 的 l≥1 列精确 0。\n"
+        "输出与 scratch 由本层代预分配（核内零分配、无通信）。");
 }
 
 } // namespace adm::binding

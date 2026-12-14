@@ -223,6 +223,14 @@ adm_add_unit_test(gf_spherical_harmonic_test)
 target_compile_definitions(gf_spherical_harmonic_test PRIVATE
   ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
 
+# 通用 ⟨G|f⟩ 投影核（calc_gf_projection，ADR-0052 D1-D5 组装层；消费 gf_spherical_harmonic +
+# radial_bessel_transform，不重实现）：对 25a Python oracle 的 golden 交叉（tests/data/gf_projection，
+# Si/H 真实 β natom≥2 + 合成 l=2,3 + G+k=0 用例）、列序 (l,ζ)/m/atom 三分钉死、逐原子相位、
+# 四类抗变异（相位符号/漏 r/atom 列序/m 列序）、scratch 契约/尾哨兵/毒化/零分配、非法输入拒绝。
+adm_add_unit_test(gf_projection_test)
+target_compile_definitions(gf_projection_test PRIVATE
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+
 # 矩阵自由 Hψ（动能 + 局域势（3-pass FFT）+ KB 三项算符和；ADR-0023 禁 ng×ng）：含对 Python
 # `adm.scf.hamiltonian`（wave-4/01）的总/分项基准对照、稠密 H@ψ 交叉（仅小 ng）、常势解析钉、
 # 三势线性、热路径零分配/禁 ng×ng 探针、分布 vs 串行一致（tests/data/hpsi，见其 README）。

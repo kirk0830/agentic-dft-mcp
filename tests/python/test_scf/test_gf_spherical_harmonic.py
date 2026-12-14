@@ -97,3 +97,20 @@ def test_invalid_quantum_numbers_raise(unit_vectors):
         calc_real_spherical_harmonic(1, 2, unit_vectors)
     with pytest.raises(ValueError, match="n, 3"):
         calc_real_spherical_harmonic(0, 0, np.ones((3, 2)))
+
+
+def test_zero_vector_l_ge_1_zeroed_l0_isotropic():
+    """零向量（G+k=0，取向无定义）：l≥1 → 0，l=0 → 各向同性常数（C++ 权威契约对齐）。"""
+    directions = np.array([[0.0, 0.0, 0.0], [-0.0, 0.0, -0.0], [0.0, 0.0, 1.0]])
+    constant = 1.0 / np.sqrt(4.0 * np.pi)
+    harmonic_zero = calc_real_spherical_harmonic(0, 0, directions)
+    np.testing.assert_array_equal(harmonic_zero[:2], np.full(2, constant))
+    assert harmonic_zero[2] == pytest.approx(constant, rel=1e-15)
+    for angular_momentum in (1, 2, 3):
+        for magnetic in range(-angular_momentum, angular_momentum + 1):
+            values = calc_real_spherical_harmonic(
+                angular_momentum, magnetic, directions
+            )
+            assert values[0] == 0.0, (angular_momentum, magnetic)
+            assert values[1] == 0.0, (angular_momentum, magnetic)
+            assert np.isfinite(values[2]), (angular_momentum, magnetic)
