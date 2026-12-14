@@ -5,7 +5,8 @@
 
 namespace adm {
 
-// 一般 l 实球谐 y_lm(r̂)（gf 新模块，ADR-0052 D2/D3；与 kb.h 的 l≤1 实现并存，25d 迁移时统一）。
+// 一般 l 实球谐 y_lm(r̂)（pwproj 家族新模块，ADR-0052 D2/D3；与 kb.h 的 l≤1 实现并存，25d
+// 迁移时统一）。
 //
 // **convention 唯一权威 = ADR-0052 D2**，与 Python `adm.scf.spherical_harmonic`
 // （wave-14/25a 交付）逐式同构：
@@ -30,10 +31,10 @@ namespace adm {
 //
 // 内存/并行（ADR-0019/0033）：caller-prealloc、核内零堆分配、**无 comm 参数**（per-k 局部）。
 //
-// 注：函数名取 `calc_gf_spherical_harmonic`（3 段下划线）而非建议的
-// `calc_gf_real_spherical_harmonic`（4 段），因 RULES §3 硬上限为 snake_case 下划线 ≤3
-// （由 tools/lint_naming.py 机械执行）；"real" 约定由上文 D2 声明固定。
-void calc_gf_spherical_harmonic(int angular_momentum, int magnetic,
-                                std::span<const double> unit_vectors, std::span<double> harmonic);
+// 注：函数名取 `calc_spherical_harmonic`（2 段）而非 kb.h 的
+// `calc_real_spherical_harmonic`（l≤1 既有基准，25d 统一时合并），避免同名冲突；
+// "real" 约定由上文 D2 声明固定。
+void calc_spherical_harmonic(int angular_momentum, int magnetic,
+                             std::span<const double> unit_vectors, std::span<double> harmonic);
 
 } // namespace adm

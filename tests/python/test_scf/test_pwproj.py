@@ -17,7 +17,7 @@ sys.path.insert(0, str(REPO_ROOT / "python"))
 from adm.io import read_upf  # noqa: E402
 from adm.scf import (  # noqa: E402
     BOHR_PER_ANGSTROM,
-    calc_gf_projection,
+    calc_pwproj,
     calc_real_spherical_harmonic,
     calc_spherical_bessel,
 )
@@ -113,7 +113,7 @@ def test_projection_matches_kb_beta_phase_path(case):
     assert positions.shape[0] >= 2
     mesh = pseudopotential["mesh"]
     channels = _channels_from_pp(pseudopotential)
-    actual = calc_gf_projection(
+    actual = calc_pwproj(
         channels, positions, gk_cart, mesh["r"], mesh["rab"]
     )
     expected = _kb_reference(
@@ -141,7 +141,7 @@ def test_gk_zero_l_ge_1_columns_exact_zero_l0_finite():
     ]
     gk_cart = np.array([[0.0, 0.0, 0.0], [0.5, 0.2, 0.3]])
     positions = np.array([[0.0, 0.0, 0.0], [1.0, -2.0, 0.5]])
-    result = calc_gf_projection(channels, positions, gk_cart, mesh_r, mesh_rab)
+    result = calc_pwproj(channels, positions, gk_cart, mesh_r, mesh_rab)
     # l=0：1 个 m × 2 原子 → 列 0,1；l=1：3 个 m × 2 原子 → 列 2..7
     assert result.shape == (2, 8)
     assert np.all(result[0, 2:8] == 0.0)
@@ -206,7 +206,7 @@ def test_gaussian_analytic_anchor_l0_to_l3():
         channels = [{
             "radial": radial, "angular_momentum": angular_momentum, "zeta_index": 0
         }]
-        actual = calc_gf_projection(
+        actual = calc_pwproj(
             channels, tau.reshape(1, 3), gk_cart, mesh_r, mesh_rab
         )
         for magnetic in range(-angular_momentum, angular_momentum + 1):
@@ -236,13 +236,13 @@ def test_mutations_are_caught():
     ]
     positions = np.array([[0.3, -0.2, 0.5]])
     gk_cart = np.array([[0.7, 0.5, 0.6], [1.1, -0.3, 0.8], [0.2, 0.9, -0.4]])
-    reference = calc_gf_projection(channels, positions, gk_cart, mesh_r, mesh_rab)
+    reference = calc_pwproj(channels, positions, gk_cart, mesh_r, mesh_rab)
     assert np.max(np.abs(reference)) > TOL_MUTATION
     mutants = {
         "i_power_l": _projection_variant(
             channels, positions, gk_cart, mesh_r, mesh_rab, wrong_phase_sign=True
         ),
-        "phase_plus": calc_gf_projection(
+        "phase_plus": calc_pwproj(
             channels, -positions, gk_cart, mesh_r, mesh_rab
         ),
         "missing_r": _projection_variant(
@@ -261,7 +261,7 @@ def test_mutations_are_caught():
 
 def test_new_functions_fully_typed_and_named_within_budget():
     """新增函数形参 + 返回全注释；名字 ≤3 下划线（RULES §3/§4）。"""
-    for function in (calc_gf_projection, calc_real_spherical_harmonic, calc_spherical_bessel):
+    for function in (calc_pwproj, calc_real_spherical_harmonic, calc_spherical_bessel):
         signature = inspect.signature(function)
         assert signature.return_annotation is not inspect.Signature.empty, function.__name__
         for name, parameter in signature.parameters.items():
@@ -272,13 +272,13 @@ def test_new_functions_fully_typed_and_named_within_budget():
 # ------------------------------------------------------------------ ⑥ C++ 核与 oracle 交叉（pybind）
 
 def _cpp_projection(channels, positions, gk_cart, mesh_r, mesh_rab):
-    """调 C++ 核（``adm._core.binding.calc_gf_projection``）；扩展未构建则 skip。
+    """调 C++ 核（``adm._core.binding.calc_pwproj``）；扩展未构建则 skip。
 
     通道须按 (l, ζ) 升序（C++ 核零分配、不重排乱序输入）；列序/公式与 oracle 逐列一致。
     """
     core = pytest.importorskip("adm._core")
     ordered = sorted(channels, key=lambda item: (item["angular_momentum"], item["zeta_index"]))
-    return core.binding.calc_gf_projection(
+    return core.binding.calc_pwproj(
         np.stack([np.asarray(item["radial"], dtype=np.float64) for item in ordered]),
         np.array([int(item["angular_momentum"]) for item in ordered], dtype=np.int32),
         np.array([int(item["zeta_index"]) for item in ordered], dtype=np.int32),
@@ -295,7 +295,7 @@ def test_cpp_kernel_matches_python_oracle(case):
     pseudopotential, positions, gk_cart = _si_case() if case == "si" else _h_case()
     mesh = pseudopotential["mesh"]
     channels = _channels_from_pp(pseudopotential)
-    expected = calc_gf_projection(channels, positions, gk_cart, mesh["r"], mesh["rab"])
+    expected = calc_pwproj(channels, positions, gk_cart, mesh["r"], mesh["rab"])
     actual = _cpp_projection(channels, positions, gk_cart, mesh["r"], mesh["rab"])
     assert actual.dtype == np.complex128
     assert actual.shape == expected.shape

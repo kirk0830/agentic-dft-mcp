@@ -1,4 +1,4 @@
-#include "adm/scf/gf_projection.h"
+#include "adm/scf/pwproj.h"
 
 #include <cmath>
 #include <complex>
@@ -9,7 +9,7 @@
 #include <string>
 
 #include "adm/scf/bessel.h"
-#include "adm/scf/gf_spherical_harmonic.h"
+#include "adm/scf/spherical_harmonic.h"
 
 namespace adm {
 namespace {
@@ -33,7 +33,7 @@ std::complex<double> minus_i_power(int exponent) {
 // 校验用：消息只在失败路径构造（热路径成功时零堆分配，ADR-0019）。
 void require(bool condition, const char* message) {
     if (!condition) {
-        throw std::invalid_argument(std::string("calc_gf_projection: ") + message);
+        throw std::invalid_argument(std::string("calc_pwproj: ") + message);
     }
 }
 
@@ -62,7 +62,7 @@ void validate_inputs(std::span<const double> radial_table, std::span<const int> 
                 harmonic.size() == ng,
             "g_norm/radial_fourier/harmonic 须长 ng、unit_vectors 须长 3*ng（scratch 契约）");
     require(integrand.size() == grid_size, "integrand 须长 grid_size（scratch 契约）");
-    const std::size_t column_count = gf_column_count(angular_momenta, atom_count);
+    const std::size_t column_count = pwproj_column_count(angular_momenta, atom_count);
     require(projection.size() == ng * column_count,
             "projection 须为 (ng, column_count) 的连续缓冲");
 
@@ -83,24 +83,24 @@ void validate_inputs(std::span<const double> radial_table, std::span<const int> 
 
 } // namespace
 
-std::size_t gf_column_count(std::span<const int> angular_momenta, std::size_t atom_count) {
+std::size_t pwproj_column_count(std::span<const int> angular_momenta, std::size_t atom_count) {
     std::size_t column_count = 0;
     for (const int angular_momentum : angular_momenta) {
         if (angular_momentum < 0) {
-            throw std::invalid_argument("gf_column_count: angular_momenta 须非负");
+            throw std::invalid_argument("pwproj_column_count: angular_momenta 须非负");
         }
         column_count += static_cast<std::size_t>(2 * angular_momentum + 1) * atom_count;
     }
     return column_count;
 }
 
-void calc_gf_projection(std::span<const double> radial_table, std::span<const int> angular_momenta,
-                        std::span<const int> radial_indices, std::span<const double> atom_positions,
-                        std::span<const double> g_shifted, std::span<const double> grid_radius,
-                        std::span<const double> grid_weights, std::span<double> g_norm,
-                        std::span<double> unit_vectors, std::span<double> integrand,
-                        std::span<double> radial_fourier, std::span<double> harmonic,
-                        std::span<std::complex<double>> projection) {
+void calc_pwproj(std::span<const double> radial_table, std::span<const int> angular_momenta,
+                 std::span<const int> radial_indices, std::span<const double> atom_positions,
+                 std::span<const double> g_shifted, std::span<const double> grid_radius,
+                 std::span<const double> grid_weights, std::span<double> g_norm,
+                 std::span<double> unit_vectors, std::span<double> integrand,
+                 std::span<double> radial_fourier, std::span<double> harmonic,
+                 std::span<std::complex<double>> projection) {
     validate_inputs(radial_table, angular_momenta, radial_indices, atom_positions, g_shifted,
                     grid_radius, grid_weights, g_norm, unit_vectors, integrand, radial_fourier,
                     harmonic, projection);
@@ -109,7 +109,7 @@ void calc_gf_projection(std::span<const double> radial_table, std::span<const in
     const std::size_t atom_count = atom_positions.size() / 3;
     const std::size_t channel_count = angular_momenta.size();
     const std::size_t grid_size = grid_radius.size();
-    const std::size_t column_count = gf_column_count(angular_momenta, atom_count);
+    const std::size_t column_count = pwproj_column_count(angular_momenta, atom_count);
 
     // |G+k| 与单位方向：零向量不归一化（方向留 (0,0,0)、不产生 0/0），
     // 角向核按 l ≥ 1 把它置零、l = 0 取各向同性常数（kb.h:104-106 先例）。
@@ -147,7 +147,7 @@ void calc_gf_projection(std::span<const double> radial_table, std::span<const in
         // 每通道 F 只算一次：下面全 m / 全原子共享同一张 radial_fourier。
         const std::complex<double> prefactor = FOUR_PI * minus_i_power(angular_momentum);
         for (int magnetic = -angular_momentum; magnetic <= angular_momentum; ++magnetic) {
-            calc_gf_spherical_harmonic(angular_momentum, magnetic, unit_vectors, harmonic);
+            calc_spherical_harmonic(angular_momentum, magnetic, unit_vectors, harmonic);
             for (std::size_t atom = 0; atom < atom_count; ++atom) {
                 const double position_x = atom_positions[atom * 3];
                 const double position_y = atom_positions[atom * 3 + 1];

@@ -23,7 +23,7 @@ from .bessel import calc_radial_bessel_transform
 from .spherical_harmonic import calc_real_spherical_harmonic
 
 
-def calc_gf_projection(
+def calc_pwproj(
     channels: list[dict],
     atom_positions: np.ndarray,
     gk_cart: np.ndarray,

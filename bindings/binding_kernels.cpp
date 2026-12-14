@@ -8,8 +8,8 @@
 
 #include "adm/binding/context_kernels.h"
 #include "adm/scf/dense_matrix.h"
-#include "adm/scf/gf_projection.h"
 #include "adm/scf/linear_algebra.h"
+#include "adm/scf/pwproj.h"
 
 #include "bindings.h"
 #include "span_bridge.h"
@@ -668,10 +668,10 @@ void expose_binding_kernels(py::class_<CpuCalculationContext>& wrapper) {
 
 // wave-14/25b-2：通用 ⟨G|f⟩ 投影核的 free-function 绑定（非 context 方法——本核无驻留状态，
 // 入口只做 numpy→span 借用 + 代调用方预分配输出/scratch，数值全在 C++ 核内）。
-// 列序与 Python oracle `adm.scf.gf_projection.calc_gf_projection` 逐列一致，供测试侧对拍。
-void expose_gf_projection(py::module_& scope) {
+// 列序与 Python oracle `adm.scf.pwproj.calc_pwproj` 逐列一致，供测试侧对拍。
+void expose_pwproj(py::module_& scope) {
     scope.def(
-        "calc_gf_projection",
+        "calc_pwproj",
         [](py::handle radial_table, py::handle angular_momenta, py::handle radial_indices,
            py::handle atom_positions, py::handle g_shifted, py::handle grid_radius,
            py::handle grid_weights) {
@@ -716,7 +716,7 @@ void expose_gf_projection(py::module_& scope) {
                 const_flat_span<double>(grid_radius, "grid_radius", grid_size);
             const std::span<const double> weights =
                 const_flat_span<double>(grid_weights, "grid_weights", grid_size);
-            const std::size_t column_count = adm::gf_column_count(momenta, atom_count);
+            const std::size_t column_count = adm::pwproj_column_count(momenta, atom_count);
 
             // 绑定层代调用方预分配：输出 + 五条 scratch（核内本身零堆分配，ADR-0019）。
             py::array_t<Complex> projection = zeroed_matrix<Complex>(ng, column_count);
@@ -727,7 +727,7 @@ void expose_gf_projection(py::module_& scope) {
             py::array_t<double> harmonic = zeroed_array<double>(ng);
             {
                 py::gil_scoped_release release;
-                adm::calc_gf_projection(
+                adm::calc_pwproj(
                     {static_cast<const double*>(table.data()), channel_count * grid_size}, momenta,
                     indices, {static_cast<const double*>(position_array.data()), 3 * atom_count},
                     {static_cast<const double*>(vector_array.data()), 3 * ng}, radius, weights,
@@ -740,7 +740,7 @@ void expose_gf_projection(py::module_& scope) {
         py::arg("radial_table"), py::arg("angular_momenta"), py::arg("radial_indices"),
         py::arg("atom_positions"), py::arg("g_shifted"), py::arg("grid_radius"),
         py::arg("grid_weights"),
-        "通用 ⟨G|f⟩ 投影系数（ADR-0052 D2；组装层，消费 calc_gf_spherical_harmonic +\n"
+        "通用 ⟨G|f⟩ 投影系数（ADR-0052 D2；组装层，消费 calc_spherical_harmonic +\n"
         "calc_radial_bessel_transform）。radial_table = (channel_count, grid_size) 的 r·f(r)，\n"
         "angular_momenta/radial_indices = 每通道 (l, ζ)（**须按 (l, ζ) 升序**，乱序 "
         "ValueError），\n"

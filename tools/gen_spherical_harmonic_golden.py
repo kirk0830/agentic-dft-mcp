@@ -1,6 +1,6 @@
-"""生成 gf 一般 l 实球谐 C++ 内核的 **Python 对照基准**（任务卡 wave-14/25b-1）。
+"""生成 pwproj 家族一般 l 实球谐 C++ 内核的 **Python 对照基准**（任务卡 wave-14/25b-1）。
 
-被测实现：``include/adm/scf/gf_spherical_harmonic.h::calc_gf_spherical_harmonic``
+被测实现：``include/adm/scf/spherical_harmonic.h::calc_spherical_harmonic``
 （一般 l、无 Condon-Shortley、m>0 cos(mφ)/m<0 sin(|m|φ) 全正号、正交归一）。
 
 对照基线是 **25a Python oracle** ``python/adm/scf/spherical_harmonic.py::calc_real_spherical_harmonic``，
@@ -12,9 +12,9 @@
 
 用法（abk-py 环境，单线程 BLAS 已在 import numpy 前钉死）::
 
-    micromamba run -n abk-py python tools/gen_gf_spherical_harmonic_golden.py
+    micromamba run -n abk-py python tools/gen_spherical_harmonic_golden.py
 
-输出：``tests/data/gf_spherical_harmonic/harmonics.txt``（``%.17g`` 落盘，可精确回读）。
+输出：``tests/data/spherical_harmonic/harmonics.txt``（``%.17g`` 落盘，可精确回读）。
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ sys.path.insert(0, str(REPO_ROOT / "python"))
 
 from adm.scf.spherical_harmonic import calc_real_spherical_harmonic  # noqa: E402
 
-OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "gf_spherical_harmonic"
+OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "spherical_harmonic"
 MAX_ANGULAR_MOMENTUM = 6
 
 #: 一般取向（覆盖正负 x/y/z、轴向与斜向），归一化后写入 golden；C++ 读回同值逐点比较。
@@ -84,7 +84,7 @@ def main() -> int:
     ]
     lines = [
         "version 1",
-        "case gf_spherical_harmonics",
+        "case spherical_harmonics",
         "reference python_adm_scf_spherical_harmonic",
         f"ndirections {directions.shape[0]}",
         f"directions {directions.size} " + format_double(directions),
