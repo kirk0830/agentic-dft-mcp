@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cassert>
 #include <limits>
+#include <stdexcept>
+#include <string>
 #include <utility>
 
 #include "adm/fft/fft_kernel.h"
@@ -14,6 +16,7 @@
 #include "adm/scf/davidson.h"
 #include "adm/scf/ewald.h"
 #include "adm/scf/kb.h"
+#include "adm/scf/pwproj.h"
 
 namespace adm {
 namespace {
@@ -500,6 +503,24 @@ void CpuCalculationContext::release_prepared() noexcept {
     std::vector<std::size_t>().swap(stress_rank_by_species_);
     stress_alpha_ = 0.0;
     stress_ready_ = false;
+    // wave-14/25c-1 F 组（pwproj）：staging + per-k 投影槽 + scratch + 记账。
+    std::vector<Buffer<double>>().swap(pwproj_radial_);
+    std::vector<std::vector<int>>().swap(pwproj_angular_momenta_);
+    std::vector<std::vector<int>>().swap(pwproj_radial_indices_);
+    std::vector<Buffer<double>>().swap(pwproj_grid_radius_);
+    std::vector<Buffer<double>>().swap(pwproj_grid_weights_);
+    std::vector<Buffer<Complex>>().swap(pwproj_p_);
+    pwproj_g_norm_ = Buffer<double>();
+    pwproj_unit_vectors_ = Buffer<double>();
+    pwproj_integrand_ = Buffer<double>();
+    pwproj_radial_fourier_ = Buffer<double>();
+    pwproj_harmonic_ = Buffer<double>();
+    pwproj_block_ = Buffer<Complex>();
+    std::vector<std::size_t>().swap(pwproj_columns_by_species_);
+    std::vector<std::size_t>().swap(pwproj_radial_by_species_);
+    pwproj_natom_ = 0U;
+    pwproj_column_total_ = 0U;
+    pwproj_ready_ = false;
     natom_forces_ = 0U;
     nspecies_forces_ = 0U;
     cutoff_rho_hartree_ = 0.0;
@@ -1488,6 +1509,235 @@ std::span<Complex> CpuCalculationContext::stress_kb_derivative_local() noexcept 
     assert(stress_ready_ && "stress_kb_derivative_local 须先 prepare_stress");
     return std::span<Complex>(stress_kb_derivative_local_.data(),
                               stress_kb_derivative_local_.size());
+}
+
+// ---- wave-14/25c-1：pwproj 驻留（纯追加） ---------------------------------------------------
+
+namespace {
+
+// 通道元数据备料期校验：l/ζ 非负 + 同物种内按 (l, ζ) 升序。calc_pwproj 零分配、不重排乱序输入
+// （静默重排会让调用方列映射错位），故乱序/不合法在此显式拒绝；通道元数据可能来自 Python，
+// 用 std::invalid_argument 而非 assert（绑定层把它翻成 ValueError）。
+void require_pwproj_channels(std::span<const int> angular_momenta,
+                             std::span<const int> radial_indices, std::size_t kappa) {
+    const std::string prefix = "prepare_pwproj: 物种 " + std::to_string(kappa);
+    if (angular_momenta.size() != radial_indices.size()) {
+        throw std::invalid_argument(prefix + " 的 angular_momenta 与 radial_indices 须同长");
+    }
+    for (std::size_t channel = 0; channel < angular_momenta.size(); ++channel) {
+        if (angular_momenta[channel] < 0 || radial_indices[channel] < 0) {
+            throw std::invalid_argument(prefix + " 的 angular_momenta/radial_indices 须非负");
+        }
+        if (channel == 0U) {
+            continue;
+        }
+        const bool ascending = angular_momenta[channel] > angular_momenta[channel - 1U] ||
+                               (angular_momenta[channel] == angular_momenta[channel - 1U] &&
+                                radial_indices[channel] >= radial_indices[channel - 1U]);
+        if (!ascending) {
+            throw std::invalid_argument(prefix + " 的通道须按 (l, ζ) 升序");
+        }
+    }
+}
+
+} // namespace
+
+void CpuCalculationContext::prepare_pwproj(
+    std::size_t natom, std::span<const std::span<const int>> angular_momenta_by_species,
+    std::span<const std::span<const int>> radial_indices_by_species,
+    std::span<const std::size_t> radial_sizes) {
+    assert(setup_done_ && "prepare_pwproj 须在 setup 之后");
+    assert(kb_ready_ && "prepare_pwproj 须在 prepare_kb 之后（g_shifted 的球内行数）");
+    assert(forces_ready_ && "prepare_pwproj 须在 prepare_forces 之后（消费 positions 槽）");
+    if (natom < 1U) {
+        throw std::invalid_argument("prepare_pwproj: natom 至少为 1");
+    }
+    if (natom != natom_forces_) {
+        throw std::invalid_argument(
+            "prepare_pwproj: natom 须等于 prepare_forces 的原子数（positions 槽共用）；当前 " +
+            std::to_string(natom_forces_) + "，收到 " + std::to_string(natom));
+    }
+    const std::size_t nspecies = angular_momenta_by_species.size();
+    if (nspecies < 1U) {
+        throw std::invalid_argument("prepare_pwproj: 至少一物种通道族");
+    }
+    if (radial_indices_by_species.size() != nspecies) {
+        throw std::invalid_argument(
+            "prepare_pwproj: radial_indices_by_species 的物种数须等于 angular_momenta_by_species");
+    }
+    if (radial_sizes.size() != nspecies) {
+        throw std::invalid_argument(
+            "prepare_pwproj: radial_sizes 的物种数须等于 angular_momenta_by_species");
+    }
+
+    // 先整表校验再动驻留缓冲（失败路径保留旧内容，重入语义干净）。
+    std::size_t column_total = 0U;
+    std::size_t max_columns = 0U;
+    std::size_t max_radial = 0U;
+    std::vector<std::size_t> columns_by_species(nspecies, 0U);
+    std::vector<std::size_t> radial_by_species(nspecies, 0U);
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        if (radial_sizes[kappa] < 1U) {
+            throw std::invalid_argument("prepare_pwproj: 物种 " + std::to_string(kappa) +
+                                        " 的径向网格点数至少为 1");
+        }
+        const std::span<const int> angular = angular_momenta_by_species[kappa];
+        const std::span<const int> indices = radial_indices_by_species[kappa];
+        require_pwproj_channels(angular, indices, kappa);
+        const std::size_t columns = pwproj_column_count(angular, natom);
+        columns_by_species[kappa] = columns;
+        radial_by_species[kappa] = radial_sizes[kappa];
+        column_total += columns;
+        max_columns = std::max(max_columns, columns);
+        max_radial = std::max(max_radial, radial_sizes[kappa]);
+    }
+
+    const std::size_t ng_w_max = wave_max();
+    assert(max_columns == 0U || ng_w_max <= std::numeric_limits<std::size_t>::max() / max_columns);
+
+    pwproj_radial_.clear();
+    pwproj_angular_momenta_.clear();
+    pwproj_radial_indices_.clear();
+    pwproj_grid_radius_.clear();
+    pwproj_grid_weights_.clear();
+    pwproj_radial_.reserve(nspecies);
+    pwproj_angular_momenta_.reserve(nspecies);
+    pwproj_radial_indices_.reserve(nspecies);
+    pwproj_grid_radius_.reserve(nspecies);
+    pwproj_grid_weights_.reserve(nspecies);
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        const std::span<const int> angular = angular_momenta_by_species[kappa];
+        const std::span<const int> indices = radial_indices_by_species[kappa];
+        const std::size_t channels = angular.size();
+        const std::size_t radial = radial_by_species[kappa];
+        pwproj_radial_.emplace_back(channels * radial); // 通道串联：每通道一张 r·f(r)
+        pwproj_angular_momenta_.emplace_back(angular.begin(), angular.end());
+        pwproj_radial_indices_.emplace_back(indices.begin(), indices.end());
+        pwproj_grid_radius_.emplace_back(radial);
+        pwproj_grid_weights_.emplace_back(radial);
+    }
+    pwproj_p_.clear();
+    pwproj_p_.reserve(nk_);
+    for (std::size_t ik = 0; ik < nk_; ++ik) {
+        pwproj_p_.emplace_back(maps_wave_[ik].ngmax * column_total);
+    }
+    pwproj_g_norm_ = Buffer<double>(ng_w_max);
+    pwproj_unit_vectors_ = Buffer<double>(SPHERE_K_STRIDE * ng_w_max);
+    pwproj_integrand_ = Buffer<double>(max_radial);
+    pwproj_radial_fourier_ = Buffer<double>(ng_w_max);
+    pwproj_harmonic_ = Buffer<double>(ng_w_max);
+    pwproj_block_ = Buffer<Complex>(ng_w_max * max_columns);
+
+    pwproj_columns_by_species_ = std::move(columns_by_species);
+    pwproj_radial_by_species_ = std::move(radial_by_species);
+    pwproj_natom_ = natom;
+    pwproj_column_total_ = column_total;
+    pwproj_ready_ = true;
+}
+
+bool CpuCalculationContext::pwproj_ready() const noexcept {
+    return pwproj_ready_;
+}
+
+std::size_t CpuCalculationContext::pwproj_natom() const noexcept {
+    return pwproj_natom_;
+}
+
+std::size_t CpuCalculationContext::pwproj_nspecies() const noexcept {
+    return pwproj_columns_by_species_.size();
+}
+
+std::size_t CpuCalculationContext::pwproj_channel_count(std::size_t kappa) const noexcept {
+    assert(kappa < pwproj_angular_momenta_.size() && "pwproj_channel_count 的 kappa 越界");
+    return kappa < pwproj_angular_momenta_.size() ? pwproj_angular_momenta_[kappa].size() : 0U;
+}
+
+std::size_t CpuCalculationContext::pwproj_radial_size(std::size_t kappa) const noexcept {
+    assert(kappa < pwproj_radial_by_species_.size() && "pwproj_radial_size 的 kappa 越界");
+    return kappa < pwproj_radial_by_species_.size() ? pwproj_radial_by_species_[kappa] : 0U;
+}
+
+std::size_t CpuCalculationContext::pwproj_columns(std::size_t kappa) const noexcept {
+    assert(kappa < pwproj_columns_by_species_.size() && "pwproj_columns 的 kappa 越界");
+    return kappa < pwproj_columns_by_species_.size() ? pwproj_columns_by_species_[kappa] : 0U;
+}
+
+std::size_t CpuCalculationContext::pwproj_column_total() const noexcept {
+    return pwproj_column_total_;
+}
+
+std::span<double> CpuCalculationContext::pwproj_radial(std::size_t kappa) noexcept {
+    assert(pwproj_ready_ && kappa < pwproj_radial_.size() && "pwproj_radial 须先 prepare_pwproj");
+    return std::span<double>(pwproj_radial_[kappa].data(), pwproj_radial_[kappa].size());
+}
+
+std::span<const int>
+CpuCalculationContext::pwproj_angular_momenta(std::size_t kappa) const noexcept {
+    assert(pwproj_ready_ && kappa < pwproj_angular_momenta_.size() &&
+           "pwproj_angular_momenta 须先 prepare_pwproj");
+    const std::vector<int>& values = pwproj_angular_momenta_[kappa];
+    return std::span<const int>(values.data(), values.size());
+}
+
+std::span<const int>
+CpuCalculationContext::pwproj_radial_indices(std::size_t kappa) const noexcept {
+    assert(pwproj_ready_ && kappa < pwproj_radial_indices_.size() &&
+           "pwproj_radial_indices 须先 prepare_pwproj");
+    const std::vector<int>& values = pwproj_radial_indices_[kappa];
+    return std::span<const int>(values.data(), values.size());
+}
+
+std::span<double> CpuCalculationContext::pwproj_grid_radius(std::size_t kappa) noexcept {
+    assert(pwproj_ready_ && kappa < pwproj_grid_radius_.size() &&
+           "pwproj_grid_radius 须先 prepare_pwproj");
+    return std::span<double>(pwproj_grid_radius_[kappa].data(), pwproj_grid_radius_[kappa].size());
+}
+
+std::span<double> CpuCalculationContext::pwproj_grid_weights(std::size_t kappa) noexcept {
+    assert(pwproj_ready_ && kappa < pwproj_grid_weights_.size() &&
+           "pwproj_grid_weights 须先 prepare_pwproj");
+    return std::span<double>(pwproj_grid_weights_[kappa].data(),
+                             pwproj_grid_weights_[kappa].size());
+}
+
+std::span<Complex> CpuCalculationContext::pwproj_p(std::size_t ik) noexcept {
+    assert(pwproj_ready_ && ik < pwproj_p_.size() && "pwproj_p 须先 prepare_pwproj 且 ik 在范围内");
+    return std::span<Complex>(pwproj_p_[ik].data(), pwproj_p_[ik].size());
+}
+
+std::span<const Complex> CpuCalculationContext::pwproj_p(std::size_t ik) const noexcept {
+    assert(pwproj_ready_ && ik < pwproj_p_.size() && "pwproj_p 须先 prepare_pwproj 且 ik 在范围内");
+    return std::span<const Complex>(pwproj_p_[ik].data(), pwproj_p_[ik].size());
+}
+
+std::span<double> CpuCalculationContext::pwproj_g_norm() noexcept {
+    assert(pwproj_ready_ && "pwproj_g_norm 须先 prepare_pwproj");
+    return std::span<double>(pwproj_g_norm_.data(), pwproj_g_norm_.size());
+}
+
+std::span<double> CpuCalculationContext::pwproj_unit_vectors() noexcept {
+    assert(pwproj_ready_ && "pwproj_unit_vectors 须先 prepare_pwproj");
+    return std::span<double>(pwproj_unit_vectors_.data(), pwproj_unit_vectors_.size());
+}
+
+std::span<double> CpuCalculationContext::pwproj_integrand() noexcept {
+    assert(pwproj_ready_ && "pwproj_integrand 须先 prepare_pwproj");
+    return std::span<double>(pwproj_integrand_.data(), pwproj_integrand_.size());
+}
+
+std::span<double> CpuCalculationContext::pwproj_radial_fourier() noexcept {
+    assert(pwproj_ready_ && "pwproj_radial_fourier 须先 prepare_pwproj");
+    return std::span<double>(pwproj_radial_fourier_.data(), pwproj_radial_fourier_.size());
+}
+
+std::span<double> CpuCalculationContext::pwproj_harmonic() noexcept {
+    assert(pwproj_ready_ && "pwproj_harmonic 须先 prepare_pwproj");
+    return std::span<double>(pwproj_harmonic_.data(), pwproj_harmonic_.size());
+}
+
+std::span<Complex> CpuCalculationContext::pwproj_block() noexcept {
+    assert(pwproj_ready_ && "pwproj_block 须先 prepare_pwproj");
+    return std::span<Complex>(pwproj_block_.data(), pwproj_block_.size());
 }
 
 } // namespace adm

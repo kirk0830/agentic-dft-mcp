@@ -663,7 +663,31 @@ void expose_binding_kernels(py::class_<CpuCalculationContext>& wrapper) {
             py::arg("flux"), py::arg("gradient"),
             "自旋 GGA XC 的**交叉通道通量项**（全局；消费势管线已算好的 A_up/A_down）。\n"
             "flux/gradient 各长 6·slab，行主序 [up_x, up_y, up_z, down_x, down_y, down_z]。\n"
-            "交叉通道 vsigma_ud 无因子 2（系数已由 A 吸收）。返回 (status, stress_6[6])。");
+            "交叉通道 vsigma_ud 无因子 2（系数已由 A 吸收）。返回 (status, stress_6[6])。")
+
+        // ---- wave-14/25c-1：pwproj 投影（⟨G|f⟩ 组装核）驻留原语；无参数、无通信 ----
+        .def(
+            "pwproj",
+            [](CpuCalculationContext& context, std::size_t ik) {
+                if (!context.setup_done()) {
+                    throw std::runtime_error("pwproj 须先 setup");
+                }
+                require_ready(context.kb_ready(), "pwproj（g_shifted 驻留）");
+                require_ready(context.forces_ready(), "pwproj（positions 驻留）");
+                require_ready(context.pwproj_ready(), "pwproj");
+                if (ik >= context.nk()) {
+                    throw py::value_error(
+                        "pwproj 的 ik 越界（nk = " + std::to_string(context.nk()) + "）");
+                }
+                py::gil_scoped_release release;
+                context_pwproj(context, ik);
+            },
+            py::arg("ik"),
+            "逐物种 ⟨G+k|f⟩ 投影 → **覆盖写** pwproj_p(ik)（(ng_w(ik), pwproj_column_total())\n"
+            "complex128 行主序；列块按物种升序相接，块内 (l,ζ)→m→atom）。消费驻留 g_shifted(ik)\n"
+            "（G+k）+ positions() + pwproj staging；scratch 全来自 F 组定尺缓冲，本层零分配、\n"
+            "无通信。G+k=0 的 l≥1 列精确 0（内核契约）。须先 prepare_kb/prepare_forces/\n"
+            "prepare_pwproj 并由 Python 填好 staging。");
 }
 
 // wave-14/25b-2：通用 ⟨G|f⟩ 投影核的 free-function 绑定（非 context 方法——本核无驻留状态，

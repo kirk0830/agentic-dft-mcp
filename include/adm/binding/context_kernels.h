@@ -167,4 +167,18 @@ StressStatus context_stress_flux_spin(CpuCalculationContext& context,
                                       std::span<const double> gradient,
                                       std::span<double> stress_6);
 
+// ---- wave-14/25c-1：pwproj 投影（⟨G|f⟩ 组装核，ADR-0052 D5/D7）驻留绑定（纯追加）----
+// 消费驻留 `g_shifted(ik)`（**G+k**）+ `positions()`（原子位置）+ F 组 per-species 径向
+// staging → 调既有 `calc_pwproj`（数值核零改：零分配、无通信、列序 (l,ζ)→m→atom）→
+// **覆盖写** `pwproj_p(ik)`（(ng_w(ik), pwproj_column_total()) 行主序）。无 fusion、无新数值。
+//
+// 逐物种通道族写 pwproj_p 的**列块**（块长 `pwproj_columns(kappa)`，块序 = kappa 升序，块内
+// 行仍跨全 G 球）；单物种时直接写 pwproj_p（不经中转），多物种经 F 组 block scratch 中转。
+// scratch 取自 context 的 F 组定尺缓冲（按本次 ng/网格/块长取前缀）⇒ 本层零堆分配。
+// 空球（ng_w(ik) == 0）与零通道（pwproj_column_total() == 0）是合法退化：不写、不崩。
+// 守卫：setup + kb_ready + forces_ready（positions）+ pwproj_ready + ik < nk()。
+// **ADR-0053 自查**：跨界只有小径向表（Python 下行）与 P 的驻留视图（buf 句柄口径），
+// G 规模数据全程在本 rank 驻留侧产生与消费。
+void context_pwproj(CpuCalculationContext& context, std::size_t ik);
+
 } // namespace adm
