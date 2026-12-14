@@ -24,6 +24,7 @@ from adm import _BUILD_HINT, _core
 
 from ._expression import ExpressionOps, OperatorExpression
 from ._guard import require_stress
+from ._pwproj import PwprojOps
 from ._threads_stress import ThreadsStressOps
 
 if TYPE_CHECKING:
@@ -41,7 +42,7 @@ def _write(view: Any, values: Any) -> Any:
     return view
 
 
-class ThreadsSession(ExpressionOps, ThreadsStressOps):
+class ThreadsSession(ExpressionOps, ThreadsStressOps, PwprojOps):
     """threads 轨（in-process 多线程 FFTW/OpenBLAS）SCF 原语面。
 
     典型顺序：构造 → setup → allocate_eigensolve / allocate_kb / allocate_rho /
@@ -177,9 +178,7 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps):
             self.hpsi_apply(ik) if result is None else result,
         )
 
-    def _expression_store(
-        self, ik: int, values: NDArray[np.complex128]
-    ) -> None:
+    def _expression_store(self, ik: int, values: NDArray[np.complex128]) -> None:
         """act 结果写回驻留 ``hpsi_apply(ik)``（threads 轨 = 零拷贝视图写）。"""
         _write(self.hpsi_apply(ik), values)
 

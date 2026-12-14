@@ -27,6 +27,7 @@ from adm.scf.potential import (
     calc_vhartree,
     calc_vloc,
 )
+from adm.scf.radial_resample import calc_radial_resample
 from adm.scf.run_scf._potential import _calc_xc_grids
 from adm.scf.run_scf._setup import _is_gga, _resolve_calc_exc_vxc
 
@@ -201,6 +202,88 @@ def init_kbproj_vloc_core_tables(session: Session, species_bag: Sequence[dict]) 
     for kappa, pseudopotential in enumerate(species_bag):
         _fill_radial_tables(session, kappa, pseudopotential)
         _fill_form_factors(session, kappa, pseudopotential, g_cart, g_rows)
+
+
+def _pwproj_channels(
+    pseudopotential: dict, q_max: float | None
+) -> tuple[list[int], list[int], list[NDArray[np.float64]], NDArray[np.float64], NDArray[np.float64]]:
+    """单物种 β → ``(l 表, ζ 表, r·f 表, 网格 r, 权重)``，按 (l,ζ) 升序。
+
+    ζ 是同一 l 内的 UPF β 出现序号（UPF 本身无 ζ 字段，β 已按 ``index`` 排序）；
+    ``q_max=None`` 走 A 路线（r·β 原样 + rab 原样），否则显式 opt-in 25a-i 重采样三元组
+    （``calc_radial_resample``，积分右端统一取网格末端 ⇒ 各通道节点数相同）。
+    """
+    mesh = pseudopotential["mesh"]
+    grid_r = np.asarray(mesh["r"], dtype=np.float64)
+    weights = np.asarray(mesh["rab"], dtype=np.float64)
+    if grid_r.ndim != 1 or weights.shape != grid_r.shape:
+        raise ValueError(f"mesh.r/mesh.rab 形状不符：{grid_r.shape}/{weights.shape}")
+    zeta_by_l: dict[int, int] = {}
+    parsed: list[tuple[int, int, NDArray[np.float64]]] = []
+    for beta in pseudopotential["nonlocal"]["beta"]:
+        angular = int(beta["angular_momentum"])
+        if angular < 0:
+            raise ValueError(f"angular_momentum 须 >=0，收到 {angular}")
+        zeta = int(zeta_by_l.get(angular, 0))
+        zeta_by_l[angular] = zeta + 1
+        radial = np.asarray(beta["radial"], dtype=np.float64)
+        if radial.shape != grid_r.shape:
+            raise ValueError(f"β 径向表长 {radial.shape} != 网格长 {grid_r.shape}")
+        parsed.append((angular, zeta, radial))
+    if not parsed:
+        raise ValueError("物种没有非局域 β 通道，无法备料 pwproj")
+    parsed.sort(key=lambda item: (item[0], item[1]))
+    momenta = [item[0] for item in parsed]
+    indices = [item[1] for item in parsed]
+    if q_max is None:
+        return momenta, indices, [item[2] for item in parsed], grid_r, weights
+    sampled = [calc_radial_resample(grid_r, item[2], float(q_max)) for item in parsed]
+    node_r, node_w, _ = sampled[0]
+    for other_r, other_w, _ in sampled[1:]:
+        if not (np.array_equal(node_r, other_r) and np.array_equal(node_w, other_w)):
+            raise ValueError("重采样后逐通道网格不一致（F 组要求每物种单一 nmesh）")
+    return momenta, indices, [item[2] for item in sampled], node_r, node_w
+
+
+def init_pwproj_tables(
+    session: Session,
+    species_bag: Sequence[dict],
+    *,
+    resample_q_max: float | None = None,
+) -> None:
+    """逐物种填 pwproj F 组（setup 期一次；须在 ``allocate_kb`` + ``allocate_forces`` 之后）。
+
+    写入量（按物种 κ，本函数无返回，全部落驻留）：
+
+    - ``pwproj_radial(kappa)``：``(nchan_κ·nmesh_κ,)`` float64，逐通道 ``r·f(r)`` 串联；
+      默认 A 路线取 UPF ``PP_BETA`` 原样（r·β + ``mesh.rab`` 权重）；
+    - ``pwproj_grid_radius(kappa)`` / ``pwproj_grid_weights(kappa)``：``(nmesh_κ,)`` float64，
+      径向网格与求积权重；显式给 ``resample_q_max`` 时改用 25a-i 重采样三元组
+      （``q_max = sqrt(2·ecut)+max|k|`` 由调用方按 setup 标量算好并随表声明，禁默认切换）；
+    - 通道 (l, ζ) 由本函数按 (l,ζ) 升序保证并交给 ``allocate_pwproj``（绑定备料期再校验，
+      乱序 ``ValueError``）；ζ = 同一 l 内 UPF β 的出现序号。
+
+    前置：``setup`` + ``allocate_kb``（``g_shifted`` 由 ``init_gplusk_ekin_kb`` 填）
+    + ``allocate_forces``（positions 由 ``set_positions_charges`` 填）。时间尺度：每 setup 一次。
+    **P 不在 Python 算、不 push**（ADR-0053 D3）：它由 :meth:`Session.pwproj` 在 C++ 驻留侧
+    就地算出并覆盖写 ``pwproj_p(ik)``。
+    """
+    natom = int(session.forces_natom)
+    angular: list[NDArray[np.int32]] = []
+    indices: list[NDArray[np.int32]] = []
+    radial_sizes: list[int] = []
+    tables: list[tuple[list[NDArray[np.float64]], NDArray[np.float64], NDArray[np.float64]]] = []
+    for pseudopotential in species_bag:
+        momenta, zeta, radials, grid_r, grid_w = _pwproj_channels(pseudopotential, resample_q_max)
+        angular.append(np.asarray(momenta, dtype=np.int32))
+        indices.append(np.asarray(zeta, dtype=np.int32))
+        radial_sizes.append(int(grid_r.size))
+        tables.append((radials, grid_r, grid_w))
+    session.allocate_pwproj(natom, angular, indices, radial_sizes)
+    for kappa, (radials, grid_r, grid_w) in enumerate(tables):
+        session.push_pwproj_radial(kappa, np.concatenate(radials))
+        session.push_pwproj_grid_radius(kappa, grid_r)
+        session.push_pwproj_grid_weights(kappa, grid_w)
 
 
 def _vloc_from_tables(

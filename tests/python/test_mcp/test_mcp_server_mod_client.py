@@ -12,7 +12,7 @@
    ``compute_contributions`` → ``contribution_payload``（shm / inline）→ phase 2 提交 →
    对**测试自己的 numpy 参考**（内置参考组合 + ``α·T·ψ``）≤1e-12，且 shm 与 inline 逐位一致。
 5. **代码不进 server**（ADR-0048 D4）：load 后（client 加载前）代码副本的 import 标记不存在，
-   ``load_code_refs`` 后才出现；``tools/list`` 仍 52 逐字（零新 wire op / 零新 tool）。
+   ``load_code_refs`` 后才出现；``tools/list`` 仍 54 逐字（零新 wire op / 零新 tool）。
 6. **client 契约违约**：坏代码（输出 float64）→ 同构 ``contract_violation``，随后合法贡献仍可
    提交成功（pending 与表达式原样，session 未被污染）。
 
@@ -134,7 +134,7 @@ def contribute(operands):
     return np.asarray(np.abs(operands["psi"]), dtype=np.float64)
 '''
 
-#: 冻结 tool 面（52，逐字；本卡只加 client 侧模块，零新 tool / 零新 wire op）。
+#: 冻结 tool 面（54，逐字；本卡只加 client 侧模块，零新 tool / 零新 wire op）。
 FROZEN_TOOLS = (
     "init_session", "list_sessions", "session_status", "setup", "clean", "close",
     "allocate_eigensolve", "allocate_kb", "allocate_rho", "allocate_potential",
@@ -142,9 +142,9 @@ FROZEN_TOOLS = (
     "list_mods", "read_upf",
     "make_mp_kmesh", "generate_gbas_k", "estimate_nbands", "calc_vnn", "calc_symmetry_ops",
     "eigensolve", "hpsi", "rayleigh_ritz", "accept_wfc", "rho_from_wfc", "potential_grid",
-    "grid_to_g", "g_to_grid", "forces", "calc_stress", "calc_occupation", "accumulate_rho",
+    "grid_to_g", "g_to_grid", "forces", "calc_stress", "pwproj", "calc_occupation", "accumulate_rho",
     "calc_energy", "calc_drho", "check_rho_e_conv", "mix_rho", "init_wfc", "solve_warm",
-    "init_rho_from_atomic", "init_kbproj_vloc_core_tables", "init_gplusk_ekin_kb",
+    "init_rho_from_atomic", "init_kbproj_vloc_core_tables", "init_pwproj_tables", "init_gplusk_ekin_kb",
     "calc_vh_vloc_vxc", "set_positions_charges", "symmetrize_rho_g", "inspect_field",
     "push_field", "performance_report", "run_scf_to_convergence", "validate_forces_fd",
     "validate_stress_fd",
@@ -484,7 +484,7 @@ def test_append_mode_reattaches_into_working_expression(backend: str) -> None:
 @pytest.mark.timeout(1800)
 def test_client_code_never_reaches_server(backend: str) -> None:
     """D4：load 只回引用（``executed=False``），代码副本的 import 标记只在 client 重挂后出现；
-    ``tools/list`` 仍 52 逐字（零新 tool / 零新 wire op）。"""
+    ``tools/list`` 仍 54 逐字（零新 tool / 零新 wire op）。"""
     reason = _skip_reason(backend)
     if reason is not None:
         pytest.skip(reason)

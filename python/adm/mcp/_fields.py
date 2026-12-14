@@ -69,6 +69,10 @@ PAIR3 = "pair3"
 SPECIES_ATOM3 = "species_atom3"
 SPECIES_KBRANK2 = "species_kb_rank_sq"
 UNIT = "unit"
+#: pwproj 组（wave-14/25c-2 F 组）：逐物种通道数 / r·f 串联长 / per-k 投影列数（本地不可知 ⇒ 0）。
+PWPROJ_CHANNEL = "pwproj_channel"
+PWPROJ_RADIAL = "pwproj_radial"
+PWPROJ_P = "pwproj_p"
 
 #: 三轨（与 ``Session(backend=...)`` 取值逐字相同）。
 THREADS = "threads"
@@ -77,7 +81,7 @@ GPU = "gpu"
 ALL_TRACKS = frozenset({THREADS, MPI, GPU})
 
 #: allocate 组（与 ``allocate_*`` 名字一一对应；``setup`` 组由 ``setup`` 分配）。
-GROUPS = ("setup", "eigensolve", "kb", "rho", "potential", "forces", "stress")
+GROUPS = ("setup", "eigensolve", "kb", "rho", "potential", "forces", "stress", "pwproj")
 
 
 @dataclass(frozen=True)
@@ -151,9 +155,10 @@ _SLAB_R = "density 实空间行序（C++ slab 布局；非 C-order 网格，须�
 _SLAB_G = "density 倒空间行序（含 padding 全网格，FFT 频率序）"
 _STICK_G = "wave 布局球内行序（行号 ↔ global G 下标见 map_wave(ik)）"
 
-#: 权威驻留场表（名 → 登记行）。42 项 = 26 项 device 组公共 + ``potential_g``（gpu-only）+
+#: 权威驻留场表（名 → 登记行）。48 项 = 26 项 device 组公共 + ``potential_g``（gpu-only）+
 #: 内部 ``hpsi_rotated``（internal-only）+ 15 项 **stress 组**（E 组 staging；GPU 轨载体是 host
-#: staging 而非 device prepare 组，故不在 ``_gpu/fields.py`` 的设备表里）。
+#: staging 而非 device prepare 组，故不在 ``_gpu/fields.py`` 的设备表里）+ 6 项 **pwproj 组**
+#: （F 组 staging/输出；本卡只 threads 轨驻留，故不在三轨 device 传输表里）。
 FIELDS: dict[str, FieldSpec] = {
     spec.name: spec
     for spec in (
@@ -268,6 +273,33 @@ FIELDS: dict[str, FieldSpec] = {
            "NLCC 芯密度形状因子；presence=0 的物种槽长为 0（空表即无芯，读侧以 .size 判分支）",
            ("potential_grid", "forces", "init_kbproj_vloc_core_tables"), pushable=True,
            normalization="同 rho_g 的系数口径（ρ_core 的 G 空间系数）", layout=_SLAB_G),
+        # ---- pwproj 组（wave-14/25c-2；F 组 staging + 驻留投影系数，本卡只 threads 轨）----
+        # 通道 (l,ζ) 由 Python 备料按升序保证，绑定备料期再校验；P 不在 Python 算/不 push
+        # （ADR-0053 D3），故输出场 pwproj_p 只读，且 tool 只回句柄不内联数组本体。
+        _f("pwproj_radial", np.float64, PWPROJ_RADIAL, SPECIES, SPACE_TABLE, "UPF table", "pwproj",
+           "r·f(r)", "逐通道 r·f(r) 串联的 pwproj 径向小表（P 在 C++ 驻留侧算）",
+           ("pwproj",), pushable=True,
+           normalization="UPF PP_BETA 原样 r·β（默认 A 路线）或 25a-i 重采样 (r_nodes, w·f)",
+           layout="逐物种 (nchan_κ·nmesh_κ,) 一维；按 (l,ζ) 升序通道串联",
+           backends=frozenset({THREADS})),
+        _f("pwproj_grid_radius", np.float64, SPECIES_NMESH, SPECIES, SPACE_TABLE, "Bohr", "pwproj",
+           "r_κ", "pwproj 径向网格（UPF 原样 Bohr 网格或重采样节点）", ("pwproj",),
+           pushable=True, layout="逐物种 (nmesh_κ,) 一维", backends=frozenset({THREADS})),
+        _f("pwproj_grid_weights", np.float64, SPECIES_NMESH, SPECIES, SPACE_TABLE, "Bohr^2", "pwproj",
+           "w_κ", "pwproj 径向求积权重（UPF rab 或重采样几何权重）", ("pwproj",),
+           pushable=True, layout="逐物种 (nmesh_κ,) 一维", backends=frozenset({THREADS})),
+        _f("pwproj_angular_momenta", np.int32, PWPROJ_CHANNEL, SPECIES, SPACE_TABLE,
+           "dimensionless", "pwproj", "l_κ", "逐通道角量子数（备料期定、只读；按 (l,ζ) 升序）",
+           ("pwproj",), layout="逐物种 (nchan_κ,) 一维", backends=frozenset({THREADS})),
+        _f("pwproj_radial_indices", np.int32, PWPROJ_CHANNEL, SPECIES, SPACE_TABLE,
+           "dimensionless", "pwproj", "ζ_κ", "逐通道同 l 内径向函数编号（备料期定、只读）",
+           ("pwproj",), layout="逐物种 (nchan_κ,) 一维", backends=frozenset({THREADS})),
+        _f("pwproj_p", np.complex128, PWPROJ_P, KPOINT, SPACE_RECIPROCAL, "dimensionless", "pwproj",
+           "P", "⟨G+k|f⟩ 投影系数 P[G,(κ,l,ζ,m,a)]（C++ 驻留侧就地算、覆盖写）",
+           ("pwproj",),
+           normalization="4π(−i)^l·y_lm(Ĝ+k)·F_lζ(|G+k|)·e^{−i(G+k)·τ_a}；G+k=0 的 l≥1 列置零",
+           layout="球内 (ng_w(ik), Σ_κ ncol_κ) C 连续；列块物种升序相接，块内 (l,ζ)→m→atom",
+           backends=frozenset({THREADS})),
         # ---- stress 组 -----------------------------------------------------------
         # 应力七项核（kinetic / nonlocal / hartree / xc / local / nlcc / ewald）的 E 组 staging：内容
         # 全由 Python 备料（init_stress_staging）填，核只读。GPU 轨的载体是 host staging
@@ -404,6 +436,9 @@ def element_count(spec: FieldSpec, sizing: Sizing, index: int | None = None) -> 
         return ngw * int(sizing.kb_rank)
     if shape == NBAND_NGW:
         return int(sizing.nband) * ngw
+    # pwproj 组的三项规则都依赖 nchan/ncol（驻留侧事实，客户端不可知）⇒ 下界 0，与 ragged 表同口径。
+    if shape in (PWPROJ_CHANNEL, PWPROJ_RADIAL, PWPROJ_P):
+        return 0
     return 0
 
 
@@ -437,6 +472,9 @@ def describe_shape(spec: FieldSpec) -> str:
         EWALD_G3: "(n_g, 3)",
         PAIR: "(n_pair,) Ewald 无序对数（随 α 与晶胞；本地不可知）",
         PAIR3: "(n_pair, 3)",
+        PWPROJ_CHANNEL: "(nchan_κ,) 逐物种通道元数据（本地不可知）",
+        PWPROJ_RADIAL: "(nchan_κ·nmesh_κ,) 逐物种 r·f 串联（本地不可知）",
+        PWPROJ_P: "(ng_w(ik), Σ_κ ncol_κ)（列数驻留侧可知，本地不可知）",
     }[spec.shape]
 
 

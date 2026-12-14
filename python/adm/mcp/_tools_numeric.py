@@ -26,6 +26,7 @@ from adm.session import (
     calc_vh_vloc_vxc as staging_calc_vh_vloc_vxc,
     init_gplusk_ekin_kb as staging_init_gplusk,
     init_kbproj_vloc_core_tables as staging_init_kbproj,
+    init_pwproj_tables as staging_init_pwproj,
     init_rho_from_atomic as staging_init_rho,
     init_wfc as warm_init_wfc,
     mix_rho as reduce_mix_rho,
@@ -59,6 +60,7 @@ __all__ = [
     "solve_warm",
     "init_rho_from_atomic",
     "init_kbproj_vloc_core_tables",
+    "init_pwproj_tables",
     "init_gplusk_ekin_kb",
     "calc_vh_vloc_vxc",
     "set_positions_charges",
@@ -453,6 +455,27 @@ def init_kbproj_vloc_core_tables(session_id: str, pseudopotential: Any = None) -
         units="",
         values={"nspecies": len(_species_bag(pseudopotential))},
         actions=("forces", "calc_vh_vloc_vxc", "inspect_field"),
+    )
+
+
+@wired
+def init_pwproj_tables(
+    session_id: str, pseudopotential: Any = None, resample_q_max: float | None = None
+) -> dict:
+    """见 ``adm.session.init_pwproj_tables``（staging 备料；P 不在 Python 算、不 push）。"""
+    session = session_of(session_id)
+    species = _species_bag(pseudopotential)
+    staging_init_pwproj(session, species, resample_q_max=resample_q_max)
+    return tool_meta(
+        "init_pwproj_tables",
+        staging_init_pwproj,
+        session,
+        session_id,
+        quantity="pwproj_staging",
+        units="",
+        values={"nspecies": len(species), "ncol": int(session.pwproj_column_total)},
+        diagnostics={"resample_q_max": resample_q_max},
+        actions=("pwproj", "inspect_field"),
     )
 
 
