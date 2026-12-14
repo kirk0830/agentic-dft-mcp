@@ -405,9 +405,9 @@ TEST(ContextPwproj, WrapperMatchesGoldenAllCases) {
         staging.angular = golden->angular_momenta;
         staging.indices = golden->radial_indices;
         staging.radial_size = golden->grid_size;
-        adm::CpuCalculationContext scope = build_resident(setup.cell, setup.cutoff,
-                                                          setup.wavevector, golden->atom_count,
-                                                          std::vector<SpeciesStaging>{staging});
+        adm::CpuCalculationContext scope =
+            build_resident(setup.cell, setup.cutoff, setup.wavevector, golden->atom_count,
+                           std::vector<SpeciesStaging>{staging});
         ASSERT_EQ(scope.nk(), 1U) << setup.name;
         ASSERT_EQ(scope.pwproj_column_total(), golden->column_count) << setup.name;
         fill_positions(scope, golden->atom_positions);
@@ -453,9 +453,9 @@ TEST(ContextPwproj, ZeroVectorRowsKeepOnlyLZero) {
     staging.angular = golden->angular_momenta;
     staging.indices = golden->radial_indices;
     staging.radial_size = golden->grid_size;
-    adm::CpuCalculationContext scope = build_resident(setup->cell, setup->cutoff,
-                                                      setup->wavevector, golden->atom_count,
-                                                      std::vector<SpeciesStaging>{staging});
+    adm::CpuCalculationContext scope =
+        build_resident(setup->cell, setup->cutoff, setup->wavevector, golden->atom_count,
+                       std::vector<SpeciesStaging>{staging});
     fill_positions(scope, golden->atom_positions);
     fill_single_species_staging(scope, *golden);
     bool complete = false;
@@ -470,8 +470,8 @@ TEST(ContextPwproj, ZeroVectorRowsKeepOnlyLZero) {
     std::size_t column = 0;
     for (std::size_t channel = 0; channel < golden->channel_count; ++channel) {
         column_begin[channel] = column;
-        column += static_cast<std::size_t>(2 * golden->angular_momenta[channel] + 1) *
-                  golden->atom_count;
+        column +=
+            static_cast<std::size_t>(2 * golden->angular_momenta[channel] + 1) * golden->atom_count;
     }
     ASSERT_EQ(column, golden->column_count);
 
@@ -487,14 +487,13 @@ TEST(ContextPwproj, ZeroVectorRowsKeepOnlyLZero) {
         ++zero_rows;
         for (std::size_t channel = 0; channel < golden->channel_count; ++channel) {
             const int angular_momentum = golden->angular_momenta[channel];
-            const std::size_t width = static_cast<std::size_t>(2 * angular_momentum + 1) *
-                                      golden->atom_count;
+            const std::size_t width =
+                static_cast<std::size_t>(2 * angular_momentum + 1) * golden->atom_count;
             for (std::size_t offset = 0; offset < width; ++offset) {
-                const Complex value = scope.pwproj_p(0)[ig * golden->column_count +
-                                                        column_begin[channel] + offset];
+                const Complex value =
+                    scope.pwproj_p(0)[ig * golden->column_count + column_begin[channel] + offset];
                 if (angular_momentum == 0) {
-                    EXPECT_TRUE(std::isfinite(value.real()))
-                        << "G+k=0 的 l=0 列须有限 row=" << ig;
+                    EXPECT_TRUE(std::isfinite(value.real())) << "G+k=0 的 l=0 列须有限 row=" << ig;
                 } else {
                     EXPECT_EQ(value, Complex(0.0, 0.0))
                         << "G+k=0 的 l≥1 列须精确 0 row=" << ig << " channel=" << channel;
@@ -521,9 +520,9 @@ TEST(ContextPwproj, WrapperMatchesFreeChainAndConsumesStaging) {
     staging.angular = golden->angular_momenta;
     staging.indices = golden->radial_indices;
     staging.radial_size = golden->grid_size;
-    adm::CpuCalculationContext scope = build_resident(setup->cell, setup->cutoff,
-                                                      setup->wavevector, golden->atom_count,
-                                                      std::vector<SpeciesStaging>{staging});
+    adm::CpuCalculationContext scope =
+        build_resident(setup->cell, setup->cutoff, setup->wavevector, golden->atom_count,
+                       std::vector<SpeciesStaging>{staging});
     fill_positions(scope, golden->atom_positions);
     fill_single_species_staging(scope, *golden);
     bool complete = false;
@@ -550,7 +549,8 @@ TEST(ContextPwproj, WrapperMatchesFreeChainAndConsumesStaging) {
                      scope.pwproj_grid_radius(0), scope.pwproj_grid_weights(0), g_norm,
                      unit_vectors, integrand, radial_fourier, harmonic, manual);
     for (std::size_t index = 0; index < reference.size(); ++index) {
-        ASSERT_EQ(reference[index], manual[index]) << "包装与 free-chain 不逐位相等 index=" << index;
+        ASSERT_EQ(reference[index], manual[index])
+            << "包装与 free-chain 不逐位相等 index=" << index;
     }
 
     // scratch 全毒化 + 输出哨兵：结果必须逐位不变（内核先写后读、wrapper 覆盖写）。
@@ -610,9 +610,8 @@ TEST(ContextPwproj, MultiSpeciesBlocksConcatenateSingleSpecies) {
     species_two.radial_size = radius_two.size();
 
     // 多物种上下文：块 0 = (l=0,1, nmesh150)，块 1 = (l=2, nmesh120)。
-    adm::CpuCalculationContext multi =
-        build_resident(cell, 2.0, wavevector, natom,
-                       std::vector<SpeciesStaging>{species_zero, species_two});
+    adm::CpuCalculationContext multi = build_resident(
+        cell, 2.0, wavevector, natom, std::vector<SpeciesStaging>{species_zero, species_two});
     ASSERT_EQ(multi.pwproj_nspecies(), 2U);
     ASSERT_EQ(multi.pwproj_columns(0), 8U);  // (1+3)·2
     ASSERT_EQ(multi.pwproj_columns(1), 10U); // 5·2
@@ -667,9 +666,8 @@ TEST(ContextPwproj, MultiSpeciesBlocksConcatenateSingleSpecies) {
     // 零通道物种（块长 0）不改变其余块：物种 0 置空后结果与「仅物种 2」逐位相同。
     SpeciesStaging empty_species;
     empty_species.radial_size = radius_zero.size();
-    adm::CpuCalculationContext skipped =
-        build_resident(cell, 2.0, wavevector, natom,
-                       std::vector<SpeciesStaging>{empty_species, species_two});
+    adm::CpuCalculationContext skipped = build_resident(
+        cell, 2.0, wavevector, natom, std::vector<SpeciesStaging>{empty_species, species_two});
     ASSERT_EQ(skipped.pwproj_columns(0), 0U);
     ASSERT_EQ(skipped.pwproj_columns(1), 10U);
     ASSERT_EQ(skipped.pwproj_column_total(), 10U);
@@ -692,8 +690,8 @@ TEST(ContextPwproj, ZeroChannelAndEmptySphereDegeneracy) {
     const std::array<double, 3> wavevector{0.0, 0.0, 0.0};
     SpeciesStaging empty_species;
     empty_species.radial_size = 32;
-    adm::CpuCalculationContext scope = build_resident(cell, 2.0, wavevector, 1,
-                                                      std::vector<SpeciesStaging>{empty_species});
+    adm::CpuCalculationContext scope =
+        build_resident(cell, 2.0, wavevector, 1, std::vector<SpeciesStaging>{empty_species});
     ASSERT_TRUE(scope.pwproj_ready());
     EXPECT_EQ(scope.pwproj_nspecies(), 1U);
     EXPECT_EQ(scope.pwproj_channel_count(0), 0U);

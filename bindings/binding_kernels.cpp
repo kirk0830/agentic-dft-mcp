@@ -676,8 +676,8 @@ void expose_binding_kernels(py::class_<CpuCalculationContext>& wrapper) {
                 require_ready(context.forces_ready(), "pwproj（positions 驻留）");
                 require_ready(context.pwproj_ready(), "pwproj");
                 if (ik >= context.nk()) {
-                    throw py::value_error("pwproj 的 ik 越界（nk = " + std::to_string(context.nk()) +
-                                          "）");
+                    throw py::value_error(
+                        "pwproj 的 ik 越界（nk = " + std::to_string(context.nk()) + "）");
                 }
                 py::gil_scoped_release release;
                 context_pwproj(context, ik);

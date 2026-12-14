@@ -1531,10 +1531,9 @@ void require_pwproj_channels(std::span<const int> angular_momenta,
         if (channel == 0U) {
             continue;
         }
-        const bool ascending =
-            angular_momenta[channel] > angular_momenta[channel - 1U] ||
-            (angular_momenta[channel] == angular_momenta[channel - 1U] &&
-             radial_indices[channel] >= radial_indices[channel - 1U]);
+        const bool ascending = angular_momenta[channel] > angular_momenta[channel - 1U] ||
+                               (angular_momenta[channel] == angular_momenta[channel - 1U] &&
+                                radial_indices[channel] >= radial_indices[channel - 1U]);
         if (!ascending) {
             throw std::invalid_argument(prefix + " 的通道须按 (l, ζ) 升序");
         }
@@ -1594,8 +1593,7 @@ void CpuCalculationContext::prepare_pwproj(
     }
 
     const std::size_t ng_w_max = wave_max();
-    assert(max_columns == 0U ||
-           ng_w_max <= std::numeric_limits<std::size_t>::max() / max_columns);
+    assert(max_columns == 0U || ng_w_max <= std::numeric_limits<std::size_t>::max() / max_columns);
 
     pwproj_radial_.clear();
     pwproj_angular_momenta_.clear();
@@ -1681,7 +1679,8 @@ CpuCalculationContext::pwproj_angular_momenta(std::size_t kappa) const noexcept 
     return std::span<const int>(values.data(), values.size());
 }
 
-std::span<const int> CpuCalculationContext::pwproj_radial_indices(std::size_t kappa) const noexcept {
+std::span<const int>
+CpuCalculationContext::pwproj_radial_indices(std::size_t kappa) const noexcept {
     assert(pwproj_ready_ && kappa < pwproj_radial_indices_.size() &&
            "pwproj_radial_indices 须先 prepare_pwproj");
     const std::vector<int>& values = pwproj_radial_indices_[kappa];
@@ -1691,8 +1690,7 @@ std::span<const int> CpuCalculationContext::pwproj_radial_indices(std::size_t ka
 std::span<double> CpuCalculationContext::pwproj_grid_radius(std::size_t kappa) noexcept {
     assert(pwproj_ready_ && kappa < pwproj_grid_radius_.size() &&
            "pwproj_grid_radius 须先 prepare_pwproj");
-    return std::span<double>(pwproj_grid_radius_[kappa].data(),
-                             pwproj_grid_radius_[kappa].size());
+    return std::span<double>(pwproj_grid_radius_[kappa].data(), pwproj_grid_radius_[kappa].size());
 }
 
 std::span<double> CpuCalculationContext::pwproj_grid_weights(std::size_t kappa) noexcept {

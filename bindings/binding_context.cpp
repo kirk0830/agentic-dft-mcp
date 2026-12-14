@@ -860,7 +860,8 @@ void expose_binding(py::module_& scope) {
             py::arg("natom"), py::arg("angular_by_species"), py::arg("radial_indices_by_species"),
             py::arg("radial_sizes"),
             "备料 F 组（pwproj）：逐物种径向 staging + per-k 投影系数槽 + scratch。纯尺寸计算，\n"
-            "不调数值核。angular_by_species = list[int32]（逐物种 l，ragged，**须按 (l,ζ) 升序**，\n"
+            "不调数值核。angular_by_species = list[int32]（逐物种 l，ragged，**须按 (l,ζ) "
+            "升序**，\n"
             "乱序 ValueError）；radial_indices_by_species = list[int32]（逐物种 ζ，同规则）；\n"
             "radial_sizes 逐物种径向网格点数（≥1）。须 setup + prepare_kb + prepare_forces 之后。\n"
             "per-k 输出列块按物种升序首尾相接（块长见 pwproj_columns(kappa)）。")

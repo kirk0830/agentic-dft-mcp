@@ -490,10 +490,9 @@ void context_pwproj(CpuCalculationContext& context, std::size_t ik) {
                         radial_fourier, harmonic, block);
             if (nspecies != 1U) {
                 for (std::size_t row = 0; row < ng; ++row) {
-                    std::copy_n(block.begin() + static_cast<std::ptrdiff_t>(row * columns),
-                                columns,
-                                output.begin() +
-                                    static_cast<std::ptrdiff_t>(row * column_total + column_offset));
+                    std::copy_n(block.begin() + static_cast<std::ptrdiff_t>(row * columns), columns,
+                                output.begin() + static_cast<std::ptrdiff_t>(row * column_total +
+                                                                             column_offset));
                 }
             }
         }
