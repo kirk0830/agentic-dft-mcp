@@ -120,6 +120,19 @@
 - 每个任务卡交付必须附测试；构建 + 全部测试通过是验收前提。
 - 回归：关键物理量存 golden 参考值（含容差与来源说明）。
 - 编排者验收清单：契约符合 / 规范符合 / 测试充分 / 无越界（未触碰隔壁仓库、未引入未批准依赖）。
+- 【已定，2026-12-14 实测事故立规，用户裁决入规范】**测试执行纪律**：
+  1. **重门全局串行**：全量 pytest / runner gate / 计时对照等重测试门，编排者与子代理、
+     子代理与子代理之间**不得同时跑**。派重门前先查 `ps`/`uptime`，有重门在跑则等其结束。
+     （事故：两门并发 load 42/12 核，裸 pytest 全量进程被挤兑消失。）
+  2. **Python 门与 C++ 门分 shell**：Python 测试 shell 禁带 C++ 运行库导出
+     （LD_LIBRARY_PATH 旧前缀 / OPAL_PREFIX）——同 shell 致 pytest 挂死×2 实测。
+  3. **负载判读**：OpenBLAS 线程自旋等待虚增 load（-n4 worker×12 BLAS 线程 load≈38 而真实
+     CPU≈11 核）；判断超订看真实 CPU 占用与推进（CPU 时间采样），不单看 load。
+     **线程数环境变量永不设置**（钉线程打红逐位 golden，实测裁决见 tests/python/conftest.py 注记）；
+     MPI/bitwise/子进程测试组串行沿 tools/run_python_tests.sh 既有分组，禁擅自改。
+  4. **format 门以退出码 / `grep -c 'error:'` 计数为准**（`--Werror` 输出 error: 行，
+     配 warning 计数=假绿，25c-1 事故）；子代理长门须前台长超时跑完再回传，禁以「等后台通知」
+     结束回合（多卡 turn 耗尽教训）。
 
 ## 8. 仓库管理【已定，ADR-0045，用户 2026-12-11 裁决】
 - `main` 受 GitHub branch protection 保护；一切改动走短生命周期 `feat/*` / `fix/*` 分支 →
