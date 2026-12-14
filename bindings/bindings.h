@@ -17,5 +17,7 @@ void expose_pw(pybind11::module_& scope);
 // 后者把方法挂到同一 py::class_ 上（避免单文件超长，且与 T2/T3 的实现边界同构）。
 void expose_binding(pybind11::module_& scope);
 void expose_binding_kernels(pybind11::class_<CpuCalculationContext>& wrapper);
+// wave-14/25b-2：通用 ⟨G|f⟩ 投影核（free function，无驻留状态）挂在同一子模块上。
+void expose_gf_projection(pybind11::module_& scope);
 
 } // namespace adm::binding

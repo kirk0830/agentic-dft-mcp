@@ -48,7 +48,12 @@ def calc_real_spherical_harmonic(
     order = abs(magnetic)
     legendre = _associated_legendre(order, angular_momentum, cos_theta, sin_theta)
     azimuthal = np.cos(order * phi) if magnetic >= 0 else np.sin(order * phi)
-    return _real_harmonic_norm(angular_momentum, magnetic, order) * legendre * azimuthal
+    values = _real_harmonic_norm(angular_momentum, magnetic, order) * legendre * azimuthal
+    if angular_momentum >= 1:
+        # 零向量（G+k=0，取向无定义）：l≥1 → 0（C++ 防御置零为权威契约，wave-14/25b-1 裁决）；
+        # l=0 的各向同性常数不受影响。原递推在零向量处会给出非零的极值，故在此显式补齐。
+        values[np.all(directions == 0.0, axis=1)] = 0.0
+    return values
 
 
 def _associated_legendre(

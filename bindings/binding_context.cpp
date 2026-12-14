@@ -819,6 +819,7 @@ void expose_binding(py::module_& scope) {
             "（取自 kb_c() 的物种对角块，跨物种块恒 0）。");
 
     expose_binding_kernels(wrapper);
+    expose_gf_projection(scope);
 }
 
 } // namespace adm::binding
