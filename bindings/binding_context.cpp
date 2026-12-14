@@ -818,6 +818,129 @@ void expose_binding(py::module_& scope) {
             "物种 kappa 的 KB 耦合块 D_κ（长 rank_κ²，Hartree 行主序），Python 填"
             "（取自 kb_c() 的物种对角块，跨物种块恒 0）。");
 
+    // ---- wave-14/25c-1：pwproj F 组（⟨G|f⟩ 投影驻留；staging 内容由 Python 非热点原语填）----
+    wrapper
+        .def(
+            "prepare_pwproj",
+            [](CpuCalculationContext& context, std::size_t natom, py::handle angular_by_species,
+               py::handle indices_by_species, const std::vector<std::size_t>& radial_sizes) {
+                require_setup(context, "prepare_pwproj");
+                require_ready(context.kb_ready(), "prepare_pwproj");
+                require_ready(context.forces_ready(), "prepare_pwproj");
+                if (natom < 1) {
+                    throw py::value_error("natom 至少为 1");
+                }
+                if (natom != context.forces_natom()) {
+                    throw py::value_error(
+                        "natom 必须等于 prepare_forces 的原子数（positions 槽共用；当前 " +
+                        std::to_string(context.forces_natom()) + "，收到 " + std::to_string(natom) +
+                        "）");
+                }
+                const std::vector<std::span<const int>> angular =
+                    const_flat_spans<int>(angular_by_species, "angular_by_species");
+                const std::vector<std::span<const int>> indices =
+                    const_flat_spans<int>(indices_by_species, "radial_indices_by_species");
+                if (angular.empty()) {
+                    throw py::value_error("angular_by_species 至少一项（每物种一条通道族）");
+                }
+                if (indices.size() != angular.size()) {
+                    throw py::value_error(
+                        "radial_indices_by_species 的物种数必须等于 angular_by_species");
+                }
+                if (radial_sizes.size() != angular.size()) {
+                    throw py::value_error("radial_sizes 的物种数必须等于 angular_by_species");
+                }
+                for (const std::size_t size : radial_sizes) {
+                    if (size < 1) {
+                        throw py::value_error("radial_sizes 的每一项至少为 1");
+                    }
+                }
+                context.prepare_pwproj(natom, angular, indices, radial_sizes);
+            },
+            py::arg("natom"), py::arg("angular_by_species"), py::arg("radial_indices_by_species"),
+            py::arg("radial_sizes"),
+            "备料 F 组（pwproj）：逐物种径向 staging + per-k 投影系数槽 + scratch。纯尺寸计算，\n"
+            "不调数值核。angular_by_species = list[int32]（逐物种 l，ragged，**须按 (l,ζ) 升序**，\n"
+            "乱序 ValueError）；radial_indices_by_species = list[int32]（逐物种 ζ，同规则）；\n"
+            "radial_sizes 逐物种径向网格点数（≥1）。须 setup + prepare_kb + prepare_forces 之后。\n"
+            "per-k 输出列块按物种升序首尾相接（块长见 pwproj_columns(kappa)）。")
+        .def_property_readonly("pwproj_ready", &CpuCalculationContext::pwproj_ready,
+                               "prepare_pwproj 是否已完成。")
+        .def_property_readonly("pwproj_natom", &CpuCalculationContext::pwproj_natom,
+                               "prepare_pwproj 的原子数（= prepare_forces 的原子数）。")
+        .def_property_readonly("pwproj_nspecies", &CpuCalculationContext::pwproj_nspecies,
+                               "prepare_pwproj 的逐物种通道族数。")
+        .def_property_readonly("pwproj_column_total", &CpuCalculationContext::pwproj_column_total,
+                               "pwproj_p 的列数（Σ_κ ncol_κ）。")
+        .def("pwproj_channel_count", &CpuCalculationContext::pwproj_channel_count,
+             py::arg("kappa") = 0, "物种 kappa 的通道数 nchan_κ（pwproj_radial 的行数）。")
+        .def("pwproj_radial_size", &CpuCalculationContext::pwproj_radial_size, py::arg("kappa") = 0,
+             "物种 kappa 的径向网格点数 nmesh_κ（pwproj_radial 的行宽）。")
+        .def("pwproj_columns", &CpuCalculationContext::pwproj_columns, py::arg("kappa") = 0,
+             "物种 kappa 的投影列块长 ncol_κ。")
+        .def(
+            "pwproj_radial",
+            [](py::object self, std::size_t kappa) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.pwproj_ready(), "pwproj_radial");
+                require_bounds(kappa, context.pwproj_nspecies(), "kappa");
+                return double_flat(std::move(self), context.pwproj_radial(kappa));
+            },
+            py::arg("kappa") = 0,
+            "物种 kappa 的 r·f(r) 通道表（长 nchan_κ·nmesh_κ，每通道一张串联）可写；Python 自行\n"
+            "reshape 为 (nchan_κ, nmesh_κ)。")
+        .def(
+            "pwproj_angular_momenta",
+            [](py::object self, std::size_t kappa) {
+                const CpuCalculationContext& context = self.cast<const CpuCalculationContext&>();
+                require_ready(context.pwproj_ready(), "pwproj_angular_momenta");
+                require_bounds(kappa, context.pwproj_nspecies(), "kappa");
+                return int32_flat(std::move(self), context.pwproj_angular_momenta(kappa));
+            },
+            py::arg("kappa") = 0, "物种 kappa 的逐通道角量子数 l（int32 只读，长 nchan_κ）。")
+        .def(
+            "pwproj_radial_indices",
+            [](py::object self, std::size_t kappa) {
+                const CpuCalculationContext& context = self.cast<const CpuCalculationContext&>();
+                require_ready(context.pwproj_ready(), "pwproj_radial_indices");
+                require_bounds(kappa, context.pwproj_nspecies(), "kappa");
+                return int32_flat(std::move(self), context.pwproj_radial_indices(kappa));
+            },
+            py::arg("kappa") = 0, "物种 kappa 的逐通道 ζ（同 l 内径向函数编号，int32 只读）。")
+        .def(
+            "pwproj_grid_radius",
+            [](py::object self, std::size_t kappa) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.pwproj_ready(), "pwproj_grid_radius");
+                require_bounds(kappa, context.pwproj_nspecies(), "kappa");
+                return double_flat(std::move(self), context.pwproj_grid_radius(kappa));
+            },
+            py::arg("kappa") = 0,
+            "物种 kappa 的径向网格 r（长 nmesh_κ，Bohr）可写（UPF 原样或 25a-i 重采样三元组）。")
+        .def(
+            "pwproj_grid_weights",
+            [](py::object self, std::size_t kappa) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.pwproj_ready(), "pwproj_grid_weights");
+                require_bounds(kappa, context.pwproj_nspecies(), "kappa");
+                return double_flat(std::move(self), context.pwproj_grid_weights(kappa));
+            },
+            py::arg("kappa") = 0,
+            "物种 kappa 的径向积分权重（长 nmesh_κ；rab 对应 A 路线，重采样路径给节点权重×函数值）"
+            "可写。")
+        .def(
+            "pwproj_p",
+            [](py::object self, std::size_t ik) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.pwproj_ready(), "pwproj_p");
+                require_bounds(ik, context.nk(), "ik");
+                return complex_matrix(std::move(self), context.pwproj_p(ik),
+                                      wave_count(context, ik), context.pwproj_column_total());
+            },
+            py::arg("ik"),
+            "第 ik 个 k 的投影系数 P (ng_w(ik), pwproj_column_total()) complex128，可写；\n"
+            "由 pwproj(ik) 覆盖写（列块按物种升序相接）。驻留视图，不搬运 G 规模数据。");
+
     expose_binding_kernels(wrapper);
     expose_pwproj(scope);
 }

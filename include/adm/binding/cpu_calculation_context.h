@@ -267,6 +267,51 @@ public:
     std::span<std::complex<double>> stress_kb_projector_derivative() noexcept; // ng_w_max·rank
     std::span<std::complex<double>> stress_kb_derivative_local() noexcept;     // nband·rank
 
+    // ---- wave-14/25c-1（pwproj 驻留绑定，纯追加；T2/T3* 既有签名不变）----
+    // 备料 F 组：通用 ⟨G|f⟩ 投影（ADR-0052 D5/D7）的 per-species 径向 staging + per-k 投影系数槽。
+    // 纯尺寸计算 + Buffer 构造，**不调数值核**（沿 prepare_forces 先例）；须 setup + prepare_kb
+    // （g_shifted 的球内行数）+ prepare_forces（positions() 槽在本组之后由 wrapper 消费）。可重入。
+    // **通道元数据校验在备料期**：l/ζ 非负、同物种内按 (l, ζ) 升序；乱序/形状不符抛
+    // std::invalid_argument（核内零分配不重排，禁静默）。
+    // **per-k 列块契约**：pwproj_p(ik) 是 (ng_w(ik), Σ_κ ncol_κ) 行主序；列按 `kappa` 升序首尾
+    // 相接成块、块内列序 = (l, ζ) → m → atom（由 calc_pwproj 钉死）。每物种通道族作用于
+    // positions() 的**全部** natom 原子（与 calc_pwproj 的单一 atom_positions 参数同构）。
+    // **机制 G 卡绑定临时重复**（AGENTS.md 取代闭合规则）：本组径向表与 forces 组
+    // beta_radial/grid_radius/grid_weights 数据同源（UPF β），本卡独立保管、不动已验收 forces
+    // 链；统一义务登记 **25d**（KB 迁移时 forces 链改消费 pwproj 输出、径向槽族归一）。
+    void prepare_pwproj(std::size_t natom,
+                        std::span<const std::span<const int>> angular_momenta_by_species,
+                        std::span<const std::span<const int>> radial_indices_by_species,
+                        std::span<const std::size_t> radial_sizes);
+    bool pwproj_ready() const noexcept;
+    std::size_t pwproj_natom() const noexcept;
+    std::size_t pwproj_nspecies() const noexcept;
+    // 逐物种形状记账（`kappa` 缺省 0 = 单物种退化；越界为调用方错误）。
+    std::size_t pwproj_channel_count(std::size_t kappa = 0) const noexcept; // 通道数 nchan_κ
+    std::size_t pwproj_radial_size(std::size_t kappa = 0) const noexcept; // 径向网格点数 nmesh_κ
+    std::size_t pwproj_columns(std::size_t kappa = 0) const noexcept;     // 列块长 ncol_κ
+    std::size_t pwproj_column_total() const noexcept;                     // Σ_κ ncol_κ
+
+    // F-staging 视图（非 const：内容由调用方/Python 填）。长度见各条注释；通道元数据（int）
+    // 在 prepare 期一次拷入、只读导出（沿 D 组「整数元数据非 Buffer」先例）。
+    std::span<double> pwproj_radial(std::size_t kappa = 0) noexcept; // nchan_κ·nmesh_κ，r·f 原样
+    std::span<const int> pwproj_angular_momenta(std::size_t kappa = 0) const noexcept; // nchan_κ
+    std::span<const int> pwproj_radial_indices(std::size_t kappa = 0) const noexcept;  // nchan_κ
+    std::span<double> pwproj_grid_radius(std::size_t kappa = 0) noexcept;  // nmesh_κ，Bohr
+    std::span<double> pwproj_grid_weights(std::size_t kappa = 0) noexcept; // nmesh_κ，rab
+    // per-k 投影系数（核写）：(ng_w(ik), pwproj_column_total()) complex128 行主序。
+    std::span<std::complex<double>> pwproj_p(std::size_t ik) noexcept;
+    std::span<const std::complex<double>> pwproj_p(std::size_t ik) const noexcept;
+
+    // F-scratch（核写）视图；容量按 include/adm/scf/pwproj.h 的 scratch 契约上界
+    // （ng_w_max / 最大网格 / 最大列块）；wrapper 按本次 ng/网格/块长取前缀。
+    std::span<double> pwproj_g_norm() noexcept;         // ng_w_max
+    std::span<double> pwproj_unit_vectors() noexcept;   // 3·ng_w_max
+    std::span<double> pwproj_integrand() noexcept;      // max_κ nmesh_κ
+    std::span<double> pwproj_radial_fourier() noexcept; // ng_w_max
+    std::span<double> pwproj_harmonic() noexcept;       // ng_w_max
+    std::span<std::complex<double>> pwproj_block() noexcept; // ng_w_max·max_κ ncol_κ（逐物种中转）
+
 private:
     // 释放 T3a A/B 组（setup 重建/clean 时）；标志复位，故 prepare 须重跑。
     void release_prepared() noexcept;
@@ -418,6 +463,25 @@ private:
     std::vector<std::size_t> stress_rank_by_species_;
     double stress_alpha_ = 0.0;
     bool stress_ready_ = false;
+    // wave-14/25c-1 F 组（pwproj）：per-species 径向 staging（int 元数据非 Buffer）+ per-k 投影
+    // 系数槽 + scratch（核写）+ 逐物种列块记账。
+    std::vector<Buffer<double>> pwproj_radial_;
+    std::vector<std::vector<int>> pwproj_angular_momenta_;
+    std::vector<std::vector<int>> pwproj_radial_indices_;
+    std::vector<Buffer<double>> pwproj_grid_radius_;
+    std::vector<Buffer<double>> pwproj_grid_weights_;
+    std::vector<Buffer<std::complex<double>>> pwproj_p_;
+    Buffer<double> pwproj_g_norm_;
+    Buffer<double> pwproj_unit_vectors_;
+    Buffer<double> pwproj_integrand_;
+    Buffer<double> pwproj_radial_fourier_;
+    Buffer<double> pwproj_harmonic_;
+    Buffer<std::complex<double>> pwproj_block_;
+    std::vector<std::size_t> pwproj_columns_by_species_;
+    std::vector<std::size_t> pwproj_radial_by_species_;
+    std::size_t pwproj_natom_ = 0;
+    std::size_t pwproj_column_total_ = 0;
+    bool pwproj_ready_ = false;
     Buffer<fftw_plan> plans_wave_; // 最后声明：析构先于工作缓冲
     Buffer<fftw_plan> plans_density_;
     int n_threads_ = 1;

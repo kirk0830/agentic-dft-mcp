@@ -805,6 +805,26 @@ if(ADM_HAS_MPI)
     TIMEOUT 300)
 endif()
 
+# pwproj 投影核的驻留绑定（wave-14/25c-1，ADR-0052 D5/D7 + ADR-0053）：prepare_pwproj 纯尺寸
+# 备料 + context_pwproj wrapper 对 25b-2 golden（Si/H 真实 β natom=2 + 合成 l=2,3 + G+k=0）逐列
+# ≤1e-12、wrapper vs 手工 free-chain 逐位一致、scratch 毒化/输出覆盖写/staging 真消费、多物种
+# 列块 = 单物种结果首尾相接（逐位）、零通道与空球退化、备料期乱序 l/ζ 与形状不符拒绝、
+# prepare/调用守卫（death test）。
+adm_add_unit_test(context_pwproj_test)
+target_compile_definitions(context_pwproj_test PRIVATE
+  ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+if(ADM_HAS_MPI)
+  add_test(NAME context_pwproj_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:context_pwproj_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(context_pwproj_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
+    TIMEOUT 300)
+  set_tests_properties(context_pwproj_test_mpi2 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
+    TIMEOUT 300)
+endif()
+
 # 变长散播原语（wave-3/16a-7-M2a，ADR-0041 D4/F5/D7）：gatherv 的镜像，PUSH_FIELD 数据平面用。
 # 钉不均匀段长、零计数 rank、全 dtype（f64/c128/i32/i64/u8/bool）、非零 root 与非 root 不写
 # 本地尾哨兵，以及 scatterv∘gatherv 往返逐位恒等。

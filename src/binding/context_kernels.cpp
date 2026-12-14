@@ -1,5 +1,6 @@
 #include "adm/binding/context_kernels.h"
 
+#include <algorithm>
 #include <cassert>
 
 #include "adm/core/buffer.h"
@@ -7,6 +8,7 @@
 #include "adm/pw/hpsi.h"
 #include "adm/scf/matrixfree.h"
 #include "adm/scf/potential.h"
+#include "adm/scf/pwproj.h"
 #include "adm/scf/rho.h"
 
 namespace adm {
@@ -445,6 +447,58 @@ StressStatus context_stress_flux_spin(CpuCalculationContext& context,
         gradient.subspan(slab, slab), gradient.subspan(2U * slab, slab),
         gradient.subspan(3U * slab, slab), gradient.subspan(4U * slab, slab),
         gradient.subspan(5U * slab, slab), context.volume(), npt, stress_6);
+}
+
+// ---- wave-14/25c-1：pwproj 投影驻留绑定（纯提取参数 → 既有核；无 fusion、无通信）-------------
+
+void context_pwproj(CpuCalculationContext& context, std::size_t ik) {
+    assert(context.setup_done() && "context_pwproj 须先 setup");
+    assert(context.kb_ready() && "context_pwproj 须先 prepare_kb（g_shifted）");
+    assert(context.forces_ready() && "context_pwproj 须先 prepare_forces（positions）");
+    assert(context.pwproj_ready() && "context_pwproj 须先 prepare_pwproj");
+    assert(ik < context.nk() && "context_pwproj 的 k 点下标越界");
+
+    const std::size_t ng = context.map_wave(ik).ngmax;
+    const std::size_t column_total = context.pwproj_column_total();
+    std::span<Complex> output = context.pwproj_p(ik);
+    assert(output.size() == ng * column_total && "pwproj_p(ik) 须为 (ng_w(ik), Σ_κ ncol_κ)");
+    if (ng == 0U || column_total == 0U) {
+        return; // 空球 / 零通道退化：无列可写（scratch 也不必触碰；核契约同样允许空输入）
+    }
+
+    const std::size_t nspecies = context.pwproj_nspecies();
+    const std::span<const double> positions = context.positions();
+    const std::span<const double> g_shifted = context.g_shifted(ik);
+    // scratch 按 pwproj.h 契约精确裁到本次 ng / 网格 / 块长（容量是上界，长度必须精确）。
+    std::span<double> g_norm = context.pwproj_g_norm().first(ng);
+    std::span<double> unit_vectors = context.pwproj_unit_vectors().first(3U * ng);
+    std::span<double> radial_fourier = context.pwproj_radial_fourier().first(ng);
+    std::span<double> harmonic = context.pwproj_harmonic().first(ng);
+
+    std::size_t column_offset = 0U;
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        const std::size_t columns = context.pwproj_columns(kappa);
+        if (columns > 0U) {
+            const std::span<double> grid_radius = context.pwproj_grid_radius(kappa);
+            std::span<double> integrand = context.pwproj_integrand().first(grid_radius.size());
+            // 单物种直接写 pwproj_p（无中转）；多物种逐块写 block scratch 再散播到列块。
+            std::span<Complex> block =
+                nspecies == 1U ? output : context.pwproj_block().first(ng * columns);
+            calc_pwproj(context.pwproj_radial(kappa), context.pwproj_angular_momenta(kappa),
+                        context.pwproj_radial_indices(kappa), positions, g_shifted, grid_radius,
+                        context.pwproj_grid_weights(kappa), g_norm, unit_vectors, integrand,
+                        radial_fourier, harmonic, block);
+            if (nspecies != 1U) {
+                for (std::size_t row = 0; row < ng; ++row) {
+                    std::copy_n(block.begin() + static_cast<std::ptrdiff_t>(row * columns),
+                                columns,
+                                output.begin() +
+                                    static_cast<std::ptrdiff_t>(row * column_total + column_offset));
+                }
+            }
+        }
+        column_offset += columns;
+    }
 }
 
 } // namespace adm
