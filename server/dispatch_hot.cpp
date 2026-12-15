@@ -944,11 +944,12 @@ void dispatch_stress_nonlocal(CpuCalculationContext& context, std::span<const Fi
         return;
     }
     std::array<double, 6> stress{};
-    // MPI 轨径向表仍取 D 组槽（server 无 pwproj F 组；25d-3b 豁免，延 25e 闭合）。
-    const StressStatus status =
-        context_stress_nonlocal(context, static_cast<std::size_t>(ik), occupation, angular,
-                                kb_overlap, context.beta_radial(slot), context.grid_radius(slot),
-                                context.grid_weights(slot), stress, slot);
+    // MPI 轨径向表取 D 组槽（server 无 pwproj F 组；25d-3b 豁免，延 25e 闭合）；耦合仍传 E 组
+    // stress_kb_coupling 槽（25f-4 单核双源：MPI-only 临时态，25e 闭合）。
+    const StressStatus status = context_stress_nonlocal(
+        context, static_cast<std::size_t>(ik), occupation, angular, kb_overlap,
+        context.stress_kb_coupling(slot), context.beta_radial(slot), context.grid_radius(slot),
+        context.grid_weights(slot), stress, slot);
     if (status != StressStatus::OK) {
         answer_kernel_status(OP_STRESS_NONLOCAL, "STRESS_NONLOCAL", status, reply_op,
                              reply_payload);

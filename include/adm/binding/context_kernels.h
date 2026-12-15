@@ -75,8 +75,9 @@ void context_g_to_grid(CpuCalculationContext& context,
 // nk()；
 //   逐 k nb_occ ≤ nband()；angular/presence outer == forces_nspecies()；
 //   force_result.size() == 3·forces_natom()。
-// **KB 非局域项消费全局驻留 kb_p(ik)/kb_c() + 物种列块偏移**（25d-3a；kb_p 内容须已由
-// prepare_kb 之后的 Python push 或 context_kb_from_pwproj 填好，沿既有 context 调用序）。
+// **KB 非局域项消费全局驻留 kb_p(ik) + 逐物种耦合块 + 物种列块偏移**（25d-3a；25f-4 块化，
+// kb_p 内容须已由 prepare_kb 之后的 Python push 或 context_kb_from_pwproj 填好，沿既有 context
+// 调用序）。
 // ρ_total 约定：调用前 Python 把累加价密度写进 rho_grid() 视图（staging 角色）。
 // vxc_slab：potential_ready() ? vxc_grid() 视图 : 空 span（MISSING_VXC 由核判，包装不读
 // presence）。 物种循环/mask-scatter/三处归约/Ewald 耦合/两次 FFT 全在核内；包装只刷新 per-k 驻留
@@ -105,15 +106,19 @@ StressStatus context_stress_kinetic(CpuCalculationContext& context, std::size_t 
                                     std::span<const double> occupation, std::span<double> stress_6);
 
 // 逐 k 非局域（NCPP）项：becp = ⟨n|β⟩ (nb_occ, rank_κ) 是**调用方给的全局量**
-// （Python 由驻留 wfc 与 kb_p 收缩得到；核不重算 hpsi_kb）；耦合块/positions 取 `kappa`
-// 物种的 E 组 staging；**径向表显式入参**（beta_radial/grid_radius/grid_weights）——threads
-// 绑定传 F 组（pwproj）视图，MPI dispatch 传 D 组视图（25d-3b 机制 G 单核双源入参分轨）。
+// （Python 由驻留 wfc 与 kb_p 收缩得到；核不重算 hpsi_kb）；positions 取 `kappa` 物种的
+// E 组 staging；**径向表显式入参**（beta_radial/grid_radius/grid_weights）——threads 绑定传
+// F 组（pwproj）视图，MPI dispatch 传 D 组视图（25d-3b 机制 G 单核双源入参分轨）。
+// **耦合块单核双源（25f-4 / ADR-0055 D2，显式入参）**：`channel_coupling` 传物种 kappa 的
+// `(rank_κ, rank_κ)` 耦合块——threads 绑定传驻留逐物种耦合块 `kb_c_block(kappa)`，MPI
+// dispatch 仍传 E 组 `stress_kb_coupling(kappa)`（MPI-only 临时态，25e 闭合）。禁第二套应力核。
 // `kappa` 缺省 0 = 单物种退化（既有调用逐字不变）。
 StressStatus context_stress_nonlocal(
     CpuCalculationContext& context, std::size_t ik, std::span<const double> occupation,
     std::span<const int> angular_momenta, std::span<const std::complex<double>> kb_overlap,
-    std::span<const double> beta_radial, std::span<const double> grid_radius,
-    std::span<const double> grid_weights, std::span<double> stress_6, std::size_t kappa = 0);
+    std::span<const double> channel_coupling, std::span<const double> beta_radial,
+    std::span<const double> grid_radius, std::span<const double> grid_weights,
+    std::span<double> stress_6, std::size_t kappa = 0);
 
 // Hartree 项：ρ(G) 取 rho_g() 驻留、G 球与 |G|² 取 stress staging；hartree_energy 是 E_H
 // （Hartree，含 G=0 的零点约定由调用方保证，核只跳 |G|² > 0 的流量项）。

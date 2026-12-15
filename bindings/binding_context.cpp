@@ -227,7 +227,9 @@ void expose_binding(py::module_& scope) {
             },
             py::arg("angular_momenta"), py::arg("natom"),
             "备料 B 组（per-k cache 存储 + applier scratch）。rank 由 kb_column_rank 计数。\n"
-            "只 own 存储：kinetic/g_shifted/kb_p/kb_c 的内容由 Python 非热点原语填。")
+            "只 own 存储：kinetic/g_shifted/kb_p/耦合块的内容由非热点原语填；KB 耦合以逐物种"
+            "块存储（25f-4），prepare_forces 后按物种重划。重入仍清零重划（旧语义：新 KB 分配"
+            "须重推耦合；25f-4a）。")
         .def(
             "prepare_rho",
             [](CpuCalculationContext& context) {
@@ -287,7 +289,9 @@ void expose_binding(py::module_& scope) {
             "备料 D 组：forces scratch + UPF/positions/charges staging + 驻留 span 表。\n"
             "angular_by_species = list[int32]（逐物种角量子数，ragged）；radial_sizes 逐物种\n"
             "径向网格点数；presence uint8（0=无 NLCC）；species_index int32（空=单袋）；\n"
-            "cutoff_rho_hartree 为正。须 setup + prepare_eigensolve + prepare_kb 之后。")
+            "cutoff_rho_hartree 为正。须 setup + prepare_eigensolve + prepare_kb 之后。\n"
+            "KB 耦合块生命周期（25f-4a）：重入时物种列偏移逐值相同 ⇒ 保留块内容；偏移变更 ⇒\n"
+            "清零重划（须重 push）。")
 
         // ---- 标量访问器（只读状态；未 prepare 时为 0）----
         .def_property_readonly("ngrid_x", &CpuCalculationContext::ngrid_x, "FFT 网格 x 点数。")
@@ -421,14 +425,74 @@ void expose_binding(py::module_& scope) {
             py::arg("ik"), "第 ik 个 k 的 KB 投影子 P (ng_w(ik), kb_rank) complex128，可写。")
         .def(
             "kb_c",
-            [](py::object self) {
-                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+            [](CpuCalculationContext& context) {
                 require_ready(context.kb_ready(), "kb_c");
                 const std::size_t rank = context.kb_rank();
-                return matrix_view(std::move(self), py::dtype::of<double>(), context.kb_c().data(),
-                                   rank, rank, false);
+                // 25f-4（ADR-0055 D2）：驻留是逐物种耦合块（无全 C 矩阵）⇒ 本访问器是**观测
+                // 重建**（从块重建全矩阵到自有 numpy 数组；只读观测，写入不落块存储）。
+                py::array_t<double> observed = zeroed_matrix<double>(rank, rank);
+                context.write_kb_c(std::span<double>(observed.mutable_data(), rank * rank));
+                observed.attr("setflags")(false);
+                return observed;
             },
-            "KB 耦合矩阵 C (kb_rank, kb_rank) float64，可写（与 k 无关，单份）。")
+            "KB 耦合矩阵 C (kb_rank, kb_rank) float64 的**观测重建**（从逐物种耦合块重建，只读"
+            "观测副本；热路径禁调。写全矩阵请用 push_kb_c 适配器 / push_kb_c_block 新 push 面）。")
+        .def(
+            "kb_c_block",
+            [](py::object self, std::size_t kappa) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.kb_ready(), "kb_c_block");
+                require_bounds(kappa, context.kb_c_block_count(), "kappa");
+                const std::size_t rank = context.kb_c_block_rank(kappa);
+                return matrix_view(std::move(self), py::dtype::of<double>(),
+                                   context.kb_c_block(kappa).data(), rank, rank, false);
+            },
+            py::arg("kappa"),
+            "物种 kappa 的 KB 耦合块 D_κ (rank_κ, rank_κ) float64 零拷贝视图（**单一权威存储**；"
+            "跨物种块外恒 0 不物化）。生命周期（25f-4a）：prepare_forces 同偏移重入保内容、异偏移"
+            "清零；prepare_kb 重入清零。kappa 缺省场景见 kb_c_block_count()。")
+        .def(
+            "push_kb_c_block",
+            [](CpuCalculationContext& context, std::size_t kappa, py::handle values) {
+                require_ready(context.kb_ready(), "push_kb_c_block");
+                require_bounds(kappa, context.kb_c_block_count(), "kappa");
+                const std::size_t width = context.kb_c_block_rank(kappa);
+                py::array array = checked_array(values, py::dtype::of<double>(), "kb_c_block");
+                if (static_cast<std::size_t>(array.size()) != width * width) {
+                    throw py::value_error("kb_c_block 元素数必须为 rank_κ²（" +
+                                          std::to_string(width * width) + "），实际 " +
+                                          std::to_string(static_cast<std::size_t>(array.size())));
+                }
+                context.push_kb_c_block(
+                    kappa, std::span<const double>(static_cast<const double*>(array.data()),
+                                                   width * width));
+            },
+            py::arg("kappa"), py::arg("values"),
+            "新 push 面（25f-4）：把物种 kappa 的耦合块 D_κ（row-major rank_κ² float64）写进块"
+            "存储（小表下行，ADR-0053 D1）。elements 形状任意，C 连续 float64 numpy 数组。")
+        .def(
+            "push_kb_c_full",
+            [](CpuCalculationContext& context, py::handle values) {
+                require_ready(context.kb_ready(), "push_kb_c_full");
+                const std::size_t rank = context.kb_rank();
+                py::array array = checked_array(values, py::dtype::of<double>(), "kb_c");
+                if (static_cast<std::size_t>(array.size()) != rank * rank) {
+                    throw py::value_error("kb_c 元素数必须为 kb_rank²（" +
+                                          std::to_string(rank * rank) + "），实际 " +
+                                          std::to_string(static_cast<std::size_t>(array.size())));
+                }
+                context.push_kb_c_full(
+                    std::span<const double>(static_cast<const double*>(array.data()), rank * rank));
+                py::array_t<double> observed = zeroed_matrix<double>(rank, rank);
+                context.write_kb_c(std::span<double>(observed.mutable_data(), rank * rank));
+                observed.attr("setflags")(false);
+                return observed;
+            },
+            py::arg("values"),
+            "**全矩阵适配器**（25f-4 卡绑定临时态，25e-3 通道删除时一并删）：收 (kb_rank,"
+            "kb_rank) 全 C → 按物种列偏移切块存入块存储（跨物种块外元素丢弃），返回观测重建。")
+        .def_property_readonly("kb_c_block_count", &CpuCalculationContext::kb_c_block_count,
+                               "KB 耦合块数（prepare_kb 后单块；prepare_forces 后 = 物种数）。")
         .def(
             "rho_complex",
             [](py::object self) {
@@ -670,8 +734,8 @@ void expose_binding(py::module_& scope) {
                                "prepare_stress 的逐物种槽数（= prepare_forces 的物种数）。")
         .def("stress_projector_count", &CpuCalculationContext::stress_projector_count,
              py::arg("kappa") = 0, "物种 kappa 的投影子数 nproj_κ（beta_radial 的表行数）。")
-        .def("stress_radial_size", &CpuCalculationContext::stress_radial_size,
-             py::arg("kappa") = 0, "物种 kappa 的径向网格点数 nmesh_κ。")
+        .def("stress_radial_size", &CpuCalculationContext::stress_radial_size, py::arg("kappa") = 0,
+             "物种 kappa 的径向网格点数 nmesh_κ。")
         .def("stress_kb_rank", &CpuCalculationContext::stress_kb_rank, py::arg("kappa") = 0,
              "物种 kappa 的 KB 列秩（becp 列块长；Σ_κ 等于全系统 kb_rank）。")
         .def(

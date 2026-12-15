@@ -168,6 +168,41 @@ inline std::vector<double> build_kb_coupling(std::span<const KbSpeciesInput> spe
     return coupling;
 }
 
+//: 25f-4（ADR-0055 D2）：把全矩阵 C 按物种列偏移切成逐物种 D_κ 块（**测试夹具**；生产块存储
+//: 由 CpuCalculationContext 直接持有 / push_kb_c_full 适配器切块）。
+inline std::vector<std::vector<double>> split_kb_blocks(std::span<const double> full_coupling,
+                                                        std::span<const std::size_t> offsets) {
+    std::vector<std::vector<double>> blocks;
+    if (offsets.size() < 2U) {
+        return blocks;
+    }
+    const std::size_t rank = offsets.back();
+    blocks.reserve(offsets.size() - 1U);
+    for (std::size_t kappa = 0; kappa + 1U < offsets.size(); ++kappa) {
+        const std::size_t begin = offsets[kappa];
+        const std::size_t width = offsets[kappa + 1U] - begin;
+        std::vector<double> block(width * width, 0.0);
+        for (std::size_t row = 0; row < width; ++row) {
+            for (std::size_t column = 0; column < width; ++column) {
+                block[row * width + column] = full_coupling[(begin + row) * rank + begin + column];
+            }
+        }
+        blocks.push_back(std::move(block));
+    }
+    return blocks;
+}
+
+//: 块存储 → span-of-spans 视图（供 kernel 入参；调用方保证块存储存活）。
+inline std::vector<std::span<const double>>
+kb_block_spans(const std::vector<std::vector<double>>& blocks) {
+    std::vector<std::span<const double>> spans;
+    spans.reserve(blocks.size());
+    for (const std::vector<double>& block : blocks) {
+        spans.emplace_back(block);
+    }
+    return spans;
+}
+
 inline KbProjection build_kb_projection(std::span<const KbSpeciesInput> species,
                                         std::span<const double> atom_positions,
                                         std::span<const double> g_shifted) {

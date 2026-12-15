@@ -156,8 +156,12 @@ def impl_of(session: object) -> object:
 
 
 def group_ready(session: object, group: str) -> bool:
-    """该 allocate 组是否已就绪（未 setup / 已 clean 时一律 False）。"""
-    return bool(getattr(session, READY_ATTR[group], False))
+    """该 allocate 组是否已就绪（未 setup / 已 clean / 该轨无此组时一律 False）。"""
+    try:
+        return bool(getattr(session, READY_ATTR[group], False))
+    except NotImplementedError:
+        # 无该组的轨（如 MPI/GPU 无 pwproj F 组）：就绪位探测视为未就绪，不抛异常。
+        return False
 
 
 def field_indices(session: object, spec: FieldSpec) -> tuple[int | None, ...]:

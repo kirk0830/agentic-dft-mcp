@@ -66,10 +66,10 @@ DavidsonStatus context_eigensolve(CpuCalculationContext& context, std::size_t ik
     DavidsonApplier apply_h = make_hpsi_applier(
         context.comm(), context.partition_wave(), map, context.ngrid_x(), context.ngrid_y(),
         context.ngrid_z(), context.stick_columns_wave(), context.kinetic(ik),
-        context.potential_grid(), context.kb_p(ik), context.kb_rank(), context.kb_c(),
-        context.volume(), context.slab_work(), context.stick_work_wave(), context.send_buf(),
-        context.recv_buf(), context.plans_wave(), span_of(band_potential),
-        span_of(context.kb_overlap()), span_of(context.kb_projected()));
+        context.potential_grid(), context.kb_p(ik), context.kb_rank(), context.kb_c_block_views(),
+        context.kb_c_block_offsets(), context.volume(), context.slab_work(),
+        context.stick_work_wave(), context.send_buf(), context.recv_buf(), context.plans_wave(),
+        span_of(band_potential), span_of(context.kb_overlap()), span_of(context.kb_projected()));
 
     const DavidsonApplier apply_s; // 空 = S = I（NCPP）：spsi/spsi_rotated 须 0×0
     const DenseMatrix psi_init(nband, ng_w, ng_w, front);
@@ -107,10 +107,10 @@ void context_hpsi(CpuCalculationContext& context, std::size_t ik, const DenseMat
     hpsi(context.comm(), context.partition_wave(), context.map_wave(ik), context.ngrid_x(),
          context.ngrid_y(), context.ngrid_z(), context.stick_columns_wave(),
          {psi_borrowed.data(), nband * ng_w}, nband, context.kinetic(ik), context.potential_grid(),
-         context.kb_p(ik), context.kb_rank(), context.kb_c(), context.volume(),
-         {result_borrowed.data(), nband * ng_w}, context.slab_work(), context.stick_work_wave(),
-         context.send_buf(), context.recv_buf(), context.plans_wave(),
-         span_of(context.band_potential()), span_of(context.kb_overlap()),
+         context.kb_p(ik), context.kb_rank(), context.kb_c_block_views(),
+         context.kb_c_block_offsets(), context.volume(), {result_borrowed.data(), nband * ng_w},
+         context.slab_work(), context.stick_work_wave(), context.send_buf(), context.recv_buf(),
+         context.plans_wave(), span_of(context.band_potential()), span_of(context.kb_overlap()),
          span_of(context.kb_projected()));
 }
 
@@ -249,8 +249,8 @@ ForcesStatus context_forces(CpuCalculationContext& context,
         context.positions(), species_index, context.volume(), context.rho_grid(), vxc_slab,
         context.vloc_species_views(), context.core_species_views(), nlcc_presence_by_species,
         angular_momenta_by_species, context.species_column_offsets(), context.kb_p_views(),
-        context.kb_c(), context.forces_cutoff_rho_hartree(), alpha, context.charges(), wfc_views,
-        occupations_by_k, shifted_views, kweights, context.forces_grid_scratch(),
+        context.kb_c_block_views(), context.forces_cutoff_rho_hartree(), alpha, context.charges(),
+        wfc_views, occupations_by_k, shifted_views, kweights, context.forces_grid_scratch(),
         context.forces_field_g(), context.forces_g_cart(), context.forces_g_squared(),
         context.forces_kinetic(), context.slab_work(), context.stick_work_density(),
         context.send_buf(), context.recv_buf(), context.plans_density(), context.force_work(),
@@ -299,23 +299,24 @@ StressStatus context_stress_kinetic(CpuCalculationContext& context, std::size_t 
 StressStatus context_stress_nonlocal(
     CpuCalculationContext& context, std::size_t ik, std::span<const double> occupation,
     std::span<const int> angular_momenta, std::span<const std::complex<double>> kb_overlap,
-    std::span<const double> beta_radial, std::span<const double> grid_radius,
-    std::span<const double> grid_weights, std::span<double> stress_6, std::size_t kappa) {
+    std::span<const double> channel_coupling, std::span<const double> beta_radial,
+    std::span<const double> grid_radius, std::span<const double> grid_weights,
+    std::span<double> stress_6, std::size_t kappa) {
     require_stress(context);
     assert(ik < context.nk() && "stress_nonlocal 的 k 点下标越界");
     assert(stress_6.size() == 6 && "stress_6 须为 6");
     assert(kappa < context.stress_nspecies() && "stress_nonlocal 的 kappa 越界");
     const std::size_t rank = context.stress_kb_rank(kappa);
     assert(kb_overlap.size() == occupation.size() * rank && "kb_overlap 须为 (nb_occ, rank_κ)");
+    assert(channel_coupling.size() == rank * rank && "channel_coupling 须为 (rank_κ, rank_κ)");
     return calc_stress_nonlocal(
         context.comm(), occupation, occupied_bands(context, ik, occupation.size()), kb_overlap,
-        beta_radial, angular_momenta, context.stress_kb_coupling(kappa),
-        context.stress_positions(kappa), context.g_shifted(ik), grid_radius, grid_weights,
-        context.volume(), context.stress_kb_g_norm(), context.stress_kb_unit_vectors(),
-        context.stress_kb_integrand(), context.stress_kb_radial_fourier(),
-        context.stress_kb_radial_derivative(), context.stress_kb_harmonic(),
-        context.stress_kb_atom_phase(), context.stress_kb_projector_derivative(),
-        context.stress_kb_derivative_local(), stress_6);
+        beta_radial, angular_momenta, channel_coupling, context.stress_positions(kappa),
+        context.g_shifted(ik), grid_radius, grid_weights, context.volume(),
+        context.stress_kb_g_norm(), context.stress_kb_unit_vectors(), context.stress_kb_integrand(),
+        context.stress_kb_radial_fourier(), context.stress_kb_radial_derivative(),
+        context.stress_kb_harmonic(), context.stress_kb_atom_phase(),
+        context.stress_kb_projector_derivative(), context.stress_kb_derivative_local(), stress_6);
 }
 
 StressStatus context_stress_hartree(CpuCalculationContext& context, double hartree_energy,

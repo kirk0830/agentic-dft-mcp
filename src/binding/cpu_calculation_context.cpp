@@ -414,7 +414,9 @@ void CpuCalculationContext::release_prepared() noexcept {
     std::vector<Buffer<double>>().swap(kinetic_);
     std::vector<Buffer<double>>().swap(g_shifted_);
     std::vector<Buffer<Complex>>().swap(kb_p_);
-    kb_c_ = Buffer<double>();
+    std::vector<Buffer<double>>().swap(kb_c_blocks_);
+    std::vector<std::span<const double>>().swap(kb_c_block_views_);
+    std::vector<std::size_t>().swap(kb_c_block_offsets_);
     vh_g_ = Buffer<Complex>();
     vloc_g_ = Buffer<Complex>();
     vxc_grid_ = Buffer<double>();
@@ -570,6 +572,43 @@ void CpuCalculationContext::prepare_eigensolve(std::size_t nband, std::size_t ex
     eigensolve_ready_ = true;
 }
 
+bool CpuCalculationContext::kb_c_offsets_match(
+    std::span<const std::size_t> offsets) const noexcept {
+    if (offsets.size() != kb_c_block_offsets_.size() ||
+        kb_c_block_views_.size() + 1U != offsets.size()) {
+        return false;
+    }
+    for (std::size_t index = 0; index < offsets.size(); ++index) {
+        if (offsets[index] != kb_c_block_offsets_[index]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void CpuCalculationContext::layout_kb_c_blocks(std::span<const std::size_t> offsets,
+                                               bool preserve_content) {
+    assert(!offsets.empty() && offsets.front() == 0U && "KB 耦合块偏移须从 0 起");
+    // 25f-4a 生命周期契约：prepare_forces 重入且物种列偏移逐值相同 ⇒ 保留块内容（耦合只依赖
+    // 物种/列布局，不依赖 positions/bands；恢复旧 kb_c_ 语义）；偏移变更或 prepare_kb 重入 ⇒
+    // 清零重划（须重 push）。
+    if (preserve_content && kb_c_offsets_match(offsets)) {
+        return;
+    }
+    kb_c_blocks_.clear();
+    kb_c_blocks_.reserve(offsets.size() - 1U);
+    for (std::size_t kappa = 0; kappa + 1U < offsets.size(); ++kappa) {
+        const std::size_t width = offsets[kappa + 1U] - offsets[kappa];
+        kb_c_blocks_.emplace_back(width * width);
+    }
+    kb_c_block_views_.clear();
+    kb_c_block_views_.reserve(kb_c_blocks_.size());
+    for (const Buffer<double>& block : kb_c_blocks_) {
+        kb_c_block_views_.emplace_back(block.data(), block.size());
+    }
+    kb_c_block_offsets_.assign(offsets.begin(), offsets.end());
+}
+
 void CpuCalculationContext::prepare_kb(std::span<const int> angular_momenta, std::size_t natom) {
     assert(setup_done_ && "prepare_kb 须在 setup 之后");
     const std::size_t rank = kb_column_rank(angular_momenta, natom);
@@ -593,7 +632,16 @@ void CpuCalculationContext::prepare_kb(std::span<const int> angular_momenta, std
     for (std::size_t ik = 0; ik < nk_; ++ik) {
         kb_p_views_.emplace_back(kb_p_[ik].data(), kb_p_[ik].size());
     }
-    kb_c_ = Buffer<double>(rank * rank);
+    // 25f-4（ADR-0055 D2）：耦合以逐物种块存储（单一权威；无 rank² 全矩阵驻留）。
+    // forces 已备料且物种列偏移与总秩一致 ⇒ 保持逐物种划分（重入不丢物种块）；否则单块 (rank,
+    // rank)。25f-4a：prepare_kb 重入**一律清零重划**（旧语义对齐：新 KB 分配须重推耦合）。
+    const std::size_t single_offsets[2U] = {0U, rank};
+    if (forces_ready_ && species_column_offsets_.size() >= 2U &&
+        species_column_offsets_.back() == rank) {
+        layout_kb_c_blocks(species_column_offsets_, false);
+    } else {
+        layout_kb_c_blocks(single_offsets, false);
+    }
     // applier scratch（逐带势项 + KB 两个 rank 长缓冲），逐带复用。
     band_potential_ = Buffer<Complex>(ng_w_max);
     kb_overlap_ = Buffer<Complex>(rank);
@@ -707,14 +755,87 @@ std::span<const Complex> CpuCalculationContext::kb_p(std::size_t ik) const noexc
     return std::span<const Complex>(kb_p_[ik].data(), kb_p_[ik].size());
 }
 
-std::span<double> CpuCalculationContext::kb_c() noexcept {
-    assert(kb_ready_ && "kb_c 须先 prepare_kb");
-    return std::span<double>(kb_c_.data(), kb_c_.size());
+std::size_t CpuCalculationContext::kb_c_block_count() const noexcept {
+    return kb_ready_ ? kb_c_blocks_.size() : 0U;
 }
 
-std::span<const double> CpuCalculationContext::kb_c() const noexcept {
-    assert(kb_ready_ && "kb_c 须先 prepare_kb");
-    return std::span<const double>(kb_c_.data(), kb_c_.size());
+std::size_t CpuCalculationContext::kb_c_block_rank(std::size_t kappa) const noexcept {
+    assert(kb_ready_ && kappa + 1U < kb_c_block_offsets_.size() && "kb_c_block_rank 的 kappa 越界");
+    return kb_c_block_offsets_[kappa + 1U] - kb_c_block_offsets_[kappa];
+}
+
+std::span<double> CpuCalculationContext::kb_c_block(std::size_t kappa) noexcept {
+    assert(kb_ready_ && kappa < kb_c_blocks_.size() && "kb_c_block 的 kappa 越界");
+    return std::span<double>(kb_c_blocks_[kappa].data(), kb_c_blocks_[kappa].size());
+}
+
+std::span<const double> CpuCalculationContext::kb_c_block(std::size_t kappa) const noexcept {
+    assert(kb_ready_ && kappa < kb_c_block_views_.size() && "kb_c_block 的 kappa 越界");
+    return kb_c_block_views_[kappa];
+}
+
+std::span<const std::span<const double>> CpuCalculationContext::kb_c_block_views() const noexcept {
+    assert(kb_ready_ && "kb_c_block_views 须先 prepare_kb");
+    return std::span<const std::span<const double>>(kb_c_block_views_.data(),
+                                                    kb_c_block_views_.size());
+}
+
+std::span<const std::size_t> CpuCalculationContext::kb_c_block_offsets() const noexcept {
+    assert(kb_ready_ && "kb_c_block_offsets 须先 prepare_kb");
+    return std::span<const std::size_t>(kb_c_block_offsets_.data(), kb_c_block_offsets_.size());
+}
+
+void CpuCalculationContext::push_kb_c_block(std::size_t kappa, std::span<const double> values) {
+    assert(kb_ready_ && "push_kb_c_block 须先 prepare_kb");
+    if (kappa >= kb_c_blocks_.size()) {
+        throw std::invalid_argument("push_kb_c_block: 物种块 " + std::to_string(kappa) +
+                                    " 越界（块数 " + std::to_string(kb_c_blocks_.size()) + "）");
+    }
+    const std::size_t width = kb_c_block_rank(kappa);
+    if (values.size() != width * width) {
+        throw std::invalid_argument("push_kb_c_block: 物种 " + std::to_string(kappa) + " 块长 " +
+                                    std::to_string(values.size()) + " != rank_κ² (" +
+                                    std::to_string(width * width) + ")");
+    }
+    std::copy(values.begin(), values.end(), kb_c_blocks_[kappa].data());
+}
+
+void CpuCalculationContext::push_kb_c_full(std::span<const double> values) {
+    assert(kb_ready_ && "push_kb_c_full 须先 prepare_kb");
+    if (kb_c_block_offsets_.empty() || kb_c_block_offsets_.back() != kb_rank_) {
+        throw std::invalid_argument("push_kb_c_full: 块列偏移总秩与 kb_rank 不一致");
+    }
+    if (values.size() != kb_rank_ * kb_rank_) {
+        throw std::invalid_argument("push_kb_c_full: 全矩阵元素数 " +
+                                    std::to_string(values.size()) + " != kb_rank² (" +
+                                    std::to_string(kb_rank_ * kb_rank_) + ")");
+    }
+    // 适配器（25f-4 卡绑定临时态）：按块列偏移切出逐物种 D_κ 存入块存储（一次性 O(rank²)）。
+    for (std::size_t kappa = 0; kappa < kb_c_blocks_.size(); ++kappa) {
+        const std::size_t begin = kb_c_block_offsets_[kappa];
+        const std::size_t width = kb_c_block_rank(kappa);
+        double* block = kb_c_blocks_[kappa].data();
+        for (std::size_t row = 0; row < width; ++row) {
+            const double* source = values.data() + (begin + row) * kb_rank_ + begin;
+            std::copy(source, source + width, block + row * width);
+        }
+    }
+}
+
+void CpuCalculationContext::write_kb_c(std::span<double> full) const noexcept {
+    assert(kb_ready_ && full.size() == kb_rank_ * kb_rank_ && "write_kb_c 须 rank² 输出缓冲");
+    assert(!kb_c_block_offsets_.empty() && kb_c_block_offsets_.back() == kb_rank_ &&
+           "write_kb_c 须块列偏移首尾相接至 kb_rank");
+    std::fill(full.begin(), full.end(), 0.0);
+    for (std::size_t kappa = 0; kappa < kb_c_blocks_.size(); ++kappa) {
+        const std::size_t begin = kb_c_block_offsets_[kappa];
+        const std::size_t width = kb_c_block_rank(kappa);
+        const double* block = kb_c_blocks_[kappa].data();
+        for (std::size_t row = 0; row < width; ++row) {
+            double* target = full.data() + (begin + row) * kb_rank_ + begin;
+            std::copy(block + row * width, block + (row + 1) * width, target);
+        }
+    }
 }
 
 Buffer<Complex>& CpuCalculationContext::psi_work() noexcept {
@@ -934,6 +1055,10 @@ void CpuCalculationContext::prepare_forces(
         species_column_offsets_[kappa + 1U] =
             species_column_offsets_[kappa] + rank_by_species_[kappa];
     }
+    // 25f-4 / 25f-4a：KB 耦合块按物种列偏移布局（逐物种 D_κ 块）。重入时偏移逐值相同 ⇒ 保留
+    // 块内容（耦合只依赖物种/列布局；覆盖 nspin=2 重入 allocate_forces 路径）；偏移变更 ⇒
+    // 清零重划。
+    layout_kb_c_blocks(species_column_offsets_, true);
 
     natom_forces_ = natom;
     nspecies_forces_ = nspecies;

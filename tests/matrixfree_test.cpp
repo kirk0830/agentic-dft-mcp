@@ -512,6 +512,9 @@ struct Context {
     std::vector<double> g_shifted;
     std::vector<Complex> projectors;
     std::vector<double> coupling;
+    // 25f-4：kernel 消费逐物种耦合块（此处单物种 ⇒ 单块 = 全矩阵）+ 块列偏移。
+    std::vector<std::span<const double>> coupling_blocks;
+    std::vector<std::size_t> coupling_offsets;
     std::size_t kb_rank = 0;
     std::vector<Complex> potential;
     std::vector<Complex> band_potential;
@@ -580,6 +583,12 @@ bool prepare(const std::string& name, const adm::CommunicationDomain& cd, Contex
     if (context.projectors.size() != ng * context.kb_rank) {
         return false;
     }
+    context.coupling_blocks.clear();
+    context.coupling_offsets.clear();
+    if (context.kb_rank > 0U) {
+        context.coupling_blocks.emplace_back(context.coupling);
+        context.coupling_offsets = {0U, context.kb_rank};
+    }
     build_potential(context.golden, context.part, context.potential);
     context.band_potential.assign(ng, Complex(0.0, 0.0));
     context.kb_overlap.assign(context.kb_rank, Complex(0.0, 0.0));
@@ -596,11 +605,11 @@ void call_direct(const adm::CommunicationDomain& cd, Context& context,
     adm::hpsi(cd, context.part, context.map, context.layout.ngrid_x, context.layout.ngrid_y,
               context.layout.ngrid_z, column_span(context.layout), coefficients, batch,
               const_span(context.kinetic), const_span(context.potential),
-              const_span(context.projectors), context.kb_rank, const_span(context.coupling),
-              context.golden.volume, result, context.work->slab_work, context.work->stick_work,
-              context.work->send_buf, context.work->recv_buf, context.work->plans,
-              mutable_span(context.band_potential), mutable_span(context.kb_overlap),
-              mutable_span(context.kb_projected));
+              const_span(context.projectors), context.kb_rank, context.coupling_blocks,
+              context.coupling_offsets, context.golden.volume, result, context.work->slab_work,
+              context.work->stick_work, context.work->send_buf, context.work->recv_buf,
+              context.work->plans, mutable_span(context.band_potential),
+              mutable_span(context.kb_overlap), mutable_span(context.kb_projected));
 }
 
 adm::DavidsonApplier make_applier(Context& context, const adm::CommunicationDomain& cd) {
@@ -608,10 +617,10 @@ adm::DavidsonApplier make_applier(Context& context, const adm::CommunicationDoma
         cd, context.part, context.map, context.layout.ngrid_x, context.layout.ngrid_y,
         context.layout.ngrid_z, column_span(context.layout), const_span(context.kinetic),
         const_span(context.potential), const_span(context.projectors), context.kb_rank,
-        const_span(context.coupling), context.golden.volume, context.work->slab_work,
-        context.work->stick_work, context.work->send_buf, context.work->recv_buf,
-        context.work->plans, mutable_span(context.band_potential), mutable_span(context.kb_overlap),
-        mutable_span(context.kb_projected));
+        context.coupling_blocks, context.coupling_offsets, context.golden.volume,
+        context.work->slab_work, context.work->stick_work, context.work->send_buf,
+        context.work->recv_buf, context.work->plans, mutable_span(context.band_potential),
+        mutable_span(context.kb_overlap), mutable_span(context.kb_projected));
 }
 
 //: 大块 volatile 栈写入：把 make_hpsi_applier 返回后失效的栈帧覆盖掉，暴露按引用捕获 span。
@@ -915,9 +924,9 @@ TEST(MatrixfreeTest, PoisonScratchTailSentinels) {
         cd, context.part, context.map, context.layout.ngrid_x, context.layout.ngrid_y,
         context.layout.ngrid_z, column_span(context.layout), const_span(context.kinetic),
         const_span(context.potential), const_span(context.projectors), context.kb_rank,
-        const_span(context.coupling), context.golden.volume, context.work->slab_work,
-        context.work->stick_work, context.work->send_buf, context.work->recv_buf,
-        context.work->plans, std::span<Complex>(band_potential.data(), ng),
+        context.coupling_blocks, context.coupling_offsets, context.golden.volume,
+        context.work->slab_work, context.work->stick_work, context.work->send_buf,
+        context.work->recv_buf, context.work->plans, std::span<Complex>(band_potential.data(), ng),
         std::span<Complex>(kb_overlap.data(), context.kb_rank),
         std::span<Complex>(kb_projected.data(), context.kb_rank));
 

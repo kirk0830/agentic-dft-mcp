@@ -582,7 +582,7 @@ public:
             std::span<const double, 9>(scope_.reciprocal().data(), 9U), scope_.lattice(),
             scope_.positions(), species_labels(), scope_.volume(), scope_.rho_grid(), vxc_slab,
             scope_.vloc_species_views(), scope_.core_species_views(), presence(), angular_views(),
-            scope_.species_column_offsets(), scope_.kb_p_views(), scope_.kb_c(),
+            scope_.species_column_offsets(), scope_.kb_p_views(), scope_.kb_c_block_views(),
             scope_.forces_cutoff_rho_hartree(), -1.0, scope_.charges(),
             std::span<const std::span<const Complex>>(wfc_views.data(), nk), occupations(),
             std::span<const std::span<const double>>(shifted_views.data(), nk), kweights(),
@@ -742,8 +742,8 @@ private:
             adm::context_kb_from_pwproj(scope_, ik);
         }
         const std::vector<double> coupling = adm_test::build_kb_coupling(species_inputs_);
-        ASSERT_EQ(scope_.kb_c().size(), coupling.size());
-        std::copy(coupling.begin(), coupling.end(), scope_.kb_c().begin());
+        // 25f-4：全矩阵经适配器切块存入块存储（块数/块长由 prepare_forces 物种划分校验）。
+        scope_.push_kb_c_full(coupling);
     }
 
     void fill_staging() {
@@ -1035,10 +1035,12 @@ TEST(ContextForces, StagingConsumption) {
         EXPECT_GT(gap, MUTATION_RELATIVE_GAP * scale);
         resident.refill_staging();
     }
-    // ② 取错耦合矩阵：kb_c 缩放 ⇒ KB 力变（C 已是消费输入）。
+    // ② 取错耦合矩阵：逐物种耦合块缩放 ⇒ KB 力变（块已是消费输入）。
     {
-        for (double& value : scope.kb_c()) {
-            value *= 0.5;
+        for (std::size_t kappa = 0; kappa < scope.kb_c_block_count(); ++kappa) {
+            for (double& value : scope.kb_c_block(kappa)) {
+                value *= 0.5;
+            }
         }
         std::vector<double> mutated = resident.result_buffer(SENTINEL);
         ASSERT_EQ(resident.execute(mutated), adm::ForcesStatus::OK);

@@ -187,12 +187,12 @@ class Session(PwprojOps):
         self._impl.allocate_eigensolve(nband, expansion_factor)
 
     def allocate_kb(self, angular_momenta: NDArray[np.int32], natom: int) -> None:
-        """分配 KB 组（**纯内存，无数值**）：逐 k 的动能/``G+k``/投影子与全局耦合矩阵。
+        """分配 KB 组（**纯内存，无数值**）：逐 k 的动能/``G+k``/投影子与逐物种耦合块存储。
 
         分配内容：``kinetic(ik)`` ``(ng_w(ik),)`` float64（Hartree）、``g_shifted(ik)``
         ``(ng_w(ik), 3)`` float64（Bohr⁻¹）、``kb_p(ik)`` ``(ng_w(ik), kb_rank)`` complex128、
-        ``kb_c()`` ``(kb_rank, kb_rank)`` float64（Hartree）。**内容**由
-        :func:`adm.session.init_gplusk_ekin_kb` 填（本方法只分配，不算）。
+        逐物种耦合块 ``D_κ``（``allocate_forces`` 后按物种划分；``kb_c()`` 是观测重建 accessor）。
+        **内容**由 :func:`adm.session.init_gplusk_ekin_kb` 填（本方法只分配，不算）。
 
         参数：
             angular_momenta: 每个投影子通道的角动量 ``l``（int32 一维）。列秩 =
@@ -772,9 +772,11 @@ class Session(PwprojOps):
         return self._impl.kb_p(ik)
 
     def kb_c(self) -> NDArray[np.float64]:
-        """KB 耦合矩阵 ``D_ij``：``(kb_rank, kb_rank)`` float64，单位 **Hartree**（块对角，跨物种块恒 0）。
+        """KB 耦合矩阵 ``D_ij`` 的**观测重建**：``(kb_rank, kb_rank)`` float64，单位 **Hartree**
+        （块对角，跨物种块恒 0，只读副本）。
 
-        与 ``kb_p(ik)`` 合起来给出 ``H_KB = (1/Ω)·P·C·P†``；只依赖赝势（与 k/几何无关）。
+        25f-4 起驻留存储是逐物种耦合块 ``D_κ``（无全 C 驻留）；本 accessor 从块重建全矩阵，仅供
+        FETCH/legacy 观测（**热路径禁物化**；写耦合请用 ``push_kb_c`` 全矩阵适配器）。
         """
         return self._impl.kb_c()
 
@@ -933,7 +935,9 @@ class Session(PwprojOps):
         return self._impl.push_kb_p(ik, values)
 
     def push_kb_c(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        """写 ``kb_c()``（``(kb_rank, kb_rank)`` **Hartree** 的耦合矩阵 ``D_ij``），返回写入的数组。"""
+        """写 KB 耦合（``(kb_rank, kb_rank)`` **Hartree** 的 ``D_ij``）。**全矩阵适配器**：25f-4 卡
+        绑定临时态，收全 C → 按物种列偏移切块存块存储（25e-1 协议直载 dij 块后 MPI 不再走它，
+        25e-3 通道删除时一并删）。threads 轨返回从块重建的观测副本（其余轨返回写入数组）。"""
         return self._impl.push_kb_c(values)
 
     def push_beta_radial(self, kappa: int, values: NDArray[np.float64]) -> NDArray[np.float64]:

@@ -198,7 +198,7 @@ def test_eigensolve_non_ok_keeps_front() -> None:
     session.potential_grid_field()[:] = 0.0
     write_initial_guess(session, 0)
     session.kb_p(0)[:] = 0.0
-    session.kb_c()[:] = 0.0
+    session.push_kb_c(np.zeros((session.kb_rank, session.kb_rank)))
     front_before = session.wfc(0)
     status, _converged, _niter = session.eigensolve(
         0, SI_NBAND, 1e-12, 10, SI_EXPANSION, session.kinetic(0).size

@@ -16,9 +16,9 @@
   ``energies["vloc"]``。
 - **NLCC 无芯物种跳过**：无 ``PP_NLCC`` 段的物种其 ``stress_core_radial(kappa)`` 槽留全 0
   （staging 契约），驱动层按"全 0 表 = 无芯"跳过该项（贡献 0，不报错）。
-- **KB 列序**：``kb_p(ik)`` / ``kb_c()`` 是**物种-major** 块对角（``_staging._kb_factorization``），
-  物种 ``κ`` 的列块 = ``[Σ_{κ'<κ} rank_κ', Σ_{κ'≤κ} rank_κ')``，与
-  ``stress_kb_coupling(kappa)`` 的 ``D_κ`` 块同序 ⇒ ``becp_κ = c†P[:, 块]`` 与该物种投影子列序一致。
+- **KB 列序**：``kb_p(ik)`` 是**物种-major** 块对角；耦合块 ``D_κ``（25f-4 起 threads 驻留块 /
+  GPU·MPI 的 E 组 ``stress_kb_coupling(kappa)`` 临时态）同序 ⇒
+  ``becp_κ = c†P[:, 块]`` 与该物种投影子列序一致。
 
 范围：``nspin ∈ {1, 2}`` × ``xc ∈ {lda_pz, pbe}`` / NCPP / 任意物种数，**threads / GPU / MPI 三轨
 同形**（逐物种原语面 ``stress_species_*`` + ``kappa`` 参数：threads 是 C++ 驻留能力，GPU 是 device
@@ -151,8 +151,13 @@ def _require_rank(session, kappa: int, atoms: int, pseudopotential, rank: int) -
 def _fill_species_tables(
     session, pseudopotentials, index: np.ndarray, positions: np.ndarray, g_cart: np.ndarray
 ) -> None:
-    """逐物种槽位：``S_κ``/``V_loc,κ``/``positions_κ``/``Z_κ``/``D_κ``（各写自己那一槽）。"""
-    couplings = np.asarray(session.kb_c(), dtype=np.float64)
+    """逐物种槽位：``S_κ``/``V_loc,κ``/``positions_κ``/``Z_κ``/``D_κ``（各写自己那一槽）。
+
+    ``D_κ`` 槽 = E 组 coupling **MPI-only 临时态**（25f-4）：threads 轨零装填（应力核直接消费
+    驻留逐物种耦合块 ``kb_c_block(kappa)``），GPU/MPI 仍装填（行为不变，25e 闭合）。
+    """
+    threads = getattr(session, "backend", None) == "threads"
+    couplings = None if threads else np.asarray(session.kb_c(), dtype=np.float64)
     offset = 0
     for kappa, pseudopotential in enumerate(pseudopotentials):
         subset = positions[index == kappa]
@@ -166,11 +171,18 @@ def _fill_species_tables(
         session.push_stress_valence_charge(
             kappa, float(pseudopotential["header"]["z_valence"])
         )
-        session.push_stress_kb_coupling(
-            kappa, couplings[offset: offset + rank, offset: offset + rank].reshape(-1)
-        )
+        if not threads:
+            session.push_stress_kb_coupling(
+                kappa, couplings[offset: offset + rank, offset: offset + rank].reshape(-1)
+            )
         offset += rank
-    if offset != couplings.shape[0]:
+    if threads:
+        if offset != int(session.kb_rank):
+            raise ValueError(
+                f"逐物种 KB 列秩之和 {offset} != kb_rank {int(session.kb_rank)}："
+                "allocate_kb 的 flat angular 与物种表不同源"
+            )
+    elif offset != couplings.shape[0]:
         raise ValueError(
             f"逐物种 KB 列秩之和 {offset} != kb_c() 的秩 {couplings.shape[0]}："
             "allocate_kb 的 flat angular 与物种表不同源"

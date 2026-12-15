@@ -99,7 +99,7 @@ def test_accept_wfc_swaps_pointer_and_keeps_old_views() -> None:
     _allocate_all(session)
     session.potential_grid_field()[:] = 0.0
     session.kb_p(0)[:] = 0.0
-    session.kb_c()[:] = 0.0
+    session.push_kb_c(np.zeros((session.kb_rank, session.kb_rank)))
     write_initial_guess(session, 0)
 
     front = session.wfc(0)

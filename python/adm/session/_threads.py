@@ -661,8 +661,8 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, PwprojOps):
         return _write(self.kb_p(ik), values)
 
     def push_kb_c(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        """写 ``kb_c()``（KB 耦合块对角），返回写入的视图。"""
-        return _write(self.kb_c(), values)
+        """写 KB 耦合（**全矩阵适配器**，25f-4 卡绑定临时态）：全 C → 按物种列偏移切块存块存储。"""
+        return self._open_context().push_kb_c_full(values)
 
     def push_beta_radial(self, kappa: int, values: NDArray[np.float64]) -> NDArray[np.float64]:
         """写 ``beta_radial(kappa)``（物种 κ 的 β 径向 ragged flat 表），返回写入的视图。"""

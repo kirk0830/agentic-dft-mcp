@@ -434,6 +434,8 @@ def test_staging_slots_pin_per_species_semantics() -> None:
     session = _shape_session(positions, bags, index)
     try:
         impl = _impl(session)
+        probe = np.arange(int(impl.kb_rank) ** 2, dtype=np.float64).reshape(impl.kb_rank, -1) + 0.5
+        session.push_kb_c(probe)
         allocate_stress(session, float(_shape_ewald(positions, bags, index)["alpha"]))
         _stage_shape(
             session,
@@ -464,10 +466,12 @@ def test_staging_slots_pin_per_species_semantics() -> None:
             assert np.array_equal(
                 np.asarray(impl.stress_local_radial(kappa)), np.asarray(bag["local"])
             )
+            block = couplings[offset: offset + rank, offset: offset + rank]
+            assert not np.any(np.asarray(impl.stress_kb_coupling(kappa))), "threads E 组耦合零装填"
             assert np.array_equal(
-                np.asarray(impl.stress_kb_coupling(kappa)).reshape(rank, rank),
-                couplings[offset: offset + rank, offset: offset + rank],
+                np.asarray(impl._context.kb_c_block(kappa)).reshape(rank, rank), block
             )
+            assert np.any(block)
             assert np.any(np.asarray(impl.stress_core_radial(kappa))) == (
                 bag["nlcc"] is not None
             )
@@ -505,22 +509,23 @@ def test_kb_column_blocks_are_species_major() -> None:
             for kappa, bag in enumerate(bags)
         ]
         session.kb_p(0)[:] = np.hstack([projectors for projectors, _ in factors])
-        couplings = np.asarray(session.kb_c(), dtype=np.float64)
-        couplings[:] = 0.0
+        couplings = np.zeros((session.kb_rank, session.kb_rank), dtype=np.float64)
         offset = 0
         for _, coupling in factors:
             rank = coupling.shape[0]
             couplings[offset: offset + rank, offset: offset + rank] = coupling
             offset += rank
+        session.push_kb_c(couplings)
         allocate_stress(session, float(_shape_ewald(positions, bags, index)["alpha"]))
         _stage_shape(session, bags, positions, index)
         resident = np.asarray(session.kb_p(0), dtype=np.complex128)
+        resident_couplings = np.asarray(session.kb_c(), dtype=np.float64)
         columns = _species_columns(impl, len(bags))
         for kappa, (projectors, coupling) in enumerate(factors):
             assert np.array_equal(resident[:, columns[kappa]], projectors), kappa
-            rank = coupling.shape[0]
+            assert not np.any(np.asarray(impl.stress_kb_coupling(kappa))), kappa
             assert np.array_equal(
-                np.asarray(impl.stress_kb_coupling(kappa)).reshape(rank, rank), coupling
+                resident_couplings[columns[kappa], columns[kappa]], coupling
             ), kappa
     finally:
         session.clean()

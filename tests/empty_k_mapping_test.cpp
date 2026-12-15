@@ -518,12 +518,15 @@ void check_single_k_chain(const adm::CommunicationDomain& cd, const adm::FftGrid
     poison(stick_work);
     poison(send_buf);
     poison(recv_buf);
+    const std::span<const double> coupling_span(kb_coupling.data(), kb_coupling.size());
+    const std::vector<std::span<const double>> coupling_blocks{coupling_span};
+    const std::vector<std::size_t> coupling_offsets{0U, KB_RANK};
     adm::hpsi(cd, part, map, GRID_X, GRID_Y, GRID_Z, stick_columns,
               std::span<const Complex>(coefficients.data(), coefficients.size()), BAND_COUNT,
               std::span<const double>(kinetic.data(), kinetic.size()),
               std::span<const Complex>(potential_grid.data(), potential_grid.size()),
               std::span<const Complex>(kb_projectors.data(), kb_projectors.size()), KB_RANK,
-              std::span<const double>(kb_coupling.data(), kb_coupling.size()), cell_volume(),
+              coupling_blocks, coupling_offsets, cell_volume(),
               std::span<Complex>(result.data(), result.size()), slab_work, stick_work, send_buf,
               recv_buf, plans, std::span<Complex>(band_potential.data(), band_potential.size()),
               std::span<Complex>(kb_overlap.data(), kb_overlap.size()),

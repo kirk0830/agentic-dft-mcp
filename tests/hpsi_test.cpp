@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <complex>
@@ -474,11 +475,35 @@ void call_potential(const adm::CommunicationDomain& cd, Case& test_case,
                         test_case.work->recv_buf, test_case.work->plans);
 }
 
+//: 测试侧全矩阵耦合 → kernel 所需的单块视图 + 块偏移（25f-4：kernel 消费逐物种块）。
+//: 栈上存储（零堆分配）⇒ 不破坏 hot-path 零分配硬门。
+void single_kb_blocks(std::span<const double> channel_coupling, std::size_t kb_rank,
+                      std::array<std::span<const double>, 1>& block_storage,
+                      std::array<std::size_t, 2>& offset_storage,
+                      std::span<const std::span<const double>>& blocks,
+                      std::span<const std::size_t>& offsets) {
+    if (kb_rank == 0U) {
+        blocks = std::span<const std::span<const double>>{};
+        offsets = std::span<const std::size_t>{};
+        return;
+    }
+    block_storage[0] = channel_coupling;
+    offset_storage = {0U, kb_rank};
+    blocks = block_storage;
+    offsets = offset_storage;
+}
+
 void call_kb(const adm::CommunicationDomain& cd, const Case& test_case,
              std::span<const Complex> coefficients, std::span<const Complex> projectors,
              std::span<const double> channel_coupling, std::size_t nband, std::span<Complex> result,
              std::span<Complex> kb_overlap, std::span<Complex> kb_projected) {
-    adm::hpsi_kb(cd, coefficients, nband, projectors, test_case.entry->kb_rank, channel_coupling,
+    std::array<std::span<const double>, 1> block_storage{};
+    std::array<std::size_t, 2> offset_storage{};
+    std::span<const std::span<const double>> blocks;
+    std::span<const std::size_t> offsets;
+    single_kb_blocks(channel_coupling, test_case.entry->kb_rank, block_storage, offset_storage,
+                     blocks, offsets);
+    adm::hpsi_kb(cd, coefficients, nband, projectors, test_case.entry->kb_rank, blocks, offsets,
                  test_case.golden.volume, result, kb_overlap, kb_projected);
 }
 
@@ -488,9 +513,15 @@ void call_hpsi(const adm::CommunicationDomain& cd, Case& test_case,
                std::span<const double> channel_coupling, std::size_t nband,
                std::span<Complex> result, std::span<Complex> kb_overlap,
                std::span<Complex> kb_projected) {
+    std::array<std::span<const double>, 1> block_storage{};
+    std::array<std::size_t, 2> offset_storage{};
+    std::span<const std::span<const double>> blocks;
+    std::span<const std::size_t> offsets;
+    single_kb_blocks(channel_coupling, test_case.entry->kb_rank, block_storage, offset_storage,
+                     blocks, offsets);
     adm::hpsi(cd, test_case.part, test_case.map, test_case.layout.ngrid_x, test_case.layout.ngrid_y,
               test_case.layout.ngrid_z, stick_span(test_case.layout), coefficients, nband, kinetic,
-              potential_grid, projectors, test_case.entry->kb_rank, channel_coupling,
+              potential_grid, projectors, test_case.entry->kb_rank, blocks, offsets,
               test_case.golden.volume, result, test_case.work->slab_work,
               test_case.work->stick_work, test_case.work->send_buf, test_case.work->recv_buf,
               test_case.work->plans, mutable_span(test_case.band_potential), kb_overlap,
@@ -504,7 +535,8 @@ void call_hpsi_without_kb(const adm::CommunicationDomain& cd, Case& test_case,
                           std::span<Complex> result) {
     adm::hpsi(cd, test_case.part, test_case.map, test_case.layout.ngrid_x, test_case.layout.ngrid_y,
               test_case.layout.ngrid_z, stick_span(test_case.layout), coefficients, nband, kinetic,
-              potential_grid, std::span<const Complex>{}, /*kb_rank=*/0, std::span<const double>{},
+              potential_grid, std::span<const Complex>{}, /*kb_rank=*/0,
+              std::span<const std::span<const double>>{}, std::span<const std::size_t>{},
               test_case.golden.volume, result, test_case.work->slab_work,
               test_case.work->stick_work, test_case.work->send_buf, test_case.work->recv_buf,
               test_case.work->plans, mutable_span(test_case.band_potential), std::span<Complex>{},
@@ -983,7 +1015,8 @@ TEST(HpsiTest, EmptyInputsAreSafe) {
                       test_case.layout.ngrid_y, test_case.layout.ngrid_z,
                       stick_span(test_case.layout), std::span<const Complex>{},
                       /*nband=*/0, std::span<const double>{}, std::span<const Complex>{},
-                      std::span<const Complex>{}, /*kb_rank=*/0, std::span<const double>{},
+                      std::span<const Complex>{}, /*kb_rank=*/0,
+                      std::span<const std::span<const double>>{}, std::span<const std::size_t>{},
                       test_case.golden.volume, std::span<Complex>{}, test_case.work->slab_work,
                       test_case.work->stick_work, test_case.work->send_buf,
                       test_case.work->recv_buf, test_case.work->plans, std::span<Complex>{},

@@ -24,7 +24,13 @@ import pytest
 from adm.scf import run_scf
 from adm.scf.input import prepare_input
 from adm.session import Session, reference_scf
-from test_scf.conftest import DATA_DIR, h_input, si_input
+from test_scf.conftest import (
+    DATA_DIR,
+    H_CUTOFF_HARTREE,
+    H_PP_PATH,
+    h_input,
+    si_input,
+)
 
 from .conftest import SCF_KWARGS, THREADING_FORCES_ATOL, assert_close, assert_matches_oracle
 
@@ -151,3 +157,46 @@ def test_gga_nspin2_matches_oracle(gga2_reference, gga2_oracle) -> None:
     )
     _assert_spin_contract(gga2_reference, gga2_oracle, expect_moment=False)
     assert gga2_reference["stress_fields"]["xc"] == "pbe"
+
+
+# --------------------------------------------------- 25f-4a：低对称自旋力回归钉（非零力）
+def spin_h2_stretched_input() -> dict:
+    """拉伸 H2（FM 播种 [1, 1]）：低对称 + 真自旋极化 + 非零力（25f-4a 回归钉）。"""
+    length = 8.0
+    return {
+        "cell": [[length, 0.0, 0.0], [0.0, length, 0.0], [0.0, 0.0, length]],
+        "atoms": {
+            "symbols": ["H", "H"],
+            "positions": [[0.0, 0.0, 0.0], [2.5, 0.0, 0.0]],
+            "fractional": False,
+        },
+        "kmesh": [1, 1, 1],
+        "cutoff": H_CUTOFF_HARTREE,
+        "xc": "lda_pz",
+        "pp_path": str(H_PP_PATH),
+        "nspin": 2,
+        "initial_magnetization": [1.0, 1.0],
+    }
+
+
+@pytest.fixture(scope="module")
+def spin_h2_oracle() -> dict:
+    return run_scf(spin_h2_stretched_input(), **SCF_KWARGS, smearing_sigma=0.005)
+
+
+@pytest.fixture(scope="module")
+def spin_h2_reference() -> dict:
+    return _run_reference(spin_h2_stretched_input(), **SCF_KWARGS, smearing_sigma=0.005)
+
+
+def test_spin_low_symmetry_forces_match_oracle(spin_h2_reference, spin_h2_oracle) -> None:
+    """25f-4a：低对称自旋构型（非零 KB 力）forces 对 oracle 容差对照。"""
+    assert_close(
+        np.asarray(spin_h2_reference["forces"], dtype=np.float64),
+        np.asarray(spin_h2_oracle["forces"], dtype=np.float64),
+        atol=THREADING_FORCES_ATOL,
+        label="forces",
+    )
+    assert float(np.max(np.abs(np.asarray(spin_h2_oracle["forces"])))) > 1e-4, (
+        "低对称构型力须非零（否则无区分度）"
+    )
