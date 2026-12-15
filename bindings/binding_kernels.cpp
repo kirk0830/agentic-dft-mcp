@@ -455,17 +455,36 @@ void expose_binding_kernels(py::class_<CpuCalculationContext>& wrapper) {
                                           "投影子列表）");
                 }
                 const std::span<const std::int32_t> angular_values = angular.front();
+                require_ready(context.pwproj_ready(),
+                              "stress_nonlocal（pwproj F 组径向表；25d-3b threads 消费 F 组）");
+                if (kappa >= context.pwproj_nspecies()) {
+                    throw py::value_error("stress_nonlocal 的 kappa 超出 pwproj 物种数（" +
+                                          std::to_string(context.pwproj_nspecies()) + "）");
+                }
                 if (angular_values.size() != context.stress_projector_count(kappa)) {
                     throw py::value_error(
                         "angular_by_species[0] 长度必须为物种 kappa 的 nproj（" +
                         std::to_string(context.stress_projector_count(kappa)) + "），实际 " +
                         std::to_string(angular_values.size()));
                 }
-                require_ready(context.pwproj_ready(),
-                              "stress_nonlocal（pwproj F 组径向表；25d-3b threads 消费 F 组）");
-                if (kappa >= context.pwproj_nspecies()) {
-                    throw py::value_error("stress_nonlocal 的 kappa 超出 pwproj 物种数（" +
-                                          std::to_string(context.pwproj_nspecies()) + "）");
+                // 行序契约（25f-2）：angular_by_species 的行序唯一来源是 mapping 通道序——
+                // 即 init_pwproj_tables 从 AtomicRadialFlattenedMapping 显式下行并已驻留的
+                // F 组通道表（l 升序 → 每 l 的 nrdl 个 irdl）；不符即 ValueError（禁静默错位）。
+                const std::span<const int> channels = context.pwproj_angular_momenta(kappa);
+                if (channels.size() != angular_values.size()) {
+                    throw py::value_error(
+                        "stress_nonlocal 的 F 组通道数 " + std::to_string(channels.size()) +
+                        " 与 stress 槽位 nproj " + std::to_string(angular_values.size()) +
+                        " 不一致（须先 allocate_pwproj 再 allocate_stress）");
+                }
+                for (std::size_t row = 0; row < angular_values.size(); ++row) {
+                    if (angular_values[row] != static_cast<std::int32_t>(channels[row])) {
+                        throw py::value_error(
+                            "angular_by_species[0] 行序须等于 mapping 通道序（pwproj F 组通道表，"
+                            "由 init_pwproj_tables 显式提供）：第 " +
+                            std::to_string(row) + " 项 " + std::to_string(angular_values[row]) +
+                            " != " + std::to_string(channels[row]));
+                    }
                 }
                 const std::span<const Complex> overlap = kb_overlap_span(
                     kb_overlap, occupied.size(), context.stress_kb_rank(kappa));
@@ -485,9 +504,11 @@ void expose_binding_kernels(py::class_<CpuCalculationContext>& wrapper) {
             py::arg("ik"), py::arg("occupation"), py::arg("angular_by_species"),
             py::arg("kb_overlap"), py::arg("kappa") = 0,
             "KB 非局域应力项（单 k；NCPP 口径；D_κ/positions 取物种 kappa 的 staging，\n"
-            "**径向表取 pwproj F 组**——25d-3b threads 轨统一消费 F 组）。kb_overlap = becp_κ\n"
-            "(nb_occ, rank_κ) complex（调用方由驻留 wfc 与 kb_p 按物种列块切片得到，核不重算\n"
-            "hpsi_kb）。kappa 缺省 0 = 单物种。返回 (status, stress_6[6])。")
+            "**径向表取 pwproj F 组**——25d-3b threads 轨统一消费 F 组）。angular_by_species\n"
+            "单元素 = 物种 kappa 的投影子角动量，行序须等于 mapping 通道序（init_pwproj_tables\n"
+            "由 mapping 显式提供并驻留的 F 组通道表；长度或行序不符 ValueError）。\n"
+            "kb_overlap = becp_κ (nb_occ, rank_κ) complex（调用方由驻留 wfc 与 kb_p 按物种列块\n"
+            "切片得到，核不重算 hpsi_kb）。kappa 缺省 0 = 单物种。返回 (status, stress_6[6])。")
 
         .def(
             "stress_hartree",

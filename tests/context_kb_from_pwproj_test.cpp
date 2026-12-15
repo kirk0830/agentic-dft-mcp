@@ -25,17 +25,18 @@
 #include "allocation_probe.h"
 #include "kb_projection_support.h"
 
-// wave-14/25d-1：KB 序投影子 P 的**驻留侧就地算**（pwproj 输出 → 列序置换 → 既有 kb_p 槽）。
-// 本文件钉住：
-// ① 对 Python `hamiltonian_gpu.Python KB 投影基准` 的 P **逐列**对照（tests/data/kb 既有
+// wave-14/25d-1 + 25f-2：KB 序投影子 P 的**驻留侧就地算**（pwproj 输出 → 列序置换 → 既有 kb_p
+// 槽）。 本文件钉住： ① 对 Python `hamiltonian_gpu.Python KB 投影基准` 的 P
+// **逐列**对照（tests/data/kb 既有
 //    golden：Si 真 β natom=2 多 k 含 Γ、H 同 l 多投影子 [0,0,1] natom=2、G+k=0 退化行），
 //    判据沿 kb_test 的 1e-12 / 地板 1e-12；
 // ② 多物种袋（真实 Si + 真实 H）逐物种块 = 该物种单袋 `Python KB 投影基准` 的列块首尾相接
 //    （该 C++ 分解已由 ① 的同一批 golden 钉死在 Python oracle 上），逐列 ≤1e-12；
 // ③ 置换表契约**手工钉死**（l → m → 该物种原子 → 投影子；多物种只挑该物种原子、跨块偏移），
-//    单物种时是纯置换（源列恰为 0..ncol−1 的一个排列）；
+//    单物种时是纯置换（源列恰为 0..ncol−1 的一个排列）；25f-2 起置换表由调用方（mapping 投影）
+//    提供，C++ 只校验/存储/按表重排（测试侧 oracle 钉住契约列序）；
 // ④ G+k=0 行的 l ≥ 1 列精确 0（与参考的精确 0 逐位一致）；空球 / 零秩退化不写不崩；
-// ⑤ 备料期校验门（natom / species_index 形状 / 标签越界 / 秩不符）与调用守卫（death test）；
+// ⑤ 备料期校验门（置换表长度 / 值域越界 / 非单射 / 秩不符）与调用守卫（death test）；
 // ⑥ wrapper 零堆分配（AllocationProbe）、覆盖写 kb_p、scratch 毒化不影响结果、kb_c 不被触碰。
 //
 // 数据流（ADR-0053 自查）：小径向表下行 → C++ 在 g_shifted(ik) 驻留侧算 pwproj_p → **纯索引**
@@ -302,6 +303,31 @@ void fill_positions(adm::CpuCalculationContext& scope, const std::vector<double>
     std::copy(positions.begin(), positions.end(), scope.positions().begin());
 }
 
+//: 测试侧独立构造 mapping 列序投影表（25f-2 起 C++ 消费现成置换表；空 labels = 单物种）。
+std::vector<std::size_t> mapping_columns(const std::vector<SpeciesStaging>& species,
+                                         const std::vector<std::int32_t>& labels,
+                                         std::size_t natom) {
+    std::vector<std::size_t> result;
+    std::size_t pwproj_block = 0U;
+    for (std::size_t kappa = 0; kappa < species.size(); ++kappa) {
+        std::vector<std::size_t> atoms;
+        for (std::size_t atom = 0; atom < natom; ++atom) {
+            const std::size_t label = labels.empty() ? 0U : static_cast<std::size_t>(labels[atom]);
+            if (label == kappa) {
+                atoms.push_back(atom);
+            }
+        }
+        const std::vector<std::size_t> block =
+            adm_test::build_kb_columns(species[kappa].angular, atoms, pwproj_block, natom);
+        result.insert(result.end(), block.begin(), block.end());
+        const std::vector<int>& angular = species[kappa].angular;
+        for (std::size_t channel = 0; channel < angular.size(); ++channel) {
+            pwproj_block += static_cast<std::size_t>(2 * angular[channel] + 1) * natom;
+        }
+    }
+    return result;
+}
+
 //: golden 行的 G 整数三元组 → 本 rank 本地行映射（G = (G+k) − k；n_i = round(G·a_i/2π)）。
 std::vector<std::size_t> golden_row_map(const adm::CpuCalculationContext& scope,
                                         const Golden& golden, const GoldenWavevector& entry,
@@ -445,7 +471,8 @@ TEST(ContextKbFromPwproj, GoldenSingleSpeciesMatchesPythonOracle) {
             ASSERT_TRUE(complete) << item.name << "：本 rank 球内行不是 golden 球的子集";
             fill_shifted_from_golden(scope, entry, rows, 0);
 
-            scope.prepare_kb_from_pwproj(golden.natom, {});
+            scope.prepare_kb_from_pwproj(
+                mapping_columns(std::vector<SpeciesStaging>{staging}, {}, golden.natom));
             ASSERT_TRUE(scope.kb_from_pwproj_ready());
             ASSERT_TRUE(is_permutation(scope.kb_from_pwproj_columns(), entry.rank))
                 << item.name << "：单物种置换表须是 0..ncol−1 的排列";
@@ -502,7 +529,7 @@ TEST(ContextKbFromPwproj, MultiSpeciesBagMatchesPerSpeciesBlocks) {
     positions.insert(positions.end(), {1.3, -0.7, 2.1});
     fill_positions(scope, positions);
     fill_species_staging(scope, species);
-    scope.prepare_kb_from_pwproj(natom, labels);
+    scope.prepare_kb_from_pwproj(mapping_columns(species, labels, natom));
     ASSERT_TRUE(scope.kb_from_pwproj_ready());
 
     const std::size_t silicon_rank = 2U * 4U;
@@ -591,7 +618,6 @@ TEST(ContextKbFromPwproj, MappingTableFollowsColumnContract) {
     const std::array<double, 9> cell{8.0, 0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0, 8.0};
     const std::vector<double> cutoff_and_k{4.0, 0.31, -0.47, 0.23};
     adm::CpuCalculationContext scope = build_resident(cell, cutoff_and_k, 3, species, labels);
-    scope.prepare_kb_from_pwproj(3, labels);
 
     // pwproj 块内列 = 通道起始列 + (m + l)·natom + 原子；H 的 (l=0,ζ=0/1) 与 l=1 通道。
     // Si 块（原子 0/1，l=0 组 1 个投影子、l=1 组 1 个）：l=0 m=0 → atom0/1；l=1 m=−1/0/+1。
@@ -601,6 +627,10 @@ TEST(ContextKbFromPwproj, MappingTableFollowsColumnContract) {
     const std::vector<std::size_t> expected_h{14, 17, 20, 23, 26};
     std::vector<std::size_t> expected(expected_silicon);
     expected.insert(expected.end(), expected_h.begin(), expected_h.end());
+    EXPECT_EQ(mapping_columns(species, labels, 3), expected)
+        << "测试侧列序 oracle 须与手工钉死契约一致";
+
+    scope.prepare_kb_from_pwproj(expected);
 
     const std::span<const std::size_t> mapping = scope.kb_from_pwproj_columns();
     ASSERT_EQ(mapping.size(), expected.size());
@@ -615,7 +645,7 @@ TEST(ContextKbFromPwproj, MappingTableFollowsColumnContract) {
     // 单物种（H，2 原子）时是纯置换：H 的 [l=0 ζ0, l=0 ζ1, l=1] 每原子 5 列。
     adm::CpuCalculationContext single = build_resident(
         cell, cutoff_and_k, 2, std::vector<SpeciesStaging>{species_from_golden(hydrogen)}, {});
-    single.prepare_kb_from_pwproj(2, {});
+    single.prepare_kb_from_pwproj(mapping_columns({species_from_golden(hydrogen)}, {}, 2));
     ASSERT_EQ(single.kb_rank(), 10U);
     ASSERT_EQ(single.pwproj_column_total(), 10U);
     ASSERT_TRUE(is_permutation(single.kb_from_pwproj_columns(), 10U));
@@ -639,29 +669,36 @@ TEST(ContextKbFromPwproj, PrepareValidationGates) {
     const std::vector<double> cutoff_and_k{4.0, 0.31, -0.47, 0.23};
     adm::CpuCalculationContext scope =
         build_resident(cell, cutoff_and_k, 2, std::vector<SpeciesStaging>{staging}, {});
-    scope.prepare_kb_from_pwproj(2, {});
+    const std::vector<std::size_t> columns =
+        mapping_columns(std::vector<SpeciesStaging>{staging}, {}, 2);
+    scope.prepare_kb_from_pwproj(columns);
     ASSERT_TRUE(scope.kb_from_pwproj_ready());
     const std::vector<std::size_t> reference(scope.kb_from_pwproj_columns().begin(),
                                              scope.kb_from_pwproj_columns().end());
 
-    // natom 与 prepare_forces/prepare_pwproj 不符。
-    EXPECT_THROW(scope.prepare_kb_from_pwproj(3, {}), std::invalid_argument);
-    // species_index 长度不符（非空时必须等于 natom）。
-    EXPECT_THROW(scope.prepare_kb_from_pwproj(2, std::vector<std::int32_t>{0}),
+    // 长度不符（短于 kb_rank）。
+    EXPECT_THROW(scope.prepare_kb_from_pwproj(
+                     std::span<const std::size_t>(columns.data(), columns.size() - 1U)),
                  std::invalid_argument);
-    // 标签越界。
-    EXPECT_THROW(scope.prepare_kb_from_pwproj(2, std::vector<std::int32_t>{0, 1}),
-                 std::invalid_argument);
-    // 空 species_index 但通道族数 > 1。
+    // 长度不符（长于 kb_rank）。
     {
-        adm::CpuCalculationContext multi =
-            build_resident(cell, cutoff_and_k, 2,
-                           std::vector<SpeciesStaging>{staging, species_from_golden(silicon)},
-                           std::vector<std::int32_t>{0, 1});
-        EXPECT_THROW(multi.prepare_kb_from_pwproj(2, {}), std::invalid_argument);
-        EXPECT_FALSE(multi.kb_from_pwproj_ready());
+        std::vector<std::size_t> longer(columns);
+        longer.push_back(0U);
+        EXPECT_THROW(scope.prepare_kb_from_pwproj(longer), std::invalid_argument);
     }
-    // 秩不符：kb 只备 1 列（l=0 单投影子），pwproj 通道族 l=[0,1] ⇒ 列数不等。
+    // 值域越界（>= pwproj_column_total）。
+    {
+        std::vector<std::size_t> beyond_columns(columns);
+        beyond_columns.back() = scope.pwproj_column_total();
+        EXPECT_THROW(scope.prepare_kb_from_pwproj(beyond_columns), std::invalid_argument);
+    }
+    // 非单射（同一 pwproj 列被重复引用）。
+    {
+        std::vector<std::size_t> duplicated(columns);
+        duplicated[1] = duplicated[0];
+        EXPECT_THROW(scope.prepare_kb_from_pwproj(duplicated), std::invalid_argument);
+    }
+    // 秩不符：kb 只备 1 列（l=0 单投影子），pwproj 通道族 l=[0,1] ⇒ 列数 4；置换表长度不符被拒。
     {
         adm::CpuCalculationContext narrow;
         narrow.init(1);
@@ -678,11 +715,11 @@ TEST(ContextKbFromPwproj, PrepareValidationGates) {
         std::vector<std::uint8_t> presence{0};
         narrow.prepare_forces(1, angular_views, radial_sizes, presence, {}, 4.0);
         narrow.prepare_pwproj(1, angular_views, index_views, radial_sizes);
-        EXPECT_THROW(narrow.prepare_kb_from_pwproj(1, {}), std::invalid_argument);
+        EXPECT_THROW(narrow.prepare_kb_from_pwproj(columns), std::invalid_argument);
         EXPECT_FALSE(narrow.kb_from_pwproj_ready());
     }
 
-    // 失败路径不动已备料状态（失败发生在构造前）。
+    // 失败路径不动已备料状态（校验先于赋值）。
     ASSERT_TRUE(scope.kb_from_pwproj_ready());
     ASSERT_EQ(scope.kb_from_pwproj_columns().size(), reference.size());
     for (std::size_t index = 0; index < reference.size(); ++index) {
@@ -705,7 +742,7 @@ TEST(ContextKbFromPwproj, ZeroRankAndEmptySphereDegeneracy) {
     ASSERT_EQ(scope.kb_rank(), 0U);
     ASSERT_EQ(scope.pwproj_column_total(), 0U);
     ASSERT_EQ(scope.kb_p(0).size(), 0U);
-    scope.prepare_kb_from_pwproj(1, {});
+    scope.prepare_kb_from_pwproj(std::span<const std::size_t>());
     ASSERT_TRUE(scope.kb_from_pwproj_ready());
     EXPECT_TRUE(scope.kb_from_pwproj_columns().empty());
     adm::context_kb_from_pwproj(scope, 0); // 零秩：无元素可写，不得崩
@@ -740,7 +777,8 @@ TEST(ContextKbFromPwproj, WrapperZeroAllocationAndOverwrite) {
     const std::vector<std::size_t> rows = golden_row_map(scope, silicon, entry, 0, complete);
     ASSERT_TRUE(complete);
     fill_shifted_from_golden(scope, entry, rows, 0);
-    scope.prepare_kb_from_pwproj(silicon.natom, {});
+    scope.prepare_kb_from_pwproj(
+        mapping_columns(std::vector<SpeciesStaging>{staging}, {}, silicon.natom));
 
     adm::context_kb_from_pwproj(scope, 0);
     const std::vector<Complex> reference(scope.kb_p(0).begin(), scope.kb_p(0).end());
@@ -828,7 +866,7 @@ TEST(ContextKbFromPwproj, CallGuards) {
             scope.prepare_eigensolve(1, 2);
             scope.prepare_kb(angular, 1);
             scope.prepare_forces(1, angular_views, mesh_sizes, presence, {}, 4.0);
-            scope.prepare_kb_from_pwproj(1, {});
+            scope.prepare_kb_from_pwproj(std::span<const std::size_t>());
         },
         "");
     // ④ ik 越界。
@@ -841,7 +879,7 @@ TEST(ContextKbFromPwproj, CallGuards) {
             scope.prepare_kb(angular, 1);
             scope.prepare_forces(1, angular_views, mesh_sizes, presence, {}, 4.0);
             scope.prepare_pwproj(1, angular_views, index_views, mesh_sizes);
-            scope.prepare_kb_from_pwproj(1, {});
+            scope.prepare_kb_from_pwproj(std::vector<std::size_t>{0, 1, 2, 3});
             adm::context_kb_from_pwproj(scope, 1);
         },
         "");

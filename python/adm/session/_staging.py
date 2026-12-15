@@ -31,8 +31,10 @@ from adm.scf.radial_resample import calc_radial_resample
 from adm.scf.run_scf._potential import _calc_xc_grids
 from adm.scf.run_scf._setup import _is_gga, _resolve_calc_exc_vxc
 
+from ._atomic_radial_mapping import AtomicRadialFlattenedMapping
 from ._guard import require_pwproj_a_route, set_pwproj_table_source
 from ._layout import density_g_rows, density_rows, gather_rows, mesh_point_count, scatter_rows
+from ._pwproj import remember_mapping, session_mapping, species_meta
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -114,6 +116,8 @@ def _init_kb_resident(
 
     只消费 25d-1 绑定 ``prepare_kb_from_pwproj`` / ``kb_from_pwproj(ik)``（纯投影+列序置换，
     机制 G 禁重实现）；pwproj 径向小表备料复用 :func:`init_pwproj_tables`（禁第二份）。
+    **置换表来源（25f-2）**：``init_pwproj_tables`` 构建的 ``AtomicRadialFlattenedMapping``
+    经 ``pwproj_column_indices()`` 小表下行给 ``prepare_kb_from_pwproj``（C++ 不再自建 walk）。
     ``positions`` 是本函数既有入参——驻留 P 必须与之一致（旧路径同一物理），故先写驻留位；
     绑定守卫 ``prepare_forces`` 由调用方 ``allocate_forces`` 满足（沿既有调用序，禁绕过守卫）。
     **resample 门**：重采样态（``init_pwproj_tables(resample_q_max≠None)``）拒绝被 KB 驻留消费
@@ -122,9 +126,8 @@ def _init_kb_resident(
     require_pwproj_a_route(session, "init_gplusk_ekin_kb（kb_from_pwproj）")
     session.push_positions(np.asarray(positions, dtype=np.float64))
     init_pwproj_tables(session, species_bag)
-    context.prepare_kb_from_pwproj(
-        int(session.forces_natom), np.asarray(species_index, dtype=np.int32)
-    )
+    mapping = session_mapping(session)
+    context.prepare_kb_from_pwproj(mapping.pwproj_column_indices())
     for ik in range(int(session.nk)):
         triples = np.asarray(session.map_wave(ik).g_miller_index, dtype=np.float64).reshape(-1, 3)
         session.push_g_shifted(ik, triples @ reciprocal + vectors[ik])
@@ -294,56 +297,109 @@ def init_kbproj_vloc_core_tables(session: Session, species_bag: Sequence[dict]) 
         _fill_form_factors(session, kappa, pseudopotential, g_cart, g_rows)
 
 
-def _pwproj_channels(
-    pseudopotential: dict, q_max: float | None, kappa: int
-) -> tuple[list[int], list[int], list[NDArray[np.float64]], NDArray[np.float64], NDArray[np.float64]]:
-    """单物种 β → ``(l 表, ζ 表, r·f 表, 网格 r, 权重)``，按 (l,ζ) 升序。
+def _parse_beta_channels(
+    pseudopotential: dict, kappa: int
+) -> tuple[list[int], list[NDArray[np.float64]], NDArray[np.float64], NDArray[np.float64]]:
+    """UPF β 解析序 → ``(l 原序, 逐 β r·β 表, 网格 r, 权重)``（只做形状/非空校验，禁排序/硬门）。
 
-    **升序硬门（25d-3b）**：解析器只保证 β 按 ``index`` 升序、不保证 ``l`` 非降；本函数先显式
-    校验解析器原序 ``l`` 非降（ζ 为组内出现序自动升序），乱序即 ``ValueError``（指明物种/通道），
-    禁静默重排——升序是应力改消费 F 表免行置换、KB 列序置换的承重契约。
-    ζ 是同一 l 内的 UPF β 出现序号（UPF 本身无 ζ 字段，β 已按 ``index`` 排序）；
-    ``q_max=None`` 走 A 路线（r·β 原样 + rab 原样），否则显式 opt-in 25a-i 重采样三元组
-    （``calc_radial_resample``，积分右端统一取网格末端 ⇒ 各通道节点数相同）。
+    ``l`` 的顺序校验交给 :class:`AtomicRadialFlattenedMapping` 构建期（25f-1）：本函数保留
+    解析器原序（β 按 ``index`` 升序，ζ = 同 l 内出现序），生成参数按连续段取表（见
+    :func:`_generation_params`），乱序/不连续重复由 mapping 拒绝（禁静默重排）。
     """
     mesh = pseudopotential["mesh"]
     grid_r = np.asarray(mesh["r"], dtype=np.float64)
     weights = np.asarray(mesh["rab"], dtype=np.float64)
     if grid_r.ndim != 1 or weights.shape != grid_r.shape:
-        raise ValueError(f"mesh.r/mesh.rab 形状不符：{grid_r.shape}/{weights.shape}")
-    zeta_by_l: dict[int, int] = {}
-    parsed: list[tuple[int, int, NDArray[np.float64]]] = []
-    previous_angular = -1
-    for channel, beta in enumerate(pseudopotential["nonlocal"]["beta"]):
+        raise ValueError(f"物种 {kappa} 的 mesh.r/mesh.rab 形状不符：{grid_r.shape}/{weights.shape}")
+    momenta_raw: list[int] = []
+    radials: list[NDArray[np.float64]] = []
+    for beta in pseudopotential["nonlocal"]["beta"]:
         angular = int(beta["angular_momentum"])
-        if angular < 0:
-            raise ValueError(f"angular_momentum 须 >=0，收到 {angular}")
-        if angular < previous_angular:
-            raise ValueError(
-                f"物种 {kappa} 的 β 通道 {channel}（l={angular}）在 l={previous_angular} 之后下降："
-                "UPF 解析器只保证 index 升序，pwproj 备料要求 l 非降（乱序 UPF 的完整置换支持"
-                "另卡，禁静默重排）"
-            )
-        previous_angular = angular
-        zeta = int(zeta_by_l.get(angular, 0))
-        zeta_by_l[angular] = zeta + 1
         radial = np.asarray(beta["radial"], dtype=np.float64)
         if radial.shape != grid_r.shape:
-            raise ValueError(f"β 径向表长 {radial.shape} != 网格长 {grid_r.shape}")
-        parsed.append((angular, zeta, radial))
-    if not parsed:
-        raise ValueError("物种没有非局域 β 通道，无法备料 pwproj")
-    parsed.sort(key=lambda item: (item[0], item[1]))
-    momenta = [item[0] for item in parsed]
-    indices = [item[1] for item in parsed]
+            raise ValueError(f"物种 {kappa} 的 β 径向表长 {radial.shape} != 网格长 {grid_r.shape}")
+        momenta_raw.append(angular)
+        radials.append(radial)
+    if not radials:
+        raise ValueError(f"物种 {kappa} 没有非局域 β 通道，无法备料 pwproj")
+    return momenta_raw, radials, grid_r, weights
+
+
+def _generation_params(
+    raw_momenta: Sequence[Sequence[int]],
+) -> tuple[tuple[tuple[int, ...], ...], tuple[dict[int, int], ...]]:
+    """逐物种 β 原序 → mapping 生成参数 ``(l 列表, {l: nrdl})``（**保序、不排序**）。
+
+    每个物种的 l 列表按**连续段**取（同 l 连续出现的个数进 ``nrdl``）：下降的 l 或同 l 不连续
+    重复都会得到非严格升序 l 列表，由 :class:`AtomicRadialFlattenedMapping` 构建期拒绝（承接
+    25d-3b 硬门语义：乱序 UPF 禁静默重排）。
+    """
+    momenta_per_type: list[tuple[int, ...]] = []
+    counts_per_type: list[dict[int, int]] = []
+    for raw in raw_momenta:
+        momenta: list[int] = []
+        counts: dict[int, int] = {}
+        for angular in raw:
+            if momenta and momenta[-1] == angular:
+                counts[angular] += 1
+            else:
+                momenta.append(angular)
+                counts[angular] = 1
+        momenta_per_type.append(tuple(momenta))
+        counts_per_type.append(counts)
+    return tuple(momenta_per_type), tuple(counts_per_type)
+
+
+def _build_mapping(
+    session: Session,
+    species_bag: Sequence[dict],
+    raw_momenta: Sequence[Sequence[int]],
+) -> AtomicRadialFlattenedMapping:
+    """生成参数 + ``allocate_forces`` 记录的物种聚簇序 → mapping（构建期校验由 mapping 本体做）。"""
+    species_index, _, nspecies = species_meta(session)
+    if len(species_bag) != int(nspecies):
+        raise ValueError(f"species_bag 物种数 {len(species_bag)} != allocate_forces 的 {nspecies}")
+    atoms_per_type = np.bincount(np.asarray(species_index), minlength=int(nspecies))
+    momenta_per_type, counts_per_type = _generation_params(raw_momenta)
+    return AtomicRadialFlattenedMapping(
+        tuple(int(value) for value in atoms_per_type),
+        momenta_per_type,
+        counts_per_type,
+        species_index=species_index,
+    )
+
+
+def _mapping_channels(
+    mapping: AtomicRadialFlattenedMapping, ityp: int
+) -> tuple[list[int], list[int]]:
+    """mapping 通道序 → 单物种 ``(l 表, ζ 表)``：l 升序 → 每 l 的 ``nrdl`` 个 irdl。"""
+    momenta: list[int] = []
+    radial_indices: list[int] = []
+    for angular in mapping.angular_momenta_per_type[ityp]:
+        nrdl = int(mapping.radial_counts_per_type[ityp][angular])
+        momenta.extend([int(angular)] * nrdl)
+        radial_indices.extend(range(nrdl))
+    return momenta, radial_indices
+
+
+def _pwproj_channel_tables(
+    radials: Sequence[NDArray[np.float64]],
+    grid_r: NDArray[np.float64],
+    weights: NDArray[np.float64],
+    q_max: float | None,
+) -> tuple[list[NDArray[np.float64]], NDArray[np.float64], NDArray[np.float64]]:
+    """逐通道径向表：``q_max=None`` 走 A 路线原样，否则显式 opt-in 25a-i 重采样三元组。
+
+    重采样节点网格须逐通道一致（F 组要求每物种单一 nmesh）；通道顺序由调用方按 mapping 通道序给。
+    """
     if q_max is None:
-        return momenta, indices, [item[2] for item in parsed], grid_r, weights
-    sampled = [calc_radial_resample(grid_r, item[2], float(q_max)) for item in parsed]
+        return list(radials), grid_r, weights
+    sampled = [calc_radial_resample(grid_r, radial, float(q_max)) for radial in radials]
     node_r, node_w, _ = sampled[0]
     for other_r, other_w, _ in sampled[1:]:
         if not (np.array_equal(node_r, other_r) and np.array_equal(node_w, other_w)):
             raise ValueError("重采样后逐通道网格不一致（F 组要求每物种单一 nmesh）")
-    return momenta, indices, [item[2] for item in sampled], node_r, node_w
+    return [item[2] for item in sampled], node_r, node_w
 
 
 def init_pwproj_tables(
@@ -361,9 +417,9 @@ def init_pwproj_tables(
     - ``pwproj_grid_radius(kappa)`` / ``pwproj_grid_weights(kappa)``：``(nmesh_κ,)`` float64，
       径向网格与求积权重；显式给 ``resample_q_max`` 时改用 25a-i 重采样三元组
       （``q_max = sqrt(2·ecut)+max|k|`` 由调用方按 setup 标量算好并随表声明，禁默认切换）；
-    - 通道 (l, ζ) 由本函数按 (l,ζ) 升序保证并交给 ``allocate_pwproj``（绑定备料期再校验，
-      乱序 ``ValueError``）；ζ = 同一 l 内 UPF β 的出现序号。**解析器原序 l 须非降**（升序硬门，
-      乱序 UPF 抛 ``ValueError`` 指明物种/通道，禁静默重排）。
+    - 通道 (l, ζ) **从 ``AtomicRadialFlattenedMapping`` 派生**（25f-2）：UPF 解析 → 生成参数 →
+      mapping 构建（l 升序校验与物种聚簇校验均在 mapping 内，乱序 ``ValueError``）→ 通道序/ζ 由
+      ``_mapping_channels`` 取自 mapping；mapping 存 session 层（Python 小元数据，无 C++ 槽）。
     - **表来源状态**（resample 门，裁决④ pin A 路线）：``resample_q_max is None`` ⇒ A 路线；
       否则 ⇒ ``resampled``。threads 的 kb_from_pwproj/forces/stress 消费入口在 ``resampled``
       态明确拒绝，须回 A 路线重建表。
@@ -374,23 +430,29 @@ def init_pwproj_tables(
     就地算出并覆盖写 ``pwproj_p(ik)``。
     """
     natom = int(session.forces_natom)
+    parsed = [_parse_beta_channels(pseudopotential, kappa)
+              for kappa, pseudopotential in enumerate(species_bag)]
+    mapping = _build_mapping(session, species_bag, [item[0] for item in parsed])
     angular: list[NDArray[np.int32]] = []
     indices: list[NDArray[np.int32]] = []
     radial_sizes: list[int] = []
     tables: list[tuple[list[NDArray[np.float64]], NDArray[np.float64], NDArray[np.float64]]] = []
-    for kappa, pseudopotential in enumerate(species_bag):
-        momenta, zeta, radials, grid_r, grid_w = _pwproj_channels(
-            pseudopotential, resample_q_max, kappa
+    for kappa, (raw_momenta, radials, grid_r, weights) in enumerate(parsed):
+        momenta, zeta = _mapping_channels(mapping, kappa)
+        # mapping 由同一 raw 解析序的连续段构建 ⇒ 通道序与解析序逐位一致（无排序；见 _generation_params）。
+        channel_radials, channel_r, channel_w = _pwproj_channel_tables(
+            radials, grid_r, weights, resample_q_max
         )
         angular.append(np.asarray(momenta, dtype=np.int32))
         indices.append(np.asarray(zeta, dtype=np.int32))
-        radial_sizes.append(int(grid_r.size))
-        tables.append((radials, grid_r, grid_w))
+        radial_sizes.append(int(channel_r.size))
+        tables.append((channel_radials, channel_r, channel_w))
     session.allocate_pwproj(natom, angular, indices, radial_sizes)
     for kappa, (radials, grid_r, grid_w) in enumerate(tables):
         session.push_pwproj_radial(kappa, np.concatenate(radials))
         session.push_pwproj_grid_radius(kappa, grid_r)
         session.push_pwproj_grid_weights(kappa, grid_w)
+    remember_mapping(session, mapping)
     set_pwproj_table_source(session, resampled=resample_q_max is not None)
 
 

@@ -602,7 +602,8 @@ def stress_terms(
             可选，缺省由 :func:`_nlcc_energy` 从 staging 算。**多物种**纪律：``vloc`` 只有单物种
             分支消费——逐物种的 ``E_loc,κ`` 由 :mod:`adm.session._stress_species` 从 staging 重算
             （喂总 ``E_loc`` 会让 G=0 对角放大 ``nspecies`` 倍）。
-        angular_by_species: ``list[int32]``，**逐物种**每投影子的角动量 ``l``（KB 列序约定）。
+        angular_by_species: ``list[int32]``，**逐物种**每投影子的角动量 ``l``；行序须等于该轨
+            通道序（threads 轨 = ``init_pwproj_tables`` 从 mapping 显式下行的 F 组通道表）。
             单元素 = 单物种（既有路径逐位不变）；多元素 ⇒ ④⑤⑦ 逐物种调核累加。
         ewald: :func:`adm.scf.stress_analytic.ewald_reference` 的返回（与 staging 同源）。
         use_nlcc: 是否算 ⑦（实验性）；须 staging 已填 ``v_xc(G)``/``ρ_c,κ(r)``。

@@ -373,15 +373,16 @@ void fill_kb_golden(adm::CpuCalculationContext& scope, const Tables& tables) {
               scope.pwproj_grid_radius(0).begin());
     std::copy(tables.grid_weights.begin(), tables.grid_weights.end(),
               scope.pwproj_grid_weights(0).begin());
-    scope.prepare_kb_from_pwproj(natom, {});
-    for (std::size_t ik = 0; ik < scope.nk(); ++ik) {
-        adm::context_kb_from_pwproj(scope, ik);
-    }
-
     std::vector<std::size_t> atoms(natom);
     for (std::size_t atom = 0; atom < natom; ++atom) {
         atoms[atom] = atom;
     }
+    scope.prepare_kb_from_pwproj(
+        adm_test::build_kb_columns(tables.angular_momenta, atoms, 0U, natom));
+    for (std::size_t ik = 0; ik < scope.nk(); ++ik) {
+        adm::context_kb_from_pwproj(scope, ik);
+    }
+
     const adm_test::KbSpeciesInput input{tables.beta_radial,        tables.angular_momenta,
                                          tables.projector_coupling, tables.grid_radius,
                                          tables.grid_weights,       atoms};
