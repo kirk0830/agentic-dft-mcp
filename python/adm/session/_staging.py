@@ -56,29 +56,46 @@ def _kb_factorization(
     species_index: NDArray[np.integer],
     positions: NDArray[np.float64],
     gk_cart: NDArray[np.float64],
+    *,
+    mapping: AtomicRadialFlattenedMapping,
 ) -> tuple[NDArray[np.complex128], NDArray[np.float64]]:
     """``P = hstack([P_κ])`` / ``C = blockdiag([C_κ])``（物种-major 列序，ADR-0033 决策5）。
 
     物种 ``κ`` 只喂自己的原子位置（kernel 内的原子编号因此是物种局部编号）与自己的
     betas/dij/mesh。``C`` 的跨物种块恒 0 ⇒ ``(1/Ω)·P·C·P†`` 恰为 ``Σ_κ (1/Ω)·P_κ·C_κ·P_κ†``。
+
+    **列偏移与块序（25f-3，ADR-0055 D1）**：物种列偏移从 ``mapping.type_column_offsets``
+    显式供值（块内秩 = ``nat_κ·Σ_l nrdl·(2l+1)``），块序按 mapping 的 ityp 升序；每物种
+    实际耦合块秩须与 mapping 列块秩一致（不符即 ``ValueError``，禁静默错位）。
     """
+    if len(species_bag) != mapping.ntyp:
+        raise ValueError(
+            f"species_bag 物种数 {len(species_bag)} != mapping.ntyp {mapping.ntyp}"
+        )
     index = np.asarray(species_index)
     points = np.asarray(positions, dtype=np.float64)
-    blocks = [
-        calc_kb_factorization(
+    offsets = mapping.type_column_offsets
+    blocks: list[tuple[NDArray[np.complex128], NDArray[np.float64]]] = []
+    for ityp in range(mapping.ntyp):
+        pseudopotential = species_bag[ityp]
+        projectors, coupling = calc_kb_factorization(
             pseudopotential["nonlocal"]["beta"],
             pseudopotential["nonlocal"]["dij"],
-            points[index == kappa],
+            points[index == ityp],
             gk_cart,
             pseudopotential["mesh"]["r"],
             pseudopotential["mesh"]["rab"],
         )
-        for kappa, pseudopotential in enumerate(species_bag)
-    ]
-    offsets = np.cumsum([0] + [coupling.shape[0] for _, coupling in blocks])
-    coupling_all = np.zeros((int(offsets[-1]), int(offsets[-1])), dtype=np.float64)
-    for kappa, (_, coupling) in enumerate(blocks):
-        span = slice(int(offsets[kappa]), int(offsets[kappa + 1]))
+        expected = int(offsets[ityp + 1]) - int(offsets[ityp])
+        if projectors.shape[1] != expected or coupling.shape != (expected, expected):
+            raise ValueError(
+                f"物种 {ityp} 的 KB 块秩与 mapping 列块秩 {expected} 不符"
+                f"（P {projectors.shape[1]} / C {coupling.shape}）"
+            )
+        blocks.append((projectors, coupling))
+    coupling_all = np.zeros((int(mapping.rank), int(mapping.rank)), dtype=np.float64)
+    for ityp, (_, coupling) in enumerate(blocks):
+        span = slice(int(offsets[ityp]), int(offsets[ityp + 1]))
         coupling_all[span, span] = coupling
     return np.hstack([projectors for projectors, _ in blocks]), coupling_all
 
@@ -136,7 +153,9 @@ def _init_kb_resident(
         # 驻留原语内部先 pwproj(ik) 再列序置换覆盖写 kb_p(ik)；禁 push_kb_p（ADR-0053 D3）。
         context.kb_from_pwproj(ik)
     # C 与 k 无关：复用 :func:`_kb_factorization` 仅取耦合块（单行哑 gk，P 丢弃），rank² 小表一次 push。
-    _, coupling = _kb_factorization(species_bag, species_index, positions, np.zeros((1, 3)))
+    _, coupling = _kb_factorization(
+        species_bag, species_index, positions, np.zeros((1, 3)), mapping=mapping
+    )
     session.push_kb_c(coupling)
 
 
@@ -148,13 +167,20 @@ def _init_kb_legacy(
     vectors: NDArray[np.float64],
     reciprocal: NDArray[np.float64],
 ) -> None:
-    """旧路径（GPU/MPI 卡绑定临时豁免）：逐 k Python 算 P 再 push_kb_p/push_kb_c，行为逐位不变。"""
+    """旧路径（GPU/MPI 卡绑定临时豁免）：逐 k Python 算 P 再 push_kb_p/push_kb_c，行为逐位不变。
+
+    mapping（纯 Python 小元数据，轨无关）在物种袋 + species_index 上一次性构建，供
+    :func:`_kb_factorization` 的物种列偏移/块序（不依赖 session/C++ context）。
+    """
+    mapping = _species_mapping(species_bag, species_index)
     for ik in range(int(session.nk)):
         triples = np.asarray(session.map_wave(ik).g_miller_index, dtype=np.float64).reshape(-1, 3)
         session.push_g_shifted(ik, triples @ reciprocal + vectors[ik])
         shifted = np.asarray(session.g_shifted(ik))
         session.push_kinetic(ik, 0.5 * np.einsum("ij,ij->i", shifted, shifted))
-        projectors, coupling = _kb_factorization(species_bag, species_index, positions, shifted)
+        projectors, coupling = _kb_factorization(
+            species_bag, species_index, positions, shifted, mapping=mapping
+        )
         session.push_kb_p(ik, projectors)
         session.push_kb_c(coupling)
 
@@ -350,6 +376,52 @@ def _generation_params(
     return tuple(momenta_per_type), tuple(counts_per_type)
 
 
+def _mapping_from_parts(
+    species_bag: Sequence[dict],
+    species_index: NDArray[np.integer],
+    raw_momenta: Sequence[Sequence[int]],
+) -> AtomicRadialFlattenedMapping:
+    """（物种袋 + species_index + β 原序）→ mapping：唯一构建体（构建期校验由 mapping 本体做）。"""
+    index = np.asarray(species_index)
+    if index.ndim != 1:
+        raise ValueError(f"species_index 须为一维 (natom,)，收到形状 {index.shape}")
+    if index.size and not np.issubdtype(index.dtype, np.integer):
+        raise ValueError(f"species_index dtype 须为整数，收到 {index.dtype}")
+    nspecies = len(species_bag)
+    index = index.astype(np.int64, copy=False)
+    if index.size and (index.min() < 0 or index.max() >= nspecies):
+        raise ValueError(
+            f"species_index 取值须落在 [0, {nspecies})，收到 [{index.min()}, {index.max()}]"
+        )
+    atoms_per_type = np.bincount(index, minlength=nspecies)
+    momenta_per_type, counts_per_type = _generation_params(raw_momenta)
+    if len(momenta_per_type) != nspecies:
+        raise ValueError(f"β 袋物种数 {len(momenta_per_type)} != species_bag 物种数 {nspecies}")
+    return AtomicRadialFlattenedMapping(
+        tuple(int(value) for value in atoms_per_type),
+        momenta_per_type,
+        counts_per_type,
+        species_index=index,
+    )
+
+
+def _species_mapping(
+    species_bag: Sequence[dict],
+    species_index: NDArray[np.integer],
+) -> AtomicRadialFlattenedMapping:
+    """**轨无关**纯 Python mapping 构建入口：物种袋 β 原序 + ``species_index`` 直接构建。
+
+    不依赖 session / ``allocate_forces`` / ``init_pwproj_tables`` / C++ context，参考环三轨
+    （threads / MPI / GPU）与装配层共用同一份；乱序 l、非聚簇 species_index 均由 mapping
+    构建期拒绝（``ValueError``，三轨同形）。
+    """
+    raw_momenta = [
+        [int(beta["angular_momentum"]) for beta in pseudopotential["nonlocal"]["beta"]]
+        for pseudopotential in species_bag
+    ]
+    return _mapping_from_parts(species_bag, species_index, raw_momenta)
+
+
 def _build_mapping(
     session: Session,
     species_bag: Sequence[dict],
@@ -359,14 +431,7 @@ def _build_mapping(
     species_index, _, nspecies = species_meta(session)
     if len(species_bag) != int(nspecies):
         raise ValueError(f"species_bag 物种数 {len(species_bag)} != allocate_forces 的 {nspecies}")
-    atoms_per_type = np.bincount(np.asarray(species_index), minlength=int(nspecies))
-    momenta_per_type, counts_per_type = _generation_params(raw_momenta)
-    return AtomicRadialFlattenedMapping(
-        tuple(int(value) for value in atoms_per_type),
-        momenta_per_type,
-        counts_per_type,
-        species_index=species_index,
-    )
+    return _mapping_from_parts(species_bag, species_index, raw_momenta)
 
 
 def _mapping_channels(

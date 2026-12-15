@@ -77,6 +77,8 @@ from ._reference_spin import (
 )
 from ._staging import (
     _kb_resident_context,
+    _mapping_channels,
+    _species_mapping,
     calc_vh_vloc_vxc,
     fill_forces_staging,
     init_gplusk_ekin_kb,
@@ -90,6 +92,7 @@ if TYPE_CHECKING:
 
     from numpy.typing import NDArray
 
+    from ._atomic_radial_mapping import AtomicRadialFlattenedMapping
     from ._facade import Session
 
 #: 本参考环支持的物理范围（``nspin`` / ``xc``）：超出即 ``NotImplementedError``。
@@ -120,14 +123,19 @@ def _angular_by_species(species: Sequence[dict]) -> list[NDArray[np.int32]]:
     ]
 
 
-def _flat_angular(angular_by_species: Sequence[NDArray[np.int32]], species_index) -> NDArray[np.int32]:
-    """逐**原子**投影子角动量平铺（``natom=1`` 喂 ``allocate_kb`` 得到全系统 KB 列秩）。
+def _flat_angular(mapping: AtomicRadialFlattenedMapping) -> NDArray[np.int32]:
+    """从 mapping 显式派生逐**原子**投影子角动量平铺（``natom=1`` 喂 ``allocate_kb`` 得全系统列秩）。
 
     ``allocate_kb`` 的秩 = ``natom · Σ_l channel_l·(2l+1)``；多物种的逐原子投影子数可以不同
-    （Si: 1+3、C: 2+6），故把每个原子的角动量串起来、``natom`` 取 1，秩恰是全部列数和。
+    （Si: 1+3、C: 2+6），故按 mapping 的 (ityp, iat) 聚簇序（``atoms_per_type``，原子全局升序）
+    逐原子平铺该物种的通道 l 表（``_mapping_channels``：l 升序，每 l 重复 ``nrdl`` 次），
+    ``natom`` 取 1，秩恰是全部列数和。输出与旧隐式平铺逐位相同（升序 β 袋同序同值）。
     """
-    index = np.asarray(species_index)
-    return np.concatenate([angular_by_species[int(kappa)] for kappa in index])
+    parts: list[NDArray[np.int32]] = []
+    for ityp in range(mapping.ntyp):
+        channel_l = np.asarray(_mapping_channels(mapping, ityp)[0], dtype=np.int32)
+        parts.append(np.tile(channel_l, int(mapping.atoms_per_type[ityp])))
+    return np.concatenate(parts)
 
 
 def _stage(
@@ -158,6 +166,7 @@ def _stage(
     species_index = np.asarray(config["species_index"], dtype=np.int32)
     kweights = np.asarray(kpoints["weights"], dtype=np.float64)
     angular_by_species = _angular_by_species(species)
+    mapping = _species_mapping(species, species_index)
     presence = np.array(
         [1 if pseudopotential["nlcc"] is not None else 0 for pseudopotential in species],
         dtype=np.uint8,
@@ -188,7 +197,7 @@ def _stage(
     number_of_occupied = band_plan["number_of_occupied"]
 
     session.allocate_eigensolve(band_count, expansion_factor)
-    session.allocate_kb(_flat_angular(angular_by_species, species_index), 1)
+    session.allocate_kb(_flat_angular(mapping), 1)
     session.allocate_rho()
     session.allocate_potential()
     session.allocate_forces(

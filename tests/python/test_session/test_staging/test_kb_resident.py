@@ -36,7 +36,8 @@ pytest.importorskip("adm._core", reason="需要 C++ 扩展 adm._core（cmake --b
 
 from adm.io import read_upf  # noqa: E402
 from adm.session import Session, fill_forces_staging, init_gplusk_ekin_kb  # noqa: E402
-from adm.session._staging import _kb_factorization  # noqa: E402
+from adm.session._reference import _flat_angular  # noqa: E402
+from adm.session._staging import _kb_factorization, _species_mapping  # noqa: E402
 
 DATA_DIR = REPO_ROOT / "tests" / "data"
 SI_PATH = DATA_DIR / "Si.pz-n-nc.UPF"
@@ -56,13 +57,6 @@ def _channels(pseudopotential: dict) -> NDArray[np.int32]:
     return np.asarray([angular for angular, _ in parsed], dtype=np.int32)
 
 
-def _flat_angular(
-    angular_by_species: list[NDArray[np.int32]], labels: NDArray[np.int32]
-) -> NDArray[np.int32]:
-    """逐原子角动量平铺（``allocate_kb(_flat, 1)`` 得全系统 KB 秩，沿 _reference 先例）。"""
-    return np.concatenate([angular_by_species[int(kappa)] for kappa in labels])
-
-
 def _build_session(
     species_bag: list[dict],
     labels: NDArray[np.int32],
@@ -80,7 +74,7 @@ def _build_session(
     session = Session()
     session.setup(np.ravel(cell_size * np.eye(3), order="C"), cutoff, k_cart)
     session.allocate_eigensolve(6, 2)
-    session.allocate_kb(_flat_angular(angular_by_species, labels), 1)
+    session.allocate_kb(_flat_angular(_species_mapping(species_bag, labels)), 1)
     session.allocate_rho()
     session.allocate_potential()
     session.allocate_forces(
@@ -98,13 +92,16 @@ def _assert_matches_oracle(
 ) -> float:
     """逐 k 比 kb_p 对 oracle（返回最大误差）+ kb_c 逐位一致。"""
     errors: list[float] = []
+    mapping = _species_mapping(species_bag, labels)
     for ik in range(int(session.nk)):
         shifted = np.asarray(session.g_shifted(ik))
-        expected, _ = _kb_factorization(species_bag, labels, positions, shifted)
+        expected, _ = _kb_factorization(species_bag, labels, positions, shifted, mapping=mapping)
         actual = np.asarray(session.kb_p(ik))
         assert actual.shape == expected.shape
         errors.append(float(np.max(np.abs(actual - expected))))
-    expected_c = _kb_factorization(species_bag, labels, positions, np.zeros((1, 3)))[1]
+    expected_c = _kb_factorization(
+        species_bag, labels, positions, np.zeros((1, 3)), mapping=mapping
+    )[1]
     np.testing.assert_array_equal(np.asarray(session.kb_c()), expected_c)
     return max(errors)
 

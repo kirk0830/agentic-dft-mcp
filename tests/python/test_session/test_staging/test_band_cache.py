@@ -19,7 +19,7 @@ from adm.session import (
     wave_rows,
 )
 from adm.session._layout import mesh_point_count
-from adm.session._staging import _kb_factorization
+from adm.session._staging import _kb_factorization, _species_mapping
 from si_fixtures import (
     SI_ANGULAR,
     SI_CELL_BOHR,
@@ -186,7 +186,11 @@ def test_multispecies_kb_blocks_are_diagonal() -> None:
         reciprocal = np.asarray(session.reciprocal(), dtype=np.float64).reshape(3, 3)
         shifted = triples @ reciprocal
         projectors, coupling = _kb_factorization(
-            species_bag, SIC_SPECIES_INDEX, SIC_POSITIONS_BOHR, shifted
+            species_bag,
+            SIC_SPECIES_INDEX,
+            SIC_POSITIONS_BOHR,
+            shifted,
+            mapping=_species_mapping(species_bag, SIC_SPECIES_INDEX),
         )
         blocks = [
             calc_kb_factorization(

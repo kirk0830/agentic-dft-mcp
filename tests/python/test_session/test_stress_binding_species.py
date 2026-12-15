@@ -70,6 +70,7 @@ from adm.scf.stress_multispecies import species_tables_list
 from adm.session import Session, init_pwproj_tables, reference_scf
 from adm.session._layout import density_g_rows, density_rows, mesh_point_count, scatter_rows
 from adm.session._reference import _angular_by_species, _flat_angular
+from adm.session._staging import _species_mapping
 from adm.session._stress import (
     allocate_stress,
     init_stress_staging,
@@ -386,7 +387,7 @@ def _shape_session(positions, bags, index):
     session.setup(SHAPE_CELL.ravel(), SHAPE_CUTOFF, np.zeros((1, 3)))
     angular = _angular_by_species(bags)
     session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
-    session.allocate_kb(_flat_angular(angular, index), 1)
+    session.allocate_kb(_flat_angular(_species_mapping(bags, index)), 1)
     session.allocate_rho()
     session.allocate_potential()
     session.allocate_forces(

@@ -38,6 +38,7 @@ from adm.session import (  # noqa: E402
     fill_forces_staging,
     init_gplusk_ekin_kb,
 )
+from adm.session._reference import _flat_angular  # noqa: E402
 
 DATA_DIR = REPO_ROOT / "tests" / "data"
 SI_PATH = DATA_DIR / "Si.pz-n-nc.UPF"
@@ -76,10 +77,6 @@ def _session_channels(species_bag: list[dict[str, Any]]) -> list[np.ndarray]:
     return channels
 
 
-def _flat_angular(angular_by_species: list[np.ndarray], labels: np.ndarray) -> np.ndarray:
-    return np.concatenate([angular_by_species[int(kappa)] for kappa in labels])
-
-
 def _build_threads_session(
     species_bag: list[dict[str, Any]],
     labels: np.ndarray,
@@ -97,7 +94,7 @@ def _build_threads_session(
     session = Session()
     session.setup(np.ravel(cell_size * np.eye(3), order="C"), cutoff, k_cart)
     session.allocate_eigensolve(6, 2)
-    session.allocate_kb(_flat_angular(angular_by_species, labels), 1)
+    session.allocate_kb(_flat_angular(_mapping_from_bag(species_bag, labels)), 1)
     session.allocate_rho()
     session.allocate_potential()
     session.allocate_forces(natom, angular_by_species, radial_sizes, presence, labels, 4.0 * cutoff)

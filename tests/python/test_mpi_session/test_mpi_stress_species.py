@@ -79,6 +79,7 @@ from adm.session import (
 from adm.session._layout import density_g_rows, density_rows, mesh_point_count, scatter_rows
 from adm.session._mpi.transport import RpcStatusError
 from adm.session._reference import _angular_by_species, _flat_angular
+from adm.session._staging import _species_mapping
 from adm.session._stress import stress_g_cart_rows, voigt_to_matrix
 from adm.session._stress_species import _local_energies, _species_columns
 
@@ -503,7 +504,7 @@ def _prepare_shape(session: Session, positions, bags, index) -> None:
     angular = _angular_by_species(bags)
     session.setup(SHAPE_CELL.ravel(), SHAPE_CUTOFF, np.zeros((1, 3)))
     session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
-    session.allocate_kb(_flat_angular(angular, index), 1)
+    session.allocate_kb(_flat_angular(_species_mapping(bags, index)), 1)
     session.allocate_rho()
     session.allocate_potential()
     session.allocate_forces(
