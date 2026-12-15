@@ -128,9 +128,18 @@
      （LD_LIBRARY_PATH 旧前缀 / OPAL_PREFIX）——同 shell 致 pytest 挂死×2 实测。
   3. **负载判读**：OpenBLAS 线程自旋等待虚增 load（-n4 worker×12 BLAS 线程 load≈38 而真实
      CPU≈11 核）；判断超订看真实 CPU 占用与推进（CPU 时间采样），不单看 load。
-     **线程数环境变量永不设置**（钉线程打红逐位 golden，实测裁决见 tests/python/conftest.py 注记）；
-     MPI/bitwise/子进程测试组串行沿 tools/run_python_tests.sh 既有分组，禁擅自改。
-  4. **format 门以退出码 / `grep -c 'error:'` 计数为准**（`--Werror` 输出 error: 行，
+  4. **线程数与并行口径**（2026-12-14 用户裁决：保留 xdist 并行 + 线程配额 fail-fast）：
+     **不全局 export** 线程数环境变量（会改 BLAS 归约序，钉 1 线程实测打红逐位 golden，见
+     `tests/python/conftest.py` 注记）；**并行阶段由 runner（`tools/run_python_tests.sh`）按次
+     注入**三键 `OPENBLAS_NUM_THREADS` / `OMP_NUM_THREADS` / `MKL_NUM_THREADS` = 每 worker
+     线程数（`ADM_TEST_WORKER_THREADS`，默认 1）；配额 `W × T ≤ ADM_THREAD_BUDGET`（缺省
+     nproc=12），超限 **fail-fast**（runner 启动 pytest 前 exit 2；直接 `pytest -n` 受
+     `tests/python/conftest.py` 的 `pytest_configure` guard 拦截）。`fast` / `gate` 阶段 1 用
+     xdist 并行（默认 fast 12 / gate 4 workers）；**串行 / bitwise / subprocess 目录不注入
+     线程 env**，**逐位 golden 必须串行且不钉线程数**；MPI / bitwise / 子进程测试组串行沿
+     `tools/run_python_tests.sh` 既有分组，禁擅自改。`ADM_THREAD_STRICT` 默认 1（显式线程 env
+     超预算抛 `ValueError`，可设 0 关）。
+  5. **format 门以退出码 / `grep -c 'error:'` 计数为准**（`--Werror` 输出 error: 行，
      配 warning 计数=假绿，25c-1 事故）；子代理长门须前台长超时跑完再回传，禁以「等后台通知」
      结束回合（多卡 turn 耗尽教训）。
 
