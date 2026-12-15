@@ -765,7 +765,13 @@ void call_kb(const adm::CommunicationDomain& cd, const HamiltonianSetup& setup,
              std::span<const Complex> coefficients, std::span<const Complex> projectors,
              std::span<const double> coupling, std::size_t kb_rank, std::size_t nband,
              std::span<Complex> result, std::span<Complex> overlap, std::span<Complex> projected) {
-    adm::hpsi_kb(cd, coefficients, nband, projectors, kb_rank, coupling, setup.golden.volume,
+    std::vector<std::span<const double>> blocks;
+    std::vector<std::size_t> offsets;
+    if (kb_rank > 0U) {
+        blocks.emplace_back(coupling);
+        offsets = {0U, kb_rank};
+    }
+    adm::hpsi_kb(cd, coefficients, nband, projectors, kb_rank, blocks, offsets, setup.golden.volume,
                  result, overlap, projected);
 }
 
@@ -775,9 +781,15 @@ void call_full(const adm::CommunicationDomain& cd, HamiltonianSetup& setup,
                std::size_t kb_rank, std::size_t nband, std::span<Complex> result,
                std::span<Complex> overlap, std::span<Complex> projected,
                std::span<Complex> band_potential) {
+    std::vector<std::span<const double>> blocks;
+    std::vector<std::size_t> offsets;
+    if (kb_rank > 0U) {
+        blocks.emplace_back(coupling);
+        offsets = {0U, kb_rank};
+    }
     adm::hpsi(cd, setup.part, setup.map, setup.layout.ngrid_x, setup.layout.ngrid_y,
               setup.layout.ngrid_z, column_span(setup.layout), coefficients, nband,
-              const_span(setup.kinetic), potential, projectors, kb_rank, coupling,
+              const_span(setup.kinetic), potential, projectors, kb_rank, blocks, offsets,
               setup.golden.volume, result, setup.work->slab_work, setup.work->stick_work,
               setup.work->send_buf, setup.work->recv_buf, setup.work->plans, band_potential,
               overlap, projected);
@@ -1257,11 +1269,14 @@ TEST(HpsiDualLayoutTest, ZeroRowAndZeroStickRanksEnterCollectiveCalls) {
     std::vector<Complex> projected(kb_rank);
     std::vector<Complex> band_potential(map.ngmax);
     Workspace work(layout, part);
+    const std::vector<std::span<const double>> coupling_blocks{const_span(coupling)};
+    const std::vector<std::size_t> coupling_offsets{0U, kb_rank};
     adm::hpsi(cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, column_span(layout),
               const_span(coefficients), nband, const_span(kinetic), const_span(potential),
-              const_span(projectors), kb_rank, const_span(coupling), 17.5, mutable_span(result),
-              work.slab_work, work.stick_work, work.send_buf, work.recv_buf, work.plans,
-              mutable_span(band_potential), mutable_span(overlap), mutable_span(projected));
+              const_span(projectors), kb_rank, coupling_blocks, coupling_offsets, 17.5,
+              mutable_span(result), work.slab_work, work.stick_work, work.send_buf, work.recv_buf,
+              work.plans, mutable_span(band_potential), mutable_span(overlap),
+              mutable_span(projected));
 
     for (const Complex& value : result) {
         ASSERT_TRUE(std::isfinite(value.real()) && std::isfinite(value.imag()));
@@ -1328,12 +1343,15 @@ TEST(HpsiDualLayoutTest, PoisonScratchTailSentinelAndEmptyBands) {
     const std::span<double> empty_real{};
     adm::hpsi(cd, setup.part, setup.map, setup.layout.ngrid_x, setup.layout.ngrid_y,
               setup.layout.ngrid_z, column_span(setup.layout), empty_complex, 0, empty_real,
-              const_span(entry.potential_grid), empty_complex, 0, empty_real, setup.golden.volume,
-              empty_complex, setup.work->slab_work, setup.work->stick_work, setup.work->send_buf,
-              setup.work->recv_buf, setup.work->plans, empty_complex, empty_complex, empty_complex);
+              const_span(entry.potential_grid), empty_complex, 0,
+              std::span<const std::span<const double>>{}, std::span<const std::size_t>{},
+              setup.golden.volume, empty_complex, setup.work->slab_work, setup.work->stick_work,
+              setup.work->send_buf, setup.work->recv_buf, setup.work->plans, empty_complex,
+              empty_complex, empty_complex);
     adm::hpsi_kinetic(empty_complex, empty_real, 0, empty_complex);
-    adm::hpsi_kb(cd, empty_complex, 0, empty_complex, 0, empty_real, setup.golden.volume,
-                 empty_complex, empty_complex, empty_complex);
+    adm::hpsi_kb(cd, empty_complex, 0, empty_complex, 0, std::span<const std::span<const double>>{},
+                 std::span<const std::size_t>{}, setup.golden.volume, empty_complex, empty_complex,
+                 empty_complex);
     SUCCEED();
 }
 

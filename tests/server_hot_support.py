@@ -350,7 +350,7 @@ def fill_reference_state(reference: Any) -> None:
         reference.wfc(ik)[:] = noise(rng, reference.wfc(ik).shape)
     rank = reference.kb_rank
     coupling = rng.standard_normal((rank, rank))
-    reference.kb_c()[:] = coupling + coupling.T  # 对称 ⇒ KB 非局部项 Hermitian
+    reference.push_kb_c(coupling + coupling.T)  # 对称 ⇒ KB 非局部项 Hermitian
     slab = reference.nplane_local * reference.ngrid_x * reference.ngrid_y
     reference.rho_grid()[:] = np.abs(rng.standard_normal(slab))
     reference.rho_complex()[:] = noise(rng, (slab,))

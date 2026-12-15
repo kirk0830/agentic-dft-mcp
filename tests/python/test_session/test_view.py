@@ -93,7 +93,7 @@ def test_python_staging_is_consumed_by_cpp_hpsi() -> None:
     session.kinetic(0)[:] = kinetic
     session.g_shifted(0)[:] = 0.0
     session.kb_p(0)[:] = 0.0
-    session.kb_c()[:] = 0.0
+    session.push_kb_c(np.zeros((session.kb_rank, session.kb_rank)))
     session.potential_grid_field()[:] = 0.0
 
     rng = np.random.default_rng(7)

@@ -303,6 +303,27 @@ def test_nlcc_term_matches_reference_with_core_density(resident) -> None:
     assert deviation < TERM_TOL * scale, f"nlcc: |binding - reference| = {deviation:.3e}"
 
 
+def test_threads_stress_nonlocal_consumes_resident_block_not_e_coupling(resident) -> None:
+    """25f-4：threads 应力核消费驻留逐物种块；E 组 coupling 槽零装填且不被读取（单核双源）。"""
+    session = resident["session"]
+    impl = _impl(session)
+    assert not np.any(np.asarray(impl.stress_kb_coupling(0))), "threads 应力 staging 不装填 E 组耦合"
+    occupation = np.asarray(resident["occupations"][0], dtype=np.float64)
+    coefficients = np.asarray(session.wfc(0), dtype=np.complex128)[: occupation.size]
+    projectors = np.asarray(session.kb_p(0), dtype=np.complex128)
+    overlap = coefficients @ np.conj(projectors)
+    status, before = impl.stress_nonlocal(0, occupation, [SI_ANGULAR], overlap)
+    assert int(status) == 0
+    rank = int(impl.stress_species_kb_rank(0))
+    impl.push_stress_kb_coupling(0, np.full(rank * rank, 123.0))
+    try:
+        status_garbage, after = impl.stress_nonlocal(0, occupation, [SI_ANGULAR], overlap)
+        assert int(status_garbage) == 0
+        np.testing.assert_array_equal(after, before)
+    finally:
+        impl.push_stress_kb_coupling(0, np.zeros(rank * rank))
+
+
 # ----------------------------------------------------------------------- 就绪守卫 / 视图语义
 def _forces_ready_session(natom: int = 2, species: int = 1):
     """setup + 五组备料（含 forces）但**不** allocate_stress 的 session（守卫测试专用）。"""

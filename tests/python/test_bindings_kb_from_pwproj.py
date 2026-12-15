@@ -9,7 +9,7 @@
 3. ``G+k = 0`` 行的 l ≥ 1 列精确 0（内核契约经置换原样透出）；
 4. 错误口径（25f-2 新签名：置换表由 mapping.pwproj_column_indices() 下行）：未备料调用 /
    置换表长度/值域/单射/形状/dtype 不符 → ``RuntimeError`` / ``ValueError`` / ``TypeError``；
-   ``kb_c`` 不被本原语触碰（C 仍由 Python 组装 push，25d-2 范围）。
+   ``kb_c`` 不被本原语触碰（25f-4 起耦合走块存储 + 全矩阵适配器；本测试只钉 P 原语不动耦合）。
 
 数据流（ADR-0053）：径向小表经 staging 下行、P 在 C++ 驻留侧就地算并驻留；本测试不搬运 G 规模
 数据（oracle 对照在测试侧进行）。
@@ -200,7 +200,8 @@ def test_zero_vector_rows_are_exact_for_l_positive():
 def test_kb_coupling_untouched_and_runtime_error_when_unprepared():
     silicon, _ = read_pair()
     case = Case([silicon], [0], [[0.0, 0.0, 0.0]], [[0.11, 0.0, 0.0]])
-    case.context.kb_c()[:] = -7.0
+    rank = int(case.context.kb_rank)
+    case.context.push_kb_c_full(np.full((rank, rank), -7.0, dtype=np.float64))
     case.fill_shifted(0)
     case.context.kb_from_pwproj(0)
     assert np.all(np.array(case.context.kb_c()) == -7.0)

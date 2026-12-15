@@ -113,7 +113,8 @@ void hpsi_potential(const CommunicationDomain& cd, const FftGridRankPartition& p
                     Buffer<std::complex<double>>& send_buf, Buffer<std::complex<double>>& recv_buf,
                     const Buffer<fftw_plan>& plans);
 
-// KB 非局域项（消费 wave-3/09 的矩阵自由分解 P/C）：result += (1/Ω)·P·(C·(P†ψ))。
+// KB 非局域项（消费 wave-3/09 的矩阵自由分解 P/C；25f-4 / ADR-0055 D2 起 C 以**逐物种小块**
+// 给出）：result += (1/Ω)·P·(C·(P†ψ))。
 //
 // 逐带两次 GEMV + 一次 rank×rank 收缩 + **一次 rank 长求和全归约**，**永不出现 ng×ng**：
 //   becp[s] = Σ_{全 G} conj(P[ig,s])·ψ[ig]        （P†ψ，(rank,)；G 分在各 rank，故要全归约）
@@ -124,13 +125,21 @@ void hpsi_potential(const CommunicationDomain& cd, const FftGridRankPartition& p
 // （P/C 本身不含，见 wave-3/09）。**归约是唯一的通信**：P/C 是 per-k 全球量，becp 必须跨 rank
 // 求和（只累加本地行 = 漏掉其它 rank 的 G，物理错），C·becp 与 P·x 因此不再通信。
 //
+// **C = 逐物种块对角（25f-4）**：真实数据只有 ntyp 个 per-species 耦合块 D_κ（rank_κ×rank_κ），
+// 跨物种块外全零是 blockdiag 的数学事实、**不物化**。`C·becp` 按块做小 GEMV（块 κ 用
+// becp[offset_κ, offset_κ+rank_κ)），再在**完整 target 序**上做一次 P·x（与原全矩阵走法同序，
+// 末 ulp 逐位一致）。**热路径禁物化全 C 矩阵**。
+//
 // 参数（全部行主序）：
 //   cd             池内通讯域（becp 的全归约走它；size() == 1 时退化为平凡拷贝）
 //   coefficients   本 rank 球内系数 (nband·ng,)
 //   nband          能带数（各 rank 一致）
 //   kb_projectors  P (ng·rank,)：第 ig 行的 rank 个复数连续（= 09 的 projectors 按本地球序）
 //   kb_rank        投影子秩（rank，Si 金刚石 2 原子 s+p → 8；0 表示无 KB ⇒ 本函数是 no-op）
-//   kb_coupling    C (rank·rank,)（Hartree）
+//   kb_coupling_blocks  逐物种耦合块：块 κ 为 row-major 的 (rank_κ, rank_κ) D_κ（Hartree）；
+//                  跨物种块外恒 0 不物化（kb_rank == 0 时可为空）
+//   kb_coupling_offsets 块列偏移（长 nblocks+1，[0]=0、首尾相接、back()==kb_rank；kb_rank==0
+//                  时可为空）
 //   volume         晶胞体积 Ω（Bohr³，>0）
 //   result         输入输出 (nband·ng,)：**累加**
 //   kb_overlap     scratch (rank,)：becp（全归约后的 ⟨β|ψ⟩），逐带复用
@@ -138,7 +147,8 @@ void hpsi_potential(const CommunicationDomain& cd, const FftGridRankPartition& p
 //                  scratch，ADR-0019），归约后同一块被覆盖为 C·becp，逐带复用
 void hpsi_kb(const CommunicationDomain& cd, std::span<const std::complex<double>> coefficients,
              std::size_t nband, std::span<const std::complex<double>> kb_projectors,
-             std::size_t kb_rank, std::span<const double> kb_coupling, double volume,
+             std::size_t kb_rank, std::span<const std::span<const double>> kb_coupling_blocks,
+             std::span<const std::size_t> kb_coupling_offsets, double volume,
              std::span<std::complex<double>> result, std::span<std::complex<double>> kb_overlap,
              std::span<std::complex<double>> kb_projected);
 
@@ -161,7 +171,8 @@ void hpsi(const CommunicationDomain& cd, const FftGridRankPartition& part,
           std::span<const std::complex<double>> coefficients, std::size_t nband,
           std::span<const double> kinetic, std::span<const std::complex<double>> potential_grid,
           std::span<const std::complex<double>> kb_projectors, std::size_t kb_rank,
-          std::span<const double> kb_coupling, double volume,
+          std::span<const std::span<const double>> kb_coupling_blocks,
+          std::span<const std::size_t> kb_coupling_offsets, double volume,
           std::span<std::complex<double>> result, Buffer<std::complex<double>>& slab_work,
           Buffer<std::complex<double>>& stick_work, Buffer<std::complex<double>>& send_buf,
           Buffer<std::complex<double>>& recv_buf, const Buffer<fftw_plan>& plans,

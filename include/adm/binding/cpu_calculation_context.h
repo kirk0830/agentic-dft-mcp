@@ -82,7 +82,8 @@ public:
     void prepare_eigensolve(std::size_t nband, std::size_t expansion_factor);
 
     // 备料 B 组（per-k cache 存储 + applier scratch）：rank 由 kb_column_rank 纯计数得出。
-    // **只 own 存储**：kinetic/g_shifted/kb_p/kb_c 的内容由 Python 非热点原语填（T3a 边界）。
+    // **只 own 存储**：kinetic/g_shifted/kb_p/耦合块的内容由非热点原语填（T3a 边界）。
+    // KB 耦合块初始按单块 (rank, rank) 分配；prepare_forces 后按物种重划（见下）。
     void prepare_kb(std::span<const int> angular_momenta, std::size_t natom);
 
     // prepare 完成状态（包装入口的 debug 守卫用；setup 会令其失效，须重 prepare）。
@@ -110,8 +111,25 @@ public:
     std::span<const double> g_shifted(std::size_t ik) const noexcept;
     std::span<std::complex<double>> kb_p(std::size_t ik) noexcept; // ng_w(ik)*rank
     std::span<const std::complex<double>> kb_p(std::size_t ik) const noexcept;
-    std::span<double> kb_c() noexcept; // rank*rank（C 与 k 无关，单份）
-    std::span<const double> kb_c() const noexcept;
+    // ---- wave-14/25f-4（ADR-0055 D2）：KB 耦合 per-species 块存储（单一权威；无全 C 驻留）----
+    // 块 κ = 物种 κ 的 (rank_κ, rank_κ) 行主序耦合 D_κ（KB 列序；跨物种块外恒 0 是 blockdiag 的
+    // 数学事实，**不物化**）。块列偏移来自 prepare_forces 的 species_column_offsets（未 prepare_
+    // forces 时单块 [0, rank)）。热路径（hpsi/forces/stress）一律消费块，禁物化全 C。
+    std::size_t kb_c_block_count() const noexcept;
+    std::size_t kb_c_block_rank(std::size_t kappa) const noexcept;
+    std::span<double> kb_c_block(std::size_t kappa) noexcept; // 块视图（可写）
+    std::span<const double> kb_c_block(std::size_t kappa) const noexcept;
+    // 逐物种块视图表（长 nblocks；供 kernel 的 span-of-spans 入参）与块列偏移（长 nblocks+1）。
+    std::span<const std::span<const double>> kb_c_block_views() const noexcept;
+    std::span<const std::size_t> kb_c_block_offsets() const noexcept;
+    // 新 push 面（25f-4）：直推物种 κ 的 D_κ 块（长 rank_κ²；长度不符 std::invalid_argument）。
+    void push_kb_c_block(std::size_t kappa, std::span<const double> values);
+    // 全矩阵适配器（**卡绑定临时态**，25e-3 通道删除时一并删）：收 (rank, rank) 全 C → 按块
+    // 偏移切块存入块存储（一次性 O(rank²) 扫描，非热路径；跨物种块外元素丢弃）。
+    void push_kb_c_full(std::span<const double> values);
+    // 观测重建（仅 FETCH/legacy 观测用；**热路径禁调**）：从块重建 (rank, rank) 全矩阵写进
+    // caller 缓冲（先清零，再逐块填对角块）。
+    void write_kb_c(std::span<double> full) const noexcept;
 
     // ---- T3b（rho/potential/fft 驻留绑定，纯追加；T2/T3a 既有成员与方法签名不变）----
     // 备料 ρ staging：ρ_total 实→复 staging（numpy 加宽，Python 填）。须 setup 之后；可重入。
@@ -149,6 +167,8 @@ public:
     // prepare_eigensolve + prepare_kb（消费 wfc/g_shifted/nband 上界）；可重入。staging 内容由
     // Python 非热点原语填（ADR-0034/0039:142）；整数元数据（species_index/angular/presence）
     // caller-owned（Buffer scalar_name 只登记 float64/complex128）。
+    // **25f-4**：本方法按物种列偏移把 KB 耦合块划分为逐物种 D_κ 块（重调本备料后块内容清零，
+    // 须重新 push）；若 `prepare_kb` 重入且 forces 已备料、物种列偏移总秩一致，则保留逐物种划分。
     void prepare_forces(std::size_t natom,
                         std::span<const std::span<const int>> angular_momenta_by_species,
                         std::span<const std::size_t> radial_sizes,
@@ -332,6 +352,8 @@ private:
     void release_prepared() noexcept;
     // 本 rank 的 max_ik ng_w(ik)（纯读 maps_wave_）。
     std::size_t wave_max() const noexcept;
+    // 按块列偏移（长 nblocks+1、首尾相接）重划 KB 耦合块存储（内容清零；单一权威）。
+    void layout_kb_c_blocks(std::span<const std::size_t> offsets);
 
     // 声明序：buffer 先于 plans（reverse-order 析构 plans 先于 buffer）；clean() 亦显式先 destroy。
     CommunicationDomain cd_;
@@ -381,7 +403,10 @@ private:
     std::vector<Buffer<double>> kinetic_;
     std::vector<Buffer<double>> g_shifted_;
     std::vector<Buffer<std::complex<double>>> kb_p_;
-    Buffer<double> kb_c_;
+    // wave-14/25f-4：KB 耦合逐物种块存储（单一权威；取消 rank² 全矩阵驻留）。
+    std::vector<Buffer<double>> kb_c_blocks_;
+    std::vector<std::span<const double>> kb_c_block_views_;
+    std::vector<std::size_t> kb_c_block_offsets_;
     // T3b C 组：三势 staging + 组装 scratch + ρ 复数 staging（全 Buffer，无新类型本体）。
     Buffer<std::complex<double>> vh_g_;
     Buffer<std::complex<double>> vloc_g_;

@@ -14,6 +14,30 @@ bool covers_bands(std::size_t count, std::size_t nband, std::size_t ng) noexcept
     return count == nband * ng;
 }
 
+// KB 耦合块布局不变量（25f-4 / ADR-0055 D2）：逐物种块 + 块列偏移。
+//   kb_rank == 0：无块（blocks 空即合法，offsets 可空）；
+//   kb_rank > 0 ：blocks 非空、offsets 长 blocks.size()+1、[0]=0、单调、back()==kb_rank，
+//                 且每块为 row-major (rank_κ, rank_κ)（rank_κ = offsets[κ+1]−offsets[κ]）。
+bool valid_kb_blocks(std::span<const std::span<const double>> blocks,
+                     std::span<const std::size_t> offsets, std::size_t rank) noexcept {
+    if (rank == 0U) {
+        return blocks.empty();
+    }
+    if (offsets.size() != blocks.size() + 1U || offsets.front() != 0U || offsets.back() != rank) {
+        return false;
+    }
+    for (std::size_t kappa = 0; kappa < blocks.size(); ++kappa) {
+        if (offsets[kappa + 1U] < offsets[kappa]) {
+            return false;
+        }
+        const std::size_t width = offsets[kappa + 1U] - offsets[kappa];
+        if (blocks[kappa].size() != width * width) {
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 void hpsi_kinetic(std::span<const std::complex<double>> coefficients,
@@ -82,14 +106,16 @@ void hpsi_potential(const CommunicationDomain& cd, const FftGridRankPartition& p
 
 void hpsi_kb(const CommunicationDomain& cd, std::span<const std::complex<double>> coefficients,
              std::size_t nband, std::span<const std::complex<double>> kb_projectors,
-             std::size_t kb_rank, std::span<const double> kb_coupling, double volume,
+             std::size_t kb_rank, std::span<const std::span<const double>> kb_coupling_blocks,
+             std::span<const std::size_t> kb_coupling_offsets, double volume,
              std::span<std::complex<double>> result, std::span<std::complex<double>> kb_overlap,
              std::span<std::complex<double>> kb_projected) {
     assert(nband == 0 || coefficients.size() % nband == 0);
     const std::size_t ng = nband == 0 ? 0 : coefficients.size() / nband;
     assert(result.size() == coefficients.size() && "输出须与系数同形");
     assert(kb_projectors.size() == ng * kb_rank && "P 须为 (ng, rank) 行主序");
-    assert(kb_coupling.size() == kb_rank * kb_rank && "C 须为 (rank, rank) 行主序");
+    assert(valid_kb_blocks(kb_coupling_blocks, kb_coupling_offsets, kb_rank) &&
+           "C 须为逐物种块对角：块 κ 为 (rank_κ, rank_κ) 行主序 + 块偏移首尾相接至 kb_rank");
     assert(kb_overlap.size() >= kb_rank && "becp scratch 须至少 rank 长");
     assert(kb_projected.size() >= kb_rank && "C·becp scratch 须至少 rank 长");
     assert(volume > 0.0 && "体积必须为正（1/Ω 只在 KB 项乘一次）");
@@ -117,15 +143,21 @@ void hpsi_kb(const CommunicationDomain& cd, std::span<const std::complex<double>
         // 看到自己那几个 G 的部分和，KB 项系统性偏小/偏大。
         allreduce(cd, kb_projected.data(), kb_overlap.data(), kb_rank);
         // x = C·becp：C 是 rank×rank 的耦合，夹在两个投影子之间（顺序不可换，见头文件）。
-        // 归约后 becp 已搬到 kb_overlap，故这里可以安全地覆盖 kb_projected（同一块 rank
-        // 长缓冲复用）。
-        for (std::size_t target = 0; target < kb_rank; ++target) {
-            const double* coupling_row = kb_coupling.data() + target * kb_rank;
-            std::complex<double> sum{};
-            for (std::size_t source = 0; source < kb_rank; ++source) {
-                sum += coupling_row[source] * kb_overlap[source];
+        // 25f-4：C 以逐物种块对角给出（跨物种块外恒 0）⇒ 按块做小 GEMV（块内 source 升序，
+        // 与全矩阵走法的有效累加序逐位一致）。归约后 becp 已搬到 kb_overlap，故这里可以安全地
+        // 覆盖 kb_projected（同一块 rank 长缓冲复用）。
+        for (std::size_t kappa = 0; kappa < kb_coupling_blocks.size(); ++kappa) {
+            const std::size_t begin = kb_coupling_offsets[kappa];
+            const std::size_t block_rank = kb_coupling_offsets[kappa + 1U] - begin;
+            const double* block = kb_coupling_blocks[kappa].data();
+            for (std::size_t target = 0; target < block_rank; ++target) {
+                const double* coupling_row = block + target * block_rank;
+                std::complex<double> sum{};
+                for (std::size_t source = 0; source < block_rank; ++source) {
+                    sum += coupling_row[source] * kb_overlap[begin + source];
+                }
+                kb_projected[begin + target] = sum;
             }
-            kb_projected[target] = sum;
         }
         // result += P·x / Ω：1/Ω 只在这里乘一次（P/C 与 wave-3/09 同口径，都不含 1/Ω）
         for (std::size_t ig = 0; ig < ng; ++ig) {
@@ -145,7 +177,8 @@ void hpsi(const CommunicationDomain& cd, const FftGridRankPartition& part,
           std::span<const std::complex<double>> coefficients, std::size_t nband,
           std::span<const double> kinetic, std::span<const std::complex<double>> potential_grid,
           std::span<const std::complex<double>> kb_projectors, std::size_t kb_rank,
-          std::span<const double> kb_coupling, double volume,
+          std::span<const std::span<const double>> kb_coupling_blocks,
+          std::span<const std::size_t> kb_coupling_offsets, double volume,
           std::span<std::complex<double>> result, Buffer<std::complex<double>>& slab_work,
           Buffer<std::complex<double>>& stick_work, Buffer<std::complex<double>>& send_buf,
           Buffer<std::complex<double>>& recv_buf, const Buffer<fftw_plan>& plans,
@@ -166,8 +199,8 @@ void hpsi(const CommunicationDomain& cd, const FftGridRankPartition& part,
     hpsi_potential(cd, part, map, ngrid_x, ngrid_y, ngrid_z, stick_columns, coefficients, nband,
                    potential_grid, result, band_potential, slab_work, stick_work, send_buf,
                    recv_buf, plans);
-    hpsi_kb(cd, coefficients, nband, kb_projectors, kb_rank, kb_coupling, volume, result,
-            kb_overlap, kb_projected);
+    hpsi_kb(cd, coefficients, nband, kb_projectors, kb_rank, kb_coupling_blocks,
+            kb_coupling_offsets, volume, result, kb_overlap, kb_projected);
 }
 
 } // namespace adm

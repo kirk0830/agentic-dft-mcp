@@ -169,6 +169,69 @@ def test_multispecies_si_h_resident_matches_oracle() -> None:
     )
     assert error <= 1e-12
 
+def test_threads_resident_pushes_dij_blocks_without_full_c() -> None:
+    """25f-4：threads 驻留路从 UPF dij + mapping 直推逐物种块（push_kb_c 零调用、块与 oracle 逐位）。"""
+    silicon = read_upf(str(SI_PATH))
+    hydrogen = read_upf(str(H_PATH))
+    species_bag = [silicon, hydrogen]
+    labels = np.asarray([0, 0, 1], dtype=np.int32)
+    positions = np.asarray([[0.0, 0.0, 0.0], [2.7, 2.7, 2.7], [1.3, -0.7, 2.1]])
+    k_cart = np.asarray([[0.0, 0.0, 0.0], [0.31, -0.47, 0.23]])
+    session = _build_session(species_bag, labels, positions, k_cart, cell_size=16.0, cutoff=8.0)
+    try:
+        with patch.object(session, "push_kb_c", wraps=session.push_kb_c) as spy:
+            init_gplusk_ekin_kb(session, species_bag, labels, positions, k_cart)
+        assert spy.call_count == 0, "threads 驻留路不再 push 全矩阵 C"
+        mapping = _species_mapping(species_bag, labels)
+        expected_c = _kb_factorization(
+            species_bag, labels, positions, np.zeros((1, 3)), mapping=mapping
+        )[1]
+        observed = np.asarray(session.kb_c())
+        assert observed.flags.writeable is False, "kb_c() 是只读观测重建"
+        np.testing.assert_array_equal(observed, expected_c)
+        context = session._impl._context
+        assert int(context.kb_c_block_count) == len(species_bag)
+        offsets = mapping.type_column_offsets
+        for kappa in range(mapping.ntyp):
+            rank = int(offsets[kappa + 1] - offsets[kappa])
+            block = np.asarray(context.kb_c_block(kappa)).reshape(rank, -1)
+            span = slice(int(offsets[kappa]), int(offsets[kappa + 1]))
+            np.testing.assert_array_equal(block, expected_c[span, span])
+    finally:
+        session.clean()
+
+
+def test_full_matrix_adapter_and_block_push_validation() -> None:
+    """全矩阵适配器按物种偏移切块丢跨物种块；块 push 面长度/序号守卫。"""
+    silicon = read_upf(str(SI_PATH))
+    hydrogen = read_upf(str(H_PATH))
+    species_bag = [silicon, hydrogen]
+    labels = np.asarray([0, 0, 1], dtype=np.int32)
+    positions = np.asarray([[0.0, 0.0, 0.0], [2.7, 2.7, 2.7], [1.3, -0.7, 2.1]])
+    k_cart = np.zeros((1, 3), dtype=np.float64)
+    session = _build_session(species_bag, labels, positions, k_cart, cell_size=16.0, cutoff=8.0)
+    try:
+        mapping = _species_mapping(species_bag, labels)
+        offsets = mapping.type_column_offsets
+        rank = int(session.kb_rank)
+        probe = (np.arange(rank * rank, dtype=np.float64) + 0.5).reshape(rank, rank)
+        session.push_kb_c(probe)
+        expected = np.zeros_like(probe)
+        for kappa in range(mapping.ntyp):
+            span = slice(int(offsets[kappa]), int(offsets[kappa + 1]))
+            expected[span, span] = probe[span, span]
+        np.testing.assert_array_equal(np.asarray(session.kb_c()), expected)
+        context = session._impl._context
+        width = int(offsets[1] - offsets[0])
+        context.push_kb_c_block(0, np.full(width * width, 3.5, dtype=np.float64))
+        assert np.all(np.asarray(context.kb_c_block(0)) == 3.5)
+        with pytest.raises(ValueError):
+            context.push_kb_c_block(0, np.zeros(width * width - 1, dtype=np.float64))
+        with pytest.raises(ValueError):
+            context.push_kb_c_block(mapping.ntyp, np.zeros(width * width, dtype=np.float64))
+    finally:
+        session.clean()
+
 
 def test_legacy_fallback_still_pushes_kb_p() -> None:
     """无驻留能力轨（GPU/MPI 临时豁免）：强制回退时 push_kb_p 每 k 一次且数值不变。"""

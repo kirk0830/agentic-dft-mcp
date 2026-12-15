@@ -791,7 +791,8 @@ TEST(ContextKbFromPwproj, WrapperZeroAllocationAndOverwrite) {
     }
 
     // 覆盖写 + scratch 毒化不影响结果（先写后读）+ kb_c 不被本原语触碰。
-    const std::vector<double> coupling_before(scope.kb_c().begin(), scope.kb_c().end());
+    const std::vector<double> coupling_before(scope.kb_c_block(0).begin(),
+                                              scope.kb_c_block(0).end());
     std::fill(scope.kb_p(0).begin(), scope.kb_p(0).end(), SENTINEL_COMPLEX);
     std::fill(scope.pwproj_p(0).begin(), scope.pwproj_p(0).end(), SENTINEL_COMPLEX);
     std::fill(scope.pwproj_g_norm().begin(), scope.pwproj_g_norm().end(), POISON_SCALAR);
@@ -808,7 +809,7 @@ TEST(ContextKbFromPwproj, WrapperZeroAllocationAndOverwrite) {
             << "覆盖写/scratch 毒化影响 kb_p index=" << index;
     }
     for (std::size_t index = 0; index < coupling_before.size(); ++index) {
-        ASSERT_EQ(scope.kb_c()[index], coupling_before[index]) << "本原语不得写 kb_c";
+        ASSERT_EQ(scope.kb_c_block(0)[index], coupling_before[index]) << "本原语不得写 kb_c";
     }
 
     // 幂等：重跑结果逐位不变。

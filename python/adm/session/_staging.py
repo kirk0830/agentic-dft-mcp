@@ -100,6 +100,51 @@ def _kb_factorization(
     return np.hstack([projectors for projectors, _ in blocks]), coupling_all
 
 
+def _kb_coupling_blocks(
+    species_bag: Sequence[dict], mapping: AtomicRadialFlattenedMapping
+) -> list[NDArray[np.float64]]:
+    """逐物种 KB 耦合块 ``D_κ``（``(rank_κ, rank_κ)``，KB 列序；25f-4 / ADR-0055 D2）。
+
+    直接由 UPF ``dij`` + mapping 列序组装（不算 P、不跑因子分解）：KB 列序
+    ``l 升序 → m=−l..+l → atom → projector`` 下，每个 ``(l, m, atom)`` 的投影子子块是
+    ``dij`` 里同 ``l`` 的连续 ζ 段（UPF β 原序 = mapping 通道序，构建期已校验），跨 m/跨 l/
+    跨原子恒 0。与 :func:`_kb_factorization` 的耦合块逐位一致，但不依赖占位波矢分解。
+    """
+    if len(species_bag) != mapping.ntyp:
+        raise ValueError(f"species_bag 物种数 {len(species_bag)} != mapping.ntyp {mapping.ntyp}")
+    offsets = mapping.type_column_offsets
+    blocks: list[NDArray[np.float64]] = []
+    for ityp in range(mapping.ntyp):
+        pseudopotential = species_bag[ityp]
+        dij = pseudopotential["nonlocal"]["dij"]
+        betas = pseudopotential["nonlocal"]["beta"]
+        if dij is None:
+            raise ValueError("dij is None: nonlocal projectors need PP_DIJ")
+        coupling_dij = np.asarray(dij, dtype=np.float64)
+        if coupling_dij.shape != (len(betas), len(betas)):
+            raise ValueError(f"物种 {ityp} 的 dij 形状 {coupling_dij.shape} != {len(betas)}²")
+        momenta = [int(beta["angular_momentum"]) for beta in betas]
+        expected_channels, _ = _mapping_channels(mapping, ityp)
+        if momenta != expected_channels:
+            raise ValueError(f"物种 {ityp} β 通道序 {momenta} != mapping 通道序 {expected_channels}")
+        block_rank = int(offsets[ityp + 1]) - int(offsets[ityp])
+        block = np.zeros((block_rank, block_rank), dtype=np.float64)
+        atoms = int(mapping.atoms_per_type[ityp])
+        cursor = 0
+        projector = 0
+        for angular in mapping.angular_momenta_per_type[ityp]:
+            nrdl = int(mapping.radial_counts_per_type[ityp][angular])
+            sub = coupling_dij[projector : projector + nrdl, projector : projector + nrdl]
+            for _ in range((2 * angular + 1) * atoms):
+                block[cursor : cursor + nrdl, cursor : cursor + nrdl] = sub
+                cursor += nrdl
+            projector += nrdl
+        if cursor != block_rank or projector != len(betas):
+            raise ValueError(f"物种 {ityp} 耦合块秩 {cursor}/{projector} 与 mapping 不符")
+        blocks.append(block)
+    return blocks
+
+
 def _threads_track(session: object) -> bool:
     """是否 threads 轨（三轨共用 staging 函数的分轨判据：只有 threads 消费 F 组、D 径向零读写）。"""
     owner = getattr(session, "_impl", session)
@@ -129,10 +174,13 @@ def _init_kb_resident(
     vectors: NDArray[np.float64],
     reciprocal: NDArray[np.float64],
 ) -> None:
-    """threads 轨：P 驻留侧就地算（禁 G 规模 push）+ Python 组装 C（ADR-0053 D3）。
+    """threads 轨：P 驻留侧就地算（禁 G 规模 push）+ 逐物种 D_κ 小块直推（25f-4 / ADR-0055 D2）。
 
     只消费 25d-1 绑定 ``prepare_kb_from_pwproj`` / ``kb_from_pwproj(ik)``（纯投影+列序置换，
     机制 G 禁重实现）；pwproj 径向小表备料复用 :func:`init_pwproj_tables`（禁第二份）。
+    耦合消费形态 = ntyp 个 per-species ``D_κ`` 小块（:func:`_kb_coupling_blocks` 从 UPF
+    ``dij`` + mapping 列序直接备，小表下行合规 ADR-0053 D1），经 25f-4 新 push 面
+    ``push_kb_c_block`` 落块存储；**全矩阵不物化**，原占位波矢因子分解只取 C 的路径已删。
     **置换表来源（25f-2）**：``init_pwproj_tables`` 构建的 ``AtomicRadialFlattenedMapping``
     经 ``pwproj_column_indices()`` 小表下行给 ``prepare_kb_from_pwproj``（C++ 不再自建 walk）。
     ``positions`` 是本函数既有入参——驻留 P 必须与之一致（旧路径同一物理），故先写驻留位；
@@ -152,11 +200,9 @@ def _init_kb_resident(
         session.push_kinetic(ik, 0.5 * np.einsum("ij,ij->i", shifted, shifted))
         # 驻留原语内部先 pwproj(ik) 再列序置换覆盖写 kb_p(ik)；禁 push_kb_p（ADR-0053 D3）。
         context.kb_from_pwproj(ik)
-    # C 与 k 无关：复用 :func:`_kb_factorization` 仅取耦合块（单行哑 gk，P 丢弃），rank² 小表一次 push。
-    _, coupling = _kb_factorization(
-        species_bag, species_index, positions, np.zeros((1, 3)), mapping=mapping
-    )
-    session.push_kb_c(coupling)
+    # 25f-4：逐物种 D_κ 小块直推（UPF dij + mapping 列序，不跑分解、不物化全 C）。
+    for kappa, block in enumerate(_kb_coupling_blocks(species_bag, mapping)):
+        context.push_kb_c_block(kappa, block.reshape(-1))
 
 
 def _init_kb_legacy(
@@ -202,8 +248,8 @@ def init_gplusk_ekin_kb(
       - ``kinetic(ik)``：``(ng_w(ik),)`` float64，``|G+k|²/2``（Hartree，ħ²/2m=1）。
       - ``kb_p(ik)``：``(ng_w(ik), kb_rank)`` complex128，KB 投影子矩阵 ``P``（``⟨G+k|β⟩`` 列序
         物种-major）。
-      - ``kb_c()``：``(kb_rank, kb_rank)`` float64，KB 耦合矩阵 ``D_ij``（Hartree，块对角，跨物种块
-        恒 0）。
+      - 耦合块 ``D_κ``（``ntyp`` 个 per-species ``(rank_κ, rank_κ)`` float64，Hartree；KB 列序，
+        跨物种块外恒 0 不物化）；``kb_c()`` 是观测 accessor，从块重建全矩阵（FETCH/观测用）。
 
     前置：``setup`` + ``allocate_eigensolve`` / ``allocate_kb`` / ``allocate_forces``（视图存在）+
     位置/赝势事实已备。时间尺度：**每 setup 一次**（这些量只依赖几何与赝势，SCF 迭代内不变）。

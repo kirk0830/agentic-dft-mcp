@@ -474,7 +474,9 @@ public:
             std::span<const double>(vxc_slab_.data(), vxc_slab_.size()), vloc_spans_, core_spans_,
             std::span<const std::uint8_t>(presence_.data(), presence_.size()), angular_spans_,
             std::span<const std::size_t>(kb_offsets_.data(), kb_offsets_.size()), kb_p_spans_,
-            std::span<const double>(kb_c_.data(), kb_c_.size()), problem_.cutoff_rho_hartree, -1.0,
+            std::span<const std::span<const double>>(kb_block_spans_.data(),
+                                                     kb_block_spans_.size()),
+            problem_.cutoff_rho_hartree, -1.0,
             std::span<const double>(charges_.data(), charges_.size()), wfc_spans_,
             occupation_spans_, gk_spans_,
             std::span<const double>(kweights_.data(), kweights_.size()),
@@ -947,6 +949,9 @@ private:
         }
         kb_offsets_ = adm_test::kb_species_offsets(kb_species_);
         kb_c_ = adm_test::build_kb_coupling(kb_species_);
+        // 25f-4：kernel 消费逐物种耦合块（测试侧按偏移切块；全 C 只为夹具构造）。
+        kb_blocks_ = adm_test::split_kb_blocks(kb_c_, kb_offsets_);
+        kb_block_spans_ = adm_test::kb_block_spans(kb_blocks_);
         kb_p_.clear();
         kb_p_.reserve(gk_.size());
         kb_p_spans_.clear();
@@ -1052,6 +1057,8 @@ private:
     std::vector<std::vector<Complex>> kb_p_;
     std::vector<std::span<const Complex>> kb_p_spans_;
     std::vector<double> kb_c_;
+    std::vector<std::vector<double>> kb_blocks_;
+    std::vector<std::span<const double>> kb_block_spans_;
     std::vector<std::size_t> kb_offsets_;
     std::vector<Complex> kb_projection_local_;
     std::vector<Complex> kb_projection_;

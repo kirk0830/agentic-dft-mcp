@@ -109,15 +109,16 @@ calc_force_nlcc(const CommunicationDomain& cd, std::span<const double> atom_posi
 // 先乘进系数会变成 f_n²）。D_ij 只在本原子、同 (l, m) 通道内耦合（C 的 δ_ab 块，
 // **绝不是** S(G)S*(G') 的秩 1 坍缩）。
 //
-// **输入是驻留侧全局 KB 序 P/C（25d-3a 取代闭合）**：P 由 pwproj 链（calc_pwproj +
-// context_kb_from_pwproj 列序置换）产出、C 由 Python 组装 kb_c push（ADR-0053 D1）。
-// 本核不再自行算 P/C（旧 C++ 分解核已删除）；P 的列就是 side，与 KB 算符（hpsi_kb）**同一
-// 约定**（逐列可对照）。
+// **输入是驻留侧全局 KB 序 P/C（25d-3a 取代闭合；25f-4 / ADR-0055 D2 起 C 逐物种块）**：
+// P 由 pwproj 链（calc_pwproj + context_kb_from_pwproj 列序置换）产出、C 为 ntyp 个 per-species
+// D_κ 小块（`kb_c` 全矩阵不再物化）。本核不再自行算 P/C（旧 C++ 分解核已删除）；P 的列就是
+// side，与 KB 算符（hpsi_kb）**同一约定**（逐列可对照）。
 //
 // 多物种：`kb_p(ik)` 是 (ng_k, rank_total) 行主序、**物种块是列块子集**（物种 κ 块为
-// [offset_κ, offset_κ+1)），`kb_c` 是 (rank_total, rank_total) 块对角；本核按
-// `species_column_offsets`（长 nspecies+1 的前缀和；偏移由共享 `kb_column_rank` 计数推出）
-// **内部按物种循环**取列块与原子子集（species_index 为空 = 单袋覆盖全部原子）。
+// [offset_κ, offset_κ+1)）；耦合以 `species_column_offsets`（长 nspecies+1 的前缀和；偏移由
+// 共享 `kb_column_rank` 计数推出）切出逐物种块 `kb_c_blocks[κ]`（rank_κ×rank_κ，跨物种块外
+// 恒 0 不物化）。本核按偏移 **内部按物种循环**取列块与原子子集（species_index 为空 = 单袋
+// 覆盖全部原子）。
 //
 // **同一 l 的多个投影子完全支持**（H / C / ONCV 赝势的 PP_BETA 就是 `l = (0,0,1[,…])`）：
 // 列数与 C 的阶走共享的 `kb_column_rank`（`rank = natom·Σ_l channel_projectors_l·(2l+1)`，
@@ -133,20 +134,20 @@ calc_force_nlcc(const CommunicationDomain& cd, std::span<const double> atom_posi
 // 调用方预分配并通过驻留槽提供，热路径**零堆分配**；代价 O(ng·rank_total + rank_total·nband)，
 // **禁 ng×ng**，也禁物化 (ng,natom) 相位矩阵。
 //
-// 单位（RULES §5）：头文件同款 Hartree/Bohr；kb_c 为 Hartree（D_ij 块，I/O 边界已 Ry/2），
+// 单位（RULES §5）：头文件同款 Hartree/Bohr；kb_c_blocks 为 Hartree（D_ij 块，I/O 边界已 Ry/2），
 // wfc_bands 为每 k 球内**占据带**系数 (nband, ng) 行主序，occupations 含自旋简并、可分数，
 // g_shifted 每 k 为 (ng,3) 的 G+k（Bohr⁻¹），kweights Σ = 1。
 //
 // 错误处理（ADR-0027）：返回 `NonlocalForceStatus`，不抛异常。**全部校验在任何集合通信之前**
 // 完成（per-k 列表长度、wfc/occupations/g_shifted/kb_p 自洽、species_index/偏移前缀与列秩一致、
-// kb_c 形状、scratch 最小长度、数值有限性）；各 rank 入参必须一致（不一致是调用方的程序错误，
-// 会导致集合通信失配）。
+// kb_c_blocks 块形状、scratch 最小长度、数值有限性）；各 rank 入参必须一致
+// （不一致是调用方的程序错误，会导致集合通信失配）。
 
 //: KB 非局域力内核返回码（与 FormFactorForceStatus 同类：返回码，不是数据对象）。
 enum class NonlocalForceStatus {
     OK = 0,
     //: span 长度不满足本头契约：force_result 非 3 倍数、per-k 列表长度不一致、
-    //: wfc_bands ≠ (nband, ng)、kb_p ≠ (ng, rank_total)、kb_c ≠ (rank_total, rank_total)、
+    //: wfc_bands ≠ (nband, ng)、kb_p ≠ (ng, rank_total)、kb_c_blocks 块数/块长与偏移不符、
     //: species_index/偏移与列秩不一致、或 scratch 小于逻辑长度。
     BAD_SHAPE = 1,
     //: 数值入参非法：volume 非正/非有限，或任一输入含非有限值。
@@ -160,7 +161,8 @@ enum class NonlocalForceStatus {
 //   species_column_offsets  (nspecies+1,) 物种列块前缀和；须等于逐物种 kb_column_rank 计数之和。
 //   volume                  Ω（Bohr³，> 0）。
 //   kb_p                    长度 nk：每项 (ng_k, rank_total) 全局 KB 序投影子（驻留 kb_p(ik)）。
-//   kb_c                    (rank_total, rank_total) KB 耦合（驻留 kb_c()，k 无关）。
+//   kb_c_blocks             逐物种 KB 耦合块（长度 nspecies；块 κ 为 row-major (rank_κ, rank_κ)
+//                           D_κ，rank_κ = offsets[κ+1]−offsets[κ]；跨物种块外恒 0 不物化）。
 //   wfc_bands               长度 nk：每项 (nband_k, ng_k) 本 rank G 球内的占据带系数（行带列 PW）。
 //   occupations             长度 nk：每项 (nband_k,) 占据数 f_nk（含自旋简并，可分数）。
 //   g_shifted               长度 nk：每项 (ng_k, 3) 本 rank G 球的 **G+k**（Bohr⁻¹）。
@@ -178,7 +180,8 @@ NonlocalForceStatus calc_force_nonlocal(
     const CommunicationDomain& cd, std::span<const std::span<const int>> angular_momenta_by_species,
     std::span<const std::int32_t> species_index,
     std::span<const std::size_t> species_column_offsets, double volume,
-    std::span<const std::span<const std::complex<double>>> kb_p, std::span<const double> kb_c,
+    std::span<const std::span<const std::complex<double>>> kb_p,
+    std::span<const std::span<const double>> kb_c_blocks,
     std::span<const std::span<const std::complex<double>>> wfc_bands,
     std::span<const std::span<const double>> occupations,
     std::span<const std::span<const double>> g_shifted, std::span<const double> kweights,
@@ -198,10 +201,10 @@ NonlocalForceStatus calc_force_nonlocal(
 // species_index 分组，长度 ≤1 ⇒ 该分项是一个覆盖全部原子的袋（不是 species 0），不读标签；
 // species_index 仅 nspecies>1 时必需并校验值域，给出时长度须为 natom。
 //
-// KB 非局域项消费**全局驻留 P/C**（裁决①，25d-3a）：逐 k kb_p(ik)（(ng_w(ik), kb_rank)）+
-// kb_c + species_column_offsets（长 nspecies+1，由 kb_column_rank 推出的逐物种列块前缀和），
-// 不再消费逐物种 beta/dij/径向网格；内核内按物种循环。调用方须先在驻留槽填好 kb_p/kb_c
-// （prepare_kb 已备料；沿既有 context 调用序）。
+// KB 非局域项消费**全局驻留 P + 逐物种耦合块**（裁决①，25d-3a；25f-4 ADR-0055 D2 块化）：
+// 逐 k kb_p(ik)（(ng_w(ik), kb_rank)）+ kb_c_blocks（逐物种 D_κ 小块）+ species_column_offsets
+// （长 nspecies+1，由 kb_column_rank 推出的逐物种列块前缀和），不再消费逐物种 beta/dij/径向
+// 网格；内核内按物种循环。调用方须先在驻留槽填好 kb_p/耦合块（沿既有 context 调用序）。
 //
 // G 序：density_g/vxc_g 按 fft_grid_to_g 的 g_index_fft 行序，map 须携带 signed centered 三元组
 // （完整 FFT mesh，非球截断）；分项一律取 `.first(map.ng_per_k[0])` 的 active 行，非 ngmax。
@@ -240,8 +243,8 @@ enum class ForcesStatus {
 // 逐物种（span-of-spans；outer 长度 1 = 单袋覆盖全原子）：vloc/core_form_factor 每物种每 active
 //   G 行；angular_momenta (nproj,)（KB 列走查通道分组）；nlcc_presence 见上；
 //   species_column_offsets (nspecies+1,) 物种 KB 列块前缀和（须等于逐物种 kb_column_rank 之和）。
-// KB 全局驻留输入：kb_p_by_k 长 nk，每项 (ng_k, kb_rank) 行主序全局 KB 序投影子；kb_c
-//   (kb_rank, kb_rank) 耦合矩阵（k 无关）。
+// KB 全局驻留输入：kb_p_by_k 长 nk，每项 (ng_k, kb_rank) 行主序全局 KB 序投影子；kb_c_blocks
+//   逐物种耦合块（长度 nspecies；块 κ 为 (rank_κ, rank_κ) 行主序；跨物种块外恒 0 不物化）。
 // Ewald（全原子一次）：cutoff_rho_hartree、alpha（语义同 calc_force_ewald，!(alpha>0) ⇒ 自动
 //   搜索）、charges[natom]。
 // 逐 k（KB，装配层只透传布局）：wfc_bands (nband_k,ng_k)、occupations (nband_k,)、g_shifted
@@ -253,34 +256,36 @@ enum class ForcesStatus {
 //   见 calc_force_ewald / calc_force_nonlocal。
 // 输出：force_result (natom,3)（Hartree/Bohr），覆盖写（函数内清零），不得别名 force_work /
 //   component。
-ForcesStatus calc_forces(
-    const CommunicationDomain& cd, const FftGridRankPartition& part,
-    const PlanewaveParallelMapping& map, std::size_t ngrid_x, std::size_t ngrid_y,
-    std::size_t ngrid_z, std::span<const std::int32_t> stick_columns,
-    std::span<const double, 9> reciprocal_lattice, std::span<const double> cell,
-    std::span<const double> atom_positions, std::span<const std::int32_t> species_index,
-    double volume, std::span<const double> rho_value_slab, std::span<const double> vxc_slab,
-    std::span<const std::span<const std::complex<double>>> vloc_form_factor_species,
-    std::span<const std::span<const std::complex<double>>> core_form_factor_species,
-    std::span<const std::uint8_t> nlcc_presence_by_species,
-    std::span<const std::span<const int>> angular_momenta_by_species,
-    std::span<const std::size_t> species_column_offsets,
-    std::span<const std::span<const std::complex<double>>> kb_p_by_k, std::span<const double> kb_c,
-    double cutoff_rho_hartree, double alpha, std::span<const double> charges,
-    std::span<const std::span<const std::complex<double>>> wfc_bands_by_k,
-    std::span<const std::span<const double>> occupations_by_k,
-    std::span<const std::span<const double>> g_shifted_by_k, std::span<const double> kweights,
-    std::span<std::complex<double>> grid_scratch, std::span<std::complex<double>> field_g,
-    std::span<double> g_cart, std::span<double> g_squared, std::span<double> kinetic,
-    Buffer<std::complex<double>>& slab_work, Buffer<std::complex<double>>& stick_work,
-    Buffer<std::complex<double>>& send_buf, Buffer<std::complex<double>>& recv_buf,
-    const Buffer<fftw_plan>& plans, std::span<double> force_work, std::span<double> component,
-    std::span<double> masked_positions, std::span<double> ewald_g_cart,
-    std::span<double> ewald_g_squared,
-    std::span<std::complex<double>> ewald_charge_structure_factor,
-    std::span<std::complex<double>> kb_projection_local,
-    std::span<std::complex<double>> kb_projection,
-    std::span<std::complex<double>> kb_gradient_local, std::span<std::complex<double>> kb_gradient,
-    std::span<double> force_result);
+ForcesStatus
+calc_forces(const CommunicationDomain& cd, const FftGridRankPartition& part,
+            const PlanewaveParallelMapping& map, std::size_t ngrid_x, std::size_t ngrid_y,
+            std::size_t ngrid_z, std::span<const std::int32_t> stick_columns,
+            std::span<const double, 9> reciprocal_lattice, std::span<const double> cell,
+            std::span<const double> atom_positions, std::span<const std::int32_t> species_index,
+            double volume, std::span<const double> rho_value_slab, std::span<const double> vxc_slab,
+            std::span<const std::span<const std::complex<double>>> vloc_form_factor_species,
+            std::span<const std::span<const std::complex<double>>> core_form_factor_species,
+            std::span<const std::uint8_t> nlcc_presence_by_species,
+            std::span<const std::span<const int>> angular_momenta_by_species,
+            std::span<const std::size_t> species_column_offsets,
+            std::span<const std::span<const std::complex<double>>> kb_p_by_k,
+            std::span<const std::span<const double>> kb_c_blocks, double cutoff_rho_hartree,
+            double alpha, std::span<const double> charges,
+            std::span<const std::span<const std::complex<double>>> wfc_bands_by_k,
+            std::span<const std::span<const double>> occupations_by_k,
+            std::span<const std::span<const double>> g_shifted_by_k,
+            std::span<const double> kweights, std::span<std::complex<double>> grid_scratch,
+            std::span<std::complex<double>> field_g, std::span<double> g_cart,
+            std::span<double> g_squared, std::span<double> kinetic,
+            Buffer<std::complex<double>>& slab_work, Buffer<std::complex<double>>& stick_work,
+            Buffer<std::complex<double>>& send_buf, Buffer<std::complex<double>>& recv_buf,
+            const Buffer<fftw_plan>& plans, std::span<double> force_work,
+            std::span<double> component, std::span<double> masked_positions,
+            std::span<double> ewald_g_cart, std::span<double> ewald_g_squared,
+            std::span<std::complex<double>> ewald_charge_structure_factor,
+            std::span<std::complex<double>> kb_projection_local,
+            std::span<std::complex<double>> kb_projection,
+            std::span<std::complex<double>> kb_gradient_local,
+            std::span<std::complex<double>> kb_gradient, std::span<double> force_result);
 
 } // namespace adm

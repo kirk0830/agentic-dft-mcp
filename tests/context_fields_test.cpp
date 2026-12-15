@@ -323,7 +323,8 @@ void fill_synthetic_kb(adm::CpuCalculationContext& scope) {
                             std::sin(phase) - 0.05 * static_cast<double>(ik));
             }
         }
-        std::span<double> coupling = scope.kb_c();
+        // 25f-4：耦合以块存储（未 prepare_forces ⇒ 单块 = 全矩阵）。
+        std::span<double> coupling = scope.kb_c_block(0);
         for (std::size_t is = 0; is < rank; ++is) {
             for (std::size_t it = 0; it < rank; ++it) {
                 coupling[is * rank + it] = is == it ? 0.5 + 0.05 * static_cast<double>(is)
@@ -1338,4 +1339,98 @@ TEST(ContextFields, ResidentScfStep) {
     double zero_row_ranks = 0.0;
     adm::allreduce(scope.comm(), &local_zero_rows, &zero_row_ranks, 1U);
     (void)zero_row_ranks; // >0 时本测试即已在零行 rank 上跑过全部集合包装
+}
+
+// ============================================================================================
+// 25f-4（ADR-0055 D2）：KB 耦合逐物种块存储 —— 块划分 / 新 push 面 / 全矩阵适配器 / 观测重建
+// ============================================================================================
+TEST(ContextFields, KbCouplingBlockStorageAndAdapter) {
+    const std::vector<double> cubic = {8.0, 0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0, 8.0};
+    const std::vector<double> k_cart = {0.0, 0.0, 0.0};
+    adm::CpuCalculationContext scope;
+    scope.init(1);
+    scope.setup(cubic, 1.0, k_cart);
+    scope.prepare_eigensolve(1, 2);
+    // 物种 0：2 原子 l={0,1}（块秩 2·4=8）；物种 1：1 原子 l={0,0,1}（块秩 5）；总秩 13。
+    const std::vector<int> flat = {0, 1, 0, 1, 0, 0, 1};
+    scope.prepare_kb(flat, 1);
+    ASSERT_EQ(scope.kb_rank(), 13U);
+    const std::vector<int> species0 = {0, 1};
+    const std::vector<int> species1 = {0, 0, 1};
+    const std::vector<std::span<const int>> angular = {species0, species1};
+    const std::vector<std::size_t> radial_sizes = {4U, 4U};
+    const std::vector<std::uint8_t> presence = {0U, 0U};
+    const std::vector<std::int32_t> labels = {0, 0, 1};
+    scope.prepare_forces(3, angular, radial_sizes, presence, labels, 4.0);
+
+    ASSERT_EQ(scope.kb_c_block_count(), 2U);
+    ASSERT_EQ(scope.kb_c_block_offsets().size(), 3U);
+    EXPECT_EQ(scope.kb_c_block_offsets()[0], 0U);
+    EXPECT_EQ(scope.kb_c_block_offsets()[1], 8U);
+    EXPECT_EQ(scope.kb_c_block_offsets()[2], 13U);
+    EXPECT_EQ(scope.kb_c_block_rank(0), 8U);
+    EXPECT_EQ(scope.kb_c_block_rank(1), 5U);
+    EXPECT_EQ(scope.kb_c_block_views().size(), 2U);
+
+    // 新 push 面：逐物种块写入（长度/序号守卫）。
+    ASSERT_EQ(scope.kb_c_block(0).size(), 64U);
+    ASSERT_EQ(scope.kb_c_block(1).size(), 25U);
+    std::vector<double> block0(64U, 0.0);
+    std::vector<double> block1(25U, 0.0);
+    for (std::size_t index = 0; index < block0.size(); ++index) {
+        block0[index] = 0.5 + static_cast<double>(index);
+    }
+    for (std::size_t index = 0; index < block1.size(); ++index) {
+        block1[index] = -0.25 - static_cast<double>(index);
+    }
+    scope.push_kb_c_block(0, block0);
+    scope.push_kb_c_block(1, block1);
+    EXPECT_THROW(scope.push_kb_c_block(0, std::span<const double>(block0.data(), 63U)),
+                 std::invalid_argument);
+    EXPECT_THROW(scope.push_kb_c_block(2, block1), std::invalid_argument);
+    for (std::size_t index = 0; index < block0.size(); ++index) {
+        ASSERT_EQ(scope.kb_c_block(0)[index], block0[index]);
+    }
+    for (std::size_t index = 0; index < block1.size(); ++index) {
+        ASSERT_EQ(scope.kb_c_block(1)[index], block1[index]);
+    }
+
+    // 观测重建：块对角拼回 (13, 13)，跨物种块外精确 0。
+    std::vector<double> observed(169U, -1.0);
+    scope.write_kb_c(observed);
+    for (std::size_t row = 0; row < 13U; ++row) {
+        for (std::size_t column = 0; column < 13U; ++column) {
+            double expected = 0.0;
+            if (row < 8U && column < 8U) {
+                expected = block0[row * 8U + column];
+            } else if (row >= 8U && column >= 8U) {
+                expected = block1[(row - 8U) * 5U + (column - 8U)];
+            }
+            ASSERT_EQ(observed[row * 13U + column], expected);
+        }
+    }
+
+    // 全矩阵适配器：收到全 C → 按物种偏移切块（跨物种块外元素丢弃）。
+    std::vector<double> full(169U, 0.0);
+    for (std::size_t index = 0; index < full.size(); ++index) {
+        full[index] = 0.125 * static_cast<double>(index + 1U);
+    }
+    scope.push_kb_c_full(full);
+    for (std::size_t row = 0; row < 8U; ++row) {
+        for (std::size_t column = 0; column < 8U; ++column) {
+            ASSERT_EQ(scope.kb_c_block(0)[row * 8U + column], full[row * 13U + column]);
+        }
+    }
+    for (std::size_t row = 0; row < 5U; ++row) {
+        for (std::size_t column = 0; column < 5U; ++column) {
+            ASSERT_EQ(scope.kb_c_block(1)[row * 5U + column], full[(row + 8U) * 13U + column + 8U]);
+        }
+    }
+    EXPECT_THROW(scope.push_kb_c_full(std::span<const double>(full.data(), full.size() - 1U)),
+                 std::invalid_argument);
+
+    // prepare_kb 重入（forces 已备料）保留逐物种块划分（不退回单块）。
+    scope.prepare_kb(flat, 1);
+    EXPECT_EQ(scope.kb_c_block_count(), 2U);
+    EXPECT_EQ(scope.kb_c_block_offsets()[2], 13U);
 }

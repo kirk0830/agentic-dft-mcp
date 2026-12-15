@@ -6,8 +6,9 @@
 // ADR-0013 分层的 scf 层：Kleinman-Bylander（KB）投影子列序约定与列秩计数。
 //
 // 25d-3a（ADR-0052 D6 取代闭合）：旧 C++ 分解核与旧 l≤1 实球谐已删除。KB 序投影子 P 的生产路径
-// 改为驻留侧 `calc_pwproj`（pwproj.h）+ 列序置换（`context_kb_from_pwproj`，25d-1）；耦合 C 由
-// Python 组装 `kb_c` 推入（ADR-0053 D1）。本头只保留**列序计数**（`kb_column_rank`）这一纯尺寸
+// 改为驻留侧 `calc_pwproj`（pwproj.h）+ 列序置换（`context_kb_from_pwproj`，25d-1）；耦合按
+// 25f-4（ADR-0055 D2）为 ntyp 个 per-species `D_κ` 块（threads 从 UPF dij + mapping 列序直推，
+// 全矩阵不物化；`kb_c()` 仅观测重建）。本头只保留**列序计数**（`kb_column_rank`）这一纯尺寸
 // 契约，租给 forces / stress / 绑定层与列序置换共用，防公式漂移。
 //
 // KB 列序 **（l, m, atom, projector）**：l 取 angular_momenta 的升序去重值；每个 l 内 m 从 −l

@@ -496,19 +496,22 @@ void expose_binding_kernels(py::class_<CpuCalculationContext>& wrapper) {
                     status = context_stress_nonlocal(
                         context, ik, occupied,
                         std::span<const int>(angular_values.data(), angular_values.size()), overlap,
-                        context.pwproj_radial(kappa), context.pwproj_grid_radius(kappa),
-                        context.pwproj_grid_weights(kappa), values, kappa);
+                        context.kb_c_block(kappa), context.pwproj_radial(kappa),
+                        context.pwproj_grid_radius(kappa), context.pwproj_grid_weights(kappa),
+                        values, kappa);
                 }
                 return py::make_tuple(status, stress_6);
             },
             py::arg("ik"), py::arg("occupation"), py::arg("angular_by_species"),
             py::arg("kb_overlap"), py::arg("kappa") = 0,
-            "KB 非局域应力项（单 k；NCPP 口径；D_κ/positions 取物种 kappa 的 staging，\n"
-            "**径向表取 pwproj F 组**——25d-3b threads 轨统一消费 F 组）。angular_by_species\n"
-            "单元素 = 物种 kappa 的投影子角动量，行序须等于 mapping 通道序（init_pwproj_tables\n"
-            "由 mapping 显式提供并驻留的 F 组通道表；长度或行序不符 ValueError）。\n"
-            "kb_overlap = becp_κ (nb_occ, rank_κ) complex（调用方由驻留 wfc 与 kb_p 按物种列块\n"
-            "切片得到，核不重算 hpsi_kb）。kappa 缺省 0 = 单物种。返回 (status, stress_6[6])。")
+            "KB 非局域应力项（单 k；NCPP 口径：positions 取物种 kappa 的 E 组 staging；\n"
+            "**径向表取 pwproj F 组**——25d-3b threads 轨统一消费 F 组；**耦合块单核双源**——\n"
+            "threads 取驻留逐物种耦合块 kb_c_block(kappa)，MPI 取 E 组 stress_kb_coupling 槽\n"
+            "（25f-4，MPI-only 临时态 25e 闭合））。angular_by_species 单元素 = 物种 kappa 的\n"
+            "投影子角动量，行序须等于 mapping 通道序（init_pwproj_tables 由 mapping 显式提供\n"
+            "并驻留的 F 组通道表；长度或行序不符 ValueError）。kb_overlap = becp_κ (nb_occ,\n"
+            "rank_κ) complex（调用方由驻留 wfc 与 kb_p 按物种列块切片得到，核不重算 hpsi_kb）。\n"
+            "kappa 缺省 0 = 单物种。返回 (status, stress_6[6])。")
 
         .def(
             "stress_hartree",

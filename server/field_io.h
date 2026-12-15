@@ -41,7 +41,8 @@
 //   索引越界/取值不符 → **可恢复** `HOT_STATUS_BAD_REQUEST`（0x0101）。
 //
 // ── 场表（26 项；dtype 与驻留访问器）──────────────────────────────────────────
-//   f64：evals(nband) / kinetic(ng_w) / g_shifted(3·ng_w) / kb_c(kb_rank²) / rho_grid(slab) /
+//   f64：evals(nband) / kinetic(ng_w) / g_shifted(3·ng_w) / kb_c(kb_rank²，块存储的全矩阵
+//        观测/适配器口径，25f-4) / rho_grid(slab) /
 //        vxc_grid(slab) / positions(3·natom) / charges(natom) / beta_radial(nproj·nmesh) /
 //        projector_coupling(nproj²) / grid_radius(nmesh) / grid_weights(nmesh)
 //   c128：kb_p(ng_w·kb_rank) / rho_complex(slab) / rho_g(ng_density) / vh_g / vloc_g /

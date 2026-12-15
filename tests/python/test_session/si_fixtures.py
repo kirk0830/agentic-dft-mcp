@@ -133,7 +133,7 @@ def init_gplusk_ekin_kb(session, basis, pseudopotential, k_cart=SI_K_CART):
             pseudopotential["mesh"]["rab"],
         )
         session.kb_p(ik)[:] = projectors
-        session.kb_c()[:] = coupling
+        session.push_kb_c(coupling)
         rows_per_k.append(kinetic)
     return rows_per_k
 

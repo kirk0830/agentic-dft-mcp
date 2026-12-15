@@ -388,8 +388,8 @@ void fill_kb_golden(adm::CpuCalculationContext& scope, const Tables& tables) {
                                          tables.grid_weights,       atoms};
     const std::vector<double> coupling =
         adm_test::build_kb_coupling(std::span<const adm_test::KbSpeciesInput>(&input, 1));
-    ASSERT_EQ(scope.kb_c().size(), coupling.size());
-    std::copy(coupling.begin(), coupling.end(), scope.kb_c().begin());
+    // 25f-4：全矩阵经适配器切块存入块存储（单物种块 = 全矩阵）。
+    scope.push_kb_c_full(coupling);
 }
 
 //: 合成 per-k cache（非物理，只为验证包装消费正确行；真生产填充归 Python 原语）。
@@ -407,8 +407,8 @@ void fill_synthetic_kb(adm::CpuCalculationContext& scope) {
                             std::sin(phase) - 0.05 * static_cast<double>(ik));
             }
         }
-        // C 是 k 无关的 rank×rank 实对称阵（单份驻留）。
-        std::span<double> coupling = scope.kb_c();
+        // C 是 k 无关的逐物种块（此处单块 = rank×rank 实对称阵；单一权威存储）。
+        std::span<double> coupling = scope.kb_c_block(0);
         for (std::size_t is = 0; is < rank; ++is) {
             for (std::size_t it = 0; it < rank; ++it) {
                 coupling[is * rank + it] = is == it ? 0.5 + 0.05 * static_cast<double>(is)
@@ -584,10 +584,11 @@ struct FreeChain {
         return adm::make_hpsi_applier(
             scope.comm(), scope.partition_wave(), scope.map_wave(ik), scope.ngrid_x(),
             scope.ngrid_y(), scope.ngrid_z(), scope.stick_columns_wave(), scope.kinetic(ik),
-            scope.potential_grid(), scope.kb_p(ik), scope.kb_rank(), scope.kb_c(), scope.volume(),
-            scope.slab_work(), scope.stick_work_wave(), scope.send_buf(), scope.recv_buf(),
-            scope.plans_wave(), buffer_span(scope.band_potential()),
-            buffer_span(scope.kb_overlap()), buffer_span(scope.kb_projected()));
+            scope.potential_grid(), scope.kb_p(ik), scope.kb_rank(), scope.kb_c_block_views(),
+            scope.kb_c_block_offsets(), scope.volume(), scope.slab_work(), scope.stick_work_wave(),
+            scope.send_buf(), scope.recv_buf(), scope.plans_wave(),
+            buffer_span(scope.band_potential()), buffer_span(scope.kb_overlap()),
+            buffer_span(scope.kb_projected()));
     }
 
     void hpsi_direct(adm::CpuCalculationContext& scope, std::size_t ik,
@@ -596,8 +597,9 @@ struct FreeChain {
         adm::hpsi(scope.comm(), scope.partition_wave(), scope.map_wave(ik), scope.ngrid_x(),
                   scope.ngrid_y(), scope.ngrid_z(), scope.stick_columns_wave(), coefficients,
                   band_count, scope.kinetic(ik), scope.potential_grid(), scope.kb_p(ik),
-                  scope.kb_rank(), scope.kb_c(), scope.volume(), result, scope.slab_work(),
-                  scope.stick_work_wave(), scope.send_buf(), scope.recv_buf(), scope.plans_wave(),
+                  scope.kb_rank(), scope.kb_c_block_views(), scope.kb_c_block_offsets(),
+                  scope.volume(), result, scope.slab_work(), scope.stick_work_wave(),
+                  scope.send_buf(), scope.recv_buf(), scope.plans_wave(),
                   buffer_span(scope.band_potential()), buffer_span(scope.kb_overlap()),
                   buffer_span(scope.kb_projected()));
     }
@@ -1243,7 +1245,8 @@ TEST(ContextKernels, CacheConsumption) {
     ASSERT_GT(ng_first, 0U);
     ASSERT_GT(ng_second, 0U);
     const std::size_t rank = scope.kb_rank();
-    EXPECT_EQ(scope.kb_c().size(), rank * rank) << "C 是 k 无关的单份 rank×rank";
+    EXPECT_EQ(scope.kb_c_block_count(), 1U) << "未 prepare_forces 时耦合为单块";
+    EXPECT_EQ(scope.kb_c_block(0).size(), rank * rank) << "C 是 k 无关的单份 rank×rank（单块）";
     EXPECT_EQ(scope.kinetic(0).size(), ng_first);
     EXPECT_EQ(scope.kinetic(1).size(), ng_second);
     EXPECT_EQ(scope.g_shifted(0).size(), 3 * ng_first);
@@ -1294,24 +1297,26 @@ TEST(ContextKernels, CacheConsumption) {
     adm::hpsi(scope.comm(), scope.partition_wave(), scope.map_wave(0), scope.ngrid_x(),
               scope.ngrid_y(), scope.ngrid_z(), scope.stick_columns_wave(), scope.wfc(0), NBAND,
               scope.kinetic(1), scope.potential_grid(), scope.kb_p(1), scope.kb_rank(),
-              scope.kb_c(), scope.volume(), wrong_row, scope.slab_work(), scope.stick_work_wave(),
-              scope.send_buf(), scope.recv_buf(), scope.plans_wave(),
-              buffer_span(scope.band_potential()), buffer_span(scope.kb_overlap()),
-              buffer_span(scope.kb_projected()));
+              scope.kb_c_block_views(), scope.kb_c_block_offsets(), scope.volume(), wrong_row,
+              scope.slab_work(), scope.stick_work_wave(), scope.send_buf(), scope.recv_buf(),
+              scope.plans_wave(), buffer_span(scope.band_potential()),
+              buffer_span(scope.kb_overlap()), buffer_span(scope.kb_projected()));
     const double wrong_row_difference = compare_spans(correct, wrong_row).largest;
     EXPECT_GT(wrong_row_difference, 1e-6) << "取另一 k 的 cache 行结果不变 ⇒ cache 行未被真正消费";
 
-    // C 被消费：放大对角后同一系数结果必须改变
-    std::vector<double> scaled_coupling(scope.kb_c().begin(), scope.kb_c().end());
+    // C 被消费：放大逐物种块对角后同一系数结果必须改变
+    std::vector<double> scaled_coupling(scope.kb_c_block(0).begin(), scope.kb_c_block(0).end());
     for (std::size_t is = 0; is < rank; ++is) {
         scaled_coupling[is * rank + is] *= 4.0;
     }
+    const std::vector<std::span<const double>> scaled_blocks{scaled_coupling};
+    const std::vector<std::size_t> scaled_offsets{0U, rank};
     std::vector<Complex> scaled(NBAND * ng, Complex(0.0, 0.0));
     adm::hpsi(scope.comm(), scope.partition_wave(), scope.map_wave(0), scope.ngrid_x(),
               scope.ngrid_y(), scope.ngrid_z(), scope.stick_columns_wave(), scope.wfc(0), NBAND,
               scope.kinetic(0), scope.potential_grid(), scope.kb_p(0), scope.kb_rank(),
-              scaled_coupling, scope.volume(), scaled, scope.slab_work(), scope.stick_work_wave(),
-              scope.send_buf(), scope.recv_buf(), scope.plans_wave(),
+              scaled_blocks, scaled_offsets, scope.volume(), scaled, scope.slab_work(),
+              scope.stick_work_wave(), scope.send_buf(), scope.recv_buf(), scope.plans_wave(),
               buffer_span(scope.band_potential()), buffer_span(scope.kb_overlap()),
               buffer_span(scope.kb_projected()));
     const double coupling_difference = compare_spans(correct, scaled).largest;

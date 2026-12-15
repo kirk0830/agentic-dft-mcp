@@ -137,7 +137,8 @@ NonlocalForceStatus validate_nonlocal_inputs(
     std::span<const std::span<const int>> angular_momenta_by_species,
     std::span<const std::int32_t> species_index,
     std::span<const std::size_t> species_column_offsets, double volume,
-    std::span<const std::span<const std::complex<double>>> kb_p, std::span<const double> kb_c,
+    std::span<const std::span<const std::complex<double>>> kb_p,
+    std::span<const std::span<const double>> kb_c_blocks,
     std::span<const std::span<const std::complex<double>>> wfc_bands,
     std::span<const std::span<const double>> occupations,
     std::span<const std::span<const double>> g_shifted, std::span<const double> kweights,
@@ -189,8 +190,17 @@ NonlocalForceStatus validate_nonlocal_inputs(
         }
     }
     const std::size_t rank = species_column_offsets[nspecies];
-    if (kb_c.size() != rank * rank) {
+    // 25f-4（ADR-0055 D2）：耦合以逐物种块给出（跨物种块外恒 0 不物化）⇒ 块数 = nspecies、
+    // 块 κ 长 = rank_κ²。
+    if (kb_c_blocks.size() != nspecies) {
         return NonlocalForceStatus::BAD_SHAPE;
+    }
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        const std::size_t width =
+            species_column_offsets[kappa + 1U] - species_column_offsets[kappa];
+        if (kb_c_blocks[kappa].size() != width * width) {
+            return NonlocalForceStatus::BAD_SHAPE;
+        }
     }
     const std::size_t nk = g_shifted.size();
     if (kb_p.size() != nk || wfc_bands.size() != nk || occupations.size() != nk ||
@@ -218,8 +228,13 @@ NonlocalForceStatus validate_nonlocal_inputs(
     if (!is_finite(volume) || !(volume > 0.0)) {
         return NonlocalForceStatus::BAD_VALUE;
     }
-    if (!finite_values(kb_c) || !finite_values(kweights)) {
+    if (!finite_values(kweights)) {
         return NonlocalForceStatus::BAD_VALUE;
+    }
+    for (std::span<const double> block : kb_c_blocks) {
+        if (!finite_values(block)) {
+            return NonlocalForceStatus::BAD_VALUE;
+        }
     }
     for (std::size_t ik = 0; ik < nk; ++ik) {
         if (!finite_values(g_shifted[ik]) || !finite_values(occupations[ik]) ||
@@ -231,30 +246,35 @@ NonlocalForceStatus validate_nonlocal_inputs(
 }
 
 //: F_a^nl = −(1/Ω)Σ_k w_k Σ_n f_nk Σ_{ij} C_ij Re[conj(u_i)A_j + conj(A_i)u_j] 的二次型。
-//: 列序与 KB 列序 (l,m,atom,projector) 一致；全局 kb_c 是物种块对角，故按物种列块偏移循环，
+//: 列序与 KB 列序 (l,m,atom,projector) 一致；耦合以逐物种块 `kb_c_blocks[κ]` 给出（块对角，
+//: 25f-4），故按物种列块偏移循环，
 //: 逐原子累加，绝不会跨原子误耦合。
 void accumulate_nonlocal_force(std::span<const std::span<const int>> angular_momenta_by_species,
                                std::span<const std::int32_t> species_index,
                                std::span<const std::size_t> species_column_offsets,
-                               std::size_t rank, std::size_t natom, std::size_t nband,
-                               double weight, std::span<const double> occupations,
-                               std::span<const double> kb_c,
+                               std::size_t natom, std::size_t nband, double weight,
+                               std::span<const double> occupations,
+                               std::span<const std::span<const double>> kb_c_blocks,
                                std::span<const std::complex<double>> projection,
                                std::span<const std::complex<double>> gradient,
                                std::span<double> force_result) {
     const std::size_t nspecies = angular_momenta_by_species.size();
     for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
         const std::span<const int> angular_momenta = angular_momenta_by_species[kappa];
+        const std::size_t block_start = species_column_offsets[kappa];
         const std::size_t block_stop = species_column_offsets[kappa + 1U];
-        if (species_column_offsets[kappa] == block_stop) {
+        if (block_start == block_stop) {
             continue;
         }
+        // 25f-4：物种 κ 的耦合块（rank_κ×rank_κ 行主序；列偏移 block_start 后的相对下标）。
+        const std::span<const double> coupling_block = kb_c_blocks[kappa];
+        const std::size_t block_rank = block_stop - block_start;
         int maximum_angular_momentum = -1;
         for (const int value : angular_momenta) {
             maximum_angular_momentum =
                 value > maximum_angular_momentum ? value : maximum_angular_momentum;
         }
-        std::size_t column = species_column_offsets[kappa];
+        std::size_t column = block_start;
         for (int angular_momentum = 0; angular_momentum <= maximum_angular_momentum;
              ++angular_momentum) {
             std::size_t channel_projectors = 0;
@@ -286,7 +306,9 @@ void accumulate_nonlocal_force(std::span<const std::span<const int>> angular_mom
                                     projection[source * nband + band];
                                 for (std::size_t other = 0; other < channel_projectors; ++other) {
                                     const std::size_t target = column + other;
-                                    const double coupling = kb_c[source * rank + target];
+                                    const double coupling =
+                                        coupling_block[(source - block_start) * block_rank +
+                                                       (target - block_start)];
                                     if (coupling == 0.0) {
                                         continue;
                                     }
@@ -317,7 +339,8 @@ NonlocalForceStatus calc_force_nonlocal(
     const CommunicationDomain& cd, std::span<const std::span<const int>> angular_momenta_by_species,
     std::span<const std::int32_t> species_index,
     std::span<const std::size_t> species_column_offsets, double volume,
-    std::span<const std::span<const std::complex<double>>> kb_p, std::span<const double> kb_c,
+    std::span<const std::span<const std::complex<double>>> kb_p,
+    std::span<const std::span<const double>> kb_c_blocks,
     std::span<const std::span<const std::complex<double>>> wfc_bands,
     std::span<const std::span<const double>> occupations,
     std::span<const std::span<const double>> g_shifted, std::span<const double> kweights,
@@ -325,9 +348,9 @@ NonlocalForceStatus calc_force_nonlocal(
     std::span<std::complex<double>> gradient_local, std::span<std::complex<double>> gradient,
     std::span<double> force_result) {
     const NonlocalForceStatus valid = validate_nonlocal_inputs(
-        angular_momenta_by_species, species_index, species_column_offsets, volume, kb_p, kb_c,
-        wfc_bands, occupations, g_shifted, kweights, projection_local, projection, gradient_local,
-        gradient, force_result);
+        angular_momenta_by_species, species_index, species_column_offsets, volume, kb_p,
+        kb_c_blocks, wfc_bands, occupations, g_shifted, kweights, projection_local, projection,
+        gradient_local, gradient, force_result);
     if (valid != NonlocalForceStatus::OK) {
         return valid;
     }
@@ -381,7 +404,7 @@ NonlocalForceStatus calc_force_nonlocal(
         // ③ C 二次型（物种循环、per atom）+ ④ force[a] −= w_k·quad/Ω。A/u 已是全局量，
         //    故这里**不再归约**（否则 P 倍放大）。
         accumulate_nonlocal_force(angular_momenta_by_species, species_index, species_column_offsets,
-                                  rank, natom, nband, kweights[ik] / volume, occupations[ik], kb_c,
+                                  natom, nband, kweights[ik] / volume, occupations[ik], kb_c_blocks,
                                   projection, gradient, force_result);
     }
     return NonlocalForceStatus::OK;
@@ -459,35 +482,37 @@ void stage_real_slab(std::span<const double> slab,
 
 } // namespace
 
-ForcesStatus calc_forces(
-    const CommunicationDomain& cd, const FftGridRankPartition& part,
-    const PlanewaveParallelMapping& map, std::size_t ngrid_x, std::size_t ngrid_y,
-    std::size_t ngrid_z, std::span<const std::int32_t> stick_columns,
-    std::span<const double, 9> reciprocal_lattice, std::span<const double> cell,
-    std::span<const double> atom_positions, std::span<const std::int32_t> species_index,
-    double volume, std::span<const double> rho_value_slab, std::span<const double> vxc_slab,
-    std::span<const std::span<const std::complex<double>>> vloc_form_factor_species,
-    std::span<const std::span<const std::complex<double>>> core_form_factor_species,
-    std::span<const std::uint8_t> nlcc_presence_by_species,
-    std::span<const std::span<const int>> angular_momenta_by_species,
-    std::span<const std::size_t> species_column_offsets,
-    std::span<const std::span<const std::complex<double>>> kb_p_by_k, std::span<const double> kb_c,
-    double cutoff_rho_hartree, double alpha, std::span<const double> charges,
-    std::span<const std::span<const std::complex<double>>> wfc_bands_by_k,
-    std::span<const std::span<const double>> occupations_by_k,
-    std::span<const std::span<const double>> g_shifted_by_k, std::span<const double> kweights,
-    std::span<std::complex<double>> grid_scratch, std::span<std::complex<double>> field_g,
-    std::span<double> g_cart, std::span<double> g_squared, std::span<double> kinetic,
-    Buffer<std::complex<double>>& slab_work, Buffer<std::complex<double>>& stick_work,
-    Buffer<std::complex<double>>& send_buf, Buffer<std::complex<double>>& recv_buf,
-    const Buffer<fftw_plan>& plans, std::span<double> force_work, std::span<double> component,
-    std::span<double> masked_positions, std::span<double> ewald_g_cart,
-    std::span<double> ewald_g_squared,
-    std::span<std::complex<double>> ewald_charge_structure_factor,
-    std::span<std::complex<double>> kb_projection_local,
-    std::span<std::complex<double>> kb_projection,
-    std::span<std::complex<double>> kb_gradient_local, std::span<std::complex<double>> kb_gradient,
-    std::span<double> force_result) {
+ForcesStatus
+calc_forces(const CommunicationDomain& cd, const FftGridRankPartition& part,
+            const PlanewaveParallelMapping& map, std::size_t ngrid_x, std::size_t ngrid_y,
+            std::size_t ngrid_z, std::span<const std::int32_t> stick_columns,
+            std::span<const double, 9> reciprocal_lattice, std::span<const double> cell,
+            std::span<const double> atom_positions, std::span<const std::int32_t> species_index,
+            double volume, std::span<const double> rho_value_slab, std::span<const double> vxc_slab,
+            std::span<const std::span<const std::complex<double>>> vloc_form_factor_species,
+            std::span<const std::span<const std::complex<double>>> core_form_factor_species,
+            std::span<const std::uint8_t> nlcc_presence_by_species,
+            std::span<const std::span<const int>> angular_momenta_by_species,
+            std::span<const std::size_t> species_column_offsets,
+            std::span<const std::span<const std::complex<double>>> kb_p_by_k,
+            std::span<const std::span<const double>> kb_c_blocks, double cutoff_rho_hartree,
+            double alpha, std::span<const double> charges,
+            std::span<const std::span<const std::complex<double>>> wfc_bands_by_k,
+            std::span<const std::span<const double>> occupations_by_k,
+            std::span<const std::span<const double>> g_shifted_by_k,
+            std::span<const double> kweights, std::span<std::complex<double>> grid_scratch,
+            std::span<std::complex<double>> field_g, std::span<double> g_cart,
+            std::span<double> g_squared, std::span<double> kinetic,
+            Buffer<std::complex<double>>& slab_work, Buffer<std::complex<double>>& stick_work,
+            Buffer<std::complex<double>>& send_buf, Buffer<std::complex<double>>& recv_buf,
+            const Buffer<fftw_plan>& plans, std::span<double> force_work,
+            std::span<double> component, std::span<double> masked_positions,
+            std::span<double> ewald_g_cart, std::span<double> ewald_g_squared,
+            std::span<std::complex<double>> ewald_charge_structure_factor,
+            std::span<std::complex<double>> kb_projection_local,
+            std::span<std::complex<double>> kb_projection,
+            std::span<std::complex<double>> kb_gradient_local,
+            std::span<std::complex<double>> kb_gradient, std::span<double> force_result) {
     // ---- 契约校验：全部先于任何集合通信（各 rank 入参必须一致）。----
     if (atom_positions.size() % 3 != 0) {
         return ForcesStatus::BAD_SHAPE;
@@ -608,11 +633,19 @@ ForcesStatus calc_forces(
         }
     }
     const std::size_t kb_rank = species_column_offsets[n_kb_species];
-    if (kb_c.size() != kb_rank * kb_rank) {
+    // 25f-4（ADR-0055 D2）：耦合块 = 逐物种小块（块数 = n_kb_species、块 κ 长 = rank_κ²）。
+    if (kb_c_blocks.size() != n_kb_species) {
         return ForcesStatus::BAD_SHAPE;
     }
-    if (!finite_values(kb_c)) {
-        return ForcesStatus::BAD_VALUE;
+    for (std::size_t kappa = 0; kappa < n_kb_species; ++kappa) {
+        const std::size_t width =
+            species_column_offsets[kappa + 1U] - species_column_offsets[kappa];
+        if (kb_c_blocks[kappa].size() != width * width) {
+            return ForcesStatus::BAD_SHAPE;
+        }
+        if (!finite_values(kb_c_blocks[kappa])) {
+            return ForcesStatus::BAD_VALUE;
+        }
     }
 
     // 逐 k 列表（KB 全局 P + 波函数/占据/G+k）形状与数值。
@@ -698,7 +731,7 @@ ForcesStatus calc_forces(
     {
         const NonlocalForceStatus status = calc_force_nonlocal(
             cd, angular_momenta_by_species, species_index, species_column_offsets, volume,
-            kb_p_by_k, kb_c, wfc_bands_by_k, occupations_by_k, g_shifted_by_k, kweights,
+            kb_p_by_k, kb_c_blocks, wfc_bands_by_k, occupations_by_k, g_shifted_by_k, kweights,
             kb_projection_local, kb_projection, kb_gradient_local, kb_gradient, component);
         if (status != NonlocalForceStatus::OK) {
             return ForcesStatus::KERNEL_FAILED;

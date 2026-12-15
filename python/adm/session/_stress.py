@@ -411,9 +411,10 @@ def init_stress_staging(
       FD harness 共用同一份；``α`` 已在 ``allocate_stress`` 时驻留）。
 
     **多物种**（``pseudopotential`` 是 UPF 袋列表 + 必给 ``species_index``）逐物种槽位：
-    ``S_κ``（该物种原子子集的单位权重结构因子）/``V_loc,κ``/``ρ_c,κ``/``positions_κ``/``Z_κ``/
-    ``D_κ``（``kb_c()`` 的物种对角块）各写自己那一槽；共用的 ``G``/``|G|²``/``v_xc(G)``/Ewald
-    六表与单物种同一填法。逐物种调核的循环在 :mod:`adm.session._stress_species`。
+    ``S_κ``（该物种原子子集的单位权重结构因子）/``V_loc,κ``/``ρ_c,κ``/``positions_κ``/``Z_κ`` 各写
+    自己那一槽；``D_κ``（E 组 coupling）是 **MPI-only 临时态**（25f-4）：threads 轨零装填（应力核
+    直接消费驻留逐物种耦合块），GPU/MPI 仍装填 ``kb_c()`` 的物种对角块。共用的 ``G``/``|G|²``/
+    ``v_xc(G)``/Ewald 六表与单物种同一填法。逐物种调核的循环在 :mod:`adm.session._stress_species`。
     """
     if species_index is not None:
         from ._stress_species import init_species_staging
@@ -438,7 +439,8 @@ def init_stress_staging(
     session.push_stress_local_radial(np.asarray(pseudopotential["local"], dtype=np.float64), 0)
     session.push_stress_positions(0, np.asarray(positions, dtype=np.float64).reshape(-1, 3))
     session.push_stress_valence_charge(0, np.asarray(charges, dtype=np.float64).ravel()[0])
-    session.push_stress_kb_coupling(0, np.asarray(session.kb_c(), dtype=np.float64).reshape(-1))
+    if getattr(session, "backend", None) != "threads":
+        session.push_stress_kb_coupling(0, np.asarray(session.kb_c(), dtype=np.float64).reshape(-1))
     _fill_ewald_staging(session, ewald)
     if use_nlcc:
         if rho_core_grid is None:
