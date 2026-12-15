@@ -511,6 +511,12 @@ constexpr std::array<Kind, 6> FORCES_REQUEST{Kind::ARRAY,  Kind::RAGGED, Kind::A
                                              Kind::RAGGED, Kind::ARRAY,  Kind::F64};
 constexpr std::array<Kind, 1> FORCES_REPLY{Kind::ARRAY};
 constexpr std::array<Kind, 2> PREPARE_STRESS_REQUEST{Kind::F64, Kind::U32};
+//: 25e-1a：pwproj 备料 `[natom, angular ragged, radial_indices ragged, radial_sizes ragged]`；
+//: KB 列序置换表备料 `[columns int32 ARRAY]`；KB 序 P 驻留算 `[ik]`。
+constexpr std::array<Kind, 4> PREPARE_PWPROJ_REQUEST{Kind::U32, Kind::RAGGED, Kind::RAGGED,
+                                                     Kind::RAGGED};
+constexpr std::array<Kind, 1> PREPARE_KB_PWPROJ_REQUEST{Kind::ARRAY};
+constexpr std::array<Kind, 1> KB_FROM_PWPROJ_REQUEST{Kind::U32};
 //: 应力七分项：逐 k 两项带 occupation（+非局域的角动量/becp/物种序号），全局五项只带能量标量。
 //: 18d（多物种）：④局域/⑦NLCC 与⑤非局域是逐物种项 ⇒ 追加 `kappa`；①②③⑥ 只依赖总密度/逐原子
 //: 电荷，payload 不变（单物种位形逐字节同旧帧）。
@@ -567,6 +573,8 @@ constexpr Schema SCHEMAS[] = {
     {OP_G_TO_GRID, G_TO_GRID_REQUEST, NO_FIELDS},
     {OP_FORCES, FORCES_REQUEST, FORCES_REPLY},
     {OP_PREPARE_STRESS, PREPARE_STRESS_REQUEST, NO_FIELDS},
+    {OP_PREPARE_PWPROJ, PREPARE_PWPROJ_REQUEST, NO_FIELDS},
+    {OP_PREPARE_KB_PWPROJ, PREPARE_KB_PWPROJ_REQUEST, NO_FIELDS},
     {OP_STRESS_KINETIC, STRESS_KINETIC_REQUEST, STRESS_REPLY},
     {OP_STRESS_NONLOCAL, STRESS_NONLOCAL_REQUEST, STRESS_REPLY},
     {OP_STRESS_HARTREE, STRESS_ENERGY_REQUEST, STRESS_REPLY},
@@ -577,6 +585,7 @@ constexpr Schema SCHEMAS[] = {
     {OP_STRESS_XC_SPIN, STRESS_XC_SPIN_REQUEST, STRESS_REPLY},
     {OP_STRESS_GGA_FLUX, STRESS_GGA_FLUX_REQUEST, STRESS_REPLY},
     {OP_STRESS_FLUX_SPIN, STRESS_FLUX_SPIN_REQUEST, STRESS_REPLY},
+    {OP_KB_FROM_PWPROJ, KB_FROM_PWPROJ_REQUEST, NO_FIELDS},
     {OP_FETCH_METADATA, NO_FIELDS, FETCH_METADATA_REPLY},
     {OP_FETCH_FIELD, FETCH_FIELD_REQUEST, FETCH_FIELD_REPLY},
     {OP_PUSH_FIELD, PUSH_FIELD_REQUEST, NO_FIELDS},

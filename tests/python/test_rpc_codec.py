@@ -216,10 +216,11 @@ def _echo_binary() -> Path | None:
         path = Path(override)
         return path if path.is_file() else None
     root = Path(__file__).resolve().parents[2]
-    for candidate in sorted(root.glob("build*/tests/rpc_frame_echo")):
-        if candidate.is_file():
-            return candidate
-    return None
+    # 工作区可能有多个历史 build*/ 目录：取最新 mtime 的 echo（旧构建缺新 op 的 schema）。
+    candidates = [path for path in root.glob("build*/tests/rpc_frame_echo") if path.is_file()]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda path: path.stat().st_mtime)
 
 
 ECHO = _echo_binary()

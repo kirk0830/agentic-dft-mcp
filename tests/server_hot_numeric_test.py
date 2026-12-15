@@ -66,6 +66,7 @@ from server_hot_support import (  # noqa: E402
     push_reference_state,
     reference_session,
     reference_value,
+    reference_view,
     rho_fields,
     segment_counts,
     slot_index,
@@ -146,9 +147,9 @@ def test_numeric_match_serial(server_serial) -> None:
     with closing(connect(socket_path)) as client:
         hello(client, expect_nrank=1)
         full_prepare(client)
-        # ① PUSH 驻留态（26 场里除核工作区 hpsi_rotated 外的 25 场）
+        # ① PUSH 驻留态（30 场里除核工作区 hpsi_rotated 外的 29 场）
         pushed = push_reference_state(client, reference)
-        assert len(pushed) == 25, pushed
+        assert len(pushed) == 29, pushed
         # ② 落地校验：FETCH 回来必须与推送值**逐位**相同（数据平面保真，与编译器无关）
         for field_id, _dtype, slot in FIELD_TABLE:
             if field_id not in pushed:
@@ -266,10 +267,14 @@ def fill_uniform_reference(reference) -> None:
         spec = REFERENCE_ACCESSOR.get(field_id)
         if spec is None:
             continue
-        name, wants_index = spec
         value = 0.75 if dtype is np.float64 else np.complex128(0.5 + 0.25j)
-        view = getattr(reference, name)(0) if wants_index else getattr(reference, name)()
-        view[:] = value
+        if field_id == rpc.ops.FIELD_KB_C:
+            # kb_c() 是只读观测重建（25f-4 块存储）⇒ 经全矩阵适配器 push。
+            width = int(reference.kb_rank)
+            reference.push_kb_c(np.full((width, width), value))
+            continue
+        view = reference_view(reference, field_id)
+        view[...] = value
 
 
 def total(segments: list[np.ndarray]) -> complex:

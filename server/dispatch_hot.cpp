@@ -1141,6 +1141,30 @@ void dispatch_stress_flux_pair(std::uint32_t request_op, std::size_t width, std:
     answer_stress(request_op, stress, reply_op, reply_payload);
 }
 
+// ---- 0x0213 KB_FROM_PWPROJ（25e-1a：KB 序 P 驻留就地算，逐 k）--------------------------
+
+void dispatch_kb_from_pwproj(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                             std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    const std::uint64_t ik = unsigned_of(fields[0], "KB_FROM_PWPROJ ik");
+    // 守卫对齐 `context_kb_from_pwproj` 的 assert 链（Release 下 assert 失效 ⇒ 必须先挡）。
+    if (!context.setup_done() || !context.kb_ready() || !context.forces_ready() ||
+        !context.pwproj_ready() || !context.kb_from_pwproj_ready()) {
+        answer_status(OP_KB_FROM_PWPROJ, HOT_STATUS_NOT_READY,
+                      "KB_FROM_PWPROJ 须在 SETUP + PREPARE_KB + PREPARE_FORCES + PREPARE_PWPROJ + "
+                      "PREPARE_KB_PWPROJ 之后",
+                      reply_op, reply_payload);
+        return;
+    }
+    if (ik >= context.nk()) {
+        answer_status(OP_KB_FROM_PWPROJ, HOT_STATUS_NOT_READY,
+                      "KB_FROM_PWPROJ 的 ik 越界（nk = " + std::to_string(context.nk()) + "）",
+                      reply_op, reply_payload);
+        return;
+    }
+    context_kb_from_pwproj(context, static_cast<std::size_t>(ik));
+    answer_success(OP_KB_FROM_PWPROJ, reply_op, reply_payload);
+}
+
 // ---- 0x0300 FETCH_METADATA ------------------------------------------------------------
 
 void dispatch_fetch_metadata(CpuCalculationContext& context, std::uint32_t& reply_op,
@@ -1168,6 +1192,7 @@ void dispatch_fetch_metadata(CpuCalculationContext& context, std::uint32_t& repl
     ready_mask |= context.potential_ready() ? READY_POTENTIAL : 0u;
     ready_mask |= context.forces_ready() ? READY_FORCES : 0u;
     ready_mask |= context.stress_ready() ? READY_STRESS : 0u;
+    ready_mask |= context.pwproj_ready() ? READY_PWPROJ : 0u;
     const std::array<FieldValue, 15> reply{
         uint32_field(context.ngrid_x()), uint32_field(context.ngrid_y()),
         uint32_field(context.ngrid_z()), float64_field(context.volume()),
@@ -1266,6 +1291,10 @@ void dispatch_primitive_request(CpuCalculationContext& context, std::uint32_t re
     case OP_FETCH_METADATA:
         require_field_count(fields, 0, "FETCH_METADATA");
         dispatch_fetch_metadata(context, reply_op, reply_payload);
+        return;
+    case OP_KB_FROM_PWPROJ:
+        require_field_count(fields, 1, "KB_FROM_PWPROJ");
+        dispatch_kb_from_pwproj(context, fields, reply_op, reply_payload);
         return;
     default:
         reject("dispatch_primitive_request 未登记 op 0x" + std::to_string(request_op));

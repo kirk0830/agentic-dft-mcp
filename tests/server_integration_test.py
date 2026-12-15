@@ -47,6 +47,7 @@ EXIT_TIMEOUT = 120.0
 
 #: 语义失败状态码（server/dispatch_control.h：1=BAD_REQUEST / 2=CONFLICT）。
 STATUS_CONFLICT = 2
+STATUS_BAD_REQUEST = 1
 #: 热点/数据平面的可恢复语义拒绝带（server/dispatch_hot.h、server/field_io.h）。
 HOT_STATUS_NOT_READY = 0x0100
 HOT_STATUS_BAD_REQUEST = 0x0101
@@ -212,6 +213,11 @@ def expect_lifecycle(
     return message
 
 
+#: 25e-1a pwproj 通道元数据：与 ``ANGULAR=[0,0,1]`` 同序的 ζ（同 l 内 0,1,...）与径向网格点数。
+PWPROJ_ZETA = np.array([0, 1, 0], dtype=np.int32)
+PWPROJ_RADIAL_SIZE = 64
+
+
 def prepare_forces_fields() -> list[object]:
     """ragged angular / radial_sizes（每物种 1 元素 int32 = nmesh）/ presence / species_index。"""
     return [
@@ -221,6 +227,16 @@ def prepare_forces_fields() -> list[object]:
         np.array([0], dtype=np.uint8),
         np.array([0, 0], dtype=np.int32),
         1.0,
+    ]
+
+
+def prepare_pwproj_fields() -> list[object]:
+    """PREPARE_PWPROJ 的 payload：natom + 逐物种 (l, ζ) ragged + radial_sizes ragged（int32）。"""
+    return [
+        NATOM,
+        [ANGULAR],
+        [PWPROJ_ZETA],
+        [np.array([PWPROJ_RADIAL_SIZE], dtype=np.int32)],
     ]
 
 

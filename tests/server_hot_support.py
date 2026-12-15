@@ -21,9 +21,12 @@ from server_integration_test import (
     LATTICE,
     NATOM,
     NBAND,
+    PWPROJ_RADIAL_SIZE,
+    PWPROJ_ZETA,
     call,
     expect_lifecycle,
     prepare_forces_fields,
+    prepare_pwproj_fields,
 )
 
 # ---- M2c 热点面：参考侧 / 字段构造 / 元数据 ------------------------------------------------
@@ -96,10 +99,11 @@ def allocate_reference(session: Any) -> None:
         np.array([0, 0], dtype=np.int32),
         1.0,
     )
+    session.allocate_pwproj(NATOM, [ANGULAR], [PWPROJ_ZETA], [PWPROJ_RADIAL_SIZE])
 
 
 def full_prepare(client: socket.socket) -> None:
-    """INIT → SETUP → 五个 PREPARE_*（全部 status=0）；热点 op 的就绪前提。"""
+    """INIT → SETUP → 六个 PREPARE_*（含 25e-1a pwproj；全部 status=0）；热点 op 的就绪前提。"""
     expect_lifecycle(client, rpc.ops.OP_INIT, [1])
     expect_lifecycle(client, rpc.ops.OP_SETUP, [LATTICE, CUTOFF, K_CART])
     expect_lifecycle(client, rpc.ops.OP_PREPARE_EIGENSOLVE, [NBAND, EXPANSION])
@@ -107,6 +111,7 @@ def full_prepare(client: socket.socket) -> None:
     expect_lifecycle(client, rpc.ops.OP_PREPARE_RHO, [])
     expect_lifecycle(client, rpc.ops.OP_PREPARE_POTENTIAL, [])
     expect_lifecycle(client, rpc.ops.OP_PREPARE_FORCES, prepare_forces_fields())
+    expect_lifecycle(client, rpc.ops.OP_PREPARE_PWPROJ, prepare_pwproj_fields())
 
 
 def hot_call(
@@ -213,6 +218,11 @@ FIELD_TABLE: tuple[tuple[int, type, str | None], ...] = (
     (rpc.ops.FIELD_GRID_WEIGHTS, np.float64, "species"),
     (rpc.ops.FIELD_VLOC_FORM_FACTOR, np.complex128, "species"),
     (rpc.ops.FIELD_CORE_FORM_FACTOR, np.complex128, "species"),
+    # 25e-1a：pwproj 径向三场 + 逐物种 Dij 块（f64，物种索引槽）。
+    (rpc.ops.FIELD_PWPROJ_RADIAL, np.float64, "species"),
+    (rpc.ops.FIELD_PWPROJ_GRID_RADIUS, np.float64, "species"),
+    (rpc.ops.FIELD_PWPROJ_GRID_WEIGHTS, np.float64, "species"),
+    (rpc.ops.FIELD_KB_C_BLOCK, np.float64, "species"),
 )
 
 FIELD_NAMES = {
@@ -242,6 +252,10 @@ FIELD_NAMES = {
     0x0018: "grid_weights",
     0x0019: "vloc_form_factor",
     0x001A: "core_form_factor",
+    0x002A: "pwproj_radial",
+    0x002B: "pwproj_grid_radius",
+    0x002C: "pwproj_grid_weights",
+    0x002D: "kb_c_block",
 }
 
 
@@ -316,19 +330,32 @@ REFERENCE_ACCESSOR: dict[int, tuple[str, bool] | None] = {
     rpc.ops.FIELD_GRID_WEIGHTS: ("grid_weights", True),
     rpc.ops.FIELD_VLOC_FORM_FACTOR: ("vloc_form_factor", True),
     rpc.ops.FIELD_CORE_FORM_FACTOR: ("core_form_factor", True),
+    # 25e-1a：pwproj 三场走 Session 访问器；kb_c_block 走 threads context 的逐物种块视图。
+    rpc.ops.FIELD_PWPROJ_RADIAL: ("pwproj_radial", True),
+    rpc.ops.FIELD_PWPROJ_GRID_RADIUS: ("pwproj_grid_radius", True),
+    rpc.ops.FIELD_PWPROJ_GRID_WEIGHTS: ("pwproj_grid_weights", True),
+    rpc.ops.FIELD_KB_C_BLOCK: ("kb_c_block", True),
 }
 
 #: 数值门的固定随机种子（两侧同一份驻留态 ⇒ 逐位可比；换种子不改门的性质）。
 STATE_SEED = 20240607
 
 
-def reference_value(reference: Any, field_id: int) -> np.ndarray:
-    """threads 参考该场的驻留内容 → 1-D 数组（展平顺序 = 服务端视图的连续内存顺序）。"""
+def reference_view(reference: Any, field_id: int) -> np.ndarray:
+    """threads 参考该场的驻留数组（标量视图；FIELD_KB_C_BLOCK 走 context 逐物种块视图）。"""
     spec = REFERENCE_ACCESSOR[field_id]
     assert spec is not None, f"{FIELD_NAMES[field_id]} 无 Python 访问器"
     name, wants_index = spec
+    if name == "kb_c_block":
+        context = getattr(reference, "_impl", reference)._context  # noqa: SLF001 - 测试侧取驻留块
+        return np.asarray(context.kb_c_block(0))
     value = getattr(reference, name)(0) if wants_index else getattr(reference, name)()
-    return np.ascontiguousarray(value).reshape(-1)
+    return np.asarray(value)
+
+
+def reference_value(reference: Any, field_id: int) -> np.ndarray:
+    """threads 参考该场的驻留内容 → 1-D 数组（展平顺序 = 服务端视图的连续内存顺序）。"""
+    return np.ascontiguousarray(reference_view(reference, field_id)).reshape(-1)
 
 
 def fill_reference_state(reference: Any) -> None:
@@ -374,6 +401,13 @@ def fill_reference_state(reference: Any) -> None:
         view = reference.grid_radius(species)
         view[:] = np.linspace(0.1, 2.0, view.size)
         view = reference.grid_weights(species)
+        view[:] = np.linspace(1e-3, 2e-3, view.size)
+        # 25e-1a：pwproj 径向三场确定性填值（kb_c_block 已由 push_kb_c 适配器落块存储）。
+        view = reference.pwproj_radial(species)
+        view[:] = noise(rng, view.shape).real
+        view = reference.pwproj_grid_radius(species)
+        view[:] = np.linspace(0.1, 2.0, view.size)
+        view = reference.pwproj_grid_weights(species)
         view[:] = np.linspace(1e-3, 2e-3, view.size)
 
 

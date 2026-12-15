@@ -371,6 +371,174 @@ void dispatch_prepare_stress(CpuCalculationContext& context, std::span<const Fie
     answer_success(OP_PREPARE_STRESS, reply_op, reply_payload);
 }
 
+// ---- 25e-1a：pwproj 备料 + KB 列序置换表备料 -----------------------------------------
+// 守卫对齐 C++ assert 链（`cpu_calculation_context.cpp` 的 prepare_pwproj /
+// prepare_kb_from_pwproj）；所有 `std::invalid_argument` 触发条件在调用前以可恢复语义拒绝挡住
+// （dispatch 不允许让异常逃出成为协议/进程死亡）。
+
+//: ragged 字段 → 逐物种 int32 列表（dtype 不符属结构不符 → RpcProtocolError）。
+std::vector<std::vector<int>> ragged_int32_by_species(const FieldValue& field, std::string_view what) {
+    std::vector<std::vector<int>> per_species;
+    per_species.reserve(field.items.size());
+    for (const ArrayBlock& item : field.items) {
+        per_species.push_back(values_of<int>(item, DTYPE_INT32, what));
+    }
+    return per_species;
+}
+
+//: 通道元数据校验（镜像 `require_pwproj_channels`：同长、非负、同物种内 (l, ζ) 升序）。
+bool channels_ascending(const std::vector<int>& angular, const std::vector<int>& indices,
+                        std::size_t kappa, std::string& reason) {
+    if (angular.size() != indices.size()) {
+        reason = "PREPARE_PWPROJ 物种 " + std::to_string(kappa) +
+                 " 的 angular_momenta 与 radial_indices 须同长";
+        return false;
+    }
+    for (std::size_t channel = 0; channel < angular.size(); ++channel) {
+        if (angular[channel] < 0 || indices[channel] < 0) {
+            reason = "PREPARE_PWPROJ 物种 " + std::to_string(kappa) +
+                     " 的 angular_momenta/radial_indices 须非负";
+            return false;
+        }
+        if (channel == 0U) {
+            continue;
+        }
+        const bool ascending = angular[channel] > angular[channel - 1U] ||
+                               (angular[channel] == angular[channel - 1U] &&
+                                indices[channel] >= indices[channel - 1U]);
+        if (!ascending) {
+            reason = "PREPARE_PWPROJ 物种 " + std::to_string(kappa) + " 的通道须按 (l, ζ) 升序";
+            return false;
+        }
+    }
+    return true;
+}
+
+void dispatch_prepare_pwproj(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                             std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    const std::uint64_t natom = unsigned_of(
+        typed_field(fields, 0, FieldKind::U32, "PREPARE_PWPROJ"), "PREPARE_PWPROJ natom");
+    const FieldValue& angular_field = typed_field(fields, 1, FieldKind::RAGGED, "PREPARE_PWPROJ");
+    const FieldValue& index_field = typed_field(fields, 2, FieldKind::RAGGED, "PREPARE_PWPROJ");
+    const FieldValue& radial_field = typed_field(fields, 3, FieldKind::RAGGED, "PREPARE_PWPROJ");
+    if (!context.setup_done() || !context.kb_ready() || !context.forces_ready()) {
+        answer_status(OP_PREPARE_PWPROJ, SERVER_STATUS_CONFLICT,
+                      "PREPARE_PWPROJ 须在 SETUP + PREPARE_KB + PREPARE_FORCES 之后", reply_op,
+                      reply_payload);
+        return;
+    }
+    const std::size_t nspecies = angular_field.items.size();
+    if (natom < 1 || nspecies < 1) {
+        answer_status(OP_PREPARE_PWPROJ, SERVER_STATUS_BAD_REQUEST,
+                      "PREPARE_PWPROJ 的 natom 与物种数（ragged angular 项数）至少为 1", reply_op,
+                      reply_payload);
+        return;
+    }
+    if (index_field.items.size() != nspecies || radial_field.items.size() != nspecies) {
+        answer_status(OP_PREPARE_PWPROJ, SERVER_STATUS_BAD_REQUEST,
+                      "PREPARE_PWPROJ 的 radial_indices / radial_sizes 项数须等于物种数", reply_op,
+                      reply_payload);
+        return;
+    }
+    if (natom != context.forces_natom()) {
+        answer_status(OP_PREPARE_PWPROJ, SERVER_STATUS_BAD_REQUEST,
+                      "PREPARE_PWPROJ 的 natom（" + std::to_string(natom) +
+                          "）须等于 PREPARE_FORCES 的原子数（" +
+                          std::to_string(context.forces_natom()) + "）",
+                      reply_op, reply_payload);
+        return;
+    }
+    // 结构不符（数组 dtype/字节数）先由 values_of 以 RpcProtocolError 挡掉。
+    const std::vector<std::vector<int>> angular_by_species =
+        ragged_int32_by_species(angular_field, "PREPARE_PWPROJ angular");
+    const std::vector<std::vector<int>> index_by_species =
+        ragged_int32_by_species(index_field, "PREPARE_PWPROJ radial_indices");
+    std::vector<std::size_t> radial_sizes;
+    radial_sizes.reserve(nspecies);
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        const ArrayBlock& item = radial_field.items[kappa];
+        if (item.data.size() != sizeof(std::int32_t)) {
+            answer_status(OP_PREPARE_PWPROJ, SERVER_STATUS_BAD_REQUEST,
+                          "radial_sizes 每项须为 1 元素 int32（nmesh）", reply_op, reply_payload);
+            return;
+        }
+        std::int32_t nmesh = 0;
+        std::memcpy(&nmesh, item.data.data(), sizeof(nmesh));
+        if (nmesh < 1) {
+            answer_status(OP_PREPARE_PWPROJ, SERVER_STATUS_BAD_REQUEST,
+                          "radial_sizes 每项须为正", reply_op, reply_payload);
+            return;
+        }
+        radial_sizes.push_back(static_cast<std::size_t>(nmesh));
+    }
+    std::vector<std::span<const int>> angular_views;
+    std::vector<std::span<const int>> index_views;
+    angular_views.reserve(nspecies);
+    index_views.reserve(nspecies);
+    std::string reason;
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        if (!channels_ascending(angular_by_species[kappa], index_by_species[kappa], kappa,
+                                reason)) {
+            answer_status(OP_PREPARE_PWPROJ, SERVER_STATUS_BAD_REQUEST, reason, reply_op,
+                          reply_payload);
+            return;
+        }
+        angular_views.emplace_back(angular_by_species[kappa]);
+        index_views.emplace_back(index_by_species[kappa]);
+    }
+    context.prepare_pwproj(static_cast<std::size_t>(natom), angular_views, index_views,
+                           radial_sizes);
+    answer_success(OP_PREPARE_PWPROJ, reply_op, reply_payload);
+}
+
+void dispatch_prepare_kb_pwproj(CpuCalculationContext& context,
+                                std::span<const FieldValue> fields, std::uint32_t& reply_op,
+                                std::vector<std::uint8_t>& reply_payload) {
+    const std::vector<int> columns_input = int32_of(fields[0], "PREPARE_KB_PWPROJ columns");
+    if (!context.setup_done() || !context.kb_ready() || !context.pwproj_ready()) {
+        answer_status(OP_PREPARE_KB_PWPROJ, SERVER_STATUS_CONFLICT,
+                      "PREPARE_KB_PWPROJ 须在 SETUP + PREPARE_KB + PREPARE_PWPROJ 之后", reply_op,
+                      reply_payload);
+        return;
+    }
+    const std::size_t kb_rank = context.kb_rank();
+    const std::size_t column_total = context.pwproj_column_total();
+    if (columns_input.size() != kb_rank) {
+        answer_status(OP_PREPARE_KB_PWPROJ, SERVER_STATUS_BAD_REQUEST,
+                      "PREPARE_KB_PWPROJ 的置换表长度 " + std::to_string(columns_input.size()) +
+                          " != PREPARE_KB 的 kb_rank " + std::to_string(kb_rank) +
+                          "（须由 mapping.pwproj_column_indices() 提供）",
+                      reply_op, reply_payload);
+        return;
+    }
+    std::vector<std::uint8_t> taken(column_total, 0U);
+    std::vector<std::size_t> columns;
+    columns.reserve(columns_input.size());
+    for (std::size_t kb_column = 0; kb_column < columns_input.size(); ++kb_column) {
+        const int value = columns_input[kb_column];
+        if (value < 0 || static_cast<std::size_t>(value) >= column_total) {
+            answer_status(OP_PREPARE_KB_PWPROJ, SERVER_STATUS_BAD_REQUEST,
+                          "PREPARE_KB_PWPROJ 的置换表第 " + std::to_string(kb_column) + " 项 " +
+                              std::to_string(value) + " 越界：值域 [0, " +
+                              std::to_string(column_total) + ")",
+                          reply_op, reply_payload);
+            return;
+        }
+        const std::size_t source = static_cast<std::size_t>(value);
+        if (taken[source] != 0U) {
+            answer_status(OP_PREPARE_KB_PWPROJ, SERVER_STATUS_BAD_REQUEST,
+                          "PREPARE_KB_PWPROJ 的置换表非单射（pwproj 列 " + std::to_string(source) +
+                              " 被重复引用）",
+                          reply_op, reply_payload);
+            return;
+        }
+        taken[source] = 1U;
+        columns.push_back(source);
+    }
+    context.prepare_kb_from_pwproj(columns);
+    answer_success(OP_PREPARE_KB_PWPROJ, reply_op, reply_payload);
+}
+
 } // namespace
 
 void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
@@ -436,6 +604,14 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
         require_field_count(fields, 2, "PREPARE_STRESS"); // 18d：α + nspecies
         dispatch_prepare_stress(context, fields, reply_op, reply_payload);
         return;
+    case OP_PREPARE_PWPROJ:
+        require_field_count(fields, 4, "PREPARE_PWPROJ");
+        dispatch_prepare_pwproj(context, fields, reply_op, reply_payload);
+        return;
+    case OP_PREPARE_KB_PWPROJ:
+        require_field_count(fields, 1, "PREPARE_KB_PWPROJ");
+        dispatch_prepare_kb_pwproj(context, fields, reply_op, reply_payload);
+        return;
     case OP_CLEAN:
         require_field_count(fields, 0, "CLEAN");
         context.clean();
@@ -464,6 +640,8 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
     case OP_STRESS_XC_SPIN:
     case OP_STRESS_GGA_FLUX:
     case OP_STRESS_FLUX_SPIN:
+    // 25e-1a：KB 序 P 驻留就地算（逐 k 热点原语）。
+    case OP_KB_FROM_PWPROJ:
     case OP_FETCH_METADATA:
         dispatch_primitive_request(context, request_op, fields, reply_op, reply_payload);
         return;

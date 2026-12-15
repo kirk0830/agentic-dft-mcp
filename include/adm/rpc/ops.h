@@ -13,7 +13,9 @@ inline constexpr std::uint32_t RPC_REPLY_BIT = 0x80000000u;
 //: HELLO 的 magic：wire 上 LE 字节为 'A' 'B' 'K' '1'。
 inline constexpr std::uint32_t RPC_MAGIC = 0x314B4241u;
 //: 协议版本；HELLO 与 HELLO_ACK 的值不相等即协议故障。
-inline constexpr std::uint32_t RPC_VERSION = 1u;
+//: 〔25e-1a：v2 = pwproj/Dij 块/mapping 置换表上 wire（新 op/场/READY 位纯加法；HELLO 严等
+//: 无协商 ⇒ 两侧 + 帧 golden 同 commit，旧 v1 连接被 check_hello 拒绝）。〕
+inline constexpr std::uint32_t RPC_VERSION = 2u;
 //: 端序标记：按 LE 解 u16 得 0x0102 才认对端编码一致。
 inline constexpr std::uint16_t RPC_ENDIAN_MARKER = 0x0102u;
 //: HELLO_ACK 的 `server_flags` 预留位 BF0 = 「对端已校验 endian_marker」，其余位必须为 0
@@ -43,6 +45,15 @@ inline constexpr std::uint32_t OP_CLEAN = 0x0107u;
 //: 应力 staging 预分配（4b 的 `prepare_stress`；16c-4c 补的 MPI 轨生命周期帧）。
 //: 18d（多物种）：payload 追加 `nspecies`（逐物种槽数；须等于 PREPARE_FORCES 的物种数）。
 inline constexpr std::uint32_t OP_PREPARE_STRESS = 0x0108u;
+//: 25e-1a：pwproj F 组备料（调 `prepare_pwproj`）。payload = `natom` + 逐物种 (l, ζ) int32
+//: 元数据（ragged，ζ 首次上 wire）+ `radial_sizes`（ragged，每项 1 元素 int32，沿 PREPARE_FORCES）。
+//: 守卫 = SETUP + PREPARE_KB + PREPARE_FORCES（对齐 C++ assert 链）。
+inline constexpr std::uint32_t OP_PREPARE_PWPROJ = 0x0109u;
+//: 25e-1a：KB 列 → pwproj 列的置换表备料（调 `prepare_kb_from_pwproj`）。payload = int32 一维
+//: （= Python `AtomicRadialFlattenedMapping.pwproj_column_indices()` 小表下行；C++ 侧不建
+//: mapping 生成器）。守卫 = SETUP + PREPARE_KB + PREPARE_PWPROJ。
+//: 注：标识符段数受 RULES §3 下划线 ≤3 硬限约束，故省 `_FROM_`（函数名仍 `prepare_kb_from_pwproj`）。
+inline constexpr std::uint32_t OP_PREPARE_KB_PWPROJ = 0x010Au;
 
 // ---- 热点原语（0x02xx） ----------------------------------------------------------
 inline constexpr std::uint32_t OP_EIGENSOLVE = 0x0200u;
@@ -68,6 +79,10 @@ inline constexpr std::uint32_t OP_STRESS_EWALD = 0x020Fu;
 inline constexpr std::uint32_t OP_STRESS_XC_SPIN = 0x0210u;
 inline constexpr std::uint32_t OP_STRESS_GGA_FLUX = 0x0211u;
 inline constexpr std::uint32_t OP_STRESS_FLUX_SPIN = 0x0212u;
+//: 25e-1a：KB 序 P 驻留就地算（逐 k，调 `context_kb_from_pwproj(ik)`：先 pwproj 投影覆盖写
+//: `pwproj_p(ik)` 再按置换表重排覆盖写 `kb_p(ik)`）。payload = `ik`。守卫 = SETUP + PREPARE_KB
+//: + PREPARE_FORCES + PREPARE_PWPROJ + PREPARE_KB_PWPROJ（对齐 C++ assert 链）。
+inline constexpr std::uint32_t OP_KB_FROM_PWPROJ = 0x0213u;
 
 // ---- 数据平面（0x03xx） ----------------------------------------------------------
 inline constexpr std::uint32_t OP_FETCH_METADATA = 0x0300u;
@@ -83,6 +98,8 @@ inline constexpr std::uint32_t READY_POTENTIAL = 1u << 4;
 inline constexpr std::uint32_t READY_FORCES = 1u << 5;
 //: stress staging（`prepare_stress`）就绪位（16c-4c 纯追加：位宽不变，无 schema 变更）。
 inline constexpr std::uint32_t READY_STRESS = 1u << 6;
+//: pwproj F 组（`prepare_pwproj`）就绪位（25e-1a 纯追加：位宽不变，无 schema 变更）。
+inline constexpr std::uint32_t READY_PWPROJ = 1u << 7;
 
 // ---- 驻留场 id（FETCH_FIELD/PUSH_FIELD 指称，数据本身不跨界；ADR-0041 D3） --------
 inline constexpr std::uint16_t FIELD_EVALS = 0x0001u;
@@ -136,6 +153,14 @@ inline constexpr std::uint16_t FIELD_STRESS_CORE_RADIAL = 0x0026u;
 inline constexpr std::uint16_t FIELD_STRESS_POSITIONS = 0x0027u;
 inline constexpr std::uint16_t FIELD_STRESS_VALENCE_CHARGE = 0x0028u;
 inline constexpr std::uint16_t FIELD_STRESS_KB_COUPLING = 0x0029u;
+//: 25e-1a：KB 驻留链的 f64 数据场（逐物种 kappa 索引槽；续接现有最大 id 0x0029，不复用/不改既有 id）。
+//: `FIELD_PWPROJ_RADIAL` = `pwproj_radial`（nchan_κ·nmesh_κ）；`FIELD_PWPROJ_GRID_RADIUS` /
+//: `FIELD_PWPROJ_GRID_WEIGHTS` = nmesh_κ；`FIELD_KB_C_BLOCK` = 物种 κ 的 Dij 块（rank_κ²，
+//: 25f-4 块存储的 wire 载体）。就绪：三个 pwproj 场 → `pwproj_ready`；KB 块 → `kb_ready`。
+inline constexpr std::uint16_t FIELD_PWPROJ_RADIAL = 0x002Au;
+inline constexpr std::uint16_t FIELD_PWPROJ_GRID_RADIUS = 0x002Bu;
+inline constexpr std::uint16_t FIELD_PWPROJ_GRID_WEIGHTS = 0x002Cu;
+inline constexpr std::uint16_t FIELD_KB_C_BLOCK = 0x002Du;
 
 //: 回复 op：请求 op | REPLY_BIT。
 constexpr std::uint32_t reply_op(std::uint32_t op) noexcept {
