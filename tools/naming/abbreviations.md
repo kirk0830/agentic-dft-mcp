@@ -337,3 +337,23 @@ wire field_id/op 整数值、golden 帧内容与 `tests/data/rpc_frames/` 的 `"
 | 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
 |---|---|---|---|---|
 | pwproj | plane-wave projection | 原子中心函数到平面波的投影核：`pwproj.py` / `calc_pwproj` / `test_pwproj.py`（ADR-0052 通用 ⟨G,f⟩ 核）；与 `g`（倒格矢）/`f`（函数）组合记号，非独立物理量 | 已登记 | 批28：wave-14/25r；取代原批26 的旧名登记（机制 G 零残留），任务卡/用户已裁决 API 名，语义唯一无碰撞 |
+
+## 批29（wave-14/25f-1 AtomicRadialFlattenedMapping 索引双射）——编排者验收 accepted（2026-12-15）
+任务卡 `.qoder/docs/tasks/wave-14/25f-1-atomic-radial-mapping.md` + ADR-0055 D1：
+`AtomicRadialFlattenedMapping` 类型名本身无缩写（全称自解释），但 ADR D1 明文定义的生成/查询
+分量记号（`ityp`/`iat`/`irdl`/`irdl_glb`/`nrdl`/`ntyp`）与角动量/磁量子数物理符号
+（`l`/`m`）作为公开方法参数与元数据键直接落在 Python API 上，按严格注册表登记备合规。
+语义均唯一、互不碰撞：`iat` 是全局原子序，与 `ityp`（物种序）成对；`irdl` 是局域径向函数序
+（现名 ζ 的显式名），`irdl_glb` 是全局扁平序（`glb` 已登记）；`nrdl` 是每 (ityp,l) 径向函数
+个数；`ntyp` 是物种数。`l`/`m` 为物理符号（同已登记 `rho`/`psi` 类），非缩写。
+
+| 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
+|---|---|---|---|---|
+| ntyp | number of species types | 物种类型数（`atoms_per_type` 之长度；`ityp ∈ [0, ntyp)`） | 已登记 | 批29：ADR-0055 D1 生成参数；与 `nrdl`/`nspin` 等成对不碰撞 |
+| ityp | species type index | 物种序索引 `0..ntyp-1`（`(ityp, iat, l, irdl, m) ↔ irdl_glb` 分量之一） | 已登记 | 批29：ADR-0055 D1；与 `iat` 成对（物种 vs 原子） |
+| iat | atom index | 全局原子序索引 `0..natom-1`（须归属其 `ityp` 聚簇段） | 已登记 | 批29：ADR-0055 D1；与 `ityp` 成对 |
+| irdl | local radial function index | 同一 `(ityp, l)` 内的局域径向函数序（ζ 的显式名，`0..nrdl-1`） | 已登记 | 批29：ADR-0055 D1；与 `irdl_glb` 局部/全局成对 |
+| irdl_glb | global flattened radial function index | 全局扁平径向函数序 `0..rank-1`（映射值域；`glb` 已登记） | 已登记 | 批29：ADR-0055 D1；`irdl` + `glb` 组合，非新语义碰撞 |
+| nrdl | number of local radial functions (per l) | 每 `(ityp, l)` 的局域径向函数个数（≥1） | 已登记 | 批29：ADR-0055 D1 生成参数；与 `irdl` 成对 |
+| l | angular momentum quantum number | 角动量量子数（物理符号；`l ≥ 0`，实球谐阶） | 已登记 | 批29：物理符号（同 rho/psi 类）；同时作 `index_of` 形参名（单字母已登记故 min-length 合规） |
+| m | magnetic quantum number | 磁量子数（物理符号；固定 `−l..+l` 升序，ADR-0052 D2 / ADR-0055 D4） | 已登记 | 批29：物理符号（同 rho/psi 类）；同时作 `index_of` 形参名 |

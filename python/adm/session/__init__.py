@@ -26,6 +26,7 @@
 ``run_scf`` 是冻结 oracle，不是产品入口（F-SEAM）。
 """
 
+from ._atomic_radial_mapping import AtomicRadialFlattenedMapping
 from ._facade import Session
 from ._layout import density_g_rows, density_rows, gather_rows, scatter_rows, wave_rows
 from ._prep import (
@@ -59,6 +60,7 @@ from ._threads import ThreadsSession
 from ._warmstart import WARM_START_RESIDUAL_NORM, init_wfc, solve_warm
 
 __all__ = [
+    "AtomicRadialFlattenedMapping",
     "Session",
     "ThreadsSession",
     "WARM_START_RESIDUAL_NORM",
