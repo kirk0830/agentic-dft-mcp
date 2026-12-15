@@ -149,7 +149,8 @@
   （ADR-0044 D2 历史重写强更为已执行完毕的一次性例外）。
 - 发布 tag 在 merge 后的 main commit 上打/平移并 push tag。
 - ADR 门禁：架构变更必须先有被接受的 ADR。
-- 任务卡与验收记录入库（`.qoder/docs/tasks/`，本地私有，ADR-0044），保证可追溯。
+- 任务卡与验收记录写于 `.qoder/docs/tasks/`（本地私有，不入 git，`.qoder/` 已被 `.gitignore`
+  整体忽略，见 ADR-0044），保证可追溯。
 - 【已定】依赖获取：apt 国内镜像（aliyun/TUNA/USTC）+ TUNA nvidia-cuda 镜像 WSL-Ubuntu
   仓库（ADR-0006）；未打包依赖须 vendored + 锁版本 + 校验和 + ADR 批准；禁止直连国外源。
 
