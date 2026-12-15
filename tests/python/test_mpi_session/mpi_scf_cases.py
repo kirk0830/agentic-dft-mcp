@@ -48,6 +48,7 @@ from adm.session import (  # noqa: E402
     reference_scf,
     init_wfc,
 )
+from adm.session._staging import _fill_radial_tables  # noqa: E402  (25d-3b 方案 A 显式装填)
 from si_fixtures import (  # noqa: E402  (Si 体系常量 / 赝势读取 / 输入构造)
     PP_PATH,
     SI_ANGULAR,
@@ -194,6 +195,10 @@ def prepare_si_session(session: Session, *, kmesh: tuple[int, int, int] = (1, 1,
 
     全部经**生产原语**（``_staging`` / ``_warmstart`` / ``Session.push_*``），测试不重造物理；
     这样 threads 与 MPI 两轨拿到的是同一份客户端算出的驻留值，逐位对照才有意义。
+
+    **方案 A（25d-3b 增补）**：threads 轨 D 组径向四槽已不随 staging 装填（D 径向=MPI-only
+    存储）；跨轨逐位对比 22 场前，用保留的装填函数在两轨显式写入同一份 UPF 源数据，覆盖不减、
+    断言不弱化。
     """
     pseudopotential = read_upf(PP_PATH)
     cell, cutoff, k_cart = si_setup_args(kmesh)
@@ -207,6 +212,7 @@ def prepare_si_session(session: Session, *, kmesh: tuple[int, int, int] = (1, 1,
     session.allocate_potential()
     session.allocate_forces(natom, [SI_ANGULAR], [mesh_size], presence, SI_SPECIES_INDEX, SI_CUTOFF_RHO)
     init_kbproj_vloc_core_tables(session, [pseudopotential])
+    _fill_radial_tables(session, 0, pseudopotential)
     # 跨轨逐位对照要求两轨同一份 P 源：MPI 轨仍走旧 Python 算 P（25d-2 临时豁免），
     # 故 threads 侧显式固定旧 staging（resident_p=False），否则 C++ 驻留 P 与 Python oracle
     # 差 ~1e-14，非逐位（本 helper 的 bitwise 契约与 P 源无关，只验 MPI 归并与 push/fetch）。

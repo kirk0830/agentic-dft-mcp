@@ -133,6 +133,11 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, PwprojOps):
         ``allocate_eigensolve`` + ``allocate_kb`` + ``allocate_forces`` 之后（应力与力共享同一份
         UPF 表/positions/charges，只在最后一层微分分叉）。逐物种槽位数取自 ``allocate_forces``
         的物种数（多物种逐物种调核的循环在 Python 驱动层，本层不做任何求和）。
+
+        **F 组径向表（25d-3b）**：threads 轨应力径向表消费 pwproj F 组，故固定调用序
+        ``allocate_forces`` → ``allocate_pwproj``（或经 ``init_pwproj_tables``）→
+        ``allocate_stress``；本函数在 ``allocate_pwproj`` 已完成时按 F 组计数（nmesh/nproj）
+        定尺，否则按 forces 槽反推（升序硬门下两源计数逐位相等）。
         """
         context = self._open_context()
         context.prepare_stress(float(alpha), int(context.forces_nspecies))

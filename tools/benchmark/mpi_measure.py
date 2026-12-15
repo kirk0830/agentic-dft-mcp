@@ -111,6 +111,18 @@ def stage_full(session: Any, config: dict, scf_kwargs: dict) -> dict:
     return _reference._stage(session, config, **stage_kwargs(scf_kwargs))
 
 
+def fill_radial_tables(session: Any, staged: dict) -> None:
+    """两轨显式装满 D 组径向四槽（25d-3b 方案 A）。
+
+    threads 轨 staging 已不填这四场（径向表改走 pwproj F 组，D 径向=MPI-only 存储）；跨轨逐位
+    钉门在快照前用保留的装填函数在两轨写入同一份 UPF 源数据，传输覆盖不减、断言不弱化。
+    """
+    from adm.session._staging import _fill_radial_tables
+
+    for kappa, pseudopotential in enumerate(staged["species"]):
+        _fill_radial_tables(session, kappa, pseudopotential)
+
+
 def field_snapshots(session: Any) -> dict[str, np.ndarray]:
     """按 :data:`FIELD_SPECS` 取一批**客户端副本**（MPI 轨每项一次 FETCH_FIELD 归并）。"""
     return {
@@ -186,6 +198,8 @@ def p1_pin(case_name: str = "A_Gamma", ranks: int = 1) -> dict:
     try:
         staged_threads = stage_full(threads, config, kwargs)
         staged_mpi = stage_full(mpi, config, kwargs)
+        fill_radial_tables(threads, staged_threads)
+        fill_radial_tables(mpi, staged_mpi)
         snap_threads = exercise(threads, staged_threads)
         snap_mpi = exercise(mpi, staged_mpi)
         bitwise = {name: maxabs(snap_mpi[name], snap_threads[name]) for name in FIELD_SPECS}
