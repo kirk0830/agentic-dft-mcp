@@ -43,6 +43,7 @@ def _assemble_result(
     single_k,
     rho_spin,
     total_moment,
+    convergence_diagnostics=None,
 ):
     """装配返回 dict（单 k 的 evals/occupation 一维，多 k per-k list；自旋键为加法扩展）。"""
     return {
@@ -58,6 +59,7 @@ def _assemble_result(
         "kpoints": kpoints,
         "drho_history": drho_history,
         "energy_history": energy_history,
+        "convergence_diagnostics": convergence_diagnostics,
         "n_iterations": len(drho_history),
         "converged": converged,
         "charge": charge,

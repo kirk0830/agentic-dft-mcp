@@ -19,6 +19,13 @@ from adm.scf.run_scf import (
     _occupied_bands,
     _solve_eigenvalues,
 )
+from adm.scf.run_scf._convergence import (
+    _calc_drho_channels,
+    _check_watch_options,
+    _early_stop_on_divergence,
+    _evaluate_channel,
+    _fitted_slope,
+)
 
 
 # --------------------------------------------------- 驱动步骤函数（wave-4/05 结构分解，单职责）
@@ -168,3 +175,99 @@ def test_solve_eigenvalues_honours_injected_diagonalize_kernel():
     assert np.allclose(seen[0], np.diag([0.0, 1.0]))
     assert np.array_equal(evals_all[0], np.array([-1.0, 2.0]))
     assert np.array_equal(evecs_all[0], np.eye(2))
+
+
+# --------------------------------------------------- 振荡检测 / 停滞早停（ADR-0054 D1/D2）
+
+
+def test_calc_drho_channels_returns_per_channel_residuals():
+    """逐通道残差：单通道磁矩位为 None；双通道分别为 rho/m 的同一归一化 L2 残差。"""
+    rho_only, moment_missing = _calc_drho_channels(
+        np.array([3.0, 4.0]), None, 2.0, 5.0
+    )
+    assert rho_only == pytest.approx(math.sqrt(2.0 * 25.0) / 5.0, rel=1e-15)
+    assert moment_missing is None
+    rho, moment = _calc_drho_channels(
+        np.array([3.0, 4.0]), np.array([0.0, 0.5]), 2.0, 5.0
+    )
+    assert rho == pytest.approx(rho_only, rel=1e-15)
+    assert moment == pytest.approx(math.sqrt(2.0 * 0.25) / 5.0, rel=1e-15)
+
+
+def test_fitted_slope_matches_least_squares_line():
+    """log10(drho) 对步序的最小二乘斜率：整步对数增长 1（十年/步）的序列斜率恰为 1。"""
+    assert _fitted_slope([0.0, 1.0, 2.0, 3.0]) == pytest.approx(1.0, rel=1e-15)
+    assert _fitted_slope([2.0, 2.0, 2.0]) == pytest.approx(0.0, abs=1e-15)
+    assert _fitted_slope([1.0]) is None
+
+
+def test_evaluate_channel_flags_oscillation_only_when_window_full_and_above_tol():
+    """振荡判定：窗口未满或残差已低于 tol 不触发；窗口满且斜率超阈返回斜率。"""
+    window = []
+    drho = 1e-6
+    for _ in range(3):
+        window, stalled, osc_slope, stall_slope = _evaluate_channel(
+            drho, window, 0, tol_drho=1e-8, osc_slope_thr=0.01, osc_window=4,
+            stall_slope_thr=0.01, stall_steps=2, floor=1e-300,
+        )
+        assert osc_slope is None and stall_slope is None and stalled == 0
+        drho *= 10.0
+    window, stalled, osc_slope, stall_slope = _evaluate_channel(
+        drho, window, 0, tol_drho=1e-8, osc_slope_thr=0.01, osc_window=4,
+        stall_slope_thr=0.01, stall_steps=2, floor=1e-300,
+    )
+    assert osc_slope == pytest.approx(1.0, rel=1e-15)
+    assert stalled == 1 and stall_slope is None  # 连续停滞步数未达 stall_steps
+    # 残差已低于 tol：窗口满也不再判振荡（保守到不扰动收敛尾）。
+    converged_window = [0.0, 1.0, 2.0, 3.0]
+    _, _, converged_osc, _ = _evaluate_channel(
+        1e-9, converged_window, 0, tol_drho=1e-8, osc_slope_thr=0.01, osc_window=4,
+        stall_slope_thr=0.01, stall_steps=2, floor=1e-300,
+    )
+    assert converged_osc is None
+
+
+def test_evaluate_channel_stall_requires_consecutive_windows():
+    """停滞早停：斜率超阈连续 stall_steps 次才返回 stall_slope（单次不误停）。"""
+    window, stalled, _, stall_slope = _evaluate_channel(
+        1e-6, [], 0, tol_drho=1e-8, osc_slope_thr=0.01, osc_window=2,
+        stall_slope_thr=0.01, stall_steps=2, floor=1e-300,
+    )
+    assert stalled == 0 and stall_slope is None
+    window, stalled, _, stall_slope = _evaluate_channel(
+        1e-5, window, stalled, tol_drho=1e-8, osc_slope_thr=0.01, osc_window=2,
+        stall_slope_thr=0.01, stall_steps=2, floor=1e-300,
+    )
+    assert stalled == 1 and stall_slope is None
+    window, stalled, _, stall_slope = _evaluate_channel(
+        1e-4, window, stalled, tol_drho=1e-8, osc_slope_thr=0.01, osc_window=2,
+        stall_slope_thr=0.01, stall_steps=2, floor=1e-300,
+    )
+    assert stalled == 2 and stall_slope == pytest.approx(1.0, rel=1e-15)
+
+
+def test_early_stop_on_divergence_uses_channel_initial_residual_and_tol_floor():
+    """发散早停：drho > factor × max(首步残差, tol)；未超阈不触发。"""
+    stop = _early_stop_on_divergence(7, 5e-7, None, 1e-7, None, 10.0, 1e-8)
+    assert stop is None
+    stop = _early_stop_on_divergence(8, 2e-6, None, 1e-7, None, 10.0, 1e-8)
+    assert stop is not None
+    assert stop["reason"] == "divergence" and stop["channel"] == "rho"
+    assert stop["iteration"] == 8 and stop["drho"] == pytest.approx(2e-6, rel=1e-15)
+    # 首步残差为 0（ζ=0 磁矩路）以 tol 为参考，不会因 0 除或微小噪声假停。
+    assert _early_stop_on_divergence(9, 1e-9, 5e-8, 1e-9, 0.0, 10.0, 1e-8) is None
+    stop = _early_stop_on_divergence(9, 1e-9, 5e-7, 1e-9, 0.0, 10.0, 1e-8)
+    assert stop is not None and stop["channel"] == "m"
+
+
+def test_check_watch_options_rejects_invalid_values():
+    """非法振荡/早停参数立即 ValueError（不静默落默认）。"""
+    _check_watch_options(True, 0.01, 40, True, 0.01, 10, 10.0)
+    with pytest.raises(ValueError):
+        _check_watch_options(True, 0.01, 1, False, 0.01, 1, 10.0)
+    with pytest.raises(ValueError):
+        _check_watch_options(True, float("nan"), 40, False, 0.01, 1, 10.0)
+    with pytest.raises(ValueError):
+        _check_watch_options(True, 0.01, 40, True, 0.01, 0, 10.0)
+    with pytest.raises(ValueError):
+        _check_watch_options(True, 0.01, 40, False, 0.01, 1, -1.0)
