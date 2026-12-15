@@ -55,6 +55,8 @@ permissions:
 env:
   # 托管 runner 用默认 PyPI（ADR-0043 D4：runner 不受本机国内镜像约束域限制）。
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  # 严格线程配额：ServerProcess 显式线程 env 超预算时 ValueError（runner 默认亦为 1）。
+  ADM_THREAD_STRICT: "1"
 
 jobs:
   # ------------------------------------------------------------------------------------
@@ -83,7 +85,8 @@ jobs:
   # 2. python-pure：不构建 C++ 扩展的那一层。
   #    conftest.py 把 python/ 塞进 sys.path，故**不需要** pip install 本包。
   #    依赖：numpy（数值参考核）+ ase/spglib/msgpack（测试内 importorskip 的对象；装上就让这些
-  #    模块真跑而不是静默跳过）+ pytest/pytest-timeout（pytest.ini 的全局超时）。
+  #    模块真跑而不是静默跳过）+ pytest/pytest-timeout/pytest-xdist（pytest.ini 的全局超时；
+  #    xdist 用于 fail-fast 回归 guard 的 `-n` spawn 与 runner 并行入口）。
   #    mcp 按卡装：装上后 test_mcp/ 的端到端用例不再被 importorskip 跳过，而它们要 adm._core，
   #    故该目录进 ignore 清单（当前 mcp 在本 job 无其它消费者，属为后续无扩展 MCP 层测试预留）。
   # ------------------------------------------------------------------------------------
@@ -101,7 +104,7 @@ jobs:
       # pybind11 只是 tests/python/test_smoke.py 的环境探针（import pybind11），不参与本 job 构建。
       - name: Install pure-Python test dependencies
         run: |
-          python3 -m pip install numpy pytest pytest-timeout msgpack ase mcp spglib pybind11
+          python3 -m pip install numpy pytest pytest-timeout pytest-xdist msgpack ase mcp spglib pybind11
 
       # `-m "not slow"` = pytest.ini 注册的日常快跑档（慢重积分端到端留给本地全量门）。
       #
@@ -142,6 +145,58 @@ jobs:
             --deselect "tests/python/test_stress_analytic.py::test_closed_loop_analytic_matches_full_scf_finite_difference" \
             --deselect "tests/python/test_stress_analytic.py::test_closed_loop_respects_cubic_symmetry_and_pressure_sign" \
             --deselect "tests/python/test_symmetry.py::test_full_grid_path_unchanged"
+
+      # fail-fast 回归（全部用 ASCII grep/断言，避免 locale 差异）：
+      #   1) runner 负向：默认 W=12 × T=1 > budget=1 ⇒ exit 2，且未启动 pytest（无 session banner）；
+      #   2) 直接 pytest 负向 guard：OPENBLAS=12 线程 × 2 worker = total 24 > budget=12 ⇒ 非零退出
+      #      （预算 12 让 controller 的 1×12=12≤12 通过，真 spawn worker 后由 worker guard 报
+      #      workers=2/total=24；`--collect-only` 不会 spawn worker，不能用作 guard 负向）；
+      #   3) 直接 pytest 正向 guard：OPENBLAS=1 线程 × 2 worker = total 2 ≤ budget=4 ⇒ exit 0
+      #      （同时验证 test_thread_policy.py 在纯 Python job 可跑）。
+      - name: Thread quota fail-fast regression (runner + pytest guard)
+        run: |
+          set -euo pipefail
+
+          echo "--- [1/3] runner oversubscription fail-fast (expect exit 2, no pytest banner)"
+          set +e
+          runner_out="$(ADM_THREAD_BUDGET=1 bash tools/run_python_tests.sh fast --collect-only 2>&1)"
+          runner_rc=$?
+          set -e
+          echo "$runner_out"
+          if [ "$runner_rc" -ne 2 ]; then
+            echo "::error::expected runner exit 2, got $runner_rc"
+            exit 1
+          fi
+          if ! grep -qF 'total=12 > budget=1' <<<"$runner_out"; then
+            echo "::error::runner output missing 'total=12 > budget=1'"
+            exit 1
+          fi
+          if grep -qE 'test session starts|platform linux' <<<"$runner_out"; then
+            echo "::error::pytest banner present; pytest must not start on oversubscription"
+            exit 1
+          fi
+
+          echo "--- [2/3] direct pytest guard negative (expect non-zero exit)"
+          set +e
+          guard_out="$(OPENBLAS_NUM_THREADS=12 ADM_THREAD_BUDGET=12 \
+            python3 -m pytest tests/python/test_thread_policy.py -n 2 -q 2>&1)"
+          guard_rc=$?
+          set -e
+          echo "$guard_out"
+          if [ "$guard_rc" -eq 0 ]; then
+            echo "::error::expected non-zero exit from direct pytest guard negative"
+            exit 1
+          fi
+          for needle in 'workers=2' 'threads_per_worker=12' 'total=24 > budget=12'; do
+            if ! grep -qF "$needle" <<<"$guard_out"; then
+              echo "::error::guard negative output missing '$needle'"
+              exit 1
+            fi
+          done
+
+          echo "--- [3/3] direct pytest guard positive (expect exit 0)"
+          OPENBLAS_NUM_THREADS=1 ADM_THREAD_BUDGET=4 \
+            python3 -m pytest tests/python/test_thread_policy.py -n 2 -q
 
   # ------------------------------------------------------------------------------------
   # 3. build-ctest：C++ 内核 + gtest 单元测试，**多编译器并行矩阵**（ADR-0050 A1.4 + A1.7①）。
@@ -320,15 +375,17 @@ jobs:
   #               build-server: MPI=ON+server）+ mpirun + P=1/多 rank 会话测试；
   #               **首版排除 C++ MPI ctest**（_mpi2/_mpi4，4 rank × 600 s 风险，ADR-0050 D2）
   #
-  #    测试入口统一 tools/run_python_tests.sh 的对应模式（ADR-0050 D5：六模式，永不钉线程数，
-  #    bitwise/subprocess 目录串行）。该脚本自己从 ADM_DEPS_ROOT 导 PATH/LD_LIBRARY_PATH/
-  #    OPAL_PREFIX/ADM_SERVER_BIN，故这里只给 ADM_PYTHON。
+  #    测试入口统一 tools/run_python_tests.sh 的对应模式（ADR-0050 D5：六模式；并行阶段注入线程
+  #    配额并超订 fail-fast，串行/bitwise 阶段不注入；bitwise/subprocess 目录串行）。该脚本自己从
+  #    ADM_DEPS_ROOT 导 PATH/LD_LIBRARY_PATH/OPAL_PREFIX/ADM_SERVER_BIN，故这里只给 ADM_PYTHON。
   #
-  #    **CI 口径例外——运行步钉单线程确定性**：runner 脚本「永不钉线程」是为**本机**逐位 golden
-  #    保留 BLAS 归约序（conftest 教训：本机 OMP=1 会让逐位 golden 红）；CI 无逐位 golden
-  #    （R1-R3 已 deselect，`-m "not bitwise"` 兜底），跨机多线程反而是 oracle 容差测试（~1e-8）
-  #    非确定差异的来源。脚本既**不设置也不 unset** 线程 env，故在 Run * track 运行步给
-  #    OPENBLAS_NUM_THREADS=1 / OMP_NUM_THREADS=1 即生效，本机默认口径不变。
+  #    **CI 三轨为串行模式 + 运行步显式钉单线程确定性**：三轨（threading/libxc/mpi）走 runner 的
+  #    串行入口（workers<=1），不注入线程 env；CI 无逐位 golden（R1-R3 已 deselect，
+  #    `-m "not bitwise"` 兜底），跨机多线程反而是 oracle 容差测试（~1e-8）非确定差异的来源，
+  #    故在 Run * track 运行步给 OPENBLAS_NUM_THREADS=1 / OMP_NUM_THREADS=1 保持确定性。
+  #    本机逐位 golden 仍走串行/bitwise 模式不注入线程 env（保留 BLAS 归约序；conftest 教训：
+  #    本机 OMP=1 会让逐位 golden 红）。严格模式默认开（顶层 env ADM_THREAD_STRICT=1 + runner
+  #    默认 1）：ServerProcess 显式线程 env 超预算时 ValueError。
   # ------------------------------------------------------------------------------------
   tracks:
     name: track-${{ matrix.track }} (experimental, cross-runner ulp risk)

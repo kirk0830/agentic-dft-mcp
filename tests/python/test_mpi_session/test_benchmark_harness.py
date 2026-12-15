@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import shutil
 import sys
@@ -68,6 +69,20 @@ def test_mpi_configs_respect_core_budget() -> None:
         assert int(config["blas"]) >= 1
         assert int(config["fft"]) >= 1
         assert budget <= 12, f"{name}: P×BLAS×FFTW = {budget} 超 12 核配额"
+
+
+def test_lane_env_caps_blas_by_cpu_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """lane_env 按 ADM_THREAD_BUDGET 封顶 per-rank BLAS（CI 4 核），不改 matrix.CONFIGS。"""
+    configs_before = copy.deepcopy(matrix.CONFIGS)
+    for budget, expected in ((4, {1: 4, 2: 2, 4: 1}), (12, {1: 12, 2: 6, 4: 3})):
+        monkeypatch.setenv("ADM_THREAD_BUDGET", str(budget))
+        for ranks, threads in expected.items():
+            assert mpi_measure.lane_env(ranks) == {
+                "OPENBLAS_NUM_THREADS": str(threads),
+                "OMP_NUM_THREADS": str(threads),
+                "MKL_NUM_THREADS": str(threads),
+            }, f"budget={budget} ranks={ranks}"
+    assert matrix.CONFIGS == configs_before
 
 
 def test_density_l2_matches_same_caliber_formula() -> None:

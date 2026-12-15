@@ -67,6 +67,9 @@ if(ADM_HAS_MPI)
   find_package(MPI REQUIRED COMPONENTS CXX)
 endif()
 
+# 全部 find_package 完成后统一复核依赖命中路径落根（防混血 CMakeCache 绕过 D2 排他搜索）。
+adm_deps_assert_paths_in_root()
+
 # ADR-0049 D3/D4：abi 档依赖（LAPACK / OpenMPI）把命中版本记录到 configure 日志——版本可放宽，
 # 但漂移必须可见（FFTW plan/舍入与 OpenMPI 归约序进逐位 golden 族）。libxc/msgpack 的 pin
 # 断言已在各自 Find 模块内完成，不符即 FATAL_ERROR；LAPACK 的版本记录在

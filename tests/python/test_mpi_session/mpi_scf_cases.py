@@ -207,7 +207,12 @@ def prepare_si_session(session: Session, *, kmesh: tuple[int, int, int] = (1, 1,
     session.allocate_potential()
     session.allocate_forces(natom, [SI_ANGULAR], [mesh_size], presence, SI_SPECIES_INDEX, SI_CUTOFF_RHO)
     init_kbproj_vloc_core_tables(session, [pseudopotential])
-    init_gplusk_ekin_kb(session, [pseudopotential], SI_SPECIES_INDEX, SI_POSITIONS_BOHR, k_cart)
+    # 跨轨逐位对照要求两轨同一份 P 源：MPI 轨仍走旧 Python 算 P（25d-2 临时豁免），
+    # 故 threads 侧显式固定旧 staging（resident_p=False），否则 C++ 驻留 P 与 Python oracle
+    # 差 ~1e-14，非逐位（本 helper 的 bitwise 契约与 P 源无关，只验 MPI 归并与 push/fetch）。
+    init_gplusk_ekin_kb(
+        session, [pseudopotential], SI_SPECIES_INDEX, SI_POSITIONS_BOHR, k_cart, resident_p=False
+    )
     fill_forces_staging(session, [pseudopotential], SI_SPECIES_INDEX, SI_POSITIONS_BOHR)
     init_wfc(session, 0, SI_NBAND)
     init_rho_from_atomic(session, [pseudopotential], SI_SPECIES_INDEX, SI_POSITIONS_BOHR)

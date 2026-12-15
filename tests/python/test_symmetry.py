@@ -69,7 +69,9 @@ SI_CUTOFF_HARTREE = 8.0
 #: 1 Ha/Bohr → eV/Å（力的单位换算）。
 HA_BOHR_TO_EV_ANGSTROM = 27.211386245988 / 0.529177210903
 #: Γ-only 全网格基线（wave-2/12 记录）：默认路径必须逐位不变。
-SI_GAMMA_ENERGY_SIGMA0 = -9.052818928087023
+#: 基线变更记录：2026-12-15 单 OpenBLAS 0.3.26 环境统一后重录
+#: （旧混血 0.3.34 值 -9.052818928087023 → -9.05281892808701）；跨构建 bitwise 不承诺。
+SI_GAMMA_ENERGY_SIGMA0 = -9.05281892808701
 #: 密度带限：两个 ``|G+k| ≤ G_max`` 的波函数之积支撑在 ``|G| ≤ 2G_max``。
 BAND_LIMIT = 2.0 * np.sqrt(2.0 * SI_CUTOFF_HARTREE)
 #: 度量保持 / 两种求和口径能量的相对项（house norm，卡 B ``assert_close`` 同形；

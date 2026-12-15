@@ -193,7 +193,11 @@ def _stage(
         cutoff_rho_hartree,
     )
     fill_forces_staging(session, species, species_index, positions)
-    init_gplusk_ekin_kb(session, species, species_index, positions, kpoints["k_cart"])
+    # Python 参考/oracle 路径固定旧式 staging（ADR-0053 D2：参考实现合法持有 G 规模数组），
+    # 保证 reference_scf 终态逐位基线不随生产 threads 轨的驻留算 P 切换而漂移（25d-2）。
+    init_gplusk_ekin_kb(
+        session, species, species_index, positions, kpoints["k_cart"], resident_p=False
+    )
     has_core = use_nlcc and any(pseudopotential["nlcc"] is not None for pseudopotential in species)
     rho_core_grid = np.zeros(mesh_point_count(session)) if has_core else None
     init_rho_from_atomic(session, species, species_index, positions, rho_core_grid)

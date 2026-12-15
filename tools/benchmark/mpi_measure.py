@@ -31,6 +31,7 @@ from typing import Any, Callable
 import numpy as np  # noqa: I001  (必须先于 adm：逐位对照与 BLAS 归约序相关)
 
 from adm.scf.input import prepare_input  # noqa: E402  (numpy 已载入，见上行)
+from adm.thread_policy import resolve_cpu_budget  # noqa: E402
 
 from tools.benchmark import cases, matrix, timing  # noqa: E402
 
@@ -73,8 +74,18 @@ CHAIN_ATOL = 6e-8
 
 
 def lane_env(ranks: int) -> dict[str, str]:
-    """某 rank 数的 per-rank 配额（BLAS 线程经 ``MpiSession(env=...)`` 注入各 rank）。"""
-    return dict(matrix.rank_env(matrix.CONFIGS[LANES[int(ranks)]]) or {})
+    """某 rank 数的 per-rank 配额（BLAS 线程经 ``MpiSession(env=...)`` 注入各 rank）。
+
+    配置矩阵按 12 核主机标定；较小主机（如 CI 4 核 runner）按 ``resolve_cpu_budget()``
+    封顶 per-rank BLAS 线程数（``max(1, min(config_blas, budget // ranks))``），三键 env
+    同步，避免 strict 模式下配置超预算。``matrix.CONFIGS`` 本体不改。
+    """
+    ranks_value = int(ranks)
+    config = matrix.CONFIGS[LANES[ranks_value]]
+    env = dict(matrix.rank_env(config) or {})
+    budget = resolve_cpu_budget()
+    capped = max(1, min(int(config["blas"]), budget // ranks_value))
+    return {key: str(capped) for key in env}
 
 
 def stage_kwargs(scf_kwargs: dict) -> dict:

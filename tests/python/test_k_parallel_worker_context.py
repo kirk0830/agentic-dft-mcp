@@ -102,6 +102,18 @@ def test_kparallel_module_has_no_mutable_worker_state():
     assert mutable == []
 
 
+def test_worker_blas_limit_delegates_to_thread_policy(monkeypatch):
+    """线程设置唯一实现在 ``adm.thread_policy``；本模块薄包装以 1 调用它。"""
+    calls: list[int] = []
+    monkeypatch.setattr(
+        _kparallel,
+        "set_current_process_blas_threads",
+        lambda n: calls.append(n) or True,
+    )
+    _kparallel._limit_worker_blas_threads()
+    assert calls == [1]
+
+
 def test_solve_k_point_takes_state_explicitly():
     """worker 求解可脱离进程池直接调：显式传 state，结果与本进程串行薄壳逐位相同。"""
     state = worker_state(k_shift=0.5, kb_scale=0.25)
