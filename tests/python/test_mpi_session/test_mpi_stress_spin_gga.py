@@ -18,8 +18,9 @@ server 侧 scatterv 解包回 slab 借用序，核内 ``allreduce`` 部分和后
 测度按局部 npt 除、或分段拼接错位都会以局部量级（``O(1e-2)`` 相对）暴露。
 
 **为什么要 ``allocate_stress`` 全套前置**：``context_stress_*`` 的守卫（``require_stress``）
-要求 setup + eigensolve + kb + forces + stress 五级就绪；三个原语本身**不消费**任何驻留场
-（场由调用方逐次下发），故本文件不跑 SCF。
+要求 setup + eigensolve + kb + forces + stress 五级就绪，且 25e-1b 起 server ``PREPARE_STRESS``
+另有 pwproj_ready wire 时序门（故 fixture 先 ``init_pwproj_tables``）；三个原语本身**不消费**
+任何驻留场（场由调用方逐次下发），故本文件不跑 SCF。
 
 构型：Si 夹具胞（``SI_CELL_BOHR``）+ ``SI_CUTOFF_HARTREE`` ⇒ 网格 ``21³``、``npt = 9261``；
 场是**非对称**的解析平滑场（两通道、三分量互不相同，通道/分量换序或漏项以 ``O(1e-2)`` 暴露）。
@@ -53,6 +54,7 @@ from adm.scf.stress_xc_spin import (
     calc_stress_xc_diagonal,
     calc_stress_xc_spin,
 )
+from adm.session import init_pwproj_tables
 from adm.session._stress import spin_xc_terms, voigt_to_matrix
 
 #: 绑定 vs 同批次 18e 参考核（参考自身已对 golden 钉到 1e-12；threads 轨同容差）。
@@ -108,6 +110,8 @@ def resident(request):
             np.zeros(1, dtype=np.int32),
             4.0 * cutoff,
         )
+        # 25e-1b：PREPARE_STRESS 增 pwproj_ready wire 时序门（应力径向表/耦合消费 F 组与驻留块）。
+        init_pwproj_tables(session, [upf])
         session.allocate_stress(0.5)
         points = int(session.ngrid_x) * int(session.ngrid_y) * int(session.ngrid_z)
         volume = float(session.volume)

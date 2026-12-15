@@ -107,12 +107,12 @@ StressStatus context_stress_kinetic(CpuCalculationContext& context, std::size_t 
 
 // 逐 k 非局域（NCPP）项：becp = ⟨n|β⟩ (nb_occ, rank_κ) 是**调用方给的全局量**
 // （Python 由驻留 wfc 与 kb_p 收缩得到；核不重算 hpsi_kb）；positions 取 `kappa` 物种的
-// E 组 staging；**径向表显式入参**（beta_radial/grid_radius/grid_weights）——threads 绑定传
-// F 组（pwproj）视图，MPI dispatch 传 D 组视图（25d-3b 机制 G 单核双源入参分轨）。
+// E 组 staging；**径向表显式入参**（beta_radial/grid_radius/grid_weights）——threads 绑定与
+// MPI dispatch（25e-1b）均传 F 组（pwproj）视图（单核双源入参收敛）。
 // **耦合块单核双源（25f-4 / ADR-0055 D2，显式入参）**：`channel_coupling` 传物种 kappa 的
-// `(rank_κ, rank_κ)` 耦合块——threads 绑定传驻留逐物种耦合块 `kb_c_block(kappa)`，MPI
-// dispatch 仍传 E 组 `stress_kb_coupling(kappa)`（MPI-only 临时态，25e 闭合）。禁第二套应力核。
-// `kappa` 缺省 0 = 单物种退化（既有调用逐字不变）。
+// `(rank_κ, rank_κ)` 耦合块——threads 绑定与 MPI dispatch（25e-1b）均传驻留逐物种耦合块
+// `kb_c_block(kappa)`；E 组 `stress_kb_coupling(kappa)` 槽零读取（槽定义删除归 25e-3）。
+// 禁第二套应力核。`kappa` 缺省 0 = 单物种退化（既有调用逐字不变）。
 StressStatus context_stress_nonlocal(
     CpuCalculationContext& context, std::size_t ik, std::span<const double> occupation,
     std::span<const int> angular_momenta, std::span<const std::complex<double>> kb_overlap,

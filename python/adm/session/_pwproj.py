@@ -5,9 +5,11 @@
 1:1 委托（无数值、无编排），由 :class:`adm.session.Session` 与
 :class:`adm.session._threads.ThreadsSession` 同时继承，公开面仍只有 ``Session``。
 
-**消费声明（机制 G）**：只消费 25c-1 已导出的 ``CpuCalculationContext`` F 组绑定
-（``prepare_pwproj`` / staging 视图 / ``pwproj(ik)`` / ``pwproj_p(ik)``），零重实现。
-本卡（ADR-0052 D7）只落地 threads 轨；MPI/GPU 轨不驻留 F 组，调用即 ``NotImplementedError``。
+**消费声明（机制 G）**：threads 轨消费 25c-1 已导出的 ``CpuCalculationContext`` F 组绑定
+（``prepare_pwproj`` / staging 视图 / ``pwproj(ik)`` / ``pwproj_p(ik)``），零重实现；
+MPI 轨（25e-1b）消费 25e-1a 的 RPC op 面（``OP_PREPARE_PWPROJ`` / ``OP_PREPARE_KB_PWPROJ``
+/ ``OP_KB_FROM_PWPROJ`` 与三张 f64 场），由 :class:`adm.session._mpi.session.MpiSession`
+同名实装；本 mixin 只做 1:1 委托。GPU 轨无 F 组（25e-2 另议），调用即 ``NotImplementedError``。
 
 **命名与空间**（ADR-0042 D3/D4）：``allocate_pwproj`` 是纯内存备料（绑定名仍为
 ``prepare_pwproj``）；``init_pwproj_tables`` 是内容初始化，在 ``adm.session._staging``；
@@ -107,11 +109,16 @@ class PwprojOps:
         元数据 (l, ζ) 与逐 k 输出槽 ``pwproj_p(ik)``（``(ng_w(ik), ncol)`` complex128，
         ``ncol = Σ_κ ncol_κ``）。通道须按 (l, ζ) 升序，乱序/形状不符由绑定备料期拒绝
         （``ValueError``）。前置：``setup`` + ``allocate_kb`` + ``allocate_forces``
-        （绑定守卫）；就绪位 ``pwproj_ready`` 置真。**只 threads 轨可用**。
+        （绑定守卫）；就绪位 ``pwproj_ready`` 置真。threads 轨调驻留 context，MPI 轨走
+        ``OP_PREPARE_PWPROJ``（(l, ζ) 元数据首次上 wire，同形契约）。
         """
-        self._pwproj_context().prepare_pwproj(
-            natom, angular_by_species, radial_indices_by_species, radial_sizes
-        )
+        rpc = self._pwproj_rpc()
+        if rpc is not None:
+            rpc.allocate_pwproj(natom, angular_by_species, radial_indices_by_species, radial_sizes)
+        else:
+            self._pwproj_context().prepare_pwproj(
+                natom, angular_by_species, radial_indices_by_species, radial_sizes
+            )
         clear_mapping(self)
 
     def pwproj(self, ik: int) -> None:
@@ -121,66 +128,111 @@ class PwprojOps:
         升序相接，块内 (l, ζ) → m → atom。``G+k=0`` 的 l≥1 列精确 0。scratch 全来自
         F 组定尺缓冲，本层零分配、无通信。前置：``allocate_pwproj`` + 填好 staging
         + ``init_gplusk_ekin_kb`` + ``set_positions_charges``。
+
+        25e-1b：MPI 轨无独立 ``pwproj`` wire op（驻留 P 由 :meth:`kb_from_pwproj` 的
+        ``OP_KB_FROM_PWPROJ`` 产出），调用即 ``NotImplementedError`` 并指路。
         """
+        if self._pwproj_rpc() is not None:
+            raise NotImplementedError(
+                "MPI 轨无独立 pwproj(ik) wire op：驻留算 P 由 init_gplusk_ekin_kb 的驻留路"
+                "（init_pwproj_tables → prepare_kb_from_pwproj → kb_from_pwproj）完成"
+            )
         self._pwproj_context().pwproj(int(ik))
 
     # ---- 标量就绪位 / 形状 ---------------------------------------------------------
     @property
     def pwproj_ready(self) -> bool:
         """pwproj 组就绪位（``allocate_pwproj`` 已完成）。"""
+        rpc = self._pwproj_rpc()
+        if rpc is not None:
+            return bool(rpc.pwproj_ready)
         return bool(self._pwproj_context().pwproj_ready)
 
     @property
     def pwproj_natom(self) -> int:
         """``allocate_pwproj`` 登记的原子数（= ``allocate_forces`` 的原子数）。"""
+        rpc = self._pwproj_rpc()
+        if rpc is not None:
+            return int(rpc.pwproj_natom)
         return int(self._pwproj_context().pwproj_natom)
 
     @property
     def pwproj_nspecies(self) -> int:
         """``allocate_pwproj`` 登记的逐物种通道族数（``kappa`` 取值域大小）。"""
+        rpc = self._pwproj_rpc()
+        if rpc is not None:
+            return int(rpc.pwproj_nspecies)
         return int(self._pwproj_context().pwproj_nspecies)
 
     def pwproj_columns(self, kappa: int = 0) -> int:
         """物种 κ 的投影列块长 ``ncol_κ = (Σ_通道 (2l+1))·natom``。"""
+        rpc = self._pwproj_rpc()
+        if rpc is not None:
+            return int(rpc.pwproj_columns(int(kappa)))
         return int(self._pwproj_context().pwproj_columns(int(kappa)))
 
     @property
     def pwproj_column_total(self) -> int:
         """``pwproj_p(ik)`` 的列数 ``Σ_κ ncol_κ``；未备料时为 0。"""
+        rpc = self._pwproj_rpc()
+        if rpc is not None:
+            return int(rpc.pwproj_column_total)
         return int(self._pwproj_context().pwproj_column_total)
 
-    # ---- 驻留视图（零拷贝；threads 轨专属 affordance）-----------------------------
+    # ---- 驻留视图（threads 零拷贝视图；MPI 经数据平面归并快照）---------------------
     def pwproj_radial(self, kappa: int = 0) -> NDArray[np.float64]:
         """物种 κ 的 ``r·f(r)`` 通道表（长 ``nchan_κ·nmesh_κ``，每通道一张串联，可写）。"""
+        rpc = self._pwproj_rpc()
+        if rpc is not None:
+            return rpc.pwproj_radial(int(kappa))
         return self._pwproj_context().pwproj_radial(int(kappa))
 
     def pwproj_angular_momenta(self, kappa: int = 0) -> NDArray[np.int32]:
-        """物种 κ 的逐通道角量子数 l（int32 只读，长 ``nchan_κ``）。"""
+        """物种 κ 的逐通道角量子数 l（int32 只读，长 ``nchan_κ``；MPI 客户端入参缓存供值）。"""
+        rpc = self._pwproj_rpc()
+        if rpc is not None:
+            return rpc.pwproj_angular_momenta(int(kappa))
         return self._pwproj_context().pwproj_angular_momenta(int(kappa))
 
     def pwproj_radial_indices(self, kappa: int = 0) -> NDArray[np.int32]:
-        """物种 κ 的逐通道 ζ（同 l 内径向函数编号，int32 只读）。"""
+        """物种 κ 的逐通道 ζ（同 l 内径向函数编号，int32 只读；MPI 客户端入参缓存供值）。"""
+        rpc = self._pwproj_rpc()
+        if rpc is not None:
+            return rpc.pwproj_radial_indices(int(kappa))
         return self._pwproj_context().pwproj_radial_indices(int(kappa))
 
     def pwproj_grid_radius(self, kappa: int = 0) -> NDArray[np.float64]:
         """物种 κ 的径向网格 r（Bohr，长 ``nmesh_κ``，可写）。"""
+        rpc = self._pwproj_rpc()
+        if rpc is not None:
+            return rpc.pwproj_grid_radius(int(kappa))
         return self._pwproj_context().pwproj_grid_radius(int(kappa))
 
     def pwproj_grid_weights(self, kappa: int = 0) -> NDArray[np.float64]:
         """物种 κ 的径向求积权重（长 ``nmesh_κ``；rab 或重采样节点权重，可写）。"""
+        rpc = self._pwproj_rpc()
+        if rpc is not None:
+            return rpc.pwproj_grid_weights(int(kappa))
         return self._pwproj_context().pwproj_grid_weights(int(kappa))
 
     def pwproj_p(self, ik: int) -> NDArray[np.complex128]:
         """第 ik 个 k 的投影系数 P ``(ng_w(ik), ncol)`` complex128 驻留视图（行主序）。
 
         **只读口径**：由 :meth:`pwproj` 覆盖写；本访问器供数据平面 ``fetch``，
-        不在 tool 层把 G 规模数组搬回 Python（ADR-0053 D1）。
+        不在 tool 层把 G 规模数组搬回 Python（ADR-0053 D1）。MPI 轨由 ``kb_p`` 逆列序
+        纯索引还原（``pwproj_column_total == kb_rank`` 时；多物种明确拒）。
         """
+        rpc = self._pwproj_rpc()
+        if rpc is not None:
+            return rpc.pwproj_p(int(ik))
         return self._pwproj_context().pwproj_p(int(ik))
 
-    # ---- push 写点（threads push = 零拷贝视图写，返回写入的视图）-------------------
+    # ---- push 写点（threads push = 零拷贝视图写；MPI push = 逆置换 + PUSH_FIELD）-----
     def push_pwproj_radial(self, kappa: int, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        """写 ``pwproj_radial(kappa)``（r·f 通道表串联），返回写入的视图。"""
+        """写 ``pwproj_radial(kappa)``（r·f 通道表串联），返回写入的视图/数组。"""
+        rpc = self._pwproj_rpc()
+        if rpc is not None:
+            return rpc.push_pwproj_radial(int(kappa), values)
         view = self.pwproj_radial(int(kappa))
         view[:] = values
         return view
@@ -188,7 +240,10 @@ class PwprojOps:
     def push_pwproj_grid_radius(
         self, kappa: int, values: NDArray[np.float64]
     ) -> NDArray[np.float64]:
-        """写 ``pwproj_grid_radius(kappa)``（径向网格 r），返回写入的视图。"""
+        """写 ``pwproj_grid_radius(kappa)``（径向网格 r），返回写入的视图/数组。"""
+        rpc = self._pwproj_rpc()
+        if rpc is not None:
+            return rpc.push_pwproj_grid_radius(int(kappa), values)
         view = self.pwproj_grid_radius(int(kappa))
         view[:] = values
         return view
@@ -196,16 +251,30 @@ class PwprojOps:
     def push_pwproj_grid_weights(
         self, kappa: int, values: NDArray[np.float64]
     ) -> NDArray[np.float64]:
-        """写 ``pwproj_grid_weights(kappa)``（径向求积权重），返回写入的视图。"""
+        """写 ``pwproj_grid_weights(kappa)``（径向求积权重），返回写入的视图/数组。"""
+        rpc = self._pwproj_rpc()
+        if rpc is not None:
+            return rpc.push_pwproj_grid_weights(int(kappa), values)
         view = self.pwproj_grid_weights(int(kappa))
         view[:] = values
         return view
 
     # ---- 内部 ---------------------------------------------------------------------
+    def _pwproj_rpc(self) -> object | None:
+        """MPI 客户端实现对象（facade → ``_impl``，无 ``_context`` 且有 pwproj RPC 面）。"""
+        owner = getattr(self, "_impl", None)
+        if owner is None or getattr(owner, "_context", None) is not None:
+            return None
+        if callable(getattr(owner, "allocate_pwproj", None)):
+            return owner
+        return None
+
     def _pwproj_context(self) -> object:
         """取持有者的 CpuCalculationContext：facade → ``_impl`` → ``_context``。"""
         owner = getattr(self, "_impl", self)
         context = getattr(owner, "_context", None)
         if context is None:
-            raise NotImplementedError("pwproj F 组本卡只在 threads 轨实现（ADR-0052 D7）")
+            raise NotImplementedError(
+                "pwproj F 组只在 threads 与 mpi 轨可用（GPU 轨不驻留 F 组，ADR-0052 D7 / 25e-2）"
+            )
         return context

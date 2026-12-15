@@ -48,11 +48,13 @@ from adm.rpc import ops
 
 from .._expression import ExpressionOps, OperatorExpression
 from .._guard import guard_message
+from .._pwproj import record_species_meta
 from . import fields
 from .hotops import HotOps
 from .layout import Layout
 from .metadata import Metadata, fetch_metadata
 from .process import ServerProcess
+from .pwproj import PwprojOps
 from .scalars import ObjectAccessors, ScalarAccessors
 from .transport import RpcStatusError, require_status_ok
 from .views import ViewAccessors
@@ -77,7 +79,13 @@ _RPC_OP_NAMES = {
 
 
 class MpiSession(
-    HotOps, ExpressionOps, ScalarAccessors, ObjectAccessors, ViewAccessors, WriteAccessors
+    HotOps,
+    ExpressionOps,
+    ScalarAccessors,
+    ObjectAccessors,
+    ViewAccessors,
+    WriteAccessors,
+    PwprojOps,
 ):
     """MPI 轨（RPC 计算服务器客户端）SCF 原语面。
 
@@ -136,6 +144,7 @@ class MpiSession(
         self._stress_rank_by_species: list[int] = []
         self._block_rows: dict[str, int] = {}
         self._live: dict[tuple[str, int], list[weakref.ref]] = {}
+        self._reset_pwproj_meta()
         # 算符表达式是会话状态（type-register T018）：默认 `[K, Vloc, Vh, Vxc, KB]`，惰性。
         self._expression = OperatorExpression()
         # 两轮自定义项协议的 pending 态（wave-9/20c）：至多一个，第二段提交后清空。
@@ -200,6 +209,7 @@ class MpiSession(
         self._geometry = (cell.copy(), float(cutoff), vectors.copy())
         self._closed = False
         self._invalidate()
+        self._reset_pwproj_meta()
 
     def clean(self) -> None:
         """释放驻留资源；之后的原语/视图入口抛 RuntimeError（setup 可重新打开）。"""
@@ -207,6 +217,7 @@ class MpiSession(
         self._closed = True
         self._geometry = None
         self._invalidate()
+        self._reset_pwproj_meta()
 
     def allocate_eigensolve(self, nband: int, expansion_factor: int) -> None:
         self._open(ops.OP_PREPARE_EIGENSOLVE, [int(nband), int(expansion_factor)])
@@ -251,6 +262,7 @@ class MpiSession(
             ops.OP_PREPARE_FORCES,
             [int(natom), angular, mesh, mask, index, float(cutoff_rho_hartree)],
         )
+        record_species_meta(self, species_index, natom, len(angular_by_species))
         self._forces_cutoff = float(cutoff_rho_hartree)
         # 应力面的逐物种标量在 wire 上没有独立槽位：投影子数 = Σ_l channel_l·(2l+1) 的列数、
         # nmesh_κ = 该物种径向网格点数、rank_κ = atoms_κ·每原子列数，三者都由 allocate_forces

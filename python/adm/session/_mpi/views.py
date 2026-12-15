@@ -136,6 +136,23 @@ class ViewAccessors:
     def core_form_factor(self, kappa: int) -> NDArray[np.complex128]:
         return self._read("core_form_factor", kappa)
 
+    # ---- 25e-1b：pwproj F 组径向三场 + 逐物种 Dij 块（物种索引槽 = kappa）----------------
+    def pwproj_radial(self, kappa: int = 0) -> NDArray[np.float64]:
+        """物种 ``kappa`` 的 pwproj 径向通道表（``nchan_κ·nmesh_κ``，r·f 串联；replicated）。"""
+        return self._read("pwproj_radial", int(kappa))
+
+    def pwproj_grid_radius(self, kappa: int = 0) -> NDArray[np.float64]:
+        """物种 ``kappa`` 的 pwproj 径向网格 ``r``（``nmesh_κ``，Bohr；replicated）。"""
+        return self._read("pwproj_grid_radius", int(kappa))
+
+    def pwproj_grid_weights(self, kappa: int = 0) -> NDArray[np.float64]:
+        """物种 ``kappa`` 的 pwproj 径向求积权重（``nmesh_κ``；replicated）。"""
+        return self._read("pwproj_grid_weights", int(kappa))
+
+    def kb_c_block(self, kappa: int = 0) -> NDArray[np.float64]:
+        """物种 ``kappa`` 的 KB 耦合块 ``D_κ``（``rank_κ²`` 行主序，驻留块存储；replicated）。"""
+        return self._read("kb_c_block", int(kappa))
+
     # ---- 应力 staging（T3c-4b 的 12 张表 + 18d 的 3 张逐物种结构表）--------------------
     # 形状与 threads/GPU 轨的驻留视图同形：三张「三元组」表为 ``(行数, 3)``，其余一维。
     # 逐物种表的索引槽 = ``kappa``（wire 的 ``ik`` 槽复用；server 侧按 ``nspecies`` 校验）。

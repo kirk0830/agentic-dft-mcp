@@ -68,6 +68,29 @@ class WriteAccessors:
     ) -> NDArray[np.complex128]:
         return self._write("core_form_factor", kappa, values)
 
+    # ---- 25e-1b：pwproj F 组径向三场 + 逐物种 Dij 块（物种索引槽 = kappa）----------------
+    def push_pwproj_radial(
+        self, kappa: int, values: NDArray[np.float64]
+    ) -> NDArray[np.float64]:
+        """写物种 ``kappa`` 的 pwproj 径向通道表（``nchan_κ·nmesh_κ``，r·f 串联）。"""
+        return self._write("pwproj_radial", int(kappa), values)
+
+    def push_pwproj_grid_radius(
+        self, kappa: int, values: NDArray[np.float64]
+    ) -> NDArray[np.float64]:
+        """写物种 ``kappa`` 的 pwproj 径向网格 ``r``（``nmesh_κ``，Bohr）。"""
+        return self._write("pwproj_grid_radius", int(kappa), values)
+
+    def push_pwproj_grid_weights(
+        self, kappa: int, values: NDArray[np.float64]
+    ) -> NDArray[np.float64]:
+        """写物种 ``kappa`` 的 pwproj 径向求积权重（``nmesh_κ``）。"""
+        return self._write("pwproj_grid_weights", int(kappa), values)
+
+    def push_kb_c_block(self, kappa: int, values: NDArray[np.float64]) -> NDArray[np.float64]:
+        """写物种 ``kappa`` 的 KB 耦合块 ``D_κ``（``rank_κ²`` 行主序；25f-4 块存储直推面）。"""
+        return self._write("kb_c_block", int(kappa), values)
+
     def push_rho_complex(self, values: NDArray[np.complex128]) -> NDArray[np.complex128]:
         return self._write("rho_complex", None, values)
 

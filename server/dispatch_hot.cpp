@@ -843,11 +843,12 @@ void answer_stress(std::uint32_t request_op, const std::array<double, 6>& stress
 bool stress_ready_or_answer(std::uint32_t request_op, std::string_view kernel,
                             const CpuCalculationContext& context, std::uint32_t& reply_op,
                             std::vector<std::uint8_t>& reply_payload) {
-    if (context.stress_ready()) {
+    if (context.stress_ready() && context.pwproj_ready()) {
         return true;
     }
     answer_status(request_op, HOT_STATUS_NOT_READY,
-                  std::string(kernel) + " 须在 SETUP + 各 PREPARE_* + PREPARE_STRESS 之后",
+                  std::string(kernel) +
+                      " 须在 SETUP + 各 PREPARE_* + PREPARE_PWPROJ + PREPARE_STRESS 之后",
                   reply_op, reply_payload);
     return false;
 }
@@ -944,12 +945,12 @@ void dispatch_stress_nonlocal(CpuCalculationContext& context, std::span<const Fi
         return;
     }
     std::array<double, 6> stress{};
-    // MPI 轨径向表取 D 组槽（server 无 pwproj F 组；25d-3b 豁免，延 25e 闭合）；耦合仍传 E 组
-    // stress_kb_coupling 槽（25f-4 单核双源：MPI-only 临时态，25e 闭合）。
+    // 25e-1b：径向表消费 pwproj F 组（与 threads 同源）；耦合消费驻留逐物种块 kb_c_block(kappa)
+    // （单核双源收敛为同驻留源；E 组 stress_kb_coupling 槽零读取，slot 定义删除归 25e-3）。
     const StressStatus status = context_stress_nonlocal(
         context, static_cast<std::size_t>(ik), occupation, angular, kb_overlap,
-        context.stress_kb_coupling(slot), context.beta_radial(slot), context.grid_radius(slot),
-        context.grid_weights(slot), stress, slot);
+        context.kb_c_block(slot), context.pwproj_radial(slot), context.pwproj_grid_radius(slot),
+        context.pwproj_grid_weights(slot), stress, slot);
     if (status != StressStatus::OK) {
         answer_kernel_status(OP_STRESS_NONLOCAL, "STRESS_NONLOCAL", status, reply_op,
                              reply_payload);
@@ -991,12 +992,12 @@ void dispatch_stress_energy(CpuCalculationContext& context, std::uint32_t reques
         status = context_stress_xc(context, energy, stress);
         break;
     case OP_STRESS_LOCAL:
-        status = context_stress_local(context, energy, context.grid_radius(slot),
-                                      context.grid_weights(slot), stress, slot);
+        status = context_stress_local(context, energy, context.pwproj_grid_radius(slot),
+                                      context.pwproj_grid_weights(slot), stress, slot);
         break;
     default: // OP_STRESS_NLCC
-        status = context_stress_nlcc(context, energy, context.grid_radius(slot),
-                                     context.grid_weights(slot), stress, slot);
+        status = context_stress_nlcc(context, energy, context.pwproj_grid_radius(slot),
+                                     context.pwproj_grid_weights(slot), stress, slot);
         break;
     }
     if (status != StressStatus::OK) {

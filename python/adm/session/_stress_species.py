@@ -16,9 +16,9 @@
   ``energies["vloc"]``。
 - **NLCC 无芯物种跳过**：无 ``PP_NLCC`` 段的物种其 ``stress_core_radial(kappa)`` 槽留全 0
   （staging 契约），驱动层按"全 0 表 = 无芯"跳过该项（贡献 0，不报错）。
-- **KB 列序**：``kb_p(ik)`` 是**物种-major** 块对角；耦合块 ``D_κ``（25f-4 起 threads 驻留块 /
-  GPU·MPI 的 E 组 ``stress_kb_coupling(kappa)`` 临时态）同序 ⇒
-  ``becp_κ = c†P[:, 块]`` 与该物种投影子列序一致。
+- **KB 列序**：``kb_p(ik)`` 是**物种-major** 块对角；耦合块 ``D_κ``（25f-4 起 threads / 25e-1b
+  起 MPI 消费驻留块 ``kb_c_block(kappa)``；仅 GPU 仍走 E 组 ``stress_kb_coupling(kappa)``
+  临时态）同序 ⇒ ``becp_κ = c†P[:, 块]`` 与该物种投影子列序一致。
 
 范围：``nspin ∈ {1, 2}`` × ``xc ∈ {lda_pz, pbe}`` / NCPP / 任意物种数，**threads / GPU / MPI 三轨
 同形**（逐物种原语面 ``stress_species_*`` + ``kappa`` 参数：threads 是 C++ 驻留能力，GPU 是 device
@@ -39,6 +39,7 @@ from adm.scf.stress_analytic import StressAnalytic, calc_stress_nlcc_core_energy
 
 from ._stress import (
     _channel_occupations,
+    _f_group_track,
     _fill_ewald_staging,
     _global_terms,
     _radial_grids,
@@ -109,13 +110,13 @@ def _require_index(species_index, natom: int, nspecies: int) -> np.ndarray:
 def _require_tables(session, kappa: int, pseudopotential) -> int:
     """校验该物种的 UPF 表与 staging 槽定尺一致；返回该物种的 KB 列秩 ``rank_κ``。
 
-    threads 轨从 pwproj F 组取计数（``pwproj_grid_radius`` / ``pwproj_angular_momenta`` 视图长，
-    对应 C++ ``pwproj_radial_size`` / ``pwproj_channel_count``；D 组径向零读）；GPU/MPI 轨从
-    自身逐物种槽位取（行为不变）。
+    threads 与 MPI 轨从 pwproj F 组取计数（``pwproj_grid_radius`` 视图长 / ``pwproj_angular_momenta``
+    客户端缓存长，对应 C++ ``pwproj_radial_size`` / ``pwproj_channel_count``；D 组径向零读）；
+    GPU 轨从自身逐物种槽位取（行为不变）。
     """
     mesh = int(np.asarray(pseudopotential["mesh"]["r"]).size)
     projectors = len(pseudopotential["nonlocal"]["beta"])
-    if getattr(session, "backend", None) == "threads":
+    if _f_group_track(session):
         radial_slot = int(np.asarray(session.pwproj_grid_radius(int(kappa))).size)
         projector_slot = int(np.asarray(session.pwproj_angular_momenta(int(kappa))).size)
         source = "pwproj F 组（allocate_pwproj / init_pwproj_tables）"
@@ -153,11 +154,12 @@ def _fill_species_tables(
 ) -> None:
     """逐物种槽位：``S_κ``/``V_loc,κ``/``positions_κ``/``Z_κ``/``D_κ``（各写自己那一槽）。
 
-    ``D_κ`` 槽 = E 组 coupling **MPI-only 临时态**（25f-4）：threads 轨零装填（应力核直接消费
-    驻留逐物种耦合块 ``kb_c_block(kappa)``），GPU/MPI 仍装填（行为不变，25e 闭合）。
+    ``D_κ`` 槽 = E 组 coupling **GPU-only 临时态**（25f-4 / 25e-1b）：threads 与 MPI 零装填
+    （应力核直接消费驻留逐物种耦合块 ``kb_c_block(kappa)``；MPI 侧 25e-1b 起），仅 GPU 仍装填
+    （行为不变；槽定义删除归 25e-3）。
     """
-    threads = getattr(session, "backend", None) == "threads"
-    couplings = None if threads else np.asarray(session.kb_c(), dtype=np.float64)
+    f_group = _f_group_track(session)
+    couplings = None if f_group else np.asarray(session.kb_c(), dtype=np.float64)
     offset = 0
     for kappa, pseudopotential in enumerate(pseudopotentials):
         subset = positions[index == kappa]
@@ -171,12 +173,12 @@ def _fill_species_tables(
         session.push_stress_valence_charge(
             kappa, float(pseudopotential["header"]["z_valence"])
         )
-        if not threads:
+        if couplings is not None:
             session.push_stress_kb_coupling(
                 kappa, couplings[offset: offset + rank, offset: offset + rank].reshape(-1)
             )
         offset += rank
-    if threads:
+    if f_group:
         if offset != int(session.kb_rank):
             raise ValueError(
                 f"逐物种 KB 列秩之和 {offset} != kb_rank {int(session.kb_rank)}："
@@ -217,7 +219,7 @@ def init_species_staging(
     """多物种 stress staging（须先 ``allocate_stress(alpha, nspecies)``；内容全来自既有数值）。
 
     Args
-        session: threads 轨 backend（:class:`~adm.session._threads.ThreadsSession`；facade 请走
+        session: 后端实现对象（threads / mpi / gpu 轨同形；facade 请走
             :func:`adm.session._stress.init_stress_staging` 的 ``species_index`` 分派）。
         pseudopotentials: UPF 袋列表，**序即** ``species_index`` 的取值域（原子首次出现序）。
         species_index: ``(natom,)`` 逐原子物种号（``adm.scf.input`` 边界派生，禁手写）。
@@ -379,7 +381,7 @@ def species_stress_terms(
     """多物种七项总装（Hartree/Bohr³）：④⑤⑦ 逐物种累加，①②③⑥ 与单物种同一份调用。
 
     Args
-        session: threads 轨 backend（已 ``allocate_stress`` + :func:`init_species_staging`）。
+        session: 后端实现对象（已 ``allocate_stress`` + :func:`init_species_staging`；三轨同形）。
         occupations: 逐 k 占据数 ``f_nk``（未乘 k 权重）；``nspin=2`` 时是 ``[ispin][ik]`` 嵌套。
         kweights: 逐 k 权重。
         energies: 全局能量标量（Hartree）；本分支只用 ``hartree``/``xc``——局域项的

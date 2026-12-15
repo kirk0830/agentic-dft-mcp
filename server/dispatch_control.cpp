@@ -339,10 +339,11 @@ void dispatch_prepare_stress(CpuCalculationContext& context, std::span<const Fie
     const std::uint64_t nspecies = unsigned_of(
         typed_field(fields, 1, FieldKind::U32, "PREPARE_STRESS nspecies"), "PREPARE_STRESS nspecies");
     if (!context.setup_done() || !context.eigensolve_ready() || !context.kb_ready() ||
-        !context.forces_ready()) {
+        !context.forces_ready() || !context.pwproj_ready()) {
         answer_status(OP_PREPARE_STRESS, SERVER_STATUS_CONFLICT,
                       "PREPARE_STRESS 须在 SETUP + PREPARE_EIGENSOLVE + PREPARE_KB + "
-                      "PREPARE_FORCES 之后（应力与力共享 UPF 表/positions/charges）",
+                      "PREPARE_FORCES + PREPARE_PWPROJ 之后（应力径向表消费 pwproj F 组、"
+                      "耦合块消费驻留 kb_c_block；25e-1b wire 时序门）",
                       reply_op, reply_payload);
         return;
     }
