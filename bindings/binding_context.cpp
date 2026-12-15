@@ -228,7 +228,8 @@ void expose_binding(py::module_& scope) {
             py::arg("angular_momenta"), py::arg("natom"),
             "备料 B 组（per-k cache 存储 + applier scratch）。rank 由 kb_column_rank 计数。\n"
             "只 own 存储：kinetic/g_shifted/kb_p/耦合块的内容由非热点原语填；KB 耦合以逐物种"
-            "块存储（25f-4），prepare_forces 后按物种重划。")
+            "块存储（25f-4），prepare_forces 后按物种重划。重入仍清零重划（旧语义：新 KB 分配"
+            "须重推耦合；25f-4a）。")
         .def(
             "prepare_rho",
             [](CpuCalculationContext& context) {
@@ -288,7 +289,9 @@ void expose_binding(py::module_& scope) {
             "备料 D 组：forces scratch + UPF/positions/charges staging + 驻留 span 表。\n"
             "angular_by_species = list[int32]（逐物种角量子数，ragged）；radial_sizes 逐物种\n"
             "径向网格点数；presence uint8（0=无 NLCC）；species_index int32（空=单袋）；\n"
-            "cutoff_rho_hartree 为正。须 setup + prepare_eigensolve + prepare_kb 之后。")
+            "cutoff_rho_hartree 为正。须 setup + prepare_eigensolve + prepare_kb 之后。\n"
+            "KB 耦合块生命周期（25f-4a）：重入时物种列偏移逐值相同 ⇒ 保留块内容；偏移变更 ⇒\n"
+            "清零重划（须重 push）。")
 
         // ---- 标量访问器（只读状态；未 prepare 时为 0）----
         .def_property_readonly("ngrid_x", &CpuCalculationContext::ngrid_x, "FFT 网格 x 点数。")
@@ -446,7 +449,8 @@ void expose_binding(py::module_& scope) {
             },
             py::arg("kappa"),
             "物种 kappa 的 KB 耦合块 D_κ (rank_κ, rank_κ) float64 零拷贝视图（**单一权威存储**；"
-            "跨物种块外恒 0 不物化）。kappa 缺省场景见 kb_c_block_count()。")
+            "跨物种块外恒 0 不物化）。生命周期（25f-4a）：prepare_forces 同偏移重入保内容、异偏移"
+            "清零；prepare_kb 重入清零。kappa 缺省场景见 kb_c_block_count()。")
         .def(
             "push_kb_c_block",
             [](CpuCalculationContext& context, std::size_t kappa, py::handle values) {

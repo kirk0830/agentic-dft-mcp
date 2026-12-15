@@ -572,8 +572,29 @@ void CpuCalculationContext::prepare_eigensolve(std::size_t nband, std::size_t ex
     eigensolve_ready_ = true;
 }
 
-void CpuCalculationContext::layout_kb_c_blocks(std::span<const std::size_t> offsets) {
+bool CpuCalculationContext::kb_c_offsets_match(
+    std::span<const std::size_t> offsets) const noexcept {
+    if (offsets.size() != kb_c_block_offsets_.size() ||
+        kb_c_block_views_.size() + 1U != offsets.size()) {
+        return false;
+    }
+    for (std::size_t index = 0; index < offsets.size(); ++index) {
+        if (offsets[index] != kb_c_block_offsets_[index]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void CpuCalculationContext::layout_kb_c_blocks(std::span<const std::size_t> offsets,
+                                               bool preserve_content) {
     assert(!offsets.empty() && offsets.front() == 0U && "KB 耦合块偏移须从 0 起");
+    // 25f-4a 生命周期契约：prepare_forces 重入且物种列偏移逐值相同 ⇒ 保留块内容（耦合只依赖
+    // 物种/列布局，不依赖 positions/bands；恢复旧 kb_c_ 语义）；偏移变更或 prepare_kb 重入 ⇒
+    // 清零重划（须重 push）。
+    if (preserve_content && kb_c_offsets_match(offsets)) {
+        return;
+    }
     kb_c_blocks_.clear();
     kb_c_blocks_.reserve(offsets.size() - 1U);
     for (std::size_t kappa = 0; kappa + 1U < offsets.size(); ++kappa) {
@@ -613,13 +634,13 @@ void CpuCalculationContext::prepare_kb(std::span<const int> angular_momenta, std
     }
     // 25f-4（ADR-0055 D2）：耦合以逐物种块存储（单一权威；无 rank² 全矩阵驻留）。
     // forces 已备料且物种列偏移与总秩一致 ⇒ 保持逐物种划分（重入不丢物种块）；否则单块 (rank,
-    // rank)。
+    // rank)。25f-4a：prepare_kb 重入**一律清零重划**（旧语义对齐：新 KB 分配须重推耦合）。
     const std::size_t single_offsets[2U] = {0U, rank};
     if (forces_ready_ && species_column_offsets_.size() >= 2U &&
         species_column_offsets_.back() == rank) {
-        layout_kb_c_blocks(species_column_offsets_);
+        layout_kb_c_blocks(species_column_offsets_, false);
     } else {
-        layout_kb_c_blocks(single_offsets);
+        layout_kb_c_blocks(single_offsets, false);
     }
     // applier scratch（逐带势项 + KB 两个 rank 长缓冲），逐带复用。
     band_potential_ = Buffer<Complex>(ng_w_max);
@@ -1034,8 +1055,10 @@ void CpuCalculationContext::prepare_forces(
         species_column_offsets_[kappa + 1U] =
             species_column_offsets_[kappa] + rank_by_species_[kappa];
     }
-    // 25f-4：KB 耦合块按物种列偏移重划（逐物种 D_κ 块；prepare_kb 的单块被取代，内容清零）。
-    layout_kb_c_blocks(species_column_offsets_);
+    // 25f-4 / 25f-4a：KB 耦合块按物种列偏移布局（逐物种 D_κ 块）。重入时偏移逐值相同 ⇒ 保留
+    // 块内容（耦合只依赖物种/列布局；覆盖 nspin=2 重入 allocate_forces 路径）；偏移变更 ⇒
+    // 清零重划。
+    layout_kb_c_blocks(species_column_offsets_, true);
 
     natom_forces_ = natom;
     nspecies_forces_ = nspecies;

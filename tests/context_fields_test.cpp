@@ -1434,3 +1434,77 @@ TEST(ContextFields, KbCouplingBlockStorageAndAdapter) {
     EXPECT_EQ(scope.kb_c_block_count(), 2U);
     EXPECT_EQ(scope.kb_c_block_offsets()[2], 13U);
 }
+
+// ============================================================================================
+// 25f-4a：KB 耦合块存储生命周期 —— prepare_forces 同偏移保内容 / 异偏移清零；prepare_kb 清零
+// ============================================================================================
+TEST(ContextFields, KbCouplingBlockLifecycleOnReentry) {
+    const std::vector<double> cubic = {8.0, 0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0, 8.0};
+    const std::vector<double> k_cart = {0.0, 0.0, 0.0};
+    adm::CpuCalculationContext scope;
+    scope.init(1);
+    scope.setup(cubic, 1.0, k_cart);
+    scope.prepare_eigensolve(1, 2);
+    // 物种 0：2 原子 l={0,1}（块秩 8）；物种 1：1 原子 l={0,0,1}（块秩 5）；总秩 13。
+    const std::vector<int> flat = {0, 1, 0, 1, 0, 0, 1};
+    scope.prepare_kb(flat, 1);
+    const std::vector<int> species0 = {0, 1};
+    const std::vector<int> species1 = {0, 0, 1};
+    const std::vector<std::span<const int>> angular = {species0, species1};
+    const std::vector<std::size_t> radial_sizes = {4U, 4U};
+    const std::vector<std::uint8_t> presence = {0U, 0U};
+    const std::vector<std::int32_t> labels = {0, 0, 1};
+    scope.prepare_forces(3, angular, radial_sizes, presence, labels, 4.0);
+    ASSERT_EQ(scope.kb_c_block_count(), 2U);
+    std::vector<std::vector<double>> before;
+    for (std::size_t kappa = 0; kappa < 2U; ++kappa) {
+        std::span<double> block = scope.kb_c_block(kappa);
+        for (std::size_t index = 0; index < block.size(); ++index) {
+            block[index] = 0.25 + static_cast<double>(index) + 10.0 * static_cast<double>(kappa);
+        }
+        before.emplace_back(block.begin(), block.end());
+    }
+
+    // 同偏移重入 prepare_forces：偏移逐值相同 ⇒ 保留块内容（逐位；恢复旧 kb_c_ 生命周期）。
+    scope.prepare_forces(3, angular, radial_sizes, presence, labels, 4.0);
+    ASSERT_EQ(scope.kb_c_block_count(), 2U);
+    EXPECT_EQ(scope.kb_c_block_offsets()[1], 8U);
+    EXPECT_EQ(scope.kb_c_block_offsets()[2], 13U);
+    for (std::size_t kappa = 0; kappa < 2U; ++kappa) {
+        const std::span<const double> block = scope.kb_c_block(kappa);
+        ASSERT_EQ(block.size(), before[kappa].size());
+        for (std::size_t index = 0; index < block.size(); ++index) {
+            ASSERT_EQ(block[index], before[kappa][index]);
+        }
+    }
+
+    // prepare_kb 重入：仍清零重划（旧语义：新 KB 分配 = 新赝势上下文，须重推）。
+    scope.prepare_kb(flat, 1);
+    ASSERT_EQ(scope.kb_c_block_count(), 2U);
+    EXPECT_EQ(scope.kb_c_block_offsets()[2], 13U);
+    for (std::size_t kappa = 0; kappa < 2U; ++kappa) {
+        for (const double value : scope.kb_c_block(kappa)) {
+            EXPECT_EQ(value, 0.0);
+        }
+    }
+
+    // 异偏移重入 prepare_forces：偏移变更 ⇒ 清零重划（块形状随新偏移，内容归零）。
+    for (std::size_t kappa = 0; kappa < 2U; ++kappa) {
+        std::span<double> block = scope.kb_c_block(kappa);
+        std::fill(block.begin(), block.end(), 7.0);
+    }
+    const std::vector<int> species0_changed = {0};
+    const std::vector<int> species1_changed = {0};
+    const std::vector<std::span<const int>> changed = {species0_changed, species1_changed};
+    scope.prepare_forces(3, changed, radial_sizes, presence, labels, 4.0);
+    ASSERT_EQ(scope.kb_c_block_count(), 2U);
+    EXPECT_EQ(scope.kb_c_block_offsets()[1], 2U);
+    EXPECT_EQ(scope.kb_c_block_offsets()[2], 3U);
+    EXPECT_EQ(scope.kb_c_block_rank(0), 2U);
+    EXPECT_EQ(scope.kb_c_block_rank(1), 1U);
+    for (std::size_t kappa = 0; kappa < 2U; ++kappa) {
+        for (const double value : scope.kb_c_block(kappa)) {
+            EXPECT_EQ(value, 0.0);
+        }
+    }
+}

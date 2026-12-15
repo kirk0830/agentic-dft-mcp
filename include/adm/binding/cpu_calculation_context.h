@@ -84,6 +84,7 @@ public:
     // 备料 B 组（per-k cache 存储 + applier scratch）：rank 由 kb_column_rank 纯计数得出。
     // **只 own 存储**：kinetic/g_shifted/kb_p/耦合块的内容由非热点原语填（T3a 边界）。
     // KB 耦合块初始按单块 (rank, rank) 分配；prepare_forces 后按物种重划（见下）。
+    // **重入仍清零重划**（旧语义对齐：新 KB 分配 = 新赝势上下文，须重推耦合；内容不保留）。
     void prepare_kb(std::span<const int> angular_momenta, std::size_t natom);
 
     // prepare 完成状态（包装入口的 debug 守卫用；setup 会令其失效，须重 prepare）。
@@ -115,6 +116,9 @@ public:
     // 块 κ = 物种 κ 的 (rank_κ, rank_κ) 行主序耦合 D_κ（KB 列序；跨物种块外恒 0 是 blockdiag 的
     // 数学事实，**不物化**）。块列偏移来自 prepare_forces 的 species_column_offsets（未 prepare_
     // forces 时单块 [0, rank)）。热路径（hpsi/forces/stress）一律消费块，禁物化全 C。
+    // **块存储生命周期契约（25f-4a）**：prepare_forces 重入时物种列偏移逐值相同 ⇒ 保留块内容
+    // （耦合只依赖物种/列布局，不依赖 positions/bands）；偏移变更 ⇒ 清零重划（须重 push）；
+    // prepare_kb 重入 ⇒ 清零重划（旧语义：新 KB 分配须重推）。
     std::size_t kb_c_block_count() const noexcept;
     std::size_t kb_c_block_rank(std::size_t kappa) const noexcept;
     std::span<double> kb_c_block(std::size_t kappa) noexcept; // 块视图（可写）
@@ -167,8 +171,10 @@ public:
     // prepare_eigensolve + prepare_kb（消费 wfc/g_shifted/nband 上界）；可重入。staging 内容由
     // Python 非热点原语填（ADR-0034/0039:142）；整数元数据（species_index/angular/presence）
     // caller-owned（Buffer scalar_name 只登记 float64/complex128）。
-    // **25f-4**：本方法按物种列偏移把 KB 耦合块划分为逐物种 D_κ 块（重调本备料后块内容清零，
-    // 须重新 push）；若 `prepare_kb` 重入且 forces 已备料、物种列偏移总秩一致，则保留逐物种划分。
+    // **25f-4 / 25f-4a**：本方法按物种列偏移把 KB 耦合块划分为逐物种 D_κ 块。重入时若物种列
+    // 偏移与当前块布局**逐值相同**（显式比较）⇒ 保留块内容（恢复旧 kb_c_ 生命周期语义；耦合
+    // 只依赖物种/列布局）；偏移变更 ⇒ 清零重划（须重新 push）。`prepare_kb` 重入若 forces 已备料
+    // 且物种列偏移总秩一致，则保留逐物种划分（内容仍清零）。
     void prepare_forces(std::size_t natom,
                         std::span<const std::span<const int>> angular_momenta_by_species,
                         std::span<const std::size_t> radial_sizes,
@@ -341,7 +347,8 @@ public:
     // 校验（备料期，std::invalid_argument → 绑定层 ValueError；失败路径不动已备料状态）：
     //   columns 长度须等于 prepare_kb 的 kb_rank()；每项值域 [0, pwproj_column_total())；
     //   全表单射（同一 pwproj 源列不得被两个 KB 列引用）。
-    // 重跑 prepare_kb / prepare_pwproj / prepare_forces 后须重跑本备料（列布局变了）。
+    // 重跑 prepare_kb / prepare_pwproj 后须重跑本备料（列布局变了）；prepare_forces
+    // 仅偏移变更时须重跑。
     void prepare_kb_from_pwproj(std::span<const std::size_t> columns);
     bool kb_from_pwproj_ready() const noexcept;
     // 置换表（长 kb_rank()）：第 j 个 KB 列取自 `pwproj_p(ik)` 的第 `[j]` 列（纯索引，只读）。
@@ -352,8 +359,11 @@ private:
     void release_prepared() noexcept;
     // 本 rank 的 max_ik ng_w(ik)（纯读 maps_wave_）。
     std::size_t wave_max() const noexcept;
-    // 按块列偏移（长 nblocks+1、首尾相接）重划 KB 耦合块存储（内容清零；单一权威）。
-    void layout_kb_c_blocks(std::span<const std::size_t> offsets);
+    // 按块列偏移（长 nblocks+1、首尾相接）重划 KB 耦合块存储（单一权威）。
+    // preserve_content=true 且现有布局偏移与新偏移逐值相同 ⇒ 保留块内容（不重划）；否则清零重划。
+    void layout_kb_c_blocks(std::span<const std::size_t> offsets, bool preserve_content);
+    // 显式逐值比较：现有 KB 耦合块布局偏移与给定偏移同长且逐值相同。
+    bool kb_c_offsets_match(std::span<const std::size_t> offsets) const noexcept;
 
     // 声明序：buffer 先于 plans（reverse-order 析构 plans 先于 buffer）；clean() 亦显式先 destroy。
     CommunicationDomain cd_;
