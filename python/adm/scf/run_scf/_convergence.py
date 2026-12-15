@@ -13,6 +13,18 @@ def _calc_drho(difference, cell_volume_per_point, number_of_electrons):
     return float(np.sqrt(cell_volume_per_point * np.sum(difference**2)) / number_of_electrons)
 
 
+def _calc_drho_channels(
+    difference, difference_magnetization, cell_volume_per_point, number_of_electrons
+):
+    """逐通道残差 ``(drho_rho, drho_m)``：单通道时磁矩位为 ``None``（ADR-0054 D2）。"""
+    drho_rho = _calc_drho(difference, cell_volume_per_point, number_of_electrons)
+    if difference_magnetization is None:
+        return drho_rho, None
+    return drho_rho, _calc_drho(
+        difference_magnetization, cell_volume_per_point, number_of_electrons
+    )
+
+
 def _calc_spin_drho(
     difference, difference_magnetization, cell_volume_per_point, number_of_electrons
 ):
@@ -23,13 +35,105 @@ def _calc_spin_drho(
     ζ=0（``m ≡ 0``）时磁矩残差恰为 0，``max`` 逐位退回总密度残差（nspin=1 与 06a 的 ζ=0 流
     因此收敛轨迹不变）。
     """
-    drho = _calc_drho(difference, cell_volume_per_point, number_of_electrons)
-    if difference_magnetization is None:
-        return drho
-    drho_moment = _calc_drho(
-        difference_magnetization, cell_volume_per_point, number_of_electrons
+    drho_rho, drho_moment = _calc_drho_channels(
+        difference, difference_magnetization, cell_volume_per_point, number_of_electrons
     )
-    return max(drho, drho_moment)
+    return drho_rho if drho_moment is None else max(drho_rho, drho_moment)
+
+
+def _residual_log10(drho, floor):
+    """``log10(max(drho, floor))``：0 残差（ζ=0 磁矩路）取下限，避免 ``-inf``。"""
+    return float(np.log10(max(float(drho), floor)))
+
+
+def _fitted_slope(window):
+    """滑动窗口 ``log10(drho)`` 对步序的最小二乘斜率（单位：量级/步）；不足 2 点返回 ``None``。"""
+    if len(window) < 2:
+        return None
+    steps = np.arange(len(window), dtype=np.float64)
+    values = np.asarray(window, dtype=np.float64)
+    centered = steps - steps.mean()
+    denominator = float(np.sum(centered**2))
+    if denominator <= 0.0:
+        return None
+    return float(np.sum(centered * (values - values.mean())) / denominator)
+
+
+def _update_slope_window(window, drho, window_size, floor):
+    """把本步残差并入滑动窗口（最多保留 ``window_size`` 个 log10 值）。"""
+    updated = list(window) + [_residual_log10(drho, floor)]
+    if len(updated) > window_size:
+        updated = updated[len(updated) - window_size :]
+    return updated
+
+
+def _evaluate_channel(
+    drho,
+    window,
+    stall_count,
+    *,
+    tol_drho,
+    osc_slope_thr,
+    osc_window,
+    stall_slope_thr,
+    stall_steps,
+    floor,
+):
+    """更新一个通道的斜率窗口与停滞计数（ADR-0054 D1/D2）。
+
+    返回 ``(window, stall_count, oscillation_slope, stall_slope)``：``oscillation_slope`` 仅在
+    窗口满、残差仍高于收敛门且斜率 > ``osc_slope_thr`` 时非 ``None``（触发 DIIS 历史重启）；
+    ``stall_slope`` 仅在斜率 > ``stall_slope_thr`` 连续 ``stall_steps`` 次时非 ``None``（早停）。
+    """
+    updated = _update_slope_window(window, drho, osc_window, floor)
+    slope = _fitted_slope(updated) if len(updated) >= osc_window else None
+    oscillation_slope = (
+        slope if slope is not None and drho > tol_drho and slope > osc_slope_thr else None
+    )
+    stalled = stall_count + 1 if slope is not None and slope > stall_slope_thr else 0
+    stall_slope = slope if stalled >= stall_steps else None
+    return updated, stalled, oscillation_slope, stall_slope
+
+
+def _early_stop_on_divergence(
+    iteration, drho_rho, drho_moment, initial_rho, initial_m, factor, tol_drho
+):
+    """发散早停：任一通道残差 > ``factor × max(该通道首步残差, tol_drho)``（ADR-0054 D2；
+    以 ``tol_drho`` 为下限避免近收敛小残差上的假触发）返回诊断 dict，否则 ``None``。"""
+    if factor <= 0.0:
+        return None
+    channels = [("rho", drho_rho, initial_rho)]
+    if drho_moment is not None:
+        channels.append(("m", drho_moment, initial_m))
+    for channel, drho, initial in channels:
+        reference = max(initial, tol_drho)
+        if drho > factor * reference:
+            return {
+                "reason": "divergence",
+                "channel": channel,
+                "iteration": iteration,
+                "drho": float(drho),
+                "reference_drho": float(reference),
+                "factor": float(factor),
+            }
+    return None
+
+
+def _check_watch_options(
+    osc_detect, osc_slope_thr, osc_window, stall_detect, stall_slope_thr, stall_steps,
+    divergence_factor,
+):
+    """校验振荡/停滞早停参数（非法值立即报错，不静默落默认）。"""
+    if (osc_detect or stall_detect) and int(osc_window) < 2:
+        raise ValueError(f"osc_window must be >= 2, got {osc_window!r}")
+    if osc_detect and not np.isfinite(osc_slope_thr):
+        raise ValueError(f"osc_slope_thr must be finite, got {osc_slope_thr!r}")
+    if stall_detect and int(stall_steps) < 1:
+        raise ValueError(f"stall_steps must be >= 1, got {stall_steps!r}")
+    if not np.isfinite(stall_slope_thr):
+        raise ValueError(f"stall_slope_thr must be finite, got {stall_slope_thr!r}")
+    if not np.isfinite(divergence_factor) or divergence_factor < 0.0:
+        raise ValueError(f"divergence_factor must be >= 0 and finite, got {divergence_factor!r}")
 
 
 def _check_convergence(drho, free_energy, previous_free_energy, tol_drho, tol_energy):

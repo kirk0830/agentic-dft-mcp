@@ -25,7 +25,14 @@ from ..linear_algebra import diagonalize
 from ..mixing import mix_rho
 from ..occupation import calc_occ_fermi_entropy
 from ..potential import calc_vhartree, calc_vloc
-from ._convergence import _calc_spin_drho, _check_convergence, _mix_density
+from ._convergence import (
+    _calc_drho_channels,
+    _check_convergence,
+    _check_watch_options,
+    _early_stop_on_divergence,
+    _evaluate_channel,
+    _mix_density,
+)
 from ._density import (
     _calc_rho_from_bands,
     _split_density_by_magnetization,
@@ -70,6 +77,16 @@ from ._setup import (
 from ._symmetry import _symmetrize_density, _symmetrize_forces
 
 
+#: 混合外层振荡检测 / 停滞早停的默认参数（ADR-0054 D1/D2；默认值由实现卡实测选定）。
+DEFAULT_OSC_SLOPE_THR = 0.01
+DEFAULT_OSC_WINDOW = 40
+DEFAULT_STALL_SLOPE_THR = 0.01
+DEFAULT_STALL_STEPS = 10
+DEFAULT_DIVERGENCE_FACTOR = 10.0
+#: log10(drho) 的下限（ζ=0 磁矩路 drho 恰为 0，避免 -inf）。
+RESIDUAL_LOG_FLOOR = 1e-300
+
+
 def run_scf(
     data: dict,
     *,
@@ -80,6 +97,13 @@ def run_scf(
     mix_alpha: float = 0.4,
     mix_alpha_spin: float | None = None,
     history_size: int = 8,
+    osc_detect: bool = True,
+    osc_slope_thr: float = DEFAULT_OSC_SLOPE_THR,
+    osc_window: int = DEFAULT_OSC_WINDOW,
+    stall_detect: bool = True,
+    stall_slope_thr: float = DEFAULT_STALL_SLOPE_THR,
+    stall_steps: int = DEFAULT_STALL_STEPS,
+    divergence_factor: float = DEFAULT_DIVERGENCE_FACTOR,
     use_nlcc: bool = True,
     smearing_sigma: float = 0.0,
     smearing_method: str = "fermi-dirac",
@@ -135,6 +159,20 @@ def run_scf(
         mix_alpha_spin: 磁矩一路的混合系数（ADR-0032 决策3 的两 α）；``None``（默认）跟随
             ``mix_alpha``。只对 ``nspin=2`` 有意义：总密度与磁矩各自线性/Pulay 混合，
             ``m = 0``（ζ=0）时磁矩一路恒为 0，混合无损。
+        osc_detect: 是否在混合外层做振荡检测 + DIIS 历史重启（ADR-0054 D1，默认启用）。
+            对总密度与磁矩两路**独立**跟踪最近 ``osc_window`` 步的 log10(drho_channel) 最小二乘
+            斜率；斜率 > ``osc_slope_thr`` 且该通道残差 > ``tol_drho`` 时清空该通道的 DIIS 历史，
+            下一步退化为线性混合（α）后重新积累。可通过本选项关闭。
+        osc_slope_thr: 振荡判定的斜率阈值（log10(drho) 量级/步；默认 ``0.01``，即窗口内残差
+            每步增长约 2.3%% 以上才判振荡；由实现卡实测选定，保守到不触发当前所有通过轨迹）。
+        osc_window: 斜率拟合的滑动窗口长度（默认 ``40``；长窗口把短瞬态噪声平均掉，只留持续增长）。
+        stall_detect: 是否启用停滞/发散早停（ADR-0054 D2，默认启用）。任一通道斜率 >
+            ``stall_slope_thr`` 连续 ``stall_steps`` 步，或某通道 drho >
+            ``divergence_factor × 该通道首步 drho`` 时提前终止，``converged=False`` 并在
+            ``convergence_diagnostics["early_stop"]`` 给出诊断。
+        stall_slope_thr: 停滞判定的斜率阈值（默认 ``0.01``，与振荡阈值同级）。
+        stall_steps: 连续满足停滞条件的窗口评估次数（默认 ``10``；给重启留出修复时间）。
+        divergence_factor: 发散早停倍数（相对该通道首步 drho；默认 ``10.0``，``0`` = 关闭）。
         use_nlcc: 赝势带 ``PP_NLCC`` 时是否把芯密度叠加进 XC 的输入密度（``ρ_total``）。赝势无
             NLCC 段（``core_correction=F`` / ONCV 样本）时该项无效，``ρ_total = ρ_val``。
             无论开关，ρ_c 都**不进** Hartree、也不进混合与收敛判据。
@@ -266,6 +304,10 @@ def run_scf(
           有非零播种且自洽解磁性时停在那个极小（如单 H 原子 ≈ 1 μ_B）。
         - ``drho_history``：逐迭代的收敛残差；``nspin=2`` 时是总密度残差与磁矩残差
           （同一体积/电子数归一）的**较大者**（磁矩未收敛不得判绿）。
+        - ``convergence_diagnostics``：收敛诊断子 dict（ADR-0054 D2）：``drho_rho_history``
+          （总密度残差逐迭代轨迹）、``drho_m_history``（磁矩残差轨迹；``nspin=1`` 为 ``None``）、
+          ``restarts``（DIIS 历史重启事件列表：``iteration``/``channel``/``slope``）、
+          ``early_stop``（停滞/发散早停诊断；未触发为 ``None``）、``params``（实际生效参数）。
         - ``energy_history``：逐迭代内部能 ``E``。
         - ``n_iterations`` / ``converged`` / ``charge``（∫ρdr，应等于价电子数）。
         - ``pws``：**Γ 球**与 FFT 网格的枚举结果（网格与 k 无关；各 k 的球见 ``kpoints`` 与
@@ -368,11 +410,37 @@ def run_scf(
     )
 
     # ---- 循环代际量（全部是驱动局部值，经显式入参/返回值在步骤间传递）---------------------
+    _check_watch_options(
+        osc_detect, osc_slope_thr, osc_window, stall_detect, stall_slope_thr, stall_steps,
+        divergence_factor,
+    )
     drho_history = []
     energy_history = []
     history = []
     # 磁矩一路的独立 Pulay 历史（ADR-0032 决策3 的两 α；仅 nspin=2 使用，各自 (npt,) 向量）。
     history_spin = []
+    # 振荡检测/早停状态（ADR-0054 D1/D2；全部是循环代际局部值，经返回值传递）。
+    rho_slope_window = []
+    moment_slope_window = []
+    rho_stall_count = 0
+    moment_stall_count = 0
+    drho_rho_initial = None
+    drho_m_initial = None
+    convergence_diagnostics = {
+        "drho_rho_history": [],
+        "drho_m_history": [] if nspin == 2 else None,
+        "restarts": [],
+        "early_stop": None,
+        "params": {
+            "osc_detect": bool(osc_detect),
+            "osc_slope_thr": float(osc_slope_thr),
+            "osc_window": int(osc_window),
+            "stall_detect": bool(stall_detect),
+            "stall_slope_thr": float(stall_slope_thr),
+            "stall_steps": int(stall_steps),
+            "divergence_factor": float(divergence_factor),
+        },
+    }
     converged = False
     previous_energy = None
     single_k = kpoints["nk"] == 1
@@ -477,11 +545,18 @@ def run_scf(
             if nspin == 2:
                 _, moment_grid_new = _split_total_and_magnetization(rho_new_grid)
                 difference_spin = moment_grid_new - moment_grid_in
-            drho = _calc_spin_drho(
+            drho_rho, drho_moment = _calc_drho_channels(
                 difference, difference_spin, cell_volume_per_point, number_of_electrons
             )
+            drho = drho_rho if drho_moment is None else max(drho_rho, drho_moment)
             drho_history.append(drho)
             energy_history.append(total_energy)
+            convergence_diagnostics["drho_rho_history"].append(drho_rho)
+            if drho_moment is not None:
+                convergence_diagnostics["drho_m_history"].append(drho_moment)
+            if drho_rho_initial is None:
+                drho_rho_initial = drho_rho
+                drho_m_initial = drho_moment
             if verbose:
                 _print_iteration(iteration, drho, total_energy, free_energy, entropy)
 
@@ -489,6 +564,56 @@ def run_scf(
             previous_energy = free_energy
             if converged:
                 break
+            if osc_detect or stall_detect:
+                early_stop = _early_stop_on_divergence(
+                    iteration, drho_rho, drho_moment, drho_rho_initial, drho_m_initial,
+                    divergence_factor, tol_drho,
+                )
+                if early_stop is not None:
+                    convergence_diagnostics["early_stop"] = early_stop
+                    break
+            if osc_detect or stall_detect:
+                rho_slope_window, rho_stall_count, osc_slope, stall_slope = _evaluate_channel(
+                    drho_rho, rho_slope_window, rho_stall_count, tol_drho=tol_drho,
+                    osc_slope_thr=osc_slope_thr, osc_window=osc_window,
+                    stall_slope_thr=stall_slope_thr, stall_steps=stall_steps,
+                    floor=RESIDUAL_LOG_FLOOR,
+                )
+                if osc_slope is not None and osc_detect:
+                    history = []
+                    rho_slope_window = []
+                    rho_stall_count = 0
+                    convergence_diagnostics["restarts"].append(
+                        {"iteration": iteration, "channel": "rho", "slope": osc_slope}
+                    )
+                if stall_slope is not None and stall_detect:
+                    convergence_diagnostics["early_stop"] = {
+                        "reason": "stall", "channel": "rho", "iteration": iteration,
+                        "slope": stall_slope,
+                    }
+                    break
+                if nspin == 2 and drho_moment is not None:
+                    moment_slope_window, moment_stall_count, osc_slope, stall_slope = (
+                        _evaluate_channel(
+                            drho_moment, moment_slope_window, moment_stall_count,
+                            tol_drho=tol_drho, osc_slope_thr=osc_slope_thr,
+                            osc_window=osc_window, stall_slope_thr=stall_slope_thr,
+                            stall_steps=stall_steps, floor=RESIDUAL_LOG_FLOOR,
+                        )
+                    )
+                    if osc_slope is not None and osc_detect:
+                        history_spin = []
+                        moment_slope_window = []
+                        moment_stall_count = 0
+                        convergence_diagnostics["restarts"].append(
+                            {"iteration": iteration, "channel": "m", "slope": osc_slope}
+                        )
+                    if stall_slope is not None and stall_detect:
+                        convergence_diagnostics["early_stop"] = {
+                            "reason": "stall", "channel": "m", "iteration": iteration,
+                            "slope": stall_slope,
+                        }
+                        break
             # 混合走**两路**（ADR-0032 决策3）：总密度用 mix_alpha、磁矩用 mix_alpha_spin，各一套
             # 历史（复用现有 mix kernel 零改——每路都只收 (npt,) 向量），混合后按 (ρ_total, m)
             # 重组回 (npt, nspin)。ζ=0 时 m ≡ 0，磁矩一路恒 0、重组逐位退化均分。
@@ -538,4 +663,5 @@ def run_scf(
         total_energy, free_energy, entropy, fermi_energy, energy_terms, forces, evals_all,
         occupations, kpoints, drho_history, energy_history, converged, charge, rho_grid_total,
         number_of_electrons, pws, config, nspin, single_k, rho_spin, total_moment,
+        convergence_diagnostics,
     )
