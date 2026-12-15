@@ -36,13 +36,12 @@ def test_species_tables_match_upf_arrays(si_staged) -> None:
         [np.asarray(data["radial"], dtype=np.float64).ravel()
          for data in pseudopotential["nonlocal"]["beta"]]
     )
-    assert np.array_equal(np.asarray(session.beta_radial(0)), expected_beta)
-    assert np.array_equal(
-        np.asarray(session.projector_coupling(0)),
-        np.asarray(pseudopotential["nonlocal"]["dij"], dtype=np.float64).ravel(),
-    )
-    assert np.array_equal(np.asarray(session.grid_radius(0)), pseudopotential["mesh"]["r"])
-    assert np.array_equal(np.asarray(session.grid_weights(0)), pseudopotential["mesh"]["rab"])
+    # threads 轨径向表统一走 pwproj F 组（D 组径向四槽零读写；25d-3b）。
+    assert np.array_equal(np.asarray(session.pwproj_radial(0)), expected_beta)
+    assert np.array_equal(np.asarray(session.pwproj_grid_radius(0)), pseudopotential["mesh"]["r"])
+    assert np.array_equal(np.asarray(session.pwproj_grid_weights(0)), pseudopotential["mesh"]["rab"])
+    assert np.asarray(session.pwproj_angular_momenta(0)).tolist() == [0, 1]
+    assert np.asarray(session.pwproj_radial_indices(0)).tolist() == [0, 0]
 
     g_cart = np.asarray(basis["g_cart"], dtype=np.float64)
     unit = _unit_vectors(basis["npt"])
@@ -81,24 +80,31 @@ def test_species_tables_match_upf_arrays(si_staged) -> None:
 def test_multispecies_ragged_tables(sic_staged) -> None:
     session = sic_staged["session"]
     silicon, carbon = sic_staged["species_bag"]
+    # threads 轨逐物种径向表内容断言迁到 pwproj F 组（D 组径向四槽零读写；25d-3b）。
     assert np.array_equal(
-        np.asarray(session.beta_radial(0)),
+        np.asarray(session.pwproj_radial(0)),
         np.concatenate([np.asarray(d["radial"]).ravel() for d in silicon["nonlocal"]["beta"]]),
     )
     assert np.array_equal(
-        np.asarray(session.beta_radial(1)),
+        np.asarray(session.pwproj_radial(1)),
         np.concatenate([np.asarray(d["radial"]).ravel() for d in carbon["nonlocal"]["beta"]]),
     )
-    assert np.asarray(session.beta_radial(0)).size == 2 * silicon["mesh"]["r"].size
-    assert np.asarray(session.beta_radial(1)).size == 4 * carbon["mesh"]["r"].size
+    assert np.asarray(session.pwproj_radial(0)).size == 2 * silicon["mesh"]["r"].size
+    assert np.asarray(session.pwproj_radial(1)).size == 4 * carbon["mesh"]["r"].size
     assert np.array_equal(
-        np.asarray(session.projector_coupling(0)),
-        np.asarray(silicon["nonlocal"]["dij"]).ravel(),
+        np.asarray(session.pwproj_grid_radius(0)), silicon["mesh"]["r"]
     )
     assert np.array_equal(
-        np.asarray(session.projector_coupling(1)),
-        np.asarray(carbon["nonlocal"]["dij"]).ravel(),
+        np.asarray(session.pwproj_grid_weights(0)), silicon["mesh"]["rab"]
     )
+    assert np.array_equal(
+        np.asarray(session.pwproj_grid_radius(1)), carbon["mesh"]["r"]
+    )
+    assert np.array_equal(
+        np.asarray(session.pwproj_grid_weights(1)), carbon["mesh"]["rab"]
+    )
+    assert np.asarray(session.pwproj_angular_momenta(0)).tolist() == [0, 1]
+    assert np.asarray(session.pwproj_angular_momenta(1)).tolist() == [0, 0, 1, 1]
     assert np.array_equal(
         np.asarray(session.charges()),
         np.array([float(silicon["header"]["z_valence"]), float(carbon["header"]["z_valence"])]),

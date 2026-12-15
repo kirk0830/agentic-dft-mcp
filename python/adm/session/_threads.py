@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 from adm import _BUILD_HINT, _core
 
 from ._expression import ExpressionOps, OperatorExpression
-from ._guard import require_stress
+from ._guard import require_pwproj_a_route, require_stress_entry
 from ._pwproj import PwprojOps
 from ._threads_stress import ThreadsStressOps
 
@@ -255,17 +255,26 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, PwprojOps):
         kweights: NDArray[np.float64],
         alpha: float,
     ) -> tuple[object, NDArray[np.float64]]:
-        """总 Hellmann-Feynman 力；返回 (status, force_result[natom, 3] Hartree/Bohr)。"""
+        """总 Hellmann-Feynman 力；返回 (status, force_result[natom, 3] Hartree/Bohr)。
+
+        **resample 门**：pwproj 表处于重采样态时拒绝（裁决④ pin A 路线；见
+        :func:`adm.session.init_pwproj_tables`）。
+        """
+        require_pwproj_a_route(self, "forces")
         return self._open_context().forces(
             species_index, angular_by_species, presence, occupations_by_k, kweights, alpha
         )
 
     # ---- 七个应力分项原语（T3c-4b；逐 k 两项 + 全局五项，k 权重/求和留调用方）-------------
-    def _require_stress(self, name: str) -> None:
+    def _require_stress(self, name: str, *, needs_pwproj: bool = False) -> None:
         """应力面统一前置守卫（16c-4c 项2）：C++ 侧只有 pybind assert（文案含 ``prepare_stress``），
         在 Python 边界先拦下 ⇒ 用户只见公开名 ``allocate_stress``（措辞归 ``adm.session._guard``）。
+
+        ``needs_pwproj`` = 该原语消费 pwproj F 组径向表（25d-3b：threads 应力径向统一消费 F 组）
+        ⇒ 额外要求 ``allocate_pwproj`` 已完成；所有应力入口在 pwproj 重采样态一律拒绝
+        （裁决④ pin A 路线）。
         """
-        require_stress(bool(self._open_context().stress_ready), name)
+        require_stress_entry(self, self._open_context(), name, needs_pwproj=needs_pwproj)
 
     def stress_kinetic(
         self, ik: int, occupation: NDArray[np.float64]
@@ -282,8 +291,12 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, PwprojOps):
         kb_overlap: NDArray[np.complex128],
         kappa: int = 0,
     ) -> tuple[object, NDArray[np.float64]]:
-        """⑤ KB 非局域单 k 项（物种 ``kappa``）；``kb_overlap`` = becp_κ ``(nb_occ, rank_κ)``。"""
-        self._require_stress("stress_nonlocal")
+        """⑤ KB 非局域单 k 项（物种 ``kappa``）；``kb_overlap`` = becp_κ ``(nb_occ, rank_κ)``。
+
+        径向表取 pwproj F 组（须 ``allocate_pwproj``）；``angular_by_species`` 行序须与 F 表
+        通道序一致（``init_pwproj_tables`` 的升序硬门保证 = UPF 原序）。
+        """
+        self._require_stress("stress_nonlocal", needs_pwproj=True)
         return self._open_context().stress_nonlocal(
             ik, occupation, angular_by_species, kb_overlap, int(kappa)
         )
@@ -301,15 +314,21 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, PwprojOps):
     def stress_local(
         self, local_energy: float, kappa: int = 0
     ) -> tuple[object, NDArray[np.float64]]:
-        """④ 局域赝势全局项（物种 ``kappa``，``local_energy`` = **E_loc,κ**）；返回 (status, 6)。"""
-        self._require_stress("stress_local")
+        """④ 局域赝势全局项（物种 ``kappa``，``local_energy`` = **E_loc,κ**）；返回 (status, 6)。
+
+        径向网格取 pwproj F 组（须 ``allocate_pwproj``；25d-3b）。
+        """
+        self._require_stress("stress_local", needs_pwproj=True)
         return self._open_context().stress_local(local_energy, int(kappa))
 
     def stress_nlcc(
         self, nlcc_energy: float, kappa: int = 0
     ) -> tuple[object, NDArray[np.float64]]:
-        """⑦ NLCC 芯密度全局项（实验性，物种 ``kappa``，``nlcc_energy`` = E_cc,κ）；返回 (status, 6)。"""
-        self._require_stress("stress_nlcc")
+        """⑦ NLCC 芯密度全局项（实验性，物种 ``kappa``，``nlcc_energy`` = E_cc,κ）；返回 (status, 6)。
+
+        径向网格取 pwproj F 组（须 ``allocate_pwproj``；25d-3b）。
+        """
+        self._require_stress("stress_nlcc", needs_pwproj=True)
         return self._open_context().stress_nlcc(nlcc_energy, int(kappa))
 
     def stress_ewald(

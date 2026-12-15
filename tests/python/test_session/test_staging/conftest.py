@@ -22,6 +22,7 @@ from adm.scf import (
 from adm.session import (
     Session,
     init_gplusk_ekin_kb,
+    init_pwproj_tables,
     fill_forces_staging,
     calc_vh_vloc_vxc,
 )
@@ -222,5 +223,7 @@ def sic_staged():
         species_index=SIC_SPECIES_INDEX,
     )
     fill_forces_staging(session, species_bag, SIC_SPECIES_INDEX, SIC_POSITIONS_BOHR)
+    # threads 轨径向表走 pwproj F 组（25d-3b）：按 staging 守卫序 allocate_forces → allocate_pwproj。
+    init_pwproj_tables(session, species_bag)
     yield {"session": session, "species_bag": species_bag}
     session.clean()

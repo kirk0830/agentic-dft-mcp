@@ -31,6 +31,7 @@ from adm.scf.radial_resample import calc_radial_resample
 from adm.scf.run_scf._potential import _calc_xc_grids
 from adm.scf.run_scf._setup import _is_gga, _resolve_calc_exc_vxc
 
+from ._guard import require_pwproj_a_route, set_pwproj_table_source
 from ._layout import density_g_rows, density_rows, gather_rows, mesh_point_count, scatter_rows
 
 if TYPE_CHECKING:
@@ -80,6 +81,12 @@ def _kb_factorization(
     return np.hstack([projectors for projectors, _ in blocks]), coupling_all
 
 
+def _threads_track(session: object) -> bool:
+    """是否 threads 轨（三轨共用 staging 函数的分轨判据：只有 threads 消费 F 组、D 径向零读写）。"""
+    owner = getattr(session, "_impl", session)
+    return getattr(owner, "backend", None) == "threads"
+
+
 def _kb_resident_context(session: Session) -> object | None:
     """驻留侧算 P 的能力判据：底层 ``CpuCalculationContext`` 暴露 ``kb_from_pwproj`` 即新路径。
 
@@ -109,7 +116,10 @@ def _init_kb_resident(
     机制 G 禁重实现）；pwproj 径向小表备料复用 :func:`init_pwproj_tables`（禁第二份）。
     ``positions`` 是本函数既有入参——驻留 P 必须与之一致（旧路径同一物理），故先写驻留位；
     绑定守卫 ``prepare_forces`` 由调用方 ``allocate_forces`` 满足（沿既有调用序，禁绕过守卫）。
+    **resample 门**：重采样态（``init_pwproj_tables(resample_q_max≠None)``）拒绝被 KB 驻留消费
+    （裁决④ pin A 路线）；须显式重建 A 路线表后再调。
     """
+    require_pwproj_a_route(session, "init_gplusk_ekin_kb（kb_from_pwproj）")
     session.push_positions(np.asarray(positions, dtype=np.float64))
     init_pwproj_tables(session, species_bag)
     context.prepare_kb_from_pwproj(
@@ -189,7 +199,11 @@ def init_gplusk_ekin_kb(
 
 
 def _fill_radial_tables(session: Session, kappa: int, pseudopotential: dict) -> None:
-    """逐物种 ragged flat 表：β 径向（``r·β(r)`` 原样串联）、``D_ij``、径向网格/权重。"""
+    """逐物种 D 组径向表：β 径向（``r·β(r)`` 原样串联）、``D_ij``、径向网格/权重。
+
+    **仅 GPU/MPI 轨调用**（两轨各自的驻留场与协议面）；threads 轨 D 径向零读写（径向表走
+    pwproj F 组，25d-3b）。函数本体保留供两轨共用。
+    """
     mesh = pseudopotential["mesh"]
     session.push_beta_radial(
         kappa,
@@ -252,33 +266,42 @@ def _fill_form_factors(
 def init_kbproj_vloc_core_tables(session: Session, species_bag: Sequence[dict]) -> None:
     """逐物种填 ragged flat 表与形状因子表（setup 期一次，须在 ``allocate_forces`` 之后）。
 
-    写入量（按物种 ``κ`` 索引；本函数无返回，全部落驻留）：
+    写入量（按物种 ``κ`` 索引；本函数无返回，全部落驻留；**GPU/MPI 轨**）：
 
     - ``beta_radial(kappa)``：``(nproj·nmesh,)`` float64，KB 投影子径向函数 ``r·β(r)``（UPF 原样
-      约定，表里已含一个 ``r``）逐投影子串联；
-    - ``projector_coupling(kappa)``：``(nproj²,)`` float64，``D_ij``（Hartree）按行摊平；
+      约定，表里已含一个 ``r``）逐投影子串联（threads 轨不写，走 F 组 ``pwproj_radial``）；
+    - ``projector_coupling(kappa)``：``(nproj²,)`` float64，``D_ij``（Hartree）按行摊平
+      （threads 轨不写）；
     - ``grid_radius(kappa)`` / ``grid_weights(kappa)``：``(nmesh,)`` float64，径向网格 ``r``（Bohr）与
-      求积权重 ``r·Δr``（Bohr²）；
+      求积权重 ``r·Δr``（Bohr²）（threads 轨不写，走 F 组 ``pwproj_grid_*``）；
     - ``vloc_form_factor(kappa)``：``(ng_d,)`` complex128，**单位结构因子**的局域赝势形状因子
       ``Ṽ_loc(G)``（Hartree；``S_κ`` 由 :func:`calc_vh_vloc_vxc` 逐物种乘上）；
     - ``core_form_factor(kappa)``：``(ng_d,)`` complex128，NLCC 芯形状因子（``presence=0`` 的物种
       槽长为 **0**——空表即"无芯"，与 C++ 不分配该槽同形）。
+
+    **分轨（25d-3b）**：threads 轨只填形状因子（D 组径向四槽零读写；径向表由
+    :func:`init_pwproj_tables` 走 pwproj F 组）；GPU/MPI 轨仍填其自身 D 组径向表（行为逐位不变）。
 
     前置：``allocate_forces``（ragged 槽存在）+ ``allocate_potential``（density G 行序）。时间尺度：
     **每 setup 一次**（只依赖赝势事实与几何）。
     """
     g_rows = density_g_rows(session)
     g_cart = _g_cart_grid(session)
+    fill_d_radial = not _threads_track(session)
     for kappa, pseudopotential in enumerate(species_bag):
-        _fill_radial_tables(session, kappa, pseudopotential)
+        if fill_d_radial:
+            _fill_radial_tables(session, kappa, pseudopotential)
         _fill_form_factors(session, kappa, pseudopotential, g_cart, g_rows)
 
 
 def _pwproj_channels(
-    pseudopotential: dict, q_max: float | None
+    pseudopotential: dict, q_max: float | None, kappa: int
 ) -> tuple[list[int], list[int], list[NDArray[np.float64]], NDArray[np.float64], NDArray[np.float64]]:
     """单物种 β → ``(l 表, ζ 表, r·f 表, 网格 r, 权重)``，按 (l,ζ) 升序。
 
+    **升序硬门（25d-3b）**：解析器只保证 β 按 ``index`` 升序、不保证 ``l`` 非降；本函数先显式
+    校验解析器原序 ``l`` 非降（ζ 为组内出现序自动升序），乱序即 ``ValueError``（指明物种/通道），
+    禁静默重排——升序是应力改消费 F 表免行置换、KB 列序置换的承重契约。
     ζ 是同一 l 内的 UPF β 出现序号（UPF 本身无 ζ 字段，β 已按 ``index`` 排序）；
     ``q_max=None`` 走 A 路线（r·β 原样 + rab 原样），否则显式 opt-in 25a-i 重采样三元组
     （``calc_radial_resample``，积分右端统一取网格末端 ⇒ 各通道节点数相同）。
@@ -290,10 +313,18 @@ def _pwproj_channels(
         raise ValueError(f"mesh.r/mesh.rab 形状不符：{grid_r.shape}/{weights.shape}")
     zeta_by_l: dict[int, int] = {}
     parsed: list[tuple[int, int, NDArray[np.float64]]] = []
-    for beta in pseudopotential["nonlocal"]["beta"]:
+    previous_angular = -1
+    for channel, beta in enumerate(pseudopotential["nonlocal"]["beta"]):
         angular = int(beta["angular_momentum"])
         if angular < 0:
             raise ValueError(f"angular_momentum 须 >=0，收到 {angular}")
+        if angular < previous_angular:
+            raise ValueError(
+                f"物种 {kappa} 的 β 通道 {channel}（l={angular}）在 l={previous_angular} 之后下降："
+                "UPF 解析器只保证 index 升序，pwproj 备料要求 l 非降（乱序 UPF 的完整置换支持"
+                "另卡，禁静默重排）"
+            )
+        previous_angular = angular
         zeta = int(zeta_by_l.get(angular, 0))
         zeta_by_l[angular] = zeta + 1
         radial = np.asarray(beta["radial"], dtype=np.float64)
@@ -331,7 +362,11 @@ def init_pwproj_tables(
       径向网格与求积权重；显式给 ``resample_q_max`` 时改用 25a-i 重采样三元组
       （``q_max = sqrt(2·ecut)+max|k|`` 由调用方按 setup 标量算好并随表声明，禁默认切换）；
     - 通道 (l, ζ) 由本函数按 (l,ζ) 升序保证并交给 ``allocate_pwproj``（绑定备料期再校验，
-      乱序 ``ValueError``）；ζ = 同一 l 内 UPF β 的出现序号。
+      乱序 ``ValueError``）；ζ = 同一 l 内 UPF β 的出现序号。**解析器原序 l 须非降**（升序硬门，
+      乱序 UPF 抛 ``ValueError`` 指明物种/通道，禁静默重排）。
+    - **表来源状态**（resample 门，裁决④ pin A 路线）：``resample_q_max is None`` ⇒ A 路线；
+      否则 ⇒ ``resampled``。threads 的 kb_from_pwproj/forces/stress 消费入口在 ``resampled``
+      态明确拒绝，须回 A 路线重建表。
 
     前置：``setup`` + ``allocate_kb``（``g_shifted`` 由 ``init_gplusk_ekin_kb`` 填）
     + ``allocate_forces``（positions 由 ``set_positions_charges`` 填）。时间尺度：每 setup 一次。
@@ -343,8 +378,10 @@ def init_pwproj_tables(
     indices: list[NDArray[np.int32]] = []
     radial_sizes: list[int] = []
     tables: list[tuple[list[NDArray[np.float64]], NDArray[np.float64], NDArray[np.float64]]] = []
-    for pseudopotential in species_bag:
-        momenta, zeta, radials, grid_r, grid_w = _pwproj_channels(pseudopotential, resample_q_max)
+    for kappa, pseudopotential in enumerate(species_bag):
+        momenta, zeta, radials, grid_r, grid_w = _pwproj_channels(
+            pseudopotential, resample_q_max, kappa
+        )
         angular.append(np.asarray(momenta, dtype=np.int32))
         indices.append(np.asarray(zeta, dtype=np.int32))
         radial_sizes.append(int(grid_r.size))
@@ -354,6 +391,7 @@ def init_pwproj_tables(
         session.push_pwproj_radial(kappa, np.concatenate(radials))
         session.push_pwproj_grid_radius(kappa, grid_r)
         session.push_pwproj_grid_weights(kappa, grid_w)
+    set_pwproj_table_source(session, resampled=resample_q_max is not None)
 
 
 def _vloc_from_tables(

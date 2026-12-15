@@ -749,15 +749,8 @@ private:
     void fill_staging() {
         std::copy(problem_.positions.begin(), problem_.positions.end(), scope_.positions().begin());
         std::copy(problem_.charges.begin(), problem_.charges.end(), scope_.charges().begin());
-        for (std::size_t kappa = 0; kappa < angular_views_.size(); ++kappa) {
-            const SpeciesBlock& block = problem_.species[kappa];
-            std::copy(block.beta_radial.begin(), block.beta_radial.end(),
-                      scope_.beta_radial(kappa).begin());
-            std::copy(block.dij.begin(), block.dij.end(), scope_.projector_coupling(kappa).begin());
-            std::copy(block.mesh_r.begin(), block.mesh_r.end(), scope_.grid_radius(kappa).begin());
-            std::copy(block.mesh_rab.begin(), block.mesh_rab.end(),
-                      scope_.grid_weights(kappa).begin());
-        }
+        // D 组径向四槽（beta_radial/projector_coupling/grid_radius/grid_weights）在 threads 侧
+        // 零读写（25d-3b）：径向表已由 prepare_pwproj 走 F 组，此处删除旧死写。
         // ρ_total / v_xc：Python 侧 staging 角色（一次 numpy 回填，非热点）。
         const adm::FftGridRankPartition& partition = scope_.partition_density();
         const std::size_t planes = scope_.ngrid_x() * scope_.ngrid_y();

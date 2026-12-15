@@ -67,7 +67,7 @@ from adm.scf.stress_analytic import (
     voigt,
 )
 from adm.scf.stress_multispecies import species_tables_list
-from adm.session import Session, reference_scf
+from adm.session import Session, init_pwproj_tables, reference_scf
 from adm.session._layout import density_g_rows, density_rows, mesh_point_count, scatter_rows
 from adm.session._reference import _angular_by_species, _flat_angular
 from adm.session._stress import (
@@ -381,7 +381,7 @@ def _shape_case():
 
 
 def _shape_session(positions, bags, index):
-    """setup + 五组备料（含 forces 的逐物种槽位）但**不**跑 SCF 的 session（纯 staging 形状测）。"""
+    """setup + 五组备料（含 forces 的逐物种槽位 + pwproj F 组）但**不**跑 SCF 的 session（纯 staging 形状测）。"""
     session = Session()
     session.setup(SHAPE_CELL.ravel(), SHAPE_CUTOFF, np.zeros((1, 3)))
     angular = _angular_by_species(bags)
@@ -397,6 +397,8 @@ def _shape_session(positions, bags, index):
         index,
         4.0 * SHAPE_CUTOFF,
     )
+    # threads 轨应力径向表消费 pwproj F 组（25d-3b）：按守卫序 allocate_forces → allocate_pwproj。
+    init_pwproj_tables(session, bags)
     return session
 
 

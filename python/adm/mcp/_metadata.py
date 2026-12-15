@@ -128,12 +128,12 @@ AFFORDANCES: dict[str, str] = {
     "push_field": "把 caller-owned 数值写回驻留槽（混合推进/暖启动/坐标与表格更新）",
     # ---- staging / 内容初始化 ----
     "init_gplusk_ekin_kb": "按该 k 球行序填 G+k、动能 |G+k|²/2、KB 投影子 P 与耦合矩阵 D_ij",
-    "init_kbproj_vloc_core_tables": "填逐物种 r·β / D_ij / 径向网格与权重 / vloc 与 NLCC 芯形状因子",
+    "init_kbproj_vloc_core_tables": "填逐物种 vloc 与 NLCC 芯形状因子（threads 径向表走 pwproj F 组 init_pwproj_tables；GPU/MPI 轨另填自身 r·β / D_ij / 径向网格槽）",
     "init_rho_from_atomic": "把原子赝密度叠加成初始 ρ(r)（G 空间求和后 iFFT 写实空间）",
     "init_wfc": "写最低动能平面波初猜进 wfc（首代起点；之后用上一代 front）",
     "set_positions_charges": "纯赋值离子位置/价电荷（每离子步可重调；换几何后须重填几何相关表）",
     "init_stress_staging": "填应力 E 组 12 张表（G/|G|²/结构因子/径向表/Ewald 参考；无新公式）",
-    "init_pwproj_tables": "填 pwproj F 组逐物种 r·f / 径向网格 / 权重小表（默认 UPF rab 路线，重采样 opt-in）",
+    "init_pwproj_tables": "填 pwproj F 组逐物种 r·f / 径向网格 / 权重小表（默认 UPF rab 路线 pin A 消费；重采样 opt-in 仅供投影，力/应力/KB 拒绝须回 A 重建）",
     "pwproj": "逐 k 算 ⟨G+k|f⟩ 投影并覆盖写驻留 P（返回句柄+列块元数据，不回传 P 数组本体）",
     # ---- 每代原语 ----
     "calc_vh_vloc_vxc": "由 ρ_val(G) 重算三势分量（每迭代一次；**不**合并成总势）",

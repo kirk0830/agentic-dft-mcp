@@ -240,7 +240,9 @@ class Session(PwprojOps):
         以及逐物种（``kappa`` 序 == ``species_index`` 取值域）的 ``beta_radial`` /
         ``projector_coupling`` / ``grid_radius`` / ``grid_weights`` / ``vloc_form_factor`` /
         ``core_form_factor``。``core_form_factor`` 在 ``presence=0`` 的物种上**槽长为 0**（"无 NLCC"
-        的表示，staging 以 ``.size`` 判分支）。
+        的表示，staging 以 ``.size`` 判分支）。**径向四槽口径（25d-3b）**：threads 轨零读写
+        （径向表统一走 pwproj F 组 ``allocate_pwproj``/``init_pwproj_tables``），槽保留为
+        MPI-only 存储（GPU 轨用自身 device 字段）。
 
         参数：
             natom: 原子数（≥1）。
@@ -866,7 +868,8 @@ class Session(PwprojOps):
 
         单位按 **UPF 原样表**（``PP_BETA`` 给的是 ``r·β(r)``；径向积分测度另带 ``r``，见
         :meth:`grid_weights`）。ragged flat（各投影子 ``nmesh`` 可不同），由
-        :func:`adm.session.init_kbproj_vloc_core_tables` 填。
+        :func:`adm.session.init_kbproj_vloc_core_tables` 填。**MPI/GPU-only 存储口径**
+        （25d-3b：threads 轨零读写，径向表消费 :meth:`pwproj_radial`）。
         """
         return self._impl.beta_radial(kappa)
 
@@ -874,19 +877,23 @@ class Session(PwprojOps):
         """物种 ``kappa`` 的 KB 耦合矩阵 ``D_ij``：``(nproj²,)`` float64（**Hartree**，按行摊平）。
 
         ragged flat 存法：读侧按 ``nproj×nproj`` reshape。与 ``kb_c()`` 的关系是「逐物种块」vs「全局块
-        对角」。
+        对角」。**MPI/GPU-only 存储口径**（25d-3b：C++ 全链写-only，threads 零读写）。
         """
         return self._impl.projector_coupling(kappa)
 
     def grid_radius(self, kappa: int) -> NDArray[np.float64]:
-        """物种 ``kappa`` 的赝势径向网格 ``r_k``：``(nmesh,)`` float64，单位 **Bohr**（UPF 自带，不插值）。"""
+        """物种 ``kappa`` 的赝势径向网格 ``r_k``：``(nmesh,)`` float64，单位 **Bohr**（UPF 自带，不插值）。
+
+        **MPI/GPU-only 存储口径**（25d-3b：threads 轨径向网格由 :meth:`pwproj_grid_radius` 提供）。
+        """
         return self._impl.grid_radius(kappa)
 
     def grid_weights(self, kappa: int) -> NDArray[np.float64]:
         """物种 ``kappa`` 的径向求积权重：``(nmesh,)`` float64，单位 **Bohr²**。
 
         与 ``grid_radius`` 配对：``∫f(r)dr ≈ Σ_k f(r_k)·w_k``（``r²`` 已按 UPF 约定吸收进 ``r·β`` /
-        ``4πr²ρ`` 表，故测度不再乘 ``r²``）。
+        ``4πr²ρ`` 表，故测度不再乘 ``r²``）。**MPI/GPU-only 存储口径**（25d-3b：threads 轨消费
+        :meth:`pwproj_grid_weights`）。
         """
         return self._impl.grid_weights(kappa)
 

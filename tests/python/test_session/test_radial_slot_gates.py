@@ -1,0 +1,217 @@
+"""25d-3b：径向槽族统一的三个正确性/兼容门（threads 轨消费 pwproj F 组）。
+
+被测四件事：
+
+1. **β 升序硬门**：UPF 解析器只保证 index 升序、不保证 l 非降；``init_pwproj_tables`` /
+   ``init_gplusk_ekin_kb``（KB 驻留链）遇到 l 下降的 β 袋抛 ``ValueError`` 并指明物种/通道；
+2. **resample 消费拒绝门**（裁决④ pin A 路线）：``init_pwproj_tables(resample_q_max≠None)`` 后
+   threads 的 kb_from_pwproj / forces / stress 消费入口明确拒绝（错误文案自描述重建 A 路线入口）；
+3. **A 路线默认不被拒**：``resample_q_max=None`` 的表来源 = A 路线，同入口正常放行；
+4. **threads 应力 pwproj_ready 守卫**：消费 F 组径向表的三个应力原语（local/nonlocal/nlcc）
+   在未 ``allocate_pwproj`` 时明确报错（点明 ``allocate_pwproj``，不露 C++ prepare 原文）。
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from si_fixtures import (
+    PP_PATH,
+    SI_ANGULAR,
+    SI_CUTOFF_RHO,
+    SI_EXPANSION,
+    SI_KWEIGHTS,
+    SI_NBAND,
+    SI_SPECIES_INDEX,
+    make_session,
+    read_upf,
+)
+
+from adm.session import Session, init_gplusk_ekin_kb, init_pwproj_tables
+from adm.session._stress import allocate_stress, calc_stress
+
+
+def _session_with_forces(upf: dict) -> Session:
+    """setup + eigensolve/kb/rho/potential/forces（未 allocate_pwproj 的 threads session）。"""
+    session = make_session()
+    session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
+    session.allocate_kb(SI_ANGULAR, 2)
+    session.allocate_rho()
+    session.allocate_potential()
+    session.allocate_forces(
+        2,
+        [SI_ANGULAR],
+        [int(np.asarray(upf["mesh"]["r"]).size)],
+        np.zeros(1, dtype=np.uint8),
+        SI_SPECIES_INDEX,
+        SI_CUTOFF_RHO,
+    )
+    return session
+
+
+def _descending_bag() -> dict:
+    """构造解析器原序 l 下降的 β 袋（l=1 排到 l=0 之前）；UPF 解析器按 index 排序可产生。"""
+    upf = read_upf(PP_PATH)
+    betas = list(upf["nonlocal"]["beta"])
+    descending = [beta for beta in betas if int(beta["angular_momentum"]) > 0] + [
+        beta for beta in betas if int(beta["angular_momentum"]) == 0
+    ]
+    assert int(descending[0]["angular_momentum"]) > int(descending[-1]["angular_momentum"])
+    bag = dict(upf)
+    bag["nonlocal"] = dict(upf["nonlocal"], beta=descending)
+    return bag
+
+
+def test_beta_l_order_must_be_non_descending() -> None:
+    """l 下降的 β 袋被拒（ValueError 指明物种/通道），禁静默排序掩盖行序差异。"""
+    session = Session()
+    try:
+        session.setup(
+            np.ravel(np.eye(3) * 12.0, order="C"), 4.0, np.zeros((1, 3), dtype=np.float64)
+        )
+        session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
+        session.allocate_kb(SI_ANGULAR, 2)
+        session.allocate_rho()
+        session.allocate_potential()
+        bag = _descending_bag()
+        session.allocate_forces(
+            2,
+            [SI_ANGULAR],
+            [int(np.asarray(bag["mesh"]["r"]).size)],
+            np.zeros(1, dtype=np.uint8),
+            SI_SPECIES_INDEX,
+            4.0 * 4.0,
+        )
+        with pytest.raises(ValueError, match=r"物种 0 的 β 通道 .*l=.*之后下降"):
+            init_pwproj_tables(session, [bag])
+    finally:
+        session.clean()
+
+
+def test_kb_resident_chain_hits_beta_order_gate() -> None:
+    """KB 驻留初始化同链（init_gplusk_ekin_kb → init_pwproj_tables）同样命中升序硬门。"""
+    session = Session()
+    try:
+        session.setup(
+            np.ravel(np.eye(3) * 12.0, order="C"), 4.0, np.zeros((1, 3), dtype=np.float64)
+        )
+        session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
+        session.allocate_kb(SI_ANGULAR, 2)
+        session.allocate_rho()
+        session.allocate_potential()
+        bag = _descending_bag()
+        session.allocate_forces(
+            2,
+            [SI_ANGULAR],
+            [int(np.asarray(bag["mesh"]["r"]).size)],
+            np.zeros(1, dtype=np.uint8),
+            SI_SPECIES_INDEX,
+            4.0 * 4.0,
+        )
+        positions = np.array([[0.0, 0.0, 0.0], [2.7, 2.7, 2.7]], dtype=np.float64)
+        with pytest.raises(ValueError, match="l=.*之后下降"):
+            init_gplusk_ekin_kb(
+                session, [bag], SI_SPECIES_INDEX, positions, np.zeros((1, 3), dtype=np.float64)
+            )
+    finally:
+        session.clean()
+
+
+def test_resampled_tables_rejected_by_threads_consumers() -> None:
+    """resample_q_max≠None 后：kb_from_pwproj / forces / stress 消费入口都明确拒绝。"""
+    upf = read_upf(PP_PATH)
+    session = _session_with_forces(upf)
+    try:
+        init_pwproj_tables(session, [upf], resample_q_max=6.0)
+        allocate_stress(session, 0.2)
+        impl = session._impl
+        with pytest.raises(RuntimeError, match="resample_q_max"):
+            impl.forces(
+                SI_SPECIES_INDEX,
+                [SI_ANGULAR],
+                np.zeros(1, dtype=np.uint8),
+                [np.full(SI_NBAND, 2.0)],
+                SI_KWEIGHTS,
+                0.2,
+            )
+        with pytest.raises(RuntimeError, match="resample_q_max"):
+            impl.stress_kinetic(0, np.zeros(SI_NBAND))
+        with pytest.raises(RuntimeError, match="resample_q_max"):
+            impl.stress_nonlocal(
+                0,
+                np.zeros(SI_NBAND),
+                [SI_ANGULAR],
+                np.zeros((SI_NBAND, 8), dtype=np.complex128),
+            )
+        with pytest.raises(RuntimeError, match="resample_q_max"):
+            impl.stress_local(0.0)
+        with pytest.raises(RuntimeError, match="resample_q_max"):
+            impl.stress_nlcc(0.0)
+        with pytest.raises(RuntimeError, match="resample_q_max"):
+            calc_stress(
+                session,
+                [np.zeros(SI_NBAND)],
+                SI_KWEIGHTS,
+                {"hartree": 0.0, "xc": 0.0, "vloc": 0.0},
+                [SI_ANGULAR],
+                ewald={},
+            )
+        positions = np.array([[0.0, 0.0, 0.0], [2.7, 2.7, 2.7]], dtype=np.float64)
+        with pytest.raises(RuntimeError, match="resample_q_max"):
+            init_gplusk_ekin_kb(
+                session, [upf], SI_SPECIES_INDEX, positions, np.zeros((1, 3), dtype=np.float64)
+            )
+        # 拒绝文案自描述：点名回 A 路线重建表的入口。
+        with pytest.raises(RuntimeError, match=r"init_pwproj_tables\(\.\.\., resample_q_max=None\)"):
+            impl.forces(
+                SI_SPECIES_INDEX,
+                [SI_ANGULAR],
+                np.zeros(1, dtype=np.uint8),
+                [np.full(SI_NBAND, 2.0)],
+                SI_KWEIGHTS,
+                0.2,
+            )
+    finally:
+        session.clean()
+
+
+def test_a_route_tables_pass_the_gate() -> None:
+    """resample_q_max=None（A 路线）不被 resample 门拒；重调 A 路线表可解除拒绝。"""
+    upf = read_upf(PP_PATH)
+    session = _session_with_forces(upf)
+    try:
+        init_pwproj_tables(session, [upf], resample_q_max=6.0)
+        allocate_stress(session, 0.2)
+        with pytest.raises(RuntimeError, match="resample_q_max"):
+            session._impl.stress_kinetic(0, np.zeros(SI_NBAND))
+        init_pwproj_tables(session, [upf], resample_q_max=None)
+        allocate_stress(session, 0.2)
+        status, stress_6 = session._impl.stress_kinetic(0, np.zeros(SI_NBAND))
+        assert int(status) == 0, f"stress_kinetic 返回非 OK：{status}"
+        assert np.asarray(stress_6).shape == (6,)
+    finally:
+        session.clean()
+
+
+def test_radial_stress_primitives_require_allocate_pwproj() -> None:
+    """未 allocate_pwproj：消费 F 组径向表的三个应力原语报错点明 allocate_pwproj。"""
+    upf = read_upf(PP_PATH)
+    session = _session_with_forces(upf)
+    try:
+        allocate_stress(session, 0.2)
+        impl = session._impl
+        for name, call in {
+            "stress_nonlocal": lambda: impl.stress_nonlocal(
+                0, np.zeros(SI_NBAND), [SI_ANGULAR], np.zeros((SI_NBAND, 1), dtype=np.complex128)
+            ),
+            "stress_local": lambda: impl.stress_local(0.0),
+            "stress_nlcc": lambda: impl.stress_nlcc(0.0),
+        }.items():
+            with pytest.raises(RuntimeError) as caught:
+                call()
+            message = str(caught.value)
+            assert name in message and "allocate_pwproj" in message, message
+            assert "prepare_stress" not in message, message
+    finally:
+        session.clean()
