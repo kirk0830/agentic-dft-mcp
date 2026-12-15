@@ -21,11 +21,12 @@
 #include "adm/scf/stress.h"
 
 #include "allocation_probe.h"
+#include "kb_projection_support.h"
 
 // 解析应力第五子卡：Kleinman-Bylander 非局域赝势项（report ⑤）+ ∂β̃/∂ε 导数核 + 投影子重叠
 // q_ab = P†P（后者只作钉死 report 陷阱的操作数）。硬门：
 //  1. 径向导数核 R_p'(|q|) 对单点网格闭式锚点与多点中心差分；
-//  2. ∂P/∂ε 逐列对 calc_kb_factorization 的**独立**中心差分（同时钉死相位应变不变）；
+//  2. ∂P/∂ε 逐列对 KB 序投影 的**独立**中心差分（同时钉死相位应变不变）；
 //  3. 组装对 Python 独立前向 FD（tools/gen_stress_nonlocal_golden.py；固定 G 集合，只仿射变形）；
 //  4. 退化算例在测试侧完全独立重建 P/C/能量并 FD（含 G+k=0 行与 report ⑤ 的 q 项）；
 //  5. 通量符号 / 错系数 / report ⑤ 的 −ε_nk·q_ab 项由 golden 的 FD 与三个错值永久钉死；
@@ -402,7 +403,7 @@ std::array<double, 6> call_nonlocal(const adm::CommunicationDomain& cd,
     return to_array(std::span<const double>(output.data(), 6));
 }
 
-//: calc_kb_factorization 的 scratch（FD 对照用；与 kb.h 同一组七个缓冲区 + 两个输出）。
+//: KB 序投影结果容器（FD 对照用；数值来自生产 calc_pwproj + 测试侧置换/组装）。
 struct FactorizationScratch {
     std::vector<double> g_norm;
     std::vector<double> unit_vectors;
@@ -430,11 +431,18 @@ FactorizationScratch make_factorization_scratch(std::size_t ng, std::size_t nmes
 
 void call_factorization(const NonlocalGolden& golden, std::span<const double> g_shifted,
                         std::span<const double> atom_positions, FactorizationScratch& scratch) {
-    adm::calc_kb_factorization(
-        golden.beta_radial, golden.angular_momenta, golden.projector_coupling, atom_positions,
-        g_shifted, golden.grid_radius, golden.grid_weights, scratch.g_norm, scratch.unit_vectors,
-        scratch.integrand, scratch.radial_fourier, scratch.channel_fourier, scratch.atom_phase,
-        scratch.projectors, scratch.channel_coupling);
+    const std::size_t natom = atom_positions.size() / 3;
+    std::vector<std::size_t> atoms(natom);
+    for (std::size_t atom = 0; atom < natom; ++atom) {
+        atoms[atom] = atom;
+    }
+    const adm_test::KbSpeciesInput input{golden.beta_radial,        golden.angular_momenta,
+                                         golden.projector_coupling, golden.grid_radius,
+                                         golden.grid_weights,       atoms};
+    const adm_test::KbProjection result = adm_test::build_kb_projection(
+        std::span<const adm_test::KbSpeciesInput>(&input, 1), atom_positions, g_shifted);
+    scratch.projectors = result.projectors;
+    scratch.channel_coupling = result.coupling;
 }
 
 // --- 应变矩阵工具（FD 口径与 stress-01..04 相同）------------------------------------------
@@ -632,7 +640,7 @@ TEST(KbRadialDerivativeTest, GaussianBetaMatchesContinuousTransform) {
 }
 
 // =====================================================================================
-// 硬门 2：∂P/∂ε 逐列对 calc_kb_factorization 的独立中心差分
+// 硬门 2：∂P/∂ε 逐列对 KB 序投影 的独立中心差分
 // =====================================================================================
 TEST(KbProjectorDerivativeTest, MatchesFiniteDifferenceOfFactorization) {
     const adm::CommunicationDomain cd;
@@ -1216,15 +1224,15 @@ TEST(KbDegenerateFiniteDifferenceTest, AssemblyMatchesIndependentEnergyDerivativ
         const Complex expected = reference_projectors[index];
         EXPECT_NEAR(check_scratch.projectors[index].real(), expected.real(),
                     ANCHOR_TOL * std::max(1.0, std::abs(expected)))
-            << "测试侧 P 与 calc_kb_factorization 不一致 index=" << index;
+            << "测试侧 P 与 KB 序投影 不一致 index=" << index;
         EXPECT_NEAR(check_scratch.projectors[index].imag(), expected.imag(),
                     ANCHOR_TOL * std::max(1.0, std::abs(expected)))
-            << "测试侧 P 与 calc_kb_factorization 不一致 index=" << index;
+            << "测试侧 P 与 KB 序投影 不一致 index=" << index;
     }
     for (std::size_t index = 0; index < rank * rank; ++index) {
         EXPECT_NEAR(check_scratch.channel_coupling[index], coupling[index],
                     ANCHOR_TOL * std::max(1.0, std::abs(coupling[index])))
-            << "测试侧 C 与 calc_kb_factorization 不一致 index=" << index;
+            << "测试侧 C 与 KB 序投影 不一致 index=" << index;
     }
 
     // ② 本 rank 的 G 切片（becp 是全局契约，不切）。

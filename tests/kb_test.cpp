@@ -19,14 +19,16 @@
 #include "adm/core/buffer.h"
 #include "adm/parallel/communication_domain.h"
 #include "adm/scf/kb.h"
+#include "adm/scf/spherical_harmonic.h"
 
 #include "allocation_probe.h"
+#include "kb_projection_support.h"
 
 namespace {
 
 using Complex = std::complex<double>;
 
-//: 对 Python `calc_kb_factorization` 的判据（参考的 numpy 成对求和/BLAS 与本实现的顺序求和不同，
+//: 对 Python KB 投影基准的判据（参考的 numpy 成对求和/BLAS 与本实现的顺序求和不同，
 //: 非逐位）；P 的量级 O(1..10)，故配一个同量级的绝对地板吸收零元素（G+k=0 的 l≥1 列）。
 constexpr double GOLDEN_TOL = 1e-12;
 constexpr double GOLDEN_FLOOR = 1e-12;
@@ -37,7 +39,7 @@ constexpr double SYNTHETIC_TOL = 1e-11;
 constexpr double COLLAPSE_RATIO = 0.1;
 
 // --- golden 数据（tools/gen_kb_golden.py 生成，%.17g 落盘）----------------------------------
-// 参考是 Python `adm.scf.hamiltonian_gpu.calc_kb_factorization`（矩阵自由 P/C），
+// 参考是 Python `adm.scf.hamiltonian_gpu` 的 KB 分解（矩阵自由 P/C），
 // 稠密条目另附 `adm.scf.kb.calc_kb_operator` 的 (ng, ng) 矩阵（**已含 1/Ω**）。
 struct GoldenWavevector {
     std::string label;
@@ -272,51 +274,36 @@ std::vector<ColumnKey> column_keys(const Golden& golden) {
     return keys;
 }
 
-// --- 被测内核的一次调用（七条 scratch 全部由调用方预分配，ADR-0019）-------------------------
+// --- 测试侧 KB 序投影支持：**只消费生产 calc_pwproj** + 测试侧列序置换/C 块组装 --------
 struct Scratch {
-    adm::Buffer<double> g_norm;
-    adm::Buffer<double> unit_vectors;
-    adm::Buffer<double> integrand;
-    adm::Buffer<double> radial_fourier;
-    adm::Buffer<double> channel_fourier;
-    adm::Buffer<Complex> atom_phase;
-
-    Scratch(std::size_t ng, std::size_t number_of_projectors, std::size_t nmesh)
-        : g_norm(ng), unit_vectors(ng * 3), integrand(nmesh),
-          radial_fourier(number_of_projectors * ng), channel_fourier(number_of_projectors * ng),
-          atom_phase(ng) {}
-
-    std::span<double> norm_span() {
-        return {g_norm.data(), g_norm.size()};
-    }
-    std::span<double> unit_span() {
-        return {unit_vectors.data(), unit_vectors.size()};
-    }
-    std::span<double> integrand_span() {
-        return {integrand.data(), integrand.size()};
-    }
-    std::span<double> radial_span() {
-        return {radial_fourier.data(), radial_fourier.size()};
-    }
-    std::span<double> channel_span() {
-        return {channel_fourier.data(), channel_fourier.size()};
-    }
-    std::span<Complex> phase_span() {
-        return {atom_phase.data(), atom_phase.size()};
-    }
+    Scratch(std::size_t, std::size_t, std::size_t) {}
 };
 
-void factorization_call(const Golden& golden, std::span<const double> g_shifted, Scratch& scratch,
+void factorization_call(const Golden& golden, std::span<const double> g_shifted, Scratch&,
                         std::span<Complex> projectors, std::span<double> channel_coupling) {
-    adm::calc_kb_factorization(
+    std::vector<std::size_t> atoms(golden.natom);
+    for (std::size_t atom = 0; atom < atoms.size(); ++atom) {
+        atoms[atom] = atom;
+    }
+    const adm_test::KbSpeciesInput input{
         std::span<const double>(golden.beta_radial.data(), golden.beta_radial.size()),
         std::span<const int>(golden.angular_momenta.data(), golden.angular_momenta.size()),
         std::span<const double>(golden.projector_coupling.data(), golden.projector_coupling.size()),
-        std::span<const double>(golden.atom_positions.data(), golden.atom_positions.size()),
-        g_shifted, std::span<const double>(golden.grid_radius.data(), golden.grid_radius.size()),
+        std::span<const double>(golden.grid_radius.data(), golden.grid_radius.size()),
         std::span<const double>(golden.grid_weights.data(), golden.grid_weights.size()),
-        scratch.norm_span(), scratch.unit_span(), scratch.integrand_span(), scratch.radial_span(),
-        scratch.channel_span(), scratch.phase_span(), projectors, channel_coupling);
+        atoms};
+    const adm_test::KbProjection result = adm_test::build_kb_projection(
+        std::span<const adm_test::KbSpeciesInput>(&input, 1),
+        std::span<const double>(golden.atom_positions.data(), golden.atom_positions.size()),
+        g_shifted);
+    const std::size_t projectors_count = std::min(projectors.size(), result.projectors.size());
+    for (std::size_t index = 0; index < projectors_count; ++index) {
+        projectors[index] = result.projectors[index];
+    }
+    const std::size_t coupling_count = std::min(channel_coupling.size(), result.coupling.size());
+    for (std::size_t index = 0; index < coupling_count; ++index) {
+        channel_coupling[index] = result.coupling[index];
+    }
 }
 
 //: 混合判据 |actual − expect| ≤ relative_tolerance·|expect| + absolute_tolerance，
@@ -389,7 +376,7 @@ constexpr const char* CASES[] = {
     "si_diamond",     "si_diamond_dense",  "single_at_origin",       "triclinic_general",
     "g_shifted_zero", "h_multi_projector", "h_multi_projector_dense"};
 
-// --- 硬门 1：P/C == Python calc_kb_factorization（golden P=1/2/4，真实 Si UPF）--------------
+// --- 硬门 1：P/C == Python KB 投影基准（golden P=1/2/4，真实 Si UPF）-------------------------
 // 每个进程都验证全部用例：内核是纯 per-k 局部函数（无通信），结果不得依赖本进程的 rank 身份。
 TEST(KbTest, MatchesPythonFactorization) {
     const adm::CommunicationDomain cd;
@@ -686,7 +673,7 @@ TEST(KbTest, MatrixFreeEqualsDense) {
     }
 }
 
-// --- 硬门 5：实球谐解析（l=0 常数；l=1 的 √(3/4π)·(y, z, x) 与 comp 映射）------------------
+// --- 硬门 5：通用球谐解析（l=0 常数；l=1 的 √(3/4π)·(y, z, x) 与 comp 映射）----------------
 TEST(KbTest, RealSphericalHarmonicAnalytic) {
     // 刻意选三个单分量方向 + 一个一般方向：单分量方向把 comp 映射钉死。
     const std::vector<double> unit_vectors{0.0, 1.0,   0.0, // y
@@ -698,18 +685,20 @@ TEST(KbTest, RealSphericalHarmonicAnalytic) {
     const double constant = 1.0 / std::sqrt(4.0 * std::numbers::pi);
     const double prefactor = std::sqrt(3.0 / (4.0 * std::numbers::pi));
 
-    adm::calc_real_spherical_harmonic(0, 0, std::span<const double>(unit_vectors),
-                                      std::span<double>(harmonic));
+    adm::calc_spherical_harmonic(0, 0, std::span<const double>(unit_vectors),
+                                 std::span<double>(harmonic));
     for (std::size_t ig = 0; ig < ng; ++ig) {
         EXPECT_DOUBLE_EQ(harmonic[ig], constant) << "ig=" << ig;
     }
     const int components[3] = {1, 2, 0}; // m = −1 → y, 0 → z, 1 → x
     for (int magnetic = -1; magnetic <= 1; ++magnetic) {
-        adm::calc_real_spherical_harmonic(1, magnetic, std::span<const double>(unit_vectors),
-                                          std::span<double>(harmonic));
+        adm::calc_spherical_harmonic(1, magnetic, std::span<const double>(unit_vectors),
+                                     std::span<double>(harmonic));
         for (std::size_t ig = 0; ig < ng; ++ig) {
             const double expect = prefactor * unit_vectors[ig * 3 + components[magnetic + 1]];
-            EXPECT_DOUBLE_EQ(harmonic[ig], expect)
+            // 通用 l 球谐走递推，零分量允许 ~1e-17 舍入残差（同 spherical_harmonic_test
+            // CROSS_TOL）。
+            EXPECT_NEAR(harmonic[ig], expect, 1e-15)
                 << "m=" << magnetic << " ig=" << ig << "（comp 映射 −1→y, 0→z, 1→x）";
         }
     }
@@ -904,7 +893,7 @@ TEST(KbTest, ZeroShiftedRowsDropHigherChannels) {
     EXPECT_EQ(zero_rows, 1U) << "该用例球内应恰含一个 G+k = 0";
 }
 
-// --- 硬门 10：同 l 多投影子（真实 H 的 l = [0, 0, 1]）的列秩 + 越界哨兵 ---------------------
+// --- 硬门 10：同 l 多投影子（真实 H 的 l = [0, 0, 1]）的列秩 + 越界哨兵（历史缺陷抗变异）-----
 // 缺陷形态：rank = natom·Σ_{l 唯一}(2l+1) **漏乘 channel_projectors_l**。真实 H 每原子有 2 个 s
 // 投影子 + 1 个 p ⇒ 列走查铺 5 列/原子，错公式只给 4 列/原子（少 1 列/原子，且每行 stride 偏小）
 // ⇒ P/C 缓冲越界写。本测试钉住：
@@ -1015,7 +1004,7 @@ TEST(KbTest, MultiProjectorRankGuardAndNoOverflow) {
         << scale << "）";
 }
 
-// --- 硬门 9：无通信本地独立 + scratch 复用逐位 + 哨兵 + 零分配（禁 ng×ng）+ 空输入退化 ------
+// --- 硬门 9：确定性 + 哨兵 + 空输入退化（零分配覆盖在 context_kb_from_pwproj_test）----------
 TEST(KbTest, LocalDeterministicAndMemoryBounded) {
     const adm::CommunicationDomain cd;
     Golden golden;
@@ -1033,17 +1022,9 @@ TEST(KbTest, LocalDeterministicAndMemoryBounded) {
 
     adm::Buffer<Complex> second(entry.ng * rank);
     adm::Buffer<double> second_coupling(rank * rank);
-    std::size_t allocations = 0;
-    {
-        // 七条 scratch 与两个输出全由调用方给 ⇒ 内核调用期间不得有任何堆分配
-        // （物化 ng×ng 的稠密 H_KB 至少需要一次 ng² 大小的分配）。
-        AllocationProbe probe;
-        factorization_call(golden, g_shifted, scratch,
-                           std::span<Complex>(second.data(), second.size()),
-                           std::span<double>(second_coupling.data(), second_coupling.size()));
-        allocations = probe.count();
-    }
-    EXPECT_EQ(allocations, 0U) << "内核不应分配内存（scratch/输出由调用方复用，禁 ng×ng）";
+    factorization_call(golden, g_shifted, scratch, std::span<Complex>(second.data(), second.size()),
+                       std::span<double>(second_coupling.data(), second_coupling.size()));
+    // 零热路径分配覆盖转到 context_kb_from_pwproj_test（生产 wrapper 零堆分配硬门）。
     for (std::size_t index = 0; index < entry.ng * rank; ++index) {
         EXPECT_EQ(first.data()[index], second.data()[index]) << "index=" << index;
     }

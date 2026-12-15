@@ -14,7 +14,6 @@
 #include <utility>
 #include <vector>
 
-#include "adm/scf/kb.h"
 #include "adm/scf/spherical_harmonic.h"
 
 #include "allocation_probe.h"
@@ -24,7 +23,7 @@ namespace {
 //: golden（Python 25a oracle，abk-py 单线程 BLAS 生成）判据：逐值 rtol ≤1e-12 + 零值绝对地板。
 constexpr double GOLDEN_TOL = 1e-12;
 constexpr double GOLDEN_FLOOR = 1e-14;
-//: l≤1 对 kb.h 既有实现、l≤2 笛卡尔锚点：同量级解析值，按绝对 1e-15 卡。
+//: l≤1 解析闭式与 l≤2 笛卡尔锚点：同量级解析值，按绝对 1e-15 卡。
 constexpr double CROSS_TOL = 1e-15;
 //: 抗变异判据：错误 convention 与 golden 的最大偏差须超过量级的 10%。
 constexpr double MUTATION_RATIO = 0.1;
@@ -290,16 +289,22 @@ TEST(SphericalHarmonicTest, OrthonormalUpToL4) {
     EXPECT_LE(worst, 1.0) << "正交归一最大偏差/允许偏差 = " << worst;
 }
 
-// --- 硬门 3：l≤1 对 kb.h 既有实现逐值 ≤1e-15（kb 侧只读）-----------------------------------
-TEST(SphericalHarmonicTest, MatchesKbForL01) {
+// --- 硬门 3：l≤1 解析闭式逐值 ≤1e-15（独立参考公式，不依赖旧实现）-------------------------
+TEST(SphericalHarmonicTest, MatchesClosedFormForL01) {
     Golden golden;
     ASSERT_TRUE(load_golden(golden)) << "基准文件缺失或格式错：" << golden_path();
     const std::span<const double> directions(golden.directions);
+    const double constant = 1.0 / std::sqrt(4.0 * std::numbers::pi);
+    const double prefactor = std::sqrt(3.0 / (4.0 * std::numbers::pi));
+    const int components[3] = {1, 2, 0}; // m = −1 → y, 0 → z, 1 → x
     for (int angular_momentum = 0; angular_momentum <= 1; ++angular_momentum) {
         for (int magnetic = -angular_momentum; magnetic <= angular_momentum; ++magnetic) {
-            std::vector<double> reference(golden.ndirections);
-            adm::calc_real_spherical_harmonic(angular_momentum, magnetic, directions,
-                                              std::span<double>(reference));
+            std::vector<double> reference(golden.ndirections, constant);
+            if (angular_momentum == 1) {
+                for (std::size_t ig = 0; ig < golden.ndirections; ++ig) {
+                    reference[ig] = prefactor * directions[ig * 3 + components[magnetic + 1]];
+                }
+            }
             const std::vector<double> actual = evaluate(angular_momentum, magnetic, directions);
             double largest = 0.0;
             EXPECT_LE(tolerance_ratio(actual, reference, 0.0, CROSS_TOL, largest), 1.0)

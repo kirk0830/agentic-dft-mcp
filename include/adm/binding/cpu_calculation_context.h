@@ -144,7 +144,7 @@ public:
     Buffer<std::complex<double>>& kb_projected() noexcept;
 
     // ---- T3c（forces 驻留绑定，纯追加；T2/T3a/T3b 既有签名不变）----
-    // 备料 D 组：19 条 forces scratch + UPF/positions/charges staging + 驻留 span 表。
+    // 备料 D 组：forces scratch + UPF/positions/charges staging + 驻留 span 表 + KB 物种列偏移。
     // 纯尺寸计算（kb_column_rank/ewald_g_capacity）+ Buffer 构造，不调数值核。须 setup +
     // prepare_eigensolve + prepare_kb（消费 wfc/g_shifted/nband 上界）；可重入。staging 内容由
     // Python 非热点原语填（ADR-0034/0039:142）；整数元数据（species_index/angular/presence）
@@ -182,29 +182,21 @@ public:
     std::span<double> ewald_g_cart() noexcept;                                // 3·cap
     std::span<double> ewald_g_squared() noexcept;                             // cap
     std::span<std::complex<double>> ewald_charge_structure_factor() noexcept; // cap
-    std::span<double> kb_force_g_norm() noexcept;                             // ng_w_max
-    std::span<double> kb_force_unit_vectors() noexcept;                       // 3·ng_w_max
-    std::span<double> kb_force_integrand() noexcept;                          // max_nmesh
-    std::span<double> kb_force_radial_fourier() noexcept;                     // max_nproj·ng_w_max
-    std::span<double> kb_force_channel_fourier() noexcept;                    // max_nproj·ng_w_max
-    std::span<std::complex<double>> kb_force_atom_phase() noexcept;           // ng_w_max
-    std::span<std::complex<double>> kb_force_projectors() noexcept;           // ng_w_max·rank_max
-    std::span<double> kb_force_channel_coupling() noexcept;                   // rank_max²
-    std::span<std::complex<double>> kb_force_projection_local() noexcept;     // rank_max·nb
-    std::span<std::complex<double>> kb_force_projection() noexcept;           // rank_max·nb
-    std::span<std::complex<double>> kb_force_gradient_local() noexcept;       // 3·rank_max·nb
-    std::span<std::complex<double>> kb_force_gradient() noexcept;             // 3·rank_max·nb
+    std::span<std::complex<double>> kb_force_projection_local() noexcept;     // kb_rank·nb
+    std::span<std::complex<double>> kb_force_projection() noexcept;           // kb_rank·nb
+    std::span<std::complex<double>> kb_force_gradient_local() noexcept;       // 3·kb_rank·nb
+    std::span<std::complex<double>> kb_force_gradient() noexcept;             // 3·kb_rank·nb
+    // 全局 KB 物种列块前缀和（长 nspecies+1；由 rank_by_species_ 的 kb_column_rank 计数推出）。
+    std::span<const std::size_t> species_column_offsets() const noexcept;
 
-    // 驻留 span-of-spans 表（纯资源记账）：6 条物种表在 prepare 期定死（Buffer 指针此后稳定），
-    // 2 条 per-k 表**每调用刷新**（wfc front 随 accept_wfc 奇偶交换变指针）。
+    // 驻留 span-of-spans 表（纯资源记账）：2 条逐物种 form factor 表在 prepare 期定死（Buffer
+    // 指针此后稳定），per-k 表**每调用刷新**（wfc front 随 accept_wfc 奇偶交换变指针）。
     std::span<std::span<const std::complex<double>>> vloc_species_views() noexcept;
     std::span<std::span<const std::complex<double>>> core_species_views() noexcept;
-    std::span<std::span<const double>> beta_species_views() noexcept;
-    std::span<std::span<const double>> coupling_species_views() noexcept;
-    std::span<std::span<const double>> radius_species_views() noexcept;
-    std::span<std::span<const double>> weights_species_views() noexcept;
     std::span<std::span<const std::complex<double>>> wfc_band_views() noexcept;
     std::span<std::span<const double>> g_shifted_views() noexcept;
+    // 全局 kb_p(ik) 的 per-k 只读视图表（prepare_kb 期定尺，指针此后稳定）。
+    std::span<std::span<const std::complex<double>>> kb_p_views() noexcept;
 
     // ---- T3c-4b（stress 驻留绑定，纯追加；T2/T3a/T3b/T3c 既有签名不变）----
     // 备料 E 组：七个应力分项的 staging + 导数/通量 scratch + Ewald 表（G 球与 pair 列表）。
@@ -229,8 +221,8 @@ public:
     // E-staging 视图（非 const：内容由 Python 非热点原语填）。长度见各条注释；
     // G 球/结构因子/Ewald 表都是**本 rank 的球内行**，写出界由调用方保证。
     // `kappa` 缺省 0 = 单物种退化（既有单物种调用逐字不变）。
-    std::span<double> stress_g_cart() noexcept;                               // 3·ng_density
-    std::span<double> stress_g_squared() noexcept;                            // ng_density
+    std::span<double> stress_g_cart() noexcept;    // 3·ng_density
+    std::span<double> stress_g_squared() noexcept; // ng_density
     std::span<std::complex<double>> stress_structure_factor(std::size_t kappa = 0) noexcept;
     std::span<std::complex<double>> stress_vxc_g() noexcept;                  // ng_density
     std::span<double> stress_ewald_g_cart() noexcept;                         // 3·cap
@@ -248,22 +240,22 @@ public:
     std::span<double> stress_kb_coupling(std::size_t kappa = 0) noexcept;
 
     // E-scratch（核写）视图；容量按 include/adm/scf/stress.h 的逐项契约。
-    std::span<double> stress_weights() noexcept;                      // ng_density
-    std::span<double> stress_local_deriv_integrand() noexcept;   // nmesh
-    std::span<double> stress_local_radial_derivative() noexcept;      // ng_density
-    std::span<double> stress_local_derivative() noexcept;             // ng_density
-    std::span<double> stress_core_derivative_integrand() noexcept;    // nmesh
-    std::span<double> stress_core_radial_derivative() noexcept;       // ng_density
-    std::span<double> stress_core_derivative() noexcept;              // ng_density
-    std::span<double> stress_ewald_weights() noexcept;                // max(cap, pair_cap)
-    std::span<double> stress_kinetic_weights() noexcept;              // ng_w_max
-    std::span<double> stress_kb_g_norm() noexcept;                    // ng_w_max
-    std::span<double> stress_kb_unit_vectors() noexcept;              // 3·ng_w_max
-    std::span<double> stress_kb_integrand() noexcept;                 // nmesh
-    std::span<double> stress_kb_radial_fourier() noexcept;            // nproj·ng_w_max
-    std::span<double> stress_kb_radial_derivative() noexcept;         // nproj·ng_w_max
-    std::span<double> stress_kb_harmonic() noexcept;                  // ng_w_max
-    std::span<std::complex<double>> stress_kb_atom_phase() noexcept;  // ng_w_max
+    std::span<double> stress_weights() noexcept;                               // ng_density
+    std::span<double> stress_local_deriv_integrand() noexcept;                 // nmesh
+    std::span<double> stress_local_radial_derivative() noexcept;               // ng_density
+    std::span<double> stress_local_derivative() noexcept;                      // ng_density
+    std::span<double> stress_core_derivative_integrand() noexcept;             // nmesh
+    std::span<double> stress_core_radial_derivative() noexcept;                // ng_density
+    std::span<double> stress_core_derivative() noexcept;                       // ng_density
+    std::span<double> stress_ewald_weights() noexcept;                         // max(cap, pair_cap)
+    std::span<double> stress_kinetic_weights() noexcept;                       // ng_w_max
+    std::span<double> stress_kb_g_norm() noexcept;                             // ng_w_max
+    std::span<double> stress_kb_unit_vectors() noexcept;                       // 3·ng_w_max
+    std::span<double> stress_kb_integrand() noexcept;                          // nmesh
+    std::span<double> stress_kb_radial_fourier() noexcept;                     // nproj·ng_w_max
+    std::span<double> stress_kb_radial_derivative() noexcept;                  // nproj·ng_w_max
+    std::span<double> stress_kb_harmonic() noexcept;                           // ng_w_max
+    std::span<std::complex<double>> stress_kb_atom_phase() noexcept;           // ng_w_max
     std::span<std::complex<double>> stress_kb_projector_derivative() noexcept; // ng_w_max·rank
     std::span<std::complex<double>> stress_kb_derivative_local() noexcept;     // nband·rank
 
@@ -407,14 +399,6 @@ private:
     Buffer<double> ewald_g_cart_;
     Buffer<double> ewald_g_squared_;
     Buffer<std::complex<double>> ewald_charge_structure_factor_;
-    Buffer<double> kb_force_g_norm_;
-    Buffer<double> kb_force_unit_vectors_;
-    Buffer<double> kb_force_integrand_;
-    Buffer<double> kb_force_radial_fourier_;
-    Buffer<double> kb_force_channel_fourier_;
-    Buffer<std::complex<double>> kb_force_atom_phase_;
-    Buffer<std::complex<double>> kb_force_projectors_;
-    Buffer<double> kb_force_channel_coupling_;
     Buffer<std::complex<double>> kb_force_projection_local_;
     Buffer<std::complex<double>> kb_force_projection_;
     Buffer<std::complex<double>> kb_force_gradient_local_;
@@ -429,15 +413,13 @@ private:
     std::vector<Buffer<std::complex<double>>> core_form_factor_;
     std::vector<std::span<const std::complex<double>>> vloc_species_views_;
     std::vector<std::span<const std::complex<double>>> core_species_views_;
-    std::vector<std::span<const double>> beta_species_views_;
-    std::vector<std::span<const double>> coupling_species_views_;
-    std::vector<std::span<const double>> radius_species_views_;
-    std::vector<std::span<const double>> weights_species_views_;
     std::vector<std::span<const std::complex<double>>> wfc_band_views_;
     std::vector<std::span<const double>> g_shifted_views_;
+    std::vector<std::span<const std::complex<double>>> kb_p_views_;
     // 逐物种记账（prepare_stress 的逐物种槽位定尺用；prepare_forces 时一次算定）。
     std::vector<std::size_t> rank_by_species_;
     std::vector<std::size_t> atoms_by_species_;
+    std::vector<std::size_t> species_column_offsets_;
     std::size_t natom_forces_ = 0;
     std::size_t nspecies_forces_ = 0;
     double cutoff_rho_hartree_ = 0.0;

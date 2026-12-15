@@ -28,9 +28,11 @@
 #include "adm/scf/kb.h"
 #include "adm/scf/potential.h"
 
+#include "kb_projection_support.h"
+
 // 任务卡 wave-3/16a-6a7：Hψ / KB 在波函数并集布局下的**消费验证**（测试-only）。
 // 输入全部由已验收内核独立产出：a3 `calc_k_local_mapping` 建逐 k 本地 map、a5
-// `calc_k_shifted_kinetic` 产 G+k / kinetic、`calc_kb_factorization` 产 P/C（真实多投影子），
+// `calc_k_shifted_kinetic` 产 G+k / kinetic、`KB 投影基准` 产 P/C（真实多投影子），
 // 再喂 `hpsi_kinetic` / `hpsi_potential` / `hpsi_kb` / `hpsi`。既有 hpsi golden 只读交叉。
 
 namespace {
@@ -586,45 +588,26 @@ void shifted_kinetic(const adm::PlanewaveParallelMapping& map,
     kinetic.assign(kinetic_buf.data(), kinetic_buf.data() + count);
 }
 
-// --- calc_kb_factorization 的七条调用方 scratch（ADR-0019） ----------------------------------
-struct FactorScratch {
-    FactorScratch(std::size_t ng, std::size_t number_of_projectors, std::size_t nmesh)
-        : g_norm(ng), unit_vectors(3 * ng), integrand(nmesh),
-          radial_fourier(number_of_projectors * ng), channel_fourier(number_of_projectors * ng),
-          atom_phase(ng) {}
-
-    adm::Buffer<double> g_norm;
-    adm::Buffer<double> unit_vectors;
-    adm::Buffer<double> integrand;
-    adm::Buffer<double> radial_fourier;
-    adm::Buffer<double> channel_fourier;
-    adm::Buffer<Complex> atom_phase;
-};
-
+// --- 测试侧 KB 序投影支持：只消费生产 calc_pwproj（置换/C 块在 kb_projection_support.h）------
 void factorization(const ProjectorTables& tables, std::span<const double> atom_positions,
                    std::span<const double> g_shifted, std::vector<Complex>& projectors,
                    std::vector<double>& coupling) {
-    const std::size_t ng = g_shifted.size() / 3;
     const std::size_t natom = atom_positions.size() / 3;
-    const std::size_t rank = expected_rank(tables.angular_momenta, natom);
-    FactorScratch scratch(ng, tables.number_of_projectors, tables.grid_radius.size());
-    projectors.assign(ng * rank, Complex(0.0, 0.0));
-    coupling.assign(rank * rank, 0.0);
-    adm::calc_kb_factorization(
+    std::vector<std::size_t> atoms(natom);
+    for (std::size_t atom = 0; atom < atoms.size(); ++atom) {
+        atoms[atom] = atom;
+    }
+    const adm_test::KbSpeciesInput input{
         std::span<const double>(tables.beta_radial.data(), tables.beta_radial.size()),
         std::span<const int>(tables.angular_momenta.data(), tables.angular_momenta.size()),
         std::span<const double>(tables.projector_coupling.data(), tables.projector_coupling.size()),
-        atom_positions, g_shifted,
         std::span<const double>(tables.grid_radius.data(), tables.grid_radius.size()),
         std::span<const double>(tables.grid_weights.data(), tables.grid_weights.size()),
-        std::span<double>(scratch.g_norm.data(), scratch.g_norm.size()),
-        std::span<double>(scratch.unit_vectors.data(), scratch.unit_vectors.size()),
-        std::span<double>(scratch.integrand.data(), scratch.integrand.size()),
-        std::span<double>(scratch.radial_fourier.data(), scratch.radial_fourier.size()),
-        std::span<double>(scratch.channel_fourier.data(), scratch.channel_fourier.size()),
-        std::span<Complex>(scratch.atom_phase.data(), scratch.atom_phase.size()),
-        std::span<Complex>(projectors.data(), projectors.size()),
-        std::span<double>(coupling.data(), coupling.size()));
+        atoms};
+    const adm_test::KbProjection result = adm_test::build_kb_projection(
+        std::span<const adm_test::KbSpeciesInput>(&input, 1), atom_positions, g_shifted);
+    projectors = result.projectors;
+    coupling = result.coupling;
 }
 
 //: 混合判据 |actual − expect| ≤ rel·|expect| + abs，回传最大绝对差。

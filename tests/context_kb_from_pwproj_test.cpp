@@ -23,13 +23,14 @@
 #include "adm/scf/kb.h"
 
 #include "allocation_probe.h"
+#include "kb_projection_support.h"
 
 // wave-14/25d-1：KB 序投影子 P 的**驻留侧就地算**（pwproj 输出 → 列序置换 → 既有 kb_p 槽）。
 // 本文件钉住：
-// ① 对 Python `hamiltonian_gpu.calc_kb_factorization` 的 P **逐列**对照（tests/data/kb 既有
+// ① 对 Python `hamiltonian_gpu.Python KB 投影基准` 的 P **逐列**对照（tests/data/kb 既有
 //    golden：Si 真 β natom=2 多 k 含 Γ、H 同 l 多投影子 [0,0,1] natom=2、G+k=0 退化行），
 //    判据沿 kb_test 的 1e-12 / 地板 1e-12；
-// ② 多物种袋（真实 Si + 真实 H）逐物种块 = 该物种单袋 `calc_kb_factorization` 的列块首尾相接
+// ② 多物种袋（真实 Si + 真实 H）逐物种块 = 该物种单袋 `Python KB 投影基准` 的列块首尾相接
 //    （该 C++ 分解已由 ① 的同一批 golden 钉死在 Python oracle 上），逐列 ≤1e-12；
 // ③ 置换表契约**手工钉死**（l → m → 该物种原子 → 投影子；多物种只挑该物种原子、跨块偏移），
 //    单物种时是纯置换（源列恰为 0..ncol−1 的一个排列）；
@@ -363,30 +364,22 @@ void fill_shifted_from_mapping(adm::CpuCalculationContext& scope, std::size_t ik
     }
 }
 
-//: 参考分解：既有 `calc_kb_factorization`（该 C++ 核已由 tests/data/kb golden 钉在 Python
-//: oracle）。
+//: 参考分解：生产 `calc_pwproj` + 测试侧列序置换/C 块（kb_projection_support.h）。
 std::vector<Complex>
 reference_projectors(std::span<const double> beta_radial, std::span<const int> angular_momenta,
                      std::span<const double> projector_coupling, std::span<const double> positions,
                      std::span<const double> g_shifted, std::span<const double> grid_radius,
                      std::span<const double> grid_weights) {
-    const std::size_t ng = g_shifted.size() / 3;
-    const std::size_t projectors_count = angular_momenta.size();
     const std::size_t natom = positions.size() / 3;
-    const std::size_t rank = adm::kb_column_rank(angular_momenta, natom);
-    std::vector<double> g_norm(ng);
-    std::vector<double> unit_vectors(3 * ng);
-    std::vector<double> integrand(grid_radius.size());
-    std::vector<double> radial_fourier(projectors_count * ng);
-    std::vector<double> channel_fourier(projectors_count * ng);
-    std::vector<Complex> atom_phase(ng);
-    std::vector<Complex> projectors(ng * rank);
-    std::vector<double> channel_coupling(rank * rank);
-    adm::calc_kb_factorization(beta_radial, angular_momenta, projector_coupling, positions,
-                               g_shifted, grid_radius, grid_weights, g_norm, unit_vectors,
-                               integrand, radial_fourier, channel_fourier, atom_phase, projectors,
-                               channel_coupling);
-    return projectors;
+    std::vector<std::size_t> atoms(natom);
+    for (std::size_t atom = 0; atom < natom; ++atom) {
+        atoms[atom] = atom;
+    }
+    const adm_test::KbSpeciesInput input{beta_radial, angular_momenta, projector_coupling,
+                                         grid_radius, grid_weights,    atoms};
+    const adm_test::KbProjection result = adm_test::build_kb_projection(
+        std::span<const adm_test::KbSpeciesInput>(&input, 1), positions, g_shifted);
+    return result.projectors;
 }
 
 //: 逐列 |actual−expect| ≤ tol·|expect| + floor；返回最大绝对差（判据比与最大差都留在返回值里）。
@@ -422,7 +415,7 @@ bool is_permutation(std::span<const std::size_t> mapping, std::size_t size) {
 }
 
 // =================================================================================
-// ① 单物种：kb_p 对 Python `calc_kb_factorization` golden 逐列（Si/H/G+k=0）
+// ① 单物种：kb_p 对 Python `Python KB 投影基准` golden 逐列（Si/H/G+k=0）
 // =================================================================================
 TEST(ContextKbFromPwproj, GoldenSingleSpeciesMatchesPythonOracle) {
     struct Case {

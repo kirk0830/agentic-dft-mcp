@@ -10,6 +10,7 @@
 #include "adm/parallel/comm_ops.h"
 #include "adm/scf/bessel.h"
 #include "adm/scf/kb.h"
+#include "adm/scf/spherical_harmonic.h"
 
 namespace adm {
 namespace {
@@ -30,7 +31,7 @@ bool is_positive_finite(double value) {
     return std::isfinite(value) && value > 0.0;
 }
 
-//: (−i)^l 的精确值（与 kb.cpp 同一实现：整数取模，避免 std::polar 的 6e-17 噪声）。
+//: (−i)^l 的精确值（整数取模，避免 std::polar 的 6e-17 噪声）。
 std::complex<double> kb_channel_phase(int angular_momentum) {
     switch (angular_momentum % 4) {
     case 0:
@@ -622,7 +623,7 @@ void calc_kb_projector_derivative(std::span<const int> angular_momenta,
     }
     const double p_prefactor = kb_p_harmonic_prefactor();
 
-    // 列序与 calc_kb_factorization 完全一致（(l, m, atom, projector)），逐列写出 ∂P。
+    // 列序与 KB 列序（kb.h: (l, m, atom, projector)）一致，逐列写出 ∂P。
     std::size_t column = 0;
     for (int angular_momentum = 0; angular_momentum <= maximum_angular_momentum;
          ++angular_momentum) {
@@ -635,8 +636,8 @@ void calc_kb_projector_derivative(std::span<const int> angular_momenta,
         }
         const std::complex<double> channel_phase = kb_channel_phase(angular_momentum);
         for (int magnetic = -angular_momentum; magnetic <= angular_momentum; ++magnetic) {
-            // Y_lm 复用 kb.h 的唯一实现（不复制球谐公式）；∂Y_lm/∂ε 只对 l = 1 非零。
-            calc_real_spherical_harmonic(angular_momentum, magnetic, unit_vectors, harmonic);
+            // Y_lm 走通用球谐核（不复制球谐公式）；∂Y_lm/∂ε 只对 l = 1 非零。
+            calc_spherical_harmonic(angular_momentum, magnetic, unit_vectors, harmonic);
             // l = 1 的 comp 映射与 kb.h 一致：{−1 → y(1), 0 → z(2), 1 → x(0)}。
             const std::size_t component = magnetic == -1 ? 1U : (magnetic == 0 ? 2U : 0U);
             for (std::size_t atom = 0; atom < natom; ++atom) {

@@ -126,33 +126,75 @@ calc_force_nlcc(const CommunicationDomain& cd, std::span<const double> atom_posi
 
 namespace {
 
+//: 分组判据只看 outer 长度：≤1 ⇒ 单袋覆盖全部原子（不读标签）；>1 ⇒ 按复制标签分组。
+bool in_group(std::size_t species_count, std::span<const std::int32_t> species_index,
+              std::size_t atom, std::size_t kappa) noexcept {
+    return species_count <= 1 || static_cast<std::size_t>(species_index[atom]) == kappa;
+}
+
 //: 逐 k 列表的形状与数值校验（**任何集合通信之前**完成；各 rank 入参必须一致）。
 NonlocalForceStatus validate_nonlocal_inputs(
-    std::span<const double> beta_radial, std::span<const int> angular_momenta,
-    std::span<const double> projector_coupling, std::span<const double> atom_positions,
-    std::span<const double> grid_radius, std::span<const double> grid_weights, double volume,
+    std::span<const std::span<const int>> angular_momenta_by_species,
+    std::span<const std::int32_t> species_index,
+    std::span<const std::size_t> species_column_offsets, double volume,
+    std::span<const std::span<const std::complex<double>>> kb_p, std::span<const double> kb_c,
     std::span<const std::span<const std::complex<double>>> wfc_bands,
     std::span<const std::span<const double>> occupations,
     std::span<const std::span<const double>> g_shifted, std::span<const double> kweights,
-    std::span<double> g_norm, std::span<double> unit_vectors, std::span<double> integrand,
-    std::span<double> radial_fourier, std::span<double> channel_fourier,
-    std::span<std::complex<double>> atom_phase, std::span<std::complex<double>> projectors,
-    std::span<double> channel_coupling, std::span<std::complex<double>> projection_local,
-    std::span<std::complex<double>> projection, std::span<std::complex<double>> gradient_local,
-    std::span<std::complex<double>> gradient, std::span<double> force_result) {
-    if (atom_positions.size() % 3 != 0 || force_result.size() != atom_positions.size()) {
+    std::span<std::complex<double>> projection_local, std::span<std::complex<double>> projection,
+    std::span<std::complex<double>> gradient_local, std::span<std::complex<double>> gradient,
+    std::span<double> force_result) {
+    if (force_result.size() % 3 != 0) {
         return NonlocalForceStatus::BAD_SHAPE;
     }
-    const std::size_t nmesh = grid_radius.size();
-    const std::size_t number_of_projectors = angular_momenta.size();
-    if (grid_weights.size() != nmesh || beta_radial.size() != number_of_projectors * nmesh ||
-        projector_coupling.size() != number_of_projectors * number_of_projectors) {
+    const std::size_t natom = force_result.size() / 3;
+    const std::size_t nspecies = angular_momenta_by_species.size();
+    if (nspecies < 1U || species_column_offsets.size() != nspecies + 1U) {
         return NonlocalForceStatus::BAD_SHAPE;
     }
-    // 同一 l 的多个投影子（H/C/ONCV 赝势的 PP_BETA 就是这种）由共享的 kb_column_rank 正确记账
-    // （rank 已含 channel_projectors 因子），本层不再拒绝；只要求各 scratch 按该 rank 预分配。
+    if (species_index.size() != 0U && species_index.size() != natom) {
+        return NonlocalForceStatus::BAD_SHAPE;
+    }
+    if (nspecies > 1U && species_index.size() != natom) {
+        return NonlocalForceStatus::BAD_SHAPE;
+    }
+    if (nspecies > 1U) {
+        for (const std::int32_t label : species_index) {
+            if (label < 0 || static_cast<std::size_t>(label) >= nspecies) {
+                return NonlocalForceStatus::BAD_SHAPE;
+            }
+        }
+    }
+    if (species_column_offsets[0] != 0U) {
+        return NonlocalForceStatus::BAD_SHAPE;
+    }
+    // 物种列偏移须与共享 kb_column_rank 计数严格一致（多物种块 len 是偏移推出依据）。
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        for (const int value : angular_momenta_by_species[kappa]) {
+            if (value < 0) {
+                return NonlocalForceStatus::BAD_VALUE;
+            }
+        }
+        std::size_t atoms = natom;
+        if (nspecies > 1U) {
+            atoms = 0U;
+            for (std::size_t atom = 0; atom < natom; ++atom) {
+                atoms += in_group(nspecies, species_index, atom, kappa) ? 1U : 0U;
+            }
+        }
+        const std::size_t expected = kb_column_rank(angular_momenta_by_species[kappa], atoms);
+        if (species_column_offsets[kappa + 1U] < species_column_offsets[kappa] ||
+            species_column_offsets[kappa + 1U] - species_column_offsets[kappa] != expected) {
+            return NonlocalForceStatus::BAD_SHAPE;
+        }
+    }
+    const std::size_t rank = species_column_offsets[nspecies];
+    if (kb_c.size() != rank * rank) {
+        return NonlocalForceStatus::BAD_SHAPE;
+    }
     const std::size_t nk = g_shifted.size();
-    if (wfc_bands.size() != nk || occupations.size() != nk || kweights.size() != nk) {
+    if (kb_p.size() != nk || wfc_bands.size() != nk || occupations.size() != nk ||
+        kweights.size() != nk) {
         return NonlocalForceStatus::BAD_SHAPE;
     }
     std::size_t ng_max = 0;
@@ -163,32 +205,25 @@ NonlocalForceStatus validate_nonlocal_inputs(
         }
         const std::size_t ng = g_shifted[ik].size() / 3;
         const std::size_t nband = occupations[ik].size();
-        if (wfc_bands[ik].size() != nband * ng) {
+        if (wfc_bands[ik].size() != nband * ng || kb_p[ik].size() != ng * rank) {
             return NonlocalForceStatus::BAD_SHAPE;
         }
         ng_max = std::max(ng_max, ng);
         nband_max = std::max(nband_max, nband);
     }
-    const std::size_t rank = kb_column_rank(angular_momenta, atom_positions.size() / 3);
-    if (g_norm.size() < ng_max || unit_vectors.size() < 3 * ng_max || integrand.size() < nmesh ||
-        radial_fourier.size() < number_of_projectors * ng_max ||
-        channel_fourier.size() < number_of_projectors * ng_max || atom_phase.size() < ng_max ||
-        projectors.size() < ng_max * rank || channel_coupling.size() < rank * rank ||
-        projection_local.size() < rank * nband_max || projection.size() < rank * nband_max ||
-        gradient_local.size() < 3 * rank * nband_max || gradient.size() < 3 * rank * nband_max) {
+    if (projection_local.size() < rank * nband_max || projection.size() < rank * nband_max ||
+        gradient_local.size() < 3U * rank * nband_max || gradient.size() < 3U * rank * nband_max) {
         return NonlocalForceStatus::BAD_SHAPE;
     }
     if (!is_finite(volume) || !(volume > 0.0)) {
         return NonlocalForceStatus::BAD_VALUE;
     }
-    if (!finite_values(atom_positions) || !finite_values(beta_radial) ||
-        !finite_values(projector_coupling) || !finite_values(grid_radius) ||
-        !finite_values(grid_weights) || !finite_values(kweights)) {
+    if (!finite_values(kb_c) || !finite_values(kweights)) {
         return NonlocalForceStatus::BAD_VALUE;
     }
     for (std::size_t ik = 0; ik < nk; ++ik) {
         if (!finite_values(g_shifted[ik]) || !finite_values(occupations[ik]) ||
-            !finite_complex(wfc_bands[ik])) {
+            !finite_complex(wfc_bands[ik]) || !finite_complex(kb_p[ik])) {
             return NonlocalForceStatus::BAD_VALUE;
         }
     }
@@ -196,100 +231,110 @@ NonlocalForceStatus validate_nonlocal_inputs(
 }
 
 //: F_a^nl = −(1/Ω)Σ_k w_k Σ_n f_nk Σ_{ij} C_ij Re[conj(u_i)A_j + conj(A_i)u_j] 的二次型。
-//: 列序与 calc_kb_factorization 相同（l 升序、m −l..+l、atom、projector），故 C 的 δ_ab 块
-//: 在 rank 行上连续 [base, base+channel_projectors)——逐原子累加，绝不会跨原子误耦合。
-void accumulate_nonlocal_force(std::span<const int> angular_momenta, std::size_t rank,
-                               std::size_t natom, std::size_t nband, double weight,
-                               std::span<const double> occupations,
-                               std::span<const double> channel_coupling,
+//: 列序与 KB 列序 (l,m,atom,projector) 一致；全局 kb_c 是物种块对角，故按物种列块偏移循环，
+//: 逐原子累加，绝不会跨原子误耦合。
+void accumulate_nonlocal_force(std::span<const std::span<const int>> angular_momenta_by_species,
+                               std::span<const std::int32_t> species_index,
+                               std::span<const std::size_t> species_column_offsets,
+                               std::size_t rank, std::size_t natom, std::size_t nband,
+                               double weight, std::span<const double> occupations,
+                               std::span<const double> kb_c,
                                std::span<const std::complex<double>> projection,
                                std::span<const std::complex<double>> gradient,
                                std::span<double> force_result) {
-    int maximum_angular_momentum = -1;
-    for (const int value : angular_momenta) {
-        maximum_angular_momentum =
-            value > maximum_angular_momentum ? value : maximum_angular_momentum;
-    }
-    std::size_t column = 0;
-    for (int angular_momentum = 0; angular_momentum <= maximum_angular_momentum;
-         ++angular_momentum) {
-        std::size_t channel_projectors = 0;
-        for (const int value : angular_momenta) {
-            channel_projectors += value == angular_momentum ? 1U : 0U;
-        }
-        if (channel_projectors == 0) {
+    const std::size_t nspecies = angular_momenta_by_species.size();
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        const std::span<const int> angular_momenta = angular_momenta_by_species[kappa];
+        const std::size_t block_stop = species_column_offsets[kappa + 1U];
+        if (species_column_offsets[kappa] == block_stop) {
             continue;
         }
-        for (int magnetic = -angular_momentum; magnetic <= angular_momentum; ++magnetic) {
-            for (std::size_t atom = 0; atom < natom; ++atom) {
-                for (std::size_t component = 0; component < 3; ++component) {
-                    double quadratic = 0.0;
-                    for (std::size_t band = 0; band < nband; ++band) {
-                        // 占据 f_nk 只在这里出现**一次**（乘进二次型，不是 f_n²）。
-                        const double occupation = occupations[band];
-                        if (occupation == 0.0) {
-                            continue;
-                        }
-                        double band_sum = 0.0;
-                        for (std::size_t row = 0; row < channel_projectors; ++row) {
-                            const std::size_t source = column + row;
-                            const std::complex<double>& value_u =
-                                gradient[(source * nband + band) * 3 + component];
-                            const std::complex<double> value_a = projection[source * nband + band];
-                            for (std::size_t other = 0; other < channel_projectors; ++other) {
-                                const std::size_t target = column + other;
-                                const double coupling = channel_coupling[source * rank + target];
-                                if (coupling == 0.0) {
-                                    continue;
-                                }
-                                // conj(u_source)·A_target + conj(A_source)·u_target（两项禁漏）。
-                                const std::complex<double> term =
-                                    std::conj(value_u) * projection[target * nband + band] +
-                                    std::conj(value_a) *
-                                        gradient[(target * nband + band) * 3 + component];
-                                band_sum += coupling * term.real();
-                            }
-                        }
-                        quadratic += occupation * band_sum;
+        int maximum_angular_momentum = -1;
+        for (const int value : angular_momenta) {
+            maximum_angular_momentum =
+                value > maximum_angular_momentum ? value : maximum_angular_momentum;
+        }
+        std::size_t column = species_column_offsets[kappa];
+        for (int angular_momentum = 0; angular_momentum <= maximum_angular_momentum;
+             ++angular_momentum) {
+            std::size_t channel_projectors = 0;
+            for (const int value : angular_momenta) {
+                channel_projectors += value == angular_momentum ? 1U : 0U;
+            }
+            if (channel_projectors == 0) {
+                continue;
+            }
+            for (int magnetic = -angular_momentum; magnetic <= angular_momentum; ++magnetic) {
+                for (std::size_t atom = 0; atom < natom; ++atom) {
+                    if (!in_group(nspecies, species_index, atom, kappa)) {
+                        continue;
                     }
-                    force_result[atom * 3 + component] -= weight * quadratic;
+                    for (std::size_t component = 0; component < 3; ++component) {
+                        double quadratic = 0.0;
+                        for (std::size_t band = 0; band < nband; ++band) {
+                            // 占据 f_nk 只在这里出现**一次**（乘进二次型，不是 f_n²）。
+                            const double occupation = occupations[band];
+                            if (occupation == 0.0) {
+                                continue;
+                            }
+                            double band_sum = 0.0;
+                            for (std::size_t row = 0; row < channel_projectors; ++row) {
+                                const std::size_t source = column + row;
+                                const std::complex<double>& value_u =
+                                    gradient[(source * nband + band) * 3 + component];
+                                const std::complex<double> value_a =
+                                    projection[source * nband + band];
+                                for (std::size_t other = 0; other < channel_projectors; ++other) {
+                                    const std::size_t target = column + other;
+                                    const double coupling = kb_c[source * rank + target];
+                                    if (coupling == 0.0) {
+                                        continue;
+                                    }
+                                    // conj(u_source)·A_target +
+                                    // conj(A_source)·u_target（两项禁漏）。
+                                    const std::complex<double> term =
+                                        std::conj(value_u) * projection[target * nband + band] +
+                                        std::conj(value_a) *
+                                            gradient[(target * nband + band) * 3 + component];
+                                    band_sum += coupling * term.real();
+                                }
+                            }
+                            quadratic += occupation * band_sum;
+                        }
+                        force_result[atom * 3 + component] -= weight * quadratic;
+                    }
+                    column += channel_projectors;
                 }
-                column += channel_projectors;
             }
         }
+        assert(column == block_stop && "物种列块走查与 species_column_offsets 不一致");
     }
 }
 
 } // namespace
 
 NonlocalForceStatus calc_force_nonlocal(
-    const CommunicationDomain& cd, std::span<const double> beta_radial,
-    std::span<const int> angular_momenta, std::span<const double> projector_coupling,
-    std::span<const double> atom_positions, std::span<const double> grid_radius,
-    std::span<const double> grid_weights, double volume,
+    const CommunicationDomain& cd, std::span<const std::span<const int>> angular_momenta_by_species,
+    std::span<const std::int32_t> species_index,
+    std::span<const std::size_t> species_column_offsets, double volume,
+    std::span<const std::span<const std::complex<double>>> kb_p, std::span<const double> kb_c,
     std::span<const std::span<const std::complex<double>>> wfc_bands,
     std::span<const std::span<const double>> occupations,
     std::span<const std::span<const double>> g_shifted, std::span<const double> kweights,
-    std::span<double> g_norm, std::span<double> unit_vectors, std::span<double> integrand,
-    std::span<double> radial_fourier, std::span<double> channel_fourier,
-    std::span<std::complex<double>> atom_phase, std::span<std::complex<double>> projectors,
-    std::span<double> channel_coupling, std::span<std::complex<double>> projection_local,
-    std::span<std::complex<double>> projection, std::span<std::complex<double>> gradient_local,
-    std::span<std::complex<double>> gradient, std::span<double> force_result) {
+    std::span<std::complex<double>> projection_local, std::span<std::complex<double>> projection,
+    std::span<std::complex<double>> gradient_local, std::span<std::complex<double>> gradient,
+    std::span<double> force_result) {
     const NonlocalForceStatus valid = validate_nonlocal_inputs(
-        beta_radial, angular_momenta, projector_coupling, atom_positions, grid_radius, grid_weights,
-        volume, wfc_bands, occupations, g_shifted, kweights, g_norm, unit_vectors, integrand,
-        radial_fourier, channel_fourier, atom_phase, projectors, channel_coupling, projection_local,
-        projection, gradient_local, gradient, force_result);
+        angular_momenta_by_species, species_index, species_column_offsets, volume, kb_p, kb_c,
+        wfc_bands, occupations, g_shifted, kweights, projection_local, projection, gradient_local,
+        gradient, force_result);
     if (valid != NonlocalForceStatus::OK) {
         return valid;
     }
 
     std::fill(force_result.begin(), force_result.end(), 0.0);
-    const std::size_t natom = atom_positions.size() / 3;
-    const std::size_t nmesh = grid_radius.size();
-    const std::size_t number_of_projectors = angular_momenta.size();
-    const std::size_t rank = kb_column_rank(angular_momenta, natom);
+    const std::size_t natom = force_result.size() / 3;
+    const std::size_t rank = species_column_offsets.back();
     // rank == 0（无投影子）⇒ 本项恒为 0；空 k 列表同理（力已清零）。
     if (rank == 0 || g_shifted.empty()) {
         return NonlocalForceStatus::OK;
@@ -299,17 +344,10 @@ NonlocalForceStatus calc_force_nonlocal(
         const std::size_t nband = occupations[ik].size();
         const std::span<const double> gk = g_shifted[ik];
         const std::span<const std::complex<double>> bands = wfc_bands[ik];
+        const std::span<const std::complex<double>> projectors = kb_p[ik];
 
-        // ① 复用 calc_kb_factorization 建 P (ng,rank) 与 C (rank,rank)：P 的列就是
-        //    side_i^a = β̃·e^{−i(G+k)·R_a}，与 KB 算符（hpsi_kb）同一约定。
-        calc_kb_factorization(
-            beta_radial, angular_momenta, projector_coupling, atom_positions, gk, grid_radius,
-            grid_weights, g_norm.subspan(0, ng), unit_vectors.subspan(0, 3 * ng),
-            integrand.subspan(0, nmesh), radial_fourier.subspan(0, number_of_projectors * ng),
-            channel_fourier.subspan(0, number_of_projectors * ng), atom_phase.subspan(0, ng),
-            projectors.subspan(0, ng * rank), channel_coupling.subspan(0, rank * rank));
-
-        // ② A = Σ_G conj(P)ψ（本地部分和）与 u = i·Σ_G (G+k)conj(P)ψ（本地部分和，三分量）。
+        // ① A = Σ_G conj(P)ψ（本地部分和）与 u = i·Σ_G (G+k)conj(P)ψ（本地部分和，三分量）。
+        //    P 是全局 KB 序 (ng, rank) 行主序（物种列块首尾相接），逐列处理。
         const std::size_t entries = rank * nband;
         std::fill_n(projection_local.data(), entries, std::complex<double>{});
         std::fill_n(gradient_local.data(), 3 * entries, std::complex<double>{});
@@ -336,26 +374,20 @@ NonlocalForceStatus calc_force_nonlocal(
             gradient_local[index] *= imaginary;
         }
 
-        // ③ A/u 的全 G 求和：G 分在各 rank，缺归约就只看到本地部分和（物理错）。
+        // ② A/u 的全 G 求和：G 分在各 rank，缺归约就只看到本地部分和（物理错）。
         allreduce(cd, projection_local.data(), projection.data(), entries);
         allreduce(cd, gradient_local.data(), gradient.data(), 3 * entries);
 
-        // ④ C 二次型（每原子、每分量）+ ⑤ force[a] −= w_k·quad/Ω。A/u 已是全局量，
+        // ③ C 二次型（物种循环、per atom）+ ④ force[a] −= w_k·quad/Ω。A/u 已是全局量，
         //    故这里**不再归约**（否则 P 倍放大）。
-        accumulate_nonlocal_force(angular_momenta, rank, natom, nband, kweights[ik] / volume,
-                                  occupations[ik], channel_coupling, projection, gradient,
-                                  force_result);
+        accumulate_nonlocal_force(angular_momenta_by_species, species_index, species_column_offsets,
+                                  rank, natom, nband, kweights[ik] / volume, occupations[ik], kb_c,
+                                  projection, gradient, force_result);
     }
     return NonlocalForceStatus::OK;
 }
 
 namespace {
-
-//: 分组判据只看 outer 长度：≤1 ⇒ 单袋覆盖全部原子（不读标签）；>1 ⇒ 按复制标签分组。
-bool in_group(std::size_t species_count, std::span<const std::int32_t> species_index,
-              std::size_t atom, std::size_t kappa) noexcept {
-    return species_count <= 1 || static_cast<std::size_t>(species_index[atom]) == kappa;
-}
 
 std::size_t group_size(std::size_t species_count, std::span<const std::int32_t> species_index,
                        std::size_t species_total, std::size_t kappa) noexcept {
@@ -437,12 +469,10 @@ ForcesStatus calc_forces(
     std::span<const std::span<const std::complex<double>>> vloc_form_factor_species,
     std::span<const std::span<const std::complex<double>>> core_form_factor_species,
     std::span<const std::uint8_t> nlcc_presence_by_species,
-    std::span<const std::span<const double>> beta_radial_by_species,
     std::span<const std::span<const int>> angular_momenta_by_species,
-    std::span<const std::span<const double>> projector_coupling_by_species,
-    std::span<const std::span<const double>> grid_radius_by_species,
-    std::span<const std::span<const double>> grid_weights_by_species, double cutoff_rho_hartree,
-    double alpha, std::span<const double> charges,
+    std::span<const std::size_t> species_column_offsets,
+    std::span<const std::span<const std::complex<double>>> kb_p_by_k, std::span<const double> kb_c,
+    double cutoff_rho_hartree, double alpha, std::span<const double> charges,
     std::span<const std::span<const std::complex<double>>> wfc_bands_by_k,
     std::span<const std::span<const double>> occupations_by_k,
     std::span<const std::span<const double>> g_shifted_by_k, std::span<const double> kweights,
@@ -453,11 +483,8 @@ ForcesStatus calc_forces(
     const Buffer<fftw_plan>& plans, std::span<double> force_work, std::span<double> component,
     std::span<double> masked_positions, std::span<double> ewald_g_cart,
     std::span<double> ewald_g_squared,
-    std::span<std::complex<double>> ewald_charge_structure_factor, std::span<double> kb_g_norm,
-    std::span<double> kb_unit_vectors, std::span<double> kb_integrand,
-    std::span<double> kb_radial_fourier, std::span<double> kb_channel_fourier,
-    std::span<std::complex<double>> kb_atom_phase, std::span<std::complex<double>> kb_projectors,
-    std::span<double> kb_channel_coupling, std::span<std::complex<double>> kb_projection_local,
+    std::span<std::complex<double>> ewald_charge_structure_factor,
+    std::span<std::complex<double>> kb_projection_local,
     std::span<std::complex<double>> kb_projection,
     std::span<std::complex<double>> kb_gradient_local, std::span<std::complex<double>> kb_gradient,
     std::span<double> force_result) {
@@ -495,22 +522,19 @@ ForcesStatus calc_forces(
         return ForcesStatus::BAD_SHAPE;
     }
 
-    // 逐物种 outer 长度（span-of-spans；0 / 1 / nspecies）。
+    // 逐物种 outer 长度（span-of-spans；0 / 1 / nspecies）；angular_momenta 是物种清单本体。
     const std::size_t n_vloc = vloc_form_factor_species.size();
     const std::size_t n_core = core_form_factor_species.size();
-    const std::size_t n_beta = beta_radial_by_species.size();
-    if (n_vloc == 0 || (n_beta > 0 && (angular_momenta_by_species.size() != n_beta ||
-                                       projector_coupling_by_species.size() != n_beta ||
-                                       grid_radius_by_species.size() != n_beta ||
-                                       grid_weights_by_species.size() != n_beta))) {
+    const std::size_t n_angular = angular_momenta_by_species.size();
+    if (n_vloc == 0 || n_angular == 0) {
         return ForcesStatus::BAD_SHAPE;
     }
     std::size_t nspecies = 1;
     nspecies = max_list_length(nspecies, n_vloc);
     nspecies = max_list_length(nspecies, n_core);
-    nspecies = max_list_length(nspecies, n_beta);
+    nspecies = max_list_length(nspecies, n_angular);
     if (!list_length_consistent(n_vloc, nspecies) || !list_length_consistent(n_core, nspecies) ||
-        !list_length_consistent(n_beta, nspecies)) {
+        !list_length_consistent(n_angular, nspecies)) {
         return ForcesStatus::BAD_SHAPE;
     }
     if (nspecies > 1 && species_index.empty()) {
@@ -562,37 +586,41 @@ ForcesStatus calc_forces(
     if (core_present && vxc_slab.empty()) {
         return ForcesStatus::MISSING_VXC;
     }
-    std::size_t max_radial_grid = 0;
-    std::size_t max_projectors = 0;
-    std::size_t max_rank = 0;
-    for (std::size_t kappa = 0; kappa < n_beta; ++kappa) {
-        const std::size_t projectors = angular_momenta_by_species[kappa].size();
-        const std::size_t radial_grid = grid_radius_by_species[kappa].size();
-        if (grid_weights_by_species[kappa].size() != radial_grid ||
-            beta_radial_by_species[kappa].size() != projectors * radial_grid ||
-            projector_coupling_by_species[kappa].size() != projectors * projectors) {
+
+    // KB 物种列块偏移（长 n_kb_species+1，由共享 kb_column_rank 计数推出）。outer 长度 1 是
+    // 单袋（覆盖全部原子，标签不参与 KB 分组）；>1 时与 species 标签逐物种分组。
+    const std::size_t n_kb_species = n_angular == 1U ? 1U : nspecies;
+    if (species_column_offsets.size() != n_kb_species + 1U || species_column_offsets[0] != 0U) {
+        return ForcesStatus::BAD_SHAPE;
+    }
+    for (std::size_t kappa = 0; kappa < n_kb_species; ++kappa) {
+        for (const int value : angular_momenta_by_species[kappa]) {
+            if (value < 0) {
+                return ForcesStatus::BAD_VALUE;
+            }
+        }
+        const std::size_t atoms =
+            n_kb_species == 1U ? natom : group_size(nspecies, species_index, natom, kappa);
+        const std::size_t expected = kb_column_rank(angular_momenta_by_species[kappa], atoms);
+        if (species_column_offsets[kappa + 1U] < species_column_offsets[kappa] ||
+            species_column_offsets[kappa + 1U] - species_column_offsets[kappa] != expected) {
             return ForcesStatus::BAD_SHAPE;
         }
-        if (!finite_values(beta_radial_by_species[kappa]) ||
-            !finite_values(projector_coupling_by_species[kappa]) ||
-            !finite_values(grid_radius_by_species[kappa]) ||
-            !finite_values(grid_weights_by_species[kappa])) {
-            return ForcesStatus::BAD_VALUE;
-        }
-        max_radial_grid = std::max(max_radial_grid, radial_grid);
-        max_projectors = std::max(max_projectors, projectors);
-        max_rank =
-            std::max(max_rank, kb_column_rank(angular_momenta_by_species[kappa],
-                                              group_size(n_beta, species_index, natom, kappa)));
+    }
+    const std::size_t kb_rank = species_column_offsets[n_kb_species];
+    if (kb_c.size() != kb_rank * kb_rank) {
+        return ForcesStatus::BAD_SHAPE;
+    }
+    if (!finite_values(kb_c)) {
+        return ForcesStatus::BAD_VALUE;
     }
 
-    // 逐 k 列表（KB）形状与数值。
+    // 逐 k 列表（KB 全局 P + 波函数/占据/G+k）形状与数值。
     const std::size_t number_of_kpoints = g_shifted_by_k.size();
-    if (wfc_bands_by_k.size() != number_of_kpoints ||
+    if (kb_p_by_k.size() != number_of_kpoints || wfc_bands_by_k.size() != number_of_kpoints ||
         occupations_by_k.size() != number_of_kpoints || kweights.size() != number_of_kpoints) {
         return ForcesStatus::BAD_SHAPE;
     }
-    std::size_t max_ng = 0;
     std::size_t max_nband = 0;
     for (std::size_t ik = 0; ik < number_of_kpoints; ++ik) {
         if (g_shifted_by_k[ik].size() % 3 != 0) {
@@ -600,31 +628,24 @@ ForcesStatus calc_forces(
         }
         const std::size_t ng = g_shifted_by_k[ik].size() / 3;
         const std::size_t nband = occupations_by_k[ik].size();
-        if (wfc_bands_by_k[ik].size() != nband * ng) {
+        if (wfc_bands_by_k[ik].size() != nband * ng || kb_p_by_k[ik].size() != ng * kb_rank) {
             return ForcesStatus::BAD_SHAPE;
         }
         if (!finite_values(g_shifted_by_k[ik]) || !finite_values(occupations_by_k[ik]) ||
-            !finite_complex_values(wfc_bands_by_k[ik])) {
+            !finite_complex_values(wfc_bands_by_k[ik]) || !finite_complex_values(kb_p_by_k[ik])) {
             return ForcesStatus::BAD_VALUE;
         }
-        max_ng = std::max(max_ng, ng);
         max_nband = std::max(max_nband, nband);
     }
     if (!finite_values(kweights)) {
         return ForcesStatus::BAD_VALUE;
     }
 
-    // KB 的 12 个 scratch 容量（逐物种取最大），同样先于集合通信拒绝。
-    if (kb_g_norm.size() < max_ng || kb_unit_vectors.size() < 3 * max_ng ||
-        kb_integrand.size() < max_radial_grid ||
-        kb_radial_fourier.size() < max_projectors * max_ng ||
-        kb_channel_fourier.size() < max_projectors * max_ng || kb_atom_phase.size() < max_ng ||
-        kb_projectors.size() < max_ng * max_rank ||
-        kb_channel_coupling.size() < max_rank * max_rank ||
-        kb_projection_local.size() < max_rank * max_nband ||
-        kb_projection.size() < max_rank * max_nband ||
-        kb_gradient_local.size() < 3 * max_rank * max_nband ||
-        kb_gradient.size() < 3 * max_rank * max_nband) {
+    // KB 非局域力 scratch 容量（全局 rank；先于集合通信拒绝）。
+    if (kb_projection_local.size() < kb_rank * max_nband ||
+        kb_projection.size() < kb_rank * max_nband ||
+        kb_gradient_local.size() < 3 * kb_rank * max_nband ||
+        kb_gradient.size() < 3 * kb_rank * max_nband) {
         return ForcesStatus::BAD_SHAPE;
     }
 
@@ -672,24 +693,19 @@ ForcesStatus calc_forces(
                            species_index, kappa, force_result);
     }
 
-    // KB 非局域力：每物种自己的 betas/D_ij/径向网格与原子子集，全局带/占据/k 权重透传。
-    for (std::size_t kappa = 0; kappa < n_beta; ++kappa) {
-        const std::size_t rows =
-            copy_group_positions(atom_positions, n_beta, species_index, kappa, masked_positions);
+    // KB 非局域力：一次调用消费全局驻留 P/C + 物种列块偏移（内核按物种循环），
+    // 结果落 component 后累加回 force_result（保持 local → KB 的既有求和序）。
+    {
         const NonlocalForceStatus status = calc_force_nonlocal(
-            cd, beta_radial_by_species[kappa], angular_momenta_by_species[kappa],
-            projector_coupling_by_species[kappa],
-            std::span<const double>(masked_positions.data(), rows * 3),
-            grid_radius_by_species[kappa], grid_weights_by_species[kappa], volume, wfc_bands_by_k,
-            occupations_by_k, g_shifted_by_k, kweights, kb_g_norm, kb_unit_vectors, kb_integrand,
-            kb_radial_fourier, kb_channel_fourier, kb_atom_phase, kb_projectors,
-            kb_channel_coupling, kb_projection_local, kb_projection, kb_gradient_local, kb_gradient,
-            component.first(rows * 3));
+            cd, angular_momenta_by_species, species_index, species_column_offsets, volume,
+            kb_p_by_k, kb_c, wfc_bands_by_k, occupations_by_k, g_shifted_by_k, kweights,
+            kb_projection_local, kb_projection, kb_gradient_local, kb_gradient, component);
         if (status != NonlocalForceStatus::OK) {
             return ForcesStatus::KERNEL_FAILED;
         }
-        scatter_group_rows(std::span<const double>(component.data(), rows * 3), n_beta,
-                           species_index, kappa, force_result);
+        for (std::size_t index = 0; index < natom3; ++index) {
+            force_result[index] += component[index];
+        }
     }
 
     // Ewald 全原子一次，不在物种循环内。
