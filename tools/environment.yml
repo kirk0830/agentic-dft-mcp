@@ -11,6 +11,7 @@ channels:
 dependencies:
   - python=3.15.2
   - numpy=2.5.5
+  - scipy=1.18.1
   # BLAS/LAPACK 后端与 C++ deps env（adm-deps）对齐到同一 OpenBLAS 0.3.26（pthreads）构建，
   # 避免 numpy/scipy 与 _core 在进程内加载双后端（env-repair-python-openblas-align）。
   - libopenblas=0.3.26=pthreads_h413a1c8_0
