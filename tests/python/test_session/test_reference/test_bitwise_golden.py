@@ -22,6 +22,11 @@ si_multik ``energy`` -9.684254184889184 → -9.684254184889179（19 不变）；
 sic ``n_iterations`` 55 → 52、``energy`` -10.197659957285113 → -10.197659957286549；
 三体系的 6 个 sha256 中仅 ``occupation`` 未变，其余 5 个（``energy_history`` / ``drho_history`` /
 ``rho_grid`` / ``forces`` / ``evals``）均变。跨构建/跨 CPU dispatch 的 bitwise 相同仍不在本门承诺范围。
+- 2026-12-15（25d-3a 力链迁消费驻留 kb_p，合法末 ulp 重排；用户裁决重录）：只再生成三个体系的
+``forces`` 哈希——力链从旧 ``calc_kb_factorization``（实球谐 + ``std::polar`` + 旧乘法序）切到
+消费驻留 ``kb_p``（``calc_pwproj``：复球谐 + cos/sin + 新乘法序），归约序变化致 max|Δ|≈2.0e-16
+（纯末 ulp 重排，容差/FD 门全绿）；其余 key 与标量逐字未动（SCF 能量路径早在基线重录前已用
+驻留新 P）。锚点 commit ``6fdfd1a``（main），依据 ``25d-3b-bitwise-drift-investigate.md``。
 """
 
 from __future__ import annotations
@@ -42,7 +47,7 @@ BASELINE = {
         "energy_history": "547042393d993b926a95c6a9b398fe265e05579d3702836138177fe1b5fef83b",
         "drho_history": "2c3bacf8b5420c5d7fc212ddf44a35ccc8b221209a8151bd6ab1cd8f51f8d167",
         "rho_grid": "07008e50c61aa303f09605d04c7a9e8f94eeb71ef4ae7f736266bb949b8c1dcc",
-        "forces": "ee406b4788747cd8e9181f4a764b15ed195a5a1a50b76448da7e37c4d618cbd3",
+        "forces": "6ca9ee5b04930f86033589291afec7136898da897855c38bf58912ad8fa25b0b",
         "evals": "652d854e4ab4e1ce5b12551a3e4229ed4cd699e54006cef4d26437756ab81fe7",
         "occupation": "cd34cc32a2fbe9220600b249a3fe6562dc85f45cad9f1ddd32b535591fb78415",
     },
@@ -55,7 +60,7 @@ BASELINE = {
         "energy_history": "5b23eb32aae33ae3d31906e6060bfd4f8245e71a1c70543504af09c451d87fdd",
         "drho_history": "927e4453f11c14fbecf54f0e77a60004e981041619582a19dec802c3e23dd710",
         "rho_grid": "73d098e1551842f66ded330cc27f8a047c2bfa085aa6c1cf832a05ad3df31f81",
-        "forces": "b6dd546ee99f3ab5e23ff0f8da3afd13be45591a3dbec01f4c3427582b4d84d6",
+        "forces": "afdb4a7dbd15c490c554dd0bd3e5e329fb2165d6b9796b55f8d77f51d495031c",
         "evals": "15ab3e938456266aede396e1adc032f1a04d82fd6bad7fdf494d2e655c3ecd64",
         "occupation": "b17f803f8827b5906e19d56acdf8cb58eb2ddf299ea73ae6b51b6a3df175c79b",
     },
@@ -68,7 +73,7 @@ BASELINE = {
         "energy_history": "49216b885e6b4c082436defe24c96b3bbc47d94912f0d759d677eea0348ff00a",
         "drho_history": "c41cf0f6cfe1528aaeb54db0eb322235905724e146ba46b5c0ef4be2786ddad4",
         "rho_grid": "5541bbe97b64c5231299a2c87be3fc59bfeba477782844ad126de3a6a0a2d442",
-        "forces": "623658e303bf1f34f40a4204b6977572a62ccd6670eed30079a7759c7303c0da",
+        "forces": "806ebeb631f1caee85c4aa3f825c4d34742b8c408ec277bfd287218c81acd33e",
         "evals": "fef30238f6011ba3c649eeedb07952983df9959c868c42ab96f058f8eff44c94",
         "occupation": "cd34cc32a2fbe9220600b249a3fe6562dc85f45cad9f1ddd32b535591fb78415",
     },
