@@ -190,6 +190,7 @@ def test_metadata_matches_reference(server_serial) -> None:
                 | rpc.ops.READY_RHO
                 | rpc.ops.READY_POTENTIAL
                 | rpc.ops.READY_FORCES
+                | rpc.ops.READY_PWPROJ
             )
             rank_nplane = meta["rank_nplane"]
             wave_ngmax = meta["wave_ngmax"]

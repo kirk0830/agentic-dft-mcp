@@ -35,16 +35,19 @@
 //   per-k 场（evals/kinetic/g_shifted/kb_p/wfc/wfc_back/hpsi_apply/hpsi_rotated）：`ik` = k 序号，
 //   须 `0 ≤ ik < nk`。
 //   **物种索引场**（beta_radial/projector_coupling/grid_radius/grid_weights/vloc_form_factor/
-//   core_form_factor）：这些场按物种（kappa）分块，而 wire 上没有独立索引槽 ⇒ 复用 `ik` 作物种
-//   序号，须 `0 ≤ ik < nspecies`（卡面「26 field_id 全覆盖」所需的最小选择，不新增 wire 字段）。
+//   core_form_factor/pwproj_radial/pwproj_grid_radius/pwproj_grid_weights/kb_c_block）：这些场按
+//   物种（kappa）分块，而 wire 上没有独立索引槽 ⇒ 复用 `ik` 作物种序号，须
+//   `0 ≤ ik < nspecies`（卡面「field_id 全覆盖」所需的最小选择，不新增 wire 字段）。
 //   其余（非 per-k / 非 per-species）场要求 `ik == -1`（M1 §B 冻结的「-1 = 非 per-k」）。
 //   索引越界/取值不符 → **可恢复** `HOT_STATUS_BAD_REQUEST`（0x0101）。
 //
-// ── 场表（26 项；dtype 与驻留访问器）──────────────────────────────────────────
+// ── 场表（dtype 与驻留访问器）──────────────────────────────────────────────────
 //   f64：evals(nband) / kinetic(ng_w) / g_shifted(3·ng_w) / kb_c(kb_rank²，块存储的全矩阵
 //        观测/适配器口径，25f-4) / rho_grid(slab) /
 //        vxc_grid(slab) / positions(3·natom) / charges(natom) / beta_radial(nproj·nmesh) /
-//        projector_coupling(nproj²) / grid_radius(nmesh) / grid_weights(nmesh)
+//        projector_coupling(nproj²) / grid_radius(nmesh) / grid_weights(nmesh) /
+//        pwproj_radial(nchan_κ·nmesh_κ) / pwproj_grid_radius(nmesh_κ) /
+//        pwproj_grid_weights(nmesh_κ) / kb_c_block(rank_κ²，25e-1a 逐物种 Dij 块)
 //   c128：kb_p(ng_w·kb_rank) / rho_complex(slab) / rho_g(ng_density) / vh_g / vloc_g /
 //        vxc_complex(slab) / vxc_g / potential_grid_field(slab) / wfc(nband·ng_w) /
 //        wfc_back / hpsi_apply / hpsi_rotated / vloc_form_factor(ng_density) /

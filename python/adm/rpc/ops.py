@@ -9,7 +9,8 @@ from __future__ import annotations
 # ---- 帧与协议（ADR-0041 D1） ------------------------------------------------------
 REPLY_BIT = 0x80000000
 MAGIC = 0x314B4241
-VERSION = 1
+#: 协议版本（v2 = 25e-1a pwproj/Dij 块/mapping 上 wire；HELLO 严等无协商）。
+VERSION = 2
 ENDIAN_MARKER = 0x0102
 #: HELLO_ACK 的 `server_flags` 预留位 BF0 =「对端已校验 endian_marker」，其余位必须为 0。
 SERVER_FLAG_ENDIAN_MARKER = 1 << 0
@@ -40,6 +41,12 @@ OP_CLEAN = 0x0107
 #: 应力 staging 预分配（4b 的 ``prepare_stress``；16c-4c 补的 MPI 轨生命周期帧）。
 #: 18d（多物种）：payload 追加 ``nspecies``（逐物种槽数；须等于 ``PREPARE_FORCES`` 的物种数）。
 OP_PREPARE_STRESS = 0x0108
+#: 25e-1a：pwproj F 组备料（``prepare_pwproj``）；payload = natom + 逐物种 (l, ζ) ragged + radial_sizes。
+OP_PREPARE_PWPROJ = 0x0109
+#: 25e-1a：KB 列 → pwproj 列置换表备料（``prepare_kb_from_pwproj``）；payload = int32 一维置换表
+#: （Python ``AtomicRadialFlattenedMapping.pwproj_column_indices()`` 下行）。标识符省 ``_FROM_``
+#: 以守 RULES §3 下划线 ≤3。
+OP_PREPARE_KB_PWPROJ = 0x010A
 
 # ---- 热点原语（0x02xx） ----------------------------------------------------------
 OP_EIGENSOLVE = 0x0200
@@ -65,6 +72,8 @@ OP_STRESS_EWALD = 0x020F
 OP_STRESS_XC_SPIN = 0x0210
 OP_STRESS_GGA_FLUX = 0x0211
 OP_STRESS_FLUX_SPIN = 0x0212
+#: 25e-1a：KB 序 P 驻留就地算（逐 k，``context_kb_from_pwproj(ik)``）；payload = ik。
+OP_KB_FROM_PWPROJ = 0x0213
 
 # ---- 数据平面（0x03xx） ----------------------------------------------------------
 OP_FETCH_METADATA = 0x0300
@@ -80,6 +89,8 @@ READY_POTENTIAL = 1 << 4
 READY_FORCES = 1 << 5
 #: 应力 staging（``prepare_stress``）就绪位（16c-4c 纯追加：位宽不变、schema 不变）。
 READY_STRESS = 1 << 6
+#: pwproj F 组（``prepare_pwproj``）就绪位（25e-1a 纯追加：位宽不变、schema 不变）。
+READY_PWPROJ = 1 << 7
 
 # ---- 驻留场 id（FETCH_FIELD/PUSH_FIELD） ----------------------------------------
 FIELD_EVALS = 0x0001
@@ -128,6 +139,11 @@ FIELD_STRESS_CORE_RADIAL = 0x0026
 FIELD_STRESS_POSITIONS = 0x0027
 FIELD_STRESS_VALENCE_CHARGE = 0x0028
 FIELD_STRESS_KB_COUPLING = 0x0029
+#: 25e-1a：KB 驻留链 f64 数据场（逐物种索引槽；续接 0x0029，禁复用/改既有 id）。
+FIELD_PWPROJ_RADIAL = 0x002A
+FIELD_PWPROJ_GRID_RADIUS = 0x002B
+FIELD_PWPROJ_GRID_WEIGHTS = 0x002C
+FIELD_KB_C_BLOCK = 0x002D
 
 # ---- 字段种类 token（不上 wire，只决定编解码动作） --------------------------------
 U16 = "u16"
@@ -156,6 +172,10 @@ REQUEST_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_PREPARE_POTENTIAL: (),
     OP_PREPARE_FORCES: (U32, RAGGED, RAGGED, ARRAY, ARRAY, F64),
     OP_PREPARE_STRESS: (F64, U32),
+    # 25e-1a：natom + 逐物种 (l, ζ) ragged + radial_sizes ragged（每项 1 元素 int32）。
+    OP_PREPARE_PWPROJ: (U32, RAGGED, RAGGED, RAGGED),
+    # 25e-1a：mapping 置换表（int32 一维，rank 长）。
+    OP_PREPARE_KB_PWPROJ: (ARRAY,),
     OP_CLEAN: (),
     OP_EIGENSOLVE: (U32, U32, F64, U32, U32, U32),
     OP_HPSI: (U32, OPTIONAL_ARRAY, OPTIONAL_ARRAY),
@@ -176,6 +196,8 @@ REQUEST_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_STRESS_XC_SPIN: (F64, ARRAY, ARRAY),
     OP_STRESS_GGA_FLUX: (ARRAY, ARRAY),
     OP_STRESS_FLUX_SPIN: (ARRAY, ARRAY),
+    # 25e-1a：KB 序 P 驻留就地算（逐 k）。
+    OP_KB_FROM_PWPROJ: (U32,),
     OP_FETCH_METADATA: (),
     OP_FETCH_FIELD: (U16, I32),
     OP_PUSH_FIELD: (U16, I32, RAGGED),
@@ -191,6 +213,8 @@ REPLY_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_PREPARE_POTENTIAL: (),
     OP_PREPARE_FORCES: (),
     OP_PREPARE_STRESS: (),
+    OP_PREPARE_PWPROJ: (),
+    OP_PREPARE_KB_PWPROJ: (),
     OP_CLEAN: (),
     OP_EIGENSOLVE: (ARRAY, U64),
     OP_HPSI: (),
@@ -211,6 +235,7 @@ REPLY_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_STRESS_XC_SPIN: (ARRAY,),
     OP_STRESS_GGA_FLUX: (ARRAY,),
     OP_STRESS_FLUX_SPIN: (ARRAY,),
+    OP_KB_FROM_PWPROJ: (),
     OP_FETCH_METADATA: (U32, U32, U32, F64, U32, U32, U32, U32, U32, U64, U32, U32, U32, ARRAY, ARRAY),
     OP_FETCH_FIELD: (RAGGED,),
     OP_PUSH_FIELD: (),

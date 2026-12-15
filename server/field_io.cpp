@@ -104,6 +104,11 @@ std::uint8_t field_dtype(std::uint16_t field_id) {
     case FIELD_STRESS_POSITIONS:
     case FIELD_STRESS_VALENCE_CHARGE:
     case FIELD_STRESS_KB_COUPLING:
+    // 25e-1a：pwproj 径向三场 + 逐物种 Dij 块（f64，物种索引槽）。
+    case FIELD_PWPROJ_RADIAL:
+    case FIELD_PWPROJ_GRID_RADIUS:
+    case FIELD_PWPROJ_GRID_WEIGHTS:
+    case FIELD_KB_C_BLOCK:
         return DTYPE_FLOAT64;
     case FIELD_KB_P:
     case FIELD_RHO_COMPLEX:
@@ -153,6 +158,11 @@ int field_index_kind(std::uint16_t field_id) {
     case FIELD_STRESS_POSITIONS:
     case FIELD_STRESS_VALENCE_CHARGE:
     case FIELD_STRESS_KB_COUPLING:
+    // 25e-1a：pwproj 径向三场 + 逐物种 Dij 块同样复用 ik 槽作物种序号。
+    case FIELD_PWPROJ_RADIAL:
+    case FIELD_PWPROJ_GRID_RADIUS:
+    case FIELD_PWPROJ_GRID_WEIGHTS:
+    case FIELD_KB_C_BLOCK:
         return FIELD_INDEX_SPECIES;
     default:
         field_dtype(field_id); // 未知 id 在此抛出
@@ -212,6 +222,13 @@ bool field_ready(const CpuCalculationContext& context, std::uint16_t field_id) n
     case FIELD_STRESS_VALENCE_CHARGE:
     case FIELD_STRESS_KB_COUPLING:
         return context.stress_ready();
+    // 25e-1a：pwproj 径向三场 → `pwproj_ready`；逐物种 Dij 块 → `kb_ready`（与 FIELD_KB_C 同门）。
+    case FIELD_PWPROJ_RADIAL:
+    case FIELD_PWPROJ_GRID_RADIUS:
+    case FIELD_PWPROJ_GRID_WEIGHTS:
+        return context.pwproj_ready();
+    case FIELD_KB_C_BLOCK:
+        return context.kb_ready();
     default:
         return false;
     }
@@ -331,6 +348,18 @@ std::span<std::byte> field_view(CpuCalculationContext& context, std::uint16_t fi
     case FIELD_STRESS_KB_COUPLING:
         return as_writable(context.stress_kb_coupling(index).data(),
                            context.stress_kb_coupling(index).size());
+    // 25e-1a：pwproj 径向三场 + 逐物种 Dij 块（缓冲真实长度；物种索引槽已解析）。
+    case FIELD_PWPROJ_RADIAL:
+        return as_writable(context.pwproj_radial(index).data(),
+                           context.pwproj_radial(index).size());
+    case FIELD_PWPROJ_GRID_RADIUS:
+        return as_writable(context.pwproj_grid_radius(index).data(),
+                           context.pwproj_grid_radius(index).size());
+    case FIELD_PWPROJ_GRID_WEIGHTS:
+        return as_writable(context.pwproj_grid_weights(index).data(),
+                           context.pwproj_grid_weights(index).size());
+    case FIELD_KB_C_BLOCK:
+        return as_writable(context.kb_c_block(index).data(), context.kb_c_block(index).size());
     default:
         reject("未知 field_id 0x" + std::to_string(field_id));
     }

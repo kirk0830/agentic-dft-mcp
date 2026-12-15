@@ -134,6 +134,15 @@ def _cases() -> list[dict]:
                 0.3,
             ],
         ),
+        # 25e-1a：pwproj 备料（natom + 逐物种 (l,ζ) ragged + radial_sizes ragged）/
+        # KB 列序置换表备料（int32 ARRAY）/ KB 序 P 驻留就地算（逐 k ik）。
+        _request(
+            "prepare_pwproj_request",
+            ops.OP_PREPARE_PWPROJ,
+            [2, [_i32([0, 0, 1])], [_i32([0, 1, 0])], [_i32([64])]],
+        ),
+        _request("prepare_kb_pwproj_request", ops.OP_PREPARE_KB_PWPROJ, [_i32([0, 3, 1, 2])]),
+        _request("kb_from_pwproj_request", ops.OP_KB_FROM_PWPROJ, [0]),
         _request("clean_request", ops.OP_CLEAN, []),
         _request("eigensolve_request", ops.OP_EIGENSOLVE, [0, 8, 1e-10, 100, 2, 40]),
         _request("hpsi_request_explicit", ops.OP_HPSI, [0, psi, -psi]),
@@ -176,10 +185,36 @@ def _cases() -> list[dict]:
         _request("fetch_metadata_request", ops.OP_FETCH_METADATA, []),
         _request("fetch_field_request", ops.OP_FETCH_FIELD, [ops.FIELD_WFC, 0]),
         _request("fetch_field_request_all_k", ops.OP_FETCH_FIELD, [ops.FIELD_GRID_RADIUS, -1]),
+        # 25e-1a：四张新 f64 场（pwproj 径向三场 + 逐物种 Dij 块）的 field_id 字节钉。
+        _request(
+            "fetch_field_request_pwproj_radial",
+            ops.OP_FETCH_FIELD,
+            [ops.FIELD_PWPROJ_RADIAL, 0],
+        ),
+        _request(
+            "fetch_field_request_pwproj_radius",
+            ops.OP_FETCH_FIELD,
+            [ops.FIELD_PWPROJ_GRID_RADIUS, 0],
+        ),
+        _request(
+            "fetch_field_request_pwproj_weights",
+            ops.OP_FETCH_FIELD,
+            [ops.FIELD_PWPROJ_GRID_WEIGHTS, 0],
+        ),
+        _request(
+            "fetch_field_request_kb_c_block",
+            ops.OP_FETCH_FIELD,
+            [ops.FIELD_KB_C_BLOCK, 0],
+        ),
         _request(
             "push_field_request",
             ops.OP_PUSH_FIELD,
             [ops.FIELD_WFC, -1, [_c128([1.0 + 0.0j, 2.0 + 1.0j]), _c128([-0.5 + 0.5j])]],
+        ),
+        _request(
+            "push_field_request_kb_c_block",
+            ops.OP_PUSH_FIELD,
+            [ops.FIELD_KB_C_BLOCK, 0, [_f64([1.0, 2.0]), _f64([3.0])]],
         ),
         _reply(
             "eigensolve_reply",

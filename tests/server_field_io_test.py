@@ -75,15 +75,16 @@ def same_bytes(left: np.ndarray, right: np.ndarray) -> bool:
 
 
 def test_all_fields_fetchable(server_serial) -> None:
-    """全 26 场：`full_prepare` 之后都备料齐全 ⇒ FETCH 回 status=0 且 dtype 合表、非空。"""
+    """全 30 场：`full_prepare` 之后都备料齐全 ⇒ FETCH 回 status=0 且 dtype 合表、非空。"""
     process, socket_path, log = server_serial
     with closing(connect(socket_path)) as client:
         hello(client, expect_nrank=1)
         full_prepare(client)
-        assert len(FIELD_TABLE) == 26, "M1 §B 冻结的 field_id 表共 26 项"
-        assert sorted(field_id for field_id, _dtype, _slot in FIELD_TABLE) == list(
-            range(0x0001, 0x001B)
-        ), "field_id 必须是 0x0001..0x001A 连续无洞"
+        assert len(FIELD_TABLE) == 30, "26 项 M1 §B 冻结表 + 25e-1a 的四张 pwproj/Dij 块场"
+        assert sorted(field_id for field_id, _dtype, _slot in FIELD_TABLE) == [
+            *range(0x0001, 0x001B),
+            *range(0x002A, 0x002E),
+        ], "field_id 必须是 0x0001..0x001A 连续无洞 + 续接段 0x002A..0x002D（0x001B..0x0029 为应力 staging 保留）"
         for field_id, dtype, slot in FIELD_TABLE:
             (segment,) = fetch_field(client, field_id, slot_index(slot))
             assert segment.dtype == np.dtype(dtype), FIELD_NAMES[field_id]
@@ -140,6 +141,10 @@ def test_slot_semantics(server_serial) -> None:
         # 物种索引场越界：语义拒绝 0x0101
         status, _values, message = try_fetch(client, rpc.ops.FIELD_BETA_RADIAL, 7)
         assert status == HOT_STATUS_BAD_REQUEST and "物种序号越界" in message
+        # 25e-1a：新物种索引场走同一套索引判定（pwproj 径向表 + 逐物种 Dij 块）。
+        for field_id in (rpc.ops.FIELD_PWPROJ_RADIAL, rpc.ops.FIELD_KB_C_BLOCK):
+            status, _values, message = try_fetch(client, field_id, 7)
+            assert status == HOT_STATUS_BAD_REQUEST and "物种序号越界" in message
         # PUSH 走同一套索引判定（不是只在 FETCH 侧）
         expect_hot(
             client,
