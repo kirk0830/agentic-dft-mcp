@@ -6,7 +6,7 @@
 numpy 数组与写点，公式零改（F-SEAM）。
 
 三段职责：
-1. :data:`FIELDS` —— 26 项场表的客户端镜像（dtype / 归并口径 / wire 索引槽语义），与
+1. :data:`FIELDS` —— 45 项场表的客户端镜像（dtype / 归并口径 / wire 索引槽语义），与
    ``server/field_io.cpp`` 的 ``field_dtype`` / ``field_index_kind`` 逐项对应。
 2. :func:`fetch_segments` / :func:`push_segments` —— 纯 wire 收发（逐 rank ragged 段）。
 3. :func:`merge` / :func:`split` —— 五个归并口径：实空间 slab（拼接）、density 倒空间
@@ -66,7 +66,7 @@ class FieldSpec:
     wave_order: str = ""
 
 
-#: 41 项场表（名 → 规格）。字段序/取值与 `adm.rpc.ops` 的 ``FIELD_*`` 常量逐项对应。
+#: 45 项场表（名 → 规格）。字段序/取值与 `adm.rpc.ops` 的 ``FIELD_*`` 常量逐项对应。
 FIELDS: dict[str, FieldSpec] = {
     "evals": FieldSpec(ops.FIELD_EVALS, REPLICATED, np.float64, KPOINT),
     "kinetic": FieldSpec(ops.FIELD_KINETIC, WAVE, np.float64, KPOINT, ROWS),
@@ -94,6 +94,13 @@ FIELDS: dict[str, FieldSpec] = {
     "grid_weights": FieldSpec(ops.FIELD_GRID_WEIGHTS, REPLICATED, np.float64, SPECIES),
     "vloc_form_factor": FieldSpec(ops.FIELD_VLOC_FORM_FACTOR, DENSITY, np.complex128, SPECIES),
     "core_form_factor": FieldSpec(ops.FIELD_CORE_FORM_FACTOR, DENSITY, np.complex128, SPECIES),
+    # ---- 25e-1b：pwproj F 组径向三场（f64，物种索引槽）+ 逐物种 Dij 块（25f-4 块存储载体）--
+    "pwproj_radial": FieldSpec(ops.FIELD_PWPROJ_RADIAL, REPLICATED, np.float64, SPECIES),
+    "pwproj_grid_radius": FieldSpec(ops.FIELD_PWPROJ_GRID_RADIUS, REPLICATED, np.float64, SPECIES),
+    "pwproj_grid_weights": FieldSpec(
+        ops.FIELD_PWPROJ_GRID_WEIGHTS, REPLICATED, np.float64, SPECIES
+    ),
+    "kb_c_block": FieldSpec(ops.FIELD_KB_C_BLOCK, REPLICATED, np.float64, SPECIES),
     # ---- 应力 staging（T3c-4b 的 12 张表 + 18d 的 3 张逐物种结构表）--------------------
     "stress_g_cart": FieldSpec(ops.FIELD_STRESS_G_CART, DENSITY, np.float64),
     "stress_g_squared": FieldSpec(ops.FIELD_STRESS_G_SQUARED, DENSITY, np.float64),

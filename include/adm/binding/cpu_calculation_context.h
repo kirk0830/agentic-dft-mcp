@@ -186,9 +186,9 @@ public:
     double forces_cutoff_rho_hartree() const noexcept;
 
     // D-staging 视图（非 const：内容由调用方/Python 填）。
-    // 径向四槽（beta_radial/projector_coupling/grid_radius/grid_weights）25d-3b 起 =
-    // **MPI-only 存储**：threads 轨零读写（径向表统一走 F 组 pwproj），槽定义保留供 MPI
-    // 协议（field_io）与 dispatch 应力消费，25e 协议改造时整体删除。
+    // 径向四槽（beta_radial/projector_coupling/grid_radius/grid_weights）25d-3b 起 threads 零读写；
+    // 25e-1b 起 MPI 生产装填/消费退役（应力切 F 组 + 驻留耦合块），仅 GPU 轨生产填写；
+    // 槽定义保留供 GPU 与跨轨 harness（方案 A 显式装填），25e-3 删除闭合。
     std::span<double> positions() noexcept;                    // 3·natom，Bohr
     std::span<double> charges() noexcept;                      // natom，Z_valence
     std::span<double> beta_radial(std::size_t kappa) noexcept; // nproj·nmesh，r·β（MPI）
@@ -298,10 +298,9 @@ public:
     // **per-k 列块契约**：pwproj_p(ik) 是 (ng_w(ik), Σ_κ ncol_κ) 行主序；列按 `kappa` 升序首尾
     // 相接成块、块内列序 = (l, ζ) → m → atom（由 calc_pwproj 钉死）。每物种通道族作用于
     // positions() 的**全部** natom 原子（与 calc_pwproj 的单一 atom_positions 参数同构）。
-    // **机制 G 卡绑定临时重复**（AGENTS.md 取代闭合规则）：25d-3b 已闭 threads 侧重复——
-    // 应力包装/绑定与 Python 应力访问器全部消费本 F 组，D 组径向四槽在 threads 侧零读写
-    // （槽定义保留 = MPI-only 存储）；余 MPI 协议（RPC 无 pwproj 面）的迁移与 D 槽删除
-    // 登记 **25e** 统一闭合。
+    // **机制 G 卡绑定临时重复**（AGENTS.md 取代闭合规则）：25d-3b 已闭 threads 侧重复；
+    // 25e-1b 起 MPI 经 25e-1a RPC 面消费本 F 组（生产 staging/应力径向表同源），D 组径向四槽
+    // 仅 GPU 生产填写（槽定义保留 = 跨轨 harness/GPU 临时态，25e-3 删除闭合）。
     void prepare_pwproj(std::size_t natom,
                         std::span<const std::span<const int>> angular_momenta_by_species,
                         std::span<const std::span<const int>> radial_indices_by_species,

@@ -196,9 +196,9 @@ def prepare_si_session(session: Session, *, kmesh: tuple[int, int, int] = (1, 1,
     全部经**生产原语**（``_staging`` / ``_warmstart`` / ``Session.push_*``），测试不重造物理；
     这样 threads 与 MPI 两轨拿到的是同一份客户端算出的驻留值，逐位对照才有意义。
 
-    **方案 A（25d-3b 增补）**：threads 轨 D 组径向四槽已不随 staging 装填（D 径向=MPI-only
-    存储）；跨轨逐位对比 22 场前，用保留的装填函数在两轨显式写入同一份 UPF 源数据，覆盖不减、
-    断言不弱化。
+    **方案 A（25d-3b / 25e-1b）**：threads 与 MPI 生产轨 D 组径向四槽均不随 staging 装填
+    （两轨径向表统一走 pwproj F 组；D 槽保留至 25e-3 删除）；跨轨逐位对比前，用保留的装填函数
+    在两轨显式写入同一份 UPF 源数据（D 四场仍在对比集），覆盖不减、断言不弱化。
     """
     pseudopotential = read_upf(PP_PATH)
     cell, cutoff, k_cart = si_setup_args(kmesh)
@@ -213,11 +213,11 @@ def prepare_si_session(session: Session, *, kmesh: tuple[int, int, int] = (1, 1,
     session.allocate_forces(natom, [SI_ANGULAR], [mesh_size], presence, SI_SPECIES_INDEX, SI_CUTOFF_RHO)
     init_kbproj_vloc_core_tables(session, [pseudopotential])
     _fill_radial_tables(session, 0, pseudopotential)
-    # 跨轨逐位对照要求两轨同一份 P 源：MPI 轨仍走旧 Python 算 P（25d-2 临时豁免），
-    # 故 threads 侧显式固定旧 staging（resident_p=False），否则 C++ 驻留 P 与 Python oracle
-    # 差 ~1e-14，非逐位（本 helper 的 bitwise 契约与 P 源无关，只验 MPI 归并与 push/fetch）。
+    # 25e-1b：MPI 生产已驻留算 P（25e-1a RPC 面 + 分派门切换）⇒ 两轨同 C++ 核同输入（驻留-驻留
+    # 同源），kb_p 逐位可比；旧「两轨都强制 resident_p=False 同源钉」随 MPI 生产切驻留退役
+    # （oracle 参考环的 resident_p=False 旧路保留，见 _init_kb_legacy）。
     init_gplusk_ekin_kb(
-        session, [pseudopotential], SI_SPECIES_INDEX, SI_POSITIONS_BOHR, k_cart, resident_p=False
+        session, [pseudopotential], SI_SPECIES_INDEX, SI_POSITIONS_BOHR, k_cart
     )
     fill_forces_staging(session, [pseudopotential], SI_SPECIES_INDEX, SI_POSITIONS_BOHR)
     init_wfc(session, 0, SI_NBAND)
@@ -257,9 +257,14 @@ FIELD_ACCESSORS: dict[str, object] = {
     "core_form_factor": lambda session: session.core_form_factor(0),
     "positions": lambda session: session.positions(),
     "charges": lambda session: session.charges(),
+    # 25e-1b：pwproj F 组径向三场（threads 驻留视图 / MPI FETCH_FIELD 归并；同源逐位）。
+    "pwproj_radial": lambda session: session.pwproj_radial(0),
+    "pwproj_grid_radius": lambda session: session.pwproj_grid_radius(0),
+    "pwproj_grid_weights": lambda session: session.pwproj_grid_weights(0),
 }
 
-#: 写点（``push_X``）→ 读点对照：20 个 push_X 全覆盖（M3c 冻结的写契约面 + wave-8/19d 的 rho_g）。
+#: 写点（``push_X``）→ 读点对照：23 个 push_X 全覆盖（M3c 冻结的写契约面 + wave-8/19d rho_g +
+#: 25e-1b pwproj 径向三场）。
 PUSH_CASES: dict[str, tuple[object, object]] = {
     "g_shifted": (lambda s, v: s.push_g_shifted(0, v), lambda s: s.g_shifted(0)),
     "kinetic": (lambda s, v: s.push_kinetic(0, v), lambda s: s.kinetic(0)),
@@ -290,6 +295,19 @@ PUSH_CASES: dict[str, tuple[object, object]] = {
     "evals": (lambda s, v: s.push_evals(0, v), lambda s: s.evals(0)),
     "positions": (lambda s, v: s.push_positions(v), lambda s: s.positions()),
     "charges": (lambda s, v: s.push_charges(v), lambda s: s.charges()),
+    # 25e-1b：pwproj 径向三场写点（MPI 轨 PUSH_FIELD 逆置换/广播；threads 视图写同形）。
+    "pwproj_radial": (
+        lambda s, v: s.push_pwproj_radial(0, v),
+        lambda s: s.pwproj_radial(0),
+    ),
+    "pwproj_grid_radius": (
+        lambda s, v: s.push_pwproj_grid_radius(0, v),
+        lambda s: s.pwproj_grid_radius(0),
+    ),
+    "pwproj_grid_weights": (
+        lambda s, v: s.push_pwproj_grid_weights(0, v),
+        lambda s: s.pwproj_grid_weights(0),
+    ),
 }
 
 

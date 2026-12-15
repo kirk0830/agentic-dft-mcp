@@ -106,7 +106,7 @@ def test_density_l2_matches_same_caliber_formula() -> None:
 
 
 def test_p1_pin_bitwise_and_davidson_bound() -> None:
-    """P=1 逐位钉门：22 个渲染字段逐位相同；Davidson 边界 ≤1e-10；全链 ≤1e-8。"""
+    """P=1 逐位钉门：25 个渲染字段（含 25e-1b pwproj 径向三场）逐位相同；Davidson 边界 ≤1e-10；全链 ≤1e-8。"""
     if not SERVER_BIN.exists():
         pytest.skip(f"缺 server 二进制：{SERVER_BIN}")
     if shutil.which("mpirun") is None:

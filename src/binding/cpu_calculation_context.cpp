@@ -1265,8 +1265,8 @@ void CpuCalculationContext::prepare_stress(double alpha, std::size_t nspecies) {
         std::size_t radial = 0U;
         std::size_t projectors = 0U;
         if (pwproj_ready_) {
-            // threads 轨：F 组（pwproj）是径向表唯一权威来源（通道表由 mapping 通道序显式提供，
-            // 逐物种计数与 D 组同源；25f-2）。
+            // threads/MPI 轨：F 组（pwproj）是径向表唯一权威来源（通道表由 mapping 通道序显式
+            // 提供，逐物种计数与 D 组同源；25f-2 / 25e-1b）。
             assert(nspecies == pwproj_nspecies() &&
                    "prepare_pwproj 的物种数须等于 prepare_forces（应力逐物种槽位定尺取 F 组）");
             radial = pwproj_radial_size(kappa);
@@ -1274,7 +1274,9 @@ void CpuCalculationContext::prepare_stress(double alpha, std::size_t nspecies) {
             assert(radial >= 1U && "pwproj 径向网格点数至少为 1");
             assert(projectors >= 1U && "pwproj 通道数至少为 1");
         } else {
-            // MPI 轨（无 F 组）：维持 D 组反推（25d-3b 豁免，延 25e 闭合）。
+            // 无 pwproj（threads 先 allocate_stress 后 allocate_pwproj 的调用序）：维持 D 组
+            // 槽定尺反推（尺寸来自 prepare_forces；25d-3b 兜底路径，MPI server 已由 wire 时序门
+            // 要求 pwproj_ready，不走本支）。
             radial = grid_radius_.empty() ? 0U : grid_radius_[kappa].size();
             assert(radial >= 1U && "径向网格点数至少为 1");
             const std::size_t beta_size = beta_radial_.empty() ? 0U : beta_radial_[kappa].size();

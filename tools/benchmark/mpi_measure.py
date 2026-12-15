@@ -59,6 +59,10 @@ FIELD_SPECS: dict[str, tuple[str, tuple[Any, ...]]] = {
     "core_form_factor": ("core_form_factor", (0,)),
     "positions": ("positions", ()),
     "charges": ("charges", ()),
+    # 25e-1b：pwproj F 组径向三场（两轨 stage_full 均备 pwproj 表；同源逐位）。
+    "pwproj_radial": ("pwproj_radial", (0,)),
+    "pwproj_grid_radius": ("pwproj_grid_radius", (0,)),
+    "pwproj_grid_weights": ("pwproj_grid_weights", (0,)),
 }
 
 #: mpi 配置名 → ranks（per-rank BLAS 配额从 :data:`matrix.CONFIGS` 取，P×blas×fft ≤ 12）。
@@ -112,10 +116,10 @@ def stage_full(session: Any, config: dict, scf_kwargs: dict) -> dict:
 
 
 def fill_radial_tables(session: Any, staged: dict) -> None:
-    """两轨显式装满 D 组径向四槽（25d-3b 方案 A）。
+    """两轨显式装满 D 组径向四槽（25d-3b 方案 A；25e-1b MPI 装填退役后仍保留）。
 
-    threads 轨 staging 已不填这四场（径向表改走 pwproj F 组，D 径向=MPI-only 存储）；跨轨逐位
-    钉门在快照前用保留的装填函数在两轨写入同一份 UPF 源数据，传输覆盖不减、断言不弱化。
+    threads 与 MPI 生产 staging 已不填这四场（径向表改走 pwproj F 组；D 槽保留至 25e-3 删除）；
+    跨轨逐位钉门在快照前用保留的装填函数在两轨写入同一份 UPF 源数据，传输覆盖不减、断言不弱化。
     """
     from adm.session._staging import _fill_radial_tables
 

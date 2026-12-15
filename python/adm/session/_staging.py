@@ -145,64 +145,66 @@ def _kb_coupling_blocks(
     return blocks
 
 
-def _threads_track(session: object) -> bool:
-    """是否 threads 轨（三轨共用 staging 函数的分轨判据：只有 threads 消费 F 组、D 径向零读写）。"""
+def _pwproj_track(session: object) -> bool:
+    """该轨是否具备 pwproj F 组接口面（threads 驻留 context / MPI RPC 新 op 面；GPU 无）。"""
     owner = getattr(session, "_impl", session)
-    return getattr(owner, "backend", None) == "threads"
+    return callable(getattr(owner, "allocate_pwproj", None))
 
 
 def _kb_resident_context(session: Session) -> object | None:
-    """驻留侧算 P 的能力判据：底层 ``CpuCalculationContext`` 暴露 ``kb_from_pwproj`` 即新路径。
+    """驻留侧算 P 的能力判据：**新 op/绑定面存在**即新路径（沿先例，禁 backend 字符串判据）。
 
-    沿 :meth:`adm.session.PwprojOps._pwproj_context` 的 ``_impl`` → ``_context`` 取法（禁
-    ``isinstance`` 硬编码脆判）。threads 轨有该绑定 → 返回 context；GPU/MPI 轨无 → ``None``
-    → 旧路径（卡绑定临时豁免，ADR-0052 D7；后续迁移义务登记 future-plans）。
+    - threads 轨：底层 ``CpuCalculationContext`` 暴露 ``kb_from_pwproj`` → 返回 context；
+    - MPI 轨（25e-1b）：客户端实现对象暴露 25e-1a RPC 新 op 面（``kb_from_pwproj`` /
+      ``prepare_kb_from_pwproj`` / ``push_kb_c_block``）→ 返回该实现对象（同名方法直调）；
+    - GPU 轨无该面 → ``None`` → 旧路径（卡绑定临时豁免，ADR-0052 D7；25e-2 另议）。
     """
     owner = getattr(session, "_impl", session)
     context = getattr(owner, "_context", None)
-    if context is None or not callable(getattr(context, "kb_from_pwproj", None)):
-        return None
-    return context
+    if context is not None and callable(getattr(context, "kb_from_pwproj", None)):
+        return context
+    return owner if callable(getattr(owner, "kb_from_pwproj", None)) else None
 
 
 def _init_kb_resident(
     session: Session,
-    context: object,
+    resident: object,
     species_bag: Sequence[dict],
     species_index: NDArray[np.integer],
     positions: NDArray[np.float64],
     vectors: NDArray[np.float64],
     reciprocal: NDArray[np.float64],
 ) -> None:
-    """threads 轨：P 驻留侧就地算（禁 G 规模 push）+ 逐物种 D_κ 小块直推（25f-4 / ADR-0055 D2）。
+    """驻留轨（threads / MPI）：P 驻留侧就地算（禁 G 规模 push）+ 逐物种 D_κ 小块直推。
 
-    只消费 25d-1 绑定 ``prepare_kb_from_pwproj`` / ``kb_from_pwproj(ik)``（纯投影+列序置换，
-    机制 G 禁重实现）；pwproj 径向小表备料复用 :func:`init_pwproj_tables`（禁第二份）。
-    耦合消费形态 = ntyp 个 per-species ``D_κ`` 小块（:func:`_kb_coupling_blocks` 从 UPF
-    ``dij`` + mapping 列序直接备，小表下行合规 ADR-0053 D1），经 25f-4 新 push 面
-    ``push_kb_c_block`` 落块存储；**全矩阵不物化**，原占位波矢因子分解只取 C 的路径已删。
-    **置换表来源（25f-2）**：``init_pwproj_tables`` 构建的 ``AtomicRadialFlattenedMapping``
-    经 ``pwproj_column_indices()`` 小表下行给 ``prepare_kb_from_pwproj``（C++ 不再自建 walk）。
-    ``positions`` 是本函数既有入参——驻留 P 必须与之一致（旧路径同一物理），故先写驻留位；
-    绑定守卫 ``prepare_forces`` 由调用方 ``allocate_forces`` 满足（沿既有调用序，禁绕过守卫）。
-    **resample 门**：重采样态（``init_pwproj_tables(resample_q_max≠None)``）拒绝被 KB 驻留消费
-    （裁决④ pin A 路线）；须显式重建 A 路线表后再调。
+    只消费 ``prepare_kb_from_pwproj`` / ``kb_from_pwproj(ik)`` / ``push_kb_c_block`` 三接口
+    （threads = C++ context 绑定；MPI = 25e-1a RPC op 面，同形直调；纯投影+列序置换，机制 G
+    禁重实现）；pwproj 径向小表备料复用 :func:`init_pwproj_tables`（禁第二份）。耦合消费形态
+    = ntyp 个 per-species ``D_κ`` 小块（:func:`_kb_coupling_blocks` 从 UPF ``dij`` + mapping
+    列序直接备，小表下行合规 ADR-0053 D1），经 25f-4 新 push 面落块存储；**全矩阵不物化**，
+    原占位波矢因子分解只取 C 的路径已删。**置换表来源（25f-2）**：``init_pwproj_tables``
+    构建的 ``AtomicRadialFlattenedMapping`` 经 ``pwproj_column_indices()`` 小表下行给
+    ``prepare_kb_from_pwproj``（C++ 不再自建 walk）。``positions`` 是本函数既有入参——驻留 P
+    必须与之一致（旧路径同一物理），故先写驻留位；绑定守卫 ``prepare_forces`` 由调用方
+    ``allocate_forces`` 满足（沿既有调用序，禁绕过守卫）。**resample 门**：重采样态
+    （``init_pwproj_tables(resample_q_max≠None)``）拒绝被 KB 驻留消费（裁决④ pin A 路线）；
+    须显式重建 A 路线表后再调。
     """
     require_pwproj_a_route(session, "init_gplusk_ekin_kb（kb_from_pwproj）")
     session.push_positions(np.asarray(positions, dtype=np.float64))
     init_pwproj_tables(session, species_bag)
     mapping = session_mapping(session)
-    context.prepare_kb_from_pwproj(mapping.pwproj_column_indices())
+    resident.prepare_kb_from_pwproj(mapping.pwproj_column_indices())
     for ik in range(int(session.nk)):
         triples = np.asarray(session.map_wave(ik).g_miller_index, dtype=np.float64).reshape(-1, 3)
         session.push_g_shifted(ik, triples @ reciprocal + vectors[ik])
         shifted = np.asarray(session.g_shifted(ik))
         session.push_kinetic(ik, 0.5 * np.einsum("ij,ij->i", shifted, shifted))
         # 驻留原语内部先 pwproj(ik) 再列序置换覆盖写 kb_p(ik)；禁 push_kb_p（ADR-0053 D3）。
-        context.kb_from_pwproj(ik)
+        resident.kb_from_pwproj(ik)
     # 25f-4：逐物种 D_κ 小块直推（UPF dij + mapping 列序，不跑分解、不物化全 C）。
     for kappa, block in enumerate(_kb_coupling_blocks(species_bag, mapping)):
-        context.push_kb_c_block(kappa, block.reshape(-1))
+        resident.push_kb_c_block(kappa, block.reshape(-1))
 
 
 def _init_kb_legacy(
@@ -213,8 +215,10 @@ def _init_kb_legacy(
     vectors: NDArray[np.float64],
     reciprocal: NDArray[np.float64],
 ) -> None:
-    """旧路径（GPU/MPI 卡绑定临时豁免）：逐 k Python 算 P 再 push_kb_p/push_kb_c，行为逐位不变。
+    """旧路径（GPU 卡绑定临时豁免 / ``resident_p=False`` oracle）：逐 k Python 算 P 再 push。
 
+    MPI 生产轨 25e-1b 起走驻留路（分派门切换，旧路退役）；本函数保留供 GPU 轨与
+    ``resident_p=False`` 显式固定（参考环逐位基线，ADR-0053 D2），push 通道删除归 25e-3。
     mapping（纯 Python 小元数据，轨无关）在物种袋 + species_index 上一次性构建，供
     :func:`_kb_factorization` 的物种列偏移/块序（不依赖 session/C++ context）。
     """
@@ -256,19 +260,21 @@ def init_gplusk_ekin_kb(
     先写驻留视图再从视图读回喂 kernel，故下游消费的正是这里填的值（零拷贝；MPI 轨 push 是
     scatterv，语义同）。
 
-    **轨道分派（25d-2）**：threads 轨有驻留 ``kb_from_pwproj`` 能力 ⇒ ``P`` 在 C++ 驻留侧就地算
-    （小径向表下行 → 驻留算 P → 列序置换写既有 ``kb_p``），**Python 不再算 P 也不 push_kb_p**
-    （ADR-0053 D3）；``positions`` 入参仍由本函数写入驻留位，供驻留投影用。GPU/MPI 轨暂走旧路径
-    （卡绑定临时豁免，ADR-0052 D7），行为逐位不变。``resident_p=False`` 显式固定旧路径——Python
-    参考/oracle（``reference_scf``）合法持有 G 规模数组（ADR-0053 D2），其逐位基线不随生产轨切换。
+    **轨道分派（25d-2 / 25e-1b）**：能力判据 = 驻留 ``kb_from_pwproj`` 接口面存在
+    （:func:`_kb_resident_context`：threads 驻留 context / MPI 25e-1a RPC op 面）⇒ ``P`` 在
+    驻留侧就地算（小径向表下行 → 驻留算 P → 列序置换写既有 ``kb_p``），**Python 不再算 P 也不
+    push_kb_p/push_kb_c**（ADR-0053 D3）；``positions`` 入参仍由本函数写入驻留位，供驻留投影用。
+    GPU 轨暂走旧路径（卡绑定临时豁免，ADR-0052 D7），行为逐位不变。``resident_p=False`` 显式固定
+    旧路径——Python 参考/oracle（``reference_scf``）合法持有 G 规模数组（ADR-0053 D2），其逐位
+    基线不随生产轨切换（push 通道删除 = 25e-3）。
     """
     reciprocal = np.asarray(session.reciprocal(), dtype=np.float64).reshape(3, 3)
     vectors = np.asarray(k_cart, dtype=np.float64)
     if vectors.shape != (int(session.nk), 3):
         raise ValueError(f"k_cart must be ({int(session.nk)}, 3), got {vectors.shape}")
-    context = _kb_resident_context(session) if resident_p else None
-    if context is not None:
-        _init_kb_resident(session, context, species_bag, species_index, positions, vectors, reciprocal)
+    resident = _kb_resident_context(session) if resident_p else None
+    if resident is not None:
+        _init_kb_resident(session, resident, species_bag, species_index, positions, vectors, reciprocal)
     else:
         _init_kb_legacy(session, species_bag, species_index, positions, vectors, reciprocal)
 
@@ -276,8 +282,9 @@ def init_gplusk_ekin_kb(
 def _fill_radial_tables(session: Session, kappa: int, pseudopotential: dict) -> None:
     """逐物种 D 组径向表：β 径向（``r·β(r)`` 原样串联）、``D_ij``、径向网格/权重。
 
-    **仅 GPU/MPI 轨调用**（两轨各自的驻留场与协议面）；threads 轨 D 径向零读写（径向表走
-    pwproj F 组，25d-3b）。函数本体保留供两轨共用。
+    **GPU 生产轨调用**（25e-1b：MPI 侧装填退役、threads 轨零读写——两轨径向表统一走 pwproj
+    F 组）；D 槽定义保留至 25e-3 删除，跨轨 harness 仍可用本函数显式装满 D 四场（方案 A
+    适配口径：传输覆盖不减、断言不弱化）。
     """
     mesh = pseudopotential["mesh"]
     session.push_beta_radial(
@@ -341,28 +348,29 @@ def _fill_form_factors(
 def init_kbproj_vloc_core_tables(session: Session, species_bag: Sequence[dict]) -> None:
     """逐物种填 ragged flat 表与形状因子表（setup 期一次，须在 ``allocate_forces`` 之后）。
 
-    写入量（按物种 ``κ`` 索引；本函数无返回，全部落驻留；**GPU/MPI 轨**）：
+    写入量（按物种 ``κ`` 索引；本函数无返回，全部落驻留；**D 组径向四槽仅 GPU 轨生产填写**）：
 
     - ``beta_radial(kappa)``：``(nproj·nmesh,)`` float64，KB 投影子径向函数 ``r·β(r)``（UPF 原样
-      约定，表里已含一个 ``r``）逐投影子串联（threads 轨不写，走 F 组 ``pwproj_radial``）；
+      约定，表里已含一个 ``r``）逐投影子串联（threads/MPI 轨不写，走 F 组 ``pwproj_radial``）；
     - ``projector_coupling(kappa)``：``(nproj²,)`` float64，``D_ij``（Hartree）按行摊平
-      （threads 轨不写）；
+      （threads/MPI 轨不写）；
     - ``grid_radius(kappa)`` / ``grid_weights(kappa)``：``(nmesh,)`` float64，径向网格 ``r``（Bohr）与
-      求积权重 ``r·Δr``（Bohr²）（threads 轨不写，走 F 组 ``pwproj_grid_*``）；
+      求积权重 ``r·Δr``（Bohr²）（threads/MPI 轨不写，走 F 组 ``pwproj_grid_*``）；
     - ``vloc_form_factor(kappa)``：``(ng_d,)`` complex128，**单位结构因子**的局域赝势形状因子
       ``Ṽ_loc(G)``（Hartree；``S_κ`` 由 :func:`calc_vh_vloc_vxc` 逐物种乘上）；
     - ``core_form_factor(kappa)``：``(ng_d,)`` complex128，NLCC 芯形状因子（``presence=0`` 的物种
       槽长为 **0**——空表即"无芯"，与 C++ 不分配该槽同形）。
 
-    **分轨（25d-3b）**：threads 轨只填形状因子（D 组径向四槽零读写；径向表由
-    :func:`init_pwproj_tables` 走 pwproj F 组）；GPU/MPI 轨仍填其自身 D 组径向表（行为逐位不变）。
+    **分轨（25d-3b / 25e-1b）**：threads 与 MPI 轨只填形状因子（D 组径向四槽零读写；径向表
+    由 :func:`init_pwproj_tables` 走 pwproj F 组——MPI 侧 25e-1b 装填退役）；仅 GPU 轨填其
+    自身 D 组径向表（行为逐位不变）。
 
     前置：``allocate_forces``（ragged 槽存在）+ ``allocate_potential``（density G 行序）。时间尺度：
     **每 setup 一次**（只依赖赝势事实与几何）。
     """
     g_rows = density_g_rows(session)
     g_cart = _g_cart_grid(session)
-    fill_d_radial = not _threads_track(session)
+    fill_d_radial = not _pwproj_track(session)
     for kappa, pseudopotential in enumerate(species_bag):
         if fill_d_radial:
             _fill_radial_tables(session, kappa, pseudopotential)

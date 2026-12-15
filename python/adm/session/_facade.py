@@ -240,9 +240,9 @@ class Session(PwprojOps):
         以及逐物种（``kappa`` 序 == ``species_index`` 取值域）的 ``beta_radial`` /
         ``projector_coupling`` / ``grid_radius`` / ``grid_weights`` / ``vloc_form_factor`` /
         ``core_form_factor``。``core_form_factor`` 在 ``presence=0`` 的物种上**槽长为 0**（"无 NLCC"
-        的表示，staging 以 ``.size`` 判分支）。**径向四槽口径（25d-3b）**：threads 轨零读写
-        （径向表统一走 pwproj F 组 ``allocate_pwproj``/``init_pwproj_tables``），槽保留为
-        MPI-only 存储（GPU 轨用自身 device 字段）。
+        的表示，staging 以 ``.size`` 判分支）。**径向四槽口径（25d-3b / 25e-1b）**：threads 与
+        MPI 生产轨零读写（径向表统一走 pwproj F 组 ``allocate_pwproj``/``init_pwproj_tables``），
+        槽定义保留至 25e-3 删除（GPU 轨用自身 device 字段）。
 
         参数：
             natom: 原子数（≥1）。
@@ -872,8 +872,9 @@ class Session(PwprojOps):
 
         单位按 **UPF 原样表**（``PP_BETA`` 给的是 ``r·β(r)``；径向积分测度另带 ``r``，见
         :meth:`grid_weights`）。ragged flat（各投影子 ``nmesh`` 可不同），由
-        :func:`adm.session.init_kbproj_vloc_core_tables` 填。**MPI/GPU-only 存储口径**
-        （25d-3b：threads 轨零读写，径向表消费 :meth:`pwproj_radial`）。
+        :func:`adm.session.init_kbproj_vloc_core_tables` 填。**MPI/GPU 存储槽**（25d-3b / 25e-1b：
+        threads 零读写、MPI 生产装填退役，径向表消费 :meth:`pwproj_radial`；仅 GPU 生产与跨轨
+        harness 显式装填；槽定义 25e-3 删）。
         """
         return self._impl.beta_radial(kappa)
 
@@ -881,14 +882,16 @@ class Session(PwprojOps):
         """物种 ``kappa`` 的 KB 耦合矩阵 ``D_ij``：``(nproj²,)`` float64（**Hartree**，按行摊平）。
 
         ragged flat 存法：读侧按 ``nproj×nproj`` reshape。与 ``kb_c()`` 的关系是「逐物种块」vs「全局块
-        对角」。**MPI/GPU-only 存储口径**（25d-3b：C++ 全链写-only，threads 零读写）。
+        对角」。**MPI/GPU 存储槽**（25d-3b / 25e-1b：C++ 全链写-only，threads 与 MPI 生产零读写；
+        槽定义 25e-3 删）。
         """
         return self._impl.projector_coupling(kappa)
 
     def grid_radius(self, kappa: int) -> NDArray[np.float64]:
         """物种 ``kappa`` 的赝势径向网格 ``r_k``：``(nmesh,)`` float64，单位 **Bohr**（UPF 自带，不插值）。
 
-        **MPI/GPU-only 存储口径**（25d-3b：threads 轨径向网格由 :meth:`pwproj_grid_radius` 提供）。
+        **MPI/GPU 存储槽**（25d-3b / 25e-1b：threads 与 MPI 生产径向网格由 :meth:`pwproj_grid_radius`
+        提供；槽定义 25e-3 删）。
         """
         return self._impl.grid_radius(kappa)
 
@@ -896,8 +899,8 @@ class Session(PwprojOps):
         """物种 ``kappa`` 的径向求积权重：``(nmesh,)`` float64，单位 **Bohr²**。
 
         与 ``grid_radius`` 配对：``∫f(r)dr ≈ Σ_k f(r_k)·w_k``（``r²`` 已按 UPF 约定吸收进 ``r·β`` /
-        ``4πr²ρ`` 表，故测度不再乘 ``r²``）。**MPI/GPU-only 存储口径**（25d-3b：threads 轨消费
-        :meth:`pwproj_grid_weights`）。
+        ``4πr²ρ`` 表，故测度不再乘 ``r²``）。**MPI/GPU 存储槽**（25d-3b / 25e-1b：threads 与 MPI
+        生产消费 :meth:`pwproj_grid_weights`；槽定义 25e-3 删）。
         """
         return self._impl.grid_weights(kappa)
 
@@ -936,8 +939,9 @@ class Session(PwprojOps):
 
     def push_kb_c(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
         """写 KB 耦合（``(kb_rank, kb_rank)`` **Hartree** 的 ``D_ij``）。**全矩阵适配器**：25f-4 卡
-        绑定临时态，收全 C → 按物种列偏移切块存块存储（25e-1 协议直载 dij 块后 MPI 不再走它，
-        25e-3 通道删除时一并删）。threads 轨返回从块重建的观测副本（其余轨返回写入数组）。"""
+        绑定临时态，收全 C → 按物种列偏移切块存块存储（25e-1b 起 MPI 生产直推 ``kb_c_block``
+        不再走它；仅 ``resident_p=False`` oracle 与 GPU 旧路仍经适配器供数；25e-3 通道删除时
+        一并删）。threads 轨返回从块重建的观测副本（其余轨返回写入数组）。"""
         return self._impl.push_kb_c(values)
 
     def push_beta_radial(self, kappa: int, values: NDArray[np.float64]) -> NDArray[np.float64]:

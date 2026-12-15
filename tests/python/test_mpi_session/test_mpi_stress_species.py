@@ -72,6 +72,7 @@ from adm.session import (
     Session,
     allocate_stress,
     calc_stress,
+    init_pwproj_tables,
     init_stress_staging,
     reference_scf,
     stress_terms,
@@ -500,7 +501,11 @@ def _shape_ewald(positions, bags, index) -> dict:
 
 
 def _prepare_shape(session: Session, positions, bags, index) -> None:
-    """setup + 五组备料（含 forces 的逐物种槽位）但**不**跑 SCF（纯 staging 形状测）。"""
+    """setup + 五组备料（含 forces 的逐物种槽位）+ pwproj F 组，但**不**跑 SCF（纯 staging 形状测）。
+
+    25e-1b：server ``PREPARE_STRESS`` 增 pwproj_ready wire 时序门（应力径向表消费 F 组），
+    故 allocate_stress 前须先备 pwproj A 路线表。
+    """
     angular = _angular_by_species(bags)
     session.setup(SHAPE_CELL.ravel(), SHAPE_CUTOFF, np.zeros((1, 3)))
     session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
@@ -515,6 +520,7 @@ def _prepare_shape(session: Session, positions, bags, index) -> None:
         index,
         4.0 * SHAPE_CUTOFF,
     )
+    init_pwproj_tables(session, bags)
 
 
 def _stage_shape(session, bags, positions, index, *, use_nlcc=False, rho_core_grid=None) -> None:
@@ -584,8 +590,12 @@ def test_staging_slots_pin_per_species_semantics(ranks) -> None:
                 int(offsets[kappa]) : int(offsets[kappa + 1]),
                 int(offsets[kappa]) : int(offsets[kappa + 1]),
             ]
+            # 25e-1b：MPI 应力 staging 不再装填 E 组 coupling（server 消费驻留块 kb_c_block）。
+            assert not np.any(np.asarray(impl.stress_kb_coupling(kappa))), (
+                f"MPI 应力 staging 须对物种 {kappa} 零装填 E 组 coupling"
+            )
             assert np.array_equal(
-                np.asarray(impl.stress_kb_coupling(kappa)).reshape(slot_rank, slot_rank), block
+                np.asarray(impl.kb_c_block(kappa)).reshape(slot_rank, slot_rank), block
             )
             assert np.any(block)  # 探针非平凡 ⇒ D_κ 的落点真的有区分度
             assert np.any(np.asarray(impl.stress_core_radial(kappa))) == (bag["nlcc"] is not None)
@@ -593,18 +603,19 @@ def test_staging_slots_pin_per_species_semantics(ranks) -> None:
         assert [(block.start, block.stop) for block in _species_columns(impl, len(bags))] == [
             (int(offsets[kappa]), int(offsets[kappa + 1])) for kappa in range(len(bags))
         ]
-        # 跨物种隔离：重写物种 1 的三张结构表，物种 0 的槽必须逐位不变。
+        # 跨物种隔离：重写物种 1 的三张结构表 + 驻留耦合块，物种 0 的槽必须逐位不变。
         keep = {
             name: np.asarray(getattr(impl, name)(0)).copy()
-            for name in ("stress_positions", "stress_valence_charge", "stress_kb_coupling")
+            for name in ("stress_positions", "stress_valence_charge", "kb_c_block")
         }
         session.push_stress_positions(1, np.full(3, 7.0))
         session.push_stress_valence_charge(1, 11.0)
-        session.push_stress_kb_coupling(1, np.full(int(ranks_k[1]) ** 2, 13.0))
+        impl.push_kb_c_block(1, np.full(int(ranks_k[1]) ** 2, 13.0))
         for name, expected in keep.items():
             assert np.array_equal(np.asarray(getattr(impl, name)(0)), expected), name
         assert np.allclose(np.asarray(impl.stress_positions(1)), 7.0)
         assert float(np.asarray(impl.stress_valence_charge(1)).ravel()[0]) == 11.0
+        assert np.allclose(np.asarray(impl.kb_c_block(1)), 13.0)
 
 
 def test_wire_nspecies_guard_and_kappa_bounds() -> None:

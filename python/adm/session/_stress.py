@@ -13,8 +13,8 @@ staging 口径（谁填什么）：
   ``v_xc(G)``、Ewald 的 ``G`` 球/``|G|²``/``S_Z(G)``/pair 矢量/距离/电荷积。
 - 驻留视图直接读：``rho_g()``（ρ(G)）、``rho_grid()``/``vxc_grid()``（XC 项）、``wfc(ik)``/
   ``g_shifted(ik)``（逐 k 两项）、``kb_p(ik)``/``kb_c()``（becp）、``positions()``/
-  ``charges()``；径向网格/权重按轨取数（:func:`_radial_grids`）：threads 消费 pwproj F 组
-  （``pwproj_grid_radius``/``pwproj_grid_weights``，25d-3b），GPU/MPI 用自身 D 组字段。
+  ``charges()``；径向网格/权重按轨取数（:func:`_radial_grids`）：threads 与 MPI 消费 pwproj
+  F 组（``pwproj_grid_radius``/``pwproj_grid_weights``；25d-3b / 25e-1b），GPU 用自身 D 组字段。
 
 G 集合口径：密度球内 G 取**驻留密度行序**（``map_density`` 的 Miller 三元组 × 倒格矢），即
 核实际求和的那一批行——与 ``stress_analytic`` 的“按截断重枚举球”不同源，对照时须喂同一批
@@ -122,14 +122,19 @@ def _backend(session):
     return getattr(session, "_impl", session)
 
 
-def _radial_grids(session, kappa: int = 0) -> tuple[np.ndarray, np.ndarray]:
-    """径向网格 ``r``（Bohr）与求积权重 ``rab``（Bohr²）按轨取数（25d-3b）。
+def _f_group_track(session) -> bool:
+    """该轨是否消费 pwproj F 组径向表（threads 驻留 context / MPI RPC 新场；GPU 走自身字段）。"""
+    return callable(getattr(session, "pwproj_grid_radius", None))
 
-    threads 轨从 pwproj F 组取（D 组径向零读）；GPU/MPI 轨从自身逐物种 ``grid_*`` 字段取
+
+def _radial_grids(session, kappa: int = 0) -> tuple[np.ndarray, np.ndarray]:
+    """径向网格 ``r``（Bohr）与求积权重 ``rab``（Bohr²）按轨取数（25d-3b / 25e-1b）。
+
+    threads 与 MPI 轨从 pwproj F 组取（D 组径向零读）；GPU 轨从自身逐物种 ``grid_*`` 字段取
     （行为逐位不变）。
     """
     session = _backend(session)
-    if getattr(session, "backend", None) == "threads":
+    if _f_group_track(session):
         return (
             np.asarray(session.pwproj_grid_radius(int(kappa)), dtype=np.float64),
             np.asarray(session.pwproj_grid_weights(int(kappa)), dtype=np.float64),
@@ -412,9 +417,10 @@ def init_stress_staging(
 
     **多物种**（``pseudopotential`` 是 UPF 袋列表 + 必给 ``species_index``）逐物种槽位：
     ``S_κ``（该物种原子子集的单位权重结构因子）/``V_loc,κ``/``ρ_c,κ``/``positions_κ``/``Z_κ`` 各写
-    自己那一槽；``D_κ``（E 组 coupling）是 **MPI-only 临时态**（25f-4）：threads 轨零装填（应力核
-    直接消费驻留逐物种耦合块），GPU/MPI 仍装填 ``kb_c()`` 的物种对角块。共用的 ``G``/``|G|²``/
-    ``v_xc(G)``/Ewald 六表与单物种同一填法。逐物种调核的循环在 :mod:`adm.session._stress_species`。
+    自己那一槽；``D_κ``（E 组 coupling）是 **GPU-only 临时态**（25f-4 / 25e-1b）：threads 与
+    MPI 零装填（应力核直接消费驻留逐物种耦合块 ``kb_c_block(kappa)``），仅 GPU 仍装填
+    ``kb_c()`` 的物种对角块。共用的 ``G``/``|G|²``/``v_xc(G)``/Ewald 六表与单物种同一填法。
+    逐物种调核的循环在 :mod:`adm.session._stress_species`。
     """
     if species_index is not None:
         from ._stress_species import init_species_staging
@@ -439,7 +445,7 @@ def init_stress_staging(
     session.push_stress_local_radial(np.asarray(pseudopotential["local"], dtype=np.float64), 0)
     session.push_stress_positions(0, np.asarray(positions, dtype=np.float64).reshape(-1, 3))
     session.push_stress_valence_charge(0, np.asarray(charges, dtype=np.float64).ravel()[0])
-    if getattr(session, "backend", None) != "threads":
+    if not _f_group_track(session):
         session.push_stress_kb_coupling(0, np.asarray(session.kb_c(), dtype=np.float64).reshape(-1))
     _fill_ewald_staging(session, ewald)
     if use_nlcc:

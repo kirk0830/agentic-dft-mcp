@@ -22,19 +22,12 @@ def _wire_ready_bits() -> dict[str, int]:
     """wire 契约的 ready 位（``adm.rpc`` 包 ``__init__`` 拉 msgpack codec ⇒ 惰性 import，
     使本模块在只装 numpy 的 env 里仍可收集；缺 msgpack 时这两个用例 skip 而非整模块报错）。
 
-    pwproj 组（wave-14/25c-2）本卡只 threads 轨驻留，wire 契约尚未分配 ``READY_PWPROJ``；
-    其位由 Python registry 按 ``GROUPS`` 登记序自然取末位（第 8 位），不改变既有 6 位口径。
+    25e-1a 已分配 ``READY_PWPROJ``（bit 7）；25e-1b 撤掉旧的「末位特判」改走 ops 主路径。
     """
     pytest.importorskip("msgpack")
     from adm.rpc import ops  # noqa: PLC0415 - 见 docstring：延迟到用时才拉 codec
 
-    wire = {
-        group: getattr(ops, f"READY_{group.upper()}")
-        for group in GROUPS
-        if group != "pwproj"
-    }
-    wire["pwproj"] = 1 << (len(GROUPS) - 1)
-    return wire
+    return {group: getattr(ops, f"READY_{group.upper()}") for group in GROUPS}
 
 
 def test_ready_bits_match_wire() -> None:
