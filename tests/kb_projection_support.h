@@ -57,6 +57,58 @@ inline KbChannels make_kb_channels(std::span<const int> angular_momenta) {
     return channels;
 }
 
+//: 测试侧独立构造 KB 列 → pwproj 列的置换表（25f-2 起生产侧消费 Python mapping 供表；
+//: 本 helper 是测试侧列序契约 oracle，口径同 kb.h / pwproj.h，与 build_kb_projection 同源）。
+inline std::vector<std::size_t> build_kb_columns(std::span<const int> angular_momenta,
+                                                 std::span<const std::size_t> atoms,
+                                                 std::size_t pwproj_block, std::size_t natom) {
+    const KbChannels channels = make_kb_channels(angular_momenta);
+    const std::size_t channel_count = channels.angular.size();
+    std::vector<std::size_t> channel_offsets(channel_count, 0U);
+    std::size_t columns = 0U;
+    for (std::size_t channel = 0; channel < channel_count; ++channel) {
+        channel_offsets[channel] = columns;
+        columns += static_cast<std::size_t>(2 * channels.angular[channel] + 1) * natom;
+    }
+    std::vector<std::size_t> result;
+    std::size_t cursor = 0U;
+    while (cursor < channel_count) {
+        const int angular = channels.angular[cursor];
+        std::size_t group = 0U;
+        while (cursor + group < channel_count && channels.angular[cursor + group] == angular) {
+            ++group;
+        }
+        for (int magnetic = -angular; magnetic <= angular; ++magnetic) {
+            for (const std::size_t atom : atoms) {
+                for (std::size_t projector = 0; projector < group; ++projector) {
+                    result.push_back(pwproj_block + channel_offsets[cursor + projector] +
+                                     static_cast<std::size_t>(magnetic + angular) * natom + atom);
+                }
+            }
+        }
+        cursor += group;
+    }
+    return result;
+}
+
+inline std::vector<std::size_t> build_kb_columns(std::span<const KbSpeciesInput> species,
+                                                 std::size_t natom) {
+    std::vector<std::size_t> result;
+    std::size_t pwproj_block = 0U;
+    for (const KbSpeciesInput& input : species) {
+        const KbChannels channels = make_kb_channels(input.angular_momenta);
+        std::size_t columns = 0U;
+        for (const int angular : channels.angular) {
+            columns += static_cast<std::size_t>(2 * angular + 1) * natom;
+        }
+        const std::vector<std::size_t> block =
+            build_kb_columns(input.angular_momenta, input.atoms, pwproj_block, natom);
+        result.insert(result.end(), block.begin(), block.end());
+        pwproj_block += columns;
+    }
+    return result;
+}
+
 struct KbProjection {
     std::vector<KbComplex> projectors; // ng·rank
     std::vector<double> coupling;      // rank²

@@ -24,7 +24,7 @@ from adm import _BUILD_HINT, _core
 
 from ._expression import ExpressionOps, OperatorExpression
 from ._guard import require_pwproj_a_route, require_stress_entry
-from ._pwproj import PwprojOps
+from ._pwproj import PwprojOps, record_species_meta
 from ._threads_stress import ThreadsStressOps
 
 if TYPE_CHECKING:
@@ -120,10 +120,14 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, PwprojOps):
         species_index: NDArray[np.int32],
         cutoff_rho_hartree: float,
     ) -> None:
-        """力的 D-staging 组预分配（C++ ``prepare_forces``）：位置/电荷/逐物种 ragged 表。"""
-        self._open_context().prepare_forces(
-            natom, angular_by_species, radial_sizes, presence, species_index, cutoff_rho_hartree
-        )
+        """力的 D-staging 组预分配（C++ ``prepare_forces``）：位置/电荷/逐物种 ragged 表。
+
+        同时把 ``species_index`` 的聚簇序小元数据记到 Python session 层（25f-2）：``init_pwproj_tables``
+        构建 ``AtomicRadialFlattenedMapping`` 时用它校验原子聚簇前提（C++ 不驻留该数组）。
+        """
+        record_species_meta(self, species_index, natom, len(angular_by_species))
+        self._open_context().prepare_forces(natom, angular_by_species, radial_sizes, presence,
+                                            species_index, cutoff_rho_hartree)
 
     def allocate_stress(self, alpha: float) -> None:
         """应力的 E-staging 组预分配（C++ ``prepare_stress``）——**只 own 存储**，内容由 Python 填。
@@ -137,7 +141,7 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, PwprojOps):
         **F 组径向表（25d-3b）**：threads 轨应力径向表消费 pwproj F 组，故固定调用序
         ``allocate_forces`` → ``allocate_pwproj``（或经 ``init_pwproj_tables``）→
         ``allocate_stress``；本函数在 ``allocate_pwproj`` 已完成时按 F 组计数（nmesh/nproj）
-        定尺，否则按 forces 槽反推（升序硬门下两源计数逐位相等）。
+        定尺，否则按 forces 槽反推（F 组通道序由 mapping 显式提供，两源计数逐位相等）。
         """
         context = self._open_context()
         context.prepare_stress(float(alpha), int(context.forces_nspecies))
@@ -298,8 +302,10 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, PwprojOps):
     ) -> tuple[object, NDArray[np.float64]]:
         """⑤ KB 非局域单 k 项（物种 ``kappa``）；``kb_overlap`` = becp_κ ``(nb_occ, rank_κ)``。
 
-        径向表取 pwproj F 组（须 ``allocate_pwproj``）；``angular_by_species`` 行序须与 F 表
-        通道序一致（``init_pwproj_tables`` 的升序硬门保证 = UPF 原序）。
+        径向表取 pwproj F 组（须 ``allocate_pwproj``）；``angular_by_species`` 单元素 = 该物种
+        投影子角动量，**行序唯一来源是 mapping 通道序**（``init_pwproj_tables`` 从
+        ``AtomicRadialFlattenedMapping`` 显式下行并驻留的 F 组通道表：l 升序 → 每 l 的 nrdl
+        个 irdl；绑定层按 F 组通道表校验，长度或行序不符 ``ValueError``）。
         """
         self._require_stress("stress_nonlocal", needs_pwproj=True)
         return self._open_context().stress_nonlocal(

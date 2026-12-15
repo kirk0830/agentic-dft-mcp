@@ -7,8 +7,9 @@
 3. 两套既有列序投影逐位对照：用 threads session 在 Si / H 多投影子 / Si+H 多物种上，
    读 C++ ``kb_p(ik)`` 与 ``pwproj_p(ik)``（只读消费现有接口）——既直接验证
    ``kb_p == pwproj_p[:, mapping.pwproj_column_indices()]`` 逐位（位拷贝），又从两矩阵列
-   向量逐位相等**反读出** C++ 置换表（``cpu_calculation_context.cpp:1746-1790``）与映射
-   投影逐位一致；同时对照 pwproj 列块总长 / 通道 (l,ζ) 布局；
+   向量逐位相等**反读出** binding 驻留的置换表（25f-2 起由 mapping 投影小表下行，
+   ``prepare_kb_from_pwproj(columns)`` 消费）与映射投影逐位一致；同时对照 pwproj 列块
+   总长 / 通道 (l,ζ) 布局；
 4. 构建期/查询期错误路径（乱序 l / nrdl=0 / iat 归属不符 / m 越界 / 冻结不可变）；
 5. species_index 与 per-type nat 前缀和聚簇前提一致性（含缺省等价）。
 """
@@ -163,7 +164,7 @@ def _assert_session_reference(
             assert pwproj.shape[1] == mapping.pwproj_column_total
             # ① 直接逐位：KB 列 = pwproj 源列位拷贝（C++ kb_from_pwproj 契约）。
             assert np.array_equal(kb_projectors, pwproj[:, mapping_columns])
-            # ② 反读 C++ 置换表（列向量逐位唯一匹配；不改任何现有接口）。
+            # ② 反读 binding 驻留的置换表（列向量逐位唯一匹配；不改任何现有接口）。
             columns_as_bytes = [pwproj[:, column].tobytes() for column in range(pwproj.shape[1])]
             assert len(set(columns_as_bytes)) == len(columns_as_bytes), "pwproj 列向量须互异以反读"
             lookup = {blob: column for column, blob in enumerate(columns_as_bytes)}

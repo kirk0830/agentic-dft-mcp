@@ -250,8 +250,10 @@ class Session(PwprojOps):
             radial_sizes: 逐物种赝势径向网格点数 ``nmesh``（Bohr 网格长度）。
             presence: ``(nspecies,)`` uint8，1 = 该物种有 NLCC 芯表。
             species_index: ``(natom,)`` int32，逐原子 → 物种号（长度须为 ``natom``，或 0 表示单物种
-                退化）。threads 轨不驻留（``forces`` 的 caller-owned 入参）；GPU 轨留存同一份事实，
-                供 ``allocate_stress`` 派生逐物种 ``positions_κ`` 槽长（不对外暴露成视图）。
+                退化）。C++ 侧不驻留（``forces`` 的 caller-owned 入参）；threads 轨 Python session
+                仅缓存其聚簇序小元数据供 ``init_pwproj_tables`` 构建 ``AtomicRadialFlattenedMapping``
+                校验；GPU 轨留存同一份事实，供 ``allocate_stress`` 派生逐物种 ``positions_κ`` 槽长
+                （不对外暴露成视图）。
             cutoff_rho_hartree: 电荷密度截断，单位 **Hartree**（惯例 ``4·cutoff``）；Ewald 分裂与力核
                 的密度 FFT 网格据此定。
 
@@ -1060,7 +1062,7 @@ class Session(PwprojOps):
         物理：投影子径向导数通量 ``σ^nl_ij = −(1/Ω)Σ_n f_nk Σ_{ab} becp*_na·D_ab·becp_nb·(∂…``；
         ``kb_overlap`` = ``becp = c†P`` ``(nb_occ, kb_rank)`` 是**调用方给的全局量**（Python 由驻留
         ``wfc(ik)`` 与 ``kb_p(ik)`` 收缩，核不重算）。``angular_by_species`` 单元素 = 单物种（每投影
-        子的 ``l``，KB 列序约定）。
+        子的 ``l``，行序须等于 mapping 通道序——``init_pwproj_tables`` 显式下行并驻留的 F 组通道表）。
         """
         return self._impl.stress_nonlocal(int(ik), occupation, angular_by_species, kb_overlap)
 

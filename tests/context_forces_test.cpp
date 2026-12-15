@@ -733,7 +733,7 @@ private:
             std::copy(input.grid_weights.begin(), input.grid_weights.end(),
                       scope_.pwproj_grid_weights(kappa).begin());
         }
-        scope_.prepare_kb_from_pwproj(problem_.natom, species_labels_);
+        scope_.prepare_kb_from_pwproj(adm_test::build_kb_columns(species_inputs_, problem_.natom));
     }
 
     //: 驻留侧算 P（生产 wrapper）覆盖写 kb_p(ik)，并填 C（测试侧 δ_ab·D_ij 块组装）。

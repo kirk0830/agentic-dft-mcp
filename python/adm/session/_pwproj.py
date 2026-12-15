@@ -16,15 +16,78 @@
 
 **ADR-0053 数据流**：径向小表从 Python 经 staging push 下行，P 在 C++ 驻留侧就地算并
 覆盖写 ``pwproj_p(ik)``；本模块不返回 P 数组本体（tool 层只回 ``buf://`` 句柄 + 元数据）。
+
+**mapping 小元数据（25f-2，ADR-0055 D1）**：通道顺序的单一权威是
+``AtomicRadialFlattenedMapping``；本模块持有 session 层的两件小元数据（不新建驻留 C++ 槽）：
+``allocate_forces`` 记录的物种聚簇序（mapping 构建期 ``species_index`` 校验）与
+``init_pwproj_tables`` 构建后存下的 mapping 本体（供 KB 置换表/应力行序消费）。
+``allocate_pwproj`` 重建列布局即作废旧 mapping（禁消费到过期列序）。
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import numpy as np
+
 if TYPE_CHECKING:
-    import numpy as np
     from numpy.typing import NDArray
+
+    from ._atomic_radial_mapping import AtomicRadialFlattenedMapping
+
+#: session 实现对象上的私有元数据槽名（Python 小元数据；**不**新建驻留 C++ 槽，ADR-0053 D1）。
+_FORCES_SPECIES_ATTR = "_forces_species_meta"
+_MAPPING_ATTR = "_atomic_radial_mapping"
+
+
+def record_species_meta(session: object, species_index: object, natom: int, nspecies: int) -> None:
+    """记录 ``allocate_forces`` 的物种聚簇序（mapping 构建期 ``species_index`` 校验用）。
+
+    空 ``species_index`` = 单袋惯例 ⇒ 全部原子归物种 0；非空须长 ``natom``。元数据是 int 小表，
+    存于 session 实现对象（Python 侧），与 C++ 的 ``prepare_forces`` 状态同源。
+    """
+    index = np.asarray(species_index, dtype=np.int64).ravel()
+    if index.size == 0:
+        index = np.zeros(int(natom), dtype=np.int64)
+    elif index.size != int(natom):
+        raise ValueError(f"species_index 长度 {index.size} != natom {int(natom)}")
+    owner = getattr(session, "_impl", session)
+    setattr(owner, _FORCES_SPECIES_ATTR, (index.copy(), int(natom), int(nspecies)))
+
+
+def species_meta(session: object) -> tuple[NDArray[np.int64], int, int]:
+    """取 ``allocate_forces`` 记录的 ``(species_index, natom, nspecies)``；未记录抛 ``RuntimeError``。"""
+    owner = getattr(session, "_impl", session)
+    meta = getattr(owner, _FORCES_SPECIES_ATTR, None)
+    if meta is None:
+        raise RuntimeError(
+            "mapping 构建需要 allocate_forces 的物种聚簇序（species_index）：请先调 allocate_forces"
+        )
+    return meta
+
+
+def remember_mapping(session: object, mapping: AtomicRadialFlattenedMapping) -> None:
+    """把 ``init_pwproj_tables`` 构建的 mapping 存到 session 层（通道序单一权威，ADR-0055 D1）。"""
+    owner = getattr(session, "_impl", session)
+    setattr(owner, _MAPPING_ATTR, mapping)
+
+
+def session_mapping(session: object) -> AtomicRadialFlattenedMapping:
+    """取 session 持有的 mapping；未构建抛 ``RuntimeError``（须先 ``init_pwproj_tables``）。"""
+    owner = getattr(session, "_impl", session)
+    mapping = getattr(owner, _MAPPING_ATTR, None)
+    if mapping is None:
+        raise RuntimeError(
+            "session 未构建 AtomicRadialFlattenedMapping：请先调 init_pwproj_tables"
+            "（mapping 是 pwproj 通道序权威）"
+        )
+    return mapping
+
+
+def clear_mapping(session: object) -> None:
+    """作废 session 持有的 mapping（``allocate_pwproj`` 重建列布局时）。"""
+    owner = getattr(session, "_impl", session)
+    setattr(owner, _MAPPING_ATTR, None)
 
 
 class PwprojOps:
@@ -49,6 +112,7 @@ class PwprojOps:
         self._pwproj_context().prepare_pwproj(
             natom, angular_by_species, radial_indices_by_species, radial_sizes
         )
+        clear_mapping(self)
 
     def pwproj(self, ik: int) -> None:
         """逐物种 ⟨G+k|f⟩ 投影 → **覆盖写**驻留 ``pwproj_p(ik)``（独立原语，禁 fusion）。

@@ -7,7 +7,8 @@
    ``adm.scf.hamiltonian.calc_kb_factorization`` **逐列**一致（单物种 Si 真 β natom=2 多 k 含 Γ、
    H 同 l 多投影子 [0,0,1] natom=2、多物种袋 Si+H 逐物种块首尾相接）；
 3. ``G+k = 0`` 行的 l ≥ 1 列精确 0（内核契约经置换原样透出）；
-4. 错误口径：未备料调用 / 秩不符 / natom 或 species_index 不符 → ``RuntimeError`` / ``ValueError``；
+4. 错误口径（25f-2 新签名：置换表由 mapping.pwproj_column_indices() 下行）：未备料调用 /
+   置换表长度/值域/单射/形状/dtype 不符 → ``RuntimeError`` / ``ValueError`` / ``TypeError``；
    ``kb_c`` 不被本原语触碰（C 仍由 Python 组装 push，25d-2 范围）。
 
 数据流（ADR-0053）：径向小表经 staging 下行、P 在 C++ 驻留侧就地算并驻留；本测试不搬运 G 规模
@@ -22,6 +23,7 @@ import pytest
 import adm
 from adm.io import read_upf
 from adm.scf.hamiltonian import calc_kb_factorization
+from adm.session import AtomicRadialFlattenedMapping
 
 #: 本文件直接构造绑定对象 ⇒ 需要 C++ 扩展 adm._core（未构建时整模块 skip，循仓库既有口径）。
 pytest.importorskip("adm._core", reason="需要 C++ 扩展 adm._core（cmake --build build-py）")
@@ -90,8 +92,31 @@ class Case:
             context.pwproj_grid_radius(kappa)[:] = np.asarray(self.mesh[kappa]["r"])
             context.pwproj_grid_weights(kappa)[:] = np.asarray(self.mesh[kappa]["rab"])
         context.positions()[:] = self.positions
-        context.prepare_kb_from_pwproj(self.natom, self.labels)
+        self.columns = self._mapping_columns()
+        context.prepare_kb_from_pwproj(self.columns)
         self.context = context
+
+    def _mapping_columns(self):
+        """按 25f-1 mapping 生成参数推出 pwproj 列序投影表（25f-2 绑定消费的契约入参）。"""
+        angular_per_type = []
+        counts_per_type = []
+        for pseudopotential in self.pseudopotentials:
+            counts = {}
+            for beta in pseudopotential["nonlocal"]["beta"]:
+                angular = int(beta["angular_momentum"])
+                counts[angular] = counts.get(angular, 0) + 1
+            angular_per_type.append(tuple(sorted(counts)))
+            counts_per_type.append(counts)
+        atoms_per_type = tuple(
+            int(np.sum(self.labels == kappa)) for kappa in range(self.nspecies)
+        )
+        mapping = AtomicRadialFlattenedMapping(
+            atoms_per_type,
+            tuple(angular_per_type),
+            tuple(counts_per_type),
+            species_index=self.labels,
+        )
+        return mapping.pwproj_column_indices()
 
     def fill_shifted(self, ik):
         """G+k = G(本 rank 球内行) + k（G 由 Miller 三元组 × 倒格矢给出）。"""
@@ -188,20 +213,40 @@ def test_kb_coupling_untouched_and_runtime_error_when_unprepared():
     with pytest.raises(RuntimeError):
         context.kb_from_pwproj(0)
     with pytest.raises(RuntimeError):
-        context.prepare_kb_from_pwproj(1, np.zeros(0, dtype=np.int32))
+        context.prepare_kb_from_pwproj(np.zeros(0, dtype=np.int64))
 
 
-def test_prepare_rejects_mismatched_rank_and_labels():
+def test_prepare_rejects_invalid_columns():
     silicon, _ = read_pair()
     case = Case([silicon], [0], [[0.0, 0.0, 0.0]], [[0.11, 0.0, 0.0]])
     context = case.context
-    # natom 与 prepare_forces/prepare_pwproj 不符。
+    # 置换表长度不符（kb_rank）。
     with pytest.raises(ValueError):
-        context.prepare_kb_from_pwproj(2, np.zeros(2, dtype=np.int32))
-    # 标签越界（单物种只有通道族 0）。
+        context.prepare_kb_from_pwproj(np.asarray(case.columns[:-1], dtype=np.int64))
     with pytest.raises(ValueError):
-        context.prepare_kb_from_pwproj(1, np.array([1], dtype=np.int32))
-    # 秩不符：kb 备 1 列、pwproj 通道族 l=[0,1] ⇒ 4 列。
+        context.prepare_kb_from_pwproj(
+            np.concatenate([np.asarray(case.columns, dtype=np.int64), [0]])
+        )
+    # 值域越界（>= pwproj_column_total）与负值。
+    beyond = np.array(case.columns, dtype=np.int64, copy=True)
+    beyond[-1] = context.pwproj_column_total
+    with pytest.raises(ValueError):
+        context.prepare_kb_from_pwproj(beyond)
+    negative = np.array(case.columns, dtype=np.int64, copy=True)
+    negative[0] = -1
+    with pytest.raises(ValueError):
+        context.prepare_kb_from_pwproj(negative)
+    # 非单射（同一 pwproj 源列被重复引用）。
+    duplicated = np.array(case.columns, dtype=np.int64, copy=True)
+    duplicated[1] = duplicated[0]
+    with pytest.raises(ValueError):
+        context.prepare_kb_from_pwproj(duplicated)
+    # dtype / ndim 不符。
+    with pytest.raises(TypeError):
+        context.prepare_kb_from_pwproj(np.asarray(case.columns, dtype=np.int32))
+    with pytest.raises(ValueError):
+        context.prepare_kb_from_pwproj(case.columns.reshape(1, -1))
+    # 秩不符（kb 备 1 列、pwproj 通道族 l=[0,1] natom=1 ⇒ 置换表长度不符）。
     narrow = adm.binding.CpuCalculationContext()
     narrow.init(1)
     narrow.setup(LATTICE, 4.0, np.array([[0.11, 0.0, 0.0]], dtype=np.float64))
@@ -213,5 +258,5 @@ def test_prepare_rejects_mismatched_rank_and_labels():
                           np.zeros(0, dtype=np.int32), 4.0)
     narrow.prepare_pwproj(1, [angular], [indices], [8])
     with pytest.raises(ValueError):
-        narrow.prepare_kb_from_pwproj(1, np.zeros(0, dtype=np.int32))
+        narrow.prepare_kb_from_pwproj(np.asarray(case.columns, dtype=np.int64))
     assert not narrow.kb_from_pwproj_ready
