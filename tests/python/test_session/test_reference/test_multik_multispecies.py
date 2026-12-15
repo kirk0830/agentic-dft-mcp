@@ -13,7 +13,8 @@ import pytest
 from adm.io import read_upf
 from adm.scf import BOHR_PER_ANGSTROM
 from adm.session import Session
-from adm.session._reference import _angular_by_species, _flat_angular
+from adm.session._reference import _flat_angular
+from adm.session._staging import _species_mapping
 from test_scf.conftest import PP_PATH, diamond_cell
 
 from .conftest import (
@@ -72,8 +73,8 @@ def test_sic_flat_angular_covers_all_projector_columns() -> None:
     """SiC：Si 4 列 + C 8 列 = 12；``natom_kb=1`` 的平铺规则给出全系统列秩。"""
     silicon = read_upf(PP_PATH)
     carbon = read_upf(C_PP_PATH)
-    angular_by_species = _angular_by_species([silicon, carbon])
-    flat = _flat_angular(angular_by_species, np.array([0, 1], dtype=np.int32))
+    mapping = _species_mapping([silicon, carbon], np.array([0, 1], dtype=np.int32))
+    flat = _flat_angular(mapping)
     assert flat.tolist() == [0, 1, 0, 0, 1, 1]
     expected_rank = int(sum(2 * int(moment) + 1 for moment in flat))
     assert expected_rank == 12
@@ -92,7 +93,7 @@ def test_sic_flat_angular_covers_all_projector_columns() -> None:
 def test_h_single_atom_multiprojector_kb_rank() -> None:
     """H.LDA 的 ``[0, 0, 1]``（两 s + 一 p）⇒ rank 5（多投影子 NCPP 护栏）。"""
     hydrogen = read_upf(H_PP_PATH)
-    flat = _flat_angular(_angular_by_species([hydrogen]), np.array([0], dtype=np.int32))
+    flat = _flat_angular(_species_mapping([hydrogen], np.array([0], dtype=np.int32)))
     assert flat.tolist() == [0, 0, 1]
     expected_rank = int(sum(2 * int(moment) + 1 for moment in flat))
     assert expected_rank == 5

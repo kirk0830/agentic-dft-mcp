@@ -19,6 +19,7 @@ from test_scf.conftest import H_PP_PATH
 from adm.scf import calc_kb_factorization, calc_structure_factor
 from adm.scf.stress_analytic import ewald_reference
 from adm.session._reference import _angular_by_species, _flat_angular
+from adm.session._staging import _species_mapping
 from adm.session._stress import allocate_stress, init_stress_staging, stress_g_cart_rows
 from adm.session._stress_species import _species_columns
 
@@ -41,7 +42,7 @@ def _shape_session(positions, bags, index):
     session.setup(SHAPE_CELL.ravel(), SHAPE_CUTOFF, np.zeros((1, 3)))
     angular = _angular_by_species(bags)
     session.allocate_eigensolve(8, 4)
-    session.allocate_kb(_flat_angular(angular, index), 1)
+    session.allocate_kb(_flat_angular(_species_mapping(bags, index)), 1)
     session.allocate_rho()
     session.allocate_potential()
     session.allocate_forces(

@@ -31,6 +31,7 @@ from si_fixtures import (
 )
 
 from adm.session import Session, init_gplusk_ekin_kb, init_pwproj_tables
+from adm.session._staging import _species_mapping
 from adm.session._stress import allocate_stress, calc_stress
 
 
@@ -89,6 +90,13 @@ def test_beta_l_order_must_be_non_descending() -> None:
             init_pwproj_tables(session, [bag])
     finally:
         session.clean()
+
+
+def test_species_mapping_builder_rejects_descending_bag() -> None:
+    """参考环/装配层轨无关构建入口同门：l 下降的 β 袋直接 ``ValueError``（三轨同形）。"""
+    bag = _descending_bag()
+    with pytest.raises(ValueError, match=r"物种 0 的 l 列表 .*非严格升序"):
+        _species_mapping([bag], SI_SPECIES_INDEX)
 
 
 def test_kb_resident_chain_hits_beta_order_gate() -> None:

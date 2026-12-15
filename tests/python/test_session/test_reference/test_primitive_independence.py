@@ -44,6 +44,7 @@ from adm.session import (
 )
 from adm.session._layout import mesh_point_count
 from adm.session._reference import _angular_by_species, _flat_angular
+from adm.session._staging import _species_mapping
 from si_fixtures import (
     SI_ANGULAR,
     SI_CUTOFF_HARTREE,
@@ -235,7 +236,7 @@ def _run_manual_loop(config: dict) -> dict:
             np.asarray(kpoints["k_cart"], dtype=np.float64),
         )
         session.allocate_eigensolve(nband, DEFAULT_EXPANSION_FACTOR)
-        session.allocate_kb(_flat_angular(angular_by_species, species_index), 1)
+        session.allocate_kb(_flat_angular(_species_mapping(species, species_index)), 1)
         session.allocate_rho()
         session.allocate_potential()
         session.allocate_forces(
