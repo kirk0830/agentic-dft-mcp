@@ -41,6 +41,7 @@ from ._stress import (
     _channel_occupations,
     _fill_ewald_staging,
     _global_terms,
+    _radial_grids,
     _require_status,
     _vxc_in_g,
     core_radial_tables,
@@ -106,22 +107,33 @@ def _require_index(species_index, natom: int, nspecies: int) -> np.ndarray:
 
 
 def _require_tables(session, kappa: int, pseudopotential) -> int:
-    """校验该物种的 UPF 表与 staging 槽定尺一致；返回该物种的 KB 列秩 ``rank_κ``。"""
+    """校验该物种的 UPF 表与 staging 槽定尺一致；返回该物种的 KB 列秩 ``rank_κ``。
+
+    threads 轨从 pwproj F 组取计数（``pwproj_grid_radius`` / ``pwproj_angular_momenta`` 视图长，
+    对应 C++ ``pwproj_radial_size`` / ``pwproj_channel_count``；D 组径向零读）；GPU/MPI 轨从
+    自身逐物种槽位取（行为不变）。
+    """
     mesh = int(np.asarray(pseudopotential["mesh"]["r"]).size)
-    radial_slot = int(session.stress_species_radial_size(kappa))
+    projectors = len(pseudopotential["nonlocal"]["beta"])
+    if getattr(session, "backend", None) == "threads":
+        radial_slot = int(np.asarray(session.pwproj_grid_radius(int(kappa))).size)
+        projector_slot = int(np.asarray(session.pwproj_angular_momenta(int(kappa))).size)
+        source = "pwproj F 组（allocate_pwproj / init_pwproj_tables）"
+    else:
+        radial_slot = int(session.stress_species_radial_size(int(kappa)))
+        projector_slot = int(session.stress_species_projector_count(int(kappa)))
+        source = "staging 槽"
     if mesh != radial_slot:
         raise ValueError(
-            f"物种 {kappa} 的径向网格 {mesh} 点与 staging 槽 {radial_slot} 点不一致："
+            f"物种 {kappa} 的径向网格 {mesh} 点与 {source} {radial_slot} 点不一致："
             "pseudopotentials 的物种序须与 prepare_forces 的 angular_by_species/radial_sizes 同序"
         )
-    projectors = len(pseudopotential["nonlocal"]["beta"])
-    projector_slot = int(session.stress_species_projector_count(kappa))
     if projectors != projector_slot:
         raise ValueError(
-            f"物种 {kappa} 的投影子数 {projectors} 与 staging 槽 {projector_slot} 不一致："
+            f"物种 {kappa} 的投影子数 {projectors} 与 {source} {projector_slot} 不一致："
             "物种序须与 prepare_forces 的 angular_by_species 同序"
         )
-    return int(session.stress_species_kb_rank(kappa))
+    return int(session.stress_species_kb_rank(int(kappa)))
 
 
 def _require_rank(session, kappa: int, atoms: int, pseudopotential, rank: int) -> None:
@@ -224,11 +236,12 @@ def _local_energies(session, g_cart: np.ndarray, rho_g: np.ndarray) -> list[floa
     volume = float(session.volume)
     energies = []
     for kappa in range(int(session.stress_nspecies)):
+        radius, weights = _radial_grids(session, kappa)
         form = calc_vloc(
             g_cart,
             np.asarray(session.stress_structure_factor(kappa), dtype=np.complex128),
-            np.asarray(session.grid_radius(kappa), dtype=np.float64),
-            np.asarray(session.grid_weights(kappa), dtype=np.float64),
+            radius,
+            weights,
             np.asarray(session.stress_local_radial(kappa), dtype=np.float64),
             volume,
             float(np.asarray(session.stress_valence_charge(kappa), dtype=np.float64).ravel()[0]),
@@ -255,11 +268,8 @@ def _sum_nlcc(session, g_cart: np.ndarray) -> np.ndarray:
         core = np.asarray(session.stress_core_radial(kappa), dtype=np.float64)
         if not np.any(core):
             continue
-        tables = core_radial_tables(
-            np.asarray(session.grid_radius(kappa), dtype=np.float64),
-            np.asarray(session.grid_weights(kappa), dtype=np.float64),
-            core,
-        )
+        radius, weights = _radial_grids(session, kappa)
+        tables = core_radial_tables(radius, weights, core)
         energy = calc_stress_nlcc_core_energy(
             g_cart,
             vxc_g,

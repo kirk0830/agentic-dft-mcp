@@ -60,3 +60,55 @@ def require_stress(ready: bool, name: str) -> None:
     """七分项原语的前置守卫：staging 未预分配 ⇒ RuntimeError（措辞统一，C++ 原文不外露）。"""
     if not ready:
         raise RuntimeError(_NOT_READY.format(name=name))
+
+
+#: pwproj F 组径向表来源状态（存于 session 实现对象的私有属性；缺省 = A 路线未登记）。
+PWPROJ_TABLE_SOURCE_ATTR = "_pwproj_table_source"
+PWPROJ_SOURCE_A_ROUTE = "a_route"
+PWPROJ_SOURCE_RESAMPLED = "resampled"
+
+#: 应力径向表消费 F 组时的前置说明（threads 轨；message 点明公开入口 allocate_pwproj）。
+_NOT_READY_PWPROJ = (
+    "{name} 须先在 setup + allocate_kb + allocate_forces 之后调 allocate_pwproj"
+    "（或 init_pwproj_tables；threads 轨应力径向表消费 pwproj F 组）"
+)
+
+#: resample 消费拒绝文案（裁决④ pin A 路线；自描述：点名重建 A 路线表的入口）。
+_RESAMPLED_REJECTED = (
+    "{name} 拒绝消费重采样 pwproj 径向表（init_pwproj_tables(resample_q_max≠None)）："
+    "KB 驻留/力/应力 pin A 路线（UPF 原样 rab 网格表）；请先调 "
+    "init_pwproj_tables(..., resample_q_max=None) 重建 A 路线表后再调 {name}"
+)
+
+
+def set_pwproj_table_source(session: object, *, resampled: bool) -> None:
+    """登记 pwproj F 组径向表来源（session 实现对象私有属性；无全局状态）。"""
+    impl = getattr(session, "_impl", session)
+    setattr(
+        impl,
+        PWPROJ_TABLE_SOURCE_ATTR,
+        PWPROJ_SOURCE_RESAMPLED if resampled else PWPROJ_SOURCE_A_ROUTE,
+    )
+
+
+def require_pwproj_a_route(session: object, name: str) -> None:
+    """threads 消费入口（kb_from_pwproj/forces/stress）拒绝重采样表（A 路线 pin）。"""
+    impl = getattr(session, "_impl", session)
+    if getattr(impl, PWPROJ_TABLE_SOURCE_ATTR, None) == PWPROJ_SOURCE_RESAMPLED:
+        raise RuntimeError(_RESAMPLED_REJECTED.format(name=name))
+
+
+def require_pwproj_ready(ready: bool, name: str) -> None:
+    """threads 应力径向表前置守卫：F 组未备料 ⇒ RuntimeError（措辞用公开入口名）。"""
+    if not ready:
+        raise RuntimeError(_NOT_READY_PWPROJ.format(name=name))
+
+
+def require_stress_entry(
+    session: object, context: object, name: str, *, needs_pwproj: bool
+) -> None:
+    """threads 应力入口统一守卫顺序：staging 就绪 → F 组就绪（所需时）→ resample 门。"""
+    require_stress(bool(context.stress_ready), name)
+    if needs_pwproj:
+        require_pwproj_ready(bool(context.pwproj_ready), name)
+    require_pwproj_a_route(session, name)

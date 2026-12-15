@@ -59,6 +59,11 @@ def _pwproj_names() -> set[str]:
     return {spec.name for spec in FIELDS.values() if spec.group == "pwproj"}
 
 
+def _d_radial_names() -> set[str]:
+    """D 组径向四槽（25d-3b）：threads 零读写，槽保留为 MPI-only 存储（GPU 有自身字段）。"""
+    return {"beta_radial", "projector_coupling", "grid_radius", "grid_weights"}
+
+
 def _mpi_fields() -> dict[str, object]:
     """mpi 轨的传输表：``adm.session._mpi`` 包会拉 ``adm.rpc`` → msgpack codec，故惰性 import；
     无 msgpack 的 env（如 abk-gpu）里这三条对齐用例 skip，而不是整个模块收集失败。"""
@@ -132,11 +137,20 @@ def test_hpsi_rotated_is_internal_only() -> None:
 
 
 def test_all_other_fields_reachable_on_three_tracks() -> None:
-    """三轨可达的例外只有 ``potential_g``（gpu-only）与本卡 threads-only 的 pwproj 组。"""
+    """三轨可达的例外只有 ``potential_g``（gpu-only）、threads-only 的 pwproj 组与 D 组径向四槽。"""
     narrow = {name for name, spec in FIELDS.items() if spec.backends != frozenset(
         {"threads", "mpi", "gpu"}
     )}
-    assert narrow == {"potential_g"} | _pwproj_names()
+    assert narrow == {"potential_g"} | _pwproj_names() | _d_radial_names()
+
+
+def test_d_radial_slots_are_mpi_gpu_only() -> None:
+    """D 组径向四槽（25d-3b）：threads 零读写 ⇒ backends={mpi,gpu}（GPU 自身 device 字段）。"""
+    for name in _d_radial_names():
+        spec = spec_of_field(name)
+        assert spec.backends == frozenset({"mpi", "gpu"}), name
+        assert not reachable(spec, "threads"), name
+        assert reachable(spec, "mpi") and reachable(spec, "gpu"), name
 
 
 def test_stress_group_has_accessors_on_three_tracks() -> None:

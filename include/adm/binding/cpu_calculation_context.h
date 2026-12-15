@@ -160,12 +160,16 @@ public:
     double forces_cutoff_rho_hartree() const noexcept;
 
     // D-staging 视图（非 const：内容由调用方/Python 填）。
-    std::span<double> positions() noexcept;                           // 3·natom，Bohr
-    std::span<double> charges() noexcept;                             // natom，Z_valence
-    std::span<double> beta_radial(std::size_t kappa) noexcept;        // nproj·nmesh，r·β 原样
-    std::span<double> projector_coupling(std::size_t kappa) noexcept; // nproj²，D_ij Hartree
-    std::span<double> grid_radius(std::size_t kappa) noexcept;        // nmesh，Bohr
-    std::span<double> grid_weights(std::size_t kappa) noexcept;       // nmesh，rab
+    // 径向四槽（beta_radial/projector_coupling/grid_radius/grid_weights）25d-3b 起 =
+    // **MPI-only 存储**：threads 轨零读写（径向表统一走 F 组 pwproj），槽定义保留供 MPI
+    // 协议（field_io）与 dispatch 应力消费，25e 协议改造时整体删除。
+    std::span<double> positions() noexcept;                    // 3·natom，Bohr
+    std::span<double> charges() noexcept;                      // natom，Z_valence
+    std::span<double> beta_radial(std::size_t kappa) noexcept; // nproj·nmesh，r·β（MPI）
+    std::span<double>
+    projector_coupling(std::size_t kappa) noexcept;            // nproj²，D_ij（MPI，写-only）
+    std::span<double> grid_radius(std::size_t kappa) noexcept; // nmesh，Bohr（MPI）
+    std::span<double> grid_weights(std::size_t kappa) noexcept; // nmesh，rab（MPI）
     std::span<std::complex<double>> vloc_form_factor(std::size_t kappa) noexcept; // ng_density
     // presence=0 的物种恒为空（核契约 presence=0 须空 span）。
     std::span<std::complex<double>> core_form_factor(std::size_t kappa) noexcept;
@@ -268,9 +272,10 @@ public:
     // **per-k 列块契约**：pwproj_p(ik) 是 (ng_w(ik), Σ_κ ncol_κ) 行主序；列按 `kappa` 升序首尾
     // 相接成块、块内列序 = (l, ζ) → m → atom（由 calc_pwproj 钉死）。每物种通道族作用于
     // positions() 的**全部** natom 原子（与 calc_pwproj 的单一 atom_positions 参数同构）。
-    // **机制 G 卡绑定临时重复**（AGENTS.md 取代闭合规则）：本组径向表与 forces 组
-    // beta_radial/grid_radius/grid_weights 数据同源（UPF β），本卡独立保管、不动已验收 forces
-    // 链；统一义务登记 **25d**（KB 迁移时 forces 链改消费 pwproj 输出、径向槽族归一）。
+    // **机制 G 卡绑定临时重复**（AGENTS.md 取代闭合规则）：25d-3b 已闭 threads 侧重复——
+    // 应力包装/绑定与 Python 应力访问器全部消费本 F 组，D 组径向四槽在 threads 侧零读写
+    // （槽定义保留 = MPI-only 存储）；余 MPI 协议（RPC 无 pwproj 面）的迁移与 D 槽删除
+    // 登记 **25e** 统一闭合。
     void prepare_pwproj(std::size_t natom,
                         std::span<const std::span<const int>> angular_momenta_by_species,
                         std::span<const std::span<const int>> radial_indices_by_species,

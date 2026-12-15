@@ -13,7 +13,8 @@ staging 口径（谁填什么）：
   ``v_xc(G)``、Ewald 的 ``G`` 球/``|G|²``/``S_Z(G)``/pair 矢量/距离/电荷积。
 - 驻留视图直接读：``rho_g()``（ρ(G)）、``rho_grid()``/``vxc_grid()``（XC 项）、``wfc(ik)``/
   ``g_shifted(ik)``（逐 k 两项）、``kb_p(ik)``/``kb_c()``（becp）、``positions()``/
-  ``charges()``/``beta_radial(0)``/``grid_radius(0)``/``grid_weights(0)``（与力共享）。
+  ``charges()``；径向网格/权重按轨取数（:func:`_radial_grids`）：threads 消费 pwproj F 组
+  （``pwproj_grid_radius``/``pwproj_grid_weights``，25d-3b），GPU/MPI 用自身 D 组字段。
 
 G 集合口径：密度球内 G 取**驻留密度行序**（``map_density`` 的 Miller 三元组 × 倒格矢），即
 核实际求和的那一批行——与 ``stress_analytic`` 的“按截断重枚举球”不同源，对照时须喂同一批
@@ -119,6 +120,24 @@ def spin_xc_terms(
 def _backend(session):
     """取后端实现：facade（``adm.session.Session``）的 T3c-4b 方法面归 16c-4c，本模块按 ``_impl`` 直达。"""
     return getattr(session, "_impl", session)
+
+
+def _radial_grids(session, kappa: int = 0) -> tuple[np.ndarray, np.ndarray]:
+    """径向网格 ``r``（Bohr）与求积权重 ``rab``（Bohr²）按轨取数（25d-3b）。
+
+    threads 轨从 pwproj F 组取（D 组径向零读）；GPU/MPI 轨从自身逐物种 ``grid_*`` 字段取
+    （行为逐位不变）。
+    """
+    session = _backend(session)
+    if getattr(session, "backend", None) == "threads":
+        return (
+            np.asarray(session.pwproj_grid_radius(int(kappa)), dtype=np.float64),
+            np.asarray(session.pwproj_grid_weights(int(kappa)), dtype=np.float64),
+        )
+    return (
+        np.asarray(session.grid_radius(int(kappa)), dtype=np.float64),
+        np.asarray(session.grid_weights(int(kappa)), dtype=np.float64),
+    )
 
 
 # ------------------------------------------------------------------ 自旋 / GGA 的取数面（18f）
@@ -474,9 +493,10 @@ def _ewald_reciprocal_energy(ewald: dict) -> float:
 def _nlcc_energy(session) -> float:
     """``E_cc``（NLCC 项对角标量）：复用 :func:`calc_stress_nlcc_core_energy` 与驻留 staging。"""
     session = _backend(session)
+    radius, weights = _radial_grids(session, 0)
     core = core_radial_tables(
-        np.asarray(session.grid_radius(0), dtype=np.float64),
-        np.asarray(session.grid_weights(0), dtype=np.float64),
+        radius,
+        weights,
         np.asarray(session.stress_core_radial(), dtype=np.float64),
     )
     return calc_stress_nlcc_core_energy(

@@ -194,10 +194,12 @@ def potential_g_from_field(session, basis):
 
 
 def fill_forces_staging(session, basis, pseudopotential):
-    """按 UPF 表填 D-staging（positions/charges/β/D_ij/径向网格/单原子形状因子）。
+    """按 UPF 表填 D-staging（positions/charges/单原子形状因子）。
 
     单物种 Si 体系：``species_index=0``、``presence`` 由 UPF 是否带 ``PP_NLCC`` 决定。
     返回 C-order 参考量（forces oracle 用），形状因子以 ``density_g_rows`` 行序写入驻留缓冲。
+    D 组径向四槽（β/D_ij/径向网格）在 threads 轨零读写（25d-3b）：不再直写（径向表走 pwproj
+    F 组，由 ``init_pwproj_tables`` 备料）。
     """
     mesh = pseudopotential["mesh"]
     z_valence = float(pseudopotential["header"]["z_valence"])
@@ -207,12 +209,6 @@ def fill_forces_staging(session, basis, pseudopotential):
     session.positions()[:] = SI_POSITIONS_BOHR
     session.charges()[:] = z_valence
     betas = pseudopotential["nonlocal"]["beta"]
-    session.beta_radial(0)[:] = np.concatenate(
-        [np.asarray(data["radial"]).ravel() for data in betas]
-    )
-    session.projector_coupling(0)[:] = np.asarray(pseudopotential["nonlocal"]["dij"]).ravel()
-    session.grid_radius(0)[:] = mesh["r"]
-    session.grid_weights(0)[:] = mesh["rab"]
     vloc_form_factor = calc_vloc(
         np.asarray(basis["g_cart"]),
         unit_structure_factor,

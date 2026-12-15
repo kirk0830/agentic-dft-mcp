@@ -461,6 +461,12 @@ void expose_binding_kernels(py::class_<CpuCalculationContext>& wrapper) {
                         std::to_string(context.stress_projector_count(kappa)) + "），实际 " +
                         std::to_string(angular_values.size()));
                 }
+                require_ready(context.pwproj_ready(),
+                              "stress_nonlocal（pwproj F 组径向表；25d-3b threads 消费 F 组）");
+                if (kappa >= context.pwproj_nspecies()) {
+                    throw py::value_error("stress_nonlocal 的 kappa 超出 pwproj 物种数（" +
+                                          std::to_string(context.pwproj_nspecies()) + "）");
+                }
                 const std::span<const Complex> overlap = kb_overlap_span(
                     kb_overlap, occupied.size(), context.stress_kb_rank(kappa));
                 py::array_t<double> stress_6 = zeroed_array<double>(6);
@@ -471,16 +477,17 @@ void expose_binding_kernels(py::class_<CpuCalculationContext>& wrapper) {
                     status = context_stress_nonlocal(
                         context, ik, occupied,
                         std::span<const int>(angular_values.data(), angular_values.size()), overlap,
-                        values, kappa);
+                        context.pwproj_radial(kappa), context.pwproj_grid_radius(kappa),
+                        context.pwproj_grid_weights(kappa), values, kappa);
                 }
                 return py::make_tuple(status, stress_6);
             },
             py::arg("ik"), py::arg("occupation"), py::arg("angular_by_species"),
             py::arg("kb_overlap"), py::arg("kappa") = 0,
-            "KB 非局域应力项（单 k；NCPP 口径；D_κ/positions/beta 径向表取物种 kappa 的\n"
-            "staging）。kb_overlap = becp_κ (nb_occ, rank_κ) complex（调用方由驻留 wfc 与 kb_p\n"
-            "按物种列块切片得到，核不重算 hpsi_kb）。kappa 缺省 0 = 单物种。\n"
-            "返回 (status, stress_6[6])。")
+            "KB 非局域应力项（单 k；NCPP 口径；D_κ/positions 取物种 kappa 的 staging，\n"
+            "**径向表取 pwproj F 组**——25d-3b threads 轨统一消费 F 组）。kb_overlap = becp_κ\n"
+            "(nb_occ, rank_κ) complex（调用方由驻留 wfc 与 kb_p 按物种列块切片得到，核不重算\n"
+            "hpsi_kb）。kappa 缺省 0 = 单物种。返回 (status, stress_6[6])。")
 
         .def(
             "stress_hartree",
@@ -527,18 +534,27 @@ void expose_binding_kernels(py::class_<CpuCalculationContext>& wrapper) {
                     throw py::value_error("stress_local 的 kappa 越界（nspecies = " +
                                           std::to_string(context.stress_nspecies()) + "）");
                 }
+                require_ready(context.pwproj_ready(),
+                              "stress_local（pwproj F 组径向网格；25d-3b threads 消费 F 组）");
+                if (kappa >= context.pwproj_nspecies()) {
+                    throw py::value_error("stress_local 的 kappa 超出 pwproj 物种数（" +
+                                          std::to_string(context.pwproj_nspecies()) + "）");
+                }
                 py::array_t<double> stress_6 = zeroed_array<double>(6);
                 std::span<double> values = stress_output(stress_6);
                 StressStatus status = StressStatus::BAD_SHAPE;
                 {
                     py::gil_scoped_release release;
-                    status = context_stress_local(context, local_energy, values, kappa);
+                    status = context_stress_local(
+                        context, local_energy, context.pwproj_grid_radius(kappa),
+                        context.pwproj_grid_weights(kappa), values, kappa);
                 }
                 return py::make_tuple(status, stress_6);
             },
             py::arg("local_energy"), py::arg("kappa") = 0,
-            "局域赝势应力项（全局；S_κ(G)/V_loc,κ(r)/网格/Z_κ 取物种 kappa 的 stress staging）。\n"
-            "local_energy = E_loc,κ（**逐物种**，喂总 E_loc 会放大 G=0 对角 nspecies 倍）。\n"
+            "局域赝势应力项（全局；S_κ(G)/V_loc,κ(r)/Z_κ 取物种 kappa 的 stress staging，\n"
+            "**径向网格取 pwproj F 组**——25d-3b threads 轨统一消费 F 组）。local_energy =\n"
+            "E_loc,κ（**逐物种**，喂总 E_loc 会放大 G=0 对角 nspecies 倍）。\n"
             "kappa 缺省 0 = 单物种。返回 (status, stress_6[6])。")
 
         .def(
@@ -549,18 +565,27 @@ void expose_binding_kernels(py::class_<CpuCalculationContext>& wrapper) {
                     throw py::value_error("stress_nlcc 的 kappa 越界（nspecies = " +
                                           std::to_string(context.stress_nspecies()) + "）");
                 }
+                require_ready(context.pwproj_ready(),
+                              "stress_nlcc（pwproj F 组径向网格；25d-3b threads 消费 F 组）");
+                if (kappa >= context.pwproj_nspecies()) {
+                    throw py::value_error("stress_nlcc 的 kappa 超出 pwproj 物种数（" +
+                                          std::to_string(context.pwproj_nspecies()) + "）");
+                }
                 py::array_t<double> stress_6 = zeroed_array<double>(6);
                 std::span<double> values = stress_output(stress_6);
                 StressStatus status = StressStatus::BAD_SHAPE;
                 {
                     py::gil_scoped_release release;
-                    status = context_stress_nlcc(context, nlcc_energy, values, kappa);
+                    status =
+                        context_stress_nlcc(context, nlcc_energy, context.pwproj_grid_radius(kappa),
+                                            context.pwproj_grid_weights(kappa), values, kappa);
                 }
                 return py::make_tuple(status, stress_6);
             },
             py::arg("nlcc_energy"), py::arg("kappa") = 0,
             "NLCC 芯密度应力项（实验性；v_xc(G) 取 stress_vxc_g() staging —— 是**纯** V_xc(G)，\n"
-            "不是 potential 组组装后的总 V(G)；S_κ(G) 与 ρ_c,κ(r) 取物种 kappa 的 staging）。\n"
+            "不是 potential 组组装后的总 V(G)；S_κ(G) 与 ρ_c,κ(r) 取物种 kappa 的 staging，\n"
+            "**径向网格取 pwproj F 组**——25d-3b threads 轨统一消费 F 组）。\n"
             "nlcc_energy = E_cc,κ；无芯密度的物种由调用方跳过。返回 (status, stress_6[6])。")
 
         .def(

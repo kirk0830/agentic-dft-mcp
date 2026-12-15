@@ -1137,12 +1137,25 @@ void CpuCalculationContext::prepare_stress(double alpha, std::size_t nspecies) {
     std::vector<std::size_t> projectors_by_species(nspecies, 0U);
     std::vector<std::size_t> radial_by_species(nspecies, 0U);
     for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
-        const std::size_t radial = grid_radius_.empty() ? 0U : grid_radius_[kappa].size();
-        assert(radial >= 1U && "径向网格点数至少为 1");
-        const std::size_t beta_size = beta_radial_.empty() ? 0U : beta_radial_[kappa].size();
-        assert(beta_size % radial == 0U && "beta_radial 须为 nproj·nmesh");
-        const std::size_t projectors = beta_size / radial;
-        assert(projectors >= 1U && "投影子数至少为 1（beta_radial 须为 nproj·nmesh）");
+        std::size_t radial = 0U;
+        std::size_t projectors = 0U;
+        if (pwproj_ready_) {
+            // threads 轨：F 组（pwproj）是径向表唯一权威来源（升序硬门保证逐物种计数与 D 同值）。
+            assert(nspecies == pwproj_nspecies() &&
+                   "prepare_pwproj 的物种数须等于 prepare_forces（应力逐物种槽位定尺取 F 组）");
+            radial = pwproj_radial_size(kappa);
+            projectors = pwproj_channel_count(kappa);
+            assert(radial >= 1U && "pwproj 径向网格点数至少为 1");
+            assert(projectors >= 1U && "pwproj 通道数至少为 1");
+        } else {
+            // MPI 轨（无 F 组）：维持 D 组反推（25d-3b 豁免，延 25e 闭合）。
+            radial = grid_radius_.empty() ? 0U : grid_radius_[kappa].size();
+            assert(radial >= 1U && "径向网格点数至少为 1");
+            const std::size_t beta_size = beta_radial_.empty() ? 0U : beta_radial_[kappa].size();
+            assert(beta_size % radial == 0U && "beta_radial 须为 nproj·nmesh");
+            projectors = beta_size / radial;
+            assert(projectors >= 1U && "投影子数至少为 1（beta_radial 须为 nproj·nmesh）");
+        }
         const std::size_t rank = rank_by_species_.empty() ? 0U : rank_by_species_[kappa];
         assert(rank >= 1U && "物种列秩至少为 1（prepare_kb 的 flat angular 须覆盖全部原子）");
         radial_by_species[kappa] = radial;
