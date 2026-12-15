@@ -106,85 +106,85 @@ calc_force_nlcc(const CommunicationDomain& cd, std::span<const double> atom_posi
 //     u_i = i·Σ_G (G+k)·conj(P[G,(a,i)])·ψ_nk(G)         （**G+k 不是 G**；i 因子不可漏）
 //
 // 二次型有**两项**（conj(u)A + conj(A)u），占据 f_nk 只出现**一次**（在二次型外面按带加权；
-// 先乘进系数会变成 f_n²）。D_ij 只在本原子、同 (l, m) 通道内耦合（走 `calc_kb_factorization`
-// 的 C 的 δ_ab 块，**绝不是** S(G)S*(G') 的秩 1 坍缩）。
+// 先乘进系数会变成 f_n²）。D_ij 只在本原子、同 (l, m) 通道内耦合（C 的 δ_ab 块，
+// **绝不是** S(G)S*(G') 的秩 1 坍缩）。
 //
-// 复用（不改其 API/测试）：`calc_kb_factorization` 直接给出 P (ng, rank) 与 C (rank, rank)
-// （列序 (l, m, atom, projector)、β̃ 的 4π(−i)^l Y_lm、G+k = 0 时 l ≥ 1 列精确 0、l ≤ 1），
-// 故本内核的"side"就是 P 的列，与 KB 算符（hpsi_kb）**同一约定**（逐列可对照）。
+// **输入是驻留侧全局 KB 序 P/C（25d-3a 取代闭合）**：P 由 pwproj 链（calc_pwproj +
+// context_kb_from_pwproj 列序置换）产出、C 由 Python 组装 kb_c push（ADR-0053 D1）。
+// 本核不再自行算 P/C（旧 C++ 分解核已删除）；P 的列就是 side，与 KB 算符（hpsi_kb）**同一
+// 约定**（逐列可对照）。
+//
+// 多物种：`kb_p(ik)` 是 (ng_k, rank_total) 行主序、**物种块是列块子集**（物种 κ 块为
+// [offset_κ, offset_κ+1)），`kb_c` 是 (rank_total, rank_total) 块对角；本核按
+// `species_column_offsets`（长 nspecies+1 的前缀和；偏移由共享 `kb_column_rank` 计数推出）
+// **内部按物种循环**取列块与原子子集（species_index 为空 = 单袋覆盖全部原子）。
 //
 // **同一 l 的多个投影子完全支持**（H / C / ONCV 赝势的 PP_BETA 就是 `l = (0,0,1[,…])`）：
 // 列数与 C 的阶走共享的 `kb_column_rank`（`rank = natom·Σ_l channel_projectors_l·(2l+1)`，
-// 真实 H 每原子 5 列），与 `calc_kb_factorization` 的列走查严格一致，同通道的 `D_ij` 块因此
+// 真实 H 每原子 5 列），物种块内列序 = (l, m, 原子子集升序, 投影子)。同通道的 `D_ij` 块因此
 // 自然进力（`C` 的 δ_ab 块大小 = `channel_projectors_l`）。
 //
-// 运行结构（逐 k 串行，**k 并行编排属驱动层**）：建 P/C → 逐带算 A/u 的**本地部分和**
-// （G 按 T003 分布在各 rank）→ **两次 allreduce**（A 为 rank·nband 个复数、u 为 rank·nband·3）
-// → 用**全局** A/u 做 C 二次型（per atom）→ force[a] −= w_k·quad/Ω。A/u 归约后每个 rank 都
-// 得到全局量 ⇒ **力不再需要第二次归约**（也不可能出现 P 倍放大）。
+// 运行结构（逐 k 串行，**k 并行编排属驱动层**）：逐带算 A/u 的**本地部分和**（G 按 T003 分布
+// 在各 rank）→ **两次 allreduce**（A 为 rank_total·nband 个复数、u 为 rank_total·nband·3）
+// → 用**全局** A/u 做 C 二次型（物种循环、per atom）→ force[a] −= w_k·quad/Ω。A/u 归约后每个
+// rank 都得到全局量 ⇒ **力不再需要第二次归约**（也不可能出现 P 倍放大）。
 //
-// 内存（ADR-0019 / 0022）：P (ng,rank)、A (rank,nband)、u (rank,nband,3) 全由调用方预分配并跨
-// k 复用，热路径**零堆分配**；代价 O(ng·rank + rank·nband)，**禁 ng×ng**，也禁物化
-// (ng,natom) 相位矩阵 / (ng,nmesh) j_l 表（径向走 bessel 07 的逐 q O(1)）。
+// 内存（ADR-0019 / 0022）：P (ng,rank_total)、A (rank_total,nband)、u (rank_total,nband,3) 由
+// 调用方预分配并通过驻留槽提供，热路径**零堆分配**；代价 O(ng·rank_total + rank_total·nband)，
+// **禁 ng×ng**，也禁物化 (ng,natom) 相位矩阵。
 //
-// 单位（RULES §5）：头文件同款 Hartree/Bohr；projector_coupling 为 Hartree（I/O 边界已 Ry/2），
+// 单位（RULES §5）：头文件同款 Hartree/Bohr；kb_c 为 Hartree（D_ij 块，I/O 边界已 Ry/2），
 // wfc_bands 为每 k 球内**占据带**系数 (nband, ng) 行主序，occupations 含自旋简并、可分数，
 // g_shifted 每 k 为 (ng,3) 的 G+k（Bohr⁻¹），kweights Σ = 1。
 //
 // 错误处理（ADR-0027）：返回 `NonlocalForceStatus`，不抛异常。**全部校验在任何集合通信之前**
-// 完成（per-k 列表长度、wfc/occupations/g_shifted 自洽、scratch 最小长度、数值有限性）；
-// 各 rank 入参必须一致（不一致是调用方的程序错误，会导致集合通信失配）。
+// 完成（per-k 列表长度、wfc/occupations/g_shifted/kb_p 自洽、species_index/偏移前缀与列秩一致、
+// kb_c 形状、scratch 最小长度、数值有限性）；各 rank 入参必须一致（不一致是调用方的程序错误，
+// 会导致集合通信失配）。
 
 //: KB 非局域力内核返回码（与 FormFactorForceStatus 同类：返回码，不是数据对象）。
 enum class NonlocalForceStatus {
     OK = 0,
-    //: span 长度不满足本头契约：positions/force 非 3 倍数、per-k 列表长度不一致、
-    //: wfc_bands ≠ (nband, ng)、beta_radial ≠ (nproj, nmesh)、dij ≠ (nproj, nproj)、
-    //: 或 scratch 小于逻辑长度。
+    //: span 长度不满足本头契约：force_result 非 3 倍数、per-k 列表长度不一致、
+    //: wfc_bands ≠ (nband, ng)、kb_p ≠ (ng, rank_total)、kb_c ≠ (rank_total, rank_total)、
+    //: species_index/偏移与列秩不一致、或 scratch 小于逻辑长度。
     BAD_SHAPE = 1,
     //: 数值入参非法：volume 非正/非有限，或任一输入含非有限值。
     BAD_VALUE = 2,
 };
 
 // 参数（全部行主序；**逐 k 列表用 span-of-spans**，顺序与 kweights 一致）：
-//   cd                  归约域（A/u 的两次全局求和走它；size() == 1 时退化为平凡拷贝）。
-//   beta_radial         (nproj, nmesh) UPF 的 r·β(r)（原样，两个 r 见 kb.h）。
-//   angular_momenta     (nproj,) 每个投影子的 l（本仓库只覆盖 0 / 1，继承 kb.h）。
-//   projector_coupling  (nproj, nproj) UPF 的 D_ij（Hartree）。
-//   atom_positions      (natom, 3) 离子坐标（Bohr），全部 rank 复制。
-//   grid_radius/weights (nmesh,) UPF 径向网格 r 与 rab（Bohr）。
-//   volume              Ω（Bohr³，> 0）。
-//   wfc_bands           长度 nk：每项 (nband_k, ng_k) 本 rank G 球内的占据带系数（行带列 PW）。
-//   occupations         长度 nk：每项 (nband_k,) 占据数 f_nk（含自旋简并，可分数）。
-//   g_shifted           长度 nk：每项 (ng_k, 3) 本 rank G 球的 **G+k**（Bohr⁻¹）。
-//   kweights            (nk,) k 点权重（Σ_k w_k = 1，不校验——调用方口径）。
-//   g_norm              scratch (≥ ng_max,)：|G+k|（kb 的同名 scratch）。
-//   unit_vectors        scratch (≥ 3·ng_max)：单位方向（kb 的同名 scratch）。
-//   integrand           scratch (≥ nmesh)：径向被积函数（kb 的同名 scratch）。
-//   radial_fourier      scratch (≥ nproj·ng_max)：β̃ 径向部分（kb 的同名 scratch）。
-//   channel_fourier     scratch (≥ nproj·ng_max)：4π·Y_lm·β̃（kb 的同名 scratch）。
-//   atom_phase          scratch (≥ ng_max)：逐原子相位（kb 的同名 scratch）。
-//   projectors          scratch (≥ ng_max·rank)：P（列序 (l, m, atom, projector)）。
-//   channel_coupling    scratch (≥ rank²)：C = δ_ab·D_ij（同 (l,m) 块，其余 0）。
-//   projection_local    scratch (≥ rank·nband_max)：本 rank 的 A 部分和（allreduce send）。
-//   projection          输出 scratch (≥ rank·nband_max)：全局 A = P†ψ（供测试对照 becp）。
-//   gradient_local      scratch (≥ 3·rank·nband_max)：本 rank 的 u 部分和（allreduce send）。
-//   gradient            输出 scratch (≥ 3·rank·nband_max)：全局 u（布局 (rank, nband, 3)）。
-//   force_result        输出 (natom, 3) 行主序 (Hartree/Bohr)，**覆盖写**（函数内清零）。
+//   cd                      归约域（A/u 的两次全局求和走它；size() == 1 时退化为平凡拷贝）。
+//   angular_momenta_by_species  逐物种投影子角动量 (nproj_κ,)（列走查通道分组用）。
+//   species_index           (natom,) 逐原子物种标签；空 = 单袋（nspecies 须为 1，覆盖全部原子）。
+//   species_column_offsets  (nspecies+1,) 物种列块前缀和；须等于逐物种 kb_column_rank 计数之和。
+//   volume                  Ω（Bohr³，> 0）。
+//   kb_p                    长度 nk：每项 (ng_k, rank_total) 全局 KB 序投影子（驻留 kb_p(ik)）。
+//   kb_c                    (rank_total, rank_total) KB 耦合（驻留 kb_c()，k 无关）。
+//   wfc_bands               长度 nk：每项 (nband_k, ng_k) 本 rank G 球内的占据带系数（行带列 PW）。
+//   occupations             长度 nk：每项 (nband_k,) 占据数 f_nk（含自旋简并，可分数）。
+//   g_shifted               长度 nk：每项 (ng_k, 3) 本 rank G 球的 **G+k**（Bohr⁻¹）。
+//   kweights                (nk,) k 点权重（Σ_k w_k = 1，不校验——调用方口径）。
+//   projection_local        scratch (≥ rank_total·nband_max)：A 本地部分和（send）。
+//
+//   projection              输出 scratch：全局 A = P†ψ（供测试对照 becp）。
+//
+//   gradient_local          scratch (≥ 3·rank_total·nband_max)：u 本地部分和。
+//
+//   gradient                输出 scratch：全局 u（布局 (rank, nband, 3)）。
+//
+//   force_result            输出 (natom, 3) Hartree/Bohr，**覆盖写**。
 NonlocalForceStatus calc_force_nonlocal(
-    const CommunicationDomain& cd, std::span<const double> beta_radial,
-    std::span<const int> angular_momenta, std::span<const double> projector_coupling,
-    std::span<const double> atom_positions, std::span<const double> grid_radius,
-    std::span<const double> grid_weights, double volume,
+    const CommunicationDomain& cd, std::span<const std::span<const int>> angular_momenta_by_species,
+    std::span<const std::int32_t> species_index,
+    std::span<const std::size_t> species_column_offsets, double volume,
+    std::span<const std::span<const std::complex<double>>> kb_p, std::span<const double> kb_c,
     std::span<const std::span<const std::complex<double>>> wfc_bands,
     std::span<const std::span<const double>> occupations,
     std::span<const std::span<const double>> g_shifted, std::span<const double> kweights,
-    std::span<double> g_norm, std::span<double> unit_vectors, std::span<double> integrand,
-    std::span<double> radial_fourier, std::span<double> channel_fourier,
-    std::span<std::complex<double>> atom_phase, std::span<std::complex<double>> projectors,
-    std::span<double> channel_coupling, std::span<std::complex<double>> projection_local,
-    std::span<std::complex<double>> projection, std::span<std::complex<double>> gradient_local,
-    std::span<std::complex<double>> gradient, std::span<double> force_result);
+    std::span<std::complex<double>> projection_local, std::span<std::complex<double>> projection,
+    std::span<std::complex<double>> gradient_local, std::span<std::complex<double>> gradient,
+    std::span<double> force_result);
 
 // ---------------------------------------------------------------------------------
 // 总 Hellmann-Feynman 力装配（镜像 Python `adm.scf.forces.calc_forces`）
@@ -197,6 +197,11 @@ NonlocalForceStatus calc_force_nonlocal(
 // 归一化（逐分项独立）：span-of-spans 的 outer 长度 ∈ {0,1,nspecies}；长度 >1 的项按
 // species_index 分组，长度 ≤1 ⇒ 该分项是一个覆盖全部原子的袋（不是 species 0），不读标签；
 // species_index 仅 nspecies>1 时必需并校验值域，给出时长度须为 natom。
+//
+// KB 非局域项消费**全局驻留 P/C**（裁决①，25d-3a）：逐 k kb_p(ik)（(ng_w(ik), kb_rank)）+
+// kb_c + species_column_offsets（长 nspecies+1，由 kb_column_rank 推出的逐物种列块前缀和），
+// 不再消费逐物种 beta/dij/径向网格；内核内按物种循环。调用方须先在驻留槽填好 kb_p/kb_c
+// （prepare_kb 已备料；沿既有 context 调用序）。
 //
 // G 序：density_g/vxc_g 按 fft_grid_to_g 的 g_index_fft 行序，map 须携带 signed centered 三元组
 // （完整 FFT mesh，非球截断）；分项一律取 `.first(map.ng_per_k[0])` 的 active 行，非 ngmax。
@@ -233,8 +238,10 @@ enum class ForcesStatus {
 //   rho_value_slab 本 rank 价密度 slab（Bohr⁻³，part.nplane_local·nx·ny）；vxc_slab 同长约，
 //   空 = 仅全部 species 无芯时可空。
 // 逐物种（span-of-spans；outer 长度 1 = 单袋覆盖全原子）：vloc/core_form_factor 每物种每 active
-//   G 行；beta_radial (nproj,nmesh) r·β(r)；angular_momenta (nproj,)；projector_coupling
-//   (nproj,nproj) D_ij；grid_radius/weights (nmesh,)；nlcc_presence 见上。
+//   G 行；angular_momenta (nproj,)（KB 列走查通道分组）；nlcc_presence 见上；
+//   species_column_offsets (nspecies+1,) 物种 KB 列块前缀和（须等于逐物种 kb_column_rank 之和）。
+// KB 全局驻留输入：kb_p_by_k 长 nk，每项 (ng_k, kb_rank) 行主序全局 KB 序投影子；kb_c
+//   (kb_rank, kb_rank) 耦合矩阵（k 无关）。
 // Ewald（全原子一次）：cutoff_rho_hartree、alpha（语义同 calc_force_ewald，!(alpha>0) ⇒ 自动
 //   搜索）、charges[natom]。
 // 逐 k（KB，装配层只透传布局）：wfc_bands (nband_k,ng_k)、occupations (nband_k,)、g_shifted
@@ -242,7 +249,8 @@ enum class ForcesStatus {
 // scratch（调用方预分配、跨调用复用；各分项容量见对应 kernel 头）：field_g ≥ nk·ngmax，正向 FFT
 //   输出，顺序复用于 density 与 vxc；g_cart ≥ 3·nk·ngmax，g_squared/kinetic ≥ nk·ngmax（T003
 //   行序）；grid_scratch = part.nplane_local·nx·ny（等于 slab 长度）；force_work/component/
-//   masked_positions 各 natom·3；ewald_* 与 kb_* 见 calc_force_ewald / calc_force_nonlocal。
+//   masked_positions 各 natom·3；ewald_* 与 kb_projection_local/projection/gradient_local/gradient
+//   见 calc_force_ewald / calc_force_nonlocal。
 // 输出：force_result (natom,3)（Hartree/Bohr），覆盖写（函数内清零），不得别名 force_work /
 //   component。
 ForcesStatus calc_forces(
@@ -255,12 +263,10 @@ ForcesStatus calc_forces(
     std::span<const std::span<const std::complex<double>>> vloc_form_factor_species,
     std::span<const std::span<const std::complex<double>>> core_form_factor_species,
     std::span<const std::uint8_t> nlcc_presence_by_species,
-    std::span<const std::span<const double>> beta_radial_by_species,
     std::span<const std::span<const int>> angular_momenta_by_species,
-    std::span<const std::span<const double>> projector_coupling_by_species,
-    std::span<const std::span<const double>> grid_radius_by_species,
-    std::span<const std::span<const double>> grid_weights_by_species, double cutoff_rho_hartree,
-    double alpha, std::span<const double> charges,
+    std::span<const std::size_t> species_column_offsets,
+    std::span<const std::span<const std::complex<double>>> kb_p_by_k, std::span<const double> kb_c,
+    double cutoff_rho_hartree, double alpha, std::span<const double> charges,
     std::span<const std::span<const std::complex<double>>> wfc_bands_by_k,
     std::span<const std::span<const double>> occupations_by_k,
     std::span<const std::span<const double>> g_shifted_by_k, std::span<const double> kweights,
@@ -271,11 +277,8 @@ ForcesStatus calc_forces(
     const Buffer<fftw_plan>& plans, std::span<double> force_work, std::span<double> component,
     std::span<double> masked_positions, std::span<double> ewald_g_cart,
     std::span<double> ewald_g_squared,
-    std::span<std::complex<double>> ewald_charge_structure_factor, std::span<double> kb_g_norm,
-    std::span<double> kb_unit_vectors, std::span<double> kb_integrand,
-    std::span<double> kb_radial_fourier, std::span<double> kb_channel_fourier,
-    std::span<std::complex<double>> kb_atom_phase, std::span<std::complex<double>> kb_projectors,
-    std::span<double> kb_channel_coupling, std::span<std::complex<double>> kb_projection_local,
+    std::span<std::complex<double>> ewald_charge_structure_factor,
+    std::span<std::complex<double>> kb_projection_local,
     std::span<std::complex<double>> kb_projection,
     std::span<std::complex<double>> kb_gradient_local, std::span<std::complex<double>> kb_gradient,
     std::span<double> force_result);

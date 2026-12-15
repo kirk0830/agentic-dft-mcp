@@ -33,7 +33,9 @@
 #include "adm/scf/matrixfree.h"
 #include "adm/scf/potential.h"
 #include "adm/scf/rayleigh_ritz.h"
+
 #include "allocation_probe.h"
+#include "kb_projection_support.h"
 
 // wave-3/16a-7-T3a：本征求解热点栈（davidson/hpsi/RR）绑定到 T2 驻留 scope。
 // 本文件钉住：①包装与手工提取访问器直调 free-chain 逐位一致；②端到端 evals/psi 对 Python
@@ -344,21 +346,49 @@ void fill_kinetic_shifted(adm::CpuCalculationContext& scope, std::span<const dou
 }
 
 void fill_kb_golden(adm::CpuCalculationContext& scope, const Tables& tables) {
+    // 生产路径：驻留侧 pwproj 算 P + 列序置换写 kb_p；C 由测试侧 δ_ab·D_ij 块组装填 kb_c。
+    const std::size_t natom = tables.natom;
     const std::size_t nmesh = tables.grid_radius.size();
-    for (std::size_t ik = 0; ik < scope.nk(); ++ik) {
-        const std::size_t ng = scope.map_wave(ik).ngmax;
-        std::vector<double> g_norm(ng, 0.0);
-        std::vector<double> unit_vectors(3U * ng, 0.0);
-        std::vector<double> integrand(nmesh, 0.0);
-        std::vector<double> radial_fourier(tables.number_of_projectors * ng, 0.0);
-        std::vector<double> channel_fourier(tables.number_of_projectors * ng, 0.0);
-        std::vector<Complex> atom_phase(ng, Complex(0.0, 0.0));
-        adm::calc_kb_factorization(tables.beta_radial, tables.angular_momenta,
-                                   tables.projector_coupling, tables.atom_positions,
-                                   scope.g_shifted(ik), tables.grid_radius, tables.grid_weights,
-                                   g_norm, unit_vectors, integrand, radial_fourier, channel_fourier,
-                                   atom_phase, scope.kb_p(ik), scope.kb_c());
+    const std::vector<std::span<const int>> angular_views = {tables.angular_momenta};
+    const std::vector<std::size_t> radial_sizes = {nmesh};
+    const std::vector<std::uint8_t> presence = {0};
+    scope.prepare_forces(natom, angular_views, radial_sizes, presence, {}, 4.0);
+    std::copy(tables.atom_positions.begin(), tables.atom_positions.end(),
+              scope.positions().begin());
+
+    const adm_test::KbChannels channels = adm_test::make_kb_channels(tables.angular_momenta);
+    const std::vector<std::span<const int>> angular_channels = {
+        std::span<const int>(channels.angular)};
+    const std::vector<std::span<const int>> radial_indices = {
+        std::span<const int>(channels.radial_index)};
+    scope.prepare_pwproj(natom, angular_channels, radial_indices, radial_sizes);
+    std::span<double> pwproj_radial = scope.pwproj_radial(0);
+    for (std::size_t channel = 0; channel < channels.angular.size(); ++channel) {
+        const std::size_t projector = channels.projector[channel];
+        for (std::size_t index = 0; index < nmesh; ++index) {
+            pwproj_radial[channel * nmesh + index] = tables.beta_radial[projector * nmesh + index];
+        }
     }
+    std::copy(tables.grid_radius.begin(), tables.grid_radius.end(),
+              scope.pwproj_grid_radius(0).begin());
+    std::copy(tables.grid_weights.begin(), tables.grid_weights.end(),
+              scope.pwproj_grid_weights(0).begin());
+    scope.prepare_kb_from_pwproj(natom, {});
+    for (std::size_t ik = 0; ik < scope.nk(); ++ik) {
+        adm::context_kb_from_pwproj(scope, ik);
+    }
+
+    std::vector<std::size_t> atoms(natom);
+    for (std::size_t atom = 0; atom < natom; ++atom) {
+        atoms[atom] = atom;
+    }
+    const adm_test::KbSpeciesInput input{tables.beta_radial,        tables.angular_momenta,
+                                         tables.projector_coupling, tables.grid_radius,
+                                         tables.grid_weights,       atoms};
+    const std::vector<double> coupling =
+        adm_test::build_kb_coupling(std::span<const adm_test::KbSpeciesInput>(&input, 1));
+    ASSERT_EQ(scope.kb_c().size(), coupling.size());
+    std::copy(coupling.begin(), coupling.end(), scope.kb_c().begin());
 }
 
 //: 合成 per-k cache（非物理，只为验证包装消费正确行；真生产填充归 Python 原语）。

@@ -28,7 +28,9 @@
 #include "adm/scf/ewald.h"
 #include "adm/scf/forces.h"
 #include "adm/scf/kb.h"
+
 #include "allocation_probe.h"
+#include "kb_projection_support.h"
 #include "tolerance_mode.h"
 
 // C++ 总 Hellmann-Feynman 力装配（wave-3/16a-5）：镜像 Python `adm.scf.forces.calc_forces`，
@@ -454,6 +456,7 @@ public:
         active_rows_ = map_.nk > 0 ? map_.ng_per_k[0] : 0;
         field_rows_ = map_.nk * map_.ngmax;
         build_reordered_inputs();
+        build_kb_inputs();
         build_slabs();
         build_scratch();
     }
@@ -469,9 +472,9 @@ public:
             std::span<const double>(positions_.data(), positions_.size()), species_spans_, volume_,
             std::span<const double>(rho_slab_.data(), rho_slab_.size()),
             std::span<const double>(vxc_slab_.data(), vxc_slab_.size()), vloc_spans_, core_spans_,
-            std::span<const std::uint8_t>(presence_.data(), presence_.size()), beta_spans_,
-            angular_spans_, coupling_spans_, radius_spans_, weights_spans_,
-            problem_.cutoff_rho_hartree, -1.0,
+            std::span<const std::uint8_t>(presence_.data(), presence_.size()), angular_spans_,
+            std::span<const std::size_t>(kb_offsets_.data(), kb_offsets_.size()), kb_p_spans_,
+            std::span<const double>(kb_c_.data(), kb_c_.size()), problem_.cutoff_rho_hartree, -1.0,
             std::span<const double>(charges_.data(), charges_.size()), wfc_spans_,
             occupation_spans_, gk_spans_,
             std::span<const double>(kweights_.data(), kweights_.size()),
@@ -487,14 +490,6 @@ public:
             std::span<double>(ewald_g_cart_.data(), ewald_g_cart_.size()),
             std::span<double>(ewald_g_squared_.data(), ewald_g_squared_.size()),
             std::span<Complex>(ewald_csf_.data(), ewald_csf_.size()),
-            std::span<double>(kb_g_norm_.data(), kb_g_norm_.size()),
-            std::span<double>(kb_unit_.data(), kb_unit_.size()),
-            std::span<double>(kb_integrand_.data(), kb_integrand_.size()),
-            std::span<double>(kb_radial_.data(), kb_radial_.size()),
-            std::span<double>(kb_channel_.data(), kb_channel_.size()),
-            std::span<Complex>(kb_phase_.data(), kb_phase_.size()),
-            std::span<Complex>(kb_projector_.data(), kb_projector_.size()),
-            std::span<double>(kb_coupling_.data(), kb_coupling_.size()),
             std::span<Complex>(kb_projection_local_.data(), kb_projection_local_.size()),
             std::span<Complex>(kb_projection_.data(), kb_projection_.size()),
             std::span<Complex>(kb_gradient_local_.data(), kb_gradient_local_.size()),
@@ -573,12 +568,11 @@ public:
             entry = Complex(DIRTY_SCRATCH_VALUE, -DIRTY_SCRATCH_VALUE);
         }
         for (auto* array : {&g_cart_, &g_squared_, &kinetic_, &force_work_, &component_, &masked_,
-                            &ewald_g_cart_, &ewald_g_squared_, &kb_g_norm_, &kb_unit_,
-                            &kb_integrand_, &kb_radial_, &kb_channel_, &kb_coupling_}) {
+                            &ewald_g_cart_, &ewald_g_squared_}) {
             std::fill(array->begin(), array->end(), DIRTY_SCRATCH_VALUE);
         }
-        for (auto* array : {&ewald_csf_, &kb_phase_, &kb_projector_, &kb_projection_local_,
-                            &kb_projection_, &kb_gradient_local_, &kb_gradient_}) {
+        for (auto* array : {&ewald_csf_, &kb_projection_local_, &kb_projection_,
+                            &kb_gradient_local_, &kb_gradient_}) {
             std::fill(array->begin(), array->end(),
                       Complex(DIRTY_SCRATCH_VALUE, DIRTY_SCRATCH_VALUE));
         }
@@ -929,6 +923,42 @@ private:
         return rank;
     }
 
+    void build_kb_inputs() {
+        const std::size_t kb_count = angular_.size();
+        kb_species_.clear();
+        kb_species_.reserve(kb_count);
+        for (std::size_t kappa = 0; kappa < kb_count; ++kappa) {
+            std::vector<std::size_t> atoms;
+            for (std::size_t atom = 0; atom < problem_.natom; ++atom) {
+                const bool in =
+                    kb_count <= 1U ||
+                    (!species_.empty() && species_[atom] == static_cast<std::int32_t>(kappa));
+                if (in) {
+                    atoms.push_back(atom);
+                }
+            }
+            kb_species_.push_back(adm_test::KbSpeciesInput{
+                std::span<const double>(beta_[kappa].data(), beta_[kappa].size()),
+                std::span<const int>(angular_[kappa].data(), angular_[kappa].size()),
+                std::span<const double>(dij_[kappa].data(), dij_[kappa].size()),
+                std::span<const double>(radius_[kappa].data(), radius_[kappa].size()),
+                std::span<const double>(weights_[kappa].data(), weights_[kappa].size()),
+                std::move(atoms)});
+        }
+        kb_offsets_ = adm_test::kb_species_offsets(kb_species_);
+        kb_c_ = adm_test::build_kb_coupling(kb_species_);
+        kb_p_.clear();
+        kb_p_.reserve(gk_.size());
+        kb_p_spans_.clear();
+        for (std::size_t ik = 0; ik < gk_.size(); ++ik) {
+            kb_p_.push_back(
+                adm_test::build_kb_projection(kb_species_, positions_, gk_[ik]).projectors);
+        }
+        for (std::size_t ik = 0; ik < kb_p_.size(); ++ik) {
+            kb_p_spans_.emplace_back(kb_p_[ik]);
+        }
+    }
+
     void build_scratch() {
         grid_scratch_.assign(partition_.nplane_local * layout_.ngrid_x * layout_.ngrid_y,
                              Complex{});
@@ -950,27 +980,11 @@ private:
         ewald_g_squared_.assign(ewald_capacity, 0.0);
         ewald_csf_.assign(ewald_capacity, Complex{});
 
-        std::size_t max_ng = 1;
         std::size_t max_nband = 1;
-        std::size_t max_radial_grid_size = 1;
-        std::size_t max_projectors = 1;
         for (const KBlock& block : problem_.kpoints) {
-            max_ng = std::max(max_ng, block.gk.size() / 3);
             max_nband = std::max(max_nband, block.occupations.size());
         }
-        for (std::size_t index = 0; index < beta_.size(); ++index) {
-            max_radial_grid_size = std::max(max_radial_grid_size, radius_[index].size());
-            max_projectors = std::max(max_projectors, angular_[index].size());
-        }
-        const std::size_t rank = max_kb_rank();
-        kb_g_norm_.assign(max_ng, 0.0);
-        kb_unit_.assign(3 * max_ng, 0.0);
-        kb_integrand_.assign(max_radial_grid_size, 0.0);
-        kb_radial_.assign(max_projectors * max_ng, 0.0);
-        kb_channel_.assign(max_projectors * max_ng, 0.0);
-        kb_phase_.assign(max_ng, Complex{});
-        kb_projector_.assign(std::max<std::size_t>(max_ng * rank, 1), Complex{});
-        kb_coupling_.assign(std::max<std::size_t>(rank * rank, 1), 0.0);
+        const std::size_t rank = kb_offsets_.back();
         kb_projection_local_.assign(std::max<std::size_t>(rank * max_nband, 1), Complex{});
         kb_projection_.assign(std::max<std::size_t>(rank * max_nband, 1), Complex{});
         kb_gradient_local_.assign(std::max<std::size_t>(3 * rank * max_nband, 1), Complex{});
@@ -1034,14 +1048,11 @@ private:
     std::vector<double> ewald_g_cart_;
     std::vector<double> ewald_g_squared_;
     std::vector<Complex> ewald_csf_;
-    std::vector<double> kb_g_norm_;
-    std::vector<double> kb_unit_;
-    std::vector<double> kb_integrand_;
-    std::vector<double> kb_radial_;
-    std::vector<double> kb_channel_;
-    std::vector<Complex> kb_phase_;
-    std::vector<Complex> kb_projector_;
-    std::vector<double> kb_coupling_;
+    std::vector<adm_test::KbSpeciesInput> kb_species_;
+    std::vector<std::vector<Complex>> kb_p_;
+    std::vector<std::span<const Complex>> kb_p_spans_;
+    std::vector<double> kb_c_;
+    std::vector<std::size_t> kb_offsets_;
     std::vector<Complex> kb_projection_local_;
     std::vector<Complex> kb_projection_;
     std::vector<Complex> kb_gradient_local_;
@@ -1082,6 +1093,31 @@ double form_factor_energy(const ForcesCase& problem, std::size_t kappa,
     return problem.volume * sum;
 }
 
+//: 测试侧 KB 序投影输入（数值全部来自生产 calc_pwproj；本文件只做物种-原子分组）。
+std::vector<adm_test::KbSpeciesInput> problem_kb_species(const ForcesCase& problem) {
+    std::vector<adm_test::KbSpeciesInput> inputs;
+    inputs.reserve(problem.species.size());
+    for (std::size_t kappa = 0; kappa < problem.species.size(); ++kappa) {
+        std::vector<std::size_t> atoms;
+        for (std::size_t atom = 0; atom < problem.natom; ++atom) {
+            const bool in = problem.species.size() <= 1U || problem.species_index.empty() ||
+                            problem.species_index[atom] == static_cast<std::int32_t>(kappa);
+            if (in) {
+                atoms.push_back(atom);
+            }
+        }
+        const SpeciesBlock& block = problem.species[kappa];
+        inputs.push_back(adm_test::KbSpeciesInput{
+            std::span<const double>(block.beta_radial.data(), block.beta_radial.size()),
+            std::span<const int>(block.angular.data(), block.angular.size()),
+            std::span<const double>(block.dij.data(), block.dij.size()),
+            std::span<const double>(block.mesh_r.data(), block.mesh_r.size()),
+            std::span<const double>(block.mesh_rab.data(), block.mesh_rab.size()),
+            std::move(atoms)});
+    }
+    return inputs;
+}
+
 double frozen_energy(const ForcesCase& problem, const adm::CommunicationDomain& cd,
                      std::span<const double> positions) {
     double energy = 0.0;
@@ -1094,78 +1130,36 @@ double frozen_energy(const ForcesCase& problem, const adm::CommunicationDomain& 
         energy += form_factor_energy(problem, kappa, std::span<const Complex>(block.core), vxc,
                                      positions);
     }
-    // KB：E = (1/Ω)Σ_k w_k Σ_n f_n A†CA，A = P†ψ（P 随 R 变，C 不变）。
-    for (std::size_t kappa = 0; kappa < problem.species.size(); ++kappa) {
-        const SpeciesBlock& block = problem.species[kappa];
-        if (block.angular.empty()) {
+    // KB：E = (1/Ω)Σ_k w_k Σ_n f_n A†CA，A = P†ψ（P 来自生产 calc_pwproj + 测试侧置换，随 R 变）。
+    const std::vector<adm_test::KbSpeciesInput> species_inputs = problem_kb_species(problem);
+    for (const KBlock& kblock : problem.kpoints) {
+        const adm_test::KbProjection projection =
+            adm_test::build_kb_projection(species_inputs, positions, kblock.gk);
+        if (projection.rank == 0U) {
             continue;
         }
-        std::vector<double> masked;
-        std::size_t atoms = 0;
-        for (std::size_t atom = 0; atom < problem.natom; ++atom) {
-            if (problem.species_index[atom] == static_cast<std::int32_t>(kappa)) {
-                ++atoms;
-                for (std::size_t coordinate = 0; coordinate < 3; ++coordinate) {
-                    masked.push_back(positions[atom * 3 + coordinate]);
+        const std::size_t ng_k = kblock.gk.size() / 3;
+        const std::size_t nband = kblock.occupations.size();
+        double total = 0.0;
+        for (std::size_t band = 0; band < nband; ++band) {
+            std::vector<Complex> amplitude(projection.rank, Complex{});
+            for (std::size_t ig = 0; ig < ng_k; ++ig) {
+                for (std::size_t source = 0; source < projection.rank; ++source) {
+                    amplitude[source] +=
+                        std::conj(projection.projectors[ig * projection.rank + source]) *
+                        kblock.wfc[band * ng_k + ig];
                 }
             }
-        }
-        const std::size_t rank = adm::kb_column_rank(std::span<const int>(block.angular), atoms);
-        if (rank == 0) {
-            continue;
-        }
-        std::size_t max_ng = 1;
-        std::size_t max_nband = 1;
-        for (const KBlock& kblock : problem.kpoints) {
-            max_ng = std::max(max_ng, kblock.gk.size() / 3);
-            max_nband = std::max(max_nband, kblock.occupations.size());
-        }
-        std::vector<double> g_norm(max_ng), unit_vectors(3 * max_ng),
-            integrand(block.mesh_r.size());
-        std::vector<double> radial(std::max<std::size_t>(block.angular.size() * max_ng, 1));
-        std::vector<double> channel(radial.size());
-        std::vector<Complex> atom_phase(max_ng),
-            projectors(std::max<std::size_t>(max_ng * rank, 1));
-        std::vector<double> coupling(std::max<std::size_t>(rank * rank, 1));
-        for (const KBlock& kblock : problem.kpoints) {
-            const std::size_t ng_k = kblock.gk.size() / 3;
-            const std::size_t nband = kblock.occupations.size();
-            adm::calc_kb_factorization(
-                std::span<const double>(block.beta_radial.data(), block.beta_radial.size()),
-                std::span<const int>(block.angular.data(), block.angular.size()),
-                std::span<const double>(block.dij.data(), block.dij.size()),
-                std::span<const double>(masked.data(), masked.size()),
-                std::span<const double>(kblock.gk.data(), kblock.gk.size()),
-                std::span<const double>(block.mesh_r.data(), block.mesh_r.size()),
-                std::span<const double>(block.mesh_rab.data(), block.mesh_rab.size()),
-                std::span<double>(g_norm.data(), ng_k),
-                std::span<double>(unit_vectors.data(), 3 * ng_k),
-                std::span<double>(integrand.data(), integrand.size()),
-                std::span<double>(radial.data(), block.angular.size() * ng_k),
-                std::span<double>(channel.data(), block.angular.size() * ng_k),
-                std::span<Complex>(atom_phase.data(), ng_k),
-                std::span<Complex>(projectors.data(), ng_k * rank),
-                std::span<double>(coupling.data(), rank * rank));
-            double total = 0.0;
-            for (std::size_t band = 0; band < nband; ++band) {
-                std::vector<Complex> amplitude(rank, Complex{});
-                for (std::size_t ig = 0; ig < ng_k; ++ig) {
-                    for (std::size_t source = 0; source < rank; ++source) {
-                        amplitude[source] += std::conj(projectors[ig * rank + source]) *
-                                             kblock.wfc[band * ng_k + ig];
-                    }
+            double quadratic = 0.0;
+            for (std::size_t source = 0; source < projection.rank; ++source) {
+                for (std::size_t target = 0; target < projection.rank; ++target) {
+                    quadratic += projection.coupling[source * projection.rank + target] *
+                                 (std::conj(amplitude[source]) * amplitude[target]).real();
                 }
-                double quadratic = 0.0;
-                for (std::size_t source = 0; source < rank; ++source) {
-                    for (std::size_t target = 0; target < rank; ++target) {
-                        quadratic += coupling[source * rank + target] *
-                                     (std::conj(amplitude[source]) * amplitude[target]).real();
-                    }
-                }
-                total += kblock.occupations[band] * quadratic;
             }
-            energy += kblock.weight * total / problem.volume;
+            total += kblock.occupations[band] * quadratic;
         }
+        energy += kblock.weight * total / problem.volume;
     }
     // Ewald：同一 cell / 电荷 / cutoff（α 与力侧同一自动规则）。
     const std::span<const double> cell(problem.cell.data(), 9);
@@ -1540,7 +1534,8 @@ TEST(ForcesAssembly, FullMeshLayoutAndFieldScratch) {
         ASSERT_EQ(with_padding.execute(), adm::ForcesStatus::OK) << name;
         ASSERT_EQ(trimmed.execute(), adm::ForcesStatus::OK) << name;
         EXPECT_LT(max_deviation(assembly.force_result(), problem.force_total),
-                  tol * std::max(1.0, largest_magnitude(problem.force_total))) << name;
+                  tol * std::max(1.0, largest_magnitude(problem.force_total)))
+            << name;
         // padding 行（含非法三元组/棒位置哨兵）不参与任何分项：与删掉同批行的对照逐位一致。
         EXPECT_EQ(max_deviation(with_padding.force_result(), trimmed.force_result()), 0.0) << name;
         for (const double value : with_padding.force_result()) {
@@ -1624,7 +1619,8 @@ TEST(ForcesAssembly, KbSphereRowsPartitionedWithoutDuplication) {
         }
         ASSERT_EQ(assembly.execute(), adm::ForcesStatus::OK) << name;
         EXPECT_LT(max_deviation(assembly.force_result(), problem.force_total),
-                  tol * std::max(1.0, largest_magnitude(problem.force_total))) << name;
+                  tol * std::max(1.0, largest_magnitude(problem.force_total)))
+            << name;
     }
 }
 
@@ -1654,7 +1650,8 @@ TEST(ForcesAssembly, ZeroLocalKbRowRanksEnterCollectives) {
         }
         ASSERT_EQ(assembly.execute(), adm::ForcesStatus::OK) << name;
         EXPECT_LT(max_deviation(assembly.force_result(), problem.force_total),
-                  tol * std::max(1.0, largest_magnitude(problem.force_total))) << name;
+                  tol * std::max(1.0, largest_magnitude(problem.force_total)))
+            << name;
     }
 }
 
@@ -1757,8 +1754,7 @@ TEST(ForcesAssembly, ContractGuards) {
         const std::vector<double> force = assembly.force_result();
         const std::vector<double> expected =
             difference_of(problem.force_total, problem.force_nonlocal);
-        EXPECT_LT(max_deviation(force, expected),
-                  tol * std::max(1.0, largest_magnitude(expected)));
+        EXPECT_LT(max_deviation(force, expected), tol * std::max(1.0, largest_magnitude(expected)));
         for (const double value : force) {
             EXPECT_TRUE(std::isfinite(value));
         }

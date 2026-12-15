@@ -566,7 +566,7 @@ StressStatus calc_stress_ewald(const CommunicationDomain& cd,
 // 约定边界与 `adm/scf/kb.h` 的分解（P/G+k、C、径向球坐标变换、实球谐），**不改**它们。
 // ---------------------------------------------------------------------------------
 // 约定：σ = +(1/Ω)∂E/∂ε（拉伸正）、Hartree、e2 = 1；q = G+k（Bohr⁻¹）；Ω 为 Bohr³。
-// 能量（与 `adm.scf.kb.calc_kb_operator` 及 `calc_kb_factorization` 的 P/C 严格同口径）：
+// 能量（与 `adm.scf.kb.calc_kb_operator` 及 KB 序 P/C 严格同口径）：
 //
 //   E_k(ε) = (1/Ω(ε))·Σ_n f_nk·Σ_{ab} C_ab·conj(becp_{n,a}(ε))·becp_{n,b}(ε)
 //   becp_{n,a}(ε) = Σ_G conj(P[G,a](ε))·c_{n,G}     （c 固定 = 参考胞的平面波系数）
@@ -576,7 +576,7 @@ StressStatus calc_stress_ewald(const CommunicationDomain& cd,
 // 故 q(ε)·R_a(ε) = q·R_a 精确不变 ⇒ ∂P/∂ε 只来自 ∂β̃/∂ε，相位无导数。同理结构因子（含
 // 单原子 R = 0）不受影响。**不做**「固定笛卡尔坐标、给相位补 −i q_i R_j」的另一套约定。
 //
-// ∂β̃/∂ε 分解（l 只有 0/1，与 kb.h 的 calc_real_spherical_harmonic 同域）：
+// ∂β̃/∂ε 分解（l 只有 0/1；球谐取值消费通用核 calc_spherical_harmonic）：
 //
 //   β̃_p(q) = 4π(−i)^l·Y_lm(q̂)·R_p(|q|),   R_p(|q|) = Σ_k (rβ)_{p,k}·r_k·rab_k·j_l(|q|r_k)
 //   ∂β̃/∂ε_ij = 4π(−i)^l·[ (∂Y_lm/∂ε_ij)·R_p + Y_lm·R_p'(|q|)·∂|q|/∂ε_ij ]
@@ -614,7 +614,7 @@ StressStatus calc_stress_ewald(const CommunicationDomain& cd,
 // 活到收缩完；**禁 ng×ng**（q_ab 也只有 rank×rank）；热路径零堆分配。
 
 // KB 投影子径向部分及其 |q| 导数：R_p(|q|) 与 R_p'(|q|)（**无量纲径向因子**，不含 4π(−i)^l
-// 与球谐；与 kb.h 的 radial_fourier 同一约定，故可直接与 calc_kb_factorization 的中间量对照）。
+// 与球谐；与 kb.h 的径向契约同一约定）。
 //
 //   R_p(q)  = Σ_k (rβ)_{p,k}·r_k·rab_k·j_{l_p}(q·r_k)          （= kb 的 radial_fourier）
 //   R_p'(q) = Σ_k (rβ)_{p,k}·r_k·rab_k·r_k·j_{l_p}'(q·r_k)     （多一个 r 来自 d j_l(qr)/dq）
@@ -638,12 +638,12 @@ void calc_kb_radial_derivative(std::span<const double> beta_radial,
                                std::span<double> radial_derivative);
 
 // KB 投影子 P 对**一个**对称应变分量的导数 ∂P/∂ε_ij（(ng, rank) complex，列序与
-// calc_kb_factorization 完全一致：(l, m, atom, projector)，l 升序、m 从 −l 到 +l）。
+// kb.h 的 (l, m, atom, projector) 一致：l 升序、m 从 −l 到 +l）。
 //
 //   ∂P[G,(l,m,atom,p)]/∂ε_ij
 //     = 4π(−i)^l·e^{−i(G+k)·R_atom}·[ (∂Y_lm/∂ε_ij)·R_p(|q|) + Y_lm(q̂)·R_p'(|q|)·(−q_i q_j/|q|) ]
 //
-// 逐列逐 G O(1)：Y_lm 由 calc_real_spherical_harmonic 填（复用，不改），∂Y_lm/∂ε 由本层内部的
+// 逐列逐 G O(1)：Y_lm 由 calc_spherical_harmonic 填（复用，不改），∂Y_lm/∂ε 由本层内部的
 // 小 helper（l = 0 → 0；l = 1 的上式）就地算，**没有**新的公共球谐导数 API。相位 e^{−i q·R}
 // 从 atom_phase scratch 复用（逐原子重算，与 kb 同做法）。
 // G+k = 0 的 l ≥ 1 行精确为 0（q(ε) 在该行恒为 0 ⇒ 导数也为 0；l = 0 不受影响）。
@@ -669,7 +669,7 @@ void calc_kb_projector_derivative(std::span<const int> angular_momenta,
 // 的参考 G 球，故与 k 无关、单物种）。**只作钉死 report ⑤ 陷阱的操作数**：NCPP 应力公式不含
 // 这一项（见上面的推导与 README 的 FD 差量），生产路径不消费它的输出。
 //
-// 实现上是给定 bare 投影子矩阵 P 的 P†P（P 由 calc_kb_factorization 在 g_shifted = G 时给出），
+// 实现上是给定 bare 投影子矩阵 P 的 P†P（P 由 KB 序投影在 g_shifted = G 时给出），
 // 因此与 kb.h 的列序/相位/4π(−i)^l 约定自动一致，不复制任何公式；也便于测试用 P†P 恒等式交叉。
 //
 // 参数：projectors (ng, rank) complex（bare 球上的 P）、rank、overlap 输出 (rank, rank) complex。
@@ -696,8 +696,8 @@ void calc_kb_projector_overlap(std::span<const std::complex<double>> projectors,
 //   wfc_bands          (nb, ng) 本 rank 球内波函数系数 c_nk(G)（无量纲；**参考胞固定**）。
 //   kb_overlap         (nb, rank) becp_{n,a} = ⟨ψ_n|β_a⟩（**全局**，hpsi_kb 输出；必须已归约）。
 //   beta_radial        (nproj, nmesh) UPF 的 r·β(r)；angular_momenta (nproj,) l ∈ {0,1}。
-//   channel_coupling   (rank, rank) C = δ_ab·D_ij（Hartree，calc_kb_factorization 输出；
-//                      跨 m / 跨 l / 跨原子元素为 0，由 kb 显式置零）。
+//   channel_coupling   (rank, rank) C = δ_ab·D_ij（Hartree，kb_c 的物种对角块；
+//                      跨 m / 跨 l / 跨原子元素为 0）。
 //   atom_positions     (natom, 3) Bohr（相位用；分数坐标固定 ⇒ 应变不变）。
 //   g_shifted          (ng, 3) 本 rank 球内 G+k（Bohr⁻¹）。
 //   grid_radius/grid_weights (nmesh,) UPF 径向网格 r 与 rab。

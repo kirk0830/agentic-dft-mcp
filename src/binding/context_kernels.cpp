@@ -248,21 +248,16 @@ ForcesStatus context_forces(CpuCalculationContext& context,
         std::span<const double, 9>(context.reciprocal().data(), 9U), context.lattice(),
         context.positions(), species_index, context.volume(), context.rho_grid(), vxc_slab,
         context.vloc_species_views(), context.core_species_views(), nlcc_presence_by_species,
-        context.beta_species_views(), angular_momenta_by_species, context.coupling_species_views(),
-        context.radius_species_views(), context.weights_species_views(),
-        context.forces_cutoff_rho_hartree(), alpha, context.charges(), wfc_views, occupations_by_k,
-        shifted_views, kweights, context.forces_grid_scratch(), context.forces_field_g(),
-        context.forces_g_cart(), context.forces_g_squared(), context.forces_kinetic(),
-        context.slab_work(), context.stick_work_density(), context.send_buf(), context.recv_buf(),
-        context.plans_density(), context.force_work(), context.force_component(),
-        context.masked_positions(), context.ewald_g_cart(), context.ewald_g_squared(),
-        context.ewald_charge_structure_factor(), context.kb_force_g_norm(),
-        context.kb_force_unit_vectors(), context.kb_force_integrand(),
-        context.kb_force_radial_fourier(), context.kb_force_channel_fourier(),
-        context.kb_force_atom_phase(), context.kb_force_projectors(),
-        context.kb_force_channel_coupling(), context.kb_force_projection_local(),
-        context.kb_force_projection(), context.kb_force_gradient_local(),
-        context.kb_force_gradient(), force_result);
+        angular_momenta_by_species, context.species_column_offsets(), context.kb_p_views(),
+        context.kb_c(), context.forces_cutoff_rho_hartree(), alpha, context.charges(), wfc_views,
+        occupations_by_k, shifted_views, kweights, context.forces_grid_scratch(),
+        context.forces_field_g(), context.forces_g_cart(), context.forces_g_squared(),
+        context.forces_kinetic(), context.slab_work(), context.stick_work_density(),
+        context.send_buf(), context.recv_buf(), context.plans_density(), context.force_work(),
+        context.force_component(), context.masked_positions(), context.ewald_g_cart(),
+        context.ewald_g_squared(), context.ewald_charge_structure_factor(),
+        context.kb_force_projection_local(), context.kb_force_projection(),
+        context.kb_force_gradient_local(), context.kb_force_gradient(), force_result);
 }
 
 // ---- T3c-4b：stress 驻留绑定（纯提取参数 → 既有核；无 k 循环、无 fusion）----------------------
@@ -296,10 +291,9 @@ StressStatus context_stress_kinetic(CpuCalculationContext& context, std::size_t 
     require_stress(context);
     assert(ik < context.nk() && "stress_kinetic 的 k 点下标越界");
     assert(stress_6.size() == 6 && "stress_6 须为 6");
-    return calc_stress_kinetic(context.comm(), occupation,
-                               occupied_bands(context, ik, occupation.size()),
-                               context.g_shifted(ik), context.volume(),
-                               context.stress_kinetic_weights(), stress_6);
+    return calc_stress_kinetic(
+        context.comm(), occupation, occupied_bands(context, ik, occupation.size()),
+        context.g_shifted(ik), context.volume(), context.stress_kinetic_weights(), stress_6);
 }
 
 StressStatus context_stress_nonlocal(CpuCalculationContext& context, std::size_t ik,
@@ -374,21 +368,20 @@ StressStatus context_stress_nlcc(CpuCalculationContext& context, double nlcc_ene
 }
 
 StressStatus context_stress_ewald(CpuCalculationContext& context, double ewald_reciprocal_energy,
-                                  double total_charge, std::size_t g_count,
-                                  std::size_t pair_count, std::span<double> stress_6) {
+                                  double total_charge, std::size_t g_count, std::size_t pair_count,
+                                  std::span<double> stress_6) {
     require_stress(context);
     assert(stress_6.size() == 6 && "stress_6 须为 6");
     assert(g_count <= context.stress_ewald_g_capacity() && "g_count 超出 Ewald G 球容量");
     assert(pair_count <= context.stress_ewald_pair_capacity() && "pair_count 超出 pair 列表容量");
-    return calc_stress_ewald(
-        context.comm(), context.stress_ewald_structure_factor().first(g_count),
-        context.stress_ewald_g_cart().first(3U * g_count),
-        context.stress_ewald_g_squared().first(g_count), context.stress_alpha(),
-        ewald_reciprocal_energy, total_charge, context.volume(),
-        context.stress_pair_vectors().first(3U * pair_count),
-        context.stress_pair_distances().first(pair_count),
-        context.stress_pair_charge_products().first(pair_count),
-        context.stress_ewald_weights(), stress_6);
+    return calc_stress_ewald(context.comm(), context.stress_ewald_structure_factor().first(g_count),
+                             context.stress_ewald_g_cart().first(3U * g_count),
+                             context.stress_ewald_g_squared().first(g_count),
+                             context.stress_alpha(), ewald_reciprocal_energy, total_charge,
+                             context.volume(), context.stress_pair_vectors().first(3U * pair_count),
+                             context.stress_pair_distances().first(pair_count),
+                             context.stress_pair_charge_products().first(pair_count),
+                             context.stress_ewald_weights(), stress_6);
 }
 
 // ---- 18f：自旋 / GGA 的 XC 应力三项（公式零改，只搬参）--------------------------------
@@ -401,23 +394,20 @@ StressStatus context_stress_ewald(CpuCalculationContext& context, double ewald_r
 StressStatus context_stress_xc_spin(CpuCalculationContext& context,
                                     double exchange_correlation_energy,
                                     std::span<const double> vxc_spin,
-                                    std::span<const double> rho_spin,
-                                    std::span<double> stress_6) {
+                                    std::span<const double> rho_spin, std::span<double> stress_6) {
     require_stress(context);
     assert(stress_6.size() == 6 && "stress_6 须为 6");
     const std::size_t slab = context.nplane_local() * context.ngrid_x() * context.ngrid_y();
     assert(vxc_spin.size() == 2U * slab && "vxc_spin 须为 2·slab（[up, down]）");
     assert(rho_spin.size() == 2U * slab && "rho_spin 须为 2·slab（[up, down]）");
     const std::size_t npt = context.ngrid_x() * context.ngrid_y() * context.ngrid_z();
-    return calc_stress_xc_spin(context.comm(), exchange_correlation_energy,
-                               vxc_spin.first(slab), rho_spin.first(slab),
-                               vxc_spin.subspan(slab, slab), rho_spin.subspan(slab, slab),
-                               context.volume(), npt, stress_6);
+    return calc_stress_xc_spin(context.comm(), exchange_correlation_energy, vxc_spin.first(slab),
+                               rho_spin.first(slab), vxc_spin.subspan(slab, slab),
+                               rho_spin.subspan(slab, slab), context.volume(), npt, stress_6);
 }
 
 StressStatus context_stress_gga_flux(CpuCalculationContext& context, std::span<const double> flux,
-                                     std::span<const double> gradient,
-                                     std::span<double> stress_6) {
+                                     std::span<const double> gradient, std::span<double> stress_6) {
     require_stress(context);
     assert(stress_6.size() == 6 && "stress_6 须为 6");
     const std::size_t slab = context.nplane_local() * context.ngrid_x() * context.ngrid_y();
@@ -430,8 +420,7 @@ StressStatus context_stress_gga_flux(CpuCalculationContext& context, std::span<c
                                 context.volume(), npt, stress_6);
 }
 
-StressStatus context_stress_flux_spin(CpuCalculationContext& context,
-                                      std::span<const double> flux,
+StressStatus context_stress_flux_spin(CpuCalculationContext& context, std::span<const double> flux,
                                       std::span<const double> gradient,
                                       std::span<double> stress_6) {
     require_stress(context);
@@ -441,10 +430,9 @@ StressStatus context_stress_flux_spin(CpuCalculationContext& context,
     assert(gradient.size() == 6U * slab && "gradient 须为 6·slab（[up_xyz, down_xyz]）");
     const std::size_t npt = context.ngrid_x() * context.ngrid_y() * context.ngrid_z();
     return calc_stress_flux_spin(
-        context.comm(), flux.first(slab), flux.subspan(slab, slab),
-        flux.subspan(2U * slab, slab), flux.subspan(3U * slab, slab),
-        flux.subspan(4U * slab, slab), flux.subspan(5U * slab, slab), gradient.first(slab),
-        gradient.subspan(slab, slab), gradient.subspan(2U * slab, slab),
+        context.comm(), flux.first(slab), flux.subspan(slab, slab), flux.subspan(2U * slab, slab),
+        flux.subspan(3U * slab, slab), flux.subspan(4U * slab, slab), flux.subspan(5U * slab, slab),
+        gradient.first(slab), gradient.subspan(slab, slab), gradient.subspan(2U * slab, slab),
         gradient.subspan(3U * slab, slab), gradient.subspan(4U * slab, slab),
         gradient.subspan(5U * slab, slab), context.volume(), npt, stress_6);
 }

@@ -30,8 +30,10 @@
 #include "adm/scf/matrixfree.h"
 #include "adm/scf/potential.h"
 
+#include "kb_projection_support.h"
+
 // 任务卡 wave-3/16a-6f：pw 顶层 `hpsi` → `DavidsonApplier` 适配桥。测试-only，输入全部由已验收
-// 内核独立产出：a3 本地映射、a5 G+k/kinetic、calc_kb_factorization 的真实多投影子 P/C、真实
+// 内核独立产出：a3 本地映射、a5 G+k/kinetic、KB 投影基准 的真实多投影子 P/C、真实
 // FFT plans；本征基准 = tools/gen_matrixfree_golden.py 的 numpy 稠密对角化（独立于 C++）。
 
 namespace {
@@ -136,11 +138,11 @@ struct Golden {
     double potential_amplitude = 0.0;
     std::array<double, 9> cell{};
     std::string projector_source;
-    std::vector<Int> sphere_flat;    // [ng] 全局 flat 网格下标（升序）
-    std::vector<Int> sphere_miller;  // [3*ng] FFT 频率序有符号整数三元组
+    std::vector<Int> sphere_flat;            // [ng] 全局 flat 网格下标（升序）
+    std::vector<Int> sphere_miller;          // [3*ng] FFT 频率序有符号整数三元组
     std::vector<std::size_t> psi_init_index; // [nband] 最低 kinetic 的全局球内序号
-    std::vector<double> evals;       // [nband]
-    std::vector<Complex> psi;        // [nband*ng] 全局球内行序
+    std::vector<double> evals;               // [nband]
+    std::vector<Complex> psi;                // [nband*ng] 全局球内行序
 };
 
 bool load_golden(const std::string& name, Golden& golden) {
@@ -279,7 +281,8 @@ bool load_tables(const std::string& name, Tables& tables) {
         std::fprintf(stderr, "matrixfree_test: KB golden 解析异常 %s\n", error.what());
         return false;
     }
-    return !tables.angular_momenta.empty() && tables.grid_radius.size() == tables.grid_weights.size();
+    return !tables.angular_momenta.empty() &&
+           tables.grid_radius.size() == tables.grid_weights.size();
 }
 
 //: 测试侧独立推 rank = natom·Σ_l channel_projectors_l·(2l+1)（真实多投影子不得坍缩）。
@@ -420,8 +423,7 @@ std::array<double, 9> reciprocal_of(const std::array<double, 9>& cell) {
 
 //: a3 逐 k 本地映射（nk=1）；零本地行退化为 nk=1/ngmax=0 的空 map（ADR-0035 合法）。
 bool make_local_mapping(const Golden& golden, const Layout& layout,
-                        const adm::FftGridRankPartition& part,
-                        adm::PlanewaveParallelMapping& map) {
+                        const adm::FftGridRankPartition& part, adm::PlanewaveParallelMapping& map) {
     const std::size_t ng_k = golden.sphere_flat.size();
     std::vector<Int> local_glb(ng_k);
     std::vector<Int> local_miller(3 * ng_k);
@@ -429,9 +431,9 @@ bool make_local_mapping(const Golden& golden, const Layout& layout,
     std::vector<Int> local_grid(ng_k);
     const std::array<std::size_t, 3> ngrid{layout.ngrid_x, layout.ngrid_y, layout.ngrid_z};
     std::size_t ng_local = 0;
-    if (!adm::calc_k_local_mapping(golden.sphere_flat, golden.sphere_miller,
-                                   layout.stick_columns, part, ngrid, local_glb, local_miller,
-                                   local_fft, local_grid, ng_local)) {
+    if (!adm::calc_k_local_mapping(golden.sphere_flat, golden.sphere_miller, layout.stick_columns,
+                                   part, ngrid, local_glb, local_miller, local_fft, local_grid,
+                                   ng_local)) {
         return false;
     }
     map = adm::PlanewaveParallelMapping{};
@@ -477,45 +479,26 @@ void shifted_kinetic(const adm::PlanewaveParallelMapping& map,
     kinetic.assign(kinetic_buf.data(), kinetic_buf.data() + count);
 }
 
-// --- calc_kb_factorization 的七条调用方 scratch（ADR-0019） ----------------------------------
-struct FactorScratch {
-    FactorScratch(std::size_t ng, std::size_t number_of_projectors, std::size_t nmesh)
-        : g_norm(ng), unit_vectors(3 * ng), integrand(nmesh),
-          radial_fourier(number_of_projectors * ng), channel_fourier(number_of_projectors * ng),
-          atom_phase(ng) {}
-
-    adm::Buffer<double> g_norm;
-    adm::Buffer<double> unit_vectors;
-    adm::Buffer<double> integrand;
-    adm::Buffer<double> radial_fourier;
-    adm::Buffer<double> channel_fourier;
-    adm::Buffer<Complex> atom_phase;
-};
-
+// --- 测试侧 KB 序投影支持：只消费生产 calc_pwproj（置换/C 块在 kb_projection_support.h）------
 void factorization(const Tables& tables, std::span<const double> atom_positions,
                    std::span<const double> g_shifted, std::vector<Complex>& projectors,
                    std::vector<double>& coupling) {
-    const std::size_t ng = g_shifted.size() / 3;
     const std::size_t natom = atom_positions.size() / 3;
-    const std::size_t rank = expected_rank(tables.angular_momenta, natom);
-    FactorScratch scratch(ng, tables.number_of_projectors, tables.grid_radius.size());
-    projectors.assign(ng * rank, Complex(0.0, 0.0));
-    coupling.assign(rank * rank, 0.0);
-    adm::calc_kb_factorization(
+    std::vector<std::size_t> atoms(natom);
+    for (std::size_t atom = 0; atom < atoms.size(); ++atom) {
+        atoms[atom] = atom;
+    }
+    const adm_test::KbSpeciesInput input{
         std::span<const double>(tables.beta_radial.data(), tables.beta_radial.size()),
         std::span<const int>(tables.angular_momenta.data(), tables.angular_momenta.size()),
         std::span<const double>(tables.projector_coupling.data(), tables.projector_coupling.size()),
-        atom_positions, g_shifted,
         std::span<const double>(tables.grid_radius.data(), tables.grid_radius.size()),
         std::span<const double>(tables.grid_weights.data(), tables.grid_weights.size()),
-        std::span<double>(scratch.g_norm.data(), scratch.g_norm.size()),
-        std::span<double>(scratch.unit_vectors.data(), scratch.unit_vectors.size()),
-        std::span<double>(scratch.integrand.data(), scratch.integrand.size()),
-        std::span<double>(scratch.radial_fourier.data(), scratch.radial_fourier.size()),
-        std::span<double>(scratch.channel_fourier.data(), scratch.channel_fourier.size()),
-        std::span<Complex>(scratch.atom_phase.data(), scratch.atom_phase.size()),
-        std::span<Complex>(projectors.data(), projectors.size()),
-        std::span<double>(coupling.data(), coupling.size()));
+        atoms};
+    const adm_test::KbProjection result = adm_test::build_kb_projection(
+        std::span<const adm_test::KbSpeciesInput>(&input, 1), atom_positions, g_shifted);
+    projectors = result.projectors;
+    coupling = result.coupling;
 }
 
 // --- 一个用例在本 rank 上的完整装配 ---------------------------------------------------------
@@ -550,19 +533,17 @@ void build_potential(const Golden& golden, const adm::FftGridRankPartition& part
     const std::size_t first_plane = part.plane_start[part.irank];
     potential.assign(part.nplane_local * ngrid[0] * ngrid[1], Complex(0.0, 0.0));
     for (std::size_t plane = 0; plane < part.nplane_local; ++plane) {
-        const double term_plane =
-            std::cos(full_turn * static_cast<double>(first_plane + plane) /
-                     static_cast<double>(ngrid[2]));
+        const double term_plane = std::cos(full_turn * static_cast<double>(first_plane + plane) /
+                                           static_cast<double>(ngrid[2]));
         for (std::size_t row = 0; row < ngrid[1]; ++row) {
             const double term_row =
                 std::cos(full_turn * static_cast<double>(row) / static_cast<double>(ngrid[1]));
             for (std::size_t column = 0; column < ngrid[0]; ++column) {
-                const double term_column =
-                    std::cos(full_turn * static_cast<double>(column) /
-                             static_cast<double>(ngrid[0]));
-                const double value = golden.potential_offset + 2.0 * golden.potential_amplitude *
-                                                                 (term_column + term_row +
-                                                                  term_plane);
+                const double term_column = std::cos(full_turn * static_cast<double>(column) /
+                                                    static_cast<double>(ngrid[0]));
+                const double value =
+                    golden.potential_offset +
+                    2.0 * golden.potential_amplitude * (term_column + term_row + term_plane);
                 potential[(plane * ngrid[1] + row) * ngrid[0] + column] = Complex(value, 0.0);
             }
         }
@@ -685,8 +666,7 @@ struct DavidsonWorkspace {
     DavidsonWorkspace(std::size_t nband, std::size_t ng_local, std::size_t nbase_x)
         : psi(nbase_x, ng_local), hpsi(nbase_x, ng_local), spsi(0, 0), correction(nband, ng_local),
           psi_rotated(nband, ng_local), hpsi_rotated(nband, ng_local), spsi_rotated(0, 0),
-          evals(nband),
-          subspace_work(adm::davidson_work_size(nbase_x, nband)),
+          evals(nband), subspace_work(adm::davidson_work_size(nbase_x, nband)),
           real_work(adm::davidson_real_work_size(ng_local, nbase_x, nband)) {}
 
     adm::DenseMatrix psi;
@@ -746,9 +726,8 @@ TEST(MatrixfreeTest, AdapterEquivalence) {
         for (const std::size_t batch : {nband, 2 * nband}) {
             adm::DenseMatrix vectors(batch, ng);
             for (std::size_t index = 0; index < batch * ng; ++index) {
-                vectors.data()[index] =
-                    Complex(std::cos(0.13 * static_cast<double>(index) + 0.3),
-                            std::sin(0.07 * static_cast<double>(index) + 0.9));
+                vectors.data()[index] = Complex(std::cos(0.13 * static_cast<double>(index) + 0.3),
+                                                std::sin(0.07 * static_cast<double>(index) + 0.9));
             }
             adm::DenseMatrix applied(batch, ng);
             std::fill_n(applied.data(), batch * ng, POISON);
@@ -759,7 +738,8 @@ TEST(MatrixfreeTest, AdapterEquivalence) {
                         mutable_span(direct));
             for (std::size_t index = 0; index < batch * ng; ++index) {
                 EXPECT_EQ(applied.data()[index], direct[index])
-                    << name << " batch=" << batch << " 元素 " << index << " 适配器与顶层 hpsi 不逐位相等";
+                    << name << " batch=" << batch << " 元素 " << index
+                    << " 适配器与顶层 hpsi 不逐位相等";
             }
         }
         checked += 1;
@@ -787,10 +767,9 @@ TEST(MatrixfreeTest, EndToEndEigensolve) {
         adm::DavidsonStatus status = adm::davidson(
             cd, apply_h, apply_s, guess, nband, const_span(context.kinetic), 1e-12, 200, 2, 0,
             workspace.psi, workspace.hpsi, workspace.spsi, workspace.correction,
-            workspace.psi_rotated, workspace.hpsi_rotated, workspace.spsi_rotated,
-            workspace.evals, std::span<bool>(workspace.converged.data(), nband), workspace.niter,
-            workspace.subspace_work,
-            workspace.real_work);
+            workspace.psi_rotated, workspace.hpsi_rotated, workspace.spsi_rotated, workspace.evals,
+            std::span<bool>(workspace.converged.data(), nband), workspace.niter,
+            workspace.subspace_work, workspace.real_work);
         ASSERT_EQ(status, adm::DavidsonStatus::OK) << name;
 
         const std::vector<Complex> phases =
@@ -842,12 +821,12 @@ TEST(MatrixfreeTest, ZeroLocalRowRanksEnterCollective) {
     const adm::DavidsonApplier apply_s;
     adm::DenseMatrix guess = initial_guess(context);
     DavidsonWorkspace workspace(nband, context.ng(), nbase_x);
-    adm::DavidsonStatus status = adm::davidson(
-        cd, apply_h, apply_s, guess, nband, const_span(context.kinetic), 1e-12, 200, 2, 0,
-        workspace.psi, workspace.hpsi, workspace.spsi, workspace.correction,
-        workspace.psi_rotated, workspace.hpsi_rotated, workspace.spsi_rotated, workspace.evals,
-        std::span<bool>(workspace.converged.data(), nband), workspace.niter,
-        workspace.subspace_work, workspace.real_work);
+    adm::DavidsonStatus status =
+        adm::davidson(cd, apply_h, apply_s, guess, nband, const_span(context.kinetic), 1e-12, 200,
+                      2, 0, workspace.psi, workspace.hpsi, workspace.spsi, workspace.correction,
+                      workspace.psi_rotated, workspace.hpsi_rotated, workspace.spsi_rotated,
+                      workspace.evals, std::span<bool>(workspace.converged.data(), nband),
+                      workspace.niter, workspace.subspace_work, workspace.real_work);
     ASSERT_EQ(status, adm::DavidsonStatus::OK);
     for (std::size_t band = 0; band < nband; ++band) {
         ASSERT_TRUE(std::isfinite(workspace.evals[band]));
@@ -882,12 +861,12 @@ TEST(MatrixfreeTest, BatchVariationCompact) {
     const adm::DavidsonApplier apply_s;
     adm::DenseMatrix guess = initial_guess(context);
     DavidsonWorkspace workspace(nband, context.ng(), nbase_x);
-    adm::DavidsonStatus status = adm::davidson(
-        cd, apply_h, apply_s, guess, nband, const_span(context.kinetic), 1e-12, 200, 2, 0,
-        workspace.psi, workspace.hpsi, workspace.spsi, workspace.correction,
-        workspace.psi_rotated, workspace.hpsi_rotated, workspace.spsi_rotated, workspace.evals,
-        std::span<bool>(workspace.converged.data(), nband), workspace.niter,
-        workspace.subspace_work, workspace.real_work);
+    adm::DavidsonStatus status =
+        adm::davidson(cd, apply_h, apply_s, guess, nband, const_span(context.kinetic), 1e-12, 200,
+                      2, 0, workspace.psi, workspace.hpsi, workspace.spsi, workspace.correction,
+                      workspace.psi_rotated, workspace.hpsi_rotated, workspace.spsi_rotated,
+                      workspace.evals, std::span<bool>(workspace.converged.data(), nband),
+                      workspace.niter, workspace.subspace_work, workspace.real_work);
     ASSERT_EQ(status, adm::DavidsonStatus::OK);
     ASSERT_FALSE(batches.empty());
     EXPECT_EQ(batches.front(), nband) << "首次作用在 psi_init 的 nband 行";
@@ -902,9 +881,8 @@ TEST(MatrixfreeTest, BatchVariationCompact) {
     for (std::size_t batch = 1; batch <= nbase_x; ++batch) {
         adm::DenseMatrix vectors(batch, ng);
         for (std::size_t index = 0; index < batch * ng; ++index) {
-            vectors.data()[index] =
-                Complex(std::cos(0.21 * static_cast<double>(index) + 0.4),
-                        std::sin(0.11 * static_cast<double>(index) + 0.2));
+            vectors.data()[index] = Complex(std::cos(0.21 * static_cast<double>(index) + 0.4),
+                                            std::sin(0.11 * static_cast<double>(index) + 0.2));
         }
         adm::DenseMatrix applied(batch, ng);
         std::fill_n(applied.data(), batch * ng, POISON);
@@ -945,8 +923,8 @@ TEST(MatrixfreeTest, PoisonScratchTailSentinels) {
 
     adm::DenseMatrix vectors(batch, ng);
     for (std::size_t index = 0; index < batch * ng; ++index) {
-        vectors.data()[index] =
-            Complex(std::cos(0.17 * static_cast<double>(index)), std::sin(0.23 * static_cast<double>(index)));
+        vectors.data()[index] = Complex(std::cos(0.17 * static_cast<double>(index)),
+                                        std::sin(0.23 * static_cast<double>(index)));
     }
     std::vector<Complex> guarded(batch * ng + 2, POISON);
     adm::DenseMatrix applied(batch, ng, ng, std::span<Complex>(guarded.data(), batch * ng));

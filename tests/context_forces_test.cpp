@@ -26,7 +26,9 @@
 #include "adm/scf/ewald.h"
 #include "adm/scf/forces.h"
 #include "adm/scf/kb.h"
+
 #include "allocation_probe.h"
+#include "kb_projection_support.h"
 #include "tolerance_mode.h"
 
 // wave-3/16a-7-T3c：forces 热点装配（calc_forces，58 参）绑定到 T2/T3a/T3b 驻留 scope。本文件钉住：
@@ -46,9 +48,11 @@ using Int = std::int32_t;
 //: 与 golden 的 house-norm 容差（Hartree/Bohr）：allowance = tol·max(1, max|F|)，按力向量量级归一
 //: （旧版为裸绝对 1e-11，实测绝对 P=1 ~4e-15，force_total 最大 4.337e1）。
 //: 本机 GCC14 实测（serial + _mpi2/_mpi4，全部 golden 判据逐处取最坏）：归一后最大偏差
-//:   5.82e-15（serial / mpi2 / mpi4 同；小 |F| 用例）。serial 档求和序写死 ⇒ 选定 1e-12，裕度 1.7e2×。
+//:   5.82e-15（serial / mpi2 / mpi4 同；小 |F| 用例）。serial 档求和序写死 ⇒ 选定
+//:   1e-12，裕度 1.7e2×。
 //: MPI 档须吸收 src/scf/forces.cpp:104 的 allreduce 归约树重排（≤21 double、树深 ≤3，重排残差
-//:   ≲ 3·eps·max|F| ≈ 2.9e-14 绝对 ⇒ 归一 ≲ 6.7e-16，与 golden 噪声不可分离）⇒ 选定 1e-11，裕度 1.7e3×。
+//:   ≲ 3·eps·max|F| ≈ 2.9e-14 绝对 ⇒ 归一 ≲ 6.7e-16，与 golden 噪声不可分离）⇒ 选定
+//:   1e-11，裕度 1.7e3×。
 //: 接卡 A 分档机制（ADR-0050 A1.1②）；三工具链矩阵由 CI 验证，红则按实测回填。
 constexpr double GOLDEN_SERIAL_TOL = 1e-12;
 constexpr double GOLDEN_MPI_TOL = 1e-11;
@@ -359,6 +363,33 @@ const std::vector<std::string>& replayable_case_names() {
     return NAMES;
 }
 
+//: 测试侧 KB 序投影输入（只做物种-原子分组；数值全部来自生产 calc_pwproj）。
+std::vector<adm_test::KbSpeciesInput>
+make_problem_species_inputs(const ForcesCase& problem, bool single_species_mode = false) {
+    const std::size_t nspecies = single_species_mode ? 1U : problem.species.size();
+    std::vector<adm_test::KbSpeciesInput> inputs;
+    inputs.reserve(nspecies);
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        std::vector<std::size_t> atoms;
+        for (std::size_t atom = 0; atom < problem.natom; ++atom) {
+            const bool in = nspecies <= 1U || problem.species_index.empty() ||
+                            problem.species_index[atom] == static_cast<std::int32_t>(kappa);
+            if (in) {
+                atoms.push_back(atom);
+            }
+        }
+        const SpeciesBlock& block = problem.species[nspecies <= 1U ? 0U : kappa];
+        inputs.push_back(adm_test::KbSpeciesInput{
+            std::span<const double>(block.beta_radial.data(), block.beta_radial.size()),
+            std::span<const int>(block.angular.data(), block.angular.size()),
+            std::span<const double>(block.dij.data(), block.dij.size()),
+            std::span<const double>(block.mesh_r.data(), block.mesh_r.size()),
+            std::span<const double>(block.mesh_rab.data(), block.mesh_rab.size()),
+            std::move(atoms)});
+    }
+    return inputs;
+}
+
 // =================================================================================
 // 冻结场总能（FD 北极星）：与 golden 生成器同一相位/系数约定（ψ/ρ/v_xc/form factor 冻结）。
 // =================================================================================
@@ -397,79 +428,37 @@ double frozen_energy(const ForcesCase& problem, const adm::CommunicationDomain& 
         energy += form_factor_energy(problem, kappa, std::span<const Complex>(block.core), vxc,
                                      positions);
     }
-    // KB：E = (1/Ω)Σ_k w_k Σ_n f_n A†CA。
-    for (std::size_t kappa = 0; kappa < problem.species.size(); ++kappa) {
-        const SpeciesBlock& block = problem.species[kappa];
-        if (block.angular.empty()) {
+    // KB：E = (1/Ω)Σ_k w_k Σ_n f_n A†CA，A = P†ψ（P 由生产 calc_pwproj + 测试侧置换产出）。
+    const std::vector<adm_test::KbSpeciesInput> species_inputs =
+        make_problem_species_inputs(problem);
+    for (const KBlock& kblock : problem.kpoints) {
+        const adm_test::KbProjection projection =
+            adm_test::build_kb_projection(species_inputs, positions, kblock.gk);
+        if (projection.rank == 0U) {
             continue;
         }
-        std::vector<double> masked;
-        std::size_t atoms = 0;
-        for (std::size_t atom = 0; atom < problem.natom; ++atom) {
-            if (problem.species_index[atom] == static_cast<std::int32_t>(kappa)) {
-                ++atoms;
-                for (std::size_t coordinate = 0; coordinate < 3; ++coordinate) {
-                    masked.push_back(positions[atom * 3 + coordinate]);
+        const std::size_t ng_k = kblock.gk.size() / 3;
+        const std::size_t nband = kblock.occupations.size();
+        double total = 0.0;
+        for (std::size_t band = 0; band < nband; ++band) {
+            std::vector<Complex> amplitude(projection.rank, Complex{});
+            for (std::size_t ig = 0; ig < ng_k; ++ig) {
+                for (std::size_t source = 0; source < projection.rank; ++source) {
+                    amplitude[source] +=
+                        std::conj(projection.projectors[ig * projection.rank + source]) *
+                        kblock.wfc[band * ng_k + ig];
                 }
             }
-        }
-        const std::size_t rank = adm::kb_column_rank(std::span<const int>(block.angular), atoms);
-        if (rank == 0) {
-            continue;
-        }
-        std::size_t max_ng = 1;
-        std::size_t max_nband = 1;
-        for (const KBlock& kblock : problem.kpoints) {
-            max_ng = std::max(max_ng, kblock.gk.size() / 3);
-            max_nband = std::max(max_nband, kblock.occupations.size());
-        }
-        std::vector<double> g_norm(max_ng);
-        std::vector<double> unit_vectors(3 * max_ng);
-        std::vector<double> integrand(block.mesh_r.size());
-        std::vector<double> radial(std::max<std::size_t>(block.angular.size() * max_ng, 1));
-        std::vector<double> channel(radial.size());
-        std::vector<Complex> atom_phase(max_ng);
-        std::vector<Complex> projectors(std::max<std::size_t>(max_ng * rank, 1));
-        std::vector<double> coupling(std::max<std::size_t>(rank * rank, 1));
-        for (const KBlock& kblock : problem.kpoints) {
-            const std::size_t ng_k = kblock.gk.size() / 3;
-            const std::size_t nband = kblock.occupations.size();
-            adm::calc_kb_factorization(
-                std::span<const double>(block.beta_radial.data(), block.beta_radial.size()),
-                std::span<const int>(block.angular.data(), block.angular.size()),
-                std::span<const double>(block.dij.data(), block.dij.size()),
-                std::span<const double>(masked.data(), masked.size()),
-                std::span<const double>(kblock.gk.data(), kblock.gk.size()),
-                std::span<const double>(block.mesh_r.data(), block.mesh_r.size()),
-                std::span<const double>(block.mesh_rab.data(), block.mesh_rab.size()),
-                std::span<double>(g_norm.data(), ng_k),
-                std::span<double>(unit_vectors.data(), 3 * ng_k),
-                std::span<double>(integrand.data(), integrand.size()),
-                std::span<double>(radial.data(), block.angular.size() * ng_k),
-                std::span<double>(channel.data(), block.angular.size() * ng_k),
-                std::span<Complex>(atom_phase.data(), ng_k),
-                std::span<Complex>(projectors.data(), ng_k * rank),
-                std::span<double>(coupling.data(), rank * rank));
-            double total = 0.0;
-            for (std::size_t band = 0; band < nband; ++band) {
-                std::vector<Complex> amplitude(rank, Complex{});
-                for (std::size_t ig = 0; ig < ng_k; ++ig) {
-                    for (std::size_t source = 0; source < rank; ++source) {
-                        amplitude[source] += std::conj(projectors[ig * rank + source]) *
-                                             kblock.wfc[band * ng_k + ig];
-                    }
+            double quadratic = 0.0;
+            for (std::size_t source = 0; source < projection.rank; ++source) {
+                for (std::size_t target = 0; target < projection.rank; ++target) {
+                    quadratic += projection.coupling[source * projection.rank + target] *
+                                 (std::conj(amplitude[source]) * amplitude[target]).real();
                 }
-                double quadratic = 0.0;
-                for (std::size_t source = 0; source < rank; ++source) {
-                    for (std::size_t target = 0; target < rank; ++target) {
-                        quadratic += coupling[source * rank + target] *
-                                     (std::conj(amplitude[source]) * amplitude[target]).real();
-                    }
-                }
-                total += kblock.occupations[band] * quadratic;
             }
-            energy += kblock.weight * total / problem.volume;
+            total += kblock.occupations[band] * quadratic;
         }
+        energy += kblock.weight * total / problem.volume;
     }
     // Ewald：同一 cell / 电荷 / cutoff。
     const std::span<const double> cell(problem.cell.data(), 9);
@@ -592,9 +581,8 @@ public:
             scope_.ngrid_y(), scope_.ngrid_z(), scope_.stick_columns_density(),
             std::span<const double, 9>(scope_.reciprocal().data(), 9U), scope_.lattice(),
             scope_.positions(), species_labels(), scope_.volume(), scope_.rho_grid(), vxc_slab,
-            scope_.vloc_species_views(), scope_.core_species_views(), presence(),
-            scope_.beta_species_views(), angular_views(), scope_.coupling_species_views(),
-            scope_.radius_species_views(), scope_.weights_species_views(),
+            scope_.vloc_species_views(), scope_.core_species_views(), presence(), angular_views(),
+            scope_.species_column_offsets(), scope_.kb_p_views(), scope_.kb_c(),
             scope_.forces_cutoff_rho_hartree(), -1.0, scope_.charges(),
             std::span<const std::span<const Complex>>(wfc_views.data(), nk), occupations(),
             std::span<const std::span<const double>>(shifted_views.data(), nk), kweights(),
@@ -603,11 +591,7 @@ public:
             scope_.stick_work_density(), scope_.send_buf(), scope_.recv_buf(),
             scope_.plans_density(), scope_.force_work(), scope_.force_component(),
             scope_.masked_positions(), scope_.ewald_g_cart(), scope_.ewald_g_squared(),
-            scope_.ewald_charge_structure_factor(), scope_.kb_force_g_norm(),
-            scope_.kb_force_unit_vectors(), scope_.kb_force_integrand(),
-            scope_.kb_force_radial_fourier(), scope_.kb_force_channel_fourier(),
-            scope_.kb_force_atom_phase(), scope_.kb_force_projectors(),
-            scope_.kb_force_channel_coupling(), scope_.kb_force_projection_local(),
+            scope_.ewald_charge_structure_factor(), scope_.kb_force_projection_local(),
             scope_.kb_force_projection(), scope_.kb_force_gradient_local(),
             scope_.kb_force_gradient(), force_result);
     }
@@ -630,14 +614,6 @@ public:
         poison_real(scope_.ewald_g_cart());
         poison_real(scope_.ewald_g_squared());
         poison_complex(scope_.ewald_charge_structure_factor());
-        poison_real(scope_.kb_force_g_norm());
-        poison_real(scope_.kb_force_unit_vectors());
-        poison_real(scope_.kb_force_integrand());
-        poison_real(scope_.kb_force_radial_fourier());
-        poison_real(scope_.kb_force_channel_fourier());
-        poison_complex(scope_.kb_force_atom_phase());
-        poison_complex(scope_.kb_force_projectors());
-        poison_real(scope_.kb_force_channel_coupling());
         poison_complex(scope_.kb_force_projection_local());
         poison_complex(scope_.kb_force_projection());
         poison_complex(scope_.kb_force_gradient_local());
@@ -646,6 +622,7 @@ public:
 
     void refill_staging() {
         fill_staging();
+        fill_kb();
     }
 
     //: G6 退化：逐 k 占据带数清零（wfc 前缀为空 ⇒ KB 分项恒 0）。
@@ -703,14 +680,70 @@ private:
                                     block.angular.end());
         }
         scope_.prepare_eigensolve(max_nband, 2);
-        scope_.prepare_kb(angular_per_atom, problem_.natom);
+        // 生产口径（_reference.py::_flat_angular）：逐原子角动量平铺 + natom=1 得到全系统列秩。
+        scope_.prepare_kb(angular_per_atom, 1);
         scope_.prepare_potential();
         scope_.prepare_forces(
             problem_.natom,
             std::span<const std::span<const int>>(angular_views_.data(), angular_views_.size()),
             std::span<const std::size_t>(radial_sizes_.data(), radial_sizes_.size()), presence(),
             species_labels_, problem_.cutoff_rho_hartree);
+        prepare_pwproj_inputs();
         fill_staging();
+        fill_kb();
+    }
+
+    //: 备料 pwproj 径向 staging + KB 列序置换表（驻留侧算 P 的生产路径）。
+    void prepare_pwproj_inputs() {
+        species_inputs_ = make_problem_species_inputs(problem_, single_species_);
+        const std::size_t nspecies = species_inputs_.size();
+        channels_by_species_.clear();
+        std::vector<std::vector<int>> angular_channels(nspecies);
+        std::vector<std::vector<int>> radial_indices(nspecies);
+        for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+            channels_by_species_.push_back(
+                adm_test::make_kb_channels(species_inputs_[kappa].angular_momenta));
+            angular_channels[kappa] = channels_by_species_.back().angular;
+            radial_indices[kappa] = channels_by_species_.back().radial_index;
+        }
+        std::vector<std::span<const int>> angular_spans;
+        std::vector<std::span<const int>> index_spans;
+        for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+            angular_spans.emplace_back(angular_channels[kappa]);
+            index_spans.emplace_back(radial_indices[kappa]);
+        }
+        std::vector<std::size_t> radial_sizes;
+        for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+            radial_sizes.push_back(species_inputs_[kappa].grid_radius.size());
+        }
+        scope_.prepare_pwproj(problem_.natom, angular_spans, index_spans, radial_sizes);
+        for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+            const adm_test::KbSpeciesInput& input = species_inputs_[kappa];
+            const adm_test::KbChannels& channels = channels_by_species_[kappa];
+            const std::size_t nmesh = input.grid_radius.size();
+            std::span<double> radial = scope_.pwproj_radial(kappa);
+            for (std::size_t channel = 0; channel < channels.angular.size(); ++channel) {
+                const std::size_t projector = channels.projector[channel];
+                for (std::size_t index = 0; index < nmesh; ++index) {
+                    radial[channel * nmesh + index] = input.beta_radial[projector * nmesh + index];
+                }
+            }
+            std::copy(input.grid_radius.begin(), input.grid_radius.end(),
+                      scope_.pwproj_grid_radius(kappa).begin());
+            std::copy(input.grid_weights.begin(), input.grid_weights.end(),
+                      scope_.pwproj_grid_weights(kappa).begin());
+        }
+        scope_.prepare_kb_from_pwproj(problem_.natom, species_labels_);
+    }
+
+    //: 驻留侧算 P（生产 wrapper）覆盖写 kb_p(ik)，并填 C（测试侧 δ_ab·D_ij 块组装）。
+    void fill_kb() {
+        for (std::size_t ik = 0; ik < scope_.nk(); ++ik) {
+            adm::context_kb_from_pwproj(scope_, ik);
+        }
+        const std::vector<double> coupling = adm_test::build_kb_coupling(species_inputs_);
+        ASSERT_EQ(scope_.kb_c().size(), coupling.size());
+        std::copy(coupling.begin(), coupling.end(), scope_.kb_c().begin());
     }
 
     void fill_staging() {
@@ -824,6 +857,8 @@ private:
     bool single_species_ = false;
     bool valid_ = true;
     adm::CpuCalculationContext scope_;
+    std::vector<adm_test::KbSpeciesInput> species_inputs_;
+    std::vector<adm_test::KbChannels> channels_by_species_;
     std::vector<std::span<const double>> occupation_views_;
     std::vector<double> kweights_;
     std::vector<std::span<const int>> angular_views_;
@@ -863,7 +898,8 @@ TEST(ContextForces, WrapperMatchesFreeChain) {
             EXPECT_NE(value, SENTINEL) << name;
         }
         EXPECT_LT(max_deviation(wrapped, problem.force_total),
-                  tol * std::max(1.0, largest_magnitude(problem.force_total))) << name;
+                  tol * std::max(1.0, largest_magnitude(problem.force_total)))
+            << name;
     }
 }
 
@@ -1006,23 +1042,25 @@ TEST(ContextForces, StagingConsumption) {
         EXPECT_GT(gap, MUTATION_RELATIVE_GAP * scale);
         resident.refill_staging();
     }
-    // ② 取错 UPF 量：D_ij 缩放 ⇒ KB 力变。
+    // ② 取错耦合矩阵：kb_c 缩放 ⇒ KB 力变（C 已是消费输入）。
     {
-        for (double& value : scope.projector_coupling(1)) {
+        for (double& value : scope.kb_c()) {
             value *= 0.5;
         }
         std::vector<double> mutated = resident.result_buffer(SENTINEL);
         ASSERT_EQ(resident.execute(mutated), adm::ForcesStatus::OK);
         const double gap = deviation_after(mutated);
         if (cd.rank() == 0) {
-            std::cout << "[ staging scaled dij ] gap=" << gap << "  scale=" << scale << std::endl;
+            std::cout << "[ staging scaled kb_c ] gap=" << gap << "  scale=" << scale << std::endl;
         }
         EXPECT_GT(gap, MUTATION_RELATIVE_GAP * scale);
         resident.refill_staging();
     }
-    // ③ β 置零 ⇒ KB 分项消失。
+    // ③ 驻留 kb_p 置零 ⇒ KB 分项消失（P 已是消费输入；生产由 context_kb_from_pwproj 填）。
     {
-        std::fill(scope.beta_radial(1).begin(), scope.beta_radial(1).end(), 0.0);
+        for (std::size_t ik = 0; ik < scope.nk(); ++ik) {
+            std::fill(scope.kb_p(ik).begin(), scope.kb_p(ik).end(), Complex{});
+        }
         std::vector<double> mutated = resident.result_buffer(SENTINEL);
         ASSERT_EQ(resident.execute(mutated), adm::ForcesStatus::OK);
         EXPECT_GT(deviation_after(mutated), MUTATION_RELATIVE_GAP * scale);
@@ -1194,8 +1232,7 @@ TEST(ContextForces, ResidentForcesStep) {
         ASSERT_EQ(resident.execute(force), adm::ForcesStatus::OK);
         const std::vector<double> expected =
             difference_of(problem.force_total, problem.force_nonlocal);
-        EXPECT_LT(max_deviation(force, expected),
-                  tol * std::max(1.0, largest_magnitude(expected)));
+        EXPECT_LT(max_deviation(force, expected), tol * std::max(1.0, largest_magnitude(expected)));
         std::vector<double> free_chain = resident.result_buffer(SENTINEL);
         ASSERT_EQ(resident.execute_free_chain(free_chain), adm::ForcesStatus::OK);
         EXPECT_EQ(max_deviation(force, free_chain), 0.0);
@@ -1236,7 +1273,8 @@ TEST(ContextForces, ResidentForcesStep) {
         std::vector<double> force = resident.result_buffer(SENTINEL);
         ASSERT_EQ(resident.execute(force), adm::ForcesStatus::OK) << name;
         EXPECT_LT(max_deviation(force, problem.force_total),
-                  tol * std::max(1.0, largest_magnitude(problem.force_total))) << name;
+                  tol * std::max(1.0, largest_magnitude(problem.force_total)))
+            << name;
 
         // 覆盖写 + 重复调用稳定性（scratch/场被复用；第二次结果逐位一致）。
         std::vector<double> again = resident.result_buffer(SENTINEL);

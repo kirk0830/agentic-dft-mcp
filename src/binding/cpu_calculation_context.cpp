@@ -432,14 +432,6 @@ void CpuCalculationContext::release_prepared() noexcept {
     ewald_g_cart_ = Buffer<double>();
     ewald_g_squared_ = Buffer<double>();
     ewald_charge_structure_factor_ = Buffer<Complex>();
-    kb_force_g_norm_ = Buffer<double>();
-    kb_force_unit_vectors_ = Buffer<double>();
-    kb_force_integrand_ = Buffer<double>();
-    kb_force_radial_fourier_ = Buffer<double>();
-    kb_force_channel_fourier_ = Buffer<double>();
-    kb_force_atom_phase_ = Buffer<Complex>();
-    kb_force_projectors_ = Buffer<Complex>();
-    kb_force_channel_coupling_ = Buffer<double>();
     kb_force_projection_local_ = Buffer<Complex>();
     kb_force_projection_ = Buffer<Complex>();
     kb_force_gradient_local_ = Buffer<Complex>();
@@ -454,14 +446,12 @@ void CpuCalculationContext::release_prepared() noexcept {
     std::vector<Buffer<Complex>>().swap(core_form_factor_);
     std::vector<std::span<const Complex>>().swap(vloc_species_views_);
     std::vector<std::span<const Complex>>().swap(core_species_views_);
-    std::vector<std::span<const double>>().swap(beta_species_views_);
-    std::vector<std::span<const double>>().swap(coupling_species_views_);
-    std::vector<std::span<const double>>().swap(radius_species_views_);
-    std::vector<std::span<const double>>().swap(weights_species_views_);
     std::vector<std::span<const Complex>>().swap(wfc_band_views_);
     std::vector<std::span<const double>>().swap(g_shifted_views_);
+    std::vector<std::span<const Complex>>().swap(kb_p_views_);
     std::vector<std::size_t>().swap(rank_by_species_);
     std::vector<std::size_t>().swap(atoms_by_species_);
+    std::vector<std::size_t>().swap(species_column_offsets_);
     // T3c-4b E 组（stress）：staging + scratch + Ewald 表 + 记账。
     stress_g_cart_ = Buffer<double>();
     stress_g_squared_ = Buffer<double>();
@@ -597,6 +587,11 @@ void CpuCalculationContext::prepare_kb(std::span<const int> angular_momenta, std
     kb_p_.reserve(nk_);
     for (std::size_t ik = 0; ik < nk_; ++ik) {
         kb_p_.emplace_back(maps_wave_[ik].ngmax * rank);
+    }
+    kb_p_views_.clear();
+    kb_p_views_.reserve(nk_);
+    for (std::size_t ik = 0; ik < nk_; ++ik) {
+        kb_p_views_.emplace_back(kb_p_[ik].data(), kb_p_[ik].size());
     }
     kb_c_ = Buffer<double>(rank * rank);
     // applier scratch（逐带势项 + KB 两个 rank 长缓冲），逐带复用。
@@ -861,11 +856,7 @@ void CpuCalculationContext::prepare_forces(
 
     const std::size_t slab_count = nplane_local_ * ngrid_x_ * ngrid_y_;
     const std::size_t ng_d = ng_local_density_;
-    const std::size_t ng_w_max = wave_max();
     const std::size_t nband_max = nband_;
-    std::size_t max_projectors = 0U;
-    std::size_t max_radial = 0U;
-    std::size_t max_rank = 0U;
     rank_by_species_.assign(nspecies, 0U);
     atoms_by_species_.assign(nspecies, 0U);
     for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
@@ -878,9 +869,6 @@ void CpuCalculationContext::prepare_forces(
         }
         atoms_by_species_[kappa] = atoms;
         rank_by_species_[kappa] = kb_column_rank(angular_momenta_by_species[kappa], atoms);
-        max_rank = std::max(max_rank, rank_by_species_[kappa]);
-        max_projectors = std::max(max_projectors, angular_momenta_by_species[kappa].size());
-        max_radial = std::max(max_radial, radial_sizes[kappa]);
     }
     const std::size_t ewald_capacity = ewald_g_capacity(
         std::span<const double>(lattice_.data(), lattice_.size()), cutoff_rho_hartree);
@@ -897,18 +885,11 @@ void CpuCalculationContext::prepare_forces(
     ewald_g_cart_ = Buffer<double>(3U * ewald_capacity);
     ewald_g_squared_ = Buffer<double>(ewald_capacity);
     ewald_charge_structure_factor_ = Buffer<Complex>(ewald_capacity);
-    kb_force_g_norm_ = Buffer<double>(ng_w_max);
-    kb_force_unit_vectors_ = Buffer<double>(3U * ng_w_max);
-    kb_force_integrand_ = Buffer<double>(max_radial);
-    kb_force_radial_fourier_ = Buffer<double>(max_projectors * ng_w_max);
-    kb_force_channel_fourier_ = Buffer<double>(max_projectors * ng_w_max);
-    kb_force_atom_phase_ = Buffer<Complex>(ng_w_max);
-    kb_force_projectors_ = Buffer<Complex>(ng_w_max * max_rank);
-    kb_force_channel_coupling_ = Buffer<double>(max_rank * max_rank);
-    kb_force_projection_local_ = Buffer<Complex>(max_rank * nband_max);
-    kb_force_projection_ = Buffer<Complex>(max_rank * nband_max);
-    kb_force_gradient_local_ = Buffer<Complex>(3U * max_rank * nband_max);
-    kb_force_gradient_ = Buffer<Complex>(3U * max_rank * nband_max);
+    // KB 非局域力全局 scratch：内核一次消费全局 kb_p/kb_c，按总列秩 kb_rank_ 定尺。
+    kb_force_projection_local_ = Buffer<Complex>(kb_rank_ * nband_max);
+    kb_force_projection_ = Buffer<Complex>(kb_rank_ * nband_max);
+    kb_force_gradient_local_ = Buffer<Complex>(3U * kb_rank_ * nband_max);
+    kb_force_gradient_ = Buffer<Complex>(3U * kb_rank_ * nband_max);
 
     // D-staging：UPF 表/positions/charges 只 own 存储，内容由 Python 非热点原语填。
     positions_ = Buffer<double>(3U * natom);
@@ -939,24 +920,20 @@ void CpuCalculationContext::prepare_forces(
     // 驻留 span 表：此处一次性建好（Buffer 指针此后稳定），per-k 两条每调用刷新。
     vloc_species_views_.clear();
     core_species_views_.clear();
-    beta_species_views_.clear();
-    coupling_species_views_.clear();
-    radius_species_views_.clear();
-    weights_species_views_.clear();
     for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
         vloc_species_views_.emplace_back(vloc_form_factor_[kappa].data(),
                                          vloc_form_factor_[kappa].size());
         core_species_views_.emplace_back(core_form_factor_[kappa].data(),
                                          core_form_factor_[kappa].size());
-        beta_species_views_.emplace_back(beta_radial_[kappa].data(), beta_radial_[kappa].size());
-        coupling_species_views_.emplace_back(projector_coupling_[kappa].data(),
-                                             projector_coupling_[kappa].size());
-        radius_species_views_.emplace_back(grid_radius_[kappa].data(), grid_radius_[kappa].size());
-        weights_species_views_.emplace_back(grid_weights_[kappa].data(),
-                                            grid_weights_[kappa].size());
     }
     wfc_band_views_.assign(nk_, std::span<const Complex>());
     g_shifted_views_.assign(nk_, std::span<const double>());
+    // 物种列块前缀和（长 nspecies+1；偏移由既有 kb_column_rank 计数推出，不重算）。
+    species_column_offsets_.assign(nspecies + 1U, 0U);
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        species_column_offsets_[kappa + 1U] =
+            species_column_offsets_[kappa] + rank_by_species_[kappa];
+    }
 
     natom_forces_ = natom;
     nspecies_forces_ = nspecies;
@@ -1079,46 +1056,6 @@ std::span<Complex> CpuCalculationContext::ewald_charge_structure_factor() noexce
                               ewald_charge_structure_factor_.size());
 }
 
-std::span<double> CpuCalculationContext::kb_force_g_norm() noexcept {
-    assert(forces_ready_ && "kb_force_g_norm 须先 prepare_forces");
-    return std::span<double>(kb_force_g_norm_.data(), kb_force_g_norm_.size());
-}
-
-std::span<double> CpuCalculationContext::kb_force_unit_vectors() noexcept {
-    assert(forces_ready_ && "kb_force_unit_vectors 须先 prepare_forces");
-    return std::span<double>(kb_force_unit_vectors_.data(), kb_force_unit_vectors_.size());
-}
-
-std::span<double> CpuCalculationContext::kb_force_integrand() noexcept {
-    assert(forces_ready_ && "kb_force_integrand 须先 prepare_forces");
-    return std::span<double>(kb_force_integrand_.data(), kb_force_integrand_.size());
-}
-
-std::span<double> CpuCalculationContext::kb_force_radial_fourier() noexcept {
-    assert(forces_ready_ && "kb_force_radial_fourier 须先 prepare_forces");
-    return std::span<double>(kb_force_radial_fourier_.data(), kb_force_radial_fourier_.size());
-}
-
-std::span<double> CpuCalculationContext::kb_force_channel_fourier() noexcept {
-    assert(forces_ready_ && "kb_force_channel_fourier 须先 prepare_forces");
-    return std::span<double>(kb_force_channel_fourier_.data(), kb_force_channel_fourier_.size());
-}
-
-std::span<Complex> CpuCalculationContext::kb_force_atom_phase() noexcept {
-    assert(forces_ready_ && "kb_force_atom_phase 须先 prepare_forces");
-    return std::span<Complex>(kb_force_atom_phase_.data(), kb_force_atom_phase_.size());
-}
-
-std::span<Complex> CpuCalculationContext::kb_force_projectors() noexcept {
-    assert(forces_ready_ && "kb_force_projectors 须先 prepare_forces");
-    return std::span<Complex>(kb_force_projectors_.data(), kb_force_projectors_.size());
-}
-
-std::span<double> CpuCalculationContext::kb_force_channel_coupling() noexcept {
-    assert(forces_ready_ && "kb_force_channel_coupling 须先 prepare_forces");
-    return std::span<double>(kb_force_channel_coupling_.data(), kb_force_channel_coupling_.size());
-}
-
 std::span<Complex> CpuCalculationContext::kb_force_projection_local() noexcept {
     assert(forces_ready_ && "kb_force_projection_local 须先 prepare_forces");
     return std::span<Complex>(kb_force_projection_local_.data(), kb_force_projection_local_.size());
@@ -1139,6 +1076,12 @@ std::span<Complex> CpuCalculationContext::kb_force_gradient() noexcept {
     return std::span<Complex>(kb_force_gradient_.data(), kb_force_gradient_.size());
 }
 
+std::span<const std::size_t> CpuCalculationContext::species_column_offsets() const noexcept {
+    assert(forces_ready_ && "species_column_offsets 须先 prepare_forces");
+    return std::span<const std::size_t>(species_column_offsets_.data(),
+                                        species_column_offsets_.size());
+}
+
 std::span<std::span<const Complex>> CpuCalculationContext::vloc_species_views() noexcept {
     assert(forces_ready_ && "vloc_species_views 须先 prepare_forces");
     return std::span<std::span<const Complex>>(vloc_species_views_.data(),
@@ -1151,30 +1094,6 @@ std::span<std::span<const Complex>> CpuCalculationContext::core_species_views() 
                                                core_species_views_.size());
 }
 
-std::span<std::span<const double>> CpuCalculationContext::beta_species_views() noexcept {
-    assert(forces_ready_ && "beta_species_views 须先 prepare_forces");
-    return std::span<std::span<const double>>(beta_species_views_.data(),
-                                              beta_species_views_.size());
-}
-
-std::span<std::span<const double>> CpuCalculationContext::coupling_species_views() noexcept {
-    assert(forces_ready_ && "coupling_species_views 须先 prepare_forces");
-    return std::span<std::span<const double>>(coupling_species_views_.data(),
-                                              coupling_species_views_.size());
-}
-
-std::span<std::span<const double>> CpuCalculationContext::radius_species_views() noexcept {
-    assert(forces_ready_ && "radius_species_views 须先 prepare_forces");
-    return std::span<std::span<const double>>(radius_species_views_.data(),
-                                              radius_species_views_.size());
-}
-
-std::span<std::span<const double>> CpuCalculationContext::weights_species_views() noexcept {
-    assert(forces_ready_ && "weights_species_views 须先 prepare_forces");
-    return std::span<std::span<const double>>(weights_species_views_.data(),
-                                              weights_species_views_.size());
-}
-
 std::span<std::span<const Complex>> CpuCalculationContext::wfc_band_views() noexcept {
     assert(forces_ready_ && "wfc_band_views 须先 prepare_forces");
     return std::span<std::span<const Complex>>(wfc_band_views_.data(), wfc_band_views_.size());
@@ -1183,6 +1102,11 @@ std::span<std::span<const Complex>> CpuCalculationContext::wfc_band_views() noex
 std::span<std::span<const double>> CpuCalculationContext::g_shifted_views() noexcept {
     assert(forces_ready_ && "g_shifted_views 须先 prepare_forces");
     return std::span<std::span<const double>>(g_shifted_views_.data(), g_shifted_views_.size());
+}
+
+std::span<std::span<const Complex>> CpuCalculationContext::kb_p_views() noexcept {
+    assert(kb_ready_ && "kb_p_views 须先 prepare_kb");
+    return std::span<std::span<const Complex>>(kb_p_views_.data(), kb_p_views_.size());
 }
 
 // ---- T3c-4b：stress 驻留（纯追加） ---------------------------------------------------------
@@ -1389,7 +1313,8 @@ std::span<double> CpuCalculationContext::stress_pair_charge_products() noexcept 
 std::span<double> CpuCalculationContext::stress_local_radial(std::size_t kappa) noexcept {
     assert(stress_ready_ && "stress_local_radial 须先 prepare_stress");
     assert(kappa < stress_local_radial_.size() && "stress_local_radial 的 kappa 越界");
-    return std::span<double>(stress_local_radial_[kappa].data(), stress_local_radial_[kappa].size());
+    return std::span<double>(stress_local_radial_[kappa].data(),
+                             stress_local_radial_[kappa].size());
 }
 
 std::span<double> CpuCalculationContext::stress_core_radial(std::size_t kappa) noexcept {

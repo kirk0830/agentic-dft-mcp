@@ -19,15 +19,16 @@
 #include "adm/scf/kb.h"
 
 #include "allocation_probe.h"
+#include "kb_projection_support.h"
 #include "tolerance_mode.h"
 
 // C++ KB 非局域力（wave-3/16a-4）：镜像 Python `adm.scf.forces.calc_force_nonlocal`
-// （解析相位导数 A/u 二次型，复用 calc_kb_factorization 的 P/C）。硬门：
+// （解析相位导数 A/u 二次型，消费生产 calc_pwproj 产出的 KB 序 P/C）。硬门：
 //  1. force_nonlocal 对 golden（Python 值，生成时已用冻结场中心差分交叉校验）；
 //  2. **冻结场 FD 自洽（北极星）**：力 vs 测试侧 (1/Ω)Σ_k w_k Σ_n f_nk·becp†C·becp 的
 //     中心差分（ψ/f 冻结，P 随 R 变），纯 h² ratio ≈ 4；钉死相位导数 / u 的 i / (G+k) /
 //     两项二次型 / f_nk 只乘一次 / 1/Ω / w_k；
-//  3. 投影子一致性：内核的 P 逐位等于 calc_kb_factorization 的输出，A = P†ψ 逐带等于
+//  3. 投影子一致性：A = P†ψ 逐带等于
 //     hpsi_kb 的 becp（同一约定）；u = i·Σ(G+k)conj(P)ψ 全 G 球逐元素对照（q 取 G+k 而非 G
 //     只能在这里钉死：C 对角时 u 的 δq = −k 项在力上恰好对消），且不同原子的 A 不同
 //     （禁 S(G)S*(G') 的秩 1 坍缩）；
@@ -241,7 +242,7 @@ std::string golden_path(const std::string& name) {
     return std::string(ADM_TEST_DATA_DIR) + "/kb_force/" + name + ".txt";
 }
 
-// --- 列序 (l, m, atom, projector) 的走查工具（与 calc_kb_factorization 同序）---------------
+// --- 列序 (l, m, atom, projector) 的走查工具（与 KB 列序同序）------------------------------
 struct ColumnLayout {
     std::vector<std::size_t> atom_of_column;
     std::vector<std::size_t> projector_of_column; // 全局投影子下标（同 (l, atom) 内的局部序）
@@ -347,16 +348,31 @@ LocalKb make_local(const KbForceGolden& golden, const adm::CommunicationDomain& 
     return local;
 }
 
-//: 调用方预分配、跨 k 复用的全部 scratch（含 calc_kb_factorization 的同名缓冲）。
+//: 生产路径测试夹具：KB 序 P/C 只消费 calc_pwproj + 测试侧列序置换/C 组装。
+adm_test::KbSpeciesInput force_species(const KbForceGolden& golden) {
+    std::vector<std::size_t> atoms(golden.natom);
+    for (std::size_t atom = 0; atom < atoms.size(); ++atom) {
+        atoms[atom] = atom;
+    }
+    return adm_test::KbSpeciesInput{
+        std::span<const double>(golden.beta_radial.data(), golden.beta_radial.size()),
+        std::span<const int>(golden.angular_momenta.data(), golden.angular_momenta.size()),
+        std::span<const double>(golden.projector_coupling.data(), golden.projector_coupling.size()),
+        std::span<const double>(golden.grid_radius.data(), golden.grid_radius.size()),
+        std::span<const double>(golden.grid_weights.data(), golden.grid_weights.size()),
+        atoms};
+}
+
+adm_test::KbProjection force_projection(const KbForceGolden& golden,
+                                        std::span<const double> positions,
+                                        std::span<const double> g_shifted) {
+    const adm_test::KbSpeciesInput input = force_species(golden);
+    return adm_test::build_kb_projection(std::span<const adm_test::KbSpeciesInput>(&input, 1),
+                                         positions, g_shifted);
+}
+
+//: 调用方预分配、跨 k 复用的 4 条 scratch（A/u 的本地/归约缓冲）。
 struct KbScratch {
-    std::vector<double> g_norm;
-    std::vector<double> unit_vectors;
-    std::vector<double> integrand;
-    std::vector<double> radial_fourier;
-    std::vector<double> channel_fourier;
-    std::vector<Complex> atom_phase;
-    std::vector<Complex> projectors;
-    std::vector<double> channel_coupling;
     std::vector<Complex> projection_local;
     std::vector<Complex> projection;
     std::vector<Complex> gradient_local;
@@ -364,14 +380,6 @@ struct KbScratch {
 
     void resize(const KbForceGolden& golden, const LocalKb& local, double fill = 0.0) {
         const Complex complex_fill(fill, fill);
-        g_norm.assign(local.max_ng, fill);
-        unit_vectors.assign(3 * local.max_ng, fill);
-        integrand.assign(golden.nmesh, fill);
-        radial_fourier.assign(golden.nproj * local.max_ng, fill);
-        channel_fourier.assign(golden.nproj * local.max_ng, fill);
-        atom_phase.assign(local.max_ng, complex_fill);
-        projectors.assign(local.max_ng * golden.rank, complex_fill);
-        channel_coupling.assign(golden.rank * golden.rank, fill);
         projection_local.assign(golden.rank * local.max_nband, complex_fill);
         projection.assign(golden.rank * local.max_nband, complex_fill);
         gradient_local.assign(3 * golden.rank * local.max_nband, complex_fill);
@@ -383,13 +391,27 @@ adm::NonlocalForceStatus call_kernel(const adm::CommunicationDomain& cd,
                                      const KbForceGolden& golden, const LocalKb& local,
                                      std::span<const double> atom_positions, KbScratch& scratch,
                                      std::span<double> force_result) {
+    std::vector<std::vector<Complex>> projectors;
+    std::vector<std::span<const Complex>> projector_spans;
+    projectors.reserve(golden.nk);
+    projector_spans.reserve(golden.nk);
+    adm_test::KbProjection last;
+    for (std::size_t ik = 0; ik < golden.nk; ++ik) {
+        last = force_projection(golden, atom_positions, local.g_shifted[ik]);
+        projectors.push_back(std::move(last.projectors));
+        projector_spans.emplace_back(projectors.back());
+    }
+    const adm_test::KbSpeciesInput input = force_species(golden);
+    const std::vector<double> coupling =
+        adm_test::build_kb_coupling(std::span<const adm_test::KbSpeciesInput>(&input, 1));
+    const std::vector<std::span<const int>> angular = {
+        std::span<const int>(golden.angular_momenta)};
+    const std::size_t offsets[2] = {0, golden.rank};
     return adm::calc_force_nonlocal(
-        cd, golden.beta_radial, golden.angular_momenta, golden.projector_coupling, atom_positions,
-        golden.grid_radius, golden.grid_weights, golden.volume, local.wfc_spans,
-        local.occupation_spans, local.g_shifted_spans, golden.kweights, scratch.g_norm,
-        scratch.unit_vectors, scratch.integrand, scratch.radial_fourier, scratch.channel_fourier,
-        scratch.atom_phase, scratch.projectors, scratch.channel_coupling, scratch.projection_local,
-        scratch.projection, scratch.gradient_local, scratch.gradient, force_result);
+        cd, angular, std::span<const std::int32_t>(), std::span<const std::size_t>(offsets, 2),
+        golden.volume, projector_spans, coupling, local.wfc_spans, local.occupation_spans,
+        local.g_shifted_spans, golden.kweights, scratch.projection_local, scratch.projection,
+        scratch.gradient_local, scratch.gradient, force_result);
 }
 
 double max_component(const std::vector<double>& values) {
@@ -408,8 +430,8 @@ double max_difference(const std::vector<double>& left, const std::vector<double>
     return maximum;
 }
 
-// --- 测试侧独立能量：E_nl = Σ_k w_k Σ_n f_nk·(1/Ω)·becp†C·becp（P 由 calc_kb_factorization 建，
-//     ψ/f 冻结，只有 P 的相位随 positions 变）----------------------------------------------
+// --- 测试侧独立能量：E_nl = Σ_k w_k Σ_n f_nk·(1/Ω)·becp†C·becp（P 由生产 calc_pwproj + 测试侧
+//     置换产出，ψ/f 冻结，只有 P 的相位随 positions 变）------------------------------------
 double frozen_energy(const adm::CommunicationDomain& cd, const KbForceGolden& golden,
                      const LocalKb& local, const std::vector<double>& positions,
                      KbScratch& scratch) {
@@ -417,21 +439,12 @@ double frozen_energy(const adm::CommunicationDomain& cd, const KbForceGolden& go
     for (std::size_t ik = 0; ik < golden.nk; ++ik) {
         const std::size_t ng = local.g_shifted[ik].size() / 3;
         const std::size_t nband = golden.entries[ik].nband;
-        adm::calc_kb_factorization(
-            golden.beta_radial, golden.angular_momenta, golden.projector_coupling, positions,
-            local.g_shifted[ik], golden.grid_radius, golden.grid_weights,
-            std::span<double>(scratch.g_norm.data(), ng),
-            std::span<double>(scratch.unit_vectors.data(), 3 * ng),
-            std::span<double>(scratch.integrand.data(), golden.nmesh),
-            std::span<double>(scratch.radial_fourier.data(), golden.nproj * ng),
-            std::span<double>(scratch.channel_fourier.data(), golden.nproj * ng),
-            std::span<Complex>(scratch.atom_phase.data(), ng),
-            std::span<Complex>(scratch.projectors.data(), ng * golden.rank),
-            std::span<double>(scratch.channel_coupling.data(), golden.rank * golden.rank));
+        const adm_test::KbProjection projection =
+            force_projection(golden, positions, local.g_shifted[ik]);
         const std::size_t entries = golden.rank * nband;
         std::fill_n(scratch.projection_local.data(), entries, Complex(0.0, 0.0));
         for (std::size_t ig = 0; ig < ng; ++ig) {
-            const Complex* row = scratch.projectors.data() + ig * golden.rank;
+            const Complex* row = projection.projectors.data() + ig * golden.rank;
             for (std::size_t source = 0; source < golden.rank; ++source) {
                 const Complex conjugate = std::conj(row[source]);
                 for (std::size_t band = 0; band < nband; ++band) {
@@ -450,7 +463,7 @@ double frozen_energy(const adm::CommunicationDomain& cd, const KbForceGolden& go
             double band_energy = 0.0;
             for (std::size_t row = 0; row < golden.rank; ++row) {
                 for (std::size_t column = 0; column < golden.rank; ++column) {
-                    band_energy += scratch.channel_coupling[row * golden.rank + column] *
+                    band_energy += projection.coupling[row * golden.rank + column] *
                                    std::real(std::conj(scratch.projection[row * nband + band]) *
                                              scratch.projection[column * nband + band]);
                 }
@@ -576,27 +589,9 @@ TEST(KbForceProjectorConsistencyTest, ProjectorsMatchFactorizationAndBecp) {
     const std::size_t ng = local.g_shifted[0].size() / 3;
     const std::size_t nband = entry.nband;
 
-    // (a) 内核消费的 P 逐位等于 calc_kb_factorization 在同样位置上的输出（同一列序）。
-    std::vector<Complex> reference(ng * golden.rank, Complex(0.0, 0.0));
-    std::vector<double> reference_coupling(golden.rank * golden.rank, 0.0);
-    std::vector<double> g_norm(ng, 0.0);
-    std::vector<double> unit_vectors(3 * ng, 0.0);
-    std::vector<double> integrand(golden.nmesh, 0.0);
-    std::vector<double> radial_fourier(golden.nproj * ng, 0.0);
-    std::vector<double> channel_fourier(golden.nproj * ng, 0.0);
-    std::vector<Complex> atom_phase(ng, Complex(0.0, 0.0));
-    adm::calc_kb_factorization(golden.beta_radial, golden.angular_momenta,
-                               golden.projector_coupling, golden.atom_positions, local.g_shifted[0],
-                               golden.grid_radius, golden.grid_weights, g_norm, unit_vectors,
-                               integrand, radial_fourier, channel_fourier, atom_phase, reference,
-                               reference_coupling);
-    for (std::size_t index = 0; index < ng * golden.rank; ++index) {
-        EXPECT_EQ(scratch.projectors[index], reference[index])
-            << "内核 P 与 calc_kb_factorization 不一致 index=" << index;
-    }
-    for (std::size_t index = 0; index < golden.rank * golden.rank; ++index) {
-        EXPECT_EQ(scratch.channel_coupling[index], reference_coupling[index]) << index;
-    }
+    // P/C 输入来自生产 calc_pwproj + 测试侧置换/C 块（同一列序；golden P/C 对照见 kb_test）。
+    const adm_test::KbProjection local_projection =
+        force_projection(golden, golden.atom_positions, local.g_shifted[0]);
 
     // (b) A = P†ψ 逐带等于 hpsi_kb 的 becp（becp 是全 G 归约后的全局量，逐带一次调用）。
     std::vector<Complex> kb_result(ng, Complex(0.0, 0.0));
@@ -607,11 +602,8 @@ TEST(KbForceProjectorConsistencyTest, ProjectorsMatchFactorizationAndBecp) {
     for (std::size_t band = 0; band < nband; ++band) {
         std::fill(kb_result.begin(), kb_result.end(), Complex(0.0, 0.0));
         std::span<const Complex> coefficients(local.wfc_bands[0].data() + band * ng, ng);
-        adm::hpsi_kb(
-            cd, coefficients, 1,
-            std::span<const Complex>(scratch.projectors.data(), ng * golden.rank), golden.rank,
-            std::span<const double>(scratch.channel_coupling.data(), golden.rank * golden.rank),
-            golden.volume, kb_result, kb_overlap, kb_projected);
+        adm::hpsi_kb(cd, coefficients, 1, local_projection.projectors, golden.rank,
+                     local_projection.coupling, golden.volume, kb_result, kb_overlap, kb_projected);
         for (std::size_t column = 0; column < golden.rank; ++column) {
             const Complex reference_value = scratch.projection[column * nband + band];
             EXPECT_LT(std::abs(kb_overlap[column] - reference_value),
@@ -624,21 +616,9 @@ TEST(KbForceProjectorConsistencyTest, ProjectorsMatchFactorizationAndBecp) {
     //      A 上不可见、在力上也可能对消（C 对角时 Re[conj(i·δq·A)A + conj(A)·i·δq·A] ≡ 0），
     //      故这里直接在 u 上钉死 q = G+k（而不是 G）。
     const std::size_t full_ng = entry.g_shifted.size() / 3; // P=1 时等于 ng，P≥2 时更大
-    std::vector<Complex> full_projectors(full_ng * golden.rank, Complex(0.0, 0.0));
-    std::vector<double> full_coupling(golden.rank * golden.rank, 0.0);
-    {
-        std::vector<double> full_g_norm(full_ng, 0.0);
-        std::vector<double> full_unit(3 * full_ng, 0.0);
-        std::vector<double> full_integrand(golden.nmesh, 0.0);
-        std::vector<double> full_radial(golden.nproj * full_ng, 0.0);
-        std::vector<double> full_channel(golden.nproj * full_ng, 0.0);
-        std::vector<Complex> full_phase(full_ng, Complex(0.0, 0.0));
-        adm::calc_kb_factorization(golden.beta_radial, golden.angular_momenta,
-                                   golden.projector_coupling, golden.atom_positions,
-                                   entry.g_shifted, golden.grid_radius, golden.grid_weights,
-                                   full_g_norm, full_unit, full_integrand, full_radial,
-                                   full_channel, full_phase, full_projectors, full_coupling);
-    }
+    const adm_test::KbProjection full_projection =
+        force_projection(golden, golden.atom_positions, entry.g_shifted);
+    const std::vector<Complex>& full_projectors = full_projection.projectors;
     std::vector<Complex> reference_u(3 * golden.rank * nband, Complex(0.0, 0.0));
     std::vector<Complex> reference_u_with_g(3 * golden.rank * nband, Complex(0.0, 0.0));
     for (std::size_t ig = 0; ig < full_ng; ++ig) {
@@ -710,11 +690,13 @@ TEST(KbForceMultiProjectorTest, SameChannelCouplingBlockIsTwoByTwo) {
     const std::vector<double> force = kernel_force(cd, golden, local, scratch);
     EXPECT_TRUE(std::isfinite(max_component(force)));
 
+    const adm_test::KbProjection projection =
+        force_projection(golden, golden.atom_positions, local.g_shifted[0]);
     const ColumnLayout layout = build_layout(golden.angular_momenta, golden.natom);
     ASSERT_EQ(layout.atom_of_column.size(), golden.rank);
     const std::size_t rank = golden.rank;
     const auto channel_coupling = [&](std::size_t left, std::size_t right) {
-        return scratch.channel_coupling[left * rank + right];
+        return projection.coupling[left * rank + right];
     };
 
     // C = δ_ab·D_ij（同原子 + 同 (l, m) 通道），逐元素对照 PP_DIJ；跨原子/跨通道显式 0。
@@ -841,19 +823,10 @@ std::vector<double> build_algebra(const adm::CommunicationDomain& cd, const KbFo
     for (std::size_t ik = 0; ik < golden.nk; ++ik) {
         const std::size_t ng = local.g_shifted[ik].size() / 3;
         const std::size_t nband = golden.entries[ik].nband;
-        std::vector<double> g_norm(ng, 0.0);
-        std::vector<double> unit_vectors(3 * ng, 0.0);
-        std::vector<double> integrand(golden.nmesh, 0.0);
-        std::vector<double> radial_fourier(golden.nproj * ng, 0.0);
-        std::vector<double> channel_fourier(golden.nproj * ng, 0.0);
-        std::vector<Complex> atom_phase(ng, Complex(0.0, 0.0));
-        std::vector<Complex> projectors(ng * rank, Complex(0.0, 0.0));
-        std::vector<double> channel_coupling(rank * rank, 0.0);
-        adm::calc_kb_factorization(golden.beta_radial, golden.angular_momenta,
-                                   golden.projector_coupling, golden.atom_positions,
-                                   local.g_shifted[ik], golden.grid_radius, golden.grid_weights,
-                                   g_norm, unit_vectors, integrand, radial_fourier, channel_fourier,
-                                   atom_phase, projectors, channel_coupling);
+        const adm_test::KbProjection base =
+            force_projection(golden, golden.atom_positions, local.g_shifted[ik]);
+        std::vector<Complex> projectors = base.projectors;
+        const std::vector<double>& channel_coupling = base.coupling;
         if (variant == AlgebraVariant::RANK_ONE_COLLAPSE) {
             collapse_projectors(golden, local, ik, projectors);
         }
@@ -1036,6 +1009,8 @@ TEST(KbForceZeroShiftedTest, HigherChannelsVanishingAtZeroWavevector) {
     const std::vector<double> force = kernel_force(cd, golden, local, scratch);
 
     const std::size_t ng = local.g_shifted[0].size() / 3;
+    const adm_test::KbProjection projection =
+        force_projection(golden, golden.atom_positions, local.g_shifted[0]);
     const ColumnLayout layout = build_layout(golden.angular_momenta, golden.natom);
     std::size_t zero_rows = 0;
     for (std::size_t ig = 0; ig < ng; ++ig) {
@@ -1045,7 +1020,7 @@ TEST(KbForceZeroShiftedTest, HigherChannelsVanishingAtZeroWavevector) {
         }
         ++zero_rows;
         for (std::size_t column = 0; column < golden.rank; ++column) {
-            const Complex value = scratch.projectors[ig * golden.rank + column];
+            const Complex value = projection.projectors[ig * golden.rank + column];
             if (layout.angular_momentum_of_column[column] >= 1) {
                 EXPECT_DOUBLE_EQ(value.real(), 0.0) << "l ≥ 1 在 G+k=0 行必须精确 0";
                 EXPECT_DOUBLE_EQ(value.imag(), 0.0) << "l ≥ 1 在 G+k=0 行必须精确 0";
@@ -1070,97 +1045,167 @@ TEST(KbForceGuardTest, RejectsBadShapesAndValues) {
     scratch.resize(golden, local);
     std::vector<double> force(golden.natom * 3, 0.0);
 
-    const auto status = [&](std::span<const double> positions, std::span<const double> beta,
-                            std::span<const double> coupling, double volume,
-                            std::span<const std::span<const Complex>> wfc,
-                            std::span<const std::span<const double>> occupations,
-                            std::span<const std::span<const double>> shifted,
-                            std::span<const double> weights, std::span<double> result) {
-        return adm::calc_force_nonlocal(
-            cd, beta, golden.angular_momenta, coupling, positions, golden.grid_radius,
-            golden.grid_weights, volume, wfc, occupations, shifted, weights, scratch.g_norm,
-            scratch.unit_vectors, scratch.integrand, scratch.radial_fourier,
-            scratch.channel_fourier, scratch.atom_phase, scratch.projectors,
-            scratch.channel_coupling, scratch.projection_local, scratch.projection,
-            scratch.gradient_local, scratch.gradient, result);
-    };
+    std::vector<std::vector<Complex>> projectors(golden.nk);
+    std::vector<std::span<const Complex>> projector_spans;
+    for (std::size_t ik = 0; ik < golden.nk; ++ik) {
+        projectors[ik] =
+            force_projection(golden, golden.atom_positions, local.g_shifted[ik]).projectors;
+        projector_spans.emplace_back(projectors[ik]);
+    }
+    const adm_test::KbSpeciesInput species_input = force_species(golden);
+    const std::vector<double> coupling =
+        adm_test::build_kb_coupling(std::span<const adm_test::KbSpeciesInput>(&species_input, 1));
+    const std::vector<std::span<const int>> angular = {
+        std::span<const int>(golden.angular_momenta)};
+    const std::vector<std::size_t> offsets = {0, golden.rank};
+
+    const auto invoke =
+        [&](std::span<const std::span<const int>> angular_by_species,
+            std::span<const std::int32_t> labels, std::span<const std::size_t> column_offsets,
+            double volume, std::span<const std::span<const Complex>> kb_p,
+            std::span<const double> kb_c, std::span<const std::span<const Complex>> wfc,
+            std::span<const std::span<const double>> occupations,
+            std::span<const std::span<const double>> shifted, std::span<const double> weights,
+            std::span<Complex> projection_local, std::span<Complex> projection,
+            std::span<Complex> gradient_local, std::span<Complex> gradient,
+            std::span<double> result) {
+            return adm::calc_force_nonlocal(cd, angular_by_species, labels, column_offsets, volume,
+                                            kb_p, kb_c, wfc, occupations, shifted, weights,
+                                            projection_local, projection, gradient_local, gradient,
+                                            result);
+        };
     const auto valid_call = [&](std::span<double> result) {
-        return status(golden.atom_positions, golden.beta_radial, golden.projector_coupling,
-                      golden.volume, local.wfc_spans, local.occupation_spans, local.g_shifted_spans,
-                      golden.kweights, result);
+        return invoke(angular, {}, offsets, golden.volume, projector_spans, coupling,
+                      local.wfc_spans, local.occupation_spans, local.g_shifted_spans,
+                      golden.kweights, scratch.projection_local, scratch.projection,
+                      scratch.gradient_local, scratch.gradient, result);
     };
     EXPECT_EQ(valid_call(force), adm::NonlocalForceStatus::OK);
 
-    // 形状：positions 非 3 倍数 / 输出长度不符 / dij 形状 / beta 网格 / per-k 长度不一致 /
-    //        wfc 与 occupations 不匹配 / scratch 太短。
-    EXPECT_EQ(status(std::span<const double>(golden.atom_positions.data(), 2), golden.beta_radial,
-                     golden.projector_coupling, golden.volume, local.wfc_spans,
-                     local.occupation_spans, local.g_shifted_spans, golden.kweights, force),
-              adm::NonlocalForceStatus::BAD_SHAPE);
+    // 形状：输出长度 / 偏移前缀 / kb_c / kb_p / angular / per-k 长度 / wfc-occupations /
+    //       species_index / scratch 太短。
     EXPECT_EQ(valid_call(std::span<double>(force.data(), 2)), adm::NonlocalForceStatus::BAD_SHAPE);
-    EXPECT_EQ(status(golden.atom_positions, golden.beta_radial,
-                     std::span<const double>(golden.projector_coupling.data(), 2), golden.volume,
-                     local.wfc_spans, local.occupation_spans, local.g_shifted_spans,
-                     golden.kweights, force),
-              adm::NonlocalForceStatus::BAD_SHAPE);
-    EXPECT_EQ(status(golden.atom_positions,
-                     std::span<const double>(golden.beta_radial.data(), golden.nmesh * 2 - 1),
-                     golden.projector_coupling, golden.volume, local.wfc_spans,
-                     local.occupation_spans, local.g_shifted_spans, golden.kweights, force),
-              adm::NonlocalForceStatus::BAD_SHAPE);
-    EXPECT_EQ(status(golden.atom_positions, golden.beta_radial, golden.projector_coupling,
-                     golden.volume, local.wfc_spans,
-                     std::span<const std::span<const double>>(local.occupation_spans.data(), 0),
-                     local.g_shifted_spans, golden.kweights, force),
+    {
+        const std::vector<std::size_t> bad_offsets = {0, golden.rank + 1};
+        EXPECT_EQ(invoke(angular, {}, bad_offsets, golden.volume, projector_spans, coupling,
+                         local.wfc_spans, local.occupation_spans, local.g_shifted_spans,
+                         golden.kweights, scratch.projection_local, scratch.projection,
+                         scratch.gradient_local, scratch.gradient, force),
+                  adm::NonlocalForceStatus::BAD_SHAPE);
+    }
+    {
+        const std::vector<std::size_t> bad_offsets = {0};
+        EXPECT_EQ(invoke(angular, {}, bad_offsets, golden.volume, projector_spans, coupling,
+                         local.wfc_spans, local.occupation_spans, local.g_shifted_spans,
+                         golden.kweights, scratch.projection_local, scratch.projection,
+                         scratch.gradient_local, scratch.gradient, force),
+                  adm::NonlocalForceStatus::BAD_SHAPE);
+    }
+    EXPECT_EQ(invoke(angular, {}, offsets, golden.volume, projector_spans,
+                     std::span<const double>(coupling.data(), 2), local.wfc_spans,
+                     local.occupation_spans, local.g_shifted_spans, golden.kweights,
+                     scratch.projection_local, scratch.projection, scratch.gradient_local,
+                     scratch.gradient, force),
               adm::NonlocalForceStatus::BAD_SHAPE);
     {
-        // wfc 与 occupations 的 nband 不自洽（wfc 少一行）。
+        std::vector<std::span<const Complex>> bad_projectors = projector_spans;
+        bad_projectors[0] =
+            std::span<const Complex>(projectors[0].data(), projectors[0].size() - 1);
+        EXPECT_EQ(invoke(angular, {}, offsets, golden.volume, bad_projectors, coupling,
+                         local.wfc_spans, local.occupation_spans, local.g_shifted_spans,
+                         golden.kweights, scratch.projection_local, scratch.projection,
+                         scratch.gradient_local, scratch.gradient, force),
+                  adm::NonlocalForceStatus::BAD_SHAPE);
+    }
+    {
+        std::vector<int> negative = golden.angular_momenta;
+        negative[0] = -1;
+        const std::vector<std::span<const int>> bad_angular = {std::span<const int>(negative)};
+        EXPECT_EQ(invoke(bad_angular, {}, offsets, golden.volume, projector_spans, coupling,
+                         local.wfc_spans, local.occupation_spans, local.g_shifted_spans,
+                         golden.kweights, scratch.projection_local, scratch.projection,
+                         scratch.gradient_local, scratch.gradient, force),
+                  adm::NonlocalForceStatus::BAD_VALUE);
+    }
+    EXPECT_EQ(invoke(angular, {}, offsets, golden.volume, projector_spans, coupling,
+                     local.wfc_spans,
+                     std::span<const std::span<const double>>(local.occupation_spans.data(), 0),
+                     local.g_shifted_spans, golden.kweights, scratch.projection_local,
+                     scratch.projection, scratch.gradient_local, scratch.gradient, force),
+              adm::NonlocalForceStatus::BAD_SHAPE);
+    {
         std::vector<std::vector<Complex>> shortened = local.wfc_bands;
         shortened[0].resize(shortened[0].size() - local.g_shifted[0].size() / 3);
         std::vector<std::span<const Complex>> shortened_spans;
         for (const std::vector<Complex>& values : shortened) {
             shortened_spans.emplace_back(values);
         }
-        EXPECT_EQ(status(golden.atom_positions, golden.beta_radial, golden.projector_coupling,
-                         golden.volume, shortened_spans, local.occupation_spans,
-                         local.g_shifted_spans, golden.kweights, force),
+        EXPECT_EQ(invoke(angular, {}, offsets, golden.volume, projector_spans, coupling,
+                         shortened_spans, local.occupation_spans, local.g_shifted_spans,
+                         golden.kweights, scratch.projection_local, scratch.projection,
+                         scratch.gradient_local, scratch.gradient, force),
                   adm::NonlocalForceStatus::BAD_SHAPE);
     }
     {
-        // scratch 太短（P 缓冲不满 ng·rank）。
-        std::vector<Complex> short_projectors(golden.rank, Complex(0.0, 0.0));
-        const adm::NonlocalForceStatus shortened = adm::calc_force_nonlocal(
-            cd, golden.beta_radial, golden.angular_momenta, golden.projector_coupling,
-            golden.atom_positions, golden.grid_radius, golden.grid_weights, golden.volume,
-            local.wfc_spans, local.occupation_spans, local.g_shifted_spans, golden.kweights,
-            scratch.g_norm, scratch.unit_vectors, scratch.integrand, scratch.radial_fourier,
-            scratch.channel_fourier, scratch.atom_phase, short_projectors, scratch.channel_coupling,
-            scratch.projection_local, scratch.projection, scratch.gradient_local, scratch.gradient,
-            force);
-        EXPECT_EQ(shortened, adm::NonlocalForceStatus::BAD_SHAPE);
+        // 单袋（nspecies == 1）标签不参与 KB 分组（沿 forces.h 归一化口径）：越界标签被忽略。
+        std::vector<std::int32_t> labels(golden.natom, 1);
+        EXPECT_EQ(invoke(angular, labels, offsets, golden.volume, projector_spans, coupling,
+                         local.wfc_spans, local.occupation_spans, local.g_shifted_spans,
+                         golden.kweights, scratch.projection_local, scratch.projection,
+                         scratch.gradient_local, scratch.gradient, force),
+                  adm::NonlocalForceStatus::OK);
+    }
+    {
+        // scratch 太短（projection_local 不满 rank_total·nband_max）。
+        std::vector<Complex> short_scratch(1, Complex(0.0, 0.0));
+        EXPECT_EQ(invoke(angular, {}, offsets, golden.volume, projector_spans, coupling,
+                         local.wfc_spans, local.occupation_spans, local.g_shifted_spans,
+                         golden.kweights, short_scratch, scratch.projection, scratch.gradient_local,
+                         scratch.gradient, force),
+                  adm::NonlocalForceStatus::BAD_SHAPE);
     }
 
-    // 数值非法：体积 / 位置 / g_shifted / wfc / occupations / kweights。
-    EXPECT_EQ(status(golden.atom_positions, golden.beta_radial, golden.projector_coupling, 0.0,
-                     local.wfc_spans, local.occupation_spans, local.g_shifted_spans,
-                     golden.kweights, force),
+    // 数值非法：体积 / kb_c / kb_p / k_weights / g_shifted / wfc / occupations。
+    // （位置有限性由 calc_forces 守卫——见 forces_assembly_test。）
+    EXPECT_EQ(invoke(angular, {}, offsets, 0.0, projector_spans, coupling, local.wfc_spans,
+                     local.occupation_spans, local.g_shifted_spans, golden.kweights,
+                     scratch.projection_local, scratch.projection, scratch.gradient_local,
+                     scratch.gradient, force),
               adm::NonlocalForceStatus::BAD_VALUE);
-    EXPECT_EQ(status(golden.atom_positions, golden.beta_radial, golden.projector_coupling,
-                     std::numeric_limits<double>::quiet_NaN(), local.wfc_spans,
-                     local.occupation_spans, local.g_shifted_spans, golden.kweights, force),
+    EXPECT_EQ(invoke(angular, {}, offsets, std::numeric_limits<double>::quiet_NaN(),
+                     projector_spans, coupling, local.wfc_spans, local.occupation_spans,
+                     local.g_shifted_spans, golden.kweights, scratch.projection_local,
+                     scratch.projection, scratch.gradient_local, scratch.gradient, force),
               adm::NonlocalForceStatus::BAD_VALUE);
-    std::vector<double> invalid_positions = golden.atom_positions;
-    invalid_positions[1] = std::numeric_limits<double>::infinity();
-    EXPECT_EQ(status(invalid_positions, golden.beta_radial, golden.projector_coupling,
-                     golden.volume, local.wfc_spans, local.occupation_spans, local.g_shifted_spans,
-                     golden.kweights, force),
-              adm::NonlocalForceStatus::BAD_VALUE);
-    std::vector<double> invalid_kweights = golden.kweights;
-    invalid_kweights[0] = std::numeric_limits<double>::quiet_NaN();
-    EXPECT_EQ(status(golden.atom_positions, golden.beta_radial, golden.projector_coupling,
-                     golden.volume, local.wfc_spans, local.occupation_spans, local.g_shifted_spans,
-                     invalid_kweights, force),
-              adm::NonlocalForceStatus::BAD_VALUE);
+    {
+        std::vector<double> invalid_coupling = coupling;
+        invalid_coupling[0] = std::numeric_limits<double>::quiet_NaN();
+        EXPECT_EQ(invoke(angular, {}, offsets, golden.volume, projector_spans, invalid_coupling,
+                         local.wfc_spans, local.occupation_spans, local.g_shifted_spans,
+                         golden.kweights, scratch.projection_local, scratch.projection,
+                         scratch.gradient_local, scratch.gradient, force),
+                  adm::NonlocalForceStatus::BAD_VALUE);
+    }
+    {
+        std::vector<Complex> invalid_projectors = projectors[0];
+        invalid_projectors[0] = Complex(std::numeric_limits<double>::quiet_NaN(), 0.0);
+        std::vector<std::span<const Complex>> invalid_spans = projector_spans;
+        invalid_spans[0] = invalid_projectors;
+        EXPECT_EQ(invoke(angular, {}, offsets, golden.volume, invalid_spans, coupling,
+                         local.wfc_spans, local.occupation_spans, local.g_shifted_spans,
+                         golden.kweights, scratch.projection_local, scratch.projection,
+                         scratch.gradient_local, scratch.gradient, force),
+                  adm::NonlocalForceStatus::BAD_VALUE);
+    }
+    {
+        std::vector<double> invalid_kweights = golden.kweights;
+        invalid_kweights[0] = std::numeric_limits<double>::quiet_NaN();
+        EXPECT_EQ(invoke(angular, {}, offsets, golden.volume, projector_spans, coupling,
+                         local.wfc_spans, local.occupation_spans, local.g_shifted_spans,
+                         invalid_kweights, scratch.projection_local, scratch.projection,
+                         scratch.gradient_local, scratch.gradient, force),
+                  adm::NonlocalForceStatus::BAD_VALUE);
+    }
     {
         std::vector<std::vector<double>> invalid_shifted = local.g_shifted;
         invalid_shifted[0][2] = std::numeric_limits<double>::quiet_NaN();
@@ -1168,9 +1213,10 @@ TEST(KbForceGuardTest, RejectsBadShapesAndValues) {
         for (const std::vector<double>& values : invalid_shifted) {
             invalid_spans.emplace_back(values);
         }
-        EXPECT_EQ(status(golden.atom_positions, golden.beta_radial, golden.projector_coupling,
-                         golden.volume, local.wfc_spans, local.occupation_spans, invalid_spans,
-                         golden.kweights, force),
+        EXPECT_EQ(invoke(angular, {}, offsets, golden.volume, projector_spans, coupling,
+                         local.wfc_spans, local.occupation_spans, invalid_spans, golden.kweights,
+                         scratch.projection_local, scratch.projection, scratch.gradient_local,
+                         scratch.gradient, force),
                   adm::NonlocalForceStatus::BAD_VALUE);
     }
     {
@@ -1180,9 +1226,10 @@ TEST(KbForceGuardTest, RejectsBadShapesAndValues) {
         for (const std::vector<Complex>& values : invalid_bands) {
             invalid_spans.emplace_back(values);
         }
-        EXPECT_EQ(status(golden.atom_positions, golden.beta_radial, golden.projector_coupling,
-                         golden.volume, invalid_spans, local.occupation_spans,
-                         local.g_shifted_spans, golden.kweights, force),
+        EXPECT_EQ(invoke(angular, {}, offsets, golden.volume, projector_spans, coupling,
+                         invalid_spans, local.occupation_spans, local.g_shifted_spans,
+                         golden.kweights, scratch.projection_local, scratch.projection,
+                         scratch.gradient_local, scratch.gradient, force),
                   adm::NonlocalForceStatus::BAD_VALUE);
     }
     {
@@ -1192,9 +1239,10 @@ TEST(KbForceGuardTest, RejectsBadShapesAndValues) {
         for (const std::vector<double>& values : invalid_occupations) {
             invalid_spans.emplace_back(values);
         }
-        EXPECT_EQ(status(golden.atom_positions, golden.beta_radial, golden.projector_coupling,
-                         golden.volume, local.wfc_spans, invalid_spans, local.g_shifted_spans,
-                         golden.kweights, force),
+        EXPECT_EQ(invoke(angular, {}, offsets, golden.volume, projector_spans, coupling,
+                         local.wfc_spans, invalid_spans, local.g_shifted_spans, golden.kweights,
+                         scratch.projection_local, scratch.projection, scratch.gradient_local,
+                         scratch.gradient, force),
                   adm::NonlocalForceStatus::BAD_VALUE);
     }
     {
@@ -1218,23 +1266,27 @@ TEST(KbForceDegenerateTest, EmptyKListEmptySphereAndSingletonStayFinite) {
     const adm::CommunicationDomain cd;
     KbForceGolden golden;
     ASSERT_TRUE(load_golden(golden_path("single_atom_origin"), golden));
+    const adm_test::KbSpeciesInput species_input = force_species(golden);
+    const std::vector<double> coupling =
+        adm_test::build_kb_coupling(std::span<const adm_test::KbSpeciesInput>(&species_input, 1));
+    const std::vector<std::span<const int>> angular = {
+        std::span<const int>(golden.angular_momenta)};
+    const std::vector<std::size_t> offsets = {0, golden.rank};
 
     // 空 k 列表：力精确 0。
     {
         std::vector<std::span<const Complex>> empty_wfc;
         std::vector<std::span<const double>> empty_scalar;
+        std::vector<std::span<const Complex>> empty_projectors;
         std::vector<double> empty_weights;
         std::vector<double> force(golden.natom * 3, 1.0);
         KbScratch scratch;
         scratch.resize(golden, LocalKb{});
-        EXPECT_EQ(adm::calc_force_nonlocal(
-                      cd, golden.beta_radial, golden.angular_momenta, golden.projector_coupling,
-                      golden.atom_positions, golden.grid_radius, golden.grid_weights, golden.volume,
-                      empty_wfc, empty_scalar, empty_scalar, empty_weights, scratch.g_norm,
-                      scratch.unit_vectors, scratch.integrand, scratch.radial_fourier,
-                      scratch.channel_fourier, scratch.atom_phase, scratch.projectors,
-                      scratch.channel_coupling, scratch.projection_local, scratch.projection,
-                      scratch.gradient_local, scratch.gradient, force),
+        EXPECT_EQ(adm::calc_force_nonlocal(cd, angular, std::span<const std::int32_t>(), offsets,
+                                           golden.volume, empty_projectors, coupling, empty_wfc,
+                                           empty_scalar, empty_scalar, empty_weights,
+                                           scratch.projection_local, scratch.projection,
+                                           scratch.gradient_local, scratch.gradient, force),
                   adm::NonlocalForceStatus::OK);
         for (const double value : force) {
             EXPECT_DOUBLE_EQ(value, 0.0) << "空 k 列表 ⇒ 力 0";
@@ -1246,10 +1298,13 @@ TEST(KbForceDegenerateTest, EmptyKListEmptySphereAndSingletonStayFinite) {
         const std::size_t nband = golden.entries[0].nband;
         std::vector<double> empty_g_shifted;
         std::vector<Complex> empty_bands; // ng = 0 ⇒ (nband, 0) 是空块
+        std::vector<Complex> empty_projectors;
         std::vector<std::span<const Complex>> wfc = {std::span<const Complex>(empty_bands)};
         std::vector<std::span<const double>> occupations = {
             std::span<const double>(golden.entries[0].occupations)};
         std::vector<std::span<const double>> shifted = {std::span<const double>(empty_g_shifted)};
+        std::vector<std::span<const Complex>> projectors = {
+            std::span<const Complex>(empty_projectors)};
         std::vector<double> weights = {1.0};
         std::vector<double> force(golden.natom * 3, 1.0);
         KbScratch scratch;
@@ -1257,14 +1312,11 @@ TEST(KbForceDegenerateTest, EmptyKListEmptySphereAndSingletonStayFinite) {
         local.max_ng = 0;
         local.max_nband = nband;
         scratch.resize(golden, local);
-        EXPECT_EQ(adm::calc_force_nonlocal(
-                      cd, golden.beta_radial, golden.angular_momenta, golden.projector_coupling,
-                      golden.atom_positions, golden.grid_radius, golden.grid_weights, golden.volume,
-                      wfc, occupations, shifted, weights, scratch.g_norm, scratch.unit_vectors,
-                      scratch.integrand, scratch.radial_fourier, scratch.channel_fourier,
-                      scratch.atom_phase, scratch.projectors, scratch.channel_coupling,
-                      scratch.projection_local, scratch.projection, scratch.gradient_local,
-                      scratch.gradient, force),
+        EXPECT_EQ(adm::calc_force_nonlocal(cd, angular, std::span<const std::int32_t>(), offsets,
+                                           golden.volume, projectors, coupling, wfc, occupations,
+                                           shifted, weights, scratch.projection_local,
+                                           scratch.projection, scratch.gradient_local,
+                                           scratch.gradient, force),
                   adm::NonlocalForceStatus::OK);
         for (const double value : force) {
             EXPECT_TRUE(std::isfinite(value));
@@ -1286,19 +1338,24 @@ TEST_P(KbForceScratchTest, ZeroAllocationScratchReuseAndTailSentinels) {
     const std::size_t fields = golden.natom * 3;
     constexpr std::size_t TAIL = 7;
 
+    std::vector<std::vector<Complex>> projectors;
+    std::vector<std::span<const Complex>> projector_spans;
+    for (std::size_t ik = 0; ik < golden.nk; ++ik) {
+        projectors.push_back(
+            force_projection(golden, golden.atom_positions, local.g_shifted[ik]).projectors);
+        projector_spans.emplace_back(projectors.back());
+    }
+    const adm_test::KbSpeciesInput species_input = force_species(golden);
+    const std::vector<double> coupling =
+        adm_test::build_kb_coupling(std::span<const adm_test::KbSpeciesInput>(&species_input, 1));
+    const std::vector<std::span<const int>> angular = {
+        std::span<const int>(golden.angular_momenta)};
+    const std::vector<std::size_t> offsets = {0, golden.rank};
+
     KbScratch scratch;
     scratch.resize(golden, local);
-    const std::size_t max_ng = local.max_ng;
     const std::size_t max_nband = local.max_nband;
     // 带尾部哨兵：内核只允许写逻辑长度内的元素（span 长度即契约）。
-    scratch.g_norm.resize(max_ng + TAIL, SENTINEL);
-    scratch.unit_vectors.resize(3 * max_ng + TAIL, SENTINEL);
-    scratch.integrand.resize(golden.nmesh + TAIL, SENTINEL);
-    scratch.radial_fourier.resize(golden.nproj * max_ng + TAIL, SENTINEL);
-    scratch.channel_fourier.resize(golden.nproj * max_ng + TAIL, SENTINEL);
-    scratch.atom_phase.resize(max_ng + TAIL, Complex(SENTINEL, SENTINEL));
-    scratch.projectors.resize(max_ng * golden.rank + TAIL, Complex(SENTINEL, SENTINEL));
-    scratch.channel_coupling.resize(golden.rank * golden.rank + TAIL, SENTINEL);
     scratch.projection_local.resize(golden.rank * max_nband + TAIL, Complex(SENTINEL, SENTINEL));
     scratch.projection.resize(golden.rank * max_nband + TAIL, Complex(SENTINEL, SENTINEL));
     scratch.gradient_local.resize(3 * golden.rank * max_nband + TAIL, Complex(SENTINEL, SENTINEL));
@@ -1309,17 +1366,9 @@ TEST_P(KbForceScratchTest, ZeroAllocationScratchReuseAndTailSentinels) {
     {
         AllocationProbe probe;
         const adm::NonlocalForceStatus status = adm::calc_force_nonlocal(
-            cd, golden.beta_radial, golden.angular_momenta, golden.projector_coupling,
-            golden.atom_positions, golden.grid_radius, golden.grid_weights, golden.volume,
-            local.wfc_spans, local.occupation_spans, local.g_shifted_spans, golden.kweights,
-            std::span<double>(scratch.g_norm.data(), max_ng),
-            std::span<double>(scratch.unit_vectors.data(), 3 * max_ng),
-            std::span<double>(scratch.integrand.data(), golden.nmesh),
-            std::span<double>(scratch.radial_fourier.data(), golden.nproj * max_ng),
-            std::span<double>(scratch.channel_fourier.data(), golden.nproj * max_ng),
-            std::span<Complex>(scratch.atom_phase.data(), max_ng),
-            std::span<Complex>(scratch.projectors.data(), max_ng * golden.rank),
-            std::span<double>(scratch.channel_coupling.data(), golden.rank * golden.rank),
+            cd, angular, std::span<const std::int32_t>(), offsets, golden.volume, projector_spans,
+            coupling, local.wfc_spans, local.occupation_spans, local.g_shifted_spans,
+            golden.kweights,
             std::span<Complex>(scratch.projection_local.data(), golden.rank * max_nband),
             std::span<Complex>(scratch.projection.data(), golden.rank * max_nband),
             std::span<Complex>(scratch.gradient_local.data(), 3 * golden.rank * max_nband),
@@ -1334,28 +1383,19 @@ TEST_P(KbForceScratchTest, ZeroAllocationScratchReuseAndTailSentinels) {
                 0.0, GOLDEN_FORCE_TOL);
 
     // 尾部哨兵：逻辑长度之外保持原值。
-    const auto tail_double = [&](const std::vector<double>& values, std::size_t logical) {
-        for (std::size_t index = logical; index < values.size(); ++index) {
-            EXPECT_EQ(values[index], SENTINEL) << "double scratch 越界写 index=" << index;
-        }
-    };
     const auto tail_complex = [&](const std::vector<Complex>& values, std::size_t logical) {
         for (std::size_t index = logical; index < values.size(); ++index) {
             EXPECT_EQ(values[index], Complex(SENTINEL, SENTINEL))
                 << "complex scratch 越界写 index=" << index;
         }
     };
-    tail_double(scratch.g_norm, max_ng);
-    tail_double(scratch.unit_vectors, 3 * max_ng);
-    tail_double(scratch.integrand, golden.nmesh);
-    tail_double(scratch.radial_fourier, golden.nproj * max_ng);
-    tail_double(scratch.channel_fourier, golden.nproj * max_ng);
-    tail_complex(scratch.atom_phase, max_ng);
-    tail_complex(scratch.projectors, max_ng * golden.rank);
-    tail_double(scratch.channel_coupling, golden.rank * golden.rank);
+    tail_complex(scratch.projection_local, golden.rank * max_nband);
     tail_complex(scratch.projection, golden.rank * max_nband);
+    tail_complex(scratch.gradient_local, 3 * golden.rank * max_nband);
     tail_complex(scratch.gradient, 3 * golden.rank * max_nband);
-    tail_double(force, fields);
+    for (std::size_t index = fields; index < force.size(); ++index) {
+        EXPECT_EQ(force[index], SENTINEL) << "force 输出越界写 index=" << index;
+    }
 
     // scratch 复用：灌脏值后必须与新鲜 scratch 逐位相同。
     KbScratch fresh;
@@ -1380,23 +1420,18 @@ TEST(KbForceMemoryTest, LargeSphereDoesNotMaterializeDenseMatrices) {
     const adm::CommunicationDomain cd;
     // ng = 20000、rank = 12、nband = 2：物化 ng×ng 需 ~6.4 GB，物化 (ng,rank,3) 也只是 O(ng·rank)。
     constexpr std::size_t NG = 20000;
-    constexpr std::size_t NMESH = 4;
     const std::size_t natom = 3;
-    std::vector<int> angular_momenta = {0, 1};
-    std::vector<double> beta_radial(2 * NMESH, 0.1);
-    std::vector<double> projector_coupling = {0.9, 0.1, 0.1, 0.7};
-    std::vector<double> grid_radius = {0.5, 1.0, 1.5, 2.0};
-    std::vector<double> grid_weights = {0.5, 0.5, 0.5, 0.5};
-    std::vector<double> atom_positions(3 * natom, 0.0);
-    atom_positions[3] = 1.7;
-    atom_positions[7] = 2.3;
+    const std::size_t rank = natom * 4;
+    const std::vector<int> angular_momenta = {0, 1};
+    const std::vector<std::span<const int>> angular = {std::span<const int>(angular_momenta)};
+    const std::vector<std::size_t> offsets = {0, rank};
     std::vector<double> g_shifted(3 * NG, 0.0);
     for (std::size_t ig = 0; ig < NG; ++ig) {
         g_shifted[3 * ig] = 0.01 * static_cast<double>(ig % 37) - 0.18;
         g_shifted[3 * ig + 1] = 0.01 * static_cast<double>(ig % 23) - 0.11;
         g_shifted[3 * ig + 2] = 0.5;
     }
-    std::vector<double> occupations = {2.0, 1.0};
+    const std::vector<double> occupations = {2.0, 1.0};
     std::vector<Complex> wfc(2 * NG, Complex(0.0, 0.0));
     for (std::size_t ig = 0; ig < NG; ++ig) {
         wfc[ig] = Complex(0.001 * static_cast<double>(ig % 11), 0.001);
@@ -1405,17 +1440,20 @@ TEST(KbForceMemoryTest, LargeSphereDoesNotMaterializeDenseMatrices) {
     std::vector<std::span<const Complex>> wfc_spans = {std::span<const Complex>(wfc)};
     std::vector<std::span<const double>> occupation_spans = {std::span<const double>(occupations)};
     std::vector<std::span<const double>> shifted_spans = {std::span<const double>(g_shifted)};
-    std::vector<double> kweights = {1.0};
-    const std::size_t rank = natom * 4;
-
-    std::vector<double> g_norm(NG, 0.0);
-    std::vector<double> unit_vectors(3 * NG, 0.0);
-    std::vector<double> integrand(NMESH, 0.0);
-    std::vector<double> radial_fourier(2 * NG, 0.0);
-    std::vector<double> channel_fourier(2 * NG, 0.0);
-    std::vector<Complex> atom_phase(NG, Complex(0.0, 0.0));
+    const std::vector<double> kweights = {1.0};
     std::vector<Complex> projectors(NG * rank, Complex(0.0, 0.0));
+    for (std::size_t ig = 0; ig < NG; ++ig) {
+        for (std::size_t column = 0; column < rank; ++column) {
+            projectors[ig * rank + column] =
+                Complex(0.01 * static_cast<double>((ig + column) % 13) - 0.06, 0.007);
+        }
+    }
+    const std::vector<std::span<const Complex>> projector_spans = {
+        std::span<const Complex>(projectors)};
     std::vector<double> channel_coupling(rank * rank, 0.0);
+    for (std::size_t index = 0; index < rank; ++index) {
+        channel_coupling[index * rank + index] = 0.5;
+    }
     std::vector<Complex> projection_local(rank * 2, Complex(0.0, 0.0));
     std::vector<Complex> projection(rank * 2, Complex(0.0, 0.0));
     std::vector<Complex> gradient_local(3 * rank * 2, Complex(0.0, 0.0));
@@ -1426,11 +1464,9 @@ TEST(KbForceMemoryTest, LargeSphereDoesNotMaterializeDenseMatrices) {
     {
         AllocationProbe probe;
         EXPECT_EQ(adm::calc_force_nonlocal(
-                      cd, beta_radial, angular_momenta, projector_coupling, atom_positions,
-                      grid_radius, grid_weights, 64.0, wfc_spans, occupation_spans, shifted_spans,
-                      kweights, g_norm, unit_vectors, integrand, radial_fourier, channel_fourier,
-                      atom_phase, projectors, channel_coupling, projection_local, projection,
-                      gradient_local, gradient, force),
+                      cd, angular, std::span<const std::int32_t>(), offsets, 64.0, projector_spans,
+                      channel_coupling, wfc_spans, occupation_spans, shifted_spans, kweights,
+                      projection_local, projection, gradient_local, gradient, force),
                   adm::NonlocalForceStatus::OK);
         allocations = probe.count();
     }

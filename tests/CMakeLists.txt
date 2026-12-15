@@ -200,8 +200,7 @@ if(ADM_HAS_MPI)
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
 endif()
 
-# KB 非局域算符的矩阵自由分解（calc_kb_factorization：投影子 P (ng,rank) + 耦合 C (rank,rank)，
-# 内核禁 ng×ng）+ 实球谐 helper（l=0,1）：含对 Python calc_kb_factorization 的基准对照与
+# KB 列序秩 + 测试侧生产投影路径：含对 Python KB 投影基准的对照与
 # 「(1/Ω)·P·C·P† == 稠密 calc_kb_operator」的交叉（tests/data/kb，见其 README；基准文件内容与
 # rank 数无关 = 各 rank 独立建自己 k 球的证据）。
 adm_add_unit_test(kb_test)
@@ -247,7 +246,7 @@ if(ADM_HAS_MPI)
 endif()
 
 # Hψ / KB 在波函数并集布局下的消费验证（测试-only，wave-3/16a-6a7）：a3 逐 k 本地 map + a4 setup +
-# a5 G+k/kinetic + calc_kb_factorization 产真实多投影子 P/C，钉三项/顶层对既有 hpsi golden、KB 同行序
+# a5 G+k/kinetic + 生产 calc_pwproj 测试夹具产真实多投影子 P/C，钉三项/顶层对既有 hpsi golden、KB 同行序
 # 与行序敏感度、G+k=0 精确零列、零行/零棒 rank 集合参与、poison scratch/尾哨兵/nband==0 与短 scratch 拒绝。
 adm_add_unit_test(hpsi_dual_layout_test)
 target_compile_definitions(hpsi_dual_layout_test PRIVATE
@@ -469,7 +468,7 @@ endif()
 
 # 解析应力第五子卡：KB 非局域赝势项（∂β̃/∂ε 角向+径向导数核 + 投影子重叠 q_ab = P†P +
 # (D)·Re[conj(dbecp)·becp] 组装与全 G/全 k 归约）。硬门：径向核闭式锚点与中心差分、∂P/∂ε 对
-# calc_kb_factorization 的独立 FD、逐分量对照 Python 独立前向 FD 与 numpy 解析值（固定 G 集合只
+# ∂P/∂ε 的独立 FD、逐分量对照 Python 独立前向 FD 与 numpy 解析值（固定 G 集合只
 # 仿射变形）、通量符号/错系数/report ⑤ 的 −ε_nk·q_ab 项由 FD 永久钉死、q_ab 闭式与厄米、
 # 退化算例测试侧独立 FD、立方对称、同口径归约指纹、守卫、零热路径分配与流式
 # （tests/data/stress_nonlocal，见其 README）。
@@ -509,7 +508,7 @@ endif()
 # C++ KB 非局域力 `calc_force_nonlocal`（A = P†ψ、u = i·Σ_G q·conj(P)ψ，力 = −(1/Ω)Σ_k w_k
 # Σ_n f_nk Σ C·Re[conj(u)A + conj(A)u]，只含解析相位导数）。硬门：力对 golden（Python 参考值，
 # 生成时已用冻结场中心差分交叉校验）、冻结场 FD 纯 h² ratio ≈ 4、投影子/A 与
-# calc_kb_factorization + hpsi_kb 逐位一致且禁秩 1 坍缩、抗变异（漏 i/用 G/错 conj/f_nk²/漏
+# A/u 与 hpsi_kb 逐位一致且禁秩 1 坍缩、抗变异（漏 i/用 G/错 conj/f_nk²/漏
 # 1/Ω/漏第二项/漏 w_k/跨原子 D/秩 1 坍缩/漏 allreduce）、G+k=0 的 l ≥ 1 列精确 0、守卫/退化、
 # 零热路径分配与 scratch 复用（tests/data/kb_force，见其 README）。
 adm_add_unit_test(kb_force_test)
@@ -691,7 +690,7 @@ if(ADM_HAS_MPI)
     TIMEOUT 300)
 endif()
 
-# hpsi→DavidsonApplier 适配桥（wave-3/16a-6f）：a3 映射 + a5 kinetic + calc_kb_factorization
+# hpsi→DavidsonApplier 适配桥（wave-3/16a-6f）：a3 映射 + a5 kinetic + 生产投影路径 P/C
 # 真实多投影子 P/C + 真实 FFT plans 建 PW 上下文；钉适配器与直接顶层 hpsi 逐位相等、桥+既有
 # davidson 端到端对 numpy 稠密 golden（h_cubic H l=[0,0,1] / si_diamond / tri_sparse）、零行/
 # 零棒 rank 集合语义、批行数变化紧凑、毒化 scratch 尾哨兵与空带/空球守卫。
@@ -828,7 +827,7 @@ endif()
 # KB 序投影子 P 的驻留侧就地算（wave-14/25d-1）：prepare_kb_from_pwproj 纯索引置换备料 +
 # context_kb_from_pwproj wrapper（pwproj → 列序置换 → 既有 kb_p）。含对 tests/data/kb 既有
 # Python oracle golden 的 P 逐列 ≤1e-12（Si/H/G+k=0）、多物种袋（真实 Si+H）逐物种块对
-# calc_kb_factorization 列块、置换表契约手工钉死、零秩/空球退化、备料校验门与调用守卫
+# 列块、置换表契约手工钉死、零秩/空球退化、备料校验门与调用守卫
 # （death test）、零分配/覆盖写/scratch 毒化/kb_c 不被触碰。
 adm_add_unit_test(context_kb_from_pwproj_test)
 target_compile_definitions(context_kb_from_pwproj_test PRIVATE

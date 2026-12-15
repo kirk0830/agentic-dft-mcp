@@ -70,11 +70,13 @@ void context_g_to_grid(CpuCalculationContext& context,
                        std::span<std::complex<double>> field_grid);
 
 // ---- T3c：forces 驻留绑定（纯追加；无 fusion、无新数值）----
-// 总 Hellmann-Feynman 力：提取访问器喂既有 calc_forces（58 参），ForcesStatus 原样透传。
+// 总 Hellmann-Feynman 力：提取访问器喂既有 calc_forces，ForcesStatus 原样透传。
 // 守卫：setup + eigensolve_ready + kb_ready + forces_ready；occupations_by_k/kweights 长度 ==
 // nk()；
 //   逐 k nb_occ ≤ nband()；angular/presence outer == forces_nspecies()；
 //   force_result.size() == 3·forces_natom()。
+// **KB 非局域项消费全局驻留 kb_p(ik)/kb_c() + 物种列块偏移**（25d-3a；kb_p 内容须已由
+// prepare_kb 之后的 Python push 或 context_kb_from_pwproj 填好，沿既有 context 调用序）。
 // ρ_total 约定：调用前 Python 把累加价密度写进 rho_grid() 视图（staging 角色）。
 // vxc_slab：potential_ready() ? vxc_grid() 视图 : 空 span（MISSING_VXC 由核判，包装不读
 // presence）。 物种循环/mask-scatter/三处归约/Ewald 耦合/两次 FFT 全在核内；包装只刷新 per-k 驻留
@@ -100,8 +102,7 @@ ForcesStatus context_forces(CpuCalculationContext& context,
 // 逐 k 动能项：occupation = f_nk（长度 nb_occ ≤ nband）；psi 取 wfc(ik) 前 nb_occ 行，
 // g_shifted(ik) 驻留；weights scratch 驻留。
 StressStatus context_stress_kinetic(CpuCalculationContext& context, std::size_t ik,
-                                    std::span<const double> occupation,
-                                    std::span<double> stress_6);
+                                    std::span<const double> occupation, std::span<double> stress_6);
 
 // 逐 k 非局域（NCPP）项：becp = ⟨ψ_n|β_a⟩ (nb_occ, rank_κ) 是**调用方给的全局量**
 // （Python 由驻留 wfc 与 kb_p 收缩得到；核不重算 hpsi_kb）；耦合块/positions/beta 径向表/
@@ -138,8 +139,8 @@ StressStatus context_stress_nlcc(CpuCalculationContext& context, double nlcc_ene
 // staging 表**实际填充**的条目数（G 球含 G=0 行；pair 列表已排除 r → 0），上界见
 // stress_ewald_g_capacity()/stress_ewald_pair_capacity()。
 StressStatus context_stress_ewald(CpuCalculationContext& context, double ewald_reciprocal_energy,
-                                  double total_charge, std::size_t g_count,
-                                  std::size_t pair_count, std::span<double> stress_6);
+                                  double total_charge, std::size_t g_count, std::size_t pair_count,
+                                  std::span<double> stress_6);
 
 // ---- 18f：自旋 / GGA 的 XC 应力三项（纯追加；公式零改，只做搬参）----------------------
 // 契约见 include/adm/scf/stress.h（calc_stress_xc_spin / calc_stress_flux_spin /
@@ -152,20 +153,16 @@ StressStatus context_stress_ewald(CpuCalculationContext& context, double ewald_r
 StressStatus context_stress_xc_spin(CpuCalculationContext& context,
                                     double exchange_correlation_energy,
                                     std::span<const double> vxc_spin,
-                                    std::span<const double> rho_spin,
-                                    std::span<double> stress_6);
+                                    std::span<const double> rho_spin, std::span<double> stress_6);
 
 // `flux` / `gradient`：行主序 `[x, y, z]`（共 `3·slab_count`）；A = 2·vsigma·∇ρ 已由势管线
 // 算好（本层不重算 vsigma）。
 StressStatus context_stress_gga_flux(CpuCalculationContext& context, std::span<const double> flux,
-                                     std::span<const double> gradient,
-                                     std::span<double> stress_6);
+                                     std::span<const double> gradient, std::span<double> stress_6);
 
 // `flux` / `gradient`：行主序 `[up_x, up_y, up_z, down_x, down_y, down_z]`（共 `6·slab_count`）。
-StressStatus context_stress_flux_spin(CpuCalculationContext& context,
-                                      std::span<const double> flux,
-                                      std::span<const double> gradient,
-                                      std::span<double> stress_6);
+StressStatus context_stress_flux_spin(CpuCalculationContext& context, std::span<const double> flux,
+                                      std::span<const double> gradient, std::span<double> stress_6);
 
 // ---- wave-14/25c-1：pwproj 投影（⟨G|f⟩ 组装核，ADR-0052 D5/D7）驻留绑定（纯追加）----
 // 消费驻留 `g_shifted(ik)`（**G+k**）+ `positions()`（原子位置）+ F 组 per-species 径向
