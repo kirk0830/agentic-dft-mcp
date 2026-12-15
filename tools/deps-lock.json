@@ -107,6 +107,7 @@
     "conda_pins": {
       "python": "3.15.2",
       "numpy": "2.5.5",
+      "scipy": "1.18.1",
       "libopenblas": "0.3.26=pthreads_h413a1c8_0",
       "libblas": "3.9.0=21_linux64_openblas",
       "libcblas": "3.9.0=21_linux64_openblas",
