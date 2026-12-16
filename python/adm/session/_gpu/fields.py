@@ -9,11 +9,11 @@
 
 - ``setup``：``rho_grid`` / ``rho_g`` / ``potential_grid_field``（+ 内部 ``potential_g``）；
 - ``allocate_eigensolve``：``wfc`` / ``wfc_back`` / ``hpsi_apply`` / ``hpsi_rotated`` / ``evals``；
-- ``allocate_kb``：``kinetic`` / ``g_shifted`` / ``kb_p`` / ``kb_c`` / ``kb_c_block``；
+- ``allocate_kb``：``kinetic`` / ``g_shifted`` / ``kb_p`` / ``kb_c_block``；
 - ``allocate_rho``：``rho_complex``；
 - ``allocate_potential``：``vh_g`` / ``vloc_g`` / ``vxc_grid`` / ``vxc_complex`` / ``vxc_g``；
-- ``allocate_forces``：``positions`` / ``charges`` / ``beta_radial`` / ``projector_coupling`` /
-  ``grid_radius`` / ``grid_weights`` / ``vloc_form_factor`` / ``core_form_factor`` +
+- ``allocate_forces``：``positions`` / ``charges`` / ``vloc_form_factor`` /
+  ``core_form_factor`` +
   device 中间量槽（25e-2c G7）：``g_cart``（setup 一次性下推的 G 矢量）/ ``density_g`` /
   ``vxc_g_forces``（G3 FFT 结果）/ ``stress_g_norm`` / ``stress_weights``（应力径向导数 SBT
   自变量与应变通量权重；G 规模中间量记账，禁藏 host 内存不记账）+ 自旋/GGA per-channel 驻留场
@@ -69,7 +69,6 @@ FIELDS: dict[str, FieldSpec] = {
     "kinetic": FieldSpec(np.float64, KPOINT, "kb"),
     "g_shifted": FieldSpec(np.float64, KPOINT, "kb"),
     "kb_p": FieldSpec(np.complex128, KPOINT, "kb"),
-    "kb_c": FieldSpec(np.float64, NONE, "kb"),
     "kb_c_block": FieldSpec(np.float64, SPECIES, "kb"),
     # allocate_rho
     "rho_complex": FieldSpec(np.complex128, NONE, "rho"),
@@ -82,10 +81,6 @@ FIELDS: dict[str, FieldSpec] = {
     # allocate_forces
     "positions": FieldSpec(np.float64, NONE, "forces"),
     "charges": FieldSpec(np.float64, NONE, "forces"),
-    "beta_radial": FieldSpec(np.float64, SPECIES, "forces"),
-    "projector_coupling": FieldSpec(np.float64, SPECIES, "forces"),
-    "grid_radius": FieldSpec(np.float64, SPECIES, "forces"),
-    "grid_weights": FieldSpec(np.float64, SPECIES, "forces"),
     "vloc_form_factor": FieldSpec(np.complex128, SPECIES, "forces"),
     "core_form_factor": FieldSpec(np.complex128, SPECIES, "forces"),
     # forces/stress device 中间量槽（25e-2c G7；allocate_forces 分配、记账入 residency_bytes）

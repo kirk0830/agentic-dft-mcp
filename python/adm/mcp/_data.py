@@ -327,8 +327,8 @@ def inspect_field(
         session_id: 会话 id（``open_session`` 的返回值）。
         field: 场名（参数域 = :data:`adm.mcp.FIELDS`；如 ``rho_g`` / ``wfc`` / ``evals``）。
         kpoint: 逐 k 场的 k 下标（``wfc`` / ``evals`` / ``kinetic`` 等必须给）。
-        kappa: 逐物种场的物种号（如 ``pwproj_radial`` / ``vloc_form_factor``；D 组径向四槽
-            ``beta_radial`` 等 threads 不可达，三轨径向表均走 ``pwproj_grid_*``）。
+        kappa: 逐物种场的物种号（如 ``pwproj_radial`` / ``vloc_form_factor`` / ``kb_c_block``；
+            三轨径向表均走 ``pwproj_grid_*``，D 组径向四槽 25e-3b 已删）。
         scf_step: 自洽轮次（调用方记账；进 ``context.scf_step``，非物理量）。
         spin: 自旋通道号（非磁性闭壳层恒 0；进 ``context.spin``）。
         transport: bulk 通道偏好（``None``/空 = 现行为：≤4096 内联、超限只回句柄）。

@@ -2,24 +2,22 @@
 
 钉住五件事（机制 G 取代闭合 + 25e-1a 协议面消费）：
 
-1. **MPI 生产分派不再落 ``_init_kb_legacy``**（spy：``_init_kb_legacy`` / ``push_kb_p`` /
-   ``push_kb_c`` 零调用）；``init_gplusk_ekin_kb`` 走 25e-1a 新 op 面（``PREPARE_PWPROJ`` +
-   三张 f64 场 + ``PREPARE_KB_PWPROJ`` + 逐 k ``KB_FROM_PWPROJ``），``pwproj_ready`` 置真；
+1. **MPI 生产分派走驻留路**（25e-3b：旧 Python 算 P 函数与 push 通道已删 ⇒ 断言不存在）；
+   ``init_gplusk_ekin_kb`` 走 25e-1a 新 op 面（``PREPARE_PWPROJ`` + 三张 f64 场 +
+   ``PREPARE_KB_PWPROJ`` + 逐 k ``KB_FROM_PWPROJ``），``pwproj_ready`` 置真；
 2. **新客户端接口面**：``MpiSession`` 的 pwproj 元数据读视图（angular_momenta / radial_indices
    由 ``allocate_pwproj`` 入参缓存派生；grid_radius / grid_weights / radial / pwproj_p 经
    F 组场/逆列序读视图）；``pwproj_p`` 与 Python oracle ``calc_pwproj`` 逐元素 ≤1e-12，
-   ``kb_p`` 与 ``_kb_factorization`` oracle ≤1e-12；
-3. **MPI D 径向零装填**（``_fill_radial_tables`` 与四 D push 零调用）；
-4. **MPI 应力 staging 停推 E 组 coupling**（``push_stress_kb_coupling`` 零调用、E 槽全 0）；
-   server 应力核读 F 组径向表 + 驻留 ``kb_c_block``：往 D 槽/E 槽写垃圾不改变 stress_nonlocal
-   结果（逐位），驻留耦合块内容 = oracle 物种块；
+   ``kb_p`` 与 ``calc_kb_factorization`` oracle ≤1e-12；
+3. **D 径向四槽 / E 组耦合槽已删**（facade 与 MPI 实现上访问器/push 均不存在）；
+4. **MPI 应力核读 F 组径向表 + 驻留 ``kb_c_block``**（耦合块清零 ⇒ stress_nonlocal 必变），
+   驻留耦合块内容 = oracle 物种块；
 5. ``allocate_stress`` 的 wire 时序门：未 ``init_pwproj_tables`` 时 server 拒绝（PREPARE_STRESS
    守卫增 ``pwproj_ready``）。
 """
 
 from __future__ import annotations
 
-from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -39,6 +37,7 @@ from mpi_scf_cases import (
     si_setup_args,
 )
 
+from adm.scf.hamiltonian import calc_kb_factorization
 from adm.scf.pwproj import calc_pwproj
 from adm.scf.stress_analytic import ewald_reference
 from adm.session import (
@@ -49,7 +48,6 @@ from adm.session import (
     init_stress_staging,
 )
 from adm.session._mpi.transport import RpcStatusError
-from adm.session._staging import _kb_factorization, _species_mapping
 from adm.session._stress import allocate_stress
 
 
@@ -87,39 +85,32 @@ def _allocate_all(session) -> tuple[dict, np.ndarray]:
     return upf, k_cart
 
 
-def test_mpi_d_radial_zero_fill() -> None:
-    """25e-1b：MPI ``init_kbproj_vloc_core_tables`` 跳过 D 径向装填（四 push 零调用）。"""
+def test_mpi_d_radial_slots_removed() -> None:
+    """25e-3b：D 径向四槽访问器/写点已从 facade 与 MPI 实现删除；形状因子仍照常填。"""
     with mpi_session(1) as session:
         upf, _k_cart = _allocate_all(session)
-        with (
-            patch.object(session, "push_beta_radial", wraps=session.push_beta_radial) as beta,
-            patch.object(
-                session, "push_projector_coupling", wraps=session.push_projector_coupling
-            ) as coupling,
-            patch.object(session, "push_grid_radius", wraps=session.push_grid_radius) as radius,
-            patch.object(session, "push_grid_weights", wraps=session.push_grid_weights) as weights,
+        fill_forces_staging(session, [upf], SI_SPECIES_INDEX, SI_POSITIONS_BOHR)
+        for name in (
+            "beta_radial", "projector_coupling", "grid_radius", "grid_weights",
+            "push_beta_radial", "push_projector_coupling", "push_grid_radius", "push_grid_weights",
         ):
-            fill_forces_staging(session, [upf], SI_SPECIES_INDEX, SI_POSITIONS_BOHR)
-        counts = [beta.call_count, coupling.call_count, radius.call_count, weights.call_count]
-        assert counts == [0, 0, 0, 0], "MPI 轨 D 径向装填须退役"
-        # 形状因子仍照常填（vloc/core form factor 不属 D 径向四槽）。
+            assert not hasattr(session, name), name
+            assert not hasattr(session._impl, name), name
         assert int(np.asarray(session.vloc_form_factor(0)).size) > 0
 
 
 def test_mpi_production_dispatch_uses_resident_and_skips_legacy_pushes() -> None:
-    """MPI 生产 init_gplusk_ekin_kb 走驻留路：legacy/push_kb_p/push_kb_c 零调用 + 数值 oracle。"""
+    """MPI 生产 init_gplusk_ekin_kb 走驻留路：旧 push 通道/legacy 已删 + 数值 oracle。"""
     with mpi_session(1) as session:
         upf, k_cart = _allocate_all(session)
         init_kbproj_vloc_core_tables(session, [upf])
-        with (
-            patch.object(session, "push_kb_p", wraps=session.push_kb_p) as push_p,
-            patch.object(session, "push_kb_c", wraps=session.push_kb_c) as push_c,
-            patch("adm.session._staging._init_kb_legacy") as legacy,
-        ):
-            init_gplusk_ekin_kb(session, [upf], SI_SPECIES_INDEX, SI_POSITIONS_BOHR, k_cart)
-        assert push_p.call_count == 0, "MPI 生产不再 push_kb_p（ADR-0053 D3）"
-        assert push_c.call_count == 0, "MPI 生产不再 push 全矩阵 C（Dij 块直推）"
-        assert legacy.call_count == 0, "MPI 生产分派不再落 _init_kb_legacy（机制 G 旧路退役）"
+        for name in ("push_kb_p", "push_kb_c", "kb_c"):
+            assert not hasattr(session, name), name
+            assert not hasattr(session._impl, name), name
+        import adm.session._staging as staging  # noqa: PLC0415 - 删除闭合的模块面断言
+
+        assert not hasattr(staging, "_init_kb_legacy") and not hasattr(staging, "_kb_factorization")
+        init_gplusk_ekin_kb(session, [upf], SI_SPECIES_INDEX, SI_POSITIONS_BOHR, k_cart)
         assert session.pwproj_ready is True, "PREPARE_PWPROJ 完成须置 READY_PWPROJ"
         # 客户端接口面：元数据读视图（入参缓存派生）+ F 组场视图。
         assert session.pwproj_natom == int(SI_POSITIONS_BOHR.shape[0])
@@ -139,10 +130,14 @@ def test_mpi_production_dispatch_uses_resident_and_skips_legacy_pushes() -> None
         )
         assert_bitwise("pwproj_radial", session.pwproj_radial(0), expected_radial)
         # 数值：kb_p 对 Python oracle（同 threads 轨判据 ≤1e-12）；pwproj_p 读视图对 calc_pwproj。
-        mapping = _species_mapping([upf], SI_SPECIES_INDEX)
         shifted = np.asarray(session.g_shifted(0), dtype=np.float64)
-        expected_p, expected_c = _kb_factorization(
-            [upf], SI_SPECIES_INDEX, SI_POSITIONS_BOHR, shifted, mapping=mapping
+        expected_p, expected_c = calc_kb_factorization(
+            upf["nonlocal"]["beta"],
+            upf["nonlocal"]["dij"],
+            SI_POSITIONS_BOHR,
+            shifted,
+            upf["mesh"]["r"],
+            upf["mesh"]["rab"],
         )
         actual_p = np.asarray(session.kb_p(0), dtype=np.complex128)
         assert actual_p.shape == expected_p.shape
@@ -157,7 +152,7 @@ def test_mpi_production_dispatch_uses_resident_and_skips_legacy_pushes() -> None
 
 
 def test_mpi_stress_skips_e_coupling_and_consumes_f_group() -> None:
-    """MPI 应力 staging 零装填 E 组；server 应力核读 F 组 + 驻留耦合块（D/E 写垃圾无影响）。"""
+    """MPI 应力核读 F 组径向表 + 驻留耦合块（D/E 槽已删；耦合块清零 ⇒ 结果必变）。"""
     with mpi_session(1) as session:
         upf, k_cart = _allocate_all(session)
         fill_forces_staging(session, [upf], SI_SPECIES_INDEX, SI_POSITIONS_BOHR)
@@ -168,15 +163,12 @@ def test_mpi_stress_skips_e_coupling_and_consumes_f_group() -> None:
         ewald = ewald_reference(
             cell, positions, charges, float(SI_CUTOFF_HARTREE), float(session.volume)
         )
-        with patch.object(
-            session, "push_stress_kb_coupling", wraps=session.push_stress_kb_coupling
-        ) as spy:
-            allocate_stress(session, float(ewald["alpha"]))
-            init_stress_staging(session, upf, positions, charges, ewald)
-        assert spy.call_count == 0, "MPI 应力 staging 须停推 E 组 stress_kb_coupling"
         impl = session._impl
-        assert not np.any(np.asarray(impl.stress_kb_coupling(0))), "E 组 coupling 槽须零装填"
-        # 非局域项：wfc/kb_p 探针下，D 径向槽与 E 耦合槽写垃圾不得改变结果（读 F 组 + 驻留块）。
+        for name in ("stress_kb_coupling", "push_stress_kb_coupling"):
+            assert not hasattr(session, name), name
+            assert not hasattr(impl, name), name
+        allocate_stress(session, float(ewald["alpha"]))
+        init_stress_staging(session, upf, positions, charges, ewald)
         ng = int(session.map_wave(0).ngmax)
         wfc = (np.arange(SI_NBAND * ng, dtype=np.float64) * 0.01).reshape(SI_NBAND, ng).astype(
             np.complex128
@@ -187,14 +179,21 @@ def test_mpi_stress_skips_e_coupling_and_consumes_f_group() -> None:
         overlap = wfc @ np.conj(kb_p)
         status, before = impl.stress_nonlocal(0, occupation, [SI_ANGULAR], overlap, 0)
         assert int(status) == 0
+        assert np.any(np.asarray(before)), "基线非局域应力须非零（否则消费对照没有区分度）"
         rank = int(impl.stress_species_kb_rank(0))
-        session.push_beta_radial(0, np.full_like(session.beta_radial(0), 7.5))
-        session.push_grid_radius(0, np.full_like(session.grid_radius(0), 3.25))
-        session.push_grid_weights(0, np.full_like(session.grid_weights(0), 1.5))
-        session.push_stress_kb_coupling(0, np.full(rank * rank, 13.0))
-        status_after, after = impl.stress_nonlocal(0, occupation, [SI_ANGULAR], overlap, 0)
-        assert int(status_after) == 0
-        assert_bitwise("stress_nonlocal D/E 槽写垃圾无影响", after, before)
+        block = np.asarray(impl.kb_c_block(0), dtype=np.float64).copy()
+        impl.push_kb_c_block(0, np.zeros(rank * rank, dtype=np.float64))
+        try:
+            status_zero, after = impl.stress_nonlocal(0, occupation, [SI_ANGULAR], overlap, 0)
+            assert int(status_zero) == 0
+            assert not np.array_equal(np.asarray(after), np.asarray(before)), (
+                "驻留耦合块清零后 stress_nonlocal 不变 ⇒ 未消费 kb_c_block"
+            )
+        finally:
+            impl.push_kb_c_block(0, block.reshape(-1))
+        status_back, restored = impl.stress_nonlocal(0, occupation, [SI_ANGULAR], overlap, 0)
+        assert int(status_back) == 0
+        assert_bitwise("stress_nonlocal 恢复耦合块后逐位回基线", restored, before)
 
 
 def test_mpi_allocate_stress_requires_pwproj_wire_gate() -> None:

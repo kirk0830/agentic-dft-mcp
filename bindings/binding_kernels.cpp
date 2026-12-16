@@ -506,7 +506,7 @@ void expose_binding_kernels(py::class_<CpuCalculationContext>& wrapper) {
             py::arg("kb_overlap"), py::arg("kappa") = 0,
             "KB 非局域应力项（单 k；NCPP 口径：positions 取物种 kappa 的 E 组 staging；\n"
             "**径向表取 pwproj F 组**——25d-3b threads 轨统一消费 F 组；**耦合块单核双源**——\n"
-            "threads 取驻留逐物种耦合块 kb_c_block(kappa)，MPI 取 E 组 stress_kb_coupling 槽\n"
+            "三轨都取驻留逐物种耦合块 kb_c_block(kappa)（E 组耦合槽 25e-3b 已删）\n"
             "（25f-4，MPI-only 临时态 25e 闭合））。angular_by_species 单元素 = 物种 kappa 的\n"
             "投影子角动量，行序须等于 mapping 通道序（init_pwproj_tables 由 mapping 显式提供\n"
             "并驻留的 F 组通道表；长度或行序不符 ValueError）。kb_overlap = becp_κ (nb_occ,\n"

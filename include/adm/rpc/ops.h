@@ -15,7 +15,9 @@ inline constexpr std::uint32_t RPC_MAGIC = 0x314B4241u;
 //: 协议版本；HELLO 与 HELLO_ACK 的值不相等即协议故障。
 //: 〔25e-1a：v2 = pwproj/Dij 块/mapping 置换表上 wire（新 op/场/READY 位纯加法；HELLO 严等
 //: 无协商 ⇒ 两侧 + 帧 golden 同 commit，旧 v1 连接被 check_hello 拒绝）。〕
-inline constexpr std::uint32_t RPC_VERSION = 2u;
+//: 〔25e-3b：v3 = 删全矩阵 KB 耦合场 / D 径向四场 / E 组耦合场（破坏性 wire 变更；
+//: id 不复用 ⇒ 保留 id 成洞；旧 v2 连接被 check_hello 拒绝）。〕
+inline constexpr std::uint32_t RPC_VERSION = 3u;
 //: 端序标记：按 LE 解 u16 得 0x0102 才认对端编码一致。
 inline constexpr std::uint16_t RPC_ENDIAN_MARKER = 0x0102u;
 //: HELLO_ACK 的 `server_flags` 预留位 BF0 = 「对端已校验 endian_marker」，其余位必须为 0
@@ -106,7 +108,7 @@ inline constexpr std::uint16_t FIELD_EVALS = 0x0001u;
 inline constexpr std::uint16_t FIELD_KINETIC = 0x0002u;
 inline constexpr std::uint16_t FIELD_G_SHIFTED = 0x0003u;
 inline constexpr std::uint16_t FIELD_KB_P = 0x0004u;
-inline constexpr std::uint16_t FIELD_KB_C = 0x0005u;
+//: 〔25e-3b 退休，id 不复用〕0x0005 = 全矩阵 KB 耦合场（观测/适配器随块化删除）。
 inline constexpr std::uint16_t FIELD_RHO_GRID = 0x0006u;
 inline constexpr std::uint16_t FIELD_RHO_COMPLEX = 0x0007u;
 inline constexpr std::uint16_t FIELD_RHO_G = 0x0008u;
@@ -122,10 +124,8 @@ inline constexpr std::uint16_t FIELD_HPSI_APPLY = 0x0011u;
 inline constexpr std::uint16_t FIELD_HPSI_ROTATED = 0x0012u;
 inline constexpr std::uint16_t FIELD_POSITIONS = 0x0013u;
 inline constexpr std::uint16_t FIELD_CHARGES = 0x0014u;
-inline constexpr std::uint16_t FIELD_BETA_RADIAL = 0x0015u;
-inline constexpr std::uint16_t FIELD_PROJECTOR_COUPLING = 0x0016u;
-inline constexpr std::uint16_t FIELD_GRID_RADIUS = 0x0017u;
-inline constexpr std::uint16_t FIELD_GRID_WEIGHTS = 0x0018u;
+//: 〔25e-3b 退休，id 不复用〕0x0015-0x0018 = D 径向四槽（beta_radial/projector_coupling/
+//: grid_radius/grid_weights；径向表统一走 pwproj F 组）。
 inline constexpr std::uint16_t FIELD_VLOC_FORM_FACTOR = 0x0019u;
 inline constexpr std::uint16_t FIELD_CORE_FORM_FACTOR = 0x001Au;
 // ---- 应力 staging（16c-4c；T3c-4b 的 12 张表，单物种 ⇒ 全部无索引槽）----------------
@@ -149,11 +149,11 @@ inline constexpr std::uint16_t FIELD_STRESS_LOCAL_RADIAL = 0x0025u;
 inline constexpr std::uint16_t FIELD_STRESS_CORE_RADIAL = 0x0026u;
 //: 18d（多物种）：逐物种结构槽位（wire 索引槽 = 物种序号）。
 //: `positions_κ` = 该物种原子子集 `(natom_κ, 3)`；`Z_κ` = 标量槽长 1；
-//: `D_κ` = `kb_c()` 的物种对角块 `(rank_κ²,)` 行主序。
+//: `D_κ` = 逐物种耦合块 `kb_c_block(kappa)`（`(rank_κ²,)` 行主序）。
 inline constexpr std::uint16_t FIELD_STRESS_POSITIONS = 0x0027u;
 inline constexpr std::uint16_t FIELD_STRESS_VALENCE_CHARGE = 0x0028u;
-inline constexpr std::uint16_t FIELD_STRESS_KB_COUPLING = 0x0029u;
-//: 25e-1a：KB 驻留链的 f64 数据场（逐物种 kappa 索引槽；续接现有最大 id 0x0029，不复用/不改既有 id）。
+//: 〔25e-3b 退休，id 不复用〕0x0029 = E 组耦合槽（应力核消费驻留 kb_c_block）。
+//: 25e-1a：KB 驻留链的 f64 数据场（逐物种 kappa 索引槽；0x002A..0x002D 段，不复用/不改既有 id）。
 //: `FIELD_PWPROJ_RADIAL` = `pwproj_radial`（nchan_κ·nmesh_κ）；`FIELD_PWPROJ_GRID_RADIUS` /
 //: `FIELD_PWPROJ_GRID_WEIGHTS` = nmesh_κ；`FIELD_KB_C_BLOCK` = 物种 κ 的 Dij 块（rank_κ²，
 //: 25f-4 块存储的 wire 载体）。就绪：三个 pwproj 场 → `pwproj_ready`；KB 块 → `kb_ready`。

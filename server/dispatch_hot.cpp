@@ -946,7 +946,7 @@ void dispatch_stress_nonlocal(CpuCalculationContext& context, std::span<const Fi
     }
     std::array<double, 6> stress{};
     // 25e-1b：径向表消费 pwproj F 组（与 threads 同源）；耦合消费驻留逐物种块 kb_c_block(kappa)
-    // （单核双源收敛为同驻留源；E 组 stress_kb_coupling 槽零读取，slot 定义删除归 25e-3）。
+    // （单核双源收敛为同驻留源；E 组耦合槽 25e-3b 已删）。
     const StressStatus status = context_stress_nonlocal(
         context, static_cast<std::size_t>(ik), occupation, angular, kb_overlap,
         context.kb_c_block(slot), context.pwproj_radial(slot), context.pwproj_grid_radius(slot),

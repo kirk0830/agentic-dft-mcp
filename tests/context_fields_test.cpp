@@ -1395,39 +1395,7 @@ TEST(ContextFields, KbCouplingBlockStorageAndAdapter) {
         ASSERT_EQ(scope.kb_c_block(1)[index], block1[index]);
     }
 
-    // 观测重建：块对角拼回 (13, 13)，跨物种块外精确 0。
-    std::vector<double> observed(169U, -1.0);
-    scope.write_kb_c(observed);
-    for (std::size_t row = 0; row < 13U; ++row) {
-        for (std::size_t column = 0; column < 13U; ++column) {
-            double expected = 0.0;
-            if (row < 8U && column < 8U) {
-                expected = block0[row * 8U + column];
-            } else if (row >= 8U && column >= 8U) {
-                expected = block1[(row - 8U) * 5U + (column - 8U)];
-            }
-            ASSERT_EQ(observed[row * 13U + column], expected);
-        }
-    }
-
-    // 全矩阵适配器：收到全 C → 按物种偏移切块（跨物种块外元素丢弃）。
-    std::vector<double> full(169U, 0.0);
-    for (std::size_t index = 0; index < full.size(); ++index) {
-        full[index] = 0.125 * static_cast<double>(index + 1U);
-    }
-    scope.push_kb_c_full(full);
-    for (std::size_t row = 0; row < 8U; ++row) {
-        for (std::size_t column = 0; column < 8U; ++column) {
-            ASSERT_EQ(scope.kb_c_block(0)[row * 8U + column], full[row * 13U + column]);
-        }
-    }
-    for (std::size_t row = 0; row < 5U; ++row) {
-        for (std::size_t column = 0; column < 5U; ++column) {
-            ASSERT_EQ(scope.kb_c_block(1)[row * 5U + column], full[(row + 8U) * 13U + column + 8U]);
-        }
-    }
-    EXPECT_THROW(scope.push_kb_c_full(std::span<const double>(full.data(), full.size() - 1U)),
-                 std::invalid_argument);
+    // 25e-3b：全矩阵观测重建 / 全矩阵适配器已删（块存储是唯一权威口径）。
 
     // prepare_kb 重入（forces 已备料）保留逐物种块划分（不退回单块）。
     scope.prepare_kb(flat, 1);

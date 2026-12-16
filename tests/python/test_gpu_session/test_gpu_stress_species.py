@@ -213,8 +213,12 @@ def _reference_state(session, bags, ewald, occupations, kweights, case, vxc_g) -
     }
 
 
-def _expected_staging_bytes(bags, counts, ranks, npt: int, ewald: dict) -> int:
-    """逐物种 staging 的期望 device 字节数（从 UPF/ewald 事实独立推算，不读被测对象）。"""
+def _expected_staging_bytes(bags, counts, npt: int, ewald: dict) -> int:
+    """逐物种 staging 的期望 device 字节数（从 UPF/ewald 事实独立推算，不读被测对象）。
+
+    25e-3b：E 组耦合槽（D_κ）已删 ⇒ 期望不含 ``rank_κ²`` 项；应力核消费 kb 组的驻留耦合块
+    （kb 组字节计入 ``allocate_kb`` 的增量，不在 ``allocate_stress`` 增量内）。
+    """
     total = npt * (3 * 8 + 8 + 16)  # g_cart / g_squared / vxc_g
     total += npt * 16 * len(bags)  # 逐物种 S_κ
     for kappa, bag in enumerate(bags):
@@ -222,7 +226,6 @@ def _expected_staging_bytes(bags, counts, ranks, npt: int, ewald: dict) -> int:
         total += mesh * 8 * 2  # V_loc,κ + ρ_c,κ
         total += int(counts[kappa]) * 3 * 8  # positions_κ
         total += 8  # Z_κ（长 1 标量槽）
-        total += int(ranks[kappa]) ** 2 * 8  # D_κ
     g_rows = int(np.asarray(ewald["g_cart"]).reshape(-1, 3).shape[0])
     pair = int(np.asarray(ewald["pair_distances"]).reshape(-1).size)
     return total + g_rows * (3 * 8 + 8 + 16) + pair * (3 * 8 + 8 + 8)
@@ -525,7 +528,7 @@ def test_nlcc_off_leaves_the_term_at_zero(stage) -> None:
 def test_residency_bytes_tracks_per_species_staging(stage) -> None:
     """``residency_bytes`` 必须反映逐物种 staging 增量（8 GB 预算诊断；禁藏 host 内存不记账）。"""
     expected = _expected_staging_bytes(
-        stage["bags"], stage["counts"], stage["ranks"], stage["npt"], stage["ewald"]
+        stage["bags"], stage["counts"], stage["npt"], stage["ewald"]
     )
     delta = int(stage["residency_after"]) - int(stage["residency_before"])
     assert delta == expected, f"逐物种 staging 增量 {delta} != 期望 {expected}"
@@ -537,7 +540,6 @@ def test_staging_slots_pin_per_species_semantics(stage) -> None:
     session = stage["session"]
     assert int(impl.stress_nspecies) == len(stage["bags"])
     g_rows = stress_g_cart_rows(session)
-    couplings = np.asarray(session.kb_c(), dtype=np.float64)
     positions = np.asarray(stage["positions"], dtype=np.float64).reshape(-1, 3)
     index = np.asarray(stage["index"], dtype=np.int64)
     offset = 0
@@ -558,14 +560,14 @@ def test_staging_slots_pin_per_species_semantics(stage) -> None:
         assert np.array_equal(
             np.asarray(impl.stress_local_radial(kappa)), np.asarray(bag["local"])
         )
-        # 25e-2b：E 组 coupling 槽 GPU 零装填零读取（应力核消费 F 组耦合块 kb_c_block）；
-        # kb_c() 观测重建 = 块存储的物种对角块（非零，形状 == rank_κ²）。
-        assert not np.any(np.asarray(impl.stress_kb_coupling(kappa))), kappa
-        block = couplings[offset: offset + rank, offset: offset + rank]
+        # 25e-3b：E 组 coupling 槽已删（应力核消费驻留耦合块 kb_c_block，非零且形状 rank_κ²）。
+        assert not hasattr(session, "stress_kb_coupling")
+        assert not hasattr(impl, "stress_kb_coupling")
+        block = np.asarray(session.kb_c_block(kappa), dtype=np.float64)
         assert block.shape == (rank, rank) and np.any(block)
         assert np.any(np.asarray(impl.stress_core_radial(kappa))) == (bag["nlcc"] is not None)
         offset += rank
-    assert offset == couplings.shape[0] == np.asarray(session.kb_p(0)).shape[1]
+    assert offset == np.asarray(session.kb_p(0)).shape[1]
     ranks = [int(impl.stress_species_kb_rank(kappa)) for kappa in range(len(stage["bags"]))]
     assert [(block.start, block.stop) for block in _species_columns(impl, len(ranks))] == [
         (0, ranks[0]),

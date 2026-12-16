@@ -20,7 +20,6 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from adm.scf.density import calc_rho_from_atomic, calc_rho_from_core
-from adm.scf.hamiltonian import calc_kb_factorization
 from adm.scf.planewave import fft_g_to_grid
 from adm.scf.potential import (
     calc_structure_factor,
@@ -51,55 +50,6 @@ def _g_cart_grid(session: Session) -> NDArray[np.float64]:
     return scatter_rows(triples @ reciprocal, density_g_rows(session), mesh_point_count(session))
 
 
-def _kb_factorization(
-    species_bag: Sequence[dict],
-    species_index: NDArray[np.integer],
-    positions: NDArray[np.float64],
-    gk_cart: NDArray[np.float64],
-    *,
-    mapping: AtomicRadialFlattenedMapping,
-) -> tuple[NDArray[np.complex128], NDArray[np.float64]]:
-    """``P = hstack([P_κ])`` / ``C = blockdiag([C_κ])``（物种-major 列序，ADR-0033 决策5）。
-
-    物种 ``κ`` 只喂自己的原子位置（kernel 内的原子编号因此是物种局部编号）与自己的
-    betas/dij/mesh。``C`` 的跨物种块恒 0 ⇒ ``(1/Ω)·P·C·P†`` 恰为 ``Σ_κ (1/Ω)·P_κ·C_κ·P_κ†``。
-
-    **列偏移与块序（25f-3，ADR-0055 D1）**：物种列偏移从 ``mapping.type_column_offsets``
-    显式供值（块内秩 = ``nat_κ·Σ_l nrdl·(2l+1)``），块序按 mapping 的 ityp 升序；每物种
-    实际耦合块秩须与 mapping 列块秩一致（不符即 ``ValueError``，禁静默错位）。
-    """
-    if len(species_bag) != mapping.ntyp:
-        raise ValueError(
-            f"species_bag 物种数 {len(species_bag)} != mapping.ntyp {mapping.ntyp}"
-        )
-    index = np.asarray(species_index)
-    points = np.asarray(positions, dtype=np.float64)
-    offsets = mapping.type_column_offsets
-    blocks: list[tuple[NDArray[np.complex128], NDArray[np.float64]]] = []
-    for ityp in range(mapping.ntyp):
-        pseudopotential = species_bag[ityp]
-        projectors, coupling = calc_kb_factorization(
-            pseudopotential["nonlocal"]["beta"],
-            pseudopotential["nonlocal"]["dij"],
-            points[index == ityp],
-            gk_cart,
-            pseudopotential["mesh"]["r"],
-            pseudopotential["mesh"]["rab"],
-        )
-        expected = int(offsets[ityp + 1]) - int(offsets[ityp])
-        if projectors.shape[1] != expected or coupling.shape != (expected, expected):
-            raise ValueError(
-                f"物种 {ityp} 的 KB 块秩与 mapping 列块秩 {expected} 不符"
-                f"（P {projectors.shape[1]} / C {coupling.shape}）"
-            )
-        blocks.append((projectors, coupling))
-    coupling_all = np.zeros((int(mapping.rank), int(mapping.rank)), dtype=np.float64)
-    for ityp, (_, coupling) in enumerate(blocks):
-        span = slice(int(offsets[ityp]), int(offsets[ityp + 1]))
-        coupling_all[span, span] = coupling
-    return np.hstack([projectors for projectors, _ in blocks]), coupling_all
-
-
 def _kb_coupling_blocks(
     species_bag: Sequence[dict], mapping: AtomicRadialFlattenedMapping
 ) -> list[NDArray[np.float64]]:
@@ -108,7 +58,7 @@ def _kb_coupling_blocks(
     直接由 UPF ``dij`` + mapping 列序组装（不算 P、不跑因子分解）：KB 列序
     ``l 升序 → m=−l..+l → atom → projector`` 下，每个 ``(l, m, atom)`` 的投影子子块是
     ``dij`` 里同 ``l`` 的连续 ζ 段（UPF β 原序 = mapping 通道序，构建期已校验），跨 m/跨 l/
-    跨原子恒 0。与 :func:`_kb_factorization` 的耦合块逐位一致，但不依赖占位波矢分解。
+    跨原子恒 0。上游驻留 P 的因子分解核是 :func:`adm.scf.hamiltonian.calc_kb_factorization`。
     """
     if len(species_bag) != mapping.ntyp:
         raise ValueError(f"species_bag 物种数 {len(species_bag)} != mapping.ntyp {mapping.ntyp}")
@@ -158,7 +108,8 @@ def _kb_resident_context(session: Session) -> object | None:
     - MPI 轨（25e-1b）：客户端实现对象暴露 25e-1a RPC 新 op 面（``kb_from_pwproj`` /
       ``prepare_kb_from_pwproj`` / ``push_kb_c_block``）→ 返回该实现对象（同名方法直调）；
     - GPU 轨（25e-2b）：实现对象暴露 ``_kb_resident_face()``（三接口驻留对象，device 算 P）→
-      返回之；``None`` 只余非驻留轨（无该面）。
+      返回之；三轨（threads / MPI / GPU）均有该面，``None`` 即非法轨（25e-3b 起旧 Python
+      算 P 路径已删，调用方遇 ``None`` 直接报错）。
     """
     owner = getattr(session, "_impl", session)
     context = getattr(owner, "_context", None)
@@ -204,39 +155,11 @@ def _init_kb_resident(
         session.push_g_shifted(ik, triples @ reciprocal + vectors[ik])
         shifted = np.asarray(session.g_shifted(ik))
         session.push_kinetic(ik, 0.5 * np.einsum("ij,ij->i", shifted, shifted))
-        # 驻留原语内部先 pwproj(ik) 再列序置换覆盖写 kb_p(ik)；禁 push_kb_p（ADR-0053 D3）。
+        # 驻留原语内部先 pwproj(ik) 再列序置换覆盖写 kb_p(ik)；禁 Python 算 P（ADR-0053 D3）。
         resident.kb_from_pwproj(ik)
     # 25f-4：逐物种 D_κ 小块直推（UPF dij + mapping 列序，不跑分解、不物化全 C）。
     for kappa, block in enumerate(_kb_coupling_blocks(species_bag, mapping)):
         resident.push_kb_c_block(kappa, block.reshape(-1))
-
-
-def _init_kb_legacy(
-    session: Session,
-    species_bag: Sequence[dict],
-    species_index: NDArray[np.integer],
-    positions: NDArray[np.float64],
-    vectors: NDArray[np.float64],
-    reciprocal: NDArray[np.float64],
-) -> None:
-    """旧路径（``resident_p=False`` oracle/参考环）：逐 k Python 算 P 再 push。
-
-    MPI 生产轨 25e-1b、GPU 生产轨 25e-2b 起均走驻留路（旧路退役）；本函数保留仅供
-    ``resident_p=False`` 显式固定（参考环逐位基线，ADR-0053 D2），push 通道删除归 25e-3。
-    mapping（纯 Python 小元数据，轨无关）在物种袋 + species_index 上一次性构建，供
-    :func:`_kb_factorization` 的物种列偏移/块序（不依赖 session/C++ context）。
-    """
-    mapping = _species_mapping(species_bag, species_index)
-    for ik in range(int(session.nk)):
-        triples = np.asarray(session.map_wave(ik).g_miller_index, dtype=np.float64).reshape(-1, 3)
-        session.push_g_shifted(ik, triples @ reciprocal + vectors[ik])
-        shifted = np.asarray(session.g_shifted(ik))
-        session.push_kinetic(ik, 0.5 * np.einsum("ij,ij->i", shifted, shifted))
-        projectors, coupling = _kb_factorization(
-            species_bag, species_index, positions, shifted, mapping=mapping
-        )
-        session.push_kb_p(ik, projectors)
-        session.push_kb_c(coupling)
 
 
 def init_gplusk_ekin_kb(
@@ -245,8 +168,6 @@ def init_gplusk_ekin_kb(
     species_index: NDArray[np.integer],
     positions: NDArray[np.float64],
     k_cart: NDArray[np.float64],
-    *,
-    resident_p: bool = True,
 ) -> None:
     """逐 k 填 ``kinetic = |G+k|²/2``、``g_shifted = G+k``、``kb_p(ik)``、逐物种耦合块 ``D_κ``（写驻留，无返回）。
 
@@ -257,54 +178,31 @@ def init_gplusk_ekin_kb(
       - ``kb_p(ik)``：``(ng_w(ik), kb_rank)`` complex128，KB 投影子矩阵 ``P``（``⟨G+k|β⟩`` 列序
         物种-major）。
       - 耦合块 ``D_κ``（``ntyp`` 个 per-species ``(rank_κ, rank_κ)`` float64，Hartree；KB 列序，
-        跨物种块外恒 0 不物化）；``kb_c()`` 是观测 accessor，从块重建全矩阵（FETCH/观测用）。
+        跨物种块外恒 0 不物化）；观测面是 ``kb_c_block(kappa)``（全矩阵观测 25e-3b 已删）。
 
     前置：``setup`` + ``allocate_eigensolve`` / ``allocate_kb`` / ``allocate_forces``（视图存在）+
     位置/赝势事实已备。时间尺度：**每 setup 一次**（这些量只依赖几何与赝势，SCF 迭代内不变）。
     先写驻留视图再从视图读回喂 kernel，故下游消费的正是这里填的值（零拷贝；MPI 轨 push 是
     scatterv，语义同）。
 
-    **轨道分派（25d-2 / 25e-1b）**：能力判据 = 驻留 ``kb_from_pwproj`` 接口面存在
-    （:func:`_kb_resident_context`：threads 驻留 context / MPI 25e-1a RPC op 面）⇒ ``P`` 在
-    驻留侧就地算（小径向表下行 → 驻留算 P → 列序置换写既有 ``kb_p``），**Python 不再算 P 也不
-    push_kb_p/push_kb_c**（ADR-0053 D3）；``positions`` 入参仍由本函数写入驻留位，供驻留投影用。
-    GPU 轨（25e-2b）同走驻留路（device 算 P，D 径向装填退役）；``resident_p=False`` 显式固定
-    旧路径——Python 参考/oracle（``reference_scf``）合法持有 G 规模数组（ADR-0053 D2），其逐位
-    基线不随生产轨切换（push 通道删除 = 25e-3）。
+    **三轨驻留算 P（25d-2 / 25e-1b / 25e-2b；25e-3b 旧路删除闭合）**：能力判据 = 驻留
+    ``kb_from_pwproj`` 接口面存在（:func:`_kb_resident_context`：threads 驻留 context /
+    MPI 25e-1a RPC op 面 / GPU device 面）⇒ ``P`` 在驻留侧就地算（小径向表下行 → 驻留算 P →
+    列序置换写既有 ``kb_p``），**Python 不算 P 也不 push 全矩阵 P/C**（ADR-0053 D3 / ADR-0055 D3）；
+    ``positions`` 入参仍由本函数写入驻留位，供驻留投影用。旧 Python 算 P 路径（参考环旧路）
+    随 25e-3b 删除：``_reference.py`` 参考环也消费驻留 P。
     """
     reciprocal = np.asarray(session.reciprocal(), dtype=np.float64).reshape(3, 3)
     vectors = np.asarray(k_cart, dtype=np.float64)
     if vectors.shape != (int(session.nk), 3):
         raise ValueError(f"k_cart must be ({int(session.nk)}, 3), got {vectors.shape}")
-    resident = _kb_resident_context(session) if resident_p else None
-    if resident is not None:
-        _init_kb_resident(session, resident, species_bag, species_index, positions, vectors, reciprocal)
-    else:
-        _init_kb_legacy(session, species_bag, species_index, positions, vectors, reciprocal)
-
-
-def _fill_radial_tables(session: Session, kappa: int, pseudopotential: dict) -> None:
-    """逐物种 D 组径向表：β 径向（``r·β(r)`` 原样串联）、``D_ij``、径向网格/权重。
-
-    **三轨生产已退役**（25e-1b MPI、25e-2b GPU；D 径向装填三轨零调用）：D 槽定义保留至
-    25e-3 删除；仅跨轨 harness 方案 A 显式装满 D 四场（传输覆盖不减、断言不弱化）与同源对照
-    可用本函数。
-    """
-    mesh = pseudopotential["mesh"]
-    session.push_beta_radial(
-        kappa,
-        np.concatenate(
-            [
-                np.asarray(item["radial"], dtype=np.float64).ravel()
-                for item in pseudopotential["nonlocal"]["beta"]
-            ]
-        ),
-    )
-    session.push_projector_coupling(
-        kappa, np.asarray(pseudopotential["nonlocal"]["dij"], dtype=np.float64).ravel()
-    )
-    session.push_grid_radius(kappa, np.asarray(mesh["r"], dtype=np.float64))
-    session.push_grid_weights(kappa, np.asarray(mesh["rab"], dtype=np.float64))
+    resident = _kb_resident_context(session)
+    if resident is None:
+        raise RuntimeError(
+            "init_gplusk_ekin_kb 需要驻留算 P 接口面（kb_from_pwproj / _kb_resident_face）："
+            "三轨（threads/MPI/GPU）均有；旧 Python 算 P 路径 25e-3b 已删"
+        )
+    _init_kb_resident(session, resident, species_bag, species_index, positions, vectors, reciprocal)
 
 
 def _fill_form_factors(
@@ -352,18 +250,15 @@ def _fill_form_factors(
 def init_kbproj_vloc_core_tables(session: Session, species_bag: Sequence[dict]) -> None:
     """逐物种填 ragged flat 表与形状因子表（setup 期一次，须在 ``allocate_forces`` 之后）。
 
-    写入量（按物种 ``κ`` 索引；本函数无返回，全部落驻留；**D 组径向四槽三轨零填装**）：
+    写入量（按物种 ``κ`` 索引；本函数无返回，全部落驻留）：
 
-    - D 组径向四槽（``beta_radial``/``projector_coupling``/``grid_radius``/``grid_weights``）：
-      **三轨生产均零装填**（25e-2b GPU D 径向装填退役；径向表统一走 pwproj F 组
-      ``init_pwproj_tables``，槽定义保留至 25e-3 删除）；
     - ``vloc_form_factor(kappa)``：``(ng_d,)`` complex128，**单位结构因子**的局域赝势形状因子
       ``Ṽ_loc(G)``（Hartree；``S_κ`` 由 :func:`calc_vh_vloc_vxc` 逐物种乘上）；
     - ``core_form_factor(kappa)``：``(ng_d,)`` complex128，NLCC 芯形状因子（``presence=0`` 的物种
       槽长为 **0**——空表即"无芯"，与 C++ 不分配该槽同形）。
 
-    **分轨（25d-3b / 25e-1b / 25e-2b）**：三轨都只填形状因子（D 组径向四槽零装填；径向表
-    由 :func:`init_pwproj_tables` 走 pwproj F 组）。
+    **分轨（25d-3b / 25e-1b / 25e-2b / 25e-3b）**：三轨都只填形状因子（D 组径向四槽 25e-3b
+    已删；径向表由 :func:`init_pwproj_tables` 走 pwproj F 组）。
 
     前置：``allocate_forces``（ragged 槽存在）+ ``allocate_potential``（density G 行序）。时间尺度：
     **每 setup 一次**（只依赖赝势事实与几何）。

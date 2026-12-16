@@ -111,7 +111,7 @@ StressStatus context_stress_kinetic(CpuCalculationContext& context, std::size_t 
 // MPI dispatch（25e-1b）均传 F 组（pwproj）视图（单核双源入参收敛）。
 // **耦合块单核双源（25f-4 / ADR-0055 D2，显式入参）**：`channel_coupling` 传物种 kappa 的
 // `(rank_κ, rank_κ)` 耦合块——threads 绑定与 MPI dispatch（25e-1b）均传驻留逐物种耦合块
-// `kb_c_block(kappa)`；E 组 `stress_kb_coupling(kappa)` 槽零读取（槽定义删除归 25e-3）。
+// `kb_c_block(kappa)`；E 组耦合槽 25e-3b 已删。
 // 禁第二套应力核。`kappa` 缺省 0 = 单物种退化（既有调用逐字不变）。
 StressStatus context_stress_nonlocal(
     CpuCalculationContext& context, std::size_t ik, std::span<const double> occupation,

@@ -253,28 +253,50 @@ def test_forces_stress_scratch_slots_are_accounted_and_filled(stage):
     )
 
 
-def test_forces_chain_ignores_d_radial_and_e_coupling_slots(stage):
-    """25e-2b/2c 消费层：forces 与 stress_nonlocal 只读 F 组径向槽 + ``kb_c_block``。
+def test_forces_chain_consumes_kb_blocks_and_drops_d_e_slots(stage):
+    """25e-2b/2c + 25e-3b 消费层：forces 与 stress_nonlocal 消费驻留 ``kb_c_block``；D/E 槽已删。
 
-    D 径向四槽与 E 组 ``stress_kb_coupling`` 写垃圾后同输入两次调用逐位相同（禁误读 D/E 槽）。
+    钉消费：把驻留耦合块清零后 forces / stress_nonlocal 必须改变（禁旁路读别处），恢复后逐位回基线；
+    并断言 D 径向四槽与 E 组耦合槽的访问器/写点在 facade 与 GPU 实现上均不存在。
     """
     session = stage["session"]
     impl = _impl(session)
+    for name in (
+        "beta_radial", "projector_coupling", "grid_radius", "grid_weights",
+        "push_beta_radial", "push_projector_coupling", "push_grid_radius", "push_grid_weights",
+        "stress_kb_coupling", "push_stress_kb_coupling",
+    ):
+        assert not hasattr(session, name), name
+        assert not hasattr(impl, name), name
     arguments = _forces_arguments(stage)
     _, before = impl.forces(*arguments)
-    session.push_beta_radial(0, np.full_like(session.beta_radial(0), 7.5))
-    session.push_projector_coupling(0, np.full_like(session.projector_coupling(0), 5.5))
-    session.push_grid_radius(0, np.full_like(session.grid_radius(0), 3.25))
-    session.push_grid_weights(0, np.full_like(session.grid_weights(0), 1.5))
+    assert np.any(np.asarray(before)), "基线与力须非零（否则消费对照没有区分度）"
+    face = impl._kb_resident_face()
+    block = np.asarray(impl.kb_c_block(0), dtype=np.float64).copy()
     rank = int(impl.stress_species_kb_rank(0))
-    session.push_stress_kb_coupling(0, np.full(rank * rank, 13.0))
-    _, after = impl.forces(*arguments)
-    assert np.array_equal(np.asarray(before), np.asarray(after))
-    occupations = stage["occupations"]
-    columns = _species_columns(impl, 1)
-    overlap = (
-        np.asarray(session.wfc(0), dtype=np.complex128)[: occupations[0].size]
-        @ np.conj(np.asarray(session.kb_p(0), dtype=np.complex128)[:, columns[0]])
+    assert block.size == rank * rank
+    face.push_kb_c_block(0, np.zeros(block.size, dtype=np.float64))
+    try:
+        _, zeroed = impl.forces(*arguments)
+        assert not np.array_equal(np.asarray(zeroed), np.asarray(before)), (
+            "驻留耦合块清零后 forces 不变 ⇒ 未消费 kb_c_block"
+        )
+        occupations = stage["occupations"]
+        columns = _species_columns(impl, 1)
+        overlap = (
+            np.asarray(session.wfc(0), dtype=np.complex128)[: occupations[0].size]
+            @ np.conj(np.asarray(session.kb_p(0), dtype=np.complex128)[:, columns[0]])
+        )
+        status_zero, zero_stress = impl.stress_nonlocal(0, occupations[0], [SI_ANGULAR], overlap, 0)
+        assert int(status_zero) == 0
+    finally:
+        face.push_kb_c_block(0, block.reshape(-1))
+    _, restored = impl.forces(*arguments)
+    assert np.array_equal(np.asarray(restored), np.asarray(before))
+    status_back, restored_stress = impl.stress_nonlocal(
+        0, occupations[0], [SI_ANGULAR], overlap, 0
     )
-    status, _ = impl.stress_nonlocal(0, occupations[0], [SI_ANGULAR], overlap, 0)
-    assert int(status) == 0
+    assert int(status_back) == 0
+    assert not np.array_equal(np.asarray(zero_stress), np.asarray(restored_stress)), (
+        "驻留耦合块清零后 stress_nonlocal 不变 ⇒ 未消费 kb_c_block"
+    )

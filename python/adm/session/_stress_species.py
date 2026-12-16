@@ -17,8 +17,8 @@
 - **NLCC 无芯物种跳过**：无 ``PP_NLCC`` 段的物种其 ``stress_core_radial(kappa)`` 槽留全 0
   （staging 契约），驱动层按"全 0 表 = 无芯"跳过该项（贡献 0，不报错）。
 - **KB 列序**：``kb_p(ik)`` 是**物种-major** 块对角；耦合块 ``D_κ``（25f-4 起 threads / 25e-1b
-  、25e-2b 起 GPU 消费驻留块 ``kb_c_block(kappa)``；E 组 ``stress_kb_coupling(kappa)``
-  三轨零装填零读取临时态）同序 ⇒ ``becp_κ = c†P[:, 块]`` 与该物种投影子列序一致。
+  、25e-2b 起 GPU 消费驻留块 ``kb_c_block(kappa)``；E 组耦合槽 25e-3b 已删）同序 ⇒
+  ``becp_κ = c†P[:, 块]`` 与该物种投影子列序一致。
 
 范围：``nspin ∈ {1, 2}`` × ``xc ∈ {lda_pz, pbe}`` / NCPP / 任意物种数，**threads / GPU / MPI 三轨
 同形**（逐物种原语面 ``stress_species_*`` + ``kappa`` 参数：threads 是 C++ 驻留能力，GPU 是 device
@@ -41,7 +41,6 @@ from adm.scf.stress_analytic import StressAnalytic, calc_stress_nlcc_core_energy
 
 from ._stress import (
     _channel_occupations,
-    _f_group_track,
     _fill_ewald_staging,
     _global_terms,
     _radial_grids,
@@ -119,14 +118,9 @@ def _require_tables(session, kappa: int, pseudopotential) -> int:
     """
     mesh = int(np.asarray(pseudopotential["mesh"]["r"]).size)
     projectors = len(pseudopotential["nonlocal"]["beta"])
-    if _f_group_track(session):
-        radial_slot = int(np.asarray(session.pwproj_grid_radius(int(kappa))).size)
-        projector_slot = int(np.asarray(session.pwproj_angular_momenta(int(kappa))).size)
-        source = "pwproj F 组（allocate_pwproj / init_pwproj_tables）"
-    else:
-        radial_slot = int(session.stress_species_radial_size(int(kappa)))
-        projector_slot = int(session.stress_species_projector_count(int(kappa)))
-        source = "staging 槽"
+    radial_slot = int(np.asarray(session.pwproj_grid_radius(int(kappa))).size)
+    projector_slot = int(np.asarray(session.pwproj_angular_momenta(int(kappa))).size)
+    source = "pwproj F 组（allocate_pwproj / init_pwproj_tables）"
     if mesh != radial_slot:
         raise ValueError(
             f"物种 {kappa} 的径向网格 {mesh} 点与 {source} {radial_slot} 点不一致："
@@ -155,12 +149,10 @@ def _require_rank(session, kappa: int, atoms: int, pseudopotential, rank: int) -
 def _fill_species_tables(
     session, pseudopotentials, index: np.ndarray, positions: np.ndarray, g_cart: np.ndarray
 ) -> None:
-    """逐物种槽位：``S_κ``/``V_loc,κ``/``positions_κ``/``Z_κ``/``D_κ``（各写自己那一槽）。
+    """逐物种槽位：``S_κ``/``V_loc,κ``/``positions_κ``/``Z_κ``（各写自己那一槽）。
 
-    ``D_κ`` 槽 = E 组 coupling **零装填临时态**（25f-4 / 25e-1b / 25e-2b）：三轨都零装填
-    （应力核直接消费驻留逐物种耦合块 ``kb_c_block(kappa)``）；槽定义删除归 25e-3。
+    E 组耦合槽 25e-3b 已删：应力核直接消费驻留逐物种耦合块 ``kb_c_block(kappa)``。
     """
-    f_group = _f_group_track(session)
     offset = 0
     for kappa, pseudopotential in enumerate(pseudopotentials):
         subset = positions[index == kappa]
@@ -174,11 +166,6 @@ def _fill_species_tables(
         session.push_stress_valence_charge(
             kappa, float(pseudopotential["header"]["z_valence"])
         )
-        if not f_group:
-            # 非 F 轨死支（三轨都有 pwproj F 组 ⇒ 不可达）：耦合按物种块读（25e-3a 块观测面），
-            # 不再经 kb_c() 全矩阵重建。
-            block = np.asarray(session.kb_c_block(kappa), dtype=np.float64)
-            session.push_stress_kb_coupling(kappa, block.reshape(-1))
         offset += rank
     if offset != int(session.kb_rank):
         raise ValueError(

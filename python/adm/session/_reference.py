@@ -76,7 +76,6 @@ from ._reference_spin import (
     _stress_fields,
 )
 from ._staging import (
-    _kb_resident_context,
     _mapping_channels,
     _species_mapping,
     calc_vh_vloc_vxc,
@@ -211,13 +210,9 @@ def _stage(
     fill_forces_staging(session, species, species_index, positions)
     # 三轨（threads 25d-3b / MPI 25e-1b / GPU 25e-2b）应力/力径向表消费 pwproj F 组：参考环
     # 也须备好 F 组 A 路线表，调用序 allocate_forces → allocate_pwproj（本函数内）→ allocate_stress。
-    if _kb_resident_context(session) is not None:
-        init_pwproj_tables(session, species)
-    # Python 参考/oracle 路径固定旧式 staging（ADR-0053 D2：参考实现合法持有 G 规模数组），
-    # 保证 reference_scf 终态逐位基线不随生产 threads 轨的驻留算 P 切换而漂移（25d-2）。
-    init_gplusk_ekin_kb(
-        session, species, species_index, positions, kpoints["k_cart"], resident_p=False
-    )
+    # 25e-3b：参考环切驻留算 P（旧 Python 算 P 路径删除闭合）⇒ F 组表备料无条件化。
+    init_pwproj_tables(session, species)
+    init_gplusk_ekin_kb(session, species, species_index, positions, kpoints["k_cart"])
     has_core = use_nlcc and any(pseudopotential["nlcc"] is not None for pseudopotential in species)
     rho_core_grid = np.zeros(mesh_point_count(session)) if has_core else None
     init_rho_from_atomic(session, species, species_index, positions, rho_core_grid)

@@ -1,15 +1,15 @@
 """单一权威驻留场 registry —— "有哪些驻留场、各是什么物理量"的唯一来源（ADR-0042 D9）。
 
 权威 schema：``docs/design/mcp-metadata-schema.md`` §4。本表合并三处既有字段表
-（``session/_gpu/fields.py`` 27 项设备组、``session/_mpi/fields.py`` 41 项、``rpc/ops.py`` 的
+（``session/_gpu/fields.py`` 设备组、``session/_mpi/fields.py`` 39 项、``rpc/ops.py`` 的
 ``FIELD_*`` 常量），并**消除已知不一致**：
 
 - ``potential_g``（GPU 独有内部势槽）：登记为 **gpu-only**，threads/mpi 轨 ``inspect_field``
   报「不可达」错误 metadata + 替代字段提示（``hint``）；
 - ``hpsi_rotated``（有驻留场、无公开访问器）：登记为 **internal-only**，不经 ``inspect_field`` 暴露。
 
-**stress 组**（15 项 E 组 staging）是第四类：三轨都有同名读写访问器，但 GPU 轨的载体是 host
-staging（``_gpu/workspace.StressStaging``）而非 device prepare 组 ⇒ 这 15 个名字**不在**
+**stress 组**（14 项 E 组 staging）是第四类：三轨都有同名读写访问器，但 GPU 轨的载体是 host
+staging（``_gpu/workspace.StressStaging``）而非 device prepare 组 ⇒ 这 14 个名字**不在**
 ``_gpu/fields.py`` 的设备组表里（一致性测试按 group 豁免，全名集比较排除本组）。
 
 三处既有表**保留**为传输映射（gpu 的 prepare 组 / mpi 的 field_id 与归并口径 / rpc 的 op 码），
@@ -51,14 +51,11 @@ NPT_SPECIES = "npt_species"
 NGW = "ngw"
 NGW3 = "ngw3"
 NGW_KBRANK = "ngw_kb_rank"
-KBRANK2 = "kb_rank_sq"
 NBAND_NGW = "nband_ngw"
 NBAND = "nband"
 NATOM3 = "natom3"
 NATOM = "natom"
 SPECIES_NMESH = "species_nmesh"
-SPECIES_BETA = "species_nproj_nmesh"
-SPECIES_NPROJ2 = "species_nproj_sq"
 #: 应力组专用（E 组 staging）：单张径向表 / Ewald G 球表 / Ewald 对表（三者本地不可知 ⇒ 元素数 0）。
 NMESH = "nmesh"
 EWALD_G = "ewald_g"
@@ -155,11 +152,11 @@ _SLAB_R = "density 实空间行序（C++ slab 布局；非 C-order 网格，须�
 _SLAB_G = "density 倒空间行序（含 padding 全网格，FFT 频率序）"
 _STICK_G = "wave 布局球内行序（行号 ↔ global G 下标见 map_wave(ik)）"
 
-#: 权威驻留场表（名 → 登记行）。49 项 = 既有 48 项（device 组公共（含 internal-only
-#: ``hpsi_rotated``）+ gpu-only ``potential_g`` + 15 项 **stress 组**（E 组 staging；GPU 轨载体是
-#: host staging 而非 device prepare 组，故不在 ``_gpu/fields.py`` 的设备表里）+ 6 项 **pwproj 组**
-#: （F 组 staging/输出；threads + mpi 轨可达（25e-1b），GPU 无 F 组故不在三轨 device 传输表里））
-#: + 逐物种 **``kb_c_block``**（25e-3a 公开块观测面；GPU/MPI 传输表本就有该场）。
+#: 权威驻留场表（名 → 登记行）。43 项（25e-3b 删全矩阵 KB 耦合观测 + D 径向四槽 + E 组耦合槽）
+#: = device 组公共（含 internal-only ``hpsi_rotated``）+ gpu-only ``potential_g`` + 14 项
+#: **stress 组**（E 组 staging；GPU 轨载体是 host staging 而非 device prepare 组，故不在
+#: ``_gpu/fields.py`` 的设备表里）+ 6 项 **pwproj 组**（F 组 staging/输出）+ 逐物种
+#: **``kb_c_block``**（25e-3a 公开块观测面）。
 FIELDS: dict[str, FieldSpec] = {
     spec.name: spec
     for spec in (
@@ -215,14 +212,12 @@ FIELDS: dict[str, FieldSpec] = {
            normalization="笛卡尔分量，逐行 (gx, gy, gz)", layout="球内 (ng_w(ik), 3) C 连续"),
         _f("kb_p", np.complex128, NGW_KBRANK, KPOINT, SPACE_RECIPROCAL, "dimensionless", "kb", "P",
            "KB 投影子矩阵 P[G,(a,i)]=β̃_i(G+k)e^{-i(G+k)·R_a}",
-           ("hpsi", "eigensolve", "forces"), pushable=True,
-           normalization="H_KB=(1/Ω)·P·C·P†（矩阵自由，不物化 ng×ng）",
+           ("hpsi", "eigensolve", "forces"),
+           normalization="H_KB=(1/Ω)·P·C·P†（矩阵自由，不物化 ng×ng）；P 由驻留侧就地算、"
+                         "无生产 push 通道（25e-3b 删）",
            layout="球内 (ng_w(ik), kb_rank) C 连续"),
-        _f("kb_c", np.float64, KBRANK2, NONE, SPACE_TABLE, "Hartree", "kb", "D_ij",
-           "KB 耦合矩阵（块对角，跨物种块恒 0）", ("hpsi", "eigensolve", "forces"), pushable=True,
-           normalization="只依赖赝势（与 k/几何无关）", layout="(kb_rank, kb_rank) 行主序"),
         _f("kb_c_block", np.float64, SPECIES_KBRANK2, SPECIES, SPACE_TABLE, "Hartree", "kb",
-           "D_κ", "物种 KB 耦合块（25f-4 起单一权威驻留存储；kb_c() 的物种对角块；只读观测）",
+           "D_κ", "物种 KB 耦合块（25f-4 起单一权威驻留存储；只读观测）",
            ("hpsi", "eigensolve", "forces"),
            normalization="块内容 = UPF dij 按 KB 列序的物种对角块（跨物种块外恒 0 不物化）",
            layout="(rank_κ²,) 一维行主序（read 访问器按 (rank_κ, rank_κ) 只读给出；无公开 push 面）"),
@@ -255,28 +250,7 @@ FIELDS: dict[str, FieldSpec] = {
         _f("charges", np.float64, NATOM, NONE, SPACE_TABLE, "dimensionless", "forces", "Z_κ(a)",
            "逐原子价电荷（N_e=Σ_a Z_κ(a) 是 SCF 守恒量；Ewald 与力共用口径）",
            ("forces", "set_positions_charges"), pushable=True, layout="(natom,) 一维"),
-        # D 组径向四槽（25d-3b / 25e-1b / 25e-2b）：三轨生产零装填（径向表统一走 pwproj F 组），
-        # 槽定义/协议条目保留至 25e-3 删除——故 backends={mpi, gpu}（gpu 自身 device 字段）。
-        _f("beta_radial", np.float64, SPECIES_BETA, SPECIES, SPACE_TABLE, "UPF table", "forces",
-           "r·β(r)", "物种 KB 投影子径向表（逐投影子串接的 ragged flat；MPI/GPU-only，threads 走 pwproj_radial）",
-           ("forces", "init_kbproj_vloc_core_tables"), pushable=True,
-           normalization="UPF PP_BETA 原样表（r·β(r)；径向测度另带 r，见 grid_weights）",
-           layout="逐物种 (nproj·nmesh,) 一维；各投影子 nmesh 可不同",
-           backends=frozenset({MPI, GPU})),
-        _f("projector_coupling", np.float64, SPECIES_NPROJ2, SPECIES, SPACE_TABLE, "Hartree", "forces",
-           "D_ij", "物种 KB 耦合矩阵（按行摊平；MPI/GPU-only，C++ 全链写-only）",
-           ("forces", "init_kbproj_vloc_core_tables"),
-           pushable=True, layout="逐物种 (nproj²,) 一维（读侧按 nproj×nproj reshape）",
-           backends=frozenset({MPI, GPU})),
-        _f("grid_radius", np.float64, SPECIES_NMESH, SPECIES, SPACE_TABLE, "Bohr", "forces", "r_k",
-           "物种赝势径向网格（UPF 自带，不插值；MPI/GPU-only，threads 走 pwproj_grid_radius）",
-           ("forces", "init_kbproj_vloc_core_tables"),
-           pushable=True, layout="逐物种 (nmesh,) 一维", backends=frozenset({MPI, GPU})),
-        _f("grid_weights", np.float64, SPECIES_NMESH, SPECIES, SPACE_TABLE, "Bohr^2", "forces", "w_k",
-           "径向求积权重（∫fdr≈Σ_k f(r_k)w_k；r² 已吸收进 r·β / 4πr²ρ 表；MPI/GPU-only，"
-           "threads 走 pwproj_grid_weights）",
-           ("forces", "init_kbproj_vloc_core_tables"), pushable=True,
-           layout="逐物种 (nmesh,) 一维", backends=frozenset({MPI, GPU})),
+        # D 组径向四槽（25d-3b / 25e-1b / 25e-2b）25e-3b 已删：径向表统一走 pwproj F 组。
         _f("vloc_form_factor", np.complex128, NPT, SPECIES, SPACE_RECIPROCAL, "Hartree", "forces",
            "Ṽ_κ(G)", "物种局域赝势形状因子（**单位**结构因子求值 S_κ≡1）",
            ("potential_grid", "forces", "init_kbproj_vloc_core_tables"), pushable=True,
@@ -339,7 +313,7 @@ FIELDS: dict[str, FieldSpec] = {
         _f("stress_local_radial", np.float64, NMESH, SPECIES, SPACE_TABLE, "Hartree", "stress",
            "V_loc,κ(r)", "物种 UPF 局域赝势径向表（局域/无规应力项的积分来源；逐物种一张表）",
            ("init_stress_staging", "calc_stress"), pushable=True,
-           normalization="UPF PP_LOCAL 原样表（**体**势；积分测度另带 r²，见 grid_weights）",
+           normalization="UPF PP_LOCAL 原样表（**体**势；积分测度另带 r²，见 pwproj_grid_weights）",
            layout="(nmesh_κ,) 一维（三轨 replicated：各 rank 同值）"),
         _f("stress_core_radial", np.float64, NMESH, SPECIES, SPACE_TABLE, "Bohr^-3", "stress",
            "ρ_c,κ(r)", "物种 UPF NLCC 芯密度径向表（NLCC 应力项专用；**体**密度；无芯物种留全 0）",
@@ -355,11 +329,6 @@ FIELDS: dict[str, FieldSpec] = {
            "stress", "Z_κ", "物种价电荷标量槽（局域项的有限 G=0 分量 α_Z,κ 由它定）",
            ("init_stress_staging", "calc_stress"), pushable=True,
            normalization="UPF PP_HEADER 的 z_valence（同物种各原子同值）", layout="(1,) 标量槽"),
-        _f("stress_kb_coupling", np.float64, SPECIES_KBRANK2, SPECIES, SPACE_TABLE, "Hartree",
-           "stress", "D_κ", "物种 KB 耦合对角块（⑤ 非局域项的秩 κ 块；与 kb_c 的物种块同序）",
-           ("init_stress_staging", "calc_stress"), pushable=True,
-           normalization="取 kb_c 的物种对角块（跨物种块恒 0，不进本槽）",
-           layout="(rank_κ²,) 一维行主序（三轨 replicated：各 rank 同值）"),
         _f("stress_ewald_g_cart", np.float64, EWALD_G3, NONE, SPACE_RECIPROCAL, "Bohr^-1", "stress",
            "G_ew", "Ewald G 球矢量表（全局表按 block 切给各 rank，禁 replicated——否则池归约按 P 倍计）",
            ("init_stress_staging", "calc_stress"), pushable=True,
@@ -438,8 +407,6 @@ def element_count(spec: FieldSpec, sizing: Sizing, index: int | None = None) -> 
         return int(sizing.natom)
     if shape == NATOM3:
         return 3 * int(sizing.natom)
-    if shape == KBRANK2:
-        return int(sizing.kb_rank) ** 2
     if shape == UNIT:
         return 1
     ngw = int(sizing.ng_w[int(index or 0)]) if sizing.ng_w else 0
@@ -471,14 +438,11 @@ def describe_shape(spec: FieldSpec) -> str:
         NGW: "(ng_w(ik),) 该 k 球内平面波数",
         NGW3: "(ng_w(ik), 3)",
         NGW_KBRANK: "(ng_w(ik), kb_rank)",
-        KBRANK2: "(kb_rank, kb_rank)",
         NBAND_NGW: "(nband, ng_w(ik))",
         NBAND: "(nband,)",
         NATOM3: "(natom, 3)",
         NATOM: "(natom,)",
         SPECIES_NMESH: "(nmesh,) 逐物种",
-        SPECIES_BETA: "(nproj·nmesh,) 逐物种 ragged flat",
-        SPECIES_NPROJ2: "(nproj²,) 逐物种",
         NMESH: "(nmesh_κ,) 逐物种一张径向表（UPF 自带网格）",
         SPECIES_ATOM3: "(natom_κ, 3) 逐物种原子子集（本地不可知）",
         SPECIES_KBRANK2: (

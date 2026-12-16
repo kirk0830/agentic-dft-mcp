@@ -67,7 +67,7 @@ def test_view_dtypes_and_shapes(si_resident) -> None:
     shifted = session.g_shifted(0)
     assert shifted.shape == (session.kinetic(0).size, 3)
     assert session.kb_p(0).shape == (session.kinetic(0).size, session.kb_rank)
-    assert session.kb_c().shape == (session.kb_rank, session.kb_rank)
+    assert session.kb_c_block(0).shape == (session.kb_rank, session.kb_rank)
     assert session.hpsi_apply(0).shape == session.wfc(0).shape
     assert session.wfc_back(0).shape == session.wfc(0).shape
 
@@ -93,7 +93,7 @@ def test_python_staging_is_consumed_by_cpp_hpsi() -> None:
     session.kinetic(0)[:] = kinetic
     session.g_shifted(0)[:] = 0.0
     session.kb_p(0)[:] = 0.0
-    session.push_kb_c(np.zeros((session.kb_rank, session.kb_rank)))
+    session._impl._context.push_kb_c_block(0, np.zeros(session.kb_rank * session.kb_rank))
     session.potential_grid_field()[:] = 0.0
 
     rng = np.random.default_rng(7)

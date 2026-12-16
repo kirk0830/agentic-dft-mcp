@@ -32,6 +32,15 @@ sic ``n_iterations`` 55 → 52、``energy`` -10.197659957285113 → -10.19765995
 多物种归约序变化致 52 元素中 4 个差 ≤2 ulp（max|Δ| 1.776e-15）；终态能量/自由能/熵/电子数/
 力/密度/本征值逐位不变，``si_gamma``/``si_multik`` 全字段逐位绿。其余 key 与标量逐字未动；
 参考环切驻留 P 的其余钉值重录归 25e-3b（已批准届时执行）。
+- 2026-12-16（25e-3b 参考环切驻留算 P，旧 Python 算 P 路径删除；用户批准面 = 本表
+≈21 钉值）：三个体系重录——``si_gamma`` ``energy`` -9.05281890706374 → -9.052818906974403
+（Δ=8.9e-11，``n_iterations`` 18 不变）；``si_multik`` ``energy`` → -9.684254184889193
+（Δ=-1.4e-14，19 不变）；``sic`` ``n_iterations`` 52 → 54、``energy`` → -10.197659957297047
+（Δ=-1.05e-11）。三体系的 6 个 sha256 中仅 ``occupation`` 未变，其余 5 个
+（``energy_history`` / ``drho_history`` / ``rho_grid`` / ``forces`` / ``evals``）均变；
+``entropy`` / ``n_electrons`` 不变。漂移为收敛门（``tol_energy`` 1e-8 / ``tol_drho`` 1e-8；
+sic 1e-10）内的停机点差（P 末 ulp 变化经 SCF 迭代放大，终态落点不同），容差级门
+（``test_oracle_match`` / MPI oracle ≤1e-8 / MCP e2e）全绿；对照表见任务卡 25e-3b 回传。
 """
 
 from __future__ import annotations
@@ -45,41 +54,41 @@ import pytest
 BASELINE = {
     "si_gamma": {
         "n_iterations": 18,
-        "energy": -9.05281890706374,
-        "free_energy": -9.05281890706374,
+        "energy": -9.052818906974403,
+        "free_energy": -9.052818906974403,
         "entropy": 0.0,
         "n_electrons": 8.0,
-        "energy_history": "547042393d993b926a95c6a9b398fe265e05579d3702836138177fe1b5fef83b",
-        "drho_history": "2c3bacf8b5420c5d7fc212ddf44a35ccc8b221209a8151bd6ab1cd8f51f8d167",
-        "rho_grid": "07008e50c61aa303f09605d04c7a9e8f94eeb71ef4ae7f736266bb949b8c1dcc",
-        "forces": "6ca9ee5b04930f86033589291afec7136898da897855c38bf58912ad8fa25b0b",
-        "evals": "652d854e4ab4e1ce5b12551a3e4229ed4cd699e54006cef4d26437756ab81fe7",
+        "energy_history": "455040288fb90b9d1a313d0834030f4c808c37fb6d10bb887bc3ebaa4c8e4513",
+        "drho_history": "143a94f2286db57a2eea2b165d097daee4009643cdace956ce832be094e59549",
+        "rho_grid": "fb4dd90b92826026df6b0e3e6749dcbb11fbc6d458f9538dd62cd95d13dc7ca6",
+        "forces": "94d4935b472de8f982d413268f706f7fc1596c0076ff0a34eea038932f40868c",
+        "evals": "ddf3c8ed550fa311ef3267d9dac4d27327a5e34d8fd282a396d814e702e50826",
         "occupation": "cd34cc32a2fbe9220600b249a3fe6562dc85f45cad9f1ddd32b535591fb78415",
     },
     "si_multik": {
         "n_iterations": 19,
-        "energy": -9.684254184889179,
-        "free_energy": -9.684254184889179,
+        "energy": -9.684254184889193,
+        "free_energy": -9.684254184889193,
         "entropy": 0.0,
         "n_electrons": 8.0,
-        "energy_history": "5b23eb32aae33ae3d31906e6060bfd4f8245e71a1c70543504af09c451d87fdd",
-        "drho_history": "927e4453f11c14fbecf54f0e77a60004e981041619582a19dec802c3e23dd710",
-        "rho_grid": "73d098e1551842f66ded330cc27f8a047c2bfa085aa6c1cf832a05ad3df31f81",
-        "forces": "afdb4a7dbd15c490c554dd0bd3e5e329fb2165d6b9796b55f8d77f51d495031c",
-        "evals": "15ab3e938456266aede396e1adc032f1a04d82fd6bad7fdf494d2e655c3ecd64",
+        "energy_history": "86ddf367b8a57281907ce86994f3f577051585c59b97ce9a48743275050b8574",
+        "drho_history": "b710e4060a587602a9fbd4980dd97e5b9c2d37fc93932e99d6abac1031da3789",
+        "rho_grid": "3d3f4009b8e607f9ef900d1cc4cb3c9153ff6ed2f7ed7aa6fb07ffb2501e6ac3",
+        "forces": "fb65be0cdc9dd66a49f53ac12333bc44a6c37351984c7e4b41d94fed4e2b8129",
+        "evals": "18a617ac68397bfb47699753a53b6df72cc484bc8954a231b0070f49a45e4db7",
         "occupation": "b17f803f8827b5906e19d56acdf8cb58eb2ddf299ea73ae6b51b6a3df175c79b",
     },
     "sic": {
-        "n_iterations": 52,
-        "energy": -10.197659957286549,
-        "free_energy": -10.197659957286549,
+        "n_iterations": 54,
+        "energy": -10.197659957297047,
+        "free_energy": -10.197659957297047,
         "entropy": 0.0,
         "n_electrons": 8.0,
-        "energy_history": "299194fe189e483b2cab7b14f819a97b16bbea038bb950d5b5625bd1b40f22aa",
-        "drho_history": "c41cf0f6cfe1528aaeb54db0eb322235905724e146ba46b5c0ef4be2786ddad4",
-        "rho_grid": "5541bbe97b64c5231299a2c87be3fc59bfeba477782844ad126de3a6a0a2d442",
-        "forces": "806ebeb631f1caee85c4aa3f825c4d34742b8c408ec277bfd287218c81acd33e",
-        "evals": "fef30238f6011ba3c649eeedb07952983df9959c868c42ab96f058f8eff44c94",
+        "energy_history": "8ecc1ab3054de0d973dc1397cbfca07ec5bda62a0b6d5f5189d4a418d2359804",
+        "drho_history": "0256f757b7a7488f14c4469b0ab65ba37ca8cb083afcf9920e5461c6607d6089",
+        "rho_grid": "1664b48db5a78e877faa1c050b3144eeca76f9d2ceff04bbb01bf5f64fbf14c6",
+        "forces": "c4025091de96447698c433c0aa2613ac4b1c842afd0b30e4a42202a68794da77",
+        "evals": "3038b5e2ed7d9559860ab8e827834c57955e154f047e6eb3f63a05b41a084ca9",
         "occupation": "cd34cc32a2fbe9220600b249a3fe6562dc85f45cad9f1ddd32b535591fb78415",
     },
 }

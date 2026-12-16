@@ -80,10 +80,6 @@ class ViewAccessors:
     def kb_p(self, ik: int) -> NDArray[np.complex128]:
         return self._read("kb_p", ik, width=int(self.kb_rank))
 
-    def kb_c(self) -> NDArray[np.float64]:
-        rank = int(self.kb_rank)
-        return self._read("kb_c").reshape(rank, rank)
-
     def rho_grid(self) -> NDArray[np.float64]:
         return self._read("rho_grid")
 
@@ -117,18 +113,6 @@ class ViewAccessors:
 
     def charges(self) -> NDArray[np.float64]:
         return self._read("charges")
-
-    def beta_radial(self, kappa: int) -> NDArray[np.float64]:
-        return self._read("beta_radial", kappa)
-
-    def projector_coupling(self, kappa: int) -> NDArray[np.float64]:
-        return self._read("projector_coupling", kappa)
-
-    def grid_radius(self, kappa: int) -> NDArray[np.float64]:
-        return self._read("grid_radius", kappa)
-
-    def grid_weights(self, kappa: int) -> NDArray[np.float64]:
-        return self._read("grid_weights", kappa)
 
     def vloc_form_factor(self, kappa: int) -> NDArray[np.complex128]:
         return self._read("vloc_form_factor", kappa)
@@ -222,7 +206,3 @@ class ViewAccessors:
     def stress_valence_charge(self, kappa: int = 0) -> NDArray[np.float64]:
         """物种 ``kappa`` 的价电荷 ``Z_κ`` 标量槽（长 1，无量纲）。"""
         return self._read("stress_valence_charge", kappa)
-
-    def stress_kb_coupling(self, kappa: int = 0) -> NDArray[np.float64]:
-        """物种 ``kappa`` 的 ``D_κ`` 块（``rank_κ²`` 行主序；``kb_c()`` 的物种对角块）。"""
-        return self._read("stress_kb_coupling", kappa)

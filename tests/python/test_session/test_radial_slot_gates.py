@@ -8,8 +8,8 @@
 2. **resample 消费拒绝门**（裁决④ pin A 路线）：``init_pwproj_tables(resample_q_max≠None)`` 后
    threads 的 kb_from_pwproj / forces / stress 消费入口明确拒绝（错误文案自描述重建 A 路线入口）；
 3. **A 路线默认不被拒**：``resample_q_max=None`` 的表来源 = A 路线，同入口正常放行；
-4. **threads 应力 pwproj_ready 守卫**：消费 F 组径向表的三个应力原语（local/nonlocal/nlcc）
-   在未 ``allocate_pwproj`` 时明确报错（点明 ``allocate_pwproj``，不露 C++ prepare 原文）；
+4. **threads 应力 pwproj_ready 守卫**：``allocate_stress`` 在未 ``allocate_pwproj`` 时明确报错
+   （点明 ``allocate_pwproj``，不露 C++ prepare 原文；25e-3b D 径向四槽删除后反推兜底退役）；
    另加 **应力行序门**：``angular_by_species`` 行序须等于 mapping 通道序（F 组通道表），乱序被拒。
 """
 
@@ -238,25 +238,24 @@ def test_a_route_tables_pass_the_gate() -> None:
         session.clean()
 
 
-def test_radial_stress_primitives_require_allocate_pwproj() -> None:
-    """未 allocate_pwproj：消费 F 组径向表的三个应力原语报错点明 allocate_pwproj。"""
+def test_allocate_stress_requires_allocate_pwproj() -> None:
+    """未 allocate_pwproj：``allocate_stress`` 报错点明 ``allocate_pwproj``（25e-3b 反推兜底退役）。
+
+    D 径向四槽删除后逐物种槽位定尺只剩 pwproj F 组来源 ⇒ 守卫前移到 ``allocate_stress``
+    （C++ ``prepare_stress`` 断言兜底，Python 边界转译为公开入口名，不露 ``prepare_stress`` 原文）。
+    备好 F 组表后同一入口正常放行。
+    """
     upf = read_upf(PP_PATH)
     session = _session_with_forces(upf)
     try:
+        with pytest.raises(RuntimeError) as caught:
+            allocate_stress(session, 0.2)
+        message = str(caught.value)
+        assert "allocate_stress" in message and "allocate_pwproj" in message, message
+        assert "prepare_stress" not in message, message
+        init_pwproj_tables(session, [upf])
         allocate_stress(session, 0.2)
-        impl = session._impl
-        for name, call in {
-            "stress_nonlocal": lambda: impl.stress_nonlocal(
-                0, np.zeros(SI_NBAND), [SI_ANGULAR], np.zeros((SI_NBAND, 1), dtype=np.complex128)
-            ),
-            "stress_local": lambda: impl.stress_local(0.0),
-            "stress_nlcc": lambda: impl.stress_nlcc(0.0),
-        }.items():
-            with pytest.raises(RuntimeError) as caught:
-                call()
-            message = str(caught.value)
-            assert name in message and "allocate_pwproj" in message, message
-            assert "prepare_stress" not in message, message
+        assert session._impl.stress_ready is True
     finally:
         session.clean()
 

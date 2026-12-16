@@ -38,26 +38,6 @@ class WriteAccessors:
     def push_kinetic(self, ik: int, values: NDArray[np.float64]) -> NDArray[np.float64]:
         return self._write("kinetic", ik, values, width=1)
 
-    def push_kb_p(self, ik: int, values: NDArray[np.complex128]) -> NDArray[np.complex128]:
-        return self._write("kb_p", ik, values, width=int(self.kb_rank))
-
-    def push_kb_c(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        return self._write("kb_c", None, values)
-
-    def push_beta_radial(self, kappa: int, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        return self._write("beta_radial", kappa, values)
-
-    def push_projector_coupling(
-        self, kappa: int, values: NDArray[np.float64]
-    ) -> NDArray[np.float64]:
-        return self._write("projector_coupling", kappa, values)
-
-    def push_grid_radius(self, kappa: int, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        return self._write("grid_radius", kappa, values)
-
-    def push_grid_weights(self, kappa: int, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        return self._write("grid_weights", kappa, values)
-
     def push_vloc_form_factor(
         self, kappa: int, values: NDArray[np.complex128]
     ) -> NDArray[np.complex128]:
@@ -182,9 +162,3 @@ class WriteAccessors:
         return self._write(
             "stress_valence_charge", int(kappa), np.asarray([float(value)], dtype=np.float64)
         )
-
-    def push_stress_kb_coupling(
-        self, kappa: int, values: NDArray[np.float64]
-    ) -> NDArray[np.float64]:
-        """写物种 ``kappa`` 的 ``D_κ`` 块（``rank_κ²`` 行主序）。"""
-        return self._write("stress_kb_coupling", int(kappa), values)

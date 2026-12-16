@@ -128,12 +128,7 @@ public:
     std::span<const std::size_t> kb_c_block_offsets() const noexcept;
     // 新 push 面（25f-4）：直推物种 κ 的 D_κ 块（长 rank_κ²；长度不符 std::invalid_argument）。
     void push_kb_c_block(std::size_t kappa, std::span<const double> values);
-    // 全矩阵适配器（**卡绑定临时态**，25e-3 通道删除时一并删）：收 (rank, rank) 全 C → 按块
-    // 偏移切块存入块存储（一次性 O(rank²) 扫描，非热路径；跨物种块外元素丢弃）。
-    void push_kb_c_full(std::span<const double> values);
-    // 观测重建（仅 FETCH/legacy 观测用；**热路径禁调**）：从块重建 (rank, rank) 全矩阵写进
-    // caller 缓冲（先清零，再逐块填对角块）。
-    void write_kb_c(std::span<double> full) const noexcept;
+    // 〔25e-3b 删除〕全矩阵适配器与全矩阵观测重建（块存储为单一权威；id 不复用）。
 
     // ---- T3b（rho/potential/fft 驻留绑定，纯追加；T2/T3a 既有成员与方法签名不变）----
     // 备料 ρ staging：ρ_total 实→复 staging（numpy 加宽，Python 填）。须 setup 之后；可重入。
@@ -186,16 +181,10 @@ public:
     double forces_cutoff_rho_hartree() const noexcept;
 
     // D-staging 视图（非 const：内容由调用方/Python 填）。
-    // 径向四槽（beta_radial/projector_coupling/grid_radius/grid_weights）25d-3b 起 threads 零读写；
-    // 25e-1b 起 MPI 生产装填/消费退役（应力切 F 组 + 驻留耦合块），仅 GPU 轨生产填写；
-    // 槽定义保留供 GPU 与跨轨 harness（方案 A 显式装填），25e-3 删除闭合。
+    // 〔25e-3b 删除〕D 组径向四槽（beta_radial/projector_coupling/grid_radius/grid_weights）：
+    // 三轨径向表统一走 pwproj F 组，槽定义随 ADR-0055 D3 删除闭合。
     std::span<double> positions() noexcept;                    // 3·natom，Bohr
     std::span<double> charges() noexcept;                      // natom，Z_valence
-    std::span<double> beta_radial(std::size_t kappa) noexcept; // nproj·nmesh，r·β（MPI）
-    std::span<double>
-    projector_coupling(std::size_t kappa) noexcept;            // nproj²，D_ij（MPI，写-only）
-    std::span<double> grid_radius(std::size_t kappa) noexcept; // nmesh，Bohr（MPI）
-    std::span<double> grid_weights(std::size_t kappa) noexcept; // nmesh，rab（MPI）
     std::span<std::complex<double>> vloc_form_factor(std::size_t kappa) noexcept; // ng_density
     // presence=0 的物种恒为空（核契约 presence=0 须空 span）。
     std::span<std::complex<double>> core_form_factor(std::size_t kappa) noexcept;
@@ -262,12 +251,12 @@ public:
     std::span<double> stress_pair_distances() noexcept;                       // pair_cap
     std::span<double> stress_pair_charge_products() noexcept;                 // pair_cap
     // UPF 逐物种表：V_loc,κ(r) 与 NLCC 芯**体**密度 ρ_c,κ(r)（各 nmesh_κ）、该物种原子子集
-    // 的 positions（3·natom_κ，KB 相位用）、Z_κ 标量槽（长 1）、该物种 KB 耦合块（rank_κ²）。
+    // 的 positions（3·natom_κ，KB 相位用）、Z_κ 标量槽（长 1）。
     std::span<double> stress_local_radial(std::size_t kappa = 0) noexcept;
     std::span<double> stress_core_radial(std::size_t kappa = 0) noexcept;
     std::span<double> stress_positions(std::size_t kappa = 0) noexcept;
     std::span<double> stress_valence_charge(std::size_t kappa = 0) noexcept;
-    std::span<double> stress_kb_coupling(std::size_t kappa = 0) noexcept;
+    // 〔25e-3b 删除〕E 组耦合槽（应力核消费驻留 kb_c_block(kappa)）。
 
     // E-scratch（核写）视图；容量按 include/adm/scf/stress.h 的逐项契约。
     std::span<double> stress_weights() noexcept;                               // ng_density
@@ -441,10 +430,6 @@ private:
     Buffer<std::complex<double>> kb_force_gradient_;
     Buffer<double> positions_;
     Buffer<double> charges_;
-    std::vector<Buffer<double>> beta_radial_;
-    std::vector<Buffer<double>> projector_coupling_;
-    std::vector<Buffer<double>> grid_radius_;
-    std::vector<Buffer<double>> grid_weights_;
     std::vector<Buffer<std::complex<double>>> vloc_form_factor_;
     std::vector<Buffer<std::complex<double>>> core_form_factor_;
     std::vector<std::span<const std::complex<double>>> vloc_species_views_;
@@ -476,7 +461,6 @@ private:
     std::vector<Buffer<double>> stress_core_radial_;
     std::vector<Buffer<double>> stress_positions_;
     std::vector<Buffer<double>> stress_valence_charge_;
-    std::vector<Buffer<double>> stress_kb_coupling_;
     Buffer<double> stress_weights_;
     Buffer<double> stress_local_deriv_integrand_;
     Buffer<double> stress_local_radial_derivative_;

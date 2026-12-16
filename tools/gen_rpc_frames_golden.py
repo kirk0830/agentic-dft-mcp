@@ -184,7 +184,8 @@ def _cases() -> list[dict]:
         ),
         _request("fetch_metadata_request", ops.OP_FETCH_METADATA, []),
         _request("fetch_field_request", ops.OP_FETCH_FIELD, [ops.FIELD_WFC, 0]),
-        _request("fetch_field_request_all_k", ops.OP_FETCH_FIELD, [ops.FIELD_GRID_RADIUS, -1]),
+        # 25e-3b：fetch_field_request_all_k 改用保留场 FIELD_KB_P（per-k、ik=-1 全 k 语义与帧名相符）。
+        _request("fetch_field_request_all_k", ops.OP_FETCH_FIELD, [ops.FIELD_KB_P, -1]),
         # 25e-1a：四张新 f64 场（pwproj 径向三场 + 逐物种 Dij 块）的 field_id 字节钉。
         _request(
             "fetch_field_request_pwproj_radial",

@@ -22,7 +22,7 @@ from adm.scf import calc_kb_factorization, calc_structure_factor
 from adm.scf.stress_analytic import ewald_reference
 from adm.session import init_gplusk_ekin_kb, init_pwproj_tables
 from adm.session._reference import _angular_by_species, _flat_angular
-from adm.session._staging import _fill_radial_tables, _species_mapping
+from adm.session._staging import _species_mapping
 from adm.session._stress import allocate_stress, init_stress_staging, stress_g_cart_rows
 from adm.session._stress_species import _species_columns
 
@@ -73,8 +73,8 @@ def _shape_ewald(positions, bags, index) -> dict:
 
 
 def test_kb_column_blocks_are_species_major() -> None:
-    """GPU 生产驻留算 P：kb_p 逐物种列块对 host 参考 ≤1e-12；块/适配器/观测逐位一致；
-    F 与 D 同源小表逐位相等；E 组 coupling 零装填 + F 组/mapping 计数。"""
+    """GPU 生产驻留算 P：kb_p 逐物种列块对 host 参考 ≤1e-12；逐物种耦合块逐位一致（25e-3b
+    全矩阵适配器/观测已删）；F 组小表计数 + mapping 计数。"""
     positions, bags, index = _shape_case()
     session = _shape_session(positions, bags, index)
     try:
@@ -97,34 +97,29 @@ def test_kb_column_blocks_are_species_major() -> None:
         for kappa, (projectors, _coupling) in enumerate(factors):
             delta = float(np.max(np.abs(resident[:, columns[kappa]] - projectors)))
             assert delta <= 1e-12, f"物种 {kappa} device P vs host 参考 max|Δ| = {delta:.3e}"
-        total_rank = sum(coupling.shape[0] for _, coupling in factors)
-        couplings = np.zeros((total_rank, total_rank), dtype=np.float64)
-        offset = 0
-        for _, coupling in factors:
-            rank = coupling.shape[0]
-            couplings[offset: offset + rank, offset: offset + rank] = coupling
-            offset += rank
-        # kb_c() 观测从块重建 = 全矩阵块对角（逐位）；全矩阵适配器 roundtrip 逐位。
-        np.testing.assert_array_equal(np.asarray(session.kb_c()), couplings)
+        # 25e-3b：全矩阵观测/适配器已删 ⇒ 逐物种块（公开 kb_c_block）对 oracle 块逐位。
         face = impl._kb_resident_face()
         for kappa, (_, coupling) in enumerate(factors):
+            np.testing.assert_array_equal(
+                np.asarray(session.kb_c_block(kappa)), coupling
+            )
+        # 块 push 面 roundtrip：清零 → 回推逐物种块 → 逐位恢复。
+        for kappa, (_, coupling) in enumerate(factors):
             face.push_kb_c_block(kappa, np.zeros(coupling.size))
-        assert not np.any(np.asarray(session.kb_c()))
-        session.push_kb_c(couplings)
-        np.testing.assert_array_equal(np.asarray(session.kb_c()), couplings)
-        # F 与 D 同源小表逐位相等（显式 D 装填 vs F 组表；不等即停报，不重录）。
-        for kappa, bag in enumerate(bags):
-            _fill_radial_tables(session, kappa, bag)
-            assert np.array_equal(session.beta_radial(kappa), session.pwproj_radial(kappa))
-            assert np.array_equal(session.grid_radius(kappa), session.pwproj_grid_radius(kappa))
-            assert np.array_equal(session.grid_weights(kappa), session.pwproj_grid_weights(kappa))
+        for kappa in range(len(bags)):
+            assert not np.any(np.asarray(session.kb_c_block(kappa)))
+        for kappa, (_, coupling) in enumerate(factors):
+            face.push_kb_c_block(kappa, np.asarray(coupling).reshape(-1))
+        for kappa, (_, coupling) in enumerate(factors):
+            np.testing.assert_array_equal(np.asarray(session.kb_c_block(kappa)), coupling)
         ewald = _shape_ewald(positions, bags, index)
         allocate_stress(session, float(ewald["alpha"]))
         init_stress_staging(
             session, bags, positions, _shape_charges(bags, index), ewald, species_index=index
         )
         for kappa, bag in enumerate(bags):
-            assert not np.any(np.asarray(impl.stress_kb_coupling(kappa))), kappa
+            assert not hasattr(session, "stress_kb_coupling")
+            assert not hasattr(impl, "stress_kb_coupling")
             assert int(impl.stress_species_projector_count(kappa)) == len(
                 bag["nonlocal"]["beta"]
             )

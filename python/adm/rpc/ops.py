@@ -9,8 +9,9 @@ from __future__ import annotations
 # ---- 帧与协议（ADR-0041 D1） ------------------------------------------------------
 REPLY_BIT = 0x80000000
 MAGIC = 0x314B4241
-#: 协议版本（v2 = 25e-1a pwproj/Dij 块/mapping 上 wire；HELLO 严等无协商）。
-VERSION = 2
+#: 协议版本（v2 = 25e-1a pwproj/Dij 块/mapping 上 wire；v3 = 25e-3b 删 KB_C/D 四/E 组场，
+#: HELLO 严等无协商）。
+VERSION = 3
 ENDIAN_MARKER = 0x0102
 #: HELLO_ACK 的 `server_flags` 预留位 BF0 =「对端已校验 endian_marker」，其余位必须为 0。
 SERVER_FLAG_ENDIAN_MARKER = 1 << 0
@@ -97,7 +98,7 @@ FIELD_EVALS = 0x0001
 FIELD_KINETIC = 0x0002
 FIELD_G_SHIFTED = 0x0003
 FIELD_KB_P = 0x0004
-FIELD_KB_C = 0x0005
+#: 〔25e-3b 退休，id 不复用〕0x0005 = 全矩阵 KB 耦合场（观测/适配器随块化删除）。
 FIELD_RHO_GRID = 0x0006
 FIELD_RHO_COMPLEX = 0x0007
 FIELD_RHO_G = 0x0008
@@ -113,10 +114,7 @@ FIELD_HPSI_APPLY = 0x0011
 FIELD_HPSI_ROTATED = 0x0012
 FIELD_POSITIONS = 0x0013
 FIELD_CHARGES = 0x0014
-FIELD_BETA_RADIAL = 0x0015
-FIELD_PROJECTOR_COUPLING = 0x0016
-FIELD_GRID_RADIUS = 0x0017
-FIELD_GRID_WEIGHTS = 0x0018
+#: 〔25e-3b 退休，id 不复用〕0x0015-0x0018 = D 径向四槽（径向表统一走 pwproj F 组）。
 FIELD_VLOC_FORM_FACTOR = 0x0019
 FIELD_CORE_FORM_FACTOR = 0x001A
 # ---- 应力 staging（16c-4c；T3c-4b 的 12 张表，单物种 ⇒ 全部无索引槽）---------------
@@ -134,12 +132,11 @@ FIELD_STRESS_PAIR_QPROD = 0x0024
 FIELD_STRESS_LOCAL_RADIAL = 0x0025
 FIELD_STRESS_CORE_RADIAL = 0x0026
 #: 18d（多物种）：逐物种结构槽位（wire 索引槽 = 物种序号）。
-#: ``positions_κ`` = 该物种原子子集 ``(natom_κ, 3)``；``Z_κ`` = 标量槽长 1；
-#: ``D_κ`` = ``kb_c()`` 的物种对角块 ``(rank_κ²,)`` 行主序。
+#: ``positions_κ`` = 该物种原子子集 ``(natom_κ, 3)``；``Z_κ`` = 标量槽长 1。
 FIELD_STRESS_POSITIONS = 0x0027
 FIELD_STRESS_VALENCE_CHARGE = 0x0028
-FIELD_STRESS_KB_COUPLING = 0x0029
-#: 25e-1a：KB 驻留链 f64 数据场（逐物种索引槽；续接 0x0029，禁复用/改既有 id）。
+#: 〔25e-3b 退休，id 不复用〕0x0029 = E 组耦合槽（应力核消费驻留 kb_c_block）。
+#: 25e-1a：KB 驻留链 f64 数据场（逐物种索引槽；0x002A..0x002D 段，禁复用/改既有 id）。
 FIELD_PWPROJ_RADIAL = 0x002A
 FIELD_PWPROJ_GRID_RADIUS = 0x002B
 FIELD_PWPROJ_GRID_WEIGHTS = 0x002C

@@ -304,29 +304,41 @@ def test_nlcc_term_matches_reference_with_core_density(resident) -> None:
 
 
 def test_threads_stress_nonlocal_consumes_resident_block_not_e_coupling(resident) -> None:
-    """25f-4：threads 应力核消费驻留逐物种块；E 组 coupling 槽零装填且不被读取（单核双源）。"""
+    """25f-4 / 25e-3b：threads 应力核消费驻留逐物种块 ``kb_c_block``（E 组耦合槽已删）。
+
+    钉消费：把驻留块清零后 stress_nonlocal 结果必须改变（禁旁路读别处）；恢复后逐位回到基线。
+    """
     session = resident["session"]
     impl = _impl(session)
-    assert not np.any(np.asarray(impl.stress_kb_coupling(0))), "threads 应力 staging 不装填 E 组耦合"
     occupation = np.asarray(resident["occupations"][0], dtype=np.float64)
     coefficients = np.asarray(session.wfc(0), dtype=np.complex128)[: occupation.size]
     projectors = np.asarray(session.kb_p(0), dtype=np.complex128)
     overlap = coefficients @ np.conj(projectors)
     status, before = impl.stress_nonlocal(0, occupation, [SI_ANGULAR], overlap)
     assert int(status) == 0
-    rank = int(impl.stress_species_kb_rank(0))
-    impl.push_stress_kb_coupling(0, np.full(rank * rank, 123.0))
+    assert np.any(np.asarray(before)), "基线非局域应力须非零（否则消费对照没有区分度）"
+    block = np.asarray(impl._context.kb_c_block(0), dtype=np.float64).copy()
+    impl._context.push_kb_c_block(0, np.zeros(block.size, dtype=np.float64))
     try:
-        status_garbage, after = impl.stress_nonlocal(0, occupation, [SI_ANGULAR], overlap)
-        assert int(status_garbage) == 0
-        np.testing.assert_array_equal(after, before)
+        status_zero, after = impl.stress_nonlocal(0, occupation, [SI_ANGULAR], overlap)
+        assert int(status_zero) == 0
+        assert not np.array_equal(np.asarray(after), np.asarray(before)), (
+            "驻留耦合块清零后 stress_nonlocal 不变 ⇒ 未消费 kb_c_block"
+        )
     finally:
-        impl.push_stress_kb_coupling(0, np.zeros(rank * rank))
+        impl._context.push_kb_c_block(0, block.reshape(-1))
+    status_back, restored = impl.stress_nonlocal(0, occupation, [SI_ANGULAR], overlap)
+    assert int(status_back) == 0
+    np.testing.assert_array_equal(np.asarray(restored), np.asarray(before))
 
 
 # ----------------------------------------------------------------------- 就绪守卫 / 视图语义
 def _forces_ready_session(natom: int = 2, species: int = 1):
-    """setup + 五组备料（含 forces）但**不** allocate_stress 的 session（守卫测试专用）。"""
+    """setup + 六组备料（含 forces + pwproj）但**不** allocate_stress 的 session（守卫测试专用）。
+
+    25e-3b：D 径向四槽删除后 ``allocate_stress`` 的前置 = pwproj F 组就绪（``prepare_stress``
+    由 F 组计数定尺），故 forces-ready 语义含 ``allocate_pwproj``。
+    """
     session = make_session()
     session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
     session.allocate_kb(np.tile(SI_ANGULAR, species), natom)
@@ -339,6 +351,12 @@ def _forces_ready_session(natom: int = 2, species: int = 1):
         np.zeros(species, dtype=np.uint8),
         np.arange(natom, dtype=np.int32) % species,
         SI_CUTOFF_RHO,
+    )
+    session.allocate_pwproj(
+        natom,
+        [SI_ANGULAR] * species,
+        [np.zeros(SI_ANGULAR.size, dtype=np.int32)] * species,
+        [4] * species,
     )
     return session
 

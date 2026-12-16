@@ -12,9 +12,10 @@ staging 口径（谁填什么）：
 - Python 填 12 张表：密度球内 ``G``/``|G|²``/单位 ``S(G)``、``V_loc(r)``、``ρ_c(r)``、纯
   ``v_xc(G)``、Ewald 的 ``G`` 球/``|G|²``/``S_Z(G)``/pair 矢量/距离/电荷积。
 - 驻留视图直接读：``rho_g()``（ρ(G)）、``rho_grid()``/``vxc_grid()``（XC 项）、``wfc(ik)``/
-  ``g_shifted(ik)``（逐 k 两项）、``kb_p(ik)``/``kb_c()``（becp）、``positions()``/
-  ``charges()``；径向网格/权重按轨取数（:func:`_radial_grids`）：三轨消费 pwproj
-  F 组（``pwproj_grid_radius``/``pwproj_grid_weights``；25d-3b / 25e-1b / 25e-2b）；D 径向槽三轨零装填。
+  ``g_shifted(ik)``（逐 k 两项）、``kb_p(ik)``/``kb_c_block(kappa)``（becp + 耦合块）、
+  ``positions()``/``charges()``；径向网格/权重按轨取数（:func:`_radial_grids`）：三轨消费 pwproj
+  F 组（``pwproj_grid_radius``/``pwproj_grid_weights``；25d-3b / 25e-1b / 25e-2b）；D 径向槽
+  25e-3b 已删。
 
 G 集合口径：密度球内 G 取**驻留密度行序**（``map_density`` 的 Miller 三元组 × 倒格矢），即
 核实际求和的那一批行——与 ``stress_analytic`` 的“按截断重枚举球”不同源，对照时须喂同一批
@@ -123,11 +124,6 @@ def _backend(session):
     return getattr(session, "_impl", session)
 
 
-def _f_group_track(session) -> bool:
-    """该轨是否消费 pwproj F 组径向表（threads context / MPI RPC / GPU workspace；25e-2b 三轨）。"""
-    return callable(getattr(session, "pwproj_grid_radius", None))
-
-
 def _stress_device_face(session):
     """设备应力面能力判据（**能力鸭子判据**，沿 :func:`adm.session._staging._kb_resident_context`
     先例；不按 backend 名判轨）：后端实现暴露 ``_stress_device_face()`` ⇒ 返回该面（GPU：设备核
@@ -146,17 +142,12 @@ def _stress_device_face(session):
 def _radial_grids(session, kappa: int = 0) -> tuple[np.ndarray, np.ndarray]:
     """径向网格 ``r``（Bohr）与求积权重 ``rab``（Bohr²）按轨取数（25d-3b / 25e-1b）。
 
-    三轨都从 pwproj F 组取（D 组径向零读；25e-2b GPU 同名切换）。
+    三轨都从 pwproj F 组取（25e-3b D 组径向槽删除：唯一来源 pwproj）。
     """
     session = _backend(session)
-    if _f_group_track(session):
-        return (
-            np.asarray(session.pwproj_grid_radius(int(kappa)), dtype=np.float64),
-            np.asarray(session.pwproj_grid_weights(int(kappa)), dtype=np.float64),
-        )
     return (
-        np.asarray(session.grid_radius(int(kappa)), dtype=np.float64),
-        np.asarray(session.grid_weights(int(kappa)), dtype=np.float64),
+        np.asarray(session.pwproj_grid_radius(int(kappa)), dtype=np.float64),
+        np.asarray(session.pwproj_grid_weights(int(kappa)), dtype=np.float64),
     )
 
 
@@ -482,9 +473,6 @@ def init_stress_staging(
     session.push_stress_local_radial(np.asarray(pseudopotential["local"], dtype=np.float64), 0)
     session.push_stress_positions(0, np.asarray(positions, dtype=np.float64).reshape(-1, 3))
     session.push_stress_valence_charge(0, np.asarray(charges, dtype=np.float64).ravel()[0])
-    if not _f_group_track(session):
-        # 非 F 轨死支（三轨都有 pwproj F 组 ⇒ 不可达）：耦合按物种块读（25e-3a 块观测面）。
-        session.push_stress_kb_coupling(0, np.asarray(session.kb_c_block(0)).reshape(-1))
     _fill_ewald_staging(session, ewald)
     if use_nlcc:
         if rho_core_grid is None:

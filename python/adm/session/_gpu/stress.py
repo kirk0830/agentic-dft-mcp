@@ -245,9 +245,6 @@ class StressOps:
     def stress_valence_charge(self, kappa: int = 0) -> NDArray[np.float64]:
         return self._stress_table("valence_charge", kappa, np.float64)
 
-    def stress_kb_coupling(self, kappa: int = 0) -> NDArray[np.float64]:
-        return self._stress_table("kb_coupling", kappa, np.float64)
-
     # ---- staging 写点（Ewald/pair 表写前 ``count`` 行，表可增长）---------------------
     def push_stress_g_cart(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
         """写 ``stress_g_cart()``（密度球内 G，Bohr⁻¹），返回写入的 host 副本。"""
@@ -319,12 +316,6 @@ class StressOps:
         target = workspace.stress.valence_charge[key]
         target[0] = float(value)
         return _to_host(workspace, target, np.float64)
-
-    def push_stress_kb_coupling(
-        self, kappa: int, values: NDArray[np.float64]
-    ) -> NDArray[np.float64]:
-        """写 ``stress_kb_coupling(kappa)``（``D_κ`` 块，``rank_κ²`` 行主序）。"""
-        return self._stress_write("kb_coupling", kappa, values, np.float64)
 
     # ---- 七个应力分项原语（逐 k 两项 + 全局五项；k 权重/求和留调用方）---------------
     def stress_kinetic(

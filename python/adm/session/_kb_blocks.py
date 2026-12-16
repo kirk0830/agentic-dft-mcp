@@ -71,8 +71,8 @@ def kb_c_block_layout(
     """取逐物种耦合块与块列偏移（25f-4 块契约）：返 ``(blocks, offsets)``，blocks 每项
     ``(rank_κ, rank_κ)``、offsets 为长 ``nblocks+1`` 的列偏移前缀和（末项须等于 ``kb_rank``）。
 
-    消费方（能量装配 / 表达式参考组合 / 自定义项操作数导出）的唯一取块入口：禁在调用点按
-    ``kb_c()`` 全矩阵重建，也禁另算偏移前缀和。
+    消费方（能量装配 / 表达式参考组合 / 自定义项操作数导出）的唯一取块入口：禁在调用点自建
+    全矩阵块对角（全矩阵观测 ``kb_c()`` 25e-3b 已删），也禁另算偏移前缀和。
     """
     offsets = [int(value) for value in session.kb_c_block_offsets()]  # type: ignore[attr-defined]
     if len(offsets) < 2:
