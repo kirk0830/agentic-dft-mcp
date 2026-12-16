@@ -424,20 +424,6 @@ void expose_binding(py::module_& scope) {
             },
             py::arg("ik"), "第 ik 个 k 的 KB 投影子 P (ng_w(ik), kb_rank) complex128，可写。")
         .def(
-            "kb_c",
-            [](CpuCalculationContext& context) {
-                require_ready(context.kb_ready(), "kb_c");
-                const std::size_t rank = context.kb_rank();
-                // 25f-4（ADR-0055 D2）：驻留是逐物种耦合块（无全 C 矩阵）⇒ 本访问器是**观测
-                // 重建**（从块重建全矩阵到自有 numpy 数组；只读观测，写入不落块存储）。
-                py::array_t<double> observed = zeroed_matrix<double>(rank, rank);
-                context.write_kb_c(std::span<double>(observed.mutable_data(), rank * rank));
-                observed.attr("setflags")(false);
-                return observed;
-            },
-            "KB 耦合矩阵 C (kb_rank, kb_rank) float64 的**观测重建**（从逐物种耦合块重建，只读"
-            "观测副本；热路径禁调。写全矩阵请用 push_kb_c 适配器 / push_kb_c_block 新 push 面）。")
-        .def(
             "kb_c_block",
             [](py::object self, std::size_t kappa) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
@@ -470,27 +456,6 @@ void expose_binding(py::module_& scope) {
             py::arg("kappa"), py::arg("values"),
             "新 push 面（25f-4）：把物种 kappa 的耦合块 D_κ（row-major rank_κ² float64）写进块"
             "存储（小表下行，ADR-0053 D1）。elements 形状任意，C 连续 float64 numpy 数组。")
-        .def(
-            "push_kb_c_full",
-            [](CpuCalculationContext& context, py::handle values) {
-                require_ready(context.kb_ready(), "push_kb_c_full");
-                const std::size_t rank = context.kb_rank();
-                py::array array = checked_array(values, py::dtype::of<double>(), "kb_c");
-                if (static_cast<std::size_t>(array.size()) != rank * rank) {
-                    throw py::value_error("kb_c 元素数必须为 kb_rank²（" +
-                                          std::to_string(rank * rank) + "），实际 " +
-                                          std::to_string(static_cast<std::size_t>(array.size())));
-                }
-                context.push_kb_c_full(
-                    std::span<const double>(static_cast<const double*>(array.data()), rank * rank));
-                py::array_t<double> observed = zeroed_matrix<double>(rank, rank);
-                context.write_kb_c(std::span<double>(observed.mutable_data(), rank * rank));
-                observed.attr("setflags")(false);
-                return observed;
-            },
-            py::arg("values"),
-            "**全矩阵适配器**（25f-4 卡绑定临时态，25e-3 通道删除时一并删）：收 (kb_rank,"
-            "kb_rank) 全 C → 按物种列偏移切块存入块存储（跨物种块外元素丢弃），返回观测重建。")
         .def_property_readonly("kb_c_block_count", &CpuCalculationContext::kb_c_block_count,
                                "KB 耦合块数（prepare_kb 后单块；prepare_forces 后 = 物种数）。")
         .def(
@@ -632,46 +597,6 @@ void expose_binding(py::module_& scope) {
             },
             "逐原子价电荷 (natom,) 可写。")
         .def(
-            "beta_radial",
-            [](py::object self, std::size_t kappa) {
-                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
-                require_ready(context.forces_ready(), "beta_radial");
-                require_bounds(kappa, context.forces_nspecies(), "kappa");
-                return double_flat(std::move(self), context.beta_radial(kappa));
-            },
-            py::arg("kappa"),
-            "物种 kappa 的 r·β(r) 平铺视图（长 nproj*nmesh）；Python 按 (nproj, nmesh) 自行\n"
-            "reshape（nproj = 该物种角动量表长度，nmesh = radial_sizes[kappa]）。")
-        .def(
-            "projector_coupling",
-            [](py::object self, std::size_t kappa) {
-                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
-                require_ready(context.forces_ready(), "projector_coupling");
-                require_bounds(kappa, context.forces_nspecies(), "kappa");
-                return double_flat(std::move(self), context.projector_coupling(kappa));
-            },
-            py::arg("kappa"),
-            "物种 kappa 的 D_ij 平铺视图（长 nproj^2，Hartree）；Python reshape 为 (nproj, "
-            "nproj)。")
-        .def(
-            "grid_radius",
-            [](py::object self, std::size_t kappa) {
-                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
-                require_ready(context.forces_ready(), "grid_radius");
-                require_bounds(kappa, context.forces_nspecies(), "kappa");
-                return double_flat(std::move(self), context.grid_radius(kappa));
-            },
-            py::arg("kappa"), "物种 kappa 的径向网格 r（长 nmesh，Bohr）可写。")
-        .def(
-            "grid_weights",
-            [](py::object self, std::size_t kappa) {
-                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
-                require_ready(context.forces_ready(), "grid_weights");
-                require_bounds(kappa, context.forces_nspecies(), "kappa");
-                return double_flat(std::move(self), context.grid_weights(kappa));
-            },
-            py::arg("kappa"), "物种 kappa 的径向积分权重 rab（长 nmesh）可写。")
-        .def(
             "vloc_form_factor",
             [](py::object self, std::size_t kappa) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
@@ -700,6 +625,9 @@ void expose_binding(py::module_& scope) {
                 require_ready(context.eigensolve_ready(), "prepare_stress");
                 require_ready(context.kb_ready(), "prepare_stress");
                 require_ready(context.forces_ready(), "prepare_stress");
+                // 25e-3b：D 径向四槽删除后逐物种槽位定尺只剩 pwproj F 组来源（反推兜底退役）⇒
+                // 前置守卫（C++ prepare_stress 断言兜底，此处转译成可捕获的 RuntimeError）。
+                require_ready(context.pwproj_ready(), "prepare_stress（pwproj F 组径向表定尺）");
                 if (!(alpha > 0.0)) {
                     throw py::value_error("alpha 必须为正（Bohr^-2；Ewald pair 列表容量上界）");
                 }
@@ -718,8 +646,9 @@ void expose_binding(py::module_& scope) {
             "备料 E 组：七个应力分项的逐物种 staging + 导数/通量 scratch + Ewald 表。\n"
             "alpha（Bohr^-2）只用于 pair 列表容量上界并驻留供 Ewald 项复用。\n"
             "nspecies = 逐物种槽数（须等于 prepare_forces 的物种数；缺省 1 = 单物种）。\n"
-            "须 setup + prepare_eigensolve + prepare_kb + prepare_forces 之后（应力与力共享\n"
-            "同一份 UPF 表/positions/charges，只在最后一层微分分叉）。")
+            "须 setup + prepare_eigensolve + prepare_kb + prepare_forces + prepare_pwproj 之后\n"
+            "（应力与力共享同一份 UPF 表/positions/charges，只在最后一层微分分叉；逐物种槽位\n"
+            "定尺取自 pwproj F 组——25e-3b D 径向四槽删除后无第二来源）。")
         .def_property_readonly("stress_ready", &CpuCalculationContext::stress_ready,
                                "prepare_stress 是否已完成。")
         .def_property_readonly("stress_alpha", &CpuCalculationContext::stress_alpha,
@@ -733,7 +662,7 @@ void expose_binding(py::module_& scope) {
         .def_property_readonly("stress_nspecies", &CpuCalculationContext::stress_nspecies,
                                "prepare_stress 的逐物种槽数（= prepare_forces 的物种数）。")
         .def("stress_projector_count", &CpuCalculationContext::stress_projector_count,
-             py::arg("kappa") = 0, "物种 kappa 的投影子数 nproj_κ（beta_radial 的表行数）。")
+             py::arg("kappa") = 0, "物种 kappa 的投影子数 nproj_κ（pwproj 通道数）。")
         .def("stress_radial_size", &CpuCalculationContext::stress_radial_size, py::arg("kappa") = 0,
              "物种 kappa 的径向网格点数 nmesh_κ。")
         .def("stress_kb_rank", &CpuCalculationContext::stress_kb_rank, py::arg("kappa") = 0,
@@ -869,18 +798,7 @@ void expose_binding(py::module_& scope) {
                 return double_flat(std::move(self), context.stress_valence_charge(kappa));
             },
             py::arg("kappa") = 0,
-            "物种 kappa 的 Z_κ 标量槽（长 1，无量纲），Python 填（局域项的长程尾巴系数）。")
-        .def(
-            "stress_kb_coupling",
-            [](py::object self, std::size_t kappa) {
-                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
-                require_ready(context.stress_ready(), "stress_kb_coupling");
-                require_bounds(kappa, context.stress_nspecies(), "kappa");
-                return double_flat(std::move(self), context.stress_kb_coupling(kappa));
-            },
-            py::arg("kappa") = 0,
-            "物种 kappa 的 KB 耦合块 D_κ（长 rank_κ²，Hartree 行主序），Python 填"
-            "（取自 kb_c() 的物种对角块，跨物种块恒 0）。");
+            "物种 kappa 的 Z_κ 标量槽（长 1，无量纲），Python 填（局域项的长程尾巴系数）。");
 
     // ---- wave-14/25c-1：pwproj F 组（⟨G|f⟩ 投影驻留；staging 内容由 Python 非热点原语填）----
     wrapper

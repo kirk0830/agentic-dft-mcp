@@ -2,20 +2,19 @@
 
 钉住五件事（ADR-0052 A3 / ADR-0055 D2/D5，机制 G 取代闭合）：
 
-1. **GPU 生产分派不再落 ``_init_kb_legacy``**（spy：``_init_kb_legacy`` / ``push_kb_p`` /
-   全矩阵 ``push_kb_c`` 零调用）；``init_gplusk_ekin_kb`` 走驻留路（F 组小表 + device
-   ``pwproj_gpu.calc_pwproj`` + ``push_kb_c_block``），``pwproj_ready`` 置真；
-2. **device P vs host numpy 参考** ≤ 1e-12（``_kb_factorization`` 与 ``pwproj.calc_pwproj``）；
-   ``kb_c()`` 观测重建 = host 块对角（逐位）；
+1. **GPU 生产分派走驻留路**（25e-3b：旧 Python 算 P 函数与 push 通道已删 ⇒ 断言不存在）；
+   ``init_gplusk_ekin_kb`` 走驻留路（F 组小表 + device ``pwproj_gpu.calc_pwproj`` +
+   ``push_kb_c_block``），``pwproj_ready`` 置真；
+2. **device P vs host numpy 参考** ≤ 1e-12（``calc_kb_factorization`` 与 ``pwproj.calc_pwproj``）；
+   驻留逐物种耦合块 ``kb_c_block`` = host 块对角（逐位）；
 3. **Dij 块消费 vs 全矩阵契约**：``hamiltonian_gpu.hpsi_kb`` 分块施加 == 全矩阵单块（容差级）
    + 块生命周期（``allocate_forces`` 同偏移保内容 / ``allocate_kb`` 清零）；
-4. **GPU D 径向零装填**（``_fill_radial_tables`` 四 push 零调用）；
-5. **E 组 coupling 槽 GPU 零装填零读取**（staging 不推；D 槽/E 槽写垃圾不改变 stress_nonlocal）。
+4. **D 径向四槽已删**（访问器/写点在 facade 与 GPU 实现上均不存在）；
+5. **应力核消费 F 组径向表 + 驻留 ``kb_c_block``**（耦合块清零 ⇒ stress_nonlocal 必变）。
 """
 
 from __future__ import annotations
 
-from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -33,6 +32,7 @@ from si_fixtures import (
 )
 
 from adm.scf import hamiltonian_gpu as hg
+from adm.scf.hamiltonian import calc_kb_factorization
 from adm.scf.pwproj import calc_pwproj
 from adm.scf.stress_analytic import ewald_reference
 from adm.session import (
@@ -40,7 +40,7 @@ from adm.session import (
     init_gplusk_ekin_kb,
     init_stress_staging,
 )
-from adm.session._staging import _kb_factorization, _species_mapping
+from adm.session._kb_blocks import kb_c_block_layout
 from adm.session._stress import allocate_stress
 
 pytestmark = gpu_only
@@ -98,40 +98,31 @@ def _forces_args() -> tuple:
     )
 
 
-def test_gpu_d_radial_zero_fill() -> None:
-    """25e-2b：GPU ``init_kbproj_vloc_core_tables`` 跳过 D 径向装填（四 push 零调用）。"""
+def test_gpu_d_radial_slots_removed() -> None:
+    """25e-3b：D 径向四槽访问器/写点已从 facade 与 GPU 实现删除；形状因子仍照常填。"""
     with gpu_session() as session:
         upf, _k_cart = _allocate_all(session)
-        with (
-            patch.object(session, "push_beta_radial", wraps=session.push_beta_radial) as beta,
-            patch.object(
-                session, "push_projector_coupling", wraps=session.push_projector_coupling
-            ) as coupling,
-            patch.object(session, "push_grid_radius", wraps=session.push_grid_radius) as radius,
-            patch.object(session, "push_grid_weights", wraps=session.push_grid_weights) as weights,
+        fill_forces_staging(session, [upf], SI_SPECIES_INDEX, SI_POSITIONS_BOHR)
+        for name in (
+            "beta_radial", "projector_coupling", "grid_radius", "grid_weights",
+            "push_beta_radial", "push_projector_coupling", "push_grid_radius", "push_grid_weights",
         ):
-            fill_forces_staging(session, [upf], SI_SPECIES_INDEX, SI_POSITIONS_BOHR)
-        counts = [beta.call_count, coupling.call_count, radius.call_count, weights.call_count]
-        assert counts == [0, 0, 0, 0], "GPU 生产 D 径向装填须退役"
-        assert not np.any(np.asarray(session.beta_radial(0)))
-        assert not np.any(np.asarray(session.grid_radius(0)))
-        assert not np.any(np.asarray(session.grid_weights(0)))
+            assert not hasattr(session, name), name
+            assert not hasattr(session._impl, name), name
         assert int(np.asarray(session.vloc_form_factor(0)).size) > 0
 
 
 def test_gpu_production_dispatch_uses_resident_and_skips_legacy_pushes() -> None:
-    """GPU 生产 init_gplusk_ekin_kb 走驻留路：legacy/push_kb_p/push_kb_c 零调用 + device P 对照。"""
+    """GPU 生产 init_gplusk_ekin_kb 走驻留路：旧 push 通道/legacy 已删 + device P 对照。"""
     with gpu_session() as session:
         upf, k_cart = _allocate_all(session)
-        with (
-            patch.object(session, "push_kb_p", wraps=session.push_kb_p) as push_p,
-            patch.object(session, "push_kb_c", wraps=session.push_kb_c) as push_c,
-            patch("adm.session._staging._init_kb_legacy") as legacy,
-        ):
-            init_gplusk_ekin_kb(session, [upf], SI_SPECIES_INDEX, SI_POSITIONS_BOHR, k_cart)
-        assert push_p.call_count == 0, "GPU 生产不再 push_kb_p（ADR-0053 D3）"
-        assert push_c.call_count == 0, "GPU 生产不再 push 全矩阵 C（Dij 块直推）"
-        assert legacy.call_count == 0, "GPU 生产分派不再落 _init_kb_legacy（机制 G 旧路退役）"
+        for name in ("push_kb_p", "push_kb_c", "kb_c"):
+            assert not hasattr(session, name), name
+            assert not hasattr(session._impl, name), name
+        import adm.session._staging as staging  # noqa: PLC0415 - 删除闭合的模块面断言
+
+        assert not hasattr(staging, "_init_kb_legacy") and not hasattr(staging, "_kb_factorization")
+        init_gplusk_ekin_kb(session, [upf], SI_SPECIES_INDEX, SI_POSITIONS_BOHR, k_cart)
         assert session.pwproj_ready is True, "allocate_pwproj 完成须置 pwproj_ready"
         assert session.pwproj_natom == int(SI_POSITIONS_BOHR.shape[0])
         assert session.pwproj_nspecies == 1
@@ -150,16 +141,20 @@ def test_gpu_production_dispatch_uses_resident_and_skips_legacy_pushes() -> None
              for beta in upf["nonlocal"]["beta"]]
         )
         assert np.array_equal(np.asarray(session.pwproj_radial(0)), expected_radial)
-        mapping = _species_mapping([upf], SI_SPECIES_INDEX)
         shifted = np.asarray(session.g_shifted(0), dtype=np.float64)
-        expected_p, expected_c = _kb_factorization(
-            [upf], SI_SPECIES_INDEX, SI_POSITIONS_BOHR, shifted, mapping=mapping
+        expected_p, expected_c = calc_kb_factorization(
+            upf["nonlocal"]["beta"],
+            upf["nonlocal"]["dij"],
+            SI_POSITIONS_BOHR,
+            shifted,
+            upf["mesh"]["r"],
+            upf["mesh"]["rab"],
         )
         actual_p = np.asarray(session.kb_p(0), dtype=np.complex128)
         assert actual_p.shape == expected_p.shape
         delta_p = float(np.max(np.abs(actual_p - expected_p)))
         assert delta_p <= TOL, f"device P vs host 参考 max|Δ| = {delta_p:.3e}"
-        np.testing.assert_array_equal(np.asarray(session.kb_c()), expected_c)
+        np.testing.assert_array_equal(np.asarray(session.kb_c_block(0)), expected_c)
         expected_pwproj = calc_pwproj(
             _channels(upf), SI_POSITIONS_BOHR, shifted, mesh_r, mesh_rab
         )
@@ -184,7 +179,14 @@ def test_hpsi_kb_block_consumption_matches_full_matrix() -> None:
         kb_p = workspace.array("kb_p", 0)
         blocks = workspace.arrays("kb_c_block")
         offsets = workspace.kb_c_block_offsets
-        full = cupy.asarray(np.asarray(session.kb_c(), dtype=np.float64))
+        # 25e-3b：全矩阵观测已删 ⇒ 测试侧从公开块 + 偏移拼全矩阵作单块参照。
+        block_arrays, layout_offsets = kb_c_block_layout(session)
+        full_host = np.zeros((int(session.kb_rank), int(session.kb_rank)), dtype=np.float64)
+        assert layout_offsets == [int(value) for value in offsets]
+        for kappa, block in enumerate(block_arrays):
+            span = slice(layout_offsets[kappa], layout_offsets[kappa + 1])
+            full_host[span, span] = block
+        full = cupy.asarray(full_host)
         volume = float(session.volume)
         by_blocks = cupy.asnumpy(
             hg.hpsi_kb(device_wfc, kb_p, blocks, offsets, volume)
@@ -202,16 +204,16 @@ def test_kb_block_lifecycle_follows_25f4a() -> None:
     with gpu_session() as session:
         upf, k_cart = _allocate_all(session)
         init_gplusk_ekin_kb(session, [upf], SI_SPECIES_INDEX, SI_POSITIONS_BOHR, k_cart)
-        before = np.array(session.kb_c(), copy=True)
+        before = np.array(session.kb_c_block(0), copy=True)
         assert np.any(before)
         session.allocate_forces(*_forces_args())
-        np.testing.assert_array_equal(np.asarray(session.kb_c()), before)
+        np.testing.assert_array_equal(np.asarray(session.kb_c_block(0)), before)
         session.allocate_kb(SI_ANGULAR, int(SI_POSITIONS_BOHR.shape[0]))
-        assert not np.any(np.asarray(session.kb_c())), "allocate_kb 重入须清零重划"
+        assert not np.any(np.asarray(session.kb_c_block(0))), "allocate_kb 重入须清零重划"
 
 
 def test_gpu_stress_skips_e_coupling_and_consumes_f_group() -> None:
-    """GPU 应力 staging 零装填 E 组；应力核读 F 组小表（D/E 槽写垃圾无影响）。"""
+    """GPU 应力核读 F 组小表 + 驻留耦合块（D/E 槽已删；耦合块清零 ⇒ 结果必变）。"""
     with gpu_session() as session:
         upf, k_cart = _allocate_all(session)
         fill_forces_staging(session, [upf], SI_SPECIES_INDEX, SI_POSITIONS_BOHR)
@@ -220,14 +222,12 @@ def test_gpu_stress_skips_e_coupling_and_consumes_f_group() -> None:
         charges = np.asarray(session.charges(), dtype=np.float64).ravel()
         cell = np.asarray(session.lattice(), dtype=np.float64).reshape(3, 3)
         ewald = ewald_reference(cell, positions, charges, SI_CUTOFF_HARTREE, session.volume)
-        with patch.object(
-            session, "push_stress_kb_coupling", wraps=session.push_stress_kb_coupling
-        ) as spy:
-            allocate_stress(session, float(ewald["alpha"]))
-            init_stress_staging(session, upf, positions, charges, ewald)
-        assert spy.call_count == 0, "GPU 应力 staging 须停推 E 组 stress_kb_coupling"
         impl = session._impl
-        assert not np.any(np.asarray(impl.stress_kb_coupling(0))), "E 组 coupling 槽须零装填"
+        for name in ("stress_kb_coupling", "push_stress_kb_coupling"):
+            assert not hasattr(session, name), name
+            assert not hasattr(impl, name), name
+        allocate_stress(session, float(ewald["alpha"]))
+        init_stress_staging(session, upf, positions, charges, ewald)
         ng = int(session.map_wave(0).ngmax)
         wfc = (np.arange(SI_NBAND * ng, dtype=np.float64) * 0.01).reshape(SI_NBAND, ng).astype(
             np.complex128
@@ -238,12 +238,18 @@ def test_gpu_stress_skips_e_coupling_and_consumes_f_group() -> None:
         overlap = wfc @ np.conj(kb_p)
         status, before = impl.stress_nonlocal(0, occupation, [SI_ANGULAR], overlap, 0)
         assert int(status) == 0
-        rank = int(impl.stress_species_kb_rank(0))
-        session.push_beta_radial(0, np.full_like(session.beta_radial(0), 7.5))
-        session.push_projector_coupling(0, np.full_like(session.projector_coupling(0), 5.5))
-        session.push_grid_radius(0, np.full_like(session.grid_radius(0), 3.25))
-        session.push_grid_weights(0, np.full_like(session.grid_weights(0), 1.5))
-        session.push_stress_kb_coupling(0, np.full(rank * rank, 13.0))
-        status_after, after = impl.stress_nonlocal(0, occupation, [SI_ANGULAR], overlap, 0)
-        assert int(status_after) == 0
-        assert np.array_equal(np.asarray(after), np.asarray(before))
+        assert np.any(np.asarray(before)), "基线非局域应力须非零（否则消费对照没有区分度）"
+        face = impl._kb_resident_face()
+        block = np.asarray(impl.kb_c_block(0), dtype=np.float64).copy()
+        face.push_kb_c_block(0, np.zeros(block.size, dtype=np.float64))
+        try:
+            status_zero, after = impl.stress_nonlocal(0, occupation, [SI_ANGULAR], overlap, 0)
+            assert int(status_zero) == 0
+            assert not np.array_equal(np.asarray(after), np.asarray(before)), (
+                "驻留耦合块清零后 stress_nonlocal 不变 ⇒ 未消费 kb_c_block"
+            )
+        finally:
+            face.push_kb_c_block(0, block.reshape(-1))
+        status_back, restored = impl.stress_nonlocal(0, occupation, [SI_ANGULAR], overlap, 0)
+        assert int(status_back) == 0
+        np.testing.assert_array_equal(np.asarray(restored), np.asarray(before))

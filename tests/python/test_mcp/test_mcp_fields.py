@@ -2,15 +2,15 @@
 
 对照基准有三处，都是既有的权威：
 
-- ``adm.session._gpu.fields.FIELDS``（41 项：GPU 轨的 **device** prepare 组映射，25e-2b 含
+- ``adm.session._gpu.fields.FIELDS``（36 项：GPU 轨的 **device** prepare 组映射，25e-2b 含
   ``kb_c_block`` + pwproj 径向三场，25e-2c 含 forces/stress 五个 device 中间量槽，25e-2e
   含自旋/GGA 五个 per-channel 驻留场）；
-- ``adm.session._mpi.fields.FIELDS``（45 项：= registry 去掉 gpu-only ``potential_g`` 与无 wire
-  载体的 pwproj 元数据/读视图三项；25e-3a 起逐物种 ``kb_c_block`` 已登记入 registry，故
-  wire-only 差额清空、总数仍为 45）；
-- ``adm.session.Session`` 的公开面（读访问器 + 38 个 ``push_*`` 写入口）。
+- ``adm.session._mpi.fields.FIELDS``（39 项：= registry 去掉 gpu-only ``potential_g`` 与无 wire
+  载体的 pwproj 元数据/读视图三项；25e-3a 起逐物种 ``kb_c_block`` 已登记入 registry；25e-3b 删
+  kb_c/D 四/E 组后总数 39）；
+- ``adm.session.Session`` 的公开面（读访问器 + 31 个 ``push_*`` 写入口）。
 
-**stress 组豁免**：15 项 E 组 staging 在 GPU 轨的载体是 host staging
+**stress 组豁免**：14 项 E 组 staging 在 GPU 轨的载体是 host staging
 （``_gpu/workspace.StressStaging``）而不是 device prepare 组，故它不在 ``_gpu/fields.py`` 的设备
 表里——比较 GPU 表时按 :func:`_stress_names` 显式排除，并在下面单独断言"三轨都有访问器"。
 
@@ -54,7 +54,7 @@ _SIZING = Sizing(npt=8, nband=3, kb_rank=4, natom=2, nspecies=1, ng_w=(5,))
 
 
 def _stress_names() -> set[str]:
-    """stress 组（E 组 staging 15 项）的名字集：GPU 轨载体是 host staging，不在设备组表里。"""
+    """stress 组（E 组 staging 14 项）的名字集：GPU 轨载体是 host staging，不在设备组表里。"""
     return {spec.name for spec in FIELDS.values() if spec.group == "stress"}
 
 
@@ -99,11 +99,6 @@ def _wire_only_mpi_names() -> set[str]:
     return set()
 
 
-def _d_radial_names() -> set[str]:
-    """D 组径向四槽（25d-3b）：threads 零读写，槽保留为 MPI-only 存储（GPU 有自身字段）。"""
-    return {"beta_radial", "projector_coupling", "grid_radius", "grid_weights"}
-
-
 def _mpi_fields() -> dict[str, object]:
     """mpi 轨的传输表：``adm.session._mpi`` 包会拉 ``adm.rpc`` → msgpack codec，故惰性 import；
     无 msgpack 的 env（如 abk-gpu）里这三条对齐用例 skip，而不是整个模块收集失败。"""
@@ -113,9 +108,9 @@ def _mpi_fields() -> dict[str, object]:
     return mpi_fields
 
 
-def test_registry_registers_49_fields() -> None:
-    """49 项 = 既有 48 项 + 逐物种 ``kb_c_block``（25e-3a 公开块观测面登记）。"""
-    assert len(FIELDS) == 49
+def test_registry_registers_43_fields() -> None:
+    """43 项（25e-3b：49 − kb_c − D 径向四槽 − E 组耦合槽）。"""
+    assert len(FIELDS) == 43
 
 
 def test_authoritative_names_equal_gpu_transport_table() -> None:
@@ -128,8 +123,8 @@ def test_authoritative_names_equal_gpu_transport_table() -> None:
 
 def test_mpi_transport_table_is_registry_minus_gpu_only_field() -> None:
     """mpi 传输表 = 权威表去掉 gpu-only ``potential_g`` 与无 wire 载体的 pwproj 三项（25e-1b：
-    pwproj 径向三场扩 mpi 后有 wire 场条目；25e-3a 起 ``kb_c_block`` 登记入权威表，wire-only
-    差额清空，总数仍 45）。"""
+    pwproj 径向三场扩 mpi 后有 wire 场条目；25e-3a 起 ``kb_c_block`` 登记入权威表；25e-3b 总
+    数 39）。"""
     expected = (
         set(FIELDS) - {"potential_g"} - _no_wire_pwproj_names()
     ) | _wire_only_mpi_names()
@@ -188,27 +183,18 @@ def test_hpsi_rotated_is_internal_only() -> None:
 
 
 def test_all_other_fields_reachable_on_three_tracks() -> None:
-    """三轨可达的例外只剩 ``potential_g``（gpu-only）与 D 组径向四槽（无 threads，25e-3 删）。"""
+    """三轨可达的例外只剩 ``potential_g``（gpu-only；D 组径向四槽 25e-3b 已删）。"""
     narrow = {name for name, spec in FIELDS.items() if spec.backends != frozenset(
         {"threads", "mpi", "gpu"}
     )}
-    assert narrow == {"potential_g"} | _d_radial_names()
-
-
-def test_d_radial_slots_are_mpi_gpu_only() -> None:
-    """D 组径向四槽（25d-3b）：threads 零读写 ⇒ backends={mpi,gpu}（GPU 自身 device 字段）。"""
-    for name in _d_radial_names():
-        spec = spec_of_field(name)
-        assert spec.backends == frozenset({"mpi", "gpu"}), name
-        assert not reachable(spec, "threads"), name
-        assert reachable(spec, "mpi") and reachable(spec, "gpu"), name
+    assert narrow == {"potential_g"}
 
 
 def test_stress_group_has_accessors_on_three_tracks() -> None:
-    """stress 组 15 项在三轨 facade 上都有读访问器（GPU 侧载体是 host staging，仍同形）。"""
+    """stress 组 14 项在三轨 facade 上都有读访问器（GPU 侧载体是 host staging，仍同形）。"""
     missing = {name for name in _stress_names() if not hasattr(Session, name)}
     assert missing == set()
-    assert len(_stress_names()) == 15
+    assert len(_stress_names()) == 14
 
 
 def test_exposed_fields_have_facade_readers_except_potential_g() -> None:
@@ -222,11 +208,12 @@ def test_exposed_fields_have_facade_readers_except_potential_g() -> None:
 
 
 def test_pushable_matches_facade_write_points() -> None:
-    """``pushable`` 标记与 facade 上真实存在的 ``push_*`` 写入口**逐项相等**（38 个）。"""
+    """``pushable`` 标记与 facade 上真实存在的 ``push_*`` 写入口**逐项相等**（31 个）。"""
     declared = {spec.name for spec in FIELDS.values() if spec.pushable}
     with_writer = {name for name in FIELDS if hasattr(Session, "push_" + name)}
     assert declared == with_writer
-    assert len(declared) == 38
+    assert len(declared) == 31
+    assert "kb_p" not in declared, "kb_p 生产 push 通道 25e-3b 已删（只读观测）"
 
 
 def test_field_affordance_actions_have_rationale() -> None:
@@ -251,11 +238,10 @@ def test_every_field_declares_physical_and_format_contract() -> None:
         ("evals", 3),
         ("positions", 6),
         ("charges", 2),
-        ("kb_c", 16),
+        ("kb_c_block", 0),
         ("wfc", 15),
         ("g_shifted", 15),
         ("kb_p", 20),
-        ("beta_radial", 0),
         ("core_form_factor", 8),
         ("stress_g_cart", 24),
         ("stress_g_squared", 8),
@@ -305,9 +291,9 @@ def test_kb_c_block_registration() -> None:
     """25e-3a 公开块观测面：``kb_c_block`` 只读登记（物种索引 / kb 组 / 三轨可达 / 无公开 push）。
 
     物理：逐物种 KB 耦合块 ``D_κ``（25f-4 块契约，单一权威驻留存储）；只读访问器按
-    ``(rank_κ, rank_κ)`` 给出，``kb_c()`` 仍保留为观测重建（物理删除归 25e-3b）。
+    ``(rank_κ, rank_κ)`` 给出。25e-3b：全矩阵观测 ``kb_c`` 已删。
     """
-    assert "kb_c_block" in FIELDS and "kb_c" in FIELDS
+    assert "kb_c_block" in FIELDS and "kb_c" not in FIELDS
     spec = spec_of_field("kb_c_block")
     assert np.dtype(spec.dtype) == np.dtype(np.float64)
     assert spec.index == SPECIES and spec.group == "kb"

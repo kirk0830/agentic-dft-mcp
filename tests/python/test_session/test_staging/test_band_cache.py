@@ -1,8 +1,9 @@
-"""G1/G2/G4/G5 带缓存门：kinetic/g_shifted/kb_p/kb_c + k 加权密度（ADR-0039 T5a）。
+"""G1/G2/G4/G5 带缓存门：kinetic/g_shifted/kb_p/逐物种耦合块 + k 加权密度（ADR-0039 T5a）。
 
 逐原语对 ``adm.scf``/``map_wave`` 显式对照（G1）；经驻留视图零拷贝写入后下游 ``hpsi`` 确实变（G2）；
 Si 2×2×2 MP 非 Γ 多 k 的球/动能与 ``enumerate_planewaves_at_k`` 一致、``Σ_k w_k`` 累加正确（G4）；
-多物种 KB 列块（SiC blockdiag 跨物种块零）+ H.LDA 多投影子 rank 5。
+多物种 KB 列块（SiC 逐物种块 + 块列偏移）+ H.LDA 多投影子 rank 5。
+25e-3b：全矩阵观测 ``kb_c()`` 已删 ⇒ 对照改公开逐物种块 ``kb_c_block(kappa)``。
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import numpy as np
 from adm.io import read_upf
 from adm.scf import calc_kb_factorization, calc_rho_from_wfc, enumerate_planewaves_at_k
 from adm.session import (
+    Session,
     accumulate_rho,
     density_rows,
     init_gplusk_ekin_kb,
@@ -19,7 +21,8 @@ from adm.session import (
     wave_rows,
 )
 from adm.session._layout import mesh_point_count
-from adm.session._staging import _kb_factorization, _species_mapping
+from adm.session._reference import _flat_angular
+from adm.session._staging import _species_mapping
 from si_fixtures import (
     SI_ANGULAR,
     SI_CELL_BOHR,
@@ -28,14 +31,16 @@ from si_fixtures import (
     SI_NBAND,
     SI_POSITIONS_BOHR,
     SI_SPECIES_INDEX,
-    make_session,
 )
 from test_scf.conftest import H_PP_PATH, PP_PATH
 
 from .conftest import (
+    C_ANGULAR,
     C_PP_PATH,
     DENSITY_TOL,
     H_ANGULAR,
+    SIC_CELL_BOHR,
+    SIC_CUTOFF_HARTREE,
     SIC_POSITIONS_BOHR,
     SIC_SPECIES_INDEX,
     STAGING_TOL,
@@ -65,7 +70,9 @@ def test_band_cache_matches_planewave_oracle(si_staged) -> None:
         pseudopotential["mesh"]["rab"],
     )
     assert np.allclose(np.asarray(session.kb_p(0)), projectors, rtol=0.0, atol=STAGING_TOL)
-    assert np.allclose(np.asarray(session.kb_c()), coupling, rtol=0.0, atol=STAGING_TOL)
+    assert np.allclose(
+        np.asarray(session.kb_c_block(0)), coupling, rtol=0.0, atol=STAGING_TOL
+    )
 
 
 def test_band_cache_writes_through_resident_views(si_pseudopotential) -> None:
@@ -135,7 +142,9 @@ def test_multik_band_cache_matches_planewaves_at_k(si_mp) -> None:
             pseudopotential["mesh"]["rab"],
         )
         assert np.allclose(np.asarray(session.kb_p(ik)), projectors, rtol=0.0, atol=STAGING_TOL)
-        assert np.allclose(np.asarray(session.kb_c()), coupling, rtol=0.0, atol=STAGING_TOL)
+        assert np.allclose(
+            np.asarray(session.kb_c_block(0)), coupling, rtol=0.0, atol=STAGING_TOL
+        )
     assert np.unique([int(session.map_wave(ik).ngmax) for ik in range(int(session.nk))]).size > 1
 
 
@@ -176,27 +185,38 @@ def test_accumulate_rho_sums_k_with_weights(si_mp) -> None:
 
 
 def test_multispecies_kb_blocks_are_diagonal() -> None:
+    """多物种：``kb_p`` 逐物种列块 + ``kb_c_block`` 逐物种块对 ``calc_kb_factorization`` oracle。
+
+    25e-3b：全矩阵观测已删 ⇒ 以公开块访问器 + 块列偏移对照逐物种 oracle（块对角结构 = 偏移）。
+    """
     silicon = read_upf(PP_PATH)
     carbon = read_upf(C_PP_PATH)
     species_bag = [silicon, carbon]
-    session = make_session()
+    labels = SIC_SPECIES_INDEX
+    angular = [SI_ANGULAR, C_ANGULAR]
+    radial_sizes = [int(bag["mesh"]["r"].size) for bag in species_bag]
+    presence = np.array([1 if bag["nlcc"] is not None else 0 for bag in species_bag], dtype=np.uint8)
+    mapping = _species_mapping(species_bag, labels)
+    session = Session()
     try:
+        session.setup(np.asarray(SIC_CELL_BOHR).ravel(), SIC_CUTOFF_HARTREE, np.zeros((1, 3)))
         session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
-        triples = np.asarray(session.map_wave(0).g_miller_index, dtype=np.float64).reshape(-1, 3)
-        reciprocal = np.asarray(session.reciprocal(), dtype=np.float64).reshape(3, 3)
-        shifted = triples @ reciprocal
-        projectors, coupling = _kb_factorization(
-            species_bag,
-            SIC_SPECIES_INDEX,
-            SIC_POSITIONS_BOHR,
-            shifted,
-            mapping=_species_mapping(species_bag, SIC_SPECIES_INDEX),
+        session.allocate_kb(_flat_angular(mapping), 1)
+        session.allocate_rho()
+        session.allocate_potential()
+        session.allocate_forces(
+            SIC_POSITIONS_BOHR.shape[0], angular, radial_sizes, presence, labels,
+            4.0 * SIC_CUTOFF_HARTREE,
         )
+        init_gplusk_ekin_kb(
+            session, species_bag, labels, SIC_POSITIONS_BOHR, np.zeros((1, 3))
+        )
+        shifted = np.asarray(session.g_shifted(0), dtype=np.float64)
         blocks = [
             calc_kb_factorization(
                 pseudopotential["nonlocal"]["beta"],
                 pseudopotential["nonlocal"]["dij"],
-                SIC_POSITIONS_BOHR[SIC_SPECIES_INDEX == kappa],
+                SIC_POSITIONS_BOHR[labels == kappa],
                 shifted,
                 pseudopotential["mesh"]["r"],
                 pseudopotential["mesh"]["rab"],
@@ -207,24 +227,19 @@ def test_multispecies_kb_blocks_are_diagonal() -> None:
         carbon_block = blocks[1][0].shape[1]
         assert silicon_block == 4
         assert carbon_block == 8
-        assert projectors.shape == (shifted.shape[0], silicon_block + carbon_block)
-        assert coupling.shape == (silicon_block + carbon_block,) * 2
-        assert np.allclose(projectors[:, :silicon_block], blocks[0][0], rtol=0.0,
-                           atol=STAGING_TOL)
-        assert np.allclose(projectors[:, silicon_block:], blocks[1][0], rtol=0.0,
-                           atol=STAGING_TOL)
-        assert np.allclose(coupling[:silicon_block, :silicon_block], blocks[0][1], rtol=0.0,
-                           atol=1e-14)
-        assert np.allclose(coupling[silicon_block:, silicon_block:], blocks[1][1], rtol=0.0,
-                           atol=1e-14)
-        assert np.array_equal(
-            coupling[:silicon_block, silicon_block:],
-            np.zeros((silicon_block, carbon_block)),
+        offsets = [int(value) for value in mapping.type_column_offsets]
+        assert offsets == [0, silicon_block, silicon_block + carbon_block]
+        assert [int(value) for value in session.kb_c_block_offsets()] == offsets
+        projectors = np.hstack([block[0] for block in blocks])
+        assert np.asarray(session.kb_p(0)).shape == (
+            shifted.shape[0], silicon_block + carbon_block
         )
-        assert np.array_equal(
-            coupling[silicon_block:, :silicon_block],
-            np.zeros((carbon_block, silicon_block)),
-        )
+        assert np.allclose(np.asarray(session.kb_p(0)), projectors, rtol=0.0, atol=STAGING_TOL)
+        for kappa, (_, coupling) in enumerate(blocks):
+            observed = np.asarray(session.kb_c_block(kappa), dtype=np.float64)
+            assert observed.shape == coupling.shape
+            assert observed.flags.writeable is False
+            assert np.allclose(observed, coupling, rtol=0.0, atol=1e-14)
     finally:
         session.clean()
 
@@ -258,6 +273,8 @@ def test_hydrogen_multi_projector_rank_five() -> None:
         )
         assert np.asarray(session.kb_p(0)).shape == (projectors.shape[0], 5)
         assert np.allclose(np.asarray(session.kb_p(0)), projectors, rtol=0.0, atol=STAGING_TOL)
-        assert np.allclose(np.asarray(session.kb_c()), coupling, rtol=0.0, atol=STAGING_TOL)
+        assert np.allclose(
+            np.asarray(session.kb_c_block(0)), coupling, rtol=0.0, atol=STAGING_TOL
+        )
     finally:
         session.clean()

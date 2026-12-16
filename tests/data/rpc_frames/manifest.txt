@@ -3,17 +3,17 @@ case hello_request
 op 0x0001
 kind request
 file hello_request.bin
-sha256 bc71eb35196429cddc01ea0ab393a2b3fd6bafd8883c2679e8a75fc8fa0dc3d9
+sha256 f10535b173282c3eb79b8c46ae4e77c705e34726eb76b13f921ef1afec11aa96
 field u32 827015745
-field u32 2
+field u32 3
 field u16 258
 end
 case hello_ack
 op 0x0002
 kind request
 file hello_ack.bin
-sha256 5e5ba349a4ad410f82d3b10d260f7f6f01fdcc486cdb30345598712175bed514
-field u32 2
+sha256 36d184b897eba942337f106b7e0ace923dc5d6620722e990a2370d61917f49a0
+field u32 3
 field u32 4
 field u32 1
 field str abk-0.1.0
@@ -300,8 +300,8 @@ case fetch_field_request_all_k
 op 0x0301
 kind request
 file fetch_field_request_all_k.bin
-sha256 be8e9e99291766ef69fa99df5e741154353b42ee95998d0a7cf5c014d11912b7
-field u16 23
+sha256 55cf9fdc6cf35074238bf3d95b2ee0f47e86f5dfd3d99d41f15d05649daee9a7
+field u16 4
 field i32 -1
 end
 case fetch_field_request_pwproj_radial

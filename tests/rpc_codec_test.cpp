@@ -813,6 +813,10 @@ TEST(RpcCodecErrors, HelloSemantics) {
     bad_version[2].kind = adm::FieldKind::U16;
     bad_version[2].integer = adm::RPC_ENDIAN_MARKER;
     EXPECT_THROW(adm::check_hello(bad_version), adm::RpcProtocolError);
+    // 旧版本（v2 随 25e-3b 删场退休）同样被严等拒绝（HELLO 无协商）。
+    std::vector<adm::FieldValue> old_version = bad_version;
+    old_version[1] = scalar_field(adm::RPC_VERSION - 1);
+    EXPECT_THROW(adm::check_hello(old_version), adm::RpcProtocolError);
 
     std::vector<adm::FieldValue> bad_endian(3);
     bad_endian[0] = scalar_field(adm::RPC_MAGIC);

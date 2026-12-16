@@ -1,6 +1,6 @@
-"""Stage M 数据平面集成测试（M2d 卡：FETCH_FIELD / PUSH_FIELD + 26 field_id + P>1 显式解锁）。
+"""Stage M 数据平面集成测试（M2d 卡：FETCH_FIELD / PUSH_FIELD + 25 field_id + P>1 显式解锁）。
 
-覆盖：26 个 field_id 全覆盖（M1 §B 冻结表）与 dtype 对表、FETCH∘PUSH 往返**逐位**恒等
+覆盖：25 个 field_id 全覆盖（26 项 M1 §B 冻结表 − 25e-3b 删 5 + 25e-1a 4 项 pwproj/Dij）与 dtype 对表、FETCH∘PUSH 往返**逐位**恒等
 （P=1 与 P=2/4，含 gatherv 的逐 rank 段与 scatterv 的分段体）、索引槽三种语义（per-k / 物种
 序号 / 非 per-k 的 `ik = -1`）、未备料 → 可恢复 `0x0100`、段长不符 → 可恢复 `0x0101`（驻留态
 不被半更新）、未知 field_id → ERROR + ABORT、P>1 显式**输入**操作数经 rank 序分段整块解锁
@@ -71,20 +71,25 @@ def same_bytes(left: np.ndarray, right: np.ndarray) -> bool:
     return left.dtype == right.dtype and left.tobytes() == right.tobytes()
 
 
-# ---- 门 1：26 个 field_id 全覆盖（P=1）------------------------------------------------------
+# ---- 门 1：25 个 field_id 全覆盖（P=1）------------------------------------------------------
 
 
 def test_all_fields_fetchable(server_serial) -> None:
-    """全 30 场：`full_prepare` 之后都备料齐全 ⇒ FETCH 回 status=0 且 dtype 合表、非空。"""
+    """全 25 场：`full_prepare` 之后都备料齐全 ⇒ FETCH 回 status=0 且 dtype 合表、非空。"""
     process, socket_path, log = server_serial
     with closing(connect(socket_path)) as client:
         hello(client, expect_nrank=1)
         full_prepare(client)
-        assert len(FIELD_TABLE) == 30, "26 项 M1 §B 冻结表 + 25e-1a 的四张 pwproj/Dij 块场"
+        assert len(FIELD_TABLE) == 25, "M1 §B 冻结 26 − 25e-3b 删 5 + 25e-1a pwproj/Dij 4"
         assert sorted(field_id for field_id, _dtype, _slot in FIELD_TABLE) == [
-            *range(0x0001, 0x001B),
+            *range(0x0001, 0x0005),
+            *range(0x0006, 0x0015),
+            *range(0x0019, 0x001B),
             *range(0x002A, 0x002E),
-        ], "field_id 必须是 0x0001..0x001A 连续无洞 + 续接段 0x002A..0x002D（0x001B..0x0029 为应力 staging 保留）"
+        ], (
+            "field_id 洞（25e-3b 删、id 不复用）：0x0005（全矩阵 KB 耦合）/0x0015..0x0018（D 径向四槽）"
+            "/0x0029（E 组耦合槽）；0x001B..0x0028 为应力 staging 保留"
+        )
         for field_id, dtype, slot in FIELD_TABLE:
             (segment,) = fetch_field(client, field_id, slot_index(slot))
             assert segment.dtype == np.dtype(dtype), FIELD_NAMES[field_id]
@@ -139,7 +144,7 @@ def test_slot_semantics(server_serial) -> None:
         status, _values, message = try_fetch(client, rpc.ops.FIELD_KINETIC, -1)
         assert status == HOT_STATUS_BAD_REQUEST and "ik ≥ 0" in message
         # 物种索引场越界：语义拒绝 0x0101
-        status, _values, message = try_fetch(client, rpc.ops.FIELD_BETA_RADIAL, 7)
+        status, _values, message = try_fetch(client, rpc.ops.FIELD_VLOC_FORM_FACTOR, 7)
         assert status == HOT_STATUS_BAD_REQUEST and "物种序号越界" in message
         # 25e-1a：新物种索引场走同一套索引判定（pwproj 径向表 + 逐物种 Dij 块）。
         for field_id in (rpc.ops.FIELD_PWPROJ_RADIAL, rpc.ops.FIELD_KB_C_BLOCK):
@@ -222,7 +227,7 @@ def test_unknown_field_aborts(server_serial) -> None:
 @MPI_CASE_SKIP
 @pytest.mark.parametrize("ranks", [2, 4])
 def test_mpi_roundtrip_bitwise(ranks: int) -> None:
-    """P>1：26 场逐段往返逐位（逐 rank 段长不同 ⇒ 真测 ragged allgather/scatterv）。"""
+    """P>1：25 场逐段往返逐位（逐 rank 段长不同 ⇒ 真测 ragged allgather/scatterv）。"""
     directory = tempfile.mkdtemp(prefix="adm", dir="/tmp")
     process, socket_path, log = spawn(directory, ranks=ranks)
     try:

@@ -430,7 +430,8 @@ def test_ragged_count_limit_raises_protocol_error() -> None:
     "fields",
     [
         [ops.MAGIC ^ 1, ops.VERSION, ops.ENDIAN_MARKER],  # magic 不符
-        [ops.MAGIC, ops.VERSION + 1, ops.ENDIAN_MARKER],  # version 不符
+        [ops.MAGIC, ops.VERSION + 1, ops.ENDIAN_MARKER],  # version 不符（未来版本）
+        [ops.MAGIC, ops.VERSION - 1, ops.ENDIAN_MARKER],  # 旧版本（v2 随 25e-3b 删场退休）被拒
         [ops.MAGIC, ops.VERSION, ops.ENDIAN_MARKER ^ 0xFF],  # endian_marker 不符
     ],
 )

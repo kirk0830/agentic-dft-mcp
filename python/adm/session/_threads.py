@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 from adm import _BUILD_HINT, _core
 
 from ._expression import ExpressionOps, OperatorExpression
-from ._guard import require_pwproj_a_route, require_stress_entry
+from ._guard import require_pwproj_a_route, require_pwproj_ready, require_stress_entry
 from ._kb_blocks import KbBlockOps
 from ._pwproj import PwprojOps, record_species_meta
 from ._threads_stress import ThreadsStressOps
@@ -138,12 +138,13 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, KbBlockOps, PwprojOps):
         UPF 表/positions/charges，只在最后一层微分分叉）。逐物种槽位数取自 ``allocate_forces``
         的物种数（多物种逐物种调核的循环在 Python 驱动层，本层不做任何求和）。
 
-        **F 组径向表（25d-3b）**：threads 轨应力径向表消费 pwproj F 组，故固定调用序
+        **F 组径向表（25d-3b / 25e-3b）**：threads 轨应力径向表消费 pwproj F 组，故固定调用序
         ``allocate_forces`` → ``allocate_pwproj``（或经 ``init_pwproj_tables``）→
-        ``allocate_stress``；本函数在 ``allocate_pwproj`` 已完成时按 F 组计数（nmesh/nproj）
-        定尺，否则按 forces 槽反推（F 组通道序由 mapping 显式提供，两源计数逐位相等）。
+        ``allocate_stress``；逐物种槽位计数取自 F 组（nmesh_κ/nproj_κ）。25e-3b 删 D 径向四槽后
+        反推兜底退役 ⇒ 未 ``allocate_pwproj`` 即报错（C++ ``prepare_stress`` 断言兜底）。
         """
         context = self._open_context()
+        require_pwproj_ready(bool(context.pwproj_ready), "allocate_stress")
         context.prepare_stress(float(alpha), int(context.forces_nspecies))
 
     # ---- 9 热点核原语（transport-agnostic 契约面）----------------------------------
@@ -476,7 +477,7 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, KbBlockOps, PwprojOps):
         return self._context.stress_nspecies
 
     def stress_species_projector_count(self, kappa: int) -> int:
-        """物种 ``kappa`` 的投影子数 ``nproj_κ``（逐物种标量槽；``beta_radial(kappa)`` 的行数）。"""
+        """物种 ``kappa`` 的投影子数 ``nproj_κ``（逐物种标量槽）。"""
         return self._context.stress_projector_count(int(kappa))
 
     def stress_species_radial_size(self, kappa: int) -> int:
@@ -540,9 +541,6 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, KbBlockOps, PwprojOps):
     def kb_p(self, ik: int) -> NDArray[np.complex128]:
         return self._open_context().kb_p(ik)
 
-    def kb_c(self) -> NDArray[np.float64]:
-        return self._open_context().kb_c()
-
     def rho_grid(self) -> NDArray[np.float64]:
         return self._open_context().rho_grid()
 
@@ -576,18 +574,6 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, KbBlockOps, PwprojOps):
 
     def charges(self) -> NDArray[np.float64]:
         return self._open_context().charges()
-
-    def beta_radial(self, kappa: int) -> NDArray[np.float64]:
-        return self._open_context().beta_radial(kappa)
-
-    def projector_coupling(self, kappa: int) -> NDArray[np.float64]:
-        return self._open_context().projector_coupling(kappa)
-
-    def grid_radius(self, kappa: int) -> NDArray[np.float64]:
-        return self._open_context().grid_radius(kappa)
-
-    def grid_weights(self, kappa: int) -> NDArray[np.float64]:
-        return self._open_context().grid_weights(kappa)
 
     def vloc_form_factor(self, kappa: int) -> NDArray[np.complex128]:
         return self._open_context().vloc_form_factor(kappa)
@@ -640,9 +626,6 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, KbBlockOps, PwprojOps):
     def stress_valence_charge(self, kappa: int = 0) -> NDArray[np.float64]:
         return self._open_context().stress_valence_charge(int(kappa))
 
-    def stress_kb_coupling(self, kappa: int = 0) -> NDArray[np.float64]:
-        return self._open_context().stress_kb_coupling(int(kappa))
-
     # ---- push 写点（ADR-0041 D7 seam：threads push = 零拷贝视图写，返回写入的视图）--------
     # 为什么有这一层：非热点原语（_staging/_reduce/_warmstart/_reference）原先直接
     # ``session.X(ik)[:] = values``；MPI 轨没有可写的远端视图，写必须是一次显式 push（scatterv）。
@@ -655,32 +638,6 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, KbBlockOps, PwprojOps):
     def push_kinetic(self, ik: int, values: NDArray[np.float64]) -> NDArray[np.float64]:
         """写 ``kinetic(ik)``（|G+k|²/2），返回写入的视图。"""
         return _write(self.kinetic(ik), values)
-
-    def push_kb_p(self, ik: int, values: NDArray[np.complex128]) -> NDArray[np.complex128]:
-        """写 ``kb_p(ik)``（KB 投影子），返回写入的视图。"""
-        return _write(self.kb_p(ik), values)
-
-    def push_kb_c(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        """写 KB 耦合（**全矩阵适配器**，25f-4 卡绑定临时态）：全 C → 按物种列偏移切块存块存储。"""
-        return self._open_context().push_kb_c_full(values)
-
-    def push_beta_radial(self, kappa: int, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        """写 ``beta_radial(kappa)``（物种 κ 的 β 径向 ragged flat 表），返回写入的视图。"""
-        return _write(self.beta_radial(kappa), values)
-
-    def push_projector_coupling(
-        self, kappa: int, values: NDArray[np.float64]
-    ) -> NDArray[np.float64]:
-        """写 ``projector_coupling(kappa)``（``D_ij``），返回写入的视图。"""
-        return _write(self.projector_coupling(kappa), values)
-
-    def push_grid_radius(self, kappa: int, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        """写 ``grid_radius(kappa)``（径向网格 r），返回写入的视图。"""
-        return _write(self.grid_radius(kappa), values)
-
-    def push_grid_weights(self, kappa: int, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        """写 ``grid_weights(kappa)``（径向求积权重 r·Δr），返回写入的视图。"""
-        return _write(self.grid_weights(kappa), values)
 
     def push_vloc_form_factor(
         self, kappa: int, values: NDArray[np.complex128]
@@ -816,12 +773,6 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, KbBlockOps, PwprojOps):
         view = self.stress_valence_charge(kappa)
         view[0] = float(value)
         return view
-
-    def push_stress_kb_coupling(
-        self, kappa: int, values: NDArray[np.float64]
-    ) -> NDArray[np.float64]:
-        """写 ``stress_kb_coupling(kappa)``（``D_κ`` 块，``rank_κ²`` 行主序），返回写入的视图。"""
-        return _write(self.stress_kb_coupling(kappa), values)
 
     # ---- 内部 ---------------------------------------------------------------------
     def _open_context(self) -> Any:

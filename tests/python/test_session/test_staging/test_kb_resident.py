@@ -1,14 +1,15 @@
-"""25d-2：threads 轨 staging 切驻留算 P（取消 G 规模 push_kb_p）+ e2e。
+"""25d-2 + 25e-3b：threads 轨 staging 切驻留算 P（旧 Python 算 P 通道已删）+ e2e。
 
-钉住四件事（ADR-0053 D3 / 机制 G）：
+钉住四件事（ADR-0053 D3 / ADR-0055 D3 / 机制 G 取代闭合）：
 
-1. threads 轨 ``init_gplusk_ekin_kb`` 后 ``kb_p(ik)`` 对 Python oracle ``_kb_factorization``
-   逐元素 ≤ 1e-12（Si 真 β natom≥2 多 k 含 Γ、H 多投影子、Si+H 多物种袋）；
-2. **push_kb_p 零调用**（spy 计数）—— G 规模 P 不再跨 Python↔C++ 边界；``kb_from_pwproj_ready``
-   就绪，证明 P 走 25d-1 驻留原语；
-3. ``kb_c()`` 与 oracle 逐位一致（rank² 小表仍 Python 组装 push，合规）；
-4. 旧路径（无驻留能力轨如 GPU/MPI，卡绑定临时豁免）逐位不变：强制回退时 push_kb_p 恰好每 k 一次，
-   数值仍对 oracle 一致；下游 ``hpsi`` 消费 kb_p 不变（既有 session 测试覆盖，不在本文件重造）。
+1. threads 轨 ``init_gplusk_ekin_kb`` 后 ``kb_p(ik)`` 对 Python oracle
+   ``adm.scf.hamiltonian.calc_kb_factorization`` 逐元素 ≤ 1e-12（Si 真 β natom≥2 多 k 含 Γ、
+   H 多投影子、Si+H 多物种袋）；
+2. **旧 push 通道已删**（``push_kb_p`` / ``push_kb_c`` / ``kb_c()`` 在 facade 与 threads 实现上
+   均不存在）—— G 规模 P / 全矩阵 C 不再跨 Python↔C++ 边界；``pwproj_ready`` 就绪，证明 P 走
+   25d-1 驻留原语；
+3. 逐物种耦合块 ``kb_c_block(kappa)`` 与 oracle 物种对角块逐位一致（块是单一权威存储）；
+4. 下游 ``hpsi`` 消费不变（既有 session 测试覆盖，不在本文件重造）。
 
 不依赖 mcp SDK；直接调会话/暂存原语（25c-2 e2e 先例）。需 build-py 已构建 ``adm._core``。
 """
@@ -18,7 +19,6 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
-from unittest.mock import patch
 
 import numpy as np  # noqa: I001  (先于 adm，与仓库既有 BLAS 逐位口径一致)
 
@@ -35,10 +35,11 @@ import pytest  # noqa: E402
 pytest.importorskip("adm._core", reason="需要 C++ 扩展 adm._core（cmake --build build-py）")
 
 from adm.io import read_upf  # noqa: E402
+from adm.scf.hamiltonian import calc_kb_factorization  # noqa: E402
 from adm.scf.stress_analytic import ewald_reference  # noqa: E402
 from adm.session import Session, fill_forces_staging, init_gplusk_ekin_kb  # noqa: E402
 from adm.session._reference import _flat_angular  # noqa: E402
-from adm.session._staging import _kb_factorization, _species_mapping  # noqa: E402
+from adm.session._staging import _species_mapping  # noqa: E402
 from adm.session._stress import allocate_stress, init_stress_staging  # noqa: E402
 
 DATA_DIR = REPO_ROOT / "tests" / "data"
@@ -86,25 +87,55 @@ def _build_session(
     return session
 
 
+def _kb_oracle(
+    species_bag: list[dict],
+    labels: NDArray[np.int32],
+    positions: NDArray[np.float64],
+    shifted: NDArray[np.float64],
+    mapping,
+) -> tuple[NDArray[np.complex128], NDArray[np.float64]]:
+    """Python oracle：逐物种直调 ``calc_kb_factorization`` 再按 mapping 列偏移拼块对角（测试侧组装）。"""
+    offsets = mapping.type_column_offsets
+    blocks: list[tuple[NDArray[np.complex128], NDArray[np.float64]]] = []
+    for ityp, pseudopotential in enumerate(species_bag):
+        projectors, coupling = calc_kb_factorization(
+            pseudopotential["nonlocal"]["beta"],
+            pseudopotential["nonlocal"]["dij"],
+            positions[labels == ityp],
+            shifted,
+            pseudopotential["mesh"]["r"],
+            pseudopotential["mesh"]["rab"],
+        )
+        blocks.append((projectors, coupling))
+    coupling_all = np.zeros((int(mapping.rank), int(mapping.rank)), dtype=np.float64)
+    for ityp, (_, coupling) in enumerate(blocks):
+        span = slice(int(offsets[ityp]), int(offsets[ityp + 1]))
+        coupling_all[span, span] = coupling
+    return np.hstack([projectors for projectors, _ in blocks]), coupling_all
+
+
 def _assert_matches_oracle(
     session: Session,
     species_bag: list[dict],
     labels: NDArray[np.int32],
     positions: NDArray[np.float64],
 ) -> float:
-    """逐 k 比 kb_p 对 oracle（返回最大误差）+ kb_c 逐位一致。"""
+    """逐 k 比 kb_p 对 oracle（返回最大误差）+ 逐物种块 ``kb_c_block`` 逐位一致。"""
     errors: list[float] = []
     mapping = _species_mapping(species_bag, labels)
     for ik in range(int(session.nk)):
         shifted = np.asarray(session.g_shifted(ik))
-        expected, _ = _kb_factorization(species_bag, labels, positions, shifted, mapping=mapping)
+        expected, _ = _kb_oracle(species_bag, labels, positions, shifted, mapping)
         actual = np.asarray(session.kb_p(ik))
         assert actual.shape == expected.shape
         errors.append(float(np.max(np.abs(actual - expected))))
-    expected_c = _kb_factorization(
-        species_bag, labels, positions, np.zeros((1, 3)), mapping=mapping
-    )[1]
-    np.testing.assert_array_equal(np.asarray(session.kb_c()), expected_c)
+    expected_c = _kb_oracle(species_bag, labels, positions, np.zeros((1, 3)), mapping)[1]
+    offsets = mapping.type_column_offsets
+    for kappa in range(mapping.ntyp):
+        span = slice(int(offsets[kappa]), int(offsets[kappa + 1]))
+        np.testing.assert_array_equal(
+            np.asarray(session.kb_c_block(kappa)), expected_c[span, span]
+        )
     return max(errors)
 
 
@@ -117,16 +148,15 @@ def _run_resident_case(
     cell_size: float = 16.0,
     cutoff: float = 8.0,
 ) -> float:
-    """threads 轨 staging → push_kb_p 零调用断言 + 驻留就绪 + oracle 误差。"""
+    """threads 轨 staging → 旧 push 通道已删断言 + 驻留就绪 + oracle 误差。"""
     labels_arr = np.asarray(labels, dtype=np.int32)
     positions_arr = np.asarray(positions, dtype=np.float64)
     k_cart_arr = np.asarray(k_cart, dtype=np.float64)
     session = _build_session(
         species_bag, labels_arr, positions_arr, k_cart_arr, cell_size=cell_size, cutoff=cutoff
     )
-    with patch.object(session, "push_kb_p", wraps=session.push_kb_p) as spy:
-        init_gplusk_ekin_kb(session, species_bag, labels_arr, positions_arr, k_cart_arr)
-    assert spy.call_count == 0, "threads 轨 G 规模 P 不再 push_kb_p（ADR-0053 D3）"
+    init_gplusk_ekin_kb(session, species_bag, labels_arr, positions_arr, k_cart_arr)
+    assert not hasattr(session, "push_kb_p") and not hasattr(session._impl, "push_kb_p")
     assert session.pwproj_ready, "驻留算 P 须先备料 pwproj F 组"
     error = _assert_matches_oracle(session, species_bag, labels_arr, positions_arr)
     print(f"kb_resident: kb_p 对 oracle 最大绝对误差 {error:.3e}（判据 1e-12）")
@@ -135,7 +165,7 @@ def _run_resident_case(
 
 
 def test_si_multik_resident_matches_oracle() -> None:
-    """Si 真 β（natom=3、l=0/1）+ 多 k 含 Γ：kb_p 误差 ≤ 1e-12、push_kb_p 零调用。"""
+    """Si 真 β（natom=3、l=0/1）+ 多 k 含 Γ：kb_p 误差 ≤ 1e-12、旧 push 通道已删。"""
     silicon = read_upf(str(SI_PATH))
     error = _run_resident_case(
         [silicon],
@@ -172,7 +202,7 @@ def test_multispecies_si_h_resident_matches_oracle() -> None:
     assert error <= 1e-12
 
 def test_threads_resident_pushes_dij_blocks_without_full_c() -> None:
-    """25f-4：threads 驻留路从 UPF dij + mapping 直推逐物种块（push_kb_c 零调用、块与 oracle 逐位）。"""
+    """25f-4 / 25e-3b：threads 驻留路从 UPF dij + mapping 直推逐物种块（无全矩阵面、块与 oracle 逐位）。"""
     silicon = read_upf(str(SI_PATH))
     hydrogen = read_upf(str(H_PATH))
     species_bag = [silicon, hydrogen]
@@ -181,16 +211,10 @@ def test_threads_resident_pushes_dij_blocks_without_full_c() -> None:
     k_cart = np.asarray([[0.0, 0.0, 0.0], [0.31, -0.47, 0.23]])
     session = _build_session(species_bag, labels, positions, k_cart, cell_size=16.0, cutoff=8.0)
     try:
-        with patch.object(session, "push_kb_c", wraps=session.push_kb_c) as spy:
-            init_gplusk_ekin_kb(session, species_bag, labels, positions, k_cart)
-        assert spy.call_count == 0, "threads 驻留路不再 push 全矩阵 C"
+        init_gplusk_ekin_kb(session, species_bag, labels, positions, k_cart)
+        assert not hasattr(session, "push_kb_c") and not hasattr(session, "kb_c")
         mapping = _species_mapping(species_bag, labels)
-        expected_c = _kb_factorization(
-            species_bag, labels, positions, np.zeros((1, 3)), mapping=mapping
-        )[1]
-        observed = np.asarray(session.kb_c())
-        assert observed.flags.writeable is False, "kb_c() 是只读观测重建"
-        np.testing.assert_array_equal(observed, expected_c)
+        expected_c = _kb_oracle(species_bag, labels, positions, np.zeros((1, 3)), mapping)[1]
         context = session._impl._context
         assert int(context.kb_c_block_count) == len(species_bag)
         offsets = mapping.type_column_offsets
@@ -203,8 +227,8 @@ def test_threads_resident_pushes_dij_blocks_without_full_c() -> None:
         session.clean()
 
 
-def test_full_matrix_adapter_and_block_push_validation() -> None:
-    """全矩阵适配器按物种偏移切块丢跨物种块；块 push 面长度/序号守卫。"""
+def test_block_push_validation() -> None:
+    """块 push 面：逐物种块写入恒等回读 + 长度/序号守卫（全矩阵适配器 25e-3b 已删）。"""
     silicon = read_upf(str(SI_PATH))
     hydrogen = read_upf(str(H_PATH))
     species_bag = [silicon, hydrogen]
@@ -215,15 +239,14 @@ def test_full_matrix_adapter_and_block_push_validation() -> None:
     try:
         mapping = _species_mapping(species_bag, labels)
         offsets = mapping.type_column_offsets
-        rank = int(session.kb_rank)
-        probe = (np.arange(rank * rank, dtype=np.float64) + 0.5).reshape(rank, rank)
-        session.push_kb_c(probe)
-        expected = np.zeros_like(probe)
-        for kappa in range(mapping.ntyp):
-            span = slice(int(offsets[kappa]), int(offsets[kappa + 1]))
-            expected[span, span] = probe[span, span]
-        np.testing.assert_array_equal(np.asarray(session.kb_c()), expected)
         context = session._impl._context
+        for kappa in range(mapping.ntyp):
+            width = int(offsets[kappa + 1] - offsets[kappa])
+            probe = np.arange(width * width, dtype=np.float64) + 0.5 + kappa
+            context.push_kb_c_block(kappa, probe)
+            np.testing.assert_array_equal(
+                np.asarray(context.kb_c_block(kappa)), probe.reshape(width, width)
+            )
         width = int(offsets[1] - offsets[0])
         context.push_kb_c_block(0, np.full(width * width, 3.5, dtype=np.float64))
         assert np.all(np.asarray(context.kb_c_block(0)) == 3.5)
@@ -233,21 +256,6 @@ def test_full_matrix_adapter_and_block_push_validation() -> None:
             context.push_kb_c_block(mapping.ntyp, np.zeros(width * width, dtype=np.float64))
     finally:
         session.clean()
-
-
-def test_legacy_fallback_still_pushes_kb_p() -> None:
-    """无驻留能力轨（GPU/MPI 临时豁免）：强制回退时 push_kb_p 每 k 一次且数值不变。"""
-    silicon = read_upf(str(SI_PATH))
-    labels = np.asarray([0, 0], dtype=np.int32)
-    positions = np.asarray([[0.2, 0.3, 0.4], [3.1, 2.7, 1.9]], dtype=np.float64)
-    k_cart = np.asarray([[0.0, 0.0, 0.0], [0.11, -0.07, 0.05]], dtype=np.float64)
-    session = _build_session([silicon], labels, positions, k_cart, cell_size=16.0, cutoff=8.0)
-    with patch("adm.session._staging._kb_resident_context", return_value=None):
-        with patch.object(session, "push_kb_p", wraps=session.push_kb_p) as spy:
-            init_gplusk_ekin_kb(session, [silicon], labels, positions, k_cart)
-    assert spy.call_count == int(session.nk)
-    assert _assert_matches_oracle(session, [silicon], labels, positions) <= 1e-12
-    session.clean()
 
 
 # --------------------------------------------------------------------------------------------
@@ -463,6 +471,7 @@ def test_prepare_kb_reentry_clears_kb_blocks() -> None:
         assert shapes_after == shapes_before, "prepare_kb 重入保留逐物种划分（仅内容清零）"
         for kappa in range(mapping.ntyp):
             assert not np.any(np.asarray(context.kb_c_block(kappa))), "prepare_kb 重入须清零"
-        assert not np.any(np.asarray(session.kb_c())), "kb_c() 观测重建须全零"
+        for kappa in range(mapping.ntyp):
+            assert not np.any(np.asarray(context.kb_c_block(kappa))), "prepare_kb 重入须清零"
     finally:
         session.clean()

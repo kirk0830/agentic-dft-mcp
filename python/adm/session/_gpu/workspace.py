@@ -72,7 +72,6 @@ SPECIES_TABLES = (
     "core_radial",
     "positions",
     "valence_charge",
-    "kb_coupling",
 )
 
 
@@ -89,7 +88,8 @@ class StressStaging:
     共用表：``g_cart``/``g_squared``/``vxc_g``（密度行序全网格）与 Ewald/pair 六表。
     逐物种表（:data:`SPECIES_TABLES`）：``structure_factor``（``S_κ``）/``local_radial``
     （``V_loc,κ``）/``core_radial``（``ρ_c,κ``，无芯物种留全 0）/``positions``（``(natom_κ, 3)``）/
-    ``valence_charge``（``Z_κ`` 标量槽，长 1）/``kb_coupling``（``D_κ`` 块，``rank_κ²`` 行主序）。
+    ``valence_charge``（``Z_κ`` 标量槽，长 1）。E 组耦合槽 ``kb_coupling`` 25e-3b 已删
+    （应力核消费驻留逐物种块 ``kb_c_block``）。
 
     Ewald 三表与 pair 三表**可增长**：C++ 侧按 ``ewald_g_capacity``/``ewald_pair_capacity`` 预分配
     上界，而 GPU 轨没有对应的计数原语（不复制公式）⇒ 首次 ``push`` 定长，同长后续写只覆盖前缀。
@@ -104,7 +104,6 @@ class StressStaging:
     core_radial: list
     positions: list
     valence_charge: list
-    kb_coupling: list
     ewald_g_cart: Any
     ewald_g_squared: Any
     ewald_structure_factor: Any
@@ -222,12 +221,12 @@ class GpuWorkspace:
         self._ready["eigensolve"] = True
 
     def allocate_kb(self, angular_momenta: NDArray[np.int32], natom: int) -> None:
-        """``allocate_kb``：逐 k 的 ``kinetic`` / ``g_shifted`` / ``kb_p`` + 全局 ``kb_c`` + Dij 块。
+        """``allocate_kb``：逐 k 的 ``kinetic`` / ``g_shifted`` / ``kb_p`` + 逐物种 Dij 块。
 
-        耦合存储 = 逐物种 ``kb_c_block`` 块（25f-4 / 25e-2b，块列偏移 ``kb_c_block_offsets``）；
-        ``kb_c`` 全局槽保留作字段表兼容（``kb_c()`` 观测从块重建）。``forces`` 已备料且物种列偏移
-        与总秩一致 ⇒ 保持逐物种划分；否则单块 ``(rank, rank)``；本入口一律清零重划（25f-4a：
-        ``prepare_kb`` 重入清零，须重推耦合）。
+        耦合存储 = 逐物种 ``kb_c_block`` 块（25f-4 / 25e-2b，块列偏移 ``kb_c_block_offsets``；
+        单一权威，全矩阵槽 25e-3b 已删）。``forces`` 已备料且物种列偏移与总秩一致 ⇒ 保持逐物种
+        划分；否则单块 ``(rank, rank)``；本入口一律清零重划（25f-4a：``prepare_kb`` 重入清零，
+        须重推耦合）。
         """
         cupy = self._cupy
         rank = kb_column_rank(angular_momenta, natom)
@@ -235,7 +234,6 @@ class GpuWorkspace:
         self._per_index("kinetic", [(ng,) for ng in ng_per_k], cupy.float64)
         self._per_index("g_shifted", [(ng, 3) for ng in ng_per_k], cupy.float64)
         self._per_index("kb_p", [(ng, rank) for ng in ng_per_k], cupy.complex128)
-        self._field("kb_c", (rank, rank), cupy.float64)
         self.kb_rank = rank
         species = self._species_block_offsets()
         single = (0, int(rank))
@@ -292,39 +290,6 @@ class GpuWorkspace:
         target[...] = self._cupy.asarray(array)
         return array
 
-    def push_kb_c_full(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        """全矩阵耦合适配器（卡绑定临时态，25e-3 删）：按块列偏移切块存入块存储。"""
-        self.require("kb")
-        offsets = self.kb_c_block_offsets
-        rank = int(self.kb_rank)
-        if not offsets or offsets[-1] != rank:
-            raise ValueError("push_kb_c: 块列偏移总秩与 kb_rank 不一致")
-        array = np.asarray(values, dtype=np.float64)
-        if array.shape != (rank, rank):
-            raise ValueError(f"push_kb_c: 全矩阵形状 {array.shape} != kb_rank² ({rank}, {rank})")
-        for kappa in range(len(offsets) - 1):
-            begin = int(offsets[kappa])
-            width = int(offsets[kappa + 1]) - begin
-            block = array[begin : begin + width, begin : begin + width]
-            self.push_kb_c_block(kappa, block.reshape(-1))
-        return array
-
-    def kb_c_observation(self) -> NDArray[np.float64]:
-        """从块重建全矩阵观测（只读副本；FETCH/legacy 观测，热路径禁物化）。"""
-        offsets = self.kb_c_block_offsets
-        rank = int(self.kb_rank)
-        if not offsets or offsets[-1] != rank:
-            raise RuntimeError("kb_c() 观测重建需要块列偏移首尾相接至 kb_rank")
-        full = np.zeros((rank, rank), dtype=np.float64)
-        for kappa, block in enumerate(self.arrays("kb_c_block")):
-            begin = int(offsets[kappa])
-            width = int(offsets[kappa + 1]) - begin
-            full[begin : begin + width, begin : begin + width] = self._cupy.asnumpy(
-                block
-            ).reshape(width, width)
-        full.setflags(write=False)
-        return full
-
     def allocate_rho(self) -> None:
         """``allocate_rho``：``rho_complex``（grid_to_g 的缺省实空间操作数）。"""
         self._field("rho_complex", self.npt, self._cupy.complex128)
@@ -380,15 +345,6 @@ class GpuWorkspace:
             raise ValueError(f"cutoff_rho_hartree 必须为正（收到 {cutoff_rho_hartree}）")
         self._field("positions", (int(natom), 3), cupy.float64)
         self._field("charges", int(natom), cupy.float64)
-        self._per_index(
-            "beta_radial", [(int(item.size) * size,) for item, size in zip(momenta, sizes)],
-            cupy.float64,
-        )
-        self._per_index(
-            "projector_coupling", [(int(item.size) ** 2,) for item in momenta], cupy.float64
-        )
-        self._per_index("grid_radius", [(size,) for size in sizes], cupy.float64)
-        self._per_index("grid_weights", [(size,) for size in sizes], cupy.float64)
         self._per_index("vloc_form_factor", [(self.npt,) for _ in sizes], cupy.complex128)
         # presence=0（该物种无 NLCC）⇒ 槽长度 0（threads 轨同为空视图，staging 以 .size 判分支）。
         self._per_index(
@@ -509,10 +465,6 @@ class GpuWorkspace:
         cupy = self._cupy
         npt = int(self.npt)
         counts = self._species_atom_counts()
-        ranks = [
-            kb_column_rank(momenta, atoms)
-            for momenta, atoms in zip(self.angular_by_species, counts)
-        ]
         previous = self.stress
         self.stress = StressStaging(
             alpha=value,
@@ -535,9 +487,6 @@ class GpuWorkspace:
             ),
             valence_charge=self._reuse_list(
                 previous, "valence_charge", [(1,)] * len(sizes), cupy.float64
-            ),
-            kb_coupling=self._reuse_list(
-                previous, "kb_coupling", [(rank * rank,) for rank in ranks], cupy.float64
             ),
             ewald_g_cart=self._reuse(previous, "ewald_g_cart", (0, 3), cupy.float64),
             ewald_g_squared=self._reuse(previous, "ewald_g_squared", 0, cupy.float64),

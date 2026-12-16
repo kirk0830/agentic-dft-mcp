@@ -43,9 +43,10 @@ from adm.scf import (  # noqa: E402
     enumerate_planewaves,
     fft_g_to_grid,
     fft_grid_to_g,
-    hpsi,
     run_scf,
 )
+from adm.scf.hamiltonian import hpsi_kb_blocks, hpsi_kinetic, hpsi_potential  # noqa: E402
+from adm.session._kb_blocks import kb_c_block_layout  # noqa: E402
 from adm.scf.ewald import _select_alpha  # noqa: E402  (Ewald 分裂参数与能量侧同一规则)
 from adm.session import Session  # noqa: E402
 from test_scf.conftest import (  # noqa: E402  (Si 金刚石体系常量)
@@ -114,7 +115,11 @@ def make_session(k_cart=SI_K_CART):
 
 
 def init_gplusk_ekin_kb(session, basis, pseudopotential, k_cart=SI_K_CART):
-    """按 map 行序填 kinetic/g_shifted/kb_p/kb_c（测试夹具 oracle），返回逐 k kinetic 行。"""
+    """按 map 行序填 kinetic/g_shifted/kb_p + 逐物种耦合块（测试夹具 oracle），返回逐 k kinetic 行。
+
+    25e-3b：全矩阵 push 面已删 ⇒ 耦合经 context 逐物种块写点 ``push_kb_c_block`` 供数
+    （单物种体系：单块 = 全矩阵，块长 rank²）。
+    """
     reciprocal = np.asarray(basis["reciprocal"], dtype=np.float64)
     rows_per_k = []
     for ik in range(session.nk):
@@ -133,7 +138,7 @@ def init_gplusk_ekin_kb(session, basis, pseudopotential, k_cart=SI_K_CART):
             pseudopotential["mesh"]["rab"],
         )
         session.kb_p(ik)[:] = projectors
-        session.push_kb_c(coupling)
+        session._impl._context.push_kb_c_block(0, np.asarray(coupling, dtype=np.float64).reshape(-1))
         rows_per_k.append(kinetic)
     return rows_per_k
 
@@ -249,21 +254,32 @@ def write_initial_guess(session, ik, nband=SI_NBAND):
 
 
 def hpsi_reference(session, basis, ik, coefficients, potential_g):
-    """Python hpsi oracle（球内行序 = C++ 本地行序，故 basis 用 map 的行下标）。"""
+    """Python hpsi oracle（球内行序 = C++ 本地行序，故 basis 用 map 的行下标）。
+
+    25e-3b：全矩阵观测已删 ⇒ KB 项消费公开逐物种块（``kb_c_block`` + ``kb_c_block_offsets``，
+    经 ``hpsi_kb_blocks`` 分块施加）；其余两项与 ``hpsi`` 同一实现（kinetic + potential）。
+    """
     map_wave = session.map_wave(ik)
     local_basis = {
         "kinetic": np.asarray(session.kinetic(ik)).copy(),
         "sphere_index": np.asarray(map_wave.g_index_glb),
     }
-    return hpsi(
-        np.asarray(coefficients),
-        local_basis,
-        np.asarray(potential_g),
-        np.asarray(session.kb_p(ik)),
-        np.asarray(session.kb_c()),
+    blocks, offsets = kb_c_block_layout(session)
+    result = np.asarray(
+        hpsi_kinetic(np.asarray(coefficients), local_basis["kinetic"]), dtype=np.complex128
+    )
+    result += hpsi_potential(
+        np.asarray(coefficients), np.asarray(potential_g), local_basis["sphere_index"],
         basis["grid_shape"],
+    )
+    result += hpsi_kb_blocks(
+        np.asarray(coefficients),
+        np.asarray(session.kb_p(ik)),
+        blocks,
+        offsets,
         float(session.volume),
     )
+    return result
 
 
 def ewald_alpha(charges, cutoff_rho=SI_CUTOFF_RHO):

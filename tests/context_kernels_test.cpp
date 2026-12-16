@@ -388,8 +388,8 @@ void fill_kb_golden(adm::CpuCalculationContext& scope, const Tables& tables) {
                                          tables.grid_weights,       atoms};
     const std::vector<double> coupling =
         adm_test::build_kb_coupling(std::span<const adm_test::KbSpeciesInput>(&input, 1));
-    // 25f-4：全矩阵经适配器切块存入块存储（单物种块 = 全矩阵）。
-    scope.push_kb_c_full(coupling);
+    // 25e-3b：全矩阵适配器已删 ⇒ 单物种块（= 全矩阵）直接走 push_kb_c_block。
+    scope.push_kb_c_block(0, coupling);
 }
 
 //: 合成 per-k cache（非物理，只为验证包装消费正确行；真生产填充归 Python 原语）。

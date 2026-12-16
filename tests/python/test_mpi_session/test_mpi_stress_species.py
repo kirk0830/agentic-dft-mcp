@@ -539,20 +539,29 @@ def _stage_shape(session, bags, positions, index, *, use_nlcc=False, rho_core_gr
 
 @pytest.mark.parametrize("ranks", (1, 2))
 def test_staging_slots_pin_per_species_semantics(ranks) -> None:
-    """逐物种槽位（wire 索引槽 = 物种序号）：标量定尺 + 六张表各自的落点一一对应。
+    """逐物种槽位（wire 索引槽 = 物种序号）：标量定尺 + 逐物种表落点一一对应。
 
-    用**非平凡**的 ``D_κ`` 探针（``kb_c()`` 的物种对角块）与 ``positions_κ``/``Z_κ``/``S_κ`` 的形状
-    同时钉住"索引槽没串位"：``PUSH_FIELD``/``FETCH_FIELD`` 任一处把 ``kappa`` 当 ``-1`` 或错序都会红。
+    用**非平凡**的逐物种 ``D_κ`` 探针（25e-3b 起经 ``push_kb_c_block`` 直推）与
+    ``positions_κ``/``Z_κ``/``S_κ`` 的形状同时钉住"索引槽没串位"：``PUSH_FIELD``/``FETCH_FIELD``
+    任一处把 ``kappa`` 当 ``-1`` 或错序都会红。
     """
     positions, bags, index = _shape_case()
     with mpi_session(ranks) as session:
         _prepare_shape(session, positions, bags, index)
         impl = session._impl
-        total_rank = int(impl.kb_rank)
-        probe = (np.arange(total_rank * total_rank, dtype=np.float64) + 0.5).reshape(
-            total_rank, total_rank
-        )
-        session.push_kb_c(probe.reshape(-1))
+        widths = [
+            sum(2 * int(beta["angular_momentum"]) + 1 for beta in bag["nonlocal"]["beta"])
+            for bag in bags
+        ]
+        ranks_k = [
+            int(positions[index == kappa].shape[0]) * widths[kappa] for kappa in range(len(bags))
+        ]
+        probes = [
+            (np.arange(rank * rank, dtype=np.float64) + 0.5 + kappa).reshape(rank, rank)
+            for kappa, rank in enumerate(ranks_k)
+        ]
+        for kappa, probe in enumerate(probes):
+            impl.push_kb_c_block(kappa, probe.reshape(-1))
         allocate_stress(session, float(_shape_ewald(positions, bags, index)["alpha"]))
         assert int(impl.stress_nspecies) == len(bags)
         _stage_shape(
@@ -564,8 +573,6 @@ def test_staging_slots_pin_per_species_semantics(ranks) -> None:
             rho_core_grid=np.zeros(mesh_point_count(session)),
         )
         g_rows = stress_g_cart_rows(session)
-        couplings = np.asarray(session.kb_c(), dtype=np.float64)
-        ranks_k = [int(impl.stress_species_kb_rank(kappa)) for kappa in range(len(bags))]
         offsets = np.concatenate(([0], np.cumsum(ranks_k)))
         for kappa, bag in enumerate(bags):
             subset = positions[index == kappa]
@@ -586,20 +593,14 @@ def test_staging_slots_pin_per_species_semantics(ranks) -> None:
             assert np.array_equal(
                 np.asarray(impl.stress_local_radial(kappa)), np.asarray(bag["local"])
             )
-            block = couplings[
-                int(offsets[kappa]) : int(offsets[kappa + 1]),
-                int(offsets[kappa]) : int(offsets[kappa + 1]),
-            ]
-            # 25e-1b：MPI 应力 staging 不再装填 E 组 coupling（server 消费驻留块 kb_c_block）。
-            assert not np.any(np.asarray(impl.stress_kb_coupling(kappa))), (
-                f"MPI 应力 staging 须对物种 {kappa} 零装填 E 组 coupling"
-            )
-            assert np.array_equal(
-                np.asarray(impl.kb_c_block(kappa)).reshape(slot_rank, slot_rank), block
+            block = np.asarray(impl.kb_c_block(kappa), dtype=np.float64).reshape(slot_rank, slot_rank)
+            # 25e-3b：E 组 coupling 槽已删；驻留块落点须与逐物种探针逐位一致。
+            assert np.array_equal(block, probes[kappa]), (
+                f"物种 {kappa} 的驻留耦合块落点与探针不符（索引槽串位？）"
             )
             assert np.any(block)  # 探针非平凡 ⇒ D_κ 的落点真的有区分度
             assert np.any(np.asarray(impl.stress_core_radial(kappa))) == (bag["nlcc"] is not None)
-        assert int(offsets[-1]) == couplings.shape[0] == np.asarray(session.kb_p(0)).shape[1]
+        assert int(offsets[-1]) == np.asarray(session.kb_p(0)).shape[1]
         assert [(block.start, block.stop) for block in _species_columns(impl, len(bags))] == [
             (int(offsets[kappa]), int(offsets[kappa + 1])) for kappa in range(len(bags))
         ]

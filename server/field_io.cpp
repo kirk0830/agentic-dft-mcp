@@ -83,15 +83,10 @@ std::uint8_t field_dtype(std::uint16_t field_id) {
     case FIELD_EVALS:
     case FIELD_KINETIC:
     case FIELD_G_SHIFTED:
-    case FIELD_KB_C:
     case FIELD_RHO_GRID:
     case FIELD_VXC_GRID:
     case FIELD_POSITIONS:
     case FIELD_CHARGES:
-    case FIELD_BETA_RADIAL:
-    case FIELD_PROJECTOR_COUPLING:
-    case FIELD_GRID_RADIUS:
-    case FIELD_GRID_WEIGHTS:
     case FIELD_STRESS_G_CART:
     case FIELD_STRESS_G_SQUARED:
     case FIELD_STRESS_EWG_CART:
@@ -103,7 +98,6 @@ std::uint8_t field_dtype(std::uint16_t field_id) {
     case FIELD_STRESS_CORE_RADIAL:
     case FIELD_STRESS_POSITIONS:
     case FIELD_STRESS_VALENCE_CHARGE:
-    case FIELD_STRESS_KB_COUPLING:
     // 25e-1a：pwproj 径向三场 + 逐物种 Dij 块（f64，物种索引槽）。
     case FIELD_PWPROJ_RADIAL:
     case FIELD_PWPROJ_GRID_RADIUS:
@@ -145,10 +139,6 @@ int field_index_kind(std::uint16_t field_id) {
     case FIELD_HPSI_APPLY:
     case FIELD_HPSI_ROTATED:
         return FIELD_INDEX_KPOINT;
-    case FIELD_BETA_RADIAL:
-    case FIELD_PROJECTOR_COUPLING:
-    case FIELD_GRID_RADIUS:
-    case FIELD_GRID_WEIGHTS:
     case FIELD_VLOC_FORM_FACTOR:
     case FIELD_CORE_FORM_FACTOR:
     // 18d（多物种）：六张逐物种应力表都以物种序号为索引槽（`ik` 槽复用为 `kappa`）。
@@ -157,7 +147,6 @@ int field_index_kind(std::uint16_t field_id) {
     case FIELD_STRESS_CORE_RADIAL:
     case FIELD_STRESS_POSITIONS:
     case FIELD_STRESS_VALENCE_CHARGE:
-    case FIELD_STRESS_KB_COUPLING:
     // 25e-1a：pwproj 径向三场 + 逐物种 Dij 块同样复用 ik 槽作物种序号。
     case FIELD_PWPROJ_RADIAL:
     case FIELD_PWPROJ_GRID_RADIUS:
@@ -182,7 +171,6 @@ bool field_ready(const CpuCalculationContext& context, std::uint16_t field_id) n
     case FIELD_KINETIC:
     case FIELD_G_SHIFTED:
     case FIELD_KB_P:
-    case FIELD_KB_C:
         return context.kb_ready();
     case FIELD_RHO_GRID:
     case FIELD_RHO_G:
@@ -198,10 +186,6 @@ bool field_ready(const CpuCalculationContext& context, std::uint16_t field_id) n
         return context.potential_ready();
     case FIELD_POSITIONS:
     case FIELD_CHARGES:
-    case FIELD_BETA_RADIAL:
-    case FIELD_PROJECTOR_COUPLING:
-    case FIELD_GRID_RADIUS:
-    case FIELD_GRID_WEIGHTS:
     case FIELD_VLOC_FORM_FACTOR:
     case FIELD_CORE_FORM_FACTOR:
         return context.forces_ready();
@@ -220,9 +204,8 @@ bool field_ready(const CpuCalculationContext& context, std::uint16_t field_id) n
     case FIELD_STRESS_CORE_RADIAL:
     case FIELD_STRESS_POSITIONS:
     case FIELD_STRESS_VALENCE_CHARGE:
-    case FIELD_STRESS_KB_COUPLING:
         return context.stress_ready();
-    // 25e-1a：pwproj 径向三场 → `pwproj_ready`；逐物种 Dij 块 → `kb_ready`（与 FIELD_KB_C 同门）。
+    // 25e-1a：pwproj 径向三场 → `pwproj_ready`；逐物种 Dij 块 → `kb_ready`。
     case FIELD_PWPROJ_RADIAL:
     case FIELD_PWPROJ_GRID_RADIUS:
     case FIELD_PWPROJ_GRID_WEIGHTS:
@@ -253,11 +236,6 @@ std::span<std::byte> field_view(CpuCalculationContext& context, std::uint16_t fi
         return as_writable(context.g_shifted(index).data(), context.g_shifted(index).size());
     case FIELD_KB_P:
         return as_writable(context.kb_p(index).data(), context.kb_p(index).size());
-    case FIELD_KB_C:
-        // 25f-4（ADR-0055 D2）：KB 耦合驻留为逐物种块（无全矩阵驻留）⇒ 全矩阵只在观测/适配器
-        // 边界临时物化，走 fetch/push 的专用分支（见 dispatch_fetch_field/dispatch_push_field）。
-        reject("FIELD_KB_C 走全矩阵观测/适配器专用路径（25f-4 块存储）");
-        return {};
     case FIELD_RHO_GRID:
         return as_writable(context.rho_grid().data(), context.rho_grid().size());
     case FIELD_RHO_COMPLEX:
@@ -290,15 +268,6 @@ std::span<std::byte> field_view(CpuCalculationContext& context, std::uint16_t fi
         return as_writable(context.positions().data(), context.positions().size());
     case FIELD_CHARGES:
         return as_writable(context.charges().data(), context.charges().size());
-    case FIELD_BETA_RADIAL:
-        return as_writable(context.beta_radial(index).data(), context.beta_radial(index).size());
-    case FIELD_PROJECTOR_COUPLING:
-        return as_writable(context.projector_coupling(index).data(),
-                           context.projector_coupling(index).size());
-    case FIELD_GRID_RADIUS:
-        return as_writable(context.grid_radius(index).data(), context.grid_radius(index).size());
-    case FIELD_GRID_WEIGHTS:
-        return as_writable(context.grid_weights(index).data(), context.grid_weights(index).size());
     case FIELD_VLOC_FORM_FACTOR:
         return as_writable(context.vloc_form_factor(index).data(),
                            context.vloc_form_factor(index).size());
@@ -345,9 +314,6 @@ std::span<std::byte> field_view(CpuCalculationContext& context, std::uint16_t fi
     case FIELD_STRESS_VALENCE_CHARGE:
         return as_writable(context.stress_valence_charge(index).data(),
                            context.stress_valence_charge(index).size());
-    case FIELD_STRESS_KB_COUPLING:
-        return as_writable(context.stress_kb_coupling(index).data(),
-                           context.stress_kb_coupling(index).size());
     // 25e-1a：pwproj 径向三场 + 逐物种 Dij 块（缓冲真实长度；物种索引槽已解析）。
     case FIELD_PWPROJ_RADIAL:
         return as_writable(context.pwproj_radial(index).data(),
@@ -495,16 +461,6 @@ void dispatch_fetch_field(CpuCalculationContext& context, std::span<const FieldV
         answer_status(OP_FETCH_FIELD, HOT_STATUS_BAD_REQUEST, reason, reply_op, reply_payload);
         return;
     }
-    if (field_id == FIELD_KB_C) {
-        // 25f-4：块存储 → 观测重建（临时全矩阵缓冲；FETCH 是观测面，非热路径）。
-        const std::size_t rank = context.kb_rank();
-        std::vector<double> full(rank * rank, 0.0);
-        context.write_kb_c(std::span<double>(full.data(), full.size()));
-        const std::span<const std::uint8_t> local(
-            reinterpret_cast<const std::uint8_t*>(full.data()), full.size() * sizeof(double));
-        fetch_segments(context.comm(), local, dtype_code, reply_op, reply_payload);
-        return;
-    }
     const std::span<std::byte> view = field_view(context, field_id, index);
     const std::span<const std::uint8_t> local(reinterpret_cast<const std::uint8_t*>(view.data()),
                                               view.size());
@@ -549,20 +505,11 @@ void dispatch_push_field(CpuCalculationContext& context, std::span<const FieldVa
         answer_status(OP_PUSH_FIELD, HOT_STATUS_BAD_REQUEST, reason, reply_op, reply_payload);
         return;
     }
-    // 25f-4：FIELD_KB_C 是块存储的全矩阵适配器入口——驻留全矩阵不物化，期望元素数 = rank²，
-    // 收到后经 context.push_kb_c_full 切成逐物种块（一次性 O(rank²)，非热路径）。
-    const bool kb_c_full = field_id == FIELD_KB_C;
-    const std::size_t kb_rank = kb_c_full ? context.kb_rank() : 0U;
-    std::span<std::byte> view;
-    if (!kb_c_full) {
-        view = field_view(context, field_id, index);
-        if (view.size() % element_bytes != 0) {
-            reject("驻留场字节数与 dtype 不符");
-        }
+    const std::span<std::byte> view = field_view(context, field_id, index);
+    if (view.size() % element_bytes != 0) {
+        reject("驻留场字节数与 dtype 不符");
     }
-    const std::int64_t local_count = kb_c_full
-                                         ? static_cast<std::int64_t>(kb_rank * kb_rank)
-                                         : static_cast<std::int64_t>(view.size() / element_bytes);
+    const std::int64_t local_count = static_cast<std::int64_t>(view.size() / element_bytes);
     // ① 头部：`[field_id, ik, 逐 rank 段元素数]`（只有 rank0 的取值是真的；其余 rank 由 bcast
     // 收下）。
     std::vector<std::int64_t> head(static_cast<std::size_t>(2 + nrank), 0);
@@ -620,19 +567,6 @@ void dispatch_push_field(CpuCalculationContext& context, std::span<const FieldVa
     const std::vector<std::uint8_t> local_bytes =
         scatter_rank_block(comm, dtype_code, block, expected, receive);
     // ④ 写驻留视图（纯 memcpy，零数值）。块分段场只写前缀（容量尾部保持原内容）。
-    if (kb_c_full) {
-        const std::size_t expected_bytes = kb_rank * kb_rank * sizeof(double);
-        if (local_bytes.size() != expected_bytes) {
-            reject("PUSH_FIELD 本地段字节数与驻留场不符");
-        }
-        std::vector<double> full(kb_rank * kb_rank, 0.0);
-        if (!local_bytes.empty()) {
-            std::memcpy(full.data(), local_bytes.data(), local_bytes.size());
-        }
-        context.push_kb_c_full(std::span<const double>(full.data(), full.size()));
-        answer_success(OP_PUSH_FIELD, reply_op, reply_payload);
-        return;
-    }
     if (blocked) {
         if (local_bytes.size() > view.size()) {
             reject("PUSH_FIELD 本地段字节数超出驻留容量");

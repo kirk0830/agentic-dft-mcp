@@ -192,7 +192,7 @@ class Session(KbBlockOps, PwprojOps):
 
         分配内容：``kinetic(ik)`` ``(ng_w(ik),)`` float64（Hartree）、``g_shifted(ik)``
         ``(ng_w(ik), 3)`` float64（Bohr⁻¹）、``kb_p(ik)`` ``(ng_w(ik), kb_rank)`` complex128、
-        逐物种耦合块 ``D_κ``（``allocate_forces`` 后按物种划分；``kb_c()`` 是观测重建 accessor）。
+        逐物种耦合块 ``D_κ``（``allocate_forces`` 后按物种划分；观测面 :meth:`kb_c_block`）。
         **内容**由 :func:`adm.session.init_gplusk_ekin_kb` 填（本方法只分配，不算）。
 
         参数：
@@ -238,12 +238,10 @@ class Session(KbBlockOps, PwprojOps):
         """分配力的 D-staging 组（**纯内存，无数值**）：位置/电荷 + 逐物种 ragged 表 + 形状因子槽。
 
         分配内容：``positions()`` ``(natom, 3)`` float64（Bohr）、``charges()`` ``(natom,)`` float64，
-        以及逐物种（``kappa`` 序 == ``species_index`` 取值域）的 ``beta_radial`` /
-        ``projector_coupling`` / ``grid_radius`` / ``grid_weights`` / ``vloc_form_factor`` /
-        ``core_form_factor``。``core_form_factor`` 在 ``presence=0`` 的物种上**槽长为 0**（"无 NLCC"
-        的表示，staging 以 ``.size`` 判分支）。**径向四槽口径（25d-3b / 25e-1b）**：threads 与
-        MPI 生产轨零读写（径向表统一走 pwproj F 组 ``allocate_pwproj``/``init_pwproj_tables``），
-        槽定义保留至 25e-3 删除（GPU 轨用自身 device 字段）。
+        以及逐物种（``kappa`` 序 == ``species_index`` 取值域）的 ``vloc_form_factor`` /
+        ``core_form_factor`` 槽（D 组径向四槽 25e-3b 已删：径向表统一走 pwproj F 组
+        ``allocate_pwproj``/``init_pwproj_tables``）。``core_form_factor`` 在 ``presence=0`` 的
+        物种上**槽长为 0**（"无 NLCC"的表示，staging 以 ``.size`` 判分支）。
 
         参数：
             natom: 原子数（≥1）。
@@ -617,7 +615,7 @@ class Session(KbBlockOps, PwprojOps):
 
     @property
     def kb_ready(self) -> bool:
-        """KB 组就绪位（``allocate_kb`` 已分配 kinetic/g_shifted/kb_p/kb_c）。"""
+        """KB 组就绪位（``allocate_kb`` 已分配 kinetic/g_shifted/kb_p + 逐物种耦合块）。"""
         return self._impl.kb_ready
 
     @property
@@ -773,16 +771,6 @@ class Session(KbBlockOps, PwprojOps):
         """
         return self._impl.kb_p(ik)
 
-    def kb_c(self) -> NDArray[np.float64]:
-        """KB 耦合矩阵 ``D_ij`` 的**观测重建**：``(kb_rank, kb_rank)`` float64，单位 **Hartree**
-        （块对角，跨物种块恒 0，只读副本）。
-
-        25f-4 起驻留存储是逐物种耦合块 ``D_κ``（无全 C 驻留）；本 accessor 从块重建全矩阵，仅供
-        FETCH/legacy 观测（**热路径禁物化**；生产消费请用 :meth:`kb_c_block` 逐物种块 +
-        :meth:`kb_c_block_offsets`；写耦合请用 ``push_kb_c`` 全矩阵适配器）。
-        """
-        return self._impl.kb_c()
-
     def rho_grid(self) -> NDArray[np.float64]:
         """**实空间**价密度 ``ρ_val(r)``：``(npt,)`` float64，单位 **Bohr⁻³**，C++ density 布局行序。
 
@@ -870,43 +858,6 @@ class Session(KbBlockOps, PwprojOps):
         """
         return self._impl.charges()
 
-    def beta_radial(self, kappa: int) -> NDArray[np.float64]:
-        """物种 ``kappa`` 的 KB 投影子径向表：``(nproj·nmesh,)`` float64，逐投影子串联的 ``r·β(r)``。
-
-        单位按 **UPF 原样表**（``PP_BETA`` 给的是 ``r·β(r)``；径向积分测度另带 ``r``，见
-        :meth:`grid_weights`）。ragged flat（各投影子 ``nmesh`` 可不同），由
-        :func:`adm.session.init_kbproj_vloc_core_tables` 填。**MPI/GPU 存储槽**（25d-3b / 25e-1b：
-        threads 零读写、MPI 生产装填退役，径向表消费 :meth:`pwproj_radial`；仅 GPU 生产与跨轨
-        harness 显式装填；槽定义 25e-3 删）。
-        """
-        return self._impl.beta_radial(kappa)
-
-    def projector_coupling(self, kappa: int) -> NDArray[np.float64]:
-        """物种 ``kappa`` 的 KB 耦合矩阵 ``D_ij``：``(nproj²,)`` float64（**Hartree**，按行摊平）。
-
-        ragged flat 存法：读侧按 ``nproj×nproj`` reshape。与 ``kb_c()`` 的关系是「逐物种块」vs「全局块
-        对角」。**MPI/GPU 存储槽**（25d-3b / 25e-1b：C++ 全链写-only，threads 与 MPI 生产零读写；
-        槽定义 25e-3 删）。
-        """
-        return self._impl.projector_coupling(kappa)
-
-    def grid_radius(self, kappa: int) -> NDArray[np.float64]:
-        """物种 ``kappa`` 的赝势径向网格 ``r_k``：``(nmesh,)`` float64，单位 **Bohr**（UPF 自带，不插值）。
-
-        **MPI/GPU 存储槽**（25d-3b / 25e-1b：threads 与 MPI 生产径向网格由 :meth:`pwproj_grid_radius`
-        提供；槽定义 25e-3 删）。
-        """
-        return self._impl.grid_radius(kappa)
-
-    def grid_weights(self, kappa: int) -> NDArray[np.float64]:
-        """物种 ``kappa`` 的径向求积权重：``(nmesh,)`` float64，单位 **Bohr²**。
-
-        与 ``grid_radius`` 配对：``∫f(r)dr ≈ Σ_k f(r_k)·w_k``（``r²`` 已按 UPF 约定吸收进 ``r·β`` /
-        ``4πr²ρ`` 表，故测度不再乘 ``r²``）。**MPI/GPU 存储槽**（25d-3b / 25e-1b：threads 与 MPI
-        生产消费 :meth:`pwproj_grid_weights`；槽定义 25e-3 删）。
-        """
-        return self._impl.grid_weights(kappa)
-
     def vloc_form_factor(self, kappa: int) -> NDArray[np.complex128]:
         """物种 ``kappa`` 的局域赝势形状因子 ``Ṽ_κ(G)``：``(npt,)`` complex128（**Hartree**，density G 行序）。
 
@@ -935,35 +886,6 @@ class Session(KbBlockOps, PwprojOps):
     def push_kinetic(self, ik: int, values: NDArray[np.float64]) -> NDArray[np.float64]:
         """写 ``kinetic(ik)``（``(ng_w(ik),)`` **Hartree** 的 ``|G+k|²/2``），返回写入的数组。"""
         return self._impl.push_kinetic(ik, values)
-
-    def push_kb_p(self, ik: int, values: NDArray[np.complex128]) -> NDArray[np.complex128]:
-        """写 ``kb_p(ik)``（``(ng_w(ik), kb_rank)`` complex128 的 KB 投影子 ``P``），返回写入的数组。"""
-        return self._impl.push_kb_p(ik, values)
-
-    def push_kb_c(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        """写 KB 耦合（``(kb_rank, kb_rank)`` **Hartree** 的 ``D_ij``）。**全矩阵适配器**：25f-4 卡
-        绑定临时态，收全 C → 按物种列偏移切块存块存储（25e-1b 起 MPI 生产直推 ``kb_c_block``
-        不再走它；仅 ``resident_p=False`` oracle 与 GPU 旧路仍经适配器供数；25e-3 通道删除时
-        一并删）。threads 轨返回从块重建的观测副本（其余轨返回写入数组）。"""
-        return self._impl.push_kb_c(values)
-
-    def push_beta_radial(self, kappa: int, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        """写 ``beta_radial(kappa)``（``(nproj·nmesh,)`` 的 ``r·β(r)`` ragged flat），返回写入的数组。"""
-        return self._impl.push_beta_radial(kappa, values)
-
-    def push_projector_coupling(
-        self, kappa: int, values: NDArray[np.float64]
-    ) -> NDArray[np.float64]:
-        """写 ``projector_coupling(kappa)``（``(nproj²,)`` **Hartree** 的 ``D_ij`` 摊平），返回写入的数组。"""
-        return self._impl.push_projector_coupling(kappa, values)
-
-    def push_grid_radius(self, kappa: int, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        """写 ``grid_radius(kappa)``（``(nmesh,)`` **Bohr** 的径向网格 ``r``），返回写入的数组。"""
-        return self._impl.push_grid_radius(kappa, values)
-
-    def push_grid_weights(self, kappa: int, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        """写 ``grid_weights(kappa)``（``(nmesh,)`` **Bohr²** 的径向求积权重），返回写入的数组。"""
-        return self._impl.push_grid_weights(kappa, values)
 
     def push_vloc_form_factor(
         self, kappa: int, values: NDArray[np.complex128]
@@ -1042,9 +964,11 @@ class Session(KbBlockOps, PwprojOps):
         范围：``nspin=1`` / LDA（``lda_pz``）/ NCPP **单物种**（``stress.h`` 假设；多物种会在服务
         端被拒）。
 
-        前置：``setup`` + ``allocate_eigensolve`` + ``allocate_kb`` + ``allocate_forces``（应力与力
-        共享同一份 UPF 表/positions/charges，只在最后一层微分分叉）。就绪位 ``stress_ready`` 置真。
-        C++ 侧方法名仍是 ``prepare_stress``。
+        前置：``setup`` + ``allocate_eigensolve`` + ``allocate_kb`` + ``allocate_forces`` +
+        ``allocate_pwproj``（或 ``init_pwproj_tables``）——逐物种槽位定尺取自 pwproj F 组径向表
+        （25e-3b 删 D 径向四槽后无第二来源；threads 轨未备料即 ``RuntimeError`` 点明
+        ``allocate_pwproj``）。应力与力共享同一份 UPF 表/positions/charges，只在最后一层微分
+        分叉。就绪位 ``stress_ready`` 置真。C++ 侧方法名仍是 ``prepare_stress``。
         """
         self._impl.allocate_stress(float(alpha))
 
@@ -1253,10 +1177,6 @@ class Session(KbBlockOps, PwprojOps):
         """物种 ``kappa`` 的价电荷 ``Z_κ`` 标量槽（长 1，无量纲），Python 填。"""
         return self._impl.stress_valence_charge(int(kappa))
 
-    def stress_kb_coupling(self, kappa: int = 0) -> NDArray[np.float64]:
-        """物种 ``kappa`` 的 ``D_κ`` 块 ``(rank_κ²,)`` 行主序（``kb_c()`` 的物种对角块），Python 填。"""
-        return self._impl.stress_kb_coupling(int(kappa))
-
     def push_stress_g_cart(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
         """写 ``stress_g_cart()``（``(ng_density, 3)`` Bohr⁻¹），返回写入的数组。"""
         return self._impl.push_stress_g_cart(values)
@@ -1329,9 +1249,3 @@ class Session(KbBlockOps, PwprojOps):
     def push_stress_valence_charge(self, kappa: int, value: float) -> NDArray[np.float64]:
         """写物种 ``kappa`` 的 ``Z_κ``（标量槽长 1）。"""
         return self._impl.push_stress_valence_charge(int(kappa), float(value))
-
-    def push_stress_kb_coupling(
-        self, kappa: int, values: NDArray[np.float64]
-    ) -> NDArray[np.float64]:
-        """写物种 ``kappa`` 的 ``D_κ``（``(rank_κ²,)`` 行主序）。"""
-        return self._impl.push_stress_kb_coupling(int(kappa), values)

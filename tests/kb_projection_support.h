@@ -169,7 +169,7 @@ inline std::vector<double> build_kb_coupling(std::span<const KbSpeciesInput> spe
 }
 
 //: 25f-4（ADR-0055 D2）：把全矩阵 C 按物种列偏移切成逐物种 D_κ 块（**测试夹具**；生产块存储
-//: 由 CpuCalculationContext 直接持有 / push_kb_c_full 适配器切块）。
+//: 由 CpuCalculationContext 直接持有，经 push_kb_c_block 逐块写入；全矩阵适配器 25e-3b 已删）。
 inline std::vector<std::vector<double>> split_kb_blocks(std::span<const double> full_coupling,
                                                         std::span<const std::size_t> offsets) {
     std::vector<std::vector<double>> blocks;

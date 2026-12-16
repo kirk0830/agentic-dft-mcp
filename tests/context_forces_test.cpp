@@ -742,8 +742,12 @@ private:
             adm::context_kb_from_pwproj(scope_, ik);
         }
         const std::vector<double> coupling = adm_test::build_kb_coupling(species_inputs_);
-        // 25f-4：全矩阵经适配器切块存入块存储（块数/块长由 prepare_forces 物种划分校验）。
-        scope_.push_kb_c_full(coupling);
+        // 25e-3b：全矩阵适配器已删 ⇒ 测试侧按物种列偏移切块、逐块走 push_kb_c_block。
+        const std::vector<std::vector<double>> blocks =
+            adm_test::split_kb_blocks(coupling, scope_.species_column_offsets());
+        for (std::size_t kappa = 0; kappa < blocks.size(); ++kappa) {
+            scope_.push_kb_c_block(kappa, blocks[kappa]);
+        }
     }
 
     void fill_staging() {

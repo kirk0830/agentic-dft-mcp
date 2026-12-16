@@ -440,10 +440,6 @@ void CpuCalculationContext::release_prepared() noexcept {
     kb_force_gradient_ = Buffer<Complex>();
     positions_ = Buffer<double>();
     charges_ = Buffer<double>();
-    std::vector<Buffer<double>>().swap(beta_radial_);
-    std::vector<Buffer<double>>().swap(projector_coupling_);
-    std::vector<Buffer<double>>().swap(grid_radius_);
-    std::vector<Buffer<double>>().swap(grid_weights_);
     std::vector<Buffer<Complex>>().swap(vloc_form_factor_);
     std::vector<Buffer<Complex>>().swap(core_form_factor_);
     std::vector<std::span<const Complex>>().swap(vloc_species_views_);
@@ -469,7 +465,6 @@ void CpuCalculationContext::release_prepared() noexcept {
     std::vector<Buffer<double>>().swap(stress_core_radial_);
     std::vector<Buffer<double>>().swap(stress_positions_);
     std::vector<Buffer<double>>().swap(stress_valence_charge_);
-    std::vector<Buffer<double>>().swap(stress_kb_coupling_);
     stress_weights_ = Buffer<double>();
     stress_local_deriv_integrand_ = Buffer<double>();
     stress_local_radial_derivative_ = Buffer<double>();
@@ -800,44 +795,6 @@ void CpuCalculationContext::push_kb_c_block(std::size_t kappa, std::span<const d
     std::copy(values.begin(), values.end(), kb_c_blocks_[kappa].data());
 }
 
-void CpuCalculationContext::push_kb_c_full(std::span<const double> values) {
-    assert(kb_ready_ && "push_kb_c_full 须先 prepare_kb");
-    if (kb_c_block_offsets_.empty() || kb_c_block_offsets_.back() != kb_rank_) {
-        throw std::invalid_argument("push_kb_c_full: 块列偏移总秩与 kb_rank 不一致");
-    }
-    if (values.size() != kb_rank_ * kb_rank_) {
-        throw std::invalid_argument("push_kb_c_full: 全矩阵元素数 " +
-                                    std::to_string(values.size()) + " != kb_rank² (" +
-                                    std::to_string(kb_rank_ * kb_rank_) + ")");
-    }
-    // 适配器（25f-4 卡绑定临时态）：按块列偏移切出逐物种 D_κ 存入块存储（一次性 O(rank²)）。
-    for (std::size_t kappa = 0; kappa < kb_c_blocks_.size(); ++kappa) {
-        const std::size_t begin = kb_c_block_offsets_[kappa];
-        const std::size_t width = kb_c_block_rank(kappa);
-        double* block = kb_c_blocks_[kappa].data();
-        for (std::size_t row = 0; row < width; ++row) {
-            const double* source = values.data() + (begin + row) * kb_rank_ + begin;
-            std::copy(source, source + width, block + row * width);
-        }
-    }
-}
-
-void CpuCalculationContext::write_kb_c(std::span<double> full) const noexcept {
-    assert(kb_ready_ && full.size() == kb_rank_ * kb_rank_ && "write_kb_c 须 rank² 输出缓冲");
-    assert(!kb_c_block_offsets_.empty() && kb_c_block_offsets_.back() == kb_rank_ &&
-           "write_kb_c 须块列偏移首尾相接至 kb_rank");
-    std::fill(full.begin(), full.end(), 0.0);
-    for (std::size_t kappa = 0; kappa < kb_c_blocks_.size(); ++kappa) {
-        const std::size_t begin = kb_c_block_offsets_[kappa];
-        const std::size_t width = kb_c_block_rank(kappa);
-        const double* block = kb_c_blocks_[kappa].data();
-        for (std::size_t row = 0; row < width; ++row) {
-            double* target = full.data() + (begin + row) * kb_rank_ + begin;
-            std::copy(block + row * width, block + (row + 1) * width, target);
-        }
-    }
-}
-
 Buffer<Complex>& CpuCalculationContext::psi_work() noexcept {
     assert(eigensolve_ready_ && "psi_work 须先 prepare_eigensolve");
     return psi_work_;
@@ -1006,7 +963,7 @@ void CpuCalculationContext::prepare_forces(
     ewald_g_cart_ = Buffer<double>(3U * ewald_capacity);
     ewald_g_squared_ = Buffer<double>(ewald_capacity);
     ewald_charge_structure_factor_ = Buffer<Complex>(ewald_capacity);
-    // KB 非局域力全局 scratch：内核一次消费全局 kb_p/kb_c，按总列秩 kb_rank_ 定尺。
+    // KB 非局域力全局 scratch：内核一次消费全局 kb_p + 耦合块，按总列秩 kb_rank_ 定尺。
     kb_force_projection_local_ = Buffer<Complex>(kb_rank_ * nband_max);
     kb_force_projection_ = Buffer<Complex>(kb_rank_ * nband_max);
     kb_force_gradient_local_ = Buffer<Complex>(3U * kb_rank_ * nband_max);
@@ -1015,25 +972,11 @@ void CpuCalculationContext::prepare_forces(
     // D-staging：UPF 表/positions/charges 只 own 存储，内容由 Python 非热点原语填。
     positions_ = Buffer<double>(3U * natom);
     charges_ = Buffer<double>(natom);
-    beta_radial_.clear();
-    projector_coupling_.clear();
-    grid_radius_.clear();
-    grid_weights_.clear();
     vloc_form_factor_.clear();
     core_form_factor_.clear();
-    beta_radial_.reserve(nspecies);
-    projector_coupling_.reserve(nspecies);
-    grid_radius_.reserve(nspecies);
-    grid_weights_.reserve(nspecies);
     vloc_form_factor_.reserve(nspecies);
     core_form_factor_.reserve(nspecies);
     for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
-        const std::size_t projectors = angular_momenta_by_species[kappa].size();
-        const std::size_t radial = radial_sizes[kappa];
-        beta_radial_.emplace_back(projectors * radial);
-        projector_coupling_.emplace_back(projectors * projectors);
-        grid_radius_.emplace_back(radial);
-        grid_weights_.emplace_back(radial);
         vloc_form_factor_.emplace_back(ng_d);
         core_form_factor_.emplace_back(nlcc_presence_by_species[kappa] == 0U ? 0U : ng_d);
     }
@@ -1090,27 +1033,6 @@ std::span<double> CpuCalculationContext::positions() noexcept {
 std::span<double> CpuCalculationContext::charges() noexcept {
     assert(forces_ready_ && "charges 须先 prepare_forces");
     return std::span<double>(charges_.data(), charges_.size());
-}
-
-std::span<double> CpuCalculationContext::beta_radial(std::size_t kappa) noexcept {
-    assert(forces_ready_ && kappa < beta_radial_.size() && "beta_radial 须先 prepare_forces");
-    return std::span<double>(beta_radial_[kappa].data(), beta_radial_[kappa].size());
-}
-
-std::span<double> CpuCalculationContext::projector_coupling(std::size_t kappa) noexcept {
-    assert(forces_ready_ && kappa < projector_coupling_.size() &&
-           "projector_coupling 须先 prepare_forces");
-    return std::span<double>(projector_coupling_[kappa].data(), projector_coupling_[kappa].size());
-}
-
-std::span<double> CpuCalculationContext::grid_radius(std::size_t kappa) noexcept {
-    assert(forces_ready_ && kappa < grid_radius_.size() && "grid_radius 须先 prepare_forces");
-    return std::span<double>(grid_radius_[kappa].data(), grid_radius_[kappa].size());
-}
-
-std::span<double> CpuCalculationContext::grid_weights(std::size_t kappa) noexcept {
-    assert(forces_ready_ && kappa < grid_weights_.size() && "grid_weights 须先 prepare_forces");
-    return std::span<double>(grid_weights_[kappa].data(), grid_weights_[kappa].size());
 }
 
 std::span<Complex> CpuCalculationContext::vloc_form_factor(std::size_t kappa) noexcept {
@@ -1261,29 +1183,17 @@ void CpuCalculationContext::prepare_stress(double alpha, std::size_t nspecies) {
     std::size_t max_rank = 0U;
     std::vector<std::size_t> projectors_by_species(nspecies, 0U);
     std::vector<std::size_t> radial_by_species(nspecies, 0U);
+    // 25e-3b：F 组（pwproj）是径向表唯一权威来源；D 径向四槽删除后反推兜底退役 ⇒
+    // prepare_stress 硬前置 prepare_pwproj（缺则调用序错误，断言即失败，不静默降级）。
+    assert(pwproj_ready_ &&
+           "prepare_stress 须在 prepare_pwproj 之后（F 组是应力径向表唯一权威来源）");
     for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
-        std::size_t radial = 0U;
-        std::size_t projectors = 0U;
-        if (pwproj_ready_) {
-            // threads/MPI 轨：F 组（pwproj）是径向表唯一权威来源（通道表由 mapping 通道序显式
-            // 提供，逐物种计数与 D 组同源；25f-2 / 25e-1b）。
-            assert(nspecies == pwproj_nspecies() &&
-                   "prepare_pwproj 的物种数须等于 prepare_forces（应力逐物种槽位定尺取 F 组）");
-            radial = pwproj_radial_size(kappa);
-            projectors = pwproj_channel_count(kappa);
-            assert(radial >= 1U && "pwproj 径向网格点数至少为 1");
-            assert(projectors >= 1U && "pwproj 通道数至少为 1");
-        } else {
-            // 无 pwproj（threads 先 allocate_stress 后 allocate_pwproj 的调用序）：维持 D 组
-            // 槽定尺反推（尺寸来自 prepare_forces；25d-3b 兜底路径，MPI server 已由 wire 时序门
-            // 要求 pwproj_ready，不走本支）。
-            radial = grid_radius_.empty() ? 0U : grid_radius_[kappa].size();
-            assert(radial >= 1U && "径向网格点数至少为 1");
-            const std::size_t beta_size = beta_radial_.empty() ? 0U : beta_radial_[kappa].size();
-            assert(beta_size % radial == 0U && "beta_radial 须为 nproj·nmesh");
-            projectors = beta_size / radial;
-            assert(projectors >= 1U && "投影子数至少为 1（beta_radial 须为 nproj·nmesh）");
-        }
+        assert(nspecies == pwproj_nspecies() &&
+               "prepare_pwproj 的物种数须等于 prepare_forces（应力逐物种槽位定尺取 F 组）");
+        const std::size_t radial = pwproj_radial_size(kappa);
+        const std::size_t projectors = pwproj_channel_count(kappa);
+        assert(radial >= 1U && "pwproj 径向网格点数至少为 1");
+        assert(projectors >= 1U && "pwproj 通道数至少为 1");
         const std::size_t rank = rank_by_species_.empty() ? 0U : rank_by_species_[kappa];
         assert(rank >= 1U && "物种列秩至少为 1（prepare_kb 的 flat angular 须覆盖全部原子）");
         radial_by_species[kappa] = radial;
@@ -1330,13 +1240,11 @@ void CpuCalculationContext::prepare_stress(double alpha, std::size_t nspecies) {
     stress_core_radial_.clear();
     stress_positions_.clear();
     stress_valence_charge_.clear();
-    stress_kb_coupling_.clear();
     stress_structure_factor_.reserve(nspecies);
     stress_local_radial_.reserve(nspecies);
     stress_core_radial_.reserve(nspecies);
     stress_positions_.reserve(nspecies);
     stress_valence_charge_.reserve(nspecies);
-    stress_kb_coupling_.reserve(nspecies);
     stress_projectors_by_species_.clear();
     stress_radial_by_species_.clear();
     stress_rank_by_species_.clear();
@@ -1350,7 +1258,6 @@ void CpuCalculationContext::prepare_stress(double alpha, std::size_t nspecies) {
         stress_core_radial_.emplace_back(radial_by_species[kappa]);
         stress_positions_.emplace_back(3U * atoms_by_species_[kappa]);
         stress_valence_charge_.emplace_back(1U);
-        stress_kb_coupling_.emplace_back(rank * rank);
         stress_projectors_by_species_.push_back(projectors_by_species[kappa]);
         stress_radial_by_species_.push_back(radial_by_species[kappa]);
         stress_rank_by_species_.push_back(rank);
@@ -1475,12 +1382,6 @@ std::span<double> CpuCalculationContext::stress_valence_charge(std::size_t kappa
     assert(kappa < stress_valence_charge_.size() && "stress_valence_charge 的 kappa 越界");
     return std::span<double>(stress_valence_charge_[kappa].data(),
                              stress_valence_charge_[kappa].size());
-}
-
-std::span<double> CpuCalculationContext::stress_kb_coupling(std::size_t kappa) noexcept {
-    assert(stress_ready_ && "stress_kb_coupling 须先 prepare_stress");
-    assert(kappa < stress_kb_coupling_.size() && "stress_kb_coupling 的 kappa 越界");
-    return std::span<double>(stress_kb_coupling_[kappa].data(), stress_kb_coupling_[kappa].size());
 }
 
 std::span<double> CpuCalculationContext::stress_weights() noexcept {

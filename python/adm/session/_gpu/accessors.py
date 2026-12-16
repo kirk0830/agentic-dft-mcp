@@ -50,10 +50,6 @@ class ViewAccessors:
     def kb_p(self, ik: int) -> NDArray:
         return self._snapshot("kb_p", ik)
 
-    def kb_c(self) -> NDArray:
-        """KB 耦合矩阵观测重建（从逐物种块重建全矩阵，只读副本；热路径禁物化）。"""
-        return self._open_workspace().kb_c_observation()
-
     def kb_c_block(self, kappa: int = 0) -> NDArray:
         """物种 ``kappa`` 的 KB 耦合块 ``D_κ``（只读副本 ``(rank_κ, rank_κ)``；25f-4 块契约）。"""
         workspace = self._open_workspace()
@@ -114,18 +110,6 @@ class ViewAccessors:
     def charges(self) -> NDArray:
         return self._snapshot("charges")
 
-    def beta_radial(self, kappa: int) -> NDArray:
-        return self._snapshot("beta_radial", kappa)
-
-    def projector_coupling(self, kappa: int) -> NDArray:
-        return self._snapshot("projector_coupling", kappa)
-
-    def grid_radius(self, kappa: int) -> NDArray:
-        return self._snapshot("grid_radius", kappa)
-
-    def grid_weights(self, kappa: int) -> NDArray:
-        return self._snapshot("grid_weights", kappa)
-
     def vloc_form_factor(self, kappa: int) -> NDArray:
         return self._snapshot("vloc_form_factor", kappa)
 
@@ -146,25 +130,6 @@ class WriteAccessors:
 
     def push_kinetic(self, ik: int, values: NDArray) -> NDArray:
         return self._store("kinetic", ik, values)
-
-    def push_kb_p(self, ik: int, values: NDArray) -> NDArray:
-        return self._store("kb_p", ik, values)
-
-    def push_kb_c(self, values: NDArray) -> NDArray:
-        """全矩阵耦合**适配器**（卡绑定临时态，25e-3 删）：按块列偏移切块存入块存储。"""
-        return self._open_workspace().push_kb_c_full(values)
-
-    def push_beta_radial(self, kappa: int, values: NDArray) -> NDArray:
-        return self._store("beta_radial", kappa, values)
-
-    def push_projector_coupling(self, kappa: int, values: NDArray) -> NDArray:
-        return self._store("projector_coupling", kappa, values)
-
-    def push_grid_radius(self, kappa: int, values: NDArray) -> NDArray:
-        return self._store("grid_radius", kappa, values)
-
-    def push_grid_weights(self, kappa: int, values: NDArray) -> NDArray:
-        return self._store("grid_weights", kappa, values)
 
     def push_vloc_form_factor(self, kappa: int, values: NDArray) -> NDArray:
         return self._store("vloc_form_factor", kappa, values)

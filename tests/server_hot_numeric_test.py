@@ -147,9 +147,9 @@ def test_numeric_match_serial(server_serial) -> None:
     with closing(connect(socket_path)) as client:
         hello(client, expect_nrank=1)
         full_prepare(client)
-        # ① PUSH 驻留态（30 场里除核工作区 hpsi_rotated 外的 29 场）
+        # ① PUSH 驻留态（25 场里除核工作区 hpsi_rotated 外的 24 场；25e-3b 删 6 场）
         pushed = push_reference_state(client, reference)
-        assert len(pushed) == 29, pushed
+        assert len(pushed) == 24, pushed
         # ② 落地校验：FETCH 回来必须与推送值**逐位**相同（数据平面保真，与编译器无关）
         for field_id, _dtype, slot in FIELD_TABLE:
             if field_id not in pushed:
@@ -268,11 +268,6 @@ def fill_uniform_reference(reference) -> None:
         if spec is None:
             continue
         value = 0.75 if dtype is np.float64 else np.complex128(0.5 + 0.25j)
-        if field_id == rpc.ops.FIELD_KB_C:
-            # kb_c() 是只读观测重建（25f-4 块存储）⇒ 经全矩阵适配器 push。
-            width = int(reference.kb_rank)
-            reference.push_kb_c(np.full((width, width), value))
-            continue
         view = reference_view(reference, field_id)
         view[...] = value
 

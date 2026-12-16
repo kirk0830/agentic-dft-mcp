@@ -6,7 +6,7 @@
 numpy 数组与写点，公式零改（F-SEAM）。
 
 三段职责：
-1. :data:`FIELDS` —— 45 项场表的客户端镜像（dtype / 归并口径 / wire 索引槽语义），与
+1. :data:`FIELDS` —— 39 项场表的客户端镜像（dtype / 归并口径 / wire 索引槽语义），与
    ``server/field_io.cpp`` 的 ``field_dtype`` / ``field_index_kind`` 逐项对应。
 2. :func:`fetch_segments` / :func:`push_segments` —— 纯 wire 收发（逐 rank ragged 段）。
 3. :func:`merge` / :func:`split` —— 五个归并口径：实空间 slab（拼接）、density 倒空间
@@ -66,13 +66,12 @@ class FieldSpec:
     wave_order: str = ""
 
 
-#: 45 项场表（名 → 规格）。字段序/取值与 `adm.rpc.ops` 的 ``FIELD_*`` 常量逐项对应。
+#: 39 项场表（名 → 规格）。字段序/取值与 `adm.rpc.ops` 的 ``FIELD_*`` 常量逐项对应。
 FIELDS: dict[str, FieldSpec] = {
     "evals": FieldSpec(ops.FIELD_EVALS, REPLICATED, np.float64, KPOINT),
     "kinetic": FieldSpec(ops.FIELD_KINETIC, WAVE, np.float64, KPOINT, ROWS),
     "g_shifted": FieldSpec(ops.FIELD_G_SHIFTED, WAVE, np.float64, KPOINT, ROWS),
     "kb_p": FieldSpec(ops.FIELD_KB_P, WAVE, np.complex128, KPOINT, ROWS),
-    "kb_c": FieldSpec(ops.FIELD_KB_C, REPLICATED, np.float64),
     "rho_grid": FieldSpec(ops.FIELD_RHO_GRID, SLAB, np.float64),
     "rho_complex": FieldSpec(ops.FIELD_RHO_COMPLEX, SLAB, np.complex128),
     "rho_g": FieldSpec(ops.FIELD_RHO_G, DENSITY, np.complex128),
@@ -88,10 +87,6 @@ FIELDS: dict[str, FieldSpec] = {
     "hpsi_rotated": FieldSpec(ops.FIELD_HPSI_ROTATED, WAVE, np.complex128, KPOINT, BANDS),
     "positions": FieldSpec(ops.FIELD_POSITIONS, REPLICATED, np.float64),
     "charges": FieldSpec(ops.FIELD_CHARGES, REPLICATED, np.float64),
-    "beta_radial": FieldSpec(ops.FIELD_BETA_RADIAL, REPLICATED, np.float64, SPECIES),
-    "projector_coupling": FieldSpec(ops.FIELD_PROJECTOR_COUPLING, REPLICATED, np.float64, SPECIES),
-    "grid_radius": FieldSpec(ops.FIELD_GRID_RADIUS, REPLICATED, np.float64, SPECIES),
-    "grid_weights": FieldSpec(ops.FIELD_GRID_WEIGHTS, REPLICATED, np.float64, SPECIES),
     "vloc_form_factor": FieldSpec(ops.FIELD_VLOC_FORM_FACTOR, DENSITY, np.complex128, SPECIES),
     "core_form_factor": FieldSpec(ops.FIELD_CORE_FORM_FACTOR, DENSITY, np.complex128, SPECIES),
     # ---- 25e-1b：pwproj F 组径向三场（f64，物种索引槽）+ 逐物种 Dij 块（25f-4 块存储载体）--
@@ -127,9 +122,6 @@ FIELDS: dict[str, FieldSpec] = {
     "stress_positions": FieldSpec(ops.FIELD_STRESS_POSITIONS, REPLICATED, np.float64, SPECIES),
     "stress_valence_charge": FieldSpec(
         ops.FIELD_STRESS_VALENCE_CHARGE, REPLICATED, np.float64, SPECIES
-    ),
-    "stress_kb_coupling": FieldSpec(
-        ops.FIELD_STRESS_KB_COUPLING, REPLICATED, np.float64, SPECIES
     ),
 }
 

@@ -39,9 +39,12 @@ from adm.scf import (
     davidson,
     fft_g_to_grid,
     fft_grid_to_g,
-    hpsi,
+    hpsi_kinetic,
+    hpsi_potential,
     rayleigh_ritz,
 )
+from adm.scf.hamiltonian import hpsi_kb_blocks
+from adm.session._kb_blocks import kb_c_block_layout
 
 #: C++ 原语 vs Python oracle 对照的相对项（house norm ``atol + HOUSE_RTOL·|reference|``，
 #: 卡 B ``assert_close`` 同形；复用卡 B ``GOLDEN_RTOL = 1e-10`` 同值，禁重复校准；与 rank 无关，
@@ -159,12 +162,17 @@ def test_eigensolve_lowest_band_matches_davidson_oracle(staged) -> None:
         "sphere_index": np.asarray(map_wave.g_index_glb),
     }
     projectors = np.asarray(session.kb_p(0)).copy()
-    coupling = np.asarray(session.kb_c()).copy()
+    blocks, offsets = kb_c_block_layout(session)
     potential_g = staged["staging"]["potential_g"]
+    volume = float(session.volume)
 
     def apply_h(batch: np.ndarray) -> np.ndarray:
-        return hpsi(batch, local_basis, potential_g, projectors, coupling,
-                    basis["grid_shape"], float(session.volume))
+        # 25e-3b：全矩阵观测已删 ⇒ KB 项消费公开逐物种块（hpsi_kb_blocks，与 hpsi 同一实现）。
+        result = np.asarray(hpsi_kinetic(batch, local_basis["kinetic"]), dtype=np.complex128)
+        result += hpsi_potential(batch, potential_g, local_basis["sphere_index"],
+                                 basis["grid_shape"])
+        result += hpsi_kb_blocks(batch, projectors, blocks, offsets, volume)
+        return result
 
     initial = np.zeros((SI_NBAND, map_wave.ngmax), dtype=np.complex128)
     picks = np.argsort(np.asarray(session.kinetic(0)))[:SI_NBAND]
@@ -198,7 +206,7 @@ def test_eigensolve_non_ok_keeps_front() -> None:
     session.potential_grid_field()[:] = 0.0
     write_initial_guess(session, 0)
     session.kb_p(0)[:] = 0.0
-    session.push_kb_c(np.zeros((session.kb_rank, session.kb_rank)))
+    session._impl._context.push_kb_c_block(0, np.zeros(session.kb_rank * session.kb_rank))
     front_before = session.wfc(0)
     status, _converged, _niter = session.eigensolve(
         0, SI_NBAND, 1e-12, 10, SI_EXPANSION, session.kinetic(0).size

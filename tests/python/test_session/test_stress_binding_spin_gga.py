@@ -121,6 +121,13 @@ def resident():
             np.zeros(1, dtype=np.int32),
             4.0 * CUTOFF,
         )
+        # 25e-3b：allocate_stress 的逐物种槽位定尺取自 pwproj F 组（D 径向四槽已删）。
+        session.allocate_pwproj(
+            1,
+            [SI_ANGULAR],
+            [np.zeros(SI_ANGULAR.size, dtype=np.int32)],
+            [int(np.asarray(upf["mesh"]["r"]).size)],
+        )
         session.allocate_stress(0.5)
         yield {"session": session, "fields": _fields()}
     finally:

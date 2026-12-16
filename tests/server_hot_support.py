@@ -188,7 +188,8 @@ def normalize(value: object) -> object:
 
 # ---- M2d 数据平面：26 个 field_id 表 + FETCH/PUSH 助手 --------------------------------------
 
-#: field_id 表（M1 卡 §B 冻结的 26 项）；镜像 `server/field_io.cpp` 的 dtype/索引槽。
+#: field_id 表（M1 §B 冻结 26 项 − 25e-3b 删 5 项 = 21 项 + 25e-1a pwproj/Dij 4 项 = 25 项）；
+#: 镜像 `server/field_io.cpp` 的 dtype/索引槽。
 #: 槽语义：`"k"` = per-k（ik ≥ 0）；`"species"` = 物种序号（M2d 约定：复用 `ik` 槽）；
 #: `None` = 非 per-k（ik 必须 -1）。
 FIELD_TABLE: tuple[tuple[int, type, str | None], ...] = (
@@ -196,7 +197,6 @@ FIELD_TABLE: tuple[tuple[int, type, str | None], ...] = (
     (rpc.ops.FIELD_KINETIC, np.float64, "k"),
     (rpc.ops.FIELD_G_SHIFTED, np.float64, "k"),
     (rpc.ops.FIELD_KB_P, np.complex128, "k"),
-    (rpc.ops.FIELD_KB_C, np.float64, None),
     (rpc.ops.FIELD_RHO_GRID, np.float64, None),
     (rpc.ops.FIELD_RHO_COMPLEX, np.complex128, None),
     (rpc.ops.FIELD_RHO_G, np.complex128, None),
@@ -212,10 +212,6 @@ FIELD_TABLE: tuple[tuple[int, type, str | None], ...] = (
     (rpc.ops.FIELD_HPSI_ROTATED, np.complex128, "k"),
     (rpc.ops.FIELD_POSITIONS, np.float64, None),
     (rpc.ops.FIELD_CHARGES, np.float64, None),
-    (rpc.ops.FIELD_BETA_RADIAL, np.float64, "species"),
-    (rpc.ops.FIELD_PROJECTOR_COUPLING, np.float64, "species"),
-    (rpc.ops.FIELD_GRID_RADIUS, np.float64, "species"),
-    (rpc.ops.FIELD_GRID_WEIGHTS, np.float64, "species"),
     (rpc.ops.FIELD_VLOC_FORM_FACTOR, np.complex128, "species"),
     (rpc.ops.FIELD_CORE_FORM_FACTOR, np.complex128, "species"),
     # 25e-1a：pwproj 径向三场 + 逐物种 Dij 块（f64，物种索引槽）。
@@ -230,7 +226,6 @@ FIELD_NAMES = {
     0x0002: "kinetic",
     0x0003: "g_shifted",
     0x0004: "kb_p",
-    0x0005: "kb_c",
     0x0006: "rho_grid",
     0x0007: "rho_complex",
     0x0008: "rho_g",
@@ -246,10 +241,6 @@ FIELD_NAMES = {
     0x0012: "hpsi_rotated",
     0x0013: "positions",
     0x0014: "charges",
-    0x0015: "beta_radial",
-    0x0016: "projector_coupling",
-    0x0017: "grid_radius",
-    0x0018: "grid_weights",
     0x0019: "vloc_form_factor",
     0x001A: "core_form_factor",
     0x002A: "pwproj_radial",
@@ -308,7 +299,6 @@ REFERENCE_ACCESSOR: dict[int, tuple[str, bool] | None] = {
     rpc.ops.FIELD_KINETIC: ("kinetic", True),
     rpc.ops.FIELD_G_SHIFTED: ("g_shifted", True),
     rpc.ops.FIELD_KB_P: ("kb_p", True),
-    rpc.ops.FIELD_KB_C: ("kb_c", False),
     rpc.ops.FIELD_RHO_GRID: ("rho_grid", False),
     rpc.ops.FIELD_RHO_COMPLEX: ("rho_complex", False),
     rpc.ops.FIELD_RHO_G: ("rho_g", False),
@@ -324,10 +314,6 @@ REFERENCE_ACCESSOR: dict[int, tuple[str, bool] | None] = {
     rpc.ops.FIELD_HPSI_ROTATED: None,  # Davidson/RR 工作区：无 Python 访问器
     rpc.ops.FIELD_POSITIONS: ("positions", False),
     rpc.ops.FIELD_CHARGES: ("charges", False),
-    rpc.ops.FIELD_BETA_RADIAL: ("beta_radial", True),
-    rpc.ops.FIELD_PROJECTOR_COUPLING: ("projector_coupling", True),
-    rpc.ops.FIELD_GRID_RADIUS: ("grid_radius", True),
-    rpc.ops.FIELD_GRID_WEIGHTS: ("grid_weights", True),
     rpc.ops.FIELD_VLOC_FORM_FACTOR: ("vloc_form_factor", True),
     rpc.ops.FIELD_CORE_FORM_FACTOR: ("core_form_factor", True),
     # 25e-1a：pwproj 三场走 Session 访问器；kb_c_block 走 threads context 的逐物种块视图。
@@ -362,8 +348,8 @@ def fill_reference_state(reference: Any) -> None:
     """把 threads 参考的驻留态填成**非平凡且确定**（M2d 数值门的两侧同一份输入）。
 
     `g_shifted` / `kinetic` 取物理值（G+k 与 0.5|G+k|²，由 `map_wave` 的 Miller 三元组重算）；
-    `kb_p` / `kb_c` / `wfc` / ρ / 势 staging / species 表 / 位置电荷用固定种子确定性数组。
-    物理保真度由既有 `tests/python/test_session` 套件负责；本门只验"搬过去的数据一字不差"。
+    `kb_p` / 逐物种耦合块 `kb_c_block` / `wfc` / ρ / 势 staging / species 表 / 位置电荷用固定种子
+    确定性数组。物理保真度由既有 `tests/python/test_session` 套件负责；本门只验"搬过去的数据一字不差"。
     """
     rng = np.random.default_rng(STATE_SEED)
     reciprocal = np.asarray(reference.reciprocal(), dtype=np.float64).reshape(3, 3)
@@ -375,9 +361,11 @@ def fill_reference_state(reference: Any) -> None:
         reference.kinetic(ik)[:] = 0.5 * np.einsum("ij,ij->i", g_cart, g_cart)
         reference.kb_p(ik)[:] = noise(rng, reference.kb_p(ik).shape)
         reference.wfc(ik)[:] = noise(rng, reference.wfc(ik).shape)
-    rank = reference.kb_rank
-    coupling = rng.standard_normal((rank, rank))
-    reference.push_kb_c(coupling + coupling.T)  # 对称 ⇒ KB 非局部项 Hermitian
+    # 25e-3b：全矩阵 push 面已删 ⇒ 耦合经 threads context 逐物种块写点供数（单物种：单块 = rank²）。
+    width = int(reference.kb_c_block(0).shape[0])
+    coupling = rng.standard_normal((width, width))
+    context = reference._impl._context  # noqa: SLF001 - 测试侧取驻留块写点
+    context.push_kb_c_block(0, (coupling + coupling.T).reshape(-1))  # 对称 ⇒ KB 非局部项 Hermitian
     slab = reference.nplane_local * reference.ngrid_x * reference.ngrid_y
     reference.rho_grid()[:] = np.abs(rng.standard_normal(slab))
     reference.rho_complex()[:] = noise(rng, (slab,))
@@ -390,19 +378,11 @@ def fill_reference_state(reference: Any) -> None:
     reference.positions()[:] = np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]], dtype=np.float64)
     reference.charges()[:] = np.array([4.0, 4.0], dtype=np.float64)
     for species in range(reference.forces_nspecies):
-        for name in ("beta_radial", "projector_coupling"):  # float64
-            view = getattr(reference, name)(species)
-            if view.size:
-                view[:] = noise(rng, view.shape).real
         for name in ("vloc_form_factor", "core_form_factor"):  # complex128
             view = getattr(reference, name)(species)
             if view.size:
                 view[:] = noise(rng, view.shape)
-        view = reference.grid_radius(species)
-        view[:] = np.linspace(0.1, 2.0, view.size)
-        view = reference.grid_weights(species)
-        view[:] = np.linspace(1e-3, 2e-3, view.size)
-        # 25e-1a：pwproj 径向三场确定性填值（kb_c_block 已由 push_kb_c 适配器落块存储）。
+        # 25e-1a：pwproj 径向三场确定性填值（F 组径向表唯一来源；D 径向四槽 25e-3b 已删）。
         view = reference.pwproj_radial(species)
         view[:] = noise(rng, view.shape).real
         view = reference.pwproj_grid_radius(species)
@@ -418,7 +398,7 @@ def noise(rng: np.random.Generator, shape: tuple[int, ...]) -> np.ndarray:
 
 
 def push_reference_state(client: socket.socket, reference: Any) -> list[int]:
-    """把参考侧驻留态逐场 PUSH 进 server；返回实际推送的 field_id（26 − 无访问器的 1 项）。"""
+    """把参考侧驻留态逐场 PUSH 进 server；返回实际推送的 field_id（25 − 无访问器的 1 项 = 24）。"""
     pushed: list[int] = []
     for field_id, _dtype, slot in FIELD_TABLE:
         if REFERENCE_ACCESSOR.get(field_id) is None:

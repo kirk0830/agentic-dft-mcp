@@ -3,7 +3,7 @@
 被钉的四件事（ADR-0055 D2/D3 用户裁决「观测也删，全迁分块」）：
 
 1. **公开块观测面**：threads facade ``kb_c_block(kappa)`` 只读块视图 / ``kb_c_block_count`` /
-   ``kb_c_block_offsets`` 与 25f-4 块契约一致（多物种：块 = ``kb_c()`` 观测的物种对角块）；
+   ``kb_c_block_offsets`` 与 25f-4 块契约一致（多物种：块非零且偏移首尾相接至 ``kb_rank``）；
 2. **能量装配分块收缩**：``adm.session._reduce._band_energies`` 逐物种块
    ``becp_κ† D_κ becp_κ`` vs 全矩阵一次收缩 ≤1e-12（禁全矩阵重建）；
 3. **表达式参考组合分块施加**：``compose_hpsi`` 的 KB 项消费逐物种块 vs 全矩阵 ``hpsi_kb``
@@ -117,14 +117,12 @@ def test_threads_kb_c_block_accessor_matches_observation_and_layout(multi_sessio
     offsets = [int(value) for value in session.kb_c_block_offsets()]
     assert offsets == expected_offsets
     assert offsets[-1] == int(session.kb_rank)
-    observed = np.asarray(session.kb_c(), dtype=np.float64)
     blocks, layout_offsets = kb_c_block_layout(session)
     assert layout_offsets == offsets
     for kappa, block in enumerate(blocks):
         width = offsets[kappa + 1] - offsets[kappa]
         assert block.shape == (width, width)
-        span = slice(offsets[kappa], offsets[kappa + 1])
-        np.testing.assert_array_equal(block, observed[span, span])
+        assert np.any(block), "块内容须非零（否则对照没有区分度）"
         view = session.kb_c_block(kappa)
         assert view.flags.writeable is False, "kb_c_block 是只读观测 accessor"
         np.testing.assert_array_equal(np.asarray(view), block)
@@ -151,7 +149,12 @@ def test_blockwise_nonlocal_energy_matches_full_matrix(multi_session) -> None:
         session, occupations, counts, kweights
     )
     evecs_all = [session.wfc(ik).T for ik in range(nk)]
-    full_coupling = np.asarray(session.kb_c(), dtype=np.float64)
+    # 25e-3b：全矩阵观测已删 ⇒ 测试侧从公开块 + 偏移拼全矩阵作全矩阵核参照（对照组）。
+    blocks, offsets = kb_c_block_layout(session)
+    full_coupling = np.zeros((int(session.kb_rank), int(session.kb_rank)), dtype=np.float64)
+    for kappa, block in enumerate(blocks):
+        span = slice(offsets[kappa], offsets[kappa + 1])
+        full_coupling[span, span] = block
     full_energy = _calc_nonlocal_energy(
         [(session.kb_p(ik), full_coupling) for ik in range(nk)],
         evecs_all,
@@ -174,8 +177,12 @@ def test_compose_hpsi_kb_blocks_matches_full_matrix_kernel(multi_session) -> Non
     ng = int(np.asarray(session.kinetic(0)).size)
     batch = rng.standard_normal((3, ng)) + 1j * rng.standard_normal((3, ng))
     blocks, offsets = kb_c_block_layout(session)
+    full_coupling = np.zeros((int(session.kb_rank), int(session.kb_rank)), dtype=np.float64)
+    for kappa, block in enumerate(blocks):
+        span = slice(offsets[kappa], offsets[kappa + 1])
+        full_coupling[span, span] = block
     blockwise = compose_hpsi(session, 0, batch, ["kb"])
-    reference = hpsi_kb(batch, session.kb_p(0), np.asarray(session.kb_c()), float(session.volume))
+    reference = hpsi_kb(batch, session.kb_p(0), full_coupling, float(session.volume))
     deviation = _deviation(blockwise, reference)
     print(f"[compose-kb] max|Δ|={float(np.max(np.abs(blockwise - reference))):.3e} rel={deviation:.3e}")
     assert float(np.max(np.abs(reference))) > 1e-6

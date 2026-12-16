@@ -48,7 +48,6 @@ from adm.session import (  # noqa: E402
     reference_scf,
     init_wfc,
 )
-from adm.session._staging import _fill_radial_tables  # noqa: E402  (25d-3b 方案 A 显式装填)
 from si_fixtures import (  # noqa: E402  (Si 体系常量 / 赝势读取 / 输入构造)
     PP_PATH,
     SI_ANGULAR,
@@ -196,9 +195,8 @@ def prepare_si_session(session: Session, *, kmesh: tuple[int, int, int] = (1, 1,
     全部经**生产原语**（``_staging`` / ``_warmstart`` / ``Session.push_*``），测试不重造物理；
     这样 threads 与 MPI 两轨拿到的是同一份客户端算出的驻留值，逐位对照才有意义。
 
-    **方案 A（25d-3b / 25e-1b）**：threads 与 MPI 生产轨 D 组径向四槽均不随 staging 装填
-    （两轨径向表统一走 pwproj F 组；D 槽保留至 25e-3 删除）；跨轨逐位对比前，用保留的装填函数
-    在两轨显式写入同一份 UPF 源数据（D 四场仍在对比集），覆盖不减、断言不弱化。
+    **25e-3b**：D 组径向四槽（及其方案 A 显式装填函数）已删——径向表三轨统一走 pwproj F 组
+    （``pwproj_*`` 三场仍在跨轨逐位对比集）；耦合块走 ``kb_c_block(0)``。
     """
     pseudopotential = read_upf(PP_PATH)
     cell, cutoff, k_cart = si_setup_args(kmesh)
@@ -212,10 +210,8 @@ def prepare_si_session(session: Session, *, kmesh: tuple[int, int, int] = (1, 1,
     session.allocate_potential()
     session.allocate_forces(natom, [SI_ANGULAR], [mesh_size], presence, SI_SPECIES_INDEX, SI_CUTOFF_RHO)
     init_kbproj_vloc_core_tables(session, [pseudopotential])
-    _fill_radial_tables(session, 0, pseudopotential)
     # 25e-1b：MPI 生产已驻留算 P（25e-1a RPC 面 + 分派门切换）⇒ 两轨同 C++ 核同输入（驻留-驻留
-    # 同源），kb_p 逐位可比；旧「两轨都强制 resident_p=False 同源钉」随 MPI 生产切驻留退役
-    # （oracle 参考环的 resident_p=False 旧路保留，见 _init_kb_legacy）。
+    # 同源），kb_p 逐位可比；25e-3b 起旧 Python 算 P 路径全删（参考环也走驻留 P）。
     init_gplusk_ekin_kb(
         session, [pseudopotential], SI_SPECIES_INDEX, SI_POSITIONS_BOHR, k_cart
     )
@@ -248,11 +244,8 @@ FIELD_ACCESSORS: dict[str, object] = {
     "kinetic": lambda session: session.kinetic(0),
     "g_shifted": lambda session: session.g_shifted(0),
     "kb_p": lambda session: session.kb_p(0),
-    "kb_c": lambda session: session.kb_c(),
-    "beta_radial": lambda session: session.beta_radial(0),
-    "projector_coupling": lambda session: session.projector_coupling(0),
-    "grid_radius": lambda session: session.grid_radius(0),
-    "grid_weights": lambda session: session.grid_weights(0),
+    # 25e-3b：全矩阵观测已删 ⇒ 耦合对比面 = 公开逐物种块（单物种体系块 = 全矩阵）。
+    "kb_c_block": lambda session: session.kb_c_block(0),
     "vloc_form_factor": lambda session: session.vloc_form_factor(0),
     "core_form_factor": lambda session: session.core_form_factor(0),
     "positions": lambda session: session.positions(),
@@ -263,20 +256,13 @@ FIELD_ACCESSORS: dict[str, object] = {
     "pwproj_grid_weights": lambda session: session.pwproj_grid_weights(0),
 }
 
-#: 写点（``push_X``）→ 读点对照：23 个 push_X 全覆盖（M3c 冻结的写契约面 + wave-8/19d rho_g +
-#: 25e-1b pwproj 径向三场）。
+#: 写点（``push_X``）→ 读点对照：18 个写点（M3c 冻结写契约面 + wave-8/19d rho_g + 25e-1b pwproj
+#: 径向三场 + 25e-3b 逐物种耦合块内部写点 ``push_kb_c_block``；``push_kb_p``/``push_kb_c``/D 四/
+#: E 组已删）。
 PUSH_CASES: dict[str, tuple[object, object]] = {
     "g_shifted": (lambda s, v: s.push_g_shifted(0, v), lambda s: s.g_shifted(0)),
     "kinetic": (lambda s, v: s.push_kinetic(0, v), lambda s: s.kinetic(0)),
-    "kb_p": (lambda s, v: s.push_kb_p(0, v), lambda s: s.kb_p(0)),
-    "kb_c": (lambda s, v: s.push_kb_c(v), lambda s: s.kb_c()),
-    "beta_radial": (lambda s, v: s.push_beta_radial(0, v), lambda s: s.beta_radial(0)),
-    "projector_coupling": (
-        lambda s, v: s.push_projector_coupling(0, v),
-        lambda s: s.projector_coupling(0),
-    ),
-    "grid_radius": (lambda s, v: s.push_grid_radius(0, v), lambda s: s.grid_radius(0)),
-    "grid_weights": (lambda s, v: s.push_grid_weights(0, v), lambda s: s.grid_weights(0)),
+    "kb_c_block": (lambda s, v: s._impl.push_kb_c_block(0, v), lambda s: s.kb_c_block(0)),
     "vloc_form_factor": (
         lambda s, v: s.push_vloc_form_factor(0, v),
         lambda s: s.vloc_form_factor(0),

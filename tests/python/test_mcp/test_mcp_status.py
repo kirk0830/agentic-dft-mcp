@@ -96,12 +96,15 @@ def test_resident_bytes_accounts_every_ready_exposed_field(registry, thread_sess
     """threads 口径 = registry 驱动逐场 ``nbytes`` 之和（独立复算对照，不是自证）。"""
     expected = 0
     for name in ("rho_grid", "rho_g", "potential_grid_field", "wfc", "wfc_back", "hpsi_apply",
-                 "evals", "kinetic", "g_shifted", "kb_p", "kb_c", "rho_complex", "vh_g",
+                 "evals", "kinetic", "g_shifted", "kb_p", "rho_complex", "vh_g",
                  "vloc_g", "vxc_grid", "vxc_complex", "vxc_g"):
         if name in _PER_K:
             expected += int(np.asarray(getattr(thread_session, name)(0)).nbytes)
         else:
             expected += int(np.asarray(getattr(thread_session, name)()).nbytes)
+    # 25e-3b：全矩阵观测 kb_c 已删（不再计入字节账）；逐物种耦合块 kb_c_block 属 SPECIES
+    # 索引场——枚举槽取 forces_nspecies，本夹具未 allocate_forces（== 0）⇒ 无可枚举槽、不计入。
+    assert thread_session.forces_nspecies == 0
     assert thread_session.residency_bytes == expected
     assert measure_bytes(thread_session) == expected
     assert resident_bytes(thread_session) == expected
