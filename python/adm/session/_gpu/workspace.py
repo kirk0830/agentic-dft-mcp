@@ -181,6 +181,17 @@ class GpuWorkspace:
         self._data[name] = slots
         return slots
 
+    def reshape_field(self, name: str, shape: Any) -> None:
+        """按给定形状重定**已登记**字段槽的定尺（``_slot`` 语义：同形 zero-fill 复用，异形新分配）。
+
+        供形状随物理情形而变的场使用：自旋/GGA 通量/梯度槽 ``flux_spin``/``gradient_spin`` 在
+        nspin=2 时是 ``(npt, 2, 3)``、nspin=1 时是 ``(npt, 3)``，写点按实际场形定尺；
+        ``nbytes`` 记账随之反映实际槽形（8 GB 预算诊断口径）。
+        """
+        spec = fields.spec_of(name)
+        self.require(spec.group)
+        self._data[name] = self._slot(self._data.get(name), shape, np.dtype(spec.dtype))
+
     # ---- 分组分配 -----------------------------------------------------------------
     def allocate_setup(self) -> None:
         """``setup``：整网格标量场（实空间密度 / 密度 G / 实空间势 / 内部 V(G)）。"""
@@ -393,6 +404,16 @@ class GpuWorkspace:
         self._field("vxc_g_forces", self.npt, cupy.complex128)
         self._field("stress_g_norm", self.npt, cupy.float64)
         self._field("stress_weights", self.npt, cupy.float64)
+        # 25e-2e：自旋/GGA per-channel 驻留场（路线 (a)：host 产场 + staging 上传 + device 收缩）。
+        # 归 forces 组（25e-2c G7 先例：G 规模 forces/stress 中间量槽在此组；allocate_forces 先于
+        # SCF 调用 ⇒ SCF 装填点 _solve_channels/accumulate_rho 与应力装配上传点均可用）。
+        # grid_g_cart = 全网格 G（layout.g_cart，setup 一次性下推，ADR-0053 D2 容忍）；
+        # flux/gradient 槽形随 nspin 变（写点按场形 reshape_field：nspin=2 (npt,2,3) / 1 (npt,3)）。
+        spin_tails = {"grid_g_cart": (3,), "rho_spin_grid": (2,), "vxc_spin": (2,),
+                      "flux_spin": (2, 3), "gradient_spin": (2, 3)}
+        for name, tail in spin_tails.items():
+            self._field(name, (self.npt, *tail), cupy.float64)
+        self._data["grid_g_cart"][...] = cupy.asarray(self.layout.g_cart)
         self.natom = int(natom)
         self.nspecies = len(sizes)
         self.angular_by_species = momenta

@@ -39,7 +39,8 @@
 **实现拆分（ADR-0028 尺寸门）**：本模块只留核心 + 生命周期 + 内部守卫/读写；9 个热点原语见
 ``_gpu/hotops.py``，标量/对象/几何访问器见 ``_gpu/scalars.py``，视图访问器与 ``push_X`` 写点见
 ``_gpu/accessors.py``，七个应力原语与 12 张 staging 表的读写见 ``_gpu/stress.py``。mixin 不持
-状态，状态仍全在本类 ``__init__``（应力 host staging 归 ``GpuWorkspace.stress``）。
+状态，状态仍全在本类 ``__init__``（应力 host staging 归 ``GpuWorkspace.stress``）；自旋 / GGA
+三个 ``stress_*`` 原语见 ``_gpu/stress_spin.py``（25e-2e，device 核在 ``adm.scf.stress_spin_gpu``）。
 """
 
 from __future__ import annotations
@@ -60,6 +61,7 @@ from .layout import GpuLayout
 from .pwproj import GpuPwprojOps, _GpuKbResident
 from .scalars import ObjectAccessors, ScalarAccessors
 from .stress import StressOps
+from .stress_spin import SpinStressOps
 from .stress_staging import GpuStressDevice
 from .workspace import GpuWorkspace, _import_cupy
 
@@ -79,6 +81,7 @@ _NO_CORE_MESSAGE = (
 class GpuSession(
     HotOps,
     StressOps,
+    SpinStressOps,
     ExpressionOps,
     ScalarAccessors,
     ObjectAccessors,

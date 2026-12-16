@@ -21,6 +21,11 @@
 驱动在 host 算后 push（``stress_g_cart_rows`` 的 GPU 分支取 setup 枚举元数据 ``GpuLayout.g_cart``
 ——零 host matmul，逐位等于旧 ``triples @ reciprocal``）；设备算 ``S_κ`` 会偏离既有 GPU 逐位
 断言（``test_gpu_stress_species_staging``），本卡不改测试。
+
+**自旋/GGA per-channel 驻留场（25e-2e 路线 (a)）**：``push_spin_density`` / ``push_spin_potential``
+是 SCF 装填点（``accumulate_rho`` / ``_solve_channels`` 后双通道 push），``fill_spin_xc`` 是
+``_stress.spin_xc_term`` 的应力装配上传点——通量/梯度仍由既有 host XC 链（``gga_flux_field``）
+算好，这里只写入驻留槽并把**槽本体 device 数组**交回三原语（零拷贝收缩；禁路线 (b) 重建场）。
 """
 
 from __future__ import annotations
@@ -89,3 +94,56 @@ class GpuStressDevice:
                 f"{tuple(staging.vxc_g.shape)} 不符"
             )
         staging.vxc_g[...] = spectrum
+
+    # ---- 自旋/GGA per-channel 驻留槽（25e-2e 路线 (a)） --------------------------------
+    def push_spin_density(self, rho_spin) -> None:
+        """SCF 装填点：双通道价密度 ``(npt, 2)`` → 驻留 ``rho_spin_grid``（``accumulate_rho`` 后）。"""
+        self._store_spin_field("rho_spin_grid", rho_spin)
+
+    def push_spin_potential(self, vxc_spin) -> None:
+        """SCF 装填点：双通道完整 ``v_xc`` ``(npt, 2)`` → 驻留 ``vxc_spin``（``_solve_channels`` 后）。"""
+        self._store_spin_field("vxc_spin", vxc_spin)
+
+    def fill_spin_xc(self, vxc_spin, rho_spin, flux=None, gradient=None):
+        """应力装配上传点：per-channel 场 → 驻留槽，返回 **驻留槽 device 数组本体**。
+
+        ``vxc_spin``/``rho_spin`` 形如 ``(npt, 2)``（nspin=1 已做 ζ=0 两通道视图）；``flux`` /
+        ``gradient`` 为 ``None``（LDA）或 ``(npt, 3)``（nspin=1 GGA）/``(npt, 2, 3)``（nspin=2 GGA）
+        ——由共享驱动层的既有 host ``gga_flux_field`` 算好后在此上传（零 host 重算、无第二套公式）。
+        返回值按 :func:`adm.session._stress.spin_xc_terms` 的形参序 ``(vxc, rho, flux, gradient)``
+        交回，供三原语零拷贝消费（驻留场由 session 层供，原语层场入参签名不变）。
+        """
+        potential = self._store_spin_field("vxc_spin", vxc_spin)
+        density = self._store_spin_field("rho_spin_grid", rho_spin)
+        if flux is None and gradient is None:
+            return potential, density, None, None
+        if flux is None or gradient is None:
+            raise ValueError("fill_spin_xc: flux 与 gradient 须成对给（或同为 None）")
+        flux_device = self._store_spin_field("flux_spin", flux)
+        gradient_device = self._store_spin_field("gradient_spin", gradient)
+        if flux_device.shape != gradient_device.shape:
+            raise ValueError(
+                f"flux_spin {tuple(flux_device.shape)} 与 gradient_spin "
+                f"{tuple(gradient_device.shape)} 形状不符"
+            )
+        return potential, density, flux_device, gradient_device
+
+    def _store_spin_field(self, name: str, values):
+        """写 forces 组自旋/GGA 驻留槽（形状按场语义守卫；槽形随 nspin 变时重分配）。"""
+        workspace = self._session._open_workspace()
+        workspace.require("forces")
+        npt = int(workspace.npt)
+        array = np.asarray(values, dtype=np.float64)
+        allowed = ((npt, 2),) if name in ("rho_spin_grid", "vxc_spin") else ((npt, 3), (npt, 2, 3))
+        if array.shape not in allowed:
+            raise ValueError(
+                f"{name} 的形状必须是 "
+                + " 或 ".join(str(shape) for shape in allowed)
+                + f"，实际 {array.shape}"
+            )
+        target = workspace.array(name)
+        if tuple(target.shape) != array.shape:
+            workspace.reshape_field(name, array.shape)
+            target = workspace.array(name)
+        target[...] = workspace.cupy.asarray(array)
+        return target
