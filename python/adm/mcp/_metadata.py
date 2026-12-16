@@ -128,7 +128,7 @@ AFFORDANCES: dict[str, str] = {
     "push_field": "把 caller-owned 数值写回驻留槽（混合推进/暖启动/坐标与表格更新）",
     # ---- staging / 内容初始化 ----
     "init_gplusk_ekin_kb": "按该 k 球行序填 G+k、动能 |G+k|²/2、KB 投影子 P 与耦合矩阵 D_ij",
-    "init_kbproj_vloc_core_tables": "填逐物种 vloc 与 NLCC 芯形状因子（threads/MPI 径向表走 pwproj F 组 init_pwproj_tables；仅 GPU 轨另填自身 r·β / D_ij / 径向网格槽）",
+    "init_kbproj_vloc_core_tables": "填逐物种 vloc 与 NLCC 芯形状因子（三轨径向表均走 pwproj F 组 init_pwproj_tables；D 径向四槽三轨零装填）",
     "init_rho_from_atomic": "把原子赝密度叠加成初始 ρ(r)（G 空间求和后 iFFT 写实空间）",
     "init_wfc": "写最低动能平面波初猜进 wfc（首代起点；之后用上一代 front）",
     "set_positions_charges": "纯赋值离子位置/价电荷（每离子步可重调；换几何后须重填几何相关表）",

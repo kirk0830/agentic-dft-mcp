@@ -9,7 +9,7 @@
 （``prepare_pwproj`` / staging 视图 / ``pwproj(ik)`` / ``pwproj_p(ik)``），零重实现；
 MPI 轨（25e-1b）消费 25e-1a 的 RPC op 面（``OP_PREPARE_PWPROJ`` / ``OP_PREPARE_KB_PWPROJ``
 / ``OP_KB_FROM_PWPROJ`` 与三张 f64 场），由 :class:`adm.session._mpi.session.MpiSession`
-同名实装；本 mixin 只做 1:1 委托。GPU 轨无 F 组（25e-2 另议），调用即 ``NotImplementedError``。
+同名实装；本 mixin 只做 1:1 委托。GPU 轨（25e-2b）经 ``_pwproj_rpc()`` 委托 ``GpuSession`` 同名实装。
 
 **命名与空间**（ADR-0042 D3/D4）：``allocate_pwproj`` 是纯内存备料（绑定名仍为
 ``prepare_pwproj``）；``init_pwproj_tables`` 是内容初始化，在 ``adm.session._staging``；
@@ -275,6 +275,6 @@ class PwprojOps:
         context = getattr(owner, "_context", None)
         if context is None:
             raise NotImplementedError(
-                "pwproj F 组只在 threads 与 mpi 轨可用（GPU 轨不驻留 F 组，ADR-0052 D7 / 25e-2）"
+                "pwproj F 组在 threads / mpi / gpu 三轨可用（GPU 经 _pwproj_rpc 委托 GpuSession）"
             )
         return context

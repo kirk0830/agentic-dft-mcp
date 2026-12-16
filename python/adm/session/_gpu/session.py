@@ -8,7 +8,7 @@
   ``CpuCalculationContext`` 的 GPU 对应物）；同形缓冲**跨运行复用**（重入 ``setup`` 不清空
   device 内存，``clean()`` 才整批释放）。
 - 9 个热点原语 → **只消费**既有 cupy 原语（ADR-0019 不复制公式）：``hamiltonian_gpu.hpsi``
-  （矩阵自由 H 作用）、``rayleigh_ritz_gpu.rayleigh_ritz``、``davidson_gpu.davidson``、
+  （矩阵自由 H 作用；KB 耦合按逐物种 Dij 块分块施加，25f-4 contract 的 cupy 落点）、``rayleigh_ritz_gpu.rayleigh_ritz``、``davidson_gpu.davidson``、
   ``planewave_gpu.fft_grid_to_g`` / ``fft_g_to_grid``；包装见 ``_gpu/hotops.py``。
 - 会话内**唯一**的数值组合是三个 C++ 核在 GPU 上没有对应 entry 的两段胶水
   （``rho_from_wfc`` 的 ``Σ f|ψ|²`` 与 ``potential_grid`` 的 ``V(G) = (vh + fft(vxc)) + vloc``
@@ -51,9 +51,11 @@ from adm import _BUILD_HINT, _core
 from adm.scf.hamiltonian_gpu import hpsi as hpsi_cupy
 
 from .._expression import ExpressionOps, OperatorExpression
+from .._pwproj import record_species_meta
 from .accessors import ViewAccessors, WriteAccessors
 from .hotops import HotOps
 from .layout import GpuLayout
+from .pwproj import GpuPwprojOps, _GpuKbResident
 from .scalars import ObjectAccessors, ScalarAccessors
 from .stress import StressOps
 from .workspace import GpuWorkspace, _import_cupy
@@ -79,6 +81,7 @@ class GpuSession(
     ObjectAccessors,
     ViewAccessors,
     WriteAccessors,
+    GpuPwprojOps,
 ):
     """GPU 驻留轨（cupy CLI）SCF 原语面。
 
@@ -181,13 +184,19 @@ class GpuSession(
         species_index: NDArray[np.int32],
         cutoff_rho_hartree: float,
     ) -> None:
+        index = (
+            np.zeros(0, dtype=np.int64)
+            if species_index is None
+            else np.asarray(species_index, dtype=np.int64).reshape(-1)
+        )
+        record_species_meta(self, index, int(natom), len(list(angular_by_species)))
         self._open_workspace().allocate_forces(
             natom,
             list(angular_by_species),
             list(radial_sizes),
             presence,
             cutoff_rho_hartree,
-            np.asarray(species_index, dtype=np.int64).reshape(-1),
+            index,
         )
         self._live.clear()
 
@@ -243,12 +252,17 @@ class GpuSession(
         }
         potential_g = workspace.array("potential_g")
         kb_p = workspace.array("kb_p", ik)
-        kb_c = workspace.array("kb_c")
+        kb_blocks = workspace.arrays("kb_c_block")
+        kb_offsets = workspace.kb_c_block_offsets
         grid_shape = layout.grid_shape
         volume = float(layout.volume)
         return lambda coefficients: hpsi_cupy(
-            coefficients, basis, potential_g, kb_p, kb_c, grid_shape, volume
+            coefficients, basis, potential_g, kb_p, kb_blocks, kb_offsets, grid_shape, volume
         )
+
+    def _kb_resident_face(self) -> _GpuKbResident:
+        """GPU 驻留算 P 的三接口对象（``_staging._init_kb_resident`` 用；内部名不撑公开面）。"""
+        return _GpuKbResident(self)
 
     def _snapshot(self, name: str, index: int | None = None) -> NDArray:
         """访问器：device → 新 numpy 副本，并登记（供后续 ``_refresh`` 复现别名可见性）。"""

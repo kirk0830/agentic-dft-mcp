@@ -9,11 +9,13 @@
 
 - ``setup``：``rho_grid`` / ``rho_g`` / ``potential_grid_field``（+ 内部 ``potential_g``）；
 - ``allocate_eigensolve``：``wfc`` / ``wfc_back`` / ``hpsi_apply`` / ``hpsi_rotated`` / ``evals``；
-- ``allocate_kb``：``kinetic`` / ``g_shifted`` / ``kb_p`` / ``kb_c``；
+- ``allocate_kb``：``kinetic`` / ``g_shifted`` / ``kb_p`` / ``kb_c`` / ``kb_c_block``；
 - ``allocate_rho``：``rho_complex``；
 - ``allocate_potential``：``vh_g`` / ``vloc_g`` / ``vxc_grid`` / ``vxc_complex`` / ``vxc_g``；
 - ``allocate_forces``：``positions`` / ``charges`` / ``beta_radial`` / ``projector_coupling`` /
-  ``grid_radius`` / ``grid_weights`` / ``vloc_form_factor`` / ``core_form_factor``。
+  ``grid_radius`` / ``grid_weights`` / ``vloc_form_factor`` / ``core_form_factor``；
+- ``allocate_pwproj``：``pwproj_radial`` / ``pwproj_grid_radius`` / ``pwproj_grid_weights``
+  （F 组径向小表 device 槽；25e-2b GPU 获 pwproj 面，行序恒等约定不变）。
 """
 
 from __future__ import annotations
@@ -32,7 +34,7 @@ KPOINT = "kpoint"
 SPECIES = "species"
 
 #: prepare 组名（与生命周期方法的对应关系见模块 docstring）。
-GROUPS = ("setup", "eigensolve", "kb", "rho", "potential", "forces")
+GROUPS = ("setup", "eigensolve", "kb", "rho", "potential", "forces", "pwproj")
 
 
 @dataclass(frozen=True)
@@ -62,6 +64,7 @@ FIELDS: dict[str, FieldSpec] = {
     "g_shifted": FieldSpec(np.float64, KPOINT, "kb"),
     "kb_p": FieldSpec(np.complex128, KPOINT, "kb"),
     "kb_c": FieldSpec(np.float64, NONE, "kb"),
+    "kb_c_block": FieldSpec(np.float64, SPECIES, "kb"),
     # allocate_rho
     "rho_complex": FieldSpec(np.complex128, NONE, "rho"),
     # allocate_potential
@@ -79,6 +82,10 @@ FIELDS: dict[str, FieldSpec] = {
     "grid_weights": FieldSpec(np.float64, SPECIES, "forces"),
     "vloc_form_factor": FieldSpec(np.complex128, SPECIES, "forces"),
     "core_form_factor": FieldSpec(np.complex128, SPECIES, "forces"),
+    # allocate_pwproj（25e-2b：F 组径向三场 device 槽；metadata 存 workspace 属性）
+    "pwproj_radial": FieldSpec(np.float64, SPECIES, "pwproj"),
+    "pwproj_grid_radius": FieldSpec(np.float64, SPECIES, "pwproj"),
+    "pwproj_grid_weights": FieldSpec(np.float64, SPECIES, "pwproj"),
 }
 
 

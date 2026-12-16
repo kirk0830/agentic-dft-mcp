@@ -2,7 +2,8 @@
 
 对照基准有三处，都是既有的权威：
 
-- ``adm.session._gpu.fields.FIELDS``（27 项：GPU 轨的 **device** prepare 组映射）；
+- ``adm.session._gpu.fields.FIELDS``（31 项：GPU 轨的 **device** prepare 组映射，25e-2b 含
+  ``kb_c_block`` + pwproj 径向三场）；
 - ``adm.session._mpi.fields.FIELDS``（45 项：= registry 去掉 gpu-only ``potential_g`` 与无 wire
   载体的 pwproj 元数据/读视图三项，另含 wire-only 逐物种 ``kb_c_block``）；
 - ``adm.session.Session`` 的公开面（读访问器 + 38 个 ``push_*`` 写入口）。
@@ -56,8 +57,18 @@ def _stress_names() -> set[str]:
 
 
 def _pwproj_names() -> set[str]:
-    """pwproj 组（F 组 6 项）的名字集：threads + mpi 轨可达（25e-1b），GPU 无 F 组。"""
+    """pwproj 组（F 组 6 项）的名字集：三轨可达（25e-1b 扩 mpi、25e-2b 扩 gpu）。"""
     return {spec.name for spec in FIELDS.values() if spec.group == "pwproj"}
+
+
+def _gpu_no_pwproj_names() -> set[str]:
+    """pwproj 组里 GPU 无 device 场条目的三项：元数据两场（workspace 属性）+ 读视图 pwproj_p。"""
+    return {"pwproj_angular_momenta", "pwproj_radial_indices", "pwproj_p"}
+
+
+def _gpu_only_names() -> set[str]:
+    """GPU device 表独有（MCP registry 未登记的逐物种 Dij 块槽；25e-2b）。"""
+    return {"kb_c_block"}
 
 
 def _no_wire_pwproj_names() -> set[str]:
@@ -90,8 +101,10 @@ def test_registry_registers_48_fields() -> None:
 
 
 def test_authoritative_names_equal_gpu_transport_table() -> None:
-    """gpu **device** 传输表与权威表去掉 stress / pwproj 组后**同名集**（多一项少一项都是漂移）。"""
-    assert set(FIELDS) - _stress_names() - _pwproj_names() == set(GPU_FIELDS)
+    """gpu **device** 传输表 = 权威表去掉 stress 组与 GPU 无 device 条目的 pwproj 三项，另含
+    GPU-only 逐物种 Dij 块 ``kb_c_block``（25e-2b）。"""
+    expected = (set(FIELDS) - _stress_names() - _gpu_no_pwproj_names()) | _gpu_only_names()
+    assert expected == set(GPU_FIELDS)
 
 
 def test_mpi_transport_table_is_registry_minus_gpu_only_field() -> None:
@@ -117,7 +130,7 @@ def test_dtypes_match_both_transport_tables() -> None:
             if name == "potential_g":
                 assert spec.backends == frozenset({"gpu"}), name
             else:
-                assert spec.backends == frozenset({"threads", "mpi"}), name
+                assert spec.backends == frozenset({"threads", "mpi", "gpu"}), name
 
 
 def test_index_kinds_match_both_transport_tables() -> None:
@@ -155,12 +168,11 @@ def test_hpsi_rotated_is_internal_only() -> None:
 
 
 def test_all_other_fields_reachable_on_three_tracks() -> None:
-    """三轨可达的例外只有 ``potential_g``（gpu-only）、无 GPU 的 pwproj 组（threads+mpi）与
-    D 组径向四槽（无 threads，25d-3b 起 / 25e-3 删）。"""
+    """三轨可达的例外只剩 ``potential_g``（gpu-only）与 D 组径向四槽（无 threads，25e-3 删）。"""
     narrow = {name for name, spec in FIELDS.items() if spec.backends != frozenset(
         {"threads", "mpi", "gpu"}
     )}
-    assert narrow == {"potential_g"} | _pwproj_names() | _d_radial_names()
+    assert narrow == {"potential_g"} | _d_radial_names()
 
 
 def test_d_radial_slots_are_mpi_gpu_only() -> None:
@@ -247,7 +259,7 @@ def test_gpu_index_tokens_are_the_same_words() -> None:
 
 def test_pwproj_group_registration() -> None:
     """F 组 6 项登记：dtype/索引/pushable 契约（P 只读，禁 Python 算完 push；ADR-0053 D3）；
-    25e-1b 扩 mpi（数据三场 pushable 扩 mpi；元数据两场客户端缓存；pwproj_p 读视图扩 mpi）。"""
+    25e-1b 扩 mpi、25e-2b 扩 gpu（三轨可达；pwproj_p 读视图单物种逆列序）。"""
     assert len(_pwproj_names()) == 6
     expected = {
         "pwproj_radial": (np.dtype(np.float64), SPECIES, True),
@@ -262,8 +274,8 @@ def test_pwproj_group_registration() -> None:
         assert spec.group == "pwproj", name
         assert np.dtype(spec.dtype) == dtype and spec.index == index, name
         assert spec.pushable is pushable, name
-        assert spec.backends == frozenset({"threads", "mpi"}), name
-        assert not reachable(spec, "gpu"), name
+        assert spec.backends == frozenset({"threads", "mpi", "gpu"}), name
+        assert reachable(spec, "gpu"), name
     assert spec_of_field("pwproj_p").space == SPACE_RECIPROCAL
     assert _no_wire_pwproj_names() <= _pwproj_names()
     assert _wire_only_mpi_names() <= set(_mpi_fields())

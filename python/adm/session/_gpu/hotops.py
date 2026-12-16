@@ -27,6 +27,10 @@ from adm.scf.hamiltonian_gpu import hpsi as hpsi_gpu
 from adm.scf.planewave_gpu import fft_g_to_grid, fft_grid_to_g
 from adm.scf.rayleigh_ritz_gpu import rayleigh_ritz as rayleigh_ritz_gpu
 
+from .._guard import require_pwproj_a_route
+from .._pwproj import session_mapping
+from .pwproj import species_kb_inputs
+
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
@@ -326,7 +330,8 @@ class HotOps:
     ) -> tuple[object, NDArray[np.float64]]:
         """总 Hellmann-Feynman 力；返回 (status, force_result[natom, 3] Hartree/Bohr)。
 
-        GPU 轨道没有 cupy 版的力核，故取驻留快照后调**冻结的** numpy 核
+        径向小表取自 pwproj F 组 device 槽（25e-2b D→F 装填源切换；``D_ij`` 由 F 组耦合块还原），
+        host 重算暂留（25e-2c 移植）。GPU 轨道没有 cupy 版的力核，故取驻留快照后调**冻结的** numpy 核
         :func:`adm.scf.forces.calc_forces`（物理仍只有那一份实现）。``alpha`` 由该核按
         ``_select_alpha(ΣZ, √(2·cutoff_rho_hartree))`` 自动选取（与 ``_reference._calc_forces``
         同一规则）。``alpha <= 0``（含 MCP tool 缺省 0.0）= **自动哨兵**，精确镜像 C++
@@ -340,6 +345,8 @@ class HotOps:
         """
         workspace = self._open_workspace()
         workspace.require("forces")
+        require_pwproj_a_route(self, "forces")
+        mapping = session_mapping(self)
         layout = self._layout
         cutoff_rho = float(workspace.cutoff_rho_hartree)
         charges = np.asarray(self.charges(), dtype=np.float64)
@@ -368,30 +375,14 @@ class HotOps:
         vloc = []
         core = []
         for kappa in range(workspace.nspecies):
-            size = workspace.radial_sizes[kappa]
-            flat = np.asarray(self.beta_radial(kappa), dtype=np.float64)
             angular = momenta[kappa]
-            if flat.size != int(angular.size) * size:
-                raise ValueError(
-                    f"物种 {kappa} 的 beta_radial 长度 {flat.size} != nproj·nmesh "
-                    f"{int(angular.size) * size}"
-                )
-            betas.append(
-                [
-                    {
-                        "radial": flat[slot * size: (slot + 1) * size],
-                        "angular_momentum": int(angular[slot]),
-                    }
-                    for slot in range(int(angular.size))
-                ]
+            betas_k, dij_k, radius_k, weights_k = species_kb_inputs(
+                workspace, mapping, kappa, angular
             )
-            dij.append(
-                np.asarray(self.projector_coupling(kappa), dtype=np.float64).reshape(
-                    int(angular.size), int(angular.size)
-                )
-            )
-            mesh_r.append(np.asarray(self.grid_radius(kappa), dtype=np.float64))
-            mesh_rab.append(np.asarray(self.grid_weights(kappa), dtype=np.float64))
+            betas.append(betas_k)
+            dij.append(dij_k)
+            mesh_r.append(radius_k)
+            mesh_rab.append(weights_k)
             vloc.append(np.asarray(self.vloc_form_factor(kappa), dtype=np.complex128))
             core.append(
                 None

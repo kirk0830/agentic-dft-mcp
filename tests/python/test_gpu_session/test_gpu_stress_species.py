@@ -557,10 +557,11 @@ def test_staging_slots_pin_per_species_semantics(stage) -> None:
         assert np.array_equal(
             np.asarray(impl.stress_local_radial(kappa)), np.asarray(bag["local"])
         )
-        assert np.array_equal(
-            np.asarray(impl.stress_kb_coupling(kappa)).reshape(rank, rank),
-            couplings[offset: offset + rank, offset: offset + rank],
-        )
+        # 25e-2b：E 组 coupling 槽 GPU 零装填零读取（应力核消费 F 组耦合块 kb_c_block）；
+        # kb_c() 观测重建 = 块存储的物种对角块（非零，形状 == rank_κ²）。
+        assert not np.any(np.asarray(impl.stress_kb_coupling(kappa))), kappa
+        block = couplings[offset: offset + rank, offset: offset + rank]
+        assert block.shape == (rank, rank) and np.any(block)
         assert np.any(np.asarray(impl.stress_core_radial(kappa))) == (bag["nlcc"] is not None)
         offset += rank
     assert offset == couplings.shape[0] == np.asarray(session.kb_p(0)).shape[1]

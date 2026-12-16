@@ -236,40 +236,72 @@ def hpsi_potential(coefficients, potential_g, sphere_index, grid_shape):
     return result[0] if single else result
 
 
-def hpsi_kb(coefficients, kb_projectors, kb_coupling, volume):
-    """KB 非局域项（矩阵自由 GEMV）：``(1/volume)·P·(C·(P†ψ))``。
+def hpsi_kb(coefficients, kb_projectors, kb_coupling_blocks, kb_coupling_offsets, volume):
+    """KB 非局域项（矩阵自由 GEMV）：``(1/volume)·P·(C·(P†ψ))``，**Dij 分块施加**。
+
+    耦合消费形态沿 25f-4（ADR-0055 D2）span-of-spans 契约的 cupy 落点：``C`` 不物化为 rank²
+    全矩阵，只有 ntyp 个逐物种块 ``D_κ``（块列偏移前缀和给出跨块外恒 0 的零项不物化）。
 
     ``P†ψ`` 与 ``P·x`` 各是一次 GEMV（``(rank, ng)@(ng, nbands)`` / ``(ng, rank)@(rank, nbands)``），
-    存储是 ``O(ng·rank + rank²)``，**不构造 ng×ng**。与稠密 ``kb_matrix@ψ`` 同物理（逐原子相位
-    已在 ``P`` 里，``1/volume`` 与 ``calc_kb_operator`` 相同）。
+    分块施加按块做 ``D_κ·becp_κ`` 再按完整 target 序一次 ``P·x``；存储是 ``O(ng·rank + Σ rank_κ²)``，
+    **不构造 ng×ng**。与稠密 ``kb_matrix@ψ`` 同物理（逐原子相位已在 ``P`` 里，``1/volume`` 与
+    ``calc_kb_operator`` 相同）。
 
     Args
         coefficients: (nbands, ng) 或 (ng,) 球内系数。
         kb_projectors: (ng, rank) ``calc_kb_factorization`` 的 ``projectors``。
-        kb_coupling: (rank, rank) ``calc_kb_factorization`` 的 ``coupling``。
+        kb_coupling_blocks: 逐物种耦合块序列（每块 ``(rank_κ, rank_κ)``，cupy 或 numpy）。
+        kb_coupling_offsets: 块列偏移前缀和（长 nblocks+1，首 0、末 rank、首尾相接）。
         volume: 晶胞体积（Bohr³）。
 
     Returns
         与 ``coefficients`` 同形（cupy）。
+
+    Raises
+        ValueError: 投影子形状不符或块偏移/块长不自洽（禁静默错位）。
     """
     cupy = _import_cupy()
     batch, single = _as_batch(cupy, coefficients)
     projectors = cupy.asarray(kb_projectors)
-    coupling = cupy.asarray(kb_coupling)
     if projectors.ndim != 2 or projectors.shape[0] != batch.shape[1]:
         raise ValueError(
             f"kb_projectors shape {projectors.shape} does not match ng {batch.shape[1]}"
         )
-    rank = projectors.shape[1]
-    if coupling.shape != (rank, rank):
-        raise ValueError(f"kb_coupling shape {coupling.shape} != ({rank}, {rank})")
+    rank = int(projectors.shape[1])
+    blocks = [cupy.asarray(block) for block in kb_coupling_blocks]
+    offsets = [int(value) for value in kb_coupling_offsets]
+    if len(offsets) != len(blocks) + 1 or not offsets or offsets[0] != 0:
+        raise ValueError(
+            f"kb_coupling_offsets 须为长 nblocks+1 且自 0 起的偏移表（收到 {offsets}）"
+        )
+    for index, block in enumerate(blocks):
+        width = offsets[index + 1] - offsets[index]
+        if width >= 0 and block.shape == (width * width,):
+            blocks[index] = block.reshape(width, width)  # 驻留槽扁平存储（rank_κ² 行主序）
+        if width < 0 or blocks[index].shape != (width, width):
+            raise ValueError(
+                f"kb_coupling_blocks[{index}] shape {block.shape} != ({width}, {width})"
+            )
+    if offsets[-1] != rank:
+        raise ValueError(f"kb_coupling_offsets 末项 {offsets[-1]} != rank {rank}")
     overlaps = batch @ projectors.conj()  # P†ψ：(nbands, rank)
-    projected = overlaps @ coupling.T  # C·(P†ψ)
+    projected = cupy.empty_like(overlaps)
+    for block, begin, stop in zip(blocks, offsets[:-1], offsets[1:]):
+        projected[:, begin:stop] = overlaps[:, begin:stop] @ block.T
     result = (projected @ projectors.T) / float(volume)  # P·x / volume
     return result[0] if single else result
 
 
-def hpsi(coefficients, basis, potential_g, kb_projectors, kb_coupling, grid_shape, volume):
+def hpsi(
+    coefficients,
+    basis,
+    potential_g,
+    kb_projectors,
+    kb_coupling_blocks,
+    kb_coupling_offsets,
+    grid_shape,
+    volume,
+):
     """哈密顿量作用 ``Hψ``（矩阵自由，三项之和；数据常驻设备）。
 
     ``H = diag(kinetic) + V(G_i−G_j) + H_KB``，三项分别由 :func:`hpsi_kinetic` /
@@ -282,7 +314,8 @@ def hpsi(coefficients, basis, potential_g, kb_projectors, kb_coupling, grid_shap
         basis: ``enumerate_planewaves_at_k(...)`` 的输出，用到 ``kinetic``（ng）与
             ``sphere_index``（ng）；其他键忽略。各值可以是 numpy（会被搬到设备）。
         potential_g: (npt,) 全网格 ``V(G)``（Hartree）。
-        kb_projectors / kb_coupling: :func:`calc_kb_factorization` 的两个输出。
+        kb_projectors: (ng, rank) 投影子矩阵 P。
+        kb_coupling_blocks / kb_coupling_offsets: 逐物种耦合块与块列偏移（25f-4 分块契约）。
         grid_shape: ``enumerate_planewaves(...)["grid_shape"]``。
         volume: 晶胞体积（Bohr³，KB 的 ``1/Ω``）。
 
@@ -293,11 +326,22 @@ def hpsi(coefficients, basis, potential_g, kb_projectors, kb_coupling, grid_shap
     batch = cupy.asarray(coefficients)  # numpy 进时只搬一次，三项共用
     result = hpsi_kinetic(batch, basis["kinetic"])
     result = result + hpsi_potential(batch, potential_g, basis["sphere_index"], grid_shape)
-    result = result + hpsi_kb(batch, kb_projectors, kb_coupling, volume)
+    result = result + hpsi_kb(
+        batch, kb_projectors, kb_coupling_blocks, kb_coupling_offsets, volume
+    )
     return result
 
 
-def hpsi_numpy(coefficients, basis, potential_g, kb_projectors, kb_coupling, grid_shape, volume):
+def hpsi_numpy(
+    coefficients,
+    basis,
+    potential_g,
+    kb_projectors,
+    kb_coupling_blocks,
+    kb_coupling_offsets,
+    grid_shape,
+    volume,
+):
     """:func:`hpsi` 的便利包装：numpy 进 → 设备上算 → numpy 出（每步含传输）。
 
     只给测试/基准对照用——**真实工作流**应把 ``basis``/``potential_g``/投影子预先搬到设备并用
@@ -306,5 +350,14 @@ def hpsi_numpy(coefficients, basis, potential_g, kb_projectors, kb_coupling, gri
     """
     cupy = _import_cupy()
     return cupy.asnumpy(
-        hpsi(coefficients, basis, potential_g, kb_projectors, kb_coupling, grid_shape, volume)
+        hpsi(
+            coefficients,
+            basis,
+            potential_g,
+            kb_projectors,
+            kb_coupling_blocks,
+            kb_coupling_offsets,
+            grid_shape,
+            volume,
+        )
     )

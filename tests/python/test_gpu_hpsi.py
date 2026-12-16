@@ -222,7 +222,11 @@ def test_hpsi_kb_matches_dense_kb_matrix(si_case):
         coefficients = _coeff(basis["ng"], 20250613)
         applied = cupy.asnumpy(
             hg.hpsi_kb(
-                cupy.asarray(coefficients), case["projectors"], case["coupling"], si_case["volume"]
+                cupy.asarray(coefficients),
+                case["projectors"],
+                [case["coupling"]],
+                [0, int(case["projectors"].shape[1])],
+                si_case["volume"],
             )
         )
         assert _relative_error(applied, coefficients @ case["dense_kb"].T) < TOL
@@ -242,7 +246,8 @@ def test_hpsi_matches_dense_hamiltonian(si_case, case_index):
         basis,
         si_case["potential_g"],
         case["projectors"],
-        case["coupling"],
+        [case["coupling"]],
+        [0, int(case["projectors"].shape[1])],
         si_case["grid_shape"],
         si_case["volume"],
     )
@@ -259,7 +264,8 @@ def test_hpsi_batch_matches_single_band(si_case):
         basis,
         si_case["potential_g"],
         case["projectors"],
-        case["coupling"],
+        [case["coupling"]],
+        [0, int(case["projectors"].shape[1])],
         si_case["grid_shape"],
         si_case["volume"],
     )
@@ -280,7 +286,8 @@ def test_hpsi_device_input_returns_device_array(si_case):
         basis,
         si_case["potential_g"],
         case["projectors"],
-        case["coupling"],
+        [case["coupling"]],
+        [0, int(case["projectors"].shape[1])],
         si_case["grid_shape"],
         si_case["volume"],
     )
@@ -294,7 +301,8 @@ def test_hpsi_device_input_returns_device_array(si_case):
         device_basis,
         cupy.asarray(si_case["potential_g"]),
         cupy.asarray(case["projectors"]),
-        cupy.asarray(case["coupling"]),
+        [cupy.asarray(case["coupling"])],
+        [0, int(case["projectors"].shape[1])],
         si_case["grid_shape"],
         si_case["volume"],
     )
