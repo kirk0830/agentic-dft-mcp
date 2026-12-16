@@ -29,6 +29,9 @@ G 规模 host↔device 往返**（ADR-0053 D1）；只有小归约量（(3, 3) �
 - :func:`calc_xc` 内含 :func:`calc_lda_pz`（PZ LDA 泛函的 cupy 逐点式，常量取自
   :mod:`adm.scf.potential`；**无布尔 mask 动态形状**，分支用 ``cupy.where`` 合并）。
 
+**自旋 / GGA 三核**在同族姊妹模块 :mod:`adm.scf.stress_spin_gpu`（25e-2e，ADR-0028 尺寸门拆分；
+公式权威 = 冻结的 :mod:`adm.scf.stress_xc_spin`）——本模块保持七项主场核的单一职责。
+
 **l≤1 消费域（A3.6，不扩）**：:func:`calc_bessel_prime` / :func:`calc_harmonic_strain_derivative` /
 :func:`calc_projector_strain_derivative` 对 l≥2 一律 **NotImplementedError**（与
 ``kb._real_spherical_harmonic`` 同语义；禁静默算错值）。

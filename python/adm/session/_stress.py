@@ -21,15 +21,16 @@ G 集合口径：密度球内 G 取**驻留密度行序**（``map_density`` 的 
 ``g_cart``（见 ``tests/python/test_session/test_stress_binding.py``）。
 
 三 backend 共用本模块：threads/MPI 轨的 12 张表驻留在 C++（设备侧无消费者），GPU 轨的表**驻留
-device**（该轨无 cupy 应力核，七个原语按逐物种槽位经显式 ``cupy.asnumpy`` 取 host 副本委托冻结的
-numpy 解析核，见 ``_gpu/stress.py``；``residency_bytes`` 因此会计入这份增量）；
+device**（该轨七个主场原语在 device 上消费 staging/驻留场，核在 :mod:`adm.scf.stress_gpu`，见
+``_gpu/stress.py``；``residency_bytes`` 因此会计入这份增量）；
 ``stress_ewald_*_capacity`` 在 GPU 轨为 ``None``（表可增长）。
 
 范围：``nspin ∈ {1, 2}`` × ``xc ∈ {lda_pz, pbe}`` / NCPP；**物种数任意**（多物种的 ④⑤⑦ 逐物种
 调核累加在 :mod:`adm.session._stress_species`，逐物种原语面 threads（18b）/ GPU（18c）/
 MPI（18d）三轨同形）。自旋 / GGA 的 ③ 走 :func:`spin_xc_term`（per-channel 对角 + GGA 通量，
-三个逐点核在 18f 接线），``nspin=2`` 的 ①⑤ 逐通道调核（:func:`_channel_k_terms`）——取数面由
-调用方给（``stress_state``）。NLCC 项标实验性。
+三个逐点核在 18f 接线；25e-2e 起 GPU 能力分支把 per-channel 场上传到驻留槽后走 device 核，
+路线 (a) host 产场 + staging 上传 + device 收缩），``nspin=2`` 的 ①⑤ 逐通道调核
+（:func:`_channel_k_terms`）——取数面由调用方给（``stress_state``）。NLCC 项标实验性。
 
 生产入口 :func:`calc_stress` 是 :func:`stress_terms` 的薄封装（三轨同一份 Python 编排）；
 它**不上 facade、不注册 MCP tool**（tool 面归 16c-3，ADR-0042 D5）。
@@ -100,7 +101,7 @@ def spin_xc_terms(
     ``σ^flux_ij = −(1/npt)Σ_r A_i·∂_jρ``（:func:`Session.stress_gga_flux`，nspin=1 的 GGA；
     自旋用 :func:`Session.stress_flux_spin`）。三个候选量都由调用方从**同一收敛态**的场算出
     （与 :func:`adm.scf.stress_xc_spin.calc_stress_xc_terms` 同一契约），本函数只做加法——
-    禁 fusion、不再现公式。
+    禁 fusion、不再现公式。场入参可为 host numpy 或驻留 device 数组（GPU 能力分支传后者）。
     """
     session = _backend(session)
     status, stress_6 = session.stress_xc_spin(float(xc_energy), vxc_spin, rho_spin)
@@ -108,7 +109,7 @@ def spin_xc_terms(
     matrix = voigt_to_matrix(stress_6)
     if flux_spin is None or gradient_spin is None:
         return matrix
-    if np.asarray(flux_spin).ndim == 2:  # (npt, 3)：nspin=1 的 GGA 通量（ζ=0 退化支）
+    if np.ndim(flux_spin) == 2:  # (npt, 3)：nspin=1 的 GGA 通量（ζ=0 退化支）
         status, stress_6 = session.stress_gga_flux(flux_spin, gradient_spin)
         _require_status(status, "stress_gga_flux")
     else:  # (npt, nspin, 3)：自旋交叉通道通量
@@ -130,10 +131,12 @@ def _f_group_track(session) -> bool:
 def _stress_device_face(session):
     """设备应力面能力判据（**能力鸭子判据**，沿 :func:`adm.session._staging._kb_resident_context`
     先例；不按 backend 名判轨）：后端实现暴露 ``_stress_device_face()`` ⇒ 返回该面（GPU：设备核
-    自供 becp/能量标量 + device staging 填表），否则 ``None``（threads/MPI：C++ 核消费 host 值）。
+    自供 becp/能量标量 + device staging 填表 + 自旋/GGA 驻留场上传），否则 ``None``（threads/MPI：
+    C++ 核消费 host 值）。
 
     面接口（``_gpu/stress_staging.GpuStressDevice``）：``g_cart_rows()`` / ``fill_g_cart()`` /
-    ``fill_vxc_g(rho_core_grid)``。25e-2d 能力分支的唯一分轨开关。
+    ``fill_vxc_g(rho_core_grid)``（25e-2d）+ ``push_spin_density`` / ``push_spin_potential`` /
+    ``fill_spin_xc``（25e-2e）。能力分支的唯一分轨开关。
     """
     owner = _backend(session)
     face = getattr(owner, "_stress_device_face", None)
@@ -213,6 +216,11 @@ def spin_xc_term(session, energies: dict, stress_state) -> np.ndarray:
     属"非热点数值留 Python 原语"；三 backend 只提供逐点收缩的三个核
     （:func:`spin_xc_terms`，不 fusion、不再现公式）。``E_xc`` 取 ``energies["xc"]``——与参考
     SCF 的能量项逐位同源。
+
+    GPU 能力分支（25e-2e 路线 (a)，复用 25e-2d 的 :func:`_stress_device_face` 钩子）：通量/梯度
+    仍由上面的 host ``gga_flux_field`` 算好（**零 host 重算、无第二套公式**），随后经
+    ``GpuStressDevice.fill_spin_xc`` 上传到驻留 device 槽，三原语消费**驻留槽 device 数组**
+    做收缩（零拷贝）；threads/MPI 分支（face=None）逐位不变。
     """
     nspin, xc, rho_spin, vxc_spin = _stress_state_grids(stress_state)
     flux = gradient = None
@@ -239,6 +247,11 @@ def spin_xc_term(session, energies: dict, stress_state) -> np.ndarray:
             gradient = gradient_field
     if nspin == 1:
         rho_spin, vxc_spin = _two_channel_view(rho_spin, vxc_spin)
+    face = _stress_device_face(session)
+    if face is not None:
+        vxc_spin, rho_spin, flux, gradient = face.fill_spin_xc(
+            vxc_spin, rho_spin, flux, gradient
+        )
     return spin_xc_terms(session, float(energies["xc"]), vxc_spin, rho_spin, flux, gradient)
 
 
@@ -591,7 +604,8 @@ def calc_stress(
     """七项解析应力的**生产入口**：返回 ``(3, 3)`` 总装（Hartree/Bohr³，拉伸正）。
 
     三轨同一份 Python 编排（F-SEAM）：k 循环、k 权重、七项求和都在本模块，后端只提供七个热点
-    原语（threads = ``context_stress_*`` 绑定、MPI = 同七个 op 的 RPC、GPU = 冻结 numpy 解析核）。
+    原语（threads = ``context_stress_*`` 绑定、MPI = 同七个 op 的 RPC、GPU = device 核
+    :mod:`adm.scf.stress_gpu`）。
     逐项诊断用 :func:`stress_terms`（返回 :class:`~adm.scf.stress_analytic.StressAnalytic`）。
 
     物理范围：``nspin ∈ {1, 2}`` × ``xc ∈ {lda_pz, pbe}`` × NCPP × 任意物种数。**自旋 / GGA**

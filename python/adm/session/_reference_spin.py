@@ -34,6 +34,7 @@ from adm.scf.run_scf._setup import (
 from ._layout import density_rows, gather_rows, mesh_point_count
 from ._reduce import accumulate_rho, calc_energy, calc_occupation
 from ._staging import calc_vh_vloc_vxc, fill_forces_staging
+from ._stress import _stress_device_face
 from ._warmstart import solve_warm
 
 if TYPE_CHECKING:
@@ -118,6 +119,10 @@ def _solve_channels(
                 )[0][: staged["nband"]]
             )
             wfc_all[ispin].append(np.array(session.wfc(ik)))
+    face = _stress_device_face(session)
+    if face is not None:
+        # 25e-2e 装填点：双通道 v_xc (npt, 2) → GPU 驻留 vxc_spin 槽（stress 取数面同源场）。
+        face.push_spin_potential(vxc_spin)
     return evals_all, wfc_all, rho_xc_total, exc_grid, vxc_spin
 
 
@@ -147,6 +152,10 @@ def _run_generation_spin(
     rho_new = accumulate_rho(
         session, occupations, staged["kweights"], wfc_by_channel=wfc_all
     )
+    face = _stress_device_face(session)
+    if face is not None:
+        # 25e-2e 装填点：双通道价密度 (npt, 2) → GPU 驻留 rho_spin_grid 槽（与 stress_fields 同源）。
+        face.push_spin_density(rho_new)
     terms = calc_energy(
         session,
         occupations,

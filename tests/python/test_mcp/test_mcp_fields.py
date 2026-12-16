@@ -2,8 +2,9 @@
 
 对照基准有三处，都是既有的权威：
 
-- ``adm.session._gpu.fields.FIELDS``（36 项：GPU 轨的 **device** prepare 组映射，25e-2b 含
-  ``kb_c_block`` + pwproj 径向三场，25e-2c 含 forces/stress 五个 device 中间量槽）；
+- ``adm.session._gpu.fields.FIELDS``（41 项：GPU 轨的 **device** prepare 组映射，25e-2b 含
+  ``kb_c_block`` + pwproj 径向三场，25e-2c 含 forces/stress 五个 device 中间量槽，25e-2e
+  含自旋/GGA 五个 per-channel 驻留场）；
 - ``adm.session._mpi.fields.FIELDS``（45 项：= registry 去掉 gpu-only ``potential_g`` 与无 wire
   载体的 pwproj 元数据/读视图三项，另含 wire-only 逐物种 ``kb_c_block``）；
 - ``adm.session.Session`` 的公开面（读访问器 + 38 个 ``push_*`` 写入口）。
@@ -69,8 +70,9 @@ def _gpu_no_pwproj_names() -> set[str]:
 def _gpu_only_names() -> set[str]:
     """GPU device 表独有（MCP registry 未登记的 device 槽）：逐物种 Dij 块 ``kb_c_block``
     （25e-2b）+ forces/stress 中间量五槽（25e-2c G7：``g_cart`` / ``density_g`` /
-    ``vxc_g_forces`` / ``stress_g_norm`` / ``stress_weights``，device 内部 scratch、无 wire 无
-    公开访问器，故不进 MCP 传输面）。"""
+    ``vxc_g_forces`` / ``stress_g_norm`` / ``stress_weights``）+ 自旋/GGA per-channel 驻留场五槽
+    （25e-2e：``rho_spin_grid`` / ``vxc_spin`` / ``flux_spin`` / ``gradient_spin`` /
+    ``grid_g_cart``，同上 device 内部 scratch、无 wire 无公开访问器，故不进 MCP 传输面）。"""
     return {
         "kb_c_block",
         "g_cart",
@@ -78,6 +80,11 @@ def _gpu_only_names() -> set[str]:
         "vxc_g_forces",
         "stress_g_norm",
         "stress_weights",
+        "rho_spin_grid",
+        "vxc_spin",
+        "flux_spin",
+        "gradient_spin",
+        "grid_g_cart",
     }
 
 

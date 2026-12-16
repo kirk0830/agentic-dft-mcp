@@ -16,7 +16,10 @@
   ``grid_radius`` / ``grid_weights`` / ``vloc_form_factor`` / ``core_form_factor`` +
   device 中间量槽（25e-2c G7）：``g_cart``（setup 一次性下推的 G 矢量）/ ``density_g`` /
   ``vxc_g_forces``（G3 FFT 结果）/ ``stress_g_norm`` / ``stress_weights``（应力径向导数 SBT
-  自变量与应变通量权重；G 规模中间量记账，禁藏 host 内存不记账）；
+  自变量与应变通量权重；G 规模中间量记账，禁藏 host 内存不记账）+ 自旋/GGA per-channel 驻留场
+  （25e-2e 路线 (a)：``rho_spin_grid`` / ``vxc_spin`` ``(npt, 2)``、``flux_spin`` /
+  ``gradient_spin`` ``(npt, 2, 3)``（nspin=1 ``(npt, 3)``，写点按场形定尺）、``grid_g_cart``
+  ``(npt, 3)``（全网格 G，setup 一次性下推，D2 容忍））；
 - ``allocate_pwproj``：``pwproj_radial`` / ``pwproj_grid_radius`` / ``pwproj_grid_weights``
   （F 组径向小表 device 槽；25e-2b GPU 获 pwproj 面，行序恒等约定不变）。
 """
@@ -91,6 +94,13 @@ FIELDS: dict[str, FieldSpec] = {
     "vxc_g_forces": FieldSpec(np.complex128, NONE, "forces"),
     "stress_g_norm": FieldSpec(np.float64, NONE, "forces"),
     "stress_weights": FieldSpec(np.float64, NONE, "forces"),
+    # 自旋/GGA per-channel 驻留场（25e-2e 路线 (a)：host 产场 + staging 上传 + device 收缩；
+    # 与 G7 中间量槽同归 forces 组——allocate_forces 已先于 SCF，写点在 SCF/应力装配期）
+    "rho_spin_grid": FieldSpec(np.float64, NONE, "forces"),
+    "vxc_spin": FieldSpec(np.float64, NONE, "forces"),
+    "flux_spin": FieldSpec(np.float64, NONE, "forces"),
+    "gradient_spin": FieldSpec(np.float64, NONE, "forces"),
+    "grid_g_cart": FieldSpec(np.float64, NONE, "forces"),
     # allocate_pwproj（25e-2b：F 组径向三场 device 槽；metadata 存 workspace 属性）
     "pwproj_radial": FieldSpec(np.float64, SPECIES, "pwproj"),
     "pwproj_grid_radius": FieldSpec(np.float64, SPECIES, "pwproj"),

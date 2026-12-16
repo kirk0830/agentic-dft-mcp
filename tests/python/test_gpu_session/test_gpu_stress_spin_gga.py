@@ -1,10 +1,11 @@
-"""18f：自旋 / GGA 的 XC 应力三项在 **GPU 轨** 的自测（``_gpu/stress.py`` 三原语）。
+"""18f / 25e-2e：自旋 / GGA 的 XC 应力三项在 **GPU 轨** 的自测（``_gpu/stress.py`` 三原语）。
 
 被测：``GpuSession.stress_xc_spin`` / ``stress_gga_flux`` / ``stress_flux_spin`` 与
-``adm.session._stress.spin_xc_terms`` 的加法编排。这三项原语消费**调用方给的 per-channel 场**
-（函数开发式字段输入，不是驻留 G 规模场），故仍委托 :mod:`adm.scf.stress_xc_spin` 的冻结
-numpy 参考核（不在 25e-2c 的 G 规模驻留场消费面内）；测的是**包装语义**（形状校验、``npt`` 取
-场点数、``volume`` 取驻留胞）以及**与 golden 的直接一致**。
+``adm.session._stress.spin_xc_terms`` 的加法编排。**25e-2e 起三原语本体在 device 上算**
+（:mod:`adm.scf.stress_spin_gpu` 的 ``calc_xc_spin`` / ``calc_gga_flux`` / ``calc_flux_spin``，
+逐式同构冻结参考 :mod:`adm.scf.stress_xc_spin`）；场入参保留原签名——host numpy（216 点
+golden 直连）显式上传，驻留 device 视图（session 层经 ``GpuStressDevice.fill_spin_xc`` 供
+forces 组驻留槽）零拷贝消费。冻结参考核保留作交叉验证基准（禁删）。
 
 **为什么这条轨能直连 golden**：``tests/data/stress_gga*/`` 的黄金网格是 ``6×6×6``
 （``tools/gen_stress_gga*.py``），而本库 setup 出来的实空间网格只取 ``4k+1``；但 GPU 轨这三个
@@ -16,7 +17,7 @@ numpy 参考核（不在 25e-2c 的 G 规模驻留场消费面内）；测的是
 **期望值三条腿**（互不引用被测包装的数值）：
 1. golden ``analytic_diagonal`` / ``analytic_flux`` / ``analytic_total``（``1e-12``）；
 2. golden ``analytic_total`` ↔ golden ``fd_xc``（``1e-6``；golden 自身的正确性门，不是本包装的）；
-3. 同批次 18e 参考核（``calc_stress_*`` 直接调用）与包装逐位一致（``1e-12``）。
+3. 同批次 18e 参考核（``calc_stress_*`` 直接调用）与包装一致（``1e-12``；device 核对照实测 ~1e-16）。
 
 运行（abk-gpu 环境；NV / CUDA_PATH 见 README §3.4）：
     python -m pytest tests/python/test_gpu_session/test_gpu_stress_spin_gga.py
@@ -30,6 +31,7 @@ import numpy as np
 import pytest
 from gpu_cases import Session, gpu_only
 
+from adm.scf.stress_analytic import voigt
 from adm.scf.stress_xc_spin import (
     calc_stress_flux_spin,
     calc_stress_gga_flux,
@@ -272,3 +274,97 @@ def test_shape_errors_are_rejected(stress_session) -> None:
         stress_session.stress_xc_spin(case["xc_energy"], case["potential"][:, 0], case["density"])
     with pytest.raises(ValueError):
         stress_session.stress_flux_spin(case["flux"][:, 0], case["gradient"])
+
+
+# ------------------------------------------- 25e-2e：驻留槽（forces 组）+ device 核零拷贝消费
+def test_resident_spin_gga_slots_are_filled_and_consumed(stress_session) -> None:
+    """per-channel 场 → 驻留 device 槽 → 三原语零拷贝收缩；槽形/记账/守卫全钉住。
+
+    1. 五个新槽在 forces 组、计入 ``residency_bytes``（``npt×(2+2+6+6+3)`` f64）；``grid_g_cart``
+       与 setup 枚举元数据 ``layout.g_cart`` 逐位相等（一次性下推，D2）；
+    2. ``GpuStressDevice.fill_spin_xc`` 写槽并返回**槽本体** device 数组（``is`` 同一对象）；
+       喂三原语与直接喂 host 场逐位同值、与冻结参考核 ``≤1e-12``；
+    3. nspin=1 的 GGA 通量槽按场形定尺为 ``(npt, 3)``（``reshape_field``），nspin=2 为 ``(npt, 2, 3)``；
+       LDA（无通量）返回 ``None`` 对；
+    4. 形状/配对守卫：npt 不符、flux 与 gradient 不配对 ⇒ ``ValueError``。
+    """
+    from adm.session._gpu.fields import FIELDS
+
+    impl = stress_session._impl
+    workspace = impl._open_workspace()
+    npt = int(workspace.npt)
+    face = impl._stress_device_face()
+    for name in ("rho_spin_grid", "vxc_spin", "flux_spin", "gradient_spin", "grid_g_cart"):
+        assert FIELDS[name].group == "forces", name
+    assert tuple(workspace.array("grid_g_cart").shape) == (npt, 3)
+    assert np.array_equal(
+        workspace.cupy.asnumpy(workspace.array("grid_g_cart")),
+        np.asarray(impl._layout.g_cart, dtype=np.float64),
+    )
+    assert tuple(workspace.array("rho_spin_grid").shape) == (npt, 2)
+    assert tuple(workspace.array("vxc_spin").shape) == (npt, 2)
+    assert int(impl.residency_bytes()) >= npt * (2 + 2 + 6 + 6 + 3) * 8
+
+    rng = np.random.default_rng(20261216)
+    density = 1.0 + rng.normal(size=(npt, 2))
+    potential = rng.normal(size=(npt, 2))
+    flux2 = rng.normal(size=(npt, 2, 3))
+    gradient2 = rng.normal(size=(npt, 2, 3))
+    xc_energy = 0.37
+
+    vxc_dev, rho_dev, flux_dev, gradient_dev = face.fill_spin_xc(
+        potential, density, flux2, gradient2
+    )
+    assert vxc_dev is workspace.array("vxc_spin"), "三原语须零拷贝消费驻留槽本体"
+    assert rho_dev is workspace.array("rho_spin_grid")
+    assert flux_dev is workspace.array("flux_spin")
+    assert gradient_dev is workspace.array("gradient_spin")
+    assert np.array_equal(workspace.cupy.asnumpy(vxc_dev), potential)
+    assert np.array_equal(workspace.cupy.asnumpy(rho_dev), density)
+    assert np.array_equal(workspace.cupy.asnumpy(flux_dev), flux2)
+    assert np.array_equal(workspace.cupy.asnumpy(gradient_dev), gradient2)
+
+    volume = float(stress_session.volume)
+    status, device_6 = impl.stress_xc_spin(xc_energy, vxc_dev, rho_dev)
+    assert int(status) == 0
+    status, host_6 = impl.stress_xc_spin(xc_energy, potential, density)
+    assert int(status) == 0
+    assert np.array_equal(np.asarray(device_6), np.asarray(host_6)), "驻留消费与 host 上传路径同值"
+    reference = calc_stress_xc_spin(xc_energy, potential, density, volume, npt)
+    diagonal = voigt_to_matrix(device_6)
+    deviation_xc = float(np.max(np.abs(diagonal - reference)))
+    assert deviation_xc < TOL * max(float(np.max(np.abs(reference))), 1.0)
+    assert not np.any(diagonal - np.diag(np.diag(diagonal))), "对角核必须纯对角"
+
+    status, device_flux_6 = impl.stress_flux_spin(flux_dev, gradient_dev)
+    assert int(status) == 0
+    flux_reference = voigt(calc_stress_flux_spin(flux2, gradient2, npt))
+    deviation_flux = float(np.max(np.abs(np.asarray(device_flux_6) - flux_reference)))
+    assert deviation_flux < TOL * max(float(np.max(np.abs(flux_reference))), 1.0)
+
+    # LDA：无通量 → 通量对为 None（只写 rho/vxc 槽）。
+    lda_vxc, lda_rho, lda_flux, lda_gradient = face.fill_spin_xc(potential, density)
+    assert lda_vxc is vxc_dev and lda_rho is rho_dev
+    assert lda_flux is None and lda_gradient is None
+    # nspin=1 GGA：通量槽按场形定尺为 (npt, 3)（nspin=2 为 (npt, 2, 3)）。
+    flux3 = rng.normal(size=(npt, 3))
+    gradient3 = rng.normal(size=(npt, 3))
+    _, _, flux3_dev, gradient3_dev = face.fill_spin_xc(potential, density, flux3, gradient3)
+    assert tuple(flux3_dev.shape) == (npt, 3)
+    assert tuple(workspace.array("flux_spin").shape) == (npt, 3)
+    status, scalar_6 = impl.stress_gga_flux(flux3_dev, gradient3_dev)
+    assert int(status) == 0
+    scalar_reference = voigt(calc_stress_gga_flux(flux3, gradient3, npt))
+    deviation_scalar = float(np.max(np.abs(np.asarray(scalar_6) - scalar_reference)))
+    assert deviation_scalar < TOL * max(float(np.max(np.abs(scalar_reference))), 1.0)
+    print(
+        f"[25e-2e] resident slots vs frozen: xc_spin={deviation_xc:.3e} "
+        f"flux_spin={deviation_flux:.3e} gga_flux={deviation_scalar:.3e}"
+    )
+
+    with pytest.raises(ValueError, match="vxc_spin"):
+        face.fill_spin_xc(potential[: npt - 1], density, None, None)
+    with pytest.raises(ValueError, match="须成对"):
+        face.fill_spin_xc(potential, density, flux2, None)
+    with pytest.raises(ValueError, match="形状不符"):
+        face.fill_spin_xc(potential, density, flux2, gradient3)
