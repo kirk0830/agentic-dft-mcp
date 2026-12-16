@@ -253,3 +253,91 @@ def test_gpu_stress_skips_e_coupling_and_consumes_f_group() -> None:
         status_back, restored = impl.stress_nonlocal(0, occupation, [SI_ANGULAR], overlap, 0)
         assert int(status_back) == 0
         np.testing.assert_array_equal(np.asarray(restored), np.asarray(before))
+
+
+def test_gpu_mcp_pwproj_single_species_nonidentity_inverse_and_discovery() -> None:
+    """真 GPU 单物种非恒等逆排（H.LDA 多 ζ）：MCP 回 ``pwproj_p``；重备料发现随映射更新。"""
+    from test_scf.conftest import H_PP_PATH  # noqa: PLC0415
+
+    from adm.mcp import default_registry  # noqa: PLC0415
+    from adm.mcp._data import read_field, resident_handles  # noqa: PLC0415
+    from adm.mcp._tools_kernel import pwproj as pwproj_tool  # noqa: PLC0415
+    from adm.session import init_pwproj_tables  # noqa: PLC0415
+    from adm.session._pwproj import session_mapping  # noqa: PLC0415
+
+    upf = read_upf(str(H_PP_PATH))
+    positions = np.array([[0.3, 0.4, 0.5], [5.1, 4.7, 3.9]], dtype=np.float64)
+    k_cart = np.array([[0.07, -0.03, 0.11]], dtype=np.float64)
+    cutoff = 10.0
+    cell = np.ravel(16.0 * np.eye(3), order="C")
+    angular = np.asarray(
+        [int(beta["angular_momentum"]) for beta in upf["nonlocal"]["beta"]], dtype=np.int32
+    )
+    mesh = int(np.asarray(upf["mesh"]["r"]).size)
+    presence = np.array([1 if upf["nlcc"] is not None else 0], dtype=np.uint8)
+    with gpu_session() as session:
+        session.setup(cell, cutoff, k_cart)
+        session.allocate_eigensolve(4, 2)
+        session.allocate_kb(angular, positions.shape[0])
+        session.allocate_rho()
+        session.allocate_potential()
+        session.allocate_forces(
+            positions.shape[0],
+            [angular],
+            [mesh],
+            presence,
+            np.zeros(positions.shape[0], dtype=np.int32),
+            4.0 * cutoff,
+        )
+        table = default_registry()
+        session_id = table.adopt(session)
+        try:
+            # 未建映射（仅 allocate_pwproj）：pwproj_ready 真但不宣传 pwproj_p。
+            session.allocate_pwproj(
+                positions.shape[0],
+                [angular],
+                [np.array([0, 1, 0], dtype=np.int32)],
+                [mesh],
+            )
+            assert session.pwproj_ready is True
+            handles = resident_handles(session, session_id)
+            assert "pwproj_p" not in handles and "kb_p" in handles
+            init_pwproj_tables(session, [upf])
+            handles = resident_handles(session, session_id)
+            assert "pwproj_p" in handles
+            mapping = session_mapping(session)
+            columns = mapping.pwproj_column_indices()
+            assert mapping.pwproj_column_total == mapping.rank == columns.size
+            assert not np.array_equal(columns, np.arange(columns.size)), "该例须为非恒等逆排"
+            reciprocal = np.asarray(session.reciprocal(), dtype=np.float64).reshape(3, 3)
+            triples = np.asarray(session.map_wave(0).g_miller_index, dtype=np.float64).reshape(-1, 3)
+            gk = triples @ reciprocal + k_cart[0]
+            session.push_g_shifted(0, gk)
+            session.push_positions(positions)
+            record = pwproj_tool(session_id, ik=0)
+            assert "error" not in record, record
+            assert record["handles"] == {"pwproj_p": f"buf://session/{session_id}/pwproj_p"}
+            assert record["data"] is None
+            resolved, spec = default_registry().resolve_handle(record["handles"]["pwproj_p"])
+            resident = np.asarray(read_field(resolved, spec, 0), dtype=np.complex128)
+            expected = calc_pwproj(
+                _channels(upf),
+                positions,
+                gk,
+                np.asarray(upf["mesh"]["r"], dtype=np.float64),
+                np.asarray(upf["mesh"]["rab"], dtype=np.float64),
+            )
+            assert resident.shape == expected.shape
+            assert float(np.max(np.abs(resident - expected))) <= TOL
+            # 布局重备料：allocate_pwproj 清映射 ⇒ 不宣传；重建表后恢复宣传。
+            session.allocate_pwproj(
+                positions.shape[0],
+                [angular],
+                [np.array([0, 1, 0], dtype=np.int32)],
+                [mesh],
+            )
+            assert "pwproj_p" not in resident_handles(session, session_id)
+            init_pwproj_tables(session, [upf])
+            assert "pwproj_p" in resident_handles(session, session_id)
+        finally:
+            table.close(session_id)

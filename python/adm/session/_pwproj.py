@@ -74,16 +74,47 @@ def remember_mapping(session: object, mapping: AtomicRadialFlattenedMapping) -> 
     setattr(owner, _MAPPING_ATTR, mapping)
 
 
+def find_mapping(session: object) -> AtomicRadialFlattenedMapping | None:
+    """取 session 持有的 mapping；未构建返回 ``None``（发现侧用，不抛错）。"""
+    owner = getattr(session, "_impl", session)
+    return getattr(owner, _MAPPING_ATTR, None)
+
+
 def session_mapping(session: object) -> AtomicRadialFlattenedMapping:
     """取 session 持有的 mapping；未构建抛 ``RuntimeError``（须先 ``init_pwproj_tables``）。"""
-    owner = getattr(session, "_impl", session)
-    mapping = getattr(owner, _MAPPING_ATTR, None)
+    mapping = find_mapping(session)
     if mapping is None:
         raise RuntimeError(
             "session 未构建 AtomicRadialFlattenedMapping：请先调 init_pwproj_tables"
             "（mapping 是 pwproj 通道序权威）"
         )
     return mapping
+
+
+def pwproj_p_covered_columns(
+    mapping: object | None, kb_rank: int
+) -> NDArray[np.int64] | None:
+    """pwproj 列序置换覆盖全 pwproj 列块时返回置换表列号；未建立/未覆盖返回 ``None``。
+
+    覆盖判据（MPI/GPU 读视图与 MCP 发现/响应共用）：``pwproj_column_total == kb_rank``、
+    置换表长度 == ``kb_rank``、列号无重复（全局单射覆盖全列块）。mapping 缺省视为未覆盖。
+    """
+    if mapping is None:
+        return None
+    columns = np.asarray(mapping.pwproj_column_indices(), dtype=np.int64)  # type: ignore[attr-defined]
+    total = int(mapping.pwproj_column_total)  # type: ignore[attr-defined]
+    rank = int(kb_rank)
+    if total != rank or columns.size != rank or np.unique(columns).size != rank:
+        return None
+    return columns
+
+
+def pwproj_p_readable(session: object) -> bool:
+    """只读探测：mapping 已建立且置换表覆盖全 pwproj 列块（未建 mapping ⇒ ``False``，不抛错）。"""
+    mapping = find_mapping(session)
+    if mapping is None:
+        return False
+    return pwproj_p_covered_columns(mapping, int(getattr(session, "kb_rank", 0))) is not None
 
 
 def clear_mapping(session: object) -> None:
@@ -122,17 +153,25 @@ class PwprojOps:
         clear_mapping(self)
 
     def pwproj(self, ik: int) -> None:
-        """逐物种 ⟨G+k|f⟩ 投影 → **覆盖写**驻留 ``pwproj_p(ik)``（独立原语，禁 fusion）。
+        """逐物种 ⟨G+k|f⟩ 投影 → **覆盖写**驻留投影系数槽（独立原语，禁 fusion）。
 
-        消费驻留 ``g_shifted(ik)``（G+k）、``positions()`` 与 pwproj staging；列块按物种
-        升序相接，块内 (l, ζ) → m → atom。``G+k=0`` 的 l≥1 列精确 0。scratch 全来自
-        F 组定尺缓冲，本层零分配、无通信。前置：``allocate_pwproj`` + 填好 staging
-        + ``init_gplusk_ekin_kb`` + ``set_positions_charges``。
+        threads 轨覆盖写 ``pwproj_p(ik)``；GPU 轨复用 ``GpuPwprojOps.pwproj`` 覆盖写
+        ``kb_p(ik)``（KB 列序；单物种置换表覆盖全列块时由 ``pwproj_p`` 逆列序还原，多物种
+        读全视图仍拒）；MPI 轨无独立 ``pwproj`` wire op（驻留 P 由 :meth:`kb_from_pwproj`
+        的 ``OP_KB_FROM_PWPROJ`` 产出），调用即 ``NotImplementedError`` 并指路。
 
-        25e-1b：MPI 轨无独立 ``pwproj`` wire op（驻留 P 由 :meth:`kb_from_pwproj` 的
-        ``OP_KB_FROM_PWPROJ`` 产出），调用即 ``NotImplementedError`` 并指路。
+        threads 数值路径消费驻留 ``g_shifted(ik)``（G+k）、``positions()`` 与 pwproj
+        staging；其 ``pwproj_p`` 列块按物种升序相接，块内 (l, ζ) → m → atom，
+        ``G+k=0`` 的 l≥1 列精确 0；scratch 全来自 F 组定尺缓冲，零分配、无通信。
+        上述全 P 列序与零分配约束仅指 threads 数值路径，不代表 GPU 写 ``kb_p`` 的 KB 列序
+        或其暂存实现。前置：``allocate_pwproj`` + 填好 staging + ``init_gplusk_ekin_kb``
+        + ``set_positions_charges``。
         """
-        if self._pwproj_rpc() is not None:
+        rpc = self._pwproj_rpc()
+        if rpc is not None:
+            if str(getattr(rpc, "backend", "")) == "gpu":
+                rpc.pwproj(int(ik))
+                return
             raise NotImplementedError(
                 "MPI 轨无独立 pwproj(ik) wire op：驻留算 P 由 init_gplusk_ekin_kb 的驻留路"
                 "（init_pwproj_tables → prepare_kb_from_pwproj → kb_from_pwproj）完成"
@@ -219,8 +258,9 @@ class PwprojOps:
         """第 ik 个 k 的投影系数 P ``(ng_w(ik), ncol)`` complex128 驻留视图（行主序）。
 
         **只读口径**：由 :meth:`pwproj` 覆盖写；本访问器供数据平面 ``fetch``，
-        不在 tool 层把 G 规模数组搬回 Python（ADR-0053 D1）。MPI 轨由 ``kb_p`` 逆列序
-        纯索引还原（``pwproj_column_total == kb_rank`` 时；多物种明确拒）。
+        不在 tool 层把 G 规模数组搬回 Python（ADR-0053 D1）。MPI/GPU 轨由 ``kb_p`` 逆列序
+        纯索引还原（共用覆盖判据 :func:`pwproj_p_covered_columns`：置换表覆盖全 pwproj 列块
+        时可读，未建映射/多物种非覆盖明确拒）。
         """
         rpc = self._pwproj_rpc()
         if rpc is not None:
@@ -261,7 +301,7 @@ class PwprojOps:
 
     # ---- 内部 ---------------------------------------------------------------------
     def _pwproj_rpc(self) -> object | None:
-        """MPI 客户端实现对象（facade → ``_impl``，无 ``_context`` 且有 pwproj RPC 面）。"""
+        """MPI/GPU 实现对象（facade → ``_impl``，无 ``_context`` 且有 pwproj RPC 面）。"""
         owner = getattr(self, "_impl", None)
         if owner is None or getattr(owner, "_context", None) is not None:
             return None

@@ -31,7 +31,7 @@ import numpy as np
 
 from adm.scf import pwproj_gpu
 
-from .._pwproj import clear_mapping, session_mapping
+from .._pwproj import clear_mapping, pwproj_p_covered_columns, session_mapping
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -266,19 +266,19 @@ class GpuPwprojOps:
         ``kb_p(ik)`` / threads 轨（沿 MPI 25e-1b 口径）。
         """
         mapping = session_mapping(self)
-        columns = np.asarray(mapping.pwproj_column_indices(), dtype=np.int64)
-        total = int(mapping.pwproj_column_total)
         rank = int(self.kb_rank)
-        if total != rank or columns.size != rank or np.unique(columns).size != rank:
+        columns = pwproj_p_covered_columns(mapping, rank)
+        if columns is None:
             raise NotImplementedError(
                 "GPU 轨 pwproj_p 读视图只能由 kb_p(ik) 逆列序还原（须置换表覆盖全 pwproj 列块）："
-                f"本体系 pwproj_column_total={total} / kb_rank={rank}。多物种 pwproj 列块含"
-                "非本物种原子列，GPU 无该 G 规模槽；请消费 kb_p(ik) 或使用 threads 轨读 pwproj_p"
+                f"本体系 pwproj_column_total={int(mapping.pwproj_column_total)} / kb_rank={rank}。"
+                "多物种 pwproj 列块含非本物种原子列，GPU 无该 G 规模槽；请消费 kb_p(ik) 或使用 "
+                "threads 轨读 pwproj_p"
             )
         kb = self._snapshot("kb_p", self._check_ik(ik, "pwproj_p"))
         if kb.ndim != 2 or kb.shape[1] != rank:
             raise ValueError(f"kb_p({int(ik)}) 形状 {kb.shape} 与 kb_rank={rank} 不符")
-        projection = np.empty((kb.shape[0], total), dtype=np.complex128)
+        projection = np.empty((kb.shape[0], rank), dtype=np.complex128)
         projection[:, columns] = kb
         return projection
 

@@ -207,3 +207,60 @@ def test_mpi_allocate_stress_requires_pwproj_wire_gate() -> None:
         init_pwproj_tables(session, [upf])
         session.allocate_stress(0.5)
         assert session.stress_ready is True
+
+
+def test_mpi_pwproj_primitive_still_refused_and_handle_discovery_follows_mapping() -> None:
+    """MPI 独立 ``pwproj`` 仍拒；句柄发现随覆盖映射建立/重备料更新（真实 MPI 回归）。"""
+    from adm.mcp._data import resident_handles  # noqa: PLC0415
+
+    with mpi_session(1) as session:
+        upf, k_cart = _allocate_all(session)
+        init_gplusk_ekin_kb(session, [upf], SI_SPECIES_INDEX, SI_POSITIONS_BOHR, k_cart)
+        with pytest.raises(NotImplementedError, match="MPI"):
+            session.pwproj(0)
+        handles = resident_handles(session, "mpi")
+        assert "pwproj_p" in handles and "kb_p" in handles
+        # 布局重备料：allocate_pwproj 清 mapping ⇒ 不宣传；init_pwproj_tables 重建 ⇒ 恢复。
+        mesh = int(np.asarray(upf["mesh"]["r"]).size)
+        indices = np.zeros(SI_ANGULAR.size, dtype=np.int32)
+        session.allocate_pwproj(int(SI_POSITIONS_BOHR.shape[0]), [SI_ANGULAR], [indices], [mesh])
+        handles = resident_handles(session, "mpi")
+        assert "pwproj_p" not in handles and "kb_p" in handles
+        init_pwproj_tables(session, [upf])
+        handles = resident_handles(session, "mpi")
+        assert "pwproj_p" in handles
+
+
+def test_mpi_pwproj_handle_hidden_for_multispecies_noncovering_mapping() -> None:
+    """真实 MPI 多物种（H₂Si）映射非覆盖 ⇒ 不宣传 ``pwproj_p``，显式读仍拒。"""
+    from test_scf.conftest import H_PP_PATH  # noqa: PLC0415
+
+    from adm.mcp._data import resident_handles  # noqa: PLC0415
+    from adm.session._reference import _angular_by_species, _flat_angular  # noqa: PLC0415
+    from adm.session._staging import _species_mapping  # noqa: PLC0415
+
+    with mpi_session(1) as session:
+        cell, cutoff, _k_cart = si_setup_args()
+        k_cart = np.array([[0.11, -0.07, 0.05]], dtype=np.float64)
+        bags = [read_upf(str(H_PP_PATH)), read_upf(PP_PATH)]
+        positions = np.array([[0.5, 0.6, 0.7], [2.5, 2.6, 2.7], [4.5, 4.6, 4.7]])
+        index = np.array([0, 0, 1], dtype=np.int32)
+        angular = _angular_by_species(bags)
+        session.setup(np.asarray(cell).ravel(), float(cutoff), k_cart)
+        session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
+        session.allocate_kb(_flat_angular(_species_mapping(bags, index)), 1)
+        session.allocate_rho()
+        session.allocate_potential()
+        session.allocate_forces(
+            positions.shape[0],
+            angular,
+            [int(np.asarray(bag["mesh"]["r"]).size) for bag in bags],
+            np.array([1 if bag["nlcc"] is not None else 0 for bag in bags], dtype=np.uint8),
+            index,
+            float(SI_CUTOFF_RHO),
+        )
+        init_pwproj_tables(session, bags)
+        handles = resident_handles(session, "mpi")
+        assert "pwproj_p" not in handles and "kb_p" in handles
+        with pytest.raises(NotImplementedError, match="MPI"):
+            session.pwproj_p(0)
