@@ -28,6 +28,7 @@ import tempfile
 import threading
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from typing import IO
 
 import numpy as np
@@ -37,7 +38,7 @@ PYTHON_DIR = Path(__file__).resolve().parents[1] / "python"
 if str(PYTHON_DIR) not in sys.path:
     sys.path.insert(0, str(PYTHON_DIR))
 
-from adm import rpc  # noqa: E402
+from adm import rpc, thread_policy  # noqa: E402
 
 SERVER_BIN = Path(os.environ.get("ADM_SERVER_BIN", "build-server/server/adm_compute_server"))
 MPIRUN = shutil.which("mpirun") or shutil.which("mpiexec")
@@ -96,6 +97,12 @@ def spawn(
         command = [str(MPIRUN), "-n", str(ranks), *command]
     environment = dict(os.environ)
     environment.setdefault("OMPI_MCA_mca_base_component_show_load_errors", "0")
+    if ranks > 1 and not any(key in environment for key in thread_policy.BLAS_THREAD_ENV_PRIORITY):
+        budget = thread_policy.resolve_cpu_budget()
+        for key, value in thread_policy.default_rank_env(ranks, budget=budget).items():
+            environment.setdefault(key, value)
+        if not environment.get(thread_policy.BUDGET_ENV, "").strip():
+            environment[thread_policy.BUDGET_ENV] = str(budget)
     process = subprocess.Popen(
         command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment
     )
@@ -415,3 +422,99 @@ def test_mpi_op_aborts() -> None:
     finally:
         terminate(process)
         shutil.rmtree(directory, ignore_errors=True)
+
+
+# ---- 共享 spawn 线程配额回归（拦截真 spawn 的 Popen 捕获环境，不启动 server） ----------------
+
+
+def capture_spawn_environment(monkeypatch, tmp_path: Path, ranks: int) -> dict[str, str]:
+    captured: dict[str, str] = {}
+
+    def fake_popen(command, **kwargs):
+        socket_path = command[-1]
+        Path(socket_path).touch()
+        process = SimpleNamespace(
+            env=dict(kwargs["env"]),
+            stdout=[f"READY {socket_path}\n"],
+            stderr=[],
+            poll=lambda: 0,
+        )
+        captured.update(process.env)
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    spawn(str(tmp_path), ranks)
+    return captured
+
+
+def clear_thread_environment(monkeypatch) -> None:
+    for key in {
+        *thread_policy.THREAD_ENV_KEYS,
+        *thread_policy.BLAS_THREAD_ENV_PRIORITY,
+        thread_policy.BUDGET_ENV,
+    }:
+        monkeypatch.delenv(key, raising=False)
+
+
+@pytest.mark.parametrize("ranks", [2, 4])
+@pytest.mark.parametrize("budget_text", [None, "", "   "])
+def test_spawn_default_quota(monkeypatch, tmp_path: Path, ranks: int, budget_text) -> None:
+    clear_thread_environment(monkeypatch)
+    if budget_text is not None:
+        monkeypatch.setenv(thread_policy.BUDGET_ENV, budget_text)
+    monkeypatch.setattr(thread_policy.os, "cpu_count", lambda: 12)
+    before = dict(os.environ)
+    env = capture_spawn_environment(monkeypatch, tmp_path, ranks)
+    assert {key: env[key] for key in thread_policy.THREAD_ENV_KEYS} == {
+        key: str(12 // ranks) for key in thread_policy.THREAD_ENV_KEYS
+    }
+    assert env[thread_policy.BUDGET_ENV] == "12"
+    assert dict(os.environ) == before
+
+
+def test_spawn_preserves_extra(monkeypatch, tmp_path: Path) -> None:
+    clear_thread_environment(monkeypatch)
+    mkl = next(key for key in thread_policy.THREAD_ENV_KEYS if key.startswith("MKL"))
+    monkeypatch.setenv(mkl, "5")
+    monkeypatch.setenv(thread_policy.BUDGET_ENV, "12")
+    before = dict(os.environ)
+    env = capture_spawn_environment(monkeypatch, tmp_path, 4)
+    assert env[mkl] == "5"
+    assert env[thread_policy.BUDGET_ENV] == "12"
+    assert {key: env[key] for key in thread_policy.THREAD_ENV_KEYS if key != mkl} == {
+        key: "3" for key in thread_policy.THREAD_ENV_KEYS if key != mkl
+    }
+    assert dict(os.environ) == before
+
+
+@pytest.mark.parametrize("key", thread_policy.BLAS_THREAD_ENV_PRIORITY)
+def test_spawn_explicit_threads(monkeypatch, tmp_path: Path, key: str) -> None:
+    clear_thread_environment(monkeypatch)
+    monkeypatch.setenv(key, "12")
+    before = dict(os.environ)
+    env = capture_spawn_environment(monkeypatch, tmp_path, 4)
+    assert env[key] == "12"
+    assert not any(
+        other in env and other != key
+        for other in {
+            *thread_policy.THREAD_ENV_KEYS,
+            *thread_policy.BLAS_THREAD_ENV_PRIORITY,
+            thread_policy.BUDGET_ENV,
+        }
+    )
+    assert dict(os.environ) == before
+
+
+def test_spawn_single_rank(monkeypatch, tmp_path: Path) -> None:
+    clear_thread_environment(monkeypatch)
+    before = dict(os.environ)
+    env = capture_spawn_environment(monkeypatch, tmp_path, 1)
+    assert not any(
+        key in env
+        for key in {
+            *thread_policy.THREAD_ENV_KEYS,
+            *thread_policy.BLAS_THREAD_ENV_PRIORITY,
+            thread_policy.BUDGET_ENV,
+        }
+    )
+    assert dict(os.environ) == before
