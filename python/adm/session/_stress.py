@@ -127,6 +127,19 @@ def _f_group_track(session) -> bool:
     return callable(getattr(session, "pwproj_grid_radius", None))
 
 
+def _stress_device_face(session):
+    """设备应力面能力判据（**能力鸭子判据**，沿 :func:`adm.session._staging._kb_resident_context`
+    先例；不按 backend 名判轨）：后端实现暴露 ``_stress_device_face()`` ⇒ 返回该面（GPU：设备核
+    自供 becp/能量标量 + device staging 填表），否则 ``None``（threads/MPI：C++ 核消费 host 值）。
+
+    面接口（``_gpu/stress_staging.GpuStressDevice``）：``g_cart_rows()`` / ``fill_g_cart()`` /
+    ``fill_vxc_g(rho_core_grid)``。25e-2d 能力分支的唯一分轨开关。
+    """
+    owner = _backend(session)
+    face = getattr(owner, "_stress_device_face", None)
+    return face() if callable(face) else None
+
+
 def _radial_grids(session, kappa: int = 0) -> tuple[np.ndarray, np.ndarray]:
     """径向网格 ``r``（Bohr）与求积权重 ``rab``（Bohr²）按轨取数（25d-3b / 25e-1b）。
 
@@ -313,8 +326,16 @@ def voigt_to_matrix(stress_6) -> np.ndarray:
 
 
 def stress_g_cart_rows(session) -> np.ndarray:
-    """密度**倒空间**布局逐行的 ``G``（``(ng_local_density, 3)``，Bohr⁻¹，行序即核的求和序）。"""
+    """密度**倒空间**布局逐行的 ``G``（``(ng_local_density, 3)``，Bohr⁻¹，行序即核的求和序）。
+
+    GPU 轨（25e-2d 能力分支）取 setup 枚举元数据 ``GpuLayout.g_cart``（== ``triples @ reciprocal``
+    的一次性 setup 结果，逐位同值；**零 host matmul**）；threads/MPI 轨照旧由 Miller 三元组 ×
+    倒格矢算（逐位不变）。
+    """
     session = _backend(session)
+    face = _stress_device_face(session)
+    if face is not None:
+        return face.g_cart_rows()
     triples = np.asarray(session.map_density().g_miller_index, dtype=np.float64).reshape(-1, 3)
     reciprocal = np.asarray(session.reciprocal(), dtype=np.float64).reshape(3, 3)
     return triples @ reciprocal
@@ -435,8 +456,12 @@ def init_stress_staging(
         )
         return
     session = _backend(session)
+    face = _stress_device_face(session)
     g_cart = stress_g_cart_rows(session)
-    session.push_stress_g_cart(g_cart)
+    if face is None:
+        session.push_stress_g_cart(g_cart)
+    else:
+        face.fill_g_cart()
     session.push_stress_g_squared(np.einsum("gi,gi->g", g_cart, g_cart))
     session.push_stress_structure_factor(
         calc_structure_factor(g_cart, np.asarray(positions, dtype=np.float64)), 0
@@ -453,12 +478,22 @@ def init_stress_staging(
         if pseudopotential.get("nlcc") is None:
             raise ValueError("赝势没有 PP_NLCC 段：不能开 NLCC 应力项")
         session.push_stress_core_radial(np.asarray(pseudopotential["nlcc"], dtype=np.float64), 0)
-        session.push_stress_vxc_g(_vxc_in_g(session, rho_core_grid))
+        if face is None:
+            session.push_stress_vxc_g(_vxc_in_g(session, rho_core_grid))
+        else:
+            face.fill_vxc_g(rho_core_grid)
 
 
-def _kb_overlap(session, ik: int, occupied: int) -> np.ndarray:
-    """``becp = c†P``（``(nb_occ, kb_rank)``，**全局量**；threads 轨本 rank 即全局）。"""
+def _kb_overlap(session, ik: int, occupied: int):
+    """``becp = c†P``（``(nb_occ, kb_rank)``，**全局量**；threads 轨本 rank 即全局）。
+
+    GPU 轨（25e-2d 能力分支）返回 ``None``：设备核已从驻留 ``wfc``/``kb_p`` 自供 becp
+    （:meth:`GpuSession.stress_nonlocal`），驱动不再做 G 规模 host matmul/快照。
+    threads/MPI 的 C++ 核不自算 becp，本段是它们唯一来源（逐位不变）。
+    """
     session = _backend(session)
+    if _stress_device_face(session) is not None:
+        return None
     coefficients = np.asarray(session.wfc(ik), dtype=np.complex128)[:occupied]
     return coefficients @ np.conj(np.asarray(session.kb_p(ik), dtype=np.complex128))
 
@@ -519,15 +554,20 @@ def _global_terms(session, energies: dict, ewald: dict) -> dict:
 
     三项只依赖**总密度**或**逐原子电荷**，物种分解不适用也不需要（ADR-0033 决策3）；把调用
     收在一处是为了让两条分支的项数与顺序不可能漂移（多物种只在其上加 ④⑤⑦）。
+
+    GPU 轨（25e-2d 能力分支）：能量标量传 ``None``（设备核内部重算 E_H / E_xc / E_rec），
+    不再调用 G 规模 host ``_ewald_reciprocal_energy``；threads/MPI 逐位不变。
     """
     session = _backend(session)
+    device = _stress_device_face(session) is not None
     terms = {}
     for name, key in (("hartree", "hartree"), ("xc", "xc")):
-        status, stress_6 = getattr(session, f"stress_{name}")(float(energies[key]))
+        energy = None if device else float(energies[key])
+        status, stress_6 = getattr(session, f"stress_{name}")(energy)
         _require_status(status, f"stress_{name}")
         terms[name] = voigt_to_matrix(stress_6)
     status, stress_6 = session.stress_ewald(
-        _ewald_reciprocal_energy(ewald),
+        None if device else _ewald_reciprocal_energy(ewald),
         float(ewald["total_charge"]),
         int(np.asarray(ewald["g_cart"]).reshape(-1, 3).shape[0]),
         int(np.asarray(ewald["pair_distances"]).reshape(-1).size),
@@ -608,7 +648,8 @@ def stress_terms(
             （生产侧取 ``reference["energy_terms"]`` 的同名键，同一 ρ 场）；NLCC 的 ``nlcc``=E_cc
             可选，缺省由 :func:`_nlcc_energy` 从 staging 算。**多物种**纪律：``vloc`` 只有单物种
             分支消费——逐物种的 ``E_loc,κ`` 由 :mod:`adm.session._stress_species` 从 staging 重算
-            （喂总 ``E_loc`` 会让 G=0 对角放大 ``nspecies`` 倍）。
+            （喂总 ``E_loc`` 会让 G=0 对角放大 ``nspecies`` 倍）。GPU 轨（25e-2d 能力分支）的能量
+            标量改由设备核内部重算（``None`` 传入）：本 dict 的标量值在那里不消费（同 ρ 场同源）。
         angular_by_species: ``list[int32]``，**逐物种**每投影子的角动量 ``l``；行序须等于该轨
             通道序（threads 轨 = ``init_pwproj_tables`` 从 mapping 显式下行的 F 组通道表）。
             单元素 = 单物种（既有路径逐位不变）；多元素 ⇒ ④⑤⑦ 逐物种调核累加。
@@ -656,14 +697,20 @@ def stress_terms(
             angular,
         )
     terms = _global_terms(session, energies, ewald)
+    device = _stress_device_face(session) is not None
     if stress_state is not None:
         terms["xc"] = spin_xc_term(session, energies, stress_state)
-    status, stress_6 = session.stress_local(float(energies["vloc"]))
+    status, stress_6 = session.stress_local(None if device else float(energies["vloc"]))
     _require_status(status, "stress_local")
     terms["local"] = voigt_to_matrix(stress_6)
     terms["nlcc"] = np.zeros((3, 3))
     if use_nlcc:
-        energy = float(energies.get("nlcc", _nlcc_energy(session)))
+        if device:
+            energy = None
+        elif "nlcc" in energies:
+            energy = float(energies["nlcc"])
+        else:
+            energy = float(_nlcc_energy(session))
         status, stress_6 = session.stress_nlcc(energy)
         _require_status(status, "stress_nlcc")
         terms["nlcc"] = voigt_to_matrix(stress_6)

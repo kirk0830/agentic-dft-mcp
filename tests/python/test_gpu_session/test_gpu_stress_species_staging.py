@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import numpy as np
 import pytest
 from gpu_cases import Session, gpu_only
@@ -192,5 +194,47 @@ def test_structure_factor_slots_follow_species_subsets() -> None:
             assert np.array_equal(
                 np.asarray(impl.stress_positions(kappa)).reshape(-1, 3), subset
             )
+    finally:
+        session.clean()
+
+
+def test_staging_device_branch_avoids_host_g_cart_and_vxc() -> None:
+    """25e-2d scope 6：GPU staging 的 ``g_cart`` 由 device 槽就地填、``vxc_g`` 走 device cuFFT。
+
+    threads/MPI 分支的 host ``_vxc_in_g`` 与 host ``push_stress_g_cart`` 在 GPU 轨零调用
+    （``g_squared`` 仍由共享驱动 host 算后 push —— 不在本卡 scope 6 列举面内）。
+    """
+    positions, bags, index = _shape_case()
+    session = _shape_session(positions, bags, index)
+    try:
+        impl = session._impl
+        ewald = _shape_ewald(positions, bags, index)
+        allocate_stress(session, float(ewald["alpha"]))
+        core = np.zeros(int(impl._layout.npt), dtype=np.float64)
+        with (
+            patch("adm.session._stress_species._vxc_in_g") as host_vxc,
+            patch.object(impl, "push_stress_g_cart", wraps=impl.push_stress_g_cart) as g_cart,
+            patch.object(impl, "push_stress_vxc_g", wraps=impl.push_stress_vxc_g) as vxc,
+            patch.object(
+                impl, "push_stress_g_squared", wraps=impl.push_stress_g_squared
+            ) as g_squared,
+        ):
+            init_stress_staging(
+                session,
+                bags,
+                positions,
+                _shape_charges(bags, index),
+                ewald,
+                use_nlcc=True,
+                rho_core_grid=core,
+                species_index=index,
+            )
+        assert host_vxc.call_count == 0, "GPU 轨不得走 host _vxc_in_g"
+        assert g_cart.call_count == 0, "GPU 轨 g_cart 由 device 槽 fill_g_cart 就地填"
+        assert vxc.call_count == 0, "GPU 轨 vxc_g 由 device cuFFT 填（fill_vxc_g）"
+        assert g_squared.call_count == 1
+        triples = np.asarray(session.map_density().g_miller_index, dtype=np.float64).reshape(-1, 3)
+        old_g_cart = triples @ np.asarray(session.reciprocal(), dtype=np.float64).reshape(3, 3)
+        assert np.array_equal(np.asarray(impl.stress_g_cart()), old_g_cart)
     finally:
         session.clean()

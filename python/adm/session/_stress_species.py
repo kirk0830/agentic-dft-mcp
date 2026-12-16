@@ -27,7 +27,9 @@
 逐通道变体。
 本模块不新造公式：E_loc,κ / E_cc,κ 分别由 :func:`adm.scf.potential.calc_vloc` 与
 :func:`adm.scf.stress_analytic.calc_stress_nlcc_core_energy` 从**驻留 staging** 算出（与参考
-SCF / 解析参考同一个公开函数）。
+SCF / 解析参考同一个公开函数）。GPU 轨（25e-2d 能力分支）按 :func:`_stress_device_face`
+鸭子判据改走 device 路径：becp 与 E_loc,κ / E_cc,κ 由设备核从驻留场内部重算（传 ``None``），
+不再拉 G 规模 host 快照；threads/MPI 的 host 段是 C++ 核唯一来源（逐位不变）。
 """
 
 from __future__ import annotations
@@ -44,6 +46,7 @@ from ._stress import (
     _global_terms,
     _radial_grids,
     _require_status,
+    _stress_device_face,
     _vxc_in_g,
     core_radial_tables,
     push_band_prefix,
@@ -202,7 +205,13 @@ def _fill_core_staging(session, pseudopotentials, rho_core_grid) -> None:
         session.push_stress_core_radial(
             np.asarray(pseudopotential["nlcc"], dtype=np.float64), kappa
         )
-    session.push_stress_vxc_g(_vxc_in_g(session, rho_core_grid))
+    face = _stress_device_face(session)
+    if face is None:
+        session.push_stress_vxc_g(_vxc_in_g(session, rho_core_grid))
+    else:
+        # GPU 轨（25e-2d 能力分支）：v_xc(G) 在 device 上由驻留 rho_grid + 芯密度 cuFFT 得，
+        # 不经 host `_vxc_in_g`（零 host 铺回/FFT）。
+        face.fill_vxc_g(rho_core_grid)
 
 
 def init_species_staging(
@@ -230,8 +239,12 @@ def init_species_staging(
     points = np.asarray(positions, dtype=np.float64).reshape(-1, 3)
     slots = _require_species_count(session, len(pseudopotentials))
     index = _require_index(species_index, points.shape[0], slots)
+    face = _stress_device_face(session)
     g_cart = stress_g_cart_rows(session)
-    session.push_stress_g_cart(g_cart)
+    if face is None:
+        session.push_stress_g_cart(g_cart)
+    else:
+        face.fill_g_cart()
     session.push_stress_g_squared(np.einsum("gi,gi->g", g_cart, g_cart))
     _fill_ewald_staging(session, ewald)
     _fill_species_tables(session, pseudopotentials, index, points, g_cart)
@@ -245,6 +258,9 @@ def _local_energies(session, g_cart: np.ndarray, rho_g: np.ndarray) -> list[floa
 
     与 ``run_scf`` 的 ``vloc`` 能量同一口径（同 :func:`adm.scf.potential.calc_vloc`、同一批驻留
     行），故 ``Σ_κ E_loc,κ`` 逐位回到 ``energies["vloc"]``——这是"逐物种分解没错位"的判据。
+
+    threads/MPI 轨唯一来源（C++ 核消费 host 标量）；GPU 轨（25e-2d 能力分支）在
+    :func:`_sum_local` 直接传 ``None`` 让设备核内部重算，本函数不被其调用。
     """
     volume = float(session.volume)
     energies = []
@@ -263,32 +279,51 @@ def _local_energies(session, g_cart: np.ndarray, rho_g: np.ndarray) -> list[floa
     return energies
 
 
-def _sum_local(session, g_cart: np.ndarray, rho_g: np.ndarray) -> np.ndarray:
-    """④ 逐物种局域项：每物种喂**自己的** ``E_loc,κ`` ⇒ 对角 ``−δ·Σ_κ E_loc,κ/Ω`` 自然涌现。"""
+def _sum_local(session, g_cart: np.ndarray | None, rho_g: np.ndarray | None) -> np.ndarray:
+    """④ 逐物种局域项：每物种喂**自己的** ``E_loc,κ`` ⇒ 对角 ``−δ·Σ_κ E_loc,κ/Ω`` 自然涌现。
+
+    GPU 轨（25e-2d 能力分支）：``energy=None`` ⇒ 设备核从驻留 ``rho_g``/``S_κ`` 内部重算
+    ``E_loc,κ``（零 G 规模 host ``calc_vloc``/快照）；threads/MPI 仍走 :func:`_local_energies`。
+    """
     matrix = np.zeros((3, 3))
-    for kappa, energy in enumerate(_local_energies(session, g_cart, rho_g)):
+    device = _stress_device_face(session) is not None
+    energies = (
+        [None] * int(session.stress_nspecies)
+        if device
+        else _local_energies(session, g_cart, rho_g)
+    )
+    for kappa, energy in enumerate(energies):
         status, stress_6 = session.stress_local(energy, kappa)
         _require_status(status, "stress_local")
         matrix += voigt_to_matrix(stress_6)
     return matrix
 
 
-def _sum_nlcc(session, g_cart: np.ndarray) -> np.ndarray:
-    """⑦ 逐物种 NLCC 项；**无芯密度物种（槽全 0）跳过**，贡献 0、不报错。"""
+def _sum_nlcc(session, g_cart: np.ndarray | None) -> np.ndarray:
+    """⑦ 逐物种 NLCC 项；**无芯密度物种（槽全 0）跳过**，贡献 0、不报错。
+
+    GPU 轨（25e-2d 能力分支）：``energy=None`` ⇒ 设备核从驻留 ``vxc_g``/``S_κ`` 内部重算
+    ``E_cc,κ``（零 G 规模 host ``calc_stress_nlcc_core_energy``/``stress_vxc_g`` 快照）。
+    """
     matrix = np.zeros((3, 3))
-    vxc_g = np.asarray(session.stress_vxc_g(), dtype=np.complex128)
+    device = _stress_device_face(session) is not None
+    if not device:
+        vxc_g = np.asarray(session.stress_vxc_g(), dtype=np.complex128)
     for kappa in range(int(session.stress_nspecies)):
         core = np.asarray(session.stress_core_radial(kappa), dtype=np.float64)
         if not np.any(core):
             continue
-        radius, weights = _radial_grids(session, kappa)
-        tables = core_radial_tables(radius, weights, core)
-        energy = calc_stress_nlcc_core_energy(
-            g_cart,
-            vxc_g,
-            np.asarray(session.stress_structure_factor(kappa), dtype=np.complex128),
-            tables,
-        )
+        if device:
+            energy = None
+        else:
+            radius, weights = _radial_grids(session, kappa)
+            tables = core_radial_tables(radius, weights, core)
+            energy = calc_stress_nlcc_core_energy(
+                g_cart,
+                vxc_g,
+                np.asarray(session.stress_structure_factor(kappa), dtype=np.complex128),
+                tables,
+            )
         status, stress_6 = session.stress_nlcc(energy, kappa)
         _require_status(status, "stress_nlcc")
         matrix += voigt_to_matrix(stress_6)
@@ -303,20 +338,26 @@ def _species_columns(session, nspecies: int) -> list[slice]:
 
 
 def _species_k_terms(session, occupations, kweights, angular_by_species) -> tuple[np.ndarray, np.ndarray]:
-    """逐 k 两项：动能算**一次**，KB 非局域逐物种调核（``becp_κ`` 取该物种列块）。"""
+    """逐 k 两项：动能算**一次**，KB 非局域逐物种调核（``becp_κ`` 取该物种列块）。
+
+    GPU 轨（25e-2d 能力分支）：``overlap=None``（设备核从驻留 ``wfc``/``kb_p`` 自供 becp）⇒
+    不再拉 ``wfc``/``kb_p`` host 快照、零 G 规模 host matmul；threads/MPI 逐位不变。
+    """
     kinetic = np.zeros((3, 3))
     nonlocal_kb = np.zeros((3, 3))
-    columns = _species_columns(session, len(angular_by_species))
+    device = _stress_device_face(session) is not None
+    columns = None if device else _species_columns(session, len(angular_by_species))
     for ik, occupation in enumerate(occupations):
         occupied = np.asarray(occupation, dtype=np.float64)
         weight = float(kweights[ik])
         status, stress_6 = session.stress_kinetic(ik, occupied)
         _require_status(status, "stress_kinetic")
         kinetic += weight * voigt_to_matrix(stress_6)
-        coefficients = np.asarray(session.wfc(ik), dtype=np.complex128)[: occupied.size]
-        projectors = np.asarray(session.kb_p(ik), dtype=np.complex128)
+        if not device:
+            coefficients = np.asarray(session.wfc(ik), dtype=np.complex128)[: occupied.size]
+            projectors = np.asarray(session.kb_p(ik), dtype=np.complex128)
         for kappa, angular in enumerate(angular_by_species):
-            overlap = coefficients @ np.conj(projectors[:, columns[kappa]])
+            overlap = None if device else coefficients @ np.conj(projectors[:, columns[kappa]])
             status, stress_6 = session.stress_nonlocal(
                 ik, occupied, [np.asarray(angular, dtype=np.int32)], overlap, kappa
             )
@@ -342,7 +383,8 @@ def _species_channel_k_terms(
     channels = _channel_occupations(occupations, 2)
     kinetic = np.zeros((3, 3))
     nonlocal_kb = np.zeros((3, 3))
-    columns = _species_columns(session, len(angular_by_species))
+    device = _stress_device_face(session) is not None
+    columns = None if device else _species_columns(session, len(angular_by_species))
     for channel, occupations_of_channel in zip(wfc_by_channel, channels):
         for ik, occupation in enumerate(occupations_of_channel):
             occupied = np.asarray(occupation, dtype=np.float64)
@@ -353,10 +395,13 @@ def _species_channel_k_terms(
             status, stress_6 = session.stress_kinetic(int(ik), occupied)
             _require_status(status, "stress_kinetic")
             kinetic += weight * voigt_to_matrix(stress_6)
-            coefficients = np.asarray(session.wfc(int(ik)), dtype=np.complex128)[: occupied.size]
-            projectors = np.asarray(session.kb_p(int(ik)), dtype=np.complex128)
+            if not device:
+                coefficients = np.asarray(session.wfc(int(ik)), dtype=np.complex128)[
+                    : occupied.size
+                ]
+                projectors = np.asarray(session.kb_p(int(ik)), dtype=np.complex128)
             for kappa, angular in enumerate(angular_by_species):
-                overlap = coefficients @ np.conj(projectors[:, columns[kappa]])
+                overlap = None if device else coefficients @ np.conj(projectors[:, columns[kappa]])
                 status, stress_6 = session.stress_nonlocal(
                     int(ik), occupied, [np.asarray(angular, dtype=np.int32)], overlap, kappa
                 )
@@ -398,8 +443,12 @@ def species_stress_terms(
     """
     _require_species_count(session, len(angular_by_species))
     volume = float(session.volume)
-    g_cart = np.asarray(session.stress_g_cart(), dtype=np.float64).reshape(-1, 3)
-    rho_g = np.asarray(session.rho_g(), dtype=np.complex128)
+    device = _stress_device_face(session) is not None
+    if device:
+        g_cart = rho_g = None
+    else:
+        g_cart = np.asarray(session.stress_g_cart(), dtype=np.float64).reshape(-1, 3)
+        rho_g = np.asarray(session.rho_g(), dtype=np.complex128)
     if stress_state is None:
         kinetic, nonlocal_kb = _species_k_terms(
             session, occupations, kweights, angular_by_species

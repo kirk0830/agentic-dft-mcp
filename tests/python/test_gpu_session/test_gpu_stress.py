@@ -38,6 +38,9 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
+from unittest.mock import patch
+
 import numpy as np
 import pytest
 from gpu_cases import (
@@ -62,7 +65,13 @@ from adm.session import reference_scf
 from adm.session._atomic_radial_mapping import AtomicRadialFlattenedMapping
 from adm.session._layout import density_rows, mesh_point_count, scatter_rows
 from adm.session._pwproj import remember_mapping
-from adm.session._stress import allocate_stress, init_stress_staging, stress_terms
+from adm.session._stress import (
+    _ewald_reciprocal_energy,
+    allocate_stress,
+    init_stress_staging,
+    stress_terms,
+    voigt_to_matrix,
+)
 
 pytestmark = gpu_only
 
@@ -283,6 +292,87 @@ def test_kb_overlap_mismatch_is_rejected(resident) -> None:
     overlap[0, 0] = 1.0
     with pytest.raises(ValueError, match="kb_overlap"):
         impl.stress_nonlocal(0, occupations[0], [SI_ANGULAR], overlap)
+
+
+# ------------------------------------------------------ 25e-2d：GPU 驱动能力分支（热路径零 host）
+def test_driver_gpu_branch_avoids_host_g_snapshots(resident) -> None:
+    """GPU 驱动热路径不读 G 规模 host 快照（becp/局域/NLCC/Ewald 能量标量 device 自供）。"""
+    session = resident["session"]
+    impl = _impl(session)
+    names = (
+        "wfc",
+        "kb_p",
+        "rho_g",
+        "rho_grid",
+        "stress_g_cart",
+        "stress_vxc_g",
+        "stress_structure_factor",
+        "stress_g_squared",
+    )
+    with ExitStack() as stack:
+        spies = {
+            name: stack.enter_context(patch.object(impl, name, wraps=getattr(impl, name)))
+            for name in names
+        }
+        terms = stress_terms(
+            session,
+            resident["gpu"]["occupations"],
+            resident["gpu"]["kweights"],
+            resident["gpu"]["reference"]["energy_terms"],
+            [SI_ANGULAR],
+            ewald=resident["gpu"]["ewald"],
+        )
+    assert all(spy.call_count == 0 for spy in spies.values()), {
+        name: spy.call_count for name, spy in spies.items() if spy.call_count
+    }
+    assert float(np.max(np.abs(np.asarray(terms.total)))) > 1e-6
+
+
+def test_driver_device_branch_matches_explicit_host_scalar_feed(resident) -> None:
+    """GPU 能力分支（传 ``None`` 设备自供）与旧 host 标量注入路径对照：``max|Δ| <= 1e-12``。"""
+    session = resident["session"]
+    impl = _impl(session)
+    occupations = resident["gpu"]["occupations"]
+    kweights = resident["gpu"]["kweights"]
+    energies = resident["gpu"]["reference"]["energy_terms"]
+    ewald = resident["gpu"]["ewald"]
+
+    def term(status_6) -> np.ndarray:
+        status, stress_6 = status_6
+        assert int(status) == 0
+        return voigt_to_matrix(stress_6)
+
+    kinetic = np.zeros((3, 3))
+    nonlocal_kb = np.zeros((3, 3))
+    for ik, occupation in enumerate(occupations):
+        weight = float(kweights[ik])
+        kinetic += weight * term(impl.stress_kinetic(ik, occupation))
+        overlap = np.asarray(session.wfc(ik), dtype=np.complex128)[: occupation.size] @ np.conj(
+            np.asarray(session.kb_p(ik), dtype=np.complex128)
+        )
+        nonlocal_kb += weight * term(
+            impl.stress_nonlocal(ik, occupation, [SI_ANGULAR], overlap)
+        )
+    g_count = int(np.asarray(ewald["g_cart"]).reshape(-1, 3).shape[0])
+    pair_count = int(np.asarray(ewald["pair_distances"]).reshape(-1).size)
+    old = {
+        "kinetic": kinetic,
+        "nonlocal_kb": nonlocal_kb,
+        "hartree": term(impl.stress_hartree(float(energies["hartree"]))),
+        "xc": term(impl.stress_xc(float(energies["xc"]))),
+        "local": term(impl.stress_local(float(energies["vloc"]))),
+        "ewald": term(
+            impl.stress_ewald(
+                _ewald_reciprocal_energy(ewald), float(ewald["total_charge"]), g_count, pair_count
+            )
+        ),
+    }
+    new = resident["gpu"]["terms"].terms()
+    deviations = {
+        name: float(np.max(np.abs(np.asarray(new[name]) - old[name]))) for name in TERM_NAMES
+    }
+    assert max(deviations.values()) <= 1e-12, deviations
+    print(f"[25e-2d] GPU 驱动切换前后 max|Δ| = {max(deviations.values()):.3e} {deviations}")
 
 
 # ----------------------------------------------------------------------- 就绪守卫 / 视图语义
