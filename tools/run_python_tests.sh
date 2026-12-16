@@ -174,9 +174,16 @@ if "$py" -c 'import xdist' >/dev/null 2>&1; then
 fi
 
 # 可选依赖 cupy：缺时 gate 阶段 3 对四个顶层 GPU-only 目标显式声明跳过（不吞其它非零）。
+# 只查模块存在（find_spec 不导入，返回 0=存在 / 3=确定缺失）；其它非零为探测异常，原码传播。
 have_cupy=0
-if "$py" -c 'import cupy' >/dev/null 2>&1; then
+cupy_probe_rc=0
+"$py" -c 'import importlib.util, sys; sys.exit(0 if importlib.util.find_spec("cupy") is not None else 3)' ||
+    cupy_probe_rc=$?
+if [ "$cupy_probe_rc" -eq 0 ]; then
     have_cupy=1
+elif [ "$cupy_probe_rc" -ne 3 ]; then
+    echo "错误：cupy 探测异常（退出码 $cupy_probe_rc），不当作缺依赖；原码传播" >&2
+    exit "$cupy_probe_rc"
 fi
 
 trim_ws() {
@@ -293,7 +300,8 @@ case "$mode" in
         pytest_run tests/python -m bitwise "${ignore_args[@]}" "$@"
         # 阶段 3：subprocess 目录/文件逐个串行（超订风险最高的一层）。
         for target in "${subprocess_dirs[@]}"; do
-            if [ "$have_cupy" -ne 1 ]; then
+            # 仅现存普通文件才可声明跳过；目标缺失时照常交给 pytest（错路径 exit4 传播）。
+            if [ "$have_cupy" -ne 1 ] && [ -f "$target" ]; then
                 case "$target" in
                     tests/python/test_gpu_fft.py | tests/python/test_gpu_hpsi.py | \
                         tests/python/test_gpu_pwproj.py | tests/python/test_gpu_forces_stress.py)
