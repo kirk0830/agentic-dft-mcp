@@ -1,11 +1,14 @@
 """``GpuSession`` 的 9 个热点核原语（ADR-0030 增补 A1 契约 1「同形原语面」）。
 
 本模块是 mixin：**不持状态、不加数值**，只把既有 cupy 原语（``davidson_gpu`` /
-``rayleigh_ritz_gpu`` / ``hamiltonian_gpu`` / ``planewave_gpu``）包装成 threads 轨同名的
-ik/句柄式原语，并把结果写回驻留 device 槽。cupy 原语的物理公式一行不改（F-SEAM）；会话内
-唯一的数值组合是两段没有 C++/cupy 对应 entry 的胶水（``rho_from_wfc`` 的 ``Σ f|ψ|²`` 与
-``potential_grid`` 的 ``V(G) = (vh + fft(vxc)) + vloc``），逐行对照冻结实现并在方法 docstring
-注明锚点。``forces`` 没有 cupy 版力核，取驻留快照后调冻结的 numpy Hellmann-Feynman 核。
+``rayleigh_ritz_gpu`` / ``hamiltonian_gpu`` / ``planewave_gpu`` / ``forces_gpu``）包装成
+threads 轨同名的 ik/句柄式原语，并把结果写回驻留 device 槽。cupy 原语的物理公式一行不改
+（F-SEAM）；会话内唯一的数值组合是两段没有 C++/cupy 对应 entry 的胶水（``rho_from_wfc`` 的
+``Σ f|ψ|²`` 与 ``potential_grid`` 的 ``V(G) = (vh + fft(vxc)) + vloc``），逐行对照冻结实现并在
+方法 docstring 注明锚点。``forces``（25e-2c）消费驻留 device 场（``kb_p``/形状因子/密度）与
+F 组径向槽，在 device 上跑 :mod:`adm.scf.forces_gpu` 的导数类新核（局域/NLCC form factor 力、
+KB ``(G+k)`` 梯度收缩）；冻结的 numpy 参考 :func:`adm.scf.forces.calc_forces` 保留作交叉验证
+与 Ewald 力项（几何小表）。
 
 入口守卫统一走 :meth:`adm.session._gpu.session.GpuSession._open_workspace`（返回
 :class:`adm.session._gpu.workspace.GpuWorkspace`）；需要 cupy 构造/搬运函数的调用点从
@@ -20,16 +23,17 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from adm.scf import forces_gpu
 from adm.scf.davidson_gpu import davidson as davidson_gpu
 from adm.scf.ewald import _select_alpha
-from adm.scf.forces import calc_forces
+from adm.scf.forces import calc_force_ewald
 from adm.scf.hamiltonian_gpu import hpsi as hpsi_gpu
 from adm.scf.planewave_gpu import fft_g_to_grid, fft_grid_to_g
 from adm.scf.rayleigh_ritz_gpu import rayleigh_ritz as rayleigh_ritz_gpu
 
-from .._guard import require_pwproj_a_route
+from .._guard import require_pwproj_a_route, require_pwproj_ready
 from .._pwproj import session_mapping
-from .pwproj import species_kb_inputs
+from .pwproj import species_channel_layout
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -330,24 +334,38 @@ class HotOps:
     ) -> tuple[object, NDArray[np.float64]]:
         """总 Hellmann-Feynman 力；返回 (status, force_result[natom, 3] Hartree/Bohr)。
 
-        径向小表取自 pwproj F 组 device 槽（25e-2b D→F 装填源切换；``D_ij`` 由 F 组耦合块还原），
-        host 重算暂留（25e-2c 移植）。GPU 轨道没有 cupy 版的力核，故取驻留快照后调**冻结的** numpy 核
-        :func:`adm.scf.forces.calc_forces`（物理仍只有那一份实现）。``alpha`` 由该核按
-        ``_select_alpha(ΣZ, √(2·cutoff_rho_hartree))`` 自动选取（与 ``_reference._calc_forces``
-        同一规则）。``alpha <= 0``（含 MCP tool 缺省 0.0）= **自动哨兵**，精确镜像 C++
-        ``src/scf/ewald.cpp:526`` 的 ``!(splitting > 0.0)``（threads/mpi 同语义）：直接解析为
-        上述规则值，不另校验；只有 ``alpha > 0`` 才要求与规则值 ``isclose``（rel_tol=1e-12），
-        不匹配即 ``ValueError``（**不静默忽略**一个会改变 Ewald 分裂的参数）。
+        25e-2c 起**全程 device 链**（ADR-0052 A3.5；路线 (b) 消费驻留 P + F 组径向槽 + 驻留
+        形状因子/密度，零 host G 规模重算）：
+
+        - 局域/NLCC form-factor 力：``density_g``/``vxc_g`` 用 cuFFT 就地填 device 槽（G3，复用
+          :func:`adm.scf.planewave_gpu.fft_grid_to_g`），乘驻留 ``vloc_form_factor``/``core_form_factor``
+          走 :func:`adm.scf.forces_gpu.calc_form_factor_force`（G2）；
+        - KB 非局域力：消费驻留 ``kb_p(ik)`` 的物种列块（KB 列序）+ 逐物种耦合块 ``kb_c_block`` +
+          ``g_shifted``/``wfc``，``(G+k)`` 梯度收缩走
+          :func:`adm.scf.forces_gpu.calc_nonlocal_force_at_k`（G1；**不重算 β̂/SBT/球谐/相位**）；
+        - Ewald 项：几何小表（cell/positions/charges）委托**冻结** numpy 参考
+          :func:`adm.scf.forces.calc_force_ewald`（小表豁免；不属 device 快照→host 重算面）。
+
+        通道布局（l 升序 → m −l..+l → atom 升序 → projector）与原子聚簇序由 mapping 元数据
+        （:func:`adm.session._gpu.pwproj.species_channel_layout`）给出；l≥2 消费侧拒绝
+        （A3.6）。``alpha`` 按 ``_select_alpha(ΣZ, √(2·cutoff_rho_hartree))`` 自动选取（与
+        ``_reference._calc_forces`` 同一规则）。``alpha <= 0``（含 MCP tool 缺省 0.0）= **自动
+        哨兵**，精确镜像 C++ ``src/scf/ewald.cpp:526`` 的 ``!(splitting > 0.0)``（threads/mpi
+        同语义）：直接解析为上述规则值，不另校验；只有 ``alpha > 0`` 才要求与规则值
+        ``isclose``（rel_tol=1e-12），不匹配即 ``ValueError``（**不静默忽略**一个会改变 Ewald
+        分裂的参数）。
 
         〔superseded by ADR-0030 A2，2026-12-13：旧陈述的 ``√(2·4·cutoff_rho)`` 把 NCPP 的
         4×（密度截断 = 4·波函数截断）在 caller 侧又乘了一次——``cutoff_rho_hartree`` 已是密度
         截断，下游 convention-agnostic。本轨与能量侧/线程轨同规则 ⇒ 同一 (α, g_max) 参数对。〕
         """
         workspace = self._open_workspace()
-        workspace.require("forces")
+        workspace.require("setup", "eigensolve", "kb", "forces")
+        require_pwproj_ready(self.pwproj_ready, "forces")
         require_pwproj_a_route(self, "forces")
         mapping = session_mapping(self)
         layout = self._layout
+        cupy = workspace.cupy
         cutoff_rho = float(workspace.cutoff_rho_hartree)
         charges = np.asarray(self.charges(), dtype=np.float64)
         expected = float(_select_alpha(float(np.sum(charges)), math.sqrt(2.0 * cutoff_rho)))
@@ -363,57 +381,88 @@ class HotOps:
             )
         index = np.asarray(species_index, dtype=np.int32).reshape(-1)
         momenta = [np.asarray(item, dtype=np.int32).reshape(-1) for item in angular_by_species]
-        if len(momenta) != workspace.nspecies:
+        species_count = int(workspace.nspecies)
+        if len(momenta) != species_count:
             raise ValueError(
                 f"angular_by_species 的物种数 {len(momenta)} 须等于 allocate_forces 的 "
-                f"{workspace.nspecies}"
+                f"{species_count}"
             )
-        betas = []
-        dij = []
-        mesh_r = []
-        mesh_rab = []
-        vloc = []
-        core = []
-        for kappa in range(workspace.nspecies):
-            angular = momenta[kappa]
-            betas_k, dij_k, radius_k, weights_k = species_kb_inputs(
-                workspace, mapping, kappa, angular
+        occupied_by_k = [np.asarray(item, dtype=np.float64).reshape(-1) for item in occupations_by_k]
+        weights_by_k = np.asarray(kweights, dtype=np.float64).reshape(-1)
+        if not len(occupied_by_k) == int(layout.nk) == int(weights_by_k.size):
+            raise ValueError(
+                f"occupations_by_k({len(occupied_by_k)}) / kweights({weights_by_k.size}) / "
+                f"nk({int(layout.nk)}) 须同长"
             )
-            betas.append(betas_k)
-            dij.append(dij_k)
-            mesh_r.append(radius_k)
-            mesh_rab.append(weights_k)
-            vloc.append(np.asarray(self.vloc_form_factor(kappa), dtype=np.complex128))
-            core.append(
-                None
-                if int(workspace.presence[kappa]) == 0
-                else np.asarray(self.core_form_factor(kappa), dtype=np.complex128)
-            )
-        bands = [
-            np.array(self.wfc(ik)[: int(np.asarray(occupation).size)])
-            for ik, occupation in enumerate(occupations_by_k)
-        ]
-        shifted = [self.g_shifted(ik) for ik in range(int(layout.nk))]
-        result = calc_forces(
-            layout.lattice,
-            self.positions(),
-            float(layout.volume),
-            layout.g_cart,
-            layout.grid_shape,
-            np.asarray(self.rho_grid(), dtype=np.float64),
-            np.asarray(self.vxc_grid(), dtype=np.float64),
-            vloc,
-            core,
-            betas,
-            dij,
-            mesh_r,
-            mesh_rab,
-            bands,
-            [np.asarray(item, dtype=np.float64) for item in occupations_by_k],
-            shifted,
-            np.asarray(kweights, dtype=np.float64),
-            charges,
-            cutoff_rho,
-            species_index=index,
+        # mapping 是通道序/原子聚簇序权威（ADR-0055 D1）：species_index 与逐投影子 l 表须对账。
+        cluster = np.concatenate(
+            [np.full(count, kappa, dtype=np.int32) for kappa, count in enumerate(mapping.atoms_per_type)]
         )
-        return self._status("ForcesStatus", "OK"), np.asarray(result, dtype=np.float64)
+        if not np.array_equal(index, cluster):
+            raise ValueError(
+                "species_index 与 mapping 物种聚簇序不一致（kb_p 物种列块前提；禁错位读 P）"
+            )
+        layouts = [species_channel_layout(mapping, kappa) for kappa in range(species_count)]
+        for kappa, (_atoms, _channels, levels) in enumerate(layouts):
+            if not np.array_equal(momenta[kappa], levels):
+                raise ValueError(
+                    f"物种 {kappa} 的 angular_by_species {momenta[kappa].tolist()} != "
+                    f"mapping 通道 l 表 {levels.tolist()}"
+                )
+        volume = float(layout.volume)
+        grid_shape = layout.grid_shape
+        presence_mask = np.asarray(workspace.presence, dtype=np.uint8)
+        needs_vxc = bool(np.any(presence_mask))
+        if needs_vxc:
+            workspace.require("potential")
+        positions = cupy.asnumpy(workspace.array("positions"))  # 小表 (natom, 3)
+        force = np.zeros((positions.shape[0], 3), dtype=np.float64)
+        # G3：驻留 rho_grid/vxc_grid 的 cuFFT 就地落 device 中间量槽（零 G 规模搬运）。
+        density_g = workspace.array("density_g")
+        density_g[...] = fft_grid_to_g(workspace.array("rho_grid"), grid_shape)
+        if needs_vxc:
+            workspace.array("vxc_g_forces")[...] = fft_grid_to_g(
+                workspace.array("vxc_grid"), grid_shape
+            )
+        g_cart = workspace.array("g_cart")
+        for kappa, (atom_count, _channels, _levels) in enumerate(layouts):
+            mask = index == kappa
+            subset = positions[mask]
+            force[mask] += forces_gpu.calc_form_factor_force(
+                subset, g_cart, density_g, workspace.array("vloc_form_factor", kappa), volume
+            )
+            if int(presence_mask[kappa]) != 0:
+                force[mask] += forces_gpu.calc_form_factor_force(
+                    subset,
+                    g_cart,
+                    workspace.array("vxc_g_forces"),
+                    workspace.array("core_form_factor", kappa),
+                    volume,
+                )
+        # G1/G6：KB 非局域力（逐 k × 逐物种，消费驻留 P 的物种列块 + 耦合块）。
+        offsets = mapping.type_column_offsets
+        for ik, occupied in enumerate(occupied_by_k):
+            if occupied.size == 0:
+                continue
+            coefficients = workspace.array("wfc", ik)[: occupied.size]
+            projectors = workspace.array("kb_p", ik)
+            q_cart = workspace.array("g_shifted", ik)
+            occupation = cupy.asarray(occupied)
+            weight = float(weights_by_k[ik])
+            for kappa, (atom_count, channels, _levels) in enumerate(layouts):
+                begin, stop = int(offsets[kappa]), int(offsets[kappa + 1])
+                rank = stop - begin
+                coupling = workspace.array("kb_c_block", kappa).reshape(rank, rank)
+                force[index == kappa] += forces_gpu.calc_nonlocal_force_at_k(
+                    coefficients,
+                    projectors[:, begin:stop],
+                    coupling,
+                    q_cart,
+                    atom_count,
+                    channels,
+                    occupation,
+                    weight,
+                    volume,
+                )
+        force += calc_force_ewald(layout.lattice, positions, charges, cutoff_rho)
+        return self._status("ForcesStatus", "OK"), force

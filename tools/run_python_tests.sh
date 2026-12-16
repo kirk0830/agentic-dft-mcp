@@ -249,6 +249,7 @@ subprocess_dirs=(
     tests/python/test_gpu_fft.py
     tests/python/test_gpu_hpsi.py
     tests/python/test_gpu_pwproj.py
+    tests/python/test_gpu_forces_stress.py
 )
 ignore_args=()
 for target in "${subprocess_dirs[@]}"; do

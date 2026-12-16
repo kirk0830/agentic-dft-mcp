@@ -13,10 +13,12 @@
 - 会话内**唯一**的数值组合是三个 C++ 核在 GPU 上没有对应 entry 的两段胶水
   （``rho_from_wfc`` 的 ``Σ f|ψ|²`` 与 ``potential_grid`` 的 ``V(G) = (vh + fft(vxc)) + vloc``
   → ``V(r)``）；两段各自逐行对照冻结实现并在方法 docstring 注明锚点。
-- ``forces`` 在 GPU 上没有 cupy 原语：按「驻留快照 → 冻结的 numpy Hellman-Feynman 核
-  （``adm.scf.forces.calc_forces``）」组织，物理仍只有那一份实现。
-- 七个 ``stress_*`` 与 ``forces`` 同一模式（**无 cupy 应力核**）：驻留量 + host staging → 冻结的
-  numpy 解析核（``adm.scf.stress_analytic``）；能量标量由调用方给并按对角替换，见 ``_gpu/stress.py``。
+- ``forces``（25e-2c，ADR-0052 A3.5）消费驻留设备场（``kb_p``/形状因子/密度）与 F 组径向槽，
+  在 device 上跑 :mod:`adm.scf.forces_gpu` 的导数类新核（局域/NLCC form factor 力、KB
+  ``(G+k)`` 梯度收缩）；冻结的 numpy 参考 ``adm.scf.forces`` 保留作交叉验证与 Ewald 几何小表项。
+- 七个 ``stress_*`` 在 device 上就地消费 staging/驻留场（:mod:`adm.scf.stress_gpu` 设备核）；
+  能量标量由调用方给并按对角替换，见 ``_gpu/stress.py``；冻结的 numpy 解析核
+  （``adm.scf.stress_analytic``）保留作交叉验证基准。
 
 **视图 = 快照 + 别名刷新**（与 MPI 轨同源）：访问器每次 ``cupy.asnumpy`` 交出**新 numpy 副本**，
 仍存活的副本登记在 ``self._live``（weakref），驻留场被核写入后就地刷新——从而复现 threads 轨

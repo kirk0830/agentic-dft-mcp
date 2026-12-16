@@ -1,17 +1,19 @@
-"""``GpuSession`` 的应力原语段（同形面）：逐物种 device staging → 冻结的 numpy 解析核。
+"""``GpuSession`` 的应力原语段（同形面）：device staging + device 应力核（25e-2c）。
 
-GPU 轨**没有 cupy 应力核**（卡面明令，勿建）：七个 ``stress_*`` 原语按 ``hotops.forces`` 的同一
-模式组织——staging 表在 device 驻留（``GpuWorkspace.stress``，逐物种槽位），消费时经**显式**
-``cupy.asnumpy`` 取 host 副本交给 :mod:`adm.scf.stress_analytic` 的冻结解析核，物理仍只有那一份
-实现（ADR-0019 不复制公式）。与 threads/MPI 轨的差别只有边角量来源：
+25e-2c 起七个 ``stress_*`` 原语在**设备上就地算**（:mod:`adm.scf.stress_gpu` 的 cupy 核），
+消费**驻留 device 数组**（staging 的 ``g_cart``/``g_squared``/``structure_factor``/``vxc_g``/
+Ewald 三表 + 驻留 ``rho_g``/``rho_grid``/``wfc``/``kb_p``/``kb_c_block`` + F 组径向小表
+``pwproj_radial``/``pwproj_grid_radius``/``pwproj_grid_weights``），**零 G 规模 host↔device
+往返**（ADR-0053 D1）；只有小归约量（(3,3) 项、能量标量、O(nband·rank) becp）回到 host。
+冻结的 numpy 参考 :mod:`adm.scf.stress_analytic` 保留作交叉验证基准（ADR-0052 A3.5/A3.7）。
+与 threads/MPI 轨的差别只有边角量来源：
 
 - **能量标量**（E_H / E_xc / E_loc,κ / E_rec / E_cc,κ）由调用方给（与本 session 同一 ρ 场）。C++ 核
-  只把它们放**对角**（``−E/Ω``，XC 为 ``+(E_xc−∫v_xcρ_val)/Ω``）；参考核会从场重算同一标量，
+  只把它们放**对角**（``−E/Ω``，XC 为 ``+(E_xc−∫v_xcρ_val)/Ω``）；设备核会从场重算同一标量，
   故本层按 ``σ += I·(E_given − E_internal)·s/Ω`` 做**对角替换**（``s`` = ＋1 仅 XC）——两个标量
   相同时逐位无差，不同时以调用方为准（与 threads 轨同一口径）。
-- **becp**（``kb_overlap``）：参考核自己从 ``kb_p`` 重算 ``becp = c†P``（无注入口），故本层把调用
-  方给的值与重算值对照，不一致即 ``ValueError``——不静默忽略一个会改变结果的入参（与
-  ``hotops.forces`` 的 α 一致性检查同一条纪律）。
+- **becp**（``kb_overlap``）：设备核自己从驻留 ``kb_p`` 重算 ``becp = c†P``（device matmul，G6），
+  故本层把调用方给的值与重算值对照，不一致即 ``ValueError``——不静默忽略一个会改变结果的入参。
 
 **多物种**（18c，ADR-0042 D7）：逐物种访问器/写点带 ``kappa``（缺省 0 = 单物种退化，既有调用逐字
 不变），与 threads 轨逐项同形（ADR-0030 A1）；逐物种调核累加在共享驱动层
@@ -25,7 +27,8 @@ GPU 轨**没有 cupy 应力核**（卡面明令，勿建）：七个 ``stress_*`
 
 **范围**（同 ``stress.h``）：``nspin=1`` / LDA（``lda_pz``）/ NCPP / 任意物种数；NLCC 项实验性。
 18f 起另有三项**自旋/GGA XC** 原语（``stress_xc_spin`` / ``stress_gga_flux`` / ``stress_flux_spin``，
-per-channel 场由调用方给），同样委托 :mod:`adm.scf.stress_xc_spin` 的冻结 numpy 参考核。
+per-channel 场由调用方给——函数开发式字段输入，非驻留 G 场），仍委托
+:mod:`adm.scf.stress_xc_spin` 的冻结 numpy 参考核（不在 25e-2c 的 G 规模驻留场消费面内）。
 """
 
 from __future__ import annotations
@@ -34,19 +37,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from adm.scf.hamiltonian_gpu import calc_kb_factorization
-from adm.scf.potential import calc_exc_vxc_lda_pz, calc_vloc
-from adm.scf.stress_analytic import (
-    _local_radial,
-    calc_stress_ewald_analytic,
-    calc_stress_hartree_analytic,
-    calc_stress_kinetic_analytic,
-    calc_stress_local_analytic,
-    calc_stress_nlcc_analytic,
-    calc_stress_nonlocal_analytic,
-    calc_stress_xc_analytic,
-    voigt,
-)
+from adm.scf import stress_gpu
+from adm.scf.stress_analytic import STRAIN_COMPONENTS, _local_radial, voigt
 from adm.scf.stress_xc_spin import (
     calc_stress_flux_spin as calc_stress_flux_spin_kernel,
     calc_stress_gga_flux as calc_stress_gga_flux_kernel,
@@ -55,8 +47,8 @@ from adm.scf.stress_xc_spin import (
 
 from .._guard import require_pwproj_a_route, require_pwproj_ready
 from .._pwproj import session_mapping
-from .._stress import _ewald_reciprocal_energy, core_radial_tables
-from .pwproj import channel_count, species_kb_data, species_kb_rank
+from .._stress import core_radial_tables
+from .pwproj import channel_count, species_channel_layout, species_kb_rank
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -142,22 +134,6 @@ def _diagonal_swap(matrix: NDArray, given: float, internal: float, volume: float
                    sign: float) -> NDArray:
     """把参考核重算的对角能量标量替换成调用方给的（核只在对角消费能量标量）。"""
     return matrix + np.eye(3) * (float(given) - float(internal)) * float(sign) / float(volume)
-
-
-def _hartree_energy(rho_g: NDArray, g_cart: NDArray, volume: float) -> float:
-    """``E_H = 2πΩΣ_{G≠0}|ρ(G)|²/G²``（``stress.h`` 口径；``G = 0`` 由背景中性化吸收）。"""
-    squared = np.einsum("gi,gi->g", g_cart, g_cart)
-    alive = squared > 0.0
-    return float(
-        2.0 * np.pi * float(volume) * np.sum(np.abs(rho_g[alive]) ** 2 / squared[alive])
-    )
-
-
-def _xc_energy(rho_grid: NDArray, volume: float) -> float:
-    """``E_xc = (Ω/npt)Σ ε_xc(ρ)·ρ``（生产口径 ``_calc_energy_terms`` 的 ``xc`` 键）。"""
-    valence = np.asarray(rho_grid, dtype=np.float64)
-    exc, _ = calc_exc_vxc_lda_pz(valence)
-    return float(float(volume) / float(valence.size) * np.sum(exc * valence))
 
 
 class StressOps:
@@ -377,18 +353,17 @@ class StressOps:
     def stress_kinetic(
         self, ik: int, occupation: NDArray[np.float64]
     ) -> tuple[object, NDArray[np.float64]]:
-        """① 动能单 k 项；返回 (status, stress_6[6] Hartree/Bohr³)。``occupation`` = f_nk（未乘 k 权重）。"""
+        """① 动能单 k 项（device 核）；返回 (status, stress_6[6] Hartree/Bohr³)。``occupation`` = f_nk。"""
         workspace, _staging = self._stress_context()
         key = self._check_ik(ik, "stress_kinetic")
         occupied = _band_occupation(occupation, workspace.nband)
-        state = {
-            "coefficients": self._snapshot("wfc", key)[: occupied.size],
-            "occupation": occupied,
-            "g_shifted": self._snapshot("g_shifted", key),
-            # k 权重只在 Python 乘（C++ 核内不含）⇒ 单 k 口径 k_weight = 1。
-            "k_weight": 1.0,
-        }
-        matrix = calc_stress_kinetic_analytic([state], float(self.volume))
+        matrix = stress_gpu.calc_kinetic(
+            workspace.array("wfc", key)[: occupied.size],
+            workspace.cupy.asarray(occupied),
+            workspace.array("g_shifted", key),
+            1.0,  # k 权重只在 Python 乘（核内不含）⇒ 单 k 口径 k_weight = 1。
+            float(self.volume),
+        )
         return self._stress_ok(), voigt(matrix)
 
     def stress_nonlocal(
@@ -399,11 +374,12 @@ class StressOps:
         kb_overlap: NDArray[np.complex128],
         kappa: int = 0,
     ) -> tuple[object, NDArray[np.float64]]:
-        """⑤ KB 非局域单 k 项（物种 ``kappa``）；``kb_overlap`` = becp_κ ``(nb_occ, rank_κ)``。
+        """⑤ KB 非局域单 k 项（device 核，物种 ``kappa``）；``kb_overlap`` = becp_κ ``(nb_occ, rank_κ)``。
 
-        参考核无 becp 注入口（自己由 ``kb_p`` 重算），故这里把调用方值与重算值对照，不一致即
-        ``ValueError``（不静默忽略）。重算只用**该物种**的原子子集/β/D_κ（与 ``kb_p`` 的物种-major
-        列块同序），故物种间不串相位。
+        消费驻留 ``kb_p(ik)`` 的物种列块（KB 列序）+ 耦合块 ``kb_c_block(κ)`` + F 组径向 device
+        槽：``becp = c†P`` 与 ``∂P/∂ε``（G4 径向导数 ``R_p'`` + G5 球谐应变导数 + G6 收缩）全在
+        device 上算（不重算 β̂/球谐/相位）。设备核自己重算 becp，故这里把调用方值与重算值对照，
+        不一致即 ``ValueError``（不静默忽略）。
         """
         workspace, _staging = self._stress_context()
         key = self._check_ik(ik, "stress_nonlocal")
@@ -411,59 +387,90 @@ class StressOps:
         require_pwproj_ready(self.pwproj_ready, "stress_nonlocal")
         require_pwproj_a_route(self, "stress_nonlocal")
         occupied = _band_occupation(occupation, workspace.nband)
-        angular = _species_angular(
-            angular_by_species, self.stress_species_projector_count(slot), slot
-        )
-        overlap = _kb_overlap(kb_overlap, occupied.size, self.stress_species_kb_rank(slot))
-        positions = _to_host(workspace, workspace.stress.slot("positions", slot), np.float64)
-        kb_data = species_kb_data(
-            workspace, session_mapping(self), angular, slot, positions
-        )
-        coefficients = self._snapshot("wfc", key)[: occupied.size]
-        shifted = self._snapshot("g_shifted", key)
-        betas, coupling, positions, radius, weights, _momenta = kb_data
-        projectors, _ = calc_kb_factorization(betas, coupling, positions, shifted, radius, weights)
-        recomputed = coefficients @ np.conj(np.asarray(projectors, dtype=np.complex128))
+        mapping = session_mapping(self)
+        atom_count, channel_layout, levels = species_channel_layout(mapping, slot)
+        angular = _species_angular(angular_by_species, channel_count(mapping, slot), slot)
+        if not np.array_equal(angular, levels):
+            raise ValueError(
+                f"物种 {slot} 的 angular_by_species {angular.tolist()} != mapping 通道 l 表 "
+                f"{levels.tolist()}"
+            )
+        rank = self.stress_species_kb_rank(slot)
+        overlap = _kb_overlap(kb_overlap, occupied.size, rank)
+        offsets = mapping.type_column_offsets
+        begin, stop = int(offsets[slot]), int(offsets[slot + 1])
+        if stop - begin != rank:
+            raise ValueError(f"物种 {slot} 的 mapping 列块长 {stop - begin} != rank_κ {rank}")
+        cupy = workspace.cupy
+        coefficients = workspace.array("wfc", key)[: occupied.size]
+        projectors = workspace.array("kb_p", key)[:, begin:stop]
+        q_cart = workspace.array("g_shifted", key)
+        coupling = workspace.array("kb_c_block", slot).reshape(rank, rank)
+        positions = workspace.stress.slot("positions", slot)
+        if tuple(positions.shape) != (atom_count, 3):
+            raise ValueError(
+                f"物种 {slot} 的 staging positions 形状 {tuple(positions.shape)} != "
+                f"({atom_count}, 3)"
+            )
+        occupation_device = cupy.asarray(occupied)
+        becp = stress_gpu.calc_kb_overlap(coefficients, projectors)
+        recomputed = np.asarray(cupy.asnumpy(becp), dtype=np.complex128)
         scale = max(float(np.max(np.abs(recomputed))) if recomputed.size else 0.0, 1.0)
         if float(np.max(np.abs(overlap - recomputed))) > _OVERLAP_TOL * scale:
             raise ValueError(
                 "kb_overlap 与驻留 kb_p/wfc 重算的 becp 不一致（becp = c†P 须由本 session 的驻留量"
-                "收缩得到；GPU 轨的参考核对 becp 无注入口）"
+                "收缩得到；GPU 轨的核对 becp 无注入口）"
             )
-        state = {
-            "coefficients": coefficients,
-            "occupation": occupied,
-            "g_shifted": shifted,
-            "k_weight": 1.0,
-        }
-        matrix = calc_stress_nonlocal_analytic([state], kb_data, float(self.volume))
+        radial, radial_derivative = stress_gpu.calc_kb_radial_tables(
+            workspace.array("pwproj_radial", slot),
+            workspace.array("pwproj_grid_radius", slot),
+            workspace.array("pwproj_grid_weights", slot),
+            channel_layout,
+            q_cart,
+        )
+        energy = stress_gpu.calc_bilinear(becp, becp, coupling, occupation_device)
+        volume = float(self.volume)
+        inverse_volume_squared = 1.0 / volume**2
+        matrix = np.zeros((3, 3), dtype=np.float64)
+        for row, column in STRAIN_COMPONENTS:
+            derivative = stress_gpu.calc_projector_strain_derivative(
+                channel_layout, positions, q_cart, radial, radial_derivative, row, column
+            )
+            dbecp = stress_gpu.calc_kb_overlap(coefficients, derivative)
+            flux = stress_gpu.calc_bilinear(dbecp, becp, coupling, occupation_device)
+            contribution = (-float(row == column) * energy + 2.0 * flux) * inverse_volume_squared
+            matrix[row, column] += contribution
+            if row != column:
+                # 剪切分量同样属于 (column, row)（应力张量对称；同 numpy 参考的镜像填法）。
+                matrix[column, row] += contribution
         return self._stress_ok(), voigt(matrix)
 
     def stress_hartree(self, hartree_energy: float) -> tuple[object, NDArray[np.float64]]:
-        """② Hartree 全局项（``hartree_energy`` = E_H，Hartree）；返回 (status, stress_6[6])。"""
-        workspace, _staging = self._stress_context()
+        """② Hartree 全局项（device 核，``hartree_energy`` = E_H）；返回 (status, stress_6[6])。"""
+        workspace, staging = self._stress_context()
         workspace.require("setup")
         volume = float(self.volume)
-        g_cart = self.stress_g_cart()
-        rho_g = self._snapshot("rho_g")
-        matrix = calc_stress_hartree_analytic(rho_g, g_cart, volume)
-        internal = _hartree_energy(rho_g, g_cart, volume)
+        matrix, internal = stress_gpu.calc_hartree(
+            workspace.array("rho_g"),
+            staging.g_cart,
+            staging.g_squared,
+            volume,
+            workspace.array("stress_weights"),
+        )
         return self._stress_ok(), voigt(
             _diagonal_swap(matrix, hartree_energy, internal, volume, -1.0)
         )
 
     def stress_xc(self, exchange_correlation_energy: float) -> tuple[object, NDArray[np.float64]]:
-        """③ XC(LDA) 全局项（``exchange_correlation_energy`` = E_xc）；返回 (status, stress_6[6])。
+        """③ XC(LDA-PZ) 全局项（device 核，``exchange_correlation_energy`` = E_xc）；返回 (status, 6)。
 
         GPU 轨没有芯密度驻留槽位（NLCC 的 ``E_xc`` 需 ``ρ_total``），故本原语按**无 NLCC** 的
-        ``ρ_val`` 口径算积分（与 ``init_stress_staging(use_nlcc=True)`` 不混用）。
+        ``ρ_val`` 口径算积分（PZ 泛函在 device 上从驻留 ``rho_grid`` 现算）。
         """
         workspace, _staging = self._stress_context()
         workspace.require("potential")
         volume = float(self.volume)
-        rho_grid = self._snapshot("rho_grid")
-        matrix = calc_stress_xc_analytic(rho_grid, volume)
-        internal = _xc_energy(rho_grid, volume)
+        matrix, internal = stress_gpu.calc_xc(workspace.array("rho_grid"), volume)
         return self._stress_ok(), voigt(
             _diagonal_swap(matrix, exchange_correlation_energy, internal, volume, 1.0)
         )
@@ -476,7 +483,7 @@ class StressOps:
         ``Z`` 取**该物种**的 ``stress_valence_charge(kappa)``（``V_loc,κ`` 的 ``G = 0`` 分量与
         ``E_loc,κ`` 同源）——禁取原子 0 的电荷（混合 Z 构型下是错值）。
         """
-        workspace, _staging = self._stress_context()
+        workspace, staging = self._stress_context()
         workspace.require("setup")
         slot = int(kappa)
         require_pwproj_ready(self.pwproj_ready, "stress_local")
@@ -484,9 +491,8 @@ class StressOps:
         volume = float(self.volume)
         mesh_r = _host(workspace, "pwproj_grid_radius", slot)
         mesh_rab = _host(workspace, "pwproj_grid_weights", slot)
-        radial = self.stress_local_radial(slot)
-        factor = self.stress_structure_factor(slot)
-        charge = float(self.stress_valence_charge(slot).ravel()[0])
+        radial = _to_host(workspace, staging.slot("local_radial", slot), np.float64)
+        charge = float(_to_host(workspace, staging.slot("valence_charge", slot)).ravel()[0])
         table = _local_radial(
             {
                 "grid_radius": mesh_r,
@@ -495,11 +501,15 @@ class StressOps:
                 "valence_charge": charge,
             }
         )
-        rho_g = self._snapshot("rho_g")
-        g_cart = self.stress_g_cart()
-        matrix = calc_stress_local_analytic(g_cart, rho_g, factor, table, volume)
-        internal = _local_energy(
-            g_cart, rho_g, factor, mesh_r, mesh_rab, radial, volume, charge
+        matrix, internal = stress_gpu.calc_local(
+            staging.g_cart,
+            staging.g_squared,
+            workspace.array("rho_g"),
+            staging.slot("structure_factor", slot),
+            table,
+            volume,
+            workspace.array("stress_g_norm"),
+            workspace.array("stress_weights"),
         )
         return self._stress_ok(), voigt(
             _diagonal_swap(matrix, local_energy, internal, volume, -1.0)
@@ -508,23 +518,26 @@ class StressOps:
     def stress_nlcc(
         self, nlcc_energy: float, kappa: int = 0
     ) -> tuple[object, NDArray[np.float64]]:
-        """⑦ NLCC 芯密度全局项（实验性，物种 ``kappa``，``nlcc_energy`` = E_cc,κ）；返回 (status, 6)。"""
-        workspace, _staging = self._stress_context()
+        """⑦ NLCC 芯密度全局项（device 核，实验性，物种 ``kappa``，``nlcc_energy`` = E_cc,κ）。"""
+        workspace, staging = self._stress_context()
         slot = int(kappa)
         require_pwproj_ready(self.pwproj_ready, "stress_nlcc")
         require_pwproj_a_route(self, "stress_nlcc")
         core = core_radial_tables(
             _host(workspace, "pwproj_grid_radius", slot),
             _host(workspace, "pwproj_grid_weights", slot),
-            self.stress_core_radial(slot),
+            _to_host(workspace, staging.slot("core_radial", slot), np.float64),
         )
-        matrix = calc_stress_nlcc_analytic(
-            self.stress_g_cart(),
-            self.stress_vxc_g(),
-            self.stress_structure_factor(slot),
+        matrix = stress_gpu.calc_nlcc(
+            staging.g_cart,
+            staging.g_squared,
+            staging.vxc_g,
+            staging.slot("structure_factor", slot),
             core,
             float(nlcc_energy),
             float(self.volume),
+            workspace.array("stress_g_norm"),
+            workspace.array("stress_weights"),
         )
         return self._stress_ok(), voigt(matrix)
 
@@ -550,21 +563,18 @@ class StressOps:
                 "（表由 init_stress_staging 按 ewald 参考填）"
             )
         volume = float(self.volume)
-        reference = {
-            "alpha": float(staging.alpha),
-            "g_cart": _to_host(workspace, staging.ewald_g_cart[:g_rows], np.float64).reshape(-1, 3),
-            "g_squared": _to_host(workspace, staging.ewald_g_squared[:g_rows], np.float64),
-            "s_ion": _to_host(workspace, staging.ewald_structure_factor[:g_rows], np.complex128),
-            "pair_vectors": _to_host(workspace, staging.pair_vectors[:pair_rows], np.float64),
-            "pair_distances": _to_host(workspace, staging.pair_distances[:pair_rows], np.float64),
-            "pair_charge_products": _to_host(
-                workspace, staging.pair_charge_products[:pair_rows], np.float64
-            ),
-            "total_charge": float(total_charge),
-            "volume": volume,
-        }
-        matrix = calc_stress_ewald_analytic(reference)
-        internal = _ewald_reciprocal_energy(reference)
+        # 倒空间 G 球（G 规模）在 device 上算；实空间 pair 项是 O(natom²) 小表 ⇒ host 小表豁免。
+        matrix, internal = stress_gpu.calc_ewald(
+            staging.ewald_g_cart[:g_rows],
+            staging.ewald_g_squared[:g_rows],
+            staging.ewald_structure_factor[:g_rows],
+            float(staging.alpha),
+            volume,
+            _to_host(workspace, staging.pair_vectors[:pair_rows], np.float64).reshape(-1, 3),
+            _to_host(workspace, staging.pair_distances[:pair_rows], np.float64),
+            _to_host(workspace, staging.pair_charge_products[:pair_rows], np.float64),
+            float(total_charge),
+        )
         return self._stress_ok(), voigt(
             _diagonal_swap(matrix, ewald_reciprocal_energy, internal, volume, -1.0)
         )
@@ -688,24 +698,5 @@ class StressOps:
 
 
 def _host(workspace: GpuWorkspace, name: str, index: int | None = None) -> NDArray:
-    """驻留 device 槽 → host numpy 副本（冻结解析核吃 numpy；同 ``ViewAccessors`` 的快照口径）。"""
+    """驻留 device 槽 → host numpy 副本（**小表**口径：径向网格/权重等；同 ``ViewAccessors``）。"""
     return _to_host(workspace, workspace.array(name, index), np.float64)
-
-
-def _local_energy(g_cart, rho_g, structure_factor, mesh_r, mesh_rab, local_radial, volume,
-                  valence_charge) -> float:
-    """``E_loc,κ = Ω·Re⟨ρ, V_loc,κ(G)·S_κ(G)⟩``（生产口径 ``_calc_energy_terms`` 的 ``vloc`` 逐物种分解）。
-
-    ``V_loc,κ(G)`` 由冻结的 :func:`adm.scf.potential.calc_vloc` 给（含 ``G = 0`` 的 ``α_Z,κ`` 分量）——
-    与 SCF 哈密顿量用的是同一个函数，故这也就是 C++ 核内部那个对角标量。
-    """
-    local_g = calc_vloc(
-        g_cart,
-        structure_factor,
-        np.asarray(mesh_r, dtype=np.float64),
-        np.asarray(mesh_rab, dtype=np.float64),
-        np.asarray(local_radial, dtype=np.float64),
-        float(volume),
-        float(valence_charge),
-    )
-    return float(float(volume) * np.real(np.sum(np.conj(rho_g) * local_g)))

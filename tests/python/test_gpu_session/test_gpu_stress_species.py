@@ -8,7 +8,8 @@
 2. ``python/adm/session/_gpu/workspace.py:allocate_stress``：逐物种 staging 槽位（device 驻留）与
    ``residency_bytes`` 诊断里的**逐物种增量**。
 3. 共享驱动层 :mod:`adm.session._stress_species`（18b 交付）在 GPU 轨上走通：``stress_terms`` 按
-   物种数分派 → 逐物种调核 → ``(3, 3)`` 累加（**零新公式**：三项仍只有一份冻结实现）。
+   物种数分派 → 逐物种调核 → ``(3, 3)`` 累加（25e-2c 起逐物种原语在 device 上算
+   :mod:`adm.scf.stress_gpu`，冻结 numpy 核作对照参考；无第二套公式）。
 
 **期望值来源（三条腿，互不引用被测装配的数值）**
 

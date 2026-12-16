@@ -15,9 +15,12 @@
 ``pwproj_p`` G 规模槽，单物种（置换表覆盖全 pwproj 列块）时由 ``kb_p(ik)`` 逆列序纯索引还原
 （沿 MPI 25e-1b 口径），多物种明确拒。``pwproj(ik)`` 独立原语按映射列序覆盖写 ``kb_p(ik)``。
 
-**forces/stress 的 F 组小表源**（25e-2b D→F 切换）：``species_kb_inputs`` / ``species_kb_data``
-给 ``hotops.forces`` 与 ``_gpu/stress.py`` 的保留 host 重算提供 F 组径向小表 + 由逐物种耦合块
-``kb_c_block`` 按 mapping 元数据还原的 ``D_ij``（D 组径向槽三轨零装填）。
+**forces/stress 的通道布局元数据**（25e-2c 消费层 device 化）：``species_channel_layout`` 从
+mapping 交出物种 ``κ`` 的 ``(natom_κ, ((l, nrdl), ...), 逐投影子 l 表)``——KB 列块序
+（l 升序 → m −l..+l → atom 升序 → projector/ζ 升序）的显式布局，供 ``hotops.forces`` 与
+``_gpu/stress.py`` 的 device 核消费驻留 ``kb_p``/``kb_c_block``/F 组径向槽（25e-2b 的 host
+重算助手 ``species_kb_inputs``/``species_kb_data``/``reconstruct_dij`` 随消费层迁移已删，
+机制 G 取代闭合；D 组径向槽三轨零装填不变，槽定义保留至 25e-3）。
 """
 
 from __future__ import annotations
@@ -41,17 +44,6 @@ def _host_array(workspace: GpuWorkspace, name: str, index: int | None) -> NDArra
     return np.asarray(workspace.cupy.asnumpy(workspace.array(name, index)), dtype=np.float64)
 
 
-def _mapping_channels(mapping: object, kappa: int) -> tuple[list[int], list[int]]:
-    """mapping 元数据 → 物种 ``kappa`` 的通道 ``(l 表, ζ 表)``（l 升序 → 每 l nrdl 个 irdl）。"""
-    momenta: list[int] = []
-    radial_indices: list[int] = []
-    for angular in mapping.angular_momenta_per_type[kappa]:
-        nrdl = int(mapping.radial_counts_per_type[kappa][angular])
-        momenta.extend([int(angular)] * nrdl)
-        radial_indices.extend(range(nrdl))
-    return momenta, radial_indices
-
-
 def channel_count(mapping: object, kappa: int) -> int:
     """物种 ``kappa`` 的通道数 ``Σ_l nrdl``（mapping 元数据，禁 D 槽反推）。"""
     return int(sum(int(count) for count in mapping.radial_counts_per_type[kappa].values()))
@@ -65,93 +57,29 @@ def species_kb_rank(mapping: object, kappa: int) -> int:
     return int(offsets[int(kappa) + 1]) - int(offsets[int(kappa)])
 
 
-def reconstruct_dij(
-    workspace: GpuWorkspace, mapping: object, kappa: int
-) -> NDArray[np.float64]:
-    """由逐物种耦合块 ``kb_c_block(kappa)`` + mapping 元数据还原 ``D_ij``（F 组同源）。
+def species_channel_layout(
+    mapping: object, kappa: int
+) -> tuple[int, tuple[tuple[int, int], ...], NDArray[np.int32]]:
+    """物种 ``kappa`` 的 KB 列块布局 ``(natom_κ, ((l, nrdl), ...), 逐投影子 l 表)``。
 
-    块内每个 ``(l, m, atom)`` 的 ζ×ζ 子块是 ``D_ij`` 同 l 连续段（``_kb_coupling_blocks`` 布局），
-    取该 l 段首块即得 ``D_ij`` 的该 l 子块（纯 copy，零数值）。
+    KB 列块序（mapping 规范序，ADR-0055 D1）是 l 升序 → m −l..+l → atom 升序 → projector/ζ
+    升序；故单个 ``l`` 通道占 ``(2l+1)·natom_κ·nrdl`` 连续列、内部 reshape 成
+    ``(2l+1, natom_κ, nrdl)`` 即可按原子归约（device 核的通道布局入参）。
+    逐投影子 l 表 = l 升序把每个 l 重复 nrdl 次（与调用方 ``angular_by_species[kappa]`` 对账，
+    不符即拒，禁静默错位）。
     """
     slot = int(kappa)
-    moments, _ = _mapping_channels(mapping, slot)
-    block = _host_array(workspace, "kb_c_block", slot)
-    rank = species_kb_rank(mapping, slot)
-    if block.size != rank * rank:
-        raise ValueError(
-            f"物种 {slot} 的 kb_c_block 长度 {block.size} != rank_κ² ({rank * rank})"
-        )
-    coupling = block.reshape(rank, rank)
-    dij = np.zeros((len(moments), len(moments)), dtype=np.float64)
-    atoms = int(mapping.atoms_per_type[slot])
-    cursor = 0
-    projector = 0
-    for angular in mapping.angular_momenta_per_type[slot]:
-        nrdl = int(mapping.radial_counts_per_type[slot][angular])
-        dij[projector : projector + nrdl, projector : projector + nrdl] = coupling[
-            cursor : cursor + nrdl, cursor : cursor + nrdl
-        ]
-        cursor += (2 * int(angular) + 1) * atoms * nrdl
-        projector += nrdl
-    if cursor != rank or projector != len(moments):
-        raise ValueError(f"物种 {slot} 耦合块秩 {cursor}/{projector} 与 mapping 不符")
-    return dij
-
-
-def species_kb_inputs(
-    workspace: GpuWorkspace,
-    mapping: object,
-    kappa: int,
-    angular: NDArray[np.integer],
-) -> tuple[list[dict], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
-    """物种 ``kappa`` 的 hosts 小表 ``(betas, dij, radius, weights)``（F 组小表源，禁 D 槽）。
-
-    ``betas`` 按调用方 ``angular``（逐投影子 l）切片 ``pwproj_radial``（F 组通道表）；``dij`` 由
-    ``kb_c_block`` + mapping 元数据还原；``radius``/``weights`` 取 ``pwproj_grid_*``。
-    """
-    slot = int(kappa)
-    moments = [int(value) for value in np.asarray(angular).reshape(-1)]
-    expected = len(workspace.pwproj_angular_by_species[slot])
-    if len(moments) != expected:
-        raise ValueError(
-            f"物种 {slot} 的角动量表长 {len(moments)} != F 组通道数 {expected}"
-        )
-    size = int(workspace.pwproj_radial_sizes[slot])
-    flat = _host_array(workspace, "pwproj_radial", slot)
-    if flat.size != len(moments) * size:
-        raise ValueError(
-            f"物种 {slot} 的 pwproj_radial 长度 {flat.size} != nchan·nmesh ({len(moments) * size})"
-        )
-    betas = [
-        {"radial": flat[slot_index * size : (slot_index + 1) * size],
-         "angular_momentum": moments[slot_index]}
-        for slot_index in range(len(moments))
-    ]
-    return (
-        betas,
-        reconstruct_dij(workspace, mapping, slot),
-        _host_array(workspace, "pwproj_grid_radius", slot),
-        _host_array(workspace, "pwproj_grid_weights", slot),
+    offsets = mapping.type_column_offsets
+    if not 0 <= slot < len(offsets) - 1:
+        raise ValueError(f"物种 {slot} 越界（mapping ntyp = {len(offsets) - 1}）")
+    channels = tuple(
+        (int(level), int(mapping.radial_counts_per_type[slot][level]))
+        for level in mapping.angular_momenta_per_type[slot]
     )
-
-
-def species_kb_data(
-    workspace: GpuWorkspace,
-    mapping: object,
-    angular: NDArray[np.integer],
-    kappa: int,
-    positions: NDArray[np.float64],
-) -> tuple:
-    """``_gpu/stress.py::_kb_data`` 的 F 组同源形态：``(betas, coupling, positions, r, w, l)``。"""
-    betas, coupling, radius, weights = species_kb_inputs(workspace, mapping, kappa, angular)
-    return (
-        betas,
-        coupling,
-        positions.reshape(-1, 3),
-        radius,
-        weights,
-        [int(value) for value in np.asarray(angular).reshape(-1)],
+    levels = np.asarray(
+        [level for level, count in channels for _ in range(count)], dtype=np.int32
     )
+    return int(mapping.atoms_per_type[slot]), channels, levels
 
 
 def _write_kb_projection(

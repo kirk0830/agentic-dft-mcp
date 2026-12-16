@@ -2,8 +2,8 @@
 
 对照基准有三处，都是既有的权威：
 
-- ``adm.session._gpu.fields.FIELDS``（31 项：GPU 轨的 **device** prepare 组映射，25e-2b 含
-  ``kb_c_block`` + pwproj 径向三场）；
+- ``adm.session._gpu.fields.FIELDS``（36 项：GPU 轨的 **device** prepare 组映射，25e-2b 含
+  ``kb_c_block`` + pwproj 径向三场，25e-2c 含 forces/stress 五个 device 中间量槽）；
 - ``adm.session._mpi.fields.FIELDS``（45 项：= registry 去掉 gpu-only ``potential_g`` 与无 wire
   载体的 pwproj 元数据/读视图三项，另含 wire-only 逐物种 ``kb_c_block``）；
 - ``adm.session.Session`` 的公开面（读访问器 + 38 个 ``push_*`` 写入口）。
@@ -67,8 +67,18 @@ def _gpu_no_pwproj_names() -> set[str]:
 
 
 def _gpu_only_names() -> set[str]:
-    """GPU device 表独有（MCP registry 未登记的逐物种 Dij 块槽；25e-2b）。"""
-    return {"kb_c_block"}
+    """GPU device 表独有（MCP registry 未登记的 device 槽）：逐物种 Dij 块 ``kb_c_block``
+    （25e-2b）+ forces/stress 中间量五槽（25e-2c G7：``g_cart`` / ``density_g`` /
+    ``vxc_g_forces`` / ``stress_g_norm`` / ``stress_weights``，device 内部 scratch、无 wire 无
+    公开访问器，故不进 MCP 传输面）。"""
+    return {
+        "kb_c_block",
+        "g_cart",
+        "density_g",
+        "vxc_g_forces",
+        "stress_g_norm",
+        "stress_weights",
+    }
 
 
 def _no_wire_pwproj_names() -> set[str]:
@@ -102,7 +112,7 @@ def test_registry_registers_48_fields() -> None:
 
 def test_authoritative_names_equal_gpu_transport_table() -> None:
     """gpu **device** 传输表 = 权威表去掉 stress 组与 GPU 无 device 条目的 pwproj 三项，另含
-    GPU-only 逐物种 Dij 块 ``kb_c_block``（25e-2b）。"""
+    GPU-only device 槽（``kb_c_block``（25e-2b）+ forces/stress 中间量五槽（25e-2c））。"""
     expected = (set(FIELDS) - _stress_names() - _gpu_no_pwproj_names()) | _gpu_only_names()
     assert expected == set(GPU_FIELDS)
 

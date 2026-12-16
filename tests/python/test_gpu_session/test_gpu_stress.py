@@ -1,9 +1,10 @@
-"""T3c-4b：解析应力的 **GPU 轨** 自测（``_gpu/stress.py`` 七原语 → 冻结 numpy 解析核）。
+"""T3c-4b：解析应力的 **GPU 轨** 自测（``_gpu/stress.py`` 七原语 → device 应力核，25e-2c）。
 
-被测（只测装配）：``GpuSession`` 的逐物种 **device** staging 表 + 七个 ``stress_*`` 原语，以及
+被测（装配语义）：``GpuSession`` 的逐物种 **device** staging 表 + 七个 ``stress_*`` 原语，以及
 :mod:`adm.session._stress` 在这条轨上的同一套装配（``allocate_stress`` → ``init_stress_staging``
-→ ``stress_terms``）。GPU 轨**没有 cupy 应力核**（卡面明令）：原语把驻留量/ staging 取 host 快照后
-交给 :mod:`adm.scf.stress_analytic` 的冻结解析核，故本卡在数值上"零新公式"，测的是**包装语义**：
+→ ``stress_terms``）。25e-2c 起原语在 device 上就地算（:mod:`adm.scf.stress_gpu` 设备核），
+**:mod:`adm.scf.stress_analytic` 的冻结解析核保留作对照参考**（下方"同批次 numpy 参考"腿），
+故本模块测的是**包装语义 + 设备链 vs 冻结核容差对照**：
 
 - **能量标量口径**：C++ 核只把 ``E_H``/``E_xc``/``E_loc``/``E_rec``/``E_cc`` 放在对角
   （``σ += I·(E_given − E_internal)·s/Ω``，``s`` = ＋1 仅 XC）。GPU 轨由 Python 做同一替换
