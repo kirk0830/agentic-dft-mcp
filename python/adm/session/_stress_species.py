@@ -17,8 +17,8 @@
 - **NLCC 无芯物种跳过**：无 ``PP_NLCC`` 段的物种其 ``stress_core_radial(kappa)`` 槽留全 0
   （staging 契约），驱动层按"全 0 表 = 无芯"跳过该项（贡献 0，不报错）。
 - **KB 列序**：``kb_p(ik)`` 是**物种-major** 块对角；耦合块 ``D_κ``（25f-4 起 threads / 25e-1b
-  起 MPI 消费驻留块 ``kb_c_block(kappa)``；仅 GPU 仍走 E 组 ``stress_kb_coupling(kappa)``
-  临时态）同序 ⇒ ``becp_κ = c†P[:, 块]`` 与该物种投影子列序一致。
+  、25e-2b 起 GPU 消费驻留块 ``kb_c_block(kappa)``；E 组 ``stress_kb_coupling(kappa)``
+  三轨零装填零读取临时态）同序 ⇒ ``becp_κ = c†P[:, 块]`` 与该物种投影子列序一致。
 
 范围：``nspin ∈ {1, 2}`` × ``xc ∈ {lda_pz, pbe}`` / NCPP / 任意物种数，**threads / GPU / MPI 三轨
 同形**（逐物种原语面 ``stress_species_*`` + ``kappa`` 参数：threads 是 C++ 驻留能力，GPU 是 device
@@ -110,9 +110,9 @@ def _require_index(species_index, natom: int, nspecies: int) -> np.ndarray:
 def _require_tables(session, kappa: int, pseudopotential) -> int:
     """校验该物种的 UPF 表与 staging 槽定尺一致；返回该物种的 KB 列秩 ``rank_κ``。
 
-    threads 与 MPI 轨从 pwproj F 组取计数（``pwproj_grid_radius`` 视图长 / ``pwproj_angular_momenta``
-    客户端缓存长，对应 C++ ``pwproj_radial_size`` / ``pwproj_channel_count``；D 组径向零读）；
-    GPU 轨从自身逐物种槽位取（行为不变）。
+    threads / MPI / GPU（25e-2b）三轨都从 pwproj F 组取计数（``pwproj_grid_radius`` 视图长 /
+    ``pwproj_angular_momenta`` 客户端缓存或属性长，对应 C++ ``pwproj_radial_size`` /
+    ``pwproj_channel_count``；D 组径向零读）。
     """
     mesh = int(np.asarray(pseudopotential["mesh"]["r"]).size)
     projectors = len(pseudopotential["nonlocal"]["beta"])
@@ -154,9 +154,8 @@ def _fill_species_tables(
 ) -> None:
     """逐物种槽位：``S_κ``/``V_loc,κ``/``positions_κ``/``Z_κ``/``D_κ``（各写自己那一槽）。
 
-    ``D_κ`` 槽 = E 组 coupling **GPU-only 临时态**（25f-4 / 25e-1b）：threads 与 MPI 零装填
-    （应力核直接消费驻留逐物种耦合块 ``kb_c_block(kappa)``；MPI 侧 25e-1b 起），仅 GPU 仍装填
-    （行为不变；槽定义删除归 25e-3）。
+    ``D_κ`` 槽 = E 组 coupling **零装填临时态**（25f-4 / 25e-1b / 25e-2b）：三轨都零装填
+    （应力核直接消费驻留逐物种耦合块 ``kb_c_block(kappa)``）；槽定义删除归 25e-3。
     """
     f_group = _f_group_track(session)
     couplings = None if f_group else np.asarray(session.kb_c(), dtype=np.float64)

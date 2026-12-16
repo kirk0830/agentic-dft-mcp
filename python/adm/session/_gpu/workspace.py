@@ -210,7 +210,13 @@ class GpuWorkspace:
         self._ready["eigensolve"] = True
 
     def allocate_kb(self, angular_momenta: NDArray[np.int32], natom: int) -> None:
-        """``allocate_kb``：逐 k 的 ``kinetic`` / ``g_shifted`` / ``kb_p`` + 全局 ``kb_c``。"""
+        """``allocate_kb``：逐 k 的 ``kinetic`` / ``g_shifted`` / ``kb_p`` + 全局 ``kb_c`` + Dij 块。
+
+        耦合存储 = 逐物种 ``kb_c_block`` 块（25f-4 / 25e-2b，块列偏移 ``kb_c_block_offsets``）；
+        ``kb_c`` 全局槽保留作字段表兼容（``kb_c()`` 观测从块重建）。``forces`` 已备料且物种列偏移
+        与总秩一致 ⇒ 保持逐物种划分；否则单块 ``(rank, rank)``；本入口一律清零重划（25f-4a：
+        ``prepare_kb`` 重入清零，须重推耦合）。
+        """
         cupy = self._cupy
         rank = kb_column_rank(angular_momenta, natom)
         ng_per_k = self.layout.ng_per_k()
@@ -219,7 +225,93 @@ class GpuWorkspace:
         self._per_index("kb_p", [(ng, rank) for ng in ng_per_k], cupy.complex128)
         self._field("kb_c", (rank, rank), cupy.float64)
         self.kb_rank = rank
+        species = self._species_block_offsets()
+        single = (0, int(rank))
+        offsets = species if species and species[-1] == int(rank) else single
+        self._layout_kb_c_blocks(offsets, preserve=False)
         self._ready["kb"] = True
+
+    def _species_block_offsets(self) -> tuple[int, ...]:
+        """逐物种 KB 列块偏移前缀和（``forces`` 已登记时）；无从得知时返回空元组。"""
+        if not self._ready.get("forces", False) or not self.angular_by_species:
+            return ()
+        try:
+            counts = self._species_atom_counts()
+        except ValueError:
+            return ()
+        offsets = [0]
+        for momenta, atoms in zip(self.angular_by_species, counts):
+            offsets.append(offsets[-1] + kb_column_rank(momenta, atoms))
+        return tuple(offsets)
+
+    def _layout_kb_c_blocks(self, offsets: tuple[int, ...], *, preserve: bool) -> None:
+        """重划逐物种耦合块（镜像 25f-4/25f-4a 生命周期契约）。
+
+        ``preserve=True``（``allocate_forces`` 重入）：偏移逐值相同 ⇒ 保留块内容；异偏移 ⇒ 清零
+        重划。``preserve=False``（``allocate_kb`` 重入）：一律清零重划（新 KB 分配须重推耦合）。
+        """
+        wanted = tuple(int(value) for value in offsets)
+        if not wanted or wanted[0] != 0:
+            raise ValueError(f"KB 耦合块偏移须从 0 起，收到 {wanted}")
+        if preserve and self.kb_c_block_offsets == wanted:
+            return
+        widths = [wanted[k + 1] - wanted[k] for k in range(len(wanted) - 1)]
+        if any(width < 0 for width in widths):
+            raise ValueError(f"KB 耦合块偏移须非降：{wanted}")
+        self._per_index("kb_c_block", [(width * width,) for width in widths], self._cupy.float64)
+        self.kb_c_block_offsets = wanted
+
+    def push_kb_c_block(self, kappa: int, values: NDArray[np.float64]) -> NDArray[np.float64]:
+        """写逐物种耦合块 ``kb_c_block(kappa)``（``rank_κ²`` 行主序；25f-4 新 push 面）。"""
+        self.require("kb")
+        offsets = self.kb_c_block_offsets
+        key = int(kappa)
+        if not 0 <= key < max(len(offsets) - 1, 0):
+            raise IndexError(
+                f"push_kb_c_block: 物种块 {key} 越界（块数 {max(len(offsets) - 1, 0)}）"
+            )
+        rank = int(offsets[key + 1] - offsets[key])
+        array = np.asarray(values, dtype=np.float64).reshape(-1)
+        if array.size != rank * rank:
+            raise ValueError(
+                f"push_kb_c_block: 物种 {key} 块长 {array.size} != rank_κ² ({rank * rank})"
+            )
+        target = self.array("kb_c_block", key)
+        target[...] = self._cupy.asarray(array)
+        return array
+
+    def push_kb_c_full(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
+        """全矩阵耦合适配器（卡绑定临时态，25e-3 删）：按块列偏移切块存入块存储。"""
+        self.require("kb")
+        offsets = self.kb_c_block_offsets
+        rank = int(self.kb_rank)
+        if not offsets or offsets[-1] != rank:
+            raise ValueError("push_kb_c: 块列偏移总秩与 kb_rank 不一致")
+        array = np.asarray(values, dtype=np.float64)
+        if array.shape != (rank, rank):
+            raise ValueError(f"push_kb_c: 全矩阵形状 {array.shape} != kb_rank² ({rank}, {rank})")
+        for kappa in range(len(offsets) - 1):
+            begin = int(offsets[kappa])
+            width = int(offsets[kappa + 1]) - begin
+            block = array[begin : begin + width, begin : begin + width]
+            self.push_kb_c_block(kappa, block.reshape(-1))
+        return array
+
+    def kb_c_observation(self) -> NDArray[np.float64]:
+        """从块重建全矩阵观测（只读副本；FETCH/legacy 观测，热路径禁物化）。"""
+        offsets = self.kb_c_block_offsets
+        rank = int(self.kb_rank)
+        if not offsets or offsets[-1] != rank:
+            raise RuntimeError("kb_c() 观测重建需要块列偏移首尾相接至 kb_rank")
+        full = np.zeros((rank, rank), dtype=np.float64)
+        for kappa, block in enumerate(self.arrays("kb_c_block")):
+            begin = int(offsets[kappa])
+            width = int(offsets[kappa + 1]) - begin
+            full[begin : begin + width, begin : begin + width] = self._cupy.asnumpy(
+                block
+            ).reshape(width, width)
+        full.setflags(write=False)
+        return full
 
     def allocate_rho(self) -> None:
         """``allocate_rho``：``rho_complex``（grid_to_g 的缺省实空间操作数）。"""
@@ -300,6 +392,69 @@ class GpuWorkspace:
         self.species_index = index.copy()
         self.cutoff_rho_hartree = float(cutoff_rho_hartree)
         self._ready["forces"] = True
+        if self._ready.get("kb", False):
+            offsets = self._species_block_offsets()
+            if offsets:
+                self._layout_kb_c_blocks(offsets, preserve=True)
+
+    def allocate_pwproj(
+        self,
+        natom: int,
+        angular_by_species: NDArray[np.int32] | list,
+        radial_indices_by_species: NDArray[np.int32] | list,
+        radial_sizes: list[int],
+    ) -> None:
+        """``allocate_pwproj``：F 组径向三场 device 槽（小表）+ 通道/列元数据（25e-2b）。
+
+        与 C++ ``prepare_pwproj`` 同形前置：``setup`` + ``kb`` + ``forces``。逐物种槽形状由
+        ``(nchan_κ, nmesh_κ)``/``nmesh_κ`` 决定；列块长 ``ncol_κ = natom·Σ(2l+1)``（每物种块含
+        全部原子）。通道 ``(l, ζ)`` 须升序（乱序即 ``ValueError``，与绑定备料期同门）。
+        """
+        self.require("setup", "kb", "forces")
+        angular = [np.asarray(item, dtype=np.int32).reshape(-1) for item in angular_by_species]
+        indices = [
+            np.asarray(item, dtype=np.int32).reshape(-1) for item in radial_indices_by_species
+        ]
+        sizes = [int(size) for size in radial_sizes]
+        if not (len(angular) == len(indices) == len(sizes)):
+            raise ValueError(
+                f"allocate_pwproj 的物种列表长度须一致（angular {len(angular)} / "
+                f"indices {len(indices)} / sizes {len(sizes)}）"
+            )
+        if len(angular) != int(self.nspecies):
+            raise ValueError(
+                f"allocate_pwproj 的物种数 {len(angular)} != allocate_forces 的 {int(self.nspecies)}"
+            )
+        if int(natom) != int(self.natom):
+            raise ValueError(f"allocate_pwproj 的 natom {int(natom)} != allocate_forces 的 {int(self.natom)}")
+        if any(size < 1 for size in sizes):
+            raise ValueError(f"allocate_pwproj 的 radial_sizes 须 >=1（收到 {sizes}）")
+        for kappa, (levels, zetas) in enumerate(zip(angular, indices)):
+            if levels.size != zetas.size:
+                raise ValueError(f"物种 {kappa} 的 (l, ζ) 通道数不一致：{levels.size}/{zetas.size}")
+            pairs = list(zip(levels.tolist(), zetas.tolist()))
+            if any(level < 0 or zeta < 0 for level, zeta in pairs):
+                raise ValueError(f"物种 {kappa} 的 (l, ζ) 须非负：{pairs}")
+            if pairs != sorted(pairs):
+                raise ValueError(f"物种 {kappa} 的通道序须按 (l, ζ) 升序：{pairs}")
+        self._per_index(
+            "pwproj_radial",
+            [(int(levels.size) * size,) for levels, size in zip(angular, sizes)],
+            self._cupy.float64,
+        )
+        self._per_index("pwproj_grid_radius", [(size,) for size in sizes], self._cupy.float64)
+        self._per_index("pwproj_grid_weights", [(size,) for size in sizes], self._cupy.float64)
+        self.pwproj_natom = int(natom)
+        self.pwproj_nspecies = len(angular)
+        self.pwproj_angular_by_species = [item.copy() for item in angular]
+        self.pwproj_radial_indices_by_species = [item.copy() for item in indices]
+        self.pwproj_radial_sizes = sizes
+        self.pwproj_columns_by_species = [
+            int(natom) * int(sum(2 * int(level) + 1 for level in levels.tolist()))
+            for levels in angular
+        ]
+        self.pwproj_column_total = int(sum(self.pwproj_columns_by_species))
+        self._ready["pwproj"] = True
 
     def allocate_stress(self, alpha: float) -> None:
         """``allocate_stress``：应力 staging（**device 驻留**，逐物种槽位，见 :class:`StressStaging`）。
@@ -417,6 +572,7 @@ class GpuWorkspace:
         self.nband = 0
         self.expansion_factor = 0
         self.kb_rank = 0
+        self.kb_c_block_offsets: tuple[int, ...] = ()
         self.natom = 0
         self.nspecies = 0
         self.angular_by_species: list[NDArray[np.int32]] = []
@@ -424,6 +580,13 @@ class GpuWorkspace:
         self.species_index = np.zeros(0, dtype=np.int64)
         self.presence = np.zeros(0, dtype=np.uint8)
         self.cutoff_rho_hartree = 0.0
+        self.pwproj_natom = 0
+        self.pwproj_nspecies = 0
+        self.pwproj_angular_by_species: list[NDArray[np.int32]] = []
+        self.pwproj_radial_indices_by_species: list[NDArray[np.int32]] = []
+        self.pwproj_radial_sizes: list[int] = []
+        self.pwproj_columns_by_species: list[int] = []
+        self.pwproj_column_total = 0
         # 应力 staging 是 device 驻留（逐物种槽位）；换几何/重入 setup/clean 一律作废，须重 allocate。
         self.stress: StressStaging | None = None
 

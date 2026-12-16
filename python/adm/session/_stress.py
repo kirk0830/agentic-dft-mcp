@@ -13,8 +13,8 @@ staging 口径（谁填什么）：
   ``v_xc(G)``、Ewald 的 ``G`` 球/``|G|²``/``S_Z(G)``/pair 矢量/距离/电荷积。
 - 驻留视图直接读：``rho_g()``（ρ(G)）、``rho_grid()``/``vxc_grid()``（XC 项）、``wfc(ik)``/
   ``g_shifted(ik)``（逐 k 两项）、``kb_p(ik)``/``kb_c()``（becp）、``positions()``/
-  ``charges()``；径向网格/权重按轨取数（:func:`_radial_grids`）：threads 与 MPI 消费 pwproj
-  F 组（``pwproj_grid_radius``/``pwproj_grid_weights``；25d-3b / 25e-1b），GPU 用自身 D 组字段。
+  ``charges()``；径向网格/权重按轨取数（:func:`_radial_grids`）：三轨消费 pwproj
+  F 组（``pwproj_grid_radius``/``pwproj_grid_weights``；25d-3b / 25e-1b / 25e-2b）；D 径向槽三轨零装填。
 
 G 集合口径：密度球内 G 取**驻留密度行序**（``map_density`` 的 Miller 三元组 × 倒格矢），即
 核实际求和的那一批行——与 ``stress_analytic`` 的“按截断重枚举球”不同源，对照时须喂同一批
@@ -123,15 +123,14 @@ def _backend(session):
 
 
 def _f_group_track(session) -> bool:
-    """该轨是否消费 pwproj F 组径向表（threads 驻留 context / MPI RPC 新场；GPU 走自身字段）。"""
+    """该轨是否消费 pwproj F 组径向表（threads context / MPI RPC / GPU workspace；25e-2b 三轨）。"""
     return callable(getattr(session, "pwproj_grid_radius", None))
 
 
 def _radial_grids(session, kappa: int = 0) -> tuple[np.ndarray, np.ndarray]:
     """径向网格 ``r``（Bohr）与求积权重 ``rab``（Bohr²）按轨取数（25d-3b / 25e-1b）。
 
-    threads 与 MPI 轨从 pwproj F 组取（D 组径向零读）；GPU 轨从自身逐物种 ``grid_*`` 字段取
-    （行为逐位不变）。
+    三轨都从 pwproj F 组取（D 组径向零读；25e-2b GPU 同名切换）。
     """
     session = _backend(session)
     if _f_group_track(session):
@@ -417,9 +416,9 @@ def init_stress_staging(
 
     **多物种**（``pseudopotential`` 是 UPF 袋列表 + 必给 ``species_index``）逐物种槽位：
     ``S_κ``（该物种原子子集的单位权重结构因子）/``V_loc,κ``/``ρ_c,κ``/``positions_κ``/``Z_κ`` 各写
-    自己那一槽；``D_κ``（E 组 coupling）是 **GPU-only 临时态**（25f-4 / 25e-1b）：threads 与
-    MPI 零装填（应力核直接消费驻留逐物种耦合块 ``kb_c_block(kappa)``），仅 GPU 仍装填
-    ``kb_c()`` 的物种对角块。共用的 ``G``/``|G|²``/``v_xc(G)``/Ewald 六表与单物种同一填法。
+    自己那一槽；``D_κ``（E 组 coupling）三轨零装填（应力核直接消费驻留逐物种耦合块
+    ``kb_c_block(kappa)``；25e-2b GPU 扩展）。
+    共用的 ``G``/``|G|²``/``v_xc(G)``/Ewald 六表与单物种同一填法。
     逐物种调核的循环在 :mod:`adm.session._stress_species`。
     """
     if species_index is not None:

@@ -209,9 +209,8 @@ def _stage(
         cutoff_rho_hartree,
     )
     fill_forces_staging(session, species, species_index, positions)
-    # threads（25d-3b）与 MPI（25e-1b）轨应力径向表消费 pwproj F 组：参考环也须备好 F 组
-    # A 路线表，调用序 allocate_forces → allocate_pwproj（本函数内）→ 后续 allocate_stress；
-    # GPU 无 F 组（自身 D 字段），跳过。
+    # 三轨（threads 25d-3b / MPI 25e-1b / GPU 25e-2b）应力/力径向表消费 pwproj F 组：参考环
+    # 也须备好 F 组 A 路线表，调用序 allocate_forces → allocate_pwproj（本函数内）→ allocate_stress。
     if _kb_resident_context(session) is not None:
         init_pwproj_tables(session, species)
     # Python 参考/oracle 路径固定旧式 staging（ADR-0053 D2：参考实现合法持有 G 规模数组），

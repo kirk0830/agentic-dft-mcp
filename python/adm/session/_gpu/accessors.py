@@ -51,7 +51,8 @@ class ViewAccessors:
         return self._snapshot("kb_p", ik)
 
     def kb_c(self) -> NDArray:
-        return self._snapshot("kb_c")
+        """KB 耦合矩阵观测重建（从逐物种块重建全矩阵，只读副本；热路径禁物化）。"""
+        return self._open_workspace().kb_c_observation()
 
     def rho_grid(self) -> NDArray:
         return self._snapshot("rho_grid")
@@ -124,7 +125,8 @@ class WriteAccessors:
         return self._store("kb_p", ik, values)
 
     def push_kb_c(self, values: NDArray) -> NDArray:
-        return self._store("kb_c", None, values)
+        """全矩阵耦合**适配器**（卡绑定临时态，25e-3 删）：按块列偏移切块存入块存储。"""
+        return self._open_workspace().push_kb_c_full(values)
 
     def push_beta_radial(self, kappa: int, values: NDArray) -> NDArray:
         return self._store("beta_radial", kappa, values)

@@ -58,7 +58,9 @@ from si_fixtures import (
 from adm.scf import prepare_input
 from adm.scf.stress_analytic import STRAIN_COMPONENTS, calc_stress_analytic, ewald_reference
 from adm.session import reference_scf
+from adm.session._atomic_radial_mapping import AtomicRadialFlattenedMapping
 from adm.session._layout import density_rows, mesh_point_count, scatter_rows
+from adm.session._pwproj import remember_mapping
 from adm.session._stress import allocate_stress, init_stress_staging, stress_terms
 
 pytestmark = gpu_only
@@ -292,7 +294,8 @@ def _forces_ready_session(species: int = 1, natom: int = 2) -> Session:
 
 
 def _allocate_groups(session: Session, species: int = 1, natom: int = 2) -> None:
-    """setup 之后的五组驻留（eigensolve/kb/rho/potential/forces；应力前置链的最后一环）。"""
+    """setup 之后的五组驻留 + pwproj F 组元数据（计数改 mapping 元数据，25e-2b）。"""
+    index = np.arange(natom, dtype=np.int32) % species
     session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
     session.allocate_kb(np.tile(SI_ANGULAR, species), natom)
     session.allocate_rho()
@@ -302,8 +305,24 @@ def _allocate_groups(session: Session, species: int = 1, natom: int = 2) -> None
         [SI_ANGULAR] * species,
         [4] * species,
         np.zeros(species, dtype=np.uint8),
-        np.arange(natom, dtype=np.int32) % species,
+        index,
         SI_CUTOFF_RHO,
+    )
+    session.allocate_pwproj(
+        natom,
+        [SI_ANGULAR] * species,
+        [np.zeros(SI_ANGULAR.size, dtype=np.int32)] * species,
+        [4] * species,
+    )
+    atoms = [int(np.count_nonzero(index == kappa)) for kappa in range(species)]
+    remember_mapping(
+        session,
+        AtomicRadialFlattenedMapping(
+            atoms,
+            [[int(level) for level in SI_ANGULAR]] * species,
+            [{int(level): 1 for level in SI_ANGULAR}] * species,
+            species_index=index,
+        ),
     )
 
 

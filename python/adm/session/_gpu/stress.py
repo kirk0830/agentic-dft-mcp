@@ -53,8 +53,10 @@ from adm.scf.stress_xc_spin import (
     calc_stress_xc_spin as calc_stress_xc_spin_kernel,
 )
 
+from .._guard import require_pwproj_a_route, require_pwproj_ready
+from .._pwproj import session_mapping
 from .._stress import _ewald_reciprocal_energy, core_radial_tables
-from .workspace import kb_column_rank
+from .pwproj import channel_count, species_kb_data, species_kb_rank
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -200,20 +202,19 @@ class StressOps:
 
     @property
     def stress_projector_count(self) -> int:
-        """物种 0 的投影子数（单物种退化口径；逐物种用 :meth:`stress_species_projector_count`）。"""
+        """物种 0 的投影子数（mapping 通道元数据；逐物种用 :meth:`stress_species_projector_count`）。"""
         workspace = self._workspace
-        if workspace is None or not workspace.ready("forces") or not workspace.radial_sizes:
+        if workspace is None or not workspace.ready("forces") or not workspace.ready("pwproj"):
             return 0
-        size = int(workspace.radial_sizes[0])
-        return 0 if size < 1 else int(workspace.array("beta_radial", 0).size) // size
+        return channel_count(session_mapping(self), 0)
 
     @property
     def stress_radial_size(self) -> int:
-        """物种 0 的径向网格点数（单物种退化口径；逐物种用 :meth:`stress_species_radial_size`）。"""
+        """物种 0 的径向网格点数（F 组径向表元数据；逐物种用 :meth:`stress_species_radial_size`）。"""
         workspace = self._workspace
-        if workspace is None or not workspace.ready("forces") or not workspace.radial_sizes:
+        if workspace is None or not workspace.ready("forces") or not workspace.ready("pwproj"):
             return 0
-        return int(workspace.radial_sizes[0])
+        return int(workspace.pwproj_radial_sizes[0])
 
     @property
     def stress_nspecies(self) -> int:
@@ -223,22 +224,30 @@ class StressOps:
             return 0
         return int(len(workspace.stress.structure_factor))
 
+    def _pwproj_species_meta(self, kappa: int, what: str) -> tuple[GpuWorkspace, object, int]:
+        """F 组/mapping 计数槽守卫：不依赖 stress staging（元数据可先于 allocate_stress 查）。"""
+        workspace = self._open_workspace()
+        mapping = session_mapping(self)
+        key = int(kappa)
+        if not 0 <= key < int(mapping.ntyp):
+            raise ValueError(f"{what} 的物种序号 {key} 越界（mapping ntyp = {mapping.ntyp}）")
+        require_pwproj_ready(self.pwproj_ready, what)
+        return workspace, mapping, key
+
     def stress_species_projector_count(self, kappa: int) -> int:
-        """物种 ``kappa`` 的投影子数 ``nproj_κ``（逐物种标量槽；``beta_radial(kappa)`` 的行数）。"""
-        workspace, key = self._stress_slot(kappa)
-        size = int(workspace.radial_sizes[key])
-        return 0 if size < 1 else int(workspace.array("beta_radial", key).size) // size
+        """物种 ``kappa`` 的投影子数 ``nproj_κ``（mapping 通道元数据 ``Σ_l nrdl``，禁 D 槽反推）。"""
+        _workspace, mapping, key = self._pwproj_species_meta(kappa, "stress_species_projector_count")
+        return channel_count(mapping, key)
 
     def stress_species_radial_size(self, kappa: int) -> int:
-        """物种 ``kappa`` 的径向网格点数 ``nmesh_κ``（逐物种标量槽；各物种可不同长）。"""
-        workspace, key = self._stress_slot(kappa)
-        return int(workspace.radial_sizes[key])
+        """物种 ``kappa`` 的径向网格点数 ``nmesh_κ``（F 组径向表元数据；各物种可不同长）。"""
+        workspace, _mapping, key = self._pwproj_species_meta(kappa, "stress_species_radial_size")
+        return int(workspace.pwproj_radial_sizes[key])
 
     def stress_species_kb_rank(self, kappa: int) -> int:
-        """物种 ``kappa`` 的 KB 列秩（becp 列块长；``Σ_κ`` 恰为全系统 ``kb_rank``）。"""
-        workspace, key = self._stress_slot(kappa)
-        atoms = int(workspace.stress.positions[key].shape[0])
-        return kb_column_rank(workspace.angular_by_species[key], atoms)
+        """物种 ``kappa`` 的 KB 列秩（mapping 列块偏移差；``Σ_κ`` 恰为全系统 ``kb_rank``）。"""
+        _workspace, mapping, key = self._pwproj_species_meta(kappa, "stress_species_kb_rank")
+        return species_kb_rank(mapping, key)
 
     # ---- staging 视图访问器（device → host 显式桥；逐物种表带 kappa）----------------
     def stress_g_cart(self) -> NDArray[np.float64]:
@@ -399,12 +408,17 @@ class StressOps:
         workspace, _staging = self._stress_context()
         key = self._check_ik(ik, "stress_nonlocal")
         slot = int(kappa)
+        require_pwproj_ready(self.pwproj_ready, "stress_nonlocal")
+        require_pwproj_a_route(self, "stress_nonlocal")
         occupied = _band_occupation(occupation, workspace.nband)
         angular = _species_angular(
             angular_by_species, self.stress_species_projector_count(slot), slot
         )
         overlap = _kb_overlap(kb_overlap, occupied.size, self.stress_species_kb_rank(slot))
-        kb_data = _kb_data(workspace, angular, slot)
+        positions = _to_host(workspace, workspace.stress.slot("positions", slot), np.float64)
+        kb_data = species_kb_data(
+            workspace, session_mapping(self), angular, slot, positions
+        )
         coefficients = self._snapshot("wfc", key)[: occupied.size]
         shifted = self._snapshot("g_shifted", key)
         betas, coupling, positions, radius, weights, _momenta = kb_data
@@ -465,9 +479,11 @@ class StressOps:
         workspace, _staging = self._stress_context()
         workspace.require("setup")
         slot = int(kappa)
+        require_pwproj_ready(self.pwproj_ready, "stress_local")
+        require_pwproj_a_route(self, "stress_local")
         volume = float(self.volume)
-        mesh_r = _host(workspace, "grid_radius", slot)
-        mesh_rab = _host(workspace, "grid_weights", slot)
+        mesh_r = _host(workspace, "pwproj_grid_radius", slot)
+        mesh_rab = _host(workspace, "pwproj_grid_weights", slot)
         radial = self.stress_local_radial(slot)
         factor = self.stress_structure_factor(slot)
         charge = float(self.stress_valence_charge(slot).ravel()[0])
@@ -495,9 +511,11 @@ class StressOps:
         """⑦ NLCC 芯密度全局项（实验性，物种 ``kappa``，``nlcc_energy`` = E_cc,κ）；返回 (status, 6)。"""
         workspace, _staging = self._stress_context()
         slot = int(kappa)
+        require_pwproj_ready(self.pwproj_ready, "stress_nlcc")
+        require_pwproj_a_route(self, "stress_nlcc")
         core = core_radial_tables(
-            _host(workspace, "grid_radius", slot),
-            _host(workspace, "grid_weights", slot),
+            _host(workspace, "pwproj_grid_radius", slot),
+            _host(workspace, "pwproj_grid_weights", slot),
             self.stress_core_radial(slot),
         )
         matrix = calc_stress_nlcc_analytic(
@@ -672,33 +690,6 @@ class StressOps:
 def _host(workspace: GpuWorkspace, name: str, index: int | None = None) -> NDArray:
     """驻留 device 槽 → host numpy 副本（冻结解析核吃 numpy；同 ``ViewAccessors`` 的快照口径）。"""
     return _to_host(workspace, workspace.array(name, index), np.float64)
-
-
-def _kb_data(workspace: GpuWorkspace, angular: NDArray[np.int32], kappa: int) -> tuple:
-    """物种 ``kappa`` 的 KB 入参 ``(betas, coupling, positions_κ, radius_κ, weights_κ, momenta)``。
-
-    ``beta_radial(kappa)``/``projector_coupling(kappa)`` 是该物种自己的 β/D_κ 槽；``positions_κ`` 取
-    staging 的逐物种原子子集（与 ``kb_p`` 物种-major 列块的原子序同源，禁全局 positions）。
-    """
-    slot = int(kappa)
-    size = int(workspace.radial_sizes[slot])
-    flat = _host(workspace, "beta_radial", slot)
-    betas = [
-        {"radial": flat[item * size: (item + 1) * size], "angular_momentum": int(angular[item])}
-        for item in range(int(angular.size))
-    ]
-    coupling = _host(workspace, "projector_coupling", slot).reshape(
-        int(angular.size), int(angular.size)
-    )
-    positions = _to_host(workspace, workspace.stress.slot("positions", slot), np.float64)
-    return (
-        betas,
-        coupling,
-        positions.reshape(-1, 3),
-        _host(workspace, "grid_radius", slot),
-        _host(workspace, "grid_weights", slot),
-        [int(value) for value in angular],
-    )
 
 
 def _local_energy(g_cart, rho_g, structure_factor, mesh_r, mesh_rab, local_radial, volume,
