@@ -248,7 +248,7 @@ def init_gplusk_ekin_kb(
     *,
     resident_p: bool = True,
 ) -> None:
-    """逐 k 填 ``kinetic = |G+k|²/2``、``g_shifted = G+k``、``kb_p(ik)``、``kb_c()``（写驻留，无返回）。
+    """逐 k 填 ``kinetic = |G+k|²/2``、``g_shifted = G+k``、``kb_p(ik)``、逐物种耦合块 ``D_κ``（写驻留，无返回）。
 
     写入量（全部与几何/赝势有关，与 ρ 无关）：
       - ``g_shifted(ik)``：``(ng_w(ik), 3)`` float64，倒空间波矢 ``G+k``（Bohr⁻¹）。它是 KB 投影

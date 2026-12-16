@@ -135,6 +135,10 @@ def export_operands(
             record["operand"] = name
             record["units"] = str(spec["units"])
             record["description"] = str(spec["description"])
+            if spec.get("species"):
+                record["block_offsets"] = [
+                    int(value) for value in session.kb_c_block_offsets()
+                ]
             operands[name] = record
             meter_for(str(session_id)).note_transport(
                 "export", str(record.get("kind")), int(record.get("nbytes", 0)), "hpsi.custom_export"

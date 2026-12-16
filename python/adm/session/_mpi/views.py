@@ -150,8 +150,19 @@ class ViewAccessors:
         return self._read("pwproj_grid_weights", int(kappa))
 
     def kb_c_block(self, kappa: int = 0) -> NDArray[np.float64]:
-        """物种 ``kappa`` 的 KB 耦合块 ``D_κ``（``rank_κ²`` 行主序，驻留块存储；replicated）。"""
-        return self._read("kb_c_block", int(kappa))
+        """物种 ``kappa`` 的 KB 耦合块 ``D_κ``（只读快照 ``(rank_κ, rank_κ)``；25f-4 块契约）。
+
+        走 ``_read`` 的默认 ``remember=True`` 语义：与 threads 驻留视图同别名可见性（原语写入后
+        仍存活的旧快照由 ``_refresh`` 就地刷新）。只读位只加在返回的二维视图上，基数组仍可刷新。
+        """
+        offsets = self.kb_c_block_offsets()
+        key = int(kappa)
+        if not 0 <= key < max(len(offsets) - 1, 0):
+            raise IndexError(f"kb_c_block: 物种块 {key} 越界（块数 {max(len(offsets) - 1, 0)}）")
+        width = offsets[key + 1] - offsets[key]
+        values = self._read("kb_c_block", key).reshape(width, width)
+        values.setflags(write=False)
+        return values
 
     # ---- 应力 staging（T3c-4b 的 12 张表 + 18d 的 3 张逐物种结构表）--------------------
     # 形状与 threads/GPU 轨的驻留视图同形：三张「三元组」表为 ``(行数, 3)``，其余一维。

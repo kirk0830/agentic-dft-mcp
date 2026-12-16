@@ -53,7 +53,7 @@ from adm.mcp._registry import default_registry  # noqa: E402
 from adm.mcp._values import resolve_array  # noqa: E402
 from adm.mcp.server import build_server  # noqa: E402
 from adm.scf import enumerate_planewaves  # noqa: E402
-from adm.scf.hamiltonian import hpsi_kb, hpsi_kinetic, hpsi_potential  # noqa: E402
+from adm.scf.hamiltonian import hpsi_kb_blocks, hpsi_kinetic, hpsi_potential  # noqa: E402
 from adm.scf.planewave import fft_grid_to_g  # noqa: E402
 from adm.session import density_g_rows, density_rows, scatter_rows, wave_rows  # noqa: E402
 from mcp.client.client import Client  # noqa: E402
@@ -93,6 +93,17 @@ ALPHA_CONTRACT = {
         "layout": "C-order (nband, ng_w(ik))，行序同 hpsi 输出",
     },
     "physical_description": "α·动能对角修正（agent 客户端自写算符）",
+}
+#: 25e-3a：KB 逐物种块操作数契约（phase 1 导出 kb_c_block 块数组 + block_offsets 元数据）。
+KB_BLOCK_CONTRACT = {
+    "inputs": ["psi", "kb_p", "kb_c_block"],
+    "output": {
+        "shape": ["nband", "ng_w(ik)"],
+        "dtype": "complex128",
+        "units": "Hartree·系数",
+        "layout": "C-order (nband, ng_w(ik))，行序同 hpsi 输出",
+    },
+    "physical_description": "KB 非局域算符（逐物种块 D_κ + 块列偏移分块施加的操作数探针）",
 }
 #: 第二项只为覆盖「缺项」违约类；贡献恒零，不改物理参考。
 BETA_CONTRACT = {
@@ -182,14 +193,15 @@ def _reference_hpsi(
     sphere_index: np.ndarray,
     potential_g: np.ndarray,
     kb_p: np.ndarray,
-    kb_c: np.ndarray,
+    kb_blocks: list[np.ndarray],
+    kb_offsets: list[int],
     grid_shape: tuple[int, int, int],
     volume: float,
 ) -> np.ndarray:
     """``adm.scf.hamiltonian`` 参考核对内置五项作 ``Hψ``（只读复用，禁改核）。"""
     applied = np.asarray(hpsi_kinetic(coefficients, kinetic), dtype=np.complex128)
     applied = applied + hpsi_potential(coefficients, potential_g, sphere_index, grid_shape)
-    return applied + hpsi_kb(coefficients, kb_p, kb_c, volume)
+    return applied + hpsi_kb_blocks(coefficients, kb_p, kb_blocks, kb_offsets, volume)
 
 
 def _resident_operands(session: object, npt: int, grid_shape: tuple[int, ...]) -> dict:
@@ -210,7 +222,11 @@ def _resident_operands(session: object, npt: int, grid_shape: tuple[int, ...]) -
         "coefficients": np.array(session.wfc(0), dtype=np.complex128, copy=True),
         "kinetic": np.array(session.kinetic(0), dtype=np.float64, copy=True),
         "kb_p": np.array(session.kb_p(0), dtype=np.complex128, copy=True),
-        "kb_c": np.array(session.kb_c(), dtype=np.float64, copy=True),
+        "kb_blocks": [
+            np.array(session.kb_c_block(kappa), dtype=np.float64, copy=True)
+            for kappa in range(int(session.kb_c_block_count))
+        ],
+        "kb_offsets": [int(value) for value in session.kb_c_block_offsets()],
         "sphere": wave_rows(session, 0),
         "potential_all": vloc_g + vh_g + vxc_g,
         "volume": float(session.volume),
@@ -252,7 +268,8 @@ async def _measure(backend: str) -> dict:
                 operands["sphere"],
                 operands["potential_all"],
                 operands["kb_p"],
-                operands["kb_c"],
+                operands["kb_blocks"],
+                operands["kb_offsets"],
                 operands["grid_shape"],
                 operands["volume"],
             )
@@ -345,6 +362,34 @@ async def _measure(backend: str) -> dict:
                 "hpsi", session_id=session_id, ik=0,
                 custom_contribution={"alpha_k": _inline(contribution), "beta_k": _inline(beta_zero)},
             )
+
+            # ---- 25e-3a：kb_c_block 逐物种块操作数（phase 1 导出 + block_offsets 元数据） ----
+            await _edit(client, session_id=session_id, op="reset")
+            kb_edit = await _edit(
+                client, session_id=session_id, op="add", name="kb_probe", kind="custom",
+                contract=KB_BLOCK_CONTRACT,
+            )
+            kb_awaiting = await bridge.call("hpsi", session_id=session_id, ik=0)
+            kb_entry = next(
+                entry
+                for entry in kb_awaiting["diagnostics"]["custom_act"]["items"]
+                if entry["name"] == "kb_probe"
+            )
+            kb_block_descriptor = dict(kb_entry["operands"]["kb_c_block"])
+            kb_block_state = {
+                "edit_error": kb_edit.get("error"),
+                "awaiting_error": kb_awaiting.get("error"),
+                "descriptor": kb_block_descriptor,
+                "exported": _exported(kb_block_descriptor),
+                "operand_names": sorted(str(name) for name in kb_entry["operands"]),
+                "blocks": [
+                    np.array(session.kb_c_block(kappa), dtype=np.float64, copy=True)
+                    for kappa in range(int(session.kb_c_block_count))
+                ],
+                "offsets": [int(value) for value in session.kb_c_block_offsets()],
+                "kb_rank": int(session.kb_rank),
+                "kb_p_dtype": str(dict(kb_entry["operands"]["kb_p"]).get("dtype")),
+            }
         finally:
             await bridge.call("close", session_id=session_id)
 
@@ -369,6 +414,7 @@ async def _measure(backend: str) -> dict:
         "reset_invalidate": reset_invalidate,
         "late_edit": late_edit,
         "late_reset": late_reset,
+        "kb_block_operand": kb_block_state,
     }
 
 
@@ -519,3 +565,34 @@ def test_custom_metadata_and_frozen_tool_surface(backend: str) -> None:
     assert [entry["name"] for entry in applied["contributions"]] == ["alpha_k", "beta_k"]
     assert all(entry["dtype"] == "complex128" for entry in applied["contributions"])
     assert applied["pending"] is None and "左结合" in applied["float_order"]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.timeout(1800)
+def test_kb_c_block_operand_is_exported_as_blocks(backend: str) -> None:
+    """25e-3a：自定义项操作数 ``kb_c_block`` 导出逐物种块（扁平串接 + block_offsets），
+    不再导出 ``kb_c`` 全矩阵。"""
+    reason = _skip_reason(backend)
+    if reason is not None:
+        pytest.skip(reason)
+    state = _measured(backend)["kb_block_operand"]
+    assert state["edit_error"] is None and state["awaiting_error"] is None
+    assert state["operand_names"] == ["kb_c_block", "kb_p", "psi"]
+    assert "kb_c" not in state["operand_names"], "kb_c 全矩阵操作数已迁块（不再导出）"
+    assert state["kb_p_dtype"] == "complex128"
+    offsets = state["offsets"]
+    descriptor = state["descriptor"]
+    assert descriptor["dtype"] == "float64" and descriptor["direction"] == "export"
+    assert [int(value) for value in descriptor["block_offsets"]] == offsets
+    assert offsets[0] == 0 and offsets[-1] == state["kb_rank"]
+    blocks = state["blocks"]
+    exported = state["exported"]
+    assert exported.shape == (sum(int(block.size) for block in blocks),)
+    cursor = 0
+    for kappa, block in enumerate(blocks):
+        width = offsets[kappa + 1] - offsets[kappa]
+        assert tuple(block.shape) == (width, width)
+        segment = exported[cursor: cursor + width * width].reshape(width, width)
+        np.testing.assert_array_equal(segment, block)
+        cursor += width * width
+    assert cursor == int(exported.size)

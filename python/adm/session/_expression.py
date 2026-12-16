@@ -11,7 +11,7 @@
 
 **非默认表达式 = kernel numpy 参考组合**（:data:`ACT_PATH_REFERENCE`，:func:`compose_hpsi`）：
 host 侧取操作数（``psi`` / ``kinetic(ik)`` / ``vloc_g`` / ``vh_g`` / ``vxc_grid`` / ``kb_p`` /
-``kb_c`` / 网格 / 体积），复用 :mod:`adm.scf.hamiltonian` 的**参考核**（只读复用，禁改公式）：
+``kb_c_block``（逐物种块 + 块列偏移）/ 网格 / 体积），复用 :mod:`adm.scf.hamiltonian` 的**参考核**（只读复用，禁改公式）：
 动能 = G 空间对角乘；剩余势项按**项序左结合**在 G 空间求和后**单次** FFT 往返；KB = 矩阵自由
 GEMV 三明治。数值 ≠ 快路径（多 FFT 往返）⇒ 自身对照容差 1e-12，**要逐位请 ``reset`` 回默认**。
 三轨同构：操作数经各轨既有读路径（threads 零拷贝视图 / gpu ``asnumpy`` 快照 / mpi
@@ -177,11 +177,14 @@ BUILTIN_KINDS: dict[str, dict[str, object]] = {
         ),
         "units": "Hartree",
         "format": {
-            "dtype": "complex128（P）/ float64（C）",
-            "shape": ["(ng_w(ik), kb_rank)", "(kb_rank, kb_rank)"],
-            "layout": "projectors 球内逐行（同 wfc 行序）；coupling 方阵",
+            "dtype": "complex128（P）/ float64（D_κ 块）",
+            "shape": ["(ng_w(ik), kb_rank)", "(rank_κ, rank_κ) 逐物种块"],
+            "layout": (
+                "projectors 球内逐行（同 wfc 行序）；coupling 逐物种块（块列偏移取 "
+                "kb_c_block_offsets，跨物种块外恒 0 不物化）"
+            ),
         },
-        "operands": ["kb_p(ik)", "kb_c()", "volume"],
+        "operands": ["kb_p(ik)", "kb_c_block(kappa)", "volume"],
         "act": "matrix_free_gemv_sandwich",
     },
 }
@@ -400,7 +403,10 @@ class ExpressionOps:
         def wfc(self, ik: int) -> NDArray[np.complex128]: ...
         def kinetic(self, ik: int) -> NDArray[np.float64]: ...
         def kb_p(self, ik: int) -> NDArray[np.complex128]: ...
-        def kb_c(self) -> NDArray[np.float64]: ...
+        def kb_c_block(self, kappa: int = 0) -> NDArray[np.float64]: ...
+        @property
+        def kb_c_block_count(self) -> int: ...
+        def kb_c_block_offsets(self) -> list[int]: ...
         def vh_g(self) -> NDArray[np.complex128]: ...
         def vloc_g(self) -> NDArray[np.complex128]: ...
         def vxc_grid(self) -> NDArray[np.float64]: ...
@@ -573,8 +579,8 @@ class ExpressionOps:
             )
         if "kb" in groups and not bool(self.kb_ready):
             raise RuntimeError(
-                "含 kb 项（或声明了 kinetic/g_shifted/kb_p/kb_c 操作数）的表达式 act 需要 kb 组"
-                "（kb_p/kb_c/kinetic 行）：先 allocate_kb + init_gplusk_ekin_kb"
+                "含 kb 项（或声明了 kinetic/g_shifted/kb_p/kb_c_block 操作数）的表达式 act 需要 "
+                "kb 组（kb_p/kb_c_block/kinetic 行）：先 allocate_kb + init_gplusk_ekin_kb"
             )
 
     def _write_act(

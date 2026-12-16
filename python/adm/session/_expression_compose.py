@@ -9,7 +9,8 @@
 - 动能（``kinetic``）：G 空间对角乘 ``|G+k|²/2 · ψ``，无 FFT；重复项 = 该项倍数；
 - 势项（``vloc``/``vh``/``vxc``）：每项各自升到 G 空间（``vxc`` 由实空间 ``vxc_grid`` 经
   ``fft_grid_to_g``），按**项序左结合**求和后**单次** scatter→IFFT→乘→FFT→gather；
-- KB（``kb``）：矩阵自由 GEMV 三明治 ``P·(C·(P†ψ))/Ω``，重复项 = 该项倍数；
+- KB（``kb``）：矩阵自由 GEMV 三明治 ``P·(C·(P†ψ))/Ω``，逐物种 Dij 分块施加（25f-4 块契约，
+  ``P·Σ_κ(D_κ·becp_κ)/Ω``），重复项 = 该项倍数；
 - 三组按**首次出现的项序**累加（只影响浮点结合序，差异 ≪ 1e-12）。
 
 操作数经 session 的既有读路径取（threads 视图 / gpu 快照 / mpi 归并），布局桥把驻留行序
@@ -26,10 +27,11 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from adm.scf.hamiltonian import hpsi_kb, hpsi_kinetic, hpsi_potential
+from adm.scf.hamiltonian import hpsi_kb_blocks, hpsi_kinetic, hpsi_potential
 from adm.scf.planewave import fft_grid_to_g
 
 from . import _metering
+from ._kb_blocks import kb_c_block_layout
 from ._layout import density_g_rows, density_rows, scatter_rows, wave_rows
 
 if TYPE_CHECKING:
@@ -94,8 +96,9 @@ def compose_hpsi(
     kb_count = order.count("kb")
     if kb_count:
         begin(_group_names(labels, order, ("kb",)))
+        blocks, offsets = kb_c_block_layout(session)
         kb_term = np.asarray(
-            hpsi_kb(batch, session.kb_p(ik), session.kb_c(), float(session.volume)),
+            hpsi_kb_blocks(batch, session.kb_p(ik), blocks, offsets, float(session.volume)),
             dtype=np.complex128,
         )
         terms["kb"] = kb_term * kb_count if kb_count > 1 else kb_term

@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from . import _metering
+from ._kb_blocks import kb_c_block_layout
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -107,14 +108,16 @@ FLOAT_ORDER_NOTE = (
 
 #: phase 1 的操作数取用口径（写进 metadata：段在 /dev/shm 或 socket，agent attach 后只读）。
 OPERAND_EXPORT_NOTE = (
-    "操作数是**本次 act 之前的驻留值副本**（bulk transport 段，零盘）："
-    "用 adm.bulk_transport.attach_export(descriptor['name'], descriptor['shape'], "
-    "descriptor['dtype']) 取 numpy view，用完 detach；同一 (session, 操作数) 重复 phase 1 会原地"
-    "覆盖旧段。贡献交付用 hpsi(custom_contribution={项名: 句柄或内联/shm 载荷})"
+    "操作数是**本次 act 之前的驻留值副本**（bulk transport 段，零盘）：用 adm.bulk_transport."
+    "attach_export(descriptor['name'], descriptor['shape'], descriptor['dtype']) 取 numpy view，"
+    "用完 detach；同一 (session, 操作数) 重复 phase 1 会原地覆盖旧段。逐物种块操作数（kb_c_block）"
+    "描述符另带 block_offsets（块列偏移前缀和，长 nblocks+1）：导出数组 = 各块行主序串接，块 κ "
+    "起点 Σ_{j<κ} rank_j²、段长 rank_κ²。贡献交付用 hpsi(custom_contribution={项名: 句柄或内联/shm 载荷})"
 )
 
 #: 自定义项可声明的操作数（**唯一来源**：注册边界校验 + phase 1 导出 + 契约文档都用它）。
-#: ``kpoint=True`` 的操作数按 ``ik`` 取（``accessor(ik)``），否则取全局槽（``accessor()``）。
+#: ``kpoint=True`` 的操作数按 ``ik`` 取（``accessor(ik)``）；``species=True`` 的操作数按物种取
+#: 逐物种块（导出为各块行主序串接的扁平数组，描述符带 ``block_offsets``）；否则取全局槽。
 CUSTOM_OPERANDS: dict[str, dict[str, object]] = {
     "psi": {
         "dtype": "complex128",
@@ -144,12 +147,13 @@ CUSTOM_OPERANDS: dict[str, dict[str, object]] = {
         "units": "dimensionless",
         "description": "KB 投影子矩阵 P（非局域算符类自定义项的操作数）",
     },
-    "kb_c": {
-        "dtype": "float64",
-        "shape": ["kb_rank", "kb_rank"],
-        "kpoint": False,
-        "units": "Hartree",
-        "description": "KB 耦合矩阵 D（与 kb_p 配对）",
+    "kb_c_block": {
+        "dtype": "float64", "shape": ["sum_kappa_rank_kappa_sq"], "kpoint": False,
+        "species": True, "units": "Hartree", "description": (
+            "KB 耦合逐物种块 D_κ（25f-4 块契约；与 kb_p 配对分块施加）：导出数组 = 各块行主序串接"
+            "（块 κ 段长 rank_κ²、起点 Σ_{j<κ} rank_j²），描述符 block_offsets = 块列偏移前缀和"
+            "（长 nblocks+1，首 0 末 kb_rank，块宽 rank_κ = offsets[κ+1]−offsets[κ]）"
+        ),
     },
     "vloc_g": {
         "dtype": "complex128",
@@ -194,7 +198,7 @@ GROUP_OF_OPERAND: dict[str, str] = {
     "kinetic": "kb",
     "g_shifted": "kb",
     "kb_p": "kb",
-    "kb_c": "kb",
+    "kb_c_block": "kb",
     "vloc_g": "potential",
     "vh_g": "potential",
     "vxc_grid": "potential",
@@ -583,10 +587,14 @@ def operand_value(
     ik: int,
     coefficients: NDArray[np.complex128] | None,
 ) -> NDArray[np.generic]:
-    """按契约名取操作数当前值：``psi`` → 本次 act 的 ψ；其余走驻留访问器（k 索引或全局槽）。"""
+    """按契约名取操作数当前值：``psi`` → 本次 act 的 ψ；逐物种块操作数 → 各块行主序串接；
+    其余走驻留访问器（k 索引或全局槽）。"""
     spec = CUSTOM_OPERANDS[str(operand)]
     if str(operand) == "psi":
         return np.asarray(session.wfc(int(ik)) if coefficients is None else coefficients)
+    if bool(spec.get("species")):
+        blocks, _offsets = kb_c_block_layout(session)
+        return np.concatenate([np.asarray(block).reshape(-1) for block in blocks])
     accessor = getattr(session, str(operand))
     return np.asarray(accessor(int(ik)) if bool(spec["kpoint"]) else accessor())
 

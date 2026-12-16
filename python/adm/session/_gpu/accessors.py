@@ -54,6 +54,32 @@ class ViewAccessors:
         """KB 耦合矩阵观测重建（从逐物种块重建全矩阵，只读副本；热路径禁物化）。"""
         return self._open_workspace().kb_c_observation()
 
+    def kb_c_block(self, kappa: int = 0) -> NDArray:
+        """物种 ``kappa`` 的 KB 耦合块 ``D_κ``（只读副本 ``(rank_κ, rank_κ)``；25f-4 块契约）。"""
+        workspace = self._open_workspace()
+        offsets = [int(value) for value in workspace.kb_c_block_offsets]
+        key = int(kappa)
+        if not 0 <= key < max(len(offsets) - 1, 0):
+            raise IndexError(
+                f"kb_c_block: 物种块 {key} 越界（块数 {max(len(offsets) - 1, 0)}）"
+            )
+        width = offsets[key + 1] - offsets[key]
+        values = workspace.cupy.asnumpy(workspace.array("kb_c_block", key)).reshape(width, width)
+        values.setflags(write=False)
+        return values
+
+    @property
+    def kb_c_block_count(self) -> int:
+        """KB 耦合块数（``kb`` 组就绪后：``allocate_forces`` 后 = 物种数；否则单块 1；未就绪 0）。"""
+        workspace = self._workspace
+        if workspace is None or not workspace.ready("kb"):
+            return 0
+        return max(len(workspace.kb_c_block_offsets) - 1, 0)
+
+    def kb_c_block_offsets(self) -> list[int]:
+        """KB 耦合块列偏移前缀和（长 ``nblocks+1``：首 0、末 ``kb_rank``）。"""
+        return [int(value) for value in self._open_workspace().kb_c_block_offsets]
+
     def rho_grid(self) -> NDArray:
         return self._snapshot("rho_grid")
 

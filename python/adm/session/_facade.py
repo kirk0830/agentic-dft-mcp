@@ -27,6 +27,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from ._kb_blocks import KbBlockOps
 from ._pwproj import PwprojOps
 
 if TYPE_CHECKING:
@@ -35,7 +36,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
 
-class Session(PwprojOps):
+class Session(KbBlockOps, PwprojOps):
     """backend-agnostic SCF 原语 facade（组合委托，见模块 docstring）。
 
     参数：
@@ -767,7 +768,8 @@ class Session(PwprojOps):
         """KB 投影子矩阵 ``P``：``(ng_w(ik), kb_rank)`` complex128，
         ``P[G,(a,i)] = β̃_i(G+k)·e^{-i(G+k)·R_a}``。
 
-        与 ``kb_c()`` 合起来给出 ``H_KB = (1/Ω)·P·C·P†``（矩阵自由，不物化 ng×ng）。
+        与逐物种耦合块 ``kb_c_block(kappa)``（+ 块列偏移 ``kb_c_block_offsets``）合起来给出
+        ``H_KB = (1/Ω)·P·C·P†``（矩阵自由，不物化 ng×ng；25f-4 块契约）。
         """
         return self._impl.kb_p(ik)
 
@@ -776,7 +778,8 @@ class Session(PwprojOps):
         （块对角，跨物种块恒 0，只读副本）。
 
         25f-4 起驻留存储是逐物种耦合块 ``D_κ``（无全 C 驻留）；本 accessor 从块重建全矩阵，仅供
-        FETCH/legacy 观测（**热路径禁物化**；写耦合请用 ``push_kb_c`` 全矩阵适配器）。
+        FETCH/legacy 观测（**热路径禁物化**；生产消费请用 :meth:`kb_c_block` 逐物种块 +
+        :meth:`kb_c_block_offsets`；写耦合请用 ``push_kb_c`` 全矩阵适配器）。
         """
         return self._impl.kb_c()
 

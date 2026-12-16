@@ -483,7 +483,8 @@ def init_stress_staging(
     session.push_stress_positions(0, np.asarray(positions, dtype=np.float64).reshape(-1, 3))
     session.push_stress_valence_charge(0, np.asarray(charges, dtype=np.float64).ravel()[0])
     if not _f_group_track(session):
-        session.push_stress_kb_coupling(0, np.asarray(session.kb_c(), dtype=np.float64).reshape(-1))
+        # 非 F 轨死支（三轨都有 pwproj F 组 ⇒ 不可达）：耦合按物种块读（25e-3a 块观测面）。
+        session.push_stress_kb_coupling(0, np.asarray(session.kb_c_block(0)).reshape(-1))
     _fill_ewald_staging(session, ewald)
     if use_nlcc:
         if rho_core_grid is None:

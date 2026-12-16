@@ -51,6 +51,7 @@ __all__ = [
     "calc_kb_factorization",
     "hpsi",
     "hpsi_kb",
+    "hpsi_kb_blocks",
     "hpsi_kinetic",
     "hpsi_potential",
     "hpsi_vloc_vh_vxc",
@@ -174,6 +175,56 @@ def hpsi_kb(coefficients, kb_projectors, kb_coupling, volume):
         raise ValueError(f"kb_coupling shape {coupling.shape} != ({rank}, {rank})")
     overlaps = batch @ projectors.conj()  # becp = P†ψ：(nbands, rank)
     projected = overlaps @ coupling.T  # C·becp
+    result = (projected @ projectors.T) / float(volume)  # P·x / volume
+    return result[0] if single else result
+
+
+def hpsi_kb_blocks(coefficients, kb_projectors, kb_coupling_blocks, kb_coupling_offsets, volume):
+    """KB 非局域项（矩阵自由 GEMV，**逐物种 Dij 分块施加**）：``(1/volume)·P·(C·(P†ψ))``。
+
+    25f-4（ADR-0055 D2）块契约的 numpy 落点（与 :func:`adm.scf.hamiltonian_gpu.hpsi_kb` 同契约、
+    同算法）：耦合不物化为 rank² 全矩阵，只消费逐物种块 ``D_κ`` + 块列偏移前缀和（跨物种块外
+    恒 0 不物化）。分块施加按块做 ``D_κ·becp_κ`` 再按完整 target 序一次 ``P·x/Ω``——单块时与
+    :func:`hpsi_kb`（全矩阵）逐位相同；多块时块内累加序相同、跨块相加序不同（数学等价，差在
+    末 ulp）。存储 ``O(ng·rank + Σ rank_κ²)``，**不构造 ng×ng**。
+
+    Args
+        coefficients: (nbands, ng) 或 (ng,) 球内系数。
+        kb_projectors: (ng, rank) ``calc_kb_factorization`` 的 ``projectors``。
+        kb_coupling_blocks: 逐物种耦合块序列（每块 ``(rank_κ, rank_κ)`` 或扁平 ``(rank_κ²,)``）。
+        kb_coupling_offsets: 块列偏移前缀和（长 nblocks+1，首 0、末 rank、首尾相接）。
+        volume: 晶胞体积（Bohr³，``1/Ω`` 只在此乘一次）。
+
+    Returns
+        与 ``coefficients`` 同形。
+    """
+    batch, single = _as_batch(coefficients)
+    projectors = np.asarray(kb_projectors)
+    if projectors.ndim != 2 or projectors.shape[0] != batch.shape[1]:
+        raise ValueError(
+            f"kb_projectors shape {projectors.shape} does not match ng {batch.shape[1]}"
+        )
+    rank = int(projectors.shape[1])
+    blocks = [np.asarray(block) for block in kb_coupling_blocks]
+    offsets = [int(value) for value in kb_coupling_offsets]
+    if len(offsets) != len(blocks) + 1 or not offsets or offsets[0] != 0:
+        raise ValueError(
+            f"kb_coupling_offsets 须为长 nblocks+1 且自 0 起的偏移表（收到 {offsets}）"
+        )
+    for index, block in enumerate(blocks):
+        width = offsets[index + 1] - offsets[index]
+        if width >= 0 and block.shape == (width * width,):
+            blocks[index] = block.reshape(width, width)
+        if width < 0 or blocks[index].shape != (width, width):
+            raise ValueError(
+                f"kb_coupling_blocks[{index}] shape {block.shape} != ({width}, {width})"
+            )
+    if offsets[-1] != rank:
+        raise ValueError(f"kb_coupling_offsets 末项 {offsets[-1]} != rank {rank}")
+    overlaps = batch @ projectors.conj()  # becp = P†ψ：(nbands, rank)
+    projected = np.empty_like(overlaps)
+    for block, begin, stop in zip(blocks, offsets[:-1], offsets[1:]):
+        projected[:, begin:stop] = overlaps[:, begin:stop] @ block.T
     result = (projected @ projectors.T) / float(volume)  # P·x / volume
     return result[0] if single else result
 

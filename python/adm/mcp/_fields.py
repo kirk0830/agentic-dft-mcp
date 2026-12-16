@@ -155,10 +155,11 @@ _SLAB_R = "density 实空间行序（C++ slab 布局；非 C-order 网格，须�
 _SLAB_G = "density 倒空间行序（含 padding 全网格，FFT 频率序）"
 _STICK_G = "wave 布局球内行序（行号 ↔ global G 下标见 map_wave(ik)）"
 
-#: 权威驻留场表（名 → 登记行）。48 项 = 26 项 device 组公共 + ``potential_g``（gpu-only）+
-#: 内部 ``hpsi_rotated``（internal-only）+ 15 项 **stress 组**（E 组 staging；GPU 轨载体是 host
-#: staging 而非 device prepare 组，故不在 ``_gpu/fields.py`` 的设备表里）+ 6 项 **pwproj 组**
-#: （F 组 staging/输出；threads + mpi 轨可达（25e-1b），GPU 无 F 组故不在三轨 device 传输表里）。
+#: 权威驻留场表（名 → 登记行）。49 项 = 既有 48 项（device 组公共（含 internal-only
+#: ``hpsi_rotated``）+ gpu-only ``potential_g`` + 15 项 **stress 组**（E 组 staging；GPU 轨载体是
+#: host staging 而非 device prepare 组，故不在 ``_gpu/fields.py`` 的设备表里）+ 6 项 **pwproj 组**
+#: （F 组 staging/输出；threads + mpi 轨可达（25e-1b），GPU 无 F 组故不在三轨 device 传输表里））
+#: + 逐物种 **``kb_c_block``**（25e-3a 公开块观测面；GPU/MPI 传输表本就有该场）。
 FIELDS: dict[str, FieldSpec] = {
     spec.name: spec
     for spec in (
@@ -220,6 +221,11 @@ FIELDS: dict[str, FieldSpec] = {
         _f("kb_c", np.float64, KBRANK2, NONE, SPACE_TABLE, "Hartree", "kb", "D_ij",
            "KB 耦合矩阵（块对角，跨物种块恒 0）", ("hpsi", "eigensolve", "forces"), pushable=True,
            normalization="只依赖赝势（与 k/几何无关）", layout="(kb_rank, kb_rank) 行主序"),
+        _f("kb_c_block", np.float64, SPECIES_KBRANK2, SPECIES, SPACE_TABLE, "Hartree", "kb",
+           "D_κ", "物种 KB 耦合块（25f-4 起单一权威驻留存储；kb_c() 的物种对角块；只读观测）",
+           ("hpsi", "eigensolve", "forces"),
+           normalization="块内容 = UPF dij 按 KB 列序的物种对角块（跨物种块外恒 0 不物化）",
+           layout="(rank_κ²,) 一维行主序（read 访问器按 (rank_κ, rank_κ) 只读给出；无公开 push 面）"),
         # ---- rho 组 --------------------------------------------------------------
         _f("rho_complex", np.complex128, NPT, NONE, SPACE_REAL, "Bohr^-3", "rho", "ρ(r) (complex)",
            "ρ(r) 的复数加宽 FFT 缓冲（grid_to_g 的缺省实空间操作数；虚部应 0）",
@@ -475,7 +481,10 @@ def describe_shape(spec: FieldSpec) -> str:
         SPECIES_NPROJ2: "(nproj²,) 逐物种",
         NMESH: "(nmesh_κ,) 逐物种一张径向表（UPF 自带网格）",
         SPECIES_ATOM3: "(natom_κ, 3) 逐物种原子子集（本地不可知）",
-        SPECIES_KBRANK2: "(rank_κ²,) 逐物种（rank_κ = natom_κ·每原子列数；本地不可知）",
+        SPECIES_KBRANK2: (
+            "(rank_κ, rank_κ) 逐物种块（存储一维 rank_κ² 行主序；"
+            "rank_κ = natom_κ·每原子列数；本地不可知）"
+        ),
         UNIT: "(1,) 标量槽",
         EWALD_G: "(n_g,) Ewald G 球内矢量数（随 α 与晶胞；本地不可知）",
         EWALD_G3: "(n_g, 3)",
