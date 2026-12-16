@@ -29,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np  # noqa: I001  (必须先于 adm；见 mcp_cases 模块 docstring)
 
@@ -53,6 +54,7 @@ from test_session.test_reference.conftest import assert_close  # noqa: E402  (�
 from mcp_server_cases import (  # noqa: E402
     Bridge,
     close_all_sessions,
+    gpu_skip_reason,
     open_agent_scf,
     prepared_input,
     raw_input,
@@ -206,3 +208,74 @@ def test_validate_stress_fd_tool_reports_pass_and_affordances(stress_loop: dict)
     assert record["system"]["nlcc_included"] is False
     assert record["values"]["max_abs_deviation"]["hartree_per_bohr3"] is not None
     assert record["affordances"][0]["action"] == "use_analytic_stress"
+
+
+@pytest.fixture(scope="module")
+def gpu_stress_spy() -> dict:
+    """GPU 轨 MCP 逐轮紧 SCF（NLCC 关）→ ``allocate_stress`` + 挂 spy 的 ``calc_stress``。"""
+    reason = gpu_skip_reason()
+    if reason is not None:
+        pytest.skip(reason)
+    import cupy
+
+    config = prepared_input()
+    cell = np.asarray(config["cell"], dtype=np.float64)
+    positions = np.asarray(config["atom_positions"], dtype=np.float64)
+    cutoff = float(config["cutoff_hartree"])
+    cutoff_rho = 4.0 * cutoff
+    scf = asyncio.run(
+        open_agent_scf(config, use_nlcc=False, scf_kwargs=TIGHT_SCF, backend="gpu")
+    )
+    assert scf["converged"] is True, "MCP 逐轮 SCF 未收敛：应力门的前提不成立"
+    charges = np.asarray(scf["charges"], dtype=np.float64)
+    volume = float(abs(np.linalg.det(cell)))
+    alpha = float(ewald_reference(cell, positions, charges, cutoff_rho, volume)["alpha"])
+
+    async def scenario() -> dict:
+        async with Client(build_server()) as client:
+            bridge = Bridge(client)
+            allocated = await bridge.call(
+                "allocate_stress", session_id=scf["session_id"], alpha=alpha
+            )
+            assert "error" not in allocated, allocated.get("error")
+            with patch.object(cupy, "asnumpy", wraps=cupy.asnumpy) as spy:
+                stress = await bridge.call(
+                    "calc_stress",
+                    session_id=scf["session_id"],
+                    occupations=scf["occupation_reference"],
+                    kweights=scf["kweights"],
+                    energies=scf["energy_terms"],
+                    angular_by_species=scf["angular_by_species"],
+                    pseudopotential=scf["upf_reference"],
+                    positions=scf["positions"],
+                    charges=scf["charges"],
+                    cutoff_rho_hartree=cutoff_rho,
+                    use_nlcc=False,
+                )
+                sizes = [int(getattr(call.args[0], "size", 1)) for call in spy.call_args_list]
+            return {"stress": stress, "sizes": sizes}
+
+    result = asyncio.run(scenario())
+    from adm.mcp import default_registry
+
+    session = default_registry().get(scf["session_id"])
+    npt = int(session.ngrid_x) * int(session.ngrid_y) * int(session.ngrid_z)
+    try:
+        yield {**scf, **result, "npt": npt}
+    finally:
+        close_all_sessions()
+
+
+def test_gpu_calc_stress_entry_transfers_no_g_scale(gpu_stress_spy: dict) -> None:
+    """25e-2d：GPU 生产路径经 MCP ``calc_stress`` 入口的回传全 < npt（含 staging 填表）。"""
+    stress = gpu_stress_spy["stress"]
+    assert "error" not in stress, stress.get("error")
+    matrix = np.asarray(stress["data"]["stress"], dtype=np.float64)
+    assert matrix.shape == (3, 3)
+    assert float(np.max(np.abs(matrix))) > 1e-4, "恒为零矩阵 ⇒ 本对照没有区分度"
+    assert stress["context"]["backend"] == "gpu"
+    sizes = gpu_stress_spy["sizes"]
+    npt = int(gpu_stress_spy["npt"])
+    assert sizes, "spy 未捕获任何 asnumpy 调用 ⇒ 本测试没有区分度"
+    assert max(sizes) < npt, f"检测到 G 规模回传：max asnumpy 元素数 {max(sizes)} ≥ npt {npt}"
+    print(f"[25e-2d] GPU MCP calc_stress asnumpy max size = {max(sizes)} (< npt={npt})")

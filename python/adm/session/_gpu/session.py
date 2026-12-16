@@ -60,6 +60,7 @@ from .layout import GpuLayout
 from .pwproj import GpuPwprojOps, _GpuKbResident
 from .scalars import ObjectAccessors, ScalarAccessors
 from .stress import StressOps
+from .stress_staging import GpuStressDevice
 from .workspace import GpuWorkspace, _import_cupy
 
 if TYPE_CHECKING:
@@ -265,6 +266,10 @@ class GpuSession(
     def _kb_resident_face(self) -> _GpuKbResident:
         """GPU 驻留算 P 的三接口对象（``_staging._init_kb_resident`` 用；内部名不撑公开面）。"""
         return _GpuKbResident(self)
+
+    def _stress_device_face(self) -> GpuStressDevice:
+        """GPU 应力驱动能力面（25e-2d；共享驱动 ``_stress._stress_device_face`` 鸭子判据取面）。"""
+        return GpuStressDevice(self)
 
     def _snapshot(self, name: str, index: int | None = None) -> NDArray:
         """访问器：device → 新 numpy 副本，并登记（供后续 ``_refresh`` 复现别名可见性）。"""

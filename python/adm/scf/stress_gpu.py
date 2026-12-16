@@ -573,7 +573,7 @@ def calc_nlcc(
     vxc_g: cp.ndarray | np.ndarray,
     structure_factor: cp.ndarray | np.ndarray,
     core,
-    core_energy: float,
+    core_energy: float | None,
     volume: float,
     g_norm: cp.ndarray,
     weights: cp.ndarray,
@@ -582,6 +582,9 @@ def calc_nlcc(
 
     ``core`` 是 :func:`adm.session._stress.core_radial_tables` 的 ``_CoreRadial``（host 小表：
     ``radius``/``integrand_zero``/``integrand_one``）。``g_norm``/``weights`` 为 device 中间量槽。
+    ``core_energy=None``（25e-2d 驱动 GPU 能力分支）= 本核在 device 上从驻留 ``vxc_g``/``S_κ``
+    重算 ``E_cc = 4π Σ_G Re[V_xc*·S]·R_0(|G|)``（同 :func:`calc_stress_nlcc_core_energy`；
+    ``R_0`` 走 :func:`adm.scf.pwproj_gpu.calc_radial_bessel_transform` 底座），不再要 host 标量。
     """
     cupy = _import_cupy()
     vectors = cupy.asarray(g_cart, dtype=cupy.float64)
@@ -597,6 +600,12 @@ def calc_nlcc(
     g_norm[...] = cupy.sqrt(squared)
     radius = cupy.asarray(np.asarray(core.radius, dtype=np.float64))
     integrand_one = cupy.asarray(np.asarray(core.integrand_one, dtype=np.float64))
+    if core_energy is None:
+        radial_zero = calc_radial_bessel_transform(
+            cupy.asarray(np.asarray(core.integrand_zero, dtype=np.float64)), radius, 0, g_norm
+        )
+        overlap = cupy.real(cupy.conj(potential_g) * factor)
+        core_energy = float(COULOMB_FACTOR * cupy.sum(overlap * radial_zero))
     nonzero = squared > 0.0
     safe_norm = cupy.where(nonzero, g_norm, 1.0)
     derivative_raw = calc_radial_bessel_transform(integrand_one, radius, 1, g_norm)
