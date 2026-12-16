@@ -152,3 +152,43 @@ def test_close_then_setup_reopens_on_non_mpi_track() -> None:
     session.setup((np.eye(3) * 10.0).ravel(), 5.0, np.zeros((1, 3)))
     assert session.closed is False and session.setup_done is True
     session.close()
+
+
+class _HandleSession:
+    """``resident_handles`` 的桩会话：只给就绪位/标量/映射槽，不触任何计算轨。"""
+
+    def __init__(self, backend: str, mapping: object | None, kb_rank: int) -> None:
+        self.backend = backend
+        self.kb_rank = int(kb_rank)
+        self._atomic_radial_mapping = mapping
+        self.setup_done = True
+        self.eigensolve_ready = False
+        self.kb_ready = True
+        self.rho_ready = False
+        self.potential_ready = False
+        self.forces_ready = False
+        self.stress_ready = False
+        self.pwproj_ready = True
+
+
+def test_resident_handles_gpu_mpi_pwproj_p_requires_covering_mapping() -> None:
+    """GPU/MPI 句柄发现：仅映射已建且置换表覆盖全 pwproj 列块时发布 ``pwproj_p``。
+
+    未建映射/多物种非覆盖不宣传，``kb_p`` 与其余场保留；threads 轨不应用覆盖条件。
+    """
+    from adm.mcp._data import resident_handles  # noqa: PLC0415
+    from adm.session import AtomicRadialFlattenedMapping  # noqa: PLC0415
+
+    single = AtomicRadialFlattenedMapping((2,), ((0, 1),), ({0: 2, 1: 1},))
+    multi = AtomicRadialFlattenedMapping(
+        (2, 1), ((0, 1), (0, 1, 2)), ({0: 2, 1: 1}, {0: 1, 1: 2, 2: 1})
+    )
+    for backend in ("gpu", "mpi"):
+        missing = resident_handles(_HandleSession(backend, None, single.rank), "s")
+        assert "kb_p" in missing and "pwproj_p" not in missing
+        covered = resident_handles(_HandleSession(backend, single, single.rank), "s")
+        assert "pwproj_p" in covered and "kb_p" in covered
+        non_covered = resident_handles(_HandleSession(backend, multi, multi.rank), "s")
+        assert "pwproj_p" not in non_covered and "kb_p" in non_covered
+    threads = resident_handles(_HandleSession("threads", None, 0), "s")
+    assert "pwproj_p" in threads

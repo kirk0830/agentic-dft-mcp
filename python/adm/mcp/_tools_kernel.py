@@ -25,6 +25,7 @@ from adm.scf.stress_analytic import ewald_reference
 from adm.session import Session
 from adm.session import calc_stress as stress_of
 from adm.session import init_stress_staging
+from adm.session._pwproj import pwproj_p_readable
 
 from ._custom_act import (
     applied_block,
@@ -514,14 +515,60 @@ def _pwproj_record(session: object, session_id: str, ik: int) -> dict:
     return record
 
 
+def _pwproj_kb_record(session: object, session_id: str, ik: int) -> dict:
+    """GPU 不可还原全 P 列块时的真实结果 metadata：``kb_p`` 句柄 + 形状/KB 列块。
+
+    不读回 ``kb_p``/``pwproj_p`` 系数（形状行数用 host 元数据 ``map_wave(ik).ngmax``、列数
+    用 ``kb_rank``、块位移用既有 KB 列块小表）；``inputs=()``（不把输出标作输入），
+    ``inline=False``（ADR-0053 D1：即便小矩阵也不内联系数）。
+    """
+    spec = spec_of_field("kb_p")
+    rows = int(session.map_wave(int(ik)).ngmax)
+    rank = int(session.kb_rank)
+    offsets = [int(value) for value in session.kb_c_block_offsets()]
+    record = build_metadata(
+        spec,
+        None,
+        session_id=str(session_id),
+        backend=str(getattr(session, "backend", "")),
+        tool="pwproj",
+        inputs=(),
+        kpoint=int(ik),
+        diagnostics={
+            "ik": int(ik),
+            "shape": [rows, rank],
+            "ncol": rank,
+            "natom": int(session.pwproj_natom),
+            "kb_block_offsets": offsets,
+            "kb_columns_by_species": [
+                offsets[index + 1] - offsets[index] for index in range(len(offsets) - 1)
+            ],
+            "column_order": "KB 列序（物种升序→l升序去重→m=-l..+l升序→同物种atom全局升序→irdl/ζ升序）",
+        },
+        shape=[rows, rank],
+        inline=False,
+    )
+    record["affordances"] = hint_entries(_NEXT["pwproj"])
+    return record
+
+
 @wired
 def pwproj(session_id: str, ik: int = 0) -> dict:
     """见 ``adm.session.Session.pwproj``（独立原语，禁与 hpsi/rho/forces fusion）。
 
-    逐 k 算 ⟨G+k|f⟩ 并覆盖写 C++ 驻留 ``pwproj_p(ik)``，返回该场的 ``buf://`` 句柄 +
-    形状/列块元数据；**不返回 P 数组本体**（ADR-0053 D1）。取数走既有数据平面
+    逐 k 算 ⟨G+k|f⟩ 并覆盖写驻留投影系数槽：threads 与可还原全列的 GPU 回 ``pwproj_p(ik)``
+    的 ``buf://`` 句柄 + 形状/列块元数据；其余 GPU（多物种全 P 列块不可由 KB 逆列序还原）
+    回真实驻留 ``kb_p(ik)`` 句柄 + 该矩阵形状/KB 列块小元数据（不读回系数、``data=None``）；
+    MPI 无独立原语。均不返回 P 数组本体（ADR-0053 D1）。取数走既有数据平面
     ``inspect_field``（句柄语义：threads 零拷贝视图 / mpi 快照 / gpu 副本）。
     """
     session = session_of(session_id)
-    session.pwproj(int(ik))
-    return _pwproj_record(session, session_id, int(ik))
+    key = int(ik)
+    if str(getattr(session, "backend", "")) == "gpu" and bool(session.setup_done):
+        nk = int(session.nk)
+        if not 0 <= key < nk:
+            raise ValueError(f"pwproj 的 k 下标 {key} 越界（nk = {nk}）")
+    session.pwproj(key)
+    if str(getattr(session, "backend", "")) == "gpu" and not pwproj_p_readable(session):
+        return _pwproj_kb_record(session, session_id, key)
+    return _pwproj_record(session, session_id, key)

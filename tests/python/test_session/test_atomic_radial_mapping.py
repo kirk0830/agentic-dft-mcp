@@ -412,3 +412,47 @@ def test_query_rejects_invalid_arguments() -> None:
         mapping.select_indices(l=5)
     with pytest.raises(ValueError):
         mapping.select_indices(l=-1)
+
+
+def test_pwproj_p_coverage_predicate_shared_by_read_and_discovery() -> None:
+    """共享覆盖判据：未建 mapping/多物种/长度不符/重复列 ⇒ 未覆盖；单物种非恒等 ⇒ 可读。"""
+    from types import SimpleNamespace  # noqa: PLC0415 - 局部导入只为该定点测试
+
+    from adm.session._pwproj import (  # noqa: PLC0415
+        pwproj_p_covered_columns,
+        pwproj_p_readable,
+    )
+
+    single = AtomicRadialFlattenedMapping((2,), ((0, 1),), ({0: 2, 1: 1},))
+    columns = single.pwproj_column_indices()
+    assert single.pwproj_column_total == single.rank == columns.size
+    assert not np.array_equal(columns, np.arange(single.rank)), "该单物种例须为非恒等逆排"
+    covered = pwproj_p_covered_columns(single, single.rank)
+    assert covered is not None and np.array_equal(covered, columns)
+
+    multi = _small_mapping()
+    assert multi.pwproj_column_total > multi.rank
+    assert pwproj_p_covered_columns(multi, multi.rank) is None
+
+    assert pwproj_p_covered_columns(None, 3) is None
+    assert pwproj_p_readable(SimpleNamespace(kb_rank=3, _atomic_radial_mapping=None)) is False
+    assert (
+        pwproj_p_readable(SimpleNamespace(kb_rank=single.rank, _atomic_radial_mapping=single))
+        is True
+    )
+    assert (
+        pwproj_p_readable(SimpleNamespace(kb_rank=multi.rank, _atomic_radial_mapping=multi))
+        is False
+    )
+
+    class _FakeMapping:
+        def __init__(self, cols: list[int], total: int) -> None:
+            self._cols = np.asarray(cols, dtype=np.int64)
+            self.pwproj_column_total = int(total)
+
+        def pwproj_column_indices(self) -> np.ndarray:
+            return self._cols
+
+    assert pwproj_p_covered_columns(_FakeMapping([0, 1], 3), 3) is None  # 长度 != rank
+    assert pwproj_p_covered_columns(_FakeMapping([0, 0, 1], 3), 3) is None  # 有重复
+    assert pwproj_p_covered_columns(_FakeMapping([0, 1, 2], 3), 3) is not None

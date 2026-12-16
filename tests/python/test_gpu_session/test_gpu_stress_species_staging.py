@@ -39,10 +39,11 @@ def _shape_case():
     return fractional @ SHAPE_CELL, bags, np.array([0, 0, 1], dtype=np.int32)
 
 
-def _shape_session(positions, bags, index):
+def _shape_session(positions, bags, index, k_cart=None):
     """setup + 五组备料（含 forces 的逐物种槽位）但**不**跑 SCF 的 session（纯 staging 形状测）。"""
     session = Session(backend="gpu")
-    session.setup(SHAPE_CELL.ravel(), SHAPE_CUTOFF, np.zeros((1, 3)))
+    vectors = np.zeros((1, 3)) if k_cart is None else np.asarray(k_cart, dtype=np.float64)
+    session.setup(SHAPE_CELL.ravel(), SHAPE_CUTOFF, vectors)
     angular = _angular_by_species(bags)
     session.allocate_eigensolve(8, 4)
     session.allocate_kb(_flat_angular(_species_mapping(bags, index)), 1)
@@ -233,3 +234,113 @@ def test_staging_device_branch_avoids_host_g_cart_and_vxc() -> None:
         assert np.array_equal(np.asarray(impl.stress_g_cart()), old_g_cart)
     finally:
         session.clean()
+
+
+def test_mcp_pwproj_gpu_multispecies_returns_kb_p_without_reading_coefficients() -> None:
+    """真 GPU 多物种（H₂Si，非零 k）：MCP pwproj 回真实 kb_p 句柄/形状/KB 列块，不读系数。
+
+    钉住：实际写入一次、GPU 核仍按物种调用、响应组装零 ``kb_p``/``pwproj_p`` 系数读取、
+    句柄可消费且新 P 与既有逐物种对照一致、全视图真实拒绝且不发布假句柄、坏 k 报错不写。
+    """
+    from adm.mcp import default_registry  # noqa: PLC0415
+    from adm.mcp._data import read_field, resident_handles  # noqa: PLC0415
+    from adm.mcp._tools_kernel import pwproj as pwproj_tool  # noqa: PLC0415
+    from adm.scf.pwproj_gpu import calc_pwproj as calc_pwproj_gpu  # noqa: PLC0415
+    from adm.session._gpu.accessors import ViewAccessors  # noqa: PLC0415
+    from adm.session._gpu.pwproj import GpuPwprojOps, _write_kb_projection  # noqa: PLC0415
+
+    positions, bags, index = _shape_case()
+    k_cart = np.array([[0.11, -0.07, 0.05]], dtype=np.float64)
+    session = _shape_session(positions, bags, index, k_cart=k_cart)
+    table = default_registry()
+    session_id = table.adopt(session)
+    try:
+        # 只填投影所需 g_shifted/positions（不调 init_gplusk_ekin_kb，避免先写 kb_p）。
+        reciprocal = np.asarray(session.reciprocal(), dtype=np.float64).reshape(3, 3)
+        triples = np.asarray(session.map_wave(0).g_miller_index, dtype=np.float64).reshape(-1, 3)
+        gk = triples @ reciprocal + k_cart[0]
+        session.push_g_shifted(0, gk)
+        session.push_positions(positions)
+        # 映射已建但多物种不覆盖全 P 列块：发现侧不宣传 pwproj_p，仍宣传 kb_p。
+        handles = resident_handles(session, session_id)
+        assert "pwproj_p" not in handles and "kb_p" in handles
+        before = np.asarray(session.kb_p(0), dtype=np.complex128)
+        assert not np.any(before), "kb_p 初始应为零（证明 pwproj tool 实际写入）"
+        with (
+            patch("adm.scf.pwproj_gpu.calc_pwproj", wraps=calc_pwproj_gpu) as kernel,
+            patch(
+                "adm.session._gpu.pwproj._write_kb_projection",
+                wraps=_write_kb_projection,
+            ) as writer,
+            patch.object(GpuPwprojOps, "pwproj_p", wraps=GpuPwprojOps.pwproj_p) as read_pwproj_p,
+            patch.object(ViewAccessors, "kb_p", wraps=ViewAccessors.kb_p) as read_kb_p,
+        ):
+            record = pwproj_tool(session_id, ik=0)
+        assert "error" not in record, record
+        assert writer.call_count == 1, "MCP 原语须只触发一次驻留投影写入"
+        assert kernel.call_count == len(bags), "多物种块计算每物种一次真实 GPU 核调用"
+        assert read_kb_p.call_count == 0, "响应组装不得读回 kb_p 系数"
+        assert read_pwproj_p.call_count == 0, "响应组装不得读回 pwproj_p 系数"
+        rows = int(session.map_wave(0).ngmax)
+        rank = int(session.kb_rank)
+        offsets = [int(value) for value in session.kb_c_block_offsets()]
+        assert len(offsets) == len(bags) + 1 and offsets[0] == 0 and offsets[-1] == rank
+        assert [offsets[k + 1] - offsets[k] for k in range(len(offsets) - 1)] == [
+            int(session._impl.stress_species_kb_rank(kappa)) for kappa in range(len(bags))
+        ]
+        assert record["handles"] == {"kb_p": f"buf://session/{session_id}/kb_p"}
+        assert record["data"] is None
+        assert record["format"]["shape"] == [rows, rank]
+        assert record["format"]["dtype"] == "complex128"
+        assert record["context"]["kpoint"] == 0
+        assert record["provenance"]["inputs"] == []
+        diagnostics = record["diagnostics"]
+        assert diagnostics["ik"] == 0 and diagnostics["ncol"] == rank
+        assert diagnostics["shape"] == [rows, rank]
+        assert diagnostics["kb_block_offsets"] == offsets
+        assert diagnostics["kb_columns_by_species"] == [
+            offsets[k + 1] - offsets[k] for k in range(len(offsets) - 1)
+        ]
+        assert diagnostics["column_order"] == (
+            "KB 列序（物种升序→l升序去重→m=-l..+l升序→同物种atom全局升序→irdl/ζ升序）"
+        )
+        # 全视图真实拒绝 + 句柄不发布假 pwproj_p。
+        with pytest.raises(NotImplementedError, match="GPU"):
+            session.pwproj_p(0)
+        assert "pwproj_p" not in resident_handles(session, session_id)
+        # 句柄可消费，且新写入 P 与既有逐物种对照一致。
+        resolved, spec = default_registry().resolve_handle(record["handles"]["kb_p"])
+        resident = np.asarray(read_field(resolved, spec, 0), dtype=np.complex128)
+        assert resident.shape == (rows, rank) and np.any(resident)
+        factors = [
+            calc_kb_factorization(
+                bag["nonlocal"]["beta"],
+                bag["nonlocal"]["dij"],
+                positions[index == kappa],
+                gk,
+                np.asarray(bag["mesh"]["r"]),
+                np.asarray(bag["mesh"]["rab"]),
+            )
+            for kappa, bag in enumerate(bags)
+        ]
+        columns = _species_columns(session._impl, len(bags))
+        for kappa, (projectors, _coupling) in enumerate(factors):
+            delta = float(np.max(np.abs(resident[:, columns[kappa]] - projectors)))
+            assert delta <= 1e-12, f"物种 {kappa} 新返回 P vs 既有对照 max|Δ| = {delta:.3e}"
+        # 坏 GPU k 在 MCP 边界报错且不写入。
+        snapshot = resident.copy()
+        with (
+            patch("adm.scf.pwproj_gpu.calc_pwproj", wraps=calc_pwproj_gpu) as bad_kernel,
+            patch(
+                "adm.session._gpu.pwproj._write_kb_projection",
+                wraps=_write_kb_projection,
+            ) as bad_writer,
+        ):
+            bad = pwproj_tool(session_id, ik=99)
+        assert "error" in bad and "ValueError" in bad["error"]["message"], bad
+        assert bad_writer.call_count == 0 and bad_kernel.call_count == 0
+        resolved, spec = default_registry().resolve_handle(record["handles"]["kb_p"])
+        after = np.asarray(read_field(resolved, spec, 0), dtype=np.complex128)
+        assert np.array_equal(after, snapshot), "坏 k 不得覆盖驻留 kb_p"
+    finally:
+        table.close(session_id)

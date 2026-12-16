@@ -555,13 +555,24 @@ def _scalar_value(session: object, name: str) -> object:
 
 
 def resident_handles(session: object, session_id: str) -> dict[str, str]:
-    """本 session 当前可取的场句柄表（已就绪组 + 本轨可达 + 非内部场）。"""
+    """本 session 当前可取的场句柄表（已就绪组 + 本轨可达 + 非内部场）。
+
+    GPU/MPI 的 ``pwproj_p`` 另需映射已建立且置换表覆盖全 pwproj 列块（共享判据
+    :func:`adm.session._pwproj.pwproj_p_readable`）：缺视图不发布，显式读仍按原拒绝。
+    """
     backend = str(getattr(session, "backend", ""))
-    return {
-        spec.name: make_handle(session_id, spec.name)
-        for spec in exposed_fields()
-        if reachable(spec, backend) and group_ready(session, spec.group)
-    }
+    handles: dict[str, str] = {}
+    for spec in exposed_fields():
+        if not (reachable(spec, backend) and group_ready(session, spec.group)):
+            continue
+        if spec.name == "pwproj_p" and backend in (GPU, MPI):
+            # 惰性 import：避免 adm.mcp 导入期拉 adm.session 的重依赖。
+            from adm.session._pwproj import pwproj_p_readable  # noqa: PLC0415
+
+            if not pwproj_p_readable(session):
+                continue
+        handles[spec.name] = make_handle(session_id, spec.name)
+    return handles
 
 
 def session_status(
