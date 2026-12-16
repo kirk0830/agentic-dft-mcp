@@ -13,7 +13,10 @@
 - ``allocate_rho``：``rho_complex``；
 - ``allocate_potential``：``vh_g`` / ``vloc_g`` / ``vxc_grid`` / ``vxc_complex`` / ``vxc_g``；
 - ``allocate_forces``：``positions`` / ``charges`` / ``beta_radial`` / ``projector_coupling`` /
-  ``grid_radius`` / ``grid_weights`` / ``vloc_form_factor`` / ``core_form_factor``；
+  ``grid_radius`` / ``grid_weights`` / ``vloc_form_factor`` / ``core_form_factor`` +
+  device 中间量槽（25e-2c G7）：``g_cart``（setup 一次性下推的 G 矢量）/ ``density_g`` /
+  ``vxc_g_forces``（G3 FFT 结果）/ ``stress_g_norm`` / ``stress_weights``（应力径向导数 SBT
+  自变量与应变通量权重；G 规模中间量记账，禁藏 host 内存不记账）；
 - ``allocate_pwproj``：``pwproj_radial`` / ``pwproj_grid_radius`` / ``pwproj_grid_weights``
   （F 组径向小表 device 槽；25e-2b GPU 获 pwproj 面，行序恒等约定不变）。
 """
@@ -82,6 +85,12 @@ FIELDS: dict[str, FieldSpec] = {
     "grid_weights": FieldSpec(np.float64, SPECIES, "forces"),
     "vloc_form_factor": FieldSpec(np.complex128, SPECIES, "forces"),
     "core_form_factor": FieldSpec(np.complex128, SPECIES, "forces"),
+    # forces/stress device 中间量槽（25e-2c G7；allocate_forces 分配、记账入 residency_bytes）
+    "g_cart": FieldSpec(np.float64, NONE, "forces"),
+    "density_g": FieldSpec(np.complex128, NONE, "forces"),
+    "vxc_g_forces": FieldSpec(np.complex128, NONE, "forces"),
+    "stress_g_norm": FieldSpec(np.float64, NONE, "forces"),
+    "stress_weights": FieldSpec(np.float64, NONE, "forces"),
     # allocate_pwproj（25e-2b：F 组径向三场 device 槽；metadata 存 workspace 属性）
     "pwproj_radial": FieldSpec(np.float64, SPECIES, "pwproj"),
     "pwproj_grid_radius": FieldSpec(np.float64, SPECIES, "pwproj"),

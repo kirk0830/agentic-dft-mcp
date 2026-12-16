@@ -18,12 +18,12 @@ cupy 数组时全程留在设备上，ADR-0014/0017）。
 矩阵，驻留总量是 ``O(npt)`` 个标量场 + ``O(nband·ng)`` 个球内场；``vram_bytes()`` 交出实测
 驻留字节数供审计（单测按体系上界钉住）。
 
-**应力 staging 也是 device 驻留**（:class:`StressStaging`，``allocate_stress``）：GPU 轨没有 cupy
-应力核，七个 ``stress_*`` 原语委托冻结的 numpy 解析核（``_gpu/stress.py``），故 staging 只在
-消费时经**显式** ``cupy.asnumpy`` 取一份 host 副本（禁 cupy 隐式转换）。表放在设备上的理由是
-**显存预算可见**（8 GB 预算）：逐物种槽位（``nspecies`` 倍的 ``S_κ``/``V_loc,κ``/``ρ_c,κ``/
-``positions_κ``/``Z_κ``/``D_κ``）随物种数增长，经 :meth:`vram_bytes` 计入
-``GpuSession.residency_bytes`` 诊断，而不是藏在一块 host 内存里无人记账。
+**应力 staging 也是 device 驻留**（:class:`StressStaging`，``allocate_stress``）：25e-2c 起
+七个 ``stress_*`` 原语在 device 上就地消费 staging 表（``_gpu/stress.py`` → :mod:`adm.scf.stress_gpu`
+设备核），访问器只在观测/快照路径经**显式** ``cupy.asnumpy`` 取 host 副本（禁 cupy 隐式转换）。
+表放在设备上的理由是**显存预算可见**（8 GB 预算）：逐物种槽位（``nspecies`` 倍的
+``S_κ``/``V_loc,κ``/``ρ_c,κ``/``positions_κ``/``Z_κ``/``D_κ``）随物种数增长，经 :meth:`vram_bytes`
+计入 ``GpuSession.residency_bytes`` 诊断，而不是藏在一块 host 内存里无人记账。
 """
 
 from __future__ import annotations
@@ -81,9 +81,10 @@ class StressStaging:
     """应力 staging 表（**cupy device 驻留**，逐表同义于 C++ ``prepare_stress`` 的 E 组）。
 
     内容由 Python 备料填（``adm.session._stress.init_stress_staging``，经 ``push_stress_*``），
-    消费方是 :mod:`adm.session._gpu.stress` 里委托冻结 numpy 解析核的七个原语——故每个消费者
-    都要**显式** ``cupy.asnumpy``（禁隐式转换）。这些表计入 :meth:`GpuWorkspace.vram_bytes`
-    （显存预算诊断：逐物种槽位随 ``nspecies`` 增长）。
+    消费方是 :mod:`adm.session._gpu.stress` 的七个设备原语（25e-2c：device 上就地消费，
+    核在 :mod:`adm.scf.stress_gpu`）；观测/快照访问器仍经**显式** ``cupy.asnumpy``（禁隐式
+    转换）。这些表计入 :meth:`GpuWorkspace.vram_bytes`（显存预算诊断：逐物种槽位随
+    ``nspecies`` 增长）。
 
     共用表：``g_cart``/``g_squared``/``vxc_g``（密度行序全网格）与 Ewald/pair 六表。
     逐物种表（:data:`SPECIES_TABLES`）：``structure_factor``（``S_κ``）/``local_radial``
@@ -384,6 +385,14 @@ class GpuWorkspace:
             [(self.npt if int(flag) else 0,) for flag in mask],
             cupy.complex128,
         )
+        # 25e-2c G7：forces/stress device 中间量槽（G 规模记账；g_cart 为 setup 一次性下推，
+        # 其余每次原语调用覆盖写 ⇒ 无跨运行残值）。
+        self._field("g_cart", (self.npt, 3), cupy.float64)
+        self._data["g_cart"][...] = cupy.asarray(self.layout.g_cart)
+        self._field("density_g", self.npt, cupy.complex128)
+        self._field("vxc_g_forces", self.npt, cupy.complex128)
+        self._field("stress_g_norm", self.npt, cupy.float64)
+        self._field("stress_weights", self.npt, cupy.float64)
         self.natom = int(natom)
         self.nspecies = len(sizes)
         self.angular_by_species = momenta

@@ -1,10 +1,10 @@
 """18f：自旋 / GGA 的 XC 应力三项在 **GPU 轨** 的自测（``_gpu/stress.py`` 三原语）。
 
 被测：``GpuSession.stress_xc_spin`` / ``stress_gga_flux`` / ``stress_flux_spin`` 与
-``adm.session._stress.spin_xc_terms`` 的加法编排。GPU 轨**没有 cupy 应力核**（卡面明令）：
-三原语把调用方给的 per-channel 场交给 :mod:`adm.scf.stress_xc_spin` 的冻结 numpy 参考核，
-本卡在数值上"零新公式"，测的是**包装语义**（形状校验、``npt`` 取场点数、``volume`` 取驻留胞）
-以及**与 golden 的直接一致**。
+``adm.session._stress.spin_xc_terms`` 的加法编排。这三项原语消费**调用方给的 per-channel 场**
+（函数开发式字段输入，不是驻留 G 规模场），故仍委托 :mod:`adm.scf.stress_xc_spin` 的冻结
+numpy 参考核（不在 25e-2c 的 G 规模驻留场消费面内）；测的是**包装语义**（形状校验、``npt`` 取
+场点数、``volume`` 取驻留胞）以及**与 golden 的直接一致**。
 
 **为什么这条轨能直连 golden**：``tests/data/stress_gga*/`` 的黄金网格是 ``6×6×6``
 （``tools/gen_stress_gga*.py``），而本库 setup 出来的实空间网格只取 ``4k+1``；但 GPU 轨这三个
