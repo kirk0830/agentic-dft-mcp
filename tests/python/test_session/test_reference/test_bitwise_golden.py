@@ -27,6 +27,11 @@ sic ``n_iterations`` 55 → 52、``energy`` -10.197659957285113 → -10.19765995
 消费驻留 ``kb_p``（``calc_pwproj``：复球谐 + cos/sin + 新乘法序），归约序变化致 max|Δ|≈2.0e-16
 （纯末 ulp 重排，容差/FD 门全绿）；其余 key 与标量逐字未动（SCF 能量路径早在基线重录前已用
 驻留新 P）。锚点 commit ``6fdfd1a``（main），依据 ``25d-3b-bitwise-drift-investigate.md``。
+- 2026-12-16（25e-3a 能量装配迁逐物种块收缩；用户批准 2026-12-16 重录）：只再生成 ``sic``
+``energy_history`` 哈希——非局域能从全矩阵一次收缩改为逐物种块 ``becp_κ† D_κ becp_κ`` 求和，
+多物种归约序变化致 52 元素中 4 个差 ≤2 ulp（max|Δ| 1.776e-15）；终态能量/自由能/熵/电子数/
+力/密度/本征值逐位不变，``si_gamma``/``si_multik`` 全字段逐位绿。其余 key 与标量逐字未动；
+参考环切驻留 P 的其余钉值重录归 25e-3b（已批准届时执行）。
 """
 
 from __future__ import annotations
@@ -70,7 +75,7 @@ BASELINE = {
         "free_energy": -10.197659957286549,
         "entropy": 0.0,
         "n_electrons": 8.0,
-        "energy_history": "49216b885e6b4c082436defe24c96b3bbc47d94912f0d759d677eea0348ff00a",
+        "energy_history": "299194fe189e483b2cab7b14f819a97b16bbea038bb950d5b5625bd1b40f22aa",
         "drho_history": "c41cf0f6cfe1528aaeb54db0eb322235905724e146ba46b5c0ef4be2786ddad4",
         "rho_grid": "5541bbe97b64c5231299a2c87be3fc59bfeba477782844ad126de3a6a0a2d442",
         "forces": "806ebeb631f1caee85c4aa3f825c4d34742b8c408ec277bfd287218c81acd33e",

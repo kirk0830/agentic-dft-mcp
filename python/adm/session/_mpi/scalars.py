@@ -174,6 +174,24 @@ class ScalarAccessors:
         return int(self._stress_rank_by_species[int(kappa)])
 
     @property
+    def kb_c_block_count(self) -> int:
+        """KB 耦合块数（``allocate_forces`` 后 = 物种数；否则单块 1；kb 组未就绪 0）。"""
+        return max(len(self.kb_c_block_offsets()) - 1, 0)
+
+    def kb_c_block_offsets(self) -> list[int]:
+        """KB 耦合块列偏移前缀和（长 ``nblocks+1``：首 0、末 ``kb_rank``）。"""
+        if not self.kb_ready:
+            return []
+        if self.forces_ready and self._stress_rank_by_species:
+            ranks = [int(value) for value in self._stress_rank_by_species]
+        else:
+            ranks = [int(self.kb_rank)]
+        offsets = [0]
+        for value in ranks:
+            offsets.append(offsets[-1] + value)
+        return offsets
+
+    @property
     def stress_projector_count(self) -> int:
         """全体系投影子数（单物种面；多物种请用 :meth:`stress_species_projector_count`）。"""
         return int(self._stress_projectors)

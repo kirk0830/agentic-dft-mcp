@@ -58,7 +58,7 @@ from adm.mcp._registry import default_registry  # noqa: E402
 from adm.mcp._values import resolve_array  # noqa: E402
 from adm.mcp.server import build_server  # noqa: E402
 from adm.scf import enumerate_planewaves  # noqa: E402
-from adm.scf.hamiltonian import hpsi_kb, hpsi_kinetic, hpsi_potential  # noqa: E402
+from adm.scf.hamiltonian import hpsi_kb_blocks, hpsi_kinetic, hpsi_potential  # noqa: E402
 from adm.scf.planewave import fft_grid_to_g  # noqa: E402
 from adm.session import density_g_rows, density_rows, scatter_rows, wave_rows  # noqa: E402
 from mcp.client.client import Client  # noqa: E402
@@ -138,16 +138,17 @@ def _reference_hpsi(
     sphere_index: np.ndarray,
     potential_g: np.ndarray | None,
     kb_p: np.ndarray | None,
-    kb_c: np.ndarray | None,
+    kb_blocks: list[np.ndarray] | None,
+    kb_offsets: list[int] | None,
     grid_shape: tuple[int, int, int],
     volume: float,
 ) -> np.ndarray:
-    """``adm.scf.hamiltonian`` 参考核对当前项集合作 ``Hψ``（无项即不加；只读复用，禁改核）。"""
+    """``adm.scf.hamiltonian`` 参考核对当前项集合作 ``Hψ``（逐物种耦合块 D_κ；只读复用禁改核）。"""
     applied = np.asarray(hpsi_kinetic(coefficients, kinetic), dtype=np.complex128)
     if potential_g is not None:
         applied = applied + hpsi_potential(coefficients, potential_g, sphere_index, grid_shape)
     if kb_p is not None:
-        applied = applied + hpsi_kb(coefficients, kb_p, kb_c, volume)
+        applied = applied + hpsi_kb_blocks(coefficients, kb_p, kb_blocks, kb_offsets, volume)
     return applied
 
 
@@ -187,7 +188,11 @@ async def _measure(backend: str) -> dict:
             coefficients = np.array(session.wfc(0), dtype=np.complex128, copy=True)
             kinetic = np.array(session.kinetic(0), dtype=np.float64, copy=True)
             kb_p = np.array(session.kb_p(0), dtype=np.complex128, copy=True)
-            kb_c = np.array(session.kb_c(), dtype=np.float64, copy=True)
+            kb_blocks = [
+                np.array(session.kb_c_block(kappa), dtype=np.float64, copy=True)
+                for kappa in range(int(session.kb_c_block_count))
+            ]
+            kb_offsets = [int(value) for value in session.kb_c_block_offsets()]
             volume = float(session.volume)
             vloc_g = scatter_rows(np.asarray(session.vloc_g(), np.complex128), rows_g, npt)
             vh_g = scatter_rows(np.asarray(session.vh_g(), np.complex128), rows_g, npt)
@@ -205,7 +210,8 @@ async def _measure(backend: str) -> dict:
             status_default = await bridge.call("session_status", session_id=session_id)
             default_values = _applied(await bridge.call("hpsi", session_id=session_id, ik=0), session_id)
             oracle_default = _reference_hpsi(
-                coefficients, kinetic, sphere, potential_all, kb_p, kb_c, grid_shape, volume
+                coefficients, kinetic, sphere, potential_all, kb_p, kb_blocks, kb_offsets,
+                grid_shape, volume
             )
 
             # ---- 2) 编辑：去 KB ----
@@ -215,7 +221,7 @@ async def _measure(backend: str) -> dict:
             status_edited = await bridge.call("session_status", session_id=session_id)
             nokb_values = _applied(await bridge.call("hpsi", session_id=session_id, ik=0), session_id)
             oracle_nokb = _reference_hpsi(
-                coefficients, kinetic, sphere, potential_all, None, None, grid_shape, volume
+                coefficients, kinetic, sphere, potential_all, None, None, None, grid_shape, volume
             )
 
             # ---- 3) 编辑：去 Vxc（reset 后删 vxc，验证 reset 真的是全量恢复） ----
@@ -228,7 +234,8 @@ async def _measure(backend: str) -> dict:
                 sphere,
                 potential_no_vxc,
                 kb_p,
-                kb_c,
+                kb_blocks,
+                kb_offsets,
                 grid_shape,
                 volume,
             )

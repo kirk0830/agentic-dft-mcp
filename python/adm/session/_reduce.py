@@ -25,6 +25,7 @@ from adm.scf.run_scf._energy import (
 )
 from adm.scf.run_scf._occupation import _calc_occupation
 
+from ._kb_blocks import kb_c_block_layout
 from ._layout import density_g_rows, density_rows, gather_rows, mesh_point_count, scatter_rows
 
 if TYPE_CHECKING:
@@ -149,6 +150,41 @@ def calc_occupation(
     return occupation, number_of_bands, fermi_energy, float(entropy)
 
 
+def _block_nonlocal_energy(
+    session: Session,
+    blocks: Sequence[NDArray[np.float64]],
+    offsets: Sequence[int],
+    projectors_by_k: Sequence[NDArray[np.complex128]],
+    evecs_all: object,
+    occupations_by_k: object,
+    counts: object,
+    kweights: NDArray[np.float64],
+    nspin: int,
+) -> float:
+    """逐物种块的非局域能：``Σ_κ (1/Ω)·becp_κ† D_κ becp_κ``（复用冻结的 ``_calc_nonlocal_energy``）。
+
+    每块喂 ``(P[:, begin:stop], D_κ)`` 的 MATRIX_FREE 对（25f-4 块契约），跨物种块（恒 0）不物化；
+    becp_κ = P_κ†ψ 按块列切片取。数学上与全矩阵一次收缩等价（块内累加序相同，跨块相加序不同）。
+    """
+    total = 0.0
+    for kappa, block in enumerate(blocks):
+        begin, stop = int(offsets[kappa]), int(offsets[kappa + 1])
+        kb_data = [
+            (projector[:, begin:stop], block) for projector in projectors_by_k
+        ]
+        total += _calc_nonlocal_energy(
+            kb_data,
+            evecs_all,
+            occupations_by_k,
+            counts,
+            kweights,
+            float(session.volume),
+            EigensolverStrategy.MATRIX_FREE,
+            int(nspin),
+        )
+    return float(total)
+
+
 def _band_energies(
     session: Session,
     occupations_by_k: Sequence[NDArray[np.float64]],
@@ -162,27 +198,31 @@ def _band_energies(
     """三项 k-求和能量（动能 / KB 非局域 / 带能），逐位复用 ``run_scf`` 的取用口径。
 
     ``evecs_all[ik] = wfc(ik).T`` 是免费 F-连续视图（核里按 ``[:, :nband].T`` 取回 ``(nband, ng)``
-    的球内系数）；``k_bases`` 只用到 ``kinetic``；KB 数据取驻留 ``kb_p(ik)/kb_c()``。
+    的球内系数）；``k_bases`` 只用到 ``kinetic``；KB 数据取驻留 ``kb_p(ik)`` 列块 + 逐物种耦合块
+    ``kb_c_block(kappa)``（25f-4 块契约，禁全矩阵重建）。
 
     自旋（``nspin=2``）时容器按通道嵌套（``wfc_by_channel[ispin][ik]`` / ``evals_by_channel``），
     三项核按 ``Σ_σ`` 遍历通道（占据已含 ``degeneracy=1``）；缺省容器仍取单通道驻留视图。
     """
     nk = int(session.nk)
     k_bases = [{"kinetic": session.kinetic(ik)} for ik in range(nk)]
-    kb_data = [(session.kb_p(ik), session.kb_c()) for ik in range(nk)]
+    blocks, offsets = kb_c_block_layout(session)
+    projectors_by_k = [session.kb_p(ik) for ik in range(nk)]
     if int(nspin) == 1:
         evecs_all = [session.wfc(ik).T for ik in range(nk)]
         evals_all = [session.evals(ik) for ik in range(nk)]
         counts = [int(value) for value in number_of_bands]
         kinetic = _calc_kinetic_energy(k_bases, evecs_all, occupations_by_k, counts, kweights)
-        nonlocal_energy = _calc_nonlocal_energy(
-            kb_data,
+        nonlocal_energy = _block_nonlocal_energy(
+            session,
+            blocks,
+            offsets,
+            projectors_by_k,
             evecs_all,
             occupations_by_k,
             counts,
             kweights,
-            float(session.volume),
-            EigensolverStrategy.MATRIX_FREE,
+            1,
         )
         band = _calc_band_energy(evals_all, occupations_by_k, counts, kweights)
         return float(kinetic), float(nonlocal_energy), float(band)
@@ -198,14 +238,15 @@ def _band_energies(
     kinetic = _calc_kinetic_energy(
         k_bases, evecs_all, occupations_by_k, counts, kweights, int(nspin)
     )
-    nonlocal_energy = _calc_nonlocal_energy(
-        kb_data,
+    nonlocal_energy = _block_nonlocal_energy(
+        session,
+        blocks,
+        offsets,
+        projectors_by_k,
         evecs_all,
         occupations_by_k,
         counts,
         kweights,
-        float(session.volume),
-        EigensolverStrategy.MATRIX_FREE,
         int(nspin),
     )
     band = _calc_band_energy(evals_all, occupations_by_k, counts, kweights, int(nspin))

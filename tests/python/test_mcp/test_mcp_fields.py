@@ -6,7 +6,8 @@
   ``kb_c_block`` + pwproj 径向三场，25e-2c 含 forces/stress 五个 device 中间量槽，25e-2e
   含自旋/GGA 五个 per-channel 驻留场）；
 - ``adm.session._mpi.fields.FIELDS``（45 项：= registry 去掉 gpu-only ``potential_g`` 与无 wire
-  载体的 pwproj 元数据/读视图三项，另含 wire-only 逐物种 ``kb_c_block``）；
+  载体的 pwproj 元数据/读视图三项；25e-3a 起逐物种 ``kb_c_block`` 已登记入 registry，故
+  wire-only 差额清空、总数仍为 45）；
 - ``adm.session.Session`` 的公开面（读访问器 + 38 个 ``push_*`` 写入口）。
 
 **stress 组豁免**：15 项 E 组 staging 在 GPU 轨的载体是 host staging
@@ -68,13 +69,13 @@ def _gpu_no_pwproj_names() -> set[str]:
 
 
 def _gpu_only_names() -> set[str]:
-    """GPU device 表独有（MCP registry 未登记的 device 槽）：逐物种 Dij 块 ``kb_c_block``
-    （25e-2b）+ forces/stress 中间量五槽（25e-2c G7：``g_cart`` / ``density_g`` /
-    ``vxc_g_forces`` / ``stress_g_norm`` / ``stress_weights``）+ 自旋/GGA per-channel 驻留场五槽
-    （25e-2e：``rho_spin_grid`` / ``vxc_spin`` / ``flux_spin`` / ``gradient_spin`` /
-    ``grid_g_cart``，同上 device 内部 scratch、无 wire 无公开访问器，故不进 MCP 传输面）。"""
+    """GPU device 表独有（MCP registry 未登记的 device 槽）：forces/stress 中间量五槽
+    （25e-2c G7：``g_cart`` / ``density_g`` / ``vxc_g_forces`` / ``stress_g_norm`` /
+    ``stress_weights``）+ 自旋/GGA per-channel 驻留场五槽（25e-2e：``rho_spin_grid`` /
+    ``vxc_spin`` / ``flux_spin`` / ``gradient_spin`` / ``grid_g_cart``，同上 device 内部
+    scratch、无 wire 无公开访问器，故不进 MCP 传输面）。``kb_c_block``（25e-2b）已由 25e-3a
+    登记进 registry（公开块观测面），不再是 GPU-only 未登记槽。"""
     return {
-        "kb_c_block",
         "g_cart",
         "density_g",
         "vxc_g_forces",
@@ -94,8 +95,8 @@ def _no_wire_pwproj_names() -> set[str]:
 
 
 def _wire_only_mpi_names() -> set[str]:
-    """wire 有场但 MCP registry 未登记的 MPI-only 场（25e-1b：逐物种 Dij 块载体）。"""
-    return {"kb_c_block"}
+    """wire 有场但 MCP registry 未登记的 MPI-only 场（25e-3a 起 ``kb_c_block`` 已登记 ⇒ 空集）。"""
+    return set()
 
 
 def _d_radial_names() -> set[str]:
@@ -112,21 +113,23 @@ def _mpi_fields() -> dict[str, object]:
     return mpi_fields
 
 
-def test_registry_registers_48_fields() -> None:
-    """48 项 = 26 项 device 组公共 + gpu-only ``potential_g`` + 15 项 stress E 组 + 6 项 pwproj F 组。"""
-    assert len(FIELDS) == 48
+def test_registry_registers_49_fields() -> None:
+    """49 项 = 既有 48 项 + 逐物种 ``kb_c_block``（25e-3a 公开块观测面登记）。"""
+    assert len(FIELDS) == 49
 
 
 def test_authoritative_names_equal_gpu_transport_table() -> None:
     """gpu **device** 传输表 = 权威表去掉 stress 组与 GPU 无 device 条目的 pwproj 三项，另含
-    GPU-only device 槽（``kb_c_block``（25e-2b）+ forces/stress 中间量五槽（25e-2c））。"""
+    GPU-only device 槽（forces/stress 中间量五槽（25e-2c）+ 自旋/GGA per-channel 五槽（25e-2e）；
+    ``kb_c_block``（25e-2b）已由 25e-3a 登记入权威表，不再是 GPU-only 未登记槽）。"""
     expected = (set(FIELDS) - _stress_names() - _gpu_no_pwproj_names()) | _gpu_only_names()
     assert expected == set(GPU_FIELDS)
 
 
 def test_mpi_transport_table_is_registry_minus_gpu_only_field() -> None:
-    """mpi 传输表 = 权威表去掉 gpu-only ``potential_g`` 与无 wire 载体的 pwproj 三项，另含
-    wire-only 的逐物种 ``kb_c_block``（25e-1b：pwproj 径向三场扩 mpi 后有 wire 场条目）。"""
+    """mpi 传输表 = 权威表去掉 gpu-only ``potential_g`` 与无 wire 载体的 pwproj 三项（25e-1b：
+    pwproj 径向三场扩 mpi 后有 wire 场条目；25e-3a 起 ``kb_c_block`` 登记入权威表，wire-only
+    差额清空，总数仍 45）。"""
     expected = (
         set(FIELDS) - {"potential_g"} - _no_wire_pwproj_names()
     ) | _wire_only_mpi_names()
@@ -296,6 +299,23 @@ def test_pwproj_group_registration() -> None:
     assert spec_of_field("pwproj_p").space == SPACE_RECIPROCAL
     assert _no_wire_pwproj_names() <= _pwproj_names()
     assert _wire_only_mpi_names() <= set(_mpi_fields())
+
+
+def test_kb_c_block_registration() -> None:
+    """25e-3a 公开块观测面：``kb_c_block`` 只读登记（物种索引 / kb 组 / 三轨可达 / 无公开 push）。
+
+    物理：逐物种 KB 耦合块 ``D_κ``（25f-4 块契约，单一权威驻留存储）；只读访问器按
+    ``(rank_κ, rank_κ)`` 给出，``kb_c()`` 仍保留为观测重建（物理删除归 25e-3b）。
+    """
+    assert "kb_c_block" in FIELDS and "kb_c" in FIELDS
+    spec = spec_of_field("kb_c_block")
+    assert np.dtype(spec.dtype) == np.dtype(np.float64)
+    assert spec.index == SPECIES and spec.group == "kb"
+    assert spec.pushable is False and spec.internal is False
+    assert spec.backends == frozenset({"threads", "mpi", "gpu"})
+    assert spec.shape == "species_kb_rank_sq"
+    assert not hasattr(Session, "push_kb_c_block")
+    assert hasattr(Session, "kb_c_block")
 
 
 def test_pwproj_element_count_is_locally_unknowable() -> None:

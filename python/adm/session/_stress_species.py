@@ -161,7 +161,6 @@ def _fill_species_tables(
     （应力核直接消费驻留逐物种耦合块 ``kb_c_block(kappa)``）；槽定义删除归 25e-3。
     """
     f_group = _f_group_track(session)
-    couplings = None if f_group else np.asarray(session.kb_c(), dtype=np.float64)
     offset = 0
     for kappa, pseudopotential in enumerate(pseudopotentials):
         subset = positions[index == kappa]
@@ -175,20 +174,15 @@ def _fill_species_tables(
         session.push_stress_valence_charge(
             kappa, float(pseudopotential["header"]["z_valence"])
         )
-        if couplings is not None:
-            session.push_stress_kb_coupling(
-                kappa, couplings[offset: offset + rank, offset: offset + rank].reshape(-1)
-            )
+        if not f_group:
+            # 非 F 轨死支（三轨都有 pwproj F 组 ⇒ 不可达）：耦合按物种块读（25e-3a 块观测面），
+            # 不再经 kb_c() 全矩阵重建。
+            block = np.asarray(session.kb_c_block(kappa), dtype=np.float64)
+            session.push_stress_kb_coupling(kappa, block.reshape(-1))
         offset += rank
-    if f_group:
-        if offset != int(session.kb_rank):
-            raise ValueError(
-                f"逐物种 KB 列秩之和 {offset} != kb_rank {int(session.kb_rank)}："
-                "allocate_kb 的 flat angular 与物种表不同源"
-            )
-    elif offset != couplings.shape[0]:
+    if offset != int(session.kb_rank):
         raise ValueError(
-            f"逐物种 KB 列秩之和 {offset} != kb_c() 的秩 {couplings.shape[0]}："
+            f"逐物种 KB 列秩之和 {offset} != kb_rank {int(session.kb_rank)}："
             "allocate_kb 的 flat angular 与物种表不同源"
         )
 

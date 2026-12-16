@@ -56,7 +56,7 @@ from adm.mcp._registry import default_registry  # noqa: E402
 from adm.mcp._values import resolve_array  # noqa: E402
 from adm.mcp.server import build_server  # noqa: E402
 from adm.scf import enumerate_planewaves  # noqa: E402
-from adm.scf.hamiltonian import hpsi_kb, hpsi_kinetic, hpsi_potential  # noqa: E402
+from adm.scf.hamiltonian import hpsi_kb_blocks, hpsi_kinetic, hpsi_potential  # noqa: E402
 from adm.scf.planewave import fft_grid_to_g  # noqa: E402
 from adm.session import density_g_rows, density_rows, scatter_rows, wave_rows  # noqa: E402
 from mcp.client.client import Client  # noqa: E402
@@ -168,14 +168,15 @@ def _reference_hpsi(
     sphere_index: np.ndarray,
     potential_g: np.ndarray,
     kb_p: np.ndarray,
-    kb_c: np.ndarray,
+    kb_blocks: list[np.ndarray],
+    kb_offsets: list[int],
     grid_shape: tuple[int, int, int],
     volume: float,
 ) -> np.ndarray:
     """``adm.scf.hamiltonian`` 参考核对内置五项作 ``Hψ``（只读复用，禁改核）。"""
     applied = np.asarray(hpsi_kinetic(coefficients, kinetic), dtype=np.complex128)
     applied = applied + hpsi_potential(coefficients, potential_g, sphere_index, grid_shape)
-    return applied + hpsi_kb(coefficients, kb_p, kb_c, volume)
+    return applied + hpsi_kb_blocks(coefficients, kb_p, kb_blocks, kb_offsets, volume)
 
 
 def _resident_operands(session: object, npt: int, grid_shape: tuple[int, ...]) -> dict:
@@ -194,7 +195,11 @@ def _resident_operands(session: object, npt: int, grid_shape: tuple[int, ...]) -
         "coefficients": np.array(session.wfc(0), dtype=np.complex128, copy=True),
         "kinetic": np.array(session.kinetic(0), dtype=np.float64, copy=True),
         "kb_p": np.array(session.kb_p(0), dtype=np.complex128, copy=True),
-        "kb_c": np.array(session.kb_c(), dtype=np.float64, copy=True),
+        "kb_blocks": [
+            np.array(session.kb_c_block(kappa), dtype=np.float64, copy=True)
+            for kappa in range(int(session.kb_c_block_count))
+        ],
+        "kb_offsets": [int(value) for value in session.kb_c_block_offsets()],
         "sphere": wave_rows(session, 0),
         "potential_all": vloc_g + vh_g + vxc_g,
         "volume": float(session.volume),
@@ -277,7 +282,8 @@ async def _measure(backend: str) -> dict:
                 operands["sphere"],
                 operands["potential_all"],
                 operands["kb_p"],
-                operands["kb_c"],
+                operands["kb_blocks"],
+                operands["kb_offsets"],
                 grid_shape,
                 operands["volume"],
             )
