@@ -173,6 +173,19 @@ if "$py" -c 'import xdist' >/dev/null 2>&1; then
     have_xdist=1
 fi
 
+# 可选依赖 cupy：缺时 gate 阶段 3 对四个顶层 GPU-only 目标显式声明跳过（不吞其它非零）。
+# 只查模块存在（find_spec 不导入，返回 0=存在 / 3=确定缺失）；其它非零为探测异常，原码传播。
+have_cupy=0
+cupy_probe_rc=0
+"$py" -c 'import importlib.util, sys; sys.exit(0 if importlib.util.find_spec("cupy") is not None else 3)' ||
+    cupy_probe_rc=$?
+if [ "$cupy_probe_rc" -eq 0 ]; then
+    have_cupy=1
+elif [ "$cupy_probe_rc" -ne 3 ]; then
+    echo "错误：cupy 探测异常（退出码 $cupy_probe_rc），不当作缺依赖；原码传播" >&2
+    exit "$cupy_probe_rc"
+fi
+
 trim_ws() {
     local value="$1"
     value="${value#"${value%%[![:space:]]*}"}"
@@ -238,7 +251,8 @@ prepare_parallel_phase() {
 
 #: 会 spawn 子进程（MPI server / GPU / MCP）或占用单卡 GPU 的目录/文件：并行阶段排除，
 #: gate 阶段串行单跑。顶层 GPU 文件与 test_gpu_session/ 同理——cupy 环境里多 worker 会抢
-#: 同一块 RTX 5060，故一并钉在串行阶段（abk-py 无 cupy 时这些模块 importorskip 免收集）。
+#: 同一块 RTX 5060，故一并钉在串行阶段；abk-py 无 cupy 时四个顶层 GPU-only 文件在阶段 3
+#: 显式声明跳过（缺可选依赖 cupy），其余目标照常严格跑（真 GPU 覆盖在 abk-gpu 轨）。
 #: test_mpi_fft.py 会 spawn `mpiexec -n 1/2/4`（abk-py 当前无 mpi4py 会 skip，装了就必须进
 #: 串行组）。
 subprocess_dirs=(
@@ -286,6 +300,16 @@ case "$mode" in
         pytest_run tests/python -m bitwise "${ignore_args[@]}" "$@"
         # 阶段 3：subprocess 目录/文件逐个串行（超订风险最高的一层）。
         for target in "${subprocess_dirs[@]}"; do
+            # 仅现存普通文件才可声明跳过；目标缺失时照常交给 pytest（错路径 exit4 传播）。
+            if [ "$have_cupy" -ne 1 ] && [ -f "$target" ]; then
+                case "$target" in
+                    tests/python/test_gpu_fft.py | tests/python/test_gpu_hpsi.py | \
+                        tests/python/test_gpu_pwproj.py | tests/python/test_gpu_forces_stress.py)
+                        echo "--- [$mode] 显式跳过 GPU-only 目标：$target（缺可选依赖 cupy；真 GPU 覆盖在 abk-gpu 轨）"
+                        continue
+                        ;;
+                esac
+            fi
             pytest_run "$target" "$@"
         done
         ;;
