@@ -519,9 +519,12 @@ def calc_vh_vloc_vxc(
 ) -> dict:
     """见 ``adm.session.calc_vh_vloc_vxc``。"""
     session = session_of(session_id)
+    density = np.asarray(resolve_array(rho_val_grid, session_id), dtype=np.float64)
+    if density.ndim != 2 or density.shape[1] not in (1, 2):
+        density = density.reshape(-1)
     staging_calc_vh_vloc_vxc(
         session,
-        np.asarray(resolve_array(rho_val_grid, session_id), dtype=np.float64).reshape(-1),
+        density,
         _species_bag(pseudopotential),
         np.asarray(resolve_array(species_index, session_id), dtype=np.int32).reshape(-1),
         np.asarray(resolve_array(positions, session_id), dtype=np.float64).reshape(-1, 3),

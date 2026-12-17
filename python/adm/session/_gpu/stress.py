@@ -12,7 +12,7 @@ Ewald 三表 + 驻留 ``rho_g``/``rho_grid``/``wfc``/``kb_p``/``kb_c_block`` + F
   只把它们放**对角**（``−E/Ω``，XC 为 ``+(E_xc−∫v_xcρ_val)/Ω``）；设备核会从场重算同一标量，
   故本层按 ``σ += I·(E_given − E_internal)·s/Ω`` 做**对角替换**（``s`` = ＋1 仅 XC）——两个标量
   相同时逐位无差，不同时以调用方为准（与 threads 轨同一口径）。
-- **becp**（``kb_overlap``）：设备核自己从驻留 ``kb_p`` 重算 ``becp = c†P``（device matmul，G6），
+- **becp**（``kb_overlap``）：设备核自己从驻留 ``kb_p`` 重算 ``becp = c^T·conj(P)``（即 ``P†c`` 的 (band,projector) 形，⟨β_a|ψ_n⟩；device matmul，G6），
   故本层把调用方给的值与重算值对照，不一致即 ``ValueError``——不静默忽略一个会改变结果的入参。
 
 **多物种**（18c，ADR-0042 D7）：逐物种访问器/写点带 ``kappa``（缺省 0 = 单物种退化，既有调用逐字
@@ -54,7 +54,7 @@ if TYPE_CHECKING:
     from .layout import GpuLayout
     from .workspace import GpuWorkspace, StressStaging
 
-#: becp 自检的容差：调用方 becp 与 ``c†P`` 重算值的相对偏差上限（同源同式 ⇒ 实测 ~1e-16）。
+#: becp 自检的容差：调用方 becp 与 ``c^T·conj(P)`` 重算值的相对偏差上限（同源同式 ⇒ 实测 ~1e-16）。
 _OVERLAP_TOL = 1e-8
 
 
@@ -345,7 +345,7 @@ class StressOps:
         """⑤ KB 非局域单 k 项（device 核，物种 ``kappa``）；``kb_overlap`` = becp_κ ``(nb_occ, rank_κ)``。
 
         消费驻留 ``kb_p(ik)`` 的物种列块（KB 列序）+ 耦合块 ``kb_c_block(κ)`` + F 组径向 device
-        槽：``becp = c†P`` 与 ``∂P/∂ε``（G4 径向导数 ``R_p'`` + G5 球谐应变导数 + G6 收缩）全在
+        槽：``becp = c^T·conj(P)``（⟨β_a|ψ_n⟩）与 ``∂P/∂ε``（G4 径向导数 ``R_p'`` + G5 球谐应变导数 + G6 收缩）全在
         device 上算（不重算 β̂/球谐/相位）。设备核自己重算 becp，故这里把调用方值与重算值对照，
         不一致即 ``ValueError``（不静默忽略）。``kb_overlap=None``（共享驱动 GPU 能力分支，
         25e-2d）= 设备核自供 becp：跳过形状/一致性校验（无注入口、零 G 规模 host matmul）。

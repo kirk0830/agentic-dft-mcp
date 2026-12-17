@@ -18,7 +18,8 @@
   （staging 契约），驱动层按"全 0 表 = 无芯"跳过该项（贡献 0，不报错）。
 - **KB 列序**：``kb_p(ik)`` 是**物种-major** 块对角；耦合块 ``D_κ``（25f-4 起 threads / 25e-1b
   、25e-2b 起 GPU 消费驻留块 ``kb_c_block(kappa)``；E 组耦合槽 25e-3b 已删）同序 ⇒
-  ``becp_κ = c†P[:, 块]`` 与该物种投影子列序一致。
+  ``becp_κ = c^T·conj(P[:, 块])``（即 ``P_κ†c`` 的 (band,projector) 形，⟨β_a|ψ_n⟩）
+  与该物种投影子列序一致。
 
 范围：``nspin ∈ {1, 2}`` × ``xc ∈ {lda_pz, pbe}`` / NCPP / 任意物种数，**threads / GPU / MPI 三轨
 同形**（逐物种原语面 ``stress_species_*`` + ``kappa`` 参数：threads 是 C++ 驻留能力，GPU 是 device

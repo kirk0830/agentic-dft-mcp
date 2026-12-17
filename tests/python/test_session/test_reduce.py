@@ -32,6 +32,7 @@ from adm.session import (
     calc_vh_vloc_vxc,
     gather_rows,
     mix_rho,
+    scatter_rows,
 )
 from adm.session._layout import mesh_point_count
 from si_fixtures import (
@@ -45,6 +46,7 @@ from si_fixtures import (
     SI_OCCUPATION,
     SI_POSITIONS_BOHR,
     SI_SPECIES_INDEX,
+    make_session,
 )
 
 ENERGY_TOL = 1e-6
@@ -282,6 +284,36 @@ def test_accumulate_rho_reproduces_scf_density(si_energy) -> None:
     assert not np.array_equal(np.asarray(session.rho_grid()), resident_before)
     electrons = float(np.sum(accumulated) * session.volume / npt)
     assert np.isclose(electrons, float(si_energy["scf"]["n_electrons"]), atol=1e-8)
+
+
+def test_accumulate_rho_spin_leaves_resident_wfc_untouched() -> None:
+    """自旋通道累加走 borrowed 操作数：不 ``push_wfc``，驻留 front 逐位不变且数值同源。"""
+    session = make_session()
+    session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
+    npt = mesh_point_count(session)
+    ng = int(session.map_wave(0).ngmax)
+    generator = np.random.default_rng(7)
+    wfc_by_channel = [
+        [
+            np.ascontiguousarray(
+                generator.normal(size=(SI_NBAND, ng))
+                + 1j * generator.normal(size=(SI_NBAND, ng))
+            )
+        ]
+        for _ in range(2)
+    ]
+    session.push_wfc(0, wfc_by_channel[0][0])
+    front_before = np.array(session.wfc(0))
+    occupations = [[np.ones(SI_NBAND)], [np.ones(SI_NBAND)]]
+    density = accumulate_rho(
+        session, occupations, np.array([1.0]), wfc_by_channel=wfc_by_channel
+    )
+    assert density.shape == (npt, 2)
+    assert np.all(density > 0.0)
+    assert np.array_equal(session.wfc(0), front_before)
+    session.rho_from_wfc(0, None, occupations[0][0])
+    expected = scatter_rows(np.asarray(session.rho_grid()), density_rows(session), npt)
+    assert np.allclose(density[:, 0], expected, rtol=0.0, atol=1e-14)
 
 
 # ---- 残差 / 收敛 -------------------------------------------------------------------
