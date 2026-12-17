@@ -7,7 +7,7 @@ C++ 侧三套线性化互不相同：density 实空间与倒空间是 FFTW 的 t
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -17,13 +17,29 @@ if TYPE_CHECKING:
     from ._threads import Session
 
 
+def _cache_of(session: object) -> dict[str, Any] | None:
+    """session 的布局缓存（facade ``setup`` 一次性填齐；非 dict——如 MPI impl 的
+    ``Layout``——视作未命中，走原计算路径）。"""
+    cache = getattr(session, "_layout_cache", None)
+    return cache if isinstance(cache, dict) else None
+
+
+def _readonly(array: NDArray[np.generic]) -> NDArray[np.generic]:
+    """缓存数组共享只读：消费方不得就地修改（需修改须显式 ``copy()``）。"""
+    array.flags.writeable = False
+    return array
+
+
 def mesh_point_count(session: Session) -> int:
     """全网格点数 ``npt``（threads 轨 serial = 整张 FFT 网格）。"""
     return int(session.ngrid_x) * int(session.ngrid_y) * int(session.ngrid_z)
 
 
 def density_rows(session: Session) -> NDArray[np.int32]:
-    """density **实空间**布局逐行 → numpy C-order 展平网格下标。"""
+    """density **实空间**布局逐行 → numpy C-order 展平网格下标（setup 缓存命中即返回）。"""
+    cache = _cache_of(session)
+    if cache is not None and "density_rows" in cache:
+        return cache["density_rows"]
     return np.asarray(session.map_density().g_index_grid)
 
 
@@ -32,7 +48,11 @@ def density_g_rows(session: Session) -> NDArray[np.int64]:
 
     倒空间行序与实空间行序用不同的 FFTW 线性化（transpose 关系），故**不能**复用
     :func:`density_rows`：行序到 C-order 的唯一正确桥是 ``(mx%nx·ny + my%ny)·nz + mz%nz``。
+    setup 缓存命中即返回（未 setup 走本计算路径）。
     """
+    cache = _cache_of(session)
+    if cache is not None and "density_g_rows" in cache:
+        return cache["density_g_rows"]
     triples = np.asarray(session.map_density().g_miller_index, dtype=np.int64).reshape(-1, 3)
     miller_x = triples[:, 0] % int(session.ngrid_x)
     miller_y = triples[:, 1] % int(session.ngrid_y)
@@ -41,7 +61,11 @@ def density_g_rows(session: Session) -> NDArray[np.int64]:
 
 
 def wave_rows(session: Session, ik: int) -> NDArray[np.int32]:
-    """第 ``ik`` 个 k 的球内逐行 → numpy C-order 展平网格下标。"""
+    """第 ``ik`` 个 k 的球内逐行 → numpy C-order 展平网格下标（setup 缓存命中即返回）。"""
+    cache = _cache_of(session)
+    waves = {} if cache is None else cache.get("wave_rows", {})
+    if int(ik) in waves:
+        return waves[int(ik)]
     return np.asarray(session.map_wave(ik).g_index_glb)
 
 
