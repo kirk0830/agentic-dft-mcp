@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+import gc
+
 import numpy as np
 import pytest
 
@@ -25,6 +27,9 @@ from mpi_scf_cases import (
     REPO_ROOT,
     SI_ANGULAR,
     SI_CUTOFF_RHO,
+    SI_EXPANSION,
+    SI_NBAND,
+    SI_OCCUPATION,
     mpi_session,
     pattern_like,
     prepare_si_session,
@@ -184,3 +189,128 @@ def test_fetch_push_sources_confined_to_plumbing() -> None:
             offenders.append(relative)
     assert offenders == []
     assert all((REPO_ROOT / "python" / item).is_file() for item in _PLUMBING_FILES)
+
+
+# ---- 26b：MCP 大结果说明免 FETCH（真 MPI P=2；客户端 FETCH 计数≠rank 间通信）----------
+
+
+def _fetch_field_calls(session: object) -> int:
+    """客户端 ``FETCH_FIELD`` RPC 累计次数（仅客户端计数，不是 rank↔rank 通信量）。"""
+    record = session._impl._rpc_meter["by_op"].get("fetch_field")
+    return 0 if record is None else int(record["calls"])
+
+
+def test_mpi_mcp_large_results_skip_explanation_fetch_but_keep_live_refresh() -> None:
+    """真 MPI P=2：密度/总势 9261 点说明零 FETCH；活快照刷新保留；小 Hψ 1132 仍内联一次 FETCH。"""
+    from adm.mcp import default_registry  # noqa: PLC0415
+    from adm.mcp._tools_kernel import hpsi, potential_grid, rho_from_wfc  # noqa: PLC0415
+
+    table = default_registry()
+    session_id = None
+    try:
+        with mpi_session(2) as session:
+            prepare_si_session(session)
+            session.potential_grid()
+            session_id = table.adopt(session)
+            npt = int(session.ngrid_x) * int(session.ngrid_y) * int(session.ngrid_z)
+            assert npt == 9261 and int(session.n_ranks) == 2
+            baseline = _fetch_field_calls(session)
+            rho = rho_from_wfc(session_id, ik=0, occupation=SI_OCCUPATION.tolist())
+            assert "error" not in rho and rho["data"] is None
+            assert rho["format"]["shape"] == [npt]
+            assert _fetch_field_calls(session) - baseline == 0, "大密度说明不得 FETCH"
+            before_potential = _fetch_field_calls(session)
+            potential = potential_grid(session_id)
+            assert "error" not in potential and potential["data"] is None
+            assert potential["format"]["shape"] == [npt]
+            assert _fetch_field_calls(session) - before_potential == 0, "总势说明不得 FETCH"
+            alive = session.rho_grid()
+            before_live = _fetch_field_calls(session)
+            live = rho_from_wfc(session_id, ik=0, occupation=SI_OCCUPATION.tolist())
+            assert "error" not in live
+            assert _fetch_field_calls(session) - before_live == 1, "只允许活快照刷新一次 FETCH"
+            fresh = np.asarray(session.rho_grid()).copy()
+            assert np.array_equal(alive, fresh)
+            del alive, fresh
+            gc.collect()
+            before_hpsi = _fetch_field_calls(session)
+            small = hpsi(session_id, ik=0)
+            assert "error" not in small and small["data"] is not None
+            shape = [int(SI_NBAND), int(session.wave_count(0))]
+            assert shape == [4, 283] and int(np.prod(shape)) == 1132
+            assert small["format"]["shape"] == shape
+            assert _fetch_field_calls(session) - before_hpsi == 1, "小 Hψ 内联需一次 FETCH"
+            # 网格说明只取标量：重新 allocate 使布局缓存失效后，网格 tool 仍不触发布局。
+            session.allocate_rho()
+            session.allocate_potential()
+            assert session._impl._layout_cache is None
+            before_grid = _fetch_field_calls(session)
+            rho_after = rho_from_wfc(session_id, ik=0, occupation=SI_OCCUPATION.tolist())
+            assert "error" not in rho_after and rho_after["data"] is None
+            assert _fetch_field_calls(session) - before_grid == 0
+            assert session._impl._layout_cache is None, "网格说明不得触发布局重建"
+            before_potential_after = _fetch_field_calls(session)
+            potential_after = potential_grid(session_id)
+            assert "error" not in potential_after and potential_after["data"] is None
+            assert _fetch_field_calls(session) - before_potential_after == 0
+            assert session._impl._layout_cache is None
+    finally:
+        if session_id is not None and table.find(session_id) is not None:
+            table.close(session_id)
+
+
+def test_mpi_large_wfc_hpsi_skip_explanation_fetch_and_layout_rebuilds() -> None:
+    """真 MPI P=2：大 WFC/Hψ(16,283)=4528 说明零 FETCH/零 public map；布局冷建一次、重备料重建。"""
+    from unittest.mock import patch  # noqa: PLC0415
+
+    from adm.mcp import default_registry  # noqa: PLC0415
+    from adm.mcp._tools_kernel import accept_wfc, hpsi  # noqa: PLC0415
+    from adm.session._mpi.layout import Layout  # noqa: PLC0415
+
+    table = default_registry()
+    session_id = None
+    try:
+        with mpi_session(2) as session:
+            prepare_si_session(session)
+            session.potential_grid()
+            session.allocate_eigensolve(16, SI_EXPANSION)
+            assert session._impl._layout_cache is None
+            session_id = table.adopt(session)
+            baseline = _fetch_field_calls(session)
+            with patch.object(Layout, "map_wave", wraps=Layout.map_wave) as public_map:
+                record = hpsi(session_id, ik=0)
+            assert public_map.call_count == 0, "说明路径不得构造 public map"
+            assert "error" not in record and record["data"] is None
+            ng = int(session.wave_count(0))
+            assert 16 * ng == 4528 and 16 * ng > 4096
+            assert record["format"]["shape"] == [16, ng]
+            assert _fetch_field_calls(session) - baseline == 0, "大 Hψ 说明不得 FETCH"
+            first_layout = session._impl._layout_cache
+            assert first_layout is not None
+            before_steady = _fetch_field_calls(session)
+            with patch.object(Layout, "map_wave", wraps=Layout.map_wave) as public_map:
+                steady = hpsi(session_id, ik=0)
+            assert public_map.call_count == 0
+            assert "error" not in steady and steady["data"] is None
+            assert _fetch_field_calls(session) - before_steady == 0
+            assert session._impl._layout_cache is first_layout
+            before_accept = _fetch_field_calls(session)
+            with patch.object(Layout, "map_wave", wraps=Layout.map_wave) as public_map:
+                accepted = accept_wfc(session_id, ik=0)
+            assert public_map.call_count == 0
+            assert "error" not in accepted and accepted["data"] is None
+            assert accepted["format"]["shape"] == [16, ng]
+            assert _fetch_field_calls(session) - before_accept == 0, "大 WFC 说明不得 FETCH"
+            session.allocate_eigensolve(16, SI_EXPANSION)
+            assert session._impl._layout_cache is None
+            before_reprep = _fetch_field_calls(session)
+            with patch.object(Layout, "map_wave", wraps=Layout.map_wave) as public_map:
+                rebuilt = hpsi(session_id, ik=0)
+            assert public_map.call_count == 0
+            assert "error" not in rebuilt and rebuilt["data"] is None
+            assert _fetch_field_calls(session) - before_reprep == 0
+            new_layout = session._impl._layout_cache
+            assert new_layout is not None and new_layout is not first_layout
+    finally:
+        if session_id is not None and table.find(session_id) is not None:
+            table.close(session_id)

@@ -15,6 +15,8 @@
 
 from __future__ import annotations
 
+import gc
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -28,7 +30,9 @@ from si_fixtures import (
     SI_NBAND,
     SI_POSITIONS_BOHR,
     SI_SPECIES_INDEX,
+    density_rows,
     read_upf,
+    scatter_rows,
 )
 
 from adm.scf import hamiltonian_gpu as hg
@@ -36,9 +40,13 @@ from adm.scf.hamiltonian import calc_kb_factorization
 from adm.scf.pwproj import calc_pwproj
 from adm.scf.stress_analytic import ewald_reference
 from adm.session import (
+    calc_vh_vloc_vxc,
     fill_forces_staging,
     init_gplusk_ekin_kb,
+    init_kbproj_vloc_core_tables,
+    init_rho_from_atomic,
     init_stress_staging,
+    init_wfc,
 )
 from adm.session._kb_blocks import kb_c_block_layout
 from adm.session._stress import allocate_stress
@@ -263,6 +271,9 @@ def test_gpu_mcp_pwproj_single_species_nonidentity_inverse_and_discovery() -> No
     from adm.mcp._data import read_field, resident_handles  # noqa: PLC0415
     from adm.mcp._tools_kernel import pwproj as pwproj_tool  # noqa: PLC0415
     from adm.session import init_pwproj_tables  # noqa: PLC0415
+    from adm.session._gpu.accessors import ViewAccessors  # noqa: PLC0415
+    from adm.session._gpu.pwproj import GpuPwprojOps  # noqa: PLC0415
+    from adm.session._gpu.scalars import ObjectAccessors  # noqa: PLC0415
     from adm.session._pwproj import session_mapping  # noqa: PLC0415
 
     upf = read_upf(str(H_PP_PATH))
@@ -314,10 +325,26 @@ def test_gpu_mcp_pwproj_single_species_nonidentity_inverse_and_discovery() -> No
             gk = triples @ reciprocal + k_cart[0]
             session.push_g_shifted(0, gk)
             session.push_positions(positions)
-            record = pwproj_tool(session_id, ik=0)
+            with (
+                patch.object(
+                    GpuPwprojOps, "pwproj_p", wraps=GpuPwprojOps.pwproj_p
+                ) as read_pwproj_p,
+                patch.object(ViewAccessors, "kb_p", wraps=ViewAccessors.kb_p) as read_kb_p,
+                patch.object(
+                    ObjectAccessors, "map_wave", wraps=ObjectAccessors.map_wave
+                ) as read_map,
+            ):
+                record = pwproj_tool(session_id, ik=0)
+            assert read_pwproj_p.call_count == 0, "响应组装不得读取 pwproj_p 系数"
+            assert read_kb_p.call_count == 0, "响应组装不得读取 kb_p 系数"
+            assert read_map.call_count == 0, "响应组装不得构造 public map"
             assert "error" not in record, record
             assert record["handles"] == {"pwproj_p": f"buf://session/{session_id}/pwproj_p"}
             assert record["data"] is None
+            assert record["format"]["shape"] == [
+                int(session.wave_count(0)),
+                int(session.pwproj_column_total),
+            ]
             resolved, spec = default_registry().resolve_handle(record["handles"]["pwproj_p"])
             resident = np.asarray(read_field(resolved, spec, 0), dtype=np.complex128)
             expected = calc_pwproj(
@@ -341,3 +368,198 @@ def test_gpu_mcp_pwproj_single_species_nonidentity_inverse_and_discovery() -> No
             assert "pwproj_p" in resident_handles(session, session_id)
         finally:
             table.close(session_id)
+
+
+def _prepare_large_si(session: Session) -> tuple[dict, np.ndarray]:
+    """Si 体系真 GPU 备料：nband=16（WFC/Hψ >4096 元素）+ 势/密度驻留。"""
+    upf, k_cart = _allocate_all(session)
+    session.allocate_eigensolve(16, SI_EXPANSION)
+    init_kbproj_vloc_core_tables(session, [upf])
+    init_gplusk_ekin_kb(session, [upf], SI_SPECIES_INDEX, SI_POSITIONS_BOHR, k_cart)
+    init_rho_from_atomic(session, [upf], SI_SPECIES_INDEX, SI_POSITIONS_BOHR)
+    npt = int(session.ngrid_x) * int(session.ngrid_y) * int(session.ngrid_z)
+    rho_full = scatter_rows(np.asarray(session.rho_grid()), density_rows(session), npt)
+    calc_vh_vloc_vxc(session, rho_full, [upf], SI_SPECIES_INDEX, SI_POSITIONS_BOHR)
+    session.potential_grid()
+    init_wfc(session, 0, 16)
+    return upf, k_cart
+
+
+def test_gpu_mcp_six_default_large_results_skip_d2h_and_public_map() -> None:
+    """六个默认大结果：公开 tool 真执行，说明零 D2H/零 public map；随后显式读仍匹配。"""
+    import cupy
+    from adm.mcp import default_registry
+    from adm.mcp._data import read_field
+    from adm.mcp._fields import spec_of_field
+    from adm.mcp._tools_kernel import (
+        accept_wfc,
+        g_to_grid,
+        grid_to_g,
+        hpsi,
+        potential_grid,
+        rho_from_wfc,
+    )
+    from adm.session._gpu.layout import GpuLayout
+
+    with gpu_session() as session:
+        _prepare_large_si(session)
+        table = default_registry()
+        session_id = table.adopt(session)
+        try:
+            ng = int(session.wave_count(0))
+            npt = int(session.ngrid_x) * int(session.ngrid_y) * int(session.ngrid_z)
+            assert 16 * ng > 4096 and npt > 4096
+            calls = (
+                ("hpsi_apply", 0, lambda: hpsi(session_id, ik=0)),
+                (
+                    "rho_grid",
+                    None,
+                    lambda: rho_from_wfc(
+                        session_id, ik=0, occupation=np.full(4, 2.0).tolist()
+                    ),
+                ),
+                ("wfc", 0, lambda: accept_wfc(session_id, ik=0)),
+                ("potential_grid_field", None, lambda: potential_grid(session_id)),
+                ("rho_g", None, lambda: grid_to_g(session_id)),
+                ("rho_complex", None, lambda: g_to_grid(session_id)),
+            )
+            for field, ik, call in calls:
+                gc.collect()
+                with (
+                    patch.object(cupy, "asnumpy", wraps=cupy.asnumpy) as d2h,
+                    patch.object(GpuLayout, "map_wave", wraps=GpuLayout.map_wave) as public_map,
+                ):
+                    record = call()
+                assert d2h.call_count == 0, f"{field} 说明路径不得 D2H"
+                assert public_map.call_count == 0, f"{field} 说明路径不得构造 public map"
+                assert "error" not in record, record
+                assert record["data"] is None
+                expected_shape = [16, ng] if ik is not None else [npt]
+                assert record["format"]["shape"] == expected_shape
+                assert record["handles"] == {
+                    field: f"buf://session/{session_id}/{field}"
+                }
+                values = read_field(session, spec_of_field(field), ik)
+                assert list(values.shape) == expected_shape
+                assert values.size > 0
+                del values
+                gc.collect()
+        finally:
+            table.close(session_id)
+
+
+def test_gpu_accept_wfc_live_snapshot_refresh_counts_and_values() -> None:
+    """0/1/2 活快照：refresh D2H 次数=存活快照数，值就地刷新；说明零额外搬运。"""
+    import cupy
+    from adm.mcp import default_registry
+    from adm.mcp._tools_kernel import accept_wfc
+    from adm.session._gpu.layout import GpuLayout
+
+    cell, cutoff, k_cart = si_setup_args()
+    with gpu_session() as session:
+        session.setup(np.asarray(cell).ravel(), cutoff, k_cart)
+        session.allocate_eigensolve(16, SI_EXPANSION)
+        session.allocate_kb(SI_ANGULAR, 2)
+        session.allocate_rho()
+        session.allocate_potential()
+        table = default_registry()
+        session_id = table.adopt(session)
+        try:
+            nb, ng = int(session.nband), int(session.wave_count(0))
+            assert nb * ng > 4096
+            gc.collect()
+            with (
+                patch.object(cupy, "asnumpy", wraps=cupy.asnumpy) as d2h,
+                patch.object(GpuLayout, "map_wave", wraps=GpuLayout.map_wave) as public_map,
+            ):
+                record = accept_wfc(session_id, ik=0)
+            assert d2h.call_count == 0 and public_map.call_count == 0
+            assert record["data"] is None
+            front = session.wfc(0)
+            gc.collect()
+            with (
+                patch.object(cupy, "asnumpy", wraps=cupy.asnumpy) as d2h,
+                patch.object(GpuLayout, "map_wave", wraps=GpuLayout.map_wave) as public_map,
+            ):
+                accept_wfc(session_id, ik=0)
+            sizes = [int(getattr(call.args[0], "size", 1)) for call in d2h.call_args_list]
+            assert d2h.call_count == 1 and sizes == [nb * ng]
+            assert public_map.call_count == 0
+            expected = np.asarray(session.wfc(0))
+            assert np.array_equal(front, expected)
+            del front, expected
+            gc.collect()
+            front2, back2 = session.wfc(0), session.wfc_back(0)
+            gc.collect()
+            with patch.object(cupy, "asnumpy", wraps=cupy.asnumpy) as d2h:
+                accept_wfc(session_id, ik=0)
+            sizes = [int(getattr(call.args[0], "size", 1)) for call in d2h.call_args_list]
+            assert d2h.call_count == 2 and sizes == [nb * ng, nb * ng]
+            assert np.array_equal(front2, np.asarray(session.wfc(0)))
+            assert np.array_equal(back2, np.asarray(session.wfc_back(0)))
+        finally:
+            table.close(session_id)
+
+
+def test_gpu_resident_handles_hide_potential_g_and_keep_no_reader() -> None:
+    """真 GPU：``potential_g`` 不发布句柄；显式 inspect 仍明确 ``no_reader``。"""
+    from adm.mcp import default_registry, inspect_field
+    from adm.mcp._data import resident_handles
+
+    cell, cutoff, k_cart = si_setup_args()
+    with gpu_session() as session:
+        session.setup(np.asarray(cell).ravel(), cutoff, k_cart)
+        session.allocate_potential()
+        table = default_registry()
+        session_id = table.adopt(session)
+        try:
+            handles = resident_handles(session, session_id)
+            assert "potential_g" not in handles
+            assert {"rho_grid", "rho_g", "potential_grid_field", "vh_g", "vloc_g"} <= set(handles)
+            record = inspect_field(session_id, "potential_g")
+            assert record["error"]["code"] == "no_reader"
+            assert record["handles"] == {}
+        finally:
+            table.close(session_id)
+
+
+def test_gpu_mcp_pwproj_multispecies_kb_record_builds_no_public_map() -> None:
+    """真 GPU H₂Si 多物种 KB 路：响应不构造 public map/不读系数，形状用共享标量。"""
+    from test_gpu_stress_species_staging import _shape_case, _shape_session  # noqa: PLC0415
+
+    from adm.mcp import default_registry  # noqa: PLC0415
+    from adm.mcp._tools_kernel import pwproj as pwproj_tool  # noqa: PLC0415
+    from adm.session._gpu.accessors import ViewAccessors  # noqa: PLC0415
+    from adm.session._gpu.pwproj import GpuPwprojOps  # noqa: PLC0415
+    from adm.session._gpu.scalars import ObjectAccessors  # noqa: PLC0415
+
+    positions, bags, index = _shape_case()
+    k_cart = np.array([[0.11, -0.07, 0.05]], dtype=np.float64)
+    session = _shape_session(positions, bags, index, k_cart=k_cart)
+    table = default_registry()
+    session_id = table.adopt(session)
+    try:
+        reciprocal = np.asarray(session.reciprocal(), dtype=np.float64).reshape(3, 3)
+        triples = np.asarray(session.map_wave(0).g_miller_index, dtype=np.float64).reshape(-1, 3)
+        gk = triples @ reciprocal + k_cart[0]
+        session.push_g_shifted(0, gk)
+        session.push_positions(positions)
+        with (
+            patch.object(GpuPwprojOps, "pwproj_p", wraps=GpuPwprojOps.pwproj_p) as read_p,
+            patch.object(ViewAccessors, "kb_p", wraps=ViewAccessors.kb_p) as read_kb,
+            patch.object(
+                ObjectAccessors, "map_wave", wraps=ObjectAccessors.map_wave
+            ) as public_map,
+        ):
+            record = pwproj_tool(session_id, ik=0)
+        assert read_p.call_count == 0 and read_kb.call_count == 0
+        assert public_map.call_count == 0
+        assert "error" not in record, record
+        assert record["data"] is None
+        assert record["handles"] == {"kb_p": f"buf://session/{session_id}/kb_p"}
+        assert record["format"]["shape"] == [
+            int(session.wave_count(0)),
+            int(session.kb_rank),
+        ]
+    finally:
+        table.close(session_id)

@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np  # noqa: I001  (必须先于 adm；与 mcp_cases 同一 BLAS 逐位口径)
@@ -103,6 +104,7 @@ def _run_case(
     cutoff: float = 8.0,
     cell_size: float = 16.0,
     q_max: float | None = None,
+    record_hook: Callable[[str, int], dict] | None = None,
 ) -> dict:
     """建会话 → 备料 → 逐 k 投影 → 取驻留 P，对 oracle 比逐元素误差。"""
     path = DATA_DIR / pseudopotential_name
@@ -141,7 +143,11 @@ def _run_case(
     channels, mesh_r, mesh_w = _oracle_inputs(pseudopotential, q_max)
     records, errors = [], []
     for ik, gk in enumerate(gk_by_k):
-        record = pwproj_tool(session_id, ik=ik)
+        record = (
+            pwproj_tool(session_id, ik=ik)
+            if record_hook is None
+            else record_hook(session_id, ik)
+        )
         assert "error" not in record, record
         assert record["data"] is None  # ADR-0053：P 本体不进 JSON
         resolved, spec = default_registry().resolve_handle(record["handles"]["pwproj_p"])
@@ -185,6 +191,33 @@ def test_resample_opt_in_matches_oracle(tool_sessions) -> None:
     positions = np.array([[0.2, 0.3, 0.4], [3.1, 2.7, 1.9]])
     k_cart = np.array([[0.0, 0.0, 0.0], [0.17, 0.11, -0.07]])
     result = _run_case(tool_sessions, "Si.pz-n-nc.UPF", positions, k_cart, q_max=6.0)
+    assert max(result["errors"]) <= 1e-12
+
+
+@pytest.mark.parametrize("natom", [1, 4])
+def test_pwproj_response_never_reads_coefficients(tool_sessions, natom: int) -> None:
+    """threads 两档 P（小/大）都不内联；回包组装零 ``pwproj_p`` 读取，显式读匹配 oracle。"""
+    from unittest.mock import patch  # noqa: PLC0415
+
+    from adm.mcp import default_registry  # noqa: PLC0415
+
+    positions = np.array(
+        [[0.2, 0.3, 0.4], [3.1, 2.7, 1.9], [5.4, 1.2, 6.3], [7.0, 4.0, 2.0]]
+    )[:natom]
+    k_cart = np.array([[0.0, 0.0, 0.0], [0.11, -0.07, 0.05]])
+
+    def hook(session_id: str, ik: int) -> dict:
+        session = default_registry().get(session_id)
+        with patch.object(session, "pwproj_p", wraps=session.pwproj_p) as spy_p:
+            record = pwproj_tool(session_id, ik=ik)
+        assert spy_p.call_count == 0, "响应组装不得读取 pwproj_p 系数"
+        assert record["data"] is None
+        shape = [int(session.wave_count(ik)), int(session.pwproj_column_total)]
+        assert record["format"]["shape"] == shape
+        assert record["diagnostics"]["shape"] == shape
+        return record
+
+    result = _run_case(tool_sessions, "Si.pz-n-nc.UPF", positions, k_cart, record_hook=hook)
     assert max(result["errors"]) <= 1e-12
 
 
