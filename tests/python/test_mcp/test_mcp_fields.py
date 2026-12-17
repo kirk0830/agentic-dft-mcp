@@ -256,6 +256,26 @@ def test_element_count_follows_shape_rule(name: str, expected: int) -> None:
     assert element_count(spec_of_field(name), _SIZING, 0) == expected
 
 
+@pytest.mark.parametrize(
+    ("name", "normalization"),
+    [
+        ("rho_g", "ρ(G)=(1/Ω)∫ρ(r)e^{-iG·r}dr，与 grid_to_g 的 1/npt 约定配对"),
+        ("core_form_factor", "同 rho_g 的系数口径（ρ_core 的 G 空间系数）"),
+    ],
+)
+def test_inverse_density_fields_units_are_bohr_minus_three(
+    name: str, normalization: str
+) -> None:
+    """倒空间密度形状因子是体密度系数（Bohr^-3）：单位标签不改变空间/类型/归一化/可达性。"""
+    spec = spec_of_field(name)
+    assert spec.units == "Bohr^-3", name
+    assert spec.space == SPACE_RECIPROCAL, name
+    assert np.dtype(spec.dtype) == np.dtype(np.complex128), name
+    assert spec.normalization == normalization, name
+    assert spec.backends == frozenset({"threads", "mpi", "gpu"}), name
+    assert reachable(spec, "threads") and reachable(spec, "mpi") and reachable(spec, "gpu")
+
+
 def test_unknown_field_name_raises_lookup_error() -> None:
     with pytest.raises(LookupError, match="未登记的驻留场"):
         spec_of_field("not_a_field")

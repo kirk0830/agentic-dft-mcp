@@ -145,13 +145,20 @@ async def _open_session(bridge: Bridge, backend: str) -> str:
 
 
 async def _round_trip(
-    bridge: Bridge, session_id: str, field: str, *, complex_values: bool
+    bridge: Bridge,
+    session_id: str,
+    field: str,
+    *,
+    complex_values: bool,
+    kappa: int | None = None,
 ) -> dict:
     """一格：export → view 改值 → shm 引用写回 → 再 export 逐位对照（并验 import 段已删）。"""
+    index = {} if kappa is None else {"kappa": kappa}
     exported = await bridge.call(
-        "inspect_field", session_id=session_id, field=field, transport="shm"
+        "inspect_field", session_id=session_id, field=field, transport="shm", **index
     )
     assert "error" not in exported, exported.get("error")
+    assert exported["units"] == "Bohr^-3", field
     for key in METADATA_FIVE:
         assert key in exported, f"成功 metadata 缺 {key}"
     descriptor = exported["transport"]
@@ -173,9 +180,10 @@ async def _round_trip(
 
     payload = bulk_transport.import_payload(expected)
     written = await bridge.call(
-        "push_field", session_id=session_id, field=field, data=payload
+        "push_field", session_id=session_id, field=field, data=payload, **index
     )
     assert "error" not in written, written.get("error")
+    assert written["units"] == "Bohr^-3", field
     receipt = written["transport"]
     assert receipt["kind"] == bulk_transport.KIND_SHM
     assert receipt["direction"] == "import"
@@ -185,14 +193,17 @@ async def _round_trip(
     )
 
     check = await bridge.call(
-        "inspect_field", session_id=session_id, field=field, transport="shm"
+        "inspect_field", session_id=session_id, field=field, transport="shm", **index
     )
     assert "error" not in check, check.get("error")
+    assert check["units"] == "Bohr^-3", field
     assert check["transport"]["name"] == descriptor["name"], "同 (session, field) 应复用同一段"
     restored = np.array(_attach(check))
     assert np.array_equal(restored, expected), f"{field} 写回→再 export 必须逐位一致"
 
-    plain = await bridge.call("inspect_field", session_id=session_id, field=field)
+    plain = await bridge.call("inspect_field", session_id=session_id, field=field, **index)
+    assert "error" not in plain, plain.get("error")
+    assert plain["units"] == "Bohr^-3", field
     assert "transport" not in plain, "缺省 inspect_field 不该出现 transport 键"
     assert plain["data"] is None, "缺省路径超 4096 元素仍只回句柄"
     assert plain["handles"][field].startswith("buf://")
@@ -244,6 +255,94 @@ def test_bulk_round_trip_bitwise_on_all_tracks(backend: str) -> None:
     measured = asyncio.run(_measure(backend))
     assert measured["real"]["max_abs_diff"] == 0.0
     assert measured["complex"]["max_abs_diff"] == 0.0
+    for name in measured["names"]:
+        assert not os.path.exists(os.path.join(bulk_transport.SHM_ROOT, name)), (
+            "close 之后 export 段必须已被 unlink"
+        )
+
+
+async def _density_units_measure(backend: str) -> dict:
+    """一格一轨：真实两倒空间密度场公开单位 + bulk 往返 + 缺索引错误门 + close 释放。"""
+    async with Client(build_server()) as client:
+        bridge = Bridge(client)
+        await bridge.listing()
+        session_id = await _open_session(bridge, backend)
+        config = prepared_input()
+        upf = await bridge.call("read_upf", path=str(config["pp_paths"][0]))
+        assert "error" not in upf, upf.get("error")
+        species = upf["diagnostics"]
+        assert species["has_nlcc"] is True
+        positions = np.asarray(config["atom_positions"], dtype=np.float64)
+        species_index = np.asarray(config["species_index"], dtype=np.int32)
+        cutoff = float(config["cutoff_hartree"])
+        base = [int(value) for value in species["angular_momenta"]]
+        names: list[str] = []
+        try:
+            kb = await bridge.call(
+                "allocate_kb",
+                session_id=session_id,
+                angular_momenta=base * int(positions.shape[0]),
+                natom=1,
+            )
+            assert "error" not in kb, kb.get("error")
+            potential = await bridge.call("allocate_potential", session_id=session_id)
+            assert "error" not in potential, potential.get("error")
+            allocated = await bridge.call(
+                "allocate_forces",
+                session_id=session_id,
+                natom=int(positions.shape[0]),
+                angular_by_species=[base],
+                radial_sizes=[int(species["mesh_size"])],
+                presence=[1],
+                species_index=species_index.tolist(),
+                cutoff_rho_hartree=4.0 * cutoff,
+            )
+            assert "error" not in allocated, allocated.get("error")
+            rho_g = await _round_trip(bridge, session_id, "rho_g", complex_values=True)
+            core = await _round_trip(
+                bridge, session_id, "core_form_factor", complex_values=True, kappa=0
+            )
+            names = [rho_g["name"], core["name"]]
+            for field, kappa, normalization in (
+                ("rho_g", None, "ρ(G)=(1/Ω)∫ρ(r)e^{-iG·r}dr，与 grid_to_g 的 1/npt 约定配对"),
+                ("core_form_factor", 0, "同 rho_g 的系数口径（ρ_core 的 G 空间系数）"),
+            ):
+                extra = {} if kappa is None else {"kappa": kappa}
+                record = await bridge.call(
+                    "inspect_field", session_id=session_id, field=field, **extra
+                )
+                assert "error" not in record, record.get("error")
+                assert record["units"] == "Bohr^-3", field
+                assert record["format"]["space"] == "g", field
+                assert record["format"]["dtype"] == "complex128", field
+                assert record["format"]["normalization"] == normalization, field
+                assert record["context"]["kappa"] == kappa, field
+            missing = await bridge.call(
+                "inspect_field", session_id=session_id, field="core_form_factor"
+            )
+            assert missing["error"]["code"] == "missing_index"
+            assert missing["units"] == "Bohr^-3"
+            assert missing["handles"] == {}
+            assert missing["data"] is None
+        finally:
+            closed = await bridge.call("close", session_id=session_id)
+            assert "error" not in closed, closed.get("error")
+    return {"backend": backend, "rho_g": rho_g, "core": core, "names": names}
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_density_field_units_and_bulk_round_trip_on_all_tracks(backend: str) -> None:
+    """三轨真跑：rho_g 与 core_form_factor(kappa=0) 单位/归一化/逐位往返/缺索引/close 释放。"""
+    reason = _skip_reason(backend)
+    if reason is not None:
+        pytest.skip(reason)
+    measured = asyncio.run(_density_units_measure(backend))
+    assert measured["rho_g"]["dtype"] == "complex128"
+    assert measured["core"]["dtype"] == "complex128"
+    assert measured["core"]["shape"] == measured["rho_g"]["shape"]
+    assert int(np.prod(measured["core"]["shape"])) > 4096
+    assert measured["rho_g"]["max_abs_diff"] == 0.0
+    assert measured["core"]["max_abs_diff"] == 0.0
     for name in measured["names"]:
         assert not os.path.exists(os.path.join(bulk_transport.SHM_ROOT, name)), (
             "close 之后 export 段必须已被 unlink"
