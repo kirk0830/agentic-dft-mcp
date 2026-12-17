@@ -39,8 +39,8 @@ server 自己拉起计算子进程）。运行时动态库路径按 backend 分�
 
 - **MPI 轨**：``libmpi.so`` 等**由拉起侧**（server 进程环境）提供，见 ``docs/env/08-server-build.md`` §2::
 
-      export LD_LIBRARY_PATH=$HOME/soft/abk-deps/usr/lib/x86_64-linux-gnu:$LD_LIBRARY_PATH
-      export OPAL_PREFIX=$HOME/soft/abk-deps/usr
+      export LD_LIBRARY_PATH=$HOME/data/micromamba/envs/adm-deps/lib:$LD_LIBRARY_PATH
+      export OPAL_PREFIX=$HOME/data/micromamba/envs/adm-deps
 
 - **threads 轨**（缺省）：除 ``PYTHONPATH`` 指向本仓库 ``python/`` 外无需额外环境。
 
