@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import stat
 import subprocess
 import sys
@@ -41,7 +42,7 @@ for _extra in (
 import pytest  # noqa: E402
 
 from adm import bulk_transport  # noqa: E402
-from adm.bulk_transport import _common  # noqa: E402
+from adm.bulk_transport import _common, _socket  # noqa: E402
 from adm.mcp._data import inspect_field, push_field, session_status  # noqa: E402
 
 #: 错误/成功 metadata 的公共五要素键（成功/失败同构）。
@@ -378,7 +379,10 @@ def test_socket_import_direction_delivers_then_write() -> None:
         bulk_transport.release_session("sockin")
 
 
-def test_socket_import_rejects_bad_token_and_dtype() -> None:
+@pytest.mark.parametrize("force_early_close", [False, True], ids=["normal", "early-close"])
+def test_socket_import_rejects_bad_token_and_dtype(
+    monkeypatch: pytest.MonkeyPatch, force_early_close: bool
+) -> None:
     """token 不符 / dtype 与目标场不符：作业记显式错误码，不写入、不静默转换。"""
     received: list[np.ndarray] = []
     wrong_token = bulk_transport.import_socket(
@@ -396,20 +400,41 @@ def test_socket_import_rejects_bad_token_and_dtype() -> None:
         bulk_transport.release_session("sockbad")
     status = bulk_transport.job_status(wrong_token["token"])
     assert status["error"]["code"] == bulk_transport.BAD_TOKEN
+    assert status["received_bytes"] == 0
+    assert status["received_shape"] is None
     assert received == []
 
     wrong_dtype = bulk_transport.import_socket(
         dtype=np.float64, receiver=received.append, session_id="sockdtype", field="rho_grid"
     )
+    original_send_header = _socket.send_header
+    send_error: Exception | None = None
+    if force_early_close:
+
+        def send_header_then_wait(connection: socket.socket, header: dict) -> None:
+            original_send_header(connection, header)
+            assert bulk_transport.wait_job(wrong_dtype["token"], timeout=10.0)
+
+        monkeypatch.setattr(_socket, "send_header", send_header_then_wait)
+
     try:
-        bulk_transport.send_import(
-            wrong_dtype["endpoint"], wrong_dtype["token"], _pattern((4,), np.complex128),
-            timeout=10.0,
-        )
+        try:
+            bulk_transport.send_import(
+                wrong_dtype["endpoint"], wrong_dtype["token"], _pattern((4,), np.complex128),
+                timeout=10.0,
+            )
+        except (bulk_transport.TransportError, OSError) as error:
+            send_error = error
         assert bulk_transport.wait_job(wrong_dtype["token"], timeout=10.0)
     finally:
+        monkeypatch.setattr(_socket, "send_header", original_send_header)
         bulk_transport.release_session("sockdtype")
-    assert bulk_transport.job_status(wrong_dtype["token"])["error"]["code"] == bulk_transport.MISMATCH
+    if force_early_close:
+        assert send_error is not None, "强制提前关闭：client 必须在发送 payload 时得到连接错误"
+    status = bulk_transport.job_status(wrong_dtype["token"])
+    assert status["error"]["code"] == bulk_transport.MISMATCH
+    assert status["received_bytes"] == 0
+    assert status["received_shape"] is None
     assert received == []
 
 
