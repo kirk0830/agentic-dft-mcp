@@ -580,7 +580,7 @@ class Session(KbBlockOps, PwprojOps):
 
         ``clean()`` 之后为 0。非物理量：不要拿它参与能量/力的任何换算。
         """
-        from adm.mcp._data import resident_bytes  # 惰性：adm.mcp 反向依赖 adm.session
+        from ._bytes import resident_bytes  # 惰性：adm.session 只下沉到 adm.mcp._fields/_registry 叶子
 
         return resident_bytes(self)
 
@@ -714,25 +714,7 @@ class Session(KbBlockOps, PwprojOps):
 
     def wave_count(self, ik: int) -> int:
         """第 ``ik`` 个 k 的全局球内平面波数：消费既有布局的该 k 全局球长，MPI 首次仍可惰性建布局。"""
-        key = int(ik)
-        backend = self.backend
-        if backend == "threads":
-            if key < 0:
-                raise ValueError(f"wave_count 的 k 下标 {key} 不能为负")
-            return int(self.map_wave(key).ngmax)
-        if backend == "gpu":
-            layout = self._impl._require_layout()
-            nk = int(layout.nk)
-            if not 0 <= key < nk:
-                raise ValueError(f"wave_count 的 k 下标 {key} 越界（nk = {nk}）")
-            return int(layout.ng(key))
-        if backend == "mpi":
-            layout = self._impl._layout()
-            nk = int(self.nk)
-            if not 0 <= key < nk:
-                raise ValueError(f"wave_count 的 k 下标 {key} 越界（nk = {nk}）")
-            return int(layout.wave_ng(key))
-        raise NotImplementedError(f"wave_count 不支持 backend={backend!r}")
+        return self._impl.wave_count(ik)
 
     def map_density(self) -> object:
         """density 布局映射（plain data）：实空间行序 ↔ C-order 网格、倒空间 Miller 三元组。

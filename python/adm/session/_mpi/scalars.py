@@ -241,6 +241,15 @@ class ObjectAccessors:
             raise ValueError(f"ik {int(ik)} 越界（nk = {int(self.nk)}）")
         return layout.map_wave(int(ik))
 
+    def wave_count(self, ik: int) -> int:
+        """第 ``ik`` 个 k 的全局球内平面波数（MPI 轨按布局球长；越界查 nk 上界）。"""
+        key = int(ik)
+        layout = self._layout()
+        nk = int(self.nk)
+        if not 0 <= key < nk:
+            raise ValueError(f"wave_count 的 k 下标 {key} 越界（nk = {nk}）")
+        return int(layout.wave_ng(key))
+
     def map_density(self) -> PlanewaveMap:
         """密度 fullmesh 布局的**串行口径**映射（行序 = 棒主序 × 全 z）。"""
         return self._layout().map_density()

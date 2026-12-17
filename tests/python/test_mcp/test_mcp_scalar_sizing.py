@@ -26,8 +26,6 @@ from numpy.typing import NDArray  # noqa: E402
 
 pytest.importorskip("mcp", reason="MCP 端到端测试需要 mcp SDK")
 
-from adm.mcp import _data as mcp_data  # noqa: E402
-from adm.mcp._data import _sizing_of  # noqa: E402
 from adm.mcp._fields import Sizing  # noqa: E402
 from adm.mcp._metadata import status_string  # noqa: E402
 from adm.mcp._registry import default_registry  # noqa: E402
@@ -35,6 +33,8 @@ from adm.mcp.server import build_server  # noqa: E402
 from adm.scf import enumerate_kpoints, enumerate_planewaves  # noqa: E402
 from adm.scf.input import prepare_input  # noqa: E402
 from adm.session import Session  # noqa: E402
+from adm.session import _bytes as session_bytes  # noqa: E402
+from adm.session._bytes import _sizing_of  # noqa: E402
 from mcp.client.client import Client  # noqa: E402
 from mcp_server_cases import (  # noqa: E402
     Bridge,
@@ -424,7 +424,7 @@ def test_mpi_status_scalar_sizing_matches_old_lower_bound_with_lazy_layout(
                     return old_sizing
 
                 with monkeypatch.context() as patch:
-                    patch.setattr(mcp_data, "_sizing_of", old_rule_sizing)
+                    patch.setattr(session_bytes, "_sizing_of", old_rule_sizing)
                     patch.setattr(Session, "wave_count", _blocked_wave_count)
                     before = await _call(bridge, "session_status", session_id=session_id)
                 assert sizing_targets == [session]

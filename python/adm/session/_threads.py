@@ -504,6 +504,13 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, KbBlockOps, PwprojOps):
     def map_wave(self, ik: int) -> object:
         return self._open_context().map_wave(ik)
 
+    def wave_count(self, ik: int) -> int:
+        """第 ``ik`` 个 k 的全局球内平面波数（threads 只拒负下标，越界交布局映射拒绝）。"""
+        key = int(ik)
+        if key < 0:
+            raise ValueError(f"wave_count 的 k 下标 {key} 不能为负")
+        return int(self._open_context().map_wave(key).ngmax)
+
     def map_density(self) -> object:
         return self._open_context().map_density()
 
