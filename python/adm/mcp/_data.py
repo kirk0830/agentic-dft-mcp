@@ -173,16 +173,20 @@ def field_indices(session: object, spec: FieldSpec) -> tuple[int | None, ...]:
     return (None,)
 
 
+def reader_of(session: object, spec: FieldSpec) -> object:
+    """该场公开 reader（不可调用报 ``NO_READER``）。"""
+    reader = getattr(session, spec.name, None)
+    if not callable(reader):
+        raise RegistryError(NO_READER, f"{spec.name!r} 没有公开访问器，不经数据平面取数：{spec.hint}")
+    return reader
+
+
 def read_field(session: object, spec: FieldSpec, index: int | None) -> NDArray[np.generic]:
     """按索引槽取该场当前值（不复制：三轨差异——threads 视图 / mpi 快照 / gpu 副本）。
 
     无公开访问器的场（``potential_g``：三轨都只在内部槽）报 ``NO_READER``，不静默返回 None。
     """
-    reader = getattr(session, spec.name, None)
-    if not callable(reader):
-        raise RegistryError(
-            NO_READER, f"{spec.name!r} 没有公开访问器，不经数据平面取数：{spec.hint}"
-        )
+    reader = reader_of(session, spec)
     return np.asarray(reader(index) if index is not None else reader())
 
 
@@ -260,6 +264,49 @@ def _sizing_of(session: object) -> Sizing:
         nspecies=int(session.forces_nspecies),
         ng_w=tuple(int(session.map_wave(ik).ngmax) for ik in range(int(session.nk))),
     )
+
+
+DEFAULT_RESULT_FIELDS: frozenset[str] = frozenset(
+    {"hpsi_apply", "wfc", "rho_grid", "potential_grid_field", "rho_g", "rho_complex"}
+)
+
+NO_PUBLIC_READER_FIELDS: frozenset[str] = frozenset({"potential_g"})
+
+_GRID_RESULT_FIELDS: frozenset[str] = frozenset(
+    {"rho_grid", "potential_grid_field", "rho_g", "rho_complex"}
+)
+_WAVE_RESULT_FIELDS: frozenset[str] = frozenset({"wfc", "hpsi_apply"})
+
+
+def exact_shape(session: object, name: str, index: int | None = None) -> tuple[int, ...]:
+    """覆盖场的精确驻留形状（不读数据、不估算 ragged）。"""
+    if name in _WAVE_RESULT_FIELDS:
+        if index is None:
+            raise ValueError(f"{name!r} 是逐 k 场：exact_shape 需要 k 索引")
+        bands = int(session.nband)
+        if bands <= 0:
+            raise ValueError(
+                f"{name!r} 的已分配带维 nband={bands} 不可用（须先 allocate_eigensolve）"
+            )
+        return (bands, int(session.wave_count(int(index))))
+    if name in _GRID_RESULT_FIELDS:
+        npt = int(session.ngrid_x) * int(session.ngrid_y) * int(session.ngrid_z)
+        if npt <= 0:
+            raise ValueError(f"{name!r} 的网格尺寸 npt={npt} 不可用（须先 setup）")
+        return (npt,)
+    if name == "pwproj_p":
+        if index is None:
+            raise ValueError("'pwproj_p' 是逐 k 场：exact_shape 需要 k 索引")
+        if not group_ready(session, "pwproj"):
+            raise ValueError("'pwproj_p' 所属 pwproj 组尚未备料（须先 allocate_pwproj）")
+        return (int(session.wave_count(int(index))), int(session.pwproj_column_total))
+    if name == "kb_p":
+        if index is None:
+            raise ValueError("'kb_p' 是逐 k 场：exact_shape 需要 k 索引")
+        if not group_ready(session, "kb"):
+            raise ValueError("'kb_p' 所属 kb 组尚未备料（须先 allocate_kb）")
+        return (int(session.wave_count(int(index))), int(session.kb_rank))
+    raise LookupError(f"exact_shape 不覆盖场 {name!r}（仅覆盖默认结果与投影记录）")
 
 
 def _failure(
@@ -557,6 +604,8 @@ def _scalar_value(session: object, name: str) -> object:
 def resident_handles(session: object, session_id: str) -> dict[str, str]:
     """本 session 当前可取的场句柄表（已就绪组 + 本轨可达 + 非内部场）。
 
+    GPU 的 ``potential_g`` 无公开 reader，静态跳过。
+
     GPU/MPI 的 ``pwproj_p`` 另需映射已建立且置换表覆盖全 pwproj 列块（共享判据
     :func:`adm.session._pwproj.pwproj_p_readable`）：缺视图不发布，显式读仍按原拒绝。
     """
@@ -564,6 +613,8 @@ def resident_handles(session: object, session_id: str) -> dict[str, str]:
     handles: dict[str, str] = {}
     for spec in exposed_fields():
         if not (reachable(spec, backend) and group_ready(session, spec.group)):
+            continue
+        if spec.name in NO_PUBLIC_READER_FIELDS:
             continue
         if spec.name == "pwproj_p" and backend in (GPU, MPI):
             # 惰性 import：避免 adm.mcp 导入期拉 adm.session 的重依赖。

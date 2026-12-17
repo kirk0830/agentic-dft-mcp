@@ -35,6 +35,7 @@ from ._custom_act import (
     structured_block,
     structured_items,
 )
+from ._data import exact_shape
 from ._fields import spec_of_field
 from ._performance import meter_for
 from ._registry import RegistryError, make_handle
@@ -476,18 +477,13 @@ def calc_stress(
 
 
 def _pwproj_record(session: object, session_id: str, ik: int) -> dict:
-    """P 驻留视图的字段级 metadata：句柄 + 形状/列块，**data 恒 None**（禁返数组本体）。
-
-    形状取自驻留视图本身（零拷贝、只问 shape）；列块元数据取自 F 组备料登记的小标量，
-    全是可 JSON 化的 int/list。``inline=False`` 是 ADR-0053 D1 的机械保证：即便 P 小于
-    4096 元素也不进 ``data``，agent 要数值必须走 ``inspect_field`` / ``buf://`` 句柄。
-    """
+    """P 驻留视图的字段级 metadata（``data`` 恒 ``None``，不读系数）。"""
     spec = spec_of_field("pwproj_p")
-    values = np.asarray(session.pwproj_p(int(ik)))
+    shape = exact_shape(session, "pwproj_p", int(ik))
     nspecies = int(session.pwproj_nspecies)
     record = build_metadata(
         spec,
-        values,
+        None,
         session_id=str(session_id),
         backend=str(getattr(session, "backend", "")),
         tool="pwproj",
@@ -495,8 +491,8 @@ def _pwproj_record(session: object, session_id: str, ik: int) -> dict:
         kpoint=int(ik),
         diagnostics={
             "ik": int(ik),
-            "shape": [int(size) for size in values.shape],
-            "ncol": int(session.pwproj_column_total),
+            "shape": [int(size) for size in shape],
+            "ncol": int(shape[1]),
             "natom": int(session.pwproj_natom),
             "columns_by_species": [int(session.pwproj_columns(kappa)) for kappa in range(nspecies)],
             "angular_by_species": [
@@ -509,6 +505,7 @@ def _pwproj_record(session: object, session_id: str, ik: int) -> dict:
             ],
             "column_order": "(l,ζ)→m→atom；物种升序相接",
         },
+        shape=shape,
         inline=False,
     )
     record["affordances"] = hint_entries(_NEXT["pwproj"])
@@ -516,15 +513,10 @@ def _pwproj_record(session: object, session_id: str, ik: int) -> dict:
 
 
 def _pwproj_kb_record(session: object, session_id: str, ik: int) -> dict:
-    """GPU 不可还原全 P 列块时的真实结果 metadata：``kb_p`` 句柄 + 形状/KB 列块。
-
-    不读回 ``kb_p``/``pwproj_p`` 系数（形状行数用 host 元数据 ``map_wave(ik).ngmax``、列数
-    用 ``kb_rank``、块位移用既有 KB 列块小表）；``inputs=()``（不把输出标作输入），
-    ``inline=False``（ADR-0053 D1：即便小矩阵也不内联系数）。
-    """
+    """GPU 不可还原全 P 列块时的 ``kb_p`` 结果 metadata（``data=None``，不造 public map）。"""
     spec = spec_of_field("kb_p")
-    rows = int(session.map_wave(int(ik)).ngmax)
-    rank = int(session.kb_rank)
+    shape = exact_shape(session, "kb_p", int(ik))
+    rows, rank = int(shape[0]), int(shape[1])
     offsets = [int(value) for value in session.kb_c_block_offsets()]
     record = build_metadata(
         spec,

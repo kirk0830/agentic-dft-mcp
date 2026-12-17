@@ -192,3 +192,14 @@ def test_resident_handles_gpu_mpi_pwproj_p_requires_covering_mapping() -> None:
         assert "pwproj_p" not in non_covered and "kb_p" in non_covered
     threads = resident_handles(_HandleSession("threads", None, 0), "s")
     assert "pwproj_p" in threads
+
+
+def test_resident_handles_gpu_omits_unreadable_potential_g() -> None:
+    """GPU ``potential_g`` 无公开 reader ⇒ 句柄发现静态跳过（不发布假可读句柄）。"""
+    from adm.mcp._data import resident_handles  # noqa: PLC0415
+
+    stub = _HandleSession("gpu", None, 0)
+    stub.potential_ready = True
+    handles = resident_handles(stub, "s")
+    assert "potential_g" not in handles
+    assert {"rho_grid", "rho_g", "potential_grid_field", "vh_g", "vloc_g"} <= set(handles)

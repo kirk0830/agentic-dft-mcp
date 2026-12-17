@@ -25,7 +25,14 @@ import inspect
 
 import numpy as np
 
-from ._data import read_field, resident_handles
+from ._data import (
+    DEFAULT_RESULT_FIELDS,
+    exact_shape,
+    read_field,
+    reader_of,
+    require_group,
+    resident_handles,
+)
 from ._metadata import (
     AFFORDANCES,
     INLINE_ELEMENT_LIMIT,
@@ -287,6 +294,24 @@ def field_meta(
     """驻留字段级 metadata（走 16c-1 的 field builder：物理语义/格式来自权威 registry）。"""
     resolved, spec = default_registry().resolve(session_id, name)
     index = require_index(spec, kpoint, kappa)
+    if spec.name in DEFAULT_RESULT_FIELDS:
+        shape = exact_shape(resolved, spec.name, index)
+        if int(np.prod(shape)) > INLINE_ELEMENT_LIMIT:
+            require_group(resolved, spec)
+            reader_of(resolved, spec)
+            return build_metadata(
+                spec,
+                None,
+                session_id=str(session_id),
+                backend=backend_of(resolved),
+                tool=tool,
+                inputs=inputs or (handle_of(session_id, spec.name),),
+                kpoint=kpoint,
+                kappa=kappa,
+                diagnostics=dict(diagnostics or {}),
+                shape=shape,
+                inline=False,
+            )
     values = read_field(resolved, spec, index)
     return build_metadata(
         spec,
