@@ -103,7 +103,7 @@ Python 依赖只用国内镜像（TUNA `https://pypi.tuna.tsinghua.edu.cn/simple
 cd /home/huangyike/devel/agentic-dft-mcp
 P=$HOME/data/micromamba/envs/adm-deps
 export PATH=$HOME/soft/abk-deps/usr/bin:$PATH   # 构建工具前缀（cmake/ninja），非运行时依赖
-export LD_LIBRARY_PATH=$P/lib:$HOME/soft/abk-deps/usr/lib/x86_64-linux-gnu:$LD_LIBRARY_PATH
+export LD_LIBRARY_PATH=$P/lib:$LD_LIBRARY_PATH
 export CMAKE_PREFIX_PATH=$P
 # pybind11 与 Python 解释器来自 abk-py 环境（或同等方式让 CMAKE 找到它们）
 export CONDA_PREFIX=$HOME/data/micromamba/envs/abk-py
@@ -138,7 +138,7 @@ cmake --build build-py          # 产物：python/adm/_core.cpython-<abi>-<platf
   ```bash
   P=$HOME/data/micromamba/envs/adm-deps
   export PATH=$HOME/soft/abk-deps/usr/bin:$PATH   # 构建工具前缀（cmake/ninja），非运行时依赖
-  export LD_LIBRARY_PATH=$P/lib:$HOME/soft/abk-deps/usr/lib/x86_64-linux-gnu:$LD_LIBRARY_PATH
+  export LD_LIBRARY_PATH=$P/lib:$LD_LIBRARY_PATH
   export OPAL_PREFIX=$P
   export CMAKE_PREFIX_PATH=$P
   cmake -S . -B build-server -G Ninja -DADM_HAS_MPI=ON -DADM_BUILD_SERVER=ON

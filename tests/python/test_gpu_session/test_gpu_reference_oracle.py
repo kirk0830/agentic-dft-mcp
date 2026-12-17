@@ -35,7 +35,10 @@ def test_reference_matches_oracle(name: str) -> None:
     reference = gpu_reference(name)
     oracle = oracle_result(name)
     assert reference["converged"] is True
-    assert_matches_oracle(reference, oracle, atol=ORACLE_TOL)
+    # forces 绝对底对齐 threads/MPI 的 6e-8 档（同因：两次独立 SCF 各收敛 1e-8，力是导出量，
+    # 差可达数倍收敛门；属 GPU 轨自己的常数，禁跨族 import）。其余量仍走 ORACLE_TOL/ORACLE_RTOL。
+    assert_matches_oracle(reference, oracle, atol=ORACLE_TOL,
+                          atol_overrides={"forces": 6e-8})
 
 
 @pytest.mark.parametrize("name", CASE_NAMES)
