@@ -27,7 +27,7 @@
 （``use_nlcc=False``，与参考 SCF 的 XC 输入密度一致 ⇒ ⑦ 恒为零矩阵）。
 
 运行（先导出伪根前缀，见 ``conftest.py`` 模块文档）：
-    P=$HOME/soft/abk-deps/usr
+    P=$HOME/data/micromamba/envs/adm-deps
     PATH=$P/bin:$PATH \\
     LD_LIBRARY_PATH=$P/lib/x86_64-linux-gnu:$P/lib/x86_64-linux-gnu/openblas-pthread \\
     OPAL_PREFIX=$P micromamba run -n abk-py python -m pytest \\

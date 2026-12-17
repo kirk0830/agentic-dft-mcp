@@ -6,6 +6,8 @@
 -- 工具前缀提供（tool-only，与依赖获取路线无关）。
 
 local env_root = "/home/huangyike/data/micromamba/envs/adm-deps"
+-- tool_prefix 是独立构建工具前缀（cmake/ninja/clang-format/clang-tidy），非运行时依赖；
+-- 运行时依赖由上面的 conda env adm-deps 提供。
 local tool_prefix = "/home/huangyike/soft/abk-deps/usr"
 
 whatis("adm（agentic-dft-mcp）C++ 依赖栈：conda env adm-deps（FFTW/OpenBLAS+LAPACK/OpenMPI/Eigen/GTest/msgpack-cxx + 源码构建 libxc 5.2.3）")

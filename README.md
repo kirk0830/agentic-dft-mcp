@@ -92,17 +92,18 @@ v0.1.0 的 server 只暴露**原语（primitive）**，不提供"一键跑完整
 | `abk-py` | 3.15 | 纯 Python 数值测试 | `numpy`、`msgpack` |
 | `abk-mpi` | — | MPI 轨运行环境 | `openmpi`、`msgpack` |
 
-C++ 侧依赖（FFTW / OpenBLAS / LAPACK / OpenMPI / libxc / msgpack-cxx / GoogleTest）装在伪根
-`$HOME/soft/abk-deps/usr`（`ADM_DEPS_ROOT` 默认指向 `$HOME/soft/abk-deps`；目录名同样历史遗留）。
+C++ 侧运行时依赖（FFTW / OpenBLAS / LAPACK / OpenMPI / libxc / msgpack-cxx / GoogleTest）装在
+conda env `$HOME/data/micromamba/envs/adm-deps`（`ADM_DEPS_ROOT` 默认指向它）。构建工具
+（cmake/ninja/clang-format/clang-tidy）由独立构建工具前缀 `$HOME/soft/abk-deps/usr` 提供，非运行时依赖。
 Python 依赖只用国内镜像（TUNA `https://pypi.tuna.tsinghua.edu.cn/simple`）。
 
 ### 3.2 构建 C++ 绑定（先构建，再装包）
 
 ```bash
 cd /home/huangyike/devel/agentic-dft-mcp
-P=$HOME/soft/abk-deps/usr
-export PATH=$P/bin:$PATH
-export LD_LIBRARY_PATH=$P/lib/x86_64-linux-gnu:$P/lib/x86_64-linux-gnu/openblas-pthread:$LD_LIBRARY_PATH
+P=$HOME/data/micromamba/envs/adm-deps
+export PATH=$HOME/soft/abk-deps/usr/bin:$PATH   # 构建工具前缀（cmake/ninja），非运行时依赖
+export LD_LIBRARY_PATH=$P/lib:$HOME/soft/abk-deps/usr/lib/x86_64-linux-gnu:$LD_LIBRARY_PATH
 export CMAKE_PREFIX_PATH=$P
 # pybind11 与 Python 解释器来自 abk-py 环境（或同等方式让 CMAKE 找到它们）
 export CONDA_PREFIX=$HOME/data/micromamba/envs/abk-py
@@ -135,9 +136,9 @@ cmake --build build-py          # 产物：python/adm/_core.cpython-<abi>-<platf
   `mpirun -n P adm_compute_server`，Python 侧只发 RPC。先构建服务端：
 
   ```bash
-  P=$HOME/soft/abk-deps/usr
-  export PATH=$P/bin:$PATH
-  export LD_LIBRARY_PATH=$P/lib/x86_64-linux-gnu:$P/lib/x86_64-linux-gnu/openblas-pthread:$LD_LIBRARY_PATH
+  P=$HOME/data/micromamba/envs/adm-deps
+  export PATH=$HOME/soft/abk-deps/usr/bin:$PATH   # 构建工具前缀（cmake/ninja），非运行时依赖
+  export LD_LIBRARY_PATH=$P/lib:$HOME/soft/abk-deps/usr/lib/x86_64-linux-gnu:$LD_LIBRARY_PATH
   export OPAL_PREFIX=$P
   export CMAKE_PREFIX_PATH=$P
   cmake -S . -B build-server -G Ninja -DADM_HAS_MPI=ON -DADM_BUILD_SERVER=ON
