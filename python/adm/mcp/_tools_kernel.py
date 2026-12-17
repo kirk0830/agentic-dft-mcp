@@ -155,7 +155,7 @@ def eigensolve(
     """见 ``adm.session.Session.eigensolve``。"""
     session = session_of(session_id)
     band = _band_count(session, nband)
-    subspace = int(session.map_wave(int(ik)).ngmax) if max_subspace is None else int(max_subspace)
+    subspace = int(session.wave_count(int(ik))) if max_subspace is None else int(max_subspace)
     status, converged, niter = session.eigensolve(
         int(ik),
         band,
