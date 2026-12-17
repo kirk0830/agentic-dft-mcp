@@ -69,7 +69,7 @@ def _prepare_main(session) -> None:
 
 
 def _poison(session) -> None:
-    """把全部**已就绪**驻留槽写成 NaN（脏缓冲）：复用路径若漏 zero-fill/覆盖即暴露。"""
+    """把全部**已就绪**驻留槽写成脏值（浮点/复数 NaN，整型 -1）：复用路径若漏覆盖即暴露。"""
     workspace = _workspace(session)
     cupy = workspace.cupy
     for name, spec in FIELDS.items():
@@ -77,6 +77,9 @@ def _poison(session) -> None:
             continue
         items = [workspace.array(name)] if spec.kind == NONE else workspace.arrays(name)
         for item in items:
+            if np.issubdtype(np.dtype(item.dtype), np.integer):
+                item.fill(-1)
+                continue
             dirty = cupy.nan + (cupy.nan * 1j if item.dtype == cupy.complex128 else 0)
             item.fill(dirty)
 

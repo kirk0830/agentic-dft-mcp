@@ -193,13 +193,17 @@ class GpuWorkspace:
 
     # ---- 分组分配 -----------------------------------------------------------------
     def allocate_setup(self) -> None:
-        """``setup``：整网格标量场（实空间密度 / 密度 G / 实空间势 / 内部 V(G)）。"""
+        """``setup``：整网格标量场 + 逐 k 私有 ``sphere_index``（默认 Hψ/密度共享设备索引）。"""
         cupy = self._cupy
         npt = self.npt
         self._field("rho_grid", npt, cupy.float64)
         self._field("rho_g", npt, cupy.complex128)
         self._field("potential_grid_field", npt, cupy.complex128)
         self._field("potential_g", npt, cupy.complex128)
+        ng_per_k = self.layout.ng_per_k()
+        slots = self._per_index("sphere_index", [(ng,) for ng in ng_per_k], cupy.int32)
+        for ik, slot in enumerate(slots):
+            slot.set(self.layout.sphere_index(ik))
         self._ready["setup"] = True
 
     def allocate_eigensolve(self, nband: int, expansion_factor: int) -> None:
