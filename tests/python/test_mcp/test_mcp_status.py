@@ -10,9 +10,10 @@ import numpy as np
 import pytest
 
 from adm.mcp import SCALAR_NAMES, resident_bytes, session_status
-from adm.mcp._data import READY_BITS, measure_bytes
+from adm.mcp._data import READY_BITS
 from adm.mcp._fields import GROUPS
 from adm.session import Session
+from adm.session._bytes import measure_bytes
 
 #: 需要 k 索引的场（``residency_bytes`` 独立复算用；与 registry 的索引槽语义同源）。
 _PER_K = frozenset({"wfc", "wfc_back", "hpsi_apply", "evals", "kinetic", "g_shifted", "kb_p"})

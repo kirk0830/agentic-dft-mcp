@@ -271,7 +271,7 @@ def test_inspect_six_default_fields_skip_field_read(
             reads.clear()
             events.clear()
             with monkeypatch.context() as patch:
-                patch.setattr(mcp_data, "DEFAULT_RESULT_FIELDS", frozenset())
+                patch.setattr(mcp_data, "element_count", lambda *args, **kwargs: 0)
                 before_default = await _inspect_fields(bridge, session_id, DEFAULT_FIELDS, None)
             _assert_target_window(backend, reads, events, len(DEFAULT_FIELDS))
             _assert_same_metadata(before_default, after_default, session_id, backend)
@@ -282,7 +282,7 @@ def test_inspect_six_default_fields_skip_field_read(
             reads.clear()
             events.clear()
             with monkeypatch.context() as patch:
-                patch.setattr(mcp_data, "DEFAULT_RESULT_FIELDS", frozenset())
+                patch.setattr(mcp_data, "element_count", lambda *args, **kwargs: 0)
                 before_blank = await _inspect_fields(bridge, session_id, DEFAULT_FIELDS, "")
             _assert_target_window(backend, reads, events, len(DEFAULT_FIELDS))
             _assert_same_metadata(before_blank, after_blank, session_id, backend)
@@ -341,7 +341,7 @@ async def _assert_unknown_shape_and_projection(
     assert [name for name, _ in reads] == ["core_form_factor"]
     reads.clear()
     with monkeypatch.context() as patch:
-        patch.setattr(mcp_data, "DEFAULT_RESULT_FIELDS", frozenset())
+        patch.setattr(mcp_data, "element_count", lambda *args, **kwargs: 0)
         before_kbp = await _call(bridge, "inspect_field", session_id=session_id, field="kb_p", kpoint=0)
     reads.clear()
     after_kbp = await _call(bridge, "inspect_field", session_id=session_id, field="kb_p", kpoint=0)
@@ -395,7 +395,7 @@ def _assert_bad_index_reads_original(
         assert len(reads) == 1
         reads.clear()
         with monkeypatch.context() as patch:
-            patch.setattr(mcp_data, "DEFAULT_RESULT_FIELDS", frozenset())
+            patch.setattr(mcp_data, "element_count", lambda *args, **kwargs: 0)
             before = _bad_index_outcome(session_id, kpoint)
         assert before == after
         assert after[0] == "exception"

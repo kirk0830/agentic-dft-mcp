@@ -153,6 +153,15 @@ class ObjectAccessors:
     def map_wave(self, ik: int) -> GpuPlanewaveMap:
         return self._require_layout().map_wave(int(ik))
 
+    def wave_count(self, ik: int) -> int:
+        """第 ``ik`` 个 k 的全局球内平面波数（GPU 轨按布局球长；越界查 nk 上界）。"""
+        key = int(ik)
+        layout = self._require_layout()
+        nk = int(layout.nk)
+        if not 0 <= key < nk:
+            raise ValueError(f"wave_count 的 k 下标 {key} 越界（nk = {nk}）")
+        return int(layout.ng(key))
+
     def map_density(self) -> GpuPlanewaveMap:
         return self._require_layout().map_density()
 
