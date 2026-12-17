@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# 〔superseded by ADR-0051 D5，2026-12-17〕本脚本为 apt 时代旧入口，零活跃调用方。
+# 替代：tools/setup_deps_env.sh（C++ 依赖）+ tools/setup_python_env.sh（Python 环境）。
+# 保留供考古，禁止在新流程中 source/执行。
 # 安装 adm 里程碑 1 的 CPU 依赖（ADR-0006 / ADR-0012）。
 # 幂等：已安装的包跳过；不装 CUDA、不装驱动、不触碰任何国外源。
 # 用法：sudo tools/install_env.sh

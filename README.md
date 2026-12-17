@@ -88,24 +88,24 @@ v0.1.0 的 server 只暴露**原语（primitive）**，不提供"一键跑完整
 
 | 环境 | Python | 用途 | 关键包 |
 |---|---|---|---|
-| `adm-gpu` | 3.12 | MCP server / e2e / GPU 轨 | `numpy`、`mcp`、`pydantic`、`msgpack`、`cupy` |
-| `adm-py` | 3.15 | 纯 Python 数值测试 | `numpy`、`msgpack` |
-| `adm-mpi` | — | MPI 轨运行环境 | `openmpi`、`msgpack` |
+| `abk-gpu` | 3.12 | MCP server / e2e / GPU 轨 | `numpy`、`mcp`、`pydantic`、`msgpack`、`cupy` |
+| `abk-py` | 3.15 | 纯 Python 数值测试 | `numpy`、`msgpack` |
+| `abk-mpi` | — | MPI 轨运行环境 | `openmpi`、`msgpack` |
 
 C++ 侧依赖（FFTW / OpenBLAS / LAPACK / OpenMPI / libxc / msgpack-cxx / GoogleTest）装在伪根
-`$HOME/soft/adm-deps/usr`（`ADM_DEPS_ROOT` 默认指向 `$HOME/soft/adm-deps`；目录名同样历史遗留）。
+`$HOME/soft/abk-deps/usr`（`ADM_DEPS_ROOT` 默认指向 `$HOME/soft/abk-deps`；目录名同样历史遗留）。
 Python 依赖只用国内镜像（TUNA `https://pypi.tuna.tsinghua.edu.cn/simple`）。
 
 ### 3.2 构建 C++ 绑定（先构建，再装包）
 
 ```bash
 cd /home/huangyike/devel/agentic-dft-mcp
-P=$HOME/soft/adm-deps/usr
+P=$HOME/soft/abk-deps/usr
 export PATH=$P/bin:$PATH
 export LD_LIBRARY_PATH=$P/lib/x86_64-linux-gnu:$P/lib/x86_64-linux-gnu/openblas-pthread:$LD_LIBRARY_PATH
 export CMAKE_PREFIX_PATH=$P
-# pybind11 与 Python 解释器来自 adm-py 环境（或同等方式让 CMAKE 找到它们）
-export CONDA_PREFIX=$HOME/data/micromamba/envs/adm-py
+# pybind11 与 Python 解释器来自 abk-py 环境（或同等方式让 CMAKE 找到它们）
+export CONDA_PREFIX=$HOME/data/micromamba/envs/abk-py
 
 cmake -S . -B build-py -DADM_HAS_MPI=OFF -DADM_BUILD_PYTHON=ON -G Ninja
 cmake --build build-py          # 产物：python/adm/_core.cpython-<abi>-<platform>.so
@@ -117,13 +117,13 @@ cmake --build build-py          # 产物：python/adm/_core.cpython-<abi>-<platf
 ### 3.3 装包（editable，TUNA）
 
 ```bash
-~/data/micromamba/envs/adm-gpu/bin/python -m pip install \
+~/data/micromamba/envs/abk-gpu/bin/python -m pip install \
   -i https://pypi.tuna.tsinghua.edu.cn/simple -e '.[mcp,rpc]'
-# 得到控制台脚本：~/data/micromamba/envs/adm-gpu/bin/agentic-dft-mcp
+# 得到控制台脚本：~/data/micromamba/envs/abk-gpu/bin/agentic-dft-mcp
 ```
 
 `numpy` 是硬依赖（Python 编排 + numpy 参考核）；`mcp`/`pydantic` 走 `[mcp]` extra、`msgpack` 走
-`[rpc]` extra。本机 `adm-gpu` 已装好这些包，不带 extra 的 `-e .` 同样可用。
+`[rpc]` extra。本机 `abk-gpu` 已装好这些包，不带 extra 的 `-e .` 同样可用。
 
 ### 3.4 三种计算 backend
 
@@ -135,7 +135,7 @@ cmake --build build-py          # 产物：python/adm/_core.cpython-<abi>-<platf
   `mpirun -n P adm_compute_server`，Python 侧只发 RPC。先构建服务端：
 
   ```bash
-  P=$HOME/soft/adm-deps/usr
+  P=$HOME/soft/abk-deps/usr
   export PATH=$P/bin:$PATH
   export LD_LIBRARY_PATH=$P/lib/x86_64-linux-gnu:$P/lib/x86_64-linux-gnu/openblas-pthread:$LD_LIBRARY_PATH
   export OPAL_PREFIX=$P
@@ -149,7 +149,7 @@ cmake --build build-py          # 产物：python/adm/_core.cpython-<abi>-<platf
 - **gpu（cupy 驻留，cuSOLVER 走 pip 安装的 CUDA 轮子）**：
 
   ```bash
-  NV=~/data/micromamba/envs/adm-gpu/lib/python3.12/site-packages/nvidia
+  NV=~/data/micromamba/envs/abk-gpu/lib/python3.12/site-packages/nvidia
   export CUDA_PATH=~/data/cuda12-pyroot
   export LD_LIBRARY_PATH=$NV/cusolver/lib:$NV/cusparse/lib:$NV/curand/lib:$NV/cublas/lib:$CUDA_PATH/lib64:$LD_LIBRARY_PATH
   ```
@@ -167,7 +167,7 @@ MCP 客户端里只需要一条 `command`（stdio，无端口、client 零 MPI�
 {
   "mcpServers": {
     "adm-scf": {
-      "command": "/home/huangyike/data/micromamba/envs/adm-gpu/bin/agentic-dft-mcp",
+      "command": "/home/huangyike/data/micromamba/envs/abk-gpu/bin/agentic-dft-mcp",
       "args": []
     }
   }
@@ -178,8 +178,8 @@ MCP 客户端里只需要一条 `command`（stdio，无端口、client 零 MPI�
 
 ```bash
 cd /home/huangyike/devel/agentic-dft-mcp
-PYTHONPATH=python ~/data/micromamba/envs/adm-gpu/bin/python -m adm.mcp          # 缺省 stdio
-PYTHONPATH=python ~/data/micromamba/envs/adm-gpu/bin/python -m adm.mcp stdio    # 显式 transport
+PYTHONPATH=python ~/data/micromamba/envs/abk-gpu/bin/python -m adm.mcp          # 缺省 stdio
+PYTHONPATH=python ~/data/micromamba/envs/abk-gpu/bin/python -m adm.mcp stdio    # 显式 transport
 ```
 
 ### 3.6 tool 面（49 个）
@@ -210,7 +210,7 @@ CUDA event 实测的 `device_ms`），`performance_report` 把这些计量机械
 `symmetrize_rho_g` 可选）；单位一律 Bohr 与 Hartree（能量 Hartree、
 力 Hartree/Bohr、应力 Hartree/Bohr³）。
 
-**v0.1.0 发布门实测**（2026-12-10，`adm-gpu` + `adm-py`）：
+**v0.1.0 发布门实测**（2026-12-10，`abk-gpu` + `abk-py`）：
 
 | 门 | 结果 |
 |---|---|

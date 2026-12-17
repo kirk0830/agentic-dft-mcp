@@ -113,12 +113,12 @@ The existing local layout (environment names are historical legacy; the package 
 
 | Environment | Python | Purpose | Key packages |
 |---|---|---|---|
-| `adm-gpu` | 3.12 | MCP server / e2e / GPU track | `numpy`, `mcp`, `pydantic`, `msgpack`, `cupy` |
-| `adm-py` | 3.15 | Pure-Python numerical tests | `numpy`, `msgpack` |
-| `adm-mpi` | — | MPI track runtime | `openmpi`, `msgpack` |
+| `abk-gpu` | 3.12 | MCP server / e2e / GPU track | `numpy`, `mcp`, `pydantic`, `msgpack`, `cupy` |
+| `abk-py` | 3.15 | Pure-Python numerical tests | `numpy`, `msgpack` |
+| `abk-mpi` | — | MPI track runtime | `openmpi`, `msgpack` |
 
 C++ dependencies (FFTW / OpenBLAS / LAPACK / OpenMPI / libxc / msgpack-cxx / GoogleTest) are installed
-under the pseudo-root `$HOME/soft/adm-deps/usr` (`ADM_DEPS_ROOT` defaults to `$HOME/soft/adm-deps`;
+under the pseudo-root `$HOME/soft/abk-deps/usr` (`ADM_DEPS_ROOT` defaults to `$HOME/soft/abk-deps`;
 the directory name is likewise historical legacy). Python dependencies use domestic mirrors only
 (TUNA `https://pypi.tuna.tsinghua.edu.cn/simple`).
 
@@ -126,12 +126,12 @@ the directory name is likewise historical legacy). Python dependencies use domes
 
 ```bash
 cd /home/huangyike/devel/agentic-dft-mcp
-P=$HOME/soft/adm-deps/usr
+P=$HOME/soft/abk-deps/usr
 export PATH=$P/bin:$PATH
 export LD_LIBRARY_PATH=$P/lib/x86_64-linux-gnu:$P/lib/x86_64-linux-gnu/openblas-pthread:$LD_LIBRARY_PATH
 export CMAKE_PREFIX_PATH=$P
-# pybind11 and the Python interpreter come from the adm-py environment (or equivalent)
-export CONDA_PREFIX=$HOME/data/micromamba/envs/adm-py
+# pybind11 and the Python interpreter come from the abk-py environment (or equivalent)
+export CONDA_PREFIX=$HOME/data/micromamba/envs/abk-py
 
 cmake -S . -B build-py -DADM_HAS_MPI=OFF -DADM_BUILD_PYTHON=ON -G Ninja
 cmake --build build-py          # artifact: python/adm/_core.cpython-<abi>-<platform>.so
@@ -144,13 +144,13 @@ The extension is an **optional acceleration surface**: without it, the pure-Pyth
 ### 3.3 Install the package (editable, TUNA)
 
 ```bash
-~/data/micromamba/envs/adm-gpu/bin/python -m pip install \
+~/data/micromamba/envs/abk-gpu/bin/python -m pip install \
   -i https://pypi.tuna.tsinghua.edu.cn/simple -e '.[mcp,rpc]'
-# yields the console script: ~/data/micromamba/envs/adm-gpu/bin/agentic-dft-mcp
+# yields the console script: ~/data/micromamba/envs/abk-gpu/bin/agentic-dft-mcp
 ```
 
 `numpy` is a hard dependency (Python orchestration + numpy reference kernels); `mcp`/`pydantic` come
-via the `[mcp]` extra and `msgpack` via the `[rpc]` extra. On this machine `adm-gpu` already has
+via the `[mcp]` extra and `msgpack` via the `[rpc]` extra. On this machine `abk-gpu` already has
 these packages, so a plain `-e .` without extras works as well.
 
 ### 3.4 Three compute backends
@@ -165,7 +165,7 @@ three tracks simultaneously** (no split into multiple servers).
   server first:
 
   ```bash
-  P=$HOME/soft/adm-deps/usr
+  P=$HOME/soft/abk-deps/usr
   export PATH=$P/bin:$PATH
   export LD_LIBRARY_PATH=$P/lib/x86_64-linux-gnu:$P/lib/x86_64-linux-gnu/openblas-pthread:$LD_LIBRARY_PATH
   export OPAL_PREFIX=$P
@@ -180,7 +180,7 @@ three tracks simultaneously** (no split into multiple servers).
 - **gpu (cupy residency; cuSOLVER via pip-installed CUDA wheels)**:
 
   ```bash
-  NV=~/data/micromamba/envs/adm-gpu/lib/python3.12/site-packages/nvidia
+  NV=~/data/micromamba/envs/abk-gpu/lib/python3.12/site-packages/nvidia
   export CUDA_PATH=~/data/cuda12-pyroot
   export LD_LIBRARY_PATH=$NV/cusolver/lib:$NV/cusparse/lib:$NV/curand/lib:$NV/cublas/lib:$CUDA_PATH/lib64:$LD_LIBRARY_PATH
   ```
@@ -200,7 +200,7 @@ The MCP client needs only a single `command` (stdio; no port, zero MPI on the cl
 {
   "mcpServers": {
     "adm-scf": {
-      "command": "/home/huangyike/data/micromamba/envs/adm-gpu/bin/agentic-dft-mcp",
+      "command": "/home/huangyike/data/micromamba/envs/abk-gpu/bin/agentic-dft-mcp",
       "args": []
     }
   }
@@ -211,8 +211,8 @@ Without installing the package, the source tree runs directly (equivalent entry)
 
 ```bash
 cd /home/huangyike/devel/agentic-dft-mcp
-PYTHONPATH=python ~/data/micromamba/envs/adm-gpu/bin/python -m adm.mcp          # default stdio
-PYTHONPATH=python ~/data/micromamba/envs/adm-gpu/bin/python -m adm.mcp stdio    # explicit transport
+PYTHONPATH=python ~/data/micromamba/envs/abk-gpu/bin/python -m adm.mcp          # default stdio
+PYTHONPATH=python ~/data/micromamba/envs/abk-gpu/bin/python -m adm.mcp stdio    # explicit transport
 ```
 
 ### 3.6 The tool surface (49 tools)
@@ -246,7 +246,7 @@ no ir-k folding yet (reciprocal-space density symmetrization is available via `s
 units are Bohr and Hartree throughout (energy Hartree, forces Hartree/Bohr,
 stress Hartree/Bohr³).
 
-**v0.1.0 release-gate measurements** (2026-12-10, `adm-gpu` + `adm-py`):
+**v0.1.0 release-gate measurements** (2026-12-10, `abk-gpu` + `abk-py`):
 
 | Gate | Result |
 |---|---|
