@@ -164,6 +164,7 @@ class Session(KbBlockOps, PwprojOps):
         经 ``_impl`` 取映射（facade 逐方法 1:1 委托，值同 facade ``map_*``）：填充恒走计算路径，
         不触发 facade 层的调用计量/拦截（setup 是备料，不是 SCF 迭代窗口）。
         """
+        import numpy as np
         from . import _layout, _staging
 
         self._layout_cache = {
@@ -173,6 +174,9 @@ class Session(KbBlockOps, PwprojOps):
             "wave_rows": {ik: _layout._readonly(_layout.wave_rows(self._impl, ik)) for ik in range(len(k_cart))},
             "g_cart": _layout._readonly(_staging._g_cart_grid(self._impl)),
         }
+        rows = (self._layout_cache["density_rows"], self._layout_cache["density_g_rows"])
+        if not all(np.array_equal(np.sort(r), np.arange(self._layout_cache["npt"])) for r in rows):
+            raise RuntimeError("布局行序不是 0..npt-1 排列，C++/Python 线性化可能漂移")
 
     def clean(self) -> None:
         """释放驻留资源（幂等）：之后除 ``setup()`` 外的原语/视图入口一律 ``RuntimeError``。
@@ -290,9 +294,7 @@ class Session(KbBlockOps, PwprojOps):
         ``set_positions_charges`` + ``init_kbproj_vloc_core_tables`` 之前）。就绪位 ``forces_ready``
         置真。C++ 侧方法名仍是 ``prepare_forces``。
         """
-        self._impl.allocate_forces(
-            natom, angular_by_species, radial_sizes, presence, species_index, cutoff_rho_hartree
-        )
+        self._impl.allocate_forces(natom, angular_by_species, radial_sizes, presence, species_index, cutoff_rho_hartree)
 
     # ---- 9 热点核原语（None 哨兵语义见 ThreadsSession/MpiSession 实现）-----------------
     def eigensolve(
@@ -323,9 +325,7 @@ class Session(KbBlockOps, PwprojOps):
         （首代 :func:`adm.session.init_wfc`，之后用上一代 front）；哈密顿量所需的 ``rho_g``/三势/
         ``potential_grid_field`` 已由上一轮原语写好（本原语不读外部 push 数组）。
         """
-        return self._impl.eigensolve(
-            ik, nband, energy_tolerance, max_iterations, expansion_factor, max_subspace
-        )
+        return self._impl.eigensolve(ik, nband, energy_tolerance, max_iterations, expansion_factor, max_subspace)
 
     def hpsi(
         self,
