@@ -182,7 +182,7 @@ def _stage(
     session.setup(np.asarray(config["cell"]).ravel(), config["cutoff_hartree"], kpoints["k_cart"])
     if int(session.nk) != len(kpoints["k_cart"]):
         raise ValueError(f"session.nk {int(session.nk)} != kpoints {len(kpoints['k_cart'])}")
-    spheres = [{"ng": int(session.map_wave(ik).ngmax)} for ik in range(int(session.nk))]
+    spheres = [{"ng": int(session.wave_count(ik))} for ik in range(int(session.nk))]
     band_plan, _ = estimate_nbands(
         number_of_electrons,
         nspin=nspin,
