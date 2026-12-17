@@ -41,6 +41,7 @@ from ._layout import (
     scatter_rows,
 )
 from ._pwproj import remember_mapping, session_mapping, species_meta
+from ._stress import _record_vxc_meta
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -545,7 +546,7 @@ def calc_vh_vloc_vxc(
     npt = mesh_point_count(session)
     g_cart = _g_cart_grid(session)
     grid_shape = (int(session.ngrid_x), int(session.ngrid_y), int(session.ngrid_z))
-    density, nspin = _check_density_channels(rho_val_grid)
+    density, nspin = _check_density_channels(rho_val_grid, npt)
     total_density = density if density.ndim == 1 else density.sum(axis=-1)
     session.push_rho_complex(gather_rows(total_density, real_rows))
     session.grid_to_g(None, None)
@@ -570,19 +571,29 @@ def calc_vh_vloc_vxc(
         else np.asarray(vxc_grid, dtype=np.float64)[:, int(spin_index or 0)]
     )
     session.push_vxc_grid(gather_rows(channel, real_rows))
+    _record_vxc_meta(session, nspin, spin_index)
     return rho_total_grid, np.asarray(exc_grid, dtype=np.float64), np.asarray(vxc_grid)
 
 
-def _check_density_channels(rho_val_grid) -> tuple[NDArray[np.float64], int]:
-    """价密度入参 → ``(density, nspin)``；形状/通道数非法即 ``ValueError``（不静默展平）。"""
+def _check_density_channels(
+    rho_val_grid, npt: int
+) -> tuple[NDArray[np.float64], int]:
+    """价密度入参 → ``(density, nspin)``；形状/长度/通道数非法即 ``ValueError``（不静默展平）。"""
     density = np.asarray(rho_val_grid, dtype=np.float64)
-    if density.ndim == 1:
-        return density, 1
     if density.ndim == 2 and density.shape[-1] in (1, 2):
-        return density, int(density.shape[-1])
-    raise ValueError(
-        f"rho_val_grid 必须是 (npt,) 或 (npt, nspin∈{{1,2}})，收到 {density.shape}"
-    )
+        nspin = int(density.shape[-1])
+    elif density.ndim == 1:
+        nspin = 1
+    else:
+        raise ValueError(
+            f"rho_val_grid 必须是 (npt,) 或 (npt, nspin∈{{1,2}})，npt={int(npt)}，"
+            f"收到 {density.shape}"
+        )
+    if density.shape[0] != int(npt):
+        raise ValueError(
+            f"rho_val_grid 长度 {density.shape[0]} != 期望 npt {int(npt)}（形状 {density.shape}）"
+        )
+    return density, nspin
 
 
 def _initial_rho_g(

@@ -71,6 +71,104 @@ __all__ = [
 SUPPORTED_XC = ("lda_pz", "pbe")
 
 
+# ------------------------------------------------------------------ vxc stale 守卫（26q，Python 层）
+def _guard_state(session) -> dict | None:
+    """facade 的 vxc 守卫状态槽（``_facade.Session._vxc_state``）；无槽对象（impl）返回 None。"""
+    state = getattr(session, "_vxc_state", None)
+    return state if isinstance(state, dict) else None
+
+
+def _reset_vxc_guard(session) -> None:
+    """setup/clean/close 重置守卫状态：密度代际归零、自旋模式与 vxc 记录清空。"""
+    state = _guard_state(session)
+    if state is not None:
+        state.update({"generation": 0, "nspin": 1, "meta": None})
+
+
+def _bump_density_generation(session, result=None):
+    """密度变更操作（``push_rho_*`` / ``grid_to_g``）递增代际并回传操作结果（facade 单行接线）。"""
+    state = _guard_state(session)
+    if state is not None:
+        state["generation"] = int(state["generation"]) + 1
+    return result
+
+
+def _note_spin_mode(session, nspin: int) -> None:
+    """观测到自旋（``nspin=2``）编排：守卫据此在未算 vxc 时拒绝自旋力/应力。"""
+    state = _guard_state(session)
+    if state is not None and int(nspin) == 2:
+        state["nspin"] = 2
+
+
+def _record_vxc_meta(session, nspin: int, spin_index: int | None) -> None:
+    """``calc_vh_vloc_vxc`` 写驻留 ``vxc_grid()`` 后记录通道/代际（不存势数组本体）。"""
+    state = _guard_state(session)
+    if state is None:
+        return
+    if int(nspin) == 2:
+        state["nspin"] = 2
+    state["meta"] = {
+        "nspin": int(nspin),
+        "spin_index": None if spin_index is None else int(spin_index),
+        "generation": int(state["generation"]),
+        "averaged": False,
+    }
+
+
+def _note_vxc_grid_write(session, result):
+    """显式 ``push_vxc_grid``（调用方接管驻留槽）＝已均值化/已换代（只记效期，不存数组）。"""
+    state = _guard_state(session)
+    if state is None:
+        return result
+    meta = state["meta"]
+    if meta is None:
+        if int(state["nspin"]) != 2:
+            return result
+        meta = {"nspin": 2, "spin_index": None, "generation": 0, "averaged": True}
+        state["meta"] = meta
+    meta.update({"averaged": True, "generation": int(state["generation"])})
+    return result
+
+
+def _guard_vxc(session, what: str, *, spin_per_channel: bool = False) -> None:
+    """力/应力入口的驻留 vxc 有效性守卫（Python 层；C++ 核与单通道槽设计不变）。
+
+    ``nspin=1`` 与 ``spin_per_channel``（调用方自带 per-channel ``(npt,2)`` 场，
+    如 :meth:`Session.stress_xc_spin` 路径）豁免；``nspin=2`` 的驻留单槽必须是两道**均值势**
+    且与当前密度代际一致，否则 ``RuntimeError``。
+    """
+    state = _guard_state(session)
+    if state is None or spin_per_channel:
+        return
+    meta = state["meta"]
+    nspin = int(meta["nspin"]) if meta is not None else int(state["nspin"])
+    if nspin != 2:
+        return
+    if meta is None:
+        _raise_vxc_guard(what, "missing")
+    if int(meta["generation"]) < int(state["generation"]):
+        _raise_vxc_guard(what, "stale")
+    if not bool(meta["averaged"]):
+        _raise_vxc_guard(what, "channel")
+
+
+def _raise_vxc_guard(what: str, kind: str) -> None:
+    """守卫三类失败的统一报错（missing / stale / channel；文案含可执行修复指引）。"""
+    messages = {
+        "missing": f"{what}：自旋计算需先调 calc_vh_vloc_vxc 填驻留 vxc_grid()",
+        "stale": f"{what}：驻留 vxc 势已过期（密度已换代），需重新调 calc_vh_vloc_vxc",
+        "channel": (
+            f"{what}：自旋力需两道均值势，请 push_vxc_grid((v↑+v↓)/2) 或改走 stress_xc_spin"
+        ),
+    }
+    raise RuntimeError(messages[kind])
+
+
+def _stress_spin_channels(stress_state) -> bool:
+    """``stress_state`` 是否带 per-channel 自旋场（``nspin=2``，不消费驻留 vxc 单槽）。"""
+    return stress_state is not None and int(stress_state.get("nspin", 1)) == 2
+
+
 def channel_major(values, width: int, name: str) -> np.ndarray:
     """Per-channel 场的 C-order 打包 → 行主序 ``(width, npt)`` 连续块（C++ 借用序）。
 
@@ -487,7 +585,7 @@ def init_stress_staging(
 
 
 def _kb_overlap(session, ik: int, occupied: int):
-    """``becp = c†P``（``(nb_occ, kb_rank)``，**全局量**；threads 轨本 rank 即全局）。
+    """``becp = c^T·conj(P)``（即 ``P†c`` 的 (band,projector) 形，⟨β_a|ψ_n⟩；``(nb_occ, kb_rank)``，**全局量**；threads 轨本 rank 即全局）。
 
     GPU 轨（25e-2d 能力分支）返回 ``None``：设备核已从驻留 ``wfc``/``kb_p`` 自供 becp
     （:meth:`GpuSession.stress_nonlocal`），驱动不再做 G 规模 host matmul/快照。
@@ -608,6 +706,7 @@ def calc_stress(
         RuntimeError: 未 ``allocate_stress``（staging 未预分配）或任一内核返回非 OK。
         ValueError: 物种数与 ``allocate_stress`` 的逐物种槽数不符，或 ``stress_state`` 缺字段。
     """
+    _guard_vxc(session, "calc_stress", spin_per_channel=_stress_spin_channels(stress_state))
     implementation = _backend(session)
     if not bool(implementation.stress_ready):
         raise RuntimeError(
@@ -673,6 +772,7 @@ def stress_terms(
             :func:`adm.session._stress_species.species_stress_terms`），或 ``stress_state`` 缺字段。
         NotImplementedError: 多物种但后端没有逐物种原语面（GPU/MPI 轨归后续卡）。
     """
+    _guard_vxc(session, "calc_stress", spin_per_channel=_stress_spin_channels(stress_state))
     session = _backend(session)
     if len(angular_by_species) != 1:
         from ._stress_species import species_stress_terms

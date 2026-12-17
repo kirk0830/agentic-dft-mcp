@@ -4,7 +4,8 @@
 SCF 步骤不随 backend 改写。故公开的 :class:`Session` 只是一个**薄组合**：它持一个 ``_impl``
 （``"threads"`` ⇒ :class:`adm.session._threads.ThreadsSession`；``"mpi"`` ⇒ Stage M M3b 的
 ``MpiSession``；``"gpu"`` ⇒ cupy 驻留的 :class:`adm.session._gpu.session.GpuSession`），每个公开
-方法/访问器**逐方法 1:1 委托**，自己不持状态、不加数值、不做编排。
+方法/访问器**逐方法 1:1 委托**，自己不持计算状态、不加数值、不做编排（仅持布局缓存与
+``_vxc_state`` 守卫记账——后者不存任何场数组）。
 
 **入口不变**：``Session(backend="threads", n_threads=1)`` 仍是唯一公开构造方式（缺省 threads），
 ``adm.session.Session`` 仍是公开具体类（无 ``isinstance(Session)`` 消费点，故不引入 ABC）。
@@ -13,10 +14,11 @@ SCF 步骤不随 backend 改写。故公开的 :class:`Session` 只是一个**�
 mpi/cupy 依赖，``_mpi``/``_gpu`` 包在 import 期也不碰任何资源（``mpirun`` 拉起与 GPU 设备探测都发生
 在构造实现类的时刻）。
 
-**布局缓存单一 owner**（26n / ADR-0056 setup 一次性例外）：facade 持 ``_layout_cache``（唯一例外
+**布局缓存单一 owner**（26n / ADR-0056 setup 一次性例外）：facade 持 ``_layout_cache``（布局缓存
 的状态槽），``setup`` 成功后一次性算齐 ``density_rows``/``density_g_rows``/``wave_rows[ik]``/
 ``g_cart``（全为只读 host numpy），``setup``/``clean``/``close`` 失效；``_layout``/``_staging``
-的布局桥函数命中即返回，未 setup 或 cache-miss 走原计算路径。
+的布局桥函数命中即返回，未 setup 或 cache-miss 走原计算路径。另有 ``_vxc_state``（26q）：仅记
+vxc 守卫的密度代际/自旋模式/最近一次写点元数据（不存场数组），``setup``/``clean``/``close`` 重置。
 
 **命名与文档契约**（ADR-0042 D3/D4/D5）：公开面名字按 D3（``allocate_*`` 备料 / ``init_*`` 内容初始化
 / ``set_*`` 纯赋值 / ``calc_*`` 每迭代重算），空间按 D4（实空间裸名、倒空间 ``_g`` 后缀），本文件的
@@ -32,6 +34,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from . import _stress
 from ._kb_blocks import KbBlockOps
 from ._pwproj import PwprojOps
 
@@ -94,6 +97,7 @@ class Session(KbBlockOps, PwprojOps):
         ``meter_server``（wave-9/20d，mpi 轨有效）：打开 server 核内耗时的**客户端估计**
         （往返总耗时 − 空转基线）；缺省关，wire 帧逐位不变。client 往返墙钟始终计量。"""
         self._layout_cache: dict[str, Any] | None = None
+        self._vxc_state: dict[str, Any] = {"generation": 0, "nspin": 1, "meta": None}
         if backend == "threads":
             from ._threads import ThreadsSession
 
@@ -150,6 +154,7 @@ class Session(KbBlockOps, PwprojOps):
         由 ``allocate_*`` + ``init_*``/``set_*`` 填）。
         """
         self._layout_cache = None
+        _stress._reset_vxc_guard(self)
         self._impl.setup(lattice, cutoff, k_cart)
         self._populate_layout_cache(k_cart)
 
@@ -159,15 +164,14 @@ class Session(KbBlockOps, PwprojOps):
         经 ``_impl`` 取映射（facade 逐方法 1:1 委托，值同 facade ``map_*``）：填充恒走计算路径，
         不触发 facade 层的调用计量/拦截（setup 是备料，不是 SCF 迭代窗口）。
         """
-        from ._layout import _readonly, density_g_rows, density_rows, mesh_point_count, wave_rows
-        from ._staging import _g_cart_grid
+        from . import _layout, _staging
 
         self._layout_cache = {
-            "npt": mesh_point_count(self._impl),
-            "density_rows": _readonly(density_rows(self._impl)),
-            "density_g_rows": _readonly(density_g_rows(self._impl)),
-            "wave_rows": {ik: _readonly(wave_rows(self._impl, ik)) for ik in range(len(k_cart))},
-            "g_cart": _readonly(_g_cart_grid(self._impl)),
+            "npt": _layout.mesh_point_count(self._impl),
+            "density_rows": _layout._readonly(_layout.density_rows(self._impl)),
+            "density_g_rows": _layout._readonly(_layout.density_g_rows(self._impl)),
+            "wave_rows": {ik: _layout._readonly(_layout.wave_rows(self._impl, ik)) for ik in range(len(k_cart))},
+            "g_cart": _layout._readonly(_staging._g_cart_grid(self._impl)),
         }
 
     def clean(self) -> None:
@@ -177,6 +181,7 @@ class Session(KbBlockOps, PwprojOps):
         属性反映本状态。
         """
         self._layout_cache = None
+        _stress._reset_vxc_guard(self)
         self._impl.clean()
 
     def close(self) -> None:
@@ -192,10 +197,8 @@ class Session(KbBlockOps, PwprojOps):
         单位/物理量：无（生命周期操作，不产生数值）。幂等：重复调用不报错。
         """
         self._layout_cache = None
-        if self.backend == "mpi":
-            self._impl.close()
-            return
-        self._impl.clean()
+        _stress._reset_vxc_guard(self)
+        self._impl.close() if self.backend == "mpi" else self._impl.clean()
 
     def allocate_eigensolve(self, nband: int, expansion_factor: int) -> None:
         """分配 eigensolve 组（**纯内存，无数值**）：逐 k 的波函数/本征值驻留缓冲。
@@ -480,7 +483,7 @@ class Session(KbBlockOps, PwprojOps):
         语义见类 docstring）。
         前置：缺省操作数需 ``allocate_rho``。
         """
-        self._impl.grid_to_g(field_grid, field_g)
+        _stress._bump_density_generation(self, self._impl.grid_to_g(field_grid, field_g))
 
     def g_to_grid(
         self,
@@ -525,8 +528,11 @@ class Session(KbBlockOps, PwprojOps):
                 下游禁再乘 NCPP 因子。〕
 
         前置：``allocate_forces`` + staging 已填（位置/电荷/形状因子）+ 收敛态 ``rho_grid`` 与
-        ``vxc_grid`` 就位（力核读驻留，不读 push 数组）。
+        ``vxc_grid`` 就位（力核读驻留，不读 push 数组）。自旋（``nspin=2``）守卫：驻留
+        ``vxc_grid()`` 单槽必须是两道均值势且与当前密度同代（``calc_vh_vloc_vxc`` 后 ``push_vxc_grid``
+        均值），否则 ``RuntimeError``；``nspin=1`` 不受此守卫限制。
         """
+        _stress._guard_vxc(self, "forces")
         return self._impl.forces(
             species_index, angular_by_species, presence, occupations_by_k, kweights, alpha
         )
@@ -558,9 +564,7 @@ class Session(KbBlockOps, PwprojOps):
         两者都不是 rank 并行，故为 1。用途：判断 ``nplane_local`` / ``ng_local_density`` 是
         **全局等价量**（mpi 轨按 ADR-0041 D7 给串行等价量）还是本进程真值。
         """
-        if self.backend == "mpi":
-            return int(self._impl.n_ranks)
-        return 1
+        return int(self._impl.n_ranks) if self.backend == "mpi" else 1
 
     @property
     def residency_bytes(self) -> int:
@@ -953,7 +957,7 @@ class Session(KbBlockOps, PwprojOps):
 
     def push_rho_complex(self, values: NDArray[np.complex128]) -> NDArray[np.complex128]:
         """写 ``rho_complex()``（``(npt,)`` complex128 的实空间密度 FFT 缓冲），返回写入的数组。"""
-        return self._impl.push_rho_complex(values)
+        return _stress._bump_density_generation(self, self._impl.push_rho_complex(values))
 
     def push_rho_grid(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
         """写 ``rho_grid()``（``(npt,)`` float64 **Bohr⁻³** 的实空间价密度），返回写入的数组。
@@ -961,7 +965,7 @@ class Session(KbBlockOps, PwprojOps):
         典型用途：把 caller-owned C-order 密度经布局桥 ``gather_rows`` 后写回驻留（收敛后算力，或
         混合后推进下一代）。
         """
-        return self._impl.push_rho_grid(values)
+        return _stress._bump_density_generation(self, self._impl.push_rho_grid(values))
 
     def push_rho_g(self, values: NDArray[np.complex128]) -> NDArray[np.complex128]:
         """写 ``rho_g()``（``(npt,)`` complex128 的**倒空间**价密度系数），返回写入的数组。
@@ -969,7 +973,7 @@ class Session(KbBlockOps, PwprojOps):
         归一化同 :meth:`rho_g`（``ρ(G)=(1/Ω)∫ρ(r)e^{-iG·r}dr`` 的离散对应）。典型用途：把
         群平均后的对称密度写回，使下一代势由对称密度产生（``grid_to_g`` 之外的显式注入点）。
         """
-        return self._impl.push_rho_g(values)
+        return _stress._bump_density_generation(self, self._impl.push_rho_g(values))
 
     def push_vh_g(self, values: NDArray[np.complex128]) -> NDArray[np.complex128]:
         """写 ``vh_g()``（``(npt,)`` complex128 **Hartree** 的 ``V_H(G)``），返回写入的数组。"""
@@ -981,7 +985,7 @@ class Session(KbBlockOps, PwprojOps):
 
     def push_vxc_grid(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
         """写 ``vxc_grid()``（``(npt,)`` float64 **Hartree** 的 ``v_xc(r)``），返回写入的数组。"""
-        return self._impl.push_vxc_grid(values)
+        return _stress._note_vxc_grid_write(self, self._impl.push_vxc_grid(values))
 
     def push_wfc(self, ik: int, values: NDArray[np.complex128]) -> NDArray[np.complex128]:
         """写 ``wfc(ik)``（``(nband, ng_w(ik))`` complex128 **front** 系数），返回写入的数组。
@@ -1044,7 +1048,8 @@ class Session(KbBlockOps, PwprojOps):
         """⑤ KB 非局域项的**单 k** 分量，返回 ``(status, stress_6)``。
 
         物理：投影子径向导数通量 ``σ^nl_ij = −(1/Ω)Σ_n f_nk Σ_{ab} becp*_na·D_ab·becp_nb·(∂…``；
-        ``kb_overlap`` = ``becp = c†P`` ``(nb_occ, kb_rank)`` 是**调用方给的全局量**（Python 由驻留
+        ``kb_overlap`` = ``becp = c^T·conj(P)``（即 ``P†c`` 的 (band,projector) 形，⟨β_a|ψ_n⟩）
+        ``(nb_occ, kb_rank)`` 是**调用方给的全局量**（Python 由驻留
         ``wfc(ik)`` 与 ``kb_p(ik)`` 收缩，核不重算）。``angular_by_species`` 单元素 = 单物种（每投影
         子的 ``l``，行序须等于 mapping 通道序——``init_pwproj_tables`` 显式下行并驻留的 F 组通道表）。
         """

@@ -27,6 +27,7 @@ from adm.scf.run_scf._occupation import _calc_occupation
 
 from ._kb_blocks import kb_c_block_layout
 from ._layout import density_g_rows, density_rows, gather_rows, mesh_point_count, scatter_rows
+from ._stress import _note_spin_mode
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -42,6 +43,11 @@ def _nested(values) -> bool:
         return False
     first = values[0]
     return isinstance(first, (list, tuple))
+
+
+def _note_spin(session: Session, nspin: int) -> None:
+    """观测到自旋（``nspin=2``）编排 → 通知 facade 的 vxc 守卫（impl 无状态槽则静默跳过）。"""
+    _note_spin_mode(session, int(nspin))
 
 
 def accumulate_rho(
@@ -67,9 +73,10 @@ def accumulate_rho(
     前 ``occupation.size`` 行（threads 轨即原切片，逐位同源；MPI 轨零跨界）。
 
     **自旋**（``nspin=2``）：``occupations_by_k`` 是 ``[ispin][ik]`` 嵌套（:func:`calc_occupation`
-    的自旋返回形），``wfc_by_channel[ispin][ik]`` 给各通道上一代本征矢；每通道逐 k
-    ``push_wfc`` 后调同一 ``rho_from_wfc`` 核，返 ``(npt, nspin)`` 通道末轴密度（``nspin=1`` 的
-    单通道路径逐位不变）。
+    的自旋返回形），``wfc_by_channel[ispin][ik]`` 给各通道上一代本征矢；每通道逐 k 以 **borrowed
+    操作数**调 ``rho_from_wfc(ik, wfc[:nb_occ], occupation)`` 求单 k 密度（**不** ``push_wfc``，
+    驻留 ``wfc(ik)`` front 不被修改），返 ``(npt, nspin)`` 通道末轴密度（``nspin=1`` 的单通道路径
+    逐位不变）。
     """
     real_rows = density_rows(session)
     npt = mesh_point_count(session)
@@ -79,15 +86,18 @@ def accumulate_rho(
                 "accumulate_rho: 自旋占据（[ispin][ik]）需要 wfc_by_channel=[[wfc(ik)] per ispin]"
             )
         nspin = len(occupations_by_k)
+        _note_spin(session, nspin)
         total_density = (
             np.zeros((npt, nspin)) if rho_grid is None else rho_grid
         )
         for ispin in range(nspin):
             channel_wfc = wfc_by_channel[ispin]
             for ik in range(int(session.nk)):
-                session.push_wfc(ik, np.asarray(channel_wfc[ik], dtype=np.complex128))
+                coefficients = np.asarray(channel_wfc[ik], dtype=np.complex128)
                 occupation = np.asarray(occupations_by_k[ispin][ik], dtype=np.float64)
-                session.rho_from_wfc(ik, None, occupation)
+                session.rho_from_wfc(
+                    ik, np.ascontiguousarray(coefficients[: occupation.size]), occupation
+                )
                 contribution = scatter_rows(np.asarray(session.rho_grid()), real_rows, npt)
                 total_density[:, ispin] += float(kweights[ik]) * contribution
         return total_density
@@ -127,6 +137,7 @@ def calc_occupation(
     ``nspin=2``：``evals_by_k`` 是 ``[ispin][ik]`` 嵌套（或 ``(nspin, nk, nbands)`` 规整张量），
     占据/带数同样按通道嵌套返回。共享费米能级由 ``_calc_occupation`` 在规整张量上一次求根。
     """
+    _note_spin(session, int(nspin))
     if evals_by_k is None:
         if int(nspin) == 1:
             spectra = [session.evals(ik) for ik in range(int(session.nk))]
@@ -294,6 +305,7 @@ def calc_energy(
     ``wfc_by_channel`` 是 ``[ispin][ik]`` 嵌套；``vxc_grid`` 必须显式给（驻留 ``vxc_grid()`` 只有
     单通道槽）。``exc_grid`` 亦须显式给（缺省只是 LDA-PZ 的 ``nspin=1`` 口径）。
     """
+    _note_spin(session, int(nspin))
     npt = mesh_point_count(session)
     real_rows = density_rows(session)
     g_rows = density_g_rows(session)
