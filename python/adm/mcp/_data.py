@@ -255,14 +255,14 @@ def estimate_bytes(session: object) -> int:
 
 
 def _sizing_of(session: object) -> Sizing:
-    """从公开标量拼估算上下文（逐 k 球容量取该 k 的 ``ngmax``；不做 RPC 取数）。"""
+    """从公开标量拼估算上下文（逐 k 球容量取既有布局的标量球长；不做 RPC 取数）。"""
     return Sizing(
         npt=int(session.ngrid_x) * int(session.ngrid_y) * int(session.ngrid_z),
         nband=int(session.nband),
         kb_rank=int(session.kb_rank),
         natom=int(session.forces_natom),
         nspecies=int(session.forces_nspecies),
-        ng_w=tuple(int(session.map_wave(ik).ngmax) for ik in range(int(session.nk))),
+        ng_w=tuple(int(session.wave_count(ik)) for ik in range(int(session.nk))),
     )
 
 
