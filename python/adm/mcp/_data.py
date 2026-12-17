@@ -393,18 +393,29 @@ def inspect_field(
 
     三轨视图差异写在 ``context.view_semantics``（threads 零拷贝 / MPI 快照 / GPU 副本）。
     """
+    from ._metadata import INLINE_ELEMENT_LIMIT  # noqa: PLC0415
     table = default_registry() if registry is None else registry
     session = table.find(session_id)
+    shape: tuple[int, ...] | None = None
     try:
         resolved, spec = table.resolve(session_id, field)
         index = require_index(spec, kpoint, kappa)
         require_group(resolved, spec)
-        values = read_field(resolved, spec, index)
+        if transport in (None, "") and spec.name in DEFAULT_RESULT_FIELDS and (
+            spec.index != KPOINT or (index is not None and 0 <= index < int(resolved.nk))):
+            candidate = exact_shape(resolved, spec.name, index)
+            if int(np.prod(candidate)) > INLINE_ELEMENT_LIMIT:
+                reader_of(resolved, spec)
+                shape = candidate
+        values = None if shape is not None else read_field(resolved, spec, index)
     except RegistryError as error:
         return _failure(error, field=field, tool="inspect_field", session_id=session_id,
                         session=session)
     backend = str(getattr(resolved, "backend", ""))
-    diagnostics = {"elements": int(values.size), "bytes": int(values.nbytes)}
+    elements = int(np.prod(shape)) if shape is not None else int(values.size)
+    nbytes = elements * itemsize_of(spec) if shape is not None else int(values.nbytes)
+    diagnostics = {"elements": elements, "bytes": nbytes}
+    descriptor: dict | None = None
     if transport not in (None, ""):
         try:
             descriptor = bulk_transport.export(
@@ -428,23 +439,7 @@ def inspect_field(
                 "transport_bytes": descriptor["nbytes"],
             }
         )
-        record = build_metadata(
-            spec,
-            values,
-            session_id=str(session_id),
-            backend=backend,
-            tool="inspect_field",
-            inputs=(make_handle(session_id, spec.name),),
-            scf_step=scf_step,
-            kpoint=kpoint,
-            kappa=kappa,
-            spin=int(spin),
-            diagnostics=diagnostics,
-            inline=False,
-        )
-        record["transport"] = descriptor
-        return record
-    return build_metadata(
+    record = build_metadata(
         spec,
         values,
         session_id=str(session_id),
@@ -456,7 +451,12 @@ def inspect_field(
         kappa=kappa,
         spin=int(spin),
         diagnostics=diagnostics,
+        inline=descriptor is None and shape is None,
+        **({} if shape is None else {"shape": shape}),
     )
+    if descriptor is not None:
+        record["transport"] = descriptor
+    return record
 
 
 def push_field(
