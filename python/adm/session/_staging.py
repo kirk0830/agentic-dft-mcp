@@ -32,7 +32,14 @@ from adm.scf.run_scf._setup import _is_gga, _resolve_calc_exc_vxc
 
 from ._atomic_radial_mapping import AtomicRadialFlattenedMapping
 from ._guard import require_pwproj_a_route, set_pwproj_table_source
-from ._layout import density_g_rows, density_rows, gather_rows, mesh_point_count, scatter_rows
+from ._layout import (
+    _cache_of,
+    density_g_rows,
+    density_rows,
+    gather_rows,
+    mesh_point_count,
+    scatter_rows,
+)
 from ._pwproj import remember_mapping, session_mapping, species_meta
 
 if TYPE_CHECKING:
@@ -45,6 +52,9 @@ if TYPE_CHECKING:
 
 def _g_cart_grid(session: Session) -> NDArray[np.float64]:
     """density G 布局逐点的 ``G`` 矢量，按 numpy C-order 摊平（``(npt, 3)``，Bohr⁻¹）。"""
+    cache = _cache_of(session)
+    if cache is not None and "g_cart" in cache:
+        return cache["g_cart"]
     triples = np.asarray(session.map_density().g_miller_index, dtype=np.float64).reshape(-1, 3)
     reciprocal = np.asarray(session.reciprocal(), dtype=np.float64).reshape(3, 3)
     return scatter_rows(triples @ reciprocal, density_g_rows(session), mesh_point_count(session))

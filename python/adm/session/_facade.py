@@ -13,6 +13,11 @@ SCF 步骤不随 backend 改写。故公开的 :class:`Session` 只是一个**�
 mpi/cupy 依赖，``_mpi``/``_gpu`` 包在 import 期也不碰任何资源（``mpirun`` 拉起与 GPU 设备探测都发生
 在构造实现类的时刻）。
 
+**布局缓存单一 owner**（26n / ADR-0056 setup 一次性例外）：facade 持 ``_layout_cache``（唯一例外
+的状态槽），``setup`` 成功后一次性算齐 ``density_rows``/``density_g_rows``/``wave_rows[ik]``/
+``g_cart``（全为只读 host numpy），``setup``/``clean``/``close`` 失效；``_layout``/``_staging``
+的布局桥函数命中即返回，未 setup 或 cache-miss 走原计算路径。
+
 **命名与文档契约**（ADR-0042 D3/D4/D5）：公开面名字按 D3（``allocate_*`` 备料 / ``init_*`` 内容初始化
 / ``set_*`` 纯赋值 / ``calc_*`` 每迭代重算），空间按 D4（实空间裸名、倒空间 ``_g`` 后缀），本文件的
 docstring 是 **MCP tool description 的单一权威来源**（D5）——MCP 层只引用 + 追加 affordances，不另写
@@ -88,6 +93,7 @@ class Session(KbBlockOps, PwprojOps):
 
         ``meter_server``（wave-9/20d，mpi 轨有效）：打开 server 核内耗时的**客户端估计**
         （往返总耗时 − 空转基线）；缺省关，wire 帧逐位不变。client 往返墙钟始终计量。"""
+        self._layout_cache: dict[str, Any] | None = None
         if backend == "threads":
             from ._threads import ThreadsSession
 
@@ -143,7 +149,26 @@ class Session(KbBlockOps, PwprojOps):
         重 allocate、重取视图）；``clean()`` 之后调本方法可重新打开 session。三轨同形（数值内容仍
         由 ``allocate_*`` + ``init_*``/``set_*`` 填）。
         """
+        self._layout_cache = None
         self._impl.setup(lattice, cutoff, k_cart)
+        self._populate_layout_cache(k_cart)
+
+    def _populate_layout_cache(self, k_cart: NDArray[np.float64]) -> None:
+        """setup 成功后一次性算齐布局缓存（只读 host 数组共享；可重入 setup 先行置 None）。
+
+        经 ``_impl`` 取映射（facade 逐方法 1:1 委托，值同 facade ``map_*``）：填充恒走计算路径，
+        不触发 facade 层的调用计量/拦截（setup 是备料，不是 SCF 迭代窗口）。
+        """
+        from ._layout import _readonly, density_g_rows, density_rows, mesh_point_count, wave_rows
+        from ._staging import _g_cart_grid
+
+        self._layout_cache = {
+            "npt": mesh_point_count(self._impl),
+            "density_rows": _readonly(density_rows(self._impl)),
+            "density_g_rows": _readonly(density_g_rows(self._impl)),
+            "wave_rows": {ik: _readonly(wave_rows(self._impl, ik)) for ik in range(len(k_cart))},
+            "g_cart": _readonly(_g_cart_grid(self._impl)),
+        }
 
     def clean(self) -> None:
         """释放驻留资源（幂等）：之后除 ``setup()`` 外的原语/视图入口一律 ``RuntimeError``。
@@ -151,6 +176,7 @@ class Session(KbBlockOps, PwprojOps):
         只清**计算上下文**的驻留（场存储/FFT/plans），不关 mpi 轨的 server 子进程与连接。``closed``
         属性反映本状态。
         """
+        self._layout_cache = None
         self._impl.clean()
 
     def close(self) -> None:
@@ -165,6 +191,7 @@ class Session(KbBlockOps, PwprojOps):
 
         单位/物理量：无（生命周期操作，不产生数值）。幂等：重复调用不报错。
         """
+        self._layout_cache = None
         if self.backend == "mpi":
             self._impl.close()
             return
