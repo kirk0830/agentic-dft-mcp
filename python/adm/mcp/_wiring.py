@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import functools
 import inspect
+import re
 
 import numpy as np
 
@@ -95,12 +96,28 @@ def hints(actions: tuple[str, ...]) -> list[dict]:
     return [{"action": action, "rationale": AFFORDANCES.get(action, "")} for action in actions]
 
 
+#: 治理噪声（docstring 给开发者看的编号/墓碑注不进 MCP tool description）：墓碑块、ADR 号、
+#: 波次/工单 token。工单 token 限定「两位数字 + 字母」，避免误删 ``1e-5`` / ``2m`` 等物理记号。
+_TOMBSTONE = re.compile(r"〔[^〕]*〕")
+_ADR_REF = re.compile(r"ADR-\d+")
+_WAVE_REF = re.compile(r"wave-\d+/[A-Za-z0-9_.\-]+")
+_TASK_REF = re.compile(r"(?<![A-Za-z0-9_.\-])\d{2}[a-z](?:-\d+[a-z]?)?(?![A-Za-z0-9_.\-])")
+_BLANK_RUN = re.compile(r"(?:\n[ \t]*){3,}")
+
+
+def _strip_governance(text: str) -> str:
+    """剥掉 tool description 里的治理噪声（墓碑注/ADR/波次/工单编号），保留物理描述。"""
+    for pattern in (_TOMBSTONE, _ADR_REF, _WAVE_REF, _TASK_REF):
+        text = pattern.sub("", text)
+    return _BLANK_RUN.sub("\n\n", text)
+
+
 def first_paragraph(target: object) -> str:
     """目标原语 docstring 的首段（tool 级 ``physical_description`` 的**唯一**来源）。"""
     text = inspect.getdoc(target) or ""
     for block in text.split("\n\n"):
         if block.strip():
-            return " ".join(line.strip() for line in block.strip().splitlines())
+            return _strip_governance(" ".join(line.strip() for line in block.strip().splitlines()))
     return ""
 
 
@@ -108,9 +125,11 @@ def describe_tool(target: object, actions: tuple[str, ...] = ()) -> str:
     """tool description = 原语 docstring + 可供性摘要（ADR-0042 D5：禁另写一份描述）。"""
     text = inspect.getdoc(target) or ""
     if not actions:
-        return text
+        return _strip_governance(text)
     lines = [f"- {item['action']}: {item['rationale']}".rstrip(": ") for item in hints(actions)]
-    return text + "\n\n可供性（本 tool 产出的数据能喂给谁）：\n" + "\n".join(lines)
+    return _strip_governance(
+        text + "\n\n可供性（本 tool 产出的数据能喂给谁）：\n" + "\n".join(lines)
+    )
 
 
 def jsonable(value: object) -> object:

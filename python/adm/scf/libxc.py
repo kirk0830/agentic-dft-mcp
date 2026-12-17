@@ -92,6 +92,7 @@ LIBXC_DENSITY_THRESHOLD = 0.0
 LIBXC_SIGMA_THRESHOLD = 0.0
 
 #: ``xc_func_type`` 的不透明存储字节数：5.2.3 实测 408，over-allocate 到 512。
+#: 512 仅对 libxc 5.x 成立（5.2.3 实测 408B）；``_library()`` 对非 5.x 版本显式报错。
 #: 只承诺「装得下 + 8 字节对齐」，字段布局不进 Python（跨版本脆性因此最小化）。
 FUNC_STORAGE_BYTES = 512
 
@@ -170,6 +171,9 @@ def _library():
     """加载并缓存 C libxc 句柄（首次调用才 dlopen；``lru_cache`` 兼作一次性初始化）。"""
     library = ctypes.CDLL(library_path())
     _bind_prototypes(library)
+    library_version = library.xc_version_string().decode()
+    if library_version.split(".", 1)[0] != "5":
+        raise OSError(f"libxc 512B over-allocate 假设仅对 5.x 成立，检测到 {library_version}")
     return library
 
 

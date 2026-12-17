@@ -194,3 +194,41 @@ def test_non_dict_cache_attribute_is_a_miss() -> None:
     rows = density_g_rows(session)
     assert np.array_equal(rows, np.arange(8, dtype=np.int64))
     assert rows.dtype == np.int64
+
+
+class _DriftImpl:
+    """最小 impl：``_populate_layout_cache`` 的布局桥输入；可令某一行标重复（非排列）。"""
+
+    def __init__(self, drift_key: str) -> None:
+        self.ngrid_x = self.ngrid_y = self.ngrid_z = 2
+        self._drift_key = drift_key
+
+    def map_density(self) -> object:
+        triples = np.array(
+            [[0, 0, 0], [0, 0, 1], [0, 1, 0], [0, 1, 1],
+             [1, 0, 0], [1, 0, 1], [1, 1, 0], [1, 1, 1]],
+            dtype=np.int32,
+        )
+        grid = np.arange(8, dtype=np.int32)
+        if self._drift_key == "density_rows":
+            grid = grid.copy()
+            grid[1] = grid[0]
+        if self._drift_key == "density_g_rows":
+            triples = triples.copy()
+            triples[1] = triples[0]
+        return types.SimpleNamespace(g_index_grid=grid, g_miller_index=triples.reshape(-1))
+
+    def map_wave(self, ik: int) -> object:
+        return types.SimpleNamespace(g_index_glb=np.arange(8, dtype=np.int32))
+
+    def reciprocal(self) -> np.ndarray:
+        return np.eye(3)
+
+
+@pytest.mark.parametrize("drift_key", ["density_rows", "density_g_rows"])
+def test_non_permutation_layout_rows_raise(drift_key: str) -> None:
+    session = Session.__new__(Session)
+    session._impl = _DriftImpl(drift_key)
+    session._layout_cache = None
+    with pytest.raises(RuntimeError, match="排列"):
+        session._populate_layout_cache(np.zeros((1, 3)))
