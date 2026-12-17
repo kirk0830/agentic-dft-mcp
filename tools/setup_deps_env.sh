@@ -44,6 +44,7 @@ libxc_mirror_base=${libxc_mirror_base%/}
 libxc_url=${libxc_mirror_base}/libxc_${libxc_version}.orig.tar.gz
 
 # 工具前缀只提供构建工具（cmake/ninja），不是依赖来源；依赖只从上面的 conda env / libxc 源码来。
+# build_tool_prefix 是独立构建工具前缀（cmake/ninja/clang 等），与运行时 conda env adm-deps 分离。
 build_tool_prefix=${ADM_BUILD_TOOL_PREFIX:-$HOME/soft/abk-deps/usr}
 
 # 镜像核对：默认只允许国内镜像（AGENTS 环境硬约束 / ADR-0006）。runner 豁免由调用方显式

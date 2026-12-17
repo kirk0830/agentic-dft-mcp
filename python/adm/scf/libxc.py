@@ -103,8 +103,6 @@ def _library_search_directories():
     root = Path.home() / "data" / "micromamba" / "envs" / "adm-deps"
     if "ADM_DEPS_ROOT" in os.environ:
         root = Path(os.environ["ADM_DEPS_ROOT"])
-    elif not root.is_dir():
-        root = Path.home() / "soft" / "abk-deps"
     prefix = root / "usr" if (root / "usr").is_dir() else root
     directories = sorted(prefix.glob("lib/*-linux-gnu*"))  # 多架构：lib/x86_64-linux-gnu
     return [*directories, prefix / "lib", prefix / "lib64"]

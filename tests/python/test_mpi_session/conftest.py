@@ -6,7 +6,7 @@ server 二进制取 `ADM_SERVER_BIN`（默认 `build-server/server/adm_compute_s
 
 运行前先导出伪根前缀（server 动态链 `libmpi.so.40` 等，见 `docs/env/08-server-build.md` §2）：
 
-    P=$HOME/soft/abk-deps/usr
+    P=$HOME/data/micromamba/envs/adm-deps
     export PATH=$P/bin:$PATH LD_LIBRARY_PATH=$P/lib/x86_64-linux-gnu:$P/lib/x86_64-linux-gnu/openblas-pthread
     export OPAL_PREFIX=$P
     ~/data/micromamba/envs/abk-py/bin/python -m pytest tests/python/test_mpi_session/ -v

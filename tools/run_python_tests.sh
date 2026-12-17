@@ -32,7 +32,7 @@
 #   ADM_PYTHON            解释器（默认：$HOME/data/micromamba/envs/abk-py/bin/python，缺则 python3；
 #                         指向 abk-gpu 的解释器时自动补 NV 库与 CUDA_PATH）
 #   ADM_DEPS_ROOT         依赖根（默认 ~/data/micromamba/envs/adm-deps，conda 扁平前缀；
-#                         旧伪根 ~/soft/abk-deps/usr 仍识别；不存在只警告，纯 Python 面照跑）
+#                         未设时优先用该 conda env；不存在只警告，纯 Python 面照跑）
 #   ADM_TEST_JOBS_FAST    fast 并行 worker 数（默认 12；设 0/1 = 串行）
 #   ADM_TEST_JOBS_GATE    gate 纯测试阶段 worker 数（默认 4；设 0 = 串行，最可靠）
 #   ADM_TEST_WORKER_THREADS  并行阶段每个 xdist worker 的线程数（默认 1；正整数）
@@ -100,21 +100,15 @@ command -v "$py" >/dev/null 2>&1 || {
 
 # ---------------------------------------------------------------------------
 # 依赖根（ADR-0049 D2 的 configure 闸门与 server 动态库都靠它；纯 Python 面可缺）。
-# ADR-0051 D1/D7：默认根 = 专用 deps env 前缀（conda 扁平布局 <env>/{bin,include,lib}）；
-# 旧 deb 伪根 <root>/usr 仍识别（过渡期共存，不再由任何脚本生成）。
+# ADR-0051 D1/D7：默认根 = 专用 deps env 前缀（conda 扁平布局 <env>/{bin,include,lib}）。
 # ---------------------------------------------------------------------------
 deps_root="${ADM_DEPS_ROOT:-}"
 if [ -z "$deps_root" ]; then
     if [ -d "$HOME/data/micromamba/envs/adm-deps/include" ]; then
         deps_root="$HOME/data/micromamba/envs/adm-deps"
-    else
-        deps_root="$HOME/soft/abk-deps"
     fi
 fi
-if [ -d "$deps_root/usr" ]; then
-    deps_prefix="$deps_root/usr"
-    deps_libdirs="$deps_prefix/lib/x86_64-linux-gnu:$deps_prefix/lib"
-elif [ -d "$deps_root/include" ] && [ -d "$deps_root/lib" ]; then
+if [ -n "$deps_root" ] && [ -d "$deps_root/include" ] && [ -d "$deps_root/lib" ]; then
     deps_prefix="$deps_root"
     deps_libdirs="$deps_prefix/lib"
 else
@@ -136,7 +130,7 @@ if [ -n "$deps_prefix" ]; then
     export OMPI_CC="${OMPI_CC:-gcc}"
     export OMPI_CXX="${OMPI_CXX:-g++}"
 else
-    echo "--- 警告：依赖根 $deps_root 既无 usr/ 也无 include/+lib/；跳过依赖环境（需依赖的用例会 skip 或失败）" >&2
+    echo "--- 警告：依赖根 ${deps_root:-$HOME/data/micromamba/envs/adm-deps} 缺 include/+lib/；跳过依赖环境（需依赖的用例会 skip 或失败）" >&2
 fi
 
 # ---------------------------------------------------------------------------

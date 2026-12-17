@@ -25,7 +25,7 @@ def environment_lines(records: list[dict]) -> list[str]:
         ["FFTW", env["fftw"]],
         ["git sha", f"`{env['git_sha']}`"],
         ["仓库", env["repo"]],
-        ["MPI 实现", "Open MPI 4.1.6（`~/soft/abk-deps/usr` 伪根；`OPAL_PREFIX` 必须导出）"],
+        ["MPI 实现", "Open MPI 4.1.6（`~/data/micromamba/envs/adm-deps` conda env 前缀；`OPAL_PREFIX` 必须导出）"],
     ]
     return ["## 环境与可复现性", ""] + table(["项", "值"], rows) + [""]
 
@@ -37,7 +37,7 @@ def reproduce_lines(records: list[dict], name: str) -> list[str]:
     lines = [
         "复现命令（仓库根；先导出依赖伪根，否则 server 会在 READY 前挂死）：",
         "```bash",
-        "P=~/soft/abk-deps/usr",
+        "P=~/data/micromamba/envs/adm-deps",
         "export PATH=$P/bin:$PATH "
         "LD_LIBRARY_PATH=$P/lib/x86_64-linux-gnu:$P/lib/x86_64-linux-gnu/openblas-pthread "
         "OPAL_PREFIX=$P",

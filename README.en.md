@@ -117,18 +117,19 @@ The existing local layout (environment names are historical legacy; the package 
 | `abk-py` | 3.15 | Pure-Python numerical tests | `numpy`, `msgpack` |
 | `abk-mpi` | — | MPI track runtime | `openmpi`, `msgpack` |
 
-C++ dependencies (FFTW / OpenBLAS / LAPACK / OpenMPI / libxc / msgpack-cxx / GoogleTest) are installed
-under the pseudo-root `$HOME/soft/abk-deps/usr` (`ADM_DEPS_ROOT` defaults to `$HOME/soft/abk-deps`;
-the directory name is likewise historical legacy). Python dependencies use domestic mirrors only
-(TUNA `https://pypi.tuna.tsinghua.edu.cn/simple`).
+C++ runtime dependencies (FFTW / OpenBLAS / LAPACK / OpenMPI / libxc / msgpack-cxx / GoogleTest) are
+installed in the conda env `$HOME/data/micromamba/envs/adm-deps` (`ADM_DEPS_ROOT` defaults to it).
+Build tools (cmake/ninja/clang-format/clang-tidy) come from the standalone build-tool prefix
+`$HOME/soft/abk-deps/usr`, not from runtime dependencies. Python dependencies use domestic mirrors
+only (TUNA `https://pypi.tuna.tsinghua.edu.cn/simple`).
 
 ### 3.2 Build the C++ bindings (build first, then install the package)
 
 ```bash
 cd /home/huangyike/devel/agentic-dft-mcp
-P=$HOME/soft/abk-deps/usr
-export PATH=$P/bin:$PATH
-export LD_LIBRARY_PATH=$P/lib/x86_64-linux-gnu:$P/lib/x86_64-linux-gnu/openblas-pthread:$LD_LIBRARY_PATH
+P=$HOME/data/micromamba/envs/adm-deps
+export PATH=$HOME/soft/abk-deps/usr/bin:$PATH   # build-tool prefix (cmake/ninja), not runtime deps
+export LD_LIBRARY_PATH=$P/lib:$HOME/soft/abk-deps/usr/lib/x86_64-linux-gnu:$LD_LIBRARY_PATH
 export CMAKE_PREFIX_PATH=$P
 # pybind11 and the Python interpreter come from the abk-py environment (or equivalent)
 export CONDA_PREFIX=$HOME/data/micromamba/envs/abk-py
@@ -165,9 +166,9 @@ three tracks simultaneously** (no split into multiple servers).
   server first:
 
   ```bash
-  P=$HOME/soft/abk-deps/usr
-  export PATH=$P/bin:$PATH
-  export LD_LIBRARY_PATH=$P/lib/x86_64-linux-gnu:$P/lib/x86_64-linux-gnu/openblas-pthread:$LD_LIBRARY_PATH
+  P=$HOME/data/micromamba/envs/adm-deps
+  export PATH=$HOME/soft/abk-deps/usr/bin:$PATH   # build-tool prefix (cmake/ninja), not runtime deps
+  export LD_LIBRARY_PATH=$P/lib:$HOME/soft/abk-deps/usr/lib/x86_64-linux-gnu:$LD_LIBRARY_PATH
   export OPAL_PREFIX=$P
   export CMAKE_PREFIX_PATH=$P
   cmake -S . -B build-server -G Ninja -DADM_HAS_MPI=ON -DADM_BUILD_SERVER=ON

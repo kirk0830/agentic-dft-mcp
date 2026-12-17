@@ -26,7 +26,7 @@ server 侧 scatterv 解包回 slab 借用序，核内 ``allreduce`` 部分和后
 场是**非对称**的解析平滑场（两通道、三分量互不相同，通道/分量换序或漏项以 ``O(1e-2)`` 暴露）。
 
 运行（先导出伪根前缀，见 ``conftest.py`` 模块文档）：
-    P=$HOME/soft/abk-deps/usr
+    P=$HOME/data/micromamba/envs/adm-deps
     PATH=$P/bin:$PATH \\
     LD_LIBRARY_PATH=$P/lib/x86_64-linux-gnu:$P/lib/x86_64-linux-gnu/openblas-pthread \\
     OPAL_PREFIX=$P micromamba run -n abk-py python -m pytest \\

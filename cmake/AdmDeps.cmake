@@ -83,7 +83,7 @@ endfunction()
 # ---------------------------------------------------------------------------
 # configure 期路径落根护栏（D2 排他搜索的二次防线）：所有已解析依赖命中路径 realpath
 # 规范化后必须位于 ADM_DEPS_PREFIXES 之下；越界即 FATAL_ERROR 并打印实际路径。
-# 动机：旧 build 目录的混血 CMakeCache（如 OPENBLAS_LIBRARY 指向旧 ~/soft/abk-deps/usr）
+# 动机：旧 build 目录的混血 CMakeCache（如 OPENBLAS_LIBRARY 指向旧依赖前缀）
 # 会让 find_library 直接沿用缓存值，绕过 D2 排他搜索；统一入口在全部 find_package 完成后
 # 复核命中路径，防止旧前缀/混合依赖再次进入构建。
 # 变量不存在 / 为空 / -NOTFOUND 时跳过（各 Find 模块已用 REQUIRED 兜底）；路径不存在时按
