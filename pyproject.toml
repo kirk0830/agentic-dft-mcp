@@ -1,7 +1,7 @@
 # 打包声明（v0.1.0）：包名 `adm`（ADR-0043 D1 改名落地；ADR-0042 D8 的 `abk` 打包声明已成历史）。
 #
 # 产品入口只有一条：`agentic-dft-mcp` 控制台脚本 = MCP server 的 stdio 启动器
-# （`adm.mcp.server:main`，48 个 SCF 原语 tool）。`run_scf` 是冻结 oracle，不是入口。
+# （`adm.mcp.server:main`，54 个 SCF 原语 tool）。`run_scf` 是冻结 oracle，不是入口。
 #
 # **C++ 绑定先构建再装包**：`adm._core`（pybind11 扩展）由 CMake 构建到源码树
 # `python/adm/_core*.so`，本文件不改这一点——现环境约定是
@@ -30,8 +30,8 @@ classifiers = [
   "Topic :: Scientific/Engineering :: Chemistry",
   "Topic :: Scientific/Engineering :: Physics",
 ]
-# 数值面唯一硬依赖：numpy（Python 编排 + numpy 参考核）。
-dependencies = ["numpy>=1.24"]
+# 数值面硬依赖：numpy（编排 + 参考核）+ scipy（费米能求根 brentq + 径向样条 CubicSpline）。
+dependencies = ["numpy>=1.24", "scipy>=1.10"]
 
 [project.optional-dependencies]
 # MCP server 层：官方 SDK + 其 pydantic 模型层（只有 adm/mcp/server.py 在函数内 import）。
