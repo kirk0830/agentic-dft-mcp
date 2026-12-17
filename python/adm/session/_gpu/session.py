@@ -254,7 +254,7 @@ class GpuSession(
         layout = self._require_layout()
         basis = {
             "kinetic": workspace.array("kinetic", ik),
-            "sphere_index": layout.sphere_index(ik),
+            "sphere_index": workspace.array("sphere_index", ik),
         }
         potential_g = workspace.array("potential_g")
         kb_p = workspace.array("kb_p", ik)

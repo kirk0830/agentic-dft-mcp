@@ -73,8 +73,10 @@ def _gpu_only_names() -> set[str]:
     （25e-2c G7：``g_cart`` / ``density_g`` / ``vxc_g_forces`` / ``stress_g_norm`` /
     ``stress_weights``）+ 自旋/GGA per-channel 驻留场五槽（25e-2e：``rho_spin_grid`` /
     ``vxc_spin`` / ``flux_spin`` / ``gradient_spin`` / ``grid_g_cart``，同上 device 内部
-    scratch、无 wire 无公开访问器，故不进 MCP 传输面）。``kb_c_block``（25e-2b）已由 25e-3a
-    登记进 registry（公开块观测面），不再是 GPU-only 未登记槽。"""
+    scratch、无 wire 无公开访问器，故不进 MCP 传输面）+ setup 期私有逐 k 索引槽
+    ``sphere_index``（int32；默认 Hψ/密度共享的设备快照，无公开 reader/wire，不进 MCP
+    传输面）。``kb_c_block``（25e-2b）已由 25e-3a 登记进 registry（公开块观测面），不再是
+    GPU-only 未登记槽。"""
     return {
         "g_cart",
         "density_g",
@@ -86,6 +88,7 @@ def _gpu_only_names() -> set[str]:
         "flux_spin",
         "gradient_spin",
         "grid_g_cart",
+        "sphere_index",
     }
 
 

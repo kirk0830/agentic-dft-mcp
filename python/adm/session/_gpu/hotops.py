@@ -243,7 +243,7 @@ class HotOps:
             raise ValueError(
                 f"wfc_borrowed shape {coefficients.shape} != (nb, ng) = ({bands}, {ng})"
             )
-        sphere = layout.sphere_index(key)
+        sphere = workspace.array("sphere_index", key)
         scale = cupy.sqrt(float(layout.volume))
         total = cupy.zeros(layout.npt, dtype=cupy.float64)
         for start in range(0, bands, RHO_BAND_CHUNK):

@@ -7,7 +7,7 @@
 组的归属逐项镜像 C++ ``CpuCalculationContext``（ADR-0039 D1 驻留分组；GPU 的 GpuWorkspace 是
 ``CpuCalculationContext`` 的 GPU 对应物）：
 
-- ``setup``：``rho_grid`` / ``rho_g`` / ``potential_grid_field``（+ 内部 ``potential_g``）；
+- ``setup``：``rho_grid`` / ``rho_g`` / ``potential_grid_field``（+ 内部 ``potential_g``）+ 私有 ``sphere_index``（setup 逐 k int32 设备索引，默认 Hψ/密度共享）；
 - ``allocate_eigensolve``：``wfc`` / ``wfc_back`` / ``hpsi_apply`` / ``hpsi_rotated`` / ``evals``；
 - ``allocate_kb``：``kinetic`` / ``g_shifted`` / ``kb_p`` / ``kb_c_block``；
 - ``allocate_rho``：``rho_complex``；
@@ -59,6 +59,7 @@ FIELDS: dict[str, FieldSpec] = {
     "rho_g": FieldSpec(np.complex128, NONE, "setup"),
     "potential_grid_field": FieldSpec(np.complex128, NONE, "setup"),
     "potential_g": FieldSpec(np.complex128, NONE, "setup"),
+    "sphere_index": FieldSpec(np.int32, KPOINT, "setup"),
     # allocate_eigensolve
     "wfc": FieldSpec(np.complex128, KPOINT, "eigensolve"),
     "wfc_back": FieldSpec(np.complex128, KPOINT, "eigensolve"),
