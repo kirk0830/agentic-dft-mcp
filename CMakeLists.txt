@@ -106,6 +106,7 @@ add_library(adm_kernel
   src/pw/planewave_layout.cpp
   src/pw/hpsi.cpp
   src/pw/box_quadrature.cpp
+  src/pw/grid_interpolate.cpp
   src/fft/fft_transpose.cpp
   src/fft/fft_kernel.cpp
   src/fft/fft_threads.cpp
@@ -159,8 +160,9 @@ target_link_libraries(adm_kernel PUBLIC
   libxc::libxc
   msgpack::msgpack)
 
-# PRIVATE：-fopenmp 只作用于内核 TU（omp pragma 只在 src/pw/box_quadrature.cpp）；静态库的
-# 链接依赖（libgomp）仍随 $<LINK_ONLY> 传给消费者。
+# PRIVATE：-fopenmp 只作用于内核 TU（omp pragma 只在 src/pw/box_quadrature.cpp 与
+# src/pw/grid_interpolate.cpp 两处热点核）；静态库的链接依赖（libgomp）仍随 $<LINK_ONLY>
+# 传给消费者。
 target_link_libraries(adm_kernel PRIVATE OpenMP::OpenMP_CXX)
 
 if(ADM_HAS_MPI)

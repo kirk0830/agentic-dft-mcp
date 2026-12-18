@@ -890,3 +890,11 @@ if(ADM_HAS_MPI)
     ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
     TIMEOUT 300)
 endif()
+
+# 周期均匀网格批量插值核（wave-21/W2，ADR-0060 D2/D3/D10/D11）：消费既有 CubicSpline3D
+# （Hermite 8 表，禁第二套样条）+ pad+wrap 值周期 + 分数坐标（行向量 cell）；解析参照独立
+# （分数坐标采样 + 测试侧独立高斯消元）、跨缝/三斜胞/4 阶收敛、复场手算小例与实虚分别插值
+# 逐位、缝处值连续/导数不连续、负例拒绝（每轴 < 3 / 形状 / cell 奇异 / 标量档不匹配）、
+# 空批/非有限坐标、预建复用逐位确定性 + 建表 vs 求值耗时实测。本地核（无通信）：MPI 构建下
+# 2 rank 重跑同一逻辑（结果与 rank 数无关）。
+adm_add_unit_test(grid_interpolate_test)

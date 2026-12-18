@@ -1,14 +1,17 @@
 #include <complex>
 #include <cstddef>
+#include <memory>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "adm/core/buffer.h"
 #include "adm/parallel/communication_domain.h"
 #include "adm/pw/box_quadrature.h"
+#include "adm/pw/grid_interpolate.h"
 #include "adm/pw/planewave_parallel_mapping.h"
 
 #include "array_bridge.h"
@@ -111,6 +114,43 @@ py::array_t<Scalar> integrate_scalar(const BoxQuadrature& quadrature, const py::
     return results;
 }
 
+// 3D 网格值入参（wave-21/W2）：(nx, ny, nz) C 连续 float64 或 complex128（零拷贝借用；
+// dtype 单一维分派——不做隐式转换，list 一律拒绝，与 checked_array 同口径）。
+struct GridValuesView {
+    py::array array;
+    //: 标量档：0 = float64（实场）、1 = complex128（复场）；由 values 的 dtype 导出（D10）。
+    int scalar_kind = 0;
+    std::size_t ngrid_x = 0;
+    std::size_t ngrid_y = 0;
+    std::size_t ngrid_z = 0;
+};
+
+GridValuesView grid_values_view(const py::handle& object) {
+    if (!py::isinstance<py::array>(object)) {
+        throw py::type_error("values 必须是 numpy 数组（不接受 list，避免隐式拷贝）");
+    }
+    py::array array = py::reinterpret_borrow<py::array>(object);
+    GridValuesView view;
+    if (array.dtype().is(py::dtype::of<double>())) {
+        view.scalar_kind = 0;
+    } else if (array.dtype().is(py::dtype::of<Complex>())) {
+        view.scalar_kind = 1;
+    } else {
+        throw py::type_error("values 的 dtype 必须是 float64 或 complex128（不做隐式转换）");
+    }
+    if ((array.flags() & py::array::c_style) == 0) {
+        throw py::value_error("values 必须是 C 连续（零拷贝契约）");
+    }
+    if (array.ndim() != 3) {
+        throw py::value_error("values 必须是 (nx, ny, nz) 三维数组");
+    }
+    view.ngrid_x = static_cast<std::size_t>(array.shape(0));
+    view.ngrid_y = static_cast<std::size_t>(array.shape(1));
+    view.ngrid_z = static_cast<std::size_t>(array.shape(2));
+    view.array = std::move(array);
+    return view;
+}
+
 } // namespace
 
 void expose_pw(py::module_& scope) {
@@ -211,6 +251,89 @@ void expose_pw(py::module_& scope) {
         "返回**新分配**的 (nbox,) 数组（float64 或 complex128，与环境 rank 数无关：MPI 轨结果\n"
         "全 rank 可见）。计算段释放 GIL；主机线程按 OMP_NUM_THREADS（thread_policy 配额出口），\n"
         "不接受线程数形参。");
+
+    // wave-21/W2（ADR-0060 D2/D10/D11）：周期均匀 3D 网格 → 任意目标点的批量插值核。
+    // 构建/求值分离（句柄建样条一次、free function 反复求值）；入参零拷贝、出参新数组、
+    // 计算段放 GIL（构造期建表与求值两处）；本地核（无 MPI 通信）。
+    py::class_<PeriodicGridInterpolator>(
+        scope, "PeriodicGridInterpolator",
+        "周期均匀 3D 网格场的批量插值句柄（构建/求值分离）：构造期建一次 CubicSpline3D 系数表"
+        "（pad+wrap 值周期 + NOT_A_KNOT），之后可反复交给 interpolate_points 求值。"
+        "values 为 (nx, ny, nz) C 连续数组：float64 ⇒ 实场（1 张表），complex128 ⇒ 复场"
+        "（实/虚部分别建表、分别插值再合成）。cell 为 (3,3) float64 C 连续（行 = 晶格矢，"
+        "Bohr；frac = r·cell⁻¹ 规约 [0,1)）。每轴点数须 ≥ 3；形状/dtype/连续性不符即异常。"
+        "句柄拥有自己的系数表（构造后改/删输入数组不影响句柄）；周期只作用在函数值上，"
+        "缝处导数不连续（需要导数连续的调用方不得用本核）。本核无 MPI 通信。")
+        .def(py::init([](const py::handle& values, const py::handle& cell) {
+                 const GridValuesView view = grid_values_view(values);
+                 const std::span<const double> cell_values =
+                     const_matrix_span<double>(cell, "cell", 3U, 3U);
+                 const std::size_t value_count = static_cast<std::size_t>(view.array.size());
+                 std::unique_ptr<PeriodicGridInterpolator> interpolator;
+                 if (view.scalar_kind == 1) {
+                     const std::span<const Complex> complex_values(
+                         static_cast<const Complex*>(view.array.data()), value_count);
+                     {
+                         py::gil_scoped_release release;
+                         interpolator = std::make_unique<PeriodicGridInterpolator>(
+                             complex_values, view.ngrid_x, view.ngrid_y, view.ngrid_z, cell_values);
+                     }
+                 } else {
+                     const std::span<const double> real_values(
+                         static_cast<const double*>(view.array.data()), value_count);
+                     {
+                         py::gil_scoped_release release;
+                         interpolator = std::make_unique<PeriodicGridInterpolator>(
+                             real_values, view.ngrid_x, view.ngrid_y, view.ngrid_z, cell_values);
+                     }
+                 }
+                 return interpolator;
+             }),
+             py::arg("values"), py::arg("cell"),
+             "按网格值与晶格矢构造（values (nx,ny,nz) float64/complex128 C 连续；cell (3,3) "
+             "float64 C 连续，行 = 晶格矢 Bohr）。每轴点数 < 3 / 形状不符 / cell 奇异（det = 0）"
+             "或含非有限分量 → ValueError；dtype 不符 / 非 numpy / 非 C 连续 → TypeError/"
+             "ValueError（不隐式拷贝）。建表段释放 GIL。")
+        .def_property_readonly("ngrid_x", &PeriodicGridInterpolator::ngrid_x, "x 轴网格点数。")
+        .def_property_readonly("ngrid_y", &PeriodicGridInterpolator::ngrid_y, "y 轴网格点数。")
+        .def_property_readonly("ngrid_z", &PeriodicGridInterpolator::ngrid_z, "z 轴网格点数。")
+        .def_property_readonly("component_count", &PeriodicGridInterpolator::component_count,
+                               "样条分量数：1 = 实场（float64 values），2 = 复场（complex128 "
+                               "values，[实部, 虚部]）。");
+
+    scope.def(
+        "interpolate_points",
+        [](const PeriodicGridInterpolator& interpolator, const py::handle& points) -> py::object {
+            const py::array points_array = checked_array(points, py::dtype::of<double>(), "points");
+            if (points_array.ndim() != 2 || points_array.shape(1) != 3) {
+                throw py::value_error("points 必须是 (n, 3) 的二维 float64 数组");
+            }
+            const std::size_t point_count = static_cast<std::size_t>(points_array.shape(0));
+            const std::span<const double> coordinates(
+                static_cast<const double*>(points_array.data()), 3U * point_count);
+            if (interpolator.component_count() == 2U) {
+                py::array_t<Complex> results = zeroed_array<Complex>(point_count);
+                const std::span<Complex> output(results.mutable_data(), point_count);
+                {
+                    py::gil_scoped_release release;
+                    interpolate_points(interpolator, coordinates, output);
+                }
+                return results;
+            }
+            py::array_t<double> results = zeroed_array<double>(point_count);
+            const std::span<double> output(results.mutable_data(), point_count);
+            {
+                py::gil_scoped_release release;
+                interpolate_points(interpolator, coordinates, output);
+            }
+            return results;
+        },
+        py::arg("interpolator"), py::arg("points"),
+        "批量插值：返回 (n,) 新分配数组，dtype 随句柄标量档（实场 float64 / 复场 complex128，"
+        "复场 (n,) complex128 的内存布局即 (n,2) 实虚交错）。points 为 (n, 3) C 连续 float64 "
+        "笛卡尔坐标（Bohr，零拷贝借用）；分数坐标 frac = r·cell⁻¹ 规约 [0,1)（值周期；缝处"
+        "导数不连续）。n = 0 为空批；形状/dtype/连续性不符即异常。计算段释放 GIL；主机线程按 "
+        "OMP_NUM_THREADS（thread_policy 配额出口），不接受线程数形参；本核无 MPI 通信。");
 }
 
 } // namespace adm::binding
