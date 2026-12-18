@@ -41,6 +41,9 @@ mcp = ["mcp>=2.3", "fastmcp>=4.2", "pydantic>=2"]
 rpc = ["msgpack>=1.0"]
 # OpenTelemetry SDK/exporter（分布式追踪，ADR-0057 后续）；缺包时 adm.mcp._otel 静默 no-op。
 otel = ["opentelemetry-sdk>=1.20", "opentelemetry-exporter-otlp>=1.20"]
+# 测试用 MPI 依赖（真 MPI 门子进程脚本 import mpi4py；abk-mpi 环境已有、abk-py 无，
+# 缺它时对应用例显式 skip，不静默降级；生产路径不 import mpi4py）。
+test-mpi = ["mpi4py>=3.1"]
 
 [project.scripts]
 agentic-dft-mcp = "adm.mcp.server:main"

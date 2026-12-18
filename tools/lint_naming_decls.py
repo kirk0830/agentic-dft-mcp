@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import ast
 import re
 
 from lint_naming_constants import KEYWORDS, NON_FUNC_NAMES, NON_TYPE_KEYWORDS
@@ -89,7 +90,68 @@ def _looks_like_constructor_call(code: str, begin: int, end: int) -> bool:
     return RE_CALL_EXPRESSION.search(code, begin, end) is not None
 
 
+def _python_offset(source: SourceFile, line: int, column: int) -> int:
+    """AST 的 (行, UTF-8 字节列) → 字符偏移（与 SourceFile.line_column 同坐标）。"""
+    lines = source.text.splitlines(keepends=True)
+    offset = sum(len(text) for text in lines[: line - 1])
+    if line - 1 < len(lines):
+        prefix = lines[line - 1].encode("utf-8")[:column]
+        offset += len(prefix.decode("utf-8", errors="ignore"))
+    return offset
+
+
+def _extract_python_decls(source: SourceFile) -> list[Decl] | None:
+    """Python 文件用标准库 AST 提取 class / def / 形参。
+
+    旧的 C++ 正则启发式对 Python 多行 def 漏报（`def name(` 的后括号与函数体 `=` 距离
+    超过 240 字符窗口或中途遇 `{` 就丢），且带注解的形参把注解类型名当形参名。AST 是
+    标准库、无第三方依赖；解析失败（语法错误）返回 None 回退到正则路径。
+    """
+    try:
+        tree = ast.parse(source.text)
+    except SyntaxError:
+        return None
+    decls: list[Decl] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef):
+            decls.append(
+                Decl("type", node.name, _python_offset(source, node.lineno, node.col_offset))
+            )
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            decls.append(
+                Decl("function", node.name, _python_offset(source, node.lineno, node.col_offset))
+            )
+            arguments = node.args
+            params = [
+                *arguments.posonlyargs,
+                *arguments.args,
+                *arguments.kwonlyargs,
+            ]
+            if arguments.vararg is not None:
+                params.append(arguments.vararg)
+            if arguments.kwarg is not None:
+                params.append(arguments.kwarg)
+            for parameter in params:
+                kind = (
+                    "constant"
+                    if parameter.arg.isupper() and len(parameter.arg) > 1
+                    else "variable"
+                )
+                decls.append(
+                    Decl(
+                        kind,
+                        parameter.arg,
+                        _python_offset(source, parameter.lineno, parameter.col_offset),
+                    )
+                )
+    return decls
+
+
 def extract_decls(source: SourceFile) -> list[Decl]:
+    if source.path.suffix == ".py":
+        python_decls = _extract_python_decls(source)
+        if python_decls is not None:
+            return python_decls
     code = source.code
     decls: list[Decl] = []
     known_types = _known_type_names(code)

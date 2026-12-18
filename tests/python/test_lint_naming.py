@@ -238,6 +238,52 @@ class LintNamingTest(unittest.TestCase):
         )
         self.assert_clean(self.run_lint())
 
+    # --- Python 多行 def 提取（AST） -------------------------------------------
+
+    def test_detects_multiline_def_function_name(self) -> None:
+        identifier = "calculate_something_extremely_long_name"
+        path = self.write_source(
+            "def " + identifier + "(\n"
+            "    a,\n"
+            "):\n"
+            "    return a\n",
+            name="sample.py",
+        )
+        self.assert_detected(self.run_lint([path]), "naming-total-length", identifier)
+
+    def test_detects_multiline_def_parameter(self) -> None:
+        path = self.write_source(
+            "def calc_value(\n"
+            "    vec,\n"
+            "):\n"
+            "    return vec\n",
+            name="sample.py",
+        )
+        self.assert_detected(self.run_lint([path]), "naming-abbr-unregistered", "vec")
+
+    def test_multiline_def_annotations_not_reported_as_params(self) -> None:
+        # 注解类型名曾因正则取「逗号块最后一个标识符」被当成形参名；AST 只取形参名本身。
+        path = self.write_source(
+            "def calc_value(\n"
+            "    description: OperatorDescription,\n"
+            "    boundary: str = 'natural',\n"
+            ") -> None:\n"
+            "    return None\n",
+            name="sample.py",
+        )
+        self.assert_clean(self.run_lint([path]))
+
+    def test_multiline_def_compliant_passes(self) -> None:
+        path = self.write_source(
+            "def calc_density(\n"
+            "    wfc,\n"
+            "    rho,\n"
+            ") -> None:\n"
+            "    return None\n",
+            name="sample.py",
+        )
+        self.assert_clean(self.run_lint([path]))
+
     # --- 豁免 -----------------------------------------------------------------
 
     def test_nolint_with_reason_and_registration_suppresses(self) -> None:

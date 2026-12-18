@@ -18,6 +18,7 @@ C++ 核在 ``include/adm/math/cubic_spline.h`` + ``src/math/cubic_spline.cpp``�
 
 from __future__ import annotations
 
+import types
 from collections.abc import Sequence
 
 import numpy as np
@@ -27,7 +28,7 @@ from adm import _BUILD_HINT, _core
 __all__ = ["CubicSpline1D", "CubicSpline3D"]
 
 
-def _core_spline() -> object:
+def _core_spline() -> types.ModuleType:
     """取 pybind11 子模块 ``adm._core.spline``；扩展未构建时给可执行的修复提示。"""
     if _core is None:
         raise ImportError(f"adm.math.spline 需要 C++ 扩展 adm._core。构建方式：{_BUILD_HINT}")
