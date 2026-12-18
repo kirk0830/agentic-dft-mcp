@@ -8,12 +8,15 @@
 
 ## 来源（provenance）
 
-- 生成脚本：`tools/gen_fft_transpose_golden.py`（本仓库）。
-- 生成依据：Python 参考实现 `python/adm/scf/planewave_mpi.py`
+- 生成脚本：`tools/gen_fft_transpose_golden.py` 已随 `planewave_mpi` 退休（ADR-0061）移入仓外
+  隔离区 `~/data/adm-legacy-quarantine-2026-12-18/tools/gen_fft_transpose_golden.py`
+  （判据 B：golden 值本质来自并行参考 `planewave_mpi` 的转置，无独立串行参考）。
+  **本目录 golden 冻结为历史参考**，不再可再生；ctest 回归保护不丢。
+- 生成依据（历史记录）：Python 参考实现 `python/adm/scf/planewave_mpi.py`
   （`decompose_slab` / `decompose_sticks` / `transpose_slab_to_stick` /
   `transpose_stick_to_slab` / `_balanced_owner`），即 wave-2/22 的串并行转置对照基线。
   Python 侧**不**因本波次改动。
-- 生成命令（在仓库根目录）：
+- 生成命令（**已冻结，仅历史存档，不再可执行**；在仓库根目录）：
 
   ```
   module load abk

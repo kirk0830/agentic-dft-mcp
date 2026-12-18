@@ -9,15 +9,14 @@
 **z 最快**，C++ slab 是 ``[iz][iy][ix]`` **x 最快**。ρ 是逐格点实数量，故按存储序换序即可：
 ``rho_slab = reshape(rho_c, (nx,ny,nz)).transpose(2,1,0).ravel()``，再按 rank 的 z 区间切 slab。
 
-波函数系数在分布式下按 T003 本地系数序切给各 rank（与 ``gen_fft_golden.py`` 同一读法）：
-每个 rank 只持有 ``g_index_glb`` 指定的那几列全局球内系数；所有 rank 的切片合起来覆盖整份
-全局球内系数，逐带逆 FFT 重建出同一物理场。
+波函数系数按 T003 本地系数序切给各 rank：每个 rank 只持有 ``g_index_glb`` 指定的那几列
+全局球内系数；所有 rank 的切片合起来覆盖整份全局球内系数，逐带逆 FFT 重建出同一物理场。
+划分数学消费生产侧串行镜像 ``adm.session._mpi.layout_math``（见 ``tools/golden_partition.py``）；
+golden 数值参考本身是串行 Python（与 rank 无关）。
 
-用法（每个 rank 数各跑一次；同一份数据按 rank 切分，故必须用对应的 ``-n``）::
+用法（纯串行，一次生成全部 P；``planewave_mpi`` 已按 ADR-0061 退休）::
 
-    for P in 1 2 4; do
-      micromamba run -n abk-mpi mpiexec -n $P python tools/gen_rho_golden.py
-    done
+    micromamba run -n abk-py python tools/gen_rho_golden.py
 
 输出：``tests/data/rho/<case>_p<P>.txt``（数值 ``%.17g`` 落盘，可精确回读）。
 """
@@ -28,15 +27,15 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from mpi4py import MPI
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
+sys.path.insert(0, str(REPO_ROOT / "tools"))
 
 from adm.scf import BOHR_PER_ANGSTROM  # noqa: E402  (须在 sys.path 修正后导入)
 from adm.scf import planewave as pw  # noqa: E402
-from adm.scf import planewave_mpi as pwm  # noqa: E402
 from adm.scf.density import calc_rho_from_wfc  # noqa: E402
+from golden_partition import slab_layout, stick_layout  # noqa: E402
 
 OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "rho"
 #: 随机数据种子基数（与 P 和 rank 一起决定，保证可复现）。
@@ -137,12 +136,10 @@ def _format_int(values):
     return " ".join(str(int(value)) for value in np.asarray(values).ravel())
 
 
-def run_case(name, builder, volume, occupations, comm):
+def run_case(name, builder, volume, occupations, nrank):
     pws = builder()
     ngrid = pws["grid_shape"]
     npt = int(np.prod(ngrid))
-    slab = pwm.decompose_slab(ngrid, comm)
-    sticks = pwm.decompose_sticks(pws, comm)
     sphere = np.asarray(pws["sphere_index"], dtype=np.int64)
     occupations = np.asarray(occupations, dtype=np.float64)
     nband = occupations.size
@@ -161,46 +158,45 @@ def run_case(name, builder, volume, occupations, comm):
     rho_c = np.asarray(calc_rho_from_wfc(full_wfc, occupations, volume, ngrid), dtype=np.float64)
     rho_slab = _to_slab_order(rho_c, ngrid)
 
-    tables = _mapping_tables(pws, sticks)
-    # 本 rank 本地系数序 (nb, ng)：取全局球内系数在 g_index_glb 处的列。
-    wfc_local = np.ascontiguousarray(global_wfc[:, tables["g_index_glb"]])
-    npt_plane = slab["npt_plane"]
-    local = slice(
-        slab["zstart_loc"] * npt_plane, (slab["zstart_loc"] + slab["nplane_loc"]) * npt_plane
-    )
-    item = {
-        "npt_loc": int(slab["npt_loc"]),
-        "ng": int(sticks["ng"]),
-        "g_index_fft": np.asarray(tables["g_index_fft"], dtype=np.int64),
-        "wfc": np.ascontiguousarray(wfc_local, dtype=np.complex128),
-        "rho": np.ascontiguousarray(rho_slab[local], dtype=np.float64),
-    }
-    payload = {
-        "owner": np.asarray(sticks["owner"], dtype=np.int64),
-        "ranks": comm.gather(item, root=0),
-    }
-    comm.Barrier()
-    if comm.Get_rank() != 0:
-        return 0
+    ranks = []
+    for irank in range(nrank):
+        slab = slab_layout(ngrid, nrank, irank)
+        sticks = stick_layout(pws, nrank, irank)
+        tables = _mapping_tables(pws, sticks)
+        # 本 rank 本地系数序 (nb, ng)：取全局球内系数在 g_index_glb 处的列。
+        wfc_local = np.ascontiguousarray(global_wfc[:, tables["g_index_glb"]])
+        npt_plane = slab["npt_plane"]
+        local = slice(
+            slab["zstart_loc"] * npt_plane, (slab["zstart_loc"] + slab["nplane_loc"]) * npt_plane
+        )
+        ranks.append({
+            "npt_loc": int(slab["npt_loc"]),
+            "ng": int(sticks["ng"]),
+            "g_index_fft": np.asarray(tables["g_index_fft"], dtype=np.int64),
+            "wfc": np.ascontiguousarray(wfc_local, dtype=np.complex128),
+            "rho": np.ascontiguousarray(rho_slab[local], dtype=np.float64),
+        })
 
+    slab0 = slab_layout(ngrid, nrank, 0)
+    owner = np.asarray(stick_layout(pws, nrank, 0)["owner"], dtype=np.int64)
     stick_len, stick_columns = _sticks_layout(pws)
-    active = np.flatnonzero(payload["owner"] >= 0)
+    active = np.flatnonzero(owner >= 0)
     lines = [
         "version 1",
         f"case {name}",
         "reference serial_rho",
         "ngrid {} {} {}".format(*ngrid),
-        f"nrank {slab['nrank']}",
+        f"nrank {nrank}",
         f"ns_total {stick_len.size}",
         "stick_len " + _format_int(stick_len),
         "stick_columns " + _format_int(stick_columns),
-        "owner " + _format_int(payload["owner"][active]),
-        "nplane " + _format_int(slab["nplane"]),
+        "owner " + _format_int(owner[active]),
+        "nplane " + _format_int(slab0["nplane"]),
         f"volume {volume:.17g}",
         f"nband {nband}",
         "occupation " + _format_double(occupations),
     ]
-    for rank, item in enumerate(payload["ranks"]):
+    for rank, item in enumerate(ranks):
         lines.append(f"rank {rank}")
         lines.append(f"npt_loc {item['npt_loc']}")
         lines.append(f"ng {item['ng']}")
@@ -209,19 +205,16 @@ def run_case(name, builder, volume, occupations, comm):
         lines.append(f"rho {item['rho'].size} " + _format_double(item["rho"]))
 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    path = OUTPUT_DIR / f"{name}_p{comm.Get_size()}.txt"
+    path = OUTPUT_DIR / f"{name}_p{nrank}.txt"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"wrote {path.relative_to(REPO_ROOT)}", flush=True)
     return 0
 
 
 def main():
-    comm = MPI.COMM_WORLD
-    for name, builder, volume, occupations, ranks in CASES:
-        if comm.Get_size() not in ranks:
-            continue
-        run_case(name, builder, volume, occupations, comm)
-        comm.Barrier()
+    for name, builder, volume, occupations, rank_counts in CASES:
+        for nrank in rank_counts:
+            run_case(name, builder, volume, occupations, nrank)
     return 0
 
 

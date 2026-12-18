@@ -10,13 +10,11 @@
 - 生成脚本：`tools/gen_rho_golden.py`（本仓库），`reference` 恒为 `serial_rho`。
 - 参考实现：`python/adm/scf/density.py::calc_rho_from_wfc`（`ρ=Σ_i f_i|ψ_i|²`、
   `ψ=fft_g_to_grid/√volume`）。Python 侧**不**因本波次改动。
-- 生成命令（仓库根目录，P 必须与文件后缀一致）：
+- 生成命令（仓库根目录；纯串行，一次生成全部 P；生成器已切除 MPI 参考，串行再生可用，
+  ADR-0061）：
 
   ```
-  module load abk
-  for P in 1 2 4; do
-    micromamba run -n abk-mpi mpiexec -n $P python tools/gen_rho_golden.py
-  done
+  micromamba run -n abk-py python tools/gen_rho_golden.py
   ```
 
   全局球内系数种子固定（与 rank 无关），各 rank 只持有 `g_index_glb` 指定的那几列；

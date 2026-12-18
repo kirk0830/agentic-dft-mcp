@@ -12,16 +12,15 @@
 - 参考实现：`python/adm/scf/potential.py::calc_structure_factor`
   （`np.exp(-1j * (g_cart @ atom_positions.T)).sum(axis=1)`）。
   Python 侧**不**因本卡改动。
-- 生成命令（仓库根目录，P 必须与文件后缀一致）：
+- 生成命令（仓库根目录；纯串行，一次生成全部 P；生成器已切除 MPI 参考，串行再生可用，
+  ADR-0061）：
 
   ```
-  module load abk
-  for P in 1 2 4; do
-    micromamba run -n abk-mpi mpiexec -n $P python tools/gen_structure_factor_golden.py
-  done
+  micromamba run -n abk-py python tools/gen_structure_factor_golden.py
   ```
-- 与本 rank 有关的只有**索引划分**（`planewave_mpi.decompose_sticks`，与 wave-3/02–05 同一份
-  T005 输入）：`g_cart` 是逐 G 的量，故按全局球内数组算一次、再取本 rank 局部系数序
+- 与本 rank 有关的只有**索引划分**（串行划分表，与 wave-3/02–05 同一份 T005 输入；划分数学
+  来自 `adm.session._mpi.layout_math`，见 `tools/golden_partition.py`，`planewave_mpi` 已退休）：
+  `g_cart` 是逐 G 的量，故按全局球内数组算一次、再取本 rank 局部系数序
   （`ig2isz` 升序）的子集；`S(G)` 只依赖该局部 `g_cart` 与原子位置，故参考值就是
   「Python 对同一局部 `g_cart` 的输出」。原子位置与 rank 无关，文件里只存一份。
 - 相位约定：`S(G) = Σ_a e^{−iG·R_a}`（**负号**），与 `ρ(G) = (1/Ω)∫ρ e^{−iG·r}` 一致；

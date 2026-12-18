@@ -1,9 +1,10 @@
 """分布布局装配（并集 parent_stick / 逐 k 本地四表 / fullmesh 四表）的纯串行 numpy 独立参考。
 
-球与并集表调原 ref（enumerate_planewaves* / enumerate_kpoints）；波函数 owner 用原
-``planewave_mpi._balanced_owner`` 作用于全网格去重并集计数；inherit 无 Python 参考，按本卡契约
-在此独立重写（present 棒继承 owner，新棒 stable 降序长度贪心）。生成器自身断言每 k 各 rank 本地
-集合划分全局球块、fullmesh 各 rank 划分全网格（无重漏）。
+球与并集表调原 ref（enumerate_planewaves* / enumerate_kpoints）；波函数 owner 用生产侧串行
+镜像 ``adm.session._mpi.layout_math.balanced_owner``（C++ ``build_fft_partition_balanced``
+的逐函数镜像；``planewave_mpi`` 已按 ADR-0061 退休）作用于全网格去重并集计数；inherit 无
+Python 参考，按本卡契约在此独立重写（present 棒继承 owner，新棒 stable 降序长度贪心）。
+生成器自身断言每 k 各 rank 本地集合划分全局球块、fullmesh 各 rank 划分全网格（无重漏）。
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ sys.path.insert(0, str(REPO_ROOT / "python"))
 
 from adm.scf import kpoints as kp  # noqa: E402
 from adm.scf import planewave as pw  # noqa: E402
-from adm.scf import planewave_mpi as pwm  # noqa: E402
+from adm.session._mpi.layout_math import balanced_owner  # noqa: E402
 
 DEFAULT_OUTPUT = REPO_ROOT / "tests" / "data" / "planewave_layout" / "cases.txt"
 RANKS = (1, 2, 4)
@@ -79,10 +80,10 @@ def _parent_table(union_sticks: np.ndarray, nstick: int) -> np.ndarray:
 
 
 def _wave_owner(union_sticks: np.ndarray, lens: np.ndarray, nstick: int, nrank: int) -> np.ndarray:
-    """全网格去重计数（并集棒填并集长度、其余 0）→ 原 _balanced_owner → 截并集前缀。"""
+    """全网格去重计数（并集棒填并集长度、其余 0）→ balanced_owner → 截并集前缀。"""
     counts = np.zeros(nstick, dtype=np.int64)
     counts[union_sticks] = lens
-    aligned = pwm._balanced_owner(counts, nrank)[union_sticks]
+    aligned = balanced_owner(counts, nrank)[union_sticks]
     assert np.all(aligned >= 0), "并集棒长度必须为正，balanced owner 应全部非负"
     return aligned
 

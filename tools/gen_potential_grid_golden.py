@@ -18,10 +18,11 @@
 密度 ``ρ(r) = Σ_atoms A·exp(−α|r−R|²_minimage)``（解析、局部化 → 存在 ρ ≤ 1e-14 的真空区，
 供 T4 钉 vxc==0）。
 
-分布：密度 fullmesh（球 = 整个 FFT 网格）。本脚本**纯串行**算一遍全网格，再用
-``planewave_mpi.decompose_slab`` / ``decompose_sticks``（以伪 comm 指定 P）取每个 rank 的
-slab/stick 索引，把全局数组切成本地输入/输出落盘 —— 分布数学与 C++ 侧 T005 同一份 Python
-参考（不另写一套划分）。这样 golden 不依赖 mpi4py，一个进程即可生成所有 P 的文件。
+分布：密度 fullmesh（球 = 整个 FFT 网格）。本脚本**纯串行**算一遍全网格，再用 z-slab / 棒
+划分（T005 输入）取每个 rank 的 slab/stick 索引，把全局数组切成本地输入/输出落盘 —— 划分
+数学消费生产侧串行镜像 ``adm.session._mpi.layout_math``（见 ``tools/golden_partition.py``，
+不另写一套划分）。这样 golden 不依赖 mpi4py，一个进程即可生成所有 P 的文件
+（``planewave_mpi`` 已按 ADR-0061 退休）。
 
 用法::
 
@@ -52,11 +53,12 @@ import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
+sys.path.insert(0, str(REPO_ROOT / "tools"))
 
 from adm.io import read_upf  # noqa: E402
 from adm.scf import BOHR_PER_ANGSTROM  # noqa: E402  (须在 sys.path 修正后导入)
 from adm.scf import planewave as pw  # noqa: E402
-from adm.scf import planewave_mpi as pwm  # noqa: E402
+from golden_partition import slab_layout, stick_layout  # noqa: E402
 from adm.scf.potential import (  # noqa: E402
     calc_exc_vxc_lda_pz,
     calc_structure_factor,
@@ -68,22 +70,6 @@ from adm.scf.run_scf._potential import _assemble_potential  # noqa: E402
 OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "potential_grid"
 SI_UPF_PATH = REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"
 H_UPF_PATH = REPO_ROOT / "tests" / "data" / "H.LDA.UPF"
-
-
-class _FakeComm:
-    """固定 rank 数的伪通讯域：只充当 ``decompose_slab``/``decompose_sticks`` 的 (P, rank) 来源。"""
-
-    def __init__(self, size):
-        self._size = int(size)
-
-    def Get_size(self):
-        return self._size
-
-    def Get_rank(self):
-        return 0
-
-    def Bcast(self, _buffer, root=0):  # 单进程即 root：广播是恒等
-        return _buffer
 
 
 def cell_si_fcc():
@@ -247,11 +233,10 @@ def _read_radial(upf_path):
 
 
 def _rank_entries(pws, globals_, nrank):
-    """每个 rank 的本地索引与数值切片（分布数学来自 pwm，带伪 comm 指定 P）。"""
+    """每个 rank 的本地索引与数值切片（分布数学来自串行划分表，固定 P）。"""
     stick_len, stick_columns = _sticks_tables(pws)
-    comm = _FakeComm(nrank)
-    slab = pwm.decompose_slab(pws["grid_shape"], comm)
-    sticks = pwm.decompose_sticks(pws, comm)
+    slab = slab_layout(pws["grid_shape"], nrank, 0)
+    sticks = stick_layout(pws, nrank, 0)
     nx, ny, _ = pws["grid_shape"]
     npt_plane = nx * ny
     entries = []

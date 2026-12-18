@@ -4,21 +4,20 @@
 对照基线是 **Python 串行参考** ``python/adm/scf/potential.py::calc_exc_vxc_lda_pz``，即任务卡硬门
 「C++ exc/vxc == Python ~1e-12」。Python 侧**不**因本卡改动。
 
-本内核是**逐格点 elementwise**、与 G 空间/FFT 无关，故基准只需一份实空间 ρ slab：按
-``planewave_mpi.decompose_slab``（与 wave-3/02/03 同一份 T005 输入）把整网格切成各 rank 的 z 段，
-每个 rank 拿到自己的 ρ slab 与参考 exc/vxc slab（同序 ``[iz][iy][ix]``、x 最快）。各 rank 的输出
-互不影响，因此基准同时验证「无通信、各 rank 本地独立」。
+本内核是**逐格点 elementwise**、与 G 空间/FFT 无关，故基准只需一份实空间 ρ slab：按 z-slab
+划分（T005 输入）把整网格切成各 rank 的 z 段，每个 rank 拿到自己的 ρ slab 与参考 exc/vxc
+slab（同序 ``[iz][iy][ix]``、x 最快）。各 rank 的输出互不影响，因此基准同时验证「无通信、
+各 rank 本地独立」。划分数学消费生产侧串行镜像 ``adm.session._mpi.layout_math``（见
+``tools/golden_partition.py``）；golden 数值参考本身是串行 Python（与 rank 无关）。
 
 ρ 取值刻意覆盖三个物理区（任务卡要求）：
   - ``ρ ≤ 1e-14`` 真空/阈值（含 0、denormal、``1e-14`` 本身、``nextafter(1e-14, ±)``）；
   - ``ρ > 3/(4π)`` 高密度 ⇒ ``rs < 1``（PZ 对数支）；
   - ``ρ < 3/(4π)`` 低密度 ⇒ ``rs ≥ 1``（PZ 有理支），含 ``rs = 1`` 精确点及其两侧 nextafter。
 
-用法（每个 rank 数各跑一次；同一份数据按 rank 切分，故必须用对应的 ``-n``）::
+用法（纯串行，一次生成全部 P；``planewave_mpi`` 已按 ADR-0061 退休）::
 
-    for P in 1 2 4; do
-      micromamba run -n abk-mpi mpiexec -n $P python tools/gen_xc_golden.py
-    done
+    micromamba run -n abk-py python tools/gen_xc_golden.py
 
 输出：``tests/data/xc/<case>_p<P>.txt``（数值 ``%.17g`` 落盘，可精确回读）。
 """
@@ -29,13 +28,13 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from mpi4py import MPI
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
+sys.path.insert(0, str(REPO_ROOT / "tools"))
 
-from adm.scf import planewave_mpi as pwm  # noqa: E402  (须在 sys.path 修正后导入)
 from adm.scf.potential import calc_exc_vxc_lda_pz  # noqa: E402
+from golden_partition import slab_layout  # noqa: E402
 
 OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "xc"
 #: 对数分布 ρ 的种子（与 rank 无关：各 rank 只取自己那段 z 的切片）。
@@ -95,37 +94,36 @@ def _format_int(values):
     return " ".join(str(int(value)) for value in np.asarray(values).ravel())
 
 
-def run_case(name, ngrid, seed, comm):
+def run_case(name, ngrid, seed, nrank):
     npt = int(np.prod(ngrid))
-    slab = pwm.decompose_slab(ngrid, comm)
-    npt_plane = slab["npt_plane"]
 
     rho_slab = _densities(npt, seed)  # 整网格，slab 序
     exc_slab, vxc_slab = calc_exc_vxc_lda_pz(rho_slab)  # 逐格点参考（与 rank 无关）
 
-    local = slice(
-        slab["zstart_loc"] * npt_plane, (slab["zstart_loc"] + slab["nplane_loc"]) * npt_plane
-    )
-    item = {
-        "npt_loc": int(slab["npt_loc"]),
-        "rho": np.ascontiguousarray(rho_slab[local], dtype=np.float64),
-        "exc": np.ascontiguousarray(exc_slab[local], dtype=np.float64),
-        "vxc": np.ascontiguousarray(vxc_slab[local], dtype=np.float64),
-    }
-    payload = {"ranks": comm.gather(item, root=0)}
-    comm.Barrier()
-    if comm.Get_rank() != 0:
-        return 0
+    ranks = []
+    for irank in range(nrank):
+        slab = slab_layout(ngrid, nrank, irank)
+        npt_plane = slab["npt_plane"]
+        local = slice(
+            slab["zstart_loc"] * npt_plane, (slab["zstart_loc"] + slab["nplane_loc"]) * npt_plane
+        )
+        ranks.append({
+            "npt_loc": int(slab["npt_loc"]),
+            "rho": np.ascontiguousarray(rho_slab[local], dtype=np.float64),
+            "exc": np.ascontiguousarray(exc_slab[local], dtype=np.float64),
+            "vxc": np.ascontiguousarray(vxc_slab[local], dtype=np.float64),
+        })
 
+    slab0 = slab_layout(ngrid, nrank, 0)
     lines = [
         "version 1",
         f"case {name}",
         "reference python_calc_exc_vxc_lda_pz",
         "ngrid {} {} {}".format(*ngrid),
-        f"nrank {slab['nrank']}",
-        "nplane " + _format_int(slab["nplane"]),
+        f"nrank {nrank}",
+        "nplane " + _format_int(slab0["nplane"]),
     ]
-    for rank, entry in enumerate(payload["ranks"]):
+    for rank, entry in enumerate(ranks):
         lines.append(f"rank {rank}")
         lines.append(f"npt_loc {entry['npt_loc']}")
         lines.append(f"rho {entry['rho'].size} " + _format_double(entry["rho"]))
@@ -133,19 +131,16 @@ def run_case(name, ngrid, seed, comm):
         lines.append(f"vxc {entry['vxc'].size} " + _format_double(entry["vxc"]))
 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    path = OUTPUT_DIR / f"{name}_p{comm.Get_size()}.txt"
+    path = OUTPUT_DIR / f"{name}_p{nrank}.txt"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"wrote {path.relative_to(REPO_ROOT)}", flush=True)
     return 0
 
 
 def main():
-    comm = MPI.COMM_WORLD
-    for name, ngrid, seed, ranks in CASES:
-        if comm.Get_size() not in ranks:
-            continue
-        run_case(name, ngrid, seed, comm)
-        comm.Barrier()
+    for name, ngrid, seed, rank_counts in CASES:
+        for nrank in rank_counts:
+            run_case(name, ngrid, seed, nrank)
     return 0
 
 

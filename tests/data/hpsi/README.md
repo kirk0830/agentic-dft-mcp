@@ -27,17 +27,15 @@
   `V(G_i−G_j)`（`(triple_i − triple_j) mod ngrid` 取 `V_g`，与 `hpsi_potential` 的循环卷积口径一致）
   → 生成时自检 `dense @ ψ` 与 Python `hpsi` 的最大差 **9.155e-16**（打印在本目录生成日志里）。该矩阵
   只在基准文件里存在，**测试侧才展开**，内核永不产它。
-- 生成命令（仓库根目录）：
+- 生成命令（仓库根目录；纯串行，一次生成全部 P 与用例；生成器已切除 MPI 参考，串行再生可用，
+  ADR-0061）：
 
   ```
-  for P in 1 2 4; do
-    micromamba run -n abk-mpi mpiexec -n $P python tools/gen_hpsi_golden.py
-  done
+  micromamba run -n abk-py python tools/gen_hpsi_golden.py
   ```
 
-  注：脚本在导入 `adm.scf` 的**数值子模块**时跳过该包的 `__init__`（`_load_numeric_scf`），因为
-  `adm/scf/__init__.py` 会连带导入 SCF 驱动而其中 `occupation.py` 需要 scipy，而带 mpi4py 的环境
-  （`abk-mpi`）没有 scipy、且装包属共享环境变更。脚本只用 numpy 数值子模块，故不伪造任何数值。
+  划分数学来自生产侧串行镜像 `adm.session._mpi.layout_math`（见 `tools/golden_partition.py`）；
+  `planewave_mpi` 已退休，脚本不再需要 mpi4py。
 
 ## 用例
 
@@ -49,7 +47,7 @@
 | `triclinic_k` | 三斜 `[[4.4,0,0],[0.7,5.3,0],[0.3,0.5,6.7]]` / 1.5 Ha / 1 原子 | (0.23, 0.41, −0.19) | 2 | 三轴长度全不同（抓 index 序混淆与一般取向） |
 | `dense_small` | 立方惯用胞 / 0.8 Ha / 2 原子 | (0.31, −0.47, 0.23) | 2 | ng 40（`dense` = 1600 个复数），**唯一带稠密 `dense_matrix` + 全局 `wavefunction`** 的用例 |
 
-文件名后缀 `_p<P>.txt` 的 `P` 必须与运行的 rank 数一致（`mpiexec -n P`）。
+文件名后缀 `_p<P>.txt` 的 `P` 是脚本串行循环生成的 rank 数（每个 P 各一份文件）。
 
 ## 文件格式
 

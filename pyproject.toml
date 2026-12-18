@@ -41,6 +41,9 @@ mcp = ["mcp>=2.3", "fastmcp>=4.2", "pydantic>=2"]
 rpc = ["msgpack>=1.0"]
 # OpenTelemetry SDK/exporter（分布式追踪，ADR-0057 后续）；缺包时 adm.mcp._otel 静默 no-op。
 otel = ["opentelemetry-sdk>=1.20", "opentelemetry-exporter-otlp>=1.20"]
+# golden 生成脚本消费（gen_bessel/gen_kb 等 mpi4py rank 一致性断言；非生产路径）。
+# ADR-0061 D4 勘误：planewave_mpi 退休后 mpi4py 仍有消费者——golden 生成脚本，非生产代码。
+test-mpi = ["mpi4py>=3.1"]
 
 [project.scripts]
 agentic-dft-mcp = "adm.mcp.server:main"

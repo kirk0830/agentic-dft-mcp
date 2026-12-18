@@ -12,13 +12,11 @@
 - 径向数据：`tests/data/Si.pz-n-nc.UPF` 经 `adm.io.read_upf` 解析——
   `mesh.r` / `mesh.rab`（Bohr）、`local`（PP_LOCAL，Ry 已在 I/O 边界换算成 Hartree）、
   `header.z_valence`。故被测量含真实赝势的芯区结构与大 r 的裸库仑尾（短程化针对它）。
-- 生成命令（仓库根目录）：
+- 生成命令（仓库根目录；纯串行，一次生成全部 P；生成器已切除 MPI 参考，串行再生可用，
+  ADR-0061）：
 
   ```
-  module load abk
-  for P in 1 2 4; do
-    micromamba run -n abk-mpi mpiexec -n $P python tools/gen_vloc_golden.py
-  done
+  micromamba run -n abk-py python tools/gen_vloc_golden.py
   ```
 
 ## 文件与内容
@@ -37,6 +35,7 @@
 
 ## 为什么按 rank 切分
 
-`g_squared` / `S(G)` / `V_loc(G)` 都是逐 G 的量，按 `planewave_mpi.decompose_sticks` 的
-局部系数序（`ig2npt`）切分（与 wave-3/02–07 同一份 T005 输入）。内核无通信，各 rank 的
+`g_squared` / `S(G)` / `V_loc(G)` 都是逐 G 的量，按串行划分表的局部系数序（`ig2npt`）切分
+（与 wave-3/02–07 同一份 T005 输入；划分数学来自 `adm.session._mpi.layout_math`，见
+`tools/golden_partition.py`；`planewave_mpi` 已按 ADR-0061 退休）。内核无通信，各 rank 的
 结果不依赖本进程的 rank 身份——测试在每个进程上验证**所有 rank** 的切片正是为了钉住这点。

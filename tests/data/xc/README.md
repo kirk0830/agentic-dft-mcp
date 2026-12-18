@@ -11,16 +11,15 @@
 - 参考实现：`python/adm/scf/potential.py::calc_exc_vxc_lda_pz`（PZ1981 参数化；
   `occupied = ρ > 1e-14`、`rs = (3/(4πρ))^{1/3}`、`rs<1` 对数支 / `rs>=1` 有理支、
   真空 `ε_xc = v_xc = 0`）。Python 侧**不**因本卡改动。
-- 生成命令（仓库根目录，P 必须与文件后缀一致）：
+- 生成命令（仓库根目录；纯串行，一次生成全部 P；生成器已切除 MPI 参考，串行再生可用，
+  ADR-0061）：
 
   ```
-  module load abk
-  for P in 1 2 4; do
-    micromamba run -n abk-mpi mpiexec -n $P python tools/gen_xc_golden.py
-  done
+  micromamba run -n abk-py python tools/gen_xc_golden.py
   ```
 - 本内核是**逐格点 elementwise**、与 G 空间/FFT 无关，故基准只需一份实空间 ρ slab：整网格 ρ 按
-  `planewave_mpi.decompose_slab`（与 wave-3/02/03 同一份 T005 输入）切成各 rank 的 z 段，每个 rank
+  z-slab 划分（与 wave-3/02/03 同一份 T005 输入；划分数学来自 `adm.session._mpi.layout_math`，
+  见 `tools/golden_partition.py`，`planewave_mpi` 已退休）切成各 rank 的 z 段，每个 rank
   拿到自己的 ρ / exc / vxc slab（同序 `[iz][iy][ix]`、x 最快）。各 rank 的输出互不影响，因此这份
   基准同时验证「无通信、各 rank 本地独立」。
 
