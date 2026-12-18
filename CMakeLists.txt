@@ -55,6 +55,9 @@ find_package(LAPACK REQUIRED)
 find_package(libxc 5.2 REQUIRED)
 find_package(Eigen3 REQUIRED)  # 仅作测试 oracle（record 档，不 pin）
 find_package(GTest REQUIRED)   # record 档，不 pin
+# RULES §6 混合层级：OpenMP = 主机线程层（编译器运行时 libgomp，非新增依赖包）。
+# wave-21/W1 盒求积核按 thread_policy 的 OMP_NUM_THREADS 配额开盒间并行。
+find_package(OpenMP REQUIRED COMPONENTS CXX)
 # ADR-0041 增补 A1：RPC payload codec 走 msgpack（纯头文件，MSGPACK_NO_BOOST）。
 # **MODULE 模式是硬要求**（ADR-0049 D5 §1）：conda-forge 的 msgpack-cxx config target 无条件
 # INTERFACE_LINK_LIBRARIES Boost::boost + find_dependency(Boost)，让它在解析路径上就等于把
@@ -102,6 +105,7 @@ add_library(adm_kernel
   src/pw/planewave_enumeration.cpp
   src/pw/planewave_layout.cpp
   src/pw/hpsi.cpp
+  src/pw/box_quadrature.cpp
   src/fft/fft_transpose.cpp
   src/fft/fft_kernel.cpp
   src/fft/fft_threads.cpp
@@ -154,6 +158,10 @@ target_link_libraries(adm_kernel PUBLIC
   LAPACK::LAPACK
   libxc::libxc
   msgpack::msgpack)
+
+# PRIVATE：-fopenmp 只作用于内核 TU（omp pragma 只在 src/pw/box_quadrature.cpp）；静态库的
+# 链接依赖（libgomp）仍随 $<LINK_ONLY> 传给消费者。
+target_link_libraries(adm_kernel PRIVATE OpenMP::OpenMP_CXX)
 
 if(ADM_HAS_MPI)
   target_compile_definitions(adm_kernel PUBLIC ADM_HAS_MPI)

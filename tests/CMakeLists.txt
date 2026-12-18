@@ -873,3 +873,20 @@ target_compile_options(rpc_frame_echo PRIVATE -Wall -Wextra -Wpedantic -Werror)
 # 三次样条基础设施（wave-18/A1，ADR-0058 D2）：1D 标量/向量值 + 3D 张量积。
 # 纯标量、无通信（MPI 构建下 2 rank 重跑同一逻辑，文件/结果与 rank 数无关）。
 adm_add_unit_test(cubic_spline_test)
+
+# 盒求积核（wave-21/W1，ADR-0060 D2/D3/D10/D11）：格点无关批量加权内积 ⟨f|g⟩=Σ conj(f)·g·w。
+# 合成点+权重精确整数锚点（常数/线性/二次/共轭约定/分配律）+ 多盒批 vs 单盒逐位 + 负例形状拒绝
+# + 集体守卫（rank 间盒数不一致/对端局部非法均全 rank 一致抛）+ MPI 结果全 rank 可见且与串行
+# 逐位一致（mpirun -n 2/4 变体；探针行供 tests/python/test_box_quadrature_mpi.py 对拍 numpy）。
+adm_add_unit_test(box_quadrature_test)
+if(ADM_HAS_MPI)
+  add_test(NAME box_quadrature_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:box_quadrature_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(box_quadrature_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
+    TIMEOUT 300)
+  set_tests_properties(box_quadrature_test_mpi2 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
+    TIMEOUT 300)
+endif()

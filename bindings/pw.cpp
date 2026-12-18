@@ -2,16 +2,116 @@
 #include <cstddef>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
+#include <span>
+#include <string>
+#include <vector>
 
 #include "adm/core/buffer.h"
+#include "adm/parallel/communication_domain.h"
+#include "adm/pw/box_quadrature.h"
 #include "adm/pw/planewave_parallel_mapping.h"
 
 #include "array_bridge.h"
 #include "bindings.h"
+#include "span_bridge.h"
 
 namespace py = pybind11;
 
 namespace adm::binding {
+namespace {
+
+using Complex = std::complex<double>;
+
+// 每盒点集：(npt, 3) C 连续 float64 → 平铺 span（3·npt）。零拷贝；逐项查维度/连续性。
+std::vector<std::span<const double>> box_points(const py::handle& sequence, const char* name) {
+    if (!py::isinstance<py::list>(sequence) && !py::isinstance<py::tuple>(sequence)) {
+        throw py::type_error(std::string(name) +
+                             " 必须是 list 或 tuple（逐项 (npt, 3) numpy 数组）");
+    }
+    const py::sequence items = py::reinterpret_borrow<py::sequence>(sequence);
+    std::vector<std::span<const double>> spans;
+    spans.reserve(static_cast<std::size_t>(items.size()));
+    for (const py::handle& item : items) {
+        py::array array = checked_array(item, py::dtype::of<double>(), name);
+        if (array.ndim() != 2 || array.shape(1) != 3) {
+            throw py::value_error(std::string(name) + " 的每一项必须是 (npt, 3) 二维数组");
+        }
+        spans.push_back(
+            {static_cast<const double*>(array.data()), static_cast<std::size_t>(array.size())});
+    }
+    return spans;
+}
+
+// 标量档探测（dtype 单一维分派）：返回 0 = float64、1 = complex128、-1 = 空表（无标量可依）。
+// 逐项校验由后续 const_flat_spans 完成；此处只看首项 dtype，拒绝隐式转换。
+int sequence_scalar_kind(const py::handle& sequence, const char* name) {
+    if (!py::isinstance<py::list>(sequence) && !py::isinstance<py::tuple>(sequence)) {
+        throw py::type_error(std::string(name) + " 必须是 list 或 tuple（逐项 numpy 数组）");
+    }
+    const py::sequence items = py::reinterpret_borrow<py::sequence>(sequence);
+    if (items.size() == 0) {
+        return -1;
+    }
+    const py::handle first = items[0];
+    if (!py::isinstance<py::array>(first)) {
+        throw py::type_error(std::string(name) + " 的每一项必须是 numpy 数组");
+    }
+    const py::array array = py::reinterpret_borrow<py::array>(first);
+    if (array.dtype().is(py::dtype::of<double>())) {
+        return 0;
+    }
+    if (array.dtype().is(py::dtype::of<Complex>())) {
+        return 1;
+    }
+    throw py::type_error(std::string(name) +
+                         " 的 dtype 必须是 float64 或 complex128（不做隐式转换）");
+}
+
+// f_values 与 g_values 必须同标量档（float64 或 complex128）；两表皆空按 float64 档（空批）。
+bool scalar_is_complex(const py::handle& f_values, const py::handle& g_values) {
+    const int f_kind = sequence_scalar_kind(f_values, "f_values");
+    const int g_kind = sequence_scalar_kind(g_values, "g_values");
+    if (f_kind >= 0 && g_kind >= 0 && f_kind != g_kind) {
+        throw py::type_error("f_values 与 g_values 的 dtype 必须一致（float64 或 complex128）");
+    }
+    return f_kind == 1 || g_kind == 1;
+}
+
+template <typename Scalar>
+py::array_t<Scalar> integrate_scalar(const BoxQuadrature& quadrature, const py::handle& points,
+                                     const py::handle& weights, const py::handle& f_values,
+                                     const py::handle& g_values) {
+    const std::vector<std::span<const double>> point_spans = box_points(points, "points");
+    const std::vector<std::span<const double>> weight_spans =
+        const_flat_spans<double>(weights, "weights");
+    const std::vector<std::span<const Scalar>> f_spans =
+        const_flat_spans<Scalar>(f_values, "f_values");
+    const std::vector<std::span<const Scalar>> g_spans =
+        const_flat_spans<Scalar>(g_values, "g_values");
+    if (point_spans.size() != weight_spans.size() || f_spans.size() != weight_spans.size() ||
+        g_spans.size() != weight_spans.size()) {
+        throw py::value_error(
+            "points/weights/f_values/g_values 的盒数必须一致（实际 " +
+            std::to_string(point_spans.size()) + "/" + std::to_string(weight_spans.size()) + "/" +
+            std::to_string(f_spans.size()) + "/" + std::to_string(g_spans.size()) + "）");
+    }
+    std::vector<BoxQuadratureView<Scalar>> boxes(weight_spans.size());
+    for (std::size_t box_index = 0; box_index < boxes.size(); ++box_index) {
+        boxes[box_index] =
+            BoxQuadratureView<Scalar>{point_spans[box_index], weight_spans[box_index],
+                                      f_spans[box_index], g_spans[box_index]};
+    }
+    py::array_t<Scalar> results = zeroed_array<Scalar>(boxes.size());
+    const std::span<const BoxQuadratureView<Scalar>> box_span(boxes);
+    const std::span<Scalar> result_span(results.mutable_data(), boxes.size());
+    {
+        py::gil_scoped_release release;
+        integrate_boxes(quadrature, box_span, result_span);
+    }
+    return results;
+}
+
+} // namespace
 
 void expose_pw(py::module_& scope) {
     // T003：每 k 点已枚举平面波索引集（纯索引/映射；不含物理量、不含划分）。
@@ -77,6 +177,40 @@ void expose_pw(py::module_& scope) {
            std::size_t nb, std::size_t npol) { return buffer_covers_wfc(buf, map, nb, npol); },
         py::arg("buffer"), py::arg("map"), py::arg("nb"), py::arg("npol"),
         "同上；本重载接受 complex128 buffer（波函数系数）。");
+
+    // wave-21/W1（ADR-0060 D2/D11）：格点无关的批量加权内积核。Integrator 式句柄持通讯域引用
+    // （keep_alive 保活）+ free function integrate_boxes；入参零拷贝、出参新数组、计算段放 GIL。
+    py::class_<BoxQuadrature>(
+        scope, "BoxQuadrature",
+        "盒求积的 Integrator 式资源句柄（ADR-0060 D11）：只持 CommunicationDomain 引用"
+        "（非拥有，keep_alive 保活），领域行为是 free function integrate_boxes。"
+        "句柄不承诺跨 clean/重 setup 存活。")
+        .def(
+            py::init<const CommunicationDomain&>(), py::arg("comm"), py::keep_alive<1, 2>(),
+            "用通讯域构造（serial 构建下为单 rank mock 域；被引用域须活过句柄，keep_alive 保证）。")
+        .def_property_readonly("domain", &BoxQuadrature::domain,
+                               py::return_value_policy::reference_internal,
+                               "所持通讯域引用（非拥有；返回同一 Python 对象）。");
+
+    scope.def(
+        "integrate_boxes",
+        [](const BoxQuadrature& quadrature, const py::handle& points, const py::handle& weights,
+           const py::handle& f_values, const py::handle& g_values) -> py::object {
+            if (scalar_is_complex(f_values, g_values)) {
+                return integrate_scalar<Complex>(quadrature, points, weights, f_values, g_values);
+            }
+            return integrate_scalar<double>(quadrature, points, weights, f_values, g_values);
+        },
+        py::arg("quadrature"), py::arg("points"), py::arg("weights"), py::arg("f_values"),
+        py::arg("g_values"),
+        "格点无关的批量加权内积：results[box] = Σ conj(f)·g·w（**共轭第一参数**）。\n"
+        "points = list[(npt, 3) float64]、weights = list[(npt,) float64]、f_values/g_values =\n"
+        "list[(npt,) float64 或 complex128，两表同档]；四表盒数一致且逐盒点数一致（核内校验，\n"
+        "不符 ValueError）。点坐标只做点数一致性校验（内积与坐标无关，格点构造归 setup）。\n"
+        "入参零拷贝借用（checked_array：非 numpy / dtype 不符 / 非 C 连续即异常，不隐式拷贝）；\n"
+        "返回**新分配**的 (nbox,) 数组（float64 或 complex128，与环境 rank 数无关：MPI 轨结果\n"
+        "全 rank 可见）。计算段释放 GIL；主机线程按 OMP_NUM_THREADS（thread_policy 配额出口），\n"
+        "不接受线程数形参。");
 }
 
 } // namespace adm::binding

@@ -247,6 +247,8 @@ prepare_parallel_phase() {
 #: gate 阶段串行单跑。顶层 GPU 文件与 test_gpu_session/ 同理——cupy 环境里多 worker 会抢
 #: 同一块 RTX 5060，故一并钉在串行阶段；abk-py 无 cupy 时四个顶层 GPU-only 文件在阶段 3
 #: 显式声明跳过（缺可选依赖 cupy），其余目标照常严格跑（真 GPU 覆盖在 abk-gpu 轨）。
+#: test_box_quadrature_mpi.py（wave-21/W1）spawn `mpirun -n 1/2/4` 跑 C++ MPI 构建的
+#: box_quadrature_test 与带 OMP_NUM_THREADS 的 Python 子进程，故进串行组。
 subprocess_dirs=(
     tests/python/test_mpi_session
     tests/python/test_box_comm.py
