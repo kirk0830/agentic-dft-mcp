@@ -284,6 +284,77 @@ class LintNamingTest(unittest.TestCase):
         )
         self.assert_clean(self.run_lint([path]))
 
+    # --- Python D5 豁免（ADR-0060 D5）：私有前导单下划线 / dunder / 测试函数名 ---
+
+    def test_python_private_leading_underscore_allowed(self) -> None:
+        path = self.write_source(
+            "def _helper_value(rho):\n"
+            "    return rho\n",
+            name="sample.py",
+        )
+        self.assert_clean(self.run_lint([path]))
+
+    def test_python_dunder_allowed(self) -> None:
+        self.write_registry(dict(FIXTURE_ABBREVIATIONS, init="initial"))
+        path = self.write_source(
+            "class Holder:\n"
+            "    def __init__(self, rho):\n"
+            "        self.rho = rho\n",
+            name="sample.py",
+        )
+        self.assert_clean(self.run_lint([path]))
+
+    def test_python_test_function_name_exempts_length_and_underscores(self) -> None:
+        # tests/ 下 test_* 豁免总长（>32）与下划线数（>3）硬上限；仍须语义自明。
+        tests_dir = self.root / "tests"
+        tests_dir.mkdir()
+        path = tests_dir / "test_sample.py"
+        path.write_text(
+            "def test_this_is_a_very_long_descriptive_test_name(rho):\n"
+            "    return rho\n",
+            encoding="utf-8",
+        )
+        self.assert_clean(self.run_lint([path]))
+
+    def test_python_non_test_long_name_still_reported(self) -> None:
+        # 豁免只限 tests/ 下的 test_*：同名的非测试文件仍按总长违规报出。
+        path = self.write_source(
+            "def test_this_is_a_very_long_descriptive_test_name(rho):\n"
+            "    return rho\n",
+            name="sample.py",
+        )
+        self.assert_detected(
+            self.run_lint([path]),
+            "naming-total-length",
+            "test_this_is_a_very_long_descriptive_test_name",
+        )
+
+    def test_python_double_leading_non_dunder_reported(self) -> None:
+        path = self.write_source(
+            "def __double(rho):\n"
+            "    return rho\n",
+            name="sample.py",
+        )
+        self.assert_detected(self.run_lint([path]), "naming-underscore-form", "__double")
+
+    def test_python_continuous_underscore_reported(self) -> None:
+        path = self.write_source(
+            "def calc__rho(rho):\n"
+            "    return rho\n",
+            name="sample.py",
+        )
+        self.assert_detected(self.run_lint([path]), "naming-underscore-form", "calc__rho")
+
+    def test_python_non_test_underscore_count_reported(self) -> None:
+        path = self.write_source(
+            "def calc_rho_from_wfc_spin(rho):\n"
+            "    return rho\n",
+            name="sample.py",
+        )
+        self.assert_detected(
+            self.run_lint([path]), "naming-underscore-count", "calc_rho_from_wfc_spin"
+        )
+
     # --- 豁免 -----------------------------------------------------------------
 
     def test_nolint_with_reason_and_registration_suppresses(self) -> None:

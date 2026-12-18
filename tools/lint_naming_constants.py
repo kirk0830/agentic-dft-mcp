@@ -55,22 +55,26 @@ CHECK_EXEMPT_STALE = "naming-exemption-stale"
 #: `byte_count`/`byte_start`（字节偏移）、`wait_exit`、`ping`（PING/PONG 探活）、`try_fetch`
 #: 都是完整英文词/通用术语，按本文档 §4 补进本表，不登记为缩写（同 批20 对 ≤4 字普通
 #: 英文词"不登记、改全称"的相反侧：这里没有更短的全称可改，且它们是语言事实而非领域缩写）。
+#: 补录记录：`run`/`gate`/`fake`/`sink`/`log`/`flag`（wave-21/R3）—— 完整英文词，非缩写；
+#: `run_lifecycle`（生命周期驱动）、`test_data_plane_gate`（门测试）、`fake_popen`（测试替身）、
+#: `sink`（排空写入目标）、`log`（输出日志容器）、`local_flag`/`sum_flag`（R1 工作树改动）均是
+#: 通用英文词，故补进本表而非注册表。
 PLAIN_SHORT_WORDS = frozenset(
     """
     all am an and any are area as at atom auto back bad band base be best body both
     box by calc call case cell code copy core cost data do done down drop each edge
     else even ever fast few file fill find first fit flat form four free from full
     go grid grow half head here hide hold home if in into is it item join keep key
-    kind last late left less like line link list load long loop main make many map
+    kind last late left less like line link list load log long loop main make many map
     mark mask mass math me mix mode more most move much must my name near need new
     next no node none norm note of old on one only open or over pair part pass path
-    pick plan pull pure push rank rate read real rest root row same save seed self
-    send show side sign size slab slot slow so some sort spin step stop sum swap tag
+    pick plan pull pure push rank rate read real rest root row run same save seed self
+    send show side sign sink size slab slot slow so some sort spin step stop sum swap tag
     tail take test text than that them then they this tie time to told tool trip true
     turn two type unit up upon us use used user very view wait want wave we well were
     what when will with word work year zero
     flux six gap plus trap term sine per
-    byte exit ping try
+    byte exit ping try fake gate flag
     """.split()
 )
 

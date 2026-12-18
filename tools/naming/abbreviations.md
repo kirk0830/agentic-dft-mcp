@@ -366,3 +366,26 @@ wire field_id/op 整数值、golden 帧内容与 `tests/data/rpc_frames/` 的 `"
 | 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
 |---|---|---|---|---|
 | wfn | wavefunction (real-space values) | 实空间波函数场值（盒格点 / slab 上的 u(r)）：`wfn_slab`、`test_atom_box.py` 的 `wfn`；与 `wfc`（倒空间系数）区分 | 已登记 | 批30：wave-18/B1；盒内核输入记号（ADR-0058 阶段 A/B 同源） |
+
+## 批31（wave-21/R3：ADR-0060 D11 定名 vloc_sr/vloc_lr + server 测试标准缩写批登记）——implementor 依卡登记，待编排者验收
+
+- **`sr`/`lr`（ADR-0060 D11 用户 2026-12-18 第三轮裁决定名）**：表达式扩展新 kind 定名
+  `vloc_sr` / `vloc_lr`（禁 short/long 全词版，卡面要求登记缩写注册表）。碰撞检查：本表
+  `sr`/`lr` 无既有语义占用（`grep '^| *sr *|'` / `'^| *lr *|'` 零命中），全仓标识符侧亦无
+  既有 `_sr`/`_lr` 语义（仅本次 `vloc_sr`/`vloc_lr` 计划使用）；`vloc` 已登记（局域势），
+  `sr`/`lr` 各补距离区间语义，一缩写一语义不碰撞。
+- **`atol`/`rng`/`tmp`（默认门 tests/server_*.py 14 问题修复）**：三者均为标准 pytest /
+  科学计算缩写（`numpy.isclose(atol=...)` / `numpy.random.Generator` / pytest 内建
+  `tmp_path` 夹具），按卡「标准 pytest/科学计算缩写可批量登记」登记；`tmp_path` 是 pytest
+  注入的夹具名，改名即断夹具注入，故必须登记而非改名。碰撞检查：本表 `atol`/`rng`/`tmp`
+  零命中（`tmp` 仅在 lint_naming_constants.py 注释里作为"不放 PLAIN_SHORT_WORDS"的反例提到，
+  非语义占用），全仓标识符侧无冲突语义。`rng` 是随机数生成器（不是 range）；`atol` 是绝对
+  容差（与已登记 `tol` 区分：`tol` 通用数值容差，`atol` 是测试断言的绝对容差参数名）。
+
+| 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
+|---|---|---|---|---|
+| sr | short-range | 短程：`vloc_sr`（表达式扩展内置 kind，短程局域势；ADR-0060 D11 用户裁决定名，禁 `short` 全词版） | 已登记 | 批31：ADR-0060 D11；碰撞检查：本表/全仓无既有 `sr` 语义占用；与 `vloc` 组合 |
+| lr | long-range | 长程：`vloc_lr`（表达式扩展内置 kind，长程局域势；ADR-0060 D11 用户裁决定名，禁 `long` 全词版） | 已登记 | 批31：ADR-0060 D11；与 `sr` 成对；碰撞检查：本表/全仓无既有 `lr` 语义占用 |
+| atol | absolute tolerance | 测试断言的绝对容差参数：`server_hot_numeric_test.py` 的 `assert_close(..., atol=...)` / `assert_field_close(..., atol=...)`（沿用 `numpy.isclose` 参数名） | 已登记 | 批31：wave-21/R3 默认门修复；标准科学计算缩写（numpy.isclose 参数名）；与 `tol`（通用数值容差）区分：atol 是测试断言专用绝对容差 |
+| rng | random number generator | 随机数生成器实例：`server_hot_support.py` 的 `noise(rng, shape)` 形参（`numpy.random.Generator`） | 已登记 | 批31：wave-21/R3 默认门修复；标准 numpy 缩写（非 range 缩写）；语义唯一无碰撞 |
+| tmp | temporary | 临时目录/文件：pytest 内建夹具 `tmp_path`（`server_integration_test.py` 等测试形参，pytest 注入名不可改） | 已登记 | 批31：wave-21/R3 默认门修复；标准 pytest 缩写（夹具 `tmp_path`）；改全称会断 pytest 夹具注入，故登记 |

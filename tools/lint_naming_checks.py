@@ -88,11 +88,39 @@ def snake_segments(name: str) -> list[str]:
     return [part for part in name.split("_") if part]
 
 
-def effective_name(decl: Decl) -> str:
-    """去掉私有成员尾 `_`：它不参与长度与下划线计数。"""
-    if decl.kind in ("variable",) and len(decl.name) > 1 and decl.name.endswith("_"):
-        return decl.name[:-1]
-    return decl.name
+def effective_name(decl: Decl, source: SourceFile | None = None) -> str:
+    """去掉语言约定的私有标记：C++ 变量尾 `_`、Python 单前导 `_`。
+
+    私有标记不参与长度与下划线计数（RULES §3 / ADR-0060 D5）；Python 双前导（非 dunder）
+    与 dunder 不在此剥离，由 `check_decl` 分别按违规与豁免处理。
+    """
+    name = decl.name
+    if decl.kind == "variable" and len(name) > 1 and name.endswith("_"):
+        return name[:-1]
+    if (
+        source is not None
+        and source.path.suffix == ".py"
+        and len(name) > 1
+        and name.startswith("_")
+        and not name.startswith("__")
+    ):
+        return name[1:]
+    return name
+
+
+def is_dunder(name: str) -> bool:
+    """Python dunder（双前后下划线，如 `__init__`）；ADR-0060 D5 允许。"""
+    return len(name) > 4 and name.startswith("__") and name.endswith("__")
+
+
+def is_test_function(decl: Decl, source: SourceFile) -> bool:
+    """`tests/` 下的 Python `test_*` 函数：豁免总长/下划线数硬上限（ADR-0060 D5）。"""
+    return (
+        source.path.suffix == ".py"
+        and decl.kind == "function"
+        and decl.name.startswith("test_")
+        and "tests" in source.path.parts
+    )
 
 
 def is_plain_word(segment: str) -> bool:
@@ -104,14 +132,17 @@ def is_plain_word(segment: str) -> bool:
 
 
 def check_decl(decl: Decl, source: SourceFile, registered: frozenset) -> list[Finding]:
-    name = effective_name(decl)
+    is_python = source.path.suffix == ".py"
+    dunder = is_python and is_dunder(decl.name)
+    test_function = is_test_function(decl, source)
+    name = effective_name(decl, source)
     path, line, column = source.locate(decl.offset)
     findings: list[Finding] = []
 
     def report(check: str, message: str) -> None:
         findings.append(Finding(path, line, column, check, decl.name, message))
 
-    if len(name) > MAX_TOTAL_LEN:
+    if len(name) > MAX_TOTAL_LEN and not test_function:
         report(CHECK_TOTAL_LEN, f"总长 {len(name)} > {MAX_TOTAL_LEN}")
 
     if decl.kind == "type":
@@ -125,8 +156,21 @@ def check_decl(decl: Decl, source: SourceFile, registered: frozenset) -> list[Fi
         report(CHECK_SEGMENT_LEN, f"段 {detail} 超过 {MAX_SEGMENT_LEN} 字符")
 
     if decl.kind == "type":
-        if "_" in decl.name:
+        if is_python:
+            # 单前导 `_`（私有标记）已由 effective_name 剥离；其余位置仍禁下划线。
+            if "_" in name:
+                report(CHECK_UNDERSCORE_FORM, "PascalCase 类型名不得含下划线")
+        elif "_" in decl.name:
             report(CHECK_UNDERSCORE_FORM, "PascalCase 类型名不得含下划线")
+    elif dunder:
+        pass  # Python dunder（__init__ 等）允许：不查下划线形态/数量（ADR-0060 D5）。
+    elif is_python:
+        if name.startswith("__"):
+            report(CHECK_UNDERSCORE_FORM, "禁止双前导下划线（非 dunder）")
+        elif "__" in name:
+            report(CHECK_UNDERSCORE_FORM, "禁止连续下划线")
+        if not test_function and name.count("_") > MAX_UNDERSCORES:
+            report(CHECK_UNDERSCORE_COUNT, f"下划线 {name.count('_')} 个 > {MAX_UNDERSCORES}")
     else:
         if len(name) >= 2 and name.startswith("_"):
             report(CHECK_UNDERSCORE_FORM, "禁止前导下划线")
