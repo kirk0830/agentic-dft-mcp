@@ -236,6 +236,8 @@ CUDA event 实测的 `device_ms`），`performance_report` 把这些计量机械
 
 adm v0.1.0 完全由 Qoder 开源支持项目支持完成。
 
+v0.1.2 由 Paratera（并行科技）与 CCF（中国计算机学会）共同支持。
+
 ## 6. 文档地图
 
 | 主题 | 文件 |
