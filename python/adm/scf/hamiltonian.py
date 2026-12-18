@@ -42,6 +42,7 @@ block Davidson 是 wave-4/02-03）、``run_scf`` 集成（wave-4/04）。
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -49,14 +50,19 @@ import numpy as np
 from .hamiltonian_gpu import calc_kb_factorization
 from .planewave import fft_g_to_grid, fft_grid_to_g
 
+if TYPE_CHECKING:  # 仅类型标注：atom_box 在模块顶层 import 本模块，顶层反向 import 会成环
+    from .atom_box import AtomBox, OperatorDescription
+
 __all__ = [
     "calc_kb_factorization",
+    "calc_vloc_range_separated",
     "hpsi",
     "hpsi_kb",
     "hpsi_kb_blocks",
     "hpsi_kinetic",
     "hpsi_potential",
     "hpsi_vloc_vh_vxc",
+    "hpsi_vloc_with_range_separation",
 ]
 
 
@@ -147,6 +153,172 @@ def hpsi_vloc_vh_vxc(coefficients, vloc_g, vh_g, vxc_g, sphere_index, grid_shape
     """
     total = np.add(np.add(np.asarray(vloc_g), np.asarray(vh_g)), np.asarray(vxc_g))
     return hpsi_potential(coefficients, total, sphere_index, grid_shape)
+
+
+def calc_vloc_range_separated(
+    vloc_radial: np.ndarray,
+    mesh: np.ndarray,
+    rc: float,
+    positions: np.ndarray,
+    g_cart: np.ndarray,
+    volume: float,
+    mesh_shape: tuple[int, int, int],
+    mesh_spacing: tuple[float, float, float],
+    cell_lengths: tuple[float, float, float],
+    eta: float = 15.0,
+) -> dict[str, object]:
+    """范围分离局域势的准备（wave-18/D2）：短程算子 + 长程倒空间表示。
+
+    纯编排，物理与数值全部复用 D1（:mod:`adm.scf.range_separation`）：
+    :func:`adm.scf.range_separation.separate_potential_range` 按 Wang mask 把 ``v_loc(r)`` 分成
+    短程/长程两部分 → :func:`adm.scf.range_separation.build_vloc_short_operator` 把小盒格点上的
+    ``v_loc_short`` 装成 ``OperatorDescription``（``l_channels = [0]``，三次样条插值）→
+    :func:`adm.scf.range_separation.calc_vloc_long_g` 给出
+    ``V_long(G) = (4π/Ω)·S(G)·∫v_long(r)j₀(|G|r)r²dr``。
+
+    **卡片签名的两处补齐（与 D1 模块文档同款：签名缺口按既有口径补必填入参/内部构造）**：
+
+    1. 卡片签名缺 ``boxes`` 与 ``species_index``：零尾巴合成势是「单物种共享径向表、统一 ``rc``」
+       口径，故小盒由 ``positions + rc + mesh 几何`` 内部构造（``build_atom_boxes``，
+       ``rc_by_species = [rc]``、物种号全 0），``calc_vloc_long_g`` 的 ``species_index`` 同样传全 0
+       （单一共享径向表下不区分物种，仅作形状校验）。调用方交给
+       :func:`hpsi_vloc_with_range_separation` 的 ``boxes`` 须用同一
+       ``（positions, rc, mesh_shape, mesh_spacing, cell_lengths）`` 构造——否则盒格点数不符，
+       ``atom_box_apply`` 的 ``_box_values`` 会报 ``ValueError``。
+    2. 卡片注记「``g_cart`` 为 ``(ng, 3)``」「``vloc_long_g`` 为 ``(npt,)`` 全网格（球外补零）」：
+       逐值等价硬门要求 ``g_cart`` 是**完整 FFT 网格**的 ``(npt, 3)`` 倒格矢（同
+       ``enumerate_planewaves(...)["g_cart"]``），返回的 ``vloc_long_g`` 是 ``(npt,)`` **全网格值**
+       （球外分量不清零）。实测（单原子、立方胞 10 Bohr、``v_loc(r) = −exp(−r²)``、``rc = 4``、
+       ``η = 15``）：若长程势只保留球内分量并按球外补零，``hpsi`` 相对原始路径的误差在
+       ``Ecut = 10/15/20/30 Ry`` 分别是 ``3.1e-4 / 8.4e-5 / 2.3e-5 / 1.1e-6``（破 1e-7 硬门且随
+       ``Ecut`` 漂移两个量级）；而完整网格长程势为 ``1.1e-11 / 1.1e-11 / 1.0e-11 / 7.7e-12``
+       （不随 ``Ecut`` 漂移）。原因：倒空间矩阵元 ``V(G_i−G_j)`` 的差矢可达 ``2G_max``，落在
+       波函数球外，截断会静默丢掉这些矩阵元。
+
+    Args
+        vloc_radial: (mesh_count,) 径向局域势 ``v_loc(r)``（Hartree；零尾巴合成势，如
+            ``−exp(−r²)``，不接真实 UPF）。
+        mesh: (mesh_count,) 径向网格 ``r``（Bohr；严格递增、长度 ≥ 4，见
+            :func:`adm.scf.atom_box.build_mask`）。
+        rc: 分离半径 ``r_c``（Bohr；小盒半径同取此值，须罩住短程势支撑）。
+        positions: (natom, 3) 原子位置（Bohr）。
+        g_cart: (npt, 3) 完整 FFT 网格倒格矢（Bohr⁻¹；``npt = prod(mesh_shape)``）。
+        volume: 晶胞体积（Bohr³，须为正）。
+        mesh_shape: 全局网格形状 ``(nx, ny, nz)``。
+        mesh_spacing: 格距 ``(dx, dy, dz)``（Bohr；须满足 ``mesh_spacing·mesh_shape = cell_lengths``）。
+        cell_lengths: 晶胞长 ``(Lx, Ly, Lz)``（Bohr，正交胞；阶段 A 边界同 D1）。
+        eta: Wang mask ``η = q_c·r_c``（默认 15）。
+
+    Returns
+        ``{'vloc_short_op': OperatorDescription, 'vloc_long_g': (npt,) complex128}``：
+        短程算子（``l_channels = [0]``、``apply_mask = False``）与长程势的完整网格 ``V_long(G)``。
+
+    Raises
+        ValueError: ``g_cart`` 非完整网格 ``(npt, 3)``、``mesh_shape`` 非法、径向表/位置/体积
+            非法，或 mesh 与胞长几何不自洽（来自 D1 各函数的既有校验）。
+    """
+    from .range_separation import (  # noqa: PLC0415（避开 hamiltonian ↔ range_separation 导入环）
+        build_vloc_short_operator,
+        calc_vloc_long_g,
+        separate_potential_range,
+    )
+
+    vectors = _full_grid_vectors(g_cart, mesh_shape)
+    boxes = _uniform_radius_boxes(positions, rc, mesh_shape, mesh_spacing, cell_lengths)
+    sites = np.asarray(positions, dtype=np.float64)
+    species = np.zeros(sites.shape[0], dtype=np.int32)
+    vloc_short, vloc_long = separate_potential_range(vloc_radial, mesh, rc, eta=eta)
+    short_op = build_vloc_short_operator(
+        vloc_short, mesh, boxes, mesh_shape, mesh_spacing, cell_lengths
+    )
+    long_g = calc_vloc_long_g(
+        vloc_long, mesh, np.linalg.norm(vectors, axis=1), sites, species, volume, vectors
+    )
+    return {"vloc_short_op": short_op, "vloc_long_g": long_g}
+
+
+def hpsi_vloc_with_range_separation(
+    wfn_g: np.ndarray,
+    vloc_range_sep: dict[str, object],
+    boxes: Sequence[AtomBox],
+    session: object,
+) -> np.ndarray:
+    """范围分离局域势作用：消费 :func:`calc_vloc_range_separated` 的输出。
+
+    薄编排，数值路径一字不改地交给 D1 的
+    :func:`adm.scf.range_separation.hpsi_vloc_range_separated`：短程走小盒实空间乘
+    （``atom_box_apply`` l=0 路径 → ``fft_grid_to_g`` 取球内），长程走倒空间 FFT
+    （``hpsi_potential``，即 ``V_long(G_i−G_j)·ψ_j``），两项在 G 表象相加。
+
+    Args
+        wfn_g: (nbands, ng) 或 (ng,) 球内 G 系数（阶段 A 仅 Γ 点 / 正交胞）。
+        vloc_range_sep: :func:`calc_vloc_range_separated` 的返回 dict，须含键
+            ``'vloc_short_op'``（``OperatorDescription``）与 ``'vloc_long_g'``（(npt,) 或 (ng,)）。
+        boxes: 小盒列表（``build_atom_boxes`` 输出；须与准备时同一 ``（positions, rc, 几何）``）。
+        session: ``adm.session.Session``（阶段 A 仅串行 threads 轨；用途同
+            :func:`adm.scf.range_separation.hpsi_vloc_range_separated`）。
+
+    Returns
+        与 ``wfn_g`` 同形（批量 ``(nbands, ng)``；一维入参 squeeze 回 ``(ng,)``）的 vloc 贡献
+        （Hartree）。
+
+    Raises
+        TypeError: ``vloc_range_sep`` 不是 dict。
+        ValueError: dict 缺 ``'vloc_short_op'`` / ``'vloc_long_g'`` 键，或 ``wfn_g``/算子/势
+            形状非法（来自 D1 的既有校验）。
+    """
+    if not isinstance(vloc_range_sep, dict):
+        raise TypeError(
+            f"vloc_range_sep 须为 calc_vloc_range_separated 的返回 dict，收到 {type(vloc_range_sep)}"
+        )
+    missing = [key for key in ("vloc_short_op", "vloc_long_g") if key not in vloc_range_sep]
+    if missing:
+        raise ValueError(
+            f"vloc_range_sep 缺键 {missing}（须为 calc_vloc_range_separated 的输出）"
+        )
+    from .range_separation import hpsi_vloc_range_separated  # noqa: PLC0415（导入环同上）
+
+    return hpsi_vloc_range_separated(
+        wfn_g, vloc_range_sep["vloc_short_op"], vloc_range_sep["vloc_long_g"], boxes, session
+    )
+
+
+def _full_grid_vectors(g_cart: np.ndarray, mesh_shape: Sequence[int]) -> np.ndarray:
+    """``g_cart`` 规整成完整 FFT 网格的 ``(npt, 3)`` 倒格矢；形状不符即 ``ValueError``。
+
+    仅球内 G 的截断表示会丢掉 ``|G_i−G_j| > G_max`` 的势矩阵元（见
+    :func:`calc_vloc_range_separated`），故不接受球内切片。
+    """
+    shape = tuple(int(count) for count in mesh_shape)
+    if len(shape) != 3 or min(shape) <= 0:
+        raise ValueError(f"mesh_shape 须为三个正整数，收到 {mesh_shape}")
+    npt = int(np.prod(shape))
+    vectors = np.asarray(g_cart, dtype=np.float64)
+    if vectors.shape != (npt, 3):
+        raise ValueError(
+            f"g_cart 须为完整 FFT 网格的 (npt, 3) = ({npt}, 3) 倒格矢，收到 {vectors.shape}"
+            "（球内截断会丢掉差矢落在球外的势矩阵元，无法与原始路径逐值等价）"
+        )
+    return vectors
+
+
+def _uniform_radius_boxes(
+    positions: np.ndarray,
+    rc: float,
+    mesh_shape: Sequence[int],
+    mesh_spacing: Sequence[float],
+    cell_lengths: Sequence[float],
+) -> list[AtomBox]:
+    """单物种（统一截断半径 ``rc``）小盒（零尾巴合成势口径；薄包装 ``build_atom_boxes``）。"""
+    from .atom_box import build_atom_boxes  # noqa: PLC0415（atom_box 顶层 import 本模块）
+
+    sites = np.asarray(positions, dtype=np.float64)
+    if sites.ndim != 2 or sites.shape[1] != 3:
+        raise ValueError(f"positions 须为 (natom, 3)，收到 {sites.shape}")
+    species = np.zeros(sites.shape[0], dtype=np.int32)
+    return build_atom_boxes(
+        sites, np.array([float(rc)]), species, mesh_shape, mesh_spacing, cell_lengths
+    )
 
 
 def hpsi_kb(coefficients, kb_projectors, kb_coupling, volume):
