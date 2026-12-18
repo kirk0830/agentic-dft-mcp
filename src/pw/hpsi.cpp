@@ -109,7 +109,8 @@ void hpsi_kb(const CommunicationDomain& cd, std::span<const std::complex<double>
              std::size_t kb_rank, std::span<const std::span<const double>> kb_coupling_blocks,
              std::span<const std::size_t> kb_coupling_offsets, double volume,
              std::span<std::complex<double>> result, std::span<std::complex<double>> kb_overlap,
-             std::span<std::complex<double>> kb_projected) {
+             std::span<std::complex<double>> kb_projected,
+             std::span<const std::complex<double>> becp_input, bool becp_is_input) {
     assert(nband == 0 || coefficients.size() % nband == 0);
     const std::size_t ng = nband == 0 ? 0 : coefficients.size() / nband;
     assert(result.size() == coefficients.size() && "输出须与系数同形");
@@ -118,6 +119,8 @@ void hpsi_kb(const CommunicationDomain& cd, std::span<const std::complex<double>
            "C 须为逐物种块对角：块 κ 为 (rank_κ, rank_κ) 行主序 + 块偏移首尾相接至 kb_rank");
     assert(kb_overlap.size() >= kb_rank && "becp scratch 须至少 rank 长");
     assert(kb_projected.size() >= kb_rank && "C·becp scratch 须至少 rank 长");
+    assert((!becp_is_input || becp_input.size() == nband * kb_rank) &&
+           "注入 becp 须为 (nband, rank) 行主序");
     assert(volume > 0.0 && "体积必须为正（1/Ω 只在 KB 项乘一次）");
 
     // rank == 0（无投影子）与 nband == 0 都是"没有 KB 项"，两项都不必进循环。
@@ -129,23 +132,32 @@ void hpsi_kb(const CommunicationDomain& cd, std::span<const std::complex<double>
     for (std::size_t ib = 0; ib < nband; ++ib) {
         const std::complex<double>* band = coefficients.data() + ib * ng;
         std::complex<double>* band_out = result.data() + ib * ng;
-        // becp = P†ψ（(rank,)，逐带复用 scratch；conj 在 P 上是"ket 取 bra"的唯一正确位置）。
-        // G 分在各 rank ⇒ 这里先只累本 rank 的行（becp 的部分和），落在 kb_projected（归约 send）。
-        std::fill_n(kb_projected.data(), kb_rank, std::complex<double>{});
-        for (std::size_t ig = 0; ig < ng; ++ig) {
-            const std::complex<double>* projector_row = kb_projectors.data() + ig * kb_rank;
-            const std::complex<double> coefficient = band[ig];
-            for (std::size_t source = 0; source < kb_rank; ++source) {
-                kb_projected[source] += std::conj(projector_row[source]) * coefficient;
+        if (becp_is_input) {
+            // 注入缝（ADR-0058 D1 Layer 4a）：调用方已给全局 becp ⇒ 跳过 P†ψ 与全归约（唯一通信）。
+            // 拷进 kb_overlap 保持「kb_overlap = 全归约后 becp」的既有输出语义（C·becp 仍从它读，
+            // stress/forces 链也照旧消费它）；C·becp 与 P·x/Ω 两步一字不改。
+            const std::complex<double>* injected = becp_input.data() + ib * kb_rank;
+            std::copy_n(injected, kb_rank, kb_overlap.data());
+        } else {
+            // becp = P†ψ（(rank,)，逐带复用 scratch；conj 在 P 上是"ket 取 bra"的唯一正确位置）。
+            // G 分在各 rank ⇒ 这里先只累本 rank 的行（becp 的部分和），落在 kb_projected（归约
+            // send）。
+            std::fill_n(kb_projected.data(), kb_rank, std::complex<double>{});
+            for (std::size_t ig = 0; ig < ng; ++ig) {
+                const std::complex<double>* projector_row = kb_projectors.data() + ig * kb_rank;
+                const std::complex<double> coefficient = band[ig];
+                for (std::size_t source = 0; source < kb_rank; ++source) {
+                    kb_projected[source] += std::conj(projector_row[source]) * coefficient;
+                }
             }
+            // 跨 rank 求和得全局 becp（唯一通信；size() == 1 时是平凡拷贝）。缺了它，每个 rank 只会
+            // 看到自己那几个 G 的部分和，KB 项系统性偏小/偏大。
+            allreduce(cd, kb_projected.data(), kb_overlap.data(), kb_rank);
         }
-        // 跨 rank 求和得全局 becp（唯一通信；size() == 1 时是平凡拷贝）。缺了它，每个 rank 只会
-        // 看到自己那几个 G 的部分和，KB 项系统性偏小/偏大。
-        allreduce(cd, kb_projected.data(), kb_overlap.data(), kb_rank);
         // x = C·becp：C 是 rank×rank 的耦合，夹在两个投影子之间（顺序不可换，见头文件）。
         // 25f-4：C 以逐物种块对角给出（跨物种块外恒 0）⇒ 按块做小 GEMV（块内 source 升序，
-        // 与全矩阵走法的有效累加序逐位一致）。归约后 becp 已搬到 kb_overlap，故这里可以安全地
-        // 覆盖 kb_projected（同一块 rank 长缓冲复用）。
+        // 与全矩阵走法的有效累加序逐位一致）。becp 在 kb_overlap，故这里可以安全地覆盖
+        // kb_projected（同一块 rank 长缓冲复用）。
         for (std::size_t kappa = 0; kappa < kb_coupling_blocks.size(); ++kappa) {
             const std::size_t begin = kb_coupling_offsets[kappa];
             const std::size_t block_rank = kb_coupling_offsets[kappa + 1U] - begin;

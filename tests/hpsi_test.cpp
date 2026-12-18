@@ -493,10 +493,12 @@ void single_kb_blocks(std::span<const double> channel_coupling, std::size_t kb_r
     offsets = offset_storage;
 }
 
-void call_kb(const adm::CommunicationDomain& cd, const Case& test_case,
-             std::span<const Complex> coefficients, std::span<const Complex> projectors,
-             std::span<const double> channel_coupling, std::size_t nband, std::span<Complex> result,
-             std::span<Complex> kb_overlap, std::span<Complex> kb_projected) {
+void call_kb_with_becp(const adm::CommunicationDomain& cd, const Case& test_case,
+                       std::span<const Complex> coefficients, std::span<const Complex> projectors,
+                       std::span<const double> channel_coupling, std::size_t nband,
+                       std::span<Complex> result, std::span<Complex> kb_overlap,
+                       std::span<Complex> kb_projected, std::span<const Complex> becp_input,
+                       bool becp_is_input) {
     std::array<std::span<const double>, 1> block_storage{};
     std::array<std::size_t, 2> offset_storage{};
     std::span<const std::span<const double>> blocks;
@@ -504,7 +506,16 @@ void call_kb(const adm::CommunicationDomain& cd, const Case& test_case,
     single_kb_blocks(channel_coupling, test_case.entry->kb_rank, block_storage, offset_storage,
                      blocks, offsets);
     adm::hpsi_kb(cd, coefficients, nband, projectors, test_case.entry->kb_rank, blocks, offsets,
-                 test_case.golden.volume, result, kb_overlap, kb_projected);
+                 test_case.golden.volume, result, kb_overlap, kb_projected, becp_input,
+                 becp_is_input);
+}
+
+void call_kb(const adm::CommunicationDomain& cd, const Case& test_case,
+             std::span<const Complex> coefficients, std::span<const Complex> projectors,
+             std::span<const double> channel_coupling, std::size_t nband, std::span<Complex> result,
+             std::span<Complex> kb_overlap, std::span<Complex> kb_projected) {
+    call_kb_with_becp(cd, test_case, coefficients, projectors, channel_coupling, nband, result,
+                      kb_overlap, kb_projected, std::span<const Complex>{}, false);
 }
 
 void call_hpsi(const adm::CommunicationDomain& cd, Case& test_case,
@@ -684,6 +695,148 @@ TEST(HpsiTest, TermsMatchPythonReference) {
     if (checked == 0) {
         GTEST_SKIP() << "没有 P=" << cd.size() << " 的 Python 基准文件";
     }
+}
+
+// --- 硬门 2b：KB 注入缝（becp_is_input）—— 默认路径回归 + 注入路径跳过 P†ψ 并逐值等价 ----------
+// 列序契约：becp_input 的列序 = kb_projectors 的列序（AtomicRadialFlattenedMapping 的 KB 序），
+// 内核只按列位置消费、不重排；列序/数值的端到端对照由 Python 集成测试钉住。
+TEST(HpsiTest, KbBecpInjectionSeam) {
+    const adm::CommunicationDomain cd;
+    Case test_case;
+    if (!load_case("si_k", cd, test_case)) {
+        GTEST_SKIP() << "缺少 P=" << cd.size() << " 的 si_k 基准文件";
+    }
+    const GoldenRank& entry = *test_case.entry;
+    const std::size_t nband = test_case.golden.nband;
+    const std::size_t kb_rank = entry.kb_rank;
+    const std::size_t ng = entry.ng;
+    ASSERT_GT(nband, 0U);
+    ASSERT_GT(kb_rank, 0U);
+    ASSERT_GT(ng, 0U);
+
+    // 逐带跑默认路径收集：kb_overlap 是逐带复用的 scratch ⇒ 每带的全局 becp 只能逐带取。
+    std::vector<Complex> default_result(nband * ng, Complex(0.0, 0.0));
+    std::vector<Complex> default_becp(nband * kb_rank, Complex(0.0, 0.0));
+    std::vector<Complex> band_result(ng);
+    std::vector<Complex> band_overlap(kb_rank);
+    std::vector<Complex> band_projected(kb_rank);
+    for (std::size_t ib = 0; ib < nband; ++ib) {
+        std::fill(band_result.begin(), band_result.end(), Complex(0.0, 0.0));
+        call_kb(cd, test_case, std::span<const Complex>(entry.coefficients.data() + ib * ng, ng),
+                const_span(entry.projectors), const_span(entry.channel_coupling), 1,
+                mutable_span(band_result), mutable_span(band_overlap),
+                mutable_span(band_projected));
+        std::copy(band_result.begin(), band_result.end(), default_result.begin() + ib * ng);
+        std::copy(band_overlap.begin(), band_overlap.end(), default_becp.begin() + ib * kb_rank);
+    }
+    double largest = 0.0;
+    EXPECT_LE(tolerance_ratio(mutable_span(default_result), const_span(entry.out_kb), GOLDEN_TOL,
+                              GOLDEN_FLOOR, largest),
+              1.0)
+        << "逐带默认路径应与 golden out_kb 一致，最大绝对差 " << largest;
+
+    std::vector<Complex> overlap(kb_rank);
+    std::vector<Complex> projected(kb_rank);
+
+    // (a) becp_is_input=false 时即使给了 becp_input 也必须走原流程（注入值被完全忽略）。
+    std::vector<Complex> ignored_input(nband * kb_rank, Complex(987.0, -654.0));
+    std::vector<Complex> regressed(nband * ng, Complex(0.0, 0.0));
+    call_kb_with_becp(cd, test_case, const_span(entry.coefficients), const_span(entry.projectors),
+                      const_span(entry.channel_coupling), nband, mutable_span(regressed),
+                      mutable_span(overlap), mutable_span(projected), const_span(ignored_input),
+                      false);
+    largest = 0.0;
+    EXPECT_LE(tolerance_ratio(mutable_span(regressed), const_span(default_result), GOLDEN_TOL,
+                              GOLDEN_FLOOR, largest),
+              1.0)
+        << "becp_is_input=false 时必须忽略 becp_input（最大绝对差 " << largest << "）";
+
+    // (b) becp_is_input=true + 注入默认路径的全局 becp ⇒ 结果与默认路径一致（C·becp / P·x 不变）。
+    std::vector<Complex> injected_default(nband * ng, Complex(0.0, 0.0));
+    call_kb_with_becp(cd, test_case, const_span(entry.coefficients), const_span(entry.projectors),
+                      const_span(entry.channel_coupling), nband, mutable_span(injected_default),
+                      mutable_span(overlap), mutable_span(projected), const_span(default_becp),
+                      true);
+    largest = 0.0;
+    EXPECT_LE(tolerance_ratio(mutable_span(injected_default), const_span(default_result),
+                              GOLDEN_TOL, GOLDEN_FLOOR, largest),
+              1.0)
+        << "注入全局 becp 应与默认路径一致（最大绝对差 " << largest << "）";
+    // kb_overlap 的输出语义（全归约后 becp）不变：注入路径结束时仍持末带 becp。
+    for (std::size_t column = 0; column < kb_rank; ++column) {
+        EXPECT_EQ(overlap[column], default_becp[(nband - 1U) * kb_rank + column])
+            << "注入路径的 kb_overlap 应等于注入的末带 becp，column=" << column;
+    }
+
+    // (c) 注入与 P†ψ 无关的合成 becp ⇒ 必须按 (1/Ω)·P·(C·becp_input) 直接重算。
+    std::vector<Complex> synthetic_becp(nband * kb_rank);
+    for (std::size_t ib = 0; ib < nband; ++ib) {
+        for (std::size_t column = 0; column < kb_rank; ++column) {
+            const std::size_t flat = ib * kb_rank + column;
+            synthetic_becp[flat] = Complex(std::sin(0.37 * static_cast<double>(flat + 1U)),
+                                           std::cos(0.53 * static_cast<double>(flat + 1U)));
+        }
+    }
+    std::vector<Complex> injected_result(nband * ng, Complex(0.0, 0.0));
+    call_kb_with_becp(cd, test_case, const_span(entry.coefficients), const_span(entry.projectors),
+                      const_span(entry.channel_coupling), nband, mutable_span(injected_result),
+                      mutable_span(overlap), mutable_span(projected), const_span(synthetic_becp),
+                      true);
+    const double inverse_volume = 1.0 / test_case.golden.volume;
+    std::vector<Complex> expected(nband * ng, Complex(0.0, 0.0));
+    for (std::size_t ib = 0; ib < nband; ++ib) {
+        const Complex* becp = synthetic_becp.data() + ib * kb_rank;
+        std::vector<Complex> coupled(kb_rank, Complex(0.0, 0.0));
+        for (std::size_t target = 0; target < kb_rank; ++target) {
+            Complex sum(0.0, 0.0);
+            for (std::size_t source = 0; source < kb_rank; ++source) {
+                sum += entry.channel_coupling[target * kb_rank + source] * becp[source];
+            }
+            coupled[target] = sum;
+        }
+        for (std::size_t ig = 0; ig < ng; ++ig) {
+            Complex sum(0.0, 0.0);
+            const Complex* projector_row = entry.projectors.data() + ig * kb_rank;
+            for (std::size_t target = 0; target < kb_rank; ++target) {
+                sum += projector_row[target] * coupled[target];
+            }
+            expected[ib * ng + ig] = sum * inverse_volume;
+        }
+    }
+    largest = 0.0;
+    EXPECT_LE(tolerance_ratio(mutable_span(injected_result), const_span(expected), GOLDEN_TOL,
+                              GOLDEN_FLOOR, largest),
+              1.0)
+        << "注入 becp 路径应等于 (1/Ω)·P·(C·becp_input)，最大绝对差 " << largest;
+
+    // 抗变异钉：把注入 becp 翻 2 倍 ⇒ 结果精确翻 2 倍（若内核忽视 becp_input 仍算 P†ψ，两次会
+    // 得到同一结果）；同时结果必须显著偏离默认路径。
+    std::vector<Complex> doubled_becp(synthetic_becp);
+    for (Complex& value : doubled_becp) {
+        value *= 2.0;
+    }
+    std::vector<Complex> doubled_result(nband * ng, Complex(0.0, 0.0));
+    call_kb_with_becp(cd, test_case, const_span(entry.coefficients), const_span(entry.projectors),
+                      const_span(entry.channel_coupling), nband, mutable_span(doubled_result),
+                      mutable_span(overlap), mutable_span(projected), const_span(doubled_becp),
+                      true);
+    std::vector<Complex> doubled_expected(injected_result.size());
+    for (std::size_t index = 0; index < injected_result.size(); ++index) {
+        doubled_expected[index] = 2.0 * injected_result[index];
+    }
+    largest = 0.0;
+    EXPECT_LE(tolerance_ratio(mutable_span(doubled_result), const_span(doubled_expected),
+                              GOLDEN_TOL, GOLDEN_FLOOR, largest),
+              1.0)
+        << "注入 becp 翻 2 倍应让结果翻 2 倍（最大绝对差 " << largest << "）";
+    double deviation_from_default = 0.0;
+    for (std::size_t index = 0; index < nband * ng; ++index) {
+        deviation_from_default = std::max(deviation_from_default,
+                                          std::abs(injected_result[index] - default_result[index]));
+    }
+    EXPECT_GT(deviation_from_default,
+              COLLAPSE_RATIO * std::max(1.0, largest_magnitude(mutable_span(expected))))
+        << "合成 becp 的结果与默认路径几乎相同 ⇒ 判据抓不到「忽视 becp_input」的变异";
 }
 
 // --- 硬门 3：动能自变量是 **|G+k|²/2**（Hartree），不是 |G+k|²、也不是 |G|² --------------------
@@ -1049,6 +1202,18 @@ TEST(HpsiTest, EmptyInputsAreSafe) {
         }
         EXPECT_LE(largest, GOLDEN_TOL)
             << "kb_rank == 0 时 Hψ 应只含动能 + 势项，最大绝对差 " << largest;
+    }
+    // 注入缝退化：kb_rank == 0 时 becp_is_input=true 也是安全 no-op（不改 result）。
+    {
+        std::vector<Complex> result(entry.coefficients.begin(),
+                                    entry.coefficients.begin() + entry.ng);
+        const Complex before = result[0];
+        adm::hpsi_kb(cd, std::span<const Complex>(entry.coefficients.data(), entry.ng), 1,
+                     std::span<const Complex>{}, /*kb_rank=*/0,
+                     std::span<const std::span<const double>>{}, std::span<const std::size_t>{},
+                     test_case.golden.volume, mutable_span(result), std::span<Complex>{},
+                     std::span<Complex>{}, std::span<const Complex>{}, true);
+        EXPECT_EQ(result[0], before) << "kb_rank == 0 时注入路径应是 no-op（不改 result）";
     }
     // hpsi 的覆盖语义：result 预先填成非零哨兵，结果仍是确定的 Hψ（调用方不必记得清零）。
     {

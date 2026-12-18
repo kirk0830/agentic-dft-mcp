@@ -125,6 +125,11 @@ void hpsi_potential(const CommunicationDomain& cd, const FftGridRankPartition& p
 // （P/C 本身不含，见 wave-3/09）。**归约是唯一的通信**：P/C 是 per-k 全球量，becp 必须跨 rank
 // 求和（只累加本地行 = 漏掉其它 rank 的 G，物理错），C·becp 与 P·x 因此不再通信。
 //
+// **注入缝（ADR-0058 D1 Layer 4a，wave-18/C1）**：becp_is_input == true 时跳过上述 becp 计算
+// （P†ψ 与全归约），直接把调用方给的全局 becp（becp_input，列序同 kb_projectors）逐带拷进
+// kb_overlap；C·becp 与 P·x/Ω 两步一字不改。kb_overlap 的输出语义（全归约后 becp）与默认路径
+// 一致，故 stress/forces 链照旧可读它。所有 rank 必须给同一个 becp_is_input（集合语义）。
+//
 // **C = 逐物种块对角（25f-4）**：真实数据只有 ntyp 个 per-species 耦合块 D_κ（rank_κ×rank_κ），
 // 跨物种块外全零是 blockdiag 的数学事实、**不物化**。`C·becp` 按块做小 GEMV（块 κ 用
 // becp[offset_κ, offset_κ+rank_κ)），再在**完整 target 序**上做一次 P·x（与原全矩阵走法同序，
@@ -145,12 +150,18 @@ void hpsi_potential(const CommunicationDomain& cd, const FftGridRankPartition& p
 //   kb_overlap     scratch (rank,)：becp（全归约后的 ⟨β|ψ⟩），逐带复用
 //   kb_projected   scratch (rank,)：本 rank 的 becp 部分先累在这里作归约的 send 缓冲（免第三块
 //                  scratch，ADR-0019），归约后同一块被覆盖为 C·becp，逐带复用
+//   becp_input     注入缝（ADR-0058 D1 Layer 4a）：已算好的全局 becp (nband·rank,) 行主序
+//                  （列序 = kb_projectors 列序，即 AtomicRadialFlattenedMapping 的 KB 规范序）；
+//                  仅 becp_is_input == true 时消费，默认空 = 原流程。**只读**，不改 kb_overlap 语义
+//   becp_is_input  true ⇒ 跳过 becp = P†ψ 的 GEMV 与全 G 归约（集合通信不变式：各 rank 必须一致），
+//                  把 becp_input 逐带拷进 kb_overlap 供 C·becp 消费；false（默认）⇒ 原流程逐位不变
 void hpsi_kb(const CommunicationDomain& cd, std::span<const std::complex<double>> coefficients,
              std::size_t nband, std::span<const std::complex<double>> kb_projectors,
              std::size_t kb_rank, std::span<const std::span<const double>> kb_coupling_blocks,
              std::span<const std::size_t> kb_coupling_offsets, double volume,
              std::span<std::complex<double>> result, std::span<std::complex<double>> kb_overlap,
-             std::span<std::complex<double>> kb_projected);
+             std::span<std::complex<double>> kb_projected,
+             std::span<const std::complex<double>> becp_input = {}, bool becp_is_input = false);
 
 // 哈密顿量作用 Hψ（**运行时算符和的薄 sum 驱动**，ADR-0027 禁则 4：本函数只编排不加算法）。
 //
