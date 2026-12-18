@@ -148,6 +148,14 @@ class ViewAccessors:
         values.setflags(write=False)
         return values
 
+    # ---- wave-18/B1：mask 径向表（逐物种 kappa 索引槽；各 rank 同值）---------------------
+    def mask_radial(self, kappa: int = 0) -> NDArray[np.float64]:
+        """物种 ``kappa`` 的 Wang mask 径向表（长 ``mask_sizes[kappa]``，replicated 快照）。
+
+        前置：``prepare_mask_radial`` 分配槽位（未备料时服务端回可恢复 ``0x0100``）。
+        """
+        return self._read("mask_radial", int(kappa))
+
     # ---- 应力 staging（T3c-4b 的 12 张表 + 18d 的 3 张逐物种结构表）--------------------
     # 形状与 threads/GPU 轨的驻留视图同形：三张「三元组」表为 ``(行数, 3)``，其余一维。
     # 逐物种表的索引槽 = ``kappa``（wire 的 ``ik`` 槽复用；server 侧按 ``nspecies`` 校验）。

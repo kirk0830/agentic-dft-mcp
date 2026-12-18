@@ -541,6 +541,54 @@ void dispatch_prepare_kb_pwproj(CpuCalculationContext& context,
     answer_success(OP_PREPARE_KB_PWPROJ, reply_op, reply_payload);
 }
 
+// ---- wave-18/B1：mask 径向表槽位备料（逐物种定尺；内容由 PUSH_FIELD 下行） ------------------
+
+void dispatch_prepare_mask_radial(CpuCalculationContext& context,
+                                  std::span<const FieldValue> fields, std::uint32_t& reply_op,
+                                  std::vector<std::uint8_t>& reply_payload) {
+    const std::uint64_t nspecies =
+        unsigned_of(typed_field(fields, 0, FieldKind::U32, "PREPARE_MASK_RADIAL"),
+                    "PREPARE_MASK_RADIAL nspecies");
+    const FieldValue& sizes_field =
+        typed_field(fields, 1, FieldKind::RAGGED, "PREPARE_MASK_RADIAL");
+    if (!context.setup_done()) {
+        answer_status(OP_PREPARE_MASK_RADIAL, SERVER_STATUS_CONFLICT,
+                      "PREPARE_MASK_RADIAL 须在 SETUP 之后", reply_op, reply_payload);
+        return;
+    }
+    if (nspecies < 1) {
+        answer_status(OP_PREPARE_MASK_RADIAL, SERVER_STATUS_BAD_REQUEST,
+                      "PREPARE_MASK_RADIAL 的 nspecies 至少为 1", reply_op, reply_payload);
+        return;
+    }
+    if (sizes_field.items.size() != nspecies) {
+        answer_status(OP_PREPARE_MASK_RADIAL, SERVER_STATUS_BAD_REQUEST,
+                      "PREPARE_MASK_RADIAL 的 mask_sizes 项数须等于 nspecies", reply_op,
+                      reply_payload);
+        return;
+    }
+    std::vector<std::size_t> mask_sizes;
+    mask_sizes.reserve(nspecies);
+    for (const ArrayBlock& item : sizes_field.items) {
+        if (item.dtype_code != DTYPE_INT32 || item.data.size() != sizeof(std::int32_t)) {
+            answer_status(OP_PREPARE_MASK_RADIAL, SERVER_STATUS_BAD_REQUEST,
+                          "mask_sizes 每项须为 1 元素 int32（nmesh 形态）", reply_op,
+                          reply_payload);
+            return;
+        }
+        std::int32_t size = 0;
+        std::memcpy(&size, item.data.data(), sizeof(size));
+        if (size < 1) {
+            answer_status(OP_PREPARE_MASK_RADIAL, SERVER_STATUS_BAD_REQUEST,
+                          "mask_sizes 每项须为正", reply_op, reply_payload);
+            return;
+        }
+        mask_sizes.push_back(static_cast<std::size_t>(size));
+    }
+    context.prepare_mask_radial(static_cast<std::size_t>(nspecies), mask_sizes);
+    answer_success(OP_PREPARE_MASK_RADIAL, reply_op, reply_payload);
+}
+
 } // namespace
 
 void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
@@ -614,6 +662,10 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
         require_field_count(fields, 1, "PREPARE_KB_PWPROJ");
         dispatch_prepare_kb_pwproj(context, fields, reply_op, reply_payload);
         return;
+    case OP_PREPARE_MASK_RADIAL:
+        require_field_count(fields, 2, "PREPARE_MASK_RADIAL");
+        dispatch_prepare_mask_radial(context, fields, reply_op, reply_payload);
+        return;
     case OP_CLEAN:
         require_field_count(fields, 0, "CLEAN");
         context.clean();
@@ -652,8 +704,11 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
         dispatch_primitive_request(context, request_op, fields, reply_op, reply_payload);
         return;
     // ---- 数据平面（M2d）：FETCH_FIELD / PUSH_FIELD 归 server/field_io.* -------------------
+    // wave-18/B1：slab ↔ 小盒交换同归数据平面（纯通信 + 计划校验，零数值）。
     case OP_FETCH_FIELD:
     case OP_PUSH_FIELD:
+    case OP_SLAB_TO_BOX:
+    case OP_BOX_TO_SLAB:
         dispatch_field_request(context, request_op, fields, reply_op, reply_payload);
         return;
     default:

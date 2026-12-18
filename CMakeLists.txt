@@ -97,6 +97,7 @@ add_library(adm_kernel
   src/parallel/mpi_request.cpp
   src/parallel/comm_ops.cpp
   src/parallel/fft_grid_rank_partition.cpp
+  src/parallel/box_exchange.cpp
   src/pw/planewave_parallel_mapping.cpp
   src/pw/planewave_enumeration.cpp
   src/pw/planewave_layout.cpp

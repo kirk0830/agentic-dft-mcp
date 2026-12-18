@@ -158,6 +158,9 @@ _PLUMBING_FILES = {
     "adm/session/_mpi/fields.py",
     "adm/session/_mpi/metadata.py",
     "adm/session/_mpi/session.py",
+    # wave-18/B1：mask 径向表下行复用通用数据平面（OP_PUSH_FIELD + FIELD_MASK_RADIAL；
+    # 无独立 push op）。`mask.py` 是 `_mpi` 内部 plumbing，不是公开编排 affordance。
+    "adm/session/_mpi/mask.py",
 }
 _PLUMBING_TOKENS = (
     "OP_FETCH_FIELD",

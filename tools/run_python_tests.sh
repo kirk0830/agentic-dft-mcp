@@ -252,6 +252,7 @@ prepare_parallel_phase() {
 subprocess_dirs=(
     tests/python/test_mpi_session
     tests/python/test_mpi_fft.py
+    tests/python/test_box_comm.py
     tests/python/test_gpu_session
     tests/python/test_mcp
     tests/python/test_gpu_fft.py

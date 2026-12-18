@@ -357,3 +357,12 @@ wire field_id/op 整数值、golden 帧内容与 `tests/data/rpc_frames/` 的 `"
 | nrdl | number of local radial functions (per l) | 每 `(ityp, l)` 的局域径向函数个数（≥1） | 已登记 | 批29：ADR-0055 D1 生成参数；与 `irdl` 成对 |
 | l | angular momentum quantum number | 角动量量子数（物理符号；`l ≥ 0`，实球谐阶） | 已登记 | 批29：物理符号（同 rho/psi 类）；同时作 `index_of` 形参名（单字母已登记故 min-length 合规） |
 | m | magnetic quantum number | 磁量子数（物理符号；固定 `−l..+l` 升序，ADR-0052 D2 / ADR-0055 D4） | 已登记 | 批29：物理符号（同 rho/psi 类）；同时作 `index_of` 形参名 |
+
+## 批30（wave-18/B1 小盒通信：`wfn` 登记）——implementor 依卡登记，待编排者验收
+任务卡 `.qoder/docs/tasks/wave-18/B1-mpi-communication.md`：C++ 交换原语参数名 `wfn_slab`
+（小盒调用方给出的实空间场 slab）需要 `wfn` 段；它与已登记的 `wfc`（**系数**）区分——`wfc`
+是球内 G 系数，`wfn` 是实空间场值（同一物理量波函数的不同表示，语义不碰撞）。
+
+| 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
+|---|---|---|---|---|
+| wfn | wavefunction (real-space values) | 实空间波函数场值（盒格点 / slab 上的 u(r)）：`wfn_slab`、`test_atom_box.py` 的 `wfn`；与 `wfc`（倒空间系数）区分 | 已登记 | 批30：wave-18/B1；盒内核输入记号（ADR-0058 阶段 A/B 同源） |

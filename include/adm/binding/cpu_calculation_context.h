@@ -342,6 +342,17 @@ public:
     // 置换表（长 kb_rank()）：第 j 个 KB 列取自 `pwproj_p(ik)` 的第 `[j]` 列（纯索引，只读）。
     std::span<const std::size_t> kb_from_pwproj_columns() const noexcept;
 
+    // ---- wave-18/B1（ADR-0058 D1 Layer 1）：Wang mask 径向表驻留（纯追加）----
+    // 备料：逐物种 mask 径向表槽位（`mask_sizes[kappa]` 个 double，零初始化；内容由
+    // `PUSH_FIELD(FIELD_MASK_RADIAL, kappa)` 下行）。纯尺寸计算 + Buffer 构造，**不调数值核**；
+    // 只要求 setup 之后（槽位定尺不依赖其它备料）；可重入（重建全部槽位，旧内容不保留）。
+    void prepare_mask_radial(std::size_t nspecies, std::span<const std::size_t> mask_sizes);
+    bool mask_radial_ready() const noexcept;
+    std::size_t mask_radial_nspecies() const noexcept;
+    // 逐物种径向表视图（`kappa` 越界为调用方错误；长度 = `mask_sizes[kappa]`）。
+    std::span<double> mask_radial(std::size_t kappa = 0) noexcept;
+    std::span<const double> mask_radial(std::size_t kappa = 0) const noexcept;
+
 private:
     // 释放 T3a A/B 组（setup 重建/clean 时）；标志复位，故 prepare 须重跑。
     void release_prepared() noexcept;
@@ -508,6 +519,9 @@ private:
     // wave-14/25d-1 G 组：KB 列 → pwproj 列的置换表（整数元数据，非 Buffer；prepare 期一次定尺）。
     std::vector<std::size_t> kb_from_pwproj_columns_;
     bool kb_from_pwproj_ready_ = false;
+    // wave-18/B1：mask 径向表驻留槽（逐物种，f64；prepare_mask_radial 定尺，push 填内容）。
+    std::vector<Buffer<double>> mask_radial_;
+    bool mask_radial_ready_ = false;
     Buffer<fftw_plan> plans_wave_; // 最后声明：析构先于工作缓冲
     Buffer<fftw_plan> plans_density_;
     int n_threads_ = 1;

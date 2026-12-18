@@ -511,6 +511,9 @@ void CpuCalculationContext::release_prepared() noexcept {
     // wave-14/25d-1 G 组（KB 列置换表）：随 F 组一起作废（列布局的派生量）。
     std::vector<std::size_t>().swap(kb_from_pwproj_columns_);
     kb_from_pwproj_ready_ = false;
+    // wave-18/B1：mask 径向表驻留槽（setup 重建/clean 一律作废，须重 prepare + push）。
+    std::vector<Buffer<double>>().swap(mask_radial_);
+    mask_radial_ready_ = false;
     natom_forces_ = 0U;
     nspecies_forces_ = 0U;
     cutoff_rho_hartree_ = 0.0;
@@ -1753,6 +1756,56 @@ std::span<const std::size_t> CpuCalculationContext::kb_from_pwproj_columns() con
     assert(kb_from_pwproj_ready_ && "kb_from_pwproj_columns 须先 prepare_kb_from_pwproj");
     return std::span<const std::size_t>(kb_from_pwproj_columns_.data(),
                                         kb_from_pwproj_columns_.size());
+}
+
+// ---- wave-18/B1：mask 径向表驻留（逐物种槽位；纯定尺，内容由数据平面 push） ----
+
+void CpuCalculationContext::prepare_mask_radial(std::size_t nspecies,
+                                                std::span<const std::size_t> mask_sizes) {
+    assert(setup_done_ && "prepare_mask_radial 须在 setup 之后");
+    if (nspecies < 1U) {
+        throw std::invalid_argument("prepare_mask_radial: 至少一个物种槽位");
+    }
+    if (mask_sizes.size() != nspecies) {
+        throw std::invalid_argument(
+            "prepare_mask_radial: mask_sizes 长度须等于 nspecies（逐物种槽位逐物种定尺）");
+    }
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        if (mask_sizes[kappa] < 1U) {
+            throw std::invalid_argument("prepare_mask_radial: 物种 " + std::to_string(kappa) +
+                                        " 的 mask 径向表长度至少为 1");
+        }
+    }
+    std::vector<Buffer<double>> slots;
+    slots.reserve(nspecies);
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        slots.emplace_back(mask_sizes[kappa]);
+    }
+    // 整表校验通过后再换槽位（失败路径保留旧内容，重入语义干净）。
+    mask_radial_ = std::move(slots);
+    mask_radial_ready_ = true;
+}
+
+bool CpuCalculationContext::mask_radial_ready() const noexcept {
+    return mask_radial_ready_;
+}
+
+std::size_t CpuCalculationContext::mask_radial_nspecies() const noexcept {
+    return mask_radial_.size();
+}
+
+std::span<double> CpuCalculationContext::mask_radial(std::size_t kappa) noexcept {
+    assert(mask_radial_ready_ && "mask_radial 须先 prepare_mask_radial");
+    assert(kappa < mask_radial_.size() && "mask_radial 物种序号越界");
+    Buffer<double>& slot = mask_radial_[kappa];
+    return std::span<double>(slot.data(), slot.size());
+}
+
+std::span<const double> CpuCalculationContext::mask_radial(std::size_t kappa) const noexcept {
+    assert(mask_radial_ready_ && "mask_radial 须先 prepare_mask_radial");
+    assert(kappa < mask_radial_.size() && "mask_radial 物种序号越界");
+    const Buffer<double>& slot = mask_radial_[kappa];
+    return std::span<const double>(slot.data(), slot.size());
 }
 
 } // namespace adm

@@ -5,9 +5,9 @@
 - ``adm.session._gpu.fields.FIELDS``（36 项：GPU 轨的 **device** prepare 组映射，25e-2b 含
   ``kb_c_block`` + pwproj 径向三场，25e-2c 含 forces/stress 五个 device 中间量槽，25e-2e
   含自旋/GGA 五个 per-channel 驻留场）；
-- ``adm.session._mpi.fields.FIELDS``（39 项：= registry 去掉 gpu-only ``potential_g`` 与无 wire
-  载体的 pwproj 元数据/读视图三项；25e-3a 起逐物种 ``kb_c_block`` 已登记入 registry；25e-3b 删
-  kb_c/D 四/E 组后总数 39）；
+- ``adm.session._mpi.fields.FIELDS``（40 项：= registry 去掉 gpu-only ``potential_g`` 与无 wire
+  载体的 pwproj 元数据/读视图三项，另加 wire-only 的 ``mask_radial``（wave-18/B1）；25e-3a 起
+  逐物种 ``kb_c_block`` 已登记入 registry；25e-3b 删 kb_c/D 四/E 组后总数 39）；
 - ``adm.session.Session`` 的公开面（读访问器 + 31 个 ``push_*`` 写入口）。
 
 **stress 组豁免**：14 项 E 组 staging 在 GPU 轨的载体是 host staging
@@ -98,8 +98,13 @@ def _no_wire_pwproj_names() -> set[str]:
 
 
 def _wire_only_mpi_names() -> set[str]:
-    """wire 有场但 MCP registry 未登记的 MPI-only 场（25e-3a 起 ``kb_c_block`` 已登记 ⇒ 空集）。"""
-    return set()
+    """wire 有场但 MCP registry 未登记的 MPI-only 场。
+
+    25e-3a 起 ``kb_c_block`` 已登记（空集）；wave-18/B1 加 ``mask_radial``（Wang mask 径向表，
+    ``FIELD_MASK_RADIAL`` 0x0030；只有 MPI 轨下行——threads 轨 mask 表留 Python、GPU 轨未接，
+    三轨可达性/公开访问器/MCP metadata 面留后续卡，故不登记进 ``adm.mcp.FIELDS``）。
+    """
+    return {"mask_radial"}
 
 
 def _mpi_fields() -> dict[str, object]:

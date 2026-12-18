@@ -4,6 +4,7 @@
 #include <complex>
 #include <cstring>
 
+#include "adm/parallel/box_exchange.h"
 #include "adm/parallel/comm_ops.h"
 #include "adm/rpc/errors.h"
 #include "adm/rpc/ops.h"
@@ -104,6 +105,9 @@ std::uint8_t field_dtype(std::uint16_t field_id) {
     case FIELD_PWPROJ_GRID_WEIGHTS:
     case FIELD_KB_C_BLOCK:
         return DTYPE_FLOAT64;
+    // wave-18/B1：Wang mask 径向表（f64，逐物种索引槽）。
+    case FIELD_MASK_RADIAL:
+        return DTYPE_FLOAT64;
     case FIELD_KB_P:
     case FIELD_RHO_COMPLEX:
     case FIELD_RHO_G:
@@ -152,6 +156,8 @@ int field_index_kind(std::uint16_t field_id) {
     case FIELD_PWPROJ_GRID_RADIUS:
     case FIELD_PWPROJ_GRID_WEIGHTS:
     case FIELD_KB_C_BLOCK:
+    // wave-18/B1：mask 径向表逐物种分槽（`ik` 槽 = `kappa`）。
+    case FIELD_MASK_RADIAL:
         return FIELD_INDEX_SPECIES;
     default:
         field_dtype(field_id); // 未知 id 在此抛出
@@ -212,6 +218,9 @@ bool field_ready(const CpuCalculationContext& context, std::uint16_t field_id) n
         return context.pwproj_ready();
     case FIELD_KB_C_BLOCK:
         return context.kb_ready();
+    // wave-18/B1：mask 径向表槽位由 `prepare_mask_radial` 定尺。
+    case FIELD_MASK_RADIAL:
+        return context.mask_radial_ready();
     default:
         return false;
     }
@@ -326,6 +335,9 @@ std::span<std::byte> field_view(CpuCalculationContext& context, std::uint16_t fi
                            context.pwproj_grid_weights(index).size());
     case FIELD_KB_C_BLOCK:
         return as_writable(context.kb_c_block(index).data(), context.kb_c_block(index).size());
+    // wave-18/B1：mask 径向表（逐物种槽位；长度 = 该物种既有 mask 表长度）。
+    case FIELD_MASK_RADIAL:
+        return as_writable(context.mask_radial(index).data(), context.mask_radial(index).size());
     default:
         reject("未知 field_id 0x" + std::to_string(field_id));
     }
@@ -347,6 +359,16 @@ bool field_blocked(std::uint16_t field_id) noexcept {
     default:
         return false;
     }
+}
+
+//: 物种索引场的槽数上界（`kappa` 值域）：mask 径向表按自己的 `prepare_mask_radial` 定尺
+//: （不依赖 `prepare_forces`），其余逐物种场沿 forces 的物种数（18d/25e-1a 既有契约）。
+std::size_t species_slot_count(const CpuCalculationContext& context,
+                               std::uint16_t field_id) noexcept {
+    if (field_id == FIELD_MASK_RADIAL) {
+        return context.mask_radial_nspecies();
+    }
+    return context.forces_nspecies();
 }
 
 //: 索引槽解析（可恢复语义失败 ⇒ `false` + `reason`；协议层 dtype/未知 id 已在 `field_dtype`
@@ -376,8 +398,9 @@ bool resolve_field_index(const CpuCalculationContext& context, std::uint16_t fie
         index = slot;
         return true;
     }
-    if (slot >= context.forces_nspecies()) {
-        reason = "物种序号越界（nspecies = " + std::to_string(context.forces_nspecies()) + "）";
+    const std::size_t slots = species_slot_count(context, field_id);
+    if (slot >= slots) {
+        reason = "物种序号越界（nspecies = " + std::to_string(slots) + "）";
         return false;
     }
     index = slot;
@@ -586,6 +609,244 @@ void dispatch_push_field(CpuCalculationContext& context, std::span<const FieldVa
     answer_success(OP_PUSH_FIELD, reply_op, reply_payload);
 }
 
+// ---- wave-18/B1：slab ↔ 原子小盒交换（OP_SLAB_TO_BOX 0x0230 / OP_BOX_TO_SLAB 0x0231）---------
+// 纯通信 + 计划表校验（零数值）：搬运本体是 `adm/parallel/box_exchange.h` 的 free function
+// （内部只用 comm_ops 的 alltoallv）。计划（box_offsets / point_owner / point_offset）是
+// **全局表**（逐 rank 同字节）——逐 rank 的发送/接收计数由 C++ 按自己 rank 从全局表导出，
+// 故一帧即可驱动全 rank（帧在全 rank 同字节）。
+
+//: 计划三张全局表（wire 字段 0..2）+ C++ 侧计划对象。
+struct ExchangePlanTables {
+    std::vector<std::size_t> box_offsets; // [nbox + 1]
+    BoxCommunicationPlan plan;
+};
+
+std::vector<std::int64_t> int64_block(const FieldValue& value, std::string_view what) {
+    require_kind(value, FieldKind::ARRAY, what);
+    const ArrayBlock& block = value.array;
+    if (block.dtype_code != DTYPE_INT64) {
+        reject(std::string(what) + " 的数组 dtype 须为 int64");
+    }
+    if (block.data.size() % sizeof(std::int64_t) != 0) {
+        reject(std::string(what) + " 的数组字节数与 int64 不符");
+    }
+    std::vector<std::int64_t> values(block.data.size() / sizeof(std::int64_t));
+    if (!values.empty()) {
+        std::memcpy(values.data(), block.data.data(), block.data.size());
+    }
+    return values;
+}
+
+std::vector<std::int32_t> int32_block(const FieldValue& value, std::string_view what) {
+    require_kind(value, FieldKind::ARRAY, what);
+    const ArrayBlock& block = value.array;
+    if (block.dtype_code != DTYPE_INT32) {
+        reject(std::string(what) + " 的数组 dtype 须为 int32");
+    }
+    if (block.data.size() % sizeof(std::int32_t) != 0) {
+        reject(std::string(what) + " 的数组字节数与 int32 不符");
+    }
+    std::vector<std::int32_t> values(block.data.size() / sizeof(std::int32_t));
+    if (!values.empty()) {
+        std::memcpy(values.data(), block.data.data(), block.data.size());
+    }
+    return values;
+}
+
+//: int64 表 → 非负元素下标（负值属结构不符 → 协议错误：全局表逐 rank 同字节）。
+std::vector<std::size_t> nonnegative_sizes(const std::vector<std::int64_t>& values,
+                                           std::string_view what) {
+    std::vector<std::size_t> result;
+    result.reserve(values.size());
+    for (const std::int64_t item : values) {
+        if (item < 0) {
+            reject(std::string(what) + " 不能含负值");
+        }
+        result.push_back(static_cast<std::size_t>(item));
+    }
+    return result;
+}
+
+ExchangePlanTables parse_exchange_plan(std::span<const FieldValue> fields, std::string_view what) {
+    ExchangePlanTables tables;
+    tables.box_offsets = nonnegative_sizes(int64_block(fields[0], what), what);
+    const std::vector<std::int32_t> owners = int32_block(fields[1], what);
+    tables.plan.point_owner.assign(owners.begin(), owners.end());
+    tables.plan.point_offset = nonnegative_sizes(int64_block(fields[2], what), what);
+    return tables;
+}
+
+//: 计划 ↔ 密度划分的语义校验（失败可恢复 0x0101；判定只依赖 payload + 各 rank 同值的划分表）。
+bool plan_matches_partition(const CpuCalculationContext& context, const ExchangePlanTables& tables,
+                            std::string& reason) {
+    if (!is_box_plan_valid(tables.plan, context.partition_density(), tables.box_offsets)) {
+        reason =
+            "小盒通信计划与密度划分不自洽（box_offsets / point_owner / point_offset 校验失败）";
+        return false;
+    }
+    return true;
+}
+
+void dispatch_slab_to_box(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                          std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    require_kind(fields[0], FieldKind::ARRAY, "OP_SLAB_TO_BOX box_offsets");
+    require_kind(fields[1], FieldKind::ARRAY, "OP_SLAB_TO_BOX point_owner");
+    require_kind(fields[2], FieldKind::ARRAY, "OP_SLAB_TO_BOX point_offset");
+    require_kind(fields[3], FieldKind::ARRAY, "OP_SLAB_TO_BOX slab");
+    if (!context.setup_done()) {
+        answer_status(OP_SLAB_TO_BOX, HOT_STATUS_NOT_READY,
+                      "OP_SLAB_TO_BOX 须先 SETUP（密度划分与 slab 尺寸的权威来源）", reply_op,
+                      reply_payload);
+        return;
+    }
+    const ExchangePlanTables tables = parse_exchange_plan(fields, "OP_SLAB_TO_BOX");
+    std::string reason;
+    if (!plan_matches_partition(context, tables, reason)) {
+        answer_status(OP_SLAB_TO_BOX, HOT_STATUS_BAD_REQUEST, reason, reply_op, reply_payload);
+        return;
+    }
+    const std::size_t local_elements = context.potential_grid().size();
+    const std::uint64_t local_shape[] = {static_cast<std::uint64_t>(local_elements)};
+    const std::optional<std::vector<std::uint8_t>> local_bytes = explicit_input_operand(
+        context, fields[3].array, DTYPE_COMPLEX128, std::span<const std::uint64_t>(local_shape, 1),
+        local_elements, "OP_SLAB_TO_BOX slab", reason);
+    if (!local_bytes.has_value()) {
+        answer_status(OP_SLAB_TO_BOX, HOT_STATUS_BAD_REQUEST, reason, reply_op, reply_payload);
+        return;
+    }
+    std::vector<Complex> slab(local_elements);
+    if (!local_bytes->empty()) {
+        std::memcpy(slab.data(), local_bytes->data(), local_bytes->size());
+    }
+    const std::size_t npoint = tables.plan.point_owner.size();
+    std::vector<Complex> box_buffer(npoint, Complex(0.0, 0.0));
+    exchange_slab_to_box(context.comm(), context.partition_density(), tables.plan,
+                         std::span<const Complex>(slab.data(), slab.size()),
+                         std::span<Complex>(box_buffer.data(), box_buffer.size()),
+                         tables.box_offsets);
+    if (context.comm().rank() != 0) { // 只有 rank0 回帧
+        reply_op = 0;
+        reply_payload.clear();
+        return;
+    }
+    const std::size_t box_count = tables.box_offsets.empty() ? 0U : tables.box_offsets.size() - 1U;
+    std::vector<ArrayBlock> items(box_count);
+    for (std::size_t box = 0; box < box_count; ++box) {
+        const std::size_t start = tables.box_offsets[box];
+        const std::size_t stop = tables.box_offsets[box + 1U];
+        ArrayBlock& item = items[box];
+        item.dtype_code = DTYPE_COMPLEX128;
+        item.flags = ARRAY_FLAG_CONTIGUOUS;
+        item.shape.assign(1, static_cast<std::uint64_t>(stop - start));
+        item.data.resize((stop - start) * sizeof(Complex));
+        if (stop > start) {
+            std::memcpy(item.data.data(), box_buffer.data() + start, item.data.size());
+        }
+    }
+    FieldValue value;
+    value.kind = FieldKind::RAGGED;
+    value.present = true;
+    value.items = std::move(items);
+    reply_op = adm::reply_op(OP_SLAB_TO_BOX);
+    reply_payload = encode_reply(OP_SLAB_TO_BOX, 0, std::span<const FieldValue>(&value, 1), "");
+}
+
+void dispatch_box_to_slab(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                          std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    require_kind(fields[0], FieldKind::ARRAY, "OP_BOX_TO_SLAB box_offsets");
+    require_kind(fields[1], FieldKind::ARRAY, "OP_BOX_TO_SLAB point_owner");
+    require_kind(fields[2], FieldKind::ARRAY, "OP_BOX_TO_SLAB point_offset");
+    require_kind(fields[3], FieldKind::RAGGED, "OP_BOX_TO_SLAB box_fields");
+    if (!context.setup_done()) {
+        answer_status(OP_BOX_TO_SLAB, HOT_STATUS_NOT_READY,
+                      "OP_BOX_TO_SLAB 须先 SETUP（密度划分与 slab 尺寸的权威来源）", reply_op,
+                      reply_payload);
+        return;
+    }
+    const ExchangePlanTables tables = parse_exchange_plan(fields, "OP_BOX_TO_SLAB");
+    std::string reason;
+    if (!plan_matches_partition(context, tables, reason)) {
+        answer_status(OP_BOX_TO_SLAB, HOT_STATUS_BAD_REQUEST, reason, reply_op, reply_payload);
+        return;
+    }
+    const std::vector<ArrayBlock>& box_fields = fields[3].items;
+    const std::size_t box_count = tables.box_offsets.empty() ? 0U : tables.box_offsets.size() - 1U;
+    if (box_fields.size() != box_count) {
+        answer_status(OP_BOX_TO_SLAB, HOT_STATUS_BAD_REQUEST,
+                      "OP_BOX_TO_SLAB 的逐盒场项数须等于盒子数（期望 " + std::to_string(box_count) +
+                          "，收到 " + std::to_string(box_fields.size()) + "）",
+                      reply_op, reply_payload);
+        return;
+    }
+    const std::size_t npoint = tables.plan.point_owner.size();
+    std::vector<Complex> box_buffer(npoint, Complex(0.0, 0.0));
+    for (std::size_t box = 0; box < box_count; ++box) {
+        const ArrayBlock& segment = box_fields[box];
+        if (segment.dtype_code != DTYPE_COMPLEX128) {
+            reject("OP_BOX_TO_SLAB 的逐盒场 dtype 须为 complex128");
+        }
+        const std::size_t start = tables.box_offsets[box];
+        const std::size_t stop = tables.box_offsets[box + 1U];
+        if (segment.data.size() != (stop - start) * sizeof(Complex)) {
+            answer_status(OP_BOX_TO_SLAB, HOT_STATUS_BAD_REQUEST,
+                          "OP_BOX_TO_SLAB 第 " + std::to_string(box) + " 个盒的场长度与计划不符",
+                          reply_op, reply_payload);
+            return;
+        }
+        if (stop > start) {
+            std::memcpy(box_buffer.data() + start, segment.data.data(), segment.data.size());
+        }
+    }
+    const std::size_t local_elements = context.potential_grid().size();
+    std::vector<Complex> slab(local_elements, Complex(0.0, 0.0));
+    exchange_box_to_slab(context.comm(), context.partition_density(), tables.plan,
+                         std::span<const Complex>(box_buffer.data(), box_buffer.size()),
+                         tables.box_offsets, std::span<Complex>(slab.data(), slab.size()));
+    // 全局 slab（rank 序拼接 = density 布局）gatherv 到 rank0 回单个 ARRAY。
+    const CommunicationDomain& comm = context.comm();
+    const std::size_t element_bytes = sizeof(Complex);
+    const std::int64_t local_count = static_cast<std::int64_t>(slab.size());
+    const std::vector<std::int64_t> counts = gather_rank_element_counts(comm, local_count);
+    const int nrank = comm.size();
+    std::vector<std::size_t> byte_count(static_cast<std::size_t>(nrank), 0U);
+    std::vector<std::size_t> byte_start(static_cast<std::size_t>(nrank), 0U);
+    std::size_t total = 0U;
+    for (int rank = 0; rank < nrank; ++rank) {
+        const std::size_t position = static_cast<std::size_t>(rank);
+        if (counts[position] < 0) {
+            reject("slab 元素数不能为负");
+        }
+        byte_count[position] = static_cast<std::size_t>(counts[position]) * element_bytes;
+        byte_start[position] = total;
+        total += byte_count[position];
+    }
+    const auto* local = reinterpret_cast<const std::uint8_t*>(slab.data());
+    std::vector<std::uint8_t> gathered;
+    std::uint8_t* target = nullptr;
+    if (comm.rank() == 0) {
+        gathered.assign(total, 0U);
+        target = gathered.data();
+    }
+    gatherv<std::uint8_t>(comm, local, slab.size() * element_bytes, target, byte_count.data(),
+                          byte_start.data());
+    if (comm.rank() != 0) { // 只有 rank0 回帧
+        reply_op = 0;
+        reply_payload.clear();
+        return;
+    }
+    ArrayBlock block;
+    block.dtype_code = DTYPE_COMPLEX128;
+    block.flags = ARRAY_FLAG_CONTIGUOUS;
+    block.shape.assign(1, static_cast<std::uint64_t>(total / element_bytes));
+    block.data = std::move(gathered);
+    FieldValue value;
+    value.kind = FieldKind::ARRAY;
+    value.present = true;
+    value.array = std::move(block);
+    reply_op = adm::reply_op(OP_BOX_TO_SLAB);
+    reply_payload = encode_reply(OP_BOX_TO_SLAB, 0, std::span<const FieldValue>(&value, 1), "");
+}
+
 } // namespace
 
 // ---- 公开接口 ------------------------------------------------------------------------
@@ -705,6 +966,15 @@ void dispatch_field_request(CpuCalculationContext& context, std::uint32_t reques
     case OP_PUSH_FIELD:
         require_field_count(fields, 3, "PUSH_FIELD");
         dispatch_push_field(context, fields, reply_op, reply_payload);
+        return;
+    // wave-18/B1：slab ↔ 原子小盒交换（计划表 + 操作数；逻辑同上：纯通信零数值）。
+    case OP_SLAB_TO_BOX:
+        require_field_count(fields, 4, "OP_SLAB_TO_BOX");
+        dispatch_slab_to_box(context, fields, reply_op, reply_payload);
+        return;
+    case OP_BOX_TO_SLAB:
+        require_field_count(fields, 4, "OP_BOX_TO_SLAB");
+        dispatch_box_to_slab(context, fields, reply_op, reply_payload);
         return;
     default:
         reject("dispatch_field_request 未登记 op 0x" + std::to_string(request_op));

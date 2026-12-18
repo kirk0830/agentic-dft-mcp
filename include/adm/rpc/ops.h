@@ -56,6 +56,11 @@ inline constexpr std::uint32_t OP_PREPARE_PWPROJ = 0x0109u;
 //: mapping 生成器）。守卫 = SETUP + PREPARE_KB + PREPARE_PWPROJ。
 //: 注：标识符段数受 RULES §3 下划线 ≤3 硬限约束，故省 `_FROM_`（函数名仍 `prepare_kb_from_pwproj`）。
 inline constexpr std::uint32_t OP_PREPARE_KB_PWPROJ = 0x010Au;
+//: wave-18/B1（ADR-0058 D1 Layer 1）：mask 径向表驻留槽备料（调 `prepare_mask_radial`）。
+//: payload = `nspecies` u32 + `mask_sizes` ragged（每项 1 元素 int32，沿 PREPARE_FORCES /
+//: PREPARE_PWPROJ 的径向尺寸形态）。守卫 = SETUP（槽位只按物种定尺，不依赖其它备料）。
+//: 内容由 `PUSH_FIELD(FIELD_MASK_RADIAL, kappa)` 下行（无独立 push op）。
+inline constexpr std::uint32_t OP_PREPARE_MASK_RADIAL = 0x0130u;
 
 // ---- 热点原语（0x02xx） ----------------------------------------------------------
 inline constexpr std::uint32_t OP_EIGENSOLVE = 0x0200u;
@@ -90,6 +95,17 @@ inline constexpr std::uint32_t OP_KB_FROM_PWPROJ = 0x0213u;
 //: 数据平面）；子调用遇服务端语义拒绝（status >= 0x0100）即停手（后续子调用不执行），失败子
 //: 回复留在 RESULTS 尾。内核枚举非 OK（status <= 6）是结果不是失败，继续执行。
 inline constexpr std::uint32_t OP_EXEC_SEQUENCE = 0x0220u;
+//: wave-18/B1（ADR-0058 D4 阶段 B）：slab ↔ 原子小盒的跨 rank 数据交换原语（调
+//: `adm/parallel/box_exchange.h` 的 `exchange_slab_to_box` / `exchange_box_to_slab`；内部只用
+//: comm_ops 的 `alltoallv` + T005 密度划分 + 计划表）。逻辑归数据平面（`server/field_io.*`），
+//: 不是数值核（wire 码 0x0230/0x0231 是协议唯一契约；名义「exchange」由 op 语义承载，标识符
+//: 受 RULES §3 下划线 ≤3 硬限约束）。请求 = `[box_offsets i64, point_owner i32,
+//: point_offset i64, 操作数]`：`OP_SLAB_TO_BOX` 的操作数是全局 slab（explicit complex128 输入
+//: 操作数，P>1 走 rank 序分段整块），回复 = 逐盒 ragged（全盒拼接，值 = 每盒格点上的实空间场）；
+//: `OP_BOX_TO_SLAB` 的操作数是逐盒 ragged 场值，回复 = 单个 complex128 数组（全局 slab，
+//: density 布局，累加语义）。
+inline constexpr std::uint32_t OP_SLAB_TO_BOX = 0x0230u;
+inline constexpr std::uint32_t OP_BOX_TO_SLAB = 0x0231u;
 
 // ---- 数据平面（0x03xx） ----------------------------------------------------------
 inline constexpr std::uint32_t OP_FETCH_METADATA = 0x0300u;
@@ -166,6 +182,10 @@ inline constexpr std::uint16_t FIELD_PWPROJ_RADIAL = 0x002Au;
 inline constexpr std::uint16_t FIELD_PWPROJ_GRID_RADIUS = 0x002Bu;
 inline constexpr std::uint16_t FIELD_PWPROJ_GRID_WEIGHTS = 0x002Cu;
 inline constexpr std::uint16_t FIELD_KB_C_BLOCK = 0x002Du;
+//: wave-18/B1（ADR-0058 D1 Layer 1）：Wang mask 径向表（**逐物种** kappa 索引槽，f64，
+//: 长 `mask_sizes[kappa]`；各 rank 同值）。就绪：`OP_PREPARE_MASK_RADIAL` 之后。下行/读回都走
+//: 通用数据平面 `PUSH_FIELD` / `FETCH_FIELD`（**无独立 push op**）。
+inline constexpr std::uint16_t FIELD_MASK_RADIAL = 0x0030u;
 
 //: 回复 op：请求 op | REPLY_BIT。
 constexpr std::uint32_t reply_op(std::uint32_t op) noexcept {

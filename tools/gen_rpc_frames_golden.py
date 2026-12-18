@@ -143,6 +143,12 @@ def _cases() -> list[dict]:
         ),
         _request("prepare_kb_pwproj_request", ops.OP_PREPARE_KB_PWPROJ, [_i32([0, 3, 1, 2])]),
         _request("kb_from_pwproj_request", ops.OP_KB_FROM_PWPROJ, [0]),
+        # wave-18/B1：mask 径向表备料（nspecies + 逐物种 1 元素 int32 ragged）。
+        _request(
+            "prepare_mask_radial_request",
+            ops.OP_PREPARE_MASK_RADIAL,
+            [2, [_i32([200]), _i32([150])]],
+        ),
         _request("clean_request", ops.OP_CLEAN, []),
         _request("eigensolve_request", ops.OP_EIGENSOLVE, [0, 8, 1e-10, 100, 2, 40]),
         _request("hpsi_request_explicit", ops.OP_HPSI, [0, psi, -psi]),
@@ -217,6 +223,42 @@ def _cases() -> list[dict]:
             ops.OP_PUSH_FIELD,
             [ops.FIELD_KB_C_BLOCK, 0, [_f64([1.0, 2.0]), _f64([3.0])]],
         ),
+        # wave-18/B1：mask 径向表（FIELD_MASK_RADIAL，物种索引槽）走通用数据平面的读/写帧。
+        _request(
+            "fetch_field_request_mask_radial",
+            ops.OP_FETCH_FIELD,
+            [ops.FIELD_MASK_RADIAL, 1],
+        ),
+        _request(
+            "push_field_request_mask_radial",
+            ops.OP_PUSH_FIELD,
+            [
+                ops.FIELD_MASK_RADIAL,
+                1,
+                [_f64([0.5, 0.25]), _f64([0.5, 0.25])],
+            ],
+        ),
+        # wave-18/B1：slab ↔ 小盒交换（计划三张全局表 + 操作数）。两盒（2 点 / 1 点）。
+        _request(
+            "slab_to_box_request",
+            ops.OP_SLAB_TO_BOX,
+            [
+                _i64([0, 2, 3]),
+                _i32([0, 1, 0]),
+                _i64([5, 7, 2]),
+                _c128([1.0 + 0.0j, 2.0 + 1.0j, -0.5 + 0.5j, 3.0 - 2.0j]),
+            ],
+        ),
+        _request(
+            "box_to_slab_request",
+            ops.OP_BOX_TO_SLAB,
+            [
+                _i64([0, 2, 3]),
+                _i32([0, 1, 0]),
+                _i64([5, 7, 2]),
+                [_c128([1.0 + 0.0j, 2.0 + 1.0j]), _c128([-0.5 + 0.5j])],
+            ],
+        ),
         _reply(
             "eigensolve_reply",
             ops.OP_EIGENSOLVE,
@@ -255,6 +297,17 @@ def _cases() -> list[dict]:
             [[_c128([1.0 + 0.0j, 2.0 + 1.0j]), _c128([-0.5 + 0.5j])]],
         ),
         _reply("fetch_field_reply_empty", ops.OP_FETCH_FIELD, [[]]),
+        # wave-18/B1：slab→box 回复逐盒 ragged；box→slab 回复单个全局 slab 数组。
+        _reply(
+            "slab_to_box_reply",
+            ops.OP_SLAB_TO_BOX,
+            [[_c128([1.0 + 0.0j, 2.0 + 1.0j]), _c128([-0.5 + 0.5j])]],
+        ),
+        _reply(
+            "box_to_slab_reply",
+            ops.OP_BOX_TO_SLAB,
+            [_c128([1.0 + 0.0j, 2.0 + 1.0j, -0.5 + 0.5j, 3.0 - 2.0j])],
+        ),
         _reply(
             "eigensolve_reply_error",
             ops.OP_EIGENSOLVE,

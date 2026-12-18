@@ -618,6 +618,17 @@ constexpr std::array<Kind, 2> PREPARE_STRESS_REQUEST{Kind::F64, Kind::U32};
 constexpr std::array<Kind, 4> PREPARE_PWPROJ_REQUEST{Kind::U32, Kind::RAGGED, Kind::RAGGED,
                                                      Kind::RAGGED};
 constexpr std::array<Kind, 1> PREPARE_KB_PWPROJ_REQUEST{Kind::ARRAY};
+//: wave-18/B1：mask 径向表备料 `[nspecies u32, ragged mask_sizes]`（每项 1 元素 int32）。
+constexpr std::array<Kind, 2> PREPARE_MASK_RADIAL_REQUEST{Kind::U32, Kind::RAGGED};
+//: wave-18/B1：slab ↔ 小盒交换。两边共享计划字段 `[box_offsets i64, point_owner i32,
+//: point_offset i64]`（全局表，逐 rank 同字节）：slab→box 追加 explicit slab 数组，回复逐盒
+//: ragged；box→slab 追加逐盒 ragged 场值，回复单个全局 slab 数组。
+constexpr std::array<Kind, 4> SLAB_TO_BOX_REQUEST{Kind::ARRAY, Kind::ARRAY, Kind::ARRAY,
+                                                  Kind::ARRAY};
+constexpr std::array<Kind, 1> SLAB_TO_BOX_REPLY{Kind::RAGGED};
+constexpr std::array<Kind, 4> BOX_TO_SLAB_REQUEST{Kind::ARRAY, Kind::ARRAY, Kind::ARRAY,
+                                                  Kind::RAGGED};
+constexpr std::array<Kind, 1> BOX_TO_SLAB_REPLY{Kind::ARRAY};
 constexpr std::array<Kind, 1> KB_FROM_PWPROJ_REQUEST{Kind::U32};
 //: 应力七分项：逐 k 两项带 occupation（+非局域的角动量/becp/物种序号），全局五项只带能量标量。
 //: 18d（多物种）：④局域/⑦NLCC 与⑤非局域是逐物种项 ⇒ 追加 `kappa`；①②③⑥ 只依赖总密度/逐原子
@@ -680,6 +691,9 @@ constexpr Schema SCHEMAS[] = {
     {OP_PREPARE_STRESS, PREPARE_STRESS_REQUEST, NO_FIELDS},
     {OP_PREPARE_PWPROJ, PREPARE_PWPROJ_REQUEST, NO_FIELDS},
     {OP_PREPARE_KB_PWPROJ, PREPARE_KB_PWPROJ_REQUEST, NO_FIELDS},
+    {OP_PREPARE_MASK_RADIAL, PREPARE_MASK_RADIAL_REQUEST, NO_FIELDS},
+    {OP_SLAB_TO_BOX, SLAB_TO_BOX_REQUEST, SLAB_TO_BOX_REPLY},
+    {OP_BOX_TO_SLAB, BOX_TO_SLAB_REQUEST, BOX_TO_SLAB_REPLY},
     {OP_STRESS_KINETIC, STRESS_KINETIC_REQUEST, STRESS_REPLY},
     {OP_STRESS_NONLOCAL, STRESS_NONLOCAL_REQUEST, STRESS_REPLY},
     {OP_STRESS_HARTREE, STRESS_ENERGY_REQUEST, STRESS_REPLY},
