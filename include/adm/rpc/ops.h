@@ -108,7 +108,9 @@ inline constexpr std::uint32_t OP_EXEC_SEQUENCE = 0x0220u;
 //: complex128 输入操作数，P>1 走 rank 序分段整块），回复 = 逐盒 ragged（全盒拼接，值 = 每盒
 //: 格点上的实空间场）；`OP_EXCHANGE_BOX_TO_SLAB` 的操作数是逐盒 ragged 场值，回复 = 单个
 //: complex128 数组（全局 slab，density 布局，累加语义）。
+// NOLINT(naming-underscore-count): wire 协议契约常量名不改（双端稳定性优先；ADR-0060 D6 重审，用户 2026-12-18 批准豁免）
 inline constexpr std::uint32_t OP_EXCHANGE_SLAB_TO_BOX = 0x0230u;
+// NOLINT(naming-underscore-count): wire 协议契约常量名不改（双端稳定性优先；ADR-0060 D6 重审，用户 2026-12-18 批准豁免）
 inline constexpr std::uint32_t OP_EXCHANGE_BOX_TO_SLAB = 0x0231u;
 
 // ---- 数据平面（0x03xx） ----------------------------------------------------------

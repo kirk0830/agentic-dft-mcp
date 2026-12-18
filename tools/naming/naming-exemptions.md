@@ -16,3 +16,5 @@
 
 | 标识符 | 违反条目 | 理由 | 批准人 | 日期 |
 |---|---|---|---|---|
+| OP_EXCHANGE_SLAB_TO_BOX | naming-underscore-count | include/adm/rpc/ops.h:112 wire 协议契约常量名（slab↔小盒交换 op），双端稳定性优先，禁改名/禁改码值 | 用户（ADR-0060 D6 重审） | 2026-12-18 |
+| OP_EXCHANGE_BOX_TO_SLAB | naming-underscore-count | include/adm/rpc/ops.h:114 wire 协议契约常量名（slab↔小盒交换 op），双端稳定性优先，禁改名/禁改码值 | 用户（ADR-0060 D6 重审） | 2026-12-18 |
