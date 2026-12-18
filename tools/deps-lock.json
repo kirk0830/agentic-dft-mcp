@@ -124,7 +124,9 @@
     "pip_equivalents": {
       "msgpack": "1.2.4",
       "mcp": "2.3.0",
-      "pydantic": "2.14.4"
+      "pydantic": "2.14.4",
+      "fastmcp": "4.2.10",
+      "fastmcp-slim": "4.2.10"
     }
   }
 }

@@ -121,12 +121,28 @@ def first_paragraph(target: object) -> str:
     return ""
 
 
+def _unlock_note(action: str) -> str:
+    """目标 tool 不在 ``core`` 组时追加解锁提示（延迟 import ``_SPEC`` 避 server ↔ _wiring 环）。"""
+    from .server import _SPEC  # noqa: PLC0415
+
+    entry = _SPEC.get(action)
+    group = "" if entry is None else str(entry[3])
+    return "" if group in ("", "core") else f' (需先 select_tool_group(["{group}"]))'
+
+
 def describe_tool(target: object, actions: tuple[str, ...] = ()) -> str:
-    """tool description = 原语 docstring + 可供性摘要（ADR-0042 D5：禁另写一份描述）。"""
+    """tool description = 原语 docstring + 可供性摘要（ADR-0042 D5：禁另写一份描述）。
+
+    可供性指向非 ``core`` 组的 tool 时，在 action 名后标出解锁它的 ``select_tool_group``
+    （ADR-0057：默认只暴露 ``core`` 组，文案不能指向 agent 当前看不见的 tool）。
+    """
     text = inspect.getdoc(target) or ""
     if not actions:
         return _strip_governance(text)
-    lines = [f"- {item['action']}: {item['rationale']}".rstrip(": ") for item in hints(actions)]
+    lines = [
+        f"- {item['action']}{_unlock_note(item['action'])}: {item['rationale']}".rstrip(": ")
+        for item in hints(actions)
+    ]
     return _strip_governance(
         text + "\n\n可供性（本 tool 产出的数据能喂给谁）：\n" + "\n".join(lines)
     )

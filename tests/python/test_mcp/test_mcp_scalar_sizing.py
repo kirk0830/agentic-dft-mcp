@@ -24,7 +24,7 @@ for _extra in (
 import pytest  # noqa: E402
 from numpy.typing import NDArray  # noqa: E402
 
-pytest.importorskip("mcp", reason="MCP 端到端测试需要 mcp SDK")
+pytest.importorskip("fastmcp", reason="MCP 端到端测试需要 fastmcp（pip extra: mcp）")
 
 from adm.mcp._fields import Sizing  # noqa: E402
 from adm.mcp._metadata import status_string  # noqa: E402
@@ -35,7 +35,7 @@ from adm.scf.input import prepare_input  # noqa: E402
 from adm.session import Session  # noqa: E402
 from adm.session import _bytes as session_bytes  # noqa: E402
 from adm.session._bytes import _sizing_of  # noqa: E402
-from mcp.client.client import Client  # noqa: E402
+from fastmcp import Client  # noqa: E402
 from mcp_server_cases import (  # noqa: E402
     Bridge,
     close_all_sessions,
@@ -49,6 +49,9 @@ from si_fixtures import (  # noqa: E402
     make_session,
 )
 from test_scf.conftest import si_input  # noqa: E402
+
+
+pytestmark = pytest.mark.usefixtures("enable_all_groups")
 
 BACKENDS = ("threads", "gpu", "mpi")
 SESSION_ARGS: dict[str, dict[str, object]] = {

@@ -114,9 +114,14 @@ ERROR_AFFORDANCES: dict[str, tuple[str, ...]] = {
 }
 
 
+#: MCP tool 面里"分配该组"的入口名与 ``allocate_<组>`` 惯例不同的组。
+#: pwproj 组没有独立 allocate tool：``init_pwproj_tables`` 内部一并分配驻留槽。
+_GROUP_ACTIONS: dict[str, str] = {"pwproj": "init_pwproj_tables"}
+
+
 def group_action(group: str) -> str:
-    """组 → 分配它的 facade 入口名（``setup`` 组即 ``setup``，其余是 ``allocate_<组>``）。"""
-    return "setup" if group == "setup" else f"allocate_{group}"
+    """组 → MCP tool 面里备料该组的入口名（``setup`` 组即 ``setup``，其余是 ``allocate_<组>``）。"""
+    return "setup" if group == "setup" else _GROUP_ACTIONS.get(group, f"allocate_{group}")
 
 
 def require_group(session: object, spec: FieldSpec) -> None:
@@ -215,7 +220,7 @@ def exact_shape(session: object, name: str, index: int | None = None) -> tuple[i
         if index is None:
             raise ValueError("'pwproj_p' 是逐 k 场：exact_shape 需要 k 索引")
         if not group_ready(session, "pwproj"):
-            raise ValueError("'pwproj_p' 所属 pwproj 组尚未备料（须先 allocate_pwproj）")
+            raise ValueError("'pwproj_p' 所属 pwproj 组尚未备料（须先 init_pwproj_tables）")
         return (int(session.wave_count(int(index))), int(session.pwproj_column_total))
     if name == "kb_p":
         if index is None:

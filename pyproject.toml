@@ -22,7 +22,7 @@ name = "adm"
 version = "0.1.0"
 description = "agentic-dft-mcp: 周期性 DFT 核心库（agent-as-engine 的 MCP 原语 server）"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 keywords = ["dft", "plane-wave", "mcp", "scf", "pseudopotential"]
 classifiers = [
   "Programming Language :: Python :: 3",
@@ -34,8 +34,9 @@ classifiers = [
 dependencies = ["numpy>=1.24", "scipy>=1.10"]
 
 [project.optional-dependencies]
-# MCP server 层：官方 SDK + 其 pydantic 模型层（只有 adm/mcp/server.py 在函数内 import）。
-mcp = ["mcp>=2.3", "pydantic>=2"]
+# MCP server 层：官方 SDK + fastmcp v4（渐进式披露的 visibility，依赖同一 mcp SDK v2，
+# 不替代）+ 其 pydantic 模型层（只有 adm/mcp/server.py 在函数内 import）。
+mcp = ["mcp>=2.3", "fastmcp>=4.2", "pydantic>=2"]
 # RPC 客户端（Stage M MPI 轨的纯 socket client）依赖；缺它时 mpi 轨显式不可用而非静默降级。
 rpc = ["msgpack>=1.0"]
 

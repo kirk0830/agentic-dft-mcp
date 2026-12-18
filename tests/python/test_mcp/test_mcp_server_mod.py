@@ -38,20 +38,23 @@ for _extra in (
 
 import pytest  # noqa: E402
 
-pytest.importorskip("mcp", reason="MCP 端到端测试需要 mcp SDK（abk-gpu 已装；abk-py 无则跳过）")
+pytest.importorskip("fastmcp", reason="MCP 端到端测试需要 fastmcp（pip extra: mcp）")
 pytest.importorskip(
     "adm._core", reason="session 原语需要 C++ 扩展 adm._core（CI python-pure 不构建，整模块跳过）"
 )
 
 from adm.mcp._registry import default_registry  # noqa: E402
 from adm.mcp.server import build_server  # noqa: E402
-from mcp.client.client import Client  # noqa: E402
+from fastmcp import Client  # noqa: E402
 from mcp_server_cases import (  # noqa: E402
     close_all_sessions,
     gpu_skip_reason,
     mpi_skip_reason,
     payload,
 )
+
+
+pytestmark = pytest.mark.usefixtures("enable_all_groups")
 
 BACKENDS = ("threads", "gpu", "mpi")
 #: 逐 backend 的 ``init_session`` 入参（mpi 轨由 server 自己拉起计算子进程，client 零 MPI）。

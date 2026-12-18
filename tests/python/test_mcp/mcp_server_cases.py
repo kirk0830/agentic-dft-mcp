@@ -36,7 +36,7 @@ for _extra in _EXTRA_PATHS:
 
 from adm.scf.input import prepare_input  # noqa: E402
 from adm.session import reference_scf  # noqa: E402
-from mcp.client.client import Client  # noqa: E402
+from fastmcp import Client  # noqa: E402
 from test_scf.conftest import si_input  # noqa: E402
 from test_session.test_reference.conftest import ORACLE_TOL, SCF_KWARGS  # noqa: E402
 
@@ -87,9 +87,9 @@ class Bridge:
 
     async def listing(self) -> list[object]:
         """``tools/list``（顺带缓存 description，供清单类断言不重复发请求）。"""
-        listing = await self._client.list_tools()
-        self._descriptions = {tool.name: tool.description or "" for tool in listing.tools}
-        return listing.tools
+        tools = await self._client.list_tools()
+        self._descriptions = {tool.name: tool.description or "" for tool in tools}
+        return tools
 
     def describe(self, name: str) -> str:
         assert self._descriptions, "先 await bridge.listing()"

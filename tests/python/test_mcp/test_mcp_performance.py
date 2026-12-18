@@ -44,13 +44,13 @@ for _extra in (
 
 import pytest  # noqa: E402
 
-pytest.importorskip("mcp", reason="MCP 端到端测试需要 mcp SDK（abk-py 无则跳过，abk-gpu 已装）")
+pytest.importorskip("fastmcp", reason="MCP 端到端测试需要 fastmcp（pip extra: mcp）")
 
 from adm.mcp._performance import RING_CAPACITY, ROUND_CAPACITY  # noqa: E402
 from adm.mcp._values import resolve_array  # noqa: E402
 from adm.mcp.server import build_server  # noqa: E402
 from adm.session import _metering  # noqa: E402
-from mcp.client.client import Client  # noqa: E402
+from fastmcp import Client  # noqa: E402
 from mcp_server_cases import (  # noqa: E402
     SCF_KWARGS,
     Bridge,
@@ -62,6 +62,9 @@ from mcp_server_cases import (  # noqa: E402
     wire,
 )
 from si_fixtures import si_input  # noqa: E402
+
+
+pytestmark = pytest.mark.usefixtures("enable_all_groups")
 
 #: 代表性 tool 集（有会话成功 / 有会话失败 / 无会话失败 / 报告自身）。
 SUCCESS_TOOLS = ("session_status", "list_sessions", "performance_report")
@@ -113,7 +116,13 @@ async def _cost_coverage() -> dict:
         opened = await bridge.call("init_session", backend="threads", n_threads=1)
         session_id = str(opened["context"]["session_id"])
         try:
-            success = {name: await bridge.call(name, session_id=session_id) for name in SUCCESS_TOOLS}
+            # ``list_sessions`` 不收 ``session_id``（fastmcp 客户端按 schema 校验入参，多给即报错）。
+            success = {
+                name: await bridge.call(
+                    name, **({} if name == "list_sessions" else {"session_id": session_id})
+                )
+                for name in SUCCESS_TOOLS
+            }
             bad_session = {
                 "status": await bridge.call("session_status", session_id="ghost-session"),
                 "hpsi": await bridge.call("hpsi", session_id="ghost-session", ik=0),

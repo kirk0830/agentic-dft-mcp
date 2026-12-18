@@ -24,7 +24,7 @@ for _extra in (
 
 import pytest  # noqa: E402
 
-pytest.importorskip("mcp", reason="MCP 端到端测试需要 mcp SDK")
+pytest.importorskip("fastmcp", reason="MCP 端到端测试需要 fastmcp（pip extra: mcp）")
 
 from adm import bulk_transport  # noqa: E402
 from adm.mcp import _data as mcp_data  # noqa: E402
@@ -34,7 +34,7 @@ from adm.mcp._metadata import INLINE_ELEMENT_LIMIT  # noqa: E402
 from adm.mcp._registry import default_registry  # noqa: E402
 from adm.mcp.server import build_server  # noqa: E402
 from adm.session import Session  # noqa: E402
-from mcp.client.client import Client  # noqa: E402
+from fastmcp import Client  # noqa: E402
 from mcp_server_cases import (  # noqa: E402
     Bridge,
     close_all_sessions,
@@ -63,10 +63,13 @@ SIX_NATOM = 2
 KB_ANGULAR = [int(value) for value in SI_ANGULAR] * SIX_NATOM
 CONTEXT = {"scf_step": 7, "spin": 1}
 
-pytestmark = pytest.mark.skipif(
-    not bulk_transport.shm_available(),
-    reason="/dev/shm 不可用：shm 真实往返无法真跑（不假通过）",
-)
+pytestmark = [
+    pytest.mark.skipif(
+        not bulk_transport.shm_available(),
+        reason="/dev/shm 不可用：shm 真实往返无法真跑（不假通过）",
+    ),
+    pytest.mark.usefixtures("enable_all_groups"),
+]
 
 
 @pytest.fixture(autouse=True)

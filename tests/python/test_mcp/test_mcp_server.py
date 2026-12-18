@@ -37,11 +37,14 @@ for _extra in (
 
 import pytest  # noqa: E402
 
-pytest.importorskip("mcp", reason="MCP 端到端测试需要 mcp SDK（abk-gpu 已装；abk-py 无则跳过）")
+pytest.importorskip("fastmcp", reason="MCP 端到端测试需要 fastmcp（pip extra: mcp）")
 
 from adm.mcp.server import TOOL_COUNT, TOOL_NAMES, build_server  # noqa: E402
-from mcp.client.client import Client  # noqa: E402
+from fastmcp import Client  # noqa: E402
 from mcp_server_cases import Bridge, close_all_sessions, prepared_input  # noqa: E402
+
+
+pytestmark = pytest.mark.usefixtures("enable_all_groups")
 
 
 def _run(coroutine_factory):
@@ -55,15 +58,17 @@ def _run(coroutine_factory):
 
 
 def test_tools_list_matches_tool_names() -> None:
-    """``tools/list`` 的 54 个名字与顺序逐字等于 :data:`TOOL_NAMES`（注册序即清单序）。"""
+    """``tools/list`` 的 54 个名字 + 导航 tool 与顺序逐字等于 :data:`TOOL_NAMES`（注册序即清单序）。"""
 
     async def scenario() -> list[object]:
         async with Client(build_server()) as client:
             return await Bridge(client).listing()
 
     tools = _run(scenario)
-    assert len(tools) == TOOL_COUNT == 54
-    assert tuple(tool.name for tool in tools) == TOOL_NAMES
+    # pytestmark 的 enable_all_groups fixture 让 server 看全量 tool 面：54 个 _SPEC tool +
+    # 始终可见的 select_tool_group。
+    assert len(tools) == TOOL_COUNT + 1 == 55
+    assert tuple(tool.name for tool in tools) == TOOL_NAMES + ("select_tool_group",)
     # run_scf 是冻结 oracle、fill_forces_staging 是内部组合：都不在 tool 面上（ADR-0042 D2 折叠裁决）。
     names = {tool.name for tool in tools}
     assert "run_scf" not in names
@@ -102,7 +107,7 @@ def test_tools_list_schemas_expose_session_id_first() -> None:
             listing = await client.list_tools()
             return {
                 tool.name: list((tool.input_schema or {}).get("properties", {}))
-                for tool in listing.tools
+                for tool in listing
             }
 
     schemas = _run(scenario)
@@ -122,6 +127,8 @@ def test_tools_list_schemas_expose_session_id_first() -> None:
         "list_mods",
         "validate_forces_fd",
         "validate_stress_fd",
+        # 导航 tool 只收 groups（始终可见，不作用于会话）。
+        "select_tool_group",
     }
     for name, properties in schemas.items():
         if name in sessionless:
@@ -137,7 +144,7 @@ def test_tools_list_schemas_expose_session_id_first() -> None:
 
 
 @pytest.fixture(scope="module")
-def light_session() -> dict:
+def light_session(enable_all_groups: None) -> dict:
     """只做 setup + 两组分配 + 一次 eigensolve 的会话（不跑 SCF：本模块不测数值）。"""
     config = prepared_input()
     result = _run(lambda: _open_light(config))

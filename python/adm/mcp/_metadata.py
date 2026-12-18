@@ -106,7 +106,6 @@ AFFORDANCES: dict[str, str] = {
     "allocate_potential": "分配三势分量驻留槽（vh_g / vloc_g / vxc_grid + scratch）",
     "allocate_forces": "分配力所需的逐物种 ragged 表与位置/电荷槽",
     "allocate_stress": "按 α 预分配应力 E 组 staging（Ewald 表按 α 定容量；须在力之后调用）",
-    "allocate_pwproj": "分配 pwproj F 组 staging 与逐 k 投影系数槽（纯内存；须在 KB/力之后）",
     "clean": "释放驻留缓冲与 FFT 计划（mpi 轨 server 仍活着，可重 setup）",
     # ---- 算符表达式（会话状态；ADR-0046 D2） ----
     "edit_operator_expression": (
