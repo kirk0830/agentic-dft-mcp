@@ -561,7 +561,7 @@ TEST(FftTransposeTest, ValidatesLayoutConsistency) {
     }
 }
 
-// --- 对 Python wave-2/22 转置逐位对照（golden 数据由 tools/gen_fft_transpose_golden.py 生成）---
+// --- 对 Python wave-2/22 转置逐位对照（golden 冻结历史参考；生成器已按 ADR-0061 隔离）---
 struct GoldenRank {
     std::vector<Complex> slab_in;
     std::vector<Complex> stick_out;
