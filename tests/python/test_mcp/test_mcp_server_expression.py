@@ -376,6 +376,9 @@ def test_expression_tool_contract_and_session_status_view(backend: str) -> None:
         for key in METADATA_FIVE:
             assert key in item, f"{backend}: 项 {item['name']!r} 缺五要素键 {key!r}"
         assert item["units"] == "Hartree"
+        assert item["strategy"] == "reciprocal"
+        assert item["canonical"] == "reciprocal"
+        assert item["strategies"] == ["reciprocal"]
     assert "20c" in str(default_view["custom_kind_support"])
 
     # 编辑后的视图：去 KB ⇒ 非默认 + reference-composition 诊断。
@@ -396,6 +399,10 @@ def test_expression_tool_contract_and_session_status_view(backend: str) -> None:
     assert edit_record["context"]["backend"] == backend
     assert edit_record["data"]["is_default"] is False
     assert edit_record["data"]["names"] == NO_KB
+    for item in edit_record["data"]["items"]:
+        assert item["strategy"] == "reciprocal"
+        assert item["canonical"] == "reciprocal"
+        assert item["strategies"] == ["reciprocal"]
     actions = {entry["action"] for entry in edit_record["affordances"]}
     assert {"hpsi", "session_status"} <= actions
 

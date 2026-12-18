@@ -370,8 +370,10 @@ class Session(KbBlockOps, PwprojOps):
 
         返回：``items`` 每项 = ``name`` / ``kind`` / ``order`` / 五要素契约（``quantity`` / ``symbol`` /
         ``physical_description`` / ``units`` / ``format``）+ ``operands``（读哪些驻留操作数）+
-        ``act``（该项在 act 里怎么作用）；另含 ``is_default`` / ``act_path`` / ``act_description`` /
-        ``default_names`` / ``builtin_kinds`` / ``custom_kind_support``。不触驻留资源（``setup`` 前可读）。
+        ``act``（该项在 act 里怎么作用）+ 内置项的 ``strategy``（当前选路）/ ``canonical``（省略
+        策略时的成文缺省）/ ``strategies``（该 kind 的合法策略词表）；另含 ``is_default`` /
+        ``act_path`` / ``act_description`` / ``default_names`` / ``builtin_kinds`` /
+        ``custom_kind_support``。不触驻留资源（``setup`` 前可读）。
         """
         return self._impl.expression_view()
 
@@ -382,6 +384,7 @@ class Session(KbBlockOps, PwprojOps):
         kind: str | None = None,
         contract: Mapping[str, object] | None = None,
         table: object = None,
+        strategy: str | None = None,
     ) -> dict[str, object]:
         """编辑算符表达式（``op='add' | 'remove' | 'reset'``），返回编辑后的表达式视图。
 
@@ -404,14 +407,18 @@ class Session(KbBlockOps, PwprojOps):
                 单轮执行，对角表由 ``table`` 传入）。
             table: 结构项的对角表（``g_diagonal`` 的 ``table(G)``，一维、长度 = ``ng_w(ik)``；
                 表驻留会话槽，不进 JSON metadata）。MCP 层负责解析句柄/内联后传入。
+            strategy: 内置 kind 的实现策略（枚举字符串；合法值 = 该项契约的 ``strategies`` 词表，
+                省略 ⇒ 固定成文的 ``canonical``，非启发式）；仅 ``op='add'`` 有效。未知策略 /
+                该 kind 无此策略 / 当前会话轨不在该策略 ``tracks`` 支持集 ⇒ add 边界显式
+                ``ValueError``（禁静默降级到 canonical）；``kind='custom'`` 无 strategy 维。
 
         前置：无（表达式是会话状态；``setup`` 之前也可编辑）。act 需要对应组就绪：``kinetic``/ψ 要
         ``eigensolve`` 组，``vloc``/``vh``/``vxc`` 要 ``potential`` 组 + 三势驻留，``kb`` 要 ``kb`` 组，
         自定义项要其 ``inputs`` 声明的操作数所属组（结构项要 ``eigensolve`` 组的 ψ）。重名 / 未知项名 /
-        删到空 / 契约残缺一律显式报错；编辑会使已有 pending 态失效（元数据注明）。
+        删到空 / 契约残缺 / 非法 strategy 一律显式报错；编辑会使已有 pending 态失效（元数据注明）。
         """
         return self._impl.edit_operator_expression(
-            op, name=name, kind=kind, contract=contract, table=table
+            op, name=name, kind=kind, contract=contract, table=table, strategy=strategy
         )
 
     def rayleigh_ritz(

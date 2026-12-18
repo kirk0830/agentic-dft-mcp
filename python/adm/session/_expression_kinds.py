@@ -4,17 +4,19 @@
 **单一事实源**——原先硬编码在 ``_expression.py`` 的封闭常量与 ``_expression_compose.py`` 的
 kind 分支里，加一个内置 kind 必须改编排核心。本模块把它提升为 plain dict 注册表
 （free-function-first，不建类）：``KIND_REGISTRY`` 存记录，``register_kind`` 登记，
-``kind_contract`` 回公开契约（JSON 友好的 metadata 副本），``kind_dispatch`` /
-``kind_requires`` 供组合与就绪守卫消费。编排核心只按 ``group`` / act 映射查表，不再认识
-具体 kind 名。
+``kind_contract`` 回公开契约（JSON 友好的 metadata 副本），``kind_requires`` /
+``resolve_strategy_for_track`` 供组合与编辑边界消费。编排核心只按 ``group`` / 策略表查表，
+不再认识具体 kind 名。
 
-**本卡（E1）只做纯重构**：记录只含现有五要素 metadata、``operands``、``act`` 标签、``group``
-（加法组，取代此前硬编码在两处的组映射）与 ``act_dispatch``（单策略的 act 分派映射——组级
-``combine`` + 单项 ``apply`` + 就绪守卫 ``requires``）。strategy / geometry 维属 E2/E3，本卡
-不引入任何新字段/参数；行为与重构前逐位一致。
+**strategy 是唯一选路分支维**（ADR-0060 D11）：每条记录带
+``strategies: {策略名: {"act": 单项 free function, "tracks": 支持的会话轨, "requires": 就绪组}}``
+与固定成文的 ``canonical``（省略 strategy 时的声明缺省，**非启发式**）；``combine`` 是组级
+合并函数（同组一次算符作用）。几何是数据声明（E3）、backend 是 Session 环境维，均不在本维内。
 
-**``act_dispatch`` 不进公开契约**：内含可调用对象，``kind_contract`` 返回时剥掉（表达式视图
-会进 JSON metadata），调用方经 ``kind_dispatch`` / ``kind_requires`` 取。
+**内部字段不进公开契约**：``combine`` 与 ``strategies`` 内含可调用对象，``kind_contract``
+返回时剥掉，改给 JSON 友好的策略名列表（``strategies: [名]``）与 ``canonical``。调用方经
+``kind_strategies`` / ``kind_canonical`` / ``resolve_strategy_for_track`` / ``kind_requires`` /
+``kind_combine`` 查表。
 """
 
 from __future__ import annotations
@@ -39,33 +41,99 @@ if TYPE_CHECKING:
 __all__ = [
     "KIND_REGISTRY",
     "POTENTIAL_KINDS",
+    "kind_canonical",
+    "kind_combine",
     "kind_contract",
-    "kind_dispatch",
     "kind_requires",
+    "kind_strategies",
     "register_kind",
+    "resolve_strategy",
+    "resolve_strategy_for_track",
 ]
 
 #: kind → 注册记录（单一事实源；登记顺序即公开词表顺序）。
 KIND_REGISTRY: dict[str, dict[str, object]] = {}
 
 #: 注册记录里**不公开**（不进 JSON metadata）的分派字段。
-_INTERNAL_FIELDS = ("act_dispatch",)
+_INTERNAL_FIELDS = ("combine", "strategies")
+
+#: 三个执行轨（strategy 的支持集元素取值域；backend 是 Session 构造环境维）。
+SESSION_TRACKS: tuple[str, ...] = ("threads", "mpi", "gpu")
+
+
+def _clean_strategies(kind: str, raw: object) -> dict[str, dict[str, object]]:
+    """校验并规范化 ``strategies`` 映射：每项 {act 可调用, tracks 轨序列, requires 组序列}。"""
+    if not isinstance(raw, Mapping) or not raw:
+        raise ValueError(f"算符 kind {kind!r} 的注册记录必须声明非空 strategies 映射")
+    cleaned: dict[str, dict[str, object]] = {}
+    for raw_name, entry in raw.items():
+        name = str(raw_name).strip()
+        if not name:
+            raise ValueError(f"算符 kind {kind!r} 的 strategy 名不能为空")
+        if not isinstance(entry, Mapping):
+            raise ValueError(f"算符 kind {kind!r} 的 strategy {name!r} 必须是映射")
+        act = entry.get("act")
+        if not callable(act):
+            raise ValueError(f"算符 kind {kind!r} 的 strategy {name!r} 缺可调用 act")
+        tracks = entry.get("tracks")
+        if not isinstance(tracks, (list, tuple)) or not tracks:
+            raise ValueError(f"算符 kind {kind!r} 的 strategy {name!r} 缺非空 tracks 支持集")
+        resolved_tracks = tuple(str(track) for track in tracks)
+        unknown = [track for track in resolved_tracks if track not in SESSION_TRACKS]
+        if unknown:
+            raise ValueError(
+                f"算符 kind {kind!r} 的 strategy {name!r} 含未知轨 {unknown}："
+                f"只支持 {', '.join(SESSION_TRACKS)}"
+            )
+        requires = entry.get("requires")
+        if not isinstance(requires, (list, tuple)):
+            raise ValueError(f"算符 kind {kind!r} 的 strategy {name!r} 的 requires 必须是组名序列")
+        cleaned[name] = {
+            "act": act,
+            "tracks": resolved_tracks,
+            "requires": tuple(str(group) for group in requires),
+        }
+    return cleaned
 
 
 def register_kind(kind: str, record: Mapping[str, object]) -> None:
-    """登记一个内置叶子种类（``record`` 含公开契约字段 + ``group`` + ``act_dispatch``）。"""
+    """登记一个内置叶子种类（公开契约字段 + ``group`` + ``combine`` + ``strategies`` + ``canonical``）。"""
     key = str(kind).strip()
     if not key:
         raise ValueError("注册表的 kind 不能为空")
-    KIND_REGISTRY[key] = dict(record)
+    combine = record.get("combine")
+    if not callable(combine):
+        raise ValueError(f"算符 kind {key!r} 的注册记录缺可调用 combine（组级合并）")
+    strategies = _clean_strategies(key, record.get("strategies"))
+    canonical = str(record.get("canonical") or "").strip()
+    if canonical not in strategies:
+        raise ValueError(
+            f"算符 kind {key!r} 的 canonical={canonical!r} 不在 strategies 键集 "
+            f"{list(strategies)} 中"
+        )
+    merged = dict(record)
+    merged["strategies"] = strategies
+    merged["canonical"] = canonical
+    KIND_REGISTRY[key] = merged
+
+
+def _record_of(kind: str) -> dict[str, object]:
+    """kind → 注册记录；未知 kind 显式报错。"""
+    key = str(kind)
+    record = KIND_REGISTRY.get(key)
+    if record is None:
+        raise ValueError(f"未知算符 kind {key!r}：注册表无此项")
+    return record
 
 
 def kind_contract(kind: str) -> dict[str, object]:
-    """kind → 公开项契约记录（五要素 metadata + 操作数 + act 标签 + 加法组）；未知 kind 显式报错。"""
+    """kind → 公开项契约记录（五要素 metadata + 操作数 + act 标签 + 加法组 + canonical + 策略词表）。"""
     key = str(kind)
     record = KIND_REGISTRY.get(key)
     if record is not None:
-        return {field: value for field, value in record.items() if field not in _INTERNAL_FIELDS}
+        public = {field: value for field, value in record.items() if field not in _INTERNAL_FIELDS}
+        public["strategies"] = list(record["strategies"])  # type: ignore[arg-type]
+        return public
     if key == CUSTOM_KIND:
         raise ValueError(
             "kind='custom' 需要 contract 声明：用 edit_operator_expression(op='add', name=..., "
@@ -78,32 +146,84 @@ def kind_contract(kind: str) -> dict[str, object]:
     )
 
 
-def kind_dispatch(kind: str) -> Mapping[str, object]:
-    """kind → 内部 act 分派映射（``combine`` / ``apply`` / ``requires``；不进公开契约）。"""
-    key = str(kind)
-    record = KIND_REGISTRY.get(key)
-    if record is None:
-        raise ValueError(f"未知算符 kind {key!r}：注册表无此项")
-    dispatch = record.get("act_dispatch")
-    if not isinstance(dispatch, Mapping):
-        raise ValueError(f"算符 kind {key!r} 的注册记录缺 act_dispatch 映射")
-    return dispatch
+def kind_strategies(kind: str) -> Mapping[str, Mapping[str, object]]:
+    """kind → strategy 名 → {act, tracks, requires} 映射。"""
+    strategies = _record_of(kind).get("strategies")
+    if not isinstance(strategies, Mapping):
+        raise ValueError(f"算符 kind {str(kind)!r} 的注册记录缺 strategies 映射")
+    return strategies  # type: ignore[return-value]
 
 
-def kind_requires(kind: str) -> tuple[str, ...]:
-    """kind → act 所需的 allocate 组（非默认 act 的就绪守卫消费）。"""
-    requires = kind_dispatch(kind)["requires"]
+def kind_canonical(kind: str) -> str:
+    """kind → 固定成文的缺省 strategy 名（省略 strategy 时使用，非启发式）。"""
+    canonical = str(_record_of(kind).get("canonical") or "").strip()
+    if canonical not in kind_strategies(kind):
+        raise ValueError(f"算符 kind {str(kind)!r} 的 canonical 不在 strategies 键集")
+    return canonical
+
+
+def resolve_strategy(kind: str, strategy: str | None = None) -> str:
+    """kind × 显式/省略 strategy → 合法 strategy 名；未知值在边界显式报错（禁静默降级）。"""
+    strategies = kind_strategies(kind)
+    if strategy is None:
+        return kind_canonical(kind)
+    key = str(strategy).strip()
+    if key not in strategies:
+        raise ValueError(
+            f"算符 kind {str(kind)!r} 不支持 strategy={strategy!r}："
+            f"合法值 {list(strategies)}（省略 ⇒ canonical={kind_canonical(kind)!r}）；"
+            "禁静默降级到 canonical"
+        )
+    return key
+
+
+def resolve_strategy_for_track(
+    kind: str, strategy: str | None, track: str | None
+) -> str:
+    """解析 strategy 并按会话轨校验支持集；不支持即显式报错（禁静默降级）。"""
+    key = resolve_strategy(kind, strategy)
+    if track is None:
+        return key
+    entry = kind_strategies(kind)[key]
+    tracks = tuple(str(item) for item in entry["tracks"])  # type: ignore[union-attr]
+    if str(track) not in tracks:
+        raise ValueError(
+            f"算符 kind {str(kind)!r} 的 strategy={key!r} 不支持当前会话轨 {track!r}："
+            f"支持轨 {list(tracks)}；禁静默降级到 canonical，请换策略或换轨"
+        )
+    return key
+
+
+def strategy_entry(kind: str, strategy: str | None = None) -> Mapping[str, object]:
+    """kind × strategy → 策略条目（{act, tracks, requires}）。"""
+    key = resolve_strategy(kind, strategy)
+    return kind_strategies(kind)[key]
+
+
+def kind_requires(kind: str, strategy: str | None = None) -> tuple[str, ...]:
+    """kind × strategy → act 所需的 allocate 组（就绪守卫消费；缺省 canonical）。"""
+    requires = strategy_entry(kind, strategy)["requires"]
     if not isinstance(requires, (list, tuple)):
-        raise ValueError(f"算符 kind {str(kind)!r} 的 act_dispatch.requires 必须是组名序列")
+        raise ValueError(f"算符 kind {str(kind)!r} 的 strategy.requires 必须是组名序列")
     return tuple(str(group) for group in requires)
 
 
-def _apply_of(kind: str) -> Callable[..., NDArray[np.complex128]]:
-    """kind → 单项贡献的 free function（``act_dispatch["apply"]``）。"""
-    apply = kind_dispatch(kind)["apply"]
-    if not callable(apply):
-        raise ValueError(f"算符 kind {kind!r} 的 act_dispatch 缺 apply 可调用")
-    return apply
+def kind_combine(kind: str) -> Callable[..., NDArray[np.complex128]]:
+    """kind → 组级合并自由函数（同组项一次算符作用）。"""
+    combine = _record_of(kind).get("combine")
+    if not callable(combine):
+        raise ValueError(f"算符 kind {str(kind)!r} 的注册记录缺 combine 可调用")
+    return combine
+
+
+def _apply_of(
+    kind: str, strategy: str | None = None
+) -> Callable[..., NDArray[np.complex128]]:
+    """kind × strategy → 单项贡献的 free function（``strategies[..]['act']``）。"""
+    act = strategy_entry(kind, strategy)["act"]
+    if not callable(act):
+        raise ValueError(f"算符 kind {kind!r} 的 strategy act 缺可调用")
+    return act
 
 
 # --------------------------------------------------------------------------------------
@@ -206,14 +326,21 @@ def _combine_scaled(
     ik: int,
     batch: NDArray[np.complex128],
     kinds: Sequence[str],
+    strategies: Sequence[str],
     grid_shape: tuple[int, int, int],
     npt: int,
     sphere_index: NDArray[np.int32],
 ) -> NDArray[np.complex128]:
-    """重复项 = 该项倍数：一次算符作用后乘出现次数（动能 / KB 组的既有口径）。"""
+    """同 kind/strategy 的重复项 = 该项倍数；不同 (kind, strategy) 各自施加后左结合求和。"""
     count = len(kinds)
-    term = _apply_of(kinds[0])(session, ik, batch, grid_shape, npt, sphere_index)
-    return term * count if count > 1 else term
+    if len(set(zip(kinds, strategies))) == 1:
+        term = _apply_of(kinds[0], strategies[0])(session, ik, batch, grid_shape, npt, sphere_index)
+        return term * count if count > 1 else term
+    total: np.ndarray | None = None
+    for kind, strategy in zip(kinds, strategies):
+        term = _apply_of(kind, strategy)(session, ik, batch, grid_shape, npt, sphere_index)
+        total = term if total is None else total + term
+    return np.asarray(total, dtype=np.complex128)
 
 
 def _combine_summed(
@@ -221,14 +348,15 @@ def _combine_summed(
     ik: int,
     batch: NDArray[np.complex128],
     kinds: Sequence[str],
+    strategies: Sequence[str],
     grid_shape: tuple[int, int, int],
     npt: int,
     sphere_index: NDArray[np.int32],
 ) -> NDArray[np.complex128]:
     """势组：各项 G 空间系数按项序左结合求和后单次 FFT 往返（默认融合快路径同理）。"""
     total_g: np.ndarray | None = None
-    for kind in kinds:
-        values = _apply_of(kind)(session, ik, batch, grid_shape, npt, sphere_index)
+    for kind, strategy in zip(kinds, strategies):
+        values = _apply_of(kind, strategy)(session, ik, batch, grid_shape, npt, sphere_index)
         total_g = values if total_g is None else total_g + values
     return np.asarray(
         hpsi_potential(batch, total_g, sphere_index, grid_shape), dtype=np.complex128
@@ -256,11 +384,15 @@ register_kind(
         "group": "kinetic",
         "operands": ["kinetic(ik)"],
         "act": "g_space_diagonal_multiply",
-        "act_dispatch": {
-            "requires": ("eigensolve",),
-            "combine": _combine_scaled,
-            "apply": _kinetic_apply,
+        "combine": _combine_scaled,
+        "strategies": {
+            "reciprocal": {
+                "act": _kinetic_apply,
+                "tracks": SESSION_TRACKS,
+                "requires": ("eigensolve",),
+            },
         },
+        "canonical": "reciprocal",
     },
 )
 
@@ -282,11 +414,15 @@ register_kind(
         "group": "potential",
         "operands": ["vloc_g"],
         "act": "potential_g_sum_then_single_fft_roundtrip",
-        "act_dispatch": {
-            "requires": ("potential",),
-            "combine": _combine_summed,
-            "apply": _vloc_apply,
+        "combine": _combine_summed,
+        "strategies": {
+            "reciprocal": {
+                "act": _vloc_apply,
+                "tracks": SESSION_TRACKS,
+                "requires": ("potential",),
+            },
         },
+        "canonical": "reciprocal",
     },
 )
 
@@ -306,11 +442,15 @@ register_kind(
         "group": "potential",
         "operands": ["vh_g"],
         "act": "potential_g_sum_then_single_fft_roundtrip",
-        "act_dispatch": {
-            "requires": ("potential",),
-            "combine": _combine_summed,
-            "apply": _vh_apply,
+        "combine": _combine_summed,
+        "strategies": {
+            "reciprocal": {
+                "act": _vh_apply,
+                "tracks": SESSION_TRACKS,
+                "requires": ("potential",),
+            },
         },
+        "canonical": "reciprocal",
     },
 )
 
@@ -333,11 +473,15 @@ register_kind(
         "group": "potential",
         "operands": ["vxc_grid"],
         "act": "potential_g_sum_then_single_fft_roundtrip",
-        "act_dispatch": {
-            "requires": ("potential",),
-            "combine": _combine_summed,
-            "apply": _vxc_apply,
+        "combine": _combine_summed,
+        "strategies": {
+            "reciprocal": {
+                "act": _vxc_apply,
+                "tracks": SESSION_TRACKS,
+                "requires": ("potential",),
+            },
         },
+        "canonical": "reciprocal",
     },
 )
 
@@ -361,11 +505,15 @@ register_kind(
         "group": "kb",
         "operands": ["kb_p(ik)", "kb_c_block(kappa)", "volume"],
         "act": "matrix_free_gemv_sandwich",
-        "act_dispatch": {
-            "requires": ("kb",),
-            "combine": _combine_scaled,
-            "apply": _kb_apply,
+        "combine": _combine_scaled,
+        "strategies": {
+            "reciprocal": {
+                "act": _kb_apply,
+                "tracks": SESSION_TRACKS,
+                "requires": ("kb",),
+            },
         },
+        "canonical": "reciprocal",
     },
 )
 

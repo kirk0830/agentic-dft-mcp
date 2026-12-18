@@ -61,7 +61,12 @@ from ._expression_custom import (
     structured_contribution,
     validate_contributions,
 )
-from ._expression_kinds import KIND_REGISTRY, kind_contract, kind_requires
+from ._expression_kinds import (
+    KIND_REGISTRY,
+    kind_contract,
+    kind_requires,
+    resolve_strategy_for_track,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - 仅类型检查
     from collections.abc import Mapping, Sequence
@@ -154,6 +159,15 @@ class OperatorExpression:
         return tuple(str(item["name"]) for item in self._items if str(item["kind"]) in BUILTIN_KINDS)
 
     @property
+    def builtin_strategies(self) -> tuple[str, ...]:
+        """内置项策略按项序（与 :attr:`builtin_kinds` / :attr:`builtin_names` 逐位对应）。"""
+        return tuple(
+            str(item["strategy"])
+            for item in self._items
+            if str(item["kind"]) in BUILTIN_KINDS
+        )
+
+    @property
     def custom_items(self) -> tuple[dict[str, object], ...]:
         """**两轮协议**的自定义项记录按项序（``order`` = 表达式序号；结构项不在其中）。"""
         records: list[dict[str, object]] = []
@@ -213,9 +227,15 @@ class OperatorExpression:
         kind: str,
         contract: Mapping[str, object] | None = None,
         table: object = None,
+        strategy: str | None = None,
+        track: str | None = None,
     ) -> OperatorExpression:
-        """追加一项（项名唯一；内置五项，或 ``kind='custom'`` + 契约/结构声明）——只改声明。"""
-        self._items.append(self._record(name, kind, contract, table))
+        """追加一项（项名唯一；内置五项可带 ``strategy``，或 ``kind='custom'`` + 契约/结构声明）。
+
+        ``strategy`` 省略 ⇒ 该 kind 的固定 ``canonical``（声明缺省，非启发式）；未知策略 /
+        该 kind 无此策略 / 与 ``track``（当前会话轨）不支持在 add 边界显式拒绝（禁静默降级）。
+        """
+        self._items.append(self._record(name, kind, contract, table, strategy, track))
         return self
 
     def remove(self, name: str) -> OperatorExpression:
@@ -247,6 +267,8 @@ class OperatorExpression:
         kind: str,
         contract: Mapping[str, object] | None = None,
         table: object = None,
+        strategy: str | None = None,
+        track: str | None = None,
     ) -> dict[str, object]:
         key = str(name).strip()
         if not key:
@@ -256,6 +278,11 @@ class OperatorExpression:
                 f"项名 {key!r} 已存在（项名唯一）：要改该项请先 op='remove' 再 op='add'"
             )
         if str(kind) == CUSTOM_KIND:
+            if strategy is not None:
+                raise ValueError(
+                    f"kind='custom' 项 {key!r} 没有 strategy 维（自定义项走两轮 client 环或 "
+                    "structure 声明；strategy 只属于内置 kind 的实现策略）"
+                )
             record = parse_custom_contract(key, contract, table)
             if record.get("structure"):
                 self._tables[key] = np.asarray(table)
@@ -266,6 +293,7 @@ class OperatorExpression:
                     "固定，见 contract_of）；自定义项要声明 inputs/output（或 structure + table）"
                 )
             record = contract_of(kind)
+            record["strategy"] = resolve_strategy_for_track(str(kind), strategy, track)
         record["name"] = key
         record["kind"] = str(kind)
         return record
@@ -318,6 +346,16 @@ class ExpressionOps:
         return view
 
     # ---- 编辑（声明式、惰性：只改声明，求值发生在 hpsi） ---------------------------
+    def _session_track(self) -> str:
+        """当前会话轨（strategy.tracks 校验用；宿主必须提供 backend）。"""
+        track = getattr(self, "backend", None)
+        if not track:
+            raise RuntimeError(
+                "ExpressionOps 宿主缺 backend：strategy 的轨支持校验需要会话轨"
+                "（threads / mpi / gpu）"
+            )
+        return str(track)
+
     def edit_operator_expression(
         self,
         op: str,
@@ -325,6 +363,7 @@ class ExpressionOps:
         kind: str | None = None,
         contract: Mapping[str, object] | None = None,
         table: object = None,
+        strategy: str | None = None,
     ) -> dict[str, object]:
         """编辑算符表达式（``op='add' | 'remove' | 'reset'``），返回编辑后的表达式视图。
 
@@ -339,11 +378,15 @@ class ExpressionOps:
                 ``structure="g_diagonal"`` 即声明**结构快路径**（server 侧单轮执行，表经 ``table``）。
             table: 结构项的对角表（``g_diagonal`` 的 ``table(G)``，一维、长度 = ``ng_w(ik)``；
                 MCP 层解析句柄/内联后传入；驻留本对象，不进 JSON metadata）。
+            strategy: 仅内置 kind 的 ``op='add'`` 可选实现策略（枚举字符串，合法值 = 该 kind 的
+                ``strategies`` 键集）；省略 ⇒ 固定成文的 ``canonical``（非启发式）。未知策略 /
+                该 kind 无此策略 / 当前会话轨不在该策略 ``tracks`` 支持集 ⇒ 在 add 边界显式
+                ``ValueError``（禁静默降级到 canonical，也禁拖到 act 才炸）。
 
         **编辑不改变任何驻留量、不触发求值**：下一次 ``hpsi`` 才按新表达式作用（act 是求值边界）。
         编辑/reset 使已存在的自定义项 pending act 失效（视图 ``pending_invalidated`` 注明）。
-        契约违约（缺项/未知操作数/output 与 ``Hψ`` 不兼容）/ 非法 kind / 重名 / 未知项名 /
-        删到空一律显式报错（空算符和的 ``Hψ`` 恒零，不静默给出）。
+        契约违约（缺项/未知操作数/output 与 ``Hψ`` 不兼容）/ 非法 kind / 非法 strategy /
+        重名 / 未知项名 / 删到空一律显式报错（空算符和的 ``Hψ`` 恒零，不静默给出）。
         """
         action = str(op).strip().lower()
         if action == "add":
@@ -352,12 +395,23 @@ class ExpressionOps:
                     "op='add' 需要 name 与 kind（内置五项 kinetic/vloc/vh/vxc/kb；自定义项用 "
                     "kind='custom' + contract 声明，或 contract 里加 structure 声明结构快路径）"
                 )
-            self._expression.add(name, kind, contract=contract, table=table)
+            self._expression.add(
+                name,
+                kind,
+                contract=contract,
+                table=table,
+                strategy=strategy,
+                track=self._session_track(),
+            )
         elif action == "remove":
+            if strategy is not None:
+                raise ValueError("strategy 只在 op='add' 时有效（remove 不选策略）")
             if name is None:
                 raise ValueError("op='remove' 需要 name（默认项名 = kinetic/vloc/vh/vxc/kb）")
             self._expression.remove(name)
         elif action == "reset":
+            if strategy is not None:
+                raise ValueError("strategy 只在 op='add' 时有效（reset 回默认表达式）")
             self._expression.reset()
         else:
             raise ValueError(f"未知 op {op!r}：只支持 'add' / 'remove' / 'reset'")
@@ -385,6 +439,7 @@ class ExpressionOps:
         custom_items = self._expression.custom_items
         coefficients = self.wfc(ik) if psi is None else psi
         builtin = self._expression.builtin_kinds
+        builtin_strategies = self._expression.builtin_strategies
         operands = tuple(
             dict.fromkeys(
                 str(operand)
@@ -392,7 +447,7 @@ class ExpressionOps:
                 for operand in (item.get("contract") or {}).get("inputs", ())
             )
         )
-        self._require_expression_ready(builtin, operands)
+        self._require_expression_ready(builtin, operands, builtin_strategies)
         if not custom_items:
             if custom_contribution is not None:
                 raise ContractViolation(
@@ -400,12 +455,16 @@ class ExpressionOps:
                     "把该项的 contract 加上 structure 声明（server 侧单轮执行），或去掉 structure "
                     "走两轮 client 环"
                 )
-            self._write_act(ik, result, self._act_values(int(ik), coefficients, builtin))
+            self._write_act(
+                ik, result, self._act_values(int(ik), coefficients, builtin, builtin_strategies)
+            )
             return
         shape = np.shape(coefficients)
         if custom_contribution is None:
             self._expression_pending = start_pending(self._pending, int(ik), custom_items)
-            self._write_act(ik, result, self._act_values(int(ik), coefficients, builtin))
+            self._write_act(
+                ik, result, self._act_values(int(ik), coefficients, builtin, builtin_strategies)
+            )
             return
         pending = self._pending
         if pending is not None and pending.get("signature") != signature_of(custom_items):
@@ -413,7 +472,7 @@ class ExpressionOps:
             pending = None
         require_pending(pending, int(ik))
         validated = validate_contributions(custom_items, custom_contribution, shape)
-        base = self._act_values(int(ik), coefficients, builtin)
+        base = self._act_values(int(ik), coefficients, builtin, builtin_strategies)
         self._write_act(ik, result, accumulate(base, custom_items, validated))
         self._expression_pending = None
 
@@ -422,11 +481,12 @@ class ExpressionOps:
         ik: int,
         coefficients: NDArray[np.complex128],
         kinds: Sequence[str],
+        strategies: Sequence[str] | None = None,
     ) -> NDArray[np.complex128]:
         """一次 act 的数值组合：内置组参考组合 + 结构项按项序左结合；总耗时按项计量。"""
         start = perf_counter()
         values = _compose_builtin(
-            self, ik, coefficients, kinds, self._expression.builtin_names
+            self, ik, coefficients, kinds, self._expression.builtin_names, strategies
         )
         entries = self._expression.structured_entries()
         extra = structured_contribution(self, coefficients, entries)
@@ -448,14 +508,22 @@ class ExpressionOps:
         _metering.clear_meter(self)
 
     def _require_expression_ready(
-        self, kinds: Sequence[str], operands: Sequence[str] = ()
+        self,
+        kinds: Sequence[str],
+        operands: Sequence[str] = (),
+        strategies: Sequence[str] | None = None,
     ) -> None:
         """组就绪守卫：缺组时点名缺哪一组（非默认 act 取的是**驻留操作数**，不是现算的）。"""
+        resolved = (None,) * len(kinds) if strategies is None else tuple(strategies)
+        if len(resolved) != len(kinds):
+            raise ValueError(
+                f"strategies 长度 {len(resolved)} 与 kinds 长度 {len(kinds)} 不逐位对应"
+            )
         groups = {
             group
-            for kind in kinds
+            for kind, strategy in zip(kinds, resolved)
             if kind in KIND_REGISTRY
-            for group in kind_requires(kind)
+            for group in kind_requires(kind, strategy)
         }
         groups.update(GROUP_OF_OPERAND[str(op)] for op in operands if str(op) in GROUP_OF_OPERAND)
         if self._expression.structured_entries() and "eigensolve" not in groups:
@@ -499,8 +567,9 @@ def _compose_builtin(
     coefficients: NDArray[np.complex128],
     kinds: Sequence[str],
     names: Sequence[str] | None = None,
+    strategies: Sequence[str] | None = None,
 ) -> NDArray[np.complex128]:
     """内置项参考组合；只有自定义项时基底是全零（贡献本身构成整个 ``Hψ``）。"""
     if not kinds:
         return np.zeros_like(np.asarray(coefficients), dtype=np.complex128)
-    return compose_hpsi(session, int(ik), coefficients, kinds, names)
+    return compose_hpsi(session, int(ik), coefficients, kinds, names, strategies)

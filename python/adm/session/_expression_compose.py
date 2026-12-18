@@ -6,9 +6,11 @@
 分开，尺寸门（ADR-0028 §1，500 代码行）与阅读边界都更清楚。
 
 **查表组合**（ADR-0060 D11）：``compose_hpsi`` 不再认识具体 kind 名——每个 kind 的加法组
-（``group``）与组级 ``combine`` / 单项 ``apply`` 都从注册表（:func:`kind_contract` /
-:func:`kind_dispatch`）查得；同组的项只做一次算符作用（组内项序左结合求和 / 倍数积分），
-组间按**首次出现的项序**累加。``compose_hpsi`` 签名与数值口径逐位不变。
+（``group``）与组级 ``combine`` 从注册表（:func:`kind_contract` / :func:`kind_combine`）查得，
+单项 ``act`` 按 (kind, strategy) 经 :func:`resolve_strategy` / 策略表查得（省略 strategy ⇒
+canonical，声明缺省非启发式）；同组的项只做一次算符作用（组内项序左结合求和 / 倍数积分），
+组间按**首次出现的项序**累加。``strategies`` 与 ``kinds`` 逐位对应（缺省全 canonical），
+数值口径逐位不变。
 
 口径（与默认快路径的同名物理量一致，差别只在浮点结合序与 FFT 往返次数）：
 
@@ -34,7 +36,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from . import _metering
-from ._expression_kinds import POTENTIAL_KINDS, kind_contract, kind_dispatch
+from ._expression_kinds import POTENTIAL_KINDS, kind_combine, kind_contract, resolve_strategy
 from ._layout import wave_rows
 
 if TYPE_CHECKING:
@@ -51,15 +53,28 @@ def compose_hpsi(
     coefficients: NDArray[np.complex128],
     kinds: Sequence[str],
     names: Sequence[str] | None = None,
+    strategies: Sequence[str | None] | None = None,
 ) -> NDArray[np.complex128]:
     """按表达式项序组合内置项（非默认 act；复用 ``adm.scf.hamiltonian`` 参考核，只读）。
 
-    ``names`` 与 ``kinds`` **逐位对应**（项名，供逐项 act 计量归因；缺省用 kind 当名）。
+    ``names`` / ``strategies`` 与 ``kinds`` **逐位对应**（项名供计量归因；策略缺省全 canonical）。
     分派全查注册表（:mod:`adm.session._expression_kinds`）：按 ``group`` 分组、组级 ``combine``、
-    单项 ``apply``；本函数不含任何具体 kind 名。
+    单项按 (kind, strategy) 查 ``act``；本函数不含任何具体 kind 名。
     """
     order = tuple(str(kind) for kind in kinds)
     labels = tuple(str(name) for name in names) if names else order
+    if strategies is None:
+        raw_strategies: tuple[str | None, ...] = (None,) * len(order)
+    else:
+        raw_strategies = tuple(strategies)
+        if len(raw_strategies) != len(order):
+            raise ValueError(
+                f"compose_hpsi 的 strategies 长度 {len(raw_strategies)} 与 kinds 长度 "
+                f"{len(order)} 不逐位对应"
+            )
+    resolved = tuple(
+        resolve_strategy(kind, strategy) for kind, strategy in zip(order, raw_strategies)
+    )
     batch = np.asarray(coefficients, dtype=np.complex128)
     grid_shape = (int(session.ngrid_x), int(session.ngrid_y), int(session.ngrid_z))  # type: ignore[attr-defined]
     npt = grid_shape[0] * grid_shape[1] * grid_shape[2]
@@ -71,13 +86,14 @@ def compose_hpsi(
     terms: dict[str, np.ndarray] = {}
     for group in group_order:
         members = tuple(kind for kind, member in zip(order, groups) if member == group)
+        member_strategies = tuple(
+            strategy for kind, strategy, member in zip(order, resolved, groups) if member == group
+        )
         member_labels = [label for label, member in zip(labels, groups) if member == group]
-        combine = kind_dispatch(members[0])["combine"]
-        if not callable(combine):
-            raise ValueError(f"算符组 {group!r} 的 act_dispatch 缺 combine 可调用")
+        combine = kind_combine(members[0])
         begin(member_labels)
         terms[group] = combine(
-            session, int(ik), batch, members, grid_shape, npt, sphere_index
+            session, int(ik), batch, members, member_strategies, grid_shape, npt, sphere_index
         )
         end()
 

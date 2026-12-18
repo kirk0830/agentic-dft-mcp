@@ -54,6 +54,7 @@ class _ExpressionOnly(ExpressionOps):
 
     def __init__(self) -> None:
         self._expression = OperatorExpression()
+        self.backend = "threads"
         self.closed = False
         self.eigensolve_ready = False
         self.potential_ready = False

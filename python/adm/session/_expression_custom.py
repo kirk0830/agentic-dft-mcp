@@ -429,7 +429,10 @@ def _parse_output(name: str, declared: object) -> dict[str, object]:
 
 
 def signature_of(items: Sequence[Mapping[str, object]]) -> tuple[object, ...]:
-    """自定义项集合的指纹（项名/结构/操作数/表/output 声明）：表达式被编辑即与 pending 不一致。"""
+    """项集合/自定义项的指纹（项名/kind/strategy/结构/操作数/表/output 声明）。
+
+    strategy 进指纹（E2）：策略选择位属于项声明，改策略或编辑表达式即与旧 pending 不一致。
+    """
     signature: list[object] = []
     for item in items:
         contract = item.get("contract") or {}
@@ -439,6 +442,7 @@ def signature_of(items: Sequence[Mapping[str, object]]) -> tuple[object, ...]:
             (
                 str(item["name"]),
                 str(item["kind"]),
+                str(item.get("strategy") or ""),
                 str(contract.get("structure") or ""),
                 tuple(str(operand) for operand in contract.get("inputs", ())),
                 str(output.get("dtype", "")),
