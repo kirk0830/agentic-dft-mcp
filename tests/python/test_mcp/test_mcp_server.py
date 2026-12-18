@@ -67,7 +67,7 @@ def test_tools_list_matches_tool_names() -> None:
     tools = _run(scenario)
     # pytestmark 的 enable_all_groups fixture 让 server 看全量 tool 面：55 个 _SPEC tool +
     # 始终可见的 select_tool_group。
-    assert len(tools) == TOOL_COUNT + 1 == 56
+    assert len(tools) == TOOL_COUNT + 1 == 58
     assert tuple(tool.name for tool in tools) == TOOL_NAMES + ("select_tool_group",)
     # run_scf 是冻结 oracle、fill_forces_staging 是内部组合：都不在 tool 面上（ADR-0042 D2 折叠裁决）。
     names = {tool.name for tool in tools}
@@ -87,9 +87,11 @@ def test_tool_descriptions_carry_physics_and_affordances() -> None:
             return {name: bridge.describe(name) for name in TOOL_NAMES}
 
     descriptions = _run(scenario)
+    # 元信息 tool（反馈/导航）不产出物理数据，不带可供性摘要。
+    no_affordances = {"submit_feedback", "select_stage", "list_tools_paged"}
     for name, text in descriptions.items():
         assert text.strip(), f"{name} 没有 description"
-        if name != "submit_feedback":
+        if name not in no_affordances:
             assert "可供性" in text, f"{name} 缺可供性摘要"
     # 物理要素抽查：能量类带 Hartree、力类带 Hartree/Bohr、数据平面写"大数组只回句柄"。
     assert "Hartree" in descriptions["calc_energy"]
@@ -130,6 +132,8 @@ def test_tools_list_schemas_expose_session_id_first() -> None:
         "validate_stress_fd",
         # 导航 tool 只收 groups（始终可见，不作用于会话）。
         "select_tool_group",
+        "select_stage",
+        "list_tools_paged",
         # 反馈 tool 不作用于会话（始终可见，收 category/description/context）。
         "submit_feedback",
     }

@@ -18,7 +18,7 @@ from . import _visibility
 if TYPE_CHECKING:
     from fastmcp import Context
 
-__all__ = ["bind_context", "select_tool_group"]
+__all__ = ["bind_context", "select_tool_group", "select_stage", "list_tools_paged"]
 
 
 def bind_context(context_type: Any) -> None:
@@ -46,3 +46,43 @@ async def select_tool_group(groups: list[str] | None = None, ctx: Context | None
         await ctx.enable_components(tags=set(groups))
         return {"enabled": sorted(set(groups)), "available": await _visibility.group_status(ctx)}
     return {"available": await _visibility.group_status(ctx)}
+
+
+async def select_stage(stage: str, ctx: Context | None = None) -> dict:
+    """按 SCF 阶段解锁 tool 组（prep/setup/init/scf_loop/post/full）。
+
+    比 select_tool_group 更高层：agent 不需知道每组包含哪些 tool，只需说"我要做 SCF 循环"。
+    """
+    if ctx is None:
+        return {"error": {"code": "no_context", "message": "select_stage 需要 ctx"}}
+    return await _visibility.enable_stage(ctx, stage)
+
+
+async def list_tools_paged(
+    page: int = 0,
+    page_size: int = 20,
+    ctx: Context | None = None,
+) -> dict:
+    """分页列举当前可见 tool（tool 数多时避免一次返回太多）。
+
+    Args:
+        page: 页码（0-indexed）
+        page_size: 每页大小（默认 20）
+    """
+    if ctx is None:
+        return {"error": {"code": "no_context", "message": "list_tools_paged 需要 ctx"}}
+    tools = await ctx.fastmcp.list_tools()
+    start = page * page_size
+    end = start + page_size
+    return {
+        "tools": [
+            {"name": t.name, "description": (t.description or "")[:200]}
+            for t in tools[start:end]
+        ],
+        "page": page,
+        "page_size": page_size,
+        "total": len(tools),
+        "total_pages": (
+            (len(tools) + page_size - 1) // page_size if page_size > 0 else 1
+        ),
+    }

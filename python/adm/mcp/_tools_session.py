@@ -19,6 +19,7 @@ from adm.session import Session, _metering
 from ._data import ready_mask_of, session_status as status_of
 from ._metadata import hint_entries
 from ._performance import meter_for
+from ._prep_cache import clear_prep_cache
 from ._registry import default_registry, list_sessions as registry_sessions
 from ._values import resolve_array
 from ._wiring import backend_of, global_meta, retarget, tool_meta, wired
@@ -154,6 +155,7 @@ def clean(session_id: str) -> dict:
 
     bulk_transport.release_session(str(session_id))
     session.clean()
+    clear_prep_cache()  # setup 重入 / clean 时清空 prep 缓存（Wave C / C3）
     # clean 之后会话回到「未分配」：计量环清零（容量不变，schema 声明值不变）。
     meter_for(str(session_id)).clear()
     _metering.clear_meter(getattr(session, "_impl", session))

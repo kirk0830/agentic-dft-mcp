@@ -1,4 +1,4 @@
-"""MCP server 装配：把 54 个 SCF 原语 tool 注册到一个 :class:`fastmcp.FastMCP`（ADR-0042 D1/D2）。
+"""MCP server 装配：把 57 个 tool 注册到一个 :class:`fastmcp.FastMCP`（ADR-0042 D1/D2）。
 
 产品形态（F-ORCH / ADR-0021）：**agent 一轮一轮亲自编排**，server 只暴露原语。故本文件**没有**
 SCF 流程：它只做三件事——建 server、按族注册 tool（描述取目标原语 docstring，单一来源）、跑 stdio。
@@ -451,13 +451,26 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
         (),
         "",
     ),
+    # ---- 阶段解锁 / 分页导航（无组，始终可见；Wave C / C2, C4） ----
+    "select_stage": (
+        _tools_navigation.select_stage,
+        _tools_navigation.select_stage,
+        (),
+        "",
+    ),
+    "list_tools_paged": (
+        _tools_navigation.list_tools_paged,
+        _tools_navigation.list_tools_paged,
+        (),
+        "",
+    ),
 }
 
 #: tool 面清单（顺序即注册顺序；测试与文档都用它当"清单一致"的判据）。
 TOOL_NAMES: tuple[str, ...] = tuple(_SPEC)
 
-#: tool 数（55 = 54 个分 8 组的原语 tool + submit_feedback（无组，始终可见））。
-#: 导航 tool ``select_tool_group`` 不在 _SPEC。
+#: tool 数（57 = 54 个分 8 组的原语 tool + submit_feedback + select_stage + list_tools_paged，
+#: 后三枚无组、始终可见）。导航 tool ``select_tool_group`` 不在 _SPEC。
 TOOL_COUNT = len(TOOL_NAMES)
 
 
@@ -473,10 +486,13 @@ _HIDDEN_GROUPS: frozenset[str] = frozenset(set(_visibility.GROUPS) - {"core"})
 
 
 def register(mcp: Any) -> None:
-    """把 54 个 tool + 始终可见的导航 tool 挂到 ``mcp``（:class:`fastmcp.FastMCP`）。"""
+    """把 57 个 tool + 始终可见的导航 tool 挂到 ``mcp``（:class:`fastmcp.FastMCP`）。"""
     from fastmcp import Context
     from fastmcp.tools import Tool
 
+    # Context 类型在注册前注入模块全局名，供 _SPEC 里的导航 tool（select_stage / list_tools_paged）
+    # 与 select_tool_group 的 ctx 注解被解析注入。
+    _tools_navigation.bind_context(Context)
     for name, (fn, target, actions, group) in _SPEC.items():
         tool = Tool.from_function(
             fn,
@@ -485,8 +501,7 @@ def register(mcp: Any) -> None:
             tags={group} if group else set(),
         )
         mcp.add_tool(tool)
-    # 导航 tool 始终可见（不在 _SPEC、无 tag、不受组过滤）；Context 类型在注册时注入以便 DI 注入。
-    _tools_navigation.bind_context(Context)
+    # 导航 tool 始终可见（不在 _SPEC、无 tag、不受组过滤）。
     mcp.add_tool(
         Tool.from_function(
             _tools_navigation.select_tool_group,
@@ -505,6 +520,10 @@ def build_server(name: str = SERVER_NAME, version: str = "0.1.0") -> Any:
     bulk_transport.sweep_orphans()
 
     from fastmcp import FastMCP
+    from fastmcp.server.middleware.logging import LoggingMiddleware
+    from fastmcp.server.middleware.timing import TimingMiddleware
+
+    from ._middleware import ToolStatsMiddleware
 
     mcp = FastMCP(
         name=name,
@@ -512,6 +531,9 @@ def build_server(name: str = SERVER_NAME, version: str = "0.1.0") -> Any:
         instructions=SERVER_INSTRUCTIONS,
         strict_input_validation=True,
     )
+    mcp.add_middleware(LoggingMiddleware(include_payloads=False))
+    mcp.add_middleware(TimingMiddleware())
+    mcp.add_middleware(ToolStatsMiddleware())
     register(mcp)
     # 全局隐藏非 core 组（select_tool_group 无 tag，不受影响）；per-session 解锁见导航 tool。
     if _HIDDEN_GROUPS:

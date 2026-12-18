@@ -26,6 +26,43 @@ GROUPS: dict[str, str] = {
     "validation": "性能报告与数值验证：SCF 收敛/力/应力有限差分",
 }
 
+#: SCF 阶段 → 需要的组（agent 可按阶段一次性解锁）。
+STAGES: dict[str, list[str]] = {
+    "prep": ["prep"],
+    "setup": ["core"],
+    "init": ["core", "prep"],
+    "scf_loop": ["core", "kernel", "scf"],
+    "post": ["core", "kernel", "validation"],
+    "full": [
+        "core",
+        "expression",
+        "mod",
+        "prep",
+        "kernel",
+        "scf",
+        "data",
+        "validation",
+    ],
+}
+
+
+async def enable_stage(ctx: Any, stage: str) -> dict:
+    """按 SCF 阶段解锁 tool 组。"""
+    if stage not in STAGES:
+        return {
+            "error": {
+                "code": "unknown_stage",
+                "message": f"未知阶段：{stage}；可用：{list(STAGES)}",
+            }
+        }
+    groups = STAGES[stage]
+    await ctx.enable_components(tags=set(groups))
+    return {
+        "stage": stage,
+        "enabled_groups": groups,
+        "available": await group_status(ctx),
+    }
+
 
 def _spec_members() -> tuple[dict[str, set[str]], Counter]:
     """``_SPEC`` 的组 → tool 名集合 + 每组 tool 数（tool 注册清单的唯一来源）。"""

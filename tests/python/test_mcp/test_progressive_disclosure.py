@@ -33,7 +33,8 @@ from fastmcp import Client  # noqa: E402
 CORE_TOOLS: tuple[str, ...] = tuple(name for name, entry in _SPEC.items() if entry[3] == "core")
 NAVIGATION_TOOL = "select_tool_group"
 KERNEL_TOOLS: tuple[str, ...] = tuple(name for name, entry in _SPEC.items() if entry[3] == "kernel")
-DEFAULT_TOOL_COUNT = 14
+DEFAULT_TOOL_COUNT = 16
+ALWAYS_VISIBLE_NAV = ("select_stage", "list_tools_paged", NAVIGATION_TOOL)
 
 
 def _run(coroutine_factory):
@@ -62,8 +63,8 @@ def test_default_list_tools_exposes_core_plus_navigation() -> None:
 
     names = _run(scenario)
     assert len(CORE_TOOLS) == 12
-    assert len(names) == DEFAULT_TOOL_COUNT == 14
-    assert names == list(CORE_TOOLS) + ["submit_feedback", NAVIGATION_TOOL]
+    assert len(names) == DEFAULT_TOOL_COUNT == 16
+    assert names == list(CORE_TOOLS) + ["submit_feedback", *ALWAYS_VISIBLE_NAV]
 
 
 def test_select_tool_group_unlocks_kernel_group() -> None:
@@ -79,8 +80,10 @@ def test_select_tool_group_unlocks_kernel_group() -> None:
     assert result["enabled"] == ["kernel"]
     enabled = [entry["name"] for entry in result["available"] if entry["enabled"]]
     assert enabled == ["core", "kernel"]
-    assert len(names) == DEFAULT_TOOL_COUNT + len(KERNEL_TOOLS) == 25
-    assert set(names) == set(CORE_TOOLS) | set(KERNEL_TOOLS) | {"submit_feedback", NAVIGATION_TOOL}
+    assert len(names) == DEFAULT_TOOL_COUNT + len(KERNEL_TOOLS) == 27
+    assert set(names) == (
+        set(CORE_TOOLS) | set(KERNEL_TOOLS) | {"submit_feedback", *ALWAYS_VISIBLE_NAV}
+    )
 
 
 def test_enable_all_groups_exposes_full_surface() -> None:
@@ -92,7 +95,7 @@ def test_enable_all_groups_exposes_full_surface() -> None:
             return await _list_names(client)
 
     names = _run(scenario)
-    assert len(names) == TOOL_COUNT + 1 == 56
+    assert len(names) == TOOL_COUNT + 1 == 58
     assert names == list(TOOL_NAMES) + [NAVIGATION_TOOL]
 
 
@@ -108,7 +111,7 @@ def test_select_tool_group_without_args_reports_group_status() -> None:
     available = payload["available"]
     assert [entry["name"] for entry in available] == list(GROUPS)
     assert sum(entry["tool_count"] for entry in available) == 54
-    assert TOOL_COUNT == 55
+    assert TOOL_COUNT == 57
     assert [entry["name"] for entry in available if entry["enabled"]] == ["core"]
     assert all(entry["description"] for entry in available)
 
