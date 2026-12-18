@@ -133,7 +133,7 @@ FROZEN_TOOLS = (
     "calc_vh_vloc_vxc", "set_positions_charges", "symmetrize_rho_g", "inspect_field",
     "push_field", "performance_report", "run_scf_to_convergence", "validate_forces_fd",
     "validate_stress_fd", "submit_feedback", "select_stage", "list_tools_paged",
-    "integrate_boxes", "interpolate_grid",
+    "allocate_boxes", "integrate_boxes", "interpolate_grid",
 )
 
 #: 项级契约记录的物理五要素（与 metadata schema 同一组键）。

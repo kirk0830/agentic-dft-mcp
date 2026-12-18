@@ -514,6 +514,13 @@ void CpuCalculationContext::release_prepared() noexcept {
     // wave-18/B1：mask 径向表驻留槽（setup 重建/clean 一律作废，须重 prepare + push）。
     std::vector<Buffer<double>>().swap(mask_radial_);
     mask_radial_ready_ = false;
+    // wave-21/E3：小盒几何驻留槽随 setup 重建 / clean 一律作废（须重 prepare + 下行）。
+    std::vector<std::size_t>().swap(box_offsets_);
+    box_grid_indices_ = Buffer<double>();
+    box_quadrature_weights_ = Buffer<double>();
+    box_periodic_images_ = Buffer<double>();
+    box_mask_ = Buffer<double>();
+    boxes_ready_ = false;
     natom_forces_ = 0U;
     nspecies_forces_ = 0U;
     cutoff_rho_hartree_ = 0.0;
@@ -1811,6 +1818,78 @@ std::span<const double> CpuCalculationContext::mask_radial(std::size_t kappa) co
     assert(kappa < mask_radial_.size() && "mask_radial 物种序号越界");
     const Buffer<double>& slot = mask_radial_[kappa];
     return std::span<const double>(slot.data(), slot.size());
+}
+
+// ---- wave-21/E3：小盒几何驻留槽（单一 owner；Buffer 槽定尺，内容由调用方/数据平面写入）----
+
+void CpuCalculationContext::prepare_boxes(std::span<const std::size_t> box_offsets,
+                                          std::size_t nimage) {
+    assert(setup_done_ && "prepare_boxes 须在 setup 之后");
+    if (box_offsets.size() < 2U) {
+        throw std::invalid_argument("prepare_boxes: box_offsets 至少 2 项（nbox >= 1）");
+    }
+    if (box_offsets[0] != 0U) {
+        throw std::invalid_argument("prepare_boxes: box_offsets[0] 须为 0");
+    }
+    for (std::size_t box = 1U; box < box_offsets.size(); ++box) {
+        if (box_offsets[box] < box_offsets[box - 1U]) {
+            throw std::invalid_argument("prepare_boxes: box_offsets 须非递减（前缀和）");
+        }
+    }
+    const std::size_t npoint = box_offsets.back();
+    if (npoint > BOX_GEOMETRY_LIMIT) {
+        throw std::invalid_argument("prepare_boxes: 盒格点总数 " + std::to_string(npoint) +
+                                    " 超出上界 " + std::to_string(BOX_GEOMETRY_LIMIT));
+    }
+    if (nimage > BOX_GEOMETRY_LIMIT / 3) {
+        throw std::invalid_argument("prepare_boxes: 周期镜像数 " + std::to_string(nimage) +
+                                    " 超出上界 " + std::to_string(BOX_GEOMETRY_LIMIT / 3));
+    }
+    // 整表校验通过后再换槽位（失败路径保留旧内容，重入语义干净）。
+    std::vector<std::size_t> offsets(box_offsets.begin(), box_offsets.end());
+    Buffer<double> grid(npoint);
+    Buffer<double> weights(npoint);
+    Buffer<double> images(nimage * 3);
+    Buffer<double> mask(npoint);
+    box_offsets_ = std::move(offsets);
+    box_grid_indices_ = std::move(grid);
+    box_quadrature_weights_ = std::move(weights);
+    box_periodic_images_ = std::move(images);
+    box_mask_ = std::move(mask);
+    boxes_ready_ = true;
+}
+
+bool CpuCalculationContext::boxes_ready() const noexcept {
+    return boxes_ready_;
+}
+
+std::size_t CpuCalculationContext::boxes_count() const noexcept {
+    return box_offsets_.empty() ? 0U : box_offsets_.size() - 1U;
+}
+
+std::span<const std::size_t> CpuCalculationContext::box_offsets() const noexcept {
+    assert(boxes_ready_ && "box_offsets 须先 prepare_boxes");
+    return std::span<const std::size_t>(box_offsets_.data(), box_offsets_.size());
+}
+
+std::span<double> CpuCalculationContext::box_grid_indices() noexcept {
+    assert(boxes_ready_ && "box_grid_indices 须先 prepare_boxes");
+    return std::span<double>(box_grid_indices_.data(), box_grid_indices_.size());
+}
+
+std::span<double> CpuCalculationContext::box_quadrature_weights() noexcept {
+    assert(boxes_ready_ && "box_quadrature_weights 须先 prepare_boxes");
+    return std::span<double>(box_quadrature_weights_.data(), box_quadrature_weights_.size());
+}
+
+std::span<double> CpuCalculationContext::box_periodic_images() noexcept {
+    assert(boxes_ready_ && "box_periodic_images 须先 prepare_boxes");
+    return std::span<double>(box_periodic_images_.data(), box_periodic_images_.size());
+}
+
+std::span<double> CpuCalculationContext::box_mask() noexcept {
+    assert(boxes_ready_ && "box_mask 须先 prepare_boxes");
+    return std::span<double>(box_mask_.data(), box_mask_.size());
 }
 
 } // namespace adm

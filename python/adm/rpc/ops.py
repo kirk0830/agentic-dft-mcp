@@ -52,6 +52,10 @@ OP_PREPARE_KB_PWPROJ = 0x010A
 #: payload = ``nspecies`` u32 + ``mask_sizes`` ragged（每项 1 元素 int32）。守卫 = SETUP；内容由
 #: ``PUSH_FIELD(FIELD_MASK_RADIAL, kappa)`` 下行（无独立 push op）。
 OP_PREPARE_MASK_RADIAL = 0x0130
+#: wave-21/E3（ADR-0062 K3）：小盒几何驻留槽备料（``prepare_boxes``）。
+#: payload = ``nbox`` u32 + ``box_offsets`` int64 一维（长 nbox+1 前缀和）+ ``nimage`` u32。
+#: 守卫 = SETUP；内容由 ``PUSH_FIELD(FIELD_BOX_*, ik=-1)`` 四张场下行（无独立 push op）。
+OP_PREPARE_BOXES = 0x0131
 
 # ---- 服务端原语（0x02xx）：数值热点 + 序列打包 + 纯通信交换 -------------------------
 # 段语义与 C++ `include/adm/rpc/ops.h` 镜像：0x02xx 为不访问驻留场的服务端原语（数值热点、
@@ -111,6 +115,8 @@ READY_FORCES = 1 << 5
 READY_STRESS = 1 << 6
 #: pwproj F 组（``prepare_pwproj``）就绪位（25e-1a 纯追加：位宽不变、schema 不变）。
 READY_PWPROJ = 1 << 7
+#: 小盒几何槽（``prepare_boxes``）就绪位（wave-21/E3 纯追加：位宽不变、schema 不变）。
+READY_BOXES = 1 << 8
 
 # ---- 驻留场 id（FETCH_FIELD/PUSH_FIELD） ----------------------------------------
 FIELD_EVALS = 0x0001
@@ -164,6 +170,13 @@ FIELD_KB_C_BLOCK = 0x002D
 #: 长 ``mask_sizes[kappa]``；各 rank 同值）。下行/读回都走通用数据平面的 ``PUSH_FIELD`` /
 #: ``FETCH_FIELD``（无独立 push op）。
 FIELD_MASK_RADIAL = 0x0030
+#: wave-21/E3（ADR-0062 K3）：小盒几何四张大数组（f64；无索引槽 ``ik = -1``；各 rank 同值）。
+#: ``FIELD_BOX_GRID_INDICES``（展平格点下标，f64 精确保存）/ ``FIELD_BOX_QUADRATURE_WEIGHTS`` /
+#: ``FIELD_BOX_PERIODIC_IMAGES``（逐盒周期镜像展平，3 的倍数）/ ``FIELD_BOX_MASK``。
+FIELD_BOX_GRID_INDICES = 0x0031
+FIELD_BOX_QUADRATURE_WEIGHTS = 0x0032
+FIELD_BOX_PERIODIC_IMAGES = 0x0033
+FIELD_BOX_MASK = 0x0034
 
 # ---- 字段种类 token（不上 wire，只决定编解码动作） --------------------------------
 U16 = "u16"
@@ -202,6 +215,8 @@ REQUEST_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_PREPARE_KB_PWPROJ: (ARRAY,),
     # wave-18/B1：mask 径向表槽备料（nspecies + 逐物种 1 元素 int32 ragged）。
     OP_PREPARE_MASK_RADIAL: (U32, RAGGED),
+    # wave-21/E3：小盒几何槽备料（nbox + int64 前缀和 box_offsets + nimage）。
+    OP_PREPARE_BOXES: (U32, ARRAY, U32),
     OP_CLEAN: (),
     OP_EIGENSOLVE: (U32, U32, F64, U32, U32, U32),
     OP_HPSI: (U32, OPTIONAL_ARRAY, OPTIONAL_ARRAY),
@@ -247,6 +262,7 @@ REPLY_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_PREPARE_PWPROJ: (),
     OP_PREPARE_KB_PWPROJ: (),
     OP_PREPARE_MASK_RADIAL: (),
+    OP_PREPARE_BOXES: (),
     OP_CLEAN: (),
     OP_EIGENSOLVE: (ARRAY, U64),
     OP_HPSI: (),

@@ -620,6 +620,8 @@ constexpr std::array<Kind, 4> PREPARE_PWPROJ_REQUEST{Kind::U32, Kind::RAGGED, Ki
 constexpr std::array<Kind, 1> PREPARE_KB_PWPROJ_REQUEST{Kind::ARRAY};
 //: wave-18/B1：mask 径向表备料 `[nspecies u32, ragged mask_sizes]`（每项 1 元素 int32）。
 constexpr std::array<Kind, 2> PREPARE_MASK_RADIAL_REQUEST{Kind::U32, Kind::RAGGED};
+//: wave-21/E3：小盒几何槽备料 `[nbox u32, box_offsets int64 array, nimage u32]`。
+constexpr std::array<Kind, 3> PREPARE_BOXES_REQUEST{Kind::U32, Kind::ARRAY, Kind::U32};
 //: wave-18/B1：slab ↔ 小盒交换。两边共享计划字段 `[box_offsets i64, point_owner i32,
 //: point_offset i64]`（全局表，逐 rank 同字节）：slab→box 追加 explicit slab 数组，回复逐盒
 //: ragged；box→slab 追加逐盒 ragged 场值，回复单个全局 slab 数组。
@@ -692,6 +694,7 @@ constexpr Schema SCHEMAS[] = {
     {OP_PREPARE_PWPROJ, PREPARE_PWPROJ_REQUEST, NO_FIELDS},
     {OP_PREPARE_KB_PWPROJ, PREPARE_KB_PWPROJ_REQUEST, NO_FIELDS},
     {OP_PREPARE_MASK_RADIAL, PREPARE_MASK_RADIAL_REQUEST, NO_FIELDS},
+    {OP_PREPARE_BOXES, PREPARE_BOXES_REQUEST, NO_FIELDS},
     {OP_EXCHANGE_SLAB_TO_BOX, SLAB_TO_BOX_REQUEST, SLAB_TO_BOX_REPLY},
     {OP_EXCHANGE_BOX_TO_SLAB, BOX_TO_SLAB_REQUEST, BOX_TO_SLAB_REPLY},
     {OP_STRESS_KINETIC, STRESS_KINETIC_REQUEST, STRESS_REPLY},

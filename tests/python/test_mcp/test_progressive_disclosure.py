@@ -33,7 +33,7 @@ from fastmcp import Client  # noqa: E402
 CORE_TOOLS: tuple[str, ...] = tuple(name for name, entry in _SPEC.items() if entry[3] == "core")
 NAVIGATION_TOOL = "select_tool_group"
 KERNEL_TOOLS: tuple[str, ...] = tuple(name for name, entry in _SPEC.items() if entry[3] == "kernel")
-DEFAULT_TOOL_COUNT = 17
+DEFAULT_TOOL_COUNT = 18
 ALWAYS_VISIBLE_NAV = ("select_stage", "list_tools_paged", NAVIGATION_TOOL)
 
 
@@ -62,9 +62,13 @@ def test_default_list_tools_exposes_core_plus_navigation() -> None:
             return await _list_names(client)
 
     names = _run(scenario)
-    assert len(CORE_TOOLS) == 13
-    assert len(names) == DEFAULT_TOOL_COUNT == 17
-    assert names == list(CORE_TOOLS) + ["submit_feedback", *ALWAYS_VISIBLE_NAV]
+    assert len(CORE_TOOLS) == 14
+    assert len(names) == DEFAULT_TOOL_COUNT == 18
+    expected = [
+        name for name in TOOL_NAMES
+        if name in CORE_TOOLS or name in ("submit_feedback", "select_stage", "list_tools_paged")
+    ] + [NAVIGATION_TOOL]
+    assert names == expected
 
 
 def test_select_tool_group_unlocks_kernel_group() -> None:
@@ -80,7 +84,7 @@ def test_select_tool_group_unlocks_kernel_group() -> None:
     assert result["enabled"] == ["kernel"]
     enabled = [entry["name"] for entry in result["available"] if entry["enabled"]]
     assert enabled == ["core", "kernel"]
-    assert len(names) == DEFAULT_TOOL_COUNT + len(KERNEL_TOOLS) == 30
+    assert len(names) == DEFAULT_TOOL_COUNT + len(KERNEL_TOOLS) == 31
     assert set(names) == (
         set(CORE_TOOLS) | set(KERNEL_TOOLS) | {"submit_feedback", *ALWAYS_VISIBLE_NAV}
     )
@@ -95,12 +99,12 @@ def test_enable_all_groups_exposes_full_surface() -> None:
             return await _list_names(client)
 
     names = _run(scenario)
-    assert len(names) == TOOL_COUNT + 1 == 61
+    assert len(names) == TOOL_COUNT + 1 == 62
     assert names == list(TOOL_NAMES) + [NAVIGATION_TOOL]
 
 
 def test_select_tool_group_without_args_reports_group_status() -> None:
-    """无参调用返回 8 个组的状态（组内 tool 数合计 57；默认仅 core 启用）。"""
+    """无参调用返回 8 个组的状态（组内 tool 数合计 58；默认仅 core 启用）。"""
 
     async def scenario() -> dict:
         async with Client(build_server()) as client:
@@ -110,8 +114,8 @@ def test_select_tool_group_without_args_reports_group_status() -> None:
     payload = _run(scenario)
     available = payload["available"]
     assert [entry["name"] for entry in available] == list(GROUPS)
-    assert sum(entry["tool_count"] for entry in available) == 57
-    assert TOOL_COUNT == 60
+    assert sum(entry["tool_count"] for entry in available) == 58
+    assert TOOL_COUNT == 61
     assert [entry["name"] for entry in available if entry["enabled"]] == ["core"]
     assert all(entry["description"] for entry in available)
 

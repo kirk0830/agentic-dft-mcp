@@ -543,6 +543,10 @@ class ExpressionOps:
                 "含 kb 项（或声明了 kinetic/g_shifted/kb_p/kb_c_block 操作数）的表达式 act 需要 "
                 "kb 组（kb_p/kb_c_block/kinetic 行）：先 allocate_kb + init_gplusk_ekin_kb"
             )
+        if "boxes" in groups:
+            from ._boxes import require_boxes  # noqa: PLC0415（盒几何守卫：缺槽/指纹不符显式报错）
+
+            require_boxes(self)
 
     def _write_act(
         self,

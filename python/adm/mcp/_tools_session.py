@@ -20,7 +20,7 @@ from ._data import ready_mask_of, session_status as status_of
 from ._metadata import hint_entries
 from ._performance import meter_for
 from ._prep_cache import clear_prep_cache
-from ._registry import default_registry, list_sessions as registry_sessions
+from ._registry import default_registry, list_sessions as registry_sessions, make_handle
 from ._values import resolve_array
 from ._wiring import backend_of, global_meta, retarget, tool_meta, wired
 
@@ -37,6 +37,7 @@ __all__ = [
     "allocate_potential",
     "allocate_forces",
     "allocate_stress",
+    "allocate_boxes",
 ]
 
 def _checkpoint(
@@ -293,3 +294,36 @@ def allocate_stress(session_id: str, alpha: float = 0.0) -> dict:
         values={"alpha": float(session.stress_alpha), "ready": bool(session.stress_ready)},
         actions=("calc_stress",),
     )
+
+
+@wired
+def allocate_boxes(session_id: str, rc_by_species: Any = None, eta: float = 15.0) -> dict:
+    """见 ``adm.session.Session.allocate_boxes``。"""
+    session = default_registry().get(session_id)
+    radii = np.asarray(resolve_array(rc_by_species, session_id), dtype=np.float64).reshape(-1)
+    session.allocate_boxes(radii, float(eta))
+    descriptor = dict(session.boxes_descriptor())
+    descriptor["handles"] = {
+        key: make_handle(session_id, field)
+        for key, field in descriptor["fields"].items()
+    }
+    return _checkpoint(
+        "allocate_boxes",
+        Session.allocate_boxes,
+        session_id,
+        quantity="box_geometry",
+        values=descriptor,
+        actions=("inspect_field", "push_field", "edit_operator_expression"),
+    )
+
+
+#: ``server._SPEC`` 的登记（与 server.py 的表同形：tool 名 → (实现, 描述来源, 可供性, 组名)）。
+#: 独立成表只为让 server.py 的代码行数硬门（ADR-0028 §1）不因新增登记而超限。
+SPEC: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
+    "allocate_boxes": (
+        allocate_boxes,
+        Session.allocate_boxes,
+        ("inspect_field", "push_field", "edit_operator_expression"),
+        "core",
+    ),
+}

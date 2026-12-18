@@ -66,7 +66,8 @@ class FieldSpec:
     wave_order: str = ""
 
 
-#: 40 项场表（名 → 规格；wave-18/B1 加 mask_radial）。字段序/取值与 `adm.rpc.ops` 的 ``FIELD_*`` 常量逐项对应。
+#: 场表（名 → 规格；wave-18/B1 加 mask_radial、wave-21/E3 加小盒几何四场）。字段序/取值与
+#: `adm.rpc.ops` 的 ``FIELD_*`` 常量逐项对应。
 FIELDS: dict[str, FieldSpec] = {
     "evals": FieldSpec(ops.FIELD_EVALS, REPLICATED, np.float64, KPOINT),
     "kinetic": FieldSpec(ops.FIELD_KINETIC, WAVE, np.float64, KPOINT, ROWS),
@@ -98,6 +99,15 @@ FIELDS: dict[str, FieldSpec] = {
     "kb_c_block": FieldSpec(ops.FIELD_KB_C_BLOCK, REPLICATED, np.float64, SPECIES),
     # ---- wave-18/B1：Wang mask 径向表（f64，逐物种索引槽 kappa；各 rank 同值）------------
     "mask_radial": FieldSpec(ops.FIELD_MASK_RADIAL, REPLICATED, np.float64, SPECIES),
+    # ---- wave-21/E3：小盒几何四张大数组（f64，无索引槽；各 rank 同值 replicated）--------
+    "box_grid_indices": FieldSpec(ops.FIELD_BOX_GRID_INDICES, REPLICATED, np.float64),
+    "box_quadrature_weights": FieldSpec(
+        ops.FIELD_BOX_QUADRATURE_WEIGHTS, REPLICATED, np.float64
+    ),
+    "box_periodic_images": FieldSpec(
+        ops.FIELD_BOX_PERIODIC_IMAGES, REPLICATED, np.float64
+    ),
+    "box_mask": FieldSpec(ops.FIELD_BOX_MASK, REPLICATED, np.float64),
     # ---- 应力 staging（T3c-4b 的 12 张表 + 18d 的 3 张逐物种结构表）--------------------
     "stress_g_cart": FieldSpec(ops.FIELD_STRESS_G_CART, DENSITY, np.float64),
     "stress_g_squared": FieldSpec(ops.FIELD_STRESS_G_SQUARED, DENSITY, np.float64),

@@ -107,6 +107,11 @@ std::uint8_t field_dtype(std::uint16_t field_id) {
         return DTYPE_FLOAT64;
     // wave-18/B1：Wang mask 径向表（f64，逐物种索引槽）。
     case FIELD_MASK_RADIAL:
+    // wave-21/E3：小盒几何四张大数组（f64；无索引槽）。
+    case FIELD_BOX_GRID_INDICES:
+    case FIELD_BOX_QUADRATURE_WEIGHTS:
+    case FIELD_BOX_PERIODIC_IMAGES:
+    case FIELD_BOX_MASK:
         return DTYPE_FLOAT64;
     case FIELD_KB_P:
     case FIELD_RHO_COMPLEX:
@@ -221,6 +226,12 @@ bool field_ready(const CpuCalculationContext& context, std::uint16_t field_id) n
     // wave-18/B1：mask 径向表槽位由 `prepare_mask_radial` 定尺。
     case FIELD_MASK_RADIAL:
         return context.mask_radial_ready();
+    // wave-21/E3：小盒几何槽位由 `prepare_boxes`（OP_PREPARE_BOXES / binding）定尺。
+    case FIELD_BOX_GRID_INDICES:
+    case FIELD_BOX_QUADRATURE_WEIGHTS:
+    case FIELD_BOX_PERIODIC_IMAGES:
+    case FIELD_BOX_MASK:
+        return context.boxes_ready();
     default:
         return false;
     }
@@ -338,6 +349,17 @@ std::span<std::byte> field_view(CpuCalculationContext& context, std::uint16_t fi
     // wave-18/B1：mask 径向表（逐物种槽位；长度 = 该物种既有 mask 表长度）。
     case FIELD_MASK_RADIAL:
         return as_writable(context.mask_radial(index).data(), context.mask_radial(index).size());
+    // wave-21/E3：小盒几何四张大数组（无索引槽；长度取驻留缓冲真实长度）。
+    case FIELD_BOX_GRID_INDICES:
+        return as_writable(context.box_grid_indices().data(), context.box_grid_indices().size());
+    case FIELD_BOX_QUADRATURE_WEIGHTS:
+        return as_writable(context.box_quadrature_weights().data(),
+                           context.box_quadrature_weights().size());
+    case FIELD_BOX_PERIODIC_IMAGES:
+        return as_writable(context.box_periodic_images().data(),
+                           context.box_periodic_images().size());
+    case FIELD_BOX_MASK:
+        return as_writable(context.box_mask().data(), context.box_mask().size());
     default:
         reject("未知 field_id 0x" + std::to_string(field_id));
     }

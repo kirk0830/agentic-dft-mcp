@@ -61,6 +61,10 @@ inline constexpr std::uint32_t OP_PREPARE_KB_PWPROJ = 0x010Au;
 //: PREPARE_PWPROJ 的径向尺寸形态）。守卫 = SETUP（槽位只按物种定尺，不依赖其它备料）。
 //: 内容由 `PUSH_FIELD(FIELD_MASK_RADIAL, kappa)` 下行（无独立 push op）。
 inline constexpr std::uint32_t OP_PREPARE_MASK_RADIAL = 0x0130u;
+//: wave-21/E3（ADR-0062 K3）：小盒几何驻留槽备料（调 `prepare_boxes`）。
+//: payload = `nbox` u32 + `box_offsets` int64 一维（长 nbox+1 前缀和）+ `nimage` u32。
+//: 守卫 = SETUP。内容由 `PUSH_FIELD(FIELD_BOX_*, ik=-1)` 四张场下行（无独立 push op）。
+inline constexpr std::uint32_t OP_PREPARE_BOXES = 0x0131u;
 
 // ---- 服务端原语（0x02xx）：数值热点 + 序列打包 + 纯通信交换 -------------------------
 // 段语义裁定（ADR-0060 D7，wave-21/R1）：0x02xx 是**不访问驻留场的服务端原语**段——
@@ -129,6 +133,8 @@ inline constexpr std::uint32_t READY_FORCES = 1u << 5;
 inline constexpr std::uint32_t READY_STRESS = 1u << 6;
 //: pwproj F 组（`prepare_pwproj`）就绪位（25e-1a 纯追加：位宽不变，无 schema 变更）。
 inline constexpr std::uint32_t READY_PWPROJ = 1u << 7;
+//: 小盒几何槽（`prepare_boxes`）就绪位（wave-21/E3 纯追加：位宽不变、schema 不变）。
+inline constexpr std::uint32_t READY_BOXES = 1u << 8;
 
 // ---- 驻留场 id（FETCH_FIELD/PUSH_FIELD 指称，数据本身不跨界；ADR-0041 D3） --------
 inline constexpr std::uint16_t FIELD_EVALS = 0x0001u;
@@ -192,6 +198,14 @@ inline constexpr std::uint16_t FIELD_KB_C_BLOCK = 0x002Du;
 //: 长 `mask_sizes[kappa]`；各 rank 同值）。就绪：`OP_PREPARE_MASK_RADIAL` 之后。下行/读回都走
 //: 通用数据平面 `PUSH_FIELD` / `FETCH_FIELD`（**无独立 push op**）。
 inline constexpr std::uint16_t FIELD_MASK_RADIAL = 0x0030u;
+//: wave-21/E3（ADR-0062 K3）：小盒几何四张大数组（f64；无索引槽 `ik = -1`；各 rank 同值）。
+//: `FIELD_BOX_GRID_INDICES` = 展平格点下标（f64 精确保存，< 2^53）；`FIELD_BOX_QUADRATURE_WEIGHTS`
+//: = 均匀求积权重；`FIELD_BOX_PERIODIC_IMAGES` = 逐盒周期镜像偏移展平（3 的倍数）；
+//: `FIELD_BOX_MASK` = 盒格点 Wang mask 采样。就绪：`OP_PREPARE_BOXES` 之后。
+inline constexpr std::uint16_t FIELD_BOX_GRID_INDICES = 0x0031u;
+inline constexpr std::uint16_t FIELD_BOX_QUADRATURE_WEIGHTS = 0x0032u;
+inline constexpr std::uint16_t FIELD_BOX_PERIODIC_IMAGES = 0x0033u;
+inline constexpr std::uint16_t FIELD_BOX_MASK = 0x0034u;
 
 //: 回复 op：请求 op | REPLY_BIT。
 constexpr std::uint32_t reply_op(std::uint32_t op) noexcept {

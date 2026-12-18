@@ -151,7 +151,7 @@ FROZEN_TOOLS = (
     "calc_vh_vloc_vxc", "set_positions_charges", "symmetrize_rho_g", "inspect_field",
     "push_field", "performance_report", "run_scf_to_convergence", "validate_forces_fd",
     "validate_stress_fd", "submit_feedback", "select_stage", "list_tools_paged",
-    "integrate_boxes", "interpolate_grid",
+    "allocate_boxes", "integrate_boxes", "interpolate_grid",
 )
 
 #: 每个 backend 一份工作目录（mod 包 + 代码副本 + 标记），模块结束统一删。

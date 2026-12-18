@@ -22,6 +22,9 @@ namespace adm {
 //: 1M double = 8 MiB/物种，留约 3 个数量级余量，同时把单槽置于 8 GB 显存/19 GB 主机内存预算内）。
 inline constexpr std::size_t MASK_RADIAL_LIMIT = 1u << 20;
 
+//: 小盒几何大数组的单表元素数上界（防失误/恶意请求触发巨量驻留分配；网格点数量级远低于此）。
+inline constexpr std::size_t BOX_GEOMETRY_LIMIT = 1u << 24;
+
 class CpuCalculationContext {
 public:
     // 通讯域默认 ctor：MPI 构建借 world，非 MPI 构建 serial 单 rank（T004）。
@@ -362,6 +365,21 @@ public:
     std::span<double> mask_radial(std::size_t kappa = 0) noexcept;
     std::span<const double> mask_radial(std::size_t kappa = 0) const noexcept;
 
+    // ---- wave-21/E3（ADR-0062 K3）：小盒几何驻留槽（单一 owner；Buffer 槽 + release_prepared 作废）----
+    // 备料：按 box_offsets（长 nbox+1 前缀和）与 nimage 定尺四张大数组（零初始化；内容由调用方
+    // 写入视图：threads 绑定一次拷贝 / MPI server 经 FIELD_BOX_* 的 PUSH_FIELD 下行）。纯定尺，
+    // 不调数值核；须 setup 之后；可重入（校验通过后换槽位，失败保留旧内容）。整数语义表
+    // （grid_indices / periodic_images）以 f64 精确保存（< 2^53）。槽位生命周期与 mask_radial 同
+    // 语义：setup 重建 / clean 随 release_prepared 作废，此前取出的 span/视图立即失效。
+    void prepare_boxes(std::span<const std::size_t> box_offsets, std::size_t nimage);
+    bool boxes_ready() const noexcept;
+    std::size_t boxes_count() const noexcept;
+    std::span<const std::size_t> box_offsets() const noexcept;
+    std::span<double> box_grid_indices() noexcept;
+    std::span<double> box_quadrature_weights() noexcept;
+    std::span<double> box_periodic_images() noexcept;
+    std::span<double> box_mask() noexcept;
+
 private:
     // 释放 T3a A/B 组（setup 重建/clean 时）；标志复位，故 prepare 须重跑。
     void release_prepared() noexcept;
@@ -531,6 +549,13 @@ private:
     // wave-18/B1：mask 径向表驻留槽（逐物种，f64；prepare_mask_radial 定尺，push 填内容）。
     std::vector<Buffer<double>> mask_radial_;
     bool mask_radial_ready_ = false;
+    // wave-21/E3：小盒几何驻留槽（f64 Buffer 定尺；内容由调用方/数据平面写入）。
+    std::vector<std::size_t> box_offsets_;
+    Buffer<double> box_grid_indices_;
+    Buffer<double> box_quadrature_weights_;
+    Buffer<double> box_periodic_images_;
+    Buffer<double> box_mask_;
+    bool boxes_ready_ = false;
     Buffer<fftw_plan> plans_wave_; // 最后声明：析构先于工作缓冲
     Buffer<fftw_plan> plans_density_;
     int n_threads_ = 1;

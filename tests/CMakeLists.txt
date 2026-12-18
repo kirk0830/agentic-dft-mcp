@@ -810,6 +810,7 @@ endif()
 # 列块 = 单物种结果首尾相接（逐位）、零通道与空球退化、备料期乱序 l/ζ 与形状不符拒绝、
 # prepare/调用守卫（death test）。
 adm_add_unit_test(context_pwproj_test)
+adm_add_unit_test(context_boxes_test)
 target_compile_definitions(context_pwproj_test PRIVATE
   ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
 if(ADM_HAS_MPI)

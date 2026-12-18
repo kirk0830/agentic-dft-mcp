@@ -1,0 +1,100 @@
+// wave-21/E3（ADR-0062 K3）：CpuCalculationContext 小盒几何驻留槽生命周期与定尺语义。
+// 本文件钉住：prepare_boxes 的槽位定尺/零初始化/整表校验失败保留旧态、四张大数组视图可写可见、
+// 以及 setup 重建与 clean 随 release_prepared 作废（已导出视图失效语义的源头）。
+#include <cstddef>
+#include <gtest/gtest.h>
+#include <span>
+#include <stdexcept>
+#include <vector>
+
+#include "adm/binding/cpu_calculation_context.h"
+
+namespace {
+
+void setup_context(adm::CpuCalculationContext& context) {
+    context.init(1);
+    std::vector<double> lattice = {8.0, 0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0, 8.0};
+    const std::vector<double> k_cart = {0.0, 0.0, 0.0};
+    context.setup(lattice, 1.0, k_cart);
+}
+
+TEST(ContextBoxes, PrepareSizesZeroInitialisesAndViewsAreWritable) {
+    adm::CpuCalculationContext context;
+    setup_context(context);
+    ASSERT_FALSE(context.boxes_ready());
+    const std::vector<std::size_t> offsets = {0U, 2U, 5U};
+    context.prepare_boxes(offsets, 2U);
+    ASSERT_TRUE(context.boxes_ready());
+    EXPECT_EQ(context.boxes_count(), 2U);
+    ASSERT_EQ(context.box_offsets().size(), 3U);
+    EXPECT_EQ(context.box_offsets()[2], 5U);
+
+    std::span<double> grid = context.box_grid_indices();
+    std::span<double> weights = context.box_quadrature_weights();
+    std::span<double> images = context.box_periodic_images();
+    std::span<double> mask = context.box_mask();
+    ASSERT_EQ(grid.size(), 5U);
+    ASSERT_EQ(weights.size(), 5U);
+    ASSERT_EQ(mask.size(), 5U);
+    ASSERT_EQ(images.size(), 6U);
+    for (const double value : grid) {
+        EXPECT_DOUBLE_EQ(value, 0.0);
+    }
+    for (std::size_t i = 0; i < 5U; ++i) {
+        grid[i] = 10.0 + static_cast<double>(i);
+        weights[i] = 0.5;
+        mask[i] = 1.0 - 0.1 * static_cast<double>(i);
+    }
+    for (std::size_t i = 0; i < 6U; ++i) {
+        images[i] = static_cast<double>(i) - 2.0;
+    }
+    EXPECT_DOUBLE_EQ(context.box_grid_indices()[4], 14.0);
+    EXPECT_DOUBLE_EQ(context.box_periodic_images()[0], -2.0);
+    EXPECT_DOUBLE_EQ(context.box_mask()[2], 0.8);
+}
+
+TEST(ContextBoxes, InvalidOffsetsThrowAndPreserveOldSlot) {
+    adm::CpuCalculationContext context;
+    setup_context(context);
+    const std::vector<std::size_t> good = {0U, 1U, 3U};
+    context.prepare_boxes(good, 1U);
+    context.box_grid_indices()[0] = 7.0;
+    ASSERT_TRUE(context.boxes_ready());
+    const std::vector<std::size_t> short_offsets = {0U};
+    EXPECT_THROW(context.prepare_boxes(short_offsets, 0U), std::invalid_argument);
+    const std::vector<std::size_t> nonzero_head = {1U, 2U};
+    EXPECT_THROW(context.prepare_boxes(nonzero_head, 0U), std::invalid_argument);
+    const std::vector<std::size_t> decreasing = {0U, 3U, 2U};
+    EXPECT_THROW(context.prepare_boxes(decreasing, 0U), std::invalid_argument);
+    // 失败路径保留旧槽位与内容（重入语义干净）。
+    EXPECT_TRUE(context.boxes_ready());
+    EXPECT_EQ(context.boxes_count(), 2U);
+    EXPECT_DOUBLE_EQ(context.box_grid_indices()[0], 7.0);
+}
+
+TEST(ContextBoxes, ReprepareReplacesSlotAndSetupCleanInvalidate) {
+    adm::CpuCalculationContext context;
+    setup_context(context);
+    const std::vector<std::size_t> first = {0U, 2U};
+    context.prepare_boxes(first, 1U);
+    context.box_mask()[0] = 0.25;
+    const std::vector<std::size_t> second = {0U, 1U, 4U};
+    context.prepare_boxes(second, 0U);
+    EXPECT_EQ(context.boxes_count(), 2U);
+    EXPECT_EQ(context.box_mask().size(), 4U);
+    EXPECT_DOUBLE_EQ(context.box_mask()[0], 0.0);  // 新槽位零初始化
+    EXPECT_EQ(context.box_periodic_images().size(), 0U);
+
+    // 重 setup：几何变即作废（须重 prepare）；同几何 setup 也走 release_prepared 作废。
+    setup_context(context);
+    EXPECT_FALSE(context.boxes_ready());
+    context.prepare_boxes(second, 0U);
+    ASSERT_TRUE(context.boxes_ready());
+
+    // clean：槽位随 release_prepared 作废。
+    context.clean();
+    EXPECT_FALSE(context.boxes_ready());
+    EXPECT_EQ(context.boxes_count(), 0U);
+}
+
+}  // namespace

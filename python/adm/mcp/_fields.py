@@ -70,6 +70,8 @@ UNIT = "unit"
 PWPROJ_CHANNEL = "pwproj_channel"
 PWPROJ_RADIAL = "pwproj_radial"
 PWPROJ_P = "pwproj_p"
+#: 小盒几何组（wave-21/E3）：四张盒几何大数组（长度随盒数/点数；本地不可知 ⇒ 墙内不入 sizing）。
+BOX_GEOMETRY = "box_geometry"
 
 #: 三轨（与 ``Session(backend=...)`` 取值逐字相同）。
 THREADS = "threads"
@@ -78,7 +80,7 @@ GPU = "gpu"
 ALL_TRACKS = frozenset({THREADS, MPI, GPU})
 
 #: allocate 组（与 ``allocate_*`` 名字一一对应；``setup`` 组由 ``setup`` 分配）。
-GROUPS = ("setup", "eigensolve", "kb", "rho", "potential", "forces", "stress", "pwproj")
+GROUPS = ("setup", "eigensolve", "kb", "rho", "potential", "forces", "stress", "pwproj", "boxes")
 
 
 @dataclass(frozen=True)
@@ -289,6 +291,30 @@ FIELDS: dict[str, FieldSpec] = {
            normalization="4π(−i)^l·y_lm(Ĝ+k)·F_lζ(|G+k|)·e^{−i(G+k)·τ_a}；G+k=0 的 l≥1 列置零",
            layout="球内 (ng_w(ik), Σ_κ ncol_κ) C 连续；列块物种升序相接，块内 (l,ζ)→m→atom",
            backends=frozenset({THREADS, MPI, GPU})),
+        # ---- boxes 组（wave-21/E3：盒几何驻留；threads/mpi 两轨，GPU declare-unsupported）----
+        # 大数组由 allocate_boxes 一次性下推调度器驻留槽（threads C++ context / mpi server）；
+        # 本表只做显式数据面登记（agent 用 inspect_field/push_field 读写盒数组，禁新造数据面）。
+        _f("box_grid_indices", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "dimensionless",
+           "boxes", "i_flat", "小盒格点展平下标表（全局 C-order，盒升序串联；f64 精确保存，< 2^53）",
+           ("allocate_boxes", "edit_operator_expression"), pushable=True,
+           normalization="整数下标以 f64 精确保存（网格点数 << 2^53）",
+           layout="(npoint,) 盒升序串联；每盒 npts 见 boxes_descriptor",
+           backends=frozenset({THREADS, MPI})),
+        _f("box_quadrature_weights", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "Bohr^3",
+           "boxes", "w_box", "小盒均匀求积权重（每盒自带 ΔV = dx·dy·dz，盒升序串联）",
+           ("allocate_boxes", "edit_operator_expression"), pushable=True,
+           layout="(npoint,) 盒升序串联", backends=frozenset({THREADS, MPI})),
+        _f("box_periodic_images", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "dimensionless",
+           "boxes", "n_img", "小盒周期镜像偏移表（逐盒 (nimg, 3) 展平；晶格矢量整数系数）",
+           ("allocate_boxes", "edit_operator_expression"), pushable=True,
+           normalization="晶格矢量整数系数（f64 精确保存）",
+           layout="(nimage_total, 3) 逐盒镜像升序串联；每盒镜像数见 boxes_descriptor",
+           backends=frozenset({THREADS, MPI})),
+        _f("box_mask", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "dimensionless",
+           "boxes", "m(r)", "小盒格点上的 Wang mask 采样（盒升序串联；setup 期 build_mask 一次构造）",
+           ("allocate_boxes", "edit_operator_expression"), pushable=True,
+           normalization="build_mask 归一化 ∫m d³r = 1（Wang Eq.4 的 w_m'·m 口径）",
+           layout="(npoint,) 盒升序串联", backends=frozenset({THREADS, MPI})),
         # ---- stress 组 -----------------------------------------------------------
         # 应力七项核（kinetic / nonlocal / hartree / xc / local / nlcc / ewald）的 E 组 staging：内容
         # 全由 Python 备料（init_stress_staging）填，核只读。GPU 轨的载体是 host staging
@@ -457,6 +483,7 @@ def describe_shape(spec: FieldSpec) -> str:
         PWPROJ_CHANNEL: "(nchan_κ,) 逐物种通道元数据（本地不可知）",
         PWPROJ_RADIAL: "(nchan_κ·nmesh_κ,) 逐物种 r·f 串联（本地不可知）",
         PWPROJ_P: "(ng_w(ik), Σ_κ ncol_κ)（列数驻留侧可知，本地不可知）",
+        BOX_GEOMETRY: "(n,) 盒几何大数组（长度随盒数/点数；本地不可知，见 boxes_descriptor）",
     }[spec.shape]
 
 

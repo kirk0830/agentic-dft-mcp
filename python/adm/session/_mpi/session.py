@@ -46,6 +46,7 @@ import numpy as np
 
 from adm.rpc import codec, ops
 
+from .._boxes import BoxOps
 from .._expression import ExpressionOps, OperatorExpression
 from .._guard import guard_message
 from .._pwproj import record_species_meta
@@ -86,6 +87,7 @@ class MpiSession(
     ViewAccessors,
     WriteAccessors,
     PwprojOps,
+    BoxOps,
 ):
     """MPI 轨（RPC 计算服务器客户端）SCF 原语面。
 

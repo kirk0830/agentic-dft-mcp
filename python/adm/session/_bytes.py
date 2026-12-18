@@ -63,6 +63,7 @@ READY_ATTR: dict[str, str] = {
     "forces": "forces_ready",
     "stress": "stress_ready",
     "pwproj": "pwproj_ready",
+    "boxes": "boxes_ready",
 }
 
 

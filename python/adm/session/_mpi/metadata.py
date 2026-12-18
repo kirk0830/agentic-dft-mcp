@@ -123,6 +123,11 @@ class Metadata:
         """pwproj F 组就绪位（``prepare_pwproj`` 之后；25e-1a 新增的位，schema 不变）。"""
         return bool(self.ready_mask & ops.READY_PWPROJ)
 
+    @property
+    def boxes_ready(self) -> bool:
+        """小盒几何槽就绪位（``OP_PREPARE_BOXES`` 之后；wave-21/E3 新增的位，schema 不变）。"""
+        return bool(self.ready_mask & ops.READY_BOXES)
+
     def check_rank_count(self, n_ranks: int) -> None:
         """逐 rank 表项数须等于连接协商出的 rank 数（HELLO 已校验，这里防表/连接漂移）。"""
         if self.rank_nplane.size != int(n_ranks) or self.wave_ngmax.size != int(n_ranks):

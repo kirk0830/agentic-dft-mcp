@@ -35,6 +35,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from . import _stress
+from ._boxes import BoxOps
 from ._kb_blocks import KbBlockOps
 from ._pwproj import PwprojOps
 
@@ -44,7 +45,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
 
-class Session(KbBlockOps, PwprojOps):
+class Session(KbBlockOps, PwprojOps, BoxOps):
     """backend-agnostic SCF 原语 facade（组合委托，见模块 docstring）。
 
     参数：

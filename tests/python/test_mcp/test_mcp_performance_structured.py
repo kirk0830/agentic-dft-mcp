@@ -118,7 +118,7 @@ FROZEN_TOOLS = (
     "calc_vh_vloc_vxc", "set_positions_charges", "symmetrize_rho_g", "inspect_field",
     "push_field", "performance_report", "run_scf_to_convergence", "validate_forces_fd",
     "validate_stress_fd", "submit_feedback", "select_stage", "list_tools_paged",
-    "integrate_boxes", "interpolate_grid",
+    "allocate_boxes", "integrate_boxes", "interpolate_grid",
 )
 
 
@@ -467,8 +467,8 @@ def test_fast_path_is_transport_free_and_cheaper(backend: str) -> None:
 
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.timeout(1800)
-def test_frozen_tool_surface_is_60_on_every_track(backend: str) -> None:
-    """``tools/list`` 逐字 60（三轨同形）：快路径只扩契约，不新增 tool 面（admmod/pwproj/feedback/网格原语已计入）。"""
+def test_frozen_tool_surface_is_61_on_every_track(backend: str) -> None:
+    """``tools/list`` 逐字 61（三轨同形）：快路径只扩契约，不新增 tool 面（admmod/pwproj/feedback/网格原语/allocate_boxes 已计入）。"""
     reason = _skip_reason(backend)
     if reason is not None:
         pytest.skip(reason)

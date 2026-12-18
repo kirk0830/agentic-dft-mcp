@@ -1194,6 +1194,7 @@ void dispatch_fetch_metadata(CpuCalculationContext& context, std::uint32_t& repl
     ready_mask |= context.forces_ready() ? READY_FORCES : 0u;
     ready_mask |= context.stress_ready() ? READY_STRESS : 0u;
     ready_mask |= context.pwproj_ready() ? READY_PWPROJ : 0u;
+    ready_mask |= context.boxes_ready() ? READY_BOXES : 0u;
     const std::array<FieldValue, 15> reply{
         uint32_field(context.ngrid_x()), uint32_field(context.ngrid_y()),
         uint32_field(context.ngrid_z()), float64_field(context.volume()),

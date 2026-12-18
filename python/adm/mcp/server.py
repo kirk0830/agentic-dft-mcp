@@ -518,7 +518,7 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
 }
 
 #: 通用网格原语（kernel 组）的登记行由工具模块自持（server.py 代码行数硬门）。
-_SPEC.update(_tools_grid.SPEC)
+_SPEC.update({**_tools_session.SPEC, **_tools_grid.SPEC})
 
 #: tool 面清单（顺序即注册顺序；测试与文档都用它当"清单一致"的判据）。
 TOOL_NAMES: tuple[str, ...] = tuple(_SPEC)
