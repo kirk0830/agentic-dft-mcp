@@ -521,6 +521,10 @@ void CpuCalculationContext::release_prepared() noexcept {
     box_periodic_images_ = Buffer<double>();
     box_mask_ = Buffer<double>();
     boxes_ready_ = false;
+    // wave-21/E4：球格点求积表驻留槽随 setup 重建 / clean 一并作废（须重 setup 下推）。
+    box_spherical_points_ = Buffer<double>();
+    box_spherical_weights_ = Buffer<double>();
+    box_spherical_ready_ = false;
     natom_forces_ = 0U;
     nspecies_forces_ = 0U;
     cutoff_rho_hartree_ = 0.0;
@@ -1890,6 +1894,51 @@ std::span<double> CpuCalculationContext::box_periodic_images() noexcept {
 std::span<double> CpuCalculationContext::box_mask() noexcept {
     assert(boxes_ready_ && "box_mask 须先 prepare_boxes");
     return std::span<double>(box_mask_.data(), box_mask_.size());
+}
+
+// ---- wave-21/E4：球格点求积表驻留槽（单一 owner；Buffer 槽定尺 + 拷贝，内容由 setup 下推）----
+
+void CpuCalculationContext::prepare_box_spherical(std::span<const double> points,
+                                                  std::span<const double> weights) {
+    assert(setup_done_ && "prepare_box_spherical 须在 setup 之后");
+    if (points.size() % 3U != 0U) {
+        throw std::invalid_argument("prepare_box_spherical: points 须为 (npoint, 3) 展平（3 的倍数）");
+    }
+    const std::size_t npoint = points.size() / 3U;
+    if (npoint == 0U) {
+        throw std::invalid_argument("prepare_box_spherical: 至少 1 个球格点");
+    }
+    if (weights.size() != npoint) {
+        throw std::invalid_argument("prepare_box_spherical: weights 长度 " +
+                                    std::to_string(weights.size()) + " 须等于球格点数 " +
+                                    std::to_string(npoint));
+    }
+    if (npoint > BOX_GEOMETRY_LIMIT) {
+        throw std::invalid_argument("prepare_box_spherical: 球格点总数 " + std::to_string(npoint) +
+                                    " 超出上界 " + std::to_string(BOX_GEOMETRY_LIMIT));
+    }
+    // 整表校验通过后再换槽位（失败路径保留旧内容，重入语义干净）。
+    Buffer<double> point_buffer(points.size());
+    Buffer<double> weight_buffer(weights.size());
+    std::copy(points.begin(), points.end(), point_buffer.data());
+    std::copy(weights.begin(), weights.end(), weight_buffer.data());
+    box_spherical_points_ = std::move(point_buffer);
+    box_spherical_weights_ = std::move(weight_buffer);
+    box_spherical_ready_ = true;
+}
+
+bool CpuCalculationContext::box_spherical_ready() const noexcept {
+    return box_spherical_ready_;
+}
+
+std::span<double> CpuCalculationContext::box_spherical_points() noexcept {
+    assert(box_spherical_ready_ && "box_spherical_points 须先 prepare_box_spherical");
+    return std::span<double>(box_spherical_points_.data(), box_spherical_points_.size());
+}
+
+std::span<double> CpuCalculationContext::box_spherical_weights() noexcept {
+    assert(box_spherical_ready_ && "box_spherical_weights 须先 prepare_box_spherical");
+    return std::span<double>(box_spherical_weights_.data(), box_spherical_weights_.size());
 }
 
 } // namespace adm

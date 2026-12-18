@@ -1071,7 +1071,54 @@ void expose_binding(py::module_& scope) {
                 require_ready(context.boxes_ready(), "box_mask");
                 return double_flat(std::move(self), context.box_mask());
             },
-            "小盒格点上的 Wang mask 采样（盒升序串联），驻留可写视图。");
+            "小盒格点上的 Wang mask 采样（盒升序串联），驻留可写视图。")
+        // ---- wave-21/E4（ADR-0062 K2）：球格点求积表驻留槽（points + weights 两张 f64 表）----
+        .def(
+            "prepare_box_spherical",
+            [](CpuCalculationContext& context, py::handle points, py::handle weights) {
+                require_setup(context, "prepare_box_spherical");
+                py::array point_array =
+                    checked_array(points, py::dtype::of<double>(), "box_spherical_points");
+                py::array weight_array =
+                    checked_array(weights, py::dtype::of<double>(), "box_spherical_weights");
+                if (point_array.ndim() != 1 || static_cast<std::size_t>(point_array.size()) % 3U != 0U) {
+                    throw py::value_error(
+                        "box_spherical_points 须为一维展平 (npoint, 3)（元素数为 3 的倍数）");
+                }
+                const std::size_t npoint = static_cast<std::size_t>(point_array.size()) / 3U;
+                if (weight_array.ndim() != 1 ||
+                    static_cast<std::size_t>(weight_array.size()) != npoint) {
+                    throw py::value_error("box_spherical_weights 须为一维且长度等于球格点数");
+                }
+                const auto* point_values = static_cast<const double*>(point_array.data());
+                const auto* weight_values = static_cast<const double*>(weight_array.data());
+                context.prepare_box_spherical(
+                    std::span<const double>(point_values, static_cast<std::size_t>(point_array.size())),
+                    std::span<const double>(weight_values,
+                                            static_cast<std::size_t>(weight_array.size())));
+            },
+            py::arg("box_spherical_points"), py::arg("box_spherical_weights"),
+            "备料球格点求积表驻留槽（wave-21/E4）：一次性拷入 points (npoint, 3) 展平与 weights "
+            "(npoint,)；须 setup 之后；可重入（校验通过后换槽位，失败保留旧内容）。setup/clean 随 "
+            "release_prepared 作废；此前取出的视图立即失效。")
+        .def_property_readonly("box_spherical_ready", &CpuCalculationContext::box_spherical_ready,
+                               "prepare_box_spherical 是否已完成（球格点求积表槽就绪位）。")
+        .def(
+            "box_spherical_points",
+            [](py::object self) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.box_spherical_ready(), "box_spherical_points");
+                return double_flat(std::move(self), context.box_spherical_points());
+            },
+            "球格点相对偏移表 (npoint_sph, 3) 展平（物种升序串联），驻留可写视图。")
+        .def(
+            "box_spherical_weights",
+            [](py::object self) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.box_spherical_ready(), "box_spherical_weights");
+                return double_flat(std::move(self), context.box_spherical_weights());
+            },
+            "球格点求积权重（含 r^2 体积元与 Jacobian；物种升序串联），驻留可写视图。");
 
     expose_binding_kernels(wrapper);
     expose_pwproj(scope);

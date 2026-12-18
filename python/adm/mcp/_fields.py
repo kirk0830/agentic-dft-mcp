@@ -315,6 +315,18 @@ FIELDS: dict[str, FieldSpec] = {
            ("allocate_boxes", "edit_operator_expression"), pushable=True,
            normalization="build_mask 归一化 ∫m d³r = 1（Wang Eq.4 的 w_m'·m 口径）",
            layout="(npoint,) 盒升序串联", backends=frozenset({THREADS, MPI})),
+        # wave-21/E4（ADR-0062 K2）：球格点求积两表（box_spherical 策略；setup 期 W3
+        # build_spherical_grid 一次构造并下推驻留，r² 体积元在权重里）。
+        _f("box_spherical_points", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "Bohr",
+           "boxes", "r_sph", "球格点相对偏移表（相对原子中心，物种升序串联；r² 已在权重里）",
+           ("allocate_boxes", "edit_operator_expression"), pushable=True,
+           layout="(npoint_sph, 3) 物种升序串联；每物种点数见 boxes_descriptor.spherical_grid",
+           backends=frozenset({THREADS, MPI})),
+        _f("box_spherical_weights", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "Bohr^3",
+           "boxes", "w_sph", "球格点求积权重（含 Jacobian 与 r² 体积元；1D 权重和 ~5e-7 系统偏差）",
+           ("allocate_boxes", "edit_operator_expression"), pushable=True,
+           normalization="Treutler-M4 简化变体 + Fejér-1 + Lebedev（Σw = 4π）组合层乘 r²",
+           layout="(npoint_sph,) 物种升序串联", backends=frozenset({THREADS, MPI})),
         # ---- stress 组 -----------------------------------------------------------
         # 应力七项核（kinetic / nonlocal / hartree / xc / local / nlcc / ewald）的 E 组 staging：内容
         # 全由 Python 备料（init_stress_staging）填，核只读。GPU 轨的载体是 host staging

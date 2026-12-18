@@ -254,6 +254,7 @@ subprocess_dirs=(
     tests/python/test_box_comm.py
     tests/python/test_box_quadrature_mpi.py
     tests/python/test_boxes_mpi.py
+    tests/python/test_box_strategies_mpi.py
     tests/python/test_gpu_session
     tests/python/test_mcp
     tests/python/test_gpu_fft.py

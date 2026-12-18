@@ -378,7 +378,8 @@ def test_expression_tool_contract_and_session_status_view(backend: str) -> None:
         assert item["units"] == "Hartree"
         assert item["strategy"] == "reciprocal"
         assert item["canonical"] == "reciprocal"
-        assert item["strategies"] == ["reciprocal"]
+        # 策略词表随注册表（wave-21/E4：kb 多两条小盒策略；其余默认项仍单 reciprocal）。
+        assert "reciprocal" in item["strategies"]
     assert "20c" in str(default_view["custom_kind_support"])
 
     # 编辑后的视图：去 KB ⇒ 非默认 + reference-composition 诊断。
@@ -402,7 +403,7 @@ def test_expression_tool_contract_and_session_status_view(backend: str) -> None:
     for item in edit_record["data"]["items"]:
         assert item["strategy"] == "reciprocal"
         assert item["canonical"] == "reciprocal"
-        assert item["strategies"] == ["reciprocal"]
+        assert "reciprocal" in item["strategies"]
     actions = {entry["action"] for entry in edit_record["affordances"]}
     assert {"hpsi", "session_status"} <= actions
 

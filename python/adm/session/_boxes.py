@@ -25,10 +25,16 @@ clean / 重 setup 由既有就绪位（C++ ``boxes_ready`` / wire ``READY_BOXES`
 
 **复用与反目标**：盒几何只由 ``build_atom_boxes`` 构造、mask 只由 ``build_mask`` +
 ``calc_mask_values`` 采样（禁第二套）；大数组槽位复用既有 ``Buffer`` 与 Field wire（几何表
-语义沿 ``_mpi/box_comm`` 的盒升序 C-order 拼接口径，E4 的 slab↔box 交换直接消费）；本模块
-**不**注册 ``box_*`` 策略/kind（E4+ADR-0062 领地）。**球格点 setup 接口位**：描述符保留
-``spherical_grid`` 键（本卡恒 ``None``）；E4 消费 W3 ``build_spherical_grid`` 口径在其上填
-（径向/角度阶数与权重口径），本卡禁提前实装。
+语义沿 ``_mpi/box_comm`` 的盒升序 C-order 拼接口径）；本模块**不**注册 ``box_*`` 策略/kind
+（注册表归 :mod:`adm.session._expression_kinds`，E4/ADR-0062）。
+
+**球格点 setup（wave-21/E4 填写本接口位）**：``allocate_boxes(..., spherical_radial_order=,
+spherical_angular_order=)`` 在 setup 期用 W3 :func:`adm.scf.quadrature.build_spherical_grid`
+（Treutler-M4 简化变体 + Fejér-1 + Lebedev，r² 组合层乘）逐物种构建一次，下推两张驻留表
+（``box_spherical_points`` / ``box_spherical_weights``；threads C++ Buffer / mpi server
+``OP_PREPARE_BOX_SPHERICAL`` + Field 槽）；描述符 ``spherical_grid`` 记标量声明（径向/角度
+阶数、逐物种点数与外端半径）而不是大数组。省略阶数则 ``spherical_grid = None``，
+``box_spherical`` 策略在消费时显式报错指路 ``allocate_boxes``。
 
 **类型审问结论（ADR-0010，如有）**：不新建数据/容器/资源类型本体——描述符为 plain dict；
 ``BoxOps`` 是无状态接口 mixin（只做 1:1 委托，无实例状态、无内存、无 RAII），与既有
@@ -55,6 +61,8 @@ __all__ = [
     "boxes_descriptor",
     "positions_fingerprint",
     "require_boxes",
+    "resident_boxes",
+    "spherical_grid_descriptor",
 ]
 
 #: mask 径向网格点数（build_mask 推荐 M=200；每物种一张径向表，setup 一次）。
@@ -70,6 +78,13 @@ _FIELD_OF: dict[str, str] = {
     "periodic_images": "box_periodic_images",
     "mask": "box_mask",
 }
+
+#: 逐点三元组的驻留场（读回后 reshape (-1, 3)；其余盒场为一维）。
+_VECTOR_FIELDS: frozenset[str] = frozenset({"box_periodic_images", "box_spherical_points"})
+
+#: 球格点求积两场（descriptor 的 ``spherical_grid["fields"]``；W3 ``build_spherical_grid`` 口径）。
+_SPHERICAL_POINT_FIELD = "box_spherical_points"
+_SPHERICAL_WEIGHT_FIELD = "box_spherical_weights"
 
 
 def _owner(session: object) -> object:
@@ -249,15 +264,77 @@ def _concat(parts: list[NDArray[np.generic]]) -> NDArray[np.generic]:
     return np.concatenate(arrays) if arrays else np.zeros(0, dtype=np.float64)
 
 
-def allocate_boxes(session: object, rc_by_species: object, eta: float = 15.0) -> None:
-    """构建盒几何并一次性下推驻留槽（threads C++ context / mpi server；gpu 显式拒绝）。"""
+def _build_spherical(
+    radii: NDArray[np.float64], radial_order: object, angular_order: object
+) -> tuple[NDArray[np.float64], NDArray[np.float64], list[int]]:
+    """球格点求积表（逐物种：外端半径 = 该物种 rc；W3 ``build_spherical_grid`` 口径）。
+
+    两张表按物种号升序串联：``points`` = (npoint_sph, 3) 相对原子中心的偏移（Bohr）、
+    ``weights`` = (npoint_sph,)（含 Jacobian 与 r² 体积元，Bohr^3）。setup 期 Python 一次构造
+    （ADR-0056 §3.1 既定例外），随后一次性下推驻留槽；act 期不再重建。
+    """
+    from adm.scf.quadrature import build_spherical_grid  # noqa: PLC0415（避开导入环）
+
+    if isinstance(radial_order, bool) or int(radial_order) != radial_order:
+        raise ValueError(f"spherical_radial_order 须为正整数，收到 {radial_order!r}")
+    if isinstance(angular_order, bool) or int(angular_order) != angular_order:
+        raise ValueError(f"spherical_angular_order 须为正整数（Lebedev order），收到 {angular_order!r}")
+    point_parts: list[np.ndarray] = []
+    weight_parts: list[np.ndarray] = []
+    counts: list[int] = []
+    for radius in np.asarray(radii, dtype=np.float64).reshape(-1):
+        offsets, weights = build_spherical_grid(
+            int(radial_order), int(angular_order), float(radius)
+        )
+        point_parts.append(np.ascontiguousarray(offsets, dtype=np.float64))
+        weight_parts.append(np.ascontiguousarray(weights, dtype=np.float64))
+        counts.append(int(weights.size))
+    points = np.ascontiguousarray(np.concatenate(point_parts, axis=0), dtype=np.float64)
+    weights_all = np.ascontiguousarray(np.concatenate(weight_parts, axis=0), dtype=np.float64)
+    return points, weights_all, counts
+
+
+def allocate_boxes(
+    session: object,
+    rc_by_species: object,
+    eta: float = 15.0,
+    spherical_radial_order: object = None,
+    spherical_angular_order: object = None,
+) -> None:
+    """构建盒几何并一次性下推驻留槽（threads C++ context / mpi server；gpu 显式拒绝）。
+
+    ``spherical_radial_order`` / ``spherical_angular_order`` 省略（或两个都 None）= 不建球格点
+    （``box_spherical`` 策略在 act 期显式报错指路本原语）；给出则按 W3 ``build_spherical_grid``
+    （Treutler-M4 简化变体 + Fejér-1 + Lebedev，r² 组合层乘）逐物种构建一次并下推驻留槽。
+    只给一个（半 setup）显式 ``ValueError``（分支闭合，无未定义支）。
+    """
     owner = _owner(session)
     track = _track(owner)
     if track == "gpu":
         raise _unsupported_gpu()
     if track not in ("threads", "mpi"):
         raise NotImplementedError(f"allocate_boxes 不支持的 backend {track!r}（只 threads / mpi）")
+    if (spherical_radial_order is None) != (spherical_angular_order is None):
+        raise ValueError(
+            "球格点 setup 须同时给 spherical_radial_order 与 spherical_angular_order"
+            "（只给一个 = 半 setup，显式拒绝；要启用 box_spherical 策略请两者都给）"
+        )
     descriptor, arrays = _build_geometry(owner, rc_by_species, float(eta))
+    spherical_points: NDArray[np.float64] | None = None
+    spherical_weights: NDArray[np.float64] | None = None
+    if spherical_radial_order is not None:
+        radii = np.asarray(descriptor["rc_by_species"], dtype=np.float64)
+        spherical_points, spherical_weights, counts = _build_spherical(
+            radii, spherical_radial_order, spherical_angular_order
+        )
+        descriptor["spherical_grid"] = {
+            "radial_order": int(spherical_radial_order),
+            "angular_order": int(spherical_angular_order),
+            "npoint_by_species": counts,
+            "npoint": int(spherical_weights.size),
+            "outer_radius": [float(value) for value in radii],
+            "fields": {"points": _SPHERICAL_POINT_FIELD, "weights": _SPHERICAL_WEIGHT_FIELD},
+        }
     if track == "threads":
         context = getattr(owner, "_context", None)
         if context is None:
@@ -269,8 +346,19 @@ def allocate_boxes(session: object, rc_by_species: object, eta: float = 15.0) ->
             np.ascontiguousarray(arrays["box_periodic_images"], dtype=np.float64),
             np.ascontiguousarray(arrays["box_mask"], dtype=np.float64),
         )
+        if spherical_points is not None:
+            context.prepare_box_spherical(
+                np.ascontiguousarray(spherical_points, dtype=np.float64).reshape(-1),
+                np.ascontiguousarray(spherical_weights, dtype=np.float64),
+            )
     else:
         _push_boxes_mpi(owner, descriptor, arrays)
+        if spherical_points is not None:
+            _push_spherical_mpi(
+                owner,
+                np.ascontiguousarray(spherical_points, dtype=np.float64).reshape(-1),
+                np.ascontiguousarray(spherical_weights, dtype=np.float64),
+            )
     _store_descriptor(owner, descriptor)
 
 
@@ -293,6 +381,78 @@ def _push_boxes_mpi(
         owner._write(field, None, np.asarray(arrays[field], dtype=np.float64))  # type: ignore[attr-defined]
 
 
+def _push_spherical_mpi(
+    owner: object, points: NDArray[np.float64], weights: NDArray[np.float64]
+) -> None:
+    """MPI 轨球格点表下推：``OP_PREPARE_BOX_SPHERICAL``（points 展平 + weights，setup 期一次）。"""
+    from adm.rpc import ops  # noqa: PLC0415（延迟：仅 mpi 轨需要）
+
+    owner._open(  # type: ignore[attr-defined]
+        ops.OP_PREPARE_BOX_SPHERICAL,
+        [
+            np.ascontiguousarray(points, dtype=np.float64).reshape(-1),
+            np.ascontiguousarray(weights, dtype=np.float64),
+        ],
+    )
+    owner._invalidate()  # type: ignore[attr-defined]
+
+
+def spherical_grid_descriptor(session: object) -> dict[str, object]:
+    """球格点 setup 声明（无球格点 setup 时显式报错指路 ``allocate_boxes`` 的阶数入参）。"""
+    descriptor = require_boxes(session)
+    spherical = descriptor.get("spherical_grid")
+    if not isinstance(spherical, dict):
+        raise RuntimeError(
+            "球格点未 setup（box_spherical 策略需要）：请重新调 "
+            "allocate_boxes(rc_by_species, eta=15.0, spherical_radial_order=…, "
+            "spherical_angular_order=…)"
+        )
+    return spherical
+
+
+def resident_boxes(session: object) -> list[object]:
+    """由盒几何驻留槽重建逐盒 ``AtomBox``（数组为驻留视图/快照的零拷贝切片，单一 owner 不变）。
+
+    threads 轨：四张表是驻留 Buffer 视图的切片（act 消费即驻留 span，零搬运）；mpi 轨：经
+    ``FETCH_FIELD`` 归并快照。只做几何对象装配（中心/半径/镜像/权重），**不重建任何几何**。
+    """
+    from adm.scf.atom_box import AtomBox  # noqa: PLC0415（避开 adm.scf ↔ adm.session 导入环）
+
+    descriptor = require_boxes(session)
+    owner = _owner(session)
+    indices = _read_box_array(session, "box_grid_indices").reshape(-1)
+    weights = _read_box_array(session, "box_quadrature_weights").reshape(-1)
+    images = _read_box_array(session, "box_periodic_images").reshape(-1, 3)
+    positions = _current_positions(owner)
+    offset = np.concatenate(
+        [[0], np.cumsum(np.asarray(descriptor["npt"], dtype=np.int64))],
+    ).astype(np.int64)
+    image_offset = np.concatenate(
+        [[0], np.cumsum(np.asarray(descriptor["nimage"], dtype=np.int64))],
+    ).astype(np.int64)
+    boxes: list[object] = []
+    for index in range(int(descriptor["nbox"])):
+        first_image = int(image_offset[index])
+        shifts = tuple(
+            images[first_image + step] for step in range(int(descriptor["nimage"][index]))
+        )
+        boxes.append(
+            AtomBox(
+                atom_index=index,
+                center=np.asarray(positions[index], dtype=np.float64),
+                rc=float(descriptor["rc"][index]),
+                # 驻留表以 f64 精确保存整数语义（< 2^53）；索引运算须整型 ⇒ 切片即转 int64
+                # （O(npts) 索引派生，不重建几何；单项 act 需要整型下标做 numpy 花式索引）。
+                grid_indices=np.asarray(
+                    indices[int(offset[index]) : int(offset[index + 1])], dtype=np.int64
+                ),
+                periodic_images=shifts,
+                quadrature_weights=weights[int(offset[index]) : int(offset[index + 1])],
+            )
+        )
+    return boxes
+
+
 def _read_box_array(session: object, field: str) -> NDArray[np.float64]:
     """读一张盒几何驻留数组（threads 零拷贝视图 / mpi 归并快照；消费守卫含指纹校验）。"""
     require_boxes(session)
@@ -300,9 +460,9 @@ def _read_box_array(session: object, field: str) -> NDArray[np.float64]:
     if _track(owner) == "threads":
         view = getattr(owner._context, field)()  # type: ignore[attr-defined]
         flat = np.asarray(view, dtype=np.float64).reshape(-1)
-        return flat.reshape(-1, 3) if field == "box_periodic_images" else flat
+        return flat.reshape(-1, 3) if field in _VECTOR_FIELDS else flat
     flat = np.asarray(owner._read(field), dtype=np.float64).reshape(-1)  # type: ignore[attr-defined]
-    return flat.reshape(-1, 3) if field == "box_periodic_images" else flat
+    return flat.reshape(-1, 3) if field in _VECTOR_FIELDS else flat
 
 
 def _write_box_array(session: object, field: str, values: object) -> NDArray[np.float64]:
@@ -312,7 +472,7 @@ def _write_box_array(session: object, field: str, values: object) -> NDArray[np.
     array = np.asarray(values, dtype=np.float64)
     if _track(owner) == "threads":
         view = getattr(owner._context, field)()  # type: ignore[attr-defined]
-        if field == "box_periodic_images":
+        if field in _VECTOR_FIELDS:
             target = np.asarray(view, dtype=np.float64).reshape(-1, 3)
             target[...] = array.reshape(-1, 3)
             return target
@@ -321,7 +481,7 @@ def _write_box_array(session: object, field: str, values: object) -> NDArray[np.
         return flat
     payload = array.reshape(-1)
     owner._write(field, None, payload)  # type: ignore[attr-defined]
-    if field == "box_periodic_images":
+    if field in _VECTOR_FIELDS:
         return array.reshape(-1, 3)
     return np.asarray(payload, dtype=np.float64)
 
@@ -347,7 +507,13 @@ class BoxOps:
         """盒几何槽就绪位（allocate_boxes 完成且槽有效；setup/clean 后为假）。"""
         return _boxes_ready(_owner(self))
 
-    def allocate_boxes(self, rc_by_species: object, eta: float = 15.0) -> None:
+    def allocate_boxes(
+        self,
+        rc_by_species: object,
+        eta: float = 15.0,
+        spherical_radial_order: object = None,
+        spherical_angular_order: object = None,
+    ) -> None:
         """分配盒几何驻留槽并一次性下推（**setup 期一次性**；allocate_* 家族纪律）。
 
         消费既有 :func:`adm.scf.atom_box.build_atom_boxes` 构造小盒几何（每原子一盒：格点
@@ -369,10 +535,15 @@ class BoxOps:
         （``box_grid_indices`` / ``box_quadrature_weights`` / ``box_periodic_images`` /
         ``box_mask``）。槽存构建时 positions 指纹：``set_positions_charges`` 后任何消费入口
         显式报错要求重新 ``allocate_boxes``（禁静默重建/禁布尔 stale 旗标）；``setup`` /
-        ``clean`` 重入作废旧槽与描述符。本原语不注册 ``box_*`` 算符策略/kind（E4 领地），
-        也不构建球格点（E4 接口位）。
+        ``clean`` 重入作废旧槽与描述符。球格点阶数（``spherical_radial_order``/
+        ``spherical_angular_order``，两者同时给或同时省）给出时，按 W3 ``build_spherical_grid``
+        逐物种构建一次球面求积表并下推驻留槽（``box_spherical`` 策略消费），描述符
+        ``spherical_grid`` 记标量声明；本原语不注册算符策略/kind（注册表归
+        :mod:`adm.session._expression_kinds`）。
         """
-        allocate_boxes(self, rc_by_species, float(eta))
+        allocate_boxes(
+            self, rc_by_species, float(eta), spherical_radial_order, spherical_angular_order
+        )
 
     def boxes_descriptor(self) -> dict[str, object]:
         """当前盒几何描述符（nbox / 每盒 npts / rc / positions 指纹 / 字段名；缺槽或指纹不符报错）。"""
@@ -394,6 +565,16 @@ class BoxOps:
         """小盒格点上的 Wang mask 采样表（盒升序串联，无量纲；(npoint,)）。"""
         return _read_box_array(self, "box_mask")
 
+    def box_spherical_points(self) -> NDArray[np.float64]:
+        """球格点相对偏移表（(npoint_sph, 3) 物种升序串联，Bohr；需 spherical 阶数 setup）。"""
+        spherical_grid_descriptor(self)
+        return _read_box_array(self, _SPHERICAL_POINT_FIELD)
+
+    def box_spherical_weights(self) -> NDArray[np.float64]:
+        """球格点求积权重（(npoint_sph,) 含 r² 体积元与 Jacobian，Bohr³；物种升序串联）。"""
+        spherical_grid_descriptor(self)
+        return _read_box_array(self, _SPHERICAL_WEIGHT_FIELD)
+
     def push_box_grid_indices(self, values: object) -> NDArray[np.float64]:
         """写 ``box_grid_indices``（(npoint,) f64 精确整数下标），返回写入的视图/数组。"""
         return _write_box_array(self, "box_grid_indices", values)
@@ -409,3 +590,13 @@ class BoxOps:
     def push_box_mask(self, values: object) -> NDArray[np.float64]:
         """写 ``box_mask``（(npoint,) mask 采样），返回写入的视图/数组。"""
         return _write_box_array(self, "box_mask", values)
+
+    def push_box_spherical_points(self, values: object) -> NDArray[np.float64]:
+        """写 ``box_spherical_points``（(npoint_sph, 3) 偏移表），返回写入的视图/数组。"""
+        spherical_grid_descriptor(self)
+        return _write_box_array(self, _SPHERICAL_POINT_FIELD, values)
+
+    def push_box_spherical_weights(self, values: object) -> NDArray[np.float64]:
+        """写 ``box_spherical_weights``（(npoint_sph,) 球格点权重），返回写入的视图/数组。"""
+        spherical_grid_descriptor(self)
+        return _write_box_array(self, _SPHERICAL_WEIGHT_FIELD, values)

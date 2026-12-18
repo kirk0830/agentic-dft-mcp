@@ -97,4 +97,37 @@ TEST(ContextBoxes, ReprepareReplacesSlotAndSetupCleanInvalidate) {
     EXPECT_EQ(context.boxes_count(), 0U);
 }
 
+// wave-21/E4（ADR-0062 K2）：球格点求积表驻留槽（prepare_box_spherical）定尺/校验/作废语义。
+TEST(ContextBoxes, SphericalSlotCopyValidatesAndInvalidatesWithSetup) {
+    adm::CpuCalculationContext context;
+    setup_context(context);
+    ASSERT_FALSE(context.box_spherical_ready());
+    const std::vector<double> points = {0.0, 0.0, 1.0, 0.0, 0.0, -1.0};
+    const std::vector<double> weights = {4.0, 4.0};
+    context.prepare_box_spherical(points, weights);
+    ASSERT_TRUE(context.box_spherical_ready());
+    ASSERT_EQ(context.box_spherical_points().size(), 6U);
+    ASSERT_EQ(context.box_spherical_weights().size(), 2U);
+    EXPECT_DOUBLE_EQ(context.box_spherical_points()[5], -1.0);
+    EXPECT_DOUBLE_EQ(context.box_spherical_weights()[1], 4.0);
+
+    // 非法入参显式拒（points 非 3 的倍数 / 权重长度不符 / 空表）且保留旧槽位。
+    const std::vector<double> odd_points = {1.0, 2.0, 3.0, 4.0};
+    EXPECT_THROW(context.prepare_box_spherical(odd_points, weights), std::invalid_argument);
+    const std::vector<double> short_weights = {1.0};
+    EXPECT_THROW(context.prepare_box_spherical(points, short_weights), std::invalid_argument);
+    const std::vector<double> empty;
+    EXPECT_THROW(context.prepare_box_spherical(empty, empty), std::invalid_argument);
+    EXPECT_TRUE(context.box_spherical_ready());
+    EXPECT_DOUBLE_EQ(context.box_spherical_weights()[0], 4.0);
+
+    // 重 setup / clean 随 release_prepared 作废（须重下推）。
+    setup_context(context);
+    EXPECT_FALSE(context.box_spherical_ready());
+    context.prepare_box_spherical(points, weights);
+    ASSERT_TRUE(context.box_spherical_ready());
+    context.clean();
+    EXPECT_FALSE(context.box_spherical_ready());
+}
+
 }  // namespace

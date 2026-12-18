@@ -656,6 +656,40 @@ void dispatch_prepare_boxes(CpuCalculationContext& context, std::span<const Fiel
     answer_success(OP_PREPARE_BOXES, reply_op, reply_payload);
 }
 
+// ---- wave-21/E4（ADR-0062 K2）：球格点求积表槽位备料（两表随请求下行） ------------------------
+
+void dispatch_prepare_box_spherical(CpuCalculationContext& context,
+                                    std::span<const FieldValue> fields, std::uint32_t& reply_op,
+                                    std::vector<std::uint8_t>& reply_payload) {
+    if (!context.setup_done()) {
+        answer_status(OP_PREPARE_BOX_SPHERICAL, SERVER_STATUS_CONFLICT,
+                      "PREPARE_BOX_SPHERICAL 须在 SETUP 之后", reply_op, reply_payload);
+        return;
+    }
+    const std::vector<double> points =
+        values_of<double>(array_of(fields[0], "PREPARE_BOX_SPHERICAL box_spherical_points"),
+                          DTYPE_FLOAT64, "PREPARE_BOX_SPHERICAL box_spherical_points");
+    const std::vector<double> weights =
+        values_of<double>(array_of(fields[1], "PREPARE_BOX_SPHERICAL box_spherical_weights"),
+                          DTYPE_FLOAT64, "PREPARE_BOX_SPHERICAL box_spherical_weights");
+    if (points.size() % 3U != 0U || weights.size() * 3U != points.size() || points.empty()) {
+        answer_status(OP_PREPARE_BOX_SPHERICAL, SERVER_STATUS_BAD_REQUEST,
+                      "PREPARE_BOX_SPHERICAL 的 points 须为 (npoint,3) 展平且 weights 长 npoint"
+                      "（npoint >= 1）",
+                      reply_op, reply_payload);
+        return;
+    }
+    if (points.size() / 3U > BOX_GEOMETRY_LIMIT) {
+        answer_status(OP_PREPARE_BOX_SPHERICAL, SERVER_STATUS_BAD_REQUEST,
+                      "PREPARE_BOX_SPHERICAL 的球格点总数超出上界 " +
+                          std::to_string(BOX_GEOMETRY_LIMIT),
+                      reply_op, reply_payload);
+        return;
+    }
+    context.prepare_box_spherical(points, weights);
+    answer_success(OP_PREPARE_BOX_SPHERICAL, reply_op, reply_payload);
+}
+
 } // namespace
 
 void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
@@ -736,6 +770,10 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
     case OP_PREPARE_BOXES:
         require_field_count(fields, 3, "PREPARE_BOXES");
         dispatch_prepare_boxes(context, fields, reply_op, reply_payload);
+        return;
+    case OP_PREPARE_BOX_SPHERICAL:
+        require_field_count(fields, 2, "PREPARE_BOX_SPHERICAL");
+        dispatch_prepare_box_spherical(context, fields, reply_op, reply_payload);
         return;
     case OP_CLEAN:
         require_field_count(fields, 0, "CLEAN");

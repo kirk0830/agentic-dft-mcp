@@ -65,6 +65,10 @@ inline constexpr std::uint32_t OP_PREPARE_MASK_RADIAL = 0x0130u;
 //: payload = `nbox` u32 + `box_offsets` int64 一维（长 nbox+1 前缀和）+ `nimage` u32。
 //: 守卫 = SETUP。内容由 `PUSH_FIELD(FIELD_BOX_*, ik=-1)` 四张场下行（无独立 push op）。
 inline constexpr std::uint32_t OP_PREPARE_BOXES = 0x0131u;
+//: wave-21/E4（ADR-0062 K2）：球格点求积表驻留槽备料（调 `prepare_box_spherical`）。
+//: payload = `points` f64 一维（(npoint,3) 展平）+ `weights` f64 一维（(npoint,)）。守卫 = SETUP。
+//: 两表整块随请求下行（setup 期一次），无独立 push op / 回复字段。
+inline constexpr std::uint32_t OP_PREPARE_BOX_SPHERICAL = 0x0132u;
 
 // ---- 服务端原语（0x02xx）：数值热点 + 序列打包 + 纯通信交换 -------------------------
 // 段语义裁定（ADR-0060 D7，wave-21/R1）：0x02xx 是**不访问驻留场的服务端原语**段——
@@ -135,6 +139,8 @@ inline constexpr std::uint32_t READY_STRESS = 1u << 6;
 inline constexpr std::uint32_t READY_PWPROJ = 1u << 7;
 //: 小盒几何槽（`prepare_boxes`）就绪位（wave-21/E3 纯追加：位宽不变、schema 不变）。
 inline constexpr std::uint32_t READY_BOXES = 1u << 8;
+//: 球格点求积表槽（`prepare_box_spherical`）就绪位（wave-21/E4 纯追加：位宽不变、schema 不变）。
+inline constexpr std::uint32_t READY_BOX_SPHERICAL = 1u << 9;
 
 // ---- 驻留场 id（FETCH_FIELD/PUSH_FIELD 指称，数据本身不跨界；ADR-0041 D3） --------
 inline constexpr std::uint16_t FIELD_EVALS = 0x0001u;
@@ -206,6 +212,12 @@ inline constexpr std::uint16_t FIELD_BOX_GRID_INDICES = 0x0031u;
 inline constexpr std::uint16_t FIELD_BOX_QUADRATURE_WEIGHTS = 0x0032u;
 inline constexpr std::uint16_t FIELD_BOX_PERIODIC_IMAGES = 0x0033u;
 inline constexpr std::uint16_t FIELD_BOX_MASK = 0x0034u;
+//: wave-21/E4（ADR-0062 K2）：球格点求积两表（f64；无索引槽 `ik = -1`；各 rank 同值）。
+//: `FIELD_BOX_SPHERICAL_POINTS` = (npoint_sph, 3) 展平（相对原子中心，Bohr）；
+//: `FIELD_BOX_SPHERICAL_WEIGHTS` = (npoint_sph,) 含 r^2 体积元与 Jacobian（Bohr^3）。
+//: 就绪：`OP_PREPARE_BOX_SPHERICAL` 之后。
+inline constexpr std::uint16_t FIELD_BOX_SPHERICAL_POINTS = 0x0035u;
+inline constexpr std::uint16_t FIELD_BOX_SPHERICAL_WEIGHTS = 0x0036u;
 
 //: 回复 op：请求 op | REPLY_BIT。
 constexpr std::uint32_t reply_op(std::uint32_t op) noexcept {

@@ -380,6 +380,17 @@ public:
     std::span<double> box_periodic_images() noexcept;
     std::span<double> box_mask() noexcept;
 
+    // ---- wave-21/E4（ADR-0062 K2）：球格点求积表驻留槽（W3 build_spherical_grid 一次构建后下推）----
+    // 两张 f64 Buffer：points = (npoint_sph, 3) 展平（相对原子中心的偏移，Bohr）、weights =
+    // (npoint_sph,)（含 Jacobian 与 r^2 体积元，Bohr^3）；逐物种按物种号升序串联（每物种点数见
+    // Python 描述符 spherical_grid）。纯定尺+拷贝、不调数值核；须 setup 之后；可重入（校验通过
+    // 后换槽位，失败保留旧内容）。槽位生命周期与 boxes 槽同语义（setup 重建 / clean 随
+    // release_prepared 作废，此前取出的 span/视图立即失效）。
+    void prepare_box_spherical(std::span<const double> points, std::span<const double> weights);
+    bool box_spherical_ready() const noexcept;
+    std::span<double> box_spherical_points() noexcept;
+    std::span<double> box_spherical_weights() noexcept;
+
 private:
     // 释放 T3a A/B 组（setup 重建/clean 时）；标志复位，故 prepare 须重跑。
     void release_prepared() noexcept;
@@ -556,6 +567,10 @@ private:
     Buffer<double> box_periodic_images_;
     Buffer<double> box_mask_;
     bool boxes_ready_ = false;
+    // wave-21/E4：球格点求积表驻留槽（f64 Buffer 定尺；内容由 setup 下推/数据平面写入）。
+    Buffer<double> box_spherical_points_;
+    Buffer<double> box_spherical_weights_;
+    bool box_spherical_ready_ = false;
     Buffer<fftw_plan> plans_wave_; // 最后声明：析构先于工作缓冲
     Buffer<fftw_plan> plans_density_;
     int n_threads_ = 1;

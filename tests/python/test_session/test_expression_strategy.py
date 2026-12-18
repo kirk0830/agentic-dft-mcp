@@ -59,20 +59,33 @@ class _ExpressionOnly(ExpressionOps):
 
 
 def test_registry_records_declare_strategy_contract_and_canonical() -> None:
-    """每个内置 kind 都有 strategies 表（reciprocal 单策略）+ canonical，公开契约无 callable。"""
+    """每个内置 kind 都有 strategies 表 + canonical，公开契约无 callable（wave-21/E4 词汇扩展后）。"""
+    single = ("kinetic", "vloc", "vh", "vxc", "vloc_sr", "vloc_lr")
     for kind in KIND_REGISTRY:
         strategies = kind_strategies(kind)
-        assert list(strategies) == ["reciprocal"]
-        assert kind_canonical(kind) == "reciprocal"
-        entry = strategies["reciprocal"]
-        assert callable(entry["act"])
-        assert set(entry["tracks"]) == {"threads", "mpi", "gpu"}
-        assert isinstance(entry["requires"], tuple)
+        assert strategies, kind
+        assert kind_canonical(kind) in strategies, kind
+        for name, entry in strategies.items():
+            assert callable(entry["act"]), (kind, name)
+            assert isinstance(entry["requires"], tuple), (kind, name)
+            tracks = set(entry["tracks"])
+            assert tracks and tracks <= {"threads", "mpi", "gpu"}, (kind, name)
+            if name.startswith("box_") or kind in ("vloc_sr", "vloc_lr"):
+                assert tracks == {"threads", "mpi"}  # 小盒驻留路线 GPU declare-unsupported
+            else:
+                assert tracks == {"threads", "mpi", "gpu"}
         public = contract_of(kind)
-        assert public["canonical"] == "reciprocal"
-        assert public["strategies"] == ["reciprocal"]
+        assert public["canonical"] == kind_canonical(kind)
+        assert public["strategies"] == list(strategies)
         assert "combine" not in public and "act" in public
         json.dumps(public)  # 公开契约必须 JSON 友好（无 callable 泄漏）
+        if kind in single:
+            assert list(strategies) == [kind_canonical(kind)], kind
+    assert list(kind_strategies("kb")) == ["reciprocal", "box_uniform", "box_spherical"]
+    assert kind_canonical("kb") == "reciprocal"
+    assert list(kind_strategies("vloc_sr")) == ["box_uniform"]
+    assert kind_canonical("vloc_sr") == "box_uniform"
+    assert list(kind_strategies("vloc_lr")) == ["reciprocal"]
 
 
 def test_default_expression_items_show_strategy_and_canonical() -> None:
@@ -84,7 +97,8 @@ def test_default_expression_items_show_strategy_and_canonical() -> None:
     for item in view["items"]:
         assert item["strategy"] == "reciprocal"
         assert item["canonical"] == "reciprocal"
-        assert item["strategies"] == ["reciprocal"]
+        # 默认五项都省略策略 ⇒ canonical reciprocal；策略词表随注册表（kb 多两条小盒策略）。
+        assert item["strategies"] == list(kind_strategies(item["kind"]))
 
 
 def test_add_without_strategy_uses_documented_canonical() -> None:

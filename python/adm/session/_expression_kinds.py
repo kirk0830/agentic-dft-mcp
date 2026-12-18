@@ -29,6 +29,7 @@ import numpy as np
 from adm.scf.hamiltonian import hpsi_kb_blocks, hpsi_kinetic, hpsi_potential
 from adm.scf.planewave import fft_grid_to_g
 
+from ._expression_box import kb_box_spherical, kb_box_uniform, vloc_lr_reciprocal, vloc_sr_box
 from ._expression_custom import CUSTOM_KIND
 from ._kb_blocks import kb_c_block_layout
 from ._layout import density_g_rows, density_rows, scatter_rows, wave_rows
@@ -59,6 +60,10 @@ _INTERNAL_FIELDS = ("combine", "strategies")
 
 #: 三个执行轨（strategy 的支持集元素取值域；backend 是 Session 构造环境维）。
 SESSION_TRACKS: tuple[str, ...] = ("threads", "mpi", "gpu")
+
+#: 小盒驻留路线（box_* 策略与 vloc_sr/vloc_lr）的支持轨：GPU declare-unsupported（ADR-0062 K3；
+#: CuPy 后置）——add 边界按此集合显式拒绝，act 侧 ``box_*`` 访问器再兜一层 ``NotImplementedError``。
+BOX_TRACKS: tuple[str, ...] = ("threads", "mpi")
 
 
 def _clean_strategies(kind: str, raw: object) -> dict[str, dict[str, object]]:
@@ -511,6 +516,78 @@ register_kind(
                 "act": _kb_apply,
                 "tracks": SESSION_TRACKS,
                 "requires": ("kb",),
+            },
+            "box_uniform": {
+                "act": kb_box_uniform,
+                "tracks": BOX_TRACKS,
+                "requires": ("kb", "boxes"),
+            },
+            "box_spherical": {
+                "act": kb_box_spherical,
+                "tracks": BOX_TRACKS,
+                "requires": ("kb", "boxes"),
+            },
+        },
+        "canonical": "reciprocal",
+    },
+)
+
+register_kind(
+    "vloc_sr",
+    {
+        "quantity": "short_range_local_potential_operator",
+        "symbol": "V_loc,sr",
+        "physical_description": (
+            "短程局域势算符（范围分离 vloc 的盒部分）：V_sr(r)=V_loc(r)·m(r)（Wang mask，η 取"
+            " allocate_boxes 几何声明）在驻留盒格点上实空间乘 V_sr·ψ 后 FFT 回 G 空间"
+        ),
+        "units": "Hartree",
+        "format": {
+            "dtype": "complex128",
+            "shape": ["ng_w(ik)"],
+            "layout": "wave-sphere rows（与 hpsi 输出同一行序）",
+            "normalization": "V_loc(G) 取驻留 vloc_g（fftn/npt 约定）；ψ 为球内系数（u_k gauge）",
+        },
+        "group": "local_box",
+        "operands": ["vloc_g", "box_mask", "psi"],
+        "act": "box_local_multiply_then_fft_to_g",
+        "combine": _combine_scaled,
+        "strategies": {
+            "box_uniform": {
+                "act": vloc_sr_box,
+                "tracks": BOX_TRACKS,
+                "requires": ("boxes",),
+            },
+        },
+        "canonical": "box_uniform",
+    },
+)
+
+register_kind(
+    "vloc_lr",
+    {
+        "quantity": "long_range_local_potential_operator",
+        "symbol": "V_loc,lr",
+        "physical_description": (
+            "长程平滑局域势算符（范围分离 vloc 的倒空间部分）：V_lr(G)=V_loc(G)−FFT[V_loc(r)·m(r)]"
+            "（驻留 vloc_g 与 box_mask 槽），势组单次 FFT 往返作用"
+        ),
+        "units": "Hartree",
+        "format": {
+            "dtype": "complex128",
+            "shape": ["npt"],
+            "layout": "reciprocal full padded grid（density 倒空间行序）",
+            "normalization": "fftn/npt 约定（同 fft_grid_to_g，V(G) 即连续傅里叶系数）",
+        },
+        "group": "potential",
+        "operands": ["vloc_g", "box_mask"],
+        "act": "potential_g_sum_then_single_fft_roundtrip",
+        "combine": _combine_summed,
+        "strategies": {
+            "reciprocal": {
+                "act": vloc_lr_reciprocal,
+                "tracks": BOX_TRACKS,
+                "requires": ("potential", "boxes"),
             },
         },
         "canonical": "reciprocal",

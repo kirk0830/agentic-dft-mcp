@@ -56,6 +56,10 @@ OP_PREPARE_MASK_RADIAL = 0x0130
 #: payload = ``nbox`` u32 + ``box_offsets`` int64 一维（长 nbox+1 前缀和）+ ``nimage`` u32。
 #: 守卫 = SETUP；内容由 ``PUSH_FIELD(FIELD_BOX_*, ik=-1)`` 四张场下行（无独立 push op）。
 OP_PREPARE_BOXES = 0x0131
+#: wave-21/E4（ADR-0062 K2）：球格点求积表驻留槽备料（``prepare_box_spherical``）。
+#: payload = ``points`` f64 一维（(npoint,3) 展平）+ ``weights`` f64 一维（(npoint,)）。
+#: 守卫 = SETUP；两表随请求整块下行（setup 期一次），无独立 push op / 回复字段。
+OP_PREPARE_BOX_SPHERICAL = 0x0132
 
 # ---- 服务端原语（0x02xx）：数值热点 + 序列打包 + 纯通信交换 -------------------------
 # 段语义与 C++ `include/adm/rpc/ops.h` 镜像：0x02xx 为不访问驻留场的服务端原语（数值热点、
@@ -117,6 +121,8 @@ READY_STRESS = 1 << 6
 READY_PWPROJ = 1 << 7
 #: 小盒几何槽（``prepare_boxes``）就绪位（wave-21/E3 纯追加：位宽不变、schema 不变）。
 READY_BOXES = 1 << 8
+#: 球格点求积表槽（``prepare_box_spherical``）就绪位（wave-21/E4 纯追加：位宽不变、schema 不变）。
+READY_BOX_SPHERICAL = 1 << 9
 
 # ---- 驻留场 id（FETCH_FIELD/PUSH_FIELD） ----------------------------------------
 FIELD_EVALS = 0x0001
@@ -177,6 +183,11 @@ FIELD_BOX_GRID_INDICES = 0x0031
 FIELD_BOX_QUADRATURE_WEIGHTS = 0x0032
 FIELD_BOX_PERIODIC_IMAGES = 0x0033
 FIELD_BOX_MASK = 0x0034
+#: wave-21/E4（ADR-0062 K2）：球格点求积两表（f64；无索引槽 ``ik = -1``；各 rank 同值）。
+#: ``FIELD_BOX_SPHERICAL_POINTS`` = (npoint_sph, 3) 展平（相对原子中心，Bohr）/
+#: ``FIELD_BOX_SPHERICAL_WEIGHTS`` = (npoint_sph,) 含 r² 体积元与 Jacobian（Bohr³）。
+FIELD_BOX_SPHERICAL_POINTS = 0x0035
+FIELD_BOX_SPHERICAL_WEIGHTS = 0x0036
 
 # ---- 字段种类 token（不上 wire，只决定编解码动作） --------------------------------
 U16 = "u16"
@@ -217,6 +228,8 @@ REQUEST_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_PREPARE_MASK_RADIAL: (U32, RAGGED),
     # wave-21/E3：小盒几何槽备料（nbox + int64 前缀和 box_offsets + nimage）。
     OP_PREPARE_BOXES: (U32, ARRAY, U32),
+    # wave-21/E4：球格点求积表备料（points (npoint,3) 展平 + weights (npoint,)）。
+    OP_PREPARE_BOX_SPHERICAL: (ARRAY, ARRAY),
     OP_CLEAN: (),
     OP_EIGENSOLVE: (U32, U32, F64, U32, U32, U32),
     OP_HPSI: (U32, OPTIONAL_ARRAY, OPTIONAL_ARRAY),
@@ -263,6 +276,7 @@ REPLY_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_PREPARE_KB_PWPROJ: (),
     OP_PREPARE_MASK_RADIAL: (),
     OP_PREPARE_BOXES: (),
+    OP_PREPARE_BOX_SPHERICAL: (),
     OP_CLEAN: (),
     OP_EIGENSOLVE: (ARRAY, U64),
     OP_HPSI: (),

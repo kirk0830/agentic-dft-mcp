@@ -55,14 +55,14 @@ if TYPE_CHECKING:  # 仅类型标注：atom_box 在模块顶层 import 本模块
 
 __all__ = [
     "calc_kb_factorization",
-    "calc_vloc_range_separated",
     "hpsi",
     "hpsi_kb",
     "hpsi_kb_blocks",
+    "hpsi_kb_spherical",
+    "hpsi_kb_uniform",
     "hpsi_kinetic",
     "hpsi_potential",
     "hpsi_vloc_vh_vxc",
-    "hpsi_vloc_with_range_separation",
 ]
 
 
@@ -153,172 +153,6 @@ def hpsi_vloc_vh_vxc(coefficients, vloc_g, vh_g, vxc_g, sphere_index, grid_shape
     """
     total = np.add(np.add(np.asarray(vloc_g), np.asarray(vh_g)), np.asarray(vxc_g))
     return hpsi_potential(coefficients, total, sphere_index, grid_shape)
-
-
-def calc_vloc_range_separated(
-    vloc_radial: np.ndarray,
-    mesh: np.ndarray,
-    rc: float,
-    positions: np.ndarray,
-    g_cart: np.ndarray,
-    volume: float,
-    mesh_shape: tuple[int, int, int],
-    mesh_spacing: tuple[float, float, float],
-    cell_lengths: tuple[float, float, float],
-    eta: float = 15.0,
-) -> dict[str, object]:
-    """范围分离局域势的准备（wave-18/D2）：短程算子 + 长程倒空间表示。
-
-    纯编排，物理与数值全部复用 D1（:mod:`adm.scf.range_separation`）：
-    :func:`adm.scf.range_separation.separate_potential_range` 按 Wang mask 把 ``v_loc(r)`` 分成
-    短程/长程两部分 → :func:`adm.scf.range_separation.build_vloc_short_operator` 把小盒格点上的
-    ``v_loc_short`` 装成 ``OperatorDescription``（``l_channels = [0]``，三次样条插值）→
-    :func:`adm.scf.range_separation.calc_vloc_long_g` 给出
-    ``V_long(G) = (4π/Ω)·S(G)·∫v_long(r)j₀(|G|r)r²dr``。
-
-    **卡片签名的两处补齐（与 D1 模块文档同款：签名缺口按既有口径补必填入参/内部构造）**：
-
-    1. 卡片签名缺 ``boxes`` 与 ``species_index``：零尾巴合成势是「单物种共享径向表、统一 ``rc``」
-       口径，故小盒由 ``positions + rc + mesh 几何`` 内部构造（``build_atom_boxes``，
-       ``rc_by_species = [rc]``、物种号全 0），``calc_vloc_long_g`` 的 ``species_index`` 同样传全 0
-       （单一共享径向表下不区分物种，仅作形状校验）。调用方交给
-       :func:`hpsi_vloc_with_range_separation` 的 ``boxes`` 须用同一
-       ``（positions, rc, mesh_shape, mesh_spacing, cell_lengths）`` 构造——否则盒格点数不符，
-       ``atom_box_apply`` 的 ``_box_values`` 会报 ``ValueError``。
-    2. 卡片注记「``g_cart`` 为 ``(ng, 3)``」「``vloc_long_g`` 为 ``(npt,)`` 全网格（球外补零）」：
-       逐值等价硬门要求 ``g_cart`` 是**完整 FFT 网格**的 ``(npt, 3)`` 倒格矢（同
-       ``enumerate_planewaves(...)["g_cart"]``），返回的 ``vloc_long_g`` 是 ``(npt,)`` **全网格值**
-       （球外分量不清零）。实测（单原子、立方胞 10 Bohr、``v_loc(r) = −exp(−r²)``、``rc = 4``、
-       ``η = 15``）：若长程势只保留球内分量并按球外补零，``hpsi`` 相对原始路径的误差在
-       ``Ecut = 10/15/20/30 Ry`` 分别是 ``3.1e-4 / 8.4e-5 / 2.3e-5 / 1.1e-6``（破 1e-7 硬门且随
-       ``Ecut`` 漂移两个量级）；而完整网格长程势为 ``1.1e-11 / 1.1e-11 / 1.0e-11 / 7.7e-12``
-       （不随 ``Ecut`` 漂移）。原因：倒空间矩阵元 ``V(G_i−G_j)`` 的差矢可达 ``2G_max``，落在
-       波函数球外，截断会静默丢掉这些矩阵元。
-
-    Args
-        vloc_radial: (mesh_count,) 径向局域势 ``v_loc(r)``（Hartree；零尾巴合成势，如
-            ``−exp(−r²)``，不接真实 UPF）。
-        mesh: (mesh_count,) 径向网格 ``r``（Bohr；严格递增、长度 ≥ 4，见
-            :func:`adm.scf.atom_box.build_mask`）。
-        rc: 分离半径 ``r_c``（Bohr；小盒半径同取此值，须罩住短程势支撑）。
-        positions: (natom, 3) 原子位置（Bohr）。
-        g_cart: (npt, 3) 完整 FFT 网格倒格矢（Bohr⁻¹；``npt = prod(mesh_shape)``）。
-        volume: 晶胞体积（Bohr³，须为正）。
-        mesh_shape: 全局网格形状 ``(nx, ny, nz)``。
-        mesh_spacing: 格距 ``(dx, dy, dz)``（Bohr；须满足 ``mesh_spacing·mesh_shape = cell_lengths``）。
-        cell_lengths: 晶胞长 ``(Lx, Ly, Lz)``（Bohr，正交胞；阶段 A 边界同 D1）。
-        eta: Wang mask ``η = q_c·r_c``（默认 15）。
-
-    Returns
-        ``{'vloc_short_op': OperatorDescription, 'vloc_long_g': (npt,) complex128}``：
-        短程算子（``l_channels = [0]``、``apply_mask = False``）与长程势的完整网格 ``V_long(G)``。
-
-    Raises
-        ValueError: ``g_cart`` 非完整网格 ``(npt, 3)``、``mesh_shape`` 非法、径向表/位置/体积
-            非法，或 mesh 与胞长几何不自洽（来自 D1 各函数的既有校验）。
-    """
-    from .range_separation import (  # noqa: PLC0415（避开 hamiltonian ↔ range_separation 导入环）
-        build_vloc_short_operator,
-        calc_vloc_long_g,
-        separate_potential_range,
-    )
-
-    vectors = _full_grid_vectors(g_cart, mesh_shape)
-    boxes = _uniform_radius_boxes(positions, rc, mesh_shape, mesh_spacing, cell_lengths)
-    sites = np.asarray(positions, dtype=np.float64)
-    species = np.zeros(sites.shape[0], dtype=np.int32)
-    vloc_short, vloc_long = separate_potential_range(vloc_radial, mesh, rc, eta=eta)
-    short_op = build_vloc_short_operator(
-        vloc_short, mesh, boxes, mesh_shape, mesh_spacing, cell_lengths
-    )
-    long_g = calc_vloc_long_g(
-        vloc_long, mesh, np.linalg.norm(vectors, axis=1), sites, species, volume, vectors
-    )
-    return {"vloc_short_op": short_op, "vloc_long_g": long_g}
-
-
-def hpsi_vloc_with_range_separation(
-    wfn_g: np.ndarray,
-    vloc_range_sep: dict[str, object],
-    boxes: Sequence[AtomBox],
-    session: object,
-) -> np.ndarray:
-    """范围分离局域势作用：消费 :func:`calc_vloc_range_separated` 的输出。
-
-    薄编排，数值路径一字不改地交给 D1 的
-    :func:`adm.scf.range_separation.hpsi_vloc_range_separated`：短程走小盒实空间乘
-    （``atom_box_apply`` l=0 路径 → ``fft_grid_to_g`` 取球内），长程走倒空间 FFT
-    （``hpsi_potential``，即 ``V_long(G_i−G_j)·ψ_j``），两项在 G 表象相加。
-
-    Args
-        wfn_g: (nbands, ng) 或 (ng,) 球内 G 系数（阶段 A 仅 Γ 点 / 正交胞）。
-        vloc_range_sep: :func:`calc_vloc_range_separated` 的返回 dict，须含键
-            ``'vloc_short_op'``（``OperatorDescription``）与 ``'vloc_long_g'``（(npt,) 或 (ng,)）。
-        boxes: 小盒列表（``build_atom_boxes`` 输出；须与准备时同一 ``（positions, rc, 几何）``）。
-        session: ``adm.session.Session``（阶段 A 仅串行 threads 轨；用途同
-            :func:`adm.scf.range_separation.hpsi_vloc_range_separated`）。
-
-    Returns
-        与 ``wfn_g`` 同形（批量 ``(nbands, ng)``；一维入参 squeeze 回 ``(ng,)``）的 vloc 贡献
-        （Hartree）。
-
-    Raises
-        TypeError: ``vloc_range_sep`` 不是 dict。
-        ValueError: dict 缺 ``'vloc_short_op'`` / ``'vloc_long_g'`` 键，或 ``wfn_g``/算子/势
-            形状非法（来自 D1 的既有校验）。
-    """
-    if not isinstance(vloc_range_sep, dict):
-        raise TypeError(
-            f"vloc_range_sep 须为 calc_vloc_range_separated 的返回 dict，收到 {type(vloc_range_sep)}"
-        )
-    missing = [key for key in ("vloc_short_op", "vloc_long_g") if key not in vloc_range_sep]
-    if missing:
-        raise ValueError(
-            f"vloc_range_sep 缺键 {missing}（须为 calc_vloc_range_separated 的输出）"
-        )
-    from .range_separation import hpsi_vloc_range_separated  # noqa: PLC0415（导入环同上）
-
-    return hpsi_vloc_range_separated(
-        wfn_g, vloc_range_sep["vloc_short_op"], vloc_range_sep["vloc_long_g"], boxes, session
-    )
-
-
-def _full_grid_vectors(g_cart: np.ndarray, mesh_shape: Sequence[int]) -> np.ndarray:
-    """``g_cart`` 规整成完整 FFT 网格的 ``(npt, 3)`` 倒格矢；形状不符即 ``ValueError``。
-
-    仅球内 G 的截断表示会丢掉 ``|G_i−G_j| > G_max`` 的势矩阵元（见
-    :func:`calc_vloc_range_separated`），故不接受球内切片。
-    """
-    shape = tuple(int(count) for count in mesh_shape)
-    if len(shape) != 3 or min(shape) <= 0:
-        raise ValueError(f"mesh_shape 须为三个正整数，收到 {mesh_shape}")
-    npt = int(np.prod(shape))
-    vectors = np.asarray(g_cart, dtype=np.float64)
-    if vectors.shape != (npt, 3):
-        raise ValueError(
-            f"g_cart 须为完整 FFT 网格的 (npt, 3) = ({npt}, 3) 倒格矢，收到 {vectors.shape}"
-            "（球内截断会丢掉差矢落在球外的势矩阵元，无法与原始路径逐值等价）"
-        )
-    return vectors
-
-
-def _uniform_radius_boxes(
-    positions: np.ndarray,
-    rc: float,
-    mesh_shape: Sequence[int],
-    mesh_spacing: Sequence[float],
-    cell_lengths: Sequence[float],
-) -> list[AtomBox]:
-    """单物种（统一截断半径 ``rc``）小盒（零尾巴合成势口径；薄包装 ``build_atom_boxes``）。"""
-    from .atom_box import build_atom_boxes  # noqa: PLC0415（atom_box 顶层 import 本模块）
-
-    sites = np.asarray(positions, dtype=np.float64)
-    if sites.ndim != 2 or sites.shape[1] != 3:
-        raise ValueError(f"positions 须为 (natom, 3)，收到 {sites.shape}")
-    species = np.zeros(sites.shape[0], dtype=np.int32)
-    return build_atom_boxes(
-        sites, np.array([float(rc)]), species, mesh_shape, mesh_spacing, cell_lengths
-    )
 
 
 def hpsi_kb(coefficients, kb_projectors, kb_coupling, volume):
@@ -434,6 +268,364 @@ def _as_becp_input(becp_input: np.ndarray, nbands: int, rank: int) -> np.ndarray
             f"becp_input shape {values.shape} != ({nbands}, {rank})（须为已算好的 becp，列序同 kb_projectors）"
         )
     return values
+
+
+# -------------------------------------------------------------------- 小盒 KB 路线（wave-21/E4）
+
+
+def _require_gamma_only(session: object, what: str) -> None:
+    """小盒路线阶段 A 边界：限 Γ 点（``nk = 1``）；否则显式拒绝并指路 ``reciprocal`` 策略。"""
+    nk = int(getattr(session, "nk", 1))
+    if nk != 1:
+        raise ValueError(
+            f"{what} 限 Γ 点（nk=1；阶段 A 小盒边界）：收到 nk={nk}；"
+            "k≠0 请改用 kb 的 strategy='reciprocal'（倒空间路径）"
+        )
+
+
+def _box_channels(knots: object) -> list[int]:
+    """pwproj 通道表里出现过的 l > 0 通道（升序；l=0 留倒空间投影子，同 ``hpsi_with_small_box_vkb``）。"""
+    return sorted(
+        {
+            int(angular)
+            for per_type in knots.angular_momenta_per_type
+            for angular in per_type
+            if int(angular) > 0
+        }
+    )
+
+
+def _integrate_box_projections(
+    values: dict[int, tuple[np.ndarray, ...]],
+    psi_boxes: Sequence[np.ndarray],
+    points_by_box: Sequence[np.ndarray],
+    weights_by_box: Sequence[np.ndarray],
+) -> dict[int, np.ndarray]:
+    """逐 l 通道小盒投影 ``⟨P|ψ⟩``（W1 盒求积核 ``adm.pw.integrate_boxes``，共轭第一参数）。
+
+    ``values[l][box]`` = ``(n_chan, npts)`` 的实投影子 ``β_{lζ}(r)Y_lm(r̂)``；``psi_boxes[box]``
+    = ``(nbands, npts)`` 的复场值。核做 ``Σ conj(f)·g·w``，故 f 取投影子（升到 complex128 与 g
+    同标量档，W1 绑定「两表同档」契约）、g 取 ψ；返回 ``{l: (nbands, Σ_box n_chan_box)}``
+    （盒升序 → 盒内通道列序，与 :func:`adm.scf.atom_box.calc_beta_values` 一致）。每个
+    ``(band, l)`` 一次批量核调用（伪盒 = 每 (盒, 通道) 一项）；``1/Ω`` 不在此处（下游
+    :func:`hpsi_kb_blocks` 的 ``P·x/Ω`` 乘一次）。
+    """
+    import adm  # noqa: PLC0415（_core 可选扩展：延迟到调用期访问）
+
+    quadrature = adm.pw.BoxQuadrature(adm.parallel.CommunicationDomain())
+    nbands = int(np.shape(psi_boxes[0])[0]) if len(psi_boxes) else 0
+    projections: dict[int, np.ndarray] = {}
+    for angular, blocks in values.items():
+        counts = [int(np.shape(block)[0]) for block in blocks]
+        total = int(sum(counts))
+        out = np.zeros((nbands, total), dtype=np.complex128)
+        if total == 0:
+            projections[int(angular)] = out
+            continue
+        for band in range(nbands):
+            f_list: list[np.ndarray] = []
+            g_list: list[np.ndarray] = []
+            p_list: list[np.ndarray] = []
+            w_list: list[np.ndarray] = []
+            for block, points, weights, psi in zip(
+                blocks, points_by_box, weights_by_box, psi_boxes, strict=True
+            ):
+                channels = np.asarray(block, dtype=np.float64)
+                if channels.ndim == 1:
+                    channels = channels[np.newaxis, :]
+                row = np.ascontiguousarray(np.asarray(psi[band], dtype=np.complex128))
+                for column in range(channels.shape[0]):
+                    f_list.append(np.ascontiguousarray(channels[column], dtype=np.complex128))
+                    g_list.append(row)
+                    p_list.append(points)
+                    w_list.append(weights)
+            out[band, :] = np.asarray(
+                adm.pw.integrate_boxes(quadrature, p_list, w_list, f_list, g_list),
+                dtype=np.complex128,
+            )
+        projections[int(angular)] = out
+    return projections
+
+
+def _box_becp(
+    batch: np.ndarray,
+    projectors: np.ndarray,
+    boxes: Sequence[object],
+    species_index: np.ndarray,
+    knots: object,
+    values: dict[int, tuple[np.ndarray, ...]],
+    psi_boxes: Sequence[np.ndarray],
+    points_by_box: Sequence[np.ndarray],
+    weights_by_box: Sequence[np.ndarray],
+) -> np.ndarray:
+    """小盒通道投影 → KB 列序 becp（复用 ``_box_becp_in_kb_order`` 的列序换位，禁第二套映射）。"""
+    from .atom_box import _box_becp_in_kb_order  # noqa: PLC0415（atom_box 顶层 import 本模块）
+
+    projections = _integrate_box_projections(values, psi_boxes, points_by_box, weights_by_box)
+    return _box_becp_in_kb_order(
+        batch, np.asarray(projectors), projections, boxes, np.asarray(species_index), knots
+    )
+
+
+def hpsi_kb_uniform(
+    coefficients,
+    kb_projectors,
+    kb_coupling_blocks,
+    kb_coupling_offsets,
+    volume,
+    session,
+):
+    """KB 非局域项的**小盒均匀格点**策略（``box_uniform``；wave-21/E4，ADR-0062 K2）。
+
+    只替 ``becp = P†ψ``：``l > 0`` 通道由 W1 盒求积核在**驻留盒几何**（E3 ``allocate_boxes`` 槽）
+    上积分给出，``l = 0`` 通道仍取倒空间 ``P†ψ``，两路按 mapping 的 KB 列序拼成完整 becp 后经
+    :func:`hpsi_kb_blocks` 的 ``becp_input`` 注入缝消费（``C·becp`` 与 ``P·x/Ω`` 一字不改）。
+
+    约定（不允许在此重复/缺失）：
+
+    - 共轭在 W1 核内（第一参数 = 投影子 P，实）；``1/Ω`` 只在下游 :func:`hpsi_kb_blocks` 乘一次。
+    - 不施加 Wang mask（β 已由赝势 ``r_cut`` 归零；mask 会改掉 ⟨β|ψ⟩ 本身，见
+      :func:`adm.scf.atom_box.hpsi_with_small_box_vkb`）。
+    - 格点/权重取驻留 ``box_grid_indices`` / ``box_quadrature_weights``（W3 ``build_box_grids``
+      口径：点 = 全局 FFT 格点、权 = ΔV）；投影子 ``β_{lζ}Y_lm`` 由 pwproj 径向表三次样条插值
+      （:func:`adm.scf.atom_box.calc_beta_values`，禁第二套样条）；ψ(r) = FFT⁻¹[scatter ψ_G]。
+    - 阶段 A 边界：Γ 点 + 正交胞（``session.nk == 1``；正交由 ``_session_grid`` 校验）。
+    - 数值口径：与网格一致倒空间参考相对差 ~1e-15（A1 Q6）；与生产倒空间投影子差的是实空间
+      取样混叠（真实 Si UPF、Ecut 20 Ry 实测相对 ~2.1e-4，方法性质，禁 over-claim 到 1e-8）。
+
+    Args:
+        coefficients: (nbands, ng) 或 (ng,) 球内 G 系数（阶段 A 仅 Γ 点 / 正交胞）。
+        kb_projectors: (ng, rank) 倒空间投影子（KB 列序；l=0 列与 ``hpsi_kb_blocks`` 同一数组）。
+        kb_coupling_blocks / kb_coupling_offsets: 逐物种 D_κ 块与块列偏移（同 ``hpsi_kb_blocks``）。
+        volume: 晶胞体积（Bohr³；``1/Ω`` 只在 ``hpsi_kb_blocks`` 乘一次）。
+        session: 会话（需已 ``allocate_boxes`` + ``init_pwproj_tables`` + 驻留 kb 组；threads 轨
+            零拷贝消费驻留盒几何，mpi 轨经 ``FETCH_FIELD`` 快照——记账见 ADR-0056 §9）。
+
+    Returns:
+        与 ``coefficients`` 同形（批量 ``(nbands, ng)``；一维入参 squeeze 回 ``(ng,)``）的 vkb 贡献。
+
+    Raises:
+        RuntimeError: 盒几何槽未就绪 / positions 指纹不符（E3 守卫，指路 ``allocate_boxes``）；
+            GPU 轨 declare-unsupported；session 未 ``init_pwproj_tables``。
+        ValueError: 非 Γ 点（指路 ``reciprocal``）、非正交胞、投影子列数与 mapping KB 秩不符。
+    """
+    from adm.session._boxes import require_boxes, resident_boxes  # noqa: PLC0415（避开导入环）
+    from adm.session._pwproj import session_mapping, species_meta  # noqa: PLC0415
+
+    from . import atom_box  # noqa: PLC0415（atom_box 顶层 import 本模块）
+    from .quadrature import build_box_grids  # noqa: PLC0415
+
+    batch, single = _as_batch(coefficients)
+    _require_gamma_only(session, "hpsi_kb_uniform")
+    require_boxes(session)
+    boxes = resident_boxes(session)
+    species_index, _natom, _nspecies = species_meta(session)
+    knots = session_mapping(session)
+    channels = _box_channels(knots)
+    becp = None
+    if channels:
+        shape, spacing, _lengths = atom_box._session_grid(session)
+        field, _ = atom_box._grid_field(batch, session)
+        values = atom_box.calc_beta_values(session, boxes, species_index, channels)
+        points_by_box, weights_by_box = build_box_grids(boxes, shape, spacing)
+        psi_boxes = [field[:, np.asarray(box.grid_indices, dtype=np.int64)] for box in boxes]
+        becp = _box_becp(
+            batch,
+            kb_projectors,
+            boxes,
+            species_index,
+            knots,
+            values,
+            psi_boxes,
+            points_by_box,
+            weights_by_box,
+        )
+    result = hpsi_kb_blocks(
+        batch,
+        kb_projectors,
+        kb_coupling_blocks,
+        kb_coupling_offsets,
+        float(volume),
+        becp_input=becp,
+    )
+    return result[0] if single else result
+
+
+#: 谱求和相位矩阵的分块元素上限（chunk × ng；2e6 complex128 ≈ 32 MB，内存预算有界）。
+_PHASE_CHUNK_ELEMENTS = 2_000_000
+
+
+def _spectral_wave_values(
+    points: np.ndarray, batch: np.ndarray, g_cart: np.ndarray
+) -> np.ndarray:
+    """任意点集上的波函数值 ``ψ(r_p)=Σ_G ψ_G e^{i G·r_p}``（u_k gauge 裸和，按点分块限内存）。
+
+    ``g_cart`` = (ng,) 行序的 ``G+k`` 矢量（驻留 ``g_shifted(ik)``）；相位 ``exp(i G·r)`` 与
+    :func:`adm.scf.planewave.fft_g_to_grid` 的逆变换约定一致（无 1/√Ω）。返回
+    ``(nbands, npoints)`` complex128。
+    """
+    vectors = np.asarray(g_cart, dtype=np.float64).reshape(-1, 3)
+    coefficients = np.asarray(batch, dtype=np.complex128)
+    targets = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    chunk = max(1, _PHASE_CHUNK_ELEMENTS // max(1, int(vectors.shape[0])))
+    out = np.empty((int(coefficients.shape[0]), int(targets.shape[0])), dtype=np.complex128)
+    for start in range(0, int(targets.shape[0]), chunk):
+        stop = min(int(targets.shape[0]), start + chunk)
+        phase = np.exp(1j * (targets[start:stop] @ vectors.T))
+        out[:, start:stop] = coefficients @ phase.T
+    return out
+
+
+def _spherical_beta_values(
+    session: object,
+    boxes: Sequence[object],
+    species: np.ndarray,
+    channels: Sequence[int],
+    atom_offsets: Sequence[np.ndarray],
+    harmonic: object,
+) -> dict[int, tuple[np.ndarray, ...]]:
+    """球格点上的 ``β_{lζ}(r)·Y_lm(r̂)``（列序 = (ζ 升序, m 升序)，与 ``calc_beta_values`` 一致）。"""
+    from .atom_box import _species_splines, _unit_vectors  # noqa: PLC0415
+
+    splines: dict[int, tuple[object, np.ndarray]] = {}
+    values: dict[int, list[np.ndarray]] = {int(angular): [] for angular in channels}
+    for index, box in enumerate(boxes):
+        kappa = int(species[int(box.atom_index)])
+        if kappa not in splines:
+            splines[kappa] = _species_splines(session, kappa)
+        spline, momenta = splines[kappa]
+        offsets = np.asarray(atom_offsets[index], dtype=np.float64)
+        radii = np.linalg.norm(offsets, axis=1)
+        unit = _unit_vectors(offsets, radii)
+        tables = spline.evaluate_vector_batch(radii)
+        for angular in channels:
+            rows = []
+            for channel in np.flatnonzero(momenta == angular):
+                beta = np.asarray(tables[int(channel)])
+                for magnetic in range(-int(angular), int(angular) + 1):
+                    rows.append(
+                        beta
+                        * np.asarray(harmonic(int(angular), magnetic, unit), dtype=np.float64)
+                    )
+            values[int(angular)].append(
+                np.stack(rows, axis=0) if rows else np.empty((0, radii.size), dtype=np.float64)
+            )
+    return {int(angular): tuple(blocks) for angular, blocks in values.items()}
+
+
+def hpsi_kb_spherical(
+    coefficients,
+    kb_projectors,
+    kb_coupling_blocks,
+    kb_coupling_offsets,
+    volume,
+    session,
+):
+    """KB 非局域项的**小盒球格点**策略（``box_spherical``；wave-21/E4，ADR-0062 K2）。
+
+    与 :func:`hpsi_kb_uniform` 同一注入缝与同一 KB 列序换位；差别只有两处：
+
+    1. **求积格点**：逐原子球面格点（``allocate_boxes(..., spherical_radial_order=,
+       spherical_angular_order=)`` 在 setup 期用 W3 ``build_spherical_grid`` 一次构建下推驻留；
+       Treutler-M4 简化变体径向 × Lebedev 角度，**r² 已在权重里**，点是相对原子中心的偏移）；
+    2. **ψ 求值**：球格点不在全局 FFT 网格上 ⇒ 直接谱求和 ``ψ(r)=Σ_G ψ_G e^{iG·r}``（u_k gauge
+       无 1/√Ω；与 :func:`adm.scf.planewave.fft_g_to_grid` 同一相位约定，取驻留 ``g_shifted(ik)``
+       的 G 矢量）；相位矩阵按**点分块**（每块 ≤ :data:`_PHASE_CHUNK_ELEMENTS` 元素，内存预算
+       有界，禁无界临时大数组，ADR-0060 D2）。投影子 ``β_{lζ}(r)Y_lm(r̂)`` 由 pwproj 径向表三次
+       样条在球格点半径/方向上求值（``atom_box._species_splines`` +
+       :func:`adm.scf.spherical_harmonic.calc_real_spherical_harmonic`，禁第二套样条）。
+
+    数值口径：合成光滑投影子下与倒空间参考相对差 ≤1e-8（A1 Q6 实测 2.6e-16；精度随径向/角度
+    阶数收敛）；真实 Si UPF、Ecut 20 Ry 下与生产倒空间投影子相对差 ~2.1e-4（取样混叠，方法
+    性质，禁 over-claim）。1D 径向权重和 ~5e-7 系统偏差（A1 Q1）只影响 1D 权重和，3D 积分不受
+    影响。
+
+    Args:
+        coefficients: (nbands, ng) 或 (ng,) 球内 G 系数（阶段 A 仅 Γ 点 / 正交胞）。
+        kb_projectors: (ng, rank) 倒空间投影子（KB 列序）。
+        kb_coupling_blocks / kb_coupling_offsets: 逐物种 D_κ 块与块列偏移。
+        volume: 晶胞体积（Bohr³；``1/Ω`` 只在 ``hpsi_kb_blocks`` 乘一次）。
+        session: 会话（需 ``allocate_boxes`` 带球格点阶数 + ``init_pwproj_tables`` + 驻留 kb 组）。
+
+    Returns:
+        与 ``coefficients`` 同形的 vkb 贡献（Hartree）。
+
+    Raises:
+        RuntimeError: 盒几何/球格点未 setup（指路 ``allocate_boxes`` 的球格点阶数入参）、
+            positions 指纹不符、GPU declare-unsupported。
+        ValueError: 非 Γ 点/非正交胞、投影子列数与 mapping KB 秩不符。
+    """
+    from adm.session._boxes import (  # noqa: PLC0415（避开导入环）
+        require_boxes,
+        resident_boxes,
+        spherical_grid_descriptor,
+    )
+    from adm.session._pwproj import session_mapping, species_meta  # noqa: PLC0415
+
+    from . import atom_box  # noqa: PLC0415（atom_box 顶层 import 本模块）
+    from .spherical_harmonic import calc_real_spherical_harmonic  # noqa: PLC0415
+
+    batch, single = _as_batch(coefficients)
+    _require_gamma_only(session, "hpsi_kb_spherical")
+    require_boxes(session)
+    spherical = spherical_grid_descriptor(session)
+    boxes = resident_boxes(session)
+    species_index, _natom, _nspecies = species_meta(session)
+    knots = session_mapping(session)
+    channels = _box_channels(knots)
+    becp = None
+    if channels:
+        shape, _spacing, _lengths = atom_box._session_grid(session)
+        offsets_all = np.asarray(session.box_spherical_points(), dtype=np.float64).reshape(-1, 3)
+        weights_all = np.asarray(session.box_spherical_weights(), dtype=np.float64).reshape(-1)
+        counts = [int(value) for value in spherical["npoint_by_species"]]
+        starts = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
+        species = np.asarray(species_index, dtype=np.int64).reshape(-1)
+        atom_offsets: list[np.ndarray] = []
+        atom_points: list[np.ndarray] = []
+        atom_weights: list[np.ndarray] = []
+        for box in boxes:
+            kappa = int(species[int(box.atom_index)])
+            block = slice(int(starts[kappa]), int(starts[kappa + 1]))
+            offsets = np.ascontiguousarray(offsets_all[block], dtype=np.float64)
+            atom_offsets.append(offsets)
+            atom_points.append(
+                np.ascontiguousarray(offsets + np.asarray(box.center, dtype=np.float64))
+            )
+            atom_weights.append(np.ascontiguousarray(weights_all[block], dtype=np.float64))
+        sizes = [int(point.shape[0]) for point in atom_points]
+        cuts = np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64)
+        flat_points = np.ascontiguousarray(np.concatenate(atom_points, axis=0), dtype=np.float64)
+        psi_flat = _spectral_wave_values(
+            flat_points, np.asarray(batch, dtype=np.complex128), np.asarray(session.g_shifted(0))
+        )
+        psi_boxes = [
+            np.ascontiguousarray(psi_flat[:, int(cuts[index]) : int(cuts[index + 1])])
+            for index in range(len(atom_points))
+        ]
+        values = _spherical_beta_values(
+            session, boxes, species, channels, atom_offsets, calc_real_spherical_harmonic
+        )
+        becp = _box_becp(
+            batch,
+            kb_projectors,
+            boxes,
+            species_index,
+            knots,
+            values,
+            psi_boxes,
+            atom_points,
+            atom_weights,
+        )
+    result = hpsi_kb_blocks(
+        batch,
+        kb_projectors,
+        kb_coupling_blocks,
+        kb_coupling_offsets,
+        float(volume),
+        becp_input=becp,
+    )
+    return result[0] if single else result
 
 
 def hpsi(coefficients, basis, potential_g, kb_projectors, kb_coupling, grid_shape, volume):
