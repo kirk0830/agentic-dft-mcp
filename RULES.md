@@ -52,9 +52,11 @@
   - 大小写：类型 PascalCase（**尽可能全称**，自解释），**缩写按词**（Fft/Xc/Pw/Mpi/Gpu，非 FFT/XC/PW）；
     变量/函数 snake_case；常量 UPPER_SNAKE_CASE（配置宏保留 ADM_ 前缀以区分）；宏禁止（配置宏例外）。
   - 实例短别名：类型名全称自解释时，实例变量可用注册短别名（如 cd = CommunicationDomain）；别名须登记注册表。
-  - 下划线：snake_case 词间单 `_`；私有成员尾单 `_`（不计入数量上限）；禁前导/双/连续下划线。
+  - 下划线：snake_case 词间单 `_`；C++ 私有成员尾单 `_`（不计入数量上限）；**Python 私有符号允许前导单下划线**
+    （语言惯例，ADR-0060 D5，用户 2026-12-18 裁决）；禁双前导（name mangling）/连续下划线。
   - 硬上限（已定，可豁免）：标识符总长 ≤ 32 字符；每段（snake 词 / Pascal 大写词）≤ 16 字符
     （容纳全称如 Communication=13）；snake_case 下划线数 ≤ 3。最小长度：变量 ≥ 2（注册短索引/别名豁免）。
+    **测试函数名豁免总长/下划线数硬上限**（pytest 长描述名行业惯例，ADR-0060 D5，用户 2026-12-18 裁决）；仍须语义自明。
   - 检查：`readability-identifier-naming`（大小写/前后缀，现成）+ `readability-identifier-length`
     （**最小**长度，现成）；**最大长度/段长/下划线数/缩写合规需自研 lint**（clang-tidy 无现成最大长度检查）。
   - 豁免：`// NOLINT(具体check)` + 理由注释 + 登记 naming-exemptions + 人工评审批准。
