@@ -869,3 +869,7 @@ target_compile_definitions(rpc_codec_test PRIVATE
 add_executable(rpc_frame_echo rpc_frame_echo.cpp)
 target_link_libraries(rpc_frame_echo PRIVATE adm_kernel::adm_kernel)
 target_compile_options(rpc_frame_echo PRIVATE -Wall -Wextra -Wpedantic -Werror)
+
+# 三次样条基础设施（wave-18/A1，ADR-0058 D2）：1D 标量/向量值 + 3D 张量积。
+# 纯标量、无通信（MPI 构建下 2 rank 重跑同一逻辑，文件/结果与 rank 数无关）。
+adm_add_unit_test(cubic_spline_test)

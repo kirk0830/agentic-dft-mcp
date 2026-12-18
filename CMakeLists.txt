@@ -124,6 +124,7 @@ add_library(adm_kernel
   src/scf/stress_gga_spin.cpp
   src/scf/ewald.cpp
   src/scf/forces.cpp
+  src/math/cubic_spline.cpp
   src/rpc/frame.cpp
   src/rpc/codec.cpp)
 add_library(adm_kernel::adm_kernel ALIAS adm_kernel)

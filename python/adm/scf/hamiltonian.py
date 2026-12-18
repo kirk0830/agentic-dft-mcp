@@ -41,6 +41,8 @@ block Davidson 是 wave-4/02-03）、``run_scf`` 集成（wave-4/04）。
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import numpy as np
 
 # P/C 分解是 host numpy 代码（cupy 版也在 host 侧算），与 FFT 后端无关：只应有一份实现。
@@ -179,7 +181,14 @@ def hpsi_kb(coefficients, kb_projectors, kb_coupling, volume):
     return result[0] if single else result
 
 
-def hpsi_kb_blocks(coefficients, kb_projectors, kb_coupling_blocks, kb_coupling_offsets, volume):
+def hpsi_kb_blocks(
+    coefficients: np.ndarray,
+    kb_projectors: np.ndarray,
+    kb_coupling_blocks: Sequence[np.ndarray],
+    kb_coupling_offsets: Sequence[int],
+    volume: float,
+    becp_input: np.ndarray | None = None,
+) -> np.ndarray:
     """KB 非局域项（矩阵自由 GEMV，**逐物种 Dij 分块施加**）：``(1/volume)·P·(C·(P†ψ))``。
 
     25f-4（ADR-0055 D2）块契约的 numpy 落点（与 :func:`adm.scf.hamiltonian_gpu.hpsi_kb` 同契约、
@@ -188,12 +197,20 @@ def hpsi_kb_blocks(coefficients, kb_projectors, kb_coupling_blocks, kb_coupling_
     :func:`hpsi_kb`（全矩阵）逐位相同；多块时块内累加序相同、跨块相加序不同（数学等价，差在
     末 ulp）。存储 ``O(ng·rank + Σ rank_κ²)``，**不构造 ng×ng**。
 
+    ``becp_input`` 是**注入缝**（wave-18/A3，ADR-0058 D1 Layer 4a）：becp 显式入参的先例是
+    应力链 :func:`calc_stress_nonlocal`（``hpsi_kb`` 已算过并归一过的 becp 作为输入，避免重复
+    计算）；小盒路径（:func:`adm.scf.atom_box.hpsi_with_small_box_vkb`）用它把实空间小盒投影
+    ``⟨β_i|ψ⟩`` 塞进既有收缩，``C·becp`` 与 ``P·x/Ω`` 两步一字不改。
+
     Args
         coefficients: (nbands, ng) 或 (ng,) 球内系数。
         kb_projectors: (ng, rank) ``calc_kb_factorization`` 的 ``projectors``。
         kb_coupling_blocks: 逐物种耦合块序列（每块 ``(rank_κ, rank_κ)`` 或扁平 ``(rank_κ²,)``）。
         kb_coupling_offsets: 块列偏移前缀和（长 nblocks+1，首 0、末 rank、首尾相接）。
         volume: 晶胞体积（Bohr³，``1/Ω`` 只在此乘一次）。
+        becp_input: (nbands, rank)（单带入参时也收 (rank,)）已算好的 becp，列序须与
+            ``kb_projectors`` 的列序一致（= ``AtomicRadialFlattenedMapping`` 的 KB 规范序）。
+            **给定时跳过** ``P†ψ`` 的 GEMV，直接消费注入值；``None``（默认）走原流程逐位不变。
 
     Returns
         与 ``coefficients`` 同形。
@@ -221,12 +238,27 @@ def hpsi_kb_blocks(coefficients, kb_projectors, kb_coupling_blocks, kb_coupling_
             )
     if offsets[-1] != rank:
         raise ValueError(f"kb_coupling_offsets 末项 {offsets[-1]} != rank {rank}")
-    overlaps = batch @ projectors.conj()  # becp = P†ψ：(nbands, rank)
+    if becp_input is None:
+        overlaps = batch @ projectors.conj()  # becp = P†ψ：(nbands, rank)
+    else:
+        overlaps = _as_becp_input(becp_input, batch.shape[0], rank)
     projected = np.empty_like(overlaps)
     for block, begin, stop in zip(blocks, offsets[:-1], offsets[1:]):
         projected[:, begin:stop] = overlaps[:, begin:stop] @ block.T
     result = (projected @ projectors.T) / float(volume)  # P·x / volume
     return result[0] if single else result
+
+
+def _as_becp_input(becp_input: np.ndarray, nbands: int, rank: int) -> np.ndarray:
+    """注入的 becp 规整成 ``(nbands, rank)``（单带时接受 ``(rank,)``）；形状不符抛 ``ValueError``。"""
+    values = np.asarray(becp_input)
+    if values.ndim == 1 and nbands == 1:
+        values = values[np.newaxis, :]
+    if values.shape != (nbands, rank):
+        raise ValueError(
+            f"becp_input shape {values.shape} != ({nbands}, {rank})（须为已算好的 becp，列序同 kb_projectors）"
+        )
+    return values
 
 
 def hpsi(coefficients, basis, potential_g, kb_projectors, kb_coupling, grid_shape, volume):

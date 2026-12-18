@@ -23,10 +23,15 @@ PYBIND11_MODULE(_core, scope) {
     py::module_ pw = scope.def_submodule("pw", "平面波索引映射：T003 每 k 点已枚举索引集。");
     py::module_ binding = scope.def_submodule(
         "binding", "驻留 scope 与热点核原语：T010 CpuCalculationContext（threads 轨）。");
+    // wave-18/A1：三次样条（ADR-0058 D2）。子模块名取 `spline` 而非 `math`：Python 侧已有
+    // 同名包 python/adm/math（纯 Python 适配层），登记进 sys.modules 会互相顶替；且本模块
+    // 不在 adm/__init__.py 里登记（`adm.math` 属 Python 包，不是 C++ 子模块）。
+    py::module_ spline = scope.def_submodule("spline", "三次样条：1D 标量/向量值 + 3D 张量积。");
 
     adm::binding::expose_core(core);
     adm::binding::expose_geometry(geometry);
     adm::binding::expose_parallel(parallel);
     adm::binding::expose_pw(pw);
     adm::binding::expose_binding(binding);
+    adm::binding::expose_math(spline);
 }
