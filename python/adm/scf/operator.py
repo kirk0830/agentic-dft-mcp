@@ -1,9 +1,10 @@
 """统一算符抽象（wave-18/E1，ADR-0059）。
 
-把单粒子哈密顿量里的算符统一成 ``Operator.apply(psi, boxes, session) -> H|ψ>`` 接口，本卡先落
-两个具体类（**纯加法**，既有 hpsi 函数一律不动）：
+把单粒子哈密顿量里的算符统一成 ``Operator.apply(psi, boxes, session) -> H|ψ>`` 接口，本模块落
+三个具体类（**纯加法**，既有 hpsi 函数一律不动）：
 
 - :class:`Operator`：抽象基类，唯一抽象方法是 :meth:`Operator.apply`（不能直接实例化）。
+- :class:`KineticOperator`：``T = −½∇²``，G 空间对角 ``T(G) = ½|G|²``（逐 G 相乘，无 FFT）。
 - :class:`LocalOperator`：``V(r)`` 对角于实空间的局域算符。
 
   - ``is_localized=True``（默认）→ **小盒实空间路径**：把 ``v_r`` 采样到各小盒格点，经
@@ -39,6 +40,19 @@
 单位 Hartree / Bohr（RULES §5）；阶段 A 边界同 :mod:`adm.scf.atom_box`（正交胞 + Γ 点 +
 串行 threads 轨）。``psi`` 沿用球内平面波系数布局 ``(nbands, ng)`` 或一维 ``(ng,)``（一维入参
 squeeze 回一维）；系数归一由调用方负责，本模块只做线性作用。
+
+**两层抽象（ADR-0059 统一算符抽象 vs ADR-0046 D2 算符表达式）**：不同职责，当前独立演进。
+
+1. :class:`Operator`（本模块）：**单个**算符的统一接口，``apply(psi, boxes, session) -> H|ψ>``。
+   叶子节点：:class:`LocalOperator`、:class:`NonlocalOperator`、:class:`KineticOperator`；每个
+   算符自己决定实现策略（小盒 FFT / 倒空间 FFT / G 空间对角）。
+2. ``OperatorExpression``（:mod:`adm.session._expression`）：算符**和**的惰性求值
+   （``H = K + Vloc + Vh + Vxc + KB``），管理算符列表并在 ``act``（作用到 ``psi``）时求值，
+   类似 Eigen expression templates。
+
+关系：``OperatorExpression`` 可以包含 :class:`Operator` 实例作为叶子；未来可将它的内置项
+（kinetic/vloc/kb）替换为 :class:`Operator` 实例；当前两层独立演进——``Operator`` 提供统一
+接口，``OperatorExpression`` 提供算符和与惰性求值（本模块**不改** ``OperatorExpression``）。
 """
 
 from __future__ import annotations
@@ -49,10 +63,10 @@ from collections.abc import Sequence
 import numpy as np
 
 from .atom_box import AtomBox, OperatorDescription, _as_batch, _session_grid, atom_box_apply
-from .hamiltonian import hpsi_kb, hpsi_potential
+from .hamiltonian import hpsi_kb, hpsi_kinetic, hpsi_potential
 from .planewave import fft_grid_to_g
 
-__all__ = ["LocalOperator", "NonlocalOperator", "Operator"]
+__all__ = ["KineticOperator", "LocalOperator", "NonlocalOperator", "Operator"]
 
 
 # --------------------------------------------------------------------------- 接口
@@ -76,6 +90,47 @@ class Operator(ABC):
             与 ``psi`` 同形（批量 ``(nbands, ng)``；一维入参 squeeze 回 ``(ng,)``）的 ``H|ψ>``。
         """
         raise NotImplementedError
+
+
+# --------------------------------------------------------------------------- 动能算符
+
+
+class KineticOperator(Operator):
+    """动能算符：``T = −½∇²``，G 空间对角 ``T(G) = ½|G|²``（Hartree，逐 G 相乘，无 FFT）。
+
+    Attributes:
+        g_magnitude_sq: (ng,) float64 球内 ``|G|²``（Bohr⁻²）。
+    """
+
+    def __init__(self, g_magnitude_sq: np.ndarray) -> None:
+        """
+        Args:
+            g_magnitude_sq: (ng,) 球内 ``|G|²``（Bohr⁻²）。Γ 点即 ``pws["g2"][sphere_index]``；
+                k≠0 时须传含 k 偏移的 ``|G+k|²``（:func:`adm.scf.planewave.enumerate_planewaves_at_k`
+                的 ``gk2`` 球内切片），此时 ``½|G+k|²`` 才是正确的动能本征值。
+
+        Raises:
+            ValueError: ``g_magnitude_sq`` 非一维、含非有限值或含负值（``|G|² ≥ 0``）。
+            TypeError: ``g_magnitude_sq`` 非实数数组。
+        """
+        values = np.asarray(g_magnitude_sq)
+        if values.ndim != 1:
+            raise ValueError(f"g_magnitude_sq 须为一维球内 |G|² (ng,)，收到 {values.shape}")
+        if not (np.issubdtype(values.dtype, np.floating) or np.issubdtype(values.dtype, np.integer)):
+            raise TypeError(f"g_magnitude_sq 须为实数数组（|G|²），收到 dtype={values.dtype}")
+        array = values.astype(np.float64, copy=False)
+        if not np.all(np.isfinite(array)):
+            raise ValueError("g_magnitude_sq 含非有限值（NaN/Inf）")
+        if np.any(array < 0.0):
+            raise ValueError("g_magnitude_sq 须非负（|G|² ≥ 0）")
+        self.g_magnitude_sq = array
+
+    def apply(self, psi: np.ndarray, boxes: Sequence[AtomBox], session: object) -> np.ndarray:
+        """返回 ``T|ψ> = ½|G|²·ψ(G)``，形状同 ``psi``（G 空间逐元素乘，不读 ``boxes``/``session``）。
+
+        数值路径复用 :func:`adm.scf.hamiltonian.hpsi_kinetic`（既有实现，不另写公式）。
+        """
+        return hpsi_kinetic(psi, 0.5 * self.g_magnitude_sq)
 
 
 # --------------------------------------------------------------------------- 局域算符
