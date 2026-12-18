@@ -104,7 +104,7 @@ jobs:
       # pybind11 只是 tests/python/test_smoke.py 的环境探针（import pybind11），不参与本 job 构建。
       - name: Install pure-Python test dependencies
         run: |
-          python3 -m pip install numpy pytest pytest-timeout pytest-xdist msgpack ase mcp spglib pybind11
+          python3 -m pip install numpy pytest pytest-timeout pytest-xdist msgpack ase mcp fastmcp spglib pybind11
 
       # `-m "not slow"` = pytest.ini 注册的日常快跑档（慢重积分端到端留给本地全量门）。
       #
@@ -466,7 +466,7 @@ jobs:
       - name: Install Python test dependencies
         run: |
           python3 -m pip install numpy pytest pytest-timeout pytest-xdist \
-            msgpack ase mcp spglib pybind11
+            msgpack ase mcp fastmcp spglib pybind11
 
       # -- threading：_core（MPI=OFF）解锁 test_bindings_* / test_session / test_mcp。
       #    R2（test_session/test_reference/test_bitwise_golden.py）在此轨收集范围，显式 deselect；
