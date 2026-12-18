@@ -18,8 +18,9 @@ GEMV 三明治。数值 ≠ 快路径（多 FFT 往返）⇒ 自身对照容差 
 ``FETCH_FIELD`` 归并），结果写回 ``hpsi`` 输出槽；**零新 wire op、零 C++ 改动**（项级服务端
 快路径属 wave-9/20d 性能工程）。
 
-**词汇**：内置五项 ``kinetic`` / ``vloc`` / ``vh`` / ``vxc`` / ``kb``（契约表
-:data:`BUILTIN_KINDS` 是项级五要素 metadata 的**单一来源**）；项名唯一；同一 kind 可重复出现
+**词汇**：内置五项 ``kinetic`` / ``vloc`` / ``vh`` / ``vxc`` / ``kb``（契约与 act 分派的
+**单一事实源**是注册表 :mod:`adm.session._expression_kinds`；本模块的 :data:`BUILTIN_KINDS` /
+:func:`contract_of` 是兼容再导出）；项名唯一；同一 kind 可重复出现
 （加法语义下即该项的倍数）。**自定义项**（``kind="custom"``，agent 自写代码叶子）的契约声明与
 两轮 act 校验在 :mod:`adm.session._expression_custom`（wave-9/20c）：server 只持名字 + 契约，
 代码永不进 server；含自定义项时 act 是两轮协议（phase 1 导出操作数 + pending，phase 2 收贡献
@@ -60,6 +61,7 @@ from ._expression_custom import (
     structured_contribution,
     validate_contributions,
 )
+from ._expression_kinds import KIND_REGISTRY, kind_contract, kind_requires
 
 if TYPE_CHECKING:  # pragma: no cover - 仅类型检查
     from collections.abc import Mapping, Sequence
@@ -93,9 +95,6 @@ ACT_DESCRIPTION = (
     "要逐位请 op='reset' 回默认表达式。"
 )
 
-#: 势项 kind：G 空间左结合求和后**单次** FFT 往返（默认表达的融合快路径正是这三项合一）。
-POTENTIAL_KINDS: tuple[str, ...] = ("vloc", "vh", "vxc")
-
 #: 默认表达式的项（项名, kind）与项序 = 物理视图 ``[K, Vloc, Vh, Vxc, KB]``（introspection 用）。
 DEFAULT_ITEMS: tuple[tuple[str, str], ...] = (
     ("kinetic", "kinetic"),
@@ -105,116 +104,15 @@ DEFAULT_ITEMS: tuple[tuple[str, str], ...] = (
     ("kb", "kb"),
 )
 
-#: 内置 kind → 项契约记录（五要素 metadata + 操作数名 + act 动作；MCP/type-register 的单一来源）。
+#: 内置 kind → 项契约记录（兼容再导出；单一事实源是 :mod:`adm.session._expression_kinds` 注册表）。
 BUILTIN_KINDS: dict[str, dict[str, object]] = {
-    "kinetic": {
-        "quantity": "kinetic_operator",
-        "symbol": "T",
-        "physical_description": (
-            "动能算符 −∇²/2 的 G 表象对角作用：|G+k|²/2 逐 G 相乘（含 k 偏移，无 FFT）"
-        ),
-        "units": "Hartree",
-        "format": {
-            "dtype": "float64",
-            "shape": ["ng_w(ik)"],
-            "layout": "reciprocal wave-sphere rows（球内逐行，与 wfc(ik) 同一行序）",
-        },
-        "operands": ["kinetic(ik)"],
-        "act": "g_space_diagonal_multiply",
-    },
-    "vloc": {
-        "quantity": "local_pseudopotential_operator",
-        "symbol": "V_loc",
-        "physical_description": (
-            "局域赝势算符：V_loc(G) 与其余势项在 G 空间左结合求和后经单次 FFT 往返在实空间对角作用"
-        ),
-        "units": "Hartree",
-        "format": {
-            "dtype": "complex128",
-            "shape": ["npt"],
-            "layout": "reciprocal full padded grid（density 倒空间行序）",
-            "normalization": "fftn/npt 约定（同 fft_grid_to_g，V(G) 即连续傅里叶系数）",
-        },
-        "operands": ["vloc_g"],
-        "act": "potential_g_sum_then_single_fft_roundtrip",
-    },
-    "vh": {
-        "quantity": "hartree_operator",
-        "symbol": "V_H",
-        "physical_description": "Hartree 势算符（价密度经 Poisson 解 ρ(G)/G²；自旋通道共享同一份）",
-        "units": "Hartree",
-        "format": {
-            "dtype": "complex128",
-            "shape": ["npt"],
-            "layout": "reciprocal full padded grid（density 倒空间行序）",
-            "normalization": "fftn/npt 约定（同 fft_grid_to_g）",
-        },
-        "operands": ["vh_g"],
-        "act": "potential_g_sum_then_single_fft_roundtrip",
-    },
-    "vxc": {
-        "quantity": "xc_operator",
-        "symbol": "V_xc",
-        "physical_description": (
-            "XC 势算符（驻留实空间 v_xc(r)，经 fft_grid_to_g 升到 G 空间参与求和；"
-            "自旋时是当前写进驻留槽的通道）"
-        ),
-        "units": "Hartree",
-        "format": {
-            "dtype": "float64",
-            "shape": ["npt"],
-            "layout": "real-space full padded grid（density 实空间行序）→ fft_grid_to_g",
-            "normalization": "v_xc(r) 为每粒子 Hartree；G 空间系数 fftn/npt",
-        },
-        "operands": ["vxc_grid"],
-        "act": "potential_g_sum_then_single_fft_roundtrip",
-    },
-    "kb": {
-        "quantity": "nonlocal_kb_operator",
-        "symbol": "V_KB",
-        "physical_description": (
-            "KB 非局域算符（矩阵自由 GEMV 三明治 P·(C·(P†ψ))/Ω，永不构造 ng×ng 稠密块）"
-        ),
-        "units": "Hartree",
-        "format": {
-            "dtype": "complex128（P）/ float64（D_κ 块）",
-            "shape": ["(ng_w(ik), kb_rank)", "(rank_κ, rank_κ) 逐物种块"],
-            "layout": (
-                "projectors 球内逐行（同 wfc 行序）；coupling 逐物种块（块列偏移取 "
-                "kb_c_block_offsets，跨物种块外恒 0 不物化）"
-            ),
-        },
-        "operands": ["kb_p(ik)", "kb_c_block(kappa)", "volume"],
-        "act": "matrix_free_gemv_sandwich",
-    },
-}
-
-#: kind → 加法组（同组在一次 act 里只做一次算符作用：三势共享一次 FFT 往返）。
-_GROUP_OF: dict[str, str] = {
-    "kinetic": "kinetic",
-    "vloc": "potential",
-    "vh": "potential",
-    "vxc": "potential",
-    "kb": "kb",
+    kind: kind_contract(kind) for kind in KIND_REGISTRY
 }
 
 
 def contract_of(kind: str) -> dict[str, object]:
-    """kind → 项契约记录（五要素 metadata + 操作数名 + act 动作）；未知 kind 显式报错。"""
-    key = str(kind)
-    record = BUILTIN_KINDS.get(key)
-    if record is not None:
-        return dict(record)
-    if key == CUSTOM_KIND:
-        raise ValueError(
-            "kind='custom' 需要 contract 声明：用 edit_operator_expression(op='add', name=..., "
-            "kind='custom', contract={inputs, output}) 注册自定义项（wave-9/20c 两轮 client 执行环；"
-            "代码永不进 server）。内置五项：" + " / ".join(BUILTIN_KINDS)
-        )
-    raise ValueError(
-        f"未知算符 kind {key!r}：只支持内置五项 {', '.join(BUILTIN_KINDS)}"
-        "（自定义项用 kind='custom' + contract 声明，属 wave-9/20c）"
-    )
+    """kind → 项契约记录（五要素 metadata + 操作数名 + act 动作 + 加法组）；未知 kind 显式报错。"""
+    return kind_contract(kind)
 
 
 class OperatorExpression:
@@ -371,16 +269,6 @@ class OperatorExpression:
         record["name"] = key
         record["kind"] = str(kind)
         return record
-
-
-#: kind → act 需要的 allocate 组（非默认 act 取的是**驻留操作数**，不是现算的）。
-_KIND_GROUP: dict[str, str] = {
-    "kinetic": "eigensolve",
-    "vloc": "potential",
-    "vh": "potential",
-    "vxc": "potential",
-    "kb": "kb",
-}
 
 
 class ExpressionOps:
@@ -563,7 +451,12 @@ class ExpressionOps:
         self, kinds: Sequence[str], operands: Sequence[str] = ()
     ) -> None:
         """组就绪守卫：缺组时点名缺哪一组（非默认 act 取的是**驻留操作数**，不是现算的）。"""
-        groups = {_KIND_GROUP[kind] for kind in kinds if kind in _KIND_GROUP}
+        groups = {
+            group
+            for kind in kinds
+            if kind in KIND_REGISTRY
+            for group in kind_requires(kind)
+        }
         groups.update(GROUP_OF_OPERAND[str(op)] for op in operands if str(op) in GROUP_OF_OPERAND)
         if self._expression.structured_entries() and "eigensolve" not in groups:
             groups.add("eigensolve")  # 结构项也要 ψ（nband × ng_w(ik) 的行序与 hpsi 输出相同）
