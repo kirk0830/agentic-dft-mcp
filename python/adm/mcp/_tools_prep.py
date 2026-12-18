@@ -26,11 +26,65 @@ from adm.session import (
     read_upf as prep_read_upf,
 )
 
+from ._prep_cache import cached_prep
 from ._values import BAD_ARGUMENT, PREP_PREFIX, is_handle, prep_book, resolve_array
 from ._registry import RegistryError
 from ._wiring import hints, jsonable, wired
 
 __all__ = ["read_upf", "make_mp_kmesh", "generate_gbas_k", "estimate_nbands", "calc_vnn"]
+
+
+# 纯计算缓存层（Wave C / C3）：只缓存原语结果，不缓存带 prep 句柄的 tool 返回，
+# 避免 prep_book 清空后命中缓存拿到失效句柄。
+@cached_prep
+def _cached_read_upf(path: str) -> tuple[Any, dict]:
+    return prep_read_upf(str(path))
+
+
+@cached_prep
+def _cached_kmesh(
+    cell: np.ndarray, divisions: list[int], shift: Any
+) -> tuple[Any, dict]:
+    return prep_kmesh(cell, divisions, shift)
+
+
+@cached_prep
+def _cached_gbas(
+    cell: np.ndarray, cutoff_hartree: float, k_cart: np.ndarray
+) -> tuple[Any, dict]:
+    return prep_gbas(cell, cutoff_hartree, k_cart)
+
+
+@cached_prep
+def _cached_nbands(
+    number_of_electrons: float,
+    nspin: int,
+    smearing_sigma: float,
+    nband: int | None,
+    smearing_factor: float,
+    k_bases: Any,
+    k_cart: Any,
+) -> tuple[Any, dict]:
+    return prep_nbands(
+        number_of_electrons,
+        nspin=nspin,
+        smearing_sigma=smearing_sigma,
+        nband=nband,
+        smearing_factor=smearing_factor,
+        k_bases=k_bases,
+        k_cart=k_cart,
+    )
+
+
+@cached_prep
+def _cached_vnn(
+    cell: np.ndarray,
+    atom_positions: np.ndarray,
+    charges: np.ndarray,
+    cutoff_rho_hartree: float,
+    alpha: float | None,
+) -> tuple[Any, dict]:
+    return prep_vnn(cell, atom_positions, charges, cutoff_rho_hartree, alpha)
 
 
 def _array(reference: object) -> np.ndarray | None:
@@ -77,7 +131,7 @@ def _enrich(
 @wired
 def read_upf(path: str) -> dict:
     """见 ``adm.session.read_upf``。"""
-    pseudopotential, metadata = prep_read_upf(str(path))
+    pseudopotential, metadata = _cached_read_upf(str(path))
     return _enrich(
         metadata,
         "read_upf",
@@ -102,7 +156,7 @@ def read_upf(path: str) -> dict:
 @wired
 def make_mp_kmesh(cell: Any = None, divisions: Any = None, shift: Any = None) -> dict:
     """见 ``adm.session.make_mp_kmesh``。"""
-    kpoints, metadata = prep_kmesh(
+    kpoints, metadata = _cached_kmesh(
         np.asarray(_array(cell), dtype=np.float64).reshape(3, 3),
         [int(value) for value in np.asarray(_array(divisions)).reshape(-1)],
         None if shift is None else _array(shift),
@@ -121,7 +175,7 @@ def make_mp_kmesh(cell: Any = None, divisions: Any = None, shift: Any = None) ->
 @wired
 def generate_gbas_k(cell: Any = None, cutoff_hartree: float = 0.0, k_cart: Any = None) -> dict:
     """见 ``adm.session.generate_gbas_k``。"""
-    spheres, metadata = prep_gbas(
+    spheres, metadata = _cached_gbas(
         np.asarray(_array(cell), dtype=np.float64).reshape(3, 3),
         float(cutoff_hartree),
         np.asarray(_array(k_cart), dtype=np.float64).reshape(-1, 3),
@@ -153,14 +207,14 @@ def estimate_nbands(
     """见 ``adm.session.estimate_nbands``。"""
     spheres = None if k_bases is None else list(k_bases)
     points = None if k_cart is None else np.asarray(_array(k_cart)).reshape(-1, 3)
-    plan, metadata = prep_nbands(
+    plan, metadata = _cached_nbands(
         float(number_of_electrons),
-        nspin=int(nspin),
-        smearing_sigma=float(smearing_sigma),
-        nband=nband,
-        smearing_factor=float(smearing_factor),
-        k_bases=spheres,
-        k_cart=points,
+        int(nspin),
+        float(smearing_sigma),
+        nband,
+        float(smearing_factor),
+        spheres,
+        points,
     )
     return _enrich(
         metadata,
@@ -182,7 +236,7 @@ def calc_vnn(
     """见 ``adm.session.calc_vnn``。"""
     # alpha 的 JSON 面没有 None：``<= 0`` 是"核内自动选取"的哨兵（与 ``forces`` 的 C++ 惯例同一条），
     # 直接透传 0.0 会被核当"非正"拒绝。
-    energy, metadata = prep_vnn(
+    energy, metadata = _cached_vnn(
         np.asarray(_array(cell), dtype=np.float64).reshape(3, 3),
         np.asarray(_array(atom_positions), dtype=np.float64).reshape(-1, 3),
         np.asarray(_array(charges), dtype=np.float64).reshape(-1),

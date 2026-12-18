@@ -4,8 +4,9 @@
 
 1. 分发元数据在位且版本 = ``0.1.0``（``importlib.metadata``，只读 site-packages 记录）；
 2. 控制台脚本 ``agentic-dft-mcp`` 在位（入口点 ``adm.mcp.server:main``）；
-3. 真起**子进程**走 stdio 握手：``server_info`` 名字/版本、``tools/list`` 54 个名字与顺序逐字等于
-   :data:`adm.mcp.server.TOOL_NAMES`、一次真 ``tools/call`` 回自描述 metadata。
+3. 真起**子进程**走 stdio 握手：``server_info`` 名字/版本、``tools/list`` 默认 13 个（core 组
+   + 导航 tool）且 ``select_tool_group`` 解锁全部组后 55 个名字与顺序逐字等于
+   :data:`adm.mcp.server.TOOL_NAMES` + 导航、一次真 ``tools/call`` 回自描述 metadata。
 
 in-process 测试证明不了这两件事：入口脚本是否存在、子进程能否在没有 ``PYTHONPATH`` 的干净环境里
 import 到包。故本模块必须真 spawn（代价：一次 python 启动 + 一次握手，无 SCF）。
@@ -30,14 +31,19 @@ if str(REPO_ROOT / "python") not in sys.path:
 
 import pytest  # noqa: E402
 
-pytest.importorskip("mcp", reason="MCP 端到端测试需要 mcp SDK（abk-gpu 已装；abk-py 无则跳过）")
+pytest.importorskip("mcp", reason="MCP 端到端测试需要 mcp SDK（子进程 stdio 客户端）")
+pytest.importorskip("fastmcp", reason="子进程 server 需要 fastmcp（pip extra: mcp）")
 
+from adm.mcp._visibility import GROUPS as TOOL_GROUPS  # noqa: E402
 from adm.mcp.server import SERVER_NAME, TOOL_COUNT, TOOL_NAMES  # noqa: E402
 from mcp.client.client import Client  # noqa: E402
 from mcp.client.stdio import StdioServerParameters  # noqa: E402
 
 #: 本卡发布版本（pyproject.toml ``[project].version`` 的同一数字）。
 EXPECTED_VERSION = "0.1.0"
+
+#: 默认暴露的 tool 数（ADR-0057：core 组 12 + 始终可见的 select_tool_group）。
+DEFAULT_TOOL_COUNT = 17
 
 
 def _distribution() -> metadata.Distribution:
@@ -75,25 +81,43 @@ def test_distribution_version_is_release_version() -> None:
 def test_entry_script_handshake_and_tool_list() -> None:
     """子进程 stdio 握手：``server_info`` 对得上，``tools/list`` 与 :data:`TOOL_NAMES` 逐字相同。"""
 
-    async def scenario() -> tuple[str, str, list[str], dict]:
+    async def scenario() -> tuple[str, str, list[str], list[str], dict]:
         parameters = StdioServerParameters(command=_entry_command(), args=[])
         async with Client(parameters) as client:
             info = client.server_info
             name = str(getattr(info, "name", ""))
             version = str(getattr(info, "version", ""))
             listing = await client.list_tools()
+            default_names = [tool.name for tool in listing.tools]
             called = await client.call_tool("list_sessions", {})
             text = "".join(
                 block.text for block in getattr(called, "content", ())
                 if getattr(block, "type", "") == "text"
             )
-            return name, version, [tool.name for tool in listing.tools], json.loads(text)
+            await client.call_tool("select_tool_group", {"groups": list(TOOL_GROUPS)})
+            unlocked = await client.list_tools()
+            return (
+                name,
+                version,
+                default_names,
+                [tool.name for tool in unlocked.tools],
+                json.loads(text),
+            )
 
-    name, version, names, record = asyncio.run(scenario())
+    name, version, default_names, unlocked_names, record = asyncio.run(scenario())
     assert name == SERVER_NAME == "adm-scf"
     assert version == EXPECTED_VERSION
-    assert len(names) == TOOL_COUNT == 54
-    assert tuple(names) == TOOL_NAMES
+    # 默认只暴露 core 组 12 个 + 始终可见的 submit_feedback + 导航 tool；
+    # 解锁全部组后才是 55 个 _SPEC tool + 导航。
+    assert len(default_names) == DEFAULT_TOOL_COUNT == 17
+    assert tuple(default_names) == TOOL_NAMES[:13] + (
+        "submit_feedback",
+        "select_stage",
+        "list_tools_paged",
+        "select_tool_group",
+    )
+    assert len(unlocked_names) == TOOL_COUNT + 1 == 59
+    assert tuple(unlocked_names) == TOOL_NAMES + ("select_tool_group",)
     # 一次真 agent 调用：返回值是自描述 metadata（不是裸标量），证明子进程里装了真东西。
     assert record["schema_version"] == "1"
     assert record["quantity"] == "sessions"
@@ -109,7 +133,7 @@ def test_entry_script_runs_outside_repository(tmp_path: Path) -> None:
             listing = await client.list_tools()
             return len(listing.tools)
 
-    assert asyncio.run(scenario()) == TOOL_COUNT
+    assert asyncio.run(scenario()) == DEFAULT_TOOL_COUNT
 
 
 def test_entry_module_entrypoint_matches_console_script() -> None:

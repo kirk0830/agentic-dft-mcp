@@ -59,7 +59,7 @@ for _extra in (
 
 import pytest  # noqa: E402
 
-pytest.importorskip("mcp", reason="MCP 端到端测试需要 mcp SDK（abk-py 无则跳过，abk-gpu 已装）")
+pytest.importorskip("fastmcp", reason="MCP 端到端测试需要 fastmcp（pip extra: mcp）")
 pytest.importorskip("spglib", reason="对称化路径需要 spglib（可选依赖，缺包显式跳过）")
 
 from adm.mcp._registry import default_registry  # noqa: E402
@@ -71,7 +71,7 @@ from adm.scf import calc_symmetrized_rho_g, enumerate_planewaves, fft_g_to_grid 
 from adm.scf.input import prepare_input  # noqa: E402
 from adm.scf.run_scf._symmetry import _symmetrize_density  # noqa: E402  (oracle，只读参照)
 from adm.session import density_g_rows, density_g_triples, scatter_rows  # noqa: E402
-from mcp.client.client import Client  # noqa: E402
+from fastmcp import Client  # noqa: E402
 from mcp_server_cases import (  # noqa: E402
     SCF_KWARGS,
     Bridge,
@@ -88,6 +88,9 @@ from si_fixtures import (  # noqa: E402
     SI_POSITIONS_BOHR,
 )
 from test_session.test_reference.conftest import assert_close  # noqa: E402  (卡 B 助手，禁另造)
+
+
+pytestmark = pytest.mark.usefixtures("enable_all_groups")
 
 BACKENDS = ("threads", "gpu", "mpi")
 #: 逐 backend 的 ``init_session`` 入参（mpi 轨由 server 自己拉起计算子进程，client 零 MPI）。

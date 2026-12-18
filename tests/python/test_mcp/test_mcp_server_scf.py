@@ -42,11 +42,11 @@ for _extra in (
 
 import pytest  # noqa: E402
 
-pytest.importorskip("mcp", reason="MCP 端到端测试需要 mcp SDK（abk-gpu 已装；abk-py 无则跳过）")
+pytest.importorskip("fastmcp", reason="MCP 端到端测试需要 fastmcp（pip extra: mcp）")
 
 from adm.mcp.server import build_server  # noqa: E402
 from adm.session import reference_scf  # noqa: E402
-from mcp.client.client import Client  # noqa: E402
+from fastmcp import Client  # noqa: E402
 from mcp_server_cases import (  # noqa: E402
     SAME_COMPOSITION_TOL,
     SCF_KWARGS,
@@ -64,8 +64,11 @@ from mcp_server_cases import (  # noqa: E402
 from si_fixtures import SI_NBAND  # noqa: E402
 
 
+pytestmark = pytest.mark.usefixtures("enable_all_groups")
+
+
 @pytest.fixture(scope="module")
-def agent_scf() -> dict:
+def agent_scf(enable_all_groups: None) -> dict:
     """一次 MCP 逐轮 SCF 的收敛量（module 作用域：SCF 是秒级，三条断言共用一份）。"""
     result = asyncio.run(open_agent_scf(prepared_input()))
     yield result

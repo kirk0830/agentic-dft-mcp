@@ -229,6 +229,10 @@ def _encode_field(kind: str, value: object) -> object:
         if len(items) > MAX_RAGGED_ITEMS:
             raise ProtocolError(f"ragged 项数超过上限 {MAX_RAGGED_ITEMS}")
         return [_array_ext(item) for item in items]
+    if kind == ops.SEQUENCE:
+        return _sequence_items(value)
+    if kind == ops.RESULTS:
+        return _result_items(value)
     raise ProtocolError(f"未知字段种类 {kind!r}")
 
 
@@ -256,7 +260,103 @@ def _decode_field(kind: str, item: object) -> object:
         if len(item) > MAX_RAGGED_ITEMS:
             raise ProtocolError(f"ragged 项数超过上限 {MAX_RAGGED_ITEMS}")
         return [_object_array(element, "ragged 项") for element in item]
+    if kind == ops.SEQUENCE:
+        return _decode_sequence_items(item)
+    if kind == ops.RESULTS:
+        return _decode_result_items(item)
     raise ProtocolError(f"未知字段种类 {kind!r}")
+
+
+#: 序列/结果字段项数上限（与 C++ `MAX_SEQUENCE_ITEMS` 一致；先校验后分配，防病态 count）。
+MAX_SEQUENCE_ITEMS = 1 << 16
+
+
+def _sequence_items(value: object) -> list[list[object]]:
+    """SEQUENCE 字段 → msgpack 原生嵌套数组（逐项 ``[op, bin payload]``）。"""
+    if not isinstance(value, (list, tuple)):
+        raise ProtocolError(f"SEQUENCE 字段需要 [op, payload] 列表（收到 {type(value).__name__}）")
+    if len(value) > MAX_SEQUENCE_ITEMS:
+        raise ProtocolError(f"SEQUENCE 项数超过上限 {MAX_SEQUENCE_ITEMS}")
+    items: list[list[object]] = []
+    for item in value:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            raise ProtocolError("SEQUENCE 项需要 [op, payload] 两元素")
+        op, payload = item
+        op = _require_int(op, 0, 0xFFFFFFFF, "序列子 op")
+        if not isinstance(payload, (bytes, bytearray, memoryview)):
+            raise ProtocolError(f"序列子 payload 需要 bytes（收到 {type(payload).__name__}）")
+        items.append([op, bytes(payload)])
+    return items
+
+
+def _decode_sequence_items(value: object) -> list[tuple[int, bytes]]:
+    """msgpack 嵌套数组 → SEQUENCE 字段值 ``[(op, payload), ...]``。"""
+    if type(value) is not list:
+        raise ProtocolError(f"SEQUENCE 字段需要 msgpack array，收到 {type(value).__name__}")
+    if len(value) > MAX_SEQUENCE_ITEMS:
+        raise ProtocolError(f"SEQUENCE 项数超过上限 {MAX_SEQUENCE_ITEMS}")
+    calls: list[tuple[int, bytes]] = []
+    for item in value:
+        if type(item) is not list or len(item) != 2:
+            raise ProtocolError("SEQUENCE 项需要 [op, payload] 两元素 msgpack array")
+        op = _require_int(item[0], 0, 0xFFFFFFFF, "序列子 op")
+        payload = item[1]
+        if not isinstance(payload, bytes):
+            raise ProtocolError("序列子 payload 需要 msgpack bin")
+        calls.append((op, payload))
+    return calls
+
+
+def _result_items(value: object) -> list[bytes]:
+    """RESULTS 字段 → msgpack 原生 bin 列表（逐项子回复 payload）。"""
+    if not isinstance(value, (list, tuple)):
+        raise ProtocolError(f"RESULTS 字段需要 bytes 列表（收到 {type(value).__name__}）")
+    if len(value) > MAX_SEQUENCE_ITEMS:
+        raise ProtocolError(f"RESULTS 项数超过上限 {MAX_SEQUENCE_ITEMS}")
+    results: list[bytes] = []
+    for item in value:
+        if not isinstance(item, (bytes, bytearray, memoryview)):
+            raise ProtocolError(f"RESULTS 项需要 bytes（收到 {type(item).__name__}）")
+        results.append(bytes(item))
+    return results
+
+
+def _decode_result_items(value: object) -> list[bytes]:
+    """msgpack bin 列表 → RESULTS 字段值 ``[sub_reply, ...]``。"""
+    if type(value) is not list:
+        raise ProtocolError(f"RESULTS 字段需要 msgpack array，收到 {type(value).__name__}")
+    if len(value) > MAX_SEQUENCE_ITEMS:
+        raise ProtocolError(f"RESULTS 项数超过上限 {MAX_SEQUENCE_ITEMS}")
+    results: list[bytes] = []
+    for item in value:
+        if not isinstance(item, bytes):
+            raise ProtocolError("RESULTS 项需要 msgpack bin")
+        results.append(item)
+    return results
+
+
+def encode_sequence(calls: Sequence[tuple[int, bytes]]) -> bytes:
+    """SEQUENCE 字段的独立 msgpack 编码：``[[op, sub_payload], ...]`` → bytes。
+
+    ``sub_payload`` 是该子 op 的**完整请求 payload 字节**（= 单发一次该请求时
+    ``encode_payload(op, fields)`` 的结果）；与 C++ ``encode_sequence`` 逐字节镜像。
+    """
+    return _pack(_sequence_items(calls))
+
+
+def decode_sequence(data: bytes | bytearray | memoryview) -> list[tuple[int, bytes]]:
+    """``encode_sequence`` 的逆：msgpack 字节 → ``[(op, sub_payload), ...]``。"""
+    return _decode_sequence_items(_unpack_payload(data, "序列"))
+
+
+def encode_sequence_results(results: Sequence[bytes]) -> bytes:
+    """RESULTS 字段的独立 msgpack 编码：``[sub_reply, ...]`` → bytes（子回复完整 payload 字节）。"""
+    return _pack(_result_items(results))
+
+
+def decode_sequence_results(data: bytes | bytearray | memoryview) -> list[bytes]:
+    """``encode_sequence_results`` 的逆：msgpack 字节 → ``[sub_reply, ...]``。"""
+    return _decode_result_items(_unpack_payload(data, "序列回复"))
 
 
 def _schema_for(schema: dict[int, tuple[str, ...]], op: int) -> tuple[str, ...]:

@@ -30,12 +30,15 @@ for _extra in (
 
 import pytest  # noqa: E402
 
-pytest.importorskip("mcp", reason="MCP 端到端测试需要 mcp SDK（abk-gpu 已装；abk-py 无则跳过）")
+pytest.importorskip("fastmcp", reason="MCP 端到端测试需要 fastmcp（pip extra: mcp）")
 
 from adm.mcp.server import build_server  # noqa: E402
 from adm.scf import enumerate_planewaves  # noqa: E402
-from mcp.client.client import Client  # noqa: E402
+from fastmcp import Client  # noqa: E402
 from mcp_server_cases import Bridge, close_all_sessions, prepared_input  # noqa: E402
+
+
+pytestmark = pytest.mark.usefixtures("enable_all_groups")
 
 
 def _run(coroutine_factory):

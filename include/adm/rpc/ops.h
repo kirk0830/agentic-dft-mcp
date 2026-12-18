@@ -85,6 +85,11 @@ inline constexpr std::uint32_t OP_STRESS_FLUX_SPIN = 0x0212u;
 //: `pwproj_p(ik)` 再按置换表重排覆盖写 `kb_p(ik)`）。payload = `ik`。守卫 = SETUP + PREPARE_KB
 //: + PREPARE_FORCES + PREPARE_PWPROJ + PREPARE_KB_PWPROJ（对齐 C++ assert 链）。
 inline constexpr std::uint32_t OP_KB_FROM_PWPROJ = 0x0213u;
+//: wave-17：批量序列执行（N 个热点原语请求打包成 1 帧，server 侧循环分派后一次回全部子回复）。
+//: 子 op 只允许已登记热点原语（`OP_EIGENSOLVE`..`OP_KB_FROM_PWPROJ`；禁嵌套序列/生命周期/
+//: 数据平面）；子调用遇服务端语义拒绝（status >= 0x0100）即停手（后续子调用不执行），失败子
+//: 回复留在 RESULTS 尾。内核枚举非 OK（status <= 6）是结果不是失败，继续执行。
+inline constexpr std::uint32_t OP_EXEC_SEQUENCE = 0x0220u;
 
 // ---- 数据平面（0x03xx） ----------------------------------------------------------
 inline constexpr std::uint32_t OP_FETCH_METADATA = 0x0300u;

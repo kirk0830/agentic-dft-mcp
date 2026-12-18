@@ -32,6 +32,11 @@
 //   OPTIONAL_ARRAY  : msgpack nil（None 哨兵）+ 语义不变（server 用驻留缓冲零跨界），
 //                     显式数组走 ext type 0x01
 //   RAGGED          : msgpack array，逐项是该数组块 ext（count 由数组长度承载）
+//   SEQUENCE        : msgpack array，逐项 `[u32 child_op, bin child_payload]`（wave-17 批量序
+//                     列表：child_payload 是该子 op 的完整请求 payload 字节；上层 OP_EXEC_SEQUENCE
+//                     只允许热点原语子 op，禁嵌套序列）
+//   RESULTS         : msgpack array，逐项 `bin child_reply`（子回复的完整 payload 字节，含自身
+//                     status 信封；失败子回复在尾，其后子调用未执行）
 //   **两层字节序不同**：msgpack 容器的多字节标量是大端（规范），而数组块 ext **体内部**
 //   的 raw 是本仓库约定的小端（逐元素显式转换，两侧各自 astype("<f8")/write_uint64）。
 //   另注意 msgpack-c 的 `pack_double` 会把「整数值浮点」压成最小宽度整数，Python msgpack
@@ -88,6 +93,7 @@
 //   FETCH_FIELD      req: u16 field_id, i32 ik（-1 = 非 per-k）
 //                    rep: ragged segments（rank 序分段）
 //   PUSH_FIELD       req: u16 field_id, i32 ik, ragged segments                rep: 空
+//   EXEC_SEQUENCE    req: sequence [[u32 op, bin payload], …]                  rep: results [bin reply, …]
 //   ABORT            **无 schema**：rank0→workers 内部广播（M2），不上 socket。
 //
 // 形状/语义校验（nband 与 context 一致等）归 M2 dispatch；codec 只校验结构完整性。
@@ -110,6 +116,8 @@ inline constexpr std::uint8_t ARRAY_FLAG_CONTIGUOUS = 0x01u;
 inline constexpr std::uint8_t MAX_ARRAY_DEPTH = 8;
 //: ragged 序列项数上限：项的用途是物种/rank 列表（远小于此），上限防病态 count 触发大分配。
 inline constexpr std::uint64_t MAX_RAGGED_ITEMS = 1ull << 16;
+//: SEQUENCE/RESULTS 字段项数上限（与 Python `MAX_SEQUENCE_ITEMS` 一致；先校验后分配）。
+inline constexpr std::uint64_t MAX_SEQUENCE_ITEMS = 1ull << 16;
 
 //: payload 字段种类（**不上 wire**，只决定编解码动作；per-op 表在 codec.cpp；type-register T014）。
 enum class FieldKind : std::uint8_t {
@@ -122,6 +130,8 @@ enum class FieldKind : std::uint8_t {
     ARRAY,
     OPTIONAL_ARRAY,
     RAGGED,
+    SEQUENCE,
+    RESULTS,
 };
 
 //: numpy 数组块的 codec 表示（plain data，type-register T012）。`data` 是**主机序**原始字节
@@ -135,6 +145,7 @@ struct ArrayBlock {
 
 //: 一个 payload 字段的解码值（plain data，type-register T013）：`kind` 决定哪个成员有效。
 //: 整数族写 `integer`（U16/U32/U64 非负，I32 二补码）；`present=false` 表示 None 哨兵。
+//: SEQUENCE 用 `codes` + `blobs`（同长并行）；RESULTS 只用 `blobs`（wave-17）。
 struct FieldValue {
     FieldKind kind = FieldKind::U32;
     std::int64_t integer = 0;
@@ -143,6 +154,10 @@ struct FieldValue {
     ArrayBlock array;
     bool present = false;
     std::vector<ArrayBlock> items;
+    //: SEQUENCE 字段：逐项子 op 码（与 `blobs` 同长）；其它种类为空。
+    std::vector<std::uint32_t> codes;
+    //: SEQUENCE 字段（逐项子请求 payload）/ RESULTS 字段（逐项子回复 payload）字节块。
+    std::vector<std::vector<std::uint8_t>> blobs;
 };
 
 // ---- 单块编解码（公开供 M2 dispatch 与测试复用；= 一个数组块 ext 的 msgpack 字节） --------
@@ -154,6 +169,14 @@ std::string read_string(std::span<const std::uint8_t> bytes, std::size_t& offset
 // ---- per-op payload（未知 op/形状不符/截断/尾随字节一律抛 RpcProtocolError） -------------
 std::vector<std::uint8_t> encode_payload(std::uint32_t op, std::span<const FieldValue> fields);
 std::vector<FieldValue> decode_payload(std::uint32_t op, std::span<const std::uint8_t> payload);
+
+// ---- SEQUENCE / RESULTS 字段块（wave-17 批量序列；与 Python encode_sequence /
+// decode_sequence / encode_sequence_results / decode_sequence_results 逐字节镜像）-----------
+// `value.codes` + `value.blobs` 为 SEQUENCE 值（同长并行）；`value.blobs` 为 RESULTS 值。
+std::vector<std::uint8_t> encode_sequence(const FieldValue& value);
+FieldValue decode_sequence(std::span<const std::uint8_t> bytes);
+std::vector<std::uint8_t> encode_sequence_results(const FieldValue& value);
+FieldValue decode_sequence_results(std::span<const std::uint8_t> bytes);
 
 // 回复信封：`op = request_op | RPC_REPLY_BIT`；status != 0 时要求空 fields 且附 message。
 std::vector<std::uint8_t> encode_reply(std::uint32_t request_op, std::uint32_t status,

@@ -262,6 +262,52 @@ def _cases() -> list[dict]:
             status=2,
             message="eigensolve 需要先 prepare_kb",
         ),
+        # wave-17：批量序列（OP_EXEC_SEQUENCE）——SEQUENCE = [[op, sub_payload], …] 嵌套数组；
+        # sub_payload / sub_reply 是原 op 的**完整 payload 字节**（跨语言逐字节镜像门）。
+        _request(
+            "exec_sequence_request",
+            ops.OP_EXEC_SEQUENCE,
+            [
+                [
+                    (ops.OP_ACCEPT_WFC, rpc.encode_payload(ops.OP_ACCEPT_WFC, [0])),
+                    (ops.OP_POTENTIAL_GRID, rpc.encode_payload(ops.OP_POTENTIAL_GRID, [])),
+                    (
+                        ops.OP_EIGENSOLVE,
+                        rpc.encode_payload(ops.OP_EIGENSOLVE, [0, 8, 1e-10, 100, 2, 40]),
+                    ),
+                ]
+            ],
+        ),
+        _request("exec_sequence_request_empty", ops.OP_EXEC_SEQUENCE, [[]]),
+        _reply(
+            "exec_sequence_reply",
+            ops.OP_EXEC_SEQUENCE,
+            [
+                [
+                    rpc.encode_reply(ops.OP_ACCEPT_WFC, 0, [], ""),
+                    rpc.encode_reply(ops.OP_POTENTIAL_GRID, 0, [], ""),
+                    rpc.encode_reply(
+                        ops.OP_EIGENSOLVE,
+                        0,
+                        [
+                            np.asarray(
+                                [True, True, False, True, False, True, True, True], dtype=np.bool_
+                            ),
+                            23,
+                        ],
+                        "",
+                    ),
+                ]
+            ],
+        ),
+        _reply("exec_sequence_reply_empty", ops.OP_EXEC_SEQUENCE, [[]]),
+        _reply(
+            "exec_sequence_reply_error",
+            ops.OP_EXEC_SEQUENCE,
+            [],
+            status=0x0101,
+            message="OP_EXEC_SEQUENCE 只接受已登记热点原语子 op（0x0200..0x0213）",
+        ),
         _error("error_frame", 4, "unknown op 0x00000999"),
     ]
 
@@ -294,6 +340,17 @@ def _render_field(kind: str, value: object) -> list[str]:
     if kind == ops.RAGGED:
         lines = [f"field ragged {len(value)}"]  # type: ignore[arg-type]
         lines += [_render_array("item", item) for item in value]  # type: ignore[union-attr]
+        return lines
+    if kind == ops.SEQUENCE:
+        lines = [f"field sequence {len(value)}"]  # type: ignore[arg-type]
+        lines += [
+            f"blob 0x{int(op):04x} {bytes(payload).hex() or '-'}"
+            for op, payload in value  # type: ignore[union-attr]
+        ]
+        return lines
+    if kind == ops.RESULTS:
+        lines = [f"field results {len(value)}"]  # type: ignore[arg-type]
+        lines += [f"blob {bytes(reply).hex() or '-'}" for reply in value]  # type: ignore[union-attr]
         return lines
     if kind == ops.F64:
         return [f"field f64 {repr(float(value))}"]  # type: ignore[arg-type]

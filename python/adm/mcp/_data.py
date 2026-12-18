@@ -113,10 +113,25 @@ ERROR_AFFORDANCES: dict[str, tuple[str, ...]] = {
     BAD_HANDLE: ("inspect_field", "list_sessions"),
 }
 
+#: 错误 code → 给 agent 的下一步建议（``tool_error`` 自动填充；自定义 suggestion 优先）。
+ERROR_SUGGESTIONS: dict[str, str] = {
+    "unknown_session": "调 init_session 创建新会话，或 list_sessions 查看现有会话",
+    "group_not_ready": "先调 session_status 查看就绪状态，再调对应的 allocate_* 分配",
+    "bad_handle": "句柄须形如 buf://session/<id>/<field>；用 inspect_field 查可用场",
+    "unknown_field": "用 inspect_field 列举本会话可用场",
+    "missing_index": "该场需要索引（k 点/物种）；用 session_status 查索引范围",
+    "read_only_field": "该场只读（由内核写）；可写场见 inspect_field 的 pushable 标记",
+}
+
+
+#: MCP tool 面里"分配该组"的入口名与 ``allocate_<组>`` 惯例不同的组。
+#: pwproj 组没有独立 allocate tool：``init_pwproj_tables`` 内部一并分配驻留槽。
+_GROUP_ACTIONS: dict[str, str] = {"pwproj": "init_pwproj_tables"}
+
 
 def group_action(group: str) -> str:
-    """组 → 分配它的 facade 入口名（``setup`` 组即 ``setup``，其余是 ``allocate_<组>``）。"""
-    return "setup" if group == "setup" else f"allocate_{group}"
+    """组 → MCP tool 面里备料该组的入口名（``setup`` 组即 ``setup``，其余是 ``allocate_<组>``）。"""
+    return "setup" if group == "setup" else _GROUP_ACTIONS.get(group, f"allocate_{group}")
 
 
 def require_group(session: object, spec: FieldSpec) -> None:
@@ -215,7 +230,7 @@ def exact_shape(session: object, name: str, index: int | None = None) -> tuple[i
         if index is None:
             raise ValueError("'pwproj_p' 是逐 k 场：exact_shape 需要 k 索引")
         if not group_ready(session, "pwproj"):
-            raise ValueError("'pwproj_p' 所属 pwproj 组尚未备料（须先 allocate_pwproj）")
+            raise ValueError("'pwproj_p' 所属 pwproj 组尚未备料（须先 init_pwproj_tables）")
         return (int(session.wave_count(int(index))), int(session.pwproj_column_total))
     if name == "kb_p":
         if index is None:
@@ -271,7 +286,7 @@ def _failure(
     affordances = ERROR_AFFORDANCES.get(error.code, ("inspect_field",))
     if error.code == GROUP_NOT_READY and spec is not None:
         affordances = (group_action(spec.group),) + affordances
-    return error_metadata(
+    record = error_metadata(
         quantity=str(field),
         code=error.code,
         message=error.message,
@@ -281,6 +296,10 @@ def _failure(
         spec=spec,
         affordances=affordances,
     )
+    suggestion = ERROR_SUGGESTIONS.get(error.code, "")
+    if suggestion:
+        record["error"]["suggestion"] = suggestion
+    return record
 
 
 def _transport_failure(

@@ -44,7 +44,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from adm.rpc import ops
+from adm.rpc import codec, ops
 
 from .._expression import ExpressionOps, OperatorExpression
 from .._guard import guard_message
@@ -152,6 +152,9 @@ class MpiSession(
         # RPC 计量（wave-9/20d）：client 往返墙钟必报；server 核内耗时靠 opt-in 客户端估计。
         self._meter_server = bool(meter_server)
         self._rpc_meter: dict[str, object] = {"calls": 0, "ms": 0.0, "by_op": {}, "baseline_ms": None}
+        #: wave-17 批量子回复单槽（`prime_sub_reply` 装入、下一次 `_call` 消费）：仅批量执行路径
+        #: 用——子请求已在 `batch_call` 那一帧里执行过，重放时不再发 RPC。
+        self._primed: tuple[int, bytes, tuple[int, list[object], str]] | None = None
         self._process: ServerProcess | None = ServerProcess(
             ranks=ranks,
             server_binary=server_binary,
@@ -301,10 +304,21 @@ class MpiSession(
         """锁步请求（传输层故障升级为 ``ServerDeadError``，见 ``process.ServerProcess.call``）。
 
         每次往返都记进 RPC 计量（wave-9/20d：client 往返墙钟**必报**，是 honest 计量的下限）。
+        wave-17：若 `prime_sub_reply` 装入了**请求编码逐字节相同**的批量子回复，则直接消费、
+        不发 RPC（该子调用已计入批量帧那一次往返的计量）；编码不匹配即报错（不静默重发）。
         """
         process = self._process
         if process is None:
             raise RuntimeError(_CLOSED_PROCESS_MESSAGE)
+        primed = self._primed
+        if primed is not None:
+            self._primed = None
+            want_op, want_payload, reply = primed
+            if want_op != int(op) or codec.encode_payload(int(op), list(payload)) != want_payload:
+                raise RuntimeError(
+                    f"批量子回复与请求不匹配：预取 op 0x{want_op:04x}，实际 op 0x{int(op):04x}"
+                )
+            return reply
         start = perf_counter()
         try:
             return process.call(op, payload)
@@ -393,6 +407,50 @@ class MpiSession(
             raise RuntimeError(_CLOSED_PROCESS_MESSAGE)
         if self._closed:
             raise RuntimeError(_CLOSED_MESSAGE)
+
+    # ---- 批量序列 RPC（wave-17）：N 个热点原语请求 = 1 次往返 ------------------------
+    def batch_call(self, calls: Sequence[tuple[int, bytes]]) -> list[bytes]:
+        """批量调用：N 个热点原语请求打包成 1 帧 ``OP_EXEC_SEQUENCE``，返回逐项子回复 payload。
+
+        参数：
+            calls: 逐项 ``(op, payload)``——``payload`` 是该子 op 的**完整请求 payload 字节**
+                （= ``adm.rpc.encode_payload(op, fields)``）；子 op 只允许已登记热点原语
+                （``OP_EIGENSOLVE``..``OP_KB_FROM_PWPROJ``）。
+
+        返回：逐项子回复的**完整回复 payload 字节**（含子回复自己的 ``[status, …]`` 信封，用
+        ``adm.rpc.decode_reply(op, payload)`` 解）。服务端遇语义拒绝（status ≥ 0x0100）提前停手
+        ⇒ 列表比 ``calls`` 短：末尾元素即失败子回复，其后子调用未执行；内核枚举非 OK
+        （status ≤ 6）是结果不是失败，继续执行。
+
+        子 payload 结构不符 / 非法序列 ⇒ 外层 ``RpcStatusError``（0x0101）或协议错，与单发同口径。
+        整个批量只产生**一次** RPC 往返（计量记在 ``exec_sequence``）。
+        """
+        self._require_open()
+        status, fields = self._open(ops.OP_EXEC_SEQUENCE, [list(calls)])
+        if int(status) != 0 or len(fields) != 1:
+            raise RuntimeError(
+                f"OP_EXEC_SEQUENCE 回复异常：status=0x{int(status):04x}，字段数 {len(fields)}"
+            )
+        return list(fields[0])  # type: ignore[arg-type]
+
+    def prime_sub_reply(
+        self, op: int, fields: Sequence[object], reply: tuple[int, list[object], str]
+    ) -> None:
+        """装入一条批量子回复，供下一次 ``_call`` 直接消费（不再发 RPC）。
+
+        仅 ``batch_call`` 的消费方（MCP ``execute_sequence`` 批量路径）使用：重放已被批量帧
+        执行过的子调用时，把该子调用的解码回复按原请求编码装回，调用侧即可复用原 tool 实现。
+        单槽、不可嵌套；下一次 ``_call`` 的 op/编码必须逐字节相同，否则报错（不静默重发）。
+        """
+        if self._primed is not None:
+            raise RuntimeError("已有未消费的批量子回复（单槽，不可嵌套）")
+        self._primed = (int(op), codec.encode_payload(int(op), list(fields)), reply)
+
+    def clear_sub_reply(self) -> bool:
+        """清空预取子回复槽；返回是否**未被消费**（True ⇒ 子调用没走该 RPC，调用方应视为异常）。"""
+        leftover = self._primed is not None
+        self._primed = None
+        return leftover
 
     def _geometry_values(
         self,

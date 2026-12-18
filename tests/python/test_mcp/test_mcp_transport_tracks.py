@@ -52,12 +52,12 @@ for _extra in (
 
 import pytest  # noqa: E402
 
-pytest.importorskip("mcp", reason="MCP 端到端测试需要 mcp SDK（abk-py 无则跳过，abk-gpu 已装）")
+pytest.importorskip("fastmcp", reason="MCP 端到端测试需要 fastmcp（pip extra: mcp）")
 
 from adm import bulk_transport  # noqa: E402
 from adm.bulk_transport import _common  # noqa: E402
 from adm.mcp.server import build_server  # noqa: E402
-from mcp.client.client import Client  # noqa: E402
+from fastmcp import Client  # noqa: E402
 from mcp_server_cases import (  # noqa: E402
     Bridge,
     close_all_sessions,
@@ -78,9 +78,13 @@ SESSION_ARGS = {
 #: MCP 错误/成功 metadata 的公共五要素键（成功/失败同构）。
 METADATA_FIVE = ("physical_description", "format", "units", "context", "diagnostics")
 
-pytestmark = pytest.mark.skipif(
-    not bulk_transport.shm_available(), reason="/dev/shm 不可用：shm 主路径无法真跑（不假通过）"
-)
+pytestmark = [
+    pytest.mark.skipif(
+        not bulk_transport.shm_available(),
+        reason="/dev/shm 不可用：shm 主路径无法真跑（不假通过）",
+    ),
+    pytest.mark.usefixtures("enable_all_groups"),
+]
 
 
 @pytest.fixture(autouse=True)
@@ -457,7 +461,11 @@ def test_tool_surface_and_inline_threshold_are_untouched() -> None:
     async def scenario() -> tuple[int, dict, dict, dict]:
         async with Client(build_server()) as client:
             bridge = Bridge(client)
-            listing = await bridge.listing()
+            listing = [
+                tool
+                for tool in await bridge.listing()
+                if tool.name != "select_tool_group"
+            ]
             session_id = await _open_session(bridge, "threads")
             try:
                 small_default = await bridge.call(
@@ -478,7 +486,7 @@ def test_tool_surface_and_inline_threshold_are_untouched() -> None:
                 await bridge.call("close", session_id=session_id)
 
     count, small_default, small_transport, large_default = asyncio.run(scenario())
-    assert count == 54, "bulk transport 本身不新增 tool（wave-14/25c-2 pwproj 两枚已计入）"
+    assert count == 58, "bulk transport 本身不新增 tool（wave-14/25c-2 pwproj 两枚 + wave-B feedback + Wave C 两枚 + wave-17 execute_sequence 已计入）"
     assert small_default["data"] is not None, "缺省路径 ≤4096 元素仍内联（阈值不放宽）"
     assert small_transport["data"] is None, "显式 transport 时即使小数组也走通道"
     assert small_transport["transport"]["nbytes"] == 2 * 8

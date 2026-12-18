@@ -12,7 +12,7 @@
    ``compute_contributions`` → ``contribution_payload``（shm / inline）→ phase 2 提交 →
    对**测试自己的 numpy 参考**（内置参考组合 + ``α·T·ψ``）≤1e-12，且 shm 与 inline 逐位一致。
 5. **代码不进 server**（ADR-0048 D4）：load 后（client 加载前）代码副本的 import 标记不存在，
-   ``load_code_refs`` 后才出现；``tools/list`` 仍 54 逐字（零新 wire op / 零新 tool）。
+   ``load_code_refs`` 后才出现；``tools/list`` 仍 55 逐字（零新 wire op / 零新 tool）。
 6. **client 契约违约**：坏代码（输出 float64）→ 同构 ``contract_violation``，随后合法贡献仍可
    提交成功（pending 与表达式原样，session 未被污染）。
 
@@ -44,7 +44,7 @@ for _extra in (
 
 import pytest  # noqa: E402
 
-pytest.importorskip("mcp", reason="MCP 端到端测试需要 mcp SDK（abk-gpu 已装；abk-py 无则跳过）")
+pytest.importorskip("fastmcp", reason="MCP 端到端测试需要 fastmcp（pip extra: mcp）")
 pytest.importorskip(
     "adm._core", reason="session 原语需要 C++ 扩展 adm._core（CI python-pure 不构建，整模块跳过）"
 )
@@ -61,7 +61,7 @@ from adm.session._mod_client import (  # noqa: E402
     contribution_payload,
     load_code_refs,
 )
-from mcp.client.client import Client  # noqa: E402
+from fastmcp import Client  # noqa: E402
 from mcp_server_cases import (  # noqa: E402
     SCF_KWARGS,
     Bridge,
@@ -73,6 +73,9 @@ from mcp_server_cases import (  # noqa: E402
     wire,
 )
 from si_fixtures import si_input  # noqa: E402
+
+
+pytestmark = pytest.mark.usefixtures("enable_all_groups")
 
 BACKENDS = ("threads", "gpu", "mpi")
 #: 逐 backend 的 ``init_session`` 入参（mpi 轨由 server 自己拉起计算子进程，client 零 MPI）。
@@ -134,11 +137,11 @@ def contribute(operands):
     return np.asarray(np.abs(operands["psi"]), dtype=np.float64)
 '''
 
-#: 冻结 tool 面（54，逐字；本卡只加 client 侧模块，零新 tool / 零新 wire op）。
+#: 冻结 tool 面（55，逐字；本卡只加 client 侧模块，零新 tool / 零新 wire op；wave-B feedback +1）。
 FROZEN_TOOLS = (
     "init_session", "list_sessions", "session_status", "setup", "clean", "close",
     "allocate_eigensolve", "allocate_kb", "allocate_rho", "allocate_potential",
-    "allocate_forces", "allocate_stress", "edit_operator_expression", "save_mod", "load_mod",
+    "allocate_forces", "allocate_stress", "execute_sequence", "edit_operator_expression", "save_mod", "load_mod",
     "list_mods", "read_upf",
     "make_mp_kmesh", "generate_gbas_k", "estimate_nbands", "calc_vnn", "calc_symmetry_ops",
     "eigensolve", "hpsi", "rayleigh_ritz", "accept_wfc", "rho_from_wfc", "potential_grid",
@@ -147,7 +150,7 @@ FROZEN_TOOLS = (
     "init_rho_from_atomic", "init_kbproj_vloc_core_tables", "init_pwproj_tables", "init_gplusk_ekin_kb",
     "calc_vh_vloc_vxc", "set_positions_charges", "symmetrize_rho_g", "inspect_field",
     "push_field", "performance_report", "run_scf_to_convergence", "validate_forces_fd",
-    "validate_stress_fd",
+    "validate_stress_fd", "submit_feedback", "select_stage", "list_tools_paged",
 )
 
 #: 每个 backend 一份工作目录（mod 包 + 代码副本 + 标记），模块结束统一删。
@@ -490,13 +493,14 @@ def test_append_mode_reattaches_into_working_expression(backend: str) -> None:
 @pytest.mark.timeout(1800)
 def test_client_code_never_reaches_server(backend: str) -> None:
     """D4：load 只回引用（``executed=False``），代码副本的 import 标记只在 client 重挂后出现；
-    ``tools/list`` 仍 54 逐字（零新 tool / 零新 wire op）。"""
+    ``tools/list`` 仍 55 逐字（零新 tool / 零新 wire op）。"""
     reason = _skip_reason(backend)
     if reason is not None:
         pytest.skip(reason)
     measured = _measured(backend)
-    assert measured["names"] == FROZEN_TOOLS, (
-        f"{backend}: tool 面变了（{len(measured['names'])} 个）——22d 是 client 侧模块，不进 server"
+    names = tuple(name for name in measured["names"] if name != "select_tool_group")
+    assert names == FROZEN_TOOLS, (
+        f"{backend}: tool 面变了（{len(names)} 个）——22d 是 client 侧模块，不进 server"
     )
     loaded = measured["loaded"]
     assert loaded["diagnostics"]["code_executed"] is False

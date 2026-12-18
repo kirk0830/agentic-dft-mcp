@@ -6,9 +6,27 @@ session 就会让"关闭后不可用"的断言污染同模块的其它用例。
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import pytest
 
 from mcp_cases import SessionRegistry, make_resident_session
+
+
+@pytest.fixture(scope="module")
+def enable_all_groups() -> Iterator[None]:
+    """让本模块端到端测试的 server 看全量 tool 面（默认只暴露 core 组 + 导航，ADR-0057）。
+
+    ``build_server`` 的全局隐藏组取自 ``adm.mcp.server._HIDDEN_GROUPS``；置空即不挂 disable
+    transform。用它的模块在模块级 ``pytestmark`` 里声明
+    ``pytest.mark.usefixtures("enable_all_groups")``；模块作用域的 server 夹具
+    （``light_session`` / ``agent_scf`` / ``stress_loop``）须显式把它列为形参以钉住顺序。
+    渐进式披露测试不吃本 fixture。
+    """
+    patch = pytest.MonkeyPatch()
+    patch.setattr("adm.mcp.server._HIDDEN_GROUPS", frozenset())
+    yield
+    patch.undo()
 
 
 @pytest.fixture()

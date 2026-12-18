@@ -45,11 +45,11 @@ for _extra in (
 
 import pytest  # noqa: E402
 
-pytest.importorskip("mcp", reason="MCP 端到端测试需要 mcp SDK（abk-gpu 已装；abk-py 无则跳过）")
+pytest.importorskip("fastmcp", reason="MCP 端到端测试需要 fastmcp（pip extra: mcp）")
 
 from adm.mcp.server import build_server  # noqa: E402
 from adm.scf.stress_analytic import ewald_reference  # noqa: E402
-from mcp.client.client import Client  # noqa: E402
+from fastmcp import Client  # noqa: E402
 from test_session.test_reference.conftest import assert_close  # noqa: E402  (卡 B 助手，禁另造)
 from mcp_server_cases import (  # noqa: E402
     Bridge,
@@ -60,6 +60,9 @@ from mcp_server_cases import (  # noqa: E402
     raw_input,
     wire,
 )
+
+
+pytestmark = pytest.mark.usefixtures("enable_all_groups")
 
 #: 紧 SCF 口径（与 FD harness 的 ``DEFAULT_SCF_KWARGS`` 同一数字）：差分把能量残差放大 ``1/(2h)``。
 TIGHT_SCF = {"max_iter": 200, "tol_drho": 1e-11, "tol_energy": 1e-11}
@@ -75,7 +78,7 @@ ALIGNED_RTOL = 1e-7
 
 
 @pytest.fixture(scope="module")
-def stress_loop() -> dict:
+def stress_loop(enable_all_groups: None) -> dict:
     """MCP 逐轮紧 SCF（NLCC 关）→ ``allocate_stress`` + ``calc_stress`` → ``validate_stress_fd``。"""
     config = prepared_input()
     cell = np.asarray(config["cell"], dtype=np.float64)
@@ -211,7 +214,7 @@ def test_validate_stress_fd_tool_reports_pass_and_affordances(stress_loop: dict)
 
 
 @pytest.fixture(scope="module")
-def gpu_stress_spy() -> dict:
+def gpu_stress_spy(enable_all_groups: None) -> dict:
     """GPU 轨 MCP 逐轮紧 SCF（NLCC 关）→ ``allocate_stress`` + 挂 spy 的 ``calc_stress``。"""
     reason = gpu_skip_reason()
     if reason is not None:

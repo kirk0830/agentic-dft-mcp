@@ -91,7 +91,7 @@ for _extra in (
 
 import pytest  # noqa: E402
 
-pytest.importorskip("mcp", reason="MCP 端到端测试需要 mcp SDK（abk-gpu 已装；abk-py 无则跳过）")
+pytest.importorskip("fastmcp", reason="MCP 端到端测试需要 fastmcp（pip extra: mcp）")
 
 from adm.io import read_upf  # noqa: E402
 from adm.mcp._registry import default_registry  # noqa: E402
@@ -106,7 +106,7 @@ from adm.scf.stress_analytic import (  # noqa: E402
 )
 from adm.scf.stress_multispecies import flat_species_tables, species_tables_list  # noqa: E402
 from adm.session._layout import density_rows, mesh_point_count, scatter_rows  # noqa: E402
-from mcp.client.client import Client  # noqa: E402
+from fastmcp import Client  # noqa: E402
 from mcp_server_cases import (  # noqa: E402
     Bridge,
     close_all_sessions,
@@ -114,6 +114,9 @@ from mcp_server_cases import (  # noqa: E402
     mpi_skip_reason,
     wire,
 )
+
+
+pytestmark = pytest.mark.usefixtures("enable_all_groups")
 
 DATA_DIR = REPO_ROOT / "tests" / "data"
 C_LDA = DATA_DIR / "C.LDA.UPF"

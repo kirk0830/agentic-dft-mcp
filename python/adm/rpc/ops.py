@@ -75,6 +75,11 @@ OP_STRESS_GGA_FLUX = 0x0211
 OP_STRESS_FLUX_SPIN = 0x0212
 #: 25e-1a：KB 序 P 驻留就地算（逐 k，``context_kb_from_pwproj(ik)``）；payload = ik。
 OP_KB_FROM_PWPROJ = 0x0213
+#: wave-17：批量序列执行——N 个热点原语请求打包成 1 帧，server 侧循环分派后一次回全部子回复。
+#: 子 op 只允许已登记热点原语（``OP_EIGENSOLVE``..``OP_KB_FROM_PWPROJ``；禁嵌套序列/生命周期/
+#: 数据平面）；子调用遇服务端语义拒绝（status ≥ 0x0100）即停手（后续子调用不执行），失败子回复
+#: 留在 RESULTS 尾。内核枚举非 OK（status ≤ 6）是**结果**不是失败，继续执行。
+OP_EXEC_SEQUENCE = 0x0220
 
 # ---- 数据平面（0x03xx） ----------------------------------------------------------
 OP_FETCH_METADATA = 0x0300
@@ -152,6 +157,10 @@ STRING = "str"
 ARRAY = "array"
 OPTIONAL_ARRAY = "optional_array"
 RAGGED = "ragged"
+#: 批量序列字段（wave-17）：SEQUENCE = ``[[op: u32, bin sub_payload], ...]``（逐项子请求的
+#: 完整 payload 字节）；RESULTS = ``[bin sub_reply, ...]``（逐项子回复的完整 payload 字节）。
+SEQUENCE = "sequence"
+RESULTS = "results"
 
 #: 请求/控制帧 payload 的 per-op 固定序（与 codec C++ SCHEMAS 表逐项对应）。
 #: `OP_ABORT` 刻意不在表内（卡 §B2）：rank0→workers 内部广播，不上 socket、无 codec schema。
@@ -195,6 +204,8 @@ REQUEST_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_STRESS_FLUX_SPIN: (ARRAY, ARRAY),
     # 25e-1a：KB 序 P 驻留就地算（逐 k）。
     OP_KB_FROM_PWPROJ: (U32,),
+    # wave-17：批量序列（1 个 SEQUENCE 字段承载全部子请求）。
+    OP_EXEC_SEQUENCE: (SEQUENCE,),
     OP_FETCH_METADATA: (),
     OP_FETCH_FIELD: (U16, I32),
     OP_PUSH_FIELD: (U16, I32, RAGGED),
@@ -233,6 +244,8 @@ REPLY_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_STRESS_GGA_FLUX: (ARRAY,),
     OP_STRESS_FLUX_SPIN: (ARRAY,),
     OP_KB_FROM_PWPROJ: (),
+    # wave-17：批量序列回复（子回复 payload 列表；失败子回复在尾，其后子调用未执行）。
+    OP_EXEC_SEQUENCE: (RESULTS,),
     OP_FETCH_METADATA: (U32, U32, U32, F64, U32, U32, U32, U32, U32, U64, U32, U32, U32, ARRAY, ARRAY),
     OP_FETCH_FIELD: (RAGGED,),
     OP_PUSH_FIELD: (),

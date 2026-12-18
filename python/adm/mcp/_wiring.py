@@ -28,6 +28,7 @@ import numpy as np
 
 from ._data import (
     DEFAULT_RESULT_FIELDS,
+    ERROR_SUGGESTIONS,
     exact_shape,
     read_field,
     reader_of,
@@ -44,7 +45,13 @@ from ._metadata import (
     inline_payload,
     status_diagnostics,
 )
-from ._registry import RegistryError, default_registry, make_handle, require_index
+from ._registry import (
+    UNKNOWN_SESSION,
+    RegistryError,
+    default_registry,
+    make_handle,
+    require_index,
+)
 from ._performance import finish_cost, meter_for, start_cost
 
 __all__ = [
@@ -121,12 +128,28 @@ def first_paragraph(target: object) -> str:
     return ""
 
 
+def _unlock_note(action: str) -> str:
+    """目标 tool 不在 ``core`` 组时追加解锁提示（延迟 import ``_SPEC`` 避 server ↔ _wiring 环）。"""
+    from .server import _SPEC  # noqa: PLC0415
+
+    entry = _SPEC.get(action)
+    group = "" if entry is None else str(entry[3])
+    return "" if group in ("", "core") else f' (需先 select_tool_group(["{group}"]))'
+
+
 def describe_tool(target: object, actions: tuple[str, ...] = ()) -> str:
-    """tool description = 原语 docstring + 可供性摘要（ADR-0042 D5：禁另写一份描述）。"""
+    """tool description = 原语 docstring + 可供性摘要（ADR-0042 D5：禁另写一份描述）。
+
+    可供性指向非 ``core`` 组的 tool 时，在 action 名后标出解锁它的 ``select_tool_group``
+    （ADR-0057：默认只暴露 ``core`` 组，文案不能指向 agent 当前看不见的 tool）。
+    """
     text = inspect.getdoc(target) or ""
     if not actions:
         return _strip_governance(text)
-    lines = [f"- {item['action']}: {item['rationale']}".rstrip(": ") for item in hints(actions)]
+    lines = [
+        f"- {item['action']}{_unlock_note(item['action'])}: {item['rationale']}".rstrip(": ")
+        for item in hints(actions)
+    ]
     return _strip_governance(
         text + "\n\n可供性（本 tool 产出的数据能喂给谁）：\n" + "\n".join(lines)
     )
@@ -218,11 +241,12 @@ def tool_error(
     *,
     session_id: str | None = None,
     actions: tuple[str, ...] = ("list_sessions", "session_status"),
+    suggestion: str = "",
 ) -> dict:
-    """错误 metadata（与成功路径同构；``error`` 段带机器可读 ``code``）。"""
+    """错误 metadata（与成功路径同构；``error`` 段带机器可读 ``code`` + 下一步建议）。"""
     table = default_registry()
     session = table.find(session_id) if session_id is not None else None
-    return error_metadata(
+    result = error_metadata(
         quantity=tool,
         code=str(code),
         message=str(message),
@@ -231,6 +255,11 @@ def tool_error(
         backend="" if session is None else backend_of(session),
         affordances=actions,
     )
+    if not suggestion:
+        suggestion = ERROR_SUGGESTIONS.get(str(code), "")
+    if suggestion:
+        result["error"]["suggestion"] = suggestion
+    return result
 
 
 def global_meta(
@@ -373,6 +402,12 @@ def wired(fn):
         session = default_registry().find(session_id) if session_id is not None else None
         clock = start_cost(session)
         try:
+            if session_id is not None and session is None:
+                raise RegistryError(
+                    UNKNOWN_SESSION,
+                    f"session {session_id!r} 不在本 registry"
+                    f"（存活：{list(default_registry().session_ids())}）",
+                )
             result = fn(*args, **kwargs)
         except RegistryError as error:
             result = tool_error(name, error.code, error.message, session_id=session_id)

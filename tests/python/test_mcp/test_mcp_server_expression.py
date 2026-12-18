@@ -52,7 +52,7 @@ for _extra in (
 
 import pytest  # noqa: E402
 
-pytest.importorskip("mcp", reason="MCP 端到端测试需要 mcp SDK（abk-py 无则跳过，abk-gpu 已装）")
+pytest.importorskip("fastmcp", reason="MCP 端到端测试需要 fastmcp（pip extra: mcp）")
 
 from adm.mcp._registry import default_registry  # noqa: E402
 from adm.mcp._values import resolve_array  # noqa: E402
@@ -61,7 +61,7 @@ from adm.scf import enumerate_planewaves  # noqa: E402
 from adm.scf.hamiltonian import hpsi_kb_blocks, hpsi_kinetic, hpsi_potential  # noqa: E402
 from adm.scf.planewave import fft_grid_to_g  # noqa: E402
 from adm.session import density_g_rows, density_rows, scatter_rows, wave_rows  # noqa: E402
-from mcp.client.client import Client  # noqa: E402
+from fastmcp import Client  # noqa: E402
 from mcp_server_cases import (  # noqa: E402
     SCF_KWARGS,
     Bridge,
@@ -73,6 +73,9 @@ from mcp_server_cases import (  # noqa: E402
     wire,
 )
 from si_fixtures import si_input  # noqa: E402
+
+
+pytestmark = pytest.mark.usefixtures("enable_all_groups")
 
 BACKENDS = ("threads", "gpu", "mpi")
 #: 逐 backend 的 ``init_session`` 入参（mpi 轨由 server 自己拉起计算子进程，client 零 MPI）。
