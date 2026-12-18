@@ -486,7 +486,7 @@ def test_tool_surface_and_inline_threshold_are_untouched() -> None:
                 await bridge.call("close", session_id=session_id)
 
     count, small_default, small_transport, large_default = asyncio.run(scenario())
-    assert count == 54, "bulk transport 本身不新增 tool（wave-14/25c-2 pwproj 两枚已计入）"
+    assert count == 55, "bulk transport 本身不新增 tool（wave-14/25c-2 pwproj 两枚 + wave-B feedback 已计入）"
     assert small_default["data"] is not None, "缺省路径 ≤4096 元素仍内联（阈值不放宽）"
     assert small_transport["data"] is None, "显式 transport 时即使小数组也走通道"
     assert small_transport["transport"]["nbytes"] == 2 * 8

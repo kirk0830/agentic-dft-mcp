@@ -89,8 +89,10 @@ from adm.validation import validate_stress_fd as stress_harness
 
 from . import (
     _data,
+    _resources,
     _tools_data,
     _tools_expression,
+    _tools_feedback,
     _tools_kernel,
     _tools_mod,
     _tools_navigation,
@@ -442,13 +444,20 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
         ("validate_forces_fd", "session_status"),
         "validation",
     ),
+    # ---- Agent 反馈（无组，始终可见；ADR-0057 后续） ----
+    "submit_feedback": (
+        _tools_feedback.submit_feedback,
+        _tools_feedback.submit_feedback,
+        (),
+        "",
+    ),
 }
 
 #: tool 面清单（顺序即注册顺序；测试与文档都用它当"清单一致"的判据）。
 TOOL_NAMES: tuple[str, ...] = tuple(_SPEC)
 
-#: tool 数（54 = 12 core + 1 expression + 3 mod + 6 prep + 11 kernel + 15 scf + 2 data
-#: + 4 validation；wave-14/25c-2 加 pwproj 两枚）。导航 tool ``select_tool_group`` 不在 _SPEC。
+#: tool 数（55 = 54 个分 8 组的原语 tool + submit_feedback（无组，始终可见））。
+#: 导航 tool ``select_tool_group`` 不在 _SPEC。
 TOOL_COUNT = len(TOOL_NAMES)
 
 
@@ -470,7 +479,10 @@ def register(mcp: Any) -> None:
 
     for name, (fn, target, actions, group) in _SPEC.items():
         tool = Tool.from_function(
-            fn, name=name, description=describe_tool(target, actions), tags={group}
+            fn,
+            name=name,
+            description=describe_tool(target, actions),
+            tags={group} if group else set(),
         )
         mcp.add_tool(tool)
     # 导航 tool 始终可见（不在 _SPEC、无 tag、不受组过滤）；Context 类型在注册时注入以便 DI 注入。
@@ -482,6 +494,7 @@ def register(mcp: Any) -> None:
             description=describe_tool(_tools_navigation.select_tool_group),
         )
     )
+    _resources.register_resources(mcp)
 
 
 def build_server(name: str = SERVER_NAME, version: str = "0.1.0") -> Any:
@@ -493,7 +506,12 @@ def build_server(name: str = SERVER_NAME, version: str = "0.1.0") -> Any:
 
     from fastmcp import FastMCP
 
-    mcp = FastMCP(name=name, version=version, instructions=SERVER_INSTRUCTIONS)
+    mcp = FastMCP(
+        name=name,
+        version=version,
+        instructions=SERVER_INSTRUCTIONS,
+        strict_input_validation=True,
+    )
     register(mcp)
     # 全局隐藏非 core 组（select_tool_group 无 tag，不受影响）；per-session 解锁见导航 tool。
     if _HIDDEN_GROUPS:

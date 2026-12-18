@@ -43,7 +43,7 @@ from mcp.client.stdio import StdioServerParameters  # noqa: E402
 EXPECTED_VERSION = "0.1.0"
 
 #: 默认暴露的 tool 数（ADR-0057：core 组 12 + 始终可见的 select_tool_group）。
-DEFAULT_TOOL_COUNT = 13
+DEFAULT_TOOL_COUNT = 14
 
 
 def _distribution() -> metadata.Distribution:
@@ -107,10 +107,11 @@ def test_entry_script_handshake_and_tool_list() -> None:
     name, version, default_names, unlocked_names, record = asyncio.run(scenario())
     assert name == SERVER_NAME == "adm-scf"
     assert version == EXPECTED_VERSION
-    # 默认只暴露 core 组 12 个 + 导航 tool；解锁全部组后才是 54 个 _SPEC tool + 导航。
-    assert len(default_names) == DEFAULT_TOOL_COUNT == 13
-    assert tuple(default_names) == TOOL_NAMES[:12] + ("select_tool_group",)
-    assert len(unlocked_names) == TOOL_COUNT + 1 == 55
+    # 默认只暴露 core 组 12 个 + 始终可见的 submit_feedback + 导航 tool；
+    # 解锁全部组后才是 55 个 _SPEC tool + 导航。
+    assert len(default_names) == DEFAULT_TOOL_COUNT == 14
+    assert tuple(default_names) == TOOL_NAMES[:12] + ("submit_feedback", "select_tool_group")
+    assert len(unlocked_names) == TOOL_COUNT + 1 == 56
     assert tuple(unlocked_names) == TOOL_NAMES + ("select_tool_group",)
     # 一次真 agent 调用：返回值是自描述 metadata（不是裸标量），证明子进程里装了真东西。
     assert record["schema_version"] == "1"

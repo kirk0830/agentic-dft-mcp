@@ -33,7 +33,7 @@ from fastmcp import Client  # noqa: E402
 CORE_TOOLS: tuple[str, ...] = tuple(name for name, entry in _SPEC.items() if entry[3] == "core")
 NAVIGATION_TOOL = "select_tool_group"
 KERNEL_TOOLS: tuple[str, ...] = tuple(name for name, entry in _SPEC.items() if entry[3] == "kernel")
-DEFAULT_TOOL_COUNT = 13
+DEFAULT_TOOL_COUNT = 14
 
 
 def _run(coroutine_factory):
@@ -62,8 +62,8 @@ def test_default_list_tools_exposes_core_plus_navigation() -> None:
 
     names = _run(scenario)
     assert len(CORE_TOOLS) == 12
-    assert len(names) == DEFAULT_TOOL_COUNT == 13
-    assert names == list(CORE_TOOLS) + [NAVIGATION_TOOL]
+    assert len(names) == DEFAULT_TOOL_COUNT == 14
+    assert names == list(CORE_TOOLS) + ["submit_feedback", NAVIGATION_TOOL]
 
 
 def test_select_tool_group_unlocks_kernel_group() -> None:
@@ -79,8 +79,8 @@ def test_select_tool_group_unlocks_kernel_group() -> None:
     assert result["enabled"] == ["kernel"]
     enabled = [entry["name"] for entry in result["available"] if entry["enabled"]]
     assert enabled == ["core", "kernel"]
-    assert len(names) == DEFAULT_TOOL_COUNT + len(KERNEL_TOOLS) == 24
-    assert set(names) == set(CORE_TOOLS) | set(KERNEL_TOOLS) | {NAVIGATION_TOOL}
+    assert len(names) == DEFAULT_TOOL_COUNT + len(KERNEL_TOOLS) == 25
+    assert set(names) == set(CORE_TOOLS) | set(KERNEL_TOOLS) | {"submit_feedback", NAVIGATION_TOOL}
 
 
 def test_enable_all_groups_exposes_full_surface() -> None:
@@ -92,7 +92,7 @@ def test_enable_all_groups_exposes_full_surface() -> None:
             return await _list_names(client)
 
     names = _run(scenario)
-    assert len(names) == TOOL_COUNT + 1 == 55
+    assert len(names) == TOOL_COUNT + 1 == 56
     assert names == list(TOOL_NAMES) + [NAVIGATION_TOOL]
 
 
@@ -107,7 +107,8 @@ def test_select_tool_group_without_args_reports_group_status() -> None:
     payload = _run(scenario)
     available = payload["available"]
     assert [entry["name"] for entry in available] == list(GROUPS)
-    assert sum(entry["tool_count"] for entry in available) == TOOL_COUNT == 54
+    assert sum(entry["tool_count"] for entry in available) == 54
+    assert TOOL_COUNT == 55
     assert [entry["name"] for entry in available if entry["enabled"]] == ["core"]
     assert all(entry["description"] for entry in available)
 
@@ -127,7 +128,7 @@ def test_navigation_tool_is_always_visible() -> None:
 
 
 def test_unknown_group_returns_error_without_partial_enable() -> None:
-    """无效组名回 ``error`` 段、不崩溃；混入有效组也不部分启用（可见面仍 13 个）。"""
+    """无效组名回 ``error`` 段、不崩溃；混入有效组也不部分启用（可见面仍 14 个）。"""
 
     async def scenario() -> tuple[dict, dict, list[str]]:
         async with Client(build_server()) as client:
