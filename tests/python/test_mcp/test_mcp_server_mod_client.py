@@ -137,7 +137,7 @@ def contribute(operands):
     return np.asarray(np.abs(operands["psi"]), dtype=np.float64)
 '''
 
-#: 冻结 tool 面（55，逐字；本卡只加 client 侧模块，零新 tool / 零新 wire op；wave-B feedback +1）。
+#: 冻结 tool 面（60，逐字；wave-21/W3 通用网格原语 +2；本卡只加 client 侧模块，零新 tool / 零新 wire op）。
 FROZEN_TOOLS = (
     "init_session", "list_sessions", "session_status", "setup", "clean", "close",
     "allocate_eigensolve", "allocate_kb", "allocate_rho", "allocate_potential",
@@ -151,6 +151,7 @@ FROZEN_TOOLS = (
     "calc_vh_vloc_vxc", "set_positions_charges", "symmetrize_rho_g", "inspect_field",
     "push_field", "performance_report", "run_scf_to_convergence", "validate_forces_fd",
     "validate_stress_fd", "submit_feedback", "select_stage", "list_tools_paged",
+    "integrate_boxes", "interpolate_grid",
 )
 
 #: 每个 backend 一份工作目录（mod 包 + 代码副本 + 标记），模块结束统一删。

@@ -58,16 +58,16 @@ def _run(coroutine_factory):
 
 
 def test_tools_list_matches_tool_names() -> None:
-    """``tools/list`` 的 54 个名字 + 导航 tool 与顺序逐字等于 :data:`TOOL_NAMES`（注册序即清单序）。"""
+    """``tools/list`` 的全部名字 + 导航 tool 与顺序逐字等于 :data:`TOOL_NAMES`（注册序即清单序）。"""
 
     async def scenario() -> list[object]:
         async with Client(build_server()) as client:
             return await Bridge(client).listing()
 
     tools = _run(scenario)
-    # pytestmark 的 enable_all_groups fixture 让 server 看全量 tool 面：55 个 _SPEC tool +
+    # pytestmark 的 enable_all_groups fixture 让 server 看全量 tool 面：57 个 _SPEC tool +
     # 始终可见的 select_tool_group。
-    assert len(tools) == TOOL_COUNT + 1 == 59
+    assert len(tools) == TOOL_COUNT + 1 == 61
     assert tuple(tool.name for tool in tools) == TOOL_NAMES + ("select_tool_group",)
     # run_scf 是冻结 oracle、fill_forces_staging 是内部组合：都不在 tool 面上（ADR-0042 D2 折叠裁决）。
     names = {tool.name for tool in tools}

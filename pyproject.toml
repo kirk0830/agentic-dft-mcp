@@ -30,8 +30,9 @@ classifiers = [
   "Topic :: Scientific/Engineering :: Chemistry",
   "Topic :: Scientific/Engineering :: Physics",
 ]
-# 数值面硬依赖：numpy（编排 + 参考核）+ scipy（费米能求根 brentq + 径向样条 CubicSpline）。
-dependencies = ["numpy>=1.24", "scipy>=1.10"]
+# 数值面硬依赖：numpy（编排 + 参考核）+ scipy（费米能求根 brentq + 径向样条 CubicSpline +
+# Lebedev 角度格点 scipy.integrate.lebedev_rule，该函数自 scipy 1.15 起提供）。
+dependencies = ["numpy>=1.24", "scipy>=1.15"]
 
 [project.optional-dependencies]
 # MCP server 层：官方 SDK + fastmcp v4（渐进式披露的 visibility，依赖同一 mcp SDK v2，

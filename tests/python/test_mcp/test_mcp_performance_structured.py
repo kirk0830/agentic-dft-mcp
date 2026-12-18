@@ -103,7 +103,8 @@ TWO_ROUND_CONTRACT = {
     "physical_description": "α·动能对角修正（agent 客户端自写算符，两轮环）",
 }
 
-#: 冻结 tool 面（55 逐字；wave-11 admmod 持久化 +3、25c-2 pwproj +2、wave-B feedback +1；快路径不新增 tool）。
+#: 冻结 tool 面（60 逐字；wave-11 admmod 持久化 +3、25c-2 pwproj +2、wave-B feedback +1、
+#: wave-21/W3 通用网格原语 +2；快路径不新增 tool）。
 FROZEN_TOOLS = (
     "init_session", "list_sessions", "session_status", "setup", "clean", "close",
     "allocate_eigensolve", "allocate_kb", "allocate_rho", "allocate_potential",
@@ -117,6 +118,7 @@ FROZEN_TOOLS = (
     "calc_vh_vloc_vxc", "set_positions_charges", "symmetrize_rho_g", "inspect_field",
     "push_field", "performance_report", "run_scf_to_convergence", "validate_forces_fd",
     "validate_stress_fd", "submit_feedback", "select_stage", "list_tools_paged",
+    "integrate_boxes", "interpolate_grid",
 )
 
 
@@ -465,8 +467,8 @@ def test_fast_path_is_transport_free_and_cheaper(backend: str) -> None:
 
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.timeout(1800)
-def test_frozen_tool_surface_is_55_on_every_track(backend: str) -> None:
-    """``tools/list`` 逐字 55（三轨同形）：快路径只扩契约，不新增 tool 面（admmod/pwproj/feedback 已计入）。"""
+def test_frozen_tool_surface_is_60_on_every_track(backend: str) -> None:
+    """``tools/list`` 逐字 60（三轨同形）：快路径只扩契约，不新增 tool 面（admmod/pwproj/feedback/网格原语已计入）。"""
     reason = _skip_reason(backend)
     if reason is not None:
         pytest.skip(reason)

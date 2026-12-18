@@ -68,7 +68,7 @@ def test_default_list_tools_exposes_core_plus_navigation() -> None:
 
 
 def test_select_tool_group_unlocks_kernel_group() -> None:
-    """解锁 kernel 组后 ``tools/list`` 增量为 11 个（13 → 24）。"""
+    """解锁 kernel 组后 ``tools/list`` 增量为 13 个（含盒求积/网格插值两枚）。"""
 
     async def scenario() -> tuple[dict, list[str]]:
         async with Client(build_server()) as client:
@@ -76,18 +76,18 @@ def test_select_tool_group_unlocks_kernel_group() -> None:
             return _payload(called), await _list_names(client)
 
     result, names = _run(scenario)
-    assert len(KERNEL_TOOLS) == 11
+    assert len(KERNEL_TOOLS) == 13
     assert result["enabled"] == ["kernel"]
     enabled = [entry["name"] for entry in result["available"] if entry["enabled"]]
     assert enabled == ["core", "kernel"]
-    assert len(names) == DEFAULT_TOOL_COUNT + len(KERNEL_TOOLS) == 28
+    assert len(names) == DEFAULT_TOOL_COUNT + len(KERNEL_TOOLS) == 30
     assert set(names) == (
         set(CORE_TOOLS) | set(KERNEL_TOOLS) | {"submit_feedback", *ALWAYS_VISIBLE_NAV}
     )
 
 
 def test_enable_all_groups_exposes_full_surface() -> None:
-    """启用全部 8 组后暴露 54 个 _SPEC tool + 始终可见的导航 tool = 55。"""
+    """启用全部 8 组后暴露全部 _SPEC tool + 始终可见的导航 tool。"""
 
     async def scenario() -> list[str]:
         async with Client(build_server()) as client:
@@ -95,12 +95,12 @@ def test_enable_all_groups_exposes_full_surface() -> None:
             return await _list_names(client)
 
     names = _run(scenario)
-    assert len(names) == TOOL_COUNT + 1 == 59
+    assert len(names) == TOOL_COUNT + 1 == 61
     assert names == list(TOOL_NAMES) + [NAVIGATION_TOOL]
 
 
 def test_select_tool_group_without_args_reports_group_status() -> None:
-    """无参调用返回 8 个组的状态（组内 tool 数合计 54；默认仅 core 启用）。"""
+    """无参调用返回 8 个组的状态（组内 tool 数合计 57；默认仅 core 启用）。"""
 
     async def scenario() -> dict:
         async with Client(build_server()) as client:
@@ -110,8 +110,8 @@ def test_select_tool_group_without_args_reports_group_status() -> None:
     payload = _run(scenario)
     available = payload["available"]
     assert [entry["name"] for entry in available] == list(GROUPS)
-    assert sum(entry["tool_count"] for entry in available) == 55
-    assert TOOL_COUNT == 58
+    assert sum(entry["tool_count"] for entry in available) == 57
+    assert TOOL_COUNT == 60
     assert [entry["name"] for entry in available if entry["enabled"]] == ["core"]
     assert all(entry["description"] for entry in available)
 

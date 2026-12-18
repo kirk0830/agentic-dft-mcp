@@ -119,7 +119,7 @@ BETA_CONTRACT = {
     },
 }
 
-#: 冻结 tool 面（55，逐字；wave-11 admmod +3、25c-2 pwproj +2、wave-B feedback +1；自定义项只扩 hpsi 入参，不新增 tool）。
+#: 冻结 tool 面（60，逐字；wave-21/W3 通用网格原语 +2；自定义项只扩 hpsi 入参，不新增 tool）。
 FROZEN_TOOLS = (
     "init_session", "list_sessions", "session_status", "setup", "clean", "close",
     "allocate_eigensolve", "allocate_kb", "allocate_rho", "allocate_potential",
@@ -133,6 +133,7 @@ FROZEN_TOOLS = (
     "calc_vh_vloc_vxc", "set_positions_charges", "symmetrize_rho_g", "inspect_field",
     "push_field", "performance_report", "run_scf_to_convergence", "validate_forces_fd",
     "validate_stress_fd", "submit_feedback", "select_stage", "list_tools_paged",
+    "integrate_boxes", "interpolate_grid",
 )
 
 #: 项级契约记录的物理五要素（与 metadata schema 同一组键）。

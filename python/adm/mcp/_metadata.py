@@ -169,6 +169,12 @@ AFFORDANCES: dict[str, str] = {
     "symmetrize_rho_g": "把倒空间价密度投回空间群对称子空间（群平均；修偶数网格破缺，可写回驻留）",
     "grid_to_g": "实空间 → 倒空间正 FFT（1/npt 归一；密度进 Hartree 前的必经一步）",
     "g_to_grid": "倒空间 → 实空间逆 FFT（×npt；建势/取密度网格值）",
+    # ---- 通用网格原语（wave-21/W3；kernel 组） ----
+    "integrate_boxes": "格点无关的批量加权内积 ⟨f|g⟩ = Σ conj(f)·g·w（逐盒标量；归一化因子属算符层，本工具不含）",
+    "interpolate_grid": (
+        "周期均匀 3D 网格批量插值到目标点（值周期；复场可达；句柄可先建后复用，"
+        "不每次重建样条表）"
+    ),
 }
 
 #: 数据平面通用可供性（每条 metadata 都附，agent 无需记工具名即可继续探索）。
