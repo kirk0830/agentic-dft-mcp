@@ -2,7 +2,8 @@
 
 **分层（ADR-0056）**：本模块只做**纯 Python 计划构建**（无通信）；实际 slab ↔ 小盒数据交换
 由 C++ free function（``adm/parallel/box_exchange.h``，内部只用 ``comm_ops.h`` 的 ``alltoallv``
-+ T005 密度划分）经两个 RPC op（``OP_SLAB_TO_BOX`` 0x0230 / ``OP_BOX_TO_SLAB`` 0x0231）完成——
++ T005 密度划分）经两个 RPC op（``OP_EXCHANGE_SLAB_TO_BOX`` 0x0230 /
+``OP_EXCHANGE_BOX_TO_SLAB`` 0x0231）完成——
 **禁在 Python 侧做 Alltoallv**。
 
 **布局约定**（与 density 实空间 slab 同口径）：
@@ -221,7 +222,7 @@ def exchange_slab_to_box(
     wfn_slab: NDArray[np.complex128],
     boxes: Sequence[object],
 ) -> dict[int, NDArray[np.complex128]]:
-    """从 slab owner 取数据到小盒（正向，经 C++ RPC ``OP_SLAB_TO_BOX``）。
+    """从 slab owner 取数据到小盒（正向，经 C++ RPC ``OP_EXCHANGE_SLAB_TO_BOX``）。
 
     Args:
         session: MPI 轨会话（``Session(backend="mpi")`` 或 ``MpiSession``）。
@@ -237,12 +238,12 @@ def exchange_slab_to_box(
     box_offsets, point_owner, point_offset = _plan_tables(plan, len(boxes))
     slab = np.ascontiguousarray(np.asarray(wfn_slab, dtype=np.complex128).reshape(-1))
     _status, reply = impl._open(  # type: ignore[attr-defined]
-        ops.OP_SLAB_TO_BOX, [box_offsets, point_owner, point_offset, slab]
+        ops.OP_EXCHANGE_SLAB_TO_BOX, [box_offsets, point_owner, point_offset, slab]
     )
     items = reply[0]
     if len(items) != len(boxes):
         raise ValueError(
-            f"OP_SLAB_TO_BOX 回复逐盒项数 {len(items)} 与盒子数 {len(boxes)} 不符"
+            f"OP_EXCHANGE_SLAB_TO_BOX 回复逐盒项数 {len(items)} 与盒子数 {len(boxes)} 不符"
         )
     result: dict[int, NDArray[np.complex128]] = {}
     for index, item in enumerate(items):
@@ -250,7 +251,7 @@ def exchange_slab_to_box(
         want = int(box_offsets[index + 1] - box_offsets[index])
         if values.size != want:
             raise ValueError(
-                f"OP_SLAB_TO_BOX 回复第 {index} 盒长度 {values.size} 与计划 {want} 不符"
+                f"OP_EXCHANGE_SLAB_TO_BOX 回复第 {index} 盒长度 {values.size} 与计划 {want} 不符"
             )
         result[index] = values
     return result
@@ -263,7 +264,7 @@ def exchange_box_to_slab(
     boxes: Sequence[object],
     slab_shape: tuple[int, int, int],
 ) -> NDArray[np.complex128]:
-    """从小盒写回 slab owner（反向，**累加语义** ``+=``，经 C++ RPC ``OP_BOX_TO_SLAB``）。
+    """从小盒写回 slab owner（反向，**累加语义** ``+=``，经 C++ RPC ``OP_EXCHANGE_BOX_TO_SLAB``）。
 
     Args:
         session: MPI 轨会话。
@@ -296,10 +297,10 @@ def exchange_box_to_slab(
             )
         items.append(values)
     _status, reply = impl._open(  # type: ignore[attr-defined]
-        ops.OP_BOX_TO_SLAB, [box_offsets, point_owner, point_offset, items]
+        ops.OP_EXCHANGE_BOX_TO_SLAB, [box_offsets, point_owner, point_offset, items]
     )
     slab = np.asarray(reply[0], dtype=np.complex128).reshape(-1)
     total = int(np.prod([int(axis) for axis in slab_shape]))
     if slab.size != total:
-        raise ValueError(f"OP_BOX_TO_SLAB 回复 slab 长度 {slab.size} 与网格点数 {total} 不符")
+        raise ValueError(f"OP_EXCHANGE_BOX_TO_SLAB 回复 slab 长度 {slab.size} 与网格点数 {total} 不符")
     return slab

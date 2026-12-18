@@ -18,6 +18,10 @@
 // FFT 类核在同一 scope 上必须严格串行（独占工作区）。
 namespace adm {
 
+//: Wang mask 径向表单物种元素数上界（防失误/恶意请求触发巨量驻留分配；物理上 nmesh 为 O(10²–10⁴)，
+//: 1M double = 8 MiB/物种，留约 3 个数量级余量，同时把单槽置于 8 GB 显存/19 GB 主机内存预算内）。
+inline constexpr std::size_t MASK_RADIAL_LIMIT = 1u << 20;
+
 class CpuCalculationContext {
 public:
     // 通讯域默认 ctor：MPI 构建借 world，非 MPI 构建 serial 单 rank（T004）。
@@ -346,10 +350,15 @@ public:
     // 备料：逐物种 mask 径向表槽位（`mask_sizes[kappa]` 个 double，零初始化；内容由
     // `PUSH_FIELD(FIELD_MASK_RADIAL, kappa)` 下行）。纯尺寸计算 + Buffer 构造，**不调数值核**；
     // 只要求 setup 之后（槽位定尺不依赖其它备料）；可重入（重建全部槽位，旧内容不保留）。
+    // **旧视图失效语义（ADR-0056 §3.2）**：每次 prepare_mask_radial 都换新 Buffer 槽位，此前
+    // 由 mask_radial(kappa) 取出的 span/视图**立即失效**（不得再读写）；重入后须重新调用
+    // mask_radial(kappa) 取新视图。setup 重建 / clean 同样作废旧槽位与视图（ready 复位）。
+    // mask_sizes[kappa] 须在 [1, MASK_RADIAL_LIMIT]（越界抛 std::invalid_argument）。
     void prepare_mask_radial(std::size_t nspecies, std::span<const std::size_t> mask_sizes);
     bool mask_radial_ready() const noexcept;
     std::size_t mask_radial_nspecies() const noexcept;
-    // 逐物种径向表视图（`kappa` 越界为调用方错误；长度 = `mask_sizes[kappa]`）。
+    // 逐物种径向表视图（`kappa` 越界为调用方错误；长度 = `mask_sizes[kappa]`；视图寿命只在
+    // 下次 prepare_mask_radial / setup / clean 之前有效）。
     std::span<double> mask_radial(std::size_t kappa = 0) noexcept;
     std::span<const double> mask_radial(std::size_t kappa = 0) const noexcept;
 

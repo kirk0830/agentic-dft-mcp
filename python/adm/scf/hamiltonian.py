@@ -369,10 +369,13 @@ def hpsi_kb_blocks(
     :func:`hpsi_kb`（全矩阵）逐位相同；多块时块内累加序相同、跨块相加序不同（数学等价，差在
     末 ulp）。存储 ``O(ng·rank + Σ rank_κ²)``，**不构造 ng×ng**。
 
-    ``becp_input`` 是**注入缝**（wave-18/A3，ADR-0058 D1 Layer 4a）：becp 显式入参的先例是
-    应力链 :func:`calc_stress_nonlocal`（``hpsi_kb`` 已算过并归一过的 becp 作为输入，避免重复
-    计算）；小盒路径（:func:`adm.scf.atom_box.hpsi_with_small_box_vkb`）用它把实空间小盒投影
-    ``⟨β_i|ψ⟩`` 塞进既有收缩，``C·becp`` 与 ``P·x/Ω`` 两步一字不改。
+    ``becp_input`` 是**注入缝**（wave-18/A3，ADR-0058 D1 Layer 4a；ADR-0060 D9 去布尔路由）：
+    becp 显式入参的先例是应力链 :func:`calc_stress_nonlocal`（``hpsi_kb`` 已算过并归一过的 becp
+    作为输入，避免重复计算）；小盒路径（:func:`adm.scf.atom_box.hpsi_with_small_box_vkb`）用它
+    把实空间小盒投影 ``⟨β_i|ψ⟩`` 塞进既有收缩，``C·becp`` 与 ``P·x/Ω`` 两步一字不改。
+    行为由数据存在性单维导出（无布尔旗标）：``None`` = 内部计算 ``P†ψ``（默认路径逐位不变）；
+    给出数组 = 注入。非法组合（形状非 ``(nbands, rank)``，单带一维入参除外）显式抛
+    ``ValueError``（见 :func:`_as_becp_input`），分支闭合不留未定义支。
 
     Args
         coefficients: (nbands, ng) 或 (ng,) 球内系数。

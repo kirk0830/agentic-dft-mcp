@@ -57,8 +57,12 @@ void expose_math(py::module_& scope) {
             [](const CubicSpline1D& self, const py::handle& x_new) {
                 const std::span<const double> query = read_vector(x_new, "x_new");
                 py::array_t<double> result = zeroed_array<double>(query.size());
-                self.evaluate_batch(query,
-                                    mutable_flat_span<double>(result, "result", query.size()));
+                const std::span<double> output =
+                    mutable_flat_span<double>(result, "result", query.size());
+                {
+                    py::gil_scoped_release release;
+                    self.evaluate_batch(query, output);
+                }
                 return result;
             },
             py::arg("x_new"), "在 x_new（1-D float64）处批量求值，返回同长 float64 数组。")
@@ -86,7 +90,10 @@ void expose_math(py::module_& scope) {
                     outputs.emplace_back(
                         mutable_flat_span<double>(arrays.back(), "result", query.size()));
                 }
-                self.evaluate_vector_batch(query, outputs);
+                {
+                    py::gil_scoped_release release;
+                    self.evaluate_vector_batch(query, outputs);
+                }
                 py::list result;
                 for (py::array_t<double>& array : arrays) {
                     result.append(std::move(array));
@@ -121,8 +128,12 @@ void expose_math(py::module_& scope) {
                     throw py::value_error("x_new / y_new / z_new 须同长");
                 }
                 py::array_t<double> result = zeroed_array<double>(query_x.size());
-                self.evaluate_batch(query_x, query_y, query_z,
-                                    mutable_flat_span<double>(result, "result", query_x.size()));
+                const std::span<double> output =
+                    mutable_flat_span<double>(result, "result", query_x.size());
+                {
+                    py::gil_scoped_release release;
+                    self.evaluate_batch(query_x, query_y, query_z, output);
+                }
                 return result;
             },
             py::arg("x_new"), py::arg("y_new"), py::arg("z_new"),

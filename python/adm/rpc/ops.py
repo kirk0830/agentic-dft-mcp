@@ -53,7 +53,9 @@ OP_PREPARE_KB_PWPROJ = 0x010A
 #: ``PUSH_FIELD(FIELD_MASK_RADIAL, kappa)`` 下行（无独立 push op）。
 OP_PREPARE_MASK_RADIAL = 0x0130
 
-# ---- 热点原语（0x02xx） ----------------------------------------------------------
+# ---- 服务端原语（0x02xx）：数值热点 + 序列打包 + 纯通信交换 -------------------------
+# 段语义与 C++ `include/adm/rpc/ops.h` 镜像：0x02xx 为不访问驻留场的服务端原语（数值热点、
+# 批量序列打包、slab ↔ 小盒纯通信交换）；数据平面 0x03xx 专指驻留场 FETCH/PUSH。
 OP_EIGENSOLVE = 0x0200
 OP_HPSI = 0x0201
 OP_RAYLEIGH_RITZ = 0x0202
@@ -84,13 +86,14 @@ OP_KB_FROM_PWPROJ = 0x0213
 #: 数据平面）；子调用遇服务端语义拒绝（status ≥ 0x0100）即停手（后续子调用不执行），失败子回复
 #: 留在 RESULTS 尾。内核枚举非 OK（status ≤ 6）是**结果**不是失败，继续执行。
 OP_EXEC_SEQUENCE = 0x0220
-#: wave-18/B1（ADR-0058 D4 阶段 B）：slab ↔ 原子小盒的跨 rank 数据交换（C++ free function
-#: ``adm.parallel.exchange_slab_to_box`` / ``exchange_box_to_slab`` 的 RPC 面；内部只用 comm_ops
-#: 的 alltoallv）。请求 = ``[box_offsets i64, point_owner i32, point_offset i64, 操作数]``：
-#: ``OP_SLAB_TO_BOX`` 操作数是全局 slab（explicit complex128 输入），回复逐盒 ragged；
-#: ``OP_BOX_TO_SLAB`` 操作数是逐盒 ragged 场值，回复单个全局 slab 数组（density 布局，累加语义）。
-OP_SLAB_TO_BOX = 0x0230
-OP_BOX_TO_SLAB = 0x0231
+#: wave-18/B1（ADR-0058 D4 阶段 B；ADR-0060 D6 还原 B1 卡契约名）：slab ↔ 原子小盒的跨 rank
+#: 数据交换（C++ free function ``adm.parallel.exchange_slab_to_box`` / ``exchange_box_to_slab``
+#: 的 RPC 面；内部只用 comm_ops 的 alltoallv）。请求 = ``[box_offsets i64, point_owner i32,
+#: point_offset i64, 操作数]``：``OP_EXCHANGE_SLAB_TO_BOX`` 操作数是全局 slab（explicit
+#: complex128 输入），回复逐盒 ragged；``OP_EXCHANGE_BOX_TO_SLAB`` 操作数是逐盒 ragged 场值，
+#: 回复单个全局 slab 数组（density 布局，累加语义）。
+OP_EXCHANGE_SLAB_TO_BOX = 0x0230
+OP_EXCHANGE_BOX_TO_SLAB = 0x0231
 
 # ---- 数据平面（0x03xx） ----------------------------------------------------------
 OP_FETCH_METADATA = 0x0300
@@ -224,8 +227,8 @@ REQUEST_SCHEMA: dict[int, tuple[str, ...]] = {
     # wave-17：批量序列（1 个 SEQUENCE 字段承载全部子请求）。
     OP_EXEC_SEQUENCE: (SEQUENCE,),
     # wave-18/B1：slab ↔ 小盒交换（前 3 字段 = 全局计划表；第 4 字段按方向不同）。
-    OP_SLAB_TO_BOX: (ARRAY, ARRAY, ARRAY, ARRAY),
-    OP_BOX_TO_SLAB: (ARRAY, ARRAY, ARRAY, RAGGED),
+    OP_EXCHANGE_SLAB_TO_BOX: (ARRAY, ARRAY, ARRAY, ARRAY),
+    OP_EXCHANGE_BOX_TO_SLAB: (ARRAY, ARRAY, ARRAY, RAGGED),
     OP_FETCH_METADATA: (),
     OP_FETCH_FIELD: (U16, I32),
     OP_PUSH_FIELD: (U16, I32, RAGGED),
@@ -271,8 +274,8 @@ REPLY_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_FETCH_FIELD: (RAGGED,),
     OP_PUSH_FIELD: (),
     # wave-18/B1：slab→box 回复逐盒 ragged；box→slab 回复单个全局 slab 数组。
-    OP_SLAB_TO_BOX: (RAGGED,),
-    OP_BOX_TO_SLAB: (ARRAY,),
+    OP_EXCHANGE_SLAB_TO_BOX: (RAGGED,),
+    OP_EXCHANGE_BOX_TO_SLAB: (ARRAY,),
 }
 
 

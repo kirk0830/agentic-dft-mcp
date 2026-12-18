@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <stdexcept>
 
 #include "adm/fft/fft_kernel.h"
 #include "adm/parallel/comm_ops.h"
@@ -110,7 +111,7 @@ void hpsi_kb(const CommunicationDomain& cd, std::span<const std::complex<double>
              std::span<const std::size_t> kb_coupling_offsets, double volume,
              std::span<std::complex<double>> result, std::span<std::complex<double>> kb_overlap,
              std::span<std::complex<double>> kb_projected,
-             std::span<const std::complex<double>> becp_input, bool becp_is_input) {
+             std::span<const std::complex<double>> becp_input) {
     assert(nband == 0 || coefficients.size() % nband == 0);
     const std::size_t ng = nband == 0 ? 0 : coefficients.size() / nband;
     assert(result.size() == coefficients.size() && "输出须与系数同形");
@@ -119,20 +120,38 @@ void hpsi_kb(const CommunicationDomain& cd, std::span<const std::complex<double>
            "C 须为逐物种块对角：块 κ 为 (rank_κ, rank_κ) 行主序 + 块偏移首尾相接至 kb_rank");
     assert(kb_overlap.size() >= kb_rank && "becp scratch 须至少 rank 长");
     assert(kb_projected.size() >= kb_rank && "C·becp scratch 须至少 rank 长");
-    assert((!becp_is_input || becp_input.size() == nband * kb_rank) &&
-           "注入 becp 须为 (nband, rank) 行主序");
     assert(volume > 0.0 && "体积必须为正（1/Ω 只在 KB 项乘一次）");
+
+    // D9/D10：注入缝由 becp_input 数据存在性单维导出（空 = 内部计算；非空 = 注入）。
+    // 非法组合（非空但尺寸不符，含 kb_rank == 0 的非空输入）显式拒绝（运行时校验，release 生效）。
+    const bool inject_becp = !becp_input.empty();
+    if (inject_becp && becp_input.size() != nband * kb_rank) {
+        throw std::invalid_argument(
+            "hpsi_kb: becp_input 非空时须为 (nband, rank) 行主序（空 span = 内部计算 P†ψ）");
+    }
 
     // rank == 0（无投影子）与 nband == 0 都是"没有 KB 项"，两项都不必进循环。
     if (nband == 0 || kb_rank == 0) {
         return;
     }
 
+    // rank 一致性可执行校验：注入缝是集合语义，各 rank 必须同为空/同非空（否则半集合 allreduce
+    // 死锁）。默认空路径上 sum_inject 恒 0（多一次 1 元素标量 allreduce，不改变任何数值）。
+    {
+        const std::int32_t local_inject = inject_becp ? 1 : 0;
+        std::int32_t sum_inject = 0;
+        allreduce(cd, &local_inject, &sum_inject, 1);
+        if (sum_inject != 0 && sum_inject != static_cast<std::int32_t>(cd.size())) {
+            throw std::runtime_error(
+                "hpsi_kb: 各 rank 的 becp_input 空/非空不一致（注入缝须全 rank 同一分支）");
+        }
+    }
+
     const double inverse_volume = 1.0 / volume;
     for (std::size_t ib = 0; ib < nband; ++ib) {
         const std::complex<double>* band = coefficients.data() + ib * ng;
         std::complex<double>* band_out = result.data() + ib * ng;
-        if (becp_is_input) {
+        if (inject_becp) {
             // 注入缝（ADR-0058 D1 Layer 4a）：调用方已给全局 becp ⇒ 跳过 P†ψ 与全归约（唯一通信）。
             // 拷进 kb_overlap 保持「kb_overlap = 全归约后 becp」的既有输出语义（C·becp 仍从它读，
             // stress/forces 链也照旧消费它）；C·becp 与 P·x/Ω 两步一字不改。

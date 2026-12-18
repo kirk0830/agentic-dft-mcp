@@ -1775,6 +1775,11 @@ void CpuCalculationContext::prepare_mask_radial(std::size_t nspecies,
             throw std::invalid_argument("prepare_mask_radial: 物种 " + std::to_string(kappa) +
                                         " 的 mask 径向表长度至少为 1");
         }
+        if (mask_sizes[kappa] > MASK_RADIAL_LIMIT) {
+            throw std::invalid_argument("prepare_mask_radial: 物种 " + std::to_string(kappa) +
+                                        " 的 mask 径向表长度超出上界 " +
+                                        std::to_string(MASK_RADIAL_LIMIT));
+        }
     }
     std::vector<Buffer<double>> slots;
     slots.reserve(nspecies);

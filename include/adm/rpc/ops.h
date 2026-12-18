@@ -62,7 +62,12 @@ inline constexpr std::uint32_t OP_PREPARE_KB_PWPROJ = 0x010Au;
 //: 内容由 `PUSH_FIELD(FIELD_MASK_RADIAL, kappa)` 下行（无独立 push op）。
 inline constexpr std::uint32_t OP_PREPARE_MASK_RADIAL = 0x0130u;
 
-// ---- 热点原语（0x02xx） ----------------------------------------------------------
+// ---- 服务端原语（0x02xx）：数值热点 + 序列打包 + 纯通信交换 -------------------------
+// 段语义裁定（ADR-0060 D7，wave-21/R1）：0x02xx 是**不访问驻留场的服务端原语**段——
+// 数值热点（0x0200..0x0213）、批量序列打包（OP_EXEC_SEQUENCE 0x0220）与 slab↔小盒纯通信
+// 交换（0x0230/0x0231）同属服务层；数据平面 0x03xx 专指驻留场 FETCH/PUSH（经 field_io 场表）。
+// 故 exchange op 虽由 `server/field_io.cpp` 承载实现（需 context 密度划分），语义仍归本段；
+// wire 码 0x0230/0x0231 为 B1 冻结合同，不搬迁（迁段会破坏双端 wire 契约）。
 inline constexpr std::uint32_t OP_EIGENSOLVE = 0x0200u;
 inline constexpr std::uint32_t OP_HPSI = 0x0201u;
 inline constexpr std::uint32_t OP_RAYLEIGH_RITZ = 0x0202u;
@@ -95,17 +100,16 @@ inline constexpr std::uint32_t OP_KB_FROM_PWPROJ = 0x0213u;
 //: 数据平面）；子调用遇服务端语义拒绝（status >= 0x0100）即停手（后续子调用不执行），失败子
 //: 回复留在 RESULTS 尾。内核枚举非 OK（status <= 6）是结果不是失败，继续执行。
 inline constexpr std::uint32_t OP_EXEC_SEQUENCE = 0x0220u;
-//: wave-18/B1（ADR-0058 D4 阶段 B）：slab ↔ 原子小盒的跨 rank 数据交换原语（调
-//: `adm/parallel/box_exchange.h` 的 `exchange_slab_to_box` / `exchange_box_to_slab`；内部只用
-//: comm_ops 的 `alltoallv` + T005 密度划分 + 计划表）。逻辑归数据平面（`server/field_io.*`），
-//: 不是数值核（wire 码 0x0230/0x0231 是协议唯一契约；名义「exchange」由 op 语义承载，标识符
-//: 受 RULES §3 下划线 ≤3 硬限约束）。请求 = `[box_offsets i64, point_owner i32,
-//: point_offset i64, 操作数]`：`OP_SLAB_TO_BOX` 的操作数是全局 slab（explicit complex128 输入
-//: 操作数，P>1 走 rank 序分段整块），回复 = 逐盒 ragged（全盒拼接，值 = 每盒格点上的实空间场）；
-//: `OP_BOX_TO_SLAB` 的操作数是逐盒 ragged 场值，回复 = 单个 complex128 数组（全局 slab，
-//: density 布局，累加语义）。
-inline constexpr std::uint32_t OP_SLAB_TO_BOX = 0x0230u;
-inline constexpr std::uint32_t OP_BOX_TO_SLAB = 0x0231u;
+//: wave-18/B1（ADR-0058 D4 阶段 B；ADR-0060 D6 还原 B1 卡契约名）：slab ↔ 原子小盒的跨 rank
+//: 数据交换原语（调 `adm/parallel/box_exchange.h` 的 `exchange_slab_to_box` /
+//: `exchange_box_to_slab`；内部只用 comm_ops 的 `alltoallv` + T005 密度划分 + 计划表；纯通信
+//: 零数值，实现位于 `server/field_io.*`）。请求 = `[box_offsets i64, point_owner i32,
+//: point_offset i64, 操作数]`：`OP_EXCHANGE_SLAB_TO_BOX` 的操作数是全局 slab（explicit
+//: complex128 输入操作数，P>1 走 rank 序分段整块），回复 = 逐盒 ragged（全盒拼接，值 = 每盒
+//: 格点上的实空间场）；`OP_EXCHANGE_BOX_TO_SLAB` 的操作数是逐盒 ragged 场值，回复 = 单个
+//: complex128 数组（全局 slab，density 布局，累加语义）。
+inline constexpr std::uint32_t OP_EXCHANGE_SLAB_TO_BOX = 0x0230u;
+inline constexpr std::uint32_t OP_EXCHANGE_BOX_TO_SLAB = 0x0231u;
 
 // ---- 数据平面（0x03xx） ----------------------------------------------------------
 inline constexpr std::uint32_t OP_FETCH_METADATA = 0x0300u;

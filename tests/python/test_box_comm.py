@@ -13,9 +13,9 @@
    的驻留回读逐位一致；未备料/物种越界/长度不符的可恢复拒绝；wire 码值与字段 schema
    跟卡面钉死（golden 帧语料在 ``tests/python/test_rpc_codec.py`` 覆盖）。
 
-**协议名与卡面**：wire 数值与卡面一致（``OP_SLAB_TO_BOX`` 0x0230 / ``OP_BOX_TO_SLAB``
-0x0231 / ``OP_PREPARE_MASK_RADIAL`` 0x0130 / ``FIELD_MASK_RADIAL`` 0x0030）；C++/Python
-标识符按 RULES §3「下划线 ≤ 3」硬限取短名（``OP_SLAB_TO_BOX`` 即卡面 ``OP_EXCHANGE_SLAB_TO_BOX``）。
+**协议名与卡面**：wire 数值与卡面一致（``OP_EXCHANGE_SLAB_TO_BOX`` 0x0230 /
+``OP_EXCHANGE_BOX_TO_SLAB`` 0x0231 / ``OP_PREPARE_MASK_RADIAL`` 0x0130 /
+``FIELD_MASK_RADIAL`` 0x0030）；op 名按 ADR-0060 D6 还原为 B1 卡契约名（双端同步）。
 
 **C++ 布局口径**（独立参考函数的依据）：密度实空间缓冲 z 外层、平面内 x 最快（``flat =
 z·nx·ny + iy·nx + ix``）；``AtomBox.grid_indices`` 是 numpy C-order（z 最快，
@@ -262,6 +262,56 @@ def test_serial_binding_exchange_matches_dense_reference() -> None:
     np.testing.assert_allclose(accumulated, expected, rtol=0, atol=TOL)
 
 
+def test_serial_binding_rejects_invalid_plan() -> None:
+    """直接绑定路径运行时计划校验：错误计划一律 ValueError（不越界读写，release 也生效）。"""
+    shape = (6, 6, 8)
+    boxes = _two_overlapping_boxes(shape)
+    partition = _density_partition(shape, 1, 0)
+    plan = build_box_communication_plan(boxes, partition, 0, 1, shape)
+    domain = parallel_binding.CommunicationDomain()
+    npt = int(np.prod(shape))
+    npoint = int(plan.box_offsets[-1])
+    slab = np.zeros(npt, dtype=np.complex128)
+    box_buffer = np.zeros(npoint, dtype=np.complex128)
+    accumulated = np.zeros(npt, dtype=np.complex128)
+
+    bad_offset = plan.point_offset.copy()
+    bad_offset[0] = npt  # >= owner slab 长度 ⇒ 越界计划
+    bad_plan = parallel_binding.BoxCommunicationPlan(plan.point_owner, bad_offset)
+    with pytest.raises(ValueError):
+        parallel_binding.exchange_slab_to_box(
+            domain, partition, bad_plan, slab, box_buffer, plan.box_offsets
+        )
+    with pytest.raises(ValueError):
+        parallel_binding.exchange_box_to_slab(
+            domain, partition, bad_plan, box_buffer, plan.box_offsets, accumulated
+        )
+
+    bad_offsets = plan.box_offsets.copy()
+    bad_offsets[-1] += 1  # 末项 != 点数 ⇒ 前缀和/点数不自洽
+    with pytest.raises(ValueError):
+        parallel_binding.exchange_slab_to_box(
+            domain, partition, parallel_binding.BoxCommunicationPlan(
+                plan.point_owner, plan.point_offset
+            ), slab, box_buffer, bad_offsets
+        )
+
+    bad_owner = plan.point_owner.copy()
+    bad_owner[0] = 1  # nrank=1 ⇒ owner 越界
+    bad_owner_plan = parallel_binding.BoxCommunicationPlan(bad_owner, plan.point_offset)
+    with pytest.raises(ValueError):
+        parallel_binding.exchange_box_to_slab(
+            domain, partition, bad_owner_plan, box_buffer, plan.box_offsets, accumulated
+        )
+
+    with pytest.raises(ValueError):  # 操作数长度不符（既有 const_flat_span 界检查）
+        parallel_binding.exchange_slab_to_box(
+            domain, partition, parallel_binding.BoxCommunicationPlan(
+                plan.point_owner, plan.point_offset
+            ), slab, box_buffer[:-1], plan.box_offsets
+        )
+
+
 # --------------------------------------------------------------------------- 2/3. 真 server
 
 
@@ -437,11 +487,16 @@ def test_wire_constants_and_schemas_match_card() -> None:
     """wire 码值与 per-op 字段 schema（golden 帧语料与之同源）。"""
     assert ops.OP_PREPARE_MASK_RADIAL == 0x0130
     assert ops.FIELD_MASK_RADIAL == 0x0030
-    assert ops.OP_SLAB_TO_BOX == 0x0230
-    assert ops.OP_BOX_TO_SLAB == 0x0231
+    assert ops.OP_EXCHANGE_SLAB_TO_BOX == 0x0230
+    assert ops.OP_EXCHANGE_BOX_TO_SLAB == 0x0231
     assert ops.REQUEST_SCHEMA[ops.OP_PREPARE_MASK_RADIAL] == (ops.U32, ops.RAGGED)
     assert ops.REPLY_SCHEMA[ops.OP_PREPARE_MASK_RADIAL] == ()
-    assert ops.REQUEST_SCHEMA[ops.OP_SLAB_TO_BOX] == (ops.ARRAY,) * 4
-    assert ops.REPLY_SCHEMA[ops.OP_SLAB_TO_BOX] == (ops.RAGGED,)
-    assert ops.REQUEST_SCHEMA[ops.OP_BOX_TO_SLAB] == (ops.ARRAY, ops.ARRAY, ops.ARRAY, ops.RAGGED)
-    assert ops.REPLY_SCHEMA[ops.OP_BOX_TO_SLAB] == (ops.ARRAY,)
+    assert ops.REQUEST_SCHEMA[ops.OP_EXCHANGE_SLAB_TO_BOX] == (ops.ARRAY,) * 4
+    assert ops.REPLY_SCHEMA[ops.OP_EXCHANGE_SLAB_TO_BOX] == (ops.RAGGED,)
+    assert ops.REQUEST_SCHEMA[ops.OP_EXCHANGE_BOX_TO_SLAB] == (
+        ops.ARRAY,
+        ops.ARRAY,
+        ops.ARRAY,
+        ops.RAGGED,
+    )
+    assert ops.REPLY_SCHEMA[ops.OP_EXCHANGE_BOX_TO_SLAB] == (ops.ARRAY,)

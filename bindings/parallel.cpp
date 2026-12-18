@@ -4,6 +4,7 @@
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -58,6 +59,18 @@ std::size_t slab_elements_of(const CommunicationDomain& comm,
                               "且 nplane_per_rank 表宽 = nrank）");
     }
     return slab_part.nplane_per_rank[rank] * slab_part.ns_total;
+}
+
+// Python 直接绑定路径的运行时计划校验（release 构建也生效；复用既有 noexcept 校验 free function，
+// 不另写一套）。box_exchange 内部只剩 assert；直接绑定必须在这里挡掉越界计划，而不是让
+// wfn_slab[plan.point_offset[p]] 越界读写。
+void require_valid_box_plan(const FftGridRankPartition& slab_part, const BoxCommunicationPlan& plan,
+                            std::span<const std::size_t> box_offsets, const char* what) {
+    if (!is_box_plan_valid(plan, slab_part, box_offsets)) {
+        throw py::value_error(std::string(what) +
+                              " 计划与密度划分不自洽（box_offsets 须为 0 起前缀和且末项等于点数；"
+                              "point_owner 值域 [0, nrank)；point_offset 须小于 owner slab 长度）");
+    }
 }
 
 } // namespace
@@ -179,7 +192,11 @@ void expose_parallel(py::module_& scope) {
             std::span<std::complex<double>> buffer = mutable_flat_span<std::complex<double>>(
                 box_buffer, "box_buffer", plan.point_owner.size());
             const std::vector<std::size_t> offsets = size_values(box_offsets, "box_offsets");
-            exchange_slab_to_box(comm, slab_part, plan, slab, buffer, offsets);
+            require_valid_box_plan(slab_part, plan, offsets, "exchange_slab_to_box");
+            {
+                py::gil_scoped_release release;
+                exchange_slab_to_box(comm, slab_part, plan, slab, buffer, offsets);
+            }
         },
         py::arg("comm"), py::arg("slab_part"), py::arg("plan"), py::arg("wfn_slab"),
         py::arg("box_buffer"), py::arg("box_offsets"),
@@ -198,7 +215,11 @@ void expose_parallel(py::module_& scope) {
             const std::size_t local = slab_elements_of(comm, slab_part);
             std::span<std::complex<double>> slab =
                 mutable_flat_span<std::complex<double>>(wfn_slab, "wfn_slab", local);
-            exchange_box_to_slab(comm, slab_part, plan, buffer, offsets, slab);
+            require_valid_box_plan(slab_part, plan, offsets, "exchange_box_to_slab");
+            {
+                py::gil_scoped_release release;
+                exchange_box_to_slab(comm, slab_part, plan, buffer, offsets, slab);
+            }
         },
         py::arg("comm"), py::arg("slab_part"), py::arg("plan"), py::arg("box_buffer"),
         py::arg("box_offsets"), py::arg("wfn_slab"),

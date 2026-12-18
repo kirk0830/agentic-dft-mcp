@@ -241,7 +241,7 @@ def _cases() -> list[dict]:
         # wave-18/B1：slab ↔ 小盒交换（计划三张全局表 + 操作数）。两盒（2 点 / 1 点）。
         _request(
             "slab_to_box_request",
-            ops.OP_SLAB_TO_BOX,
+            ops.OP_EXCHANGE_SLAB_TO_BOX,
             [
                 _i64([0, 2, 3]),
                 _i32([0, 1, 0]),
@@ -251,7 +251,7 @@ def _cases() -> list[dict]:
         ),
         _request(
             "box_to_slab_request",
-            ops.OP_BOX_TO_SLAB,
+            ops.OP_EXCHANGE_BOX_TO_SLAB,
             [
                 _i64([0, 2, 3]),
                 _i32([0, 1, 0]),
@@ -300,12 +300,12 @@ def _cases() -> list[dict]:
         # wave-18/B1：slab→box 回复逐盒 ragged；box→slab 回复单个全局 slab 数组。
         _reply(
             "slab_to_box_reply",
-            ops.OP_SLAB_TO_BOX,
+            ops.OP_EXCHANGE_SLAB_TO_BOX,
             [[_c128([1.0 + 0.0j, 2.0 + 1.0j]), _c128([-0.5 + 0.5j])]],
         ),
         _reply(
             "box_to_slab_reply",
-            ops.OP_BOX_TO_SLAB,
+            ops.OP_EXCHANGE_BOX_TO_SLAB,
             [_c128([1.0 + 0.0j, 2.0 + 1.0j, -0.5 + 0.5j, 3.0 - 2.0j])],
         ),
         _reply(
