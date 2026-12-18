@@ -1,4 +1,4 @@
-"""MCP server 装配：把 57 个 tool 注册到一个 :class:`fastmcp.FastMCP`（ADR-0042 D1/D2）。
+"""MCP server 装配：把 58 个 tool 注册到一个 :class:`fastmcp.FastMCP`（ADR-0042 D1/D2）。
 
 产品形态（F-ORCH / ADR-0021）：**agent 一轮一轮亲自编排**，server 只暴露原语。故本文件**没有**
 SCF 流程：它只做三件事——建 server、按族注册 tool（描述取目标原语 docstring，单一来源）、跑 stdio。
@@ -100,6 +100,7 @@ from . import (
     _tools_numeric,
     _tools_performance,
     _tools_prep,
+    _tools_sequence,
     _tools_session,
     _tools_skill,
     _tools_symmetry,
@@ -258,6 +259,11 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
         Session.allocate_stress,
         ("calc_stress",),
         "core",
+    ),
+    # ---- 批量执行（录制-重放 PoC；core 组） ----
+    "execute_sequence": (
+        _tools_sequence.execute_sequence, _tools_sequence.execute_sequence,
+        ("session_status", "inspect_field"), "core",
     ),
     # ---- 算符表达式（会话状态；ADR-0046 D2；expression 组） ----
     "edit_operator_expression": (
@@ -514,7 +520,7 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
 #: tool 面清单（顺序即注册顺序；测试与文档都用它当"清单一致"的判据）。
 TOOL_NAMES: tuple[str, ...] = tuple(_SPEC)
 
-#: tool 数（57 = 54 个分 8 组的原语 tool + submit_feedback + select_stage + list_tools_paged，
+#: tool 数（58 = 55 个分 8 组的原语 tool + submit_feedback + select_stage + list_tools_paged，
 #: 后三枚无组、始终可见）。导航 tool ``select_tool_group`` 不在 _SPEC。
 TOOL_COUNT = len(TOOL_NAMES)
 
@@ -531,7 +537,7 @@ _HIDDEN_GROUPS: frozenset[str] = frozenset(set(_visibility.GROUPS) - {"core"})
 
 
 def register(mcp: Any) -> None:
-    """把 57 个 tool + 始终可见的导航 tool 挂到 ``mcp``（:class:`fastmcp.FastMCP`）。"""
+    """把 58 个 tool + 始终可见的导航 tool 挂到 ``mcp``（:class:`fastmcp.FastMCP`）。"""
     from fastmcp import Context
     from fastmcp.tools import Tool
 

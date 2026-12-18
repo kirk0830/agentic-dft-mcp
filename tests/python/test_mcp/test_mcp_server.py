@@ -67,7 +67,7 @@ def test_tools_list_matches_tool_names() -> None:
     tools = _run(scenario)
     # pytestmark 的 enable_all_groups fixture 让 server 看全量 tool 面：55 个 _SPEC tool +
     # 始终可见的 select_tool_group。
-    assert len(tools) == TOOL_COUNT + 1 == 58
+    assert len(tools) == TOOL_COUNT + 1 == 59
     assert tuple(tool.name for tool in tools) == TOOL_NAMES + ("select_tool_group",)
     # run_scf 是冻结 oracle、fill_forces_staging 是内部组合：都不在 tool 面上（ADR-0042 D2 折叠裁决）。
     names = {tool.name for tool in tools}

@@ -107,7 +107,7 @@ TWO_ROUND_CONTRACT = {
 FROZEN_TOOLS = (
     "init_session", "list_sessions", "session_status", "setup", "clean", "close",
     "allocate_eigensolve", "allocate_kb", "allocate_rho", "allocate_potential",
-    "allocate_forces", "allocate_stress", "edit_operator_expression", "save_mod", "load_mod",
+    "allocate_forces", "allocate_stress", "execute_sequence", "edit_operator_expression", "save_mod", "load_mod",
     "list_mods", "read_upf",
     "make_mp_kmesh", "generate_gbas_k", "estimate_nbands", "calc_vnn", "calc_symmetry_ops",
     "eigensolve", "hpsi", "rayleigh_ritz", "accept_wfc", "rho_from_wfc", "potential_grid",

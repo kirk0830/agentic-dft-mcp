@@ -43,7 +43,7 @@ from mcp.client.stdio import StdioServerParameters  # noqa: E402
 EXPECTED_VERSION = "0.1.0"
 
 #: 默认暴露的 tool 数（ADR-0057：core 组 12 + 始终可见的 select_tool_group）。
-DEFAULT_TOOL_COUNT = 16
+DEFAULT_TOOL_COUNT = 17
 
 
 def _distribution() -> metadata.Distribution:
@@ -109,14 +109,14 @@ def test_entry_script_handshake_and_tool_list() -> None:
     assert version == EXPECTED_VERSION
     # 默认只暴露 core 组 12 个 + 始终可见的 submit_feedback + 导航 tool；
     # 解锁全部组后才是 55 个 _SPEC tool + 导航。
-    assert len(default_names) == DEFAULT_TOOL_COUNT == 16
-    assert tuple(default_names) == TOOL_NAMES[:12] + (
+    assert len(default_names) == DEFAULT_TOOL_COUNT == 17
+    assert tuple(default_names) == TOOL_NAMES[:13] + (
         "submit_feedback",
         "select_stage",
         "list_tools_paged",
         "select_tool_group",
     )
-    assert len(unlocked_names) == TOOL_COUNT + 1 == 58
+    assert len(unlocked_names) == TOOL_COUNT + 1 == 59
     assert tuple(unlocked_names) == TOOL_NAMES + ("select_tool_group",)
     # 一次真 agent 调用：返回值是自描述 metadata（不是裸标量），证明子进程里装了真东西。
     assert record["schema_version"] == "1"
