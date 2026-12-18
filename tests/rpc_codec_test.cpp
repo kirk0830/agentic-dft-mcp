@@ -62,6 +62,10 @@ struct ExpectField {
     ExpectArray array;
     std::uint64_t item_count = 0;
     std::vector<ExpectArray> items;
+    //: wave-17：SEQUENCE 的逐项子 op 码（与 `blobs` 同长）；RESULTS 留空。
+    std::vector<std::uint32_t> codes;
+    //: SEQUENCE 的逐项子 payload / RESULTS 的逐项子回复字节块（manifest `blob` 行）。
+    std::vector<std::vector<std::uint8_t>> blobs;
 };
 
 struct ExpectCase {
@@ -229,6 +233,37 @@ ExpectArray parse_array(std::istringstream& stream) {
     return array;
 }
 
+//: 十六进制半字节值（manifest `blob` 行的十六进制解码）。
+int nibble_value(char symbol) {
+    if (symbol >= '0' && symbol <= '9') {
+        return symbol - '0';
+    }
+    if (symbol >= 'a' && symbol <= 'f') {
+        return 10 + (symbol - 'a');
+    }
+    if (symbol >= 'A' && symbol <= 'F') {
+        return 10 + (symbol - 'A');
+    }
+    manifest_reject(std::string("非法十六进制字符: ") + symbol);
+}
+
+//: manifest `blob` 令牌 → 字节块（`-` = 空字节块，与生成器同约定）。
+std::vector<std::uint8_t> parse_bytes(const std::string& token) {
+    if (token == "-") {
+        return {};
+    }
+    if (token.size() % 2 != 0) {
+        manifest_reject("blob 十六进制串长度必须为偶数: " + token);
+    }
+    std::vector<std::uint8_t> bytes;
+    bytes.reserve(token.size() / 2);
+    for (std::size_t index = 0; index < token.size(); index += 2) {
+        bytes.push_back(static_cast<std::uint8_t>((nibble_value(token[index]) << 4) |
+                                                  nibble_value(token[index + 1])));
+    }
+    return bytes;
+}
+
 ExpectField parse_field(std::istringstream& stream) {
     ExpectField field;
     stream >> field.kind;
@@ -240,7 +275,7 @@ ExpectField parse_field(std::istringstream& stream) {
         field.array = parse_array(stream);
     } else if (field.kind == "optional_none") {
         // None 哨兵：无附加字段。
-    } else if (field.kind == "ragged") {
+    } else if (field.kind == "ragged" || field.kind == "sequence" || field.kind == "results") {
         stream >> field.item_count;
     } else if (field.kind == "f64") {
         stream >> field.real;
@@ -309,6 +344,26 @@ std::vector<ExpectCase> parse_manifest(const std::string& path) {
                 manifest_reject("item 出现在 field 之前");
             }
             current.fields.back().items.push_back(parse_array(stream));
+        } else if (word == "blob") {
+            // wave-17：blob 只跟随 sequence（<op 十六进制> <payload 十六进制>）或 results。
+            if (current.fields.empty()) {
+                manifest_reject("blob 出现在 field 之前");
+            }
+            ExpectField& field = current.fields.back();
+            if (field.kind == "sequence") {
+                std::string op_token;
+                std::string payload_token;
+                stream >> op_token >> payload_token;
+                field.codes.push_back(
+                    static_cast<std::uint32_t>(std::stoul(op_token, nullptr, 16)));
+                field.blobs.push_back(parse_bytes(payload_token));
+            } else if (field.kind == "results") {
+                std::string payload_token;
+                stream >> payload_token;
+                field.blobs.push_back(parse_bytes(payload_token));
+            } else {
+                manifest_reject("blob 只能跟随 sequence/results 字段: " + line);
+            }
         } else {
             manifest_reject("未识别行: " + line);
         }
@@ -400,6 +455,26 @@ void compare_field(const ExpectField& expected, const adm::FieldValue& actual) {
         EXPECT_EQ(actual.items.size(), expected.item_count);
         for (std::size_t index = 0; index < expected.items.size(); ++index) {
             compare_array(expected.items[index], actual.items[index]);
+        }
+        return;
+    }
+    if (expected.kind == "sequence") {
+        EXPECT_EQ(actual.kind, adm::FieldKind::SEQUENCE);
+        ASSERT_EQ(actual.codes.size(), expected.codes.size());
+        ASSERT_EQ(actual.blobs.size(), expected.blobs.size());
+        EXPECT_EQ(actual.blobs.size(), expected.item_count);
+        for (std::size_t index = 0; index < expected.codes.size(); ++index) {
+            EXPECT_EQ(actual.codes[index], expected.codes[index]);
+            EXPECT_EQ(actual.blobs[index], expected.blobs[index]);
+        }
+        return;
+    }
+    if (expected.kind == "results") {
+        EXPECT_EQ(actual.kind, adm::FieldKind::RESULTS);
+        ASSERT_EQ(actual.blobs.size(), expected.blobs.size());
+        EXPECT_EQ(actual.blobs.size(), expected.item_count);
+        for (std::size_t index = 0; index < expected.blobs.size(); ++index) {
+            EXPECT_EQ(actual.blobs[index], expected.blobs[index]);
         }
         return;
     }
@@ -858,6 +933,116 @@ TEST(RpcCodecErrors, HelloSemantics) {
     const std::vector<adm::FieldValue> legacy_ack{scalar_field(adm::RPC_VERSION), scalar_field(1),
                                                   scalar_field(adm::SERVER_FLAG_ENDIAN_MARKER)};
     EXPECT_THROW(adm::check_hello_ack(legacy_ack), adm::RpcProtocolError);
+}
+
+// ---- wave-17 批量序列（SEQUENCE / RESULTS 字段） ------------------------------------
+TEST(RpcCodecSequence, SequenceWireLayoutAndRoundTrip) {
+    adm::FieldValue sequence;
+    sequence.kind = adm::FieldKind::SEQUENCE;
+    sequence.codes = {adm::OP_ACCEPT_WFC, adm::OP_POTENTIAL_GRID};
+    sequence.blobs = {{0x91u, 0x00u}, {0x90u}};
+    const std::vector<std::uint8_t> encoded = adm::encode_sequence(sequence);
+    // 嵌套定序 array：[op(最小宽度), bin payload]；与 Python encode_sequence 逐字节一致。
+    const std::vector<std::uint8_t> expected{
+        0x92u, 0x92u, 0xCDu, 0x02u, 0x03u, 0xC4u, 0x02u, 0x91u, 0x00u,
+        0x92u, 0xCDu, 0x02u, 0x05u, 0xC4u, 0x01u, 0x90u};
+    EXPECT_EQ(encoded, expected);
+
+    const adm::FieldValue decoded = adm::decode_sequence(encoded);
+    EXPECT_EQ(decoded.kind, adm::FieldKind::SEQUENCE);
+    EXPECT_EQ(decoded.codes, sequence.codes);
+    EXPECT_EQ(decoded.blobs, sequence.blobs);
+    EXPECT_EQ(adm::encode_sequence(decoded), encoded);
+
+    const std::array<adm::FieldValue, 1> fields{sequence};
+    const std::vector<std::uint8_t> payload = adm::encode_payload(adm::OP_EXEC_SEQUENCE, fields);
+    std::vector<std::uint8_t> expected_payload{0x91u};
+    expected_payload.insert(expected_payload.end(), expected.begin(), expected.end());
+    EXPECT_EQ(payload, expected_payload);
+
+    const std::vector<adm::FieldValue> decoded_fields =
+        adm::decode_payload(adm::OP_EXEC_SEQUENCE, payload);
+    ASSERT_EQ(decoded_fields.size(), 1u);
+    EXPECT_EQ(decoded_fields[0].kind, adm::FieldKind::SEQUENCE);
+    EXPECT_EQ(decoded_fields[0].codes, sequence.codes);
+    EXPECT_EQ(decoded_fields[0].blobs, sequence.blobs);
+    EXPECT_EQ(adm::encode_payload(adm::OP_EXEC_SEQUENCE, decoded_fields), payload);
+}
+
+TEST(RpcCodecSequence, ResultsWireLayoutAndRoundTrip) {
+    adm::FieldValue results;
+    results.kind = adm::FieldKind::RESULTS;
+    results.blobs = {{0x91u, 0x00u}, {0x92u, 0x00u, 0xCDu, 0x02u, 0x00u}};
+    const std::vector<std::uint8_t> encoded = adm::encode_sequence_results(results);
+    const std::vector<std::uint8_t> expected{0x92u, 0xC4u, 0x02u,      0x91u, 0x00u, 0xC4u,
+                                             0x05u, 0x92u, 0x00u, 0xCDu, 0x02u, 0x00u};
+    EXPECT_EQ(encoded, expected);
+
+    const adm::FieldValue decoded = adm::decode_sequence_results(encoded);
+    EXPECT_EQ(decoded.kind, adm::FieldKind::RESULTS);
+    EXPECT_EQ(decoded.blobs, results.blobs);
+    EXPECT_EQ(adm::encode_sequence_results(decoded), encoded);
+
+    const std::array<adm::FieldValue, 1> fields{results};
+    const std::vector<std::uint8_t> payload = adm::encode_reply(adm::OP_EXEC_SEQUENCE, 0, fields);
+    std::uint32_t status = 7;
+    std::string message = "stale";
+    const std::vector<adm::FieldValue> reply_fields =
+        adm::decode_reply(adm::OP_EXEC_SEQUENCE, payload, status, message);
+    EXPECT_EQ(status, 0u);
+    EXPECT_TRUE(message.empty());
+    ASSERT_EQ(reply_fields.size(), 1u);
+    EXPECT_EQ(reply_fields[0].kind, adm::FieldKind::RESULTS);
+    EXPECT_EQ(reply_fields[0].blobs, results.blobs);
+    EXPECT_EQ(adm::encode_reply(adm::OP_EXEC_SEQUENCE, 0, reply_fields), payload);
+
+    // 外层语义拒绝（status >= 0x0100 的带内拒绝，client 才判成拒绝而非核状态）。
+    const std::vector<std::uint8_t> refusal =
+        adm::encode_reply(adm::OP_EXEC_SEQUENCE, 0x0101u, {}, "只接受热点原语");
+    status = 0;
+    message.clear();
+    EXPECT_TRUE(adm::decode_reply(adm::OP_EXEC_SEQUENCE, refusal, status, message).empty());
+    EXPECT_EQ(status, 0x0101u);
+    EXPECT_EQ(message, "只接受热点原语");
+}
+
+TEST(RpcCodecSequence, RejectsMalformedSequences) {
+    adm::FieldValue mismatch;
+    mismatch.kind = adm::FieldKind::SEQUENCE;
+    mismatch.codes = {adm::OP_ACCEPT_WFC};
+    EXPECT_THROW(adm::encode_sequence(mismatch), adm::RpcProtocolError);
+
+    // 项只有 1 个元素（顶层 array(1) → 项 array(1)）。
+    const std::vector<std::uint8_t> short_item{0x91u, 0x91u, 0x01u};
+    EXPECT_THROW(adm::decode_sequence(short_item), adm::RpcProtocolError);
+    // 项 payload 是 msgpack str 而不是 bin。
+    const std::vector<std::uint8_t> text_payload{0x91u, 0x92u, 0x01u, 0xA1u, 'x'};
+    EXPECT_THROW(adm::decode_sequence(text_payload), adm::RpcProtocolError);
+    // 子 op 是负整数（-1）。
+    const std::vector<std::uint8_t> negative_op{0x91u, 0x92u, 0xFFu, 0xC4u, 0x00u};
+    EXPECT_THROW(adm::decode_sequence(negative_op), adm::RpcProtocolError);
+    // 顶层是命名 map（禁 map）。
+    const std::vector<std::uint8_t> named_map{0x81u, 0xA1u, 'a', 0x01u};
+    EXPECT_THROW(adm::decode_sequence(named_map), adm::RpcProtocolError);
+    // RESULTS 项必须是 bin。
+    const std::vector<std::uint8_t> text_result{0x91u, 0xA1u, 'x'};
+    EXPECT_THROW(adm::decode_sequence_results(text_result), adm::RpcProtocolError);
+    // payload 元素数不符（OP_EXEC_SEQUENCE 需要恰好 1 个 SEQUENCE 字段）。
+    const std::vector<std::uint8_t> empty_payload{0x90u};
+    EXPECT_THROW(adm::decode_payload(adm::OP_EXEC_SEQUENCE, empty_payload),
+                 adm::RpcProtocolError);
+
+    // 项数上限：先校验后分配（校验发生在 pack_array 之前）。
+    adm::FieldValue over_limit;
+    over_limit.kind = adm::FieldKind::SEQUENCE;
+    over_limit.codes.assign(static_cast<std::size_t>(adm::MAX_SEQUENCE_ITEMS + 1),
+                            adm::OP_ACCEPT_WFC);
+    over_limit.blobs.resize(over_limit.codes.size());
+    EXPECT_THROW(adm::encode_sequence(over_limit), adm::RpcProtocolError);
+    adm::FieldValue over_limit_results;
+    over_limit_results.kind = adm::FieldKind::RESULTS;
+    over_limit_results.blobs.resize(static_cast<std::size_t>(adm::MAX_SEQUENCE_ITEMS + 1));
+    EXPECT_THROW(adm::encode_sequence_results(over_limit_results), adm::RpcProtocolError);
 }
 
 TEST(RpcCodecFuzz, RandomArraysRoundTrip) {

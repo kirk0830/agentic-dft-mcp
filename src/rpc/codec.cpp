@@ -105,13 +105,15 @@ void append_float64(Encoder& encoder, double value) {
     }
 }
 
-// 解包上限（先校验后分配，防病态 count 触发大分配）：数组只可能是 op 字段表或 ragged
-// （≤ MAX_RAGGED_ITEMS 项）；**禁 map**（增补 A1：per-op payload 用定序 array）；嵌套深度
-// 只需 2（op array → ragged array），留余量 4。
+// 解包上限（先校验后分配，防病态 count 触发大分配）：数组只可能是 op 字段表 / ragged /
+// 批量序列（≤ MAX_RAGGED_ITEMS / MAX_SEQUENCE_ITEMS 项）；**禁 map**（增补 A1：per-op payload
+// 用定序 array）；嵌套深度只需 3（op array → sequence array → item array），留余量 4。
+// bin 上限：wave-17 的 SEQUENCE/RESULTS 字段以 msgpack bin 承载逐项子 payload / 子回复字节，
+// 与 str/ext 同设 4 GiB（真正的前置约束是帧 cap，默认 1 GiB）；先校验后分配。
 // msgpack::unpack_limit 的构造函数非 constexpr（msgpack-c 6.1.0），故在调用点就地构造，
 // 不落成命名空间作用域常量（否则触发 RULES §3 的全局/常量命名分歧）。
 msgpack::unpack_limit payload_limit() {
-    return msgpack::unpack_limit(MAX_RAGGED_ITEMS, 0, 0xFFFFFFFFu, 0, 0xFFFFFFFFu, 4);
+    return msgpack::unpack_limit(MAX_RAGGED_ITEMS, 0, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 4);
 }
 
 msgpack::object_handle unpack_one(std::span<const std::uint8_t> bytes, std::size_t& offset) {
@@ -385,6 +387,96 @@ double read_float64_object(const msgpack::object& object, const char* what) {
     return object.via.f64;
 }
 
+// ---- SEQUENCE / RESULTS 字段（wave-17 批量序列；与 Python 序列编解码逐字节镜像）----------
+std::vector<std::uint8_t> object_bytes(const msgpack::object& object, const char* what) {
+    if (object.type != msgpack::type::BIN) {
+        reject(std::string(what) + " 需要 msgpack bin，收到 " + describe_type(object.type));
+    }
+    if (object.via.bin.size == 0) {
+        return {};
+    }
+    const auto* first = reinterpret_cast<const std::uint8_t*>(object.via.bin.ptr);
+    return std::vector<std::uint8_t>(first, first + object.via.bin.size);
+}
+
+void write_bytes(Encoder& encoder, const std::vector<std::uint8_t>& value) {
+    if (value.size() > 0xFFFFFFFFu) {
+        reject("序列字节块超过 msgpack bin32 上限");
+    }
+    encoder.packer.pack_bin(static_cast<std::uint32_t>(value.size()));
+    if (value.empty()) {
+        return;
+    }
+    encoder.packer.pack_bin_body(reinterpret_cast<const char*>(value.data()),
+                                 static_cast<std::uint32_t>(value.size()));
+}
+
+void write_sequence_field(Encoder& encoder, const FieldValue& value) {
+    if (value.codes.size() != value.blobs.size()) {
+        reject("SEQUENCE 字段的 op 码与 payload 数量不符");
+    }
+    if (value.codes.size() > MAX_SEQUENCE_ITEMS) {
+        reject("SEQUENCE 项数超过上限 " + std::to_string(MAX_SEQUENCE_ITEMS));
+    }
+    encoder.packer.pack_array(static_cast<std::uint32_t>(value.codes.size()));
+    for (std::size_t index = 0; index < value.codes.size(); ++index) {
+        encoder.packer.pack_array(2);
+        encoder.packer.pack(static_cast<std::uint32_t>(value.codes[index]));
+        write_bytes(encoder, value.blobs[index]);
+    }
+}
+
+FieldValue read_sequence_field(const msgpack::object& object) {
+    if (object.type != msgpack::type::ARRAY) {
+        reject(std::string("SEQUENCE 字段需要 msgpack array，收到 ") +
+               describe_type(object.type));
+    }
+    if (object.via.array.size > MAX_SEQUENCE_ITEMS) {
+        reject("SEQUENCE 项数超过上限 " + std::to_string(MAX_SEQUENCE_ITEMS));
+    }
+    FieldValue value;
+    value.kind = Kind::SEQUENCE;
+    value.codes.reserve(object.via.array.size);
+    value.blobs.reserve(object.via.array.size);
+    for (std::uint32_t index = 0; index < object.via.array.size; ++index) {
+        const msgpack::object& item = object.via.array.ptr[index];
+        if (item.type != msgpack::type::ARRAY || item.via.array.size != 2) {
+            reject("SEQUENCE 项需要 [op, payload] 两元素 msgpack array");
+        }
+        const std::int64_t child_op =
+            read_unsigned(item.via.array.ptr[0], 0xFFFFFFFFu, "序列子 op");
+        value.codes.push_back(static_cast<std::uint32_t>(child_op));
+        value.blobs.push_back(object_bytes(item.via.array.ptr[1], "序列子 payload"));
+    }
+    return value;
+}
+
+void write_results_field(Encoder& encoder, const FieldValue& value) {
+    if (value.blobs.size() > MAX_SEQUENCE_ITEMS) {
+        reject("RESULTS 项数超过上限 " + std::to_string(MAX_SEQUENCE_ITEMS));
+    }
+    encoder.packer.pack_array(static_cast<std::uint32_t>(value.blobs.size()));
+    for (const std::vector<std::uint8_t>& entry : value.blobs) {
+        write_bytes(encoder, entry);
+    }
+}
+
+FieldValue read_results_field(const msgpack::object& object) {
+    if (object.type != msgpack::type::ARRAY) {
+        reject(std::string("RESULTS 字段需要 msgpack array，收到 ") + describe_type(object.type));
+    }
+    if (object.via.array.size > MAX_SEQUENCE_ITEMS) {
+        reject("RESULTS 项数超过上限 " + std::to_string(MAX_SEQUENCE_ITEMS));
+    }
+    FieldValue value;
+    value.kind = Kind::RESULTS;
+    value.blobs.reserve(object.via.array.size);
+    for (std::uint32_t index = 0; index < object.via.array.size; ++index) {
+        value.blobs.push_back(object_bytes(object.via.array.ptr[index], "RESULTS 项"));
+    }
+    return value;
+}
+
 // ---- per-op 字段编解码 ------------------------------------------------------------
 void write_field(Encoder& encoder, Kind kind, const FieldValue& value) {
     switch (kind) {
@@ -430,6 +522,12 @@ void write_field(Encoder& encoder, Kind kind, const FieldValue& value) {
         for (const ArrayBlock& item : value.items) {
             write_ext_block(encoder, item);
         }
+        break;
+    case Kind::SEQUENCE:
+        write_sequence_field(encoder, value);
+        break;
+    case Kind::RESULTS:
+        write_results_field(encoder, value);
         break;
     }
 }
@@ -482,6 +580,10 @@ FieldValue read_field(const msgpack::object& object, Kind kind) {
         }
         break;
     }
+    case Kind::SEQUENCE:
+        return read_sequence_field(object);
+    case Kind::RESULTS:
+        return read_results_field(object);
     }
     return value;
 }
@@ -541,6 +643,9 @@ constexpr std::array<Kind, 15> FETCH_METADATA_REPLY{
 constexpr std::array<Kind, 2> FETCH_FIELD_REQUEST{Kind::U16, Kind::I32};
 constexpr std::array<Kind, 1> FETCH_FIELD_REPLY{Kind::RAGGED};
 constexpr std::array<Kind, 3> PUSH_FIELD_REQUEST{Kind::U16, Kind::I32, Kind::RAGGED};
+//: wave-17：批量序列请求/回复各 1 个字段（SEQUENCE / RESULTS，见 codec.h 字段编码）。
+constexpr std::array<Kind, 1> EXEC_SEQUENCE_REQUEST{Kind::SEQUENCE};
+constexpr std::array<Kind, 1> EXEC_SEQUENCE_REPLY{Kind::RESULTS};
 
 struct Schema {
     std::uint32_t op;
@@ -586,6 +691,7 @@ constexpr Schema SCHEMAS[] = {
     {OP_STRESS_GGA_FLUX, STRESS_GGA_FLUX_REQUEST, STRESS_REPLY},
     {OP_STRESS_FLUX_SPIN, STRESS_FLUX_SPIN_REQUEST, STRESS_REPLY},
     {OP_KB_FROM_PWPROJ, KB_FROM_PWPROJ_REQUEST, NO_FIELDS},
+    {OP_EXEC_SEQUENCE, EXEC_SEQUENCE_REQUEST, EXEC_SEQUENCE_REPLY},
     {OP_FETCH_METADATA, NO_FIELDS, FETCH_METADATA_REPLY},
     {OP_FETCH_FIELD, FETCH_FIELD_REQUEST, FETCH_FIELD_REPLY},
     {OP_PUSH_FIELD, PUSH_FIELD_REQUEST, NO_FIELDS},
@@ -673,6 +779,30 @@ void write_string(std::vector<std::uint8_t>& output, std::string_view text) {
 std::string read_string(std::span<const std::uint8_t> bytes, std::size_t& offset) {
     const msgpack::object_handle handle = unpack_one(bytes, offset);
     return object_string(handle.get(), "字符串");
+}
+
+std::vector<std::uint8_t> encode_sequence(const FieldValue& value) {
+    std::vector<std::uint8_t> output;
+    Encoder encoder(output);
+    write_sequence_field(encoder, value);
+    return output;
+}
+
+FieldValue decode_sequence(std::span<const std::uint8_t> bytes) {
+    const msgpack::object_handle handle = unpack_payload(bytes, "序列");
+    return read_sequence_field(handle.get());
+}
+
+std::vector<std::uint8_t> encode_sequence_results(const FieldValue& value) {
+    std::vector<std::uint8_t> output;
+    Encoder encoder(output);
+    write_results_field(encoder, value);
+    return output;
+}
+
+FieldValue decode_sequence_results(std::span<const std::uint8_t> bytes) {
+    const msgpack::object_handle handle = unpack_payload(bytes, "序列回复");
+    return read_results_field(handle.get());
 }
 
 std::vector<std::uint8_t> encode_payload(std::uint32_t op, std::span<const FieldValue> fields) {

@@ -11,6 +11,7 @@
 #include "adm/rpc/errors.h"
 #include "adm/rpc/ops.h"
 
+#include "server/dispatch_graph.h"
 #include "server/dispatch_hot.h"
 #include "server/field_io.h"
 
@@ -617,6 +618,10 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
         require_field_count(fields, 0, "CLEAN");
         context.clean();
         answer_success(OP_CLEAN, reply_op, reply_payload);
+        return;
+    // ---- 批量序列（wave-17）：N 个热点原语请求一帧执行，归 server/dispatch_graph.* -----------
+    case OP_EXEC_SEQUENCE:
+        dispatch_sequence_request(context, fields, reply_op, reply_payload);
         return;
     // ---- 热点组（M2c）：九个原语 + FETCH_METADATA 归 server/dispatch_hot.* --------------
     case OP_EIGENSOLVE:

@@ -439,6 +439,52 @@ sha256 21e7b33986418b3f372c3f155452d52649bfb34715e6faccc01f80f032d68a91
 status 2
 message eigensolve 需要先 prepare_kb
 end
+case exec_sequence_request
+op 0x0220
+kind request
+file exec_sequence_request.bin
+sha256 3f2a253819256a9dce1e5718fdab43bcc46af084e4caa294803de669fd90a034
+field sequence 3
+blob 0x0203 9100
+blob 0x0205 90
+blob 0x0200 960008cb3ddb7cdfd9d7bdbb640228
+end
+case exec_sequence_request_empty
+op 0x0220
+kind request
+file exec_sequence_request_empty.bin
+sha256 ece616011d9b9ae8e1d940b85604695d90502cc0322c591b2462a2c6ac2013a5
+field sequence 0
+end
+case exec_sequence_reply
+op 0x0220
+kind reply
+file exec_sequence_reply.bin
+sha256 7b7923419c189d3e683c30ba4277ef47057048802bcc0a8566e958e4bad72e4b
+status 0
+message
+field results 3
+blob 9100
+blob 9100
+blob 9300c71401050101000800000000000000010100010001010117
+end
+case exec_sequence_reply_empty
+op 0x0220
+kind reply
+file exec_sequence_reply_empty.bin
+sha256 8db42ec133c51d53cd7f791ca6766d0187f64626aeadb8b40ad97be04df9b46c
+status 0
+message
+field results 0
+end
+case exec_sequence_reply_error
+op 0x0220
+kind reply
+file exec_sequence_reply_error.bin
+sha256 328ec4c007e68d6236c368095f3d8dc3e12c8f972beb12b98d2d8d80c3ac567b
+status 257
+message OP_EXEC_SEQUENCE 只接受已登记热点原语子 op（0x0200..0x0213）
+end
 case error_frame
 op 0x0006
 kind error

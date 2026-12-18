@@ -65,9 +65,16 @@ def _expect_field(tokens: list[str]) -> tuple[str, object]:
         return kind, None
     if kind == "ragged":
         return kind, {"count": int(tokens[1]), "items": []}
+    if kind in ("sequence", "results"):
+        return kind, {"count": int(tokens[1]), "items": []}
     if kind == "f64":
         return kind, float(tokens[1])
     return kind, int(tokens[1])
+
+
+def _payload_of_blob(token: str) -> bytes:
+    """manifest 的 blob 十六进制串（``-`` = 空字节块）。"""
+    return b"" if token == "-" else bytes.fromhex(token)
 
 
 def _parse_manifest() -> list[dict]:
@@ -86,9 +93,9 @@ def _parse_manifest() -> list[dict]:
         if head == "end":
             assert current is not None
             for kind, value in current["fields"]:
-                if kind == "ragged":
+                if kind in ("ragged", "sequence", "results"):
                     assert value["count"] == len(value["items"]), (
-                        f"{current['name']} 的 ragged declared count 与 item 条目数不符"
+                        f"{current['name']} 的 {kind} declared count 与 item 条目数不符"
                     )
             cases.append(current)
             current = None
@@ -114,6 +121,18 @@ def _parse_manifest() -> list[dict]:
             last_kind, last_value = current["fields"][-1]
             assert last_kind == "ragged", f"item 只能跟随 ragged 字段: {line}"
             last_value["items"].append(_expect_array(tokens[1:]))
+        elif head == "blob":
+            # wave-17：blob 只跟随 sequence（<op 十六进制> <payload 十六进制>）或 results（<reply 十六进制>）。
+            assert current["fields"], f"blob 出现在 field 之前: {line}"
+            last_kind, last_value = current["fields"][-1]
+            if last_kind == "sequence":
+                last_value["items"].append(
+                    (int(tokens[1], 16), _payload_of_blob(tokens[2] if len(tokens) > 2 else "-"))
+                )
+            elif last_kind == "results":
+                last_value["items"].append(_payload_of_blob(tokens[1] if len(tokens) > 1 else "-"))
+            else:
+                raise AssertionError(f"blob 只能跟随 sequence/results 字段: {line}")
         else:
             raise AssertionError(f"未识别行: {line}")
     return cases
@@ -140,6 +159,12 @@ def _assert_fields(expected: list[tuple[str, object]], actual: list[object]) -> 
             assert isinstance(got, list) and len(got) == want["count"], (type(got), want)  # type: ignore[index]
             for single, item in zip(got, want["items"], strict=True):  # type: ignore[index]
                 _assert_array(item, single)
+        elif kind == "sequence":
+            assert isinstance(got, list) and len(got) == want["count"], (type(got), want)  # type: ignore[index]
+            assert [(int(op), bytes(payload)) for op, payload in got] == want["items"], (got, want)  # type: ignore[index]
+        elif kind == "results":
+            assert isinstance(got, list) and len(got) == want["count"], (type(got), want)  # type: ignore[index]
+            assert [bytes(item) for item in got] == want["items"], (got, want)  # type: ignore[index]
         elif kind == "f64":
             assert isinstance(got, float) and got == want, (got, want)
         elif kind == "str":
@@ -438,6 +463,88 @@ def test_ragged_count_limit_raises_protocol_error() -> None:
 def test_hello_semantics_reject_mismatch(fields: list[int]) -> None:
     with pytest.raises(rpc.ProtocolError):
         rpc.check_hello(fields)
+
+
+# ---- wave-17 批量序列（SEQUENCE / RESULTS 字段） ---------------------------------
+def test_sequence_roundtrip_and_wire_shape() -> None:
+    calls = [
+        (ops.OP_ACCEPT_WFC, rpc.encode_payload(ops.OP_ACCEPT_WFC, [0])),
+        (ops.OP_POTENTIAL_GRID, rpc.encode_payload(ops.OP_POTENTIAL_GRID, [])),
+        (ops.OP_EIGENSOLVE, rpc.encode_payload(ops.OP_EIGENSOLVE, [0, 8, 1e-10, 100, 2, 40])),
+    ]
+    encoded = codec.encode_sequence(calls)
+    # 与 C++ 逐字节镜像：嵌套 array，逐项 [u32 op(最小宽度), bin payload]。
+    assert encoded == msgpack.packb(
+        [[int(op), bytes(payload)] for op, payload in calls], use_bin_type=True
+    )
+    assert codec.decode_sequence(encoded) == calls
+    payload = rpc.encode_payload(ops.OP_EXEC_SEQUENCE, [calls])
+    assert payload[:1] == b"\x91" and payload[1:] == encoded
+    fields = rpc.decode_payload(ops.OP_EXEC_SEQUENCE, payload)
+    assert [(int(op), bytes(item)) for op, item in fields[0]] == calls
+    assert rpc.encode_payload(ops.OP_EXEC_SEQUENCE, fields) == payload
+
+
+def test_sequence_results_roundtrip() -> None:
+    replies = [
+        rpc.encode_reply(ops.OP_ACCEPT_WFC, 0, [], ""),
+        rpc.encode_reply(ops.OP_EIGENSOLVE, 1, [], "not converged"),
+    ]
+    encoded = codec.encode_sequence_results(replies)
+    assert encoded == msgpack.packb([bytes(reply) for reply in replies], use_bin_type=True)
+    assert codec.decode_sequence_results(encoded) == replies
+    reply_payload = rpc.encode_reply(ops.OP_EXEC_SEQUENCE, 0, [replies], "")
+    status, fields, message = rpc.decode_reply(ops.OP_EXEC_SEQUENCE, reply_payload)
+    assert status == 0 and message == ""
+    assert [bytes(item) for item in fields[0]] == replies
+
+
+@pytest.mark.parametrize(
+    "calls",
+    [
+        [(1, "not-bytes")],  # payload 非 bytes
+        [(1, b"\x90", 3)],  # 项非两元素
+        [(-1, b"\x90")],  # op 越界
+        [(2**32, b"\x90")],  # op 越界
+        [(True, b"\x90")],  # bool 非整数
+        [b"\x90"],  # 项不是序列
+    ],
+)
+def test_bad_sequence_encode_raises_protocol_error(calls: list) -> None:
+    with pytest.raises(rpc.ProtocolError):
+        codec.encode_sequence(calls)
+    with pytest.raises(rpc.ProtocolError):
+        rpc.encode_payload(ops.OP_EXEC_SEQUENCE, [calls])
+
+
+def test_sequence_item_limit_raises_protocol_error() -> None:
+    too_many = [(ops.OP_ACCEPT_WFC, b"\x91\x00")] * (codec.MAX_SEQUENCE_ITEMS + 1)
+    with pytest.raises(rpc.ProtocolError):
+        codec.encode_sequence(too_many)
+    with pytest.raises(rpc.ProtocolError):
+        codec.encode_sequence_results([b"\x91\x00"] * (codec.MAX_SEQUENCE_ITEMS + 1))
+
+
+@pytest.mark.parametrize(
+    "sequence",
+    [
+        {"a": 1},  # 非 array
+        [[1]],  # 项缺 payload
+        [[1, "not-bin"]],  # payload 非 bin
+        [[True, b"\x90"]],  # op 非整数
+    ],
+)
+def test_bad_sequence_payloads_raise_protocol_error(sequence: object) -> None:
+    payload = msgpack.packb([sequence], use_bin_type=True)
+    with pytest.raises(rpc.ProtocolError):
+        rpc.decode_payload(ops.OP_EXEC_SEQUENCE, payload)
+
+
+def test_bad_results_payloads_raise_protocol_error() -> None:
+    for results in ("not-array", ["not-bin"], [[1, 2]]):
+        payload = msgpack.packb([0, results], use_bin_type=True)
+        with pytest.raises(rpc.ProtocolError):
+            rpc.decode_reply(ops.OP_EXEC_SEQUENCE, payload)
 
 
 def test_reply_envelope_rejects_status_message_conflict() -> None:
