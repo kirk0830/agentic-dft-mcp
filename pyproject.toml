@@ -39,6 +39,8 @@ dependencies = ["numpy>=1.24", "scipy>=1.10"]
 mcp = ["mcp>=2.3", "fastmcp>=4.2", "pydantic>=2"]
 # RPC 客户端（Stage M MPI 轨的纯 socket client）依赖；缺它时 mpi 轨显式不可用而非静默降级。
 rpc = ["msgpack>=1.0"]
+# OpenTelemetry SDK/exporter（分布式追踪，ADR-0057 后续）；缺包时 adm.mcp._otel 静默 no-op。
+otel = ["opentelemetry-sdk>=1.20", "opentelemetry-exporter-otlp>=1.20"]
 
 [project.scripts]
 agentic-dft-mcp = "adm.mcp.server:main"

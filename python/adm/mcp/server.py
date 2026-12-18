@@ -57,6 +57,7 @@ server 自己拉起计算子进程）。运行时动态库路径按 backend 分�
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from adm.session import Session
@@ -108,6 +109,50 @@ from ._registry import list_sessions as registry_sessions
 from ._wiring import describe_tool
 
 __all__ = ["TOOL_COUNT", "TOOL_NAMES", "build_server", "register", "main", "SERVER_NAME"]
+
+#: BM25 搜索模式（``search=True``）下始终可见的 tool 名（其余 tool 靠 ``search_tools`` 发现）。
+_SEARCH_ALWAYS_VISIBLE: tuple[str, ...] = (
+    "select_tool_group",
+    "select_stage",
+    "submit_feedback",
+    "search_tools",
+    "list_tools_paged",
+)
+
+
+def _env_flag(name: str) -> bool:
+    """环境变量布尔开关（``1/true/yes/on`` 为真，缺省假）。"""
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _register_session_state(mcp: Any) -> None:
+    """注册 fastmcp ``SessionProvider`` + 偏好读写示例 tool（内存态，per-process）。"""
+    from fastmcp.server.dependencies import get_session
+    from fastmcp.server.sessions import InvalidSession, SessionId, SessionProvider
+    from fastmcp.tools import Tool
+
+    mcp.add_provider(SessionProvider())
+    globals()["SessionId"] = SessionId
+
+    async def save_preference(session_id: SessionId, key: str, value: str) -> dict:
+        """保存 agent 偏好到会话状态（内存态，per-process）。"""
+        try:
+            session = await get_session(session_id)
+        except InvalidSession:
+            return {"error": {"code": "invalid_session", "message": f"未知或已结束的会话：{session_id}"}}
+        await session.set(key, value)
+        return {"status": "saved", "key": key}
+
+    async def load_preference(session_id: SessionId, key: str, default: str = "") -> dict:
+        """从会话状态加载 agent 偏好（内存态，per-process）。"""
+        try:
+            session = await get_session(session_id)
+        except InvalidSession:
+            return {"error": {"code": "invalid_session", "message": f"未知或已结束的会话：{session_id}"}}
+        return {"key": key, "value": await session.get(key, default)}
+
+    for fn in (save_preference, load_preference):
+        mcp.add_tool(Tool.from_function(fn))
 
 SERVER_NAME = "adm-scf"
 
@@ -512,8 +557,21 @@ def register(mcp: Any) -> None:
     _resources.register_resources(mcp)
 
 
-def build_server(name: str = SERVER_NAME, version: str = "0.1.0") -> Any:
-    """构造并注册好 tool 的 server（**唯一** import ``fastmcp`` 的地方：无该依赖的环境在此报错）。"""
+def build_server(
+    name: str = SERVER_NAME,
+    version: str = "0.1.0",
+    *,
+    search: bool | None = None,
+    session_state: bool | None = None,
+    search_max_results: int = 10,
+) -> Any:
+    """构造并注册好 tool 的 server（**唯一** import ``fastmcp`` 的地方：无该依赖的环境在此报错）。
+
+    ``search`` / ``session_state`` 为 ``None`` 时读环境变量 ``ADM_MCP_SEARCH`` /
+    ``ADM_MCP_SESSION_STATE``（默认关，保持既有 tool 面）；显式 ``True`` 启用
+    BM25 tool 搜索（``search_tools`` + ``execute_tool``）或 fastmcp ``SessionProvider``
+    （``create_session`` / ``end_session`` + 偏好读写示例 tool）。
+    """
     from adm import bulk_transport
 
     # 崩掉的旧 server 留下的 shm 段 / socket 文件：启动时按命名空间扫一次（ADR-0046 D3）。
@@ -524,6 +582,13 @@ def build_server(name: str = SERVER_NAME, version: str = "0.1.0") -> Any:
     from fastmcp.server.middleware.timing import TimingMiddleware
 
     from ._middleware import ToolStatsMiddleware
+    from ._otel import auto_setup_otel
+
+    auto_setup_otel()  # 按 ADM_OTEL_EXPORTER 配置 OTel（缺 SDK 时静默 no-op）
+    if search is None:
+        search = _env_flag("ADM_MCP_SEARCH")
+    if session_state is None:
+        session_state = _env_flag("ADM_MCP_SESSION_STATE")
 
     mcp = FastMCP(
         name=name,
@@ -535,12 +600,28 @@ def build_server(name: str = SERVER_NAME, version: str = "0.1.0") -> Any:
     mcp.add_middleware(TimingMiddleware())
     mcp.add_middleware(ToolStatsMiddleware())
     register(mcp)
+    if session_state:
+        _register_session_state(mcp)
     # 全局隐藏非 core 组（select_tool_group 无 tag，不受影响）；per-session 解锁见导航 tool。
-    if _HIDDEN_GROUPS:
+    # 搜索模式不挂全局 disable：BM25 搜索的目录走 visibility 后的可见集，隐藏组会搜不到。
+    if _HIDDEN_GROUPS and not search:
         mcp.disable(tags=set(_HIDDEN_GROUPS))
+    if search:
+        from fastmcp.server.transforms.search import BM25SearchTransform
+
+        mcp.add_transform(
+            BM25SearchTransform(
+                max_results=search_max_results,
+                always_visible=list(_SEARCH_ALWAYS_VISIBLE),
+                search_tool_name="search_tools",
+                call_tool_name="execute_tool",
+            )
+        )
     return mcp
 
 
 def main(transport: str = "stdio") -> None:
     """跑 server（缺省 stdio：MCP 客户端的常规接法）。"""
-    build_server().run(transport)
+    from .compose import build_composed_server
+
+    build_composed_server(name=SERVER_NAME).run(transport)
