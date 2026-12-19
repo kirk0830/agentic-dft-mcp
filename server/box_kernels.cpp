@@ -492,13 +492,13 @@ std::vector<Complex> decode_local_wave(const CpuCalculationContext& context, std
 
 std::vector<Complex> assemble_stencil_grid(CpuCalculationContext& context, std::size_t ik,
                                            const std::vector<Complex>& local_wave) {
-    const std::size_t nx = context.ngrid_x();
-    const std::size_t ny = context.ngrid_y();
-    const std::size_t nz = context.ngrid_z();
-    const std::size_t npt = nx * ny * nz;
+    const std::size_t ngrid_x = context.ngrid_x();
+    const std::size_t ngrid_y = context.ngrid_y();
+    const std::size_t ngrid_z = context.ngrid_z();
+    const std::size_t npt = ngrid_x * ngrid_y * ngrid_z;
     const FftGridRankPartition& part = context.partition_wave();
-    std::vector<Complex> slab(context.nplane_local() * nx * ny, Complex{});
-    fft_g_to_grid(context.comm(), part, context.map_wave(ik), nx, ny, nz,
+    std::vector<Complex> slab(context.nplane_local() * ngrid_x * ngrid_y, Complex{});
+    fft_g_to_grid(context.comm(), part, context.map_wave(ik), ngrid_x, ngrid_y, ngrid_z,
                   context.stick_columns_wave(), local_wave, slab, context.slab_work(),
                   context.stick_work_wave(), context.send_buf(), context.recv_buf(),
                   context.plans_wave());
@@ -511,7 +511,7 @@ std::vector<Complex> assemble_stencil_grid(CpuCalculationContext& context, std::
         std::vector<std::size_t> starts(static_cast<std::size_t>(nrank), 0U);
         for (int rank = 0; rank < nrank; ++rank) {
             counts[static_cast<std::size_t>(rank)] =
-                part.nplane_per_rank[static_cast<std::size_t>(rank)] * nx * ny;
+                part.nplane_per_rank[static_cast<std::size_t>(rank)] * ngrid_x * ngrid_y;
         }
         for (int rank = 1; rank < nrank; ++rank) {
             starts[static_cast<std::size_t>(rank)] =
@@ -525,10 +525,11 @@ std::vector<Complex> assemble_stencil_grid(CpuCalculationContext& context, std::
     // FFTW slab 全序（z 外层、x 最快）→ 盒缓存表 C-order（x 外层、z 最快；与线程轨
     // `grid[slab_rows] = slab` 同口径的纯置换）。
     std::vector<Complex> grid(npt, Complex{});
-    for (std::size_t z = 0; z < nz; ++z) {
-        for (std::size_t y = 0; y < ny; ++y) {
-            for (std::size_t x = 0; x < nx; ++x) {
-                grid[(x * ny + y) * nz + z] = flat_grid[(z * ny + y) * nx + x];
+    for (std::size_t index_z = 0; index_z < ngrid_z; ++index_z) {
+        for (std::size_t index_y = 0; index_y < ngrid_y; ++index_y) {
+            for (std::size_t index_x = 0; index_x < ngrid_x; ++index_x) {
+                grid[(index_x * ngrid_y + index_y) * ngrid_z + index_z] =
+                    flat_grid[(index_z * ngrid_y + index_y) * ngrid_x + index_x];
             }
         }
     }
@@ -541,10 +542,10 @@ bool integrate_kb_columns(CpuCalculationContext& context, bool spherical,
                           const std::vector<Complex>& psi_points, Check& check,
                           std::vector<Complex>& results,
                           std::vector<std::size_t>& box_rows) {
-    const std::size_t nbox = context.boxes_count();
+    const std::size_t box_count = context.boxes_count();
     const std::size_t nspecies = context.forces_nspecies();
     const std::span<const std::uint32_t> box_species = context.box_species();
-    if (box_species.size() != nbox || nspecies == 0U) {
+    if (box_species.size() != box_count || nspecies == 0U) {
         record_failure(check, HOT_STATUS_NOT_READY,
                        "kb 盒表物种元数据与几何不符（须重跑 init_box_cache）");
         return false;
@@ -553,21 +554,21 @@ bool integrate_kb_columns(CpuCalculationContext& context, bool spherical,
     for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
         rows[kappa] = beta_y_row_count(context.pwproj_angular_momenta(kappa));
     }
-    std::vector<std::size_t> point_counts(nbox, 0U);
-    std::vector<std::size_t> box_rows_local(nbox, 0U);
-    std::vector<std::size_t> weight_offsets(nbox, 0U);
-    std::vector<std::size_t> table_offsets(nbox, 0U);
+    std::vector<std::size_t> point_counts(box_count, 0U);
+    std::vector<std::size_t> box_rows_local(box_count, 0U);
+    std::vector<std::size_t> weight_offsets(box_count, 0U);
+    std::vector<std::size_t> table_offsets(box_count, 0U);
     std::span<const double> table;
     std::span<const double> weight_table;
     std::size_t total_points = 0U;
     if (!spherical) {
         const std::span<const std::size_t> grid_offsets = context.box_grid_offsets();
-        if (grid_offsets.size() != nbox + 1U) {
+        if (grid_offsets.size() != box_count + 1U) {
             record_failure(check, HOT_STATUS_NOT_READY, "kb 盒点偏移表与盒数不符（须重跑 allocate_boxes）");
             return false;
         }
         std::size_t table_cursor = 0U;
-        for (std::size_t box = 0; box < nbox; ++box) {
+        for (std::size_t box = 0; box < box_count; ++box) {
             const std::size_t kappa = static_cast<std::size_t>(box_species[box]);
             if (kappa >= nspecies) {
                 record_failure(check, HOT_STATUS_NOT_READY, "kb 盒物种标签越界（须重跑 init_box_cache）");
@@ -589,12 +590,13 @@ bool integrate_kb_columns(CpuCalculationContext& context, bool spherical,
         }
     } else {
         const std::span<const std::size_t> species_offsets = context.box_spherical_offsets();
-        if (species_offsets.size() != nspecies + 1U) {
+        const std::size_t species_offset_count = nspecies + 1U;
+        if (species_offsets.size() != species_offset_count) {
             record_failure(check, HOT_STATUS_NOT_READY,
                            "kb spherical 缺球格点逐物种偏移表（须重跑 init_box_cache）");
             return false;
         }
-        std::vector<std::size_t> species_table_offsets(nspecies + 1U, 0U);
+        std::vector<std::size_t> species_table_offsets(species_offset_count, 0U);
         std::vector<std::size_t> species_points(nspecies, 0U);
         for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
             species_points[kappa] = species_offsets[kappa + 1U] - species_offsets[kappa];
@@ -609,7 +611,7 @@ bool integrate_kb_columns(CpuCalculationContext& context, bool spherical,
                            "kb spherical 驻留表长与球格点描述不符（须重跑 init_box_cache）");
             return false;
         }
-        for (std::size_t box = 0; box < nbox; ++box) {
+        for (std::size_t box = 0; box < box_count; ++box) {
             const std::size_t kappa = static_cast<std::size_t>(box_species[box]);
             if (kappa >= nspecies) {
                 record_failure(check, HOT_STATUS_NOT_READY, "kb 盒物种标签越界（须重跑 init_box_cache）");
@@ -628,16 +630,16 @@ bool integrate_kb_columns(CpuCalculationContext& context, bool spherical,
     }
     std::size_t total_rows = 0U;
     std::size_t total_f = 0U;
-    for (std::size_t box = 0; box < nbox; ++box) {
+    for (std::size_t box = 0; box < box_count; ++box) {
         total_rows += box_rows_local[box];
         total_f += box_rows_local[box] * point_counts[box];
     }
     std::vector<Complex> f_complex(total_f, Complex{});
-    std::vector<std::size_t> f_offsets(nbox, 0U);
-    std::vector<std::size_t> psi_offsets(nbox, 0U);
+    std::vector<std::size_t> f_offsets(box_count, 0U);
+    std::vector<std::size_t> psi_offsets(box_count, 0U);
     std::size_t point_cursor = 0U;
     std::size_t f_cursor = 0U;
-    for (std::size_t box = 0; box < nbox; ++box) {
+    for (std::size_t box = 0; box < box_count; ++box) {
         f_offsets[box] = f_cursor;
         psi_offsets[box] = point_cursor;
         const std::size_t block_count = box_rows_local[box] * point_counts[box];
@@ -653,8 +655,8 @@ bool integrate_kb_columns(CpuCalculationContext& context, bool spherical,
         max_points = std::max(max_points, count);
     }
     std::vector<double> zero_points(3U * max_points, 0.0);
-    std::vector<BoxQuadratureView<Complex>> views(nbox);
-    for (std::size_t box = 0; box < nbox; ++box) {
+    std::vector<BoxQuadratureView<Complex>> views(box_count);
+    for (std::size_t box = 0; box < box_count; ++box) {
         const std::size_t points = point_counts[box];
         const std::size_t width = box_rows_local[box] * points;
         views[box].points = std::span<const double>(zero_points.data(), 3U * points);
@@ -684,9 +686,10 @@ bool assemble_becp(const CpuCalculationContext& context, const std::vector<KbCol
                    const std::vector<std::size_t>& box_rows,
                    const std::vector<Complex>& results, std::vector<Complex>& becp,
                    Check& check) {
-    const std::size_t nbox = box_rows.size();
-    std::vector<std::size_t> box_row_offsets(nbox + 1U, 0U);
-    for (std::size_t box = 0; box < nbox; ++box) {
+    const std::size_t box_count = box_rows.size();
+    const std::size_t row_offset_count = box_count + 1U;
+    std::vector<std::size_t> box_row_offsets(row_offset_count, 0U);
+    for (std::size_t box = 0; box < box_count; ++box) {
         box_row_offsets[box + 1U] = box_row_offsets[box] + box_rows[box];
     }
     if (results.size() != box_row_offsets.back()) {
@@ -720,7 +723,7 @@ bool assemble_becp(const CpuCalculationContext& context, const std::vector<KbCol
     becp.assign(columns.size(), Complex{});
     for (std::size_t column = 0; column < columns.size(); ++column) {
         const KbColumn& entry = columns[column];
-        if (entry.species >= nspecies || entry.atom >= nbox) {
+        if (entry.species >= nspecies || entry.atom >= box_count) {
             record_failure(check, HOT_STATUS_NOT_READY, "kb 列解码元组越界（列 " +
                            std::to_string(column) + "）");
             return false;
@@ -1007,14 +1010,14 @@ void dispatch_kb(CpuCalculationContext& context, std::uint32_t request_op,
             return;
         }
         const std::size_t ng_local = context.map_wave(wave_ik).ngmax;
-        std::vector<Complex> hpsi_out(ng_local, Complex{});
+        std::vector<Complex> hpsi_values(ng_local, Complex{});
         std::vector<Complex> kb_overlap(context.kb_rank(), Complex{});
         std::vector<Complex> kb_projected(context.kb_rank(), Complex{});
         hpsi_kb(context.comm(), local_wave, 1U, context.kb_p(wave_ik), context.kb_rank(),
                 context.kb_c_block_views(), context.kb_c_block_offsets(), context.volume(),
-                hpsi_out, kb_overlap, kb_projected, becp);
+                hpsi_values, kb_overlap, kb_projected, becp);
         const std::vector<Complex> reply_values =
-            assemble_wave_reply(context, wave_ik, hpsi_out);
+            assemble_wave_reply(context, wave_ik, hpsi_values);
         const std::array<FieldValue, 1> reply_fields{complex_array_field(reply_values)};
         answer_result(request_op, reply_fields, reply_op, reply_payload);
     } catch (const std::invalid_argument& error) {
