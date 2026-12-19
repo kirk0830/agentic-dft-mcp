@@ -185,6 +185,100 @@ adm::BoxGridSpec make_box_spec(std::span<const double> origins, std::span<const 
     return grids;
 }
 
+// 完整伴随链独立参考（wave-22/B4-opt 快路径对照）：Eᵀ(8 表) → Dᵀ(apply_derivative_adjoint)
+// → Pᵀ(pad+wrap 折叠)；与产品慢路径同一数学/加法序，用来验证快路径逐位相等与非选择阵不变。
+std::vector<Complex> full_adjoint_accumulate(std::size_t size_x, std::size_t size_y,
+                                             std::size_t size_z, std::span<const double> weights,
+                                             std::span<const std::int64_t> offsets,
+                                             std::span<const Complex> box_values,
+                                             std::size_t total_points, std::size_t nbands,
+                                             std::vector<Complex> grid) {
+    const std::size_t grid_points = size_x * size_y * size_z;
+    const std::size_t padded_x = size_x + 1U;
+    const std::size_t padded_y = size_y + 1U;
+    const std::size_t padded_z = size_z + 1U;
+    const std::vector<double> nodes_x = uniform_nodes(padded_x);
+    const std::vector<double> nodes_y = uniform_nodes(padded_y);
+    const std::vector<double> nodes_z = uniform_nodes(padded_z);
+    std::vector<double> padded_first(padded_x * padded_y * padded_z, 0.0);
+    std::vector<double> padded_second(padded_x * padded_y * padded_z, 0.0);
+    for (std::size_t band = 0; band < nbands; ++band) {
+        for (std::size_t component = 0; component < 2U; ++component) {
+            const bool imaginary = component == 1U;
+            for (std::size_t table = 0; table < 8U; ++table) {
+                std::fill(padded_first.begin(), padded_first.end(), 0.0);
+                for (std::size_t point = 0; point < total_points; ++point) {
+                    const double* const point_weights = weights.data() + 64U * point;
+                    const double value = imaginary ? box_values[band * total_points + point].imag()
+                                                   : box_values[band * total_points + point].real();
+                    for (std::size_t slot = 0; slot < 8U; ++slot) {
+                        const std::size_t entry = slot * 8U + table;
+                        padded_first[static_cast<std::size_t>(offsets[64U * point + entry])] +=
+                            point_weights[entry] * value;
+                    }
+                }
+                std::span<double> current(padded_first);
+                std::span<double> other(padded_second);
+                const auto apply_direction = [&](std::size_t direction) {
+                    adm::apply_derivative_adjoint(nodes_x, nodes_y, nodes_z,
+                                                  adm::SplineBoundary::NOT_A_KNOT, direction,
+                                                  current, other);
+                    std::swap(current, other);
+                };
+                switch (table) {
+                case 0U:
+                    break;
+                case 1U:
+                    apply_direction(0U);
+                    break;
+                case 2U:
+                    apply_direction(1U);
+                    break;
+                case 3U:
+                    apply_direction(1U);
+                    apply_direction(0U);
+                    break;
+                case 4U:
+                    apply_direction(2U);
+                    break;
+                case 5U:
+                    apply_direction(2U);
+                    apply_direction(0U);
+                    break;
+                case 6U:
+                    apply_direction(2U);
+                    apply_direction(1U);
+                    break;
+                default:
+                    apply_direction(1U);
+                    apply_direction(2U);
+                    apply_direction(0U);
+                    break;
+                }
+                for (std::size_t index_x = 0; index_x <= size_x; ++index_x) {
+                    const std::size_t grid_x = index_x % size_x;
+                    for (std::size_t index_y = 0; index_y <= size_y; ++index_y) {
+                        const std::size_t grid_y = index_y % size_y;
+                        const std::size_t padded_row = (index_x * padded_y + index_y) * padded_z;
+                        const std::size_t grid_row_offset = (grid_x * size_y + grid_y) * size_z;
+                        for (std::size_t index_z = 0; index_z <= size_z; ++index_z) {
+                            const double contribution = current[padded_row + index_z];
+                            const std::size_t target = grid_row_offset + (index_z % size_z);
+                            Complex& cell = grid[band * grid_points + target];
+                            if (imaginary) {
+                                cell = Complex(cell.real(), cell.imag() + contribution);
+                            } else {
+                                cell = Complex(cell.real() + contribution, cell.imag());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return grid;
+}
+
 } // namespace
 
 TEST(BoxCouplingTest, DerivativeAdjointMatchesCubicSplineTables) {
@@ -407,6 +501,89 @@ TEST(BoxCouplingTest, SelectionStencilAccumulateIsBitwiseScatterAddWithWrapFold)
         EXPECT_LE(
             std::abs(accumulated[index] - reference[index] - (reference[index] - initial[index])),
             1e-13);
+    }
+}
+
+TEST(BoxCouplingTest, SelectionStencilFastPathMatchesFullAdjointChainBitwise) {
+    // wave-22/B4-opt：选择阵快路径（scatter-add 跳过 Dᵀ）vs 完整伴随链逐位相等；含跨盒重叠、
+    // 同节点多 padded 端点折叠（wrap 顺序）；非选择阵路径逐位不变（仍等于完整链）。
+    const std::size_t size_x = 4U;
+    const std::size_t size_y = 3U;
+    const std::size_t size_z = 5U;
+    const std::size_t grid_points = size_x * size_y * size_z;
+    const std::size_t padded_y = size_y + 1U;
+    const std::size_t padded_z = size_z + 1U;
+    struct SelectionPoint {
+        std::size_t padded_x;
+        std::size_t padded_y_index;
+        std::size_t padded_z_index;
+    };
+    const std::array<SelectionPoint, 9> selections = {{
+        {0U, 0U, 0U},             // grid (0,0,0) via padded (0,0,0)
+        {1U, 2U, 3U},             // 普通内部节点
+        {2U, 2U, 3U},             // 普通内部节点
+        {0U, 0U, 0U},             // 与第 0 点同 offset（跨盒重叠）
+        {size_x, 0U, 0U},         // wrap x 端点 → grid (0,0,0)
+        {0U, size_y, 0U},         // wrap y 端点 → grid (0,0,0)
+        {0U, 0U, size_z},         // wrap z 端点 → grid (0,0,0)
+        {size_x, size_y, size_z}, // 三角 wrap 端点 → grid (0,0,0)
+        {3U, 1U, 4U},             // 另一内部节点
+    }};
+    const std::size_t total_points = selections.size();
+    std::vector<double> weights(64U * total_points, 0.0);
+    std::vector<std::int64_t> offsets(64U * total_points, 0);
+    for (std::size_t point = 0; point < total_points; ++point) {
+        weights[64U * point] = 1.0; // node_slot 0 · table_index 0
+        offsets[64U * point] = static_cast<std::int64_t>(
+            (selections[point].padded_x * padded_y + selections[point].padded_y_index) * padded_z +
+            selections[point].padded_z_index);
+    }
+    const std::vector<double> origins = {0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0};
+    const std::vector<double> spacings(9U, 1.0);
+    const std::vector<double> shapes = {3.0, 1.0, 1.0, 3.0, 1.0, 1.0, 3.0, 1.0, 1.0};
+    const std::vector<std::size_t> box_offsets = {0U, 3U, 6U, 9U};
+    const adm::BoxGridSpec grids = make_box_spec(origins, spacings, shapes, box_offsets);
+    const std::array<std::size_t, 3> grid_shape = {size_x, size_y, size_z};
+    const std::size_t nbands = 2U;
+    const std::vector<Complex> box_values = random_complex(nbands * total_points, 0xB440ULL);
+    const std::vector<Complex> initial = random_complex(nbands * grid_points, 0xB441ULL);
+    const std::vector<Complex> full_chain = full_adjoint_accumulate(
+        size_x, size_y, size_z, weights, offsets, box_values, total_points, nbands, initial);
+    std::vector<Complex> accumulated = initial;
+    adm::accumulate_boxes_to_grid(grids, grid_shape, weights, offsets, box_values, nbands,
+                                  accumulated);
+    for (std::size_t index = 0; index < accumulated.size(); ++index) {
+        EXPECT_TRUE(bitwise_equal(accumulated[index], full_chain[index])) << "index=" << index;
+    }
+    // 非选择阵（真三次样条插值 stencil：含非 table-0 权与分数权）：仍走完整伴随链、逐位不变。
+    const std::size_t sample_size_x = 5U;
+    const std::size_t sample_size_y = 6U;
+    const std::size_t sample_size_z = 7U;
+    const std::array<double, 9> cell = make_cell(4.0);
+    const PointCloud targets = make_target_points(0xB442ULL);
+    std::vector<double> other_weights(64U * targets.count, 0.0);
+    std::vector<std::int64_t> other_offsets(64U * targets.count, -1);
+    adm::build_interpolation_stencil(targets.cartesian, targets.count, sample_size_x, sample_size_y,
+                                     sample_size_z, cell, other_weights, other_offsets);
+    const std::vector<double> other_origins = {0.0, 0.0, 0.0, 1.0, 2.0, 3.0};
+    const std::vector<double> other_spacings(6U, 1.0);
+    const std::vector<double> other_shapes = {12.0, 1.0, 1.0, 10.0, 1.0, 1.0};
+    const std::vector<std::size_t> other_box_offsets = {0U, 12U, 22U};
+    const adm::BoxGridSpec other_grids =
+        make_box_spec(other_origins, other_spacings, other_shapes, other_box_offsets);
+    const std::array<std::size_t, 3> other_shape = {sample_size_x, sample_size_y, sample_size_z};
+    const std::vector<Complex> other_box = random_complex(nbands * targets.count, 0xB443ULL);
+    const std::vector<Complex> other_initial =
+        random_complex(nbands * sample_size_x * sample_size_y * sample_size_z, 0xB444ULL);
+    const std::vector<Complex> other_full =
+        full_adjoint_accumulate(sample_size_x, sample_size_y, sample_size_z, other_weights,
+                                other_offsets, other_box, targets.count, nbands, other_initial);
+    std::vector<Complex> other_accumulated = other_initial;
+    adm::accumulate_boxes_to_grid(other_grids, other_shape, other_weights, other_offsets, other_box,
+                                  nbands, other_accumulated);
+    for (std::size_t index = 0; index < other_accumulated.size(); ++index) {
+        EXPECT_TRUE(bitwise_equal(other_accumulated[index], other_full[index]))
+            << "index=" << index;
     }
 }
 

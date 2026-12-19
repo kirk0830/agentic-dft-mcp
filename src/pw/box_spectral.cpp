@@ -832,6 +832,45 @@ void upload_stencil_values(const StencilLayout& layout, std::span<const double> 
     }
 }
 
+// wave-22/B4-opt：节点选择阵判定（从 stencil 布局表读出 setup 派生的数据事实；单维分派，
+// 不新增布尔旗标形参 D10）。条件：每点恰一个权重 == 1.0 且落在 table_index 0 值表
+// （entry % 8 == 0），其余 63 项全零。返回每点选中项下标 (0..63)；非选择阵返回空。
+std::vector<std::uint8_t> detect_selection_entries(std::size_t total_points,
+                                                   std::span<const double> stencil_weights) {
+    std::vector<std::uint8_t> selected(total_points, 0U);
+    for (std::size_t point = 0; point < total_points; ++point) {
+        const double* const weights = stencil_weights.data() + 64U * point;
+        std::size_t chosen = 64U;
+        for (std::size_t entry = 0; entry < 64U; ++entry) {
+            const double weight = weights[entry];
+            if (weight == 1.0) {
+                if (entry % 8U != 0U || chosen != 64U) {
+                    return {};
+                }
+                chosen = entry;
+            } else if (weight != 0.0) {
+                return {};
+            }
+        }
+        if (chosen == 64U) {
+            return {};
+        }
+        selected[point] = static_cast<std::uint8_t>(chosen);
+    }
+    return selected;
+}
+
+// 快路径等价性守卫：零权项与 ±Inf/NaN 盒值相乘在完整链中会产生 NaN（0·Inf），
+// 非有限输入回退完整伴随链以保持逐位语义。
+bool values_are_finite(std::span<const std::complex<double>> values) {
+    for (const std::complex<double>& value : values) {
+        if (!std::isfinite(value.real()) || !std::isfinite(value.imag())) {
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 void upload_boxes_from_grid(const BoxGridSpec& grids, std::span<const std::size_t> grid_shape,
@@ -891,6 +930,56 @@ void accumulate_boxes_to_grid(const BoxGridSpec& grids, std::span<const std::siz
             "nbands·prod(grid_shape)）");
     }
     if (nbands == 0U || layout.box_count == 0U) {
+        return;
+    }
+    // 选择阵快路径（wave-22/B4-opt）：选择阵下 Eᵀ 只写 table 0 值表梯度，Dᵀ 对仅值表梯度
+    // 退化为节点恒等（其余 7 表梯度全零 ⇒ tridiagonal 伴随项为零），Pᵀ 折叠回 C-order 网格
+    // ——跳过 8 表×2 分量伴随链，与完整链逐位相等（同 Eᵀ 点序 + 同 Pᵀ pad+wrap 折叠序）。
+    const std::vector<std::uint8_t> selection_entries =
+        detect_selection_entries(layout.total_points, stencil_weights);
+    if (!selection_entries.empty() && values_are_finite(box_values)) {
+        std::vector<double> padded(layout.padded_points, 0.0);
+        for (std::size_t band = 0; band < nbands; ++band) {
+            const std::span<const std::complex<double>> box_row =
+                box_values.subspan(band * layout.total_points, layout.total_points);
+            const std::span<std::complex<double>> grid_row =
+                grid_values.subspan(band * layout.grid_points, layout.grid_points);
+            for (std::size_t component = 0; component < 2U; ++component) {
+                const bool imaginary = component == 1U;
+                std::fill(padded.begin(), padded.end(), 0.0);
+                for (std::size_t point = 0; point < layout.total_points; ++point) {
+                    const std::size_t entry = selection_entries[point];
+                    const std::size_t flat = 64U * point + entry;
+                    const std::size_t offset = static_cast<std::size_t>(stencil_offsets[flat]);
+                    const double value = imaginary ? box_row[point].imag() : box_row[point].real();
+                    padded[offset] += stencil_weights[flat] * value;
+                }
+                // Pᵀ：与完整链同一 pad+wrap 嵌套循环与累加序（端点折叠受限逐位一致）。
+                for (std::size_t index_x = 0; index_x <= layout.size_x; ++index_x) {
+                    const std::size_t grid_x = index_x % layout.size_x;
+                    for (std::size_t index_y = 0; index_y <= layout.size_y; ++index_y) {
+                        const std::size_t grid_y = index_y % layout.size_y;
+                        const std::size_t padded_row =
+                            (index_x * layout.padded_y + index_y) * layout.padded_z;
+                        const std::size_t grid_row_offset =
+                            (grid_x * layout.size_y + grid_y) * layout.size_z;
+                        for (std::size_t index_z = 0; index_z <= layout.size_z; ++index_z) {
+                            const double contribution = padded[padded_row + index_z];
+                            const std::size_t target = grid_row_offset + (index_z % layout.size_z);
+                            if (imaginary) {
+                                grid_row[target] =
+                                    std::complex<double>(grid_row[target].real(),
+                                                         grid_row[target].imag() + contribution);
+                            } else {
+                                grid_row[target] =
+                                    std::complex<double>(grid_row[target].real() + contribution,
+                                                         grid_row[target].imag());
+                            }
+                        }
+                    }
+                }
+            }
+        }
         return;
     }
     const std::vector<double> nodes_x = calc_uniform_nodes(layout.size_x);

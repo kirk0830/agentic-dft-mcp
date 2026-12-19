@@ -183,6 +183,10 @@ void upload_points_from_grid(std::span<const std::size_t> grid_shape, std::size_
 // 由构造满足 ⟨W g, f⟩_box = ⟨g, Wᵀ f⟩_grid（随机复 g/f 实测 ≤1e-12），故 Wᵀ diag(v) W 按构造
 // Hermite（SCF 稳定性）。s=1 公度 stencil = 节点选择 ⇒ 累加 = **逐位精确 scatter-add**；
 // s≥2/一般点 = 伴随插值（误差与上盒 U3 同阶 O(h⁴)）。
+// **选择阵快路径（wave-22/B4-opt）**：核从 stencil 布局表读出数据事实（每点恰一权 = 1.0
+// 且落在 table_index 0 值表，其余 63 项全零；单维分派、无布尔旗标形参），命中则跳过
+// derivative 表 tridiagonal 伴随求解，只做 Eᵀ(table 0) scatter + Pᵀ折叠，**与完整伴随链
+// 逐位相等**；非选择阵（含非有限盒值）走原完整伴随链，行为逐位不变。
 // 参数：stencil_weights/offsets 同 upload；box_values (nbands, Σnb) complex128；
 // grid_values (nbands, prod(grid_shape)) complex128 **调用方分配/持有**（消费既有 Buffer，
 // 不拥有网格），**累加（+=）语义**。返回全局 G 的最后一步由调用方消费既有 fft_grid_to_g /
