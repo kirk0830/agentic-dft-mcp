@@ -155,6 +155,26 @@ def _check_route_compatible(route: str, refine: int, node_aligned: bool) -> None
         )
 
 
+def _stencil_rows(session: object, ik: int, refine: int) -> NDArray[np.int64]:
+    """第 ``ik`` 个 k 的球内行在 stencil 网格（``refine × mesh_shape``）C-order 的展平下标。
+
+    ``refine == 1``：全局网格 C-order 行下标（既有 ``wave_rows`` 布局桥，含 setup 缓存）；
+    ``refine ≥ 2``：Miller 三元组按 ``refine`` 倍网格取模落位（零填充过采样网格的频域行）。
+    **唯一实现**：上盒（:func:`_grid_field`）与返回耦合（``accumulate_boxes_to_grid`` 后的
+    前向 FFT 取球内行）共用，禁第二套 Miller→网格索引算术。
+    """
+    if int(refine) == 1:
+        return np.asarray(wave_rows(session, ik), dtype=np.int64).reshape(-1)
+    mesh_shape = _mesh_shape(session)
+    refined = (int(refine) * mesh_shape[0], int(refine) * mesh_shape[1], int(refine) * mesh_shape[2])
+    triples = np.asarray(
+        session.map_wave(ik).g_miller_index, dtype=np.int64  # type: ignore[attr-defined]
+    ).reshape(-1, 3)
+    modulus = np.asarray(refined, dtype=np.int64)
+    reduced = triples % modulus
+    return (reduced[:, 0] * refined[1] + reduced[:, 1]) * refined[2] + reduced[:, 2]
+
+
 def _grid_field(
     session: object, ik: int, values: NDArray[np.complex128], refine: int
 ) -> NDArray[np.complex128]:
@@ -165,35 +185,15 @@ def _grid_field(
     同一 ``fft_g_to_grid``（唯一 FFT 原语）。返回 (nband, prod(stencil_grid_shape)) complex128。
     """
     nbands, ng = values.shape
-    mesh_shape = _mesh_shape(session)
-    rows = np.asarray(wave_rows(session, ik), dtype=np.int64).reshape(-1)  # type: ignore[arg-type]
+    shape = tuple(int(refine) * int(axis) for axis in _mesh_shape(session))
+    rows = _stencil_rows(session, ik, refine)
     if rows.size != ng:
         raise ValueError(
             f"upload_wave_to_boxes：batch 列数 ng={ng} 与第 {ik} 个 k 的波函数行数 {rows.size} 不符"
         )
-    if refine == 1:
-        total = mesh_shape[0] * mesh_shape[1] * mesh_shape[2]
-        field_g = np.zeros((nbands, total), dtype=np.complex128)
-        field_g[:, rows] = values
-        return np.asarray(fft_g_to_grid(field_g, mesh_shape), dtype=np.complex128)
-    refined = (
-        refine * mesh_shape[0],
-        refine * mesh_shape[1],
-        refine * mesh_shape[2],
-    )
-    triples = np.asarray(
-        session.map_wave(ik).g_miller_index, dtype=np.int64  # type: ignore[attr-defined]
-    ).reshape(-1, 3)
-    if triples.shape[0] != ng:
-        raise ValueError(
-            f"upload_wave_to_boxes：第 {ik} 个 k 的 Miller 表行数 {triples.shape[0]} != ng={ng}"
-        )
-    modulus = np.asarray(refined, dtype=np.int64)
-    reduced = triples % modulus
-    refined_rows = (reduced[:, 0] * refined[1] + reduced[:, 1]) * refined[2] + reduced[:, 2]
-    field_g = np.zeros((nbands, refined[0] * refined[1] * refined[2]), dtype=np.complex128)
-    field_g[:, refined_rows] = values
-    return np.asarray(fft_g_to_grid(field_g, refined), dtype=np.complex128)
+    field_g = np.zeros((nbands, int(np.prod(np.asarray(shape, dtype=np.int64)))), dtype=np.complex128)
+    field_g[:, rows] = values
+    return np.asarray(fft_g_to_grid(field_g, shape), dtype=np.complex128)
 
 
 def _box_points(session: object) -> NDArray[np.float64]:

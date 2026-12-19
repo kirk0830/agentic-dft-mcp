@@ -36,7 +36,13 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from . import _metering
-from ._expression_kinds import POTENTIAL_KINDS, kind_combine, kind_contract, resolve_strategy
+from ._expression_kinds import (
+    POTENTIAL_KINDS,
+    kind_combine,
+    kind_contract,
+    kind_requires,
+    resolve_strategy,
+)
 from ._layout import wave_rows
 
 if TYPE_CHECKING:
@@ -45,6 +51,19 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
 __all__ = ["POTENTIAL_KINDS", "compose_hpsi"]
+
+
+def _uses_box_members(kinds: Sequence[str], strategies: Sequence[str]) -> bool:
+    """表达式是否含消费 psinkr 的盒成员（registry 事实枚举：策略 ``requires`` 含 ``"boxes"``）。
+
+    单一分派维（D10，无布尔旗标形参）：``kb`` 的 ``box_*`` 策略、``vloc_sr``、``vloc_lr`` 的
+    ``requires`` 含 ``"boxes"`` ⇒ ``compose_hpsi`` 按带外层循环（同带 kb box act 与 vloc_sr act
+    共享同一 psinkr 块：第二消费方边际零 iFFT；瞬时工作缓冲降到单带 ``npt``，D6.4 登记义务②）；
+    其余表达式保持整批路径（行为不变）。
+    """
+    return any(
+        "boxes" in kind_requires(kind, strategy) for kind, strategy in zip(kinds, strategies)
+    )
 
 
 def compose_hpsi(
@@ -59,7 +78,9 @@ def compose_hpsi(
 
     ``names`` / ``strategies`` 与 ``kinds`` **逐位对应**（项名供计量归因；策略缺省全 canonical）。
     分派全查注册表（:mod:`adm.session._expression_kinds`）：按 ``group`` 分组、组级 ``combine``、
-    单项按 (kind, strategy) 查 ``act``；本函数不含任何具体 kind 名。
+    单项按 (kind, strategy) 查 ``act``；本函数不含任何具体 kind 名。表达式含消费 psinkr 的盒
+    成员（registry 的 ``requires`` 含 ``"boxes"``）时**按带外层循环**（每带内跑全部组 ⇒ 同带共享
+    psinkr 块 + 单带工作缓冲）；否则保持整批路径（:func:`_uses_box_members`）。
     """
     order = tuple(str(kind) for kind in kinds)
     labels = tuple(str(name) for name in names) if names else order
@@ -83,24 +104,41 @@ def compose_hpsi(
 
     groups = tuple(str(kind_contract(kind)["group"]) for kind in order)
     group_order = tuple(dict.fromkeys(groups))
-    terms: dict[str, np.ndarray] = {}
-    for group in group_order:
-        members = tuple(kind for kind, member in zip(order, groups) if member == group)
-        member_strategies = tuple(
-            strategy for kind, strategy, member in zip(order, resolved, groups) if member == group
+    members = {
+        group: (
+            tuple(kind for kind, entry in zip(order, groups) if entry == group),
+            tuple(s for kind, s, entry in zip(order, resolved, groups) if entry == group),
+            [label for label, entry in zip(labels, groups) if entry == group],
         )
-        member_labels = [label for label, member in zip(labels, groups) if member == group]
-        combine = kind_combine(members[0])
-        begin(member_labels)
-        terms[group] = combine(
-            session, int(ik), batch, members, member_strategies, grid_shape, npt, sphere_index
-        )
-        end()
+        for group in group_order
+    }
 
-    result: np.ndarray | None = None
-    for group in group_order:
-        term = terms[group]
-        result = term.copy() if result is None else result + term
-    if result is None:  # pragma: no cover - OperatorExpression.remove 已禁止删到空
-        raise ValueError("表达式为空：没有任何算符项可作用（要回默认请 op='reset'）")
-    return result
+    def _apply(columns: np.ndarray) -> np.ndarray:
+        """一次作用：各组合并（按首次出现组序累加）；``columns`` = batch 的一段带行。"""
+        terms: dict[str, np.ndarray] = {}
+        for group in group_order:
+            group_kinds, group_strategies, group_labels = members[group]
+            combine = kind_combine(group_kinds[0])
+            begin(group_labels)
+            terms[group] = combine(
+                session, int(ik), columns, group_kinds, group_strategies,
+                grid_shape, npt, sphere_index,
+            )
+            end()
+        total: np.ndarray | None = None
+        for group in group_order:
+            term = terms[group]
+            total = term.copy() if total is None else total + term
+        if total is None:  # pragma: no cover - OperatorExpression.remove 已禁止删到空
+            raise ValueError("表达式为空：没有任何算符项可作用（要回默认请 op='reset'）")
+        return np.asarray(total, dtype=np.complex128)
+
+    single = batch.ndim == 1
+    rows_batch = batch[np.newaxis, :] if single else batch
+    if not _uses_box_members(order, resolved):
+        result = _apply(rows_batch)
+        return result[0] if single else result
+    stacked = np.empty(rows_batch.shape, dtype=np.complex128)
+    for band in range(int(rows_batch.shape[0])):
+        stacked[band : band + 1] = _apply(rows_batch[band : band + 1])
+    return stacked[0] if single else stacked

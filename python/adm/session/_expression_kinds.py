@@ -539,18 +539,18 @@ register_kind(
         "symbol": "V_loc,sr",
         "physical_description": (
             "短程局域势算符（范围分离 vloc 的盒部分）：V_sr(r)=V_loc(r)·m(r)（Wang mask，η 取"
-            " allocate_boxes 几何声明；m 为盒自有格点采样 box_grid_mask）在盒自有格点上实空间乘"
-            " V_sr·ψ 后累加回全局网格 → 势组单次 FFT 回 G 空间"
+            " allocate_boxes 几何声明；S1 v_sr 样条盒点驻留表 box_short_values）实空间乘 V_sr·ψ"
+            " → B4 accumulate_boxes_to_grid 累加回全局网格 → 本组单次前向 FFT 取球内行（不跨组合并）"
         ),
         "units": "Hartree",
         "format": {
             "dtype": "complex128",
             "shape": ["ng_w(ik)"],
             "layout": "wave-sphere rows（与 hpsi 输出同一行序）",
-            "normalization": "V_loc(G) 取驻留 vloc_g（fftn/npt 约定）；ψ 为球内系数（u_k gauge）",
+            "normalization": "V_sr·ψ 的 fftn/npt 约定（同 fft_grid_to_g）；ψ 为球内系数（u_k gauge）",
         },
         "group": "local_box",
-        "operands": ["vloc_g", "box_grid_mask", "psi"],
+        "operands": ["box_short_values", "psi"],
         "act": "box_grid_multiply_then_accumulate_to_g",
         "combine": _combine_scaled,
         "strategies": {
@@ -570,18 +570,18 @@ register_kind(
         "quantity": "long_range_local_potential_operator",
         "symbol": "V_loc,lr",
         "physical_description": (
-            "长程平滑局域势算符（范围分离 vloc 的倒空间部分）：V_lr(G)=V_loc(G)−FFT[V_loc(r)·m(r)]"
-            "（m 为盒自有格点 mask 采样 box_grid_mask），势组单次 FFT 往返作用"
+            "长程平滑局域势算符（范围分离 vloc 的倒空间部分）：setup 驻留表 vloc_lr_g(G)=V_loc(G)"
+            "−(1/Ω)Σ_a e^{−iG·τ_a}·v̂_sr(|G|)（B2b 已含 1/Ω 归一化）→ 势组单次 FFT 往返作用"
         ),
         "units": "Hartree",
         "format": {
             "dtype": "complex128",
             "shape": ["npt"],
             "layout": "reciprocal full padded grid（density 倒空间行序）",
-            "normalization": "fftn/npt 约定（同 fft_grid_to_g，V(G) 即连续傅里叶系数）",
+            "normalization": "fftn/npt 约定（同 fft_grid_to_g；vloc_lr_g 表 setup 驻留、已含 1/Ω）",
         },
         "group": "potential",
-        "operands": ["vloc_g", "box_grid_mask"],
+        "operands": ["vloc_lr_g"],
         "act": "potential_g_sum_then_single_fft_roundtrip",
         "combine": _combine_summed,
         "strategies": {

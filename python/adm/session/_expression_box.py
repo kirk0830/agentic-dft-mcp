@@ -28,7 +28,15 @@ W1 ``integrate_boxes`` 多行档（f = B2a S2 β·Y 表行、g = ψ 盒值、权
 偏移，消费 B2a 同一 free function ``build_interpolation_stencil`` 与同一 B4 稀疏乘核，无第二套）；
 s=1 消费 ``ensure_psinkr`` / 显式 ψ 与 s≥2 走 B4 ``_grid_field`` → 同一 ``upload_points_from_grid``；
 W1 求积的 f = B2a ``box_beta_y_spherical`` 物种行表、权重走球格点两表（``box_spherical_weights``）。
-``vloc_sr`` / ``vloc_lr`` threads 数值段归 **B5b**，仍显式 ``NotImplementedError``。
+
+〔wave-22/B5b（C3 返回耦合 + 势组 psinkr 按带共享）〕：``vloc_sr`` threads act 按新数据流重建——
+``require_boxes`` → ``require_box_cache`` → ψ 上盒（s=1 驻留 wfc 消费 ``ensure_psinkr`` 惰性块 /
+显式 ψ 与 s≥2 走 B4 ``upload_wave_to_boxes``）→ 逐点乘 B2a v_sr 盒表（``box_short_values``）→
+B4 ``accumulate_boxes_to_grid``（真伴随累加进全局 C-order 网格）→ **单次前向 FFT**
+（既有 ``fft_grid_to_g``）取球内行（``_stencil_rows`` 唯一 Miller→网格索引算术）；旧每 act 的
+``vloc_g`` IFFT 已随 B5-del 删除、不复活。``vloc_lr`` threads act 返回驻留 ``vloc_lr_g``（B2b，
+已含 ``1/Ω`` 归一化）的 C-order 全网格 ``V(G)``（势组既有单次往返消费它；act 零 FFT）。
+``vloc_sr`` 仍在 local_box 组内自完成累加 + 单次前向 FFT（**不做跨组合并**）。
 """
 
 from __future__ import annotations
@@ -37,8 +45,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from ._box_coupling import _grid_field, upload_wave_to_boxes
-from ._layout import density_rows, wave_rows
+from ._box_coupling import _grid_field, _stencil_rows, upload_wave_to_boxes
+from ._layout import density_g_rows, density_rows, scatter_rows, wave_rows
 from ._psinkr import ensure_psinkr
 
 if TYPE_CHECKING:
@@ -130,11 +138,18 @@ def vloc_sr_box(
     npt: int,
     sphere_index: NDArray[np.int32],
 ) -> NDArray[np.complex128]:
-    """``vloc_sr`` 的 ``box_uniform`` act：``V_sr(r)·ψ(r)`` 的盒实空间乘 → FFT → 球内。
+    """``vloc_sr`` 的 ``box_uniform`` act：C3 返回耦合（盒实空间乘 → 伴随累加 → 单次前向 FFT）。
 
-    MPI 轨（ADR-0063 D1/D2）：一条 ``OP_BOX_VLOC_SR`` RPC → server 侧核（几何/vloc_g/通信计划
-    驻留直读；act 期零几何 fetch），回复 ``(nband, ng_w)``。threads 轨数值段已按 B5-del 删除
-    （旧「全局 FFT + 盒掩码切片重组」数据流），分支显式 ``NotImplementedError`` 指路 B5-impl。
+    threads 轨（wave-22/B5b）：``require_boxes``（B1 指纹）→ ``require_box_cache``（S1/S2 就绪 +
+    盒几何指纹）→ ψ 上盒（s=1 驻留 wfc 消费 ``ensure_psinkr`` 惰性块 / 显式 ψ 与 s≥2 走 B4
+    ``upload_wave_to_boxes``）→ 逐点乘 B2a v_sr 盒表（``box_short_values``，r > rc 严格 0）→
+    B4 ``accumulate_boxes_to_grid``（真离散伴随 Wᵀ 累加进全局 C-order 网格；s=1 节点对齐 =
+    逐位精确 scatter-add）→ **单次前向 FFT**（既有 ``fft_grid_to_g``，禁第二套）取球内行
+    （行下标 = ``_stencil_rows`` 唯一 Miller→网格索引算术）。**每 act 零几何解码/零重建、
+    FFT 计数 = 1 次前向**（ψ 实空间来自 psinkr 共享块；旧每 act ``vloc_g`` IFFT 已删不复活）。
+
+    MPI 轨（ADR-0063 D1/D2）：一条 ``OP_BOX_VLOC_SR`` RPC → server 侧核（数值段归 B6 重建），
+    回复 ``(nband, ng_w)``。
     """
     from ._boxes import require_boxes  # noqa: PLC0415
 
@@ -151,8 +166,29 @@ def vloc_sr_box(
             [int(ik), operand],
             _batch_shape(owner, ik, batch, sphere_index),
         )
+    from adm.scf.planewave import fft_grid_to_g  # noqa: PLC0415
+
+    from ._box_cache import require_box_cache  # noqa: PLC0415
+    from ._box_coupling import accumulate_boxes_to_grid  # noqa: PLC0415
+
     require_boxes(session)
-    raise NotImplementedError("threads box act 数值段已删，B5-impl 待重建")
+    descriptor = require_box_cache(session)
+    values, single = _normalize_batch(batch)
+    ng = int(wave_rows(session, int(ik)).reshape(-1).size)
+    if int(values.shape[1]) != ng:
+        raise ValueError(f"vloc_sr box act 的 batch 列数 {values.shape[1]} != 第 {ik} 个 k 的行数 {ng}")
+    psi_boxes = _psi_boxes(session, getattr(session, "_impl", session), int(ik), values, descriptor)
+    short = np.asarray(session.box_short_values(), dtype=np.float64).reshape(-1)  # type: ignore[attr-defined]
+    if short.size != int(psi_boxes.shape[1]):
+        raise ValueError(f"v_sr 盒表长 {short.size} != 盒点数 {psi_boxes.shape[1]}")
+    box_values = np.ascontiguousarray(psi_boxes * short[np.newaxis, :], dtype=np.complex128)
+    shape = tuple(int(axis) for axis in descriptor["stencil_grid_shape"])
+    nband = int(values.shape[0])
+    grid = np.zeros((nband, int(np.prod(np.asarray(shape, dtype=np.int64)))), dtype=np.complex128)
+    accumulate_boxes_to_grid(session, box_values, nband, grid)
+    field_g = np.asarray(fft_grid_to_g(grid, shape), dtype=np.complex128)
+    result = field_g[:, _stencil_rows(session, int(ik), int(descriptor["stencil_grid_refine"]))]
+    return result[0] if single else result
 
 
 def vloc_lr_reciprocal(
@@ -165,12 +201,14 @@ def vloc_lr_reciprocal(
 ) -> NDArray[np.complex128]:
     """``vloc_lr`` 的 ``reciprocal`` act：势组 G 空间系数 ``V_lr(G)``（单次 FFT 往返由组 combine 做）。
 
-    MPI 轨（ADR-0063 D1/D2）：一条 ``OP_BOX_VLOC_LR`` RPC → server 侧核（消费驻留 ``vloc_g``/
-    ``box_grid_mask``/通信计划；act 期零几何 fetch），回复 ``(npt,)`` 复数组 ``V_lr(G)``（与既有
-    自定义 vloc 路径搬运同量级的结果数据）。返回 C-order 全网格 G 空间系数，交势组
-    ``_combine_summed`` 与 ``vh``/``vxc`` 左结合求和后单次 ``hpsi_potential`` 往返（组语义）。
-    threads 轨数值段已按 B5-del 删除，分支显式 ``NotImplementedError`` 指路 B5-impl（新的
-    ``vloc_lr_g`` 驻留表路径）。
+    threads 轨（wave-22/B5b）：返回 B2b 驻留 ``vloc_lr_g`` 表（**已含 1/Ω 归一化**，B2b 验收
+    裁决 1；density 倒空间行序）的 C-order 全网格 ``V(G)``——经既有 ``scatter_rows`` 布局桥，
+    **act 零 FFT**（势组 ``_combine_summed`` 与 ``vh``/``vxc`` 左结合求和后单次 ``hpsi_potential``
+    往返）。消费守卫 ``vloc_lr_g()`` 含指纹校验（positions / s1_key / vloc_g 变 ⇒ 显式
+    ``RuntimeError`` 指路 setup 链 ``allocate_boxes`` → ``init_box_cache`` → ``init_vloc_lr_g``）。
+
+    MPI 轨（ADR-0063 D1/D2）：一条 ``OP_BOX_VLOC_LR`` RPC → server 侧核（数值段归 B6 重建），
+    回复 ``(npt,)`` 复数组 ``V_lr(G)``。
     """
     from ._boxes import require_boxes  # noqa: PLC0415
 
@@ -182,7 +220,11 @@ def vloc_lr_reciprocal(
         require_boxes(session)
         return _box_rpc(owner, ops.OP_BOX_VLOC_LR, [int(ik)], (int(npt),))
     require_boxes(session)
-    raise NotImplementedError("threads box act 数值段已删，B5-impl 待重建")
+    table = np.asarray(session.vloc_lr_g(), dtype=np.complex128).reshape(-1)  # type: ignore[attr-defined]
+    rows = np.asarray(density_g_rows(session), dtype=np.int64).reshape(-1)
+    if table.size != rows.size:
+        raise ValueError(f"vloc_lr_g 表长 {table.size} != density 倒空间行数 {rows.size}")
+    return np.asarray(scatter_rows(table, rows, int(npt)), dtype=np.complex128)
 
 
 def _threads_context(owner: object, what: str) -> object:
@@ -213,22 +255,31 @@ def _point_placeholders(point_counts: Sequence[int]) -> list[NDArray[np.float64]
     return [zeros[: int(count)] for count in point_counts]
 
 
-def _using_resident_wfc(session: object, ik: int, values: NDArray[np.complex128]) -> bool:
-    """batch 是否就是驻留 ``wfc(ik)`` 前 nband 行（psinkr 块的内容来源；数据相等性单维分派）。
+def _resident_wfc_offset(
+    session: object, ik: int, values: NDArray[np.complex128]
+) -> int | None:
+    """batch 是否是驻留 ``wfc(ik)`` 的一段连续行（psinkr 块的内容来源；数据相等性单维分派）。
 
     psinkr 惰性块由 :func:`adm.session.ensure_psinkr` 从驻留 ``wfc(ik)[iband]`` 构建；显式
-    ``hpsi(ik, psi)`` 传任意 ψ 时 batch 不等于驻留 wfc ⇒ 不能消费该块（否则静默陈旧），
-    改走 B4 :func:`adm.session.upload_wave_to_boxes` 上盒原语。
+    ``hpsi(ik, psi)`` 传任意 ψ 时 batch 不等于驻留 wfc ⇒ 不能消费该块（否则静默陈旧），改走 B4
+    :func:`adm.session.upload_wave_to_boxes` 上盒原语。返回起始带号（整批路径 = 0；势组 psinkr
+    按带共享的单带 batch = 该带号），不匹配返回 ``None``。
     """
     if not bool(getattr(session, "eigensolve_ready", False)):
-        return False
+        return None
     view = np.asarray(session.wfc(int(ik)))  # type: ignore[attr-defined]
-    if view.ndim != 2 or view.shape[1] != values.shape[1] or values.shape[0] > view.shape[0]:
-        return False
-    return bool(np.array_equal(values, view[: values.shape[0]]))
+    count = int(values.shape[0])
+    if view.ndim != 2 or view.shape[1] != values.shape[1] or count > view.shape[0]:
+        return None
+    for start in range(int(view.shape[0]) - count + 1):
+        if np.array_equal(values, view[start : start + count]):
+            return start
+    return None
 
 
-def _psi_grid_from_psinkr(session: object, ik: int, nband: int) -> NDArray[np.complex128]:
+def _psi_grid_from_psinkr(
+    session: object, ik: int, nband: int, first_band: int = 0
+) -> NDArray[np.complex128]:
     """s=1：``ensure_psinkr`` 惰性块（density slab）→ C-order 全局网格场 ``(nband, npt)``。"""
     grid_shape = (  # type: ignore[attr-defined]
         int(session.ngrid_x), int(session.ngrid_y), int(session.ngrid_z)
@@ -237,22 +288,21 @@ def _psi_grid_from_psinkr(session: object, ik: int, nband: int) -> NDArray[np.co
     grid = np.empty((nband, npt), dtype=np.complex128)
     slab_rows = density_rows(session).reshape(-1)  # type: ignore[arg-type]
     for band in range(nband):
-        grid[band, slab_rows] = ensure_psinkr(session, int(ik), band)
+        grid[band, slab_rows] = ensure_psinkr(session, int(ik), int(first_band) + band)
     return grid
 
 
 def _psi_boxes_from_psinkr(
-    session: object, owner: object, ik: int, values: NDArray[np.complex128], aligned: bool
+    session: object, owner: object, ik: int, values: NDArray[np.complex128], aligned: bool,
+    first_band: int,
 ) -> NDArray[np.complex128]:
     """s=1：``ensure_psinkr`` 惰性块（density slab）→ C-order 网格 → B4 盒点取值（U1/U3 核）。"""
     context = _threads_context(owner, "kb box act")
     nband = int(values.shape[0])
-    grid = _psi_grid_from_psinkr(session, int(ik), nband)
+    grid = _psi_grid_from_psinkr(session, int(ik), nband, first_band)
     if aligned:
-        gathered = context.gather_boxes_from_grid(grid, nband)  # type: ignore[attr-defined]
-        return np.asarray(gathered, dtype=np.complex128)
-    uploaded = context.upload_boxes_from_grid(grid, nband)  # type: ignore[attr-defined]
-    return np.asarray(uploaded, dtype=np.complex128)
+        return np.asarray(context.gather_boxes_from_grid(grid, nband), dtype=np.complex128)
+    return np.asarray(context.upload_boxes_from_grid(grid, nband), dtype=np.complex128)
 
 
 def _psi_boxes(
@@ -260,15 +310,16 @@ def _psi_boxes(
 ) -> NDArray[np.complex128]:
     """ψ 上盒到 B1 盒自有格点（范围由几何事实单维导出，无布尔旗标形参）。
 
-    - ``s=1`` 且 batch == 驻留 ``wfc(ik)``：``ensure_psinkr`` 惰性块（同标签零 iFFT）→ 节点对齐
-      ``gather_boxes_from_grid`` / 非节点 ``upload_boxes_from_grid``（U3，按实计数）；
+    - ``s=1`` 且 batch == 驻留 ``wfc(ik)`` 的连续行：``ensure_psinkr`` 惰性块（同标签零 iFFT）→
+      节点对齐 ``gather_boxes_from_grid`` / 非节点 ``upload_boxes_from_grid``（U3，按实计数）；
     - 其余 ``s=1``：B4 ``upload_wave_to_boxes`` 的 ``grid_gather``（节点对齐）/ ``spline``；
     - ``s≥2``：``grid_refine``（节点对齐，零填充精确）/ ``spline``（非节点，U3）。
     """
     refine = int(descriptor["stencil_grid_refine"])
     aligned = bool(descriptor["stencil_grid_node_aligned"])
-    if refine == 1 and _using_resident_wfc(session, ik, values):
-        return _psi_boxes_from_psinkr(session, owner, int(ik), values, aligned)
+    offset = _resident_wfc_offset(session, ik, values) if refine == 1 else None
+    if offset is not None:
+        return _psi_boxes_from_psinkr(session, owner, int(ik), values, aligned, offset)
     route = "grid_gather" if refine == 1 else "grid_refine"
     if not aligned:
         route = "spline"
@@ -280,8 +331,8 @@ def _psi_spherical(
 ) -> NDArray[np.complex128]:
     """ψ 上球格点（绝对坐标 ``center + r·dir`` 的球格点值 ``(nband, Σ_b npoint_sph_κ)``）。
 
-    - ``s=1`` 且 batch == 驻留 ``wfc(ik)``：``ensure_psinkr`` 惰性块 → 全局网格场（零 iFFT /
-      零几何解码；同标签零 iFFT 计量门）；
+    - ``s=1`` 且 batch == 驻留 ``wfc(ik)`` 的连续行：``ensure_psinkr`` 惰性块 → 全局网格场
+      （零 iFFT / 零几何解码；同标签零 iFFT 计量门）；
     - 其余 ``s=1`` / ``s≥2``：B4 ``_grid_field``（同一 ``fft_g_to_grid`` 原语；s≥2 = 零填充过采样
       网格，精确三角插值）→ 同一稀疏乘；
     再经**球格点 stencil 稀疏乘**（B4 U3 核 ``upload_points_from_grid``，消费驻留 S2 球格点
@@ -290,8 +341,9 @@ def _psi_spherical(
     refine = int(descriptor["stencil_grid_refine"])
     nband = int(values.shape[0])
     context = _threads_context(owner, "kb box_spherical act")
-    if refine == 1 and _using_resident_wfc(session, ik, values):
-        grid = _psi_grid_from_psinkr(session, int(ik), nband)
+    offset = _resident_wfc_offset(session, int(ik), values) if refine == 1 else None
+    if offset is not None:
+        grid = _psi_grid_from_psinkr(session, int(ik), nband, offset)
     else:
         grid = _grid_field(session, int(ik), values, refine)
     uploaded = context.upload_grid_to_spherical(  # type: ignore[attr-defined]
