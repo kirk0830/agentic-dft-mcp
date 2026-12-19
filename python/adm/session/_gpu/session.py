@@ -63,6 +63,7 @@ from .scalars import ObjectAccessors, ScalarAccessors
 from .stress import StressOps
 from .stress_spin import SpinStressOps
 from .stress_staging import GpuStressDevice
+from .unsupported import UnsupportedWave22Ops
 from .workspace import GpuWorkspace, _import_cupy
 
 if TYPE_CHECKING:
@@ -82,6 +83,7 @@ class GpuSession(
     HotOps,
     StressOps,
     SpinStressOps,
+    UnsupportedWave22Ops,
     ExpressionOps,
     ScalarAccessors,
     ObjectAccessors,
