@@ -25,6 +25,7 @@
 #include "adm/scf/linear_algebra.h"
 #include "adm/scf/rayleigh_ritz.h"
 
+#include "server/box_kernels.h"
 #include "server/field_io.h"
 
 // M2c：热点 op dispatch。契约、None 哨兵语义、状态码分带与**逐项校验镜像清单**见
@@ -1347,6 +1348,14 @@ void dispatch_primitive_request(CpuCalculationContext& context, std::uint32_t re
     case OP_PSINKR:
         require_field_count(fields, 3, "PSINKR");
         dispatch_psinkr(context, fields, reply_op, reply_payload);
+        return;
+    // wave-22/B6a-1b：小盒策略 act 四 op（0x0214–0x0217）路由接回 `server/box_kernels.*`
+    // 协议骨架（字段数/请求校验/状态码在其内统一处理；集体守卫 case 见 `dispatch_control.cpp`）。
+    case OP_BOX_VLOC_SR:
+    case OP_BOX_VLOC_LR:
+    case OP_BOX_KB_UNIFORM:
+    case OP_BOX_KB_SPHERICAL:
+        dispatch_box_request(context, request_op, fields, reply_op, reply_payload);
         return;
     default:
         reject("dispatch_primitive_request 未登记 op 0x" + std::to_string(request_op));
