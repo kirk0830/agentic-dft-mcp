@@ -299,24 +299,37 @@ def test_mpi_box_skeleton_status_table_and_zero_fetch(ranks: int) -> None:
         ng = int(session.wave_count(0))
         operand = np.ascontiguousarray(impl._wave_operand(0, np.zeros((1, ng), np.complex128)))
         species = np.zeros(1, dtype=np.int32)
-        legal = (
+        unimplemented = (
             (ops.OP_BOX_VLOC_SR, [0, operand]),
             (ops.OP_BOX_VLOC_LR, [0]),
+        )
+        implemented = (
             (ops.OP_BOX_KB_UNIFORM, [0, operand, species]),
             (ops.OP_BOX_KB_SPHERICAL, [0, operand, species]),
         )
+        legal = unimplemented + implemented
         baseline = _rpc_counts(session)
-        for op, payload in legal:
+        for op, payload in unimplemented:
             status, reply, message = impl._call(op, payload)
             assert status == BOX_STATUS_NOT_IMPLEMENTED, (hex(op), hex(status), message)
             assert reply == []
             assert "未实装" in message
+        for op, payload in implemented:
+            status, reply, message = impl._call(op, payload)
+            assert status == 0, (hex(op), hex(status), message)
+            assert len(reply) == 1
+            values = np.asarray(reply[0])
+            assert values.dtype == np.complex128
+            assert values.shape == (1, ng)
+            assert np.array_equal(values, np.zeros((1, ng), dtype=np.complex128))
         after = _rpc_counts(session)
-        # 零 fetch / 零几何上传 / 零重备料（骨架期 act RPC 只读驻留 context）。
+        # 零 fetch / 零几何上传 / 零重备料（act RPC 只读驻留 context）。
         for name in ("fetch_field", "push_field", "prepare_boxes", "prepare_box_rank",
                      "prepare_box_cache", "prepare_pwproj", "prepare_vloc_lr"):
             assert after.get(name, 0) == baseline.get(name, 0), name
         assert after.get("box_vloc_sr", 0) == baseline.get("box_vloc_sr", 0) + 1
+        assert after.get("box_kb_uniform", 0) == baseline.get("box_kb_uniform", 0) + 1
+        assert after.get("box_kb_spherical", 0) == baseline.get("box_kb_spherical", 0) + 1
 
         # 非法行：ik 越界（四 op 全 0x0100）；多带/尺寸/species_index 非法（0x0101）。
         for op, payload in legal:
@@ -362,7 +375,7 @@ def test_mpi_box_skeleton_status_table_and_zero_fetch(ranks: int) -> None:
 
 @pytest.mark.parametrize("ranks", [1, 2, 4])
 def test_mpi_box_skeleton_expression_act_zero_fetch_witness(ranks: int) -> None:
-    """真实表达式 act 路径（按带组合）：OP_BOX_* 落 0x0102，act 期间零 FETCH/PUSH 几何。"""
+    """真实表达式 act 路径（按带组合）：vloc 落 0x0102，kb 已实装；act 期间零 FETCH/PUSH 几何。"""
     from adm.rpc import ops
     from adm.session._mpi.transport import RpcStatusError
 
@@ -371,13 +384,15 @@ def test_mpi_box_skeleton_expression_act_zero_fetch_witness(ranks: int) -> None:
         _full_box_setup(session, upf)
         rows = int(session.wave_count(0))
         psi = _psi(np.arange(rows))
-        cases = (
+        unimplemented = (
             ("vloc_sr_box", "vloc_sr", "box_uniform", ops.OP_BOX_VLOC_SR),
             ("vloc_lr_box", "vloc_lr", "reciprocal", ops.OP_BOX_VLOC_LR),
+        )
+        implemented = (
             ("kb_box", "kb", "box_uniform", ops.OP_BOX_KB_UNIFORM),
             ("kb_sphere", "kb", "box_spherical", ops.OP_BOX_KB_SPHERICAL),
         )
-        for name, kind, strategy, op in cases:
+        for name, kind, strategy, op in unimplemented:
             _only_box_expression(session, [(name, kind, strategy)])
             baseline = _rpc_counts(session)
             with pytest.raises(RpcStatusError) as caught:
@@ -394,4 +409,18 @@ def test_mpi_box_skeleton_expression_act_zero_fetch_witness(ranks: int) -> None:
             box_names = ("box_vloc_sr", "box_vloc_lr", "box_kb_uniform", "box_kb_spherical")
             assert sum(after.get(key, 0) for key in box_names) > sum(
                 baseline.get(key, 0) for key in box_names
+            ), hex(op)
+        for name, kind, strategy, op in implemented:
+            _only_box_expression(session, [(name, kind, strategy)])
+            baseline = _rpc_counts(session)
+            out = np.zeros_like(psi)
+            session.hpsi(0, psi, out)
+            assert np.all(np.isfinite(out))
+            assert float(np.linalg.norm(out)) > 0.0
+            after = _rpc_counts(session)
+            for key in ("fetch_field", "push_field", "prepare_boxes", "prepare_box_rank",
+                        "prepare_box_cache", "prepare_pwproj", "prepare_vloc_lr"):
+                assert after.get(key, 0) == baseline.get(key, 0), key
+            assert after.get("box_kb_uniform", 0) + after.get("box_kb_spherical", 0) > (
+                baseline.get("box_kb_uniform", 0) + baseline.get("box_kb_spherical", 0)
             ), hex(op)
