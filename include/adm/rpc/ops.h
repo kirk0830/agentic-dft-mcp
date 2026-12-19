@@ -94,6 +94,13 @@ inline constexpr std::uint32_t OP_PREPARE_VLOC_LR = 0x0134u;
 //: wire 纯追加、不 bump `RPC_VERSION`。
 inline constexpr std::uint32_t OP_PREPARE_BOX_FFT = 0x0135u;
 inline constexpr std::uint32_t OP_PREPARE_BOX_SPECTRAL = 0x0136u;
+//: wave-22/B6a-1a（ADR-0064 D6.5）：盒→rank 划分计划驻留槽（新语义 + 新 id，不复用旧计划 id）。
+//: Python 单一实现构建 owned_range 划分（(nrank,2)）与盒→rank 路由表（(nbox,)），setup 一次下推；
+//: C++ 只消费（禁第二套计划推导/几何解码）。payload = `nrank` u32 + `nbox` u32 +
+//: `positions_key` u64 + `declaration_key` u64 + `owned_ranges` int64 一维（长 2·nrank）+
+//: `route` int64 一维（长 nbox）；回复 = `build_count` u64（同值不重建，计数不变）。
+//: 守卫 = SETUP + PREPARE_BOXES；wire 纯追加、不 bump `RPC_VERSION`。
+inline constexpr std::uint32_t OP_PREPARE_BOX_RANK = 0x0137u;
 
 // ---- 服务端原语（0x02xx）：数值热点 + 序列打包 + 纯通信交换 -------------------------
 // 段语义裁定（ADR-0060 D7，wave-21/R1）：0x02xx 是**不经 FETCH/PUSH 场数据平面、直读驻留
@@ -201,6 +208,9 @@ inline constexpr std::uint32_t READY_PSINKR = 1u << 13;
 //: 之后；wave-22/B3 纯追加：位宽不变、schema 不变）。
 inline constexpr std::uint32_t READY_BOX_FFT = 1u << 14;
 inline constexpr std::uint32_t READY_BOX_SPECTRAL = 1u << 15;
+//: 盒→rank 划分计划就绪（`OP_PREPARE_BOX_RANK` 之后；wave-22/B6a-1a 纯追加：位宽不变、不 bump
+//: `RPC_VERSION`；旧计划位 1u<<10 退休不复用）。
+inline constexpr std::uint32_t READY_BOX_RANK = 1u << 16;
 
 // ---- 驻留场 id（FETCH_FIELD/PUSH_FIELD 指称，数据本身不跨界；ADR-0041 D3） --------
 inline constexpr std::uint16_t FIELD_EVALS = 0x0001u;
@@ -314,6 +324,12 @@ inline constexpr std::uint16_t FIELD_PSINKR = 0x0044u;
 //: 精确保存整数语义 = W2 pad+wrap 表 C-order 偏移；同函数 `build_interpolation_stencil`）。
 inline constexpr std::uint16_t FIELD_SPHERICAL_UPLOAD_WEIGHTS = 0x0045u;
 inline constexpr std::uint16_t FIELD_SPHERICAL_UPLOAD_OFFSETS = 0x0046u;
+//: wave-22/B6a-1a（ADR-0064 D6.5）：盒→rank 划分计划两场（f64；无索引槽 `ik = -1`；各 rank 同值
+//: replicated；f64 精确保存整数语义；由 `OP_PREPARE_BOX_RANK` 一次性下推，就绪 = `READY_BOX_RANK`）。
+//: `FIELD_BOX_RANK_RANGES` = (nrank, 2) 展平（每 rank owned 区间 `[begin, stop)`，无重叠无遗漏）；
+//: `FIELD_BOX_RANK_ROUTE` = (nbox,) 每盒 owner rank（与划分一致）。
+inline constexpr std::uint16_t FIELD_BOX_RANK_RANGES = 0x0047u;
+inline constexpr std::uint16_t FIELD_BOX_RANK_ROUTE = 0x0048u;
 
 //: 回复 op：请求 op | REPLY_BIT。
 constexpr std::uint32_t reply_op(std::uint32_t op) noexcept {

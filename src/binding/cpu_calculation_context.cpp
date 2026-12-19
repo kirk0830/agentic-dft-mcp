@@ -529,6 +529,13 @@ void CpuCalculationContext::release_prepared() noexcept {
     box_grid_weights_ = Buffer<double>();
     box_grid_mask_ = Buffer<double>();
     boxes_ready_ = false;
+    // wave-22/B6a-1a：盒→rank 划分计划槽随 setup 重建 / clean 作废（计数器保留：单调计量）。
+    box_rank_ranges_ = Buffer<double>();
+    box_rank_route_ = Buffer<double>();
+    box_rank_nrank_ = 0U;
+    box_rank_positions_key_ = 0U;
+    box_rank_declaration_key_ = 0U;
+    box_rank_ready_ = false;
     // wave-21/E4：球格点求积表驻留槽随 setup 重建 / clean 一并作废（须重 setup 下推）。
     box_spherical_points_ = Buffer<double>();
     box_spherical_weights_ = Buffer<double>();
@@ -1963,6 +1970,13 @@ void CpuCalculationContext::prepare_boxes(std::span<const std::size_t> box_grid_
     box_grid_weights_ = std::move(local_weights);
     box_grid_mask_ = std::move(local_mask);
     boxes_ready_ = true;
+    // wave-22/B6a-1a：盒几何重建 ⇒ 盒→rank 划分计划作废（须重 prepare_box_rank_plan；计数器保留）。
+    box_rank_ranges_ = Buffer<double>();
+    box_rank_route_ = Buffer<double>();
+    box_rank_nrank_ = 0U;
+    box_rank_positions_key_ = 0U;
+    box_rank_declaration_key_ = 0U;
+    box_rank_ready_ = false;
     // wave-22/B2a：盒几何重建 ⇒ S2 几何派生表作废（须重 prepare_box_cache）；**S1 物种径向
     // 样条不动**（positions 移动不失效 S1，ADR-0056 §11 第 3 条）。
     box_shape_key_ = 0U;
@@ -2021,6 +2035,150 @@ std::span<double> CpuCalculationContext::box_grid_weights() noexcept {
 std::span<double> CpuCalculationContext::box_grid_mask() noexcept {
     assert(boxes_ready_ && "box_grid_mask 须先 prepare_boxes");
     return std::span<double>(box_grid_mask_.data(), box_grid_mask_.size());
+}
+
+// ---- wave-22/B6a-1a（ADR-0064 D6.5）：盒→rank 划分计划驻留槽（纯消费，禁第二套推导）----
+// Python 构建 owned_range 划分 + 盒→rank 路由表并 setup 一次下推；本函数只校验/驻留/计次。
+
+std::uint64_t CpuCalculationContext::prepare_box_rank_plan(
+    std::size_t nrank, std::span<const std::size_t> owned_ranges,
+    std::span<const std::size_t> route, std::uint64_t positions_key,
+    std::uint64_t declaration_key) {
+    assert(setup_done_ && "prepare_box_rank_plan 须在 setup 之后");
+    if (!boxes_ready_) {
+        throw std::invalid_argument("prepare_box_rank_plan 须先 prepare_boxes");
+    }
+    if (nrank < 1U) {
+        throw std::invalid_argument("prepare_box_rank_plan: nrank 至少为 1");
+    }
+    if (owned_ranges.size() != nrank * 2U) {
+        throw std::invalid_argument("prepare_box_rank_plan: owned_ranges 长须为 2·nrank（每 rank [begin,stop)）");
+    }
+    const std::size_t box_count = boxes_count();
+    if (route.size() != box_count) {
+        throw std::invalid_argument("prepare_box_rank_plan: route 长须等于盒数 " +
+                                    std::to_string(box_count));
+    }
+    // 划分无重叠无遗漏：区间首尾相接覆盖 [0, box_count)。
+    std::size_t expected_begin = 0U;
+    for (std::size_t rank = 0U; rank < nrank; ++rank) {
+        const std::size_t begin = owned_ranges[2U * rank];
+        const std::size_t stop = owned_ranges[2U * rank + 1U];
+        if (begin > stop || stop > box_count) {
+            throw std::invalid_argument("prepare_box_rank_plan: rank " + std::to_string(rank) +
+                                        " 的 owned 区间非法（须 0 ≤ begin ≤ stop ≤ box_count）");
+        }
+        if (begin != expected_begin) {
+            throw std::invalid_argument("prepare_box_rank_plan: owned 区间不连续（重叠或遗漏）");
+        }
+        expected_begin = stop;
+    }
+    if (expected_begin != box_count) {
+        throw std::invalid_argument("prepare_box_rank_plan: owned 区间未覆盖全部盒（遗漏）");
+    }
+    // 路由表与划分一致：每盒 owner rank 的区间须包含该盒。
+    for (std::size_t box = 0U; box < box_count; ++box) {
+        const std::size_t rank = route[box];
+        if (rank >= nrank) {
+            throw std::invalid_argument("prepare_box_rank_plan: route 含越界 rank");
+        }
+        const std::size_t begin = owned_ranges[2U * rank];
+        const std::size_t stop = owned_ranges[2U * rank + 1U];
+        if (box < begin || box >= stop) {
+            throw std::invalid_argument("prepare_box_rank_plan: route 与 owned 区间不一致（盒 " +
+                                        std::to_string(box) + "）");
+        }
+    }
+    const std::size_t range_values = owned_ranges.size();
+    const bool same_value =
+        box_rank_ready_ && box_rank_nrank_ == nrank &&
+        box_rank_positions_key_ == positions_key && box_rank_declaration_key_ == declaration_key &&
+        box_rank_ranges_.size() == range_values && box_rank_route_.size() == box_count &&
+        [&]() {
+            for (std::size_t index = 0U; index < range_values; ++index) {
+                if (static_cast<std::size_t>(box_rank_ranges_.data()[index]) != owned_ranges[index]) {
+                    return false;
+                }
+            }
+            for (std::size_t index = 0U; index < box_count; ++index) {
+                if (static_cast<std::size_t>(box_rank_route_.data()[index]) != route[index]) {
+                    return false;
+                }
+            }
+            return true;
+        }();
+    if (same_value) {
+        return box_rank_build_count_;
+    }
+    // 全部校验通过后再换槽位（失败路径保留旧内容，重入语义干净）。
+    Buffer<double> local_ranges(range_values);
+    for (std::size_t index = 0U; index < range_values; ++index) {
+        local_ranges.data()[index] = static_cast<double>(owned_ranges[index]);
+    }
+    Buffer<double> local_route(box_count);
+    for (std::size_t index = 0U; index < box_count; ++index) {
+        local_route.data()[index] = static_cast<double>(route[index]);
+    }
+    box_rank_ranges_ = std::move(local_ranges);
+    box_rank_route_ = std::move(local_route);
+    box_rank_nrank_ = nrank;
+    box_rank_positions_key_ = positions_key;
+    box_rank_declaration_key_ = declaration_key;
+    box_rank_ready_ = true;
+    ++box_rank_build_count_;
+    return box_rank_build_count_;
+}
+
+bool CpuCalculationContext::box_rank_ready() const noexcept {
+    return box_rank_ready_;
+}
+
+std::uint64_t CpuCalculationContext::box_rank_build_count() const noexcept {
+    return box_rank_build_count_;
+}
+
+std::size_t CpuCalculationContext::box_rank_count() const noexcept {
+    return box_rank_nrank_;
+}
+
+std::span<double> CpuCalculationContext::box_rank_ranges() noexcept {
+    assert(box_rank_ready_ && "box_rank_ranges 须先 prepare_box_rank_plan");
+    return std::span<double>(box_rank_ranges_.data(), box_rank_ranges_.size());
+}
+
+std::span<const double> CpuCalculationContext::box_rank_ranges() const noexcept {
+    assert(box_rank_ready_ && "box_rank_ranges 须先 prepare_box_rank_plan");
+    return std::span<const double>(box_rank_ranges_.data(), box_rank_ranges_.size());
+}
+
+std::span<double> CpuCalculationContext::box_rank_route() noexcept {
+    assert(box_rank_ready_ && "box_rank_route 须先 prepare_box_rank_plan");
+    return std::span<double>(box_rank_route_.data(), box_rank_route_.size());
+}
+
+std::span<const double> CpuCalculationContext::box_rank_route() const noexcept {
+    assert(box_rank_ready_ && "box_rank_route 须先 prepare_box_rank_plan");
+    return std::span<const double>(box_rank_route_.data(), box_rank_route_.size());
+}
+
+std::pair<std::size_t, std::size_t>
+CpuCalculationContext::owned_box_range(std::size_t rank) const {
+    assert(box_rank_ready_ && "owned_box_range 须先 prepare_box_rank_plan");
+    if (rank >= box_rank_nrank_) {
+        throw std::invalid_argument("owned_box_range: rank 越界（nrank = " +
+                                    std::to_string(box_rank_nrank_) + "）");
+    }
+    return {static_cast<std::size_t>(box_rank_ranges_.data()[2U * rank]),
+            static_cast<std::size_t>(box_rank_ranges_.data()[2U * rank + 1U])};
+}
+
+std::size_t CpuCalculationContext::box_owner_rank(std::size_t box) const {
+    assert(box_rank_ready_ && "box_owner_rank 须先 prepare_box_rank_plan");
+    if (box >= box_rank_route_.size()) {
+        throw std::invalid_argument("box_owner_rank: box 越界（nbox = " +
+                                    std::to_string(box_rank_route_.size()) + "）");
+    }
+    return static_cast<std::size_t>(box_rank_route_.data()[box]);
 }
 
 // ---- wave-22/B2a（ADR-0056 §11 生命周期融合；ADR-0064 D6.5）：S1/S2 盒缓存表驻留槽 ----

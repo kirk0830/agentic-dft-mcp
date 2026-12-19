@@ -411,6 +411,29 @@ public:
     // 〔wave-22/B5-del（ADR-0064 D6.5）：wave-21/W5 的小盒通信计划驻留槽（旧全局子集逐点 owner /
     // offset 两表 + 就绪位）随 legacy 全局下标退役；计划本体构建（B6 新语义）另行重建。〕
 
+    // ---- wave-22/B6a-1a（ADR-0064 D6.5）：盒→rank 划分计划驻留槽（新语义 + 新 id，纯消费）----
+    // Python 单一实现构建 owned_range 划分（各 rank 连续区间，无重叠无遗漏）+ 盒→rank 路由表，
+    // setup 一次下推；C++ 只消费（禁第二套计划推导/几何解码）。两张 f64 表以精确整数语义保存
+    // （< 2^53）：ranges = (nrank, 2) 展平（每 rank [begin, stop)），route = (nbox,) 每盒 owner rank。
+    // 校验：区间连续覆盖 [0, nbox)、route 与区间一致；同值（keys + nrank + 两表逐值相同）不重建
+    // （返回累计 build_count 不变）；失败保留旧槽位。生命周期：prepare_boxes / setup / clean
+    // 作废（计数器单调保留）；就绪位盒划分专用（见 ops.h READY_BOX_RANK）。
+    std::uint64_t prepare_box_rank_plan(std::size_t nrank,
+                                        std::span<const std::size_t> owned_ranges,
+                                        std::span<const std::size_t> route,
+                                        std::uint64_t positions_key,
+                                        std::uint64_t declaration_key);
+    bool box_rank_ready() const noexcept;
+    std::uint64_t box_rank_build_count() const noexcept;
+    std::size_t box_rank_count() const noexcept;
+    std::span<double> box_rank_ranges() noexcept;
+    std::span<const double> box_rank_ranges() const noexcept;
+    std::span<double> box_rank_route() noexcept;
+    std::span<const double> box_rank_route() const noexcept;
+    // C++ 消费入口（只读已驻留计划，禁第二套推导）：rank 的 owned 盒区间 [begin, stop) / 盒的 owner rank。
+    std::pair<std::size_t, std::size_t> owned_box_range(std::size_t rank) const;
+    std::size_t box_owner_rank(std::size_t box) const;
+
     // ---- wave-22/B2a（ADR-0056 §11 生命周期融合；ADR-0064 D6.5）：S1/S2 盒缓存表驻留槽 ----
     // 备料：S1 物种级径向样条（β 族 + v_sr = V_loc·m；C++ 构建，物种级一份）+ S2 盒几何派生表
     // （kb β·Y 盒表 uniform 每盒 / spherical 每物种 + v_sr 盒表 + 上盒 stencil 64 权/偏移）。
@@ -778,6 +801,14 @@ private:
     Buffer<double> box_spherical_points_;
     Buffer<double> box_spherical_weights_;
     bool box_spherical_ready_ = false;
+    // wave-22/B6a-1a：盒→rank 划分计划槽（ranges (nrank,2) + route (nbox,)，f64 精确整数语义）。
+    Buffer<double> box_rank_ranges_;
+    Buffer<double> box_rank_route_;
+    std::size_t box_rank_nrank_ = 0U;
+    std::uint64_t box_rank_positions_key_ = 0U;
+    std::uint64_t box_rank_declaration_key_ = 0U;
+    bool box_rank_ready_ = false;
+    std::uint64_t box_rank_build_count_ = 0U;
     // wave-22/B2a：S1/S2 盒缓存表（S1 = 物种级径向样条；S2 = 盒几何派生 f64 表）。
     // 计数器单调累计（不随 release 归零）：供 setup 一次/不重建的计量硬门。
     std::vector<CubicSpline1D> box_beta_splines_;

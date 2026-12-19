@@ -1095,6 +1095,76 @@ void expose_binding(py::module_& scope) {
                 return double_flat(std::move(self), context.box_grid_mask());
             },
             "盒自有格点上的 Wang mask 采样（盒升序串联），驻留可写视图。")
+        // ---- wave-22/B6a-1a（ADR-0064 D6.5）：盒→rank 划分计划驻留槽（Python 构建 + 一次下推）----
+        .def(
+            "prepare_box_rank_plan",
+            [](CpuCalculationContext& context, std::size_t nrank, py::handle owned_ranges,
+               py::handle route, std::uint64_t positions_key,
+               std::uint64_t declaration_key) -> std::uint64_t {
+                require_setup(context, "prepare_box_rank_plan");
+                require_ready(context.boxes_ready(), "prepare_box_rank_plan");
+                py::array ranges_array = checked_array(
+                    owned_ranges, py::dtype::of<std::int64_t>(), "owned_ranges");
+                py::array route_array =
+                    checked_array(route, py::dtype::of<std::int64_t>(), "route");
+                if (ranges_array.ndim() != 1 ||
+                    static_cast<std::size_t>(ranges_array.size()) != nrank * 2U) {
+                    throw py::value_error("owned_ranges 须为一维 int64 且长 2·nrank");
+                }
+                if (route_array.ndim() != 1) {
+                    throw py::value_error("route 须为一维 int64（长 nbox）");
+                }
+                const auto* range_values =
+                    static_cast<const std::int64_t*>(ranges_array.data());
+                const auto* route_values =
+                    static_cast<const std::int64_t*>(route_array.data());
+                std::vector<std::size_t> local_ranges;
+                local_ranges.reserve(static_cast<std::size_t>(ranges_array.size()));
+                for (std::size_t index = 0U;
+                     index < static_cast<std::size_t>(ranges_array.size()); ++index) {
+                    if (range_values[index] < 0) {
+                        throw py::value_error("owned_ranges 不得含负值");
+                    }
+                    local_ranges.push_back(static_cast<std::size_t>(range_values[index]));
+                }
+                std::vector<std::size_t> local_route;
+                local_route.reserve(static_cast<std::size_t>(route_array.size()));
+                for (std::size_t index = 0U;
+                     index < static_cast<std::size_t>(route_array.size()); ++index) {
+                    if (route_values[index] < 0) {
+                        throw py::value_error("route 不得含负值");
+                    }
+                    local_route.push_back(static_cast<std::size_t>(route_values[index]));
+                }
+                return context.prepare_box_rank_plan(nrank, local_ranges, local_route,
+                                                     positions_key, declaration_key);
+            },
+            py::arg("nrank"), py::arg("owned_ranges"), py::arg("route"),
+            py::arg("positions_key"), py::arg("declaration_key"),
+            "备料盒→rank 划分计划槽（wave-22/B6a-1a）：Python 构建 owned_range 划分 (nrank,2) 与盒→\n"
+            "rank 路由表 (nbox,)，setup 一次下推；C++ 只消费（禁第二套推导）。同值不重建（返回累计\n"
+            "build_count 不变）；须 setup + prepare_boxes 之后。")
+        .def_property_readonly("box_rank_ready", &CpuCalculationContext::box_rank_ready,
+                               "盒→rank 划分计划槽是否就绪（prepare_box_rank_plan 之后且未失效）。")
+        .def_property_readonly("box_rank_build_count",
+                               &CpuCalculationContext::box_rank_build_count,
+                               "盒→rank 划分计划累计构建计数（单调；同值不重建计量）。")
+        .def(
+            "box_rank_ranges",
+            [](py::object self) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.box_rank_ready(), "box_rank_ranges");
+                return double_flat(std::move(self), context.box_rank_ranges());
+            },
+            "盒→rank 划分 owned 区间 (nrank, 2) 展平（f64 精确整数语义），驻留可写视图。")
+        .def(
+            "box_rank_route",
+            [](py::object self) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.box_rank_ready(), "box_rank_route");
+                return double_flat(std::move(self), context.box_rank_route());
+            },
+            "盒→rank 路由表 (nbox,) 每盒 owner rank（f64 精确整数语义），驻留可写视图。")
         // ---- wave-22/B2a（ADR-0056 §11 / ADR-0064 D6.5）：S1/S2 盒缓存表（setup 期一次）----
         .def(
             "prepare_box_cache",

@@ -82,6 +82,12 @@ OP_PREPARE_VLOC_LR = 0x0134
 #: (nbox,3)。守卫 = SETUP + PREPARE_BOXES；wire 纯追加、不 bump VERSION。
 OP_PREPARE_BOX_FFT = 0x0135
 OP_PREPARE_BOX_SPECTRAL = 0x0136
+#: wave-22/B6a-1a（ADR-0064 D6.5）：盒→rank 划分计划驻留槽（新语义 + 新 id；Python 单一实现构建
+#: owned_range 划分与盒→rank 路由表，setup 一次下推；C++ 只消费）。payload = ``nrank`` u32 +
+#: ``nbox`` u32 + ``positions_key`` u64 + ``declaration_key`` u64 + ``owned_ranges`` int64 一维
+#: （长 2·nrank）+ ``route`` int64 一维（长 nbox）；回复 = ``build_count`` u64（同值不重建）。
+#: 守卫 = SETUP + PREPARE_BOXES；wire 纯追加、不 bump ``VERSION``。
+OP_PREPARE_BOX_RANK = 0x0137
 
 # ---- 服务端原语（0x02xx）：数值热点 + 序列打包 + 纯通信交换 -------------------------
 # 段语义与 C++ `include/adm/rpc/ops.h` 镜像：0x02xx 为不经 FETCH/PUSH 场数据平面、直读驻留
@@ -173,6 +179,9 @@ READY_PSINKR = 1 << 13
 #: 盒局域 FFT plan 缓存 / NUFFT 窗表就绪（wave-22/B3 纯追加：位宽不变、schema 不变）。
 READY_BOX_FFT = 1 << 14
 READY_BOX_SPECTRAL = 1 << 15
+#: 盒→rank 划分计划就绪（``OP_PREPARE_BOX_RANK`` 之后；wave-22/B6a-1a 纯追加；旧计划位 1 << 10
+#: 退休不复用）。
+READY_BOX_RANK = 1 << 16
 
 # ---- 驻留场 id（FETCH_FIELD/PUSH_FIELD） ----------------------------------------
 FIELD_EVALS = 0x0001
@@ -274,6 +283,12 @@ FIELD_PSINKR = 0x0044
 #: pad+wrap 表 C-order 偏移；同一 free function ``build_interpolation_stencil``）。
 FIELD_SPHERICAL_UPLOAD_WEIGHTS = 0x0045
 FIELD_SPHERICAL_UPLOAD_OFFSETS = 0x0046
+#: wave-22/B6a-1a（ADR-0064 D6.5）：盒→rank 划分计划两场（f64；无索引槽 ``ik = -1``；各 rank
+#: 同值 replicated；f64 精确保存整数语义；由 ``OP_PREPARE_BOX_RANK`` 一次性下推，就绪 =
+#: ``READY_BOX_RANK``）。``FIELD_BOX_RANK_RANGES`` = (nrank, 2) 展平（每 rank owned 区间
+#: ``[begin, stop)``，无重叠无遗漏）；``FIELD_BOX_RANK_ROUTE`` = (nbox,) 每盒 owner rank。
+FIELD_BOX_RANK_RANGES = 0x0047
+FIELD_BOX_RANK_ROUTE = 0x0048
 
 # ---- 字段种类 token（不上 wire，只决定编解码动作） --------------------------------
 U16 = "u16"
@@ -326,6 +341,8 @@ REQUEST_SCHEMA: dict[int, tuple[str, ...]] = {
     # wave-22/B3：盒局域 FFT / NUFFT 句柄备料（key / width+key）。
     OP_PREPARE_BOX_FFT: (U64,),
     OP_PREPARE_BOX_SPECTRAL: (U32, U64),
+    # wave-22/B6a-1a：盒→rank 划分计划（nrank + nbox + 两指纹 key + ranges/route int64 数组）。
+    OP_PREPARE_BOX_RANK: (U32, U32, U64, U64, ARRAY, ARRAY),
     OP_PSINKR: (U32, U32, U64),
     OP_CLEAN: (),
     OP_EIGENSOLVE: (U32, U32, F64, U32, U32, U32),
@@ -387,6 +404,7 @@ REPLY_SCHEMA: dict[int, tuple[str, ...]] = {
     # plan_bytes, padded_shapes int64 (nbox,3) 数组)。
     OP_PREPARE_BOX_FFT: (U64, U64),
     OP_PREPARE_BOX_SPECTRAL: (U64, U64, U64, ARRAY),
+    OP_PREPARE_BOX_RANK: (U64,),
     OP_PSINKR: (U64,),
     OP_CLEAN: (),
     OP_EIGENSOLVE: (ARRAY, U64),

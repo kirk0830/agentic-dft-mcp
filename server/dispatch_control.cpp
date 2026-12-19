@@ -682,6 +682,81 @@ void dispatch_prepare_boxes(CpuCalculationContext& context, std::span<const Fiel
     answer_success(OP_PREPARE_BOXES, reply_op, reply_payload);
 }
 
+// ---- wave-22/B6a-1a（ADR-0064 D6.5）：盒→rank 划分计划驻留槽（Python 构建 + 一次下推） ----
+// payload = `[nrank u32, nbox u32, positions_key u64, declaration_key u64,
+//             owned_ranges int64 array (2·nrank), route int64 array (nbox)]`；
+// 回复 = `build_count` u64（同值不重建，计数不变；C++ 只消费，不推导计划）。
+void dispatch_prepare_box_rank(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                               std::uint32_t& reply_op,
+                               std::vector<std::uint8_t>& reply_payload) {
+    if (!context.setup_done() || !context.boxes_ready()) {
+        answer_status(OP_PREPARE_BOX_RANK, SERVER_STATUS_CONFLICT,
+                      "PREPARE_BOX_RANK 须在 SETUP + PREPARE_BOXES 之后", reply_op,
+                      reply_payload);
+        return;
+    }
+    const std::uint64_t nrank =
+        unsigned_of(typed_field(fields, 0, FieldKind::U32, "PREPARE_BOX_RANK"),
+                    "PREPARE_BOX_RANK nrank");
+    const std::uint64_t box_count =
+        unsigned_of(typed_field(fields, 1, FieldKind::U32, "PREPARE_BOX_RANK"),
+                    "PREPARE_BOX_RANK nbox");
+    const std::uint64_t positions_key =
+        unsigned_of(typed_field(fields, 2, FieldKind::U64, "PREPARE_BOX_RANK"),
+                    "PREPARE_BOX_RANK positions_key");
+    const std::uint64_t declaration_key =
+        unsigned_of(typed_field(fields, 3, FieldKind::U64, "PREPARE_BOX_RANK"),
+                    "PREPARE_BOX_RANK declaration_key");
+    const std::vector<std::int64_t> raw_ranges =
+        values_of<std::int64_t>(array_of(fields[4], "PREPARE_BOX_RANK owned_ranges"), DTYPE_INT64,
+                                "PREPARE_BOX_RANK owned_ranges");
+    const std::vector<std::int64_t> raw_route =
+        values_of<std::int64_t>(array_of(fields[5], "PREPARE_BOX_RANK route"), DTYPE_INT64,
+                                "PREPARE_BOX_RANK route");
+    if (nrank < 1U || raw_ranges.size() != nrank * 2U || raw_route.size() != box_count ||
+        box_count != context.boxes_count()) {
+        answer_status(OP_PREPARE_BOX_RANK, SERVER_STATUS_BAD_REQUEST,
+                      "PREPARE_BOX_RANK 的 nrank/nbox 或 owned_ranges(2·nrank)/route(nbox) 长度不符",
+                      reply_op, reply_payload);
+        return;
+    }
+    std::vector<std::size_t> owned_ranges;
+    owned_ranges.reserve(raw_ranges.size());
+    for (const std::int64_t value : raw_ranges) {
+        if (value < 0) {
+            answer_status(OP_PREPARE_BOX_RANK, SERVER_STATUS_BAD_REQUEST,
+                          "PREPARE_BOX_RANK 的 owned_ranges 不得含负值", reply_op, reply_payload);
+            return;
+        }
+        owned_ranges.push_back(static_cast<std::size_t>(value));
+    }
+    std::vector<std::size_t> route;
+    route.reserve(raw_route.size());
+    for (const std::int64_t value : raw_route) {
+        if (value < 0) {
+            answer_status(OP_PREPARE_BOX_RANK, SERVER_STATUS_BAD_REQUEST,
+                          "PREPARE_BOX_RANK 的 route 不得含负值", reply_op, reply_payload);
+            return;
+        }
+        route.push_back(static_cast<std::size_t>(value));
+    }
+    std::uint64_t build_count = 0U;
+    try {
+        build_count = context.prepare_box_rank_plan(
+            static_cast<std::size_t>(nrank), owned_ranges, route, positions_key, declaration_key);
+    } catch (const std::invalid_argument& error) {
+        answer_status(OP_PREPARE_BOX_RANK, SERVER_STATUS_BAD_REQUEST, error.what(), reply_op,
+                      reply_payload);
+        return;
+    }
+    FieldValue count_field;
+    count_field.kind = FieldKind::U64;
+    count_field.present = true;
+    count_field.integer = static_cast<std::int64_t>(build_count);
+    reply_op = adm::reply_op(OP_PREPARE_BOX_RANK);
+    reply_payload = encode_reply(OP_PREPARE_BOX_RANK, 0, std::span<const FieldValue>(&count_field, 1), "");
+}
+
 // ---- wave-21/E4（ADR-0062 K2）：球格点求积表槽位备料（两表随请求下行） ------------------------
 
 void dispatch_prepare_box_spherical(CpuCalculationContext& context,
@@ -1027,6 +1102,11 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
         // wave-22/B3：payload = 2 字段（kernel_width u32, key u64）；回复 = 计数/字节 + padded shapes。
         require_field_count(fields, 2, "PREPARE_BOX_SPECTRAL");
         dispatch_prepare_box_spectral(context, fields, reply_op, reply_payload);
+        return;
+    case OP_PREPARE_BOX_RANK:
+        // wave-22/B6a-1a：payload = 6 字段（nrank/nbox/两 key + ranges/route int64 数组）。
+        require_field_count(fields, 6, "PREPARE_BOX_RANK");
+        dispatch_prepare_box_rank(context, fields, reply_op, reply_payload);
         return;
     case OP_CLEAN:
         require_field_count(fields, 0, "CLEAN");

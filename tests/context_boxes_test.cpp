@@ -129,4 +129,77 @@ TEST(ContextBoxes, SphericalSlotCopyValidatesAndInvalidatesWithSetup) {
     EXPECT_FALSE(context.box_spherical_ready());
 }
 
+// wave-22/B6a-1a（ADR-0064 D6.5）：盒→rank 划分计划驻留槽（覆盖/路由校验 + 同值不重建 + 作废）。
+TEST(ContextBoxes, BoxRankPlanCoversAllBoxesAndSameValueNoRebuild) {
+    adm::CpuCalculationContext context;
+    setup_context(context);
+    const std::vector<std::size_t> offsets = {0U, 1U, 2U, 3U, 4U, 5U};
+    context.prepare_boxes(offsets);
+    ASSERT_FALSE(context.box_rank_ready());
+    const std::vector<std::size_t> ranges = {0U, 3U, 3U, 5U};
+    const std::vector<std::size_t> route = {0U, 0U, 0U, 1U, 1U};
+    EXPECT_EQ(context.prepare_box_rank_plan(2U, ranges, route, 11U, 22U), 1U);
+    ASSERT_TRUE(context.box_rank_ready());
+    EXPECT_EQ(context.box_rank_count(), 2U);
+    EXPECT_EQ(context.box_rank_build_count(), 1U);
+    ASSERT_EQ(context.box_rank_ranges().size(), 4U);
+    ASSERT_EQ(context.box_rank_route().size(), 5U);
+    EXPECT_EQ(context.owned_box_range(0U), (std::pair<std::size_t, std::size_t>{0U, 3U}));
+    EXPECT_EQ(context.owned_box_range(1U), (std::pair<std::size_t, std::size_t>{3U, 5U}));
+    EXPECT_EQ(context.box_owner_rank(0U), 0U);
+    EXPECT_EQ(context.box_owner_rank(4U), 1U);
+    // 同值不重建：计数不变；指纹 key 变化则重建并计次。
+    EXPECT_EQ(context.prepare_box_rank_plan(2U, ranges, route, 11U, 22U), 1U);
+    EXPECT_EQ(context.box_rank_build_count(), 1U);
+    EXPECT_EQ(context.prepare_box_rank_plan(2U, ranges, route, 11U, 23U), 2U);
+    EXPECT_EQ(context.box_rank_build_count(), 2U);
+}
+
+TEST(ContextBoxes, BoxRankPlanRejectsGapsOverlapAndRouteMismatchPreservingSlot) {
+    adm::CpuCalculationContext context;
+    setup_context(context);
+    const std::vector<std::size_t> offsets = {0U, 1U, 1U, 1U, 1U};
+    context.prepare_boxes(offsets);
+    const std::vector<std::size_t> good_ranges = {0U, 2U, 2U, 4U};
+    const std::vector<std::size_t> good_route = {0U, 0U, 1U, 1U};
+    ASSERT_EQ(context.prepare_box_rank_plan(2U, good_ranges, good_route, 7U, 9U), 1U);
+    // rank 数 > 盒数：空区间合法（无遗漏）。
+    const std::vector<std::size_t> padded_ranges = {0U, 1U, 1U, 1U, 1U, 4U};
+    const std::vector<std::size_t> padded_route = {0U, 2U, 2U, 2U};
+    EXPECT_EQ(context.prepare_box_rank_plan(3U, padded_ranges, padded_route, 7U, 9U), 2U);
+
+    // 失败路径：重叠/遗漏/路由不一致/长度不符都显式拒绝且保留旧槽位。
+    const std::vector<std::size_t> gap_ranges = {0U, 2U, 3U, 4U};
+    EXPECT_THROW(context.prepare_box_rank_plan(2U, gap_ranges, good_route, 7U, 9U),
+                 std::invalid_argument);
+    const std::vector<std::size_t> overlap_ranges = {0U, 3U, 2U, 4U};
+    EXPECT_THROW(context.prepare_box_rank_plan(2U, overlap_ranges, good_route, 7U, 9U),
+                 std::invalid_argument);
+    const std::vector<std::size_t> short_ranges = {0U, 4U};
+    EXPECT_THROW(context.prepare_box_rank_plan(2U, short_ranges, good_route, 7U, 9U),
+                 std::invalid_argument);
+    const std::vector<std::size_t> bad_route = {0U, 1U, 1U, 1U};
+    EXPECT_THROW(context.prepare_box_rank_plan(2U, good_ranges, bad_route, 7U, 9U),
+                 std::invalid_argument);
+    const std::vector<std::size_t> bad_route_rank = {0U, 0U, 2U, 1U};
+    EXPECT_THROW(context.prepare_box_rank_plan(2U, good_ranges, bad_route_rank, 7U, 9U),
+                 std::invalid_argument);
+    EXPECT_TRUE(context.box_rank_ready());
+    EXPECT_EQ(context.box_rank_build_count(), 2U);
+    EXPECT_EQ(context.owned_box_range(2U), (std::pair<std::size_t, std::size_t>{1U, 4U}));
+
+    // 重 prepare_boxes / 重 setup / clean 均作废计划槽（计数器保留）。
+    context.prepare_boxes(offsets);
+    EXPECT_FALSE(context.box_rank_ready());
+    context.prepare_box_rank_plan(2U, good_ranges, good_route, 7U, 9U);
+    ASSERT_TRUE(context.box_rank_ready());
+    setup_context(context);
+    EXPECT_FALSE(context.box_rank_ready());
+    context.prepare_boxes(offsets);
+    context.prepare_box_rank_plan(2U, good_ranges, good_route, 7U, 9U);
+    ASSERT_TRUE(context.box_rank_ready());
+    context.clean();
+    EXPECT_FALSE(context.box_rank_ready());
+}
+
 }  // namespace

@@ -649,6 +649,12 @@ constexpr std::array<Kind, 4> PREPARE_BOX_SPECTRAL_REPLY{Kind::U64, Kind::U64, K
                                                          Kind::ARRAY};
 constexpr std::array<Kind, 3> PSINKR_REQUEST{Kind::U32, Kind::U32, Kind::U64};
 constexpr std::array<Kind, 1> PSINKR_REPLY{Kind::U64};
+//: wave-22/B6a-1a（ADR-0064 D6.5）：盒→rank 划分计划下推
+//: `[nrank u32, nbox u32, positions_key u64, declaration_key u64, owned_ranges int64 array,
+//:   route int64 array]` → `[build_count u64]`。wire 纯追加、不 bump `RPC_VERSION`。
+constexpr std::array<Kind, 6> PREPARE_BOX_RANK_REQUEST{Kind::U32,   Kind::U32,   Kind::U64,
+                                                       Kind::U64,   Kind::ARRAY, Kind::ARRAY};
+constexpr std::array<Kind, 1> PREPARE_BOX_RANK_REPLY{Kind::U64};
 //: wave-18/B1：slab ↔ 小盒交换。两边共享计划字段 `[box_offsets i64, point_owner i32,
 //: point_offset i64]`（全局表，逐 rank 同字节）：slab→box 追加 explicit slab 数组，回复逐盒
 //: ragged；box→slab 追加逐盒 ragged 场值，回复单个全局 slab 数组。
@@ -733,6 +739,7 @@ constexpr Schema SCHEMAS[] = {
     {OP_PREPARE_VLOC_LR, PREPARE_VLOC_LR_REQUEST, PREPARE_VLOC_LR_REPLY},
     {OP_PREPARE_BOX_FFT, PREPARE_BOX_FFT_REQUEST, PREPARE_BOX_FFT_REPLY},
     {OP_PREPARE_BOX_SPECTRAL, PREPARE_BOX_SPECTRAL_REQUEST, PREPARE_BOX_SPECTRAL_REPLY},
+    {OP_PREPARE_BOX_RANK, PREPARE_BOX_RANK_REQUEST, PREPARE_BOX_RANK_REPLY},
     {OP_PSINKR, PSINKR_REQUEST, PSINKR_REPLY},
     {OP_EXCHANGE_SLAB_TO_BOX, SLAB_TO_BOX_REQUEST, SLAB_TO_BOX_REPLY},
     {OP_EXCHANGE_BOX_TO_SLAB, BOX_TO_SLAB_REQUEST, BOX_TO_SLAB_REPLY},

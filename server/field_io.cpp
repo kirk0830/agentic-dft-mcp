@@ -125,6 +125,9 @@ std::uint8_t field_dtype(std::uint16_t field_id) {
     // wave-22/B5a-sph：球格点 stencil S2 表两场（f64；无索引槽；同批驻留构建）。
     case FIELD_SPHERICAL_UPLOAD_WEIGHTS:
     case FIELD_SPHERICAL_UPLOAD_OFFSETS:
+    // wave-22/B6a-1a：盒→rank 划分计划两场（f64 精确整数语义；无索引槽）。
+    case FIELD_BOX_RANK_RANGES:
+    case FIELD_BOX_RANK_ROUTE:
         return DTYPE_FLOAT64;
     case FIELD_KB_P:
     case FIELD_RHO_COMPLEX:
@@ -271,6 +274,10 @@ bool field_ready(const CpuCalculationContext& context, std::uint16_t field_id) n
         return context.vloc_lr_ready();
     case FIELD_PSINKR:
         return context.psinkr_ready();
+    // wave-22/B6a-1a：盒→rank 划分计划两场由 `prepare_box_rank_plan` 下推（READY_BOX_RANK）。
+    case FIELD_BOX_RANK_RANGES:
+    case FIELD_BOX_RANK_ROUTE:
+        return context.box_rank_ready();
     default:
         return false;
     }
@@ -433,6 +440,11 @@ std::span<std::byte> field_view(CpuCalculationContext& context, std::uint16_t fi
         return as_writable(context.vloc_lr_g().data(), context.vloc_lr_g().size());
     case FIELD_PSINKR:
         return as_writable(context.psinkr().data(), context.psinkr().size());
+    // wave-22/B6a-1a：盒→rank 划分计划两场（无索引槽；长度取驻留缓冲真实长度）。
+    case FIELD_BOX_RANK_RANGES:
+        return as_writable(context.box_rank_ranges().data(), context.box_rank_ranges().size());
+    case FIELD_BOX_RANK_ROUTE:
+        return as_writable(context.box_rank_route().data(), context.box_rank_route().size());
     default:
         reject("未知 field_id 0x" + std::to_string(field_id));
     }
