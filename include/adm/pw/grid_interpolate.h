@@ -181,6 +181,11 @@ extern template void interpolate_points<std::complex<double>>(const PeriodicGrid
 //   （每轴 ngrid_axis+1 个节点；端点节点 k = ngrid_axis 是 k = 0 的 wrap 副本）上的 C-order 偏移
 //   (node_x·(ngrid_y+1) + node_y)·(ngrid_z+1) + node_z。
 //
+// 节点复现（wave-22/B4）：Cartesian→分数坐标往返的末位舍入会让恰在节点上的目标点偏离节点
+// ~1e-16（伪导数权破坏选择阵）；本函数对距节点 ≤ 16·eps·ngrid_axis（节点单位）的分数做确定性
+// 吸附到该节点（节点 ngrid_axis 与 0 周期等价，规约回 [0,1)）。吸附只影响节点邻域 ~1e-16，
+// 不改变一般目标点的 Hermite 插值数学（与 CubicSpline3D::evaluate 的差 ≤ 1e-15·O(1)）。
+//
 // 消费口径（setup 驻留后再 act 期反复稀疏乘）：
 //   value[p] = Σ_{k=0}^{63} weights[p·64 + k] · table[k % 8][offsets[p·64 + k]]
 //   其中 table[t] 是 `CubicSpline3D::hermite_table(t)`（同网格场的 Hermite 表；W2 句柄内部建的

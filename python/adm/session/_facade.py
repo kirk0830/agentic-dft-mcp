@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import _stress
 from ._box_cache import BoxCacheOps
+from ._box_coupling import BoxCouplingOps
 from ._box_fft import BoxFftOps
 from ._box_spectral import BoxSpectralOps
 from ._boxes import BoxOps
@@ -55,6 +56,7 @@ class Session(
     PwprojOps,
     BoxOps,
     BoxCacheOps,
+    BoxCouplingOps,
     BoxFftOps,
     BoxSpectralOps,
     PsinkrOps,

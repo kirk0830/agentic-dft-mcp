@@ -155,6 +155,30 @@ CubicSpline3D build_component(const PaddedGrid& padded) {
                          SplineBoundary::NOT_A_KNOT);
 }
 
+// 近节点分数的确定性吸附（wave-22/B4）：节点复现（s=1 公度盒点恰在网格节点）时，Cartesian→
+// fraction 往返的末位舍入会让 fraction 偏离节点 k/n ~1e-16，使 stencil 出现 ~1e-16 级伪导数权
+// （破坏「s=1 stencil 权 = 节点选择、累加 = 逐位精确 scatter-add」契约）。若 fraction·n 距最近
+// 整数 ≤ 16·eps·n（节点单位），吸附到该节点（节点 n 与 0 周期等价，规约回 [0,1)）。误差界：
+// 值误差 ≤ (16·eps·n)·|dg/dfrac| ~ O(1e-13)，远低于 stencil-vs-W2 1e-12 门；非有限 fraction
+// 不吸附（NaN/±∞ 语义原样传播给 Hermite 基）。
+double round_fraction_to_node(double fraction, std::size_t grid_points) {
+    if (!std::isfinite(fraction)) {
+        return fraction;
+    }
+    const double extent = static_cast<double>(grid_points);
+    const double scaled = fraction * extent;
+    const double nearest = std::round(scaled);
+    const double tolerance = 16.0 * std::numeric_limits<double>::epsilon() * extent;
+    if (std::abs(scaled - nearest) <= tolerance) {
+        double snapped = nearest / extent;
+        if (snapped >= 1.0 || snapped < 0.0) {
+            snapped -= std::floor(snapped);
+        }
+        return snapped;
+    }
+    return fraction;
+}
+
 // r（Cartesian Bohr）→ 分数坐标 frac = r·cell⁻¹ 规约 [0,1)（值周期；缝处导数不连续见头文件）。
 // inverse 是 M⁻¹ 行主序（M = cell，行 = 晶格矢）：frac_i = Σ_j r_j · inverse[j·3 + i]。
 std::array<double, 3> fractional_coordinates(std::span<const double> inverse, double cart_x,
@@ -328,10 +352,14 @@ void build_interpolation_stencil(std::span<const double> points, std::size_t npo
         const std::array<double, 3> fraction = fractional_coordinates(
             inverse, points[3U * point_index], points[3U * point_index + 1U],
             points[3U * point_index + 2U]);
-        // 共享 Hermite 基（唯一实现）：与 CubicSpline3D::evaluate 同一函数。
-        const HermiteBasis basis_x = calc_hermite_basis(nodes_x, fraction[0]);
-        const HermiteBasis basis_y = calc_hermite_basis(nodes_y, fraction[1]);
-        const HermiteBasis basis_z = calc_hermite_basis(nodes_z, fraction[2]);
+        // 共享 Hermite 基（唯一实现）：与 CubicSpline3D::evaluate 同一函数；近节点分数先吸附
+        // 到节点（节点复现，s=1 选择阵）——见 round_fraction_to_node。
+        const HermiteBasis basis_x =
+            calc_hermite_basis(nodes_x, round_fraction_to_node(fraction[0], ngrid_x));
+        const HermiteBasis basis_y =
+            calc_hermite_basis(nodes_y, round_fraction_to_node(fraction[1], ngrid_y));
+        const HermiteBasis basis_z =
+            calc_hermite_basis(nodes_z, round_fraction_to_node(fraction[2], ngrid_z));
         std::size_t cursor = STENCIL_ENTRY_COUNT * point_index;
         // 列序：节点 slot（slot_x·2+slot_y)·2+slot_z → 表索引 table_index = dx + 2·dy + 4·dz
         // 按 0..7 升序铺列（消费侧 k = node_slot·8 + table_index，table_index = k % 8）。

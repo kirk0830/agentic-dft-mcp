@@ -483,3 +483,37 @@ def test_mpi_box_cache_wire_constants_and_schemas() -> None:
         ops.U64,
     )
     assert ops.REPLY_SCHEMA[ops.OP_PREPARE_BOX_CACHE] == (ops.U64, ops.U64)
+
+
+@pytest.mark.parametrize("ranks", [1, 2, 4])
+def test_mpi_box_coupling_descriptor_parity_and_act_points_to_b6(ranks: int) -> None:
+    """wave-22/B4：S2 耦合派生表随既有 OP_PREPARE_BOX_CACHE 构建（描述符/新标量跨轨一致）；
+    MPI 轨盒耦合 act 显式指路 B6（本卡只建本地核与 threads 原语）。"""
+    from adm.session import accumulate_boxes_to_grid, init_box_cache, upload_wave_to_boxes  # noqa: PLC0415
+
+    reference = _serial_cache_reference()
+    with _mpi_session(ranks) as session:
+        upf = _prepare_pwproj(session)
+        session.allocate_boxes(np.array([RC]), eta=15.0)
+        init_box_cache(session, [upf])
+        descriptor = session.box_cache_descriptor()
+        for key in ("stencil_grid_refine", "stencil_grid_shape", "stencil_grid_npt",
+                    "stencil_grid_node_aligned", "coupling_cache_bytes"):
+            assert descriptor[key] == reference["descriptor"][key], key
+        assert descriptor["stencil_grid_refine"] == 1
+        assert descriptor["stencil_grid_shape"] == [9, 9, 9]
+        assert descriptor["stencil_grid_node_aligned"] is True
+        # MPI 轨 act 原语显式指路 B6（不静默本地算、不走第二套）。
+        ng = int(np.asarray(session.map_wave(0).g_index_glb).size)
+        batch = np.zeros((1, ng), dtype=np.complex128)
+        with pytest.raises(NotImplementedError, match="B6"):
+            upload_wave_to_boxes(session, 0, batch, route="grid_gather")
+        with pytest.raises(NotImplementedError, match="B6"):
+            session.upload_wave_to_boxes(0, batch, route="spline")
+        total = int(descriptor["vloc_sr_point_count"])
+        box_values = np.zeros((1, total), dtype=np.complex128)
+        grid = np.zeros((1, int(np.prod(descriptor["stencil_grid_shape"]))), dtype=np.complex128)
+        with pytest.raises(NotImplementedError, match="B6"):
+            accumulate_boxes_to_grid(session, box_values, 1, grid)
+        with pytest.raises(NotImplementedError, match="B6"):
+            session.accumulate_boxes_to_grid(box_values, 1, grid)

@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <array>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
@@ -86,38 +88,126 @@ bool scalar_is_complex(const py::handle& f_values, const py::handle& g_values) {
     return f_kind == 1 || g_kind == 1;
 }
 
+// f_values 逐盒展平 span（wave-22/B4 批量行档）：1D (npt,) 单行档 / 2D (rows, npt) 行主序。
+// 行数由数据形状导出（npt == 0 的盒只接受 size 0 且按 1 行给 0 结果）。
 template <typename Scalar>
-py::array_t<Scalar> integrate_scalar(const BoxQuadrature& quadrature, const py::handle& points,
-                                     const py::handle& weights, const py::handle& f_values,
-                                     const py::handle& g_values) {
+struct QuadratureRows {
+    std::vector<std::span<const Scalar>> spans;
+    std::vector<std::size_t> rows;
+    bool any_matrix = false;
+};
+
+template <typename Scalar>
+QuadratureRows<Scalar> quadrature_f_rows(const py::handle& f_values, const py::handle& weights) {
+    if (!py::isinstance<py::list>(f_values) && !py::isinstance<py::tuple>(f_values)) {
+        throw py::type_error("f_values 必须是 list 或 tuple（逐项 numpy 数组）");
+    }
+    const py::sequence items = py::reinterpret_borrow<py::sequence>(f_values);
+    const py::sequence weight_items = py::reinterpret_borrow<py::sequence>(weights);
+    if (items.size() != weight_items.size()) {
+        throw py::value_error("f_values 与 weights 的盒数必须一致（实际 " +
+                              std::to_string(items.size()) + " vs " +
+                              std::to_string(weight_items.size()) + "）");
+    }
+    QuadratureRows<Scalar> view;
+    view.spans.reserve(static_cast<std::size_t>(items.size()));
+    view.rows.reserve(static_cast<std::size_t>(items.size()));
+    for (std::size_t index = 0; index < static_cast<std::size_t>(items.size()); ++index) {
+        const py::array array =
+            checked_array(items[static_cast<py::ssize_t>(index)], py::dtype::of<Scalar>(),
+                          "f_values");
+        if (array.ndim() != 1 && array.ndim() != 2) {
+            throw py::value_error(
+                "f_values 的每一项必须是一维 (npt,) 或二维 (rows, npt) 数组（批量行档）");
+        }
+        const py::array weight_array =
+            checked_array(weight_items[static_cast<py::ssize_t>(index)], py::dtype::of<double>(),
+                          "weights");
+        if (weight_array.ndim() != 1) {
+            throw py::value_error("weights 的每一项必须是一维数组");
+        }
+        const std::size_t npt = static_cast<std::size_t>(weight_array.size());
+        std::size_t rows = 1U;
+        if (array.ndim() == 2) {
+            view.any_matrix = true;
+            rows = static_cast<std::size_t>(array.shape(0));
+            if (static_cast<std::size_t>(array.shape(1)) != npt) {
+                throw py::value_error(
+                    "f_values 二维项的列数须等于对应 weights 的点数（(rows, npt)）");
+            }
+            if (npt == 0U && rows != 1U) {
+                throw py::value_error("f_values：0 点盒只支持 1 行（rows = 1）");
+            }
+        }
+        if (npt > 0U) {
+            if (array.size() < 0 || static_cast<std::size_t>(array.size()) % npt != 0U ||
+                static_cast<std::size_t>(array.size()) == 0U) {
+                throw py::value_error(
+                    "f_values 每一项元素数须为对应 weights 点数的正整数倍（行数由数据形状导出）");
+            }
+            rows = static_cast<std::size_t>(array.size()) / npt;
+        } else if (array.size() != 0) {
+            throw py::value_error("f_values：0 点盒的对应项须为空数组");
+        }
+        view.spans.push_back({static_cast<const Scalar*>(array.data()),
+                              static_cast<std::size_t>(array.size())});
+        view.rows.push_back(rows);
+    }
+    return view;
+}
+
+template <typename Scalar>
+py::object integrate_scalar(const BoxQuadrature& quadrature, const py::handle& points,
+                            const py::handle& weights, const py::handle& f_values,
+                            const py::handle& g_values) {
     const std::vector<std::span<const double>> point_spans = box_points(points, "points");
     const std::vector<std::span<const double>> weight_spans =
         const_flat_spans<double>(weights, "weights");
-    const std::vector<std::span<const Scalar>> f_spans =
-        const_flat_spans<Scalar>(f_values, "f_values");
+    const QuadratureRows<Scalar> f_view = quadrature_f_rows<Scalar>(f_values, weights);
     const std::vector<std::span<const Scalar>> g_spans =
         const_flat_spans<Scalar>(g_values, "g_values");
-    if (point_spans.size() != weight_spans.size() || f_spans.size() != weight_spans.size() ||
+    if (point_spans.size() != weight_spans.size() || f_view.spans.size() != weight_spans.size() ||
         g_spans.size() != weight_spans.size()) {
         throw py::value_error(
             "points/weights/f_values/g_values 的盒数必须一致（实际 " +
             std::to_string(point_spans.size()) + "/" + std::to_string(weight_spans.size()) + "/" +
-            std::to_string(f_spans.size()) + "/" + std::to_string(g_spans.size()) + "）");
+            std::to_string(f_view.spans.size()) + "/" + std::to_string(g_spans.size()) + "）");
     }
-    std::vector<BoxQuadratureView<Scalar>> boxes(weight_spans.size());
-    for (std::size_t box_index = 0; box_index < boxes.size(); ++box_index) {
+    const std::size_t box_count = weight_spans.size();
+    std::vector<BoxQuadratureView<Scalar>> boxes(box_count);
+    std::size_t total_rows = 0U;
+    for (std::size_t box_index = 0; box_index < box_count; ++box_index) {
         boxes[box_index] =
             BoxQuadratureView<Scalar>{point_spans[box_index], weight_spans[box_index],
-                                      f_spans[box_index], g_spans[box_index]};
+                                      f_view.spans[box_index], g_spans[box_index]};
+        total_rows += f_view.rows[box_index];
     }
-    py::array_t<Scalar> results = zeroed_array<Scalar>(boxes.size());
+    std::vector<Scalar> flat_results(total_rows, Scalar{});
     const std::span<const BoxQuadratureView<Scalar>> box_span(boxes);
-    const std::span<Scalar> result_span(results.mutable_data(), boxes.size());
     {
         py::gil_scoped_release release;
-        integrate_boxes(quadrature, box_span, result_span);
+        integrate_boxes(quadrature, box_span, std::span<Scalar>(flat_results));
     }
-    return results;
+    if (!f_view.any_matrix) {
+        py::array_t<Scalar> results = zeroed_array<Scalar>(box_count);
+        if (total_rows != box_count) {
+            throw py::value_error("integrate_boxes：单行档 results 长须等于盒数（协议漂移）");
+        }
+        std::copy(flat_results.begin(), flat_results.end(), results.mutable_data());
+        return results;
+    }
+    py::list output;
+    std::size_t offset = 0U;
+    for (std::size_t box_index = 0; box_index < box_count; ++box_index) {
+        const std::size_t rows = f_view.rows[box_index];
+        py::array_t<Scalar> row_results = zeroed_array<Scalar>(rows);
+        std::copy(flat_results.begin() + static_cast<std::ptrdiff_t>(offset),
+                  flat_results.begin() + static_cast<std::ptrdiff_t>(offset + rows),
+                  row_results.mutable_data());
+        output.append(row_results);
+        offset += rows;
+    }
+    return output;
 }
 
 // 3D 网格值入参（wave-21/W2）：(nx, ny, nz) C 连续 float64 或 complex128（零拷贝借用；
@@ -342,14 +432,15 @@ void expose_pw(py::module_& scope) {
         },
         py::arg("quadrature"), py::arg("points"), py::arg("weights"), py::arg("f_values"),
         py::arg("g_values"),
-        "格点无关的批量加权内积：results[box] = Σ conj(f)·g·w（**共轭第一参数**）。\n"
-        "points = list[(npt, 3) float64]、weights = list[(npt,) float64]、f_values/g_values =\n"
-        "list[(npt,) float64 或 complex128，两表同档]；四表盒数一致且逐盒点数一致（核内校验，\n"
-        "不符 ValueError）。点坐标只做点数一致性校验（内积与坐标无关，格点构造归 setup）。\n"
-        "入参零拷贝借用（checked_array：非 numpy / dtype 不符 / 非 C 连续即异常，不隐式拷贝）；\n"
-        "返回**新分配**的 (box_count,) 数组（float64 或 complex128，与环境 rank 数无关：MPI 轨结果\n"
-        "全 rank 可见）。计算段释放 GIL；主机线程按 OMP_NUM_THREADS（thread_policy 配额出口），\n"
-        "不接受线程数形参。");
+        "格点无关的批量加权内积：results = Σ conj(f)·g·w（**共轭第一参数**）。\n"
+        "points = list[(npt, 3) float64]、weights = list[(npt,) float64]、g_values = list[(npt,)\n"
+        "float64 或 complex128]、f_values = list[(npt,) 或 (rows, npt) 同标量档；wave-22/B4 批量行档]。\n"
+        "单行档（f 全为 1D）返回新分配 (box_count,) 数组（既有契约逐位不变）；批量行档（任一 f 为 2D）\n"
+        "返回 list[ndarray]，第 b 项形状 (rows_b,)（行数由数据形状导出，布局 = (nbox, rows) 串联）。\n"
+        "四表盒数一致且逐盒点数一致、f 长 = rows_b·npt（核内校验，不符 ValueError）。点坐标只做点数\n"
+        "一致性校验（内积与坐标无关，格点构造归 setup）。入参零拷贝借用（checked_array：非 numpy /\n"
+        "dtype 不符 / 非 C 连续即异常，不隐式拷贝）；与环境 rank 数无关（MPI 轨结果全 rank 可见）。\n"
+        "计算段释放 GIL；主机线程按 OMP_NUM_THREADS（thread_policy 配额出口），不接受线程数形参。");
 
     // wave-21/W2（ADR-0060 D2/D10/D11）：周期均匀 3D 网格 → 任意目标点的批量插值核。
     // 构建/求值分离（句柄建样条一次、free function 反复求值）；入参零拷贝、出参新数组、
@@ -776,7 +867,125 @@ void expose_pw(py::module_& scope) {
         py::arg("offsets"), py::arg("values"), py::arg("nbands"), py::arg("ng"),
         py::arg("g_vectors"),
         "type-1 NUFFT（spread_g_to_boxes 的离散伴随）：盒值 (nbands, Σnb) complex128 → 新分配 G "
-        "系数 (nbands, ng) complex128；满足 ⟨spread(c), v⟩ = ⟨c, gather(v)⟩（离散伴随恒等式）。");
+        "系数 (nbands, ng) complex128；满足 ⟨spread(c), v⟩ = ⟨c, gather(v)⟩（离散伴随恒等式）。\n"
+        "**C2 备选**（低占有率/非公度返回耦合）：成本 κ ≈ 1.55·n_box × 全局 FFT（w=8；静态推导，"
+        "未实测）——不是必胜路线；生产缺省返回耦合是 C3（accumulate_boxes_to_grid + 一次全局 FFT）。");
+
+    // ---- wave-22/B4（ADR-0064 D6.2/D6.5）：耦合原语（上盒稀疏乘 + 真离散伴随累加）----
+    scope.def(
+        "upload_boxes_from_grid",
+        [](const py::handle& origin, const py::handle& spacing, const py::handle& shape,
+           const py::handle& offsets, std::size_t ngrid_x, std::size_t ngrid_y,
+           std::size_t ngrid_z, const py::handle& stencil_weights,
+           const py::handle& stencil_offsets, const py::handle& grid_values,
+           std::size_t nbands) -> py::array_t<Complex> {
+            const BoxGridBinding grids = box_grid_binding(origin, spacing, shape, offsets);
+            const BoxGridSpec geometry = grids.geometry();
+            const std::size_t total_points = box_grid_total_points(grids);
+            const py::array weight_array =
+                checked_array(stencil_weights, py::dtype::of<double>(), "stencil_weights");
+            const py::array offset_array =
+                checked_array(stencil_offsets, py::dtype::of<std::int64_t>(), "stencil_offsets");
+            if (weight_array.ndim() != 1 || offset_array.ndim() != 1) {
+                throw py::value_error("stencil_weights/stencil_offsets 须为一维数组（64·Σnb）");
+            }
+            if (static_cast<std::size_t>(weight_array.size()) != 64U * total_points ||
+                static_cast<std::size_t>(offset_array.size()) != 64U * total_points) {
+                throw py::value_error("stencil_weights/stencil_offsets 长度须为 64·Σnb");
+            }
+            const py::array grid_array =
+                checked_array(grid_values, py::dtype::of<Complex>(), "grid_values");
+            const std::size_t grid_points = ngrid_x * ngrid_y * ngrid_z;
+            require_flat_input(grid_array, "grid_values", nbands, grid_points);
+            py::array_t<Complex> results = zeroed_matrix<Complex>(nbands, total_points);
+            const std::array<std::size_t, 3> grid_shape{ngrid_x, ngrid_y, ngrid_z};
+            const std::span<const std::size_t> shape_span(grid_shape.data(), grid_shape.size());
+            const std::span<const double> weight_span(
+                static_cast<const double*>(weight_array.data()),
+                static_cast<std::size_t>(weight_array.size()));
+            const std::span<const std::int64_t> offset_span(
+                static_cast<const std::int64_t*>(offset_array.data()),
+                static_cast<std::size_t>(offset_array.size()));
+            const std::span<const Complex> grid_span(
+                static_cast<const Complex*>(grid_array.data()),
+                static_cast<std::size_t>(grid_array.size()));
+            const std::span<Complex> result_span(results.mutable_data(),
+                                                 nbands * total_points);
+            {
+                py::gil_scoped_release release;
+                upload_boxes_from_grid(geometry, shape_span, weight_span, offset_span, grid_span,
+                                       nbands, result_span);
+            }
+            return results;
+        },
+        py::arg("origin"), py::arg("spacing"), py::arg("shape"), py::arg("offsets"),
+        py::arg("ngrid_x"), py::arg("ngrid_y"), py::arg("ngrid_z"), py::arg("stencil_weights"),
+        py::arg("stencil_offsets"), py::arg("grid_values"), py::arg("nbands"),
+        "上盒 stencil 稀疏乘（U3 核）：网格场 (nbands, prod(grid_shape)) complex128 → 新分配盒值 "
+        "(nbands, Σnb) complex128。消费 B2a stencil 权/偏移（pad+wrap 表 C-order 偏移）；每带建 "
+        "CubicSpline3D Hermite 表（唯一实现）后 64 项稀疏乘。空批 no-op；长度/几何/偏移越界 "
+        "ValueError；本地核（无 MPI 通信）。");
+
+    scope.def(
+        "accumulate_boxes_to_grid",
+        [](const py::handle& origin, const py::handle& spacing, const py::handle& shape,
+           const py::handle& offsets, std::size_t ngrid_x, std::size_t ngrid_y,
+           std::size_t ngrid_z, const py::handle& stencil_weights,
+           const py::handle& stencil_offsets, const py::handle& box_values, std::size_t nbands,
+           const py::handle& grid_values) -> py::object {
+            const BoxGridBinding grids = box_grid_binding(origin, spacing, shape, offsets);
+            const BoxGridSpec geometry = grids.geometry();
+            const std::size_t total_points = box_grid_total_points(grids);
+            const py::array weight_array =
+                checked_array(stencil_weights, py::dtype::of<double>(), "stencil_weights");
+            const py::array offset_array =
+                checked_array(stencil_offsets, py::dtype::of<std::int64_t>(), "stencil_offsets");
+            if (weight_array.ndim() != 1 || offset_array.ndim() != 1) {
+                throw py::value_error("stencil_weights/stencil_offsets 须为一维数组（64·Σnb）");
+            }
+            if (static_cast<std::size_t>(weight_array.size()) != 64U * total_points ||
+                static_cast<std::size_t>(offset_array.size()) != 64U * total_points) {
+                throw py::value_error("stencil_weights/stencil_offsets 长度须为 64·Σnb");
+            }
+            const py::array box_array =
+                checked_array(box_values, py::dtype::of<Complex>(), "box_values");
+            require_flat_input(box_array, "box_values", nbands, total_points);
+            py::array grid_array =
+                checked_array(grid_values, py::dtype::of<Complex>(), "grid_values");
+            if (!grid_array.writeable()) {
+                throw py::value_error("grid_values 必须可写（累加 += 语义）");
+            }
+            const std::size_t grid_points = ngrid_x * ngrid_y * ngrid_z;
+            require_flat_input(grid_array, "grid_values", nbands, grid_points);
+            py::object result_object = py::reinterpret_borrow<py::object>(grid_values);
+            const std::array<std::size_t, 3> grid_shape{ngrid_x, ngrid_y, ngrid_z};
+            const std::span<const std::size_t> shape_span(grid_shape.data(), grid_shape.size());
+            const std::span<const double> weight_span(
+                static_cast<const double*>(weight_array.data()),
+                static_cast<std::size_t>(weight_array.size()));
+            const std::span<const std::int64_t> offset_span(
+                static_cast<const std::int64_t*>(offset_array.data()),
+                static_cast<std::size_t>(offset_array.size()));
+            const std::span<const Complex> box_span(
+                static_cast<const Complex*>(box_array.data()),
+                static_cast<std::size_t>(box_array.size()));
+            const std::span<Complex> grid_span(static_cast<Complex*>(grid_array.mutable_data()),
+                                              static_cast<std::size_t>(grid_array.size()));
+            {
+                py::gil_scoped_release release;
+                accumulate_boxes_to_grid(geometry, shape_span, weight_span, offset_span, box_span,
+                                         nbands, grid_span);
+            }
+            return result_object;
+        },
+        py::arg("origin"), py::arg("spacing"), py::arg("shape"), py::arg("offsets"),
+        py::arg("ngrid_x"), py::arg("ngrid_y"), py::arg("ngrid_z"), py::arg("stencil_weights"),
+        py::arg("stencil_offsets"), py::arg("box_values"), py::arg("nbands"),
+        py::arg("grid_values"),
+        "返回耦合（C3）伴随累加：盒值 (nbands, Σnb) complex128 → 全局 C-order 网格 "
+        "(nbands, prod(grid_shape)) complex128 **原地累加（+=）**并返回该数组。上盒算子链 W 的"
+        "真离散伴随 Wᵀ（stencil 转置 scatter → Hermite 表构建伴随 → pad+wrap 折叠累加）；"
+        "s=1 公度 = 逐位精确 scatter-add。空批 no-op；长度/几何/偏移越界 ValueError；本地核。");
 
 }
 

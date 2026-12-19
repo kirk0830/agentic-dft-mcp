@@ -1667,7 +1667,120 @@ void expose_binding(py::module_& scope) {
                 return results;
             },
             py::arg("values"), py::arg("nbands"), py::arg("ng"), py::arg("g_vectors"),
-            "threads 轨 type-1 NUFFT（spread 离散伴随）：盒值 (nbands, Σnb) → G 系数 (nbands, ng)。");
+            "threads 轨 type-1 NUFFT（spread 离散伴随）：盒值 (nbands, Σnb) → G 系数 (nbands, ng)。")
+        // ---- wave-22/B4（ADR-0064 D6.2/D6.5）：耦合原语（S2 索引映射 + 上盒/累加 act）----
+        .def_property_readonly("box_grid_refine", &CpuCalculationContext::box_grid_refine,
+                               "全部盒同一公度整数加密倍数 s（prepare_box_cache 派生；stencil 网格 = s·全局网格）。")
+        .def_property_readonly("box_grid_node_aligned",
+                               &CpuCalculationContext::box_grid_node_aligned,
+                               "盒点是否落在 stencil 网格节点上（B1 origin snap；false ⇒ gather 显式拒绝）。")
+        .def(
+            "box_grid_index",
+            [](py::object self) {
+                const CpuCalculationContext& context = self.cast<const CpuCalculationContext&>();
+                require_ready(context.box_cache_ready(), "box_grid_index");
+                const std::span<const std::int64_t> index = context.box_grid_index();
+                py::array_t<std::int64_t> result(static_cast<py::ssize_t>(index.size()));
+                std::copy(index.begin(), index.end(), result.mutable_data());
+                return result;
+            },
+            "盒点 → stencil 网格 C-order 节点下标（int64 快照；(Σnb,)，setup 派生 S2 驻留表）。")
+        .def(
+            "gather_boxes_from_grid",
+            [](CpuCalculationContext& context, py::handle grid_values,
+               std::size_t nbands) -> py::array_t<Complex> {
+                require_ready(context.box_cache_ready(), "gather_boxes_from_grid");
+                const std::size_t total = context.box_grid_offsets().back();
+                const std::size_t grid_points =
+                    (context.box_grid_refine() * context.ngrid_x()) *
+                    (context.box_grid_refine() * context.ngrid_y()) *
+                    (context.box_grid_refine() * context.ngrid_z());
+                py::array grid_array =
+                    checked_array(grid_values, py::dtype::of<Complex>(), "grid_values");
+                if (static_cast<std::size_t>(grid_array.size()) != nbands * grid_points) {
+                    throw py::value_error("grid_values 元素数须为 nbands·prod(grid_shape)");
+                }
+                py::array_t<Complex> results = zeroed_matrix<Complex>(nbands, total);
+                {
+                    py::gil_scoped_release release;
+                    context.gather_boxes_from_grid(
+                        std::span<const Complex>(static_cast<const Complex*>(grid_array.data()),
+                                                 nbands * grid_points),
+                        nbands,
+                        std::span<Complex>(results.mutable_data(), nbands * total));
+                }
+                return results;
+            },
+            py::arg("grid_values"), py::arg("nbands"),
+            "threads 轨 U1/U2 节点取值：网格场 (nbands, prod(stencil_grid)) complex128 → 新分配盒值 "
+            "(nbands, Σnb) complex128（消费驻留 S2 索引映射；需 node_aligned）。")
+        .def(
+            "upload_boxes_from_grid",
+            [](CpuCalculationContext& context, py::handle grid_values,
+               std::size_t nbands) -> py::array_t<Complex> {
+                require_ready(context.box_cache_ready(), "upload_boxes_from_grid");
+                const std::size_t total = context.box_grid_offsets().back();
+                const std::size_t grid_points =
+                    (context.box_grid_refine() * context.ngrid_x()) *
+                    (context.box_grid_refine() * context.ngrid_y()) *
+                    (context.box_grid_refine() * context.ngrid_z());
+                py::array grid_array =
+                    checked_array(grid_values, py::dtype::of<Complex>(), "grid_values");
+                if (static_cast<std::size_t>(grid_array.size()) != nbands * grid_points) {
+                    throw py::value_error("grid_values 元素数须为 nbands·prod(grid_shape)");
+                }
+                py::array_t<Complex> results = zeroed_matrix<Complex>(nbands, total);
+                {
+                    py::gil_scoped_release release;
+                    context.upload_boxes_from_grid(
+                        std::span<const Complex>(static_cast<const Complex*>(grid_array.data()),
+                                                 nbands * grid_points),
+                        nbands,
+                        std::span<Complex>(results.mutable_data(), nbands * total));
+                }
+                return results;
+            },
+            py::arg("grid_values"), py::arg("nbands"),
+            "threads 轨 U3 上盒稀疏乘：网格场 (nbands, prod(stencil_grid)) complex128 → 新分配盒值 "
+            "(nbands, Σnb) complex128（消费驻留 stencil/S2 表；重复 act 零重建）。")
+        .def(
+            "accumulate_boxes_to_grid",
+            [](CpuCalculationContext& context, py::handle box_values, std::size_t nbands,
+               py::handle grid_values) -> py::object {
+                require_ready(context.box_cache_ready(), "accumulate_boxes_to_grid");
+                const std::size_t total = context.box_grid_offsets().back();
+                const std::size_t grid_points =
+                    (context.box_grid_refine() * context.ngrid_x()) *
+                    (context.box_grid_refine() * context.ngrid_y()) *
+                    (context.box_grid_refine() * context.ngrid_z());
+                py::array box_array =
+                    checked_array(box_values, py::dtype::of<Complex>(), "box_values");
+                if (static_cast<std::size_t>(box_array.size()) != nbands * total) {
+                    throw py::value_error("box_values 元素数须为 nbands·Σnb");
+                }
+                py::array grid_array =
+                    checked_array(grid_values, py::dtype::of<Complex>(), "grid_values");
+                if (!grid_array.writeable()) {
+                    throw py::value_error("grid_values 必须可写（累加 += 语义）");
+                }
+                if (static_cast<std::size_t>(grid_array.size()) != nbands * grid_points) {
+                    throw py::value_error("grid_values 元素数须为 nbands·prod(grid_shape)");
+                }
+                py::object result_object = py::reinterpret_borrow<py::object>(grid_values);
+                {
+                    py::gil_scoped_release release;
+                    context.accumulate_boxes_to_grid(
+                        std::span<const Complex>(static_cast<const Complex*>(box_array.data()),
+                                                 nbands * total),
+                        nbands,
+                        std::span<Complex>(static_cast<Complex*>(grid_array.mutable_data()),
+                                           nbands * grid_points));
+                }
+                return result_object;
+            },
+            py::arg("box_values"), py::arg("nbands"), py::arg("grid_values"),
+            "threads 轨 C3 返回耦合（伴随累加）：盒值 (nbands, Σnb) → 网格场 "
+            "(nbands, prod(stencil_grid)) **原地 += **（消费驻留 stencil/S2 表；s=1 逐位 scatter-add）。");
 
     expose_binding_kernels(wrapper);
     expose_pwproj(scope);

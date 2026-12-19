@@ -557,6 +557,7 @@ void CpuCalculationContext::release_prepared() noexcept {
     box_short_values_ = Buffer<double>();
     box_upload_weights_ = Buffer<double>();
     box_upload_offsets_ = Buffer<double>();
+    clear_box_coupling_tables();
     std::vector<std::uint32_t>().swap(box_species_);
     // wave-22/B2b：长程局域势 G 表槽 + psinkr 惰性块随 release 作废（计数器保留：单调计量）。
     vloc_lr_g_ = Buffer<Complex>();
@@ -1698,6 +1699,7 @@ void CpuCalculationContext::prepare_pwproj(
     box_short_values_ = Buffer<double>();
     box_upload_weights_ = Buffer<double>();
     box_upload_offsets_ = Buffer<double>();
+    clear_box_coupling_tables();
     // wave-22/B2b：S1 径向表重建 ⇒ vloc_lr_g（消费 S1 v_sr 样条）作废。
     vloc_lr_ready_ = false;
     vloc_lr_key_ = 0U;
@@ -2010,6 +2012,7 @@ void CpuCalculationContext::prepare_boxes(std::span<const std::size_t> box_offse
     box_short_values_ = Buffer<double>();
     box_upload_weights_ = Buffer<double>();
     box_upload_offsets_ = Buffer<double>();
+    clear_box_coupling_tables();
     // wave-22/B2b：盒几何重建 ⇒ S1/S2 作废（见上）兼 vloc_lr_g（消费 S1）作废。
     vloc_lr_ready_ = false;
     vloc_lr_key_ = 0U;
@@ -2250,6 +2253,11 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
     std::vector<double> short_values;
     std::vector<double> stencil_weights;
     std::vector<double> stencil_offsets;
+    // wave-22/B4：S2 耦合派生表构建结果（仅 rebuild_table 填充；提交时与 S2 表同批换入）。
+    std::vector<std::int64_t> grid_index_values;
+    std::vector<std::int64_t> stencil_offsets_long;
+    std::size_t refine = 1U;
+    bool node_aligned = false;
     if (rebuild_table) {
         std::vector<std::span<const int>> angular(nspecies);
         std::vector<std::size_t> rows(nspecies, 0U);
@@ -2263,7 +2271,8 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
         const double global_spacing[3] = {cell[0] / static_cast<double>(global_shape[0]),
                                           cell[4] / static_cast<double>(global_shape[1]),
                                           cell[8] / static_cast<double>(global_shape[2])};
-        std::size_t refine = 0U;
+        refine = 0U;
+        node_aligned = true;
         for (std::size_t box = 0; box < box_count; ++box) {
             for (std::size_t component = 0; component < 3U; ++component) {
                 const double step = box_grid_spacing_.data()[3U * box + component];
@@ -2288,6 +2297,29 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
                 }
             }
         }
+        // wave-22/B4：stencil 网格形状（refine·全局网格）与 S2 耦合派生表（盒点→节点索引映射）。
+        if (refine < 1U || refine > static_cast<std::size_t>(BOX_CACHE_ENTRY_LIMIT)) {
+            throw std::invalid_argument("prepare_box_cache: 公度加密倍数 s 越界");
+        }
+        const std::size_t refined_shape[3] = {refine * global_shape[0],
+                                              refine * global_shape[1],
+                                              refine * global_shape[2]};
+        std::size_t refined_points = 1U;
+        for (std::size_t component = 0; component < 3U; ++component) {
+            if (refined_shape[component] == 0U ||
+                refined_shape[component] >
+                    static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+                throw std::invalid_argument("prepare_box_cache: stencil 网格轴尺寸越界");
+            }
+            if (refined_points > BOX_SPECTRAL_POINT_LIMIT / refined_shape[component]) {
+                throw std::invalid_argument("prepare_box_cache: stencil 网格点数超出上界");
+            }
+            refined_points *= refined_shape[component];
+        }
+        grid_index_values.clear();
+        grid_index_values.reserve(total_points);
+        stencil_offsets_long.clear();
+        stencil_offsets_long.reserve(64U * total_points);
         // 容量上界（防失误触发巨量驻留分配）+ 预分配。
         std::size_t uniform_total = 0U;
         for (std::size_t box = 0; box < box_count; ++box) {
@@ -2361,9 +2393,48 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
                                         std::span<double>(block),
                                         std::span<std::int64_t>(box_offsets_raw));
             stencil_weights.insert(stencil_weights.end(), block.begin(), block.end());
-            // 偏移以 f64 精确保存整数语义（E3/B1 口径；pad+wrap 表索引 << 2^53）。
+            // 偏移以 f64 精确保存整数语义（E3/B1 口径；pad+wrap 表索引 << 2^53）；同批保留
+            // int64 本地驻留副本（C++ 耦合核消费，无第二套解码）。
             for (const std::int64_t offset : box_offsets_raw) {
                 stencil_offsets.push_back(static_cast<double>(offset));
+                stencil_offsets_long.push_back(offset);
+            }
+            // 盒点 → stencil 网格 C-order 节点索引映射（公度整数算术，消费 B1 origin/spacing；
+            // setup 一次驻留，禁 act 期推导）。
+            for (std::size_t index_x = 0; index_x < box_shapes[box][0]; ++index_x) {
+                for (std::size_t index_y = 0; index_y < box_shapes[box][1]; ++index_y) {
+                    for (std::size_t index_z = 0; index_z < box_shapes[box][2]; ++index_z) {
+                        const std::size_t indices[3] = {index_x, index_y, index_z};
+                        std::size_t wrapped_index[3] = {0U, 0U, 0U};
+                        for (std::size_t component = 0; component < 3U; ++component) {
+                            const double coordinate =
+                                origin[component] +
+                                static_cast<double>(indices[component]) * step[component];
+                            const double scaled = coordinate * static_cast<double>(refine) /
+                                                  global_spacing[component];
+                            if (!std::isfinite(scaled) || scaled > 4.0e18 || scaled < -4.0e18) {
+                                throw std::invalid_argument(
+                                    "prepare_box_cache: 盒点坐标越界（无法映射到 stencil 节点索引）");
+                            }
+                            const double nearest = std::round(scaled);
+                            const double tolerance = 1e-12 * std::max(1.0, std::abs(scaled));
+                            if (std::abs(scaled - nearest) > tolerance) {
+                                node_aligned = false;
+                            }
+                            const std::int64_t modulus =
+                                static_cast<std::int64_t>(refined_shape[component]);
+                            std::int64_t wrapped = static_cast<std::int64_t>(nearest) % modulus;
+                            if (wrapped < 0) {
+                                wrapped += modulus;
+                            }
+                            wrapped_index[component] = static_cast<std::size_t>(wrapped);
+                        }
+                        grid_index_values.push_back(static_cast<std::int64_t>(
+                            (wrapped_index[0] * refined_shape[1] + wrapped_index[1]) *
+                                refined_shape[2] +
+                            wrapped_index[2]));
+                    }
+                }
             }
         }
         if (with_spherical) {
@@ -2417,6 +2488,11 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
         std::copy(stencil_weights.begin(), stencil_weights.end(), box_upload_weights_.data());
         box_upload_offsets_ = Buffer<double>(stencil_offsets.size());
         std::copy(stencil_offsets.begin(), stencil_offsets.end(), box_upload_offsets_.data());
+        // wave-22/B4：S2 耦合派生表同批提交（失败路径保留旧缓存）。
+        box_grid_index_ = std::move(grid_index_values);
+        box_upload_offsets_long_ = std::move(stencil_offsets_long);
+        box_grid_refine_ = refine;
+        box_grid_node_aligned_ = node_aligned;
         box_shape_key_ = box_key;
         box_table_ready_ = true;
         box_table_build_count_ += 1U;
@@ -2864,6 +2940,117 @@ void CpuCalculationContext::box_spectral_gather(std::span<const Complex> values,
     }
     const BoxGridSpec spec = resident_box_geometry();
     gather_boxes_to_g(*box_spectral_, spec, values, nbands, ng, g_vectors, coefficients);
+}
+
+// ---- wave-22/B4（ADR-0064 D6.2/D6.5）：耦合原语驻留派生表与 act 封装 ----
+
+void CpuCalculationContext::clear_box_coupling_tables() noexcept {
+    std::vector<std::int64_t>().swap(box_grid_index_);
+    std::vector<std::int64_t>().swap(box_upload_offsets_long_);
+    box_grid_refine_ = 1U;
+    box_grid_node_aligned_ = false;
+}
+
+std::size_t CpuCalculationContext::box_grid_refine() const noexcept {
+    return box_grid_refine_;
+}
+
+bool CpuCalculationContext::box_grid_node_aligned() const noexcept {
+    return box_grid_node_aligned_;
+}
+
+std::span<const std::int64_t> CpuCalculationContext::box_grid_index() const noexcept {
+    return std::span<const std::int64_t>(box_grid_index_.data(), box_grid_index_.size());
+}
+
+std::size_t CpuCalculationContext::stencil_grid_points() const noexcept {
+    return (box_grid_refine_ * ngrid_x_) * (box_grid_refine_ * ngrid_y_) *
+           (box_grid_refine_ * ngrid_z_);
+}
+
+std::array<std::size_t, 3> CpuCalculationContext::stencil_grid_shape() const noexcept {
+    return {box_grid_refine_ * ngrid_x_, box_grid_refine_ * ngrid_y_,
+            box_grid_refine_ * ngrid_z_};
+}
+
+void CpuCalculationContext::gather_boxes_from_grid(std::span<const Complex> grid_values,
+                                                   std::size_t nbands,
+                                                   std::span<Complex> box_values) {
+    if (!boxes_ready_ || !box_table_ready_) {
+        throw std::invalid_argument(
+            "gather_boxes_from_grid 须先 prepare_box_cache（setup + allocate_boxes + "
+            "init_box_cache 之后）");
+    }
+    if (!box_grid_node_aligned_) {
+        throw std::invalid_argument(
+            "gather_boxes_from_grid: 盒点未与网格节点对齐（grid_gather/grid_refine 需公度节点几何；"
+            "请用 spline 或 box_nufft 上盒路线）");
+    }
+    const std::size_t grid_points = stencil_grid_points();
+    const std::size_t total_points = box_grid_index_.size();
+    if (grid_values.size() != nbands * grid_points ||
+        box_values.size() != nbands * total_points) {
+        throw std::invalid_argument(
+            "gather_boxes_from_grid: grid_values/box_values 长度不符（须为 nbands·prod(grid_shape) / "
+            "nbands·Σnb）");
+    }
+    for (const std::int64_t index : box_grid_index_) {
+        if (index < 0 || static_cast<std::size_t>(index) >= grid_points) {
+            throw std::invalid_argument(
+                "gather_boxes_from_grid: 驻留索引映射越界（须 < prod(grid_shape)）");
+        }
+    }
+    if (nbands == 0U || total_points == 0U) {
+        return;
+    }
+#pragma omp parallel for schedule(static)
+    for (std::int64_t band_index = 0; band_index < static_cast<std::int64_t>(nbands);
+         ++band_index) {
+        const std::size_t band = static_cast<std::size_t>(band_index);
+        const Complex* const source = grid_values.data() + band * grid_points;
+        Complex* const target = box_values.data() + band * total_points;
+        for (std::size_t point = 0; point < total_points; ++point) {
+            target[point] = source[static_cast<std::size_t>(box_grid_index_[point])];
+        }
+    }
+}
+
+void CpuCalculationContext::upload_boxes_from_grid(std::span<const Complex> grid_values,
+                                                   std::size_t nbands,
+                                                   std::span<Complex> box_values) {
+    if (!boxes_ready_ || !box_table_ready_) {
+        throw std::invalid_argument(
+            "upload_boxes_from_grid 须先 prepare_box_cache（setup + allocate_boxes + "
+            "init_box_cache 之后）");
+    }
+    const BoxGridSpec spec = resident_box_geometry();
+    const std::array<std::size_t, 3> shape = stencil_grid_shape();
+    const std::span<const std::size_t> shape_span(shape.data(), shape.size());
+    const std::span<const double> weights(box_upload_weights_.data(),
+                                          box_upload_weights_.size());
+    const std::span<const std::int64_t> offsets(box_upload_offsets_long_.data(),
+                                                box_upload_offsets_long_.size());
+    adm::upload_boxes_from_grid(spec, shape_span, weights, offsets, grid_values, nbands,
+                                box_values);
+}
+
+void CpuCalculationContext::accumulate_boxes_to_grid(std::span<const Complex> box_values,
+                                                     std::size_t nbands,
+                                                     std::span<Complex> grid_values) {
+    if (!boxes_ready_ || !box_table_ready_) {
+        throw std::invalid_argument(
+            "accumulate_boxes_to_grid 须先 prepare_box_cache（setup + allocate_boxes + "
+            "init_box_cache 之后）");
+    }
+    const BoxGridSpec spec = resident_box_geometry();
+    const std::array<std::size_t, 3> shape = stencil_grid_shape();
+    const std::span<const std::size_t> shape_span(shape.data(), shape.size());
+    const std::span<const double> weights(box_upload_weights_.data(),
+                                          box_upload_weights_.size());
+    const std::span<const std::int64_t> offsets(box_upload_offsets_long_.data(),
+                                                box_upload_offsets_long_.size());
+    adm::accumulate_boxes_to_grid(spec, shape_span, weights, offsets, box_values, nbands,
+                                  grid_values);
 }
 
 } // namespace adm

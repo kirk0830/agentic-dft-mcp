@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
@@ -552,9 +553,40 @@ public:
                              std::size_t ng, std::span<const double> g_vectors,
                              std::span<std::complex<double>> coefficients);
 
+    // ---- wave-22/B4（ADR-0064 D6.2/D6.5）：耦合原语（上盒 stencil / 伴随累加 / S2 索引映射）----
+    // S2 派生表（随 box_table_ready_ 同生共死；prepare_box_cache 在驻留侧就地构建，无 host 往返）：
+    //   - `box_grid_index_`：(Σnb,) int64，盒点 → stencil 网格 C-order 节点下标（公度整数算术，
+    //     消费 B1 origin/spacing，setup 一次；禁 act 期推导/第二套几何解码）；
+    //   - `box_upload_offsets_long_`：(Σnb·64,) int64，B2a stencil 偏移的本地类型化副本（f64 Field
+    //     表之外的内部驻留副本；C++ 耦合核消费 int64）；
+    //   - `box_grid_refine_`：全部盒同一公度整数 s（B2a 显式拒绝混合 s）；`box_grid_node_aligned_`：
+    //     盒点是否落在 stencil 网格节点上（B1 origin snap；false ⇒ grid_gather/grid_refine 显式
+    //     拒绝，spline/box_nufft 可用）。
+    std::size_t box_grid_refine() const noexcept;
+    bool box_grid_node_aligned() const noexcept;
+    std::span<const std::int64_t> box_grid_index() const noexcept;
+    // act 原语（threads 轨；MPI 盒划分 / act 归 B6）：消费驻留几何/stencil/索引表，act 期零重建。
+    //   - gather_boxes_from_grid：全局 stencil 网格场 (nbands, prod(grid_shape)) → 盒值 (nbands, Σnb)
+    //     （U1/U2 节点取值；需 node_aligned，否则 std::invalid_argument）；
+    //   - upload_boxes_from_grid：U3 上盒稀疏乘（Hermite 表 + 64 项 stencil 乘）；
+    //   - accumulate_boxes_to_grid：C3 返回耦合（上述上盒算子链的真离散伴随 Wᵀ；累加 +=）。
+    // 输出/输入缓冲由调用方分配（借用 span）；grid_shape = box_grid_refine × (ngrid_x,y,z)。
+    void gather_boxes_from_grid(std::span<const std::complex<double>> grid_values,
+                                std::size_t nbands, std::span<std::complex<double>> box_values);
+    void upload_boxes_from_grid(std::span<const std::complex<double>> grid_values,
+                                std::size_t nbands, std::span<std::complex<double>> box_values);
+    void accumulate_boxes_to_grid(std::span<const std::complex<double>> box_values,
+                                  std::size_t nbands, std::span<std::complex<double>> grid_values);
+
 private:
     //: 盒局域 FFT/NUFFT 句柄作废（setup/clean/prepare_boxes；计数器保留）。
     void invalidate_box_transforms() noexcept;
+    //: S2 耦合派生表作废（与 box_table_ready_ 同批；prepare_boxes/prepare_pwproj/release 调）。
+    void clear_box_coupling_tables() noexcept;
+    //: stencil 网格点数 = box_grid_refine · ngrid_x · ngrid_y · ngrid_z（setup 期已校验）。
+    std::size_t stencil_grid_points() const noexcept;
+    //: 当前驻留 stencil 网格形状 (refine·ngrid_x, refine·ngrid_y, refine·ngrid_z)。
+    std::array<std::size_t, 3> stencil_grid_shape() const noexcept;
     //: 当前驻留盒自有格点四表的借用视图（仅 boxes_ready_ 时有效）。
     BoxGridSpec resident_box_geometry() const;
     // 释放 T3a A/B 组（setup 重建/clean 时）；标志复位，故 prepare 须重跑。
@@ -764,6 +796,11 @@ private:
     Buffer<double> box_short_values_;
     Buffer<double> box_upload_weights_;
     Buffer<double> box_upload_offsets_;
+    // wave-22/B4：S2 耦合派生表（与 S2 同生命周期；setup 在 prepare_box_cache 就地构建）。
+    std::vector<std::int64_t> box_grid_index_;
+    std::vector<std::int64_t> box_upload_offsets_long_;
+    std::size_t box_grid_refine_ = 1U;
+    bool box_grid_node_aligned_ = false;
     //: 逐原子物种号（prepare_box_cache 的 `box_species` 小表；vloc_lr_g 装配的 S_κ 用）。
     std::vector<std::uint32_t> box_species_;
     // wave-22/B2b：长程局域势 G 表槽（prepare_potential 定尺 ng_density；prepare_vloc_lr 填值）。

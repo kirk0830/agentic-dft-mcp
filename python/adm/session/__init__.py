@@ -28,6 +28,7 @@
 
 from ._atomic_radial_mapping import AtomicRadialFlattenedMapping
 from ._box_cache import box_cache_descriptor, init_box_cache
+from ._box_coupling import accumulate_boxes_to_grid, upload_wave_to_boxes
 from ._box_fft import box_fft_descriptor, init_box_fft
 from ._box_spectral import box_spectral_descriptor, init_box_spectral
 from ._facade import Session
@@ -69,6 +70,7 @@ __all__ = [
     "Session",
     "ThreadsSession",
     "WARM_START_RESIDUAL_NORM",
+    "accumulate_boxes_to_grid",
     "accumulate_rho",
     "allocate_stress",
     "box_cache_descriptor",
@@ -110,6 +112,7 @@ __all__ = [
     "solve_warm",
     "stress_terms",
     "symmetrize_channels",
+    "upload_wave_to_boxes",
     "vloc_lr_g_descriptor",
     "wave_rows",
 ]

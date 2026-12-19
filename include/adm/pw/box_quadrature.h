@@ -51,9 +51,11 @@ struct BoxQuadratureView {
     std::span<const double> points;
     //: (npt,) 求积权重（实数，含 Jacobian/体积元；w=1 退化为无权内积）。
     std::span<const double> weights;
-    //: (npt,) 共轭（bra）侧场值。
+    //: 共轭（bra）侧场值：单行档 = (npt,~)；批量行档 = (rows×npt,)（行主序，行数由数据形状
+    //: 导出：rows = f_values.size()/npt ≥ 1；npt == 0 时 f_values 须空且 rows = 1，贡献 0）。
+    //: 行数不设布尔旗标/额外形参（D10 数据形状单维分派）。
     std::span<const Scalar> f_values;
-    //: (npt,) 不共轭（ket）侧场值。
+    //: (npt,) 不共轭（ket）侧场值（始终单行：kb 投影的 ket = ψ）。
     std::span<const Scalar> g_values;
 };
 
@@ -73,12 +75,17 @@ private:
     const CommunicationDomain& cd_;
 };
 
-// 单入口批量加权内积：results[box] = Σ conj(f)·g·w。
+// 单入口批量加权内积：results 按盒序串联的每盒行块 = Σ_point conj(f_row)·g·w。
 // Scalar ∈ {double, complex128}（其余类型未实例化，链接期报错）。
-// 集体调用契约（MPI 多 rank）：所有 rank 必须同时调用，且各 rank 传入**相同的盒数**与逐盒
-// 同序点集（盒按索引分区，故盒序/盒数与同盒数据须跨 rank 一致）。输入非法（盒数不符 / 任一
-// rank 的 span 尺寸不符 / points 非 3 倍点数）时**全 rank 一致抛 std::invalid_argument**
-// （集体守卫，不让对端挂在集合通信上）；单 rank 下本 rank 直接抛。
+// **单行档契约不变**（wave-21/W1）：每盒 f_values 长 = npt（rows = 1）⇒ results[box] 逐位不变。
+// **批量行档**（wave-22/B4，W1 多行 f 扩展）：每盒 f_values 为 (rows_b×npt,) 行主序，rows_b ≥ 1
+// 由数据形状导出（npt == 0 的盒须 f_values 空、按 1 行给 0）；results 长 = Σ_b rows_b，盒 b 的
+// 第 row 行结果写在 results[offset_b + row]（offset 前缀和由同一数据形状导出；单一求积实现）。
+// 集体调用契约（MPI 多 rank）：所有 rank 必须同时调用，且各 rank 传入**相同的盒数 / results
+// 长**与逐盒同序点集（盒按索引分区，故盒序/盒数与同盒数据须跨 rank 一致）。输入非法（盒数
+// 不符 / results 与 Σ rows_b 不符 / 任一 rank 的 span 尺寸不符 / points 非 3 倍点数）时
+// **全 rank 一致抛 std::invalid_argument**（集体守卫，不让对端挂在集合通信上）；单 rank 下本
+// rank 直接抛。
 // 例外：「部分 rank 调用、部分 rank 不调用」或「各 rank 给同一盒传不同数据」是调用方违约，
 // 本核不可本地检测（与 hpsi.cpp 的 becp 注入缝同一类集体前置条件）。
 template <typename Scalar>

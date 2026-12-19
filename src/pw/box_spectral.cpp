@@ -1,6 +1,7 @@
 #include "adm/pw/box_spectral.h"
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <complex>
@@ -17,6 +18,7 @@
 
 #include "adm/core/buffer.h"
 #include "adm/fft/fft_kernel.h"
+#include "adm/math/cubic_spline.h"
 
 #include "box_grid_parse.h"
 
@@ -667,6 +669,275 @@ void gather_boxes_to_g(const BoxSpectral& box_spectral, const BoxGridSpec& grids
                         }
                     }
                     row[g] += (sum * normalizer) * conjugate_phase;
+                }
+            }
+        }
+    }
+}
+
+// ---- wave-22/B4（ADR-0064 D6.2/D6.5）：耦合原语（上盒 W + 其真离散伴随 Wᵀ）------------
+namespace {
+
+// stencil 布局/长度/偏移越界校验（upload/accumulate 共用；唯一校验实现）。
+struct StencilLayout {
+    std::size_t box_count = 0U;
+    std::size_t total_points = 0U;
+    std::size_t size_x = 0U;
+    std::size_t size_y = 0U;
+    std::size_t size_z = 0U;
+    std::size_t grid_points = 0U;
+    std::size_t padded_x = 0U;
+    std::size_t padded_y = 0U;
+    std::size_t padded_z = 0U;
+    std::size_t padded_points = 0U;
+};
+
+StencilLayout parse_stencil_layout(const BoxGridSpec& grids, std::span<const std::size_t> grid_shape,
+                                   std::span<const double> stencil_weights,
+                                   std::span<const std::int64_t> stencil_offsets) {
+    const box_detail::ParsedBoxGrid parsed =
+        box_detail::parse_box_grids(grids, BOX_SPECTRAL_POINT_LIMIT);
+    if (grid_shape.size() != 3U) {
+        throw std::invalid_argument("box_coupling: grid_shape 须为 (nx, ny, nz) 三维（收到 " +
+                                    std::to_string(grid_shape.size()) + " 项）");
+    }
+    StencilLayout layout;
+    layout.box_count = parsed.box_count;
+    layout.total_points = parsed.offsets.empty() ? 0U : parsed.offsets.back();
+    layout.size_x = grid_shape[0];
+    layout.size_y = grid_shape[1];
+    layout.size_z = grid_shape[2];
+    if (layout.size_x < 3U || layout.size_y < 3U || layout.size_z < 3U) {
+        throw std::invalid_argument(
+            "box_coupling: stencil 网格每轴须 ≥ 3（pad+wrap 后 4 节点 = NOT_A_KNOT 下限）");
+    }
+    layout.grid_points =
+        box_detail::checked_shape_product(layout.size_x, layout.size_y, layout.size_z,
+                                          BOX_SPECTRAL_POINT_LIMIT);
+    layout.padded_x = layout.size_x + 1U;
+    layout.padded_y = layout.size_y + 1U;
+    layout.padded_z = layout.size_z + 1U;
+    layout.padded_points =
+        box_detail::checked_shape_product(layout.padded_x, layout.padded_y, layout.padded_z,
+                                          BOX_SPECTRAL_POINT_LIMIT);
+    const std::size_t entries = checked_product(64U, layout.total_points, "64·Σnb");
+    if (stencil_weights.size() != entries || stencil_offsets.size() != entries) {
+        throw std::invalid_argument(
+            "box_coupling: stencil_weights/offsets 长须为 64·Σnb（期望 " +
+            std::to_string(entries) + "，收到 " + std::to_string(stencil_weights.size()) + "/" +
+            std::to_string(stencil_offsets.size()) + "）");
+    }
+    for (const std::int64_t offset : stencil_offsets) {
+        if (offset < 0 || static_cast<std::size_t>(offset) >= layout.padded_points) {
+            throw std::invalid_argument(
+                "box_coupling: stencil 节点偏移越界（须落在 pad+wrap 表 C-order 内）");
+        }
+    }
+    return layout;
+}
+
+// 均匀节点表 k/n（k = 0..n；与 W2/build_interpolation_stencil 同一节点表）。
+std::vector<double> calc_uniform_nodes(std::size_t grid_points) {
+    std::vector<double> nodes(grid_points + 1);
+    const double scale = static_cast<double>(grid_points);
+    for (std::size_t node = 0; node <= grid_points; ++node) {
+        nodes[node] = static_cast<double>(node) / scale;
+    }
+    return nodes;
+}
+
+// 网格场某分量 → pad+wrap 表（每轴端点为节点 0 的副本；与 W2 padded_grid 同口径）。
+void fill_padded_component(std::span<const std::complex<double>> grid_row, bool imaginary,
+                           std::size_t size_x, std::size_t size_y, std::size_t size_z,
+                           std::span<double> padded) {
+    const std::size_t padded_y = size_y + 1U;
+    const std::size_t padded_z = size_z + 1U;
+    for (std::size_t index_x = 0; index_x <= size_x; ++index_x) {
+        const std::size_t source_x = index_x == size_x ? 0U : index_x;
+        for (std::size_t index_y = 0; index_y <= size_y; ++index_y) {
+            const std::size_t source_y = index_y == size_y ? 0U : index_y;
+            const std::complex<double>* const source_row =
+                grid_row.data() + (source_x * size_y + source_y) * size_z;
+            double* const target_row = padded.data() + (index_x * padded_y + index_y) * padded_z;
+            for (std::size_t index_z = 0; index_z <= size_z; ++index_z) {
+                const std::size_t source_z = index_z == size_z ? 0U : index_z;
+                target_row[index_z] =
+                    imaginary ? source_row[source_z].imag() : source_row[source_z].real();
+            }
+        }
+    }
+}
+
+} // namespace
+
+void upload_boxes_from_grid(const BoxGridSpec& grids, std::span<const std::size_t> grid_shape,
+                            std::span<const double> stencil_weights,
+                            std::span<const std::int64_t> stencil_offsets,
+                            std::span<const std::complex<double>> grid_values, std::size_t nbands,
+                            std::span<std::complex<double>> box_values) {
+    const StencilLayout layout =
+        parse_stencil_layout(grids, grid_shape, stencil_weights, stencil_offsets);
+    const std::size_t expected_grid =
+        checked_product(nbands, layout.grid_points, "nbands·grid_points");
+    const std::size_t expected_box =
+        checked_product(nbands, layout.total_points, "nbands·Σnb");
+    if (grid_values.size() != expected_grid || box_values.size() != expected_box) {
+        throw std::invalid_argument(
+            "upload_boxes_from_grid: grid_values/box_values 长度不符（须为 nbands·prod(grid_shape) / "
+            "nbands·Σnb）");
+    }
+    if (nbands == 0U || layout.box_count == 0U) {
+        return;
+    }
+    const std::vector<double> nodes_x = calc_uniform_nodes(layout.size_x);
+    const std::vector<double> nodes_y = calc_uniform_nodes(layout.size_y);
+    const std::vector<double> nodes_z = calc_uniform_nodes(layout.size_z);
+    std::vector<double> padded(layout.padded_points, 0.0);
+    std::vector<double> real_values(layout.total_points, 0.0);
+    std::vector<double> imaginary_values(layout.total_points, 0.0);
+    for (std::size_t band = 0; band < nbands; ++band) {
+        const std::span<const std::complex<double>> grid_row =
+            grid_values.subspan(band * layout.grid_points, layout.grid_points);
+        for (std::size_t component = 0; component < 2U; ++component) {
+            const bool imaginary = component == 1U;
+            fill_padded_component(grid_row, imaginary, layout.size_x, layout.size_y, layout.size_z,
+                                  std::span<double>(padded));
+            const CubicSpline3D spline(nodes_x, nodes_y, nodes_z, padded,
+                                       SplineBoundary::NOT_A_KNOT);
+            std::array<std::span<const double>, 8U> tables;
+            for (std::size_t table = 0; table < 8U; ++table) {
+                tables[table] = spline.hermite_table(table);
+            }
+            std::vector<double>& target_values = imaginary ? imaginary_values : real_values;
+#pragma omp parallel for schedule(static)
+            for (std::int64_t point_index = 0;
+                 point_index < static_cast<std::int64_t>(layout.total_points); ++point_index) {
+                const std::size_t point = static_cast<std::size_t>(point_index);
+                const double* const weights = stencil_weights.data() + 64U * point;
+                const std::int64_t* const offsets = stencil_offsets.data() + 64U * point;
+                double total = 0.0;
+                for (std::size_t entry = 0; entry < 64U; ++entry) {
+                    total += tables[entry % 8U][static_cast<std::size_t>(offsets[entry])] *
+                             weights[entry];
+                }
+                target_values[point] = total;
+            }
+        }
+        for (std::size_t point = 0; point < layout.total_points; ++point) {
+            box_values[band * layout.total_points + point] =
+                std::complex<double>(real_values[point], imaginary_values[point]);
+        }
+    }
+}
+
+void accumulate_boxes_to_grid(const BoxGridSpec& grids, std::span<const std::size_t> grid_shape,
+                              std::span<const double> stencil_weights,
+                              std::span<const std::int64_t> stencil_offsets,
+                              std::span<const std::complex<double>> box_values,
+                              std::size_t nbands, std::span<std::complex<double>> grid_values) {
+    const StencilLayout layout =
+        parse_stencil_layout(grids, grid_shape, stencil_weights, stencil_offsets);
+    const std::size_t expected_box =
+        checked_product(nbands, layout.total_points, "nbands·Σnb");
+    const std::size_t expected_grid =
+        checked_product(nbands, layout.grid_points, "nbands·grid_points");
+    if (box_values.size() != expected_box || grid_values.size() != expected_grid) {
+        throw std::invalid_argument(
+            "accumulate_boxes_to_grid: box_values/grid_values 长度不符（须为 nbands·Σnb / "
+            "nbands·prod(grid_shape)）");
+    }
+    if (nbands == 0U || layout.box_count == 0U) {
+        return;
+    }
+    const std::vector<double> nodes_x = calc_uniform_nodes(layout.size_x);
+    const std::vector<double> nodes_y = calc_uniform_nodes(layout.size_y);
+    const std::vector<double> nodes_z = calc_uniform_nodes(layout.size_z);
+    std::vector<double> padded_first(layout.padded_points, 0.0);
+    std::vector<double> padded_second(layout.padded_points, 0.0);
+    for (std::size_t band = 0; band < nbands; ++band) {
+        const std::span<const std::complex<double>> box_row =
+            box_values.subspan(band * layout.total_points, layout.total_points);
+        const std::span<std::complex<double>> grid_row =
+            grid_values.subspan(band * layout.grid_points, layout.grid_points);
+        for (std::size_t component = 0; component < 2U; ++component) {
+            const bool imaginary = component == 1U;
+            for (std::size_t table = 0; table < 8U; ++table) {
+                std::fill(padded_first.begin(), padded_first.end(), 0.0);
+                // Eᵀ：stencil 转置 scatter 到第 table 张 Hermite 表梯度（盒/点升序固定求和序）。
+                for (std::size_t point = 0; point < layout.total_points; ++point) {
+                    const double* const weights = stencil_weights.data() + 64U * point;
+                    const std::int64_t* const offsets = stencil_offsets.data() + 64U * point;
+                    const double value =
+                        imaginary ? box_row[point].imag() : box_row[point].real();
+                    for (std::size_t slot = 0; slot < 8U; ++slot) {
+                        const std::size_t entry = slot * 8U + table;
+                        padded_first[static_cast<std::size_t>(offsets[entry])] +=
+                            weights[entry] * value;
+                    }
+                }
+                // Dᵀ：与 CubicSpline3D 构造顺序对偶的节点导数算子转置组合。
+                std::span<double> current(padded_first);
+                std::span<double> other(padded_second);
+                const auto apply_direction = [&](std::size_t direction) {
+                    apply_derivative_adjoint(nodes_x, nodes_y, nodes_z,
+                                             SplineBoundary::NOT_A_KNOT, direction, current,
+                                             other);
+                    std::swap(current, other);
+                };
+                switch (table) {
+                    case 0U:
+                        break;
+                    case 1U:
+                        apply_direction(0U);
+                        break;
+                    case 2U:
+                        apply_direction(1U);
+                        break;
+                    case 3U:
+                        apply_direction(1U);
+                        apply_direction(0U);
+                        break;
+                    case 4U:
+                        apply_direction(2U);
+                        break;
+                    case 5U:
+                        apply_direction(2U);
+                        apply_direction(0U);
+                        break;
+                    case 6U:
+                        apply_direction(2U);
+                        apply_direction(1U);
+                        break;
+                    default:
+                        apply_direction(1U);
+                        apply_direction(2U);
+                        apply_direction(0U);
+                        break;
+                }
+                // Pᵀ：pad+wrap 端点折叠累加进全局 C-order 网格（+= 语义）。
+                for (std::size_t index_x = 0; index_x <= layout.size_x; ++index_x) {
+                    const std::size_t grid_x = index_x % layout.size_x;
+                    for (std::size_t index_y = 0; index_y <= layout.size_y; ++index_y) {
+                        const std::size_t grid_y = index_y % layout.size_y;
+                        const std::size_t padded_row =
+                            (index_x * layout.padded_y + index_y) * layout.padded_z;
+                        const std::size_t grid_row_offset =
+                            (grid_x * layout.size_y + grid_y) * layout.size_z;
+                        for (std::size_t index_z = 0; index_z <= layout.size_z; ++index_z) {
+                            const double contribution = current[padded_row + index_z];
+                            const std::size_t target =
+                                grid_row_offset + (index_z % layout.size_z);
+                            if (imaginary) {
+                                grid_row[target] = std::complex<double>(
+                                    grid_row[target].real(),
+                                    grid_row[target].imag() + contribution);
+                            } else {
+                                grid_row[target] = std::complex<double>(
+                                    grid_row[target].real() + contribution,
+                                    grid_row[target].imag());
+                            }
+                        }
+                    }
                 }
             }
         }

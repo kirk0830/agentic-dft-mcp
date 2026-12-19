@@ -307,12 +307,17 @@ def integrate_boxes(
     f_values: Sequence[np.ndarray],
     g_values: Sequence[np.ndarray],
 ) -> np.ndarray:
-    """格点无关的批量加权内积原语（W1 核的 Python free-function 接线）。
+    """格点无关的批量加权内积原语（W1 核的 Python free-function 接线；wave-22/B4 批量行档）。
 
-    ``results[box] = Σ_point conj(f_values)·g_values·weights``（**共轭第一参数**）；格点/权重
-    表由调用方持有并传入（本函数不重建、不复制，直接按借用视图交给 ``adm.pw.integrate_boxes``）。
+    ``results[box] = Σ_point conj(f_row)·g_values·weights``（**共轭第一参数**）；格点/权重表由
+    调用方持有并传入（本函数不重建、不复制，直接按借用视图交给 ``adm.pw.integrate_boxes``）。
     **归一化因子（1/Ω 等）不在本原语**（属算符层，调用方按需要自行乘除）。复数场
     （complex128）与实场（float64）全链路可达；f/g 两表须同档（binding 校验）。
+
+    批量行档（W1 多行 f 扩展，wave-22/B4）：``f_values`` 每项可为 ``(npt,)``（单行档）或
+    ``(rows, npt)``（多带/多通道行，行主序；行数由数据形状导出，无布尔旗标）。单行档返回
+    ``(nbox,)``（既有契约逐位不变）；任一项为二维时返回 ``list[ndarray]``，第 b 项形状
+    ``(rows_b,)``（逐盒行数可不同，如多物种 kb 通道数）——单一求积实现（C++ 核内多行）。
 
     Args:
         quadrature: ``adm.pw.BoxQuadrature`` 句柄（setup 期用 ``adm.parallel.CommunicationDomain``
@@ -320,12 +325,13 @@ def integrate_boxes(
         points: 逐盒 (npt, 3) float64 C 连续点坐标列表（与 weights 同盒数同点序；核只校验点数，
             不读坐标——坐标留给算符层）。
         weights: 逐盒 (npt,) float64 求积权重列表（含 Jacobian/体积元；w=1 退化为无权内积）。
-        f_values: 逐盒 (npt,) float64 或 complex128（共轭侧 / bra）。
-        g_values: 逐盒 (npt,) float64 或 complex128（ket；与 f_values 同标量档）。
+        f_values: 逐盒 (npt,) 或 (rows, npt) float64/complex128（共轭侧 / bra；批量行档）。
+        g_values: 逐盒 (npt,) float64 或 complex128（ket；与 f_values 同标量档；始终单行）。
 
     Returns:
-        (nbox,) 新分配数组：float64（实场）或 complex128（复场）；与环境 rank 数无关（MPI 轨
-        各 rank 得全部盒结果，W1 契约）。
+        单行档：``(nbox,)`` 新分配数组（float64 或 complex128；既有契约）；批量行档：
+        ``list[ndarray]``（每盒 ``(rows_b,)``）。与环境 rank 数无关（MPI 轨各 rank 得全部盒
+        结果，W1 契约）。
 
     Raises:
         ValueError / TypeError: 尺寸/盒数/点数不符、dtype 不符、非 C 连续、句柄类型不符等，

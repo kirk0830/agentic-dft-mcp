@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 from adm import _BUILD_HINT, _core
 
 from ._box_cache import BoxCacheOps
+from ._box_coupling import BoxCouplingOps
 from ._box_fft import BoxFftOps
 from ._box_spectral import BoxSpectralOps
 from ._boxes import BoxOps
@@ -53,10 +54,8 @@ class ThreadsSession(
     ThreadsStressOps,
     KbBlockOps,
     PwprojOps,
-    BoxOps,
-    BoxCacheOps,
-    BoxFftOps,
-    BoxSpectralOps,
+    BoxOps, BoxCacheOps, BoxCouplingOps,
+    BoxFftOps, BoxSpectralOps,
     PsinkrOps,
     VlocLrOps,
 ):

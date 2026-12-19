@@ -213,6 +213,85 @@ def test_integrate_boxes_real_path_and_empty_batch():
     assert empty.shape == (0,)
 
 
+
+def test_integrate_boxes_multi_row_batch_matches_per_row_bitwise():
+    """wave-22/B4：W1 多行 f（(rows, npt)）批量档 vs 逐行单行调用逐位；行数由数据形状导出。"""
+    quadrature = adm.pw.BoxQuadrature(adm.parallel.CommunicationDomain())
+    rng = np.random.default_rng(20261219)
+    weights = [
+        np.ascontiguousarray(rng.uniform(0.1, 1.0, size=4)),
+        np.ascontiguousarray(rng.uniform(0.1, 1.0, size=5)),
+        np.ascontiguousarray(rng.uniform(0.1, 1.0, size=3)),
+    ]
+    points = [np.ascontiguousarray(rng.uniform(0.0, 2.0, size=(w.size, 3))) for w in weights]
+    g_values = [
+        np.ascontiguousarray(rng.normal(size=w.size) + 1j * rng.normal(size=w.size))
+        for w in weights
+    ]
+    row_counts = (3, 2, 1)
+    f_values = [
+        np.ascontiguousarray(
+            rng.normal(size=(rows, w.size)) + 1j * rng.normal(size=(rows, w.size))
+        )
+        for rows, w in zip(row_counts, weights, strict=True)
+    ]
+    results = integrate_boxes(quadrature, points, weights, f_values, g_values)
+    assert isinstance(results, list) and len(results) == len(weights)
+    for box in range(len(weights)):
+        expected = np.stack(
+            [
+                integrate_boxes(
+                    quadrature,
+                    [points[box]],
+                    [weights[box]],
+                    [np.ascontiguousarray(f_values[box][row])],
+                    [g_values[box]],
+                )[0]
+                for row in range(row_counts[box])
+            ]
+        )
+        assert results[box].shape == (row_counts[box],)
+        assert results[box].tobytes() == expected.tobytes()
+    # 既有单行档逐位不变：返回 (nbox,) 数组。
+    single = integrate_boxes(
+        quadrature, points, weights, [np.ascontiguousarray(f[0]) for f in f_values], g_values
+    )
+    assert single.shape == (len(weights),) and single.dtype == np.complex128
+    for box in range(len(weights)):
+        assert single[box].tobytes() == results[box][0].tobytes()
+
+
+def test_integrate_boxes_multi_row_handles_empty_box_and_rejects_ragged():
+    """多行档空盒给 1 个 0 结果；f 长不是 npt 整数倍 / 行数不符显式错误。"""
+    quadrature = adm.pw.BoxQuadrature(adm.parallel.CommunicationDomain())
+    rng = np.random.default_rng(20261220)
+    points = [
+        np.ascontiguousarray(rng.uniform(0.0, 1.0, size=(4, 3))),
+        np.zeros((0, 3), dtype=np.float64),
+    ]
+    weights = [np.ascontiguousarray(rng.uniform(0.5, 1.0, size=4)), np.zeros(0)]
+    g_values = [
+        np.ascontiguousarray(rng.normal(size=4) + 1j * rng.normal(size=4)),
+        np.zeros(0, dtype=np.complex128),
+    ]
+    f_values = [
+        np.ascontiguousarray(rng.normal(size=(2, 4)) + 1j * rng.normal(size=(2, 4))),
+        np.zeros(0, dtype=np.complex128),
+    ]
+    results = integrate_boxes(quadrature, points, weights, f_values, g_values)
+    assert isinstance(results, list)
+    assert results[0].shape == (2,)
+    assert results[1].shape == (1,) and results[1][0] == 0.0
+    bad_f = [np.ascontiguousarray(rng.normal(size=(2, 4))), np.zeros(0, dtype=np.complex128)]
+    with pytest.raises((ValueError, TypeError)):
+        integrate_boxes(quadrature, points, weights, bad_f, g_values)
+    ragged_f = [
+        np.ascontiguousarray(rng.normal(size=3) + 1j * rng.normal(size=3)),
+        np.zeros(0, dtype=np.complex128),
+    ]
+    with pytest.raises(ValueError):
+        integrate_boxes(quadrature, points, weights, ragged_f, g_values)
+
 def test_integrate_boxes_consumes_built_grids_end_to_end():
     """格点构造 + W1 核端到端：球面网格 ∫1 dV = 4πR³/3（复数场链路）。"""
     quadrature = _quadrature_handle()

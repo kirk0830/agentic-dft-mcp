@@ -926,6 +926,7 @@ adm_add_unit_test(box_fft_test)
 # spectral_sum（公度 + 非公度 G）；w=8 ≤1e-8、w=12 ≤1e-12 实测硬门；伴随内积恒等式；
 # ng=0/空批/NaN 传播/负例；同值重 prepare 不重建；重复调用逐位一致 + 摘要行。
 adm_add_unit_test(box_spectral_test)
+adm_add_unit_test(box_coupling_test)
 
 # 小盒策略 act 的 server 侧 RPC 核（wave-21/W5a，ADR-0063 D1/D2）：
 # `OP_BOX_VLOC_SR` 0x0214 / `OP_BOX_VLOC_LR` 0x0215 / `OP_BOX_KB_UNIFORM` 0x0216 /

@@ -203,7 +203,11 @@ class BoxSpectralOps:
         ng: int,
         g_vectors: object,
     ) -> NDArray[np.complex128]:
-        """threads 轨 type-2 NUFFT：G 系数 (nbands, ng) → 盒点值 (nbands, Σnb)。"""
+        """threads 轨 type-2 NUFFT：G 系数 (nbands, ng) → 盒点值 (nbands, Σnb)。
+
+        消费 B3 驻留 KB 窗/去卷积表与 padded 盒 FFT plan（setup ``init_box_spectral`` 一次；
+        act 期零重建）；``upload_wave_to_boxes(route="box_nufft")`` 的上盒路线（U5）。
+        """
         require_box_spectral(self)
         context = _threads_context(self, "spread_g_to_boxes")
         return np.asarray(
@@ -217,7 +221,13 @@ class BoxSpectralOps:
         ng: int,
         g_vectors: object,
     ) -> NDArray[np.complex128]:
-        """threads 轨 type-1 NUFFT（spread 离散伴随）：盒点值 (nbands, Σnb) → G 系数 (nbands, ng)。"""
+        """threads 轨 type-1 NUFFT（spread 离散伴随，C2 返回耦合备选）：盒点值 → G 系数。
+
+        **C2 备选**（低占有率/非公度返回耦合；设计问 4.2）：成本 κ ≈ 1.55·n_box × 全局 FFT
+        量级（w=8；**静态推导，未实测**）——**不是必胜路线**（禁写「盒 FFT 必胜」）；生产缺省
+        返回耦合是 C3（``accumulate_boxes_to_grid`` + 一次全局 FFT）。容差由 ``kernel_width``
+        声明（B3 实测档：w=8 ≤1e-8、w=12 ≤1e-12）。
+        """
         require_box_spectral(self)
         context = _threads_context(self, "gather_boxes_to_g")
         return np.asarray(

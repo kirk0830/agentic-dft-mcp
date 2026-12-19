@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cassert>
 #include <cstddef>
+#include <limits>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -52,14 +54,49 @@ void validate_nodes(std::span<const double> nodes, SplineBoundary boundary, cons
     }
 }
 
-// 求一条线的第二导数 moments（长 node_count）。未知量 m_1..m_{n−2}：矩阵只依赖 nodes 与边界
-// 条件；n == 2（仅 NATURAL 可达）退化为直线、二阶导恒 0。
-//
-// 方程（节点 i，i = 1..n−2）：h_{i−1} m_{i−1} + 2(h_{i−1}+h_i) m_i + h_i m_{i+1} = r_i，
-// 右端 r_i = 6[(y_{i+1}−y_i)/h_i − (y_i−y_{i−1})/h_{i−1}]。
+// 三对角系统装配（不含右端；未知量 m_1..m_{n−2} 的下标 j ↔ 节点 j+1）。
+// 方程（节点 i，i = 1..n−2）：h_{i−1} m_{i−1} + 2(h_{i−1}+h_i) m_i + h_i m_{i+1} = r_i。
 // NATURAL：m_0 = m_{n−1} = 0（首末行的端点项直接消失）。
 // NOT_A_KNOT：x_1 处三阶导连续 ⇒ m_0 = ((h_0+h_1)·m_1 − h_0·m_2)/h_1，代进首行消去 m_0；
 // 末端对称（x_{n−2} 处三阶导连续，消去 m_{n−1}）。
+// `subdiagonal`/`diagonal`/`superdiagonal` 长 unknown_count = node_count − 2；三对角存储按
+// LAPACK 约定：subdiagonal[i] = A[i+1][i]，superdiagonal[i] = A[i][i+1]。
+void fill_line_matrix(std::span<const double> nodes, SplineBoundary boundary, double* subdiagonal,
+                      double* diagonal, double* superdiagonal) {
+    const std::size_t node_count = nodes.size();
+    const std::size_t unknown_count = node_count - 2;
+    for (std::size_t row = 0; row < unknown_count; ++row) {
+        const std::size_t node = row + 1;
+        const double spacing_before_node = nodes[node] - nodes[node - 1];
+        const double spacing_next = nodes[node + 1] - nodes[node];
+        subdiagonal[row] = spacing_next;
+        diagonal[row] = 2.0 * (spacing_before_node + spacing_next);
+        superdiagonal[row] = spacing_next;
+    }
+    if (boundary == SplineBoundary::NOT_A_KNOT) {
+        assert(unknown_count >= 2 && "NOT_A_KNOT 须 ≥ 4 节点（构造入口已校验）");
+        // 首行（节点 1）：消去 m_0 ⇒ 对角与上对角改写；下对角不动（那是 A[1][0] = 节点 2 的
+        // 方程里 m_1 的系数 h_1，与 m_0 的消元无关）。
+        const double spacing_zero = nodes[1] - nodes[0];
+        const double spacing_one = nodes[2] - nodes[1];
+        diagonal[0] = 2.0 * (spacing_zero + spacing_one) +
+                      spacing_zero * (spacing_zero + spacing_one) / spacing_one;
+        superdiagonal[0] = spacing_one - spacing_zero * spacing_zero / spacing_one;
+        // 末行（节点 n−2）：消去 m_{n−1} ⇒ 对角与下对角（下标 unknown_count−2）改写；
+        // 上对角本就越界（最后一个未知量没有更大的邻居）。
+        const double spacing_last = nodes[node_count - 1] - nodes[node_count - 2];
+        const double spacing_before = nodes[node_count - 2] - nodes[node_count - 3];
+        diagonal[unknown_count - 1] = 2.0 * (spacing_before + spacing_last) +
+                                      spacing_last * (spacing_before + spacing_last) /
+                                          spacing_before;
+        superdiagonal[unknown_count - 1] = 0.0;
+        subdiagonal[unknown_count - 2] = spacing_before - spacing_last * spacing_last /
+                                                                  spacing_before;
+    }
+}
+
+// 求一条线的第二导数 moments（长 node_count）。未知量 m_1..m_{n−2}：矩阵只依赖 nodes 与边界
+// 条件；n == 2（仅 NATURAL 可达）退化为直线、二阶导恒 0。
 void solve_line_moments(std::span<const double> nodes, SplineBoundary boundary,
                         const double* values, double* moments, TridiagonalWorkspace& work) {
     const std::size_t node_count = nodes.size();
@@ -71,37 +108,14 @@ void solve_line_moments(std::span<const double> nodes, SplineBoundary boundary,
     }
     const std::size_t unknown_count = node_count - 2;
     assert(work.diagonal.size() == unknown_count && "工作区须按 node_count − 2 预分配");
-    // 未知量下标 j ↔ 节点第二导数 m_{j+1}；三对角存储按 LAPACK 约定：
-    // subdiagonal[i] = A[i+1][i] = 未知量 i 在第 i+1 行（节点 i+2）的系数 = h_{i+1}。
+    fill_line_matrix(nodes, boundary, work.subdiagonal.data(), work.diagonal.data(),
+                     work.superdiagonal.data());
     for (std::size_t row = 0; row < unknown_count; ++row) {
         const std::size_t node = row + 1;
         const double spacing_before_node = nodes[node] - nodes[node - 1];
         const double spacing_next = nodes[node + 1] - nodes[node];
-        work.subdiagonal[row] = spacing_next;
-        work.diagonal[row] = 2.0 * (spacing_before_node + spacing_next);
-        work.superdiagonal[row] = spacing_next;
         work.rhs[row] = 6.0 * ((values[node + 1] - values[node]) / spacing_next -
                                (values[node] - values[node - 1]) / spacing_before_node);
-    }
-    if (boundary == SplineBoundary::NOT_A_KNOT) {
-        assert(unknown_count >= 2 && "NOT_A_KNOT 须 ≥ 4 节点（构造入口已校验）");
-        // 首行（节点 1）：消去 m_0 ⇒ 对角与上对角改写；下对角不动（那是 A[1][0] = 节点 2 的
-        // 方程里 m_1 的系数 h_1，与 m_0 的消元无关）。
-        const double spacing_zero = nodes[1] - nodes[0];
-        const double spacing_one = nodes[2] - nodes[1];
-        work.diagonal[0] = 2.0 * (spacing_zero + spacing_one) +
-                           spacing_zero * (spacing_zero + spacing_one) / spacing_one;
-        work.superdiagonal[0] = spacing_one - spacing_zero * spacing_zero / spacing_one;
-        // 末行（节点 n−2）：消去 m_{n−1} ⇒ 对角与下对角（下标 unknown_count−2）改写；
-        // 上对角本就越界（最后一个未知量没有更大的邻居）。
-        const double spacing_last = nodes[node_count - 1] - nodes[node_count - 2];
-        const double spacing_before = nodes[node_count - 2] - nodes[node_count - 3];
-        work.diagonal[unknown_count - 1] =
-            2.0 * (spacing_before + spacing_last) +
-            spacing_last * (spacing_before + spacing_last) / spacing_before;
-        work.superdiagonal[unknown_count - 1] = 0.0;
-        work.subdiagonal[unknown_count - 2] =
-            spacing_before - spacing_last * spacing_last / spacing_before;
     }
     const int system_size = static_cast<int>(unknown_count);
     const int rhs_count = 1;
@@ -195,6 +209,97 @@ void apply_direction_derivatives(std::span<const double> nodes, SplineBoundary b
     }
 }
 
+// 单轴导数算子单线的精确离散伴随（apply_derivative_adjoint 的线内核）：
+//   d_i = (v_{i+1}−v_i)/h_i − h_i(2m_i+m_{i+1})/6（i < n−1）、d_{n−1} = (v_{n−1}−v_{n−2})/h_{n−2} +
+//   h_{n−2}(m_{n−2}+2m_{n−1})/6，m_u = M⁻¹·B·v（NOT_A_KNOT 另有 m_0/m_{n−1} 的线性端项）⇒ 转置 =
+//   直接项伴随 + 端项系数伴随 + M^T 转置求解（dgtsv 换下/上对角）+ B^T 伴随。与正向求解共用
+//   fill_line_matrix（唯一三对角装配）。
+void transpose_line(std::span<const double> nodes, SplineBoundary boundary, const double* input,
+                    double* output, std::size_t start, std::size_t stride,
+                    std::vector<double>& gradient_line, std::vector<double>& output_line,
+                    std::vector<double>& moments_line, std::vector<double>& unknown_line,
+                    TridiagonalWorkspace& work, std::atomic<int>& failure) {
+    const std::size_t node_count = nodes.size();
+    for (std::size_t node_index = 0; node_index < node_count; ++node_index) {
+        gradient_line[node_index] = input[start + node_index * stride];
+        output_line[node_index] = 0.0;
+    }
+    // 直接项：d_i 对 v_i / v_{i+1} 的系数（含末节点对称式）。
+    for (std::size_t i = 0; i + 1 < node_count; ++i) {
+        const double spacing = nodes[i + 1] - nodes[i];
+        output_line[i] -= gradient_line[i] / spacing;
+        output_line[i + 1] += gradient_line[i] / spacing;
+    }
+    {
+        const std::size_t last = node_count - 1;
+        const double spacing = nodes[last] - nodes[last - 1];
+        output_line[last - 1] -= gradient_line[last] / spacing;
+        output_line[last] += gradient_line[last] / spacing;
+    }
+    const std::size_t unknown_count = node_count > 2 ? node_count - 2 : 0;
+    if (unknown_count > 0) {
+        // d 对 moments 的系数。
+        std::fill(moments_line.begin(), moments_line.begin() + node_count, 0.0);
+        for (std::size_t i = 0; i + 1 < node_count; ++i) {
+            const double spacing = nodes[i + 1] - nodes[i];
+            moments_line[i] += gradient_line[i] * (-2.0 * spacing / 6.0);
+            moments_line[i + 1] += gradient_line[i] * (-spacing / 6.0);
+        }
+        {
+            const std::size_t last = node_count - 1;
+            const double spacing = nodes[last] - nodes[last - 1];
+            moments_line[last - 1] += gradient_line[last] * (spacing / 6.0);
+            moments_line[last] += gradient_line[last] * (2.0 * spacing / 6.0);
+        }
+        for (std::size_t j = 0; j < unknown_count; ++j) {
+            unknown_line[j] = moments_line[j + 1];
+        }
+        if (boundary == SplineBoundary::NOT_A_KNOT) {
+            const double spacing_zero = nodes[1] - nodes[0];
+            const double spacing_one = nodes[2] - nodes[1];
+            unknown_line[0] +=
+                moments_line[0] * ((spacing_zero + spacing_one) / spacing_one);
+            unknown_line[1] += moments_line[0] * (-spacing_zero / spacing_one);
+            const double spacing_last = nodes[node_count - 1] - nodes[node_count - 2];
+            const double spacing_before = nodes[node_count - 2] - nodes[node_count - 3];
+            unknown_line[unknown_count - 1] +=
+                moments_line[node_count - 1] *
+                ((spacing_before + spacing_last) / spacing_before);
+            unknown_line[unknown_count - 2] +=
+                moments_line[node_count - 1] * (-spacing_last / spacing_before);
+        }
+        // 转置求解 M^T x = unknown_line：交换下/上对角再调 dgtsv。
+        fill_line_matrix(nodes, boundary, work.subdiagonal.data(), work.diagonal.data(),
+                         work.superdiagonal.data());
+        for (std::size_t j = 0; j < unknown_count; ++j) {
+            std::swap(work.subdiagonal[j], work.superdiagonal[j]);
+            work.rhs[j] = unknown_line[j];
+        }
+        const int system_size = static_cast<int>(unknown_count);
+        const int rhs_count = 1;
+        int solve_status = 0;
+        dgtsv(&system_size, &rhs_count, work.subdiagonal.data(), work.diagonal.data(),
+              work.superdiagonal.data(), work.rhs.data(), &system_size, &solve_status);
+        if (solve_status != 0) {
+            failure.store(1);
+            return;
+        }
+        // 右端 rhs 对 v 的伴随（rhs_row = 6[(v_{node+1}−v_node)/h_next − (v_node−v_{node−1})/h_prev]）。
+        for (std::size_t row = 0; row < unknown_count; ++row) {
+            const std::size_t node = row + 1;
+            const double spacing_before = nodes[node] - nodes[node - 1];
+            const double spacing_next = nodes[node + 1] - nodes[node];
+            const double scaled = 6.0 * work.rhs[row];
+            output_line[node - 1] += scaled / spacing_before;
+            output_line[node] -= scaled * (1.0 / spacing_next + 1.0 / spacing_before);
+            output_line[node + 1] += scaled / spacing_next;
+        }
+    }
+    for (std::size_t node_index = 0; node_index < node_count; ++node_index) {
+        output[start + node_index * stride] = output_line[node_index];
+    }
+}
+
 // 定位 x_new 所在区间下标（nodes[i] ≤ x_new ≤ nodes[i+1]）；越界时夹到端点区间（外推另算）。
 std::size_t locate_interval(std::span<const double> nodes, double x_new) {
     const auto iterator = std::upper_bound(nodes.begin(), nodes.end(), x_new);
@@ -204,6 +309,75 @@ std::size_t locate_interval(std::span<const double> nodes, double x_new) {
 }
 
 } // namespace
+
+void apply_derivative_adjoint(std::span<const double> nodes_x, std::span<const double> nodes_y,
+                              std::span<const double> nodes_z, SplineBoundary boundary,
+                              std::size_t direction, std::span<const double> input,
+                              std::span<double> output) {
+    validate_nodes(nodes_x, boundary, "apply_derivative_adjoint x");
+    validate_nodes(nodes_y, boundary, "apply_derivative_adjoint y");
+    validate_nodes(nodes_z, boundary, "apply_derivative_adjoint z");
+    if (direction > 2U) {
+        throw std::invalid_argument("apply_derivative_adjoint: direction 须为 0/1/2（x/y/z），收到 " +
+                                    std::to_string(direction));
+    }
+    const std::size_t ngrid_x = nodes_x.size();
+    const std::size_t ngrid_y = nodes_y.size();
+    const std::size_t ngrid_z = nodes_z.size();
+    const std::size_t limit = std::numeric_limits<std::size_t>::max();
+    if (ngrid_y != 0U && ngrid_x > limit / ngrid_y) {
+        throw std::invalid_argument("apply_derivative_adjoint: 网格尺寸乘积溢出");
+    }
+    const std::size_t first_two = ngrid_x * ngrid_y;
+    if (ngrid_z != 0U && first_two > limit / ngrid_z) {
+        throw std::invalid_argument("apply_derivative_adjoint: 网格尺寸乘积溢出");
+    }
+    const std::size_t total = first_two * ngrid_z;
+    if (input.size() != total || output.size() != total) {
+        throw std::invalid_argument("apply_derivative_adjoint: input/output 长须等于 nx·ny·nz");
+    }
+    const std::span<const double> nodes =
+        direction == 0U ? nodes_x : (direction == 1U ? nodes_y : nodes_z);
+    const std::size_t node_count = nodes.size();
+    const std::size_t line_count = total / node_count;
+    const std::size_t stride_x = ngrid_y * ngrid_z;
+    const auto line_mapping = [&](std::size_t line, std::size_t& start, std::size_t& stride) {
+        if (direction == 0U) {
+            start = line;
+            stride = stride_x;
+        } else if (direction == 1U) {
+            const std::size_t index_x = line / ngrid_z;
+            const std::size_t index_z = line % ngrid_z;
+            start = index_x * stride_x + index_z;
+            stride = ngrid_z;
+        } else {
+            start = line * ngrid_z;
+            stride = 1U;
+        }
+    };
+    std::atomic<int> failure{0};
+    // 各线独立（每线写自己的 output 槽）⇒ 结果与线程数逐位无关。
+#pragma omp parallel
+    {
+        std::vector<double> gradient_line(node_count, 0.0);
+        std::vector<double> output_line(node_count, 0.0);
+        std::vector<double> moments_line(node_count, 0.0);
+        std::vector<double> unknown_line(node_count > 2 ? node_count - 2 : 1, 0.0);
+        TridiagonalWorkspace work(node_count > 2 ? node_count - 2 : 0);
+#pragma omp for schedule(static)
+        for (std::int64_t line_index = 0;
+             line_index < static_cast<std::int64_t>(line_count); ++line_index) {
+            std::size_t start = 0U;
+            std::size_t stride = 0U;
+            line_mapping(static_cast<std::size_t>(line_index), start, stride);
+            transpose_line(nodes, boundary, input.data(), output.data(), start, stride,
+                           gradient_line, output_line, moments_line, unknown_line, work, failure);
+        }
+    }
+    if (failure.load() != 0) {
+        throw std::runtime_error("apply_derivative_adjoint: dgtsv 求解失败（节点退化）");
+    }
+}
 
 // 单轴 Hermite 基（唯一实现；见头文件）：区间内三次 Hermite 基，区间外端点一阶导线性外推。
 HermiteBasis calc_hermite_basis(std::span<const double> nodes, double query) {

@@ -467,6 +467,101 @@ TEST(BoxQuadratureTest, FewerBoxesThanRanksStillVisibleEverywhere) {
     }
 }
 
+TEST(BoxQuadratureTest, MultiRowBatchMatchesPerRowCallsBitwise) {
+    // wave-22/B4：批量行档（f (rows, npt) 行主序）逐位等于逐行单行调用；含不同行数与空盒。
+    const adm::CommunicationDomain cd;
+    const adm::BoxQuadrature quadrature(cd);
+    std::vector<SyntheticBox> data;
+    data.push_back(make_probe_box(1));
+    data.push_back(make_probe_box(2));
+    SyntheticBox empty_box;
+    data.push_back(empty_box);
+    const std::vector<std::size_t> row_counts = {2U, 3U, 1U};
+    std::vector<SyntheticBox> multi = data;
+    for (std::size_t box_index = 0; box_index < data.size(); ++box_index) {
+        const std::size_t npt = data[box_index].weights.size();
+        multi[box_index].f_values.resize(row_counts[box_index] * npt);
+        for (std::size_t row = 0; row < row_counts[box_index]; ++row) {
+            for (std::size_t point = 0; point < npt; ++point) {
+                const Complex base = data[box_index].f_values[point];
+                multi[box_index].f_values[row * npt + point] =
+                    Complex(base.real() + static_cast<double>(row),
+                            base.imag() - static_cast<double>(row));
+            }
+        }
+    }
+    std::vector<adm::BoxQuadratureView<Complex>> views;
+    for (const SyntheticBox& box : multi) {
+        views.push_back(complex_view(box));
+    }
+    std::size_t total_rows = 0U;
+    for (const std::size_t rows : row_counts) {
+        total_rows += rows;
+    }
+    std::vector<Complex> results(total_rows, Complex(-1.0, -1.0));
+    adm::integrate_boxes(quadrature, box_span(views), result_span(results));
+    std::size_t offset = 0U;
+    for (std::size_t box_index = 0; box_index < multi.size(); ++box_index) {
+        const std::size_t npt = multi[box_index].weights.size();
+        for (std::size_t row = 0; row < row_counts[box_index]; ++row) {
+            SyntheticBox row_box = multi[box_index];
+            row_box.f_values.assign(multi[box_index].f_values.begin() + row * npt,
+                                    multi[box_index].f_values.begin() + (row + 1U) * npt);
+            const Complex expected = exact_complex_sum(row_box);
+            EXPECT_TRUE(bitwise_equal(results[offset + row].real(), expected.real()));
+            EXPECT_TRUE(bitwise_equal(results[offset + row].imag(), expected.imag()));
+        }
+        offset += row_counts[box_index];
+    }
+}
+
+TEST(BoxQuadratureTest, MultiRowRejectsShapeMismatches) {
+    const adm::CommunicationDomain cd;
+    const adm::BoxQuadrature quadrature(cd);
+    const SyntheticBox base = make_probe_box(1);
+    const std::size_t npt = base.weights.size();
+    std::vector<Complex> two_rows(2U * npt, Complex(1.0, 0.0));
+    const adm::BoxQuadratureView<Complex> view{base.points, base.weights, two_rows, base.g_values};
+    // 合法基线：results 长 = Σ rows = 2。
+    std::vector<Complex> results(2U, Complex{});
+    EXPECT_NO_THROW(adm::integrate_boxes(
+        quadrature, std::span<const adm::BoxQuadratureView<Complex>>(&view, 1),
+        result_span(results)));
+    // results 长 != 行数。
+    std::vector<Complex> one_result(1U, Complex{});
+    EXPECT_THROW(adm::integrate_boxes(quadrature,
+                                      std::span<const adm::BoxQuadratureView<Complex>>(&view, 1),
+                                      result_span(one_result)),
+                 std::invalid_argument);
+    // f_values 长不是 npt 的整数倍。
+    std::vector<Complex> ragged(2U * npt - 1U, Complex(1.0, 0.0));
+    const adm::BoxQuadratureView<Complex> ragged_view{base.points, base.weights, ragged,
+                                                      base.g_values};
+    EXPECT_THROW(adm::integrate_boxes(
+                     quadrature, std::span<const adm::BoxQuadratureView<Complex>>(&ragged_view, 1),
+                     result_span(results)),
+                 std::invalid_argument);
+    // f_values 为空但点数非 0（行数 0 不接受）。
+    const std::vector<Complex> empty_f;
+    const adm::BoxQuadratureView<Complex> empty_view{base.points, base.weights, empty_f,
+                                                     base.g_values};
+    EXPECT_THROW(adm::integrate_boxes(
+                     quadrature, std::span<const adm::BoxQuadratureView<Complex>>(&empty_view, 1),
+                     result_span(results)),
+                 std::invalid_argument);
+    // 0 点盒 + 非空 f_values：显式拒绝。
+    const std::vector<double> empty_points;
+    const std::vector<double> empty_weights;
+    const std::vector<Complex> empty_g;
+    const std::vector<Complex> stray_f(1U, Complex(1.0, 0.0));
+    const adm::BoxQuadratureView<Complex> stray_view{empty_points, empty_weights, stray_f, empty_g};
+    std::vector<Complex> empty_results(1U, Complex{});
+    EXPECT_THROW(adm::integrate_boxes(
+                     quadrature, std::span<const adm::BoxQuadratureView<Complex>>(&stray_view, 1),
+                     result_span(empty_results)),
+                 std::invalid_argument);
+}
+
 // 探针：每 rank 打印一行（%.17g 精确往返），供 tests/python/test_box_quadrature_mpi.py 解析并与
 // numpy 独立参考逐位对拍（证明 mpirun -n 1/2/4 与串行逐值一致）。
 TEST(BoxQuadratureTest, MpiProbePrintsRankResults) {

@@ -131,9 +131,52 @@ void spread_g_to_boxes(const BoxSpectral& box_spectral, const BoxGridSpec& grids
                        std::span<std::complex<double>> values);
 
 //: type-1 NUFFT（spread 的离散伴随）：盒值 (nbands, Σnb) → G 系数 (nbands, ng)。
+//: **C2 备选**（低占有率/非公度返回耦合）：每带盒 FFT + KB 窗收集，成本 κ ≈ 1.55·n_box ×
+//: 全局 FFT 量级（w=8；静态推导，未实测；设计问 4.2）——**不是必胜路线**，禁在验收/文档宣称
+//: 「盒 FFT 必胜」；生产缺省返回耦合是 C3（accumulate_boxes_to_grid + 一次全局 FFT）。
 void gather_boxes_to_g(const BoxSpectral& box_spectral, const BoxGridSpec& grids,
                        std::span<const std::complex<double>> values, std::size_t nbands,
                        std::size_t ng, std::span<const double> g_vectors,
                        std::span<std::complex<double>> coefficients);
+
+// ---- wave-22/B4（ADR-0064 D6.2/D6.5）：耦合原语（上盒 W + 其真离散伴随 Wᵀ）------------
+// 上盒算子链 W = E ∘ D ∘ P：
+//   P 全局 (nx,ny,nz) → W2 pad+wrap 表 (nx+1,ny+1,nz+1)（端点复制）；
+//   D 8 张 Hermite 表（value 表 + 7 张偏导表；CubicSpline3D NOT_A_KNOT 唯一实现）；
+//   E stencil 稀疏求值（每盒点 64 项：weights[p·64+k]·table[k%8][offsets[p·64+k]]，k 升序）。
+// `grid_shape` = stencil 建在其上的网格形状（每轴 ≥ 3）：s=1 公度 = 全局网格；s≥2 公度 =
+// s 倍过采样网格 (s·nx, s·ny, s·nz)（B1/B2a 声明口径）。offsets = W2 pad+wrap 表 C-order 偏移
+// （B2a 验收裁决 1），长度 64·Σnb；weights 同形，盒升序 / 点序同 `box_grid_*`。
+//
+// 上盒稀疏乘（U3 核：网格场 → 盒自有格点值）：对每带网格场建 Hermite 表（复用 CubicSpline3D，
+// 唯一 Hermite 表构建），再做 64 项稀疏乘；消费 B2a 驻留 stencil（setup 一次，禁 act 期重建）。
+// grid_values (nbands, prod(grid_shape)) complex128 只读借用；box_values (nbands, Σnb)
+// complex128 调用方分配。s=1 公度（B1 origin snap ⇒ 盒点在全局网格节点上，stencil 为节点选择）
+// = 逐位节点取值；s≥2 公度 = 过采样网格上的节点取值；一般（非节点）目标点 = 三次样条插值
+// （误差 O(h⁴)，~2.2e-7 级随机场地板，设计问 2.2）。空批（nbands=0 或 nbox=0）no-op；长度/
+// 几何/offsets 越界 `std::invalid_argument`（本地核，无 MPI 通信）。
+void upload_boxes_from_grid(const BoxGridSpec& grids, std::span<const std::size_t> grid_shape,
+                            std::span<const double> stencil_weights,
+                            std::span<const std::int64_t> stencil_offsets,
+                            std::span<const std::complex<double>> grid_values, std::size_t nbands,
+                            std::span<std::complex<double>> box_values);
+
+// 返回耦合（C3，ADR-0064 D6.2 用户选定）：上盒算子链的**真离散伴随** Wᵀ = Pᵀ ∘ Dᵀ ∘ Eᵀ ——
+//   Eᵀ stencil 转置 scatter（8 张 Hermite 表梯度）→ Dᵀ Hermite 表构建的伴随（沿轴节点导数
+//   算子的精确转置，含 NOT_A_KNOT 边界与 pad 端点；与 CubicSpline3D 共享同一三对角系统装配）
+//   → Pᵀ 周期 wrap 折叠累加进全局 C-order 网格。
+// 由构造满足 ⟨W g, f⟩_box = ⟨g, Wᵀ f⟩_grid（随机复 g/f 实测 ≤1e-12），故 Wᵀ diag(v) W 按构造
+// Hermite（SCF 稳定性）。s=1 公度 stencil = 节点选择 ⇒ 累加 = **逐位精确 scatter-add**；
+// s≥2/一般点 = 伴随插值（误差与上盒 U3 同阶 O(h⁴)）。
+// 参数：stencil_weights/offsets 同 upload；box_values (nbands, Σnb) complex128；
+// grid_values (nbands, prod(grid_shape)) complex128 **调用方分配/持有**（消费既有 Buffer，
+// 不拥有网格），**累加（+=）语义**。返回全局 G 的最后一步由调用方消费既有 fft_grid_to_g /
+// context_grid_to_g（禁第二套 FFT）。多带行批量；OMP 并行维 = 带（每带独占输入/输出槽，
+// 逐位与线程数无关）。空批 no-op；非法入参 `std::invalid_argument`。
+void accumulate_boxes_to_grid(const BoxGridSpec& grids, std::span<const std::size_t> grid_shape,
+                              std::span<const double> stencil_weights,
+                              std::span<const std::int64_t> stencil_offsets,
+                              std::span<const std::complex<double>> box_values,
+                              std::size_t nbands, std::span<std::complex<double>> grid_values);
 
 } // namespace adm

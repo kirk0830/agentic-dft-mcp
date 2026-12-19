@@ -49,6 +49,21 @@ struct HermiteBasis {
 };
 HermiteBasis calc_hermite_basis(std::span<const double> nodes, double query);
 
+// 3D 单轴节点导数算子（CubicSpline3D 的 Hermite 表构建 `apply_direction_derivatives`）的
+// **精确离散伴随**（wave-22/B4；与 CubicSpline3D 构造共享同一三对角系统装配，禁第二套样条）。
+// 输入 `input`（(nx,ny,nz) C-order，nx/ny/nz = 各轴节点数）与输出 `output` 同形：
+//   ⟨apply_direction_derivatives(input, direction), g⟩ = ⟨input, output⟩   （output = Aᵀ g）
+// 其中 direction ∈ {0,1,2} = x/y/z；`boundary` 与 CubicSpline3D 同义（NOT_A_KNOT 含首末行
+// 消元项与 m_0/m_{n−1} 依赖的伴随）。算法 = 单线「值→节点导」线性映射的精确转置（直接项 +
+// 三对角系统转置求解 dgtsv + 右端装配伴随）。`nodes_*` 须严格递增且与 boundary 下限相容。
+// 环境自适应（单入口）：主机线程按 OMP_NUM_THREADS（无线程数形参）；各线独立 ⇒ 结果与线程数
+// 逐位无关。显式拒绝（std::invalid_argument）：节点非法 / direction ∉ {0,1,2} / 尺寸不符 /
+// 乘积溢出。
+void apply_derivative_adjoint(std::span<const double> nodes_x, std::span<const double> nodes_y,
+                              std::span<const double> nodes_z, SplineBoundary boundary,
+                              std::size_t direction, std::span<const double> input,
+                              std::span<double> output);
+
 // 1D 三次样条：C² 分段三次多项式，标量值或多通道向量值共用同一节点网格。
 //
 // 多通道（vector_valued）共用节点：三对角矩阵只依赖节点与边界条件，通道之间只差右端。
