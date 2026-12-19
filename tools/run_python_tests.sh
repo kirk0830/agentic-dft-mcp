@@ -319,6 +319,7 @@ case "$mode" in
             tests/python/test_bindings_package.py \
             tests/python/test_bindings_parallel.py \
             tests/python/test_bindings_pw.py \
+            tests/python/test_bindings_spectral_sum.py \
             tests/python/test_session \
             tests/python/test_mcp \
             -m "not slow and not bitwise" "$@"

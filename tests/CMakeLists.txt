@@ -899,3 +899,11 @@ endif()
 # 空批/非有限坐标、预建复用逐位确定性 + 建表 vs 求值耗时实测。本地核（无通信）：MPI 构建下
 # 2 rank 重跑同一逻辑（结果与 rank 数无关）。
 adm_add_unit_test(grid_interpolate_test)
+
+# 任意点集波函数取值核（wave-21/W4，ADR-0063 D3、ADR-0060 D2/D10/D11）：
+# ψ(r_p)=Σ_G c_G·e^{iG·r}（exp(+iG·r)，无 1/√Ω）——单 G 解析锚点（相位符号 +i 锚定）、
+# 多 G 手算小例与布局 result[b·n+p]、测试侧手写复数乘法独立参照、分块边界跨块（ng=20000,
+# n=120）、空批/ng=0 显式写零、形状/溢出拒绝、NaN/∞ 传播、重复调用逐位一致 + 摘要行
+# （线程数逐位不变性：外部 OMP_NUM_THREADS=1/2/4 跑本二进制对照摘要，核内无线程数形参）。
+# 本地核（无通信）：MPI 构建下 2 rank 重跑同一逻辑（结果与 rank 数无关）。
+adm_add_unit_test(spectral_sum_test)

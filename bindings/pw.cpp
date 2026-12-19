@@ -13,6 +13,7 @@
 #include "adm/pw/box_quadrature.h"
 #include "adm/pw/grid_interpolate.h"
 #include "adm/pw/planewave_parallel_mapping.h"
+#include "adm/pw/spectral_sum.h"
 
 #include "array_bridge.h"
 #include "bindings.h"
@@ -334,6 +335,63 @@ void expose_pw(py::module_& scope) {
         "笛卡尔坐标（Bohr，零拷贝借用）；分数坐标 frac = r·cell⁻¹ 规约 [0,1)（值周期；缝处"
         "导数不连续）。n = 0 为空批；形状/dtype/连续性不符即异常。计算段释放 GIL；主机线程按 "
         "OMP_NUM_THREADS（thread_policy 配额出口），不接受线程数形参；本核无 MPI 通信。");
+
+    // wave-21/W4（ADR-0063 D3、ADR-0060 D2/D10/D11）：任意点集波函数取值核
+    // ψ(r_p)=Σ_G c_G·e^{iG·r}（无 1/√Ω）。入参零拷贝借用、出参新数组、计算段放 GIL；
+    // 本地核（无 MPI 通信；OMP 点块并行、每点对 G 顺序归约 ⇒ 逐位与线程数无关）。
+    // 校验顺序：先造参/校验（形状、dtype、连续性、ng 一致）再放 GIL；释放区内不触 Python 对象。
+    scope.def(
+        "spectral_sum",
+        [](const py::handle& coefficients, const py::handle& g_vectors,
+           const py::handle& points) -> py::array_t<Complex> {
+            py::array coefficients_array =
+                checked_array(coefficients, py::dtype::of<Complex>(), "coefficients");
+            if (coefficients_array.ndim() != 2) {
+                throw py::value_error("coefficients 必须是 (nbands, ng) 的二维 complex128 数组");
+            }
+            const std::size_t nbands = static_cast<std::size_t>(coefficients_array.shape(0));
+            const std::size_t ng = static_cast<std::size_t>(coefficients_array.shape(1));
+            py::array g_array = checked_array(g_vectors, py::dtype::of<double>(), "g_vectors");
+            if (g_array.ndim() != 2 || g_array.shape(1) != 3) {
+                throw py::value_error(
+                    "g_vectors 必须是 (ng, 3) 的二维 float64 数组（G+k，Bohr⁻¹）");
+            }
+            if (static_cast<std::size_t>(g_array.shape(0)) != ng) {
+                throw py::value_error("g_vectors 的行数须等于 coefficients 的 ng（实际 " +
+                                      std::to_string(g_array.shape(0)) + " vs " +
+                                      std::to_string(ng) + "）");
+            }
+            py::array points_array = checked_array(points, py::dtype::of<double>(), "points");
+            if (points_array.ndim() != 2 || points_array.shape(1) != 3) {
+                throw py::value_error("points 必须是 (n, 3) 的二维 float64 数组（Bohr）");
+            }
+            const std::size_t npoints = static_cast<std::size_t>(points_array.shape(0));
+            py::array_t<Complex> results = zeroed_matrix<Complex>(nbands, npoints);
+            const std::span<const Complex> coefficient_span(
+                static_cast<const Complex*>(coefficients_array.data()), nbands * ng);
+            const std::span<const double> vector_span(static_cast<const double*>(g_array.data()),
+                                                      3U * ng);
+            const std::span<const double> point_span(
+                static_cast<const double*>(points_array.data()), 3U * npoints);
+            const std::span<Complex> result_span(results.mutable_data(), nbands * npoints);
+            {
+                py::gil_scoped_release release;
+                spectral_sum(coefficient_span, nbands, ng, vector_span, point_span, npoints,
+                             result_span);
+            }
+            return results;
+        },
+        py::arg("coefficients"), py::arg("g_vectors"), py::arg("points"),
+        "任意点集波函数取值 ψ_b(r_p)=Σ_G c_{b,G}·exp(+i G·r_p)（无 1/√Ω；与 "
+        "adm.scf.planewave.fft_g_to_grid 逆变换同相位约定）。\n"
+        "coefficients = (nbands, ng) complex128、g_vectors = (ng, 3) float64（G+k 笛卡尔矢量，"
+        "Bohr⁻¹，G 行序 = 调用方给定、核不重排）、points = (n, 3) float64（Bohr）；返回**新分配** "
+        "(nbands, n) complex128 数组（results[b, p]）。\n"
+        "入参零拷贝借用（checked_array：非 numpy / dtype 不符 / 非 C 连续即异常，不隐式拷贝；"
+        "形状不符 ValueError）。空批语义：nbands = 0 或 n = 0 ⇒ 空数组；ng = 0 ⇒ 全零输出。\n"
+        "核内按点块切分相位矩阵（块上限常量 ≈ 2e6 complex128 ≈ 32 MB，内存预算有界，禁无界"
+        "临时大数组）；主机线程按 OMP_NUM_THREADS（thread_policy 配额出口），不接受线程数形参；"
+        "点块并行 + 每点对 G 顺序归约 ⇒ 结果与线程数逐位无关。计算段释放 GIL；本核无 MPI 通信。");
 }
 
 } // namespace adm::binding

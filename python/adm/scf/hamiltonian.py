@@ -451,31 +451,6 @@ def hpsi_kb_uniform(
     return result[0] if single else result
 
 
-#: 谱求和相位矩阵的分块元素上限（chunk × ng；2e6 complex128 ≈ 32 MB，内存预算有界）。
-_PHASE_CHUNK_ELEMENTS = 2_000_000
-
-
-def _spectral_wave_values(
-    points: np.ndarray, batch: np.ndarray, g_cart: np.ndarray
-) -> np.ndarray:
-    """任意点集上的波函数值 ``ψ(r_p)=Σ_G ψ_G e^{i G·r_p}``（u_k gauge 裸和，按点分块限内存）。
-
-    ``g_cart`` = (ng,) 行序的 ``G+k`` 矢量（驻留 ``g_shifted(ik)``）；相位 ``exp(i G·r)`` 与
-    :func:`adm.scf.planewave.fft_g_to_grid` 的逆变换约定一致（无 1/√Ω）。返回
-    ``(nbands, npoints)`` complex128。
-    """
-    vectors = np.asarray(g_cart, dtype=np.float64).reshape(-1, 3)
-    coefficients = np.asarray(batch, dtype=np.complex128)
-    targets = np.asarray(points, dtype=np.float64).reshape(-1, 3)
-    chunk = max(1, _PHASE_CHUNK_ELEMENTS // max(1, int(vectors.shape[0])))
-    out = np.empty((int(coefficients.shape[0]), int(targets.shape[0])), dtype=np.complex128)
-    for start in range(0, int(targets.shape[0]), chunk):
-        stop = min(int(targets.shape[0]), start + chunk)
-        phase = np.exp(1j * (targets[start:stop] @ vectors.T))
-        out[:, start:stop] = coefficients @ phase.T
-    return out
-
-
 def _spherical_beta_values(
     session: object,
     boxes: Sequence[object],
@@ -530,8 +505,11 @@ def hpsi_kb_spherical(
        Treutler-M4 简化变体径向 × Lebedev 角度，**r² 已在权重里**，点是相对原子中心的偏移）；
     2. **ψ 求值**：球格点不在全局 FFT 网格上 ⇒ 直接谱求和 ``ψ(r)=Σ_G ψ_G e^{iG·r}``（u_k gauge
        无 1/√Ω；与 :func:`adm.scf.planewave.fft_g_to_grid` 同一相位约定，取驻留 ``g_shifted(ik)``
-       的 G 矢量）；相位矩阵按**点分块**（每块 ≤ :data:`_PHASE_CHUNK_ELEMENTS` 元素，内存预算
-       有界，禁无界临时大数组，ADR-0060 D2）。投影子 ``β_{lζ}(r)Y_lm(r̂)`` 由 pwproj 径向表三次
+       的 G 矢量），由 C++ 热点核 :func:`adm.pw.spectral_sum` 求值（wave-21/W4，ADR-0063 D3
+       取代旧 Python 分块相位和）：相位矩阵按**点块**在核内切分（块元素上限常量
+       ``SPECTRAL_SUM_CHUNK_ELEMENTS`` ≈ 2e6 complex128 ≈ 32 MB，内存预算有界，禁无界临时
+       大数组，ADR-0060 D2）；主机线程按 OMP env 配额、点块并行、每点对 G 顺序归约 ⇒ 结果与
+       线程数逐位无关。投影子 ``β_{lζ}(r)Y_lm(r̂)`` 由 pwproj 径向表三次
        样条在球格点半径/方向上求值（``atom_box._species_splines`` +
        :func:`adm.scf.spherical_harmonic.calc_real_spherical_harmonic`，禁第二套样条）。
 
@@ -561,6 +539,8 @@ def hpsi_kb_spherical(
         spherical_grid_descriptor,
     )
     from adm.session._pwproj import session_mapping, species_meta  # noqa: PLC0415
+
+    import adm  # noqa: PLC0415（_core 可选扩展：延迟到调用期访问）
 
     from . import atom_box  # noqa: PLC0415（atom_box 顶层 import 本模块）
     from .spherical_harmonic import calc_real_spherical_harmonic  # noqa: PLC0415
@@ -596,8 +576,10 @@ def hpsi_kb_spherical(
         sizes = [int(point.shape[0]) for point in atom_points]
         cuts = np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64)
         flat_points = np.ascontiguousarray(np.concatenate(atom_points, axis=0), dtype=np.float64)
-        psi_flat = _spectral_wave_values(
-            flat_points, np.asarray(batch, dtype=np.complex128), np.asarray(session.g_shifted(0))
+        psi_flat = adm.pw.spectral_sum(
+            np.ascontiguousarray(batch, dtype=np.complex128),
+            np.ascontiguousarray(session.g_shifted(0), dtype=np.float64),
+            flat_points,
         )
         psi_boxes = [
             np.ascontiguousarray(psi_flat[:, int(cuts[index]) : int(cuts[index + 1])])
