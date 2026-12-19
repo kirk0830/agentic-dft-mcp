@@ -1,5 +1,7 @@
 #include "server/box_kernels.h"
 
+#include <algorithm>
+#include <array>
 #include <complex>
 #include <cstdint>
 #include <cstring>
@@ -10,7 +12,11 @@
 #include <vector>
 
 #include "adm/binding/cpu_calculation_context.h"
+#include "adm/fft/fft_kernel.h"
 #include "adm/parallel/comm_ops.h"
+#include "adm/pw/box_cache.h"
+#include "adm/pw/box_quadrature.h"
+#include "adm/pw/hpsi.h"
 #include "adm/rpc/codec.h"
 #include "adm/rpc/errors.h"
 #include "adm/rpc/ops.h"
@@ -93,6 +99,26 @@ void answer_unimplemented(std::uint32_t request_op, std::string_view name,
     answer_status(request_op, BOX_STATUS_NOT_IMPLEMENTED,
                   std::string(name) + " 请求校验通过；数值核未实装（骨架期，归 B6a-2/B6b）",
                   reply_op, reply_payload);
+}
+
+void answer_result(std::uint32_t request_op, std::span<const FieldValue> fields,
+                   std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    reply_op = adm::reply_op(request_op);
+    reply_payload = encode_reply(request_op, 0, fields, "");
+}
+
+FieldValue complex_array_field(const std::vector<Complex>& values) {
+    FieldValue value;
+    value.kind = FieldKind::ARRAY;
+    value.present = true;
+    value.array.dtype_code = DTYPE_COMPLEX128;
+    value.array.flags = ARRAY_FLAG_CONTIGUOUS;
+    value.array.shape = {1U, static_cast<std::uint64_t>(values.size())};
+    value.array.data.resize(values.size() * sizeof(Complex));
+    if (!values.empty()) {
+        std::memcpy(value.array.data.data(), values.data(), value.array.data.size());
+    }
+    return value;
 }
 
 // ---- 语义校验结果（无 rank 分叉：请求帧逐 rank 同字节；集合调用逐 rank 同分支） ------------
@@ -432,6 +458,376 @@ std::vector<KbColumn> decode_kb_columns(const CpuCalculationContext& context,
     return decoded;
 }
 
+// ---- kb 两 op 数值段（wave-22/B6a-2；threads 参考数据流 = B5a/B5a-sph） -------------------
+//
+// 请求单带 ψ_G（本 rank 段）+ O(natom) species_index → 驻留直读（零几何 fetch）→ 分布式 wave
+// FFT（既有 `fft_g_to_grid`）→ B4 上盒/上球格点原语 → W1 `integrate_boxes` 多行档（f = B2a
+// S2 β·Y 表行、权重 = 驻留权重表）→ becp（KB 列序 = `decode_kb_columns` 解码序）→ `hpsi_kb`
+// （`becp_input` 注入缝）→ 全秩归并叶子结果 `(1, ng_w)`。盒划分由 W1 内建 `owned_range`
+// 承担（与 B6a-1a 计划槽 Python 构建器逐式相同：连续均衡切段）；全秩结果按盒序归并。
+
+std::vector<Complex> decode_local_wave(const CpuCalculationContext& context, std::size_t ik,
+                                       const ArrayBlock& block, std::string_view what) {
+    const std::size_t local_rows = context.map_wave(ik).ngmax;
+    std::vector<Complex> local(local_rows, Complex{});
+    if (local_rows == 0U || block.data.empty()) {
+        return local;
+    }
+    std::size_t start_row = 0U;
+    if (context.comm().size() > 1) {
+        const std::vector<std::int64_t> counts =
+            gather_local_counts(context.comm(), static_cast<std::int64_t>(local_rows));
+        for (int rank = 0; rank < context.comm().rank(); ++rank) {
+            start_row += static_cast<std::size_t>(counts[static_cast<std::size_t>(rank)]);
+        }
+    }
+    const std::size_t available = block.data.size() / sizeof(Complex);
+    if (start_row + local_rows > available) {
+        reject(std::string(what) + " 的 rank 段越界（前置尺寸校验未通过？）");
+    }
+    std::memcpy(local.data(), block.data.data() + start_row * sizeof(Complex),
+                local_rows * sizeof(Complex));
+    return local;
+}
+
+std::vector<Complex> assemble_stencil_grid(CpuCalculationContext& context, std::size_t ik,
+                                           const std::vector<Complex>& local_wave) {
+    const std::size_t nx = context.ngrid_x();
+    const std::size_t ny = context.ngrid_y();
+    const std::size_t nz = context.ngrid_z();
+    const std::size_t npt = nx * ny * nz;
+    const FftGridRankPartition& part = context.partition_wave();
+    std::vector<Complex> slab(context.nplane_local() * nx * ny, Complex{});
+    fft_g_to_grid(context.comm(), part, context.map_wave(ik), nx, ny, nz,
+                  context.stick_columns_wave(), local_wave, slab, context.slab_work(),
+                  context.stick_work_wave(), context.send_buf(), context.recv_buf(),
+                  context.plans_wave());
+    std::vector<Complex> flat_grid(npt, Complex{});
+    const int nrank = context.comm().size();
+    if (nrank == 1) {
+        flat_grid = std::move(slab);
+    } else {
+        std::vector<std::size_t> counts(static_cast<std::size_t>(nrank), 0U);
+        std::vector<std::size_t> starts(static_cast<std::size_t>(nrank), 0U);
+        for (int rank = 0; rank < nrank; ++rank) {
+            counts[static_cast<std::size_t>(rank)] =
+                part.nplane_per_rank[static_cast<std::size_t>(rank)] * nx * ny;
+        }
+        for (int rank = 1; rank < nrank; ++rank) {
+            starts[static_cast<std::size_t>(rank)] =
+                starts[static_cast<std::size_t>(rank - 1)] +
+                counts[static_cast<std::size_t>(rank - 1)];
+        }
+        gatherv(context.comm(), slab.data(), slab.size(), flat_grid.data(), counts.data(),
+                starts.data(), 0);
+        bcast(context.comm(), flat_grid.data(), flat_grid.size(), 0);
+    }
+    // FFTW slab 全序（z 外层、x 最快）→ 盒缓存表 C-order（x 外层、z 最快；与线程轨
+    // `grid[slab_rows] = slab` 同口径的纯置换）。
+    std::vector<Complex> grid(npt, Complex{});
+    for (std::size_t z = 0; z < nz; ++z) {
+        for (std::size_t y = 0; y < ny; ++y) {
+            for (std::size_t x = 0; x < nx; ++x) {
+                grid[(x * ny + y) * nz + z] = flat_grid[(z * ny + y) * nx + x];
+            }
+        }
+    }
+    return grid;
+}
+
+// W1 多行求积：f = S2 β·Y 表行（实→complex 临时转换）、g = ψ 盒/球格点值、权重 = 驻留表。
+// 返回逐盒结果行（盒序串联，总行数 = Σ rows_b = kb_rank）与逐盒行数（becp 装配用）。
+bool integrate_kb_columns(CpuCalculationContext& context, bool spherical,
+                          const std::vector<Complex>& psi_points, Check& check,
+                          std::vector<Complex>& results,
+                          std::vector<std::size_t>& box_rows) {
+    const std::size_t nbox = context.boxes_count();
+    const std::size_t nspecies = context.forces_nspecies();
+    const std::span<const std::uint32_t> box_species = context.box_species();
+    if (box_species.size() != nbox || nspecies == 0U) {
+        record_failure(check, HOT_STATUS_NOT_READY,
+                       "kb 盒表物种元数据与几何不符（须重跑 init_box_cache）");
+        return false;
+    }
+    std::vector<std::size_t> rows(nspecies, 0U);
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        rows[kappa] = beta_y_row_count(context.pwproj_angular_momenta(kappa));
+    }
+    std::vector<std::size_t> point_counts(nbox, 0U);
+    std::vector<std::size_t> box_rows_local(nbox, 0U);
+    std::vector<std::size_t> weight_offsets(nbox, 0U);
+    std::vector<std::size_t> table_offsets(nbox, 0U);
+    std::span<const double> table;
+    std::span<const double> weight_table;
+    std::size_t total_points = 0U;
+    if (!spherical) {
+        const std::span<const std::size_t> grid_offsets = context.box_grid_offsets();
+        if (grid_offsets.size() != nbox + 1U) {
+            record_failure(check, HOT_STATUS_NOT_READY, "kb 盒点偏移表与盒数不符（须重跑 allocate_boxes）");
+            return false;
+        }
+        std::size_t table_cursor = 0U;
+        for (std::size_t box = 0; box < nbox; ++box) {
+            const std::size_t kappa = static_cast<std::size_t>(box_species[box]);
+            if (kappa >= nspecies) {
+                record_failure(check, HOT_STATUS_NOT_READY, "kb 盒物种标签越界（须重跑 init_box_cache）");
+                return false;
+            }
+            box_rows_local[box] = rows[kappa];
+            point_counts[box] = grid_offsets[box + 1U] - grid_offsets[box];
+            weight_offsets[box] = grid_offsets[box];
+            table_offsets[box] = table_cursor;
+            table_cursor += box_rows_local[box] * point_counts[box];
+            total_points += point_counts[box];
+        }
+        table = context.box_beta_y_uniform();
+        weight_table = context.box_grid_weights();
+        if (table.size() != table_cursor || weight_table.size() != total_points) {
+            record_failure(check, HOT_STATUS_NOT_READY,
+                           "kb uniform 驻留表长与盒几何描述不符（须重跑 init_box_cache）");
+            return false;
+        }
+    } else {
+        const std::span<const std::size_t> species_offsets = context.box_spherical_offsets();
+        if (species_offsets.size() != nspecies + 1U) {
+            record_failure(check, HOT_STATUS_NOT_READY,
+                           "kb spherical 缺球格点逐物种偏移表（须重跑 init_box_cache）");
+            return false;
+        }
+        std::vector<std::size_t> species_table_offsets(nspecies + 1U, 0U);
+        std::vector<std::size_t> species_points(nspecies, 0U);
+        for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+            species_points[kappa] = species_offsets[kappa + 1U] - species_offsets[kappa];
+            species_table_offsets[kappa + 1U] =
+                species_table_offsets[kappa] + rows[kappa] * species_points[kappa];
+        }
+        table = context.box_beta_y_spherical();
+        weight_table = context.box_spherical_weights();
+        if (table.size() != species_table_offsets.back() ||
+            weight_table.size() != species_offsets.back()) {
+            record_failure(check, HOT_STATUS_NOT_READY,
+                           "kb spherical 驻留表长与球格点描述不符（须重跑 init_box_cache）");
+            return false;
+        }
+        for (std::size_t box = 0; box < nbox; ++box) {
+            const std::size_t kappa = static_cast<std::size_t>(box_species[box]);
+            if (kappa >= nspecies) {
+                record_failure(check, HOT_STATUS_NOT_READY, "kb 盒物种标签越界（须重跑 init_box_cache）");
+                return false;
+            }
+            box_rows_local[box] = rows[kappa];
+            point_counts[box] = species_points[kappa];
+            weight_offsets[box] = species_offsets[kappa];
+            table_offsets[box] = species_table_offsets[kappa];
+            total_points += point_counts[box];
+        }
+    }
+    if (psi_points.size() != total_points) {
+        record_failure(check, HOT_STATUS_NOT_READY, "kb ψ 盒点值长度与驻留盒表点数不符");
+        return false;
+    }
+    std::size_t total_rows = 0U;
+    std::size_t total_f = 0U;
+    for (std::size_t box = 0; box < nbox; ++box) {
+        total_rows += box_rows_local[box];
+        total_f += box_rows_local[box] * point_counts[box];
+    }
+    std::vector<Complex> f_complex(total_f, Complex{});
+    std::vector<std::size_t> f_offsets(nbox, 0U);
+    std::vector<std::size_t> psi_offsets(nbox, 0U);
+    std::size_t point_cursor = 0U;
+    std::size_t f_cursor = 0U;
+    for (std::size_t box = 0; box < nbox; ++box) {
+        f_offsets[box] = f_cursor;
+        psi_offsets[box] = point_cursor;
+        const std::size_t block_count = box_rows_local[box] * point_counts[box];
+        const double* source = table.data() + table_offsets[box];
+        for (std::size_t index = 0; index < block_count; ++index) {
+            f_complex[f_cursor + index] = Complex(source[index], 0.0);
+        }
+        f_cursor += block_count;
+        point_cursor += point_counts[box];
+    }
+    std::size_t max_points = 0U;
+    for (const std::size_t count : point_counts) {
+        max_points = std::max(max_points, count);
+    }
+    std::vector<double> zero_points(3U * max_points, 0.0);
+    std::vector<BoxQuadratureView<Complex>> views(nbox);
+    for (std::size_t box = 0; box < nbox; ++box) {
+        const std::size_t points = point_counts[box];
+        const std::size_t width = box_rows_local[box] * points;
+        views[box].points = std::span<const double>(zero_points.data(), 3U * points);
+        views[box].weights =
+            std::span<const double>(weight_table.data() + weight_offsets[box], points);
+        views[box].f_values = std::span<const Complex>(f_complex.data() + f_offsets[box], width);
+        views[box].g_values = std::span<const Complex>(psi_points.data() + psi_offsets[box], points);
+    }
+    results.assign(total_rows, Complex{});
+    try {
+        BoxQuadrature quadrature(context.comm());
+        integrate_boxes(quadrature,
+                        std::span<const BoxQuadratureView<Complex>>(views.data(), views.size()),
+                        std::span<Complex>(results.data(), results.size()));
+    } catch (const std::invalid_argument& error) {
+        record_failure(check, HOT_STATUS_BAD_REQUEST,
+                       std::string("kb W1 多行求积拒绝：") + error.what());
+        return false;
+    }
+    box_rows = std::move(box_rows_local);
+    return true;
+}
+
+// becp 装配：KB 列序 = `decode_kb_columns` 解码序；行号 = 该原子盒行基址 + 通道行基址
+// `(l, ζ)` + `(m + l)`（S2 表行序是 l → ζ → m；KB 列序 l → m → atom → ζ 由解码元组承载）。
+bool assemble_becp(const CpuCalculationContext& context, const std::vector<KbColumn>& columns,
+                   const std::vector<std::size_t>& box_rows,
+                   const std::vector<Complex>& results, std::vector<Complex>& becp,
+                   Check& check) {
+    const std::size_t nbox = box_rows.size();
+    std::vector<std::size_t> box_row_offsets(nbox + 1U, 0U);
+    for (std::size_t box = 0; box < nbox; ++box) {
+        box_row_offsets[box + 1U] = box_row_offsets[box] + box_rows[box];
+    }
+    if (results.size() != box_row_offsets.back()) {
+        record_failure(check, HOT_STATUS_NOT_READY, "kb W1 结果行数与盒行数前缀和不符");
+        return false;
+    }
+    const std::size_t nspecies = context.forces_nspecies();
+    struct ChannelBase {
+        int angular;
+        int radial;
+        std::size_t base;
+    };
+    std::vector<std::vector<ChannelBase>> bases(nspecies);
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        const std::span<const int> angular = context.pwproj_angular_momenta(kappa);
+        const std::span<const int> radial = context.pwproj_radial_indices(kappa);
+        if (angular.size() != radial.size()) {
+            record_failure(check, HOT_STATUS_NOT_READY, "kb 列解码：pwproj 通道元数据长度不符");
+            return false;
+        }
+        std::size_t cursor = 0U;
+        for (std::size_t channel = 0; channel < angular.size(); ++channel) {
+            if (angular[channel] < 0) {
+                record_failure(check, HOT_STATUS_NOT_READY, "kb 列解码：通道角动量为负");
+                return false;
+            }
+            bases[kappa].push_back(ChannelBase{angular[channel], radial[channel], cursor});
+            cursor += static_cast<std::size_t>(2 * angular[channel] + 1);
+        }
+    }
+    becp.assign(columns.size(), Complex{});
+    for (std::size_t column = 0; column < columns.size(); ++column) {
+        const KbColumn& entry = columns[column];
+        if (entry.species >= nspecies || entry.atom >= nbox) {
+            record_failure(check, HOT_STATUS_NOT_READY, "kb 列解码元组越界（列 " +
+                           std::to_string(column) + "）");
+            return false;
+        }
+        std::size_t row_base = 0U;
+        bool found = false;
+        for (const ChannelBase& channel : bases[entry.species]) {
+            if (channel.angular == entry.angular && channel.radial == entry.radial_index) {
+                row_base = channel.base;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            record_failure(check, HOT_STATUS_NOT_READY,
+                           "kb 列 " + std::to_string(column) + " 的 (l,ζ) 不在物种通道表内");
+            return false;
+        }
+        const int magnetic_offset = entry.magnetic + entry.angular;
+        if (magnetic_offset < 0 || 2 * entry.angular < magnetic_offset) {
+            record_failure(check, HOT_STATUS_NOT_READY,
+                           "kb 列 " + std::to_string(column) + " 的磁量子数越界");
+            return false;
+        }
+        const std::size_t row_in_atom = row_base + static_cast<std::size_t>(magnetic_offset);
+        if (row_in_atom >= box_rows[entry.atom]) {
+            record_failure(check, HOT_STATUS_BAD_REQUEST,
+                           "kb 列 " + std::to_string(column) + " 的行号超出盒 " +
+                               std::to_string(entry.atom) + " 的 β·Y 行数");
+            return false;
+        }
+        const std::size_t flat = box_row_offsets[entry.atom] + row_in_atom;
+        if (flat >= results.size()) {
+            record_failure(check, HOT_STATUS_NOT_READY, "kb 列 " + std::to_string(column) +
+                           " 的盒求积结果下标越界");
+            return false;
+        }
+        becp[column] = results[flat];
+    }
+    return true;
+}
+
+// 叶子结果全秩归并 → 全局规范行序（g_index_glb 升序 = 串行枚举序 = client batch 列序）。
+std::vector<Complex> assemble_wave_reply(const CpuCalculationContext& context, std::size_t ik,
+                                         const std::vector<Complex>& local_result) {
+    const std::size_t local_rows = context.map_wave(ik).ngmax;
+    std::vector<Complex> local(local_rows, Complex{});
+    if (local_result.size() == local_rows) {
+        local = local_result;
+    }
+    const int nrank = context.comm().size();
+    if (nrank == 1) {
+        return local;
+    }
+    const std::vector<std::int64_t> gathered_counts =
+        gather_local_counts(context.comm(), static_cast<std::int64_t>(local_rows));
+    std::vector<std::size_t> counts(gathered_counts.size(), 0U);
+    std::vector<std::size_t> starts(gathered_counts.size(), 0U);
+    std::size_t total = 0U;
+    for (std::size_t rank = 0; rank < gathered_counts.size(); ++rank) {
+        counts[rank] = static_cast<std::size_t>(gathered_counts[rank]);
+        starts[rank] = total;
+        total += counts[rank];
+    }
+    std::vector<std::int32_t> local_glb(local_rows, 0);
+    const PlanewaveParallelMapping& map = context.map_wave(ik);
+    for (std::size_t row = 0; row < local_rows; ++row) {
+        local_glb[row] = map.g_index_glb[row];
+    }
+    std::vector<Complex> gathered;
+    std::vector<std::int32_t> glb_gathered;
+    const int rank = context.comm().rank();
+    if (rank == 0) {
+        gathered.assign(total, Complex{});
+        glb_gathered.assign(total, 0);
+    }
+    gatherv(context.comm(), local.data(), local_rows, gathered.data(), counts.data(),
+            starts.data(), 0);
+    gatherv(context.comm(), local_glb.data(), local_rows, glb_gathered.data(), counts.data(),
+            starts.data(), 0);
+    std::vector<Complex> reply(total, Complex{});
+    if (rank == 0) {
+        std::vector<std::size_t> order(total, 0U);
+        for (std::size_t position = 0; position < total; ++position) {
+            order[position] = position;
+        }
+        std::sort(order.begin(), order.end(), [&glb_gathered](std::size_t left, std::size_t right) {
+            return glb_gathered[left] < glb_gathered[right];
+        });
+        for (std::size_t position = 0; position < total; ++position) {
+            reply[position] = gathered[order[position]];
+        }
+    }
+    return reply;
+}
+
+std::size_t global_wave_rows(const CpuCalculationContext& context, std::size_t ik) {
+    const std::size_t local_rows = context.map_wave(ik).ngmax;
+    const std::vector<std::int64_t> counts =
+        gather_local_counts(context.comm(), static_cast<std::int64_t>(local_rows));
+    std::size_t total = 0U;
+    for (const std::int64_t count : counts) {
+        total += static_cast<std::size_t>(count);
+    }
+    return total;
+}
+
 // ---- 四 op 分派（校验全部通过后统一落 `BOX_STATUS_NOT_IMPLEMENTED`） -----------------------
 
 void dispatch_vloc_sr(CpuCalculationContext& context, std::span<const FieldValue> fields,
@@ -534,18 +930,97 @@ void dispatch_kb(CpuCalculationContext& context, std::uint32_t request_op,
     if (passed(check)) {
         species_of_atom = decode_species_index(context, species_block, species_what, check);
     }
+    std::vector<KbColumn> columns;
     if (passed(check)) {
-        const std::vector<KbColumn> columns = decode_kb_columns(context, species_of_atom, check);
+        columns = decode_kb_columns(context, species_of_atom, check);
         if (passed(check) && columns.size() != context.kb_rank()) {
             record_failure(check, HOT_STATUS_NOT_READY,
                  std::string(name) + " 的 KB 列解码数与 kb_rank 不符");
+        }
+    }
+    if (passed(check)) {
+        const std::span<const std::uint32_t> box_species = context.box_species();
+        if (box_species.size() != species_of_atom.size()) {
+            record_failure(check, HOT_STATUS_NOT_READY,
+                 std::string(name) + " 的驻留盒物种表长度与 species_index 不符（须重跑 init_box_cache）");
+        } else {
+            for (std::size_t atom = 0; atom < species_of_atom.size(); ++atom) {
+                if (static_cast<int>(box_species[atom]) != species_of_atom[atom]) {
+                    record_failure(check, HOT_STATUS_NOT_READY,
+                         std::string(name) + " 的 species_index 与驻留盒物种表不符（原子 " +
+                             std::to_string(atom) + "；须重跑 allocate_boxes + init_box_cache）");
+                    break;
+                }
+            }
         }
     }
     if (!passed(check)) {
         answer_status(request_op, check.status, check.message, reply_op, reply_payload);
         return;
     }
-    answer_unimplemented(request_op, name, reply_op, reply_payload);
+    if (context.box_grid_refine() != 1U) {
+        answer_status(request_op, BOX_STATUS_NOT_IMPLEMENTED,
+                      std::string(name) + " 的 server 侧仅实装公度 s=1（当前 s=" +
+                          std::to_string(context.box_grid_refine()) +
+                          "：s≥2 加密网格分布式 FFT 计划未在 server 侧建立；待裁决）",
+                      reply_op, reply_payload);
+        return;
+    }
+    if (context.kb_rank() == 0U) {
+        const std::size_t total_rows = global_wave_rows(context, static_cast<std::size_t>(ik));
+        const std::vector<Complex> zeros(total_rows, Complex{});
+        const std::array<FieldValue, 1> reply_fields{complex_array_field(zeros)};
+        answer_result(request_op, reply_fields, reply_op, reply_payload);
+        return;
+    }
+    try {
+        const std::size_t wave_ik = static_cast<std::size_t>(ik);
+        const std::vector<Complex> local_wave = decode_local_wave(context, wave_ik, block, batch_what);
+        const std::vector<Complex> grid = assemble_stencil_grid(context, wave_ik, local_wave);
+        std::vector<Complex> psi_points;
+        if (!spherical) {
+            psi_points.assign(context.box_grid_offsets().back(), Complex{});
+            if (context.box_grid_node_aligned()) {
+                context.gather_boxes_from_grid(grid, 1U, psi_points);
+            } else {
+                context.upload_boxes_from_grid(grid, 1U, psi_points);
+            }
+        } else {
+            if (context.spherical_stencil_points() == 0U) {
+                record_failure(check, HOT_STATUS_NOT_READY,
+                               std::string(name) + " 的球格点 stencil 表未构建（须重跑 init_box_cache）");
+                answer_status(request_op, check.status, check.message, reply_op, reply_payload);
+                return;
+            }
+            psi_points.assign(context.spherical_stencil_points(), Complex{});
+            context.upload_grid_to_spherical(grid, 1U, psi_points);
+        }
+        std::vector<Complex> results;
+        std::vector<std::size_t> box_rows;
+        if (!integrate_kb_columns(context, spherical, psi_points, check, results, box_rows)) {
+            answer_status(request_op, check.status, check.message, reply_op, reply_payload);
+            return;
+        }
+        std::vector<Complex> becp;
+        if (!assemble_becp(context, columns, box_rows, results, becp, check)) {
+            answer_status(request_op, check.status, check.message, reply_op, reply_payload);
+            return;
+        }
+        const std::size_t ng_local = context.map_wave(wave_ik).ngmax;
+        std::vector<Complex> hpsi_out(ng_local, Complex{});
+        std::vector<Complex> kb_overlap(context.kb_rank(), Complex{});
+        std::vector<Complex> kb_projected(context.kb_rank(), Complex{});
+        hpsi_kb(context.comm(), local_wave, 1U, context.kb_p(wave_ik), context.kb_rank(),
+                context.kb_c_block_views(), context.kb_c_block_offsets(), context.volume(),
+                hpsi_out, kb_overlap, kb_projected, becp);
+        const std::vector<Complex> reply_values =
+            assemble_wave_reply(context, wave_ik, hpsi_out);
+        const std::array<FieldValue, 1> reply_fields{complex_array_field(reply_values)};
+        answer_result(request_op, reply_fields, reply_op, reply_payload);
+    } catch (const std::invalid_argument& error) {
+        answer_status(request_op, HOT_STATUS_BAD_REQUEST,
+                      std::string(name) + " 求积/上盒拒绝：" + error.what(), reply_op, reply_payload);
+    }
 }
 
 } // namespace

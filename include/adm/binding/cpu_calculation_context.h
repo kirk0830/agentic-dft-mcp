@@ -475,6 +475,10 @@ public:
     std::span<double> box_short_values() noexcept;
     std::span<double> box_upload_weights() noexcept;
     std::span<double> box_upload_offsets() noexcept;
+    //: 逐原子物种号（prepare_box_cache 输入小表的只读视图；server kb act 消费）。
+    std::span<const std::uint32_t> box_species() const noexcept;
+    //: 球格点逐物种前缀和（长 nspecies+1；球格点未 setup ⇒ 空）。server kb spherical 消费。
+    std::span<const std::size_t> box_spherical_offsets() const noexcept;
 
     // ---- wave-22/B5a-sph（ADR-0064 D6.5）：球格点 stencil S2 表（kb box_spherical 的 ψ 上盒）----
     // 球格点绝对坐标（center_b + 该盒物种的球格点偏移）上的 64 权 + 节点偏移：**同一 free function
@@ -837,6 +841,8 @@ private:
     bool box_grid_node_aligned_ = false;
     //: 逐原子物种号（prepare_box_cache 的 `box_species` 小表；vloc_lr_g 装配的 S_κ 用）。
     std::vector<std::uint32_t> box_species_;
+    //: 球格点逐物种前缀和（prepare_box_cache 输入的小表副本；球格点未 setup ⇒ 空）。
+    std::vector<std::size_t> box_spherical_offsets_;
     // wave-22/B2b：长程局域势 G 表槽（prepare_potential 定尺 ng_density；prepare_vloc_lr 填值）。
     Buffer<std::complex<double>> vloc_lr_g_;
     bool vloc_lr_ready_ = false;

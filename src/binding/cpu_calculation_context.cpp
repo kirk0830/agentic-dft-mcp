@@ -560,6 +560,7 @@ void CpuCalculationContext::release_prepared() noexcept {
     spherical_stencil_points_ = 0U;
     clear_box_coupling_tables();
     std::vector<std::uint32_t>().swap(box_species_);
+    std::vector<std::size_t>().swap(box_spherical_offsets_);
     // wave-22/B2b：长程局域势 G 表槽 + psinkr 惰性块随 release 作废（计数器保留：单调计量）。
     vloc_lr_g_ = Buffer<Complex>();
     vloc_lr_ready_ = false;
@@ -1705,6 +1706,7 @@ void CpuCalculationContext::prepare_pwproj(
     std::vector<std::int64_t>().swap(spherical_upload_offsets_long_);
     spherical_stencil_points_ = 0U;
     clear_box_coupling_tables();
+    std::vector<std::size_t>().swap(box_spherical_offsets_);
     // wave-22/B2b：S1 径向表重建 ⇒ vloc_lr_g（消费 S1 v_sr 样条）作废。
     vloc_lr_ready_ = false;
     vloc_lr_key_ = 0U;
@@ -1991,6 +1993,7 @@ void CpuCalculationContext::prepare_boxes(std::span<const std::size_t> box_grid_
     std::vector<std::int64_t>().swap(spherical_upload_offsets_long_);
     spherical_stencil_points_ = 0U;
     clear_box_coupling_tables();
+    std::vector<std::size_t>().swap(box_spherical_offsets_);
     // wave-22/B2b：盒几何重建 ⇒ S1/S2 作废（见上）兼 vloc_lr_g（消费 S1）作废。
     vloc_lr_ready_ = false;
     vloc_lr_key_ = 0U;
@@ -2591,6 +2594,10 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
     // ---- 提交（全部构建成功后才换槽；失败路径保留旧缓存）----
     // wave-22/B2b：逐原子物种号小表（vloc_lr_g 的 S_κ 装配消费；与 S1/S2 同一次 setup 下推）。
     std::vector<std::uint32_t> species_copy(box_species.begin(), box_species.end());
+    std::vector<std::size_t> spherical_offsets_copy;
+    if (with_spherical) {
+        spherical_offsets_copy.assign(spherical_offsets.begin(), spherical_offsets.end());
+    }
     if (rebuild_spline) {
         box_beta_splines_ = std::move(beta_splines);
         box_short_splines_ = std::move(short_splines);
@@ -2604,6 +2611,7 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
         vloc_lr_key_ = 0U;
     }
     box_species_ = std::move(species_copy);
+    box_spherical_offsets_ = std::move(spherical_offsets_copy);
     if (rebuild_table) {
         box_beta_y_uniform_ = Buffer<double>(uniform_values.size());
         std::copy(uniform_values.begin(), uniform_values.end(), box_beta_y_uniform_.data());
@@ -2682,6 +2690,14 @@ std::span<double> CpuCalculationContext::box_upload_weights() noexcept {
 std::span<double> CpuCalculationContext::box_upload_offsets() noexcept {
     assert(box_table_ready_ && "box_upload_offsets 须先 prepare_box_cache");
     return std::span<double>(box_upload_offsets_.data(), box_upload_offsets_.size());
+}
+
+std::span<const std::uint32_t> CpuCalculationContext::box_species() const noexcept {
+    return std::span<const std::uint32_t>(box_species_.data(), box_species_.size());
+}
+
+std::span<const std::size_t> CpuCalculationContext::box_spherical_offsets() const noexcept {
+    return std::span<const std::size_t>(box_spherical_offsets_.data(), box_spherical_offsets_.size());
 }
 
 // ---- wave-22/B5a-sph（ADR-0064 D6.5）：球格点 stencil S2 表 + ψ 上球格点 act --------------
