@@ -514,7 +514,7 @@ std::vector<Complex> assemble_refined_stencil_grid(CpuCalculationContext& contex
     const FftGridRankPartition& part = context.partition_refined();
     const PlanewaveParallelMapping& map = context.map_refined(ik);
     if (local_wave.size() != map.ngmax || map.ngmax != context.map_wave(ik).ngmax) {
-        reject("BOX_KB_* 的加密网格映射本地行数与粗网格波函数行数不符（须重跑 setup 链）");
+        reject("小盒 act 的加密网格映射本地行数与粗网格波函数行数不符（须重跑 setup 链）");
     }
     std::vector<Complex> slab(part.nplane_local * ngrid_x * ngrid_y, Complex{});
     fft_g_to_grid(context.comm(), part, map, ngrid_x, ngrid_y, ngrid_z,
