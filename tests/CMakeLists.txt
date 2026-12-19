@@ -928,3 +928,20 @@ adm_add_unit_test(box_fft_test)
 adm_add_unit_test(box_spectral_test)
 adm_add_unit_test(box_coupling_test)
 
+
+# 小盒策略 act 的 server 侧协议骨架（wave-22/B6a-1b）：四 op 未就绪状态码/结构不符 fail-fast/
+# 盒→rank 计划集体守卫/reply 信封 schema；仅协议骨架（无 act 数值）。直接编译 server 源文件
+# `box_kernels.cpp` 到测试目标（server 侧无独立库；依赖仅 adm_kernel + comm_ops）。
+add_executable(box_kernels_skeleton_test box_kernels_skeleton_test.cpp
+               ${PROJECT_SOURCE_DIR}/server/box_kernels.cpp)
+target_link_libraries(box_kernels_skeleton_test PRIVATE adm_test_main)
+target_include_directories(box_kernels_skeleton_test PRIVATE "${PROJECT_SOURCE_DIR}")
+target_compile_options(box_kernels_skeleton_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+gtest_discover_tests(box_kernels_skeleton_test)
+if(ADM_HAS_MPI)
+  add_test(NAME box_kernels_skeleton_test_mpi2
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:box_kernels_skeleton_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(box_kernels_skeleton_test_mpi2 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
+endif()

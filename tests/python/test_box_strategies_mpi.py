@@ -230,3 +230,162 @@ def test_mpi_wire_constants_and_schemas() -> None:
     assert ops.REPLY_SCHEMA[ops.OP_PREPARE_BOX_SPHERICAL] == ()
     assert (ops.OP_BOX_VLOC_SR, ops.OP_BOX_VLOC_LR) == (0x0214, 0x0215)
     assert (ops.OP_BOX_KB_UNIFORM, ops.OP_BOX_KB_SPHERICAL) == (0x0216, 0x0217)
+
+
+# ---- wave-22/B6a-1b：server 骨架协议状态码表 + 零 fetch 计量（P=1/2/4） ------------------
+
+HOT_STATUS_NOT_READY = 0x0100
+HOT_STATUS_BAD_REQUEST = 0x0101
+BOX_STATUS_NOT_IMPLEMENTED = 0x0102
+
+
+def _full_box_setup(session: Session, upf: dict) -> None:
+    """setup 链到盒缓存/vloc_lr/盒→rank 计划全部就绪（骨架"合法请求"行的前提）。"""
+    angular = np.array([0, 1], dtype=np.int32)
+    mesh_size = int(np.asarray(upf["mesh"]["r"]).size)
+    session.setup((np.eye(3) * LATTICE).ravel(), CUTOFF, np.zeros((1, 3)))
+    session.allocate_eigensolve(2, 2)
+    session.allocate_kb(angular, 1)
+    session.allocate_potential()
+    session.allocate_forces(
+        1, [angular], [mesh_size], np.array([0], dtype=np.uint8), np.zeros(1, dtype=np.int32), 4.0
+    )
+    init_gplusk_ekin_kb(session, [upf], np.zeros(1, dtype=np.int32), POSITIONS[:1], np.zeros((1, 3)))
+    set_positions_charges(session, POSITIONS[:1], np.array([4.0]))
+    session.allocate_boxes(
+        np.array([RC]),
+        eta=15.0,
+        spherical_radial_order=SPHERICAL_RADIAL,
+        spherical_angular_order=SPHERICAL_ANGULAR,
+    )
+    session.init_box_rank_plan()
+    session.init_box_cache([upf])
+    session.init_vloc_lr_g()
+
+
+@pytest.mark.parametrize("ranks", [1, 2, 4])
+def test_mpi_box_skeleton_not_ready_status(ranks: int) -> None:
+    """未就绪行：仅 SETUP（缺 PREPARE_BOXES/BOX_RANK 等）⇒ 四 op 全 0x0100，连接仍可用。"""
+    from adm.rpc import ops
+
+    with _mpi_session(ranks) as session:
+        session.setup((np.eye(3) * LATTICE).ravel(), CUTOFF, np.zeros((1, 3)))
+        impl = session._impl
+        ng = int(session.wave_count(0))
+        operand = np.ascontiguousarray(impl._wave_operand(0, np.zeros((1, ng), np.complex128)))
+        species = np.zeros(1, dtype=np.int32)
+        cases = (
+            (ops.OP_BOX_VLOC_SR, [0, operand]),
+            (ops.OP_BOX_VLOC_LR, [0]),
+            (ops.OP_BOX_KB_UNIFORM, [0, operand, species]),
+            (ops.OP_BOX_KB_SPHERICAL, [0, operand, species]),
+        )
+        for op, payload in cases:
+            status, reply, message = impl._call(op, payload)
+            assert status == HOT_STATUS_NOT_READY, (hex(op), hex(status), message)
+            assert reply == []
+        assert session.nk == 1
+
+
+@pytest.mark.parametrize("ranks", [1, 2, 4])
+def test_mpi_box_skeleton_status_table_and_zero_fetch(ranks: int) -> None:
+    """合法→0x0102 / 多带→0x0101 / 尺寸或 species_index 非法→0x0101；act RPC 零 fetch。"""
+    from adm.rpc import ops
+
+    upf = read_upf(UPF_PATH)
+    with _mpi_session(ranks) as session:
+        _full_box_setup(session, upf)
+        impl = session._impl
+        ng = int(session.wave_count(0))
+        operand = np.ascontiguousarray(impl._wave_operand(0, np.zeros((1, ng), np.complex128)))
+        species = np.zeros(1, dtype=np.int32)
+        legal = (
+            (ops.OP_BOX_VLOC_SR, [0, operand]),
+            (ops.OP_BOX_VLOC_LR, [0]),
+            (ops.OP_BOX_KB_UNIFORM, [0, operand, species]),
+            (ops.OP_BOX_KB_SPHERICAL, [0, operand, species]),
+        )
+        baseline = _rpc_counts(session)
+        for op, payload in legal:
+            status, reply, message = impl._call(op, payload)
+            assert status == BOX_STATUS_NOT_IMPLEMENTED, (hex(op), hex(status), message)
+            assert reply == []
+            assert "未实装" in message
+        after = _rpc_counts(session)
+        # 零 fetch / 零几何上传 / 零重备料（骨架期 act RPC 只读驻留 context）。
+        for name in ("fetch_field", "push_field", "prepare_boxes", "prepare_box_rank",
+                     "prepare_box_cache", "prepare_pwproj", "prepare_vloc_lr"):
+            assert after.get(name, 0) == baseline.get(name, 0), name
+        assert after.get("box_vloc_sr", 0) == baseline.get("box_vloc_sr", 0) + 1
+
+        multi = np.ascontiguousarray(impl._wave_operand(0, np.zeros((2, ng), np.complex128)))
+        bad_size = np.zeros((1, ng + 1), dtype=np.complex128)
+        cases_bad = (
+            (ops.OP_BOX_VLOC_SR, [0, multi], "单带"),
+            (ops.OP_BOX_KB_UNIFORM, [0, multi, species], "单带"),
+            (ops.OP_BOX_VLOC_SR, [0, bad_size], ""),
+            (ops.OP_BOX_KB_UNIFORM, [0, operand, np.zeros(2, dtype=np.int32)], ""),
+            (ops.OP_BOX_KB_UNIFORM, [0, operand, np.array([3], dtype=np.int32)], ""),
+        )
+        for op, payload, fragment in cases_bad:
+            status, reply, message = impl._call(op, payload)
+            assert status == HOT_STATUS_BAD_REQUEST, (hex(op), hex(status), message)
+            assert reply == []
+            assert fragment in message
+        # 语义拒绝可恢复：连接与驻留态仍可用。
+        assert session.nk == 1
+        status, meta, _ = impl._call(ops.OP_FETCH_METADATA, [])
+        assert status == 0 and meta
+
+        # 集体守卫：植入 nrank != communicator size 的盒→rank 计划 ⇒ 0x0101。
+        wrong_nrank = int(ranks) + 1
+        ranges = np.zeros((wrong_nrank, 2), dtype=np.int64)
+        ranges[0, 1] = 1
+        for rank in range(1, wrong_nrank):
+            ranges[rank, :] = 1
+        route = np.zeros(1, dtype=np.int64)
+        status, reply, message = impl._call(
+            ops.OP_PREPARE_BOX_RANK,
+            [wrong_nrank, 1, 7, 8, ranges.reshape(-1), route],
+        )
+        assert status == 0, message
+        status, reply, message = impl._call(ops.OP_BOX_VLOC_LR, [0])
+        assert status == HOT_STATUS_BAD_REQUEST, (hex(status), message)
+        assert "集体守卫" in message
+
+
+@pytest.mark.parametrize("ranks", [1, 2, 4])
+def test_mpi_box_skeleton_expression_act_zero_fetch_witness(ranks: int) -> None:
+    """真实表达式 act 路径（按带组合）：OP_BOX_* 落 0x0102，act 期间零 FETCH/PUSH 几何。"""
+    from adm.rpc import ops
+    from adm.session._mpi.transport import RpcStatusError
+
+    upf = read_upf(UPF_PATH)
+    with _mpi_session(ranks) as session:
+        _full_box_setup(session, upf)
+        rows = int(session.wave_count(0))
+        psi = _psi(np.arange(rows))
+        cases = (
+            ("vloc_sr_box", "vloc_sr", "box_uniform", ops.OP_BOX_VLOC_SR),
+            ("vloc_lr_box", "vloc_lr", "reciprocal", ops.OP_BOX_VLOC_LR),
+            ("kb_box", "kb", "box_uniform", ops.OP_BOX_KB_UNIFORM),
+            ("kb_sphere", "kb", "box_spherical", ops.OP_BOX_KB_SPHERICAL),
+        )
+        for name, kind, strategy, op in cases:
+            _only_box_expression(session, [(name, kind, strategy)])
+            baseline = _rpc_counts(session)
+            with pytest.raises(RpcStatusError) as caught:
+                _act(session, psi)
+            assert caught.value.status == BOX_STATUS_NOT_IMPLEMENTED, (
+                hex(op),
+                hex(caught.value.status),
+                caught.value.message,
+            )
+            after = _rpc_counts(session)
+            for key in ("fetch_field", "push_field", "prepare_boxes", "prepare_box_rank",
+                        "prepare_box_cache", "prepare_pwproj"):
+                assert after.get(key, 0) == baseline.get(key, 0), key
+            box_names = ("box_vloc_sr", "box_vloc_lr", "box_kb_uniform", "box_kb_spherical")
+            assert sum(after.get(key, 0) for key in box_names) > sum(
+                baseline.get(key, 0) for key in box_names
+            ), hex(op)
