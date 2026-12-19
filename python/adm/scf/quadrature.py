@@ -212,6 +212,13 @@ def build_spherical_grid(
         ``(points, weights)``：points (radial_order·m, 3) 笛卡尔坐标（Bohr）、weights
         (radial_order·m,) 求积权重（Bohr³，含 r² 体积元）。
 
+    口径声明（诚实，沿 :func:`build_radial_grid` 实测事实）：径向是 Treutler-M4 **简化
+    变体**（ξ = 1/ln2、α = 0.6、内端钉 r = 0，只对 r(x_R) = outer_radius 二分求外端，不是
+    完整 M4 调参流程）；Fejér-1 权重对次数 ≤ order−1 的多项式精确（**不是** order 阶）；
+    **r² 在组合层乘入**（:func:`build_radial_grid` 的权重不含 r²）；1D 径向权重和与
+    ``outer_radius`` 有 ~5e-7 量级系统偏差（α < 1 端点可积发散；含 r² 的 3D 积分不受
+    影响）。
+
     Raises:
         ValueError / NotImplementedError: 同 :func:`build_radial_grid` /
             :func:`build_lebedev_grid`。

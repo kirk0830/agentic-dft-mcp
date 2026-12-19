@@ -1,4 +1,4 @@
-"""wave-21/W3：MCP 网格原语端到端（注册 / 渐进披露 affordance / 两相句柄协议 / 调用）。
+"""wave-21/W3+W6：MCP 网格/谱原语端到端（注册 / affordance / 两相句柄协议 / 调用 / 大输出）。
 
 走 in-process fastmcp Client（与 ``test_mcp_server.py`` 同一套：``enable_all_groups`` fixture 让
 server 看全量 tool 面）。数值只做小例（不跑 SCF）：复场手算内积、复场插值节点值、句柄复用、
@@ -191,3 +191,161 @@ def test_interpolate_grid_tool_builds_then_reuses_handle(grid_session: str) -> N
     # 大输出（5000 点 > 4096 内联阈值）落既有会话槽并回句柄，data 置 None。
     assert large["data"]["interpolated_grid"] is None
     assert large["handles"]["interpolated_grid"] == f"buf://session/{session_id}/interpolated_grid"
+
+
+# --------------------------------------------------------------------------------------
+# wave-21/W6：谱求和 spectral_sum + 球格点构造 build_spherical_grid 独立暴露
+# --------------------------------------------------------------------------------------
+
+
+def test_spectral_and_spherical_grid_tools_registered_in_kernel_group() -> None:
+    assert {"spectral_sum", "build_spherical_grid"} <= set(TOOL_NAMES)
+    assert _SPEC["spectral_sum"][3] == "kernel"
+    assert _SPEC["build_spherical_grid"][3] == "kernel"
+    assert _SPEC["spectral_sum"][2] == ("integrate_boxes",)
+    assert _SPEC["build_spherical_grid"][2] == ("spectral_sum", "integrate_boxes")
+
+
+def test_spectral_and_spherical_grid_descriptions_are_honest() -> None:
+    async def scenario() -> dict[str, str]:
+        async with Client(build_server()) as client:
+            bridge = Bridge(client)
+            await bridge.listing()
+            return {
+                "spectral_sum": bridge.describe("spectral_sum"),
+                "build_spherical_grid": bridge.describe("build_spherical_grid"),
+            }
+
+    descriptions = _run(scenario)
+    for name, text in descriptions.items():
+        assert text.strip(), f"{name} 没有 description"
+        assert "可供性" in text, f"{name} 缺可供性摘要"
+    spectral = descriptions["spectral_sum"]
+    assert "1/√Ω" in spectral
+    assert "integrate_boxes" in spectral
+    spherical = descriptions["build_spherical_grid"]
+    assert "Treutler" in spherical and "Fejér" in spherical
+    assert "r²" in spherical and "5e-7" in spherical
+    assert "spectral_sum" in spherical and "integrate_boxes" in spherical
+
+
+def test_spectral_sum_tool_call_and_negative_cases(grid_session: str) -> None:
+    session_id = grid_session
+    coefficients = np.array(
+        [[1.0 + 0.0j, 2.0 + 1.0j], [0.0 + 1.0j, -1.0 + 0.0j]], dtype=np.complex128
+    )
+    g_vectors = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], dtype=np.float64)
+    points = np.array([[0.0, 0.0, 0.0], [np.pi, 0.0, 0.0]], dtype=np.float64)
+    phases = np.exp(1j * (points @ g_vectors.T))
+    expected = np.einsum("bg,pg->bp", coefficients, phases)
+
+    async def scenario() -> tuple[dict, dict, dict, dict]:
+        async with Client(build_server()) as client:
+            bridge = Bridge(client)
+            called = await bridge.call(
+                "spectral_sum",
+                session_id=session_id,
+                coefficients={
+                    "real": coefficients.real.tolist(),
+                    "imag": coefficients.imag.tolist(),
+                },
+                g_vectors=g_vectors.tolist(),
+                points=points.tolist(),
+            )
+            bad_shape = await bridge.call(
+                "spectral_sum",
+                session_id=session_id,
+                coefficients={
+                    "real": coefficients.real.tolist(),
+                    "imag": coefficients.imag.tolist(),
+                },
+                g_vectors=np.zeros((3, 3)).tolist(),
+                points=points.tolist(),
+            )
+            bad_dtype = await bridge.call(
+                "spectral_sum",
+                session_id=session_id,
+                coefficients=[[1.0, 2.0]],
+                g_vectors=[[0.0, 0.0, 0.0]],
+                points=[[0.0, 0.0, 0.0]],
+            )
+            missing = await bridge.call(
+                "spectral_sum", session_id=session_id, coefficients=[[1.0]]
+            )
+            return called, bad_shape, bad_dtype, missing
+
+    called, bad_shape, bad_dtype, missing = _run(scenario)
+    payload = called["data"]["spectral_values"]
+    got = np.asarray(payload["real"]) + 1j * np.asarray(payload["imag"])
+    assert got.shape == expected.shape == (2, 2)
+    assert np.allclose(got, expected, atol=1e-14, rtol=0.0)
+    assert called["diagnostics"]["nbands"] == 2
+    assert called["diagnostics"]["ng"] == 2
+    assert called["diagnostics"]["n_points"] == 2
+    for record in (bad_shape, bad_dtype, missing):
+        assert record["error"]["code"] in {"primitive_error", "bad_argument"}
+        assert record["affordances"]
+
+
+def test_build_spherical_grid_tool_call_and_large_output_handles(grid_session: str) -> None:
+    session_id = grid_session
+
+    async def scenario() -> tuple[dict, dict, dict, dict]:
+        async with Client(build_server()) as client:
+            bridge = Bridge(client)
+            small = await bridge.call(
+                "build_spherical_grid",
+                session_id=session_id,
+                radial_order=2,
+                angular_order=3,
+                outer_radius=2.5,
+            )
+            large = await bridge.call(
+                "build_spherical_grid",
+                session_id=session_id,
+                radial_order=50,
+                angular_order=17,
+                outer_radius=4.0,
+            )
+            chained = await bridge.call(
+                "spectral_sum",
+                session_id=session_id,
+                coefficients={"real": [[2.0]], "imag": [[0.0]]},
+                g_vectors=[[0.0, 0.0, 0.0]],
+                points=large["handles"]["spherical_points"],
+            )
+            bad = await bridge.call(
+                "build_spherical_grid",
+                session_id=session_id,
+                radial_order=0,
+                angular_order=3,
+                outer_radius=2.5,
+            )
+            return small, large, chained, bad
+
+    small, large, chained, bad = _run(scenario)
+    assert small["diagnostics"]["point_count"] == 12
+    points = np.asarray(small["data"]["spherical_points"])
+    weights = np.asarray(small["data"]["spherical_weights"])
+    assert points.shape == (12, 3)
+    assert weights.shape == (12,)
+    # 小输出全部内联：不产生槽句柄
+    assert "spherical_points" not in small["handles"]
+    assert "spherical_weights" not in small["handles"]
+
+    assert large["data"]["spherical_points"] is None
+    assert large["data"]["spherical_weights"] is None
+    assert large["handles"]["spherical_points"] == (
+        f"buf://session/{session_id}/spherical_points"
+    )
+    assert large["handles"]["spherical_weights"] == (
+        f"buf://session/{session_id}/spherical_weights"
+    )
+    # 大输出 points 句柄作为 spectral_sum 的数组入参复用：G=0 ⇒ ψ 恒等于系数 2。
+    assert chained["data"]["spectral_values"] is None
+    assert chained["handles"]["spectral_values"] == (
+        f"buf://session/{session_id}/spectral_values"
+    )
+    assert chained["diagnostics"]["n_points"] == 5500
+    assert bad["error"]["code"] in {"primitive_error", "bad_argument"}
+    assert bad["affordances"]

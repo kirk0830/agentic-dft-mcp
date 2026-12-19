@@ -1,9 +1,9 @@
-"""MCP server 装配：把 60 个 tool 注册到一个 :class:`fastmcp.FastMCP`（ADR-0042 D1/D2）。
+"""MCP server 装配：把 63 个 tool 注册到一个 :class:`fastmcp.FastMCP`（ADR-0042 D1/D2）。
 
 产品形态（F-ORCH / ADR-0021）：**agent 一轮一轮亲自编排**，server 只暴露原语。故本文件**没有**
 SCF 流程：它只做三件事——建 server、按族注册 tool（描述取目标原语 docstring，单一来源）、跑 stdio。
 
-工具面渐进式披露（ADR-0057）：60 个 tool 分 8 组，注册时打 ``tags={组名}``；建 server 后全局
+工具面渐进式披露（ADR-0057）：63 个 tool 分 8 组，注册时打 ``tags={组名}``；建 server 后全局
 ``disable`` 非 ``core`` 组，故默认只暴露 12 个 core tool + 导航 tool ``select_tool_group``。
 agent 调 ``select_tool_group(groups=[...])`` 走 fastmcp per-session ``ctx.enable_components`` 解锁
 更多组（自动发 ``ToolListChangedNotification``）。
@@ -523,7 +523,7 @@ _SPEC.update({**_tools_session.SPEC, **_tools_grid.SPEC})
 #: tool 面清单（顺序即注册顺序；测试与文档都用它当"清单一致"的判据）。
 TOOL_NAMES: tuple[str, ...] = tuple(_SPEC)
 
-#: tool 数（60 = 57 个分 8 组的原语 tool + submit_feedback + select_stage + list_tools_paged，
+#: tool 数（63 = 60 个分 8 组的原语 tool + submit_feedback + select_stage + list_tools_paged，
 #: 后三枚无组、始终可见）。导航 tool ``select_tool_group`` 不在 _SPEC。
 TOOL_COUNT = len(TOOL_NAMES)
 
@@ -540,7 +540,7 @@ _HIDDEN_GROUPS: frozenset[str] = frozenset(set(_visibility.GROUPS) - {"core"})
 
 
 def register(mcp: Any) -> None:
-    """把 60 个 tool + 始终可见的导航 tool 挂到 ``mcp``（:class:`fastmcp.FastMCP`）。"""
+    """把 63 个 tool + 始终可见的导航 tool 挂到 ``mcp``（:class:`fastmcp.FastMCP`）。"""
     from fastmcp import Context
     from fastmcp.tools import Tool
 

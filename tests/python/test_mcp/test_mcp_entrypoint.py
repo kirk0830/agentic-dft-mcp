@@ -108,7 +108,7 @@ def test_entry_script_handshake_and_tool_list() -> None:
     assert name == SERVER_NAME == "adm-scf"
     assert version == EXPECTED_VERSION
     # 默认只暴露 core 组 13 个 + 始终可见的 submit_feedback + 导航 tool；
-    # 解锁全部组后才是 61 个 _SPEC tool + 导航。
+    # 解锁全部组后才是 63 个 _SPEC tool + 导航。
     core = {name for name in TOOL_NAMES if name in tuple(TOOL_NAMES[:13]) + ("allocate_boxes",)}
     assert len(default_names) == DEFAULT_TOOL_COUNT == 18
     assert set(default_names) == core | {
@@ -117,7 +117,7 @@ def test_entry_script_handshake_and_tool_list() -> None:
         "list_tools_paged",
         "select_tool_group",
     }
-    assert len(unlocked_names) == TOOL_COUNT + 1 == 62
+    assert len(unlocked_names) == TOOL_COUNT + 1 == 64
     assert tuple(unlocked_names) == TOOL_NAMES + ("select_tool_group",)
     # 一次真 agent 调用：返回值是自描述 metadata（不是裸标量），证明子进程里装了真东西。
     assert record["schema_version"] == "1"

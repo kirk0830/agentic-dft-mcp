@@ -176,6 +176,14 @@ AFFORDANCES: dict[str, str] = {
         "周期均匀 3D 网格批量插值到目标点（值周期；复场可达；句柄可先建后复用，"
         "不每次重建样条表）"
     ),
+    "spectral_sum": (
+        "任意点集波函数取值 ψ_b(r_p)=Σ_G c_{b,G}·exp(+iG·r_p)（相位和热点核；无 1/√Ω，"
+        "G+k 行序由调用方给定）"
+    ),
+    "build_spherical_grid": (
+        "整球求积格点构造（Treutler-M4 简化变体 + Fejér-1 + Lebedev；r² 在组合层乘入；"
+        "setup 期一次构造、表可复用）"
+    ),
 }
 
 #: 数据平面通用可供性（每条 metadata 都附，agent 无需记工具名即可继续探索）。

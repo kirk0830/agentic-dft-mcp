@@ -1,8 +1,9 @@
-"""MCP tool 族：通用网格原语（2 个）——盒加权内积 ``integrate_boxes`` / 周期网格插值 ``interpolate_grid``。
+"""MCP tool 族：通用网格与谱原语（4 个）——盒加权内积 ``integrate_boxes`` / 周期网格插值
+``interpolate_grid`` / 任意点集 ψ 取值 ``spectral_sum`` / 球格点构造 ``build_spherical_grid``。
 
-**薄包装纪律**：公式全在 :mod:`adm.scf.quadrature`（setup 格点构造 + W1 核接线）与
-:mod:`adm.scf.periodic_grid`（W2 核接线）里；本层只做 **JSON/句柄 → numpy** 的入参解析、
-两相句柄协议与 metadata 打包，不加物理、不做 fusion。
+**薄包装纪律**：公式全在 :mod:`adm.scf.quadrature`（setup 格点构造 + W1 核接线）、
+:mod:`adm.scf.periodic_grid`（W2 核接线）与 :mod:`adm.pw`（W4 谱求和热点核）里；本层只做
+**JSON/句柄 → numpy** 的入参解析、两相句柄协议与 metadata 打包，不加物理、不做 fusion。
 
 数据面（与既有数据平面完全同源，不新造通道）：
 
@@ -27,6 +28,7 @@ import numpy as np
 import adm
 
 from adm.scf.periodic_grid import build_interpolator, interpolate_grid as grid_interpolate
+from adm.scf.quadrature import build_spherical_grid as spherical_grid
 from adm.scf.quadrature import integrate_boxes as box_integrate
 
 from ._metadata import INLINE_ELEMENT_LIMIT
@@ -34,11 +36,14 @@ from ._registry import RegistryError
 from ._values import BAD_ARGUMENT, PREP_PREFIX, is_handle, prep_book, resolve_array
 from ._wiring import materialise, session_of, tool_meta, wired
 
-__all__ = ["SPEC", "integrate_boxes", "interpolate_grid"]
+__all__ = ["SPEC", "build_spherical_grid", "integrate_boxes", "interpolate_grid", "spectral_sum"]
 
 #: 会话槽名：大输出的 caller-owned 数组（与既有槽表同名覆盖语义一致）。
 BOX_INTEGRALS_SLOT = "box_integrals"
 INTERPOLATED_SLOT = "interpolated_grid"
+SPECTRAL_VALUES_SLOT = "spectral_values"
+SPHERICAL_POINTS_SLOT = "spherical_points"
+SPHERICAL_WEIGHTS_SLOT = "spherical_weights"
 
 
 def _handles_of(session: object, session_id: str) -> dict[str, str]:
@@ -263,14 +268,131 @@ def interpolate_grid(
     )
 
 
-#: ``server._SPEC`` 的两条登记（与 server.py 的表同形：tool 名 → (实现, 描述来源, 可供性, 组名)）。
-#: 独立成表只为让 server.py 的代码行数硬门（ADR-0028 §1）不因新增两条登记而超限。
+@wired
+def spectral_sum(
+    session_id: str,
+    coefficients: Any = None,
+    g_vectors: Any = None,
+    points: Any = None,
+) -> dict:
+    """见 :func:`adm.pw.spectral_sum`（任意点集波函数取值 ψ_b(r_p)=Σ_G c_{b,G}·exp(+iG·r_p)）。
+
+    **无 1/√Ω**（归一化属算符层）；``g_vectors`` 是 G+k 笛卡尔矢量（Bohr⁻¹，G 行序由调用方
+    给定、核不重排）。三数组经既有 :func:`resolve_array` 数据面（内联 / 备料句柄 / 会话槽
+    句柄）；``coefficients`` 须 complex128（标量档沿 W4 绑定），``g_vectors``/``points`` 为
+    float64（形状/dtype 拒绝沿绑定层）。输出 (nbands, n) complex128：≤ 内联阈值进
+    ``data.spectral_values``；超限落会话槽 ``spectral_values`` 并回 ``handles.spectral_values``。
+    """
+    session = session_of(session_id)
+    if coefficients is None or g_vectors is None or points is None:
+        raise RegistryError(
+            BAD_ARGUMENT,
+            "coefficients (nbands, ng)、g_vectors (ng, 3)、points (n, 3) 均必填",
+        )
+    resolved_coefficients = resolve_array(coefficients, session_id)
+    resolved_vectors = resolve_array(g_vectors, session_id)
+    resolved_points = resolve_array(points, session_id)
+    if resolved_coefficients is None or resolved_vectors is None or resolved_points is None:
+        raise RegistryError(BAD_ARGUMENT, "coefficients/g_vectors/points 不得解析为空")
+    coefficient_array = _as_scalar(np.asarray(resolved_coefficients))
+    vector_array = _as_real(np.asarray(resolved_vectors), "g_vectors")
+    point_array = _as_real(np.asarray(resolved_points), "points")
+    result = adm.pw.spectral_sum(coefficient_array, vector_array, point_array)
+    handles = _handles_of(session, session_id)
+    if int(result.size) > INLINE_ELEMENT_LIMIT:
+        handles[SPECTRAL_VALUES_SLOT] = materialise(session_id, SPECTRAL_VALUES_SLOT, result)
+    return tool_meta(
+        "spectral_sum",
+        adm.pw.spectral_sum,
+        session,
+        session_id,
+        quantity=SPECTRAL_VALUES_SLOT,
+        symbol="ψ_b(r_p)",
+        units="波函数系数单位（本原语不含 1/√Ω）",
+        fmt={
+            "dtype": "complex128",
+            "shape": [int(dimension) for dimension in result.shape],
+            "layout": "(nbands, n) C 连续",
+            "space": "r",
+            "normalization": "无 1/√Ω（属算符层）",
+        },
+        diagnostics={
+            "nbands": int(coefficient_array.shape[0]),
+            "ng": int(coefficient_array.shape[1]),
+            "n_points": int(point_array.shape[0]),
+        },
+        handles=handles,
+        values={SPECTRAL_VALUES_SLOT: result},
+        actions=("integrate_boxes",),
+    )
+
+
+@wired
+def build_spherical_grid(
+    session_id: str,
+    radial_order: int,
+    angular_order: int,
+    outer_radius: float,
+) -> dict:
+    """见 :func:`adm.scf.quadrature.build_spherical_grid`（整球求积格点构造）。
+
+    径向 = Treutler-M4 **简化变体**（ξ = 1/ln2、α = 0.6、内端钉 r = 0，单边界简化，非完整
+    M4 调参）+ Fejér-1 权重（对次数 ≤ order−1 精确，**不是** order 阶）；角度 = Lebedev
+    （Σw = 4π）；**r² 在组合层乘入**权重（Bohr³）。1D 径向权重和与 ``outer_radius`` 有
+    ~5e-7 量级系统偏差（α < 1 端点可积发散；3D 含 r² 积分不受影响）。输出 points (n, 3)
+    与 weights (n,)：各自 ≤ 内联阈值内联，超限落会话槽 ``spherical_points`` /
+    ``spherical_weights`` 并回同名句柄（句柄可作后续原语的数组入参复用）。
+    """
+    session = session_of(session_id)
+    points, weights = spherical_grid(radial_order, angular_order, outer_radius)
+    handles = _handles_of(session, session_id)
+    if int(points.size) > INLINE_ELEMENT_LIMIT:
+        handles[SPHERICAL_POINTS_SLOT] = materialise(session_id, SPHERICAL_POINTS_SLOT, points)
+    if int(weights.size) > INLINE_ELEMENT_LIMIT:
+        handles[SPHERICAL_WEIGHTS_SLOT] = materialise(session_id, SPHERICAL_WEIGHTS_SLOT, weights)
+    return tool_meta(
+        "build_spherical_grid",
+        spherical_grid,
+        session,
+        session_id,
+        quantity="spherical_grid",
+        symbol="(r_p, w_p)",
+        units="points: Bohr；weights: Bohr³（含 r² 体积元）",
+        fmt={
+            "dtype": "float64",
+            "points_shape": [int(points.shape[0]), int(points.shape[1])],
+            "weights_shape": [int(weights.shape[0])],
+            "layout": "points (n, 3) / weights (n,) C 连续（径向在外、角度在内）",
+            "space": "r",
+            "normalization": "权重含 r² 体积元（Bohr³）；Treutler 简化变体 + Fejér-1 + Lebedev",
+        },
+        diagnostics={
+            "radial_order": int(radial_order),
+            "angular_order": int(angular_order),
+            "outer_radius": float(outer_radius),
+            "point_count": int(points.shape[0]),
+        },
+        handles=handles,
+        values={SPHERICAL_POINTS_SLOT: points, SPHERICAL_WEIGHTS_SLOT: weights},
+        actions=("spectral_sum", "integrate_boxes"),
+    )
+
+
+#: ``server._SPEC`` 的四条登记（与 server.py 的表同形：tool 名 → (实现, 描述来源, 可供性, 组名)）。
+#: 独立成表只为让 server.py 的代码行数硬门（ADR-0028 §1）不因新增登记而超限。
 SPEC: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
     "integrate_boxes": (integrate_boxes, box_integrate, ("inspect_field",), "kernel"),
     "interpolate_grid": (
         interpolate_grid,
         grid_interpolate,
         ("push_field", "inspect_field"),
+        "kernel",
+    ),
+    "spectral_sum": (spectral_sum, adm.pw.spectral_sum, ("integrate_boxes",), "kernel"),
+    "build_spherical_grid": (
+        build_spherical_grid,
+        spherical_grid,
+        ("spectral_sum", "integrate_boxes"),
         "kernel",
     ),
 }
