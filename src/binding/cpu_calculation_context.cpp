@@ -2745,44 +2745,44 @@ void CpuCalculationContext::build_refined_fft_slot(std::size_t refine) {
         return;
     }
     assert(setup_done_ && "refine FFT 槽须在 setup 之后（prepare_box_cache）建立");
-    const std::size_t nx_r = refine * ngrid_x_;
-    const std::size_t ny_r = refine * ngrid_y_;
-    const std::size_t nz_r = refine * ngrid_z_;
-    const std::size_t npt_r = nx_r * ny_r * nz_r;
+    const std::size_t refined_x = refine * ngrid_x_;
+    const std::size_t refined_y = refine * ngrid_y_;
+    const std::size_t refined_z = refine * ngrid_z_;
+    const std::size_t npt_r = refined_x * refined_y * refined_z;
     if (npt_r > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()) + 1U) {
         throw std::invalid_argument("prepare_box_cache: 加密网格点数超出 int32 索引上界");
     }
-    const std::size_t ngrid_ref[3] = {nx_r, ny_r, nz_r};
-    const std::span<const std::size_t> ngrid_ref_span(ngrid_ref, 3U);
+    const std::size_t refined_grid[3] = {refined_x, refined_y, refined_z};
+    const std::span<const std::size_t> refined_grid_span(refined_grid, 3U);
     const int nrank = cd_.size();
     const int rank = cd_.rank();
     // 粗网格棒表按全局棒号严格升序（setup 构建）；二分查 coarse global stick → union 下标。
     const auto coarse_union_of = [this](std::size_t global_stick) -> std::int32_t {
-        std::size_t lo = 0U;
-        std::size_t hi = stick_columns_wave_.size() / 2U;
-        const std::size_t ny = ngrid_y_;
-        while (lo < hi) {
-            const std::size_t mid = lo + (hi - lo) / 2U;
+        std::size_t lower = 0U;
+        std::size_t upper = stick_columns_wave_.size() / 2U;
+        const std::size_t grid_y = ngrid_y_;
+        while (lower < upper) {
+            const std::size_t middle = lower + (upper - lower) / 2U;
             const std::size_t column =
-                static_cast<std::size_t>(stick_columns_wave_[2U * mid]) * ny +
-                static_cast<std::size_t>(stick_columns_wave_[2U * mid + 1U]);
+                static_cast<std::size_t>(stick_columns_wave_[2U * middle]) * grid_y +
+                static_cast<std::size_t>(stick_columns_wave_[2U * middle + 1U]);
             if (column < global_stick) {
-                lo = mid + 1U;
+                lower = middle + 1U;
             } else {
-                hi = mid;
+                upper = middle;
             }
         }
-        if (lo < stick_columns_wave_.size() / 2U) {
+        if (lower < stick_columns_wave_.size() / 2U) {
             const std::size_t column =
-                static_cast<std::size_t>(stick_columns_wave_[2U * lo]) * ny +
-                static_cast<std::size_t>(stick_columns_wave_[2U * lo + 1U]);
+                static_cast<std::size_t>(stick_columns_wave_[2U * lower]) * grid_y +
+                static_cast<std::size_t>(stick_columns_wave_[2U * lower + 1U]);
             if (column == global_stick) {
-                return static_cast<std::int32_t>(lo);
+                return static_cast<std::int32_t>(lower);
             }
         }
         return -1;
     };
-    const auto wrap_mod = [](std::int32_t value, std::size_t modulus) -> std::size_t {
+    const auto modulo_index = [](std::int32_t value, std::size_t modulus) -> std::size_t {
         const std::int64_t m = static_cast<std::int64_t>(modulus);
         std::int64_t reduced = static_cast<std::int64_t>(value) % m;
         if (reduced < 0) {
@@ -2795,35 +2795,35 @@ void CpuCalculationContext::build_refined_fft_slot(std::size_t refine) {
     std::vector<std::size_t> ng_per_k_refined(nk_, 0U);
     // refined global stick → 粗网格 union stick 下标（行级一致性检查）。
     std::vector<std::pair<std::size_t, std::int32_t>> parent_pairs;
-    std::vector<std::int64_t> counts(static_cast<std::size_t>(nrank), 0);
+    std::vector<std::int64_t> gathered_counts(static_cast<std::size_t>(nrank), 0);
     for (std::size_t ik = 0; ik < nk_; ++ik) {
         const PlanewaveParallelMapping& coarse = maps_wave_[ik];
         const std::size_t local_rows = coarse.ngmax;
         const std::int64_t local_count = static_cast<std::int64_t>(local_rows);
-        allgather(cd_, &local_count, 1, counts.data());
+        allgather(cd_, &local_count, 1, gathered_counts.data());
         std::size_t total = 0U;
-        std::vector<std::size_t> counts_sz(static_cast<std::size_t>(nrank), 0U);
+        std::vector<std::size_t> counts(static_cast<std::size_t>(nrank), 0U);
         std::vector<std::size_t> starts(static_cast<std::size_t>(nrank), 0U);
         for (int irank = 0; irank < nrank; ++irank) {
-            if (counts[static_cast<std::size_t>(irank)] < 0) {
+            if (gathered_counts[static_cast<std::size_t>(irank)] < 0) {
                 throw std::invalid_argument("prepare_box_cache: 加密网格 FFT 的逐 rank 行数异常");
             }
-            counts_sz[static_cast<std::size_t>(irank)] =
-                static_cast<std::size_t>(counts[static_cast<std::size_t>(irank)]);
+            counts[static_cast<std::size_t>(irank)] =
+                static_cast<std::size_t>(gathered_counts[static_cast<std::size_t>(irank)]);
             starts[static_cast<std::size_t>(irank)] = total;
-            total += counts_sz[static_cast<std::size_t>(irank)];
+            total += counts[static_cast<std::size_t>(irank)];
         }
         std::vector<std::size_t> counts3(static_cast<std::size_t>(nrank), 0U);
         std::vector<std::size_t> starts3(static_cast<std::size_t>(nrank), 0U);
         for (int irank = 0; irank < nrank; ++irank) {
-            counts3[static_cast<std::size_t>(irank)] = 3U * counts_sz[static_cast<std::size_t>(irank)];
+            counts3[static_cast<std::size_t>(irank)] = 3U * counts[static_cast<std::size_t>(irank)];
             starts3[static_cast<std::size_t>(irank)] = 3U * starts[static_cast<std::size_t>(irank)];
         }
         std::vector<Int> all_miller(3U * total, 0);
         std::vector<Int> all_glb(total, 0);
         gatherv(cd_, coarse.g_miller_index.data(), 3U * local_rows, all_miller.data(),
                 counts3.data(), starts3.data(), 0);
-        gatherv(cd_, coarse.g_index_glb.data(), local_rows, all_glb.data(), counts_sz.data(),
+        gatherv(cd_, coarse.g_index_glb.data(), local_rows, all_glb.data(), counts.data(),
                 starts.data(), 0);
         bcast(cd_, all_miller.data(), all_miller.size(), 0);
         bcast(cd_, all_glb.data(), all_glb.size(), 0);
@@ -2839,10 +2839,10 @@ void CpuCalculationContext::build_refined_fft_slot(std::size_t refine) {
             for (std::size_t component = 0; component < 3U; ++component) {
                 entry.miller[component] = all_miller[3U * row + component];
             }
-            const std::size_t rx = wrap_mod(entry.miller[0], nx_r);
-            const std::size_t ry = wrap_mod(entry.miller[1], ny_r);
-            const std::size_t rz = wrap_mod(entry.miller[2], nz_r);
-            entry.flat = (rx * ny_r + ry) * nz_r + rz;
+            const std::size_t reduced_x = modulo_index(entry.miller[0], refined_x);
+            const std::size_t reduced_y = modulo_index(entry.miller[1], refined_y);
+            const std::size_t reduced_z = modulo_index(entry.miller[2], refined_z);
+            entry.flat = (reduced_x * refined_y + reduced_y) * refined_z + reduced_z;
             entry.coarse_glb = all_glb[row];
             rows.push_back(entry);
         }
@@ -2861,7 +2861,7 @@ void CpuCalculationContext::build_refined_fft_slot(std::size_t refine) {
             for (std::size_t component = 0; component < 3U; ++component) {
                 refined_miller[ik][3U * row + component] = rows[row].miller[component];
             }
-            const std::size_t refined_stick = rows[row].flat / nz_r;
+            const std::size_t refined_stick = rows[row].flat / refined_z;
             const std::size_t coarse_stick =
                 static_cast<std::size_t>(rows[row].coarse_glb) / ngrid_z_;
             const std::int32_t parent = coarse_union_of(coarse_stick);
@@ -2899,21 +2899,21 @@ void CpuCalculationContext::build_refined_fft_slot(std::size_t refine) {
     for (const auto& list : refined_glb) {
         all_refined_glb.insert(all_refined_glb.end(), list.begin(), list.end());
     }
-    std::vector<Int> columns_ref(2U * total_rows, 0);
-    std::vector<std::size_t> stick_len_ref(total_rows, 0U);
+    std::vector<Int> refined_columns(2U * total_rows, 0);
+    std::vector<std::size_t> stick_lengths(total_rows, 0U);
     std::size_t ns_union = 0U;
     const bool union_valid = calc_stick_union_table(
-        all_refined_glb, ng_per_k_refined, ngrid_ref_span, columns_ref, stick_len_ref, ns_union);
+        all_refined_glb, ng_per_k_refined, refined_grid_span, refined_columns, stick_lengths, ns_union);
     if (!union_valid) {
         throw std::invalid_argument("prepare_box_cache: 加密网格并集棒表装配失败");
     }
-    columns_ref.resize(2U * ns_union);
-    stick_len_ref.resize(ns_union);
+    refined_columns.resize(2U * ns_union);
+    stick_lengths.resize(ns_union);
     std::vector<Int> parent_stick(ns_union, -1);
     for (std::size_t istick = 0; istick < ns_union; ++istick) {
         const std::size_t global_stick =
-            static_cast<std::size_t>(columns_ref[2U * istick]) * ny_r +
-            static_cast<std::size_t>(columns_ref[2U * istick + 1U]);
+            static_cast<std::size_t>(refined_columns[2U * istick]) * refined_y +
+            static_cast<std::size_t>(refined_columns[2U * istick + 1U]);
         const auto found =
             std::lower_bound(parent_pairs.begin(), parent_pairs.end(), global_stick,
                              [](const auto& entry, std::size_t value) {
@@ -2925,17 +2925,17 @@ void CpuCalculationContext::build_refined_fft_slot(std::size_t refine) {
         }
         parent_stick[istick] = found->second;
     }
-    FftGridRankPartition part_ref = build_fft_partition_inherit(
-        stick_len_ref, parent_stick, part_wave_, nz_r, static_cast<std::size_t>(nrank),
+    FftGridRankPartition refined_part = build_fft_partition_inherit(
+        stick_lengths, parent_stick, part_wave_, refined_z, static_cast<std::size_t>(nrank),
         static_cast<std::size_t>(rank));
-    if (!is_fft_partition_valid(part_ref)) {
+    if (!is_fft_partition_valid(refined_part)) {
         throw std::invalid_argument("prepare_box_cache: 加密网格 FFT 划分非法");
     }
     std::vector<PlanewaveParallelMapping> maps_ref;
     maps_ref.reserve(nk_);
     for (std::size_t ik = 0; ik < nk_; ++ik) {
         maps_ref.push_back(build_single_k_mapping(refined_glb[ik], refined_miller[ik],
-                                                  columns_ref, part_ref, ngrid_ref_span));
+                                                  refined_columns, refined_part, refined_grid_span));
         // 行对齐保证：加密网格本地行序须与粗网格 map_wave(ik) 逐行同序号（同 Miller 三元组），
         // 从而 act 期可直接把本地 ψ 系数喂给加密网格 FFT 核（零重分布）。
         if (maps_ref[ik].ngmax != maps_wave_[ik].ngmax ||
@@ -2944,20 +2944,20 @@ void CpuCalculationContext::build_refined_fft_slot(std::size_t refine) {
                 "prepare_box_cache: 加密网格本地行序与粗网格不一致（无法零重分布喂 FFT）");
         }
     }
-    const std::size_t slab_count = part_ref.nplane_local * nx_r * ny_r;
-    const std::size_t stick_count = part_ref.ns_local * nz_r;
-    const std::size_t scratch_count = fft_transpose_scratch_count(part_ref, nz_r);
+    const std::size_t slab_count = refined_part.nplane_local * refined_x * refined_y;
+    const std::size_t stick_count = refined_part.ns_local * refined_z;
+    const std::size_t scratch_count = fft_transpose_scratch_count(refined_part, refined_z);
     Buffer<Complex> slab(slab_count);
     Buffer<Complex> stick(stick_count);
     Buffer<Complex> send(scratch_count);
     Buffer<Complex> recv(scratch_count);
     Buffer<fftw_plan> plans(FFT_PLAN_COUNT);
-    make_fft_plans(nx_r, ny_r, nz_r, part_ref.nplane_local, part_ref.ns_local, slab, stick, plans);
+    make_fft_plans(refined_x, refined_y, refined_z, refined_part.nplane_local, refined_part.ns_local, slab, stick, plans);
     // 提交（全部成功后才换槽；旧 plan 先销毁再换缓冲）。
     destroy_fft_plans(plans_refined_);
-    part_refined_ = std::move(part_ref);
+    part_refined_ = std::move(refined_part);
     maps_refined_ = std::move(maps_ref);
-    stick_columns_refined_ = std::move(columns_ref);
+    stick_columns_refined_ = std::move(refined_columns);
     slab_work_refined_ = std::move(slab);
     stick_work_refined_ = std::move(stick);
     send_buf_refined_ = std::move(send);

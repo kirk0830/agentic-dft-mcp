@@ -6,8 +6,9 @@
    pocketfft 差异）；server P=1/2/4 互等**逐位**（``np.array_equal``）。
 2. **多物种 KB 列解码**：2 物种异参（H.LDA.UPF + Si.pz-n-nc.UPF：通道数/l 列表不同，KB 列
    序 l→m→atom→ζ 与盒行序 l→ζ→m 不同）server 数值对照 threads。
-3. **s≥2 显式缺口分支**：server 侧仅实装公度 s=1；``box_refine_by_species=[2]`` 显式落
-   ``0x0102``（``BOX_STATUS_NOT_IMPLEMENTED``，消息含 "s≥2"）——待裁决，不静默错误。
+3. **s≥2 加密网格（wave-22/B6a-3）**：``box_refine_by_species=[2]`` 走驻留加密网格分布式
+   FFT 槽（同一 ``fft_g_to_grid`` 核的第二套 plan/划分/映射）；server P=1/2/4 vs threads s=2
+   ≤1e-12，P 间逐位相等（s=1 回归由既有用例覆盖）。
 
 零几何 fetch 计量在 ``test_box_strategies_mpi.py``（P=1/2/4 表达式 act 路径）覆盖。
 本模块 spawn 子进程（mpirun/server），已列在 ``tools/run_python_tests.sh`` 串行分组。
@@ -163,11 +164,21 @@ def _psi(rows: int) -> np.ndarray:
     return values / np.linalg.norm(values, axis=1, keepdims=True)
 
 
-def _single_setup(session: Session, upf: dict) -> None:
-    _setup(session, [upf], POSITIONS[:1], np.zeros(1, dtype=np.int32), np.array([RC]))
+def _single_setup(session: Session, upf: dict, refine: int | None = None) -> None:
+    box_refine = None if refine is None else np.array([refine], dtype=np.int64)
+    _setup(
+        session,
+        [upf],
+        POSITIONS[:1],
+        np.zeros(1, dtype=np.int32),
+        np.array([RC]),
+        box_refine=box_refine,
+    )
 
 
-def _threads_result(upf_or_bags: object, psi: np.ndarray, strategy: str) -> np.ndarray:
+def _threads_result(
+    upf_or_bags: object, psi: np.ndarray, strategy: str, refine: int | None = None
+) -> np.ndarray:
     with _threads_session() as session:
         if isinstance(upf_or_bags, list):
             _setup(
@@ -176,9 +187,10 @@ def _threads_result(upf_or_bags: object, psi: np.ndarray, strategy: str) -> np.n
                 POSITIONS,
                 np.array([0, 1], dtype=np.int32),
                 np.array([RC, RC]),
+                box_refine=None if refine is None else np.full(2, refine, dtype=np.int64),
             )
         else:
-            _single_setup(session, upf_or_bags)  # type: ignore[arg-type]
+            _single_setup(session, upf_or_bags, refine)  # type: ignore[arg-type]
         _only_kb_box(session, strategy)
         return _act(session, psi)
 
@@ -230,25 +242,31 @@ def test_mpi_kb_box_multispecies_matches_threads(ranks: int, strategy: str) -> N
     assert float(np.max(np.abs(outcome - reference))) <= CROSS_REL_TOL
 
 
-def test_mpi_kb_box_refine_s2_is_explicit_gap() -> None:
-    """server 侧 s≥2 加密网格 FFT 计划未建：显式 0x0102（可恢复）并点明 s≥2。"""
-    from adm.rpc import ops
-    from adm.session._mpi.transport import RpcStatusError
-
+@pytest.mark.parametrize("strategy", ["box_uniform", "box_spherical"])
+@pytest.mark.parametrize("ranks", [1, 2, 4])
+def test_mpi_kb_box_refine_s2_matches_threads_and_ranks_bitwise(
+    ranks: int, strategy: str
+) -> None:
+    """s=2 加密网格：server P=1/2/4 vs threads s=2（U2 零填充）≤1e-12；P 间逐位相等。"""
     upf = read_upf(UPF_PATH)
-    psi = _psi(27)
-    with _mpi_session(1) as session:
-        _setup(
-            session,
-            [upf],
-            POSITIONS[:1],
-            np.zeros(1, dtype=np.int32),
-            np.array([RC]),
-            box_refine=np.array([2], dtype=np.int64),
-        )
-        _only_kb_box(session, "box_uniform")
-        with pytest.raises(RpcStatusError) as caught:
-            _act(session, psi)
-        assert caught.value.status == 0x0102
-        assert "s≥2" in caught.value.message
-        assert caught.value.op == ops.OP_BOX_KB_UNIFORM
+    table_rows = 27
+    psi = _psi(table_rows)
+    reference = _threads_result(upf, psi, strategy, refine=2)
+    with _mpi_session(ranks) as session:
+        _single_setup(session, upf, refine=2)
+        assert int(session.wave_count(0)) == table_rows
+        descriptor = session.box_cache_descriptor()
+        assert descriptor["refined_fft_refine"] == 2
+        assert descriptor["refined_fft_grid_npt"] == descriptor["stencil_grid_npt"]
+        assert descriptor["refined_fft_bytes"] == 16 * descriptor["stencil_grid_npt"]
+        _only_kb_box(session, strategy)
+        outcome = _act(session, psi)
+    diff = float(np.linalg.norm(outcome - reference)) / float(np.linalg.norm(reference))
+    assert diff <= CROSS_REL_TOL, (strategy, ranks, diff)
+    assert float(np.max(np.abs(outcome - reference))) <= CROSS_REL_TOL
+    if ranks != 1:
+        with _mpi_session(1) as serial_session:
+            _single_setup(serial_session, upf, refine=2)
+            _only_kb_box(serial_session, strategy)
+            serial = _act(serial_session, psi)
+        assert np.array_equal(outcome, serial), (strategy, ranks)

@@ -239,10 +239,13 @@ HOT_STATUS_BAD_REQUEST = 0x0101
 BOX_STATUS_NOT_IMPLEMENTED = 0x0102
 
 
-def _full_box_setup(session: Session, upf: dict) -> None:
+def _full_box_setup(session: Session, upf: dict, box_refine: int | None = None) -> None:
     """setup 链到盒缓存/vloc_lr/盒→rank 计划全部就绪（骨架"合法请求"行的前提）。"""
     angular = np.array([0, 1], dtype=np.int32)
     mesh_size = int(np.asarray(upf["mesh"]["r"]).size)
+    declarations: dict[str, object] = {}
+    if box_refine is not None:
+        declarations["box_refine_by_species"] = np.full(1, int(box_refine), dtype=np.int64)
     session.setup((np.eye(3) * LATTICE).ravel(), CUTOFF, np.zeros((1, 3)))
     session.allocate_eigensolve(2, 2)
     session.allocate_kb(angular, 1)
@@ -257,6 +260,7 @@ def _full_box_setup(session: Session, upf: dict) -> None:
         eta=15.0,
         spherical_radial_order=SPHERICAL_RADIAL,
         spherical_angular_order=SPHERICAL_ANGULAR,
+        **declarations,
     )
     session.init_box_rank_plan()
     session.init_box_cache([upf])
@@ -424,3 +428,27 @@ def test_mpi_box_skeleton_expression_act_zero_fetch_witness(ranks: int) -> None:
             assert after.get("box_kb_uniform", 0) + after.get("box_kb_spherical", 0) > (
                 baseline.get("box_kb_uniform", 0) + baseline.get("box_kb_spherical", 0)
             ), hex(op)
+
+
+@pytest.mark.parametrize("ranks", [1, 2, 4])
+def test_mpi_kb_box_refine_s2_expression_act_zero_fetch_witness(ranks: int) -> None:
+    """s=2 加密网格 kb 表达式 act：P=1/2/4 act 期零 FETCH/PUSH/prepare_*（仅读驻留槽）。"""
+    upf = read_upf(UPF_PATH)
+    with _mpi_session(ranks) as session:
+        _full_box_setup(session, upf, box_refine=2)
+        rows = int(session.wave_count(0))
+        psi = _psi(np.arange(rows))
+        for name, strategy in (("kb_box", "box_uniform"), ("kb_sphere", "box_spherical")):
+            _only_box_expression(session, [(name, "kb", strategy)])
+            baseline = _rpc_counts(session)
+            out = np.zeros_like(psi)
+            session.hpsi(0, psi, out)
+            assert np.all(np.isfinite(out))
+            assert float(np.linalg.norm(out)) > 0.0
+            after = _rpc_counts(session)
+            for key in ("fetch_field", "push_field", "prepare_boxes", "prepare_box_rank",
+                        "prepare_box_cache", "prepare_pwproj", "prepare_vloc_lr"):
+                assert after.get(key, 0) == baseline.get(key, 0), (strategy, key)
+            assert after.get("box_kb_uniform", 0) + after.get("box_kb_spherical", 0) > (
+                baseline.get("box_kb_uniform", 0) + baseline.get("box_kb_spherical", 0)
+            ), strategy

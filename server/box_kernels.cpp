@@ -490,8 +490,68 @@ std::vector<Complex> decode_local_wave(const CpuCalculationContext& context, std
     return local;
 }
 
+// wave-22/B6a-3：加密网格（s≥2）ψ_G → 实空间 C-order 场（refine×global）。消费驻留加密网格
+// 槽（`partition_refined` / `map_refined` / `stick_columns_refined` / 专有工作缓冲与 plan）——
+// 同一 `fft_g_to_grid` 核在不同网格上的第二套 plan/划分/映射（非第二套 FFT 实现）。映射构造
+// 保证本地行序与粗网格 `map_wave(ik)` 逐行同序 ⇒ 本地 ψ 系数直接喂核（零重分布）。全加密
+// 网格归并（gatherv+bcast，O(s³·npt)）沿用 s=1 既有模式并如实计入成本观测（ADR-0064 B6
+// 登记项）。
+std::vector<Complex> assemble_refined_stencil_grid(CpuCalculationContext& context, std::size_t ik,
+                                                   const std::vector<Complex>& local_wave,
+                                                   std::size_t refine) {
+    const std::size_t ngrid_x = refine * context.ngrid_x();
+    const std::size_t ngrid_y = refine * context.ngrid_y();
+    const std::size_t ngrid_z = refine * context.ngrid_z();
+    const std::size_t npt = ngrid_x * ngrid_y * ngrid_z;
+    const FftGridRankPartition& part = context.partition_refined();
+    const PlanewaveParallelMapping& map = context.map_refined(ik);
+    if (local_wave.size() != map.ngmax || map.ngmax != context.map_wave(ik).ngmax) {
+        reject("BOX_KB_* 的加密网格映射本地行数与粗网格波函数行数不符（须重跑 setup 链）");
+    }
+    std::vector<Complex> slab(part.nplane_local * ngrid_x * ngrid_y, Complex{});
+    fft_g_to_grid(context.comm(), part, map, ngrid_x, ngrid_y, ngrid_z,
+                  context.stick_columns_refined(), local_wave, slab,
+                  context.slab_work_refined(), context.stick_work_refined(),
+                  context.send_buf_refined(), context.recv_buf_refined(),
+                  context.plans_refined());
+    std::vector<Complex> flat_grid(npt, Complex{});
+    const int nrank = context.comm().size();
+    if (nrank == 1) {
+        flat_grid = std::move(slab);
+    } else {
+        std::vector<std::size_t> counts(static_cast<std::size_t>(nrank), 0U);
+        std::vector<std::size_t> starts(static_cast<std::size_t>(nrank), 0U);
+        for (int rank = 0; rank < nrank; ++rank) {
+            counts[static_cast<std::size_t>(rank)] =
+                part.nplane_per_rank[static_cast<std::size_t>(rank)] * ngrid_x * ngrid_y;
+        }
+        for (int rank = 1; rank < nrank; ++rank) {
+            starts[static_cast<std::size_t>(rank)] =
+                starts[static_cast<std::size_t>(rank - 1)] +
+                counts[static_cast<std::size_t>(rank - 1)];
+        }
+        gatherv(context.comm(), slab.data(), slab.size(), flat_grid.data(), counts.data(),
+                starts.data(), 0);
+        bcast(context.comm(), flat_grid.data(), flat_grid.size(), 0);
+    }
+    std::vector<Complex> grid(npt, Complex{});
+    for (std::size_t index_z = 0; index_z < ngrid_z; ++index_z) {
+        for (std::size_t index_y = 0; index_y < ngrid_y; ++index_y) {
+            for (std::size_t index_x = 0; index_x < ngrid_x; ++index_x) {
+                grid[(index_x * ngrid_y + index_y) * ngrid_z + index_z] =
+                    flat_grid[(index_z * ngrid_y + index_y) * ngrid_x + index_x];
+            }
+        }
+    }
+    return grid;
+}
+
 std::vector<Complex> assemble_stencil_grid(CpuCalculationContext& context, std::size_t ik,
                                            const std::vector<Complex>& local_wave) {
+    const std::size_t refine = context.box_grid_refine();
+    if (refine > 1U) {
+        return assemble_refined_stencil_grid(context, ik, local_wave, refine);
+    }
     const std::size_t ngrid_x = context.ngrid_x();
     const std::size_t ngrid_y = context.ngrid_y();
     const std::size_t ngrid_z = context.ngrid_z();
@@ -961,11 +1021,11 @@ void dispatch_kb(CpuCalculationContext& context, std::uint32_t request_op,
         answer_status(request_op, check.status, check.message, reply_op, reply_payload);
         return;
     }
-    if (context.box_grid_refine() != 1U) {
-        answer_status(request_op, BOX_STATUS_NOT_IMPLEMENTED,
-                      std::string(name) + " 的 server 侧仅实装公度 s=1（当前 s=" +
+    if (context.box_grid_refine() > 1U && !context.refined_fft_ready()) {
+        answer_status(request_op, HOT_STATUS_NOT_READY,
+                      std::string(name) + " 的加密网格 FFT 槽未建立（s=" +
                           std::to_string(context.box_grid_refine()) +
-                          "：s≥2 加密网格分布式 FFT 计划未在 server 侧建立；待裁决）",
+                          "；须重跑 init_box_cache 建立 refine×global 网格 plan/划分/映射）",
                       reply_op, reply_payload);
         return;
     }
