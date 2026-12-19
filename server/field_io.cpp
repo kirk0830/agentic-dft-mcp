@@ -122,6 +122,9 @@ std::uint8_t field_dtype(std::uint16_t field_id) {
     case FIELD_BOX_SHORT_VALUES:
     case FIELD_BOX_UPLOAD_WEIGHTS:
     case FIELD_BOX_UPLOAD_OFFSETS:
+    // wave-22/B5a-sph：球格点 stencil S2 表两场（f64；无索引槽；同批驻留构建）。
+    case FIELD_SPHERICAL_UPLOAD_WEIGHTS:
+    case FIELD_SPHERICAL_UPLOAD_OFFSETS:
         return DTYPE_FLOAT64;
     case FIELD_KB_P:
     case FIELD_RHO_COMPLEX:
@@ -259,6 +262,9 @@ bool field_ready(const CpuCalculationContext& context, std::uint16_t field_id) n
     case FIELD_BOX_SHORT_VALUES:
     case FIELD_BOX_UPLOAD_WEIGHTS:
     case FIELD_BOX_UPLOAD_OFFSETS:
+    // wave-22/B5a-sph：球格点 stencil S2 表同批构建（同就绪位）。
+    case FIELD_SPHERICAL_UPLOAD_WEIGHTS:
+    case FIELD_SPHERICAL_UPLOAD_OFFSETS:
         return context.box_cache_ready();
     // wave-22/B2b：vloc_lr_g 由 `prepare_vloc_lr` 构建（READY_VLOC_LR）；psinkr 须先 ensure。
     case FIELD_VLOC_LR_G:
@@ -415,6 +421,13 @@ std::span<std::byte> field_view(CpuCalculationContext& context, std::uint16_t fi
     case FIELD_BOX_UPLOAD_OFFSETS:
         return as_writable(context.box_upload_offsets().data(),
                            context.box_upload_offsets().size());
+    // wave-22/B5a-sph：球格点 stencil S2 表两场（无索引槽；长度取驻留缓冲真实长度）。
+    case FIELD_SPHERICAL_UPLOAD_WEIGHTS:
+        return as_writable(context.spherical_upload_weights().data(),
+                           context.spherical_upload_weights().size());
+    case FIELD_SPHERICAL_UPLOAD_OFFSETS:
+        return as_writable(context.spherical_upload_offsets().data(),
+                           context.spherical_upload_offsets().size());
     // wave-22/B2b：vloc_lr_g（density G 行）+ psinkr（density 实空间 slab）——长度取驻留缓冲。
     case FIELD_VLOC_LR_G:
         return as_writable(context.vloc_lr_g().data(), context.vloc_lr_g().size());

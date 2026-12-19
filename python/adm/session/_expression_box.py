@@ -22,9 +22,13 @@
 W1 ``integrate_boxes`` 多行档（f = B2a S2 β·Y 表行、g = ψ 盒值、权重走 B1 ``box_grid_weights``
 视图）→ becp（KB 列序经 ``AtomicRadialFlattenedMapping`` 元组权威选行——无第二套置换表）→
 ``hpsi_kb_blocks(becp_input=…)``（C·becp 与 P·x/Ω 一字不改）。
-``box_spherical`` threads 轨**阻塞停报**（B2a/B4 无球格点 ψ 上盒缓存原语：S2 stencil 只建在
-B1 盒自有格点上、球格点不在其列；U4 spectral 禁生产）——分支保持显式 ``NotImplementedError``，
-不擅自选边。``vloc_sr`` / ``vloc_lr`` threads 数值段归 **B5b**，仍显式 ``NotImplementedError``。
+
+〔wave-22/B5a-sph（球格点 stencil S2 表落地）〕：``kb`` 的 ``box_spherical`` threads 轨同式重建——
+ψ 上盒改走**球格点 stencil**（驻留 S2 表：球格点绝对坐标 ``center + r·dir`` 上的 64 权 + 节点
+偏移，消费 B2a 同一 free function ``build_interpolation_stencil`` 与同一 B4 稀疏乘核，无第二套）；
+s=1 消费 ``ensure_psinkr`` / 显式 ψ 与 s≥2 走 B4 ``_grid_field`` → 同一 ``upload_points_from_grid``；
+W1 求积的 f = B2a ``box_beta_y_spherical`` 物种行表、权重走球格点两表（``box_spherical_weights``）。
+``vloc_sr`` / ``vloc_lr`` threads 数值段归 **B5b**，仍显式 ``NotImplementedError``。
 """
 
 from __future__ import annotations
@@ -33,7 +37,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from ._box_coupling import upload_wave_to_boxes
+from ._box_coupling import _grid_field, upload_wave_to_boxes
 from ._layout import density_rows, wave_rows
 from ._psinkr import ensure_psinkr
 
@@ -224,12 +228,8 @@ def _using_resident_wfc(session: object, ik: int, values: NDArray[np.complex128]
     return bool(np.array_equal(values, view[: values.shape[0]]))
 
 
-def _psi_boxes_from_psinkr(
-    session: object, owner: object, ik: int, values: NDArray[np.complex128], aligned: bool
-) -> NDArray[np.complex128]:
-    """s=1：``ensure_psinkr`` 惰性块（density slab）→ C-order 网格 → B4 盒点取值（U1/U3 核）。"""
-    context = _threads_context(owner, "kb box act")
-    nband = int(values.shape[0])
+def _psi_grid_from_psinkr(session: object, ik: int, nband: int) -> NDArray[np.complex128]:
+    """s=1：``ensure_psinkr`` 惰性块（density slab）→ C-order 全局网格场 ``(nband, npt)``。"""
     grid_shape = (  # type: ignore[attr-defined]
         int(session.ngrid_x), int(session.ngrid_y), int(session.ngrid_z)
     )
@@ -238,6 +238,16 @@ def _psi_boxes_from_psinkr(
     slab_rows = density_rows(session).reshape(-1)  # type: ignore[arg-type]
     for band in range(nband):
         grid[band, slab_rows] = ensure_psinkr(session, int(ik), band)
+    return grid
+
+
+def _psi_boxes_from_psinkr(
+    session: object, owner: object, ik: int, values: NDArray[np.complex128], aligned: bool
+) -> NDArray[np.complex128]:
+    """s=1：``ensure_psinkr`` 惰性块（density slab）→ C-order 网格 → B4 盒点取值（U1/U3 核）。"""
+    context = _threads_context(owner, "kb box act")
+    nband = int(values.shape[0])
+    grid = _psi_grid_from_psinkr(session, int(ik), nband)
     if aligned:
         gathered = context.gather_boxes_from_grid(grid, nband)  # type: ignore[attr-defined]
         return np.asarray(gathered, dtype=np.complex128)
@@ -265,6 +275,31 @@ def _psi_boxes(
     return upload_wave_to_boxes(session, int(ik), values, route=route)
 
 
+def _psi_spherical(
+    session: object, owner: object, ik: int, values: NDArray[np.complex128], descriptor: dict
+) -> NDArray[np.complex128]:
+    """ψ 上球格点（绝对坐标 ``center + r·dir`` 的球格点值 ``(nband, Σ_b npoint_sph_κ)``）。
+
+    - ``s=1`` 且 batch == 驻留 ``wfc(ik)``：``ensure_psinkr`` 惰性块 → 全局网格场（零 iFFT /
+      零几何解码；同标签零 iFFT 计量门）；
+    - 其余 ``s=1`` / ``s≥2``：B4 ``_grid_field``（同一 ``fft_g_to_grid`` 原语；s≥2 = 零填充过采样
+      网格，精确三角插值）→ 同一稀疏乘；
+    再经**球格点 stencil 稀疏乘**（B4 U3 核 ``upload_points_from_grid``，消费驻留 S2 球格点
+    stencil 表：``weights[p·64+k]·table[k%8][offsets[p·64+k]]``）。
+    """
+    refine = int(descriptor["stencil_grid_refine"])
+    nband = int(values.shape[0])
+    context = _threads_context(owner, "kb box_spherical act")
+    if refine == 1 and _using_resident_wfc(session, ik, values):
+        grid = _psi_grid_from_psinkr(session, int(ik), nband)
+    else:
+        grid = _grid_field(session, int(ik), values, refine)
+    uploaded = context.upload_grid_to_spherical(  # type: ignore[attr-defined]
+        np.ascontiguousarray(grid, dtype=np.complex128), nband
+    )
+    return np.asarray(uploaded, dtype=np.complex128)
+
+
 def _species_row_bases(session: object) -> list[tuple[dict[tuple[int, int], int], int]]:
     """逐物种 S2 β·Y 表行基址 ``(l, ζ) → 行首``（通道序权威 = pwproj 表序：l 升序、ζ 升序）。"""
     bases: list[tuple[dict[tuple[int, int], int], int]] = []
@@ -285,62 +320,54 @@ def _species_row_bases(session: object) -> list[tuple[dict[tuple[int, int], int]
     return bases
 
 
-def _kb_becp_uniform(
+def _kb_integrate(
     session: object,
-    ik: int,
-    psi_boxes: NDArray[np.complex128],
-    descriptor: dict,
-    boxes: dict,
-    weights: NDArray[np.float64],
-) -> tuple[NDArray[np.complex128], NDArray[np.complex128]]:
-    """``box_uniform``：W1 多行求积 → becp（KB 列序）+ 倒空间投影子 ``kb_p(ik)``。
+    psi_points: NDArray[np.complex128],
+    point_counts: Sequence[int],
+    f_blocks: Sequence[NDArray[np.complex128]],
+    weight_blocks: Sequence[NDArray[np.float64]],
+) -> list[list[NDArray[np.complex128]]]:
+    """W1 多行求积（逐带一次；f = S2 β·Y 表行、g = ψ 点值、权重 = 盒/球格点权重视图）。
 
-    f = B2a S2 ``box_beta_y_uniform`` 表行（``(rows_b, npt_b)`` 行主序，**不折权重**）、g = ψ 盒值、
-    权重 = B1 ``box_grid_weights`` 视图；W1 核做 ``Σ conj(f)·g·w``（共轭第一参数）。becp 按
-    ``AtomicRadialFlattenedMapping`` 的 KB 元组序（l → m → atom → ζ）装配（**权威选行，无第二套
-    置换表**；S2 表行序是 l → ζ → m，同 l 多 ζ/多原子时两者不同）。
+    W1 核做 ``Σ conj(f)·g·w``（共轭第一参数）；``points`` 传零占位（W1 契约：核只按点数校验、
+    不读坐标 ⇒ act 期零几何解码）。返回逐带逐盒行结果（该盒 ``(rows_b,)``）。
     """
     import adm  # noqa: PLC0415（_core 可选扩展延迟访问）
     from adm.scf.quadrature import integrate_boxes  # noqa: PLC0415
 
-    from ._pwproj import session_mapping  # noqa: PLC0415
-
-    table = np.asarray(
-        session.box_beta_y_uniform(), dtype=np.float64  # type: ignore[attr-defined]
-    ).reshape(-1)
-    rows = [int(entry) for entry in descriptor["beta_y_uniform_rows"]]
-    offsets = [int(entry) for entry in descriptor["beta_y_uniform_offsets"]]
-    counts = [int(entry) for entry in boxes["grid_npt"]]
-    nbox = len(rows)
-    weight_table = np.asarray(weights, dtype=np.float64).reshape(-1)
+    nbox = len(point_counts)
     point_offsets = np.zeros(nbox + 1, dtype=np.int64)
-    point_offsets[1:] = np.cumsum(np.asarray(counts, dtype=np.int64))
-    quadrature = adm.pw.BoxQuadrature(session.comm)  # type: ignore[attr-defined]
-    points = _point_placeholders(counts)
-    f_blocks = [
-        np.ascontiguousarray(
-            table[offsets[box] : offsets[box] + rows[box] * counts[box]].reshape(
-                rows[box], counts[box]
-            ),
-            dtype=np.complex128,
-        )
-        for box in range(nbox)
-    ]
-    weight_blocks = [
-        weight_table[point_offsets[box] : point_offsets[box + 1]] for box in range(nbox)
-    ]
-    nband = int(psi_boxes.shape[0])
-    if psi_boxes.shape != (nband, int(point_offsets[-1])):
+    point_offsets[1:] = np.cumsum(np.asarray(point_counts, dtype=np.int64))
+    nband = int(psi_points.shape[0])
+    if psi_points.shape != (nband, int(point_offsets[-1])):
         raise ValueError(
-            f"ψ 盒值形状 {psi_boxes.shape} != (nband, Σnb)={nband}×{int(point_offsets[-1])}"
+            f"ψ 点值形状 {psi_points.shape} != (nband, Σnpt)={nband}×{int(point_offsets[-1])}"
         )
-    per_band: list[list[np.ndarray]] = []
+    quadrature = adm.pw.BoxQuadrature(session.comm)  # type: ignore[attr-defined]
+    points = _point_placeholders(point_counts)
+    per_band: list[list[NDArray[np.complex128]]] = []
     for band in range(nband):
         g_blocks = [
-            psi_boxes[band, point_offsets[box] : point_offsets[box + 1]] for box in range(nbox)
+            psi_points[band, point_offsets[box] : point_offsets[box + 1]] for box in range(nbox)
         ]
         result = integrate_boxes(quadrature, points, weight_blocks, f_blocks, g_blocks)
         per_band.append([np.asarray(entry, dtype=np.complex128) for entry in result])
+    return per_band
+
+
+def _kb_becp_columns(
+    session: object,
+    ik: int,
+    descriptor: dict,
+    rows: Sequence[int],
+    per_band: Sequence[Sequence[NDArray[np.complex128]]],
+) -> tuple[NDArray[np.complex128], NDArray[np.complex128]]:
+    """becp 装配 + 倒空间投影子 ``kb_p(ik)``：按 ``AtomicRadialFlattenedMapping`` 的 KB 元组序
+    （l → m → atom → ζ）**权威选行**（无第二套置换表；S2 表行序是 l → ζ → m，同 l 多 ζ/多原子时
+    两者不同）。
+    """
+    from ._pwproj import session_mapping  # noqa: PLC0415
+
     mapping = session_mapping(session)
     rank = int(mapping.rank)
     projectors = np.asarray(
@@ -349,6 +376,7 @@ def _kb_becp_uniform(
     if projectors.ndim != 2 or int(projectors.shape[1]) != rank:
         raise ValueError(f"kb_p(ik={ik}) 形状 {projectors.shape} 与 mapping 的 KB 秩 {rank} 不符")
     bases = _species_row_bases(session)
+    nbox = len(rows)
     species_of_box = [int(entry) for entry in descriptor["box_species"]]
     box_row_offsets = np.zeros(nbox + 1, dtype=np.int64)
     box_row_offsets[1:] = np.cumsum(np.asarray(rows, dtype=np.int64))
@@ -363,11 +391,115 @@ def _kb_becp_uniform(
         flat_index[column] = (
             box_row_offsets[atom] + table_rows[(angular, radial)] + (magnetic + angular)
         )
+    nband = len(per_band)
     becp = np.empty((nband, rank), dtype=np.complex128)
     for band in range(nband):
-        flat = np.concatenate(per_band[band])
+        flat = np.concatenate(list(per_band[band]))
         becp[band, :] = flat[flat_index]
     return becp, projectors
+
+
+def _kb_uniform_blocks(
+    session: object,
+    descriptor: dict,
+    boxes: dict,
+    weights: NDArray[np.float64],
+) -> tuple[list[int], list[int], list[NDArray[np.complex128]], list[NDArray[np.float64]]]:
+    """``box_uniform`` 的 f/权重块：f = ``box_beta_y_uniform`` 逐盒 ``(rows_b, npt_b)`` 行表
+    （**不折权重**）、权重 = B1 ``box_grid_weights`` 视图逐盒切片。
+    """
+    table = np.asarray(
+        session.box_beta_y_uniform(), dtype=np.float64  # type: ignore[attr-defined]
+    ).reshape(-1)
+    rows = [int(entry) for entry in descriptor["beta_y_uniform_rows"]]
+    offsets = [int(entry) for entry in descriptor["beta_y_uniform_offsets"]]
+    counts = [int(entry) for entry in boxes["grid_npt"]]
+    nbox = len(rows)
+    weight_table = np.asarray(weights, dtype=np.float64).reshape(-1)
+    point_offsets = np.zeros(nbox + 1, dtype=np.int64)
+    point_offsets[1:] = np.cumsum(np.asarray(counts, dtype=np.int64))
+    f_blocks = [
+        np.ascontiguousarray(
+            table[offsets[box] : offsets[box] + rows[box] * counts[box]].reshape(
+                rows[box], counts[box]
+            ),
+            dtype=np.complex128,
+        )
+        for box in range(nbox)
+    ]
+    weight_blocks = [
+        weight_table[point_offsets[box] : point_offsets[box + 1]] for box in range(nbox)
+    ]
+    return rows, counts, f_blocks, weight_blocks
+
+
+def _kb_becp_uniform(
+    session: object,
+    ik: int,
+    psi_boxes: NDArray[np.complex128],
+    descriptor: dict,
+    boxes: dict,
+    weights: NDArray[np.float64],
+) -> tuple[NDArray[np.complex128], NDArray[np.complex128]]:
+    """``box_uniform``：W1 多行求积 → becp（KB 列序）+ 倒空间投影子 ``kb_p(ik)``（B2a 表口径）。"""
+    rows, counts, f_blocks, weight_blocks = _kb_uniform_blocks(session, descriptor, boxes, weights)
+    per_band = _kb_integrate(session, psi_boxes, counts, f_blocks, weight_blocks)
+    return _kb_becp_columns(session, ik, descriptor, rows, per_band)
+
+
+def _kb_spherical_blocks(
+    session: object, descriptor: dict, weights: NDArray[np.float64]
+) -> tuple[list[int], list[int], list[NDArray[np.complex128]], list[NDArray[np.float64]]]:
+    """``box_spherical`` 的 f/权重块：f = ``box_beta_y_spherical`` **物种级**行表（逐盒取该盒物种
+    切片）、权重 = 既有球格点两表之一（``box_spherical_weights`` 的物种切片）。
+    """
+    table = np.asarray(
+        session.box_beta_y_spherical(), dtype=np.float64  # type: ignore[attr-defined]
+    ).reshape(-1)
+    species_rows = [int(entry) for entry in descriptor["beta_y_spherical_rows"]]
+    species_table_offsets = [int(entry) for entry in descriptor["beta_y_spherical_offsets"]]
+    species_counts = [int(entry) for entry in descriptor["spherical_point_counts"]]
+    species_weight_offsets = [int(entry) for entry in descriptor["spherical_offsets"]]
+    box_species = [int(entry) for entry in descriptor["box_species"]]
+    if not species_counts or not box_species:
+        raise RuntimeError(
+            "球格点缓存表（β·Y 球表）未构建：请先 allocate_boxes(…, spherical_radial_order, "
+            "spherical_angular_order) + init_box_cache(species_bag)"
+        )
+    weight_table = np.asarray(weights, dtype=np.float64).reshape(-1)
+    rows = [species_rows[kappa] for kappa in box_species]
+    counts = [species_counts[kappa] for kappa in box_species]
+    f_blocks = [
+        np.ascontiguousarray(
+            table[
+                species_table_offsets[kappa] : species_table_offsets[kappa]
+                + species_rows[kappa] * species_counts[kappa]
+            ].reshape(species_rows[kappa], species_counts[kappa]),
+            dtype=np.complex128,
+        )
+        for kappa in box_species
+    ]
+    weight_blocks = [
+        weight_table[
+            species_weight_offsets[kappa] : species_weight_offsets[kappa]
+            + species_counts[kappa]
+        ]
+        for kappa in box_species
+    ]
+    return rows, counts, f_blocks, weight_blocks
+
+
+def _kb_becp_spherical(
+    session: object,
+    ik: int,
+    psi_points: NDArray[np.complex128],
+    descriptor: dict,
+    weights: NDArray[np.float64],
+) -> tuple[NDArray[np.complex128], NDArray[np.complex128]]:
+    """``box_spherical``：W1 多行求积（球格点两表）→ becp（KB 列序权威选行）+ 投影子。"""
+    rows, counts, f_blocks, weight_blocks = _kb_spherical_blocks(session, descriptor, weights)
+    per_band = _kb_integrate(session, psi_points, counts, f_blocks, weight_blocks)
+    return _kb_becp_columns(session, ik, descriptor, rows, per_band)
 
 
 def kb_box_uniform(
@@ -448,15 +580,18 @@ def kb_box_spherical(
     npt: int,
     sphere_index: NDArray[np.int32],
 ) -> NDArray[np.complex128]:
-    """``kb`` 的 ``box_spherical`` act（球格点两表求积；threads 轨阻塞停报）。
+    """``kb`` 的 ``box_spherical`` act：球格点 stencil 上盒 + B2a β·Y 球表 + W1 多行求积 → becp
+    → ``hpsi_kb_blocks``。
+
+    threads 轨（wave-22/B5a-sph 重建）：``require_boxes``（B1 指纹）→ ``require_box_cache``（S1/S2
+    就绪 + 盒几何指纹）→ ``spherical_grid_descriptor``（球格点未 setup 指路 ``allocate_boxes``）→
+    ψ 上球格点（s=1 消费 ``ensure_psinkr`` 惰性块 + B4 球格点 stencil 稀疏乘；显式 ψ / s≥2 走 B4
+    ``_grid_field`` + 同一稀疏乘）→ W1 ``integrate_boxes`` 多行档（f = S2 β·Y 球表行、g = 球格点
+    ψ、权重 = 球格点权重视图）→ becp（KB 列序）→ ``hpsi_kb_blocks(becp_input=…)``（C·becp 与
+    P·x/Ω 一字不改）。act 期零样条构造/零几何解码/零 stencil 重建（计量门）。
 
     MPI 轨（ADR-0063 D1/D2）：一条 ``OP_BOX_KB_SPHERICAL`` RPC（batch 系数 + ``species_index``）
-    → server 侧核（球格点两表/计划驻留直读；未 setup 客户端先显式报错），回复 ``(nband, ng_w)``。
-
-    threads 轨**阻塞**（wave-22/B5a 停报，机制 C）：球格点求积点（``box_spherical_points``）不在
-    B1 盒自有格点上，B2a S2 stencil 只建在盒自有格点、B4 上盒原语只取盒自有格点，且 U4
-    ``spectral`` 禁生产 / act 期零样条构造 ⇒ 无合法 ψ 上盒路线；待编排者裁决（如 B2a 增补球格点
-    stencil 表）后再接。分支显式 ``NotImplementedError``，不擅自选边。
+    → server 侧核（数值段归 B6 重建），回复叶子结果 ``(nband, ng_w)``。
     """
     _require_stage_a(session, ik, "kb", "box_spherical", "strategy='reciprocal'")
     owner = _mpi_owner(session)
@@ -474,11 +609,36 @@ def kb_box_spherical(
             [int(ik), operand, _species_index(session)],
             _batch_shape(owner, ik, batch, sphere_index),
         )
+    from adm.scf.hamiltonian import hpsi_kb_blocks  # noqa: PLC0415
+
+    from ._box_cache import require_box_cache  # noqa: PLC0415
     from ._boxes import require_boxes, spherical_grid_descriptor  # noqa: PLC0415
+    from ._kb_blocks import kb_c_block_layout  # noqa: PLC0415
 
     require_boxes(session)
-    spherical_grid_descriptor(session)  # 客户端边界：球格点未 setup 显式报错指路 allocate_boxes
-    raise NotImplementedError(
-        "kb box_spherical threads act 阻塞（B5a 停报）：B2a/B4 无球格点 ψ 上盒缓存原语"
-        "（S2 stencil 只建在 B1 盒自有格点，球格点不在其列；U4 spectral 禁生产、act 期零样条构造）"
+    descriptor = require_box_cache(session)
+    spherical_grid_descriptor(session)  # 球格点未 setup ⇒ 显式报错指路 allocate_boxes
+    values, single = _normalize_batch(batch)
+    ng = int(wave_rows(session, int(ik)).reshape(-1).size)
+    if int(values.shape[1]) != ng:
+        raise ValueError(
+            f"kb box_spherical act 的 batch 列数 {values.shape[1]} != 第 {ik} 个 k 的行数 {ng}"
+        )
+    psi_points = _psi_spherical(
+        session, getattr(session, "_impl", session), int(ik), values, descriptor
     )
+    weights = session.box_spherical_weights()  # type: ignore[attr-defined]
+    becp, projectors = _kb_becp_spherical(session, int(ik), psi_points, descriptor, weights)
+    blocks, offsets = kb_c_block_layout(session)
+    result = np.asarray(
+        hpsi_kb_blocks(
+            values,
+            projectors,
+            blocks,
+            offsets,
+            float(session.volume),  # type: ignore[attr-defined]
+            becp_input=becp,
+        ),
+        dtype=np.complex128,
+    )
+    return result[0] if single else result

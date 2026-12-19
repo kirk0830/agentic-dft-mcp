@@ -2,20 +2,24 @@
 
 **一句话**：``init_box_cache`` 在 setup 链里**一次**让驻留侧构建 S1 物种径向样条（β 族 +
 v_sr = V_loc·m，C++ ``CubicSpline1D``）与 S2 盒几何派生表（kb β·Y 盒表 uniform/spherical、
-v_sr 盒表、上盒 stencil 64 权/偏移），Python 只留**描述符**（O(nspecies/nbox) 小表 +
-``cache_bytes`` 标量）。插值全下沉（ADR-0056 §11 第 2 条）：样条构建与求值都在 C++，本模块
-只编排 + 算失效 key；**无 Python 插值缝**。
+v_sr 盒表、上盒 stencil 64 权/偏移、**球格点 stencil 64 权/偏移**〔wave-22/B5a-sph：球格点绝对
+坐标 ``center + r·dir`` 上建，kb ``box_spherical`` 的 ψ 上盒〕），Python 只留**描述符**
+（O(nspecies/nbox) 小表 + ``cache_bytes`` 标量 + 字节单列 ``spherical_cache_bytes``）。插值全
+下沉（ADR-0056 §11 第 2 条）：样条构建与求值都在 C++，本模块只编排 + 算失效 key；**无 Python
+插值缝**。
 
 **分层（ADR-0056 §11 第 3 条）**：
 
 - **S1 物种径向**（仅赝势/物种表或 rc/eta 声明变更失效；positions 移动**不**失效）：C++ 上下文
   持 ``CubicSpline1D`` 句柄（物种级一份，禁每盒实例化）；``s1_key`` 相同则跳过重建。
 - **S2 盒几何派生**（positions/几何指纹失效）：C++ 驻留 f64 表（``box_beta_y_uniform`` /
-  ``box_beta_y_spherical`` / ``box_short_values`` / ``box_upload_weights`` / ``box_upload_offsets``，
-  MPI 轨 ``FIELD_BOX_*`` 0x003E..0x0042 纯追加）；``prepare_boxes`` / setup / clean 作废。
+  ``box_beta_y_spherical`` / ``box_short_values`` / ``box_upload_weights`` / ``box_upload_offsets``
+  / ``spherical_upload_weights`` / ``spherical_upload_offsets``（后两场 = B5a-sph 球格点 stencil），
+  MPI 轨 ``FIELD_BOX_*`` 0x003E..0x0042 + ``FIELD_SPHERICAL_UPLOAD_*`` 0x0045/0x0046 纯追加）；
+  ``prepare_boxes`` / setup / clean 作废。
 - **mask 盒采样**不新建表：消费 B1 ``box_grid_mask``（已自有格点采样，禁重建）。
 
-**失效（D10 无布尔 stale 旗标）**：消费入口（``require_box_cache`` / 描述符 / 五张表访问器）
+**失效（D10 无布尔 stale 旗标）**：消费入口（``require_box_cache`` / 描述符 / 表访问器）
 先过 B1 ``require_boxes``（positions / 格点声明指纹不符 ⇒ ``RuntimeError`` 指路
 ``allocate_boxes``），再比对缓存描述符的格点声明指纹与盒几何表指纹（agent 经
 ``push_box_grid_*`` 改写几何后不符 ⇒ ``RuntimeError`` 指路重跑 ``allocate_boxes`` +
@@ -25,7 +29,7 @@ v_sr 盒表、上盒 stencil 64 权/偏移），Python 只留**描述符**（O(n
 （``init_box_cache``，须在 ``allocate_boxes`` + ``init_pwproj_tables`` 之后）；S1/S2 大数组唯一
 owner = 驻留侧（threads ``CpuCalculationContext`` / mpi server 同 context）；Python 只持描述符。
 搬运：MPI 只下发标量元数据 + mask 径向小表（O(nspecies·200)）+ 两个 key；S1/S2 大表在驻留侧
-**就地构建**（不搬运）；``inspect_field`` / ``push_field`` 对五张新场是合法显式数据访问（不
+**就地构建**（不搬运）；``inspect_field`` / ``push_field`` 对七张 S2 场是合法显式数据访问（不
 新造数据面，写回后同值/改值语义沿既有数据平面）。GPU 轨 declare-unsupported 显式拒绝。
 
 **类型审问结论（ADR-0010）**：不新建数据/容器/资源类型本体——描述符为 plain dict；``BoxCacheOps``
@@ -55,13 +59,16 @@ __all__ = [
 #: 会话实现对象上的描述符槽名（Python 小元数据；大数组在驻留侧）。
 _DESCRIPTOR_ATTR = "_box_cache_descriptor"
 
-#: 五张 S2 驻留表（描述符键 → 驻留场名；与 threads 绑定方法同名）。
+#: S2 驻留表（描述符键 → 驻留场名；与 threads 绑定方法同名）。前五张 = B2a 盒自有格点族；
+#: 后两场 = wave-22/B5a-sph 球格点 stencil 表（kb box_spherical 的 ψ 上盒；同槽族同 key）。
 _FIELDS: dict[str, str] = {
     "beta_y_uniform": "box_beta_y_uniform",
     "beta_y_spherical": "box_beta_y_spherical",
     "short_values": "box_short_values",
     "upload_weights": "box_upload_weights",
     "upload_offsets": "box_upload_offsets",
+    "spherical_upload_weights": "spherical_upload_weights",
+    "spherical_upload_offsets": "spherical_upload_offsets",
 }
 
 #: stencil 每点项数（2×2×2 节点 × 8 Hermite 表；见 `adm/pw/grid_interpolate.h`）。
@@ -398,6 +405,17 @@ def _build_descriptor(
     uniform_total = int(uniform_offsets[-1])
     spherical_total = int(sph_offsets[-1])
     cache_bytes = 8 * (uniform_total + spherical_total + total_points + 2 * stencil_total)
+    # wave-22/B5a-sph：球格点 stencil S2 表（逐盒取该盒物种的球格点点数；未 setup 球格点 ⇒ 0）。
+    # 字节单列（`spherical_cache_bytes`：权 f64 + 偏移 f64 + int64 本地副本），不混入 B2a
+    # `cache_bytes`（保 B2a 口径不变）。
+    spherical_stencil_counts = (
+        [int(counts[int(box_species[index])]) for index in range(nbox)] if counts else []
+    )
+    spherical_stencil_offsets = np.zeros(nbox + 1, dtype=np.int64)
+    for index, count in enumerate(spherical_stencil_counts):
+        spherical_stencil_offsets[index + 1] = spherical_stencil_offsets[index] + count
+    spherical_stencil_entries = _STENCIL_ENTRIES * int(spherical_stencil_offsets[-1])
+    spherical_cache_bytes = 8 * 3 * spherical_stencil_entries
     mesh_shape = [int(axis) for axis in boxes["mesh_shape"]]  # type: ignore[index]
     stencil_grid_shape = [int(refine) * int(axis) for axis in mesh_shape]
     stencil_grid_npt = int(np.prod(np.asarray(stencil_grid_shape, dtype=np.int64)))
@@ -428,6 +446,10 @@ def _build_descriptor(
         "cache_bytes": int(cache_bytes),
         "cache_bytes_by_box": [int(value) for value in bytes_by_box],
         "coupling_cache_bytes": int(coupling_cache_bytes),
+        "spherical_stencil_point_counts": [int(value) for value in spherical_stencil_counts],
+        "spherical_stencil_point_offsets": [int(value) for value in spherical_stencil_offsets],
+        "spherical_stencil_entry_count": int(spherical_stencil_entries),
+        "spherical_cache_bytes": int(spherical_cache_bytes),
         "stencil_grid_refine": int(refine),
         "stencil_grid_shape": stencil_grid_shape,
         "stencil_grid_npt": int(stencil_grid_npt),
@@ -438,7 +460,7 @@ def _build_descriptor(
 
 
 def require_box_cache(session: object) -> dict[str, object]:
-    """盒缓存表消费守卫（描述符与五张表访问器共用；无布尔 stale 旗标）。
+    """盒缓存表消费守卫（描述符与表访问器共用；无布尔 stale 旗标）。
 
     顺序：B1 ``require_boxes``（positions / 格点声明指纹不符 ⇒ ``RuntimeError`` 指路
     ``allocate_boxes``）→ 缓存就绪位（缺 ⇒ 指路 ``init_box_cache``）→ 缓存描述符的格点声明
@@ -485,6 +507,8 @@ def box_cache_descriptor(session: object) -> dict[str, object]:
         "cache_bytes_by_box",
         "stencil_grid_shape",
         "box_refine_by_species",
+        "spherical_stencil_point_counts",
+        "spherical_stencil_point_offsets",
     ):
         copied[key] = list(stored[key])  # type: ignore[arg-type]
     copied["fields"] = dict(stored["fields"])  # type: ignore[arg-type]
@@ -519,7 +543,7 @@ def _write_cache_array(session: object, field: str, values: object) -> NDArray[n
 class BoxCacheOps:
     """盒缓存表（S1/S2）驻留面的 1:1 委托 mixin（公开入口是 ``Session`` facade；与 ``BoxOps`` 同形态）。
 
-    **无状态**：只把 ``init_box_cache`` / 描述符 / 五张 S2 表访问器转发到本模块（无实例状态、
+    **无状态**：只把 ``init_box_cache`` / 描述符 / S2 表访问器转发到本模块（无实例状态、
     无内存、无 RAII）。表格返回一维 f64 数组（行/盒切分口径见 ``box_cache_descriptor``）。
     """
 
@@ -566,6 +590,14 @@ class BoxCacheOps:
         """上盒 stencil 节点偏移 ``(Σnb·64,)``（f64 精确整数语义 = W2 pad+wrap 表 C-order 偏移）。"""
         return _read_cache_array(self, _FIELDS["upload_offsets"])
 
+    def spherical_upload_weights(self) -> NDArray[np.float64]:
+        """球格点 stencil 权 ``(S·64,)``（S = Σ_b npoint_sph_{κ(b)}；列序同 ``box_upload_weights``）。"""
+        return _read_cache_array(self, _FIELDS["spherical_upload_weights"])
+
+    def spherical_upload_offsets(self) -> NDArray[np.float64]:
+        """球格点 stencil 节点偏移 ``(S·64,)``（f64 精确整数语义 = W2 pad+wrap 表 C-order 偏移）。"""
+        return _read_cache_array(self, _FIELDS["spherical_upload_offsets"])
+
     def push_box_beta_y_uniform(self, values: object) -> NDArray[np.float64]:
         """写 ``box_beta_y_uniform``（agent 显式数据访问；返回值 = 本次写入的数组/视图）。"""
         return _write_cache_array(self, _FIELDS["beta_y_uniform"], values)
@@ -585,3 +617,11 @@ class BoxCacheOps:
     def push_box_upload_offsets(self, values: object) -> NDArray[np.float64]:
         """写 ``box_upload_offsets``（agent 显式数据访问）。"""
         return _write_cache_array(self, _FIELDS["upload_offsets"], values)
+
+    def push_spherical_upload_weights(self, values: object) -> NDArray[np.float64]:
+        """写 ``spherical_upload_weights``（agent 显式数据访问）。"""
+        return _write_cache_array(self, _FIELDS["spherical_upload_weights"], values)
+
+    def push_spherical_upload_offsets(self, values: object) -> NDArray[np.float64]:
+        """写 ``spherical_upload_offsets``（agent 显式数据访问）。"""
+        return _write_cache_array(self, _FIELDS["spherical_upload_offsets"], values)

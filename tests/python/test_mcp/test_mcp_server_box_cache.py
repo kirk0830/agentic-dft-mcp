@@ -66,12 +66,14 @@ async def _open_pwproj_session(bridge: Bridge) -> tuple[object, str, dict]:
     )
     set_positions_charges(session, np.array([[4.0, 4.0, 4.0]]), np.array([4.0]))
     init_pwproj_tables(session, [upf])
-    session.allocate_boxes(np.array([RC]), eta=15.0)
+    session.allocate_boxes(
+        np.array([RC]), eta=15.0, spherical_radial_order=6, spherical_angular_order=7
+    )
     return session, session_id, upf
 
 
 def test_box_cache_fields_inspect_and_push_via_mcp() -> None:
-    """五场登记 + inspect_field 句柄 + push_field 写回（新场走既有数据面）。"""
+    """S2 场登记（含 B5a-sph 球格点 stencil 两场）+ inspect_field 句柄 + push_field 写回。"""
 
     async def scenario() -> dict:
         async with Client(build_server()) as client:
@@ -82,6 +84,9 @@ def test_box_cache_fields_inspect_and_push_via_mcp() -> None:
             inspected = await bridge.call(
                 "inspect_field", session_id=session_id, field="box_beta_y_uniform"
             )
+            spherical = await bridge.call(
+                "inspect_field", session_id=session_id, field="spherical_upload_weights"
+            )
             zeros = np.zeros(int(session.box_short_values().size), dtype=np.float64)
             pushed = await bridge.call(
                 "push_field", session_id=session_id, field="box_short_values", data=zeros.tolist()
@@ -90,6 +95,7 @@ def test_box_cache_fields_inspect_and_push_via_mcp() -> None:
             return {
                 "before": before,
                 "inspected": inspected,
+                "spherical": spherical,
                 "pushed": pushed,
                 "after": after,
                 "session": session,
@@ -107,6 +113,11 @@ def test_box_cache_fields_inspect_and_push_via_mcp() -> None:
         assert "error" not in inspected
         assert inspected["handles"]["box_beta_y_uniform"] == (
             f"buf://session/{session_id}/box_beta_y_uniform"
+        )
+        spherical = record["spherical"]
+        assert "error" not in spherical
+        assert spherical["handles"]["spherical_upload_weights"] == (
+            f"buf://session/{session_id}/spherical_upload_weights"
         )
         pushed = record["pushed"]
         assert "error" not in pushed

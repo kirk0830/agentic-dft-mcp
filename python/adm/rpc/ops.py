@@ -266,6 +266,14 @@ FIELD_BOX_UPLOAD_OFFSETS = 0x0042
 #: 的实空间 ψ，density 实空间 slab 布局；就绪 = 已 ensure；SLAB 归并口径）。
 FIELD_VLOC_LR_G = 0x0043
 FIELD_PSINKR = 0x0044
+#: wave-22/B5a-sph（ADR-0064 D6.5）：球格点 stencil S2 表两场（f64；无索引槽 ``ik = -1``；各
+#: rank 同值 replicated；由既有 ``OP_PREPARE_BOX_CACHE`` 在驻留侧同批构建，就绪 =
+#: ``READY_BOX_CACHE``；纯追加、不 bump ``VERSION``）。
+#: ``FIELD_SPHERICAL_UPLOAD_WEIGHTS`` / ``FIELD_SPHERICAL_UPLOAD_OFFSETS`` = kb 球格点
+#: ψ 上盒 stencil ``(S·64,)``（S = Σ_b npoint_sph_{κ(b)}；偏移 f64 精确保存整数语义 = W2
+#: pad+wrap 表 C-order 偏移；同一 free function ``build_interpolation_stencil``）。
+FIELD_SPHERICAL_UPLOAD_WEIGHTS = 0x0045
+FIELD_SPHERICAL_UPLOAD_OFFSETS = 0x0046
 
 # ---- 字段种类 token（不上 wire，只决定编解码动作） --------------------------------
 U16 = "u16"

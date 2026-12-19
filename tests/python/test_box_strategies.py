@@ -1,8 +1,9 @@
 """wave-21/E4 + wave-22/B5a：小盒叶子接线（kb ``box_uniform``/``box_spherical`` + ``vloc_sr``/``vloc_lr``，threads 轨）。
 
 〔wave-22/B5a（机制 G 两段式第二段）〕：``kb`` 的 ``box_uniform`` threads 数值段按新数据流重建并
-重基线；``box_spherical`` threads 轨因 B2a/B4 无球格点 ψ 上盒缓存原语而**阻塞停报**（分支显式
-``NotImplementedError``）。``vloc_sr``/``vloc_lr`` 数值段归 B5b（本文件只保留守卫负例）。
+重基线；``box_spherical`` threads 轨随后按 **B5a-sph** 重建（球格点 stencil S2 表 + 球格点求积；
+详测见 ``test_box_spherical_act.py`` / ``test_box_spherical_stencil.py``，本文件保留 setup 描述符与
+守卫段）。``vloc_sr``/``vloc_lr`` 数值段归 B5b（本文件只保留守卫负例）。
 
 覆盖：
 
@@ -15,8 +16,8 @@
    ``box_spherical_points`` / ``weights`` 与 W3 ``build_spherical_grid`` 独立重算逐位一致。
 4. **分支闭合表逐支负例**：非 Γ 点 / 非正交胞 → ``ValueError`` 指路非小盒路线；缺盒槽 /
    positions 指纹不符 → ``RuntimeError`` 指路 ``allocate_boxes``；缺盒缓存 → 指路
-   ``init_box_cache``；球格点未 setup / 半 setup → 显式报错；球格点 threads act 阻塞显式
-   ``NotImplementedError``；GPU 轨在 add 边界按 ``tracks`` 显式拒绝（禁静默降级）。
+   ``init_box_cache``；球格点未 setup / 半 setup → 显式报错；GPU 轨在 add 边界按 ``tracks``
+   显式拒绝（禁静默降级）。
 """
 
 from __future__ import annotations
@@ -453,20 +454,21 @@ def test_kb_box_uniform_s2_route_and_offnode_spline_branch(si_upf, monkeypatch) 
         shifted.session.clean()
 
 
-def test_kb_box_uniform_requires_box_cache_and_spherical_threads_blocked(si_upf) -> None:
-    """缺盒缓存 ⇒ 指路 ``init_box_cache``；球格点 threads act 阻塞显式 ``NotImplementedError``。"""
+def test_kb_box_uniform_requires_box_cache_and_spherical_act_runs(si_upf) -> None:
+    """缺盒缓存 ⇒ 指路 ``init_box_cache``；球格点 threads act 已重建（B5a-sph，不再阻塞）。"""
     case = _kb_problem(_synthetic_bag(si_upf), orders=None, cache=False)
     try:
         with pytest.raises(RuntimeError, match="init_box_cache"):
             _kb_box_act(case, "box_uniform")
     finally:
         case.session.clean()
-    blocked = _kb_problem(_synthetic_bag(si_upf), orders=SPHERICAL_ORDERS)
+    spherical = _kb_problem(si_upf, orders=SPHERICAL_ORDERS)
     try:
-        with pytest.raises(NotImplementedError, match="阻塞"):
-            _kb_box_act(blocked, "box_spherical")
+        out = _kb_box_act(spherical, "box_spherical")
+        assert np.all(np.isfinite(out))
+        assert _relative(out, _kb_reference(spherical)) < 1e-4
     finally:
-        blocked.session.clean()
+        spherical.session.clean()
 
 
 

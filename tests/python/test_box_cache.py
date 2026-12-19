@@ -263,6 +263,8 @@ def test_s2_beta_y_uniform_and_vsr_match_python_reference(si_upf: dict) -> None:
             "short_values": "box_short_values",
             "upload_weights": "box_upload_weights",
             "upload_offsets": "box_upload_offsets",
+            "spherical_upload_weights": "spherical_upload_weights",
+            "spherical_upload_offsets": "spherical_upload_offsets",
         }
     finally:
         session.close()

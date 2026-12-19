@@ -1212,6 +1212,59 @@ void expose_binding(py::module_& scope) {
                 return double_flat(std::move(self), context.box_upload_offsets());
             },
             "上盒 stencil 节点偏移（(Σnb·64,) f64 精确整数语义 = W2 pad+wrap 表 C-order 偏移），只读视图。")
+        // ---- wave-22/B5a-sph（ADR-0064 D6.5）：球格点 stencil S2 表（kb box_spherical 上盒）----
+        .def(
+            "spherical_upload_weights",
+            [](py::object self) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.box_cache_ready(), "spherical_upload_weights");
+                return double_flat(std::move(self), context.spherical_upload_weights());
+            },
+            "球格点 stencil 权（(S·64,)，S = Σ_b npoint_sph_{κ(b)}；每点 64 项；列序同 "
+            "build_interpolation_stencil），只读视图（可写零拷贝视图用于数据面写回）。")
+        .def(
+            "spherical_upload_offsets",
+            [](py::object self) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.box_cache_ready(), "spherical_upload_offsets");
+                return double_flat(std::move(self), context.spherical_upload_offsets());
+            },
+            "球格点 stencil 节点偏移（(S·64,) f64 精确整数语义 = W2 pad+wrap 表 C-order 偏移），"
+            "只读视图（可写零拷贝视图用于数据面写回）。")
+        .def_property_readonly("spherical_stencil_points",
+                               &CpuCalculationContext::spherical_stencil_points,
+                               "球格点 stencil 点数 S（= Σ_b npoint_sph_{κ(b)}；未 setup 球格点 ⇒ 0）。")
+        .def(
+            "upload_grid_to_spherical",
+            [](CpuCalculationContext& context, py::handle grid_values,
+               std::size_t nbands) -> py::array_t<Complex> {
+                require_ready(context.box_cache_ready(), "upload_grid_to_spherical");
+                require_ready(context.box_spherical_ready(), "upload_grid_to_spherical");
+                const std::size_t total = context.spherical_stencil_points();
+                const std::size_t grid_points =
+                    (context.box_grid_refine() * context.ngrid_x()) *
+                    (context.box_grid_refine() * context.ngrid_y()) *
+                    (context.box_grid_refine() * context.ngrid_z());
+                py::array grid_array =
+                    checked_array(grid_values, py::dtype::of<Complex>(), "grid_values");
+                if (static_cast<std::size_t>(grid_array.size()) != nbands * grid_points) {
+                    throw py::value_error("grid_values 元素数须为 nbands·prod(grid_shape)");
+                }
+                py::array_t<Complex> results = zeroed_matrix<Complex>(nbands, total);
+                {
+                    py::gil_scoped_release release;
+                    context.upload_grid_to_spherical(
+                        std::span<const Complex>(static_cast<const Complex*>(grid_array.data()),
+                                                 nbands * grid_points),
+                        nbands,
+                        std::span<Complex>(results.mutable_data(), nbands * total));
+                }
+                return results;
+            },
+            py::arg("grid_values"), py::arg("nbands"),
+            "threads 轨球格点 U3 上盒稀疏乘：网格场 (nbands, prod(stencil_grid)) complex128 → 新分配"
+            "球格点值 (nbands, Σ_b npoint_sph_{κ(b)}) complex128（消费驻留球格点 stencil S2 表；"
+            "重复 act 零重建）。")
         // ---- wave-21/E4（ADR-0062 K2）：球格点求积表驻留槽（points + weights 两张 f64 表）----
         .def(
             "prepare_box_spherical",

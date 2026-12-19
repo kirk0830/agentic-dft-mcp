@@ -116,6 +116,13 @@ FIELDS: dict[str, FieldSpec] = {
     "box_short_values": FieldSpec(ops.FIELD_BOX_SHORT_VALUES, REPLICATED, np.float64),
     "box_upload_weights": FieldSpec(ops.FIELD_BOX_UPLOAD_WEIGHTS, REPLICATED, np.float64),
     "box_upload_offsets": FieldSpec(ops.FIELD_BOX_UPLOAD_OFFSETS, REPLICATED, np.float64),
+    # ---- wave-22/B5a-sph（ADR-0064 D6.5）：球格点 stencil S2 表两场（f64；无索引槽；replicated）--
+    "spherical_upload_weights": FieldSpec(
+        ops.FIELD_SPHERICAL_UPLOAD_WEIGHTS, REPLICATED, np.float64
+    ),
+    "spherical_upload_offsets": FieldSpec(
+        ops.FIELD_SPHERICAL_UPLOAD_OFFSETS, REPLICATED, np.float64
+    ),
     # ---- wave-22/B2b（ADR-0064 D6.4/D6.5）：vloc_lr_g（density G 行）+ psinkr（density slab）----
     "vloc_lr_g": FieldSpec(ops.FIELD_VLOC_LR_G, DENSITY, np.complex128),
     "psinkr": FieldSpec(ops.FIELD_PSINKR, SLAB, np.complex128),

@@ -375,6 +375,22 @@ FIELDS: dict[str, FieldSpec] = {
            normalization="f64 精确保存整数语义（< 2^53）；pad+wrap 表每轴 ngrid+1 节点",
            layout="(Σnb·64,) 逐点 64 项（与 box_upload_weights 同列序）",
            backends=frozenset({THREADS, MPI})),
+        # wave-22/B5a-sph（ADR-0064 D6.5）：球格点 stencil S2 表两场（kb box_spherical 的 ψ 上盒；
+        # 球格点绝对坐标 center+r·dir；同一 build_interpolation_stencil / 同一 stencil 网格）。
+        _f("spherical_upload_weights", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE,
+           "dimensionless", "boxes", "W_sph_stencil",
+           "球格点 stencil 权（球格点绝对坐标上的 64 Hermite 权；逐盒取该盒物种球格点切片）",
+           ("init_box_cache", "inspect_field"), pushable=True,
+           normalization="与 box_upload_weights 同一 Hermite 基/列序 k = node_slot·8 + table_index",
+           layout="(S·64,) 逐点 64 项（S = Σ_b npoint_sph_{κ(b)}；点序 = 球格点物种表原序）",
+           backends=frozenset({THREADS, MPI})),
+        _f("spherical_upload_offsets", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE,
+           "dimensionless", "boxes", "node_off_sph",
+           "球格点 stencil 节点偏移（W2 pad+wrap 表 C-order 偏移，含周期 wrap）",
+           ("init_box_cache", "inspect_field"), pushable=True,
+           normalization="f64 精确保存整数语义（< 2^53）；pad+wrap 表每轴 ngrid+1 节点",
+           layout="(S·64,) 逐点 64 项（与 spherical_upload_weights 同列序）",
+           backends=frozenset({THREADS, MPI})),
         # wave-21/E4（ADR-0062 K2）：球格点求积两表（box_spherical 策略；setup 期 W3
         # build_spherical_grid 一次构造并下推驻留，r² 体积元在权重里）。
         _f("box_spherical_points", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "Bohr",

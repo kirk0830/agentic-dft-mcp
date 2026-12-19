@@ -399,6 +399,9 @@ def test_mpi_box_cache_wire_constants_and_schemas() -> None:
     assert ops.FIELD_BOX_SHORT_VALUES == 0x0040
     assert ops.FIELD_BOX_UPLOAD_WEIGHTS == 0x0041
     assert ops.FIELD_BOX_UPLOAD_OFFSETS == 0x0042
+    # wave-22/B5a-sph：球格点 stencil S2 表两场（纯追加；同 OP_PREPARE_BOX_CACHE 驻留构建）。
+    assert ops.FIELD_SPHERICAL_UPLOAD_WEIGHTS == 0x0045
+    assert ops.FIELD_SPHERICAL_UPLOAD_OFFSETS == 0x0046
     assert ops.VERSION == 3
     assert ops.REQUEST_SCHEMA[ops.OP_PREPARE_BOX_CACHE] == (
         ops.ARRAY,
@@ -444,3 +447,53 @@ def test_mpi_box_coupling_descriptor_parity_and_act_points_to_b6(ranks: int) -> 
             accumulate_boxes_to_grid(session, box_values, 1, grid)
         with pytest.raises(NotImplementedError, match="B6"):
             session.accumulate_boxes_to_grid(box_values, 1, grid)
+
+
+# ---- wave-22/B5a-sph：球格点 stencil S2 表真 MPI 轨（驻留侧同源构建，wire 零变更）----------
+
+
+def _serial_spherical_stencil() -> tuple[np.ndarray, np.ndarray, dict]:
+    """球格点 stencil 两表 + 描述符串行参考（threads 轨同 C++ 代码路径）。"""
+    from adm.session import init_box_cache  # noqa: PLC0415
+
+    session = Session()
+    try:
+        upf = _prepare_pwproj(session)
+        session.allocate_boxes(
+            np.array([RC]), eta=15.0, spherical_radial_order=6, spherical_angular_order=7
+        )
+        init_box_cache(session, [upf])
+        return (
+            np.array(session.spherical_upload_weights(), copy=True),
+            np.array(session.spherical_upload_offsets(), copy=True),
+            session.box_cache_descriptor(),
+        )
+    finally:
+        session.close()
+
+
+@pytest.mark.parametrize("ranks", [1, 2, 4])
+def test_mpi_box_spherical_stencil_tables_match_serial_bitwise(ranks: int) -> None:
+    """1/2/4 rank：球格点 stencil S2 表随既有 ``OP_PREPARE_BOX_CACHE`` 在驻留侧同源构建；
+    两场读回对串行参考**逐位** + 描述符新标量跨轨一致（wire 纯追加、无新 op/READY）。"""
+    from adm.session import init_box_cache  # noqa: PLC0415
+
+    expected_weights, expected_offsets, expected_descriptor = _serial_spherical_stencil()
+    assert expected_weights.size == expected_descriptor["spherical_stencil_entry_count"]
+    with _mpi_session(ranks) as session:
+        upf = _prepare_pwproj(session)
+        session.allocate_boxes(
+            np.array([RC]), eta=15.0, spherical_radial_order=6, spherical_angular_order=7
+        )
+        init_box_cache(session, [upf])
+        descriptor = session.box_cache_descriptor()
+        for key in ("spherical_stencil_point_counts", "spherical_stencil_point_offsets",
+                    "spherical_stencil_entry_count", "spherical_cache_bytes"):
+            assert descriptor[key] == expected_descriptor[key], key
+        assert session.spherical_upload_weights().tobytes() == expected_weights.tobytes()
+        assert session.spherical_upload_offsets().tobytes() == expected_offsets.tobytes()
+        # 显式数据访问：写回后 FETCH 读回逐位一致（不触发重构建）。
+        original = session.spherical_upload_weights().copy()
+        session.push_spherical_upload_weights(original * 0.5)
+        assert session.spherical_upload_weights().tobytes() == (original * 0.5).tobytes()
+        session.push_spherical_upload_weights(original)

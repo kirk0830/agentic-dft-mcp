@@ -306,6 +306,14 @@ inline constexpr std::uint16_t FIELD_BOX_UPLOAD_OFFSETS = 0x0042u;
 //: 就绪 = `context.psinkr_ready()`；SLAB 归并口径；PUSH 写回须先 ensure）。
 inline constexpr std::uint16_t FIELD_VLOC_LR_G = 0x0043u;
 inline constexpr std::uint16_t FIELD_PSINKR = 0x0044u;
+//: wave-22/B5a-sph（ADR-0064 D6.5）：球格点 stencil S2 表两场（f64；无索引槽 `ik = -1`；
+//: 各 rank 同值 replicated；由既有 `OP_PREPARE_BOX_CACHE` 在驻留侧同批构建，就绪 =
+//: `READY_BOX_CACHE`；**纯追加，不 bump `RPC_VERSION`**）。
+//: `FIELD_SPHERICAL_UPLOAD_WEIGHTS` / `FIELD_SPHERICAL_UPLOAD_OFFSETS` = kb 球格点
+//: ψ 上盒 stencil (S·64,)（S = Σ_b npoint_sph_{κ(b)}；球格点绝对坐标 center+r·dir；偏移 f64
+//: 精确保存整数语义 = W2 pad+wrap 表 C-order 偏移；同函数 `build_interpolation_stencil`）。
+inline constexpr std::uint16_t FIELD_SPHERICAL_UPLOAD_WEIGHTS = 0x0045u;
+inline constexpr std::uint16_t FIELD_SPHERICAL_UPLOAD_OFFSETS = 0x0046u;
 
 //: 回复 op：请求 op | REPLY_BIT。
 constexpr std::uint32_t reply_op(std::uint32_t op) noexcept {

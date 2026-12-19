@@ -290,6 +290,53 @@ TEST(BoxCouplingTest, UploadMatchesManualHermiteStencilAndAdjointHolds) {
     EXPECT_LE(relative_gap(first, second), 1e-12);
 }
 
+TEST(BoxCouplingTest, UploadPointsFromGridMatchesStackedStencilAndRejectsInvalid) {
+    // wave-22/B5a-sph：`upload_points_from_grid`（显式目标点数；球格点 stencil 消费的通用 U3 核）
+    // 与 `upload_boxes_from_grid` **同一核**（单一实现）——同表同输入下逐位一致；非法入参显式拒绝。
+    const std::size_t size_x = 5U;
+    const std::size_t size_y = 6U;
+    const std::size_t size_z = 7U;
+    const std::size_t grid_points = size_x * size_y * size_z;
+    const std::array<double, 9> cell = make_cell(4.0);
+    const PointCloud targets = make_target_points(0xB430ULL);
+    std::vector<double> weights(64U * targets.count, 0.0);
+    std::vector<std::int64_t> offsets(64U * targets.count, -1);
+    adm::build_interpolation_stencil(targets.cartesian, targets.count, size_x, size_y, size_z, cell,
+                                     weights, offsets);
+    const std::vector<double> origins = {0.0, 0.0, 0.0, 1.0, 2.0, 3.0};
+    const std::vector<double> spacings = {1.0, 1.0, 1.0, 1.0, 1.0, 1.0};
+    const std::vector<double> shapes = {12.0, 1.0, 1.0, 10.0, 1.0, 1.0};
+    const std::vector<std::size_t> box_offsets = {0U, 12U, 22U};
+    const adm::BoxGridSpec grids = make_box_spec(origins, spacings, shapes, box_offsets);
+    const std::array<std::size_t, 3> grid_shape = {size_x, size_y, size_z};
+    const std::size_t nbands = 2U;
+    const std::vector<Complex> grid = random_complex(nbands * grid_points, 0xB431ULL);
+    std::vector<Complex> uploaded_boxes(nbands * targets.count, Complex{});
+    std::vector<Complex> uploaded_points(nbands * targets.count, Complex{});
+    adm::upload_boxes_from_grid(grids, grid_shape, weights, offsets, grid, nbands, uploaded_boxes);
+    adm::upload_points_from_grid(grid_shape, targets.count, weights, offsets, grid, nbands,
+                                 uploaded_points);
+    for (std::size_t index = 0; index < uploaded_points.size(); ++index) {
+        EXPECT_TRUE(bitwise_equal(uploaded_points[index], uploaded_boxes[index]))
+            << "index=" << index;
+    }
+    // 非法入参：目标点数与表长不符 / grid_values 长不符；空批 no-op。
+    const std::size_t short_points = targets.count - 1;
+    std::vector<Complex> short_values(nbands * short_points, Complex{});
+    EXPECT_THROW(adm::upload_points_from_grid(grid_shape, targets.count, weights, offsets, grid,
+                                              nbands, short_values),
+                 std::invalid_argument);
+    std::vector<Complex> long_grid(grid_points + 1, Complex{});
+    EXPECT_THROW(adm::upload_points_from_grid(grid_shape, targets.count, weights, offsets, long_grid,
+                                              nbands, uploaded_points),
+                 std::invalid_argument);
+    std::vector<Complex> empty_grid;
+    std::vector<Complex> empty_points;
+    EXPECT_NO_THROW(adm::upload_points_from_grid(grid_shape, 0U, std::span<const double>(),
+                                                 std::span<const std::int64_t>(), empty_grid, 0U,
+                                                 empty_points));
+}
+
 TEST(BoxCouplingTest, SelectionStencilAccumulateIsBitwiseScatterAddWithWrapFold) {
     // s=1 语义（节点选择 stencil）：accumulate 与直接 scatter-add 逐位一致；含 pad+wrap 端点折叠。
     const std::size_t size_x = 4U;

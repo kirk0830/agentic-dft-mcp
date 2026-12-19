@@ -161,6 +161,21 @@ void upload_boxes_from_grid(const BoxGridSpec& grids, std::span<const std::size_
                             std::span<const std::complex<double>> grid_values, std::size_t nbands,
                             std::span<std::complex<double>> box_values);
 
+// 通用 U3 上盒稀疏乘（显式目标点数 `point_count`）：网格场 (nbands, prod(grid_shape))
+// complex128 → 目标点值 (nbands, point_count) complex128。**与 `upload_boxes_from_grid` 同一核**
+// （单一实现；消费口径完全相同：weights[p·64+k]·table[k%8][offsets[p·64+k]]，k 升序；Hermite
+// 表 = CubicSpline3D NOT_A_KNOT，每带每分量一张）——差别只在目标点数由调用方显式给出，不由
+// `BoxGridSpec` 导出。用途：目标点集不是盒自有格点（wave-22/B5a-sph 球格点 stencil 表：点数 =
+// Σ_b npoint_sph_{κ(b)}，与 Σnb 不同）。stencil 网格形状仍是 s 倍过采样网格（
+// build_interpolation_stencil 口径；B5a-sph = refine·全局网格）。权重/偏移/输出由调用方持有
+// （借用 span）；偏移须落在 pad+wrap 表内。空批（nbands==0 或 point_count==0）no-op；
+// 长度/形状/偏移越界 `std::invalid_argument`（本地核，无 MPI 通信）。
+void upload_points_from_grid(std::span<const std::size_t> grid_shape, std::size_t point_count,
+                             std::span<const double> stencil_weights,
+                             std::span<const std::int64_t> stencil_offsets,
+                             std::span<const std::complex<double>> grid_values, std::size_t nbands,
+                             std::span<std::complex<double>> point_values);
+
 // 返回耦合（C3，ADR-0064 D6.2 用户选定）：上盒算子链的**真离散伴随** Wᵀ = Pᵀ ∘ Dᵀ ∘ Eᵀ ——
 //   Eᵀ stencil 转置 scatter（8 张 Hermite 表梯度）→ Dᵀ Hermite 表构建的伴随（沿轴节点导数
 //   算子的精确转置，含 NOT_A_KNOT 边界与 pad 端点；与 CubicSpline3D 共享同一三对角系统装配）
