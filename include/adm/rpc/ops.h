@@ -86,6 +86,15 @@ inline constexpr std::uint32_t OP_PREPARE_BOX_CACHE = 0x0133u;
 //: （累计构建计数，同 key 跳过重算）。守卫 = SETUP + PREPARE_POTENTIAL + PREPARE_FORCES +
 //: PREPARE_BOX_CACHE；wire 纯追加、不 bump `RPC_VERSION`。
 inline constexpr std::uint32_t OP_PREPARE_VLOC_LR = 0x0134u;
+//: wave-22/B3（ADR-0064 D6.3/D6.5）：盒局域 FFT / NUFFT 核驻留句柄备料（调 `prepare_box_fft` /
+//: `prepare_box_spectral`；驻留侧就地构建、纯标量载荷 + 小元数据回复，无 host 大数组下行）。
+//: `OP_PREPARE_BOX_FFT`：payload = `key` u64；回复 = `(plan_build_count, plan_bytes)` u64 两
+//: 字段（同 key 跳过重建）。`OP_PREPARE_BOX_SPECTRAL`：payload = `(kernel_width u32, key u64)`；
+//: 回复 = `(window_build_count, window_bytes, plan_bytes)` u64 + `padded_shapes` int64 ARRAY
+//: `(nbox, 3)`。守卫 = SETUP + PREPARE_BOXES；plan/窗表是不透明 C++ 对象不进 Field 数据面；
+//: wire 纯追加、不 bump `RPC_VERSION`。
+inline constexpr std::uint32_t OP_PREPARE_BOX_FFT = 0x0135u;
+inline constexpr std::uint32_t OP_PREPARE_BOX_SPECTRAL = 0x0136u;
 
 // ---- 服务端原语（0x02xx）：数值热点 + 序列打包 + 纯通信交换 -------------------------
 // 段语义裁定（ADR-0060 D7，wave-21/R1）：0x02xx 是**不经 FETCH/PUSH 场数据平面、直读驻留
@@ -190,6 +199,10 @@ inline constexpr std::uint32_t READY_BOX_CACHE = 1u << 11;
 inline constexpr std::uint32_t READY_VLOC_LR = 1u << 12;
 //: psinkr 惰性块就绪（已 ensure 且标签未失效；wave-22/B2b 纯追加：位宽不变、schema 不变）。
 inline constexpr std::uint32_t READY_PSINKR = 1u << 13;
+//: 盒局域 FFT plan 缓存 / NUFFT 窗表就绪（`OP_PREPARE_BOX_FFT` / `OP_PREPARE_BOX_SPECTRAL`
+//: 之后；wave-22/B3 纯追加：位宽不变、schema 不变）。
+inline constexpr std::uint32_t READY_BOX_FFT = 1u << 14;
+inline constexpr std::uint32_t READY_BOX_SPECTRAL = 1u << 15;
 
 // ---- 驻留场 id（FETCH_FIELD/PUSH_FIELD 指称，数据本身不跨界；ADR-0041 D3） --------
 inline constexpr std::uint16_t FIELD_EVALS = 0x0001u;

@@ -1238,6 +1238,9 @@ void dispatch_fetch_metadata(CpuCalculationContext& context, std::uint32_t& repl
     // wave-22/B2b：长程局域势 G 表 + psinkr 惰性块就绪位（纯追加位，schema 不变）。
     ready_mask |= context.vloc_lr_ready() ? READY_VLOC_LR : 0u;
     ready_mask |= context.psinkr_ready() ? READY_PSINKR : 0u;
+    // wave-22/B3：盒局域 FFT plan 缓存 / NUFFT 窗表就绪位（纯追加位，schema 不变）。
+    ready_mask |= context.box_fft_ready() ? READY_BOX_FFT : 0u;
+    ready_mask |= context.box_spectral_ready() ? READY_BOX_SPECTRAL : 0u;
     const std::array<FieldValue, 15> reply{
         uint32_field(context.ngrid_x()), uint32_field(context.ngrid_y()),
         uint32_field(context.ngrid_z()), float64_field(context.volume()),

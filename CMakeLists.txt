@@ -107,6 +107,8 @@ add_library(adm_kernel
   src/pw/hpsi.cpp
   src/pw/box_quadrature.cpp
   src/pw/box_cache.cpp
+  src/pw/box_fft.cpp
+  src/pw/box_spectral.cpp
   src/pw/grid_interpolate.cpp
   src/pw/spectral_sum.cpp
   src/fft/fft_transpose.cpp

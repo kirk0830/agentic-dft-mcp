@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <fftw3.h>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -12,6 +13,8 @@
 #include "adm/math/cubic_spline.h"
 #include "adm/parallel/communication_domain.h"
 #include "adm/parallel/fft_grid_rank_partition.h"
+#include "adm/pw/box_fft.h"
+#include "adm/pw/box_spectral.h"
 #include "adm/pw/planewave_parallel_mapping.h"
 
 // T010（docs/design/type-register.md）：绑定层驻留资源 ownership scope（ADR-0039 D2/D3）。
@@ -506,7 +509,54 @@ public:
     std::span<std::complex<double>> vloc_lr_g() noexcept;
     std::span<const std::complex<double>> vloc_lr_g() const noexcept;
 
+    // ---- wave-22/B3（ADR-0064 D6.3/D6.5）：盒局域 FFT / NUFFT 核驻留句柄与 act 原语 ----
+    // 句柄归本 context（setup prepare 一次；几何声明/表改写随槽作废，禁静默重建）：
+    //   - prepare_box_fft：按驻留盒自有格点四表（box_grid_origin/spacing/shape/offsets）建
+    //     每盒 FFT plan 缓存；`key` 相同且就绪 ⇒ 跳过重建（计量 = box_fft_build_count）。
+    //     返回 (累计 plan 构建计数, plan_bytes)。前置：setup + prepare_boxes。
+    //   - prepare_box_spectral：按同四表 + `kernel_width` 建 KB 窗/去卷积表与 padded 盒 FFT
+    //     计划（per-axis padded ≥ 2w）。`key` 相同且就绪 ⇒ 跳过重建（计量 =
+    //     box_spectral_build_count）。返回 (累计窗表重建计数, window_bytes)。
+    //     前置：setup + prepare_boxes。
+    //   - 失效：setup/clean（release_prepared）与 prepare_boxes（几何重建）均作废两句柄与就绪位；
+    //     计数器单调保留。计划/窗表是不透明 C++ 对象，**不进 Field 数据面**；Python 描述符只留
+    //     标量元数据（nbox / kernel_width / padded shapes / plan_bytes / window_bytes）。
+    //   - act 原语（threads 轨；MPI 盒划分/act 归 B6）：对同一批 resident 几何四表调用
+    //     `adm/pw/box_fft.h` / `box_spectral.h` 的本地核；输出由调用方（Python 绑定）分配。
+    std::pair<std::uint64_t, std::uint64_t> prepare_box_fft(std::uint64_t key);
+    bool box_fft_ready() const noexcept;
+    std::uint64_t box_fft_build_count() const noexcept;
+    std::uint64_t box_fft_plan_bytes() const noexcept;
+    std::size_t box_fft_worker_count() const noexcept;
+    std::pair<std::uint64_t, std::uint64_t> prepare_box_spectral(std::size_t kernel_width,
+                                                                 std::uint64_t key);
+    bool box_spectral_ready() const noexcept;
+    std::uint64_t box_spectral_build_count() const noexcept;
+    std::uint64_t box_spectral_window_bytes() const noexcept;
+    std::uint64_t box_spectral_plan_bytes() const noexcept;
+    std::size_t box_spectral_kernel_width() const noexcept;
+    std::span<const std::size_t> box_spectral_padded_shapes() const noexcept;
+    void box_fft_to_g(std::span<const double> values, std::size_t nbands,
+                      std::span<std::complex<double>> coeff);
+    void box_fft_to_g(std::span<const std::complex<double>> values, std::size_t nbands,
+                      std::span<std::complex<double>> coeff);
+    void box_fft_to_boxes(std::span<const std::complex<double>> coeff, std::size_t nbands,
+                            std::span<double> values);
+    void box_fft_to_boxes(std::span<const std::complex<double>> coeff, std::size_t nbands,
+                            std::span<std::complex<double>> values);
+    void box_spectral_spread(std::span<const std::complex<double>> coefficients,
+                             std::size_t nbands, std::size_t ng,
+                             std::span<const double> g_vectors,
+                             std::span<std::complex<double>> values);
+    void box_spectral_gather(std::span<const std::complex<double>> values, std::size_t nbands,
+                             std::size_t ng, std::span<const double> g_vectors,
+                             std::span<std::complex<double>> coefficients);
+
 private:
+    //: 盒局域 FFT/NUFFT 句柄作废（setup/clean/prepare_boxes；计数器保留）。
+    void invalidate_box_transforms() noexcept;
+    //: 当前驻留盒自有格点四表的借用视图（仅 boxes_ready_ 时有效）。
+    BoxGridSpec resident_box_geometry() const;
     // 释放 T3a A/B 组（setup 重建/clean 时）；标志复位，故 prepare 须重跑。
     void release_prepared() noexcept;
     // 本 rank 的 max_ik ng_w(ik)（纯读 maps_wave_）。
@@ -721,6 +771,20 @@ private:
     bool vloc_lr_ready_ = false;
     std::uint64_t vloc_lr_key_ = 0U;
     std::uint64_t vloc_lr_build_count_ = 0U;
+    // wave-22/B3：盒局域 FFT / NUFFT 驻留句柄与计量（计数器单调累计，不随 release 归零）。
+    std::optional<BoxFft> box_fft_;
+    std::optional<BoxSpectral> box_spectral_;
+    bool box_fft_ready_ = false;
+    bool box_spectral_ready_ = false;
+    std::uint64_t box_fft_key_ = 0U;
+    std::uint64_t box_spectral_key_ = 0U;
+    std::uint64_t box_fft_build_count_ = 0U;
+    std::uint64_t box_spectral_build_count_ = 0U;
+    std::uint64_t box_fft_plan_bytes_ = 0U;
+    std::uint64_t box_spectral_window_bytes_ = 0U;
+    std::uint64_t box_spectral_plan_bytes_ = 0U;
+    std::size_t box_spectral_kernel_width_ = 0U;
+    std::vector<std::size_t> box_spectral_padded_shapes_;
     // wave-22/B2b：psinkr 惰性驻留块（prepare_eigensolve 定尺 slab_count；标签 (ik, iband,
     // wfc_version) 相同则零 iFFT）。计数器单调累计（不随 release 归零）。
     Buffer<std::complex<double>> psinkr_;

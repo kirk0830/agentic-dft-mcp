@@ -1461,6 +1461,214 @@ void expose_binding(py::module_& scope) {
             },
             "长程局域势 G 表（density 倒空间行序，一维 complex128，零拷贝驻留可写视图）。");
 
+    // ---- wave-22/B3（ADR-0064 D6.3/D6.5）：盒局域 FFT / NUFFT 驻留句柄 + act 原语 ----
+    wrapper
+        .def(
+            "prepare_box_fft",
+            [](CpuCalculationContext& context, std::uint64_t key) -> py::tuple {
+                require_setup(context, "prepare_box_fft");
+                require_ready(context.boxes_ready(), "prepare_box_fft");
+                std::pair<std::uint64_t, std::uint64_t> result{0U, 0U};
+                {
+                    py::gil_scoped_release release;
+                    result = context.prepare_box_fft(key);
+                }
+                return py::make_tuple(result.first, result.second);
+            },
+            py::arg("key"),
+            "setup 链一次构建并驻留盒局域 FFT plan 缓存（按驻留盒自有格点四表）。key 相同且就绪 ⇒\n"
+            "跳过重建（同值不重建）；返回 (累计 plan 构建计数, plan_bytes)。前置：setup + prepare_boxes。")
+        .def_property_readonly("box_fft_ready", &CpuCalculationContext::box_fft_ready,
+                               "盒局域 FFT plan 缓存是否就绪（prepare_box_fft 之后且未失效）。")
+        .def_property_readonly("box_fft_build_count",
+                               &CpuCalculationContext::box_fft_build_count,
+                               "盒局域 FFT plan 累计构建计数（每次实际重建 +box_count）。")
+        .def_property_readonly("box_fft_plan_bytes", &CpuCalculationContext::box_fft_plan_bytes,
+                               "盒局域 FFT plan 缓存字节数。")
+        .def_property_readonly("box_fft_worker_count", &CpuCalculationContext::box_fft_worker_count,
+                               "盒局域 FFT plan 缓存 worker 副本数。")
+        .def(
+            "prepare_box_spectral",
+            [](py::object self, std::size_t kernel_width, std::uint64_t key) -> py::tuple {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_setup(context, "prepare_box_spectral");
+                require_ready(context.boxes_ready(), "prepare_box_spectral");
+                std::pair<std::uint64_t, std::uint64_t> result{0U, 0U};
+                {
+                    py::gil_scoped_release release;
+                    result = context.prepare_box_spectral(kernel_width, key);
+                }
+                const std::span<const std::size_t> shapes = context.box_spectral_padded_shapes();
+                const std::size_t box_count = context.boxes_count();
+                py::array_t<std::int64_t> padded(
+                    std::vector<py::ssize_t>{static_cast<py::ssize_t>(box_count), 3});
+                std::int64_t* values = padded.mutable_data();
+                for (std::size_t index = 0; index < shapes.size(); ++index) {
+                    values[index] = static_cast<std::int64_t>(shapes[index]);
+                }
+                return py::make_tuple(result.first, result.second,
+                                      context.box_spectral_plan_bytes(), padded);
+            },
+            py::arg("kernel_width"), py::arg("key"),
+            "setup 链一次构建并驻留盒局域 NUFFT 句柄（KB 窗值表 + 每盒去卷积表 + padded 盒 FFT\n"
+            "计划；每轴 padded = max(2·n_a, 2·w) ≥ 2w）。key+width 相同且就绪 ⇒ 跳过重建。返回\n"
+            "(累计窗表构建计数, window_bytes, plan_bytes, padded_shapes (box_count,3) int64)。")
+        .def_property_readonly("box_spectral_ready", &CpuCalculationContext::box_spectral_ready,
+                               "盒局域 NUFFT 句柄是否就绪（prepare_box_spectral 之后且未失效）。")
+        .def_property_readonly("box_spectral_build_count",
+                               &CpuCalculationContext::box_spectral_build_count,
+                               "NUFFT 窗表累计构建计数（每次实际重建 +1）。")
+        .def_property_readonly("box_spectral_window_bytes",
+                               &CpuCalculationContext::box_spectral_window_bytes,
+                               "NUFFT 窗表 + 去卷积/索引表 + 暂存字节数。")
+        .def_property_readonly("box_spectral_plan_bytes",
+                               &CpuCalculationContext::box_spectral_plan_bytes,
+                               "NUFFT 内部 padded 盒 FFT plan 缓存字节数。")
+        .def_property_readonly("box_spectral_kernel_width",
+                               &CpuCalculationContext::box_spectral_kernel_width,
+                               "NUFFT 声明的 kernel_width。")
+        .def_property_readonly(
+            "box_spectral_padded_shapes",
+            [](py::object self) {
+                const CpuCalculationContext& context = self.cast<const CpuCalculationContext&>();
+                require_ready(context.box_spectral_ready(), "box_spectral_padded_shapes");
+                const std::span<const std::size_t> shapes = context.box_spectral_padded_shapes();
+                const std::size_t box_count = context.boxes_count();
+                py::array_t<std::int64_t> padded(
+                    std::vector<py::ssize_t>{static_cast<py::ssize_t>(box_count), 3});
+                std::int64_t* values = padded.mutable_data();
+                for (std::size_t index = 0; index < shapes.size(); ++index) {
+                    values[index] = static_cast<std::int64_t>(shapes[index]);
+                }
+                return padded;
+            },
+            "NUFFT 每盒 padded 形状 (box_count, 3) int64（>0 时须先 prepare_box_spectral）。")
+        .def(
+            "box_fft_to_g",
+            [](CpuCalculationContext& context, py::handle values, std::size_t nbands) -> py::array_t<Complex> {
+                require_ready(context.box_fft_ready(), "box_fft_to_g");
+                const std::size_t total = context.box_grid_offsets().back();
+                if (!py::isinstance<py::array>(values)) {
+                    throw py::type_error("values 必须是 numpy 数组");
+                }
+                const py::array input_array = py::reinterpret_borrow<py::array>(values);
+                const bool complex_input = input_array.dtype().is(py::dtype::of<Complex>());
+                if (!complex_input && !input_array.dtype().is(py::dtype::of<double>())) {
+                    throw py::type_error("values 的 dtype 必须是 float64 或 complex128");
+                }
+                py::array array = complex_input
+                                      ? checked_array(values, py::dtype::of<Complex>(), "values")
+                                      : checked_array(values, py::dtype::of<double>(), "values");
+                if (static_cast<std::size_t>(array.size()) != nbands * total) {
+                    throw py::value_error("values 元素数须为 nbands·Σnb");
+                }
+                py::array_t<Complex> results = zeroed_matrix<Complex>(nbands, total);
+                {
+                    py::gil_scoped_release release;
+                    if (complex_input) {
+                        context.box_fft_to_g(
+                            std::span<const Complex>(static_cast<const Complex*>(array.data()),
+                                                     nbands * total),
+                            nbands,
+                            std::span<Complex>(results.mutable_data(), nbands * total));
+                    } else {
+                        context.box_fft_to_g(
+                            std::span<const double>(static_cast<const double*>(array.data()),
+                                                    nbands * total),
+                            nbands,
+                            std::span<Complex>(results.mutable_data(), nbands * total));
+                    }
+                }
+                return results;
+            },
+            py::arg("values"), py::arg("nbands"),
+            "threads 轨盒 FFT（正）：驻留几何四表 + 驻留 plan 句柄；values (nbands, Σnb) float64/"
+            "complex128 → 新分配 complex128 (nbands, Σnb)；重复 act 零 plan 重建。")
+        .def(
+            "box_fft_to_boxes",
+            [](CpuCalculationContext& context, py::handle coeff, std::size_t nbands) -> py::array_t<Complex> {
+                require_ready(context.box_fft_ready(), "box_fft_to_boxes");
+                const std::size_t total = context.box_grid_offsets().back();
+                py::array array = checked_array(coeff, py::dtype::of<Complex>(), "coeff");
+                if (static_cast<std::size_t>(array.size()) != nbands * total) {
+                    throw py::value_error("coeff 元素数须为 nbands·Σnb");
+                }
+                py::array_t<Complex> results = zeroed_matrix<Complex>(nbands, total);
+                {
+                    py::gil_scoped_release release;
+                    context.box_fft_to_boxes(
+                        std::span<const Complex>(static_cast<const Complex*>(array.data()),
+                                                 nbands * total),
+                        nbands,
+                        std::span<Complex>(results.mutable_data(), nbands * total));
+                }
+                return results;
+            },
+            py::arg("coeff"), py::arg("nbands"),
+            "threads 轨盒 FFT（逆）：coeff (nbands, Σnb) complex128 → 新分配 complex128 (nbands, Σnb)。")
+        .def(
+            "box_spectral_spread",
+            [](CpuCalculationContext& context, py::handle coefficients, std::size_t nbands,
+               std::size_t ng, py::handle g_vectors) -> py::array_t<Complex> {
+                require_ready(context.box_spectral_ready(), "box_spectral_spread");
+                const std::size_t total = context.box_grid_offsets().back();
+                py::array coeff_array =
+                    checked_array(coefficients, py::dtype::of<Complex>(), "coefficients");
+                if (static_cast<std::size_t>(coeff_array.size()) != nbands * ng) {
+                    throw py::value_error("coefficients 元素数须为 nbands·ng");
+                }
+                py::array g_array = checked_array(g_vectors, py::dtype::of<double>(), "g_vectors");
+                if (g_array.ndim() != 2 || g_array.shape(1) != 3 ||
+                    static_cast<std::size_t>(g_array.shape(0)) != ng) {
+                    throw py::value_error("g_vectors 必须是 (ng, 3) 的 float64 数组");
+                }
+                py::array_t<Complex> results = zeroed_matrix<Complex>(nbands, total);
+                {
+                    py::gil_scoped_release release;
+                    context.box_spectral_spread(
+                        std::span<const Complex>(static_cast<const Complex*>(coeff_array.data()),
+                                                 nbands * ng),
+                        nbands, ng,
+                        std::span<const double>(static_cast<const double*>(g_array.data()),
+                                                3U * ng),
+                        std::span<Complex>(results.mutable_data(), nbands * total));
+                }
+                return results;
+            },
+            py::arg("coefficients"), py::arg("nbands"), py::arg("ng"), py::arg("g_vectors"),
+            "threads 轨 type-2 NUFFT：G 系数 (nbands, ng) → 盒点值 (nbands, Σnb)（驻留窗表/plan，"
+            "重复 act 零窗表重建）。")
+        .def(
+            "box_spectral_gather",
+            [](CpuCalculationContext& context, py::handle values, std::size_t nbands,
+               std::size_t ng, py::handle g_vectors) -> py::array_t<Complex> {
+                require_ready(context.box_spectral_ready(), "box_spectral_gather");
+                const std::size_t total = context.box_grid_offsets().back();
+                py::array values_array = checked_array(values, py::dtype::of<Complex>(), "values");
+                if (static_cast<std::size_t>(values_array.size()) != nbands * total) {
+                    throw py::value_error("values 元素数须为 nbands·Σnb");
+                }
+                py::array g_array = checked_array(g_vectors, py::dtype::of<double>(), "g_vectors");
+                if (g_array.ndim() != 2 || g_array.shape(1) != 3 ||
+                    static_cast<std::size_t>(g_array.shape(0)) != ng) {
+                    throw py::value_error("g_vectors 必须是 (ng, 3) 的 float64 数组");
+                }
+                py::array_t<Complex> results = zeroed_matrix<Complex>(nbands, ng);
+                {
+                    py::gil_scoped_release release;
+                    context.box_spectral_gather(
+                        std::span<const Complex>(static_cast<const Complex*>(values_array.data()),
+                                                 nbands * total),
+                        nbands, ng,
+                        std::span<const double>(static_cast<const double*>(g_array.data()),
+                                                3U * ng),
+                        std::span<Complex>(results.mutable_data(), nbands * ng));
+                }
+                return results;
+            },
+            py::arg("values"), py::arg("nbands"), py::arg("ng"), py::arg("g_vectors"),
+            "threads 轨 type-1 NUFFT（spread 离散伴随）：盒值 (nbands, Σnb) → G 系数 (nbands, ng)。");
+
     expose_binding_kernels(wrapper);
     expose_pwproj(scope);
 }

@@ -914,6 +914,19 @@ adm_add_unit_test(short_radial_fourier_test)
 # 本地核（无通信）：MPI 构建下 2 rank 重跑同一逻辑（结果与 rank 数无关）。
 adm_add_unit_test(spectral_sum_test)
 
+# 盒局域 3D FFT 核（wave-22/B3，ADR-0064 D2/D6.3/D6.5）：BoxFft RAII plan 缓存 + 批量
+# fft_boxes_to_g/fft_g_to_boxes（复用 fft_kernel.h 唯一 FFT 机器，禁第二套）。测试侧手写
+# 朴素 3D DFT oracle（正/逆/roundtrip）、double/complex128 双档、空批/负例、同值重 prepare
+# 不重建 + act 零重建计量、重复调用逐位一致 + 摘要行（外部 OMP_NUM_THREADS=1/2/4 子进程
+# 对照）、MPI 构建 2 rank / 真 mpirun 1/2/4 各 rank 本地调用逐位一致（摘要行）。
+adm_add_unit_test(box_fft_test)
+
+# 盒局域 KB 窗 NUFFT 核（wave-22/B3，设计问 2.2 U5 / 问 2.3）：BoxSpectral RAII 窗/去卷积表
+# + spread_g_to_boxes（type-2）/ gather_boxes_to_g（type-1 离散伴随）。oracle = W4
+# spectral_sum（公度 + 非公度 G）；w=8 ≤1e-8、w=12 ≤1e-12 实测硬门；伴随内积恒等式；
+# ng=0/空批/NaN 传播/负例；同值重 prepare 不重建；重复调用逐位一致 + 摘要行。
+adm_add_unit_test(box_spectral_test)
+
 # 小盒策略 act 的 server 侧 RPC 核（wave-21/W5a，ADR-0063 D1/D2）：
 # `OP_BOX_VLOC_SR` 0x0214 / `OP_BOX_VLOC_LR` 0x0215 / `OP_BOX_KB_UNIFORM` 0x0216 /
 # `OP_BOX_KB_SPHERICAL` 0x0217 的独立参照对照（测试侧手写解析势/直接 DFT 与小盒求积参照）+

@@ -47,6 +47,8 @@ import numpy as np
 from adm.rpc import codec, ops
 
 from .._box_cache import BoxCacheOps
+from .._box_fft import BoxFftOps
+from .._box_spectral import BoxSpectralOps
 from .._boxes import BoxOps
 from .._expression import ExpressionOps, OperatorExpression
 from .._guard import guard_message
@@ -92,6 +94,8 @@ class MpiSession(
     PwprojOps,
     BoxOps,
     BoxCacheOps,
+    BoxFftOps,
+    BoxSpectralOps,
     PsinkrOps,
     VlocLrOps,
 ):

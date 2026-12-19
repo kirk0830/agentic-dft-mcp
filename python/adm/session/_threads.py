@@ -22,6 +22,8 @@ from typing import TYPE_CHECKING, Any
 from adm import _BUILD_HINT, _core
 
 from ._box_cache import BoxCacheOps
+from ._box_fft import BoxFftOps
+from ._box_spectral import BoxSpectralOps
 from ._boxes import BoxOps
 from ._expression import ExpressionOps, OperatorExpression
 from ._guard import require_pwproj_a_route, require_pwproj_ready, require_stress_entry
@@ -53,6 +55,8 @@ class ThreadsSession(
     PwprojOps,
     BoxOps,
     BoxCacheOps,
+    BoxFftOps,
+    BoxSpectralOps,
     PsinkrOps,
     VlocLrOps,
 ):

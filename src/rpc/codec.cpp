@@ -639,6 +639,15 @@ constexpr std::array<Kind, 2> PREPARE_BOX_CACHE_REPLY{Kind::U64, Kind::U64};
 //: wire 纯追加、不 bump `RPC_VERSION`。
 constexpr std::array<Kind, 1> PREPARE_VLOC_LR_REQUEST{Kind::U64};
 constexpr std::array<Kind, 1> PREPARE_VLOC_LR_REPLY{Kind::U64};
+//: wave-22/B3（ADR-0064 D6.3/D6.5）：盒局域 FFT / NUFFT 句柄备料。
+//: BOX_FFT `[key u64]` → `[plan_build_count u64, plan_bytes u64]`；
+//: BOX_SPECTRAL `[kernel_width u32, key u64]` → `[window_build_count u64, window_bytes u64,
+//: plan_bytes u64, padded_shapes int64 (nbox,3) ARRAY]`。wire 纯追加、不 bump `RPC_VERSION`。
+constexpr std::array<Kind, 1> PREPARE_BOX_FFT_REQUEST{Kind::U64};
+constexpr std::array<Kind, 2> PREPARE_BOX_FFT_REPLY{Kind::U64, Kind::U64};
+constexpr std::array<Kind, 2> PREPARE_BOX_SPECTRAL_REQUEST{Kind::U32, Kind::U64};
+constexpr std::array<Kind, 4> PREPARE_BOX_SPECTRAL_REPLY{Kind::U64, Kind::U64, Kind::U64,
+                                                         Kind::ARRAY};
 constexpr std::array<Kind, 3> PSINKR_REQUEST{Kind::U32, Kind::U32, Kind::U64};
 constexpr std::array<Kind, 1> PSINKR_REPLY{Kind::U64};
 //: wave-18/B1：slab ↔ 小盒交换。两边共享计划字段 `[box_offsets i64, point_owner i32,
@@ -723,6 +732,8 @@ constexpr Schema SCHEMAS[] = {
     {OP_PREPARE_BOX_SPHERICAL, PREPARE_BOX_SPHERICAL_REQUEST, NO_FIELDS},
     {OP_PREPARE_BOX_CACHE, PREPARE_BOX_CACHE_REQUEST, PREPARE_BOX_CACHE_REPLY},
     {OP_PREPARE_VLOC_LR, PREPARE_VLOC_LR_REQUEST, PREPARE_VLOC_LR_REPLY},
+    {OP_PREPARE_BOX_FFT, PREPARE_BOX_FFT_REQUEST, PREPARE_BOX_FFT_REPLY},
+    {OP_PREPARE_BOX_SPECTRAL, PREPARE_BOX_SPECTRAL_REQUEST, PREPARE_BOX_SPECTRAL_REPLY},
     {OP_PSINKR, PSINKR_REQUEST, PSINKR_REPLY},
     {OP_EXCHANGE_SLAB_TO_BOX, SLAB_TO_BOX_REQUEST, SLAB_TO_BOX_REPLY},
     {OP_EXCHANGE_BOX_TO_SLAB, BOX_TO_SLAB_REQUEST, BOX_TO_SLAB_REPLY},

@@ -75,6 +75,14 @@ OP_PREPARE_BOX_CACHE = 0x0133
 #: ``build_count`` u64（同 key 跳过重算）。守卫 = SETUP + PREPARE_POTENTIAL + PREPARE_FORCES +
 #: PREPARE_BOX_CACHE；wire 纯追加、不 bump VERSION。
 OP_PREPARE_VLOC_LR = 0x0134
+#: wave-22/B3（ADR-0064 D6.3/D6.5）：盒局域 FFT / NUFFT 核驻留句柄备料（``prepare_box_fft`` /
+#: ``prepare_box_spectral``；驻留侧就地构建、无 host 大数组下行）。``OP_PREPARE_BOX_FFT``
+#: payload = ``key`` u64 → 回复 ``(plan_build_count, plan_bytes)`` u64 两字段；
+#: ``OP_PREPARE_BOX_SPECTRAL`` payload = ``(kernel_width u32, key u64)`` → 回复
+#: ``(window_build_count, window_bytes, plan_bytes)`` u64 + ``padded_shapes`` int64 数组
+#: (nbox,3)。守卫 = SETUP + PREPARE_BOXES；wire 纯追加、不 bump VERSION。
+OP_PREPARE_BOX_FFT = 0x0135
+OP_PREPARE_BOX_SPECTRAL = 0x0136
 
 # ---- 服务端原语（0x02xx）：数值热点 + 序列打包 + 纯通信交换 -------------------------
 # 段语义与 C++ `include/adm/rpc/ops.h` 镜像：0x02xx 为不经 FETCH/PUSH 场数据平面、直读驻留
@@ -163,6 +171,9 @@ READY_BOX_CACHE = 1 << 11
 READY_VLOC_LR = 1 << 12
 #: psinkr 惰性块就绪（已 ensure 且标签未失效；wave-22/B2b 纯追加）。
 READY_PSINKR = 1 << 13
+#: 盒局域 FFT plan 缓存 / NUFFT 窗表就绪（wave-22/B3 纯追加：位宽不变、schema 不变）。
+READY_BOX_FFT = 1 << 14
+READY_BOX_SPECTRAL = 1 << 15
 
 # ---- 驻留场 id（FETCH_FIELD/PUSH_FIELD） ----------------------------------------
 FIELD_EVALS = 0x0001
@@ -311,6 +322,9 @@ REQUEST_SCHEMA: dict[int, tuple[str, ...]] = {
     # wave-22/B2b：长程局域势 G 表构建（key u64；驻留侧就地构建）；psinkr 惰性 ensure
     # （[ik, iband, wfc_version]；标签相同 ⇒ 零 iFFT）。wire 纯追加不 bump VERSION。
     OP_PREPARE_VLOC_LR: (U64,),
+    # wave-22/B3：盒局域 FFT / NUFFT 句柄备料（key / width+key）。
+    OP_PREPARE_BOX_FFT: (U64,),
+    OP_PREPARE_BOX_SPECTRAL: (U32, U64),
     OP_PSINKR: (U32, U32, U64),
     OP_CLEAN: (),
     OP_EIGENSOLVE: (U32, U32, F64, U32, U32, U32),
@@ -368,6 +382,10 @@ REPLY_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_PREPARE_BOX_CACHE: (U64, U64),
     # wave-22/B2b：vloc_lr_g 累计构建计数；psinkr 累计 iFFT 计数（度量硬门）。
     OP_PREPARE_VLOC_LR: (U64,),
+    # wave-22/B3：盒局域 FFT = (计米 count, plan_bytes)；NUFFT = (count, window_bytes,
+    # plan_bytes, padded_shapes int64 (nbox,3) 数组)。
+    OP_PREPARE_BOX_FFT: (U64, U64),
+    OP_PREPARE_BOX_SPECTRAL: (U64, U64, U64, ARRAY),
     OP_PSINKR: (U64,),
     OP_CLEAN: (),
     OP_EIGENSOLVE: (ARRAY, U64),

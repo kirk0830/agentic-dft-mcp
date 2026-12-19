@@ -3,8 +3,10 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <initializer_list>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "adm/parallel/communication_domain.h"
@@ -25,6 +27,29 @@ constexpr std::uint64_t MAX_THREADS = 1024;
 //: 能带数防御上限（防病态请求触发巨量分配；物理上远小于此）。
 constexpr std::uint64_t MAX_BAND = 1u << 16;
 //: 数组元素数防御上限之外的形状检查都交给 codec（先校验后分配）。
+
+// ---- 出站数组块（与 dispatch_hot.cpp 的同类 server 局部助手同形） -------------------------
+template <typename Value>
+ArrayBlock block_of(std::uint8_t dtype_code, std::initializer_list<std::uint64_t> shape,
+                    const Value* data, std::size_t count) {
+    ArrayBlock block;
+    block.dtype_code = dtype_code;
+    block.flags = ARRAY_FLAG_CONTIGUOUS;
+    block.shape.assign(shape.begin(), shape.end());
+    block.data.resize(count * sizeof(Value));
+    if (count != 0) {
+        std::memcpy(block.data.data(), data, block.data.size());
+    }
+    return block;
+}
+
+FieldValue array_field(ArrayBlock block) {
+    FieldValue value;
+    value.kind = FieldKind::ARRAY;
+    value.present = true;
+    value.array = std::move(block);
+    return value;
+}
 
 // 结构不符 = 协议错误（fail-fast，与 M1 codec「元素个数/类型不符」同口径）。
 [[noreturn]] void reject(const std::string& reason) {
@@ -866,6 +891,78 @@ void dispatch_prepare_vloc_lr(CpuCalculationContext& context, std::span<const Fi
     reply_payload = encode_reply(OP_PREPARE_VLOC_LR, 0, reply_fields, "");
 }
 
+// ---- wave-22/B3（ADR-0064 D6.3/D6.5）：盒局域 FFT / NUFFT 核驻留句柄备料 --------------------
+// 纯驻留侧构建（payload 只带 key/kernel_width；无 host 大数组下行）；plan/窗表是不透明 C++
+// 对象不进 Field 数据面，回复只带标量元数据（计数/字节/padded shapes）。
+void dispatch_prepare_box_fft(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                              std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    if (!context.setup_done() || !context.boxes_ready()) {
+        answer_status(OP_PREPARE_BOX_FFT, SERVER_STATUS_CONFLICT,
+                      "PREPARE_BOX_FFT 须在 SETUP + PREPARE_BOXES 之后", reply_op, reply_payload);
+        return;
+    }
+    const std::uint64_t key =
+        unsigned_of(typed_field(fields, 0, FieldKind::U64, "PREPARE_BOX_FFT"), "PREPARE_BOX_FFT key");
+    std::pair<std::uint64_t, std::uint64_t> result{0U, 0U};
+    try {
+        result = context.prepare_box_fft(key);
+    } catch (const std::invalid_argument& error) {
+        answer_status(OP_PREPARE_BOX_FFT, SERVER_STATUS_BAD_REQUEST, error.what(), reply_op,
+                      reply_payload);
+        return;
+    }
+    std::array<FieldValue, 2> reply_fields{};
+    reply_fields[0].kind = FieldKind::U64;
+    reply_fields[0].integer = static_cast<std::int64_t>(result.first);
+    reply_fields[1].kind = FieldKind::U64;
+    reply_fields[1].integer = static_cast<std::int64_t>(result.second);
+    reply_op = adm::reply_op(OP_PREPARE_BOX_FFT);
+    reply_payload = encode_reply(OP_PREPARE_BOX_FFT, 0, reply_fields, "");
+}
+
+void dispatch_prepare_box_spectral(CpuCalculationContext& context,
+                                   std::span<const FieldValue> fields, std::uint32_t& reply_op,
+                                   std::vector<std::uint8_t>& reply_payload) {
+    if (!context.setup_done() || !context.boxes_ready()) {
+        answer_status(OP_PREPARE_BOX_SPECTRAL, SERVER_STATUS_CONFLICT,
+                      "PREPARE_BOX_SPECTRAL 须在 SETUP + PREPARE_BOXES 之后", reply_op,
+                      reply_payload);
+        return;
+    }
+    const std::uint64_t kernel_width = unsigned_of(
+        typed_field(fields, 0, FieldKind::U32, "PREPARE_BOX_SPECTRAL"),
+        "PREPARE_BOX_SPECTRAL kernel_width");
+    const std::uint64_t key = unsigned_of(
+        typed_field(fields, 1, FieldKind::U64, "PREPARE_BOX_SPECTRAL"),
+        "PREPARE_BOX_SPECTRAL key");
+    std::pair<std::uint64_t, std::uint64_t> result{0U, 0U};
+    try {
+        result = context.prepare_box_spectral(static_cast<std::size_t>(kernel_width), key);
+    } catch (const std::invalid_argument& error) {
+        answer_status(OP_PREPARE_BOX_SPECTRAL, SERVER_STATUS_BAD_REQUEST, error.what(), reply_op,
+                      reply_payload);
+        return;
+    }
+    const std::size_t box_count = context.boxes_count();
+    const std::span<const std::size_t> shapes = context.box_spectral_padded_shapes();
+    std::vector<std::int64_t> padded_shapes(shapes.size(), 0);
+    for (std::size_t index = 0; index < shapes.size(); ++index) {
+        padded_shapes[index] = static_cast<std::int64_t>(shapes[index]);
+    }
+    std::array<FieldValue, 4> reply_fields{};
+    reply_fields[0].kind = FieldKind::U64;
+    reply_fields[0].integer = static_cast<std::int64_t>(result.first);
+    reply_fields[1].kind = FieldKind::U64;
+    reply_fields[1].integer = static_cast<std::int64_t>(result.second);
+    reply_fields[2].kind = FieldKind::U64;
+    reply_fields[2].integer = static_cast<std::int64_t>(context.box_spectral_plan_bytes());
+    reply_fields[3] = array_field(block_of<std::int64_t>(
+        DTYPE_INT64, {static_cast<std::uint64_t>(box_count), 3U}, padded_shapes.data(),
+        padded_shapes.size()));
+    reply_op = adm::reply_op(OP_PREPARE_BOX_SPECTRAL);
+    reply_payload = encode_reply(OP_PREPARE_BOX_SPECTRAL, 0, reply_fields, "");
+}
+
 } // namespace
 
 void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
@@ -944,7 +1041,7 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
         dispatch_prepare_mask_radial(context, fields, reply_op, reply_payload);
         return;
     case OP_PREPARE_BOXES:
-        // wave-22/B1：payload = 4 字段（nbox + box_offsets + nimage + box_grid_offsets）。
+        // wave-22/B1：payload = 4 字段（box_count + box_offsets + nimage + box_grid_offsets）。
         require_field_count(fields, 4, "PREPARE_BOXES");
         dispatch_prepare_boxes(context, fields, reply_op, reply_payload);
         return;
@@ -962,6 +1059,16 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
         // wave-22/B2b：payload = 1 字段（key u64）；回复 = 累计构建计数 u64。
         require_field_count(fields, 1, "PREPARE_VLOC_LR");
         dispatch_prepare_vloc_lr(context, fields, reply_op, reply_payload);
+        return;
+    case OP_PREPARE_BOX_FFT:
+        // wave-22/B3：payload = 1 字段（key u64）；回复 = (plan_build_count, plan_bytes)。
+        require_field_count(fields, 1, "PREPARE_BOX_FFT");
+        dispatch_prepare_box_fft(context, fields, reply_op, reply_payload);
+        return;
+    case OP_PREPARE_BOX_SPECTRAL:
+        // wave-22/B3：payload = 2 字段（kernel_width u32, key u64）；回复 = 计数/字节 + padded shapes。
+        require_field_count(fields, 2, "PREPARE_BOX_SPECTRAL");
+        dispatch_prepare_box_spectral(context, fields, reply_op, reply_payload);
         return;
     case OP_CLEAN:
         require_field_count(fields, 0, "CLEAN");

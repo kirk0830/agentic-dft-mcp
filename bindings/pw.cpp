@@ -13,6 +13,8 @@
 #include "adm/math/cubic_spline.h"
 #include "adm/parallel/communication_domain.h"
 #include "adm/pw/box_cache.h"
+#include "adm/pw/box_fft.h"
+#include "adm/pw/box_spectral.h"
 #include "adm/pw/box_quadrature.h"
 #include "adm/pw/grid_interpolate.h"
 #include "adm/pw/planewave_parallel_mapping.h"
@@ -155,6 +157,99 @@ GridValuesView grid_values_view(const py::handle& object) {
     return view;
 }
 
+
+// ---- wave-22/B3（ADR-0064 D6.3/D6.5）：盒局域 FFT / NUFFT 绑定的几何四表组装 ----------------
+// 四表入参：origin/spacing/shape = (box_count·3,) C 连续 float64（shape 精确整数语义），
+// offsets = (box_count+1,) C 连续 int64（前缀和）。零拷贝借用；offsets 拷成 size_t 小表（O(box_count)）。
+struct BoxGridBinding {
+    py::array origin;
+    py::array spacing;
+    py::array shape;
+    py::array offsets;
+    std::vector<std::size_t> offsets_vec;
+
+    BoxGridSpec geometry() const {
+        BoxGridSpec grids;
+        grids.origin = {static_cast<const double*>(origin.data()),
+                        static_cast<std::size_t>(origin.size())};
+        grids.spacing = {static_cast<const double*>(spacing.data()),
+                         static_cast<std::size_t>(spacing.size())};
+        grids.shape = {static_cast<const double*>(shape.data()),
+                       static_cast<std::size_t>(shape.size())};
+        grids.offsets = {offsets_vec.data(), offsets_vec.size()};
+        return grids;
+    }
+};
+
+BoxGridBinding box_grid_binding(const py::handle& origin_handle, const py::handle& spacing_handle,
+                                const py::handle& shape_handle, const py::handle& offsets_handle) {
+    BoxGridBinding binding;
+    binding.origin = checked_array(origin_handle, py::dtype::of<double>(), "origin");
+    binding.spacing = checked_array(spacing_handle, py::dtype::of<double>(), "spacing");
+    binding.shape = checked_array(shape_handle, py::dtype::of<double>(), "shape");
+    binding.offsets = checked_array(offsets_handle, py::dtype::of<std::int64_t>(), "offsets");
+    for (const py::array* table : {&binding.origin, &binding.spacing, &binding.shape,
+                                   &binding.offsets}) {
+        if (table->ndim() != 1) {
+            throw py::value_error(
+                "box grids: origin/spacing/shape/offsets 须为一维数组（展平 (box_count·3,) / (box_count+1,)）");
+        }
+    }
+    if (binding.offsets.size() < 1) {
+        throw py::value_error("box grids: offsets 至少 1 项（box_count+1）");
+    }
+    const std::size_t box_count = static_cast<std::size_t>(binding.offsets.size() - 1);
+    for (const py::array* table : {&binding.origin, &binding.spacing, &binding.shape}) {
+        if (static_cast<std::size_t>(table->size()) != box_count * 3U) {
+            throw py::value_error("box grids: origin/spacing/shape 长度须为 box_count·3");
+        }
+    }
+    const auto* input_offsets = static_cast<const std::int64_t*>(binding.offsets.data());
+    binding.offsets_vec.resize(static_cast<std::size_t>(binding.offsets.size()));
+    for (std::size_t index = 0; index < binding.offsets_vec.size(); ++index) {
+        if (input_offsets[index] < 0) {
+            throw py::value_error("box grids: offsets 不得含负值（前缀和）");
+        }
+        binding.offsets_vec[index] = static_cast<std::size_t>(input_offsets[index]);
+    }
+    return binding;
+}
+
+std::size_t box_grid_total_points(const BoxGridBinding& grids) {
+    return grids.offsets_vec.back();
+}
+
+void require_flat_input(const py::array& array, const char* name, std::size_t rows,
+                        std::size_t cols) {
+    const std::size_t expected = rows * cols;
+    if (static_cast<std::size_t>(array.size()) != expected) {
+        throw py::value_error(std::string(name) + " 元素数须为 " + std::to_string(rows) + "×" +
+                              std::to_string(cols) + "（收到 " +
+                              std::to_string(array.size()) + "）");
+    }
+    if (array.ndim() == 1) {
+        return;
+    }
+    if (array.ndim() == 2 && static_cast<std::size_t>(array.shape(0)) == rows &&
+        static_cast<std::size_t>(array.shape(1)) == cols) {
+        return;
+    }
+    throw py::value_error(std::string(name) + " 须为 (rows, cols) 二维或等元素数一维数组");
+}
+
+py::array_t<std::int64_t> padded_shapes_array(const BoxSpectral& spectral) {
+    const std::span<const std::size_t> shapes = spectral.padded_shapes();
+    const std::size_t box_count = spectral.box_count();
+    py::array_t<std::int64_t> result(
+        std::vector<py::ssize_t>{static_cast<py::ssize_t>(box_count), 3});
+    std::int64_t* values = result.mutable_data();
+    for (std::size_t index = 0; index < shapes.size(); ++index) {
+        values[index] = static_cast<std::int64_t>(shapes[index]);
+    }
+    return result;
+}
+
+
 } // namespace
 
 void expose_pw(py::module_& scope) {
@@ -252,7 +347,7 @@ void expose_pw(py::module_& scope) {
         "list[(npt,) float64 或 complex128，两表同档]；四表盒数一致且逐盒点数一致（核内校验，\n"
         "不符 ValueError）。点坐标只做点数一致性校验（内积与坐标无关，格点构造归 setup）。\n"
         "入参零拷贝借用（checked_array：非 numpy / dtype 不符 / 非 C 连续即异常，不隐式拷贝）；\n"
-        "返回**新分配**的 (nbox,) 数组（float64 或 complex128，与环境 rank 数无关：MPI 轨结果\n"
+        "返回**新分配**的 (box_count,) 数组（float64 或 complex128，与环境 rank 数无关：MPI 轨结果\n"
         "全 rank 可见）。计算段释放 GIL；主机线程按 OMP_NUM_THREADS（thread_policy 配额出口），\n"
         "不接受线程数形参。");
 
@@ -467,6 +562,222 @@ void expose_pw(py::module_& scope) {
         "核内按点块切分相位矩阵（块上限常量 ≈ 2e6 complex128 ≈ 32 MB，内存预算有界，禁无界"
         "临时大数组）；主机线程按 OMP_NUM_THREADS（thread_policy 配额出口），不接受线程数形参；"
         "点块并行 + 每点对 G 顺序归约 ⇒ 结果与线程数逐位无关。计算段释放 GIL；本核无 MPI 通信。");
+    // ---- wave-22/B3（ADR-0064 D6.3/D6.5）：盒局域 3D FFT 核（BoxFft 句柄 + 批量正/逆变换）----
+    // 复用既有 fft_kernel.h（唯一 FFT 机器）；plan 缓存 setup prepare 一次、同值重 prepare 不重建；
+    // OMP 盒×带并行、逐位与线程数/rank 数无关；本核无 MPI 通信。
+    py::class_<BoxFft>(
+        scope, "BoxFft",
+        "盒局域 3D FFT 的 Integrator 式 RAII 句柄（ADR-0060 D11）：持 CommunicationDomain 引用"
+        "（非拥有，keep_alive 保活）+ 每盒 FFT plan 缓存（prepare 一次）。不持用户数据、无领域"
+        "方法；plan/工作缓冲是不透明 C++ 对象，不进 Field 数据面。")
+        .def(py::init<const CommunicationDomain&>(), py::arg("comm"), py::keep_alive<1, 2>(),
+             "用通讯域构造（serial 构建下为单 rank mock 域；被引用域须活过句柄，keep_alive 保证）。")
+        .def_property_readonly("domain", &BoxFft::domain,
+                               py::return_value_policy::reference_internal,
+                               "所持通讯域引用（非拥有；返回同一 Python 对象）。")
+        .def(
+            "prepare",
+            [](BoxFft& box_fft, const py::handle& origin, const py::handle& spacing,
+               const py::handle& shape, const py::handle& offsets) {
+                const BoxGridBinding grids =
+                    box_grid_binding(origin, spacing, shape, offsets);
+                const BoxGridSpec geometry = grids.geometry();
+                {
+                    py::gil_scoped_release release;
+                    box_fft.prepare(geometry);
+                }
+            },
+            py::arg("origin"), py::arg("spacing"), py::arg("shape"), py::arg("offsets"),
+            "每盒 FFT plan 缓存（setup 一次）：origin/spacing/shape = (box_count·3,) C 连续 float64、"
+            "offsets = (box_count+1,) int64；同值重 prepare 不重建；几何变更重建（禁静默改尺寸）；"
+            "非法几何 ValueError。")
+        .def_property_readonly("box_count", &BoxFft::box_count, "已 prepare 的盒数 box_count。")
+        .def_property_readonly("worker_count", &BoxFft::worker_count,
+                               "plan 缓存 worker 副本数（= prepare 期 OMP 最大线程数）。")
+        .def_property_readonly("plan_build_count", &BoxFft::plan_build_count,
+                               "累计 plan 缓存构建计数（每次实际重建 += box_count）。")
+        .def_property_readonly("plan_bytes", &BoxFft::plan_bytes,
+                               "plan 缓存与工作缓冲字节数（不含 FFTW 内部 plan 结构）。");
+
+    scope.def(
+        "fft_boxes_to_g",
+        [](const BoxFft& box_fft, const py::handle& origin, const py::handle& spacing,
+           const py::handle& shape, const py::handle& offsets, const py::handle& values,
+           std::size_t nbands) -> py::array_t<Complex> {
+            const BoxGridBinding grids = box_grid_binding(origin, spacing, shape, offsets);
+            const BoxGridSpec geometry = grids.geometry();
+            const std::size_t total_points = box_grid_total_points(grids);
+            if (!py::isinstance<py::array>(values)) {
+                throw py::type_error("values 必须是 numpy 数组（不接受 list，避免隐式拷贝）");
+            }
+            const py::array input_array = py::reinterpret_borrow<py::array>(values);
+            const bool complex_input = input_array.dtype().is(py::dtype::of<Complex>());
+            if (!complex_input && !input_array.dtype().is(py::dtype::of<double>())) {
+                throw py::type_error(
+                    "values 的 dtype 必须是 float64 或 complex128（不做隐式转换）");
+            }
+            py::array array = complex_input
+                                  ? checked_array(values, py::dtype::of<Complex>(), "values")
+                                  : checked_array(values, py::dtype::of<double>(), "values");
+            require_flat_input(array, "values", nbands, total_points);
+            py::array_t<Complex> results = zeroed_matrix<Complex>(nbands, total_points);
+            const std::span<Complex> output(results.mutable_data(), nbands * total_points);
+            {
+                py::gil_scoped_release release;
+                if (complex_input) {
+                    const std::span<const Complex> input(
+                        static_cast<const Complex*>(array.data()), nbands * total_points);
+                    fft_boxes_to_g<Complex>(box_fft, geometry, input, nbands, output);
+                } else {
+                    const std::span<const double> input(static_cast<const double*>(array.data()),
+                                                        nbands * total_points);
+                    fft_boxes_to_g<double>(box_fft, geometry, input, nbands, output);
+                }
+            }
+            return results;
+        },
+        py::arg("box_fft"), py::arg("origin"), py::arg("spacing"), py::arg("shape"),
+        py::arg("offsets"), py::arg("values"), py::arg("nbands"),
+        "批量盒 FFT（正）：values (nbands, Σnb) float64 或 complex128 → 新分配 complex128 "
+        "(nbands, Σnb)。逐盒 fftn/nb，盒内 C-order z 最快；空批 no-op；尺寸/几何不符 ValueError；"
+        "入参零拷贝借用（checked_array）；OMP 盒×带并行、逐位与线程数无关；本地核（无 MPI 通信）。");
+
+    scope.def(
+        "fft_g_to_boxes",
+        [](const BoxFft& box_fft, const py::handle& origin, const py::handle& spacing,
+           const py::handle& shape, const py::handle& offsets, const py::handle& coeff,
+           std::size_t nbands) -> py::array_t<Complex> {
+            const BoxGridBinding grids = box_grid_binding(origin, spacing, shape, offsets);
+            const BoxGridSpec geometry = grids.geometry();
+            const std::size_t total_points = box_grid_total_points(grids);
+            py::array array = checked_array(coeff, py::dtype::of<Complex>(), "coeff");
+            require_flat_input(array, "coeff", nbands, total_points);
+            py::array_t<Complex> results = zeroed_matrix<Complex>(nbands, total_points);
+            const std::span<const Complex> input(static_cast<const Complex*>(array.data()),
+                                                 nbands * total_points);
+            const std::span<Complex> output(results.mutable_data(), nbands * total_points);
+            {
+                py::gil_scoped_release release;
+                fft_g_to_boxes<Complex>(box_fft, geometry, input, nbands, output);
+            }
+            return results;
+        },
+        py::arg("box_fft"), py::arg("origin"), py::arg("spacing"), py::arg("shape"),
+        py::arg("offsets"), py::arg("coeff"), py::arg("nbands"),
+        "批量盒 FFT（逆）：coeff (nbands, Σnb) complex128 → 新分配 complex128 (nbands, Σnb)。"
+        "逐盒 nb·ifftn（fft_boxes_to_g 的互逆）；空批 no-op；尺寸/几何不符 ValueError；OMP 盒×带、"
+        "逐位与线程数无关；本地核（无 MPI 通信）。");
+
+    // ---- wave-22/B3（ADR-0064 D6.5，设计问 2.2 U5 / 问 2.3）：盒局域 KB-NUFFT 核 ----------
+    py::class_<BoxSpectral>(
+        scope, "BoxSpectral",
+        "盒局域 KB 窗 NUFFT 的 RAII 句柄：setup prepare 一次建 KB 窗值表/每盒去卷积表/padded 盒"
+        "FFT plan 缓存；几何/w 变更随槽作废（禁静默重建）。窗表/plan 是不透明 C++ 对象，不进 "
+        "Field 数据面；padded_shapes/kernel_width/window_bytes/plan_bytes 为描述符标量元数据。")
+        .def(py::init<const CommunicationDomain&>(), py::arg("comm"), py::keep_alive<1, 2>(),
+             "用通讯域构造（被引用域须活过句柄，keep_alive 保证）。")
+        .def_property_readonly("domain", &BoxSpectral::domain,
+                               py::return_value_policy::reference_internal,
+                               "所持通讯域引用（非拥有；返回同一 Python 对象）。")
+        .def(
+            "prepare",
+            [](BoxSpectral& spectral, const py::handle& origin, const py::handle& spacing,
+               const py::handle& shape, const py::handle& offsets, std::size_t kernel_width) {
+                const BoxGridBinding grids =
+                    box_grid_binding(origin, spacing, shape, offsets);
+                const BoxGridSpec geometry = grids.geometry();
+                {
+                    py::gil_scoped_release release;
+                    spectral.prepare(geometry, kernel_width);
+                }
+            },
+            py::arg("origin"), py::arg("spacing"), py::arg("shape"), py::arg("offsets"),
+            py::arg("kernel_width"),
+            "setup 一次：按盒几何 + kernel_width 建 KB 窗值表/去卷积表/padded 盒 FFT plan；"
+            "每轴 padded = max(2·n_a, 2·w) ≥ 2w；同值重 prepare 不重建；几何/w 变更重建。")
+        .def_property_readonly("kernel_width", &BoxSpectral::kernel_width, "声明的 KB 窗宽 w。")
+        .def_property_readonly("box_count", &BoxSpectral::box_count, "已 prepare 的盒数 box_count。")
+        .def_property_readonly("worker_count", &BoxSpectral::worker_count,
+                               "padded FFT worker 副本数（= prepare 期 OMP 最大线程数）。")
+        .def_property_readonly("window_build_count", &BoxSpectral::window_build_count,
+                               "累计窗表/去卷积表构建计数（每次实际重建 +1）。")
+        .def_property_readonly("window_bytes", &BoxSpectral::window_bytes,
+                               "窗值表 + 去卷积/索引表 + 暂存字节数（不含 padded plan 缓存）。")
+        .def_property_readonly("plan_bytes", &BoxSpectral::plan_bytes,
+                               "padded 盒 FFT plan 缓存字节数。")
+        .def_property_readonly("padded_shapes",
+                               [](const BoxSpectral& spectral) { return padded_shapes_array(spectral); },
+                               "每盒 padded 形状 (box_count, 3) int64（每轴 ≥ 2w）。");
+
+    scope.def(
+        "spread_g_to_boxes",
+        [](const BoxSpectral& spectral, const py::handle& origin, const py::handle& spacing,
+           const py::handle& shape, const py::handle& offsets, const py::handle& coefficients,
+           std::size_t nbands, std::size_t ng, const py::handle& g_vectors) -> py::array_t<Complex> {
+            const BoxGridBinding grids = box_grid_binding(origin, spacing, shape, offsets);
+            const BoxGridSpec geometry = grids.geometry();
+            const std::size_t total_points = box_grid_total_points(grids);
+            py::array coeff_array = checked_array(coefficients, py::dtype::of<Complex>(), "coefficients");
+            require_flat_input(coeff_array, "coefficients", nbands, ng);
+            py::array g_array = checked_array(g_vectors, py::dtype::of<double>(), "g_vectors");
+            if (g_array.ndim() != 2 || g_array.shape(1) != 3 ||
+                static_cast<std::size_t>(g_array.shape(0)) != ng) {
+                throw py::value_error("g_vectors 必须是 (ng, 3) 的 float64 数组（G+k，Bohr⁻¹）");
+            }
+            py::array_t<Complex> results = zeroed_matrix<Complex>(nbands, total_points);
+            const std::span<const Complex> input(static_cast<const Complex*>(coeff_array.data()),
+                                                 nbands * ng);
+            const std::span<const double> g_values(static_cast<const double*>(g_array.data()),
+                                                   3U * ng);
+            const std::span<Complex> output(results.mutable_data(), nbands * total_points);
+            {
+                py::gil_scoped_release release;
+                spread_g_to_boxes(spectral, geometry, input, nbands, ng, g_values, output);
+            }
+            return results;
+        },
+        py::arg("box_spectral"), py::arg("origin"), py::arg("spacing"), py::arg("shape"),
+        py::arg("offsets"), py::arg("coefficients"), py::arg("nbands"), py::arg("ng"),
+        py::arg("g_vectors"),
+        "type-2 NUFFT：全局 G 系数 (nbands, ng) complex128 → 新分配盒自有格点值 (nbands, Σnb) "
+        "complex128（ψ_b(r_p)=Σ_G c·exp(+iG·r_p)，无 1/√Ω，与 W4 spectral_sum 同相位约定）。"
+        "g_vectors = (ng, 3) float64（G+k，Bohr⁻¹）；KB 窗 spreading + padded 盒 IFFT + 去卷积；"
+        "公度/非公度 G 均可（声明接口后开）；空批 no-op；ng=0 输出全零；尺寸/几何不符 ValueError。");
+
+    scope.def(
+        "gather_boxes_to_g",
+        [](const BoxSpectral& spectral, const py::handle& origin, const py::handle& spacing,
+           const py::handle& shape, const py::handle& offsets, const py::handle& values,
+           std::size_t nbands, std::size_t ng,
+           const py::handle& g_vectors) -> py::array_t<Complex> {
+            const BoxGridBinding grids = box_grid_binding(origin, spacing, shape, offsets);
+            const BoxGridSpec geometry = grids.geometry();
+            const std::size_t total_points = box_grid_total_points(grids);
+            py::array values_array = checked_array(values, py::dtype::of<Complex>(), "values");
+            require_flat_input(values_array, "values", nbands, total_points);
+            py::array g_array = checked_array(g_vectors, py::dtype::of<double>(), "g_vectors");
+            if (g_array.ndim() != 2 || g_array.shape(1) != 3 ||
+                static_cast<std::size_t>(g_array.shape(0)) != ng) {
+                throw py::value_error("g_vectors 必须是 (ng, 3) 的 float64 数组（G+k，Bohr⁻¹）");
+            }
+            py::array_t<Complex> results = zeroed_matrix<Complex>(nbands, ng);
+            const std::span<const Complex> input(static_cast<const Complex*>(values_array.data()),
+                                                 nbands * total_points);
+            const std::span<const double> g_values(static_cast<const double*>(g_array.data()),
+                                                   3U * ng);
+            const std::span<Complex> output(results.mutable_data(), nbands * ng);
+            {
+                py::gil_scoped_release release;
+                gather_boxes_to_g(spectral, geometry, input, nbands, ng, g_values, output);
+            }
+            return results;
+        },
+        py::arg("box_spectral"), py::arg("origin"), py::arg("spacing"), py::arg("shape"),
+        py::arg("offsets"), py::arg("values"), py::arg("nbands"), py::arg("ng"),
+        py::arg("g_vectors"),
+        "type-1 NUFFT（spread_g_to_boxes 的离散伴随）：盒值 (nbands, Σnb) complex128 → 新分配 G "
+        "系数 (nbands, ng) complex128；满足 ⟨spread(c), v⟩ = ⟨c, gather(v)⟩（离散伴随恒等式）。");
+
 }
 
 } // namespace adm::binding

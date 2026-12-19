@@ -567,6 +567,8 @@ void CpuCalculationContext::release_prepared() noexcept {
     psinkr_ik_ = 0U;
     psinkr_iband_ = 0U;
     psinkr_version_ = 0U;
+    // wave-22/B3：盒局域 FFT/NUFFT 句柄随 setup 重建 / clean 作废（计数器保留：单调计量）。
+    invalidate_box_transforms();
     natom_forces_ = 0U;
     nspecies_forces_ = 0U;
     cutoff_rho_hartree_ = 0.0;
@@ -2011,6 +2013,9 @@ void CpuCalculationContext::prepare_boxes(std::span<const std::size_t> box_offse
     // wave-22/B2b：盒几何重建 ⇒ S1/S2 作废（见上）兼 vloc_lr_g（消费 S1）作废。
     vloc_lr_ready_ = false;
     vloc_lr_key_ = 0U;
+    // wave-22/B3：盒几何重建 ⇒ 盒局域 FFT/NUFFT plan 缓存作废（须重新 prepare_box_fft /
+    // prepare_box_spectral；计数器单调保留）。
+    invalidate_box_transforms();
 }
 
 bool CpuCalculationContext::boxes_ready() const noexcept {
@@ -2687,6 +2692,178 @@ std::span<const Complex> CpuCalculationContext::vloc_lr_g() const noexcept {
     assert(potential_ready_ && "vloc_lr_g 须先 prepare_potential");
     assert(vloc_lr_ready_ && "vloc_lr_g 须先 prepare_vloc_lr");
     return std::span<const Complex>(vloc_lr_g_.data(), vloc_lr_g_.size());
+}
+
+// ---- wave-22/B3（ADR-0064 D6.3/D6.5）：盒局域 FFT / NUFFT 驻留句柄与 act 原语 ----------
+
+void CpuCalculationContext::invalidate_box_transforms() noexcept {
+    box_fft_.reset();
+    box_spectral_.reset();
+    box_fft_ready_ = false;
+    box_spectral_ready_ = false;
+    box_fft_key_ = 0U;
+    box_spectral_key_ = 0U;
+    box_spectral_kernel_width_ = 0U;
+    box_fft_plan_bytes_ = 0U;
+    box_spectral_window_bytes_ = 0U;
+    box_spectral_plan_bytes_ = 0U;
+    std::vector<std::size_t>().swap(box_spectral_padded_shapes_);
+}
+
+BoxGridSpec CpuCalculationContext::resident_box_geometry() const {
+    assert(boxes_ready_ && "resident_box_geometry 须先 prepare_boxes");
+    BoxGridSpec spec;
+    spec.origin = std::span<const double>(box_grid_origin_.data(), box_grid_origin_.size());
+    spec.spacing = std::span<const double>(box_grid_spacing_.data(), box_grid_spacing_.size());
+    spec.shape = std::span<const double>(box_grid_shape_.data(), box_grid_shape_.size());
+    spec.offsets = std::span<const std::size_t>(box_grid_offsets_.data(), box_grid_offsets_.size());
+    return spec;
+}
+
+std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_fft(std::uint64_t key) {
+    if (!setup_done_ || !boxes_ready_) {
+        throw std::invalid_argument("prepare_box_fft 须在 SETUP + PREPARE_BOXES 之后");
+    }
+    if (box_fft_ready_ && box_fft_.has_value() && box_fft_key_ == key) {
+        return {box_fft_build_count_, box_fft_plan_bytes_};
+    }
+    const BoxGridSpec spec = resident_box_geometry();
+    BoxFft candidate(cd_);
+    candidate.prepare(spec); // 失败路径：candidate 析构，旧缓存保留
+    const std::uint64_t bytes = candidate.plan_bytes();
+    const std::uint64_t workers = static_cast<std::uint64_t>(candidate.worker_count());
+    (void)workers;
+    box_fft_.emplace(std::move(candidate));
+    box_fft_ready_ = true;
+    box_fft_key_ = key;
+    box_fft_plan_bytes_ = bytes;
+    box_fft_build_count_ += static_cast<std::uint64_t>(boxes_count());
+    return {box_fft_build_count_, box_fft_plan_bytes_};
+}
+
+bool CpuCalculationContext::box_fft_ready() const noexcept {
+    return box_fft_ready_;
+}
+
+std::uint64_t CpuCalculationContext::box_fft_build_count() const noexcept {
+    return box_fft_build_count_;
+}
+
+std::uint64_t CpuCalculationContext::box_fft_plan_bytes() const noexcept {
+    return box_fft_plan_bytes_;
+}
+
+std::size_t CpuCalculationContext::box_fft_worker_count() const noexcept {
+    return box_fft_.has_value() ? box_fft_->worker_count() : 1U;
+}
+
+std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_spectral(
+    std::size_t kernel_width, std::uint64_t key) {
+    if (!setup_done_ || !boxes_ready_) {
+        throw std::invalid_argument("prepare_box_spectral 须在 SETUP + PREPARE_BOXES 之后");
+    }
+    if (box_spectral_ready_ && box_spectral_.has_value() && box_spectral_key_ == key &&
+        box_spectral_kernel_width_ == kernel_width) {
+        return {box_spectral_build_count_, box_spectral_window_bytes_};
+    }
+    const BoxGridSpec spec = resident_box_geometry();
+    BoxSpectral candidate(cd_);
+    candidate.prepare(spec, kernel_width); // 失败路径：candidate 析构，旧缓存保留
+    const std::uint64_t window_bytes = candidate.window_bytes();
+    const std::uint64_t plan_bytes = candidate.plan_bytes();
+    std::vector<std::size_t> padded_shapes(candidate.padded_shapes().begin(),
+                                           candidate.padded_shapes().end());
+    box_spectral_.emplace(std::move(candidate));
+    box_spectral_ready_ = true;
+    box_spectral_key_ = key;
+    box_spectral_kernel_width_ = kernel_width;
+    box_spectral_window_bytes_ = window_bytes;
+    box_spectral_plan_bytes_ = plan_bytes;
+    box_spectral_padded_shapes_ = std::move(padded_shapes);
+    box_spectral_build_count_ += 1U;
+    return {box_spectral_build_count_, box_spectral_window_bytes_};
+}
+
+bool CpuCalculationContext::box_spectral_ready() const noexcept {
+    return box_spectral_ready_;
+}
+
+std::uint64_t CpuCalculationContext::box_spectral_build_count() const noexcept {
+    return box_spectral_build_count_;
+}
+
+std::uint64_t CpuCalculationContext::box_spectral_window_bytes() const noexcept {
+    return box_spectral_window_bytes_;
+}
+
+std::uint64_t CpuCalculationContext::box_spectral_plan_bytes() const noexcept {
+    return box_spectral_plan_bytes_;
+}
+
+std::size_t CpuCalculationContext::box_spectral_kernel_width() const noexcept {
+    return box_spectral_kernel_width_;
+}
+
+std::span<const std::size_t> CpuCalculationContext::box_spectral_padded_shapes() const noexcept {
+    return std::span<const std::size_t>(box_spectral_padded_shapes_.data(),
+                                        box_spectral_padded_shapes_.size());
+}
+
+void CpuCalculationContext::box_fft_to_g(std::span<const double> values, std::size_t nbands,
+                                         std::span<Complex> coeff) {
+    if (!box_fft_ready_ || !box_fft_.has_value()) {
+        throw std::invalid_argument("box_fft_to_g 须先 prepare_box_fft");
+    }
+    const BoxGridSpec spec = resident_box_geometry();
+    fft_boxes_to_g<double>(*box_fft_, spec, values, nbands, coeff);
+}
+
+void CpuCalculationContext::box_fft_to_g(std::span<const Complex> values, std::size_t nbands,
+                                         std::span<Complex> coeff) {
+    if (!box_fft_ready_ || !box_fft_.has_value()) {
+        throw std::invalid_argument("box_fft_to_g 须先 prepare_box_fft");
+    }
+    const BoxGridSpec spec = resident_box_geometry();
+    fft_boxes_to_g<Complex>(*box_fft_, spec, values, nbands, coeff);
+}
+
+void CpuCalculationContext::box_fft_to_boxes(std::span<const Complex> coeff, std::size_t nbands,
+                                               std::span<double> values) {
+    if (!box_fft_ready_ || !box_fft_.has_value()) {
+        throw std::invalid_argument("box_fft_to_boxes 须先 prepare_box_fft");
+    }
+    const BoxGridSpec spec = resident_box_geometry();
+    fft_g_to_boxes<double>(*box_fft_, spec, coeff, nbands, values);
+}
+
+void CpuCalculationContext::box_fft_to_boxes(std::span<const Complex> coeff, std::size_t nbands,
+                                               std::span<Complex> values) {
+    if (!box_fft_ready_ || !box_fft_.has_value()) {
+        throw std::invalid_argument("box_fft_to_boxes 须先 prepare_box_fft");
+    }
+    const BoxGridSpec spec = resident_box_geometry();
+    fft_g_to_boxes<Complex>(*box_fft_, spec, coeff, nbands, values);
+}
+
+void CpuCalculationContext::box_spectral_spread(std::span<const Complex> coefficients,
+                                                std::size_t nbands, std::size_t ng,
+                                                std::span<const double> g_vectors,
+                                                std::span<Complex> values) {
+    if (!box_spectral_ready_ || !box_spectral_.has_value()) {
+        throw std::invalid_argument("box_spectral_spread 须先 prepare_box_spectral");
+    }
+    const BoxGridSpec spec = resident_box_geometry();
+    spread_g_to_boxes(*box_spectral_, spec, coefficients, nbands, ng, g_vectors, values);
+}
+
+void CpuCalculationContext::box_spectral_gather(std::span<const Complex> values, std::size_t nbands,
+                                                std::size_t ng, std::span<const double> g_vectors,
+                                                std::span<Complex> coefficients) {
+    if (!box_spectral_ready_ || !box_spectral_.has_value()) {
+        throw std::invalid_argument("box_spectral_gather 须先 prepare_box_spectral");
+    }
+    const BoxGridSpec spec = resident_box_geometry();
+    gather_boxes_to_g(*box_spectral_, spec, values, nbands, ng, g_vectors, coefficients);
 }
 
 } // namespace adm

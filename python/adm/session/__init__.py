@@ -28,6 +28,8 @@
 
 from ._atomic_radial_mapping import AtomicRadialFlattenedMapping
 from ._box_cache import box_cache_descriptor, init_box_cache
+from ._box_fft import box_fft_descriptor, init_box_fft
+from ._box_spectral import box_spectral_descriptor, init_box_spectral
 from ._facade import Session
 from ._layout import density_g_rows, density_rows, gather_rows, scatter_rows, wave_rows
 from ._psinkr import ensure_psinkr, invalidate_psinkr, psinkr_descriptor
@@ -70,6 +72,8 @@ __all__ = [
     "accumulate_rho",
     "allocate_stress",
     "box_cache_descriptor",
+    "box_fft_descriptor",
+    "box_spectral_descriptor",
     "calc_drho",
     "calc_energy",
     "calc_occupation",
@@ -86,6 +90,8 @@ __all__ = [
     "gather_rows",
     "generate_gbas_k",
     "init_box_cache",
+    "init_box_fft",
+    "init_box_spectral",
     "init_gplusk_ekin_kb",
     "init_kbproj_vloc_core_tables",
     "init_pwproj_tables",

@@ -42,6 +42,9 @@ CHECK_EXEMPT_INVALID = "naming-exemption-invalid"
 CHECK_EXEMPT_UNREGISTERED = "naming-exemption-unregistered"
 CHECK_EXEMPT_STALE = "naming-exemption-stale"
 
+#: 补录记录：`spec`（wave-22/B3）—— 卡面契约名 `BoxGridSpec`（box grids 几何四表描述符，
+#: design 问 1/3 命名 bargen 采纳）含段 `Spec`；`spec` 是 specification 的完整英文词短写，
+#: 不是领域缩写，故按本文档 §4 补进本表而非 abbreviations.md（同 `per`/`slab` 先例）。
 #: 非缩写的普通英文短词（政策无关的语言事实，非缩写白名单）。
 #: 只放"本身就是一个完整英文词"的段；buf/vec/tmp/ptr 之类的短写一律不放，
 #: 它们必须走 tools/naming/abbreviations.md 登记。
@@ -75,6 +78,7 @@ PLAIN_SHORT_WORDS = frozenset(
     what when will with word work year zero
     flux six gap plus trap term sine per
     byte exit ping try fake gate flag
+    spec
     """.split()
 )
 
