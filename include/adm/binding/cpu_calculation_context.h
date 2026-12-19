@@ -366,19 +366,29 @@ public:
     std::span<const double> mask_radial(std::size_t kappa = 0) const noexcept;
 
     // ---- wave-21/E3（ADR-0062 K3）：小盒几何驻留槽（单一 owner；Buffer 槽 + release_prepared 作废）----
-    // 备料：按 box_offsets（长 nbox+1 前缀和）与 nimage 定尺四张大数组（零初始化；内容由调用方
-    // 写入视图：threads 绑定一次拷贝 / MPI server 经 FIELD_BOX_* 的 PUSH_FIELD 下行）。纯定尺，
-    // 不调数值核；须 setup 之后；可重入（校验通过后换槽位，失败保留旧内容）。整数语义表
-    // （grid_indices / periodic_images）以 f64 精确保存（< 2^53）。槽位生命周期与 mask_radial 同
-    // 语义：setup 重建 / clean 随 release_prepared 作废，此前取出的 span/视图立即失效。
-    void prepare_boxes(std::span<const std::size_t> box_offsets, std::size_t nimage);
+    // 备料：按 box_offsets（长 nbox+1 前缀和）、box_grid_offsets（长 nbox+1，wave-22/B1 盒自有
+    // 格点 prod(n_a) 前缀和）与 nimage 定尺：legacy 四张（grid_indices / quadrature_weights /
+    // periodic_images / mask）+ 盒自有格点五张（grid_origin / grid_spacing / grid_shape /
+    // grid_weights / grid_mask），全部零初始化（内容由调用方写入视图：threads 绑定一次拷贝 /
+    // MPI server 经 FIELD_BOX_* 的 PUSH_FIELD 下行）。纯定尺，不调数值核；须 setup 之后；可重入
+    // （校验通过后换槽位，失败保留旧内容）。整数语义表（grid_indices / periodic_images /
+    // grid_shape）以 f64 精确保存（< 2^53）。槽位生命周期与 mask_radial 同语义：setup 重建 /
+    // clean 随 release_prepared 作废，此前取出的 span/视图立即失效。
+    void prepare_boxes(std::span<const std::size_t> box_offsets,
+                       std::span<const std::size_t> box_grid_offsets, std::size_t nimage);
     bool boxes_ready() const noexcept;
     std::size_t boxes_count() const noexcept;
     std::span<const std::size_t> box_offsets() const noexcept;
+    std::span<const std::size_t> box_grid_offsets() const noexcept;
     std::span<double> box_grid_indices() noexcept;
     std::span<double> box_quadrature_weights() noexcept;
     std::span<double> box_periodic_images() noexcept;
     std::span<double> box_mask() noexcept;
+    std::span<double> box_grid_origin() noexcept;
+    std::span<double> box_grid_spacing() noexcept;
+    std::span<double> box_grid_shape() noexcept;
+    std::span<double> box_grid_weights() noexcept;
+    std::span<double> box_grid_mask() noexcept;
 
     // ---- wave-21/E4（ADR-0062 K2）：球格点求积表驻留槽（W3 build_spherical_grid 一次构建后下推）----
     // 两张 f64 Buffer：points = (npoint_sph, 3) 展平（相对原子中心的偏移，Bohr）、weights =
@@ -577,6 +587,14 @@ private:
     Buffer<double> box_quadrature_weights_;
     Buffer<double> box_periodic_images_;
     Buffer<double> box_mask_;
+    // wave-22/B1（ADR-0064 D2）：盒自有格点槽（origin/spacing/shape 各 nbox*3；weights/mask 各
+    // Σnb；offsets 随 prepare_boxes 定尺为 (nbox+1) 元数据）。与 legacy 槽同生命周期作废。
+    std::vector<std::size_t> box_grid_offsets_;
+    Buffer<double> box_grid_origin_;
+    Buffer<double> box_grid_spacing_;
+    Buffer<double> box_grid_shape_;
+    Buffer<double> box_grid_weights_;
+    Buffer<double> box_grid_mask_;
     bool boxes_ready_ = false;
     // wave-21/E4：球格点求积表驻留槽（f64 Buffer 定尺；内容由 setup 下推/数据平面写入）。
     Buffer<double> box_spherical_points_;

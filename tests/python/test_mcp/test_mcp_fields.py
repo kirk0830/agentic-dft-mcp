@@ -59,7 +59,8 @@ def _stress_names() -> set[str]:
 
 
 def _boxes_names() -> set[str]:
-    """boxes 组（wave-21/E3 四场）：GPU 轨 declare-unsupported，无 device 场条目。"""
+    """boxes 组（wave-21/E3 四场 + wave-22/B1 盒自有格点五场 + E4 球格点两场）：GPU 轨
+    declare-unsupported，无 device 场条目。"""
     return {spec.name for spec in FIELDS.values() if spec.group == "boxes"}
 
 
@@ -123,9 +124,10 @@ def _mpi_fields() -> dict[str, object]:
     return mpi_fields
 
 
-def test_registry_registers_49_fields() -> None:
-    """49 项（25e-3b：43 + wave-21/E3 小盒几何四场 + wave-21/E4 球格点求积两表）。"""
-    assert len(FIELDS) == 49
+def test_registry_registers_54_fields() -> None:
+    """54 项（25e-3b：43 + wave-21/E3 盒几何四场 + wave-21/E4 球格点两表 + wave-22/B1 盒自有
+    格点五场）。"""
+    assert len(FIELDS) == 54
 
 
 def test_authoritative_names_equal_gpu_transport_table() -> None:
@@ -210,6 +212,11 @@ def test_all_other_fields_reachable_on_three_tracks() -> None:
         "box_quadrature_weights",
         "box_periodic_images",
         "box_mask",
+        "box_grid_origin",
+        "box_grid_spacing",
+        "box_grid_shape",
+        "box_grid_weights",
+        "box_grid_mask",
         "box_spherical_points",
         "box_spherical_weights",
     }
@@ -233,11 +240,11 @@ def test_exposed_fields_have_facade_readers_except_potential_g() -> None:
 
 
 def test_pushable_matches_facade_write_points() -> None:
-    """``pushable`` 标记与 facade 上真实存在的 ``push_*`` 写入口**逐项相等**（37 个）。"""
+    """``pushable`` 标记与 facade 上真实存在的 ``push_*`` 写入口**逐项相等**（42 个）。"""
     declared = {spec.name for spec in FIELDS.values() if spec.pushable}
     with_writer = {name for name in FIELDS if hasattr(Session, "push_" + name)}
     assert declared == with_writer
-    assert len(declared) == 37
+    assert len(declared) == 42
     assert "kb_p" not in declared, "kb_p 生产 push 通道 25e-3b 已删（只读观测）"
 
 

@@ -23,6 +23,9 @@
 | positions 指纹 | 哈希相等性 | 相符 / 不符 | 消费 / RuntimeError 要求重建 |
 | 表达式 requires | 组名集合 | 不含 boxes / 含 boxes | 不检查 / require_boxes |
 | box 数组写 | 形状 | 等长 / 不等长 | 写入 / ValueError（numpy 广播拒绝） |
+| 盒格点声明 refine | 数据合法性 | 合法 (nspecies,) 整数 ≥1 / 长度不符 / 非一维 / <1 / 非整数 / 布尔 | 建槽 / ValueError（不建槽） |
+| 盒格点声明 margin | 数据合法性 | None（缺省 ≥2·h）/ 负值 / 非有限 / 布尔 | 建槽 / ValueError（不建槽） |
+| 格点声明指纹 | 哈希相等性 | 相符 / 不符（含 positions/rc/eta/refine/margin/mesh_shape 任一变化） | 消费 / RuntimeError 指路重建 |
 
 导入顺序：``numpy`` 先于 ``adm``。
 """
@@ -122,6 +125,11 @@ def test_allocate_boxes_matches_existing_geometry_and_mask_builders(session) -> 
         "quadrature_weights": "box_quadrature_weights",
         "periodic_images": "box_periodic_images",
         "mask": "box_mask",
+        "grid_origin": "box_grid_origin",
+        "grid_spacing": "box_grid_spacing",
+        "grid_shape": "box_grid_shape",
+        "grid_weights": "box_grid_weights",
+        "grid_mask": "box_grid_mask",
     }
     assert len(descriptor["positions_fingerprint"]) == 64
     assert descriptor["spherical_grid"] is None  # E4 接口位（球格点 setup 未实装）
@@ -353,3 +361,4 @@ def test_no_per_act_rebuild_and_zero_copy_views(monkeypatch, session) -> None:
     boxed.push_box_mask(original * 0.5)
     assert np.array_equal(first, original * 0.5)
     assert np.array_equal(boxed.box_mask(), original * 0.5)
+

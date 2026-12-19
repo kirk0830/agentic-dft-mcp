@@ -1,15 +1,18 @@
-"""wave-21/E3：``allocate_boxes`` 真 MPI 轨下推/消费实证（mpirun 1/2/4 rank，串行分组）。
+"""wave-21/E3 + wave-22/B1：``allocate_boxes`` 真 MPI 轨下推/消费实证（mpirun 1/2/4 rank，串行）。
 
 覆盖（真 server 子进程；缺 msgpack / server 二进制 / mpirun 时显式 skip）：
-1. 1/2/4 rank：``allocate_boxes`` 经 ``OP_PREPARE_BOXES`` + 四张 ``FIELD_BOX_*`` 的
-   ``PUSH_FIELD`` 一次性下推；客户端读回的盒几何四数组与**独立串行参考**（既有
-   ``build_atom_boxes`` / ``build_mask`` / ``calc_mask_values``）**逐位一致**（tobytes）。
-2. 消费守卫 ``require_boxes`` 通过；显式 ``push_box_mask`` 写回后被 FETCH 读回逐位一致。
+1. 1/2/4 rank：``allocate_boxes`` 经 ``OP_PREPARE_BOXES``（4 字段：legacy ``box_offsets`` +
+   wave-22/B1 盒自有格点 ``box_grid_offsets``）+ legacy 四张 / 盒自有格点五张 ``FIELD_BOX_*``
+   的 ``PUSH_FIELD`` 一次性下推；客户端读回的数组与**串行参考**（legacy = 既有
+   ``build_atom_boxes`` / ``build_mask`` / ``calc_mask_values``；盒自有格点 =
+   ``box_local_grid.build_box_local_grids`` / ``calc_local_grid_mask``）**逐位一致**（tobytes）。
+2. 消费守卫 ``require_boxes`` 通过；显式 ``push_box_mask`` / ``push_box_grid_mask`` 写回后被
+   FETCH 读回逐位一致。
 3. positions 变更（``set_positions_charges``）⇒ 消费入口显式报错指路 ``allocate_boxes``；
-   重建后恢复。
+   重建后恢复；s=2 公度加密 + 显式 ``box_margin`` 下推/读回与串行参考逐位一致。
 4. 禁每次消费重建/重推计量：多轮消费只增 ``fetch_field``，``prepare_boxes`` 恒 1 次、
    ``push_field`` 不增（消费不触发重下推）。
-5. wire 契约面常量/schema 与卡面一致。
+5. wire 契约面常量/schema 与卡面一致（含 wave-22/B1 五场 0x0039..0x003D 与不 bump VERSION）。
 
 本模块 spawn 子进程（mpirun/server），已列在 ``tools/run_python_tests.sh`` 串行分组。
 """
@@ -134,6 +137,59 @@ def _reference() -> dict[str, np.ndarray]:
     }
 
 
+def _local_reference(refine: int = 1, margin: float | None = None) -> dict[str, np.ndarray]:
+    """盒自有格点串行参考（box_local_grid 几何构建器 + build_mask/calc_local_grid_mask）。"""
+    from adm.scf.box_local_grid import (
+        build_box_local_grids,
+        calc_local_grid_mask,
+        resolve_box_declarations,
+    )
+
+    spacing_global = LATTICE / SHAPE[0]
+    steps = (spacing_global, spacing_global, spacing_global)
+    resolved_refine, resolved_margin = resolve_box_declarations(
+        1, steps, np.array([refine], dtype=np.int64), margin
+    )
+    grids = build_box_local_grids(
+        POSITIONS,
+        np.array([RC]),
+        np.zeros(2, dtype=np.int64),
+        SHAPE,
+        steps,
+        (LATTICE,) * 3,
+        resolved_refine,
+        resolved_margin,
+    )
+    mesh = RC * np.arange(1, 201, dtype=np.float64) / 200.0
+    table = build_mask(15.0, RC, mesh)
+    counts = [int(np.prod(grid.shape)) for grid in grids]
+    return {
+        "origin": np.ascontiguousarray([grid.origin for grid in grids], dtype=np.float64),
+        "spacing": np.ascontiguousarray([grid.spacing for grid in grids], dtype=np.float64),
+        "shape": np.ascontiguousarray([grid.shape for grid in grids], dtype=np.float64),
+        "weights": np.ascontiguousarray(
+            np.concatenate(
+                [np.full(count, float(np.prod(grid.spacing))) for grid, count in zip(grids, counts)]
+            ),
+            dtype=np.float64,
+        ),
+        "mask": np.ascontiguousarray(
+            np.concatenate([calc_local_grid_mask(table, mesh, [grid])[0] for grid in grids]),
+            dtype=np.float64,
+        ),
+    }
+
+
+def _local_arrays(session: Session) -> dict[str, np.ndarray]:
+    return {
+        "origin": session.box_grid_origin(),
+        "spacing": session.box_grid_spacing(),
+        "shape": session.box_grid_shape(),
+        "weights": session.box_grid_weights(),
+        "mask": session.box_grid_mask(),
+    }
+
+
 def _rpc_counts(session: Session) -> dict[str, int]:
     return {str(item["op"]): int(item["calls"]) for item in session._impl.rpc_view()["by_op"]}
 
@@ -165,6 +221,18 @@ def test_mpi_allocate_boxes_downlink_and_consume_matches_serial(ranks: int) -> N
         for key, expected in reference.items():
             assert arrays[key].shape == expected.shape, key
             assert arrays[key].tobytes() == expected.tobytes(), f"{key} 与串行参考不逐位一致"
+        local_reference = _local_reference()
+        for key, expected in local_reference.items():
+            values = _local_arrays(session)[key]
+            assert values.shape == expected.shape, key
+            assert values.tobytes() == expected.tobytes(), f"盒自有格点 {key} 与串行参考不逐位一致"
+        assert descriptor["box_refine_by_species"] == [1]
+        assert descriptor["box_margin"] == float(2.0 * LATTICE / SHAPE[0])
+        assert descriptor["grid_shape"] == [
+            [int(value) for value in row] for row in local_reference["shape"]
+        ]
+        assert descriptor["grid_npt"] == [int(np.prod(row)) for row in local_reference["shape"]]
+        assert descriptor["grid_npoint"] == int(local_reference["weights"].size)
         baseline = _rpc_counts(session)
         assert baseline.get("prepare_boxes", 0) == 1
         for _ in range(5):
@@ -197,6 +265,33 @@ def test_mpi_box_mask_push_consume_and_positions_invalidation(ranks: int) -> Non
         require_boxes(session)
 
 
+@pytest.mark.parametrize("ranks", [1, 2, 4])
+def test_mpi_box_local_grid_refine_s2_downlink_matches_serial(ranks: int) -> None:
+    """P=1/2/4：s=2 公度加密 + 显式 margin 下推/读回与串行参考逐位一致（自有格点五场）。"""
+    reference = _local_reference(2, 1.25)
+    with _mpi_session(ranks) as session:
+        _prepare(session)
+        session.allocate_boxes(
+            np.array([RC]),
+            eta=15.0,
+            box_refine_by_species=np.array([2], dtype=np.int64),
+            box_margin=1.25,
+        )
+        require_boxes(session)
+        descriptor = session.boxes_descriptor()
+        assert descriptor["box_refine_by_species"] == [2]
+        assert descriptor["box_margin"] == 1.25
+        for key, expected in reference.items():
+            values = _local_arrays(session)[key]
+            assert values.shape == expected.shape, key
+            assert values.tobytes() == expected.tobytes(), f"盒自有格点 {key} 与串行参考不逐位一致"
+        # 显式数据面：写回自有格点 mask 后 FETCH 读回逐位一致（不重下推）。
+        original = session.box_grid_mask().copy()
+        session.push_box_grid_mask(original * 0.5)
+        assert session.box_grid_mask().tobytes() == (original * 0.5).tobytes()
+        assert _rpc_counts(session).get("prepare_boxes", 0) == 1
+
+
 def test_mpi_wire_constants_and_schemas() -> None:
     assert ops.OP_PREPARE_BOXES == 0x0131
     assert ops.READY_BOXES == 1 << 8
@@ -204,5 +299,17 @@ def test_mpi_wire_constants_and_schemas() -> None:
     assert ops.FIELD_BOX_QUADRATURE_WEIGHTS == 0x0032
     assert ops.FIELD_BOX_PERIODIC_IMAGES == 0x0033
     assert ops.FIELD_BOX_MASK == 0x0034
-    assert ops.REQUEST_SCHEMA[ops.OP_PREPARE_BOXES] == (ops.U32, ops.ARRAY, ops.U32)
+    # wave-22/B1（ADR-0064 D2）：盒自有格点五场（纯追加）+ prepare 载荷扩展（不 bump VERSION）。
+    assert ops.FIELD_BOX_GRID_ORIGIN == 0x0039
+    assert ops.FIELD_BOX_GRID_SPACING == 0x003A
+    assert ops.FIELD_BOX_GRID_SHAPE == 0x003B
+    assert ops.FIELD_BOX_GRID_WEIGHTS == 0x003C
+    assert ops.FIELD_BOX_GRID_MASK == 0x003D
+    assert ops.VERSION == 3
+    assert ops.REQUEST_SCHEMA[ops.OP_PREPARE_BOXES] == (
+        ops.U32,
+        ops.ARRAY,
+        ops.U32,
+        ops.ARRAY,
+    )
     assert ops.REPLY_SCHEMA[ops.OP_PREPARE_BOXES] == ()

@@ -378,7 +378,9 @@ PlanTables build_plan(const CpuCalculationContext& context,
 //: 装盒几何四表 + 通信计划两表（plan 槽 `mark_box_plan` 两次 ⇒ 就绪；同 E3/E5 setup 下推语义）。
 void install_boxes(Geometry& geometry) {
     const std::vector<std::size_t> offsets = {0U, geometry.box_indices.size()};
-    geometry.context.prepare_boxes(offsets, 0U);
+    // wave-22/B1：盒自有格点 offsets（本测试只消费 legacy 几何，给最小合法表）。
+    const std::vector<std::size_t> grid_offsets = {0U, 1U};
+    geometry.context.prepare_boxes(offsets, grid_offsets, 0U);
     const std::span<double> grid = geometry.context.box_grid_indices();
     const std::span<double> weights = geometry.context.box_quadrature_weights();
     const std::span<double> mask = geometry.context.box_mask();
@@ -848,7 +850,8 @@ TEST(BoxKernels, PlanValidationRejectsInconsistentTables) {
     // ③ 缺一张计划场（重新 prepare_boxes 重置就绪位；只 mark owner 一张）→ 缺槽 0x0100。
     {
         const std::vector<std::size_t> offsets = {0U, geometry.box_indices.size()};
-        geometry.context.prepare_boxes(offsets, 0U);
+        const std::vector<std::size_t> grid_offsets = {0U, 1U};
+        geometry.context.prepare_boxes(offsets, grid_offsets, 0U);
         ASSERT_FALSE(geometry.context.box_plan_ready());
         geometry.context.mark_box_plan(false);
         ASSERT_FALSE(geometry.context.box_plan_ready());
@@ -931,7 +934,8 @@ TEST(BoxKernels, NotReadyGuardsRejectBeforeResidentPrepared) {
 
 void install_trivial_boxes(CpuCalculationContext& context) {
     const std::vector<std::size_t> offsets = {0U, 1U};
-    context.prepare_boxes(offsets, 0U);
+    const std::vector<std::size_t> grid_offsets = {0U, 1U};
+    context.prepare_boxes(offsets, grid_offsets, 0U);
     context.box_grid_indices()[0] = 0.0;
     context.box_quadrature_weights()[0] = 1.0;
     context.box_mask()[0] = 1.0;

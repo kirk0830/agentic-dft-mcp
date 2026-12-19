@@ -55,6 +55,9 @@ OP_PREPARE_MASK_RADIAL = 0x0130
 #: wave-21/E3（ADR-0062 K3）：小盒几何驻留槽备料（``prepare_boxes``）。
 #: payload = ``nbox`` u32 + ``box_offsets`` int64 一维（长 nbox+1 前缀和）+ ``nimage`` u32。
 #: 守卫 = SETUP；内容由 ``PUSH_FIELD(FIELD_BOX_*, ik=-1)`` 四张场下行（无独立 push op）。
+#: 〔wave-22/B1 扩展（ADR-0064 D2）：payload 追加第 4 字段 ``box_grid_offsets`` int64 一维
+#: （长 nbox+1，盒自有格点 ``prod(n_a)`` 前缀和），为盒自有格点五张场定尺；wire 纯追加、不 bump
+#: ``VERSION``（沿 25e-1a / wave-21 纯追加先例，同 commit 双端构建保证兼容）。〕
 OP_PREPARE_BOXES = 0x0131
 #: wave-21/E4（ADR-0062 K2）：球格点求积表驻留槽备料（``prepare_box_spherical``）。
 #: payload = ``points`` f64 一维（(npoint,3) 展平）+ ``weights`` f64 一维（(npoint,)）。
@@ -207,6 +210,17 @@ FIELD_BOX_SPHERICAL_WEIGHTS = 0x0036
 #: 下推；``OP_PREPARE_BOXES`` 定尺后走通用 ``PUSH_FIELD``（两张都写后 ``READY_BOX_PLAN`` 置位）。
 FIELD_BOX_PLAN_OWNER = 0x0037
 FIELD_BOX_PLAN_OFFSET = 0x0038
+#: wave-22/B1（ADR-0064 D2/D6.3）：盒自有格点五场（f64；无索引槽 ``ik = -1``；各 rank 同值）。
+#: ``FIELD_BOX_GRID_ORIGIN`` / ``FIELD_BOX_GRID_SPACING`` = (nbox, 3) 展平（Bohr）；
+#: ``FIELD_BOX_GRID_SHAPE`` = (nbox, 3) 展平（f64 精确保存整数语义 n_a，E3 口径）；
+#: ``FIELD_BOX_GRID_WEIGHTS`` = (Σnb,) 逐点 ΔV = hx·hy·hz（盒升序串联，Bohr³，兼容 W1 逐点形态）；
+#: ``FIELD_BOX_GRID_MASK`` = (Σnb,) Wang mask 在自有格点上的采样（setup 一次）。
+#: 定尺：``OP_PREPARE_BOXES`` 的盒自有格点 ``box_grid_offsets``（末项 = Σnb）；就绪：``READY_BOXES``。
+FIELD_BOX_GRID_ORIGIN = 0x0039
+FIELD_BOX_GRID_SPACING = 0x003A
+FIELD_BOX_GRID_SHAPE = 0x003B
+FIELD_BOX_GRID_WEIGHTS = 0x003C
+FIELD_BOX_GRID_MASK = 0x003D
 
 # ---- 字段种类 token（不上 wire，只决定编解码动作） --------------------------------
 U16 = "u16"
@@ -245,8 +259,9 @@ REQUEST_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_PREPARE_KB_PWPROJ: (ARRAY,),
     # wave-18/B1：mask 径向表槽备料（nspecies + 逐物种 1 元素 int32 ragged）。
     OP_PREPARE_MASK_RADIAL: (U32, RAGGED),
-    # wave-21/E3：小盒几何槽备料（nbox + int64 前缀和 box_offsets + nimage）。
-    OP_PREPARE_BOXES: (U32, ARRAY, U32),
+    # wave-21/E3 小盒几何槽备料（nbox + int64 前缀和 box_offsets + nimage）；
+    # wave-22/B1 扩展：追加盒自有格点 box_grid_offsets int64 前缀和（wire 纯追加不 bump VERSION）。
+    OP_PREPARE_BOXES: (U32, ARRAY, U32, ARRAY),
     # wave-21/E4：球格点求积表备料（points (npoint,3) 展平 + weights (npoint,)）。
     OP_PREPARE_BOX_SPHERICAL: (ARRAY, ARRAY),
     OP_CLEAN: (),

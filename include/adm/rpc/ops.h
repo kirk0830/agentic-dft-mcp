@@ -64,6 +64,9 @@ inline constexpr std::uint32_t OP_PREPARE_MASK_RADIAL = 0x0130u;
 //: wave-21/E3（ADR-0062 K3）：小盒几何驻留槽备料（调 `prepare_boxes`）。
 //: payload = `nbox` u32 + `box_offsets` int64 一维（长 nbox+1 前缀和）+ `nimage` u32。
 //: 守卫 = SETUP。内容由 `PUSH_FIELD(FIELD_BOX_*, ik=-1)` 四张场下行（无独立 push op）。
+//: 〔wave-22/B1 扩展（ADR-0064 D2）：payload 追加第 4 字段 `box_grid_offsets` int64 一维（长
+//: nbox+1，盒自有格点 `prod(n_a)` 前缀和），为盒自有格点五张场定尺；wire 纯追加、不 bump
+//: `RPC_VERSION`（沿 25e-1a / wave-21 纯追加先例，同 commit 双端构建保证兼容）。〕
 inline constexpr std::uint32_t OP_PREPARE_BOXES = 0x0131u;
 //: wave-21/E4（ADR-0062 K2）：球格点求积表驻留槽备料（调 `prepare_box_spherical`）。
 //: payload = `points` f64 一维（(npoint,3) 展平）+ `weights` f64 一维（(npoint,)）。守卫 = SETUP。
@@ -246,6 +249,17 @@ inline constexpr std::uint16_t FIELD_BOX_SPHERICAL_WEIGHTS = 0x0036u;
 //: `READY_BOX_PLAN` 置位。
 inline constexpr std::uint16_t FIELD_BOX_PLAN_OWNER = 0x0037u;
 inline constexpr std::uint16_t FIELD_BOX_PLAN_OFFSET = 0x0038u;
+//: wave-22/B1（ADR-0064 D2/D6.3）：盒自有格点五场（f64；无索引槽 `ik = -1`；各 rank 同值）。
+//: `FIELD_BOX_GRID_ORIGIN` / `FIELD_BOX_GRID_SPACING` = (nbox, 3) 展平（Bohr）；
+//: `FIELD_BOX_GRID_SHAPE` = (nbox, 3) 展平（f64 精确保存整数语义 n_a）；`FIELD_BOX_GRID_WEIGHTS`
+//: = (Σnb,) 逐点 ΔV = hx·hy·hz（盒升序串联，Bohr^3）；`FIELD_BOX_GRID_MASK` = (Σnb,) Wang mask
+//: 在自有格点上的采样（setup 一次）。定尺 = `OP_PREPARE_BOXES` 的 `box_grid_offsets`
+//: （末项 = Σnb）；就绪 = `READY_BOXES`（与 legacy 四表同槽生命周期）。
+inline constexpr std::uint16_t FIELD_BOX_GRID_ORIGIN = 0x0039u;
+inline constexpr std::uint16_t FIELD_BOX_GRID_SPACING = 0x003Au;
+inline constexpr std::uint16_t FIELD_BOX_GRID_SHAPE = 0x003Bu;
+inline constexpr std::uint16_t FIELD_BOX_GRID_WEIGHTS = 0x003Cu;
+inline constexpr std::uint16_t FIELD_BOX_GRID_MASK = 0x003Du;
 
 //: 回复 op：请求 op | REPLY_BIT。
 constexpr std::uint32_t reply_op(std::uint32_t op) noexcept {

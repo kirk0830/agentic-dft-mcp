@@ -652,7 +652,50 @@ void dispatch_prepare_boxes(CpuCalculationContext& context, std::span<const Fiel
                       reply_op, reply_payload);
         return;
     }
-    context.prepare_boxes(offsets, static_cast<std::size_t>(nimage));
+    // wave-22/B1（ADR-0064 D2）：第 4 字段 = 盒自有格点 offsets（prod(n_a) 前缀和，长 nbox+1）。
+    const FieldValue& grid_offsets_field =
+        typed_field(fields, 3, FieldKind::ARRAY, "PREPARE_BOXES");
+    const std::vector<std::int64_t> raw_grid_offsets =
+        values_of<std::int64_t>(array_of(grid_offsets_field, "PREPARE_BOXES box_grid_offsets"),
+                                DTYPE_INT64, "PREPARE_BOXES box_grid_offsets");
+    if (raw_grid_offsets.size() != box_count + 1) {
+        answer_status(OP_PREPARE_BOXES, SERVER_STATUS_BAD_REQUEST,
+                      "PREPARE_BOXES 的 box_grid_offsets 长度须为 nbox + 1（盒自有格点前缀和）",
+                      reply_op, reply_payload);
+        return;
+    }
+    std::vector<std::size_t> grid_offsets;
+    grid_offsets.reserve(raw_grid_offsets.size());
+    for (const std::int64_t value : raw_grid_offsets) {
+        if (value < 0) {
+            answer_status(OP_PREPARE_BOXES, SERVER_STATUS_BAD_REQUEST,
+                          "PREPARE_BOXES 的 box_grid_offsets 不得含负值（前缀和）", reply_op,
+                          reply_payload);
+            return;
+        }
+        grid_offsets.push_back(static_cast<std::size_t>(value));
+    }
+    if (grid_offsets[0] != 0U) {
+        answer_status(OP_PREPARE_BOXES, SERVER_STATUS_BAD_REQUEST,
+                      "PREPARE_BOXES 的 box_grid_offsets[0] 须为 0", reply_op, reply_payload);
+        return;
+    }
+    for (std::size_t box = 1U; box < grid_offsets.size(); ++box) {
+        if (grid_offsets[box] < grid_offsets[box - 1U]) {
+            answer_status(OP_PREPARE_BOXES, SERVER_STATUS_BAD_REQUEST,
+                          "PREPARE_BOXES 的 box_grid_offsets 须非递减（前缀和）", reply_op,
+                          reply_payload);
+            return;
+        }
+    }
+    if (grid_offsets.back() > BOX_GEOMETRY_LIMIT || box_count > BOX_GEOMETRY_LIMIT / 3U) {
+        answer_status(OP_PREPARE_BOXES, SERVER_STATUS_BAD_REQUEST,
+                      "PREPARE_BOXES 的盒自有格点总数或盒数超出上界 " +
+                          std::to_string(BOX_GEOMETRY_LIMIT),
+                      reply_op, reply_payload);
+        return;
+    }
+    context.prepare_boxes(offsets, grid_offsets, static_cast<std::size_t>(nimage));
     answer_success(OP_PREPARE_BOXES, reply_op, reply_payload);
 }
 
@@ -768,7 +811,8 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
         dispatch_prepare_mask_radial(context, fields, reply_op, reply_payload);
         return;
     case OP_PREPARE_BOXES:
-        require_field_count(fields, 3, "PREPARE_BOXES");
+        // wave-22/B1：payload = 4 字段（nbox + box_offsets + nimage + box_grid_offsets）。
+        require_field_count(fields, 4, "PREPARE_BOXES");
         dispatch_prepare_boxes(context, fields, reply_op, reply_payload);
         return;
     case OP_PREPARE_BOX_SPHERICAL:

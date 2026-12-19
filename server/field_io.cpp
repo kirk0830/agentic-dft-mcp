@@ -118,6 +118,12 @@ std::uint8_t field_dtype(std::uint16_t field_id) {
     // wave-21/W5：小盒通信计划两表（f64 精确保存整数语义；无索引槽）。
     case FIELD_BOX_PLAN_OWNER:
     case FIELD_BOX_PLAN_OFFSET:
+    // wave-22/B1：盒自有格点五场（f64；无索引槽）。
+    case FIELD_BOX_GRID_ORIGIN:
+    case FIELD_BOX_GRID_SPACING:
+    case FIELD_BOX_GRID_SHAPE:
+    case FIELD_BOX_GRID_WEIGHTS:
+    case FIELD_BOX_GRID_MASK:
         return DTYPE_FLOAT64;
     case FIELD_KB_P:
     case FIELD_RHO_COMPLEX:
@@ -237,6 +243,12 @@ bool field_ready(const CpuCalculationContext& context, std::uint16_t field_id) n
     case FIELD_BOX_QUADRATURE_WEIGHTS:
     case FIELD_BOX_PERIODIC_IMAGES:
     case FIELD_BOX_MASK:
+    // wave-22/B1：盒自有格点五场同由 `prepare_boxes` 定尺（同槽生命周期）。
+    case FIELD_BOX_GRID_ORIGIN:
+    case FIELD_BOX_GRID_SPACING:
+    case FIELD_BOX_GRID_SHAPE:
+    case FIELD_BOX_GRID_WEIGHTS:
+    case FIELD_BOX_GRID_MASK:
         return context.boxes_ready();
     // wave-21/E4：球格点求积表槽位由 `prepare_box_spherical` 定尺。
     case FIELD_BOX_SPHERICAL_POINTS:
@@ -386,6 +398,17 @@ std::span<std::byte> field_view(CpuCalculationContext& context, std::uint16_t fi
         return as_writable(context.box_plan_owner().data(), context.box_plan_owner().size());
     case FIELD_BOX_PLAN_OFFSET:
         return as_writable(context.box_plan_offset().data(), context.box_plan_offset().size());
+    // wave-22/B1：盒自有格点五场（无索引槽；长度取驻留缓冲真实长度）。
+    case FIELD_BOX_GRID_ORIGIN:
+        return as_writable(context.box_grid_origin().data(), context.box_grid_origin().size());
+    case FIELD_BOX_GRID_SPACING:
+        return as_writable(context.box_grid_spacing().data(), context.box_grid_spacing().size());
+    case FIELD_BOX_GRID_SHAPE:
+        return as_writable(context.box_grid_shape().data(), context.box_grid_shape().size());
+    case FIELD_BOX_GRID_WEIGHTS:
+        return as_writable(context.box_grid_weights().data(), context.box_grid_weights().size());
+    case FIELD_BOX_GRID_MASK:
+        return as_writable(context.box_grid_mask().data(), context.box_grid_mask().size());
     default:
         reject("未知 field_id 0x" + std::to_string(field_id));
     }

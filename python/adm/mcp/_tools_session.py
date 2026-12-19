@@ -303,15 +303,24 @@ def allocate_boxes(
     eta: float = 15.0,
     spherical_radial_order: int | None = None,
     spherical_angular_order: int | None = None,
+    box_refine_by_species: Any = None,
+    box_margin: float | None = None,
 ) -> dict:
-    """见 ``adm.session.Session.allocate_boxes``（可选球格点阶数启用 ``box_spherical`` 策略）。"""
+    """见 ``adm.session.Session.allocate_boxes``（可选球格点阶数 + 盒自有格点声明）。"""
     session = default_registry().get(session_id)
     radii = np.asarray(resolve_array(rc_by_species, session_id), dtype=np.float64).reshape(-1)
+    refine = (
+        None
+        if box_refine_by_species is None
+        else np.asarray(resolve_array(box_refine_by_species, session_id)).reshape(-1)
+    )
     session.allocate_boxes(
         radii,
         float(eta),
         spherical_radial_order,
         spherical_angular_order,
+        refine,
+        None if box_margin is None else float(box_margin),
     )
     descriptor = dict(session.boxes_descriptor())
     handles = {

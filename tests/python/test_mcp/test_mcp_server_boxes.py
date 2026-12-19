@@ -208,3 +208,72 @@ def test_allocate_boxes_rejects_gpu_track_via_tool() -> None:
     assert record["error"]["code"] == "primitive_error"
     assert "declare-unsupported" in record["error"]["message"]
     close_all_sessions()
+
+
+def test_allocate_boxes_tool_local_grid_declarations_and_new_fields() -> None:
+    """wave-22/B1：MCP allocate_boxes 入参（refine/margin）同步 + 新场 inspect/push 数据面。"""
+
+    async def scenario() -> dict:
+        async with Client(build_server()) as client:
+            bridge = Bridge(client)
+            session_id = await _prepare_forces_session(bridge)
+            refined = await bridge.call(
+                "allocate_boxes",
+                session_id=session_id,
+                rc_by_species=[RC],
+                eta=15.0,
+                box_refine_by_species=[2],
+                box_margin=1.25,
+            )
+            plain = await bridge.call(
+                "allocate_boxes", session_id=session_id, rc_by_species=[RC], eta=15.0
+            )
+            inspected = await bridge.call(
+                "inspect_field", session_id=session_id, field="box_grid_mask"
+            )
+            zeros = np.zeros(1728, dtype=np.float64)
+            pushed = await bridge.call(
+                "push_field",
+                session_id=session_id,
+                field="box_grid_mask",
+                data=zeros.tolist(),
+            )
+            after_push = await bridge.call(
+                "inspect_field", session_id=session_id, field="box_grid_mask"
+            )
+            return {
+                "session_id": session_id,
+                "refined": refined,
+                "plain": plain,
+                "inspected": inspected,
+                "pushed": pushed,
+                "after_push": after_push,
+            }
+
+    record = _run(scenario)
+    refined = record["refined"]
+    assert "error" not in refined
+    data = refined["data"]
+    assert data["box_refine_by_species"] == [2]
+    assert data["box_margin"] == 1.25
+    assert data["grid_shape"] == [[18, 18, 18]]
+    assert data["grid_npt"] == [18**3]
+    assert data["grid_npoint"] == 18**3
+    assert len(data["grid_declaration_fingerprint"]) == 64
+    assert "grid_mask" in data["handles"]
+    session_id = record["session_id"]
+    assert refined["handles"]["box_grid_mask"] == f"buf://session/{session_id}/box_grid_mask"
+    assert refined["handles"]["box_grid_shape"] == f"buf://session/{session_id}/box_grid_shape"
+    plain = record["plain"]
+    assert "error" not in plain
+    assert plain["data"]["box_refine_by_species"] == [1]
+    assert plain["data"]["grid_shape"] == [[12, 12, 12]]
+    assert plain["data"]["grid_npt"] == [12**3]
+    inspected = record["inspected"]
+    assert "error" not in inspected
+    values = np.asarray(inspected["data"], dtype=np.float64)
+    assert values.size == 12**3
+    assert "error" not in record["pushed"]
+    after = np.asarray(record["after_push"]["data"], dtype=np.float64)
+    assert np.array_equal(after, np.zeros(12**3, dtype=np.float64))
+    close_all_sessions()

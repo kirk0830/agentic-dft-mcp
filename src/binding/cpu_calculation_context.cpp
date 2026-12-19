@@ -520,6 +520,13 @@ void CpuCalculationContext::release_prepared() noexcept {
     box_quadrature_weights_ = Buffer<double>();
     box_periodic_images_ = Buffer<double>();
     box_mask_ = Buffer<double>();
+    // wave-22/B1：盒自有格点槽同批作废（与 legacy 四表同生命周期）。
+    std::vector<std::size_t>().swap(box_grid_offsets_);
+    box_grid_origin_ = Buffer<double>();
+    box_grid_spacing_ = Buffer<double>();
+    box_grid_shape_ = Buffer<double>();
+    box_grid_weights_ = Buffer<double>();
+    box_grid_mask_ = Buffer<double>();
     boxes_ready_ = false;
     // wave-21/W5：小盒通信计划驻留槽随同一 release_prepared 作废（须重 prepare + 下行）。
     box_plan_owner_ = Buffer<double>();
@@ -1829,8 +1836,11 @@ std::span<const double> CpuCalculationContext::mask_radial(std::size_t kappa) co
 }
 
 // ---- wave-21/E3：小盒几何驻留槽（单一 owner；Buffer 槽定尺，内容由调用方/数据平面写入）----
+// wave-22/B1（ADR-0064 D2）：同一备料同时为盒自有格点五张场定尺（box_grid_offsets = prod(n_a)
+// 前缀和；origin/spacing/shape 各 nbox*3；weights/mask 各 Σnb）。
 
 void CpuCalculationContext::prepare_boxes(std::span<const std::size_t> box_offsets,
+                                          std::span<const std::size_t> box_grid_offsets,
                                           std::size_t nimage) {
     assert(setup_done_ && "prepare_boxes 须在 setup 之后");
     if (box_offsets.size() < 2U) {
@@ -1844,10 +1854,30 @@ void CpuCalculationContext::prepare_boxes(std::span<const std::size_t> box_offse
             throw std::invalid_argument("prepare_boxes: box_offsets 须非递减（前缀和）");
         }
     }
+    const std::size_t box_count = box_offsets.size() - 1U;
     const std::size_t npoint = box_offsets.back();
     if (npoint > BOX_GEOMETRY_LIMIT) {
         throw std::invalid_argument("prepare_boxes: 盒格点总数 " + std::to_string(npoint) +
                                     " 超出上界 " + std::to_string(BOX_GEOMETRY_LIMIT));
+    }
+    if (box_grid_offsets.size() != box_offsets.size()) {
+        throw std::invalid_argument("prepare_boxes: box_grid_offsets 长度须为 nbox + 1（与 "
+                                    "box_offsets 同为 nbox+1 前缀和）");
+    }
+    if (box_grid_offsets[0] != 0U) {
+        throw std::invalid_argument("prepare_boxes: box_grid_offsets[0] 须为 0");
+    }
+    for (std::size_t box = 1U; box < box_grid_offsets.size(); ++box) {
+        if (box_grid_offsets[box] < box_grid_offsets[box - 1U]) {
+            throw std::invalid_argument("prepare_boxes: box_grid_offsets 须非递减（前缀和）");
+        }
+    }
+    const std::size_t grid_points = box_grid_offsets.back();
+    if (grid_points > BOX_GEOMETRY_LIMIT || box_count > BOX_GEOMETRY_LIMIT / 3U) {
+        throw std::invalid_argument("prepare_boxes: 盒自有格点总数 " +
+                                    std::to_string(grid_points) + " 或盒数 " +
+                                    std::to_string(box_count) + " 超出上界 " +
+                                    std::to_string(BOX_GEOMETRY_LIMIT));
     }
     if (nimage > BOX_GEOMETRY_LIMIT / 3) {
         throw std::invalid_argument("prepare_boxes: 周期镜像数 " + std::to_string(nimage) +
@@ -1855,18 +1885,31 @@ void CpuCalculationContext::prepare_boxes(std::span<const std::size_t> box_offse
     }
     // 整表校验通过后再换槽位（失败路径保留旧内容，重入语义干净）。
     std::vector<std::size_t> offsets(box_offsets.begin(), box_offsets.end());
+    std::vector<std::size_t> grid_offsets(box_grid_offsets.begin(), box_grid_offsets.end());
     Buffer<double> grid(npoint);
     Buffer<double> weights(npoint);
     Buffer<double> images(nimage * 3);
     Buffer<double> mask(npoint);
+    // wave-22/B1：盒自有格点五张场（origin/spacing/shape 各 nbox*3；weights/mask 各 Σnb）。
+    Buffer<double> local_origin(box_count * 3);
+    Buffer<double> local_spacing(box_count * 3);
+    Buffer<double> local_shape(box_count * 3);
+    Buffer<double> local_weights(grid_points);
+    Buffer<double> local_mask(grid_points);
     // wave-21/W5：通信计划两表与几何四表同批定尺（npoint 长，零初始化；内容由 PUSH_FIELD 写）。
     Buffer<double> plan_owner(npoint);
     Buffer<double> plan_offset(npoint);
     box_offsets_ = std::move(offsets);
+    box_grid_offsets_ = std::move(grid_offsets);
     box_grid_indices_ = std::move(grid);
     box_quadrature_weights_ = std::move(weights);
     box_periodic_images_ = std::move(images);
     box_mask_ = std::move(mask);
+    box_grid_origin_ = std::move(local_origin);
+    box_grid_spacing_ = std::move(local_spacing);
+    box_grid_shape_ = std::move(local_shape);
+    box_grid_weights_ = std::move(local_weights);
+    box_grid_mask_ = std::move(local_mask);
     box_plan_owner_ = std::move(plan_owner);
     box_plan_offset_ = std::move(plan_offset);
     box_plan_fields_ = 0U;
@@ -1884,6 +1927,11 @@ std::size_t CpuCalculationContext::boxes_count() const noexcept {
 std::span<const std::size_t> CpuCalculationContext::box_offsets() const noexcept {
     assert(boxes_ready_ && "box_offsets 须先 prepare_boxes");
     return std::span<const std::size_t>(box_offsets_.data(), box_offsets_.size());
+}
+
+std::span<const std::size_t> CpuCalculationContext::box_grid_offsets() const noexcept {
+    assert(boxes_ready_ && "box_grid_offsets 须先 prepare_boxes");
+    return std::span<const std::size_t>(box_grid_offsets_.data(), box_grid_offsets_.size());
 }
 
 std::span<double> CpuCalculationContext::box_grid_indices() noexcept {
@@ -1904,6 +1952,31 @@ std::span<double> CpuCalculationContext::box_periodic_images() noexcept {
 std::span<double> CpuCalculationContext::box_mask() noexcept {
     assert(boxes_ready_ && "box_mask 须先 prepare_boxes");
     return std::span<double>(box_mask_.data(), box_mask_.size());
+}
+
+std::span<double> CpuCalculationContext::box_grid_origin() noexcept {
+    assert(boxes_ready_ && "box_grid_origin 须先 prepare_boxes");
+    return std::span<double>(box_grid_origin_.data(), box_grid_origin_.size());
+}
+
+std::span<double> CpuCalculationContext::box_grid_spacing() noexcept {
+    assert(boxes_ready_ && "box_grid_spacing 须先 prepare_boxes");
+    return std::span<double>(box_grid_spacing_.data(), box_grid_spacing_.size());
+}
+
+std::span<double> CpuCalculationContext::box_grid_shape() noexcept {
+    assert(boxes_ready_ && "box_grid_shape 须先 prepare_boxes");
+    return std::span<double>(box_grid_shape_.data(), box_grid_shape_.size());
+}
+
+std::span<double> CpuCalculationContext::box_grid_weights() noexcept {
+    assert(boxes_ready_ && "box_grid_weights 须先 prepare_boxes");
+    return std::span<double>(box_grid_weights_.data(), box_grid_weights_.size());
+}
+
+std::span<double> CpuCalculationContext::box_grid_mask() noexcept {
+    assert(boxes_ready_ && "box_grid_mask 须先 prepare_boxes");
+    return std::span<double>(box_grid_mask_.data(), box_grid_mask_.size());
 }
 
 // ---- wave-21/W5：小盒通信计划驻留槽（prepare_boxes 定尺；两张场都 push 后置位）----
