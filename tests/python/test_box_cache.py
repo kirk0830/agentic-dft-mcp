@@ -1,9 +1,10 @@
 """wave-22/B2a：S1/S2 盒缓存表 + 插值 stencil（threads 轨门实测）。
 
 覆盖（卡面硬门 1–4 的 threads 侧）：
-1. **S2 表双口径**：kb β·Y（uniform / spherical）与 v_sr 盒表 vs 既有每 act 求值路
-   （``_species_splines`` + ``calc_real_spherical_harmonic``；v_sr = V_loc·m 直积）≤1e-12；
-   合成解析径向函数独立参考（样条 O(h⁴) 收敛阶 + r[0]=0 首点 l'Hôpital）。
+1. **S2 表双口径**：kb β·Y（uniform / spherical）与 v_sr 盒表 vs **Python 直接样条求值
+   oracle**（``CubicSpline1D`` 绑定直接求值 β(r) × ``calc_real_spherical_harmonic``；
+   v_sr = V_loc·m 直积）≤1e-12；合成解析径向函数独立参考（样条 O(h⁴) 收敛阶 +
+   r[0]=0 首点 l'Hôpital）。
 2. **stencil vs W2**：盒自有格点 stencil 稀疏乘 vs ``PeriodicGridInterpolator`` +
    ``interpolate_points`` 逐点 ≤1e-12（s=1 全局网格、s=2 过采样网格）。
 3. **生命周期**：关键指纹/计数（S1 β 不受 positions 移动影响、S2 随几何失效；rc/eta 变更
@@ -34,7 +35,6 @@ pytest.importorskip("adm._core", reason="需要 C++ 扩展 adm._core（cmake --b
 from adm import _core  # noqa: E402
 from adm.io import read_upf  # noqa: E402
 from adm.math.spline import CubicSpline1D  # noqa: E402
-from adm.scf.atom_box import _species_splines, _unit_vectors, build_mask  # noqa: E402
 from adm.scf.box_local_grid import BoxLocalGrid, _local_deltas  # noqa: E402
 from adm.scf.quadrature import build_spherical_grid  # noqa: E402
 from adm.scf.spherical_harmonic import calc_real_spherical_harmonic  # noqa: E402
@@ -106,9 +106,38 @@ def _local_grid(session: Session) -> BoxLocalGrid:
     )
 
 
+def _directions(deltas: np.ndarray, radii: np.ndarray) -> np.ndarray:
+    """单位方向 ``δ/|δ|``（零向量给零方向；与 C++ ``calc_displacement_radii_unit`` 同口径）。"""
+    safe = np.where(radii > 0.0, radii, 1.0)
+    return np.where(radii[:, None] > 0.0, deltas / safe[:, None], 0.0)
+
+
 def _reference_beta_y(session: Session, radii: np.ndarray, unit: np.ndarray) -> np.ndarray:
-    """既有每 act 求值路口径：``_species_splines`` β(r) × 实球谐（行序 l→ζ→m）。"""
-    spline, momenta = _species_splines(session, 0)
+    """Python 直接样条求值 oracle：``CubicSpline1D`` 绑定求值 β(r) × 实球谐（行序 l→ζ→m）。
+
+    与 S1 构建同口径：``pwproj_radial`` 是 ``r·β`` 通道串联；``r[0] = 0`` 首点按 l'Hôpital
+    ``β(0) = f(0) − f(−1)``（复用 ``CubicSpline1D`` 端点线性外推），其余点 ``β = (r·β)/r``；
+    样条 ``NOT_A_KNOT``、逐通道向量值（唯一径向插值实现，禁复活已删的旧求值路）。
+    """
+    nodes = np.asarray(session.pwproj_grid_radius(0), dtype=np.float64)
+    radial = np.asarray(session.pwproj_radial(0), dtype=np.float64)
+    momenta = np.asarray(session.pwproj_angular_momenta(0), dtype=np.int64).reshape(-1)
+    tables = radial.reshape(momenta.size, nodes.size)
+    channels: list[np.ndarray] = []
+    for channel in range(momenta.size):
+        table = np.asarray(tables[channel], dtype=np.float64)
+        if float(nodes[0]) == 0.0:
+            first = float(
+                table[0]
+                - CubicSpline1D(nodes, table, boundary="not_a_knot").evaluate(
+                    np.array([-1.0], dtype=np.float64)
+                )[0]
+            )
+            values = np.concatenate(([first], table[1:] / nodes[1:]))
+        else:
+            values = table / nodes
+        channels.append(np.ascontiguousarray(values, dtype=np.float64))
+    spline = CubicSpline1D.vector_valued(nodes, channels, boundary="not_a_knot")
     beta = spline.evaluate_vector_batch(radii)
     rows: list[np.ndarray] = []
     for channel, angular in enumerate(momenta):
@@ -190,7 +219,7 @@ def test_s2_beta_y_uniform_and_vsr_match_python_reference(si_upf: dict) -> None:
         grid = _local_grid(session)
         deltas = _local_deltas(grid)
         radii = np.linalg.norm(deltas, axis=1)
-        unit = _unit_vectors(deltas, radii)
+        unit = _directions(deltas, radii)
         descriptor = session.box_cache_descriptor()
         reference = _reference_beta_y(session, radii, unit)
         table = session.box_beta_y_uniform()
@@ -251,7 +280,7 @@ def test_s2_beta_y_spherical_matches_reference_and_uses_spherical_tables(si_upf:
             SPHERICAL_ORDERS[0], SPHERICAL_ORDERS[1], RC
         )
         radii = np.linalg.norm(offsets, axis=1)
-        unit = _unit_vectors(offsets, radii)
+        unit = _directions(offsets, radii)
         reference = _reference_beta_y(session, radii, unit)
         table = session.box_beta_y_spherical()
         got = table.reshape(reference.shape)
@@ -301,7 +330,7 @@ def test_synthetic_analytic_convergence_and_lhopital_first_point() -> None:
             grid = _local_grid(session)
             deltas = _local_deltas(grid)
             radii = np.linalg.norm(deltas, axis=1)
-            unit = _unit_vectors(deltas, radii)
+            unit = _directions(deltas, radii)
             decay = 0.5
             analytic_beta = [np.exp(-decay * radii**2), radii * np.exp(-decay * radii**2)]
             rows = [
@@ -408,7 +437,7 @@ def test_lifecycle_keys_counters_invalidation_and_resample_guard(si_upf: dict) -
         assert eta_changed["table_build_count"] == 4
         # 同值写回不触发（沿 B1/W5b 指纹语义）：写回相同几何表后守卫仍通过、不重建。
         session.push_box_grid_origin(np.asarray(session.box_grid_origin(), dtype=np.float64))
-        session.push_box_grid_indices(np.asarray(session.box_grid_indices(), dtype=np.float64))
+        session.push_box_grid_shape(np.asarray(session.box_grid_shape(), dtype=np.float64))
         require_box_cache(session)
         init_box_cache(session, [si_upf])
         assert session.box_spline_build_count == 6

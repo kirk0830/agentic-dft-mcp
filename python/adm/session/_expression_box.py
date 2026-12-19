@@ -1,14 +1,7 @@
-"""小盒策略（``box_uniform`` / ``box_spherical``）与 ``vloc_sr`` / ``vloc_lr`` 的 act 骨架（wave-21/E4）。
+"""小盒策略（``box_uniform`` / ``box_spherical``）与 ``vloc_sr`` / ``vloc_lr`` 的 act 骨架。
 
 **为什么单独一个模块**：:mod:`adm.session._expression_kinds` 已贴 ADR-0028 的 500 代码行硬门，
 新 kind/策略的**数值 act 实现**放这里（注册表只引用函数，不承载实现）。
-
-**〔wave-22/B5-del（ADR-0064 D6.5，机制 G 两段式第一段）〕**：四个叶子 act 的**旧数据流数值段
-已删**（每 act 全局 FFT + 盒掩码切片重组 / 委托旧 threads 轨小盒 KB 数值实现）；
-按设计 §5.2 粒度**保留** RPC 骨架与守卫（阶段 A 边界 ``_require_stage_a``、``require_boxes`` /
-``spherical_grid_descriptor`` 守卫、MPI 轨 ``OP_BOX_*`` 单调用形态与回复形状校验）。threads 轨
-四个分支现显式 ``NotImplementedError`` 指路 B5-impl 重建（诚实删除态，禁静默假成功——B5-impl
-建新数据流：setup 缓存表 + 上盒原语 + ``accumulate_boxes_to_grid``；server 侧数值段归 B6）。
 
 **阶段 A 边界**（ADR-0062 K3；分支闭合，每支显式拒绝）：小盒路线限**正交胞 + Γ 点**
 （``nk == 1`` 且 ``ik == 0``）。非 Γ 点或非正交胞 ⇒ ``ValueError`` 并指路非小盒路线
@@ -19,6 +12,19 @@
 （一条 ``OP_BOX_*`` 请求，``_mpi_owner`` 判据 = 实现对象持 RPC ``_open``）：请求只带 batch
 系数（ψ 规模合法小搬运，``_wave_operand`` 既有形态）与 ``species_index``（O(natom) int32），
 回复 = 叶子结果（``(nband, ng_w)`` 或 ``(npt,)``）。
+
+〔wave-22/B5-del（ADR-0064 D6.5，机制 G 两段式第一段）〕：旧每 act 全局 FFT + 盒掩码数值段已删。
+
+〔wave-22/B5a（机制 G 第二段，threads 重建）〕：``kb`` 的 ``box_uniform`` threads 轨按新数据流
+重建——``require_boxes``（B1 指纹守卫）→ ``require_box_cache``（B2a S1/S2 就绪 + 几何指纹）→
+ψ 上盒（s=1 消费 ``ensure_psinkr`` 惰性驻留块 → B4 ``gather_boxes_from_grid`` /
+``upload_boxes_from_grid``；s≥2 ``upload_wave_to_boxes(route="grid_refine"/"spline")``）→
+W1 ``integrate_boxes`` 多行档（f = B2a S2 β·Y 表行、g = ψ 盒值、权重走 B1 ``box_grid_weights``
+视图）→ becp（KB 列序经 ``AtomicRadialFlattenedMapping`` 元组权威选行——无第二套置换表）→
+``hpsi_kb_blocks(becp_input=…)``（C·becp 与 P·x/Ω 一字不改）。
+``box_spherical`` threads 轨**阻塞停报**（B2a/B4 无球格点 ψ 上盒缓存原语：S2 stencil 只建在
+B1 盒自有格点上、球格点不在其列；U4 spectral 禁生产）——分支保持显式 ``NotImplementedError``，
+不擅自选边。``vloc_sr`` / ``vloc_lr`` threads 数值段归 **B5b**，仍显式 ``NotImplementedError``。
 """
 
 from __future__ import annotations
@@ -26,6 +32,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import numpy as np
+
+from ._box_coupling import upload_wave_to_boxes
+from ._layout import density_rows, wave_rows
+from ._psinkr import ensure_psinkr
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -171,6 +181,195 @@ def vloc_lr_reciprocal(
     raise NotImplementedError("threads box act 数值段已删，B5-impl 待重建")
 
 
+def _threads_context(owner: object, what: str) -> object:
+    """threads 轨 ``CpuCalculationContext``（缺则显式报错，不静默降级）。"""
+    context = getattr(owner, "_context", None)
+    if context is None:
+        raise RuntimeError(f"{what} 需要 threads 轨 CpuCalculationContext（未完成构造？）")
+    return context
+
+
+def _normalize_batch(batch: object) -> tuple[NDArray[np.complex128], bool]:
+    """batch 规整成 ``(nband, ng)`` C 连续 complex128；一维按单带升维并记 squeeze。"""
+    raw = np.asarray(batch)
+    if raw.ndim not in (1, 2):
+        raise ValueError(f"kb box act 的 batch 须为 (nband, ng) 或 (ng,)，收到 shape={raw.shape}")
+    single = raw.ndim == 1
+    values = np.ascontiguousarray(raw[np.newaxis, :] if single else raw, dtype=np.complex128)
+    return values, single
+
+
+def _point_placeholders(point_counts: Sequence[int]) -> list[NDArray[np.float64]]:
+    """W1 ``points`` 占位表（W1 契约：核只按点数校验、**不读坐标** ⇒ act 期零几何解码）。
+
+    同一零缓冲的逐行视图（C 连续 ``(npt, 3)`` float64）：避免每 act 从几何推导点坐标。
+    """
+    width = max((int(count) for count in point_counts), default=0)
+    zeros = np.zeros((width, 3), dtype=np.float64)
+    return [zeros[: int(count)] for count in point_counts]
+
+
+def _using_resident_wfc(session: object, ik: int, values: NDArray[np.complex128]) -> bool:
+    """batch 是否就是驻留 ``wfc(ik)`` 前 nband 行（psinkr 块的内容来源；数据相等性单维分派）。
+
+    psinkr 惰性块由 :func:`adm.session.ensure_psinkr` 从驻留 ``wfc(ik)[iband]`` 构建；显式
+    ``hpsi(ik, psi)`` 传任意 ψ 时 batch 不等于驻留 wfc ⇒ 不能消费该块（否则静默陈旧），
+    改走 B4 :func:`adm.session.upload_wave_to_boxes` 上盒原语。
+    """
+    if not bool(getattr(session, "eigensolve_ready", False)):
+        return False
+    view = np.asarray(session.wfc(int(ik)))  # type: ignore[attr-defined]
+    if view.ndim != 2 or view.shape[1] != values.shape[1] or values.shape[0] > view.shape[0]:
+        return False
+    return bool(np.array_equal(values, view[: values.shape[0]]))
+
+
+def _psi_boxes_from_psinkr(
+    session: object, owner: object, ik: int, values: NDArray[np.complex128], aligned: bool
+) -> NDArray[np.complex128]:
+    """s=1：``ensure_psinkr`` 惰性块（density slab）→ C-order 网格 → B4 盒点取值（U1/U3 核）。"""
+    context = _threads_context(owner, "kb box act")
+    nband = int(values.shape[0])
+    grid_shape = (  # type: ignore[attr-defined]
+        int(session.ngrid_x), int(session.ngrid_y), int(session.ngrid_z)
+    )
+    npt = grid_shape[0] * grid_shape[1] * grid_shape[2]
+    grid = np.empty((nband, npt), dtype=np.complex128)
+    slab_rows = density_rows(session).reshape(-1)  # type: ignore[arg-type]
+    for band in range(nband):
+        grid[band, slab_rows] = ensure_psinkr(session, int(ik), band)
+    if aligned:
+        gathered = context.gather_boxes_from_grid(grid, nband)  # type: ignore[attr-defined]
+        return np.asarray(gathered, dtype=np.complex128)
+    uploaded = context.upload_boxes_from_grid(grid, nband)  # type: ignore[attr-defined]
+    return np.asarray(uploaded, dtype=np.complex128)
+
+
+def _psi_boxes(
+    session: object, owner: object, ik: int, values: NDArray[np.complex128], descriptor: dict
+) -> NDArray[np.complex128]:
+    """ψ 上盒到 B1 盒自有格点（范围由几何事实单维导出，无布尔旗标形参）。
+
+    - ``s=1`` 且 batch == 驻留 ``wfc(ik)``：``ensure_psinkr`` 惰性块（同标签零 iFFT）→ 节点对齐
+      ``gather_boxes_from_grid`` / 非节点 ``upload_boxes_from_grid``（U3，按实计数）；
+    - 其余 ``s=1``：B4 ``upload_wave_to_boxes`` 的 ``grid_gather``（节点对齐）/ ``spline``；
+    - ``s≥2``：``grid_refine``（节点对齐，零填充精确）/ ``spline``（非节点，U3）。
+    """
+    refine = int(descriptor["stencil_grid_refine"])
+    aligned = bool(descriptor["stencil_grid_node_aligned"])
+    if refine == 1 and _using_resident_wfc(session, ik, values):
+        return _psi_boxes_from_psinkr(session, owner, int(ik), values, aligned)
+    route = "grid_gather" if refine == 1 else "grid_refine"
+    if not aligned:
+        route = "spline"
+    return upload_wave_to_boxes(session, int(ik), values, route=route)
+
+
+def _species_row_bases(session: object) -> list[tuple[dict[tuple[int, int], int], int]]:
+    """逐物种 S2 β·Y 表行基址 ``(l, ζ) → 行首``（通道序权威 = pwproj 表序：l 升序、ζ 升序）。"""
+    bases: list[tuple[dict[tuple[int, int], int], int]] = []
+    for kappa in range(int(getattr(session, "pwproj_nspecies"))):
+        momenta = np.asarray(
+            session.pwproj_angular_momenta(kappa), dtype=np.int64  # type: ignore[attr-defined]
+        ).reshape(-1)
+        radial = np.asarray(
+            session.pwproj_radial_indices(kappa), dtype=np.int64  # type: ignore[attr-defined]
+        ).reshape(-1)
+        table: dict[tuple[int, int], int] = {}
+        cursor = 0
+        for channel in range(momenta.size):
+            angular = int(momenta[channel])
+            table[(angular, int(radial[channel]))] = cursor
+            cursor += 2 * angular + 1
+        bases.append((table, cursor))
+    return bases
+
+
+def _kb_becp_uniform(
+    session: object,
+    ik: int,
+    psi_boxes: NDArray[np.complex128],
+    descriptor: dict,
+    boxes: dict,
+    weights: NDArray[np.float64],
+) -> tuple[NDArray[np.complex128], NDArray[np.complex128]]:
+    """``box_uniform``：W1 多行求积 → becp（KB 列序）+ 倒空间投影子 ``kb_p(ik)``。
+
+    f = B2a S2 ``box_beta_y_uniform`` 表行（``(rows_b, npt_b)`` 行主序，**不折权重**）、g = ψ 盒值、
+    权重 = B1 ``box_grid_weights`` 视图；W1 核做 ``Σ conj(f)·g·w``（共轭第一参数）。becp 按
+    ``AtomicRadialFlattenedMapping`` 的 KB 元组序（l → m → atom → ζ）装配（**权威选行，无第二套
+    置换表**；S2 表行序是 l → ζ → m，同 l 多 ζ/多原子时两者不同）。
+    """
+    import adm  # noqa: PLC0415（_core 可选扩展延迟访问）
+    from adm.scf.quadrature import integrate_boxes  # noqa: PLC0415
+
+    from ._pwproj import session_mapping  # noqa: PLC0415
+
+    table = np.asarray(
+        session.box_beta_y_uniform(), dtype=np.float64  # type: ignore[attr-defined]
+    ).reshape(-1)
+    rows = [int(entry) for entry in descriptor["beta_y_uniform_rows"]]
+    offsets = [int(entry) for entry in descriptor["beta_y_uniform_offsets"]]
+    counts = [int(entry) for entry in boxes["grid_npt"]]
+    nbox = len(rows)
+    weight_table = np.asarray(weights, dtype=np.float64).reshape(-1)
+    point_offsets = np.zeros(nbox + 1, dtype=np.int64)
+    point_offsets[1:] = np.cumsum(np.asarray(counts, dtype=np.int64))
+    quadrature = adm.pw.BoxQuadrature(session.comm)  # type: ignore[attr-defined]
+    points = _point_placeholders(counts)
+    f_blocks = [
+        np.ascontiguousarray(
+            table[offsets[box] : offsets[box] + rows[box] * counts[box]].reshape(
+                rows[box], counts[box]
+            ),
+            dtype=np.complex128,
+        )
+        for box in range(nbox)
+    ]
+    weight_blocks = [
+        weight_table[point_offsets[box] : point_offsets[box + 1]] for box in range(nbox)
+    ]
+    nband = int(psi_boxes.shape[0])
+    if psi_boxes.shape != (nband, int(point_offsets[-1])):
+        raise ValueError(
+            f"ψ 盒值形状 {psi_boxes.shape} != (nband, Σnb)={nband}×{int(point_offsets[-1])}"
+        )
+    per_band: list[list[np.ndarray]] = []
+    for band in range(nband):
+        g_blocks = [
+            psi_boxes[band, point_offsets[box] : point_offsets[box + 1]] for box in range(nbox)
+        ]
+        result = integrate_boxes(quadrature, points, weight_blocks, f_blocks, g_blocks)
+        per_band.append([np.asarray(entry, dtype=np.complex128) for entry in result])
+    mapping = session_mapping(session)
+    rank = int(mapping.rank)
+    projectors = np.asarray(
+        session.kb_p(int(ik)), dtype=np.complex128  # type: ignore[attr-defined]
+    )
+    if projectors.ndim != 2 or int(projectors.shape[1]) != rank:
+        raise ValueError(f"kb_p(ik={ik}) 形状 {projectors.shape} 与 mapping 的 KB 秩 {rank} 不符")
+    bases = _species_row_bases(session)
+    species_of_box = [int(entry) for entry in descriptor["box_species"]]
+    box_row_offsets = np.zeros(nbox + 1, dtype=np.int64)
+    box_row_offsets[1:] = np.cumsum(np.asarray(rows, dtype=np.int64))
+    flat_index = np.empty(rank, dtype=np.int64)
+    for column in range(rank):
+        ityp, atom, angular, radial, magnetic = mapping.tuple_of(column)
+        if atom >= nbox or species_of_box[atom] != ityp:
+            raise ValueError(f"KB 列 {column} 指向原子 {atom}（物种 {ityp}）与盒物种表不符")
+        table_rows, total = bases[ityp]
+        if total != rows[atom]:
+            raise ValueError(f"物种 {ityp} 的 S2 β·Y 行数 {rows[atom]} != 通道表派生 {total}")
+        flat_index[column] = (
+            box_row_offsets[atom] + table_rows[(angular, radial)] + (magnetic + angular)
+        )
+    becp = np.empty((nband, rank), dtype=np.complex128)
+    for band in range(nband):
+        flat = np.concatenate(per_band[band])
+        becp[band, :] = flat[flat_index]
+    return becp, projectors
+
+
 def kb_box_uniform(
     session: object,
     ik: int,
@@ -179,11 +378,16 @@ def kb_box_uniform(
     npt: int,
     sphere_index: NDArray[np.int32],
 ) -> NDArray[np.complex128]:
-    """``kb`` 的 ``box_uniform`` act（threads 轨旧小盒 KB 数值实现随 B5-del 删除）。
+    """``kb`` 的 ``box_uniform`` act：B2a S2 β·Y 表 + W1 多行求积 → becp → ``hpsi_kb_blocks``。
+
+    threads 轨（wave-22/B5a 重建）：``require_boxes``（B1 指纹）→ ``require_box_cache``（S1/S2
+    就绪 + 盒几何指纹）→ ψ 上盒（s=1 消费 ``ensure_psinkr`` 惰性块 + B4 盒点取值；s≥2 走 B4
+    ``upload_wave_to_boxes``）→ W1 ``integrate_boxes`` 多行档（f = S2 表行、g = ψ 盒值、权重 =
+    B1 ``box_grid_weights`` 视图）→ becp（KB 列序）→ ``hpsi_kb_blocks(becp_input=…)``
+    （C·becp 与 P·x/Ω 一字不改）。act 期零样条构造/零几何解码/零重建（计量门）。
 
     MPI 轨（ADR-0063 D1/D2）：一条 ``OP_BOX_KB_UNIFORM`` RPC（请求带 batch 系数 + O(natom)
-    ``species_index``）→ server 侧核，回复叶子结果 ``(nband, ng_w)``。threads 轨数值段已删，
-    分支显式 ``NotImplementedError`` 指路 B5-impl。
+    ``species_index``）→ server 侧核（数值段归 B6 重建），回复叶子结果 ``(nband, ng_w)``。
     """
     _require_stage_a(session, ik, "kb", "box_uniform", "strategy='reciprocal'")
     owner = _mpi_owner(session)
@@ -200,10 +404,40 @@ def kb_box_uniform(
             [int(ik), operand, _species_index(session)],
             _batch_shape(owner, ik, batch, sphere_index),
         )
-    from ._boxes import require_boxes  # noqa: PLC0415
+    from adm.scf.hamiltonian import hpsi_kb_blocks  # noqa: PLC0415
 
-    require_boxes(session)
-    raise NotImplementedError("threads box act 数值段已删，B5-impl 待重建")
+    from ._box_cache import require_box_cache  # noqa: PLC0415
+    from ._boxes import require_boxes  # noqa: PLC0415
+    from ._kb_blocks import kb_c_block_layout  # noqa: PLC0415
+
+    boxes = require_boxes(session)
+    descriptor = require_box_cache(session)
+    values, single = _normalize_batch(batch)
+    ng = int(wave_rows(session, int(ik)).reshape(-1).size)
+    if int(values.shape[1]) != ng:
+        raise ValueError(
+            f"kb box_uniform act 的 batch 列数 {values.shape[1]} != 第 {ik} 个 k 的行数 {ng}"
+        )
+    psi_boxes = _psi_boxes(
+        session, getattr(session, "_impl", session), int(ik), values, descriptor
+    )
+    weights = session.box_grid_weights()  # type: ignore[attr-defined]
+    becp, projectors = _kb_becp_uniform(
+        session, int(ik), psi_boxes, descriptor, boxes, weights
+    )
+    blocks, offsets = kb_c_block_layout(session)
+    result = np.asarray(
+        hpsi_kb_blocks(
+            values,
+            projectors,
+            blocks,
+            offsets,
+            float(session.volume),  # type: ignore[attr-defined]
+            becp_input=becp,
+        ),
+        dtype=np.complex128,
+    )
+    return result[0] if single else result
 
 
 def kb_box_spherical(
@@ -214,11 +448,15 @@ def kb_box_spherical(
     npt: int,
     sphere_index: NDArray[np.int32],
 ) -> NDArray[np.complex128]:
-    """``kb`` 的 ``box_spherical`` act（threads 轨旧小盒 KB 数值实现随 B5-del 删除）。
+    """``kb`` 的 ``box_spherical`` act（球格点两表求积；threads 轨阻塞停报）。
 
     MPI 轨（ADR-0063 D1/D2）：一条 ``OP_BOX_KB_SPHERICAL`` RPC（batch 系数 + ``species_index``）
     → server 侧核（球格点两表/计划驻留直读；未 setup 客户端先显式报错），回复 ``(nband, ng_w)``。
-    threads 轨数值段已删，分支显式 ``NotImplementedError`` 指路 B5-impl。
+
+    threads 轨**阻塞**（wave-22/B5a 停报，机制 C）：球格点求积点（``box_spherical_points``）不在
+    B1 盒自有格点上，B2a S2 stencil 只建在盒自有格点、B4 上盒原语只取盒自有格点，且 U4
+    ``spectral`` 禁生产 / act 期零样条构造 ⇒ 无合法 ψ 上盒路线；待编排者裁决（如 B2a 增补球格点
+    stencil 表）后再接。分支显式 ``NotImplementedError``，不擅自选边。
     """
     _require_stage_a(session, ik, "kb", "box_spherical", "strategy='reciprocal'")
     owner = _mpi_owner(session)
@@ -240,4 +478,7 @@ def kb_box_spherical(
 
     require_boxes(session)
     spherical_grid_descriptor(session)  # 客户端边界：球格点未 setup 显式报错指路 allocate_boxes
-    raise NotImplementedError("threads box act 数值段已删，B5-impl 待重建")
+    raise NotImplementedError(
+        "kb box_spherical threads act 阻塞（B5a 停报）：B2a/B4 无球格点 ψ 上盒缓存原语"
+        "（S2 stencil 只建在 B1 盒自有格点，球格点不在其列；U4 spectral 禁生产、act 期零样条构造）"
+    )
