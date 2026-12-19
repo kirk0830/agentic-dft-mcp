@@ -559,7 +559,8 @@ struct KbProblem {
     std::vector<double> spherical_weights;
 };
 
-void install_kb_tables(KbProblem& problem) {
+void install_kb_tables(KbProblem& problem,
+                       const std::vector<double>& nodes = {0.25, 0.5, 0.75, 1.0}) {
     Geometry& geometry = problem.geometry;
     std::vector<std::vector<int>> angular_by_species = {{0, 1}};
     std::vector<std::vector<int>> radial_indices = {{0, 0}};
@@ -585,7 +586,6 @@ void install_kb_tables(KbProblem& problem) {
     positions[1] = problem.box_center[1];
     positions[2] = problem.box_center[2];
     // 径向表：β(r)=1 ⇒ 表存 r·1 = 节点 r 自身；节点 4 个 ≥ NOT_A_KNOT 下界。
-    const std::vector<double> nodes = {0.25, 0.5, 0.75, 1.0};
     const std::span<double> radius_table = geometry.context.pwproj_grid_radius(0);
     const std::span<double> weight_table = geometry.context.pwproj_grid_weights(0);
     const std::span<double> radial_table = geometry.context.pwproj_radial(0);
@@ -693,18 +693,23 @@ void fill_zero_column_becp(const KbProblem& problem, const std::vector<Complex>&
     }
 }
 
-TEST(BoxKernels, KbUniformAndSphericalMatchIndependentReference) {
+void expect_kb_box_case(const std::vector<double>& nodes, const std::string& label) {
     KbProblem problem;
     base_setup(problem.geometry, CELL_LATTICE, CUTOFF, {0.0, 0.0, 0.0});
     build_box(problem.geometry, TEST_RADIUS);
     install_boxes(problem.geometry);
-    install_kb_tables(problem);
+    install_kb_tables(problem, nodes);
     problem.spherical_offsets = {
         {0.4, 0.1, 0.2},
         {-0.3, 0.2, 0.5},
         {0.1, -0.4, 0.3},
     };
     problem.spherical_weights = {0.02, 0.03, 0.04};
+    if (nodes.front() == 0.0) {
+        // 球格点含原子中心（r=0）：直接检验 β 样条与球谐在 r=0 求值无 NaN。
+        problem.spherical_offsets.push_back({0.0, 0.0, 0.0});
+        problem.spherical_weights.push_back(0.05);
+    }
     std::vector<double> spherical_points;
     spherical_points.reserve(3U * problem.spherical_offsets.size());
     for (const std::array<double, 3>& offset : problem.spherical_offsets) {
@@ -756,7 +761,8 @@ TEST(BoxKernels, KbUniformAndSphericalMatchIndependentReference) {
             }
         }
         const std::vector<Complex> expected = kb_dense_reference(problem, NBAND, becp);
-        expect_close(reply, expected, 1e-9, "KB_UNIFORM vs dense reference");
+        const std::string name = label + " KB_UNIFORM vs dense reference";
+        expect_close(reply, expected, 1e-9, name.c_str());
     }
 
     // ---- KB_SPHERICAL：球格点上的 l=1 投影 + l=0 倒空间 fold（ψ 用 W4 谱求和） ----
@@ -772,8 +778,10 @@ TEST(BoxKernels, KbUniformAndSphericalMatchIndependentReference) {
             const std::array<double, 3> offset = problem.spherical_offsets[point];
             const double radius =
                 std::sqrt(offset[0] * offset[0] + offset[1] * offset[1] + offset[2] * offset[2]);
-            const std::array<double, 3> unit = {offset[0] / radius, offset[1] / radius,
-                                                offset[2] / radius};
+            const std::array<double, 3> unit = {
+                radius > 0.0 ? offset[0] / radius : 0.0,
+                radius > 0.0 ? offset[1] / radius : 0.0,
+                radius > 0.0 ? offset[2] / radius : 0.0};
             const std::array<double, 3> point_coord = {offset[0] + problem.box_center[0],
                                                        offset[1] + problem.box_center[1],
                                                        offset[2] + problem.box_center[2]};
@@ -789,8 +797,19 @@ TEST(BoxKernels, KbUniformAndSphericalMatchIndependentReference) {
             }
         }
         const std::vector<Complex> expected = kb_dense_reference(problem, NBAND, becp);
-        expect_close(reply, expected, 1e-9, "KB_SPHERICAL vs dense reference");
+        const std::string name = label + " KB_SPHERICAL vs dense reference";
+        expect_close(reply, expected, 1e-9, name.c_str());
     }
+}
+
+TEST(BoxKernels, KbUniformAndSphericalMatchIndependentReference) {
+    expect_kb_box_case({0.25, 0.5, 0.75, 1.0}, "r[0]>0");
+}
+
+TEST(BoxKernels, KbUniformAndSphericalFiniteAndCorrectAtZeroFirstNode) {
+    // r[0]=0（ONCV/PseudoDojo 合法网格）：f(r)=r 表首点 0/0 曾致整条样条 NaN；l'Hôpital 取
+    // f'(0)=1 ⇒ β 样条恒 1，两策略须与同一解析参照（β≡1）一致且无 NaN。
+    expect_kb_box_case({0.0, 0.25, 0.5, 0.75}, "r[0]=0");
 }
 
 // ---- 3. 计划校验负例 ---------------------------------------------------------------------

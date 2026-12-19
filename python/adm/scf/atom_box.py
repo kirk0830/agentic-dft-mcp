@@ -140,12 +140,8 @@ def _penalty_matrix(x: np.ndarray, eta: float, upper: float) -> np.ndarray:
     """
     total = x[:, None] + x[None, :]
     diff = x[:, None] - x[None, :]
-    return 0.5 * (
-        _sin_over(diff, upper)
-        - _sin_over(total, upper)
-        - _sin_over(diff, eta)
-        + _sin_over(total, eta)
-    )
+    return 0.5 * (_sin_over(diff, upper) - _sin_over(total, upper)
+                  - _sin_over(diff, eta) + _sin_over(total, eta))
 
 
 def _sin_over(x: np.ndarray, scale: float) -> np.ndarray:
@@ -439,7 +435,20 @@ def calc_beta_values(
 
 
 def _species_splines(session: object, kappa: int) -> tuple[object, np.ndarray]:
-    """物种 ``kappa`` 的径向函数族样条（向量值：多通道共用同一径向网格）+ 通道角动量表。"""
+    """物种 ``kappa`` 的径向函数族样条（向量值：多通道共用同一径向网格）+ 通道角动量表。
+
+    径向表存 ``f(r) = r·β(r)``；``r[0] > 0`` 时直接 ``f(r_i)/r_i`` 得节点 β 值（逐位不变）。
+    ``r[0] = 0``（ONCV/PseudoDojo 合法网格）时 ``f(0) = 0``，首点 ``f/r`` 是 0/0 → NaN 并
+    污染整条样条；由 l'Hôpital（双轨同口径，C++ 镜像见 ``server/box_kernels.cpp`` 的
+    ``build_species_spline``）::
+
+        β(0) = lim_{r→0} f(r)/r = lim_{r→0} (f(r) − f(0))/(r − 0) = f'(0),
+
+    首点取 ``f`` 表的三次样条（同节点、同 NOT_A_KNOT）在 r=0 的导数；``l ≥ 1`` 时
+    ``f(r) ~ r^{l+1}`` ⇒ 解析极限 f'(0)=0（离散样条留 O(h) 小量，不特判）。导数取值复用
+    ``CubicSpline1D`` 端点线性外推语义（``x < nodes[0]`` 时 ``f(x)=f(0)+f'(0)·x``）：
+    取 ``x = -1`` 得 ``f'(0) = f(0) − f(-1)``。
+    """
     nodes = np.asarray(session.pwproj_grid_radius(kappa), dtype=np.float64).reshape(-1)
     momenta = np.asarray(session.pwproj_angular_momenta(kappa)).reshape(-1)
     flat = np.asarray(session.pwproj_radial(kappa), dtype=np.float64).reshape(-1)
@@ -450,8 +459,13 @@ def _species_splines(session: object, kappa: int) -> tuple[object, np.ndarray]:
                 f"物种 {kappa} 的 pwproj_radial 通道数 {blocks.shape[0]} != 角动量表长度 "
                 f"{momenta.size}"
             )
-        # 表存 r·f(r)：除以节点 r 得 f(r)（节点最小 r ~ 1e-5，无除零风险）。
-        channels = [block / nodes for block in blocks]
+        if nodes[0] != 0.0:
+            channels = [block / nodes for block in blocks]
+        else:
+            table_spline = CubicSpline1D.vector_valued(nodes, blocks, boundary=_SPLINE_BOUNDARY)
+            below = table_spline.evaluate_vector_batch(np.array([-1.0], dtype=np.float64))
+            channels = [np.concatenate(([block[0] - value[0]], block[1:] / nodes[1:]))
+                        for block, value in zip(blocks, below, strict=True)]
         spline = CubicSpline1D.vector_valued(nodes, channels, boundary=_SPLINE_BOUNDARY)
         return spline, momenta
     raise ValueError(

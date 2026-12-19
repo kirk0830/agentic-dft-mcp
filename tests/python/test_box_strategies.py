@@ -57,6 +57,7 @@ DR = 0.02
 RMAX = 7.0
 POSITIONS = np.array([[4.13, 5.27, 4.81]])
 PP_PATH = REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"
+ONCV_PP_PATH = REPO_ROOT / "tests" / "data" / "Si_ONCV_PBE-1.0.upf"
 SPHERICAL_ORDERS = (40, 59)
 ALIASING_REL_TOL = 5e-4
 
@@ -323,6 +324,38 @@ def test_kb_box_uniform_real_upf_aliasing_口径(si_upf) -> None:
         computed = _kb_box_act(case, "box_uniform")
         relative = float(np.linalg.norm(computed - reference) / np.linalg.norm(reference))
         assert 0.0 < relative < ALIASING_REL_TOL
+    finally:
+        case.session.clean()
+
+
+def test_kb_box_handles_zero_first_radial_node() -> None:
+    """r[0]=0（ONCV/PseudoDojo 合法网格）：首点 β(0)=f'(0)（l'Hôpital，f=rβ），box 双策略有限正确。"""
+    from scipy.interpolate import CubicSpline  # noqa: PLC0415
+
+    from adm.scf.atom_box import _species_splines  # noqa: PLC0415
+
+    bag = read_upf(ONCV_PP_PATH)
+    nodes = np.asarray(bag["mesh"]["r"], dtype=np.float64)
+    assert nodes[0] == 0.0 and nodes.size >= 4
+    case = _kb_problem(bag, orders=SPHERICAL_ORDERS)
+    try:
+        spline, _ = _species_splines(case.session, 0)
+        at_zero = spline.evaluate_vector_batch(np.array([0.0], dtype=np.float64))
+        for channel, beta in enumerate(bag["nonlocal"]["beta"]):
+            table = np.asarray(beta["radial"], dtype=np.float64)
+            expected = float(CubicSpline(nodes, table, bc_type="not-a-knot").derivative()(0.0))
+            value = float(np.asarray(at_zero[int(channel)])[0])
+            assert np.isfinite(value)
+            assert abs(value - expected) < 1e-10
+            if int(beta["angular_momentum"]) >= 1:
+                # 解析极限 β(0)=0（f~r^{l+1}）；离散 not-a-knot 样条导数留 O(h) 小量（实测 ~1e-4）。
+                assert abs(value) < 1e-3
+        reference = _kb_reference(case)
+        for strategy in ("box_uniform", "box_spherical"):
+            computed = _kb_box_act(case, strategy)
+            assert np.all(np.isfinite(computed))
+            relative = float(np.linalg.norm(computed - reference) / np.linalg.norm(reference))
+            assert 0.0 < relative < ALIASING_REL_TOL, (strategy, relative)
     finally:
         case.session.clean()
 

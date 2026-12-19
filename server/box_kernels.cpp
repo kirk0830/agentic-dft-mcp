@@ -552,8 +552,26 @@ CubicSpline1D build_species_spline(CpuCalculationContext& context, std::size_t k
     }
     std::vector<std::vector<double>> channel_values(channels,
                                                      std::vector<double>(node_count));
+    const bool zero_first_node = nodes_span.front() == 0.0;
     for (std::size_t channel = 0; channel < channels; ++channel) {
-        for (std::size_t node = 0; node < node_count; ++node) {
+        if (!zero_first_node) {
+            for (std::size_t node = 0; node < node_count; ++node) {
+                channel_values[channel][node] =
+                    radial[channel * node_count + node] / nodes_span[node];
+            }
+            continue;
+        }
+        // 首点 r[0]=0（ONCV/PseudoDojo UPF 合法网格）：表存 f(r)=r·β(r)、f(0)=0，直接 f/r 是
+        // 0/0 → NaN 并污染整条样条。l'Hôpital：β(0)=lim f(r)/r=lim (f(r)−f(0))/r=f'(0)
+        // （l≥1 时 f~r^{l+1} ⇒ f'(0)=0）。首点取 f 表三次样条（同节点/同 NOT_A_KNOT）的导数；
+        // 复用 CubicSpline1D 端点线性外推语义（x<首节点：f(x)=f(0)+f'(0)·x），x=−1 得
+        // f'(0)=f(0)−f(−1)。双轨同口径，Python 镜像见
+        // python/adm/scf/atom_box.py::_species_splines（禁第二套极限逻辑）。
+        const std::span<const double> table_channel(radial.data() + channel * node_count,
+                                                    node_count);
+        const CubicSpline1D table_spline(nodes_span, table_channel, SplineBoundary::NOT_A_KNOT);
+        channel_values[channel][0] = table_channel[0] - table_spline.evaluate(-1.0);
+        for (std::size_t node = 1; node < node_count; ++node) {
             channel_values[channel][node] =
                 radial[channel * node_count + node] / nodes_span[node];
         }
