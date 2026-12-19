@@ -836,6 +836,36 @@ void dispatch_prepare_box_cache(CpuCalculationContext& context, std::span<const 
     reply_payload = encode_reply(OP_PREPARE_BOX_CACHE, 0, reply_fields, "");
 }
 
+// ---- wave-22/B2b（ADR-0064 D6.5 / 设计问 5.1）：长程局域势 G 表 vloc_lr_g 驻留侧构建 ------
+// payload 只带 `key`（u64 指纹）；大表在驻留侧就地构建（无 host 下行）。回复 = 累计构建计数。
+void dispatch_prepare_vloc_lr(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                              std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    if (!context.setup_done() || !context.potential_ready() || !context.forces_ready() ||
+        !context.box_cache_ready()) {
+        answer_status(OP_PREPARE_VLOC_LR, SERVER_STATUS_CONFLICT,
+                      "PREPARE_VLOC_LR 须在 SETUP + PREPARE_POTENTIAL + PREPARE_FORCES + "
+                      "PREPARE_BOX_CACHE 之后",
+                      reply_op, reply_payload);
+        return;
+    }
+    const std::uint64_t key =
+        unsigned_of(typed_field(fields, 0, FieldKind::U64, "PREPARE_VLOC_LR"),
+                    "PREPARE_VLOC_LR key");
+    std::uint64_t count = 0U;
+    try {
+        count = context.prepare_vloc_lr(key);
+    } catch (const std::invalid_argument& error) {
+        answer_status(OP_PREPARE_VLOC_LR, SERVER_STATUS_BAD_REQUEST, error.what(), reply_op,
+                      reply_payload);
+        return;
+    }
+    std::array<FieldValue, 1> reply_fields{};
+    reply_fields[0].kind = FieldKind::U64;
+    reply_fields[0].integer = static_cast<std::int64_t>(count);
+    reply_op = adm::reply_op(OP_PREPARE_VLOC_LR);
+    reply_payload = encode_reply(OP_PREPARE_VLOC_LR, 0, reply_fields, "");
+}
+
 } // namespace
 
 void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
@@ -928,6 +958,11 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
         require_field_count(fields, 7, "PREPARE_BOX_CACHE");
         dispatch_prepare_box_cache(context, fields, reply_op, reply_payload);
         return;
+    case OP_PREPARE_VLOC_LR:
+        // wave-22/B2b：payload = 1 字段（key u64）；回复 = 累计构建计数 u64。
+        require_field_count(fields, 1, "PREPARE_VLOC_LR");
+        dispatch_prepare_vloc_lr(context, fields, reply_op, reply_payload);
+        return;
     case OP_CLEAN:
         require_field_count(fields, 0, "CLEAN");
         context.clean();
@@ -968,6 +1003,8 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
     case OP_BOX_VLOC_LR:
     case OP_BOX_KB_UNIFORM:
     case OP_BOX_KB_SPHERICAL:
+    // wave-22/B2b：psinkr 惰性 ensure（驻留侧 iFFT；服务端直读 wfc 写 psinkr 槽）。
+    case OP_PSINKR:
     case OP_FETCH_METADATA:
         dispatch_primitive_request(context, request_op, fields, reply_op, reply_payload);
         return;

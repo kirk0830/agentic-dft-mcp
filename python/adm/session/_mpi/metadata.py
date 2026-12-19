@@ -138,6 +138,16 @@ class Metadata:
         """盒通信计划两张场都 PUSH 后的就绪位（wave-21/W5 新位，schema 不变）。"""
         return bool(self.ready_mask & ops.READY_BOX_PLAN)
 
+    @property
+    def vloc_lr_ready(self) -> bool:
+        """长程局域势 G 表就绪位（``OP_PREPARE_VLOC_LR`` 之后；wave-22/B2b 新位，schema 不变）。"""
+        return bool(self.ready_mask & ops.READY_VLOC_LR)
+
+    @property
+    def psinkr_ready(self) -> bool:
+        """psinkr 惰性块就绪位（已 ensure 且标签未失效；wave-22/B2b 新位，schema 不变）。"""
+        return bool(self.ready_mask & ops.READY_PSINKR)
+
     def check_rank_count(self, n_ranks: int) -> None:
         """逐 rank 表项数须等于连接协商出的 rank 数（HELLO 已校验，这里防表/连接漂移）。"""
         if self.rank_nplane.size != int(n_ranks) or self.wave_ngmax.size != int(n_ranks):

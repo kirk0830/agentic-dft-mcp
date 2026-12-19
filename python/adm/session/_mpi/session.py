@@ -50,7 +50,9 @@ from .._box_cache import BoxCacheOps
 from .._boxes import BoxOps
 from .._expression import ExpressionOps, OperatorExpression
 from .._guard import guard_message
+from .._psinkr import PsinkrOps, record_wfc_reset
 from .._pwproj import record_species_meta
+from .._vloc_lr import VlocLrOps, record_vloc_g_write
 from . import fields
 from .hotops import HotOps
 from .layout import Layout
@@ -90,6 +92,8 @@ class MpiSession(
     PwprojOps,
     BoxOps,
     BoxCacheOps,
+    PsinkrOps,
+    VlocLrOps,
 ):
     """MPI 轨（RPC 计算服务器客户端）SCF 原语面。
 
@@ -153,6 +157,9 @@ class MpiSession(
         #: ``allocate_forces`` 作废，``_write("positions")`` 成功后刷新）。server 侧 positions
         #: 只经客户端写点变更，故该快照与驻留值同源。
         self._positions_snapshot: NDArray[np.float64] | None = None
+        #: 最近一次成功写回的 ``vloc_g`` 内容指纹（wave-22/B2b：vloc_lr_g 失效 key 的零 fetch 来源，
+        #: 沿 positions 快照先例；``setup``/``clean``/``allocate_potential`` 作废）。
+        self._vloc_g_fingerprint: str | None = None
         self._reset_pwproj_meta()
         # 算符表达式是会话状态（type-register T018）：默认 `[K, Vloc, Vh, Vxc, KB]`，惰性。
         self._expression = OperatorExpression()
@@ -221,8 +228,10 @@ class MpiSession(
         self._geometry = (cell.copy(), float(cutoff), vectors.copy())
         self._closed = False
         self._positions_snapshot = None
+        self._vloc_g_fingerprint = None
         self._invalidate()
         self._reset_pwproj_meta()
+        record_wfc_reset(self)
 
     def clean(self) -> None:
         """释放驻留资源；之后的原语/视图入口抛 RuntimeError（setup 可重新打开）。"""
@@ -230,12 +239,15 @@ class MpiSession(
         self._closed = True
         self._geometry = None
         self._positions_snapshot = None
+        self._vloc_g_fingerprint = None
         self._invalidate()
         self._reset_pwproj_meta()
+        record_wfc_reset(self)
 
     def allocate_eigensolve(self, nband: int, expansion_factor: int) -> None:
         self._open(ops.OP_PREPARE_EIGENSOLVE, [int(nband), int(expansion_factor)])
         self._invalidate()
+        record_wfc_reset(self)
 
     def allocate_kb(self, angular_momenta: NDArray[np.int32], natom: int) -> None:
         """KB 列秩 = ``natom · Σ_l channel_l·(2l+1)``（客户端缓存，wire 上没有该项）。"""
@@ -251,6 +263,7 @@ class MpiSession(
 
     def allocate_potential(self) -> None:
         self._open(ops.OP_PREPARE_POTENTIAL, [])
+        self._vloc_g_fingerprint = None  # vloc_g 槽重建（零初始化）⇒ 指纹快照作废
         self._invalidate()
 
     def allocate_forces(
@@ -549,6 +562,8 @@ class MpiSession(
         fields.push_segments(self._call, name, index, segments)
         if name == "positions":  # wave-21/W5：positions 写点成功后刷新消费守卫快照
             self._positions_snapshot = np.asarray(values, dtype=np.float64).reshape(-1).copy()
+        if name == "vloc_g":  # wave-22/B2b：vloc_lr_g 失效 key 的 vloc_g 内容指纹快照
+            record_vloc_g_write(self, values)
         if fields.FIELDS[name].kind == fields.BLOCKS:
             self._block_rows[name] = int(np.asarray(values).reshape(-1, max(int(width), 1)).shape[0])
         self._refresh(name, index)

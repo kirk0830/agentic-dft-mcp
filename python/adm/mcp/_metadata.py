@@ -108,6 +108,16 @@ AFFORDANCES: dict[str, str] = {
     "allocate_stress": "按 α 预分配应力 E 组 staging（Ewald 表按 α 定容量；须在力之后调用）",
     "allocate_boxes": "构建小盒几何并一次性下推驻留槽（setup 期一次；set_positions_charges 后须重建）",
     "init_box_cache": "setup 期一次构建并驻留 S1/S2 盒缓存表（物种径向样条 + 盒几何派生表；act 期纯 C++ 消费）",
+    "init_vloc_lr_g": (
+        "setup 链一次构建并驻留长程局域势 G 表 V_lr(G)（S1 v_sr 样条求积 + 结构因子；"
+        "positions/s1_key/vloc_g 指纹失效、同值不重算）"
+    ),
+    "ensure_psinkr": (
+        "惰性触发当前 (ik, iband) 的实空间 ψ iFFT（同标签零 iFFT；wfc 变/换带/换 k 才重算）"
+    ),
+    "invalidate_psinkr": (
+        "显式作废 psinkr 块（threads 零拷视图就地改 wfc 后须调用；禁静默陈旧）"
+    ),
     "clean": "释放驻留缓冲与 FFT 计划（mpi 轨 server 仍活着，可重 setup）",
     # ---- 算符表达式（会话状态；ADR-0046 D2） ----
     "edit_operator_expression": (

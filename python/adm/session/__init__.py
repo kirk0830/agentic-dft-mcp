@@ -30,6 +30,7 @@ from ._atomic_radial_mapping import AtomicRadialFlattenedMapping
 from ._box_cache import box_cache_descriptor, init_box_cache
 from ._facade import Session
 from ._layout import density_g_rows, density_rows, gather_rows, scatter_rows, wave_rows
+from ._psinkr import ensure_psinkr, invalidate_psinkr, psinkr_descriptor
 from ._prep import (
     calc_vnn,
     estimate_nbands,
@@ -58,6 +59,7 @@ from ._staging import (
     set_positions_charges,
 )
 from ._threads import ThreadsSession
+from ._vloc_lr import init_vloc_lr_g, vloc_lr_g_descriptor
 from ._warmstart import WARM_START_RESIDUAL_NORM, init_wfc, solve_warm
 
 __all__ = [
@@ -78,6 +80,7 @@ __all__ = [
     "density_g_rows",
     "density_g_triples",
     "density_rows",
+    "ensure_psinkr",
     "estimate_nbands",
     "fill_forces_staging",
     "gather_rows",
@@ -88,9 +91,12 @@ __all__ = [
     "init_pwproj_tables",
     "init_rho_from_atomic",
     "init_stress_staging",
+    "init_vloc_lr_g",
     "init_wfc",
+    "invalidate_psinkr",
     "make_mp_kmesh",
     "mix_rho",
+    "psinkr_descriptor",
     "read_upf",
     "reference_scf",
     "scatter_rows",
@@ -98,5 +104,6 @@ __all__ = [
     "solve_warm",
     "stress_terms",
     "symmetrize_channels",
+    "vloc_lr_g_descriptor",
     "wave_rows",
 ]

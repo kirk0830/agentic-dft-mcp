@@ -20,8 +20,10 @@
 #include "adm/scf/davidson.h"
 #include "adm/scf/ewald.h"
 #include "adm/scf/kb.h"
+#include "adm/scf/potential.h"
 #include "adm/scf/pwproj.h"
 #include "adm/scf/spherical_harmonic.h"
+#include "adm/scf/structure_factor.h"
 
 namespace adm {
 namespace {
@@ -555,6 +557,16 @@ void CpuCalculationContext::release_prepared() noexcept {
     box_short_values_ = Buffer<double>();
     box_upload_weights_ = Buffer<double>();
     box_upload_offsets_ = Buffer<double>();
+    std::vector<std::uint32_t>().swap(box_species_);
+    // wave-22/B2b：长程局域势 G 表槽 + psinkr 惰性块随 release 作废（计数器保留：单调计量）。
+    vloc_lr_g_ = Buffer<Complex>();
+    vloc_lr_ready_ = false;
+    vloc_lr_key_ = 0U;
+    psinkr_ = Buffer<Complex>();
+    psinkr_ready_ = false;
+    psinkr_ik_ = 0U;
+    psinkr_iband_ = 0U;
+    psinkr_version_ = 0U;
     natom_forces_ = 0U;
     nspecies_forces_ = 0U;
     cutoff_rho_hartree_ = 0.0;
@@ -605,6 +617,13 @@ void CpuCalculationContext::prepare_eigensolve(std::size_t nband, std::size_t ex
     subspace_work_ = Buffer<Complex>(davidson_work_size(nbase_x, nband));
     real_work_ = Buffer<double>(davidson_real_work_size(ng_w_max, nbase_x, nband));
     evals_ = Buffer<double>(nk_ * nband);
+    // wave-22/B2b：psinkr 惰性驻留块随 eigensolve 组定尺（density 实空间 slab 布局）；重备料
+    // 作废旧块（标签失配 ⇒ 下次 ensure 重 iFFT；计数器单调累计不归零）。
+    psinkr_ = Buffer<Complex>(nplane_local_ * ngrid_x_ * ngrid_y_);
+    psinkr_ready_ = false;
+    psinkr_ik_ = 0U;
+    psinkr_iband_ = 0U;
+    psinkr_version_ = 0U;
     nband_ = nband;
     expansion_factor_ = expansion_factor;
     ng_w_max_ = ng_w_max;
@@ -752,6 +771,9 @@ std::span<const Complex> CpuCalculationContext::wfc_back(std::size_t ik) const n
 void CpuCalculationContext::accept_wfc(std::size_t ik) noexcept {
     assert(eigensolve_ready_ && ik < nk_ && "accept_wfc 须先 prepare_eigensolve 且 ik 在范围内");
     wfc_front_[ik] ^= 1U; // 纯奇偶交换：无数值、无拷贝
+    // wave-22/B2b：front 指针变了 ⇒ psinkr 惰性块标签失效（下次 ensure 重 iFFT；零拷贝视图
+    // 就地改 wfc 无法自动探测，由调用方显式 invalidate_psinkr 契约补齐）。
+    psinkr_ready_ = false;
 }
 
 std::span<double> CpuCalculationContext::evals(std::size_t ik) noexcept {
@@ -906,6 +928,11 @@ void CpuCalculationContext::prepare_potential() {
     vxc_grid_ = Buffer<double>(slab_count);
     vxc_complex_ = Buffer<Complex>(slab_count);
     vxc_g_ = Buffer<Complex>(ng_local_density_);
+    // wave-22/B2b：长程局域势 G 表槽随 potential 组定尺（与 vloc_g 同槽型近邻）；重备料清零
+    // ⇒ vloc_lr 作废（须重 prepare_vloc_lr）。
+    vloc_lr_g_ = Buffer<Complex>(ng_local_density_);
+    vloc_lr_ready_ = false;
+    vloc_lr_key_ = 0U;
     potential_ready_ = true;
 }
 
@@ -1050,6 +1077,9 @@ void CpuCalculationContext::prepare_forces(
     natom_forces_ = natom;
     nspecies_forces_ = nspecies;
     cutoff_rho_hartree_ = cutoff_rho_hartree;
+    // wave-22/B2b：positions 槽重建 ⇒ vloc_lr_g（依赖结构因子）作废。
+    vloc_lr_ready_ = false;
+    vloc_lr_key_ = 0U;
     forces_ready_ = true;
 }
 
@@ -1666,6 +1696,9 @@ void CpuCalculationContext::prepare_pwproj(
     box_short_values_ = Buffer<double>();
     box_upload_weights_ = Buffer<double>();
     box_upload_offsets_ = Buffer<double>();
+    // wave-22/B2b：S1 径向表重建 ⇒ vloc_lr_g（消费 S1 v_sr 样条）作废。
+    vloc_lr_ready_ = false;
+    vloc_lr_key_ = 0U;
     pwproj_p_.clear();
     pwproj_p_.reserve(nk_);
     for (std::size_t ik = 0; ik < nk_; ++ik) {
@@ -1975,6 +2008,9 @@ void CpuCalculationContext::prepare_boxes(std::span<const std::size_t> box_offse
     box_short_values_ = Buffer<double>();
     box_upload_weights_ = Buffer<double>();
     box_upload_offsets_ = Buffer<double>();
+    // wave-22/B2b：盒几何重建 ⇒ S1/S2 作废（见上）兼 vloc_lr_g（消费 S1）作废。
+    vloc_lr_ready_ = false;
+    vloc_lr_key_ = 0U;
 }
 
 bool CpuCalculationContext::boxes_ready() const noexcept {
@@ -2347,6 +2383,8 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
     }
 
     // ---- 提交（全部构建成功后才换槽；失败路径保留旧缓存）----
+    // wave-22/B2b：逐原子物种号小表（vloc_lr_g 的 S_κ 装配消费；与 S1/S2 同一次 setup 下推）。
+    std::vector<std::uint32_t> species_copy(box_species.begin(), box_species.end());
     if (rebuild_spline) {
         box_beta_splines_ = std::move(beta_splines);
         box_short_splines_ = std::move(short_splines);
@@ -2355,7 +2393,11 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
         box_spline_ready_ = true;
         // 构造器计数：每次 S1 重建构造 nspecies 张 β + nspecies 张 v_sr 样条。
         box_spline_build_count_ += 2U * nspecies;
+        // wave-22/B2b：S1 重建 ⇒ vloc_lr_g（消费 v_sr 样条）作废。
+        vloc_lr_ready_ = false;
+        vloc_lr_key_ = 0U;
     }
+    box_species_ = std::move(species_copy);
     if (rebuild_table) {
         box_beta_y_uniform_ = Buffer<double>(uniform_values.size());
         std::copy(uniform_values.begin(), uniform_values.end(), box_beta_y_uniform_.data());
@@ -2461,6 +2503,190 @@ std::span<double> CpuCalculationContext::box_spherical_points() noexcept {
 std::span<double> CpuCalculationContext::box_spherical_weights() noexcept {
     assert(box_spherical_ready_ && "box_spherical_weights 须先 prepare_box_spherical");
     return std::span<double>(box_spherical_weights_.data(), box_spherical_weights_.size());
+}
+
+// ---- wave-22/B2b（ADR-0064 D6.4）：psinkr 惰性驻留块（当前 (ik, iband) 的实空间 ψ）----------
+// 惰性：标签 (ik, iband, wfc_version) 相同且就绪 ⇒ 零 iFFT；否则重算（消费既有
+// `fft_g_to_grid` + wave 划分，禁第二套 FFT/scatter）。布局 = density 实空间 slab（与
+// rho_grid/potential_grid 共格）；数值不除 √volume（与 fft_g_to_grid 同口径）。
+
+std::uint64_t CpuCalculationContext::ensure_psinkr(std::size_t ik, std::size_t iband,
+                                                   std::uint64_t wfc_version) {
+    assert(setup_done_ && "ensure_psinkr 须在 setup 之后");
+    assert(eigensolve_ready_ && "ensure_psinkr 须先 prepare_eigensolve");
+    assert(ik < nk_ && iband < nband_ && "ensure_psinkr 的 ik/iband 越界");
+    if (psinkr_ready_ && psinkr_ik_ == ik && psinkr_iband_ == iband &&
+        psinkr_version_ == wfc_version) {
+        return psinkr_refresh_count_; // 同标签 ⇒ 零 iFFT（计量硬门）
+    }
+    const std::size_t ng_w = maps_wave_[ik].ngmax;
+    const std::span<Complex> front = wfc(ik);
+    assert(front.size() == nband_ * ng_w && "wfc(ik) 尺寸须为 nband×ng_w(ik)");
+    const std::span<const Complex> band(front.data() + iband * ng_w, ng_w);
+    const std::span<Complex> target(psinkr_.data(), psinkr_.size());
+    fft_g_to_grid(cd_, part_wave_, maps_wave_[ik], ngrid_x_, ngrid_y_, ngrid_z_,
+                  stick_columns_wave_, band, target, slab_work_, stick_work_wave_, send_buf_,
+                  recv_buf_, plans_wave_);
+    psinkr_ik_ = ik;
+    psinkr_iband_ = iband;
+    psinkr_version_ = wfc_version;
+    psinkr_ready_ = true;
+    ++psinkr_refresh_count_;
+    return psinkr_refresh_count_;
+}
+
+std::uint64_t CpuCalculationContext::commit_psinkr(std::size_t ik, std::size_t iband,
+                                                   std::uint64_t wfc_version,
+                                                   std::span<const std::complex<double>> values) {
+    assert(setup_done_ && "commit_psinkr 须在 setup 之后");
+    assert(eigensolve_ready_ && "commit_psinkr 须先 prepare_eigensolve");
+    assert(ik < nk_ && iband < nband_ && "commit_psinkr 的 ik/iband 越界");
+    if (values.size() != psinkr_.size()) {
+        throw std::invalid_argument("commit_psinkr: values 长(" + std::to_string(values.size()) +
+                                    ")须等于 psinkr 槽长(" + std::to_string(psinkr_.size()) + ")");
+    }
+    if (!values.empty()) {
+        std::copy(values.begin(), values.end(), psinkr_.data());
+    }
+    psinkr_ik_ = ik;
+    psinkr_iband_ = iband;
+    psinkr_version_ = wfc_version;
+    psinkr_ready_ = true;
+    ++psinkr_refresh_count_;
+    return psinkr_refresh_count_;
+}
+
+void CpuCalculationContext::invalidate_psinkr() noexcept {
+    psinkr_ready_ = false;
+    psinkr_ik_ = 0U;
+    psinkr_iband_ = 0U;
+    psinkr_version_ = 0U;
+}
+
+bool CpuCalculationContext::psinkr_ready() const noexcept {
+    return psinkr_ready_;
+}
+
+std::uint64_t CpuCalculationContext::psinkr_refresh_count() const noexcept {
+    return psinkr_refresh_count_;
+}
+
+std::span<Complex> CpuCalculationContext::psinkr() noexcept {
+    assert(psinkr_ready_ && "psinkr 须先 ensure_psinkr/commit_psinkr");
+    return std::span<Complex>(psinkr_.data(), psinkr_.size());
+}
+
+std::span<const Complex> CpuCalculationContext::psinkr() const noexcept {
+    assert(psinkr_ready_ && "psinkr 须先 ensure_psinkr/commit_psinkr");
+    return std::span<const Complex>(psinkr_.data(), psinkr_.size());
+}
+
+// ---- wave-22/B2b（ADR-0064 D6.5 / 设计问 5.1）：长程局域势 G 表 vloc_lr_g（setup 驻留）----
+// V_lr(G) = vloc_g(G) − Σ_κ S_κ(G)·v̂_sr,κ(|G|)：S_κ 消费既有 `calc_structure_factor`
+// （逐物种原子子集、单位权重；与 Python `_vloc_from_tables` 同式），v̂_sr 消费 S1 v_sr
+// 样条的 `calc_short_radial_fourier` 求积。逐行 pointwise、固定求和序 ⇒ 与 rank 数逐位无关。
+
+std::uint64_t CpuCalculationContext::prepare_vloc_lr(std::uint64_t key) {
+    assert(setup_done_ && "prepare_vloc_lr 须在 setup 之后");
+    assert(potential_ready_ && "prepare_vloc_lr 须先 prepare_potential（vloc_g 槽）");
+    assert(forces_ready_ && "prepare_vloc_lr 须先 prepare_forces（positions 槽）");
+    assert(box_cache_ready() && "prepare_vloc_lr 须先 prepare_box_cache（S1 v_sr 样条）");
+    const std::size_t nspecies = box_short_splines_.size();
+    if (nspecies < 1U || nspecies != nspecies_forces_) {
+        throw std::invalid_argument(
+            "prepare_vloc_lr: S1 物种数(" + std::to_string(nspecies) +
+            ")须与 prepare_forces 的物种数(" + std::to_string(nspecies_forces_) + ")一致");
+    }
+    if (box_species_.size() != natom_forces_) {
+        throw std::invalid_argument(
+            "prepare_vloc_lr: 逐原子物种号表长(" + std::to_string(box_species_.size()) +
+            ")须等于原子数(" + std::to_string(natom_forces_) + ")（须先 prepare_box_cache）");
+    }
+    if (vloc_lr_ready_ && vloc_lr_key_ == key) {
+        return vloc_lr_build_count_; // 同 key ⇒ 同值不重算（计量硬门）
+    }
+    const std::size_t ng = ng_local_density_;
+    const std::span<const double, 9U> reciprocal(reciprocal_.data(), 9U);
+    std::vector<double> g_cart(3U * ng, 0.0);
+    std::vector<double> g_squared(ng, 0.0);
+    std::vector<double> kinetic(ng, 0.0);
+    // 消费既有 G 装配核（唯一实现；禁第二套 Miller→G 换算）。
+    calc_g_squared_kinetic(map_density_, reciprocal, g_cart, g_squared, kinetic);
+    std::vector<double> q_row(ng, 0.0);
+    for (std::size_t row = 0U; row < ng; ++row) {
+        q_row[row] = std::sqrt(g_squared[row]);
+    }
+    // 本地 |G| 去重（同值只求积一次；值本身与去重/rank 划分无关）。
+    std::vector<double> q_unique(q_row);
+    std::sort(q_unique.begin(), q_unique.end());
+    q_unique.erase(std::unique(q_unique.begin(), q_unique.end()), q_unique.end());
+    std::vector<std::size_t> q_index(ng, 0U);
+    for (std::size_t row = 0U; row < ng; ++row) {
+        q_index[row] = static_cast<std::size_t>(
+            std::lower_bound(q_unique.begin(), q_unique.end(), q_row[row]) - q_unique.begin());
+    }
+    std::vector<Complex> correction(ng, Complex(0.0, 0.0));
+    std::vector<Complex> structure_factor(ng, Complex(0.0, 0.0));
+    std::vector<double> species_positions;
+    std::vector<double> radial_fourier(q_unique.size(), 0.0);
+    const std::span<double> positions_span = positions();
+    for (std::size_t kappa = 0U; kappa < nspecies; ++kappa) {
+        species_positions.clear();
+        for (std::size_t atom = 0U; atom < natom_forces_; ++atom) {
+            if (static_cast<std::size_t>(box_species_[atom]) != kappa) {
+                continue;
+            }
+            species_positions.push_back(positions_span[3U * atom]);
+            species_positions.push_back(positions_span[3U * atom + 1U]);
+            species_positions.push_back(positions_span[3U * atom + 2U]);
+        }
+        if (species_positions.empty()) {
+            continue;
+        }
+        // S_κ(G) = Σ_{a∈κ} e^{−iG·τ_a}（既有唯一结构因子核，单位权重）。
+        calc_structure_factor(g_cart, species_positions, structure_factor);
+        const std::span<double> nodes_span = pwproj_grid_radius(kappa);
+        const std::span<const double> nodes(nodes_span.data(), nodes_span.size());
+        calc_short_radial_fourier(box_short_splines_[kappa], nodes, box_rc_[kappa], q_unique,
+                                  radial_fourier);
+        // G 空间系数归一化口径（与 vloc_g 一致：V(G) = (1/Ω)∫V(r)e^{−iG·r}d³r）⇒ v̂_sr 除 Ω。
+        const double inverse_volume = 1.0 / volume_;
+        for (std::size_t value_index = 0U; value_index < radial_fourier.size(); ++value_index) {
+            radial_fourier[value_index] *= inverse_volume;
+        }
+        for (std::size_t row = 0U; row < ng; ++row) {
+            correction[row] += structure_factor[row] * radial_fourier[q_index[row]];
+        }
+    }
+    const std::span<const Complex> vloc = vloc_g();
+    assert(vloc.size() == ng && "vloc_g 槽长须等于 density G 行数");
+    for (std::size_t row = 0U; row < ng; ++row) {
+        vloc_lr_g_.data()[row] = vloc[row] - correction[row];
+    }
+    vloc_lr_key_ = key;
+    vloc_lr_ready_ = true;
+    ++vloc_lr_build_count_;
+    return vloc_lr_build_count_;
+}
+
+bool CpuCalculationContext::vloc_lr_ready() const noexcept {
+    return vloc_lr_ready_;
+}
+
+std::uint64_t CpuCalculationContext::vloc_lr_build_count() const noexcept {
+    return vloc_lr_build_count_;
+}
+
+std::span<Complex> CpuCalculationContext::vloc_lr_g() noexcept {
+    assert(potential_ready_ && "vloc_lr_g 须先 prepare_potential");
+    assert(vloc_lr_ready_ && "vloc_lr_g 须先 prepare_vloc_lr");
+    return std::span<Complex>(vloc_lr_g_.data(), vloc_lr_g_.size());
+}
+
+std::span<const Complex> CpuCalculationContext::vloc_lr_g() const noexcept {
+    assert(potential_ready_ && "vloc_lr_g 须先 prepare_potential");
+    assert(vloc_lr_ready_ && "vloc_lr_g 须先 prepare_vloc_lr");
+    return std::span<const Complex>(vloc_lr_g_.data(), vloc_lr_g_.size());
 }
 
 } // namespace adm

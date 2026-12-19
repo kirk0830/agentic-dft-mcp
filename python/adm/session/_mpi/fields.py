@@ -126,6 +126,9 @@ FIELDS: dict[str, FieldSpec] = {
     "box_short_values": FieldSpec(ops.FIELD_BOX_SHORT_VALUES, REPLICATED, np.float64),
     "box_upload_weights": FieldSpec(ops.FIELD_BOX_UPLOAD_WEIGHTS, REPLICATED, np.float64),
     "box_upload_offsets": FieldSpec(ops.FIELD_BOX_UPLOAD_OFFSETS, REPLICATED, np.float64),
+    # ---- wave-22/B2b（ADR-0064 D6.4/D6.5）：vloc_lr_g（density G 行）+ psinkr（density slab）----
+    "vloc_lr_g": FieldSpec(ops.FIELD_VLOC_LR_G, DENSITY, np.complex128),
+    "psinkr": FieldSpec(ops.FIELD_PSINKR, SLAB, np.complex128),
     # ---- 应力 staging（T3c-4b 的 12 张表 + 18d 的 3 张逐物种结构表）--------------------
     "stress_g_cart": FieldSpec(ops.FIELD_STRESS_G_CART, DENSITY, np.float64),
     "stress_g_squared": FieldSpec(ops.FIELD_STRESS_G_SQUARED, DENSITY, np.float64),

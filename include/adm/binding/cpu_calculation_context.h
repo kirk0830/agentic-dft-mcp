@@ -463,6 +463,49 @@ public:
     std::span<double> box_upload_weights() noexcept;
     std::span<double> box_upload_offsets() noexcept;
 
+    // ---- wave-22/B2b（ADR-0064 D6.4）：会话驻留惰性块 psinkr（当前 (ik, iband) 的实空间 ψ）----
+    // **不是算符管理的内存**（用户架构纠正）：owner = session/驻留侧；块标签 = (ik, iband,
+    // wfc_version)；标签相同且就绪 ⇒ **零 iFFT**（返回计数不变）；否则触发/提交一次 iFFT
+    // （消费既有 `fft_g_to_grid` + wave 划分；禁第二套 FFT/scatter）。
+    // 规模/布局 = density 实空间 slab 布局（nplane_local·nx·ny complex128，与 `rho_grid` /
+    // `potential_grid` 共格——缺省 ρ-padded 网格约定；ψ-尺度稀疏格点本卡未实装）；数值 = 本 rank
+    // 球内系数 `wfc(ik)[iband]` 的 iFFT（与 `fft_g_to_grid` 同口径：**不除 √volume**）。
+    // 生命周期：`prepare_eigensolve` 定尺并作废；`accept_wfc`（front/back 奇偶换指针）作废；
+    // setup / clean 随 `release_prepared` 作废；显式 `invalidate_psinkr` 亦作废。计数器
+    // `psinkr_refresh_count` 单调累计（不随 release 归零），供惰性计量硬门。
+    //   - `ensure_psinkr`：驻留侧就地 iFFT（MPI server 轨；返回累计 iFFT 计数）；
+    //   - `commit_psinkr`：threads 参考路径（Python numpy `fft_g_to_grid`）结果写回驻留槽
+    //     （slab 布局；设标签并计一次；返回累计计数）；
+    //   - `invalidate_psinkr`：显式作废（threads 零拷视图就地改 wfc 后的契约入口）；
+    //   - `psinkr()`：驻留零拷贝视图（须先 ready）。
+    std::uint64_t ensure_psinkr(std::size_t ik, std::size_t iband, std::uint64_t wfc_version);
+    std::uint64_t commit_psinkr(std::size_t ik, std::size_t iband, std::uint64_t wfc_version,
+                                std::span<const std::complex<double>> values);
+    void invalidate_psinkr() noexcept;
+    bool psinkr_ready() const noexcept;
+    std::uint64_t psinkr_refresh_count() const noexcept;
+    std::span<std::complex<double>> psinkr() noexcept;
+    std::span<const std::complex<double>> psinkr() const noexcept;
+
+    // ---- wave-22/B2b（ADR-0064 D6.5 / 设计问 5.1）：长程局域势 G 表 vloc_lr_g setup 驻留槽 ----
+    // `V_lr(G) = vloc_g(G) − (1/Ω)·Σ_κ S_κ(G)·v̂_sr,κ(|G|)`（`S_κ` = 物种 κ 单位权重结构因子，
+    // 消费既有 `calc_structure_factor`；`v̂_sr` = S1 v_sr 样条的 `calc_short_radial_fourier` 求积
+    // （未归一化径向 FT）；**(1/Ω) 是 G 空间系数归一化**——与 `vloc_g` 的 `(4π/Ω)` 口径一致，
+    // 分配恒等式 V_sr(G)+V_lr(G)=vloc_g(G) 由它闭合；禁第二套相位求和/径向 FT）。
+    // 驻留侧就地构建（无 host 大数组下行）：每 rank 只算本 rank 的 density G 行（逐行 pointwise
+    // ⇒ 与 rank 数逐位无关）。
+    // 前置：setup + prepare_potential（vloc_g 槽）+ prepare_forces（positions 槽）+
+    //       prepare_box_cache（S1 v_sr 样条 + 逐原子物种号）。`key` = sha256(positions 指纹 ‖
+    //       s1_key ‖ vloc_g 内容指纹)：相同且就绪 ⇒ 跳过重算（计量 = `vloc_lr_build_count`）。
+    // 失效：setup/clean、prepare_potential、prepare_forces、prepare_boxes、prepare_pwproj、
+    //       S1 重建（prepare_box_cache rebuild_spline）均作废（无布尔 stale 旗标）。
+    // 返回累计构建计数（u64）。
+    std::uint64_t prepare_vloc_lr(std::uint64_t key);
+    bool vloc_lr_ready() const noexcept;
+    std::uint64_t vloc_lr_build_count() const noexcept;
+    std::span<std::complex<double>> vloc_lr_g() noexcept;
+    std::span<const std::complex<double>> vloc_lr_g() const noexcept;
+
 private:
     // 释放 T3a A/B 组（setup 重建/clean 时）；标志复位，故 prepare 须重跑。
     void release_prepared() noexcept;
@@ -671,6 +714,21 @@ private:
     Buffer<double> box_short_values_;
     Buffer<double> box_upload_weights_;
     Buffer<double> box_upload_offsets_;
+    //: 逐原子物种号（prepare_box_cache 的 `box_species` 小表；vloc_lr_g 装配的 S_κ 用）。
+    std::vector<std::uint32_t> box_species_;
+    // wave-22/B2b：长程局域势 G 表槽（prepare_potential 定尺 ng_density；prepare_vloc_lr 填值）。
+    Buffer<std::complex<double>> vloc_lr_g_;
+    bool vloc_lr_ready_ = false;
+    std::uint64_t vloc_lr_key_ = 0U;
+    std::uint64_t vloc_lr_build_count_ = 0U;
+    // wave-22/B2b：psinkr 惰性驻留块（prepare_eigensolve 定尺 slab_count；标签 (ik, iband,
+    // wfc_version) 相同则零 iFFT）。计数器单调累计（不随 release 归零）。
+    Buffer<std::complex<double>> psinkr_;
+    bool psinkr_ready_ = false;
+    std::size_t psinkr_ik_ = 0U;
+    std::size_t psinkr_iband_ = 0U;
+    std::uint64_t psinkr_version_ = 0U;
+    std::uint64_t psinkr_refresh_count_ = 0U;
     Buffer<fftw_plan> plans_wave_; // 最后声明：析构先于工作缓冲
     Buffer<fftw_plan> plans_density_;
     int n_threads_ = 1;

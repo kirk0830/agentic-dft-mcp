@@ -900,6 +900,12 @@ endif()
 # 2 rank 重跑同一逻辑（结果与 rank 数无关）。
 adm_add_unit_test(grid_interpolate_test)
 
+# 短程径向势 v_sr 的径向傅里叶变换核（wave-22/B2b，ADR-0064 D6.5 / 设计问 5.1）：v̂_sr(q) =
+# 4π∫₀^{rc} v_sr(r)·sinc(qr)·r²dr（S1 v_sr 样条消费 + 分段 8 点 Gauss–Legendre 求积）。
+# 解析高斯 FT 参照（独立已知闭式，禁只靠同实现互证）+ rc 截断 + 空批 + 负例拒绝。本地核
+# （无通信）：MPI 构建下 2 rank 重跑同一逻辑（结果与 rank 数无关）。
+adm_add_unit_test(short_radial_fourier_test)
+
 # 任意点集波函数取值核（wave-21/W4，ADR-0063 D3、ADR-0060 D2/D10/D11）：
 # ψ(r_p)=Σ_G c_G·e^{iG·r}（exp(+iG·r)，无 1/√Ω）——单 G 解析锚点（相位符号 +i 锚定）、
 # 多 G 手算小例与布局 result[b·n+p]、测试侧手写复数乘法独立参照、分块边界跨块（ng=20000,

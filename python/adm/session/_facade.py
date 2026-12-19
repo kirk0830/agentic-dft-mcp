@@ -38,7 +38,9 @@ from . import _stress
 from ._box_cache import BoxCacheOps
 from ._boxes import BoxOps
 from ._kb_blocks import KbBlockOps
+from ._psinkr import PsinkrOps
 from ._pwproj import PwprojOps
+from ._vloc_lr import VlocLrOps
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -46,7 +48,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
 
-class Session(KbBlockOps, PwprojOps, BoxOps, BoxCacheOps):
+class Session(KbBlockOps, PwprojOps, BoxOps, BoxCacheOps, PsinkrOps, VlocLrOps):
     """backend-agnostic SCF 原语 facade（组合委托，见模块 docstring）。
 
     参数：

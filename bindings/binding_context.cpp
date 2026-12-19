@@ -1354,7 +1354,112 @@ void expose_binding(py::module_& scope) {
                 require_ready(context.box_spherical_ready(), "box_spherical_weights");
                 return double_flat(std::move(self), context.box_spherical_weights());
             },
-            "球格点求积权重（含 r^2 体积元与 Jacobian；物种升序串联），驻留可写视图。");
+            "球格点求积权重（含 r^2 体积元与 Jacobian；物种升序串联），驻留可写视图。")
+        // ---- wave-22/B2b（ADR-0064 D6.4/D6.5）：psinkr 惰性驻留块 + vloc_lr_g setup 驻留槽 ----
+        .def(
+            "ensure_psinkr",
+            [](CpuCalculationContext& context, std::uint64_t ik, std::uint64_t iband,
+               std::uint64_t wfc_version) -> std::uint64_t {
+                require_setup(context, "ensure_psinkr");
+                require_ready(context.eigensolve_ready(), "ensure_psinkr");
+                if (ik >= context.nk()) {
+                    throw py::value_error("ensure_psinkr: ik " + std::to_string(ik) + " 越界（nk = " +
+                                          std::to_string(context.nk()) + "）");
+                }
+                if (iband >= context.nband()) {
+                    throw py::value_error("ensure_psinkr: iband " + std::to_string(iband) +
+                                          " 越界（nband = " +
+                                          std::to_string(context.nband()) + "）");
+                }
+                std::uint64_t count = 0U;
+                {
+                    py::gil_scoped_release release;
+                    count = context.ensure_psinkr(static_cast<std::size_t>(ik),
+                                                  static_cast<std::size_t>(iband), wfc_version);
+                }
+                return count;
+            },
+            py::arg("ik"), py::arg("iband"), py::arg("wfc_version"),
+            "惰性触发当前 (ik, iband) 的实空间 ψ iFFT（标签 (ik, iband, wfc_version) 相同且就绪 ⇒\n"
+            "零 iFFT；否则消费既有 fft_g_to_grid + wave 划分重算）。返回累计 iFFT 计数。")
+        .def(
+            "commit_psinkr",
+            [](CpuCalculationContext& context, std::uint64_t ik, std::uint64_t iband,
+               std::uint64_t wfc_version, py::handle values) -> std::uint64_t {
+                require_setup(context, "commit_psinkr");
+                require_ready(context.eigensolve_ready(), "commit_psinkr");
+                if (ik >= context.nk()) {
+                    throw py::value_error("commit_psinkr: ik 越界（nk = " +
+                                          std::to_string(context.nk()) + "）");
+                }
+                if (iband >= context.nband()) {
+                    throw py::value_error("commit_psinkr: iband 越界（nband = " +
+                                          std::to_string(context.nband()) + "）");
+                }
+                py::array array = checked_array(values, py::dtype::of<Complex>(), "psinkr");
+                if (array.ndim() != 1) {
+                    throw py::value_error("psinkr 须为一维 complex128 数组（density slab 布局）");
+                }
+                const std::span<const Complex> span(
+                    static_cast<const Complex*>(array.data()),
+                    static_cast<std::size_t>(array.size()));
+                std::uint64_t count = 0U;
+                {
+                    py::gil_scoped_release release;
+                    count = context.commit_psinkr(static_cast<std::size_t>(ik),
+                                                  static_cast<std::size_t>(iband), wfc_version,
+                                                  span);
+                }
+                return count;
+            },
+            py::arg("ik"), py::arg("iband"), py::arg("wfc_version"), py::arg("values"),
+            "threads 参考路径：把 Python numpy fft_g_to_grid 结果（density slab 布局一维 complex128）\n"
+            "写回驻留 psinkr 槽，设标签并计一次 iFFT。返回累计 iFFT 计数。")
+        .def("invalidate_psinkr", &CpuCalculationContext::invalidate_psinkr,
+             "显式作废 psinkr 块（标签 + 就绪位清零；下次 ensure 重 iFFT）。")
+        .def_property_readonly("psinkr_ready", &CpuCalculationContext::psinkr_ready,
+                               "psinkr 块是否就绪（已 ensure/commit 且标签未失效）。")
+        .def_property_readonly("psinkr_refresh_count", &CpuCalculationContext::psinkr_refresh_count,
+                               "psinkr iFFT 累计计数（单调；惰性计量硬门）。")
+        .def(
+            "psinkr",
+            [](py::object self) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.psinkr_ready(), "psinkr");
+                return complex_flat(std::move(self), context.psinkr());
+            },
+            "psinkr 实空间 ψ 视图（density slab 布局，一维 complex128，零拷贝驻留视图）。")
+        .def(
+            "prepare_vloc_lr",
+            [](CpuCalculationContext& context, std::uint64_t key) -> std::uint64_t {
+                require_setup(context, "prepare_vloc_lr");
+                require_ready(context.potential_ready(), "prepare_vloc_lr");
+                require_ready(context.forces_ready(), "prepare_vloc_lr");
+                require_ready(context.box_cache_ready(), "prepare_vloc_lr");
+                std::uint64_t count = 0U;
+                {
+                    py::gil_scoped_release release;
+                    count = context.prepare_vloc_lr(key);
+                }
+                return count;
+            },
+            py::arg("key"),
+            "setup 链一次构建并驻留长程局域势 G 表 vloc_lr_g：\n"
+            "V_lr(G) = vloc_g(G) − Σ_κ S_κ(G)·v̂_sr,κ(|G|)（驻留侧就地构建；S_κ 消费既有结构因子核，\n"
+            "v̂_sr 消费 S1 v_sr 样条求积）。key 相同且就绪 ⇒ 跳过重算（同值不重算）。返回累计构建计数。")
+        .def_property_readonly("vloc_lr_ready", &CpuCalculationContext::vloc_lr_ready,
+                               "vloc_lr_g 槽是否就绪（prepare_vloc_lr 之后且未失效）。")
+        .def_property_readonly("vloc_lr_build_count",
+                               &CpuCalculationContext::vloc_lr_build_count,
+                               "vloc_lr_g 累计构建计数（单调；同值不重算计量）。")
+        .def(
+            "vloc_lr_g",
+            [](py::object self) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.vloc_lr_ready(), "vloc_lr_g");
+                return complex_flat(std::move(self), context.vloc_lr_g());
+            },
+            "长程局域势 G 表（density 倒空间行序，一维 complex128，零拷贝驻留可写视图）。");
 
     expose_binding_kernels(wrapper);
     expose_pwproj(scope);

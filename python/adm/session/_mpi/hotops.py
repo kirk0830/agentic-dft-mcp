@@ -106,7 +106,11 @@ class HotOps:
         self._refresh("wfc_back", ik)
         self._refresh("evals", ik)
         self._refresh("hpsi_apply", ik)
-        return _kernel_status(ops.OP_EIGENSOLVE, code), converged, niter
+        status = _kernel_status(ops.OP_EIGENSOLVE, code)
+        from .._psinkr import record_eigensolve_status  # noqa: PLC0415（避开模块级导入环）
+
+        record_eigensolve_status(self, int(ik), status)
+        return status, converged, niter
 
     def hpsi(
         self,
@@ -161,6 +165,9 @@ class HotOps:
         self._open(ops.OP_ACCEPT_WFC, [int(ik)])
         self._refresh("wfc", ik)
         self._refresh("wfc_back", ik)
+        from .._psinkr import bump_wfc_version  # noqa: PLC0415（避开模块级导入环）
+
+        bump_wfc_version(self, int(ik))
 
     def rho_from_wfc(
         self,

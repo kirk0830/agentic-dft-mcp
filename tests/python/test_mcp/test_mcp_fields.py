@@ -64,6 +64,12 @@ def _boxes_names() -> set[str]:
     return {spec.name for spec in FIELDS.values() if spec.group == "boxes"}
 
 
+def _resident_blocks_names() -> set[str]:
+    """wave-22/B2b 两新场（``psinkr`` 惰性驻留块 + ``vloc_lr_g`` 长程局域势 G 表）：
+    threads/mpi 两轨（GPU 轨 declare-unsupported），无 GPU device 场条目。"""
+    return {"psinkr", "vloc_lr_g"}
+
+
 def _pwproj_names() -> set[str]:
     """pwproj 组（F 组 6 项）的名字集：三轨可达（25e-1b 扩 mpi、25e-2b 扩 gpu）。"""
     return {spec.name for spec in FIELDS.values() if spec.group == "pwproj"}
@@ -124,18 +130,23 @@ def _mpi_fields() -> dict[str, object]:
     return mpi_fields
 
 
-def test_registry_registers_59_fields() -> None:
-    """59 项（25e-3b：43 + wave-21/E3 盒几何四场 + wave-21/E4 球格点两表 + wave-22/B1 盒自有
-    格点五场 + wave-22/B2a S1/S2 盒缓存表五场）。"""
-    assert len(FIELDS) == 59
+def test_registry_registers_61_fields() -> None:
+    """61 项（25e-3b：43 + wave-21/E3 盒几何四场 + wave-21/E4 球格点两表 + wave-22/B1 盒自有
+    格点五场 + wave-22/B2a S1/S2 盒缓存表五场 + wave-22/B2b psinkr / vloc_lr_g 两场）。"""
+    assert len(FIELDS) == 61
 
 
 def test_authoritative_names_equal_gpu_transport_table() -> None:
-    """gpu **device** 传输表 = 权威表去掉 stress 组与 GPU 无 device 条目的 pwproj 三项，另含
+    """gpu **device** 传输表 = 权威表去掉 stress 组、boxes 组、B2b 两场（GPU declare-unsupported）
+    与 GPU 无 device 条目的 pwproj 三项，另含
     GPU-only device 槽（forces/stress 中间量五槽（25e-2c）+ 自旋/GGA per-channel 五槽（25e-2e）；
     ``kb_c_block``（25e-2b）已由 25e-3a 登记入权威表，不再是 GPU-only 未登记槽）。"""
     expected = (
-        set(FIELDS) - _stress_names() - _boxes_names() - _gpu_no_pwproj_names()
+        set(FIELDS)
+        - _stress_names()
+        - _boxes_names()
+        - _resident_blocks_names()
+        - _gpu_no_pwproj_names()
     ) | _gpu_only_names()
     assert expected == set(GPU_FIELDS)
 
@@ -224,6 +235,8 @@ def test_all_other_fields_reachable_on_three_tracks() -> None:
         "box_short_values",
         "box_upload_weights",
         "box_upload_offsets",
+        "psinkr",
+        "vloc_lr_g",
     }
 
 
@@ -245,11 +258,11 @@ def test_exposed_fields_have_facade_readers_except_potential_g() -> None:
 
 
 def test_pushable_matches_facade_write_points() -> None:
-    """``pushable`` 标记与 facade 上真实存在的 ``push_*`` 写入口**逐项相等**（47 个）。"""
+    """``pushable`` 标记与 facade 上真实存在的 ``push_*`` 写入口**逐项相等**（49 个）。"""
     declared = {spec.name for spec in FIELDS.values() if spec.pushable}
     with_writer = {name for name in FIELDS if hasattr(Session, "push_" + name)}
     assert declared == with_writer
-    assert len(declared) == 47
+    assert len(declared) == 49
     assert "kb_p" not in declared, "kb_p 生产 push 通道 25e-3b 已删（只读观测）"
 
 

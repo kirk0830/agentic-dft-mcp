@@ -70,6 +70,11 @@ OP_PREPARE_BOX_SPHERICAL = 0x0132
 #: 表）+ ``s1_key`` u64 + ``s2_key`` u64。回复 = (S1 构造计数, S2 重建计数) u64 两字段。
 #: 守卫 = SETUP + PREPARE_FORCES + PREPARE_BOXES + PREPARE_PWPROJ；wire 纯追加、不 bump VERSION。
 OP_PREPARE_BOX_CACHE = 0x0133
+#: wave-22/B2b（ADR-0064 D6.5 / 设计问 5.1）：长程局域势 G 表 ``vloc_lr_g`` setup 驻留构建
+#: （``prepare_vloc_lr``；驻留侧就地构建、无 host 大数组下行）。payload = ``key`` u64；回复 =
+#: ``build_count`` u64（同 key 跳过重算）。守卫 = SETUP + PREPARE_POTENTIAL + PREPARE_FORCES +
+#: PREPARE_BOX_CACHE；wire 纯追加、不 bump VERSION。
+OP_PREPARE_VLOC_LR = 0x0134
 
 # ---- 服务端原语（0x02xx）：数值热点 + 序列打包 + 纯通信交换 -------------------------
 # 段语义与 C++ `include/adm/rpc/ops.h` 镜像：0x02xx 为不经 FETCH/PUSH 场数据平面、直读驻留
@@ -111,6 +116,11 @@ OP_BOX_VLOC_SR = 0x0214
 OP_BOX_VLOC_LR = 0x0215
 OP_BOX_KB_UNIFORM = 0x0216
 OP_BOX_KB_SPHERICAL = 0x0217
+#: wave-22/B2b（ADR-0064 D6.4）：会话驻留惰性块 ``psinkr`` 的驻留侧 ensure（当前 (ik, iband)
+#: 的实空间 ψ iFFT；服务端直读驻留 ``wfc(ik)`` 写驻留 psinkr 槽）。payload = ``[ik u32, iband
+#: u32, wfc_version u64]``；回复 = ``ifft_count`` u64（标签相同且就绪 ⇒ 零 iFFT、计数不变）。
+#: 守卫 = SETUP + PREPARE_EIGENSOLVE；wire 纯追加、不 bump VERSION。
+OP_PSINKR = 0x0218
 #: wave-17：批量序列执行——N 个热点原语请求打包成 1 帧，server 侧循环分派后一次回全部子回复。
 #: 子 op 只允许已登记热点原语（``OP_EIGENSOLVE``..``OP_KB_FROM_PWPROJ``；禁嵌套序列/生命周期/
 #: 数据平面）；子调用遇服务端语义拒绝（status ≥ 0x0100）即停手（后续子调用不执行），失败子回复
@@ -149,6 +159,10 @@ READY_BOX_SPHERICAL = 1 << 9
 READY_BOX_PLAN = 1 << 10
 #: S1/S2 盒缓存表都就绪（``OP_PREPARE_BOX_CACHE`` 之后；wave-22/B2a 纯追加）。
 READY_BOX_CACHE = 1 << 11
+#: 长程局域势 G 表就绪（``OP_PREPARE_VLOC_LR`` 之后；wave-22/B2b 纯追加）。
+READY_VLOC_LR = 1 << 12
+#: psinkr 惰性块就绪（已 ensure 且标签未失效；wave-22/B2b 纯追加）。
+READY_PSINKR = 1 << 13
 
 # ---- 驻留场 id（FETCH_FIELD/PUSH_FIELD） ----------------------------------------
 FIELD_EVALS = 0x0001
@@ -242,6 +256,12 @@ FIELD_BOX_BETAY_SPHERICAL = 0x003F
 FIELD_BOX_SHORT_VALUES = 0x0040
 FIELD_BOX_UPLOAD_WEIGHTS = 0x0041
 FIELD_BOX_UPLOAD_OFFSETS = 0x0042
+#: wave-22/B2b（ADR-0064 D6.4/D6.5）：新驻留场两场（complex128；无索引槽 ``ik = -1``）。
+#: ``FIELD_VLOC_LR_G`` = 长程局域势 G 表（ng_density，density 倒空间行序；``OP_PREPARE_VLOC_LR``
+#: 驻留侧构建；就绪 = ``READY_VLOC_LR``）。``FIELD_PSINKR`` = psinkr 惰性块（当前 (ik, iband)
+#: 的实空间 ψ，density 实空间 slab 布局；就绪 = 已 ensure；SLAB 归并口径）。
+FIELD_VLOC_LR_G = 0x0043
+FIELD_PSINKR = 0x0044
 
 # ---- 字段种类 token（不上 wire，只决定编解码动作） --------------------------------
 U16 = "u16"
@@ -288,6 +308,10 @@ REQUEST_SCHEMA: dict[int, tuple[str, ...]] = {
     # wave-22/B2a：S1/S2 盒缓存表驻留侧构建（box_species + rc + spherical_offsets +
     # mask_nodes/mask_values ragged + 两个 key）；wire 纯追加不 bump VERSION。
     OP_PREPARE_BOX_CACHE: (ARRAY, ARRAY, ARRAY, RAGGED, RAGGED, U64, U64),
+    # wave-22/B2b：长程局域势 G 表构建（key u64；驻留侧就地构建）；psinkr 惰性 ensure
+    # （[ik, iband, wfc_version]；标签相同 ⇒ 零 iFFT）。wire 纯追加不 bump VERSION。
+    OP_PREPARE_VLOC_LR: (U64,),
+    OP_PSINKR: (U32, U32, U64),
     OP_CLEAN: (),
     OP_EIGENSOLVE: (U32, U32, F64, U32, U32, U32),
     OP_HPSI: (U32, OPTIONAL_ARRAY, OPTIONAL_ARRAY),
@@ -342,6 +366,9 @@ REPLY_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_PREPARE_BOX_SPHERICAL: (),
     # wave-22/B2a：回复 = (S1 构造计数, S2 重建计数) u64 两字段（计量硬门）。
     OP_PREPARE_BOX_CACHE: (U64, U64),
+    # wave-22/B2b：vloc_lr_g 累计构建计数；psinkr 累计 iFFT 计数（度量硬门）。
+    OP_PREPARE_VLOC_LR: (U64,),
+    OP_PSINKR: (U64,),
     OP_CLEAN: (),
     OP_EIGENSOLVE: (ARRAY, U64),
     OP_HPSI: (),

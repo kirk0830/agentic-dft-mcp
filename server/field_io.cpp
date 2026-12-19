@@ -148,6 +148,9 @@ std::uint8_t field_dtype(std::uint16_t field_id) {
     case FIELD_STRESS_STRUCTURE_FACTOR:
     case FIELD_STRESS_VXC_G:
     case FIELD_STRESS_EWG_SFAC:
+    // wave-22/B2b：长程局域势 G 表 + psinkr 惰性块（complex128；无索引槽）。
+    case FIELD_VLOC_LR_G:
+    case FIELD_PSINKR:
         return DTYPE_COMPLEX128;
     default:
         reject("未知 field_id 0x" + std::to_string(field_id));
@@ -274,6 +277,11 @@ bool field_ready(const CpuCalculationContext& context, std::uint16_t field_id) n
     case FIELD_BOX_UPLOAD_WEIGHTS:
     case FIELD_BOX_UPLOAD_OFFSETS:
         return context.box_cache_ready();
+    // wave-22/B2b：vloc_lr_g 由 `prepare_vloc_lr` 构建（READY_VLOC_LR）；psinkr 须先 ensure。
+    case FIELD_VLOC_LR_G:
+        return context.vloc_lr_ready();
+    case FIELD_PSINKR:
+        return context.psinkr_ready();
     default:
         return false;
     }
@@ -440,6 +448,11 @@ std::span<std::byte> field_view(CpuCalculationContext& context, std::uint16_t fi
     case FIELD_BOX_UPLOAD_OFFSETS:
         return as_writable(context.box_upload_offsets().data(),
                            context.box_upload_offsets().size());
+    // wave-22/B2b：vloc_lr_g（density G 行）+ psinkr（density 实空间 slab）——长度取驻留缓冲。
+    case FIELD_VLOC_LR_G:
+        return as_writable(context.vloc_lr_g().data(), context.vloc_lr_g().size());
+    case FIELD_PSINKR:
+        return as_writable(context.psinkr().data(), context.psinkr().size());
     default:
         reject("未知 field_id 0x" + std::to_string(field_id));
     }

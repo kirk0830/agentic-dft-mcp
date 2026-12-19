@@ -1167,6 +1167,40 @@ void dispatch_kb_from_pwproj(CpuCalculationContext& context, std::span<const Fie
     answer_success(OP_KB_FROM_PWPROJ, reply_op, reply_payload);
 }
 
+// ---- 0x0218 PSINKR（wave-22/B2b：会话驻留惰性块 ensure，驻留侧 iFFT）----------------------
+
+void dispatch_psinkr(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                     std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    const std::uint64_t ik = unsigned_of(fields[0], "PSINKR ik");
+    const std::uint64_t iband = unsigned_of(fields[1], "PSINKR iband");
+    const std::uint64_t wfc_version = unsigned_of(fields[2], "PSINKR wfc_version");
+    if (!context.setup_done() || !context.eigensolve_ready()) {
+        answer_status(OP_PSINKR, HOT_STATUS_NOT_READY,
+                      "PSINKR 须在 SETUP + PREPARE_EIGENSOLVE 之后", reply_op, reply_payload);
+        return;
+    }
+    if (ik >= context.nk()) {
+        answer_status(OP_PSINKR, HOT_STATUS_BAD_REQUEST,
+                      "PSINKR 的 ik 越界（nk = " + std::to_string(context.nk()) + "）", reply_op,
+                      reply_payload);
+        return;
+    }
+    if (iband >= context.nband()) {
+        answer_status(OP_PSINKR, HOT_STATUS_BAD_REQUEST,
+                      "PSINKR 的 iband 越界（nband = " + std::to_string(context.nband()) + "）",
+                      reply_op, reply_payload);
+        return;
+    }
+    const std::uint64_t count = context.ensure_psinkr(static_cast<std::size_t>(ik),
+                                                      static_cast<std::size_t>(iband),
+                                                      wfc_version);
+    std::array<FieldValue, 1> reply_fields{};
+    reply_fields[0].kind = FieldKind::U64;
+    reply_fields[0].integer = static_cast<std::int64_t>(count);
+    reply_op = adm::reply_op(OP_PSINKR);
+    reply_payload = encode_reply(OP_PSINKR, 0, reply_fields, "");
+}
+
 // ---- 0x0300 FETCH_METADATA ------------------------------------------------------------
 
 void dispatch_fetch_metadata(CpuCalculationContext& context, std::uint32_t& reply_op,
@@ -1201,6 +1235,9 @@ void dispatch_fetch_metadata(CpuCalculationContext& context, std::uint32_t& repl
     ready_mask |= context.box_plan_ready() ? READY_BOX_PLAN : 0u;
     // wave-22/B2a：S1/S2 盒缓存表就绪位（纯追加位，schema 不变）。
     ready_mask |= context.box_cache_ready() ? READY_BOX_CACHE : 0u;
+    // wave-22/B2b：长程局域势 G 表 + psinkr 惰性块就绪位（纯追加位，schema 不变）。
+    ready_mask |= context.vloc_lr_ready() ? READY_VLOC_LR : 0u;
+    ready_mask |= context.psinkr_ready() ? READY_PSINKR : 0u;
     const std::array<FieldValue, 15> reply{
         uint32_field(context.ngrid_x()), uint32_field(context.ngrid_y()),
         uint32_field(context.ngrid_z()), float64_field(context.volume()),
@@ -1303,6 +1340,11 @@ void dispatch_primitive_request(CpuCalculationContext& context, std::uint32_t re
     case OP_KB_FROM_PWPROJ:
         require_field_count(fields, 1, "KB_FROM_PWPROJ");
         dispatch_kb_from_pwproj(context, fields, reply_op, reply_payload);
+        return;
+    // wave-22/B2b：psinkr 惰性 ensure（驻留侧 iFFT；等价于 `ensure_psinkr`）。
+    case OP_PSINKR:
+        require_field_count(fields, 3, "PSINKR");
+        dispatch_psinkr(context, fields, reply_op, reply_payload);
         return;
     // wave-21/W5（ADR-0063 D1/D2）：小盒策略 act 的 server 侧核（field 数/形状校验在
     // `server/box_kernels.cpp` 的 `dispatch_box_request` 内）。

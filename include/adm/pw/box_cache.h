@@ -69,6 +69,20 @@ void calc_beta_y_table(const CubicSpline1D& beta_spline, std::span<const int> ch
 void calc_short_box_table(const CubicSpline1D& short_spline, double cutoff_radius,
                         std::span<const double> radii, std::span<double> values);
 
+// v̂_sr,κ(q) 径向傅里叶变换（wave-22/B2b；长程局域势 V_lr 装配的 setup 求积）：
+//   v̂_sr,κ(q) = 4π ∫₀^{rc} v_sr,κ(r)·sinc(q·r)·r² dr，sinc(x) = sin(x)/x（sinc(0) = 1）。
+// 消费 B2a S1 v_sr 样条（`short_spline` 单通道 NOT_A_KNOT 口径；`nodes` = 其节点表，与样条
+// 同长同序，即 `pwproj_grid_radius(κ)`）；积分上界 = `min(cutoff_radius, nodes.back())`，
+// 按样条节点分面板（首节点 > 0 时首面板 [0, nodes[0]] 走样条线性外推；rc 落在节点之间时末面板
+// 裁到 rc），**每面板 8 点 Gauss–Legendre**（分段三次样条 × 光滑 sinc 的 8 阶求积，逐 q 独立
+// ⇒ 结果与 rank 数/调用顺序逐位无关）。`q_values` 长 = `values` 长（调用方分配，通常为密度
+// 网格 |G| 去重值）。
+// 显式拒绝（std::invalid_argument）：样条非单通道 / `nodes` 长与样条节点数不符 / 节点数 < 4 /
+// `cutoff_radius` 非有限或 ≤ 0 / `values` 长 ≠ `q_values` 长。
+void calc_short_radial_fourier(const CubicSpline1D& short_spline, std::span<const double> nodes,
+                               double cutoff_radius, std::span<const double> q_values,
+                               std::span<double> values);
+
 // 盒自有格点坐标（唯一实现，镜像 B1 `box_local_grid._local_deltas`）：`deltas[(i·ny + j)·nz + k]`
 // = `origin + (i·hx, j·hy, k·hz) − center`（盒内 C-order，z 最快；`shape` = (nx,ny,nz)）。
 // `deltas` 长 = 3·prod(shape)，调用方分配。显式拒绝：形状/长度不符。

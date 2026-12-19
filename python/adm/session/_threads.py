@@ -26,8 +26,10 @@ from ._boxes import BoxOps
 from ._expression import ExpressionOps, OperatorExpression
 from ._guard import require_pwproj_a_route, require_pwproj_ready, require_stress_entry
 from ._kb_blocks import KbBlockOps
+from ._psinkr import PsinkrOps, bump_wfc_version, record_eigensolve_status, record_wfc_reset
 from ._pwproj import PwprojOps, record_species_meta
 from ._threads_stress import ThreadsStressOps
+from ._vloc_lr import VlocLrOps
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -45,7 +47,14 @@ def _write(view: Any, values: Any) -> Any:
 
 
 class ThreadsSession(
-    ExpressionOps, ThreadsStressOps, KbBlockOps, PwprojOps, BoxOps, BoxCacheOps
+    ExpressionOps,
+    ThreadsStressOps,
+    KbBlockOps,
+    PwprojOps,
+    BoxOps,
+    BoxCacheOps,
+    PsinkrOps,
+    VlocLrOps,
 ):
     """threads 轨（in-process 多线程 FFTW/OpenBLAS）SCF 原语面。
 
@@ -93,15 +102,18 @@ class ThreadsSession(
         """备料一次：几何 → 两布局划分/映射/棒表 → FFT 工作区/plans → 场存储（可重入）。"""
         self._context.setup(lattice, cutoff, k_cart)
         self._closed = False
+        record_wfc_reset(self)
 
     def clean(self) -> None:
         """释放驻留资源；之后的原语/视图入口抛 RuntimeError（setup 可重新打开）。"""
         self._context.clean()
         self._closed = True
+        record_wfc_reset(self)
 
     def allocate_eigensolve(self, nband: int, expansion_factor: int) -> None:
         """eigensolve 组预分配（C++ 侧方法名仍为 ``prepare_eigensolve``，此处只是 Python 名）。"""
         self._open_context().prepare_eigensolve(nband, expansion_factor)
+        record_wfc_reset(self)
 
     def allocate_kb(self, angular_momenta: NDArray[np.int32], natom: int) -> None:
         """KB 组预分配（C++ ``prepare_kb``）：列秩 = ``natom · Σ_l channel_l·(2l+1)``。"""
@@ -162,9 +174,11 @@ class ThreadsSession(
         max_subspace: int,
     ) -> tuple[object, NDArray[np.bool_], int]:
         """一次 block Davidson；返回 (status, converged[nband], niter)。**仅 OK 时内部已 accept**。"""
-        return self._open_context().eigensolve(
+        result = self._open_context().eigensolve(
             ik, nband, energy_tolerance, max_iterations, expansion_factor, max_subspace
         )
+        record_eigensolve_status(self, ik, result[0])
+        return result
 
     def hpsi(
         self,
@@ -205,6 +219,7 @@ class ThreadsSession(
     def accept_wfc(self, ik: int) -> None:
         """把 wfc_back(ik) 提升为 front（换指针）；之后 wfc(ik) 视图须重取。"""
         self._open_context().accept_wfc(ik)
+        bump_wfc_version(self, ik)
 
     def rho_from_wfc(
         self,
@@ -688,6 +703,7 @@ class ThreadsSession(
 
     def push_wfc(self, ik: int, values: NDArray[np.complex128]) -> NDArray[np.complex128]:
         """写 ``wfc(ik)``（front 波函数系数），返回写入的视图。"""
+        bump_wfc_version(self, int(ik))
         return _write(self.wfc(ik), values)
 
     def push_evals(self, ik: int, values: NDArray[np.float64]) -> NDArray[np.float64]:

@@ -10,7 +10,9 @@
 #include <vector>
 
 #include "adm/core/buffer.h"
+#include "adm/math/cubic_spline.h"
 #include "adm/parallel/communication_domain.h"
+#include "adm/pw/box_cache.h"
 #include "adm/pw/box_quadrature.h"
 #include "adm/pw/grid_interpolate.h"
 #include "adm/pw/planewave_parallel_mapping.h"
@@ -373,6 +375,41 @@ void expose_pw(py::module_& scope) {
         "消费 = Σ_k weights[p,k]·table[k % 8][offsets[p,k]]（table = CubicSpline3D 的 Hermite 表），\n"
         "与 W2 interpolate_points 逐点一致（实测 ≤ 1e-15）。本地核（无 MPI 通信）；计算段释放 GIL；\n"
         "尺寸不符 / 每轴点数 < 3 / cell 奇异或非有限 ⇒ ValueError。");
+
+    // wave-22/B2b（ADR-0064 D6.5 / 设计问 5.1）：短程径向势的径向傅里叶变换核（S1 v_sr 样条
+    // 消费；setup 求积，禁每 act 求积）。v̂_sr(q) = 4π∫₀^{rc} v_sr(r)·sinc(qr)·r²dr。
+    scope.def(
+        "calc_short_radial_fourier",
+        [](const CubicSpline1D& short_spline, const py::handle& nodes, double cutoff_radius,
+           const py::handle& q_values) -> py::array_t<double> {
+            py::array node_array = checked_array(nodes, py::dtype::of<double>(), "nodes");
+            if (node_array.ndim() != 1) {
+                throw py::value_error("nodes 须为一维 float64 数组（样条径向节点，Bohr）");
+            }
+            py::array q_array = checked_array(q_values, py::dtype::of<double>(), "q_values");
+            if (q_array.ndim() != 1) {
+                throw py::value_error("q_values 须为一维 float64 数组（Bohr⁻¹）");
+            }
+            const std::span<const double> node_span(
+                static_cast<const double*>(node_array.data()),
+                static_cast<std::size_t>(node_array.size()));
+            const std::span<const double> q_span(static_cast<const double*>(q_array.data()),
+                                                 static_cast<std::size_t>(q_array.size()));
+            py::array_t<double> results = zeroed_array<double>(q_span.size());
+            const std::span<double> output(results.mutable_data(), q_span.size());
+            {
+                py::gil_scoped_release release;
+                calc_short_radial_fourier(short_spline, node_span, cutoff_radius, q_span, output);
+            }
+            return results;
+        },
+        py::arg("short_spline"), py::arg("nodes"), py::arg("cutoff_radius"), py::arg("q_values"),
+        "短程径向势 v_sr 的径向傅里叶变换：v̂_sr(q) = 4π ∫₀^{rc} v_sr(r)·sinc(q·r)·r² dr\n"
+        "（sinc(x) = sin(x)/x，sinc(0) = 1）。消费 S1 v_sr 三次样条（单通道 NOT_A_KNOT；nodes =\n"
+        "其径向节点表）；积分按样条节点分面板、每面板 8 点 Gauss–Legendre（rc 落在节点之间则\n"
+        "末面板裁到 rc）。返回与 q_values 同长的新分配 float64 数组。\n"
+        "显式拒绝（ValueError）：样条非单通道 / nodes 长与样条节点数不符 / 节点数 < 4 /\n"
+        "cutoff_radius 非有限或 ≤ 0 / 非一维数组。计算段释放 GIL；本地核（无 MPI 通信）。");
 
     // wave-21/W4（ADR-0063 D3、ADR-0060 D2/D10/D11）：任意点集波函数取值核
     // ψ(r_p)=Σ_G c_G·e^{iG·r}（无 1/√Ω）。入参零拷贝借用、出参新数组、计算段放 GIL；

@@ -80,6 +80,12 @@ inline constexpr std::uint32_t OP_PREPARE_BOX_SPHERICAL = 0x0132u;
 //: s2 重建计数)` u64 两字段（计量硬门）。守卫 = SETUP + PREPARE_FORCES + PREPARE_BOXES +
 //: PREPARE_PWPROJ；wire 纯追加、不 bump `RPC_VERSION`（沿 25e-1a / wave-21 / B1 先例）。
 inline constexpr std::uint32_t OP_PREPARE_BOX_CACHE = 0x0133u;
+//: wave-22/B2b（ADR-0064 D6.5 / 设计问 5.1）：长程局域势 G 表 vloc_lr_g setup 驻留构建（调
+//: `prepare_vloc_lr`；驻留侧就地构建、无 host 大数组下行）。payload = `key` u64（= sha256(
+//: positions 指纹 ‖ s1_key ‖ vloc_g 内容指纹) 截 63 位）；回复 = `build_count` u64 一字段
+//: （累计构建计数，同 key 跳过重算）。守卫 = SETUP + PREPARE_POTENTIAL + PREPARE_FORCES +
+//: PREPARE_BOX_CACHE；wire 纯追加、不 bump `RPC_VERSION`。
+inline constexpr std::uint32_t OP_PREPARE_VLOC_LR = 0x0134u;
 
 // ---- 服务端原语（0x02xx）：数值热点 + 序列打包 + 纯通信交换 -------------------------
 // 段语义裁定（ADR-0060 D7，wave-21/R1）：0x02xx 是**不经 FETCH/PUSH 场数据平面、直读驻留
@@ -131,6 +137,12 @@ inline constexpr std::uint32_t OP_BOX_VLOC_SR = 0x0214u;
 inline constexpr std::uint32_t OP_BOX_VLOC_LR = 0x0215u;
 inline constexpr std::uint32_t OP_BOX_KB_UNIFORM = 0x0216u;
 inline constexpr std::uint32_t OP_BOX_KB_SPHERICAL = 0x0217u;
+//: wave-22/B2b（ADR-0064 D6.4）：会话驻留惰性块 psinkr 的驻留侧 ensure（当前 (ik, iband) 的
+//: 实空间 ψ iFFT；服务端直读驻留 `wfc(ik)` 并写驻留 psinkr 槽，不经场数据平面）。payload =
+//: `[ik u32, iband u32, wfc_version u64]`；回复 = `ifft_count u64`（累计 iFFT 计数；标签相同
+//: 且就绪 ⇒ **零 iFFT**、计数不变）。守卫 = SETUP + PREPARE_EIGENSOLVE；wire 纯追加、不 bump
+//: `RPC_VERSION`。字段 `FIELD_PSINKR` 0x0044 供 FETCH/PUSH 显式数据面读写（SLAB 归并）。
+inline constexpr std::uint32_t OP_PSINKR = 0x0218u;
 //: wave-17：批量序列执行（N 个热点原语请求打包成 1 帧，server 侧循环分派后一次回全部子回复）。
 //: 子 op 只允许已登记热点原语（`OP_EIGENSOLVE`..`OP_KB_FROM_PWPROJ`；禁嵌套序列/生命周期/
 //: 数据平面）；子调用遇服务端语义拒绝（status >= 0x0100）即停手（后续子调用不执行），失败子
@@ -174,6 +186,10 @@ inline constexpr std::uint32_t READY_BOX_SPHERICAL = 1u << 9;
 inline constexpr std::uint32_t READY_BOX_PLAN = 1u << 10;
 //: S1/S2 盒缓存表都就绪（`OP_PREPARE_BOX_CACHE` 之后；wave-22/B2a 纯追加：位宽不变、schema 不变）。
 inline constexpr std::uint32_t READY_BOX_CACHE = 1u << 11;
+//: 长程局域势 G 表就绪（`OP_PREPARE_VLOC_LR` 之后；wave-22/B2b 纯追加：位宽不变、schema 不变）。
+inline constexpr std::uint32_t READY_VLOC_LR = 1u << 12;
+//: psinkr 惰性块就绪（已 ensure 且标签未失效；wave-22/B2b 纯追加：位宽不变、schema 不变）。
+inline constexpr std::uint32_t READY_PSINKR = 1u << 13;
 
 // ---- 驻留场 id（FETCH_FIELD/PUSH_FIELD 指称，数据本身不跨界；ADR-0041 D3） --------
 inline constexpr std::uint16_t FIELD_EVALS = 0x0001u;
@@ -282,6 +298,13 @@ inline constexpr std::uint16_t FIELD_BOX_BETAY_SPHERICAL = 0x003Fu;
 inline constexpr std::uint16_t FIELD_BOX_SHORT_VALUES = 0x0040u;
 inline constexpr std::uint16_t FIELD_BOX_UPLOAD_WEIGHTS = 0x0041u;
 inline constexpr std::uint16_t FIELD_BOX_UPLOAD_OFFSETS = 0x0042u;
+//: wave-22/B2b（ADR-0064 D6.4/D6.5）：新驻留场两场（complex128；无索引槽 `ik = -1`）。
+//: `FIELD_VLOC_LR_G` = 长程局域势 G 表（ng_density，density 倒空间行序；`OP_PREPARE_VLOC_LR`
+//: 驻留侧构建，就绪 = `READY_VLOC_LR`；DENSITY 归并口径）。
+//: `FIELD_PSINKR` = psinkr 惰性块（当前 (ik, iband) 的实空间 ψ，density 实空间 slab 布局；
+//: 就绪 = `context.psinkr_ready()`；SLAB 归并口径；PUSH 写回须先 ensure）。
+inline constexpr std::uint16_t FIELD_VLOC_LR_G = 0x0043u;
+inline constexpr std::uint16_t FIELD_PSINKR = 0x0044u;
 
 //: 回复 op：请求 op | REPLY_BIT。
 constexpr std::uint32_t reply_op(std::uint32_t op) noexcept {

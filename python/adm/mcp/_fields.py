@@ -204,6 +204,15 @@ FIELDS: dict[str, FieldSpec] = {
            "本征值（升序，最低带在前）", ("calc_occupation", "calc_energy", "solve_warm"),
            pushable=True, normalization="按带升序排列；非 OK 时三轨占位值不同（见 status 口径）",
            layout="逐 k 一维 (nband,)"),
+        # wave-22/B2b（ADR-0064 D6.4）：会话驻留惰性块 psinkr（S3 唯一随 SCF 变化的驻留对象）。
+        # owner = 驻留侧（threads context / mpi server 同 context）；GPU declare-unsupported。
+        _f("psinkr", np.complex128, NPT, NONE, SPACE_REAL, "dimensionless", "eigensolve", "ψ_nk(r)",
+           "psinkr 惰性块：当前 (ik, iband) 的实空间波函数（从驻留 ψ_G 惰性 iFFT，逐 (n,k,"
+           "wfc_version) 刷新；缺省 ρ-padded 网格，与势组 V·ψ 乘积共格）",
+           ("ensure_psinkr", "invalidate_psinkr", "inspect_field"), pushable=True,
+           normalization="fft_g_to_grid 口径：Σ_G ψ_G·e^{iG·r}（**不除 √volume**；物理 ψ(r)=块/√Ω）",
+           layout="density 实空间 slab 布局（[iz][iy][ix]，x 最快；与 potential_grid_field 共格）",
+           backends=frozenset({THREADS, MPI})),
         # ---- kb 组 ---------------------------------------------------------------
         _f("kinetic", np.float64, NGW, KPOINT, SPACE_RECIPROCAL, "Hartree", "kb", "|G+k|²/2",
            "动能对角（同时是 Davidson/Teter 预条件器输入）", ("hpsi", "eigensolve"),
@@ -245,6 +254,13 @@ FIELDS: dict[str, FieldSpec] = {
         _f("vxc_g", np.complex128, NPT, NONE, SPACE_RECIPROCAL, "Hartree", "potential", "V_xc(G)",
            "倒空间 XC 势；assembly 内部中间量与结果共用槽（读前确认最近一次 assembly 意图）",
            ("potential_grid", "calc_stress"), layout=_SLAB_G),
+        # wave-22/B2b（ADR-0064 D6.5 / 设计问 5.1）：长程局域势 G 空间表（setup 一次驻留；
+        # V_lr(G) = vloc_g(G) − Σ_a e^{−iG·τ_a}·v̂_sr,κ(a)(G)；指纹 = positions/s1_key/vloc_g）。
+        _f("vloc_lr_g", np.complex128, NPT, NONE, SPACE_RECIPROCAL, "Hartree", "potential", "V_lr(G)",
+           "长程局域势 G 空间表（范围分离：短程盒、长程倒空间；setup 一次构建驻留，指纹失效）",
+           ("init_vloc_lr_g", "inspect_field"), pushable=True,
+           normalization="V_lr(G)=vloc_g(G)−(1/Ω)Σ_a e^{−iG·τ_a}·v̂_sr,κ(a)(|G|)（Hartree；与 vloc_g 同口径）",
+           layout=_SLAB_G, backends=frozenset({THREADS, MPI})),
         # ---- forces 组 -----------------------------------------------------------
         _f("positions", np.float64, NATOM3, NONE, SPACE_REAL, "Bohr", "forces", "R_a",
            "离子笛卡尔位置（每离子步可重调）", ("forces", "set_positions_charges"), pushable=True,
