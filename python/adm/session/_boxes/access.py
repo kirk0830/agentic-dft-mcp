@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from .._box_rank import BoxRankOps
 from .residency import (
     _boxes_ready,
     _owner,
@@ -26,7 +27,7 @@ if TYPE_CHECKING:
 __all__ = ["BoxOps"]
 
 
-class BoxOps:
+class BoxOps(BoxRankOps):
     """盒几何驻留面的 1:1 委托 mixin（公开入口是 ``Session`` facade；与 ``PwprojOps`` 同形态）。"""
 
     @property

@@ -128,12 +128,12 @@ def _mpi_fields() -> dict[str, object]:
     return mpi_fields
 
 
-def test_registry_registers_59_fields() -> None:
-    """59 项（25e-3b：43 + wave-21/E4 球格点两表 + wave-22/B1 盒自有格点五场 + wave-22/B2a
+def test_registry_registers_61_fields() -> None:
+    """61 项（25e-3b：43 + wave-21/E4 球格点两表 + wave-22/B1 盒自有格点五场 + wave-22/B2a
     S1/S2 盒缓存表五场 + wave-22/B2b psinkr / vloc_lr_g 两场 + wave-22/B5a-sph 球格点 stencil
-    表两场）。
+    表两场 + wave-22/B6a-1a 盒→rank 划分计划两场）。
     〔wave-22/B5-del：旧全局子集几何四场退役，-4〕。"""
-    assert len(FIELDS) == 59
+    assert len(FIELDS) == 61
 
 
 def test_authoritative_names_equal_gpu_transport_table() -> None:
@@ -224,6 +224,8 @@ def test_all_other_fields_reachable_on_three_tracks() -> None:
         "box_grid_shape",
         "box_grid_weights",
         "box_grid_mask",
+        "box_rank_ranges",
+        "box_rank_route",
         "box_spherical_points",
         "box_spherical_weights",
         "box_beta_y_uniform",

@@ -362,3 +362,33 @@ class UnsupportedWave22Ops:
         raise NotImplementedError(
             "GPU 轨 declare-unsupported：accumulate_boxes_to_grid（wave-22/B4）"
         )
+
+    # ---- B6a-1a 盒→rank 划分计划（_box_rank） ---------------------------------------
+    @property
+    def box_rank_ready(self) -> bool:
+        """盒→rank 划分计划就绪位（GPU 轨 declare-unsupported）。"""
+        raise NotImplementedError("GPU 轨 declare-unsupported：box_rank_ready（wave-22/B6a-1a）")
+
+    def init_box_rank_plan(self) -> None:
+        """构建盒→rank 划分计划（GPU 轨 declare-unsupported）。"""
+        raise NotImplementedError(
+            "GPU 轨 declare-unsupported：init_box_rank_plan（wave-22/B6a-1a）"
+        )
+
+    def box_rank_descriptor(self) -> dict[str, object]:
+        """盒→rank 划分计划描述符（GPU 轨 declare-unsupported）。"""
+        raise NotImplementedError(
+            "GPU 轨 declare-unsupported：box_rank_descriptor（wave-22/B6a-1a）"
+        )
+
+    def box_rank_ranges(self) -> NDArray[np.float64]:
+        """owned 区间表（GPU 轨 declare-unsupported）。"""
+        raise NotImplementedError(
+            "GPU 轨 declare-unsupported：box_rank_ranges（wave-22/B6a-1a）"
+        )
+
+    def box_rank_route(self) -> NDArray[np.float64]:
+        """盒→rank 路由表（GPU 轨 declare-unsupported）。"""
+        raise NotImplementedError(
+            "GPU 轨 declare-unsupported：box_rank_route（wave-22/B6a-1a）"
+        )

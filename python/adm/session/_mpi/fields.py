@@ -110,6 +110,9 @@ FIELDS: dict[str, FieldSpec] = {
     "box_grid_shape": FieldSpec(ops.FIELD_BOX_GRID_SHAPE, REPLICATED, np.float64),
     "box_grid_weights": FieldSpec(ops.FIELD_BOX_GRID_WEIGHTS, REPLICATED, np.float64),
     "box_grid_mask": FieldSpec(ops.FIELD_BOX_GRID_MASK, REPLICATED, np.float64),
+    # ---- wave-22/B6a-1a（ADR-0064 D6.5）：盒→rank 划分计划两场（f64 精确整数语义；replicated）--
+    "box_rank_ranges": FieldSpec(ops.FIELD_BOX_RANK_RANGES, REPLICATED, np.float64),
+    "box_rank_route": FieldSpec(ops.FIELD_BOX_RANK_ROUTE, REPLICATED, np.float64),
     # ---- wave-22/B2a（ADR-0056 §11）：S1/S2 盒缓存表五场（f64；无索引槽；各 rank 同值 replicated）--
     "box_beta_y_uniform": FieldSpec(ops.FIELD_BOX_BETAY_UNIFORM, REPLICATED, np.float64),
     "box_beta_y_spherical": FieldSpec(ops.FIELD_BOX_BETAY_SPHERICAL, REPLICATED, np.float64),

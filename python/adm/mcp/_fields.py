@@ -342,6 +342,20 @@ FIELDS: dict[str, FieldSpec] = {
            normalization="build_mask 归一化 ∫m d³r = 1；r > rc 严格为 0",
            layout="(Σnb,) 盒升序串联（盒内 C-order z 最快）",
            backends=frozenset({THREADS, MPI})),
+        # wave-22/B6a-1a（ADR-0064 D6.5）：盒→rank 划分计划两场（f64 精确保存整数语义；只读驻留，
+        # 由 init_box_rank_plan 一次性下推；C++ 只消费，禁第二套计划推导/几何解码）。
+        _f("box_rank_ranges", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "dimensionless",
+           "boxes", "range_r", "盒→rank owned 区间表（每 rank [begin, stop)，无重叠无遗漏）",
+           ("init_box_rank_plan", "inspect_field"),
+           normalization="f64 精确保存整数语义（< 2^53）；连续均衡切段同 owned_range 语义",
+           layout="(nrank, 2) 行主序（首列 begin、次列 stop；rank 升序）",
+           backends=frozenset({THREADS, MPI})),
+        _f("box_rank_route", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "dimensionless",
+           "boxes", "route_b", "盒→rank 路由表（每盒 owner rank；与 owned 区间一致）",
+           ("init_box_rank_plan", "inspect_field"),
+           normalization="f64 精确保存整数语义（< 2^53）；route[b] = 含盒 b 的 rank",
+           layout="(nbox,) 盒升序（盒 = positions 行序）",
+           backends=frozenset({THREADS, MPI})),
         # wave-22/B2a（ADR-0056 §11 / ADR-0064 D6.5）：S1/S2 盒缓存表五场（驻留侧 setup 一次构建；
         # S1 物种径向样条 + S2 盒几何派生表；S3 act 场 ψ 永不缓存）。根号/行切分见 descriptor。
         _f("box_beta_y_uniform", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "bohr^-3/2",

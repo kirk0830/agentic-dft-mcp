@@ -108,6 +108,9 @@ AFFORDANCES: dict[str, str] = {
     "allocate_stress": "按 α 预分配应力 E 组 staging（Ewald 表按 α 定容量；须在力之后调用）",
     "allocate_boxes": "构建小盒几何并一次性下推驻留槽（setup 期一次；set_positions_charges 后须重建）",
     "init_box_cache": "setup 期一次构建并驻留 S1/S2 盒缓存表（物种径向样条 + 盒几何派生表；act 期纯 C++ 消费）",
+    "init_box_rank_plan": (
+        "setup 期一次构建并驻留盒→rank 划分计划（owned_range 划分 + 路由表；C++ 只消费，同值不重建）"
+    ),
     "init_vloc_lr_g": (
         "setup 链一次构建并驻留长程局域势 G 表 V_lr(G)（S1 v_sr 样条求积 + 结构因子；"
         "positions/s1_key/vloc_g 指纹失效、同值不重算）"
