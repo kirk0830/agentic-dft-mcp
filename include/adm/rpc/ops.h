@@ -72,6 +72,14 @@ inline constexpr std::uint32_t OP_PREPARE_BOXES = 0x0131u;
 //: payload = `points` f64 一维（(npoint,3) 展平）+ `weights` f64 一维（(npoint,)）。守卫 = SETUP。
 //: 两表整块随请求下行（setup 期一次），无独立 push op / 回复字段。
 inline constexpr std::uint32_t OP_PREPARE_BOX_SPHERICAL = 0x0132u;
+//: wave-22/B2a（ADR-0056 §11 / ADR-0064 D6.5）：S1/S2 盒缓存表驻留槽备料（调
+//: `prepare_box_cache`；纯 C++ 构建、无 host 大数组下行）。payload = `box_species` int32 一维
+//: （逐盒物种号，长 nbox）+ `rc_by_species` f64 一维（长 nspecies）+ `spherical_offsets` int64
+//: 一维（长 nspecies+1；空 = 球格点未 setup）+ `mask_nodes` ragged（逐物种 Wang mask 径向网格）
+//: + `mask_values` ragged（逐物种 mask 表）+ `s1_key` u64 + `s2_key` u64。回复 = `(s1 构造计数,
+//: s2 重建计数)` u64 两字段（计量硬门）。守卫 = SETUP + PREPARE_FORCES + PREPARE_BOXES +
+//: PREPARE_PWPROJ；wire 纯追加、不 bump `RPC_VERSION`（沿 25e-1a / wave-21 / B1 先例）。
+inline constexpr std::uint32_t OP_PREPARE_BOX_CACHE = 0x0133u;
 
 // ---- 服务端原语（0x02xx）：数值热点 + 序列打包 + 纯通信交换 -------------------------
 // 段语义裁定（ADR-0060 D7，wave-21/R1）：0x02xx 是**不经 FETCH/PUSH 场数据平面、直读驻留
@@ -164,6 +172,8 @@ inline constexpr std::uint32_t READY_BOX_SPHERICAL = 1u << 9;
 //: 盒通信计划两张场（`FIELD_BOX_PLAN_OWNER` / `FIELD_BOX_PLAN_OFFSET`）都 PUSH 后的就绪位
 //: （wave-21/W5 纯追加：位宽不变、schema 不变）。
 inline constexpr std::uint32_t READY_BOX_PLAN = 1u << 10;
+//: S1/S2 盒缓存表都就绪（`OP_PREPARE_BOX_CACHE` 之后；wave-22/B2a 纯追加：位宽不变、schema 不变）。
+inline constexpr std::uint32_t READY_BOX_CACHE = 1u << 11;
 
 // ---- 驻留场 id（FETCH_FIELD/PUSH_FIELD 指称，数据本身不跨界；ADR-0041 D3） --------
 inline constexpr std::uint16_t FIELD_EVALS = 0x0001u;
@@ -260,6 +270,18 @@ inline constexpr std::uint16_t FIELD_BOX_GRID_SPACING = 0x003Au;
 inline constexpr std::uint16_t FIELD_BOX_GRID_SHAPE = 0x003Bu;
 inline constexpr std::uint16_t FIELD_BOX_GRID_WEIGHTS = 0x003Cu;
 inline constexpr std::uint16_t FIELD_BOX_GRID_MASK = 0x003Du;
+//: wave-22/B2a（ADR-0056 §11 / ADR-0064 D6.5）：S1/S2 盒缓存表五场（f64；无索引槽 `ik = -1`；
+//: 各 rank 同值 replicated；只读驻留——由 `OP_PREPARE_BOX_CACHE` 在驻留侧构建，无独立 push）。
+//: `FIELD_BOX_BETAY_UNIFORM` = kb β·Y 盒表（逐盒 (nrow_κ, npoint_b) 行主序相接；**不折权重 w**）；
+//: `FIELD_BOX_BETAY_SPHERICAL` = kb β·Y 球格点表（逐物种 (nrow_κ, npoint_sph_κ) 行主序相接）；
+//: `FIELD_BOX_SHORT_VALUES` = v_sr 盒表 (Σnb,)；`FIELD_BOX_UPLOAD_WEIGHTS` / `FIELD_BOX_UPLOAD_OFFSETS`
+//: = 上盒 stencil (Σnb·64,)（偏移 f64 精确保存整数语义 = W2 pad+wrap 表 C-order 偏移）。
+//: 就绪：`READY_BOX_CACHE`（与盒几何同槽生命周期：prepare_boxes / setup / clean 作废 S2）。
+inline constexpr std::uint16_t FIELD_BOX_BETAY_UNIFORM = 0x003Eu;
+inline constexpr std::uint16_t FIELD_BOX_BETAY_SPHERICAL = 0x003Fu;
+inline constexpr std::uint16_t FIELD_BOX_SHORT_VALUES = 0x0040u;
+inline constexpr std::uint16_t FIELD_BOX_UPLOAD_WEIGHTS = 0x0041u;
+inline constexpr std::uint16_t FIELD_BOX_UPLOAD_OFFSETS = 0x0042u;
 
 //: 回复 op：请求 op | REPLY_BIT。
 constexpr std::uint32_t reply_op(std::uint32_t op) noexcept {

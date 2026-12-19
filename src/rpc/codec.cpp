@@ -627,6 +627,13 @@ constexpr std::array<Kind, 4> PREPARE_BOXES_REQUEST{Kind::U32, Kind::ARRAY, Kind
                                                     Kind::ARRAY};
 //: wave-21/E4：球格点求积表备料 `[points f64 array, weights f64 array]`（互守 SETUP）。
 constexpr std::array<Kind, 2> PREPARE_BOX_SPHERICAL_REQUEST{Kind::ARRAY, Kind::ARRAY};
+//: wave-22/B2a（ADR-0056 §11 / ADR-0064 D6.5）：S1/S2 盒缓存表备料
+//: `[box_species int32 array, rc_by_species f64 array, spherical_offsets int64 array,
+//:   mask_nodes f64 ragged, mask_values f64 ragged, s1_key u64, s2_key u64]`；回复 = 两个 u64
+//: 计量（S1 样条构造计数，S2 表重建计数）。wire 纯追加、不 bump `RPC_VERSION`。
+constexpr std::array<Kind, 7> PREPARE_BOX_CACHE_REQUEST{
+    Kind::ARRAY, Kind::ARRAY, Kind::ARRAY, Kind::RAGGED, Kind::RAGGED, Kind::U64, Kind::U64};
+constexpr std::array<Kind, 2> PREPARE_BOX_CACHE_REPLY{Kind::U64, Kind::U64};
 //: wave-18/B1：slab ↔ 小盒交换。两边共享计划字段 `[box_offsets i64, point_owner i32,
 //: point_offset i64]`（全局表，逐 rank 同字节）：slab→box 追加 explicit slab 数组，回复逐盒
 //: ragged；box→slab 追加逐盒 ragged 场值，回复单个全局 slab 数组。
@@ -707,6 +714,7 @@ constexpr Schema SCHEMAS[] = {
     {OP_PREPARE_MASK_RADIAL, PREPARE_MASK_RADIAL_REQUEST, NO_FIELDS},
     {OP_PREPARE_BOXES, PREPARE_BOXES_REQUEST, NO_FIELDS},
     {OP_PREPARE_BOX_SPHERICAL, PREPARE_BOX_SPHERICAL_REQUEST, NO_FIELDS},
+    {OP_PREPARE_BOX_CACHE, PREPARE_BOX_CACHE_REQUEST, PREPARE_BOX_CACHE_REPLY},
     {OP_EXCHANGE_SLAB_TO_BOX, SLAB_TO_BOX_REQUEST, SLAB_TO_BOX_REPLY},
     {OP_EXCHANGE_BOX_TO_SLAB, BOX_TO_SLAB_REQUEST, BOX_TO_SLAB_REPLY},
     {OP_STRESS_KINETIC, STRESS_KINETIC_REQUEST, STRESS_REPLY},

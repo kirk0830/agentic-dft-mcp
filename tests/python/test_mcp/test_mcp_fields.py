@@ -124,10 +124,10 @@ def _mpi_fields() -> dict[str, object]:
     return mpi_fields
 
 
-def test_registry_registers_54_fields() -> None:
-    """54 项（25e-3b：43 + wave-21/E3 盒几何四场 + wave-21/E4 球格点两表 + wave-22/B1 盒自有
-    格点五场）。"""
-    assert len(FIELDS) == 54
+def test_registry_registers_59_fields() -> None:
+    """59 项（25e-3b：43 + wave-21/E3 盒几何四场 + wave-21/E4 球格点两表 + wave-22/B1 盒自有
+    格点五场 + wave-22/B2a S1/S2 盒缓存表五场）。"""
+    assert len(FIELDS) == 59
 
 
 def test_authoritative_names_equal_gpu_transport_table() -> None:
@@ -219,6 +219,11 @@ def test_all_other_fields_reachable_on_three_tracks() -> None:
         "box_grid_mask",
         "box_spherical_points",
         "box_spherical_weights",
+        "box_beta_y_uniform",
+        "box_beta_y_spherical",
+        "box_short_values",
+        "box_upload_weights",
+        "box_upload_offsets",
     }
 
 
@@ -240,11 +245,11 @@ def test_exposed_fields_have_facade_readers_except_potential_g() -> None:
 
 
 def test_pushable_matches_facade_write_points() -> None:
-    """``pushable`` 标记与 facade 上真实存在的 ``push_*`` 写入口**逐项相等**（42 个）。"""
+    """``pushable`` 标记与 facade 上真实存在的 ``push_*`` 写入口**逐项相等**（47 个）。"""
     declared = {spec.name for spec in FIELDS.values() if spec.pushable}
     with_writer = {name for name in FIELDS if hasattr(Session, "push_" + name)}
     assert declared == with_writer
-    assert len(declared) == 42
+    assert len(declared) == 47
     assert "kb_p" not in declared, "kb_p 生产 push 通道 25e-3b 已删（只读观测）"
 
 

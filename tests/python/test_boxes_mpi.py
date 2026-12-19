@@ -313,3 +313,173 @@ def test_mpi_wire_constants_and_schemas() -> None:
         ops.ARRAY,
     )
     assert ops.REPLY_SCHEMA[ops.OP_PREPARE_BOXES] == ()
+
+
+# ---- wave-22/B2a：S1/S2 盒缓存表真 MPI 轨（1/2/4 rank 逐位对串行参考 + 计量 + 守卫）--------
+
+SI_PP = REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"
+
+
+def _prepare_pwproj(session: Session) -> dict:
+    """wave-22/B2a 全链准备：setup + forces + positions + pwproj 三表 + 盒几何（未 init 缓存）。"""
+    from adm.io import read_upf  # noqa: PLC0415
+    from adm.session import init_pwproj_tables  # noqa: PLC0415
+
+    upf = read_upf(SI_PP)
+    angular = np.array(
+        [int(item["angular_momentum"]) for item in upf["nonlocal"]["beta"]], dtype=np.int32
+    )
+    nmesh = int(np.asarray(upf["mesh"]["r"]).size)
+    session.setup((np.eye(3) * LATTICE).ravel(), CUTOFF, np.zeros((1, 3)))
+    session.allocate_eigensolve(2, 2)
+    session.allocate_kb(angular, 2)
+    session.allocate_forces(
+        2,
+        [angular],
+        [nmesh],
+        np.array([0], dtype=np.uint8),
+        np.zeros(2, dtype=np.int32),
+        4.0,
+    )
+    set_positions_charges(session, POSITIONS.copy(), np.array([4.0, 4.0]))
+    init_pwproj_tables(session, [upf])
+    return upf
+
+
+def _cache_arrays(session: Session) -> dict[str, np.ndarray]:
+    return {
+        "beta_y_uniform": session.box_beta_y_uniform(),
+        "beta_y_spherical": session.box_beta_y_spherical(),
+        "short_values": session.box_short_values(),
+        "upload_weights": session.box_upload_weights(),
+        "upload_offsets": session.box_upload_offsets(),
+    }
+
+
+def _serial_cache_reference() -> dict[str, np.ndarray]:
+    """串行参考（threads 轨同 C++ 代码路径）：全套 S2 表 + 描述符标量。"""
+    from adm.session import init_box_cache  # noqa: PLC0415
+
+    session = Session()
+    try:
+        upf = _prepare_pwproj(session)
+        session.allocate_boxes(
+            np.array([RC]),
+            eta=15.0,
+            spherical_radial_order=6,
+            spherical_angular_order=7,
+        )
+        init_box_cache(session, [upf])
+        descriptor = session.box_cache_descriptor()
+        arrays = {key: np.array(value, copy=True) for key, value in _cache_arrays(session).items()}
+        return {**arrays, "descriptor": descriptor}
+    finally:
+        session.close()
+
+
+@pytest.mark.parametrize("ranks", [1, 2, 4])
+def test_mpi_box_cache_tables_match_serial_bitwise_and_counts(ranks: int) -> None:
+    """1/2/4 rank：S1/S2 驻留侧构建（OP_PREPARE_BOX_CACHE）+ 五场读回对串行逐位 + 计量。"""
+    from adm.session import init_box_cache  # noqa: PLC0415
+
+    reference = _serial_cache_reference()
+    with _mpi_session(ranks) as session:
+        upf = _prepare_pwproj(session)
+        session.allocate_boxes(
+            np.array([RC]),
+            eta=15.0,
+            spherical_radial_order=6,
+            spherical_angular_order=7,
+        )
+        init_box_cache(session, [upf])
+        descriptor = session.box_cache_descriptor()
+        assert descriptor["nbox"] == 2
+        assert descriptor["beta_y_uniform_rows"] == [4, 4]
+        assert descriptor["beta_y_spherical_rows"] == [4]
+        for key in reference["descriptor"]:
+            if key in ("s1_key", "s2_key", "box_geometry_fingerprint", "fields"):
+                continue
+            if isinstance(reference["descriptor"][key], (int, str, list)):
+                assert descriptor[key] == reference["descriptor"][key], key
+        arrays = _cache_arrays(session)
+        for key, expected in arrays.items():
+            assert expected.tobytes() == reference[key].tobytes(), f"{key} 与串行参考不逐位一致"
+        # 门 4：MPI setup 一次计量（RPC 见证）：重复缓存读不增 prepare_box_cache、不增计数；
+        # 重复 init_box_cache（同 key）不再构造 CubicSpline（计数不变）。
+        baseline = _rpc_counts(session)
+        assert baseline.get("prepare_box_cache", 0) == 1
+        assert descriptor["spline_build_count"] == 2 * descriptor["nspecies"]
+        assert descriptor["table_build_count"] == 1
+        for _ in range(4):
+            session.box_cache_descriptor()
+            _cache_arrays(session)
+        after_reads = _rpc_counts(session)
+        assert after_reads.get("prepare_box_cache", 0) == 1
+        assert after_reads.get("fetch_field", 0) > baseline.get("fetch_field", 0)
+        init_box_cache(session, [upf])
+        repeat = session.box_cache_descriptor()
+        assert repeat["spline_build_count"] == descriptor["spline_build_count"]
+        assert repeat["table_build_count"] == descriptor["table_build_count"]
+        # 显式数据访问：写回缓存表后 FETCH 读回逐位一致。
+        original = session.box_short_values().copy()
+        session.push_box_short_values(original * 0.5)
+        assert session.box_short_values().tobytes() == (original * 0.5).tobytes()
+        session.push_box_short_values(original)
+
+
+@pytest.mark.parametrize("ranks", [1, 2, 4])
+def test_mpi_box_cache_positions_rc_invalidation_and_s1_retention(ranks: int) -> None:
+    """positions 移动：S1 不重建、S2 失效重建；rc 变更：S1/S2 都失效；缺缓存显式报错。"""
+    from adm.session import init_box_cache  # noqa: PLC0415
+
+    with _mpi_session(ranks) as session:
+        upf = _prepare_pwproj(session)
+        with pytest.raises(RuntimeError, match="allocate_boxes"):
+            session.box_cache_descriptor()
+        session.allocate_boxes(np.array([RC]), eta=15.0)
+        assert session._impl._metadata().stress_ready is False  # 解耦应力门
+        init_box_cache(session, [upf])
+        first = session.box_cache_descriptor()
+        assert first["spline_build_count"] == 2
+        set_positions_charges(session, POSITIONS.copy() + 0.25, np.array([4.0, 4.0]))
+        with pytest.raises(RuntimeError, match="positions 指纹"):
+            session.boxes_descriptor()
+        session.allocate_boxes(np.array([RC]), eta=15.0)
+        with pytest.raises(RuntimeError, match="init_box_cache"):
+            session.box_cache_descriptor()
+        init_box_cache(session, [upf])
+        moved = session.box_cache_descriptor()
+        assert moved["s1_key"] == first["s1_key"]
+        assert moved["s2_key"] != first["s2_key"]
+        assert moved["spline_build_count"] == first["spline_build_count"]  # S1 β 不失效
+        assert moved["table_build_count"] == 2  # S2 失效重建
+        session.allocate_boxes(np.array([RC + 0.2]), eta=15.0)
+        init_box_cache(session, [upf])
+        widened = session.box_cache_descriptor()
+        assert widened["s1_key"] != moved["s1_key"]
+        assert widened["spline_build_count"] == 4
+        assert widened["table_build_count"] == 3
+        arrays = _cache_arrays(session)
+        assert arrays["short_values"].size == int(session.boxes_descriptor()["grid_npoint"])
+
+
+def test_mpi_box_cache_wire_constants_and_schemas() -> None:
+    """wave-22/B2a wire 契约：op/ready/五场纯追加 + schema + 不 bump VERSION。"""
+    assert ops.OP_PREPARE_BOX_CACHE == 0x0133
+    assert ops.READY_BOX_CACHE == 1 << 11
+    assert ops.FIELD_BOX_BETAY_UNIFORM == 0x003E
+    assert ops.FIELD_BOX_BETAY_SPHERICAL == 0x003F
+    assert ops.FIELD_BOX_SHORT_VALUES == 0x0040
+    assert ops.FIELD_BOX_UPLOAD_WEIGHTS == 0x0041
+    assert ops.FIELD_BOX_UPLOAD_OFFSETS == 0x0042
+    assert ops.VERSION == 3
+    assert ops.REQUEST_SCHEMA[ops.OP_PREPARE_BOX_CACHE] == (
+        ops.ARRAY,
+        ops.ARRAY,
+        ops.ARRAY,
+        ops.RAGGED,
+        ops.RAGGED,
+        ops.U64,
+        ops.U64,
+    )
+    assert ops.REPLY_SCHEMA[ops.OP_PREPARE_BOX_CACHE] == (ops.U64, ops.U64)

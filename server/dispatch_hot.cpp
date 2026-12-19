@@ -1199,6 +1199,8 @@ void dispatch_fetch_metadata(CpuCalculationContext& context, std::uint32_t& repl
     // wave-21/W5：球格点表 + 小盒通信计划两表的就绪位（纯追加位，schema 不变）。
     ready_mask |= context.box_spherical_ready() ? READY_BOX_SPHERICAL : 0u;
     ready_mask |= context.box_plan_ready() ? READY_BOX_PLAN : 0u;
+    // wave-22/B2a：S1/S2 盒缓存表就绪位（纯追加位，schema 不变）。
+    ready_mask |= context.box_cache_ready() ? READY_BOX_CACHE : 0u;
     const std::array<FieldValue, 15> reply{
         uint32_field(context.ngrid_x()), uint32_field(context.ngrid_y()),
         uint32_field(context.ngrid_z()), float64_field(context.volume()),

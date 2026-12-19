@@ -203,20 +203,15 @@ std::size_t locate_interval(std::span<const double> nodes, double x_new) {
     return std::min(interval, nodes.size() - 2);
 }
 
-// 3D 求值用的单轴 Hermite 权重：weight[node][0] 配节点函数值、weight[node][1] 配节点一阶导。
-struct HermiteWeights {
-    std::size_t node[2] = {0, 0};
-    double weight[2][2] = {{0.0, 0.0}, {0.0, 0.0}};
-};
+} // namespace
 
-// 区间内：三次 Hermite 基（h00/h01 配值、h10·h/h11·h 配一阶导，t 归一化到 [0,1]）。
-// 区间外：线性外推 ⇒ 只留端点节点的值权重 1 与一阶导权重 (x_new − 端点)。
-HermiteWeights hermite_weights(std::span<const double> nodes, double query) {
-    HermiteWeights weights;
+// 单轴 Hermite 基（唯一实现；见头文件）：区间内三次 Hermite 基，区间外端点一阶导线性外推。
+HermiteBasis calc_hermite_basis(std::span<const double> nodes, double query) {
+    HermiteBasis weights;
     const std::size_t last = nodes.size() - 1;
     if (query < nodes.front() || query > nodes.back()) {
         const bool below = query < nodes.front();
-        const std::size_t node = below ? 0 : last;
+        const std::size_t node = below ? 0U : last;
         weights.node[0] = node;
         weights.node[1] = node;
         weights.weight[0][0] = 1.0;
@@ -237,8 +232,6 @@ HermiteWeights hermite_weights(std::span<const double> nodes, double query) {
     weights.weight[1][1] = (delta3 - delta2) * spacing;
     return weights;
 }
-
-} // namespace
 
 CubicSpline1D::CubicSpline1D(std::span<const double> nodes, std::span<const double> values,
                              SplineBoundary boundary) {
@@ -407,10 +400,18 @@ CubicSpline3D::CubicSpline3D(std::span<const double> nodes_x, std::span<const do
                                 tables_[7]);
 }
 
+std::span<const double> CubicSpline3D::hermite_table(std::size_t index) const {
+    if (index >= HERMITE_TABLE_COUNT) {
+        throw std::out_of_range("CubicSpline3D::hermite_table: 表下标 " + std::to_string(index) +
+                                " 越界（表张数 " + std::to_string(HERMITE_TABLE_COUNT) + "）");
+    }
+    return std::span<const double>(tables_[index].data(), tables_[index].size());
+}
+
 double CubicSpline3D::evaluate(double x_new, double y_new, double z_new) const {
-    const HermiteWeights weights_x = hermite_weights(nodes_x_, x_new);
-    const HermiteWeights weights_y = hermite_weights(nodes_y_, y_new);
-    const HermiteWeights weights_z = hermite_weights(nodes_z_, z_new);
+    const HermiteBasis weights_x = calc_hermite_basis(nodes_x_, x_new);
+    const HermiteBasis weights_y = calc_hermite_basis(nodes_y_, y_new);
+    const HermiteBasis weights_z = calc_hermite_basis(nodes_z_, z_new);
     double total = 0.0;
     // 2×2×2 节点 × 2×2×2 偏导表 = 64 项；与网格规模无关（见头文件"表示与稳定性"）。
     for (std::size_t slot_x = 0; slot_x < 2; ++slot_x) {

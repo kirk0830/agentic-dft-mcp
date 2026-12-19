@@ -285,4 +285,78 @@ template void interpolate_points<std::complex<double>>(const PeriodicGridInterpo
                                                        std::span<const double>,
                                                        std::span<std::complex<double>>);
 
+// wave-22/B2a：几何量插值 stencil（W2 Hermite 数学扩展；与 evaluate 共享 calc_hermite_basis）。
+void build_interpolation_stencil(std::span<const double> points, std::size_t npoints,
+                                 std::size_t ngrid_x, std::size_t ngrid_y, std::size_t ngrid_z,
+                                 std::span<const double> cell, std::span<double> weights,
+                                 std::span<std::int64_t> offsets) {
+    //: 每点 stencil 项数 = 2×2×2 节点 × 2×2×2 Hermite 表（与 CubicSpline3D 的 64 项求值同构）。
+    constexpr std::size_t STENCIL_ENTRY_COUNT = 64U;
+    if (points.size() != 3U * npoints) {
+        throw std::invalid_argument("build_interpolation_stencil: points 长(" +
+                                    std::to_string(points.size()) + ")须等于 3·目标点数(" +
+                                    std::to_string(3U * npoints) + ")");
+    }
+    if (weights.size() != STENCIL_ENTRY_COUNT * npoints) {
+        throw std::invalid_argument("build_interpolation_stencil: weights 长(" +
+                                    std::to_string(weights.size()) + ")须等于 64·目标点数(" +
+                                    std::to_string(STENCIL_ENTRY_COUNT * npoints) + ")");
+    }
+    if (offsets.size() != STENCIL_ENTRY_COUNT * npoints) {
+        throw std::invalid_argument("build_interpolation_stencil: offsets 长(" +
+                                    std::to_string(offsets.size()) + ")须等于 64·目标点数(" +
+                                    std::to_string(STENCIL_ENTRY_COUNT * npoints) + ")");
+    }
+    require_node_count(ngrid_x, "x ");
+    require_node_count(ngrid_y, "y ");
+    require_node_count(ngrid_z, "z ");
+    const std::size_t padded_x = ngrid_x + 1U;
+    const std::size_t padded_y = ngrid_y + 1U;
+    const std::size_t padded_z = ngrid_z + 1U;
+    // pad+wrap 表的总点数（只做溢出检查；偏移索引空间即该表 C-order）。
+    (void)checked_product(padded_x, padded_y, padded_z);
+    const std::array<double, 9> inverse = invert_cell(cell);
+    if (npoints == 0U) {
+        return;
+    }
+    // 均匀节点表 k/ngrid_axis（k = 0..ngrid_axis），与 W2 pad+wrap 表同一节点表。
+    const std::vector<double> nodes_x = uniform_nodes(ngrid_x);
+    const std::vector<double> nodes_y = uniform_nodes(ngrid_y);
+    const std::vector<double> nodes_z = uniform_nodes(ngrid_z);
+#pragma omp parallel for schedule(static)
+    for (std::size_t point_index = 0; point_index < npoints; ++point_index) {
+        const std::array<double, 3> fraction = fractional_coordinates(
+            inverse, points[3U * point_index], points[3U * point_index + 1U],
+            points[3U * point_index + 2U]);
+        // 共享 Hermite 基（唯一实现）：与 CubicSpline3D::evaluate 同一函数。
+        const HermiteBasis basis_x = calc_hermite_basis(nodes_x, fraction[0]);
+        const HermiteBasis basis_y = calc_hermite_basis(nodes_y, fraction[1]);
+        const HermiteBasis basis_z = calc_hermite_basis(nodes_z, fraction[2]);
+        std::size_t cursor = STENCIL_ENTRY_COUNT * point_index;
+        // 列序：节点 slot（slot_x·2+slot_y)·2+slot_z → 表索引 table_index = dx + 2·dy + 4·dz
+        // 按 0..7 升序铺列（消费侧 k = node_slot·8 + table_index，table_index = k % 8）。
+        for (std::size_t slot_x = 0U; slot_x < 2U; ++slot_x) {
+            for (std::size_t slot_y = 0U; slot_y < 2U; ++slot_y) {
+                for (std::size_t slot_z = 0U; slot_z < 2U; ++slot_z) {
+                    const std::int64_t node_offset = static_cast<std::int64_t>(
+                        (basis_x.node[slot_x] * padded_y + basis_y.node[slot_y]) * padded_z +
+                        basis_z.node[slot_z]);
+                    for (std::size_t table_index = 0U; table_index < 8U; ++table_index) {
+                        const std::size_t deriv_x = table_index & 1U;
+                        const std::size_t deriv_y = (table_index >> 1U) & 1U;
+                        const std::size_t deriv_z = (table_index >> 2U) & 1U;
+                        // 乘序与 CubicSpline3D::evaluate 一致：(wx·wy)·wz。
+                        const double weight_x = basis_x.weight[slot_x][deriv_x];
+                        const double weight_y = weight_x * basis_y.weight[slot_y][deriv_y];
+                        const double weight = weight_y * basis_z.weight[slot_z][deriv_z];
+                        weights[cursor] = weight;
+                        offsets[cursor] = node_offset;
+                        ++cursor;
+                    }
+                }
+            }
+        }
+    }
+}
+
 } // namespace adm

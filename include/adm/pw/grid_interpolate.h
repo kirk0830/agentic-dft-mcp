@@ -3,6 +3,7 @@
 #include <array>
 #include <complex>
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <vector>
 
@@ -156,5 +157,50 @@ extern template void interpolate_points<double>(const PeriodicGridInterpolator&,
 extern template void interpolate_points<std::complex<double>>(const PeriodicGridInterpolator&,
                                                               std::span<const double>,
                                                               std::span<std::complex<double>>);
+
+// ---- wave-22/B2a（ADR-0064 D6.5）：几何量插值 stencil（W2 Hermite 数学扩展，唯一实现）----
+// 目标点集 → 每点 64 个 Hermite 权 + 64 个节点偏移（**几何量：与场值无关**，setup 期一次）。
+// 与 W2 的 `PeriodicGridInterpolator` / `interpolate_points` 共享同一 Hermite 基
+// （`CubicSpline3D::evaluate` 与 `calc_axis_hermite_basis` 单一实现）；同一随机场的
+// 「stencil 稀疏乘」与「W2 evaluate」逐点逐位一致（见下「消费口径」）。W2 句柄与
+// `interpolate_grid` tool 的原契约一字不动（本函数是独立 free function）。
+//
+// 参数约定（与 W2 同口径）：
+//   - points：目标点集，(npoints, 3) 平铺笛卡尔坐标（Bohr，只读借用）；分数坐标
+//     frac = r·cell⁻¹ 规约 [0,1)（行向量晶格矢约定，同 W2 文件头）；
+//   - ngrid_x/y/z：全局网格每轴点数（每轴 ≥ 3；pad+wrap 后 4 节点 = NOT_A_KNOT 下限）；
+//   - cell：9 分量 3×3 行主序（行 = 晶格矢，Bohr；奇异/非有限/非 9 分量显式拒绝）；
+//   - weights：(npoints, 64) f64 调用方分配；offsets：(npoints, 64) int64 调用方分配。
+//
+// 列序（k = 0..63）：k = node_slot·8 + table_index，
+//   node_slot = (slot_x·2 + slot_y)·2 + slot_z（slot ∈ {0,1} 为沿该轴的相邻节点），
+//   table_index = deriv_x + 2·deriv_y + 4·deriv_z（与 `CubicSpline3D` 的 Hermite 表索引同口径；
+//   每个 node_slot 内按 table_index = 0..7 升序铺 8 列 ⇒ table_index(k) = k % 8）；
+//   weights[p·64 + k] = wx[slot_x][deriv_x]·wy[slot_y][deriv_y]·wz[slot_z][deriv_z]（乘序同
+//   evaluate：(wx·wy)·wz）；offsets[p·64 + k] = 节点 (node_x, node_y, node_z) 在 **W2 pad+wrap 表**
+//   （每轴 ngrid_axis+1 个节点；端点节点 k = ngrid_axis 是 k = 0 的 wrap 副本）上的 C-order 偏移
+//   (node_x·(ngrid_y+1) + node_y)·(ngrid_z+1) + node_z。
+//
+// 消费口径（setup 驻留后再 act 期反复稀疏乘）：
+//   value[p] = Σ_{k=0}^{63} weights[p·64 + k] · table[k % 8][offsets[p·64 + k]]
+//   其中 table[t] 是 `CubicSpline3D::hermite_table(t)`（同网格场的 Hermite 表；W2 句柄内部建的
+//   就是这 8 张表；table_index = k % 8 即上面列序）。**k 升序累积** + `table[]·weight` 乘序与
+//   `CubicSpline3D::evaluate` 一致（每项权重逐位相同，仅求和序按表索引升序重排 ⇒ 与 W2
+//   evaluate 的差 ≤ 浮点重结合量；实测 ≤ 1e-15，硬门 ≤ 1e-12）。
+//
+// 为什么偏移是 pad+wrap 表偏移而非未 pad 全局网格偏移：W2 的缝两侧导数表不同（见头文件
+// 「缝处导数不连续」），未 pad 偏移会把端点节点 ngrid_axis 并入节点 0 而取错导数表（实测
+// 值误差可达 O(h)·跳变 ~1e-2）；故偏移指称 pad+wrap 表里的实际节点（wrap 端点 = 节点
+// ngrid_axis 的副本，即周期 wrap 的落点）。
+//
+// 环境自适应（单入口）：本地核（无 MPI 通信）；主机线程按 OMP_NUM_THREADS（无线程数形参）；
+// 每点独立纯函数 ⇒ 结果与线程数逐位无关；入参只读借用、输出由调用方分配（本函数零输出分配）。
+// 显式拒绝（std::invalid_argument）：points 长 ≠ 3·npoints / weights|offsets 长 ≠ 64·npoints /
+// 每轴点数 < 3 / 网格尺寸乘积溢出 / cell 非 9 分量或奇异或含非有限分量。
+// 非有限目标坐标按 W2 语义传播 NaN（不抛异常、不做未定义行为）；npoints == 0 是合法空批。
+void build_interpolation_stencil(std::span<const double> points, std::size_t npoints,
+                                 std::size_t ngrid_x, std::size_t ngrid_y, std::size_t ngrid_z,
+                                 std::span<const double> cell, std::span<double> weights,
+                                 std::span<std::int64_t> offsets);
 
 } // namespace adm

@@ -521,6 +521,218 @@ TEST(GridInterpolateTest, NonFiniteCoordinatesPropagateNan) {
     EXPECT_NEAR(results[2], 1.0, 1e-12);
 }
 
+// ---- wave-22/B2a：几何量插值 stencil（与 W2 evaluate 共享 Hermite 基，唯一实现）------
+
+namespace {
+
+// 确定性伪随机实场（线性同余；不用 <random> 以免平台分布差异）。
+std::vector<double> random_field(std::size_t total, std::uint64_t seed) {
+    std::vector<double> values(total);
+    std::uint64_t state = seed;
+    for (std::size_t index = 0; index < total; ++index) {
+        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+        const double unit = static_cast<double>(state >> 11U) * (1.0 / 9007199254740992.0);
+        values[index] = 2.0 * unit - 1.0;
+    }
+    return values;
+}
+
+// stencil 稀疏乘（消费口径，头文件 build_interpolation_stencil 注释）：k 升序累积、table·weight 乘序。
+std::vector<double> apply_stencil(const adm::CubicSpline3D& spline,
+                                  std::span<const double> weights,
+                                  std::span<const std::int64_t> offsets, std::size_t npoints) {
+    std::vector<double> values(npoints, 0.0);
+    for (std::size_t point = 0; point < npoints; ++point) {
+        double total = 0.0;
+        for (std::size_t entry = 0; entry < 64U; ++entry) {
+            const std::size_t column = 64U * point + entry;
+            const std::size_t table_index = entry % 8U;
+            const std::span<const double> table = spline.hermite_table(table_index);
+            const auto node_offset = static_cast<std::size_t>(offsets[column]);
+            total += table[node_offset] * weights[column];
+        }
+        values[point] = total;
+    }
+    return values;
+}
+
+} // namespace
+
+TEST(GridInterpolateTest, StencilSparseMultiplyMatchesW2EvaluateWithin1e12) {
+    // 门 1：stencil 稀疏乘 vs W2 evaluate 逐点 ≤1e-12（随机场 + 随机点含周期 wrap 点；
+    // ≥2 组网格尺寸）。同一个 W2 句柄的 8 张 Hermite 表被 stencil 稀疏乘消费。
+    struct Case {
+        std::array<double, 9> cell;
+        std::size_t ngrid_x;
+        std::size_t ngrid_y;
+        std::size_t ngrid_z;
+    };
+    const std::vector<Case> cases = {
+        {orthorhombic_cell(6.0, 5.0, 4.0), 8U, 8U, 8U},
+        {triclinic_cell(), 5U, 6U, 7U},
+    };
+    for (const Case& item : cases) {
+        const std::size_t total = item.ngrid_x * item.ngrid_y * item.ngrid_z;
+        const std::vector<double> values = random_field(total, 0x20261219ULL + total);
+        const adm::PeriodicGridInterpolator interpolator(values, item.ngrid_x, item.ngrid_y,
+                                                         item.ngrid_z, item.cell);
+        const adm::CubicSpline3D& spline = interpolator.component(0U);
+        ASSERT_EQ(spline.ngrid_x(), item.ngrid_x + 1U);
+        ASSERT_EQ(spline.hermite_table(0U).size(), (item.ngrid_x + 1U) * (item.ngrid_y + 1U) *
+                                                       (item.ngrid_z + 1U));
+
+        // 目标点：跨缝 / 周期平移（frac < 0 与 ≥ 1）/ 恰在网格节点 + 确定性随机点。
+        FractionSamples samples = make_fraction_samples(item.cell, 200U);
+        const std::size_t point_count = samples.fractions.size();
+        std::vector<double> weights(64U * point_count, 0.0);
+        std::vector<std::int64_t> offsets(64U * point_count, -1);
+        adm::build_interpolation_stencil(samples.cartesian, point_count, item.ngrid_x,
+                                         item.ngrid_y, item.ngrid_z, item.cell,
+                                         std::span<double>(weights),
+                                         std::span<std::int64_t>(offsets));
+        // 偏移全部落在 pad+wrap 表的 C-order 索引空间内。
+        const std::size_t padded_total =
+            (item.ngrid_x + 1U) * (item.ngrid_y + 1U) * (item.ngrid_z + 1U);
+        for (const std::int64_t offset : offsets) {
+            ASSERT_GE(offset, 0);
+            ASSERT_LT(static_cast<std::size_t>(offset), padded_total);
+        }
+        const std::vector<double> stencil_values =
+            apply_stencil(spline, std::span<const double>(weights),
+                          std::span<const std::int64_t>(offsets), point_count);
+        std::vector<double> reference(point_count, 0.0);
+        adm::interpolate_points(interpolator, as_span(samples.cartesian),
+                                std::span<double>(reference));
+        const double worst = max_difference(as_span(stencil_values), as_span(reference));
+        std::printf("STENCIL_VS_W2 nx=%zu ny=%zu nz=%zu npoints=%zu max_abs_diff=%.6e\n",
+                    item.ngrid_x, item.ngrid_y, item.ngrid_z, point_count, worst);
+        EXPECT_LE(worst, 1e-12);
+    }
+}
+
+TEST(GridInterpolateTest, StencilReproducesNodesAndPropagatesNonFiniteCoordinates) {
+    // 网格节点上的目标点：stencil 精确复现节点值；非有限坐标按 W2 语义传播 NaN；
+    // 空批合法（no-op）。
+    const std::array<double, 9> cell = orthorhombic_cell(4.0, 4.0, 4.0);
+    const std::size_t ngrid = 4U;
+    const std::vector<double> values = random_field(ngrid * ngrid * ngrid, 0x51ULL);
+    const adm::PeriodicGridInterpolator interpolator(values, ngrid, ngrid, ngrid, cell);
+    const adm::CubicSpline3D& spline = interpolator.component(0U);
+    // 节点 (1,2,3) 的笛卡尔坐标 = frac·cell。
+    const std::array<double, 3> node = cartesian_of_fraction(cell, 0.25, 0.5, 0.75);
+    const std::vector<double> points = {
+        node[0], node[1], node[2],
+        std::numeric_limits<double>::quiet_NaN(), 0.0, 0.0,
+        std::numeric_limits<double>::infinity(), 0.0, 0.0,
+    };
+    const std::size_t point_count = 3U;
+    std::vector<double> weights(64U * point_count, 0.0);
+    std::vector<std::int64_t> offsets(64U * point_count, -1);
+    adm::build_interpolation_stencil(points, point_count, ngrid, ngrid, ngrid, cell,
+                                     std::span<double>(weights),
+                                     std::span<std::int64_t>(offsets));
+    const std::vector<double> stencil_values =
+        apply_stencil(spline, std::span<const double>(weights),
+                      std::span<const std::int64_t>(offsets), point_count);
+    // 节点上的值 = 节点字段值（(ix·ny+iy)·nz+iz = (1·4+2)·4+3 = 27）。
+    EXPECT_NEAR(stencil_values[0], values[(1U * ngrid + 2U) * ngrid + 3U], 1e-14);
+    std::vector<double> reference(point_count, 0.0);
+    adm::interpolate_points(interpolator, as_span(points), std::span<double>(reference));
+    EXPECT_NEAR(stencil_values[0], reference[0], 1e-14);
+    EXPECT_TRUE(std::isnan(stencil_values[1]));
+    EXPECT_TRUE(std::isnan(stencil_values[2]));
+    // 空批：不写任何项、不抛异常。
+    adm::build_interpolation_stencil(std::vector<double>(), 0U, ngrid, ngrid, ngrid, cell,
+                                     std::span<double>(), std::span<std::int64_t>());
+}
+
+TEST(GridInterpolateTest, StencilRejectsInvalidInputs) {
+    // 分支闭合：尺寸不符 / 每轴点数 < 3 / cell 非法 显式 std::invalid_argument。
+    const std::array<double, 9> cell = orthorhombic_cell(4.0, 4.0, 4.0);
+    const std::vector<double> points = {0.0, 0.0, 0.0, 1.0, 1.0, 1.0};
+    std::vector<double> weights(128U, 0.0);
+    std::vector<std::int64_t> offsets(128U, 0);
+    // 合法基线（2 点）。
+    EXPECT_NO_THROW(adm::build_interpolation_stencil(points, 2U, 4U, 4U, 4U, cell,
+                                                     std::span<double>(weights),
+                                                     std::span<std::int64_t>(offsets)));
+    // points 长 ≠ 3·npoints。
+    EXPECT_THROW(adm::build_interpolation_stencil(points, 3U, 4U, 4U, 4U, cell,
+                                                  std::span<double>(weights),
+                                                  std::span<std::int64_t>(offsets)),
+                 std::invalid_argument);
+    // weights / offsets 长 ≠ 64·npoints。
+    std::vector<double> short_weights(127U, 0.0);
+    EXPECT_THROW(adm::build_interpolation_stencil(points, 2U, 4U, 4U, 4U, cell,
+                                                  std::span<double>(short_weights),
+                                                  std::span<std::int64_t>(offsets)),
+                 std::invalid_argument);
+    std::vector<std::int64_t> short_offsets(127U, 0);
+    EXPECT_THROW(adm::build_interpolation_stencil(points, 2U, 4U, 4U, 4U, cell,
+                                                  std::span<double>(weights),
+                                                  std::span<std::int64_t>(short_offsets)),
+                 std::invalid_argument);
+    // 每轴点数 < 3（pad 后 4 节点 = NOT_A_KNOT 下限）。
+    EXPECT_THROW(adm::build_interpolation_stencil(points, 2U, 2U, 4U, 4U, cell,
+                                                  std::span<double>(weights),
+                                                  std::span<std::int64_t>(offsets)),
+                 std::invalid_argument);
+    // cell 非 9 分量 / 奇异 / 非有限。
+    const std::vector<double> short_cell = {4.0, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0};
+    EXPECT_THROW(adm::build_interpolation_stencil(points, 2U, 4U, 4U, 4U, short_cell,
+                                                  std::span<double>(weights),
+                                                  std::span<std::int64_t>(offsets)),
+                 std::invalid_argument);
+    const std::array<double, 9> singular_cell = {4.0, 0.0, 0.0, 0.0, 4.0, 0.0, 4.0, 4.0, 0.0};
+    EXPECT_THROW(adm::build_interpolation_stencil(points, 2U, 4U, 4U, 4U, singular_cell,
+                                                  std::span<double>(weights),
+                                                  std::span<std::int64_t>(offsets)),
+                 std::invalid_argument);
+    const std::array<double, 9> nonfinite_cell = {
+        4.0, 0.0, 0.0, 0.0, std::numeric_limits<double>::infinity(), 0.0, 0.0, 0.0, 4.0};
+    EXPECT_THROW(adm::build_interpolation_stencil(points, 2U, 4U, 4U, 4U, nonfinite_cell,
+                                                  std::span<double>(weights),
+                                                  std::span<std::int64_t>(offsets)),
+                 std::invalid_argument);
+}
+
+TEST(GridInterpolateTest, SharedHermiteBasisAndTableAccessorContract) {
+    // 共享 Hermite 基（唯一实现）自洽：节点处 weight 只落在节点函数值（value 权重 1、导数 0）；
+    // 区间外外推支 weight[0][1] = query − node；表访问器越界抛 std::out_of_range。
+    const std::vector<double> nodes = {0.0, 0.25, 0.5, 0.75, 1.0};
+    const adm::HermiteBasis on_node = adm::calc_hermite_basis(nodes, 0.5);
+    EXPECT_EQ(on_node.node[0], 2U);
+    EXPECT_EQ(on_node.node[1], 3U);
+    EXPECT_NEAR(on_node.weight[0][0], 1.0, 1e-15);
+    EXPECT_NEAR(on_node.weight[1][0], 0.0, 1e-15);
+    EXPECT_NEAR(on_node.weight[0][1], 0.0, 1e-15);
+    EXPECT_NEAR(on_node.weight[1][1], 0.0, 1e-15);
+    const adm::HermiteBasis below = adm::calc_hermite_basis(nodes, -0.5);
+    EXPECT_EQ(below.node[0], 0U);
+    EXPECT_EQ(below.node[1], 0U);
+    EXPECT_NEAR(below.weight[0][0], 1.0, 1e-15);
+    EXPECT_NEAR(below.weight[0][1], -0.5, 1e-15);
+    const adm::HermiteBasis above = adm::calc_hermite_basis(nodes, 1.5);
+    EXPECT_EQ(above.node[0], 4U);
+    EXPECT_NEAR(above.weight[0][1], 0.5, 1e-15);
+    // 区间内值的权重归一性（h00 + h01 = 1）在一般点成立；两点下标相邻。
+    const adm::HermiteBasis middle = adm::calc_hermite_basis(nodes, 0.3);
+    EXPECT_EQ(middle.node[1], middle.node[0] + 1U);
+    EXPECT_NEAR(middle.weight[0][0] + middle.weight[1][0], 1.0, 1e-15);
+
+    const std::array<double, 9> cell = orthorhombic_cell(4.0, 4.0, 4.0);
+    const std::size_t ngrid = 4U;
+    const std::vector<double> ones(ngrid * ngrid * ngrid, 1.0);
+    const adm::PeriodicGridInterpolator interpolator(ones, ngrid, ngrid, ngrid, cell);
+    const adm::CubicSpline3D& spline = interpolator.component(0U);
+    EXPECT_EQ(spline.HERMITE_TABLE_COUNT, 8U);
+    const std::size_t padded_count = (ngrid + 1U) * (ngrid + 1U) * (ngrid + 1U);
+    for (std::size_t table = 0; table < 8U; ++table) {
+        EXPECT_EQ(spline.hermite_table(table).size(), padded_count);
+    }
+    EXPECT_THROW((void)spline.hermite_table(8U), std::out_of_range);
+}
+
 TEST(GridInterpolateTest, PrebuiltReuseIsDeterministicAndSetupCostMeasured) {
     // 构建/求值分离：同一句柄反复求值（逐位一致、与重建逐位一致），并实测建表 vs 求值耗时
     // （A1 报告 Q9 口径）。**不做计时门**（A1 报告对计时门的批评：并发/机器负载下脆弱）：

@@ -27,6 +27,7 @@
 """
 
 from ._atomic_radial_mapping import AtomicRadialFlattenedMapping
+from ._box_cache import box_cache_descriptor, init_box_cache
 from ._facade import Session
 from ._layout import density_g_rows, density_rows, gather_rows, scatter_rows, wave_rows
 from ._prep import (
@@ -66,6 +67,7 @@ __all__ = [
     "WARM_START_RESIDUAL_NORM",
     "accumulate_rho",
     "allocate_stress",
+    "box_cache_descriptor",
     "calc_drho",
     "calc_energy",
     "calc_occupation",
@@ -80,6 +82,7 @@ __all__ = [
     "fill_forces_staging",
     "gather_rows",
     "generate_gbas_k",
+    "init_box_cache",
     "init_gplusk_ekin_kb",
     "init_kbproj_vloc_core_tables",
     "init_pwproj_tables",

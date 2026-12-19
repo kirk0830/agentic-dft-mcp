@@ -733,6 +733,109 @@ void dispatch_prepare_box_spherical(CpuCalculationContext& context,
     answer_success(OP_PREPARE_BOX_SPHERICAL, reply_op, reply_payload);
 }
 
+// ---- wave-22/B2a（ADR-0056 §11 / ADR-0064 D6.5）：S1/S2 盒缓存表驻留侧构建 ---------------
+// 纯 C++ 构建（无 host 大数组下行）：payload 只有标量元数据 + mask 径向小表 + 两个 key；
+// 回复 = (S1 构造计数, S2 重建计数) u64 两字段（计量硬门）。全部 `std::invalid_argument`
+// 触发条件在此以可恢复语义拒绝（含末端 catch，逐 rank 同帧 ⇒ 同状态回复）。
+void dispatch_prepare_box_cache(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                                std::uint32_t& reply_op,
+                                std::vector<std::uint8_t>& reply_payload) {
+    if (!context.setup_done() || !context.forces_ready() || !context.pwproj_ready() ||
+        !context.boxes_ready()) {
+        answer_status(OP_PREPARE_BOX_CACHE, SERVER_STATUS_CONFLICT,
+                      "PREPARE_BOX_CACHE 须在 SETUP + PREPARE_FORCES + PREPARE_PWPROJ + "
+                      "PREPARE_BOXES 之后",
+                      reply_op, reply_payload);
+        return;
+    }
+    const std::vector<std::int32_t> species_input =
+        values_of<std::int32_t>(array_of(fields[0], "PREPARE_BOX_CACHE box_species"), DTYPE_INT32,
+                                  "PREPARE_BOX_CACHE box_species");
+    const std::vector<double> cutoff_by_species =
+        values_of<double>(array_of(fields[1], "PREPARE_BOX_CACHE rc_by_species"), DTYPE_FLOAT64,
+                          "PREPARE_BOX_CACHE rc_by_species");
+    const std::vector<std::int64_t> spherical_input =
+        values_of<std::int64_t>(array_of(fields[2], "PREPARE_BOX_CACHE spherical_offsets"),
+                                DTYPE_INT64, "PREPARE_BOX_CACHE spherical_offsets");
+    const FieldValue& nodes_field = typed_field(fields, 3, FieldKind::RAGGED, "PREPARE_BOX_CACHE");
+    const FieldValue& values_field = typed_field(fields, 4, FieldKind::RAGGED, "PREPARE_BOX_CACHE");
+    const std::uint64_t species_key =
+        unsigned_of(typed_field(fields, 5, FieldKind::U64, "PREPARE_BOX_CACHE"),
+                    "PREPARE_BOX_CACHE species_key");
+    const std::uint64_t box_key =
+        unsigned_of(typed_field(fields, 6, FieldKind::U64, "PREPARE_BOX_CACHE"),
+                    "PREPARE_BOX_CACHE box_key");
+    const std::size_t nspecies = cutoff_by_species.size();
+    if (species_input.size() != context.boxes_count()) {
+        answer_status(OP_PREPARE_BOX_CACHE, SERVER_STATUS_BAD_REQUEST,
+                      "PREPARE_BOX_CACHE 的 box_species 长度须等于盒数（" +
+                          std::to_string(context.boxes_count()) + "）",
+                      reply_op, reply_payload);
+        return;
+    }
+    std::vector<std::uint32_t> box_species;
+    box_species.reserve(species_input.size());
+    for (const std::int32_t label : species_input) {
+        if (label < 0) {
+            answer_status(OP_PREPARE_BOX_CACHE, SERVER_STATUS_BAD_REQUEST,
+                          "PREPARE_BOX_CACHE 的 box_species 不得含负值", reply_op, reply_payload);
+            return;
+        }
+        box_species.push_back(static_cast<std::uint32_t>(label));
+    }
+    if (nodes_field.items.size() != nspecies || values_field.items.size() != nspecies) {
+        answer_status(OP_PREPARE_BOX_CACHE, SERVER_STATUS_BAD_REQUEST,
+                      "PREPARE_BOX_CACHE 的 mask_nodes / mask_values 项数须等于物种数",
+                      reply_op, reply_payload);
+        return;
+    }
+    std::vector<std::vector<double>> mask_nodes_storage;
+    std::vector<std::vector<double>> mask_values_storage;
+    mask_nodes_storage.reserve(nspecies);
+    mask_values_storage.reserve(nspecies);
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        mask_nodes_storage.push_back(values_of<double>(nodes_field.items[kappa], DTYPE_FLOAT64,
+                                                       "PREPARE_BOX_CACHE mask_nodes"));
+        mask_values_storage.push_back(values_of<double>(values_field.items[kappa], DTYPE_FLOAT64,
+                                                        "PREPARE_BOX_CACHE mask_values"));
+    }
+    std::vector<std::span<const double>> mask_nodes;
+    std::vector<std::span<const double>> mask_values;
+    mask_nodes.reserve(nspecies);
+    mask_values.reserve(nspecies);
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        mask_nodes.emplace_back(mask_nodes_storage[kappa]);
+        mask_values.emplace_back(mask_values_storage[kappa]);
+    }
+    std::vector<std::size_t> spherical_offsets;
+    spherical_offsets.reserve(spherical_input.size());
+    for (const std::int64_t value : spherical_input) {
+        if (value < 0) {
+            answer_status(OP_PREPARE_BOX_CACHE, SERVER_STATUS_BAD_REQUEST,
+                          "PREPARE_BOX_CACHE 的 spherical_offsets 不得含负值（前缀和）", reply_op,
+                          reply_payload);
+            return;
+        }
+        spherical_offsets.push_back(static_cast<std::size_t>(value));
+    }
+    std::pair<std::uint64_t, std::uint64_t> counts{0U, 0U};
+    try {
+        counts = context.prepare_box_cache(cutoff_by_species, box_species, spherical_offsets,
+                                           mask_nodes, mask_values, species_key, box_key);
+    } catch (const std::invalid_argument& error) {
+        answer_status(OP_PREPARE_BOX_CACHE, SERVER_STATUS_BAD_REQUEST, error.what(), reply_op,
+                      reply_payload);
+        return;
+    }
+    std::array<FieldValue, 2> reply_fields{};
+    reply_fields[0].kind = FieldKind::U64;
+    reply_fields[0].integer = static_cast<std::int64_t>(counts.first);
+    reply_fields[1].kind = FieldKind::U64;
+    reply_fields[1].integer = static_cast<std::int64_t>(counts.second);
+    reply_op = adm::reply_op(OP_PREPARE_BOX_CACHE);
+    reply_payload = encode_reply(OP_PREPARE_BOX_CACHE, 0, reply_fields, "");
+}
+
 } // namespace
 
 void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
@@ -818,6 +921,12 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
     case OP_PREPARE_BOX_SPHERICAL:
         require_field_count(fields, 2, "PREPARE_BOX_SPHERICAL");
         dispatch_prepare_box_spherical(context, fields, reply_op, reply_payload);
+        return;
+    case OP_PREPARE_BOX_CACHE:
+        // wave-22/B2a：payload = 7 字段（box_species + rc + spherical_offsets + mask ragged×2 +
+        // species_key + box_key）。
+        require_field_count(fields, 7, "PREPARE_BOX_CACHE");
+        dispatch_prepare_box_cache(context, fields, reply_op, reply_payload);
         return;
     case OP_CLEAN:
         require_field_count(fields, 0, "CLEAN");

@@ -120,6 +120,12 @@ FIELDS: dict[str, FieldSpec] = {
     "box_grid_shape": FieldSpec(ops.FIELD_BOX_GRID_SHAPE, REPLICATED, np.float64),
     "box_grid_weights": FieldSpec(ops.FIELD_BOX_GRID_WEIGHTS, REPLICATED, np.float64),
     "box_grid_mask": FieldSpec(ops.FIELD_BOX_GRID_MASK, REPLICATED, np.float64),
+    # ---- wave-22/B2a（ADR-0056 §11）：S1/S2 盒缓存表五场（f64；无索引槽；各 rank 同值 replicated）--
+    "box_beta_y_uniform": FieldSpec(ops.FIELD_BOX_BETAY_UNIFORM, REPLICATED, np.float64),
+    "box_beta_y_spherical": FieldSpec(ops.FIELD_BOX_BETAY_SPHERICAL, REPLICATED, np.float64),
+    "box_short_values": FieldSpec(ops.FIELD_BOX_SHORT_VALUES, REPLICATED, np.float64),
+    "box_upload_weights": FieldSpec(ops.FIELD_BOX_UPLOAD_WEIGHTS, REPLICATED, np.float64),
+    "box_upload_offsets": FieldSpec(ops.FIELD_BOX_UPLOAD_OFFSETS, REPLICATED, np.float64),
     # ---- 应力 staging（T3c-4b 的 12 张表 + 18d 的 3 张逐物种结构表）--------------------
     "stress_g_cart": FieldSpec(ops.FIELD_STRESS_G_CART, DENSITY, np.float64),
     "stress_g_squared": FieldSpec(ops.FIELD_STRESS_G_SQUARED, DENSITY, np.float64),

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstddef>
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
@@ -138,9 +139,25 @@ void expose_math(py::module_& scope) {
             },
             py::arg("x_new"), py::arg("y_new"), py::arg("z_new"),
             "在一组点上批量求值（三个坐标数组须同长），返回同长 float64 数组。")
+        .def(
+            "hermite_table",
+            [](const CubicSpline3D& self, std::size_t index) {
+                const std::span<const double> table = self.hermite_table(index);
+                py::array_t<double> result(static_cast<py::ssize_t>(table.size()));
+                std::copy(table.begin(), table.end(), result.mutable_data());
+                return result;
+            },
+            py::arg("index"),
+            "第 index 张 Hermite 节点数据表（(nx,ny,nz) C-order 展平；index = bit0 ∂x + "
+            "2·bit1 ∂y + 4·bit2 ∂z，0..7）返回 float64 数组副本；越界 IndexError。\n"
+            "wave-22/B2a：与 build_interpolation_stencil 稀疏乘配套（table[k % 8][offset[p,k]]）。")
         .def_property_readonly("ngrid_x", &CubicSpline3D::ngrid_x, "x 轴节点数。")
         .def_property_readonly("ngrid_y", &CubicSpline3D::ngrid_y, "y 轴节点数。")
-        .def_property_readonly("ngrid_z", &CubicSpline3D::ngrid_z, "z 轴节点数。");
+        .def_property_readonly("ngrid_z", &CubicSpline3D::ngrid_z, "z 轴节点数。")
+        .def_property_readonly_static(
+            "HERMITE_TABLE_COUNT",
+            [](py::object) { return CubicSpline3D::HERMITE_TABLE_COUNT; },
+            "Hermite 节点数据表张数（= 8）。");
 }
 
 } // namespace adm::binding

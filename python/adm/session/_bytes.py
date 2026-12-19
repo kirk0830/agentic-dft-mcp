@@ -137,7 +137,12 @@ def measure_bytes(session: object) -> int:
         if not reachable(spec, THREADS) or not group_ready(session, spec.group):
             continue
         for index in field_indices(session, spec):
-            total += int(read_field(session, spec, index).nbytes)
+            try:
+                total += int(read_field(session, spec, index).nbytes)
+            except RuntimeError:
+                # 组就绪但该场还有二级备料门（wave-22/B2a：boxes 组的 S1/S2 盒缓存表须
+                # init_box_cache）⇒ 未备料按 0 字节计（不把 status 诊断拖成错误 metadata）。
+                continue
     return total
 
 

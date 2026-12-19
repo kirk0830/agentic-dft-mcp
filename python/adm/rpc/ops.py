@@ -63,6 +63,13 @@ OP_PREPARE_BOXES = 0x0131
 #: payload = ``points`` f64 一维（(npoint,3) 展平）+ ``weights`` f64 一维（(npoint,)）。
 #: 守卫 = SETUP；两表随请求整块下行（setup 期一次），无独立 push op / 回复字段。
 OP_PREPARE_BOX_SPHERICAL = 0x0132
+#: wave-22/B2a（ADR-0056 §11 / ADR-0064 D6.5）：S1/S2 盒缓存表驻留侧构建（``prepare_box_cache``；
+#: 纯 C++ 构建、无 host 大数组下行）。payload = ``box_species`` int32 一维（长 nbox）+
+#: ``rc_by_species`` f64 一维（长 nspecies）+ ``spherical_offsets`` int64 一维（长 nspecies+1；
+#: 空 = 球格点未 setup）+ ``mask_nodes`` ragged + ``mask_values`` ragged（逐物种 Wang mask 径向
+#: 表）+ ``s1_key`` u64 + ``s2_key`` u64。回复 = (S1 构造计数, S2 重建计数) u64 两字段。
+#: 守卫 = SETUP + PREPARE_FORCES + PREPARE_BOXES + PREPARE_PWPROJ；wire 纯追加、不 bump VERSION。
+OP_PREPARE_BOX_CACHE = 0x0133
 
 # ---- 服务端原语（0x02xx）：数值热点 + 序列打包 + 纯通信交换 -------------------------
 # 段语义与 C++ `include/adm/rpc/ops.h` 镜像：0x02xx 为不经 FETCH/PUSH 场数据平面、直读驻留
@@ -140,6 +147,8 @@ READY_BOXES = 1 << 8
 READY_BOX_SPHERICAL = 1 << 9
 #: 小盒通信计划两张场都 PUSH 后的就绪位（wave-21/W5 纯追加：位宽不变、schema 不变）。
 READY_BOX_PLAN = 1 << 10
+#: S1/S2 盒缓存表都就绪（``OP_PREPARE_BOX_CACHE`` 之后；wave-22/B2a 纯追加）。
+READY_BOX_CACHE = 1 << 11
 
 # ---- 驻留场 id（FETCH_FIELD/PUSH_FIELD） ----------------------------------------
 FIELD_EVALS = 0x0001
@@ -221,6 +230,18 @@ FIELD_BOX_GRID_SPACING = 0x003A
 FIELD_BOX_GRID_SHAPE = 0x003B
 FIELD_BOX_GRID_WEIGHTS = 0x003C
 FIELD_BOX_GRID_MASK = 0x003D
+#: wave-22/B2a（ADR-0056 §11 / ADR-0064 D6.5）：S1/S2 盒缓存表五场（f64；无索引槽 ``ik = -1``；
+#: 各 rank 同值 replicated；由 ``OP_PREPARE_BOX_CACHE`` 在驻留侧构建，只读驻留）。
+#: ``FIELD_BOX_BETAY_UNIFORM`` = kb β·Y 盒表（逐盒 ``(nrow_κ, npoint_b)`` 行主序相接；不折 w）；
+#: ``FIELD_BOX_BETAY_SPHERICAL`` = kb β·Y 球格点表（逐物种 ``(nrow_κ, npoint_sph_κ)``）；
+#: ``FIELD_BOX_SHORT_VALUES`` = v_sr 盒表 ``(Σnb,)``；
+#: ``FIELD_BOX_UPLOAD_WEIGHTS`` / ``FIELD_BOX_UPLOAD_OFFSETS`` = 上盒 stencil ``(Σnb·64,)``
+#: （偏移 f64 精确保存整数语义 = W2 pad+wrap 表 C-order 偏移）。就绪：``READY_BOX_CACHE``。
+FIELD_BOX_BETAY_UNIFORM = 0x003E
+FIELD_BOX_BETAY_SPHERICAL = 0x003F
+FIELD_BOX_SHORT_VALUES = 0x0040
+FIELD_BOX_UPLOAD_WEIGHTS = 0x0041
+FIELD_BOX_UPLOAD_OFFSETS = 0x0042
 
 # ---- 字段种类 token（不上 wire，只决定编解码动作） --------------------------------
 U16 = "u16"
@@ -264,6 +285,9 @@ REQUEST_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_PREPARE_BOXES: (U32, ARRAY, U32, ARRAY),
     # wave-21/E4：球格点求积表备料（points (npoint,3) 展平 + weights (npoint,)）。
     OP_PREPARE_BOX_SPHERICAL: (ARRAY, ARRAY),
+    # wave-22/B2a：S1/S2 盒缓存表驻留侧构建（box_species + rc + spherical_offsets +
+    # mask_nodes/mask_values ragged + 两个 key）；wire 纯追加不 bump VERSION。
+    OP_PREPARE_BOX_CACHE: (ARRAY, ARRAY, ARRAY, RAGGED, RAGGED, U64, U64),
     OP_CLEAN: (),
     OP_EIGENSOLVE: (U32, U32, F64, U32, U32, U32),
     OP_HPSI: (U32, OPTIONAL_ARRAY, OPTIONAL_ARRAY),
@@ -316,6 +340,8 @@ REPLY_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_PREPARE_MASK_RADIAL: (),
     OP_PREPARE_BOXES: (),
     OP_PREPARE_BOX_SPHERICAL: (),
+    # wave-22/B2a：回复 = (S1 构造计数, S2 重建计数) u64 两字段（计量硬门）。
+    OP_PREPARE_BOX_CACHE: (U64, U64),
     OP_CLEAN: (),
     OP_EIGENSOLVE: (ARRAY, U64),
     OP_HPSI: (),

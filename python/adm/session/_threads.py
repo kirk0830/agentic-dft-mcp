@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 from adm import _BUILD_HINT, _core
 
+from ._box_cache import BoxCacheOps
 from ._boxes import BoxOps
 from ._expression import ExpressionOps, OperatorExpression
 from ._guard import require_pwproj_a_route, require_pwproj_ready, require_stress_entry
@@ -43,7 +44,9 @@ def _write(view: Any, values: Any) -> Any:
     return view
 
 
-class ThreadsSession(ExpressionOps, ThreadsStressOps, KbBlockOps, PwprojOps, BoxOps):
+class ThreadsSession(
+    ExpressionOps, ThreadsStressOps, KbBlockOps, PwprojOps, BoxOps, BoxCacheOps
+):
     """threads 轨（in-process 多线程 FFTW/OpenBLAS）SCF 原语面。
 
     典型顺序：构造 → setup → allocate_eigensolve / allocate_kb / allocate_rho /

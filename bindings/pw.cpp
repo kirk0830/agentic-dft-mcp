@@ -1,5 +1,6 @@
 #include <complex>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
@@ -335,6 +336,43 @@ void expose_pw(py::module_& scope) {
         "笛卡尔坐标（Bohr，零拷贝借用）；分数坐标 frac = r·cell⁻¹ 规约 [0,1)（值周期；缝处"
         "导数不连续）。n = 0 为空批；形状/dtype/连续性不符即异常。计算段释放 GIL；主机线程按 "
         "OMP_NUM_THREADS（thread_policy 配额出口），不接受线程数形参；本核无 MPI 通信。");
+
+    // wave-22/B2a（ADR-0064 D6.5）：几何量插值 stencil（W2 Hermite 数学扩展；与 evaluate 共享
+    // 同一 Hermite 基）。目标点集 → (n, 64) Hermite 权 + (n, 64) int64 pad+wrap 表节点偏移。
+    scope.def(
+        "build_interpolation_stencil",
+        [](const py::handle& points, std::size_t ngrid_x, std::size_t ngrid_y,
+           std::size_t ngrid_z, const py::handle& cell) -> py::tuple {
+            py::array points_array = checked_array(points, py::dtype::of<double>(), "points");
+            if (points_array.ndim() != 2 || points_array.shape(1) != 3) {
+                throw py::value_error("points 必须是 (n, 3) 的二维 float64 数组（Bohr）");
+            }
+            const std::size_t point_count = static_cast<std::size_t>(points_array.shape(0));
+            const std::span<const double> coordinates(
+                static_cast<const double*>(points_array.data()), 3U * point_count);
+            const std::span<const double> cell_values =
+                const_matrix_span<double>(cell, "cell", 3U, 3U);
+            const std::vector<py::ssize_t> shape{static_cast<py::ssize_t>(point_count), 64};
+            py::array_t<double> weights(shape);
+            py::array_t<std::int64_t> offsets(shape);
+            {
+                py::gil_scoped_release release;
+                build_interpolation_stencil(
+                    coordinates, point_count, ngrid_x, ngrid_y, ngrid_z, cell_values,
+                    std::span<double>(weights.mutable_data(), 64U * point_count),
+                    std::span<std::int64_t>(offsets.mutable_data(), 64U * point_count));
+            }
+            return py::make_tuple(weights, offsets);
+        },
+        py::arg("points"), py::arg("ngrid_x"), py::arg("ngrid_y"), py::arg("ngrid_z"),
+        py::arg("cell"),
+        "目标点集 → 插值 stencil：返回 (weights (n, 64) float64, offsets (n, 64) int64)。\n"
+        "points = (n, 3) C 连续 float64 笛卡尔坐标（Bohr）；cell = (3,3) float64 行主序（行 = 晶格矢）；\n"
+        "ngrid_x/y/z = 网格每轴点数（≥ 3）。列序 k = node_slot·8 + table_index（见头文件\n"
+        "grid_interpolate.h）；offsets 是 W2 pad+wrap 表（每轴 ngrid_axis + 1 节点）的 C-order 偏移；\n"
+        "消费 = Σ_k weights[p,k]·table[k % 8][offsets[p,k]]（table = CubicSpline3D 的 Hermite 表），\n"
+        "与 W2 interpolate_points 逐点一致（实测 ≤ 1e-15）。本地核（无 MPI 通信）；计算段释放 GIL；\n"
+        "尺寸不符 / 每轴点数 < 3 / cell 奇异或非有限 ⇒ ValueError。");
 
     // wave-21/W4（ADR-0063 D3、ADR-0060 D2/D10/D11）：任意点集波函数取值核
     // ψ(r_p)=Σ_G c_G·e^{iG·r}（无 1/√Ω）。入参零拷贝借用、出参新数组、计算段放 GIL；

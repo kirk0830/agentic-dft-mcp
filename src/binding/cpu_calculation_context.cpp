@@ -1,7 +1,9 @@
 #include "adm/binding/cpu_calculation_context.h"
 
 #include <algorithm>
+#include <array>
 #include <cassert>
+#include <cmath>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -11,12 +13,15 @@
 #include "adm/fft/fft_threads.h"
 #include "adm/geometry/real_space_partition_scheme.h"
 #include "adm/geometry/reciprocal_space_partition_scheme.h"
+#include "adm/pw/box_cache.h"
+#include "adm/pw/grid_interpolate.h"
 #include "adm/pw/planewave_enumeration.h"
 #include "adm/pw/planewave_layout.h"
 #include "adm/scf/davidson.h"
 #include "adm/scf/ewald.h"
 #include "adm/scf/kb.h"
 #include "adm/scf/pwproj.h"
+#include "adm/scf/spherical_harmonic.h"
 
 namespace adm {
 namespace {
@@ -536,6 +541,20 @@ void CpuCalculationContext::release_prepared() noexcept {
     box_spherical_points_ = Buffer<double>();
     box_spherical_weights_ = Buffer<double>();
     box_spherical_ready_ = false;
+    // wave-22/B2a：S1/S2 盒缓存表随 setup 重建 / clean 一并作废（计数器保留：单调计量，不随
+    // release 归零）。S1 物种径向样条 + S2 几何派生表全清，须重 prepare_box_cache。
+    std::vector<CubicSpline1D>().swap(box_beta_splines_);
+    std::vector<CubicSpline1D>().swap(box_short_splines_);
+    std::vector<double>().swap(box_rc_);
+    box_species_key_ = 0U;
+    box_shape_key_ = 0U;
+    box_spline_ready_ = false;
+    box_table_ready_ = false;
+    box_beta_y_uniform_ = Buffer<double>();
+    box_beta_y_spherical_ = Buffer<double>();
+    box_short_values_ = Buffer<double>();
+    box_upload_weights_ = Buffer<double>();
+    box_upload_offsets_ = Buffer<double>();
     natom_forces_ = 0U;
     nspecies_forces_ = 0U;
     cutoff_rho_hartree_ = 0.0;
@@ -1259,14 +1278,26 @@ void CpuCalculationContext::prepare_stress(double alpha, std::size_t nspecies) {
     stress_kb_projector_derivative_ = Buffer<Complex>(ng_w_max * max_rank);
     stress_kb_derivative_local_ = Buffer<Complex>(nband_ * max_rank);
 
+    // wave-22/B2a：`stress_local_radial` 槽已随 prepare_pwproj 定尺（解耦应力门）——本函数
+    // **不重建**它（保留可能已 push 的 V_loc 内容；禁第二张 V_loc r 表）。只核对形状一致。
+    if (stress_local_radial_.size() != nspecies) {
+        throw std::invalid_argument(
+            "prepare_stress: stress_local_radial 槽须由 prepare_pwproj 按物种数定尺（当前 " +
+            std::to_string(stress_local_radial_.size()) + " vs nspecies " +
+            std::to_string(nspecies) + "），请先 prepare_pwproj");
+    }
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        if (stress_local_radial_[kappa].size() != radial_by_species[kappa]) {
+            throw std::invalid_argument("prepare_stress: stress_local_radial 物种 " +
+                                        std::to_string(kappa) + " 槽长与 pwproj 径向网格不符");
+        }
+    }
     // 逐物种 staging 槽（order = kappa；reserve 后 emplace，指针此后稳定）。
     stress_structure_factor_.clear();
-    stress_local_radial_.clear();
     stress_core_radial_.clear();
     stress_positions_.clear();
     stress_valence_charge_.clear();
     stress_structure_factor_.reserve(nspecies);
-    stress_local_radial_.reserve(nspecies);
     stress_core_radial_.reserve(nspecies);
     stress_positions_.reserve(nspecies);
     stress_valence_charge_.reserve(nspecies);
@@ -1279,7 +1310,6 @@ void CpuCalculationContext::prepare_stress(double alpha, std::size_t nspecies) {
     for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
         const std::size_t rank = rank_by_species_[kappa];
         stress_structure_factor_.emplace_back(ng_d);
-        stress_local_radial_.emplace_back(radial_by_species[kappa]);
         stress_core_radial_.emplace_back(radial_by_species[kappa]);
         stress_positions_.emplace_back(3U * atoms_by_species_[kappa]);
         stress_valence_charge_.emplace_back(1U);
@@ -1384,7 +1414,8 @@ std::span<double> CpuCalculationContext::stress_pair_charge_products() noexcept 
 }
 
 std::span<double> CpuCalculationContext::stress_local_radial(std::size_t kappa) noexcept {
-    assert(stress_ready_ && "stress_local_radial 须先 prepare_stress");
+    // wave-22/B2a：解耦应力门——该槽随 prepare_pwproj 定尺（S1 v_sr 构建在应力未备时也读它）。
+    assert(pwproj_ready_ && "stress_local_radial 须先 prepare_pwproj（应力门已解耦）");
     assert(kappa < stress_local_radial_.size() && "stress_local_radial 的 kappa 越界");
     return std::span<double>(stress_local_radial_[kappa].data(),
                              stress_local_radial_[kappa].size());
@@ -1614,6 +1645,27 @@ void CpuCalculationContext::prepare_pwproj(
         pwproj_grid_radius_.emplace_back(radial);
         pwproj_grid_weights_.emplace_back(radial);
     }
+    // wave-22/B2a（ADR-0056 §11 / ADR-0064 D6.5）：V_loc 径向槽（`stress_local_radial`，
+    // **既有唯一槽，禁第二张 V_loc r 表**）随 F 组按 pwproj 网格定尺 ⇒ S1 v_sr 构建与应力门
+    // 解耦（setup 链在应力未备时也可读/写该槽）。内容仍由 init_stress_staging 一次性 push。
+    stress_local_radial_.clear();
+    stress_local_radial_.reserve(nspecies);
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        stress_local_radial_.emplace_back(radial_by_species[kappa]);
+    }
+    // pwproj 三表重建 ⇒ S1（β 样条源）与 S2（消费 S1）一并作废（须重 prepare_box_cache）。
+    std::vector<CubicSpline1D>().swap(box_beta_splines_);
+    std::vector<CubicSpline1D>().swap(box_short_splines_);
+    std::vector<double>().swap(box_rc_);
+    box_species_key_ = 0U;
+    box_shape_key_ = 0U;
+    box_spline_ready_ = false;
+    box_table_ready_ = false;
+    box_beta_y_uniform_ = Buffer<double>();
+    box_beta_y_spherical_ = Buffer<double>();
+    box_short_values_ = Buffer<double>();
+    box_upload_weights_ = Buffer<double>();
+    box_upload_offsets_ = Buffer<double>();
     pwproj_p_.clear();
     pwproj_p_.reserve(nk_);
     for (std::size_t ik = 0; ik < nk_; ++ik) {
@@ -1914,6 +1966,15 @@ void CpuCalculationContext::prepare_boxes(std::span<const std::size_t> box_offse
     box_plan_offset_ = std::move(plan_offset);
     box_plan_fields_ = 0U;
     boxes_ready_ = true;
+    // wave-22/B2a：盒几何重建 ⇒ S2 几何派生表作废（须重 prepare_box_cache）；**S1 物种径向
+    // 样条不动**（positions 移动不失效 S1，ADR-0056 §11 第 3 条）。
+    box_shape_key_ = 0U;
+    box_table_ready_ = false;
+    box_beta_y_uniform_ = Buffer<double>();
+    box_beta_y_spherical_ = Buffer<double>();
+    box_short_values_ = Buffer<double>();
+    box_upload_weights_ = Buffer<double>();
+    box_upload_offsets_ = Buffer<double>();
 }
 
 bool CpuCalculationContext::boxes_ready() const noexcept {
@@ -2000,6 +2061,361 @@ std::span<double> CpuCalculationContext::box_plan_owner() noexcept {
 std::span<double> CpuCalculationContext::box_plan_offset() noexcept {
     assert(boxes_ready_ && "box_plan_offset 须先 prepare_boxes");
     return std::span<double>(box_plan_offset_.data(), box_plan_offset_.size());
+}
+
+// ---- wave-22/B2a（ADR-0056 §11 生命周期融合；ADR-0064 D6.5）：S1/S2 盒缓存表驻留槽 ----
+// 纯构建（无 host 往返）：S1 物种径向样条（β 族 + v_sr = V_loc·m，C++ `build_*_radial_spline`）
+// + S2 几何派生表（kb β·Y uniform/spherical、v_sr 盒表、上盒 stencil）。形状/失效契约见头文件。
+
+std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache(
+    std::span<const double> cutoff_by_species, std::span<const std::uint32_t> box_species,
+    std::span<const std::size_t> spherical_offsets,
+    std::span<const std::span<const double>> mask_nodes,
+    std::span<const std::span<const double>> mask_values, std::uint64_t species_key,
+    std::uint64_t box_key) {
+    assert(setup_done_ && "prepare_box_cache 须在 setup 之后");
+    assert(forces_ready_ && "prepare_box_cache 须在 prepare_forces 之后（positions 槽）");
+    assert(pwproj_ready_ && "prepare_box_cache 须在 prepare_pwproj 之后");
+    assert(boxes_ready_ && "prepare_box_cache 须在 prepare_boxes 之后");
+    const std::size_t nspecies = pwproj_nspecies();
+    if (nspecies < 1U || nspecies != nspecies_forces_) {
+        throw std::invalid_argument(
+            "prepare_box_cache: 物种数须与 prepare_forces/prepare_pwproj 一致（pwproj " +
+            std::to_string(nspecies) + " vs forces " + std::to_string(nspecies_forces_) + "）");
+    }
+    if (cutoff_by_species.size() != nspecies) {
+        throw std::invalid_argument("prepare_box_cache: cutoff_by_species 长(" +
+                                    std::to_string(cutoff_by_species.size()) + ")须等于物种数(" +
+                                    std::to_string(nspecies) + ")");
+    }
+    for (const double radius : cutoff_by_species) {
+        if (!std::isfinite(radius) || radius <= 0.0) {
+            throw std::invalid_argument("prepare_box_cache: cutoff_by_species 须为有限正数（Bohr）");
+        }
+    }
+    const std::size_t box_count = boxes_count();
+    if (box_count < 1U) {
+        throw std::invalid_argument("prepare_box_cache: 至少 1 个盒");
+    }
+    if (box_count != natom_forces_) {
+        throw std::invalid_argument("prepare_box_cache: 盒数(" + std::to_string(box_count) +
+                                    ")须等于原子数(" + std::to_string(natom_forces_) +
+                                    ")（每原子一盒契约）");
+    }
+    if (box_species.size() != box_count) {
+        throw std::invalid_argument("prepare_box_cache: box_species 长(" +
+                                    std::to_string(box_species.size()) + ")须等于盒数(" +
+                                    std::to_string(box_count) + ")");
+    }
+    for (const std::uint32_t label : box_species) {
+        if (label >= nspecies) {
+            throw std::invalid_argument("prepare_box_cache: box_species 标签越界（收到 " +
+                                        std::to_string(label) + "，物种数 " +
+                                        std::to_string(nspecies) + "）");
+        }
+    }
+    if (mask_nodes.size() != nspecies || mask_values.size() != nspecies) {
+        throw std::invalid_argument("prepare_box_cache: mask_nodes/mask_values 须每物种一项（物种数 " +
+                                    std::to_string(nspecies) + "）");
+    }
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        if (mask_nodes[kappa].size() != mask_values[kappa].size()) {
+            throw std::invalid_argument("prepare_box_cache: 物种 " + std::to_string(kappa) +
+                                        " 的 mask 节点表与值表长度不符");
+        }
+    }
+    const bool with_spherical = !spherical_offsets.empty();
+    if (with_spherical) {
+        if (!box_spherical_ready_) {
+            throw std::invalid_argument(
+                "prepare_box_cache: 给了球格点偏移但球格点槽未备料（须先 prepare_box_spherical）");
+        }
+        if (spherical_offsets.size() != nspecies + 1U) {
+            throw std::invalid_argument("prepare_box_cache: spherical_offsets 长须为物种数 + 1");
+        }
+        if (spherical_offsets[0] != 0U) {
+            throw std::invalid_argument("prepare_box_cache: spherical_offsets[0] 须为 0");
+        }
+        for (std::size_t kappa = 1U; kappa < spherical_offsets.size(); ++kappa) {
+            if (spherical_offsets[kappa] < spherical_offsets[kappa - 1U]) {
+                throw std::invalid_argument("prepare_box_cache: spherical_offsets 须非递减");
+            }
+        }
+        if (3U * spherical_offsets.back() != box_spherical_points_.size() ||
+            spherical_offsets.back() != box_spherical_weights_.size()) {
+            throw std::invalid_argument(
+                "prepare_box_cache: spherical_offsets 末项须等于球格点点数（与球格点两表同尺）");
+        }
+    }
+    // 盒自有格点几何一致性（形状 = f64 精确整数语义；prod(shape) = box_grid_offsets 差分）。
+    const std::span<const std::size_t> grid_offsets = box_grid_offsets();
+    const std::size_t total_points = grid_offsets.empty() ? 0U : grid_offsets.back();
+    std::vector<std::array<std::size_t, 3>> box_shapes(box_count);
+    for (std::size_t box = 0; box < box_count; ++box) {
+        std::size_t counts[3] = {1U, 1U, 1U};
+        for (std::size_t component = 0; component < 3U; ++component) {
+            const double stored = box_grid_shape_.data()[3U * box + component];
+            const double rounded = std::round(stored);
+            if (!(std::fabs(stored - rounded) <= 1e-12) || rounded < 1.0 ||
+                rounded > static_cast<double>(BOX_GEOMETRY_LIMIT)) {
+                throw std::invalid_argument("prepare_box_cache: 盒 " + std::to_string(box) +
+                                            " 的 shape 非合法正整数（f64 精确整数语义）");
+            }
+            counts[component] = static_cast<std::size_t>(rounded);
+        }
+        const std::size_t box_points = grid_offsets[box + 1U] - grid_offsets[box];
+        if (counts[0] * counts[1] * counts[2] != box_points) {
+            throw std::invalid_argument("prepare_box_cache: 盒 " + std::to_string(box) +
+                                        " 的 prod(shape) 与 box_grid_offsets 差分不符");
+        }
+        box_shapes[box] = {counts[0], counts[1], counts[2]};
+    }
+
+    // ---- S1：物种径向样条（β 族 + v_sr；key 相同则跳过 ⇒ 不构造 CubicSpline1D）----
+    const bool rebuild_spline = !(box_spline_ready_ && box_species_key_ == species_key);
+    std::vector<CubicSpline1D> beta_splines;
+    std::vector<CubicSpline1D> short_splines;
+    std::vector<double> cutoff_copy(cutoff_by_species.begin(), cutoff_by_species.end());
+    if (rebuild_spline) {
+        beta_splines.reserve(nspecies);
+        short_splines.reserve(nspecies);
+        for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+            const std::span<double> nodes_span = pwproj_grid_radius(kappa);
+            const std::span<const double> nodes(nodes_span.data(), nodes_span.size());
+            const std::span<double> radial_span = pwproj_radial(kappa);
+            const std::span<const double> radial(radial_span.data(), radial_span.size());
+            beta_splines.push_back(
+                build_beta_radial_spline(nodes, radial, pwproj_channel_count(kappa)));
+            // V_loc 读既有 stress_local_radial 槽（与应力门解耦；禁第二张 V_loc r 表）。
+            const std::span<double> local = stress_local_radial(kappa);
+            if (local.size() != nodes.size()) {
+                throw std::invalid_argument(
+                    "prepare_box_cache: 物种 " + std::to_string(kappa) +
+                    " 的 V_loc 径向表长(" + std::to_string(local.size()) +
+                    ")须等于 pwproj 径向网格点数(" + std::to_string(nodes.size()) + ")");
+            }
+            short_splines.push_back(build_short_radial_spline(
+                nodes, std::span<const double>(local.data(), local.size()), mask_nodes[kappa],
+                mask_values[kappa], cutoff_by_species[kappa]));
+        }
+    }
+    const std::vector<CubicSpline1D>& beta_ref = rebuild_spline ? beta_splines : box_beta_splines_;
+    const std::vector<CubicSpline1D>& short_ref = rebuild_spline ? short_splines : box_short_splines_;
+
+    // ---- S2：盒几何派生表（β·Y uniform/spherical、v_sr 盒表、上盒 stencil）----
+    const bool rebuild_table = rebuild_spline || !(box_table_ready_ && box_shape_key_ == box_key);
+    std::vector<double> uniform_values;
+    std::vector<double> spherical_values;
+    std::vector<double> short_values;
+    std::vector<double> stencil_weights;
+    std::vector<double> stencil_offsets;
+    if (rebuild_table) {
+        std::vector<std::span<const int>> angular(nspecies);
+        std::vector<std::size_t> rows(nspecies, 0U);
+        for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+            angular[kappa] = pwproj_angular_momenta(kappa);
+            rows[kappa] = beta_y_row_count(angular[kappa]);
+        }
+        // 公度整数 s：盒格距 = 全局格距 / s（s ≥ 1 整数），全部盒同一 s（混用/非公度本卡显式拒）。
+        const std::span<const double> cell = lattice();
+        const std::size_t global_shape[3] = {ngrid_x_, ngrid_y_, ngrid_z_};
+        const double global_spacing[3] = {cell[0] / static_cast<double>(global_shape[0]),
+                                          cell[4] / static_cast<double>(global_shape[1]),
+                                          cell[8] / static_cast<double>(global_shape[2])};
+        std::size_t refine = 0U;
+        for (std::size_t box = 0; box < box_count; ++box) {
+            for (std::size_t component = 0; component < 3U; ++component) {
+                const double step = box_grid_spacing_.data()[3U * box + component];
+                if (!std::isfinite(step) || step <= 0.0) {
+                    throw std::invalid_argument("prepare_box_cache: 盒 " + std::to_string(box) +
+                                                " 的格距非正/非有限");
+                }
+                const double ratio = global_spacing[component] / step;
+                const double nearest = std::round(ratio);
+                if (nearest < 1.0 || std::fabs(nearest - ratio) > 1e-9 * std::max(1.0, ratio)) {
+                    throw std::invalid_argument(
+                        "prepare_box_cache: 盒 " + std::to_string(box) +
+                        " 的格距与全局网格不公度（非公度接口本卡未实装；须整数 s = dx/h）");
+                }
+                const std::size_t steps = static_cast<std::size_t>(nearest);
+                if (refine == 0U) {
+                    refine = steps;
+                } else if (refine != steps) {
+                    throw std::invalid_argument(
+                        "prepare_box_cache: 各盒公度加密倍数 s 须一致（混合 s 的单一 stencil 索引"
+                        "空间不可表示；本卡显式拒绝）");
+                }
+            }
+        }
+        // 容量上界（防失误触发巨量驻留分配）+ 预分配。
+        std::size_t uniform_total = 0U;
+        for (std::size_t box = 0; box < box_count; ++box) {
+            const std::size_t box_points = grid_offsets[box + 1U] - grid_offsets[box];
+            uniform_total += rows[box_species[box]] * box_points;
+        }
+        const std::size_t stencil_total = 64U * total_points;
+        std::size_t spherical_total = 0U;
+        if (with_spherical) {
+            for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+                spherical_total +=
+                    rows[kappa] * (spherical_offsets[kappa + 1U] - spherical_offsets[kappa]);
+            }
+        }
+        for (const std::size_t total : {uniform_total, spherical_total, stencil_total}) {
+            if (total > BOX_CACHE_ENTRY_LIMIT) {
+                throw std::invalid_argument("prepare_box_cache: 盒缓存表元素数 " +
+                                            std::to_string(total) + " 超出上界 " +
+                                            std::to_string(BOX_CACHE_ENTRY_LIMIT));
+            }
+        }
+        uniform_values.reserve(uniform_total);
+        spherical_values.reserve(spherical_total);
+        short_values.reserve(total_points);
+        stencil_weights.reserve(stencil_total);
+        stencil_offsets.reserve(stencil_total);
+        const std::span<double> positions_span = positions();
+        const std::span<const double> positions(positions_span.data(), positions_span.size());
+        std::vector<double> deltas;
+        std::vector<double> radii;
+        std::vector<double> unit;
+        std::vector<double> points;
+        std::vector<double> block;
+        std::vector<std::int64_t> box_offsets_raw;
+        for (std::size_t box = 0; box < box_count; ++box) {
+            const std::size_t kappa = static_cast<std::size_t>(box_species[box]);
+            const std::size_t box_points = grid_offsets[box + 1U] - grid_offsets[box];
+            const double* const origin_table = box_grid_origin_.data();
+            const double* const spacing_table = box_grid_spacing_.data();
+            const double origin[3] = {origin_table[3U * box], origin_table[3U * box + 1U],
+                                      origin_table[3U * box + 2U]};
+            const double step[3] = {spacing_table[3U * box], spacing_table[3U * box + 1U],
+                                    spacing_table[3U * box + 2U]};
+            const double center[3] = {positions[3U * box], positions[3U * box + 1U],
+                                      positions[3U * box + 2U]};
+            deltas.assign(3U * box_points, 0.0);
+            calc_local_grid_displacements(origin, step, box_shapes[box], center, deltas);
+            radii.assign(box_points, 0.0);
+            unit.assign(3U * box_points, 0.0);
+            calc_displacement_radii_unit(deltas, radii, unit);
+            // kb β·Y 盒表（uniform）：β(r_p)·Y_lm(r̂_p)（**不折权重 w**：W1 自带权重）。
+            block.assign(rows[kappa] * box_points, 0.0);
+            calc_beta_y_table(beta_ref[kappa], angular[kappa], radii, unit, block);
+            uniform_values.insert(uniform_values.end(), block.begin(), block.end());
+            // v_sr 盒表：S1 v_sr 样条在盒点半径求值（r > rc 严格 0）。
+            block.assign(box_points, 0.0);
+            calc_short_box_table(short_ref[kappa], cutoff_by_species[kappa], radii, block);
+            short_values.insert(short_values.end(), block.begin(), block.end());
+            // 上盒 stencil（建在 s 倍过采样网格上；box 点为绝对坐标 = delta + center）。
+            points.assign(3U * box_points, 0.0);
+            for (std::size_t point = 0; point < box_points; ++point) {
+                for (std::size_t component = 0; component < 3U; ++component) {
+                    points[3U * point + component] =
+                        deltas[3U * point + component] + center[component];
+                }
+            }
+            block.assign(64U * box_points, 0.0);
+            box_offsets_raw.assign(64U * box_points, 0);
+            build_interpolation_stencil(points, box_points, refine * global_shape[0],
+                                        refine * global_shape[1], refine * global_shape[2], cell,
+                                        std::span<double>(block),
+                                        std::span<std::int64_t>(box_offsets_raw));
+            stencil_weights.insert(stencil_weights.end(), block.begin(), block.end());
+            // 偏移以 f64 精确保存整数语义（E3/B1 口径；pad+wrap 表索引 << 2^53）。
+            for (const std::int64_t offset : box_offsets_raw) {
+                stencil_offsets.push_back(static_cast<double>(offset));
+            }
+        }
+        if (with_spherical) {
+            const std::span<double> spherical_points = box_spherical_points();
+            for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+                const std::size_t first = spherical_offsets[kappa];
+                const std::size_t count = spherical_offsets[kappa + 1U] - first;
+                if (count == 0U || rows[kappa] == 0U) {
+                    continue;
+                }
+                // 球格点表存相对原子中心的偏移 ⇒ 半径/单位方向直接由偏移定（与既有路同口径）。
+                const std::span<const double> relative(spherical_points.data() + 3U * first,
+                                                       3U * count);
+                radii.assign(count, 0.0);
+                unit.assign(3U * count, 0.0);
+                calc_displacement_radii_unit(relative, radii, unit);
+                block.assign(rows[kappa] * count, 0.0);
+                calc_beta_y_table(beta_ref[kappa], angular[kappa], radii, unit, block);
+                spherical_values.insert(spherical_values.end(), block.begin(), block.end());
+            }
+        }
+    }
+
+    // ---- 提交（全部构建成功后才换槽；失败路径保留旧缓存）----
+    if (rebuild_spline) {
+        box_beta_splines_ = std::move(beta_splines);
+        box_short_splines_ = std::move(short_splines);
+        box_rc_ = std::move(cutoff_copy);
+        box_species_key_ = species_key;
+        box_spline_ready_ = true;
+        // 构造器计数：每次 S1 重建构造 nspecies 张 β + nspecies 张 v_sr 样条。
+        box_spline_build_count_ += 2U * nspecies;
+    }
+    if (rebuild_table) {
+        box_beta_y_uniform_ = Buffer<double>(uniform_values.size());
+        std::copy(uniform_values.begin(), uniform_values.end(), box_beta_y_uniform_.data());
+        box_beta_y_spherical_ = Buffer<double>(spherical_values.size());
+        if (!spherical_values.empty()) {
+            std::copy(spherical_values.begin(), spherical_values.end(),
+                      box_beta_y_spherical_.data());
+        }
+        box_short_values_ = Buffer<double>(short_values.size());
+        std::copy(short_values.begin(), short_values.end(), box_short_values_.data());
+        box_upload_weights_ = Buffer<double>(stencil_weights.size());
+        std::copy(stencil_weights.begin(), stencil_weights.end(), box_upload_weights_.data());
+        box_upload_offsets_ = Buffer<double>(stencil_offsets.size());
+        std::copy(stencil_offsets.begin(), stencil_offsets.end(), box_upload_offsets_.data());
+        box_shape_key_ = box_key;
+        box_table_ready_ = true;
+        box_table_build_count_ += 1U;
+    }
+    return {box_spline_build_count_, box_table_build_count_};
+}
+
+bool CpuCalculationContext::box_cache_ready() const noexcept {
+    return box_spline_ready_ && box_table_ready_;
+}
+
+bool CpuCalculationContext::box_spline_ready() const noexcept {
+    return box_spline_ready_;
+}
+
+std::uint64_t CpuCalculationContext::box_spline_build_count() const noexcept {
+    return box_spline_build_count_;
+}
+
+std::uint64_t CpuCalculationContext::box_table_build_count() const noexcept {
+    return box_table_build_count_;
+}
+
+std::span<double> CpuCalculationContext::box_beta_y_uniform() noexcept {
+    assert(box_table_ready_ && "box_beta_y_uniform 须先 prepare_box_cache");
+    return std::span<double>(box_beta_y_uniform_.data(), box_beta_y_uniform_.size());
+}
+
+std::span<double> CpuCalculationContext::box_beta_y_spherical() noexcept {
+    assert(box_table_ready_ && "box_beta_y_spherical 须先 prepare_box_cache");
+    return std::span<double>(box_beta_y_spherical_.data(), box_beta_y_spherical_.size());
+}
+
+std::span<double> CpuCalculationContext::box_short_values() noexcept {
+    assert(box_table_ready_ && "box_short_values 须先 prepare_box_cache");
+    return std::span<double>(box_short_values_.data(), box_short_values_.size());
+}
+
+std::span<double> CpuCalculationContext::box_upload_weights() noexcept {
+    assert(box_table_ready_ && "box_upload_weights 须先 prepare_box_cache");
+    return std::span<double>(box_upload_weights_.data(), box_upload_weights_.size());
+}
+
+std::span<double> CpuCalculationContext::box_upload_offsets() noexcept {
+    assert(box_table_ready_ && "box_upload_offsets 须先 prepare_box_cache");
+    return std::span<double>(box_upload_offsets_.data(), box_upload_offsets_.size());
 }
 
 // ---- wave-21/E4：球格点求积表驻留槽（单一 owner；Buffer 槽定尺 + 拷贝，内容由 setup 下推）----

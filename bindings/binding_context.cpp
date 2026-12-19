@@ -761,12 +761,16 @@ void expose_binding(py::module_& scope) {
             "stress_local_radial",
             [](py::object self, std::size_t kappa) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
-                require_ready(context.stress_ready(), "stress_local_radial");
-                require_bounds(kappa, context.stress_nspecies(), "kappa");
+                // wave-22/B2a：该槽随 prepare_pwproj 按 pwproj 网格定尺（与应力门解耦；
+                // S1 v_sr 构建在应力未备时也读它；禁第二张 V_loc r 表）。
+                require_ready(context.pwproj_ready(), "stress_local_radial");
+                require_bounds(kappa, context.pwproj_nspecies(), "kappa");
                 return double_flat(std::move(self), context.stress_local_radial(kappa));
             },
             py::arg("kappa") = 0,
-            "物种 kappa 的局域赝势 V_loc,κ(r)（长 nmesh_κ，Hartree；UPF 已换算），Python 填。")
+            "物种 kappa 的局域赝势 V_loc,κ(r)（长 nmesh_κ，Hartree；UPF 已换算），Python 填。\n"
+            "wave-22/B2a：槽随 prepare_pwproj 按 pwproj 网格定尺（与应力门解耦：S1 v_sr 构建"
+            "在应力未备时也可读写该槽）。")
         .def(
             "stress_core_radial",
             [](py::object self, std::size_t kappa) {
@@ -1187,6 +1191,123 @@ void expose_binding(py::module_& scope) {
                 return double_flat(std::move(self), context.box_grid_mask());
             },
             "盒自有格点上的 Wang mask 采样（盒升序串联），驻留可写视图。")
+        // ---- wave-22/B2a（ADR-0056 §11 / ADR-0064 D6.5）：S1/S2 盒缓存表（setup 期一次）----
+        .def(
+            "prepare_box_cache",
+            [](CpuCalculationContext& context, py::handle cutoff_by_species, py::handle box_species,
+               py::handle spherical_offsets, py::handle mask_nodes, py::handle mask_values,
+               std::uint64_t species_key, std::uint64_t box_key) -> py::tuple {
+                require_setup(context, "prepare_box_cache");
+                require_ready(context.forces_ready(), "prepare_box_cache");
+                require_ready(context.pwproj_ready(), "prepare_box_cache");
+                require_ready(context.boxes_ready(), "prepare_box_cache");
+                py::array cutoff_array = checked_array(cutoff_by_species, py::dtype::of<double>(),
+                                                   "cutoff_by_species");
+                if (cutoff_array.ndim() != 1) {
+                    throw py::value_error("cutoff_by_species 须为一维 float64 数组（Bohr）");
+                }
+                const std::span<const double> cutoff_values(
+                    static_cast<const double*>(cutoff_array.data()),
+                    static_cast<std::size_t>(cutoff_array.size()));
+                py::array species_array =
+                    checked_array(box_species, py::dtype::of<std::int32_t>(), "box_species");
+                if (species_array.ndim() != 1) {
+                    throw py::value_error("box_species 须为一维 int32 数组（逐盒物种号）");
+                }
+                const auto* species_values =
+                    static_cast<const std::int32_t*>(species_array.data());
+                std::vector<std::uint32_t> labels(
+                    static_cast<std::size_t>(species_array.size()), 0U);
+                for (std::size_t index = 0; index < labels.size(); ++index) {
+                    if (species_values[index] < 0) {
+                        throw py::value_error("box_species 的物种号不得为负");
+                    }
+                    labels[index] = static_cast<std::uint32_t>(species_values[index]);
+                }
+                py::array offset_array = checked_array(
+                    spherical_offsets, py::dtype::of<std::int64_t>(), "spherical_offsets");
+                if (offset_array.ndim() != 1) {
+                    throw py::value_error("spherical_offsets 须为一维 int64 数组（物种数 + 1）");
+                }
+                const auto* offset_values = static_cast<const std::int64_t*>(offset_array.data());
+                std::vector<std::size_t> offsets;
+                offsets.reserve(static_cast<std::size_t>(offset_array.size()));
+                for (std::size_t index = 0; index < static_cast<std::size_t>(offset_array.size());
+                     ++index) {
+                    if (offset_values[index] < 0) {
+                        throw py::value_error("spherical_offsets 不得含负值（前缀和）");
+                    }
+                    offsets.push_back(static_cast<std::size_t>(offset_values[index]));
+                }
+                const std::vector<std::span<const double>> nodes =
+                    const_flat_spans<double>(mask_nodes, "mask_nodes");
+                const std::vector<std::span<const double>> values =
+                    const_flat_spans<double>(mask_values, "mask_values");
+                std::pair<std::uint64_t, std::uint64_t> counts;
+                {
+                    py::gil_scoped_release release;
+                    counts = context.prepare_box_cache(cutoff_values, labels, offsets, nodes, values, species_key,
+                                                       box_key);
+                }
+                return py::make_tuple(counts.first, counts.second);
+            },
+            py::arg("cutoff_by_species"), py::arg("box_species"), py::arg("spherical_offsets"),
+            py::arg("mask_nodes"), py::arg("mask_values"), py::arg("species_key"), py::arg("box_key"),
+            "备料 S1/S2 盒缓存表（wave-22/B2a；纯 C++ 构建、无 host 往返）：S1 物种级径向样条\n"
+            "（β 族 + v_sr = V_loc·m）+ S2 盒几何派生表（kb β·Y uniform/spherical、v_sr 盒表、\n"
+            "上盒 stencil 64 权/偏移）。species_key / box_key 相同（且对应就绪）⇒ 跳过对应重建（计量\n"
+            "见 box_spline_build_count / box_table_build_count）。须 setup + prepare_forces +\n"
+            "prepare_boxes + prepare_pwproj 之后；失败路径保留旧缓存。返回 (S1 计数, S2 计数)。")
+        .def_property_readonly("box_cache_ready", &CpuCalculationContext::box_cache_ready,
+                               "S1 与 S2 盒缓存表是否都就绪（prepare_box_cache 之后）。")
+        .def_property_readonly("box_spline_ready", &CpuCalculationContext::box_spline_ready,
+                               "S1 物种径向样条是否就绪（不随 positions 移动作废）。")
+        .def_property_readonly("box_spline_build_count",
+                               &CpuCalculationContext::box_spline_build_count,
+                               "S1 样条构造器计数（每次实际重建 +2·nspecies：β + v_sr 两张/物种）。")
+        .def_property_readonly("box_table_build_count",
+                               &CpuCalculationContext::box_table_build_count,
+                               "S2 表重建计数（每次实际重建 +1）。")
+        .def(
+            "box_beta_y_uniform",
+            [](py::object self) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.box_cache_ready(), "box_beta_y_uniform");
+                return double_flat(std::move(self), context.box_beta_y_uniform());
+            },
+            "kb β·Y 盒表（uniform，逐盒 (nrow_κ, npoint_b) 行主序相接；不折权重 w），只读视图。")
+        .def(
+            "box_beta_y_spherical",
+            [](py::object self) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.box_cache_ready(), "box_beta_y_spherical");
+                return double_flat(std::move(self), context.box_beta_y_spherical());
+            },
+            "kb β·Y 球格点表（逐物种 (nrow_κ, npoint_sph_κ) 行主序相接；未 setup 球格点 ⇒ 空），只读视图。")
+        .def(
+            "box_short_values",
+            [](py::object self) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.box_cache_ready(), "box_short_values");
+                return double_flat(std::move(self), context.box_short_values());
+            },
+            "v_sr 盒表（(Σnb,)，v_sr 样条在盒点半径求值；r > rc 严格 0），只读视图。")
+        .def(
+            "box_upload_weights",
+            [](py::object self) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.box_cache_ready(), "box_upload_weights");
+                return double_flat(std::move(self), context.box_upload_weights());
+            },
+            "上盒 stencil 权（(Σnb·64,)，每点 64 项；列序见 build_interpolation_stencil），只读视图。")
+        .def(
+            "box_upload_offsets",
+            [](py::object self) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.box_cache_ready(), "box_upload_offsets");
+                return double_flat(std::move(self), context.box_upload_offsets());
+            },
+            "上盒 stencil 节点偏移（(Σnb·64,) f64 精确整数语义 = W2 pad+wrap 表 C-order 偏移），只读视图。")
         // ---- wave-21/E4（ADR-0062 K2）：球格点求积表驻留槽（points + weights 两张 f64 表）----
         .def(
             "prepare_box_spherical",

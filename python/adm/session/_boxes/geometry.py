@@ -35,6 +35,22 @@ __all__ = [
 #: mask 径向网格点数（build_mask 推荐 M=200；每物种一张径向表，setup 一次）。
 _MASK_RADIAL_POINTS = 200
 
+
+def mask_radial_table(eta: float, rc: float) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """物种 Wang mask 径向表 ``(mesh, table)``（setup 特征值问题一次；唯一 mesh 约定）。
+
+    ``mesh = rc·(1..M)/M``（M = ``_MASK_RADIAL_POINTS`` = 200；末节点恰为 rc），
+    ``table = build_mask(eta, rc, mesh)``（``atom_box.build_mask`` 唯一实现；``r > rc`` 严格 0）。
+    同一张表同时供 B1 ``calc_local_grid_mask`` 与 S1 v_sr 构建（``adm.session._box_cache``）——
+    禁第二套 mask 径向网格约定 / 第二套 mask 构造。
+    """
+    from adm.scf.atom_box import build_mask  # noqa: PLC0415（避开 adm.scf ↔ adm.session 导入环）
+
+    radius = float(rc)
+    points = int(_MASK_RADIAL_POINTS)
+    mesh = radius * np.arange(1, points + 1, dtype=np.float64) / float(points)
+    return mesh, np.asarray(build_mask(float(eta), radius, mesh), dtype=np.float64)
+
 #: legacy 四张盒几何驻留场（descriptor 的短名 → 驻留场名）。
 _FIELD_OF: dict[str, str] = {
     "grid_indices": "box_grid_indices",
@@ -213,7 +229,6 @@ def _build_geometry(
     from adm.scf.atom_box import (  # noqa: PLC0415（避开 adm.scf ↔ adm.session 导入环）
         _session_grid,
         build_atom_boxes,
-        build_mask,
         calc_mask_values,
     )
     from adm.scf.box_local_grid import (  # noqa: PLC0415
@@ -264,11 +279,7 @@ def _build_geometry(
     for box in boxes:
         kappa = int(species_index[int(box.atom_index)])
         if kappa not in radial_cache:
-            radius = float(radii[kappa])
-            mesh = radius * np.arange(1, _MASK_RADIAL_POINTS + 1, dtype=np.float64) / float(
-                _MASK_RADIAL_POINTS
-            )
-            radial_cache[kappa] = (mesh, build_mask(float(eta), radius, mesh))
+            radial_cache[kappa] = mask_radial_table(float(eta), float(radii[kappa]))
         mesh, table = radial_cache[kappa]
         if box.grid_indices.size:
             sampled = calc_mask_values(table, mesh, [box], shape, spacing, lengths)[0]

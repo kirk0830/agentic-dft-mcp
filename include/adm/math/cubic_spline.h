@@ -34,6 +34,21 @@ enum class SplineBoundary {
     NOT_A_KNOT = 1,
 };
 
+// 单轴 Hermite 基（**唯一实现**；wave-22/B2a）：给定节点表与查询点，给出相邻两节点的下标与
+// 2×2 权重——weight[slot][0] 配节点函数值、weight[slot][1] 配节点一阶导。
+// CubicSpline3D::evaluate 与插值 stencil 构建（adm/pw/grid_interpolate.h 的
+// build_interpolation_stencil）共用本函数 ⇒ 禁第二套 Hermite 基。
+//   - 区间内：三次 Hermite 基（h00/h01 配值、h10·h/h11·h 配一阶导，t 归一化到 [0,1]）；
+//   - 区间外：端点一阶导线性外推 ⇒ node[0] = node[1] = 端点、weight[0][0] = 1、
+//     weight[0][1] = query − nodes[node]（与 CubicSpline3D 外推语义一致）；
+//   - query 非有限：NaN 走区间 0 并在权重里传播 NaN（upper_bound 比较为 false）；
+//     ±∞ 落外推支（与 CubicSpline3D 逐位同语义，不做未定义行为）。
+struct HermiteBasis {
+    std::size_t node[2] = {0U, 0U};
+    double weight[2][2] = {{0.0, 0.0}, {0.0, 0.0}};
+};
+HermiteBasis calc_hermite_basis(std::span<const double> nodes, double query);
+
 // 1D 三次样条：C² 分段三次多项式，标量值或多通道向量值共用同一节点网格。
 //
 // 多通道（vector_valued）共用节点：三对角矩阵只依赖节点与边界条件，通道之间只差右端。
@@ -109,6 +124,12 @@ public:
     // 批量求值：四个 span 须同长（否则抛 std::invalid_argument）。
     void evaluate_batch(std::span<const double> x_new, std::span<const double> y_new,
                         std::span<const double> z_new, std::span<double> values_new) const;
+    //: Hermite 节点数据表张数（2×2×2 偏导组合；表索引 = bit0 ∂/∂x + 2·bit1 ∂/∂y + 4·bit2 ∂/∂z）。
+    static constexpr std::size_t HERMITE_TABLE_COUNT = 8U;
+    // 第 index 张 Hermite 节点数据表（(nx,ny,nz) C-order 展平，z 最快；只读借用句柄内部表，
+    // 寿命随句柄）。index ≥ 8 抛 std::out_of_range。W2 evaluate 与 setup 期 stencil 稀疏乘
+    // （build_interpolation_stencil，见 adm/pw/grid_interpolate.h）消费同一批表。
+    std::span<const double> hermite_table(std::size_t index) const;
 
     std::size_t ngrid_x() const noexcept {
         return ngrid_x_;

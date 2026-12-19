@@ -124,6 +124,12 @@ std::uint8_t field_dtype(std::uint16_t field_id) {
     case FIELD_BOX_GRID_SHAPE:
     case FIELD_BOX_GRID_WEIGHTS:
     case FIELD_BOX_GRID_MASK:
+    // wave-22/B2a：S1/S2 盒缓存表五场（f64；无索引槽；只读驻留，由 OP_PREPARE_BOX_CACHE 构建）。
+    case FIELD_BOX_BETAY_UNIFORM:
+    case FIELD_BOX_BETAY_SPHERICAL:
+    case FIELD_BOX_SHORT_VALUES:
+    case FIELD_BOX_UPLOAD_WEIGHTS:
+    case FIELD_BOX_UPLOAD_OFFSETS:
         return DTYPE_FLOAT64;
     case FIELD_KB_P:
     case FIELD_RHO_COMPLEX:
@@ -223,11 +229,14 @@ bool field_ready(const CpuCalculationContext& context, std::uint16_t field_id) n
     case FIELD_STRESS_PAIR_VECTORS:
     case FIELD_STRESS_PAIR_DISTANCES:
     case FIELD_STRESS_PAIR_QPROD:
-    case FIELD_STRESS_LOCAL_RADIAL:
     case FIELD_STRESS_CORE_RADIAL:
     case FIELD_STRESS_POSITIONS:
     case FIELD_STRESS_VALENCE_CHARGE:
         return context.stress_ready();
+    // wave-22/B2a：`stress_local_radial` 槽随 `prepare_pwproj` 按 pwproj 网格定尺（与应力门
+    // 解耦：S1 v_sr 构建在应力未备时也可读写；禁第二张 V_loc r 表）。
+    case FIELD_STRESS_LOCAL_RADIAL:
+        return context.pwproj_ready();
     // 25e-1a：pwproj 径向三场 → `pwproj_ready`；逐物种 Dij 块 → `kb_ready`。
     case FIELD_PWPROJ_RADIAL:
     case FIELD_PWPROJ_GRID_RADIUS:
@@ -258,6 +267,13 @@ bool field_ready(const CpuCalculationContext& context, std::uint16_t field_id) n
     case FIELD_BOX_PLAN_OWNER:
     case FIELD_BOX_PLAN_OFFSET:
         return context.boxes_ready();
+    // wave-22/B2a：S1/S2 盒缓存表由 `prepare_box_cache` 构建（READY_BOX_CACHE）。
+    case FIELD_BOX_BETAY_UNIFORM:
+    case FIELD_BOX_BETAY_SPHERICAL:
+    case FIELD_BOX_SHORT_VALUES:
+    case FIELD_BOX_UPLOAD_WEIGHTS:
+    case FIELD_BOX_UPLOAD_OFFSETS:
+        return context.box_cache_ready();
     default:
         return false;
     }
@@ -409,6 +425,21 @@ std::span<std::byte> field_view(CpuCalculationContext& context, std::uint16_t fi
         return as_writable(context.box_grid_weights().data(), context.box_grid_weights().size());
     case FIELD_BOX_GRID_MASK:
         return as_writable(context.box_grid_mask().data(), context.box_grid_mask().size());
+    // wave-22/B2a：S1/S2 盒缓存表五场（无索引槽；只读驻留——数据平面经 FETCH/视图读取）。
+    case FIELD_BOX_BETAY_UNIFORM:
+        return as_writable(context.box_beta_y_uniform().data(),
+                           context.box_beta_y_uniform().size());
+    case FIELD_BOX_BETAY_SPHERICAL:
+        return as_writable(context.box_beta_y_spherical().data(),
+                           context.box_beta_y_spherical().size());
+    case FIELD_BOX_SHORT_VALUES:
+        return as_writable(context.box_short_values().data(), context.box_short_values().size());
+    case FIELD_BOX_UPLOAD_WEIGHTS:
+        return as_writable(context.box_upload_weights().data(),
+                           context.box_upload_weights().size());
+    case FIELD_BOX_UPLOAD_OFFSETS:
+        return as_writable(context.box_upload_offsets().data(),
+                           context.box_upload_offsets().size());
     default:
         reject("未知 field_id 0x" + std::to_string(field_id));
     }

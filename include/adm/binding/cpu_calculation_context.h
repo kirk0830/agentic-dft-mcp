@@ -5,9 +5,11 @@
 #include <cstdint>
 #include <fftw3.h>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "adm/core/buffer.h"
+#include "adm/math/cubic_spline.h"
 #include "adm/parallel/communication_domain.h"
 #include "adm/parallel/fft_grid_rank_partition.h"
 #include "adm/pw/planewave_parallel_mapping.h"
@@ -24,6 +26,9 @@ inline constexpr std::size_t MASK_RADIAL_LIMIT = 1u << 20;
 
 //: 小盒几何大数组的单表元素数上界（防失误/恶意请求触发巨量驻留分配；网格点数量级远低于此）。
 inline constexpr std::size_t BOX_GEOMETRY_LIMIT = 1u << 24;
+
+//: 盒缓存表（S2）单表元素数上界（wave-22/B2a；stencil 64×点数，1 GiB 预算内；s=3 例 ~290MB）。
+inline constexpr std::size_t BOX_CACHE_ENTRY_LIMIT = 1u << 27;
 
 class CpuCalculationContext {
 public:
@@ -259,6 +264,10 @@ public:
     std::span<double> stress_pair_charge_products() noexcept;                 // pair_cap
     // UPF 逐物种表：V_loc,κ(r) 与 NLCC 芯**体**密度 ρ_c,κ(r)（各 nmesh_κ）、该物种原子子集
     // 的 positions（3·natom_κ，KB 相位用）、Z_κ 标量槽（长 1）。
+    // 〔wave-22/B2a 解耦应力门（ADR-0056 §11 / ADR-0064 D6.5）：`stress_local_radial` 槽随
+    // `prepare_pwproj` 按 pwproj 网格定尺（**不**再等 prepare_stress；禁第二张 V_loc r 表），
+    // 故 setup 链（S1 v_sr 构建）在应力未备时也可读/写该槽；内容仍由 `init_stress_staging`
+    // 一次性 push（`FIELD_STRESS_LOCAL_RADIAL`）。其余 E-staging 槽仍挂在 stress 门后。〕
     std::span<double> stress_local_radial(std::size_t kappa = 0) noexcept;
     std::span<double> stress_core_radial(std::size_t kappa = 0) noexcept;
     std::span<double> stress_positions(std::size_t kappa = 0) noexcept;
@@ -411,6 +420,48 @@ public:
     void mark_box_plan(bool offset_field) noexcept;
     std::span<double> box_plan_owner() noexcept;
     std::span<double> box_plan_offset() noexcept;
+
+    // ---- wave-22/B2a（ADR-0056 §11 生命周期融合；ADR-0064 D6.5）：S1/S2 盒缓存表驻留槽 ----
+    // 备料：S1 物种级径向样条（β 族 + v_sr = V_loc·m；C++ 构建，物种级一份）+ S2 盒几何派生表
+    // （kb β·Y 盒表 uniform 每盒 / spherical 每物种 + v_sr 盒表 + 上盒 stencil 64 权/偏移）。
+    // 纯构建（核内调 `adm/pw/box_cache.h` 与 `build_interpolation_stencil`，无 host 往返）。
+    // 前置：setup + prepare_forces（positions 槽）+ prepare_boxes + prepare_pwproj。V_loc 读
+    // **既有** `stress_local_radial` 槽（与应力门解耦：该槽随 prepare_pwproj 按 pwproj 网格
+    // 定尺，无第二张 V_loc r 表）；mask 径向表由调用方给（setup 一次性小表，build_mask 产物）。
+    //
+    // 失效（S1/S2 分槽分指纹，无布尔 stale 旗标）：
+    //   - `species_key` 相同且 S1 就绪 ⇒ **跳过 S1 重建**（重复缓存读/同值重备不触发 CubicSpline
+    //     构造；计量 = `box_spline_build_count`）；prepare_pwproj / setup / clean 作废 S1；
+    //     positions 移动**不**作废 S1（prepare_boxes 不动 S1）。
+    //   - `box_key` 相同且 S2 就绪 ⇒ 跳过 S2 重建（计量 = `box_table_build_count`）；
+    //     prepare_boxes / prepare_pwproj / setup / clean 作废 S2（几何/物种级依赖变更）。
+    //   - 校验整批先于任何槽位改动（失败路径保留旧缓存，重入语义干净）。
+    // 形状/布局（全 f64；盒升序 / 物种升序串联；点序 = 盒内 C-order z 最快，与 box_grid_* 同序）：
+    //   - box_beta_y_uniform：逐盒 (nrow_κ, npoint_b) 行主序相接（nrow_κ = Σ(2l+1)；行序 =
+    //     通道序 l 升序、ζ 升序 → m = −l..+l 升序；**不折权重 w**——W1 integrate_boxes 自带权重）；
+    //   - box_beta_y_spherical：逐物种 (nrow_κ, npoint_sph_κ) 行主序相接（球格点未 setup ⇒ 空）；
+    //   - box_short_values：(Σnb,)，v_sr 样条在盒点半径求值（r > rc 严格 0）；
+    //   - box_upload_weights / box_upload_offsets：(Σnb·64,)，逐点 64 项 stencil（列序与
+    //     `build_interpolation_stencil` 同；偏移 = f64 精确保存整数语义 = W2 pad+wrap 表 C-order
+    //     偏移；s = 全局/盒格距公度整数，stencil 建在 s 倍过采样网格上；混合 s/非公度显式拒绝）。
+    //   mask 盒采样**不**新建表（消费 B1 `box_grid_mask`）。
+    // 返回 `(S1 重建次数, S2 重建次数)`（构造器计数；与 box_spline_build_count /
+    // box_table_build_count 同值）。
+    std::pair<std::uint64_t, std::uint64_t> prepare_box_cache(
+        std::span<const double> cutoff_by_species, std::span<const std::uint32_t> box_species,
+        std::span<const std::size_t> spherical_offsets,
+        std::span<const std::span<const double>> mask_nodes,
+        std::span<const std::span<const double>> mask_values, std::uint64_t species_key,
+        std::uint64_t box_key);
+    bool box_cache_ready() const noexcept;
+    bool box_spline_ready() const noexcept;
+    std::uint64_t box_spline_build_count() const noexcept;
+    std::uint64_t box_table_build_count() const noexcept;
+    std::span<double> box_beta_y_uniform() noexcept;
+    std::span<double> box_beta_y_spherical() noexcept;
+    std::span<double> box_short_values() noexcept;
+    std::span<double> box_upload_weights() noexcept;
+    std::span<double> box_upload_offsets() noexcept;
 
 private:
     // 释放 T3a A/B 组（setup 重建/clean 时）；标志复位，故 prepare 须重跑。
@@ -604,6 +655,22 @@ private:
     Buffer<double> box_plan_owner_;
     Buffer<double> box_plan_offset_;
     std::uint32_t box_plan_fields_ = 0U;
+    // wave-22/B2a：S1/S2 盒缓存表（S1 = 物种级径向样条；S2 = 盒几何派生 f64 表）。
+    // 计数器单调累计（不随 release 归零）：供 setup 一次/不重建的计量硬门。
+    std::vector<CubicSpline1D> box_beta_splines_;
+    std::vector<CubicSpline1D> box_short_splines_;
+    std::vector<double> box_rc_;
+    std::uint64_t box_species_key_ = 0U;
+    std::uint64_t box_shape_key_ = 0U;
+    bool box_spline_ready_ = false;
+    bool box_table_ready_ = false;
+    std::uint64_t box_spline_build_count_ = 0U;
+    std::uint64_t box_table_build_count_ = 0U;
+    Buffer<double> box_beta_y_uniform_;
+    Buffer<double> box_beta_y_spherical_;
+    Buffer<double> box_short_values_;
+    Buffer<double> box_upload_weights_;
+    Buffer<double> box_upload_offsets_;
     Buffer<fftw_plan> plans_wave_; // 最后声明：析构先于工作缓冲
     Buffer<fftw_plan> plans_density_;
     int n_threads_ = 1;
