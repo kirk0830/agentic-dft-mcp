@@ -13,6 +13,7 @@
 #include "adm/fft/fft_threads.h"
 #include "adm/geometry/real_space_partition_scheme.h"
 #include "adm/geometry/reciprocal_space_partition_scheme.h"
+#include "adm/parallel/comm_ops.h"
 #include "adm/pw/box_cache.h"
 #include "adm/pw/grid_interpolate.h"
 #include "adm/pw/planewave_enumeration.h"
@@ -2589,6 +2590,8 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
             }
             spherical_stencil_points = spherical_point_total;
         }
+        // wave-22/B6a-3：加密网格（s≥2）分布式 FFT 槽（与 S2 表同批建立/作废；s=1 清空旧槽）。
+        build_refined_fft_slot(refine);
     }
 
     // ---- 提交（全部构建成功后才换槽；失败路径保留旧缓存）----
@@ -2717,6 +2720,310 @@ std::span<double> CpuCalculationContext::spherical_upload_offsets() noexcept {
 
 std::size_t CpuCalculationContext::spherical_stencil_points() const noexcept {
     return spherical_stencil_points_;
+}
+
+// ---- wave-22/B6a-3（ADR-0064 D6.3/D6.5）：加密网格（s≥2）分布式 FFT 槽 --------------------
+
+void CpuCalculationContext::invalidate_refined_fft() noexcept {
+    destroy_fft_plans(plans_refined_);
+    plans_refined_ = Buffer<fftw_plan>();
+    slab_work_refined_ = Buffer<Complex>();
+    stick_work_refined_ = Buffer<Complex>();
+    send_buf_refined_ = Buffer<Complex>();
+    recv_buf_refined_ = Buffer<Complex>();
+    std::vector<PlanewaveParallelMapping>().swap(maps_refined_);
+    std::vector<Int>().swap(stick_columns_refined_);
+    part_refined_ = FftGridRankPartition{};
+    refined_fft_ready_ = false;
+    refined_fft_refine_ = 1U;
+    refined_fft_bytes_ = 0U;
+}
+
+void CpuCalculationContext::build_refined_fft_slot(std::size_t refine) {
+    if (refine <= 1U) {
+        invalidate_refined_fft();
+        return;
+    }
+    assert(setup_done_ && "refine FFT 槽须在 setup 之后（prepare_box_cache）建立");
+    const std::size_t nx_r = refine * ngrid_x_;
+    const std::size_t ny_r = refine * ngrid_y_;
+    const std::size_t nz_r = refine * ngrid_z_;
+    const std::size_t npt_r = nx_r * ny_r * nz_r;
+    if (npt_r > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()) + 1U) {
+        throw std::invalid_argument("prepare_box_cache: 加密网格点数超出 int32 索引上界");
+    }
+    const std::size_t ngrid_ref[3] = {nx_r, ny_r, nz_r};
+    const std::span<const std::size_t> ngrid_ref_span(ngrid_ref, 3U);
+    const int nrank = cd_.size();
+    const int rank = cd_.rank();
+    // 粗网格棒表按全局棒号严格升序（setup 构建）；二分查 coarse global stick → union 下标。
+    const auto coarse_union_of = [this](std::size_t global_stick) -> std::int32_t {
+        std::size_t lo = 0U;
+        std::size_t hi = stick_columns_wave_.size() / 2U;
+        const std::size_t ny = ngrid_y_;
+        while (lo < hi) {
+            const std::size_t mid = lo + (hi - lo) / 2U;
+            const std::size_t column =
+                static_cast<std::size_t>(stick_columns_wave_[2U * mid]) * ny +
+                static_cast<std::size_t>(stick_columns_wave_[2U * mid + 1U]);
+            if (column < global_stick) {
+                lo = mid + 1U;
+            } else {
+                hi = mid;
+            }
+        }
+        if (lo < stick_columns_wave_.size() / 2U) {
+            const std::size_t column =
+                static_cast<std::size_t>(stick_columns_wave_[2U * lo]) * ny +
+                static_cast<std::size_t>(stick_columns_wave_[2U * lo + 1U]);
+            if (column == global_stick) {
+                return static_cast<std::int32_t>(lo);
+            }
+        }
+        return -1;
+    };
+    const auto wrap_mod = [](std::int32_t value, std::size_t modulus) -> std::size_t {
+        const std::int64_t m = static_cast<std::int64_t>(modulus);
+        std::int64_t reduced = static_cast<std::int64_t>(value) % m;
+        if (reduced < 0) {
+            reduced += m;
+        }
+        return static_cast<std::size_t>(reduced);
+    };
+    std::vector<std::vector<Int>> refined_glb(nk_);
+    std::vector<std::vector<Int>> refined_miller(nk_);
+    std::vector<std::size_t> ng_per_k_refined(nk_, 0U);
+    // refined global stick → 粗网格 union stick 下标（行级一致性检查）。
+    std::vector<std::pair<std::size_t, std::int32_t>> parent_pairs;
+    std::vector<std::int64_t> counts(static_cast<std::size_t>(nrank), 0);
+    for (std::size_t ik = 0; ik < nk_; ++ik) {
+        const PlanewaveParallelMapping& coarse = maps_wave_[ik];
+        const std::size_t local_rows = coarse.ngmax;
+        const std::int64_t local_count = static_cast<std::int64_t>(local_rows);
+        allgather(cd_, &local_count, 1, counts.data());
+        std::size_t total = 0U;
+        std::vector<std::size_t> counts_sz(static_cast<std::size_t>(nrank), 0U);
+        std::vector<std::size_t> starts(static_cast<std::size_t>(nrank), 0U);
+        for (int irank = 0; irank < nrank; ++irank) {
+            if (counts[static_cast<std::size_t>(irank)] < 0) {
+                throw std::invalid_argument("prepare_box_cache: 加密网格 FFT 的逐 rank 行数异常");
+            }
+            counts_sz[static_cast<std::size_t>(irank)] =
+                static_cast<std::size_t>(counts[static_cast<std::size_t>(irank)]);
+            starts[static_cast<std::size_t>(irank)] = total;
+            total += counts_sz[static_cast<std::size_t>(irank)];
+        }
+        std::vector<std::size_t> counts3(static_cast<std::size_t>(nrank), 0U);
+        std::vector<std::size_t> starts3(static_cast<std::size_t>(nrank), 0U);
+        for (int irank = 0; irank < nrank; ++irank) {
+            counts3[static_cast<std::size_t>(irank)] = 3U * counts_sz[static_cast<std::size_t>(irank)];
+            starts3[static_cast<std::size_t>(irank)] = 3U * starts[static_cast<std::size_t>(irank)];
+        }
+        std::vector<Int> all_miller(3U * total, 0);
+        std::vector<Int> all_glb(total, 0);
+        gatherv(cd_, coarse.g_miller_index.data(), 3U * local_rows, all_miller.data(),
+                counts3.data(), starts3.data(), 0);
+        gatherv(cd_, coarse.g_index_glb.data(), local_rows, all_glb.data(), counts_sz.data(),
+                starts.data(), 0);
+        bcast(cd_, all_miller.data(), all_miller.size(), 0);
+        bcast(cd_, all_glb.data(), all_glb.size(), 0);
+        struct RefinedRow {
+            std::size_t flat;
+            Int miller[3];
+            Int coarse_glb;
+        };
+        std::vector<RefinedRow> rows;
+        rows.reserve(total);
+        for (std::size_t row = 0; row < total; ++row) {
+            RefinedRow entry{};
+            for (std::size_t component = 0; component < 3U; ++component) {
+                entry.miller[component] = all_miller[3U * row + component];
+            }
+            const std::size_t rx = wrap_mod(entry.miller[0], nx_r);
+            const std::size_t ry = wrap_mod(entry.miller[1], ny_r);
+            const std::size_t rz = wrap_mod(entry.miller[2], nz_r);
+            entry.flat = (rx * ny_r + ry) * nz_r + rz;
+            entry.coarse_glb = all_glb[row];
+            rows.push_back(entry);
+        }
+        std::sort(rows.begin(), rows.end(),
+                  [](const RefinedRow& lhs, const RefinedRow& rhs) { return lhs.flat < rhs.flat; });
+        for (std::size_t row = 1U; row < rows.size(); ++row) {
+            if (rows[row].flat == rows[row - 1U].flat) {
+                throw std::invalid_argument(
+                    "prepare_box_cache: 加密网格映射出现频率位置冲突（Miller 取模不单射？）");
+            }
+        }
+        refined_glb[ik].resize(total);
+        refined_miller[ik].resize(3U * total);
+        for (std::size_t row = 0; row < rows.size(); ++row) {
+            refined_glb[ik][row] = static_cast<Int>(rows[row].flat);
+            for (std::size_t component = 0; component < 3U; ++component) {
+                refined_miller[ik][3U * row + component] = rows[row].miller[component];
+            }
+            const std::size_t refined_stick = rows[row].flat / nz_r;
+            const std::size_t coarse_stick =
+                static_cast<std::size_t>(rows[row].coarse_glb) / ngrid_z_;
+            const std::int32_t parent = coarse_union_of(coarse_stick);
+            if (parent < 0) {
+                throw std::invalid_argument(
+                    "prepare_box_cache: 加密网格行找不到粗网格棒归属（驻留映射不一致）");
+            }
+            parent_pairs.emplace_back(refined_stick, parent);
+        }
+        ng_per_k_refined[ik] = total;
+    }
+    std::sort(parent_pairs.begin(), parent_pairs.end());
+    {
+        std::vector<std::pair<std::size_t, Int>> deduplicated;
+        deduplicated.reserve(parent_pairs.size());
+        for (const auto& entry : parent_pairs) {
+            if (!deduplicated.empty() && deduplicated.back().first == entry.first) {
+                if (deduplicated.back().second != entry.second) {
+                    throw std::invalid_argument(
+                        "prepare_box_cache: 同一加密网格棒的不同行归属不同粗网格棒（映射构造矛盾）");
+                }
+                continue;
+            }
+            deduplicated.push_back(entry);
+        }
+        parent_pairs = std::move(deduplicated);
+    }
+    // 加密网格并集棒表 + 划分（既有构建器；划分继承粗网格棒 owner）。
+    std::size_t total_rows = 0U;
+    for (const std::size_t count : ng_per_k_refined) {
+        total_rows += count;
+    }
+    std::vector<Int> all_refined_glb;
+    all_refined_glb.reserve(total_rows);
+    for (const auto& list : refined_glb) {
+        all_refined_glb.insert(all_refined_glb.end(), list.begin(), list.end());
+    }
+    std::vector<Int> columns_ref(2U * total_rows, 0);
+    std::vector<std::size_t> stick_len_ref(total_rows, 0U);
+    std::size_t ns_union = 0U;
+    const bool union_valid = calc_stick_union_table(
+        all_refined_glb, ng_per_k_refined, ngrid_ref_span, columns_ref, stick_len_ref, ns_union);
+    if (!union_valid) {
+        throw std::invalid_argument("prepare_box_cache: 加密网格并集棒表装配失败");
+    }
+    columns_ref.resize(2U * ns_union);
+    stick_len_ref.resize(ns_union);
+    std::vector<Int> parent_stick(ns_union, -1);
+    for (std::size_t istick = 0; istick < ns_union; ++istick) {
+        const std::size_t global_stick =
+            static_cast<std::size_t>(columns_ref[2U * istick]) * ny_r +
+            static_cast<std::size_t>(columns_ref[2U * istick + 1U]);
+        const auto found =
+            std::lower_bound(parent_pairs.begin(), parent_pairs.end(), global_stick,
+                             [](const auto& entry, std::size_t value) {
+                                 return entry.first < value;
+                             });
+        if (found == parent_pairs.end() || found->first != global_stick) {
+            throw std::invalid_argument(
+                "prepare_box_cache: 加密网格并集棒缺粗网格归属（驻留映射不一致）");
+        }
+        parent_stick[istick] = found->second;
+    }
+    FftGridRankPartition part_ref = build_fft_partition_inherit(
+        stick_len_ref, parent_stick, part_wave_, nz_r, static_cast<std::size_t>(nrank),
+        static_cast<std::size_t>(rank));
+    if (!is_fft_partition_valid(part_ref)) {
+        throw std::invalid_argument("prepare_box_cache: 加密网格 FFT 划分非法");
+    }
+    std::vector<PlanewaveParallelMapping> maps_ref;
+    maps_ref.reserve(nk_);
+    for (std::size_t ik = 0; ik < nk_; ++ik) {
+        maps_ref.push_back(build_single_k_mapping(refined_glb[ik], refined_miller[ik],
+                                                  columns_ref, part_ref, ngrid_ref_span));
+        // 行对齐保证：加密网格本地行序须与粗网格 map_wave(ik) 逐行同序号（同 Miller 三元组），
+        // 从而 act 期可直接把本地 ψ 系数喂给加密网格 FFT 核（零重分布）。
+        if (maps_ref[ik].ngmax != maps_wave_[ik].ngmax ||
+            maps_ref[ik].g_miller_index != maps_wave_[ik].g_miller_index) {
+            throw std::invalid_argument(
+                "prepare_box_cache: 加密网格本地行序与粗网格不一致（无法零重分布喂 FFT）");
+        }
+    }
+    const std::size_t slab_count = part_ref.nplane_local * nx_r * ny_r;
+    const std::size_t stick_count = part_ref.ns_local * nz_r;
+    const std::size_t scratch_count = fft_transpose_scratch_count(part_ref, nz_r);
+    Buffer<Complex> slab(slab_count);
+    Buffer<Complex> stick(stick_count);
+    Buffer<Complex> send(scratch_count);
+    Buffer<Complex> recv(scratch_count);
+    Buffer<fftw_plan> plans(FFT_PLAN_COUNT);
+    make_fft_plans(nx_r, ny_r, nz_r, part_ref.nplane_local, part_ref.ns_local, slab, stick, plans);
+    // 提交（全部成功后才换槽；旧 plan 先销毁再换缓冲）。
+    destroy_fft_plans(plans_refined_);
+    part_refined_ = std::move(part_ref);
+    maps_refined_ = std::move(maps_ref);
+    stick_columns_refined_ = std::move(columns_ref);
+    slab_work_refined_ = std::move(slab);
+    stick_work_refined_ = std::move(stick);
+    send_buf_refined_ = std::move(send);
+    recv_buf_refined_ = std::move(recv);
+    plans_refined_ = std::move(plans);
+    refined_fft_refine_ = refine;
+    refined_fft_bytes_ =
+        static_cast<std::uint64_t>((slab_count + stick_count + 2U * scratch_count) * sizeof(Complex) +
+                                   FFT_PLAN_COUNT * sizeof(fftw_plan));
+    refined_fft_ready_ = true;
+    refined_fft_build_count_ += 1U;
+}
+
+bool CpuCalculationContext::refined_fft_ready() const noexcept {
+    return refined_fft_ready_;
+}
+
+std::size_t CpuCalculationContext::refined_fft_refine() const noexcept {
+    return refined_fft_refine_;
+}
+
+std::uint64_t CpuCalculationContext::refined_fft_build_count() const noexcept {
+    return refined_fft_build_count_;
+}
+
+std::uint64_t CpuCalculationContext::refined_fft_bytes() const noexcept {
+    return refined_fft_bytes_;
+}
+
+const FftGridRankPartition& CpuCalculationContext::partition_refined() const noexcept {
+    assert(refined_fft_ready_ && "partition_refined 须先建立加密网格 FFT 槽");
+    return part_refined_;
+}
+
+const PlanewaveParallelMapping& CpuCalculationContext::map_refined(std::size_t ik) const noexcept {
+    assert(refined_fft_ready_ && ik < maps_refined_.size() && "map_refined 下标越界或槽未就绪");
+    return maps_refined_[ik];
+}
+
+std::span<const Int> CpuCalculationContext::stick_columns_refined() const noexcept {
+    return std::span<const Int>(stick_columns_refined_.data(), stick_columns_refined_.size());
+}
+
+Buffer<Complex>& CpuCalculationContext::slab_work_refined() noexcept {
+    assert(refined_fft_ready_ && "slab_work_refined 须先建立加密网格 FFT 槽");
+    return slab_work_refined_;
+}
+
+Buffer<Complex>& CpuCalculationContext::stick_work_refined() noexcept {
+    assert(refined_fft_ready_ && "stick_work_refined 须先建立加密网格 FFT 槽");
+    return stick_work_refined_;
+}
+
+Buffer<Complex>& CpuCalculationContext::send_buf_refined() noexcept {
+    assert(refined_fft_ready_ && "send_buf_refined 须先建立加密网格 FFT 槽");
+    return send_buf_refined_;
+}
+
+Buffer<Complex>& CpuCalculationContext::recv_buf_refined() noexcept {
+    assert(refined_fft_ready_ && "recv_buf_refined 须先建立加密网格 FFT 槽");
+    return recv_buf_refined_;
+}
+
+const Buffer<fftw_plan>& CpuCalculationContext::plans_refined() const noexcept {
+    assert(refined_fft_ready_ && "plans_refined 须先建立加密网格 FFT 槽");
+    return plans_refined_;
 }
 
 void CpuCalculationContext::upload_grid_to_spherical(
@@ -3152,6 +3459,8 @@ void CpuCalculationContext::clear_box_coupling_tables() noexcept {
     std::vector<std::int64_t>().swap(box_upload_offsets_long_);
     box_grid_refine_ = 1U;
     box_grid_node_aligned_ = false;
+    // wave-22/B6a-3：加密网格 FFT 槽随 S2 表同批作废（计数器单调保留）。
+    invalidate_refined_fft();
 }
 
 std::size_t CpuCalculationContext::box_grid_refine() const noexcept {

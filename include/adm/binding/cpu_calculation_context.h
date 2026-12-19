@@ -613,6 +613,30 @@ public:
     void accumulate_boxes_to_grid(std::span<const std::complex<double>> box_values,
                                   std::size_t nbands, std::span<std::complex<double>> grid_values);
 
+    // ---- wave-22/B6a-3（ADR-0064 D6.3/D6.5）：加密网格（s≥2）分布式 FFT 槽 ----
+    // 仅 `box_grid_refine() > 1` 时在 `prepare_box_cache`（setup 一次）建立：`refine × global` 网格
+    // 的 `FftGridRankPartition` + 每 k `PlanewaveParallelMapping` + 棒表 + 4 槽 FFTW plan +
+    // 工作缓冲。**同一 FFT 核 `adm/fft/fft_kernel.h` 与既有划分/映射构建器在不同网格上的第二套
+    // plan，非第二套 FFT 实现**：映射由全局 G 的 Miller 三元组按 refined 形状取模重建，划分
+    // 经 `build_fft_partition_inherit` 继承粗网格棒 owner（⇒ 每 rank 本地行序与粗网格
+    // `map_wave(ik)` 逐行同序，可直接喂 `fft_g_to_grid`）。
+    // 生命周期：setup/clean（`release_prepared`）、`prepare_boxes`、`prepare_pwproj` 作废；
+    // 几何指纹（box_key）或 s 变更时在 `prepare_box_cache` 重建；key 相同重入不重建
+    // （build_count 不变）。`refined_fft_bytes()` 如实记录本 rank 驻留工作缓冲 + plan 句柄槽
+    // 字节数（FFTW 内部 plan 对象不透明不计）；s=2 ⇒ 网格点数 8×（`refine³·npt`）。
+    bool refined_fft_ready() const noexcept;
+    std::size_t refined_fft_refine() const noexcept;
+    std::uint64_t refined_fft_build_count() const noexcept;
+    std::uint64_t refined_fft_bytes() const noexcept;
+    const FftGridRankPartition& partition_refined() const noexcept;
+    const PlanewaveParallelMapping& map_refined(std::size_t ik) const noexcept;
+    std::span<const std::int32_t> stick_columns_refined() const noexcept;
+    Buffer<std::complex<double>>& slab_work_refined() noexcept;
+    Buffer<std::complex<double>>& stick_work_refined() noexcept;
+    Buffer<std::complex<double>>& send_buf_refined() noexcept;
+    Buffer<std::complex<double>>& recv_buf_refined() noexcept;
+    const Buffer<fftw_plan>& plans_refined() const noexcept;
+
 private:
     //: 盒局域 FFT/NUFFT 句柄作废（setup/clean/prepare_boxes；计数器保留）。
     void invalidate_box_transforms() noexcept;
@@ -843,6 +867,20 @@ private:
     std::vector<std::uint32_t> box_species_;
     //: 球格点逐物种前缀和（prepare_box_cache 输入的小表副本；球格点未 setup ⇒ 空）。
     std::vector<std::size_t> box_spherical_offsets_;
+    // wave-22/B6a-3：加密网格（s≥2）分布式 FFT 槽（与 S2 表同生命周期；计数器单调保留）。
+    void build_refined_fft_slot(std::size_t refine);
+    void invalidate_refined_fft() noexcept;
+    FftGridRankPartition part_refined_;
+    std::vector<PlanewaveParallelMapping> maps_refined_;
+    std::vector<std::int32_t> stick_columns_refined_;
+    Buffer<std::complex<double>> slab_work_refined_;
+    Buffer<std::complex<double>> stick_work_refined_;
+    Buffer<std::complex<double>> send_buf_refined_;
+    Buffer<std::complex<double>> recv_buf_refined_;
+    bool refined_fft_ready_ = false;
+    std::size_t refined_fft_refine_ = 1U;
+    std::uint64_t refined_fft_build_count_ = 0U;
+    std::uint64_t refined_fft_bytes_ = 0U;
     // wave-22/B2b：长程局域势 G 表槽（prepare_potential 定尺 ng_density；prepare_vloc_lr 填值）。
     Buffer<std::complex<double>> vloc_lr_g_;
     bool vloc_lr_ready_ = false;
@@ -872,6 +910,7 @@ private:
     std::uint64_t psinkr_refresh_count_ = 0U;
     Buffer<fftw_plan> plans_wave_; // 最后声明：析构先于工作缓冲
     Buffer<fftw_plan> plans_density_;
+    Buffer<fftw_plan> plans_refined_; // wave-22/B6a-3：加密网格 plan（先于其工作缓冲析构）
     int n_threads_ = 1;
     bool setup_done_ = false;
     std::size_t nband_ = 0;

@@ -420,6 +420,12 @@ def _build_descriptor(
     stencil_grid_shape = [int(refine) * int(axis) for axis in mesh_shape]
     stencil_grid_npt = int(np.prod(np.asarray(stencil_grid_shape, dtype=np.int64)))
     coupling_cache_bytes = 8 * (total_points + stencil_total)
+    # wave-22/B6a-3：加密网格（s≥2）分布式 FFT 槽的逻辑格点记账（s=1 时未建 ⇒ 0；s≥2 时
+    # 点数/字节 = s³·全局网格点数，如实记录 8× 放大）。本 rank 驻留工作缓冲 + plan 句柄槽的
+    # 精确字节数由驻留侧 `refined_fft_bytes`（threads 绑定额外暴露；MPI 侧为算法通信/工作缓冲
+    # 观测项）给出，不进描述符（描述符须对 threads/mpi 同键可无抓取算出）。
+    refined_fft_npt = int(stencil_grid_npt) if int(refine) > 1 else 0
+    refined_fft_bytes = 16 * refined_fft_npt
     bytes_by_box = [
         8 * (box_rows[index] * point_counts[index] + point_counts[index]
              + 2 * _STENCIL_ENTRIES * point_counts[index])
@@ -454,6 +460,10 @@ def _build_descriptor(
         "stencil_grid_shape": stencil_grid_shape,
         "stencil_grid_npt": int(stencil_grid_npt),
         "stencil_grid_node_aligned": bool(node_aligned),
+        "refined_fft_refine": int(refine),
+        "refined_fft_grid_shape": stencil_grid_shape,
+        "refined_fft_grid_npt": int(refined_fft_npt),
+        "refined_fft_bytes": int(refined_fft_bytes),
         "fields": dict(_FIELDS),
         "box_refine_by_species": list(boxes["box_refine_by_species"]),
     }
@@ -506,6 +516,7 @@ def box_cache_descriptor(session: object) -> dict[str, object]:
         "spherical_point_counts",
         "cache_bytes_by_box",
         "stencil_grid_shape",
+        "refined_fft_grid_shape",
         "box_refine_by_species",
         "spherical_stencil_point_counts",
         "spherical_stencil_point_offsets",

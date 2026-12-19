@@ -1242,6 +1242,16 @@ void expose_binding(py::module_& scope) {
         .def_property_readonly("box_table_build_count",
                                &CpuCalculationContext::box_table_build_count,
                                "S2 表重建计数（每次实际重建 +1）。")
+        // ---- wave-22/B6a-3（ADR-0064 D6.3/D6.5）：加密网格（s≥2）分布式 FFT 槽只读描述 ----
+        .def_property_readonly("refined_fft_ready", &CpuCalculationContext::refined_fft_ready,
+                               "加密网格 FFT 槽是否就绪（仅 box_grid_refine>1 时在 init_box_cache 建）。")
+        .def_property_readonly("refined_fft_refine", &CpuCalculationContext::refined_fft_refine,
+                               "加密网格 FFT 槽的公度倍数 s（未建 ⇒ 1）。")
+        .def_property_readonly("refined_fft_build_count",
+                               &CpuCalculationContext::refined_fft_build_count,
+                               "加密网格 FFT 槽累计构建计数（单调；同值重入不增）。")
+        .def_property_readonly("refined_fft_bytes", &CpuCalculationContext::refined_fft_bytes,
+                               "加密网格 FFT 槽本 rank 驻留工作缓冲 + plan 句柄槽字节数（未建 ⇒ 0）。")
         .def(
             "box_beta_y_uniform",
             [](py::object self) {
