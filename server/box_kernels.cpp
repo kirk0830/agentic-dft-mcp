@@ -94,13 +94,6 @@ void answer_status(std::uint32_t request_op, std::uint32_t status, std::string_v
     reply_payload = encode_reply(request_op, status, {}, message);
 }
 
-void answer_unimplemented(std::uint32_t request_op, std::string_view name,
-                            std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
-    answer_status(request_op, BOX_STATUS_NOT_IMPLEMENTED,
-                  std::string(name) + " 请求校验通过；数值核未实装（骨架期，归 B6a-2/B6b）",
-                  reply_op, reply_payload);
-}
-
 void answer_result(std::uint32_t request_op, std::span<const FieldValue> fields,
                    std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
     reply_op = adm::reply_op(request_op);
@@ -114,6 +107,21 @@ FieldValue complex_array_field(const std::vector<Complex>& values) {
     value.array.dtype_code = DTYPE_COMPLEX128;
     value.array.flags = ARRAY_FLAG_CONTIGUOUS;
     value.array.shape = {1U, static_cast<std::uint64_t>(values.size())};
+    value.array.data.resize(values.size() * sizeof(Complex));
+    if (!values.empty()) {
+        std::memcpy(value.array.data.data(), values.data(), value.array.data.size());
+    }
+    return value;
+}
+
+// 一维复向量数组（wave-22/B6b-1：vloc_lr 回复 `(npt,)`，形状是一维而非 `(1, npt)`）。
+FieldValue complex_vector_field(const std::vector<Complex>& values) {
+    FieldValue value;
+    value.kind = FieldKind::ARRAY;
+    value.present = true;
+    value.array.dtype_code = DTYPE_COMPLEX128;
+    value.array.flags = ARRAY_FLAG_CONTIGUOUS;
+    value.array.shape = {static_cast<std::uint64_t>(values.size())};
     value.array.data.resize(values.size() * sizeof(Complex));
     if (!values.empty()) {
         std::memcpy(value.array.data.data(), values.data(), value.array.data.size());
@@ -891,7 +899,129 @@ std::size_t global_wave_rows(const CpuCalculationContext& context, std::size_t i
     return total;
 }
 
-// ---- 四 op 分派（校验全部通过后统一落 `BOX_STATUS_NOT_IMPLEMENTED`） -----------------------
+// ---- vloc_sr / vloc_lr 两 op 数值段（wave-22/B6b-1；threads 参考数据流 = B5b） -----------
+//
+// vloc_sr（C3 返回耦合）：单带 ψ_G 本地行 → 既有 `fft_g_to_grid`（s=1 wave 槽 / s≥2 加密网格槽）
+// → 既有 B4 上盒原语（节点对齐 gather / 非节点 U3）→ × B2a v_sr 盒表（`box_short_values`）→
+// 仅计划槽 owned 盒的乘值经 B4 `accumulate_boxes_to_grid`（s=1 选择阵快路径）累加进本 rank
+// 零 C-order 网格 → 全 rank `allreduce` 求和得全局 C-order 场（O(npt)，s≥2 为 s³·npt）→
+// 既有分布式 `fft_grid_to_g` 取本 rank 球内行 → `assemble_wave_reply` 全秩归并为规范行序。
+// vloc_lr：驻留 `vloc_lr_g`（B2b，已含 1/Ω 归一化）本地 density 行 → 按 `map_density` 的 Miller
+// 三元组重算 C-order 下标（与线程轨 `density_g_rows` 同式）→ 全 rank `allreduce`（各下标唯一
+// 贡献者 ⇒ 逐位不因 rank 数变）→ 回复 `(npt,)` 复数组。零 FFT、零 ψ 依赖。
+
+// C-order 全网格（x 外层、z 最快）→ 本 rank FFTW slab（[iz][iy][ix]，iz 为本 rank z 层）。
+std::vector<Complex> local_slab_from_grid(const FftGridRankPartition& part, std::size_t ngrid_x,
+                                          std::size_t ngrid_y, std::size_t ngrid_z,
+                                          const std::vector<Complex>& grid) {
+    const std::size_t plane_base = part.plane_start[part.irank];
+    std::vector<Complex> slab(part.nplane_local * ngrid_x * ngrid_y, Complex{});
+    for (std::size_t local_z = 0; local_z < part.nplane_local; ++local_z) {
+        const std::size_t global_z = plane_base + local_z;
+        for (std::size_t index_y = 0; index_y < ngrid_y; ++index_y) {
+            for (std::size_t index_x = 0; index_x < ngrid_x; ++index_x) {
+                slab[(local_z * ngrid_y + index_y) * ngrid_x + index_x] =
+                    grid[(index_x * ngrid_y + index_y) * ngrid_z + global_z];
+            }
+        }
+    }
+    return slab;
+}
+
+std::vector<Complex> vloc_sr_apply(CpuCalculationContext& context, std::size_t ik,
+                                   const std::vector<Complex>& local_wave, Check& check) {
+    const std::vector<Complex> grid = assemble_stencil_grid(context, ik, local_wave);
+    const std::span<const std::size_t> offsets = context.box_grid_offsets();
+    const std::size_t total_points = offsets.back();
+    const std::span<const double> short_table = context.box_short_values();
+    if (short_table.size() != total_points) {
+        record_failure(check, HOT_STATUS_NOT_READY,
+                       "BOX_VLOC_SR 的 v_sr 盒表长与盒点偏移不符（须重跑 init_box_cache）");
+        return {};
+    }
+    std::vector<Complex> psi_boxes(total_points, Complex{});
+    if (context.box_grid_node_aligned()) {
+        context.gather_boxes_from_grid(grid, 1U, psi_boxes);
+    } else {
+        context.upload_boxes_from_grid(grid, 1U, psi_boxes);
+    }
+    // 只乘 owned 盒（计划槽消费入口；非 owned 项恒 0 ⇒ allreduce 后与全量累加一致）。
+    const auto range = context.owned_box_range(static_cast<std::size_t>(context.comm().rank()));
+    std::vector<Complex> box_values(total_points, Complex{});
+    for (std::size_t box = range.first; box < range.second; ++box) {
+        for (std::size_t point = offsets[box]; point < offsets[box + 1U]; ++point) {
+            box_values[point] = psi_boxes[point] * short_table[point];
+        }
+    }
+    const std::size_t refine = context.box_grid_refine();
+    const std::size_t ngrid_x = refine * context.ngrid_x();
+    const std::size_t ngrid_y = refine * context.ngrid_y();
+    const std::size_t ngrid_z = refine * context.ngrid_z();
+    const std::size_t stencil_npt = ngrid_x * ngrid_y * ngrid_z;
+    std::vector<Complex> local_grid(stencil_npt, Complex{});
+    context.accumulate_boxes_to_grid(box_values, 1U, local_grid);
+    std::vector<Complex> full_grid(stencil_npt, Complex{});
+    if (context.comm().size() == 1) {
+        full_grid = std::move(local_grid);
+    } else {
+        allreduce(context.comm(), local_grid.data(), full_grid.data(), stencil_npt);
+    }
+    const FftGridRankPartition& part =
+        refine > 1U ? context.partition_refined() : context.partition_wave();
+    const PlanewaveParallelMapping& map =
+        refine > 1U ? context.map_refined(ik) : context.map_wave(ik);
+    const std::span<const std::int32_t> sticks =
+        refine > 1U ? context.stick_columns_refined() : context.stick_columns_wave();
+    Buffer<Complex>& slab_work =
+        refine > 1U ? context.slab_work_refined() : context.slab_work();
+    Buffer<Complex>& stick_work =
+        refine > 1U ? context.stick_work_refined() : context.stick_work_wave();
+    Buffer<Complex>& send_buf = refine > 1U ? context.send_buf_refined() : context.send_buf();
+    Buffer<Complex>& recv_buf = refine > 1U ? context.recv_buf_refined() : context.recv_buf();
+    const Buffer<fftw_plan>& plans = refine > 1U ? context.plans_refined() : context.plans_wave();
+    std::vector<Complex> slab = local_slab_from_grid(part, ngrid_x, ngrid_y, ngrid_z, full_grid);
+    std::vector<Complex> field_g(map.ngmax, Complex{});
+    fft_grid_to_g(context.comm(), part, map, ngrid_x, ngrid_y, ngrid_z, sticks, slab, field_g,
+                  slab_work, stick_work, send_buf, recv_buf, plans);
+    return field_g;
+}
+
+std::vector<Complex> vloc_lr_extract(CpuCalculationContext& context, Check& check) {
+    const std::span<const Complex> table = context.vloc_lr_g();
+    const PlanewaveParallelMapping& map = context.map_density();
+    const std::size_t ng = table.size();
+    if (map.nk != 1U || map.ng_per_k.size() != 1U || map.ng_per_k[0] != ng ||
+        map.g_miller_index.size() != 3U * ng) {
+        record_failure(check, HOT_STATUS_NOT_READY,
+                       "BOX_VLOC_LR 的密度映射与驻留 vloc_lr_g 不一致（须重跑 setup 链）");
+        return {};
+    }
+    const std::size_t ngrid_x = context.ngrid_x();
+    const std::size_t ngrid_y = context.ngrid_y();
+    const std::size_t ngrid_z = context.ngrid_z();
+    const std::size_t npt = ngrid_x * ngrid_y * ngrid_z;
+    const auto mod = [](std::int32_t value, std::size_t modulus) {
+        const auto base = static_cast<long long>(modulus);
+        const long long reduced = static_cast<long long>(value) % base;
+        return static_cast<std::size_t>(reduced < 0 ? reduced + base : reduced);
+    };
+    std::vector<Complex> local(npt, Complex{});
+    for (std::size_t row = 0; row < ng; ++row) {
+        const std::size_t index_x = mod(map.g_miller_index[3U * row], ngrid_x);
+        const std::size_t index_y = mod(map.g_miller_index[3U * row + 1U], ngrid_y);
+        const std::size_t index_z = mod(map.g_miller_index[3U * row + 2U], ngrid_z);
+        local[(index_x * ngrid_y + index_y) * ngrid_z + index_z] = table[row];
+    }
+    std::vector<Complex> full(npt, Complex{});
+    if (context.comm().size() == 1) {
+        full = std::move(local);
+    } else {
+        allreduce(context.comm(), local.data(), full.data(), npt);
+    }
+    return full;
+}
+
+// ---- 四 op 分派（校验全部通过后按 op 实装数值段） ------------------------------------------
 
 void dispatch_vloc_sr(CpuCalculationContext& context, std::span<const FieldValue> fields,
                       std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
@@ -919,7 +1049,31 @@ void dispatch_vloc_sr(CpuCalculationContext& context, std::span<const FieldValue
         answer_status(OP_BOX_VLOC_SR, check.status, check.message, reply_op, reply_payload);
         return;
     }
-    answer_unimplemented(OP_BOX_VLOC_SR, "BOX_VLOC_SR", reply_op, reply_payload);
+    if (context.box_grid_refine() > 1U && !context.refined_fft_ready()) {
+        answer_status(OP_BOX_VLOC_SR, HOT_STATUS_NOT_READY,
+                      "BOX_VLOC_SR 的加密网格 FFT 槽未建立（s=" +
+                          std::to_string(context.box_grid_refine()) +
+                          "；须重跑 init_box_cache 建立 refine×global 网格 plan/划分/映射）",
+                      reply_op, reply_payload);
+        return;
+    }
+    try {
+        const std::size_t wave_ik = static_cast<std::size_t>(ik);
+        const std::vector<Complex> local_wave =
+            decode_local_wave(context, wave_ik, block, "BOX_VLOC_SR batch");
+        const std::vector<Complex> field_g = vloc_sr_apply(context, wave_ik, local_wave, check);
+        if (!passed(check)) {
+            answer_status(OP_BOX_VLOC_SR, check.status, check.message, reply_op, reply_payload);
+            return;
+        }
+        const std::vector<Complex> reply_values = assemble_wave_reply(context, wave_ik, field_g);
+        const std::array<FieldValue, 1> reply_fields{complex_array_field(reply_values)};
+        answer_result(OP_BOX_VLOC_SR, reply_fields, reply_op, reply_payload);
+    } catch (const std::invalid_argument& error) {
+        answer_status(OP_BOX_VLOC_SR, HOT_STATUS_BAD_REQUEST,
+                      std::string("BOX_VLOC_SR 数值段拒绝：") + error.what(), reply_op,
+                      reply_payload);
+    }
 }
 
 void dispatch_vloc_lr(CpuCalculationContext& context, std::span<const FieldValue> fields,
@@ -946,7 +1100,19 @@ void dispatch_vloc_lr(CpuCalculationContext& context, std::span<const FieldValue
         answer_status(OP_BOX_VLOC_LR, check.status, check.message, reply_op, reply_payload);
         return;
     }
-    answer_unimplemented(OP_BOX_VLOC_LR, "BOX_VLOC_LR", reply_op, reply_payload);
+    try {
+        const std::vector<Complex> full_grid = vloc_lr_extract(context, check);
+        if (!passed(check)) {
+            answer_status(OP_BOX_VLOC_LR, check.status, check.message, reply_op, reply_payload);
+            return;
+        }
+        const std::array<FieldValue, 1> reply_fields{complex_vector_field(full_grid)};
+        answer_result(OP_BOX_VLOC_LR, reply_fields, reply_op, reply_payload);
+    } catch (const std::invalid_argument& error) {
+        answer_status(OP_BOX_VLOC_LR, HOT_STATUS_BAD_REQUEST,
+                      std::string("BOX_VLOC_LR 数值段拒绝：") + error.what(), reply_op,
+                      reply_payload);
+    }
 }
 
 void dispatch_kb(CpuCalculationContext& context, std::uint32_t request_op,

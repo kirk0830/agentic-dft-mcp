@@ -19,11 +19,13 @@
 // schema、不 bump RPC_VERSION**）：回复 = 一个大数组（`BOX_ACT_REPLY`）；`status != 0` 时按既有
 // 回复信封回 `[status][message]`（不带结果字段）。
 //
-// ── 骨架期语义（wave-22/B6a-1b）──────────────────────────────────────────────────────────
-// 本卡只重建**入口 + 请求校验 + 状态码 + 回复装配骨架**；四个 op 在全部校验通过后一律显式落
-// `BOX_STATUS_NOT_IMPLEMENTED`（0x0102，"数值核未实装"），数值实现归 B6a-2（kb handler）/
-// B6b（vloc handler）。骨架期所有几何/计划/物种表**只读驻留 context**（ADR-0063 D2：零几何
-// fetch、零客户端二次下推），并通过 RPC 计量见证零 `FETCH_FIELD`/零几何 `PUSH_FIELD`。
+// ── 实现分期 ───────────────────────────────────────────────────────────────────────────
+// wave-22/B6a-1b 建**入口 + 请求校验 + 状态码 + 回复装配骨架**；数值段分期实装：
+//   B6a-2 → KB_UNIFORM / KB_SPHERICAL；B6a-3 → 加密网格 FFT 槽（s≥2，kb 与 vloc 共用）；
+//   B6b-1 → VLOC_SR（C3 返回耦合：ψ 上盒 → ×v_sr 盒表 → owned 盒累加 → 全局网格 allreduce
+//   → 既有分布式 fft_grid_to_g → 球内行回复）与 VLOC_LR（驻留 vloc_lr_g → C-order 全网格
+//   回复；零 FFT、零 ψ 依赖）。全部几何/计划/物种/缓存表**只读驻留 context**（ADR-0063 D2：
+//   零几何 fetch、零客户端二次下推），并通过 RPC 计量见证零 `FETCH_FIELD`/零几何 `PUSH_FIELD`。
 //
 // ── 状态码（沿用 `dispatch_hot.h` 的 M2c 冻结带：与内核枚举值域 0..6 不相交）──────────────
 //   `0`                            成功（骨架期不产生）
