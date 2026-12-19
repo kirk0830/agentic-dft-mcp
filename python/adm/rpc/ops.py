@@ -53,11 +53,10 @@ OP_PREPARE_KB_PWPROJ = 0x010A
 #: ``PUSH_FIELD(FIELD_MASK_RADIAL, kappa)`` 下行（无独立 push op）。
 OP_PREPARE_MASK_RADIAL = 0x0130
 #: wave-21/E3（ADR-0062 K3）：小盒几何驻留槽备料（``prepare_boxes``）。
-#: payload = ``nbox`` u32 + ``box_offsets`` int64 一维（长 nbox+1 前缀和）+ ``nimage`` u32。
-#: 守卫 = SETUP；内容由 ``PUSH_FIELD(FIELD_BOX_*, ik=-1)`` 四张场下行（无独立 push op）。
-#: 〔wave-22/B1 扩展（ADR-0064 D2）：payload 追加第 4 字段 ``box_grid_offsets`` int64 一维
-#: （长 nbox+1，盒自有格点 ``prod(n_a)`` 前缀和），为盒自有格点五张场定尺；wire 纯追加、不 bump
-#: ``VERSION``（沿 25e-1a / wave-21 纯追加先例，同 commit 双端构建保证兼容）。〕
+#: 守卫 = SETUP；内容由 ``PUSH_FIELD(FIELD_BOX_*, ik=-1)`` 五张盒自有格点场下行（无独立 push op）。
+#: 〔wave-22/B5-del（ADR-0064 D6.5）：payload 缩为 ``nbox`` u32 + ``box_grid_offsets`` int64 一维
+#: （长 nbox+1，盒自有格点 ``prod(n_a)`` 前缀和）——旧全局子集几何的 offsets/nimage 两槽随四场
+#: 退役删去；不 bump ``VERSION``（本地分支无外部消费方）。〕
 OP_PREPARE_BOXES = 0x0131
 #: wave-21/E4（ADR-0062 K2）：球格点求积表驻留槽备料（``prepare_box_spherical``）。
 #: payload = ``points`` f64 一维（(npoint,3) 展平）+ ``weights`` f64 一维（(npoint,)）。
@@ -163,8 +162,8 @@ READY_PWPROJ = 1 << 7
 READY_BOXES = 1 << 8
 #: 球格点求积表槽（``prepare_box_spherical``）就绪位（wave-21/E4 纯追加：位宽不变、schema 不变）。
 READY_BOX_SPHERICAL = 1 << 9
-#: 小盒通信计划两张场都 PUSH 后的就绪位（wave-21/W5 纯追加：位宽不变、schema 不变）。
-READY_BOX_PLAN = 1 << 10
+#: 〔wave-22/B5-del 退休，位不复用〕1 << 10 = 旧全局子集盒通信计划两张场都 PUSH 后的就绪位
+#: （wave-21/W5；计划随 legacy 全局下标退役）。
 #: S1/S2 盒缓存表都就绪（``OP_PREPARE_BOX_CACHE`` 之后；wave-22/B2a 纯追加）。
 READY_BOX_CACHE = 1 << 11
 #: 长程局域势 G 表就绪（``OP_PREPARE_VLOC_LR`` 之后；wave-22/B2b 纯追加）。
@@ -227,23 +226,17 @@ FIELD_KB_C_BLOCK = 0x002D
 #: 长 ``mask_sizes[kappa]``；各 rank 同值）。下行/读回都走通用数据平面的 ``PUSH_FIELD`` /
 #: ``FETCH_FIELD``（无独立 push op）。
 FIELD_MASK_RADIAL = 0x0030
-#: wave-21/E3（ADR-0062 K3）：小盒几何四张大数组（f64；无索引槽 ``ik = -1``；各 rank 同值）。
-#: ``FIELD_BOX_GRID_INDICES``（展平格点下标，f64 精确保存）/ ``FIELD_BOX_QUADRATURE_WEIGHTS`` /
-#: ``FIELD_BOX_PERIODIC_IMAGES``（逐盒周期镜像展平，3 的倍数）/ ``FIELD_BOX_MASK``。
-FIELD_BOX_GRID_INDICES = 0x0031
-FIELD_BOX_QUADRATURE_WEIGHTS = 0x0032
-FIELD_BOX_PERIODIC_IMAGES = 0x0033
-FIELD_BOX_MASK = 0x0034
+#: 〔wave-22/B5-del 退休，id 不复用〕0x0031..0x0034 = wave-21/E3 的旧全局子集盒几何四场
+#: （全局展平下标 / 均匀求积权重 / 周期镜像偏移 / 盒格点 mask 采样，f64、无索引槽）。场本体与
+#: 消费方随 B5-del 退役；盒自有格点五场见下（0x0039..0x003D）。
 #: wave-21/E4（ADR-0062 K2）：球格点求积两表（f64；无索引槽 ``ik = -1``；各 rank 同值）。
 #: ``FIELD_BOX_SPHERICAL_POINTS`` = (npoint_sph, 3) 展平（相对原子中心，Bohr）/
 #: ``FIELD_BOX_SPHERICAL_WEIGHTS`` = (npoint_sph,) 含 r² 体积元与 Jacobian（Bohr³）。
 FIELD_BOX_SPHERICAL_POINTS = 0x0035
 FIELD_BOX_SPHERICAL_WEIGHTS = 0x0036
-#: wave-21/W5（ADR-0063 D2）：盒通信计划两张全局表（f64 精确保存整数语义；无索引槽 ``ik = -1``；
-#: 各 rank 同值）。计划由既有 Python ``build_box_communication_plan`` 单一实现构建，setup 期一次
-#: 下推；``OP_PREPARE_BOXES`` 定尺后走通用 ``PUSH_FIELD``（两张都写后 ``READY_BOX_PLAN`` 置位）。
-FIELD_BOX_PLAN_OWNER = 0x0037
-FIELD_BOX_PLAN_OFFSET = 0x0038
+#: 〔wave-22/B5-del 退休，id 不复用〕0x0037 / 0x0038 = wave-21/W5 的旧全局子集盒通信计划两张
+#: 全局表（逐盒点 slab owner rank / owner slab 内局部偏移，f64 精确保存整数语义）。计划随
+#: legacy 全局下标退役；B6 重建新计划语义（盒→rank 分派 + 上盒路由表）。
 #: wave-22/B1（ADR-0064 D2/D6.3）：盒自有格点五场（f64；无索引槽 ``ik = -1``；各 rank 同值）。
 #: ``FIELD_BOX_GRID_ORIGIN`` / ``FIELD_BOX_GRID_SPACING`` = (nbox, 3) 展平（Bohr）；
 #: ``FIELD_BOX_GRID_SHAPE`` = (nbox, 3) 展平（f64 精确保存整数语义 n_a，E3 口径）；
@@ -311,9 +304,9 @@ REQUEST_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_PREPARE_KB_PWPROJ: (ARRAY,),
     # wave-18/B1：mask 径向表槽备料（nspecies + 逐物种 1 元素 int32 ragged）。
     OP_PREPARE_MASK_RADIAL: (U32, RAGGED),
-    # wave-21/E3 小盒几何槽备料（nbox + int64 前缀和 box_offsets + nimage）；
-    # wave-22/B1 扩展：追加盒自有格点 box_grid_offsets int64 前缀和（wire 纯追加不 bump VERSION）。
-    OP_PREPARE_BOXES: (U32, ARRAY, U32, ARRAY),
+    # wave-21/E3 小盒几何槽备料；wave-22/B5-del 缩 schema：nbox + 盒自有格点 box_grid_offsets
+    # int64 前缀和（旧全局子集几何的 offsets/nimage 两槽随四场退役；不 bump VERSION）。
+    OP_PREPARE_BOXES: (U32, ARRAY),
     # wave-21/E4：球格点求积表备料（points (npoint,3) 展平 + weights (npoint,)）。
     OP_PREPARE_BOX_SPHERICAL: (ARRAY, ARRAY),
     # wave-22/B2a：S1/S2 盒缓存表驻留侧构建（box_species + rc + spherical_offsets +

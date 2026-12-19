@@ -312,7 +312,7 @@ def calc_local_grid_mask(
 ) -> tuple[NDArray[np.float64], ...]:
     """把径向 mask 表插值到各盒**自有格点**（同一三次样条与 ``r ≤ rc`` 截断口径）。
 
-    与 :func:`adm.scf.atom_box.calc_mask_values` 共用同一径向表（:func:`build_mask`）、同一
+    与 :func:`adm.scf.atom_box.build_mask` 共用同一径向表、同一
     样条边界条件与同一 ``np.where(r ≤ rc, spline(r), 0)`` 截断——**禁第二套 mask 径向实现**；
     差别只在采样点集（自有格点半径 ``|r_p − τ_a|``，C-order z 最快，而不是旧全局子集下标）。
 
@@ -341,6 +341,6 @@ def calc_local_grid_mask(
     sampled: list[NDArray[np.float64]] = []
     for grid in grids:
         radii = np.linalg.norm(_local_deltas(grid), axis=1)
-        # m(r > rc) 严格为 0：对表外推段显式兜底（与 calc_mask_values 同口径）。
+        # m(r > rc) 严格为 0：对表外推段显式兜底（同一截断口径）。
         sampled.append(np.where(radii <= grid.rc, spline.evaluate(radii), 0.0))
     return tuple(sampled)

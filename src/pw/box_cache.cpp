@@ -63,8 +63,8 @@ CubicSpline1D build_beta_radial_spline(std::span<const double> nodes,
         }
         // 首点 r[0] = 0：l'Hôpital β(0) = lim f/r = f'(0)。复用 CubicSpline1D 端点线性外推
         // 语义（x < 首节点：f(x) = f(0) + f'(0)·x），x = −1 得 f'(0) = f(0) − f(−1)。
-        // 与 Python `atom_box._species_splines` / `server/box_kernels.cpp::build_species_spline`
-        // 逐式同口径（R7 双轨修复；本函数是 C++ 侧唯一实现）。
+        // R7 双轨修复口径（l'Hôpital 首点 = 表三次样条在 r=0 的导数；本函数是 C++ 侧唯一实现，
+        // Python 侧同一口径在 `adm.scf.box_local_grid` / 样条句柄构建处）。
         const CubicSpline1D table_spline(nodes, table, SplineBoundary::NOT_A_KNOT);
         channel_values[channel][0] = table[0] - table_spline.evaluate(-1.0);
         for (std::size_t node = 1U; node < node_count; ++node) {

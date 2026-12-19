@@ -8,7 +8,6 @@
   （∫r²e^{−r}dr 解析；1D 权重和 vs R 的系统偏差按文档 atol=1e-5 断言）。
 - Lebedev：Σw=4π、单位向量、(1/2π/3) 矩；scipy (3, m) 布局转置（m, 3）由形状与矩验证。
 - 球面合成：r² 在组合层乘（体积、∫r²dV、∫x²dV 解析值）。
-- 均匀盒格点：消费既有 AtomBox（build_atom_boxes），只做坐标解码；权重 = ΔV。
 - integrate_boxes：复场手算小例（共轭第一参数）、实场、以及格点构造 + 核端到端积分。
 """
 
@@ -18,10 +17,8 @@ import numpy as np
 import pytest
 
 import adm
-from adm.scf.atom_box import build_atom_boxes
 from adm.scf.quadrature import (
     _fejer_rule,
-    build_box_grids,
     build_lebedev_grid,
     build_radial_grid,
     build_spherical_grid,
@@ -127,46 +124,6 @@ def test_spherical_grid_volume_and_moments_with_r_squared_in_composition():
     assert abs(float(np.sum(radius_sq * weights)) - r2_exact) / r2_exact < 1e-12
     x2_exact = 4.0 * np.pi * outer_radius**5 / 15.0
     assert abs(float(np.sum(points[:, 0] ** 2 * weights)) - x2_exact) / x2_exact < 1e-12
-
-
-def test_box_grids_consume_atom_box_and_decode_coordinates():
-    positions = np.array([[2.0, 2.0, 2.0], [0.5, 0.5, 0.5]], dtype=np.float64)
-    mesh_shape = (8, 8, 8)
-    mesh_spacing = (0.5, 0.5, 0.5)
-    boxes = build_atom_boxes(
-        positions,
-        np.array([1.2], dtype=np.float64),
-        np.array([0, 0]),
-        mesh_shape,
-        mesh_spacing,
-        (4.0, 4.0, 4.0),
-    )
-    points_by_box, weights_by_box = build_box_grids(boxes, mesh_shape, mesh_spacing)
-    assert len(points_by_box) == len(weights_by_box) == len(boxes) == 2
-    nx, ny, nz = mesh_shape
-    for box, points, weights in zip(boxes, points_by_box, weights_by_box, strict=True):
-        assert points.shape == (box.grid_indices.size, 3)
-        assert weights.shape == (box.grid_indices.size,)
-        assert points.flags.c_contiguous and weights.flags.c_contiguous
-        assert np.allclose(weights, 0.125, rtol=0.0, atol=0.0)  # ΔV = dx·dy·dz
-        # 坐标解码与全局 C-order 展平下标互逆（z 最快）。
-        indices = np.asarray(box.grid_indices, dtype=np.int64)
-        index_x = indices // (ny * nz)
-        index_y = (indices // nz) % ny
-        index_z = indices % nz
-        assert np.allclose(points[:, 0], index_x * mesh_spacing[0], rtol=0.0, atol=0.0)
-        assert np.allclose(points[:, 1], index_y * mesh_spacing[1], rtol=0.0, atol=0.0)
-        assert np.allclose(points[:, 2], index_z * mesh_spacing[2], rtol=0.0, atol=0.0)
-    assert build_box_grids([], mesh_shape, mesh_spacing) == ([], [])
-
-
-def test_box_grids_reject_bad_inputs():
-    with pytest.raises(ValueError):
-        build_box_grids([], (0, 4, 4), (1.0, 1.0, 1.0))
-    with pytest.raises(ValueError):
-        build_box_grids([], (4, 4, 4), (1.0, -1.0, 1.0))
-    with pytest.raises(TypeError):
-        build_box_grids(["not-a-box"], (4, 4, 4), (1.0, 1.0, 1.0))  # type: ignore[list-item]
 
 
 def _quadrature_handle():
@@ -302,18 +259,3 @@ def test_integrate_boxes_consumes_built_grids_end_to_end():
     volume = 4.0 * np.pi * outer_radius**3 / 3.0
     assert result.dtype == np.complex128
     assert abs(result[0] - volume) < 1e-10 * volume
-
-    # 均匀盒网格：逐盒 ∫1 dV = npts·ΔV。
-    boxes = build_atom_boxes(
-        np.array([[2.0, 2.0, 2.0]]),
-        np.array([1.2]),
-        np.array([0]),
-        (8, 8, 8),
-        (0.5, 0.5, 0.5),
-        (4.0, 4.0, 4.0),
-    )
-    box_points, box_weights = build_box_grids(boxes, (8, 8, 8), (0.5, 0.5, 0.5))
-    box_ones = [np.ones(item.shape[0], dtype=np.float64) for item in box_weights]
-    box_result = integrate_boxes(quadrature, box_points, box_weights, box_ones, box_ones)
-    assert box_result.shape == (1,) and box_result.dtype == np.float64
-    assert abs(box_result[0] - boxes[0].grid_indices.size * 0.125) < 1e-12

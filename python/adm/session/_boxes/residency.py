@@ -1,9 +1,9 @@
 """小盒几何驻留原语（``allocate_boxes`` / 守卫 / 读写访问）：盒几何统一 owner。
 
-**一句话**：setup 期在 Python 构造盒几何（legacy 全局子集四表 + 新盒自有格点五表，见
+**一句话**：setup 期在 Python 构造盒几何（盒自有格点五表，见
 :mod:`adm.session._boxes.geometry`），**一次性下推**各轨驻留槽；Python / 表达式侧只留
-**描述符**（plain dict：nbox、每盒 npts、rc、positions 与格点声明指纹、字段名/句柄）。agent 经
-既有 ``inspect_field`` / ``push_field`` 显式读写盒数组（本模块不新造数据面）。
+**描述符**（plain dict：nbox、rc、positions 与格点声明指纹、自有格点标量元数据、字段名）。
+agent 经既有 ``inspect_field`` / ``push_field`` 显式读写盒数组（本模块不新造数据面）。
 
 **各轨驻留 owner**（ADR-0056 §3.1 既定 setup 一次性下推例外 + 默认消费）：
 
@@ -12,9 +12,7 @@
   视图（act 消费驻留 span，零搬运）。
 - **mpi**：计算服务器经既有 Field wire（``OP_PREPARE_BOXES`` 定尺 + ``FIELD_BOX_*`` 的
   ``PUSH_FIELD`` 下行，replicated 分段）；客户端访问器经 ``FETCH_FIELD`` 归并快照（显式数据面；
-  默认 act 由 W5 server 侧盒 act 核直读驻留槽）。**盒通信计划**（wave-21/W5）同址 setup 期一次
-  下推：既有 Python ``build_box_communication_plan`` 单一实现构建 → 两张 ``FIELD_BOX_PLAN_*``
-  ``PUSH_FIELD``（逐点 npoint 规模、rank 无关；两场都写后 ``READY_BOX_PLAN`` 置位）。
+  默认 act 由 W6 server 侧重接线直读驻留槽）。
 - **gpu**：declare-unsupported 显式拒绝（ADR-0060 D11 默认项；CuPy 后置）。
 
 **指纹失效（D10，无布尔 stale 旗标）**：槽存构建时的 ``positions_fingerprint`` 与
@@ -24,12 +22,9 @@ mesh_shape)）；任一变化 ⇒ 任何消费入口（:func:`require_boxes` / `
 重新 ``allocate_boxes``；禁静默重建。clean / 重 setup 由既有就绪位（C++ ``boxes_ready`` / wire
 ``READY_BOXES``）作废槽与描述符。
 
-**通信计划过期守卫（wave-21/W5b）**：MPI 轨的盒通信计划两表在 setup 期按当时
-``box_grid_indices`` 一次性构建下推（C++ 侧禁第二套推导 ⇒ server 无法自行检测几何漂移）。
-客户端记账两份 ``box_grid_indices`` 指纹：计划指纹（``allocate_boxes`` 下推时）与当前指纹
-（``push_box_grid_indices`` 成功写回后刷新）；两者不符 ⇒ :func:`require_boxes` 显式
-``RuntimeError`` 指路重新 ``allocate_boxes``（禁静默消费过期计划）。同值抖动不改指纹（不误报）；
-threads 轨无计划表（act 每次读驻留表），不设该守卫。
+〔wave-22/B5-del（ADR-0064 D6.5）：旧全局子集几何四场与旧盒通信计划（wave-21/W5b 计划指纹
+过期守卫、计划两表下推、``resident_boxes`` 的旧数组读取）随其退役删去；盒通信计划新语义（盒→
+rank 分派 + 上盒路由表）归 B6 重建。〕
 
 **球格点 setup（wave-21/E4）**：``allocate_boxes(..., spherical_radial_order=,
 spherical_angular_order=)`` 在 setup 期用 W3 :func:`adm.scf.quadrature.build_spherical_grid`
@@ -49,10 +44,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from .geometry import (
-    _FIELD_OF,
     _LOCAL_FIELD_OF,
     _VECTOR_FIELDS,
-    _array_fingerprint,
     _build_geometry,
     _build_spherical,
     _current_positions,
@@ -77,11 +70,6 @@ __all__ = [
 
 #: 会话实现对象上的描述符槽名（Python 小元数据；大数组在驻留侧）。
 _DESCRIPTOR_ATTR = "_boxes_descriptor"
-
-#: 盒通信计划构建时的 ``box_grid_indices`` 指纹键（MPI 轨 setup 期下推时记录）。
-_PLAN_FINGERPRINT_KEY = "plan_grid_indices_fingerprint"
-#: 当前驻留 ``box_grid_indices`` 表的指纹键（写点成功刷新；与计划指纹比对判过期）。
-_GRID_FINGERPRINT_KEY = "grid_indices_fingerprint"
 
 
 def _owner(session: object) -> object:
@@ -139,9 +127,8 @@ def require_boxes(session: object) -> dict[str, object]:
 
     数据存在性 + 指纹单维分派（D10 无布尔旗标）：缺槽 ⇒ ``RuntimeError`` 指路
     ``allocate_boxes``；positions 指纹不符 ⇒ ``RuntimeError`` 要求重建；格点声明指纹
-    （positions ‖ rc ‖ eta ‖ refine ‖ margin ‖ 全局 mesh_shape）不符 ⇒ 同上（禁陈旧几何消费）；
-    MPI 轨通信计划指纹与当前 ``box_grid_indices`` 不符 ⇒ ``RuntimeError`` 要求重建。通过时返回
-    描述符。
+    （positions ‖ rc ‖ eta ‖ refine ‖ margin ‖ 全局 mesh_shape）不符 ⇒ 同上（禁陈旧几何消费）。
+    通过时返回描述符。
     """
     owner = _owner(session)
     descriptor = _descriptor_or_error(owner)
@@ -167,13 +154,6 @@ def require_boxes(session: object) -> dict[str, object]:
             "网格任一变化）：请重新调 allocate_boxes(rc_by_species, eta=15.0, "
             "box_refine_by_species=…, box_margin=…) 重建盒几何（禁静默重建/陈旧几何消费）"
         )
-    plan_fingerprint = descriptor.get(_PLAN_FINGERPRINT_KEY)
-    if plan_fingerprint is not None and descriptor.get(_GRID_FINGERPRINT_KEY) != plan_fingerprint:
-        raise RuntimeError(
-            "盒通信计划槽的 box_grid_indices 指纹与当前几何表不符（push_box_grid_indices 改写了"
-            "盒格点下标）：请重新调 allocate_boxes(rc_by_species, eta=15.0) 重建盒几何与计划"
-            "（禁静默消费过期计划）"
-        )
     return descriptor
 
 
@@ -186,7 +166,7 @@ def allocate_boxes(
     box_refine_by_species: object = None,
     box_margin: object = None,
 ) -> None:
-    """构建盒几何（legacy + 盒自有格点）并一次性下推驻留槽（threads / mpi；gpu 显式拒绝）。
+    """构建盒几何（盒自有格点）并一次性下推驻留槽（threads / mpi；gpu 显式拒绝）。
 
     盒自有格点声明（ADR-0064 D2/D6.3，wave-22/B1）：``box_refine_by_species`` 给每物种公度
     整数加密倍数 ``s ≥ 1``（缺省 1；盒格距 ``h = 全局 dx/s``，原点吸附到加密格点、原子居中
@@ -206,7 +186,7 @@ def allocate_boxes(
             "球格点 setup 须同时给 spherical_radial_order 与 spherical_angular_order"
             "（只给一个 = 半 setup，显式拒绝；要启用 box_spherical 策略请两者都给）"
         )
-    descriptor, arrays, boxes = _build_geometry(
+    descriptor, arrays, _boxes = _build_geometry(
         owner, rc_by_species, float(eta), box_refine_by_species, box_margin
     )
     spherical_points = None
@@ -224,22 +204,11 @@ def allocate_boxes(
             "outer_radius": [float(value) for value in radii],
             "fields": {"points": "box_spherical_points", "weights": "box_spherical_weights"},
         }
-    if track == "mpi":
-        # MPI 轨盒通信计划两表就在本轮 setup 下推（由同批几何表构建）：记录计划指纹与当前
-        # 指纹，供 push_box_grid_indices 改写几何后 require_boxes 判过期。
-        plan_fingerprint = _array_fingerprint(arrays["box_grid_indices"])
-        descriptor[_PLAN_FINGERPRINT_KEY] = plan_fingerprint
-        descriptor[_GRID_FINGERPRINT_KEY] = plan_fingerprint
     if track == "threads":
         context = getattr(owner, "_context", None)
         if context is None:
             raise RuntimeError("threads 轨会话缺 CpuCalculationContext（未完成构造？）")
         context.prepare_boxes(
-            np.ascontiguousarray(arrays["box_offsets"], dtype=np.int64),
-            np.ascontiguousarray(arrays["box_grid_indices"], dtype=np.float64),
-            np.ascontiguousarray(arrays["box_quadrature_weights"], dtype=np.float64),
-            np.ascontiguousarray(arrays["box_periodic_images"], dtype=np.float64),
-            np.ascontiguousarray(arrays["box_mask"], dtype=np.float64),
             np.ascontiguousarray(arrays["box_grid_offsets"], dtype=np.int64),
             np.ascontiguousarray(arrays["box_grid_origin"], dtype=np.float64).reshape(-1),
             np.ascontiguousarray(arrays["box_grid_spacing"], dtype=np.float64).reshape(-1),
@@ -253,7 +222,7 @@ def allocate_boxes(
                 np.ascontiguousarray(spherical_weights, dtype=np.float64),
             )
     else:
-        _push_boxes_mpi(owner, descriptor, arrays, boxes)
+        _push_boxes_mpi(owner, descriptor, arrays)
         if spherical_points is not None:
             _push_spherical_mpi(
                 owner,
@@ -265,16 +234,13 @@ def allocate_boxes(
 
 def _push_boxes_mpi(
     owner: object, descriptor: Mapping[str, object], arrays: Mapping[str, object],
-    boxes: list[object],
 ) -> None:
-    """MPI 轨下推：``OP_PREPARE_BOXES`` 定尺 + 九张 ``FIELD_BOX_*`` 的 ``PUSH_FIELD``（一次）。
+    """MPI 轨下推：``OP_PREPARE_BOXES`` 定尺 + 五张 ``FIELD_BOX_*`` 的 ``PUSH_FIELD``（一次）。
 
-    wave-22/B1：同一 setup 流程追加**盒自有格点**五张场（``box_grid_origin`` / ``box_grid_spacing``
-    / ``box_grid_shape`` / ``box_grid_weights`` / ``box_grid_mask``）与 ``OP_PREPARE_BOXES`` 载荷
-    的盒自有格点 ``box_grid_offsets``（prefix sum of ``prod(n_a)``；wire 纯追加不 bump ``VERSION``
-    ——见 ``adm/rpc/ops.py`` 的锚点注释）。同一流程继续下推**盒通信计划两表**
-    （``FIELD_BOX_PLAN_OWNER`` / ``FIELD_BOX_PLAN_OFFSET``，逐点 npoint 规模、rank 无关；计划本体
-    由既有 :func:`adm.session._mpi.box_comm.build_box_communication_plan` 单一实现构建）。
+    wave-22/B1：盒自有格点五张场（``box_grid_origin`` / ``box_grid_spacing`` /
+    ``box_grid_shape`` / ``box_grid_weights`` / ``box_grid_mask``）与 ``OP_PREPARE_BOXES`` 载荷
+    的 ``box_grid_offsets``（prefix sum of ``prod(n_a)``；缩 schema 不 bump ``VERSION``——见
+    ``adm/rpc/ops.py`` 的锚点注释）。
     """
     from adm.rpc import ops  # noqa: PLC0415（延迟：仅 mpi 轨需要）
 
@@ -282,49 +248,12 @@ def _push_boxes_mpi(
         ops.OP_PREPARE_BOXES,
         [
             int(descriptor["nbox"]),
-            np.ascontiguousarray(arrays["box_offsets"], dtype=np.int64),
-            int(descriptor["nimage_total"]),
             np.ascontiguousarray(arrays["box_grid_offsets"], dtype=np.int64),
         ],
     )
     owner._invalidate()  # type: ignore[attr-defined]
-    fields = (*_FIELD_OF.values(), *_LOCAL_FIELD_OF.values())
-    for field in fields:
+    for field in _LOCAL_FIELD_OF.values():
         owner._write(field, None, np.asarray(arrays[field], dtype=np.float64))  # type: ignore[attr-defined]
-    _push_box_plan_mpi(owner, descriptor, arrays, boxes)
-
-
-def _push_box_plan_mpi(
-    owner: object, descriptor: Mapping[str, object], arrays: Mapping[str, object],
-    boxes: list[object],
-) -> None:
-    """盒通信计划两表 setup 期一次下推（``FIELD_BOX_PLAN_*``，各 rank 同值 replicated）。"""
-    from types import SimpleNamespace  # noqa: PLC0415
-
-    from .._mpi.box_comm import build_box_communication_plan  # noqa: PLC0415（仅 mpi 轨）
-
-    layout = owner._layout()  # type: ignore[attr-defined]
-    partition = SimpleNamespace(
-        ns_total=int(layout.nstick),
-        nplane_per_rank=np.asarray(layout.nplane, dtype=np.int64),
-        plane_start=np.asarray(layout.plane_start, dtype=np.int64),
-        nrank=int(layout.nrank),
-    )
-    shape = tuple(int(axis) for axis in descriptor["mesh_shape"])  # type: ignore[attr-defined]
-    plan = build_box_communication_plan(boxes, partition, 0, int(layout.nrank), shape)
-    if not np.array_equal(
-        np.asarray(plan.box_offsets, dtype=np.int64),
-        np.asarray(arrays["box_offsets"], dtype=np.int64),
-    ):
-        raise ValueError(
-            "盒通信计划的 box_offsets 与盒几何定尺不一致（计划构建器与几何表漂移，禁静默下推）"
-        )
-    owner._write(  # type: ignore[attr-defined]
-        "box_plan_owner", None, np.asarray(plan.point_owner, dtype=np.float64)
-    )
-    owner._write(  # type: ignore[attr-defined]
-        "box_plan_offset", None, np.asarray(plan.point_offset, dtype=np.float64)
-    )
 
 
 def _push_spherical_mpi(
@@ -357,46 +286,25 @@ def spherical_grid_descriptor(session: object) -> dict[str, object]:
 
 
 def resident_boxes(session: object) -> list[object]:
-    """由盒几何驻留槽重建逐盒 legacy ``AtomBox``（数组为驻留视图/快照的零拷贝切片，单一 owner）。
+    """由盒几何驻留槽重建逐盒几何声明 ``AtomBox``（atom_index / center / rc；单一 owner）。
 
-    threads 轨：四张表是驻留 Buffer 视图的切片（act 消费即驻留 span，零搬运）；mpi 轨：经
-    ``FETCH_FIELD`` 归并快照。只做几何对象装配（中心/半径/镜像/权重），**不重建任何几何**。
+    positions 取当前快照（threads 零拷贝视图 / mpi ``_positions_snapshot`` 或 ``FETCH_FIELD``），
+    ``rc`` 取描述符；只做几何对象装配，**不重建任何几何**（盒自有格点消费 ``box_grid_*``
+    驻留表）。
     """
     from adm.scf.atom_box import AtomBox  # noqa: PLC0415（避开 adm.scf ↔ adm.session 导入环）
 
     descriptor = require_boxes(session)
     owner = _owner(session)
-    indices = _read_box_array(session, "box_grid_indices").reshape(-1)
-    weights = _read_box_array(session, "box_quadrature_weights").reshape(-1)
-    images = _read_box_array(session, "box_periodic_images").reshape(-1, 3)
     positions = _current_positions(owner)
-    offset = np.concatenate(
-        [[0], np.cumsum(np.asarray(descriptor["npt"], dtype=np.int64))],
-    ).astype(np.int64)
-    image_offset = np.concatenate(
-        [[0], np.cumsum(np.asarray(descriptor["nimage"], dtype=np.int64))],
-    ).astype(np.int64)
-    boxes: list[object] = []
-    for index in range(int(descriptor["nbox"])):
-        first_image = int(image_offset[index])
-        shifts = tuple(
-            images[first_image + step] for step in range(int(descriptor["nimage"][index]))
+    return [
+        AtomBox(
+            atom_index=index,
+            center=np.asarray(positions[index], dtype=np.float64),
+            rc=float(descriptor["rc"][index]),
         )
-        boxes.append(
-            AtomBox(
-                atom_index=index,
-                center=np.asarray(positions[index], dtype=np.float64),
-                rc=float(descriptor["rc"][index]),
-                # 驻留表以 f64 精确保存整数语义（< 2^53）；索引运算须整型 ⇒ 切片即转 int64
-                # （O(npts) 索引派生，不重建几何；单项 act 需要整型下标做 numpy 花式索引）。
-                grid_indices=np.asarray(
-                    indices[int(offset[index]) : int(offset[index + 1])], dtype=np.int64
-                ),
-                periodic_images=shifts,
-                quadrature_weights=weights[int(offset[index]) : int(offset[index + 1])],
-            )
-        )
-    return boxes
+        for index in range(int(descriptor["nbox"]))
+    ]
 
 
 def _read_box_array(session: object, field: str) -> NDArray[np.float64]:
@@ -413,7 +321,7 @@ def _read_box_array(session: object, field: str) -> NDArray[np.float64]:
 
 def _write_box_array(session: object, field: str, values: object) -> NDArray[np.float64]:
     """写一张盒几何驻留数组（threads 零拷贝视图写 / mpi PUSH_FIELD；消费守卫含指纹校验）。"""
-    descriptor = require_boxes(session)
+    require_boxes(session)
     owner = _owner(session)
     array = np.asarray(values, dtype=np.float64)
     if _track(owner) == "threads":
@@ -427,17 +335,14 @@ def _write_box_array(session: object, field: str, values: object) -> NDArray[np.
         return flat
     payload = array.reshape(-1)
     owner._write(field, None, payload)  # type: ignore[attr-defined]
-    if field == "box_grid_indices":  # MPI 轨计划按 setup 期几何构建 ⇒ 刷新当前指纹判过期
-        descriptor[_GRID_FINGERPRINT_KEY] = _array_fingerprint(payload)
     if field in _VECTOR_FIELDS:
         return array.reshape(-1, 3)
     return np.asarray(payload, dtype=np.float64)
 
 
 def boxes_descriptor(session: object) -> dict[str, object]:
-    """盒几何描述符副本（legacy npts/rc + 自有格点标量元数据 + 指纹 + 字段名）；缺槽报错。
+    """盒几何描述符副本（nbox/rc + 自有格点标量元数据 + 指纹 + 字段名）；缺槽报错。
 
-    MPI 轨另含计划指纹两键（``plan_grid_indices_fingerprint`` / ``grid_indices_fingerprint``）。
     自有格点元数据键：``grid_shape`` / ``grid_origin`` / ``grid_spacing`` / ``grid_halfwidth``
     （逐盒 (3,) 列表）、``grid_npt``（逐盒点数 = ``prod(shape)``）、``grid_npoint``（总点数）、
     ``box_refine_by_species`` / ``box_margin``（解析后的声明）、
@@ -445,8 +350,7 @@ def boxes_descriptor(session: object) -> dict[str, object]:
     """
     descriptor = require_boxes(session)
     copied = dict(descriptor)
-    scalar_keys = ("npt", "rc", "rc_by_species", "nimage", "mesh_shape", "box_refine_by_species",
-                   "grid_npt")
+    scalar_keys = ("rc", "rc_by_species", "mesh_shape", "box_refine_by_species", "grid_npt")
     matrix_keys = ("fields", "grid_shape", "grid_origin", "grid_spacing", "grid_halfwidth")
     for key in scalar_keys:
         copied[key] = list(descriptor[key])  # type: ignore[arg-type]

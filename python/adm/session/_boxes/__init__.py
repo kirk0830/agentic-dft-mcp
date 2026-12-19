@@ -2,8 +2,8 @@
 
 **包化拆分（ADR-0028 §2；导入路径 ``adm.session._boxes`` 不变）**：
 
-- :mod:`adm.session._boxes.geometry` —— 盒几何构建（legacy 全局子集四表 + 盒自有格点五表，
-  见 ADR-0064 D2/D6.3）+ positions / 格点声明指纹（纯函数）；
+- :mod:`adm.session._boxes.geometry` —— 盒几何构建（盒自有格点五表，见 ADR-0064 D2/D6.3）
+  + positions / 格点声明指纹（纯函数）；
 - :mod:`adm.session._boxes.residency` —— 驻留下推/守卫/读写（``allocate_boxes`` /
   ``require_boxes`` / ``boxes_descriptor`` / ``resident_boxes``）；
 - :mod:`adm.session._boxes.access` —— ``BoxOps`` 无状态 1:1 委托 mixin（公开入口是 facade）。
@@ -13,12 +13,11 @@
 gpu declare-unsupported），Python / 表达式侧只留**描述符**（plain dict）；agent 经既有
 ``inspect_field`` / ``push_field`` 显式读写盒数组（不新造数据面）。
 
-**新旧共存 = 卡绑定临时态（机制 G，ADR-0064 D6.5）**：legacy 全局子集场
-``box_grid_indices`` / ``box_periodic_images``（连同旧 ``box_offsets`` / ``box_mask`` /
-``box_quadrature_weights`` 语义）本卡原样保留（旧消费方未迁，取代卡 B5-del 删除）；
-新盒自有格点五场为 ``box_grid_origin`` / ``box_grid_spacing`` / ``box_grid_shape`` /
-``box_grid_weights`` / ``box_grid_mask``（+ ``box_grid_offsets`` 随 ``OP_PREPARE_BOXES``
-扩展载荷定尺）。
+**盒自有格点五场**（ADR-0064 D2/D6.5）：``box_grid_origin`` / ``box_grid_spacing`` /
+``box_grid_shape`` / ``box_grid_weights`` / ``box_grid_mask``（+ ``box_grid_offsets`` 随
+``OP_PREPARE_BOXES`` 载荷定尺）。
+〔wave-22/B5-del：旧全局子集几何四场（全局展平下标 / 均匀求积权重 / 周期镜像偏移 / 盒格点
+mask 采样）与旧盒格点前缀和语义已在取代卡中退役删去。〕
 
 **类型审问结论（ADR-0010）**：不新建数据/容器/资源类型本体——描述符为 plain dict；``BoxOps``
 是无状态接口 mixin；C++ 侧复用既有 ``Buffer``/``CpuCalculationContext``（盒自有格点记录

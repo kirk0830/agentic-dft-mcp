@@ -1,15 +1,15 @@
-"""盒几何构建（legacy 全局子集 + 新盒自有格点；wave-21/E3 + wave-22/B1）。
+"""盒几何构建（盒自有格点；wave-22/B1）。
 
-**唯一几何构建口径**：legacy 四张表只消费既有 :func:`adm.scf.atom_box.build_atom_boxes` /
-``calc_mask_values``；新自有格点只消费 :func:`adm.scf.box_local_grid.build_box_local_grids` /
+**唯一几何构建口径**：逐原子几何声明消费 :func:`adm.scf.atom_box.build_atom_boxes`
+（原子号/中心/截断半径）；盒自有格点消费 :func:`adm.scf.box_local_grid.build_box_local_grids` /
 ``calc_local_grid_mask``（同一 mask 径向表与样条，禁第二套）。本模块不含驻留下推（归
 :mod:`adm.session._boxes.residency`）。
 
-**新旧共存 = 卡绑定临时态**（AGENTS.md 机制 G，ADR-0064 D6.5）：旧全局子集场
-``box_grid_indices`` / ``box_periodic_images``（连同旧 ``box_offsets`` / ``box_mask`` /
-``box_quadrature_weights`` 语义）本卡**原样保留**（旧消费方未迁，B5-del 取代卡删除）；
-新自有格点场为 ``box_grid_origin/spacing/shape/weights/mask`` 五张 + ``box_grid_offsets``
-（prefix sum of ``prod(n_a)``，随 ``OP_PREPARE_BOXES`` 扩展载荷定尺，不进 Field wire）。
+盒自有格点五场为 ``box_grid_origin/spacing/shape/weights/mask`` + ``box_grid_offsets``
+（prefix sum of ``prod(n_a)``，随 ``OP_PREPARE_BOXES`` 载荷定尺，不进 Field wire）。
+
+〔wave-22/B5-del（ADR-0064 D6.5，机制 G 取代卡）：旧全局子集几何四场（全局展平下标 / 均匀
+求积权重 / 周期镜像偏移 / 盒格点 mask 采样）与旧盒格点前缀和语义一并退役删去。〕
 """
 
 from __future__ import annotations
@@ -51,15 +51,7 @@ def mask_radial_table(eta: float, rc: float) -> tuple[NDArray[np.float64], NDArr
     mesh = radius * np.arange(1, points + 1, dtype=np.float64) / float(points)
     return mesh, np.asarray(build_mask(float(eta), radius, mesh), dtype=np.float64)
 
-#: legacy 四张盒几何驻留场（descriptor 的短名 → 驻留场名）。
-_FIELD_OF: dict[str, str] = {
-    "grid_indices": "box_grid_indices",
-    "quadrature_weights": "box_quadrature_weights",
-    "periodic_images": "box_periodic_images",
-    "mask": "box_mask",
-}
-
-#: 新盒自有格点五张驻留场（wave-22/B1；descriptor 短名 → 驻留场名）。
+#: 盒自有格点五张驻留场（wave-22/B1；descriptor 短名 → 驻留场名）。
 _LOCAL_FIELD_OF: dict[str, str] = {
     "grid_origin": "box_grid_origin",
     "grid_spacing": "box_grid_spacing",
@@ -71,7 +63,6 @@ _LOCAL_FIELD_OF: dict[str, str] = {
 #: 逐点三元组的驻留场（读回后 reshape (-1, 3)；其余盒场为一维）。
 _VECTOR_FIELDS: frozenset[str] = frozenset(
     {
-        "box_periodic_images",
         "box_spherical_points",
         "box_grid_origin",
         "box_grid_spacing",
@@ -85,8 +76,8 @@ _SPHERICAL_WEIGHT_FIELD = "box_spherical_weights"
 
 
 def box_fields() -> dict[str, str]:
-    """descriptor 的 ``fields`` 总表（legacy 四场 + 自有格点五场；插入序稳定）。"""
-    return {**_FIELD_OF, **_LOCAL_FIELD_OF}
+    """descriptor 的 ``fields`` 总表（盒自有格点五场；插入序稳定）。"""
+    return dict(_LOCAL_FIELD_OF)
 
 
 def _array_fingerprint(values: object) -> str:
@@ -221,15 +212,14 @@ def _build_geometry(
     box_refine_by_species: object = None,
     box_margin: object = None,
 ) -> tuple[dict[str, object], dict[str, np.ndarray], list[object]]:
-    """构建盒几何全部数组与描述符（legacy 四表 + 自有格点五表 + offsets）。
+    """构建盒几何全部数组与描述符（盒自有格点五表 + offsets）。
 
-    只消费既有构建器：legacy = ``build_atom_boxes`` / ``calc_mask_values``；自有格点 =
-    ``build_box_local_grids`` / ``calc_local_grid_mask``（同一 mask 径向表 ``build_mask``）。
+    只消费既有构建器：逐原子声明 = ``build_atom_boxes``；自有格点 = ``build_box_local_grids`` /
+    ``calc_local_grid_mask``（同一 mask 径向表 ``build_mask``）。
     """
     from adm.scf.atom_box import (  # noqa: PLC0415（避开 adm.scf ↔ adm.session 导入环）
         _session_grid,
         build_atom_boxes,
-        calc_mask_values,
     )
     from adm.scf.box_local_grid import (  # noqa: PLC0415
         build_box_local_grids,
@@ -261,42 +251,17 @@ def _build_geometry(
     local_grids = build_box_local_grids(
         positions, radii, species_index, shape, spacing, lengths, refine, margin
     )
-    npts = [int(box.grid_indices.size) for box in boxes]
-    offsets = np.zeros(len(boxes) + 1, dtype=np.int64)
-    offsets[1:] = np.cumsum(np.asarray(npts, dtype=np.int64))
-    npoint = int(offsets[-1])
-    grid_indices = _concat([np.asarray(box.grid_indices, dtype=np.int64) for box in boxes])
-    weights = _concat([np.asarray(box.quadrature_weights, dtype=np.float64) for box in boxes])
-    image_list = [np.asarray(shift, dtype=np.int64) for box in boxes for shift in box.periodic_images]
-    images = (
-        np.stack(image_list, axis=0).reshape(-1).astype(np.float64)
-        if image_list
-        else np.zeros(0, dtype=np.float64)
-    )
-    counts = [len(box.periodic_images) for box in boxes]
-    mask_parts: list[np.ndarray] = []
     radial_cache: dict[int, tuple[np.ndarray, np.ndarray]] = {}
-    for box in boxes:
-        kappa = int(species_index[int(box.atom_index)])
+    for grid in local_grids:
+        kappa = int(species_index[int(grid.atom_index)])
         if kappa not in radial_cache:
             radial_cache[kappa] = mask_radial_table(float(eta), float(radii[kappa]))
-        mesh, table = radial_cache[kappa]
-        if box.grid_indices.size:
-            sampled = calc_mask_values(table, mesh, [box], shape, spacing, lengths)[0]
-            mask_parts.append(np.asarray(sampled, dtype=np.float64))
-        else:
-            mask_parts.append(np.zeros(0, dtype=np.float64))
-    mask = _concat(mask_parts)
     local_arrays, local_metadata = _build_local_arrays(local_grids, species_index, radial_cache)
     descriptor: dict[str, object] = {
         "nbox": len(boxes),
-        "npt": npts,
-        "npoint": npoint,
         "rc": [float(box.rc) for box in boxes],
         "rc_by_species": [float(value) for value in radii],
         "eta": float(eta),
-        "nimage": counts,
-        "nimage_total": int(sum(counts)),
         "mesh_shape": [int(axis) for axis in shape],
         "positions_fingerprint": positions_fingerprint(positions),
         "fingerprint_algorithm": "sha256",
@@ -309,14 +274,7 @@ def _build_geometry(
         ),
         **local_metadata,
     }
-    arrays: dict[str, np.ndarray] = {
-        "box_offsets": offsets,
-        "box_grid_indices": np.ascontiguousarray(grid_indices.astype(np.float64)),
-        "box_quadrature_weights": np.ascontiguousarray(weights, dtype=np.float64),
-        "box_periodic_images": np.ascontiguousarray(images, dtype=np.float64),
-        "box_mask": np.ascontiguousarray(mask, dtype=np.float64),
-        **local_arrays,
-    }
+    arrays: dict[str, np.ndarray] = dict(local_arrays)
     return descriptor, arrays, boxes
 
 

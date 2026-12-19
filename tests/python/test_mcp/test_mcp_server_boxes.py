@@ -1,8 +1,8 @@
 """wave-21/E3：MCP ``allocate_boxes`` 端到端（注册 / affordance / 调用 / inspect 读写 / 失效负例）。
 
-走 in-process fastmcp Client（``enable_all_groups`` fixture 看全量 tool 面）。几何复用既有
-``build_atom_boxes`` / ``build_mask`` / ``calc_mask_values``；数据面复用既有 ``inspect_field`` /
-``push_field``（禁新造数据面）。
+走 in-process fastmcp Client（``enable_all_groups`` fixture 看全量 tool 面）。数据面复用既有
+``inspect_field`` / ``push_field``（禁新造数据面）。
+〔wave-22/B5-del：旧全局子集几何四场（含旧盒 mask 场）的 MCP 端到端用例随其退役删去。〕
 """
 
 from __future__ import annotations
@@ -28,11 +28,6 @@ import pytest  # noqa: E402
 pytest.importorskip("fastmcp", reason="MCP 端到端测试需要 fastmcp（pip extra: mcp）")
 
 from adm.mcp.server import _SPEC, TOOL_NAMES, build_server  # noqa: E402
-from adm.scf.atom_box import (  # noqa: E402
-    build_atom_boxes,
-    build_mask,
-    calc_mask_values,
-)
 from fastmcp import Client  # noqa: E402
 from mcp_server_cases import Bridge, close_all_sessions, gpu_skip_reason  # noqa: E402
 
@@ -40,7 +35,6 @@ pytestmark = pytest.mark.usefixtures("enable_all_groups")
 
 LATTICE = 8.0
 CUTOFF = 1.0
-SHAPE = (9, 9, 9)
 RC = 2.5
 
 
@@ -95,99 +89,6 @@ def test_allocate_boxes_registered_core_with_affordance() -> None:
     assert "可供性" in description
     assert "盒" in description
     assert "allocate_boxes" in description
-
-
-def test_allocate_boxes_tool_end_to_end_inspect_push_and_invalidation() -> None:
-    async def scenario() -> dict:
-        async with Client(build_server()) as client:
-            bridge = Bridge(client)
-            session_id = await _prepare_forces_session(bridge)
-            missing = await bridge.call("inspect_field", session_id=session_id, field="box_mask")
-            allocated = await bridge.call(
-                "allocate_boxes", session_id=session_id, rc_by_species=[RC], eta=15.0
-            )
-            inspected = await bridge.call(
-                "inspect_field", session_id=session_id, field="box_mask"
-            )
-            values = np.asarray(inspected["data"], dtype=np.float64)
-            pushed = await bridge.call(
-                "push_field",
-                session_id=session_id,
-                field="box_mask",
-                data=(values * 0.5).tolist(),
-            )
-            after_push = await bridge.call(
-                "inspect_field", session_id=session_id, field="box_mask"
-            )
-            await bridge.call(
-                "set_positions_charges",
-                session_id=session_id,
-                positions=[[4.3, 4.0, 4.0]],
-                charges=[4.0],
-            )
-            stale = await bridge.call(
-                "inspect_field", session_id=session_id, field="box_mask"
-            )
-            rebuilt = await bridge.call(
-                "allocate_boxes", session_id=session_id, rc_by_species=[RC], eta=15.0
-            )
-            return {
-                "session_id": session_id,
-                "missing": missing,
-                "allocated": allocated,
-                "inspected": inspected,
-                "pushed": pushed,
-                "after_push": after_push,
-                "stale": stale,
-                "rebuilt": rebuilt,
-            }
-
-    record = _run(scenario)
-    session_id = record["session_id"]
-    missing = record["missing"]
-    assert missing["error"]["code"] == "group_not_ready"
-    assert any(item["action"] == "allocate_boxes" for item in missing["affordances"])
-
-    allocated = record["allocated"]
-    assert "error" not in allocated
-    descriptor = allocated["data"]
-    assert descriptor["nbox"] == 1
-    assert descriptor["rc"] == [RC]
-    assert descriptor["eta"] == 15.0
-    assert len(descriptor["positions_fingerprint"]) == 64
-    assert descriptor["handles"]["mask"] == f"buf://session/{session_id}/box_mask"
-    assert allocated["handles"]["box_mask"] == f"buf://session/{session_id}/box_mask"
-    assert allocated["diagnostics"]["ready_mask"] & (1 << 8)
-
-    spacing = (LATTICE / SHAPE[0],) * 3
-    lengths = (LATTICE,) * 3
-    boxes = build_atom_boxes(
-        np.array([[4.0, 4.0, 4.0]]),
-        np.array([RC]),
-        np.zeros(1, dtype=np.int64),
-        SHAPE,
-        spacing,
-        lengths,
-    )
-    mesh = RC * np.arange(1, 201, dtype=np.float64) / 200.0
-    table = build_mask(15.0, RC, mesh)
-    expected_mask = np.concatenate(
-        [calc_mask_values(table, mesh, [box], SHAPE, spacing, lengths)[0] for box in boxes]
-    )
-    inspected_values = np.asarray(record["inspected"]["data"], dtype=np.float64)
-    assert np.array_equal(inspected_values, expected_mask)
-    assert "error" not in record["pushed"]
-    after_push = np.asarray(record["after_push"]["data"], dtype=np.float64)
-    assert np.array_equal(after_push, expected_mask * 0.5)
-
-    stale = record["stale"]
-    assert stale["error"]["code"] == "primitive_error"
-    assert "allocate_boxes" in stale["error"]["message"]
-    assert "positions 指纹" in stale["error"]["message"]
-    rebuilt = record["rebuilt"]
-    assert "error" not in rebuilt
-    assert rebuilt["data"]["positions_fingerprint"] != descriptor["positions_fingerprint"]
-    close_all_sessions()
 
 
 def test_allocate_boxes_rejects_gpu_track_via_tool() -> None:

@@ -307,32 +307,13 @@ FIELDS: dict[str, FieldSpec] = {
            normalization="4π(−i)^l·y_lm(Ĝ+k)·F_lζ(|G+k|)·e^{−i(G+k)·τ_a}；G+k=0 的 l≥1 列置零",
            layout="球内 (ng_w(ik), Σ_κ ncol_κ) C 连续；列块物种升序相接，块内 (l,ζ)→m→atom",
            backends=frozenset({THREADS, MPI, GPU})),
-        # ---- boxes 组（wave-21/E3：盒几何驻留；threads/mpi 两轨，GPU declare-unsupported）----
+        # ---- boxes 组（wave-21/E3 + wave-22/B1：盒几何驻留；threads/mpi 两轨，GPU declare-unsupported）----
         # 大数组由 allocate_boxes 一次性下推调度器驻留槽（threads C++ context / mpi server）；
         # 本表只做显式数据面登记（agent 用 inspect_field/push_field 读写盒数组，禁新造数据面）。
-        _f("box_grid_indices", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "dimensionless",
-           "boxes", "i_flat", "小盒格点展平下标表（全局 C-order，盒升序串联；f64 精确保存，< 2^53）",
-           ("allocate_boxes", "edit_operator_expression"), pushable=True,
-           normalization="整数下标以 f64 精确保存（网格点数 << 2^53）",
-           layout="(npoint,) 盒升序串联；每盒 npts 见 boxes_descriptor",
-           backends=frozenset({THREADS, MPI})),
-        _f("box_quadrature_weights", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "Bohr^3",
-           "boxes", "w_box", "小盒均匀求积权重（每盒自带 ΔV = dx·dy·dz，盒升序串联）",
-           ("allocate_boxes", "edit_operator_expression"), pushable=True,
-           layout="(npoint,) 盒升序串联", backends=frozenset({THREADS, MPI})),
-        _f("box_periodic_images", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "dimensionless",
-           "boxes", "n_img", "小盒周期镜像偏移表（逐盒 (nimg, 3) 展平；晶格矢量整数系数）",
-           ("allocate_boxes", "edit_operator_expression"), pushable=True,
-           normalization="晶格矢量整数系数（f64 精确保存）",
-           layout="(nimage_total, 3) 逐盒镜像升序串联；每盒镜像数见 boxes_descriptor",
-           backends=frozenset({THREADS, MPI})),
-        _f("box_mask", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "dimensionless",
-           "boxes", "m(r)", "小盒格点上的 Wang mask 采样（盒升序串联；setup 期 build_mask 一次构造）",
-           ("allocate_boxes", "edit_operator_expression"), pushable=True,
-           normalization="build_mask 归一化 ∫m d³r = 1（Wang Eq.4 的 w_m'·m 口径）",
-           layout="(npoint,) 盒升序串联", backends=frozenset({THREADS, MPI})),
+        # 〔wave-22/B5-del：旧全局子集几何四场（全局展平下标 / 均匀求积权重 / 周期镜像偏移 /
+        # 盒格点 mask 采样）随其退役删去；盒自有格点五场见下。〕
         # wave-22/B1（ADR-0064 D2）：盒自有格点五场（每盒独立原点/格距/尺寸；点坐标隐式，盒内
-        # C-order z 最快；盒点可越胞界）。与 legacy 四场共存 = 卡绑定临时态（B5-del 删除旧场）。
+        # C-order z 最快；盒点可越胞界）。
         _f("box_grid_origin", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "Bohr",
            "boxes", "o_a", "盒自有格点原点（每盒 (3,)：o_a = c_a − (n_a//2)·h_a，吸附到加密格点）",
            ("allocate_boxes", "edit_operator_expression"), pushable=True,

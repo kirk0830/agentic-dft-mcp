@@ -62,11 +62,10 @@ inline constexpr std::uint32_t OP_PREPARE_KB_PWPROJ = 0x010Au;
 //: 内容由 `PUSH_FIELD(FIELD_MASK_RADIAL, kappa)` 下行（无独立 push op）。
 inline constexpr std::uint32_t OP_PREPARE_MASK_RADIAL = 0x0130u;
 //: wave-21/E3（ADR-0062 K3）：小盒几何驻留槽备料（调 `prepare_boxes`）。
-//: payload = `nbox` u32 + `box_offsets` int64 一维（长 nbox+1 前缀和）+ `nimage` u32。
-//: 守卫 = SETUP。内容由 `PUSH_FIELD(FIELD_BOX_*, ik=-1)` 四张场下行（无独立 push op）。
-//: 〔wave-22/B1 扩展（ADR-0064 D2）：payload 追加第 4 字段 `box_grid_offsets` int64 一维（长
-//: nbox+1，盒自有格点 `prod(n_a)` 前缀和），为盒自有格点五张场定尺；wire 纯追加、不 bump
-//: `RPC_VERSION`（沿 25e-1a / wave-21 纯追加先例，同 commit 双端构建保证兼容）。〕
+//: 守卫 = SETUP。内容由 `PUSH_FIELD(FIELD_BOX_*, ik=-1)` 五张盒自有格点场下行（无独立 push op）。
+//: 〔wave-22/B5-del（ADR-0064 D6.5）：payload 缩为 `nbox` u32 + `box_grid_offsets` int64 一维
+//: （长 nbox+1，盒自有格点 `prod(n_a)` 前缀和）——旧全局子集几何的 `box_offsets`/`nimage`
+//: 两槽随四场退役删去；不 bump `RPC_VERSION`（本地分支无外部消费方；B6 重建新语义时再定）。〕
 inline constexpr std::uint32_t OP_PREPARE_BOXES = 0x0131u;
 //: wave-21/E4（ADR-0062 K2）：球格点求积表驻留槽备料（调 `prepare_box_spherical`）。
 //: payload = `points` f64 一维（(npoint,3) 展平）+ `weights` f64 一维（(npoint,)）。守卫 = SETUP。
@@ -190,9 +189,8 @@ inline constexpr std::uint32_t READY_PWPROJ = 1u << 7;
 inline constexpr std::uint32_t READY_BOXES = 1u << 8;
 //: 球格点求积表槽（`prepare_box_spherical`）就绪位（wave-21/E4 纯追加：位宽不变、schema 不变）。
 inline constexpr std::uint32_t READY_BOX_SPHERICAL = 1u << 9;
-//: 盒通信计划两张场（`FIELD_BOX_PLAN_OWNER` / `FIELD_BOX_PLAN_OFFSET`）都 PUSH 后的就绪位
-//: （wave-21/W5 纯追加：位宽不变、schema 不变）。
-inline constexpr std::uint32_t READY_BOX_PLAN = 1u << 10;
+//: 〔wave-22/B5-del 退休，位不复用〕1u << 10 = 旧全局子集盒通信计划「两张场都 PUSH 后的就绪位」
+//: （计划随 legacy 全局下标退役；B6 重建新计划语义时另立位）。
 //: S1/S2 盒缓存表都就绪（`OP_PREPARE_BOX_CACHE` 之后；wave-22/B2a 纯追加：位宽不变、schema 不变）。
 inline constexpr std::uint32_t READY_BOX_CACHE = 1u << 11;
 //: 长程局域势 G 表就绪（`OP_PREPARE_VLOC_LR` 之后；wave-22/B2b 纯追加：位宽不变、schema 不变）。
@@ -266,34 +264,24 @@ inline constexpr std::uint16_t FIELD_KB_C_BLOCK = 0x002Du;
 //: 长 `mask_sizes[kappa]`；各 rank 同值）。就绪：`OP_PREPARE_MASK_RADIAL` 之后。下行/读回都走
 //: 通用数据平面 `PUSH_FIELD` / `FETCH_FIELD`（**无独立 push op**）。
 inline constexpr std::uint16_t FIELD_MASK_RADIAL = 0x0030u;
-//: wave-21/E3（ADR-0062 K3）：小盒几何四张大数组（f64；无索引槽 `ik = -1`；各 rank 同值）。
-//: `FIELD_BOX_GRID_INDICES` = 展平格点下标（f64 精确保存，< 2^53）；`FIELD_BOX_QUADRATURE_WEIGHTS`
-//: = 均匀求积权重；`FIELD_BOX_PERIODIC_IMAGES` = 逐盒周期镜像偏移展平（3 的倍数）；
-//: `FIELD_BOX_MASK` = 盒格点 Wang mask 采样。就绪：`OP_PREPARE_BOXES` 之后。
-inline constexpr std::uint16_t FIELD_BOX_GRID_INDICES = 0x0031u;
-inline constexpr std::uint16_t FIELD_BOX_QUADRATURE_WEIGHTS = 0x0032u;
-inline constexpr std::uint16_t FIELD_BOX_PERIODIC_IMAGES = 0x0033u;
-inline constexpr std::uint16_t FIELD_BOX_MASK = 0x0034u;
+//: 〔wave-22/B5-del 退休，id 不复用〕0x0031..0x0034 = wave-21/E3 的旧全局子集盒几何四场
+//: （全局展平下标 / 均匀求积权重 / 周期镜像偏移 / 盒格点 mask 采样，f64、无索引槽）。消费方与
+//: 场本体随 B5-del 退役；盒自有格点五场见下（0x0039..0x003D）。
 //: wave-21/E4（ADR-0062 K2）：球格点求积两表（f64；无索引槽 `ik = -1`；各 rank 同值）。
 //: `FIELD_BOX_SPHERICAL_POINTS` = (npoint_sph, 3) 展平（相对原子中心，Bohr）；
 //: `FIELD_BOX_SPHERICAL_WEIGHTS` = (npoint_sph,) 含 r^2 体积元与 Jacobian（Bohr^3）。
 //: 就绪：`OP_PREPARE_BOX_SPHERICAL` 之后。
 inline constexpr std::uint16_t FIELD_BOX_SPHERICAL_POINTS = 0x0035u;
 inline constexpr std::uint16_t FIELD_BOX_SPHERICAL_WEIGHTS = 0x0036u;
-//: wave-21/W5（ADR-0063 D2 小盒并行）：slab↔小盒通信计划两张全局表（f64 精确保存整数语义；
-//: 无索引槽 `ik = -1`；各 rank 同值）。`FIELD_BOX_PLAN_OWNER` = 逐盒点 slab owner rank
-//: （int32 语义）；`FIELD_BOX_PLAN_OFFSET` = 逐盒点在其 owner slab 内的局部偏移（int64 语义）。
-//: 计划由既有 Python `build_box_communication_plan` 单一实现构建（禁 C++ 第二套推导），setup
-//: 期一次下推；`OP_PREPARE_BOXES` 定尺后由通用 `PUSH_FIELD` 写入——两张场都写后
-//: `READY_BOX_PLAN` 置位。
-inline constexpr std::uint16_t FIELD_BOX_PLAN_OWNER = 0x0037u;
-inline constexpr std::uint16_t FIELD_BOX_PLAN_OFFSET = 0x0038u;
+//: 〔wave-22/B5-del 退休，id 不复用〕0x0037 / 0x0038 = wave-21/W5 的旧全局子集盒通信计划两张
+//: 全局表（逐盒点 slab owner rank / owner slab 内局部偏移，f64 精确保存整数语义）。计划随
+//: legacy 全局下标退役；B6 重建新计划语义（盒→rank 分派 + 上盒路由表）。
 //: wave-22/B1（ADR-0064 D2/D6.3）：盒自有格点五场（f64；无索引槽 `ik = -1`；各 rank 同值）。
 //: `FIELD_BOX_GRID_ORIGIN` / `FIELD_BOX_GRID_SPACING` = (nbox, 3) 展平（Bohr）；
 //: `FIELD_BOX_GRID_SHAPE` = (nbox, 3) 展平（f64 精确保存整数语义 n_a）；`FIELD_BOX_GRID_WEIGHTS`
 //: = (Σnb,) 逐点 ΔV = hx·hy·hz（盒升序串联，Bohr^3）；`FIELD_BOX_GRID_MASK` = (Σnb,) Wang mask
 //: 在自有格点上的采样（setup 一次）。定尺 = `OP_PREPARE_BOXES` 的 `box_grid_offsets`
-//: （末项 = Σnb）；就绪 = `READY_BOXES`（与 legacy 四表同槽生命周期）。
+//: （末项 = Σnb）；就绪 = `READY_BOXES`（盒几何槽生命周期）。
 inline constexpr std::uint16_t FIELD_BOX_GRID_ORIGIN = 0x0039u;
 inline constexpr std::uint16_t FIELD_BOX_GRID_SPACING = 0x003Au;
 inline constexpr std::uint16_t FIELD_BOX_GRID_SHAPE = 0x003Bu;

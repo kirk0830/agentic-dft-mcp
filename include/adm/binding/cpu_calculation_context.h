@@ -379,24 +379,18 @@ public:
     std::span<const double> mask_radial(std::size_t kappa = 0) const noexcept;
 
     // ---- wave-21/E3（ADR-0062 K3）：小盒几何驻留槽（单一 owner；Buffer 槽 + release_prepared 作废）----
-    // 备料：按 box_offsets（长 nbox+1 前缀和）、box_grid_offsets（长 nbox+1，wave-22/B1 盒自有
-    // 格点 prod(n_a) 前缀和）与 nimage 定尺：legacy 四张（grid_indices / quadrature_weights /
-    // periodic_images / mask）+ 盒自有格点五张（grid_origin / grid_spacing / grid_shape /
-    // grid_weights / grid_mask），全部零初始化（内容由调用方写入视图：threads 绑定一次拷贝 /
-    // MPI server 经 FIELD_BOX_* 的 PUSH_FIELD 下行）。纯定尺，不调数值核；须 setup 之后；可重入
-    // （校验通过后换槽位，失败保留旧内容）。整数语义表（grid_indices / periodic_images /
-    // grid_shape）以 f64 精确保存（< 2^53）。槽位生命周期与 mask_radial 同语义：setup 重建 /
+    // 备料：按 box_grid_offsets（长 nbox+1，wave-22/B1 盒自有格点 prod(n_a) 前缀和）定尺盒自有
+    // 格点五张（grid_origin / grid_spacing / grid_shape / grid_weights / grid_mask），全部零初始化
+    // （内容由调用方写入视图：threads 绑定一次拷贝 / MPI server 经 FIELD_BOX_* 的 PUSH_FIELD 下行）。
+    // 纯定尺，不调数值核；须 setup 之后；可重入（校验通过后换槽位，失败保留旧内容）。整数语义表
+    // （grid_shape）以 f64 精确保存（< 2^53）。槽位生命周期与 mask_radial 同语义：setup 重建 /
     // clean 随 release_prepared 作废，此前取出的 span/视图立即失效。
-    void prepare_boxes(std::span<const std::size_t> box_offsets,
-                       std::span<const std::size_t> box_grid_offsets, std::size_t nimage);
+    // 〔wave-22/B5-del（ADR-0064 D6.5）：旧全局子集几何四张（展平下标/求积权重/周期镜像/盒格点
+    // mask）与旧盒格点前缀和、nimage 入参一并退役（B5-del 取代）。〕
+    void prepare_boxes(std::span<const std::size_t> box_grid_offsets);
     bool boxes_ready() const noexcept;
     std::size_t boxes_count() const noexcept;
-    std::span<const std::size_t> box_offsets() const noexcept;
     std::span<const std::size_t> box_grid_offsets() const noexcept;
-    std::span<double> box_grid_indices() noexcept;
-    std::span<double> box_quadrature_weights() noexcept;
-    std::span<double> box_periodic_images() noexcept;
-    std::span<double> box_mask() noexcept;
     std::span<double> box_grid_origin() noexcept;
     std::span<double> box_grid_spacing() noexcept;
     std::span<double> box_grid_shape() noexcept;
@@ -414,16 +408,8 @@ public:
     std::span<double> box_spherical_points() noexcept;
     std::span<double> box_spherical_weights() noexcept;
 
-    // ---- wave-21/W5（ADR-0063 D1/D2）：小盒通信计划驻留槽（slab↔小盒交换用）----
-    // 两张 npoint 长 f64 Buffer，随 `prepare_boxes` 一并定尺（零初始化）；内容由通用数据平面的
-    // `PUSH_FIELD(FIELD_BOX_PLAN_OWNER / FIELD_BOX_PLAN_OFFSET, ik=-1)` 写入（setup 期一次）。
-    // 计划本体由既有 Python `build_box_communication_plan` 单一实现构建（禁 C++ 第二套推导）。
-    // 就绪位 = 两张场**都** push 过（`mark_box_plan(offset_field)` 记录；缺任一张不置位）；槽位生命周期
-    // 与四张盒几何表同语义（setup 重建 / clean / 重 prepare 作废，并重置就绪位）。
-    bool box_plan_ready() const noexcept;
-    void mark_box_plan(bool offset_field) noexcept;
-    std::span<double> box_plan_owner() noexcept;
-    std::span<double> box_plan_offset() noexcept;
+    // 〔wave-22/B5-del（ADR-0064 D6.5）：wave-21/W5 的小盒通信计划驻留槽（旧全局子集逐点 owner /
+    // offset 两表 + 就绪位）随 legacy 全局下标退役；计划本体构建（B6 新语义）另行重建。〕
 
     // ---- wave-22/B2a（ADR-0056 §11 生命周期融合；ADR-0064 D6.5）：S1/S2 盒缓存表驻留槽 ----
     // 备料：S1 物种级径向样条（β 族 + v_sr = V_loc·m；C++ 构建，物种级一份）+ S2 盒几何派生表
@@ -757,14 +743,8 @@ private:
     // wave-18/B1：mask 径向表驻留槽（逐物种，f64；prepare_mask_radial 定尺，push 填内容）。
     std::vector<Buffer<double>> mask_radial_;
     bool mask_radial_ready_ = false;
-    // wave-21/E3：小盒几何驻留槽（f64 Buffer 定尺；内容由调用方/数据平面写入）。
-    std::vector<std::size_t> box_offsets_;
-    Buffer<double> box_grid_indices_;
-    Buffer<double> box_quadrature_weights_;
-    Buffer<double> box_periodic_images_;
-    Buffer<double> box_mask_;
-    // wave-22/B1（ADR-0064 D2）：盒自有格点槽（origin/spacing/shape 各 nbox*3；weights/mask 各
-    // Σnb；offsets 随 prepare_boxes 定尺为 (nbox+1) 元数据）。与 legacy 槽同生命周期作废。
+    // wave-21/E3 + wave-22/B1（ADR-0064 D2）：盒自有格点槽（origin/spacing/shape 各 nbox*3；
+    // weights/mask 各 Σnb；offsets 随 prepare_boxes 定尺为 (nbox+1) 元数据）。
     std::vector<std::size_t> box_grid_offsets_;
     Buffer<double> box_grid_origin_;
     Buffer<double> box_grid_spacing_;
@@ -776,10 +756,6 @@ private:
     Buffer<double> box_spherical_points_;
     Buffer<double> box_spherical_weights_;
     bool box_spherical_ready_ = false;
-    // wave-21/W5：小盒通信计划驻留槽（prepare_boxes 按 npoint 定尺；两张场都 push 后置位）。
-    Buffer<double> box_plan_owner_;
-    Buffer<double> box_plan_offset_;
-    std::uint32_t box_plan_fields_ = 0U;
     // wave-22/B2a：S1/S2 盒缓存表（S1 = 物种级径向样条；S2 = 盒几何派生 f64 表）。
     // 计数器单调累计（不随 release 归零）：供 setup 一次/不重建的计量硬门。
     std::vector<CubicSpline1D> box_beta_splines_;

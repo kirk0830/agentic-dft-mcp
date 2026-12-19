@@ -17,8 +17,8 @@
 //     v_sr 盒表、上盒 stencil（`adm/pw/grid_interpolate.h::build_interpolation_stencil`）。
 //   - **S3 act 场（ψ）永不缓存**（不在本头）。
 //
-// 复用（机制 G，禁第二套）：样条 = `CubicSpline1D`（唯一实现，NOT_A_KNOT 口径与既有
-// `atom_box._species_splines` / `server/box_kernels.cpp::build_species_spline` 逐式同构）；
+// 复用（机制 G，禁第二套）：样条 = `CubicSpline1D`（唯一实现，NOT_A_KNOT 口径；r[0]=0 的
+// l'Hôpital 首点口径见 `adm/pw/box_cache.cpp` 的 `build_*_radial_spline`——C++ 侧唯一实现）；
 // 球谐 = `calc_spherical_harmonic`（唯一实现）；stencil = `build_interpolation_stencil`
 // （与 W2 evaluate 共享 Hermite 基）；mask 径向采样 = Python `atom_box.build_mask`（setup
 // 特征值问题一次，本头只消费其径向表）。
@@ -57,8 +57,8 @@ std::size_t beta_y_row_count(std::span<const int> channel_angular) noexcept;
 // kb β·Y 表（S2）：`beta_spline` 在 `radii` 逐通道求值 × 实球谐 `calc_spherical_harmonic`
 // 于 `unit`（(npoint, 3) 行主序单位方向；零向量 ⇒ l≥1 取 0、l=0 取各向同性常数，沿既有核
 // 契约）。`channel_angular` 逐通道 l（长度 = 样条通道数；序 = 表通道序，即 l 升序、ζ 升序）。
-// `values` 行主序 `(nrows, npoint)` 调用方分配：行序 = 通道序 → m = −l..+l 升序（与既有
-// 每 act 求值路 `compute_projections` / `calc_beta_values` 的列序逐位同序）。
+// `values` 行主序 `(nrows, npoint)` 调用方分配：行序 = 通道序 → m = −l..+l 升序（与
+// `adm.scf.box_local_grid` 的通道列序口径一致）。
 // 显式拒绝：尺寸不符 / 通道数不符 / l < 0（std::invalid_argument）。
 void calc_beta_y_table(const CubicSpline1D& beta_spline, std::span<const int> channel_angular,
                        std::span<const double> radii, std::span<const double> unit,
@@ -92,7 +92,7 @@ void calc_local_grid_displacements(std::span<const double> origin,
                                    std::span<const double> center,
                                    std::span<double> deltas);
 
-// 位移 → 半径 `|δ|`（Bohr）与单位方向 `δ/|δ|`（零向量给零方向；镜像 `atom_box._unit_vectors`）。
+// 位移 → 半径 `|δ|`（Bohr）与单位方向 `δ/|δ|`（零向量给零方向）。
 // `deltas` 长 = 3·npoint；`radii` 长 = npoint；`unit` 长 = 3·npoint（调用方分配）。
 void calc_displacement_radii_unit(std::span<const double> deltas, std::span<double> radii,
                                   std::span<double> unit);

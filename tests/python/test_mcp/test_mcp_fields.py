@@ -115,10 +115,8 @@ def _wire_only_mpi_names() -> set[str]:
     25e-3a 起 ``kb_c_block`` 已登记（空集）；wave-18/B1 加 ``mask_radial``（Wang mask 径向表，
     ``FIELD_MASK_RADIAL`` 0x0030；只有 MPI 轨下行——threads 轨 mask 表留 Python、GPU 轨未接，
     三轨可达性/公开访问器/MCP metadata 面留后续卡，故不登记进 ``adm.mcp.FIELDS``）；
-    wave-21/W5 加 ``box_plan_*`` 两表（``FIELD_BOX_PLAN_OWNER``/``FIELD_BOX_PLAN_OFFSET``
-    0x0037/0x0038；小盒 act 核的盒通信计划驻留载体，内部 plumbing，不提供 agent 数据面）。
     """
-    return {"mask_radial", "box_plan_owner", "box_plan_offset"}
+    return {"mask_radial"}
 
 
 def _mpi_fields() -> dict[str, object]:
@@ -130,10 +128,11 @@ def _mpi_fields() -> dict[str, object]:
     return mpi_fields
 
 
-def test_registry_registers_61_fields() -> None:
-    """61 项（25e-3b：43 + wave-21/E3 盒几何四场 + wave-21/E4 球格点两表 + wave-22/B1 盒自有
-    格点五场 + wave-22/B2a S1/S2 盒缓存表五场 + wave-22/B2b psinkr / vloc_lr_g 两场）。"""
-    assert len(FIELDS) == 61
+def test_registry_registers_57_fields() -> None:
+    """57 项（25e-3b：43 + wave-21/E4 球格点两表 + wave-22/B1 盒自有格点五场 + wave-22/B2a
+    S1/S2 盒缓存表五场 + wave-22/B2b psinkr / vloc_lr_g 两场）。
+    〔wave-22/B5-del：旧全局子集几何四场退役，-4〕。"""
+    assert len(FIELDS) == 57
 
 
 def test_authoritative_names_equal_gpu_transport_table() -> None:
@@ -219,10 +218,6 @@ def test_all_other_fields_reachable_on_three_tracks() -> None:
     )}
     assert narrow == {
         "potential_g",
-        "box_grid_indices",
-        "box_quadrature_weights",
-        "box_periodic_images",
-        "box_mask",
         "box_grid_origin",
         "box_grid_spacing",
         "box_grid_shape",
@@ -258,11 +253,12 @@ def test_exposed_fields_have_facade_readers_except_potential_g() -> None:
 
 
 def test_pushable_matches_facade_write_points() -> None:
-    """``pushable`` 标记与 facade 上真实存在的 ``push_*`` 写入口**逐项相等**（49 个）。"""
+    """``pushable`` 标记与 facade 上真实存在的 ``push_*`` 写入口**逐项相等**（45 个；
+    wave-22/B5-del 旧全局子集几何四场退役，-4）。"""
     declared = {spec.name for spec in FIELDS.values() if spec.pushable}
     with_writer = {name for name in FIELDS if hasattr(Session, "push_" + name)}
     assert declared == with_writer
-    assert len(declared) == 49
+    assert len(declared) == 45
     assert "kb_p" not in declared, "kb_p 生产 push 通道 25e-3b 已删（只读观测）"
 
 

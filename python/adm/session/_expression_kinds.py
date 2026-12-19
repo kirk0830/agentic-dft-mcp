@@ -539,7 +539,8 @@ register_kind(
         "symbol": "V_loc,sr",
         "physical_description": (
             "短程局域势算符（范围分离 vloc 的盒部分）：V_sr(r)=V_loc(r)·m(r)（Wang mask，η 取"
-            " allocate_boxes 几何声明）在驻留盒格点上实空间乘 V_sr·ψ 后 FFT 回 G 空间"
+            " allocate_boxes 几何声明；m 为盒自有格点采样 box_grid_mask）在盒自有格点上实空间乘"
+            " V_sr·ψ 后累加回全局网格 → 势组单次 FFT 回 G 空间"
         ),
         "units": "Hartree",
         "format": {
@@ -549,8 +550,8 @@ register_kind(
             "normalization": "V_loc(G) 取驻留 vloc_g（fftn/npt 约定）；ψ 为球内系数（u_k gauge）",
         },
         "group": "local_box",
-        "operands": ["vloc_g", "box_mask", "psi"],
-        "act": "box_local_multiply_then_fft_to_g",
+        "operands": ["vloc_g", "box_grid_mask", "psi"],
+        "act": "box_grid_multiply_then_accumulate_to_g",
         "combine": _combine_scaled,
         "strategies": {
             "box_uniform": {
@@ -570,7 +571,7 @@ register_kind(
         "symbol": "V_loc,lr",
         "physical_description": (
             "长程平滑局域势算符（范围分离 vloc 的倒空间部分）：V_lr(G)=V_loc(G)−FFT[V_loc(r)·m(r)]"
-            "（驻留 vloc_g 与 box_mask 槽），势组单次 FFT 往返作用"
+            "（m 为盒自有格点 mask 采样 box_grid_mask），势组单次 FFT 往返作用"
         ),
         "units": "Hartree",
         "format": {
@@ -580,7 +581,7 @@ register_kind(
             "normalization": "fftn/npt 约定（同 fft_grid_to_g，V(G) 即连续傅里叶系数）",
         },
         "group": "potential",
-        "operands": ["vloc_g", "box_mask"],
+        "operands": ["vloc_g", "box_grid_mask"],
         "act": "potential_g_sum_then_single_fft_roundtrip",
         "combine": _combine_summed,
         "strategies": {

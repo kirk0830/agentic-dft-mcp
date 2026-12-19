@@ -620,11 +620,10 @@ constexpr std::array<Kind, 4> PREPARE_PWPROJ_REQUEST{Kind::U32, Kind::RAGGED, Ki
 constexpr std::array<Kind, 1> PREPARE_KB_PWPROJ_REQUEST{Kind::ARRAY};
 //: wave-18/B1：mask 径向表备料 `[nspecies u32, ragged mask_sizes]`（每项 1 元素 int32）。
 constexpr std::array<Kind, 2> PREPARE_MASK_RADIAL_REQUEST{Kind::U32, Kind::RAGGED};
-//: wave-21/E3：小盒几何槽备料 `[nbox u32, box_offsets int64 array, nimage u32]`。
-//: wave-22/B1（ADR-0064 D2）：追加 `box_grid_offsets int64 array`（盒自有格点 prod(n_a) 前缀和）；
-//: wire 纯追加、不 bump `RPC_VERSION`（同 commit 双端构建）。
-constexpr std::array<Kind, 4> PREPARE_BOXES_REQUEST{Kind::U32, Kind::ARRAY, Kind::U32,
-                                                    Kind::ARRAY};
+//: wave-21/E3：小盒几何槽备料；wave-22/B5-del 缩 schema 为 `[nbox u32, box_grid_offsets int64
+//: array]`（盒自有格点 prod(n_a) 前缀和；旧全局子集几何的 offsets/nimage 两槽随四场退役删去；
+//: 不 bump `RPC_VERSION`）。
+constexpr std::array<Kind, 2> PREPARE_BOXES_REQUEST{Kind::U32, Kind::ARRAY};
 //: wave-21/E4：球格点求积表备料 `[points f64 array, weights f64 array]`（互守 SETUP）。
 constexpr std::array<Kind, 2> PREPARE_BOX_SPHERICAL_REQUEST{Kind::ARRAY, Kind::ARRAY};
 //: wave-22/B2a（ADR-0056 §11 / ADR-0064 D6.5）：S1/S2 盒缓存表备料

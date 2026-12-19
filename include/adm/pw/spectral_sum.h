@@ -48,7 +48,7 @@
 //   - 访问与寿命：span 仅本调用期间有效；核不保留任何输入引用。
 //   - 复用与取代：消费 span_bridge（绑定零拷贝入参）+ thread_policy（OMP env 唯一线程出口）
 //     + zeroed_matrix（绑定出参）；**取代**旧 Python 分块相位和（hamiltonian.py，机制 G 三件套：
-//     旧实现已删、hpsi_kb_spherical 改接本核）；禁第二套校验/线程/相位逻辑。
+//     旧实现已删）；禁第二套校验/线程/相位逻辑。
 //
 // ADR-0010 审问结论（本核不创建任何新类型；free function + 核内临时 vector 缓冲）：
 //   1. 对象还是描述：都不是——free function 纯求值；临时相位块是核内 std::vector 局部量，

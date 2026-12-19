@@ -107,17 +107,9 @@ std::uint8_t field_dtype(std::uint16_t field_id) {
         return DTYPE_FLOAT64;
     // wave-18/B1：Wang mask 径向表（f64，逐物种索引槽）。
     case FIELD_MASK_RADIAL:
-    // wave-21/E3：小盒几何四张大数组（f64；无索引槽）。
-    case FIELD_BOX_GRID_INDICES:
-    case FIELD_BOX_QUADRATURE_WEIGHTS:
-    case FIELD_BOX_PERIODIC_IMAGES:
-    case FIELD_BOX_MASK:
     // wave-21/E4：球格点求积两表（f64；无索引槽）。
     case FIELD_BOX_SPHERICAL_POINTS:
     case FIELD_BOX_SPHERICAL_WEIGHTS:
-    // wave-21/W5：小盒通信计划两表（f64 精确保存整数语义；无索引槽）。
-    case FIELD_BOX_PLAN_OWNER:
-    case FIELD_BOX_PLAN_OFFSET:
     // wave-22/B1：盒自有格点五场（f64；无索引槽）。
     case FIELD_BOX_GRID_ORIGIN:
     case FIELD_BOX_GRID_SPACING:
@@ -250,12 +242,7 @@ bool field_ready(const CpuCalculationContext& context, std::uint16_t field_id) n
     // wave-18/B1：mask 径向表槽位由 `prepare_mask_radial` 定尺。
     case FIELD_MASK_RADIAL:
         return context.mask_radial_ready();
-    // wave-21/E3：小盒几何槽位由 `prepare_boxes`（OP_PREPARE_BOXES / binding）定尺。
-    case FIELD_BOX_GRID_INDICES:
-    case FIELD_BOX_QUADRATURE_WEIGHTS:
-    case FIELD_BOX_PERIODIC_IMAGES:
-    case FIELD_BOX_MASK:
-    // wave-22/B1：盒自有格点五场同由 `prepare_boxes` 定尺（同槽生命周期）。
+    // wave-21/E3 + wave-22/B1：盒自有格点五场由 `prepare_boxes`（OP_PREPARE_BOXES / binding）定尺。
     case FIELD_BOX_GRID_ORIGIN:
     case FIELD_BOX_GRID_SPACING:
     case FIELD_BOX_GRID_SHAPE:
@@ -266,10 +253,6 @@ bool field_ready(const CpuCalculationContext& context, std::uint16_t field_id) n
     case FIELD_BOX_SPHERICAL_POINTS:
     case FIELD_BOX_SPHERICAL_WEIGHTS:
         return context.box_spherical_ready();
-    // wave-21/W5：小盒通信计划两表由 `prepare_boxes` 定尺（与四张几何表同槽生命周期）。
-    case FIELD_BOX_PLAN_OWNER:
-    case FIELD_BOX_PLAN_OFFSET:
-        return context.boxes_ready();
     // wave-22/B2a：S1/S2 盒缓存表由 `prepare_box_cache` 构建（READY_BOX_CACHE）。
     case FIELD_BOX_BETAY_UNIFORM:
     case FIELD_BOX_BETAY_SPHERICAL:
@@ -399,17 +382,6 @@ std::span<std::byte> field_view(CpuCalculationContext& context, std::uint16_t fi
     // wave-18/B1：mask 径向表（逐物种槽位；长度 = 该物种既有 mask 表长度）。
     case FIELD_MASK_RADIAL:
         return as_writable(context.mask_radial(index).data(), context.mask_radial(index).size());
-    // wave-21/E3：小盒几何四张大数组（无索引槽；长度取驻留缓冲真实长度）。
-    case FIELD_BOX_GRID_INDICES:
-        return as_writable(context.box_grid_indices().data(), context.box_grid_indices().size());
-    case FIELD_BOX_QUADRATURE_WEIGHTS:
-        return as_writable(context.box_quadrature_weights().data(),
-                           context.box_quadrature_weights().size());
-    case FIELD_BOX_PERIODIC_IMAGES:
-        return as_writable(context.box_periodic_images().data(),
-                           context.box_periodic_images().size());
-    case FIELD_BOX_MASK:
-        return as_writable(context.box_mask().data(), context.box_mask().size());
     // wave-21/E4：球格点求积两表（无索引槽；长度取驻留缓冲真实长度）。
     case FIELD_BOX_SPHERICAL_POINTS:
         return as_writable(context.box_spherical_points().data(),
@@ -417,11 +389,6 @@ std::span<std::byte> field_view(CpuCalculationContext& context, std::uint16_t fi
     case FIELD_BOX_SPHERICAL_WEIGHTS:
         return as_writable(context.box_spherical_weights().data(),
                            context.box_spherical_weights().size());
-    // wave-21/W5：小盒通信计划两表（无索引槽；长度取驻留缓冲真实长度 = npoint）。
-    case FIELD_BOX_PLAN_OWNER:
-        return as_writable(context.box_plan_owner().data(), context.box_plan_owner().size());
-    case FIELD_BOX_PLAN_OFFSET:
-        return as_writable(context.box_plan_offset().data(), context.box_plan_offset().size());
     // wave-22/B1：盒自有格点五场（无索引槽；长度取驻留缓冲真实长度）。
     case FIELD_BOX_GRID_ORIGIN:
         return as_writable(context.box_grid_origin().data(), context.box_grid_origin().size());
@@ -720,13 +687,6 @@ void dispatch_push_field(CpuCalculationContext& context, std::span<const FieldVa
     }
     if (!view.empty()) {
         std::memcpy(view.data(), local_bytes.data(), view.size());
-    }
-    // wave-21/W5：小盒通信计划两表都写成功后 `box_plan_ready` 置位（缺任一张不置位；字节判定
-    // 逐 rank 一致，故置位也逐 rank 一致）。
-    if (field_id == FIELD_BOX_PLAN_OWNER) {
-        context.mark_box_plan(false);
-    } else if (field_id == FIELD_BOX_PLAN_OFFSET) {
-        context.mark_box_plan(true);
     }
     answer_success(OP_PUSH_FIELD, reply_op, reply_payload);
 }

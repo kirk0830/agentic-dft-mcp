@@ -22,7 +22,6 @@ GPU_TARGETS = (
 )
 SERIAL_TARGETS_CUPY_MISSING = (
     "tests/python/test_mpi_session",
-    "tests/python/test_box_comm.py",
     "tests/python/test_box_quadrature_mpi.py",
     "tests/python/test_boxes_mpi.py",
     "tests/python/test_box_strategies_mpi.py",
@@ -32,7 +31,6 @@ SERIAL_TARGETS_CUPY_MISSING = (
 )
 SERIAL_TARGETS_CUPY_PRESENT = (
     "tests/python/test_mpi_session",
-    "tests/python/test_box_comm.py",
     "tests/python/test_box_quadrature_mpi.py",
     "tests/python/test_boxes_mpi.py",
     "tests/python/test_box_strategies_mpi.py",

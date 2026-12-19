@@ -134,11 +134,6 @@ class Metadata:
         return bool(self.ready_mask & ops.READY_BOX_SPHERICAL)
 
     @property
-    def box_plan_ready(self) -> bool:
-        """盒通信计划两张场都 PUSH 后的就绪位（wave-21/W5 新位，schema 不变）。"""
-        return bool(self.ready_mask & ops.READY_BOX_PLAN)
-
-    @property
     def vloc_lr_ready(self) -> bool:
         """长程局域势 G 表就绪位（``OP_PREPARE_VLOC_LR`` 之后；wave-22/B2b 新位，schema 不变）。"""
         return bool(self.ready_mask & ops.READY_VLOC_LR)

@@ -928,24 +928,3 @@ adm_add_unit_test(box_fft_test)
 adm_add_unit_test(box_spectral_test)
 adm_add_unit_test(box_coupling_test)
 
-# 小盒策略 act 的 server 侧 RPC 核（wave-21/W5a，ADR-0063 D1/D2）：
-# `OP_BOX_VLOC_SR` 0x0214 / `OP_BOX_VLOC_LR` 0x0215 / `OP_BOX_KB_UNIFORM` 0x0216 /
-# `OP_BOX_KB_SPHERICAL` 0x0217 的独立参照对照（测试侧手写解析势/直接 DFT 与小盒求积参照）+
-# 盒通信计划校验负例 + NOT_READY/阶段 A/形状负例。server 代码不在 adm_kernel 库内 ⇒ 本测试
-# 可执行体直接链入核与数据平面源；MPI 构建下 2 rank 重跑（`box_kernels_test_mpi2`）覆盖盒
-# 划分并行与跨 rank 归约。
-add_executable(box_kernels_test box_kernels_test.cpp
-  ${PROJECT_SOURCE_DIR}/server/box_kernels.cpp
-  ${PROJECT_SOURCE_DIR}/server/field_io.cpp)
-target_link_libraries(box_kernels_test PRIVATE adm_test_main)
-target_include_directories(box_kernels_test PRIVATE "${PROJECT_SOURCE_DIR}")
-target_compile_options(box_kernels_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
-gtest_discover_tests(box_kernels_test)
-if(ADM_HAS_MPI)
-  add_test(NAME box_kernels_test_mpi2
-           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 ${MPIEXEC_PREFLAGS}
-                   $<TARGET_FILE:box_kernels_test> ${MPIEXEC_POSTFLAGS})
-  set_tests_properties(box_kernels_test_mpi2 PROPERTIES
-    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
-    TIMEOUT 300)
-endif()

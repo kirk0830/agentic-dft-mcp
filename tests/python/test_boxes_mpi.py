@@ -1,13 +1,11 @@
 """wave-21/E3 + wave-22/B1：``allocate_boxes`` 真 MPI 轨下推/消费实证（mpirun 1/2/4 rank，串行）。
 
 覆盖（真 server 子进程；缺 msgpack / server 二进制 / mpirun 时显式 skip）：
-1. 1/2/4 rank：``allocate_boxes`` 经 ``OP_PREPARE_BOXES``（4 字段：legacy ``box_offsets`` +
-   wave-22/B1 盒自有格点 ``box_grid_offsets``）+ legacy 四张 / 盒自有格点五张 ``FIELD_BOX_*``
-   的 ``PUSH_FIELD`` 一次性下推；客户端读回的数组与**串行参考**（legacy = 既有
-   ``build_atom_boxes`` / ``build_mask`` / ``calc_mask_values``；盒自有格点 =
-   ``box_local_grid.build_box_local_grids`` / ``calc_local_grid_mask``）**逐位一致**（tobytes）。
-2. 消费守卫 ``require_boxes`` 通过；显式 ``push_box_mask`` / ``push_box_grid_mask`` 写回后被
-   FETCH 读回逐位一致。
+1. 1/2/4 rank：``allocate_boxes`` 经 ``OP_PREPARE_BOXES``（2 字段：``nbox`` + wave-22/B1 盒自有
+   格点 ``box_grid_offsets``）+ 五张 ``FIELD_BOX_*`` 的 ``PUSH_FIELD`` 一次性下推；客户端读回
+   的数组与**串行参考**（``box_local_grid.build_box_local_grids`` / ``calc_local_grid_mask``）
+   **逐位一致**（tobytes）。
+2. 消费守卫 ``require_boxes`` 通过；显式 ``push_box_grid_mask`` 写回后被 FETCH 读回逐位一致。
 3. positions 变更（``set_positions_charges``）⇒ 消费入口显式报错指路 ``allocate_boxes``；
    重建后恢复；s=2 公度加密 + 显式 ``box_margin`` 下推/读回与串行参考逐位一致。
 4. 禁每次消费重建/重推计量：多轮消费只增 ``fetch_field``，``prepare_boxes`` 恒 1 次、
@@ -37,11 +35,7 @@ except ImportError:  # pragma: no cover - 纯 Python 环境路径
     pytest.skip("需要 C++ 扩展 adm._core", allow_module_level=True)
 
 from adm.rpc import ops  # noqa: E402
-from adm.scf.atom_box import (  # noqa: E402
-    build_atom_boxes,
-    build_mask,
-    calc_mask_values,
-)
+from adm.scf.atom_box import build_mask  # noqa: E402
 from adm.session import Session, set_positions_charges  # noqa: E402
 from adm.session._boxes import require_boxes  # noqa: E402
 
@@ -113,30 +107,6 @@ def _prepare(session: Session) -> None:
     set_positions_charges(session, POSITIONS.copy(), np.array([4.0, 4.0]))
 
 
-def _reference() -> dict[str, np.ndarray]:
-    spacing = (LATTICE / SHAPE[0], LATTICE / SHAPE[1], LATTICE / SHAPE[2])
-    lengths = (LATTICE,) * 3
-    boxes = build_atom_boxes(
-        POSITIONS,
-        np.array([RC]),
-        np.zeros(2, dtype=np.int64),
-        SHAPE,
-        spacing,
-        lengths,
-    )
-    mesh = RC * np.arange(1, 201, dtype=np.float64) / 200.0
-    table = build_mask(15.0, RC, mesh)
-    masks = [calc_mask_values(table, mesh, [box], SHAPE, spacing, lengths)[0] for box in boxes]
-    return {
-        "grid": np.concatenate([box.grid_indices for box in boxes]).astype(np.float64),
-        "weights": np.concatenate([box.quadrature_weights for box in boxes]),
-        "images": np.concatenate(
-            [np.asarray(shift, dtype=np.float64) for box in boxes for shift in box.periodic_images]
-        ),
-        "mask": np.concatenate(masks),
-    }
-
-
 def _local_reference(refine: int = 1, margin: float | None = None) -> dict[str, np.ndarray]:
     """盒自有格点串行参考（box_local_grid 几何构建器 + build_mask/calc_local_grid_mask）。"""
     from adm.scf.box_local_grid import (
@@ -194,18 +164,8 @@ def _rpc_counts(session: Session) -> dict[str, int]:
     return {str(item["op"]): int(item["calls"]) for item in session._impl.rpc_view()["by_op"]}
 
 
-def _box_arrays(session: Session) -> dict[str, np.ndarray]:
-    return {
-        "grid": session.box_grid_indices(),
-        "weights": session.box_quadrature_weights(),
-        "images": session.box_periodic_images().reshape(-1),
-        "mask": session.box_mask(),
-    }
-
-
 @pytest.mark.parametrize("ranks", [1, 2, 4])
 def test_mpi_allocate_boxes_downlink_and_consume_matches_serial(ranks: int) -> None:
-    reference = _reference()
     with _mpi_session(ranks) as session:
         _prepare(session)
         with pytest.raises(RuntimeError, match="allocate_boxes"):
@@ -216,11 +176,6 @@ def test_mpi_allocate_boxes_downlink_and_consume_matches_serial(ranks: int) -> N
         require_boxes(session)
         descriptor = session.boxes_descriptor()
         assert descriptor["nbox"] == 2
-        assert descriptor["nimage_total"] == int(sum(descriptor["nimage"]))
-        arrays = _box_arrays(session)
-        for key, expected in reference.items():
-            assert arrays[key].shape == expected.shape, key
-            assert arrays[key].tobytes() == expected.tobytes(), f"{key} 与串行参考不逐位一致"
         local_reference = _local_reference()
         for key, expected in local_reference.items():
             values = _local_arrays(session)[key]
@@ -238,31 +193,11 @@ def test_mpi_allocate_boxes_downlink_and_consume_matches_serial(ranks: int) -> N
         for _ in range(5):
             require_boxes(session)
             session.boxes_descriptor()
-            _box_arrays(session)
+            _local_arrays(session)
         after = _rpc_counts(session)
         assert after.get("prepare_boxes", 0) == 1
         assert after.get("push_field", 0) == baseline.get("push_field", 0)
         assert after.get("fetch_field", 0) > baseline.get("fetch_field", 0)
-
-
-@pytest.mark.parametrize("ranks", [1, 2, 4])
-def test_mpi_box_mask_push_consume_and_positions_invalidation(ranks: int) -> None:
-    with _mpi_session(ranks) as session:
-        _prepare(session)
-        session.allocate_boxes(np.array([RC]), eta=15.0)
-        original = session.box_mask().copy()
-        old_fingerprint = session.boxes_descriptor()["positions_fingerprint"]
-        session.push_box_mask(original * 0.5)
-        assert session.box_mask().tobytes() == (original * 0.5).tobytes()
-        set_positions_charges(session, POSITIONS.copy() + 0.25, np.array([4.0, 4.0]))
-        with pytest.raises(RuntimeError, match="positions 指纹"):
-            require_boxes(session)
-        with pytest.raises(RuntimeError, match="allocate_boxes"):
-            session.box_mask()
-        session.allocate_boxes(np.array([RC]), eta=15.0)
-        assert session.box_mask().size > 0
-        assert session.boxes_descriptor()["positions_fingerprint"] != old_fingerprint
-        require_boxes(session)
 
 
 @pytest.mark.parametrize("ranks", [1, 2, 4])
@@ -295,23 +230,15 @@ def test_mpi_box_local_grid_refine_s2_downlink_matches_serial(ranks: int) -> Non
 def test_mpi_wire_constants_and_schemas() -> None:
     assert ops.OP_PREPARE_BOXES == 0x0131
     assert ops.READY_BOXES == 1 << 8
-    assert ops.FIELD_BOX_GRID_INDICES == 0x0031
-    assert ops.FIELD_BOX_QUADRATURE_WEIGHTS == 0x0032
-    assert ops.FIELD_BOX_PERIODIC_IMAGES == 0x0033
-    assert ops.FIELD_BOX_MASK == 0x0034
-    # wave-22/B1（ADR-0064 D2）：盒自有格点五场（纯追加）+ prepare 载荷扩展（不 bump VERSION）。
+    # wave-22/B1（ADR-0064 D2）：盒自有格点五场（纯追加）；wave-22/B5-del 缩 prepare 载荷为
+    # `[nbox, box_grid_offsets]`（旧全局子集几何的 offsets/nimage 两槽随四场退役；不 bump VERSION）。
     assert ops.FIELD_BOX_GRID_ORIGIN == 0x0039
     assert ops.FIELD_BOX_GRID_SPACING == 0x003A
     assert ops.FIELD_BOX_GRID_SHAPE == 0x003B
     assert ops.FIELD_BOX_GRID_WEIGHTS == 0x003C
     assert ops.FIELD_BOX_GRID_MASK == 0x003D
     assert ops.VERSION == 3
-    assert ops.REQUEST_SCHEMA[ops.OP_PREPARE_BOXES] == (
-        ops.U32,
-        ops.ARRAY,
-        ops.U32,
-        ops.ARRAY,
-    )
+    assert ops.REQUEST_SCHEMA[ops.OP_PREPARE_BOXES] == (ops.U32, ops.ARRAY)
     assert ops.REPLY_SCHEMA[ops.OP_PREPARE_BOXES] == ()
 
 

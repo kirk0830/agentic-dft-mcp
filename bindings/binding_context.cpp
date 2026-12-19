@@ -963,73 +963,25 @@ void expose_binding(py::module_& scope) {
                                "prepare_kb_from_pwproj 是否已完成（置换表就绪）。");
 
     // ---- wave-21/E3（ADR-0062 K3）：小盒几何驻留槽（Buffer 槽 + release_prepared 作废语义）----
+    // wave-22/B5-del（ADR-0064 D6.5）：旧全局子集几何四张 + 旧盒格点前缀和 + nimage 入参退役。
     wrapper
         .def(
             "prepare_boxes",
-            [](CpuCalculationContext& context, py::handle box_offsets, py::handle grid_indices,
-               py::handle quadrature_weights, py::handle periodic_images, py::handle mask,
-               py::handle grid_offsets, py::handle grid_origin, py::handle grid_spacing,
-               py::handle grid_shape, py::handle grid_weights, py::handle grid_mask) {
+            [](CpuCalculationContext& context, py::handle grid_offsets, py::handle grid_origin,
+               py::handle grid_spacing, py::handle grid_shape, py::handle grid_weights,
+               py::handle grid_mask) {
                 require_setup(context, "prepare_boxes");
-                py::array offsets_array =
-                    checked_array(box_offsets, py::dtype::of<std::int64_t>(), "box_offsets");
-                if (offsets_array.ndim() != 1 || offsets_array.size() < 2) {
-                    throw py::value_error("box_offsets 须为一维 int64 且至少 2 项（nbox >= 1）");
-                }
-                const auto* offsets_values =
-                    static_cast<const std::int64_t*>(offsets_array.data());
-                const std::size_t box_count = static_cast<std::size_t>(offsets_array.size() - 1);
-                std::vector<std::size_t> offsets;
-                offsets.reserve(static_cast<std::size_t>(offsets_array.size()));
-                for (std::size_t index = 0; index < static_cast<std::size_t>(offsets_array.size());
-                     ++index) {
-                    if (offsets_values[index] < 0) {
-                        throw py::value_error("box_offsets 不得含负值（前缀和）");
-                    }
-                    offsets.push_back(static_cast<std::size_t>(offsets_values[index]));
-                }
-                if (offsets[0] != 0U) {
-                    throw py::value_error("box_offsets[0] 须为 0（前缀和）");
-                }
-                for (std::size_t box = 1U; box <= box_count; ++box) {
-                    if (offsets[box] < offsets[box - 1U]) {
-                        throw py::value_error("box_offsets 须非递减（前缀和）");
-                    }
-                }
-                const std::size_t npoint = offsets.back();
-                py::array grid_array =
-                    checked_array(grid_indices, py::dtype::of<double>(), "box_grid_indices");
-                py::array weight_array = checked_array(quadrature_weights, py::dtype::of<double>(),
-                                                       "box_quadrature_weights");
-                py::array image_array = checked_array(periodic_images, py::dtype::of<double>(),
-                                                      "box_periodic_images");
-                py::array mask_array =
-                    checked_array(mask, py::dtype::of<double>(), "box_mask");
-                if (grid_array.ndim() != 1 || static_cast<std::size_t>(grid_array.size()) != npoint) {
-                    throw py::value_error("box_grid_indices 须为一维且长度等于盒格点总数");
-                }
-                if (weight_array.ndim() != 1 ||
-                    static_cast<std::size_t>(weight_array.size()) != npoint) {
-                    throw py::value_error("box_quadrature_weights 须为一维且长度等于盒格点总数");
-                }
-                if (mask_array.ndim() != 1 ||
-                    static_cast<std::size_t>(mask_array.size()) != npoint) {
-                    throw py::value_error("box_mask 须为一维且长度等于盒格点总数");
-                }
-                if (image_array.ndim() != 1 ||
-                    static_cast<std::size_t>(image_array.size()) % 3U != 0U) {
-                    throw py::value_error("box_periodic_images 须为一维展平且元素数为 3 的倍数");
-                }
-                const std::size_t nimage = static_cast<std::size_t>(image_array.size()) / 3;
                 // wave-22/B1（ADR-0064 D2）：盒自有格点 offsets（prod(n_a) 前缀和）+ 五张表。
                 py::array local_offsets_array = checked_array(
                     grid_offsets, py::dtype::of<std::int64_t>(), "box_grid_offsets");
-                if (local_offsets_array.ndim() != 1 ||
-                    static_cast<std::size_t>(local_offsets_array.size()) != box_count + 1U) {
-                    throw py::value_error("box_grid_offsets 须为一维 int64 且长度为 nbox + 1");
+                if (local_offsets_array.ndim() != 1 || local_offsets_array.size() < 2) {
+                    throw py::value_error(
+                        "box_grid_offsets 须为一维 int64 且至少 2 项（nbox >= 1）");
                 }
                 const auto* local_offsets_values =
                     static_cast<const std::int64_t*>(local_offsets_array.data());
+                const std::size_t box_count =
+                    static_cast<std::size_t>(local_offsets_array.size() - 1);
                 std::vector<std::size_t> local_offsets;
                 local_offsets.reserve(static_cast<std::size_t>(local_offsets_array.size()));
                 for (std::size_t index = 0;
@@ -1071,26 +1023,13 @@ void expose_binding(py::module_& scope) {
                         throw py::value_error("box_grid_weights/mask 须为一维且长度等于自有格点总数");
                     }
                 }
-                const auto* grid = static_cast<const double*>(grid_array.data());
-                const auto* weights = static_cast<const double*>(weight_array.data());
-                const auto* images = static_cast<const double*>(image_array.data());
-                const auto* masks = static_cast<const double*>(mask_array.data());
                 const auto* local_origin = static_cast<const double*>(origin_array.data());
                 const auto* local_spacing = static_cast<const double*>(spacing_array.data());
                 const auto* local_shape = static_cast<const double*>(shape_array.data());
                 const auto* local_weights =
                     static_cast<const double*>(local_weights_array.data());
                 const auto* local_mask = static_cast<const double*>(local_mask_array.data());
-                context.prepare_boxes(offsets, local_offsets, nimage);
-                if (npoint > 0U) {
-                    std::copy(grid, grid + npoint, context.box_grid_indices().data());
-                    std::copy(weights, weights + npoint, context.box_quadrature_weights().data());
-                    std::copy(masks, masks + npoint, context.box_mask().data());
-                }
-                if (nimage > 0U) {
-                    std::copy(images, images + nimage * 3U,
-                              context.box_periodic_images().data());
-                }
+                context.prepare_boxes(local_offsets);
                 if (box_count > 0U) {
                     std::copy(local_origin, local_origin + box_count * 3U,
                               context.box_grid_origin().data());
@@ -1106,50 +1045,15 @@ void expose_binding(py::module_& scope) {
                               context.box_grid_mask().data());
                 }
             },
-            py::arg("box_offsets"), py::arg("box_grid_indices"), py::arg("box_quadrature_weights"),
-            py::arg("box_periodic_images"), py::arg("box_mask"), py::arg("box_grid_offsets"),
-            py::arg("box_grid_origin"), py::arg("box_grid_spacing"), py::arg("box_grid_shape"),
-            py::arg("box_grid_weights"), py::arg("box_grid_mask"),
-            "备料盒几何驻留槽（wave-21/E3 + wave-22/B1）：按 box_offsets 与 box_grid_offsets 定尺\n"
-            "legacy 四张 + 盒自有格点五张 f64 大数组并一次性拷入。纯拷贝不走数值核；须 setup\n"
-            "之后；可重入（校验通过后换槽位，失败保留旧内容）。setup/clean 随 release_prepared\n"
-            "作废；此前取出的视图立即失效。")
+            py::arg("box_grid_offsets"), py::arg("box_grid_origin"), py::arg("box_grid_spacing"),
+            py::arg("box_grid_shape"), py::arg("box_grid_weights"), py::arg("box_grid_mask"),
+            "备料盒几何驻留槽（wave-21/E3 + wave-22/B1）：按 box_grid_offsets 定尺盒自有格点五张\n"
+            "f64 大数组并一次性拷入。纯拷贝不走数值核；须 setup 之后；可重入（校验通过后换槽位，\n"
+            "失败保留旧内容）。setup/clean 随 release_prepared 作废；此前取出的视图立即失效。")
         .def_property_readonly("boxes_ready", &CpuCalculationContext::boxes_ready,
                                "prepare_boxes 是否已完成（盒几何槽就绪位）。")
         .def_property_readonly("boxes_count", &CpuCalculationContext::boxes_count,
-                               "prepare_boxes 的盒子数（box_offsets 长度 − 1）。")
-        .def(
-            "box_grid_indices",
-            [](py::object self) {
-                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
-                require_ready(context.boxes_ready(), "box_grid_indices");
-                return double_flat(std::move(self), context.box_grid_indices());
-            },
-            "小盒格点展平下标（f64 精确保存，< 2^53；盒升序串联），驻留可写视图。")
-        .def(
-            "box_quadrature_weights",
-            [](py::object self) {
-                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
-                require_ready(context.boxes_ready(), "box_quadrature_weights");
-                return double_flat(std::move(self), context.box_quadrature_weights());
-            },
-            "小盒均匀求积权重（ΔV = dx·dy·dz；盒升序串联），驻留可写视图。")
-        .def(
-            "box_periodic_images",
-            [](py::object self) {
-                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
-                require_ready(context.boxes_ready(), "box_periodic_images");
-                return double_flat(std::move(self), context.box_periodic_images());
-            },
-            "小盒周期镜像偏移表（逐盒 (nimg,3) 展平；f64 精确保存），驻留可写视图。")
-        .def(
-            "box_mask",
-            [](py::object self) {
-                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
-                require_ready(context.boxes_ready(), "box_mask");
-                return double_flat(std::move(self), context.box_mask());
-            },
-            "小盒格点上的 Wang mask 采样（盒升序串联），驻留可写视图。")
+                               "prepare_boxes 的盒子数（box_grid_offsets 长度 − 1）。")
         // ---- wave-22/B1（ADR-0064 D2）：盒自有格点五张驻留表（与 legacy 同槽生命周期）----
         .def(
             "box_grid_origin",

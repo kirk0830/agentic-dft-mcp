@@ -4,9 +4,6 @@
 
 1. **setup 期格点/权重构造（Python，非热点，ADR-0056 §3.1 既定例外）**：
 
-   - :func:`build_box_grids` —— 均匀盒格点：**消费既有** :class:`adm.scf.atom_box.AtomBox` /
-     :func:`adm.scf.atom_box.build_atom_boxes`（不重算盒几何；只把 ``grid_indices`` 按全局
-     C-order 约定解成笛卡尔坐标，权重取盒自带的 ``quadrature_weights`` = ΔV = dx·dy·dz）。
    - :func:`build_radial_grid` —— Treutler-M4 **简化变体**径向格点 + Fejér-1 径向权重：
      映射 ``r(x) = (1/ln2)·(1+x)^α·ln(2/(1−x))``（α = 0.6，x ∈ (−1, 1)），内端钉死
      ``r(x=−1)=0``、只对外端解 ``r(x_R)=outer_radius``（二分）；节点为 Gauss-Chebyshev 第一类
@@ -47,9 +44,8 @@
 - 访问与寿命：span 只在本调用期间有效（核不缓存）；``BoxQuadrature`` 句柄不承诺跨 clean/重
   setup 存活；换网格须重建表；GPU 轨不在本卡范围；MPI 沿 W1 集合语义（全体 rank 同序调用，
   各 rank 得全部盒结果）。
-- 复用与取代：消费 :func:`adm.scf.atom_box.build_atom_boxes` / ``AtomBox``、
-  ``adm.pw.integrate_boxes``（唯一求积热点核）、``adm.parallel.CommunicationDomain``；禁第二套
-  盒几何/求积核/校验。
+- 复用与取代：消费 ``adm.pw.integrate_boxes``（唯一求积热点核）、
+  ``adm.parallel.CommunicationDomain``；禁第二套求积核/校验。
 
 **500 行门预案（ADR-0028 §1）**：本模块按当前规模代码行远低于 500；若后续增长超限，拆成
 ``adm/scf/quadrature/`` 包（``radial.py`` / ``angular.py`` / ``boxes.py`` / ``integrate.py``），
@@ -63,10 +59,7 @@ from collections.abc import Sequence
 import numpy as np
 from scipy.integrate import lebedev_rule
 
-from .atom_box import AtomBox
-
 __all__ = [
-    "build_box_grids",
     "build_lebedev_grid",
     "build_radial_grid",
     "build_spherical_grid",
@@ -234,70 +227,6 @@ def build_spherical_grid(
         np.outer(radial_volume, angular_weights).reshape(-1), dtype=np.float64
     )
     return points, weights
-
-
-def build_box_grids(
-    boxes: Sequence[AtomBox],
-    mesh_shape: tuple[int, int, int],
-    mesh_spacing: tuple[float, float, float],
-) -> tuple[list[np.ndarray], list[np.ndarray]]:
-    """均匀盒格点表：消费既有 :class:`AtomBox`，输出逐盒 (points, weights) 列表。
-
-    **不重算盒几何**：哪些格点属于哪个原子、周期镜像与权重全部取自
-    :func:`adm.scf.atom_box.build_atom_boxes` 的 :class:`AtomBox`（``grid_indices`` /
-    ``quadrature_weights``）。本函数只做坐标解码：全局 C-order 展平下标
-    ``(ix·ny + iy)·nz + iz`` → 笛卡尔坐标 ``(ix·dx, iy·dy, iz·dz)``（Bohr，与
-    :func:`adm.scf.atom_box.calc_box_radii` 同一网格约定）。坐标是晶格原点的绝对坐标，
-    不是相对原子中心的位移（原子中心位移/距离请用既有 ``calc_box_radii``）。
-
-    Args:
-        boxes: :func:`adm.scf.atom_box.build_atom_boxes` 的输出（顺序即返回列表顺序）。
-        mesh_shape: 全局网格形状 ``(nx, ny, nz)``（正整数）。
-        mesh_spacing: 格距 ``(dx, dy, dz)``（Bohr；有限正数）。
-
-    Returns:
-        ``(points_by_box, weights_by_box)``：两个等长列表；第 a 项分别是 (npts_a, 3) float64
-        C 连续点坐标与 (npts_a,) float64 权重（= 盒自带的 ΔV = dx·dy·dz）。空盒给 (0, 3) /
-        (0,) 数组；空 ``boxes`` 给空列表。
-
-    Raises:
-        TypeError: ``boxes`` 含非 :class:`AtomBox` 项。
-        ValueError: 网格形状/格距非法，或盒的 ``grid_indices`` 越界/与权重长度不符。
-    """
-    shape = tuple(int(value) for value in mesh_shape)
-    if len(shape) != 3 or min(shape) <= 0:
-        raise ValueError(f"mesh_shape 须为三个正整数，收到 {mesh_shape!r}")
-    spacing = np.asarray(mesh_spacing, dtype=np.float64).reshape(-1)
-    if spacing.size != 3 or not np.all(np.isfinite(spacing)) or not np.all(spacing > 0.0):
-        raise ValueError(f"mesh_spacing 须为三个有限正数（Bohr），收到 {mesh_spacing!r}")
-    nx, ny, nz = shape
-    nx_ny = ny * nz
-    total = nx * ny * nz
-    points_by_box: list[np.ndarray] = []
-    weights_by_box: list[np.ndarray] = []
-    for box in boxes:
-        if not isinstance(box, AtomBox):
-            raise TypeError(
-                f"boxes 的每一项必须是 AtomBox（build_atom_boxes 的输出），收到 {type(box).__name__}"
-            )
-        indices = np.asarray(box.grid_indices, dtype=np.int64).reshape(-1)
-        weights = np.asarray(box.quadrature_weights, dtype=np.float64).reshape(-1)
-        if weights.size != indices.size:
-            raise ValueError(
-                f"盒 {box.atom_index} 的 quadrature_weights 长度 {weights.size} != "
-                f"grid_indices 长度 {indices.size}"
-            )
-        if indices.size and (int(indices.min()) < 0 or int(indices.max()) >= total):
-            raise ValueError(f"盒 {box.atom_index} 的 grid_indices 越界（网格 npt={total}）")
-        index_x = indices // nx_ny
-        index_y = (indices // nz) % ny
-        index_z = indices % nz
-        points = np.stack(
-            [index_x * spacing[0], index_y * spacing[1], index_z * spacing[2]], axis=1
-        ).astype(np.float64, copy=False)
-        points_by_box.append(np.ascontiguousarray(points, dtype=np.float64))
-        weights_by_box.append(np.ascontiguousarray(weights, dtype=np.float64))
-    return points_by_box, weights_by_box
 
 
 def integrate_boxes(
