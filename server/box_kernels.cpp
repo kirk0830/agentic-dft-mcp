@@ -88,7 +88,7 @@ void answer_status(std::uint32_t request_op, std::uint32_t status, std::string_v
     reply_payload = encode_reply(request_op, status, {}, message);
 }
 
-void answer_not_implemented(std::uint32_t request_op, std::string_view name,
+void answer_unimplemented(std::uint32_t request_op, std::string_view name,
                             std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
     answer_status(request_op, BOX_STATUS_NOT_IMPLEMENTED,
                   std::string(name) + " 请求校验通过；数值核未实装（骨架期，归 B6a-2/B6b）",
@@ -102,14 +102,14 @@ struct Check {
     std::string message;
 };
 
-void fail(Check& check, std::uint32_t status, std::string text) {
+void record_failure(Check& check, std::uint32_t status, std::string text) {
     if (check.status == 0) {
         check.status = status;
         check.message = std::move(text);
     }
 }
 
-bool ok(const Check& check) noexcept {
+bool passed(const Check& check) noexcept {
     return check.status == 0;
 }
 
@@ -120,7 +120,7 @@ bool ok(const Check& check) noexcept {
 
 void plan_guard(const CpuCalculationContext& context, std::string_view name, Check& check) {
     if (!context.setup_done() || !context.boxes_ready() || !context.box_rank_ready()) {
-        fail(check, HOT_STATUS_NOT_READY,
+        record_failure(check, HOT_STATUS_NOT_READY,
              std::string(name) +
                  " 须在 SETUP + PREPARE_BOXES + PREPARE_BOX_RANK（init_box_rank_plan）之后");
         return;
@@ -128,29 +128,29 @@ void plan_guard(const CpuCalculationContext& context, std::string_view name, Che
     const std::size_t nrank = context.box_rank_count();
     const int comm_size = context.comm().size();
     if (nrank != static_cast<std::size_t>(comm_size)) {
-        fail(check, HOT_STATUS_BAD_REQUEST,
+        record_failure(check, HOT_STATUS_BAD_REQUEST,
              std::string(name) + " 的盒→rank 计划 nrank=" + std::to_string(nrank) +
                  " 与当前 communicator size=" + std::to_string(comm_size) +
                  " 不符（集体守卫：计划须按当前 rank 数构建）");
         return;
     }
-    const std::size_t nbox = context.boxes_count();
-    if (nbox == 0 || context.box_grid_offsets().size() != nbox + 1U ||
-        context.box_rank_route().size() != nbox ||
+    const std::size_t box_count = context.boxes_count();
+    if (box_count == 0 || context.box_grid_offsets().size() != box_count + 1U ||
+        context.box_rank_route().size() != box_count ||
         context.box_rank_ranges().size() != 2U * nrank) {
-        fail(check, HOT_STATUS_NOT_READY,
+        record_failure(check, HOT_STATUS_NOT_READY,
              std::string(name) + " 的驻留盒几何/盒→rank 计划表长不一致（须重跑 setup 链）");
         return;
     }
     const auto range = context.owned_box_range(static_cast<std::size_t>(context.comm().rank()));
-    if (range.first > range.second || range.second > nbox) {
-        fail(check, HOT_STATUS_NOT_READY,
+    if (range.first > range.second || range.second > box_count) {
+        record_failure(check, HOT_STATUS_NOT_READY,
              std::string(name) + " 的本 rank owned 盒区间越界（须重跑 init_box_rank_plan）");
         return;
     }
     for (std::size_t box = range.first; box < range.second; ++box) {
         if (context.box_owner_rank(box) != static_cast<std::size_t>(context.comm().rank())) {
-            fail(check, HOT_STATUS_NOT_READY,
+            record_failure(check, HOT_STATUS_NOT_READY,
                  std::string(name) + " 的盒→rank 路由与 owned 区间不一致（须重跑 "
                  "init_box_rank_plan）");
             return;
@@ -177,7 +177,7 @@ void single_band_batch_guard(const CpuCalculationContext& context, std::size_t i
     std::size_t total = 0;
     for (const std::int64_t count : counts) {
         if (count < 0) {
-            fail(check, HOT_STATUS_BAD_REQUEST, std::string(what) + " 的逐 rank 行数异常");
+            record_failure(check, HOT_STATUS_BAD_REQUEST, std::string(what) + " 的逐 rank 行数异常");
             return;
         }
         total += static_cast<std::size_t>(count);
@@ -186,13 +186,13 @@ void single_band_batch_guard(const CpuCalculationContext& context, std::size_t i
     if (nrank == 1) {
         if (block.shape.size() == 2) {
             if (block.shape[0] != 1) {
-                fail(check, HOT_STATUS_BAD_REQUEST,
+                record_failure(check, HOT_STATUS_BAD_REQUEST,
                      std::string(what) + " 只接受单带 batch（(1, ng_w)）；收到多带 " +
                          std::to_string(block.shape[0]) + " 带（禁多带 RPC，B5b 按带组合口径）");
                 return;
             }
             if (block.shape[1] != local_rows || declared != local_rows) {
-                fail(check, HOT_STATUS_BAD_REQUEST,
+                record_failure(check, HOT_STATUS_BAD_REQUEST,
                      std::string(what) + " 的 batch 尺寸与第 " + std::to_string(ik) +
                          " 个 k 的波函数行数 " + std::to_string(local_rows) + " 不符（收到 " +
                          std::to_string(block.shape[1]) + " 列）");
@@ -204,20 +204,20 @@ void single_band_batch_guard(const CpuCalculationContext& context, std::size_t i
                 return;
             }
             if (local_rows > 0 && declared > local_rows && declared % local_rows == 0) {
-                fail(check, HOT_STATUS_BAD_REQUEST,
+                record_failure(check, HOT_STATUS_BAD_REQUEST,
                      std::string(what) + " 只接受单带 batch；收到多带（" +
                          std::to_string(declared / local_rows) + " 带，禁多带 RPC）");
                 return;
             }
         }
-        fail(check, HOT_STATUS_BAD_REQUEST,
+        record_failure(check, HOT_STATUS_BAD_REQUEST,
              std::string(what) + " 的 batch 须为单带 (1, ng_w(ik)) 或 (ng_w(ik),)；收到形状/长度 "
                  "不符（元素数 " + std::to_string(declared) + "，期望 " +
                  std::to_string(local_rows) + "）");
         return;
     }
     if (block.shape.size() != 1) {
-        fail(check, HOT_STATUS_BAD_REQUEST,
+        record_failure(check, HOT_STATUS_BAD_REQUEST,
              std::string(what) + " 在 P>1 时须为 1-D rank 序分段整块（单带）");
         return;
     }
@@ -225,12 +225,12 @@ void single_band_batch_guard(const CpuCalculationContext& context, std::size_t i
         return;
     }
     if (total > 0 && declared > total && declared % total == 0) {
-        fail(check, HOT_STATUS_BAD_REQUEST,
+        record_failure(check, HOT_STATUS_BAD_REQUEST,
              std::string(what) + " 只接受单带 batch；P>1 收到多带（" +
                  std::to_string(declared / total) + " 带，禁多带 RPC）");
         return;
     }
-    fail(check, HOT_STATUS_BAD_REQUEST,
+    record_failure(check, HOT_STATUS_BAD_REQUEST,
          std::string(what) + " 的 batch 元素数 " + std::to_string(declared) +
              " 与逐 rank 波函数行数之和 " + std::to_string(total) + " 不符");
 }
@@ -241,19 +241,19 @@ std::vector<int> decode_species_index(const CpuCalculationContext& context,
                                       const ArrayBlock& block, std::string_view what, Check& check) {
     const std::size_t declared = element_count(block, sizeof(std::int32_t), what);
     if (block.shape.size() != 1 || block.shape[0] != declared) {
-        fail(check, HOT_STATUS_BAD_REQUEST,
+        record_failure(check, HOT_STATUS_BAD_REQUEST,
              std::string(what) + " 须为一维 int32 数组（长度 = natom）");
         return {};
     }
     const std::size_t natom = context.forces_natom();
     const std::size_t nspecies = context.forces_nspecies();
     if (natom == 0 || nspecies == 0) {
-        fail(check, HOT_STATUS_NOT_READY, std::string(what) + " 需要 PREPARE_FORCES（natom/nspecies）");
+        record_failure(check, HOT_STATUS_NOT_READY, std::string(what) + " 需要 PREPARE_FORCES（natom/nspecies）");
         return {};
     }
     if (declared == 0) {
         if (nspecies != 1) {
-            fail(check, HOT_STATUS_BAD_REQUEST,
+            record_failure(check, HOT_STATUS_BAD_REQUEST,
                  std::string(what) + " 在多物种（nspecies=" + std::to_string(nspecies) +
                      "）下不得为空，须长度 natom=" + std::to_string(natom));
             return {};
@@ -261,7 +261,7 @@ std::vector<int> decode_species_index(const CpuCalculationContext& context,
         return std::vector<int>(natom, 0);
     }
     if (declared != natom) {
-        fail(check, HOT_STATUS_BAD_REQUEST,
+        record_failure(check, HOT_STATUS_BAD_REQUEST,
              std::string(what) + " 长度 " + std::to_string(declared) + " != natom " +
                  std::to_string(natom));
         return {};
@@ -272,7 +272,7 @@ std::vector<int> decode_species_index(const CpuCalculationContext& context,
     }
     for (std::size_t atom = 0; atom < species.size(); ++atom) {
         if (species[atom] < 0 || static_cast<std::size_t>(species[atom]) >= nspecies) {
-            fail(check, HOT_STATUS_BAD_REQUEST,
+            record_failure(check, HOT_STATUS_BAD_REQUEST,
                  std::string(what) + " 第 " + std::to_string(atom) + " 项物种号 " +
                      std::to_string(species[atom]) + " 越界（nspecies=" +
                      std::to_string(nspecies) + "）");
@@ -297,18 +297,18 @@ std::vector<KbColumn> decode_kb_columns(const CpuCalculationContext& context,
     const std::size_t natom = context.forces_natom();
     const std::size_t nspecies = context.forces_nspecies();
     if (context.pwproj_nspecies() != nspecies || context.pwproj_natom() != natom) {
-        fail(check, HOT_STATUS_NOT_READY, "KB 列解码：pwproj 物种/原子数与 forces 组不符");
+        record_failure(check, HOT_STATUS_NOT_READY, "KB 列解码：pwproj 物种/原子数与 forces 组不符");
         return {};
     }
     const std::span<const std::size_t> offsets = context.species_column_offsets();
     if (offsets.size() != nspecies + 1U) {
-        fail(check, HOT_STATUS_NOT_READY, "KB 列解码：species_column_offsets 长度不符");
+        record_failure(check, HOT_STATUS_NOT_READY, "KB 列解码：species_column_offsets 长度不符");
         return {};
     }
     const std::size_t kb_rank = context.kb_rank();
     const std::span<const std::size_t> columns = context.kb_from_pwproj_columns();
     if (offsets.back() != kb_rank || columns.size() != kb_rank) {
-        fail(check, HOT_STATUS_NOT_READY,
+        record_failure(check, HOT_STATUS_NOT_READY,
              "KB 列解码：KB 列秩 / 物种列偏移 / 列序置换表不一致（须重跑 setup 链）");
         return {};
     }
@@ -324,7 +324,7 @@ std::vector<KbColumn> decode_kb_columns(const CpuCalculationContext& context,
         std::size_t width_sum = 0U;
         for (const int l : angular) {
             if (l < 0) {
-                fail(check, HOT_STATUS_NOT_READY,
+                record_failure(check, HOT_STATUS_NOT_READY,
                      "KB 列解码：物种 " + std::to_string(kappa) + " 的角动量元数据为负");
                 return {};
             }
@@ -332,33 +332,33 @@ std::vector<KbColumn> decode_kb_columns(const CpuCalculationContext& context,
         }
         if (channel_count != radial_indices.size() || width_sum == 0U ||
             pw_columns != width_sum * natom) {
-            fail(check, HOT_STATUS_NOT_READY,
+            record_failure(check, HOT_STATUS_NOT_READY,
                  "KB 列解码：物种 " + std::to_string(kappa) + " 的 pwproj 列块布局不一致");
             return {};
         }
-        const std::size_t kb_begin = offsets[kappa];
-        const std::size_t kb_end = offsets[kappa + 1U];
-        if (kb_end < kb_begin || (kb_end - kb_begin) % width_sum != 0U) {
-            fail(check, HOT_STATUS_NOT_READY,
+        const std::size_t kb_start = offsets[kappa];
+        const std::size_t kb_stop = offsets[kappa + 1U];
+        if (kb_stop < kb_start || (kb_stop - kb_start) % width_sum != 0U) {
+            record_failure(check, HOT_STATUS_NOT_READY,
                  "KB 列解码：物种 " + std::to_string(kappa) + " 的 KB 列块长度不整除通道宽度");
             return {};
         }
-        const std::size_t atoms_in_species = (kb_end - kb_begin) / width_sum;
+        const std::size_t atoms_in_species = (kb_stop - kb_start) / width_sum;
         std::size_t expected_atoms = 0U;
         for (const int label : species_of_atom) {
             expected_atoms += static_cast<std::size_t>(label) == kappa ? 1U : 0U;
         }
         if (expected_atoms != atoms_in_species) {
-            fail(check, HOT_STATUS_BAD_REQUEST,
+            record_failure(check, HOT_STATUS_BAD_REQUEST,
                  "species_index 的物种 " + std::to_string(kappa) + " 原子数 " +
                      std::to_string(expected_atoms) + " 与驻留 KB 列块派生 " +
                      std::to_string(atoms_in_species) + " 不符");
             return {};
         }
-        for (std::size_t column = kb_begin; column < kb_end; ++column) {
+        for (std::size_t column = kb_start; column < kb_stop; ++column) {
             const std::size_t source = columns[column];
             if (source < pwproj_start || source >= pwproj_start + pw_columns) {
-                fail(check, HOT_STATUS_NOT_READY,
+                record_failure(check, HOT_STATUS_NOT_READY,
                      "KB 列 " + std::to_string(column) + " 的 pwproj 源列 " +
                          std::to_string(source) + " 不在物种 " + std::to_string(kappa) +
                          " 的列块内");
@@ -381,7 +381,7 @@ std::vector<KbColumn> decode_kb_columns(const CpuCalculationContext& context,
                 channel_offset += span;
             }
             if (l_found < 0) {
-                fail(check, HOT_STATUS_NOT_READY,
+                record_failure(check, HOT_STATUS_NOT_READY,
                      "KB 列 " + std::to_string(column) + " 的源列分解失败");
                 return {};
             }
@@ -389,13 +389,13 @@ std::vector<KbColumn> decode_kb_columns(const CpuCalculationContext& context,
             const std::size_t m_index = remainder / natom;
             const std::size_t atom = remainder % natom;
             if (m_index >= width) {
-                fail(check, HOT_STATUS_NOT_READY,
+                record_failure(check, HOT_STATUS_NOT_READY,
                      "KB 列 " + std::to_string(column) + " 的磁量子数下标越界");
                 return {};
             }
             const int magnetic = static_cast<int>(m_index) - l_found;
             if (species_of_atom[atom] != static_cast<int>(kappa)) {
-                fail(check, HOT_STATUS_BAD_REQUEST,
+                record_failure(check, HOT_STATUS_BAD_REQUEST,
                      "KB 列 " + std::to_string(column) + " 指向原子 " + std::to_string(atom) +
                          "（species_index 物种 " + std::to_string(species_of_atom[atom]) +
                          "）与列块物种 " + std::to_string(kappa) + " 不符");
@@ -407,7 +407,7 @@ std::vector<KbColumn> decode_kb_columns(const CpuCalculationContext& context,
         pwproj_start += pw_columns;
     }
     if (pwproj_start != context.pwproj_column_total()) {
-        fail(check, HOT_STATUS_NOT_READY, "KB 列解码：pwproj 物种列块前缀和与总列数不符");
+        record_failure(check, HOT_STATUS_NOT_READY, "KB 列解码：pwproj 物种列块前缀和与总列数不符");
         return {};
     }
     for (std::size_t atom = 0; atom < natom; ++atom) {
@@ -418,7 +418,7 @@ std::vector<KbColumn> decode_kb_columns(const CpuCalculationContext& context,
             width_sum += static_cast<std::size_t>(2 * l + 1);
         }
         if (atom_columns[atom] != width_sum) {
-            fail(check, HOT_STATUS_BAD_REQUEST,
+            record_failure(check, HOT_STATUS_BAD_REQUEST,
                  "原子 " + std::to_string(atom) + " 的 KB 列数 " +
                      std::to_string(atom_columns[atom]) + " != Σ(2l+1)=" +
                      std::to_string(width_sum) + "（KB 列解码与 species_index 不一致）");
@@ -426,7 +426,7 @@ std::vector<KbColumn> decode_kb_columns(const CpuCalculationContext& context,
         }
     }
     if (decoded.size() != kb_rank) {
-        fail(check, HOT_STATUS_NOT_READY, "KB 列解码：解码列数与 kb_rank 不符");
+        record_failure(check, HOT_STATUS_NOT_READY, "KB 列解码：解码列数与 kb_rank 不符");
         return {};
     }
     return decoded;
@@ -444,23 +444,23 @@ void dispatch_vloc_sr(CpuCalculationContext& context, std::span<const FieldValue
     require_aligned_bytes(block, sizeof(Complex), "BOX_VLOC_SR batch");
     Check check;
     plan_guard(context, "BOX_VLOC_SR", check);
-    if (ok(check) && !context.box_cache_ready()) {
-        fail(check, HOT_STATUS_NOT_READY,
+    if (passed(check) && !context.box_cache_ready()) {
+        record_failure(check, HOT_STATUS_NOT_READY,
              "BOX_VLOC_SR 须在 SETUP + PREPARE_BOXES + PREPARE_BOX_RANK + PREPARE_BOX_CACHE 之后");
     }
-    if (ok(check) && ik >= context.nk()) {
-        fail(check, HOT_STATUS_NOT_READY,
+    if (passed(check) && ik >= context.nk()) {
+        record_failure(check, HOT_STATUS_NOT_READY,
              "BOX_VLOC_SR 的 ik 越界（nk = " + std::to_string(context.nk()) + "）");
     }
-    if (ok(check)) {
+    if (passed(check)) {
         single_band_batch_guard(context, static_cast<std::size_t>(ik), block, "BOX_VLOC_SR batch",
                                 check);
     }
-    if (!ok(check)) {
+    if (!passed(check)) {
         answer_status(OP_BOX_VLOC_SR, check.status, check.message, reply_op, reply_payload);
         return;
     }
-    answer_not_implemented(OP_BOX_VLOC_SR, "BOX_VLOC_SR", reply_op, reply_payload);
+    answer_unimplemented(OP_BOX_VLOC_SR, "BOX_VLOC_SR", reply_op, reply_payload);
 }
 
 void dispatch_vloc_lr(CpuCalculationContext& context, std::span<const FieldValue> fields,
@@ -469,25 +469,25 @@ void dispatch_vloc_lr(CpuCalculationContext& context, std::span<const FieldValue
                                          "BOX_VLOC_LR ik");
     Check check;
     plan_guard(context, "BOX_VLOC_LR", check);
-    if (ok(check) && (!context.box_cache_ready() || !context.potential_ready() ||
+    if (passed(check) && (!context.box_cache_ready() || !context.potential_ready() ||
                       !context.vloc_lr_ready())) {
-        fail(check, HOT_STATUS_NOT_READY,
+        record_failure(check, HOT_STATUS_NOT_READY,
              "BOX_VLOC_LR 须在 SETUP + PREPARE_BOXES + PREPARE_BOX_RANK + PREPARE_BOX_CACHE + "
              "PREPARE_POTENTIAL + PREPARE_VLOC_LR 之后");
     }
-    if (ok(check) && ik >= context.nk()) {
-        fail(check, HOT_STATUS_NOT_READY,
+    if (passed(check) && ik >= context.nk()) {
+        record_failure(check, HOT_STATUS_NOT_READY,
              "BOX_VLOC_LR 的 ik 越界（nk = " + std::to_string(context.nk()) + "）");
     }
-    if (ok(check) && context.vloc_lr_g().size() != context.ng_local_density()) {
-        fail(check, HOT_STATUS_NOT_READY,
+    if (passed(check) && context.vloc_lr_g().size() != context.ng_local_density()) {
+        record_failure(check, HOT_STATUS_NOT_READY,
              "BOX_VLOC_LR 的驻留 vloc_lr_g 长度与 ng_local_density 不符（须重跑 setup 链）");
     }
-    if (!ok(check)) {
+    if (!passed(check)) {
         answer_status(OP_BOX_VLOC_LR, check.status, check.message, reply_op, reply_payload);
         return;
     }
-    answer_not_implemented(OP_BOX_VLOC_LR, "BOX_VLOC_LR", reply_op, reply_payload);
+    answer_unimplemented(OP_BOX_VLOC_LR, "BOX_VLOC_LR", reply_op, reply_payload);
 }
 
 void dispatch_kb(CpuCalculationContext& context, std::uint32_t request_op,
@@ -511,41 +511,41 @@ void dispatch_kb(CpuCalculationContext& context, std::uint32_t request_op,
 
     Check check;
     plan_guard(context, name, check);
-    if (ok(check) &&
+    if (passed(check) &&
         (!context.forces_ready() || !context.kb_ready() || !context.pwproj_ready() ||
          !context.kb_from_pwproj_ready() || !context.box_cache_ready())) {
-        fail(check, HOT_STATUS_NOT_READY,
+        record_failure(check, HOT_STATUS_NOT_READY,
              std::string(name) + " 须在 SETUP + PREPARE_BOXES + PREPARE_BOX_RANK + PREPARE_FORCES + "
              "PREPARE_KB + PREPARE_PWPROJ + PREPARE_KB_PWPROJ + PREPARE_BOX_CACHE 之后");
     }
-    if (ok(check) && spherical && !context.box_spherical_ready()) {
-        fail(check, HOT_STATUS_NOT_READY,
+    if (passed(check) && spherical && !context.box_spherical_ready()) {
+        record_failure(check, HOT_STATUS_NOT_READY,
              "BOX_KB_SPHERICAL 须在球格点 setup（PREPARE_BOX_SPHERICAL / allocate_boxes 球格点阶数）"
              "之后");
     }
-    if (ok(check) && ik >= context.nk()) {
-        fail(check, HOT_STATUS_NOT_READY,
+    if (passed(check) && ik >= context.nk()) {
+        record_failure(check, HOT_STATUS_NOT_READY,
              std::string(name) + " 的 ik 越界（nk = " + std::to_string(context.nk()) + "）");
     }
-    if (ok(check)) {
+    if (passed(check)) {
         single_band_batch_guard(context, static_cast<std::size_t>(ik), block, batch_what, check);
     }
     std::vector<int> species_of_atom;
-    if (ok(check)) {
+    if (passed(check)) {
         species_of_atom = decode_species_index(context, species_block, species_what, check);
     }
-    if (ok(check)) {
+    if (passed(check)) {
         const std::vector<KbColumn> columns = decode_kb_columns(context, species_of_atom, check);
-        if (ok(check) && columns.size() != context.kb_rank()) {
-            fail(check, HOT_STATUS_NOT_READY,
+        if (passed(check) && columns.size() != context.kb_rank()) {
+            record_failure(check, HOT_STATUS_NOT_READY,
                  std::string(name) + " 的 KB 列解码数与 kb_rank 不符");
         }
     }
-    if (!ok(check)) {
+    if (!passed(check)) {
         answer_status(request_op, check.status, check.message, reply_op, reply_payload);
         return;
     }
-    answer_not_implemented(request_op, name, reply_op, reply_payload);
+    answer_unimplemented(request_op, name, reply_op, reply_payload);
 }
 
 } // namespace

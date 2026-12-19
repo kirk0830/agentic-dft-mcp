@@ -24,7 +24,7 @@ namespace {
 
 using Complex = std::complex<double>;
 
-adm::FieldValue u32_field(std::uint64_t value) {
+adm::FieldValue uint32_field(std::uint64_t value) {
     adm::FieldValue field;
     field.kind = adm::FieldKind::U32;
     field.integer = static_cast<std::int64_t>(value);
@@ -98,9 +98,9 @@ TEST(BoxKernelsSkeleton, NotReadyGuardsForFourOps) {
     const std::uint64_t shape2[2] = {1, 1};
     const std::vector<std::int32_t> species;
     const std::uint64_t shape0[1] = {0};
-    const std::vector<adm::FieldValue> vloc_sr{u32_field(0), complex_field(batch, shape2)};
-    const std::vector<adm::FieldValue> vloc_lr{u32_field(0)};
-    const std::vector<adm::FieldValue> kb{u32_field(0), complex_field(batch, shape2),
+    const std::vector<adm::FieldValue> vloc_sr{uint32_field(0), complex_field(batch, shape2)};
+    const std::vector<adm::FieldValue> vloc_lr{uint32_field(0)};
+    const std::vector<adm::FieldValue> kb{uint32_field(0), complex_field(batch, shape2),
                                           int32_field(species, shape0)};
     const std::vector<std::pair<std::uint32_t, std::span<const adm::FieldValue>>> cases = {
         {adm::OP_BOX_VLOC_SR, vloc_sr},
@@ -125,7 +125,7 @@ TEST(BoxKernelsSkeleton, MalformedRequestsThrowProtocolError) {
     const std::uint64_t shape2[2] = {1, 1};
 
     // 字段数不符（VLOC_SR 期望 2）。
-    const std::vector<adm::FieldValue> one_field{u32_field(0)};
+    const std::vector<adm::FieldValue> one_field{uint32_field(0)};
     EXPECT_THROW(adm::dispatch_box_request(context, adm::OP_BOX_VLOC_SR, one_field, reply_op,
                                            payload),
                  adm::RpcProtocolError);
@@ -138,7 +138,7 @@ TEST(BoxKernelsSkeleton, MalformedRequestsThrowProtocolError) {
                                            payload),
                  adm::RpcProtocolError);
     // 负 u32。
-    adm::FieldValue negative = u32_field(0);
+    adm::FieldValue negative = uint32_field(0);
     negative.integer = -1;
     const std::vector<adm::FieldValue> negative_ik{negative};
     EXPECT_THROW(adm::dispatch_box_request(context, adm::OP_BOX_VLOC_LR, negative_ik, reply_op,
@@ -146,14 +146,14 @@ TEST(BoxKernelsSkeleton, MalformedRequestsThrowProtocolError) {
                  adm::RpcProtocolError);
     // 数组 dtype 不符（batch 须 complex128）。
     adm::FieldValue int_batch = int32_field(std::vector<std::int32_t>{0}, shape2);
-    const std::vector<adm::FieldValue> bad_dtype{u32_field(0), int_batch};
+    const std::vector<adm::FieldValue> bad_dtype{uint32_field(0), int_batch};
     EXPECT_THROW(adm::dispatch_box_request(context, adm::OP_BOX_VLOC_SR, bad_dtype, reply_op,
                                            payload),
                  adm::RpcProtocolError);
     // 数组字节数与 dtype 不符（complex128 数组字节数非 16 倍数）。
     adm::FieldValue bad_bytes = complex_field(batch, shape2);
     bad_bytes.array.data.resize(3);
-    const std::vector<adm::FieldValue> truncated{u32_field(0), bad_bytes};
+    const std::vector<adm::FieldValue> truncated{uint32_field(0), bad_bytes};
     EXPECT_THROW(adm::dispatch_box_request(context, adm::OP_BOX_VLOC_SR, truncated, reply_op,
                                            payload),
                  adm::RpcProtocolError);
@@ -166,7 +166,7 @@ TEST(BoxKernelsSkeleton, MalformedRequestsThrowProtocolError) {
 TEST(BoxKernelsSkeleton, PlanGuardAndCollectiveGuard) {
     adm::CpuCalculationContext context;
     setup_context(context);
-    const std::vector<adm::FieldValue> vloc_lr{u32_field(0)};
+    const std::vector<adm::FieldValue> vloc_lr{uint32_field(0)};
     // 缺 PREPARE_BOXES / PREPARE_BOX_RANK → NOT_READY。
     Reply reply = call_box(context, adm::OP_BOX_VLOC_LR, vloc_lr);
     EXPECT_EQ(reply.status, adm::HOT_STATUS_NOT_READY);
