@@ -318,11 +318,17 @@ def test_mpi_box_skeleton_status_table_and_zero_fetch(ranks: int) -> None:
             assert after.get(name, 0) == baseline.get(name, 0), name
         assert after.get("box_vloc_sr", 0) == baseline.get("box_vloc_sr", 0) + 1
 
+        # 非法行：ik 越界（四 op 全 0x0100）；多带/尺寸/species_index 非法（0x0101）。
+        for op, payload in legal:
+            status, reply, message = impl._call(op, [1, *payload[1:]])
+            assert status == HOT_STATUS_NOT_READY, (hex(op), hex(status), message)
+            assert reply == []
         multi = np.ascontiguousarray(impl._wave_operand(0, np.zeros((2, ng), np.complex128)))
         bad_size = np.zeros((1, ng + 1), dtype=np.complex128)
         cases_bad = (
             (ops.OP_BOX_VLOC_SR, [0, multi], "单带"),
             (ops.OP_BOX_KB_UNIFORM, [0, multi, species], "单带"),
+            (ops.OP_BOX_KB_SPHERICAL, [0, multi, species], "单带"),
             (ops.OP_BOX_VLOC_SR, [0, bad_size], ""),
             (ops.OP_BOX_KB_UNIFORM, [0, operand, np.zeros(2, dtype=np.int32)], ""),
             (ops.OP_BOX_KB_UNIFORM, [0, operand, np.array([3], dtype=np.int32)], ""),
