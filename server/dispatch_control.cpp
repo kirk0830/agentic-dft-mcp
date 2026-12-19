@@ -809,6 +809,12 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
     case OP_STRESS_FLUX_SPIN:
     // 25e-1a：KB 序 P 驻留就地算（逐 k 热点原语）。
     case OP_KB_FROM_PWPROJ:
+    // wave-21/W5：小盒策略 act 的 server 侧核（四个 op 同归 `dispatch_hot` 内层 switch 分流
+    // 到 `server/box_kernels.*`）。
+    case OP_BOX_VLOC_SR:
+    case OP_BOX_VLOC_LR:
+    case OP_BOX_KB_UNIFORM:
+    case OP_BOX_KB_SPHERICAL:
     case OP_FETCH_METADATA:
         dispatch_primitive_request(context, request_op, fields, reply_op, reply_payload);
         return;

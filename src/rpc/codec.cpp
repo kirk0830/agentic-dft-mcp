@@ -634,6 +634,12 @@ constexpr std::array<Kind, 4> BOX_TO_SLAB_REQUEST{Kind::ARRAY, Kind::ARRAY, Kind
                                                   Kind::RAGGED};
 constexpr std::array<Kind, 1> BOX_TO_SLAB_REPLY{Kind::ARRAY};
 constexpr std::array<Kind, 1> KB_FROM_PWPROJ_REQUEST{Kind::U32};
+//: wave-21/W5（ADR-0063 D1/D2）：小盒策略 act 的四个 server 核。请求只带 batch 系数（ψ 规模
+//: 合法小搬运）与 species_index（O(natom) int32）；回复一个 complex128 ARRAY（叶子结果）。
+constexpr std::array<Kind, 2> BOX_VLOC_SR_REQUEST{Kind::U32, Kind::ARRAY};
+constexpr std::array<Kind, 1> BOX_VLOC_LR_REQUEST{Kind::U32};
+constexpr std::array<Kind, 3> BOX_KB_REQUEST{Kind::U32, Kind::ARRAY, Kind::ARRAY};
+constexpr std::array<Kind, 1> BOX_ACT_REPLY{Kind::ARRAY};
 //: 应力七分项：逐 k 两项带 occupation（+非局域的角动量/becp/物种序号），全局五项只带能量标量。
 //: 18d（多物种）：④局域/⑦NLCC 与⑤非局域是逐物种项 ⇒ 追加 `kappa`；①②③⑥ 只依赖总密度/逐原子
 //: 电荷，payload 不变（单物种位形逐字节同旧帧）。
@@ -711,6 +717,10 @@ constexpr Schema SCHEMAS[] = {
     {OP_STRESS_GGA_FLUX, STRESS_GGA_FLUX_REQUEST, STRESS_REPLY},
     {OP_STRESS_FLUX_SPIN, STRESS_FLUX_SPIN_REQUEST, STRESS_REPLY},
     {OP_KB_FROM_PWPROJ, KB_FROM_PWPROJ_REQUEST, NO_FIELDS},
+    {OP_BOX_VLOC_SR, BOX_VLOC_SR_REQUEST, BOX_ACT_REPLY},
+    {OP_BOX_VLOC_LR, BOX_VLOC_LR_REQUEST, BOX_ACT_REPLY},
+    {OP_BOX_KB_UNIFORM, BOX_KB_REQUEST, BOX_ACT_REPLY},
+    {OP_BOX_KB_SPHERICAL, BOX_KB_REQUEST, BOX_ACT_REPLY},
     {OP_EXEC_SEQUENCE, EXEC_SEQUENCE_REQUEST, EXEC_SEQUENCE_REPLY},
     {OP_FETCH_METADATA, NO_FIELDS, FETCH_METADATA_REPLY},
     {OP_FETCH_FIELD, FETCH_FIELD_REQUEST, FETCH_FIELD_REPLY},

@@ -62,8 +62,11 @@ OP_PREPARE_BOXES = 0x0131
 OP_PREPARE_BOX_SPHERICAL = 0x0132
 
 # ---- 服务端原语（0x02xx）：数值热点 + 序列打包 + 纯通信交换 -------------------------
-# 段语义与 C++ `include/adm/rpc/ops.h` 镜像：0x02xx 为不访问驻留场的服务端原语（数值热点、
-# 批量序列打包、slab ↔ 小盒纯通信交换）；数据平面 0x03xx 专指驻留场 FETCH/PUSH。
+# 段语义与 C++ `include/adm/rpc/ops.h` 镜像：0x02xx 为不经 FETCH/PUSH 场数据平面、直读驻留
+# context 的服务端原语（数值热点、批量序列打包、slab ↔ 小盒纯通信交换）；数据平面 0x03xx 专指
+# 驻留场 FETCH/PUSH。
+# 〔wave-21/W5 澄清（ADR-0063 D1）：原措辞「不访问驻留场」应为「不经场数据平面」——数值热点
+# （OP_HPSI 0x0201 先例与 W5 小盒 act 核）显然读驻留 context；这是措辞澄清非段语义变更。〕
 OP_EIGENSOLVE = 0x0200
 OP_HPSI = 0x0201
 OP_RAYLEIGH_RITZ = 0x0202
@@ -89,6 +92,15 @@ OP_STRESS_GGA_FLUX = 0x0211
 OP_STRESS_FLUX_SPIN = 0x0212
 #: 25e-1a：KB 序 P 驻留就地算（逐 k，``context_kb_from_pwproj(ik)``）；payload = ik。
 OP_KB_FROM_PWPROJ = 0x0213
+#: wave-21/W5（ADR-0063 D1/D2）：小盒策略 act 的 server 侧核（一 kind 一 op；请求只带 batch 系数
+#: 与 O(natom) ``species_index``，几何/球格点/kb 组/pwproj 径向表/vloc_g/通信计划消费驻留
+#: context；回复 = 叶子结果 complex128 数组）。wire 纯追加（不 bump ``VERSION``）：
+#:   VLOC_SR ``[ik, coefficients]`` → ``(nband, ng_w)``；VLOC_LR ``[ik]`` → ``(npt,)``；
+#:   KB_UNIFORM / KB_SPHERICAL ``[ik, coefficients, species_index]`` → ``(nband, ng_w)``。
+OP_BOX_VLOC_SR = 0x0214
+OP_BOX_VLOC_LR = 0x0215
+OP_BOX_KB_UNIFORM = 0x0216
+OP_BOX_KB_SPHERICAL = 0x0217
 #: wave-17：批量序列执行——N 个热点原语请求打包成 1 帧，server 侧循环分派后一次回全部子回复。
 #: 子 op 只允许已登记热点原语（``OP_EIGENSOLVE``..``OP_KB_FROM_PWPROJ``；禁嵌套序列/生命周期/
 #: 数据平面）；子调用遇服务端语义拒绝（status ≥ 0x0100）即停手（后续子调用不执行），失败子回复
@@ -123,6 +135,8 @@ READY_PWPROJ = 1 << 7
 READY_BOXES = 1 << 8
 #: 球格点求积表槽（``prepare_box_spherical``）就绪位（wave-21/E4 纯追加：位宽不变、schema 不变）。
 READY_BOX_SPHERICAL = 1 << 9
+#: 小盒通信计划两张场都 PUSH 后的就绪位（wave-21/W5 纯追加：位宽不变、schema 不变）。
+READY_BOX_PLAN = 1 << 10
 
 # ---- 驻留场 id（FETCH_FIELD/PUSH_FIELD） ----------------------------------------
 FIELD_EVALS = 0x0001
@@ -188,6 +202,11 @@ FIELD_BOX_MASK = 0x0034
 #: ``FIELD_BOX_SPHERICAL_WEIGHTS`` = (npoint_sph,) 含 r² 体积元与 Jacobian（Bohr³）。
 FIELD_BOX_SPHERICAL_POINTS = 0x0035
 FIELD_BOX_SPHERICAL_WEIGHTS = 0x0036
+#: wave-21/W5（ADR-0063 D2）：盒通信计划两张全局表（f64 精确保存整数语义；无索引槽 ``ik = -1``；
+#: 各 rank 同值）。计划由既有 Python ``build_box_communication_plan`` 单一实现构建，setup 期一次
+#: 下推；``OP_PREPARE_BOXES`` 定尺后走通用 ``PUSH_FIELD``（两张都写后 ``READY_BOX_PLAN`` 置位）。
+FIELD_BOX_PLAN_OWNER = 0x0037
+FIELD_BOX_PLAN_OFFSET = 0x0038
 
 # ---- 字段种类 token（不上 wire，只决定编解码动作） --------------------------------
 U16 = "u16"
@@ -252,6 +271,11 @@ REQUEST_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_STRESS_FLUX_SPIN: (ARRAY, ARRAY),
     # 25e-1a：KB 序 P 驻留就地算（逐 k）。
     OP_KB_FROM_PWPROJ: (U32,),
+    # wave-21/W5：小盒策略 act 的 server 侧核（batch 系数 + species_index；VLOC_LR 只带 ik）。
+    OP_BOX_VLOC_SR: (U32, ARRAY),
+    OP_BOX_VLOC_LR: (U32,),
+    OP_BOX_KB_UNIFORM: (U32, ARRAY, ARRAY),
+    OP_BOX_KB_SPHERICAL: (U32, ARRAY, ARRAY),
     # wave-17：批量序列（1 个 SEQUENCE 字段承载全部子请求）。
     OP_EXEC_SEQUENCE: (SEQUENCE,),
     # wave-18/B1：slab ↔ 小盒交换（前 3 字段 = 全局计划表；第 4 字段按方向不同）。
@@ -298,6 +322,11 @@ REPLY_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_STRESS_GGA_FLUX: (ARRAY,),
     OP_STRESS_FLUX_SPIN: (ARRAY,),
     OP_KB_FROM_PWPROJ: (),
+    # wave-21/W5：小盒策略 act 叶子结果（complex128 数组）。
+    OP_BOX_VLOC_SR: (ARRAY,),
+    OP_BOX_VLOC_LR: (ARRAY,),
+    OP_BOX_KB_UNIFORM: (ARRAY,),
+    OP_BOX_KB_SPHERICAL: (ARRAY,),
     # wave-17：批量序列回复（子回复 payload 列表；失败子回复在尾，其后子调用未执行）。
     OP_EXEC_SEQUENCE: (RESULTS,),
     OP_FETCH_METADATA: (U32, U32, U32, F64, U32, U32, U32, U32, U32, U64, U32, U32, U32, ARRAY, ARRAY),

@@ -14,7 +14,10 @@ positions 指纹、字段名/句柄）。agent 经既有 ``inspect_field`` / ``p
   视图（act 消费驻留 span，零搬运）。
 - **mpi**：计算服务器经既有 Field wire（``OP_PREPARE_BOXES`` 定尺 + 四张 ``FIELD_BOX_*`` 的
   ``PUSH_FIELD`` 下行，replicated 分段）；客户端访问器经 ``FETCH_FIELD`` 归并快照（显式数据面；
-  默认 act 消费驻留侧由 E4 热点核承担）。
+  默认 act 由 W5 server 侧盒 act 核直读驻留槽）。**盒通信计划**（wave-21/W5）同址 setup 期一次
+  下推：既有 Python ``build_box_communication_plan`` 单一实现构建 → 两张 ``FIELD_BOX_PLAN_*``
+  ``PUSH_FIELD``（逐点 npoint 规模、rank 无关；两场都写后 ``READY_BOX_PLAN`` 置位），此后
+  server 侧盒 act 核直读，act 期零几何 fetch。
 - **gpu**：declare-unsupported 显式拒绝（ADR-0060 D11 默认项；CuPy 后置）。
 
 **指纹失效（D10，无布尔 stale 旗标）**：槽存构建时的 positions sha256 指纹（形状 + float64
@@ -125,13 +128,22 @@ def positions_fingerprint(positions: NDArray[np.float64]) -> str:
 
 
 def _current_positions(owner: object) -> NDArray[np.float64]:
-    """当前 positions 快照（threads 零拷贝视图；mpi FETCH_FIELD 小快照 O(natom)）。"""
+    """当前 positions 快照（threads 零拷贝视图；mpi 优先用最近写点快照，无则 FETCH_FIELD）。
+
+    wave-21/W5（零几何 fetch 门）：MPI 轨 ``MpiSession`` 在 ``_write("positions", …)`` 成功后把
+    O(natom) 的 positions 快照记在 ``_positions_snapshot``（``setup``/``clean``/
+    ``allocate_forces`` 作废）；消费守卫的指纹比对优先用它，**不再每次 act 触发一次
+    ``FETCH_FIELD``**。server 侧 positions 只经客户端写点（``push_positions``/
+    ``set_positions_charges``）变更，故快照与驻留值同源；无快照（如刚 ``allocate_forces``
+    未写点）才退回 ``FETCH_FIELD``。
+    """
     if not bool(getattr(owner, "forces_ready", False)):
         raise RuntimeError(
             "盒几何需要 positions：先 setup + allocate_forces + set_positions_charges"
         )
-    values = np.asarray(owner.positions(), dtype=np.float64)  # type: ignore[attr-defined]
-    return values.reshape(-1, 3)
+    snapshot = getattr(owner, "_positions_snapshot", None)
+    values = snapshot if snapshot is not None else owner.positions()  # type: ignore[attr-defined]
+    return np.asarray(values, dtype=np.float64).reshape(-1, 3)
 
 
 def _store_descriptor(owner: object, descriptor: dict[str, object]) -> None:
@@ -176,7 +188,7 @@ def require_boxes(session: object) -> dict[str, object]:
 
 def _build_geometry(
     owner: object, rc_by_species: object, eta: float
-) -> tuple[dict[str, object], dict[str, NDArray[np.generic]]]:
+) -> tuple[dict[str, object], dict[str, NDArray[np.generic]], list[object]]:
     """构建盒几何四张大数组与描述符（**只消费既有** build_atom_boxes/build_mask/calc_mask_values）。"""
     from adm.scf.atom_box import (  # noqa: PLC0415（避开 adm.scf ↔ adm.session 导入环）
         _session_grid,
@@ -255,7 +267,7 @@ def _build_geometry(
         "box_periodic_images": np.ascontiguousarray(images, dtype=np.float64),
         "box_mask": np.ascontiguousarray(mask, dtype=np.float64),
     }
-    return descriptor, arrays
+    return descriptor, arrays, boxes
 
 
 def _concat(parts: list[NDArray[np.generic]]) -> NDArray[np.generic]:
@@ -319,7 +331,7 @@ def allocate_boxes(
             "球格点 setup 须同时给 spherical_radial_order 与 spherical_angular_order"
             "（只给一个 = 半 setup，显式拒绝；要启用 box_spherical 策略请两者都给）"
         )
-    descriptor, arrays = _build_geometry(owner, rc_by_species, float(eta))
+    descriptor, arrays, boxes = _build_geometry(owner, rc_by_species, float(eta))
     spherical_points: NDArray[np.float64] | None = None
     spherical_weights: NDArray[np.float64] | None = None
     if spherical_radial_order is not None:
@@ -352,7 +364,7 @@ def allocate_boxes(
                 np.ascontiguousarray(spherical_weights, dtype=np.float64),
             )
     else:
-        _push_boxes_mpi(owner, descriptor, arrays)
+        _push_boxes_mpi(owner, descriptor, arrays, boxes)
         if spherical_points is not None:
             _push_spherical_mpi(
                 owner,
@@ -363,9 +375,16 @@ def allocate_boxes(
 
 
 def _push_boxes_mpi(
-    owner: object, descriptor: Mapping[str, object], arrays: Mapping[str, object]
+    owner: object, descriptor: Mapping[str, object], arrays: Mapping[str, object],
+    boxes: list[object],
 ) -> None:
-    """MPI 轨下推：``OP_PREPARE_BOXES`` 定尺 + 四张 ``FIELD_BOX_*`` 的 ``PUSH_FIELD``（一次）。"""
+    """MPI 轨下推：``OP_PREPARE_BOXES`` 定尺 + 四张 ``FIELD_BOX_*`` 的 ``PUSH_FIELD``（一次）。
+
+    wave-21/W5（ADR-0063 D2）：同一 setup 流程追加**盒通信计划两表**的 ``PUSH_FIELD``
+    （``FIELD_BOX_PLAN_OWNER`` / ``FIELD_BOX_PLAN_OFFSET``，逐点 npoint 规模、rank 无关）；
+    计划本体由既有 :func:`adm.session._mpi.box_comm.build_box_communication_plan` 单一实现
+    构建（禁 C++ 第二套推导），此后 act 期 server 侧直读驻留计划；exchange RPC 既有路径不变。
+    """
     from adm.rpc import ops  # noqa: PLC0415（延迟：仅 mpi 轨需要）
 
     owner._open(  # type: ignore[attr-defined]
@@ -379,6 +398,40 @@ def _push_boxes_mpi(
     owner._invalidate()  # type: ignore[attr-defined]
     for key, field in _FIELD_OF.items():
         owner._write(field, None, np.asarray(arrays[field], dtype=np.float64))  # type: ignore[attr-defined]
+    _push_box_plan_mpi(owner, descriptor, arrays, boxes)
+
+
+def _push_box_plan_mpi(
+    owner: object, descriptor: Mapping[str, object], arrays: Mapping[str, object],
+    boxes: list[object],
+) -> None:
+    """盒通信计划两表 setup 期一次下推（``FIELD_BOX_PLAN_*``，各 rank 同值 replicated）。"""
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    from ._mpi.box_comm import build_box_communication_plan  # noqa: PLC0415（仅 mpi 轨）
+
+    layout = owner._layout()  # type: ignore[attr-defined]
+    partition = SimpleNamespace(
+        ns_total=int(layout.nstick),
+        nplane_per_rank=np.asarray(layout.nplane, dtype=np.int64),
+        plane_start=np.asarray(layout.plane_start, dtype=np.int64),
+        nrank=int(layout.nrank),
+    )
+    shape = tuple(int(axis) for axis in descriptor["mesh_shape"])  # type: ignore[attr-defined]
+    plan = build_box_communication_plan(boxes, partition, 0, int(layout.nrank), shape)
+    if not np.array_equal(
+        np.asarray(plan.box_offsets, dtype=np.int64),
+        np.asarray(arrays["box_offsets"], dtype=np.int64),
+    ):
+        raise ValueError(
+            "盒通信计划的 box_offsets 与盒几何定尺不一致（计划构建器与几何表漂移，禁静默下推）"
+        )
+    owner._write(  # type: ignore[attr-defined]
+        "box_plan_owner", None, np.asarray(plan.point_owner, dtype=np.float64)
+    )
+    owner._write(  # type: ignore[attr-defined]
+        "box_plan_offset", None, np.asarray(plan.point_offset, dtype=np.float64)
+    )
 
 
 def _push_spherical_mpi(

@@ -521,6 +521,10 @@ void CpuCalculationContext::release_prepared() noexcept {
     box_periodic_images_ = Buffer<double>();
     box_mask_ = Buffer<double>();
     boxes_ready_ = false;
+    // wave-21/W5：小盒通信计划驻留槽随同一 release_prepared 作废（须重 prepare + 下行）。
+    box_plan_owner_ = Buffer<double>();
+    box_plan_offset_ = Buffer<double>();
+    box_plan_fields_ = 0U;
     // wave-21/E4：球格点求积表驻留槽随 setup 重建 / clean 一并作废（须重 setup 下推）。
     box_spherical_points_ = Buffer<double>();
     box_spherical_weights_ = Buffer<double>();
@@ -1855,11 +1859,17 @@ void CpuCalculationContext::prepare_boxes(std::span<const std::size_t> box_offse
     Buffer<double> weights(npoint);
     Buffer<double> images(nimage * 3);
     Buffer<double> mask(npoint);
+    // wave-21/W5：通信计划两表与几何四表同批定尺（npoint 长，零初始化；内容由 PUSH_FIELD 写）。
+    Buffer<double> plan_owner(npoint);
+    Buffer<double> plan_offset(npoint);
     box_offsets_ = std::move(offsets);
     box_grid_indices_ = std::move(grid);
     box_quadrature_weights_ = std::move(weights);
     box_periodic_images_ = std::move(images);
     box_mask_ = std::move(mask);
+    box_plan_owner_ = std::move(plan_owner);
+    box_plan_offset_ = std::move(plan_offset);
+    box_plan_fields_ = 0U;
     boxes_ready_ = true;
 }
 
@@ -1894,6 +1904,29 @@ std::span<double> CpuCalculationContext::box_periodic_images() noexcept {
 std::span<double> CpuCalculationContext::box_mask() noexcept {
     assert(boxes_ready_ && "box_mask 须先 prepare_boxes");
     return std::span<double>(box_mask_.data(), box_mask_.size());
+}
+
+// ---- wave-21/W5：小盒通信计划驻留槽（prepare_boxes 定尺；两张场都 push 后置位）----
+
+bool CpuCalculationContext::box_plan_ready() const noexcept {
+    return boxes_ready_ && box_plan_fields_ == 3U;
+}
+
+void CpuCalculationContext::mark_box_plan(bool offset_field) noexcept {
+    if (!boxes_ready_) {
+        return;
+    }
+    box_plan_fields_ |= offset_field ? 2U : 1U;
+}
+
+std::span<double> CpuCalculationContext::box_plan_owner() noexcept {
+    assert(boxes_ready_ && "box_plan_owner 须先 prepare_boxes");
+    return std::span<double>(box_plan_owner_.data(), box_plan_owner_.size());
+}
+
+std::span<double> CpuCalculationContext::box_plan_offset() noexcept {
+    assert(boxes_ready_ && "box_plan_offset 须先 prepare_boxes");
+    return std::span<double>(box_plan_offset_.data(), box_plan_offset_.size());
 }
 
 // ---- wave-21/E4：球格点求积表驻留槽（单一 owner；Buffer 槽定尺 + 拷贝，内容由 setup 下推）----

@@ -25,6 +25,7 @@
 #include "adm/scf/linear_algebra.h"
 #include "adm/scf/rayleigh_ritz.h"
 
+#include "server/box_kernels.h"
 #include "server/field_io.h"
 
 // M2c：热点 op dispatch。契约、None 哨兵语义、状态码分带与**逐项校验镜像清单**见
@@ -1195,6 +1196,9 @@ void dispatch_fetch_metadata(CpuCalculationContext& context, std::uint32_t& repl
     ready_mask |= context.stress_ready() ? READY_STRESS : 0u;
     ready_mask |= context.pwproj_ready() ? READY_PWPROJ : 0u;
     ready_mask |= context.boxes_ready() ? READY_BOXES : 0u;
+    // wave-21/W5：球格点表 + 小盒通信计划两表的就绪位（纯追加位，schema 不变）。
+    ready_mask |= context.box_spherical_ready() ? READY_BOX_SPHERICAL : 0u;
+    ready_mask |= context.box_plan_ready() ? READY_BOX_PLAN : 0u;
     const std::array<FieldValue, 15> reply{
         uint32_field(context.ngrid_x()), uint32_field(context.ngrid_y()),
         uint32_field(context.ngrid_z()), float64_field(context.volume()),
@@ -1297,6 +1301,14 @@ void dispatch_primitive_request(CpuCalculationContext& context, std::uint32_t re
     case OP_KB_FROM_PWPROJ:
         require_field_count(fields, 1, "KB_FROM_PWPROJ");
         dispatch_kb_from_pwproj(context, fields, reply_op, reply_payload);
+        return;
+    // wave-21/W5（ADR-0063 D1/D2）：小盒策略 act 的 server 侧核（field 数/形状校验在
+    // `server/box_kernels.cpp` 的 `dispatch_box_request` 内）。
+    case OP_BOX_VLOC_SR:
+    case OP_BOX_VLOC_LR:
+    case OP_BOX_KB_UNIFORM:
+    case OP_BOX_KB_SPHERICAL:
+        dispatch_box_request(context, request_op, fields, reply_op, reply_payload);
         return;
     default:
         reject("dispatch_primitive_request 未登记 op 0x" + std::to_string(request_op));

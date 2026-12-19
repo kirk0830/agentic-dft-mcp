@@ -130,4 +130,40 @@ TEST(ContextBoxes, SphericalSlotCopyValidatesAndInvalidatesWithSetup) {
     EXPECT_FALSE(context.box_spherical_ready());
 }
 
+// wave-21/W5（ADR-0063 D2）：小盒通信计划驻留槽（两张 npoint 表；都 mark 后才就绪；随 setup/clean 作废）。
+TEST(ContextBoxes, PlanSlotSizesMarksBothFieldsAndInvalidatesWithSetup) {
+    adm::CpuCalculationContext context;
+    setup_context(context);
+    ASSERT_FALSE(context.box_plan_ready());
+    const std::vector<std::size_t> offsets = {0U, 2U, 5U};
+    context.prepare_boxes(offsets, 1U);
+    ASSERT_EQ(context.box_plan_owner().size(), 5U);
+    ASSERT_EQ(context.box_plan_offset().size(), 5U);
+    EXPECT_FALSE(context.box_plan_ready());  // 仅定尺未写入：不就绪
+    for (std::size_t point = 0; point < 5U; ++point) {
+        context.box_plan_owner()[point] = static_cast<double>(point % 2U);
+        context.box_plan_offset()[point] = static_cast<double>(point);
+    }
+    context.mark_box_plan(false);
+    EXPECT_FALSE(context.box_plan_ready());  // 只写了 owner 一张：不就绪
+    context.mark_box_plan(true);
+    EXPECT_TRUE(context.box_plan_ready());
+    EXPECT_DOUBLE_EQ(context.box_plan_offset()[4], 4.0);
+
+    // 重新 prepare_boxes（新几何定尺）重置两表就绪位；setup/clean 同样作废。
+    context.prepare_boxes(offsets, 0U);
+    EXPECT_FALSE(context.box_plan_ready());
+    context.mark_box_plan(false);
+    context.mark_box_plan(true);
+    ASSERT_TRUE(context.box_plan_ready());
+    setup_context(context);
+    EXPECT_FALSE(context.box_plan_ready());
+    context.prepare_boxes(offsets, 0U);
+    context.mark_box_plan(false);
+    context.mark_box_plan(true);
+    ASSERT_TRUE(context.box_plan_ready());
+    context.clean();
+    EXPECT_FALSE(context.box_plan_ready());
+}
+
 }  // namespace

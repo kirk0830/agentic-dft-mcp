@@ -71,9 +71,14 @@ inline constexpr std::uint32_t OP_PREPARE_BOXES = 0x0131u;
 inline constexpr std::uint32_t OP_PREPARE_BOX_SPHERICAL = 0x0132u;
 
 // ---- 服务端原语（0x02xx）：数值热点 + 序列打包 + 纯通信交换 -------------------------
-// 段语义裁定（ADR-0060 D7，wave-21/R1）：0x02xx 是**不访问驻留场的服务端原语**段——
-// 数值热点（0x0200..0x0213）、批量序列打包（OP_EXEC_SEQUENCE 0x0220）与 slab↔小盒纯通信
-// 交换（0x0230/0x0231）同属服务层；数据平面 0x03xx 专指驻留场 FETCH/PUSH（经 field_io 场表）。
+// 段语义裁定（ADR-0060 D7，wave-21/R1）：0x02xx 是**不经 FETCH/PUSH 场数据平面、直读驻留
+// context 的服务端原语**段——数值热点（0x0200..0x0217）、批量序列打包（OP_EXEC_SEQUENCE
+// 0x0220）与 slab↔小盒纯通信交换（0x0230/0x0231）同属服务层；数据平面 0x03xx 专指驻留场
+// FETCH/PUSH（经 field_io 场表）。
+// 〔wave-21/W5 澄清（ADR-0063 D1）：原措辞「不访问驻留场的服务端原语」应为「不经 FETCH/PUSH
+// 场数据平面、直读驻留 context」——数值热点（含 OP_HPSI 0x0201 先例与 W5 小盒 act 核）显然读
+// 驻留 context；这是措辞澄清非段语义变更，R1 裁定意图（0x02xx 同属服务层、数据平面专指
+// 0x03xx）不变，禁开新段。〕
 // 故 exchange op 虽由 `server/field_io.cpp` 承载实现（需 context 密度划分），语义仍归本段；
 // wire 码 0x0230/0x0231 为 B1 冻结合同，不搬迁（迁段会破坏双端 wire 契约）。
 inline constexpr std::uint32_t OP_EIGENSOLVE = 0x0200u;
@@ -103,6 +108,18 @@ inline constexpr std::uint32_t OP_STRESS_FLUX_SPIN = 0x0212u;
 //: `pwproj_p(ik)` 再按置换表重排覆盖写 `kb_p(ik)`）。payload = `ik`。守卫 = SETUP + PREPARE_KB
 //: + PREPARE_FORCES + PREPARE_PWPROJ + PREPARE_KB_PWPROJ（对齐 C++ assert 链）。
 inline constexpr std::uint32_t OP_KB_FROM_PWPROJ = 0x0213u;
+//: wave-21/W5（ADR-0063 D1/D2）：小盒策略 act 的 server 侧核（ops.h 段语义澄清见上：0x02xx =
+//: 不经 FETCH/PUSH 场数据平面、直读驻留 context）。四个 op 一 kind 一 op，请求只带 batch 系数
+//: （ψ 规模合法小搬运）与 O(natom) species_index；盒几何/球格点/kb 组/pwproj 径向表/vloc_g/通信
+//: 计划全部消费驻留 context；回复 = 叶子结果（complex128 数组）。wire 纯追加（不 bump VERSION）。
+//:   VLOC_SR      = `[ik u32, coefficients complex128 数组]` → `(nband, ng_w(全局规范序))`
+//:   VLOC_LR      = `[ik u32]`（不消费 batch） → `(npt,)`（C-order 全网格 G 系数）
+//:   KB_UNIFORM   = `[ik u32, coefficients complex128 数组, species_index i32 数组]` → `(nband, ng_w)`
+//:   KB_SPHERICAL = 同 KB_UNIFORM → `(nband, ng_w)`
+inline constexpr std::uint32_t OP_BOX_VLOC_SR = 0x0214u;
+inline constexpr std::uint32_t OP_BOX_VLOC_LR = 0x0215u;
+inline constexpr std::uint32_t OP_BOX_KB_UNIFORM = 0x0216u;
+inline constexpr std::uint32_t OP_BOX_KB_SPHERICAL = 0x0217u;
 //: wave-17：批量序列执行（N 个热点原语请求打包成 1 帧，server 侧循环分派后一次回全部子回复）。
 //: 子 op 只允许已登记热点原语（`OP_EIGENSOLVE`..`OP_KB_FROM_PWPROJ`；禁嵌套序列/生命周期/
 //: 数据平面）；子调用遇服务端语义拒绝（status >= 0x0100）即停手（后续子调用不执行），失败子
@@ -141,6 +158,9 @@ inline constexpr std::uint32_t READY_PWPROJ = 1u << 7;
 inline constexpr std::uint32_t READY_BOXES = 1u << 8;
 //: 球格点求积表槽（`prepare_box_spherical`）就绪位（wave-21/E4 纯追加：位宽不变、schema 不变）。
 inline constexpr std::uint32_t READY_BOX_SPHERICAL = 1u << 9;
+//: 盒通信计划两张场（`FIELD_BOX_PLAN_OWNER` / `FIELD_BOX_PLAN_OFFSET`）都 PUSH 后的就绪位
+//: （wave-21/W5 纯追加：位宽不变、schema 不变）。
+inline constexpr std::uint32_t READY_BOX_PLAN = 1u << 10;
 
 // ---- 驻留场 id（FETCH_FIELD/PUSH_FIELD 指称，数据本身不跨界；ADR-0041 D3） --------
 inline constexpr std::uint16_t FIELD_EVALS = 0x0001u;
@@ -218,6 +238,14 @@ inline constexpr std::uint16_t FIELD_BOX_MASK = 0x0034u;
 //: 就绪：`OP_PREPARE_BOX_SPHERICAL` 之后。
 inline constexpr std::uint16_t FIELD_BOX_SPHERICAL_POINTS = 0x0035u;
 inline constexpr std::uint16_t FIELD_BOX_SPHERICAL_WEIGHTS = 0x0036u;
+//: wave-21/W5（ADR-0063 D2 小盒并行）：slab↔小盒通信计划两张全局表（f64 精确保存整数语义；
+//: 无索引槽 `ik = -1`；各 rank 同值）。`FIELD_BOX_PLAN_OWNER` = 逐盒点 slab owner rank
+//: （int32 语义）；`FIELD_BOX_PLAN_OFFSET` = 逐盒点在其 owner slab 内的局部偏移（int64 语义）。
+//: 计划由既有 Python `build_box_communication_plan` 单一实现构建（禁 C++ 第二套推导），setup
+//: 期一次下推；`OP_PREPARE_BOXES` 定尺后由通用 `PUSH_FIELD` 写入——两张场都写后
+//: `READY_BOX_PLAN` 置位。
+inline constexpr std::uint16_t FIELD_BOX_PLAN_OWNER = 0x0037u;
+inline constexpr std::uint16_t FIELD_BOX_PLAN_OFFSET = 0x0038u;
 
 //: 回复 op：请求 op | REPLY_BIT。
 constexpr std::uint32_t reply_op(std::uint32_t op) noexcept {

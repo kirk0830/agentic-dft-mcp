@@ -391,6 +391,17 @@ public:
     std::span<double> box_spherical_points() noexcept;
     std::span<double> box_spherical_weights() noexcept;
 
+    // ---- wave-21/W5（ADR-0063 D1/D2）：小盒通信计划驻留槽（slab↔小盒交换用）----
+    // 两张 npoint 长 f64 Buffer，随 `prepare_boxes` 一并定尺（零初始化）；内容由通用数据平面的
+    // `PUSH_FIELD(FIELD_BOX_PLAN_OWNER / FIELD_BOX_PLAN_OFFSET, ik=-1)` 写入（setup 期一次）。
+    // 计划本体由既有 Python `build_box_communication_plan` 单一实现构建（禁 C++ 第二套推导）。
+    // 就绪位 = 两张场**都** push 过（`mark_box_plan(offset_field)` 记录；缺任一张不置位）；槽位生命周期
+    // 与四张盒几何表同语义（setup 重建 / clean / 重 prepare 作废，并重置就绪位）。
+    bool box_plan_ready() const noexcept;
+    void mark_box_plan(bool offset_field) noexcept;
+    std::span<double> box_plan_owner() noexcept;
+    std::span<double> box_plan_offset() noexcept;
+
 private:
     // 释放 T3a A/B 组（setup 重建/clean 时）；标志复位，故 prepare 须重跑。
     void release_prepared() noexcept;
@@ -571,6 +582,10 @@ private:
     Buffer<double> box_spherical_points_;
     Buffer<double> box_spherical_weights_;
     bool box_spherical_ready_ = false;
+    // wave-21/W5：小盒通信计划驻留槽（prepare_boxes 按 npoint 定尺；两张场都 push 后置位）。
+    Buffer<double> box_plan_owner_;
+    Buffer<double> box_plan_offset_;
+    std::uint32_t box_plan_fields_ = 0U;
     Buffer<fftw_plan> plans_wave_; // 最后声明：析构先于工作缓冲
     Buffer<fftw_plan> plans_density_;
     int n_threads_ = 1;

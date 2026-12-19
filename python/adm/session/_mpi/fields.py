@@ -111,6 +111,9 @@ FIELDS: dict[str, FieldSpec] = {
     # ---- wave-21/E4：球格点求积两表（f64，无索引槽；各 rank 同值 replicated）-------------
     "box_spherical_points": FieldSpec(ops.FIELD_BOX_SPHERICAL_POINTS, REPLICATED, np.float64),
     "box_spherical_weights": FieldSpec(ops.FIELD_BOX_SPHERICAL_WEIGHTS, REPLICATED, np.float64),
+    # ---- wave-21/W5：小盒通信计划两表（f64 精确保存整数语义；无索引槽；各 rank 同值）------
+    "box_plan_owner": FieldSpec(ops.FIELD_BOX_PLAN_OWNER, REPLICATED, np.float64),
+    "box_plan_offset": FieldSpec(ops.FIELD_BOX_PLAN_OFFSET, REPLICATED, np.float64),
     # ---- 应力 staging（T3c-4b 的 12 张表 + 18d 的 3 张逐物种结构表）--------------------
     "stress_g_cart": FieldSpec(ops.FIELD_STRESS_G_CART, DENSITY, np.float64),
     "stress_g_squared": FieldSpec(ops.FIELD_STRESS_G_SQUARED, DENSITY, np.float64),
