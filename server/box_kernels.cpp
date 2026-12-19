@@ -10,12 +10,12 @@
 #include <vector>
 
 #include "adm/binding/cpu_calculation_context.h"
+#include "adm/parallel/comm_ops.h"
 #include "adm/rpc/codec.h"
 #include "adm/rpc/errors.h"
 #include "adm/rpc/ops.h"
 
 #include "server/dispatch_hot.h"
-#include "server/field_io.h"
 
 // wave-22/B6a-1b：小盒策略 act 的 server 侧协议骨架（详见 `server/box_kernels.h` 头注释）。
 // 骨架期无任何数值段、无任何几何/计划推导：只读驻留 context，校验通过后显式落
@@ -69,11 +69,16 @@ void require_dtype(const ArrayBlock& block, std::uint8_t dtype_code, std::string
     }
 }
 
-std::size_t element_count(const ArrayBlock& block, std::size_t element_bytes,
-                          std::string_view what) {
+void require_aligned_bytes(const ArrayBlock& block, std::size_t element_bytes,
+                           std::string_view what) {
     if (element_bytes == 0 || block.data.size() % element_bytes != 0) {
         reject(std::string(what) + " 的数组字节数与 dtype 不符");
     }
+}
+
+std::size_t element_count(const ArrayBlock& block, std::size_t element_bytes,
+                          std::string_view what) {
+    require_aligned_bytes(block, element_bytes, what);
     return block.data.size() / element_bytes;
 }
 
@@ -155,12 +160,20 @@ void plan_guard(const CpuCalculationContext& context, std::string_view name, Che
 
 // ---- 单带 batch 校验（B5b 按带组合口径；多带显式拒绝；尺寸经 allgather 全 rank 一致） -------
 
+//: 逐 rank 本地行数 → rank 序表（allgather；纯数据搬运，零数值；P=1 时即 `{local}`）。
+std::vector<std::int64_t> gather_local_counts(const CommunicationDomain& comm,
+                                              std::int64_t local_rows) {
+    std::vector<std::int64_t> counts(static_cast<std::size_t>(comm.size()), 0);
+    allgather(comm, &local_rows, 1, counts.data());
+    return counts;
+}
+
 void single_band_batch_guard(const CpuCalculationContext& context, std::size_t ik,
                              const ArrayBlock& block, std::string_view what, Check& check) {
     const std::size_t declared = element_count(block, sizeof(Complex), what);
     const std::size_t local_rows = context.map_wave(ik).ngmax;
     const std::vector<std::int64_t> counts =
-        gather_rank_element_counts(context.comm(), static_cast<std::int64_t>(local_rows));
+        gather_local_counts(context.comm(), static_cast<std::int64_t>(local_rows));
     std::size_t total = 0;
     for (const std::int64_t count : counts) {
         if (count < 0) {
@@ -428,6 +441,7 @@ void dispatch_vloc_sr(CpuCalculationContext& context, std::span<const FieldValue
     const ArrayBlock& block =
         array_of(typed_field(fields, 1, FieldKind::ARRAY, "BOX_VLOC_SR batch"), "BOX_VLOC_SR batch");
     require_dtype(block, DTYPE_COMPLEX128, "BOX_VLOC_SR batch");
+    require_aligned_bytes(block, sizeof(Complex), "BOX_VLOC_SR batch");
     Check check;
     plan_guard(context, "BOX_VLOC_SR", check);
     if (ok(check) && !context.box_cache_ready()) {
@@ -489,9 +503,11 @@ void dispatch_kb(CpuCalculationContext& context, std::uint32_t request_op,
     const ArrayBlock& block =
         array_of(typed_field(fields, 1, FieldKind::ARRAY, batch_what), batch_what);
     require_dtype(block, DTYPE_COMPLEX128, batch_what);
+    require_aligned_bytes(block, sizeof(Complex), batch_what);
     const ArrayBlock& species_block =
         array_of(typed_field(fields, 2, FieldKind::ARRAY, species_what), species_what);
     require_dtype(species_block, DTYPE_INT32, species_what);
+    require_aligned_bytes(species_block, sizeof(std::int32_t), species_what);
 
     Check check;
     plan_guard(context, name, check);
