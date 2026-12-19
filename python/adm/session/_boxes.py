@@ -26,6 +26,13 @@ positions 指纹、字段名/句柄）。agent 经既有 ``inspect_field`` / ``p
 ``requires=("boxes",)`` 守卫）显式 ``RuntimeError`` 指路重新 ``allocate_boxes``；禁静默重建。
 clean / 重 setup 由既有就绪位（C++ ``boxes_ready`` / wire ``READY_BOXES``）作废槽与描述符。
 
+**通信计划过期守卫（wave-21/W5b）**：MPI 轨的盒通信计划两表在 setup 期按当时
+``box_grid_indices`` 一次性构建下推（C++ 侧禁第二套推导 ⇒ server 无法自行检测几何漂移）。
+客户端记账两份 ``box_grid_indices`` 指纹：计划指纹（``allocate_boxes`` 下推时）与当前指纹
+（``push_box_grid_indices`` 成功写回后刷新）；两者不符 ⇒ :func:`require_boxes` 显式
+``RuntimeError`` 指路重新 ``allocate_boxes``（禁静默消费过期计划）。同值抖动不改指纹（不误报）；
+threads 轨无计划表（act 每次读驻留表），不设该守卫。
+
 **复用与反目标**：盒几何只由 ``build_atom_boxes`` 构造、mask 只由 ``build_mask`` +
 ``calc_mask_values`` 采样（禁第二套）；大数组槽位复用既有 ``Buffer`` 与 Field wire（几何表
 语义沿 ``_mpi/box_comm`` 的盒升序 C-order 拼接口径）；本模块**不**注册 ``box_*`` 策略/kind
@@ -89,6 +96,11 @@ _VECTOR_FIELDS: frozenset[str] = frozenset({"box_periodic_images", "box_spherica
 _SPHERICAL_POINT_FIELD = "box_spherical_points"
 _SPHERICAL_WEIGHT_FIELD = "box_spherical_weights"
 
+#: 盒通信计划构建时的 ``box_grid_indices`` 指纹键（MPI 轨 setup 期下推时记录）。
+_PLAN_FINGERPRINT_KEY = "plan_grid_indices_fingerprint"
+#: 当前驻留 ``box_grid_indices`` 表的指纹键（写点成功刷新；与计划指纹比对判过期）。
+_GRID_FINGERPRINT_KEY = "grid_indices_fingerprint"
+
 
 def _owner(session: object) -> object:
     """取 backend 实现对象（facade → ``_impl``；实现对象原样返回）。"""
@@ -118,13 +130,18 @@ def _boxes_ready(owner: object) -> bool:
     return False
 
 
-def positions_fingerprint(positions: NDArray[np.float64]) -> str:
-    """positions 指纹：sha256(shape 字符串 + float64 C 连续字节)（精确、跨轨一致）。"""
-    data = np.ascontiguousarray(np.asarray(positions, dtype=np.float64))
+def _array_fingerprint(values: object) -> str:
+    """数组指纹：sha256(shape 字符串 + float64 C 连续字节)（精确、跨轨一致）。"""
+    data = np.ascontiguousarray(np.asarray(values, dtype=np.float64))
     digest = hashlib.sha256()
     digest.update(str(data.shape).encode("ascii"))
     digest.update(data.tobytes())
     return digest.hexdigest()
+
+
+def positions_fingerprint(positions: NDArray[np.float64]) -> str:
+    """positions 指纹：sha256(shape 字符串 + float64 C 连续字节)（精确、跨轨一致）。"""
+    return _array_fingerprint(positions)
 
 
 def _current_positions(owner: object) -> NDArray[np.float64]:
@@ -171,9 +188,11 @@ def _descriptor_or_error(owner: object) -> dict[str, object]:
 def require_boxes(session: object) -> dict[str, object]:
     """盒几何消费守卫（E2 ``requires=("boxes",)`` 与 box_* 访问器共用）。
 
-    数据存在性 + positions 指纹单维分派（D10 无布尔旗标）：
-    缺槽 ⇒ ``RuntimeError`` 指路 ``allocate_boxes``；指纹不符 ⇒ ``RuntimeError`` 要求重建
-    （``set_positions_charges`` 后禁消费陈旧几何，禁静默重建）。通过时返回描述符。
+    数据存在性 + 指纹单维分派（D10 无布尔旗标）：
+    缺槽 ⇒ ``RuntimeError`` 指路 ``allocate_boxes``；positions 指纹不符 ⇒ ``RuntimeError``
+    要求重建（``set_positions_charges`` 后禁消费陈旧几何，禁静默重建）；MPI 轨通信计划指纹
+    与当前 ``box_grid_indices`` 不符 ⇒ ``RuntimeError`` 要求重建（``push_box_grid_indices``
+    改了盒格点而下推计划仍是旧几何，禁静默消费过期计划）。通过时返回描述符。
     """
     owner = _owner(session)
     descriptor = _descriptor_or_error(owner)
@@ -182,6 +201,13 @@ def require_boxes(session: object) -> dict[str, object]:
         raise RuntimeError(
             "盒几何槽的 positions 指纹与当前 positions 不符（set_positions_charges 后几何已变）："
             "请重新调 allocate_boxes(rc_by_species, eta=15.0) 重建盒几何（禁静默重建/陈旧几何消费）"
+        )
+    plan_fingerprint = descriptor.get(_PLAN_FINGERPRINT_KEY)
+    if plan_fingerprint is not None and descriptor.get(_GRID_FINGERPRINT_KEY) != plan_fingerprint:
+        raise RuntimeError(
+            "盒通信计划槽的 box_grid_indices 指纹与当前几何表不符（push_box_grid_indices 改写了"
+            "盒格点下标）：请重新调 allocate_boxes(rc_by_species, eta=15.0) 重建盒几何与计划"
+            "（禁静默消费过期计划）"
         )
     return descriptor
 
@@ -347,6 +373,12 @@ def allocate_boxes(
             "outer_radius": [float(value) for value in radii],
             "fields": {"points": _SPHERICAL_POINT_FIELD, "weights": _SPHERICAL_WEIGHT_FIELD},
         }
+    if track == "mpi":
+        # MPI 轨盒通信计划两表就在本轮 setup 下推（由同批几何表构建）：记录计划指纹与当前
+        # 指纹，供 push_box_grid_indices 改写几何后 require_boxes 判过期。
+        plan_fingerprint = _array_fingerprint(arrays["box_grid_indices"])
+        descriptor[_PLAN_FINGERPRINT_KEY] = plan_fingerprint
+        descriptor[_GRID_FINGERPRINT_KEY] = plan_fingerprint
     if track == "threads":
         context = getattr(owner, "_context", None)
         if context is None:
@@ -520,7 +552,7 @@ def _read_box_array(session: object, field: str) -> NDArray[np.float64]:
 
 def _write_box_array(session: object, field: str, values: object) -> NDArray[np.float64]:
     """写一张盒几何驻留数组（threads 零拷贝视图写 / mpi PUSH_FIELD；消费守卫含指纹校验）。"""
-    require_boxes(session)
+    descriptor = require_boxes(session)
     owner = _owner(session)
     array = np.asarray(values, dtype=np.float64)
     if _track(owner) == "threads":
@@ -534,13 +566,19 @@ def _write_box_array(session: object, field: str, values: object) -> NDArray[np.
         return flat
     payload = array.reshape(-1)
     owner._write(field, None, payload)  # type: ignore[attr-defined]
+    if field == "box_grid_indices":  # MPI 轨计划按 setup 期几何构建 ⇒ 刷新当前指纹判过期
+        descriptor[_GRID_FINGERPRINT_KEY] = _array_fingerprint(payload)
     if field in _VECTOR_FIELDS:
         return array.reshape(-1, 3)
     return np.asarray(payload, dtype=np.float64)
 
 
 def boxes_descriptor(session: object) -> dict[str, object]:
-    """盒几何描述符副本（nbox / 每盒 npts / rc / positions 指纹 / 字段名）；缺槽或指纹不符报错。"""
+    """盒几何描述符副本（nbox / 每盒 npts / rc / positions 指纹 / 字段名）；缺槽或指纹不符报错。
+
+    MPI 轨另含计划指纹两键（``plan_grid_indices_fingerprint``：setup 期计划构建所用几何表；
+    ``grid_indices_fingerprint``：当前驻留表；不等 ⇒ 计划过期，消费入口报错要求重建）。
+    """
     descriptor = require_boxes(session)
     copied = dict(descriptor)
     copied["npt"] = list(descriptor["npt"])  # type: ignore[arg-type]
@@ -603,7 +641,11 @@ class BoxOps:
         return boxes_descriptor(self)
 
     def box_grid_indices(self) -> NDArray[np.float64]:
-        """小盒格点展平下标表（全局 C-order，盒升序串联；f64 精确保存，< 2^53）。"""
+        """小盒格点展平下标表（全局 C-order，盒升序串联；f64 精确保存，< 2^53）。
+
+        MPI 轨：``push_box_grid_indices`` 改写了该表后，setup 期下推的盒通信计划与几何不符 ⇒
+        本访问器与所有消费入口显式报错指路重新 ``allocate_boxes``（禁静默消费过期计划）。
+        """
         return _read_box_array(self, "box_grid_indices")
 
     def box_quadrature_weights(self) -> NDArray[np.float64]:
@@ -629,7 +671,15 @@ class BoxOps:
         return _read_box_array(self, _SPHERICAL_WEIGHT_FIELD)
 
     def push_box_grid_indices(self, values: object) -> NDArray[np.float64]:
-        """写 ``box_grid_indices``（(npoint,) f64 精确整数下标），返回写入的视图/数组。"""
+        """写 ``box_grid_indices``（(npoint,) f64 精确整数下标），返回写入的视图/数组。
+
+        **MPI 轨计划过期守卫（wave-21/W5b）**：盒通信计划两表是 setup 期按当时
+        ``box_grid_indices`` 一次性下推的（C++ 侧禁第二套推导）；本写点改了几何表后，后续任何
+        消费入口（``require_boxes`` / ``box_*`` / 小盒 act）显式报错指路重新
+        ``allocate_boxes(rc_by_species, eta=15.0)`` 重建几何与计划——禁静默消费过期计划。写回
+        与建计划时逐字节同值的表不触发（同值不改几何）。threads 轨无计划表（本地路径每次读
+        驻留表），不受此限。
+        """
         return _write_box_array(self, "box_grid_indices", values)
 
     def push_box_quadrature_weights(self, values: object) -> NDArray[np.float64]:

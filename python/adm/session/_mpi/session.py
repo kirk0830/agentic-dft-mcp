@@ -146,6 +146,11 @@ class MpiSession(
         self._stress_rank_by_species: list[int] = []
         self._block_rows: dict[str, int] = {}
         self._live: dict[tuple[str, int], list[weakref.ref]] = {}
+        #: 最近一次成功写回的 positions 快照（O(natom) 元数据；wave-21/W5 零几何 fetch 门用：
+        #: 消费守卫的指纹比对不再每次 act 触发 ``FETCH_FIELD``；``setup``/``clean``/
+        #: ``allocate_forces`` 作废，``_write("positions")`` 成功后刷新）。server 侧 positions
+        #: 只经客户端写点变更，故该快照与驻留值同源。
+        self._positions_snapshot: NDArray[np.float64] | None = None
         self._reset_pwproj_meta()
         # 算符表达式是会话状态（type-register T018）：默认 `[K, Vloc, Vh, Vxc, KB]`，惰性。
         self._expression = OperatorExpression()
@@ -213,6 +218,7 @@ class MpiSession(
         self._ok(ops.OP_SETUP, [cell, float(cutoff), vectors.reshape(-1)])
         self._geometry = (cell.copy(), float(cutoff), vectors.copy())
         self._closed = False
+        self._positions_snapshot = None
         self._invalidate()
         self._reset_pwproj_meta()
 
@@ -221,6 +227,7 @@ class MpiSession(
         self._ok(ops.OP_CLEAN, [])
         self._closed = True
         self._geometry = None
+        self._positions_snapshot = None
         self._invalidate()
         self._reset_pwproj_meta()
 
@@ -282,6 +289,7 @@ class MpiSession(
         ]
         self._stress_projectors = int(sum(item.size for item in angular))
         self._stress_radial = int(radial_sizes[0]) if len(radial_sizes) == 1 else 0
+        self._positions_snapshot = None  # 新 forces 槽位（positions 须重新写点）
         self._invalidate()
 
     def allocate_stress(self, alpha: float) -> None:
@@ -537,6 +545,8 @@ class MpiSession(
         layout = self._layout()
         segments = fields.split(layout, name, index, values, rows=int(rows), width=int(width))
         fields.push_segments(self._call, name, index, segments)
+        if name == "positions":  # wave-21/W5：positions 写点成功后刷新消费守卫快照
+            self._positions_snapshot = np.asarray(values, dtype=np.float64).reshape(-1).copy()
         if fields.FIELDS[name].kind == fields.BLOCKS:
             self._block_rows[name] = int(np.asarray(values).reshape(-1, max(int(width), 1)).shape[0])
         self._refresh(name, index)
