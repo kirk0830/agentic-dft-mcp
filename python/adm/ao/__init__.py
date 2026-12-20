@@ -1,0 +1,66 @@
+"""adm.ao —— AO（原子轨道）方向：双中心积分 → 原子对块 → 稀疏矩阵 → 本征求解（Python-only）。
+
+起点是 :mod:`adm.ao_basis` 的 AO basis 存储契约（ADR-0068）与 ADR-0071 的稀疏本征路线：
+元素级 CSR 存储（D2）、只经 ``LinearOperator`` 回调的求解面（D1）、
+``lobpcg`` 主路 + ``eigsh`` 交叉验证 + 稠密 LAPACK oracle（D3）、S 奇异阈值分岔。
+
+模块
+    :mod:`adm.ao.angular`    实 Gaunt（Lebedev）+ 正则立体谐（复用仓库唯一球谐核）
+    :mod:`adm.ao.radial`     k 空间球贝塞尔变换（FFT / 直接求积）+ ``R→0`` 解析极限
+    :mod:`adm.ao.two_center` 径向双中心表 ``AoTwoCenterTable``（T036）
+    :mod:`adm.ao.neighbors`  周期镜像近邻表（``cKDTree`` wrapper）
+    :mod:`adm.ao.blocks`      ``(I,J,R)`` 稠密块装配 + k 折叠（元素级 CSR）
+    :mod:`adm.ao.sparse`      ``AoCsrMatrix``（T037）元素级 CSR + matvec + ``LinearOperator``
+    :mod:`adm.ao.solve`       ``AoEigenPair``（T038）+ 本征求解与 S 分岔
+    :mod:`adm.ao.driver`      最小闭环 driver（写回 ``AoEigenPair``）
+
+命名（ADR-0024）：函数名不复述包域 ``ao``。
+"""
+
+from __future__ import annotations
+
+from .angular import (
+    GAUNT_ZERO_TOL,
+    LEBEDEV_ORDERS,
+    build_gaunt_table,
+    calc_solid_harmonic,
+)
+from .radial import (
+    FFT_MAX_L,
+    FFT_MIN_RADIUS,
+    OPERATOR_K_POWER,
+    OPERATOR_KINETIC,
+    OPERATOR_OVERLAP,
+    OPERATORS,
+    calc_coupling_values,
+    calc_k_grid,
+    calc_profile_from_source,
+    calc_radial_fourier,
+    calc_trapezoid_weights,
+)
+from .two_center import (
+    AoTwoCenterTable,
+    build_two_center_table,
+    calc_profile_values,
+)
+
+__all__ = [
+    "LEBEDEV_ORDERS",
+    "GAUNT_ZERO_TOL",
+    "build_gaunt_table",
+    "calc_solid_harmonic",
+    "OPERATOR_OVERLAP",
+    "OPERATOR_KINETIC",
+    "OPERATORS",
+    "OPERATOR_K_POWER",
+    "FFT_MAX_L",
+    "FFT_MIN_RADIUS",
+    "calc_k_grid",
+    "calc_trapezoid_weights",
+    "calc_radial_fourier",
+    "calc_coupling_values",
+    "calc_profile_from_source",
+    "AoTwoCenterTable",
+    "build_two_center_table",
+    "calc_profile_values",
+]
