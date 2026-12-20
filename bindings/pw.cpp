@@ -78,16 +78,6 @@ int sequence_scalar_kind(const py::handle& sequence, const char* name) {
                          " 的 dtype 必须是 float64 或 complex128（不做隐式转换）");
 }
 
-// f_values 与 g_values 必须同标量档（float64 或 complex128）；两表皆空按 float64 档（空批）。
-bool scalar_is_complex(const py::handle& f_values, const py::handle& g_values) {
-    const int f_kind = sequence_scalar_kind(f_values, "f_values");
-    const int g_kind = sequence_scalar_kind(g_values, "g_values");
-    if (f_kind >= 0 && g_kind >= 0 && f_kind != g_kind) {
-        throw py::type_error("f_values 与 g_values 的 dtype 必须一致（float64 或 complex128）");
-    }
-    return f_kind == 1 || g_kind == 1;
-}
-
 // f_values 逐盒展平 span（wave-22/B4 批量行档）：1D (npt,) 单行档 / 2D (rows, npt) 行主序。
 // 行数由数据形状导出（npt == 0 的盒只接受 size 0 且按 1 行给 0 结果）。
 template <typename Scalar>
@@ -156,16 +146,17 @@ QuadratureRows<Scalar> quadrature_f_rows(const py::handle& f_values, const py::h
     return view;
 }
 
-template <typename Scalar>
+template <typename FValue, typename GValue>
 py::object integrate_scalar(const BoxQuadrature& quadrature, const py::handle& points,
                             const py::handle& weights, const py::handle& f_values,
                             const py::handle& g_values) {
+    using Result = BoxQuadratureResult<FValue, GValue>;
     const std::vector<std::span<const double>> point_spans = box_points(points, "points");
     const std::vector<std::span<const double>> weight_spans =
         const_flat_spans<double>(weights, "weights");
-    const QuadratureRows<Scalar> f_view = quadrature_f_rows<Scalar>(f_values, weights);
-    const std::vector<std::span<const Scalar>> g_spans =
-        const_flat_spans<Scalar>(g_values, "g_values");
+    const QuadratureRows<FValue> f_view = quadrature_f_rows<FValue>(f_values, weights);
+    const std::vector<std::span<const GValue>> g_spans =
+        const_flat_spans<GValue>(g_values, "g_values");
     if (point_spans.size() != weight_spans.size() || f_view.spans.size() != weight_spans.size() ||
         g_spans.size() != weight_spans.size()) {
         throw py::value_error(
@@ -174,22 +165,22 @@ py::object integrate_scalar(const BoxQuadrature& quadrature, const py::handle& p
             std::to_string(f_view.spans.size()) + "/" + std::to_string(g_spans.size()) + "）");
     }
     const std::size_t box_count = weight_spans.size();
-    std::vector<BoxQuadratureView<Scalar>> boxes(box_count);
+    std::vector<BoxQuadratureView<FValue, GValue>> boxes(box_count);
     std::size_t total_rows = 0U;
     for (std::size_t box_index = 0; box_index < box_count; ++box_index) {
         boxes[box_index] =
-            BoxQuadratureView<Scalar>{point_spans[box_index], weight_spans[box_index],
-                                      f_view.spans[box_index], g_spans[box_index]};
+            BoxQuadratureView<FValue, GValue>{point_spans[box_index], weight_spans[box_index],
+                                              f_view.spans[box_index], g_spans[box_index]};
         total_rows += f_view.rows[box_index];
     }
-    std::vector<Scalar> flat_results(total_rows, Scalar{});
-    const std::span<const BoxQuadratureView<Scalar>> box_span(boxes);
+    std::vector<Result> flat_results(total_rows, Result{});
+    const std::span<const BoxQuadratureView<FValue, GValue>> box_span(boxes);
     {
         py::gil_scoped_release release;
-        integrate_boxes(quadrature, box_span, std::span<Scalar>(flat_results));
+        integrate_boxes(quadrature, box_span, std::span<Result>(flat_results));
     }
     if (!f_view.any_matrix) {
-        py::array_t<Scalar> results = zeroed_array<Scalar>(box_count);
+        py::array_t<Result> results = zeroed_array<Result>(box_count);
         if (total_rows != box_count) {
             throw py::value_error("integrate_boxes：单行档 results 长须等于盒数（协议漂移）");
         }
@@ -200,7 +191,7 @@ py::object integrate_scalar(const BoxQuadrature& quadrature, const py::handle& p
     std::size_t offset = 0U;
     for (std::size_t box_index = 0; box_index < box_count; ++box_index) {
         const std::size_t rows = f_view.rows[box_index];
-        py::array_t<Scalar> row_results = zeroed_array<Scalar>(rows);
+        py::array_t<Result> row_results = zeroed_array<Result>(rows);
         std::copy(flat_results.begin() + static_cast<std::ptrdiff_t>(offset),
                   flat_results.begin() + static_cast<std::ptrdiff_t>(offset + rows),
                   row_results.mutable_data());
@@ -208,6 +199,32 @@ py::object integrate_scalar(const BoxQuadrature& quadrature, const py::handle& p
         offset += rows;
     }
     return output;
+}
+
+// 标量档分派（dtype 单一维分派；逐项校验由 quadrature_f_rows / const_flat_spans 完成）：
+// f 侧 / g 侧各取 0=float64、1=complex128、-1=空表；空 f_values 表按 g 侧档（两表皆空按
+// float64 空批）。合法组合 = 单档 (0,0)/(1,1) 与 wave-23/H1 混合档 (0,1)（f=β·Y 实表直读，
+// conj(实 f) 恒等）；(1,0)（复 f × 实 g）未实例化 ⇒ 显式 TypeError（分支闭合，不做隐式转换）。
+py::object integrate_dispatch(const BoxQuadrature& quadrature, const py::handle& points,
+                              const py::handle& weights, const py::handle& f_values,
+                              const py::handle& g_values) {
+    int f_kind = sequence_scalar_kind(f_values, "f_values");
+    const int g_kind = sequence_scalar_kind(g_values, "g_values");
+    if (f_kind < 0) {
+        f_kind = g_kind < 0 ? 0 : g_kind;
+    }
+    if (f_kind == 1 && g_kind == 0) {
+        throw py::type_error(
+            "f_values 为 complex128 而 g_values 为 float64：该档未实例化（混合档仅支持 "
+            "f=float64 × g=complex128；单档须两表同 dtype）");
+    }
+    if (f_kind == 0 && g_kind == 1) {
+        return integrate_scalar<double, Complex>(quadrature, points, weights, f_values, g_values);
+    }
+    if (f_kind == 1 || g_kind == 1) {
+        return integrate_scalar<Complex, Complex>(quadrature, points, weights, f_values, g_values);
+    }
+    return integrate_scalar<double, double>(quadrature, points, weights, f_values, g_values);
 }
 
 // 3D 网格值入参（wave-21/W2）：(nx, ny, nz) C 连续 float64 或 complex128（零拷贝借用；
@@ -425,16 +442,17 @@ void expose_pw(py::module_& scope) {
         "integrate_boxes",
         [](const BoxQuadrature& quadrature, const py::handle& points, const py::handle& weights,
            const py::handle& f_values, const py::handle& g_values) -> py::object {
-            if (scalar_is_complex(f_values, g_values)) {
-                return integrate_scalar<Complex>(quadrature, points, weights, f_values, g_values);
-            }
-            return integrate_scalar<double>(quadrature, points, weights, f_values, g_values);
+            return integrate_dispatch(quadrature, points, weights, f_values, g_values);
         },
         py::arg("quadrature"), py::arg("points"), py::arg("weights"), py::arg("f_values"),
         py::arg("g_values"),
         "格点无关的批量加权内积：results = Σ conj(f)·g·w（**共轭第一参数**）。\n"
         "points = list[(npt, 3) float64]、weights = list[(npt,) float64]、g_values = list[(npt,)\n"
-        "float64 或 complex128]、f_values = list[(npt,) 或 (rows, npt) 同标量档；wave-22/B4 批量行档]。\n"
+        "float64 或 complex128]、f_values = list[(npt,) 或 (rows, npt) 同标量档或混合档；\n"
+        "wave-22/B4 批量行档]。标量档组合：单档 (float64, float64) / (complex128, complex128)，\n"
+        "以及 wave-23/H1 混合档 (f=float64 × g=complex128)（核直读实 f，conj(实 f)=实 f 恒等；\n"
+        "有限 g 与单档逐位一致，g 含 ±Inf/NaN 时与 (f+0i)·g 复乘如实分歧）；(complex128, float64)\n"
+        "未实例化 ⇒ TypeError。\n"
         "单行档（f 全为 1D）返回新分配 (box_count,) 数组（既有契约逐位不变）；批量行档（任一 f 为 2D）\n"
         "返回 list[ndarray]，第 b 项形状 (rows_b,)（行数由数据形状导出，布局 = (nbox, rows) 串联）。\n"
         "四表盒数一致且逐盒点数一致、f 长 = rows_b·npt（核内校验，不符 ValueError）。点坐标只做点数\n"

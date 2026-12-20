@@ -223,14 +223,15 @@ def test_box_quadrature_rejects_bad_inputs():
         )
     with pytest.raises(TypeError):
         adm.pw.integrate_boxes(quadrature, points, weights, [[1.0, 1.0]], g_values)
-    # f/g 标量档必须一致。
+    # 混合档 (f=float64 × g=complex128) 是合法组合（wave-23/H1 B 路线）；反向 (complex, float64)
+    # 未实例化 ⇒ 显式 TypeError（分支闭合，不做隐式转换）。
     with pytest.raises(TypeError):
         adm.pw.integrate_boxes(
             quadrature,
             points,
             weights,
-            [np.ones(2, dtype=np.float64)],
             [np.ones(2, dtype=np.complex128)],
+            [np.ones(2, dtype=np.float64)],
         )
     # 句柄入参必须是 BoxQuadrature。
     with pytest.raises(TypeError):

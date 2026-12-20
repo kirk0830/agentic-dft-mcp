@@ -383,13 +383,16 @@ def _kb_integrate(
     session: object,
     psi_points: NDArray[np.complex128],
     point_counts: Sequence[int],
-    f_blocks: Sequence[NDArray[np.complex128]],
+    f_blocks: Sequence[NDArray[np.float64]],
     weight_blocks: Sequence[NDArray[np.float64]],
 ) -> list[list[NDArray[np.complex128]]]:
-    """W1 多行求积（逐带一次；f = S2 β·Y 表行、g = ψ 点值、权重 = 盒/球格点权重视图）。
+    """W1 多行求积（逐带一次；f = S2 β·Y **实表活表行切片 view**、g = ψ 点值、权重 = 盒/球格点
+    权重视图）。
 
-    W1 核做 ``Σ conj(f)·g·w``（共轭第一参数）；``points`` 传零占位（W1 契约：核只按点数校验、
-    不读坐标 ⇒ act 期零几何解码）。返回逐带逐盒行结果（该盒 ``(rows_b,)``）。
+    W1 核做 ``Σ conj(f)·g·w``（共轭第一参数）；f 是**实 f64 活表 view**（wave-23/H1 B 路线
+    「实 f × 复 g」混合档：核直读实 f，conj(实 f) = 实 f 恒等，有限值域逐位同复档；不建
+    complex 副本、直读驻留活表 ⇒ agent 改表即时生效）；``points`` 传零占位（W1 契约：核只按
+    点数校验、不读坐标 ⇒ act 期零几何解码）。返回逐带逐盒行结果（该盒 ``(rows_b,)``）。
     """
     import adm  # noqa: PLC0415（_core 可选扩展延迟访问）
     from adm.scf.quadrature import integrate_boxes  # noqa: PLC0415
@@ -453,9 +456,10 @@ def _kb_uniform_blocks(
     descriptor: dict,
     boxes: dict,
     weights: NDArray[np.float64],
-) -> tuple[list[int], list[int], list[NDArray[np.complex128]], list[NDArray[np.float64]]]:
+) -> tuple[list[int], list[int], list[NDArray[np.float64]], list[NDArray[np.float64]]]:
     """``box_uniform`` 的 f/权重块：f = ``box_beta_y_uniform`` 逐盒 ``(rows_b, npt_b)`` 行表
-    （**不折权重**）、权重 = B1 ``box_grid_weights`` 视图逐盒切片。
+    **活表行切片 view**（f64、零拷贝、**不折权重**；wave-23/H1 B 路线——原每带 ``complex128``
+    全表副本已删，W1 混合档直读实 f）、权重 = B1 ``box_grid_weights`` 视图逐盒切片。
     """
     table = np.asarray(
         session.box_beta_y_uniform(), dtype=np.float64  # type: ignore[attr-defined]
@@ -468,11 +472,8 @@ def _kb_uniform_blocks(
     point_offsets = np.zeros(nbox + 1, dtype=np.int64)
     point_offsets[1:] = np.cumsum(np.asarray(counts, dtype=np.int64))
     f_blocks = [
-        np.ascontiguousarray(
-            table[offsets[box] : offsets[box] + rows[box] * counts[box]].reshape(
-                rows[box], counts[box]
-            ),
-            dtype=np.complex128,
+        table[offsets[box] : offsets[box] + rows[box] * counts[box]].reshape(
+            rows[box], counts[box]
         )
         for box in range(nbox)
     ]
@@ -498,9 +499,11 @@ def _kb_becp_uniform(
 
 def _kb_spherical_blocks(
     session: object, descriptor: dict, weights: NDArray[np.float64]
-) -> tuple[list[int], list[int], list[NDArray[np.complex128]], list[NDArray[np.float64]]]:
-    """``box_spherical`` 的 f/权重块：f = ``box_beta_y_spherical`` **物种级**行表（逐盒取该盒物种
-    切片）、权重 = 既有球格点两表之一（``box_spherical_weights`` 的物种切片）。
+) -> tuple[list[int], list[int], list[NDArray[np.float64]], list[NDArray[np.float64]]]:
+    """``box_spherical`` 的 f/权重块：f = ``box_beta_y_spherical`` **物种级**行表**活表行切片 view**
+    （f64、零拷贝；逐物种 view 建一次，同物种各盒**共指同一 view**——wave-23/H1 B 路线：原每带
+    ``complex128`` 副本已删，且原「球表同物种按盒重复拷」的多重副本随之消灭）、权重 = 既有球格点
+    两表之一（``box_spherical_weights`` 的物种切片）。
     """
     table = np.asarray(
         session.box_beta_y_spherical(), dtype=np.float64  # type: ignore[attr-defined]
@@ -518,16 +521,14 @@ def _kb_spherical_blocks(
     weight_table = np.asarray(weights, dtype=np.float64).reshape(-1)
     rows = [species_rows[kappa] for kappa in box_species]
     counts = [species_counts[kappa] for kappa in box_species]
-    f_blocks = [
-        np.ascontiguousarray(
-            table[
-                species_table_offsets[kappa] : species_table_offsets[kappa]
-                + species_rows[kappa] * species_counts[kappa]
-            ].reshape(species_rows[kappa], species_counts[kappa]),
-            dtype=np.complex128,
-        )
-        for kappa in box_species
+    species_f_blocks = [
+        table[
+            species_table_offsets[kappa] : species_table_offsets[kappa]
+            + species_rows[kappa] * species_counts[kappa]
+        ].reshape(species_rows[kappa], species_counts[kappa])
+        for kappa in range(len(species_rows))
     ]
+    f_blocks = [species_f_blocks[kappa] for kappa in box_species]
     weight_blocks = [
         weight_table[
             species_weight_offsets[kappa] : species_weight_offsets[kappa]

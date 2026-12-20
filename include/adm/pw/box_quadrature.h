@@ -3,6 +3,7 @@
 #include <complex>
 #include <cstddef>
 #include <span>
+#include <type_traits>
 
 #include "adm/parallel/communication_domain.h"
 
@@ -12,6 +13,10 @@
 //   results[box] = Σ_point conj(f_values)·g_values·weights     （**共轭第一参数**）
 //   标量仅 float64（double）与 complex128（std::complex<double>）两档；权重恒为 float64。
 //   归一化因子（1/Ω 等）不在本核（属算符层，W3/E4 接线时处理）。
+//   **混合档**（wave-23/H1 B 路线）：bra 侧 f 为 float64、ket 侧 g 为 complex128——核直读
+//   实 f（β·Y 驻留实表 view），不再要求调用方先把 f complex 化。conj(实数) = 实数恒等 ⇒
+//   有限 g 值域与单档逐位一致；分歧点：单档 (f+0i)·g 的复乘引入 0·Im(g) 项（IEEE 0·Inf = NaN），
+//   混合档 f·g 是实标量乘，g 含 ±Inf/NaN 元素时两者如实不同（数值边界钉在测试，不静默改语义）。
 //
 // 环境自适应（单入口，ADR-0060 D2；禁 omp/mpi 双函数、禁布尔旗标、禁 method='auto'）：
 //   - 编译开关 + 运行时 rank 数决定行为：
@@ -44,7 +49,10 @@ namespace adm {
 // 每盒求积视图（plain data record：四个只读观察 span，零领域方法；RULES §4）。
 // ADR-0010 审问：描述性记录而非对象；随调用瞬时存在；不拥有内存；不做划分；四量同盒同点序
 // 一起消费故绑定。
-template <typename Scalar>
+// 标量档由两个类型参数表达（bra 侧 FValue / ket 侧 GValue）：FValue == GValue 即 wave-21/W1
+// 单档（float64 或 complex128，逐位不变）；FValue = double + GValue = complex<double> 即
+// wave-23/H1 的**实 f × 复 g 混合档**（β·Y 驻留实表直读，不再要求调用方先 complex 化 f）。
+template <typename FValue, typename GValue = FValue>
 struct BoxQuadratureView {
     //: (npt, 3) C 序平铺的笛卡尔点坐标（Bohr）。核只按点数校验一致性、不读坐标：
     //: 加权内积与坐标无关（格点无关契约），坐标留在驻留侧供 W3 算子层消费。
@@ -54,10 +62,16 @@ struct BoxQuadratureView {
     //: 共轭（bra）侧场值：单行档 = (npt,~)；批量行档 = (rows×npt,)（行主序，行数由数据形状
     //: 导出：rows = f_values.size()/npt ≥ 1；npt == 0 时 f_values 须空且 rows = 1，贡献 0）。
     //: 行数不设布尔旗标/额外形参（D10 数据形状单维分派）。
-    std::span<const Scalar> f_values;
+    std::span<const FValue> f_values;
     //: (npt,) 不共轭（ket）侧场值（始终单行：kb 投影的 ket = ψ）。
-    std::span<const Scalar> g_values;
+    std::span<const GValue> g_values;
 };
+
+// 求积结果标量：f/g 两档皆实 ⇒ float64；否则 complex128（实 f × 复 g 的乘积是复数）。
+template <typename FValue, typename GValue>
+using BoxQuadratureResult =
+    std::conditional_t<std::is_same_v<FValue, double> && std::is_same_v<GValue, double>, double,
+                       std::complex<double>>;
 
 // Integrator 式资源句柄（ADR-0060 D11 用户批准：通讯域不作形参来回传，以对象存引用；
 // free-function-first 的句柄式例外——领域行为是 free function integrate_boxes）。
@@ -76,7 +90,8 @@ private:
 };
 
 // 单入口批量加权内积：results 按盒序串联的每盒行块 = Σ_point conj(f_row)·g·w。
-// Scalar ∈ {double, complex128}（其余类型未实例化，链接期报错）。
+// FValue/GValue ∈ {double, complex128} 各档（其余类型未实例化，链接期报错）；实例化档位 =
+// (double, double) / (complex128, complex128) / 混合 (double, complex128)（wave-23/H1）。
 // **单行档契约不变**（wave-21/W1）：每盒 f_values 长 = npt（rows = 1）⇒ results[box] 逐位不变。
 // **批量行档**（wave-22/B4，W1 多行 f 扩展）：每盒 f_values 为 (rows_b×npt,) 行主序，rows_b ≥ 1
 // 由数据形状导出（npt == 0 的盒须 f_values 空、按 1 行给 0）；results 长 = Σ_b rows_b，盒 b 的
@@ -88,9 +103,10 @@ private:
 // rank 直接抛。
 // 例外：「部分 rank 调用、部分 rank 不调用」或「各 rank 给同一盒传不同数据」是调用方违约，
 // 本核不可本地检测（与 hpsi.cpp 的 becp 注入缝同一类集体前置条件）。
-template <typename Scalar>
+template <typename FValue, typename GValue = FValue>
 void integrate_boxes(const BoxQuadrature& quadrature,
-                     std::span<const BoxQuadratureView<Scalar>> boxes, std::span<Scalar> results);
+                     std::span<const BoxQuadratureView<FValue, GValue>> boxes,
+                     std::span<BoxQuadratureResult<FValue, GValue>> results);
 
 extern template void integrate_boxes<double>(const BoxQuadrature&,
                                              std::span<const BoxQuadratureView<double>>,
@@ -99,5 +115,9 @@ extern template void
 integrate_boxes<std::complex<double>>(const BoxQuadrature&,
                                       std::span<const BoxQuadratureView<std::complex<double>>>,
                                       std::span<std::complex<double>>);
+// wave-23/H1（B 路线）：real-f × complex-g 混合档（f = β·Y 实驻留表 view，g = ψ complex128）。
+extern template void integrate_boxes<double, std::complex<double>>(
+    const BoxQuadrature&, std::span<const BoxQuadratureView<double, std::complex<double>>>,
+    std::span<BoxQuadratureResult<double, std::complex<double>>>);
 
 } // namespace adm

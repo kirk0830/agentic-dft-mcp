@@ -18,7 +18,8 @@
 2. **原语接线（单入口，消费 W1 绑定）**：:func:`integrate_boxes` 把调用方持有的逐盒点/权重表
    与 f/g 场值交给 ``adm.pw.integrate_boxes``（格点无关热点核），返回逐盒标量
    ``⟨f|g⟩ = Σ conj(f)·g·w``（**共轭第一参数**）。归一化因子（1/Ω 等）属算符层，本原语不含；
-   复数场（complex128）与实场（float64）全链路可达。
+   复数场（complex128）与实场（float64）全链路可达；另支持 **f 实 f64 × g complex128 混合档**
+   （wave-23/H1 B 路线：W1 核直读实 f，不再要求调用方先把 f complex 化）。
 
 **格点/权重口径与已知偏差（诚实声明）**：
 
@@ -240,8 +241,12 @@ def integrate_boxes(
 
     ``results[box] = Σ_point conj(f_row)·g_values·weights``（**共轭第一参数**）；格点/权重表由
     调用方持有并传入（本函数不重建、不复制，直接按借用视图交给 ``adm.pw.integrate_boxes``）。
-    **归一化因子（1/Ω 等）不在本原语**（属算符层，调用方按需要自行乘除）。复数场
-    （complex128）与实场（float64）全链路可达；f/g 两表须同档（binding 校验）。
+    **归一化因子（1/Ω 等）不在本原语**（属算符层，调用方按需要自行乘除）。标量档：单档
+    ``(f,g) = (float64, float64)`` 或 ``(complex128, complex128)``；**混合档**
+    ``(f=float64, g=complex128)``（wave-23/H1 B 路线：W1 核直读实 f，不要求调用方先 complex 化）
+    中 conj(实 f) = 实 f 恒等 ⇒ 有限 g 值域与单档逐位一致；分歧点：单档 ``(f+0i)·g`` 的复乘在
+    g 含 ±Inf/NaN 元素处引入 ``0·Inf = NaN``，混合档是实标量乘 ⇒ 该边界如实不同（不静默改语义）。
+    ``(complex128, float64)`` 未实例化（binding 显式 TypeError）。
 
     批量行档（W1 多行 f 扩展，wave-22/B4）：``f_values`` 每项可为 ``(npt,)``（单行档）或
     ``(rows, npt)``（多带/多通道行，行主序；行数由数据形状导出，无布尔旗标）。单行档返回
@@ -254,12 +259,14 @@ def integrate_boxes(
         points: 逐盒 (npt, 3) float64 C 连续点坐标列表（与 weights 同盒数同点序；核只校验点数，
             不读坐标——坐标留给算符层）。
         weights: 逐盒 (npt,) float64 求积权重列表（含 Jacobian/体积元；w=1 退化为无权内积）。
-        f_values: 逐盒 (npt,) 或 (rows, npt) float64/complex128（共轭侧 / bra；批量行档）。
-        g_values: 逐盒 (npt,) float64 或 complex128（ket；与 f_values 同标量档；始终单行）。
+        f_values: 逐盒 (npt,) 或 (rows, npt) float64/complex128（共轭侧 / bra；批量行档）；
+            实 f64 + complex128 g 即混合档。
+        g_values: 逐盒 (npt,) float64 或 complex128（ket；与 f_values 同档或 f 实/g 复混合档；
+            始终单行）。
 
     Returns:
-        单行档：``(nbox,)`` 新分配数组（float64 或 complex128；既有契约）；批量行档：
-        ``list[ndarray]``（每盒 ``(rows_b,)``）。与环境 rank 数无关（MPI 轨各 rank 得全部盒
+        单行档：``(nbox,)`` 新分配数组（f/g 皆实 ⇒ float64，否则 complex128；既有契约）；批量
+        行档：``list[ndarray]``（每盒 ``(rows_b,)``）。与环境 rank 数无关（MPI 轨各 rank 得全部盒
         结果，W1 契约）。
 
     Raises:

@@ -19,42 +19,50 @@ template <typename Scalar>
 constexpr bool SUPPORTED_SCALAR =
     std::is_same_v<Scalar, double> || std::is_same_v<Scalar, std::complex<double>>;
 
+// 第一参数侧共轭（W1 数学契约 conj(f)·g·w 的唯一实现）：复 f 取共轭；实 f 的共轭恒等
+// （wave-23/H1 混合档保持 f 为**实标量乘**，不先 (f+0i) 化 ⇒ g 含 ±Inf/NaN 时与复档如实
+// 分歧，边界钉在测试）。
+template <typename FValue>
+FValue quadrature_conjugate(const FValue& value) noexcept {
+    if constexpr (std::is_same_v<FValue, std::complex<double>>) {
+        return std::conj(value);
+    } else {
+        return value;
+    }
+}
+
 // 单盒加权内积（多行 f）：固定行序/点序串行求和——结果与线程数 / rank 数无关的确定性来源。
 // 单行档（rows = 1）与 wave-21/W1 既有表达式/求和序逐字一致（逐位不变）。
-template <typename Scalar>
-void weighted_pair_sums(const BoxQuadratureView<Scalar>& view,
-                        std::span<Scalar> result_rows) noexcept {
+template <typename FValue, typename GValue>
+void weighted_pair_sums(const BoxQuadratureView<FValue, GValue>& view,
+                        std::span<BoxQuadratureResult<FValue, GValue>> result_rows) noexcept {
+    using Result = BoxQuadratureResult<FValue, GValue>;
     const std::size_t npt = view.weights.size();
     for (std::size_t row = 0; row < result_rows.size(); ++row) {
-        Scalar total{};
-        const Scalar* f_row = view.f_values.data();
+        Result total{};
+        const FValue* f_row = view.f_values.data();
         if (row > 0U) {
             f_row += row * npt;
         }
         for (std::size_t point_index = 0; point_index < npt; ++point_index) {
-            if constexpr (std::is_same_v<Scalar, std::complex<double>>) {
-                total += std::conj(f_row[point_index]) * view.g_values[point_index] *
-                         view.weights[point_index];
-            } else {
-                total += f_row[point_index] * view.g_values[point_index] *
-                         view.weights[point_index];
-            }
+            total += quadrature_conjugate(f_row[point_index]) * view.g_values[point_index] *
+                     view.weights[point_index];
         }
         result_rows[row] = total;
     }
 }
 
 // 盒间并行（OpenMP 运行时按 OMP_NUM_THREADS 取线程数，核内不设线程数）；盒内串行 ⇒ 逐位可复现。
-template <typename Scalar>
-void calc_box_range(std::span<const BoxQuadratureView<Scalar>> boxes,
-                    const std::vector<std::size_t>& row_offsets, std::size_t begin, std::size_t stop,
-                    std::span<Scalar> results) {
+template <typename FValue, typename GValue>
+void calc_box_range(std::span<const BoxQuadratureView<FValue, GValue>> boxes,
+                    const std::vector<std::size_t>& row_offsets, std::size_t begin,
+                    std::size_t stop, std::span<BoxQuadratureResult<FValue, GValue>> results) {
+    using Result = BoxQuadratureResult<FValue, GValue>;
 #pragma omp parallel for schedule(static)
     for (std::size_t box_index = begin; box_index < stop; ++box_index) {
         const std::size_t offset = row_offsets[box_index];
         const std::size_t rows = row_offsets[box_index + 1U] - offset;
-        weighted_pair_sums(boxes[box_index],
-                           std::span<Scalar>(results.data() + offset, rows));
+        weighted_pair_sums(boxes[box_index], std::span<Result>(results.data() + offset, rows));
     }
 }
 
@@ -70,12 +78,12 @@ void owned_range(std::size_t box_count, std::size_t rank, std::size_t nrank, std
 // 局部输入校验 + 行偏移前缀和（行数由 f_values 数据形状导出：npt > 0 时 rows = 长/npt ≥ 1；
 // npt == 0 时 f_values 须空且按 1 行给 0 结果）。写局部 error 而不立即抛——MPI 多 rank 须先过
 // 集体守卫再全 rank 一致抛，否则单 rank 抛异常会让对端挂在集合通信上。
-template <typename Scalar>
-void fill_row_offsets(std::span<const BoxQuadratureView<Scalar>> boxes,
+template <typename FValue, typename GValue>
+void fill_row_offsets(std::span<const BoxQuadratureView<FValue, GValue>> boxes,
                       std::vector<std::size_t>& row_offsets, std::string& error) {
     row_offsets.assign(boxes.size() + 1U, 0U);
     for (std::size_t box_index = 0; box_index < boxes.size(); ++box_index) {
-        const BoxQuadratureView<Scalar>& view = boxes[box_index];
+        const BoxQuadratureView<FValue, GValue>& view = boxes[box_index];
         const std::size_t npt = view.weights.size();
         if (view.g_values.size() != npt) {
             error = "integrate_boxes 第 " + std::to_string(box_index) + " 盒：g_values 长 " +
@@ -142,10 +150,13 @@ void guard_inputs(const CommunicationDomain& cd, std::size_t box_count, std::siz
 
 } // namespace
 
-template <typename Scalar>
+template <typename FValue, typename GValue>
 void integrate_boxes(const BoxQuadrature& quadrature,
-                     std::span<const BoxQuadratureView<Scalar>> boxes, std::span<Scalar> results) {
-    static_assert(SUPPORTED_SCALAR<Scalar>, "integrate_boxes 仅支持 float64 与 complex128");
+                     std::span<const BoxQuadratureView<FValue, GValue>> boxes,
+                     std::span<BoxQuadratureResult<FValue, GValue>> results) {
+    static_assert(SUPPORTED_SCALAR<FValue> && SUPPORTED_SCALAR<GValue>,
+                  "integrate_boxes 仅支持 float64 与 complex128 两档（可混合为 f 实 × g 复）");
+    using Result = BoxQuadratureResult<FValue, GValue>;
     const CommunicationDomain& cd = quadrature.domain();
     std::string local_error;
     std::vector<std::size_t> row_offsets;
@@ -177,8 +188,8 @@ void integrate_boxes(const BoxQuadrature& quadrature,
     std::size_t begin = 0U;
     std::size_t stop = 0U;
     owned_range(boxes.size(), static_cast<std::size_t>(cd.rank()), nrank, begin, stop);
-    std::vector<Scalar> contribution(results.size(), Scalar{});
-    calc_box_range(boxes, row_offsets, begin, stop, std::span<Scalar>(contribution));
+    std::vector<Result> contribution(results.size(), Result{});
+    calc_box_range(boxes, row_offsets, begin, stop, std::span<Result>(contribution));
     allreduce(cd, contribution.data(), results.data(), contribution.size());
 }
 
@@ -189,5 +200,9 @@ template void
 integrate_boxes<std::complex<double>>(const BoxQuadrature&,
                                       std::span<const BoxQuadratureView<std::complex<double>>>,
                                       std::span<std::complex<double>>);
+// wave-23/H1（B 路线）：real-f × complex-g 混合档（f = β·Y 实驻留表 view，g = ψ complex128）。
+template void integrate_boxes<double, std::complex<double>>(
+    const BoxQuadrature&, std::span<const BoxQuadratureView<double, std::complex<double>>>,
+    std::span<std::complex<double>>);
 
 } // namespace adm

@@ -8,7 +8,8 @@
   （∫r²e^{−r}dr 解析；1D 权重和 vs R 的系统偏差按文档 atol=1e-5 断言）。
 - Lebedev：Σw=4π、单位向量、(1/2π/3) 矩；scipy (3, m) 布局转置（m, 3）由形状与矩验证。
 - 球面合成：r² 在组合层乘（体积、∫r²dV、∫x²dV 解析值）。
-- integrate_boxes：复场手算小例（共轭第一参数）、实场、以及格点构造 + 核端到端积分。
+- integrate_boxes：复场手算小例（共轭第一参数）、实场、以及格点构造 + 核端到端积分；
+  wave-23/H1：实 f × 复 g 混合档与复档有限值域逐位一致 + Inf/NaN g 边界如实钉死分歧。
 """
 
 from __future__ import annotations
@@ -248,6 +249,74 @@ def test_integrate_boxes_multi_row_handles_empty_box_and_rejects_ragged():
     ]
     with pytest.raises(ValueError):
         integrate_boxes(quadrature, points, weights, ragged_f, g_values)
+
+def test_integrate_boxes_mixed_real_f_complex_g_matches_complex_bitwise():
+    """wave-23/H1（B 路线）：实 f64 × 复 g 混合档 = conj(f)=f 恒等，有限值域与复档逐位一致。
+
+    单行档与批量行档（多盒/逐盒行数不同/空盒）都比：f 实表直读（不先 complex 化），结果 dtype
+    = complex128（实 f × 复 g 的乘积是复数），``np.array_equal`` 与 ``tobytes`` 双核验。
+    """
+    quadrature = adm.pw.BoxQuadrature(adm.parallel.CommunicationDomain())
+    rng = np.random.default_rng(20261220)
+    sizes = [0, 1, 5, 17]
+    points = [np.ascontiguousarray(rng.uniform(size=(size, 3))) for size in sizes]
+    weights = [np.ascontiguousarray(rng.uniform(0.2, 1.0, size=size)) for size in sizes]
+    g_values = [
+        np.ascontiguousarray(rng.normal(size=size) + 1j * rng.normal(size=size))
+        for size in sizes
+    ]
+    row_counts = (1, 3, 1, 4)  # 0 点盒只支持 1 行（行数由数据形状导出）
+    f_real = [
+        np.zeros(0, dtype=np.float64)
+        if size == 0
+        else np.ascontiguousarray(rng.normal(size=(rows, size)))
+        for rows, size in zip(row_counts, sizes, strict=True)
+    ]
+    f_complex = [np.ascontiguousarray(item, dtype=np.complex128) for item in f_real]
+    mixed = integrate_boxes(quadrature, points, weights, f_real, g_values)
+    reference = integrate_boxes(quadrature, points, weights, f_complex, g_values)
+    assert isinstance(mixed, list) and len(mixed) == len(sizes)
+    for box, rows in enumerate(row_counts):
+        assert mixed[box].shape == (rows,)
+        assert mixed[box].dtype == np.complex128
+        assert np.array_equal(mixed[box], reference[box])
+        assert mixed[box].tobytes() == reference[box].tobytes()
+    # 单行档混合：结果仍 (nbox,) complex128，逐位等于复档。
+    single_f = [item if item.ndim == 1 else np.ascontiguousarray(item[0]) for item in f_real]
+    single_mixed = integrate_boxes(quadrature, points, weights, single_f, g_values)
+    single_reference = integrate_boxes(
+        quadrature,
+        points,
+        weights,
+        [np.ascontiguousarray(item, dtype=np.complex128) for item in single_f],
+        g_values,
+    )
+    assert single_mixed.shape == (len(sizes),) and single_mixed.dtype == np.complex128
+    assert np.array_equal(single_mixed, single_reference)
+
+
+def test_integrate_boxes_mixed_g_inf_nan_boundary_is_pinned():
+    """wave-23/H1 数值边界（如实记录，禁静默改语义）：g 含 ±Inf/NaN 元素时两档分歧。
+
+    单档 ``conj(f+0i)·g`` 的复乘带 ``0·Im(g)`` 项（IEEE ``0·Inf = NaN``）⇒ 虚部变 NaN；混合档
+    ``f·g`` 是实标量乘 ⇒ 虚部保持 ``f·0 = ±0``。有限 g 域逐位一致（上一用例）；此处把分歧点钉死。
+    """
+    quadrature = adm.pw.BoxQuadrature(adm.parallel.CommunicationDomain())
+    points = [np.zeros((1, 3), dtype=np.float64)]
+    weights = [np.ones(1, dtype=np.float64)]
+    f_real = [np.array([2.0], dtype=np.float64)]
+    f_complex = [np.array([2.0 + 0.0j], dtype=np.complex128)]
+    for special in (np.inf, -np.inf, np.nan):
+        g_values = [np.array([complex(special, 0.0)], dtype=np.complex128)]
+        mixed = integrate_boxes(quadrature, points, weights, f_real, g_values)[0]
+        reference = integrate_boxes(quadrature, points, weights, f_complex, g_values)[0]
+        assert mixed.imag == 0.0  # 实标量乘：虚部恒 0
+        assert np.isnan(reference.imag)  # 复乘 0·Im(g)：虚部 NaN
+        if np.isnan(special):
+            assert np.isnan(mixed.real) and np.isnan(reference.real)
+        else:
+            assert mixed.real == 2.0 * special and reference.real == 2.0 * special
+
 
 def test_integrate_boxes_consumes_built_grids_end_to_end():
     """格点构造 + W1 核端到端：球面网格 ∫1 dV = 4πR³/3（复数场链路）。"""
