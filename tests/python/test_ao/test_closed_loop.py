@@ -27,8 +27,6 @@ from .conftest import ALPHA, direct_two_center, gaussian_basis
 RCUT = 7.0
 SMOKE = 0.001  # Hartree 展宽
 
-__all__ = ["calc_occupations"]
-
 
 def calc_occupations(eigenvalues_ry: np.ndarray, n_electrons: float, sigma_ha: float) -> np.ndarray:
     """本征值（Ry）→ 占据数（消费仓库占据 kernel；Hartree 换算在边界做）。"""
@@ -100,7 +98,7 @@ def test_closed_loop_occupations_match_integer_filling(s_only_basis):
     assert band_energy == pytest.approx(2.0 * reference[0], rel=1e-7)
 
 
-def test_closed_loop_periodic_k_point_inversion_symmetry(s_only_basis):
+def test_closed_loop_periodic_k_point_inversion_symmetry():
     """周期 1 原子胞：``ε(k) = ε(−k)``，且与 Γ 点不同（k 折叠确实作用于相位）。"""
     short_basis = gaussian_basis_small()
     positions = np.array([[0.0, 0.0, 0.0]])
@@ -116,7 +114,6 @@ def test_closed_loop_periodic_k_point_inversion_symmetry(s_only_basis):
     )
     assert forward.eigenvalues == pytest.approx(backward.eigenvalues, rel=1e-10)
     assert abs(forward.eigenvalues[0] - gamma.eigenvalues[0]) > 1e-3
-    del s_only_basis
 
 
 _CACHE: dict[str, object] = {}

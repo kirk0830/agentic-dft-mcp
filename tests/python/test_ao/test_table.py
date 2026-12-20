@@ -77,11 +77,13 @@ def _cases(l1: int, l2: int):
 
 
 def test_table_matches_direct_real_space_integration(synthetic):
-    """阶段 1 硬门：表 × 角向 vs 实空间直接三维求积（重叠 + 动能，多方向）。"""
+    """阶段 1 硬门：表 × 角向 vs 实空间直接三维求积（重叠 + 动能，多方向）。
+
+    实测最坏相对偏差 1.5e-9（受参照求积自身精度限制）；门取 1e-7。
+    """
     basis, table, gaunt = synthetic
     vectors = [np.array([0.0, 0.0, 1.2]), np.array([1.2, 0.0, 0.0]),
                np.array([0.8, 0.5, 0.6]), np.array([0.0, 0.0, 3.0])]
-    pairs = [(0, 0, 0, 0), (1, 0, 0, 0), (1, 1, 0, 0), (1, -1, 0, 0)]
     worst = 0.0
     for vector in vectors:
         for index_a, index_b, l1, l2 in [(0, 0, 0, 0), (0, 1, 0, 1), (1, 1, 1, 1)]:
@@ -98,12 +100,11 @@ def test_table_matches_direct_real_space_integration(synthetic):
                     )
                     scale = max(abs(reference), 1e-3)
                     worst = max(worst, abs(value - reference) / scale)
-                    assert abs(value - reference) / scale < 2e-4, (
+                    assert abs(value - reference) / scale < 1e-7, (
                         vector, index_a, index_b, l1_c, m1, l2_c, m2, operator,
                         value, reference,
                     )
-    assert worst < 2e-4
-    del pairs
+    assert worst < 1e-7
 
 
 def test_table_r_zero_limit_equals_same_center_overlap(synthetic):
@@ -111,7 +112,6 @@ def test_table_r_zero_limit_equals_same_center_overlap(synthetic):
     basis, table, gaunt = synthetic
     grid = np.asarray(basis.arrays["r"], dtype=np.float64)
     first = np.asarray(basis.arrays["radial_chi_0"], dtype=np.float64)
-    second = np.asarray(basis.arrays["radial_chi_1"], dtype=np.float64)
     origin = np.zeros(3)
     radial_overlap = float(np.sum(grid**2 * first * first * (grid[1] - grid[0])))
     value = two_center_value(table, gaunt, 0, 0, 0, 0, 0, 0, origin, OPERATOR_OVERLAP)
@@ -124,7 +124,6 @@ def test_table_r_zero_limit_equals_same_center_overlap(synthetic):
     assert abs(p_orthogonal) < 1e-14
     kinetic = two_center_value(table, gaunt, 0, 0, 0, 0, 0, 0, origin, OPERATOR_KINETIC)
     assert kinetic == pytest.approx(3.0 * ALPHA, rel=1e-8)
-    del second
 
 
 def test_table_parity_and_triangle_selection(synthetic):
