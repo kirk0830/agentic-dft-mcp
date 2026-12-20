@@ -35,6 +35,14 @@ __all__ = [
 #: mask 径向网格点数（build_mask 推荐 M=200；每物种一张径向表，setup 一次）。
 _MASK_RADIAL_POINTS = 200
 
+#: ``s``（盒网格加密档 ``box_refine_by_species``）在接口面的精度旋钮标注（ADR-0067 D2/D4）。
+#: 明示：代数收敛、永远到不了 1e-14（非机器精度）、不是速度旋钮；s=3 未实测。
+BOX_REFINE_PRECISION_NOTE = (
+    "box_refine_by_species 的 s（盒网格加密档）是精度旋钮，不是速度旋钮：相对倒空间 "
+    "canonical 的误差随 s 代数收敛、永远到不了 1e-14（不是机器精度）；缺省 s=1，"
+    "s=2 为显式精度档（实测误差降约 6.9×，时间 4–5×、缓存约 5×）；s=3 未实测"
+)
+
 
 def mask_radial_table(eta: float, rc: float) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """物种 Wang mask 径向表 ``(mesh, table)``（setup 特征值问题一次；唯一 mesh 约定）。
@@ -268,6 +276,8 @@ def _build_geometry(
         "fields": box_fields(),
         "spherical_grid": None,  # E4 接口位：球格点 setup 参数（本卡禁实装 box_spherical）
         "box_refine_by_species": [int(value) for value in refine],
+        "box_refine_precision_knob": True,
+        "box_refine_precision_note": BOX_REFINE_PRECISION_NOTE,
         "box_margin": float(margin),
         "grid_declaration_fingerprint": grid_declaration_fingerprint(
             positions, radii, eta, refine, margin, shape

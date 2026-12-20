@@ -48,9 +48,13 @@ def _checkpoint(
     quantity: str,
     values: dict | None = None,
     actions: tuple[str, ...] = (),
+    diagnostics: dict | None = None,
 ) -> dict:
     """生命周期/分配后的回执：**当前可取句柄表** + 就绪位 + 少量标量（不复制场数据）。"""
     session = default_registry().get(session_id)
+    block = {"ready_mask": ready_mask_of(session)}
+    if diagnostics:
+        block.update(diagnostics)
     record = tool_meta(
         tool,
         target,
@@ -59,7 +63,7 @@ def _checkpoint(
         quantity=quantity,
         values=values,
         actions=actions,
-        diagnostics={"ready_mask": ready_mask_of(session)},
+        diagnostics=block,
     )
     record["affordances"] = hint_entries(actions)
     return record
@@ -343,6 +347,10 @@ def allocate_boxes(
         quantity="box_geometry",
         values=descriptor,
         actions=("inspect_field", "push_field", "edit_operator_expression"),
+        diagnostics={
+            "box_refine_precision_knob": True,
+            "box_refine_note": str(descriptor["box_refine_precision_note"]),
+        },
     )
 
 

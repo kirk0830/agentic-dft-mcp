@@ -106,7 +106,10 @@ AFFORDANCES: dict[str, str] = {
     "allocate_potential": "分配三势分量驻留槽（vh_g / vloc_g / vxc_grid + scratch）",
     "allocate_forces": "分配力所需的逐物种 ragged 表与位置/电荷槽",
     "allocate_stress": "按 α 预分配应力 E 组 staging（Ewald 表按 α 定容量；须在力之后调用）",
-    "allocate_boxes": "构建小盒几何并一次性下推驻留槽（setup 期一次；set_positions_charges 后须重建）",
+    "allocate_boxes": (
+        "构建小盒几何并一次性下推驻留槽（setup 期一次；set_positions_charges 后须重建）；"
+        "box_refine 的 s 是精度旋钮（代数收敛、永远到不了 1e-14、不是速度旋钮；缺省 s=1）"
+    ),
     "init_box_cache": "setup 期一次构建并驻留 S1/S2 盒缓存表（物种径向样条 + 盒几何派生表；act 期纯 C++ 消费）",
     "init_box_rank_plan": (
         "setup 期一次构建并驻留盒→rank 划分计划（owned_range 划分 + 路由表；C++ 只消费，同值不重建）"

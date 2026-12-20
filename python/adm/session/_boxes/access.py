@@ -59,6 +59,10 @@ class BoxOps(BoxRankOps):
             spherical_radial_order / spherical_angular_order: 球格点阶数（两者同时给或同时省）。
             box_refine_by_species: 每物种**公度整数加密** ``s ≥ 1``（ADR-0064 D6.3 单一物理
                 旋钮：盒格距 ``h = 全局 dx/s``，缺省 1）；须为长度 nspecies 的整数数组。
+                **定位为精度旋钮，不是速度旋钮**：相对倒空间 canonical 的误差随 s 代数收敛、
+                永远到不了 1e-14（不是机器精度）；缺省 s=1，s=2 为显式精度档（实测误差降约
+                6.9×，时间 4–5×、缓存约 5×）；s=3 未实测。描述符 ``box_refine_precision_knob``
+                / ``box_refine_precision_note`` 同步标注。
             box_margin: 盒半宽余量（Bohr，标量 ≥ 0；缺省 ``2·max(全局 dx)/min(s)`` ≥ 2·h）。
 
         前置：``setup`` + ``allocate_forces`` + ``set_positions_charges``。描述符
@@ -78,7 +82,11 @@ class BoxOps(BoxRankOps):
         )
 
     def boxes_descriptor(self) -> dict[str, object]:
-        """当前盒几何描述符（nbox / rc / 自有格点元数据 / 指纹 / 字段名；缺槽报错）。"""
+        """当前盒几何描述符（nbox / rc / 自有格点元数据 / 指纹 / 字段名；缺槽报错）。
+
+        ``box_refine_precision_knob`` / ``box_refine_precision_note`` 标注 s 为精度旋钮
+        （代数收敛、不可达机器精度、不是速度旋钮）。
+        """
         return boxes_descriptor(self)
 
     def box_grid_origin(self) -> NDArray[np.float64]:

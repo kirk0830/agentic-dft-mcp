@@ -426,6 +426,7 @@ def _build_descriptor(
     # 观测项）给出，不进描述符（描述符须对 threads/mpi 同键可无抓取算出）。
     refined_fft_npt = int(stencil_grid_npt) if int(refine) > 1 else 0
     refined_fft_bytes = 16 * refined_fft_npt
+    from ._boxes.geometry import BOX_REFINE_PRECISION_NOTE  # noqa: PLC0415（避开导入环）
     bytes_by_box = [
         8 * (box_rows[index] * point_counts[index] + point_counts[index]
              + 2 * _STENCIL_ENTRIES * point_counts[index])
@@ -457,6 +458,8 @@ def _build_descriptor(
         "spherical_stencil_entry_count": int(spherical_stencil_entries),
         "spherical_cache_bytes": int(spherical_cache_bytes),
         "stencil_grid_refine": int(refine),
+        "box_refine_precision_knob": True,
+        "box_refine_precision_note": BOX_REFINE_PRECISION_NOTE,
         "stencil_grid_shape": stencil_grid_shape,
         "stencil_grid_npt": int(stencil_grid_npt),
         "stencil_grid_node_aligned": bool(node_aligned),
@@ -464,6 +467,7 @@ def _build_descriptor(
         "refined_fft_grid_shape": stencil_grid_shape,
         "refined_fft_grid_npt": int(refined_fft_npt),
         "refined_fft_bytes": int(refined_fft_bytes),
+        "refined_fft_bytes_kind": "logical_footprint_not_resident_peak",
         "fields": dict(_FIELDS),
         "box_refine_by_species": list(boxes["box_refine_by_species"]),
     }

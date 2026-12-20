@@ -178,3 +178,33 @@ def test_allocate_boxes_tool_local_grid_declarations_and_new_fields() -> None:
     after = np.asarray(record["after_push"]["data"], dtype=np.float64)
     assert np.array_equal(after, np.zeros(12**3, dtype=np.float64))
     close_all_sessions()
+
+
+def test_allocate_boxes_marks_box_refine_as_precision_knob() -> None:
+    """wave-23/B1：tool 描述 + 返回（描述符 data 与 diagnostics）标注 s 为精度旋钮。"""
+
+    async def scenario() -> tuple[str, dict]:
+        async with Client(build_server()) as client:
+            bridge = Bridge(client)
+            await bridge.listing()
+            description = bridge.describe("allocate_boxes")
+            session_id = await _prepare_forces_session(bridge)
+            record = await bridge.call(
+                "allocate_boxes",
+                session_id=session_id,
+                rc_by_species=[RC],
+                eta=15.0,
+                box_refine_by_species=[2],
+            )
+            return description, record
+
+    description, record = _run(scenario)
+    assert "精度旋钮" in description and "1e-14" in description
+    assert "不是速度旋钮" in description
+    data = record["data"]
+    assert data["box_refine_precision_knob"] is True
+    assert record["diagnostics"]["box_refine_precision_knob"] is True
+    for note in (data["box_refine_precision_note"], record["diagnostics"]["box_refine_note"]):
+        assert "精度旋钮" in note and "不是速度旋钮" in note
+        assert "代数收敛" in note and "1e-14" in note
+    close_all_sessions()
