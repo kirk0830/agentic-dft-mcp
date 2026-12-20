@@ -832,9 +832,25 @@ void upload_stencil_values(const StencilLayout& layout, std::span<const double> 
     }
 }
 
+// 快路径等价性守卫：零权项与 ±Inf/NaN 盒值相乘在完整链中会产生 NaN（0·Inf），
+// 非有限输入回退完整伴随链以保持逐位语义。
+bool values_are_finite(std::span<const std::complex<double>> values) {
+    for (const std::complex<double>& value : values) {
+        if (!std::isfinite(value.real()) || !std::isfinite(value.imag())) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
 // wave-22/B4-opt：节点选择阵判定（从 stencil 布局表读出 setup 派生的数据事实；单维分派，
 // 不新增布尔旗标形参 D10）。条件：每点恰一个权重 == 1.0 且落在 table_index 0 值表
 // （entry % 8 == 0），其余 63 项全零。返回每点选中项下标 (0..63)；非选择阵返回空。
+// wave-23/H47（H7）：**单一实现移至调用方真实周期**——C++ 上下文的 `prepare_box_cache`（随
+// S2 表同批驻留，每离子步一次）与 oracle 自由函数路（`bindings/pw.cpp`）各自调用一次后把
+// 结果作为显式入参传给 `accumulate_boxes_to_grid`（禁核内重扫/双路）。
 std::vector<std::uint8_t> detect_selection_entries(std::size_t total_points,
                                                    std::span<const double> stencil_weights) {
     std::vector<std::uint8_t> selected(total_points, 0U);
@@ -859,19 +875,6 @@ std::vector<std::uint8_t> detect_selection_entries(std::size_t total_points,
     }
     return selected;
 }
-
-// 快路径等价性守卫：零权项与 ±Inf/NaN 盒值相乘在完整链中会产生 NaN（0·Inf），
-// 非有限输入回退完整伴随链以保持逐位语义。
-bool values_are_finite(std::span<const std::complex<double>> values) {
-    for (const std::complex<double>& value : values) {
-        if (!std::isfinite(value.real()) || !std::isfinite(value.imag())) {
-            return false;
-        }
-    }
-    return true;
-}
-
-} // namespace
 
 void upload_boxes_from_grid(const BoxGridSpec& grids, std::span<const std::size_t> grid_shape,
                             std::span<const double> stencil_weights,
@@ -916,6 +919,7 @@ void upload_points_from_grid(std::span<const std::size_t> grid_shape, std::size_
 void accumulate_boxes_to_grid(const BoxGridSpec& grids, std::span<const std::size_t> grid_shape,
                               std::span<const double> stencil_weights,
                               std::span<const std::int64_t> stencil_offsets,
+                              std::span<const std::uint8_t> selection_entries,
                               std::span<const std::complex<double>> box_values,
                               std::size_t nbands, std::span<std::complex<double>> grid_values) {
     const StencilLayout layout =
@@ -929,14 +933,29 @@ void accumulate_boxes_to_grid(const BoxGridSpec& grids, std::span<const std::siz
             "accumulate_boxes_to_grid: box_values/grid_values 长度不符（须为 nbands·Σnb / "
             "nbands·prod(grid_shape)）");
     }
+    // 判定表契约校验（显式入参；空 = 无快路径）：长度须等于 Σnb，每项须是 table_index 0 的
+    // 选择项（`entry % 8 == 0` 且 `< 64`；越界项会让 fast path 的 flat 索引越表）。
+    if (!selection_entries.empty()) {
+        if (selection_entries.size() != layout.total_points) {
+            throw std::invalid_argument(
+                "accumulate_boxes_to_grid: selection_entries 长度须等于 Σnb（空表示无快路径）");
+        }
+        for (const std::uint8_t entry : selection_entries) {
+            const std::size_t selected = static_cast<std::size_t>(entry);
+            if (selected >= 64U || (selected % 8U) != 0U) {
+                throw std::invalid_argument(
+                    "accumulate_boxes_to_grid: selection_entries 含非法项（须为 table_index 0 "
+                    "选择项 0/8/…/56）");
+            }
+        }
+    }
     if (nbands == 0U || layout.box_count == 0U) {
         return;
     }
-    // 选择阵快路径（wave-22/B4-opt）：选择阵下 Eᵀ 只写 table 0 值表梯度，Dᵀ 对仅值表梯度
-    // 退化为节点恒等（其余 7 表梯度全零 ⇒ tridiagonal 伴随项为零），Pᵀ 折叠回 C-order 网格
-    // ——跳过 8 表×2 分量伴随链，与完整链逐位相等（同 Eᵀ 点序 + 同 Pᵀ pad+wrap 折叠序）。
-    const std::vector<std::uint8_t> selection_entries =
-        detect_selection_entries(layout.total_points, stencil_weights);
+    // 选择阵快路径（wave-22/B4-opt；H47/H7 起判定表由调用方在其真实周期预计算传入）：
+    // 选择阵下 Eᵀ 只写 table 0 值表梯度，Dᵀ 对仅值表梯度退化为节点恒等（其余 7 表梯度全零 ⇒
+    // tridiagonal 伴随项为零），Pᵀ 折叠回 C-order 网格——跳过 8 表×2 分量伴随链，与完整链逐位
+    // 相等（同 Eᵀ 点序 + 同 Pᵀ pad+wrap 折叠序）。finite 守卫依赖每带 ψ 内容 ⇒ 保留 per 调用。
     if (!selection_entries.empty() && values_are_finite(box_values)) {
         std::vector<double> padded(layout.padded_points, 0.0);
         for (std::size_t band = 0; band < nbands; ++band) {

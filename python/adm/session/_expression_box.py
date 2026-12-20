@@ -379,26 +379,6 @@ def _psi_spherical(
     return np.asarray(uploaded, dtype=np.complex128)
 
 
-def _species_row_bases(session: object) -> list[tuple[dict[tuple[int, int], int], int]]:
-    """逐物种 S2 β·Y 表行基址 ``(l, ζ) → 行首``（通道序权威 = pwproj 表序：l 升序、ζ 升序）。"""
-    bases: list[tuple[dict[tuple[int, int], int], int]] = []
-    for kappa in range(int(getattr(session, "pwproj_nspecies"))):
-        momenta = np.asarray(
-            session.pwproj_angular_momenta(kappa), dtype=np.int64  # type: ignore[attr-defined]
-        ).reshape(-1)
-        radial = np.asarray(
-            session.pwproj_radial_indices(kappa), dtype=np.int64  # type: ignore[attr-defined]
-        ).reshape(-1)
-        table: dict[tuple[int, int], int] = {}
-        cursor = 0
-        for channel in range(momenta.size):
-            angular = int(momenta[channel])
-            table[(angular, int(radial[channel]))] = cursor
-            cursor += 2 * angular + 1
-        bases.append((table, cursor))
-    return bases
-
-
 def _kb_integrate(
     session: object,
     psi_points: NDArray[np.complex128],
@@ -441,35 +421,25 @@ def _kb_becp_columns(
     rows: Sequence[int],
     per_band: Sequence[Sequence[NDArray[np.complex128]]],
 ) -> tuple[NDArray[np.complex128], NDArray[np.complex128]]:
-    """becp 装配 + 倒空间投影子 ``kb_p(ik)``：按 ``AtomicRadialFlattenedMapping`` 的 KB 元组序
-    （l → m → atom → ζ）**权威选行**（无第二套置换表；S2 表行序是 l → ζ → m，同 l 多 ζ/多原子时
-    两者不同）。
-    """
-    from ._pwproj import session_mapping  # noqa: PLC0415
+    """becp 装配 + 倒空间投影子 ``kb_p(ik)``：KB 列 → S2 β·Y 行表的行映射 ``kb_flat_index``
+    已由 ``_build_descriptor``（setup 期，按 ``AtomicRadialFlattenedMapping`` 的 KB 元组序
+    l → m → atom → ζ 权威选行；无第二套置换表、S2 表行序 l → ζ → m）**预计算**，本函数
+    **直读**——每带只做 ``concatenate`` + ``gather``（真实工作，不外提）。键 = 描述符代际
+    （既有 ``s2_key`` + 指纹守卫链；无新键），几何/声明改写由 ``require_box_cache`` 显式报错。
 
-    mapping = session_mapping(session)
-    rank = int(mapping.rank)
+    **行为变化（wave-23/H47 H4）**：原每 act 在此做的两项校验改在 ``init_box_cache`` 期显式
+    ``ValueError``——KB 列指向的原子须在盒数内且物种与盒物种表一致；该盒的 β·Y 行数须等于通道
+    表派生行数（通道序权威 = pwproj 表序）。``rows`` 形参保留（两个调用点共用；行数已编入
+    ``kb_flat_index``）。
+    """
+    del rows  # 行数已在 setup 校验并编入描述符 kb_flat_index（保留形参稳定两个调用点）
+    flat_index = np.asarray(descriptor["kb_flat_index"], dtype=np.int64)
+    rank = int(flat_index.size)
     projectors = np.asarray(
         session.kb_p(int(ik)), dtype=np.complex128  # type: ignore[attr-defined]
     )
     if projectors.ndim != 2 or int(projectors.shape[1]) != rank:
         raise ValueError(f"kb_p(ik={ik}) 形状 {projectors.shape} 与 mapping 的 KB 秩 {rank} 不符")
-    bases = _species_row_bases(session)
-    nbox = len(rows)
-    species_of_box = [int(entry) for entry in descriptor["box_species"]]
-    box_row_offsets = np.zeros(nbox + 1, dtype=np.int64)
-    box_row_offsets[1:] = np.cumsum(np.asarray(rows, dtype=np.int64))
-    flat_index = np.empty(rank, dtype=np.int64)
-    for column in range(rank):
-        ityp, atom, angular, radial, magnetic = mapping.tuple_of(column)
-        if atom >= nbox or species_of_box[atom] != ityp:
-            raise ValueError(f"KB 列 {column} 指向原子 {atom}（物种 {ityp}）与盒物种表不符")
-        table_rows, total = bases[ityp]
-        if total != rows[atom]:
-            raise ValueError(f"物种 {ityp} 的 S2 β·Y 行数 {rows[atom]} != 通道表派生 {total}")
-        flat_index[column] = (
-            box_row_offsets[atom] + table_rows[(angular, radial)] + (magnetic + angular)
-        )
     nband = len(per_band)
     becp = np.empty((nband, rank), dtype=np.complex128)
     for band in range(nband):

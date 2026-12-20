@@ -632,10 +632,18 @@ public:
     //     表之外的内部驻留副本；C++ 耦合核消费 int64）；
     //   - `box_grid_refine_`：全部盒同一公度整数 s（B2a 显式拒绝混合 s）；`box_grid_node_aligned_`：
     //     盒点是否落在 stencil 网格节点上（B1 origin snap；false ⇒ grid_gather/grid_refine 显式
-    //     拒绝，spline/box_nufft 可用）。
+    //     拒绝，spline/box_nufft 可用）；
+    //   - `box_upload_selection_`（wave-23/H47 H7）：(Σnb,) uint8 上盒选择阵**判定表**
+    //     （`detect_selection_entries` 产出；空 = 无快路径）。键 = 既有 box_key（s2_key）、与
+    //     `box_grid_index_` **同批驻留 + 同批作废**（`clear_box_coupling_tables`），随
+    //     prepare_box_cache 每次调用按活 stencil 表刷新（agent 直改 stencil 活表后按既有 init
+    //     链重算，无新键/新计数器/新失效机制）。消费 = 本 context 的 accumulate_boxes_to_grid
+    //     act（threads 与 server 同 context 共用）。
     std::size_t box_grid_refine() const noexcept;
     bool box_grid_node_aligned() const noexcept;
     std::span<const std::int64_t> box_grid_index() const noexcept;
+    //: 判定表字节数（只读诊断；0 = 空/无快路径或无缓存。非 wire 面）。
+    std::size_t box_upload_selection_bytes() const noexcept;
     // act 原语（threads 轨；MPI 盒划分 / act 归 B6）：消费驻留几何/stencil/索引表，act 期零重建。
     //   - gather_boxes_from_grid：全局 stencil 网格场 (nbands, prod(grid_shape)) → 盒值 (nbands, Σnb)
     //     （U1/U2 节点取值；需 node_aligned，否则 std::invalid_argument）；
@@ -923,6 +931,10 @@ private:
     // wave-22/B4：S2 耦合派生表（与 S2 同生命周期；setup 在 prepare_box_cache 就地构建）。
     std::vector<std::int64_t> box_grid_index_;
     std::vector<std::int64_t> box_upload_offsets_long_;
+    //: wave-23/H47（H7）：上盒选择阵判定表（(Σnb,) uint8；空 = 无快路径）。与 `box_grid_index_`
+    //: 同批驻留/同批作废（`clear_box_coupling_tables`）；键 = 既有 box_key（s2_key），无新键/
+    //: 新计数器/新失效机制。
+    std::vector<std::uint8_t> box_upload_selection_;
     std::size_t box_grid_refine_ = 1U;
     bool box_grid_node_aligned_ = false;
     //: 逐原子物种号（prepare_box_cache 的 `box_species` 小表；vloc_lr_g 装配的 S_κ 用）。

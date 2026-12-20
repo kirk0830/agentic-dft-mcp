@@ -279,6 +279,21 @@ std::vector<Complex> full_adjoint_accumulate(std::size_t size_x, std::size_t siz
     return grid;
 }
 
+// wave-23/H47（H7）：核 `adm::accumulate_boxes_to_grid` 改收**预计算选择阵判定**为显式入参
+// （单一 detect 实现移至调用方）——测试侧同口径自算一次（= 改动前核内 detect 的同一实现），
+// 逐位行为不变。
+void accumulate_with_selection(const adm::BoxGridSpec& grids,
+                                        std::span<const std::size_t> grid_shape,
+                                        std::span<const double> stencil_weights,
+                                        std::span<const std::int64_t> stencil_offsets,
+                                        std::span<const Complex> box_values, std::size_t nbands,
+                                        std::span<Complex> grid_values) {
+    const std::vector<std::uint8_t> selection_entries =
+        adm::detect_selection_entries(stencil_weights.size() / 64U, stencil_weights);
+    adm::accumulate_boxes_to_grid(grids, grid_shape, stencil_weights, stencil_offsets,
+                                  selection_entries, box_values, nbands, grid_values);
+}
+
 } // namespace
 
 TEST(BoxCouplingTest, DerivativeAdjointMatchesCubicSplineTables) {
@@ -352,7 +367,7 @@ TEST(BoxCouplingTest, UploadMatchesManualHermiteStencilAndAdjointHolds) {
         lhs += std::conj(uploaded[index]) * probe[index];
     }
     std::vector<Complex> accumulated(nbands * grid_points, Complex{});
-    adm::accumulate_boxes_to_grid(grids, grid_shape, weights, offsets, probe, nbands, accumulated);
+    accumulate_with_selection(grids, grid_shape, weights, offsets, probe, nbands, accumulated);
     Complex rhs{};
     for (std::size_t index = 0; index < grid.size(); ++index) {
         rhs += std::conj(grid[index]) * accumulated[index];
@@ -371,7 +386,7 @@ TEST(BoxCouplingTest, UploadMatchesManualHermiteStencilAndAdjointHolds) {
             box_right[index] *= v[index];
         }
         std::vector<Complex> applied(nbands * grid_points, Complex{});
-        adm::accumulate_boxes_to_grid(grids, grid_shape, weights, offsets, box_right, nbands,
+        accumulate_with_selection(grids, grid_shape, weights, offsets, box_right, nbands,
                                       applied);
         Complex total{};
         for (std::size_t index = 0; index < left.size(); ++index) {
@@ -489,13 +504,13 @@ TEST(BoxCouplingTest, SelectionStencilAccumulateIsBitwiseScatterAddWithWrapFold)
         }
     }
     std::vector<Complex> accumulated = initial;
-    adm::accumulate_boxes_to_grid(grids, grid_shape, weights, offsets, box_values, nbands,
+    accumulate_with_selection(grids, grid_shape, weights, offsets, box_values, nbands,
                                   accumulated);
     for (std::size_t index = 0; index < accumulated.size(); ++index) {
         EXPECT_TRUE(bitwise_equal(accumulated[index], reference[index])) << "index=" << index;
     }
     // 重复调用两次 = 线性叠加（+= 语义）。
-    adm::accumulate_boxes_to_grid(grids, grid_shape, weights, offsets, box_values, nbands,
+    accumulate_with_selection(grids, grid_shape, weights, offsets, box_values, nbands,
                                   accumulated);
     for (std::size_t index = 0; index < accumulated.size(); ++index) {
         EXPECT_LE(
@@ -550,7 +565,7 @@ TEST(BoxCouplingTest, SelectionStencilFastPathMatchesFullAdjointChainBitwise) {
     const std::vector<Complex> full_chain = full_adjoint_accumulate(
         size_x, size_y, size_z, weights, offsets, box_values, total_points, nbands, initial);
     std::vector<Complex> accumulated = initial;
-    adm::accumulate_boxes_to_grid(grids, grid_shape, weights, offsets, box_values, nbands,
+    accumulate_with_selection(grids, grid_shape, weights, offsets, box_values, nbands,
                                   accumulated);
     for (std::size_t index = 0; index < accumulated.size(); ++index) {
         EXPECT_TRUE(bitwise_equal(accumulated[index], full_chain[index])) << "index=" << index;
@@ -579,12 +594,67 @@ TEST(BoxCouplingTest, SelectionStencilFastPathMatchesFullAdjointChainBitwise) {
         full_adjoint_accumulate(sample_size_x, sample_size_y, sample_size_z, other_weights,
                                 other_offsets, other_box, targets.count, nbands, other_initial);
     std::vector<Complex> other_accumulated = other_initial;
-    adm::accumulate_boxes_to_grid(other_grids, other_shape, other_weights, other_offsets, other_box,
+    accumulate_with_selection(other_grids, other_shape, other_weights, other_offsets, other_box,
                                   nbands, other_accumulated);
     for (std::size_t index = 0; index < other_accumulated.size(); ++index) {
         EXPECT_TRUE(bitwise_equal(other_accumulated[index], other_full[index]))
             << "index=" << index;
     }
+}
+
+TEST(BoxCouplingTest, ExplicitSelectionParameterContractAndRejectsInvalid) {
+    // wave-23/H47（H7）：核改收预计算选择阵判定为显式入参——空表 = 无快路径（完整伴随链，
+    // 逐位不变）；长度不符 / 非 table_index 0 选择项 ⇒ 显式 std::invalid_argument（禁越表索引）。
+    const std::size_t size_x = 4U;
+    const std::size_t size_y = 3U;
+    const std::size_t size_z = 5U;
+    const std::size_t grid_points = size_x * size_y * size_z;
+    const std::size_t padded_y = size_y + 1U;
+    const std::size_t padded_z = size_z + 1U;
+    const std::size_t total_points = 3U;
+    std::vector<double> weights(64U * total_points, 0.0);
+    std::vector<std::int64_t> offsets(64U * total_points, 0);
+    for (std::size_t point = 0; point < total_points; ++point) {
+        weights[64U * point] = 1.0; // node_slot 0 · table_index 0（节点选择阵）
+        offsets[64U * point] =
+            static_cast<std::int64_t>((point * padded_y + 0U) * padded_z + 0U);
+    }
+    const std::vector<double> origins = {0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0};
+    const std::vector<double> spacings(9U, 1.0);
+    const std::vector<double> shapes = {1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0};
+    const std::vector<std::size_t> box_offsets = {0U, 1U, 2U, 3U};
+    const adm::BoxGridSpec grids = make_box_spec(origins, spacings, shapes, box_offsets);
+    const std::array<std::size_t, 3> grid_shape = {size_x, size_y, size_z};
+    const std::size_t nbands = 2U;
+    const std::vector<Complex> box_values = random_complex(nbands * total_points, 0xB450ULL);
+    const std::vector<Complex> initial = random_complex(nbands * grid_points, 0xB451ULL);
+    const std::vector<std::uint8_t> selection =
+        adm::detect_selection_entries(total_points, weights);
+    ASSERT_EQ(selection.size(), total_points);
+    std::vector<Complex> fast_path = initial;
+    adm::accumulate_boxes_to_grid(grids, grid_shape, weights, offsets, selection, box_values,
+                                  nbands, fast_path);
+    std::vector<Complex> full_path = initial;
+    adm::accumulate_boxes_to_grid(grids, grid_shape, weights, offsets,
+                                  std::span<const std::uint8_t>(), box_values, nbands, full_path);
+    for (std::size_t index = 0; index < fast_path.size(); ++index) {
+        EXPECT_TRUE(bitwise_equal(fast_path[index], full_path[index])) << "index=" << index;
+    }
+    std::vector<std::uint8_t> short_selection = selection;
+    short_selection.pop_back();
+    EXPECT_THROW(adm::accumulate_boxes_to_grid(grids, grid_shape, weights, offsets, short_selection,
+                                               box_values, nbands, full_path),
+                 std::invalid_argument);
+    std::vector<std::uint8_t> bad_selection = selection;
+    bad_selection[0] = 1U; // entry % 8 != 0（table_index 1 梯度表）
+    EXPECT_THROW(adm::accumulate_boxes_to_grid(grids, grid_shape, weights, offsets, bad_selection,
+                                               box_values, nbands, full_path),
+                 std::invalid_argument);
+    std::vector<std::uint8_t> overflow_selection = selection;
+    overflow_selection[0] = 64U;
+    EXPECT_THROW(adm::accumulate_boxes_to_grid(grids, grid_shape, weights, offsets,
+                                               overflow_selection, box_values, nbands, full_path),
+                 std::invalid_argument);
 }
 
 TEST(BoxCouplingTest, EmptyBatchAndInvalidInputsAreRejected) {
@@ -605,7 +675,7 @@ TEST(BoxCouplingTest, EmptyBatchAndInvalidInputsAreRejected) {
     std::vector<Complex> empty_values;
     EXPECT_NO_THROW(adm::upload_boxes_from_grid(grids, grid_shape, weights, offsets, empty_values,
                                                 0U, empty_values));
-    EXPECT_NO_THROW(adm::accumulate_boxes_to_grid(grids, grid_shape, weights, offsets, empty_values,
+    EXPECT_NO_THROW(accumulate_with_selection(grids, grid_shape, weights, offsets, empty_values,
                                                   0U, empty_values));
     // 空盒（nbox = 0）：no-op（grid_values 仍须与 nbands·grid_points 同长）。
     const std::vector<double> no_origin;
@@ -617,7 +687,7 @@ TEST(BoxCouplingTest, EmptyBatchAndInvalidInputsAreRejected) {
     std::vector<Complex> unused_grid(grid_points, Complex{});
     EXPECT_NO_THROW(adm::upload_boxes_from_grid(
         no_boxes, grid_shape, no_weights, no_stencil_offsets, unused_grid, 1U, empty_box_values));
-    EXPECT_NO_THROW(adm::accumulate_boxes_to_grid(
+    EXPECT_NO_THROW(accumulate_with_selection(
         no_boxes, grid_shape, no_weights, no_stencil_offsets, empty_box_values, 1U, unused_grid));
     std::vector<Complex> valid_box_values(total_points, Complex{});
     // 网格轴 < 3（NOT_A_KNOT pad 下限）。
@@ -627,7 +697,7 @@ TEST(BoxCouplingTest, EmptyBatchAndInvalidInputsAreRejected) {
                  std::invalid_argument);
     // grid_shape 非 3 项。
     const std::array<std::size_t, 2> bad_shape = {4U, 4U};
-    EXPECT_THROW(adm::accumulate_boxes_to_grid(grids, bad_shape, weights, offsets, valid_box_values,
+    EXPECT_THROW(accumulate_with_selection(grids, bad_shape, weights, offsets, valid_box_values,
                                                1U, unused_grid),
                  std::invalid_argument);
     // grid_values 长不符。
@@ -637,7 +707,7 @@ TEST(BoxCouplingTest, EmptyBatchAndInvalidInputsAreRejected) {
                  std::invalid_argument);
     // box_values 长不符。
     std::vector<Complex> long_box(total_points + 1, Complex{});
-    EXPECT_THROW(adm::accumulate_boxes_to_grid(grids, grid_shape, weights, offsets, long_box, 1U,
+    EXPECT_THROW(accumulate_with_selection(grids, grid_shape, weights, offsets, long_box, 1U,
                                                unused_grid),
                  std::invalid_argument);
     // stencil 长不符 / 偏移越界。
@@ -647,7 +717,7 @@ TEST(BoxCouplingTest, EmptyBatchAndInvalidInputsAreRejected) {
                  std::invalid_argument);
     std::vector<std::int64_t> bad_offsets = offsets;
     bad_offsets[0] = static_cast<std::int64_t>(5U * 5U * 5U);
-    EXPECT_THROW(adm::accumulate_boxes_to_grid(grids, grid_shape, weights, bad_offsets,
+    EXPECT_THROW(accumulate_with_selection(grids, grid_shape, weights, bad_offsets,
                                                valid_box_values, 1U, unused_grid),
                  std::invalid_argument);
 }

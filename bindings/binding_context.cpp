@@ -1732,6 +1732,11 @@ void expose_binding(py::module_& scope) {
                 return result;
             },
             "盒点 → stencil 网格 C-order 节点下标（int64 快照；(Σnb,)，setup 派生 S2 驻留表）。")
+        // wave-23/H47（H7）：选择阵判定表只读诊断（本地属性，非 wire 面；0 = 空/无快路径）。
+        .def_property_readonly(
+            "box_upload_selection_bytes", &CpuCalculationContext::box_upload_selection_bytes,
+            "上盒选择阵判定表字节数（wave-23/H47 H7；(Σnb,) uint8，与 box_grid_index 同批驻留/"
+            "同批作废；0 = 空/无快路径）。")
         .def(
             "gather_boxes_from_grid",
             [](CpuCalculationContext& context, py::handle grid_values,

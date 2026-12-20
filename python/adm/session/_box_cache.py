@@ -259,6 +259,60 @@ def _row_counts(session: object, nspecies: int) -> list[int]:
     return rows
 
 
+def _species_row_bases(session: object) -> list[tuple[dict[tuple[int, int], int], int]]:
+    """逐物种 S2 β·Y 表行基址 ``(l, ζ) → 行首``（通道序权威 = pwproj 表序：l 升序、ζ 升序）。"""
+    bases: list[tuple[dict[tuple[int, int], int], int]] = []
+    for kappa in range(int(getattr(session, "pwproj_nspecies"))):
+        momenta = np.asarray(
+            session.pwproj_angular_momenta(kappa), dtype=np.int64  # type: ignore[attr-defined]
+        ).reshape(-1)
+        radial = np.asarray(
+            session.pwproj_radial_indices(kappa), dtype=np.int64  # type: ignore[attr-defined]
+        ).reshape(-1)
+        table: dict[tuple[int, int], int] = {}
+        cursor = 0
+        for channel in range(momenta.size):
+            angular = int(momenta[channel])
+            table[(angular, int(radial[channel]))] = cursor
+            cursor += 2 * angular + 1
+        bases.append((table, cursor))
+    return bases
+
+
+def _kb_flat_index(
+    session: object, box_species: Sequence[int], box_rows: Sequence[int]
+) -> NDArray[np.int64]:
+    """KB 列 → S2 β·Y 行表展平下标（描述符预计算，wave-23/H47 H4；setup 一次）。
+
+    按 ``AtomicRadialFlattenedMapping`` 的 KB 元组序（l → m → atom → ζ）**权威选行**（无第二套
+    置换表；S2 表行序是 l → ζ → m，同 l 多 ζ/多原子时两者不同）。真实依赖 = mapping + 盒物种
+    + 盒行数（setup 级），契约骑既有描述符代际（``s2_key`` + 指纹守卫链），**无新键**。
+    原每 act 在 ``_kb_becp_columns`` 的两项校验改在这里（``init_box_cache`` 期）显式
+    ``ValueError``。
+    """
+    from ._pwproj import session_mapping  # noqa: PLC0415（避开导入环）
+
+    mapping = session_mapping(session)
+    bases = _species_row_bases(session)
+    nbox = len(box_rows)
+    species_of_box = [int(entry) for entry in box_species]
+    row_offsets = np.zeros(nbox + 1, dtype=np.int64)
+    row_offsets[1:] = np.cumsum(np.asarray(box_rows, dtype=np.int64))
+    rank = int(mapping.rank)
+    flat_index = np.empty(rank, dtype=np.int64)
+    for column in range(rank):
+        ityp, atom, angular, radial, magnetic = mapping.tuple_of(column)
+        if atom >= nbox or species_of_box[atom] != ityp:
+            raise ValueError(f"KB 列 {column} 指向原子 {atom}（物种 {ityp}）与盒物种表不符")
+        table_rows, total = bases[ityp]
+        if total != box_rows[atom]:
+            raise ValueError(f"物种 {ityp} 的 S2 β·Y 行数 {box_rows[atom]} != 通道表派生 {total}")
+        flat_index[column] = (
+            row_offsets[atom] + table_rows[(angular, radial)] + (magnetic + angular)
+        )
+    return flat_index
+
+
 def init_box_cache(session: object, species_bag: Sequence[object]) -> None:
     """setup 期一次构建并驻留 S1/S2 盒缓存表（threads / mpi；gpu 显式拒绝）。
 
@@ -276,6 +330,11 @@ def init_box_cache(session: object, species_bag: Sequence[object]) -> None:
     ``box_beta_y_spherical`` 另由 C++ 就地内容键（species_key ∪ 球格点偏移 ∪ 球点/权内容，
     wave-23/H23 H2）独立裁决：普通离子步（球内容不变）跳过、agent 直改球点/权必重建；
     ``s2_key`` 组成不变（C1 act 缓存键不受影响）。
+
+    wave-23/H47（H4）：本函数同时经 ``_build_descriptor`` 预计算描述符键 ``kb_flat_index``
+    （KB 列 → S2 β·Y 行表展平下标，act 期 ``_kb_becp_columns`` 直读）。**行为变化**：原每 act
+    的两项校验（KB 列指向的原子/物种须与盒物种表一致；盒 β·Y 行数须等于通道表派生行数）改为
+    本 setup 期显式 ``ValueError``。
     """
     from ._guard import require_pwproj_a_route  # noqa: PLC0415（守卫措辞 + A 路线 pin）
     from ._boxes import require_boxes  # noqa: PLC0415
@@ -388,11 +447,18 @@ def _build_descriptor(
     refine: int,
     node_aligned: bool,
 ) -> dict[str, object]:
-    """缓存描述符（O(nspecies/nbox) 小表 + ``cache_bytes`` 标量；大数组留驻留侧）。"""
+    """缓存描述符（O(nspecies/nbox) 小表 + ``cache_bytes`` 标量；大数组留驻留侧）。
+
+    wave-23/H47（H4）：另预计算 ``kb_flat_index``（KB 列 → S2 β·Y 行表展平下标；act 期
+    ``_kb_becp_columns`` 直读，每带 O(rank) Python 循环归零）。行为变化：原每 act 的两项
+    校验（KB 列原子/物种与盒物种表一致；盒 β·Y 行数 = 通道表派生行数）改在本函数（init 期）
+    显式 ``ValueError``。键 = 描述符代际（既有 ``s2_key`` + 指纹守卫链），**无新键**。
+    """
     rows = _row_counts(session, nspecies)
     point_counts = [int(value) for value in boxes["grid_npt"]]
     nbox = len(point_counts)
     box_rows = [rows[int(box_species[index])] for index in range(nbox)]
+    kb_flat_index = _kb_flat_index(session, [int(v) for v in box_species], box_rows)
     uniform_offsets = np.zeros(nbox + 1, dtype=np.int64)
     for index in range(nbox):
         uniform_offsets[index + 1] = uniform_offsets[index] + box_rows[index] * point_counts[index]
@@ -449,6 +515,7 @@ def _build_descriptor(
         "grid_declaration_fingerprint": str(boxes["grid_declaration_fingerprint"]),
         "box_geometry_fingerprint": int(geometry_key),
         "box_species": [int(value) for value in box_species],
+        "kb_flat_index": kb_flat_index,
         "beta_y_uniform_rows": [int(value) for value in box_rows],
         "beta_y_uniform_offsets": [int(value) for value in uniform_offsets],
         "beta_y_spherical_rows": [int(value) for value in spherical_rows],
@@ -533,6 +600,8 @@ def box_cache_descriptor(session: object) -> dict[str, object]:
         "spherical_stencil_point_offsets",
     ):
         copied[key] = list(stored[key])  # type: ignore[arg-type]
+    # wave-23/H47（H4）：预计算行映射（int64 数组副本；消费侧零拷贝读 int64 视图）。
+    copied["kb_flat_index"] = np.array(stored["kb_flat_index"], dtype=np.int64, copy=True)
     copied["fields"] = dict(stored["fields"])  # type: ignore[arg-type]
     return copied
 

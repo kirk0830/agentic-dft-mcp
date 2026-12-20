@@ -973,8 +973,12 @@ void expose_pw(py::module_& scope) {
                                               static_cast<std::size_t>(grid_array.size()));
             {
                 py::gil_scoped_release release;
-                accumulate_boxes_to_grid(geometry, shape_span, weight_span, offset_span, box_span,
-                                         nbands, grid_span);
+                // wave-23/H47（H7）：核改收预计算判定为显式入参（单一 detect 实现在调用方）——
+                // oracle 自由函数路每次自带一次判定计算（保留现行为；Python 签名未动 ⇒ 零 wire）。
+                const std::vector<std::uint8_t> selection_entries =
+                    detect_selection_entries(total_points, weight_span);
+                accumulate_boxes_to_grid(geometry, shape_span, weight_span, offset_span,
+                                         selection_entries, box_span, nbands, grid_span);
             }
             return result_object;
         },

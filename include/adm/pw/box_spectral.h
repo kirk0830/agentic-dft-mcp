@@ -176,6 +176,15 @@ void upload_points_from_grid(std::span<const std::size_t> grid_shape, std::size_
                              std::span<const std::complex<double>> grid_values, std::size_t nbands,
                              std::span<std::complex<double>> point_values);
 
+// 节点选择阵判定（wave-22/B4-opt；wave-23/H47（H7）起**公开单一实现**，由调用方在其真实
+// 周期（stencil 表代际 = 既有 box_key）一次调用、把判定表显式传入 `accumulate_boxes_to_grid`）：
+// 从 stencil 布局表读出 setup 派生的数据事实（每点恰一个权重 == 1.0 且落在 table_index 0 值表
+// （`entry % 8 == 0`），其余 63 项全零；单维分派、无布尔旗标形参）。命中返回每点选中项下标
+// (0..63)；非选择阵返回空。结果与同一 `stencil_weights` 绑定（调用方保证传入核的判定表与权重
+// 同表；核不重扫）。
+std::vector<std::uint8_t> detect_selection_entries(std::size_t total_points,
+                                                   std::span<const double> stencil_weights);
+
 // 返回耦合（C3，ADR-0064 D6.2 用户选定）：上盒算子链的**真离散伴随** Wᵀ = Pᵀ ∘ Dᵀ ∘ Eᵀ ——
 //   Eᵀ stencil 转置 scatter（8 张 Hermite 表梯度）→ Dᵀ Hermite 表构建的伴随（沿轴节点导数
 //   算子的精确转置，含 NOT_A_KNOT 边界与 pad 端点；与 CubicSpline3D 共享同一三对角系统装配）
@@ -183,18 +192,23 @@ void upload_points_from_grid(std::span<const std::size_t> grid_shape, std::size_
 // 由构造满足 ⟨W g, f⟩_box = ⟨g, Wᵀ f⟩_grid（随机复 g/f 实测 ≤1e-12），故 Wᵀ diag(v) W 按构造
 // Hermite（SCF 稳定性）。s=1 公度 stencil = 节点选择 ⇒ 累加 = **逐位精确 scatter-add**；
 // s≥2/一般点 = 伴随插值（误差与上盒 U3 同阶 O(h⁴)）。
-// **选择阵快路径（wave-22/B4-opt）**：核从 stencil 布局表读出数据事实（每点恰一权 = 1.0
-// 且落在 table_index 0 值表，其余 63 项全零；单维分派、无布尔旗标形参），命中则跳过
-// derivative 表 tridiagonal 伴随求解，只做 Eᵀ(table 0) scatter + Pᵀ折叠，**与完整伴随链
-// 逐位相等**；非选择阵（含非有限盒值）走原完整伴随链，行为逐位不变。
-// 参数：stencil_weights/offsets 同 upload；box_values (nbands, Σnb) complex128；
-// grid_values (nbands, prod(grid_shape)) complex128 **调用方分配/持有**（消费既有 Buffer，
-// 不拥有网格），**累加（+=）语义**。返回全局 G 的最后一步由调用方消费既有 fft_grid_to_g /
-// context_grid_to_g（禁第二套 FFT）。多带行批量；OMP 并行维 = 带（每带独占输入/输出槽，
-// 逐位与线程数无关）。空批 no-op；非法入参 `std::invalid_argument`。
+// **选择阵快路径（wave-22/B4-opt；wave-23/H47（H7）改收预计算判定为显式入参）**：判定表
+// `selection_entries` 由调用方经 `detect_selection_entries` 在其真实周期一次算好传入（**单一
+// detect 实现，核内不重扫、禁双路**）；空表 = 无快路径（走完整伴随链）。非空时长度须等于
+// Σnb、每项须为 table_index 0 的选择项（`entry % 8 == 0` 且 `< 64`），否则
+// `std::invalid_argument`。命中则跳过 derivative 表 tridiagonal 伴随求解，只做 Eᵀ(table 0)
+// scatter + Pᵀ折叠，**与完整伴随链逐位相等**；非选择阵（含非有限盒值——finite 守卫依赖每带
+// ψ 内容，保留 per 调用）走原完整伴随链，行为逐位不变。
+// 参数：stencil_weights/offsets 同 upload；selection_entries 为预计算判定表（空 = 无快路径）；
+// box_values (nbands, Σnb) complex128；grid_values (nbands, prod(grid_shape)) complex128
+// **调用方分配/持有**（消费既有 Buffer，不拥有网格），**累加（+=）语义**。返回全局 G 的最后
+// 一步由调用方消费既有 fft_grid_to_g / context_grid_to_g（禁第二套 FFT）。多带行批量；OMP
+// 并行维 = 带（每带独占输入/输出槽，逐位与线程数无关）。空批 no-op；非法入参
+// `std::invalid_argument`。
 void accumulate_boxes_to_grid(const BoxGridSpec& grids, std::span<const std::size_t> grid_shape,
                               std::span<const double> stencil_weights,
                               std::span<const std::int64_t> stencil_offsets,
+                              std::span<const std::uint8_t> selection_entries,
                               std::span<const std::complex<double>> box_values,
                               std::size_t nbands, std::span<std::complex<double>> grid_values);
 

@@ -2510,6 +2510,9 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
     // wave-22/B4：S2 耦合派生表构建结果（仅 rebuild_table 填充；提交时与 S2 表同批换入）。
     std::vector<std::int64_t> grid_index_values;
     std::vector<std::int64_t> stencil_offsets_long;
+    //: wave-23/H47（H7）：上盒选择阵判定表构建结果（仅 rebuild_table 填充；与 `box_grid_index_`
+    //: 同批提交/同批作废；空 = 无快路径）。
+    std::vector<std::uint8_t> selection_entries;
     std::size_t refine = 1U;
     bool node_aligned = false;
     if (rebuild_table) {
@@ -2683,6 +2686,10 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
                 }
             }
         }
+        // wave-23/H47（H7）：上盒选择阵判定（从本批刚构建的 stencil 权重读出数据事实；真实周期 =
+        // 本 S2 表代际 = 既有 box_key，与 `box_grid_index_` 同批提交/作废；**单一 detect 实现移至
+        // 调用方**，核 `adm::accumulate_boxes_to_grid` 改收判定表为显式入参、不再每带重扫）。
+        selection_entries = detect_selection_entries(total_points, stencil_weights);
         if (with_spherical) {
             const std::span<double> spherical_points = box_spherical_points();
             // wave-23/H23（H2）：β·Y 球格点表（位置无关）已移出本批，由独立分支
@@ -2792,11 +2799,20 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
         // wave-22/B4：S2 耦合派生表同批提交（失败路径保留旧缓存）。
         box_grid_index_ = std::move(grid_index_values);
         box_upload_offsets_long_ = std::move(stencil_offsets_long);
+        // wave-23/H47（H7）：选择阵判定表与 `box_grid_index_` **同批**提交/作废（随 box_table_ready_
+        // 同生共死；键 = 既有 box_key，无新键/新计数器/新失效机制）。
+        box_upload_selection_ = std::move(selection_entries);
         box_grid_refine_ = refine;
         box_grid_node_aligned_ = node_aligned;
         box_shape_key_ = box_key;
         box_table_ready_ = true;
         box_table_build_count_ += 1U;
+    } else if (box_table_ready_ && box_upload_weights_.size() == 64U * total_points) {
+        // wave-23/H47（H7）：本批不重建（同 box_key）⇒ 判定表按**活 stencil 表**重算（agent 直改
+        // stencil 表后经既有 `init_box_cache` 链即刷新；数据面保留，无新键/新计数器/新失效机制）。
+        box_upload_selection_ = detect_selection_entries(
+            total_points, std::span<const double>(box_upload_weights_.data(),
+                                                  box_upload_weights_.size()));
     }
     // wave-23/H23（H2）：β·Y 球格点表独立提交（同槽复用 `box_beta_y_spherical_`，无新增驻留槽；
     // 独立就绪位/键/计数器）。球格点未 setup ⇒ 空表（同样按内容键裁决，键变即清空）。
@@ -3704,6 +3720,9 @@ void CpuCalculationContext::box_spectral_gather(std::span<const Complex> values,
 void CpuCalculationContext::clear_box_coupling_tables() noexcept {
     std::vector<std::int64_t>().swap(box_grid_index_);
     std::vector<std::int64_t>().swap(box_upload_offsets_long_);
+    // wave-23/H47（H7）：选择阵判定表与 `box_grid_index_` **同批作废**（release_prepared /
+    // invalidate_box_cache_dependents / prepare_boxes 三调用点同一清除链）。
+    std::vector<std::uint8_t>().swap(box_upload_selection_);
     box_grid_refine_ = 1U;
     box_grid_node_aligned_ = false;
     // wave-23/C2（F3b）：加密网格 FFT 槽**不**在此作废——它的真实输入 =（refine s、setup 网格、
@@ -3722,6 +3741,10 @@ bool CpuCalculationContext::box_grid_node_aligned() const noexcept {
 
 std::span<const std::int64_t> CpuCalculationContext::box_grid_index() const noexcept {
     return std::span<const std::int64_t>(box_grid_index_.data(), box_grid_index_.size());
+}
+
+std::size_t CpuCalculationContext::box_upload_selection_bytes() const noexcept {
+    return box_upload_selection_.size() * sizeof(std::uint8_t);
 }
 
 std::size_t CpuCalculationContext::stencil_grid_points() const noexcept {
@@ -3810,8 +3833,11 @@ void CpuCalculationContext::accumulate_boxes_to_grid(std::span<const Complex> bo
                                           box_upload_weights_.size());
     const std::span<const std::int64_t> offsets(box_upload_offsets_long_.data(),
                                                 box_upload_offsets_long_.size());
-    adm::accumulate_boxes_to_grid(spec, shape_span, weights, offsets, box_values, nbands,
-                                  grid_values);
+    // wave-23/H47（H7）：判定表随 S2 表同批驻留（prepare_box_cache 刷新），act 期零 detect 扫描。
+    const std::span<const std::uint8_t> selection(box_upload_selection_.data(),
+                                                  box_upload_selection_.size());
+    adm::accumulate_boxes_to_grid(spec, shape_span, weights, offsets, selection, box_values,
+                                  nbands, grid_values);
 }
 
 } // namespace adm
