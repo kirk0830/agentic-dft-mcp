@@ -280,20 +280,28 @@ def test_box_fft_session_guards_geometry_mutation_and_clean(si_upf: dict) -> Non
             session.box_fft_to_g(np.zeros((1, 1), np.complex128), 1)
         init_box_fft(session)
         original_origin = np.asarray(session.box_grid_origin(), dtype=np.float64)
+        # wave-23/C2（F3c）：plan 键 = 盒格点**尺寸**（不读 origin/spacing）⇒ 纯平移（只改 origin）
+        # 不失效、不重建；plan 仍可用且与 numpy oracle 一致。
         session.push_box_grid_origin(original_origin + 0.1)
-        with pytest.raises(RuntimeError, match="init_box_fft"):
-            session.box_fft_descriptor()
-        with pytest.raises(RuntimeError, match="init_box_fft"):
-            session.box_fft_to_g(np.zeros((1, 1), np.complex128), 1)
+        require_box_fft(session)
+        descriptor = session.box_fft_descriptor()
+        shapes = descriptor["shapes"]
+        total = int(np.prod(shapes[0]))
+        rng = np.random.default_rng(11)
+        moved = rng.normal(size=(1, total)) + 1j * rng.normal(size=(1, total))
+        coeff = session.box_fft_to_g(moved, 1)
+        expected = _numpy_box_fftn(moved, [tuple(shapes[0])], forward=True)
+        assert float(np.max(np.abs(coeff - expected))) <= 1e-11
         init_box_fft(session)
-        assert session.box_fft_descriptor()["plan_build_count"] == 2
+        assert session.box_fft_descriptor()["plan_build_count"] == 1
         require_box_fft(session)
         # 同值写回不触发重建。
         session.push_box_grid_origin(np.asarray(session.box_grid_origin()))
         require_box_fft(session)
         init_box_fft(session)
-        assert session.box_fft_descriptor()["plan_build_count"] == 2
-        # positions 移动：B1 守卫指路 allocate_boxes；重建后需重 init_box_fft。
+        assert session.box_fft_descriptor()["plan_build_count"] == 1
+        # positions 移动：B1 守卫指路 allocate_boxes；重建后需重 init_box_fft（刷新描述符的
+        # 格点声明指纹），但盒格点尺寸未变 ⇒ plan **不**重建（键不变）。
         set_positions_charges(session, POSITIONS.copy() + 0.25, np.array([4.0]))
         with pytest.raises(RuntimeError, match="positions 指纹"):
             session.box_fft_descriptor()
@@ -302,6 +310,7 @@ def test_box_fft_session_guards_geometry_mutation_and_clean(si_upf: dict) -> Non
             session.box_fft_descriptor()
         init_box_fft(session)
         assert session.box_fft_ready is True
+        assert session.box_fft_descriptor()["plan_build_count"] == 1
         # clean 作废（就绪位清零；须重 setup/allocate_boxes + init）。
         session.clean()
         assert session.box_fft_ready is False

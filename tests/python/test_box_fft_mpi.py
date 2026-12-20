@@ -438,14 +438,15 @@ def test_mpi_box_fft_spectral_guards_geometry_mutation_and_clean(ranks: int) -> 
         init_box_fft(session)
         init_box_spectral(session, 8)
         original = np.asarray(session.box_grid_origin(), dtype=np.float64)
+        # wave-23/C2（F3c）：BoxFft plan 键 = 盒格点**尺寸**（origin 不入键）⇒ 纯平移不失效、
+        # 不重建；BoxSpectral 的真实输入含 origin（shifted_origin 参与 act 相位）⇒ 显式拒绝。
         session.push_box_grid_origin(original + 0.1)
-        with pytest.raises(RuntimeError, match="init_box_fft"):
-            session.box_fft_descriptor()
+        require_box_fft(session)
+        init_box_fft(session)
+        assert session.box_fft_descriptor()["plan_build_count"] == 2  # 未重建（键同）
         with pytest.raises(RuntimeError, match="init_box_spectral"):
             session.box_spectral_descriptor()
-        init_box_fft(session)
         init_box_spectral(session, 8)
-        assert session.box_fft_descriptor()["plan_build_count"] == 4
         assert session.box_spectral_descriptor()["window_build_count"] == 2
         # 同值写回不重建。
         session.push_box_grid_origin(np.asarray(session.box_grid_origin()))
@@ -453,7 +454,7 @@ def test_mpi_box_fft_spectral_guards_geometry_mutation_and_clean(ranks: int) -> 
         require_box_spectral(session)
         init_box_fft(session)
         init_box_spectral(session, 8)
-        assert session.box_fft_descriptor()["plan_build_count"] == 4
+        assert session.box_fft_descriptor()["plan_build_count"] == 2
         assert session.box_spectral_descriptor()["window_build_count"] == 2
         session.clean()
         assert session.box_fft_ready is False

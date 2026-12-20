@@ -1,8 +1,9 @@
 """wave-22/B6a-3：加密网格（s≥2）分布式 FFT 槽（threads 轨生命周期 + 描述符字节记账）。
 
 覆盖卡面硬门 3：仅 ``box_grid_refine()>1`` 时在 ``init_box_cache``（setup 一次）建立；
-同值重入不重建（``refined_fft_build_count`` 不变）；几何指纹 / s 变更 / ``prepare_boxes`` /
-``clean`` 显式作废；字节数入盒缓存描述符（s=2 ⇒ 点数 8× 如实记录）。
+同值重入不重建（``refined_fft_build_count`` 不变）；s 变更 / ``setup`` / ``clean`` 显式作废；
+**positions 变化 / ``prepare_boxes`` 不连带作废**（wave-23/C2 F3b：槽真实输入 = refine s、setup
+网格、maps_wave_、划分，不含 positions）；字节数入盒缓存描述符（s=2 ⇒ 点数 8× 如实记录）。
 
 导入顺序：``numpy`` 先于 ``adm``。
 """
@@ -99,16 +100,17 @@ def test_refined_fft_slot_descriptor_lifecycle_and_bytes(si_upf: dict) -> None:
         init_box_cache(session, [si_upf])
         assert context.refined_fft_build_count == 1
         assert context.refined_fft_bytes == slot_bytes
-        # positions 移动 ⇒ 几何指纹变更 ⇒ S2 重建并重建加密网格 FFT 槽。
+        # positions 移动（wave-23/C2 F3b）：加密网格 FFT 槽的真实输入 =（refine s、setup 网格、
+        # maps_wave_、划分）——**不含 positions** ⇒ S2 重建但槽不重建（build_count/bytes 不变）。
         set_positions_charges(session, POSITIONS.copy() + 0.25, np.array([4.0]))
         session.allocate_boxes(
             np.array([RC]), eta=ETA, box_refine_by_species=np.array([2], dtype=np.int64)
         )
-        assert context.refined_fft_ready is False
-        assert context.refined_fft_bytes == 0
+        assert context.refined_fft_ready is True
+        assert context.refined_fft_bytes == slot_bytes
         init_box_cache(session, [si_upf])
         assert context.refined_fft_ready is True
-        assert context.refined_fft_build_count == 2
+        assert context.refined_fft_build_count == 1
         assert context.refined_fft_bytes == slot_bytes
         # s 变更（s=2 → s=1）⇒ 旧加密槽显式作废（不重建；描述符点数/字节归 0）。
         session.allocate_boxes(np.array([RC]), eta=ETA)
@@ -120,7 +122,15 @@ def test_refined_fft_slot_descriptor_lifecycle_and_bytes(si_upf: dict) -> None:
         assert downgraded["refined_fft_refine"] == 1
         assert downgraded["refined_fft_grid_npt"] == 0
         assert downgraded["refined_fft_bytes"] == 0
+        assert context.refined_fft_build_count == 1
+        # s 变更回来（s=1 → s=2）⇒ 键变化，重建（计数 +1）。
+        session.allocate_boxes(
+            np.array([RC]), eta=ETA, box_refine_by_species=np.array([2], dtype=np.int64)
+        )
+        init_box_cache(session, [si_upf])
+        assert context.refined_fft_ready is True
         assert context.refined_fft_build_count == 2
+        assert context.refined_fft_bytes == slot_bytes
     finally:
         session.close()
     # clean 作废。
