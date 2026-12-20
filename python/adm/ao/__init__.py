@@ -11,6 +11,8 @@
     :mod:`adm.ao.neighbors`  周期镜像近邻表（``cKDTree`` wrapper）
     :mod:`adm.ao.blocks`      ``(I,J,R)`` 稠密块装配 + k 折叠（元素级 CSR）
     :mod:`adm.ao.potential`   球求积势矩阵元 ``⟨φ_μ|V|φ_ν⟩``（球格点缓存 + 场插值上球）
+    :mod:`adm.ao.rho`         AO 密度矩阵 ``AoDensityMatrix`` + 辅助网格直评 ``ρ(r)``
+    :mod:`adm.ao.energy`      ``ρ→V_H→V_total(r)`` 接线 + ``run_scf`` 口径能量分项（Hartree 边界）
     :mod:`adm.ao.sparse`      ``AoCsrMatrix``（T037）元素级 CSR + matvec + ``LinearOperator``
     :mod:`adm.ao.solve`       ``AoEigenPair``（T038）+ 本征求解与 S 分岔
     :mod:`adm.ao.driver`      最小闭环 driver（写回 ``AoEigenPair``）
@@ -34,6 +36,15 @@ from .blocks import (
     calc_system_layout,
     fold_to_k,
 )
+from .energy import (
+    HARTREE_TO_RYDBERG,
+    assemble_energy_terms,
+    calc_hartree_potential_grid,
+    calc_kinetic_energy,
+    calc_local_potential_g,
+    calc_rydberg_field,
+    calc_total_potential_grid,
+)
 from .neighbors import (
     NeighborTableCache,
     build_image_offsets,
@@ -44,6 +55,12 @@ from .potential import (
     SphericalGridCache,
     assemble_potential_blocks,
     calc_sphere_orders,
+)
+from .rho import (
+    AoDensityMatrix,
+    build_density_matrix,
+    calc_orbital_grid_values,
+    calc_rho_grid,
 )
 from .radial import (
     FFT_MAX_L,
@@ -129,4 +146,15 @@ __all__ = [
     "solve_generalized",
     "solve_dense_generalized",
     "run_minimal_loop",
+    "AoDensityMatrix",
+    "build_density_matrix",
+    "calc_orbital_grid_values",
+    "calc_rho_grid",
+    "HARTREE_TO_RYDBERG",
+    "calc_local_potential_g",
+    "calc_hartree_potential_grid",
+    "calc_total_potential_grid",
+    "calc_rydberg_field",
+    "calc_kinetic_energy",
+    "assemble_energy_terms",
 ]
