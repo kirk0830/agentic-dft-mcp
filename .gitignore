@@ -14,6 +14,9 @@ __pycache__/
 .benchmarks/
 .coverage
 
+# C++ 微基准报告产物（ADR-0065；baseline 入库，reports 不入库）
+bench/reports/
+
 # 编译产物（pybind11 扩展等，由 cmake 重建，不入 git）
 *.so
 *.o

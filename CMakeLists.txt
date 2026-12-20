@@ -28,6 +28,8 @@ option(ADM_BUILD_PYTHON "构建 pybind11 扩展 adm._core" OFF)
 # ADR-0041 D6：Stage M 双层 compute server（RPC client ↔ SPMD server）的 C++ 服务端 exe。
 # 默认 OFF（不进常规构建）；MPI OFF 构建同样产出 serial server（P=1 平凡分支，免 mpirun）。
 option(ADM_BUILD_SERVER "构建 Stage M compute server（server/adm_compute_server）" OFF)
+# ADR-0065（wave-22/B9）：C++ 核级微基准可执行文件 microbench（观测资产，不注册 CTest、不进 CI）。
+option(ADM_BUILD_BENCH "构建 C++ 微基准可执行文件 microbench（不注册 CTest；ADR-0065）" OFF)
 
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 
@@ -183,4 +185,8 @@ endif()
 
 if(ADM_BUILD_SERVER)
   add_subdirectory(server)
+endif()
+
+if(ADM_BUILD_BENCH)
+  add_subdirectory(bench)
 endif()
