@@ -25,6 +25,15 @@ from .angular import (
     build_gaunt_table,
     calc_solid_harmonic,
 )
+from .blocks import (
+    assemble_pair_blocks,
+    calc_system_layout,
+    fold_to_k,
+)
+from .neighbors import (
+    build_image_offsets,
+    build_neighbor_pairs,
+)
 from .radial import (
     FFT_MAX_L,
     FFT_MIN_RADIUS,
@@ -37,6 +46,13 @@ from .radial import (
     calc_profile_from_source,
     calc_radial_fourier,
     calc_trapezoid_weights,
+)
+from .sparse import (
+    AoCsrMatrix,
+    build_csr_from_coo,
+    build_linear_operator,
+    calc_dense,
+    calc_matvec,
 )
 from .two_center import (
     AoTwoCenterTable,
@@ -63,4 +79,14 @@ __all__ = [
     "AoTwoCenterTable",
     "build_two_center_table",
     "calc_profile_values",
+    "build_image_offsets",
+    "build_neighbor_pairs",
+    "calc_system_layout",
+    "assemble_pair_blocks",
+    "fold_to_k",
+    "AoCsrMatrix",
+    "build_csr_from_coo",
+    "calc_matvec",
+    "calc_dense",
+    "build_linear_operator",
 ]
