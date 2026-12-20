@@ -17,6 +17,10 @@ v_sr 盒表、上盒 stencil 64 权/偏移、**球格点 stencil 64 权/偏移**
   / ``spherical_upload_weights`` / ``spherical_upload_offsets``（后两场 = B5a-sph 球格点 stencil），
   MPI 轨 ``FIELD_BOX_*`` 0x003E..0x0042 + ``FIELD_SPHERICAL_UPLOAD_*`` 0x0045/0x0046 纯追加）；
   ``prepare_boxes`` / setup / clean 作废。
+  **例外（wave-23/H23 H2）**：``box_beta_y_spherical`` 内容与 positions/盒几何无关 ⇒ C++ 独立
+  内容键（species_key ∪ 球格点偏移 ∪ 球点/权内容位模式；零 wire 传参）与独立槽生命周期，
+  ``prepare_boxes`` **不再**连坐作废（普通离子步跳过重建；setup/clean 与 pwproj 重建作废）；
+  ``s2_key`` 组成不改（C1 act 缓存键不变），球表自身按 C++ 内容键裁决。
 - **mask 盒采样**不新建表：消费 B1 ``box_grid_mask``（已自有格点采样，禁重建）。
 
 **失效（D10 无布尔 stale 旗标）**：消费入口（``require_box_cache`` / 描述符 / 表访问器）
@@ -269,6 +273,9 @@ def init_box_cache(session: object, species_bag: Sequence[object]) -> None:
       - ``s2_key`` = sha256(格点声明指纹 ‖ s1_key ‖ 球格点偏移 ‖ box_grid_origin/spacing/shape)：
         positions / 几何声明 / 盒几何表改写任一变 ⇒ 重建 S2。
     两个 key 都送驻留侧比对：相同（且就绪）则跳过对应重建（**不构造 CubicSpline**）。
+    ``box_beta_y_spherical`` 另由 C++ 就地内容键（species_key ∪ 球格点偏移 ∪ 球点/权内容，
+    wave-23/H23 H2）独立裁决：普通离子步（球内容不变）跳过、agent 直改球点/权必重建；
+    ``s2_key`` 组成不变（C1 act 缓存键不受影响）。
     """
     from ._guard import require_pwproj_a_route  # noqa: PLC0415（守卫措辞 + A 路线 pin）
     from ._boxes import require_boxes  # noqa: PLC0415

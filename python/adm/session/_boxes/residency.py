@@ -32,6 +32,18 @@ spherical_angular_order=)`` 在 setup 期用 W3 :func:`adm.scf.quadrature.build_
 C++ Buffer / mpi server ``OP_PREPARE_BOX_SPHERICAL`` + Field 槽）；描述符 ``spherical_grid`` 记
 标量声明而不是大数组。省略阶数则 ``spherical_grid = None``。
 
+**球格点 setup-once（wave-23/H23 H3）**：球格点几何真实输入只有 ``(radial_order,
+angular_order, rc-tuple)``（与 positions 无关）⇒ ``_build_spherical`` 是纯函数 memo（同键
+重入免重算；无外部可变输入 ⇒ 无失效面，不属失效机制）；下推走**同值短路**（threads 比对驻留
+槽视图 ``np.array_equal`` / mpi 客户端镜像 + server 就绪位），改点（rc/阶数变或 agent 直改
+驻留表）或未就绪必重推。**活表语义**（行为变化）：``box_spherical_points`` /
+``box_spherical_weights`` 与 C++ ``box_beta_y_spherical`` 仍是驻留**活表**——skip = 不重算
+覆盖、不建影子副本、不复活旧内容。直改 ``box_beta_y_spherical`` 后球表内容键不变 ⇒ 普通
+离子步（positions 变、球内容未变）跨步保留（此前每步被碾平）；直改球点/权两表 ⇒ 改变 C++
+球表内容键（C2 硬门 1 漏维防护，I11 风险 1.1）⇒ 下次 ``init_box_cache`` 按活内容重建
+``box_beta_y_spherical``；``allocate_boxes`` 的同值短路发现驻留球点/权与声明几何不符时重推
+（改点必重推）。
+
 **类型审问结论（ADR-0010）**：不新建数据/容器/资源类型本体——描述符为 plain dict；``BoxOps``
 是无状态接口 mixin（只做 1:1 委托，无实例状态、无内存、无 RAII），与既有 ``PwprojOps`` 同形态；
 C++ 侧复用既有 ``Buffer``/``CpuCalculationContext``，零新类。
@@ -283,6 +295,12 @@ def allocate_boxes(
     不调 C++ ``prepare_boxes``：S2/耦合/rank 计划/vloc_lr/BoxFft/BoxSpectral 均不作废）。
     ``box_grid_weights/mask`` 是活表（不参与 S2/样条派生，改写即时生效）：直接改写它们后再
     同声明重入本函数保留该改写；改写 ``origin/spacing/shape`` 则几何内容指纹不符 ⇒ 走完整重建。
+
+    **球格点两表（wave-23/H23 H3）**：``_build_spherical`` 纯函数 memo（键 (阶数, rc-tuple)）⇒
+    同键免重算；下推同值短路（threads 比对驻留槽视图 / mpi 客户端镜像 + server 就绪位）⇒ 同值
+    免重推（``prepare_box_spherical`` / ``OP_PREPARE_BOX_SPHERICAL`` 零次），改点（rc/阶数变或
+    agent 直改驻留球点/权表）必重推。两表是驻留活表：直改后若走本函数且与声明几何不符即被
+    重推覆盖（改点必重推）；只走 ``init_box_cache`` 时 C++ 按活内容重建 ``box_beta_y_spherical``。
     """
     owner = _owner(session)
     track = _track(owner)
@@ -335,14 +353,18 @@ def allocate_boxes(
             np.ascontiguousarray(arrays["box_grid_weights"], dtype=np.float64),
             np.ascontiguousarray(arrays["box_grid_mask"], dtype=np.float64),
         )
-        if spherical_points is not None:
-            context.prepare_box_spherical(
-                np.ascontiguousarray(spherical_points, dtype=np.float64).reshape(-1),
-                np.ascontiguousarray(spherical_weights, dtype=np.float64),
-            )
+        if spherical_points is not None and not _threads_spherical_slot_matches(
+            context, spherical_points, spherical_weights
+        ):
+            _push_spherical_threads(context, spherical_points, spherical_weights)
     else:
+        # wave-23/H23（H3）：MPI 轨球格点两表同值短路（客户端镜像 + server 就绪位；须在
+        # `_push_boxes_mpi` 之前判定：后者 `_invalidate()` 会丢元数据缓存）。
+        skip_spherical = spherical_points is not None and _mpi_spherical_slot_matches(
+            owner, spherical_points, spherical_weights
+        )
         _push_boxes_mpi(owner, descriptor, arrays)
-        if spherical_points is not None:
+        if spherical_points is not None and not skip_spherical:
             _push_spherical_mpi(
                 owner,
                 np.ascontiguousarray(spherical_points, dtype=np.float64).reshape(-1),
@@ -375,20 +397,82 @@ def _push_boxes_mpi(
         owner._write(field, None, np.asarray(arrays[field], dtype=np.float64))  # type: ignore[attr-defined]
 
 
+def _threads_spherical_slot_matches(
+    context: object, points: NDArray[np.float64], weights: NDArray[np.float64]
+) -> bool:
+    """threads 轨球格点驻留槽是否**逐位等于**本次要推的（wave-23/H23 H3 同值短路判据）。
+
+    比对驻留槽视图（``box_spherical_points`` / ``box_spherical_weights``）与本次
+    ``_build_spherical`` 产出：全同 ⇒ 不重推（``prepare_box_spherical`` 不换槽）。未就绪
+    （setup/clean 后）或改点（rc/阶数变、agent 直改驻留表）⇒ ``False``（必重推）。
+    """
+    if not bool(getattr(context, "box_spherical_ready", False)):
+        return False
+    resident_points = np.asarray(context.box_spherical_points(), dtype=np.float64).reshape(-1)
+    resident_weights = np.asarray(context.box_spherical_weights(), dtype=np.float64).reshape(-1)
+    return bool(
+        np.array_equal(resident_points, np.asarray(points, dtype=np.float64).reshape(-1))
+        and np.array_equal(resident_weights, np.asarray(weights, dtype=np.float64).reshape(-1))
+    )
+
+
+def _push_spherical_threads(
+    context: object, points: NDArray[np.float64], weights: NDArray[np.float64]
+) -> None:
+    """threads 轨球格点两表下推（本模块唯一调用 ``prepare_box_spherical`` 的位置）。"""
+    context.prepare_box_spherical(  # type: ignore[attr-defined]
+        np.ascontiguousarray(points, dtype=np.float64).reshape(-1),
+        np.ascontiguousarray(weights, dtype=np.float64),
+    )
+
+
+def _mpi_spherical_slot_matches(
+    owner: object, points: NDArray[np.float64], weights: NDArray[np.float64]
+) -> bool:
+    """MPI 轨球格点驻留槽是否**逐位等于**本次要推的（客户端镜像 + server 就绪位）。
+
+    客户端镜像 ``_box_spherical_snapshot``（上次成功下推的 points/weights 副本，沿
+    ``_positions_snapshot`` 先例）与本次表逐位比对；server 侧 ``box_spherical_ready``
+    （wire ``READY_BOX_SPHERICAL``）为假（setup/clean 后槽已作废）⇒ 必重推。
+    """
+    mirror = getattr(owner, "_box_spherical_snapshot", None)
+    if mirror is None:
+        return False
+    metadata = getattr(owner, "_metadata", None)
+    if not callable(metadata):
+        return False
+    if not bool(getattr(metadata(), "box_spherical_ready", False)):
+        return False
+    mirror_points, mirror_weights = mirror
+    return bool(
+        np.array_equal(
+            np.asarray(mirror_points, dtype=np.float64).reshape(-1),
+            np.asarray(points, dtype=np.float64).reshape(-1),
+        )
+        and np.array_equal(
+            np.asarray(mirror_weights, dtype=np.float64).reshape(-1),
+            np.asarray(weights, dtype=np.float64).reshape(-1),
+        )
+    )
+
+
 def _push_spherical_mpi(
     owner: object, points: NDArray[np.float64], weights: NDArray[np.float64]
 ) -> None:
-    """MPI 轨球格点表下推：``OP_PREPARE_BOX_SPHERICAL``（points 展平 + weights，setup 期一次）。"""
+    """MPI 轨球格点表下推：``OP_PREPARE_BOX_SPHERICAL``（points 展平 + weights，setup 期一次）。
+
+    成功后记客户端镜像 ``_box_spherical_snapshot``（供下次同值短路；server 就绪位是权威）。
+    """
     from adm.rpc import ops  # noqa: PLC0415（延迟：仅 mpi 轨需要）
 
+    flat_points = np.ascontiguousarray(points, dtype=np.float64).reshape(-1)
+    flat_weights = np.ascontiguousarray(weights, dtype=np.float64)
     owner._open(  # type: ignore[attr-defined]
         ops.OP_PREPARE_BOX_SPHERICAL,
-        [
-            np.ascontiguousarray(points, dtype=np.float64).reshape(-1),
-            np.ascontiguousarray(weights, dtype=np.float64),
-        ],
+        [flat_points, flat_weights],
     )
     owner._invalidate()  # type: ignore[attr-defined]
+    owner._box_spherical_snapshot = (flat_points.copy(), flat_weights.copy())  # type: ignore[attr-defined]
 
 
 def spherical_grid_descriptor(session: object) -> dict[str, object]:

@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import hashlib
+from functools import lru_cache
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -296,23 +297,41 @@ def _build_spherical(
     两张表按物种号升序串联：``points`` = (npoint_sph, 3) 相对原子中心的偏移（Bohr）、
     ``weights`` = (npoint_sph,)（含 Jacobian 与 r² 体积元，Bohr^3）。setup 期 Python 一次构造
     （ADR-0056 §3.1 既定例外），随后一次性下推驻留槽；act 期不再重建。
-    """
-    from adm.scf.quadrature import build_spherical_grid  # noqa: PLC0415（避开导入环）
 
+    **重算跳过（wave-23/H23 H3）**：本函数是纯函数 of ``(radial_order, angular_order, rc-tuple)``
+    （无外部可变输入 ⇒ 无失效面，**不属失效机制**）；同键命中由 :data:`_spherical_grid_memo`
+    直接返回已算表（免 Fejér/Treutler/Lebedev 重算），返回前拷贝 ⇒ 调用方拿到独立可写数组。
+    """
     if isinstance(radial_order, bool) or int(radial_order) != radial_order:
         raise ValueError(f"spherical_radial_order 须为正整数，收到 {radial_order!r}")
     if isinstance(angular_order, bool) or int(angular_order) != angular_order:
         raise ValueError(f"spherical_angular_order 须为正整数（Lebedev order），收到 {angular_order!r}")
+    radii_tuple = tuple(float(value) for value in np.asarray(radii, dtype=np.float64).reshape(-1))
+    points, weights, counts = _spherical_grid_memo(
+        int(radial_order), int(angular_order), radii_tuple
+    )
+    return points.copy(), weights.copy(), list(counts)
+
+
+def _spherical_grid_table(
+    radial_order: int, angular_order: int, radii: tuple[float, ...]
+) -> tuple[np.ndarray, np.ndarray, tuple[int, ...]]:
+    """球格点求积表纯函数本体（逐物种 rc → 串联 points/weights/counts；唯一累加点）。"""
+    from adm.scf.quadrature import build_spherical_grid  # noqa: PLC0415（避开导入环）
+
     point_parts: list[np.ndarray] = []
     weight_parts: list[np.ndarray] = []
     counts: list[int] = []
-    for radius in np.asarray(radii, dtype=np.float64).reshape(-1):
-        offsets, weights = build_spherical_grid(
-            int(radial_order), int(angular_order), float(radius)
-        )
+    for radius in radii:
+        offsets, weights = build_spherical_grid(radial_order, angular_order, float(radius))
         point_parts.append(np.ascontiguousarray(offsets, dtype=np.float64))
         weight_parts.append(np.ascontiguousarray(weights, dtype=np.float64))
         counts.append(int(weights.size))
     points = np.ascontiguousarray(np.concatenate(point_parts, axis=0), dtype=np.float64)
     weights_all = np.ascontiguousarray(np.concatenate(weight_parts), dtype=np.float64)
-    return points, weights_all, counts
+    return points, weights_all, tuple(counts)
+
+
+#: 球格点纯函数 memo（有界 LRU 防无界缓存；键 = (radial_order, angular_order, rc-tuple)）。
+#: 命中即免重算；返回数组由调用方拷贝（缓存本体不外泄，杜绝就地改写污染）。
+_spherical_grid_memo = lru_cache(maxsize=8)(_spherical_grid_table)
