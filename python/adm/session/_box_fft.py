@@ -65,11 +65,22 @@ def _fft_ready(owner: object) -> bool:
     return False
 
 
-def _geometry_fingerprint(session: object) -> int:
-    """盒几何表指纹（origin/spacing/shape；与 B2a ``box_geometry_fingerprint`` 同口径）。"""
-    from ._box_cache import _geometry_key  # noqa: PLC0415（延迟：避开导入环）
+def _shape_fingerprint(session: object) -> int:
+    """盒格点**尺寸**指纹（``box_grid_shape`` 内容；BoxFft plan 的真实输入，与 origin/spacing 无关）。
 
-    return int(_geometry_key(session))
+    wave-23/C2（F3c）：``src/pw/box_fft.cpp`` 的 ``build_box_plan(size_x,size_y,size_z,workers)``
+    只读尺寸；``BoxFft::prepare`` 只存 offsets/shapes；act 侧
+    ``check_box_against_detail``/``check_batch_grids`` 只比 offsets+shape ⇒ plan 键 = 尺寸指纹
+    （offsets = prod(shape) 前缀和，由 ``box_grid_parse.h`` 校验一致）。纯位置平移（origin 变、
+    shape 不变）不再重建每盒 FFTW plan。BoxSpectral **不**走此键（其真实输入含 origin/spacing，
+    见 ``_box_spectral.py`` 的完整几何键）。
+    """
+    from ._box_cache import _digest  # noqa: PLC0415（延迟：避开导入环）
+
+    shapes = np.ascontiguousarray(np.asarray(session.box_grid_shape(), dtype=np.float64)).reshape(
+        -1
+    )
+    return _digest([shapes], b"adm-box-fft-shape-v1")
 
 
 def _shapes_of(boxes: object) -> list[list[int]]:
@@ -80,9 +91,11 @@ def _shapes_of(boxes: object) -> list[list[int]]:
 def init_box_fft(session: object) -> None:
     """setup 期一次构建并驻留盒局域 FFT plan 缓存（threads / mpi；gpu 显式拒绝）。
 
-    前置：``setup`` + ``allocate_boxes``（盒自有格点四表已驻留）。几何（格点声明指纹或
-    ``box_grid_origin/spacing/shape`` 内容）改变后须重新 ``allocate_boxes`` + 重调本函数；
-    key 相同且就绪时驻留侧跳过重建（``plan_build_count`` 不变）。
+    前置：``setup`` + ``allocate_boxes``（盒自有格点五表已驻留）。键 = **盒格点尺寸指纹**
+    （plan 的真实输入；origin/spacing 不进键，wave-23/C2 F3c）：同键且驻留 shape/offsets 未变时
+    驻留侧跳过重建（``plan_build_count`` 不变）——纯位置平移不再重建每盒 FFTW plan。
+    格点声明指纹变更（positions/rc/eta/refine/margin/网格）后仍须重新 ``allocate_boxes`` +
+    重调本函数（描述符格点声明指纹刷新；plan 键不变则仍不重建）。
     """
     from ._boxes import require_boxes  # noqa: PLC0415
 
@@ -93,23 +106,23 @@ def init_box_fft(session: object) -> None:
     if track not in ("threads", "mpi"):
         raise NotImplementedError(f"init_box_fft 不支持的 backend {track!r}（只 threads / mpi）")
     boxes = require_boxes(session)
-    geometry_key = _geometry_fingerprint(session)
+    shape_key = _shape_fingerprint(session)
     if track == "threads":
         context = getattr(owner, "_context", None)
         if context is None:
             raise RuntimeError("threads 轨会话缺 CpuCalculationContext（未完成构造？）")
-        count, plan_bytes = context.prepare_box_fft(int(geometry_key))
+        count, plan_bytes = context.prepare_box_fft(int(shape_key))
     else:
         from adm.rpc import ops  # noqa: PLC0415
 
         _status, reply = owner._open(  # type: ignore[attr-defined]
-            ops.OP_PREPARE_BOX_FFT, [int(geometry_key)]
+            ops.OP_PREPARE_BOX_FFT, [int(shape_key)]
         )
         owner._invalidate()  # type: ignore[attr-defined]  # READY_BOX_FFT 位刷新
         count, plan_bytes = int(reply[0]), int(reply[1])
     descriptor = {
         "nbox": int(boxes["nbox"]),
-        "geometry_fingerprint": int(geometry_key),
+        "shape_fingerprint": int(shape_key),
         "grid_declaration_fingerprint": str(boxes["grid_declaration_fingerprint"]),
         "plan_build_count": int(count),
         "plan_bytes": int(plan_bytes),
@@ -122,8 +135,9 @@ def require_box_fft(session: object) -> dict[str, object]:
     """盒局域 FFT 消费守卫（描述符与 act 原语共用；无布尔 stale 旗标）。
 
     顺序：B1 ``require_boxes``（positions / 格点声明指纹不符 ⇒ 指路 ``allocate_boxes``）→
-    就绪位（缺 ⇒ 指路 ``init_box_fft``）→ 描述符格点声明指纹与盒几何表指纹比对（agent 改写
-    几何后不符 ⇒ 指路重建；同值写回不误报）。
+    就绪位（缺或驻留 shape/offsets 已变 ⇒ 指路 ``init_box_fft``）→ 描述符格点声明指纹与
+    盒格点尺寸指纹比对（agent 改写 shape/offsets 后不符 ⇒ 指路重建；同值写回不误报；
+    只改 origin/spacing **不**失效——plan 不依赖它们）。
     """
     from ._boxes import require_boxes  # noqa: PLC0415
 
@@ -141,9 +155,9 @@ def require_box_fft(session: object) -> dict[str, object]:
             "盒局域 FFT 的格点声明指纹与当前盒几何不符（positions/rc/eta/refine/margin/网格已变）："
             "请重新调 allocate_boxes(...) + init_box_fft()（禁静默重建/陈旧 plan 消费）"
         )
-    if int(stored.get("geometry_fingerprint", 0)) != _geometry_fingerprint(session):
+    if int(stored.get("shape_fingerprint", 0)) != _shape_fingerprint(session):
         raise RuntimeError(
-            "盒几何表（box_grid_origin/spacing/shape）被改写且与盒局域 FFT plan 不符：请重新调 "
+            "盒格点尺寸（box_grid_shape/offsets）被改写且与盒局域 FFT plan 不符：请重新调 "
             "allocate_boxes(...) + init_box_fft()（禁静默消费过期 plan）"
         )
     return stored

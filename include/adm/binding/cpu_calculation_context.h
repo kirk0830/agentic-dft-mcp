@@ -310,6 +310,10 @@ public:
     // **机制 G 卡绑定临时重复**（AGENTS.md 取代闭合规则）：25d-3b 已闭 threads 侧重复；
     // 25e-1b 起 MPI 经 25e-1a RPC 面消费本 F 组（生产 staging/应力径向表同源），D 组径向四槽
     // 仅 GPU 生产填写（槽定义保留 = 跨轨 harness/GPU 临时态，25e-3 删除闭合）。
+    // **wave-23/C2（F3a）同键跳过**：key = 布局全维（natom ‖ 逐物种 (l,ζ) ‖ nmesh ‖ nk ‖
+    // wave_max）；同键且 `pwproj_ready` ⇒ **不重分配/不清零** F 组缓冲（内容保留，调用方按原位
+    // 重写）；下游（S1/S2/耦合/vloc_lr）仍保守作废（其真实输入含三表**内容**，本函数无法判等）。
+    // 整链「同值（布局+内容）跳过」由 Python `init_pwproj_tables` 的恒等判定承担（不调本函数）。
     void prepare_pwproj(std::size_t natom,
                         std::span<const std::span<const int>> angular_momenta_by_species,
                         std::span<const std::span<const int>> radial_indices_by_species,
@@ -387,6 +391,9 @@ public:
     // clean 随 release_prepared 作废，此前取出的 span/视图立即失效。
     // 〔wave-22/B5-del（ADR-0064 D6.5）：旧全局子集几何四张（展平下标/求积权重/周期镜像/盒格点
     // mask）与旧盒格点前缀和、nimage 入参一并退役（B5-del 取代）。〕
+    // wave-23/C2（F3c）：本函数作废 S2/耦合/rank 计划/vloc_lr（几何相关），但**不再**无条件
+    // 作废盒局域 FFT/NUFFT 句柄与加密网格 FFT 槽（真实输入分别 = 尺寸 / origin‖spacing‖shape /
+    // (refine, setup 网格, maps_wave_, 划分)；就绪位签名自校验 + prepare_* 键比对裁决）。
     void prepare_boxes(std::span<const std::size_t> box_grid_offsets);
     bool boxes_ready() const noexcept;
     std::size_t boxes_count() const noexcept;
@@ -558,17 +565,22 @@ public:
     std::span<const std::complex<double>> vloc_lr_g() const noexcept;
 
     // ---- wave-22/B3（ADR-0064 D6.3/D6.5）：盒局域 FFT / NUFFT 核驻留句柄与 act 原语 ----
-    // 句柄归本 context（setup prepare 一次；几何声明/表改写随槽作废，禁静默重建）：
-    //   - prepare_box_fft：按驻留盒自有格点四表（box_grid_origin/spacing/shape/offsets）建
-    //     每盒 FFT plan 缓存；`key` 相同且就绪 ⇒ 跳过重建（计量 = box_fft_build_count）。
-    //     返回 (累计 plan 构建计数, plan_bytes)。前置：setup + prepare_boxes。
-    //   - prepare_box_spectral：按同四表 + `kernel_width` 建 KB 窗/去卷积表与 padded 盒 FFT
-    //     计划（per-axis padded ≥ 2w）。`key` 相同且就绪 ⇒ 跳过重建（计量 =
-    //     box_spectral_build_count）。返回 (累计窗表重建计数, window_bytes)。
+    // 句柄归本 context（setup prepare 一次；禁静默重建）：
+    //   - prepare_box_fft：按驻留盒自有格点尺寸（box_grid_shape/offsets；plan 不读 origin/spacing）
+    //     建每盒 FFT plan 缓存；`key`（= 盒格点尺寸指纹）相同且驻留 shape/offsets 未变 ⇒ 跳过重建
+    //     （计量 = box_fft_build_count）。返回 (累计 plan 构建计数, plan_bytes)。前置：setup +
+    //     prepare_boxes。wave-23/C2（F3c）：纯位置平移（origin 变、shape 不变）不再重建 plan。
+    //   - prepare_box_spectral：按同四表（含 origin/spacing：shifted_origin/spacings 参与 act
+    //     相位/频率换算，check_grids_match 强制相等）+ `kernel_width` 建 KB 窗/去卷积表与 padded
+    //     盒 FFT 计划（per-axis padded ≥ 2w）。`key` 相同 + 同 kernel_width + 驻留四表未变 ⇒ 跳过
+    //     重建（计量 = box_spectral_build_count）。返回 (累计窗表重建计数, window_bytes)。
     //     前置：setup + prepare_boxes。
-    //   - 失效：setup/clean（release_prepared）与 prepare_boxes（几何重建）均作废两句柄与就绪位；
-    //     计数器单调保留。计划/窗表是不透明 C++ 对象，**不进 Field 数据面**；Python 描述符只留
-    //     标量元数据（nbox / kernel_width / padded shapes / plan_bytes / window_bytes）。
+    //   - 失效：setup/clean（release_prepared）作废两句柄与就绪位；`prepare_boxes` **不再**无条件
+    //     作废（wave-23/C2 F3c）——就绪位按建句柄时的驻留几何签名自校验（`box_fft_ready` /
+    //     `box_spectral_ready` 只在签名与当前驻留表一致时为真），消费侧过期即显式拒绝（act 核内
+    //     `check_*` 同样拒绝）。计数器单调保留。计划/窗表是不透明 C++ 对象，**不进 Field 数据面**；
+    //     Python 描述符只留标量元数据（nbox / kernel_width / padded shapes / plan_bytes /
+    //     window_bytes）。
     //   - act 原语（threads 轨；MPI 盒划分/act 归 B6）：对同一批 resident 几何四表调用
     //     `adm/pw/box_fft.h` / `box_spectral.h` 的本地核；输出由调用方（Python 绑定）分配。
     std::pair<std::uint64_t, std::uint64_t> prepare_box_fft(std::uint64_t key);
@@ -632,10 +644,12 @@ public:
     // plan，非第二套 FFT 实现**：映射由全局 G 的 Miller 三元组按 refined 形状取模重建，划分
     // 经 `build_fft_partition_inherit` 继承粗网格棒 owner（⇒ 每 rank 本地行序与粗网格
     // `map_wave(ik)` 逐行同序，可直接喂 `fft_g_to_grid`）。
-    // 生命周期：setup/clean（`release_prepared`）、`prepare_boxes`、`prepare_pwproj` 作废；
-    // 几何指纹（box_key）或 s 变更时在 `prepare_box_cache` 重建；key 相同重入不重建
-    // （build_count 不变）。`refined_fft_bytes()` 如实记录本 rank 驻留工作缓冲 + plan 句柄槽
-    // 字节数（FFTW 内部 plan 对象不透明不计）；s=2 ⇒ 网格点数 8×（`refine³·npt`）。
+    // 生命周期（wave-23/C2 F3b 键修正）：真实输入 =（refine s、setup 网格 ngrid_*、maps_wave_、
+    // 划分）；setup/clean（`release_prepared`）作废；**`prepare_boxes` / `prepare_pwproj` 不再
+    // 连带作废**（它们不动这些输入）；s 变更时在 `prepare_box_cache` 按 refine 键重建、同键
+    // 跳过（build_count 不变；省每离子步 O(ng) 通信 + plan 建）。`refined_fft_bytes()` 如实记录
+    // 本 rank 驻留工作缓冲 + plan 句柄槽字节数（FFTW 内部 plan 对象不透明不计）；s=2 ⇒ 网格
+    // 点数 8×（`refine³·npt`）。
     bool refined_fft_ready() const noexcept;
     std::size_t refined_fft_refine() const noexcept;
     std::uint64_t refined_fft_build_count() const noexcept;
@@ -650,10 +664,21 @@ public:
     const Buffer<fftw_plan>& plans_refined() const noexcept;
 
 private:
-    //: 盒局域 FFT/NUFFT 句柄作废（setup/clean/prepare_boxes；计数器保留）。
+    //: 盒局域 FFT/NUFFT 句柄作废（setup/clean；计数器保留）。wave-23/C2（F3c）：`prepare_boxes`
+    //: 不再无条件调它——句柄真实输入分别是盒格点尺寸（BoxFft）与 origin‖spacing‖shape‖offsets +
+    //: kernel_width（BoxSpectral），由就绪位自校验（签名比对）与 prepare_*_box_* 的键比对裁决。
     void invalidate_box_transforms() noexcept;
+    //: BoxFft plan 的驻留几何签名比对（只比 offsets + shape：plan 真实输入；origin/spacing 无关）。
+    bool box_fft_signature_matches() const noexcept;
+    //: BoxSpectral 句柄的驻留几何签名比对（origin‖spacing‖shape‖offsets：shifted_origin /
+    //: spacings 参与 act 且 check_grids_match 强制相等 ⇒ 均为真实输入）。
+    bool box_spectral_signature_matches() const noexcept;
     //: S2 耦合派生表作废（与 box_table_ready_ 同批；prepare_boxes/prepare_pwproj/release 调）。
+    //: wave-23/C2（F3b）：不再连带作废加密网格 FFT 槽（其真实输入不含盒几何/pwproj 布局）。
     void clear_box_coupling_tables() noexcept;
+    //: pwproj 派生下游作废（S1/S2 盒缓存表 + 耦合派生表 + vloc_lr_g）：`prepare_pwproj` 的重建
+    //: 与同键路径共用（wave-23/C2 F3a）。
+    void invalidate_box_cache_dependents() noexcept;
     //: stencil 网格点数 = box_grid_refine · ngrid_x · ngrid_y · ngrid_z（setup 期已校验）。
     std::size_t stencil_grid_points() const noexcept;
     //: 当前驻留 stencil 网格形状 (refine·ngrid_x, refine·ngrid_y, refine·ngrid_z)。
@@ -821,6 +846,9 @@ private:
     std::vector<std::size_t> pwproj_radial_by_species_;
     std::size_t pwproj_natom_ = 0;
     std::size_t pwproj_column_total_ = 0;
+    //: wave-23/C2（F3a）：`prepare_pwproj` 布局 key（natom/逐物种 (l,ζ)/nmesh/nk/wave_max）；
+    //: 同键跳过 F 组缓冲重分配与清零。0 = 未备料（release_prepared 归零）。
+    std::uint64_t pwproj_key_ = 0U;
     bool pwproj_ready_ = false;
     // wave-14/25d-1 G 组：KB 列 → pwproj 列的置换表（整数元数据，非 Buffer；prepare 期一次定尺）。
     std::vector<std::size_t> kb_from_pwproj_columns_;
@@ -912,6 +940,14 @@ private:
     std::uint64_t box_spectral_plan_bytes_ = 0U;
     std::size_t box_spectral_kernel_width_ = 0U;
     std::vector<std::size_t> box_spectral_padded_shapes_;
+    // wave-23/C2（F3c）：句柄建 plan/prepare 时的驻留几何签名（O(nbox) 小表；就绪位自校验用）。
+    // box_fft 只记 shape+offsets（plan 真实输入）；box_spectral 记 origin+spacing+shape+offsets。
+    std::vector<double> box_fft_shape_signature_;
+    std::vector<std::size_t> box_fft_offset_signature_;
+    std::vector<double> box_spectral_origin_signature_;
+    std::vector<double> box_spectral_spacing_signature_;
+    std::vector<double> box_spectral_shape_signature_;
+    std::vector<std::size_t> box_spectral_offset_signature_;
     // wave-22/B2b：psinkr 惰性驻留块（prepare_eigensolve 定尺 slab_count；标签 (ik, iband,
     // wfc_version) 相同则零 iFFT）。计数器单调累计（不随 release 归零）。
     Buffer<std::complex<double>> psinkr_;

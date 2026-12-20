@@ -424,6 +424,52 @@ def _pwproj_channel_tables(
     return [item[2] for item in sampled], node_r, node_w
 
 
+def _pwproj_slot_matches(
+    session: Session,
+    natom: int,
+    angular: Sequence[NDArray[np.int32]],
+    indices: Sequence[NDArray[np.int32]],
+    radial_payloads: Sequence[NDArray[np.float64]],
+    grid_radius: Sequence[NDArray[np.float64]],
+    grid_weights: Sequence[NDArray[np.float64]],
+) -> bool:
+    """驻留 pwproj F 组是否**逐位等于**本次要写的（布局 + 径向三表内容）——同值跳过判据。
+
+    wave-23/C2（F3a）：``init_pwproj_tables`` 是每离子步链（``init_gplusk_ekin_kb`` →
+    ``init_pwproj_tables``）唯一调用点；本判据把「同值重入」变成零 C++ 调用（不重分配、
+    不作废下游 S1/S2/vloc_lr/耦合），从而不因 positions 变化连带摧毁与 positions 无关的表。
+
+    **真实输入全集**（任一不符 / 未就绪 ⇒ ``False``，走完整 ``allocate_pwproj`` + 推送路径）：
+    ``natom``（列块长）、逐物种通道元数据 ``(l, ζ)``、径向网格点数、径向三表内容
+    （``r·f`` 通道串联 / 网格 ``r`` / 权重 ``w``）。读回的都是 O(nspecies·nmesh) 小表
+    （threads 零拷贝视图 / mpi replicated 快照），比全量备料+级联作废便宜得多。
+    """
+    if not bool(getattr(session, "pwproj_ready", False)):
+        return False
+    try:
+        if int(session.pwproj_natom) != int(natom) or int(session.pwproj_nspecies) != len(angular):
+            return False
+        for kappa in range(len(angular)):
+            slots = (
+                session.pwproj_angular_momenta(kappa),
+                session.pwproj_radial_indices(kappa),
+                session.pwproj_radial(kappa),
+                session.pwproj_grid_radius(kappa),
+                session.pwproj_grid_weights(kappa),
+            )
+            wanted = (
+                angular[kappa], indices[kappa], radial_payloads[kappa],
+                grid_radius[kappa], grid_weights[kappa],
+            )
+            for current, expected in zip(slots, wanted, strict=True):
+                target = np.asarray(expected)
+                if not np.array_equal(np.asarray(current, dtype=target.dtype), target):
+                    return False
+    except (IndexError, KeyError, NotImplementedError, RuntimeError, ValueError):
+        return False
+    return True
+
+
 def init_pwproj_tables(
     session: Session,
     species_bag: Sequence[dict],
@@ -445,6 +491,11 @@ def init_pwproj_tables(
     - **表来源状态**（resample 门，裁决④ pin A 路线）：``resample_q_max is None`` ⇒ A 路线；
       否则 ⇒ ``resampled``。threads 的 kb_from_pwproj/forces/stress 消费入口在 ``resampled``
       态明确拒绝，须回 A 路线重建表。
+
+    **同值跳过（wave-23/C2，F3a）**：若驻留 F 组已**逐位等于**本次要写的（布局 + 径向三表
+    内容，见 :func:`_pwproj_slot_matches`），本函数**不调** ``allocate_pwproj``、不推送，
+    只刷新 session 层 mapping 与表来源状态 ⇒ 不重分配、不作废下游（S1/S2/vloc_lr/耦合）。
+    每离子步链（``init_gplusk_ekin_kb``）里 positions 变化不再连带摧毁与 positions 无关的表。
 
     前置：``setup`` + ``allocate_kb``（``g_shifted`` 由 ``init_gplusk_ekin_kb`` 填）
     + ``allocate_forces``（positions 由 ``set_positions_charges`` 填）。时间尺度：每 setup 一次。
@@ -469,11 +520,17 @@ def init_pwproj_tables(
         indices.append(np.asarray(zeta, dtype=np.int32))
         radial_sizes.append(int(channel_r.size))
         tables.append((channel_radials, channel_r, channel_w))
-    session.allocate_pwproj(natom, angular, indices, radial_sizes)
-    for kappa, (radials, grid_r, grid_w) in enumerate(tables):
-        session.push_pwproj_radial(kappa, np.concatenate(radials))
-        session.push_pwproj_grid_radius(kappa, grid_r)
-        session.push_pwproj_grid_weights(kappa, grid_w)
+    radial_payloads = [np.concatenate(radials) for radials, _, _ in tables]
+    same_slot = _pwproj_slot_matches(
+        session, natom, angular, indices, radial_payloads,
+        [grid_r for _, grid_r, _ in tables], [grid_w for _, _, grid_w in tables],
+    )
+    if not same_slot:
+        session.allocate_pwproj(natom, angular, indices, radial_sizes)
+        for kappa, (radials, grid_r, grid_w) in enumerate(tables):
+            session.push_pwproj_radial(kappa, radial_payloads[kappa])
+            session.push_pwproj_grid_radius(kappa, grid_r)
+            session.push_pwproj_grid_weights(kappa, grid_w)
     remember_mapping(session, mapping)
     set_pwproj_table_source(session, resampled=resample_q_max is not None)
 

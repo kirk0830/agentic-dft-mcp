@@ -515,6 +515,7 @@ void CpuCalculationContext::release_prepared() noexcept {
     std::vector<std::size_t>().swap(pwproj_radial_by_species_);
     pwproj_natom_ = 0U;
     pwproj_column_total_ = 0U;
+    pwproj_key_ = 0U;
     pwproj_ready_ = false;
     // wave-14/25d-1 G 组（KB 列置换表）：随 F 组一起作废（列布局的派生量）。
     std::vector<std::size_t>().swap(kb_from_pwproj_columns_);
@@ -560,6 +561,10 @@ void CpuCalculationContext::release_prepared() noexcept {
     std::vector<std::int64_t>().swap(spherical_upload_offsets_long_);
     spherical_stencil_points_ = 0U;
     clear_box_coupling_tables();
+    // wave-23/C2（F3b）：加密网格（s≥2）FFT 槽的真实输入含 setup 期布局（ngrid_* / maps_wave_ /
+    // part_wave_ / stick_columns_wave_），setup 重建 / clean 必须作废它（`prepare_boxes` /
+    // `prepare_pwproj` 不再连带作废——它们不动这些输入；槽自身按 refine 键跳过重建）。
+    invalidate_refined_fft();
     std::vector<std::uint32_t>().swap(box_species_);
     std::vector<std::size_t>().swap(box_spherical_offsets_);
     // wave-22/B2b：长程局域势 G 表槽 + psinkr 惰性块随 release 作废（计数器保留：单调计量）。
@@ -1611,6 +1616,43 @@ void require_pwproj_channels(std::span<const int> angular_momenta,
     }
 }
 
+// wave-23/C2（F3a）：`prepare_pwproj` 布局 key（FNV-1a 64，只喂整数布局维 ⇒ 逐位确定、无分配）。
+// 覆盖该备料产物（缓冲尺寸/元数据）的**全部**真实输入：natom（列块长）、逐物种通道元数据
+// (l, ζ) 与径向网格点数、setup 期固定的波函数布局（nk_ 与 wave_max()）。内容（径向三表的值）
+// 不是本函数的输入——由调用方随后写入；内容键在 `prepare_box_cache` 侧（species_key/s2_key）。
+std::uint64_t pwproj_layout_key(std::size_t natom,
+                                std::span<const std::span<const int>> angular_momenta_by_species,
+                                std::span<const std::span<const int>> radial_indices_by_species,
+                                std::span<const std::size_t> radial_sizes, std::size_t nk,
+                                std::size_t wave_max) {
+    std::uint64_t folded = 14695981039346656037ULL;
+    const auto mix = [&folded](std::uint64_t value) {
+        folded ^= value;
+        folded *= 1099511628211ULL;
+    };
+    const auto mix_int = [&mix](int value) {
+        mix(static_cast<std::uint64_t>(static_cast<std::int64_t>(value)));
+    };
+    mix(static_cast<std::uint64_t>(natom));
+    mix(static_cast<std::uint64_t>(angular_momenta_by_species.size()));
+    mix(static_cast<std::uint64_t>(nk));
+    mix(static_cast<std::uint64_t>(wave_max));
+    for (std::size_t kappa = 0; kappa < angular_momenta_by_species.size(); ++kappa) {
+        const std::span<const int> angular = angular_momenta_by_species[kappa];
+        const std::span<const int> indices = radial_indices_by_species[kappa];
+        mix(static_cast<std::uint64_t>(angular.size()));
+        for (const int value : angular) {
+            mix_int(value);
+        }
+        mix(static_cast<std::uint64_t>(indices.size()));
+        for (const int value : indices) {
+            mix_int(value);
+        }
+        mix(static_cast<std::uint64_t>(radial_sizes[kappa]));
+    }
+    return folded;
+}
+
 } // namespace
 
 void CpuCalculationContext::prepare_pwproj(
@@ -1666,6 +1708,19 @@ void CpuCalculationContext::prepare_pwproj(
     const std::size_t ng_w_max = wave_max();
     assert(max_columns == 0U || ng_w_max <= std::numeric_limits<std::size_t>::max() / max_columns);
 
+    // wave-23/C2（F3a）：同键（布局全维相同）⇒ 跳过全部 F 组驻留缓冲的重分配与清零（内容保留，
+    // 调用方按原位重写），分配频次不增。下游（S1/S2/耦合/vloc_lr）保守作废：它们的真实输入含
+    // 径向三表的内容，而内容由调用方在本次返回后写入、本函数无法判等（内容键在 Python 侧
+    // `init_box_cache` 的 species_key/s2_key 重算；整链同值跳过由 `init_pwproj_tables` 的
+    // 布局+内容恒等判定承担）。
+    const std::uint64_t layout_key = pwproj_layout_key(
+        natom, angular_momenta_by_species, radial_indices_by_species, radial_sizes, nk_, ng_w_max);
+    if (pwproj_ready_ && pwproj_key_ == layout_key) {
+        kb_from_pwproj_ready_ = false; // 列布局虽同，保守并入下游作废（与重建路径同语义）
+        invalidate_box_cache_dependents();
+        return;
+    }
+
     // 25d-1 G 组：列布局重建 ⇒ 由旧布局推出的 KB 列置换表作废（须重跑 prepare_kb_from_pwproj）。
     kb_from_pwproj_ready_ = false;
 
@@ -1699,6 +1754,30 @@ void CpuCalculationContext::prepare_pwproj(
         stress_local_radial_.emplace_back(radial_by_species[kappa]);
     }
     // pwproj 三表重建 ⇒ S1（β 样条源）与 S2（消费 S1）一并作废（须重 prepare_box_cache）。
+    invalidate_box_cache_dependents();
+    pwproj_p_.clear();
+    pwproj_p_.reserve(nk_);
+    for (std::size_t ik = 0; ik < nk_; ++ik) {
+        pwproj_p_.emplace_back(maps_wave_[ik].ngmax * column_total);
+    }
+    pwproj_g_norm_ = Buffer<double>(ng_w_max);
+    pwproj_unit_vectors_ = Buffer<double>(SPHERE_K_STRIDE * ng_w_max);
+    pwproj_integrand_ = Buffer<double>(max_radial);
+    pwproj_radial_fourier_ = Buffer<double>(ng_w_max);
+    pwproj_harmonic_ = Buffer<double>(ng_w_max);
+    pwproj_block_ = Buffer<Complex>(ng_w_max * max_columns);
+
+    pwproj_columns_by_species_ = std::move(columns_by_species);
+    pwproj_radial_by_species_ = std::move(radial_by_species);
+    pwproj_natom_ = natom;
+    pwproj_column_total_ = column_total;
+    pwproj_key_ = layout_key;
+    pwproj_ready_ = true;
+}
+
+// wave-23/C2（F3a 辅助）：pwproj 派生下游的表作废（S1/S2 盒缓存表、耦合派生表、vloc_lr_g）。
+// 唯一实现：`prepare_pwproj` 的重建路径 / 同键路径与 `prepare_box_cache` 的独立调用方共用同一口径。
+void CpuCalculationContext::invalidate_box_cache_dependents() noexcept {
     std::vector<CubicSpline1D>().swap(box_beta_splines_);
     std::vector<CubicSpline1D>().swap(box_short_splines_);
     std::vector<double>().swap(box_rc_);
@@ -1720,23 +1799,6 @@ void CpuCalculationContext::prepare_pwproj(
     // wave-22/B2b：S1 径向表重建 ⇒ vloc_lr_g（消费 S1 v_sr 样条）作废。
     vloc_lr_ready_ = false;
     vloc_lr_key_ = 0U;
-    pwproj_p_.clear();
-    pwproj_p_.reserve(nk_);
-    for (std::size_t ik = 0; ik < nk_; ++ik) {
-        pwproj_p_.emplace_back(maps_wave_[ik].ngmax * column_total);
-    }
-    pwproj_g_norm_ = Buffer<double>(ng_w_max);
-    pwproj_unit_vectors_ = Buffer<double>(SPHERE_K_STRIDE * ng_w_max);
-    pwproj_integrand_ = Buffer<double>(max_radial);
-    pwproj_radial_fourier_ = Buffer<double>(ng_w_max);
-    pwproj_harmonic_ = Buffer<double>(ng_w_max);
-    pwproj_block_ = Buffer<Complex>(ng_w_max * max_columns);
-
-    pwproj_columns_by_species_ = std::move(columns_by_species);
-    pwproj_radial_by_species_ = std::move(radial_by_species);
-    pwproj_natom_ = natom;
-    pwproj_column_total_ = column_total;
-    pwproj_ready_ = true;
 }
 
 bool CpuCalculationContext::pwproj_ready() const noexcept {
@@ -2007,9 +2069,11 @@ void CpuCalculationContext::prepare_boxes(std::span<const std::size_t> box_grid_
     // wave-22/B2b：盒几何重建 ⇒ S1/S2 作废（见上）兼 vloc_lr_g（消费 S1）作废。
     vloc_lr_ready_ = false;
     vloc_lr_key_ = 0U;
-    // wave-22/B3：盒几何重建 ⇒ 盒局域 FFT/NUFFT plan 缓存作废（须重新 prepare_box_fft /
-    // prepare_box_spectral；计数器单调保留）。
-    invalidate_box_transforms();
+    // wave-23/C2（F3c）：盒局域 FFT / NUFFT 句柄**不再**在此无条件作废——它们的真实输入分别是
+    // 盒格点尺寸（BoxFft plan）与（origin‖spacing‖shape‖offsets + kernel_width）（BoxSpectral）。
+    // 本函数看不到新几何值（origin/spacing/shape 由调用方随后写入五张表），故不在此裁决失效：
+    // 就绪位按驻留几何签名自校验（见 box_fft_ready / box_spectral_ready），消费侧显式拒绝
+    // 过期句柄；重建由 prepare_box_fft / prepare_box_spectral 的键比对触发（同键跳过）。
 }
 
 bool CpuCalculationContext::boxes_ready() const noexcept {
@@ -2753,6 +2817,14 @@ void CpuCalculationContext::build_refined_fft_slot(std::size_t refine) {
         invalidate_refined_fft();
         return;
     }
+    // wave-23/C2（F3b）：槽的真实输入 =（refine s、setup 网格 ngrid_*、maps_wave_、划分
+    // part_wave_/stick_columns_wave_、通信域 cd_）——**不含 positions**。setup/clean 经
+    // `release_prepared` 的 invalidate_refined_fft() 作废（其上各输入只在 setup 变）；
+    // 本函数内仅按 refine 比对：同键（且槽就绪）⇒ 跳过重建（省 O(ng) allgather/gatherv/bcast +
+    // 棒并集 + make_fft_plans + 换缓冲）。
+    if (refined_fft_ready_ && refined_fft_refine_ == refine) {
+        return;
+    }
     assert(setup_done_ && "refine FFT 槽须在 setup 之后（prepare_box_cache）建立");
     const std::size_t refined_x = refine * ngrid_x_;
     const std::size_t refined_y = refine * ngrid_y_;
@@ -3323,6 +3395,12 @@ void CpuCalculationContext::invalidate_box_transforms() noexcept {
     box_spectral_window_bytes_ = 0U;
     box_spectral_plan_bytes_ = 0U;
     std::vector<std::size_t>().swap(box_spectral_padded_shapes_);
+    std::vector<double>().swap(box_fft_shape_signature_);
+    std::vector<std::size_t>().swap(box_fft_offset_signature_);
+    std::vector<double>().swap(box_spectral_origin_signature_);
+    std::vector<double>().swap(box_spectral_spacing_signature_);
+    std::vector<double>().swap(box_spectral_shape_signature_);
+    std::vector<std::size_t>().swap(box_spectral_offset_signature_);
 }
 
 BoxGridSpec CpuCalculationContext::resident_box_geometry() const {
@@ -3335,11 +3413,46 @@ BoxGridSpec CpuCalculationContext::resident_box_geometry() const {
     return spec;
 }
 
+// wave-23/C2（F3c）：BoxFft plan 的真实输入只有盒格点尺寸（+ offsets = prod(shape) 前缀和，
+// 由 parse_box_grids 校验一致）——`build_box_plan(size_x,size_y,size_z,…)` 不读 origin/spacing，
+// `check_box_against_detail`/`check_batch_grids` 也只比 offsets+shape。故就绪位按「驻留
+// shape/offsets 是否与建 plan 时一致」自校验（单维分派，D10 无布尔 stale 旗标）：只改
+// origin/spacing 不失效。
+bool CpuCalculationContext::box_fft_signature_matches() const noexcept {
+    if (!boxes_ready_) {
+        return false;
+    }
+    return box_grid_shape_.size() == box_fft_shape_signature_.size() &&
+           std::equal(box_grid_shape_.data(), box_grid_shape_.data() + box_grid_shape_.size(),
+                      box_fft_shape_signature_.begin()) &&
+           box_grid_offsets_ == box_fft_offset_signature_;
+}
+
+// wave-23/C2（F3c）：BoxSpectral 的真实输入 =（origin‖spacing‖shape‖offsets + kernel_width）：
+// 窗表只依赖 kernel_width、去卷积/padded 索引只依赖 shape（静态证明见任务卡），但
+// `shifted_origin = origin + (shape//2)·spacing` 与 `spacings_flat` 在 act 相位/频率换算里被读，
+// 且 `check_grids_match` 强制 origin/spacing 相等 ⇒ origin/spacing 是真实输入，必须计入签名。
+bool CpuCalculationContext::box_spectral_signature_matches() const noexcept {
+    if (!boxes_ready_) {
+        return false;
+    }
+    return box_grid_origin_.size() == box_spectral_origin_signature_.size() &&
+           std::equal(box_grid_origin_.data(), box_grid_origin_.data() + box_grid_origin_.size(),
+                      box_spectral_origin_signature_.begin()) &&
+           std::equal(box_grid_spacing_.data(), box_grid_spacing_.data() + box_grid_spacing_.size(),
+                      box_spectral_spacing_signature_.begin()) &&
+           std::equal(box_grid_shape_.data(), box_grid_shape_.data() + box_grid_shape_.size(),
+                      box_spectral_shape_signature_.begin()) &&
+           box_grid_offsets_ == box_spectral_offset_signature_;
+}
+
 std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_fft(std::uint64_t key) {
     if (!setup_done_ || !boxes_ready_) {
         throw std::invalid_argument("prepare_box_fft 须在 SETUP + PREPARE_BOXES 之后");
     }
-    if (box_fft_ready_ && box_fft_.has_value() && box_fft_key_ == key) {
+    // 同键且驻留 shape/offsets 仍与 plan 一致 ⇒ 跳过重建（键只覆盖 plan 真实输入：盒格点尺寸）。
+    if (box_fft_ready_ && box_fft_.has_value() && box_fft_key_ == key &&
+        box_fft_signature_matches()) {
         return {box_fft_build_count_, box_fft_plan_bytes_};
     }
     const BoxGridSpec spec = resident_box_geometry();
@@ -3352,12 +3465,15 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_fft(s
     box_fft_ready_ = true;
     box_fft_key_ = key;
     box_fft_plan_bytes_ = bytes;
+    box_fft_shape_signature_.assign(box_grid_shape_.data(),
+                                    box_grid_shape_.data() + box_grid_shape_.size());
+    box_fft_offset_signature_ = box_grid_offsets_;
     box_fft_build_count_ += static_cast<std::uint64_t>(boxes_count());
     return {box_fft_build_count_, box_fft_plan_bytes_};
 }
 
 bool CpuCalculationContext::box_fft_ready() const noexcept {
-    return box_fft_ready_;
+    return box_fft_ready_ && box_fft_.has_value() && box_fft_signature_matches();
 }
 
 std::uint64_t CpuCalculationContext::box_fft_build_count() const noexcept {
@@ -3377,8 +3493,9 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_spect
     if (!setup_done_ || !boxes_ready_) {
         throw std::invalid_argument("prepare_box_spectral 须在 SETUP + PREPARE_BOXES 之后");
     }
+    // 同键 + 同 kernel_width 且驻留（origin‖spacing‖shape‖offsets）仍与句柄一致 ⇒ 跳过重建。
     if (box_spectral_ready_ && box_spectral_.has_value() && box_spectral_key_ == key &&
-        box_spectral_kernel_width_ == kernel_width) {
+        box_spectral_kernel_width_ == kernel_width && box_spectral_signature_matches()) {
         return {box_spectral_build_count_, box_spectral_window_bytes_};
     }
     const BoxGridSpec spec = resident_box_geometry();
@@ -3395,12 +3512,19 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_spect
     box_spectral_window_bytes_ = window_bytes;
     box_spectral_plan_bytes_ = plan_bytes;
     box_spectral_padded_shapes_ = std::move(padded_shapes);
+    box_spectral_origin_signature_.assign(box_grid_origin_.data(),
+                                          box_grid_origin_.data() + box_grid_origin_.size());
+    box_spectral_spacing_signature_.assign(box_grid_spacing_.data(),
+                                           box_grid_spacing_.data() + box_grid_spacing_.size());
+    box_spectral_shape_signature_.assign(box_grid_shape_.data(),
+                                         box_grid_shape_.data() + box_grid_shape_.size());
+    box_spectral_offset_signature_ = box_grid_offsets_;
     box_spectral_build_count_ += 1U;
     return {box_spectral_build_count_, box_spectral_window_bytes_};
 }
 
 bool CpuCalculationContext::box_spectral_ready() const noexcept {
-    return box_spectral_ready_;
+    return box_spectral_ready_ && box_spectral_.has_value() && box_spectral_signature_matches();
 }
 
 std::uint64_t CpuCalculationContext::box_spectral_build_count() const noexcept {
@@ -3488,8 +3612,10 @@ void CpuCalculationContext::clear_box_coupling_tables() noexcept {
     std::vector<std::int64_t>().swap(box_upload_offsets_long_);
     box_grid_refine_ = 1U;
     box_grid_node_aligned_ = false;
-    // wave-22/B6a-3：加密网格 FFT 槽随 S2 表同批作废（计数器单调保留）。
-    invalidate_refined_fft();
+    // wave-23/C2（F3b）：加密网格 FFT 槽**不**在此作废——它的真实输入 =（refine s、setup 网格、
+    // maps_wave_、划分），与 S2 盒几何表 / pwproj 布局无关；setup 重建 / clean 由
+    // `release_prepared` 显式作废，refine 变更由 `build_refined_fft_slot` 的键比对处理
+    // （计数器单调保留）。
 }
 
 std::size_t CpuCalculationContext::box_grid_refine() const noexcept {
