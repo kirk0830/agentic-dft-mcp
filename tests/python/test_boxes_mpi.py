@@ -497,3 +497,79 @@ def test_mpi_box_spherical_stencil_tables_match_serial_bitwise(ranks: int) -> No
         session.push_spherical_upload_weights(original * 0.5)
         assert session.spherical_upload_weights().tobytes() == (original * 0.5).tobytes()
         session.push_spherical_upload_weights(original)
+
+
+# ---- wave-23/H23（H2/H3）：球格点 setup-once MPI 轨（免重推 + 同 rank 重复逐位可复现）---------
+
+
+def _spherical_chain_mpi(session: Session, upf: dict) -> None:
+    """MPI 轨球格点 setup 链（setup → forces/positions → kb+pwproj → boxes(球) → 盒缓存）。"""
+    from adm.session import init_box_cache, init_gplusk_ekin_kb  # noqa: PLC0415
+
+    angular = np.array(
+        [int(item["angular_momentum"]) for item in upf["nonlocal"]["beta"]], dtype=np.int32
+    )
+    nmesh = int(np.asarray(upf["mesh"]["r"]).size)
+    session.setup((np.eye(3) * LATTICE).ravel(), CUTOFF, np.zeros((1, 3)))
+    session.allocate_eigensolve(2, 2)
+    session.allocate_kb(angular, 2)
+    session.allocate_forces(
+        2, [angular], [nmesh], np.array([0], dtype=np.uint8), np.zeros(2, dtype=np.int32), 4.0
+    )
+    set_positions_charges(session, POSITIONS.copy(), np.array([4.0, 4.0]))
+    init_gplusk_ekin_kb(session, [upf], np.zeros(2, dtype=np.int32), POSITIONS, np.zeros((1, 3)))
+    session.allocate_boxes(
+        np.array([RC]), eta=15.0, spherical_radial_order=6, spherical_angular_order=7
+    )
+    init_box_cache(session, [upf])
+
+
+def _spherical_ion_step_mpi(session: Session, upf: dict, shift: float) -> None:
+    """MPI 轨一个离子步（positions 变 / 球声明不变）。"""
+    from adm.session import init_box_cache, init_gplusk_ekin_kb  # noqa: PLC0415
+
+    positions = POSITIONS + shift
+    set_positions_charges(session, positions, np.array([4.0, 4.0]))
+    init_gplusk_ekin_kb(session, [upf], np.zeros(2, dtype=np.int32), positions, np.zeros((1, 3)))
+    session.allocate_boxes(
+        np.array([RC]), eta=15.0, spherical_radial_order=6, spherical_angular_order=7
+    )
+    init_box_cache(session, [upf])
+
+
+def _spherical_tables_mpi(session: Session) -> tuple[bytes, bytes, bytes]:
+    """球格点两表 + β·Y 球表的逐位快照。"""
+    return (
+        session.box_spherical_points().tobytes(),
+        session.box_spherical_weights().tobytes(),
+        session.box_beta_y_spherical().tobytes(),
+    )
+
+
+@pytest.mark.parametrize("ranks", [1, 2])
+def test_mpi_spherical_setup_once_skip_repush_and_repeat_bitwise(ranks: int) -> None:
+    """wave-23/H23：MPI 球格点两表同值短路（免重推）+ 同 rank 重复逐位可复现 + 新 setup 必重推。"""
+    from adm.io import read_upf  # noqa: PLC0415
+
+    upf = read_upf(SI_PP)
+    with _mpi_session(ranks) as session:
+        _spherical_chain_mpi(session, upf)
+        counts = _rpc_counts(session)
+        assert counts.get("prepare_box_spherical", 0) == 1
+        assert counts.get("prepare_box_cache", 0) == 1
+        tables = _spherical_tables_mpi(session)
+        assert tables[2]  # 球 β·Y 表非空
+        _spherical_ion_step_mpi(session, upf, 0.25)
+        moved = _rpc_counts(session)
+        assert moved.get("prepare_box_spherical", 0) == 1  # 同值短路：免重推
+        assert moved.get("prepare_box_cache", 0) == 2  # uniform S2（C3 底）重建
+        assert _spherical_tables_mpi(session) == tables
+        # 新 setup（server release_prepared 作废球槽）：就绪位为假 ⇒ 同声明下推必重推。
+        _spherical_chain_mpi(session, upf)
+        assert session._impl._metadata().box_spherical_ready is True
+        assert _rpc_counts(session).get("prepare_box_spherical", 0) == 2
+        assert _spherical_tables_mpi(session) == tables
+    # 同 rank 数重复建链：球两表 + β·Y 球表逐位可复现。
+    with _mpi_session(ranks) as session:
+        _spherical_chain_mpi(session, upf)
+        assert _spherical_tables_mpi(session) == tables
