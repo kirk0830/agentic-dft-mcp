@@ -157,6 +157,109 @@ def require_boxes(session: object) -> dict[str, object]:
     return descriptor
 
 
+def _declaration_matches(
+    owner: object,
+    rc_by_species: object,
+    eta: float,
+    box_refine_by_species: object,
+    box_margin: object,
+    spherical_radial_order: object,
+    spherical_angular_order: object,
+) -> bool:
+    """驻留盒几何是否**就是**这份声明将产出的同一套（wave-23/C2 F3d 同值短路判据）。
+
+    **真实输入全集**：``positions`` / ``rc_by_species`` / ``eta`` / ``box_refine_by_species`` /
+    ``box_margin`` / 全局 mesh_shape（六维全进 ``grid_declaration_fingerprint``）+ 球格点阶数
+    声明 + ``species_index``（``allocate_forces`` 后固定，经 ``_session_grid`` 的网格同源）+
+    **驻留几何内容**（``box_grid_origin/spacing/shape`` 指纹 == 声明蕴含几何指纹，与
+    ``adm.session._box_cache._geometry_key`` 同口径）。最后一维使「agent 直改几何表后再调
+    ``allocate_boxes``」仍走完整重建（否则守卫会一直指路一个不再真正重建的 ``allocate_boxes``）。
+
+    入参非法与 :func:`adm.session._boxes.geometry._build_geometry` **同序同型**抛错（短路
+    不放宽校验）。全部相符 ⇒ ``True``（调用方跳过 Python 全量重建与 C++ ``prepare_boxes``
+    级联：S2/耦合/rank 计划/vloc_lr/BoxFft/BoxSpectral 均不被作废）。
+    """
+    descriptor = getattr(owner, _DESCRIPTOR_ATTR, None)
+    if not _boxes_ready(owner) or not isinstance(descriptor, dict):
+        return False
+    from adm.scf.atom_box import _session_grid  # noqa: PLC0415（避开 adm.scf ↔ adm.session 导入环）
+    from adm.scf.box_local_grid import (  # noqa: PLC0415
+        build_box_local_grids,
+        resolve_box_declarations,
+    )
+
+    from .._pwproj import species_meta  # noqa: PLC0415（延迟：避开导入环）
+
+    radii = np.asarray(rc_by_species, dtype=np.float64).reshape(-1)
+    if radii.size < 1 or not np.all(np.isfinite(radii)) or not np.all(radii > 0.0):
+        raise ValueError(f"rc_by_species 须为非空有限正数数组（Bohr），收到 {rc_by_species!r}")
+    if not bool(getattr(owner, "forces_ready", False)):
+        raise RuntimeError(
+            "allocate_boxes 需要 positions 与 species_index：先 setup + allocate_forces + "
+            "set_positions_charges"
+        )
+    species_index, natom, nspecies = species_meta(owner)
+    if radii.size != int(nspecies):
+        raise ValueError(
+            f"rc_by_species 长度 {radii.size} != nspecies {int(nspecies)}（allocate_forces 的物种数）"
+        )
+    shape, spacing, lengths = _session_grid(owner)
+    refine, margin = resolve_box_declarations(
+        int(nspecies), spacing, box_refine_by_species, box_margin
+    )
+    positions = _current_positions(owner)
+    if positions_fingerprint(positions) != descriptor["positions_fingerprint"]:
+        return False
+    if (
+        grid_declaration_fingerprint(positions, radii, float(eta), refine, margin, shape)
+        != descriptor["grid_declaration_fingerprint"]
+    ):
+        return False
+    spherical = descriptor.get("spherical_grid")
+    if spherical_radial_order is None:
+        if isinstance(spherical, dict):
+            return False
+    else:
+        if not isinstance(spherical, dict):
+            return False
+        if int(spherical.get("radial_order", -1)) != int(spherical_radial_order):
+            return False
+        if int(spherical.get("angular_order", -1)) != int(spherical_angular_order):
+            return False
+    local_grids = build_box_local_grids(
+        positions, radii, species_index, shape, spacing, lengths, refine, margin
+    )
+    expected_geometry = _declaration_geometry_key(local_grids)
+    from .._box_cache import _geometry_key  # noqa: PLC0415（延迟：避开导入环）
+
+    try:
+        current_geometry = int(_geometry_key(owner))
+    except RuntimeError:
+        return False
+    return current_geometry == expected_geometry
+
+
+def _declaration_geometry_key(local_grids: list[object]) -> int:
+    """声明蕴含的盒格点几何指纹（origin‖spacing‖shape；与 ``_box_cache._geometry_key`` 同口径）。"""
+    from .._box_cache import _digest  # noqa: PLC0415（延迟：避开导入环）
+
+    def _flat(values: object) -> np.ndarray:
+        return np.ascontiguousarray(
+            np.asarray(values, dtype=np.float64).reshape(-1, 3)
+        ).reshape(-1)
+
+    return int(
+        _digest(
+            [
+                _flat([grid.origin for grid in local_grids]),  # type: ignore[attr-defined]
+                _flat([grid.spacing for grid in local_grids]),  # type: ignore[attr-defined]
+                _flat([grid.shape for grid in local_grids]),  # type: ignore[attr-defined]
+            ],
+            b"adm-box-geometry-v1",
+        )
+    )
+
+
 def allocate_boxes(
     session: object,
     rc_by_species: object,
@@ -174,6 +277,12 @@ def allocate_boxes(
     ``≥ 2·h``）。半声明/非法显式 ``ValueError``（不建槽）。**非公度任意格距接口本卡禁实装**。
     ``spherical_radial_order`` / ``spherical_angular_order`` 省略 = 不建球格点；只给一个显式
     ``ValueError``。
+
+    **同值短路（wave-23/C2 F3d，与 ``init_box_rank_plan`` 同型）**：声明指纹 + 球格点阶数 +
+    驻留几何内容指纹全同（见 :func:`_declaration_matches`）⇒ **直接返回**（不重建 Python 数组、
+    不调 C++ ``prepare_boxes``：S2/耦合/rank 计划/vloc_lr/BoxFft/BoxSpectral 均不作废）。
+    ``box_grid_weights/mask`` 是活表（不参与 S2/样条派生，改写即时生效）：直接改写它们后再
+    同声明重入本函数保留该改写；改写 ``origin/spacing/shape`` 则几何内容指纹不符 ⇒ 走完整重建。
     """
     owner = _owner(session)
     track = _track(owner)
@@ -186,6 +295,16 @@ def allocate_boxes(
             "球格点 setup 须同时给 spherical_radial_order 与 spherical_angular_order"
             "（只给一个 = 半 setup，显式拒绝；要启用 box_spherical 策略请两者都给）"
         )
+    if _declaration_matches(
+        owner,
+        rc_by_species,
+        float(eta),
+        box_refine_by_species,
+        box_margin,
+        spherical_radial_order,
+        spherical_angular_order,
+    ):
+        return
     descriptor, arrays, _boxes = _build_geometry(
         owner, rc_by_species, float(eta), box_refine_by_species, box_margin
     )
