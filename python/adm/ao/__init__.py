@@ -22,16 +22,18 @@ from __future__ import annotations
 from .angular import (
     GAUNT_ZERO_TOL,
     LEBEDEV_ORDERS,
+    GauntTableCache,
     build_gaunt_table,
     calc_solid_harmonic,
 )
-from .driver import run_minimal_loop
+from .driver import AoSetupCache, run_minimal_loop
 from .blocks import (
     assemble_pair_blocks,
     calc_system_layout,
     fold_to_k,
 )
 from .neighbors import (
+    NeighborTableCache,
     build_image_offsets,
     build_neighbor_pairs,
 )
@@ -77,6 +79,7 @@ __all__ = [
     "GAUNT_ZERO_TOL",
     "build_gaunt_table",
     "calc_solid_harmonic",
+    "GauntTableCache",
     "OPERATOR_OVERLAP",
     "OPERATOR_KINETIC",
     "OPERATORS",
@@ -93,6 +96,8 @@ __all__ = [
     "calc_profile_values",
     "build_image_offsets",
     "build_neighbor_pairs",
+    "NeighborTableCache",
+    "AoSetupCache",
     "calc_system_layout",
     "assemble_pair_blocks",
     "fold_to_k",

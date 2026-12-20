@@ -21,7 +21,13 @@ import numpy as np
 from adm.scf.quadrature import build_lebedev_grid
 from adm.scf.spherical_harmonic import calc_real_spherical_harmonic
 
-__all__ = ["LEBEDEV_ORDERS", "GAUNT_ZERO_TOL", "build_gaunt_table", "calc_solid_harmonic"]
+__all__ = [
+    "LEBEDEV_ORDERS",
+    "GAUNT_ZERO_TOL",
+    "build_gaunt_table",
+    "calc_solid_harmonic",
+    "GauntTableCache",
+]
 
 #: scipy ``lebedev_rule`` 支持的 order（升序）。order ``q`` 的多项式精确次数 = ``q``（实测）。
 LEBEDEV_ORDERS = (
@@ -61,6 +67,41 @@ def calc_solid_harmonic(angular_momentum: int, vectors: np.ndarray) -> np.ndarra
         axis=-1,
     )
     return harmonics * radii[:, np.newaxis] ** angular_momentum
+
+
+class GauntTableCache:
+    """Gaunt 表按 ``lmax`` 键控的缓存（与几何无关，setup 一次建、同 ``lmax`` 复用）。
+
+    生命周期 = ``lmax``；``lmax`` 变化即重建并替换。本对象由调用方显式持有（非全局单例）；
+    :attr:`build_count` 记录实际构建次数。
+    """
+
+    def __init__(self) -> None:
+        self._lmax: int | None = None
+        self._value: dict[tuple[int, int, int], np.ndarray] | None = None
+        self.build_count = 0
+
+    @property
+    def lmax(self) -> int | None:
+        """当前缓存条目对应的 ``lmax``；尚未构建时为 ``None``。"""
+        return self._lmax
+
+    def get(self, max_angular_momentum: int) -> dict[tuple[int, int, int], np.ndarray]:
+        """按 ``lmax`` 返回 Gaunt 表；键未变则复用，键变化（或首次）则重建。"""
+        if isinstance(max_angular_momentum, bool) or int(max_angular_momentum) != max_angular_momentum:
+            raise ValueError(
+                f"max_angular_momentum must be an integer, got {max_angular_momentum!r}"
+            )
+        limit = int(max_angular_momentum)
+        if limit < 0:
+            raise ValueError(f"max_angular_momentum must be >= 0, got {limit}")
+        if self._lmax is not None and limit == self._lmax:
+            return self._value  # type: ignore[return-value]
+        value = build_gaunt_table(limit)
+        self._lmax = limit
+        self._value = value
+        self.build_count += 1
+        return value
 
 
 def build_gaunt_table(max_angular_momentum: int) -> dict[tuple[int, int, int], np.ndarray]:

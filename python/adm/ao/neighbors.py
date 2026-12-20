@@ -13,7 +13,7 @@ from __future__ import annotations
 import numpy as np
 from scipy.spatial import cKDTree
 
-__all__ = ["build_image_offsets", "build_neighbor_pairs"]
+__all__ = ["build_image_offsets", "build_neighbor_pairs", "NeighborTableCache"]
 
 
 def build_image_offsets(lattice: np.ndarray, cutoff: float) -> np.ndarray:
@@ -132,3 +132,61 @@ def _as_lattice(lattice: np.ndarray | None) -> np.ndarray:
     if cell.shape != (3, 3):
         raise ValueError(f"lattice must be (3, 3), got {cell.shape}")
     return cell
+
+
+def _geometry_key(
+    positions: np.ndarray,
+    lattice: np.ndarray | None,
+    cutoffs: np.ndarray,
+) -> tuple:
+    """几何键：``(positions, lattice, cutoffs)`` 的逐位快照（`bytes` + shape）。
+
+    在调用时把数组拷贝成不可变字节串，避免外部就地修改数组时键跟着变而静默复用旧表。
+    """
+    if lattice is None:
+        lattice_key = None
+    else:
+        cell = np.asarray(lattice, dtype=np.float64)
+        lattice_key = (cell.shape, np.ascontiguousarray(cell).tobytes())
+    return (
+        (positions.shape, np.ascontiguousarray(positions, dtype=np.float64).tobytes()),
+        lattice_key,
+        (cutoffs.shape, np.ascontiguousarray(cutoffs, dtype=np.float64).tobytes()),
+    )
+
+
+class NeighborTableCache:
+    """近邻表的几何键控缓存（setup 一次建、同几何复用、几何变化即重建）。
+
+    键 = ``(positions, lattice, cutoffs)`` 的逐位快照；生命周期 = 该键。缓存只保存
+    一个键对应的表：键不同就重建并替换，不做跨几何复用，也不含任何布尔 stale 旗标。
+    本对象由调用方显式持有（非全局单例）；:attr:`build_count` 记录实际构建次数。
+    """
+
+    def __init__(self) -> None:
+        self._key: tuple | None = None
+        self._value: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
+        self.build_count = 0
+
+    @property
+    def key(self) -> tuple | None:
+        """当前缓存条目对应的几何键；尚未构建时为 ``None``。"""
+        return self._key
+
+    def get(
+        self,
+        positions: np.ndarray,
+        lattice: np.ndarray | None,
+        cutoffs: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """按几何键返回近邻表；键未变则复用，键变化（或首次）则重建。"""
+        coords = np.atleast_2d(np.asarray(positions, dtype=np.float64))
+        radii = np.asarray(cutoffs, dtype=np.float64)
+        key = _geometry_key(coords, lattice, radii)
+        if self._key is not None and key == self._key:
+            return self._value  # type: ignore[return-value]
+        value = build_neighbor_pairs(coords, lattice, radii)
+        self._key = key
+        self._value = value
+        self.build_count += 1
+        return value
