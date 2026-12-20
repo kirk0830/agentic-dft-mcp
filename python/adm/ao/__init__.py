@@ -15,7 +15,7 @@
     :mod:`adm.ao.energy`      ``ρ→V_H→V_total(r)`` 接线 + ``run_scf`` 口径能量分项（Hartree 边界）
     :mod:`adm.ao.sparse`      ``AoCsrMatrix``（T037）元素级 CSR + matvec + ``LinearOperator``
     :mod:`adm.ao.solve`       ``AoEigenPair``（T038）+ 本征求解与 S 分岔
-    :mod:`adm.ao.driver`      最小闭环 driver（写回 ``AoEigenPair``）
+    :mod:`adm.ao.driver`      最小闭环 driver（写回 ``AoEigenPair``）+ 含势环端到端入口
 
 命名（ADR-0024）：函数名不复述包域 ``ao``。
 """
@@ -29,7 +29,7 @@ from .angular import (
     build_gaunt_table,
     calc_solid_harmonic,
 )
-from .driver import AoSetupCache, run_minimal_loop
+from .driver import AoSetupCache, run_minimal_loop, run_potential_loop
 from .blocks import (
     add_pair_blocks,
     assemble_pair_blocks,
@@ -146,6 +146,7 @@ __all__ = [
     "solve_generalized",
     "solve_dense_generalized",
     "run_minimal_loop",
+    "run_potential_loop",
     "AoDensityMatrix",
     "build_density_matrix",
     "calc_orbital_grid_values",
