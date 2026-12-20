@@ -1194,9 +1194,12 @@ void dispatch_psinkr(CpuCalculationContext& context, std::span<const FieldValue>
     const std::uint64_t count = context.ensure_psinkr(static_cast<std::size_t>(ik),
                                                       static_cast<std::size_t>(iband),
                                                       wfc_version);
+    // wave-22/B6b-2：回复 = 累计 iFFT 计数 = ensure_psinkr/commit_psinkr iFFT（`count`）+
+    // 盒路径自行 iFFT（`box_fft_count`）。同 schema/同 U64 字段（不改 wire、不 bump VERSION）；
+    // 无盒 act 的会话 `box_fft_count` 恒 0 ⇒ 回复与 B2b 语义逐值不变。
     std::array<FieldValue, 1> reply_fields{};
     reply_fields[0].kind = FieldKind::U64;
-    reply_fields[0].integer = static_cast<std::int64_t>(count);
+    reply_fields[0].integer = static_cast<std::int64_t>(count + context.box_fft_count());
     reply_op = adm::reply_op(OP_PSINKR);
     reply_payload = encode_reply(OP_PSINKR, 0, reply_fields, "");
 }

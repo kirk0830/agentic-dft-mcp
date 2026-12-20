@@ -1458,6 +1458,8 @@ void expose_binding(py::module_& scope) {
                                "psinkr 块是否就绪（已 ensure/commit 且标签未失效）。")
         .def_property_readonly("psinkr_refresh_count", &CpuCalculationContext::psinkr_refresh_count,
                                "psinkr iFFT 累计计数（单调；惰性计量硬门）。")
+        .def_property_readonly("box_fft_count", &CpuCalculationContext::box_fft_count,
+                               "盒路径自行 iFFT 累计计数（单调；wave-22/B6b-2 共享计量硬门）。")
         .def(
             "psinkr",
             [](py::object self) {

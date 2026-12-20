@@ -713,6 +713,11 @@ void dispatch_push_field(CpuCalculationContext& context, std::span<const FieldVa
     if (!view.empty()) {
         std::memcpy(view.data(), local_bytes.data(), view.size());
     }
+    // wave-22/B6b-2：wfc 写回（push_wfc/init_wfc）⇒ wfc 版本镜像递增（与 client `push_wfc`
+    // 的 `wfc_version` 自动脏事件同拍；盒路径共享标签据此失效重算）。
+    if (field_id == FIELD_WFC) {
+        context.note_wfc_write(index);
+    }
     answer_success(OP_PUSH_FIELD, reply_op, reply_payload);
 }
 

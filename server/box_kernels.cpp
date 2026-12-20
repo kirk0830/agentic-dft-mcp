@@ -5,6 +5,7 @@
 #include <complex>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -522,6 +523,8 @@ std::vector<Complex> assemble_refined_stencil_grid(CpuCalculationContext& contex
                   context.slab_work_refined(), context.stick_work_refined(),
                   context.send_buf_refined(), context.recv_buf_refined(),
                   context.plans_refined());
+    // wave-22/B6b-2：s≥2 加密网格不适用 psinkr 共享（psinkr 是粗网格 slab），仍属盒路径自行 iFFT。
+    context.note_box_fft();
     std::vector<Complex> flat_grid(npt, Complex{});
     const int nrank = context.comm().size();
     if (nrank == 1) {
@@ -554,6 +557,54 @@ std::vector<Complex> assemble_refined_stencil_grid(CpuCalculationContext& contex
     return grid;
 }
 
+// wave-22/B6b-2：请求单带 operand ψ 与驻留 `wfc(ik)` 逐位同一性判定（正确性优先；失败即
+// 显式回退既有自行 iFFT 路径）。返回唯一匹配的带号；以下情形一律返回空（回退）：
+//   - eigensolve 未就绪 / ik 越界 / nband==0 / 尺寸不符（`ensure_psinkr` 前置必须由这里挡）；
+//   - 任一 rank 不具备 ds 段匹配（空本地行 rank 无意见，投票中性）；
+//   - 多带同时全 rank 匹配（iband 无法唯一确定）。
+// 代价：每 rank 逐带 memcmp O(nband·ng_w_local) + P>1 时一次 O(nband) int64 allreduce。
+std::optional<std::size_t> resident_wave_band(const CpuCalculationContext& context,
+                                              std::size_t ik,
+                                              const std::vector<Complex>& local_wave) {
+    if (!context.eigensolve_ready() || ik >= context.nk() || context.nband() == 0U) {
+        return std::nullopt;
+    }
+    const std::size_t nband = context.nband();
+    const std::size_t ng_w = context.map_wave(ik).ngmax;
+    if (local_wave.size() != ng_w) {
+        return std::nullopt;
+    }
+    const std::span<const Complex> front = context.wfc(ik);
+    if (front.size() != nband * ng_w) {
+        return std::nullopt;
+    }
+    const int nrank = context.comm().size();
+    std::vector<std::int64_t> votes(nband, 0);
+    const std::size_t band_bytes = ng_w * sizeof(Complex);
+    for (std::size_t band = 0; band < nband; ++band) {
+        const bool match = ng_w == 0U ||
+                           std::memcmp(local_wave.data(), front.data() + band * ng_w, band_bytes) ==
+                               0;
+        votes[band] = match ? 1 : 0;
+    }
+    if (nrank > 1) {
+        std::vector<std::int64_t> summed(nband, 0);
+        allreduce(context.comm(), votes.data(), summed.data(), nband);
+        votes = std::move(summed);
+    }
+    std::optional<std::size_t> found;
+    for (std::size_t band = 0; band < nband; ++band) {
+        if (votes[band] != static_cast<std::int64_t>(nrank)) {
+            continue;
+        }
+        if (found.has_value()) {
+            return std::nullopt; // 多带同匹配 ⇒ 歧义（禁静默选带）
+        }
+        found = band;
+    }
+    return found;
+}
+
 std::vector<Complex> assemble_stencil_grid(CpuCalculationContext& context, std::size_t ik,
                                            const std::vector<Complex>& local_wave) {
     const std::size_t refine = context.box_grid_refine();
@@ -565,16 +616,28 @@ std::vector<Complex> assemble_stencil_grid(CpuCalculationContext& context, std::
     const std::size_t ngrid_z = context.ngrid_z();
     const std::size_t npt = ngrid_x * ngrid_y * ngrid_z;
     const FftGridRankPartition& part = context.partition_wave();
-    std::vector<Complex> slab(context.nplane_local() * ngrid_x * ngrid_y, Complex{});
-    fft_g_to_grid(context.comm(), part, context.map_wave(ik), ngrid_x, ngrid_y, ngrid_z,
-                  context.stick_columns_wave(), local_wave, slab, context.slab_work(),
-                  context.stick_work_wave(), context.send_buf(), context.recv_buf(),
-                  context.plans_wave());
+    // s=1 同带共享（B6b-2）：operand ψ 与驻留 wfc(ik)[band] 逐位相同 ⇒ 消费 psinkr 惰性块
+    // （`ensure_psinkr` 与这里的自行路径是同一 `fft_g_to_grid` + 同一 partition/map/stick/
+    // work/plan ⇒ 本地 slab 逐位同）；否则回退既有自行 iFFT 路径。
+    const std::optional<std::size_t> shared_band = resident_wave_band(context, ik, local_wave);
+    std::vector<Complex> own_slab;
+    std::span<const Complex> slab;
+    if (shared_band.has_value()) {
+        context.ensure_psinkr(ik, *shared_band, context.wfc_version(ik));
+        slab = context.psinkr();
+    } else {
+        own_slab.assign(context.nplane_local() * ngrid_x * ngrid_y, Complex{});
+        fft_g_to_grid(context.comm(), part, context.map_wave(ik), ngrid_x, ngrid_y, ngrid_z,
+                      context.stick_columns_wave(), local_wave, own_slab, context.slab_work(),
+                      context.stick_work_wave(), context.send_buf(), context.recv_buf(),
+                      context.plans_wave());
+        context.note_box_fft();
+        slab = own_slab;
+    }
     std::vector<Complex> flat_grid(npt, Complex{});
     const int nrank = context.comm().size();
-    if (nrank == 1) {
-        flat_grid = std::move(slab);
-    } else {
+    std::span<const Complex> flat_source = slab;
+    if (nrank > 1) {
         std::vector<std::size_t> counts(static_cast<std::size_t>(nrank), 0U);
         std::vector<std::size_t> starts(static_cast<std::size_t>(nrank), 0U);
         for (int rank = 0; rank < nrank; ++rank) {
@@ -589,6 +652,7 @@ std::vector<Complex> assemble_stencil_grid(CpuCalculationContext& context, std::
         gatherv(context.comm(), slab.data(), slab.size(), flat_grid.data(), counts.data(),
                 starts.data(), 0);
         bcast(context.comm(), flat_grid.data(), flat_grid.size(), 0);
+        flat_source = flat_grid;
     }
     // FFTW slab 全序（z 外层、x 最快）→ 盒缓存表 C-order（x 外层、z 最快；与线程轨
     // `grid[slab_rows] = slab` 同口径的纯置换）。
@@ -597,7 +661,7 @@ std::vector<Complex> assemble_stencil_grid(CpuCalculationContext& context, std::
         for (std::size_t index_y = 0; index_y < ngrid_y; ++index_y) {
             for (std::size_t index_x = 0; index_x < ngrid_x; ++index_x) {
                 grid[(index_x * ngrid_y + index_y) * ngrid_z + index_z] =
-                    flat_grid[(index_z * ngrid_y + index_y) * ngrid_x + index_x];
+                    flat_source[(index_z * ngrid_y + index_y) * ngrid_x + index_x];
             }
         }
     }

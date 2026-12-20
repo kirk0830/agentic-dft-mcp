@@ -131,7 +131,8 @@ OP_BOX_KB_UNIFORM = 0x0216
 OP_BOX_KB_SPHERICAL = 0x0217
 #: wave-22/B2b（ADR-0064 D6.4）：会话驻留惰性块 ``psinkr`` 的驻留侧 ensure（当前 (ik, iband)
 #: 的实空间 ψ iFFT；服务端直读驻留 ``wfc(ik)`` 写驻留 psinkr 槽）。payload = ``[ik u32, iband
-#: u32, wfc_version u64]``；回复 = ``ifft_count`` u64（标签相同且就绪 ⇒ 零 iFFT、计数不变）。
+#: u32, wfc_version u64]``；回复 = ``ifft_count`` u64（累计 iFFT 计数 = psinkr ensure iFFT +
+#: wave-22/B6b-2 盒路径自行 iFFT；标签相同且就绪 ⇒ 零 iFFT、计数不变）。
 #: 守卫 = SETUP + PREPARE_EIGENSOLVE；wire 纯追加、不 bump VERSION。
 OP_PSINKR = 0x0218
 #: wave-17：批量序列执行——N 个热点原语请求打包成 1 帧，server 侧循环分派后一次回全部子回复。

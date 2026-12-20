@@ -526,6 +526,18 @@ public:
     std::span<std::complex<double>> psinkr() noexcept;
     std::span<const std::complex<double>> psinkr() const noexcept;
 
+    // ---- wave-22/B6b-2：盒 act 与 psinkr 同带共享（s=1 粗网格；计数与 wfc 版本镜像）--------
+    // 驻留侧 wfc 版本索引（逐 k；与 client 会话 `wfc_version` 同事件递增：`prepare_eigensolve`
+    // 清零、`accept_wfc`（含 eigensolve OK 内部 accept）与 `note_wfc_write`（PUSH_FIELD wfc）
+    // 递增）。盒 handler 的 operand 同一性判定失败时**不**触碰 psinkr；成功时以本版本调
+    // `ensure_psinkr`（同一标签 ⇒ 零 iFFT）。
+    std::uint64_t wfc_version(std::size_t ik) const noexcept;
+    void note_wfc_write(std::size_t ik) noexcept;
+    //: 盒路径自行 iFFT 累计计数（单调；`psinkr_refresh_count` 只计 `ensure_psinkr`/`commit_psinkr`
+    //: 的 iFFT，本计数另计 `box_kernels` 自行 `fft_g_to_grid` 的盒路径 iFFT；测试可读）。
+    std::uint64_t box_fft_count() const noexcept;
+    void note_box_fft() noexcept;
+
     // ---- wave-22/B2b（ADR-0064 D6.5 / 设计问 5.1）：长程局域势 G 表 vloc_lr_g setup 驻留槽 ----
     // `V_lr(G) = vloc_g(G) − (1/Ω)·Σ_κ S_κ(G)·v̂_sr,κ(|G|)`（`S_κ` = 物种 κ 单位权重结构因子，
     // 消费既有 `calc_structure_factor`；`v̂_sr` = S1 v_sr 样条的 `calc_short_radial_fourier` 求积
@@ -908,6 +920,9 @@ private:
     std::size_t psinkr_iband_ = 0U;
     std::uint64_t psinkr_version_ = 0U;
     std::uint64_t psinkr_refresh_count_ = 0U;
+    // wave-22/B6b-2：逐 k wfc 版本（client wfc_version 镜像）+ 盒路径自行 iFFT 计数（单调）。
+    std::vector<std::uint64_t> wfc_versions_;
+    std::uint64_t box_fft_count_ = 0U;
     Buffer<fftw_plan> plans_wave_; // 最后声明：析构先于工作缓冲
     Buffer<fftw_plan> plans_density_;
     Buffer<fftw_plan> plans_refined_; // wave-22/B6a-3：加密网格 plan（先于其工作缓冲析构）

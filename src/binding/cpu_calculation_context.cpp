@@ -571,6 +571,8 @@ void CpuCalculationContext::release_prepared() noexcept {
     psinkr_ik_ = 0U;
     psinkr_iband_ = 0U;
     psinkr_version_ = 0U;
+    // wave-22/B6b-2：wfc 版本镜像随 release 清空（盒路径计数保留：单调计量）。
+    std::vector<std::uint64_t>().swap(wfc_versions_);
     // wave-22/B3：盒局域 FFT/NUFFT 句柄随 setup 重建 / clean 作废（计数器保留：单调计量）。
     invalidate_box_transforms();
     natom_forces_ = 0U;
@@ -630,6 +632,9 @@ void CpuCalculationContext::prepare_eigensolve(std::size_t nband, std::size_t ex
     psinkr_ik_ = 0U;
     psinkr_iband_ = 0U;
     psinkr_version_ = 0U;
+    // wave-22/B6b-2：wfc 版本镜像随 prepare_eigensolve 归零（与 client `allocate_eigensolve`
+    // 的 `record_wfc_reset` 同事件）。
+    wfc_versions_.assign(nk_, 0U);
     nband_ = nband;
     expansion_factor_ = expansion_factor;
     ng_w_max_ = ng_w_max;
@@ -780,6 +785,10 @@ void CpuCalculationContext::accept_wfc(std::size_t ik) noexcept {
     // wave-22/B2b：front 指针变了 ⇒ psinkr 惰性块标签失效（下次 ensure 重 iFFT；零拷贝视图
     // 就地改 wfc 无法自动探测，由调用方显式 invalidate_psinkr 契约补齐）。
     psinkr_ready_ = false;
+    // wave-22/B6b-2：wfc 版本递增（与 client `accept_wfc` / eigensolve-OK 的自动脏事件同拍）。
+    if (ik < wfc_versions_.size()) {
+        ++wfc_versions_[ik];
+    }
 }
 
 std::span<double> CpuCalculationContext::evals(std::size_t ik) noexcept {
@@ -3170,6 +3179,26 @@ std::span<Complex> CpuCalculationContext::psinkr() noexcept {
 std::span<const Complex> CpuCalculationContext::psinkr() const noexcept {
     assert(psinkr_ready_ && "psinkr 须先 ensure_psinkr/commit_psinkr");
     return std::span<const Complex>(psinkr_.data(), psinkr_.size());
+}
+
+// ---- wave-22/B6b-2：wfc 版本镜像 + 盒路径自行 iFFT 计数 --------------------------------
+
+std::uint64_t CpuCalculationContext::wfc_version(std::size_t ik) const noexcept {
+    return ik < wfc_versions_.size() ? wfc_versions_[ik] : 0U;
+}
+
+void CpuCalculationContext::note_wfc_write(std::size_t ik) noexcept {
+    if (ik < wfc_versions_.size()) {
+        ++wfc_versions_[ik];
+    }
+}
+
+std::uint64_t CpuCalculationContext::box_fft_count() const noexcept {
+    return box_fft_count_;
+}
+
+void CpuCalculationContext::note_box_fft() noexcept {
+    ++box_fft_count_;
 }
 
 // ---- wave-22/B2b（ADR-0064 D6.5 / 设计问 5.1）：长程局域势 G 表 vloc_lr_g（setup 驻留）----
