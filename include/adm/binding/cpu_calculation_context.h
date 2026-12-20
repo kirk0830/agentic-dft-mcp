@@ -455,6 +455,14 @@ public:
     //     positions 移动**不**作废 S1（prepare_boxes 不动 S1）。
     //   - `box_key` 相同且 S2 就绪 ⇒ 跳过 S2 重建（计量 = `box_table_build_count`）；
     //     prepare_boxes / prepare_pwproj / setup / clean 作废 S2（几何/物种级依赖变更）。
+    //   - β·Y **球格点表**（`box_beta_y_spherical`）真实输入与 positions/盒几何无关 ⇒ 独立槽
+    //     生命周期（wave-23/H23 H2）：键 = `species_key` ∪ 球格点偏移 ∪ `box_spherical_points/
+    //     weights` 内容位模式（C++ 就地 FNV 内容指纹，零 wire 传参；阶数/rc 只经内容隐含）；
+    //     `species_key` 变或球内容变（重推或 agent 直改）才重建（计量 =
+    //     `spherical_table_build_count`）。
+    //     **`prepare_boxes` 不再连坐作废本表**；setup/clean（`release_prepared`）与 pwproj 重建
+    //     （`invalidate_box_cache_dependents`）作废。位置依赖的球格点
+    //     stencil（`spherical_upload_*`）仍随 S2 按 `box_key` 每离子步重建（C3 底保留）。
     //   - 校验整批先于任何槽位改动（失败路径保留旧缓存，重入语义干净）。
     // 形状/布局（全 f64；盒升序 / 物种升序串联；点序 = 盒内 C-order z 最快，与 box_grid_* 同序）：
     //   - box_beta_y_uniform：逐盒 (nrow_κ, npoint_b) 行主序相接（nrow_κ = Σ(2l+1)；行序 =
@@ -477,6 +485,10 @@ public:
     bool box_spline_ready() const noexcept;
     std::uint64_t box_spline_build_count() const noexcept;
     std::uint64_t box_table_build_count() const noexcept;
+    //: β·Y 球格点表独立槽就绪位（wave-23/H23 H2：位置无关；setup/clean 与 pwproj 重建作废）。
+    bool spherical_table_ready() const noexcept;
+    //: β·Y 球格点表实际重建计数（单调；同内容键跳过不增）。
+    std::uint64_t spherical_table_build_count() const noexcept;
     std::span<double> box_beta_y_uniform() noexcept;
     std::span<double> box_beta_y_spherical() noexcept;
     std::span<double> box_short_values() noexcept;
@@ -679,6 +691,11 @@ private:
     //: pwproj 派生下游作废（S1/S2 盒缓存表 + 耦合派生表 + vloc_lr_g）：`prepare_pwproj` 的重建
     //: 与同键路径共用（wave-23/C2 F3a）。
     void invalidate_box_cache_dependents() noexcept;
+    //: β·Y 球格点表的独立构建体（wave-23/H23 H2；不写成 rebuild_table 循环内 if）：
+    //: 只读 β 样条 + pwproj 角动量 + 球格点相对偏移与球格点两表内容，**不读 positions / 盒几何**；
+    //: 返回按物种升序相接的行主序表（球格点未 setup ⇒ 空表），调用方整批换槽。
+    std::vector<double> build_spherical_table(const std::vector<CubicSpline1D>& beta_splines,
+                                              std::span<const std::size_t> spherical_offsets) const;
     //: stencil 网格点数 = box_grid_refine · ngrid_x · ngrid_y · ngrid_z（setup 期已校验）。
     std::size_t stencil_grid_points() const noexcept;
     //: 当前驻留 stencil 网格形状 (refine·ngrid_x, refine·ngrid_y, refine·ngrid_z)。
@@ -888,6 +905,11 @@ private:
     bool box_table_ready_ = false;
     std::uint64_t box_spline_build_count_ = 0U;
     std::uint64_t box_table_build_count_ = 0U;
+    //: wave-23/H23（H2）：β·Y 球格点表独立槽生命周期（键 = species_key ∪ 球内容指纹；位置无关）。
+    //: 计数器单调累计（不随 release 归零）；`box_beta_y_spherical_` 同槽复用（无新增驻留槽）。
+    std::uint64_t spherical_table_key_ = 0U;
+    bool spherical_table_ready_ = false;
+    std::uint64_t spherical_table_build_count_ = 0U;
     Buffer<double> box_beta_y_uniform_;
     Buffer<double> box_beta_y_spherical_;
     Buffer<double> box_short_values_;

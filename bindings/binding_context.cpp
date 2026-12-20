@@ -1242,6 +1242,14 @@ void expose_binding(py::module_& scope) {
         .def_property_readonly("box_table_build_count",
                                &CpuCalculationContext::box_table_build_count,
                                "S2 表重建计数（每次实际重建 +1）。")
+        // wave-23/H23（H2）：β·Y 球格点表独立槽（位置无关；本地只读诊断属性，非 wire 面）。
+        .def_property_readonly("spherical_table_ready",
+                               &CpuCalculationContext::spherical_table_ready,
+                               "β·Y 球格点表独立槽是否就绪（setup/clean 与 pwproj 重建作废；"
+                               "prepare_boxes 不再连坐作废）。")
+        .def_property_readonly("spherical_table_build_count",
+                               &CpuCalculationContext::spherical_table_build_count,
+                               "β·Y 球格点表实际重建计数（单调；同内容键跳过不增）。")
         // ---- wave-22/B6a-3（ADR-0064 D6.3/D6.5）：加密网格（s≥2）分布式 FFT 槽只读描述 ----
         .def_property_readonly("refined_fft_ready", &CpuCalculationContext::refined_fft_ready,
                                "加密网格 FFT 槽是否就绪（仅 box_grid_refine>1 时在 init_box_cache 建）。")

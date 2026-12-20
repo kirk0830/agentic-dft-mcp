@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <limits>
@@ -551,6 +552,9 @@ void CpuCalculationContext::release_prepared() noexcept {
     box_shape_key_ = 0U;
     box_spline_ready_ = false;
     box_table_ready_ = false;
+    // wave-23/H23（H2）：β·Y 球格点表独立槽随 setup 重建 / clean 作废（计数器保留：单调计量）。
+    spherical_table_key_ = 0U;
+    spherical_table_ready_ = false;
     box_beta_y_uniform_ = Buffer<double>();
     box_beta_y_spherical_ = Buffer<double>();
     box_short_values_ = Buffer<double>();
@@ -1653,6 +1657,35 @@ std::uint64_t pwproj_layout_key(std::size_t natom,
     return folded;
 }
 
+// wave-23/H23（H2）：β·Y 球格点表内容键（FNV-1a 64；只喂整数与 f64 位模式 ⇒ 逐位确定、无分配）。
+// 覆盖该表的**全部真实输入**：species_key（S1 物种径向样条 + 角动量 + rc/eta 的聚合键）、
+// spherical_offsets（逐物种点切片）与 box_spherical_points/weights 内容位模式（阶数/rc 只经
+// 内容隐含；agent 经 push_box_spherical_* 直改内容亦被捕获）。C++ 就地算 ⇒ 零 wire 传参。
+std::uint64_t spherical_table_key(std::uint64_t species_key,
+                                  std::span<const std::size_t> spherical_offsets,
+                                  std::span<const double> spherical_points,
+                                  std::span<const double> spherical_weights) {
+    std::uint64_t folded = 14695981039346656037ULL;
+    const auto mix = [&folded](std::uint64_t value) {
+        folded ^= value;
+        folded *= 1099511628211ULL;
+    };
+    mix(species_key);
+    mix(static_cast<std::uint64_t>(spherical_offsets.size()));
+    for (const std::size_t offset : spherical_offsets) {
+        mix(static_cast<std::uint64_t>(offset));
+    }
+    mix(static_cast<std::uint64_t>(spherical_points.size()));
+    for (const double value : spherical_points) {
+        mix(std::bit_cast<std::uint64_t>(value));
+    }
+    mix(static_cast<std::uint64_t>(spherical_weights.size()));
+    for (const double value : spherical_weights) {
+        mix(std::bit_cast<std::uint64_t>(value));
+    }
+    return folded;
+}
+
 } // namespace
 
 void CpuCalculationContext::prepare_pwproj(
@@ -1785,6 +1818,10 @@ void CpuCalculationContext::invalidate_box_cache_dependents() noexcept {
     box_shape_key_ = 0U;
     box_spline_ready_ = false;
     box_table_ready_ = false;
+    // wave-23/H23（H2）：pwproj 重建 ⇒ S1（β 样条源）变 ⇒
+    // 球格点表独立槽一并作废（语义正确，保留）。
+    spherical_table_key_ = 0U;
+    spherical_table_ready_ = false;
     box_beta_y_uniform_ = Buffer<double>();
     box_beta_y_spherical_ = Buffer<double>();
     box_short_values_ = Buffer<double>();
@@ -1799,6 +1836,54 @@ void CpuCalculationContext::invalidate_box_cache_dependents() noexcept {
     // wave-22/B2b：S1 径向表重建 ⇒ vloc_lr_g（消费 S1 v_sr 样条）作废。
     vloc_lr_ready_ = false;
     vloc_lr_key_ = 0U;
+}
+
+// wave-23/H23（H2）：β·Y 球格点表的独立构建体（位置无关：只读 β 样条、pwproj 角动量、球格点
+// 相对偏移与球格点两表内容；不读 positions / 盒几何 / 盒格点）。返回按物种升序相接的行主序
+// 表（球格点未 setup ⇒ 空表）；调用方在全部构建成功后整批换槽（失败路径保留旧表）。
+std::vector<double>
+CpuCalculationContext::build_spherical_table(const std::vector<CubicSpline1D>& beta_splines,
+                                             std::span<const std::size_t> spherical_offsets) const {
+    std::vector<double> values;
+    if (spherical_offsets.empty()) {
+        return values;
+    }
+    const std::size_t nspecies = spherical_offsets.size() - 1U;
+    std::vector<std::span<const int>> angular(nspecies);
+    std::vector<std::size_t> rows(nspecies, 0U);
+    std::size_t spherical_total = 0U;
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        angular[kappa] = pwproj_angular_momenta(kappa);
+        rows[kappa] = beta_y_row_count(angular[kappa]);
+        spherical_total += rows[kappa] * (spherical_offsets[kappa + 1U] - spherical_offsets[kappa]);
+    }
+    if (spherical_total > BOX_CACHE_ENTRY_LIMIT) {
+        throw std::invalid_argument("prepare_box_cache: 盒缓存表元素数 " +
+                                    std::to_string(spherical_total) + " 超出上界 " +
+                                    std::to_string(BOX_CACHE_ENTRY_LIMIT));
+    }
+    const std::span<const double> spherical_points(box_spherical_points_.data(),
+                                                   box_spherical_points_.size());
+    values.reserve(spherical_total);
+    std::vector<double> radii;
+    std::vector<double> unit;
+    std::vector<double> block;
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        const std::size_t first = spherical_offsets[kappa];
+        const std::size_t count = spherical_offsets[kappa + 1U] - first;
+        if (count == 0U || rows[kappa] == 0U) {
+            continue;
+        }
+        // 球格点表存相对原子中心的偏移 ⇒ 半径/单位方向直接由偏移定（与既有路同口径）。
+        const std::span<const double> relative(spherical_points.data() + 3U * first, 3U * count);
+        radii.assign(count, 0.0);
+        unit.assign(3U * count, 0.0);
+        calc_displacement_radii_unit(relative, radii, unit);
+        block.assign(rows[kappa] * count, 0.0);
+        calc_beta_y_table(beta_splines[kappa], angular[kappa], radii, unit, block);
+        values.insert(values.end(), block.begin(), block.end());
+    }
+    return values;
 }
 
 bool CpuCalculationContext::pwproj_ready() const noexcept {
@@ -2053,10 +2138,12 @@ void CpuCalculationContext::prepare_boxes(std::span<const std::size_t> box_grid_
     box_rank_ready_ = false;
     // wave-22/B2a：盒几何重建 ⇒ S2 几何派生表作废（须重 prepare_box_cache）；**S1 物种径向
     // 样条不动**（positions 移动不失效 S1，ADR-0056 §11 第 3 条）。
+    // wave-23/H23（H2）：β·Y 球格点表（`box_beta_y_spherical_`）与球格点逐物种偏移表**位置无关**
+    // ⇒ 不再连坐清空（其独立键在 `prepare_box_cache` 内按 species_key ∪ 球内容裁决，缓存在这里
+    // 保留跨离子步）；位置依赖的球格点 stencil（`spherical_upload_*`，读 positions）照旧作废。
     box_shape_key_ = 0U;
     box_table_ready_ = false;
     box_beta_y_uniform_ = Buffer<double>();
-    box_beta_y_spherical_ = Buffer<double>();
     box_short_values_ = Buffer<double>();
     box_upload_weights_ = Buffer<double>();
     box_upload_offsets_ = Buffer<double>();
@@ -2065,7 +2152,6 @@ void CpuCalculationContext::prepare_boxes(std::span<const std::size_t> box_grid_
     std::vector<std::int64_t>().swap(spherical_upload_offsets_long_);
     spherical_stencil_points_ = 0U;
     clear_box_coupling_tables();
-    std::vector<std::size_t>().swap(box_spherical_offsets_);
     // wave-22/B2b：盒几何重建 ⇒ S1/S2 作废（见上）兼 vloc_lr_g（消费 S1）作废。
     vloc_lr_ready_ = false;
     vloc_lr_key_ = 0U;
@@ -2342,6 +2428,12 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
                 "prepare_box_cache: spherical_offsets 末项须等于球格点点数（与球格点两表同尺）");
         }
     }
+    // wave-23/H23（H2）：β·Y 球格点表内容键（真输入全集 = species_key ∪ 球格点偏移 ∪ 球两表内容；
+    // positions/盒几何不入键）。就地算 ⇒ 无需 Python 新传参（零 wire）。
+    const std::uint64_t spherical_key = spherical_table_key(
+        species_key, spherical_offsets,
+        std::span<const double>(box_spherical_points_.data(), box_spherical_points_.size()),
+        std::span<const double>(box_spherical_weights_.data(), box_spherical_weights_.size()));
     // 盒自有格点几何一致性（形状 = f64 精确整数语义；prod(shape) = box_grid_offsets 差分）。
     const std::span<const std::size_t> grid_offsets = box_grid_offsets();
     const std::size_t total_points = grid_offsets.empty() ? 0U : grid_offsets.back();
@@ -2397,8 +2489,13 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
     const std::vector<CubicSpline1D>& beta_ref = rebuild_spline ? beta_splines : box_beta_splines_;
     const std::vector<CubicSpline1D>& short_ref = rebuild_spline ? short_splines : box_short_splines_;
 
-    // ---- S2：盒几何派生表（β·Y uniform/spherical、v_sr 盒表、上盒 stencil）----
+    // ---- S2：盒几何派生表（β·Y uniform、v_sr 盒表、上盒 stencil、球格点 stencil）----
     const bool rebuild_table = rebuild_spline || !(box_table_ready_ && box_shape_key_ == box_key);
+    // ---- wave-23/H23（H2）：β·Y 球格点表独立分支（位置无关；与 rebuild_table 各自裁决）----
+    // 真输入 = β 样条（species_key/S1）+ 球格点偏移/点/权内容（spherical_key）⇒ 独立就绪位/键/
+    // 计数器；`prepare_boxes` 不再连坐作废本表，故普通离子步（球内容键不变）不重建。
+    const bool rebuild_spherical =
+        rebuild_spline || !(spherical_table_ready_ && spherical_table_key_ == spherical_key);
     std::vector<double> uniform_values;
     std::vector<double> spherical_values;
     std::vector<double> short_values;
@@ -2484,14 +2581,7 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
             uniform_total += rows[box_species[box]] * box_points;
         }
         const std::size_t stencil_total = 64U * total_points;
-        std::size_t spherical_total = 0U;
-        if (with_spherical) {
-            for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
-                spherical_total +=
-                    rows[kappa] * (spherical_offsets[kappa + 1U] - spherical_offsets[kappa]);
-            }
-        }
-        for (const std::size_t total : {uniform_total, spherical_total, stencil_total}) {
+        for (const std::size_t total : {uniform_total, stencil_total}) {
             if (total > BOX_CACHE_ENTRY_LIMIT) {
                 throw std::invalid_argument("prepare_box_cache: 盒缓存表元素数 " +
                                             std::to_string(total) + " 超出上界 " +
@@ -2499,7 +2589,6 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
             }
         }
         uniform_values.reserve(uniform_total);
-        spherical_values.reserve(spherical_total);
         short_values.reserve(total_points);
         stencil_weights.reserve(stencil_total);
         stencil_offsets.reserve(stencil_total);
@@ -2596,22 +2685,8 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
         }
         if (with_spherical) {
             const std::span<double> spherical_points = box_spherical_points();
-            for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
-                const std::size_t first = spherical_offsets[kappa];
-                const std::size_t count = spherical_offsets[kappa + 1U] - first;
-                if (count == 0U || rows[kappa] == 0U) {
-                    continue;
-                }
-                // 球格点表存相对原子中心的偏移 ⇒ 半径/单位方向直接由偏移定（与既有路同口径）。
-                const std::span<const double> relative(spherical_points.data() + 3U * first,
-                                                       3U * count);
-                radii.assign(count, 0.0);
-                unit.assign(3U * count, 0.0);
-                calc_displacement_radii_unit(relative, radii, unit);
-                block.assign(rows[kappa] * count, 0.0);
-                calc_beta_y_table(beta_ref[kappa], angular[kappa], radii, unit, block);
-                spherical_values.insert(spherical_values.end(), block.begin(), block.end());
-            }
+            // wave-23/H23（H2）：β·Y 球格点表（位置无关）已移出本批，由独立分支
+            // `rebuild_spherical` 构建；这里只留位置依赖的球格点 stencil（C3 底，保留）。
             // wave-22/B5a-sph：球格点 stencil（消费者 = kb box_spherical 的 ψ 上盒）。球格点绝对
             // 坐标 = 原子中心 + 该盒物种球格点偏移；消费 B2a 同一 free function
             // `build_interpolation_stencil`（含 B4 节点吸附口径）与同一 stencil 网格 refine·全局
@@ -2666,6 +2741,10 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
         // wave-22/B6a-3：加密网格（s≥2）分布式 FFT 槽（与 S2 表同批建立/作废；s=1 清空旧槽）。
         build_refined_fft_slot(refine);
     }
+    // ---- wave-23/H23（H2）：β·Y 球格点表独立构建（位置无关；不随 box_key/positions 重建）----
+    if (rebuild_spherical) {
+        spherical_values = build_spherical_table(beta_ref, spherical_offsets);
+    }
 
     // ---- 提交（全部构建成功后才换槽；失败路径保留旧缓存）----
     // wave-22/B2b：逐原子物种号小表（vloc_lr_g 的 S_κ 装配消费；与 S1/S2 同一次 setup 下推）。
@@ -2691,11 +2770,6 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
     if (rebuild_table) {
         box_beta_y_uniform_ = Buffer<double>(uniform_values.size());
         std::copy(uniform_values.begin(), uniform_values.end(), box_beta_y_uniform_.data());
-        box_beta_y_spherical_ = Buffer<double>(spherical_values.size());
-        if (!spherical_values.empty()) {
-            std::copy(spherical_values.begin(), spherical_values.end(),
-                      box_beta_y_spherical_.data());
-        }
         box_short_values_ = Buffer<double>(short_values.size());
         std::copy(short_values.begin(), short_values.end(), box_short_values_.data());
         box_upload_weights_ = Buffer<double>(stencil_weights.size());
@@ -2724,6 +2798,18 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
         box_table_ready_ = true;
         box_table_build_count_ += 1U;
     }
+    // wave-23/H23（H2）：β·Y 球格点表独立提交（同槽复用 `box_beta_y_spherical_`，无新增驻留槽；
+    // 独立就绪位/键/计数器）。球格点未 setup ⇒ 空表（同样按内容键裁决，键变即清空）。
+    if (rebuild_spherical) {
+        box_beta_y_spherical_ = Buffer<double>(spherical_values.size());
+        if (!spherical_values.empty()) {
+            std::copy(spherical_values.begin(), spherical_values.end(),
+                      box_beta_y_spherical_.data());
+        }
+        spherical_table_key_ = spherical_key;
+        spherical_table_ready_ = true;
+        spherical_table_build_count_ += 1U;
+    }
     return {box_spline_build_count_, box_table_build_count_};
 }
 
@@ -2743,13 +2829,21 @@ std::uint64_t CpuCalculationContext::box_table_build_count() const noexcept {
     return box_table_build_count_;
 }
 
+bool CpuCalculationContext::spherical_table_ready() const noexcept {
+    return spherical_table_ready_;
+}
+
+std::uint64_t CpuCalculationContext::spherical_table_build_count() const noexcept {
+    return spherical_table_build_count_;
+}
+
 std::span<double> CpuCalculationContext::box_beta_y_uniform() noexcept {
     assert(box_table_ready_ && "box_beta_y_uniform 须先 prepare_box_cache");
     return std::span<double>(box_beta_y_uniform_.data(), box_beta_y_uniform_.size());
 }
 
 std::span<double> CpuCalculationContext::box_beta_y_spherical() noexcept {
-    assert(box_table_ready_ && "box_beta_y_spherical 须先 prepare_box_cache");
+    assert(spherical_table_ready_ && "box_beta_y_spherical 须先 prepare_box_cache");
     return std::span<double>(box_beta_y_spherical_.data(), box_beta_y_spherical_.size());
 }
 
