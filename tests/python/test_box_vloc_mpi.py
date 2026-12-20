@@ -288,3 +288,184 @@ def test_mpi_vloc_sr_s2_expression_act_zero_fetch_witness(ranks: int) -> None:
                     "prepare_box_cache", "prepare_pwproj", "prepare_vloc_lr"):
             assert after.get(key, 0) == baseline.get(key, 0), key
         assert after.get("box_vloc_sr", 0) > baseline.get("box_vloc_sr", 0)
+
+
+# ---- wave-22/B6b-2：s=1 同带 kb + vloc_sr 共享 psinkr（一次 iFFT）/ 不同 operand 回退 ----
+#
+# 计量口径：`OP_PSINKR` 回复 `ifft_count` = psinkr ensure iFFT + 盒路径自行 iFFT（`box_fft_count`；
+# 同 schema/同 U64 字段）；读计数用当前 tag 的 `OP_PSINKR`（标签相同 ⇒ 零 iFFT、不扰动计数）。
+
+
+def _psi_seed(seed: int, rows: int) -> np.ndarray:
+    generator = np.random.default_rng(int(seed))
+    values = generator.normal(size=(2, rows)) + 1j * generator.normal(size=(2, rows))
+    return values / np.linalg.norm(values, axis=1, keepdims=True)
+
+
+def _box_call(session: Session, op: int, payload: list[object]) -> np.ndarray:
+    status, reply, message = session._impl._call(op, payload)
+    assert status == 0, (hex(op), status, message)
+    assert len(reply) == 1
+    return np.asarray(reply[0], dtype=np.complex128)
+
+
+def _psinkr_count(session: Session, ik: int, band: int, version: int) -> int:
+    from adm.rpc import ops
+
+    status, reply = session._impl._open(ops.OP_PSINKR, [int(ik), int(band), int(version)])
+    assert status == 0
+    return int(reply[0])
+
+
+def _threads_box_act(
+    upf: dict, wfc_psi: np.ndarray, operand: np.ndarray, kind: str, strategy: str
+) -> np.ndarray:
+    with _threads_session() as session:
+        _setup(session, upf)
+        session.push_wfc(0, np.ascontiguousarray(wfc_psi, dtype=np.complex128))
+        _only_box_expression(session, "box_act", kind, strategy)
+        return _act(session, np.ascontiguousarray(operand, dtype=np.complex128))
+
+
+def _zero_fetch_delta(session: Session, baseline: dict[str, int]) -> None:
+    after = _rpc_counts(session)
+    for key in ("fetch_field", "push_field", "prepare_boxes", "prepare_box_rank",
+                "prepare_box_cache", "prepare_pwproj", "prepare_vloc_lr"):
+        assert after.get(key, 0) == baseline.get(key, 0), key
+
+
+@pytest.mark.parametrize("ranks", [1, 2, 4])
+def test_mpi_box_act_psinkr_same_band_shared_single_fft(ranks: int) -> None:
+    """同带 kb act + vloc_sr act 共享 psinkr：iFFT 增量 = 1；共享 vs 自行 iFFT 逐位。"""
+    from adm.rpc import ops
+    from adm.session._psinkr import wfc_version_of
+
+    upf = read_upf(UPF_PATH)
+    psi = _psi_seed(7, 27)
+    other = _psi_seed(31, 27)
+    assert not np.array_equal(other[0], psi[0])
+    assert not np.array_equal(other[1], psi[0])
+    operand0 = np.ascontiguousarray(psi[:1, :], dtype=np.complex128)
+    kb_ref = _threads_box_act(upf, psi, operand0, "kb", "box_uniform")
+    vloc_ref = _threads_box_act(upf, psi, operand0, "vloc_sr", "box_uniform")
+
+    with _mpi_session(ranks) as session:
+        _setup(session, upf)
+        assert int(session.wave_count(0)) == 27
+        session.push_wfc(0, psi)
+        impl = session._impl
+        version = int(wfc_version_of(impl, 0))
+        species = np.zeros(1, dtype=np.int32)
+        operand = np.ascontiguousarray(impl._wave_operand(0, operand0))
+        baseline = _rpc_counts(session)
+        kb_out = _box_call(session, ops.OP_BOX_KB_UNIFORM, [0, operand, species])
+        vloc_out = _box_call(session, ops.OP_BOX_VLOC_SR, [0, operand])
+        _zero_fetch_delta(session, baseline)
+        # 共享：kb + vloc_sr 同带组合只 1 次 iFFT（kb 触发 ensure_psinkr；vloc_sr 同标签 0 iFFT）
+        count = _psinkr_count(session, 0, 0, version)
+        assert count == 1, (ranks, count)
+        for name, got, ref in (("kb", kb_out, kb_ref), ("vloc", vloc_out, vloc_ref)):
+            assert got.shape == ref.shape
+            diff = float(np.linalg.norm(got - ref)) / max(float(np.linalg.norm(ref)), 1e-30)
+            assert diff <= CROSS_REL_TOL, (name, ranks, diff)
+        # 共享 vs 自行 iFFT 逐位：同 operand、wfc 换成不同内容 ⇒ 回退自行 iFFT 路径
+        session.push_wfc(0, other)
+        operand_same = np.ascontiguousarray(impl._wave_operand(0, operand0))
+        fallback_kb = _box_call(session, ops.OP_BOX_KB_UNIFORM, [0, operand_same, species])
+        fallback_vloc = _box_call(session, ops.OP_BOX_VLOC_SR, [0, operand_same])
+        assert np.array_equal(kb_out, fallback_kb), ranks
+        assert np.array_equal(vloc_out, fallback_vloc), ranks
+        # 两次回退各计一次盒路径自行 iFFT（读旧 tag 计数：1 + 2 = 3）
+        assert _psinkr_count(session, 0, 0, version) == count + 2, ranks
+        if ranks != 1:
+            with _mpi_session(1) as serial_session:
+                _setup(serial_session, upf)
+                serial_session.push_wfc(0, psi)
+                serial_operand = np.ascontiguousarray(
+                    serial_session._impl._wave_operand(0, operand0)
+                )
+                serial_kb = _box_call(
+                    serial_session, ops.OP_BOX_KB_UNIFORM,
+                    [0, serial_operand, species],
+                )
+                serial_vloc = _box_call(serial_session, ops.OP_BOX_VLOC_SR, [0, serial_operand])
+            assert np.array_equal(kb_out, serial_kb), ranks
+            assert np.array_equal(vloc_out, serial_vloc), ranks
+
+
+@pytest.mark.parametrize("ranks", [1, 2, 4])
+def test_mpi_box_act_psinkr_fallback_counts_and_numerics(ranks: int) -> None:
+    """operand ≠ 驻留 wfc：两 act 均回退（计数增量 = 2），结果仍正确（vs threads ≤1e-12）。"""
+    from adm.rpc import ops
+    from adm.session._psinkr import wfc_version_of
+
+    upf = read_upf(UPF_PATH)
+    wfc = _psi_seed(7, 27)
+    operand_a = np.ascontiguousarray(_psi_seed(41, 27)[:1, :])
+    operand_b = np.ascontiguousarray(_psi_seed(43, 27)[1:2, :])
+    for row in (operand_a, operand_b):
+        assert not np.array_equal(row[0], wfc[0])
+        assert not np.array_equal(row[0], wfc[1])
+    kb_ref = _threads_box_act(upf, wfc, operand_a, "kb", "box_uniform")
+    vloc_ref = _threads_box_act(upf, wfc, operand_b, "vloc_sr", "box_uniform")
+
+    with _mpi_session(ranks) as session:
+        _setup(session, upf)
+        session.push_wfc(0, wfc)
+        impl = session._impl
+        version = int(wfc_version_of(impl, 0))
+        species = np.zeros(1, dtype=np.int32)
+        operand_wave_a = np.ascontiguousarray(impl._wave_operand(0, operand_a))
+        operand_wave_b = np.ascontiguousarray(impl._wave_operand(0, operand_b))
+        # 先把 psinkr 块 prime 到当前 tag：基线计数 = 1（后续读计数零 iFFT）
+        assert _psinkr_count(session, 0, 0, version) == 1
+        baseline = _rpc_counts(session)
+        kb_out = _box_call(session, ops.OP_BOX_KB_UNIFORM, [0, operand_wave_a, species])
+        vloc_out = _box_call(session, ops.OP_BOX_VLOC_SR, [0, operand_wave_b])
+        _zero_fetch_delta(session, baseline)
+        # 两次不同 operand 均回退 ⇒ 盒路径自行 iFFT 增量 = 2（总计数 1 + 2 = 3）
+        assert _psinkr_count(session, 0, 0, version) == 3, ranks
+        for name, got, ref in (("kb", kb_out, kb_ref), ("vloc", vloc_out, vloc_ref)):
+            assert got.shape == ref.shape
+            assert np.all(np.isfinite(got))
+            diff = float(np.linalg.norm(got - ref)) / max(float(np.linalg.norm(ref)), 1e-30)
+            assert diff <= CROSS_REL_TOL, (name, ranks, diff)
+        if ranks != 1:
+            with _mpi_session(1) as serial_session:
+                _setup(serial_session, upf)
+                serial_session.push_wfc(0, wfc)
+                serial_impl = serial_session._impl
+                serial_a = np.ascontiguousarray(serial_impl._wave_operand(0, operand_a))
+                serial_b = np.ascontiguousarray(serial_impl._wave_operand(0, operand_b))
+                serial_kb = _box_call(
+                    serial_session, ops.OP_BOX_KB_UNIFORM, [0, serial_a, species]
+                )
+                serial_vloc = _box_call(serial_session, ops.OP_BOX_VLOC_SR, [0, serial_b])
+            assert np.array_equal(kb_out, serial_kb), ranks
+            assert np.array_equal(vloc_out, serial_vloc), ranks
+
+
+@pytest.mark.parametrize("ranks", [1, 2])
+def test_mpi_box_act_psinkr_ambiguous_band_falls_back(ranks: int) -> None:
+    """多带同时匹配（iband 无法唯一确定）⇒ 显式回退（不消费 psinkr，计盒自行 iFFT）。"""
+    from adm.rpc import ops
+    from adm.session._psinkr import wfc_version_of
+
+    upf = read_upf(UPF_PATH)
+    row = np.ascontiguousarray(_psi_seed(53, 27)[:1, :])
+    ambiguous = np.ascontiguousarray(np.vstack([row, row]), dtype=np.complex128)
+    kb_ref = _threads_box_act(upf, ambiguous, row, "kb", "box_uniform")
+
+    with _mpi_session(ranks) as session:
+        _setup(session, upf)
+        session.push_wfc(0, ambiguous)
+        impl = session._impl
+        version = int(wfc_version_of(impl, 0))
+        species = np.zeros(1, dtype=np.int32)
+        operand = np.ascontiguousarray(impl._wave_operand(0, row))
+        assert _psinkr_count(session, 0, 0, version) == 1  # prime 当前 tag：基线 1
+        kb_out = _box_call(session, ops.OP_BOX_KB_UNIFORM, [0, operand, species])
+        # 歧义回退 ⇒ 盒自行 iFFT +1（若误命中 band 0 则计数不变）；读同 tag 零 iFFT
+        assert _psinkr_count(session, 0, 0, version) == 2, ranks
+        diff = float(np.linalg.norm(kb_out - kb_ref)) / max(float(np.linalg.norm(kb_ref)), 1e-30)
+        assert diff <= CROSS_REL_TOL, (ranks, diff)
