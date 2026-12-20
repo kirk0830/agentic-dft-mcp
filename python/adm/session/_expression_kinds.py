@@ -26,13 +26,18 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from adm.scf.hamiltonian import hpsi_kb_blocks, hpsi_kinetic, hpsi_potential
+from adm.scf.hamiltonian import (
+    hpsi_kb_blocks,
+    hpsi_kinetic,
+    hpsi_potential_from_grid,
+    hpsi_potential_grid,
+)
 from adm.scf.planewave import fft_grid_to_g
 
 from ._expression_box import kb_box_spherical, kb_box_uniform, vloc_lr_reciprocal, vloc_sr_box
 from ._expression_custom import CUSTOM_KIND
 from ._kb_blocks import kb_c_block_layout
-from ._layout import density_g_rows, density_rows, scatter_rows, wave_rows
+from ._layout import _act_cache_of, density_g_rows, density_rows, scatter_rows, wave_rows
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -358,13 +363,28 @@ def _combine_summed(
     npt: int,
     sphere_index: NDArray[np.int32],
 ) -> NDArray[np.complex128]:
-    """势组：各项 G 空间系数按项序左结合求和后单次 FFT 往返（默认融合快路径同理）。"""
-    total_g: np.ndarray | None = None
-    for kind, strategy in zip(kinds, strategies):
-        values = _apply_of(kind, strategy)(session, ik, batch, grid_shape, npt, sphere_index)
-        total_g = values if total_g is None else total_g + values
+    """势组：各项 G 空间系数按项序左结合求和后单次 FFT 往返（默认融合快路径同理）。
+
+    带不变量外提（wave-23/C1，I5b F3）：势组操作数都是驻留场（与 batch 无关），故
+    ``total_g`` 与 ``V(r)=FFT⁻¹[total_g]`` 在**同一 act 内**只算一次、各带复用（act 缓存由
+    ``compose_hpsi`` 建立，退出即释放；逐位不变，求和序与 FFT 原语不变）。
+    """
+    cache = _act_cache_of(session)
+    key = ("potential_group", int(ik), tuple(kinds), tuple(strategies))
+    entry = None if cache is None else cache.get(key)
+    if entry is not None:
+        total_g, potential_grid = entry["total_g"], entry["potential_grid"]
+    else:
+        total_g = None
+        for kind, strategy in zip(kinds, strategies):
+            values = _apply_of(kind, strategy)(session, ik, batch, grid_shape, npt, sphere_index)
+            total_g = values if total_g is None else total_g + values
+        potential_grid = hpsi_potential_grid(total_g, grid_shape)
+        if cache is not None:
+            cache[key] = {"total_g": total_g, "potential_grid": potential_grid}
     return np.asarray(
-        hpsi_potential(batch, total_g, sphere_index, grid_shape), dtype=np.complex128
+        hpsi_potential_from_grid(batch, potential_grid, sphere_index, grid_shape),
+        dtype=np.complex128,
     )
 
 

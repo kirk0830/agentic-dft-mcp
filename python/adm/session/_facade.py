@@ -34,7 +34,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from . import _stress
+from . import _layout, _stress
 from ._box_cache import BoxCacheOps
 from ._box_coupling import BoxCouplingOps
 from ._box_fft import BoxFftOps
@@ -170,7 +170,7 @@ class Session(
         重 allocate、重取视图）；``clean()`` 之后调本方法可重新打开 session。三轨同形（数值内容仍
         由 ``allocate_*`` + ``init_*``/``set_*`` 填）。
         """
-        self._layout_cache = None
+        self._layout_cache = _layout.clear_layout_caches(self._impl)
         _stress._reset_vxc_guard(self)
         self._impl.setup(lattice, cutoff, k_cart)
         self._populate_layout_cache(k_cart)
@@ -182,15 +182,15 @@ class Session(
         不触发 facade 层的调用计量/拦截（setup 是备料，不是 SCF 迭代窗口）。
         """
         import numpy as np
-        from . import _layout, _staging
+        from . import _staging
 
-        self._layout_cache = {
+        self._layout_cache = _layout.install_layout_cache(self._impl, {
             "npt": _layout.mesh_point_count(self._impl),
             "density_rows": _layout._readonly(_layout.density_rows(self._impl)),
             "density_g_rows": _layout._readonly(_layout.density_g_rows(self._impl)),
             "wave_rows": {ik: _layout._readonly(_layout.wave_rows(self._impl, ik)) for ik in range(len(k_cart))},
             "g_cart": _layout._readonly(_staging._g_cart_grid(self._impl)),
-        }
+        })
         rows = (self._layout_cache["density_rows"], self._layout_cache["density_g_rows"])
         if not all(np.array_equal(np.sort(r), np.arange(self._layout_cache["npt"])) for r in rows):
             raise RuntimeError("布局行序不是 0..npt-1 排列，C++/Python 线性化可能漂移")
@@ -201,7 +201,7 @@ class Session(
         只清**计算上下文**的驻留（场存储/FFT/plans），不关 mpi 轨的 server 子进程与连接。``closed``
         属性反映本状态。
         """
-        self._layout_cache = None
+        self._layout_cache = _layout.clear_layout_caches(self._impl)
         _stress._reset_vxc_guard(self)
         self._impl.clean()
 
@@ -217,7 +217,7 @@ class Session(
 
         单位/物理量：无（生命周期操作，不产生数值）。幂等：重复调用不报错。
         """
-        self._layout_cache = None
+        self._layout_cache = _layout.clear_layout_caches(self._impl)
         _stress._reset_vxc_guard(self)
         self._impl.close() if self.backend == "mpi" else self._impl.clean()
 

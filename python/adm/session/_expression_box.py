@@ -45,8 +45,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from ._box_coupling import _grid_field, _stencil_rows, upload_wave_to_boxes
-from ._layout import density_g_rows, density_rows, scatter_rows, wave_rows
+from ._box_coupling import _box_slab_rows, _grid_field, _stencil_rows, upload_wave_to_boxes
+from ._layout import _act_cache_of, density_g_rows, density_rows, scatter_rows, wave_rows
 from ._psinkr import ensure_psinkr
 
 if TYPE_CHECKING:
@@ -296,12 +296,26 @@ def _psi_boxes_from_psinkr(
     session: object, owner: object, ik: int, values: NDArray[np.complex128], aligned: bool,
     first_band: int,
 ) -> NDArray[np.complex128]:
-    """s=1：``ensure_psinkr`` 惰性块（density slab）→ C-order 网格 → B4 盒点取值（U1/U3 核）。"""
+    """s=1：``ensure_psinkr`` 惰性块（density slab）→ 盒点取值（U1/U3 核）。
+
+    U1（节点对齐）：预合成 slab 行下标后直接取盒点值（**零全网格拷贝**）；U3（非节点）
+    保留原样：slab→C-order 全网格 → ``upload_boxes_from_grid`` 稀疏乘。
+    """
     context = _threads_context(owner, "kb box act")
     nband = int(values.shape[0])
-    grid = _psi_grid_from_psinkr(session, int(ik), nband, first_band)
     if aligned:
-        return np.asarray(context.gather_boxes_from_grid(grid, nband), dtype=np.complex128)
+        from ._box_cache import require_box_cache  # noqa: PLC0415
+
+        descriptor = require_box_cache(session)
+        slab_rows = _box_slab_rows(session, owner, descriptor)
+        boxes = np.empty((nband, int(slab_rows.size)), dtype=np.complex128)
+        for band in range(nband):
+            slab = np.asarray(
+                ensure_psinkr(session, int(ik), int(first_band) + band), dtype=np.complex128
+            ).reshape(-1)
+            boxes[band] = slab[slab_rows]
+        return boxes
+    grid = _psi_grid_from_psinkr(session, int(ik), nband, first_band)
     return np.asarray(context.upload_boxes_from_grid(grid, nband), dtype=np.complex128)
 
 
@@ -314,16 +328,29 @@ def _psi_boxes(
       节点对齐 ``gather_boxes_from_grid`` / 非节点 ``upload_boxes_from_grid``（U3，按实计数）；
     - 其余 ``s=1``：B4 ``upload_wave_to_boxes`` 的 ``grid_gather``（节点对齐）/ ``spline``；
     - ``s≥2``：``grid_refine``（节点对齐，零填充精确）/ ``spline``（非节点，U3）。
+
+    同一 act 内同 (ik, batch 对象) 的 ψ 盒点值只算一次：同带 kb box 与 vloc_sr 共享
+    （act 缓存由 ``compose_hpsi`` 建立并随退出释放；act 外直接调用不缓存）。
     """
+    cache = _act_cache_of(session)
+    key = ("psi_boxes", int(ik), int(descriptor["s2_key"]), id(values))
+    if cache is not None:
+        entry = cache.get(key)
+        if entry is not None and entry["values"] is values:
+            return entry["boxes"]
     refine = int(descriptor["stencil_grid_refine"])
     aligned = bool(descriptor["stencil_grid_node_aligned"])
     offset = _resident_wfc_offset(session, ik, values) if refine == 1 else None
     if offset is not None:
-        return _psi_boxes_from_psinkr(session, owner, int(ik), values, aligned, offset)
-    route = "grid_gather" if refine == 1 else "grid_refine"
-    if not aligned:
-        route = "spline"
-    return upload_wave_to_boxes(session, int(ik), values, route=route)
+        boxes = _psi_boxes_from_psinkr(session, owner, int(ik), values, aligned, offset)
+    else:
+        route = "grid_gather" if refine == 1 else "grid_refine"
+        if not aligned:
+            route = "spline"
+        boxes = upload_wave_to_boxes(session, int(ik), values, route=route)
+    if cache is not None:
+        cache[key] = {"values": values, "boxes": boxes}
+    return boxes
 
 
 def _psi_spherical(

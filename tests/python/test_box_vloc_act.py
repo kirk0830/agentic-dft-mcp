@@ -253,7 +253,9 @@ def test_per_band_psinkr_sharing_and_zero_rebuild_metering(si_upf: dict, monkeyp
         shared = session.psinkr_descriptor()["ifft_count"]
         print(f"B5B_SHARED_IFFT nband=2 per_band_delta={shared} batch_rows={rows_seen}")
         assert shared == 2  # nband 次（同带 kb box + vloc_sr 共享 psinkr；非 2×nband=4）
-        assert len(rows_seen) == 4 and all(count == 1 for count in rows_seen)  # 每 act 单带工作缓冲
+        # wave-23/C1（I5b F7）：同 act 同带 ψ 盒点值缓存一次 ⇒ 每带只进一次上盒（kb/vloc_sr 共享），
+        # 单带工作缓冲不变（count==1）；旧口径每带两次（kb + vloc_sr 各一次）= 4。
+        assert len(rows_seen) == 2 and all(count == 1 for count in rows_seen)
         assert session.psinkr_descriptor()["ready"] is True
         assert constructed["spline"] == 0  # 零 Python 样条构造（零 Python 插值）
         assert session.box_spline_build_count == base_spline  # S1 未重建

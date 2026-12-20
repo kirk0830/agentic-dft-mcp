@@ -63,7 +63,7 @@ from adm.scf.planewave import fft_g_to_grid
 from ._box_cache import _refine_from_box_spacing, require_box_cache
 from ._box_spectral import require_box_spectral
 from ._boxes import require_boxes
-from ._layout import wave_rows
+from ._layout import _BOX_SLAB_CACHE_ATTR, _act_cache_of, density_rows, wave_rows
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -175,6 +175,67 @@ def _stencil_rows(session: object, ik: int, refine: int) -> NDArray[np.int64]:
     return (reduced[:, 0] * refined[1] + reduced[:, 1]) * refined[2] + reduced[:, 2]
 
 
+def _box_slab_rows(session: object, owner: object, descriptor: dict) -> NDArray[np.int64]:
+    """s=1 节点对齐：盒点 C-order 下标 ∘ density slab 逆置换 → slab 行下标（键控缓存）。
+
+    与 C++ ``prepare_box_cache`` 的 ``box_grid_index_`` 同一整数算术（盒升序、``ix,iy,iz``
+    C-order），再经 ``density_rows`` 的逆置换落到 density slab 行序——直接 ``psinkr[slab_rows]``
+    即可取盒点值，免去每带 O(npt) slab→C-order 全网格拷贝。缓存键 = s2_key ‖ 几何指纹 ‖
+    网格形状 ‖ 行序数组身份；``setup``/``clean`` 清槽（生命周期 = 一次盒缓存/几何代际，
+    不跨代际复用；只读索引小表，O(Σnb) int64）。
+    """
+    from adm.scf.atom_box import _session_grid  # noqa: PLC0415（避开导入环）
+
+    mesh, mesh_spacing, _lengths = _session_grid(session)
+    del mesh_spacing
+    rows = np.asarray(density_rows(session), dtype=np.int64).reshape(-1)
+    key = (
+        int(descriptor["s2_key"]),
+        int(descriptor["box_geometry_fingerprint"]),
+        tuple(int(axis) for axis in mesh),
+        int(descriptor["stencil_grid_refine"]),
+        bool(descriptor["stencil_grid_node_aligned"]),
+        id(rows),
+    )
+    cached = getattr(owner, _BOX_SLAB_CACHE_ATTR, None)
+    if isinstance(cached, dict) and cached.get("key") == key and cached.get("rows") is rows:
+        return cached["slab_rows"]
+    origin = np.asarray(session.box_grid_origin(), dtype=np.float64).reshape(-1, 3)  # type: ignore[attr-defined]
+    spacing = np.asarray(session.box_grid_spacing(), dtype=np.float64).reshape(-1, 3)  # type: ignore[attr-defined]
+    shapes = np.rint(
+        np.asarray(session.box_grid_shape(), dtype=np.float64)  # type: ignore[attr-defined]
+    ).astype(np.int64).reshape(-1, 3)
+    refine = int(descriptor["stencil_grid_refine"])
+    mesh_array = np.asarray(mesh, dtype=np.int64)
+    lattice = np.asarray(session.lattice(), dtype=np.float64).reshape(3, 3)  # type: ignore[attr-defined]
+    step = np.diag(lattice) / mesh_array
+    chunks: list[NDArray[np.int64]] = []
+    for box in range(origin.shape[0]):
+        axes = [
+            np.rint(
+                (origin[box, axis] + np.arange(int(shapes[box, axis])) * spacing[box, axis])
+                * float(refine)
+                / step[axis]
+            ).astype(np.int64)
+            % (refine * int(mesh_array[axis]))
+            for axis in range(3)
+        ]
+        grid_x, grid_y, grid_z = np.meshgrid(axes[0], axes[1], axes[2], indexing="ij")
+        chunks.append(
+            (
+                (grid_x * (refine * int(mesh_array[1])) + grid_y)
+                * (refine * int(mesh_array[2]))
+                + grid_z
+            ).reshape(-1)
+        )
+    box_index = np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.int64)
+    inverse = np.empty(rows.size, dtype=np.int64)
+    inverse[rows] = np.arange(rows.size, dtype=np.int64)
+    slab_rows = inverse[box_index]
+    setattr(owner, _BOX_SLAB_CACHE_ATTR, {"key": key, "rows": rows, "slab_rows": slab_rows})
+    return slab_rows
+
+
 def _grid_field(
     session: object, ik: int, values: NDArray[np.complex128], refine: int
 ) -> NDArray[np.complex128]:
@@ -183,7 +244,17 @@ def _grid_field(
     refine == 1：``scatter_rows`` + ``fft_g_to_grid``（全局网格，既有原语）。
     refine ≥ 2：零填充到 (s·n)³ 网格（**精确三角插值**；Miller 三元组按 s 倍网格取模落位）+
     同一 ``fft_g_to_grid``（唯一 FFT 原语）。返回 (nband, prod(stencil_grid_shape)) complex128。
+
+    act 内复用（wave-23/C1，I5b F7）：同一 act 内同 (ik, batch 对象, refine) 的网格场只做
+    一次 scatter + iFFT，同带 kb box 与 vloc_sr（显式 ψ 场景）共享；缓存只活在当前 act
+    （退出即释放），act 外调用（公开原语直接调用）行为不变。
     """
+    cache = _act_cache_of(session)
+    key = ("grid_field", int(ik), int(refine), id(values))
+    if cache is not None:
+        entry = cache.get(key)
+        if entry is not None and entry["values"] is values:
+            return entry["field"]
     nbands, ng = values.shape
     shape = tuple(int(refine) * int(axis) for axis in _mesh_shape(session))
     rows = _stencil_rows(session, ik, refine)
@@ -193,7 +264,10 @@ def _grid_field(
         )
     field_g = np.zeros((nbands, int(np.prod(np.asarray(shape, dtype=np.int64)))), dtype=np.complex128)
     field_g[:, rows] = values
-    return np.asarray(fft_g_to_grid(field_g, shape), dtype=np.complex128)
+    field = np.asarray(fft_g_to_grid(field_g, shape), dtype=np.complex128)
+    if cache is not None:
+        cache[key] = {"values": values, "field": field}
+    return field
 
 
 def _box_points(session: object) -> NDArray[np.float64]:

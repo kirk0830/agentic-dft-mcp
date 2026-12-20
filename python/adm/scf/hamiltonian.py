@@ -55,6 +55,8 @@ __all__ = [
     "hpsi_kb_blocks",
     "hpsi_kinetic",
     "hpsi_potential",
+    "hpsi_potential_from_grid",
+    "hpsi_potential_grid",
     "hpsi_vloc_vh_vxc",
 ]
 
@@ -91,6 +93,66 @@ def hpsi_kinetic(coefficients, kinetic):
     return result[0] if single else result
 
 
+def hpsi_potential_grid(potential_g, grid_shape):
+    """全网格 ``V(G)`` → 实空间 ``V(r) = FFT⁻¹[V(G)]``（:func:`hpsi_potential_from_grid` 的预计算步）。
+
+    逐位等于 :func:`hpsi_potential` 内部那一步 ``fft_g_to_grid(values, shape)``；供同一 act 内
+    多个能带复用同一张 ``V(r)``（带不变量外提，不改 FFT/归一约定）。
+
+    Args
+        potential_g: (npt,) 全网格 ``V(G)``（Hartree）。
+        grid_shape: ``enumerate_planewaves(...)["grid_shape"]``。
+
+    Returns
+        (npt,) complex128 实空间 ``V(r)``（展平 C-order；与 ``fft_g_to_grid`` 同形）。
+    """
+    shape = tuple(int(count) for count in grid_shape)
+    values = np.asarray(potential_g)
+    if values.shape != (int(np.prod(shape)),):
+        raise ValueError(f"potential_g shape {values.shape} != grid points {int(np.prod(shape))}")
+    return np.asarray(fft_g_to_grid(values, shape))
+
+
+def hpsi_potential_from_grid(coefficients, potential_grid, sphere_index, grid_shape):
+    """局域势项（已预计算实空间 ``V(r) = potential_grid``）经乘 → FFT 回 G → gather 球内。
+
+    与 :func:`hpsi_potential` 同一核，只把「``V(G)`` → ``V(r)`` 的 FFT」换成调用方预计算值；
+    逐位相同（同一 scatter / 乘法 / FFT 序）。
+
+    Args
+        coefficients: (nbands, ng) 或 (ng,) 球内系数（球外分量不参与，由 scatter 置 0）。
+        potential_grid: (npt,) 展平 C-order 实空间 ``V(r)``（由 :func:`hpsi_potential_grid` 得）。
+        sphere_index: (ng,) 球内分量在展平网格中的下标（``basis["sphere_index"]``）。
+        grid_shape: ``enumerate_planewaves(...)["grid_shape"]``。
+
+    Returns
+        与 ``coefficients`` 同形。
+    """
+    batch, single = _as_batch(coefficients)
+    shape = tuple(int(count) for count in grid_shape)
+    indices = np.asarray(sphere_index)
+    if indices.shape != (batch.shape[1],):
+        raise ValueError(f"sphere_index shape {indices.shape} != ng {batch.shape[1]}")
+    values = np.asarray(potential_grid)
+    if values.shape != (int(np.prod(shape)),):
+        raise ValueError(
+            f"potential_grid shape {values.shape} != grid points {int(np.prod(shape))}"
+        )
+    result = _hpsi_potential_product(batch, values, indices, shape)
+    return result[0] if single else result
+
+
+def _hpsi_potential_product(batch, potential_grid, indices, shape):
+    """``scatter → FFT → 乘 V(r) → FFT → gather`` 的内核（两入口共用，单一实现）。"""
+    npt = int(np.prod(shape))
+    # scatter：球外分量为 0（变分基只有球内分量，球外必须显式清零，否则 FFT 会把垃圾带回来）
+    full_grid = np.zeros((batch.shape[0], npt), dtype=np.complex128)
+    full_grid[:, indices] = batch
+    periodic = fft_g_to_grid(full_grid, shape)
+    product_g = fft_grid_to_g(periodic * potential_grid, shape)
+    return product_g[:, indices]
+
+
 def hpsi_potential(coefficients, potential_g, sphere_index, grid_shape):
     """局域势项（已合并的 ``vloc + vh + vxc``）经 FFT 实空间乘：``V(G_i−G_j)ψ_j``。
 
@@ -118,13 +180,8 @@ def hpsi_potential(coefficients, potential_g, sphere_index, grid_shape):
     values = np.asarray(potential_g)
     if values.shape != (npt,):
         raise ValueError(f"potential_g shape {values.shape} != grid points {npt}")
-    # scatter：球外分量为 0（变分基只有球内分量，球外必须显式清零，否则 FFT 会把垃圾带回来）
-    full_grid = np.zeros((batch.shape[0], npt), dtype=np.complex128)
-    full_grid[:, indices] = batch
-    periodic = fft_g_to_grid(full_grid, shape)
     potential_grid = fft_g_to_grid(values, shape)
-    product_g = fft_grid_to_g(periodic * potential_grid, shape)
-    result = product_g[:, indices]
+    result = _hpsi_potential_product(batch, potential_grid, indices, shape)
     return result[0] if single else result
 
 

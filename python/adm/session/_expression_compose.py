@@ -43,7 +43,7 @@ from ._expression_kinds import (
     kind_requires,
     resolve_strategy,
 )
-from ._layout import wave_rows
+from ._layout import _act_cache, wave_rows
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -96,7 +96,7 @@ def compose_hpsi(
     resolved = tuple(
         resolve_strategy(kind, strategy) for kind, strategy in zip(order, raw_strategies)
     )
-    batch = np.asarray(coefficients, dtype=np.complex128)
+    batch = np.ascontiguousarray(coefficients, dtype=np.complex128)
     grid_shape = (int(session.ngrid_x), int(session.ngrid_y), int(session.ngrid_z))  # type: ignore[attr-defined]
     npt = grid_shape[0] * grid_shape[1] * grid_shape[2]
     sphere_index = wave_rows(session, int(ik))  # type: ignore[arg-type]
@@ -135,10 +135,11 @@ def compose_hpsi(
 
     single = batch.ndim == 1
     rows_batch = batch[np.newaxis, :] if single else batch
-    if not _uses_box_members(order, resolved):
-        result = _apply(rows_batch)
-        return result[0] if single else result
-    stacked = np.empty(rows_batch.shape, dtype=np.complex128)
-    for band in range(int(rows_batch.shape[0])):
-        stacked[band : band + 1] = _apply(rows_batch[band : band + 1])
-    return stacked[0] if single else stacked
+    with _act_cache(session):
+        if not _uses_box_members(order, resolved):
+            result = _apply(rows_batch)
+            return result[0] if single else result
+        stacked = np.empty(rows_batch.shape, dtype=np.complex128)
+        for band in range(int(rows_batch.shape[0])):
+            stacked[band : band + 1] = _apply(rows_batch[band : band + 1])
+        return stacked[0] if single else stacked

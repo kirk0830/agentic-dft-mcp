@@ -7,6 +7,7 @@ C++ 侧三套线性化互不相同：density 实空间与倒空间是 FFTW 的 t
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -17,11 +18,64 @@ if TYPE_CHECKING:
     from ._threads import Session
 
 
+#: 布局桥缓存槽（owner = 各 backend impl；facade 只经属性转发读写，不另存副本）。
+_BRIDGE_CACHE_ATTR = "_bridge_cache"
+#: 盒点 density-slab 行序缓存槽（owner = impl；键控 s2_key/几何/布局行序身份，随 setup/clean 清）。
+_BOX_SLAB_CACHE_ATTR = "_box_slab_rows_cache"
+#: act 作用域临时缓存槽（生命周期严格 = 一次 act：进入设、退出删；不跨 act 留存）。
+_ACT_CACHE_ATTR = "_act_scope_cache"
+
+
 def _cache_of(session: object) -> dict[str, Any] | None:
-    """session 的布局缓存（facade ``setup`` 一次性填齐；非 dict——如 MPI impl 的
-    ``Layout``——视作未命中，走原计算路径）。"""
+    """session 的布局缓存（owner = backend impl 的 ``_bridge_cache``；非 dict 视作未命中）。
+
+    兼容旧路径：若宿主仍是 facade（``_layout_cache`` 属性转发到同一 impl 缓存）或测试假宿主
+    带 dict ``_layout_cache``，同样命中；MPI impl 的 ``Layout`` 对象不是 dict ⇒ miss。
+    """
+    cache = getattr(session, _BRIDGE_CACHE_ATTR, None)
+    if isinstance(cache, dict):
+        return cache
     cache = getattr(session, "_layout_cache", None)
     return cache if isinstance(cache, dict) else None
+
+
+def clear_layout_caches(session: object) -> None:
+    """setup / clean / close 指纹失效：清 impl 侧布局桥缓存与盒点 slab 行序缓存。"""
+    setattr(session, _BRIDGE_CACHE_ATTR, None)
+    setattr(session, _BOX_SLAB_CACHE_ATTR, None)
+
+
+def install_layout_cache(session: object, cache: dict[str, Any]) -> dict[str, Any]:
+    """把布局桥缓存装到 impl owner 槽（``_bridge_cache``）并原样返回（facade 只留别名）。"""
+    setattr(session, _BRIDGE_CACHE_ATTR, cache)
+    return cache
+
+
+def _act_cache_of(session: object) -> dict[str, Any] | None:
+    """当前 act 作用域临时缓存；不在 act 内（或已退出）返回 ``None``。"""
+    cache = getattr(session, _ACT_CACHE_ATTR, None)
+    return cache if isinstance(cache, dict) else None
+
+
+@contextmanager
+def _act_cache(session: object) -> Any:
+    """进入一次 act 的临时缓存作用域（退出即删；嵌套时恢复外层槽）。
+
+    该缓存只保存本次 act 可复用的中间量（势组带不变量 / ψ 网格场 / ψ 盒点值），生命周期严格
+    等于一次 ``compose_hpsi`` 调用：禁止提升到整轮 SCF 或跨 act。
+    """
+    sentinel = object()
+    previous = getattr(session, _ACT_CACHE_ATTR, sentinel)
+    cache: dict[str, Any] = {}
+    setattr(session, _ACT_CACHE_ATTR, cache)
+    try:
+        yield cache
+    finally:
+        if previous is sentinel:
+            if hasattr(session, _ACT_CACHE_ATTR):
+                delattr(session, _ACT_CACHE_ATTR)
+        else:
+            setattr(session, _ACT_CACHE_ATTR, previous)
 
 
 def _readonly(array: NDArray[np.generic]) -> NDArray[np.generic]:

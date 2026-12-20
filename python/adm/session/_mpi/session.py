@@ -53,6 +53,7 @@ from .._box_spectral import BoxSpectralOps
 from .._boxes import BoxOps
 from .._expression import ExpressionOps, OperatorExpression
 from .._guard import guard_message
+from .._layout import clear_layout_caches
 from .._psinkr import PsinkrOps, record_wfc_reset
 from .._pwproj import record_species_meta
 from .._vloc_lr import VlocLrOps, record_vloc_g_write
@@ -147,6 +148,7 @@ class MpiSession(
         self._geometry: tuple[NDArray[np.float64], float, NDArray[np.float64]] | None = None
         self._metadata_cache: Metadata | None = None
         self._layout_cache: Layout | None = None
+        self._bridge_cache: dict[str, object] | None = None
         self._kb_rank = 0
         self._forces_cutoff = 0.0
         self._stress_alpha = 0.0
@@ -233,6 +235,7 @@ class MpiSession(
         self._ok(ops.OP_SETUP, [cell, float(cutoff), vectors.reshape(-1)])
         self._geometry = (cell.copy(), float(cutoff), vectors.copy())
         self._closed = False
+        clear_layout_caches(self)
         self._positions_snapshot = None
         self._vloc_g_fingerprint = None
         self._invalidate()
@@ -244,6 +247,7 @@ class MpiSession(
         self._ok(ops.OP_CLEAN, [])
         self._closed = True
         self._geometry = None
+        clear_layout_caches(self)
         self._positions_snapshot = None
         self._vloc_g_fingerprint = None
         self._invalidate()
