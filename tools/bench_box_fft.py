@@ -75,6 +75,8 @@ from pathlib import Path
 
 import numpy as np
 
+from benchmark.bench_analysis import environment_info, natom_scan_analysis
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PP_DIR_DEFAULT = Path(os.path.expanduser("~/data/adm-bench-pp/nc-sr-05_pbe_stringent_upf"))
 OUT_MARKER = "###BENCH_JSON###"
@@ -402,55 +404,6 @@ def _run_natom_scan(spec: dict) -> dict:
     return output
 
 
-def _loglog_slope(points: list[tuple[float, float]]) -> float | None:
-    """最小二乘 log-log 斜率（只取正有限点）。"""
-    pairs = [(np.log(x), np.log(y)) for x, y in points if x > 0 and y > 0 and np.isfinite(y)]
-    return None if len(pairs) < 2 else float(np.polyfit(*zip(*pairs), 1)[0])
-
-
-def _crossing(points: list[tuple[float, float, float]]) -> dict:
-    """(natom, box_ms, ref_ms) 序列上找 box<=ref 的交叉点（log-log 线性插值）。"""
-    diffs = [(n, float(np.log(box / ref))) for n, box, ref in sorted(points, key=lambda row: row[0])
-             if box > 0 and ref > 0]
-    if not diffs:
-        return {"crossed": None}
-    if diffs[0][1] <= 0.0:
-        return {"crossed": True, "natom": None, "note": "box faster at smallest sampled natom"}
-    for (n0, d0), (n1, d1) in zip(diffs, diffs[1:]):
-        if d1 <= 0.0 < d0:
-            return {"crossed": True, "natom": float(np.exp(np.log(n0) + d0 / (d0 - d1) * np.log(n1 / n0))),
-                    "bracket": [n0, n1]}
-    return {"crossed": False, "note": "no crossing in sampled natoms"}
-
-
-def _natom_scan_analysis(scan: dict) -> dict:
-    """从 natom 扫描结果提取逐 (轨/档, s, 路线) 的 log-log 斜率与交叉点。"""
-    analysis: dict[str, object] = {}
-    for track in ("threads", "mpi"):
-        for level_name, payload in (scan.get(track) or {}).items():
-            results = payload.get("results") if isinstance(payload, dict) else None
-            if not isinstance(results, dict):
-                continue
-            refs = {}
-            for natom_key, entries in results.items():
-                entry = ((entries.get("1") or {}).get("routes") or {}).get("kb_reciprocal")
-                if isinstance(entry, dict) and entry.get("median_ms"):
-                    refs[int(natom_key)] = float(entry["median_ms"])
-            block: dict[str, object] = {}
-            for refine_key in next(iter(results.values()), {}).keys():
-                for route in ("kb_box_uniform", "kb_box_spherical", "kb_reciprocal"):
-                    series = []
-                    for natom_key, entries in results.items():
-                        entry = ((entries.get(refine_key) or {}).get("routes") or {}).get(route)
-                        if isinstance(entry, dict) and entry.get("median_ms") and entry.get("finite", True):
-                            series.append((float(natom_key), float(entry["median_ms"])))
-                    block[f"{route}.s{refine_key}"] = {"slope": _loglog_slope(series),
-                        "crossing_vs_kb_reciprocal": _crossing(
-                            [(n, t, refs[n]) for n, t in series if n in refs and route != "kb_reciprocal"])}
-            analysis[f"{track}.{level_name}"] = block
-    return analysis
-
-
 def _json_default(value: object) -> object:
     if isinstance(value, (np.floating, np.integer)):
         return value.item()
@@ -468,6 +421,19 @@ def _worker_main() -> int:
             payload: dict[str, object] = {"mode": mode, "results": _run_order_scan(spec)}
         elif mode == "natom_scan":
             payload = {"mode": mode, "backend": spec["backend"], "level": spec["level"], "results": _run_natom_scan(spec)}
+        elif mode == "ion_chain":
+            from benchmark.ion_chain import run_ion_chain
+            helpers = {"prepare_session": _prepare_session, "measure_routes": _measure_routes,
+                       "load_pseudopotential": load_pseudopotential, "system_geometry": system_geometry,
+                       "SYSTEM_TABLE": SYSTEM_TABLE}
+            payload = {"mode": mode, "backend": spec.get("backend", "threads"), "level": spec["level"],
+                       "results": run_ion_chain(spec, helpers)}
+        elif mode == "act_caliber":
+            from benchmark.act_caliber import run_act_caliber
+            helpers = {"prepare_session": _prepare_session, "apply_expression": _apply_expression,
+                       "ROUTE_SPECS": ROUTE_SPECS, "ROUTE_REFERENCE": ROUTE_REFERENCE, "SYSTEM_TABLE": SYSTEM_TABLE}
+            payload = {"mode": mode, "backend": "threads", "level": spec["level"],
+                       "results": run_act_caliber(spec, helpers)}
         else:
             backend = spec["backend"]
             cases = {element: {str(float(ecut)): _run_case(spec, backend, element, float(ecut))
@@ -511,31 +477,6 @@ def _mpi_ready() -> str | None:
         return "PATH 上无 mpirun（先 module load adm）"
     listing = subprocess.run(["ldd", str(parallel)], capture_output=True, text=True, check=False)
     return "server 动态库不可解析（须 module load adm / 依赖环境）" if "not found" in listing.stdout else None
-
-
-def _environment_info(elements: list[str], pp_dir: str) -> dict:
-    """钉死环境的元数据（CPU/负载/uptime/commit/版本/赝势 sha256）。"""
-    cpu_model, uptime_s = "unknown", None
-    try:
-        for line in Path("/proc/cpuinfo").read_text().splitlines():
-            if line.lower().startswith("model name"):
-                cpu_model = line.split(":", 1)[1].strip(); break
-        uptime_s = float(Path("/proc/uptime").read_text().split()[0])
-    except (OSError, ValueError, IndexError):
-        pass
-    git_head = subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    branch = subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True).stdout.strip()
-    pseudopotentials = {}
-    for element in elements:
-        path = Path(pp_dir) / f"{element}.upf"
-        if path.exists():
-            pseudopotentials[element] = {"path": str(path), "size_bytes": path.stat().st_size, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
-    return {"timestamp_local": time.strftime("%Y-%m-%d %H:%M:%S %Z"), "hostname": platform.node(),
-        "cpu_model": cpu_model, "cpu_count": os.cpu_count(), "uptime_s": uptime_s,
-        "loadavg_1_5_15": list(os.getloadavg()) if hasattr(os, "getloadavg") else None,
-        "git_commit": git_head, "git_branch": branch, "python": sys.version.split()[0], "numpy": np.__version__,
-        "platform": platform.platform(), "pp_dir": str(pp_dir), "pseudopotentials": pseudopotentials,
-        "adm_module_loaded": "ADM_DEPS_ROOT" in os.environ, "ld_library_path_set": "LD_LIBRARY_PATH" in os.environ}
 
 
 def _print_summary(results: dict) -> None:
@@ -582,6 +523,11 @@ def main() -> int:
     parser.add_argument("--natom-ecut", type=float, default=60.0)
     parser.add_argument("--natoms", default="2,8,32,64"); parser.add_argument("--natom-refines", default="1,2")
     parser.add_argument("--natom-routes", default="kb_reciprocal,kb_box_uniform,kb_box_spherical"); parser.add_argument("--out", default="")
+    parser.add_argument("--ion-chain", action="store_true", help="run multi-ion-step chain benchmark")
+    parser.add_argument("--ion-steps", type=int, default=3); parser.add_argument("--ion-shift", default="0.25,0.1,-0.05")
+    parser.add_argument("--ion-routes", default="kb_reciprocal,kb_box_uniform,kb_box_spherical,vloc_reciprocal,vloc_sr_lr,full_h_default,full_h_box")
+    parser.add_argument("--act-caliber", action="store_true", help="dual caliber: explicit psi/out vs resident wfc/result")
+    parser.add_argument("--caliber-routes", default="kb_reciprocal,kb_box_uniform,kb_box_spherical,vloc_reciprocal,vloc_sr_lr,full_h_default,full_h_box")
     args = parser.parse_args()
     if args.worker:
         return _worker_main()
@@ -596,8 +542,8 @@ def main() -> int:
     config = {**base_spec, "tracks": tracks, "omp_levels": omp_levels, "rank_levels": rank_levels,
               "orders": {el: list(SYSTEM_TABLE[el]["orders"]) for el in systems}, "threads_session_n_threads": 1,
               "mpi_rank_threads": 1, "mpi_server_binary": "build-server (parallel, mpirun -n P)"}
-    results: dict[str, object] = {"environment": _environment_info(systems, args.pp_dir), "config": config,
-        "threads": {}, "mpi": {}, "natom_scan": {"threads": {}, "mpi": {}}, "natom_scan_analysis": {}}
+    results: dict[str, object] = {"environment": environment_info(systems, args.pp_dir, REPO_ROOT), "config": config,
+        "threads": {}, "mpi": {}, "natom_scan": {"threads": {}, "mpi": {}}, "natom_scan_analysis": {}, "ion_chain": {}, "act_caliber": {}}
     if args.order_scan:
         scan_spec = {**base_spec, "mode": "order_scan", "scan_orders": _parse_scan_orders(args.scan_orders),
                      "scan_threads": 1, "scan_reps": 1}
@@ -632,10 +578,32 @@ def main() -> int:
                 env = ({"OMP_NUM_THREADS": str(level), "OPENBLAS_NUM_THREADS": str(level), "MKL_NUM_THREADS": str(level)}
                        if track == "threads" else dict(MPI_RANK_ENV, ADM_THREAD_BUDGET="12"))
                 results["natom_scan"][track][key] = _spawn_worker({**natom_spec, "backend": track, "level": level}, env)
-        results["natom_scan_analysis"] = _natom_scan_analysis(results["natom_scan"])
+        results["natom_scan_analysis"] = natom_scan_analysis(results["natom_scan"])
         for key, block in results["natom_scan_analysis"].items():
             for label, entry in block.items():
                 print(f"-- natom {key} {label} slope={entry['slope']} crossing={entry['crossing_vs_kb_reciprocal']}")
+    if args.ion_chain:
+        ion_spec = {"mode": "ion_chain", "backend": "threads", "systems": systems, "ecuts": ecuts,
+                    "nband": int(args.nband), "reps": int(args.reps), "routes": split(args.ion_routes),
+                    "pp_dir": args.pp_dir, "workaround": bool(args.radial_node_zero_workaround), "orders": {},
+                    "refine": int(args.box_refine), "n_steps": int(args.ion_steps),
+                    "shift": [float(v) for v in split(args.ion_shift)]}
+        for level in omp_levels:
+            key = {"OMP_NUM_THREADS": str(level), "OPENBLAS_NUM_THREADS": str(level), "MKL_NUM_THREADS": str(level)}
+            results["ion_chain"][f"omp_{level}"] = _spawn_worker({**ion_spec, "level": level}, key)
+        for lvl, payload in results["ion_chain"].items():
+            for element, by_ecut in (payload.get("results") or {}).items():
+                for ecut, block in by_ecut.items():
+                    for mode, entry in (block.get("modes") or {}).items():
+                        means = {k: round(v * 1e3, 2) for k, v in entry.get("stage_mean_s", {}).items()}
+                        print(f"-- ion {lvl} {element} {ecut}Ry {mode} totals={entry.get('totals')} stage_mean_ms={means}")
+    if args.act_caliber:
+        cal_spec = {"mode": "act_caliber", "systems": systems, "ecuts": ecuts, "nband": int(args.nband),
+                    "reps": int(args.reps), "routes": split(args.caliber_routes), "pp_dir": args.pp_dir,
+                    "workaround": bool(args.radial_node_zero_workaround), "orders": {}, "refine": int(args.box_refine)}
+        for level in omp_levels:
+            key = {"OMP_NUM_THREADS": str(level), "OPENBLAS_NUM_THREADS": str(level), "MKL_NUM_THREADS": str(level)}
+            results["act_caliber"][f"omp_{level}"] = _spawn_worker({**cal_spec, "level": level}, key)
     _print_summary(results)
     if args.out:
         out_path = Path(args.out).expanduser(); out_path.parent.mkdir(parents=True, exist_ok=True)
