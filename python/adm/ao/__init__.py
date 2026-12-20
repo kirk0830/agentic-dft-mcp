@@ -25,6 +25,7 @@ from .angular import (
     build_gaunt_table,
     calc_solid_harmonic,
 )
+from .driver import run_minimal_loop
 from .blocks import (
     assemble_pair_blocks,
     calc_system_layout,
@@ -46,6 +47,17 @@ from .radial import (
     calc_profile_from_source,
     calc_radial_fourier,
     calc_trapezoid_weights,
+)
+from .solve import (
+    EIGENPAIR_MAX_ITER,
+    EIGENPAIR_RESIDUAL_TOL,
+    OVERLAP_NULL_FACTOR,
+    AoEigenPair,
+    calc_eigenpair_residuals,
+    calc_lowdin_inverse_sqrt,
+    calc_overlap_floor,
+    solve_dense_generalized,
+    solve_generalized,
 )
 from .sparse import (
     AoCsrMatrix,
@@ -89,4 +101,14 @@ __all__ = [
     "calc_matvec",
     "calc_dense",
     "build_linear_operator",
+    "OVERLAP_NULL_FACTOR",
+    "EIGENPAIR_RESIDUAL_TOL",
+    "EIGENPAIR_MAX_ITER",
+    "AoEigenPair",
+    "calc_overlap_floor",
+    "calc_lowdin_inverse_sqrt",
+    "calc_eigenpair_residuals",
+    "solve_generalized",
+    "solve_dense_generalized",
+    "run_minimal_loop",
 ]

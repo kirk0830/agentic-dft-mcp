@@ -127,10 +127,11 @@ def calc_matvec(matrix: AoCsrMatrix, vectors: np.ndarray) -> np.ndarray:
     if matrix.nnz == 0:
         result = np.zeros((n_rows, values.shape[1]), dtype=dtype)
         return result[:, 0] if single else result
-    contributions = matrix.data[:, np.newaxis] * values[matrix.indices]
-    starts = matrix.indptr[:-1]
-    clipped = np.minimum(starts, matrix.nnz - 1)
-    reduced = np.add.reduceat(contributions, clipped, axis=0)
+    # 尾补一行 0：``np.add.reduceat`` 的段边界取 ``indptr``（含 == nnz 的越界边界），
+    # 补一行后所有边界都合法，空行的返回值再按 ``counts == 0`` 掩成 0。
+    padded = np.zeros((matrix.nnz + 1, values.shape[1]), dtype=dtype)
+    padded[: matrix.nnz] = matrix.data[:, np.newaxis] * values[matrix.indices]
+    reduced = np.add.reduceat(padded, matrix.indptr[:-1], axis=0)
     counts = np.diff(matrix.indptr)
     result = np.where((counts > 0)[:, np.newaxis], reduced, np.zeros(1, dtype=dtype))
     return result[:, 0] if single else result
