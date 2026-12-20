@@ -198,6 +198,30 @@ AFFORDANCES: dict[str, str] = {
         "整球求积格点构造（Treutler-M4 简化变体 + Fejér-1 + Lebedev；r² 在组合层乘入；"
         "setup 期一次构造、表可复用）"
     ),
+    # ---- 盒原语（wave-22；kernel 组） ----
+    "upload_wave_to_boxes": (
+        "ψ_G (nband, ng) 上到盒自有格点 (nband, Σnb)（route 枚举单维分派；"
+        "spectral 仅 oracle/小例验证、禁生产；消费 setup 驻留 S2/stencil/NUFFT 表）"
+    ),
+    "accumulate_boxes_to_grid": (
+        "C3 返回耦合（W 的真离散伴随 Wᵀ）：盒值原地 += 累加进全局 C-order 网格并返回同一缓冲"
+        "（禁第二套 FFT，返回 G 由调用方消费既有 FFT 原语）"
+    ),
+    "box_fft_to_g": (
+        "盒局域 FFT 正变换：values (nbands, Σnb) → complex128 系数（消费 init_box_fft 驻留 plan，"
+        "重复 act 零重建）"
+    ),
+    "box_fft_g_to_boxes": (
+        "盒局域 FFT 逆变换：complex128 系数 (nbands, Σnb) → 盒格点值（与 box_fft_to_g 互逆）"
+    ),
+    "spread_g_to_boxes": (
+        "type-2 KB 窗 NUFFT：G 系数 (nbands, ng) → 盒点值 (nbands, Σnb)（kernel_width 在 setup 期"
+        "由 init_box_spectral 声明；容差档 w=8 ≤1e-8、w=12 ≤1e-12）"
+    ),
+    "gather_boxes_to_g": (
+        "type-1 KB 窗 NUFFT（spread 离散伴随，C2 返回耦合备选）：盒点值 → G 系数 (nbands, ng)"
+        "（kernel_width 由 init_box_spectral 声明）"
+    ),
 }
 
 #: 数据平面通用可供性（每条 metadata 都附，agent 无需记工具名即可继续探索）。

@@ -2,8 +2,8 @@
 
 三块内容（任务卡 ``docs/tasks/wave-5/16c-3-mcp-server-wiring.md`` 验收标准 1）：
 
-1. **tool 面清单**：``tools/list`` 逐名等于 :data:`adm.mcp.server.TOOL_NAMES`（54 = 12 session +
-   1 算符表达式 + 3 admmod 持久化 + 6 备料 + 11 热点核 + 15 非热点 + 2 数据平面 + 1 性能理智 + 3 skill/验证），description 非空、
+1. **tool 面清单**：``tools/list`` 逐名等于 :data:`adm.mcp.server.TOOL_NAMES`（69 = 14 core +
+   1 算符表达式 + 3 admmod 持久化 + 6 备料 + 21 热点核 + 15 非热点 + 2 数据平面 + 4 validation + 3 始终可见），description 非空、
    带物理要素与可供性（ADR-0042 D5：描述取自原语 docstring，禁另写一份），且带会话的 tool 首参是
    ``session_id``。
 2. **数据平面回环**：``inspect_field`` → ``push_field`` 同名回写（小数组内联往返不丢值）。
@@ -65,9 +65,9 @@ def test_tools_list_matches_tool_names() -> None:
             return await Bridge(client).listing()
 
     tools = _run(scenario)
-    # pytestmark 的 enable_all_groups fixture 让 server 看全量 tool 面：63 个 _SPEC tool +
+    # pytestmark 的 enable_all_groups fixture 让 server 看全量 tool 面：69 个 _SPEC tool +
     # 始终可见的 select_tool_group。
-    assert len(tools) == TOOL_COUNT + 1 == 64
+    assert len(tools) == TOOL_COUNT + 1 == 70
     assert tuple(tool.name for tool in tools) == TOOL_NAMES + ("select_tool_group",)
     # run_scf 是冻结 oracle、fill_forces_staging 是内部组合：都不在 tool 面上（ADR-0042 D2 折叠裁决）。
     names = {tool.name for tool in tools}

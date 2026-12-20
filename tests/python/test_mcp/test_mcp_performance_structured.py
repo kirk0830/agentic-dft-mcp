@@ -20,7 +20,7 @@ MPI 轨诚实口径（卡内契约 7）：server 侧执行需新 wire op，本�
 侧参考组合执行（ψ 经既有 FETCH 路径取回，**不是** bulk transport），报告 ``structured.note`` 注明
 「快路径待 wire 扩展」；实证以 threads/GPU 的数字为准。
 
-冻结面：``tools/list`` 55 逐字（wave-11 admmod +3、wave-B feedback +1；结构快路径只扩 ``edit_operator_expression`` 契约，不新增 tool）。
+冻结面：``tools/list`` 69 逐字（wave-11 admmod +3、wave-B feedback +1；结构快路径只扩 ``edit_operator_expression`` 契约，不新增 tool）。
 
 运行（abk-gpu + MCP SDK + GPU/MPI 环境）：
 
@@ -103,7 +103,7 @@ TWO_ROUND_CONTRACT = {
     "physical_description": "α·动能对角修正（agent 客户端自写算符，两轮环）",
 }
 
-#: 冻结 tool 面（63 逐字；wave-11 admmod 持久化 +3、25c-2 pwproj +2、wave-B feedback +1、
+#: 冻结 tool 面（69 逐字；wave-11 admmod 持久化 +3、25c-2 pwproj +2、wave-B feedback +1、
 #: wave-21/W3 通用网格原语 +2、wave-21/W6 谱求和/球格点构造 +2；快路径不新增 tool）。
 FROZEN_TOOLS = (
     "init_session", "list_sessions", "session_status", "setup", "clean", "close",
@@ -120,6 +120,8 @@ FROZEN_TOOLS = (
     "validate_stress_fd", "submit_feedback", "select_stage", "list_tools_paged",
     "allocate_boxes", "integrate_boxes", "interpolate_grid", "spectral_sum",
     "build_spherical_grid",
+    "upload_wave_to_boxes", "accumulate_boxes_to_grid", "box_fft_to_g",
+    "box_fft_g_to_boxes", "spread_g_to_boxes", "gather_boxes_to_g",
 )
 
 
@@ -468,8 +470,8 @@ def test_fast_path_is_transport_free_and_cheaper(backend: str) -> None:
 
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.timeout(1800)
-def test_frozen_tool_surface_is_63_on_every_track(backend: str) -> None:
-    """``tools/list`` 逐字 63（三轨同形）：快路径只扩契约，不新增 tool 面（admmod/pwproj/feedback/网格原语/谱求和/球格点/allocate_boxes 已计入）。"""
+def test_frozen_tool_surface_is_69_on_every_track(backend: str) -> None:
+    """``tools/list`` 逐字 69（三轨同形）：快路径只扩契约，不新增 tool 面（admmod/pwproj/feedback/网格原语/谱求和/球格点/allocate_boxes/盒原语已计入）。"""
     reason = _skip_reason(backend)
     if reason is not None:
         pytest.skip(reason)

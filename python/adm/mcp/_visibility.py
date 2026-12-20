@@ -1,6 +1,6 @@
 """MCP 工具面渐进式披露的组元数据与会话可见性查询（ADR-0057）。
 
-63 个 tool 分 8 组（组名 → 中文描述）。默认只暴露 ``core``（12 个会话管理与分配）+ 始终可见的
+69 个 tool 分 8 组（组名 → 中文描述）。默认只暴露 ``core``（14 个会话管理与分配）+ 始终可见的
 导航 tool ``select_tool_group``：注册时每个 tool 打 ``tags={组名}``，server 全局 ``disable`` 非 core
 组；``select_tool_group`` 用 fastmcp 的 per-session ``ctx.enable_components`` 解锁。可见性状态
 本体在 fastmcp 里（本模块不持任何 enabled 集合），本模块只留组描述 + 按会话反推组状态。
@@ -20,7 +20,10 @@ GROUPS: dict[str, str] = {
     "expression": "算符表达式编辑（会话状态）",
     "mod": "admmod 持久化：保存/加载/列举个人 mod 包",
     "prep": "setup 前备料：赝势/k 网格/平面波/能带/核势/对称性",
-    "kernel": "热点核原语：本征求解/波函数/势/力/应力/投影/谱求和/网格求积与插值/球格点构造",
+    "kernel": (
+        "热点核原语：本征求解/波函数/势/力/应力/投影/谱求和/网格求积与插值/球格点构造/"
+        "盒格点 FFT·NUFFT·盒↔全局耦合"
+    ),
     "scf": "非热点 SCF 数值原语：占据/密度/能量/混合/初始化/势组合",
     "data": "数据平面：检查与写回驻留场",
     "validation": "性能报告与数值验证：SCF 收敛/力/应力有限差分",
