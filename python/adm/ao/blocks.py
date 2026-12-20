@@ -26,6 +26,7 @@ from adm.ao.two_center import AoTwoCenterTable, calc_profile_values
 __all__ = [
     "calc_system_layout",
     "assemble_pair_blocks",
+    "add_pair_blocks",
     "fold_to_k",
 ]
 
@@ -122,6 +123,29 @@ def assemble_pair_blocks(
                         values, solid)
             blocks[operator][key] = block
     return blocks
+
+
+def add_pair_blocks(
+    first: dict[tuple[int, int, tuple[int, int, int]], np.ndarray],
+    second: dict[tuple[int, int, tuple[int, int, int]], np.ndarray],
+) -> dict[tuple[int, int, tuple[int, int, int]], np.ndarray]:
+    """逐 ``(I, J, offset)`` 块相加（势块与 S/T 块合流为 ``H_eff`` 块，再走 ``fold_to_k``）。
+
+    两个块集的键可以不同（缺块按零块处理）；形状不一致显式报错。不改输入块内容。
+    """
+    result: dict[tuple[int, int, tuple[int, int, int]], np.ndarray] = {}
+    for key in sorted(set(first) | set(second)):
+        block = first.get(key)
+        other = second.get(key)
+        if block is None:
+            result[key] = np.array(other, dtype=np.float64, copy=True)
+        elif other is None:
+            result[key] = np.array(block, dtype=np.float64, copy=True)
+        elif block.shape != other.shape:
+            raise ValueError(f"block shapes differ at {key}: {block.shape} vs {other.shape}")
+        else:
+            result[key] = block + other
+    return result
 
 
 def fold_to_k(

@@ -10,6 +10,7 @@
     :mod:`adm.ao.two_center` 径向双中心表 ``AoTwoCenterTable``（T036）
     :mod:`adm.ao.neighbors`  周期镜像近邻表（``cKDTree`` wrapper）
     :mod:`adm.ao.blocks`      ``(I,J,R)`` 稠密块装配 + k 折叠（元素级 CSR）
+    :mod:`adm.ao.potential`   球求积势矩阵元 ``⟨φ_μ|V|φ_ν⟩``（球格点缓存 + 场插值上球）
     :mod:`adm.ao.sparse`      ``AoCsrMatrix``（T037）元素级 CSR + matvec + ``LinearOperator``
     :mod:`adm.ao.solve`       ``AoEigenPair``（T038）+ 本征求解与 S 分岔
     :mod:`adm.ao.driver`      最小闭环 driver（写回 ``AoEigenPair``）
@@ -28,6 +29,7 @@ from .angular import (
 )
 from .driver import AoSetupCache, run_minimal_loop
 from .blocks import (
+    add_pair_blocks,
     assemble_pair_blocks,
     calc_system_layout,
     fold_to_k,
@@ -36,6 +38,12 @@ from .neighbors import (
     NeighborTableCache,
     build_image_offsets,
     build_neighbor_pairs,
+)
+from .potential import (
+    AoSphereGrid,
+    SphericalGridCache,
+    assemble_potential_blocks,
+    calc_sphere_orders,
 )
 from .radial import (
     FFT_MAX_L,
@@ -100,7 +108,12 @@ __all__ = [
     "AoSetupCache",
     "calc_system_layout",
     "assemble_pair_blocks",
+    "add_pair_blocks",
     "fold_to_k",
+    "AoSphereGrid",
+    "SphericalGridCache",
+    "calc_sphere_orders",
+    "assemble_potential_blocks",
     "AoCsrMatrix",
     "build_csr_from_coo",
     "calc_matvec",
