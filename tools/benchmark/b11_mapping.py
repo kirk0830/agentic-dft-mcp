@@ -137,6 +137,13 @@ def measure_case(
         lambda: interpolate_grid(handle, np.ascontiguousarray(points)), repeats
     )
     interpolated = np.asarray(interpolate_grid(handle, np.ascontiguousarray(points)))
+    end_to_end_med, end_to_end_min, _ = timed_call(
+        lambda: interpolate_grid(
+            build_interpolator(field_grid, np.ascontiguousarray(cell)),
+            np.ascontiguousarray(points),
+        ),
+        repeats,
+    )
     interp_scale = float(np.max(np.abs(sphere_values)))
     interp_rel_err = (
         float(np.max(np.abs(interpolated - sphere_values))) / interp_scale
@@ -169,13 +176,16 @@ def measure_case(
             "build_min_ms": build_min,
             "eval_median_ms": eval_med,
             "eval_min_ms": eval_min,
-            "total_median_ms": build_med + eval_med,
+            "total_median_ms": end_to_end_med,
+            "total_min_ms": end_to_end_min,
+            "total_measurement": "measured_build_then_eval_same_call",
+            "sum_of_medians_estimate_ms": build_med + eval_med,
         },
         "sphere_to_uniform": {
             "scatter_median_ms": scatter_med,
             "scatter_min_ms": scatter_min,
         },
-        "ratio_scatter_over_interp_total": scatter_med / max(build_med + eval_med, 1e-12),
+        "ratio_scatter_over_interp_total": scatter_med / max(end_to_end_med, 1e-12),
         "interp_rel_err": interp_rel_err,
         "scatter_charge_conservation_rel_err": conservation,
         "scatter_constant_rel_err": constant_error,
@@ -188,7 +198,7 @@ def run_mapping_bench(repeats: int = 5) -> dict:
     base = {"repeats": int(repeats), "cell_diag_bohr": CELL_SIZE, "rcut_bohr": RCUT}
     grid_sweep = [
         measure_case(POSITIONS, cell, (count,) * 3, 40, 25, repeats)
-        for count in (17, 25, 33, 45, 65)
+        for count in (17, 25, 33, 45, 65, 97, 125)
     ]
     natom_positions = [
         POSITIONS,

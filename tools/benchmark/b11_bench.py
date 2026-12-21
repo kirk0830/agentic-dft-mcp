@@ -33,7 +33,7 @@ THREAD_KEYS = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")
 DEFAULT_SYSTEMS = "smooth,real_h"
 
 
-def environment_record(thread_level: int) -> dict:
+def environment_record(thread_level: int | None) -> dict:
     """钉死环境元数据（时间/主机/CPU/负载/版本/HEAD/UPF sha256/线程档）。"""
     cpu_model = "unknown"
     try:
@@ -74,7 +74,7 @@ def environment_record(thread_level: int) -> dict:
         "python": sys.version.split()[0],
         "numpy": np.__version__,
         "scipy": scipy_version,
-        "omp_threads": int(thread_level),
+        "omp_threads": None if thread_level is None else int(thread_level),
         "thread_env": {key: os.environ.get(key) for key in THREAD_KEYS},
         "upf": upf,
     }
@@ -133,7 +133,8 @@ def _spawn_child(
     output_path = scratch_folder / f"b11-omp{thread_level}.json"
     command = [
         sys.executable, "-m", "tools.benchmark.b11_bench",
-        "--worker", "--mode", arguments.mode, "--repeats", str(arguments.repeats),
+        "--worker", "--mode", arguments.mode, "--omp", str(thread_level),
+        "--repeats", str(arguments.repeats),
         "--systems", arguments.systems, "--out", str(output_path),
     ]
     if arguments.no_domain_split:
@@ -165,15 +166,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--worker", action="store_true")
     arguments = parser.parse_args(argv)
     if arguments.worker:
+        thread_level = int(arguments.omp.split(",")[0]) if arguments.omp else 1
+        environment = environment_record(thread_level)
         payload = run_worker(arguments)
         Path(arguments.out).write_text(
-            json.dumps(payload, indent=2, allow_nan=False, sort_keys=True)
+            json.dumps(
+                {"environment": environment, "results": payload},
+                indent=2,
+                allow_nan=False,
+                sort_keys=True,
+            )
         )
         return 0
     thread_levels = [int(v) for v in arguments.omp.split(",") if v.strip()]
     aggregated: dict[str, object] = {
         "config": config_record(arguments),
-        "environment_parent": environment_record(thread_levels[0]),
+        "environment_parent": environment_record(None),
         "runs": {},
         "bench_card": "wave-23/B11",
     }
@@ -182,8 +190,8 @@ def main(argv: list[str] | None = None) -> int:
         for level in thread_levels:
             child = _spawn_child(level, arguments, scratch_folder)
             aggregated["runs"][f"omp_{level}"] = {
-                "environment": environment_record(level),
-                "results": child,
+                "environment": child["environment"],
+                "results": child["results"],
             }
     out_path = Path(os.path.expanduser(arguments.out))
     out_path.parent.mkdir(parents=True, exist_ok=True)
