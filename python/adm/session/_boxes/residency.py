@@ -15,12 +15,15 @@ agent 经既有 ``inspect_field`` / ``push_field`` 显式读写盒数组（本�
   默认 act 由 W6 server 侧重接线直读驻留槽）。
 - **gpu**：declare-unsupported 显式拒绝（ADR-0060 D11 默认项；CuPy 后置）。
 
-**指纹失效（D10，无布尔 stale 旗标）**：槽存构建时的 ``positions_fingerprint`` 与
-``grid_declaration_fingerprint``（= sha256(positions ‖ rc ‖ eta ‖ refine ‖ margin ‖ 全局
-mesh_shape)）；任一变化 ⇒ 任何消费入口（:func:`require_boxes` / ``boxes_descriptor`` /
-``box_*`` / ``push_box_*`` / 表达式 ``requires=("boxes",)`` 守卫）显式 ``RuntimeError`` 指路
-重新 ``allocate_boxes``；禁静默重建。clean / 重 setup 由既有就绪位（C++ ``boxes_ready`` / wire
-``READY_BOXES``）作废槽与描述符。
+**指纹/写点版本失效（D10，无布尔 stale 旗标；wave-23/C6b 事件化）**：positions 分量仍存
+内容指纹 ``positions_fingerprint``（O(natom)，精确区分同值/改值，保 nspin=2 同值重推）；
+格点声明分量与盒几何三表/球格点两表的消费守卫比对**写点版本**（``declaration_version`` /
+``box_geometry_version`` / ``sphere_version``，进程内小 dict，住 owner 实现对象）——任一变化 ⇒
+任何消费入口（:func:`require_boxes` / ``boxes_descriptor`` / ``box_*`` / ``push_box_*`` /
+表达式 ``requires=("boxes",)`` 守卫）显式 ``RuntimeError`` 指路重新 ``allocate_boxes``；
+禁静默重建。版本槽 ``None``（未接线/已作废/旧描述符代）⇒ D3 回退既有内容哈希/内容比对分支。
+clean / 重 setup 由既有就绪位（C++ ``boxes_ready`` / wire ``READY_BOXES``）作废槽与描述符。
+``weights`` / ``mask`` 是活表（不入版本计数不守卫）；``sphere_version`` 不入 s2_key/C1 键。
 
 〔wave-22/B5-del（ADR-0064 D6.5）：旧全局子集几何四场与旧盒通信计划（wave-21/W5b 计划指纹
 过期守卫、计划两表下推、``resident_boxes`` 的旧数组读取）随其退役删去；盒通信计划新语义（盒→
@@ -56,13 +59,21 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from .geometry import (
+    _GEOMETRY_VERSION_FIELDS,
     _LOCAL_FIELD_OF,
+    _SPHERICAL_VERSION_FIELDS,
     _VECTOR_FIELDS,
     _build_geometry,
     _build_spherical,
     _current_positions,
+    box_geometry_version_of,
+    bump_box_geometry_version,
+    bump_declaration_version,
+    bump_sphere_version,
+    declaration_version_of,
     grid_declaration_fingerprint,
     positions_fingerprint,
+    sphere_version_of,
 )
 
 if TYPE_CHECKING:
@@ -134,13 +145,47 @@ def _descriptor_or_error(owner: object) -> dict[str, object]:
     return descriptor
 
 
+#: 声明分量不符错误文本（版本路径与 D3 回退路径共用；事件化前后逐字一致）。
+_DECLARATION_ERROR = (
+    "盒几何槽的格点声明指纹与当前声明不符（positions / rc / eta / refine / margin / 全局"
+    "网格任一变化）：请重新调 allocate_boxes(rc_by_species, eta=15.0, "
+    "box_refine_by_species=…, box_margin=…) 重建盒几何（禁静默重建/陈旧几何消费）"
+)
+
+
+def _require_declaration(owner: object, descriptor: dict[str, object], positions: object) -> None:
+    """声明分量守卫：版本槽有值 ⇒ ``declaration_version`` 比对（O(1)）；否则 D3 内容哈希回退。
+
+    ``declaration_version`` 写点唯一 = ``allocate_boxes`` 完整重建（``_store_descriptor``）；
+    同值短路不 bump。非移动 ``allocate_forces`` / ``allocate_potential`` 不触动 ⇒ 不误报。
+    """
+    current_version = declaration_version_of(owner)
+    recorded_version = descriptor.get("declaration_version")
+    if current_version is not None and recorded_version is not None:
+        if int(recorded_version) != int(current_version):
+            raise RuntimeError(_DECLARATION_ERROR)
+        return
+    from adm.scf.atom_box import _session_grid  # noqa: PLC0415（避开 adm.scf ↔ adm.session 导入环）
+
+    current_declaration = grid_declaration_fingerprint(
+        positions,
+        np.asarray(descriptor["rc_by_species"], dtype=np.float64),
+        float(descriptor["eta"]),
+        np.asarray(descriptor["box_refine_by_species"], dtype=np.int64),
+        float(descriptor["box_margin"]),
+        _session_grid(owner)[0],
+    )
+    if current_declaration != descriptor["grid_declaration_fingerprint"]:
+        raise RuntimeError(_DECLARATION_ERROR)
+
+
 def require_boxes(session: object) -> dict[str, object]:
     """盒几何消费守卫（E2 ``requires=("boxes",)`` 与 box_* 访问器共用）。
 
-    数据存在性 + 指纹单维分派（D10 无布尔旗标）：缺槽 ⇒ ``RuntimeError`` 指路
-    ``allocate_boxes``；positions 指纹不符 ⇒ ``RuntimeError`` 要求重建；格点声明指纹
-    （positions ‖ rc ‖ eta ‖ refine ‖ margin ‖ 全局 mesh_shape）不符 ⇒ 同上（禁陈旧几何消费）。
-    通过时返回描述符。
+    数据存在性 + 单维分派（D10 无布尔旗标）：缺槽/未就绪 ⇒ ``RuntimeError`` 指路
+    ``allocate_boxes``；positions 内容指纹不符 ⇒ ``RuntimeError`` 要求重建（保留内容指纹防
+    ABA + 保 nspin=2 同值重推）；格点声明版本（``declaration_version``，槽 ``None`` ⇒ D3 内容
+    哈希回退）不符 ⇒ 同上（禁陈旧几何消费）。通过时返回描述符。
     """
     owner = _owner(session)
     descriptor = _descriptor_or_error(owner)
@@ -150,23 +195,62 @@ def require_boxes(session: object) -> dict[str, object]:
             "盒几何槽的 positions 指纹与当前 positions 不符（set_positions_charges 后几何已变）："
             "请重新调 allocate_boxes(rc_by_species, eta=15.0) 重建盒几何（禁静默重建/陈旧几何消费）"
         )
-    from adm.scf.atom_box import _session_grid  # noqa: PLC0415（避开 adm.scf ↔ adm.session 导入环）
-
-    current_declaration = grid_declaration_fingerprint(
-        current_positions,
-        np.asarray(descriptor["rc_by_species"], dtype=np.float64),
-        float(descriptor["eta"]),
-        np.asarray(descriptor["box_refine_by_species"], dtype=np.int64),
-        float(descriptor["box_margin"]),
-        _session_grid(owner)[0],
-    )
-    if current_declaration != descriptor["grid_declaration_fingerprint"]:
-        raise RuntimeError(
-            "盒几何槽的格点声明指纹与当前声明不符（positions / rc / eta / refine / margin / 全局"
-            "网格任一变化）：请重新调 allocate_boxes(rc_by_species, eta=15.0, "
-            "box_refine_by_species=…, box_margin=…) 重建盒几何（禁静默重建/陈旧几何消费）"
-        )
+    _require_declaration(owner, descriptor, current_positions)
     return descriptor
+
+
+#: 盒缓存几何/球格点守卫错误文本（版本路径与 D3 回退共用；几何文本事件化前逐字一致）。
+_CACHED_GEOMETRY_ERROR = (
+    "盒几何表（box_grid_origin/spacing/shape）被改写且与盒缓存表不符：请重新调 "
+    "allocate_boxes(...) + init_box_cache(species_bag)（禁静默消费过期缓存）"
+)
+_CACHED_SPHERE_ERROR = (
+    "球格点表（box_spherical_points/weights）被改写且与盒缓存表不符：请重新调 "
+    "allocate_boxes(...) + init_box_cache(species_bag)（禁静默消费过期球格点缓存）"
+)
+
+
+def _require_cached_box_geometry(
+    session: object, owner: object, stored: dict[str, object]
+) -> None:
+    """盒缓存几何守卫维：``box_geometry_version`` 比对（O(1)）；缺版本 ⇒ D3 内容哈希回退。"""
+    current = box_geometry_version_of(owner)
+    recorded = stored.get("box_geometry_version")
+    if current is not None and recorded is not None:
+        if int(recorded) != int(current):
+            raise RuntimeError(_CACHED_GEOMETRY_ERROR)
+        return
+    from .._box_cache import _geometry_key  # noqa: PLC0415（延迟：避开导入环）
+
+    if int(stored.get("box_geometry_fingerprint", 0)) != int(_geometry_key(session)):
+        raise RuntimeError(_CACHED_GEOMETRY_ERROR)
+
+
+def _require_cached_box_sphere(
+    session: object, owner: object, stored: dict[str, object], boxes: dict[str, object]
+) -> None:
+    """盒缓存球格点守卫维（闭 I11 风险 1.1 盲区）：``sphere_version`` 比对；缺版本 ⇒ D3 内容回退。"""
+    spherical = boxes.get("spherical_grid")
+    if not isinstance(spherical, dict):
+        return
+    current = sphere_version_of(owner)
+    recorded = stored.get("sphere_version")
+    if current is not None and recorded is not None:
+        if int(recorded) != int(current):
+            raise RuntimeError(_CACHED_SPHERE_ERROR)
+        return
+    points, weights, _counts = _build_spherical(
+        np.asarray(boxes["rc_by_species"], dtype=np.float64),
+        spherical["radial_order"],
+        spherical["angular_order"],
+    )
+    resident_points = np.asarray(session.box_spherical_points(), dtype=np.float64).reshape(-1)  # type: ignore[attr-defined]
+    resident_weights = np.asarray(session.box_spherical_weights(), dtype=np.float64).reshape(-1)  # type: ignore[attr-defined]
+    if not (
+        np.array_equal(resident_points, np.asarray(points, dtype=np.float64).reshape(-1))
+        and np.array_equal(resident_weights, np.asarray(weights, dtype=np.float64).reshape(-1))
+    ):
+        raise RuntimeError(_CACHED_SPHERE_ERROR)
 
 
 def _declaration_matches(
@@ -356,7 +440,7 @@ def allocate_boxes(
         if spherical_points is not None and not _threads_spherical_slot_matches(
             context, spherical_points, spherical_weights
         ):
-            _push_spherical_threads(context, spherical_points, spherical_weights)
+            _push_spherical_threads(owner, context, spherical_points, spherical_weights)
     else:
         # wave-23/H23（H3）：MPI 轨球格点两表同值短路（客户端镜像 + server 就绪位；须在
         # `_push_boxes_mpi` 之前判定：后者 `_invalidate()` 会丢元数据缓存）。
@@ -370,6 +454,10 @@ def allocate_boxes(
                 np.ascontiguousarray(spherical_points, dtype=np.float64).reshape(-1),
                 np.ascontiguousarray(spherical_weights, dtype=np.float64),
             )
+    # 完整重建事件（同值短路在上方已 return，不 bump）：声明 + 几何版本递增并记入描述符。
+    bump_declaration_version(owner)
+    bump_box_geometry_version(owner)
+    descriptor["declaration_version"] = declaration_version_of(owner)
     _store_descriptor(owner, descriptor)
 
 
@@ -417,13 +505,14 @@ def _threads_spherical_slot_matches(
 
 
 def _push_spherical_threads(
-    context: object, points: NDArray[np.float64], weights: NDArray[np.float64]
+    owner: object, context: object, points: NDArray[np.float64], weights: NDArray[np.float64]
 ) -> None:
-    """threads 轨球格点两表下推（本模块唯一调用 ``prepare_box_spherical`` 的位置）。"""
+    """threads 轨球格点两表下推（本模块唯一调用 ``prepare_box_spherical`` 的位置；成功后 bump 球版本）。"""
     context.prepare_box_spherical(  # type: ignore[attr-defined]
         np.ascontiguousarray(points, dtype=np.float64).reshape(-1),
         np.ascontiguousarray(weights, dtype=np.float64),
     )
+    bump_sphere_version(owner)
 
 
 def _mpi_spherical_slot_matches(
@@ -473,6 +562,7 @@ def _push_spherical_mpi(
     )
     owner._invalidate()  # type: ignore[attr-defined]
     owner._box_spherical_snapshot = (flat_points.copy(), flat_weights.copy())  # type: ignore[attr-defined]
+    bump_sphere_version(owner)
 
 
 def spherical_grid_descriptor(session: object) -> dict[str, object]:
@@ -523,24 +613,52 @@ def _read_box_array(session: object, field: str) -> NDArray[np.float64]:
 
 
 def _write_box_array(session: object, field: str, values: object) -> NDArray[np.float64]:
-    """写一张盒几何驻留数组（threads 零拷贝视图写 / mpi PUSH_FIELD；消费守卫含指纹校验）。"""
+    """写一张盒几何驻留数组（threads 内部写句柄写、返回只读视图 / mpi PUSH_FIELD；守卫含指纹校验）。
+
+    写点版本（wave-23/C6b）：盒几何三表（origin/spacing/shape）**内容变化**才 bump
+    ``box_geometry_version``；球格点两表内容变化才 bump ``sphere_version``；weights/mask 是
+    活表不入计数。同值写回不 bump（C2 同值语义不误报）；mpi 轨同值判定取当前驻留内容一次
+    （仅显式 push 事件付一次 fetch；活表不取）。
+    """
     require_boxes(session)
     owner = _owner(session)
     array = np.asarray(values, dtype=np.float64)
+    tracked = field in _GEOMETRY_VERSION_FIELDS or field in _SPHERICAL_VERSION_FIELDS
     if _track(owner) == "threads":
-        view = getattr(owner._context, field)()  # type: ignore[attr-defined]
+        # 内部写句柄：pybind writeable=True（ADR-0072 D5：对外访问器恒只读，写经 push）。
+        view = getattr(owner._context, field)(writeable=True)  # type: ignore[attr-defined]
         if field in _VECTOR_FIELDS:
             target = np.asarray(view, dtype=np.float64).reshape(-1, 3)
-            target[...] = array.reshape(-1, 3)
-            return target
-        flat = np.asarray(view, dtype=np.float64).reshape(-1)
-        flat[...] = array.reshape(-1)
-        return flat
-    payload = array.reshape(-1)
-    owner._write(field, None, payload)  # type: ignore[attr-defined]
-    if field in _VECTOR_FIELDS:
-        return array.reshape(-1, 3)
-    return np.asarray(payload, dtype=np.float64)
+            incoming = array.reshape(-1, 3)
+            changed = tracked and not np.array_equal(target, incoming)
+            target[...] = incoming
+            target.setflags(write=False)
+            result: NDArray[np.float64] = target
+        else:
+            flat = np.asarray(view, dtype=np.float64).reshape(-1)
+            incoming_flat = array.reshape(-1)
+            changed = tracked and not np.array_equal(flat, incoming_flat)
+            flat[...] = incoming_flat
+            flat.setflags(write=False)
+            result = flat
+    else:
+        payload = array.reshape(-1)
+        changed = tracked and not np.array_equal(
+            np.asarray(owner._read(field), dtype=np.float64).reshape(-1),  # type: ignore[attr-defined]
+            payload,
+        )
+        owner._write(field, None, payload)  # type: ignore[attr-defined]
+        result = (
+            array.reshape(-1, 3)
+            if field in _VECTOR_FIELDS
+            else np.asarray(payload, dtype=np.float64)
+        )
+    if changed:
+        if field in _GEOMETRY_VERSION_FIELDS:
+            bump_box_geometry_version(owner)
+        else:
+            bump_sphere_version(owner)
+    return result
 
 
 def boxes_descriptor(session: object) -> dict[str, object]:

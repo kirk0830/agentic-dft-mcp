@@ -62,7 +62,7 @@ py::array flat_view(py::object owner, const py::dtype& element, void* data, std:
                      std::vector<py::ssize_t>{itemsize}, data, owner);
     if (count == 0) {
         // 空 buffer 的 data() 可能是 nullptr，pybind11 此时不复用外部内存也不设 base；
-        // 与 array_bridge.h:40-44 同口径恢复 numpy 默认可写语义。
+        // 与 array_bridge.h:40-44 同口径先恢复 numpy 默认可写语义；下方 read_only 再收口。
         result.attr("setflags")(true);
     }
     if (read_only) {
@@ -89,17 +89,17 @@ py::array matrix_view(py::object owner, const py::dtype& element, void* data, st
     return result;
 }
 
-py::array double_flat(py::object owner, std::span<double> values, bool read_only = false) {
+py::array double_flat(py::object owner, std::span<double> values, bool read_only = true) {
     return flat_view(std::move(owner), py::dtype::of<double>(), values.data(), values.size(),
                      read_only);
 }
 
-py::array double_flat(py::object owner, std::span<const double> values, bool read_only = false) {
+py::array double_flat(py::object owner, std::span<const double> values, bool read_only = true) {
     return flat_view(std::move(owner), py::dtype::of<double>(), const_cast<double*>(values.data()),
                      values.size(), read_only);
 }
 
-py::array complex_flat(py::object owner, std::span<Complex> values, bool read_only = false) {
+py::array complex_flat(py::object owner, std::span<Complex> values, bool read_only = true) {
     return flat_view(std::move(owner), py::dtype::of<Complex>(), values.data(), values.size(),
                      read_only);
 }
@@ -110,9 +110,9 @@ py::array int32_flat(py::object owner, std::span<const std::int32_t> values) {
 }
 
 py::array complex_matrix(py::object owner, std::span<Complex> values, std::size_t rows,
-                         std::size_t cols) {
+                         std::size_t cols, bool read_only = true) {
     return matrix_view(std::move(owner), py::dtype::of<Complex>(), values.data(), rows, cols,
-                       false);
+                       read_only);
 }
 
 } // namespace
@@ -392,38 +392,45 @@ void expose_binding(py::module_& scope) {
             },
             "密度布局的 (ix,iy) 棒列表（int32 只读，长 2*ns）。")
 
-        // ---- 可写 staging/cache 视图（Python 非热点原语填；T5 消费）----
+        // ---- 驻留 staging/cache 视图（对外恒只读零拷贝视图，ADR-0072 D5；Python 内部
+        //      push 接线经 writeable=True 内部写句柄填；T5 消费）----
         .def(
             "kinetic",
-            [](py::object self, std::size_t ik) {
+            [](py::object self, std::size_t ik, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.kb_ready(), "kinetic");
                 require_bounds(ik, context.nk(), "ik");
-                return double_flat(std::move(self), context.kinetic(ik));
+                return double_flat(std::move(self), context.kinetic(ik), !writeable);
             },
-            py::arg("ik"), "第 ik 个 k 的动能对角 |G+k|^2/2（Hartree，长 ng_w(ik)），可写。")
+            py::arg("ik"),
+            py::arg("writeable") = false,
+            "第 ik 个 k 的动能对角 |G+k|^2/2（Hartree，长 ng_w(ik)），只读。")
         .def(
             "g_shifted",
-            [](py::object self, std::size_t ik) {
+            [](py::object self, std::size_t ik, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.kb_ready(), "g_shifted");
                 require_bounds(ik, context.nk(), "ik");
                 const std::span<double> values = context.g_shifted(ik);
                 return matrix_view(std::move(self), py::dtype::of<double>(), values.data(),
-                                   values.size() / 3, 3, false);
+                                   values.size() / 3, 3, !writeable);
             },
-            py::arg("ik"), "第 ik 个 k 的 G+k 笛卡尔分量 (ng_w(ik), 3)（Bohr^-1），可写。")
+            py::arg("ik"),
+            py::arg("writeable") = false,
+            "第 ik 个 k 的 G+k 笛卡尔分量 (ng_w(ik), 3)（Bohr^-1），只读。")
         .def(
             "kb_p",
-            [](py::object self, std::size_t ik) {
+            [](py::object self, std::size_t ik, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.kb_ready(), "kb_p");
                 require_bounds(ik, context.nk(), "ik");
                 const std::size_t rank = context.kb_rank();
                 return complex_matrix(std::move(self), context.kb_p(ik), wave_count(context, ik),
-                                      rank);
+                                      rank, !writeable);
             },
-            py::arg("ik"), "第 ik 个 k 的 KB 投影子 P (ng_w(ik), kb_rank) complex128，可写。")
+            py::arg("ik"),
+            py::arg("writeable") = false,
+            "第 ik 个 k 的 KB 投影子 P (ng_w(ik), kb_rank) complex128，只读。")
         .def(
             "kb_c_block",
             [](py::object self, std::size_t kappa) {
@@ -432,7 +439,7 @@ void expose_binding(py::module_& scope) {
                 require_bounds(kappa, context.kb_c_block_count(), "kappa");
                 const std::size_t rank = context.kb_c_block_rank(kappa);
                 return matrix_view(std::move(self), py::dtype::of<double>(),
-                                   context.kb_c_block(kappa).data(), rank, rank, false);
+                                   context.kb_c_block(kappa).data(), rank, rank, true);
             },
             py::arg("kappa"),
             "物种 kappa 的 KB 耦合块 D_κ (rank_κ, rank_κ) float64 零拷贝视图（**单一权威存储**；"
@@ -461,162 +468,182 @@ void expose_binding(py::module_& scope) {
                                "KB 耦合块数（prepare_kb 后单块；prepare_forces 后 = 物种数）。")
         .def(
             "rho_complex",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.rho_ready(), "rho_complex");
-                return complex_flat(std::move(self), context.rho_complex());
+                return complex_flat(std::move(self), context.rho_complex(), !writeable);
             },
+            py::arg("writeable") = false,
             "ρ staging 的复数视图（长本 rank slab = nplane_local*nx*ny），Python 填。")
         .def(
             "vh_g",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.potential_ready(), "vh_g");
-                return complex_flat(std::move(self), context.vh_g());
+                return complex_flat(std::move(self), context.vh_g(), !writeable);
             },
+            py::arg("writeable") = false,
             "Hartree 势 V_H(G)（长 ng_local_density），Python 填。")
         .def(
             "vloc_g",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.potential_ready(), "vloc_g");
-                return complex_flat(std::move(self), context.vloc_g());
+                return complex_flat(std::move(self), context.vloc_g(), !writeable);
             },
+            py::arg("writeable") = false,
             "局域势 V_loc(G)（长 ng_local_density），Python 填。")
         .def(
             "vxc_grid",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.potential_ready(), "vxc_grid");
-                return double_flat(std::move(self), context.vxc_grid());
+                return double_flat(std::move(self), context.vxc_grid(), !writeable);
             },
+            py::arg("writeable") = false,
             "V_xc(r) 实空间视图（长 slab），Python 填。")
         .def(
             "vxc_complex",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.potential_ready(), "vxc_complex");
-                return complex_flat(std::move(self), context.vxc_complex());
+                return complex_flat(std::move(self), context.vxc_complex(), !writeable);
             },
+            py::arg("writeable") = false,
             "V_xc(r) 的复数 scratch（长 slab，核写）。")
         .def(
             "vxc_g",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.potential_ready(), "vxc_g");
-                return complex_flat(std::move(self), context.vxc_g());
+                return complex_flat(std::move(self), context.vxc_g(), !writeable);
             },
+            py::arg("writeable") = false,
             "V_xc(G)（长 ng_local_density；context_potential_grid 后持组装结果）。")
 
         // ---- 场输出 / wfc 视图（Python 填初值、核写后 Python 读）----
         .def(
             "wfc",
-            [](py::object self, std::size_t ik) {
+            [](py::object self, std::size_t ik, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.eigensolve_ready(), "wfc");
                 require_bounds(ik, context.nk(), "ik");
                 return complex_matrix(std::move(self), context.wfc(ik), context.nband(),
-                                      wave_count(context, ik));
+                                      wave_count(context, ik), !writeable);
             },
             py::arg("ik"),
-            "第 ik 个 k 的 front 波函数 (nband, ng_w(ik)) complex128 可写；.T 即 F 连续视图。\n"
+            py::arg("writeable") = false,
+            "第 ik 个 k 的 front 波函数 (nband, ng_w(ik)) complex128 只读；.T 即 F 连续视图。\n"
             "accept_wfc/eigensolve-OK 会奇偶换指针 ⇒ 之后须重取本视图。")
         .def(
             "wfc_back",
-            [](py::object self, std::size_t ik) {
+            [](py::object self, std::size_t ik, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.eigensolve_ready(), "wfc_back");
                 require_bounds(ik, context.nk(), "ik");
                 return complex_matrix(std::move(self), context.wfc_back(ik), context.nband(),
-                                      wave_count(context, ik));
+                                      wave_count(context, ik), !writeable);
             },
-            py::arg("ik"), "第 ik 个 k 的 back 波函数 (nband, ng_w(ik)) complex128 可写。")
+            py::arg("ik"),
+            py::arg("writeable") = false,
+            "第 ik 个 k 的 back 波函数 (nband, ng_w(ik)) complex128 只读。")
         .def(
             "evals",
-            [](py::object self, std::size_t ik) {
+            [](py::object self, std::size_t ik, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.eigensolve_ready(), "evals");
                 require_bounds(ik, context.nk(), "ik");
-                return double_flat(std::move(self), context.evals(ik));
+                return double_flat(std::move(self), context.evals(ik), !writeable);
             },
-            py::arg("ik"), "第 ik 个 k 的本征值 (nband,)（Hartree，升序）可写。")
+            py::arg("ik"),
+            py::arg("writeable") = false,
+            "第 ik 个 k 的本征值 (nband,)（Hartree，升序）只读。")
         .def(
             "hpsi_apply",
-            [](py::object self, std::size_t ik) {
+            [](py::object self, std::size_t ik, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.eigensolve_ready(), "hpsi_apply");
                 require_bounds(ik, context.nk(), "ik");
                 return matrix_view(std::move(self), py::dtype::of<Complex>(),
                                    context.hpsi_apply().data(), context.nband(),
-                                   wave_count(context, ik), false);
+                                   wave_count(context, ik), !writeable);
             },
             py::arg("ik"),
-            "Hψ 驻留缓冲的前缀视图 (nband, ng_w(ik))（暖启动 RR 的 result 目标），可写。")
+            py::arg("writeable") = false,
+            "Hψ 驻留缓冲的前缀视图 (nband, ng_w(ik))（暖启动 RR 的 result 目标），只读。")
         .def(
             "rho_grid",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_setup(context, "rho_grid");
-                return double_flat(std::move(self), context.rho_grid());
+                return double_flat(std::move(self), context.rho_grid(), !writeable);
             },
-            "实空间价密度 ρ(r)（长 slab，Bohr^-3）可写；forces 消费前 Python 写累加价密度。")
+            py::arg("writeable") = false,
+            "实空间价密度 ρ(r)（长 slab，Bohr^-3）只读；forces 消费前 Python 写累加价密度。")
         .def(
             "potential_grid_field",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_setup(context, "potential_grid_field");
-                return complex_flat(std::move(self), context.potential_grid());
+                return complex_flat(std::move(self), context.potential_grid(), !writeable);
             },
-            "实空间总势 V(r)（长 slab，Hartree）可写/核写。\n"
+            py::arg("writeable") = false,
+            "实空间总势 V(r)（长 slab，Hartree）只读视图（核写走 C++ 内部 span）。\n"
             "命名说明：`potential_grid()` 是 T3b assembly 原语（类方法名 ≡ C++ 名去前缀），\n"
             "故该驻留场访问器加 `_field` 后缀避免同名遮蔽。")
         .def(
             "rho_g",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_setup(context, "rho_g");
-                return complex_flat(std::move(self), context.rho_g());
+                return complex_flat(std::move(self), context.rho_g(), !writeable);
             },
-            "倒空间密度 ρ(G)（长 ng_local_density）可写。")
+            py::arg("writeable") = false,
+            "倒空间密度 ρ(G)（长 ng_local_density）只读。")
 
         // ---- D-staging（forces 备料；ragged 逐物种表返回 flat 一维视图）----
         .def(
             "positions",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.forces_ready(), "positions");
                 return matrix_view(std::move(self), py::dtype::of<double>(),
-                                   context.positions().data(), context.forces_natom(), 3, false);
+                                   context.positions().data(), context.forces_natom(), 3,
+                                   !writeable);
             },
-            "原子位置 (natom, 3)（Bohr）可写。")
+            py::arg("writeable") = false,
+            "原子位置 (natom, 3)（Bohr）只读。")
         .def(
             "charges",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.forces_ready(), "charges");
-                return double_flat(std::move(self), context.charges());
+                return double_flat(std::move(self), context.charges(), !writeable);
             },
-            "逐原子价电荷 (natom,) 可写。")
+            py::arg("writeable") = false,
+            "逐原子价电荷 (natom,) 只读。")
         .def(
             "vloc_form_factor",
-            [](py::object self, std::size_t kappa) {
+            [](py::object self, std::size_t kappa, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.forces_ready(), "vloc_form_factor");
                 require_bounds(kappa, context.forces_nspecies(), "kappa");
-                return complex_flat(std::move(self), context.vloc_form_factor(kappa));
+                return complex_flat(std::move(self), context.vloc_form_factor(kappa), !writeable);
             },
             py::arg("kappa"),
-            "物种 kappa 的局域形状因子 V_loc(G)（长 ng_local_density，Hartree）可写。")
+            py::arg("writeable") = false,
+            "物种 kappa 的局域形状因子 V_loc(G)（长 ng_local_density，Hartree）只读。")
         .def(
             "core_form_factor",
-            [](py::object self, std::size_t kappa) {
+            [](py::object self, std::size_t kappa, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.forces_ready(), "core_form_factor");
                 require_bounds(kappa, context.forces_nspecies(), "kappa");
-                return complex_flat(std::move(self), context.core_form_factor(kappa));
+                return complex_flat(std::move(self), context.core_form_factor(kappa), !writeable);
             },
             py::arg("kappa"),
-            "物种 kappa 的芯形状因子（长 ng_local_density；presence=0 的物种恒为空）可写。")
+            py::arg("writeable") = false,
+            "物种 kappa 的芯形状因子（长 ng_local_density；presence=0 的物种恒为空）只读。")
 
         // ---- T3c-4b：stress 备料 + staging 视图（只 own 存储，内容由 Python 填）----
         .def(
@@ -670,139 +697,157 @@ void expose_binding(py::module_& scope) {
              "物种 kappa 的 KB 列秩（becp 列块长；Σ_κ 等于全系统 kb_rank）。")
         .def(
             "stress_g_cart",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.stress_ready(), "stress_g_cart");
                 const std::span<double> values = context.stress_g_cart();
                 return matrix_view(std::move(self), py::dtype::of<double>(), values.data(),
-                                   values.size() / 3, 3, false);
+                                   values.size() / 3, 3, !writeable);
             },
+            py::arg("writeable") = false,
             "本 rank 密度球内 G (ng_local_density, 3)（Bohr^-1），Python 填。")
         .def(
             "stress_g_squared",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.stress_ready(), "stress_g_squared");
-                return double_flat(std::move(self), context.stress_g_squared());
+                return double_flat(std::move(self), context.stress_g_squared(), !writeable);
             },
+            py::arg("writeable") = false,
             "对应 |G|^2（长 ng_local_density，Bohr^-2），Python 填。")
         .def(
             "stress_structure_factor",
-            [](py::object self, std::size_t kappa) {
+            [](py::object self, std::size_t kappa, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.stress_ready(), "stress_structure_factor");
                 require_bounds(kappa, context.stress_nspecies(), "kappa");
-                return complex_flat(std::move(self), context.stress_structure_factor(kappa));
+                return complex_flat(std::move(self), context.stress_structure_factor(kappa),
+                                    !writeable);
             },
             py::arg("kappa") = 0,
+            py::arg("writeable") = false,
             "物种 kappa 的单位权重结构因子 S_κ(G)（长 ng_local_density），Python 填"
             "（local/NLCC 项）。")
         .def(
             "stress_vxc_g",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.stress_ready(), "stress_vxc_g");
-                return complex_flat(std::move(self), context.stress_vxc_g());
+                return complex_flat(std::move(self), context.stress_vxc_g(), !writeable);
             },
+            py::arg("writeable") = false,
             "纯 V_xc(G)（长 ng_local_density），Python 用一次 FFT 填（NLCC 项自变量）。")
         .def(
             "stress_ewald_g_cart",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.stress_ready(), "stress_ewald_g_cart");
                 const std::span<double> values = context.stress_ewald_g_cart();
                 return matrix_view(std::move(self), py::dtype::of<double>(), values.data(),
-                                   values.size() / 3, 3, false);
+                                   values.size() / 3, 3, !writeable);
             },
+            py::arg("writeable") = false,
             "Ewald G 球 (capacity, 3)（Bohr^-1，前 g_count 行有效），Python 填。")
         .def(
             "stress_ewald_g_squared",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.stress_ready(), "stress_ewald_g_squared");
-                return double_flat(std::move(self), context.stress_ewald_g_squared());
+                return double_flat(std::move(self), context.stress_ewald_g_squared(), !writeable);
             },
+            py::arg("writeable") = false,
             "Ewald G 球的 |G|^2（长 capacity），Python 填。")
         .def(
             "stress_ewald_structure_factor",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.stress_ready(), "stress_ewald_structure_factor");
-                return complex_flat(std::move(self), context.stress_ewald_structure_factor());
+                return complex_flat(std::move(self), context.stress_ewald_structure_factor(),
+                                    !writeable);
             },
+            py::arg("writeable") = false,
             "电荷权重结构因子 S_Z(G)（长 capacity），Python 填。")
         .def(
             "stress_pair_vectors",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.stress_ready(), "stress_pair_vectors");
                 const std::span<double> values = context.stress_pair_vectors();
                 return matrix_view(std::move(self), py::dtype::of<double>(), values.data(),
-                                   values.size() / 3, 3, false);
+                                   values.size() / 3, 3, !writeable);
             },
+            py::arg("writeable") = false,
             "Ewald pair 矢量 R+τ_a−τ_b (pair_capacity, 3)（Bohr），Python 填。")
         .def(
             "stress_pair_distances",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.stress_ready(), "stress_pair_distances");
-                return double_flat(std::move(self), context.stress_pair_distances());
+                return double_flat(std::move(self), context.stress_pair_distances(), !writeable);
             },
+            py::arg("writeable") = false,
             "pair 距离 r（长 pair_capacity，Bohr；r → 0 自能项须排除），Python 填。")
         .def(
             "stress_pair_charge_products",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.stress_ready(), "stress_pair_charge_products");
-                return double_flat(std::move(self), context.stress_pair_charge_products());
+                return double_flat(std::move(self), context.stress_pair_charge_products(),
+                                   !writeable);
             },
+            py::arg("writeable") = false,
             "pair 电荷积 Z_a·Z_b（长 pair_capacity），Python 填。")
         .def(
             "stress_local_radial",
-            [](py::object self, std::size_t kappa) {
+            [](py::object self, std::size_t kappa, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 // wave-22/B2a：该槽随 prepare_pwproj 按 pwproj 网格定尺（与应力门解耦；
                 // S1 v_sr 构建在应力未备时也读它；禁第二张 V_loc r 表）。
                 require_ready(context.pwproj_ready(), "stress_local_radial");
                 require_bounds(kappa, context.pwproj_nspecies(), "kappa");
-                return double_flat(std::move(self), context.stress_local_radial(kappa));
+                return double_flat(std::move(self), context.stress_local_radial(kappa), !writeable);
             },
             py::arg("kappa") = 0,
+            py::arg("writeable") = false,
             "物种 kappa 的局域赝势 V_loc,κ(r)（长 nmesh_κ，Hartree；UPF 已换算），Python 填。\n"
             "wave-22/B2a：槽随 prepare_pwproj 按 pwproj 网格定尺（与应力门解耦：S1 v_sr 构建"
             "在应力未备时也可读写该槽）。")
         .def(
             "stress_core_radial",
-            [](py::object self, std::size_t kappa) {
+            [](py::object self, std::size_t kappa, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.stress_ready(), "stress_core_radial");
                 require_bounds(kappa, context.stress_nspecies(), "kappa");
-                return double_flat(std::move(self), context.stress_core_radial(kappa));
+                return double_flat(std::move(self), context.stress_core_radial(kappa), !writeable);
             },
             py::arg("kappa") = 0,
+            py::arg("writeable") = false,
             "物种 kappa 的 NLCC 芯**体**密度 ρ_c,κ(r)（长 nmesh_κ，Bohr^-3，read_upf 原样），"
             "Python 填（无芯物种整表留 0，由驱动层跳过）")
         .def(
             "stress_positions",
-            [](py::object self, std::size_t kappa) {
+            [](py::object self, std::size_t kappa, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.stress_ready(), "stress_positions");
                 require_bounds(kappa, context.stress_nspecies(), "kappa");
                 const std::span<double> values = context.stress_positions(kappa);
                 return matrix_view(std::move(self), py::dtype::of<double>(), values.data(),
-                                   values.size() / 3, 3, false);
+                                   values.size() / 3, 3, !writeable);
             },
             py::arg("kappa") = 0,
+            py::arg("writeable") = false,
             "物种 kappa 的原子子集 (natom_κ, 3)（Bohr；KB 相位的物种局部原子编号），Python 填。")
         .def(
             "stress_valence_charge",
-            [](py::object self, std::size_t kappa) {
+            [](py::object self, std::size_t kappa, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.stress_ready(), "stress_valence_charge");
                 require_bounds(kappa, context.stress_nspecies(), "kappa");
-                return double_flat(std::move(self), context.stress_valence_charge(kappa));
+                return double_flat(std::move(self), context.stress_valence_charge(kappa),
+                                   !writeable);
             },
             py::arg("kappa") = 0,
+            py::arg("writeable") = false,
             "物种 kappa 的 Z_κ 标量槽（长 1，无量纲），Python 填（局域项的长程尾巴系数）。");
 
     // ---- wave-14/25c-1：pwproj F 组（⟨G|f⟩ 投影驻留；staging 内容由 Python 非热点原语填）----
@@ -868,14 +913,15 @@ void expose_binding(py::module_& scope) {
              "物种 kappa 的投影列块长 ncol_κ。")
         .def(
             "pwproj_radial",
-            [](py::object self, std::size_t kappa) {
+            [](py::object self, std::size_t kappa, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.pwproj_ready(), "pwproj_radial");
                 require_bounds(kappa, context.pwproj_nspecies(), "kappa");
-                return double_flat(std::move(self), context.pwproj_radial(kappa));
+                return double_flat(std::move(self), context.pwproj_radial(kappa), !writeable);
             },
             py::arg("kappa") = 0,
-            "物种 kappa 的 r·f(r) 通道表（长 nchan_κ·nmesh_κ，每通道一张串联）可写；Python 自行\n"
+            py::arg("writeable") = false,
+            "物种 kappa 的 r·f(r) 通道表（长 nchan_κ·nmesh_κ，每通道一张串联）只读；Python 自行\n"
             "reshape 为 (nchan_κ, nmesh_κ)。")
         .def(
             "pwproj_angular_momenta",
@@ -897,36 +943,40 @@ void expose_binding(py::module_& scope) {
             py::arg("kappa") = 0, "物种 kappa 的逐通道 ζ（同 l 内径向函数编号，int32 只读）。")
         .def(
             "pwproj_grid_radius",
-            [](py::object self, std::size_t kappa) {
+            [](py::object self, std::size_t kappa, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.pwproj_ready(), "pwproj_grid_radius");
                 require_bounds(kappa, context.pwproj_nspecies(), "kappa");
-                return double_flat(std::move(self), context.pwproj_grid_radius(kappa));
+                return double_flat(std::move(self), context.pwproj_grid_radius(kappa), !writeable);
             },
             py::arg("kappa") = 0,
-            "物种 kappa 的径向网格 r（长 nmesh_κ，Bohr）可写（UPF 原样或 25a-i 重采样三元组）。")
+            py::arg("writeable") = false,
+            "物种 kappa 的径向网格 r（长 nmesh_κ，Bohr）只读（UPF 原样或 25a-i 重采样三元组）。")
         .def(
             "pwproj_grid_weights",
-            [](py::object self, std::size_t kappa) {
+            [](py::object self, std::size_t kappa, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.pwproj_ready(), "pwproj_grid_weights");
                 require_bounds(kappa, context.pwproj_nspecies(), "kappa");
-                return double_flat(std::move(self), context.pwproj_grid_weights(kappa));
+                return double_flat(std::move(self), context.pwproj_grid_weights(kappa), !writeable);
             },
             py::arg("kappa") = 0,
+            py::arg("writeable") = false,
             "物种 kappa 的径向积分权重（长 nmesh_κ；rab 对应 A 路线，重采样路径给节点权重×函数值）"
-            "可写。")
+            "只读。")
         .def(
             "pwproj_p",
-            [](py::object self, std::size_t ik) {
+            [](py::object self, std::size_t ik, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.pwproj_ready(), "pwproj_p");
                 require_bounds(ik, context.nk(), "ik");
                 return complex_matrix(std::move(self), context.pwproj_p(ik),
-                                      wave_count(context, ik), context.pwproj_column_total());
+                                      wave_count(context, ik), context.pwproj_column_total(),
+                                      !writeable);
             },
             py::arg("ik"),
-            "第 ik 个 k 的投影系数 P (ng_w(ik), pwproj_column_total()) complex128，可写；\n"
+            py::arg("writeable") = false,
+            "第 ik 个 k 的投影系数 P (ng_w(ik), pwproj_column_total()) complex128，只读；\n"
             "由 pwproj(ik) 覆盖写（列块按物种升序相接）。驻留视图，不搬运 G 规模数据。")
 
         // ---- wave-14/25f-2：KB 序 P 就地算的列序置换备料（消费 mapping 供表，无建表 walk）----
@@ -1057,44 +1107,49 @@ void expose_binding(py::module_& scope) {
         // ---- wave-22/B1（ADR-0064 D2）：盒自有格点五张驻留表（与 legacy 同槽生命周期）----
         .def(
             "box_grid_origin",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.boxes_ready(), "box_grid_origin");
-                return double_flat(std::move(self), context.box_grid_origin());
+                return double_flat(std::move(self), context.box_grid_origin(), !writeable);
             },
-            "盒自有格点原点 (nbox, 3) 展平（Bohr），驻留可写视图。")
+            py::arg("writeable") = false,
+            "盒自有格点原点 (nbox, 3) 展平（Bohr），驻留只读视图。")
         .def(
             "box_grid_spacing",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.boxes_ready(), "box_grid_spacing");
-                return double_flat(std::move(self), context.box_grid_spacing());
+                return double_flat(std::move(self), context.box_grid_spacing(), !writeable);
             },
-            "盒自有格点格距 (nbox, 3) 展平（Bohr），驻留可写视图。")
+            py::arg("writeable") = false,
+            "盒自有格点格距 (nbox, 3) 展平（Bohr），驻留只读视图。")
         .def(
             "box_grid_shape",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.boxes_ready(), "box_grid_shape");
-                return double_flat(std::move(self), context.box_grid_shape());
+                return double_flat(std::move(self), context.box_grid_shape(), !writeable);
             },
-            "盒自有格点尺寸 (nbox, 3) 展平（f64 精确整数语义），驻留可写视图。")
+            py::arg("writeable") = false,
+            "盒自有格点尺寸 (nbox, 3) 展平（f64 精确整数语义），驻留只读视图。")
         .def(
             "box_grid_weights",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.boxes_ready(), "box_grid_weights");
-                return double_flat(std::move(self), context.box_grid_weights());
+                return double_flat(std::move(self), context.box_grid_weights(), !writeable);
             },
-            "盒自有格点逐点求积权重（ΔV = hx·hy·hz；盒升序串联），驻留可写视图。")
+            py::arg("writeable") = false,
+            "盒自有格点逐点求积权重（ΔV = hx·hy·hz；盒升序串联），驻留只读视图。")
         .def(
             "box_grid_mask",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.boxes_ready(), "box_grid_mask");
-                return double_flat(std::move(self), context.box_grid_mask());
+                return double_flat(std::move(self), context.box_grid_mask(), !writeable);
             },
-            "盒自有格点上的 Wang mask 采样（盒升序串联），驻留可写视图。")
+            py::arg("writeable") = false,
+            "盒自有格点上的 Wang mask 采样（盒升序串联），驻留只读视图。")
         // ---- wave-22/B6a-1a（ADR-0064 D6.5）：盒→rank 划分计划驻留槽（Python 构建 + 一次下推）----
         .def(
             "prepare_box_rank_plan",
@@ -1156,7 +1211,7 @@ void expose_binding(py::module_& scope) {
                 require_ready(context.box_rank_ready(), "box_rank_ranges");
                 return double_flat(std::move(self), context.box_rank_ranges());
             },
-            "盒→rank 划分 owned 区间 (nrank, 2) 展平（f64 精确整数语义），驻留可写视图。")
+            "盒→rank 划分 owned 区间 (nrank, 2) 展平（f64 精确整数语义），驻留只读视图。")
         .def(
             "box_rank_route",
             [](py::object self) {
@@ -1164,7 +1219,7 @@ void expose_binding(py::module_& scope) {
                 require_ready(context.box_rank_ready(), "box_rank_route");
                 return double_flat(std::move(self), context.box_rank_route());
             },
-            "盒→rank 路由表 (nbox,) 每盒 owner rank（f64 精确整数语义），驻留可写视图。")
+            "盒→rank 路由表 (nbox,) 每盒 owner rank（f64 精确整数语义），驻留只读视图。")
         // ---- wave-22/B2a（ADR-0056 §11 / ADR-0064 D6.5）：S1/S2 盒缓存表（setup 期一次）----
         .def(
             "prepare_box_cache",
@@ -1262,63 +1317,70 @@ void expose_binding(py::module_& scope) {
                                "加密网格 FFT 槽本 rank 驻留工作缓冲 + plan 句柄槽字节数（未建 ⇒ 0）。")
         .def(
             "box_beta_y_uniform",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.box_cache_ready(), "box_beta_y_uniform");
-                return double_flat(std::move(self), context.box_beta_y_uniform());
+                return double_flat(std::move(self), context.box_beta_y_uniform(), !writeable);
             },
+            py::arg("writeable") = false,
             "kb β·Y 盒表（uniform，逐盒 (nrow_κ, npoint_b) 行主序相接；不折权重 w），只读视图。")
         .def(
             "box_beta_y_spherical",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.box_cache_ready(), "box_beta_y_spherical");
-                return double_flat(std::move(self), context.box_beta_y_spherical());
+                return double_flat(std::move(self), context.box_beta_y_spherical(), !writeable);
             },
+            py::arg("writeable") = false,
             "kb β·Y 球格点表（逐物种 (nrow_κ, npoint_sph_κ) 行主序相接；未 setup 球格点 ⇒ 空），只读视图。")
         .def(
             "box_short_values",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.box_cache_ready(), "box_short_values");
-                return double_flat(std::move(self), context.box_short_values());
+                return double_flat(std::move(self), context.box_short_values(), !writeable);
             },
+            py::arg("writeable") = false,
             "v_sr 盒表（(Σnb,)，v_sr 样条在盒点半径求值；r > rc 严格 0），只读视图。")
         .def(
             "box_upload_weights",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.box_cache_ready(), "box_upload_weights");
-                return double_flat(std::move(self), context.box_upload_weights());
+                return double_flat(std::move(self), context.box_upload_weights(), !writeable);
             },
+            py::arg("writeable") = false,
             "上盒 stencil 权（(Σnb·64,)，每点 64 项；列序见 build_interpolation_stencil），只读视图。")
         .def(
             "box_upload_offsets",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.box_cache_ready(), "box_upload_offsets");
-                return double_flat(std::move(self), context.box_upload_offsets());
+                return double_flat(std::move(self), context.box_upload_offsets(), !writeable);
             },
+            py::arg("writeable") = false,
             "上盒 stencil 节点偏移（(Σnb·64,) f64 精确整数语义 = W2 pad+wrap 表 C-order 偏移），只读视图。")
         // ---- wave-22/B5a-sph（ADR-0064 D6.5）：球格点 stencil S2 表（kb box_spherical 上盒）----
         .def(
             "spherical_upload_weights",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.box_cache_ready(), "spherical_upload_weights");
-                return double_flat(std::move(self), context.spherical_upload_weights());
+                return double_flat(std::move(self), context.spherical_upload_weights(), !writeable);
             },
+            py::arg("writeable") = false,
             "球格点 stencil 权（(S·64,)，S = Σ_b npoint_sph_{κ(b)}；每点 64 项；列序同 "
-            "build_interpolation_stencil），只读视图（可写零拷贝视图用于数据面写回）。")
+            "build_interpolation_stencil），只读视图（数据面写回走 push_*；内部写句柄经 writeable=True）。")
         .def(
             "spherical_upload_offsets",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.box_cache_ready(), "spherical_upload_offsets");
-                return double_flat(std::move(self), context.spherical_upload_offsets());
+                return double_flat(std::move(self), context.spherical_upload_offsets(), !writeable);
             },
+            py::arg("writeable") = false,
             "球格点 stencil 节点偏移（(S·64,) f64 精确整数语义 = W2 pad+wrap 表 C-order 偏移），"
-            "只读视图（可写零拷贝视图用于数据面写回）。")
+            "只读视图（数据面写回走 push_*；内部写句柄经 writeable=True）。")
         .def_property_readonly("spherical_stencil_points",
                                &CpuCalculationContext::spherical_stencil_points,
                                "球格点 stencil 点数 S（= Σ_b npoint_sph_{κ(b)}；未 setup 球格点 ⇒ 0）。")
@@ -1386,20 +1448,22 @@ void expose_binding(py::module_& scope) {
                                "prepare_box_spherical 是否已完成（球格点求积表槽就绪位）。")
         .def(
             "box_spherical_points",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.box_spherical_ready(), "box_spherical_points");
-                return double_flat(std::move(self), context.box_spherical_points());
+                return double_flat(std::move(self), context.box_spherical_points(), !writeable);
             },
-            "球格点相对偏移表 (npoint_sph, 3) 展平（物种升序串联），驻留可写视图。")
+            py::arg("writeable") = false,
+            "球格点相对偏移表 (npoint_sph, 3) 展平（物种升序串联），驻留只读视图。")
         .def(
             "box_spherical_weights",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.box_spherical_ready(), "box_spherical_weights");
-                return double_flat(std::move(self), context.box_spherical_weights());
+                return double_flat(std::move(self), context.box_spherical_weights(), !writeable);
             },
-            "球格点求积权重（含 r^2 体积元与 Jacobian；物种升序串联），驻留可写视图。")
+            py::arg("writeable") = false,
+            "球格点求积权重（含 r^2 体积元与 Jacobian；物种升序串联），驻留只读视图。")
         // ---- wave-22/B2b（ADR-0064 D6.4/D6.5）：psinkr 惰性驻留块 + vloc_lr_g setup 驻留槽 ----
         .def(
             "ensure_psinkr",
@@ -1470,11 +1534,12 @@ void expose_binding(py::module_& scope) {
                                "盒路径自行 iFFT 累计计数（单调；wave-22/B6b-2 共享计量硬门）。")
         .def(
             "psinkr",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.psinkr_ready(), "psinkr");
-                return complex_flat(std::move(self), context.psinkr());
+                return complex_flat(std::move(self), context.psinkr(), !writeable);
             },
+            py::arg("writeable") = false,
             "psinkr 实空间 ψ 视图（density slab 布局，一维 complex128，零拷贝驻留视图）。")
         .def(
             "prepare_vloc_lr",
@@ -1501,12 +1566,13 @@ void expose_binding(py::module_& scope) {
                                "vloc_lr_g 累计构建计数（单调；同值不重算计量）。")
         .def(
             "vloc_lr_g",
-            [](py::object self) {
+            [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
                 require_ready(context.vloc_lr_ready(), "vloc_lr_g");
-                return complex_flat(std::move(self), context.vloc_lr_g());
+                return complex_flat(std::move(self), context.vloc_lr_g(), !writeable);
             },
-            "长程局域势 G 表（density 倒空间行序，一维 complex128，零拷贝驻留可写视图）。");
+            py::arg("writeable") = false,
+            "长程局域势 G 表（density 倒空间行序，一维 complex128，零拷贝驻留只读视图）。");
 
     // ---- wave-22/B3（ADR-0064 D6.3/D6.5）：盒局域 FFT / NUFFT 驻留句柄 + act 原语 ----
     wrapper

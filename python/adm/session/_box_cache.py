@@ -23,11 +23,13 @@ v_sr 盒表、上盒 stencil 64 权/偏移、**球格点 stencil 64 权/偏移**
   ``s2_key`` 组成不改（C1 act 缓存键不变），球表自身按 C++ 内容键裁决。
 - **mask 盒采样**不新建表：消费 B1 ``box_grid_mask``（已自有格点采样，禁重建）。
 
-**失效（D10 无布尔 stale 旗标）**：消费入口（``require_box_cache`` / 描述符 / 表访问器）
-先过 B1 ``require_boxes``（positions / 格点声明指纹不符 ⇒ ``RuntimeError`` 指路
-``allocate_boxes``），再比对缓存描述符的格点声明指纹与盒几何表指纹（agent 经
-``push_box_grid_*`` 改写几何后不符 ⇒ ``RuntimeError`` 指路重跑 ``allocate_boxes`` +
-``init_box_cache``；同值写回不改指纹不误报）。
+**失效（D10 无布尔 stale 旗标；wave-23/C6b 事件化）**：消费入口（``require_box_cache`` /
+描述符 / 表访问器）先过 B1 ``require_boxes``（positions 内容指纹 / 格点声明版本不符 ⇒
+``RuntimeError`` 指路 ``allocate_boxes``），再比对缓存描述符的格点声明指纹字符串（O(1)）、
+盒几何写点版本（``box_geometry_version``；agent 经 ``push_box_grid_*`` 改写 origin/spacing/shape
+⇒ 不符 ⇒ ``RuntimeError`` 指路 ``allocate_boxes`` + ``init_box_cache``）与球格点写点版本
+（``sphere_version``；直改球点/权后消费显式报错，闭 I11 风险 1.1 盲区；不入 s2_key/C1 键）。
+版本槽/描述符缺版本（未接线/旧描述符代/已作废）⇒ D3 内容哈希/内容比对回退；同值写回不误报。
 
 **复核口径（ADR-0056 §9）**：默认路径 + setup 一次性下推既定例外（§3.1）：发起者 = setup 链
 （``init_box_cache``，须在 ``allocate_boxes`` + ``init_pwproj_tables`` 之后）；S1/S2 大数组唯一
@@ -338,7 +340,11 @@ def init_box_cache(session: object, species_bag: Sequence[object]) -> None:
     """
     from ._guard import require_pwproj_a_route  # noqa: PLC0415（守卫措辞 + A 路线 pin）
     from ._boxes import require_boxes  # noqa: PLC0415
-    from ._boxes.geometry import mask_radial_table  # noqa: PLC0415（唯一 mask 径向 mesh 约定）
+    from ._boxes.geometry import (  # noqa: PLC0415（唯一 mask 径向 mesh 约定 + 写点版本读取）
+        box_geometry_version_of,
+        mask_radial_table,
+        sphere_version_of,
+    )
     from ._pwproj import species_meta  # noqa: PLC0415
 
     owner = _owner(session)
@@ -429,6 +435,9 @@ def init_box_cache(session: object, species_bag: Sequence[object]) -> None:
         session, descriptor, species_bag, int(nspecies), box_species, s1_key, s2_key,
         geometry_key, spherical_offsets, spline_count, table_count, refine, node_aligned,
     )
+    # wave-23/C6b：描述符记几何/球格点写点版本现值（消费守卫 O(1) 比对；不入 s2_key/C1 键）。
+    descriptor_store["box_geometry_version"] = box_geometry_version_of(owner)
+    descriptor_store["sphere_version"] = sphere_version_of(owner)
     setattr(owner, _DESCRIPTOR_ATTR, descriptor_store)
 
 
@@ -550,12 +559,17 @@ def _build_descriptor(
 def require_box_cache(session: object) -> dict[str, object]:
     """盒缓存表消费守卫（描述符与表访问器共用；无布尔 stale 旗标）。
 
-    顺序：B1 ``require_boxes``（positions / 格点声明指纹不符 ⇒ ``RuntimeError`` 指路
+    顺序：B1 ``require_boxes``（positions 内容指纹 / 格点声明版本不符 ⇒ ``RuntimeError`` 指路
     ``allocate_boxes``）→ 缓存就绪位（缺 ⇒ 指路 ``init_box_cache``）→ 缓存描述符的格点声明
-    指纹与盒几何表指纹比对（agent 改写几何后不符 ⇒ 指路重跑 ``allocate_boxes`` +
-    ``init_box_cache``；同值写回不误报）。
+    指纹字符串比对（O(1)）→ 盒几何写点版本（``box_geometry_version``；缺版本 ⇒ D3 内容哈希
+    回退）→ 球格点写点版本（``sphere_version``；直改球点/权后消费显式报错，缺版本 ⇒ D3 内容
+    回退）。版本槽/描述符有效期与就绪位同位（setup/clean 作废）。
     """
     from ._boxes import require_boxes  # noqa: PLC0415
+    from ._boxes.residency import (  # noqa: PLC0415（几何/球格点守卫维）
+        _require_cached_box_geometry,
+        _require_cached_box_sphere,
+    )
 
     owner = _owner(session)
     if _track(owner) == "gpu":
@@ -572,11 +586,8 @@ def require_box_cache(session: object) -> dict[str, object]:
             "盒缓存表的格点声明指纹与当前盒几何不符（positions/rc/eta/refine/margin/网格已变）："
             "请重新调 allocate_boxes(...) + init_box_cache(species_bag)（禁静默重建/陈旧缓存消费）"
         )
-    if int(stored.get("box_geometry_fingerprint", 0)) != _geometry_key(session):
-        raise RuntimeError(
-            "盒几何表（box_grid_origin/spacing/shape）被改写且与盒缓存表不符：请重新调 "
-            "allocate_boxes(...) + init_box_cache(species_bag)（禁静默消费过期缓存）"
-        )
+    _require_cached_box_geometry(session, owner, stored)
+    _require_cached_box_sphere(session, owner, stored, boxes)
     return stored
 
 
@@ -622,9 +633,11 @@ def _write_cache_array(session: object, field: str, values: object) -> NDArray[n
     owner = _owner(session)
     array = np.asarray(values, dtype=np.float64)
     if _track(owner) == "threads":
-        view = getattr(owner._context, field)()  # type: ignore[attr-defined]
+        # 内部写句柄：pybind writeable=True（ADR-0072 D5：对外访问器恒只读，写经 push）。
+        view = getattr(owner._context, field)(writeable=True)  # type: ignore[attr-defined]
         flat = np.asarray(view, dtype=np.float64).reshape(-1)
         flat[...] = array.reshape(-1)
+        flat.setflags(write=False)
         return flat
     payload = array.reshape(-1)
     owner._write(field, None, payload)  # type: ignore[attr-defined]
@@ -690,7 +703,7 @@ class BoxCacheOps:
         return _read_cache_array(self, _FIELDS["spherical_upload_offsets"])
 
     def push_box_beta_y_uniform(self, values: object) -> NDArray[np.float64]:
-        """写 ``box_beta_y_uniform``（agent 显式数据访问；返回值 = 本次写入的数组/视图）。"""
+        """写 ``box_beta_y_uniform``（agent 显式数据访问；返回值 = 本次写入的只读视图/数组）。"""
         return _write_cache_array(self, _FIELDS["beta_y_uniform"], values)
 
     def push_box_beta_y_spherical(self, values: object) -> NDArray[np.float64]:

@@ -83,7 +83,7 @@ def staged(si_pseudopotential, si_basis):
     wfc = np.asarray(session.wfc(0)).copy()
     rho_full = density_from_wfc(session, 0)
     session.rho_from_wfc(0, session.wfc(0), SI_OCCUPATION)
-    session.hpsi(0, session.wfc(0), session.hpsi_apply(0))
+    session.hpsi(0, session.wfc(0), None)
     hpsi_applied = np.asarray(session.hpsi_apply(0)).copy()
     rr_result = session.rayleigh_ritz(0, SI_NBAND)
     front_after_rr = np.asarray(session.wfc(0)).copy()
@@ -203,9 +203,9 @@ def test_eigensolve_non_ok_keeps_front() -> None:
     session.allocate_kb(SI_ANGULAR, 2)
     session.allocate_rho()
     session.allocate_potential()
-    session.potential_grid_field()[:] = 0.0
+    session.potential_grid()
     write_initial_guess(session, 0)
-    session.kb_p(0)[:] = 0.0
+    session._impl._context.kb_p(0, writeable=True)[:] = 0.0
     session._impl._context.push_kb_c_block(0, np.zeros(session.kb_rank * session.kb_rank))
     front_before = session.wfc(0)
     status, _converged, _niter = session.eigensolve(
@@ -217,7 +217,7 @@ def test_eigensolve_non_ok_keeps_front() -> None:
 
 def test_hpsi_matches_oracle(staged) -> None:
     session = staged["session"]
-    session.hpsi(0, session.wfc(0), session.hpsi_apply(0))
+    session.hpsi(0, session.wfc(0), None)
     got = np.asarray(session.hpsi_apply(0)).copy()
     reference = hpsi_reference(
         session, staged["basis"], 0, np.asarray(session.wfc(0)), staged["staging"]["potential_g"]
@@ -256,13 +256,13 @@ def test_fft_roundtrip_matches_oracle(staged) -> None:
     basis = staged["basis"]
     rows = density_rows(session)
     g_rows = density_g_rows(session)
-    session.rho_complex()[:] = session.rho_grid()
-    session.grid_to_g(session.rho_complex(), session.rho_g())
+    session.push_rho_complex(session.rho_grid())
+    session.grid_to_g(None, None)
     rho_grid_full = scatter_rows(session.rho_grid(), rows, basis["npt"])
     reference_g = fft_grid_to_g(rho_grid_full, basis["grid_shape"])
     assert np.allclose(gather_rows(session.rho_g(), g_rows), reference_g, rtol=HOUSE_RTOL, atol=1e-14)
 
-    session.g_to_grid(session.rho_g(), session.rho_complex())
+    session.g_to_grid(None, None)
     assert np.allclose(session.rho_complex(), session.rho_grid(), rtol=HOUSE_RTOL, atol=1e-13)
 
 
@@ -326,7 +326,7 @@ def test_non_gamma_sphere_and_hpsi(non_gamma) -> None:
     assert non_gamma["status_1"] == _core.binding.DavidsonStatus.OK
 
     wfc = np.asarray(session.wfc(1)).copy()
-    session.hpsi(1, wfc, session.hpsi_apply(1))
+    session.hpsi(1, wfc, None)
     reference = hpsi_reference(session, basis, 1, wfc, non_gamma["staging"]["potential_g"])
     assert np.allclose(np.asarray(session.hpsi_apply(1)), reference, rtol=HOUSE_RTOL, atol=1e-14)
 

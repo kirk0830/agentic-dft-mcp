@@ -297,7 +297,7 @@ def _run_manual_loop(config: dict) -> dict:
                 break
             rho_grid, history = mix_rho(rho_new, rho_grid, history, "pulay", 0.4, 8)
 
-        session.rho_grid()[:] = gather_rows(rho_new, density_rows(session))
+        session.push_rho_grid(gather_rows(rho_new, density_rows(session)))
         # 与 ``_reference._alpha`` 同规则（ADR-0030 A2）：``forces_cutoff_rho_hartree`` 已是
         # 密度截断（输入制备层施加过一次 NCPP 4×），故 g_max 只取 √(2·cutoff_ρ)，禁再乘 4。
         alpha = _select_alpha(

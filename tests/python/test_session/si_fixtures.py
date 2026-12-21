@@ -127,8 +127,8 @@ def init_gplusk_ekin_kb(session, basis, pseudopotential, k_cart=SI_K_CART):
         triples = np.asarray(map_wave.g_miller_index).reshape(-1, 3)
         g_cart = triples @ reciprocal + np.asarray(k_cart, dtype=np.float64)[ik]
         kinetic = 0.5 * np.einsum("ij,ij->i", g_cart, g_cart)
-        session.kinetic(ik)[:] = kinetic
-        session.g_shifted(ik)[:] = g_cart
+        session.push_kinetic(ik, kinetic)
+        session.push_g_shifted(ik, g_cart)
         projectors, coupling = calc_kb_factorization(
             pseudopotential["nonlocal"]["beta"],
             pseudopotential["nonlocal"]["dij"],
@@ -137,7 +137,8 @@ def init_gplusk_ekin_kb(session, basis, pseudopotential, k_cart=SI_K_CART):
             pseudopotential["mesh"]["r"],
             pseudopotential["mesh"]["rab"],
         )
-        session.kb_p(ik)[:] = projectors
+        # 无公开 push_kb_p（kb_p 由驻留算 P 内核写）⇒ 夹具经 context 内部写句柄供数。
+        session._impl._context.kb_p(ik, writeable=True)[:] = projectors
         session._impl._context.push_kb_c_block(0, np.asarray(coupling, dtype=np.float64).reshape(-1))
         rows_per_k.append(kinetic)
     return rows_per_k
@@ -175,9 +176,9 @@ def potential_staging(session, basis, rho_full, pseudopotential, core_full=None)
     )
     rho_for_vxc = np.asarray(rho_full) if core_full is None else np.asarray(rho_full) + core_full
     _exc_full, vxc_full = calc_exc_vxc_lda_pz(np.asarray(rho_for_vxc))
-    session.vh_g()[:] = gather_rows(vh_full, g_rows)
-    session.vloc_g()[:] = gather_rows(vloc_full, g_rows)
-    session.vxc_grid()[:] = gather_rows(vxc_full, real_rows)
+    session.push_vh_g(gather_rows(vh_full, g_rows))
+    session.push_vloc_g(gather_rows(vloc_full, g_rows))
+    session.push_vxc_grid(gather_rows(vxc_full, real_rows))
     session.potential_grid()
     potential_g = vh_full + fft_grid_to_g(np.asarray(vxc_full), grid_shape) + vloc_full
     return {
@@ -211,8 +212,8 @@ def fill_forces_staging(session, basis, pseudopotential):
     has_nlcc = pseudopotential["nlcc"] is not None
     g_rows = density_g_rows(session)
     unit_structure_factor = np.ones(basis["npt"], dtype=np.complex128)
-    session.positions()[:] = SI_POSITIONS_BOHR
-    session.charges()[:] = z_valence
+    session.push_positions(np.asarray(SI_POSITIONS_BOHR, dtype=np.float64))
+    session.push_charges(np.full(SI_POSITIONS_BOHR.shape[0], z_valence, dtype=np.float64))
     betas = pseudopotential["nonlocal"]["beta"]
     vloc_form_factor = calc_vloc(
         np.asarray(basis["g_cart"]),
@@ -223,7 +224,7 @@ def fill_forces_staging(session, basis, pseudopotential):
         float(session.volume),
         z_valence,
     )
-    session.vloc_form_factor(0)[:] = gather_rows(vloc_form_factor, g_rows)
+    session.push_vloc_form_factor(0, gather_rows(vloc_form_factor, g_rows))
     core_form_factor = None
     if has_nlcc:
         core_form_factor = calc_rho_from_core(
@@ -234,7 +235,7 @@ def fill_forces_staging(session, basis, pseudopotential):
             np.asarray(pseudopotential["nlcc"], dtype=np.float64),
             float(session.volume),
         )
-        session.core_form_factor(0)[:] = gather_rows(core_form_factor, g_rows)
+        session.push_core_form_factor(0, gather_rows(core_form_factor, g_rows))
     return {
         "presence": np.array([1 if has_nlcc else 0], dtype=np.uint8),
         "charges": np.full(SI_POSITIONS_BOHR.shape[0], z_valence),
@@ -246,11 +247,11 @@ def fill_forces_staging(session, basis, pseudopotential):
 
 def write_initial_guess(session, ik, nband=SI_NBAND):
     """首代初猜（镜像 Python `_calc_initial_guess`）：最低 kinetic 的 nband 个本地行取单位矢。"""
-    front = session.wfc(ik)
-    front[:] = 0.0
+    front = np.zeros_like(np.asarray(session.wfc(ik)))
     kinetic = np.asarray(session.kinetic(ik))
     picks = np.argsort(kinetic, kind="stable")[:nband]
     front[np.arange(picks.size), picks] = 1.0 + 0.0j
+    session.push_wfc(ik, front)
 
 
 def hpsi_reference(session, basis, ik, coefficients, potential_g):

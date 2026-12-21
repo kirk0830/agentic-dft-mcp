@@ -37,7 +37,8 @@ from adm.scf.planewave import fft_grid_to_g
 from ._expression_box import kb_box_spherical, kb_box_uniform, vloc_lr_reciprocal, vloc_sr_box
 from ._expression_custom import CUSTOM_KIND
 from ._kb_blocks import kb_c_block_layout
-from ._layout import _act_cache_of, density_g_rows, density_rows, scatter_rows, wave_rows
+from ._layout import density_g_rows, density_rows, scatter_rows, wave_rows
+from ._potential_group import potential_group_key, potential_group_lookup, potential_group_store
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -365,13 +366,14 @@ def _combine_summed(
 ) -> NDArray[np.complex128]:
     """势组：各项 G 空间系数按项序左结合求和后单次 FFT 往返（默认融合快路径同理）。
 
-    带不变量外提（wave-23/C1，I5b F3）：势组操作数都是驻留场（与 batch 无关），故
-    ``total_g`` 与 ``V(r)=FFT⁻¹[total_g]`` 在**同一 act 内**只算一次、各带复用（act 缓存由
-    ``compose_hpsi`` 建立，退出即释放；逐位不变，求和序与 FFT 原语不变）。
+    势表示寿命槽（wave-23/C7，ADR-0074）：势组操作数都是驻留场（与 batch/k 无关），故
+    ``total_g`` 与 ``V(r)=FFT⁻¹[total_g]`` 的不变周期是**势版本**——住 **Python impl 会话级槽**
+    （:mod:`adm.session._potential_group`，取代旧 C1 act 缓存路径），键 = ``(kinds, strategies,
+    potential_version)``（**去 ik 单份**）；键 mismatch 即删旧重建，超预算拒绝缓存/降级。
+    逐位不变（求和序与 FFT 原语不变）；trial ψ 的每带往返不在缓存范围（仍每带做）。
     """
-    cache = _act_cache_of(session)
-    key = ("potential_group", int(ik), tuple(kinds), tuple(strategies))
-    entry = None if cache is None else cache.get(key)
+    key = potential_group_key(session, ik, kinds, strategies)
+    entry = potential_group_lookup(session, key)
     if entry is not None:
         total_g, potential_grid = entry["total_g"], entry["potential_grid"]
     else:
@@ -380,8 +382,7 @@ def _combine_summed(
             values = _apply_of(kind, strategy)(session, ik, batch, grid_shape, npt, sphere_index)
             total_g = values if total_g is None else total_g + values
         potential_grid = hpsi_potential_grid(total_g, grid_shape)
-        if cache is not None:
-            cache[key] = {"total_g": total_g, "potential_grid": potential_grid}
+        potential_group_store(session, key, total_g, potential_grid, npt)
     return np.asarray(
         hpsi_potential_from_grid(batch, potential_grid, sphere_index, grid_shape),
         dtype=np.complex128,

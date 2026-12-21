@@ -86,7 +86,7 @@ def _session(upf: dict, refine: int = 1, set_g: bool = False, natom: int = 1) ->
     if set_g:
         triples = np.asarray(session.map_wave(0).g_miller_index, dtype=np.int64).reshape(-1, 3)
         reciprocal = 2.0 * np.pi * np.linalg.inv(np.eye(3) * LATTICE).T
-        session.g_shifted(0)[:] = triples @ reciprocal
+        session.push_g_shifted(0, triples @ reciprocal)
     return session
 
 
@@ -427,6 +427,9 @@ def test_route_and_commensurability_rejections(si_upf: dict) -> None:
         nufft = upload_wave_to_boxes(one, 0, batch, route="box_nufft")
         assert nufft.shape == (1, int(one.boxes_descriptor()["grid_npoint"]))
         one.push_box_grid_spacing(original_spacing)
+        # wave-23/C6b（几何守卫事件化）：写点版本单调——改值再写回仍是两次写事件，须重
+        # init_box_cache 记录新版本（旧内容哈希 ABA 容忍语义已退役）。
+        init_box_cache(one, [si_upf])
         assert upload_wave_to_boxes(one, 0, batch, route="grid_gather").shape[0] == 1
     finally:
         one.close()
@@ -443,7 +446,7 @@ def test_route_and_commensurability_rejections(si_upf: dict) -> None:
     mixed = _session(si_upf, refine=1, natom=2)
     try:
         step = LATTICE / 9.0
-        spacing = np.asarray(mixed.box_grid_spacing(), dtype=np.float64).reshape(-1, 3)
+        spacing = np.array(mixed.box_grid_spacing(), dtype=np.float64, copy=True).reshape(-1, 3)
         spacing[1] = spacing[0] * 0.5  # 第二盒 s=2 → 混合 s
         mixed.push_box_grid_spacing(spacing)
         with pytest.raises(ValueError, match="公度加密倍数"):

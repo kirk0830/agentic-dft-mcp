@@ -81,10 +81,10 @@ def measure_fft_kernel(
         )
         session.allocate_rho()
         session.allocate_potential()
+        session.push_rho_complex(np.ones_like(np.asarray(session.rho_complex())))
+        session.push_rho_g(np.ones_like(np.asarray(session.rho_g())))
         rho_complex = session.rho_complex()
         rho_g = session.rho_g()
-        rho_complex[:] = 1.0
-        rho_g[:] = 1.0
         npt = int(np.asarray(rho_complex).size)
         grid_shape = (int(session.ngrid_x), int(session.ngrid_y), int(session.ngrid_z))
         numpy_grid = np.ones(npt, dtype=np.complex128)

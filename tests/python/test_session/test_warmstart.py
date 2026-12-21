@@ -116,7 +116,7 @@ def warm_setup(si_pseudopotential, si_basis, si_scf):
 def invariant_front(warm_setup):
     """把最低 ``nband`` 个稠密本征矢写成 ``wfc(0)``（数值不变子空间）。"""
     session = warm_setup["session"]
-    session.wfc(0)[:] = warm_setup["dense_evecs"][:, :SI_NBAND].T
+    session.push_wfc(0, warm_setup["dense_evecs"][:, :SI_NBAND].T)
     return warm_setup
 
 
@@ -127,7 +127,7 @@ def perturbed_front(warm_setup):
     rng = np.random.default_rng(20261209)
     front = warm_setup["dense_evecs"][:, :SI_NBAND].T.copy()
     noise = rng.standard_normal(front.shape) * PERTURBATION_SCALE
-    session.wfc(0)[:] = _orthonormalize(front + noise)
+    session.push_wfc(0, _orthonormalize(front + noise))
     return warm_setup
 
 
@@ -140,7 +140,7 @@ def test_threshold_reuses_kernel_constants() -> None:
 def test_init_wfc_writes_lowest_kinetic_unit_vectors(warm_setup) -> None:
     """首代起点 = ``|G+k|²/2`` 最低的 ``nband`` 个单位矢（kernel 公式、确定性、正交归一）。"""
     session = warm_setup["session"]
-    session.wfc(0)[:] = 0.0
+    session.push_wfc(0, np.zeros_like(np.asarray(session.wfc(0))))
     init_wfc(session, 0, SI_NBAND)
     front = np.asarray(session.wfc(0))
     picks = np.argsort(np.asarray(session.kinetic(0)), kind="stable")[:SI_NBAND]
@@ -153,7 +153,7 @@ def test_init_wfc_writes_lowest_kinetic_unit_vectors(warm_setup) -> None:
 def test_empty_front_is_rejected(invariant_front) -> None:
     """全零 ``wfc`` 是编排错误（没 seed），须给出可操作的 ValueError。"""
     session = invariant_front["session"]
-    session.wfc(0)[:] = 0.0
+    session.push_wfc(0, np.zeros_like(np.asarray(session.wfc(0))))
     with pytest.raises(ValueError, match="init_wfc"):
         _calc_guarded_residual(session, 0, SI_NBAND)
 

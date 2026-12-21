@@ -29,12 +29,35 @@ if TYPE_CHECKING:
 
 __all__ = [
     "box_fields",
+    "box_geometry_version_of",
+    "bump_box_geometry_version",
+    "bump_declaration_version",
+    "bump_positions_version",
+    "bump_sphere_version",
+    "declaration_version_of",
     "grid_declaration_fingerprint",
     "positions_fingerprint",
+    "positions_version_of",
+    "reset_box_versions",
+    "reset_positions_version",
+    "sphere_version_of",
 ]
 
 #: mask 径向网格点数（build_mask 推荐 M=200；每物种一张径向表，setup 一次）。
 _MASK_RADIAL_POINTS = 200
+
+#: 会话实现对象上的 positions 版本槽名（进程内小 dict；沿 ``_wfc_versions`` 先例，零大数组）。
+_POSITIONS_VERSION_ATTR = "_positions_version"
+
+#: 会话实现对象上的盒守卫三计数器槽名（process-wide 小 dict；沿 ``_positions_version`` 先例）。
+#: ``setup`` / ``clean`` 作废（与盒就绪位同位）；``allocate_forces`` / ``allocate_potential``
+#: **不**作废（不改其内容，且盒就绪位不在这两点重置 ⇒ 无 ABA 先拦，wave-23/C6b §0.1）。
+_BOX_VERSION_ATTR = "_box_versions"
+
+#: 入 ``box_geometry_version`` 计数的盒几何三表（weights/mask 是活表不入计数不守卫，C2 语义）。
+_GEOMETRY_VERSION_FIELDS: frozenset[str] = frozenset(
+    {"box_grid_origin", "box_grid_spacing", "box_grid_shape"}
+)
 
 #: ``s``（盒网格加密档 ``box_refine_by_species``）在接口面的精度旋钮标注（ADR-0067 D2/D4）。
 #: 明示：代数收敛、永远到不了 1e-14（非机器精度）、不是速度旋钮；s=3 未实测。
@@ -83,6 +106,11 @@ _VECTOR_FIELDS: frozenset[str] = frozenset(
 _SPHERICAL_POINT_FIELD = "box_spherical_points"
 _SPHERICAL_WEIGHT_FIELD = "box_spherical_weights"
 
+#: 入 ``sphere_version`` 计数的球格点两表（闭 I11 风险 1.1 盲区；不入 s2_key/C1 键）。
+_SPHERICAL_VERSION_FIELDS: frozenset[str] = frozenset(
+    {_SPHERICAL_POINT_FIELD, _SPHERICAL_WEIGHT_FIELD}
+)
+
 
 def box_fields() -> dict[str, str]:
     """descriptor 的 ``fields`` 总表（盒自有格点五场；插入序稳定）。"""
@@ -101,6 +129,92 @@ def _array_fingerprint(values: object) -> str:
 def positions_fingerprint(positions: object) -> str:
     """positions 指纹：sha256(shape 字符串 + float64 C 连续字节)（精确、跨轨一致）。"""
     return _array_fingerprint(positions)
+
+
+def positions_version_of(owner: object) -> int | None:
+    """当前 positions 版本号（``None`` = 槽未接线/已作废 ⇒ 消费侧走既有内容哈希回退，ADR-0072 D3）。
+
+    进程内单调标量（住 owner 实现对象小 dict，沿 ``_wfc_versions`` 先例）；写点 = ``push_positions``
+    内容变化才 bump，作废点 = ``setup`` / ``clean`` / ``allocate_forces``（与 ``_positions_snapshot``
+    同位）。只增小元数据，零新大数组、零寿命延长。
+    """
+    versions = getattr(owner, _POSITIONS_VERSION_ATTR, None)
+    if not isinstance(versions, dict):
+        return None
+    value = versions.get("positions")
+    return None if value is None else int(value)
+
+
+def bump_positions_version(owner: object) -> None:
+    """``positions`` 写点内容变化事件 ⇒ 版本递增（调用方先与内容快照逐位比对，同值不调）。"""
+    versions = getattr(owner, _POSITIONS_VERSION_ATTR, None)
+    if not isinstance(versions, dict):
+        versions = {}
+        setattr(owner, _POSITIONS_VERSION_ATTR, versions)
+    versions["positions"] = int(versions.get("positions", 0)) + 1
+
+
+def reset_positions_version(owner: object) -> None:
+    """``setup`` / ``clean`` / ``allocate_forces``：版本槽作废（``None``，回退分支承接）。"""
+    setattr(owner, _POSITIONS_VERSION_ATTR, None)
+
+
+def _box_version(owner: object, key: str) -> int | None:
+    versions = getattr(owner, _BOX_VERSION_ATTR, None)
+    if not isinstance(versions, dict):
+        return None
+    value = versions.get(key)
+    return None if value is None else int(value)
+
+
+def _bump_box_version(owner: object, key: str) -> None:
+    versions = getattr(owner, _BOX_VERSION_ATTR, None)
+    if not isinstance(versions, dict):
+        versions = {}
+        setattr(owner, _BOX_VERSION_ATTR, versions)
+    versions[key] = int(versions.get(key, 0)) + 1
+
+
+def declaration_version_of(owner: object) -> int | None:
+    """盒几何声明版本（``None`` = 槽未接线/已作废 ⇒ 守卫走 D3 内容哈希回退）。
+
+    写点 = ``allocate_boxes`` 完整重建路径（``_store_descriptor``）；同值短路不 bump；
+    作废点 = ``setup`` / ``clean``（与 ``boxes_ready`` 同位 ⇒ 就绪位先拦 ABA）。
+    """
+    return _box_version(owner, "declaration")
+
+
+def bump_declaration_version(owner: object) -> None:
+    """``allocate_boxes`` 完整重建 ⇒ 声明版本递增（调用方随后把现值记入描述符）。"""
+    _bump_box_version(owner, "declaration")
+
+
+def box_geometry_version_of(owner: object) -> int | None:
+    """盒几何表版本（origin/spacing/shape 三维；``None`` ⇒ 守卫走 D3 内容哈希回退）。"""
+    return _box_version(owner, "box_geometry")
+
+
+def bump_box_geometry_version(owner: object) -> None:
+    """盒几何三表内容变化 / ``allocate_boxes`` 重建 ⇒ 几何版本递增。"""
+    _bump_box_version(owner, "box_geometry")
+
+
+def sphere_version_of(owner: object) -> int | None:
+    """球格点两表版本（points/weights；``None`` ⇒ 球守卫走 D3 内容回退）。"""
+    return _box_version(owner, "sphere")
+
+
+def bump_sphere_version(owner: object) -> None:
+    """球格点两表内容变化 / 球表下推 ⇒ 球版本递增（不入 s2_key/C1 键）。"""
+    _bump_box_version(owner, "sphere")
+
+
+def reset_box_versions(owner: object) -> None:
+    """``setup`` / ``clean``：三计数器槽作废（``None``，回退分支承接；与盒就绪位同位）。
+
+    ``allocate_forces`` / ``allocate_potential`` **不**调用本函数（不触动盒几何/球表/声明表）。
+    """
+    setattr(owner, _BOX_VERSION_ATTR, None)
 
 
 def grid_declaration_fingerprint(

@@ -91,6 +91,31 @@ def test_accessors_refetch_and_client_copy_does_not_leak() -> None:
         assert_bitwise("客户端改写后重取", session.rho_grid(), baseline)
 
 
+def test_client_snapshots_remain_writable_and_write_points_recorded() -> None:
+    """C5：MPI 快照是 caller-owned 副本（可写保留）；vloc_g/positions 写点记录仍生效。"""
+    from adm.session._vloc_lr import complex_fingerprint  # noqa: PLC0415
+
+    with mpi_session(1) as session:
+        prepare_si_session(session)
+        snapshot = session.rho_grid()
+        assert snapshot.flags.writeable is True
+        baseline = np.asarray(snapshot).copy()
+        snapshot[:] = 0.0
+        assert_bitwise("快照改写不回流 server", session.rho_grid(), baseline)
+
+        impl = getattr(session, "_impl", session)
+        pattern = pattern_like(session.vloc_g(), salt=11)
+        session.push_vloc_g(pattern)
+        assert impl._vloc_g_fingerprint == complex_fingerprint(session.vloc_g())
+
+        moved = pattern_like(session.positions(), salt=12)
+        session.push_positions(moved)
+        assert np.array_equal(
+            impl._positions_snapshot, np.asarray(session.positions(), dtype=np.float64).reshape(-1)
+        )
+        assert impl._positions_snapshot.size == 3 * int(session.forces_natom)
+
+
 def test_snapshot_refresh_after_primitive_write() -> None:
     """驻留场被原语写入后，仍存活的旧快照就地刷新（threads 视图别名可见性）。"""
     with mpi_session(2) as session:

@@ -19,12 +19,14 @@ B5 接）。
 大表在驻留侧按本 rank 的 density G 行就地算（无 host 大数组下行/往返）。逐行 pointwise、固定求和
 序 ⇒ 结果与 rank 数**逐位无关**。threads 轨同一 C++ 代码（同进程 context）。
 
-**失效（D10 无布尔 stale 旗标）**：``key = sha256(positions 指纹 ‖ s1_key ‖ vloc_g 内容指纹)``；
-任一变化 ⇒ 消费入口（``require_vloc_lr_g`` / ``vloc_lr_g`` 读 / 写回）显式 ``RuntimeError`` 指路
-setup 链（``allocate_boxes`` → ``init_box_cache`` → ``init_vloc_lr_g``）；同值写回不误报；
-``init_vloc_lr_g`` 同 key **跳过重算**（计量硬门 = ``build_count`` 不变）。setup / clean /
-``prepare_potential`` / ``prepare_forces`` / ``prepare_boxes`` / ``prepare_pwproj`` / S1 重建
-由驻留侧就绪位作废。
+**失效（D10 无布尔 stale 旗标；ADR-0072 D1/D2 写点事件化）**：判据分量 = ``positions_version``
+（写点计数器；槽 ``None`` 时回退既有内容哈希，D3）‖ ``s1_key`` ‖ ``vloc_g`` 写点记录摘要（两轨
+统一读 C5 ``record_vloc_g_write``，无写点 ⇒ 全零表摘要先例）。任一变化 ⇒ 消费入口
+（``require_vloc_lr_g`` / ``vloc_lr_g`` 读 / 写回）显式 ``RuntimeError`` 指路 setup 链
+（``allocate_boxes`` → ``init_box_cache`` → ``init_vloc_lr_g``）；同值写回不误报；
+``init_vloc_lr_g`` 同 key **跳过重算**（计量硬门 = ``build_count`` 不变；u64 key 由版本/存串复合
+经微哈希截 63 位，跨轨同一函数复合）。setup / clean / ``prepare_potential`` / ``prepare_forces`` /
+``prepare_boxes`` / ``prepare_pwproj`` / S1 重建由驻留侧就绪位作废。
 
 **数据面（既有 ``inspect_field`` / ``push_field``；不新造数据面）**：新场 ``vloc_lr_g``
 （0x0043，DENSITY 归并口径）；threads 零拷贝驻留视图 / MPI FETCH 归并快照；``push_vloc_lr_g``
@@ -43,7 +45,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from ._box_cache import require_box_cache
-from ._boxes.geometry import _current_positions, positions_fingerprint
+from ._boxes.geometry import _current_positions, positions_fingerprint, positions_version_of
+from ._potential_group import note_potential_write
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -88,17 +91,16 @@ def complex_fingerprint(values: object) -> str:
 
 
 def record_vloc_g_write(owner: object, values: object) -> None:
-    """MPI 轨 ``push_vloc_g`` 写点成功后记内容指纹（消费守卫零 fetch 的依据，沿 positions 先例）。"""
+    """``push_vloc_g`` 写点成功后记内容指纹（threads/mpi 两轨统一；消费守卫零现算/零 fetch 依据）。"""
     setattr(owner, _VLOC_G_FP_ATTR, complex_fingerprint(values))
 
 
+#: 失效判据分量（消费守卫逐分量比对；纯标量/串，无每 act 哈希）。
+_KEY_FIELDS = ("positions_version", "positions_fingerprint", "s1_key", "vloc_g_fingerprint")
+
+
 def _vloc_g_fingerprint(session: object, owner: object) -> str:
-    """``vloc_g`` 内容指纹（threads = 零拷贝视图现算 / mpi = 最近写点快照；无写点 ⇒ 全零表）。"""
-    if _track(owner) == "threads":
-        context = getattr(owner, "_context", None)
-        if context is None:
-            raise RuntimeError("threads 轨会话缺 CpuCalculationContext（未完成构造？）")
-        return complex_fingerprint(context.vloc_g())
+    """``vloc_g`` 写点记录摘要（threads/mpi 统一读 C5 ``record_vloc_g_write``；无写点 ⇒ 全零表摘要）。"""
     recorded = getattr(owner, _VLOC_G_FP_ATTR, None)
     if recorded is not None:
         return str(recorded)
@@ -110,23 +112,34 @@ def _vloc_g_fingerprint(session: object, owner: object) -> str:
     return complex_fingerprint(np.zeros(shape[0] * shape[1] * shape[2], dtype=np.complex128))
 
 
-def _vloc_lr_key(session: object, boxes: dict, owner: object) -> tuple[int, dict[str, object]]:
-    """失效 key = sha256(positions 指纹 ‖ s1_key ‖ vloc_g 内容指纹) 截 63 位（codec u64 约束）。"""
-    positions = _current_positions(owner)
-    position_fp = positions_fingerprint(positions)
-    s1_key = int(boxes["s1_key"])
-    vloc_fp = _vloc_g_fingerprint(session, owner)
-    digest = hashlib.sha256()
-    digest.update(b"adm-vloc-lr-v1")
-    digest.update(position_fp.encode("ascii"))
-    digest.update(np.int64(s1_key).tobytes())
-    digest.update(vloc_fp.encode("ascii"))
-    key = int.from_bytes(digest.digest()[:8], "little") & ((1 << 63) - 1)
-    parts: dict[str, object] = {
-        "positions_fingerprint": position_fp,
-        "s1_key": s1_key,
-        "vloc_g_fingerprint": vloc_fp,
+def _vloc_lr_parts(session: object, boxes: dict, owner: object) -> dict[str, object]:
+    """当前失效判据分量（纯标量/串比对，无哈希）：positions 版本 ‖ s1_key ‖ vloc_g 记录摘要。
+
+    回退（ADR-0072 D3）：owner 无 ``positions_version`` 槽或槽为 ``None``（未接线/已作废/旧描述符
+    代）⇒ positions 分量走既有内容哈希 ``positions_fingerprint(_current_positions(owner))``。
+    """
+    version = positions_version_of(owner)
+    if version is None:
+        position_part: object = positions_fingerprint(_current_positions(owner))
+    else:
+        position_part = f"version:{int(version)}"
+    return {
+        "positions_version": version,
+        "positions_fingerprint": position_part,
+        "s1_key": int(boxes["s1_key"]),
+        "vloc_g_fingerprint": _vloc_g_fingerprint(session, owner),
     }
+
+
+def _vloc_lr_key(session: object, boxes: dict, owner: object) -> tuple[int, dict[str, object]]:
+    """失效 key = sha256(positions 版本/回退指纹 ‖ s1_key ‖ vloc_g 记录摘要) 截 63 位（codec u64 约束）。"""
+    parts = _vloc_lr_parts(session, boxes, owner)
+    digest = hashlib.sha256()
+    digest.update(b"adm-vloc-lr-v2")
+    digest.update(str(parts["positions_fingerprint"]).encode("ascii"))
+    digest.update(np.int64(int(parts["s1_key"])).tobytes())
+    digest.update(str(parts["vloc_g_fingerprint"]).encode("ascii"))
+    key = int.from_bytes(digest.digest()[:8], "little") & ((1 << 63) - 1)
     return key, parts
 
 
@@ -197,6 +210,7 @@ def init_vloc_lr_g(session: object) -> dict[str, object]:
     descriptor: dict[str, object] = {
         "key": int(key),
         "s1_key": int(parts["s1_key"]),
+        "positions_version": parts["positions_version"],
         "positions_fingerprint": parts["positions_fingerprint"],
         "vloc_g_fingerprint": parts["vloc_g_fingerprint"],
         "build_count": int(build_count),
@@ -213,8 +227,8 @@ def require_vloc_lr_g(session: object) -> dict[str, object]:
     """vloc_lr_g 消费守卫（描述符 / 读写访问器共用；无布尔 stale 旗标）。
 
     顺序：盒缓存守卫（B1 positions/声明指纹 → 盒缓存就绪/指纹）→ 驻留槽就绪位（缺 ⇒ 指路
-    ``init_vloc_lr_g``）→ 当前 key 比对（positions / s1_key / vloc_g 任一变 ⇒ ``RuntimeError``
-    指路 setup 链）。
+    ``init_vloc_lr_g``）→ 当前判据分量比对（positions 版本/回退指纹 / s1_key / vloc_g 记录摘要
+    任一变 ⇒ ``RuntimeError`` 指路 setup 链；纯标量/串比对，无每 act 哈希）。
     """
     owner = _owner(session)
     if _track(owner) == "gpu":
@@ -232,8 +246,8 @@ def require_vloc_lr_g(session: object) -> dict[str, object]:
         raise RuntimeError(
             "vloc_lr_g 需要 potential（vloc_g）与 forces（positions）组：请重跑 setup 链"
         )
-    key, _parts = _vloc_lr_key(session, boxes, owner)
-    if int(descriptor.get("key", 0)) != int(key):
+    current = _vloc_lr_parts(session, boxes, owner)
+    if any(descriptor.get(field) != current[field] for field in _KEY_FIELDS):
         raise RuntimeError(
             "vloc_lr_g 的失效指纹与当前声明不符（positions / s1_key（赝势/rc/eta）/ vloc_g "
             "任一变化）：请按 setup 链重跑 allocate_boxes + init_box_cache + init_vloc_lr_g(session)"
@@ -243,7 +257,7 @@ def require_vloc_lr_g(session: object) -> dict[str, object]:
 
 
 def vloc_lr_g_descriptor(session: object) -> dict[str, object]:
-    """vloc_lr_g 描述符副本（key / 三个指纹分量 / 构建计数 / 网格 / 字节；守卫含指纹校验）。"""
+    """vloc_lr_g 描述符副本（key / 判据分量 / 构建计数 / 网格 / 字节；守卫含分量校验）。"""
     descriptor = require_vloc_lr_g(session)
     copied = dict(descriptor)
     copied["grid_shape"] = list(descriptor["grid_shape"])  # type: ignore[arg-type]
@@ -260,19 +274,25 @@ def _read_vloc_lr_g(session: object) -> NDArray[np.complex128]:
 
 
 def _write_vloc_lr_g(session: object, values: object) -> NDArray[np.complex128]:
-    """写 vloc_lr_g（agent 显式数据访问；threads 零拷贝视图写 / mpi ``PUSH_FIELD``）。"""
+    """写 vloc_lr_g（agent 显式数据访问；threads 内部写句柄零拷贝写、返回只读视图 / mpi ``PUSH_FIELD``）。"""
     require_vloc_lr_g(session)
     owner = _owner(session)
     array = np.asarray(values, dtype=np.complex128).reshape(-1)
     if _track(owner) == "threads":
-        view = np.asarray(owner._context.vloc_lr_g(), dtype=np.complex128).reshape(-1)  # type: ignore[attr-defined]
+        # 内部写句柄：pybind writeable=True（ADR-0072 D5：对外访问器恒只读，写经 push）。
+        view = np.asarray(  # type: ignore[attr-defined]
+            owner._context.vloc_lr_g(writeable=True), dtype=np.complex128
+        ).reshape(-1)
         if array.size != view.size:
             raise ValueError(
                 f"push_vloc_lr_g 长度 {array.size} != vloc_lr_g 槽长 {view.size}（ng_density）"
             )
         view[...] = array
+        view.setflags(write=False)
+        note_potential_write(owner, "vloc_lr_write", array)  # C7/ADR-0074 D5：活表直写写事件（保留干预缝）
         return view
     owner._write("vloc_lr_g", None, array)  # type: ignore[attr-defined]
+    note_potential_write(owner, "vloc_lr_write", array)  # 同上（mpi 轨）
     return array
 
 
@@ -302,5 +322,5 @@ class VlocLrOps:
         return _read_vloc_lr_g(self)
 
     def push_vloc_lr_g(self, values: object) -> NDArray[np.complex128]:
-        """写 ``vloc_lr_g``（agent 显式数据访问；返回值 = 本次写入的视图/数组）。"""
+        """写 ``vloc_lr_g``（agent 显式数据访问；返回值 = 本次写入的只读视图/数组）。"""
         return _write_vloc_lr_g(self, values)

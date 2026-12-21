@@ -277,16 +277,17 @@ def test_grid_declaration_fingerprint_tracks_each_input_and_guards_consumption(s
         (9, 9, 9),
     )
     require_boxes(boxed)
-    # 声明漂移（描述符记账与当前声明不符）⇒ 消费入口显式报错指路重建（禁布尔 stale）。
+    # 声明漂移（描述符记账的 declaration_version 与当前写点版本不符）⇒ 消费入口显式报错指路重建
+    # （禁布尔 stale；wave-23/C6b 事件化：守卫比对写点版本，声明内容哈希已从守卫体删除）。
     slot = boxed._impl._boxes_descriptor
-    saved = float(slot["box_margin"])
-    slot["box_margin"] = saved + 1.0
+    recorded = int(slot["declaration_version"])
+    slot["declaration_version"] = recorded + 1
     try:
         for call in (lambda: require_boxes(boxed), boxed.box_grid_mask, boxed.boxes_descriptor):
             with pytest.raises(RuntimeError, match="格点声明指纹"):
                 call()
     finally:
-        slot["box_margin"] = saved
+        slot["declaration_version"] = recorded
     require_boxes(boxed)
 
 

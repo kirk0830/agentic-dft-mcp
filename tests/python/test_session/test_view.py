@@ -90,11 +90,12 @@ def test_python_staging_is_consumed_by_cpp_hpsi() -> None:
     session.allocate_kb(SI_ANGULAR, 2)
     waves = session.kinetic(0).size
     kinetic = 0.5 + 0.01 * np.arange(waves, dtype=np.float64)
-    session.kinetic(0)[:] = kinetic
-    session.g_shifted(0)[:] = 0.0
-    session.kb_p(0)[:] = 0.0
+    session.push_kinetic(0, kinetic)
+    session.push_g_shifted(0, np.zeros((waves, 3), dtype=np.float64))
+    session._impl._context.kb_p(0, writeable=True)[:] = 0.0
     session._impl._context.push_kb_c_block(0, np.zeros(session.kb_rank * session.kb_rank))
-    session.potential_grid_field()[:] = 0.0
+    # 本测试不 allocate_potential（无公开 push 写 V(r)）⇒ 经 context 内部写句柄把 V(r) 置零。
+    session._impl._context.potential_grid_field(writeable=True)[:] = 0.0
 
     rng = np.random.default_rng(7)
     psi = rng.standard_normal((SI_NBAND, waves)) + 1j * rng.standard_normal((SI_NBAND, waves))
@@ -120,10 +121,10 @@ def test_accept_wfc_rebinds_views_to_back_buffer() -> None:
     session.allocate_kb(SI_ANGULAR, 2)
     session.allocate_rho()
     session.allocate_potential()
-    session.potential_grid_field()[:] = 0.0
+    session.potential_grid()
     front_before = session.wfc(0)
     back_before = session.wfc_back(0)
-    back_before[:] = 3.0 + 1.0j
+    session._impl._context.wfc_back(0, writeable=True)[:] = 3.0 + 1.0j
     session.accept_wfc(0)
     front_after = session.wfc(0)
     assert np.shares_memory(front_after, back_before)

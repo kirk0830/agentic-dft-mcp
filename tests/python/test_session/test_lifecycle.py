@@ -97,8 +97,8 @@ def test_clean_then_setup_rebuilds_f7_chain(si_pseudopotential, si_basis) -> Non
 def test_accept_wfc_swaps_pointer_and_keeps_old_views() -> None:
     session = make_session()
     _allocate_all(session)
-    session.potential_grid_field()[:] = 0.0
-    session.kb_p(0)[:] = 0.0
+    session.potential_grid()
+    session._impl._context.kb_p(0, writeable=True)[:] = 0.0
     session._impl._context.push_kb_c_block(0, np.zeros(session.kb_rank * session.kb_rank))
     write_initial_guess(session, 0)
 
@@ -106,7 +106,7 @@ def test_accept_wfc_swaps_pointer_and_keeps_old_views() -> None:
     back = session.wfc_back(0)
     front_snapshot = np.array(front, copy=True)
     marker = 3.0 + 1.0j
-    back[:] = marker
+    session._impl._context.wfc_back(0, writeable=True)[:] = marker
     session.accept_wfc(0)
 
     assert np.shares_memory(session.wfc(0), back)

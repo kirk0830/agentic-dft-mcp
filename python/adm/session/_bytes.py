@@ -105,7 +105,10 @@ def reader_of(session: object, spec: FieldSpec) -> object:
 def read_field(session: object, spec: FieldSpec, index: int | None) -> NDArray[np.generic]:
     """按索引槽取该场当前值（不复制：三轨差异——threads 视图 / mpi 快照 / gpu 副本）。
 
-    无公开访问器的场（``potential_g``：三轨都只在内部槽）报 ``NO_READER``，不静默返回 None。
+    只读口径（ADR-0072 D5）：threads 返回的是驻留零拷贝 alias ⇒ 只读（就地写抛 ``ValueError``，
+    写经 ``push_<field>``）；mpi/gpu 返回的是 caller-owned 快照副本 ⇒ 仍可写（其修改不回流后端，
+    须显式写回）。无公开访问器的场（``potential_g``：三轨都只在内部槽）报 ``NO_READER``，
+    不静默返回 None。
     """
     reader = reader_of(session, spec)
     return np.asarray(reader(index) if index is not None else reader())

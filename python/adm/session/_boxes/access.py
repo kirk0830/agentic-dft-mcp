@@ -120,31 +120,31 @@ class BoxOps(BoxRankOps):
         return _read_box_array(self, "box_spherical_weights")
 
     def push_box_grid_origin(self, values: object) -> NDArray[np.float64]:
-        """写 ``box_grid_origin``（(nbox, 3) Bohr），返回写入的视图/数组。"""
+        """写 ``box_grid_origin``（(nbox, 3) Bohr），返回只读视图/数组。"""
         return _write_box_array(self, "box_grid_origin", values)
 
     def push_box_grid_spacing(self, values: object) -> NDArray[np.float64]:
-        """写 ``box_grid_spacing``（(nbox, 3) Bohr），返回写入的视图/数组。"""
+        """写 ``box_grid_spacing``（(nbox, 3) Bohr），返回只读视图/数组。"""
         return _write_box_array(self, "box_grid_spacing", values)
 
     def push_box_grid_shape(self, values: object) -> NDArray[np.float64]:
-        """写 ``box_grid_shape``（(nbox, 3) f64 精确整数语义），返回写入的视图/数组。"""
+        """写 ``box_grid_shape``（(nbox, 3) f64 精确整数语义），返回只读视图/数组。"""
         return _write_box_array(self, "box_grid_shape", values)
 
     def push_box_grid_weights(self, values: object) -> NDArray[np.float64]:
-        """写 ``box_grid_weights``（(Σnb,) Bohr³ 逐点 ΔV），返回写入的视图/数组。"""
+        """写 ``box_grid_weights``（(Σnb,) Bohr³ 逐点 ΔV），返回只读视图/数组。"""
         return _write_box_array(self, "box_grid_weights", values)
 
     def push_box_grid_mask(self, values: object) -> NDArray[np.float64]:
-        """写 ``box_grid_mask``（(Σnb,) mask 采样），返回写入的视图/数组。"""
+        """写 ``box_grid_mask``（(Σnb,) mask 采样），返回只读视图/数组。"""
         return _write_box_array(self, "box_grid_mask", values)
 
     def push_box_spherical_points(self, values: object) -> NDArray[np.float64]:
-        """写 ``box_spherical_points``（(npoint_sph, 3) 偏移表），返回写入的视图/数组。"""
+        """写 ``box_spherical_points``（(npoint_sph, 3) 偏移表），返回只读视图/数组。"""
         spherical_grid_descriptor(self)
         return _write_box_array(self, "box_spherical_points", values)
 
     def push_box_spherical_weights(self, values: object) -> NDArray[np.float64]:
-        """写 ``box_spherical_weights``（(npoint_sph,) 球格点权重），返回写入的视图/数组。"""
+        """写 ``box_spherical_weights``（(npoint_sph,) 球格点权重），返回只读视图/数组。"""
         spherical_grid_descriptor(self)
         return _write_box_array(self, "box_spherical_weights", values)

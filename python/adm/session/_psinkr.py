@@ -331,7 +331,7 @@ def read_psinkr(session: object) -> NDArray[np.complex128]:
 
 
 def push_psinkr(session: object, values: object) -> NDArray[np.complex128]:
-    """写回当前 psinkr 块（agent 显式数据访问：threads 零拷贝视图写 / mpi ``PUSH_FIELD``）。
+    """写回当前 psinkr 块（agent 显式数据访问：threads 内部写句柄零拷贝写、返回只读视图 / mpi ``PUSH_FIELD``）。
 
     块标签不变（下次同标签 ``ensure_psinkr`` 不重算，写回内容保留）；长度须等于 ``npt`` 且按
     density slab 布局（先 ``ensure_psinkr`` 取基线时的同一布局）。
@@ -343,10 +343,14 @@ def push_psinkr(session: object, values: object) -> NDArray[np.complex128]:
         context = getattr(owner, "_context", None)
         if context is None:
             raise RuntimeError("threads 轨会话缺 CpuCalculationContext（未完成构造？）")
-        view = np.asarray(context.psinkr(), dtype=np.complex128).reshape(-1)
+        # 内部写句柄：pybind writeable=True（ADR-0072 D5：对外访问器恒只读，写经 push）。
+        view = np.asarray(
+            context.psinkr(writeable=True), dtype=np.complex128
+        ).reshape(-1)
         if array.size != view.size:
             raise ValueError(f"push_psinkr 长度 {array.size} != psinkr 槽长 {view.size}（npt）")
         view[...] = array
+        view.setflags(write=False)
         return view
     owner._write("psinkr", None, array)  # type: ignore[attr-defined]
     return array

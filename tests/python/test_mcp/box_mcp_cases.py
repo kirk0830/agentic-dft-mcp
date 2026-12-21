@@ -126,7 +126,7 @@ async def open_box_session(
             init_box_spectral(session, int(spectral_width))
         reciprocal = 2.0 * np.pi * np.linalg.inv(np.eye(3) * LATTICE).T
         triples = np.asarray(session.map_wave(0).g_miller_index, dtype=np.int64).reshape(-1, 3)
-        session.g_shifted(0)[:] = triples @ reciprocal
+        session.push_g_shifted(0, triples @ reciprocal)
         return {
             "session_id": session_id,
             "session": session,

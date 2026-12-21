@@ -106,12 +106,12 @@ def si_energy(si_pseudopotential, si_basis, si_scf):
         session, rho_val, [pseudopotential], SI_SPECIES_INDEX, SI_POSITIONS_BOHR, core_full
     )
     session.potential_grid()
-    session.rho_grid()[:] = gather_rows(rho_val, density_rows(session))
+    session.push_rho_grid(gather_rows(rho_val, density_rows(session)))
 
-    front = session.wfc(0)
-    front[:] = 0.0
+    front = np.zeros_like(np.asarray(session.wfc(0)))
     picks = np.argsort(np.asarray(session.kinetic(0)), kind="stable")[:SI_NBAND]
     front[np.arange(picks.size), picks] = 1.0 + 0.0j
+    session.push_wfc(0, front)
     status, converged, _niter = session.eigensolve(
         0, SI_NBAND, EIGEN_TOL_TIGHT, 200, SI_EXPANSION, si_basis["ng"]
     )

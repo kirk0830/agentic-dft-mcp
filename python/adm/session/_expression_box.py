@@ -255,6 +255,44 @@ def _point_placeholders(point_counts: Sequence[int]) -> list[NDArray[np.float64]
     return [zeros[: int(count)] for count in point_counts]
 
 
+def _resident_row_offset(
+    view: NDArray[np.complex128], values: NDArray[np.complex128], count: int
+) -> int | None:
+    """O(1) 身份快判：``values`` 确认为 ``view``（驻留 ``wfc(ik)``）的连续行切片 ⇒ 起始行号。
+
+    全前提（dtype/shape/strides 一致、C 连续、``data_ptr`` 落在 view 基缓冲区间且行偏移整除、
+    行数不越界）满足才返回偏移；任一不满足返回 ``None`` ⇒ 调用方回退逐行内容扫描（ADR-0072
+    D3 硬门）。只读数组元数据（标量），零新大数组、零搬运。
+    """
+    if values.ndim != 2 or view.ndim != 2 or values.dtype != view.dtype:
+        return None
+    itemsize = int(view.dtype.itemsize)
+    ng = int(view.shape[1])
+    row_bytes = ng * itemsize
+    if row_bytes <= 0 or values.shape != (count, ng) or not values.flags.c_contiguous:
+        return None
+    if view.strides != (row_bytes, itemsize):
+        return None
+    row_stride = int(values.strides[0])
+    if int(values.strides[1]) != itemsize:
+        return None
+    # 单行升维视图（``_normalize_batch`` 一维行 + newaxis）单位轴 stride=0 仍等价于驻留行。
+    if count == 1:
+        if row_stride not in (0, row_bytes):
+            return None
+    elif row_stride != row_bytes:
+        return None
+    base = int(view.__array_interface__["data"][0])
+    pointer = int(values.__array_interface__["data"][0])
+    if pointer < base or pointer >= base + int(view.nbytes):
+        return None
+    delta = pointer - base
+    if delta % row_bytes != 0:
+        return None
+    start = delta // row_bytes
+    return start if start + count <= int(view.shape[0]) else None
+
+
 def _resident_wfc_offset(
     session: object, ik: int, values: NDArray[np.complex128]
 ) -> int | None:
@@ -264,6 +302,9 @@ def _resident_wfc_offset(
     ``hpsi(ik, psi)`` 传任意 ψ 时 batch 不等于驻留 wfc ⇒ 不能消费该块（否则静默陈旧），改走 B4
     :func:`adm.session.upload_wave_to_boxes` 上盒原语。返回起始带号（整批路径 = 0；势组 psinkr
     按带共享的单带 batch = 该带号），不匹配返回 ``None``。
+
+    O(1) 身份快判（wave-23/C6c，ADR-0072 D3）：已确认驻留零拷连续行切片直接算偏移（免逐切片
+    ``array_equal``）；非视图/未确认输入回退逐行内容扫描（永久保留，只损性能不损正确性）。
     """
     if not bool(getattr(session, "eigensolve_ready", False)):
         return None
@@ -271,6 +312,9 @@ def _resident_wfc_offset(
     count = int(values.shape[0])
     if view.ndim != 2 or view.shape[1] != values.shape[1] or count > view.shape[0]:
         return None
+    fast = _resident_row_offset(view, values, count)
+    if fast is not None:
+        return fast
     for start in range(int(view.shape[0]) - count + 1):
         if np.array_equal(values, view[start : start + count]):
             return start

@@ -143,13 +143,14 @@ def _kb_problem(
         map_wave = session.map_wave(0)
         triples = np.asarray(map_wave.g_miller_index).reshape(-1, 3)
         g_cart = triples @ np.asarray(basis["reciprocal"], dtype=np.float64)
-        session.kinetic(0)[:] = 0.5 * np.einsum("ij,ij->i", g_cart, g_cart)
-        session.g_shifted(0)[:] = g_cart
+        session.push_kinetic(0, 0.5 * np.einsum("ij,ij->i", g_cart, g_cart))
+        session.push_g_shifted(0, g_cart)
         projectors, coupling = calc_kb_factorization(
             bag["nonlocal"]["beta"], bag["nonlocal"]["dij"], POSITIONS, g_cart,
             bag["mesh"]["r"], bag["mesh"]["rab"],
         )
-        session.kb_p(0)[:] = projectors
+        # 无公开 push_kb_p（kb_p 由驻留算 P 内核写）⇒ 夹具经 context 内部写句柄供数。
+        session._impl._context.kb_p(0, writeable=True)[:] = projectors
         session._impl._context.push_kb_c_block(0, np.asarray(coupling).reshape(-1))
         init_pwproj_tables(session, [bag])
         declarations = {} if refine is None else {"box_refine_by_species": np.array([refine])}
@@ -306,13 +307,14 @@ def test_kb_box_spherical_multi_atom_two_zeta_becp_order(si_upf: dict) -> None:
         g_cart = np.asarray(map_wave.g_miller_index).reshape(-1, 3) @ np.asarray(
             basis["reciprocal"], dtype=np.float64
         )
-        session.kinetic(0)[:] = 0.5 * np.einsum("ij,ij->i", g_cart, g_cart)
-        session.g_shifted(0)[:] = g_cart
+        session.push_kinetic(0, 0.5 * np.einsum("ij,ij->i", g_cart, g_cart))
+        session.push_g_shifted(0, g_cart)
         projectors, coupling = calc_kb_factorization(
             bag["nonlocal"]["beta"], bag["nonlocal"]["dij"], sites, g_cart,
             bag["mesh"]["r"], bag["mesh"]["rab"],
         )
-        session.kb_p(0)[:] = projectors
+        # 无公开 push_kb_p（kb_p 由驻留算 P 内核写）⇒ 夹具经 context 内部写句柄供数。
+        session._impl._context.kb_p(0, writeable=True)[:] = projectors
         session._impl._context.push_kb_c_block(0, np.asarray(coupling).reshape(-1))
         init_pwproj_tables(session, [bag])
         session.allocate_boxes(

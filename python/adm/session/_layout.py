@@ -61,8 +61,10 @@ def _act_cache_of(session: object) -> dict[str, Any] | None:
 def _act_cache(session: object) -> Any:
     """进入一次 act 的临时缓存作用域（退出即删；嵌套时恢复外层槽）。
 
-    该缓存只保存本次 act 可复用的中间量（势组带不变量 / ψ 网格场 / ψ 盒点值），生命周期严格
-    等于一次 ``compose_hpsi`` 调用：禁止提升到整轮 SCF 或跨 act。
+    该缓存只保存本次 act 可复用的中间量（ψ 网格场 / ψ 盒点值等 ψ 族，键含 trial 变化量），
+    生命周期严格等于一次 ``compose_hpsi`` 调用：禁止提升到整轮 SCF 或跨 act。势组带不变量
+    是势版本周期（跨 act）→ 由会话级槽 :mod:`adm.session._potential_group` 承接
+    （wave-23/C7，ADR-0074；已从本 act 缓存迁出，禁回退）。
     """
     sentinel = object()
     previous = getattr(session, _ACT_CACHE_ATTR, sentinel)
@@ -94,7 +96,8 @@ def density_rows(session: Session) -> NDArray[np.int32]:
     cache = _cache_of(session)
     if cache is not None and "density_rows" in cache:
         return cache["density_rows"]
-    return np.asarray(session.map_density().g_index_grid)
+    # miss 回退同样只读：g_index_grid 是驻留布局表的零拷贝 alias（ADR-0072 D5），与命中分支同口径。
+    return _readonly(np.asarray(session.map_density().g_index_grid))
 
 
 def density_g_rows(session: Session) -> NDArray[np.int64]:
@@ -102,7 +105,8 @@ def density_g_rows(session: Session) -> NDArray[np.int64]:
 
     倒空间行序与实空间行序用不同的 FFTW 线性化（transpose 关系），故**不能**复用
     :func:`density_rows`：行序到 C-order 的唯一正确桥是 ``(mx%nx·ny + my%ny)·nz + mz%nz``。
-    setup 缓存命中即返回（未 setup 走本计算路径）。
+    setup 缓存命中即返回（未 setup 走本计算路径）；miss 分支是**新算的副本**（非驻留 alias），
+    保持可写（其内容不指向驻留存储）。
     """
     cache = _cache_of(session)
     if cache is not None and "density_g_rows" in cache:
@@ -120,7 +124,8 @@ def wave_rows(session: Session, ik: int) -> NDArray[np.int32]:
     waves = {} if cache is None else cache.get("wave_rows", {})
     if int(ik) in waves:
         return waves[int(ik)]
-    return np.asarray(session.map_wave(ik).g_index_glb)
+    # miss 回退同样只读：g_index_glb 是驻留布局表的零拷贝 alias（ADR-0072 D5），与命中分支同口径。
+    return _readonly(np.asarray(session.map_wave(ik).g_index_glb))
 
 
 def scatter_rows(values: np.ndarray, rows: NDArray[np.integer], npt: int) -> np.ndarray:

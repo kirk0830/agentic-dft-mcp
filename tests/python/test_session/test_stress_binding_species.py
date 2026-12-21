@@ -513,7 +513,10 @@ def test_kb_column_blocks_are_species_major() -> None:
             )
             for kappa, bag in enumerate(bags)
         ]
-        session.kb_p(0)[:] = np.hstack([projectors for projectors, _ in factors])
+        # 无公开 push_kb_p（kb_p 由驻留算 P 内核写）⇒ 夹具经 context 内部写句柄供数。
+        session._impl._context.kb_p(0, writeable=True)[:] = np.hstack(
+            [projectors for projectors, _ in factors]
+        )
         for kappa, (_, coupling) in enumerate(factors):
             impl._context.push_kb_c_block(kappa, np.asarray(coupling).reshape(-1))
         allocate_stress(session, float(_shape_ewald(positions, bags, index)["alpha"]))

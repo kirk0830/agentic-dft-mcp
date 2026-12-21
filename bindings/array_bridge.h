@@ -74,6 +74,8 @@ pybind11::array numpy_from_view(const BufferView<T>& vw, pybind11::handle owner,
 
 // 连续表（std::vector，如 T003/T005 的索引与计数表）→ 1 维 numpy 视图，零拷贝。
 // 供 plain-data 结构体的属性使用；base 传结构体自身的 Python 对象。
+// ADR-0072 D5（视图统一只读）：这些表是驻留固定基础设施（布局映射/rank 划分/盒通信计划），
+// 递出一律置只读；其内容只由 C++ 构建/重备料改写，Python 写须走显式原语（当前无写入口）。
 template <typename T>
 pybind11::array numpy_from_vector(std::vector<T>& values, pybind11::handle owner) {
     using Index = pybind11::ssize_t;
@@ -82,9 +84,7 @@ pybind11::array numpy_from_vector(std::vector<T>& values, pybind11::handle owner
     std::vector<Index> strides{static_cast<Index>(sizeof(T))};
     pybind11::array result(pybind11::dtype::of<T>(), std::move(shape), std::move(strides),
                            values.data(), owner);
-    if (count == 0) {
-        result.attr("setflags")(true);
-    }
+    result.attr("setflags")(false);
     return result;
 }
 
@@ -117,7 +117,8 @@ inline std::size_t highest_offset(const std::vector<std::size_t>& shape,
 
 // plain-data 结构体（T003/T005）的连续表成员 → 零拷贝 numpy 视图属性。
 // 刻意不提供整体赋值 setter：替换 std::vector 会让先前导出的 numpy 视图指向已释放内存；
-// 表的构造由 setup free function 产出（ADR-0013），内容本身按共享内存可写（ADR-0014）。
+// 表的构造由 setup free function 产出（ADR-0013），递出视图按 ADR-0072 D5 置只读
+// （numpy writeable 语义见 :func:`numpy_from_vector`）。
 template <typename Record, typename T>
 void expose_vector_field(pybind11::class_<Record>& wrapper, const char* name,
                          std::vector<T> Record::*member, const char* description) {

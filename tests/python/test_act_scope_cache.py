@@ -5,7 +5,9 @@
 2. 同一 act 内同带 ψ 网格场 / ψ 盒点值一次（kb box 与 vloc_sr 共享）；s=1 节点对齐用预合成
    slab 索引直接取盒点值（零全网格 slab→C-order 拷贝），U3 非节点路径保留原样；
 3. 布局桥缓存 owner 下沉到 impl，act 路径命中（只读旗标 + setup/clean 失效保留）；
-4. 生命周期断言：act 结束（含异常路径）act 缓存槽已删、缓存大数组弱引用已死；
+4. 生命周期断言：act 结束（含异常路径）act 缓存槽已删、ψ 族缓存大数组弱引用已死；
+   势组势表示（total_g/V(r)）已按 wave-23/C7（ADR-0074 D3）**迁出 act 缓存为会话域寿命槽**
+   （同一当前合法版本 entry 跨 act 保留、版本切换/clean 才删；ψ 族留 act 域不动）；
 5. 逐位回归：新 act 结果与「act 缓存关闭」路径 ``np.array_equal``；psinkr slab 索引路径与旧
    slab→C-order→gather 路径逐位相同；
 6. 计数证据（计数法，禁计时）：全网格 FFT 次数与显式大缓冲分配次数/字节。
@@ -40,6 +42,7 @@ from adm.session import (  # noqa: E402
     density_g_rows,
     density_rows,
     init_box_cache,
+    potential_group_descriptor,
     wave_rows,
 )
 from adm.session import _box_coupling as bc  # noqa: E402
@@ -135,9 +138,27 @@ def test_potential_group_act_invariants_once_per_act(si_upf: dict, monkeypatch) 
         assert field_calls["count"] == 4
         assert counts == {"g2r": 5, "r2g": 5}
         assert not hasattr(session._impl, layout_mod._ACT_CACHE_ATTR)
-        # 生命周期断言：act 结束即释放（弱引用死，无跨 act 留存）。
+        # 生命周期断言（wave-23/C7，ADR-0074 D3）：势组势表示改**会话域**寿命——一个当前合法
+        # 版本 entry 跨 act 保留（不再随 act 退出删除），版本切换/setup/clean 才删。
         gc.collect()
-        assert grid_calls["refs"] and grid_calls["refs"][0]() is None
+        descriptor = potential_group_descriptor(session)
+        assert descriptor["entries"] == 1
+        assert descriptor["retained_bytes"] == descriptor["entry_bytes"] == 2 * 16 * int(case.npt)
+        # 4 带盒成员按带循环 ⇒ 本 act 内 _combine_summed 调用 4 次（1 miss + 3 hits，C1 带内共享）。
+        assert (descriptor["hits"], descriptor["misses"]) == (3, 1)
+        assert grid_calls["refs"] and grid_calls["refs"][0]() is not None
+        # 同势第二 act：命中复用（跨 act），V(r) 不重建（hpsi_potential_grid 计数 0 ⇒ 4 次 hit）。
+        grid_calls["count"] = 0
+        session.hpsi(0, psi, out)
+        assert grid_calls["count"] == 0
+        descriptor = potential_group_descriptor(session)
+        assert (descriptor["hits"], descriptor["misses"]) == (7, 1)
+        assert descriptor["entries"] == 1
+        assert descriptor["peak_retained_bytes"] == descriptor["entry_bytes"]
+        # clean ⇒ 槽作废（entry 释放、弱引用可回收）。
+        session.clean()
+        gc.collect()
+        assert grid_calls["refs"][0]() is None
     finally:
         case.session.clean()
 
@@ -218,7 +239,8 @@ def test_psinkr_precomposed_slab_rows_match_old_gather(si_upf: dict, monkeypatch
 
 
 def test_act_cache_lifecycle_released_on_success_and_error(si_upf: dict, monkeypatch) -> None:
-    """生命周期断言：act 缓存槽退出即删（正常/异常路径），缓存数组弱引用可回收。"""
+    """生命周期断言：act 缓存槽退出即删（正常/异常路径），ψ 族缓存数组弱引用可回收；
+    势组势表示（vloc_lr）改会话域保留（C7 迁出取代，不再随 act 退出删除）。"""
     case = problem(si_upf, nband=2, kb=True, lr=True)
     try:
         session = case.session
@@ -238,6 +260,7 @@ def test_act_cache_lifecycle_released_on_success_and_error(si_upf: dict, monkeyp
         assert not hasattr(session._impl, layout_mod._ACT_CACHE_ATTR)
         gc.collect()
         assert refs and all(ref() is None for ref in refs)
+        assert potential_group_descriptor(session)["entries"] == 1  # 势组会话域保留（C7）
         # 异常路径：act 内抛错也必须清槽（不把半成品缓存留给下一 act）。
         orig_combine = ec.kind_combine
         monkeypatch.setattr(ec, "kind_combine", lambda _kind: (_ for _ in ()).throw(RuntimeError("boom")))

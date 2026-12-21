@@ -482,7 +482,7 @@ class Session(
 
         前置：``allocate_eigensolve``（wfc）+ ``setup``（``rho_grid``）。
         """
-        self._impl.rho_from_wfc(ik, wfc_borrowed, occupation)
+        _stress._bump_density_generation(self, self._impl.rho_from_wfc(ik, wfc_borrowed, occupation))
 
     def potential_grid(self) -> None:
         """三势 assembly（全驻留、无参数、无返回）：``V(G) ← V_H(G) + FFT[v_xc(r)] + V_loc(G)``。
@@ -520,7 +520,7 @@ class Session(
         两操作数均可传 ``None`` ⇒ 驻留 ``rho_g()`` / ``rho_complex()``。
         前置：缺省操作数需 ``allocate_rho``。
         """
-        self._impl.g_to_grid(field_g, field_grid)
+        _stress._bump_density_generation(self, self._impl.g_to_grid(field_g, field_grid))
 
     def forces(
         self,

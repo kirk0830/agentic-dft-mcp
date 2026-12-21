@@ -88,10 +88,15 @@ class Case:
             [int(mesh["r"].size) for mesh in self.mesh],
         )
         for kappa in range(self.nspecies):
-            context.pwproj_radial(kappa)[:] = self.channels[kappa][2]
-            context.pwproj_grid_radius(kappa)[:] = np.asarray(self.mesh[kappa]["r"])
-            context.pwproj_grid_weights(kappa)[:] = np.asarray(self.mesh[kappa]["rab"])
-        context.positions()[:] = self.positions
+            # 内部写句柄：绑定层对外递出只读（ADR-0072 D5），测试夹具经 writeable=True 供 staging。
+            context.pwproj_radial(kappa, writeable=True)[:] = self.channels[kappa][2]
+            context.pwproj_grid_radius(kappa, writeable=True)[:] = np.asarray(
+                self.mesh[kappa]["r"]
+            )
+            context.pwproj_grid_weights(kappa, writeable=True)[:] = np.asarray(
+                self.mesh[kappa]["rab"]
+            )
+        context.positions(writeable=True)[:] = self.positions
         self.columns = self._mapping_columns()
         context.prepare_kb_from_pwproj(self.columns)
         self.context = context
@@ -122,7 +127,9 @@ class Case:
         """G+k = G(本 rank 球内行) + k（G 由 Miller 三元组 × 倒格矢给出）。"""
         triples = np.asarray(self.context.map_wave(ik).g_miller_index, dtype=np.float64)
         reciprocal = np.asarray(self.context.reciprocal(), dtype=np.float64).reshape(3, 3)
-        self.context.g_shifted(ik)[:] = triples.reshape(-1, 3) @ reciprocal + self.k_cart[ik]
+        self.context.g_shifted(ik, writeable=True)[:] = (
+            triples.reshape(-1, 3) @ reciprocal + self.k_cart[ik]
+        )
         return np.array(self.context.g_shifted(ik))
 
     def oracle(self, ik, shifted):
@@ -189,7 +196,7 @@ def test_zero_vector_rows_are_exact_for_l_positive():
     silicon, _ = read_pair()
     case = Case([silicon], [0, 0], [[0.0, 0.0, 0.0], [2.7, 2.7, 2.7]], [[0.0, 0.0, 0.0]])
     case.fill_shifted(0)
-    case.context.g_shifted(0)[0, :] = 0.0  # 强制一行 G+k = 0
+    case.context.g_shifted(0, writeable=True)[0, :] = 0.0  # 强制一行 G+k = 0
     case.context.kb_from_pwproj(0)
     row = np.array(case.context.kb_p(0)).reshape(-1, case.context.kb_rank)[0]
     # KB 列序 l=0 块在前（每原子 1 列 × 2 原子 = 2 列），l=1 块 6 列必须精确 0。

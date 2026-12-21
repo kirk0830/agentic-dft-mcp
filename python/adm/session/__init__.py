@@ -33,6 +33,7 @@ from ._box_fft import box_fft_descriptor, init_box_fft
 from ._box_spectral import box_spectral_descriptor, init_box_spectral
 from ._facade import Session
 from ._layout import density_g_rows, density_rows, gather_rows, scatter_rows, wave_rows
+from ._potential_group import potential_group_descriptor
 from ._psinkr import ensure_psinkr, invalidate_psinkr, psinkr_descriptor
 from ._prep import (
     calc_vnn,
@@ -104,6 +105,7 @@ __all__ = [
     "invalidate_psinkr",
     "make_mp_kmesh",
     "mix_rho",
+    "potential_group_descriptor",
     "psinkr_descriptor",
     "read_upf",
     "reference_scf",

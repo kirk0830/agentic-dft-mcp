@@ -49,9 +49,11 @@ def test_tables_are_zero_copy_views():
     assert mapping.g_miller_index.reshape(2, 3, 3)[1, 2].tolist() == [1, 0, -2]
     assert mapping.ng_per_k.tolist() == [3, 2]
 
-    mapping.g_index_glb[0] = 42  # 写入落在 C++ 存储上
-    assert int(mapping.g_index_glb[0]) == 42
-    assert int(mapping.g_index_glb[1]) == 1
+    # ADR-0072 D5：驻留布局表递出只读（写是本机 C++ 存储上的 alias，但 numpy 侧拒写）。
+    assert not mapping.g_index_glb.flags.writeable
+    with pytest.raises(ValueError):
+        mapping.g_index_glb[0] = 42
+    assert int(mapping.g_index_glb[0]) == 0
 
 
 def test_row_offset_is_free_function():

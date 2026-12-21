@@ -220,7 +220,7 @@ class PwprojOps:
 
     # ---- 驻留视图（threads 零拷贝视图；MPI 经数据平面归并快照）---------------------
     def pwproj_radial(self, kappa: int = 0) -> NDArray[np.float64]:
-        """物种 κ 的 ``r·f(r)`` 通道表（长 ``nchan_κ·nmesh_κ``，每通道一张串联，可写）。"""
+        """物种 κ 的 ``r·f(r)`` 通道表（长 ``nchan_κ·nmesh_κ``，每通道一张串联；只读视图）。"""
         rpc = self._pwproj_rpc()
         if rpc is not None:
             return rpc.pwproj_radial(int(kappa))
@@ -241,14 +241,14 @@ class PwprojOps:
         return self._pwproj_context().pwproj_radial_indices(int(kappa))
 
     def pwproj_grid_radius(self, kappa: int = 0) -> NDArray[np.float64]:
-        """物种 κ 的径向网格 r（Bohr，长 ``nmesh_κ``，可写）。"""
+        """物种 κ 的径向网格 r（Bohr，长 ``nmesh_κ``；只读视图）。"""
         rpc = self._pwproj_rpc()
         if rpc is not None:
             return rpc.pwproj_grid_radius(int(kappa))
         return self._pwproj_context().pwproj_grid_radius(int(kappa))
 
     def pwproj_grid_weights(self, kappa: int = 0) -> NDArray[np.float64]:
-        """物种 κ 的径向求积权重（长 ``nmesh_κ``；rab 或重采样节点权重，可写）。"""
+        """物种 κ 的径向求积权重（长 ``nmesh_κ``；rab 或重采样节点权重；只读视图）。"""
         rpc = self._pwproj_rpc()
         if rpc is not None:
             return rpc.pwproj_grid_weights(int(kappa))
@@ -267,36 +267,39 @@ class PwprojOps:
             return rpc.pwproj_p(int(ik))
         return self._pwproj_context().pwproj_p(int(ik))
 
-    # ---- push 写点（threads push = 零拷贝视图写；MPI push = 逆置换 + PUSH_FIELD）-----
+    # ---- push 写点（threads push = 内部写句柄零拷贝写、返回只读视图；MPI = 逆置换 + PUSH_FIELD）----
     def push_pwproj_radial(self, kappa: int, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        """写 ``pwproj_radial(kappa)``（r·f 通道表串联），返回写入的视图/数组。"""
+        """写 ``pwproj_radial(kappa)``（r·f 通道表串联），返回只读视图/数组。"""
         rpc = self._pwproj_rpc()
         if rpc is not None:
             return rpc.push_pwproj_radial(int(kappa), values)
-        view = self.pwproj_radial(int(kappa))
+        view = self._pwproj_context().pwproj_radial(int(kappa), writeable=True)
         view[:] = values
+        view.setflags(write=False)
         return view
 
     def push_pwproj_grid_radius(
         self, kappa: int, values: NDArray[np.float64]
     ) -> NDArray[np.float64]:
-        """写 ``pwproj_grid_radius(kappa)``（径向网格 r），返回写入的视图/数组。"""
+        """写 ``pwproj_grid_radius(kappa)``（径向网格 r），返回只读视图/数组。"""
         rpc = self._pwproj_rpc()
         if rpc is not None:
             return rpc.push_pwproj_grid_radius(int(kappa), values)
-        view = self.pwproj_grid_radius(int(kappa))
+        view = self._pwproj_context().pwproj_grid_radius(int(kappa), writeable=True)
         view[:] = values
+        view.setflags(write=False)
         return view
 
     def push_pwproj_grid_weights(
         self, kappa: int, values: NDArray[np.float64]
     ) -> NDArray[np.float64]:
-        """写 ``pwproj_grid_weights(kappa)``（径向求积权重），返回写入的视图/数组。"""
+        """写 ``pwproj_grid_weights(kappa)``（径向求积权重），返回只读视图/数组。"""
         rpc = self._pwproj_rpc()
         if rpc is not None:
             return rpc.push_pwproj_grid_weights(int(kappa), values)
-        view = self.pwproj_grid_weights(int(kappa))
+        view = self._pwproj_context().pwproj_grid_weights(int(kappa), writeable=True)
         view[:] = values
+        view.setflags(write=False)
         return view
 
     # ---- 内部 ---------------------------------------------------------------------

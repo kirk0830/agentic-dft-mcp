@@ -50,10 +50,16 @@ from .._box_cache import BoxCacheOps
 from .._box_coupling import BoxCouplingOps
 from .._box_fft import BoxFftOps
 from .._box_spectral import BoxSpectralOps
-from .._boxes import BoxOps
+from .._boxes import BoxOps, bump_positions_version, reset_box_versions, reset_positions_version
 from .._expression import ExpressionOps, OperatorExpression
 from .._guard import guard_message
 from .._layout import clear_layout_caches
+from .._potential_group import (
+    note_potential_write,
+    reset_potential_slot,
+    reset_potential_state,
+    reset_potential_versions,
+)
 from .._psinkr import PsinkrOps, record_wfc_reset
 from .._pwproj import record_species_meta
 from .._vloc_lr import VlocLrOps, record_vloc_g_write
@@ -238,6 +244,9 @@ class MpiSession(
         clear_layout_caches(self)
         self._positions_snapshot = None
         self._vloc_g_fingerprint = None
+        reset_positions_version(self)
+        reset_box_versions(self)  # 盒守卫三计数器作废（与盒就绪位同位）
+        reset_potential_state(self)  # 势写点三版本 + 势组会话槽作废（C7/ADR-0074）
         self._invalidate()
         self._reset_pwproj_meta()
         record_wfc_reset(self)
@@ -250,6 +259,9 @@ class MpiSession(
         clear_layout_caches(self)
         self._positions_snapshot = None
         self._vloc_g_fingerprint = None
+        reset_positions_version(self)
+        reset_box_versions(self)  # 盒守卫三计数器作废（与盒就绪位同位）
+        reset_potential_state(self)  # 势写点三版本 + 势组会话槽作废（C7/ADR-0074）
         self._invalidate()
         self._reset_pwproj_meta()
         record_wfc_reset(self)
@@ -274,6 +286,8 @@ class MpiSession(
     def allocate_potential(self) -> None:
         self._open(ops.OP_PREPARE_POTENTIAL, [])
         self._vloc_g_fingerprint = None  # vloc_g 槽重建（零初始化）⇒ 指纹快照作废
+        reset_potential_versions(self, ("vh", "vxc"))  # vh_g/vxc_grid 槽重建零初始化 ⇒ 版本作废
+        reset_potential_slot(self)  # 势组会话槽作废（C7/ADR-0074）
         self._invalidate()
 
     def allocate_forces(
@@ -315,6 +329,7 @@ class MpiSession(
         self._stress_projectors = int(sum(item.size for item in angular))
         self._stress_radial = int(radial_sizes[0]) if len(radial_sizes) == 1 else 0
         self._positions_snapshot = None  # 新 forces 槽位（positions 须重新写点）
+        reset_positions_version(self)  # 版本槽与快照同位作废（回退分支承接）
         self._invalidate()
 
     def allocate_stress(self, alpha: float) -> None:
@@ -571,9 +586,17 @@ class MpiSession(
         segments = fields.split(layout, name, index, values, rows=int(rows), width=int(width))
         fields.push_segments(self._call, name, index, segments)
         if name == "positions":  # wave-21/W5：positions 写点成功后刷新消费守卫快照
-            self._positions_snapshot = np.asarray(values, dtype=np.float64).reshape(-1).copy()
+            snapshot = np.asarray(values, dtype=np.float64).reshape(-1).copy()
+            previous = self._positions_snapshot
+            if previous is None or not np.array_equal(snapshot, previous):
+                bump_positions_version(self)  # wave-23/C6a：内容变化才 bump（同值重入不 bump）
+            self._positions_snapshot = snapshot
         if name == "vloc_g":  # wave-22/B2b：vloc_lr_g 失效 key 的 vloc_g 内容指纹快照
             record_vloc_g_write(self, values)
+        if name == "vh_g":  # wave-23/C7：势写点事件（内容变化才 bump；同值重入不 bump）
+            note_potential_write(self, "vh", values)
+        if name == "vxc_grid":  # wave-23/C7：impl 层 vxc 版本（独立于 facade 代际戳）
+            note_potential_write(self, "vxc", values)
         if fields.FIELDS[name].kind == fields.BLOCKS:
             self._block_rows[name] = int(np.asarray(values).reshape(-1, max(int(width), 1)).shape[0])
         self._refresh(name, index)
