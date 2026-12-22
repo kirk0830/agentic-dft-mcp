@@ -633,7 +633,8 @@ class GpuWorkspace:
         # 盒 FFT plan / NUFFT 窗表状态（G3；setup/clean 作废，同键重入不增计数）。
         reset_box_fft_state(self)
         reset_box_spectral_state(self)
-        self._peak_vram_bytes = 0
+        # 盒求积 device 核（G7）瞬态峰值记账（计数法；随峰值显存位在 setup/clean/rebind 归零）
+        self._peak_vram_bytes = self.box_quadrature_peak_bytes = 0
 
     def release(self) -> None:
         """整批释放（``clean()``）；之后 ``array`` 入口一律 RuntimeError。"""
