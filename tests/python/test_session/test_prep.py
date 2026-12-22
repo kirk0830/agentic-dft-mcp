@@ -23,18 +23,21 @@
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pytest
 
 from adm.io import read_upf as read_upf_kernel
 from adm.scf import enumerate_kpoints, enumerate_planewaves, enumerate_planewaves_at_k
-from adm.scf.ewald import calc_ewald_energy
+from adm.scf.ewald import _select_alpha, calc_ewald_energy
 from adm.scf.run_scf._setup import (
     DEFAULT_NBAND_SMEARING_FACTOR,
     _calc_number_of_bands,
     _check_number_of_bands,
     _check_occupied_bands,
 )
+from adm.scf.stress_analytic import ewald_reference
 from adm.session import (
     calc_vnn,
     estimate_nbands,
@@ -325,6 +328,24 @@ def test_calc_vnn_matches_ewald_kernel_bitwise() -> None:
     assert metadata["diagnostics"]["natom"] == len(charges)
     assert metadata["diagnostics"]["charge_total"] == pytest.approx(8.0)
     assert metadata["diagnostics"]["alpha_source"] == "kernel_auto"
+    # kernel_auto 路回显解析实值（非 None）：规则值 = _select_alpha(ΣZ, √(2·cutoff_rho))；
+    # 与核内 ewald.py 的实参同式，不是装配层另起一套规则。
+    expected_alpha = _select_alpha(
+        float(np.sum(charges)), math.sqrt(2.0 * float(SI_CUTOFF_RHO_HARTREE))
+    )
+    assert metadata["diagnostics"]["alpha"] == expected_alpha
+    # 独立交叉钉：应力侧独立装配（ewald_reference 的 alpha=None 自动路）须给出同一实值，
+    # 防止装配层复算与核内规则漂移。
+    volume = float(abs(np.linalg.det(np.asarray(SI_CELL_BOHR, dtype=np.float64))))
+    cross = ewald_reference(
+        SI_CELL_BOHR,
+        SI_POSITIONS_BOHR,
+        charges,
+        SI_CUTOFF_RHO_HARTREE,
+        volume,
+        alpha=None,
+    )
+    assert metadata["diagnostics"]["alpha"] == cross["alpha"]
 
     explicit, explicit_meta = calc_vnn(
         SI_CELL_BOHR, SI_POSITIONS_BOHR, charges, SI_CUTOFF_RHO_HARTREE, alpha=1.0

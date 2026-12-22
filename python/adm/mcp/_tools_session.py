@@ -287,7 +287,11 @@ def allocate_forces(
 
 @wired
 def allocate_stress(session_id: str, alpha: float = 0.0) -> dict:
-    """见 ``adm.session.Session.allocate_stress``。"""
+    """见 ``adm.session.Session.allocate_stress``。
+
+    ``alpha`` 须与 ``calc_vnn`` 的 ``diagnostics.alpha`` 同一值（``kernel_auto`` 时 calc_vnn 已回显
+    解析实值）；缺省 ``0.0`` 三轨均报错（不隐式默认，须显式传）。
+    """
     session = default_registry().get(session_id)
     session.allocate_stress(float(alpha))
     return _checkpoint(

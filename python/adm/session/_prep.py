@@ -31,13 +31,14 @@ k 网格的 ``k_fractional`` 是分数坐标（无量纲，``k_cart = k_fraction
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 
 import numpy as np
 
 from adm.io import read_upf as _read_upf_file
 from adm.mcp import describe_quantity
-from adm.scf.ewald import calc_ewald_energy
+from adm.scf.ewald import _select_alpha, calc_ewald_energy
 from adm.scf.kpoints import enumerate_kpoints
 from adm.scf.planewave import enumerate_planewaves, enumerate_planewaves_at_k
 from adm.scf.run_scf._setup import (
@@ -462,13 +463,25 @@ def calc_vnn(
 
     Returns
         ``(energy, metadata)``：``energy`` 是标量 float（**Hartree**）；``metadata`` 五要素简表，
-        ``diagnostics`` 带原子数 / 总电荷 / 截断 / ``alpha``（``None`` 表示核内自动选取）。
+        ``diagnostics`` 带原子数 / 总电荷 / 截断 / ``alpha``（``kernel_auto`` 时回显按统一规则
+        ``_select_alpha(ΣZ, √(2·cutoff_rho))`` 复算的**解析实值**，与核内 ``ewald.py`` 同式；
+        ``alpha_source`` 标来源 ``"kernel_auto"`` / ``"explicit"``）。
 
     Raises
         ValueError: 形状非法、体积为零、``alpha`` 非正，或自动选 ``alpha`` 时 ``G_max`` 太小。
     """
     energy = calc_ewald_energy(cell, atom_positions, charges, cutoff_rho_hartree, alpha)
     charges_array = np.asarray(charges, dtype=np.float64).reshape(-1)
+    if alpha is None:
+        # 核内只回能量不回解析值（``calc_ewald_energy`` 返回契约不动）；此处按核内实参逐字同式复算
+        # 回显——消费统一规则纯函数 ``adm.scf.ewald._select_alpha``，禁第二套解析规则。
+        resolved_alpha = float(
+            _select_alpha(
+                float(np.sum(charges_array)), math.sqrt(2.0 * float(cutoff_rho_hartree))
+            )
+        )
+    else:
+        resolved_alpha = float(alpha)
     metadata = _describe(
         "ewald_ion_ion_energy",
         "E_vnn = ½(Σ_R + Σ_G − Σ_{G=0} − Σ_self)",
@@ -482,7 +495,7 @@ def calc_vnn(
             "natom": int(charges_array.size),
             "charge_total": float(np.sum(charges_array)),
             "cutoff_rho_hartree": float(cutoff_rho_hartree),
-            "alpha": None if alpha is None else float(alpha),
+            "alpha": resolved_alpha,
             "alpha_source": "kernel_auto" if alpha is None else "explicit",
         },
         provenance={"tool": "calc_vnn", "kernel": "adm.scf.ewald.calc_ewald_energy"},
