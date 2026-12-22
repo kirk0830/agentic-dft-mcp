@@ -10,8 +10,8 @@
 3. **显存 descriptor 入账**：``plan_bytes`` = 逐盒 plan 工作缓冲 device 字节（``16·Σnb``，
    线性于盒点数，禁 ``ng×ng``）＋ ``vram_bytes`` / ``peak_vram_bytes``。
 4. **阶段 A**：正交胞 + Γ-only + nspin1 + LDA-PZ + 单物种（Si.pz-n-nc.UPF）。
-5. **scope 界**：G3 只建 plan/窗/index device 表；``box_fft_to_g`` 等 act 仍 declare-unsupported
-   （G4）。
+5. **scope 界**：G3 只建 plan/窗/index device 表（BoxFft act 由 G4b 补全，测试见
+   ``test_gpu_box_fft_act.py``）。
 
 导入顺序：``numpy`` 先于 ``adm``。
 """
@@ -172,8 +172,6 @@ def test_gpu_box_fft_fingerprint_counts_origin_shift_and_rebuild(si_upf: dict) -
         assert second["shapes"] == [[18, 18, 18]]
         assert second["plan_bytes"] == 16 * 18**3
         assert second["shape_fingerprint"] != first["shape_fingerprint"]
-        with pytest.raises(NotImplementedError, match="declare-unsupported"):
-            gpu.box_fft_to_g(np.zeros((1, 18**3), dtype=np.complex128), 1)
         gpu.clean()
         assert gpu.box_fft_ready is False
         with pytest.raises(RuntimeError, match="allocate_boxes"):

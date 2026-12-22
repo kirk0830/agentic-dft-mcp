@@ -4,8 +4,10 @@
 ``cupy.fft`` 内部 plan 缓存（沿 ``scf/planewave_gpu.py`` 先例，禁第二套 FFT），盒尺寸指纹
 不变（纯 origin/spacing 平移）跳过重建；padded/盒批变换统一走 :func:`transform_boxes` /
 :func:`transform_padded_batch`（``fftn/npt`` 与 ``npt·ifftn`` 口径，与 numpy 参考只差 cuFFT
-浮点舍入）。plan 工作缓冲是不透明 device 驻留槽（不入 Field 数据面），Python 只留描述符
-（nbox / shapes / plan_bytes / plan_build_count / 指纹）。
+浮点舍入）。act（wave-25/G4b）:func:`box_fft_to_g` / :func:`box_fft_g_to_boxes` 直接消费
+G3 已驻留 plan 缓存（act 零重建、无新增常驻槽；瞬态仅 caller-owned O(Σnb) 批输出）。plan
+工作缓冲是不透明 device 驻留槽（不入 Field 数据面），Python 只留描述符（nbox / shapes /
+plan_bytes / plan_build_count / 指纹）。
 
 **失效（D10 无布尔 stale 旗标）**：键 = 盒格点**尺寸**指纹（``_box_fft._shape_fingerprint``，
 origin/spacing 不进键）；尺寸/形状变 ⇒ 重建（计数 += nbox）；同键重复 init 跳过（计数不变）；
@@ -21,9 +23,13 @@ import numpy as np
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from numpy.typing import NDArray
+
     from ..workspace import GpuWorkspace
 
 __all__ = [
+    "box_fft_g_to_boxes",
+    "box_fft_to_g",
     "prepare_box_fft",
     "reset_box_fft_state",
     "transform_boxes",
@@ -123,3 +129,60 @@ def prepare_box_fft(
         workspace.box_fft_build_count += len(dims_list)
         workspace.box_fft_ready = True
     return int(workspace.box_fft_build_count), int(workspace.box_fft_plan_bytes)
+
+
+def _act_operand(
+    workspace: GpuWorkspace, values: object, nbands: int, what: str
+) -> tuple[np.ndarray, list[tuple[int, int, int]], int]:
+    """act 输入守卫：plan 就绪 + 形状须恰为 ``(nbands, Σnb)``（禁静默改尺寸）。
+
+    shapes 只读 G3 已驻留 plan 的尺寸元数据（``workspace.box_fft_shapes``），act 期零几何
+    fetch、零 device→host 快照、零 plan 重建。
+    """
+    if not bool(workspace.box_fft_ready):
+        raise RuntimeError(f"{what}: 盒局域 FFT plan 缓存未构建：先调 init_box_fft()")
+    shapes = _normalize_shapes(workspace.box_fft_shapes)
+    total = sum(_box_points(dims) for dims in shapes)
+    bands = int(nbands)
+    if bands < 0:
+        raise ValueError(f"{what}: nbands 须非负（收到 {bands}）")
+    array = np.ascontiguousarray(np.asarray(values, dtype=np.complex128))
+    if array.ndim != 2 or array.shape != (bands, total):
+        raise ValueError(
+            f"{what}: values 形状须为 ({bands}, {total})（nbands·Σnb），"
+            f"收到 {array.shape}"
+        )
+    return array, shapes, total
+
+
+def box_fft_to_g(
+    workspace: GpuWorkspace, values: object, nbands: int
+) -> NDArray[np.complex128]:
+    """GPU 轨盒局域 FFT（正）：盒网格值 ``(nbands, Σnb)`` → 盒 G 系数（逐盒 fftn/nb）。
+
+    消费 G3 ``prepare_box_fft`` 驻留 plan 缓存（cupy.fft 内部 plan，act 零重建）；输出 host
+    complex128 副本，瞬态仅 O(Σnb) 批数组（禁 ng×ng）。
+    """
+    array, shapes, total = _act_operand(workspace, values, nbands, "box_fft_to_g")
+    bands = int(array.shape[0])
+    if bands == 0 or total == 0:
+        return np.zeros((bands, total), dtype=np.complex128)
+    cupy = workspace.cupy
+    output = transform_boxes(cupy, cupy.asarray(array), shapes, forward=True)
+    return np.asarray(cupy.asnumpy(output), dtype=np.complex128)
+
+
+def box_fft_g_to_boxes(
+    workspace: GpuWorkspace, coeff: object, nbands: int
+) -> NDArray[np.complex128]:
+    """GPU 轨盒局域 FFT（逆）：盒 G 系数 ``(nbands, Σnb)`` → 盒网格值（逐盒 nb·ifftn）。
+
+    与 :func:`box_fft_to_g` 互逆（同一 G3 plan 缓存与 ``transform_boxes`` 口径）。
+    """
+    array, shapes, total = _act_operand(workspace, coeff, nbands, "box_fft_g_to_boxes")
+    bands = int(array.shape[0])
+    if bands == 0 or total == 0:
+        return np.zeros((bands, total), dtype=np.complex128)
+    cupy = workspace.cupy
+    output = transform_boxes(cupy, cupy.asarray(array), shapes, forward=False)
+    return np.asarray(cupy.asnumpy(output), dtype=np.complex128)

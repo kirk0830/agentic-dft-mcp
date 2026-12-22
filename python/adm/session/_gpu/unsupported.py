@@ -23,8 +23,10 @@ BoxSpectral、B4 耦合）；threads 轨是公开面权威（:mod:`adm.session._
 
 〔wave-25/G4：B3 NUFFT ``spread_g_to_boxes`` / ``gather_boxes_to_g`` 与 B4 上盒/回积
 ``upload_wave_to_boxes`` / ``accumulate_boxes_to_grid`` 的 device act 已实现（``BoxSpectralOps``
-＋ ``BoxCouplingOps`` 提供），故本 mixin 不再覆盖这 4 个名；``box_fft_to_g`` /
-``box_fft_g_to_boxes``（BoxFft act，卡 G4 scope 未列的实现面）仍 declare-unsupported。〕
+＋ ``BoxCouplingOps`` 提供），故本 mixin 不再覆盖这 4 个名（BoxFft act 于 G4b 补全，见下）。〕
+
+〔wave-25/G4b：B3 BoxFft act ``box_fft_to_g`` / ``box_fft_g_to_boxes`` 已实现（``BoxFftOps``
+GPU 支委托 ``_gpu/box_fft.py`` 消费 G3 cuFFT plan 缓存），故本 mixin 不再覆盖这 2 个名。〕
 """
 
 from __future__ import annotations
@@ -96,15 +98,6 @@ class UnsupportedWave22Ops:
     def push_vloc_lr_g(self, values: object) -> NDArray[np.complex128]:
         """写 vloc_lr_g（GPU 轨 declare-unsupported）。"""
         raise NotImplementedError("GPU 轨 declare-unsupported：push_vloc_lr_g（wave-22/B2b）")
-
-    # ---- B3 BoxFft act（G4 card scope 未列；G3 留桩）---------------------------------
-    def box_fft_to_g(self, values: object, nbands: int) -> NDArray[np.complex128]:
-        """盒格点 → G 空间（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError("GPU 轨 declare-unsupported：box_fft_to_g（wave-22/B3）")
-
-    def box_fft_g_to_boxes(self, coeff: object, nbands: int) -> NDArray[np.complex128]:
-        """G 空间 → 盒格点（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError("GPU 轨 declare-unsupported：box_fft_g_to_boxes（wave-22/B3）")
 
     # ---- B6a-1a 盒→rank 划分计划（_box_rank） ---------------------------------------
     @property

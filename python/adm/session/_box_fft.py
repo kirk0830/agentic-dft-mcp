@@ -46,8 +46,9 @@ def _track(owner: object) -> str:
 
 def _unsupported_gpu() -> NotImplementedError:
     return NotImplementedError(
-        "GPU 轨盒局域 FFT/NUFFT act declare-unsupported（wave-25/G3 只建 plan/窗/索引 device 表；"
-        "box_fft_to_g / box_fft_g_to_boxes / spread_g_to_boxes / gather_boxes_to_g 归 G4）"
+        "GPU 轨盒局域 FFT/NUFFT 的 threads 路径不应到达：box_fft_to_g / box_fft_g_to_boxes 与 "
+        "spread_g_to_boxes / gather_boxes_to_g 已由 BoxFftOps / BoxSpectralOps 的 GPU 支分派"
+        "（本函数仅 threads 轨核调用；MPI 轨 act 归 B6）"
     )
 
 
@@ -231,16 +232,32 @@ class BoxFftOps:
         return box_fft_descriptor(self)
 
     def box_fft_to_g(self, values: object, nbands: int) -> NDArray[np.complex128]:
-        """threads 轨盒 FFT（正）：values (nbands, Σnb) → complex128 (nbands, Σnb)。
+        """盒局域 FFT（正）：values (nbands, Σnb) → complex128 (nbands, Σnb)（threads / gpu）。
 
-        消费驻留 plan 缓存（重复 act 零重建）；MPI 轨 act 归 B6。
+        消费驻留 plan 缓存（重复 act 零重建）；GPU 轨（wave-25/G4b）委托
+        ``_gpu.box_fft.box_fft_to_g``（复用 G3 cuFFT plan 缓存，逐盒 fftn/nb）；MPI 轨 act 归 B6。
         """
         require_box_fft(self)
+        owner = _owner(self)
+        if _track(owner) == "gpu":
+            from ._gpu.box_fft import box_fft_to_g  # noqa: PLC0415
+
+            workspace = owner._open_workspace()  # type: ignore[attr-defined]
+            return box_fft_to_g(workspace, values, int(nbands))
         context = _threads_context(self, "box_fft_to_g")
         return np.asarray(context.box_fft_to_g(values, int(nbands)))  # type: ignore[attr-defined]
 
     def box_fft_g_to_boxes(self, coeff: object, nbands: int) -> NDArray[np.complex128]:
-        """threads 轨盒 FFT（逆）：coeff (nbands, Σnb) → complex128 (nbands, Σnb)。"""
+        """盒局域 FFT（逆）：coeff (nbands, Σnb) → complex128 (nbands, Σnb)（threads / gpu）。
+
+        与 ``box_fft_to_g`` 互逆；GPU 轨委托 ``_gpu.box_fft.box_fft_g_to_boxes``（逐盒 nb·ifftn）。
+        """
         require_box_fft(self)
+        owner = _owner(self)
+        if _track(owner) == "gpu":
+            from ._gpu.box_fft import box_fft_g_to_boxes  # noqa: PLC0415
+
+            workspace = owner._open_workspace()  # type: ignore[attr-defined]
+            return box_fft_g_to_boxes(workspace, coeff, int(nbands))
         context = _threads_context(self, "box_fft_g_to_boxes")
         return np.asarray(context.box_fft_to_boxes(coeff, int(nbands)))  # type: ignore[attr-defined]
