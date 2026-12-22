@@ -265,8 +265,8 @@ ForcesStatus context_forces_box(
     std::span<const std::span<const int>> angular_momenta_by_species,
     std::span<const std::uint8_t> nlcc_presence_by_species,
     std::span<const std::span<const double>> occupations_by_k, std::span<const double> kweights,
-    double alpha, std::span<const std::complex<double>> rho_box_g,
-    std::span<const std::complex<double>> vxc_box_g,
+    double alpha, std::span<const std::complex<double>> rho_g,
+    std::span<const std::complex<double>> vxc_g,
     std::span<const std::complex<double>> kb_projection,
     std::span<const std::complex<double>> kb_gradient, std::span<double> force_result) {
     assert(context.setup_done() && "context_forces_box 须先 setup");
@@ -286,8 +286,8 @@ ForcesStatus context_forces_box(
     }
     const PlanewaveParallelMapping& map_density = context.map_density();
     const std::size_t active_rows = map_density.nk > 0 ? map_density.ng_per_k[0] : 0U;
-    if (rho_box_g.size() != active_rows ||
-        (!vxc_box_g.empty() && vxc_box_g.size() != active_rows)) {
+    if (rho_g.size() != active_rows ||
+        (!vxc_g.empty() && vxc_g.size() != active_rows)) {
         return ForcesStatus::BAD_SHAPE;
     }
     // 与 calc_forces 同源填 density G 的 g_cart / g_squared / kinetic（T003 行序）。
@@ -298,7 +298,7 @@ ForcesStatus context_forces_box(
                                                  3U * active_rows);
     return calc_forces_box(
         context.comm(), context.lattice(), context.positions(), species_index, context.volume(),
-        context.charges(), g_cart_active, rho_box_g, vxc_box_g, context.vloc_species_views(),
+        context.charges(), g_cart_active, rho_g, vxc_g, context.vloc_species_views(),
         context.core_species_views(), nlcc_presence_by_species, angular_momenta_by_species,
         context.species_column_offsets(), context.kb_c_block_views(), occupations_by_k[0],
         kweights[0], kb_projection, kb_gradient, context.forces_cutoff_rho_hartree(), alpha,

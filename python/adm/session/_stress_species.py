@@ -174,7 +174,7 @@ def _fill_species_tables(
         )
 
 
-def _fill_core_staging(session, pseudopotentials, rho_core_grid) -> None:
+def _fill_core_staging(session, pseudopotentials, rho_core_grid, front=None) -> None:
     """逐物种 NLCC 芯密度槽 + 共用 ``v_xc(G)``；无芯物种的槽留全 0（驱动层据此跳过）。"""
     if rho_core_grid is None:
         raise ValueError("use_nlcc=True 需要 caller-owned rho_core_grid（实空间 C-order 芯密度）")
@@ -187,9 +187,18 @@ def _fill_core_staging(session, pseudopotentials, rho_core_grid) -> None:
             np.asarray(pseudopotential["nlcc"], dtype=np.float64), kappa
         )
     face = _stress_device_face(session)
-    # GPU 轨（25e-2d 能力分支）：v_xc(G) 在 device 上由驻留 rho_grid + 芯密度 cuFFT 得，
-    # 不经 host FFT（零 host 铺回/FFT）。
-    face.fill_vxc_g(rho_core_grid)
+    if face is None:
+        from ._box_borrow import get_or_gather  # noqa: PLC0415
+
+        session.push_stress_vxc_g(
+            get_or_gather(
+                front if front is not None else session, "vxc", rho_core_grid=rho_core_grid
+            )
+        )
+    else:
+        # GPU 轨（25e-2d 能力分支）：v_xc(G) 在 device 上由驻留 rho_grid + 芯密度 cuFFT 得，
+        # 不经 host FFT（零 host 铺回/FFT）。
+        face.fill_vxc_g(rho_core_grid)
 
 
 def init_species_staging(
@@ -201,6 +210,7 @@ def init_species_staging(
     *,
     use_nlcc: bool = False,
     rho_core_grid=None,
+    front=None,
 ) -> None:
     """多物种 stress staging（须先 ``allocate_stress(alpha, nspecies)``；内容全来自既有数值）。
 
@@ -227,7 +237,7 @@ def init_species_staging(
     _fill_ewald_staging(session, ewald)
     _fill_species_tables(session, pseudopotentials, index, points, g_cart)
     if use_nlcc:
-        _fill_core_staging(session, pseudopotentials, rho_core_grid)
+        _fill_core_staging(session, pseudopotentials, rho_core_grid, front=front)
 
 
 # -------------------------------------------------------------------------------- 三项求和

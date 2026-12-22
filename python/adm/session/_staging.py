@@ -628,7 +628,7 @@ def calc_vh_vloc_vxc(
         else np.asarray(vxc_grid, dtype=np.float64)[:, int(spin_index or 0)]
     )
     session.push_vxc_grid(scatter_rows(channel, real_rows, npt))
-    _record_vxc_meta(session, nspin, spin_index)
+    _record_vxc_meta(session, nspin, spin_index, rho_core_grid=rho_core_grid, xc=str(xc))
     return rho_total_grid, np.asarray(exc_grid, dtype=np.float64), np.asarray(vxc_grid)
 
 

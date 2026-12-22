@@ -91,9 +91,9 @@ ForcesStatus context_forces(CpuCalculationContext& context,
                             std::span<double> force_result);
 
 // ---- C20（ADR-0077 D5 步骤1）：CPU box 力装配绑定（纯追加；数值全在 calc_forces_box）----
-// 与 context_forces 同形 + 盒 gather 的 G 空间场与盒 KB A/u：
-//   rho_box_g   (active_rows,) 盒 gather 的 ρ(G)（density G 行序）；
-//   vxc_box_g   (active_rows,) 盒 gather 的 v_xc(G)，无芯可空（有芯而空 ⇒ MISSING_VXC）；
+// 与 context_forces 同形 + 能量驻留场的 G 空间借用场与盒 KB A/u（R2b 借用语义）：
+//   rho_g       (active_rows,) 借用自能量驻留 rho_g() 的 ρ(G)（density G 行序）；
+//   vxc_g       (active_rows,) 借用自驻留 vxc_grid 的 v_xc(G)，无芯可空（有芯而空 ⇒ MISSING_VXC）；
 //   kb_projection 全局 A (rank_total, n_occ) source-major；kb_gradient 全局 u (rank_total, n_occ, 3)。
 // 守卫与 context_forces 相同 + Γ-only（nk()==1）；内部调 calc_g_squared_kinetic 填
 // forces_g_cart()/g_squared/kinetic（与 calc_forces 同源），再调 calc_forces_box（Ewald 逐位
@@ -103,8 +103,8 @@ ForcesStatus context_forces_box(
     std::span<const std::span<const int>> angular_momenta_by_species,
     std::span<const std::uint8_t> nlcc_presence_by_species,
     std::span<const std::span<const double>> occupations_by_k, std::span<const double> kweights,
-    double alpha, std::span<const std::complex<double>> rho_box_g,
-    std::span<const std::complex<double>> vxc_box_g,
+    double alpha, std::span<const std::complex<double>> rho_g,
+    std::span<const std::complex<double>> vxc_g,
     std::span<const std::complex<double>> kb_projection,
     std::span<const std::complex<double>> kb_gradient, std::span<double> force_result);
 

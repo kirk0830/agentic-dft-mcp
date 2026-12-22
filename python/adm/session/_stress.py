@@ -76,10 +76,13 @@ def _guard_state(session) -> dict | None:
 
 
 def _reset_vxc_guard(session) -> None:
-    """setup/clean/close 重置守卫状态：密度代际归零、自旋模式与 vxc 记录清空。"""
+    """setup/clean/close 重置守卫状态：密度代际归零、自旋模式与 vxc 记录清空（＋借用槽作废）。"""
     state = _guard_state(session)
     if state is not None:
         state.update({"generation": 0, "nspin": 1, "meta": None})
+    from ._box_borrow import reset_borrow_slot  # noqa: PLC0415（避开导入环）
+
+    reset_borrow_slot(session)
 
 
 def _bump_density_generation(session, result=None):
@@ -97,11 +100,15 @@ def _note_spin_mode(session, nspin: int) -> None:
         state["nspin"] = 2
 
 
-def _record_vxc_meta(session, nspin: int, spin_index: int | None) -> None:
-    """``calc_vh_vloc_vxc`` 写驻留 ``vxc_grid()`` 后记录通道/代际（不存势数组本体）。"""
+def _record_vxc_meta(
+    session, nspin: int, spin_index: int | None, *, rho_core_grid=None, xc: str = "lda_pz"
+) -> None:
+    """``calc_vh_vloc_vxc`` 写驻留 ``vxc_grid()`` 后记录通道/代际/芯条件（不存势数组本体）。"""
     state = _guard_state(session)
     if state is None:
         return
+    from ._box_borrow import core_digest  # noqa: PLC0415（避开导入环）
+
     if int(nspin) == 2:
         state["nspin"] = 2
     state["meta"] = {
@@ -109,6 +116,8 @@ def _record_vxc_meta(session, nspin: int, spin_index: int | None) -> None:
         "spin_index": None if spin_index is None else int(spin_index),
         "generation": int(state["generation"]),
         "averaged": False,
+        "core": core_digest(rho_core_grid),
+        "xc": str(xc),
     }
 
 
@@ -123,7 +132,9 @@ def _note_vxc_grid_write(session, result):
             return result
         meta = {"nspin": 2, "spin_index": None, "generation": 0, "averaged": True}
         state["meta"] = meta
-    meta.update({"averaged": True, "generation": int(state["generation"])})
+    meta.update(
+        {"averaged": True, "generation": int(state["generation"]), "core": None, "xc": None}
+    )
     return result
 
 
@@ -521,6 +532,7 @@ def init_stress_staging(
     共用的 ``G``/``|G|²``/``v_xc(G)``/Ewald 六表与单物种同一填法。
     逐物种调核的循环在 :mod:`adm.session._stress_species`。
     """
+    front = session  # 借用槽/守卫读 facade 状态；直调 impl 时回退（数值不变）
     if species_index is not None:
         from ._stress_species import init_species_staging
 
@@ -532,6 +544,7 @@ def init_stress_staging(
             ewald,
             use_nlcc=use_nlcc,
             rho_core_grid=rho_core_grid,
+            front=front,
         )
         return
     session = _backend(session)
@@ -555,7 +568,14 @@ def init_stress_staging(
         if pseudopotential.get("nlcc") is None:
             raise ValueError("赝势没有 PP_NLCC 段：不能开 NLCC 应力项")
         session.push_stress_core_radial(np.asarray(pseudopotential["nlcc"], dtype=np.float64), 0)
-        face.fill_vxc_g(rho_core_grid)
+        if face is None:
+            from ._box_borrow import get_or_gather  # noqa: PLC0415
+
+            session.push_stress_vxc_g(
+                get_or_gather(front, "vxc", rho_core_grid=rho_core_grid)
+            )
+        else:
+            face.fill_vxc_g(rho_core_grid)
 
 
 def _kb_overlap(session, ik: int, occupied: int):

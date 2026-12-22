@@ -1,13 +1,14 @@
 """C20（ADR-0077 D5 步骤 1）：CPU box 力装配（裁决修正后仅 part1）。
 
-覆盖卡面测试合同：
-1. box vs 全局力实测容差对拍（钉死求积/盒截断地板，非机器精度；禁 over-claim）。
-2. s=1→2 误差降见证（合成紧凑支撑密度 + 真实 SCF KB 项）。
+覆盖卡面测试合同（R2b 起局域 HF/NLCC 直借能量驻留场，`_box_borrow.get_or_gather` 单一实现）：
+1. 借用 vs 原 gather 数值对照：合成局部/NLCC 盒力 vs canonical / 独立参考（容差收紧实测地板，
+   非机器精度；禁 over-claim）——局域/NLCC 场已精确，s 只影响 KB 盒求积（见第 2 条）。
+2. KB 盒求积 s=1→2 误差降见证（真实 SCF 的 KB 项）。
 3. FD 锚：validate_forces_fd（全局 FD 力）与 box 力容差对拍（非 box 能量 FD）。
 4. Ewald 分量逐位不变（非 Ewald 项清零后 box/canonical 逐位相等）。
 5. 缺省 canonical 逐位不变 + 同 rank 重复逐位。
 6. box 支守卫（非 Γ / 无盒 / 无 cache / positions 变指纹重建 / 未知 strategy）。
-7. NLCC box 路径（C.LDA 带芯，合成 v_xc 场，box vs canonical / s 收敛）。
+7. NLCC box 路径（C.LDA 带芯，合成 v_xc 场，借驻留 vxc_grid FFT）。
 """
 
 from __future__ import annotations
@@ -46,13 +47,11 @@ from adm.validation import validate_forces_fd  # noqa: E402
 PP_H = REPO_ROOT / "tests" / "data" / "H.LDA.UPF"
 PP_C = REPO_ROOT / "tests" / "data" / "C.LDA.UPF"
 EV_PER_HARTREE_BOHR = HARTREE_TO_EV * BOHR_PER_ANGSTROM
-#: 合成局部/NLCC 盒力实测地板（s=1 / s=2；见卡自测记录；钉死非机器精度）。
-SYNTH_LOCAL_S1_TOL = 1.0e-4
-SYNTH_LOCAL_S2_TOL = 3.0e-5
-SYNTH_NLCC_S1_TOL = 1.0e-4
-SYNTH_NLCC_S2_TOL = 3.0e-5
-#: 真实 H2 盒力实测地板（Ha/Bohr；盒截断 rc=4 主导，s 不消除；禁机器精度）。
-REAL_BOX_FLOOR = 2.0e-4
+#: 合成局部/NLCC 盒力借用后实测地板（Ha/Bohr；实测局部 ≤7e-17、NLCC ≤2e-18，钉死非机器精度）。
+SYNTH_LOCAL_TOL = 1.0e-12
+SYNTH_NLCC_TOL = 1.0e-12
+#: 真实 H2 KB 盒求积实测地板（Ha/Bohr；R2b 借用精确局域场后 s=1 实测 6.77e-7、s=2 8.92e-8）。
+REAL_BOX_FLOOR = 2.0e-6
 
 
 def _bag(path: Path) -> dict:
@@ -89,6 +88,15 @@ def _gaussian_field(session: Session, centers: np.ndarray, width: float, total: 
 def _push_field(session: Session, push, values_c_order: np.ndarray) -> None:
     npt = int(np.prod([int(session.ngrid_x), int(session.ngrid_y), int(session.ngrid_z)]))
     push(scatter_rows(values_c_order, density_rows(session), npt))
+
+
+def _sync_rho_g(session: Session, density_c_order: np.ndarray) -> None:
+    """把实空间密度同步到驻留 ``rho_g()``（等价能量侧 ``push_rho_complex`` + ``grid_to_g``）。"""
+    npt = int(np.prod([int(session.ngrid_x), int(session.ngrid_y), int(session.ngrid_z)]))
+    session.push_rho_complex(
+        scatter_rows(density_c_order.astype(np.complex128), density_rows(session), npt)
+    )
+    session.grid_to_g(None, None)
 
 
 def _synthetic_session(
@@ -177,7 +185,7 @@ def _box_call(session: Session, angular: np.ndarray, presence: int, *, strategy:
 
 
 def test_synthetic_local_box_matches_canonical_s_convergence() -> None:
-    """合成紧凑支撑密度：box 局部力 vs canonical 实测地板 + s=1→2 误差降 + 逐位重复。"""
+    """合成紧凑支撑密度：box 局部力借能量驻留 rho_g，vs canonical / 参考实测地板 + 逐位重复。"""
     bag = _bag(PP_H)
     positions = np.array([[6.0, 12.0, 12.0], [18.0, 13.5, 14.5]])
     delta = np.array([[0.7, -0.5, 0.4], [-0.6, 0.8, -0.3]])
@@ -185,6 +193,7 @@ def test_synthetic_local_box_matches_canonical_s_convergence() -> None:
     try:
         density = _gaussian_field(session, positions + delta, 1.2, 2.0)
         _push_field(session, session.push_rho_grid, density)
+        _sync_rho_g(session, density)
         rho_g, g_cart = _density_g_row(session)
         vloc = np.asarray(session.vloc_form_factor(0), dtype=np.complex128)
         reference = calc_force_local(
@@ -199,24 +208,20 @@ def test_synthetic_local_box_matches_canonical_s_convergence() -> None:
         )
         assert status.name == "OK"
         assert np.asarray(default).tobytes() == canonical.tobytes()
-        errors: dict[tuple[int, int], float] = {}
         for refine in (1, 2):
             for width in (8, 12):
                 _box_setup(session, bag, rc=4.5, refine=refine, width=width)
                 box = _box_call(session, angular, 0, strategy="box")
                 error = float(np.max(np.abs(box - reference)))
-                errors[(refine, width)] = error
+                vs_canonical = float(np.max(np.abs(box - canonical)))
                 print(
                     f"BOX_FORCE_SYNTH_LOCAL refine={refine} width={width} "
-                    f"max_err={error:.3e} Ha/Bohr ({error * EV_PER_HARTREE_BOHR:.3e} eV/Ang)"
+                    f"max_err={error:.3e} Ha/Bohr vs_canonical={vs_canonical:.3e} "
+                    f"({error * EV_PER_HARTREE_BOHR:.3e} eV/Ang)"
                 )
-                assert 0.0 < error
-                if refine == 1:
-                    assert error <= SYNTH_LOCAL_S1_TOL
-                else:
-                    assert error <= SYNTH_LOCAL_S2_TOL
-        assert errors[(2, 8)] < errors[(1, 8)] / 2.0
-        # 同 rank 重复逐位。
+                assert error <= SYNTH_LOCAL_TOL
+                assert vs_canonical <= SYNTH_LOCAL_TOL
+        # 同 rank 重复逐位（借用槽命中 ⇒ 同一场）。
         _box_setup(session, bag, rc=4.5, refine=1, width=8)
         first = _box_call(session, angular, 0, strategy="box")
         second = _box_call(session, angular, 0, strategy="box")
@@ -226,7 +231,7 @@ def test_synthetic_local_box_matches_canonical_s_convergence() -> None:
 
 
 def test_synthetic_nlcc_box_matches_canonical_and_s_convergence() -> None:
-    """NLCC box 路径（C.LDA 带芯）：合成 v_xc 场，box vs canonical + s 收敛。"""
+    """NLCC box 路径（C.LDA 带芯）：借驻留 vxc_grid FFT，box vs canonical / 参考实测地板。"""
     bag = _bag(PP_C)
     positions = np.array([[6.0, 12.0, 12.0], [18.0, 13.5, 14.5]])
     delta = np.array([[0.7, -0.5, 0.4], [-0.6, 0.8, -0.3]])
@@ -251,19 +256,17 @@ def test_synthetic_nlcc_box_matches_canonical_and_s_convergence() -> None:
         )
         canonical = _box_call(session, angular, 1, strategy="canonical")
         assert np.max(np.abs(canonical - reference)) < 1.0e-12
-        errors: dict[int, float] = {}
         for refine in (1, 2):
             _box_setup(session, bag, rc=4.5, refine=refine, width=8)
             box = _box_call(session, angular, 1, strategy="box")
             error = float(np.max(np.abs(box - reference)))
-            errors[refine] = error
+            vs_canonical = float(np.max(np.abs(box - canonical)))
             print(
                 f"BOX_FORCE_SYNTH_NLCC refine={refine} max_err={error:.3e} Ha/Bohr "
-                f"({error * EV_PER_HARTREE_BOHR:.3e} eV/Ang)"
+                f"vs_canonical={vs_canonical:.3e} ({error * EV_PER_HARTREE_BOHR:.3e} eV/Ang)"
             )
-            assert 0.0 < error
-            assert error <= (SYNTH_NLCC_S1_TOL if refine == 1 else SYNTH_NLCC_S2_TOL)
-        assert errors[2] < errors[1] / 2.0
+            assert error <= SYNTH_NLCC_TOL
+            assert vs_canonical <= SYNTH_NLCC_TOL
     finally:
         session.clean()
 
@@ -336,7 +339,7 @@ def _h2_forces(state: dict, strategy: str) -> np.ndarray:
 
 
 def test_real_h2_box_force_floor_repeat_and_canonical_bitwise(h2_state: dict) -> None:
-    """真实 SCF 态：box vs canonical 实测地板 + 缺省 canonical 逐位 + 同 rank 重复逐位。"""
+    """真实 SCF 态：box vs canonical 实测地板 + KB 盒求积 s 收敛 + 缺省 canonical 逐位 + 重复逐位。"""
     session = h2_state["session"]
     bag = h2_state["bag"]
     canonical = _h2_forces(h2_state, "canonical")
@@ -346,15 +349,18 @@ def test_real_h2_box_force_floor_repeat_and_canonical_bitwise(h2_state: dict) ->
     )
     assert status.name == "OK"
     assert np.asarray(default).tobytes() == canonical.tobytes()
+    errors: dict[int, float] = {}
     for refine in (1, 2):
         _box_setup(session, bag, rc=4.0, refine=refine, width=8, spherical_orders=(40, 59))
         box = _h2_forces(h2_state, "box")
         error = float(np.max(np.abs(box - canonical)))
+        errors[refine] = error
         print(
             f"BOX_FORCE_REAL_H2 refine={refine} max_diff={error:.3e} Ha/Bohr "
             f"({error * EV_PER_HARTREE_BOHR:.3e} eV/Ang)"
         )
         assert 0.0 < error <= REAL_BOX_FLOOR
+    assert errors[2] < errors[1] / 2.0
     _box_setup(session, bag, rc=4.0, refine=1, width=8, spherical_orders=(40, 59))
     first = _h2_forces(h2_state, "box")
     second = _h2_forces(h2_state, "box")

@@ -1,13 +1,14 @@
 """CPU box 力装配（ADR-0077 D5 步骤 1；C20，裁决修正后仅 part1）。
 
-**一句话**：``forces(strategy="box")`` 的 act 接线——局域 HF / NLCC 用盒 gather 的 ρ(G)/v_xc(G)
-近似场喂既有 ``calc_force_local`` / ``calc_force_nlcc``（代数零改），KB 非局域用 B5a-sph 球格点
+**一句话**：``forces(strategy="box")`` 的 act 接线——局域 HF / NLCC 借能量驻留场
+（``_box_borrow.get_or_gather``：ρ(G) 直借驻留 ``rho_g()``、v_xc(G) 由驻留 ``vxc_grid`` FFT
+一次）喂既有 ``calc_force_local`` / ``calc_force_nlcc``（代数零改），KB 非局域用 B5a-sph 球格点
 ψ + S2 β·Y / ∇β·Y 表经既有 W1 多行求积得 A/u，再交 ``calc_force_nonlocal_box`` 二次型（消费
 ``accumulate_nonlocal_force``），Ewald 由 ``calc_forces_box`` 走与 canonical 同一全局核。
 
 **裁决 1（2026-12-22）**：HF/NLCC box 力 = 仅 part1（力位置依赖全在既有代数的显式相位
-``e^{−iG·R_a}``，forces.cpp:94；box gather 只供 ρ(G)/v_xc(G) 近似场）。**无 part2 矩收缩项**；
-C19 矩（∂gather/∂origin）**无默认生产消费者**（力/应力加速路线均 part1-only，不消费矩；
+``e^{−iG·R_a}``，forces.cpp:94；局域场复用能量驻留场）。**无 part2 矩收缩项**；C19 矩
+（∂gather/∂origin）**无默认生产消费者**（力/应力加速路线均 part1-only，不消费矩；
 矩核保留为 agent 显式方法开发/未来原语，ADR-0077 D3(a)/ADR-0056）。本模块取 coefficients 场，
 矩输出空。
 
@@ -195,6 +196,12 @@ def forces_box(
         )
     presence_array = np.asarray(presence, dtype=np.uint8).reshape(-1)
     core_present = bool(np.any(presence_array != 0))
+    from . import _box_borrow  # noqa: PLC0415
+
+    rho_g = _box_borrow.get_or_gather(session, "rho")
+    vxc_g = np.zeros(0, dtype=np.complex128)
+    if core_present and bool(getattr(session, "potential_ready", False)):
+        vxc_g = _box_borrow.get_or_gather(session, "vxc")
     projection, gradient = _kb_box_projection_gradient(
         session, owner, descriptor, occupations_list[0]
     )

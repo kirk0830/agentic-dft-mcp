@@ -27,6 +27,7 @@
 """
 
 from ._atomic_radial_mapping import AtomicRadialFlattenedMapping
+from ._box_borrow import box_borrow_descriptor
 from ._box_cache import box_cache_descriptor, init_box_cache
 from ._box_coupling import accumulate_boxes_to_grid, upload_wave_to_boxes
 from ._box_fft import box_fft_descriptor, init_box_fft
@@ -74,6 +75,7 @@ __all__ = [
     "accumulate_boxes_to_grid",
     "accumulate_rho",
     "allocate_stress",
+    "box_borrow_descriptor",
     "box_cache_descriptor",
     "box_fft_descriptor",
     "box_spectral_descriptor",

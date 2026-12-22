@@ -1956,7 +1956,7 @@ void expose_binding(py::module_& scope) {
         "forces_box",
         [](CpuCalculationContext& context, py::handle species_index,
            py::handle angular_by_species, py::handle presence, py::handle occupations_by_k,
-           py::handle kweights, double alpha, py::handle rho_box_g, py::handle vxc_box_g,
+           py::handle kweights, double alpha, py::handle rho_g, py::handle vxc_g,
            py::handle kb_projection, py::handle kb_gradient) {
             require_setup(context, "forces_box");
             require_ready(context.eigensolve_ready(), "forces_box");
@@ -2002,11 +2002,11 @@ void expose_binding(py::module_& scope) {
             }
             const std::span<const double> kweight_values =
                 const_flat_span<double>(kweights, "kweights", nk);
-            py::array rho_array = checked_array(rho_box_g, py::dtype::of<Complex>(), "rho_box_g");
+            py::array rho_array = checked_array(rho_g, py::dtype::of<Complex>(), "rho_g");
             const std::span<const Complex> rho_span(
                 static_cast<const Complex*>(rho_array.data()),
                 static_cast<std::size_t>(rho_array.size()));
-            py::array vxc_array = checked_array(vxc_box_g, py::dtype::of<Complex>(), "vxc_box_g");
+            py::array vxc_array = checked_array(vxc_g, py::dtype::of<Complex>(), "vxc_g");
             const std::span<const Complex> vxc_span(
                 static_cast<const Complex*>(vxc_array.data()),
                 static_cast<std::size_t>(vxc_array.size()));
@@ -2034,9 +2034,9 @@ void expose_binding(py::module_& scope) {
         },
         py::arg("species_index"), py::arg("angular_by_species"), py::arg("presence"),
         py::arg("occupations_by_k"), py::arg("kweights"), py::arg("alpha"),
-        py::arg("rho_box_g"), py::arg("vxc_box_g"), py::arg("kb_projection"),
+        py::arg("rho_g"), py::arg("vxc_g"), py::arg("kb_projection"),
         py::arg("kb_gradient"),
-        "C20 CPU box 力装配（ADR-0077 D5 步骤 1）：局域/NLCC 消费盒 gather 的 G 空间场，KB 消费"
+        "C20 CPU box 力装配（ADR-0077 D5 步骤 1）：局域/NLCC 消费能量驻留借用的 G 空间场，KB 消费"
         "盒求积装配的全局 A/u，Ewald 与 canonical 同一调用；返回 (status, force_result[natom,3])。");
 
     expose_binding_kernels(wrapper);
