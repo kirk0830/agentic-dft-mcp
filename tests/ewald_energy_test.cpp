@@ -558,6 +558,42 @@ TEST(EwaldAlphaTest, ProductionRuleGateAndFailure) {
               adm::EwaldStatus::BAD_VALUE);
 }
 
+// 浮点累减边界（镜像 Python E1）：仅 α=0.10 满足门限时返回字面值 0.10，而不是提前失败。
+TEST(EwaldAlphaTest, BoundaryStepEvaluatedAtLiteralMinimum) {
+    const auto truncation_error = [](double charge_total, double g_max, double value) {
+        const double tail = std::erfc(g_max / (2.0 * std::sqrt(value)));
+        return 2.0 * charge_total * charge_total * std::sqrt(2.0 * value / std::numbers::pi) * tail;
+    };
+    // Q = 1, G_max = 2.4：err(0.2) ≈ 1.05e-4 ≥ 1e-7（前 28 档全拒绝），
+    // err(0.1) ≈ 4.05e-8 < 1e-7（边界档 α=0.10 合法）。
+    EXPECT_GE(truncation_error(1.0, 2.4, 0.2), 1e-7);
+    EXPECT_LT(truncation_error(1.0, 2.4, 0.1), 1e-7);
+    double selected = 0.0;
+    ASSERT_EQ(adm::select_ewald_alpha(1.0, 2.4, selected), adm::EwaldStatus::OK);
+    EXPECT_EQ(selected, 0.10);
+}
+
+// 边界档 α=0.10 也不满足门限时仍返回失败状态码（Q = 1, G_max = 1.0）。
+TEST(EwaldAlphaTest, BoundaryStillFailsWhenAlpha0p10Fails) {
+    const double tail = std::erfc(1.0 / (2.0 * std::sqrt(0.1)));
+    const double error_at_0p1 = 2.0 * std::sqrt(2.0 * 0.1 / std::numbers::pi) * tail;
+    EXPECT_GE(error_at_0p1, 1e-7);
+    double selected = 0.0;
+    EXPECT_EQ(adm::select_ewald_alpha(1.0, 1.0, selected), adm::EwaldStatus::ALPHA_NOT_FOUND);
+}
+
+// 边界修复不得改变现行可返回档位的浮点值（逐位钉死累减序列）。
+TEST(EwaldAlphaTest, ExistingLevelsBitwiseUnchanged) {
+    double middle = 0.0;
+    ASSERT_EQ(adm::select_ewald_alpha(8.0, 8.0, middle), adm::EwaldStatus::OK);
+    // 中间档（2.90 − 21 次 0.10 的累减值）
+    EXPECT_EQ(middle, 0.7999999999999984);
+    double closest = 0.0;
+    ASSERT_EQ(adm::select_ewald_alpha(2.0, 4.0, closest), adm::EwaldStatus::OK);
+    // 紧邻边界档的最后成功档（2.90 − 27 次 0.10 的累减值）
+    EXPECT_EQ(closest, 0.19999999999999848);
+}
+
 TEST(EwaldAlphaTest, EnergyIsAlphaIndependentWithinSupport) {
     const adm::CommunicationDomain cd;
     const EwaldCase ewald_case = find_case("cubic_symmetric");
