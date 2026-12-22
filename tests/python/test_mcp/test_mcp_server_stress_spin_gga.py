@@ -1,4 +1,4 @@
-"""wave-7/18f 发布门（三）：自旋 / GGA 解析应力经 MCP 的 **五格 × 三轨** 矩阵。
+"""wave-7/18f 发布门（三）：自旋 / GGA 解析应力经 MCP 的 **六格 × 三轨** 矩阵。
 
 **矩阵**（每格都是立方胞、Γ-only、``use_nlcc=False``——解析应力两侧必须同一物理口径）：
 
@@ -10,6 +10,7 @@ b          Si.pz-n-nc.UPF                     lda_pz    2      Mermin 展宽 0.0
 c          Si_ONCV_PBE-1.0.upf                pbe       1      GGA 单通道
 d          Si_ONCV_PBE-1.0.upf                pbe       2      GGA 自旋
 e          C_ONCV_PBE-1.0.upf + Si_ONCV_PBE    pbe       2      多物种 × GGA × 自旋（3C-SiC）
+f          C_ONCV_PBE-1.0.upf + Si_ONCV_PBE    pbe       1      多物种 × GGA × 单通道（3C-SiC）
 =========  ================================  ========  =====  ============================
 
 e 格现用**真实** C + Si 闪锌矿（3C-SiC，PBE 平衡晶格 ``a=4.36 Å``，ΣZ=8 偶 ⇒ 闭壳层 ζ=0）：
@@ -44,7 +45,7 @@ GGA/自旋的 XC 对角项用 ``volume/npt·Σ_s v_xc^s ρ_s``——与 C++ 核 
 收敛（18a 的同一构型也如此）；``smearing_sigma=0.02``（Mermin）60 代收敛。展宽只改占据（应力对
 占据线性），不改变被测的七项装配。
 
-FD 腿（``validate_stress_fd`` tool，``@pytest.mark.slow``）：**五格**（a/b/c/d/e）解析 vs 全 SCF 应变中心差分
+FD 腿（``validate_stress_fd`` tool，``@pytest.mark.slow``）：**六格**（a/b/c/d/e/f）解析 vs 全 SCF 应变中心差分
 对角三格 ``≤ 1e-3`` Hartree/Bohr³（ADR-0042 D7：硬截断 G 球重枚举的壳层跳变，**不放宽**）。
 
 **FD 腿为何与参考腿用不同构型/关键字**（``FD_OVERRIDES``）：参考腿查的是 MCP 取数面/装配与 Python
@@ -194,7 +195,7 @@ def _smearing(options):
     return {**options, "smearing_sigma": SPIN_SIGMA, "smearing_method": "fermi-dirac"}
 
 
-#: 五格矩阵：``id -> (原始输入, run_scf_to_convergence 的关键字)``。
+#: 六格矩阵：``id -> (原始输入, run_scf_to_convergence 的关键字)``。
 CASES = {
     "a_multispecies_lda_nspin1": (
         _diamond(["C", "Si"], [str(C_LDA), str(SI_LDA)], "lda_pz"),
@@ -207,6 +208,12 @@ CASES = {
         # 真实 3C-SiC 闪锌矿 PBE 构型（a=4.36 Å = PBE 平衡晶格）；σ=0（ζ=0 闭壳层绝缘体），
         # 同一构型同时供参考腿与 FD 腿（实测两腿均收敛，见模块 docstring 的 e 格条）。
         _diamond(["C", "Si"], [str(C_PBE), str(SI_PBE)], "pbe", 2, lattice_angstrom=4.36),
+        GGA_SCF,
+    ),
+    "f_multispecies_pbe_nspin1": (
+        # e 格的 nspin=1（单通道 GGA）版：同一 3C-SiC PBE 构型（a=4.36 Å，ΣZ=8 偶闭壳层 σ=0）；
+        # 钉多物种 GGA nspin=1 的 ①⑤ 走单通道路径 + ③ 走 GGA 通量，参考腿与 FD 腿同此构型。
+        _diamond(["C", "Si"], [str(C_PBE), str(SI_PBE)], "pbe", 1, lattice_angstrom=4.36),
         GGA_SCF,
     ),
 }
@@ -239,7 +246,7 @@ FD_OVERRIDES = {
 }
 
 #: FD 腿无法构造的格（跳过并说明；参考腿保留该格）。wave-10/21d 补齐真 C PBE UPF 后暂空：
-#: 五格全部可构造（机制保留，供将来新增不可构造构型）。
+#: 六格全部可构造（机制保留，供将来新增不可构造构型）。
 FD_MISSING = {}
 
 
@@ -476,7 +483,7 @@ async def _measure(case, backend):
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("case", sorted(CASES))
 def test_calc_stress_matches_python_reference_on_shared_converged_state(case, backend):
-    """五格 × 三轨：``calc_stress`` 的六个独立分量对 18e Python 参考在 ``TOL·max|σ|`` 内。"""
+    """六格 × 三轨：``calc_stress`` 的六个独立分量对 18e Python 参考在 ``TOL·max|σ|`` 内。"""
     reason = _skip_reason(backend)
     if reason is not None:
         pytest.skip(reason)

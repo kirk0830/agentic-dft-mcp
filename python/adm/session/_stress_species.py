@@ -360,7 +360,7 @@ def _species_k_terms(session, occupations, kweights, angular_by_species) -> tupl
 
 
 def _species_channel_k_terms(
-    session, stress_state, occupations, kweights, angular_by_species
+    session, stress_state, occupations, kweights, angular_by_species, nspin: int
 ) -> tuple[np.ndarray, np.ndarray]:
     """自旋（``nspin=2``）时 ①⑤ 的逐通道变体：每通道每 k 写回该通道本征矢后逐物种调核。
 
@@ -371,9 +371,9 @@ def _species_channel_k_terms(
     wfc_by_channel = stress_state.get("wfc")
     if wfc_by_channel is None:
         raise ValueError(
-            "nspin=2 的应力需要 stress_state['wfc']（[ispin][ik] 逐通道本征矢）"
+            f"nspin={int(nspin)} 的应力需要 stress_state['wfc']（[ispin][ik] 逐通道本征矢）"
         )
-    channels = _channel_occupations(occupations, 2)
+    channels = _channel_occupations(occupations, int(nspin))
     kinetic = np.zeros((3, 3))
     nonlocal_kb = np.zeros((3, 3))
     device = _stress_device_face(session) is not None
@@ -442,13 +442,18 @@ def species_stress_terms(
     else:
         g_cart = np.asarray(session.stress_g_cart(), dtype=np.float64).reshape(-1, 3)
         rho_g = np.asarray(session.rho_g(), dtype=np.complex128)
-    if stress_state is None:
+    if stress_state is None or int(stress_state.get("nspin", 1)) == 1:
         kinetic, nonlocal_kb = _species_k_terms(
             session, occupations, kweights, angular_by_species
         )
     else:
         kinetic, nonlocal_kb = _species_channel_k_terms(
-            session, stress_state, occupations, kweights, angular_by_species
+            session,
+            stress_state,
+            occupations,
+            kweights,
+            angular_by_species,
+            int(stress_state.get("nspin", 1)),
         )
     terms = _global_terms(session, energies, ewald)
     if stress_state is not None:
