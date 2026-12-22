@@ -593,11 +593,14 @@ def calc_vh_vloc_vxc(
     ``Session.potential_grid()`` 是独立原语，由编排层组合（禁 fusion，F-RHO）。
     前置：``allocate_potential`` / ``allocate_rho`` + ``init_kbproj_vloc_core_tables`` 已跑过。
 
-    **GPU 轨 device 支（wave-25/G6b，ADR-0078 D1/D4/D10）**：``track=="gpu"`` 且 ``nspin=1`` +
-    ``xc="lda_pz"`` + 一维价密度时，:func:`adm.session._gpu.potential_act.calc_vh_vloc_vxc_device`
+    **GPU 轨 device 支（wave-25/G6b＋wave-26/N1，ADR-0078 D1/D4/D10）**：``track=="gpu"`` 且
+    ``xc="lda_pz"`` 且密度形状为 ``(npt,)``（``nspin=1``）或 ``(npt, 2)``（共线自旋）时，
+    :func:`adm.session._gpu.potential_act.calc_vh_vloc_vxc_device`
     在 device 上就地装配三势并直写驻留槽（``rho_g`` 直取、``vh_g``/``vloc_g``/``vxc_grid`` 免
-    host 装配与 H2D ``push_*``，无 device→host 快照）；其余组合（``nspin=2`` / GGA / 2-D 密度）
-    走下方既有 host 路径（数值零改，threads/mpi 路径完全不变）。
+    host 装配与 H2D ``push_*``，无 device→host 快照）；``nspin=2`` 的 XC 走自旋分辨 device 核
+    （:func:`adm.scf.stress_gpu.calc_lda_pz_spin`），Hartree/局域仍只消费总密度（ADR-0008）。
+    其余组合（GGA / ``(npt, 1)`` 2-D 密度）走下方既有 host 路径（数值零改，threads/mpi 路径
+    完全不变）。
 
     Returns
         ``(rho_total_grid, exc_grid, vxc_grid)``：XC 输入密度 ``ρ_val + ρ_core/nspin``（与
@@ -614,7 +617,9 @@ def calc_vh_vloc_vxc(
     session.push_rho_complex(scatter_rows(total_density, real_rows, npt))
     session.grid_to_g(None, None)
     track = str(getattr(getattr(session, "_impl", session), "backend", ""))
-    if track == "gpu" and nspin == 1 and density.ndim == 1 and str(xc) == "lda_pz":
+    if track == "gpu" and str(xc) == "lda_pz" and (
+        (nspin == 1 and density.ndim == 1) or (nspin == 2 and density.ndim == 2)
+    ):
         from ._gpu.potential_act import calc_vh_vloc_vxc_device  # noqa: PLC0415
 
         return calc_vh_vloc_vxc_device(
