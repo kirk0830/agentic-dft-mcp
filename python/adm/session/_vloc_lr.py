@@ -29,9 +29,15 @@ B5 接）。
 ``prepare_boxes`` / ``prepare_pwproj`` / S1 重建由驻留侧就绪位作废。
 
 **数据面（既有 ``inspect_field`` / ``push_field``；不新造数据面）**：新场 ``vloc_lr_g``
-（0x0043，DENSITY 归并口径）；threads 零拷贝驻留视图 / MPI FETCH 归并快照；``push_vloc_lr_g``
-= 显式写回（agent 方法开发）。描述符（``vloc_lr_g_descriptor``）只有标量/小元数据。
-GPU 轨 declare-unsupported。
+（0x0043，DENSITY 归并口径）；threads 零拷贝驻留视图 / MPI FETCH 归并快照 / GPU 显式快照
+（device 槽在 ``potential`` 组）；``push_vloc_lr_g`` = 显式写回（agent 方法开发）。描述符
+（``vloc_lr_g_descriptor``）只有标量/小元数据。
+
+**GPU 轨（wave-25/G6a；ADR-0078 D3/D9）**：``init_vloc_lr_g`` 的 gpu 支在 device 上按同一
+公式建表（``_gpu/box_vloc_act.py:prepare_vloc_lr``：v̂_sr,κ 径向 sinc FT 的分段 8 点
+Gauss–Legendre 求积 + S_κ 结构因子 + 减法全 cupy device，cupy 建表视同下沉）；``vloc_g``
+写点事件经 ``record_vloc_g_write`` 进指纹（``_gpu/accessors.py:push_vloc_g``），失效判据
+分量与 threads/mpi 同一 ``_vloc_lr_key``。act 零 FFT 直读驻留 device 槽。
 
 **类型审问（ADR-0010）**：不新建数据/容器/资源类型本体——描述符为 plain dict；``VlocLrOps``
 是无状态 1:1 委托 mixin；C++ 侧复用既有 ``Buffer<complex<double>>`` / ``CpuCalculationContext``。
@@ -72,13 +78,6 @@ def _owner(session: object) -> object:
 
 def _track(owner: object) -> str:
     return str(getattr(owner, "backend", ""))
-
-
-def _unsupported_gpu() -> NotImplementedError:
-    return NotImplementedError(
-        "GPU 轨 vloc_lr_g declare-unsupported（ADR-0062 K3 / ADR-0060 D11：CuPy 后置）："
-        "init_vloc_lr_g 与 vloc_lr_g 访问器只服务 threads / mpi 轨"
-    )
 
 
 def complex_fingerprint(values: object) -> str:
@@ -144,7 +143,7 @@ def _vloc_lr_key(session: object, boxes: dict, owner: object) -> tuple[int, dict
 
 
 def _vloc_lr_ready(owner: object) -> bool:
-    """驻留槽就绪位（threads = C++ context；mpi = wire ``READY_VLOC_LR``）。"""
+    """驻留槽就绪位（threads = C++ context；mpi = wire ``READY_VLOC_LR``；gpu = workspace 位）。"""
     track = _track(owner)
     if track == "threads":
         context = getattr(owner, "_context", None)
@@ -154,6 +153,13 @@ def _vloc_lr_ready(owner: object) -> bool:
 
         metadata = getattr(owner, "_metadata", None)
         return bool(metadata().ready_mask & ops.READY_VLOC_LR) if callable(metadata) else False
+    if track == "gpu":
+        workspace = getattr(owner, "_workspace", None)
+        return bool(
+            workspace is not None
+            and workspace.ready("potential")
+            and getattr(workspace, "vloc_lr_ready", False)
+        )
     return False
 
 
@@ -168,7 +174,7 @@ def _grid_meta(owner: object) -> tuple[list[int], int, int]:
 
 
 def init_vloc_lr_g(session: object) -> dict[str, object]:
-    """setup 链一次构建并驻留长程局域势 G 表 ``vloc_lr_g``（threads / mpi；gpu 显式拒绝）。
+    """setup 链一次构建并驻留长程局域势 G 表 ``vloc_lr_g``（threads / mpi / gpu）。
 
     顺序契约：``setup`` → ``allocate_eigensolve`` / ``allocate_kb`` → ``allocate_forces`` →
     ``set_positions_charges`` → ``init_pwproj_tables`` → ``allocate_boxes`` →
@@ -176,14 +182,16 @@ def init_vloc_lr_g(session: object) -> dict[str, object]:
     （``calc_vh_vloc_vxc`` 或 ``push_vloc_g``）→ **``init_vloc_lr_g``**。
 
     key 不变（positions / s1_key / vloc_g 内容都没变）⇒ 驻留侧**跳过重算**（不增 ``build_count``）。
+    GPU 轨（G6a）在 device 上建表（``_gpu/box_vloc_act.py``；直取驻留 device 槽，零新 FFT），
+    描述符另记 ``vram_bytes`` / ``peak_vram_bytes``（显存入账）。
     返回本次描述符（同 :func:`vloc_lr_g_descriptor`）。
     """
     owner = _owner(session)
     track = _track(owner)
-    if track == "gpu":
-        raise _unsupported_gpu()
-    if track not in ("threads", "mpi"):
-        raise NotImplementedError(f"init_vloc_lr_g 不支持的 backend {track!r}（只 threads / mpi）")
+    if track not in ("threads", "mpi", "gpu"):
+        raise NotImplementedError(
+            f"init_vloc_lr_g 不支持的 backend {track!r}（只 threads / mpi / gpu）"
+        )
     boxes = require_box_cache(session)  # B1 指纹 + 盒缓存就绪/指纹守卫
     if not bool(getattr(owner, "potential_ready", False)):
         raise RuntimeError(
@@ -195,7 +203,17 @@ def init_vloc_lr_g(session: object) -> dict[str, object]:
             "init_vloc_lr_g 需要 forces 组（positions 槽）：先 allocate_forces + set_positions_charges"
         )
     key, parts = _vloc_lr_key(session, boxes, owner)
-    if track == "threads":
+    accounting: dict[str, int] = {}
+    if track == "gpu":
+        from ._gpu.box_vloc_act import prepare_vloc_lr  # noqa: PLC0415
+
+        workspace = owner._open_workspace()  # type: ignore[attr-defined]
+        build_count = int(prepare_vloc_lr(session, workspace, descriptor=boxes, key=int(key)))
+        accounting = {
+            "vram_bytes": int(workspace.vram_bytes()),
+            "peak_vram_bytes": int(workspace.peak_vram_bytes()),
+        }
+    elif track == "threads":
         context = getattr(owner, "_context", None)
         if context is None:
             raise RuntimeError("threads 轨会话缺 CpuCalculationContext（未完成构造？）")
@@ -219,6 +237,7 @@ def init_vloc_lr_g(session: object) -> dict[str, object]:
         "bytes": nbytes,
         "layout": "density 倒空间行序（含 padding 全网格，FFT 频率序）",
     }
+    descriptor.update(accounting)
     setattr(owner, _DESCRIPTOR_ATTR, descriptor)
     return dict(descriptor)
 
@@ -231,8 +250,6 @@ def require_vloc_lr_g(session: object) -> dict[str, object]:
     任一变 ⇒ ``RuntimeError`` 指路 setup 链；纯标量/串比对，无每 act 哈希）。
     """
     owner = _owner(session)
-    if _track(owner) == "gpu":
-        raise _unsupported_gpu()
     boxes = require_box_cache(session)
     descriptor = getattr(owner, _DESCRIPTOR_ATTR, None)
     if not _vloc_lr_ready(owner) or not isinstance(descriptor, dict):
@@ -265,16 +282,19 @@ def vloc_lr_g_descriptor(session: object) -> dict[str, object]:
 
 
 def _read_vloc_lr_g(session: object) -> NDArray[np.complex128]:
-    """读 vloc_lr_g（threads 零拷贝视图 / mpi 归并快照；消费守卫含指纹校验）。"""
+    """读 vloc_lr_g（threads 零拷贝视图 / mpi 归并快照 / gpu 显式快照；消费守卫含指纹校验）。"""
     require_vloc_lr_g(session)
     owner = _owner(session)
     if _track(owner) == "threads":
         return np.asarray(owner._context.vloc_lr_g(), dtype=np.complex128).reshape(-1)  # type: ignore[attr-defined]
+    if _track(owner) == "gpu":
+        return np.asarray(owner._snapshot("vloc_lr_g"), dtype=np.complex128).reshape(-1)  # type: ignore[attr-defined]
     return np.asarray(owner._read("vloc_lr_g"), dtype=np.complex128).reshape(-1)  # type: ignore[attr-defined]
 
 
 def _write_vloc_lr_g(session: object, values: object) -> NDArray[np.complex128]:
-    """写 vloc_lr_g（agent 显式数据访问；threads 内部写句柄零拷贝写、返回只读视图 / mpi ``PUSH_FIELD``）。"""
+    """写 vloc_lr_g（agent 显式数据访问；threads 内部写句柄零拷贝写、返回只读视图 / mpi
+    ``PUSH_FIELD`` / gpu device 槽写）。"""
     require_vloc_lr_g(session)
     owner = _owner(session)
     array = np.asarray(values, dtype=np.complex128).reshape(-1)
@@ -291,6 +311,10 @@ def _write_vloc_lr_g(session: object, values: object) -> NDArray[np.complex128]:
         view.setflags(write=False)
         note_potential_write(owner, "vloc_lr_write", array)  # C7/ADR-0074 D5：活表直写写事件（保留干预缝）
         return view
+    if _track(owner) == "gpu":
+        owner._store("vloc_lr_g", None, array)  # type: ignore[attr-defined]
+        note_potential_write(owner, "vloc_lr_write", array)  # 同上（gpu 轨）
+        return array
     owner._write("vloc_lr_g", None, array)  # type: ignore[attr-defined]
     note_potential_write(owner, "vloc_lr_write", array)  # 同上（mpi 轨）
     return array

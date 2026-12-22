@@ -303,7 +303,8 @@ class GpuWorkspace:
         self._ready["rho"] = True
 
     def allocate_potential(self) -> None:
-        """``allocate_potential``：三势独立输入（``vh_g`` / ``vloc_g`` / ``vxc_grid``）+ scratch。"""
+        """``allocate_potential``：三势独立输入（``vh_g`` / ``vloc_g`` / ``vxc_grid``）+ scratch
+        + G6a 长程局域势 G 表槽（``vloc_lr_g``，setup 链 ``init_vloc_lr_g`` 一次填）。"""
         cupy = self._cupy
         npt = self.npt
         self._field("vh_g", npt, cupy.complex128)
@@ -311,6 +312,10 @@ class GpuWorkspace:
         self._field("vxc_grid", npt, cupy.float64)
         self._field("vxc_complex", npt, cupy.complex128)
         self._field("vxc_g", npt, cupy.complex128)
+        self._field("vloc_lr_g", npt, cupy.complex128)
+        # 势组重建 ⇒ vloc_lr_g 槽重建/zero-fill（旧表作废，须 init_vloc_lr_g 重建）
+        self.vloc_lr_ready = False
+        self.vloc_lr_key = 0
         self._ready["potential"] = True
 
     def allocate_forces(
@@ -621,6 +626,10 @@ class GpuWorkspace:
         self.box_table_build_count = 0
         self.box_spherical_build_count = 0
         self.box_cache_scratch_bytes = 0
+        # 长程局域势 G 表（G6a，setup 一次建；setup/clean/allocate_potential 作废，同键重入不增）
+        self.vloc_lr_ready = False
+        self.vloc_lr_key = 0
+        self.vloc_lr_build_count = 0
         # 盒 FFT plan / NUFFT 窗表状态（G3；setup/clean 作废，同键重入不增计数）。
         reset_box_fft_state(self)
         reset_box_spectral_state(self)

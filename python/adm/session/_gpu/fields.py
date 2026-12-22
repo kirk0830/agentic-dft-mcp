@@ -11,7 +11,9 @@
 - ``allocate_eigensolve``：``wfc`` / ``wfc_back`` / ``hpsi_apply`` / ``hpsi_rotated`` / ``evals``；
 - ``allocate_kb``：``kinetic`` / ``g_shifted`` / ``kb_p`` / ``kb_c_block``；
 - ``allocate_rho``：``rho_complex``；
-- ``allocate_potential``：``vh_g`` / ``vloc_g`` / ``vxc_grid`` / ``vxc_complex`` / ``vxc_g``；
+- ``allocate_potential``：``vh_g`` / ``vloc_g`` / ``vxc_grid`` / ``vxc_complex`` / ``vxc_g``，
+  以及 G6a ``vloc_lr_g``（范围分离长程局域势 G 表；setup 一次建、act 零 FFT 直读；就绪位
+  走 workspace 的 ``vloc_lr_ready`` 属性，不由 ``GROUPS`` 分配位表达）；
 - ``allocate_forces``：``positions`` / ``charges`` / ``vloc_form_factor`` /
   ``core_form_factor`` +
   device 中间量槽（25e-2c G7）：``g_cart``（setup 一次性下推的 G 矢量）/ ``density_g`` /
@@ -118,6 +120,8 @@ FIELDS: dict[str, FieldSpec] = {
     "vxc_grid": FieldSpec(np.float64, NONE, "potential"),
     "vxc_complex": FieldSpec(np.complex128, NONE, "potential"),
     "vxc_g": FieldSpec(np.complex128, NONE, "potential"),
+    # G6a（ADR-0078）：长程局域势 G 表（(ng,) 势场，density 倒空间恒等行序；禁 ng×ng）
+    "vloc_lr_g": FieldSpec(np.complex128, NONE, "potential"),
     # allocate_forces
     "positions": FieldSpec(np.float64, NONE, "forces"),
     "charges": FieldSpec(np.float64, NONE, "forces"),

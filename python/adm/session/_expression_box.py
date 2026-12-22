@@ -70,6 +70,11 @@ def _mpi_owner(session: object) -> object | None:
     return owner if callable(getattr(owner, "_open", None)) else None
 
 
+def _gpu_track(session: object) -> bool:
+    """``session`` 是否 GPU 轨（实现对象 ``backend == "gpu"``；threads / mpi 轨返回 ``False``）。"""
+    return str(getattr(getattr(session, "_impl", session), "backend", "")) == "gpu"
+
+
 def _box_rpc(
     owner: object, op: int, payload: Sequence[object], shape: tuple[int, ...]
 ) -> NDArray[np.complex128]:
@@ -157,6 +162,10 @@ def vloc_sr_box(
 
     MPI 轨（ADR-0063 D1/D2）：一条 ``OP_BOX_VLOC_SR`` RPC → server 侧核（数值段归 B6 重建），
     回复 ``(nband, ng_w)``。
+
+    GPU 轨（wave-25/G6a）：委托 :mod:`adm.session._gpu.box_vloc_act` 的 device act（act 内部
+    全 device：驻留 ``wfc(ik)`` device 槽 × ``box_short_values`` device 槽 → G4 伴随累加 →
+    cuFFT 取球内行；叶子返 host 与 MPI wire 同形，compose 合同不动）。
     """
     from ._boxes import require_boxes  # noqa: PLC0415
 
@@ -173,6 +182,10 @@ def vloc_sr_box(
             [int(ik), operand],
             _batch_shape(owner, ik, batch, sphere_index),
         )
+    if _gpu_track(session):
+        from ._gpu.box_vloc_act import vloc_sr_box as gpu_vloc_sr  # noqa: PLC0415
+
+        return gpu_vloc_sr(session, int(ik), batch, sphere_index)
     from adm.scf.planewave import fft_grid_to_g  # noqa: PLC0415
 
     from ._box_cache import require_box_cache  # noqa: PLC0415
@@ -216,6 +229,9 @@ def vloc_lr_reciprocal(
 
     MPI 轨（ADR-0063 D1/D2）：一条 ``OP_BOX_VLOC_LR`` RPC → server 侧核（数值段归 B6 重建），
     回复 ``(npt,)`` 复数组 ``V_lr(G)``。
+
+    GPU 轨（wave-25/G6a）：委托 :mod:`adm.session._gpu.box_vloc_act` 直读驻留 ``vloc_lr_g``
+    device 槽（GPU 恒等行序 ⇒ 免 ``scatter_rows``；act 零 FFT，已含 1/Ω）。
     """
     from ._boxes import require_boxes  # noqa: PLC0415
 
@@ -226,6 +242,10 @@ def vloc_lr_reciprocal(
 
         require_boxes(session)
         return _box_rpc(owner, ops.OP_BOX_VLOC_LR, [int(ik)], (int(npt),))
+    if _gpu_track(session):
+        from ._gpu.box_vloc_act import vloc_lr_reciprocal as gpu_vloc_lr  # noqa: PLC0415
+
+        return gpu_vloc_lr(session, int(npt))
     require_boxes(session)
     table = np.asarray(session.vloc_lr_g(), dtype=np.complex128).reshape(-1)  # type: ignore[attr-defined]
     rows = np.asarray(density_g_rows(session), dtype=np.int64).reshape(-1)
@@ -492,9 +512,7 @@ def _kb_becp_columns(
     del rows  # 行数已在 setup 校验并编入描述符 kb_flat_index（保留形参稳定两个调用点）
     flat_index = np.asarray(descriptor["kb_flat_index"], dtype=np.int64)
     rank = int(flat_index.size)
-    projectors = np.asarray(
-        session.kb_p(int(ik)), dtype=np.complex128  # type: ignore[attr-defined]
-    )
+    projectors = np.asarray(session.kb_p(int(ik)), dtype=np.complex128)  # type: ignore[attr-defined]
     if projectors.ndim != 2 or int(projectors.shape[1]) != rank:
         raise ValueError(f"kb_p(ik={ik}) 形状 {projectors.shape} 与 mapping 的 KB 秩 {rank} 不符")
     nband = len(per_band)
@@ -515,9 +533,7 @@ def _kb_uniform_blocks(
     **活表行切片 view**（f64、零拷贝、**不折权重**；wave-23/H1 B 路线——原每带 ``complex128``
     全表副本已删，W1 混合档直读实 f）、权重 = B1 ``box_grid_weights`` 视图逐盒切片。
     """
-    table = np.asarray(
-        session.box_beta_y_uniform(), dtype=np.float64  # type: ignore[attr-defined]
-    ).reshape(-1)
+    table = np.asarray(session.box_beta_y_uniform(), dtype=np.float64).reshape(-1)  # type: ignore[attr-defined]
     rows = [int(entry) for entry in descriptor["beta_y_uniform_rows"]]
     offsets = [int(entry) for entry in descriptor["beta_y_uniform_offsets"]]
     counts = [int(entry) for entry in boxes["grid_npt"]]
@@ -559,9 +575,7 @@ def _kb_spherical_blocks(
     ``complex128`` 副本已删，且原「球表同物种按盒重复拷」的多重副本随之消灭）、权重 = 既有球格点
     两表之一（``box_spherical_weights`` 的物种切片）。
     """
-    table = np.asarray(
-        session.box_beta_y_spherical(), dtype=np.float64  # type: ignore[attr-defined]
-    ).reshape(-1)
+    table = np.asarray(session.box_beta_y_spherical(), dtype=np.float64).reshape(-1)  # type: ignore[attr-defined]
     species_rows = [int(entry) for entry in descriptor["beta_y_spherical_rows"]]
     species_table_offsets = [int(entry) for entry in descriptor["beta_y_spherical_offsets"]]
     species_counts = [int(entry) for entry in descriptor["spherical_point_counts"]]

@@ -256,11 +256,12 @@ FIELDS: dict[str, FieldSpec] = {
            ("potential_grid", "calc_stress"), layout=_SLAB_G),
         # wave-22/B2b（ADR-0064 D6.5 / 设计问 5.1）：长程局域势 G 空间表（setup 一次驻留；
         # V_lr(G) = vloc_g(G) − Σ_a e^{−iG·τ_a}·v̂_sr,κ(a)(G)；指纹 = positions/s1_key/vloc_g）。
+        # 〔wave-25/G6a：GPU 轨 device 建表（_gpu/box_vloc_act.py）＋act 直读 device 槽 ⇒ 三轨可达。〕
         _f("vloc_lr_g", np.complex128, NPT, NONE, SPACE_RECIPROCAL, "Hartree", "potential", "V_lr(G)",
            "长程局域势 G 空间表（范围分离：短程盒、长程倒空间；setup 一次构建驻留，指纹失效）",
            ("init_vloc_lr_g", "inspect_field"), pushable=True,
            normalization="V_lr(G)=vloc_g(G)−(1/Ω)Σ_a e^{−iG·τ_a}·v̂_sr,κ(a)(|G|)（Hartree；与 vloc_g 同口径）",
-           layout=_SLAB_G, backends=frozenset({THREADS, MPI})),
+           layout=_SLAB_G, backends=frozenset({THREADS, MPI, GPU})),
         # ---- forces 组 -----------------------------------------------------------
         _f("positions", np.float64, NATOM3, NONE, SPACE_REAL, "Bohr", "forces", "R_a",
            "离子笛卡尔位置（每离子步可重调）", ("forces", "set_positions_charges"), pushable=True,

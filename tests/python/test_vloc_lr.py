@@ -352,7 +352,7 @@ def test_multispecies_s1_s2_vloc_lr_and_psinkr(si_upf: dict, c_upf: dict) -> Non
 
 
 def test_vloc_lr_g_guards_and_gpu_unsupported(si_upf: dict) -> None:
-    """缺盒缓存 / 缺 potential / 缺 vloc_lr / GPU declare-unsupported 显式拒绝。"""
+    """缺盒缓存 / 缺 potential / 缺 vloc_lr / GPU 桩指路 setup 链显式拒绝。"""
     bare = Session()
     try:
         bare.setup((np.eye(3) * LATTICE).ravel(), CUTOFF, np.zeros((1, 3)))
@@ -393,11 +393,13 @@ def test_vloc_lr_g_guards_and_gpu_unsupported(si_upf: dict) -> None:
     class _GpuStub:
         backend = "gpu"
 
-    with pytest.raises(NotImplementedError, match="declare-unsupported"):
+    # wave-25/G6a：GPU 轨 vloc_lr_g 已 device 化（旧 declare-unsupported 断言作废）；桩缺盒几何/
+    # 盒缓存槽 ⇒ 先撞 require_boxes 的统一 RuntimeError（指路 setup 链）。
+    with pytest.raises(RuntimeError, match="allocate_boxes"):
         init_vloc_lr_g(_GpuStub())
     from adm.session._vloc_lr import require_vloc_lr_g  # noqa: PLC0415
 
-    with pytest.raises(NotImplementedError, match="declare-unsupported"):
+    with pytest.raises(RuntimeError, match="allocate_boxes"):
         require_vloc_lr_g(_GpuStub())
 
     class _UnknownStub:

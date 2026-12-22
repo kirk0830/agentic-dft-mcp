@@ -27,21 +27,31 @@ BoxSpectral、B4 耦合）；threads 轨是公开面权威（:mod:`adm.session._
 
 〔wave-25/G4b：B3 BoxFft act ``box_fft_to_g`` / ``box_fft_g_to_boxes`` 已实现（``BoxFftOps``
 GPU 支委托 ``_gpu/box_fft.py`` 消费 G3 cuFFT plan 缓存），故本 mixin 不再覆盖这 2 个名。〕
+
+〔wave-25/G6a：B2b ``vloc_lr_g`` 家族已 device 化，不再 declare-unsupported——本类直接继承
+既有 ``VlocLrOps``（唯一实现、无第二份委托），GPU 支在 ``_vloc_lr.py`` ＋
+``_gpu/box_vloc_act.py``。〕
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from .._vloc_lr import VlocLrOps
+
 if TYPE_CHECKING:
     import numpy as np
     from numpy.typing import NDArray
 
 
-class UnsupportedWave22Ops:
-    """wave-22 threads 公开原语的 GPU declare-unsupported 同形桩 mixin。"""
+class UnsupportedWave22Ops(VlocLrOps):
+    """wave-22 threads 公开原语的 GPU declare-unsupported 同形桩 mixin。
 
-    # ---- B2b psinkr / vloc_lr -----------------------------------------------------
+    ``vloc_lr_g`` 家族（:class:`adm.session._vloc_lr.VlocLrOps`）已 device 化（wave-25/G6a），
+    由基类提供唯一实现；本类只余 psinkr（G6c）与 box→rank（GPU 退休）桩。
+    """
+
+    # ---- B2b psinkr ---------------------------------------------------------------
     @property
     def psinkr_ready(self) -> bool:
         """sin(K·r) 表就绪位（GPU 轨 declare-unsupported）。"""
@@ -68,36 +78,6 @@ class UnsupportedWave22Ops:
     def push_psinkr(self, values: object) -> NDArray[np.complex128]:
         """写 psinkr（GPU 轨 declare-unsupported）。"""
         raise NotImplementedError("GPU 轨 declare-unsupported：push_psinkr（wave-22/B2b）")
-
-    @property
-    def vloc_lr_g_ready(self) -> bool:
-        """局域长程势 G 空间就绪位（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError("GPU 轨 declare-unsupported：vloc_lr_g_ready（wave-22/B2b）")
-
-    def init_vloc_lr_g(self) -> dict[str, object]:
-        """构建 vloc_lr_g（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError("GPU 轨 declare-unsupported：init_vloc_lr_g（wave-22/B2b）")
-
-    def vloc_lr_g_descriptor(self) -> dict[str, object]:
-        """vloc_lr_g 描述符（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError(
-            "GPU 轨 declare-unsupported：vloc_lr_g_descriptor（wave-22/B2b）"
-        )
-
-    @property
-    def vloc_lr_g_build_count(self) -> int:
-        """vloc_lr_g 构建计数（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError(
-            "GPU 轨 declare-unsupported：vloc_lr_g_build_count（wave-22/B2b）"
-        )
-
-    def vloc_lr_g(self) -> NDArray[np.complex128]:
-        """vloc_lr_g 读视图（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError("GPU 轨 declare-unsupported：vloc_lr_g（wave-22/B2b）")
-
-    def push_vloc_lr_g(self, values: object) -> NDArray[np.complex128]:
-        """写 vloc_lr_g（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError("GPU 轨 declare-unsupported：push_vloc_lr_g（wave-22/B2b）")
 
     # ---- B6a-1a 盒→rank 划分计划（_box_rank） ---------------------------------------
     @property

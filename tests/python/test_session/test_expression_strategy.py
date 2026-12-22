@@ -70,10 +70,8 @@ def test_registry_records_declare_strategy_contract_and_canonical() -> None:
             assert isinstance(entry["requires"], tuple), (kind, name)
             tracks = set(entry["tracks"])
             assert tracks and tracks <= {"threads", "mpi", "gpu"}, (kind, name)
-            if name.startswith("box_") or kind in ("vloc_sr", "vloc_lr"):
-                assert tracks == {"threads", "mpi"}  # 小盒驻留路线 GPU declare-unsupported
-            else:
-                assert tracks == {"threads", "mpi", "gpu"}
+            # wave-25/G6a：BOX_TRACKS 加 gpu（vloc_sr/vloc_lr device act 已实装）⇒ 全 kind 三轨。
+            assert tracks == {"threads", "mpi", "gpu"}, (kind, name)
         public = contract_of(kind)
         assert public["canonical"] == kind_canonical(kind)
         assert public["strategies"] == list(strategies)
@@ -155,6 +153,24 @@ def test_unsupported_track_rejected_at_add_boundary_without_fallback(
         "add", name="kinetic_extra", kind="kinetic", strategy="reciprocal"
     )
     assert view["items"][-1]["strategy"] == "reciprocal"
+
+
+def test_box_strategy_gpu_track_add_boundary() -> None:
+    """wave-25/G6a BOX_TRACKS 加 gpu：gpu 会话可 add vloc_sr/vloc_lr 小盒项；未知轨仍 ValueError。"""
+    gpu_host = _ExpressionOnly(backend="gpu")
+    sr = gpu_host.edit_operator_expression(
+        "add", name="sr", kind="vloc_sr", strategy="box_uniform"
+    )
+    assert sr["items"][-1]["kind"] == "vloc_sr"
+    assert sr["items"][-1]["strategy"] == "box_uniform"
+    lr = gpu_host.edit_operator_expression(
+        "add", name="lr", kind="vloc_lr", strategy="reciprocal"
+    )
+    assert lr["items"][-1]["kind"] == "vloc_lr"
+    with pytest.raises(ValueError, match="不支持当前会话轨"):
+        _ExpressionOnly(backend="cuda").edit_operator_expression(
+            "add", name="sr", kind="vloc_sr", strategy="box_uniform"
+        )
 
 
 def test_custom_kind_rejects_strategy_at_add_boundary() -> None:

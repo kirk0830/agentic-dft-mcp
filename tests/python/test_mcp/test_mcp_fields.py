@@ -87,8 +87,9 @@ def _gpu_box_device_names() -> set[str]:
 
 def _resident_blocks_names() -> set[str]:
     """wave-22/B2b 两新场（``psinkr`` 惰性驻留块 + ``vloc_lr_g`` 长程局域势 G 表）：
-    threads/mpi 两轨（GPU 轨 declare-unsupported），无 GPU device 场条目。"""
-    return {"psinkr", "vloc_lr_g"}
+    ``vloc_lr_g`` 于 wave-25/G6a 起 GPU device 可达（三轨，见 ``_gpu_only_names`` 之外的
+    正常条目）；``psinkr`` 仍 threads/mpi 两轨（GPU 桩留 G6c），无 GPU device 场条目。"""
+    return {"psinkr"}
 
 
 def _pwproj_names() -> set[str]:
@@ -239,7 +240,7 @@ def test_hpsi_rotated_is_internal_only() -> None:
 
 def test_all_other_fields_reachable_on_three_tracks() -> None:
     """非三轨可达例外：``potential_g``（gpu-only）、盒→rank 两场（B6a GPU 退休登记）、
-    B2b 两场（GPU declare-unsupported，G3-G8 逐卡解）。"""
+    ``psinkr``（B2b，GPU 桩留 G6c）；``vloc_lr_g`` 于 wave-25/G6a 起三轨可达。"""
     narrow = {name for name, spec in FIELDS.items() if spec.backends != frozenset(
         {"threads", "mpi", "gpu"}
     )}
@@ -248,7 +249,6 @@ def test_all_other_fields_reachable_on_three_tracks() -> None:
         "box_rank_ranges",
         "box_rank_route",
         "psinkr",
-        "vloc_lr_g",
     }
 
 

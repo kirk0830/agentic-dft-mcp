@@ -68,9 +68,11 @@ _INTERNAL_FIELDS = ("combine", "strategies")
 #: 三个执行轨（strategy 的支持集元素取值域；backend 是 Session 构造环境维）。
 SESSION_TRACKS: tuple[str, ...] = ("threads", "mpi", "gpu")
 
-#: 小盒驻留路线（box_* 策略与 vloc_sr/vloc_lr）的支持轨：GPU declare-unsupported（ADR-0062 K3；
-#: CuPy 后置）——add 边界按此集合显式拒绝，act 侧 ``box_*`` 访问器再兜一层 ``NotImplementedError``。
-BOX_TRACKS: tuple[str, ...] = ("threads", "mpi")
+#: 小盒驻留路线（box_* 策略与 vloc_sr/vloc_lr）的支持轨。add 边界按此集合显式拒绝
+#: （``resolve_strategy_for_track``）。〔wave-25/G6a：增 gpu——vloc_sr/vloc_lr 的 device act
+#: 已实装（``_expression_box`` gpu 支 → ``_gpu/box_vloc_act.py``）；kb 的 box_* act 的 GPU 支
+#: 仍归 G6c，本集合只表达注册表可用轨。〕
+BOX_TRACKS: tuple[str, ...] = ("threads", "mpi", "gpu")
 
 
 def _clean_strategies(kind: str, raw: object) -> dict[str, dict[str, object]]:

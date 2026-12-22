@@ -20,6 +20,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from .._potential_group import note_potential_write
+from .._vloc_lr import record_vloc_g_write
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -155,7 +156,10 @@ class WriteAccessors:
         return view
 
     def push_vloc_g(self, values: NDArray) -> NDArray:
-        return self._store("vloc_g", None, values)
+        """写 ``vloc_g()``；内容摘要记入写点记录（供 ``vloc_lr_g`` 失效守卫，同 threads/mpi 轨）。"""
+        view = self._store("vloc_g", None, values)
+        record_vloc_g_write(self, view)
+        return view
 
     def push_vxc_grid(self, values: NDArray) -> NDArray:
         """写 ``vxc_grid()``；内容变化才 bump ``vxc`` 写点版本（借用 token 的新鲜度分量）。"""

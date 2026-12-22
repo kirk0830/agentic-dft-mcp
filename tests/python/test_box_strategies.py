@@ -596,12 +596,9 @@ def test_box_spherical_requires_spherical_setup(si_upf) -> None:
         case.session.clean()
 
 
-def test_box_strategies_declare_unsupported_on_gpu_track() -> None:
-    """GPU 轨：box_* 策略与小盒路线 kind 在 add 边界按 tracks 显式拒绝（禁静默降级）。"""
-
-    class _Host:
-        backend = "gpu"
-
+def test_box_strategies_accept_gpu_track_after_g6a() -> None:
+    """wave-25/G6a：BOX_TRACKS 加 gpu ⇒ box_* 策略与小盒路线 kind 在 add 边界接受 gpu；
+    未知轨仍按 tracks 显式 ValueError（禁静默降级）。"""
     from adm.session._expression_kinds import resolve_strategy_for_track
 
     for kind, strategy in (
@@ -610,9 +607,11 @@ def test_box_strategies_declare_unsupported_on_gpu_track() -> None:
         ("vloc_sr", None),
         ("vloc_lr", None),
     ):
+        resolved = resolve_strategy_for_track(kind, strategy, "gpu")
+        assert resolved in KIND_REGISTRY[kind]["strategies"]
         with pytest.raises(ValueError, match="不支持当前会话轨"):
-            resolve_strategy_for_track(kind, strategy, _Host.backend)
-    assert reveal_tracks("kb", "box_uniform") == ("threads", "mpi")
+            resolve_strategy_for_track(kind, strategy, "quantum")
+    assert reveal_tracks("kb", "box_uniform") == ("threads", "mpi", "gpu")
 
 
 def reveal_tracks(kind: str, strategy: str) -> tuple[str, ...]:

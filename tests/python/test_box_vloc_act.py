@@ -439,6 +439,44 @@ def test_vloc_branch_closure_rejections(si_upf: dict) -> None:
             return (np.eye(3) * LENGTH).reshape(-1)
 
     batch = np.zeros((1, 2), dtype=np.complex128)
+    # wave-25/G6a：BOX_TRACKS 加 gpu 后两条 act 走 GPU 支；桩缺盒几何 / 盒缓存槽 ⇒ G1/G2 的
+    # 统一 RuntimeError 指路 setup 链（旧 declare-unsupported 断言已随 GPU 实装作废）。
     for action in (vloc_sr_box, vloc_lr_reciprocal):
-        with pytest.raises(NotImplementedError, match="declare-unsupported"):
+        with pytest.raises(RuntimeError, match="allocate_boxes|init_box_cache"):
             action(_GpuStub(), 0, batch, (2, 2, 2), 8, np.array([0], dtype=np.int32))
+
+
+def test_box_tracks_boundary_after_gpu_unlock() -> None:
+    """BOX_TRACKS 加 gpu 后：三轨均支持 vloc_sr/vloc_lr 小盒策略；未知轨/策略仍 add 边界 ValueError。"""
+    from adm.session._expression_kinds import (  # noqa: PLC0415
+        BOX_TRACKS,
+        SESSION_TRACKS,
+        resolve_strategy_for_track,
+    )
+
+    assert BOX_TRACKS == ("threads", "mpi", "gpu") == SESSION_TRACKS
+    for kind, strategy in (
+        ("vloc_sr", "box_uniform"),
+        ("vloc_lr", "reciprocal"),
+        ("kb", "box_uniform"),
+        ("kb", "box_spherical"),
+    ):
+        for track in SESSION_TRACKS:
+            assert resolve_strategy_for_track(kind, strategy, track) == strategy
+    with pytest.raises(ValueError, match="不支持当前会话轨"):
+        resolve_strategy_for_track("vloc_sr", "box_uniform", "quantum")
+    with pytest.raises(ValueError, match="不支持 strategy"):
+        resolve_strategy_for_track("vloc_lr", "box_uniform", "gpu")
+
+    class _SkewStub:
+        backend = "gpu"
+        nk = 1
+
+        def lattice(self):
+            matrix = np.eye(3) * LENGTH
+            matrix[0, 1] = 0.2
+            return matrix.reshape(-1)
+
+    batch = np.zeros((1, 2), dtype=np.complex128)
+    with pytest.raises(ValueError, match="限正交胞"):
+        vloc_sr_box(_SkewStub(), 0, batch, (2, 2, 2), 8, np.zeros(1, dtype=np.int32))
