@@ -59,9 +59,20 @@ def _stress_names() -> set[str]:
 
 
 def _boxes_names() -> set[str]:
-    """boxes 组（wave-21/E3 四场 + wave-22/B1 盒自有格点五场 + E4 球格点两场）：GPU 轨
-    declare-unsupported，无 device 场条目。"""
+    """boxes 组（wave-21/E3 四场 + wave-22/B1 盒自有格点五场 + E4 球格点两场）：GPU 轨带
+    device 场条目的只有 G1 盒自有格点五场（见 :func:`_gpu_box_geometry_names`）。"""
     return {spec.name for spec in FIELDS.values() if spec.group == "boxes"}
+
+
+def _gpu_box_geometry_names() -> set[str]:
+    """G1 盒几何 device 驻留五场（GPU 轨可达；``box_grid_offsets`` 为 GPU-only 内部槽）。"""
+    return {
+        "box_grid_origin",
+        "box_grid_spacing",
+        "box_grid_shape",
+        "box_grid_weights",
+        "box_grid_mask",
+    }
 
 
 def _resident_blocks_names() -> set[str]:
@@ -90,6 +101,7 @@ def _gpu_only_names() -> set[str]:
     传输面）。``kb_c_block``（25e-2b）已由 25e-3a 登记进 registry（公开块观测面），不再是
     GPU-only 未登记槽。"""
     return {
+        "box_grid_offsets",
         "g_cart",
         "density_g",
         "vxc_g_forces",
@@ -144,7 +156,7 @@ def test_authoritative_names_equal_gpu_transport_table() -> None:
     expected = (
         set(FIELDS)
         - _stress_names()
-        - _boxes_names()
+        - (_boxes_names() - _gpu_box_geometry_names())
         - _resident_blocks_names()
         - _gpu_no_pwproj_names()
     ) | _gpu_only_names()
@@ -219,11 +231,6 @@ def test_all_other_fields_reachable_on_three_tracks() -> None:
     )}
     assert narrow == {
         "potential_g",
-        "box_grid_origin",
-        "box_grid_spacing",
-        "box_grid_shape",
-        "box_grid_weights",
-        "box_grid_mask",
         "box_rank_ranges",
         "box_rank_route",
         "box_spherical_points",

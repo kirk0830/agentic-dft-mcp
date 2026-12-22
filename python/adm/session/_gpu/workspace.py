@@ -29,7 +29,7 @@ cupy 数组时全程留在设备上，ADR-0014/0017）。
 from __future__ import annotations
 
 from dataclasses import dataclass, fields as dataclass_fields
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Mapping
 
 import numpy as np
 
@@ -141,6 +141,7 @@ class GpuWorkspace:
         self.layout = layout
         self.npt = int(layout.npt)
         self._data: dict[str, Any] = {}
+        self._peak_vram_bytes = 0
         self._reset_state()
 
     @property
@@ -446,6 +447,36 @@ class GpuWorkspace:
         self.pwproj_column_total = int(sum(self.pwproj_columns_by_species))
         self._ready["pwproj"] = True
 
+    def allocate_boxes(self, arrays: Mapping[str, object]) -> None:
+        """``allocate_boxes``（G1）：盒几何六槽 device 分配/复用 + 一次性下推（setup 期一次）。
+
+        ``arrays`` = CPU ``box_fields`` 产出的六张表（``box_grid_origin/spacing/shape/weights/
+        mask`` + ``box_grid_offsets``）；形状/dtype 沿 CPU（``fields.BOX_GEOMETRY_FIELDS``）。
+        同形槽按 ``_slot`` 语义 zero-fill 复用后整片覆盖写，device 指针不变。
+        """
+        cupy = self._cupy
+        for name in fields.BOX_GEOMETRY_FIELDS:
+            spec = fields.spec_of(name)
+            dtype = np.dtype(spec.dtype)
+            values = np.ascontiguousarray(arrays[name], dtype=dtype)
+            shape = tuple(int(size) for size in values.shape)
+            self._field(name, shape, dtype)
+            self._data[name][...] = cupy.asarray(values)
+        self._ready["boxes"] = True
+
+    def boxes_bytes(self) -> int:
+        """盒几何六槽当前 device 字节数（descriptor 字节入账；未分配为 0）。"""
+        total = 0
+        for name in fields.BOX_GEOMETRY_FIELDS:
+            stored = self._data.get(name)
+            if stored is not None:
+                total += int(stored.nbytes)
+        return total
+
+    def peak_vram_bytes(self) -> int:
+        """本次生命周期内 ``vram_bytes()`` 观测到的峰值（``setup``/``rebind`` 重置）。"""
+        return max(int(self._peak_vram_bytes), int(self.vram_bytes()))
+
     def allocate_stress(self, alpha: float) -> None:
         """``allocate_stress``：应力 staging（**device 驻留**，逐物种槽位，见 :class:`StressStaging`）。
 
@@ -572,6 +603,7 @@ class GpuWorkspace:
         self.pwproj_column_total = 0
         # 应力 staging 是 device 驻留（逐物种槽位）；换几何/重入 setup/clean 一律作废，须重 allocate。
         self.stress: StressStaging | None = None
+        self._peak_vram_bytes = 0
 
     def release(self) -> None:
         """整批释放（``clean()``）；之后 ``array`` 入口一律 RuntimeError。"""
@@ -644,4 +676,6 @@ class GpuWorkspace:
         for stored in self._data.values():
             items = stored if isinstance(stored, list) else [stored]
             total += sum(int(item.nbytes) for item in items)
-        return total + self.stress_bytes()
+        total += self.stress_bytes()
+        self._peak_vram_bytes = max(int(self._peak_vram_bytes), int(total))
+        return total

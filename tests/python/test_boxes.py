@@ -12,7 +12,7 @@
 
 | 分支点 | 分派维 | 支 | 行为 |
 |---|---|---|---|
-| allocate_boxes 轨 | backend 枚举 | threads / mpi / gpu / 其他 | 下推 / 下推 / NotImplementedError / NotImplementedError |
+| allocate_boxes 轨 | backend 枚举 | threads / mpi / gpu / 其他 | 下推 / 下推 / 下推（G1 device 驻留） / NotImplementedError |
 | rc_by_species | 数据合法性 | 空/非正/非有限/长度≠nspecies | ValueError（不建槽） |
 | eta | 数据合法性 | ≤0 或非有限 | ValueError（build_mask 拒绝，不建槽） |
 | positions 前置 | 就绪位数据存在性 | forces 未就绪 / 就绪 | RuntimeError 指路 allocate_forces / 继续 |
@@ -174,22 +174,22 @@ def test_setup_and_clean_invalidate_boxes_slot(session) -> None:
     assert boxed.boxes_ready is False
 
 
-def test_gpu_track_rejects_allocate_boxes_declare_unsupported() -> None:
-    """GPU 轨 declare-unsupported 显式拒绝（stub 恒测；真 GPU 会话可用时再测）。"""
+def test_gpu_track_geometry_guards_point_to_setup() -> None:
+    """GPU 轨盒几何已 device 化（G1）：缺 setup/forces 时显式指路，不再 declare-unsupported。"""
 
     class _GpuStub:
         backend = "gpu"
 
-    with pytest.raises(NotImplementedError, match="declare-unsupported"):
+    with pytest.raises(RuntimeError, match="allocate_forces|positions"):
         allocate_boxes(_GpuStub(), np.array([RC]))
-    with pytest.raises(NotImplementedError, match="declare-unsupported"):
+    with pytest.raises(RuntimeError, match="allocate_boxes"):
         require_boxes(_GpuStub())
     try:
         gpu_session = Session(backend="gpu")
     except Exception as error:  # 缺 cupy/设备：显式 skip，不冒充通过
         pytest.skip(f"GPU 轨不可用（{type(error).__name__}: {error}）")
     try:
-        with pytest.raises(NotImplementedError, match="declare-unsupported"):
+        with pytest.raises(RuntimeError, match="allocate_forces|positions"):
             gpu_session.allocate_boxes(np.array([RC]))
     finally:
         gpu_session.close()

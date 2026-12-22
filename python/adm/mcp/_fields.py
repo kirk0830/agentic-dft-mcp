@@ -307,7 +307,7 @@ FIELDS: dict[str, FieldSpec] = {
            normalization="4π(−i)^l·y_lm(Ĝ+k)·F_lζ(|G+k|)·e^{−i(G+k)·τ_a}；G+k=0 的 l≥1 列置零",
            layout="球内 (ng_w(ik), Σ_κ ncol_κ) C 连续；列块物种升序相接，块内 (l,ζ)→m→atom",
            backends=frozenset({THREADS, MPI, GPU})),
-        # ---- boxes 组（wave-21/E3 + wave-22/B1：盒几何驻留；threads/mpi 两轨，GPU declare-unsupported）----
+        # ---- boxes 组（wave-21/E3 + wave-22/B1：盒几何驻留；五场三轨可达，余项 threads/mpi）----
         # 大数组由 allocate_boxes 一次性下推调度器驻留槽（threads C++ context / mpi server）；
         # 本表只做显式数据面登记（agent 用 inspect_field/push_field 读写盒数组，禁新造数据面）。
         # 〔wave-22/B5-del：旧全局子集几何四场（全局展平下标 / 均匀求积权重 / 周期镜像偏移 /
@@ -318,30 +318,27 @@ FIELDS: dict[str, FieldSpec] = {
            "boxes", "o_a", "盒自有格点原点（每盒 (3,)：o_a = c_a − (n_a//2)·h_a，吸附到加密格点）",
            ("allocate_boxes", "edit_operator_expression"), pushable=True,
            normalization="c_a = floor(τ_a/h_a + 0.5)·h_a（half-up 吸附，确定性）",
-           layout="(nbox, 3) 行主序，盒升序（盒 = positions 行序）",
-           backends=frozenset({THREADS, MPI})),
+           layout="(nbox, 3) 行主序，盒升序（盒 = positions 行序）"),
         _f("box_grid_spacing", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "Bohr",
            "boxes", "h_a", "盒自有格点格距（每盒 (3,)；h_a = 全局 dx/s，s = 公度加密倍数缺省 1）",
            ("allocate_boxes", "edit_operator_expression"), pushable=True,
            normalization="s 是盒 ecutrho 相对全局的倍数（ADR-0064 D6.3 单一物理旋钮）",
-           layout="(nbox, 3) 行主序，盒升序", backends=frozenset({THREADS, MPI})),
+           layout="(nbox, 3) 行主序，盒升序"),
         _f("box_grid_shape", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "dimensionless",
            "boxes", "n_a", "盒自有格点尺寸（(nbox, 3)；每轴 ≥ 4 且 5-smooth，f64 精确保存整数语义）",
            ("allocate_boxes", "edit_operator_expression"), pushable=True,
            normalization="5-smooth（2·3·5）数是 setup 声明职责（核不猜尺寸）",
-           layout="(nbox, 3) 行主序，盒升序；点序盒内 C-order（z 最快）",
-           backends=frozenset({THREADS, MPI})),
+           layout="(nbox, 3) 行主序，盒升序；点序盒内 C-order（z 最快）"),
         _f("box_grid_weights", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "Bohr^3",
            "boxes", "w_grid", "盒自有格点逐点求积权重（ΔV = hx·hy·hz，每盒常数；盒升序串联）",
            ("allocate_boxes", "edit_operator_expression"), pushable=True,
            normalization="逐点形态兼容 W1 求积核（Σnb = prod(n_a) 之和见 boxes_descriptor）",
-           layout="(Σnb,) 盒升序串联", backends=frozenset({THREADS, MPI})),
+           layout="(Σnb,) 盒升序串联"),
         _f("box_grid_mask", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "dimensionless",
            "boxes", "m(r_grid)", "盒自有格点上的 Wang mask 采样（同一径向表/样条，setup 一次）",
            ("allocate_boxes", "edit_operator_expression"), pushable=True,
            normalization="build_mask 归一化 ∫m d³r = 1；r > rc 严格为 0",
-           layout="(Σnb,) 盒升序串联（盒内 C-order z 最快）",
-           backends=frozenset({THREADS, MPI})),
+           layout="(Σnb,) 盒升序串联（盒内 C-order z 最快）"),
         # wave-22/B6a-1a（ADR-0064 D6.5）：盒→rank 划分计划两场（f64 精确保存整数语义；只读驻留，
         # 由 init_box_rank_plan 一次性下推；C++ 只消费，禁第二套计划推导/几何解码）。
         _f("box_rank_ranges", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "dimensionless",

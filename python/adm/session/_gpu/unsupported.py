@@ -7,6 +7,11 @@ wave-22 在 threads 轨新增的盒格点/盒缓存/谱/耦合/KB act 公开原�
 
 方法面按 wave-22 原语家族组织（B1 盒几何、B2a 盒缓存、B2b psinkr/vloc_lr、B3 BoxFft /
 BoxSpectral、B4 耦合）；threads 轨是公开面权威（:mod:`adm.session._threads` 的 mixin 集合）。
+
+〔wave-25/G1：B1 盒自有格点五场 + offsets 的 device 化已实现（``BoxOps`` 提供盒几何访问器
+/分配原语），故本 mixin 不再覆盖 ``boxes_ready`` / ``allocate_boxes`` / ``boxes_descriptor`` /
+``box_grid_*`` / ``push_box_grid_*``；B1 球格点两表与其余盒桩仍 declare-unsupported，留
+G2-G8 逐卡解除。〕
 """
 
 from __future__ import annotations
@@ -21,48 +26,6 @@ if TYPE_CHECKING:
 class UnsupportedWave22Ops:
     """wave-22 threads 公开原语的 GPU declare-unsupported 同形桩 mixin。"""
 
-    # ---- B1 盒几何（_boxes） ------------------------------------------------------
-    @property
-    def boxes_ready(self) -> bool:
-        """盒几何槽就绪位（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError("GPU 轨 declare-unsupported：boxes_ready（wave-22/B1）")
-
-    def allocate_boxes(
-        self,
-        rc_by_species: object,
-        eta: float = 15.0,
-        spherical_radial_order: object = None,
-        spherical_angular_order: object = None,
-        box_refine_by_species: object = None,
-        box_margin: object = None,
-    ) -> None:
-        """盒几何驻留槽分配 + 一次性下推（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError("GPU 轨 declare-unsupported：allocate_boxes（wave-22/B1）")
-
-    def boxes_descriptor(self) -> dict[str, object]:
-        """当前盒几何描述符（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError("GPU 轨 declare-unsupported：boxes_descriptor（wave-22/B1）")
-
-    def box_grid_origin(self) -> NDArray[np.float64]:
-        """盒自有格点原点表（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError("GPU 轨 declare-unsupported：box_grid_origin（wave-22/B1）")
-
-    def box_grid_spacing(self) -> NDArray[np.float64]:
-        """盒自有格点格距表（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError("GPU 轨 declare-unsupported：box_grid_spacing（wave-22/B1）")
-
-    def box_grid_shape(self) -> NDArray[np.float64]:
-        """盒自有格点尺寸表（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError("GPU 轨 declare-unsupported：box_grid_shape（wave-22/B1）")
-
-    def box_grid_weights(self) -> NDArray[np.float64]:
-        """盒自有格点求积权重（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError("GPU 轨 declare-unsupported：box_grid_weights（wave-22/B1）")
-
-    def box_grid_mask(self) -> NDArray[np.float64]:
-        """盒自有格点 Wang mask 采样（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError("GPU 轨 declare-unsupported：box_grid_mask（wave-22/B1）")
-
     def box_spherical_points(self) -> NDArray[np.float64]:
         """球格点相对偏移表（GPU 轨 declare-unsupported）。"""
         raise NotImplementedError(
@@ -73,36 +36,6 @@ class UnsupportedWave22Ops:
         """球格点求积权重（GPU 轨 declare-unsupported）。"""
         raise NotImplementedError(
             "GPU 轨 declare-unsupported：box_spherical_weights（wave-22/B1）"
-        )
-
-    def push_box_grid_origin(self, values: object) -> NDArray[np.float64]:
-        """写 box_grid_origin（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError(
-            "GPU 轨 declare-unsupported：push_box_grid_origin（wave-22/B1）"
-        )
-
-    def push_box_grid_spacing(self, values: object) -> NDArray[np.float64]:
-        """写 box_grid_spacing（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError(
-            "GPU 轨 declare-unsupported：push_box_grid_spacing（wave-22/B1）"
-        )
-
-    def push_box_grid_shape(self, values: object) -> NDArray[np.float64]:
-        """写 box_grid_shape（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError(
-            "GPU 轨 declare-unsupported：push_box_grid_shape（wave-22/B1）"
-        )
-
-    def push_box_grid_weights(self, values: object) -> NDArray[np.float64]:
-        """写 box_grid_weights（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError(
-            "GPU 轨 declare-unsupported：push_box_grid_weights（wave-22/B1）"
-        )
-
-    def push_box_grid_mask(self, values: object) -> NDArray[np.float64]:
-        """写 box_grid_mask（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError(
-            "GPU 轨 declare-unsupported：push_box_grid_mask（wave-22/B1）"
         )
 
     def push_box_spherical_points(self, values: object) -> NDArray[np.float64]:

@@ -21,7 +21,9 @@
   ``gradient_spin`` ``(npt, 2, 3)``（nspin=1 ``(npt, 3)``，写点按场形定尺）、``grid_g_cart``
   ``(npt, 3)``（全网格 G，setup 一次性下推，D2 容忍））；
 - ``allocate_pwproj``：``pwproj_radial`` / ``pwproj_grid_radius`` / ``pwproj_grid_weights``
-  （F 组径向小表 device 槽；25e-2b GPU 获 pwproj 面，行序恒等约定不变）。
+  （F 组径向小表 device 槽；25e-2b GPU 获 pwproj 面，行序恒等约定不变）；
+- ``allocate_boxes``（G1）：盒自有格点五场 + offsets（``box_grid_origin`` / ``spacing`` /
+  ``shape`` / ``weights`` / ``mask`` / ``offsets``；dtype 沿 CPU，几何 setup 一次下推）。
 """
 
 from __future__ import annotations
@@ -40,7 +42,17 @@ KPOINT = "kpoint"
 SPECIES = "species"
 
 #: prepare 组名（与生命周期方法的对应关系见模块 docstring）。
-GROUPS = ("setup", "eigensolve", "kb", "rho", "potential", "forces", "pwproj")
+GROUPS = ("setup", "eigensolve", "kb", "rho", "potential", "forces", "pwproj", "boxes")
+
+#: 盒几何 device 槽名（G1：盒自有格点五场 + offsets；顺序稳定）。
+BOX_GEOMETRY_FIELDS = (
+    "box_grid_origin",
+    "box_grid_spacing",
+    "box_grid_shape",
+    "box_grid_weights",
+    "box_grid_mask",
+    "box_grid_offsets",
+)
 
 
 @dataclass(frozen=True)
@@ -101,6 +113,14 @@ FIELDS: dict[str, FieldSpec] = {
     "pwproj_radial": FieldSpec(np.float64, SPECIES, "pwproj"),
     "pwproj_grid_radius": FieldSpec(np.float64, SPECIES, "pwproj"),
     "pwproj_grid_weights": FieldSpec(np.float64, SPECIES, "pwproj"),
+    # allocate_boxes（G1）：盒自有格点五场 + offsets（dtype 沿 CPU；box_grid_shape 以 f64
+    # 精确保存整数语义，见 _boxes/geometry.py:_build_local_arrays）
+    "box_grid_origin": FieldSpec(np.float64, NONE, "boxes"),
+    "box_grid_spacing": FieldSpec(np.float64, NONE, "boxes"),
+    "box_grid_shape": FieldSpec(np.float64, NONE, "boxes"),
+    "box_grid_weights": FieldSpec(np.float64, NONE, "boxes"),
+    "box_grid_mask": FieldSpec(np.float64, NONE, "boxes"),
+    "box_grid_offsets": FieldSpec(np.int64, NONE, "boxes"),
 }
 
 

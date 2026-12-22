@@ -91,7 +91,8 @@ def test_allocate_boxes_registered_core_with_affordance() -> None:
     assert "allocate_boxes" in description
 
 
-def test_allocate_boxes_rejects_gpu_track_via_tool() -> None:
+def test_allocate_boxes_gpu_track_points_to_forces_setup_via_tool() -> None:
+    """GPU 轨盒几何已 device 化（G1）：缺 setup/forces 的调用显式指路，不再 declare-unsupported。"""
     reason = gpu_skip_reason()
     if reason is not None:
         pytest.skip(reason)
@@ -107,7 +108,7 @@ def test_allocate_boxes_rejects_gpu_track_via_tool() -> None:
 
     record = _run(scenario)
     assert record["error"]["code"] == "primitive_error"
-    assert "declare-unsupported" in record["error"]["message"]
+    assert "allocate_forces" in record["error"]["message"]
     close_all_sessions()
 
 

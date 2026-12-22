@@ -13,7 +13,9 @@ agent 经既有 ``inspect_field`` / ``push_field`` 显式读写盒数组（本�
 - **mpi**：计算服务器经既有 Field wire（``OP_PREPARE_BOXES`` 定尺 + ``FIELD_BOX_*`` 的
   ``PUSH_FIELD`` 下行，replicated 分段）；客户端访问器经 ``FETCH_FIELD`` 归并快照（显式数据面；
   默认 act 由 W6 server 侧重接线直读驻留槽）。
-- **gpu**：declare-unsupported 显式拒绝（ADR-0060 D11 默认项；CuPy 后置）。
+- **gpu**：盒几何六槽（五场 + offsets）device 驻留（GpuWorkspace ``boxes`` 组；setup 一次
+  host→device 下推，访问器经显式 ``cupy.asnumpy`` 快照；仅盒几何五场，球格点/盒缓存/act 留
+  G2-G8 分卡）。
 
 **指纹/写点版本失效（D10，无布尔 stale 旗标；wave-23/C6b 事件化）**：positions 分量仍存
 内容指纹 ``positions_fingerprint``（O(natom)，精确区分同值/改值，保 nspin=2 同值重推）；
@@ -104,15 +106,8 @@ def _track(owner: object) -> str:
     return str(getattr(owner, "backend", ""))
 
 
-def _unsupported_gpu() -> NotImplementedError:
-    return NotImplementedError(
-        "GPU 轨小盒几何 declare-unsupported（ADR-0062 K3 / ADR-0060 D11：CuPy 后置）："
-        "allocate_boxes 与 box_* 驻留访问器只服务 threads / mpi 轨"
-    )
-
-
 def _boxes_ready(owner: object) -> bool:
-    """盒几何槽就绪探测（threads = C++ context 就绪位；mpi = wire ``READY_BOXES``；gpu 恒 False）。"""
+    """盒几何槽就绪探测（threads = C++ context；mpi = wire ``READY_BOXES``；gpu = device 组）。"""
     track = _track(owner)
     if track == "threads":
         context = getattr(owner, "_context", None)
@@ -120,6 +115,9 @@ def _boxes_ready(owner: object) -> bool:
     if track == "mpi":
         metadata = getattr(owner, "_metadata", None)
         return bool(metadata().boxes_ready) if callable(metadata) else False
+    if track == "gpu":
+        workspace = getattr(owner, "_workspace", None)
+        return bool(workspace is not None and workspace.ready("boxes"))
     return False
 
 
@@ -129,8 +127,6 @@ def _store_descriptor(owner: object, descriptor: dict[str, object]) -> None:
 
 def _descriptor_or_error(owner: object) -> dict[str, object]:
     """取已下推的描述符；缺槽/未下推显式报错并指路 ``allocate_boxes``（不静默重建）。"""
-    if _track(owner) == "gpu":
-        raise _unsupported_gpu()
     if not _boxes_ready(owner):
         raise RuntimeError(
             "缺少盒几何槽（boxes 组未就绪）：先调 allocate_boxes(rc_by_species, eta=15.0)"
@@ -388,14 +384,19 @@ def allocate_boxes(
     """
     owner = _owner(session)
     track = _track(owner)
-    if track == "gpu":
-        raise _unsupported_gpu()
-    if track not in ("threads", "mpi"):
-        raise NotImplementedError(f"allocate_boxes 不支持的 backend {track!r}（只 threads / mpi）")
+    if track not in ("threads", "mpi", "gpu"):
+        raise NotImplementedError(
+            f"allocate_boxes 不支持的 backend {track!r}（只 threads / mpi / gpu）"
+        )
     if (spherical_radial_order is None) != (spherical_angular_order is None):
         raise ValueError(
             "球格点 setup 须同时给 spherical_radial_order 与 spherical_angular_order"
             "（只给一个 = 半 setup，显式拒绝；要启用 box_spherical 策略请两者都给）"
+        )
+    if track == "gpu" and spherical_radial_order is not None:
+        raise NotImplementedError(
+            "GPU 轨球格点 setup declare-unsupported（G1 只做盒几何五场 + offsets；"
+            "球格点两表留后续卡）：请省 spherical_radial_order / spherical_angular_order"
         )
     if _declaration_matches(
         owner,
@@ -425,7 +426,13 @@ def allocate_boxes(
             "outer_radius": [float(value) for value in radii],
             "fields": {"points": "box_spherical_points", "weights": "box_spherical_weights"},
         }
-    if track == "threads":
+    if track == "gpu":
+        workspace = owner._open_workspace()  # type: ignore[attr-defined]
+        workspace.allocate_boxes(arrays)
+        descriptor["box_geometry_bytes"] = int(workspace.boxes_bytes())
+        descriptor["vram_bytes"] = int(workspace.vram_bytes())
+        descriptor["peak_vram_bytes"] = int(workspace.peak_vram_bytes())
+    elif track == "threads":
         context = getattr(owner, "_context", None)
         if context is None:
             raise RuntimeError("threads 轨会话缺 CpuCalculationContext（未完成构造？）")
@@ -608,6 +615,8 @@ def _read_box_array(session: object, field: str) -> NDArray[np.float64]:
         view = getattr(owner._context, field)()  # type: ignore[attr-defined]
         flat = np.asarray(view, dtype=np.float64).reshape(-1)
         return flat.reshape(-1, 3) if field in _VECTOR_FIELDS else flat
+    if _track(owner) == "gpu":
+        return np.asarray(owner._snapshot(field), dtype=np.float64)  # type: ignore[attr-defined]
     flat = np.asarray(owner._read(field), dtype=np.float64).reshape(-1)  # type: ignore[attr-defined]
     return flat.reshape(-1, 3) if field in _VECTOR_FIELDS else flat
 
@@ -624,6 +633,26 @@ def _write_box_array(session: object, field: str, values: object) -> NDArray[np.
     owner = _owner(session)
     array = np.asarray(values, dtype=np.float64)
     tracked = field in _GEOMETRY_VERSION_FIELDS or field in _SPHERICAL_VERSION_FIELDS
+    if _track(owner) == "gpu":
+        workspace = owner._open_workspace()  # type: ignore[attr-defined]
+        target = workspace.array(field)
+        incoming = np.asarray(values, dtype=np.float64).reshape(target.shape)
+        changed = bool(
+            tracked
+            and not bool(
+                workspace.cupy.asnumpy(
+                    workspace.cupy.array_equal(target, workspace.cupy.asarray(incoming))
+                )
+            )
+        )
+        owner._store(field, None, incoming)  # type: ignore[attr-defined]
+        result: NDArray[np.float64] = incoming
+        if changed:
+            if field in _GEOMETRY_VERSION_FIELDS:
+                bump_box_geometry_version(owner)
+            else:
+                bump_sphere_version(owner)
+        return result
     if _track(owner) == "threads":
         # 内部写句柄：pybind writeable=True（ADR-0072 D5：对外访问器恒只读，写经 push）。
         view = getattr(owner._context, field)(writeable=True)  # type: ignore[attr-defined]

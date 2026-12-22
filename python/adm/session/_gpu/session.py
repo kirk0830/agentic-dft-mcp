@@ -53,6 +53,12 @@ import numpy as np
 from adm import _BUILD_HINT, _core
 from adm.scf.hamiltonian_gpu import hpsi as hpsi_cupy
 
+from .._boxes import (
+    BoxOps,
+    bump_positions_version,
+    reset_box_versions,
+    reset_positions_version,
+)
 from .._expression import ExpressionOps, OperatorExpression
 from .._pwproj import record_species_meta
 from .accessors import ViewAccessors, WriteAccessors
@@ -84,6 +90,7 @@ class GpuSession(
     StressOps,
     SpinStressOps,
     UnsupportedWave22Ops,
+    BoxOps,
     ExpressionOps,
     ScalarAccessors,
     ObjectAccessors,
@@ -131,6 +138,8 @@ class GpuSession(
         self._expression_pending: dict[str, object] | None = None
         # 结构快路径（wave-9/20d）的对角表 device 副本：按原表对象 id 缓存（表达式编辑即换表）。
         self._device_tables: dict[int, object] = {}
+        # positions 写点快照/版本（盒几何守卫用；setup/clean/allocate_forces 作废，沿 CPU 先例）。
+        self._positions_snapshot: NDArray[np.float64] | None = None
 
     # ---- 生命周期 -----------------------------------------------------------------
     def setup(
@@ -156,6 +165,9 @@ class GpuSession(
         self._workspace = workspace
         self._live.clear()
         self._closed = False
+        self._positions_snapshot = None
+        reset_positions_version(self)
+        reset_box_versions(self)  # 盒守卫三计数器作废（与盒就绪位同位）
 
     def clean(self) -> None:
         """释放驻留资源；之后的原语/视图入口抛 RuntimeError（setup 可重新打开）。"""
@@ -166,6 +178,9 @@ class GpuSession(
         self._live.clear()
         self._device_tables.clear()
         self._closed = True
+        self._positions_snapshot = None
+        reset_positions_version(self)
+        reset_box_versions(self)  # 盒守卫三计数器作废（与盒就绪位同位）
 
     def allocate_eigensolve(self, nband: int, expansion_factor: int) -> None:
         self._open_workspace().allocate_eigensolve(nband, expansion_factor)
@@ -207,6 +222,21 @@ class GpuSession(
             index,
         )
         self._live.clear()
+        self._positions_snapshot = None  # 新 forces 槽位（positions 须重新写点）
+        reset_positions_version(self)  # 版本槽与快照同位作废（回退分支承接）
+
+    def push_positions(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
+        """写 ``positions()``（(natom, 3) Bohr）；成功后记 positions 快照与版本。
+
+        与 threads/MPI 轨同事件化口径：内容变化才 bump ``positions_version``（同值重入不误报）。
+        """
+        view = self._store("positions", None, values)
+        snapshot = np.asarray(view, dtype=np.float64).reshape(-1).copy()
+        previous = self._positions_snapshot
+        if previous is None or not np.array_equal(snapshot, previous):
+            bump_positions_version(self)
+        self._positions_snapshot = snapshot
+        return view
 
     # ---- GPU 轨 affordance（facade 之外，供审计/诊断） -----------------------------
     def residency_bytes(self) -> int:
