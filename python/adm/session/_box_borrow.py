@@ -40,7 +40,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from adm.scf import planewave_gpu, stress_gpu
+from adm.scf import planewave_gpu
 from adm.scf.planewave import fft_grid_to_g
 from adm.scf.potential import calc_exc_vxc_lda_pz
 
@@ -327,21 +327,6 @@ def _vxc_device_from_resident(owner: object) -> object:
     return _vxc_device_fft_grid(owner, workspace.array("vxc_grid"))
 
 
-def _vxc_device_fallback(owner: object, rho_core_grid: object) -> object:
-    """单一 GPU fallback：device ``v_xc(ρ_val + ρ_core)``（``calc_lda_pz``，禁第二套公式）＋cuFFT 一次。"""
-    workspace = owner._open_workspace()  # type: ignore[attr-defined]
-    cupy = workspace.cupy
-    rho_value = workspace.array("rho_grid")
-    core = cupy.asarray(np.asarray(rho_core_grid, dtype=np.float64))
-    if tuple(core.shape) != tuple(rho_value.shape):
-        raise ValueError(
-            f"rho_core_grid 形状 {tuple(core.shape)} 与驻留 rho_grid "
-            f"{tuple(rho_value.shape)} 不符（须为 C-order 全网格 npt 点）"
-        )
-    _, vxc_grid = stress_gpu.calc_lda_pz(rho_value + core)
-    return _vxc_device_fft_grid(owner, vxc_grid)
-
-
 def _rho_compute(session: object, owner: object) -> object:
     """rho 档构建（按轨分派：gpu device 直取 / 其余 host 驻留 view）。"""
     return _rho_device_view(owner) if _device_track(owner) else _rho_view(session)
@@ -354,7 +339,6 @@ def _vxc_compute(
     if _device_track(owner):
         if core_key == "resident":
             return _vxc_device_from_resident(owner)
-        return _vxc_device_fallback(owner, rho_core_grid)
     if core_key == "resident":
         return _vxc_from_resident(session)
     return _vxc_fallback(session, rho_core_grid)

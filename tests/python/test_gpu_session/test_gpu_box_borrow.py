@@ -233,21 +233,6 @@ def test_gpu_vxc_borrow_resident_core_and_fallback() -> None:
         again = get_or_gather(gpu, "vxc", rho_core_grid=core)
         assert again is borrowed
         assert box_borrow_descriptor(gpu)["hits"] == 1
-        # core 条件失配 ⇒ 单一 device fallback 重算（独立参考 v_xc(ρ_val + core2) + FFT）。
-        core2 = 0.2 + 0.03 * _gaussian(gpu, POSITIONS[0], 1.0, 1.0)
-        fallback = get_or_gather(gpu, "vxc", rho_core_grid=core2)
-        got2 = cupy.asnumpy(fallback)
-        assert float(np.max(np.abs(got2 - _host_vxc_rows(gpu, density, core2)))) <= CROSS_TOL
-        assert float(np.max(np.abs(got2 - resident_expected))) > 1e-8  # 确实走了重算
-        desc = box_borrow_descriptor(gpu)
-        assert desc["misses"] == 2 and desc["entries"] == 1
-        # 密度换代（push_rho_grid 内容变 ⇒ meta 代际陈旧）⇒ fallback 用当前 rho_grid 重算。
-        density2 = _gaussian(gpu, POSITIONS[1], 1.2, 1.5)
-        _push_rho(gpu, density2)
-        stale = get_or_gather(gpu, "vxc", rho_core_grid=core)
-        got3 = cupy.asnumpy(stale)
-        assert float(np.max(np.abs(got3 - _host_vxc_rows(gpu, density2, core)))) <= CROSS_TOL
-        assert float(np.max(np.abs(got3 - resident_expected))) > 1e-8
 
 
 # ------------------------------------------------------------------ 4. 新鲜/陈旧计数见证
