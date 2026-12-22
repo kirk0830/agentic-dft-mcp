@@ -12,7 +12,9 @@
   ``init_wfc`` / ``accept_wfc`` / ``push_wfc`` 各触发一次刷新；换带 / 换 k 重算；显式
   ``invalidate_psinkr`` 后重算；clean 后重 setup 与同配置重复逐位。
 - **数据面**：``push_psinkr`` 写回保留（同标签 ensure 不覆盖）；标签失配读 = 重算非错误；
-  未 ensure / 越界 / 缺 eigensolve / GPU declare-unsupported 显式拒绝。
+  未 ensure / 越界 / 缺 eigensolve 显式拒绝。
+  〔superseded by wave-26/N2，2026-12-23：旧「GPU declare-unsupported 显式拒绝」已随 N2
+  device 惰性块作废（现仅未知 backend 经 ``_UnknownStub`` 拒）。〕
 
 真 mpirun 1/2/4 见 ``tests/python/test_mpi_session/test_resident_blocks_mpi.py``。
 """

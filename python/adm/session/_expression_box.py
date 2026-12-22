@@ -42,8 +42,10 @@ B4 ``accumulate_boxes_to_grid``（真伴随累加进全局 C-order 网格）→ 
 GPU 支委托 :mod:`adm.session._gpu.box_kb_act`（ψ 上盒 G4/G6a device 场、G7 ``integrate_boxes`` /
 ``upload_points``、``kb_flat_index`` gather 装配 becp、``hamiltonian_gpu.hpsi_kb(becp_input=…)``
 注入缝；叶子返 host 与 MPI wire 同形，compose 合同不动）；旧 GPU 轨半开态显式拒支已删（机制 G
-取代闭合，路线见 G6c 卡）。s=1 命中驻留 wfc 的 GPU 路**不**走 ``ensure_psinkr``（psinkr 仍
-declare-unsupported），改用每 act 一次 cuFFT ifft（沿 G6a ``vloc_sr`` 先例）。
+取代闭合，路线见 G6c 卡）。〔wave-26/N2（2026-12-23）：s=1 命中驻留 wfc 的 GPU 路消费 device
+psinkr 惰性块（``_gpu/psinkr.py``；同 wfc_version 零 iFFT）；仅 s≥2 / 非驻留 batch 走每 act
+一次 cuFFT ifft（沿 G6a ``vloc_sr`` 先例）。旧「s=1 命中路不走 ensure_psinkr（psinkr 仍
+declare-unsupported）」已废。〕
 """
 
 from __future__ import annotations

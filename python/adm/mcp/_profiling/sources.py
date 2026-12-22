@@ -75,7 +75,8 @@ def _descriptor_count(session: object, method: str, key: str, fallback: str) -> 
 
 
 def _ifft_count(session: object) -> int:
-    """psinkr 既有 iFFT 计数（threads = context.psinkr_refresh_count / mpi = state.ifft_count）。"""
+    """psinkr 既有 iFFT 计数（threads = context.psinkr_refresh_count / mpi = state.ifft_count /
+    gpu = ``_gpu/psinkr.py`` ``psinkr_descriptor["ifft_count"]``；描述符路径三轨通用）。"""
     return _descriptor_count(session, "psinkr_descriptor", "ifft_count", "psinkr_refresh_count")
 
 

@@ -762,7 +762,7 @@ def stress_terms(
         RuntimeError: 任一内核返回非 OK（形状/数值守卫）。
         ValueError: 物种数与 ``allocate_stress`` 的逐物种槽数不符（见
             :func:`adm.session._stress_species.species_stress_terms`），或 ``stress_state`` 缺字段。
-        NotImplementedError: 多物种但后端没有逐物种原语面（GPU/MPI 轨归后续卡）。
+        NotImplementedError: 多物种但后端缺逐物种原语面（协议外对象的防御兜底；三轨均已有面）。
     """
     _guard_vxc(session, "calc_stress", spin_per_channel=_stress_spin_channels(stress_state))
     session = _backend(session)

@@ -388,3 +388,46 @@ def test_gpu_psinkr_matches_cpu_tracks(si_upf: dict) -> None:
             assert uniform_relative <= TOL and spherical_relative <= TOL
     finally:
         cpu.close()
+
+
+# --------------------------------------------------------------- 门：MCP 数据面（N2 余项①）
+
+
+def test_gpu_psinkr_mcp_inspect_field_returns_real_snapshot(si_upf: dict) -> None:
+    """wave-26/N2 余项①：GPU 会话上 MCP ``inspect_field("psinkr")`` 过 gate 返回真实数据。
+
+    gate = ``usable_spec``（backends 加 GPU）；读取 = ``read_psinkr`` gpu 分派 host 快照。
+    ensure 前错误指路 ``ensure_psinkr``（非旧 ``unreachable_field``）；ensure 后句柄 +
+    shape/dtype + 内联数据与 ``session.psinkr()`` 逐位一致。
+    """
+    from adm.mcp import default_registry  # noqa: PLC0415
+    from adm.mcp._tools_data import inspect_field, push_field  # noqa: PLC0415
+
+    with gpu_session() as gpu:
+        _prepare(gpu, si_upf, spherical=True)
+        table = default_registry()
+        session_id = table.adopt(gpu)
+        try:
+            before = inspect_field(session_id, "psinkr")
+            assert before["error"]["code"] == "primitive_error", before.get("error")
+            assert "ensure_psinkr" in before["error"]["message"]
+            psi = _wave(gpu, NBAND, 20261227)
+            pushed = push_field(session_id, "wfc", psi, kpoint=0)
+            assert "error" not in pushed, pushed.get("error")
+            gpu.ensure_psinkr(0, 0)
+            after = inspect_field(session_id, "psinkr")
+            assert "error" not in after, after.get("error")
+            assert after["handles"]["psinkr"] == f"buf://session/{session_id}/psinkr"
+            npt = int(gpu.ngrid_x) * int(gpu.ngrid_y) * int(gpu.ngrid_z)
+            assert after["format"]["shape"] == [npt]
+            assert after["format"]["dtype"] == "complex128"
+            assert after["data"] is not None
+            snapshot = np.asarray(gpu.psinkr(), dtype=np.complex128)
+            assert np.array_equal(np.asarray(after["data"]["real"]), snapshot.real)
+            assert np.array_equal(np.asarray(after["data"]["imag"]), snapshot.imag)
+            print(
+                f"GPU_N2 MCP_psinkr npt={npt} shape={after['format']['shape']} "
+                f"ng={int(np.asarray(gpu.map_wave(0).g_index_glb).size)}"
+            )
+        finally:
+            table.close(session_id)

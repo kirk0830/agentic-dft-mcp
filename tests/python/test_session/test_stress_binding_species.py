@@ -615,11 +615,12 @@ def test_upf_tables_must_match_staging_slots() -> None:
 
 
 def test_backend_without_species_face_raises_not_implemented() -> None:
-    """GPU/MPI 轨没有逐物种原语面 ⇒ NotImplementedError（而不是莫名其妙的 TypeError）。"""
+    """协议外对象缺逐物种原语面 ⇒ NotImplementedError（防御兜底，而不是莫名其妙的 TypeError）。
+    〔superseded by 18d，2026-12-23：旧「GPU/MPI 轨没有逐物种原语面」已废（三轨均已有面）。〕"""
     positions, bags, index = _shape_case()
-    with pytest.raises(NotImplementedError, match="threads"):
+    with pytest.raises(NotImplementedError, match="stress_species_kb_rank"):
         init_species_staging(object(), bags, index, positions, {})
-    with pytest.raises(NotImplementedError, match="threads"):
+    with pytest.raises(NotImplementedError, match="stress_species_kb_rank"):
         species_stress_terms(object(), [np.zeros(1)], [1.0], {}, [np.zeros(2, np.int32)], ewald={})
 
 

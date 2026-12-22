@@ -122,7 +122,8 @@ AFFORDANCES: dict[str, str] = {
         "惰性触发当前 (ik, iband) 的实空间 ψ iFFT（同标签零 iFFT；wfc 变/换带/换 k 才重算）"
     ),
     "invalidate_psinkr": (
-        "显式作废 psinkr 块（threads 零拷视图就地改 wfc 后须调用；禁静默陈旧）"
+        "显式作废 psinkr 块（threads 零拷视图就地改 wfc 后须调用；GPU 写点 "
+        "push_wfc/accept_wfc 自动脏事件已递增 wfc_version，显式作废仍可用；禁静默陈旧）"
     ),
     "clean": "释放驻留缓冲与 FFT 计划（mpi 轨 server 仍活着，可重 setup）",
     # ---- 算符表达式（会话状态；ADR-0046 D2） ----

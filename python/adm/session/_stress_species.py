@@ -59,11 +59,14 @@ __all__ = ["init_species_staging", "species_stress_terms"]
 
 # ------------------------------------------------------------------------------------- 守卫
 def _require_species_face(session) -> int:
-    """逐物种原语面是否存在（threads 轨有 ``stress_species_*``）；返回 ``nspecies``。"""
+    """逐物种原语面是否存在（三轨 threads / GPU / MPI 均自 18d 起有 ``stress_species_*``）；
+    返回 ``nspecies``。hasattr 守卫仅作协议外对象的防御兜底。
+    〔superseded by 18d，2026-12-23：旧「只实现 threads 轨 / GPU/MPI 归 wave-7 后续卡」已废。〕
+    """
     if not hasattr(session, "stress_species_kb_rank"):
         raise NotImplementedError(
-            "多物种解析应力的逐物种原语面只实现 threads 轨（stress_species_* + kappa 参数）；"
-            "GPU/MPI 轨的多物种应力归 wave-7 后续卡"
+            "当前后端缺逐物种原语面（无 stress_species_kb_rank 访问器）；"
+            "threads/GPU/MPI 三轨自 18d 起已交付，此为非三轨对象的防御兜底"
         )
     return int(session.stress_nspecies)
 
@@ -425,7 +428,7 @@ def species_stress_terms(
             给出即 ③ 走 :func:`spin_xc_term`、``nspin=2`` 的 ①⑤ 走逐通道变体。
 
     Raises
-        NotImplementedError: 后端没有逐物种原语面（GPU/MPI 轨）。
+        NotImplementedError: 当前后端缺逐物种原语面（协议外对象的防御兜底；三轨均已有面）。
         ValueError: 物种数与 ``allocate_stress`` 的逐物种槽数不符。
         RuntimeError: 任一内核返回非 OK。
     """

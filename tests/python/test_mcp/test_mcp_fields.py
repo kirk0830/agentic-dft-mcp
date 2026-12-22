@@ -88,7 +88,10 @@ def _gpu_box_device_names() -> set[str]:
 def _resident_blocks_names() -> set[str]:
     """wave-22/B2b 两新场（``psinkr`` 惰性驻留块 + ``vloc_lr_g`` 长程局域势 G 表）：
     ``vloc_lr_g`` 于 wave-25/G6a 起 GPU device 可达（三轨，见 ``_gpu_only_names`` 之外的
-    正常条目）；``psinkr`` 仍 threads/mpi 两轨（GPU 桩留 G6c），无 GPU device 场条目。"""
+    正常条目）；``psinkr`` 于 wave-26/N2 起 GPU device 惰性块可达（``_gpu/psinkr.py``，
+    读取面三轨实装），但 device prepare 组表无独立槽条目（accessor 直读 device 块）。
+    〔superseded by wave-26/N2，2026-12-23：旧「psinkr 仍 threads/mpi 两轨（GPU 桩留 G6c）」
+    作废。〕"""
     return {"psinkr"}
 
 
@@ -163,10 +166,12 @@ def test_registry_registers_61_fields() -> None:
 
 
 def test_authoritative_names_equal_gpu_transport_table() -> None:
-    """gpu **device** 传输表 = 权威表去掉 stress 组、boxes 组、B2b 两场（GPU declare-unsupported）
+    """gpu **device** 传输表 = 权威表去掉 stress 组、boxes 组、无 device prepare 组槽条目的
+    B2b ``psinkr``（wave-26/N2 起读取面走 ``_gpu/psinkr.py`` accessor，不入 device 表）
     与 GPU 无 device 条目的 pwproj 三项，另含
     GPU-only device 槽（forces/stress 中间量五槽（25e-2c）+ 自旋/GGA per-channel 五槽（25e-2e）；
-    ``kb_c_block``（25e-2b）已由 25e-3a 登记入权威表，不再是 GPU-only 未登记槽）。"""
+    ``kb_c_block``（25e-2b）已由 25e-3a 登记入权威表，不再是 GPU-only 未登记槽）。
+    ``vloc_lr_g`` 于 wave-25/G6a 起已在 device 表内。"""
     expected = (
         set(FIELDS)
         - _stress_names()
@@ -239,8 +244,9 @@ def test_hpsi_rotated_is_internal_only() -> None:
 
 
 def test_all_other_fields_reachable_on_three_tracks() -> None:
-    """非三轨可达例外：``potential_g``（gpu-only）、盒→rank 两场（B6a GPU 退休登记）、
-    ``psinkr``（B2b，GPU 桩留 G6c）；``vloc_lr_g`` 于 wave-25/G6a 起三轨可达。"""
+    """非三轨可达例外：``potential_g``（gpu-only）、盒→rank 两场（B6a GPU 退休登记）；
+    ``psinkr`` 于 wave-26/N2 起三轨可达（此前「GPU 桩留 G6c」已作废）；
+    ``vloc_lr_g`` 于 wave-25/G6a 起三轨可达。"""
     narrow = {name for name, spec in FIELDS.items() if spec.backends != frozenset(
         {"threads", "mpi", "gpu"}
     )}
@@ -248,7 +254,6 @@ def test_all_other_fields_reachable_on_three_tracks() -> None:
         "potential_g",
         "box_rank_ranges",
         "box_rank_route",
-        "psinkr",
     }
 
 

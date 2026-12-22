@@ -598,7 +598,7 @@ def calc_vh_vloc_vxc(
     :func:`adm.session._gpu.potential_act.calc_vh_vloc_vxc_device`
     在 device 上就地装配三势并直写驻留槽（``rho_g`` 直取、``vh_g``/``vloc_g``/``vxc_grid`` 免
     host 装配与 H2D ``push_*``，无 device→host 快照）；``nspin=2`` 的 XC 走自旋分辨 device 核
-    （:func:`adm.scf.stress_gpu.calc_lda_pz_spin`），Hartree/局域仍只消费总密度（ADR-0008）。
+    （:func:`adm.scf.potential_gpu.calc_lda_pz_spin`），Hartree/局域仍只消费总密度（ADR-0008）。
     其余组合（GGA / ``(npt, 1)`` 2-D 密度）走下方既有 host 路径（数值零改，threads/mpi 路径
     完全不变）。
 

@@ -1,10 +1,11 @@
 """从 ``run_scf`` 参考解组装解析应力 ``state``（自旋 / GGA 的 FD 闭环参考侧；wave-7/18e）。
 
-**为什么需要本模块**：:func:`adm.scf.stress_analytic.stress_state_from_reference` 的取数面是
-``Session`` 驻留视图，而驻留参考环（:func:`adm.session.reference_scf`）的物理范围仍是
-``nspin=1`` / ``lda_pz``（自旋/GGA 驻留环归后续卡）。``run_scf``（冻结 oracle，F-SEAM 零改）
-本就支持自旋与 GGA，故应力 FD harness 的自旋/GGA 参考侧改由**本模块**从 ``run_scf`` 结果直接
-组装 ``state``——纯 Python 参考层，不碰驻留环、不改 run_scf。
+**为什么需要本模块**：应力 FD harness 的参考侧从冻结 oracle（``run_scf``，F-SEAM 零改）的
+结果逐位同源组装 ``state`` 与 ``energy_terms``——纯 Python 参考层，不碰驻留环、不改 run_scf。
+驻留参考环（:func:`adm.session.reference_scf`）现已覆盖 ``nspin ∈ {1, 2}`` ×
+``xc ∈ {lda_pz, pbe}``（``_reference.py:97-111``，18f-B=0bf2ce5 交付）。
+〔superseded by 18f-B，2026-12-23：旧「驻留参考环物理范围仍是 nspin=1 / lda_pz（自旋/GGA
+驻留环归后续卡）」已废。〕
 
 **波函数从哪来**：``run_scf`` 的返回不含本征矢，但其 ``calc_rho`` 是**公开注入点**。
 :func:`reference_scf_with_wfc` 把 :func:`adm.scf.density.calc_rho_from_wfc` /

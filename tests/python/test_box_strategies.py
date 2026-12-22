@@ -16,8 +16,8 @@
    ``box_spherical_points`` / ``weights`` 与 W3 ``build_spherical_grid`` 独立重算逐位一致。
 4. **分支闭合表逐支负例**：非 Γ 点 / 非正交胞 → ``ValueError`` 指路非小盒路线；缺盒槽 /
    positions 指纹不符 → ``RuntimeError`` 指路 ``allocate_boxes``；缺盒缓存 → 指路
-   ``init_box_cache``；球格点未 setup / 半 setup → 显式报错；GPU 轨在 add 边界按 ``tracks``
-   显式拒绝（禁静默降级）。
+   ``init_box_cache``；球格点未 setup / 半 setup → 显式报错；GPU 自 wave-25/G6a 起 add 边界
+   接受（``BOX_TRACKS`` 含 gpu）；未知轨显式拒绝（禁静默降级）。
 """
 
 from __future__ import annotations

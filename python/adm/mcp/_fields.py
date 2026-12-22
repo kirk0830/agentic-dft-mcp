@@ -205,14 +205,17 @@ FIELDS: dict[str, FieldSpec] = {
            pushable=True, normalization="按带升序排列；非 OK 时三轨占位值不同（见 status 口径）",
            layout="逐 k 一维 (nband,)"),
         # wave-22/B2b（ADR-0064 D6.4）：会话驻留惰性块 psinkr（S3 唯一随 SCF 变化的驻留对象）。
-        # owner = 驻留侧（threads context / mpi server 同 context）；GPU declare-unsupported。
+        # owner = 驻留侧（threads context / mpi server 同 context / GPU device 惰性块
+        # `_gpu/psinkr.py`，wave-26/N2）。〔superseded by wave-26/N2，2026-12-23：旧
+        # 「GPU declare-unsupported」已随 N2 device 惰性块与三轨读取面实装作废。〕
+        # 〔wave-26/M1b，2026-12-23：backends 加 GPU 兑现 N2 余项①，读取面三轨已实装。〕
         _f("psinkr", np.complex128, NPT, NONE, SPACE_REAL, "dimensionless", "eigensolve", "ψ_nk(r)",
            "psinkr 惰性块：当前 (ik, iband) 的实空间波函数（从驻留 ψ_G 惰性 iFFT，逐 (n,k,"
            "wfc_version) 刷新；缺省 ρ-padded 网格，与势组 V·ψ 乘积共格）",
            ("ensure_psinkr", "invalidate_psinkr", "inspect_field"), pushable=True,
            normalization="fft_g_to_grid 口径：Σ_G ψ_G·e^{iG·r}（**不除 √volume**；物理 ψ(r)=块/√Ω）",
            layout="density 实空间 slab 布局（[iz][iy][ix]，x 最快；与 potential_grid_field 共格）",
-           backends=frozenset({THREADS, MPI})),
+           backends=frozenset({THREADS, MPI, GPU})),
         # ---- kb 组 ---------------------------------------------------------------
         _f("kinetic", np.float64, NGW, KPOINT, SPACE_RECIPROCAL, "Hartree", "kb", "|G+k|²/2",
            "动能对角（同时是 Davidson/Teter 预条件器输入）", ("hpsi", "eigensolve"),
