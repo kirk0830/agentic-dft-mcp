@@ -23,6 +23,11 @@ potential_version)``（**去 ik 单份**，势操作数真不消费 ik，I23/B15
 （``2*16*npt`` B，B15 实测峰值），超限拒绝缓存/降级回退每 act 构建（不无限外延）；构建瞬时段
 （scatter 缓冲 / FFT 临时）构建后释放，不计入 retained/peak。禁缓存变化量（trial ψ/ρ/Hψ）。
 
+**组装戳（C14/T2，沿用 ADR-0074 版本语义，非第二套失效机制）**：``potential_grid()`` 成功后在
+impl 记组装时势版本戳（:func:`note_potential_grid`）；编辑路势组槽 miss 且默认项序匹配时，
+``potential_grid_fresh`` 为真则借驻留 ``V(r)``（gather 桥）免第二份 NumPy IFFT，戳缺失/陈旧
+（含未组装、任一写点/组装后势变化）⇒ 回落原 NumPy 路。戳随重置函数同位作废。
+
 **owner 与数据面（ADR-0056）**：槽 owner = Python impl（``ThreadsSession`` / ``MpiSession``）；
 GPU 轨不改（``_gpu/*`` 未动，H8 不入 GPU scope）——非 threads/mpi 轨不建槽（回退每 act 构建，
 数值不变）。只读/写回/干预缝与只读出口（C5）不变。
@@ -43,6 +48,7 @@ from ._boxes.geometry import (
     sphere_version_of,
 )
 from ._expression_box import _require_stage_a
+from ._layout import density_rows, gather_rows
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -50,7 +56,10 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
 __all__ = [
+    "borrow_resident_potential_grid",
+    "note_potential_grid",
     "note_potential_write",
+    "potential_grid_fresh",
     "potential_group_budget_bytes",
     "potential_group_descriptor",
     "potential_group_key",
@@ -68,6 +77,8 @@ _SLOT_ATTR = "_potential_group_slot"
 _VERSIONS_ATTR = "_potential_versions"
 #: 三写事件最近一次内容摘要（内容比对后才 bump；小串，不存数组）。
 _FINGERPRINTS_ATTR = "_potential_write_fps"
+#: 驻留 V(r) 组装戳（``potential_grid()`` 成功后的势版本 token；借路新鲜度门，C14）。
+_GRID_STAMP_ATTR = "_potential_grid_stamp"
 #: 势组写点版本字段全集（顺序即文档/测试口径）。
 VERSION_FIELDS: tuple[str, ...] = ("vh", "vxc", "vloc_lr_write")
 #: 单 entry 每格点字节：``total_g`` + ``V(r)`` 各 complex128 = 2×16 B。
@@ -75,6 +86,13 @@ _ENTRY_BYTES_PER_POINT = 2 * 16
 
 #: 盒依赖势操作数数量（节流判定用：``requires`` 含 ``"boxes"`` 的注册表事实）。
 _BOX_GROUP = "boxes"
+#: 默认表达式的势组项序与策略（= ``_expression.DEFAULT_ITEMS`` 的 potential 组成员；借路命中口径，
+#: C14/T1 裁决：按默认势组项序 ``("vloc","vh","vxc")`` 语义匹配，非驻留求和序）。
+_DEFAULT_POTENTIAL_ITEMS: tuple[tuple[str, str], ...] = (
+    ("vloc", "reciprocal"),
+    ("vh", "reciprocal"),
+    ("vxc", "reciprocal"),
+)
 
 
 def _owner(session: object) -> object:
@@ -158,11 +176,13 @@ def reset_potential_versions(
     if isinstance(fingerprints, dict):
         for field in targets:
             fingerprints.pop(field, None)
+    setattr(owner, _GRID_STAMP_ATTR, None)  # 势版本变化 ⇒ 驻留 V(r) 组装戳作废
 
 
 def reset_potential_slot(owner: object) -> None:
     """作废会话级势组槽（``setup`` / ``clean`` / ``allocate_potential``；entry+计数全清）。"""
     setattr(owner, _SLOT_ATTR, None)
+    setattr(owner, _GRID_STAMP_ATTR, None)
 
 
 def reset_potential_state(owner: object) -> None:
@@ -208,6 +228,48 @@ def _replay_leaf_guards(session: object, ik: int) -> dict[str, object]:
     return boxes
 
 
+def _potential_version_token(owner: object) -> tuple[object, ...]:
+    """当前势版本分量（三写版本 + ``vloc_g`` 写点摘要 + ``positions_version``；纯标量/串）。"""
+    return (
+        potential_version_of(owner, "vh"),
+        potential_version_of(owner, "vxc"),
+        _vloc_g_token(owner),
+        positions_version_of(owner),
+    )
+
+
+def note_potential_grid(session: object) -> None:
+    """驻留势组 assembly 写点：记组装时势版本戳（借路新鲜度门；沿用 ADR-0074 版本语义）。"""
+    owner = _owner(session)
+    setattr(owner, _GRID_STAMP_ATTR, _potential_version_token(owner))
+
+
+def potential_grid_fresh(session: object) -> bool:
+    """驻留 V(r) 借路门：threads/mpi 轨且有戳且戳 == 当前势版本（戳缺失/陈旧 ⇒ ``False``）。"""
+    owner = _owner(session)
+    if not _slot_enabled(owner):
+        return False
+    stamp = getattr(owner, _GRID_STAMP_ATTR, None)
+    return stamp is not None and tuple(stamp) == _potential_version_token(owner)
+
+
+def borrow_resident_potential_grid(
+    session: object, kinds: Sequence[str], strategies: Sequence[str]
+) -> NDArray[np.complex128] | None:
+    """默认势组表达式且驻留 ``V(r)`` 新鲜时借驻留组装 ``V(r)``（gather 桥 slab→C-order，
+    ADR-0076 D1）；否则 ``None``（回落原 NumPy IFFT 路）。"""
+    members = tuple((str(kind), str(strategy)) for kind, strategy in zip(kinds, strategies))
+    if members != _DEFAULT_POTENTIAL_ITEMS or not potential_grid_fresh(session):
+        return None
+    return np.asarray(
+        gather_rows(
+            np.asarray(session.potential_grid_field(), dtype=np.complex128),  # type: ignore[attr-defined]
+            density_rows(session),  # type: ignore[arg-type]
+        ),
+        dtype=np.complex128,
+    )
+
+
 def potential_group_key(
     session: object, ik: int, kinds: Sequence[str], strategies: Sequence[str]
 ) -> tuple[object, ...]:
@@ -220,12 +282,7 @@ def potential_group_key(
     owner = _owner(session)
     kind_tuple = tuple(str(kind) for kind in kinds)
     strategy_tuple = tuple(str(strategy) for strategy in strategies)
-    tokens: list[object] = [
-        potential_version_of(owner, "vh"),
-        potential_version_of(owner, "vxc"),
-        _vloc_g_token(owner),
-        positions_version_of(owner),
-    ]
+    tokens: list[object] = list(_potential_version_token(owner))
     if _boxes_required(kind_tuple, strategy_tuple):
         from ._vloc_lr import _vloc_lr_parts  # noqa: PLC0415（避开导入环）
 

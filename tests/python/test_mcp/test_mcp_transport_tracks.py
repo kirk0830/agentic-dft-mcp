@@ -456,7 +456,7 @@ def test_socket_fallback_chain_is_real(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_tool_surface_and_inline_threshold_are_untouched() -> None:
-    """tool 面 69（bulk 通道本身不新增 tool；admmod/pwproj/网格原语/谱求和/球格点/E3 allocate_boxes/盒原语已计）；缺省 4096 内联路径不变。"""
+    """tool 面 71（bulk 通道本身不新增 tool；admmod/pwproj/网格原语/谱求和/球格点/E3 allocate_boxes/盒原语/wave-23 C17 gantt_tool、C18 flamegraph_tool 已计）；缺省 4096 内联路径不变。"""
 
     async def scenario() -> tuple[int, dict, dict, dict]:
         async with Client(build_server()) as client:
@@ -486,7 +486,7 @@ def test_tool_surface_and_inline_threshold_are_untouched() -> None:
                 await bridge.call("close", session_id=session_id)
 
     count, small_default, small_transport, large_default = asyncio.run(scenario())
-    assert count == 69, "bulk transport 本身不新增 tool（pwproj 两枚 + feedback + 导航两枚 + execute_sequence + W3 网格原语两枚 + W6 谱求和/球格点两枚 + E3 allocate_boxes + wave-22 盒原语六枚 已计入）"
+    assert count == 71, "bulk transport 本身不新增 tool（pwproj 两枚 + feedback + 导航两枚 + execute_sequence + W3 网格原语两枚 + W6 谱求和/球格点两枚 + E3 allocate_boxes + wave-22 盒原语六枚 + wave-23 C17 gantt_tool、C18 flamegraph_tool 已计入）"
     assert small_default["data"] is not None, "缺省路径 ≤4096 元素仍内联（阈值不放宽）"
     assert small_transport["data"] is None, "显式 transport 时即使小数组也走通道"
     assert small_transport["transport"]["nbytes"] == 2 * 8

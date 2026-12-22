@@ -719,7 +719,7 @@ def stress_state_from_reference(session, reference, *, use_nlcc=None, rho_core_g
         ValueError: 自旋/GGA 参考态缺 ``wavefunctions``（无法凭空造出逐通道波函数）。
     """
     from adm.io import read_upf
-    from adm.session._layout import density_g_rows, density_rows
+    from adm.session._layout import density_g_rows, density_rows, gather_rows
 
     from .stress_multispecies import flat_species_tables, species_tables_list
 
@@ -755,8 +755,10 @@ def stress_state_from_reference(session, reference, *, use_nlcc=None, rho_core_g
     npt = int(pws["npt"])
     rho_g_full = np.zeros(npt, dtype=np.complex128)
     rho_g_full[np.asarray(density_g_rows(session))] = np.asarray(session.rho_g())
-    rho_grid_full = np.zeros(npt, dtype=np.float64)
-    rho_grid_full[np.asarray(density_rows(session))] = np.asarray(session.rho_grid())
+    rho_grid_full = np.asarray(
+        gather_rows(np.asarray(session.rho_grid(), dtype=np.float64), density_rows(session)),
+        dtype=np.float64,
+    )
     occupations = reference["occupation"]
     if not isinstance(occupations, (list, tuple)):
         occupations = [occupations]

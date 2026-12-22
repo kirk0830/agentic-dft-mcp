@@ -53,7 +53,9 @@ from adm.session import _layout as layout_mod  # noqa: E402
 from adm.session import _psinkr as ps  # noqa: E402
 from adm.session._expression_compose import compose_hpsi  # noqa: E402
 from box_vloc_cases import (  # noqa: E402
+    ETA,
     PP_PATH,
+    RC,
     keep_only,
     problem,
     random_psi,
@@ -125,9 +127,9 @@ def test_potential_group_act_invariants_once_per_act(si_upf: dict, monkeypatch) 
             return result
 
         def from_spy(coefficients: object, potential_grid: object, sphere_index: object,
-                     grid_shape: object) -> object:
+                     grid_shape: object, psi_grid: object = None) -> object:
             field_calls["count"] += 1
-            return orig_from(coefficients, potential_grid, sphere_index, grid_shape)
+            return orig_from(coefficients, potential_grid, sphere_index, grid_shape, psi_grid=psi_grid)
 
         monkeypatch.setattr(ek, "hpsi_potential_grid", grid_spy)
         monkeypatch.setattr(ek, "hpsi_potential_from_grid", from_spy)
@@ -179,11 +181,15 @@ def test_explicit_psi_shared_grid_and_fft_counts(si_upf: dict, monkeypatch) -> N
             return orig_upload(session_arg, ik, values, route=route)
 
         monkeypatch.setattr(eb, "upload_wave_to_boxes", upload_spy)
+        context = session._impl._context
+        refresh_before = int(context.psinkr_refresh_count)
         out = np.zeros_like(psi)
         session.hpsi(0, psi, out)
-        # 每带一次上盒（旧口径 kb+s r 各一次 = 2×nband）；势组 V(r) 一次 + 每带 full_grid iFFT。
+        # 每带一次上盒；势组 V(r) 一次 + 每带共享盒侧 refine=1 ψ 场（免第二份 scatter+iFFT）；
+        # C++ psinkr 刷新不动（显式非驻留 trial）。
         assert upload_calls["count"] == 2
-        assert counts == {"g2r": 5, "r2g": 4}
+        assert counts == {"g2r": 3, "r2g": 4}
+        assert int(context.psinkr_refresh_count) == refresh_before
         assert not hasattr(session._impl, layout_mod._ACT_CACHE_ATTR)
         # 逐位回归：关闭 act 缓存（与改动前「每次重算」同路径）结果逐位相同。
         with monkeypatch.context() as patch:
@@ -209,9 +215,13 @@ def test_psinkr_precomposed_slab_rows_match_old_gather(si_upf: dict, monkeypatch
 
         monkeypatch.setattr(eb, "_psi_grid_from_psinkr", _forbidden_grid)
         counts = _count_ffts(monkeypatch)
+        context = session._impl._context
+        refresh_before = int(context.psinkr_refresh_count)
         out = np.zeros_like(psi)
         session.hpsi(0, None, out)
-        assert counts == {"g2r": 5, "r2g": 4}
+        # 两次 psinkr iFFT 已下沉 C++（ADR-0069 D2）：Python 钩子只计 3 次，C++ refresh +2 ⇒ 原总 5。
+        assert int(context.psinkr_refresh_count) == refresh_before + 2
+        assert counts == {"g2r": 3, "r2g": 4}
         # 与旧 gather 路径逐位对照（直接调旧两步：C-order 网格 → C++ gather）。
         monkeypatch.undo()
         from adm.session._box_cache import require_box_cache  # noqa: PLC0415
@@ -350,8 +360,251 @@ def test_act_allocation_counts(si_upf: dict, monkeypatch) -> None:
         stats["zeros"] = [0, 0]
         session.hpsi(0, psi, out)
         monkeypatch.undo()
-        # 改动前（每带重算势组）：zeros 16 次 / 3,500,000 B；改动后：7 次 / 1,625,000 B。
-        assert stats["zeros"] == [7, 1_625_000]
+        # 改动前（每带重算势组）：zeros 16 次 / 3,500,000 B；C10 后：7 次 / 1,625,000 B；
+        # 方向合同修正（ADR-0076：_vxc_apply 读驻留 vxc_grid 改 gather_rows，省去 scatter_rows
+        # 的 np.zeros(npt) 全网格副本）后：6 次 / 1,500,000 B（只降不升，empty 不变）。
+        assert stats["zeros"] == [6, 1_500_000]
         assert stats["empty"] == [1, 47_296]
+    finally:
+        case.session.clean()
+
+
+@pytest.mark.parametrize(
+    "strategy,refine",
+    [("box_uniform", None), ("box_uniform", 2), ("box_spherical", None), ("box_spherical", 2)],
+)
+def test_explicit_trial_potential_shares_box_refine_one_grid(
+    si_upf: dict, monkeypatch, strategy: str, refine: int | None
+) -> None:
+    """盒先普通势后：仅 refine=1 共享盒侧 ψ 网格场；s=2 网格不同不共享；逐位/计数/寿命门。"""
+    case = problem(si_upf, nband=2, kb=True, lr=False, refine=refine)
+    try:
+        session = case.session
+        if strategy == "box_spherical":
+            declarations = {} if refine is None else {"box_refine_by_species": np.array([refine])}
+            session.allocate_boxes(
+                np.array([RC]), eta=ETA, spherical_radial_order=6, spherical_angular_order=7,
+                **declarations,
+            )
+            init_box_cache(session, [si_upf])
+        psi = random_psi(int(case.rows.size), nband=2, seed=20261231 + int(refine or 0))
+        keep_only(session, [("kb_box", "kb", strategy), ("vloc", "vloc", "reciprocal")])
+        refs: list[weakref.ref] = []
+        field_calls = {"count": 0}
+        orig_field = bc._grid_field
+
+        def field_spy(*args: object, **kwargs: object) -> object:
+            field_calls["count"] += 1
+            field = orig_field(*args, **kwargs)
+            refs.append(weakref.ref(field))
+            return field
+
+        monkeypatch.setattr(bc, "_grid_field", field_spy)
+        monkeypatch.setattr(eb, "_grid_field", field_spy)
+        counts = _count_ffts(monkeypatch)
+        context = session._impl._context
+        refresh_before = int(context.psinkr_refresh_count)
+        out = np.zeros_like(psi)
+        session.hpsi(0, psi, out)
+        expected_g2r = 3 if refine is None else 5
+        assert counts == {"g2r": expected_g2r, "r2g": 2}
+        assert field_calls["count"] == 2
+        assert int(context.psinkr_refresh_count) == refresh_before
+        assert not hasattr(session._impl, layout_mod._ACT_CACHE_ATTR)
+        with monkeypatch.context() as patch:
+            patch.setattr(ec, "_act_cache", lambda _session: contextlib.nullcontext())
+            uncached = np.zeros_like(psi)
+            session.hpsi(0, psi, uncached)
+        assert np.array_equal(out, uncached)
+        gc.collect()
+        assert refs and all(ref() is None for ref in refs)
+    finally:
+        case.session.clean()
+
+
+def test_explicit_trial_potential_before_box_shares_grid(
+    si_upf: dict, monkeypatch
+) -> None:
+    """普通势在盒前：同 act 经唯一 _grid_field 共享 refine=1 ψ 场（3/2，逐位一致）。"""
+    case = problem(si_upf, nband=2, kb=True, lr=False)
+    try:
+        session = case.session
+        psi = random_psi(int(case.rows.size), nband=2, seed=20261233)
+        keep_only(session, [("vloc", "vloc", "reciprocal"), ("kb_box", "kb", "box_uniform")])
+        counts = _count_ffts(monkeypatch)
+        out = np.zeros_like(psi)
+        session.hpsi(0, psi, out)
+        assert counts == {"g2r": 3, "r2g": 2}
+        with monkeypatch.context() as patch:
+            patch.setattr(ec, "_act_cache", lambda _session: contextlib.nullcontext())
+            uncached = np.zeros_like(psi)
+            session.hpsi(0, psi, uncached)
+        assert np.array_equal(out, uncached)
+    finally:
+        case.session.clean()
+
+
+def test_shared_grid_identity_not_value(monkeypatch) -> None:
+    """无盒几何普通势单独表达式：同值不同对象按身份失配、同对象共享（逐位一致）。"""
+    session = Session()
+    try:
+        session.setup((np.eye(3) * 10.0).ravel(), 6.0, np.zeros((1, 3)))
+        session.allocate_potential()
+        shape = (int(session.ngrid_x), int(session.ngrid_y), int(session.ngrid_z))
+        npt = int(np.prod(shape))
+        session.push_vloc_g(np.ones(npt, dtype=np.complex128))
+        rows = layout_mod.wave_rows(session, 0)
+        psi = random_psi(int(rows.size), nband=2, seed=20261234)
+        copy = psi.copy()
+        with layout_mod._act_cache(session):
+            assert bc._grid_field(session, 0, psi, 1) is not None
+            counts = _count_ffts(monkeypatch)
+            copy_out = ek._combine_summed(
+                session, 0, copy, ("vloc",), ("reciprocal",), shape, npt, rows
+            )
+            assert counts == {"g2r": 2, "r2g": 1}
+            counts["g2r"] = 0
+            counts["r2g"] = 0
+            shared_out = ek._combine_summed(
+                session, 0, psi, ("vloc",), ("reciprocal",), shape, npt, rows
+            )
+            assert counts == {"g2r": 0, "r2g": 1}
+            assert np.array_equal(copy_out, shared_out)
+    finally:
+        session.clean()
+
+
+def test_explicit_noncontiguous_trial_shares_contiguous_act_copy(
+    si_upf: dict, monkeypatch
+) -> None:
+    """非连续 trial 经 compose 规整为连续批后仍共享同 act 盒场，数值逐位一致。"""
+    case = problem(si_upf, nband=2, kb=True, lr=False)
+    try:
+        session = case.session
+        psi = random_psi(int(case.rows.size), nband=2, seed=20261235)
+        storage = np.zeros((4, int(case.rows.size)), dtype=np.complex128)
+        storage[::2] = psi
+        view = storage[::2]
+        assert not view.flags.c_contiguous
+        keep_only(session, [("kb_box", "kb", "box_uniform"), ("vloc", "vloc", "reciprocal")])
+        counts = _count_ffts(monkeypatch)
+        out = np.zeros_like(psi)
+        session.hpsi(0, view, out)
+        assert counts == {"g2r": 3, "r2g": 2}
+        reference = np.zeros_like(psi)
+        session.hpsi(0, psi, reference)
+        assert np.array_equal(out, reference)
+    finally:
+        case.session.clean()
+
+
+def test_explicit_trial_sharing_is_per_act_and_releases_fields(
+    si_upf: dict, monkeypatch
+) -> None:
+    """新 trial 逐 act 重建场（不跨 act 复用）；盒场弱引用随 act 退出可回收。"""
+    case = problem(si_upf, nband=2, kb=True, lr=False)
+    try:
+        session = case.session
+        keep_only(session, [("kb_box", "kb", "box_uniform"), ("vloc", "vloc", "reciprocal")])
+        refs: list[weakref.ref] = []
+        orig_field = bc._grid_field
+
+        def field_spy(*args: object, **kwargs: object) -> object:
+            field = orig_field(*args, **kwargs)
+            refs.append(weakref.ref(field))
+            return field
+
+        monkeypatch.setattr(bc, "_grid_field", field_spy)
+        counts = _count_ffts(monkeypatch)
+        for seed, expected_g2r in ((20261236, 3), (20261237, 2)):
+            psi = random_psi(int(case.rows.size), nband=2, seed=seed)
+            counts["g2r"] = 0
+            counts["r2g"] = 0
+            out = np.zeros_like(psi)
+            session.hpsi(0, psi, out)
+            assert counts == {"g2r": expected_g2r, "r2g": 2}
+            gc.collect()
+            assert refs and all(ref() is None for ref in refs)
+            refs.clear()
+        assert not hasattr(session._impl, layout_mod._ACT_CACHE_ATTR)
+    finally:
+        case.session.clean()
+
+
+def test_nested_act_scope_restores_outer_and_releases_shared_field(
+    si_upf: dict, monkeypatch
+) -> None:
+    """嵌套 act：内层共享场退出可回收，外层槽原样恢复且不泄漏内层键。"""
+    case = problem(si_upf, nband=1, kb=True, lr=False)
+    try:
+        session = case.session
+        keep_only(session, [("kb_box", "kb", "box_uniform"), ("vloc", "vloc", "reciprocal")])
+        psi = random_psi(int(case.rows.size), nband=1, seed=20261238)
+        refs: list[weakref.ref] = []
+        orig_field = bc._grid_field
+
+        def field_spy(*args: object, **kwargs: object) -> object:
+            field = orig_field(*args, **kwargs)
+            refs.append(weakref.ref(field))
+            return field
+
+        monkeypatch.setattr(bc, "_grid_field", field_spy)
+        counts = _count_ffts(monkeypatch)
+        with layout_mod._act_cache(session) as outer:
+            out = np.zeros_like(psi)
+            session.hpsi(0, psi, out)
+            assert layout_mod._act_cache_of(session) is outer
+            assert outer == {}
+        assert counts == {"g2r": 2, "r2g": 1}
+        assert not hasattr(session._impl, layout_mod._ACT_CACHE_ATTR)
+        gc.collect()
+        assert refs and all(ref() is None for ref in refs)
+    finally:
+        case.session.clean()
+
+
+def test_potential_from_grid_optional_psi_grid_bitwise_and_validation(si_upf: dict) -> None:
+    """直接 hamiltonian 入口：可选预计算 ψ 场逐位等价原入口/单带/非连续；非法边界显式拒绝。"""
+    case = problem(si_upf, nband=2, kb=False, lr=False)
+    try:
+        session = case.session
+        psi = random_psi(int(case.rows.size), nband=2, seed=20261239)
+        potential_g = layout_mod.scatter_rows(
+            np.asarray(session.vloc_g(), dtype=np.complex128),
+            density_g_rows(session), case.npt,
+        )
+        potential_grid = ham.hpsi_potential_grid(potential_g, case.shape)
+        full = np.zeros((2, case.npt), dtype=np.complex128)
+        full[:, case.rows] = psi
+        psi_grid = planewave_mod.fft_g_to_grid(full, case.shape)
+        reference = ham.hpsi_potential(psi, potential_g, case.rows, case.shape)
+        base = ham.hpsi_potential_from_grid(psi, potential_grid, case.rows, case.shape)
+        shared = ham.hpsi_potential_from_grid(
+            psi, potential_grid, case.rows, case.shape, psi_grid=psi_grid
+        )
+        assert np.array_equal(shared, base)
+        assert np.array_equal(base, reference)
+        single = ham.hpsi_potential_from_grid(
+            psi[0], potential_grid, case.rows, case.shape, psi_grid=psi_grid[0]
+        )
+        assert np.array_equal(single, shared[0])
+        strided = np.empty((2, 2 * case.npt), dtype=np.complex128)[:, ::2]
+        strided[...] = psi_grid
+        assert not strided.flags.c_contiguous
+        assert np.array_equal(
+            ham.hpsi_potential_from_grid(
+                psi, potential_grid, case.rows, case.shape, psi_grid=strided
+            ),
+            base,
+        )
+        with pytest.raises(ValueError):
+            ham.hpsi_potential_from_grid(
+                psi, potential_grid, case.rows, case.shape, psi_grid=psi_grid[:, :-1]
+            )
+        with pytest.raises(TypeError):
+            ham.hpsi_potential_from_grid(
+                psi, potential_grid, case.rows, case.shape,
+                psi_grid=psi_grid.astype(np.complex64),
+            )
     finally:
         case.session.clean()

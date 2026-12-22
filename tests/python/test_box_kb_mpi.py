@@ -270,3 +270,44 @@ def test_mpi_kb_box_refine_s2_matches_threads_and_ranks_bitwise(
             _only_kb_box(serial_session, strategy)
             serial = _act(serial_session, psi)
         assert np.array_equal(outcome, serial), (strategy, ranks)
+
+
+@pytest.mark.parametrize("strategy", ["box_uniform", "box_spherical"])
+@pytest.mark.parametrize("ranks", [1, 2])
+@pytest.mark.parametrize("case", ["single_s1", "multi_s1", "single_s2", "multi_s2"])
+def test_mpi_kb_box_same_ranks_repeat_bitwise(ranks: int, strategy: str, case: str) -> None:
+    """同 P 同配置重复逐位可复现（同会话两 act + 独立会话重建；单/多物种 × s=1/2）。"""
+    single = case.startswith("single")
+    if single:
+        bags = [read_upf(UPF_PATH)]
+        positions = POSITIONS[:1]
+        species_index = np.zeros(1, dtype=np.int32)
+        rc_by_species = np.array([RC])
+        refine: int | None = 2 if case.endswith("s2") else None
+        box_refine = None if refine is None else np.full(1, refine, dtype=np.int64)
+    else:
+        bags = [read_upf(path) for path in MULTI_BAGS]
+        positions = POSITIONS
+        species_index = np.array([0, 1], dtype=np.int32)
+        rc_by_species = np.array([RC, RC])
+        refine = 2 if case.endswith("s2") else None
+        box_refine = None if refine is None else np.full(2, refine, dtype=np.int64)
+    psi = _psi(27)
+
+    def run() -> np.ndarray:
+        with _mpi_session(ranks) as session:
+            _setup(
+                session,
+                bags,
+                positions,
+                species_index,
+                rc_by_species,
+                box_refine=box_refine,
+            )
+            _only_kb_box(session, strategy)
+            first = _act(session, psi)
+            second = _act(session, psi)
+            assert np.array_equal(first, second), (strategy, ranks, case, "同会话重复")
+            return first
+
+    assert np.array_equal(run(), run()), (strategy, ranks, case)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -9,9 +10,9 @@
 // 只是「给定节点值与节点，求插值函数」这一件事。
 //
 // 表示与稳定性：
-//   - 1D：经典「节点第二导数」表示——未知量 m_1..m_{n−2} 的三对角系统交 LAPACK `dgtsv`
-//     （含部分主元）求解，区间内三次多项式系数 (a, b, c, d) 预计算，逐点求值 = O(log n)
-//     定位 + 3 次乘加；批量求值 1000 点在 1 ms 内。
+//   - 1D：经典「节点第二导数」表示——未知量 m_1..m_{n−2} 的三对角系统交 LAPACK `dgttrf`/
+//     `dgttrs`（含部分主元）求解，区间内三次多项式系数 (a, b, c, d) 预计算，逐点求值 =
+//     O(log n) 定位 + 3 次乘加；批量求值 1000 点在 1 ms 内。
 //   - 3D：张量积用**同一条 1D 样条的 Hermite 张量表示**——8 张节点数据表（函数值、3 个一阶
 //     偏导、3 个混合二阶偏导、三阶混合偏导）。它与「沿三轴逐次做 1D 样条收缩」是同一个函数
 //     （张量积三次样条由节点 Hermite 数据唯一确定），但逐点求值只要 2×2×2 节点 × 8 表
@@ -63,6 +64,38 @@ void apply_derivative_adjoint(std::span<const double> nodes_x, std::span<const d
                               std::span<const double> nodes_z, SplineBoundary boundary,
                               std::size_t direction, std::span<const double> input,
                               std::span<double> output);
+
+// 3D 张量积样条节点导数算子的 ψ 无关基础设施（ADR-0056 §11 固定基础设施）：三轴节点 +
+// 每轴三对角系统（未知量 = 节点第二导数 m_1..m_{n−2}）的 LU 分解（LAPACK dgttrf，含部分
+// 主元，ADR-0058 D2）。只依赖节点表与边界条件（= 网格形状），与场值/能带/分量/act 无关：
+// 构造一次后供任意多次 CubicSpline3D 构造复用（每线只回代 dgttrs，随 ψ 变右端），禁每线/
+// 每带/每 act 重分解。不变量与未传因子的 CubicSpline3D 构造（内部按同参构造因子）数值逐位
+// 一致（dgtsv = dgttrf + dgttrs，实测逐位相同）。
+class SplineGridFactor {
+public:
+    // nodes 须严格递增且长度下限同 CubicSpline1D（每轴 ≥ 2；NOT_A_KNOT 每轴 ≥ 4）。
+    // 抛 std::invalid_argument：节点非法 / 节点数不足；dgttrf 分解失败抛 std::runtime_error。
+    SplineGridFactor(std::span<const double> nodes_x, std::span<const double> nodes_y,
+                     std::span<const double> nodes_z,
+                     SplineBoundary boundary = SplineBoundary::NATURAL);
+    ~SplineGridFactor();
+    SplineGridFactor(SplineGridFactor&&) noexcept;
+    SplineGridFactor& operator=(SplineGridFactor&&) noexcept;
+    SplineGridFactor(const SplineGridFactor&) = delete;
+    SplineGridFactor& operator=(const SplineGridFactor&) = delete;
+
+    SplineBoundary boundary() const noexcept;
+    std::size_t ngrid_x() const noexcept;
+    std::size_t ngrid_y() const noexcept;
+    std::size_t ngrid_z() const noexcept;
+
+    //: cpp 内部实现（三轴 LU 分解数组与节点副本）；公共头只见前向声明，非公共契约。
+    struct Detail;
+
+private:
+    friend class CubicSpline3D;
+    std::unique_ptr<Detail> detail_;
+};
 
 // 1D 三次样条：C² 分段三次多项式，标量值或多通道向量值共用同一节点网格。
 //
@@ -133,6 +166,9 @@ public:
     CubicSpline3D(std::span<const double> nodes_x, std::span<const double> nodes_y,
                   std::span<const double> nodes_z, std::span<const double> values,
                   SplineBoundary boundary = SplineBoundary::NATURAL);
+    // 复用已分解的节点导数算子（同三轴节点/同边界的 SplineGridFactor；消去每轴重分解）。
+    // factor 与 values 形状不符抛 std::invalid_argument。
+    CubicSpline3D(const SplineGridFactor& factor, std::span<const double> values);
 
     // 单点求值（区间外逐轴线性外推）。
     double evaluate(double x_new, double y_new, double z_new) const;
@@ -157,6 +193,9 @@ public:
     }
 
 private:
+    //: 两构造入口共用的铺表逻辑（节点/边界取自因子；8 张 Hermite 表只做回代）。
+    void build(const SplineGridFactor& factor, std::span<const double> values);
+
     std::vector<double> nodes_x_;
     std::vector<double> nodes_y_;
     std::vector<double> nodes_z_;

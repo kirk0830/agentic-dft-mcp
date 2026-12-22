@@ -779,21 +779,37 @@ void fill_padded_component(std::span<const std::complex<double>> grid_row, bool 
     }
 }
 
+// 均匀节点表上的 stencil 网格样条因子（唯一构造：三轴 calc_uniform_nodes + NOT_A_KNOT 分解）。
+SplineGridFactor build_uniform_spline_factor(std::size_t size_x, std::size_t size_y,
+                                             std::size_t size_z) {
+    const std::vector<double> nodes_x = calc_uniform_nodes(size_x);
+    const std::vector<double> nodes_y = calc_uniform_nodes(size_y);
+    const std::vector<double> nodes_z = calc_uniform_nodes(size_z);
+    return SplineGridFactor(nodes_x, nodes_y, nodes_z, SplineBoundary::NOT_A_KNOT);
+}
+
 // 上盒 stencil 稀疏乘核（`upload_boxes_from_grid` 与 `upload_points_from_grid` 的唯一实现）：
 // 网格场 (nbands, prod(grid_shape)) → 目标点值 (nbands, point_count)。消费口径见
 // grid_interpolate.h：value[p] = Σ_k weights[p·64+k]·table[k%8][offsets[p·64+k]]（k 升序）；
-// 网格场每带每分量建一张 Hermite 表（CubicSpline3D 唯一实现，NOT_A_KNOT）。调用方已完成
+// 网格场每带每分量建一张 Hermite 表（CubicSpline3D 唯一实现，NOT_A_KNOT）；三轴节点导数
+// 算子分解取自 ψ 无关 spline_factor（每线只回代，禁每带/每分量重分解）。调用方已完成
 // 尺寸/偏移校验（禁第二套校验）。
 void upload_stencil_values(const StencilLayout& layout, std::span<const double> stencil_weights,
                            std::span<const std::int64_t> stencil_offsets,
+                           const SplineGridFactor& spline_factor,
                            std::span<const std::complex<double>> grid_values, std::size_t nbands,
                            std::span<std::complex<double>> point_values) {
     if (nbands == 0U || layout.total_points == 0U) {
         return;
     }
-    const std::vector<double> nodes_x = calc_uniform_nodes(layout.size_x);
-    const std::vector<double> nodes_y = calc_uniform_nodes(layout.size_y);
-    const std::vector<double> nodes_z = calc_uniform_nodes(layout.size_z);
+    if (spline_factor.ngrid_x() != layout.size_x + 1U ||
+        spline_factor.ngrid_y() != layout.size_y + 1U ||
+        spline_factor.ngrid_z() != layout.size_z + 1U ||
+        spline_factor.boundary() != SplineBoundary::NOT_A_KNOT) {
+        throw std::invalid_argument(
+            "upload_stencil_values: spline_factor 网格形状/边界与 stencil 布局不符"
+            "（须 NOT_A_KNOT 且每轴 size+1 节点）");
+    }
     std::vector<double> padded(layout.padded_points, 0.0);
     std::vector<double> real_values(layout.total_points, 0.0);
     std::vector<double> imaginary_values(layout.total_points, 0.0);
@@ -804,8 +820,7 @@ void upload_stencil_values(const StencilLayout& layout, std::span<const double> 
             const bool imaginary = component == 1U;
             fill_padded_component(grid_row, imaginary, layout.size_x, layout.size_y, layout.size_z,
                                   std::span<double>(padded));
-            const CubicSpline3D spline(nodes_x, nodes_y, nodes_z, padded,
-                                       SplineBoundary::NOT_A_KNOT);
+            const CubicSpline3D spline(spline_factor, padded);
             std::array<std::span<const double>, 8U> tables;
             for (std::size_t table = 0; table < 8U; ++table) {
                 tables[table] = spline.hermite_table(table);
@@ -843,6 +858,48 @@ bool values_are_finite(std::span<const std::complex<double>> values) {
     return true;
 }
 
+// 上盒入口共用：布局解析 + 尺寸校验（无因子/带因子重载的唯一实现）。
+StencilLayout parse_boxes_upload(const BoxGridSpec& grids,
+                                 std::span<const std::size_t> grid_shape,
+                                 std::span<const double> stencil_weights,
+                                 std::span<const std::int64_t> stencil_offsets,
+                                 std::span<const std::complex<double>> grid_values,
+                                 std::size_t nbands,
+                                 std::span<std::complex<double>> box_values) {
+    const StencilLayout layout =
+        parse_stencil_layout(grids, grid_shape, stencil_weights, stencil_offsets);
+    const std::size_t expected_grid =
+        checked_product(nbands, layout.grid_points, "nbands·grid_points");
+    const std::size_t expected_box =
+        checked_product(nbands, layout.total_points, "nbands·Σnb");
+    if (grid_values.size() != expected_grid || box_values.size() != expected_box) {
+        throw std::invalid_argument(
+            "upload_boxes_from_grid: grid_values/box_values 长度不符（须为 nbands·prod(grid_shape) / "
+            "nbands·Σnb）");
+    }
+    return layout;
+}
+
+StencilLayout parse_points_upload(std::span<const std::size_t> grid_shape, std::size_t point_count,
+                                  std::span<const double> stencil_weights,
+                                  std::span<const std::int64_t> stencil_offsets,
+                                  std::span<const std::complex<double>> grid_values,
+                                  std::size_t nbands,
+                                  std::span<std::complex<double>> point_values) {
+    const StencilLayout layout =
+        build_stencil_layout(point_count, grid_shape, stencil_weights, stencil_offsets);
+    const std::size_t expected_grid =
+        checked_product(nbands, layout.grid_points, "nbands·grid_points");
+    const std::size_t expected_points =
+        checked_product(nbands, layout.total_points, "nbands·point_count");
+    if (grid_values.size() != expected_grid || point_values.size() != expected_points) {
+        throw std::invalid_argument(
+            "upload_points_from_grid: grid_values/point_values 长度不符（须为 nbands·prod(grid_shape) "
+            "/ nbands·point_count）");
+    }
+    return layout;
+}
+
 } // namespace
 
 // wave-22/B4-opt：节点选择阵判定（从 stencil 布局表读出 setup 派生的数据事实；单维分派，
@@ -876,44 +933,73 @@ std::vector<std::uint8_t> detect_selection_entries(std::size_t total_points,
     return selected;
 }
 
+SplineGridFactor build_stencil_spline_factor(std::span<const std::size_t> grid_shape) {
+    if (grid_shape.size() != 3U) {
+        throw std::invalid_argument(
+            "build_stencil_spline_factor: grid_shape 须为三轴点数（收到 " +
+            std::to_string(grid_shape.size()) + " 项）");
+    }
+    return build_uniform_spline_factor(grid_shape[0], grid_shape[1], grid_shape[2]);
+}
+
+void upload_boxes_from_grid(const BoxGridSpec& grids, std::span<const std::size_t> grid_shape,
+                            std::span<const double> stencil_weights,
+                            std::span<const std::int64_t> stencil_offsets,
+                            const SplineGridFactor& spline_factor,
+                            std::span<const std::complex<double>> grid_values, std::size_t nbands,
+                            std::span<std::complex<double>> box_values) {
+    const StencilLayout layout =
+        parse_boxes_upload(grids, grid_shape, stencil_weights, stencil_offsets, grid_values, nbands,
+                           box_values);
+    upload_stencil_values(layout, stencil_weights, stencil_offsets, spline_factor, grid_values,
+                          nbands, box_values);
+}
+
 void upload_boxes_from_grid(const BoxGridSpec& grids, std::span<const std::size_t> grid_shape,
                             std::span<const double> stencil_weights,
                             std::span<const std::int64_t> stencil_offsets,
                             std::span<const std::complex<double>> grid_values, std::size_t nbands,
                             std::span<std::complex<double>> box_values) {
     const StencilLayout layout =
-        parse_stencil_layout(grids, grid_shape, stencil_weights, stencil_offsets);
-    const std::size_t expected_grid =
-        checked_product(nbands, layout.grid_points, "nbands·grid_points");
-    const std::size_t expected_box =
-        checked_product(nbands, layout.total_points, "nbands·Σnb");
-    if (grid_values.size() != expected_grid || box_values.size() != expected_box) {
-        throw std::invalid_argument(
-            "upload_boxes_from_grid: grid_values/box_values 长度不符（须为 nbands·prod(grid_shape) / "
-            "nbands·Σnb）");
+        parse_boxes_upload(grids, grid_shape, stencil_weights, stencil_offsets, grid_values, nbands,
+                           box_values);
+    if (nbands == 0U || layout.total_points == 0U) {
+        return;
     }
-    upload_stencil_values(layout, stencil_weights, stencil_offsets, grid_values, nbands,
-                          box_values);
+    const SplineGridFactor spline_factor =
+        build_uniform_spline_factor(layout.size_x, layout.size_y, layout.size_z);
+    upload_stencil_values(layout, stencil_weights, stencil_offsets, spline_factor, grid_values,
+                          nbands, box_values);
 }
 
 void upload_points_from_grid(std::span<const std::size_t> grid_shape, std::size_t point_count,
-                            std::span<const double> stencil_weights,
-                            std::span<const std::int64_t> stencil_offsets,
-                            std::span<const std::complex<double>> grid_values, std::size_t nbands,
-                            std::span<std::complex<double>> point_values) {
+                             std::span<const double> stencil_weights,
+                             std::span<const std::int64_t> stencil_offsets,
+                             const SplineGridFactor& spline_factor,
+                             std::span<const std::complex<double>> grid_values, std::size_t nbands,
+                             std::span<std::complex<double>> point_values) {
     const StencilLayout layout =
-        build_stencil_layout(point_count, grid_shape, stencil_weights, stencil_offsets);
-    const std::size_t expected_grid =
-        checked_product(nbands, layout.grid_points, "nbands·grid_points");
-    const std::size_t expected_points =
-        checked_product(nbands, layout.total_points, "nbands·point_count");
-    if (grid_values.size() != expected_grid || point_values.size() != expected_points) {
-        throw std::invalid_argument(
-            "upload_points_from_grid: grid_values/point_values 长度不符（须为 nbands·prod(grid_shape) "
-            "/ nbands·point_count）");
+        parse_points_upload(grid_shape, point_count, stencil_weights, stencil_offsets, grid_values,
+                            nbands, point_values);
+    upload_stencil_values(layout, stencil_weights, stencil_offsets, spline_factor, grid_values,
+                          nbands, point_values);
+}
+
+void upload_points_from_grid(std::span<const std::size_t> grid_shape, std::size_t point_count,
+                             std::span<const double> stencil_weights,
+                             std::span<const std::int64_t> stencil_offsets,
+                             std::span<const std::complex<double>> grid_values, std::size_t nbands,
+                             std::span<std::complex<double>> point_values) {
+    const StencilLayout layout =
+        parse_points_upload(grid_shape, point_count, stencil_weights, stencil_offsets, grid_values,
+                            nbands, point_values);
+    if (nbands == 0U || layout.total_points == 0U) {
+        return;
     }
-    upload_stencil_values(layout, stencil_weights, stencil_offsets, grid_values, nbands,
-                          point_values);
+    const SplineGridFactor spline_factor =
+        build_uniform_spline_factor(layout.size_x, layout.size_y, layout.size_z);
+    upload_stencil_values(layout, stencil_weights, stencil_offsets, spline_factor, grid_values,
+                          nbands, point_values);
 }
 
 void accumulate_boxes_to_grid(const BoxGridSpec& grids, std::span<const std::size_t> grid_shape,

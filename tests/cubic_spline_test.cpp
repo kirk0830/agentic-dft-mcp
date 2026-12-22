@@ -30,6 +30,7 @@ namespace {
 using adm::CubicSpline1D;
 using adm::CubicSpline3D;
 using adm::SplineBoundary;
+using adm::SplineGridFactor;
 
 constexpr double PI = std::numbers::pi;
 
@@ -571,4 +572,41 @@ TEST(CubicSplinePerformanceTest, BatchEvaluationWithinBudget) {
             milliseconds_volume, std::chrono::duration<double, std::milli>(finish - begin).count());
     }
     EXPECT_LT(milliseconds_volume, 5.0);
+}
+
+TEST(CubicSpline3DTest, ReusedGridFactorMatchesDefaultConstructorBitwise) {
+    // ψ 无关因子复用（dgttrf 一次 + 每线 dgttrs）与默认构造（同参因子）逐位相同。
+    const std::vector<double> nodes_x = linspace(0.0, PI, 9);
+    const std::vector<double> nodes_y = linspace(0.0, 2.0 * PI, 13);
+    const std::vector<double> nodes_z = linspace(0.0, 1.0, 7);
+    const std::vector<double> values = sample_separable(nodes_x, nodes_y, nodes_z);
+    for (const SplineBoundary boundary : {SplineBoundary::NATURAL, SplineBoundary::NOT_A_KNOT}) {
+        const SplineGridFactor factor(nodes_x, nodes_y, nodes_z, boundary);
+        EXPECT_EQ(factor.ngrid_x(), nodes_x.size());
+        EXPECT_EQ(factor.ngrid_y(), nodes_y.size());
+        EXPECT_EQ(factor.ngrid_z(), nodes_z.size());
+        EXPECT_EQ(factor.boundary(), boundary);
+        const CubicSpline3D direct(nodes_x, nodes_y, nodes_z, values, boundary);
+        const CubicSpline3D reused(factor, values);
+        const CubicSpline3D second(factor, values);
+        for (std::size_t index = 0; index < CubicSpline3D::HERMITE_TABLE_COUNT; ++index) {
+            const std::span<const double> expected = direct.hermite_table(index);
+            const std::span<const double> actual = reused.hermite_table(index);
+            const std::span<const double> again = second.hermite_table(index);
+            ASSERT_EQ(actual.size(), expected.size());
+            for (std::size_t entry = 0; entry < expected.size(); ++entry) {
+                EXPECT_EQ(actual[entry], expected[entry]);
+                EXPECT_EQ(again[entry], expected[entry]);
+            }
+        }
+        const std::vector<double> queries = linspace(0.0, 1.0, 17);
+        for (const double query : queries) {
+            EXPECT_EQ(reused.evaluate(query, query, query), direct.evaluate(query, query, query));
+        }
+    }
+    const SplineGridFactor factor(nodes_x, nodes_y, nodes_z, SplineBoundary::NOT_A_KNOT);
+    std::vector<double> short_values(values.size() - 1U, 0.0);
+    EXPECT_THROW(CubicSpline3D(factor, short_values), std::invalid_argument);
+    const std::vector<double> unordered = {0.0, 2.0, 1.0, 3.0};
+    EXPECT_THROW(SplineGridFactor(unordered, nodes_y, nodes_z), std::invalid_argument);
 }

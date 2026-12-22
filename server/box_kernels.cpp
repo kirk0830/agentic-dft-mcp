@@ -668,7 +668,7 @@ std::vector<Complex> assemble_stencil_grid(CpuCalculationContext& context, std::
     return grid;
 }
 
-// W1 多行求积：f = S2 β·Y 表行（实→complex 临时转换）、g = ψ 盒/球格点值、权重 = 驻留表。
+// W1 多行求积：f = S2 β·Y 实驻留表行切片（混合档直读，零 complex 副本）、g = ψ 盒/球格点值、权重 = 驻留表。
 // 返回逐盒结果行（盒序串联，总行数 = Σ rows_b = kb_rank）与逐盒行数（becp 装配用）。
 bool integrate_kb_columns(CpuCalculationContext& context, bool spherical,
                           const std::vector<Complex>& psi_points, Check& check,
@@ -761,25 +761,11 @@ bool integrate_kb_columns(CpuCalculationContext& context, bool spherical,
         return false;
     }
     std::size_t total_rows = 0U;
-    std::size_t total_f = 0U;
-    for (std::size_t box = 0; box < box_count; ++box) {
-        total_rows += box_rows_local[box];
-        total_f += box_rows_local[box] * point_counts[box];
-    }
-    std::vector<Complex> f_complex(total_f, Complex{});
-    std::vector<std::size_t> f_offsets(box_count, 0U);
     std::vector<std::size_t> psi_offsets(box_count, 0U);
     std::size_t point_cursor = 0U;
-    std::size_t f_cursor = 0U;
     for (std::size_t box = 0; box < box_count; ++box) {
-        f_offsets[box] = f_cursor;
+        total_rows += box_rows_local[box];
         psi_offsets[box] = point_cursor;
-        const std::size_t block_count = box_rows_local[box] * point_counts[box];
-        const double* source = table.data() + table_offsets[box];
-        for (std::size_t index = 0; index < block_count; ++index) {
-            f_complex[f_cursor + index] = Complex(source[index], 0.0);
-        }
-        f_cursor += block_count;
         point_cursor += point_counts[box];
     }
     std::size_t max_points = 0U;
@@ -787,21 +773,22 @@ bool integrate_kb_columns(CpuCalculationContext& context, bool spherical,
         max_points = std::max(max_points, count);
     }
     std::vector<double> zero_points(3U * max_points, 0.0);
-    std::vector<BoxQuadratureView<Complex>> views(box_count);
+    std::vector<BoxQuadratureView<double, Complex>> views(box_count);
     for (std::size_t box = 0; box < box_count; ++box) {
         const std::size_t points = point_counts[box];
         const std::size_t width = box_rows_local[box] * points;
         views[box].points = std::span<const double>(zero_points.data(), 3U * points);
         views[box].weights =
             std::span<const double>(weight_table.data() + weight_offsets[box], points);
-        views[box].f_values = std::span<const Complex>(f_complex.data() + f_offsets[box], width);
+        views[box].f_values = table.subspan(table_offsets[box], width);
         views[box].g_values = std::span<const Complex>(psi_points.data() + psi_offsets[box], points);
     }
     results.assign(total_rows, Complex{});
     try {
         BoxQuadrature quadrature(context.comm());
         integrate_boxes(quadrature,
-                        std::span<const BoxQuadratureView<Complex>>(views.data(), views.size()),
+                        std::span<const BoxQuadratureView<double, Complex>>(views.data(),
+                                                                             views.size()),
                         std::span<Complex>(results.data(), results.size()));
     } catch (const std::invalid_argument& error) {
         record_failure(check, HOT_STATUS_BAD_REQUEST,
@@ -994,7 +981,7 @@ std::vector<Complex> local_slab_from_grid(const FftGridRankPartition& part, std:
 
 std::vector<Complex> vloc_sr_apply(CpuCalculationContext& context, std::size_t ik,
                                    const std::vector<Complex>& local_wave, Check& check) {
-    const std::vector<Complex> grid = assemble_stencil_grid(context, ik, local_wave);
+    std::vector<Complex> grid = assemble_stencil_grid(context, ik, local_wave);
     const std::span<const std::size_t> offsets = context.box_grid_offsets();
     const std::size_t total_points = offsets.back();
     const std::span<const double> short_table = context.box_short_values();
@@ -1009,12 +996,18 @@ std::vector<Complex> vloc_sr_apply(CpuCalculationContext& context, std::size_t i
     } else {
         context.upload_boxes_from_grid(grid, 1U, psi_boxes);
     }
-    // 只乘 owned 盒（计划槽消费入口；非 owned 项恒 0 ⇒ allreduce 后与全量累加一致）。
+    // 只乘 owned 盒（计划槽消费入口；非 owned 项显式清零 ⇒ allreduce 后与全量累加一致）。
     const auto range = context.owned_box_range(static_cast<std::size_t>(context.comm().rank()));
-    std::vector<Complex> box_values(total_points, Complex{});
-    for (std::size_t box = range.first; box < range.second; ++box) {
-        for (std::size_t point = offsets[box]; point < offsets[box + 1U]; ++point) {
-            box_values[point] = psi_boxes[point] * short_table[point];
+    const std::size_t box_count = offsets.size() - 1U;
+    for (std::size_t box = 0; box < box_count; ++box) {
+        const std::size_t begin = offsets[box];
+        const std::size_t end = offsets[box + 1U];
+        if (box >= range.first && box < range.second) {
+            for (std::size_t point = begin; point < end; ++point) {
+                psi_boxes[point] = psi_boxes[point] * short_table[point];
+            }
+        } else {
+            std::fill_n(psi_boxes.data() + begin, end - begin, Complex{});
         }
     }
     const std::size_t refine = context.box_grid_refine();
@@ -1022,13 +1015,14 @@ std::vector<Complex> vloc_sr_apply(CpuCalculationContext& context, std::size_t i
     const std::size_t ngrid_y = refine * context.ngrid_y();
     const std::size_t ngrid_z = refine * context.ngrid_z();
     const std::size_t stencil_npt = ngrid_x * ngrid_y * ngrid_z;
-    std::vector<Complex> local_grid(stencil_npt, Complex{});
-    context.accumulate_boxes_to_grid(box_values, 1U, local_grid);
+    // 上盒完成后 grid 的 ψ 值已死：就地清零后作为本 rank 盒累加网格（复用已分配容量）。
+    std::fill(grid.begin(), grid.end(), Complex{});
+    context.accumulate_boxes_to_grid(psi_boxes, 1U, grid);
     std::vector<Complex> full_grid(stencil_npt, Complex{});
     if (context.comm().size() == 1) {
-        full_grid = std::move(local_grid);
+        full_grid = std::move(grid);
     } else {
-        allreduce(context.comm(), local_grid.data(), full_grid.data(), stencil_npt);
+        allreduce(context.comm(), grid.data(), full_grid.data(), stencil_npt);
     }
     const FftGridRankPartition& part =
         refine > 1U ? context.partition_refined() : context.partition_wave();

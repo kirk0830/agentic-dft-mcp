@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "adm/math/cubic_spline.h"
 #include "adm/parallel/communication_domain.h"
 #include "adm/pw/box_fft.h"
 
@@ -155,9 +156,23 @@ void gather_boxes_to_g(const BoxSpectral& box_spectral, const BoxGridSpec& grids
 // = 逐位节点取值；s≥2 公度 = 过采样网格上的节点取值；一般（非节点）目标点 = 三次样条插值
 // （误差 O(h⁴)，~2.2e-7 级随机场地板，设计问 2.2）。空批（nbands=0 或 nbox=0）no-op；长度/
 // 几何/offsets 越界 `std::invalid_argument`（本地核，无 MPI 通信）。
+// stencil 网格（grid_shape 三轴点数）上 CubicSpline3D NOT_A_KNOT 的 ψ 无关样条因子：三轴均匀
+// 节点 k/n（k = 0..n）与每轴三对角分解（SplineGridFactor）。setup 一次构造，传入下列重载
+// 复用（与无因子重载同一节点表/同一分解，禁第二套节点/因子构造）；网格形状或几何变更由调用
+// 方既有失效链重建。grid_shape 长度须为 3，否则 std::invalid_argument。
+SplineGridFactor build_stencil_spline_factor(std::span<const std::size_t> grid_shape);
+
 void upload_boxes_from_grid(const BoxGridSpec& grids, std::span<const std::size_t> grid_shape,
                             std::span<const double> stencil_weights,
                             std::span<const std::int64_t> stencil_offsets,
+                            std::span<const std::complex<double>> grid_values, std::size_t nbands,
+                            std::span<std::complex<double>> box_values);
+// 带 ψ 无关样条因子重载：消去每带每分量 CubicSpline3D 构造里的节点表重算与三对角重分解；
+// spline_factor 网格形状/边界须与 layout（= grid_shape）一致，否则 std::invalid_argument。
+void upload_boxes_from_grid(const BoxGridSpec& grids, std::span<const std::size_t> grid_shape,
+                            std::span<const double> stencil_weights,
+                            std::span<const std::int64_t> stencil_offsets,
+                            const SplineGridFactor& spline_factor,
                             std::span<const std::complex<double>> grid_values, std::size_t nbands,
                             std::span<std::complex<double>> box_values);
 
@@ -173,6 +188,13 @@ void upload_boxes_from_grid(const BoxGridSpec& grids, std::span<const std::size_
 void upload_points_from_grid(std::span<const std::size_t> grid_shape, std::size_t point_count,
                              std::span<const double> stencil_weights,
                              std::span<const std::int64_t> stencil_offsets,
+                             std::span<const std::complex<double>> grid_values, std::size_t nbands,
+                             std::span<std::complex<double>> point_values);
+// 带 ψ 无关样条因子重载（同 `upload_boxes_from_grid` 因子重载；与无因子重载同一核）。
+void upload_points_from_grid(std::span<const std::size_t> grid_shape, std::size_t point_count,
+                             std::span<const double> stencil_weights,
+                             std::span<const std::int64_t> stencil_offsets,
+                             const SplineGridFactor& spline_factor,
                              std::span<const std::complex<double>> grid_values, std::size_t nbands,
                              std::span<std::complex<double>> point_values);
 

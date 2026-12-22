@@ -18,6 +18,7 @@ from adm import _BUILD_HINT, _core
 from adm.rpc import ops
 
 from .._guard import guard_message
+from .._potential_group import note_potential_grid
 from .._stress import channel_major
 from .transport import RpcStatusError
 
@@ -189,6 +190,7 @@ class HotOps:
         self._refresh("potential_grid_field")
         self._refresh("vxc_complex")
         self._refresh("vxc_g")
+        note_potential_grid(self)  # C14/T2：组装写点戳（借路新鲜度门）
 
     def grid_to_g(
         self,

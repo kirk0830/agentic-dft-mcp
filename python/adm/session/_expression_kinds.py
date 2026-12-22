@@ -34,11 +34,12 @@ from adm.scf.hamiltonian import (
 )
 from adm.scf.planewave import fft_grid_to_g
 
-from ._expression_box import kb_box_spherical, kb_box_uniform, vloc_lr_reciprocal, vloc_sr_box
+from ._box_coupling import _grid_field
+from ._expression_box import _resident_wfc_offset, kb_box_spherical, kb_box_uniform, vloc_lr_reciprocal, vloc_sr_box
 from ._expression_custom import CUSTOM_KIND
 from ._kb_blocks import kb_c_block_layout
-from ._layout import density_g_rows, density_rows, scatter_rows, wave_rows
-from ._potential_group import potential_group_key, potential_group_lookup, potential_group_store
+from ._layout import _act_cache_of, density_g_rows, density_rows, gather_rows, scatter_rows, wave_rows
+from ._potential_group import borrow_resident_potential_grid, potential_group_key, potential_group_lookup, potential_group_store
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -296,11 +297,10 @@ def _vxc_apply(
     npt: int,
     sphere_index: NDArray[np.int32],
 ) -> NDArray[np.complex128]:
-    """XC 势项：驻留实空间 ``vxc_grid`` → scatter → ``fft_grid_to_g`` 升到 G 空间。"""
-    real_values = scatter_rows(
+    """XC 势项：驻留实空间 ``vxc_grid`` → gather → ``fft_grid_to_g`` 升到 G 空间。"""
+    real_values = gather_rows(
         np.asarray(session.vxc_grid(), dtype=np.float64),  # type: ignore[attr-defined]
         density_rows(session),  # type: ignore[arg-type]
-        npt,
     )
     return np.asarray(fft_grid_to_g(real_values, grid_shape), dtype=np.complex128)
 
@@ -371,22 +371,29 @@ def _combine_summed(
     （:mod:`adm.session._potential_group`，取代旧 C1 act 缓存路径），键 = ``(kinds, strategies,
     potential_version)``（**去 ik 单份**）；键 mismatch 即删旧重建，超预算拒绝缓存/降级。
     逐位不变（求和序与 FFT 原语不变）；trial ψ 的每带往返不在缓存范围（仍每带做）。
+    当前 act 的 threads 显式非驻留 trial 经唯一 ``_grid_field`` 共享 ``refine=1`` ψ 网格场；
+    resident/异值/异 refine/act 外保持旧路。
+    槽 miss 且默认势组项序/策略匹配且驻留组装戳新鲜时借驻留 ``V(r)``（gather 桥），免第二份
+    NumPy IFFT（C14/T1/T2；容差 rel ≤ 钉值，自定义编辑仍走 NumPy 路）。
     """
     key = potential_group_key(session, ik, kinds, strategies)
-    entry = potential_group_lookup(session, key)
-    if entry is not None:
+    if (entry := potential_group_lookup(session, key)) is not None:
         total_g, potential_grid = entry["total_g"], entry["potential_grid"]
     else:
         total_g = None
         for kind, strategy in zip(kinds, strategies):
             values = _apply_of(kind, strategy)(session, ik, batch, grid_shape, npt, sphere_index)
             total_g = values if total_g is None else total_g + values
-        potential_grid = hpsi_potential_grid(total_g, grid_shape)
+        borrowed = borrow_resident_potential_grid(session, kinds, strategies)
+        potential_grid = hpsi_potential_grid(total_g, grid_shape) if borrowed is None else borrowed
         potential_group_store(session, key, total_g, potential_grid, npt)
-    return np.asarray(
-        hpsi_potential_from_grid(batch, potential_grid, sphere_index, grid_shape),
-        dtype=np.complex128,
+    psi_grid = (
+        _grid_field(session, int(ik), batch, 1)
+        if _act_cache_of(session) is not None
+        and str(getattr(getattr(session, "_impl", session), "backend", "")) == "threads"
+        and _resident_wfc_offset(session, int(ik), batch) is None else None
     )
+    return hpsi_potential_from_grid(batch, potential_grid, sphere_index, grid_shape, psi_grid=psi_grid)
 
 
 # --------------------------------------------------------------------------------------

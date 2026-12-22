@@ -169,6 +169,91 @@ def test_full_expression_vs_canonical_synthetic_and_real(si_upf: dict) -> None:
     assert floors[1] < floors[0] / 10.0
 
 
+def _partition_residual(
+    session: object, shape: tuple[int, int, int], npt: int, rows: np.ndarray
+) -> tuple[float, float]:
+    """``V_sr(G)+V_lr(G)≈vloc_g(G)`` 相对残差与尺度（独立于 canonical 的分配恒等式口径）。"""
+    triples = np.asarray(session.map_wave(0).g_miller_index, dtype=np.int64).reshape(-1, 3)
+    g0 = int(np.flatnonzero(np.all(triples == 0, axis=1))[0])
+    probe = np.zeros((1, int(rows.size)), dtype=np.complex128)
+    probe[0, g0] = 1.0
+    v_sr_rows = vloc_sr_box(session, 0, probe, shape, npt, rows)[0]
+    table = vloc_lr_reciprocal(session, 0, probe, shape, npt, rows)
+    grows = np.asarray(density_g_rows(session), dtype=np.int64)
+    vloc_rows = scatter_rows(np.asarray(session.vloc_g(), dtype=np.complex128), grows, npt)[rows]
+    scale = float(np.max(np.abs(vloc_rows)))
+    relative = float(np.max(np.abs(v_sr_rows + table[rows] - vloc_rows)) / scale)
+    return relative, scale
+
+
+def test_eta_scan_single_hpsi_residual_evidence(si_upf: dict) -> None:
+    """eta 7.5/15/20 × s=1/2 单次 Hψ 残差证据；canonical/partition 只报告，不设新阈值/单调断言。"""
+    items = [
+        ("kb_box", "kb", "box_uniform"),
+        ("sr", "vloc_sr", "box_uniform"),
+        ("lr", "vloc_lr", "reciprocal"),
+    ]
+    for eta in (7.5, 15.0, 20.0):
+        bag = synthetic_bag(si_upf)
+        synthetic = problem(bag, lr=False, eta=eta)
+        try:
+            session = synthetic.session
+            psi = random_psi(int(synthetic.rows.size), seed=20261225)
+            got = vloc_sr_box(session, 0, psi, synthetic.shape, synthetic.npt, synthetic.rows)
+            ref = vsr_oracle(
+                session, [bag], np.array([RC]), POSITIONS, np.zeros(1, dtype=np.int32),
+                psi, synthetic.shape, synthetic.rows, eta=eta,
+            )
+            relative = rel(got, ref)
+            print(f"C13_ETA_SR_SYNTH_ORACLE eta={eta:g} rel={relative:.3e}")
+            assert np.max(np.abs(ref)) > 1e-6
+            assert relative <= SYNTHETIC_REL_TOL
+        finally:
+            synthetic.session.clean()
+        for refine in (None, 2):
+            case = problem(si_upf, kb=True, lr=True, refine=refine, eta=eta)
+            try:
+                session = case.session
+                psi = random_psi(int(case.rows.size), seed=20261226 + int(refine or 0))
+                keep_only(session, items)
+                computed = act(session, psi)
+                reference = canonical(case, psi)
+                assert np.all(np.isfinite(computed)) and np.all(np.isfinite(reference))
+                canonical_rel = rel(computed, reference)
+                lr_diff = float(
+                    np.max(
+                        np.abs(
+                            vloc_lr_reciprocal(session, 0, psi, case.shape, case.npt, case.rows)
+                            - vloc_lr_oracle(session, si_upf, POSITIONS, RC, eta)
+                        )
+                    )
+                )
+                sr_rel = None
+                if refine is None:
+                    sr_rel = rel(
+                        vloc_sr_box(session, 0, psi, case.shape, case.npt, case.rows),
+                        vsr_oracle(
+                            session, [si_upf], np.array([RC]), POSITIONS,
+                            np.zeros(1, dtype=np.int32), psi, case.shape, case.rows, eta=eta,
+                        ),
+                    )
+                partition_rel, partition_scale = _partition_residual(
+                    session, case.shape, case.npt, case.rows
+                )
+                sr_text = "n/a" if sr_rel is None else f"{sr_rel:.3e}"
+                print(
+                    f"C13_ETA_HPSI eta={eta:g} s={int(refine or 1)} "
+                    f"canonical_rel={canonical_rel:.3e} partition_rel={partition_rel:.3e} "
+                    f"scale={partition_scale:.3e} lr_oracle_max_diff={lr_diff:.3e} "
+                    f"sr_oracle_rel={sr_text}"
+                )
+                assert lr_diff <= 1e-12
+                if sr_rel is not None:
+                    assert sr_rel <= SYNTHETIC_REL_TOL
+            finally:
+                case.session.clean()
+
+
 def test_partition_identity_vs_vloc_g_new_path_oracle(si_upf: dict) -> None:
     """分配恒等式 ``V_sr(G)+V_lr(G)≈vloc_g(G)``（新路：probe=δ_{G,0} 走新 act；s 扫描）。"""
     floors: list[float] = []

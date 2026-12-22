@@ -176,13 +176,13 @@ def _stencil_rows(session: object, ik: int, refine: int) -> NDArray[np.int64]:
 
 
 def _box_slab_rows(session: object, owner: object, descriptor: dict) -> NDArray[np.int64]:
-    """s=1 节点对齐：盒点 C-order 下标 ∘ density slab 逆置换 → slab 行下标（键控缓存）。
+    """s=1 节点对齐：盒点 C-order 下标 → density slab 行下标（键控缓存）。
 
     与 C++ ``prepare_box_cache`` 的 ``box_grid_index_`` 同一整数算术（盒升序、``ix,iy,iz``
-    C-order），再经 ``density_rows`` 的逆置换落到 density slab 行序——直接 ``psinkr[slab_rows]``
-    即可取盒点值，免去每带 O(npt) slab→C-order 全网格拷贝。缓存键 = s2_key ‖ 几何指纹 ‖
-    网格形状 ‖ 行序数组身份；``setup``/``clean`` 清槽（生命周期 = 一次盒缓存/几何代际，
-    不跨代际复用；只读索引小表，O(Σnb) int64）。
+    C-order），再经 ``density_rows``（C-order 行 i → slab flat 偏移）直接取盒点的 slab 行下标
+    ``rows[box_index]``——直接 ``psinkr[slab_rows]`` 即可取盒点值，免去每带 O(npt) slab→C-order
+    全网格拷贝。缓存键 = s2_key ‖ 几何指纹 ‖ 网格形状 ‖ 行序数组身份；``setup``/``clean`` 清槽
+    （生命周期 = 一次盒缓存/几何代际，不跨代际复用；只读索引小表，O(Σnb) int64）。
     """
     from adm.scf.atom_box import _session_grid  # noqa: PLC0415（避开导入环）
 
@@ -229,9 +229,7 @@ def _box_slab_rows(session: object, owner: object, descriptor: dict) -> NDArray[
             ).reshape(-1)
         )
     box_index = np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.int64)
-    inverse = np.empty(rows.size, dtype=np.int64)
-    inverse[rows] = np.arange(rows.size, dtype=np.int64)
-    slab_rows = inverse[box_index]
+    slab_rows = rows[box_index]
     setattr(owner, _BOX_SLAB_CACHE_ATTR, {"key": key, "rows": rows, "slab_rows": slab_rows})
     return slab_rows
 

@@ -22,11 +22,11 @@
 - **threads 零拷视图就地修改 wfc 无法自动探测** ⇒ 契约：就地改 ``wfc(ik)`` 视图后**必须**显式
   ``invalidate_psinkr(session)``（沿 ADR-0056 §3.2 快照写回语义；禁静默陈旧）。
 
-**iFFT 消费既有原语（禁第二套 FFT/scatter）**：threads 轨 = 既有 ``scatter_rows``（``ng→npt``）+
-``adm.scf.planewave.fft_g_to_grid``（numpy 参考路径）+ 既有布局桥 ``gather_rows``（C-order →
-density slab）；MPI 轨 = server 驻留侧就地 ``fft_g_to_grid``（既有 wave 划分 FFT 内核算子，
-``OP_PSINKR``，零 host 大数组往返）。逐 ``(n,k)``：换带/换 k ⇒ 从 ``wfc(ik)[iband]`` 重取重算
-（单块当前带，**非**全带缓存）。
+**iFFT 消费既有原语（禁第二套 FFT/scatter）**：threads 轨 = ``CpuCalculationContext`` 既有
+``ensure_psinkr``（驻留侧从 ``wfc(ik)[iband]`` 取带，消费既有 ``fft_g_to_grid`` 计划/工作区，
+直接写唯一 ``psinkr`` 槽；Python 只发 ``(ik, iband, version)`` 小参数）；MPI 轨 = server 驻留侧
+就地 ``fft_g_to_grid``（既有 wave 划分 FFT 内核算子，``OP_PSINKR``，零 host 大数组往返）。
+逐 ``(n,k)``：换带/换 k ⇒ 从 ``wfc(ik)[iband]`` 重取重算（单块当前带，**非**全带缓存）。
 
 **数据面合同（ADR-0056 §9）**：agent 显式读 = threads 零拷贝视图 / MPI ``FETCH_FIELD`` 归并快照
 （``psinkr`` 场，0x0044）+ 显式写回 ``push_psinkr`` + 显式 ``invalidate_psinkr``；描述符
@@ -43,10 +43,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import numpy as np
-
-from adm.scf.planewave import fft_g_to_grid
-
-from ._layout import density_rows, gather_rows, scatter_rows, wave_rows
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -167,29 +163,12 @@ def _ifft_count(owner: object) -> int:
     return int(state.get("ifft_count", 0)) if state is not None else 0
 
 
-def _compute_threads_psinkr(session: object, owner: object, ik: int, iband: int) -> NDArray:
-    """threads 参考路径：既有 ``scatter_rows`` + ``fft_g_to_grid``（numpy）+ 布局桥 → slab 布局。
-
-    与直接 ``scatter + fft_g_to_grid`` 逐位（禁第二套 FFT/scatter；纯置换无算术）。
-    """
-    shape = (int(owner.ngrid_x), int(owner.ngrid_y), int(owner.ngrid_z))  # type: ignore[attr-defined]
-    npt = shape[0] * shape[1] * shape[2]
-    row = np.asarray(owner.wfc(ik)[iband], dtype=np.complex128).reshape(-1)  # type: ignore[attr-defined]
-    rows = np.asarray(wave_rows(session, ik), dtype=np.int64).reshape(-1)
-    field_g = scatter_rows(row, rows, npt)
-    field_r = np.asarray(fft_g_to_grid(field_g, shape), dtype=np.complex128)
-    return np.ascontiguousarray(
-        gather_rows(field_r, np.asarray(density_rows(session), dtype=np.int64).reshape(-1)),
-        dtype=np.complex128,
-    )
-
-
 def ensure_psinkr(session: object, ik: int, iband: int) -> NDArray[np.complex128]:
     """首个消费方触发：确保当前 ``(ik, iband)`` 的 psinkr 块最新（惰性 iFFT；同标签零 iFFT）。
 
     Returns 该块的实空间 ψ（density slab 布局一维 ``complex128``，长 ``npt``；threads = 零拷贝
-    驻留视图 / mpi = ``FETCH_FIELD`` 归并快照）。数值 = ``fft_g_to_grid(scatter(wfc[iband]))``
-    （**不除 √volume**）。标签 ``(ik, iband, wfc_version)`` 相同且就绪 ⇒ **零 iFFT**（计数不变）；
+    驻留视图 / mpi = ``FETCH_FIELD`` 归并快照）。数值 = Σ_G ψ_G exp(iG·r)（**不除 √volume**）。
+    标签 ``(ik, iband, wfc_version)`` 相同且就绪 ⇒ **零 iFFT**（计数不变）；
     否则重算（换带/换 k / wfc_version 变 / 显式 invalidate / accept_wfc 后）。
 
     Raises
@@ -226,8 +205,7 @@ def ensure_psinkr(session: object, ik: int, iband: int) -> NDArray[np.complex128
         if context is None:
             raise RuntimeError("threads 轨会话缺 CpuCalculationContext（未完成构造？）")
         if not (tagged and _psinkr_ready(owner)):
-            slab = _compute_threads_psinkr(session, owner, point, band)
-            count = int(context.commit_psinkr(point, band, version, slab))
+            count = int(context.ensure_psinkr(point, band, version))
             _store_state(owner, point, band, version, count)
         return np.asarray(context.psinkr(), dtype=np.complex128).reshape(-1)
     if not (tagged and _psinkr_ready(owner)):

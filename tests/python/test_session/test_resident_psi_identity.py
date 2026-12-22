@@ -80,6 +80,16 @@ def _random_rows(ng: int, nband: int, *, seed: int) -> np.ndarray:
     )
 
 
+def _assert_psinkr_close_to_numpy(actual: np.ndarray, expected: np.ndarray) -> None:
+    """C++ psinkr vs 独立 NumPy oracle：max_abs <= 1e-12、rtol=0（ADR-0069 D2 容差门）。"""
+    actual_array = np.asarray(actual, dtype=np.complex128)
+    expected_array = np.asarray(expected, dtype=np.complex128)
+    max_abs = float(np.max(np.abs(actual_array - expected_array)))
+    scale = float(np.max(np.abs(expected_array)))
+    rel = max_abs / scale if scale else max_abs
+    assert max_abs <= 1e-12, f"psinkr C++ vs NumPy max_abs={max_abs:.3e} rel={rel:.3e}"
+
+
 @pytest.fixture()
 def light_session():
     """轻量 threads 会话（setup + eigensolve 组；wfc / psinkr 可读，不含盒组）。"""
@@ -231,23 +241,21 @@ def test_invalidate_psinkr_rebuilds_without_serving_stale_block(light_session: S
         ),
         dtype=np.complex128,
     )
-    assert np.array_equal(slab1, expected)
+    _assert_psinkr_close_to_numpy(slab1, expected)
     assert psinkr_descriptor(session)["ready"] is True
     psi2 = _random_rows(int(view.shape[1]), 4, seed=7)
     session.push_wfc(0, psi2)
     slab2 = np.array(ensure_psinkr(session, 0, 0), copy=True)
     assert int(session._impl._context.psinkr_refresh_count) == refresh1 + 1
     assert not np.array_equal(slab2, slab1)
-    assert np.array_equal(
-        slab2,
-        np.ascontiguousarray(
-            gather_rows(
-                fft_g_to_grid(scatter_rows(psi2[0], rows, npt), shape),
-                np.asarray(density_rows(session), dtype=np.int64).reshape(-1),
-            ),
-            dtype=np.complex128,
+    expected2 = np.ascontiguousarray(
+        gather_rows(
+            fft_g_to_grid(scatter_rows(psi2[0], rows, npt), shape),
+            np.asarray(density_rows(session), dtype=np.int64).reshape(-1),
         ),
+        dtype=np.complex128,
     )
+    _assert_psinkr_close_to_numpy(slab2, expected2)
 
 
 def test_box_and_spherical_psi_fastpath_matches_scan_bitwise(

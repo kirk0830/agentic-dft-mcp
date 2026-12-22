@@ -68,7 +68,13 @@ from adm.scf.stress_analytic import (
 )
 from adm.scf.stress_multispecies import species_tables_list
 from adm.session import Session, init_pwproj_tables, reference_scf
-from adm.session._layout import density_g_rows, density_rows, mesh_point_count, scatter_rows
+from adm.session._layout import (
+    density_g_rows,
+    density_rows,
+    gather_rows,
+    mesh_point_count,
+    scatter_rows,
+)
 from adm.session._reference import _angular_by_species, _flat_angular
 from adm.session._staging import _species_mapping
 from adm.session._stress import (
@@ -186,8 +192,8 @@ def _core_density_grid(session: Session, bags, index, positions, volume) -> np.n
 
 def _vxc_rows(session: Session, core_grid: np.ndarray) -> np.ndarray:
     """纯 ``v_xc(G)``（密度行序）：``ρ_total = ρ_val + ρ_core`` 的 PZ 势一次 FFT（独立重算）。"""
-    valence = scatter_rows(
-        np.asarray(session.rho_grid()), density_rows(session), mesh_point_count(session)
+    valence = gather_rows(
+        np.asarray(session.rho_grid()), density_rows(session)
     )
     _, vxc_grid = calc_exc_vxc_lda_pz(valence + np.asarray(core_grid, dtype=np.float64))
     spectrum = np.asarray(fft_grid_to_g(vxc_grid, _grid_shape(session)), dtype=np.complex128)
@@ -201,8 +207,9 @@ def _reference_state(session, bags, ewald, occupations, kweights, case, vxc_g) -
         "cutoff": float(case["cutoff"]),
         "g_cart": stress_g_cart_rows(session),
         "rho_g": np.asarray(session.rho_g(), dtype=np.complex128).copy(),
-        "rho_grid": scatter_rows(
-            np.asarray(session.rho_grid()), density_rows(session), mesh_point_count(session)
+        "rho_grid": np.asarray(
+            gather_rows(np.asarray(session.rho_grid()), density_rows(session)),
+            dtype=np.float64,
         ),
         "positions": np.asarray(session.positions(), dtype=np.float64).reshape(-1, 3),
         "charges": np.asarray(session.charges(), dtype=np.float64).ravel(),

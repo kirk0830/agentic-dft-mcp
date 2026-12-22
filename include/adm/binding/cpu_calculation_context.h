@@ -928,6 +928,11 @@ private:
     Buffer<double> spherical_upload_offsets_;
     std::vector<std::int64_t> spherical_upload_offsets_long_;
     std::size_t spherical_stencil_points_ = 0U;
+    //: wave-23/C16：stencil 网格样条 ψ 无关因子（三轴均匀节点 + 每轴三对角分解；ADR-0056 §11
+    //: 固定基础设施）。真实输入 = stencil 网格形状（refine·ngrid，setup/盒几何定），与 ψ/带/
+    //: 分量/act 无关：在 `prepare_box_cache` 的 S2 重建批内按形状比对构建（同形状跨离子步保留），
+    //: setup 重建/clean（`release_prepared`）作废；act 上盒传入 `upload_*` 因子重载复用。
+    std::optional<SplineGridFactor> stencil_spline_factor_;
     // wave-22/B4：S2 耦合派生表（与 S2 同生命周期；setup 在 prepare_box_cache 就地构建）。
     std::vector<std::int64_t> box_grid_index_;
     std::vector<std::int64_t> box_upload_offsets_long_;

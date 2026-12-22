@@ -66,8 +66,9 @@ def accumulate_rho(
     是 C++ 布局行序且每 k 被覆盖写，故不能当累加器。
 
     ``occupations_by_k`` 逐个 k 给一维占据（已含自旋简并、**未**乘 ``w_k``，长度 ≤ ``nband``）；
-    单 k 密度由 ``rho_from_wfc`` 求（**覆盖写**驻留 ``rho_grid()``），故每 k 取视图经布局桥散射到
-    C-order 再乘 ``w_k`` 累加。``rho_grid`` 缺省时新建零缓冲（调用方持有返回值），给定则就地累加。
+    单 k 密度由 ``rho_from_wfc`` 求（**覆盖写**驻留 ``rho_grid()``），故每 k 取视图经布局桥
+    ``gather_rows`` 到 C-order 再乘 ``w_k`` 累加。``rho_grid`` 缺省时新建零缓冲（调用方持有返回值），
+    给定则就地累加。
 
     ``wfc`` 操作数传 ``None``：按 M2c RHO_FROM_WFC 的 None 哨兵口径由实现自己取驻留 ``wfc(ik)``
     前 ``occupation.size`` 行（threads 轨即原切片，逐位同源；MPI 轨零跨界）。
@@ -98,14 +99,14 @@ def accumulate_rho(
                 session.rho_from_wfc(
                     ik, np.ascontiguousarray(coefficients[: occupation.size]), occupation
                 )
-                contribution = scatter_rows(np.asarray(session.rho_grid()), real_rows, npt)
+                contribution = gather_rows(np.asarray(session.rho_grid()), real_rows)
                 total_density[:, ispin] += float(kweights[ik]) * contribution
         return total_density
     total_density = np.zeros(npt) if rho_grid is None else rho_grid
     for ik in range(int(session.nk)):
         occupation = np.asarray(occupations_by_k[ik], dtype=np.float64)
         session.rho_from_wfc(ik, None, occupation)
-        contribution = scatter_rows(np.asarray(session.rho_grid()), real_rows, npt)
+        contribution = gather_rows(np.asarray(session.rho_grid()), real_rows)
         total_density += float(kweights[ik]) * contribution
     return total_density
 
@@ -287,7 +288,7 @@ def calc_energy(
     （kinetic + vloc + hartree + xc + nonlocal + ewald）由该 privates 固定，勿重排；
     ``E_xc = ∫ρ_total·ε_xc`` 是 ``ρ_total`` 的泛函、``∫ρ_val·v_xc`` 取价密度（NLCC 芯只进 XC）。
     ``rho_g()`` 须与 ``rho_val_grid`` 对应（:func:`adm.session.calc_vh_vloc_vxc` 顺带把它填好）；
-    ``rho_val_grid`` 缺省取驻留 ``rho_grid()``（散射到 C-order），``rho_total_grid`` 缺省等于价密度
+    ``rho_val_grid`` 缺省取驻留 ``rho_grid()``（gather 到 C-order），``rho_total_grid`` 缺省等于价密度
     （NLCC 关），``exc_grid`` 缺省由 ``calc_exc_vxc_lda_pz(ρ_total)`` 给出。
 
     前置：三势 staging 已由 :func:`adm.session.calc_vh_vloc_vxc` 填好（读 ``rho_g``/``vh_g``/
@@ -340,7 +341,7 @@ def calc_energy(
         wfc_by_channel=wfc_by_channel,
     )
     if vxc_grid is None:
-        vxc = scatter_rows(np.asarray(session.vxc_grid()), real_rows, npt)
+        vxc = gather_rows(np.asarray(session.vxc_grid()), real_rows)
     else:
         vxc = np.asarray(vxc_grid, dtype=np.float64)
     terms, total, free = _calc_energy_terms(

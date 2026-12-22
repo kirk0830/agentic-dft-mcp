@@ -605,7 +605,7 @@ def calc_vh_vloc_vxc(
     grid_shape = (int(session.ngrid_x), int(session.ngrid_y), int(session.ngrid_z))
     density, nspin = _check_density_channels(rho_val_grid, npt)
     total_density = density if density.ndim == 1 else density.sum(axis=-1)
-    session.push_rho_complex(gather_rows(total_density, real_rows))
+    session.push_rho_complex(scatter_rows(total_density, real_rows, npt))
     session.grid_to_g(None, None)
     rho_g = scatter_rows(np.asarray(session.rho_g()), g_rows, npt)
     g2 = np.einsum("ij,ij->i", g_cart, g_cart)
@@ -627,7 +627,7 @@ def calc_vh_vloc_vxc(
         if nspin == 1
         else np.asarray(vxc_grid, dtype=np.float64)[:, int(spin_index or 0)]
     )
-    session.push_vxc_grid(gather_rows(channel, real_rows))
+    session.push_vxc_grid(scatter_rows(channel, real_rows, npt))
     _record_vxc_meta(session, nspin, spin_index)
     return rho_total_grid, np.asarray(exc_grid, dtype=np.float64), np.asarray(vxc_grid)
 
@@ -715,7 +715,11 @@ def init_rho_from_atomic(
         rho_core_grid is not None,
     )
     session.push_rho_grid(
-        gather_rows(np.real(fft_g_to_grid(rho_g, grid_shape)), density_rows(session))
+        scatter_rows(
+            np.real(fft_g_to_grid(rho_g, grid_shape)),
+            density_rows(session),
+            mesh_point_count(session),
+        )
     )
     if rho_core_grid is not None:
         rho_core_grid[:] = np.real(fft_g_to_grid(core_g, grid_shape))

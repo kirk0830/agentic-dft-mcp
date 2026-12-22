@@ -85,7 +85,7 @@
 - `.qoder/docs/tasks/` — 波次任务卡与验收记录
 
 ## 环境硬约束
-- 网络：只允许国内镜像（TUNA / USTC / 阿里云 / 腾讯），禁止直连国外源。
+- 网络：只允许国内镜像（TUNA / USTC / 阿里云 / 腾讯），禁止直连国外源。〔放宽 by ADR-0075 D4，2026-12-21：性能/profiling 工具下载在国内镜像受阻时允许国际源；其余依赖默认仍国内镜像优先，安装须卡内授权。〕
 - 平台：WSL2 + Ubuntu 24.04。GPU 驱动由 Windows 侧提供；WSL 内只装 CUDA toolkit
   （WSL-Ubuntu 变体），禁止在 WSL 内安装驱动。
 - 硬件：RTX 5060（sm_120，8 GB 显存）→ 要求 CUDA ≥ 12.8；12 核 CPU / 19 GB 内存。

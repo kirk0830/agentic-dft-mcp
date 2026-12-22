@@ -31,7 +31,7 @@ from ._boxes import BoxOps, bump_positions_version, reset_box_versions, reset_po
 from ._expression import ExpressionOps, OperatorExpression
 from ._guard import require_pwproj_a_route, require_pwproj_ready, require_stress_entry
 from ._kb_blocks import KbBlockOps
-from ._potential_group import note_potential_write, reset_potential_slot, reset_potential_state, reset_potential_versions
+from ._potential_group import note_potential_grid, note_potential_write, reset_potential_slot, reset_potential_state, reset_potential_versions
 from ._psinkr import PsinkrOps, bump_wfc_version, record_eigensolve_status, record_wfc_reset
 from ._pwproj import PwprojOps, record_species_meta
 from ._threads_stress import ThreadsStressOps
@@ -274,6 +274,7 @@ class ThreadsSession(
     def potential_grid(self) -> None:
         """三势 assembly：V(r) ← V_H(G) + V_loc(G) + V_xc(r)（全驻留，无参数）。"""
         self._open_context().potential_grid()
+        note_potential_grid(self)  # C14/T2：组装写点戳（借路新鲜度门）
 
     def grid_to_g(
         self,

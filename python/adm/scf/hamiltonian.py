@@ -42,11 +42,16 @@ block Davidson 是 wave-4/02-03）、``run_scf`` 集成（wave-4/04）。
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
+
 import numpy as np
 
 # P/C 分解是 host numpy 代码（cupy 版也在 host 侧算），与 FFT 后端无关：只应有一份实现。
 from .hamiltonian_gpu import calc_kb_factorization
 from .planewave import fft_g_to_grid, fft_grid_to_g
+
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
 
 __all__ = [
     "calc_kb_factorization",
@@ -113,42 +118,73 @@ def hpsi_potential_grid(potential_g, grid_shape):
     return np.asarray(fft_g_to_grid(values, shape))
 
 
-def hpsi_potential_from_grid(coefficients, potential_grid, sphere_index, grid_shape):
+def hpsi_potential_from_grid(
+    coefficients: NDArray[np.complex128],
+    potential_grid: NDArray[np.complex128],
+    sphere_index: NDArray[np.int32],
+    grid_shape: tuple[int, int, int],
+    *,
+    psi_grid: NDArray[np.complex128] | None = None,
+) -> NDArray[np.complex128]:
     """局域势项（已预计算实空间 ``V(r) = potential_grid``）经乘 → FFT 回 G → gather 球内。
 
     与 :func:`hpsi_potential` 同一核，只把「``V(G)`` → ``V(r)`` 的 FFT」换成调用方预计算值；
-    逐位相同（同一 scatter / 乘法 / FFT 序）。
+    逐位相同（同一 scatter / 乘法 / FFT 序）。``psi_grid`` 可再省去 scatter + 前向 FFT：供同
+    act 内已由盒侧建好的 ``refine=1`` ψ 实空间场共享（唯一乘积/FFT 核不变）；未传保持原入口。
 
     Args
         coefficients: (nbands, ng) 或 (ng,) 球内系数（球外分量不参与，由 scatter 置 0）。
         potential_grid: (npt,) 展平 C-order 实空间 ``V(r)``（由 :func:`hpsi_potential_grid` 得）。
         sphere_index: (ng,) 球内分量在展平网格中的下标（``basis["sphere_index"]``）。
         grid_shape: ``enumerate_planewaves(...)["grid_shape"]``。
+        psi_grid: 可选 (nbands, npt)（单带可为 (npt,)）complex128 ψ 实空间场
+            ``Σ_G ψ_G e^{iG·r}``；给定时跳过 scatter + 前向 FFT。
 
     Returns
         与 ``coefficients`` 同形。
     """
     batch, single = _as_batch(coefficients)
     shape = tuple(int(count) for count in grid_shape)
+    npt = int(np.prod(shape))
     indices = np.asarray(sphere_index)
     if indices.shape != (batch.shape[1],):
         raise ValueError(f"sphere_index shape {indices.shape} != ng {batch.shape[1]}")
     values = np.asarray(potential_grid)
-    if values.shape != (int(np.prod(shape)),):
-        raise ValueError(
-            f"potential_grid shape {values.shape} != grid points {int(np.prod(shape))}"
-        )
-    result = _hpsi_potential_product(batch, values, indices, shape)
+    if values.shape != (npt,):
+        raise ValueError(f"potential_grid shape {values.shape} != grid points {npt}")
+    precomputed: NDArray[np.complex128] | None = None
+    if psi_grid is not None:
+        precomputed = np.asarray(psi_grid)
+        if single and precomputed.ndim == 1:
+            precomputed = precomputed[np.newaxis, :]
+        if precomputed.shape != (batch.shape[0], npt):
+            raise ValueError(
+                f"psi_grid shape {precomputed.shape} != (nbands, grid points) "
+                f"{(batch.shape[0], npt)}"
+            )
+        if precomputed.dtype != np.complex128:
+            raise TypeError(f"psi_grid dtype {precomputed.dtype} must be complex128")
+    result = _hpsi_potential_product(batch, values, indices, shape, psi_grid=precomputed)
     return result[0] if single else result
 
 
-def _hpsi_potential_product(batch, potential_grid, indices, shape):
+def _hpsi_potential_product(
+    batch: NDArray[np.complex128],
+    potential_grid: NDArray[np.complex128],
+    indices: NDArray[np.int32],
+    shape: tuple[int, int, int],
+    *,
+    psi_grid: NDArray[np.complex128] | None = None,
+) -> NDArray[np.complex128]:
     """``scatter → FFT → 乘 V(r) → FFT → gather`` 的内核（两入口共用，单一实现）。"""
     npt = int(np.prod(shape))
-    # scatter：球外分量为 0（变分基只有球内分量，球外必须显式清零，否则 FFT 会把垃圾带回来）
-    full_grid = np.zeros((batch.shape[0], npt), dtype=np.complex128)
-    full_grid[:, indices] = batch
-    periodic = fft_g_to_grid(full_grid, shape)
+    if psi_grid is None:
+        # scatter：球外分量为 0（变分基只有球内分量，球外必须显式清零，否则 FFT 会把垃圾带回来）
+        full_grid = np.zeros((batch.shape[0], npt), dtype=np.complex128)
+        full_grid[:, indices] = batch
+        periodic = fft_g_to_grid(full_grid, shape)
+    else:
+        periodic = psi_grid
     product_g = fft_grid_to_g(periodic * potential_grid, shape)
     return product_g[:, indices]
 

@@ -831,19 +831,22 @@ class Session(
         return self._impl.kb_p(ik)
 
     def rho_grid(self) -> NDArray[np.float64]:
-        """**实空间**价密度 ``ρ_val(r)``：``(npt,)`` float64，单位 **Bohr⁻³**，C++ density 布局行序。
+        """**实空间**价密度 ``ρ_val(r)``：``(npt,)`` float64，单位 **Bohr⁻³**，C++ density slab 布局。
 
-        **不是** C-order 网格：要 numpy 运算须经布局桥（``adm.session.density_rows`` /
-        ``scatter_rows``）；且 ``rho_from_wfc`` 每 k **覆盖写**它，故它不能当累加器（跨 k 求和用
-        ``accumulate_rho``）。
+        **不是** C-order 网格（slab flat 偏移 ``z*nx*ny+y*nx+x``，x 最快）：读成 C-order 须经布局桥
+        ``gather_rows(rho_grid(), density_rows(session))``（零拷等价视图
+        ``rho_grid().reshape(nz,ny,nx).transpose(2,1,0)``）；C-order→slab 写向是 ``scatter_rows``
+        （见 :meth:`push_rho_grid`）。且 ``rho_from_wfc`` 每 k **覆盖写**它，故它不能当累加器
+        （跨 k 求和用 ``accumulate_rho``）。
         """
         return self._impl.rho_grid()
 
     def rho_complex(self) -> NDArray[np.complex128]:
-        """ρ(r) 的**复数加宽** FFT 缓冲：``(npt,)`` complex128，同 density 实空间行序。
+        """ρ(r) 的**复数加宽** FFT 缓冲：``(npt,)`` complex128，同 density 实空间 slab 行序。
 
         角色：``grid_to_g`` 的缺省实空间操作数（实数密度到场 FFT 输入的加宽），虚部物理上应为 0。
-        由 ``push_rho_complex`` 写、``g_to_grid`` 可覆盖写。
+        由 ``push_rho_complex`` 写、``g_to_grid`` 可覆盖写。读写方向同 :meth:`rho_grid`
+        （``gather_rows`` 读出 C-order / ``scatter_rows`` 写入 slab）。
         """
         return self._impl.rho_complex()
 
@@ -968,8 +971,8 @@ class Session(
     def push_rho_grid(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
         """写 ``rho_grid()``（``(npt,)`` float64 **Bohr⁻³** 的实空间价密度），返回写入的数组。
 
-        典型用途：把 caller-owned C-order 密度经布局桥 ``gather_rows`` 后写回驻留（收敛后算力，或
-        混合后推进下一代）。
+        典型用途：把 caller-owned C-order 密度经布局桥 ``scatter_rows``（C-order→slab）后写回驻留
+        （收敛后算力，或混合后推进下一代）。
         """
         return _stress._bump_density_generation(self, self._impl.push_rho_grid(values))
 

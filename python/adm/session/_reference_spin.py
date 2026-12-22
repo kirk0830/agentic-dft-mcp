@@ -31,7 +31,7 @@ from adm.scf.run_scf._setup import (
     _rho_grid_from_species,
 )
 
-from ._layout import density_rows, gather_rows, mesh_point_count
+from ._layout import density_rows, mesh_point_count, scatter_rows
 from ._reduce import accumulate_rho, calc_energy, calc_occupation
 from ._staging import calc_vh_vloc_vxc, fill_forces_staging
 from ._stress import _stress_device_face
@@ -104,7 +104,7 @@ def _solve_channels(
             xc=staged["xc"],
             spin_index=ispin,
         )
-        session.push_vxc_grid(gather_rows(vxc_spin[:, ispin], real_rows))
+        session.push_vxc_grid(scatter_rows(vxc_spin[:, ispin], real_rows, mesh_point_count(session)))
         session.potential_grid()
         for ik in range(nk):
             session.push_wfc(ik, np.asarray(seeds[ispin][ik], dtype=np.complex128))

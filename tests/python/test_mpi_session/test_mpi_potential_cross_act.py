@@ -44,6 +44,7 @@ from box_vloc_cases import (  # noqa: E402
     RC,
     keep_only,
     random_psi,
+    rel,
 )
 
 NONBOX_POT_ITEMS = [
@@ -144,6 +145,56 @@ def test_mpi_p1_cross_act_hit_and_bitwise_rebuild(si_upf: dict, monkeypatch) -> 
         assert counts["build"] == 3
         assert not np.array_equal(first, changed)
         assert potential_group_descriptor(session)["misses"] == 2
+    finally:
+        session.clean()
+        session._impl.close()
+
+
+def test_mpi_p1_borrow_resident_potential_grid(si_upf: dict, monkeypatch) -> None:
+    """C14/T2：MPI P=1 组装戳接线；槽 miss 借驻留 V(r)（容差钉值、免 NumPy IFFT）；改值回落。"""
+    session = _mpi_session(si_upf)
+    try:
+        ng = int(session.wave_count(0))
+        psi = random_psi(ng, nband=4, seed=12)
+        counts = {"build": 0, "grids": []}
+        orig_grid = ek.hpsi_potential_grid
+        orig_from = ek.hpsi_potential_from_grid
+
+        def grid_spy(potential_g: object, grid_shape: object) -> object:
+            counts["build"] += 1
+            return orig_grid(potential_g, grid_shape)
+
+        def from_spy(
+            coefficients: object,
+            potential_grid: object,
+            sphere_index: object,
+            grid_shape: object,
+            psi_grid: object = None,
+        ) -> object:
+            counts["grids"].append(np.array(potential_grid, copy=True))
+            return orig_from(coefficients, potential_grid, sphere_index, grid_shape, psi_grid=psi_grid)
+
+        monkeypatch.setattr(ek, "hpsi_potential_grid", grid_spy)
+        monkeypatch.setattr(ek, "hpsi_potential_from_grid", from_spy)
+        numpy_out = np.zeros_like(psi)
+        session.hpsi(0, psi, numpy_out)
+        assert counts["build"] == 1
+        numpy_grid = counts["grids"][0]
+        pg.reset_potential_slot(session._impl)
+        session.potential_grid()
+        assert pg.potential_grid_fresh(session)
+        borrow_out = np.zeros_like(psi)
+        session.hpsi(0, psi, borrow_out)
+        assert counts["build"] == 1  # 借路未调 NumPy 逆 FFT
+        assert rel(counts["grids"][1], numpy_grid) <= 5e-16
+        assert rel(borrow_out, numpy_out) <= 1e-15
+        # 势写点改值 ⇒ 戳陈旧 ⇒ 回落 NumPy 路
+        npt = int(session.ngrid_x) * int(session.ngrid_y) * int(session.ngrid_z)
+        session.push_vh_g(np.asarray(session.vh_g()) + 0.01)
+        assert not pg.potential_grid_fresh(session)
+        changed = np.zeros_like(psi)
+        session.hpsi(0, psi, changed)
+        assert counts["build"] == 2
     finally:
         session.clean()
         session._impl.close()

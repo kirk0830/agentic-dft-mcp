@@ -81,9 +81,9 @@ def _spy_builds(monkeypatch: pytest.MonkeyPatch):
         return result
 
     def from_spy(coefficients: object, potential_grid: object, sphere_index: object,
-                 grid_shape: object) -> object:
+                 grid_shape: object, psi_grid: object = None) -> object:
         calls["grids"].append(np.array(potential_grid, copy=True))
-        return orig_from(coefficients, potential_grid, sphere_index, grid_shape)
+        return orig_from(coefficients, potential_grid, sphere_index, grid_shape, psi_grid=psi_grid)
 
     monkeypatch.setattr(ek, "hpsi_potential_grid", grid_spy)
     monkeypatch.setattr(ek, "hpsi_potential_from_grid", from_spy)

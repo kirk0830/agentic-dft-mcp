@@ -128,6 +128,61 @@ def test_mask_depends_on_rc_only_through_scale():
     np.testing.assert_allclose(other * 2.5**3, unit, rtol=0, atol=1e-6)
 
 
+def _trapz_weights(x: np.ndarray) -> np.ndarray:
+    weights = np.empty_like(x)
+    weights[0] = 0.5 * (x[1] - x[0])
+    weights[-1] = 0.5 * (x[-1] - x[-2])
+    weights[1:-1] = 0.5 * (x[2:] - x[:-2])
+    return weights
+
+
+def _normalized_mask_transform(
+    spline: CubicSpline1D, rc: float, x_dense: np.ndarray, q_prime: np.ndarray
+) -> np.ndarray:
+    """归一径向 FT：``4π rc³ ∫ m(rc x) x² sinc(q′x/π) dx``（带积分权重，q′→0 为 1）。"""
+    weight = _trapz_weights(x_dense) * x_dense**2 * spline.evaluate(x_dense)
+    out = np.empty(q_prime.size, dtype=np.float64)
+    for start in range(0, q_prime.size, 64):
+        block = q_prime[start : start + 64]
+        kernel = np.sinc(np.outer(block, x_dense) / np.pi)
+        out[start : start + block.size] = 4.0 * np.pi * rc**3 * (kernel @ weight)
+    return out
+
+
+def test_mask_resolution_sensitivity_reports_no_new_thresholds() -> None:
+    """M=200/400/800 公共无量纲网格形状/归一/抑制敏感性（敏感性只报告，不设新阈值）。"""
+    eta, rc = 15.0, 3.0
+    counts = (200, 400, 800)
+    x_common = np.linspace(0.0, 1.0, 4001)
+    x_dense = np.linspace(0.0, 1.0, 40001)
+    q_prime = np.linspace(eta * 1.001, eta * 4.0, 401)
+    shapes: dict[int, np.ndarray] = {}
+    transforms: dict[int, np.ndarray] = {}
+    for count in counts:
+        x_nodes = np.arange(1, count + 1, dtype=np.float64) / float(count)
+        mask = build_mask(eta, rc, rc * x_nodes)
+        assert np.all(np.isfinite(mask))
+        spline = CubicSpline1D(x_nodes, mask, boundary="not_a_knot")
+        shapes[count] = spline.evaluate(x_common)
+        norm_dev = abs(
+            float(_normalized_mask_transform(spline, rc, x_dense, np.array([0.0]))[0]) - 1.0
+        )
+        # 既有独立加密求积归一门的同口径（每档 M 独立，不用跨 M sum 比较）。
+        assert norm_dev < 1e-6
+        transforms[count] = _normalized_mask_transform(spline, rc, x_dense, q_prime)
+        assert np.all(np.isfinite(shapes[count])) and np.all(np.isfinite(transforms[count]))
+        print(
+            f"C13_MASK_RES M={count} norm_dev={norm_dev:.3e} "
+            f"peak_qgt_eta={np.max(np.abs(transforms[count])):.3e}"
+        )
+    for first, second in ((200, 400), (200, 800), (400, 800)):
+        print(
+            f"C13_MASK_PAIR_DIFF M={first},{second} "
+            f"shape_max_abs={np.max(np.abs(shapes[first] - shapes[second])):.3e} "
+            f"ft_max_abs={np.max(np.abs(transforms[first] - transforms[second])):.3e}"
+        )
+
+
 def test_mask_rejects_invalid_inputs():
     """非法 mesh/rc/eta 立即报 ValueError（不静默产出垃圾）。"""
     mesh = np.linspace(0.1, 3.0, 30)

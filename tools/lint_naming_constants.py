@@ -62,6 +62,8 @@ CHECK_EXEMPT_STALE = "naming-exemption-stale"
 #: `run_lifecycle`（生命周期驱动）、`test_data_plane_gate`（门测试）、`fake_popen`（测试替身）、
 #: `sink`（排空写入目标）、`log`（输出日志容器）、`local_flag`/`sum_flag`（R1 工作树改动）均是
 #: 通用英文词，故补进本表而非注册表。
+#: 补录记录：`end`/`begin`（server/box_kernels.cpp 盒区间循环变量）—— C++11 begin/end
+#: 惯用循环变量的完整英文词，非缩写，故补进本表而非注册表。
 PLAIN_SHORT_WORDS = frozenset(
     """
     all am an and any are area as at atom auto back bad band base be best body both
@@ -78,7 +80,7 @@ PLAIN_SHORT_WORDS = frozenset(
     what when will with word work year zero
     flux six gap plus trap term sine per
     byte exit ping try fake gate flag
-    spec
+    spec end begin
     """.split()
 )
 

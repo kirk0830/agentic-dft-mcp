@@ -51,7 +51,7 @@ from adm.scf.run_scf._setup import (
     _check_spin_seeding,
 )
 
-from ._layout import density_rows, gather_rows, mesh_point_count
+from ._layout import density_rows, gather_rows, mesh_point_count, scatter_rows
 from ._prep import (
     _species_atom_charges,
     calc_vnn,
@@ -365,7 +365,7 @@ def _calc_forces(session: Session, staged: dict, generation: dict) -> NDArray[np
     """
     rho_out = np.asarray(generation["rho_new"], dtype=np.float64)
     total = rho_out if rho_out.ndim == 1 else rho_out.sum(axis=-1)
-    session.push_rho_grid(gather_rows(total, density_rows(session)))
+    session.push_rho_grid(scatter_rows(total, density_rows(session), mesh_point_count(session)))
     alpha = _alpha(session)
     if staged["nspin"] == 1:
         occupations = [
@@ -374,9 +374,10 @@ def _calc_forces(session: Session, staged: dict, generation: dict) -> NDArray[np
         ]
     else:
         session.push_vxc_grid(
-            gather_rows(
+            scatter_rows(
                 np.asarray(generation["vxc_spin"], dtype=np.float64).mean(axis=-1),
                 density_rows(session),
+                mesh_point_count(session),
             )
         )
         _push_concatenated_bands(session, staged, generation)

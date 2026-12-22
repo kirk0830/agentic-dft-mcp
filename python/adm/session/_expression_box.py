@@ -46,7 +46,14 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from ._box_coupling import _box_slab_rows, _grid_field, _stencil_rows, upload_wave_to_boxes
-from ._layout import _act_cache_of, density_g_rows, density_rows, scatter_rows, wave_rows
+from ._layout import (
+    _act_cache_of,
+    density_g_rows,
+    density_rows,
+    gather_rows,
+    scatter_rows,
+    wave_rows,
+)
 from ._psinkr import ensure_psinkr
 
 if TYPE_CHECKING:
@@ -332,7 +339,10 @@ def _psi_grid_from_psinkr(
     grid = np.empty((nband, npt), dtype=np.complex128)
     slab_rows = density_rows(session).reshape(-1)  # type: ignore[arg-type]
     for band in range(nband):
-        grid[band, slab_rows] = ensure_psinkr(session, int(ik), int(first_band) + band)
+        slab = np.asarray(
+            ensure_psinkr(session, int(ik), int(first_band) + band), dtype=np.complex128
+        ).reshape(-1)
+        grid[band] = gather_rows(slab, slab_rows)
     return grid
 
 

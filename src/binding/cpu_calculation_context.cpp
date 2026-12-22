@@ -564,6 +564,8 @@ void CpuCalculationContext::release_prepared() noexcept {
     spherical_upload_offsets_ = Buffer<double>();
     std::vector<std::int64_t>().swap(spherical_upload_offsets_long_);
     spherical_stencil_points_ = 0U;
+    // wave-23/C16：stencil 网格样条因子随 setup 重建 / clean 作废（须重 prepare_box_cache）。
+    stencil_spline_factor_.reset();
     clear_box_coupling_tables();
     // wave-23/C2（F3b）：加密网格（s≥2）FFT 槽的真实输入含 setup 期布局（ngrid_* / maps_wave_ /
     // part_wave_ / stick_columns_wave_），setup 重建 / clean 必须作废它（`prepare_boxes` /
@@ -2513,6 +2515,9 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
     //: wave-23/H47（H7）：上盒选择阵判定表构建结果（仅 rebuild_table 填充；与 `box_grid_index_`
     //: 同批提交/同批作废；空 = 无快路径）。
     std::vector<std::uint8_t> selection_entries;
+    //: wave-23/C16：stencil 网格样条因子重建结果（仅 rebuild_table 且形状变更/首次时填充；
+    //: 失败路径保留旧因子，与 S2 表同批换入）。
+    std::optional<SplineGridFactor> rebuilt_spline_factor;
     std::size_t refine = 1U;
     bool node_aligned = false;
     if (rebuild_table) {
@@ -2747,6 +2752,18 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
         }
         // wave-22/B6a-3：加密网格（s≥2）分布式 FFT 槽（与 S2 表同批建立/作废；s=1 清空旧槽）。
         build_refined_fft_slot(refine);
+        // wave-23/C16：stencil 网格样条因子只在形状变更/首次时构建（同形状跨离子步/act 复用；
+        // 节点与分解只依赖形状 = refine·ngrid，与 ψ/positions 无关）。
+        const bool spline_factor_matches =
+            stencil_spline_factor_.has_value() &&
+            stencil_spline_factor_->ngrid_x() == refined_shape[0] + 1U &&
+            stencil_spline_factor_->ngrid_y() == refined_shape[1] + 1U &&
+            stencil_spline_factor_->ngrid_z() == refined_shape[2] + 1U &&
+            stencil_spline_factor_->boundary() == SplineBoundary::NOT_A_KNOT;
+        if (!spline_factor_matches) {
+            const std::span<const std::size_t> refined_span(refined_shape, 3U);
+            rebuilt_spline_factor.emplace(adm::build_stencil_spline_factor(refined_span));
+        }
     }
     // ---- wave-23/H23（H2）：β·Y 球格点表独立构建（位置无关；不随 box_key/positions 重建）----
     if (rebuild_spherical) {
@@ -2802,6 +2819,10 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
         // wave-23/H47（H7）：选择阵判定表与 `box_grid_index_` **同批**提交/作废（随 box_table_ready_
         // 同生共死；键 = 既有 box_key，无新键/新计数器/新失效机制）。
         box_upload_selection_ = std::move(selection_entries);
+        // wave-23/C16：样条因子与 S2 表同批换入（形状未变时为空，旧因子保留）。
+        if (rebuilt_spline_factor.has_value()) {
+            stencil_spline_factor_ = std::move(*rebuilt_spline_factor);
+        }
         box_grid_refine_ = refine;
         box_grid_node_aligned_ = node_aligned;
         box_shape_key_ = box_key;
@@ -3232,6 +3253,10 @@ void CpuCalculationContext::upload_grid_to_spherical(
         throw std::invalid_argument(
             "upload_grid_to_spherical: 球格点 stencil 驻留表长与点数不符（缓存损坏？）");
     }
+    if (!stencil_spline_factor_.has_value()) {
+        throw std::invalid_argument(
+            "upload_grid_to_spherical: stencil 样条因子缓存缺失（缓存损坏？）");
+    }
     const std::array<std::size_t, 3> shape = stencil_grid_shape();
     const std::span<const std::size_t> shape_span(shape.data(), shape.size());
     const std::span<const double> weights(spherical_upload_weights_.data(),
@@ -3239,7 +3264,7 @@ void CpuCalculationContext::upload_grid_to_spherical(
     const std::span<const std::int64_t> offsets(spherical_upload_offsets_long_.data(),
                                                 spherical_upload_offsets_long_.size());
     adm::upload_points_from_grid(shape_span, spherical_stencil_points_, weights, offsets,
-                                 grid_values, nbands, box_values);
+                                 *stencil_spline_factor_, grid_values, nbands, box_values);
 }
 
 // ---- wave-21/E4：球格点求积表驻留槽（单一 owner；Buffer 槽定尺 + 拷贝，内容由 setup 下推）----
@@ -3787,14 +3812,15 @@ void CpuCalculationContext::gather_boxes_from_grid(std::span<const Complex> grid
     if (nbands == 0U || total_points == 0U) {
         return;
     }
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for collapse(2) schedule(static)
     for (std::int64_t band_index = 0; band_index < static_cast<std::int64_t>(nbands);
          ++band_index) {
-        const std::size_t band = static_cast<std::size_t>(band_index);
-        const Complex* const source = grid_values.data() + band * grid_points;
-        Complex* const target = box_values.data() + band * total_points;
-        for (std::size_t point = 0; point < total_points; ++point) {
-            target[point] = source[static_cast<std::size_t>(box_grid_index_[point])];
+        for (std::int64_t point_index = 0; point_index < static_cast<std::int64_t>(total_points);
+             ++point_index) {
+            const std::size_t band = static_cast<std::size_t>(band_index);
+            const std::size_t point = static_cast<std::size_t>(point_index);
+            box_values[band * total_points + point] =
+                grid_values[band * grid_points + static_cast<std::size_t>(box_grid_index_[point])];
         }
     }
 }
@@ -3814,8 +3840,12 @@ void CpuCalculationContext::upload_boxes_from_grid(std::span<const Complex> grid
                                           box_upload_weights_.size());
     const std::span<const std::int64_t> offsets(box_upload_offsets_long_.data(),
                                                 box_upload_offsets_long_.size());
-    adm::upload_boxes_from_grid(spec, shape_span, weights, offsets, grid_values, nbands,
-                                box_values);
+    if (!stencil_spline_factor_.has_value()) {
+        throw std::invalid_argument(
+            "upload_boxes_from_grid: stencil 样条因子缓存缺失（缓存损坏？）");
+    }
+    adm::upload_boxes_from_grid(spec, shape_span, weights, offsets, *stencil_spline_factor_,
+                                grid_values, nbands, box_values);
 }
 
 void CpuCalculationContext::accumulate_boxes_to_grid(std::span<const Complex> box_values,

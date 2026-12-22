@@ -19,6 +19,13 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import numpy as np
 import pytest
 from scipy.interpolate import CubicSpline, RegularGridInterpolator, make_interp_spline
@@ -384,3 +391,73 @@ def test_accepts_list_inputs_and_flattens_table():
         from_table.evaluate(query, query, query), from_flat.evaluate(query, query, query),
         rtol=0, atol=1e-15,
     )
+
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+_OMP_SPLINE_SCRIPT = r"""
+import ctypes
+import ctypes.util
+import hashlib
+import json
+
+import numpy as np
+
+from adm.math.spline import CubicSpline3D
+
+try:
+    libgomp = ctypes.CDLL("libgomp.so.1")
+except OSError:
+    libgomp = ctypes.CDLL(ctypes.util.find_library("gomp"))
+omp_max = int(libgomp.omp_get_max_threads())
+
+nodes_x = np.linspace(0.0, 1.0, 9)
+nodes_y = np.linspace(0.0, 1.0, 13)
+nodes_z = np.linspace(0.0, 1.0, 7)
+rng = np.random.default_rng(20261222)
+values = rng.normal(size=(9, 13, 7))
+digests = []
+for _ in range(3):
+    spline = CubicSpline3D(nodes_x, nodes_y, nodes_z, values, boundary="not_a_knot")
+    digest = hashlib.sha256()
+    for table in range(8):
+        digest.update(np.ascontiguousarray(spline._impl.hermite_table(table)).tobytes())
+    digests.append(digest.hexdigest())
+print(json.dumps({"omp_max": omp_max, "digests": digests}))
+"""
+
+
+def _omp_env(threads: int) -> dict[str, str]:
+    """子进程环境：单次注入 OMP_NUM_THREADS（不全局导出线程数）。"""
+    env = dict(os.environ)
+    package_paths = [str(_REPO_ROOT / "python"), str(_REPO_ROOT / "tests" / "python")]
+    existing = env.get("PYTHONPATH", "")
+    if existing:
+        package_paths.append(existing)
+    env["PYTHONPATH"] = os.pathsep.join(package_paths)
+    env["OMP_NUM_THREADS"] = str(threads)
+    return env
+
+
+def _run_omp_spline(threads: int) -> dict:
+    completed = subprocess.run(
+        [sys.executable, "-c", _OMP_SPLINE_SCRIPT],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+        cwd=_REPO_ROOT,
+        env=_omp_env(threads),
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    return json.loads(completed.stdout.strip().splitlines()[-1])
+
+
+def test_3d_derivative_parallel_bitwise_across_omp_threads():
+    """前向导数线循环 OMP：跨线程档（1/4）与重复运行逐位一致（各线独立写）。"""
+    payloads = {threads: _run_omp_spline(threads) for threads in (1, 4)}
+    for threads, payload in payloads.items():
+        assert payload["omp_max"] == threads
+        assert len(payload["digests"]) == 3
+        assert len(set(payload["digests"])) == 1
+    assert payloads[1]["digests"] == payloads[4]["digests"]

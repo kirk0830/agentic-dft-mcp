@@ -11,18 +11,50 @@
 #include <string>
 #include <vector>
 
-// LAPACK 的唯一入口点（本 TU）：原型不进公开头（同 linear_algebra.cpp 的约定）。`asm` 标签让
-// 声明处写合规名、链接期仍绑到 gfortran 的 `dgtsv_`（尾下划线在 RULES §3 不是合法标识符
+// LAPACK 入口（本 TU 集中声明，原型不进公开头，同 linear_algebra.cpp 约定）。`asm` 标签让
+// 声明处写合规名、链接期仍绑到 gfortran 的 Fortran 符号（尾下划线在 RULES §3 不是合法标识符
 // 形态）；形参不写名字——Fortran 的 n/nrhs/dl/d/du/b/ldb/info 不在本库命名规范内。
 //
-// 为什么用 dgtsv 而不是自写 Thomas：三对角矩阵在 not-a-knot 消元后不再对角占优（间距悬殊时
-// |superdiagonal| 可接近 |diagonal|），dgtsv 带部分主元，稳定性由 LAPACK 保证（ADR-0058 D2）。
+// 为什么用 LAPACK 带部分主元的三对角求解而不是自写 Thomas：三对角矩阵在 not-a-knot 消元后
+// 不再对角占优（间距悬殊时 |superdiagonal| 可接近 |diagonal|），稳定性由 LAPACK 保证
+// （ADR-0058 D2）。`dgttrf`（分解）+ `dgttrs`（仅回代）把 ψ 无关的分解从每线搬到因子缓存
+// （`SplineGridFactor`）；伴随的转置求解（`transpose_line`）仍走 `dgtsv`（含部分主元，一次
+// 完成转置系统求解）。`dgttrf`+`dgttrs` 与 `dgtsv` 数值逐位相同（实测）。
 extern "C" {
 void dgtsv(const int*, const int*, double*, double*, double*, double*, const int*,
            int*) asm("dgtsv_");
+void dgttrf(const int*, double*, double*, double*, double*, int*, int*) asm("dgttrf_");
+void dgttrs(const char*, const int*, const int*, const double*, const double*, const double*,
+            const double*, const int*, double*, const int*, int*, std::size_t) asm("dgttrs_");
 }
 
 namespace adm {
+
+// 三轴 LU 分解 + 节点副本（ψ 无关固定基础设施；见头文件 SplineGridFactor）。
+struct SplineGridFactor::Detail {
+    //: 单轴三对角系统的 LU 分解（LAPACK dgttrf：dl/d/du/du2 + 部分主元 ipiv）。
+    struct DirectionFactor {
+        std::size_t unknown_count = 0U;
+        std::vector<double> subdiagonal;
+        std::vector<double> diagonal;
+        std::vector<double> superdiagonal;
+        //: LAPACK DU2（第二上对角填充，长度 N−2 语义；按 N 下标齐备分配）。
+        std::vector<double> second_super;
+        std::vector<int> pivots;
+    };
+
+    std::vector<double> nodes_x;
+    std::vector<double> nodes_y;
+    std::vector<double> nodes_z;
+    DirectionFactor direction_x;
+    DirectionFactor direction_y;
+    DirectionFactor direction_z;
+    SplineBoundary boundary = SplineBoundary::NATURAL;
+    std::size_t ngrid_x = 0U;
+    std::size_t ngrid_y = 0U;
+    std::size_t ngrid_z = 0U;
+};
+
 namespace {
 
 // 三对角求解的复用缓冲（3D 每条线都要解一次，避免逐线堆分配）。尺寸 = node_count − 2。
@@ -95,21 +127,53 @@ void fill_line_matrix(std::span<const double> nodes, SplineBoundary boundary, do
     }
 }
 
-// 求一条线的第二导数 moments（长 node_count）。未知量 m_1..m_{n−2}：矩阵只依赖 nodes 与边界
-// 条件；n == 2（仅 NATURAL 可达）退化为直线、二阶导恒 0。
-void solve_line_moments(std::span<const double> nodes, SplineBoundary boundary,
-                        const double* values, double* moments, TridiagonalWorkspace& work) {
+// 单轴 ψ 无关三对角分解（dgttrf，含部分主元）：同一节点表/边界的所有线/通道/带/分量/act
+// 共享同一分解。n == 2（仅 NATURAL）无未知量 ⇒ 空分解；n == 3 未知量 1。
+void factor_direction(SplineGridFactor::Detail::DirectionFactor& factor, std::span<const double> nodes,
+                 SplineBoundary boundary) {
+    const std::size_t node_count = nodes.size();
+    const std::size_t unknown_count = node_count > 2 ? node_count - 2 : 0U;
+    factor.unknown_count = unknown_count;
+    if (unknown_count == 0U) {
+        return;
+    }
+    // 数组按 max(1, unknown_count) 分配：LAPACK 对 N=1 要求长度下限 1（DL/DU/DU2 不越界读）。
+    const std::size_t storage = std::max<std::size_t>(1U, unknown_count);
+    factor.subdiagonal.assign(storage, 0.0);
+    factor.diagonal.assign(storage, 0.0);
+    factor.superdiagonal.assign(storage, 0.0);
+    factor.second_super.assign(storage, 0.0);
+    factor.pivots.assign(storage, 0);
+    fill_line_matrix(nodes, boundary, factor.subdiagonal.data(), factor.diagonal.data(),
+                     factor.superdiagonal.data());
+    const int system_size = static_cast<int>(unknown_count);
+    int factor_status = 0;
+    dgttrf(&system_size, factor.subdiagonal.data(), factor.diagonal.data(),
+           factor.superdiagonal.data(), factor.second_super.data(), factor.pivots.data(),
+           &factor_status);
+    if (factor_status != 0) {
+        throw std::runtime_error("cubic_spline: dgttrf 分解失败（info=" +
+                                 std::to_string(factor_status) + "）");
+    }
+}
+
+// 求一条线的第二导数 moments（长 node_count）。未知量 m_1..m_{n−2}：矩阵分解只依赖 nodes 与
+// 边界条件（由 Factor 缓存提供）；本函数只装配 ψ 相关右端并回代（dgttrs）。n == 2（仅自然
+// 边界可达）退化为直线、二阶导恒 0。返回 LAPACK info（0 = 成功；非 0 由调用方决定报错/置
+// 失败位——OpenMP 并行区内不抛异常）。
+int solve_line_moments(std::span<const double> nodes, SplineBoundary boundary,
+                       const SplineGridFactor::Detail::DirectionFactor& factor, const double* values,
+                       double* moments, TridiagonalWorkspace& work) {
     const std::size_t node_count = nodes.size();
     assert(node_count >= 2 && "节点数须 ≥ 2（构造入口已校验）");
     if (node_count == 2) {
         moments[0] = 0.0;
         moments[1] = 0.0;
-        return;
+        return 0;
     }
     const std::size_t unknown_count = node_count - 2;
-    assert(work.diagonal.size() == unknown_count && "工作区须按 node_count − 2 预分配");
-    fill_line_matrix(nodes, boundary, work.subdiagonal.data(), work.diagonal.data(),
-                     work.superdiagonal.data());
+    assert(factor.unknown_count == unknown_count && "分解缓存须按同一节点表构造");
+    assert(work.rhs.size() == unknown_count && "工作区须按 node_count − 2 预分配");
     for (std::size_t row = 0; row < unknown_count; ++row) {
         const std::size_t node = row + 1;
         const double spacing_before_node = nodes[node] - nodes[node - 1];
@@ -120,12 +184,11 @@ void solve_line_moments(std::span<const double> nodes, SplineBoundary boundary,
     const int system_size = static_cast<int>(unknown_count);
     const int rhs_count = 1;
     int solve_status = 0;
-    dgtsv(&system_size, &rhs_count, work.subdiagonal.data(), work.diagonal.data(),
-          work.superdiagonal.data(), work.rhs.data(), &system_size, &solve_status);
+    dgttrs("N", &system_size, &rhs_count, factor.subdiagonal.data(), factor.diagonal.data(),
+           factor.superdiagonal.data(), factor.second_super.data(), factor.pivots.data(),
+           work.rhs.data(), &system_size, &solve_status, 1);
     if (solve_status != 0) {
-        // 节点已校验严格递增 ⇒ 奇异只可能来自数值退化；抛异常而不是静默产出垃圾系数。
-        throw std::runtime_error(
-            "cubic_spline: dgtsv 求解失败（info=" + std::to_string(solve_status) + "）");
+        return solve_status;
     }
     for (std::size_t row = 0; row < unknown_count; ++row) {
         moments[row + 1] = work.rhs[row];
@@ -133,7 +196,7 @@ void solve_line_moments(std::span<const double> nodes, SplineBoundary boundary,
     if (boundary == SplineBoundary::NATURAL) {
         moments[0] = 0.0;
         moments[node_count - 1] = 0.0;
-        return;
+        return 0;
     }
     const double spacing_zero = nodes[1] - nodes[0];
     const double spacing_one = nodes[2] - nodes[1];
@@ -144,6 +207,7 @@ void solve_line_moments(std::span<const double> nodes, SplineBoundary boundary,
     moments[node_count - 1] = ((spacing_before + spacing_last) * moments[node_count - 2] -
                                spacing_last * moments[node_count - 3]) /
                               spacing_before;
+    return 0;
 }
 
 // 由节点值 + 第二导数求节点一阶导：首 n−1 个用所在区间的左端公式，末节点用最后区间的右端
@@ -164,48 +228,76 @@ void calc_line_derivatives(std::span<const double> nodes, const double* values,
 }
 
 // 3D 数据表沿某一方向的**所有线**做节点求导：input 与 output 同形（(nx,ny,nz) C-order）。
+// 各线独立（每线写到互不相交的 output 槽、无归约）⇒ 结果与 OMP 线程数逐位无关。
 void apply_direction_derivatives(std::span<const double> nodes, SplineBoundary boundary,
+                                 const SplineGridFactor::Detail::DirectionFactor& direction_factor,
                                  std::size_t ngrid_x, std::size_t ngrid_y, std::size_t ngrid_z,
                                  int direction, std::span<const double> input,
                                  std::span<double> output) {
     const std::size_t node_count = nodes.size();
     const std::size_t stride_x = ngrid_y * ngrid_z;
-    std::vector<double> values_line(node_count, 0.0);
-    std::vector<double> derivative_line(node_count, 0.0);
-    std::vector<double> moments_line(node_count, 0.0);
-    TridiagonalWorkspace work(node_count > 2 ? node_count - 2 : 0);
-    // 一条线：input[start + k·stride] → output[start + k·stride]（k = 0..node_count−1）。
-    const auto differentiate = [&](std::size_t start, std::size_t stride) {
-        for (std::size_t node = 0; node < node_count; ++node) {
-            values_line[node] = input[start + node * stride];
-        }
-        solve_line_moments(nodes, boundary, values_line.data(), moments_line.data(), work);
-        calc_line_derivatives(nodes, values_line.data(), moments_line.data(),
-                              derivative_line.data());
-        for (std::size_t node = 0; node < node_count; ++node) {
-            output[start + node * stride] = derivative_line[node];
-        }
-    };
-    if (direction == 0) { // 沿 x：线跨 stride_x，线数 ny·nz
-        for (std::size_t index_y = 0; index_y < ngrid_y; ++index_y) {
-            for (std::size_t index_z = 0; index_z < ngrid_z; ++index_z) {
-                differentiate(index_y * ngrid_z + index_z, stride_x);
+    std::atomic<int> failure{0};
+#pragma omp parallel
+    {
+        std::vector<double> values_line(node_count, 0.0);
+        std::vector<double> derivative_line(node_count, 0.0);
+        std::vector<double> moments_line(node_count, 0.0);
+        TridiagonalWorkspace work(node_count > 2 ? node_count - 2 : 0);
+        // 一条线：input[start + k·stride] → output[start + k·stride]（k = 0..node_count−1）。
+        const auto differentiate = [&](std::size_t start, std::size_t stride) {
+            for (std::size_t node = 0; node < node_count; ++node) {
+                values_line[node] = input[start + node * stride];
+            }
+            if (solve_line_moments(nodes, boundary, direction_factor, values_line.data(),
+                                   moments_line.data(), work) != 0) {
+                failure.store(1);
+                return;
+            }
+            calc_line_derivatives(nodes, values_line.data(), moments_line.data(),
+                                  derivative_line.data());
+            for (std::size_t node = 0; node < node_count; ++node) {
+                output[start + node * stride] = derivative_line[node];
+            }
+        };
+        if (direction == 0) { // 沿 x：线跨 stride_x，线数 ny·nz
+#pragma omp for collapse(2) schedule(static)
+            for (std::int64_t index_y = 0; index_y < static_cast<std::int64_t>(ngrid_y);
+                 ++index_y) {
+                for (std::int64_t index_z = 0; index_z < static_cast<std::int64_t>(ngrid_z);
+                     ++index_z) {
+                    differentiate(static_cast<std::size_t>(index_y) * ngrid_z +
+                                      static_cast<std::size_t>(index_z),
+                                  stride_x);
+                }
+            }
+        } else if (direction == 1) { // 沿 y：线跨 nz，线数 nx·nz
+#pragma omp for collapse(2) schedule(static)
+            for (std::int64_t index_x = 0; index_x < static_cast<std::int64_t>(ngrid_x);
+                 ++index_x) {
+                for (std::int64_t index_z = 0; index_z < static_cast<std::int64_t>(ngrid_z);
+                     ++index_z) {
+                    differentiate(static_cast<std::size_t>(index_x) * stride_x +
+                                      static_cast<std::size_t>(index_z),
+                                  ngrid_z);
+                }
+            }
+        } else { // 沿 z：线连续，线数 nx·ny
+#pragma omp for collapse(2) schedule(static)
+            for (std::int64_t index_x = 0; index_x < static_cast<std::int64_t>(ngrid_x);
+                 ++index_x) {
+                for (std::int64_t index_y = 0; index_y < static_cast<std::int64_t>(ngrid_y);
+                     ++index_y) {
+                    differentiate((static_cast<std::size_t>(index_x) * ngrid_y +
+                                       static_cast<std::size_t>(index_y)) *
+                                      ngrid_z,
+                                  1U);
+                }
             }
         }
-        return;
     }
-    if (direction == 1) { // 沿 y：线跨 nz，线数 nx·nz
-        for (std::size_t index_x = 0; index_x < ngrid_x; ++index_x) {
-            for (std::size_t index_z = 0; index_z < ngrid_z; ++index_z) {
-                differentiate(index_x * stride_x + index_z, ngrid_z);
-            }
-        }
-        return;
-    }
-    for (std::size_t index_x = 0; index_x < ngrid_x; ++index_x) { // 沿 z：线连续，线数 nx·ny
-        for (std::size_t index_y = 0; index_y < ngrid_y; ++index_y) {
-            differentiate((index_x * ngrid_y + index_y) * ngrid_z, 1);
-        }
+    if (failure.load() != 0) {
+        // 节点已校验严格递增 ⇒ 奇异只可能来自数值退化；抛异常而不是静默产出垃圾系数。
+        throw std::runtime_error("cubic_spline: dgttrs 求解失败（节点退化）");
     }
 }
 
@@ -447,10 +539,15 @@ void CubicSpline1D::build(std::span<const double> nodes,
     slope_first_.assign(channel_count_, 0.0);
     slope_last_.assign(channel_count_, 0.0);
     TridiagonalWorkspace work(nodes.size() > 2 ? nodes.size() - 2 : 0);
+    SplineGridFactor::Detail::DirectionFactor factor;
+    factor_direction(factor, nodes, boundary);
     std::vector<double> moments(nodes.size(), 0.0);
     for (std::size_t channel = 0; channel < channel_count_; ++channel) {
         const std::span<const double> values = channels[channel];
-        solve_line_moments(nodes, boundary, values.data(), moments.data(), work);
+        if (solve_line_moments(nodes, boundary, factor, values.data(), moments.data(), work) !=
+            0) {
+            throw std::runtime_error("cubic_spline: dgttrs 求解失败（节点退化）");
+        }
         const std::size_t base = channel * interval_count;
         for (std::size_t interval = 0; interval < interval_count; ++interval) {
             const double spacing = nodes[interval + 1] - nodes[interval];
@@ -536,42 +633,92 @@ void CubicSpline1D::evaluate_vector_batch(std::span<const double> x_new,
     }
 }
 
+SplineGridFactor::SplineGridFactor(std::span<const double> nodes_x, std::span<const double> nodes_y,
+                                   std::span<const double> nodes_z, SplineBoundary boundary)
+    : detail_(std::make_unique<Detail>()) {
+    validate_nodes(nodes_x, boundary, "SplineGridFactor x");
+    validate_nodes(nodes_y, boundary, "SplineGridFactor y");
+    validate_nodes(nodes_z, boundary, "SplineGridFactor z");
+    detail_->nodes_x.assign(nodes_x.begin(), nodes_x.end());
+    detail_->nodes_y.assign(nodes_y.begin(), nodes_y.end());
+    detail_->nodes_z.assign(nodes_z.begin(), nodes_z.end());
+    detail_->ngrid_x = nodes_x.size();
+    detail_->ngrid_y = nodes_y.size();
+    detail_->ngrid_z = nodes_z.size();
+    detail_->boundary = boundary;
+    factor_direction(detail_->direction_x, nodes_x, boundary);
+    factor_direction(detail_->direction_y, nodes_y, boundary);
+    factor_direction(detail_->direction_z, nodes_z, boundary);
+}
+
+SplineGridFactor::~SplineGridFactor() = default;
+SplineGridFactor::SplineGridFactor(SplineGridFactor&&) noexcept = default;
+SplineGridFactor& SplineGridFactor::operator=(SplineGridFactor&&) noexcept = default;
+
+SplineBoundary SplineGridFactor::boundary() const noexcept {
+    return detail_->boundary;
+}
+
+std::size_t SplineGridFactor::ngrid_x() const noexcept {
+    return detail_->ngrid_x;
+}
+
+std::size_t SplineGridFactor::ngrid_y() const noexcept {
+    return detail_->ngrid_y;
+}
+
+std::size_t SplineGridFactor::ngrid_z() const noexcept {
+    return detail_->ngrid_z;
+}
+
 CubicSpline3D::CubicSpline3D(std::span<const double> nodes_x, std::span<const double> nodes_y,
                              std::span<const double> nodes_z, std::span<const double> values,
                              SplineBoundary boundary) {
     validate_nodes(nodes_x, boundary, "CubicSpline3D x");
     validate_nodes(nodes_y, boundary, "CubicSpline3D y");
     validate_nodes(nodes_z, boundary, "CubicSpline3D z");
-    ngrid_x_ = nodes_x.size();
-    ngrid_y_ = nodes_y.size();
-    ngrid_z_ = nodes_z.size();
+    const SplineGridFactor factor(nodes_x, nodes_y, nodes_z, boundary);
+    build(factor, values);
+}
+
+CubicSpline3D::CubicSpline3D(const SplineGridFactor& factor, std::span<const double> values) {
+    build(factor, values);
+}
+
+void CubicSpline3D::build(const SplineGridFactor& factor, std::span<const double> values) {
+    const SplineGridFactor::Detail& detail = *factor.detail_;
+    ngrid_x_ = detail.ngrid_x;
+    ngrid_y_ = detail.ngrid_y;
+    ngrid_z_ = detail.ngrid_z;
     const std::size_t total = ngrid_x_ * ngrid_y_ * ngrid_z_;
     if (values.size() != total) {
         throw std::invalid_argument("CubicSpline3D: values 长(" + std::to_string(values.size()) +
                                     ")须等于 nx·ny·nz(" + std::to_string(total) + ")");
     }
-    nodes_x_.assign(nodes_x.begin(), nodes_x.end());
-    nodes_y_.assign(nodes_y.begin(), nodes_y.end());
-    nodes_z_.assign(nodes_z.begin(), nodes_z.end());
+    nodes_x_.assign(detail.nodes_x.begin(), detail.nodes_x.end());
+    nodes_y_.assign(detail.nodes_y.begin(), detail.nodes_y.end());
+    nodes_z_.assign(detail.nodes_z.begin(), detail.nodes_z.end());
+    const SplineBoundary boundary = detail.boundary;
     for (std::vector<double>& table : tables_) {
         table.assign(total, 0.0);
     }
     std::copy(values.begin(), values.end(), tables_[0].begin());
     // 8 张 Hermite 数据表：沿各轴求一次节点导即得（混合偏导沿不同轴求导，故可交换）。
-    apply_direction_derivatives(nodes_x, boundary, ngrid_x_, ngrid_y_, ngrid_z_, 0, tables_[0],
-                                tables_[1]);
-    apply_direction_derivatives(nodes_y, boundary, ngrid_x_, ngrid_y_, ngrid_z_, 1, tables_[0],
-                                tables_[2]);
-    apply_direction_derivatives(nodes_z, boundary, ngrid_x_, ngrid_y_, ngrid_z_, 2, tables_[0],
-                                tables_[4]);
-    apply_direction_derivatives(nodes_y, boundary, ngrid_x_, ngrid_y_, ngrid_z_, 1, tables_[1],
-                                tables_[3]);
-    apply_direction_derivatives(nodes_z, boundary, ngrid_x_, ngrid_y_, ngrid_z_, 2, tables_[1],
-                                tables_[5]);
-    apply_direction_derivatives(nodes_z, boundary, ngrid_x_, ngrid_y_, ngrid_z_, 2, tables_[2],
-                                tables_[6]);
-    apply_direction_derivatives(nodes_x, boundary, ngrid_x_, ngrid_y_, ngrid_z_, 0, tables_[6],
-                                tables_[7]);
+    // 三轴分解取自 ψ 无关因子（每线只 dgttrs 回代）。
+    apply_direction_derivatives(nodes_x_, boundary, detail.direction_x, ngrid_x_, ngrid_y_, ngrid_z_, 0,
+                                tables_[0], tables_[1]);
+    apply_direction_derivatives(nodes_y_, boundary, detail.direction_y, ngrid_x_, ngrid_y_, ngrid_z_, 1,
+                                tables_[0], tables_[2]);
+    apply_direction_derivatives(nodes_z_, boundary, detail.direction_z, ngrid_x_, ngrid_y_, ngrid_z_, 2,
+                                tables_[0], tables_[4]);
+    apply_direction_derivatives(nodes_y_, boundary, detail.direction_y, ngrid_x_, ngrid_y_, ngrid_z_, 1,
+                                tables_[1], tables_[3]);
+    apply_direction_derivatives(nodes_z_, boundary, detail.direction_z, ngrid_x_, ngrid_y_, ngrid_z_, 2,
+                                tables_[1], tables_[5]);
+    apply_direction_derivatives(nodes_z_, boundary, detail.direction_z, ngrid_x_, ngrid_y_, ngrid_z_, 2,
+                                tables_[2], tables_[6]);
+    apply_direction_derivatives(nodes_x_, boundary, detail.direction_x, ngrid_x_, ngrid_y_, ngrid_z_, 0,
+                                tables_[6], tables_[7]);
 }
 
 std::span<const double> CubicSpline3D::hermite_table(std::size_t index) const {

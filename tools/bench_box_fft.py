@@ -75,7 +75,11 @@ from pathlib import Path
 
 import numpy as np
 
-from benchmark.bench_analysis import environment_info, natom_scan_analysis
+from benchmark.bench_analysis import (add_parallel_matrix_args, counter_delta, counter_snapshot,
+    effective_thread_policy, environment_info, finalize_route_entry, geometry_act_gate, json_default,
+    logical_static_collectives, meter_transport, natom_scan_analysis, omp_env, print_summary, route_entry,
+    rss_maxrss_mib, run_parallel_matrix_cli, write_results_json)
+from benchmark.refine_scan import refine_scan_analysis, run_natom_scan
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PP_DIR_DEFAULT = Path(os.path.expanduser("~/data/adm-bench-pp/nc-sr-05_pbe_stringent_upf"))
@@ -85,6 +89,8 @@ DEFAULT_NBAND, DEFAULT_REPS = 4, 5
 DEFAULT_OMP, DEFAULT_RANKS = (1, 4, 12), (1, 2, 4)
 DEFAULT_SCAN_ORDERS = ((12, 17), (16, 21), (24, 29), (32, 41), (40, 41))
 MPI_RANK_ENV = {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
+PHASE_SPLIT = {"compute": "unavailable", "collective": "unavailable",
+    "reason": "无内部 collective 计时钩子；socket RPC 总耗时不是 collective，总时间减 socket 也不是纯计算"}
 
 #: 体系表：a_bohr = 对应晶体常规晶格常数（Bohr）；cell_atoms = 正交立方胞内原子数（= 卡面原子数）；
 #: orders = 收敛到的球格点阶数（径向点数, Lebedev order）。
@@ -174,7 +180,8 @@ def load_pseudopotential(element: str, pp_dir: str, workaround: bool) -> dict:
 
     path = Path(pp_dir) / f"{element}.upf"
     raw = read_upf(path)
-    zero_node = bool(float(np.asarray(raw["mesh"]["r"], dtype=np.float64)[0]) == 0.0)
+    r_nodes = np.asarray(raw["mesh"]["r"], dtype=np.float64)
+    zero_node = bool(float(r_nodes[0]) == 0.0)
     upf, note = raw, ""
     if zero_node and workaround:
         upf = _normalize_radial_zero(raw)
@@ -182,7 +189,8 @@ def load_pseudopotential(element: str, pp_dir: str, workaround: bool) -> dict:
     elif zero_node:
         note = "raw r[0]=0 mesh: kb box beta spline divides by node r=0 -> NaN"
     return {"upf": upf, "path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-            "radial_zero_node": zero_node, "note": note}
+            "radial_zero_node": zero_node, "note": note, "mesh_r0": float(r_nodes[0]),
+            "cutoff_radius_bohr": float(max(float(b["cutoff_radius"]) for b in raw["nonlocal"]["beta"]))}
 
 
 def _server_binary(ranks: int) -> str:
@@ -211,11 +219,39 @@ def _timed_act(session: object, psi: np.ndarray, out: np.ndarray, reps: int) -> 
     return result, samples
 
 
-def _rel_err(computed: np.ndarray, reference: np.ndarray) -> float | None:
-    if not (np.all(np.isfinite(computed)) and np.all(np.isfinite(reference))):
-        return None
-    scale = float(np.max(np.abs(reference)))
-    return None if scale <= 0.0 else float(np.max(np.abs(computed - reference))) / scale
+def _measure_routes(ctx: dict, route_names: list[str], reps: int) -> dict:
+    """逐路线求表达式 act 时间（中位数/min × reps）+ 精度 + transport 窗口 + 静态 collective。"""
+    session, psi, out, counters = ctx["session"], ctx["psi"], ctx["out"], ctx.get("counters")
+    geometry, ranks = ctx["geometry"], int(ctx.get("ranks", 1))
+    results: dict[str, object] = {name: None for name in route_names}
+    for name in route_names:
+        if name not in ROUTE_SPECS:
+            results[name] = {"error": f"unknown route {name!r}"}; continue
+        try:
+            before = counter_snapshot(counters)
+            _apply_expression(session, ROUTE_SPECS[name])
+            expr_rpc = counter_delta(before, counter_snapshot(counters)) if counters is not None else None
+            before_act = counter_snapshot(counters)
+            values, samples = _timed_act(session, psi, out, reps)
+            act_rpc = counter_delta(before_act, counter_snapshot(counters)) if counters is not None else None
+            entry = route_entry(samples, values, act_rpc=act_rpc, expression_edit_rpc=expr_rpc)
+            entry["act_window_calls"] = int(reps) + 1
+            entry["geometry_act_gate"] = geometry_act_gate(name, act_rpc)
+            entry["logical_collectives"] = logical_static_collectives(name, geometry, int(geometry["nband"]), ranks)
+            results[name] = entry
+        except Exception as exc:  # 路线级失败记录而不中断其他路线
+            results[name] = {"error": f"{type(exc).__name__}: {exc}"}
+    values_by_route = {name: entry["values"] for name, entry in results.items()
+                       if isinstance(entry, dict) and "values" in entry}
+    for name in route_names:
+        entry = results[name]
+        if not isinstance(entry, dict) or "values" not in entry:
+            continue
+        reference_name = ROUTE_REFERENCE.get(name) or name
+        reference = values_by_route.get(reference_name) if ROUTE_REFERENCE.get(name) else entry["values"]
+        finalize_route_entry(entry, reference_name, reference)
+    session.edit_operator_expression("reset")
+    return results
 
 
 def _prepare_session(backend: str, element: str, ecut_ry: float, orders: tuple[int, int],
@@ -247,13 +283,20 @@ def _prepare_session(backend: str, element: str, ecut_ry: float, orders: tuple[i
         session = Session(backend="threads")  # n_threads 缺省 1；线程档只经 thread_policy env 三键
     else:
         ranks = int(spec.get("ranks", 1))
-        session = Session(backend="mpi", n_ranks=ranks, n_threads=1, env=dict(MPI_RANK_ENV), server_binary=_server_binary(ranks))
+        session = Session(backend="mpi", n_ranks=ranks, n_threads=1,
+            env=omp_env(int(spec.get("omp_threads", 1))), server_binary=_server_binary(ranks))
     timings["session_spawn"] = time.perf_counter() - spawned
+    counters = meter_transport(session._impl._process.transport) if backend == "mpi" and spec.get("meter_transport") else None
+    rpc_stages: dict[str, dict] = {}
+    setup_before = counter_snapshot(counters)
 
     def staged(label: str, action) -> None:
         start = time.perf_counter()
+        before = counter_snapshot(counters)
         action()
         timings[label] = time.perf_counter() - start
+        if counters is not None:
+            rpc_stages[label] = counter_delta(before, counter_snapshot(counters))
 
     staged("setup", lambda: session.setup(np.diag(lengths).ravel(), cutoff, np.zeros((1, 3))))
     staged("allocate", lambda: (session.allocate_eigensolve(nband, 2), session.allocate_kb(angular, natom),
@@ -280,11 +323,15 @@ def _prepare_session(backend: str, element: str, ecut_ry: float, orders: tuple[i
     staged("potential_staging", lambda: (
         calc_vh_vloc_vxc(session, rho_realspace, [upf], species_index, positions), session.potential_grid()))
     staged("init_vloc_lr_g", lambda: init_vloc_lr_g(session))
+    setup_after = counter_snapshot(counters)
     descriptor, cache = session.boxes_descriptor(), session.box_cache_descriptor()
+    descriptor_after = counter_snapshot(counters)
     spherical = descriptor.get("spherical_grid") or {}
     geometry = {
         "cell_side_bohr": float(side), "cell_lengths_bohr": [float(v) for v in lengths], "natom": natom,
+        "nband": int(nband), "ecut_ry": float(ecut_ry), "nbox": int(len(descriptor.get("grid_npt", []))),
         "rc_bohr": [float(x) for x in rc], "grid_shape": list(ngrid), "npt": npt, "ng": ng,
+        "upf_mesh_r0": float(pp["mesh_r0"]), "upf_cutoff_radius_bohr": float(pp["cutoff_radius_bohr"]),
         "kb_rank": int(session.kb_rank), "npts_box": [int(x) for x in descriptor["grid_npt"]],
         "grid_npoint": int(descriptor["grid_npoint"]), "box_refine": refine, "box_margin": float(descriptor["box_margin"]),
         "npoint_sph": int(spherical.get("npoint", 0)), "npoint_sph_total": int(spherical.get("npoint", 0)) * natom,
@@ -300,38 +347,11 @@ def _prepare_session(backend: str, element: str, ecut_ry: float, orders: tuple[i
         geometry["residency_bytes"] = int(session.residency_bytes)
     except Exception as exc:  # 诊断字段失败不拖垮测量
         geometry["residency_bytes_error"] = f"{type(exc).__name__}: {exc}"
+    rpc = None if counters is None else {"stages": rpc_stages, "setup": counter_delta(setup_before, setup_after),
+        "descriptor_probe": counter_delta(setup_after, descriptor_after)}
     return {"session": session, "psi": psi, "out": np.zeros_like(psi), "timings": timings,
-            "geometry": geometry, "orders": [int(orders[0]), int(orders[1])]}
-
-
-def _measure_routes(ctx: dict, route_names: list[str], reps: int) -> dict:
-    """逐路线求表达式 act 时间（中位数/min × reps）+ 相对参考路线的精度。"""
-    session, psi, out = ctx["session"], ctx["psi"], ctx["out"]
-    results: dict[str, object] = {name: None for name in route_names}
-    for name in route_names:
-        if name not in ROUTE_SPECS:
-            results[name] = {"error": f"unknown route {name!r}"}; continue
-        try:
-            _apply_expression(session, ROUTE_SPECS[name])
-            values, samples = _timed_act(session, psi, out, reps)
-            results[name] = {"median_ms": float(np.median(samples) * 1000.0), "min_ms": float(np.min(samples) * 1000.0),
-                "times_ms": [float(v * 1000.0) for v in samples], "finite": bool(np.all(np.isfinite(values))),
-                "values": values}
-        except Exception as exc:  # 路线级失败记录而不中断其他路线
-            results[name] = {"error": f"{type(exc).__name__}: {exc}"}
-    values_by_route = {name: entry["values"] for name, entry in results.items()
-                       if isinstance(entry, dict) and "values" in entry}
-    for name in route_names:
-        entry = results[name]
-        if not isinstance(entry, dict) or "values" not in entry:
-            continue
-        reference_name = ROUTE_REFERENCE.get(name)
-        reference = values_by_route.get(reference_name) if reference_name else entry["values"]
-        entry["reference"] = reference_name or name
-        entry["rel_err"] = None if reference is None else _rel_err(entry["values"], reference)
-        entry.pop("values", None)
-    session.edit_operator_expression("reset")
-    return results
+            "geometry": geometry, "orders": [int(orders[0]), int(orders[1])], "counters": counters,
+            "rpc": rpc, "ranks": int(spec.get("ranks", 1)) if backend == "mpi" else 1}
 
 
 def _run_case(spec: dict, backend: str, element: str, ecut_ry: float) -> dict:
@@ -342,7 +362,9 @@ def _run_case(spec: dict, backend: str, element: str, ecut_ry: float) -> dict:
         ctx = _prepare_session(backend, element, ecut_ry, orders, int(spec["nband"]), local, spec["pp_dir"])
         routes = _measure_routes(ctx, list(spec["routes"]), int(spec["reps"]))
         return {"geometry": ctx["geometry"], "setup_s": {k: float(v) for k, v in ctx["timings"].items()},
-                "orders": ctx["orders"], "routes": routes}
+                "orders": ctx["orders"], "routes": routes, "rpc": ctx.get("rpc"),
+                "thread_policy": effective_thread_policy(spec, backend, local),
+                "phase_split": PHASE_SPLIT, "rss_maxrss_mib": rss_maxrss_mib()}
     except Exception as exc:
         return {"error": f"{type(exc).__name__}: {exc}"}
     finally:
@@ -378,38 +400,11 @@ def _run_order_scan(spec: dict) -> dict:
     return output
 
 
-def _run_natom_scan(spec: dict) -> dict:
-    """natom 超胞标度扫描（逐 natom × 逐 s 建会话，测 kb 三路线时间/精度）。"""
-    backend, element = spec["backend"], spec["element"]
-    ecut, orders = float(spec["ecut"]), tuple(SYSTEM_TABLE[spec["element"]]["orders"])
-    output: dict[str, dict[str, dict]] = {}
-    for natom in [int(v) for v in spec["natoms"]]:
-        lengths, positions = supercell_geometry(element, int(natom))
-        entries: dict[str, dict] = {}; refines = [int(v) for v in spec["refines"]]
-        for refine in refines:
-            local, ctx = dict(spec, refine=refine, cell_lengths=lengths.tolist(), positions=positions.tolist()), None
-            local["threads" if backend == "threads" else "ranks"] = int(spec["level"])
-            try:
-                ctx = _prepare_session(backend, element, ecut, orders, int(spec["nband"]), local, spec["pp_dir"])
-                entries[str(refine)] = {"refine": refine, "geometry": ctx["geometry"], "orders": ctx["orders"],
-                    "setup_s": {k: float(v) for k, v in ctx["timings"].items()},
-                    "routes": _measure_routes(ctx, list(spec["routes"]), int(spec["reps"]))}
-            except Exception as exc:
-                entries[str(refine)] = {"refine": refine, "error": f"{type(exc).__name__}: {exc}"}
-            finally:
-                if ctx is not None:
-                    with contextlib.suppress(Exception):
-                        ctx["session"].close()
-        output[str(natom)] = entries
-    return output
-
-
-def _json_default(value: object) -> object:
-    if isinstance(value, (np.floating, np.integer)):
-        return value.item()
-    if isinstance(value, np.ndarray):
-        return value.tolist()
-    raise TypeError(f"not JSON serializable: {type(value).__name__}")
+def _run_natom_scan(spec: dict) -> tuple[dict, dict]:
+    """natom 超胞标度扫描（逐 natom × 逐 s 建会话；内存预检/墙钟门在 refine_scan）。"""
+    return run_natom_scan(spec, {"prepare_session": _prepare_session, "measure_routes": _measure_routes,
+                                 "supercell": supercell_geometry, "system_table": SYSTEM_TABLE,
+                                 "thread_policy": effective_thread_policy})
 
 
 def _worker_main() -> int:
@@ -420,7 +415,9 @@ def _worker_main() -> int:
         if mode == "order_scan":
             payload: dict[str, object] = {"mode": mode, "results": _run_order_scan(spec)}
         elif mode == "natom_scan":
-            payload = {"mode": mode, "backend": spec["backend"], "level": spec["level"], "results": _run_natom_scan(spec)}
+            scan_results, preflight = _run_natom_scan(spec)
+            payload = {"mode": mode, "backend": spec["backend"], "level": spec["level"],
+                       "results": scan_results, "preflight": preflight}
         elif mode == "ion_chain":
             from benchmark.ion_chain import run_ion_chain
             helpers = {"prepare_session": _prepare_session, "measure_routes": _measure_routes,
@@ -442,17 +439,17 @@ def _worker_main() -> int:
     except Exception as exc:  # pragma: no cover - 顶层防御
         payload = {"mode": mode, "error": f"{type(exc).__name__}: {exc}"}
     print(OUT_MARKER)
-    print(json.dumps(payload, allow_nan=False, default=_json_default))
+    print(json.dumps(payload, allow_nan=False, default=json_default))
     return 0
 
 
-def _spawn_worker(spec: dict, env_overrides: dict[str, str] | None = None) -> dict:
+def _spawn_worker(spec: dict, env_overrides: dict[str, str] | None = None, timeout: float = 7200.0) -> dict:
     """spawn 子进程 worker（线程配额经 env 注入）；解析 stdout JSON，失败回错误 dict。"""
     env = dict(os.environ)
     env.update(env_overrides or {})
     try:
         proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--worker"], input=json.dumps(spec),
-                              capture_output=True, text=True, env=env, cwd=str(REPO_ROOT), timeout=7200, check=False)
+                              capture_output=True, text=True, env=env, cwd=str(REPO_ROOT), timeout=timeout, check=False)
     except Exception as exc:
         return {"error": f"worker spawn failed: {type(exc).__name__}: {exc}"}
     index = proc.stdout.find(OUT_MARKER)
@@ -479,31 +476,6 @@ def _mpi_ready() -> str | None:
     return "server 动态库不可解析（须 module load adm / 依赖环境）" if "not found" in listing.stdout else None
 
 
-def _print_summary(results: dict) -> None:
-    """把收集结果打成一览（人眼可读；完整数据在 JSON）。"""
-    for track in ("threads", "mpi"):
-        for level_name, level_data in (results.get(track) or {}).items():
-            if not isinstance(level_data, dict) or "error" in level_data:
-                print(f"== {track} {level_name}: {level_data.get('error') if isinstance(level_data, dict) else level_data}")
-                continue
-            for element, by_ecut in level_data.get("cases", {}).items():
-                for ecut, case in by_ecut.items():
-                    if "error" in case:
-                        print(f"== {track} {level_name} {element} {ecut}Ry ERROR {case['error']}")
-                        continue
-                    parts = []
-                    for name, entry in case["routes"].items():
-                        if "error" in entry:
-                            parts.append(f"{name}=ERROR")
-                        elif not entry.get("finite", True):
-                            parts.append(f"{name}=NaN({entry.get('median_ms', 0.0):.2f}ms)")
-                        else:
-                            err = entry.get("rel_err")
-                            parts.append(f"{name}={entry['median_ms']:.3f}ms/"
-                                         + ("ref" if err == 0.0 else (f"{err:.2e}" if err is not None else "?")))
-                    print(f"-- {track} {level_name} {element} {ecut}Ry ng={case['geometry']['ng']} npt={case['geometry']['npt']} | " + "  ".join(parts))
-
-
 def _parse_scan_orders(text: str) -> list[list[int]]:
     return [[int(v) for v in item.split(",")] for item in text.split(";") if item.strip()]
 
@@ -522,12 +494,22 @@ def main() -> int:
     parser.add_argument("--natom-scan", action="store_true", help="run supercell natom scaling scan"); parser.add_argument("--natom-element", default="Fe")
     parser.add_argument("--natom-ecut", type=float, default=60.0)
     parser.add_argument("--natoms", default="2,8,32,64"); parser.add_argument("--natom-refines", default="1,2")
-    parser.add_argument("--natom-routes", default="kb_reciprocal,kb_box_uniform,kb_box_spherical"); parser.add_argument("--out", default="")
+    parser.add_argument("--natom-routes", default="kb_reciprocal,kb_box_uniform,kb_box_spherical")
+    parser.add_argument("--natom-wall-budget", type=float, default=900.0)
+    parser.add_argument("--natom-memory-preflight", action="store_true")
+    parser.add_argument("--natom-max-total-gib", type=float, default=8.0,
+                        help="natom-scan preflight total logical memory budget (GiB, default 8)")
+    parser.add_argument("--natom-max-per-rank-gib", type=float, default=2.0,
+                        help="natom-scan preflight per-rank logical memory budget (GiB, default 2)")
+    parser.add_argument("--natom-rss-stop-mib", type=float, default=16384.0,
+                        help="stop remaining natom-scan cases when worker ru_maxrss exceeds (MiB, default 16384)")
+    parser.add_argument("--out", default="")
     parser.add_argument("--ion-chain", action="store_true", help="run multi-ion-step chain benchmark")
     parser.add_argument("--ion-steps", type=int, default=3); parser.add_argument("--ion-shift", default="0.25,0.1,-0.05")
     parser.add_argument("--ion-routes", default="kb_reciprocal,kb_box_uniform,kb_box_spherical,vloc_reciprocal,vloc_sr_lr,full_h_default,full_h_box")
     parser.add_argument("--act-caliber", action="store_true", help="dual caliber: explicit psi/out vs resident wfc/result")
     parser.add_argument("--caliber-routes", default="kb_reciprocal,kb_box_uniform,kb_box_spherical,vloc_reciprocal,vloc_sr_lr,full_h_default,full_h_box")
+    add_parallel_matrix_args(parser)
     args = parser.parse_args()
     if args.worker:
         return _worker_main()
@@ -543,7 +525,17 @@ def main() -> int:
               "orders": {el: list(SYSTEM_TABLE[el]["orders"]) for el in systems}, "threads_session_n_threads": 1,
               "mpi_rank_threads": 1, "mpi_server_binary": "build-server (parallel, mpirun -n P)"}
     results: dict[str, object] = {"environment": environment_info(systems, args.pp_dir, REPO_ROOT), "config": config,
-        "threads": {}, "mpi": {}, "natom_scan": {"threads": {}, "mpi": {}}, "natom_scan_analysis": {}, "ion_chain": {}, "act_caliber": {}}
+        "threads": {}, "mpi": {}, "natom_scan": {"threads": {}, "mpi": {}}, "natom_scan_analysis": {},
+        "refine_scan_analysis": {}, "ion_chain": {}, "act_caliber": {}}
+    if args.parallel_matrix:
+        run_parallel_matrix_cli(args, results, {"spawn": _spawn_worker, "mpi_ready": _mpi_ready,
+            "supercell": supercell_geometry, "route_reference": ROUTE_REFERENCE,
+            "write_out": lambda: write_results_json(args.out, results, json_default),
+            "pp_meta": lambda el, d, w: {k: v for k, v in load_pseudopotential(el, d, w).items() if k != "upf"}})
+        if args.out:
+            results["parallel_matrix"]["out_path"] = str(Path(args.out).expanduser())
+            write_results_json(args.out, results, json_default)
+        return 0
     if args.order_scan:
         scan_spec = {**base_spec, "mode": "order_scan", "scan_orders": _parse_scan_orders(args.scan_orders),
                      "scan_threads": 1, "scan_reps": 1}
@@ -565,7 +557,12 @@ def main() -> int:
         natom_spec = {"mode": "natom_scan", "element": args.natom_element, "ecut": float(args.natom_ecut),
                       "nband": int(args.nband), "reps": int(args.reps), "routes": split(args.natom_routes),
                       "pp_dir": args.pp_dir, "workaround": bool(args.radial_node_zero_workaround),
-                      "natoms": [int(v) for v in split(args.natoms)], "refines": [int(v) for v in split(args.natom_refines)]}
+                      "natoms": [int(v) for v in split(args.natoms)], "refines": [int(v) for v in split(args.natom_refines)],
+                      "wall_budget_s": float(args.natom_wall_budget),
+                      "memory_preflight": bool(args.natom_memory_preflight),
+                      "max_total_bytes": int(args.natom_max_total_gib * 2**30),
+                      "max_per_rank_bytes": int(args.natom_max_per_rank_gib * 2**30),
+                      "rss_stop_mib": float(args.natom_rss_stop_mib)}
         for track, levels in (("threads", omp_levels), ("mpi", rank_levels)):
             if track not in tracks:
                 continue
@@ -579,9 +576,14 @@ def main() -> int:
                        if track == "threads" else dict(MPI_RANK_ENV, ADM_THREAD_BUDGET="12"))
                 results["natom_scan"][track][key] = _spawn_worker({**natom_spec, "backend": track, "level": level}, env)
         results["natom_scan_analysis"] = natom_scan_analysis(results["natom_scan"])
+        results["refine_scan_analysis"] = refine_scan_analysis(results["natom_scan"])
         for key, block in results["natom_scan_analysis"].items():
             for label, entry in block.items():
                 print(f"-- natom {key} {label} slope={entry['slope']} crossing={entry['crossing_vs_kb_reciprocal']}")
+        for key, block in results["refine_scan_analysis"]["tracks"].items():
+            for label, entry in block["parity"].items():
+                print(f"-- refine {key} {label} s_parity={entry['s_parity']} "
+                      f"best_s={entry['best_s']} best_rel_err={entry['best_rel_err']:.3e}")
     if args.ion_chain:
         ion_spec = {"mode": "ion_chain", "backend": "threads", "systems": systems, "ecuts": ecuts,
                     "nband": int(args.nband), "reps": int(args.reps), "routes": split(args.ion_routes),
@@ -604,10 +606,10 @@ def main() -> int:
         for level in omp_levels:
             key = {"OMP_NUM_THREADS": str(level), "OPENBLAS_NUM_THREADS": str(level), "MKL_NUM_THREADS": str(level)}
             results["act_caliber"][f"omp_{level}"] = _spawn_worker({**cal_spec, "level": level}, key)
-    _print_summary(results)
+    print_summary(results)
     if args.out:
         out_path = Path(args.out).expanduser(); out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(results, indent=1, allow_nan=False, default=_json_default))
+        out_path.write_text(json.dumps(results, indent=1, allow_nan=False, default=json_default))
         print(f"\nJSON written to {out_path}")
     return 0
 

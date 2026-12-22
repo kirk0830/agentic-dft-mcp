@@ -97,6 +97,7 @@ def problem(
     cache: bool = True,
     kb: bool = False,
     lr: bool = True,
+    eta: float = ETA,
 ) -> SimpleNamespace:
     """setup 链：boxes + pwproj + vloc_g push + init_box_cache (+ init_vloc_lr_g)。"""
     session = Session()
@@ -131,7 +132,7 @@ def problem(
         blocks, offsets = kb_c_block_layout(session)
     init_pwproj_tables(session, [bag])
     declarations = {} if refine is None else {"box_refine_by_species": np.array([refine])}
-    session.allocate_boxes(np.array([RC]), eta=ETA, **declarations)
+    session.allocate_boxes(np.array([RC]), eta=eta, **declarations)
     if cache:
         init_box_cache(session, [bag])
     session.push_vloc_g(vloc_g_c(session, [bag], POSITIONS, np.zeros(1, dtype=np.int32)))
@@ -199,6 +200,7 @@ def index_map(session: Session, refine: int) -> np.ndarray:
 def vsr_oracle(
     session: Session, bags: list[dict], rc: np.ndarray, positions: np.ndarray,
     species_index: np.ndarray, psi: np.ndarray, shape: tuple[int, int, int], rows: np.ndarray,
+    *, eta: float = ETA,
 ) -> np.ndarray:
     """新路独立 oracle：盒点 v_sr（Python S1 样条）× ψ(r) → scatter-add → ``fft_grid_to_g``。"""
     nband = int(psi.shape[0])
@@ -214,7 +216,7 @@ def vsr_oracle(
     parts: list[np.ndarray] = []
     for box in range(origin.shape[0]):
         kappa = int(species_index[box])
-        spline, _nodes = vsr_spline(bags[kappa], float(rc[kappa]), ETA)
+        spline, _nodes = vsr_spline(bags[kappa], float(rc[kappa]), eta)
         axes = [
             origin[box, axis] + np.arange(int(shapes[box, axis])) * spacing[box, axis]
             - positions[box, axis]

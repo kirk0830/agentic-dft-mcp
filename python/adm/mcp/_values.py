@@ -191,16 +191,21 @@ def array_payload(values: object) -> np.ndarray:
 def bridge_to_layout(values: object, spec: object, session: object) -> np.ndarray:
     """caller-owned C-order 全网格 → 该场**驻留布局行序**（只对 npt 形状；其余原样）。
 
-    驻留视图是 C++ slab/FFT 行序（``adm.mcp._fields`` 的 ``layout`` 字段），而会话槽存的是
+    方向合同（ADR-0076 D1）：实空间驻留槽是 C++ density slab，C-order→slab 写向 =
+    ``scatter_rows(C_order, density_rows, npt)``；倒空间驻留行序是「行 j → C-order 下标
+    ``density_g_rows[j]``」，C-order→行序写向 = ``gather_rows(C_order, density_g_rows)``。两表
+    索引方向相反（``density_rows`` 是 C-order 行→slab 偏移），不可互换。会话槽存的是
     ``adm.session`` 归约原语口径的 C-order 全网格；``push_field`` 收会话槽句柄时必须过这一道桥，
     否则数值会静默错序（非立方网格立刻错，立方网格看起来像"某个别处的 bug"）。
     """
-    from adm.session import density_g_rows, density_rows, gather_rows
+    from adm.session import density_g_rows, density_rows, gather_rows, scatter_rows
 
     if spec.shape not in (NPT, NPT3):
         return np.asarray(values)
-    rows = density_rows(session) if spec.space == SPACE_REAL else density_g_rows(session)
-    return np.asarray(gather_rows(np.asarray(values), rows))
+    if spec.space == SPACE_REAL:
+        rows = density_rows(session)
+        return np.asarray(scatter_rows(np.asarray(values), rows, int(np.asarray(rows).size)))
+    return np.asarray(gather_rows(np.asarray(values), density_g_rows(session)))
 
 
 def resolve_array(

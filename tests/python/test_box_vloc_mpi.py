@@ -35,6 +35,7 @@ from adm.io import read_upf  # noqa: E402
 from adm.session import (  # noqa: E402
     Session,
     density_g_rows,
+    init_box_cache,
     init_gplusk_ekin_kb,
     scatter_rows,
     set_positions_charges,
@@ -469,3 +470,123 @@ def test_mpi_box_act_psinkr_ambiguous_band_falls_back(ranks: int) -> None:
         assert _psinkr_count(session, 0, 0, version) == 2, ranks
         diff = float(np.linalg.norm(kb_out - kb_ref)) / max(float(np.linalg.norm(kb_ref)), 1e-30)
         assert diff <= CROSS_REL_TOL, (ranks, diff)
+
+
+# ---- wave-23/C11：vloc_sr 局部容量复用回归（same-P 重复 / 空 owned / s=1,2 / 对齐与非对齐 / 守卫）
+
+
+@pytest.mark.parametrize("refine", [None, 2])
+@pytest.mark.parametrize("ranks", [1, 2, 4])
+def test_mpi_vloc_sr_same_ranks_repeat_bitwise(ranks: int, refine: int | None) -> None:
+    """同一 rank 数重复建立会话，vloc_sr 表达式 act 逐位可复现（s=1 与 s=2）。"""
+    upf = read_upf(UPF_PATH)
+    psi = _psi(27)
+    outcomes: list[np.ndarray] = []
+    for _repeat in range(2):
+        with _mpi_session(ranks) as session:
+            _setup(session, upf, refine)
+            _only_box_expression(session, "vloc_sr_box", "vloc_sr", "box_uniform")
+            outcome = _act(session, psi)
+            assert np.all(np.isfinite(outcome))
+            assert float(np.linalg.norm(outcome)) > 0.0
+            outcomes.append(outcome)
+    assert np.array_equal(outcomes[0], outcomes[1]), (ranks, refine)
+
+
+@pytest.mark.parametrize("ranks", [2, 4])
+def test_mpi_vloc_sr_empty_owned_rank_matches_serial(ranks: int) -> None:
+    """nbox < P（本 fixture nbox=1）⇒ 空 owned 区间 rank 仍与 P=1 逐位相等。"""
+    upf = read_upf(UPF_PATH)
+    psi = _psi(27)
+    with _mpi_session(ranks) as session:
+        _setup(session, upf)
+        descriptor = session.box_rank_descriptor()
+        assert int(descriptor["nbox"]) == 1
+        ranges = [tuple(int(v) for v in row) for row in descriptor["owned_ranges"]]
+        assert any(begin == stop for begin, stop in ranges), (ranks, ranges)
+        _only_box_expression(session, "vloc_sr_box", "vloc_sr", "box_uniform")
+        outcome = _act(session, psi)
+        assert np.all(np.isfinite(outcome))
+    with _mpi_session(1) as serial_session:
+        _setup(serial_session, upf)
+        _only_box_expression(serial_session, "vloc_sr_box", "vloc_sr", "box_uniform")
+        serial = _act(serial_session, psi)
+    assert np.array_equal(outcome, serial), ranks
+
+
+@pytest.mark.parametrize("ranks", [1, 2])
+def test_mpi_vloc_sr_aligned_and_unaligned_paths(ranks: int) -> None:
+    """节点对齐走 gather，非节点（origin 平移）走 upload；两路均与 threads ≤1e-12。"""
+    upf = read_upf(UPF_PATH)
+    psi = _psi(27)
+    with _threads_session() as session:
+        _setup(session, upf)
+        assert session.box_cache_descriptor()["stencil_grid_node_aligned"] is True
+        _only_box_expression(session, "vloc_sr_box", "vloc_sr", "box_uniform")
+        reference_aligned = _act(session, psi)
+    with _mpi_session(ranks) as session:
+        _setup(session, upf)
+        assert session.box_cache_descriptor()["stencil_grid_node_aligned"] is True
+        _only_box_expression(session, "vloc_sr_box", "vloc_sr", "box_uniform")
+        outcome_aligned = _act(session, psi)
+    diff_aligned = float(np.linalg.norm(outcome_aligned - reference_aligned)) / float(
+        np.linalg.norm(reference_aligned)
+    )
+    assert diff_aligned <= CROSS_REL_TOL, (ranks, "aligned", diff_aligned)
+
+    with _threads_session() as session:
+        _setup(session, upf)
+        session.push_box_grid_origin(np.asarray(session.box_grid_origin()) + 0.13)
+        init_box_cache(session, [upf])
+        assert session.box_cache_descriptor()["stencil_grid_node_aligned"] is False
+        _only_box_expression(session, "vloc_sr_box", "vloc_sr", "box_uniform")
+        reference_unaligned = _act(session, psi)
+    with _mpi_session(ranks) as session:
+        _setup(session, upf)
+        session.push_box_grid_origin(np.asarray(session.box_grid_origin()) + 0.13)
+        init_box_cache(session, [upf])
+        assert session.box_cache_descriptor()["stencil_grid_node_aligned"] is False
+        _only_box_expression(session, "vloc_sr_box", "vloc_sr", "box_uniform")
+        outcome_unaligned = _act(session, psi)
+    assert np.all(np.isfinite(outcome_unaligned))
+    diff_unaligned = float(np.linalg.norm(outcome_unaligned - reference_unaligned)) / float(
+        np.linalg.norm(reference_unaligned)
+    )
+    assert diff_unaligned <= CROSS_REL_TOL, (ranks, "unaligned", diff_unaligned)
+
+
+@pytest.mark.parametrize("ranks", [1, 2])
+def test_mpi_vloc_sr_requires_box_cache_guard(ranks: int) -> None:
+    """缺 PREPARE_BOX_CACHE 的 setup 链：BOX_VLOC_SR 显式 0x0100 拒绝，连接仍可用。"""
+    from adm.rpc import ops
+
+    upf = read_upf(UPF_PATH)
+    with _mpi_session(ranks) as session:
+        angular = np.array([0, 1], dtype=np.int32)
+        mesh_size = int(np.asarray(upf["mesh"]["r"]).size)
+        session.setup((np.eye(3) * LATTICE).ravel(), CUTOFF, np.zeros((1, 3)))
+        session.allocate_eigensolve(2, 2)
+        session.allocate_kb(angular, 1)
+        session.allocate_potential()
+        session.allocate_forces(
+            1, [angular], [mesh_size], np.array([0], dtype=np.uint8),
+            np.zeros(1, dtype=np.int32), 4.0,
+        )
+        init_gplusk_ekin_kb(
+            session, [upf], np.zeros(1, dtype=np.int32), POSITIONS, np.zeros((1, 3))
+        )
+        set_positions_charges(session, POSITIONS, np.array([4.0]))
+        session.allocate_boxes(
+            np.array([RC]),
+            eta=15.0,
+            spherical_radial_order=SPHERICAL_RADIAL,
+            spherical_angular_order=SPHERICAL_ANGULAR,
+        )
+        session.init_box_rank_plan()
+        impl = session._impl
+        ng = int(session.wave_count(0))
+        operand = np.ascontiguousarray(impl._wave_operand(0, np.zeros((1, ng), np.complex128)))
+        status, reply, message = impl._call(ops.OP_BOX_VLOC_SR, [0, operand])
+        assert status == 0x0100, (ranks, hex(status), message)
+        assert reply == []
+        assert int(session.nk) == 1

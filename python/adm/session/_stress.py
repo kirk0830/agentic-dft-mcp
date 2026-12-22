@@ -51,7 +51,7 @@ from adm.scf.stress_analytic import (
     ewald_reference,
 )
 
-from ._layout import density_g_rows, density_rows, mesh_point_count, scatter_rows
+from ._layout import density_g_rows, density_rows, gather_rows
 
 __all__ = [
     "allocate_stress",
@@ -500,15 +500,16 @@ def _fill_ewald_staging(session, ewald: dict) -> tuple[int, int]:
 def _vxc_in_g(session, rho_core_grid) -> np.ndarray:
     """纯 ``v_xc(G)``（密度行序）：``ρ_total = ρ_val + ρ_core`` 的 PZ 势一次 FFT（NLCC 自变量）。
 
-    两条加数都必须是 **C-order 全网格**：``rho_grid()`` 是 density 布局行序，用
-    :func:`~adm.session._layout.scatter_rows` 铺回 C-order（``gather_rows`` 的方向相反，
-    只在行映射恰为对合时数值相同——非立方网格会错位）；``rho_core_grid`` 由调用方按 C-order 给。
+    两条加数都必须是 **C-order 全网格**：``rho_grid()`` 是 density slab 布局行序，用
+    :func:`~adm.session._layout.gather_rows` 读成 C-order（``scatter_rows`` 是 C-order→slab 写向，
+    只在行映射恰为对合〔立方格〕时数值相同——非立方网格会错位）；``rho_core_grid`` 由调用方按
+    C-order 给。
     """
     session = _backend(session)
     real_rows = density_rows(session)
-    total = scatter_rows(
-        np.asarray(session.rho_grid()), real_rows, mesh_point_count(session)
-    ) + np.asarray(rho_core_grid, dtype=np.float64)
+    total = gather_rows(np.asarray(session.rho_grid()), real_rows) + np.asarray(
+        rho_core_grid, dtype=np.float64
+    )
     _, vxc_grid = calc_exc_vxc_lda_pz(total)
     shape = (int(session.ngrid_x), int(session.ngrid_y), int(session.ngrid_z))
     spectrum = np.asarray(fft_grid_to_g(vxc_grid, shape), dtype=np.complex128)
