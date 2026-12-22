@@ -1,8 +1,8 @@
 """psinkr —— 会话驻留**惰性**块：当前 ``(ik, iband)`` 的实空间 ψ（wave-22/B2b，ADR-0064 D6.4）。
 
 **一句话**：``psinkr`` 是**会话级驻留块**（owner = session/驻留侧；threads ``CpuCalculationContext``
-槽 / MPI server 同 context；GPU declare-unsupported），**不是算符管理的内存**（用户架构纠正：
-算符禁自管其生命周期）。块内容 = 当前 ``(ik, iband)`` 的实空间波函数，从驻留 ``wfc(ik)[iband]``
+槽 / MPI server 同 context / GPU device 惰性块见 ``_gpu/psinkr.py``〔wave-26/N2〕），**不是算符
+管理的内存**（用户架构纠正：算符禁自管其生命周期）。块内容 = 当前 ``(ik, iband)`` 的实空间波函数，从驻留 ``wfc(ik)[iband]``
 **惰性 iFFT**（首个消费方 ``ensure_psinkr`` 触发），逐 ``(n,k,version)`` 刷新——它是 S3 类
 **唯一随 SCF 变化**的驻留对象（ADR-0056 §11 第 3 条），刷新语义与固定基础设施（S1/S2）严格
 区分。
@@ -72,11 +72,11 @@ def _track(owner: object) -> str:
     return str(getattr(owner, "backend", ""))
 
 
-def _unsupported_gpu() -> NotImplementedError:
-    return NotImplementedError(
-        "GPU 轨 psinkr 惰性块 declare-unsupported（ADR-0062 K3 / ADR-0060 D11：CuPy 后置）："
-        "ensure_psinkr / psinkr 访问器只服务 threads / mpi 轨"
-    )
+def _gpu_impl():
+    """GPU 轨 psinkr device 惰性块模块（延迟导入：threads/mpi 轨不碰 cuFFT 路径）。"""
+    from ._gpu import psinkr as gpu_psinkr  # noqa: PLC0415
+
+    return gpu_psinkr
 
 
 def _versions(owner: object) -> dict:
@@ -148,6 +148,8 @@ def _psinkr_ready(owner: object) -> bool:
 
 def _psinkr_valid(owner: object) -> bool:
     """块**有效**（已 ensure 且驻留就绪且标签的 wfc_version 与当前一致；跨轨同口径）。"""
+    if _track(owner) == "gpu":
+        return bool(_gpu_impl().psinkr_valid(owner))
     state = _state(owner)
     if state is None or not _psinkr_ready(owner):
         return False
@@ -167,21 +169,24 @@ def ensure_psinkr(session: object, ik: int, iband: int) -> NDArray[np.complex128
     """首个消费方触发：确保当前 ``(ik, iband)`` 的 psinkr 块最新（惰性 iFFT；同标签零 iFFT）。
 
     Returns 该块的实空间 ψ（density slab 布局一维 ``complex128``，长 ``npt``；threads = 零拷贝
-    驻留视图 / mpi = ``FETCH_FIELD`` 归并快照）。数值 = Σ_G ψ_G exp(iG·r)（**不除 √volume**）。
+    驻留视图 / mpi = ``FETCH_FIELD`` 归并快照 / gpu = device 惰性块 host 快照〔C-order 展平〕）。
+    数值 = Σ_G ψ_G exp(iG·r)（**不除 √volume**）。
     标签 ``(ik, iband, wfc_version)`` 相同且就绪 ⇒ **零 iFFT**（计数不变）；
     否则重算（换带/换 k / wfc_version 变 / 显式 invalidate / accept_wfc 后）。
 
     Raises
-        NotImplementedError: GPU 轨（declare-unsupported）或未知 backend。
+        NotImplementedError: 未知 backend。
         RuntimeError: 缺 eigensolve 组（未 ``allocate_eigensolve``）或 threads 会话缺 context。
         ValueError: ``ik`` / ``iband`` 越界。
     """
     owner = _owner(session)
     track = _track(owner)
     if track == "gpu":
-        raise _unsupported_gpu()
+        return _gpu_impl().ensure_psinkr(owner, ik, iband)
     if track not in ("threads", "mpi"):
-        raise NotImplementedError(f"ensure_psinkr 不支持的 backend {track!r}（只 threads / mpi）")
+        raise NotImplementedError(
+            f"ensure_psinkr 不支持的 backend {track!r}（只 threads / mpi / gpu）"
+        )
     point = int(ik)
     band = int(iband)
     if not bool(getattr(owner, "eigensolve_ready", False)):
@@ -224,7 +229,7 @@ def psinkr_descriptor(session: object) -> dict[str, object]:
     """psinkr 块描述符（小块元数据；不触发 recompute）：标签 + 网格 + 字节 + iFFT 计数。"""
     owner = _owner(session)
     if _track(owner) == "gpu":
-        raise _unsupported_gpu()
+        return _gpu_impl().psinkr_descriptor(owner)
     state = _state(owner) or {}
     shape = [
         int(getattr(owner, "ngrid_x", 0) or 0),
@@ -260,7 +265,7 @@ def require_psinkr(session: object) -> dict[str, object]:
     owner = _owner(session)
     track = _track(owner)
     if track == "gpu":
-        raise _unsupported_gpu()
+        return _gpu_impl().require_psinkr(owner)
     if not bool(getattr(owner, "eigensolve_ready", False)):
         raise RuntimeError("psinkr 需要 eigensolve 组：先 setup + allocate_eigensolve")
     state = _state(owner)
@@ -288,7 +293,7 @@ def read_psinkr(session: object) -> NDArray[np.complex128]:
     owner = _owner(session)
     track = _track(owner)
     if track == "gpu":
-        raise _unsupported_gpu()
+        return _gpu_impl().read_psinkr(owner)
     if not bool(getattr(owner, "eigensolve_ready", False)):
         raise RuntimeError("psinkr 需要 eigensolve 组：先 setup + allocate_eigensolve")
     state = _state(owner)
@@ -314,8 +319,10 @@ def push_psinkr(session: object, values: object) -> NDArray[np.complex128]:
     块标签不变（下次同标签 ``ensure_psinkr`` 不重算，写回内容保留）；长度须等于 ``npt`` 且按
     density slab 布局（先 ``ensure_psinkr`` 取基线时的同一布局）。
     """
-    require_psinkr(session)
     owner = _owner(session)
+    if _track(owner) == "gpu":
+        return _gpu_impl().push_psinkr(owner, values)
+    require_psinkr(session)
     array = np.asarray(values, dtype=np.complex128).reshape(-1)
     if _track(owner) == "threads":
         context = getattr(owner, "_context", None)
@@ -344,10 +351,10 @@ def invalidate_psinkr(session: object, ik: int | None = None) -> None:
     owner = _owner(session)
     track = _track(owner)
     if track == "gpu":
-        raise _unsupported_gpu()
+        return _gpu_impl().invalidate_psinkr(owner, ik)
     if track not in ("threads", "mpi"):
         raise NotImplementedError(
-            f"invalidate_psinkr 不支持的 backend {track!r}（只 threads / mpi）"
+            f"invalidate_psinkr 不支持的 backend {track!r}（只 threads / mpi / gpu）"
         )
     versions = _versions(owner)
     if ik is None:

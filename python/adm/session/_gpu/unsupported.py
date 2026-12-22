@@ -33,9 +33,13 @@ GPU 支委托 ``_gpu/box_fft.py`` 消费 G3 cuFFT plan 缓存），故本 mixin 
 ``_gpu/box_vloc_act.py``。〕
 
 〔wave-25/G6c：``kb`` 小盒 act 的 GPU 支已实装（``_expression_box`` gpu 支 →
-``_gpu/box_kb_act.py``，消费 G7 求积/上球点核）；**psinkr 桩仍保留**——GPU kb act 的 s=1
+``_gpu/box_kb_act.py``，消费 G7 求积/上球点核）；psinkr 桩当时保留——GPU kb act 的 s=1
 命中路改用 G4 ``_grid_field(refine=1)``（每 act 一次 cuFFT ifft，沿 G6a ``vloc_sr`` 先例替代
-psinkr 惰性块），psinkr GPU 化登记后续优化。〕
+psinkr 惰性块）。〕
+
+〔wave-26/N2：B2b ``psinkr`` 6 个桩已解除——GPU device 惰性块（owner=GPU workspace，
+wfc_version 键控）实装于 ``_gpu/psinkr.py``（``PsinkrOps`` mixin 提供访问器），G6c kb act
+s=1 命中路消费缓存（同 wfc_version 零 iFFT）；故本 mixin 不再覆盖 psinkr 6 名。〕
 """
 
 from __future__ import annotations
@@ -53,37 +57,9 @@ class UnsupportedWave22Ops(VlocLrOps):
     """wave-22 threads 公开原语的 GPU declare-unsupported 同形桩 mixin。
 
     ``vloc_lr_g`` 家族（:class:`adm.session._vloc_lr.VlocLrOps`）已 device 化（wave-25/G6a），
-    由基类提供唯一实现；本类只余 psinkr（G6c 后仍保留：GPU kb act 用 cuFFT 替命中路）与
-    box→rank（GPU 退休）桩。
+    由基类提供唯一实现；psinkr 惰性块已 device 化（wave-26/N2，:class:`_gpu.psinkr.PsinkrOps`）；
+    本类只余 box→rank（GPU 退休）桩。
     """
-
-    # ---- B2b psinkr ---------------------------------------------------------------
-    @property
-    def psinkr_ready(self) -> bool:
-        """sin(K·r) 表就绪位（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError("GPU 轨 declare-unsupported：psinkr_ready（wave-22/B2b）")
-
-    def ensure_psinkr(self, ik: int, iband: int) -> NDArray[np.complex128]:
-        """按需构建 psinkr（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError("GPU 轨 declare-unsupported：ensure_psinkr（wave-22/B2b）")
-
-    def psinkr_descriptor(self) -> dict[str, object]:
-        """psinkr 描述符（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError(
-            "GPU 轨 declare-unsupported：psinkr_descriptor（wave-22/B2b）"
-        )
-
-    def invalidate_psinkr(self, ik: int | None = None) -> None:
-        """作废 psinkr（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError("GPU 轨 declare-unsupported：invalidate_psinkr（wave-22/B2b）")
-
-    def psinkr(self) -> NDArray[np.complex128]:
-        """psinkr 读视图（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError("GPU 轨 declare-unsupported：psinkr（wave-22/B2b）")
-
-    def push_psinkr(self, values: object) -> NDArray[np.complex128]:
-        """写 psinkr（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError("GPU 轨 declare-unsupported：push_psinkr（wave-22/B2b）")
 
     # ---- B6a-1a 盒→rank 划分计划（_box_rank） ---------------------------------------
     @property

@@ -19,10 +19,11 @@ G1/G2 格点权 device 视图、band-chunk）→ 描述符预计算 ``kb_flat_in
 ``(nband, rank)`` 是瞬态 device 小数组（不新增驻留槽）；求积瞬态按带块（G7 D8 ``BAND_CHUNK``）；
 全程禁 ``ng×ng``。
 
-**与 threads 轨的已定差异（I52②）**：s=1 命中驻留 wfc 的 CPU 路走 ``ensure_psinkr`` 惰性块
-（同标签零 iFFT）；GPU 轨**不**做 psinkr（``_gpu/unsupported.py`` 保留桩），改用 G4
-``_grid_field(refine=1)`` 的 device 批版（每 act 一次 cuFFT ifft，沿 G6a ``vloc_sr`` 先例）；
-psinkr GPU 化登记后续优化。CPU 的 act 缓存（同 act 内 ψ 盒值共享）属 host 组合层优化，GPU 轨不建。
+**与 threads 轨的已定差异（I52②，N2 闭合）**：s=1 命中驻留 wfc 的 CPU 路走 ``ensure_psinkr``
+惰性块（同标签零 iFFT）；GPU 轨 N2 起同样消费 device psinkr 惰性块（``_gpu/psinkr.py``，标签
+``(ik, first_band, nbands, wfc_version)``，同 wfc_version 零 iFFT），仅 s≥2 / 非驻留 batch 仍走
+G4 ``_psi_field_device``（每 act 一次 cuFFT ifft）。CPU 的 act 缓存（同 act 内 ψ 盒值共享）属
+host 组合层优化，GPU 轨不建。
 """
 
 from __future__ import annotations
@@ -41,6 +42,7 @@ from .box_quadrature import (
     upload_points,
 )
 from .box_vloc_act import _psi_boxes_device, _psi_field_device
+from .psinkr import ensure_psinkr_device, resident_offset_device
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -58,13 +60,30 @@ def _check_width(workspace: object, ik: int, values: NDArray, strategy: str) -> 
         )
 
 
+def _psi_field_kb(owner: object, workspace: object, ik: int, batch_dev, descriptor: dict):
+    """kb act s=1 命中路：batch == 驻留 ``wfc(ik)`` 连续行且 ``refine=1`` ⇒ device psinkr 惰性块
+    （同 wfc_version 零 iFFT，G6c batch 口径）；其余（s≥2 / 非驻留 batch）沿用 G4 ``_psi_field_device``。
+    """
+    if int(descriptor["stencil_grid_refine"]) == 1 and int(batch_dev.shape[0]) > 0:
+        shape = tuple(int(axis) for axis in descriptor["stencil_grid_shape"])
+        grid = tuple(int(axis) for axis in workspace.layout.grid_shape)
+        if shape == grid:
+            offset = resident_offset_device(workspace, int(ik), batch_dev)
+            if offset is not None:
+                return ensure_psinkr_device(
+                    owner, workspace, int(ik), offset, int(batch_dev.shape[0])
+                )
+    return _psi_field_device(owner, workspace, int(ik), batch_dev, descriptor)
+
+
 def _psi_points(owner: object, workspace: object, ik: int, batch_dev, descriptor: dict):
-    """ψ 系数（device）→ 球格点值（device）：G4 实空间场（一/零填充 cuFFT）＋ G7 ``upload_points``。
+    """ψ 系数（device）→ 球格点值（device）：实空间场（s=1 命中路 psinkr 惰性块 / 其余 G4 一/零填充
+    cuFFT）＋ G7 ``upload_points``。
 
     不调 G7 host 叶子 ``upload_grid_to_spherical``（那会把整批球格点值落 host 再由求积上传回
     device）：改直调它的两个组成原语，保持 act 内全 device（叶子只在 becp/hpsi 结果处）。
     """
-    field = _psi_field_device(owner, workspace, int(ik), batch_dev, descriptor)
+    field = _psi_field_kb(owner, workspace, int(ik), batch_dev, descriptor)
     shape = tuple(int(axis) for axis in descriptor["stencil_grid_shape"])
     return upload_points(workspace, field, shape)
 
@@ -113,10 +132,11 @@ def _host_result(cupy, result, single: bool) -> NDArray:
 def kb_box_uniform(session: object, ik: int, batch, sphere_index) -> np.ndarray:
     """GPU 轨 ``kb`` 的 ``box_uniform`` act（device 全链、叶子返 host）。
 
-    ``require_boxes`` → ``require_box_cache``（指纹守卫沿 CPU）→ ψ 上盒（G6a
-    ``_psi_field_device`` ＋ ``_psi_boxes_device``：节点对齐 gather / Hermite 上盒）→ G1
-    ``box_grid_weights`` 切片 ＋ G2 ``box_beta_y_uniform`` 表 view（G7 ``uniform_blocks``）→ G7
-    ``integrate_boxes`` → ``kb_flat_index`` gather → ``hpsi_kb(becp_input=…)``。
+    ``require_boxes`` → ``require_box_cache``（指纹守卫沿 CPU）→ ψ 上盒（s=1 命中路 device
+    psinkr 惰性块 / 其余 G6a ``_psi_field_device`` ＋ ``_psi_boxes_device``：节点对齐 gather /
+    Hermite 上盒）→ G1 ``box_grid_weights`` 切片 ＋ G2 ``box_beta_y_uniform`` 表 view（G7
+    ``uniform_blocks``）→ G7 ``integrate_boxes`` → ``kb_flat_index`` gather →
+    ``hpsi_kb(becp_input=…)``。
     """
     del sphere_index  # GPU 恒等行序：球内行序由驻留 device 表决定，与 host 入参无关
     from .._box_cache import require_box_cache  # noqa: PLC0415（避开导入环）
@@ -131,7 +151,7 @@ def kb_box_uniform(session: object, ik: int, batch, sphere_index) -> np.ndarray:
     values, single = _normalize_batch(batch)
     _check_width(workspace, int(ik), values, "uniform")
     batch_dev = cupy.asarray(values)
-    field = _psi_field_device(owner, workspace, int(ik), batch_dev, descriptor)
+    field = _psi_field_kb(owner, workspace, int(ik), batch_dev, descriptor)
     psi_boxes = _psi_boxes_device(owner, workspace, field, descriptor, boxes)
     counts = [int(entry) for entry in boxes["grid_npt"]]
     f_blocks, weight_blocks = uniform_blocks(workspace, descriptor, counts)

@@ -69,10 +69,12 @@ from .._potential_group import (
     reset_potential_state,
     reset_potential_versions,
 )
+from .._psinkr import bump_wfc_version, record_wfc_reset
 from .._pwproj import record_species_meta
 from .accessors import ViewAccessors, WriteAccessors
 from .hotops import HotOps
 from .layout import GpuLayout
+from .psinkr import PsinkrOps, reset_psinkr
 from .pwproj import GpuPwprojOps, _GpuKbResident
 from .scalars import ObjectAccessors, ScalarAccessors
 from .stress import StressOps
@@ -99,6 +101,7 @@ class GpuSession(
     StressOps,
     SpinStressOps,
     UnsupportedWave22Ops,
+    PsinkrOps,
     BoxOps,
     BoxCacheOps,
     BoxCouplingOps,
@@ -182,10 +185,13 @@ class GpuSession(
         reset_positions_version(self)
         reset_box_versions(self)  # 盒守卫三计数器作废（与盒就绪位同位）
         reset_potential_state(self)  # 势写点三版本 + 势组会话槽作废（与 threads 轨同口径防 ABA）
+        record_wfc_reset(self)  # psinkr 脏事件版本表清空
+        reset_psinkr(workspace)  # psinkr device 槽/标签/计数作废（重入 setup 不继承旧块）
 
     def clean(self) -> None:
         """释放驻留资源；之后的原语/视图入口抛 RuntimeError（setup 可重新打开）。"""
         if self._workspace is not None:
+            reset_psinkr(self._workspace)  # psinkr 槽/标签/计数作废
             self._workspace.release()
         self._workspace = None
         self._layout = None
@@ -196,9 +202,13 @@ class GpuSession(
         reset_positions_version(self)
         reset_box_versions(self)  # 盒守卫三计数器作废（与盒就绪位同位）
         reset_potential_state(self)  # 势写点三版本 + 势组会话槽作废
+        record_wfc_reset(self)  # psinkr 脏事件版本表清空（device 槽由 release 作废）
 
     def allocate_eigensolve(self, nband: int, expansion_factor: int) -> None:
-        self._open_workspace().allocate_eigensolve(nband, expansion_factor)
+        workspace = self._open_workspace()
+        workspace.allocate_eigensolve(nband, expansion_factor)
+        reset_psinkr(workspace)  # psinkr 槽标签/计数随 eigensolve 组重备料作废
+        record_wfc_reset(self)
         self._live.clear()
 
     def allocate_kb(self, angular_momenta: NDArray[np.int32], natom: int) -> None:
@@ -254,6 +264,15 @@ class GpuSession(
             bump_positions_version(self)
         self._positions_snapshot = snapshot
         return view
+
+    def accept_wfc(self, ik: int) -> None:
+        """把 ``wfc_back(ik)`` 提升为 front（HotOps 原语）＋该 k 的 ``wfc_version`` 递增。
+
+        psinkr 自动脏事件（沿 CPU threads/MPI 同口径）：换指针后旧实空间 ψ 块即刻失配，
+        下次 ``ensure_psinkr`` / kb act s=1 命中路重建（禁静默陈旧）。
+        """
+        super().accept_wfc(int(ik))
+        bump_wfc_version(self, int(ik))
 
     # ---- GPU 轨 affordance（facade 之外，供审计/诊断） -----------------------------
     def residency_bytes(self) -> int:

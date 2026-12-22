@@ -268,18 +268,14 @@ def test_gpu_declare_unsupported_stub_covers_remaining_names() -> None:
     6 个盒 act 原语（``upload_wave_to_boxes`` / ``accumulate_boxes_to_grid`` /
     ``box_fft_to_g`` / ``box_fft_g_to_boxes`` / ``spread_g_to_boxes`` /
     ``gather_boxes_to_g``）已于 wave-25 G4/G4b 实装离桩；wave-25/G6a 起 B2b ``vloc_lr_g``
-    家族也已 device 化（``UnsupportedWave22Ops`` 继承既有 ``VlocLrOps``，不再是桩），本测试
-    改验余桩（B2b psinkr 家族 + B6a-1a box_rank 家族的代表性子集，含 property 与 method）。
+    家族也已 device 化（``UnsupportedWave22Ops`` 继承既有 ``VlocLrOps``，不再是桩）；
+    wave-26/N2 起 B2b ``psinkr`` 家族同样已 device 化（``_gpu/psinkr.py`` 的 ``PsinkrOps``）。
+    本测试改验余桩（B6a-1a box_rank 家族的代表性子集，含 property 与 method）。
     """
     from adm.session._gpu.unsupported import UnsupportedWave22Ops
 
     stub = UnsupportedWave22Ops()
-    array = np.zeros((1, 1), dtype=np.complex128)
     calls = {
-        "psinkr_ready": lambda: stub.psinkr_ready,
-        "ensure_psinkr": lambda: stub.ensure_psinkr(0, 0),
-        "psinkr_descriptor": lambda: stub.psinkr_descriptor(),
-        "push_psinkr": lambda: stub.push_psinkr(array),
         "box_rank_ready": lambda: stub.box_rank_ready,
         "init_box_rank_plan": lambda: stub.init_box_rank_plan(),
         "box_rank_route": lambda: stub.box_rank_route(),

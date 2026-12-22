@@ -20,6 +20,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from .._potential_group import note_potential_write
+from .._psinkr import bump_wfc_version
 from .._vloc_lr import record_vloc_g_write
 
 if TYPE_CHECKING:
@@ -168,7 +169,10 @@ class WriteAccessors:
         return view
 
     def push_wfc(self, ik: int, values: NDArray) -> NDArray:
-        return self._store("wfc", ik, values)
+        """写 ``wfc(ik)``；该 k 的 ``wfc_version`` 递增（psinkr 自动脏事件，沿 threads 轨）。"""
+        view = self._store("wfc", ik, values)
+        bump_wfc_version(self, int(ik))
+        return view
 
     def push_evals(self, ik: int, values: NDArray) -> NDArray:
         return self._store("evals", ik, values)

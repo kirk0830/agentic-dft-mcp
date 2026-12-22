@@ -303,16 +303,6 @@ def test_psinkr_data_plane_push_stale_recompute_and_guards(si_upf: dict) -> None
     finally:
         bare.close()
 
-    class _GpuStub:
-        backend = "gpu"
-
-    with pytest.raises(NotImplementedError, match="declare-unsupported"):
-        ensure_psinkr(_GpuStub(), 0, 0)
-    with pytest.raises(NotImplementedError, match="declare-unsupported"):
-        psinkr_descriptor(_GpuStub())
-    with pytest.raises(NotImplementedError, match="declare-unsupported"):
-        invalidate_psinkr(_GpuStub())
-
     class _UnknownStub:
         backend = "quantum"
 
