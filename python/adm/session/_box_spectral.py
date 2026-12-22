@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from ._box_fft import _owner, _threads_context, _track, _unsupported_gpu
+from ._box_fft import _owner, _threads_context, _track
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -50,6 +50,9 @@ def _spectral_ready(owner: object) -> bool:
 
         metadata = getattr(owner, "_metadata", None)
         return bool(metadata().ready_mask & ops.READY_BOX_SPECTRAL) if callable(metadata) else False
+    if track == "gpu":
+        workspace = getattr(owner, "_workspace", None)
+        return bool(workspace is not None and getattr(workspace, "box_spectral_ready", False))
     return False
 
 
@@ -97,27 +100,38 @@ def _padded_rows(padded: object, nbox: int) -> list[list[int]]:
 
 
 def init_box_spectral(session: object, kernel_width: int) -> None:
-    """setup 期一次构建并驻留盒局域 NUFFT 句柄（threads / mpi；gpu 显式拒绝）。
+    """setup 期一次构建并驻留盒局域 NUFFT 句柄（threads / mpi / gpu）。
 
     前置：``setup`` + ``allocate_boxes``。``kernel_width`` 为声明的 KB 窗宽 w（正整数；每轴
     padded = max(2·n_a, 2w) ≥ 2w）。同 key（几何 + w）且就绪 ⇒ 驻留侧跳过重建
-    （``window_build_count`` 不变）。
+    （``window_build_count`` 不变）。GPU 轨（G3）在 device 上建 KB 窗表/去卷积表/padded 索引
+    表（与 C++ ``src/pw/box_spectral.cpp`` 同式），并按 padded 尺寸预热 ``cupy.fft`` plan 缓存。
     """
     from ._boxes import require_boxes  # noqa: PLC0415
 
     owner = _owner(session)
     track = _track(owner)
-    if track == "gpu":
-        raise _unsupported_gpu()
-    if track not in ("threads", "mpi"):
+    if track not in ("threads", "mpi", "gpu"):
         raise NotImplementedError(
-            f"init_box_spectral 不支持的 backend {track!r}（只 threads / mpi）"
+            f"init_box_spectral 不支持的 backend {track!r}（只 threads / mpi / gpu）"
         )
     boxes = require_boxes(session)
     width = _validate_kernel_width(kernel_width)
     geometry_key = _geometry_fingerprint(session)
     key = _spectral_key(geometry_key, width)
-    if track == "threads":
+    accounting: dict[str, int] = {}
+    if track == "gpu":
+        from ._gpu.box_spectral import prepare_box_spectral  # noqa: PLC0415
+
+        workspace = owner._open_workspace()  # type: ignore[attr-defined]
+        count, window_bytes, plan_bytes, padded = prepare_box_spectral(
+            session, workspace, kernel_width=width, key=int(key)
+        )
+        accounting = {
+            "vram_bytes": int(workspace.vram_bytes()),
+            "peak_vram_bytes": int(workspace.peak_vram_bytes()),
+        }
+    elif track == "threads":
         context = getattr(owner, "_context", None)
         if context is None:
             raise RuntimeError("threads 轨会话缺 CpuCalculationContext（未完成构造？）")
@@ -142,6 +156,7 @@ def init_box_spectral(session: object, kernel_width: int) -> None:
         "plan_bytes": int(plan_bytes),
         "padded_shapes": _padded_rows(padded, nbox),
     }
+    descriptor.update(accounting)
     setattr(owner, _DESCRIPTOR_ATTR, descriptor)
 
 
@@ -150,8 +165,6 @@ def require_box_spectral(session: object) -> dict[str, object]:
     from ._boxes import require_boxes  # noqa: PLC0415
 
     owner = _owner(session)
-    if _track(owner) == "gpu":
-        raise _unsupported_gpu()
     boxes = require_boxes(session)
     stored = getattr(owner, _DESCRIPTOR_ATTR, None)
     if not _spectral_ready(owner) or not isinstance(stored, dict):

@@ -54,6 +54,8 @@ from adm import _BUILD_HINT, _core
 from adm.scf.hamiltonian_gpu import hpsi as hpsi_cupy
 
 from .._box_cache import BoxCacheOps
+from .._box_fft import BoxFftOps
+from .._box_spectral import BoxSpectralOps
 from .._boxes import (
     BoxOps,
     bump_positions_version,
@@ -93,6 +95,8 @@ class GpuSession(
     UnsupportedWave22Ops,
     BoxOps,
     BoxCacheOps,
+    BoxFftOps,
+    BoxSpectralOps,
     ExpressionOps,
     ScalarAccessors,
     ObjectAccessors,

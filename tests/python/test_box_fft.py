@@ -324,9 +324,10 @@ def test_box_fft_branch_closure_gpu_and_unknown_backend() -> None:
     class _GpuStub:
         backend = "gpu"
 
-    with pytest.raises(NotImplementedError, match="declare-unsupported"):
+    # GPU 轨（wave-25/G3）盒局域 FFT plan 已 device 化：缺盒几何槽时消费守卫显式指路 allocate_boxes。
+    with pytest.raises(RuntimeError, match="allocate_boxes"):
         init_box_fft(_GpuStub())
-    with pytest.raises(NotImplementedError, match="declare-unsupported"):
+    with pytest.raises(RuntimeError, match="allocate_boxes"):
         require_box_fft(_GpuStub())
 
     class _WeirdStub:

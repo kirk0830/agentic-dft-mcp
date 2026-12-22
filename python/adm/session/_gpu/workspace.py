@@ -34,6 +34,8 @@ from typing import TYPE_CHECKING, Any, Mapping
 import numpy as np
 
 from . import fields
+from .box_fft import reset_box_fft_state
+from .box_spectral import reset_box_spectral_state
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -619,6 +621,9 @@ class GpuWorkspace:
         self.box_table_build_count = 0
         self.box_spherical_build_count = 0
         self.box_cache_scratch_bytes = 0
+        # 盒 FFT plan / NUFFT 窗表状态（G3；setup/clean 作废，同键重入不增计数）。
+        reset_box_fft_state(self)
+        reset_box_spectral_state(self)
         self._peak_vram_bytes = 0
 
     def release(self) -> None:

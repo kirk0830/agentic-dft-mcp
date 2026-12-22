@@ -46,8 +46,8 @@ def _track(owner: object) -> str:
 
 def _unsupported_gpu() -> NotImplementedError:
     return NotImplementedError(
-        "GPU 轨盒局域 FFT declare-unsupported（ADR-0062 K3 / ADR-0060 D11：CuPy 后置）："
-        "init_box_fft 与 box_fft_* 访问器只服务 threads / mpi 轨"
+        "GPU 轨盒局域 FFT/NUFFT act declare-unsupported（wave-25/G3 只建 plan/窗/索引 device 表；"
+        "box_fft_to_g / box_fft_g_to_boxes / spread_g_to_boxes / gather_boxes_to_g 归 G4）"
     )
 
 
@@ -62,6 +62,9 @@ def _fft_ready(owner: object) -> bool:
 
         metadata = getattr(owner, "_metadata", None)
         return bool(metadata().ready_mask & ops.READY_BOX_FFT) if callable(metadata) else False
+    if track == "gpu":
+        workspace = getattr(owner, "_workspace", None)
+        return bool(workspace is not None and getattr(workspace, "box_fft_ready", False))
     return False
 
 
@@ -88,26 +91,50 @@ def _shapes_of(boxes: object) -> list[list[int]]:
     return [[int(value) for value in row] for row in rows]
 
 
+def _live_shapes(session: object) -> list[list[int]]:
+    """GPU 轨从驻留 device 几何表取当前盒格点尺寸（禁读陈旧描述符；非正整数显式拒绝）。"""
+    raw = np.asarray(session.box_grid_shape(), dtype=np.float64).reshape(-1, 3)
+    rounded = np.rint(raw)
+    if not np.all(np.isfinite(raw)) or not np.all(raw == rounded) or np.any(rounded < 1):
+        raise ValueError("box_fft: 盒格点 shape 须为正整数（禁静默改尺寸）")
+    return [[int(value) for value in row] for row in rounded]
+
+
 def init_box_fft(session: object) -> None:
-    """setup 期一次构建并驻留盒局域 FFT plan 缓存（threads / mpi；gpu 显式拒绝）。
+    """setup 期一次构建并驻留盒局域 FFT plan 缓存（threads / mpi / gpu）。
 
     前置：``setup`` + ``allocate_boxes``（盒自有格点五表已驻留）。键 = **盒格点尺寸指纹**
     （plan 的真实输入；origin/spacing 不进键，wave-23/C2 F3c）：同键且驻留 shape/offsets 未变时
     驻留侧跳过重建（``plan_build_count`` 不变）——纯位置平移不再重建每盒 FFTW plan。
     格点声明指纹变更（positions/rc/eta/refine/margin/网格）后仍须重新 ``allocate_boxes`` +
-    重调本函数（描述符格点声明指纹刷新；plan 键不变则仍不重建）。
+    重调本函数（描述符格点声明指纹刷新；plan 键不变则仍不重建）。GPU 轨（G3）用 ``cupy.fft``
+    内部 plan 缓存（沿 ``scf/planewave_gpu`` 先例；plan 工作缓冲 device 驻留、不进 Field 面）。
     """
     from ._boxes import require_boxes  # noqa: PLC0415
 
     owner = _owner(session)
     track = _track(owner)
-    if track == "gpu":
-        raise _unsupported_gpu()
-    if track not in ("threads", "mpi"):
-        raise NotImplementedError(f"init_box_fft 不支持的 backend {track!r}（只 threads / mpi）")
+    if track not in ("threads", "mpi", "gpu"):
+        raise NotImplementedError(
+            f"init_box_fft 不支持的 backend {track!r}（只 threads / mpi / gpu）"
+        )
     boxes = require_boxes(session)
     shape_key = _shape_fingerprint(session)
-    if track == "threads":
+    accounting: dict[str, int] = {}
+    shapes = _shapes_of(boxes)
+    if track == "gpu":
+        from ._gpu.box_fft import prepare_box_fft  # noqa: PLC0415
+
+        shapes = _live_shapes(session)
+        workspace = owner._open_workspace()  # type: ignore[attr-defined]
+        count, plan_bytes = prepare_box_fft(
+            workspace, shapes=shapes, key=int(shape_key)
+        )
+        accounting = {
+            "vram_bytes": int(workspace.vram_bytes()),
+            "peak_vram_bytes": int(workspace.peak_vram_bytes()),
+        }
+    elif track == "threads":
         context = getattr(owner, "_context", None)
         if context is None:
             raise RuntimeError("threads 轨会话缺 CpuCalculationContext（未完成构造？）")
@@ -126,8 +153,9 @@ def init_box_fft(session: object) -> None:
         "grid_declaration_fingerprint": str(boxes["grid_declaration_fingerprint"]),
         "plan_build_count": int(count),
         "plan_bytes": int(plan_bytes),
-        "shapes": _shapes_of(boxes),
+        "shapes": shapes,
     }
+    descriptor.update(accounting)
     setattr(owner, _DESCRIPTOR_ATTR, descriptor)
 
 
@@ -142,8 +170,6 @@ def require_box_fft(session: object) -> dict[str, object]:
     from ._boxes import require_boxes  # noqa: PLC0415
 
     owner = _owner(session)
-    if _track(owner) == "gpu":
-        raise _unsupported_gpu()
     boxes = require_boxes(session)
     stored = getattr(owner, _DESCRIPTOR_ATTR, None)
     if not _fft_ready(owner) or not isinstance(stored, dict):

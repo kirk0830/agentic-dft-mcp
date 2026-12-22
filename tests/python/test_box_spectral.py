@@ -373,9 +373,10 @@ def test_box_spectral_branch_closure_gpu_and_unknown_backend() -> None:
     class _GpuStub:
         backend = "gpu"
 
-    with pytest.raises(NotImplementedError, match="declare-unsupported"):
+    # GPU 轨（wave-25/G3）NUFFT 窗/去卷积 device 表已实装：缺盒几何槽时消费守卫显式指路 allocate_boxes。
+    with pytest.raises(RuntimeError, match="allocate_boxes"):
         init_box_spectral(_GpuStub(), 8)
-    with pytest.raises(NotImplementedError, match="declare-unsupported"):
+    with pytest.raises(RuntimeError, match="allocate_boxes"):
         require_box_spectral(_GpuStub())
 
     class _WeirdStub:
