@@ -37,6 +37,13 @@ B4 ``accumulate_boxes_to_grid``（真伴随累加进全局 C-order 网格）→ 
 ``vloc_g`` IFFT 已随 B5-del 删除、不复活。``vloc_lr`` threads act 返回驻留 ``vloc_lr_g``（B2b，
 已含 ``1/Ω`` 归一化）的 C-order 全网格 ``V(G)``（势组既有单次往返消费它；act 零 FFT）。
 ``vloc_sr`` 仍在 local_box 组内自完成累加 + 单次前向 FFT（**不做跨组合并**）。
+
+〔wave-25/G6c（GPU 轨 kb 小盒 act 全链 device）〕：``kb`` 的 ``box_uniform`` / ``box_spherical``
+GPU 支委托 :mod:`adm.session._gpu.box_kb_act`（ψ 上盒 G4/G6a device 场、G7 ``integrate_boxes`` /
+``upload_points``、``kb_flat_index`` gather 装配 becp、``hamiltonian_gpu.hpsi_kb(becp_input=…)``
+注入缝；叶子返 host 与 MPI wire 同形，compose 合同不动）；旧 GPU 轨半开态显式拒支已删（机制 G
+取代闭合，路线见 G6c 卡）。s=1 命中驻留 wfc 的 GPU 路**不**走 ``ensure_psinkr``（psinkr 仍
+declare-unsupported），改用每 act 一次 cuFFT ifft（沿 G6a ``vloc_sr`` 先例）。
 """
 
 from __future__ import annotations
@@ -73,15 +80,6 @@ def _mpi_owner(session: object) -> object | None:
 def _gpu_track(session: object) -> bool:
     """``session`` 是否 GPU 轨（实现对象 ``backend == "gpu"``；threads / mpi 轨返回 ``False``）。"""
     return str(getattr(getattr(session, "_impl", session), "backend", "")) == "gpu"
-
-
-def _reject_gpu_kb(session: object, name: str) -> None:
-    """``kb`` 小盒 act 的 GPU 轨显式拒支（数值归 wave-25/G6c；禁静默降级到 threads 支）。"""
-    if _gpu_track(session):
-        raise NotImplementedError(
-            f"GPU 轨 kb {name} act 归 wave-25/G6c（待 G7 integrate_boxes/upload_points device "
-            "前置）；当前请用 strategy='reciprocal' 或 threads/mpi 轨"
-        )
 
 
 def _box_rpc(
@@ -648,7 +646,10 @@ def kb_box_uniform(
     MPI 轨（ADR-0063 D1/D2）：一条 ``OP_BOX_KB_UNIFORM`` RPC（请求带 batch 系数 + O(natom)
     ``species_index``）→ server 侧核（数值段归 B6 重建），回复叶子结果 ``(nband, ng_w)``。
 
-    GPU 轨（wave-25/G6c 待实装）：显式拒绝并指路（禁静默落到 threads 支撞无 ``_context``）。
+    GPU 轨（wave-25/G6c）：委托 :mod:`adm.session._gpu.box_kb_act` 的 device act（ψ 上盒 G4/G6a
+    device 场 → G7 ``integrate_boxes``（G2 表 device view、band-chunk）→ ``kb_flat_index`` gather
+    装配 becp → ``hamiltonian_gpu.hpsi_kb(becp_input=…)``；``kb_p`` device 直取）；叶子返 host
+    与 MPI wire 同形（compose 合同不动）。
     """
     _require_stage_a(session, ik, "kb", "box_uniform", "strategy='reciprocal'")
     owner = _mpi_owner(session)
@@ -665,7 +666,10 @@ def kb_box_uniform(
             [int(ik), operand, _species_index(session)],
             _batch_shape(owner, ik, batch, sphere_index),
         )
-    _reject_gpu_kb(session, "box_uniform")
+    if _gpu_track(session):
+        from ._gpu.box_kb_act import kb_box_uniform as gpu_kb_uniform  # noqa: PLC0415
+
+        return gpu_kb_uniform(session, int(ik), batch, sphere_index)
     from adm.scf.hamiltonian import hpsi_kb_blocks  # noqa: PLC0415
 
     from ._box_cache import require_box_cache  # noqa: PLC0415
@@ -717,7 +721,10 @@ def kb_box_spherical(
     MPI 轨（ADR-0063 D1/D2）：一条 ``OP_BOX_KB_SPHERICAL`` RPC（batch 系数 + ``species_index``）
     → server 侧核（数值段归 B6 重建），回复叶子结果 ``(nband, ng_w)``。
 
-    GPU 轨（wave-25/G6c 待实装）：显式拒绝并指路（禁静默落到 threads 支撞无 ``_context``）。
+    GPU 轨（wave-25/G6c）：委托 :mod:`adm.session._gpu.box_kb_act` 的 device act（G4 device 场 →
+    G7 ``upload_points`` 上球格点 → G7 ``integrate_boxes``（G2 球表 device view、band-chunk）→
+    ``kb_flat_index`` gather 装配 becp → ``hamiltonian_gpu.hpsi_kb(becp_input=…)``；``kb_p``
+    device 直取）；叶子返 host 与 MPI wire 同形（compose 合同不动）。
     """
     _require_stage_a(session, ik, "kb", "box_spherical", "strategy='reciprocal'")
     owner = _mpi_owner(session)
@@ -735,7 +742,10 @@ def kb_box_spherical(
             [int(ik), operand, _species_index(session)],
             _batch_shape(owner, ik, batch, sphere_index),
         )
-    _reject_gpu_kb(session, "box_spherical")
+    if _gpu_track(session):
+        from ._gpu.box_kb_act import kb_box_spherical as gpu_kb_spherical  # noqa: PLC0415
+
+        return gpu_kb_spherical(session, int(ik), batch, sphere_index)
     from adm.scf.hamiltonian import hpsi_kb_blocks  # noqa: PLC0415
 
     from ._box_cache import require_box_cache  # noqa: PLC0415

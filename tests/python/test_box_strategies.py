@@ -614,15 +614,22 @@ def test_box_strategies_accept_gpu_track_after_g6a() -> None:
     assert reveal_tracks("kb", "box_uniform") == ("threads", "mpi", "gpu")
 
 
-def test_kb_box_acts_reject_gpu_track_pointing_to_g6c() -> None:
-    """GPU 轨 kb 小盒 act 显式拒支（数值归 wave-25/G6c；禁静默落 threads 支撞无 ``_context``）。"""
-    batch = np.zeros((1, 2), dtype=np.complex128)
-    stub = _stub_session()
-    stub.backend = "gpu"
-    for strategy in ("box_uniform", "box_spherical"):
-        act = KIND_REGISTRY["kb"]["strategies"][strategy]["act"]
-        with pytest.raises(NotImplementedError, match=f"kb {strategy} act 归 wave-25/G6c"):
-            act(stub, 0, batch, (2, 2, 2), 8, np.array([0]))
+def test_kb_box_uniform_gpu_track_matches_cpu(si_upf) -> None:
+    """wave-25/G6c：GPU 轨 kb 小盒 act 半开态拒支已删——真 GPU 数值门 ≤1e-12。
+
+    跨轨数值矩阵（uniform/spherical × s=1/2 × becp/注入缝/计数）在
+    ``test_gpu_session/test_gpu_box_kb_act.py``；此处只钉「gpu 轨可跑且与 CPU 同代数」。
+    """
+    sys.path.insert(0, str(REPO_ROOT / "tests" / "python" / "test_gpu_session"))
+    from gpu_cases import gpu_unavailable_reason  # noqa: PLC0415
+    from test_gpu_box_kb_act import compare_kb_box_uniform_tracks  # noqa: PLC0415
+
+    problem = gpu_unavailable_reason()
+    if problem is not None:
+        pytest.skip(problem)
+    relative = compare_kb_box_uniform_tracks(si_upf)
+    print(f"KB_BOX_UNIFORM_GPU_VS_CPU rel={relative:.3e}")
+    assert relative <= 1e-12
 
 
 def reveal_tracks(kind: str, strategy: str) -> tuple[str, ...]:

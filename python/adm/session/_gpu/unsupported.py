@@ -31,6 +31,11 @@ GPU 支委托 ``_gpu/box_fft.py`` 消费 G3 cuFFT plan 缓存），故本 mixin 
 〔wave-25/G6a：B2b ``vloc_lr_g`` 家族已 device 化，不再 declare-unsupported——本类直接继承
 既有 ``VlocLrOps``（唯一实现、无第二份委托），GPU 支在 ``_vloc_lr.py`` ＋
 ``_gpu/box_vloc_act.py``。〕
+
+〔wave-25/G6c：``kb`` 小盒 act 的 GPU 支已实装（``_expression_box`` gpu 支 →
+``_gpu/box_kb_act.py``，消费 G7 求积/上球点核）；**psinkr 桩仍保留**——GPU kb act 的 s=1
+命中路改用 G4 ``_grid_field(refine=1)``（每 act 一次 cuFFT ifft，沿 G6a ``vloc_sr`` 先例替代
+psinkr 惰性块），psinkr GPU 化登记后续优化。〕
 """
 
 from __future__ import annotations
@@ -48,7 +53,8 @@ class UnsupportedWave22Ops(VlocLrOps):
     """wave-22 threads 公开原语的 GPU declare-unsupported 同形桩 mixin。
 
     ``vloc_lr_g`` 家族（:class:`adm.session._vloc_lr.VlocLrOps`）已 device 化（wave-25/G6a），
-    由基类提供唯一实现；本类只余 psinkr（G6c）与 box→rank（GPU 退休）桩。
+    由基类提供唯一实现；本类只余 psinkr（G6c 后仍保留：GPU kb act 用 cuFFT 替命中路）与
+    box→rank（GPU 退休）桩。
     """
 
     # ---- B2b psinkr ---------------------------------------------------------------

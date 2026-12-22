@@ -236,7 +236,30 @@ def hpsi_potential(coefficients, potential_g, sphere_index, grid_shape):
     return result[0] if single else result
 
 
-def hpsi_kb(coefficients, kb_projectors, kb_coupling_blocks, kb_coupling_offsets, volume):
+def _as_becp_input(cupy, becp_input, nbands: int, rank: int):
+    """注入的 becp 规整成 ``(nbands, rank)``（单带时接受 ``(rank,)``）；形状不符抛 ``ValueError``。
+
+    与 numpy :func:`adm.scf.hamiltonian._as_becp_input` 同契约同文案（数据存在性单维分派，无布尔
+    旗标）：``None`` = 内部算 ``P†ψ``；给出数组 = 注入（跳过 ``P†ψ`` GEMV）。
+    """
+    values = cupy.asarray(becp_input)
+    if values.ndim == 1 and nbands == 1:
+        values = values[cupy.newaxis, :]
+    if values.shape != (nbands, rank):
+        raise ValueError(
+            f"becp_input shape {values.shape} != ({nbands}, {rank})（须为已算好的 becp，列序同 kb_projectors）"
+        )
+    return values
+
+
+def hpsi_kb(
+    coefficients,
+    kb_projectors,
+    kb_coupling_blocks,
+    kb_coupling_offsets,
+    volume,
+    becp_input=None,
+):
     """KB 非局域项（矩阵自由 GEMV）：``(1/volume)·P·(C·(P†ψ))``，**Dij 分块施加**。
 
     耦合消费形态沿 25f-4（ADR-0055 D2）span-of-spans 契约的 cupy 落点：``C`` 不物化为 rank²
@@ -245,20 +268,29 @@ def hpsi_kb(coefficients, kb_projectors, kb_coupling_blocks, kb_coupling_offsets
     ``P†ψ`` 与 ``P·x`` 各是一次 GEMV（``(rank, ng)@(ng, nbands)`` / ``(ng, rank)@(rank, nbands)``），
     分块施加按块做 ``D_κ·becp_κ`` 再按完整 target 序一次 ``P·x``；存储是 ``O(ng·rank + Σ rank_κ²)``，
     **不构造 ng×ng**。与稠密 ``kb_matrix@ψ`` 同物理（逐原子相位已在 ``P`` 里，``1/volume`` 与
-    ``calc_kb_operator`` 相同）。
+    ``calc_kb_operator`` 相同）。与 numpy :func:`adm.scf.hamiltonian.hpsi_kb_blocks` 同契约同算法
+    （逐块施加序、注入缝、``1/volume`` 只乘一次）。
+
+    ``becp_input`` 是**注入缝**（wave-18/A3 注入缝的 cupy 落点；盒局域路径 G6c 用它把实空间盒
+    投影 ``⟨β_i|ψ⟩`` 塞进既有收缩，``C·becp`` 与 ``P·x/Ω`` 两步一字不改）：``None`` = 内部计算
+    ``P†ψ``（默认路径不变）；给出（cupy 或 numpy）数组 = 注入，跳过 ``P†ψ`` GEMV。行为由数据存在性
+    单维导出（无布尔旗标）；形状非 ``(nbands, rank)``（单带一维入参除外）显式 ``ValueError``。
 
     Args
         coefficients: (nbands, ng) 或 (ng,) 球内系数。
         kb_projectors: (ng, rank) ``calc_kb_factorization`` 的 ``projectors``。
-        kb_coupling_blocks: 逐物种耦合块序列（每块 ``(rank_κ, rank_κ)``，cupy 或 numpy）。
+        kb_coupling_blocks: 逐物种耦合块序列（每块 ``(rank_κ, rank_κ)`` 或扁平 ``(rank_κ²,)``，
+            cupy 或 numpy）。
         kb_coupling_offsets: 块列偏移前缀和（长 nblocks+1，首 0、末 rank、首尾相接）。
-        volume: 晶胞体积（Bohr³）。
+        volume: 晶胞体积（Bohr³，``1/Ω`` 只在此乘一次）。
+        becp_input: (nbands, rank)（单带入参时也收 (rank,)）已算好的 becp，列序须与
+            ``kb_projectors`` 的列序一致（= ``AtomicRadialFlattenedMapping`` 的 KB 规范序）。
 
     Returns
         与 ``coefficients`` 同形（cupy）。
 
     Raises
-        ValueError: 投影子形状不符或块偏移/块长不自洽（禁静默错位）。
+        ValueError: 投影子形状不符、块偏移/块长不自洽或 ``becp_input`` 形状不符（禁静默错位）。
     """
     cupy = _import_cupy()
     batch, single = _as_batch(cupy, coefficients)
@@ -284,7 +316,10 @@ def hpsi_kb(coefficients, kb_projectors, kb_coupling_blocks, kb_coupling_offsets
             )
     if offsets[-1] != rank:
         raise ValueError(f"kb_coupling_offsets 末项 {offsets[-1]} != rank {rank}")
-    overlaps = batch @ projectors.conj()  # P†ψ：(nbands, rank)
+    if becp_input is None:
+        overlaps = batch @ projectors.conj()  # P†ψ：(nbands, rank)
+    else:
+        overlaps = _as_becp_input(cupy, becp_input, int(batch.shape[0]), rank)
     projected = cupy.empty_like(overlaps)
     for block, begin, stop in zip(blocks, offsets[:-1], offsets[1:]):
         projected[:, begin:stop] = overlaps[:, begin:stop] @ block.T
