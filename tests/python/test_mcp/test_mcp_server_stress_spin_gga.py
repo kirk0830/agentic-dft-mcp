@@ -107,6 +107,7 @@ from adm.scf.stress_analytic import (  # noqa: E402
 )
 from adm.scf.stress_multispecies import flat_species_tables, species_tables_list  # noqa: E402
 from adm.session._layout import density_rows, mesh_point_count, scatter_rows  # noqa: E402
+from adm.validation import validate_stress_fd  # noqa: E402
 from fastmcp import Client  # noqa: E402
 from mcp_server_cases import (  # noqa: E402
     Bridge,
@@ -148,6 +149,10 @@ SAME_STATE_FLOOR = 1e-12
 SAME_STATE_RTOL = {"threads": 1e-7, "gpu": 1e-7, "mpi": 5e-7}
 #: 解析 vs 全 SCF FD 的容差（ADR-0042 D7；与 16c-5 应力门、FD harness 同一数字）。
 FD_TOL = 1e-3
+#: 解析-解析（生产 ``calc_stress`` vs harness 解析腿）判据 = ``ALIGNED_TOL + ALIGNED_RTOL·scale``
+#: （house norm，与 21b MCP 门同口径；harness 自旋/GGA 腿 G 球对齐驻留密度行后到 1e-8 级）。
+ALIGNED_TOL = 1e-8
+ALIGNED_RTOL = 1e-7
 
 LATTICE_ANGSTROM = 5.43
 CUTOFF_HARTREE = 20.0
@@ -508,6 +513,30 @@ def test_calc_stress_matches_python_reference_on_shared_converged_state(case, ba
     diagnostics = measured["diagnostics"]
     assert int(diagnostics.get("nspin", measured["nspin"])) == measured["nspin"]
     assert str(diagnostics.get("xc", measured["xc"])) == measured["xc"]
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(1800)
+@pytest.mark.parametrize("case", ["b_si_lda_nspin2", "c_si_pbe_nspin1", "d_si_pbe_nspin2"])
+def test_harness_analytic_matches_calc_stress_on_resident_g_rows(case):
+    """wave-26/G1：自旋/GGA 解析-解析 ≤1e-8（harness 解析腿 G 球对齐驻留密度行，同 21b）。
+
+    覆盖 ``nspin=2×lda_pz`` 与 ``nspin∈{1,2}×pbe`` 三格；``components=(0,)`` 只让 FD 腿做一格
+    （解析应力的完整 ``(3, 3)`` 总会回传），故对照的是整张解析应力矩阵。
+    """
+    raw, options = CASES[case]
+    measured = asyncio.run(_measure(case, "threads"))
+    record = validate_stress_fd(raw, step_strain=1e-3, scf_kwargs=options, components=(0,))
+    assert record.to_metadata()["system"]["g_sphere_source"] == "resident_density_rows"
+    reference = voigt(record.analytic_stress)
+    deviation = float(np.max(np.abs(measured["mine"] - reference)))
+    scale = float(np.max(np.abs(measured["mine"])))
+    tolerance = ALIGNED_TOL + ALIGNED_RTOL * scale
+    print(f"[{case}] max|calc_stress - harness analytic| = {deviation:.3e} "
+          f"(max|matrix| = {scale:.3e}, tolerance = {tolerance:.3e})")
+    assert deviation <= tolerance, (
+        f"{case}: max|calc_stress - harness analytic| = {deviation:.3e} > {tolerance:.3e}"
+    )
 
 
 @pytest.mark.slow

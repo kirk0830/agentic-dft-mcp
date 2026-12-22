@@ -13,8 +13,8 @@ config-agnostic 的检查，并把结果组装成**自描述物理 metadata**（
 :func:`adm.validation.validate_stress_fd` —— 与力同一套 sense：参考 SCF 只跑一次，解析应力经
 Session 视图（ρ(G)/ρ(r)/ψ_nk(G)/G+k/径向表）在 :mod:`adm.scf.stress_analytic` 里七项组装；
 FD 侧逐 Voigt 分量 ±h 变胞（分数坐标不动）重跑紧 SCF，取总能中心差分。缺省容差 ``1e-3``
-Hartree/Bohr³，来源是硬截断 G 球重枚举的壳层跳变（详见该模块文档）。本 harness 与解析侧同为
-``nspin=1`` / LDA / NCPP 单物种，且 **NLCC 关闭**（芯密度无 Session 视图）。
+Hartree/Bohr³，来源是硬截断 G 球重枚举的壳层跳变（详见该模块文档）。范围 = ``nspin ∈ {1, 2}`` /
+``xc ∈ {lda_pz, pbe}`` / NCPP / 任意物种数，且 **NLCC 关闭**（芯密度无 Session 视图）。
 
 包结构（ADR-0028 ≤500 代码行/文件，包 ``__init__`` 只重导出）：
 
@@ -23,6 +23,7 @@ Hartree/Bohr³，来源是硬截断 G 球重枚举的壳层跳变（详见该模
 :mod:`._result`                  ``ForceFiniteDifferenceResult`` + force metadata schema
 :mod:`._force_finite_difference` ``validate_forces_fd`` 编排（参考 SCF → 逐分量 FD → 判定）
 :mod:`._stress_finite_difference` ``validate_stress_fd`` 编排 + ``StressFiniteDifferenceResult``
+:mod:`._stress_state_session`     自旋/GGA 解析腿的驻留 Session state 组装 + G 球行对齐
 ===============================  ======================================================
 """
 

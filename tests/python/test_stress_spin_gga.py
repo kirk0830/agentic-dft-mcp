@@ -617,7 +617,8 @@ def test_validate_stress_fd_closed_loop_for_spin_and_gga(name):
     assert metadata["system"]["spin_polarised"] is (config.get("nspin", 1) == 2)
     assert metadata["system"]["xc_functional"] == config["xc"]
     assert metadata["verification"]["scf_convergence"]["nspin"] == config.get("nspin", 1)
-    assert metadata["handles"]["reference_scf"] == "adm.scf.run_scf"
+    assert metadata["handles"]["reference_scf"] == "adm.session.reference_scf"
+    assert metadata["system"]["g_sphere_source"] == "resident_density_rows"
 
 
 @pytest.mark.slow
