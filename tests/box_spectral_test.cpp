@@ -137,6 +137,45 @@ std::uint64_t digest_of(std::span<const Complex> values) {
     return digest_value;
 }
 
+Grids single_box_grids(const Grids& grids, std::size_t box) {
+    Grids single;
+    single.offsets.assign(2U, 0U);
+    for (std::size_t side = 0; side < 3U; ++side) {
+        single.origin.push_back(grids.origin[box * 3U + side]);
+        single.spacing.push_back(grids.spacing[box * 3U + side]);
+        single.shape.push_back(grids.shape[box * 3U + side]);
+    }
+    single.offsets[1U] = grids.offsets[box + 1U] - grids.offsets[box];
+    return single;
+}
+
+// 独立逐盒参考：contrib_b[band,g] = Σ_{p∈box b} v_{band,p} · e^{−i G·r_p}
+// （gather 是 spread ψ=Σ c e^{+iG·r} 的离散伴随 ⇒ 每盒贡献即此离散 Fourier 和）。
+std::vector<Complex> analytic_box_contrib(const Grids& grids, std::size_t box,
+                                          std::span<const Complex> values, std::size_t nbands,
+                                          std::size_t ng, std::span<const double> g_vectors) {
+    const std::size_t offset = grids.offsets[box];
+    const std::size_t count = grids.offsets[box + 1U] - offset;
+    const std::size_t total = grids.total();
+    const std::vector<double> points = box_points(grids);
+    std::vector<Complex> contrib(nbands * ng, Complex(0.0, 0.0));
+    for (std::size_t band = 0; band < nbands; ++band) {
+        for (std::size_t g = 0; g < ng; ++g) {
+            Complex sum(0.0, 0.0);
+            for (std::size_t point = 0; point < count; ++point) {
+                const std::size_t row = offset + point;
+                const double angle = g_vectors[3U * g] * points[3U * row] +
+                                     g_vectors[3U * g + 1U] * points[3U * row + 1U] +
+                                     g_vectors[3U * g + 2U] * points[3U * row + 2U];
+                sum += values[band * total + offset + point] *
+                       Complex(std::cos(angle), -std::sin(angle));
+            }
+            contrib[band * ng + g] = sum;
+        }
+    }
+    return contrib;
+}
+
 struct Problem {
     std::size_t nbands = 2U;
     std::size_t ng = 40U;
@@ -416,4 +455,285 @@ TEST(BoxSpectralTest, RepeatedCallsBitwiseIdenticalAndDigest) {
     std::printf("BOX_SPECTRAL_DIGEST rank=%d spread=%016llx gather=%016llx\n", comm.rank(),
                 static_cast<unsigned long long>(spread_digest),
                 static_cast<unsigned long long>(gather_digest));
+}
+
+// ---- wave-24/C19（ADR-0077 D3-a）：G 加权逐盒矩 gather（M[b,k,g,d] = i·g_d·contrib_b）----
+
+TEST(BoxSpectralTest, EmptyMomentGatherIsBitwiseIdenticalAndMomentFormulaPerBox) {
+    adm::CommunicationDomain comm;
+    const Grids grids = make_grids({{5, 6, 7}, {6, 5, 4}});
+    adm::BoxSpectral spectral(comm);
+    spectral.prepare(grids.geometry(), 8U);
+    const Problem problem(2U, 37U, 2.0);
+    UniformSource source;
+    std::vector<Complex> probe_values(problem.nbands * grids.total());
+    for (Complex& value : probe_values) {
+        value = Complex(source.next(-1.0, 1.0), source.next(-1.0, 1.0));
+    }
+    const std::size_t box_count = grids.box_count();
+    const std::size_t nbands = problem.nbands;
+    const std::size_t ng = problem.ng;
+
+    // 空矩 gather 与既有 gather 逐位相等（共享单一内部实现）。
+    std::vector<Complex> gathered(nbands * ng, Complex(-3.0, 7.0));
+    std::vector<Complex> no_moment(nbands * ng, Complex(9.0, -1.0));
+    adm::gather_boxes_to_g(spectral, grids.geometry(), probe_values, nbands, ng,
+                           problem.g_vectors, gathered);
+    adm::gather_boxes_moments(spectral, grids.geometry(), probe_values, nbands, ng,
+                                  problem.g_vectors, no_moment, std::span<Complex>());
+    ASSERT_EQ(std::memcmp(gathered.data(), no_moment.data(), gathered.size() * sizeof(Complex)), 0);
+
+    std::vector<Complex> coefficients(nbands * ng, Complex(0.0, 0.0));
+    std::vector<Complex> moments(box_count * nbands * ng * 3U, Complex(5.0, -5.0));
+    adm::gather_boxes_moments(spectral, grids.geometry(), probe_values, nbands, ng,
+                                  problem.g_vectors, coefficients, moments);
+    ASSERT_EQ(std::memcmp(gathered.data(), coefficients.data(),
+                          coefficients.size() * sizeof(Complex)),
+              0);
+
+    // 逐盒参考 contrib_b = 单盒 spectral 的 gather（同几何/同窗 ⇒ 逐位同口径），
+    // 验证 M[b,k,g,d] = i·g_d·contrib_b（逐盒分辨，非跨盒累加后乘 iG）。
+    std::vector<Complex> contributions(box_count * nbands * ng, Complex(0.0, 0.0));
+    for (std::size_t box = 0; box < box_count; ++box) {
+        const std::size_t offset = grids.offsets[box];
+        const std::size_t count = grids.offsets[box + 1U] - offset;
+        std::vector<Complex> slice(nbands * count);
+        for (std::size_t band = 0; band < nbands; ++band) {
+            for (std::size_t point = 0; point < count; ++point) {
+                slice[band * count + point] =
+                    probe_values[band * grids.total() + offset + point];
+            }
+        }
+        const Grids single = single_box_grids(grids, box);
+        adm::BoxSpectral single_spectral(comm);
+        single_spectral.prepare(single.geometry(), 8U);
+        std::vector<Complex> box_gathered(nbands * ng, Complex(0.0, 0.0));
+        adm::gather_boxes_to_g(single_spectral, single.geometry(), slice, nbands, ng,
+                               problem.g_vectors, box_gathered);
+        for (std::size_t index = 0; index < nbands * ng; ++index) {
+            contributions[box * nbands * ng + index] = box_gathered[index];
+        }
+    }
+    double moment_error = 0.0;
+    double moment_scale = 1.0;
+    double coefficient_error = 0.0;
+    double coefficient_scale = 1.0;
+    for (std::size_t box = 0; box < box_count; ++box) {
+        for (std::size_t band = 0; band < nbands; ++band) {
+            for (std::size_t g = 0; g < ng; ++g) {
+                const Complex contrib =
+                    contributions[(box * nbands + band) * ng + g];
+                for (std::size_t direction = 0; direction < 3U; ++direction) {
+                    const Complex expected =
+                        Complex(0.0, problem.g_vectors[3U * g + direction]) * contrib;
+                    const std::size_t index =
+                        ((box * nbands + band) * ng + g) * 3U + direction;
+                    moment_error =
+                        std::max(moment_error, std::abs(moments[index] - expected));
+                    moment_scale = std::max(moment_scale, std::abs(expected));
+                }
+            }
+        }
+    }
+    for (std::size_t band = 0; band < nbands; ++band) {
+        for (std::size_t g = 0; g < ng; ++g) {
+            Complex sum(0.0, 0.0);
+            for (std::size_t box = 0; box < box_count; ++box) {
+                sum += contributions[(box * nbands + band) * ng + g];
+            }
+            coefficient_error =
+                std::max(coefficient_error, std::abs(coefficients[band * ng + g] - sum));
+            coefficient_scale = std::max(coefficient_scale, std::abs(sum));
+        }
+    }
+    const double relative_moment = moment_error / moment_scale;
+    const double relative_coefficient = coefficient_error / coefficient_scale;
+    std::printf("BOX_MOMENT_PERBOX reference rel_moment=%.6e rel_coefficient=%.6e\n",
+                relative_moment, relative_coefficient);
+    EXPECT_LE(relative_moment, 1e-12);
+    EXPECT_LE(relative_coefficient, 1e-12);
+
+    // 重复调用逐位相同（同 rank 确定性）。
+    std::vector<Complex> repeat_moments(moments.size(), Complex(0.0, 0.0));
+    std::vector<Complex> repeat_coefficients(coefficients.size(), Complex(0.0, 0.0));
+    adm::gather_boxes_moments(spectral, grids.geometry(), probe_values, nbands, ng,
+                                  problem.g_vectors, repeat_coefficients, repeat_moments);
+    ASSERT_EQ(std::memcmp(moments.data(), repeat_moments.data(),
+                          moments.size() * sizeof(Complex)),
+              0);
+    ASSERT_EQ(std::memcmp(coefficients.data(), repeat_coefficients.data(),
+                          coefficients.size() * sizeof(Complex)),
+              0);
+}
+
+TEST(BoxSpectralTest, MomentMatchesOriginFiniteDifference) {
+    adm::CommunicationDomain comm;
+    const Grids grids = make_grids({{4, 5, 6}, {5, 4, 4}});
+    const Problem problem(2U, 23U, 1.5);
+    UniformSource source;
+    std::vector<Complex> probe_values(problem.nbands * grids.total());
+    for (Complex& value : probe_values) {
+        value = Complex(source.next(-1.0, 1.0), source.next(-1.0, 1.0));
+    }
+    const std::size_t box_count = grids.box_count();
+    const std::size_t nbands = problem.nbands;
+    const std::size_t ng = problem.ng;
+    adm::BoxSpectral spectral(comm);
+    spectral.prepare(grids.geometry(), 8U);
+    std::vector<Complex> coefficients(nbands * ng, Complex(0.0, 0.0));
+    std::vector<Complex> moments(box_count * nbands * ng * 3U, Complex(0.0, 0.0));
+    adm::gather_boxes_moments(spectral, grids.geometry(), probe_values, nbands, ng,
+                                  problem.g_vectors, coefficients, moments);
+    const double delta = 1e-4;
+    double worst = 0.0;
+    double scale = 1.0;
+    for (std::size_t box = 0; box < box_count; ++box) {
+        for (std::size_t direction = 0; direction < 3U; ++direction) {
+            Grids plus = grids;
+            Grids minus = grids;
+            plus.origin[box * 3U + direction] += delta;
+            minus.origin[box * 3U + direction] -= delta;
+            adm::BoxSpectral plus_spectral(comm);
+            plus_spectral.prepare(plus.geometry(), 8U);
+            std::vector<Complex> plus_coefficients(nbands * ng, Complex(0.0, 0.0));
+            adm::gather_boxes_to_g(plus_spectral, plus.geometry(), probe_values, nbands, ng,
+                                   problem.g_vectors, plus_coefficients);
+            adm::BoxSpectral minus_spectral(comm);
+            minus_spectral.prepare(minus.geometry(), 8U);
+            std::vector<Complex> minus_coefficients(nbands * ng, Complex(0.0, 0.0));
+            adm::gather_boxes_to_g(minus_spectral, minus.geometry(), probe_values, nbands, ng,
+                                   problem.g_vectors, minus_coefficients);
+            for (std::size_t band = 0; band < nbands; ++band) {
+                for (std::size_t g = 0; g < ng; ++g) {
+                    // ∂gather/∂origin_{b,d} = −i·g_d·contrib_b = −M[b,k,g,d]。
+                    const Complex derivative =
+                        (plus_coefficients[band * ng + g] - minus_coefficients[band * ng + g]) /
+                        (2.0 * delta);
+                    const std::size_t index =
+                        ((box * nbands + band) * ng + g) * 3U + direction;
+                    worst = std::max(worst, std::abs(moments[index] + derivative));
+                    scale = std::max(scale, std::abs(derivative));
+                }
+            }
+        }
+    }
+    const double relative = worst / scale;
+    std::printf("BOX_MOMENT_ORIGIN_FD delta=%.1e max_rel_error=%.6e\n", delta, relative);
+    EXPECT_LE(relative, 1e-7);
+}
+
+TEST(BoxSpectralTest, MomentWidthPrecisionTableAndHighGFactor) {
+    adm::CommunicationDomain comm;
+    const Grids grids = make_grids({{6, 6, 6}});
+    const Problem problem(2U, 36U, 2.0);
+    UniformSource source;
+    std::vector<Complex> probe_values(problem.nbands * grids.total());
+    for (Complex& value : probe_values) {
+        value = Complex(source.next(-1.0, 1.0), source.next(-1.0, 1.0));
+    }
+    const std::vector<Complex> reference = analytic_box_contrib(
+        grids, 0U, probe_values, problem.nbands, problem.ng, problem.g_vectors);
+    double g_max = 0.0;
+    for (std::size_t g = 0; g < problem.ng; ++g) {
+        const double norm = std::sqrt(problem.g_vectors[3U * g] * problem.g_vectors[3U * g] +
+                                      problem.g_vectors[3U * g + 1U] *
+                                          problem.g_vectors[3U * g + 1U] +
+                                      problem.g_vectors[3U * g + 2U] *
+                                          problem.g_vectors[3U * g + 2U]);
+        g_max = std::max(g_max, norm);
+    }
+    double width8_error = 0.0;
+    for (const std::size_t width : {4U, 6U, 8U, 12U}) {
+        adm::BoxSpectral spectral(comm);
+        spectral.prepare(grids.geometry(), width);
+        std::vector<Complex> coefficients(problem.nbands * problem.ng, Complex(0.0, 0.0));
+        std::vector<Complex> moments(problem.nbands * problem.ng * 3U, Complex(0.0, 0.0));
+        adm::gather_boxes_moments(spectral, grids.geometry(), probe_values, problem.nbands,
+                                      problem.ng, problem.g_vectors, coefficients, moments);
+        double worst = 0.0;
+        double scale = 1.0;
+        for (std::size_t band = 0; band < problem.nbands; ++band) {
+            for (std::size_t g = 0; g < problem.ng; ++g) {
+                const Complex contrib = reference[band * problem.ng + g];
+                for (std::size_t direction = 0; direction < 3U; ++direction) {
+                    const Complex expected =
+                        Complex(0.0, problem.g_vectors[3U * g + direction]) * contrib;
+                    const std::size_t index = (band * problem.ng + g) * 3U + direction;
+                    worst = std::max(worst, std::abs(moments[index] - expected));
+                    scale = std::max(scale, std::abs(expected));
+                }
+            }
+        }
+        const double relative = worst / scale;
+        if (width == 8U) {
+            width8_error = relative;
+        }
+        std::printf("BOX_MOMENT_WIDTH width=%zu max_rel_error=%.6e g_max=%.3f\n", width,
+                    relative, g_max);
+        EXPECT_LT(relative, 1e-2);
+        if (width == 8U) {
+            width8_error = relative;
+        }
+        if (width == 12U) {
+            EXPECT_LE(relative, 1e-12);
+        }
+    }
+    // 实测（本机 2026-12-22）：w=4 3.83e-6 / w=6 5.19e-8 / w=8 5.51e-11 / w=12 1.77e-14；
+    // 硬门留安全余量，禁宣称机器精度（ADR-0067 D2:34）。
+    EXPECT_LE(width8_error, 1e-9);
+}
+
+TEST(BoxSpectralTest, MomentGatherBoundaryAndInvalidInputs) {
+    adm::CommunicationDomain comm;
+    const Grids grids = make_grids({{4, 5, 6}, {5, 4, 4}});
+    adm::BoxSpectral spectral(comm);
+    spectral.prepare(grids.geometry(), 8U);
+    const std::size_t total = grids.total();
+    const std::size_t box_count = grids.box_count();
+    const std::size_t nbands = 2U;
+    const std::size_t ng = 3U;
+    std::vector<double> g_vectors = {0.1, 0.2, 0.3, -0.4, 0.5, -0.6, 0.7, -0.8, 0.9};
+    std::vector<Complex> values(nbands * total, Complex(0.5, -0.25));
+
+    // 空批 no-op（nbands==0 与 ng==0 均空矩）。
+    std::vector<Complex> empty;
+    EXPECT_NO_THROW(adm::gather_boxes_moments(
+        spectral, grids.geometry(), empty, 0U, ng, g_vectors, empty, empty));
+    EXPECT_NO_THROW(adm::gather_boxes_moments(
+        spectral, grids.geometry(), values, nbands, 0U, std::span<const double>(), empty, empty));
+
+    // box_moments 长度不符拒绝。
+    std::vector<Complex> coefficients(nbands * ng, Complex(0.0, 0.0));
+    std::vector<Complex> short_moments(box_count * nbands * ng * 3U - 1U, Complex(0.0, 0.0));
+    EXPECT_THROW(adm::gather_boxes_moments(spectral, grids.geometry(), values, nbands, ng,
+                                               g_vectors, coefficients, short_moments),
+                 std::invalid_argument);
+    // values / g_vectors 长度不符拒绝。
+    std::vector<Complex> short_values(total, Complex(0.0, 0.0));
+    std::vector<Complex> moments(box_count * nbands * ng * 3U, Complex(0.0, 0.0));
+    EXPECT_THROW(adm::gather_boxes_moments(spectral, grids.geometry(), short_values, nbands, ng,
+                                               g_vectors, coefficients, moments),
+                 std::invalid_argument);
+    // 非有限 G：对应矩为 NaN，其余有限。
+    std::vector<double> bad_g = g_vectors;
+    bad_g[0] = std::numeric_limits<double>::quiet_NaN();
+    adm::gather_boxes_moments(spectral, grids.geometry(), values, nbands, ng, bad_g,
+                                  coefficients, moments);
+    for (std::size_t box = 0; box < box_count; ++box) {
+        for (std::size_t band = 0; band < nbands; ++band) {
+            for (std::size_t direction = 0; direction < 3U; ++direction) {
+                const std::size_t index = ((box * nbands + band) * ng + 0U) * 3U + direction;
+                EXPECT_TRUE(std::isnan(moments[index].real()));
+                const std::size_t finite_index =
+                    ((box * nbands + band) * ng + 1U) * 3U + direction;
+                EXPECT_TRUE(std::isfinite(moments[finite_index].real()));
+            }
+        }
+    }
+    // 几何不符拒绝。
+    Grids other = grids;
+    other.origin[0] += 0.25;
+    EXPECT_THROW(adm::gather_boxes_moments(spectral, other.geometry(), values, nbands, ng,
+                                               g_vectors, coefficients, moments),
+                 std::invalid_argument);
 }

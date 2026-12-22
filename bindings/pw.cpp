@@ -889,6 +889,52 @@ void expose_pw(py::module_& scope) {
         "**C2 备选**（低占有率/非公度返回耦合）：成本 κ ≈ 1.55·n_box × 全局 FFT（w=8；静态推导，"
         "未实测）——不是必胜路线；生产缺省返回耦合是 C3（accumulate_boxes_to_grid + 一次全局 FFT）。");
 
+    scope.def(
+        "gather_boxes_moments",
+        [](const BoxSpectral& spectral, const py::handle& origin, const py::handle& spacing,
+           const py::handle& shape, const py::handle& offsets, const py::handle& values,
+           std::size_t nbands, std::size_t ng, const py::handle& g_vectors) -> py::tuple {
+            const BoxGridBinding grids = box_grid_binding(origin, spacing, shape, offsets);
+            const BoxGridSpec geometry = grids.geometry();
+            const std::size_t total_points = box_grid_total_points(grids);
+            const std::size_t box_count = grids.offsets_vec.size() - 1U;
+            py::array values_array = checked_array(values, py::dtype::of<Complex>(), "values");
+            require_flat_input(values_array, "values", nbands, total_points);
+            py::array g_array = checked_array(g_vectors, py::dtype::of<double>(), "g_vectors");
+            if (g_array.ndim() != 2 || g_array.shape(1) != 3 ||
+                static_cast<std::size_t>(g_array.shape(0)) != ng) {
+                throw py::value_error("g_vectors 必须是 (ng, 3) 的 float64 数组（G+k，Bohr⁻¹）");
+            }
+            py::array_t<Complex> results = zeroed_matrix<Complex>(nbands, ng);
+            py::array_t<Complex> moments(std::vector<py::ssize_t>{
+                static_cast<py::ssize_t>(box_count), static_cast<py::ssize_t>(nbands),
+                static_cast<py::ssize_t>(ng), 3});
+            std::fill_n(moments.mutable_data(), static_cast<std::size_t>(moments.size()),
+                        Complex(0.0, 0.0));
+            const std::span<const Complex> input(static_cast<const Complex*>(values_array.data()),
+                                                 nbands * total_points);
+            const std::span<const double> g_values(static_cast<const double*>(g_array.data()),
+                                                   3U * ng);
+            const std::span<Complex> output(results.mutable_data(), nbands * ng);
+            const std::span<Complex> moment_span(moments.mutable_data(),
+                                                 static_cast<std::size_t>(moments.size()));
+            {
+                py::gil_scoped_release release;
+                gather_boxes_moments(spectral, geometry, input, nbands, ng, g_values, output,
+                                         moment_span);
+            }
+            return py::make_tuple(results, moments);
+        },
+        py::arg("box_spectral"), py::arg("origin"), py::arg("spacing"), py::arg("shape"),
+        py::arg("offsets"), py::arg("values"), py::arg("nbands"), py::arg("ng"),
+        py::arg("g_vectors"),
+        "type-1 NUFFT 的 G 加权逐盒矩变体（力/应力共享基础导数核，ADR-0077 D3-a）：与 "
+        "gather_boxes_to_g 共享同一内部实现，返回 (coefficients (nbands, ng), box_moments "
+        "(nbox, nbands, ng, 3)) complex128。M[b,k,g,d] = i·g_d·contrib_b（contrib_b = "
+        "(sum·normalizer)·conj_phase，逐盒分辨；禁跨盒累加后乘 iG）。矩属 NUFFT 侧、与 stencil "
+        "加密 s 无关；力消费 conj(M)，应力对同一 per-G 矩 ∂G/∂ε 收缩。空批 no-op；尺寸/几何不符 "
+        "ValueError；iG 权放大高 G 误差 |G|max 倍（实测记录，禁 over-claim）。");
+
     // ---- wave-22/B4（ADR-0064 D6.2/D6.5）：耦合原语（上盒稀疏乘 + 真离散伴随累加）----
     scope.def(
         "upload_boxes_from_grid",

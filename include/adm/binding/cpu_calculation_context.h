@@ -623,6 +623,13 @@ public:
     void box_spectral_gather(std::span<const std::complex<double>> values, std::size_t nbands,
                              std::size_t ng, std::span<const double> g_vectors,
                              std::span<std::complex<double>> coefficients);
+    //: 与 box_spectral_gather 同一内部实现的 G 加权逐盒矩变体（ADR-0077 D3-a）；box_moments
+    //: 形状 (nbox, nbands, ng, 3)，M[b,k,g,d] = i·g_d·contrib_b（逐盒分辨）。矩 scratch 由调用方
+    //: 分配/持有（不新增默认生产 owner/wire）。
+    void box_spectral_gather_moment(std::span<const std::complex<double>> values, std::size_t nbands,
+                                    std::size_t ng, std::span<const double> g_vectors,
+                                    std::span<std::complex<double>> coefficients,
+                                    std::span<std::complex<double>> box_moments);
 
     // ---- wave-22/B4（ADR-0064 D6.2/D6.5）：耦合原语（上盒 stencil / 伴随累加 / S2 索引映射）----
     // S2 派生表（随 box_table_ready_ 同生共死；prepare_box_cache 在驻留侧就地构建，无 host 往返）：

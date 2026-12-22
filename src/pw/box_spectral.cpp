@@ -558,10 +558,15 @@ void spread_g_to_boxes(const BoxSpectral& box_spectral, const BoxGridSpec& grids
     }
 }
 
-void gather_boxes_to_g(const BoxSpectral& box_spectral, const BoxGridSpec& grids,
-                       std::span<const Complex> values, std::size_t nbands, std::size_t ng,
-                       std::span<const double> g_vectors, std::span<Complex> coefficients) {
-    BoxSpectral::Detail& detail = box_spectral.require_detail();
+namespace {
+
+// gather 单一内部实现（gather_boxes_to_g 与 gather_boxes_moments 共用；ADR-0027:55 DRY）。
+// box_moments 为空 = 无矩（数据存在性单维分派，无布尔旗标 RULES:99-102）；非空时逐盒写
+// M[b,k,g,d] = i·g_d·contrib_b（contrib_b 为盒 b 对该 G 系数的贡献；禁跨盒累加后乘 iG）。
+void gather_boxes_core(BoxSpectral::Detail& detail, const BoxGridSpec& grids,
+                            std::span<const Complex> values, std::size_t nbands, std::size_t ng,
+                            std::span<const double> g_vectors, std::span<Complex> coefficients,
+                            std::span<Complex> box_moments) {
     check_grids_match(detail, grids);
     const std::size_t total_points = detail.offsets.back();
     const std::size_t expected_bands = checked_product(nbands, ng, "nbands·ng");
@@ -572,9 +577,21 @@ void gather_boxes_to_g(const BoxSpectral& box_spectral, const BoxGridSpec& grids
             "box_spectral: gather 的 values/g_vectors/coefficients 长度不符（须为 nbands·Σnb / "
             "3·ng / nbands·ng）");
     }
+    const std::size_t expected_moments = checked_product(
+        checked_product(detail.nboxes, expected_bands, "nbox·nbands·ng"), 3U, "3·nbox·nbands·ng");
+    if (!box_moments.empty() && box_moments.size() != expected_moments) {
+        throw std::invalid_argument(
+            "box_spectral: gather 的 box_moments 长度不符（须为 nbox·nbands·ng·3）");
+    }
     if (nbands == 0U || detail.nboxes == 0U || ng == 0U) {
         return; // 空批/空 G 表 no-op（gather 输出长 0）
     }
+    const bool with_moments = !box_moments.empty();
+    if (with_moments) {
+        std::fill(box_moments.begin(), box_moments.end(), Complex(0.0, 0.0));
+    }
+    const std::size_t moment_band_stride = 3U * ng;
+    const std::size_t moment_box_stride = nbands * moment_band_stride;
     const std::vector<std::size_t>& offsets = detail.offsets;
     const BoxGridSpec padded_geometry = detail.padded_geometry();
     const std::size_t maximum_count =
@@ -629,12 +646,21 @@ void gather_boxes_to_g(const BoxSpectral& box_spectral, const BoxGridSpec& grids
                 const double padded_z_scale =
                     static_cast<double>(padded_z) * spacing_z / TWO_PI_VALUE;
                 const double normalizer = static_cast<double>(padded_nb); // npt = M_x·M_y·M_z
+                Complex* const moment_row =
+                    with_moments ? box_moments.data() + box * moment_box_stride +
+                                       band * moment_band_stride
+                                 : nullptr;
                 for (std::size_t g = 0; g < ng; ++g) {
                     const double g_x = g_vectors[3U * g];
                     const double g_y = g_vectors[3U * g + 1U];
                     const double g_z = g_vectors[3U * g + 2U];
                     if (!std::isfinite(g_x) || !std::isfinite(g_y) || !std::isfinite(g_z)) {
                         row[g] = Complex(invalid_value, invalid_value);
+                        if (with_moments) {
+                            moment_row[3U * g] = Complex(invalid_value, invalid_value);
+                            moment_row[3U * g + 1U] = Complex(invalid_value, invalid_value);
+                            moment_row[3U * g + 2U] = Complex(invalid_value, invalid_value);
+                        }
                         continue;
                     }
                     const double angle = g_x * origin_x + g_y * origin_y + g_z * origin_z;
@@ -668,11 +694,36 @@ void gather_boxes_to_g(const BoxSpectral& box_spectral, const BoxGridSpec& grids
                             }
                         }
                     }
-                    row[g] += (sum * normalizer) * conjugate_phase;
+                    const Complex contribution = (sum * normalizer) * conjugate_phase;
+                    row[g] += contribution;
+                    if (with_moments) {
+                        moment_row[3U * g] += Complex(0.0, g_x) * contribution;
+                        moment_row[3U * g + 1U] += Complex(0.0, g_y) * contribution;
+                        moment_row[3U * g + 2U] += Complex(0.0, g_z) * contribution;
+                    }
                 }
             }
         }
     }
+}
+
+} // namespace
+
+void gather_boxes_to_g(const BoxSpectral& box_spectral, const BoxGridSpec& grids,
+                       std::span<const Complex> values, std::size_t nbands, std::size_t ng,
+                       std::span<const double> g_vectors, std::span<Complex> coefficients) {
+    BoxSpectral::Detail& detail = box_spectral.require_detail();
+    gather_boxes_core(detail, grids, values, nbands, ng, g_vectors, coefficients,
+                           std::span<Complex>());
+}
+
+void gather_boxes_moments(const BoxSpectral& box_spectral, const BoxGridSpec& grids,
+                              std::span<const Complex> values, std::size_t nbands, std::size_t ng,
+                              std::span<const double> g_vectors, std::span<Complex> coefficients,
+                              std::span<Complex> box_moments) {
+    BoxSpectral::Detail& detail = box_spectral.require_detail();
+    gather_boxes_core(detail, grids, values, nbands, ng, g_vectors, coefficients,
+                           box_moments);
 }
 
 // ---- wave-22/B4（ADR-0064 D6.2/D6.5）：耦合原语（上盒 W + 其真离散伴随 Wᵀ）------------

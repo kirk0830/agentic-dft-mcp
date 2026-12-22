@@ -1781,6 +1781,47 @@ void expose_binding(py::module_& scope) {
             },
             py::arg("values"), py::arg("nbands"), py::arg("ng"), py::arg("g_vectors"),
             "threads 轨 type-1 NUFFT（spread 离散伴随）：盒值 (nbands, Σnb) → G 系数 (nbands, ng)。")
+        .def(
+            "box_spectral_gather_moment",
+            [](CpuCalculationContext& context, py::handle values, std::size_t nbands,
+               std::size_t ng, py::handle g_vectors) -> py::tuple {
+                require_ready(context.box_spectral_ready(), "box_spectral_gather_moment");
+                const std::span<const std::size_t> offsets = context.box_grid_offsets();
+                const std::size_t box_count = offsets.size() - 1U;
+                const std::size_t total = offsets.back();
+                py::array values_array = checked_array(values, py::dtype::of<Complex>(), "values");
+                if (static_cast<std::size_t>(values_array.size()) != nbands * total) {
+                    throw py::value_error("values 元素数须为 nbands·Σnb");
+                }
+                py::array g_array = checked_array(g_vectors, py::dtype::of<double>(), "g_vectors");
+                if (g_array.ndim() != 2 || g_array.shape(1) != 3 ||
+                    static_cast<std::size_t>(g_array.shape(0)) != ng) {
+                    throw py::value_error("g_vectors 必须是 (ng, 3) 的 float64 数组");
+                }
+                py::array_t<Complex> results = zeroed_matrix<Complex>(nbands, ng);
+                py::array_t<Complex> moments(std::vector<py::ssize_t>{
+                    static_cast<py::ssize_t>(box_count), static_cast<py::ssize_t>(nbands),
+                    static_cast<py::ssize_t>(ng), 3});
+                std::fill_n(moments.mutable_data(), static_cast<std::size_t>(moments.size()),
+                            Complex(0.0, 0.0));
+                {
+                    py::gil_scoped_release release;
+                    context.box_spectral_gather_moment(
+                        std::span<const Complex>(static_cast<const Complex*>(values_array.data()),
+                                                 nbands * total),
+                        nbands, ng,
+                        std::span<const double>(static_cast<const double*>(g_array.data()),
+                                                3U * ng),
+                        std::span<Complex>(results.mutable_data(), nbands * ng),
+                        std::span<Complex>(moments.mutable_data(),
+                                           static_cast<std::size_t>(moments.size())));
+                }
+                return py::make_tuple(results, moments);
+            },
+            py::arg("values"), py::arg("nbands"), py::arg("ng"), py::arg("g_vectors"),
+            "threads 轨 G 加权逐盒矩 gather（与 box_spectral_gather 同一内部实现，ADR-0077 "
+            "D3-a）：返回 (coefficients (nbands, ng), box_moments (nbox, nbands, ng, 3))，"
+            "M[b,k,g,d] = i·g_d·contrib_b（逐盒分辨）。")
         // ---- wave-22/B4（ADR-0064 D6.2/D6.5）：耦合原语（S2 索引映射 + 上盒/累加 act）----
         .def_property_readonly("box_grid_refine", &CpuCalculationContext::box_grid_refine,
                                "全部盒同一公度整数加密倍数 s（prepare_box_cache 派生；stencil 网格 = s·全局网格）。")

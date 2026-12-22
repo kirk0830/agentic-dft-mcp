@@ -3740,6 +3740,19 @@ void CpuCalculationContext::box_spectral_gather(std::span<const Complex> values,
     gather_boxes_to_g(*box_spectral_, spec, values, nbands, ng, g_vectors, coefficients);
 }
 
+void CpuCalculationContext::box_spectral_gather_moment(std::span<const Complex> values,
+                                                       std::size_t nbands, std::size_t ng,
+                                                       std::span<const double> g_vectors,
+                                                       std::span<Complex> coefficients,
+                                                       std::span<Complex> box_moments) {
+    if (!box_spectral_ready_ || !box_spectral_.has_value()) {
+        throw std::invalid_argument("box_spectral_gather_moment 须先 prepare_box_spectral");
+    }
+    const BoxGridSpec spec = resident_box_geometry();
+    gather_boxes_moments(*box_spectral_, spec, values, nbands, ng, g_vectors, coefficients,
+                             box_moments);
+}
+
 // ---- wave-22/B4（ADR-0064 D6.2/D6.5）：耦合原语驻留派生表与 act 封装 ----
 
 void CpuCalculationContext::clear_box_coupling_tables() noexcept {
