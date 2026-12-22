@@ -136,6 +136,23 @@ def _species_atom_groups(workspace) -> list[np.ndarray]:
     )
 
 
+def calc_structure_factor_device(cupy, g_cart, positions):
+    """``S(G) = Σ_a e^{−iG·τ_a}``（device；G 行分块，固定求和序）。
+
+    与 :func:`adm.scf.potential.calc_structure_factor` 的单位权重式同构（无 per-species mask：
+    调用方先按物种取 ``positions`` 子集/设备表）。G 行按 :data:`_ROW_CHUNK` 分块，避免物化
+    ``npt × natom`` 相位矩阵；本函数是 GPU 轨结构因子的**单一实现**（vloc_lr_g 建表与
+    ``calc_vh_vloc_vxc`` 的 device vloc 装配共用，禁第二套相位求和）。
+    """
+    total = int(g_cart.shape[0])
+    structure = cupy.empty(total, dtype=cupy.complex128)
+    for start in range(0, total, _ROW_CHUNK):
+        stop = min(start + _ROW_CHUNK, total)
+        phase = g_cart[start:stop] @ positions.T
+        structure[start:stop] = cupy.exp(-1j * phase).sum(axis=1)
+    return structure
+
+
 def _species_correction(
     cupy, workspace, g_cart, inverse, unique, positions, cutoff_by_species, volume
 ) -> object:
@@ -152,11 +169,10 @@ def _species_correction(
             cupy, spline, nodes, float(cutoff_by_species[kappa]), unique
         ) / float(volume)
         species_positions = positions[cupy.asarray(atoms, dtype=cupy.int64)]
+        structure = calc_structure_factor_device(cupy, g_cart, species_positions)
         for start in range(0, total, _ROW_CHUNK):
             stop = min(start + _ROW_CHUNK, total)
-            phase = g_cart[start:stop] @ species_positions.T
-            structure = cupy.exp(-1j * phase).sum(axis=1)
-            correction[start:stop] += structure * vhat[inverse[start:stop]]
+            correction[start:stop] += structure[start:stop] * vhat[inverse[start:stop]]
     return correction
 
 

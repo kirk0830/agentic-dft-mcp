@@ -593,6 +593,12 @@ def calc_vh_vloc_vxc(
     ``Session.potential_grid()`` 是独立原语，由编排层组合（禁 fusion，F-RHO）。
     前置：``allocate_potential`` / ``allocate_rho`` + ``init_kbproj_vloc_core_tables`` 已跑过。
 
+    **GPU 轨 device 支（wave-25/G6b，ADR-0078 D1/D4/D10）**：``track=="gpu"`` 且 ``nspin=1`` +
+    ``xc="lda_pz"`` + 一维价密度时，:func:`adm.session._gpu.potential_act.calc_vh_vloc_vxc_device`
+    在 device 上就地装配三势并直写驻留槽（``rho_g`` 直取、``vh_g``/``vloc_g``/``vxc_grid`` 免
+    host 装配与 H2D ``push_*``，无 device→host 快照）；其余组合（``nspin=2`` / GGA / 2-D 密度）
+    走下方既有 host 路径（数值零改，threads/mpi 路径完全不变）。
+
     Returns
         ``(rho_total_grid, exc_grid, vxc_grid)``：XC 输入密度 ``ρ_val + ρ_core/nspin``（与
         ``run_scf`` 的能量侧同一口径）、每粒子 ``ε_xc``（``(npt,)``）、XC 势（输入同形：``(npt,)``
@@ -607,6 +613,14 @@ def calc_vh_vloc_vxc(
     total_density = density if density.ndim == 1 else density.sum(axis=-1)
     session.push_rho_complex(scatter_rows(total_density, real_rows, npt))
     session.grid_to_g(None, None)
+    track = str(getattr(getattr(session, "_impl", session), "backend", ""))
+    if track == "gpu" and nspin == 1 and density.ndim == 1 and str(xc) == "lda_pz":
+        from ._gpu.potential_act import calc_vh_vloc_vxc_device  # noqa: PLC0415
+
+        return calc_vh_vloc_vxc_device(
+            session, species_bag, species_index, positions, density,
+            rho_core_grid, spin_index, str(xc),
+        )
     rho_g = scatter_rows(np.asarray(session.rho_g()), g_rows, npt)
     g2 = np.einsum("ij,ij->i", g_cart, g_cart)
     session.push_vh_g(gather_rows(calc_vhartree(rho_g, g2), g_rows))
