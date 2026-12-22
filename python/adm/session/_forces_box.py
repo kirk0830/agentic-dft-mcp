@@ -1,10 +1,16 @@
-"""CPU box 力装配（ADR-0077 D5 步骤 1；C20，裁决修正后仅 part1）。
+"""box 力装配（ADR-0077 D5 步骤 1；C20 CPU threads 先行，G8 GPU 搭车；仅 part1）。
 
 **一句话**：``forces(strategy="box")`` 的 act 接线——局域 HF / NLCC 借能量驻留场
 （``_box_borrow.get_or_gather``：ρ(G) 直借驻留 ``rho_g()``、v_xc(G) 由驻留 ``vxc_grid`` FFT
 一次）喂既有 ``calc_force_local`` / ``calc_force_nlcc``（代数零改），KB 非局域用 B5a-sph 球格点
 ψ + S2 β·Y / ∇β·Y 表经既有 W1 多行求积得 A/u，再交 ``calc_force_nonlocal_box`` 二次型（消费
 ``accumulate_nonlocal_force``），Ewald 由 ``calc_forces_box`` 走与 canonical 同一全局核。
+
+**分轨（wave-25/G8）**：threads 轨走 C++ 盒力核（``context.forces_box``，本模块的
+``_kb_box_projection_gradient``）；GPU 轨整段委托 :mod:`adm.session._gpu.box_forces` 的 device
+装配（G5 借用 device 直取、G6c ψ 上球、G7 球求积、新 cupy 盒二次型
+``forces_gpu.calc_nonlocal_force_box``、Ewald 小表豁免；叶子返 host ``(natom, 3)``）。MPI 轨
+未接线显式拒（指路 canonical）。
 
 **裁决 1（2026-12-22）**：HF/NLCC box 力 = 仅 part1（力位置依赖全在既有代数的显式相位
 ``e^{−iG·R_a}``，forces.cpp:94；局域场复用能量驻留场）。**无 part2 矩收缩项**；C19 矩
@@ -147,29 +153,26 @@ def forces_box(
     kweights: NDArray[np.float64],
     alpha: float,
 ) -> tuple[object, NDArray[np.float64]]:
-    """CPU box 力装配（threads 轨；阶段 A Γ-only + 正交胞；缺省 canonical 不变）。
+    """box 力装配（threads / gpu 轨；阶段 A Γ-only + 正交胞；缺省 canonical 不变）。
 
     前置：``setup`` + ``allocate_forces`` + staging（位置/电荷/形状因子）+ 收敛态 ``rho_grid``
     + ``allocate_boxes``（含球格点声明）+ ``init_box_cache`` + ``init_box_spectral``。
     违规：非 Γ/非正交胞 ⇒ ``ValueError`` 指路 ``strategy="canonical"``；缺盒/缺缓存/positions
-    指纹变 ⇒ 既有 ``RuntimeError`` 指路重建（禁静默陈旧）。
+    指纹变 ⇒ 既有 ``RuntimeError`` 指路重建（禁静默陈旧）。threads 轨走 C++ 核；gpu 轨委托
+    :mod:`adm.session._gpu.box_forces` 的 device 装配（叶子返 host ``(natom, 3)``）。
     """
     from ._guard import require_pwproj_a_route  # noqa: PLC0415
 
     owner = _owner(session)
     track = _track(owner)
-    if track == "gpu":
-        raise NotImplementedError(
-            "GPU 轨 forces(strategy='box') declare-unsupported（C20 只建 CPU threads 盒力；"
-            "请用 strategy='canonical'）"
-        )
     if track == "mpi":
         raise NotImplementedError(
             "MPI 轨 forces(strategy='box') 未接线（C20 threads 先行；请用 strategy='canonical'）"
         )
-    if track != "threads":
+    if track not in ("threads", "gpu"):
         raise NotImplementedError(
-            f"forces(strategy='box') 不支持的 backend {track!r}（只 threads；请用 strategy='canonical'）"
+            f"forces(strategy='box') 不支持的 backend {track!r}（只 threads / gpu；"
+            "请用 strategy='canonical'）"
         )
     require_pwproj_a_route(session, "forces(strategy='box')")
     _require_stage_a(session, 0, "forces", "box", "strategy='canonical'")
@@ -199,9 +202,27 @@ def forces_box(
     from . import _box_borrow  # noqa: PLC0415
 
     rho_g = _box_borrow.get_or_gather(session, "rho")
-    vxc_g = np.zeros(0, dtype=np.complex128)
+    vxc_g: object = None
     if core_present and bool(getattr(session, "potential_ready", False)):
         vxc_g = _box_borrow.get_or_gather(session, "vxc")
+    if track == "gpu":
+        from ._gpu.box_forces import forces_box as gpu_forces_box  # noqa: PLC0415（避开导入环）
+
+        return gpu_forces_box(
+            session,
+            owner,
+            descriptor,
+            rho_g,
+            vxc_g,
+            species_index,
+            angular_by_species,
+            presence_array,
+            occupations_list[0],
+            float(kweight_array[0]),
+            float(alpha),
+        )
+    if vxc_g is None:
+        vxc_g = np.zeros(0, dtype=np.complex128)
     projection, gradient = _kb_box_projection_gradient(
         session, owner, descriptor, occupations_list[0]
     )
@@ -253,10 +274,11 @@ class ForcesOps:
                 （``ewald.py`` ``g_max=√(2·cutoff_rho)``）分裂；``cutoff_rho`` 已是密度截断，
                 下游禁再乘 NCPP 因子。〕
             strategy: 力核策略枚举 ``"canonical"``（缺省，全局倒空间整套精确力，逐位不变）或
-                ``"box"``（ADR-0077 加速策略，C20 CPU box 力：局域 HF/NLCC 用盒 gather 近似
-                ρ(G)/v_xc(G) 场、KB 用球格点盒求积 A/u、Ewald 仍全局；限 threads 轨 + 正交胞 +
-                Γ 点，前置 ``allocate_boxes`` + ``init_box_cache``（含球格点）+ ``init_box_spectral``）。
-                box 策略是近似求积（容差门，非机器精度）；非 Γ/非正交胞/MPI/GPU 显式报错并指路
+                ``"box"``（ADR-0077 加速策略，C20 box 力＋wave-25/G8 GPU 搭车：局域 HF/NLCC 用
+                盒 gather 近似 ρ(G)/v_xc(G) 场、KB 用球格点盒求积 A/u、Ewald 仍全局；限
+                threads/gpu 轨 + 正交胞 + Γ 点，前置 ``allocate_boxes`` + ``init_box_cache``
+                （含球格点）+ ``init_box_spectral``）。
+                box 策略是近似求积（容差门，非机器精度）；非 Γ/非正交胞/MPI 显式报错并指路
                 canonical。未知策略值抛 ``ValueError``。
 
         前置：``allocate_forces`` + staging 已填（位置/电荷/形状因子）+ 收敛态 ``rho_grid`` 与

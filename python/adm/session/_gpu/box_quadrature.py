@@ -45,6 +45,7 @@ __all__ = [
     "box_quadrature_descriptor",
     "integrate_boxes",
     "spherical_blocks",
+    "spherical_gradient_blocks",
     "uniform_blocks",
     "upload_grid_to_spherical",
     "upload_points",
@@ -261,6 +262,40 @@ def spherical_blocks(workspace, descriptor: dict):
         f_blocks.append(table[first : first + nrows * npt].reshape(nrows, npt))
         weight_blocks.append(weight_table[weight_offsets[kappa] : weight_offsets[kappa] + npt])
     return f_blocks, weight_blocks
+
+
+def spherical_gradient_blocks(workspace, descriptor: dict):
+    """``box_spherical`` 的 ∇β·Y 梯度表 device 块视图（f=``box_beta_y_gradient`` 物种行切片）。
+
+    与 CPU ``_forces_box._kb_box_projection_gradient`` 的梯度块同口径（盒物种升序；物种块
+    ``(3·rows_κ, npt_κ)``，行序 ``3·table_row + component``；C20 梯度表），也与
+    :func:`spherical_blocks` 同切片口径（同物种各盒共指同一 device 表视图、零拷贝、**零 host
+    快照**——消 ``_box_cache.box_beta_y_gradient`` 的 gpu 快照路）。表长须等于
+    ``3·Σ_κ rows_κ·npt_κ``（缓存表不完整显式报错）。
+    """
+    counts = [int(entry) for entry in descriptor["spherical_point_counts"]]
+    box_species = [int(entry) for entry in descriptor["box_species"]]
+    if not counts and box_species:
+        raise RuntimeError(
+            "球格点缓存表（β·Y 球表）未构建：请先 allocate_boxes(…, spherical_radial_order, "
+            "spherical_angular_order) + init_box_cache(species_bag)"
+        )
+    if not box_species:
+        return []
+    table = workspace.array("box_beta_y_gradient")
+    rows = [int(entry) for entry in descriptor["beta_y_spherical_rows"]]
+    offsets = [int(entry) for entry in descriptor["beta_y_spherical_offsets"]]
+    total = sum(rows[kappa] * counts[kappa] for kappa in range(len(rows)))
+    if int(table.size) != 3 * total:
+        raise RuntimeError(
+            f"β·Y 梯度表长 {int(table.size)} != 3·{total}（缓存表不完整）"
+        )
+    blocks = []
+    for kappa in box_species:
+        nrows, npt = rows[kappa], counts[kappa]
+        first = 3 * offsets[kappa]
+        blocks.append(table[first : first + 3 * nrows * npt].reshape(3 * nrows, npt))
+    return blocks
 
 
 def upload_points(workspace, grid_values, grid_shape):
