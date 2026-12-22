@@ -13,14 +13,24 @@ XC 势）；力/应力的局域 HF / NLCC 项**直借能量驻留场**（``get_o
   ``xc=lda_pz`` 时才与应力所需 ``v_xc(ρ_val + ρ_core)`` 同值可借；前置不满足 ⇒ 单一 fallback
   重算 ``v_xc(ρ_val + ρ_core)`` + FFT（取代已删的旧重算路，非共存第二实现）。
 
+**按能力分轨（ADR-0078 D4，单一入口禁 per-caller）**：``_slot_enabled`` 服务 threads / mpi /
+gpu 三轨；``_track(owner)`` 决定返回值驻留侧——threads/mpi 返 host numpy 驻留视图，gpu 返
+**device cupy 数组**：``rho`` 直取 ``workspace.array("rho_g")`` 零拷贝 device view（零 gather
+零 FFT 零 device→host 快照）；``vxc`` miss 时 device PZ（``adm.scf.stress_gpu.calc_lda_pz``）
+＋cuFFT 一次（``adm.scf.planewave_gpu.fft_grid_to_g``，GPU 恒等行序免 scatter），hit 零 FFT。
+GPU 写点版本与 CPU 同一事件化口径：``positions_version``（``push_positions``）、
+``potential_version_of(..., "vxc")``（``push_vxc_grid`` 内容变化才 bump）、密度代际
+（facade ``_bump_density_generation``）与 vxc meta（共享 ``_staging.calc_vh_vloc_vxc`` 的
+``_record_vxc_meta``）均在 GPU 轨同样生效；``setup``/``clean``/``allocate_potential`` 同位
+作废版本槽防 ABA。未知轨不建槽（每元年构建，数值不变）。
+
 **owner 与槽形态（沿 C14 ``_potential_group`` 先例）**：槽 owner = Python impl dict（``_SLOT_ATTR``：
-``{entry, hits, misses, refused, peak_retained_bytes}``）；``_slot_enabled`` 仅 threads/mpi
-（GPU/未知轨不建槽，每元年构建数值不变）。token 全标量/串（密度代际 ``_guard_state["generation"]``
-＋vxc 写点版本＋vxc meta＋``positions_version``＋``s2_key``＋G 批 rows id＋track＋rho_core 同代
-条件）；键 mismatch ⇒ **删旧 entry**（版本切换即删不保留历史）＋重取/重算。预算 ``2×ng×16B``
-（rho_g + vxc_g 各 ``(ng,)`` complex128 的逻辑字节），超预算拒绝缓存/降级，峰值计数法记账。
-descriptor 只报元数据/计数/字节，不触发构建/守卫。``setup``/``clean``/``close``（``_reset_vxc_guard``）
-同位作废槽，防 ABA。
+``{entry, hits, misses, refused, peak_retained_bytes}``）。token 全标量/串（密度代际
+``_guard_state["generation"]``＋vxc 写点版本＋vxc meta＋``positions_version``＋``s2_key``＋G 批
+rows id＋track＋rho_core 同代条件）；键 mismatch ⇒ **删旧 entry**（版本切换即删不保留历史）＋
+重取/重算。预算 ``2×ng×16B``（rho_g + vxc_g 各 ``(ng,)`` complex128 的逻辑字节；GPU 轨即 device
+字节），超预算拒绝缓存/降级，峰值计数法记账。descriptor 只报元数据/计数/字节，不触发构建/守卫。
+``setup``/``clean``/``close``（``_reset_vxc_guard``）同位作废槽，防 ABA。
 """
 
 from __future__ import annotations
@@ -30,6 +40,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from adm.scf import planewave_gpu, stress_gpu
 from adm.scf.planewave import fft_grid_to_g
 from adm.scf.potential import calc_exc_vxc_lda_pz
 
@@ -70,8 +81,13 @@ def _track(owner: object) -> str:
 
 
 def _slot_enabled(owner: object) -> bool:
-    """会话槽只服务 threads / mpi 轨（GPU/未知轨不建槽，回退每元年构建，数值不变）。"""
-    return _track(owner) in ("threads", "mpi")
+    """会话槽服务 threads / mpi / gpu 三轨（未知轨不建槽，回退每元年构建，数值不变）。"""
+    return _track(owner) in ("threads", "mpi", "gpu")
+
+
+def _device_track(owner: object) -> bool:
+    """GPU 轨（cupy device 槽；ADR-0078 D4 device 分轨）。"""
+    return _track(owner) == "gpu"
 
 
 def _g_count(owner: object) -> int:
@@ -286,17 +302,75 @@ def _vxc_fallback(session: object, rho_core_grid: object) -> NDArray[np.complex1
     return _g_rows_field(session, np.asarray(vxc_grid, dtype=np.float64))
 
 
+# ---- GPU device 支（ADR-0078 D4：device 槽 / device PZ＋cuFFT 一次 / 零快照） ------------------
+
+
+def _rho_device_view(owner: object) -> object:
+    """GPU 轨 rho 直取 ``workspace.array("rho_g")`` 零拷贝 device view（零 gather 零 FFT 零快照）。
+
+    GPU 恒等行序（``_gpu/layout.py:16-20``）⇒ 驻留 ``rho_g`` 即 density G 行序，免
+    ``scatter_rows``/``gather_rows``；cupy ndarray 无 writeable 标志（返回 view 不与槽同对象，
+    共享同一 device 指针）——只读由契约约定。
+    """
+    workspace = owner._open_workspace()  # type: ignore[attr-defined]
+    return workspace.array("rho_g").view()
+
+
+def _vxc_device_fft_grid(owner: object, grid_c: object) -> object:
+    """device 实空间场 → G 空间（cuFFT 一次；GPU 恒等行序，免取行/散射）。"""
+    return planewave_gpu.fft_grid_to_g(grid_c, _grid_shape(owner))
+
+
+def _vxc_device_from_resident(owner: object) -> object:
+    """借驻留 ``vxc_grid`` device 槽一次 cuFFT（同一 FFT 源：``planewave_gpu``）。"""
+    workspace = owner._open_workspace()  # type: ignore[attr-defined]
+    return _vxc_device_fft_grid(owner, workspace.array("vxc_grid"))
+
+
+def _vxc_device_fallback(owner: object, rho_core_grid: object) -> object:
+    """单一 GPU fallback：device ``v_xc(ρ_val + ρ_core)``（``calc_lda_pz``，禁第二套公式）＋cuFFT 一次。"""
+    workspace = owner._open_workspace()  # type: ignore[attr-defined]
+    cupy = workspace.cupy
+    rho_value = workspace.array("rho_grid")
+    core = cupy.asarray(np.asarray(rho_core_grid, dtype=np.float64))
+    if tuple(core.shape) != tuple(rho_value.shape):
+        raise ValueError(
+            f"rho_core_grid 形状 {tuple(core.shape)} 与驻留 rho_grid "
+            f"{tuple(rho_value.shape)} 不符（须为 C-order 全网格 npt 点）"
+        )
+    _, vxc_grid = stress_gpu.calc_lda_pz(rho_value + core)
+    return _vxc_device_fft_grid(owner, vxc_grid)
+
+
+def _rho_compute(session: object, owner: object) -> object:
+    """rho 档构建（按轨分派：gpu device 直取 / 其余 host 驻留 view）。"""
+    return _rho_device_view(owner) if _device_track(owner) else _rho_view(session)
+
+
+def _vxc_compute(
+    session: object, owner: object, core_key: object, rho_core_grid: object
+) -> object:
+    """vxc 档构建（按轨分派：gpu device PZ+cuFFT / 其余 host FFT 或 fallback）。"""
+    if _device_track(owner):
+        if core_key == "resident":
+            return _vxc_device_from_resident(owner)
+        return _vxc_device_fallback(owner, rho_core_grid)
+    if core_key == "resident":
+        return _vxc_from_resident(session)
+    return _vxc_fallback(session, rho_core_grid)
+
+
 def get_or_gather(
     session: object,
     kind: str,
     *,
     rho_core_grid: object = None,
 ) -> NDArray[np.complex128]:
-    """力/应力共消费的单一借用入口：``kind`` ∈ ``("rho", "vxc")``。
+    """力/应力共消费的单一借用入口：``kind`` ∈ ``("rho", "vxc")``（threads/mpi host，gpu device）。
 
-    - ``"rho"``：驻留 ``rho_g()`` 只读 view（零搬）。
-    - ``"vxc"``：驻留 ``vxc_grid`` 一次 FFT 取 density G 行；``rho_core_grid`` 给定且不满足
-      rho_core 同代条件时回退重算 ``v_xc(ρ_val + ρ_core) + FFT``（单一 fallback，记账）。
+    - ``"rho"``：驻留 ``rho_g()`` 只读 view / GPU device 零拷贝 view（零搬）。
+    - ``"vxc"``：驻留 ``vxc_grid`` 一次 FFT（GPU 为 device PZ＋cuFFT）；``rho_core_grid`` 给定且
+      不满足 rho_core 同代条件时回退重算 ``v_xc(ρ_val + ρ_core) + FFT``（单一 fallback，记账）。
     """
     key_kind = str(kind)
     if key_kind not in KINDS:
@@ -304,19 +378,20 @@ def get_or_gather(
     owner = _owner(session)
     if key_kind == "rho":
         key = _token(session, owner, "resident")
-        return _get_field(session, owner, key, "rho_g", lambda: _rho_view(session))  # type: ignore[return-value]
+        return _get_field(session, owner, key, "rho_g", lambda: _rho_compute(session, owner))  # type: ignore[return-value]
     core_key = _core_key(session, rho_core_grid)
     key = _token(session, owner, core_key)
-    compute = (
-        (lambda: _vxc_from_resident(session))
-        if core_key == "resident"
-        else (lambda: _vxc_fallback(session, rho_core_grid))
-    )
-    return _get_field(session, owner, key, "vxc_g", compute)  # type: ignore[return-value]
+    return _get_field(
+        session,
+        owner,
+        key,
+        "vxc_g",
+        lambda: _vxc_compute(session, owner, core_key, rho_core_grid),
+    )  # type: ignore[return-value]
 
 
 def box_borrow_descriptor(session: object) -> dict[str, object]:
-    """借用槽描述符（仅元数据/计数/字节；**不**触发构建或守卫）。"""
+    """借用槽描述符（仅元数据/计数/字节；**不**触发构建或守卫；GPU 轨字节即 device 字节）。"""
     owner = _owner(session)
     raw = getattr(owner, _SLOT_ATTR, None)
     state = raw if isinstance(raw, dict) else {}
@@ -331,6 +406,7 @@ def box_borrow_descriptor(session: object) -> dict[str, object]:
     return {
         "owner": "python_impl_session_slot",
         "enabled": bool(_slot_enabled(owner)),
+        "device": bool(_device_track(owner)),
         "entries": 1 if isinstance(entry, dict) else 0,
         "fields": fields,
         "hits": int(state.get("hits", 0)),

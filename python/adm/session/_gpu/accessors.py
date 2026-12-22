@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from .._potential_group import note_potential_write
+
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
@@ -147,13 +149,19 @@ class WriteAccessors:
         return self._store("rho_g", None, values)
 
     def push_vh_g(self, values: NDArray) -> NDArray:
-        return self._store("vh_g", None, values)
+        """写 ``vh_g()``；内容变化才 bump ``vh`` 写点版本（与 threads 轨同事件化口径）。"""
+        view = self._store("vh_g", None, values)
+        note_potential_write(self, "vh", view)
+        return view
 
     def push_vloc_g(self, values: NDArray) -> NDArray:
         return self._store("vloc_g", None, values)
 
     def push_vxc_grid(self, values: NDArray) -> NDArray:
-        return self._store("vxc_grid", None, values)
+        """写 ``vxc_grid()``；内容变化才 bump ``vxc`` 写点版本（借用 token 的新鲜度分量）。"""
+        view = self._store("vxc_grid", None, values)
+        note_potential_write(self, "vxc", view)
+        return view
 
     def push_wfc(self, ik: int, values: NDArray) -> NDArray:
         return self._store("wfc", ik, values)

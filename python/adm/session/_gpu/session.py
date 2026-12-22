@@ -64,6 +64,11 @@ from .._boxes import (
     reset_positions_version,
 )
 from .._expression import ExpressionOps, OperatorExpression
+from .._potential_group import (
+    reset_potential_slot,
+    reset_potential_state,
+    reset_potential_versions,
+)
 from .._pwproj import record_species_meta
 from .accessors import ViewAccessors, WriteAccessors
 from .hotops import HotOps
@@ -176,6 +181,7 @@ class GpuSession(
         self._positions_snapshot = None
         reset_positions_version(self)
         reset_box_versions(self)  # 盒守卫三计数器作废（与盒就绪位同位）
+        reset_potential_state(self)  # 势写点三版本 + 势组会话槽作废（与 threads 轨同口径防 ABA）
 
     def clean(self) -> None:
         """释放驻留资源；之后的原语/视图入口抛 RuntimeError（setup 可重新打开）。"""
@@ -189,6 +195,7 @@ class GpuSession(
         self._positions_snapshot = None
         reset_positions_version(self)
         reset_box_versions(self)  # 盒守卫三计数器作废（与盒就绪位同位）
+        reset_potential_state(self)  # 势写点三版本 + 势组会话槽作废
 
     def allocate_eigensolve(self, nband: int, expansion_factor: int) -> None:
         self._open_workspace().allocate_eigensolve(nband, expansion_factor)
@@ -205,6 +212,8 @@ class GpuSession(
     def allocate_potential(self) -> None:
         self._open_workspace().allocate_potential()
         self._live.clear()
+        reset_potential_versions(self, ("vh", "vxc"))  # vh_g/vxc_grid 槽重建零初始化 ⇒ 版本作废
+        reset_potential_slot(self)  # 势组会话槽作废（沿 threads 轨先例）
 
     def allocate_forces(
         self,
