@@ -50,11 +50,9 @@ def _select_alpha(charge_total, g_max):
     """
     alpha = _ALPHA_INIT
     while True:
+        # 浮点累减会让最后一步 0.20−0.10 落到 0.0999…<0.10：把边界档钳回字面值再评估。
         if alpha < _ALPHA_MIN:
-            raise ValueError(
-                f"Ewald: no alpha >= {_ALPHA_MIN} meets the {_ERROR_TOLERANCE} Ha truncation "
-                f"error bound (Q={charge_total}, G_max={g_max}); raise the charge-density cutoff"
-            )
+            alpha = _ALPHA_MIN
         error = (
             2.0
             * charge_total**2
@@ -63,6 +61,11 @@ def _select_alpha(charge_total, g_max):
         )
         if error < _ERROR_TOLERANCE:
             return alpha
+        if alpha == _ALPHA_MIN:
+            raise ValueError(
+                f"Ewald: no alpha >= {_ALPHA_MIN} meets the {_ERROR_TOLERANCE} Ha truncation "
+                f"error bound (Q={charge_total}, G_max={g_max}); raise the charge-density cutoff"
+            )
         alpha -= _ALPHA_STEP
 
 
