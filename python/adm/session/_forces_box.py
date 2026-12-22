@@ -14,14 +14,8 @@ C19 矩（∂gather/∂origin）**无默认生产消费者**（力/应力加速�
 **阶段 A 边界**：限正交胞 + Γ 点（``nk == 1``）；违规显式 ``ValueError`` 指路
 ``strategy="canonical"``（分支闭合）。box 策略是加速枚举、非取代：缺省 canonical 逐位不变。
 
-**数据面（ADR-0056）**：ρ/v_xc 读驻留 slab（threads 只读视图；s=1 节点对齐走既有
-``_box_slab_rows`` 零全网格拷贝，s≥2 走既有 G 系数过采样 + 既有 ``gather_boxes_from_grid`` /
-``upload_boxes_from_grid``，禁第二套上盒）；盒 gather 消费既有 ``session.gather_boxes_to_g``
-（C19 共享内部实现）；KB A/u 经既有 ``_kb_integrate``（W1）与描述符 ``kb_flat_index``（权威，
-禁第二置换表）。不新增大数组 owner/wire/FFT/融合。
-
-**DRY 共享（C21）**：纯场装配（``_density_g_vectors`` / ``_field_boxes`` / ``_gather_field_g``）
-已提取到 :mod:`adm.session._box_field`，本模块委托它（逐位硬门；禁第二套 gather 接线）。
+**数据面（ADR-0056）**：KB A/u 经既有 ``_kb_integrate``（W1）与描述符 ``kb_flat_index``
+（权威，禁第二置换表）。不新增大数组 owner/wire/FFT/融合。
 """
 
 from __future__ import annotations
@@ -31,7 +25,6 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from ._box_cache import require_box_cache
-from ._box_field import _density_g_vectors, _gather_field_g
 from ._box_spectral import require_box_spectral
 from ._boxes import require_boxes
 from ._expression_box import (
@@ -200,28 +193,8 @@ def forces_box(
             f"forces(strategy='box') 限 Γ 点单 k（kweights 长 {kweight_array.size}）；"
             "请用 strategy='canonical'"
         )
-    g_vectors, active_rows = _density_g_vectors(session)
-    rho_slab = np.asarray(session.rho_grid(), dtype=np.float64).reshape(-1)  # type: ignore[attr-defined]
-    if rho_slab.size == 0:
-        raise RuntimeError("forces(strategy='box') 需要驻留 rho_grid（先 setup/allocate_rho 并填充）")
-    rho_g = _gather_field_g(
-        session, owner, descriptor, rho_slab, g_vectors, active_rows, "forces(strategy='box')"
-    )
     presence_array = np.asarray(presence, dtype=np.uint8).reshape(-1)
     core_present = bool(np.any(presence_array != 0))
-    vxc_g = np.zeros(0, dtype=np.complex128)
-    if core_present and bool(getattr(session, "potential_ready", False)):
-        vxc_slab = np.asarray(session.vxc_grid(), dtype=np.float64).reshape(-1)  # type: ignore[attr-defined]
-        if vxc_slab.size != 0:
-            vxc_g = _gather_field_g(
-                session,
-                owner,
-                descriptor,
-                vxc_slab,
-                g_vectors,
-                active_rows,
-                "forces(strategy='box')",
-            )
     projection, gradient = _kb_box_projection_gradient(
         session, owner, descriptor, occupations_list[0]
     )

@@ -47,7 +47,6 @@ from ._stress import (
     _radial_grids,
     _require_status,
     _stress_device_face,
-    _vxc_in_g,
     core_radial_tables,
     push_band_prefix,
     spin_xc_term,
@@ -188,12 +187,9 @@ def _fill_core_staging(session, pseudopotentials, rho_core_grid) -> None:
             np.asarray(pseudopotential["nlcc"], dtype=np.float64), kappa
         )
     face = _stress_device_face(session)
-    if face is None:
-        session.push_stress_vxc_g(_vxc_in_g(session, rho_core_grid))
-    else:
-        # GPU 轨（25e-2d 能力分支）：v_xc(G) 在 device 上由驻留 rho_grid + 芯密度 cuFFT 得，
-        # 不经 host `_vxc_in_g`（零 host 铺回/FFT）。
-        face.fill_vxc_g(rho_core_grid)
+    # GPU 轨（25e-2d 能力分支）：v_xc(G) 在 device 上由驻留 rho_grid + 芯密度 cuFFT 得，
+    # 不经 host FFT（零 host 铺回/FFT）。
+    face.fill_vxc_g(rho_core_grid)
 
 
 def init_species_staging(

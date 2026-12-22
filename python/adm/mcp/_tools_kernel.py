@@ -413,7 +413,6 @@ def calc_stress(
     rho_core_grid: Any = None,
     species_index: Any = None,
     stress_state: Any = None,
-    strategy: str = "canonical",
 ) -> dict:
     """见 ``adm.session.calc_stress``。"""
     session = session_of(session_id)
@@ -457,14 +456,12 @@ def calc_stress(
             ewald=ewald,
             use_nlcc=bool(use_nlcc),
             stress_state=state,
-            strategy=str(strategy),
         ),
         dtype=np.float64,
     )
     diagnostics = {
         "alpha": float(session.stress_alpha),
         "use_nlcc": bool(use_nlcc),
-        "strategy": str(strategy),
     }
     if state is not None:
         diagnostics.update({"nspin": int(state["nspin"]), "xc": str(state["xc"])})

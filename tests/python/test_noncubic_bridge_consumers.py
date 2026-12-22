@@ -1,7 +1,7 @@
 """wave-23/C15（ADR-0076）：非立方布局桥方向合同——受影响消费者回归（独立 NumPy 硬门）。
 
 覆盖 I35 消费图其余入口与实施重核发现的清单外消费者：``_staging``（:608/:630/:718）、
-``_reduce.calc_energy``（:314/:344）、``_expression_kinds._vxc_apply``、``_stress._vxc_in_g``、
+``_reduce.calc_energy``（:314/:344）、``_expression_kinds._vxc_apply``、
 ``_expression_box._psi_grid_from_psinkr``、``_box_coupling._box_slab_rows``（U1）、
 ``_reference``/``_reference_spin`` 写向、``stress_analytic.stress_state_from_reference``。
 非立方正交格 diag(8,10,14)→9×13×17（npt 1989）对独立 NumPy 参考 max_abs/rel ≤ 1e-12；
@@ -50,7 +50,6 @@ from adm.session import _reference, _reference_spin  # noqa: E402
 from adm.session._box_coupling import _box_slab_rows  # noqa: E402
 from adm.session._expression_box import _psi_grid_from_psinkr  # noqa: E402
 from adm.session._expression_compose import compose_hpsi  # noqa: E402
-from adm.session._stress import _vxc_in_g  # noqa: E402
 from noncubic_bridge_cases import (  # noqa: E402
     CELLS,
     CUTOFF,
@@ -188,34 +187,6 @@ def test_vxc_expression_apply_direction(si_upf: dict, cell: np.ndarray) -> None:
                 scatter_rows(np.asarray(session.vxc_grid()), rows, npt), dtype=np.float64
             )
             assert legacy_values.tobytes() == np.asarray(vxc_c, dtype=np.float64).tobytes()
-    finally:
-        session.close()
-
-
-@pytest.mark.parametrize("cell", CELLS)
-def test_stress_vxc_in_g_direction(si_upf: dict, cell: np.ndarray) -> None:
-    """_stress._vxc_in_g（_stress.py:510）：rho_grid gather 读向对独立参考。"""
-    session = Session()
-    try:
-        prepare_cell(session, si_upf, cell)
-        rows, g_rows, npt, shape = resident_rows_grid(session)
-        assert npt <= 32768
-        rho_val = positive_field(npt)
-        push_density(session, rho_val, rows, npt)
-        core = 0.1 + 0.05 * np.roll(positive_field(npt), 3)
-        actual = np.asarray(_vxc_in_g(session, core), dtype=np.complex128)
-        vxc_ref = np.asarray(calc_exc_vxc_lda_pz(rho_val + core)[1], dtype=np.float64)
-        spectrum = np.asarray(fft_grid_to_g(vxc_ref, shape), dtype=np.complex128)
-        reference = spectrum[g_rows]
-        assert actual.shape == reference.shape
-        assert_ref(actual, reference, "_stress._vxc_in_g")
-        if is_involution(rows, npt):
-            legacy_total = scatter_rows(np.asarray(session.rho_grid()), rows, npt) + core
-            legacy = np.asarray(
-                fft_grid_to_g(np.asarray(calc_exc_vxc_lda_pz(legacy_total)[1]), shape),
-                dtype=np.complex128,
-            )[g_rows]
-            assert actual.tobytes() == legacy.tobytes()
     finally:
         session.close()
 

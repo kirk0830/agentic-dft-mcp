@@ -197,7 +197,7 @@ def test_structure_factor_slots_follow_species_subsets() -> None:
 def test_staging_device_branch_avoids_host_g_cart_and_vxc() -> None:
     """25e-2d scope 6：GPU staging 的 ``g_cart`` 由 device 槽就地填、``vxc_g`` 走 device cuFFT。
 
-    threads/MPI 分支的 host ``_vxc_in_g`` 与 host ``push_stress_g_cart`` 在 GPU 轨零调用
+    threads/MPI 分支的 host ``push_stress_vxc_g`` 与 host ``push_stress_g_cart`` 在 GPU 轨零调用
     （``g_squared`` 仍由共享驱动 host 算后 push —— 不在本卡 scope 6 列举面内）。
     """
     positions, bags, index = _shape_case()
@@ -208,7 +208,6 @@ def test_staging_device_branch_avoids_host_g_cart_and_vxc() -> None:
         allocate_stress(session, float(ewald["alpha"]))
         core = np.zeros(int(impl._layout.npt), dtype=np.float64)
         with (
-            patch("adm.session._stress_species._vxc_in_g") as host_vxc,
             patch.object(impl, "push_stress_g_cart", wraps=impl.push_stress_g_cart) as g_cart,
             patch.object(impl, "push_stress_vxc_g", wraps=impl.push_stress_vxc_g) as vxc,
             patch.object(
@@ -225,7 +224,6 @@ def test_staging_device_branch_avoids_host_g_cart_and_vxc() -> None:
                 rho_core_grid=core,
                 species_index=index,
             )
-        assert host_vxc.call_count == 0, "GPU 轨不得走 host _vxc_in_g"
         assert g_cart.call_count == 0, "GPU 轨 g_cart 由 device 槽 fill_g_cart 就地填"
         assert vxc.call_count == 0, "GPU 轨 vxc_g 由 device cuFFT 填（fill_vxc_g）"
         assert g_squared.call_count == 1

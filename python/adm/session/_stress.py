@@ -41,8 +41,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from adm.scf.planewave import fft_grid_to_g
-from adm.scf.potential import calc_exc_vxc_lda_pz, calc_structure_factor
+from adm.scf.potential import calc_structure_factor
 from adm.scf.stress_analytic import (
     STRAIN_COMPONENTS,
     StressAnalytic,
@@ -50,8 +49,6 @@ from adm.scf.stress_analytic import (
     calc_stress_nlcc_core_energy,
     ewald_reference,
 )
-
-from ._layout import density_g_rows, density_rows, gather_rows
 
 __all__ = [
     "allocate_stress",
@@ -495,25 +492,6 @@ def _fill_ewald_staging(session, ewald: dict) -> tuple[int, int]:
     return int(g_cart.shape[0]), int(distances.size)
 
 
-def _vxc_in_g(session, rho_core_grid) -> np.ndarray:
-    """纯 ``v_xc(G)``（密度行序）：``ρ_total = ρ_val + ρ_core`` 的 PZ 势一次 FFT（NLCC 自变量）。
-
-    两条加数都必须是 **C-order 全网格**：``rho_grid()`` 是 density slab 布局行序，用
-    :func:`~adm.session._layout.gather_rows` 读成 C-order（``scatter_rows`` 是 C-order→slab 写向，
-    只在行映射恰为对合〔立方格〕时数值相同——非立方网格会错位）；``rho_core_grid`` 由调用方按
-    C-order 给。
-    """
-    session = _backend(session)
-    real_rows = density_rows(session)
-    total = gather_rows(np.asarray(session.rho_grid()), real_rows) + np.asarray(
-        rho_core_grid, dtype=np.float64
-    )
-    _, vxc_grid = calc_exc_vxc_lda_pz(total)
-    shape = (int(session.ngrid_x), int(session.ngrid_y), int(session.ngrid_z))
-    spectrum = np.asarray(fft_grid_to_g(vxc_grid, shape), dtype=np.complex128)
-    return spectrum[density_g_rows(session)]
-
-
 def init_stress_staging(
     session,
     pseudopotential,
@@ -577,10 +555,7 @@ def init_stress_staging(
         if pseudopotential.get("nlcc") is None:
             raise ValueError("赝势没有 PP_NLCC 段：不能开 NLCC 应力项")
         session.push_stress_core_radial(np.asarray(pseudopotential["nlcc"], dtype=np.float64), 0)
-        if face is None:
-            session.push_stress_vxc_g(_vxc_in_g(session, rho_core_grid))
-        else:
-            face.fill_vxc_g(rho_core_grid)
+        face.fill_vxc_g(rho_core_grid)
 
 
 def _kb_overlap(session, ik: int, occupied: int):
@@ -683,7 +658,7 @@ def calc_stress(
     *,
     ewald: dict,
     use_nlcc: bool = False,
-    stress_state=None, strategy: str = "canonical",
+    stress_state=None,
 ) -> np.ndarray:
     """七项解析应力的**生产入口**：返回 ``(3, 3)`` 总装（Hartree/Bohr³，拉伸正）。
 
@@ -696,20 +671,12 @@ def calc_stress(
     必须给 ``stress_state``（收敛态的 per-channel 取数面，见 :func:`stress_terms`）；缺省
     （``None``）即 ``nspin=1`` / LDA 既有路径，逐位不变。
 
-    ``strategy``：``"canonical"``（缺省，全局倒空间整套解析应力，逐位不变）或 ``"box"``
-    （ADR-0077 加速策略，C21 CPU box 应力：局域 vloc/NLCC 用盒 gather 近似 ρ(G)/v_xc(G) 场，
-    其余全局项原样；限 threads 轨 + 正交胞 + Γ 点 + ``nspin=1``/``lda_pz``/单物种 v1，前置
-    ``allocate_boxes`` + ``init_box_cache`` + ``init_box_spectral``）。box 策略是近似求积
-    （容差门，非机器精度）；非 Γ/非正交胞/多物种/自旋/GGA/MPI/GPU 显式报错并指路 canonical。
-    未知策略值抛 ``ValueError``。
-
     前置：``setup`` + 各 ``allocate_*`` + ``allocate_stress`` + :func:`init_stress_staging`
     （参数语义与 :func:`stress_terms` 逐项相同）。
 
     Raises
         RuntimeError: 未 ``allocate_stress``（staging 未预分配）或任一内核返回非 OK。
-        ValueError: 物种数与 ``allocate_stress`` 的逐物种槽数不符，或 ``stress_state`` 缺字段，
-            或 ``strategy`` 非法。
+        ValueError: 物种数与 ``allocate_stress`` 的逐物种槽数不符，或 ``stress_state`` 缺字段。
     """
     _guard_vxc(session, "calc_stress", spin_per_channel=_stress_spin_channels(stress_state))
     implementation = _backend(session)
@@ -727,7 +694,6 @@ def calc_stress(
         ewald=ewald,
         use_nlcc=use_nlcc,
         stress_state=stress_state,
-        strategy=strategy,
     )
     return analytic.total
 
@@ -741,7 +707,7 @@ def stress_terms(
     *,
     ewald: dict,
     use_nlcc: bool = False,
-    stress_state=None, strategy: str = "canonical",
+    stress_state=None,
 ) -> StressAnalytic:
     """七项应力总装（Hartree/Bohr³，``σ = +(1/Ω)∂E/∂ε``，拉伸正）。
 
@@ -768,8 +734,6 @@ def stress_terms(
             ``wfc`` / ``grid_g_cart`` / ``grid_shape``。给出即走自旋/GGA 装配——③ 由
             :func:`spin_xc_term`（per-channel 对角 + GGA 通量）替换、``nspin=2`` 的 ①⑤ 逐通道
             调核；其余各项与单通道同一批原语。``None`` = 既有 LDA 单通道路径（逐位不变）。
-        strategy: 应力策略枚举 ``"canonical"``（缺省，逐位不变）或 ``"box"``（C21 CPU box
-            应力 part1-only 纯场注入；限 threads + 正交胞 + Γ + ``nspin=1``/``lda_pz``/单物种）。
 
     Returns
         :class:`~adm.scf.stress_analytic.StressAnalytic`（七项 ``(3, 3)`` + ``total`` + ``voigt``）。
@@ -777,19 +741,11 @@ def stress_terms(
     Raises
         RuntimeError: 任一内核返回非 OK（形状/数值守卫）。
         ValueError: 物种数与 ``allocate_stress`` 的逐物种槽数不符（见
-            :func:`adm.session._stress_species.species_stress_terms`），或 ``stress_state`` 缺字段，
-            或 ``strategy`` 非法。
-        NotImplementedError: 多物种但后端没有逐物种原语面（GPU/MPI 轨归后续卡），或 box 策略
-            在 GPU/MPI 轨（指路 canonical）。
+            :func:`adm.session._stress_species.species_stress_terms`），或 ``stress_state`` 缺字段。
+        NotImplementedError: 多物种但后端没有逐物种原语面（GPU/MPI 轨归后续卡）。
     """
     _guard_vxc(session, "calc_stress", spin_per_channel=_stress_spin_channels(stress_state))
     session = _backend(session)
-    if strategy != "canonical":
-        from ._stress_box import stress_terms_dispatch  # noqa: PLC0415
-
-        return stress_terms_dispatch(session, strategy, occupations, kweights, energies,
-                                     angular_by_species, ewald=ewald, use_nlcc=use_nlcc,
-                                     stress_state=stress_state)
     if len(angular_by_species) != 1:
         from ._stress_species import species_stress_terms
 
