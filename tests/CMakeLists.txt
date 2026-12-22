@@ -930,6 +930,9 @@ adm_add_unit_test(box_coupling_test)
 # C20（ADR-0077 D3-b/D5 步骤 1）：box 力核 b（∇βY 表 + calc_force_nonlocal_box）与
 # calc_forces_box 装配（四核加法序 / Ewald 逐位 / 守卫）。
 adm_add_unit_test(box_force_test)
+# C21（ADR-0077 D5 步骤2）：box 应力 part1-only 纯场注入胶水（两薄 context 变体；注入
+# canonical 场逐位相等 / 换场改变输出 / 场长不符 BAD_SHAPE）。
+adm_add_unit_test(box_stress_test)
 
 
 # 小盒策略 act 的 server 侧协议骨架（wave-22/B6a-1b）：四 op 未就绪状态码/结构不符 fail-fast/

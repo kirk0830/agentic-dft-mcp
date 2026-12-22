@@ -2039,6 +2039,98 @@ void expose_binding(py::module_& scope) {
         "C20 CPU box 力装配（ADR-0077 D5 步骤 1）：局域/NLCC 消费盒 gather 的 G 空间场，KB 消费"
         "盒求积装配的全局 A/u，Ewald 与 canonical 同一调用；返回 (status, force_result[natom,3])。");
 
+    // ---- C21（ADR-0077 D5 步骤2）：CPU box 应力 part1-only 纯场注入（两薄变体）----
+    // 与 binding_kernels.cpp 的 stress_local/stress_nlcc 同形，只把通量场换成调用方给的盒
+    // gather 场（rho_box_g / vxc_box_g）；核与能量标量口径零改。注入 canonical 场时与
+    // canonical 原语逐位相等（硬门）。
+    wrapper.def(
+        "stress_local_box",
+        [](CpuCalculationContext& context, double local_energy, py::handle rho_box_g,
+           std::size_t kappa) {
+            require_setup(context, "stress_local_box");
+            require_ready(context.eigensolve_ready(), "stress_local_box");
+            require_ready(context.kb_ready(), "stress_local_box");
+            require_ready(context.forces_ready(), "stress_local_box");
+            require_ready(context.stress_ready(), "stress_local_box");
+            require_ready(context.pwproj_ready(), "stress_local_box");
+            if (kappa >= context.stress_nspecies()) {
+                throw py::value_error("stress_local_box 的 kappa 越界（nspecies = " +
+                                      std::to_string(context.stress_nspecies()) + "）");
+            }
+            if (kappa >= context.pwproj_nspecies()) {
+                throw py::value_error("stress_local_box 的 kappa 超出 pwproj 物种数（" +
+                                      std::to_string(context.pwproj_nspecies()) + "）");
+            }
+            py::array rho_array =
+                checked_array(rho_box_g, py::dtype::of<Complex>(), "rho_box_g");
+            const std::span<const Complex> rho_span(
+                static_cast<const Complex*>(rho_array.data()),
+                static_cast<std::size_t>(rho_array.size()));
+            if (rho_span.size() != context.stress_g_cart().size() / 3U) {
+                throw py::value_error(
+                    "rho_box_g 长度必须等于密度球行数 ng_density（" +
+                    std::to_string(context.stress_g_cart().size() / 3U) + "）");
+            }
+            py::array_t<double> stress_6 = zeroed_array<double>(6);
+            std::span<double> values(stress_6.mutable_data(), 6U);
+            StressStatus status = StressStatus::BAD_SHAPE;
+            {
+                py::gil_scoped_release release;
+                status = context_stress_local_box(
+                    context, local_energy, rho_span, context.pwproj_grid_radius(kappa),
+                    context.pwproj_grid_weights(kappa), values, kappa);
+            }
+            return py::make_tuple(status, stress_6);
+        },
+        py::arg("local_energy"), py::arg("rho_box_g"), py::arg("kappa") = 0,
+        "C21 CPU box 局域赝势应力项（part1-only 纯场注入）：rho_box_g 是盒 gather 的 ρ(G)"
+        "（density G 行序，长度 ng_density）；其余 staging/能量标量与 canonical stress_local 同源"
+        "（stress.cpp:255 核零改）。返回 (status, stress_6[6])。");
+
+    wrapper.def(
+        "stress_nlcc_box",
+        [](CpuCalculationContext& context, double nlcc_energy, py::handle vxc_box_g,
+           std::size_t kappa) {
+            require_setup(context, "stress_nlcc_box");
+            require_ready(context.eigensolve_ready(), "stress_nlcc_box");
+            require_ready(context.kb_ready(), "stress_nlcc_box");
+            require_ready(context.forces_ready(), "stress_nlcc_box");
+            require_ready(context.stress_ready(), "stress_nlcc_box");
+            require_ready(context.pwproj_ready(), "stress_nlcc_box");
+            if (kappa >= context.stress_nspecies()) {
+                throw py::value_error("stress_nlcc_box 的 kappa 越界（nspecies = " +
+                                      std::to_string(context.stress_nspecies()) + "）");
+            }
+            if (kappa >= context.pwproj_nspecies()) {
+                throw py::value_error("stress_nlcc_box 的 kappa 超出 pwproj 物种数（" +
+                                      std::to_string(context.pwproj_nspecies()) + "）");
+            }
+            py::array vxc_array =
+                checked_array(vxc_box_g, py::dtype::of<Complex>(), "vxc_box_g");
+            const std::span<const Complex> vxc_span(
+                static_cast<const Complex*>(vxc_array.data()),
+                static_cast<std::size_t>(vxc_array.size()));
+            if (vxc_span.size() != context.stress_g_cart().size() / 3U) {
+                throw py::value_error(
+                    "vxc_box_g 长度必须等于密度球行数 ng_density（" +
+                    std::to_string(context.stress_g_cart().size() / 3U) + "）");
+            }
+            py::array_t<double> stress_6 = zeroed_array<double>(6);
+            std::span<double> values(stress_6.mutable_data(), 6U);
+            StressStatus status = StressStatus::BAD_SHAPE;
+            {
+                py::gil_scoped_release release;
+                status = context_stress_nlcc_box(
+                    context, nlcc_energy, vxc_span, context.pwproj_grid_radius(kappa),
+                    context.pwproj_grid_weights(kappa), values, kappa);
+            }
+            return py::make_tuple(status, stress_6);
+        },
+        py::arg("nlcc_energy"), py::arg("vxc_box_g"), py::arg("kappa") = 0,
+        "C21 CPU box NLCC 应力项（实验性；part1-only 纯场注入）：vxc_box_g 是盒 gather 的"
+        " v_xc(G)（density G 行序，长度 ng_density）；其余 staging/能量标量与 canonical"
+        " stress_nlcc 同源（stress.cpp:384 核零改）。返回 (status, stress_6[6])。");
+
     expose_binding_kernels(wrapper);
     expose_pwproj(scope);
 }

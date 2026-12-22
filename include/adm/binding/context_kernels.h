@@ -164,6 +164,28 @@ StressStatus context_stress_nlcc(CpuCalculationContext& context, double nlcc_ene
                                  std::span<const double> grid_weights, std::span<double> stress_6,
                                  std::size_t kappa = 0);
 
+// ---- C21（ADR-0077 D5 步骤2）：CPU box 应力 part1-only 纯场注入胶水（两薄变体）----
+// stress.cpp 七核/总装**零改**：既有核的场已是入参（calc_stress_local rho_g /
+// calc_stress_nlcc vxc_g），本层只把 context 驻留槽换成盒 gather 场（density G 行序，
+// 长度 = ng_density）：
+//   context_stress_local_box：rho_box_g 替 context.rho_g() 调用 calc_stress_local（零改）；
+//   context_stress_nlcc_box ：vxc_box_g 替 context.stress_vxc_g() 调用 calc_stress_nlcc（零改）。
+// 能量标量（local_energy / nlcc_energy）与 canonical 同源（reference energy_terms /
+// _nlcc_energy），box 只换通量场（差 O(εq) 求积误差），**禁第二套能量**。
+// **硬门**：注入 canonical 场（rho_g() / stress_vxc_g()）时输出与 context_stress_local /
+// context_stress_nlcc 逐位相等。`kappa` 缺省 0 = 单物种退化。
+StressStatus context_stress_local_box(CpuCalculationContext& context, double local_energy,
+                                      std::span<const std::complex<double>> rho_box_g,
+                                      std::span<const double> grid_radius,
+                                      std::span<const double> grid_weights,
+                                      std::span<double> stress_6, std::size_t kappa = 0);
+
+StressStatus context_stress_nlcc_box(CpuCalculationContext& context, double nlcc_energy,
+                                     std::span<const std::complex<double>> vxc_box_g,
+                                     std::span<const double> grid_radius,
+                                     std::span<const double> grid_weights,
+                                     std::span<double> stress_6, std::size_t kappa = 0);
+
 // Ewald 项：α 用 prepare_stress 驻留值（参考胞选定后视为常数）；g_count/pair_count 是本 rank
 // staging 表**实际填充**的条目数（G 球含 G=0 行；pair 列表已排除 r → 0），上界见
 // stress_ewald_g_capacity()/stress_ewald_pair_capacity()。

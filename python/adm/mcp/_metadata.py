@@ -169,7 +169,10 @@ AFFORDANCES: dict[str, str] = {
     "mix_rho": "Pulay/线性混合出下一代密度（历史元素是引用，每代须用新数组）",
     # ---- 收敛后 ----
     "forces": "解析 Hellmann-Feynman 力（AIMD/结构优化的驱动量；status 非 OK 不可信）",
-    "calc_stress": "解析应力七分项（变胞优化/AIMD 的驱动量；与力共享驻留中间量）",
+    "calc_stress": (
+        "解析应力七分项（变胞优化/AIMD 的驱动量；与力共享驻留中间量；"
+        "strategy='canonical'（缺省）| 'box'（C21 CPU box 应力，threads+Γ+正交胞+nspin=1/lda_pz/单物种））"
+    ),
     "validate_forces_fd": "力 vs 全 SCF 能量导数中心差分比对（验证实现而非用于动力学）",
     "validate_stress_fd": "应力 vs 应变中心差分比对（验证实现而非用于变胞优化驱动）",
     "run_scf_to_convergence": "一键跑收敛环（参考 oracle 路径；agent 自己想控每轮粒度时改逐原语编排）",

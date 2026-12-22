@@ -243,10 +243,8 @@ def _radial_grids(session, kappa: int = 0) -> tuple[np.ndarray, np.ndarray]:
     三轨都从 pwproj F 组取（25e-3b D 组径向槽删除：唯一来源 pwproj）。
     """
     session = _backend(session)
-    return (
-        np.asarray(session.pwproj_grid_radius(int(kappa)), dtype=np.float64),
-        np.asarray(session.pwproj_grid_weights(int(kappa)), dtype=np.float64),
-    )
+    return (np.asarray(session.pwproj_grid_radius(int(kappa)), dtype=np.float64),
+            np.asarray(session.pwproj_grid_weights(int(kappa)), dtype=np.float64))
 
 
 # ------------------------------------------------------------------ 自旋 / GGA 的取数面（18f）
@@ -638,9 +636,7 @@ def _nlcc_energy(session) -> float:
     session = _backend(session)
     radius, weights = _radial_grids(session, 0)
     core = core_radial_tables(
-        radius,
-        weights,
-        np.asarray(session.stress_core_radial(), dtype=np.float64),
+        radius, weights, np.asarray(session.stress_core_radial(), dtype=np.float64),
     )
     return calc_stress_nlcc_core_energy(
         np.asarray(session.stress_g_cart(), dtype=np.float64),
@@ -687,7 +683,7 @@ def calc_stress(
     *,
     ewald: dict,
     use_nlcc: bool = False,
-    stress_state=None,
+    stress_state=None, strategy: str = "canonical",
 ) -> np.ndarray:
     """七项解析应力的**生产入口**：返回 ``(3, 3)`` 总装（Hartree/Bohr³，拉伸正）。
 
@@ -700,12 +696,20 @@ def calc_stress(
     必须给 ``stress_state``（收敛态的 per-channel 取数面，见 :func:`stress_terms`）；缺省
     （``None``）即 ``nspin=1`` / LDA 既有路径，逐位不变。
 
+    ``strategy``：``"canonical"``（缺省，全局倒空间整套解析应力，逐位不变）或 ``"box"``
+    （ADR-0077 加速策略，C21 CPU box 应力：局域 vloc/NLCC 用盒 gather 近似 ρ(G)/v_xc(G) 场，
+    其余全局项原样；限 threads 轨 + 正交胞 + Γ 点 + ``nspin=1``/``lda_pz``/单物种 v1，前置
+    ``allocate_boxes`` + ``init_box_cache`` + ``init_box_spectral``）。box 策略是近似求积
+    （容差门，非机器精度）；非 Γ/非正交胞/多物种/自旋/GGA/MPI/GPU 显式报错并指路 canonical。
+    未知策略值抛 ``ValueError``。
+
     前置：``setup`` + 各 ``allocate_*`` + ``allocate_stress`` + :func:`init_stress_staging`
     （参数语义与 :func:`stress_terms` 逐项相同）。
 
     Raises
         RuntimeError: 未 ``allocate_stress``（staging 未预分配）或任一内核返回非 OK。
-        ValueError: 物种数与 ``allocate_stress`` 的逐物种槽数不符，或 ``stress_state`` 缺字段。
+        ValueError: 物种数与 ``allocate_stress`` 的逐物种槽数不符，或 ``stress_state`` 缺字段，
+            或 ``strategy`` 非法。
     """
     _guard_vxc(session, "calc_stress", spin_per_channel=_stress_spin_channels(stress_state))
     implementation = _backend(session)
@@ -723,6 +727,7 @@ def calc_stress(
         ewald=ewald,
         use_nlcc=use_nlcc,
         stress_state=stress_state,
+        strategy=strategy,
     )
     return analytic.total
 
@@ -736,7 +741,7 @@ def stress_terms(
     *,
     ewald: dict,
     use_nlcc: bool = False,
-    stress_state=None,
+    stress_state=None, strategy: str = "canonical",
 ) -> StressAnalytic:
     """七项应力总装（Hartree/Bohr³，``σ = +(1/Ω)∂E/∂ε``，拉伸正）。
 
@@ -763,6 +768,8 @@ def stress_terms(
             ``wfc`` / ``grid_g_cart`` / ``grid_shape``。给出即走自旋/GGA 装配——③ 由
             :func:`spin_xc_term`（per-channel 对角 + GGA 通量）替换、``nspin=2`` 的 ①⑤ 逐通道
             调核；其余各项与单通道同一批原语。``None`` = 既有 LDA 单通道路径（逐位不变）。
+        strategy: 应力策略枚举 ``"canonical"``（缺省，逐位不变）或 ``"box"``（C21 CPU box
+            应力 part1-only 纯场注入；限 threads + 正交胞 + Γ + ``nspin=1``/``lda_pz``/单物种）。
 
     Returns
         :class:`~adm.scf.stress_analytic.StressAnalytic`（七项 ``(3, 3)`` + ``total`` + ``voigt``）。
@@ -770,11 +777,19 @@ def stress_terms(
     Raises
         RuntimeError: 任一内核返回非 OK（形状/数值守卫）。
         ValueError: 物种数与 ``allocate_stress`` 的逐物种槽数不符（见
-            :func:`adm.session._stress_species.species_stress_terms`），或 ``stress_state`` 缺字段。
-        NotImplementedError: 多物种但后端没有逐物种原语面（GPU/MPI 轨归后续卡）。
+            :func:`adm.session._stress_species.species_stress_terms`），或 ``stress_state`` 缺字段，
+            或 ``strategy`` 非法。
+        NotImplementedError: 多物种但后端没有逐物种原语面（GPU/MPI 轨归后续卡），或 box 策略
+            在 GPU/MPI 轨（指路 canonical）。
     """
     _guard_vxc(session, "calc_stress", spin_per_channel=_stress_spin_channels(stress_state))
     session = _backend(session)
+    if strategy != "canonical":
+        from ._stress_box import stress_terms_dispatch  # noqa: PLC0415
+
+        return stress_terms_dispatch(session, strategy, occupations, kweights, energies,
+                                     angular_by_species, ewald=ewald, use_nlcc=use_nlcc,
+                                     stress_state=stress_state)
     if len(angular_by_species) != 1:
         from ._stress_species import species_stress_terms
 

@@ -417,6 +417,44 @@ StressStatus context_stress_nlcc(CpuCalculationContext& context, double nlcc_ene
         context.stress_core_derivative(), context.stress_weights(), stress_6);
 }
 
+// ---- C21（ADR-0077 D5 步骤2）：box 应力 part1-only 纯场注入胶水 ------------------------------
+// 与上面两个 canonical 原语逐参数同形，唯一差别是通量场来自盒 gather（rho_box_g / vxc_box_g）
+// 而不是 context 驻留槽；核（stress.cpp:255/:384）与能量标量口径零改。注入 canonical 场时
+// 与 canonical 原语逐位相等（同一核、同一 span 内容与同一调用序）。
+StressStatus context_stress_local_box(CpuCalculationContext& context, double local_energy,
+                                      std::span<const std::complex<double>> rho_box_g,
+                                      std::span<const double> grid_radius,
+                                      std::span<const double> grid_weights,
+                                      std::span<double> stress_6, std::size_t kappa) {
+    require_stress(context);
+    assert(stress_6.size() == 6 && "stress_6 须为 6");
+    assert(kappa < context.stress_nspecies() && "stress_local_box 的 kappa 越界");
+    const std::span<const double> charges = context.stress_valence_charge(kappa);
+    assert(charges.size() == 1U && "Z_κ 标量槽须先填（stress_valence_charge）");
+    return calc_stress_local(
+        context.comm(), rho_box_g, context.stress_structure_factor(kappa),
+        context.stress_g_cart(), context.stress_g_squared(), grid_radius, grid_weights,
+        context.stress_local_radial(kappa), local_energy, context.volume(), charges[0],
+        context.stress_local_deriv_integrand(), context.stress_local_radial_derivative(),
+        context.stress_local_derivative(), context.stress_weights(), stress_6);
+}
+
+StressStatus context_stress_nlcc_box(CpuCalculationContext& context, double nlcc_energy,
+                                     std::span<const std::complex<double>> vxc_box_g,
+                                     std::span<const double> grid_radius,
+                                     std::span<const double> grid_weights,
+                                     std::span<double> stress_6, std::size_t kappa) {
+    require_stress(context);
+    assert(stress_6.size() == 6 && "stress_6 须为 6");
+    assert(kappa < context.stress_nspecies() && "stress_nlcc_box 的 kappa 越界");
+    return calc_stress_nlcc(
+        context.comm(), vxc_box_g, context.stress_structure_factor(kappa),
+        context.stress_g_cart(), context.stress_g_squared(), grid_radius, grid_weights,
+        context.stress_core_radial(kappa), nlcc_energy, context.volume(),
+        context.stress_core_derivative_integrand(), context.stress_core_radial_derivative(),
+        context.stress_core_derivative(), context.stress_weights(), stress_6);
+}
+
 StressStatus context_stress_ewald(CpuCalculationContext& context, double ewald_reciprocal_energy,
                                   double total_charge, std::size_t g_count, std::size_t pair_count,
                                   std::span<double> stress_6) {

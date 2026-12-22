@@ -145,14 +145,16 @@ void gather_boxes_to_g(const BoxSpectral& box_spectral, const BoxGridSpec& grids
                        std::size_t ng, std::span<const double> g_vectors,
                        std::span<std::complex<double>> coefficients);
 
-//: type-1 NUFFT 的 G 加权逐盒矩变体（力/应力共享基础导数核，ADR-0077 D3-a）。
+//: type-1 NUFFT 的 G 加权逐盒矩变体（ADR-0077 D3-a）。
+//: **无默认生产消费者**：力/应力加速路线均 part1-only（只喂既有代数的场，不消费矩）；
+//: 保留为 agent 显式方法开发/未来 box 离散变分原语（用户 2026-12-22 裁决，ADR-0077 D3(a)，
+//: ADR-0056 双层契约：默认零搬运 + 显式数据访问/方法开发能力保留）。
 //: **与 gather_boxes_to_g 共享同一内部实现**（参数化变体，ADR-0027:55 DRY；空 box_moments
 //: = 无矩，单维数据存在性分派，无布尔旗标 RULES:99-102）⇒ coefficients 与 gather 逐位相同。
 //: box_moments 形状 **(nbox, nbands, ng, 3)** complex128（C-order，调用方分配/持有）：
 //:   M[b,k,g,d] = i·g_d·contrib_b，contrib_b = (sum·normalizer)·conj_phase
 //:   （conj_phase = e^{−iG·origin_b}，cpp:671 / :641 口径）。
-//: **必须逐盒分辨**（R_a 只移动盒 a；跨盒累加后乘 iG 是平凡量，不可用）；力消费 conj(M)
-//: （+iG 侧），应力对同一 per-G 矩 ∂G/∂ε 收缩（C21 复用，禁第二套）。
+//: **必须逐盒分辨**（R_a 只移动盒 a；跨盒累加后乘 iG 是平凡量，不可用）。
 //: 矩 gather 属 NUFFT 侧，与 stencil 加密 s 无关；采样点移动导数不得走 s=1 选择阵快路径
 //: （须表 1–7 的 WᵀDᵀ 非表 0 支）。iG 权放大高 G 误差 |G|max 倍（KB w 档精度表见 h:41-42；
 //: 实测记录，禁 over-claim）。空批 no-op；尺寸/几何不符 `std::invalid_argument`。
