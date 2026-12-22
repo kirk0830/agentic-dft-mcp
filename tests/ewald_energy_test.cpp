@@ -574,10 +574,10 @@ TEST(EwaldAlphaTest, BoundaryStepEvaluatedAtLiteralMinimum) {
 }
 
 // 边界档 α=0.10 也不满足门限时仍返回失败状态码（Q = 1, G_max = 1.0）。
-TEST(EwaldAlphaTest, BoundaryStillFailsWhenAlpha0p10Fails) {
+TEST(EwaldAlphaTest, BoundaryStillFailsAtMinimumAlpha) {
     const double tail = std::erfc(1.0 / (2.0 * std::sqrt(0.1)));
-    const double error_at_0p1 = 2.0 * std::sqrt(2.0 * 0.1 / std::numbers::pi) * tail;
-    EXPECT_GE(error_at_0p1, 1e-7);
+    const double error_at_alpha_minimum = 2.0 * std::sqrt(2.0 * 0.1 / std::numbers::pi) * tail;
+    EXPECT_GE(error_at_alpha_minimum, 1e-7);
     double selected = 0.0;
     EXPECT_EQ(adm::select_ewald_alpha(1.0, 1.0, selected), adm::EwaldStatus::ALPHA_NOT_FOUND);
 }
