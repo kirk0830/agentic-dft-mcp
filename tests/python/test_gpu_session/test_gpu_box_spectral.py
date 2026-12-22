@@ -13,7 +13,8 @@
    ``peak_vram_bytes``。
 4. **padded 盒批 cuFFT 口径**：末三维 ``fftn/npt`` / ``npt·ifftn`` 对照 numpy（门 1e-12）。
 5. **scope 界**：G3 只建窗/索引/plan device 表；``spread_g_to_boxes`` / ``gather_boxes_to_g``
-   仍 declare-unsupported（G4）。阶段 A：正交胞 + Γ-only + nspin1 + LDA-PZ + 单物种。
+   act 由 G4 解除（本文件只保留 G3 表/计数门）。阶段 A：正交胞 + Γ-only + nspin1 + LDA-PZ +
+   单物种。
 
 导入顺序：``numpy`` 先于 ``adm``。
 """
@@ -247,10 +248,6 @@ def test_gpu_box_spectral_fingerprint_counts_and_rebuild(si_upf: dict) -> None:
         third = gpu.box_spectral_descriptor()
         assert third["window_build_count"] == 4
         assert third["kernel_width"] == 12
-        with pytest.raises(NotImplementedError, match="declare-unsupported"):
-            gpu.spread_g_to_boxes(np.zeros((1, 1), np.complex128), 1, 1, np.zeros((1, 3)))
-        with pytest.raises(NotImplementedError, match="declare-unsupported"):
-            gpu.gather_boxes_to_g(np.zeros((1, 1), np.complex128), 1, 1, np.zeros((1, 3)))
         gpu.clean()
         assert gpu.box_spectral_ready is False
         with pytest.raises(RuntimeError, match="allocate_boxes"):

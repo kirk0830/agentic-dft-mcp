@@ -402,12 +402,12 @@ def upload_wave_to_boxes(
     """
     owner = _owner(session)
     track = _track(owner)
-    if track == "gpu":
-        raise _unsupported_gpu("upload_wave_to_boxes")
     if track == "mpi":
         raise _unsupported_mpi("upload_wave_to_boxes")
-    if track != "threads":
-        raise NotImplementedError(f"upload_wave_to_boxes 不支持的 backend {track!r}（只 threads）")
+    if track not in ("threads", "gpu"):
+        raise NotImplementedError(
+            f"upload_wave_to_boxes 不支持的 backend {track!r}（只 threads / gpu）"
+        )
     name = _validate_route(route)
     if not isinstance(batch, np.ndarray):
         raise TypeError("batch 必须是 numpy 数组（complex128，形状 (nband, ng)）")
@@ -418,11 +418,30 @@ def upload_wave_to_boxes(
     values = np.ascontiguousarray(batch, dtype=np.complex128)
     boxes = require_boxes(session)
     if name in ("spectral", "box_nufft"):
+        if track == "gpu":
+            if name == "spectral":
+                raise NotImplementedError(
+                    "GPU 轨 upload_wave_to_boxes(route='spectral') declare-unsupported：spectral "
+                    "为仅 oracle/小例验证路线（禁生产）；GPU 轨请用 grid_gather / grid_refine / "
+                    "spline / box_nufft"
+                )
+            from ._gpu.box_spectral_act import box_nufft_spread  # noqa: PLC0415
+
+            require_box_spectral(session)
+            workspace = owner._open_workspace()  # type: ignore[attr-defined]
+            return box_nufft_spread(workspace, values, int(ik))
         # 非 stencil 路线：box_nufft 消费 B3 NUFFT 表（支持任意格距，非公度备选）；spectral 为
         # 仅 oracle 的 W4 谱求和（不消费 stencil 表；逐次由几何算点，禁生产）。
         return {"spectral": _route_spectral, "box_nufft": _route_box_nufft}[name](
             session, owner, int(ik), values, boxes
         )
+    if track == "gpu":
+        descriptor = require_box_cache(session)
+        refine = int(descriptor["stencil_grid_refine"])
+        _check_route_compatible(name, refine, bool(descriptor["stencil_grid_node_aligned"]))
+        from ._gpu.box_spectral_act import upload_wave_to_boxes as gpu_upload  # noqa: PLC0415
+
+        return gpu_upload(session, owner, int(ik), values, name, descriptor, boxes)
     refine = _current_refine(session)
     descriptor = require_box_cache(session)
     _check_route_compatible(name, refine, bool(descriptor["stencil_grid_node_aligned"]))
@@ -453,17 +472,21 @@ def accumulate_boxes_to_grid(
     """
     owner = _owner(session)
     track = _track(owner)
-    if track == "gpu":
-        raise _unsupported_gpu("accumulate_boxes_to_grid")
     if track == "mpi":
         raise _unsupported_mpi("accumulate_boxes_to_grid")
-    if track != "threads":
+    if track not in ("threads", "gpu"):
         raise NotImplementedError(
-            f"accumulate_boxes_to_grid 不支持的 backend {track!r}（只 threads）"
+            f"accumulate_boxes_to_grid 不支持的 backend {track!r}（只 threads / gpu）"
         )
     if isinstance(nbands, (bool, np.bool_)) or int(nbands) != nbands or int(nbands) < 0:
         raise ValueError(f"nbands 须为非负整数，收到 {nbands!r}")
-    require_box_cache(session)
+    descriptor = require_box_cache(session)
+    if track == "gpu":
+        from ._gpu.box_spectral_act import accumulate_boxes_to_grid as gpu_accumulate  # noqa: PLC0415
+
+        return gpu_accumulate(
+            session, owner, box_values, int(nbands), grid_values, descriptor
+        )
     context = _threads_context(owner, "accumulate_boxes_to_grid")
     return np.asarray(
         context.accumulate_boxes_to_grid(  # type: ignore[attr-defined]

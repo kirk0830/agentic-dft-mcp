@@ -216,12 +216,19 @@ class BoxSpectralOps:
         ng: int,
         g_vectors: object,
     ) -> NDArray[np.complex128]:
-        """threads 轨 type-2 NUFFT：G 系数 (nbands, ng) → 盒点值 (nbands, Σnb)。
+        """type-2 NUFFT：G 系数 (nbands, ng) → 盒点值 (nbands, Σnb)（threads / gpu）。
 
         消费 B3 驻留 KB 窗/去卷积表与 padded 盒 FFT plan（setup ``init_box_spectral`` 一次；
-        act 期零重建）；``upload_wave_to_boxes(route="box_nufft")`` 的上盒路线（U5）。
+        act 期零重建）；``upload_wave_to_boxes(route="box_nufft")`` 的上盒路线（U5）。GPU 轨
+        （wave-25/G4）在 device 上消费 G3 表并以 ``cupy.fft`` 执行，scope 阶段 A。
         """
         require_box_spectral(self)
+        owner = _owner(self)
+        if _track(owner) == "gpu":
+            from ._gpu.box_spectral_act import spread_g_to_boxes  # noqa: PLC0415
+
+            workspace = owner._open_workspace()  # type: ignore[attr-defined]
+            return spread_g_to_boxes(workspace, coefficients, int(nbands), int(ng), g_vectors)
         context = _threads_context(self, "spread_g_to_boxes")
         return np.asarray(
             context.box_spectral_spread(coefficients, int(nbands), int(ng), g_vectors)  # type: ignore[attr-defined]
@@ -234,14 +241,21 @@ class BoxSpectralOps:
         ng: int,
         g_vectors: object,
     ) -> NDArray[np.complex128]:
-        """threads 轨 type-1 NUFFT（spread 离散伴随，C2 返回耦合备选）：盒点值 → G 系数。
+        """type-1 NUFFT（spread 离散伴随，C2 返回耦合备选）：盒点值 → G 系数（threads / gpu）。
 
         **C2 备选**（低占有率/非公度返回耦合；设计问 4.2）：成本 κ ≈ 1.55·n_box × 全局 FFT
         量级（w=8；**静态推导，未实测**）——**不是必胜路线**（禁写「盒 FFT 必胜」）；生产缺省
         返回耦合是 C3（``accumulate_boxes_to_grid`` + 一次全局 FFT）。容差由 ``kernel_width``
-        声明（B3 实测档：w=8 ≤1e-8、w=12 ≤1e-12）。
+        声明（B3 实测档：w=8 ≤1e-8、w=12 ≤1e-12）。GPU 轨（wave-25/G4）在 device 上消费 G3
+        表并以 ``cupy.fft`` 执行，scope 阶段 A。
         """
         require_box_spectral(self)
+        owner = _owner(self)
+        if _track(owner) == "gpu":
+            from ._gpu.box_spectral_act import gather_boxes_to_g  # noqa: PLC0415
+
+            workspace = owner._open_workspace()  # type: ignore[attr-defined]
+            return gather_boxes_to_g(workspace, values, int(nbands), int(ng), g_vectors)
         context = _threads_context(self, "gather_boxes_to_g")
         return np.asarray(
             context.box_spectral_gather(values, int(nbands), int(ng), g_vectors)  # type: ignore[attr-defined]

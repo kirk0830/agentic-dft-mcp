@@ -510,9 +510,10 @@ def test_gpu_and_mpi_tracks_declare_unsupported_or_point_to_b6() -> None:
     class _GpuStub:
         backend = "gpu"
 
-    with pytest.raises(NotImplementedError, match="declare-unsupported"):
+    # GPU 轨（wave-25/G4）上盒/回积 act 已 device 化：缺盒几何槽时消费守卫显式指路 allocate_boxes。
+    with pytest.raises(RuntimeError, match="allocate_boxes"):
         upload_wave_to_boxes(_GpuStub(), 0, batch, route="spline")
-    with pytest.raises(NotImplementedError, match="declare-unsupported"):
+    with pytest.raises(RuntimeError, match="allocate_boxes"):
         accumulate_boxes_to_grid(_GpuStub(), box_values, 1, grid)
 
     class _MpiStub:
