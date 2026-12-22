@@ -557,6 +557,7 @@ void CpuCalculationContext::release_prepared() noexcept {
     spherical_table_ready_ = false;
     box_beta_y_uniform_ = Buffer<double>();
     box_beta_y_spherical_ = Buffer<double>();
+    box_beta_y_gradient_ = Buffer<double>();
     box_short_values_ = Buffer<double>();
     box_upload_weights_ = Buffer<double>();
     box_upload_offsets_ = Buffer<double>();
@@ -1826,6 +1827,7 @@ void CpuCalculationContext::invalidate_box_cache_dependents() noexcept {
     spherical_table_ready_ = false;
     box_beta_y_uniform_ = Buffer<double>();
     box_beta_y_spherical_ = Buffer<double>();
+    box_beta_y_gradient_ = Buffer<double>();
     box_short_values_ = Buffer<double>();
     box_upload_weights_ = Buffer<double>();
     box_upload_offsets_ = Buffer<double>();
@@ -1883,6 +1885,52 @@ CpuCalculationContext::build_spherical_table(const std::vector<CubicSpline1D>& b
         calc_displacement_radii_unit(relative, radii, unit);
         block.assign(rows[kappa] * count, 0.0);
         calc_beta_y_table(beta_splines[kappa], angular[kappa], radii, unit, block);
+        values.insert(values.end(), block.begin(), block.end());
+    }
+    return values;
+}
+
+std::vector<double>
+CpuCalculationContext::build_spherical_gradient_table(
+    const std::vector<CubicSpline1D>& beta_splines,
+    std::span<const std::size_t> spherical_offsets) const {
+    std::vector<double> values;
+    if (spherical_offsets.empty()) {
+        return values;
+    }
+    const std::size_t nspecies = spherical_offsets.size() - 1U;
+    std::vector<std::span<const int>> angular(nspecies);
+    std::vector<std::size_t> rows(nspecies, 0U);
+    std::size_t spherical_total = 0U;
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        angular[kappa] = pwproj_angular_momenta(kappa);
+        rows[kappa] = beta_y_row_count(angular[kappa]);
+        spherical_total += 3U * rows[kappa] *
+                           (spherical_offsets[kappa + 1U] - spherical_offsets[kappa]);
+    }
+    if (spherical_total > BOX_CACHE_ENTRY_LIMIT) {
+        throw std::invalid_argument("prepare_box_cache: β·Y 梯度表元素数 " +
+                                    std::to_string(spherical_total) + " 超出上界 " +
+                                    std::to_string(BOX_CACHE_ENTRY_LIMIT));
+    }
+    const std::span<const double> spherical_points(box_spherical_points_.data(),
+                                                   box_spherical_points_.size());
+    values.reserve(spherical_total);
+    std::vector<double> radii;
+    std::vector<double> unit;
+    std::vector<double> block;
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        const std::size_t first = spherical_offsets[kappa];
+        const std::size_t count = spherical_offsets[kappa + 1U] - first;
+        if (count == 0U || rows[kappa] == 0U) {
+            continue;
+        }
+        const std::span<const double> relative(spherical_points.data() + 3U * first, 3U * count);
+        radii.assign(count, 0.0);
+        unit.assign(3U * count, 0.0);
+        calc_displacement_radii_unit(relative, radii, unit);
+        block.assign(3U * rows[kappa] * count, 0.0);
+        calc_beta_y_gradient(beta_splines[kappa], angular[kappa], radii, unit, block);
         values.insert(values.end(), block.begin(), block.end());
     }
     return values;
@@ -2500,6 +2548,7 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
         rebuild_spline || !(spherical_table_ready_ && spherical_table_key_ == spherical_key);
     std::vector<double> uniform_values;
     std::vector<double> spherical_values;
+    std::vector<double> spherical_gradient_values;
     std::vector<double> short_values;
     std::vector<double> stencil_weights;
     std::vector<double> stencil_offsets;
@@ -2768,6 +2817,7 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
     // ---- wave-23/H23（H2）：β·Y 球格点表独立构建（位置无关；不随 box_key/positions 重建）----
     if (rebuild_spherical) {
         spherical_values = build_spherical_table(beta_ref, spherical_offsets);
+        spherical_gradient_values = build_spherical_gradient_table(beta_ref, spherical_offsets);
     }
 
     // ---- 提交（全部构建成功后才换槽；失败路径保留旧缓存）----
@@ -2843,6 +2893,11 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
             std::copy(spherical_values.begin(), spherical_values.end(),
                       box_beta_y_spherical_.data());
         }
+        box_beta_y_gradient_ = Buffer<double>(spherical_gradient_values.size());
+        if (!spherical_gradient_values.empty()) {
+            std::copy(spherical_gradient_values.begin(), spherical_gradient_values.end(),
+                      box_beta_y_gradient_.data());
+        }
         spherical_table_key_ = spherical_key;
         spherical_table_ready_ = true;
         spherical_table_build_count_ += 1U;
@@ -2882,6 +2937,12 @@ std::span<double> CpuCalculationContext::box_beta_y_uniform() noexcept {
 std::span<double> CpuCalculationContext::box_beta_y_spherical() noexcept {
     assert(spherical_table_ready_ && "box_beta_y_spherical 须先 prepare_box_cache");
     return std::span<double>(box_beta_y_spherical_.data(), box_beta_y_spherical_.size());
+}
+
+std::span<double> CpuCalculationContext::box_beta_y_gradient() noexcept {
+    assert(spherical_table_ready_ && "box_beta_y_gradient 须先 prepare_box_cache");
+    return std::span<double>(box_beta_y_gradient_.data(),
+                             box_beta_y_gradient_.size());
 }
 
 std::span<double> CpuCalculationContext::box_short_values() noexcept {

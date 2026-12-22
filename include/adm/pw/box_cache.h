@@ -64,6 +64,17 @@ void calc_beta_y_table(const CubicSpline1D& beta_spline, std::span<const int> ch
                        std::span<const double> radii, std::span<const double> unit,
                        std::span<double> values);
 
+// β·Y 的 Cartesian 梯度表（S2，C20 盒 KB 力位置导数核 b 的 `u` 行表；setup 一次）：
+// ∇(β(r)·Y_lm(r̂)) 在球格点 `radii`/`unit`（(npoint,3) 行主序单位方向）上逐行求值。
+// `values` 行主序 `(3·nrows, npoint)` 调用方分配：行序 = 3·table_row + component（component
+// 0/1/2 = x/y/z；table_row 序与 `calc_beta_y_table` 完全相同：通道序 → m=−l..+l）。与
+// `calc_beta_y_table` 同口径的显式拒绝（尺寸/通道数/l<0）；零半径点梯度置 0（退化，球格点
+// 不含 r=0 节点）。
+void calc_beta_y_gradient(const CubicSpline1D& beta_spline,
+                                std::span<const int> channel_angular,
+                                std::span<const double> radii, std::span<const double> unit,
+                                std::span<double> values);
+
 // v_sr 盒表（S2）：v_sr 样条在盒点半径 `radii` 求值；`radii[i] > cutoff_radius`（或非有限）
 // 严格取 0（与 S1 节点截断口径一致）。`values` 长 = radii 长，调用方分配。
 void calc_short_box_table(const CubicSpline1D& short_spline, double cutoff_radius,

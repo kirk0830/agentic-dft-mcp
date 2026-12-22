@@ -1334,6 +1334,17 @@ void expose_binding(py::module_& scope) {
             py::arg("writeable") = false,
             "kb β·Y 球格点表（逐物种 (nrow_κ, npoint_sph_κ) 行主序相接；未 setup 球格点 ⇒ 空），只读视图。")
         .def(
+            "box_beta_y_gradient",
+            [](py::object self, bool writeable) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.box_cache_ready(), "box_beta_y_gradient");
+                return double_flat(std::move(self), context.box_beta_y_gradient(),
+                                   !writeable);
+            },
+            py::arg("writeable") = false,
+            "kb β·Y 球格点 Cartesian 梯度表（C20；逐物种 (3·nrow_κ, npoint_sph_κ) 行主序相接，"
+            "行序 = 3·table_row + component；未 setup 球格点 ⇒ 空），只读视图。")
+        .def(
             "box_short_values",
             [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
@@ -1940,6 +1951,93 @@ void expose_binding(py::module_& scope) {
             py::arg("box_values"), py::arg("nbands"), py::arg("grid_values"),
             "threads 轨 C3 返回耦合（伴随累加）：盒值 (nbands, Σnb) → 网格场 "
             "(nbands, prod(stencil_grid)) **原地 += **（消费驻留 stencil/S2 表；s=1 逐位 scatter-add）。");
+
+    wrapper.def(
+        "forces_box",
+        [](CpuCalculationContext& context, py::handle species_index,
+           py::handle angular_by_species, py::handle presence, py::handle occupations_by_k,
+           py::handle kweights, double alpha, py::handle rho_box_g, py::handle vxc_box_g,
+           py::handle kb_projection, py::handle kb_gradient) {
+            require_setup(context, "forces_box");
+            require_ready(context.eigensolve_ready(), "forces_box");
+            require_ready(context.kb_ready(), "forces_box");
+            require_ready(context.forces_ready(), "forces_box");
+            const std::size_t nk = context.nk();
+            const std::size_t natom = context.forces_natom();
+            const std::size_t nspecies = context.forces_nspecies();
+            if (nk != 1U) {
+                throw py::value_error("forces_box 仅 Γ-only（nk == 1；阶段 A）");
+            }
+            const std::vector<std::span<const int>> angular =
+                const_flat_spans<int>(angular_by_species, "angular_by_species");
+            if (angular.size() != nspecies) {
+                throw py::value_error(
+                    "angular_by_species 的物种数必须等于 prepare_forces 的（" +
+                    std::to_string(nspecies) + "）");
+            }
+            const std::span<const std::uint8_t> presence_values =
+                const_flat_span<std::uint8_t>(presence, "presence", nspecies);
+            py::array species_array =
+                checked_array(species_index, py::dtype::of<std::int32_t>(), "species_index");
+            if (species_array.ndim() != 1) {
+                throw py::value_error("species_index 必须是一维 int32 数组");
+            }
+            if (species_array.size() != 0 &&
+                static_cast<std::size_t>(species_array.size()) != natom) {
+                throw py::value_error("species_index 长度必须为 0（单物种）或 natom（" +
+                                      std::to_string(natom) + "）");
+            }
+            const std::span<const std::int32_t> species_values(
+                static_cast<const std::int32_t*>(species_array.data()),
+                static_cast<std::size_t>(species_array.size()));
+            const std::vector<std::span<const double>> occupations =
+                const_flat_spans<double>(occupations_by_k, "occupations_by_k");
+            if (occupations.size() != nk) {
+                throw py::value_error("occupations_by_k 的 k 点数必须等于 nk（" +
+                                      std::to_string(nk) + "）");
+            }
+            if (occupations[0].size() > context.nband()) {
+                throw py::value_error("occupations_by_k 每个 k 的占据带数不得超过 nband（" +
+                                      std::to_string(context.nband()) + "）");
+            }
+            const std::span<const double> kweight_values =
+                const_flat_span<double>(kweights, "kweights", nk);
+            py::array rho_array = checked_array(rho_box_g, py::dtype::of<Complex>(), "rho_box_g");
+            const std::span<const Complex> rho_span(
+                static_cast<const Complex*>(rho_array.data()),
+                static_cast<std::size_t>(rho_array.size()));
+            py::array vxc_array = checked_array(vxc_box_g, py::dtype::of<Complex>(), "vxc_box_g");
+            const std::span<const Complex> vxc_span(
+                static_cast<const Complex*>(vxc_array.data()),
+                static_cast<std::size_t>(vxc_array.size()));
+            py::array projection_array =
+                checked_array(kb_projection, py::dtype::of<Complex>(), "kb_projection");
+            const std::span<const Complex> projection_span(
+                static_cast<const Complex*>(projection_array.data()),
+                static_cast<std::size_t>(projection_array.size()));
+            py::array gradient_array =
+                checked_array(kb_gradient, py::dtype::of<Complex>(), "kb_gradient");
+            const std::span<const Complex> gradient_span(
+                static_cast<const Complex*>(gradient_array.data()),
+                static_cast<std::size_t>(gradient_array.size()));
+            py::array_t<double> force_result = zeroed_matrix<double>(natom, 3);
+            std::span<double> force_values(force_result.mutable_data(), 3 * natom);
+            ForcesStatus status = ForcesStatus::BAD_SHAPE;
+            {
+                py::gil_scoped_release release;
+                status = context_forces_box(
+                    context, species_values, angular, presence_values, occupations,
+                    kweight_values, alpha, rho_span, vxc_span, projection_span, gradient_span,
+                    force_values);
+            }
+            return py::make_tuple(status, force_result);
+        },
+        py::arg("species_index"), py::arg("angular_by_species"), py::arg("presence"),
+        py::arg("occupations_by_k"), py::arg("kweights"), py::arg("alpha"),
+        py::arg("rho_box_g"), py::arg("vxc_box_g"), py::arg("kb_projection"),
+        py::arg("kb_gradient"),
+        "C20 CPU box 力装配（ADR-0077 D5 步骤 1）：局域/NLCC 消费盒 gather 的 G 空间场，KB 消费"
+        "盒求积装配的全局 A/u，Ewald 与 canonical 同一调用；返回 (status, force_result[natom,3])。");
 
     expose_binding_kernels(wrapper);
     expose_pwproj(scope);

@@ -1,7 +1,10 @@
 #include "adm/pw/box_cache.h"
 
+#include <array>
 #include <cmath>
+#include <complex>
 #include <cstddef>
+#include <numbers>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -11,6 +14,92 @@
 
 namespace adm {
 namespace {
+
+// 与 `adm/scf/spherical_harmonic.cpp` 同一 convention（ADR-0052 D2）：实球谐归一常数
+// √[(2l+1)/(4π)·(l−|m|)!/(l+|m|)!]·√(2−δ_m0)。梯度表用实心球谐递推直接求 ∇Y（不重复
+// 值求值核；gtest 钉住与 calc_spherical_harmonic 逐值一致）。
+double harmonic_gradient_norm(int angular_momentum, int magnetic, int order) {
+    double ratio = 1.0;
+    for (int divisor = angular_momentum - order + 1; divisor <= angular_momentum + order;
+         ++divisor) {
+        ratio /= static_cast<double>(divisor);
+    }
+    const double diagonal = magnetic == 0 ? 1.0 : 0.0;
+    return std::sqrt((2.0 * static_cast<double>(angular_momentum) + 1.0) /
+                     (4.0 * std::numbers::pi) * ratio * (2.0 - diagonal));
+}
+
+// 点 (ux,uy,uz) 上的归一化前复实心球谐 Q_l^{|m|}（r^l P_l^{|m|}(cosθ)e^{i|m|φ}）及其
+// Cartesian 梯度（Q 为 l 次齐次多项式；梯度含 r² 项导数 ⇒ 与单位球面值求导一致）。
+// 布局 q[m·stride + l]（m = 0..max_l，l = m..max_l）；gradient[d][m·stride + l]。
+void solid_harmonic_gradients(double direction_x, double direction_y, double direction_z,
+                                    int maximum_angular, std::vector<std::complex<double>>& solid,
+                                    std::array<std::vector<std::complex<double>>, 3>& gradient) {
+    using Complex = std::complex<double>;
+    const int stride = maximum_angular + 1;
+    const auto index = [stride](int angular, int order) {
+        return static_cast<std::size_t>(order * stride + angular);
+    };
+    solid.assign(static_cast<std::size_t>(stride * stride), Complex(0.0, 0.0));
+    for (std::size_t component = 0; component < 3U; ++component) {
+        gradient[component].assign(static_cast<std::size_t>(stride * stride),
+                                   Complex(0.0, 0.0));
+    }
+    solid[index(0, 0)] = Complex(1.0, 0.0);
+    const Complex complex_w(direction_x, direction_y);
+    const Complex complex_derivatives[3] = {Complex(1.0, 0.0), Complex(0.0, 1.0), Complex(0.0, 0.0)};
+    const double directions[3] = {direction_x, direction_y, direction_z};
+    const double radius_squared = direction_x * direction_x + direction_y * direction_y +
+                                  direction_z * direction_z;
+    // 对角：Q_k^k = (2k−1)·(x+iy)·Q_{k−1}^{k−1}。
+    for (int order = 1; order <= maximum_angular; ++order) {
+        const double factor = 2.0 * static_cast<double>(order) - 1.0;
+        const std::size_t previous = index(order - 1, order - 1);
+        const std::size_t current = index(order, order);
+        solid[current] = factor * complex_w * solid[previous];
+        for (std::size_t component = 0; component < 3U; ++component) {
+            gradient[component][current] =
+                factor * (complex_derivatives[component] * solid[previous] +
+                          complex_w * gradient[component][previous]);
+        }
+    }
+    // 次对角 + 通用三项递推。
+    for (int order = 0; order <= maximum_angular; ++order) {
+        if (order + 1 <= maximum_angular) {
+            const double factor = 2.0 * static_cast<double>(order) + 1.0;
+            const std::size_t previous = index(order, order);
+            const std::size_t current = index(order + 1, order);
+            solid[current] = factor * direction_z * solid[previous];
+            for (std::size_t component = 0; component < 3U; ++component) {
+                const double z_component = component == 2U ? 1.0 : 0.0;
+                gradient[component][current] =
+                    factor * (z_component * solid[previous] +
+                              direction_z * gradient[component][previous]);
+            }
+        }
+        for (int angular = order + 2; angular <= maximum_angular; ++angular) {
+            const std::size_t previous_one = index(angular - 1, order);
+            const std::size_t previous_two = index(angular - 2, order);
+            const std::size_t current = index(angular, order);
+            const double denominator = static_cast<double>(angular - order);
+            const double first = 2.0 * static_cast<double>(angular) - 1.0;
+            const double second = static_cast<double>(angular + order) - 1.0;
+            solid[current] = (first * direction_z * solid[previous_one] -
+                              second * radius_squared * solid[previous_two]) /
+                             denominator;
+            for (std::size_t component = 0; component < 3U; ++component) {
+                const double z_component = component == 2U ? 1.0 : 0.0;
+                const Complex first_term =
+                    first * (z_component * solid[previous_one] +
+                             direction_z * gradient[component][previous_one]);
+                const Complex second_term =
+                    second * (2.0 * directions[component] * solid[previous_two] +
+                              radius_squared * gradient[component][previous_two]);
+                gradient[component][current] = (first_term - second_term) / denominator;
+            }
+        }
+    }
+}
 
 //: 8 点 Gauss–Legendre 标准节点/权重（[-1, 1]；`calc_short_radial_fourier` 的分段求积表）。
 constexpr double GAUSS_LEGENDRE_NODES[8] = {
@@ -173,6 +262,107 @@ void calc_beta_y_table(const CubicSpline1D& beta_spline, std::span<const int> ch
                 target[point] *= channel_beta[point];
             }
             ++row;
+        }
+    }
+}
+
+void calc_beta_y_gradient(const CubicSpline1D& beta_spline,
+                                std::span<const int> channel_angular,
+                                std::span<const double> radii, std::span<const double> unit,
+                                std::span<double> values) {
+    const std::size_t channels = beta_spline.channel_count();
+    if (channel_angular.size() != channels) {
+        throw std::invalid_argument("calc_beta_y_gradient: 通道角动量表长(" +
+                                    std::to_string(channel_angular.size()) + ")须等于样条通道数(" +
+                                    std::to_string(channels) + ")");
+    }
+    const std::size_t point_count = radii.size();
+    if (unit.size() != 3U * point_count) {
+        throw std::invalid_argument("calc_beta_y_gradient: unit 长(" +
+                                    std::to_string(unit.size()) + ")须等于 3·点数(" +
+                                    std::to_string(3U * point_count) + ")");
+    }
+    std::size_t rows = 0U;
+    int maximum_angular = 0;
+    for (const int angular : channel_angular) {
+        if (angular < 0) {
+            throw std::invalid_argument("calc_beta_y_gradient: 通道角动量不得为负（收到 " +
+                                        std::to_string(angular) + "）");
+        }
+        rows += 2U * static_cast<std::size_t>(angular) + 1U;
+        maximum_angular = angular > maximum_angular ? angular : maximum_angular;
+    }
+    const std::size_t expected = 3U * rows * point_count;
+    if (values.size() != expected) {
+        throw std::invalid_argument("calc_beta_y_gradient: values 长(" +
+                                    std::to_string(values.size()) + ")须等于 3·行数(" +
+                                    std::to_string(rows) + ")·点数(" +
+                                    std::to_string(point_count) + ")");
+    }
+    if (point_count == 0U || rows == 0U) {
+        return;
+    }
+    std::vector<double> beta(channels * point_count, 0.0);
+    std::vector<double> beta_prime(channels * point_count, 0.0);
+    std::vector<std::span<double>> beta_dst;
+    std::vector<std::span<double>> beta_prime_dst;
+    beta_dst.reserve(channels);
+    beta_prime_dst.reserve(channels);
+    for (std::size_t channel = 0; channel < channels; ++channel) {
+        beta_dst.emplace_back(beta.data() + channel * point_count, point_count);
+        beta_prime_dst.emplace_back(beta_prime.data() + channel * point_count, point_count);
+    }
+    beta_spline.evaluate_vector_batch(radii, beta_dst);
+    beta_spline.evaluate_vector_derivatives(radii, beta_prime_dst);
+    // 逐行元数据（行序 = 通道序 → m=−l..+l；与 calc_beta_y_table 相同）。
+    struct RowSpec {
+        std::size_t channel;
+        int angular;
+        int magnetic;
+        int order;
+        double norm;
+    };
+    std::vector<RowSpec> row_specs;
+    row_specs.reserve(rows);
+    for (std::size_t channel = 0; channel < channels; ++channel) {
+        const int angular = channel_angular[channel];
+        for (int magnetic = -angular; magnetic <= angular; ++magnetic) {
+            const int order = magnetic < 0 ? -magnetic : magnetic;
+            row_specs.push_back({channel, angular, magnetic, order,
+                                 harmonic_gradient_norm(angular, magnetic, order)});
+        }
+    }
+    std::vector<std::complex<double>> solid;
+    std::array<std::vector<std::complex<double>>, 3> gradient;
+    for (std::size_t point = 0; point < point_count; ++point) {
+        const double radius = radii[point];
+        const double* const direction = unit.data() + 3U * point;
+        solid_harmonic_gradients(direction[0], direction[1], direction[2], maximum_angular,
+                                 solid, gradient);
+        const int stride = maximum_angular + 1;
+        for (std::size_t row = 0; row < row_specs.size(); ++row) {
+            const RowSpec& spec = row_specs[row];
+            const std::size_t harmonic_index =
+                static_cast<std::size_t>(spec.order * stride + spec.angular);
+            const std::complex<double> harmonic = solid[harmonic_index];
+            const double value = spec.magnetic >= 0 ? harmonic.real() : harmonic.imag();
+            double gradient_value[3] = {0.0, 0.0, 0.0};
+            if (radius > 0.0) {
+                const double beta_value = beta[spec.channel * point_count + point];
+                const double beta_derivative = beta_prime[spec.channel * point_count + point];
+                const double radial = beta_value / radius;
+                for (std::size_t component = 0; component < 3U; ++component) {
+                    const std::complex<double> term = gradient[component][harmonic_index];
+                    const double harmonic_gradient = spec.magnetic >= 0 ? term.real() : term.imag();
+                    gradient_value[component] =
+                        (beta_derivative - static_cast<double>(spec.angular) * radial) *
+                            spec.norm * value * direction[component] +
+                        radial * spec.norm * harmonic_gradient;
+                }
+            }
+            for (std::size_t component = 0; component < 3U; ++component) {
+                values[(3U * row + component) * point_count + point] = gradient_value[component];
+            }
         }
     }
 }

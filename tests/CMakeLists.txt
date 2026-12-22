@@ -927,6 +927,9 @@ adm_add_unit_test(box_fft_test)
 # ng=0/空批/NaN 传播/负例；同值重 prepare 不重建；重复调用逐位一致 + 摘要行。
 adm_add_unit_test(box_spectral_test)
 adm_add_unit_test(box_coupling_test)
+# C20（ADR-0077 D3-b/D5 步骤 1）：box 力核 b（∇βY 表 + calc_force_nonlocal_box）与
+# calc_forces_box 装配（四核加法序 / Ewald 逐位 / 守卫）。
+adm_add_unit_test(box_force_test)
 
 
 # 小盒策略 act 的 server 侧协议骨架（wave-22/B6a-1b）：四 op 未就绪状态码/结构不符 fail-fast/

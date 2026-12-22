@@ -491,6 +491,10 @@ public:
     std::uint64_t spherical_table_build_count() const noexcept;
     std::span<double> box_beta_y_uniform() noexcept;
     std::span<double> box_beta_y_spherical() noexcept;
+    //: β·Y 的 Cartesian 梯度表（C20 盒 KB 力核 b 的 `u` 行表；S2 球格点族，与
+    //: `box_beta_y_spherical` 同槽生命周期/内容键）：逐物种 (3·nrow_κ, npoint_sph_κ) 行主序
+    //: 相接，行序 = 3·table_row + component（component 0/1/2 = x/y/z）；球格点未 setup ⇒ 空。
+    std::span<double> box_beta_y_gradient() noexcept;
     std::span<double> box_short_values() noexcept;
     std::span<double> box_upload_weights() noexcept;
     std::span<double> box_upload_offsets() noexcept;
@@ -711,6 +715,10 @@ private:
     //: 返回按物种升序相接的行主序表（球格点未 setup ⇒ 空表），调用方整批换槽。
     std::vector<double> build_spherical_table(const std::vector<CubicSpline1D>& beta_splines,
                                               std::span<const std::size_t> spherical_offsets) const;
+    //: β·Y 球格点梯度表的独立构建体（与 build_spherical_table 同输入/同布局；C20 盒力）。
+    std::vector<double> build_spherical_gradient_table(
+        const std::vector<CubicSpline1D>& beta_splines,
+        std::span<const std::size_t> spherical_offsets) const;
     //: stencil 网格点数 = box_grid_refine · ngrid_x · ngrid_y · ngrid_z（setup 期已校验）。
     std::size_t stencil_grid_points() const noexcept;
     //: 当前驻留 stencil 网格形状 (refine·ngrid_x, refine·ngrid_y, refine·ngrid_z)。
@@ -927,6 +935,8 @@ private:
     std::uint64_t spherical_table_build_count_ = 0U;
     Buffer<double> box_beta_y_uniform_;
     Buffer<double> box_beta_y_spherical_;
+    //: C20：β·Y 球格点梯度表（3·行 × 点；与 box_beta_y_spherical 同独立键/同生命周期）。
+    Buffer<double> box_beta_y_gradient_;
     Buffer<double> box_short_values_;
     Buffer<double> box_upload_weights_;
     Buffer<double> box_upload_offsets_;

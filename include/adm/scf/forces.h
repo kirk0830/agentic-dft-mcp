@@ -190,6 +190,34 @@ NonlocalForceStatus calc_force_nonlocal(
     std::span<double> force_result);
 
 // ---------------------------------------------------------------------------------
+// 盒（小盒）KB 非局域力核 b（ADR-0077 D3-b，C20；Γ-only 阶段 A）
+// ---------------------------------------------------------------------------------
+// 与 calc_force_nonlocal 同一二次型（accumulate_nonlocal_force 原样消费），但 A/u 由盒求积
+// 给出（盒值借 B5a-sph 球格点 + S2 β·Y / ∇β·Y 表，Python `_forces_box` 经既有 W1 求积后按
+// `kb_flat_index` 装配为**全局** A/u）：
+//   A_i = ∫ βY ψ ≈ Σ_p w_p βY(p) ψ(p)          （= projection，source-major (rank, nband)）
+//   u_i = −∫ ∇(βY) ψ ≈ −Σ_p w_p ∇(βY)(p) ψ(p)  （= gradient，source-major (rank, nband, 3)）
+// 盒求积是全盒 collective（W1 integrate_boxes 已含 A/u 的 allreduce，与 calc_force_nonlocal
+// 的两次 A/u 归约同一模式）⇒ 本核消费全局 A/u、不再二次归约（否则 nrank 倍放大）。cd 保留
+// 供调用/未来本地分片对齐；Γ-only（k=0，G+k=G）语义由调用方阶段 A 守卫保证。
+// 参数：
+//   angular_momenta_by_species / species_index / species_column_offsets / volume /
+//   kb_c_blocks 同 calc_force_nonlocal；
+//   occupations  (nband,) 占据 f_nk（含自旋简并，可分数）；
+//   kweight      Γ 点权重 w_0（Σ_k w_k = 1）；
+//   projection   全局 A (rank_total, nband) 行主序（source*nband + band）；
+//   gradient     全局 u (rank_total, nband, 3)（(source*nband + band)*3 + component）；
+//   force_result 输出 (natom, 3) Hartree/Bohr，覆盖写（函数内清零）。
+NonlocalForceStatus calc_force_nonlocal_box(
+    const CommunicationDomain& cd,
+    std::span<const std::span<const int>> angular_momenta_by_species,
+    std::span<const std::int32_t> species_index,
+    std::span<const std::size_t> species_column_offsets, double volume,
+    std::span<const std::span<const double>> kb_c_blocks, std::span<const double> occupations,
+    double kweight, std::span<const std::complex<double>> projection,
+    std::span<const std::complex<double>> gradient, std::span<double> force_result);
+
+// ---------------------------------------------------------------------------------
 // 总 Hellmann-Feynman 力装配（镜像 Python `adm.scf.forces.calc_forces`）
 // ---------------------------------------------------------------------------------
 // F_a = F_a^loc + F_a^nl + F_a^Ewald + F_a^NLCC（Hartree/Bohr），固定求和序
@@ -287,5 +315,39 @@ calc_forces(const CommunicationDomain& cd, const FftGridRankPartition& part,
             std::span<std::complex<double>> kb_projection,
             std::span<std::complex<double>> kb_gradient_local,
             std::span<std::complex<double>> kb_gradient, std::span<double> force_result);
+
+// ---------------------------------------------------------------------------------
+// 盒（小盒）力装配（ADR-0077 D2/D5；C20）：局域 HF / NLCC / KB 盒项 + Ewald 全局项
+// ---------------------------------------------------------------------------------
+// 与 calc_forces 同一求和序 local → KB → Ewald → NLCC，复用既有四核（calc_force_local /
+// calc_force_nonlocal_box / calc_force_ewald / calc_force_nlcc）**零改代数**；差别只在
+// ① 局域/NLCC 的 G 空间场由盒 gather 提供（rho_box_g / vxc_box_g，density G 行序），
+// ② KB 消费盒求积装配的全局 A/u（kb_projection / kb_gradient，source-major）。
+// Ewald 消费与 calc_forces 相同输入/scratch ⇒ 其分量逐位不变（与 canonical 同一调用）。
+// 无 FFT、无 Pulay（PW 基与原子位置无关）；Γ-only（occupations/kweight 单点，由调用方守卫）。
+// 校验先于任何集合通信；返回 ForcesStatus（BAD_SHAPE/BAD_VALUE/MISSING_VXC/KERNEL_FAILED）。
+// g_cart_density 为 density G 行序的 active G 矢量 (3·ng,)；rho_box_g 长 ng；vxc_box_g 空或 ng
+// （有芯而空 ⇒ MISSING_VXC）。occupations (nband,)、kweight Γ 权重。
+ForcesStatus
+calc_forces_box(const CommunicationDomain& cd, std::span<const double> cell,
+                std::span<const double> atom_positions,
+                std::span<const std::int32_t> species_index, double volume,
+                std::span<const double> charges, std::span<const double> g_cart_density,
+                std::span<const std::complex<double>> rho_box_g,
+                std::span<const std::complex<double>> vxc_box_g,
+                std::span<const std::span<const std::complex<double>>> vloc_form_factor_species,
+                std::span<const std::span<const std::complex<double>>> core_form_factor_species,
+                std::span<const std::uint8_t> nlcc_presence_by_species,
+                std::span<const std::span<const int>> angular_momenta_by_species,
+                std::span<const std::size_t> species_column_offsets,
+                std::span<const std::span<const double>> kb_c_blocks,
+                std::span<const double> occupations, double kweight,
+                std::span<const std::complex<double>> kb_projection,
+                std::span<const std::complex<double>> kb_gradient, double cutoff_rho_hartree,
+                double alpha, std::span<double> force_work, std::span<double> component,
+                std::span<double> masked_positions, std::span<double> ewald_g_cart,
+                std::span<double> ewald_g_squared,
+                std::span<std::complex<double>> ewald_charge_structure_factor,
+                std::span<double> force_result);
 
 } // namespace adm

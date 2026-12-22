@@ -114,6 +114,11 @@ public:
     double evaluate(double x_new) const;
     // 批量求值：values_new 长须等于 x_new 长（不等抛 std::invalid_argument）。
     void evaluate_batch(std::span<const double> x_new, std::span<double> values_new) const;
+    // 单通道一阶导（多通道实例上调用同 evaluate 的拒绝；区间外为端点斜率线性外推）。
+    double evaluate_derivative(double x_new) const;
+    // 批量一阶导：derivatives_new 长须等于 x_new 长（不等抛 std::invalid_argument）。
+    void evaluate_derivative_batch(std::span<const double> x_new,
+                                   std::span<double> derivatives_new) const;
 
     // 向量值工厂：channels[i] 为第 i 通道的函数值（各与 nodes 同长、至少 1 个通道）。
     static CubicSpline1D vector_valued(std::span<const double> nodes,
@@ -123,6 +128,9 @@ public:
     // std::invalid_argument）。写入调用方预分配的 span，本层不分配。
     void evaluate_vector_batch(std::span<const double> x_new,
                                std::span<std::span<double>> channels_dst) const;
+    // 逐通道批量一阶导（与 evaluate_vector_batch 同形同拒绝；区间外端点斜率）。
+    void evaluate_vector_derivatives(std::span<const double> x_new,
+                                           std::span<std::span<double>> channels_dst) const;
 
     std::size_t node_count() const noexcept {
         return nodes_.size();
@@ -142,6 +150,8 @@ private:
                SplineBoundary boundary);
     // 第 channel 通道在 x_new 处的值（含区间外线性外推）。
     double evaluate_channel(std::size_t channel, double x_new) const;
+    // 第 channel 通道在 x_new 处的一阶导（含区间外端点斜率外推）。
+    double evaluate_channel_derivative(std::size_t channel, double x_new) const;
 
     std::vector<double> nodes_;
     //: 区间多项式系数（局部坐标 t = x_new − nodes[i]）：S = ((cubic·t + quadratic)·t + linear)·t +

@@ -598,6 +598,30 @@ double CubicSpline1D::evaluate(double x_new) const {
     return evaluate_channel(0, x_new);
 }
 
+double CubicSpline1D::evaluate_channel_derivative(std::size_t channel, double x_new) const {
+    const std::size_t interval_count = nodes_.size() - 1;
+    const std::size_t base = channel * interval_count;
+    if (x_new < nodes_.front()) {
+        return slope_first_[channel];
+    }
+    if (x_new > nodes_.back()) {
+        return slope_last_[channel];
+    }
+    const std::size_t interval = locate_interval(nodes_, x_new);
+    const double delta = x_new - nodes_[interval];
+    const std::size_t offset = base + interval;
+    return linear_[offset] + delta * (2.0 * quadratic_[offset] + 3.0 * delta * cubic_[offset]);
+}
+
+double CubicSpline1D::evaluate_derivative(double x_new) const {
+    if (channel_count_ != 1) {
+        throw std::invalid_argument(
+            "CubicSpline1D::evaluate_derivative: 多通道实例没有单一标量导数"
+            "（用 evaluate_vector_derivatives）");
+    }
+    return evaluate_channel_derivative(0, x_new);
+}
+
 void CubicSpline1D::evaluate_batch(std::span<const double> x_new,
                                    std::span<double> values_new) const {
     if (values_new.size() != x_new.size()) {
@@ -611,6 +635,23 @@ void CubicSpline1D::evaluate_batch(std::span<const double> x_new,
     }
     for (std::size_t point = 0; point < x_new.size(); ++point) {
         values_new[point] = evaluate_channel(0, x_new[point]);
+    }
+}
+
+void CubicSpline1D::evaluate_derivative_batch(std::span<const double> x_new,
+                                              std::span<double> derivatives_new) const {
+    if (derivatives_new.size() != x_new.size()) {
+        throw std::invalid_argument("CubicSpline1D::evaluate_derivative_batch: 输出长(" +
+                                    std::to_string(derivatives_new.size()) + ")须等于自变量长(" +
+                                    std::to_string(x_new.size()) + ")");
+    }
+    if (channel_count_ != 1) {
+        throw std::invalid_argument(
+            "CubicSpline1D::evaluate_derivative_batch: 多通道实例请用 "
+            "evaluate_vector_derivatives");
+    }
+    for (std::size_t point = 0; point < x_new.size(); ++point) {
+        derivatives_new[point] = evaluate_channel_derivative(0, x_new[point]);
     }
 }
 
@@ -629,6 +670,27 @@ void CubicSpline1D::evaluate_vector_batch(std::span<const double> x_new,
         }
         for (std::size_t point = 0; point < x_new.size(); ++point) {
             channels_dst[channel][point] = evaluate_channel(channel, x_new[point]);
+        }
+    }
+}
+
+void CubicSpline1D::evaluate_vector_derivatives(
+    std::span<const double> x_new, std::span<std::span<double>> channels_dst) const {
+    if (channels_dst.size() != channel_count_) {
+        throw std::invalid_argument(
+            "CubicSpline1D::evaluate_vector_derivatives: 输出通道数(" +
+            std::to_string(channels_dst.size()) + ")须等于通道数(" +
+            std::to_string(channel_count_) + ")");
+    }
+    for (std::size_t channel = 0; channel < channel_count_; ++channel) {
+        if (channels_dst[channel].size() != x_new.size()) {
+            throw std::invalid_argument(
+                "CubicSpline1D::evaluate_vector_derivatives: 通道 " +
+                std::to_string(channel) + " 的输出长须等于自变量长(" +
+                std::to_string(x_new.size()) + ")");
+        }
+        for (std::size_t point = 0; point < x_new.size(); ++point) {
+            channels_dst[channel][point] = evaluate_channel_derivative(channel, x_new[point]);
         }
     }
 }

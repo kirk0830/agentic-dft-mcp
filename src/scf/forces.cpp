@@ -410,6 +410,94 @@ NonlocalForceStatus calc_force_nonlocal(
     return NonlocalForceStatus::OK;
 }
 
+NonlocalForceStatus calc_force_nonlocal_box(
+    const CommunicationDomain& cd,
+    std::span<const std::span<const int>> angular_momenta_by_species,
+    std::span<const std::int32_t> species_index,
+    std::span<const std::size_t> species_column_offsets, double volume,
+    std::span<const std::span<const double>> kb_c_blocks, std::span<const double> occupations,
+    double kweight, std::span<const std::complex<double>> projection,
+    std::span<const std::complex<double>> gradient, std::span<double> force_result) {
+    // 盒求积的 A/u（W1 integrate_boxes）已是全盒 collective 全局量（allreduce 在 W1 核内，
+    // 与 calc_force_nonlocal 的两次 A/u 归约同一模式）；本核不再二次归约。
+    static_cast<void>(cd);
+    if (force_result.size() % 3 != 0) {
+        return NonlocalForceStatus::BAD_SHAPE;
+    }
+    const std::size_t natom = force_result.size() / 3;
+    const std::size_t nspecies = angular_momenta_by_species.size();
+    if (nspecies < 1U || species_column_offsets.size() != nspecies + 1U) {
+        return NonlocalForceStatus::BAD_SHAPE;
+    }
+    if (species_index.size() != 0U && species_index.size() != natom) {
+        return NonlocalForceStatus::BAD_SHAPE;
+    }
+    if (nspecies > 1U && species_index.size() != natom) {
+        return NonlocalForceStatus::BAD_SHAPE;
+    }
+    if (nspecies > 1U) {
+        for (const std::int32_t label : species_index) {
+            if (label < 0 || static_cast<std::size_t>(label) >= nspecies) {
+                return NonlocalForceStatus::BAD_SHAPE;
+            }
+        }
+    }
+    if (species_column_offsets[0] != 0U) {
+        return NonlocalForceStatus::BAD_SHAPE;
+    }
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        for (const int value : angular_momenta_by_species[kappa]) {
+            if (value < 0) {
+                return NonlocalForceStatus::BAD_VALUE;
+            }
+        }
+        std::size_t atoms = natom;
+        if (nspecies > 1U) {
+            atoms = 0U;
+            for (std::size_t atom = 0; atom < natom; ++atom) {
+                atoms += in_group(nspecies, species_index, atom, kappa) ? 1U : 0U;
+            }
+        }
+        const std::size_t expected = kb_column_rank(angular_momenta_by_species[kappa], atoms);
+        if (species_column_offsets[kappa + 1U] < species_column_offsets[kappa] ||
+            species_column_offsets[kappa + 1U] - species_column_offsets[kappa] != expected) {
+            return NonlocalForceStatus::BAD_SHAPE;
+        }
+    }
+    const std::size_t rank = species_column_offsets.back();
+    if (kb_c_blocks.size() != nspecies) {
+        return NonlocalForceStatus::BAD_SHAPE;
+    }
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        const std::size_t width =
+            species_column_offsets[kappa + 1U] - species_column_offsets[kappa];
+        if (kb_c_blocks[kappa].size() != width * width) {
+            return NonlocalForceStatus::BAD_SHAPE;
+        }
+        if (!finite_values(kb_c_blocks[kappa])) {
+            return NonlocalForceStatus::BAD_VALUE;
+        }
+    }
+    const std::size_t nband = occupations.size();
+    if (projection.size() != rank * nband || gradient.size() != 3U * rank * nband) {
+        return NonlocalForceStatus::BAD_SHAPE;
+    }
+    if (!is_finite(volume) || !(volume > 0.0) || !is_finite(kweight)) {
+        return NonlocalForceStatus::BAD_VALUE;
+    }
+    if (!finite_values(occupations) || !finite_complex(projection) || !finite_complex(gradient)) {
+        return NonlocalForceStatus::BAD_VALUE;
+    }
+    std::fill(force_result.begin(), force_result.end(), 0.0);
+    if (rank == 0U || nband == 0U) {
+        return NonlocalForceStatus::OK;
+    }
+    accumulate_nonlocal_force(angular_momenta_by_species, species_index, species_column_offsets,
+                              natom, nband, kweight / volume, occupations, kb_c_blocks, projection,
+                              gradient, force_result);
+    return NonlocalForceStatus::OK;
+}
+
 namespace {
 
 std::size_t group_size(std::size_t species_count, std::span<const std::int32_t> species_index,
@@ -767,6 +855,221 @@ calc_forces(const CommunicationDomain& cd, const FftGridRankPartition& part,
             const FormFactorForceStatus status =
                 calc_force_nlcc(cd, std::span<const double>(masked_positions.data(), rows * 3),
                                 g_cart_active, density_vxc_g, core_form_factor_species[kappa],
+                                volume, force_work.first(rows * 3), component.first(rows * 3));
+            if (status != FormFactorForceStatus::OK) {
+                return ForcesStatus::KERNEL_FAILED;
+            }
+            scatter_group_rows(std::span<const double>(component.data(), rows * 3), n_core,
+                               species_index, kappa, force_result);
+        }
+    }
+    return ForcesStatus::OK;
+}
+
+ForcesStatus
+calc_forces_box(const CommunicationDomain& cd, std::span<const double> cell,
+                std::span<const double> atom_positions,
+                std::span<const std::int32_t> species_index, double volume,
+                std::span<const double> charges, std::span<const double> g_cart_density,
+                std::span<const std::complex<double>> rho_box_g,
+                std::span<const std::complex<double>> vxc_box_g,
+                std::span<const std::span<const std::complex<double>>> vloc_form_factor_species,
+                std::span<const std::span<const std::complex<double>>> core_form_factor_species,
+                std::span<const std::uint8_t> nlcc_presence_by_species,
+                std::span<const std::span<const int>> angular_momenta_by_species,
+                std::span<const std::size_t> species_column_offsets,
+                std::span<const std::span<const double>> kb_c_blocks,
+                std::span<const double> occupations, double kweight,
+                std::span<const std::complex<double>> kb_projection,
+                std::span<const std::complex<double>> kb_gradient, double cutoff_rho_hartree,
+                double alpha, std::span<double> force_work, std::span<double> component,
+                std::span<double> masked_positions, std::span<double> ewald_g_cart,
+                std::span<double> ewald_g_squared,
+                std::span<std::complex<double>> ewald_charge_structure_factor,
+                std::span<double> force_result) {
+    // ---- 契约校验：全部先于任何集合通信（与 calc_forces 同口径）。----
+    if (atom_positions.size() % 3 != 0 || g_cart_density.size() % 3 != 0) {
+        return ForcesStatus::BAD_SHAPE;
+    }
+    const std::size_t natom = atom_positions.size() / 3;
+    const std::size_t natom3 = atom_positions.size();
+    const std::size_t ng = g_cart_density.size() / 3;
+    if (force_result.size() != natom3 || force_work.size() != natom3 ||
+        component.size() != natom3 || masked_positions.size() != natom3 || cell.size() != 9 ||
+        charges.size() != natom) {
+        return ForcesStatus::BAD_SHAPE;
+    }
+    if (!species_index.empty() && species_index.size() != natom) {
+        return ForcesStatus::BAD_SHAPE;
+    }
+    if (!is_finite(volume) || !(volume > 0.0)) {
+        return ForcesStatus::BAD_VALUE;
+    }
+    if (rho_box_g.size() != ng || (!vxc_box_g.empty() && vxc_box_g.size() != ng)) {
+        return ForcesStatus::BAD_SHAPE;
+    }
+    const std::size_t n_vloc = vloc_form_factor_species.size();
+    const std::size_t n_core = core_form_factor_species.size();
+    const std::size_t n_angular = angular_momenta_by_species.size();
+    if (n_vloc == 0 || n_angular == 0) {
+        return ForcesStatus::BAD_SHAPE;
+    }
+    std::size_t nspecies = 1;
+    nspecies = max_list_length(nspecies, n_vloc);
+    nspecies = max_list_length(nspecies, n_core);
+    nspecies = max_list_length(nspecies, n_angular);
+    if (!list_length_consistent(n_vloc, nspecies) || !list_length_consistent(n_core, nspecies) ||
+        !list_length_consistent(n_angular, nspecies)) {
+        return ForcesStatus::BAD_SHAPE;
+    }
+    if (nspecies > 1 && species_index.empty()) {
+        return ForcesStatus::MISSING_SPECIES_INDEX;
+    }
+    if (nspecies > 1) {
+        for (const std::int32_t value : species_index) {
+            if (value < 0 || static_cast<std::size_t>(value) >= nspecies) {
+                return ForcesStatus::BAD_SHAPE;
+            }
+        }
+    }
+    for (std::size_t kappa = 0; kappa < n_vloc; ++kappa) {
+        if (vloc_form_factor_species[kappa].size() != ng) {
+            return ForcesStatus::BAD_SHAPE;
+        }
+        if (!finite_complex_values(vloc_form_factor_species[kappa])) {
+            return ForcesStatus::BAD_VALUE;
+        }
+    }
+    if (n_core > 0) {
+        if (nlcc_presence_by_species.size() != n_core) {
+            return ForcesStatus::BAD_SHAPE;
+        }
+    } else if (!nlcc_presence_by_species.empty()) {
+        return ForcesStatus::BAD_SHAPE;
+    }
+    bool core_present = false;
+    for (std::size_t kappa = 0; kappa < n_core; ++kappa) {
+        const std::span<const std::complex<double>> core = core_form_factor_species[kappa];
+        if (nlcc_presence_by_species[kappa] == 0) {
+            if (!core.empty()) {
+                return ForcesStatus::BAD_SHAPE;
+            }
+            continue;
+        }
+        core_present = true;
+        if (core.size() != ng) {
+            return ForcesStatus::BAD_SHAPE;
+        }
+        if (!finite_complex_values(core)) {
+            return ForcesStatus::BAD_VALUE;
+        }
+    }
+    if (core_present && vxc_box_g.empty()) {
+        return ForcesStatus::MISSING_VXC;
+    }
+    const std::size_t n_kb_species = n_angular == 1U ? 1U : nspecies;
+    if (n_kb_species != n_angular || species_column_offsets.size() != n_kb_species + 1U ||
+        species_column_offsets[0] != 0U) {
+        return ForcesStatus::BAD_SHAPE;
+    }
+    for (std::size_t kappa = 0; kappa < n_kb_species; ++kappa) {
+        for (const int value : angular_momenta_by_species[kappa]) {
+            if (value < 0) {
+                return ForcesStatus::BAD_VALUE;
+            }
+        }
+        const std::size_t atoms =
+            n_kb_species == 1U ? natom : group_size(nspecies, species_index, natom, kappa);
+        const std::size_t expected = kb_column_rank(angular_momenta_by_species[kappa], atoms);
+        if (species_column_offsets[kappa + 1U] < species_column_offsets[kappa] ||
+            species_column_offsets[kappa + 1U] - species_column_offsets[kappa] != expected) {
+            return ForcesStatus::BAD_SHAPE;
+        }
+    }
+    const std::size_t kb_rank = species_column_offsets[n_kb_species];
+    if (kb_c_blocks.size() != n_kb_species) {
+        return ForcesStatus::BAD_SHAPE;
+    }
+    for (std::size_t kappa = 0; kappa < n_kb_species; ++kappa) {
+        const std::size_t width =
+            species_column_offsets[kappa + 1U] - species_column_offsets[kappa];
+        if (kb_c_blocks[kappa].size() != width * width) {
+            return ForcesStatus::BAD_SHAPE;
+        }
+        if (!finite_values(kb_c_blocks[kappa])) {
+            return ForcesStatus::BAD_VALUE;
+        }
+    }
+    const std::size_t nband = occupations.size();
+    if (kb_projection.size() != kb_rank * nband ||
+        kb_gradient.size() != 3U * kb_rank * nband) {
+        return ForcesStatus::BAD_SHAPE;
+    }
+    const std::size_t ewald_capacity = ewald_g_capacity(cell, cutoff_rho_hartree);
+    if (ewald_capacity == 0) {
+        return ForcesStatus::BAD_VALUE;
+    }
+    if (ewald_g_cart.size() < 3 * ewald_capacity ||
+        ewald_g_squared.size() < ewald_capacity ||
+        ewald_charge_structure_factor.size() < ewald_capacity) {
+        return ForcesStatus::BAD_SHAPE;
+    }
+    if (!finite_values(atom_positions) || !finite_values(cell) || !finite_values(charges) ||
+        !finite_values(g_cart_density) || !finite_complex(rho_box_g) ||
+        (!vxc_box_g.empty() && !finite_complex(vxc_box_g)) ||
+        !finite_values(occupations) || !is_finite(kweight) || !finite_complex(kb_projection) ||
+        !finite_complex(kb_gradient)) {
+        return ForcesStatus::BAD_VALUE;
+    }
+
+    std::fill(force_result.begin(), force_result.end(), 0.0);
+    // 局域赝势力（盒 gather 的 ρ(G) 场；calc_force_local 代数零改）。
+    for (std::size_t kappa = 0; kappa < n_vloc; ++kappa) {
+        const std::size_t rows =
+            copy_group_positions(atom_positions, n_vloc, species_index, kappa, masked_positions);
+        const FormFactorForceStatus status =
+            calc_force_local(cd, std::span<const double>(masked_positions.data(), rows * 3),
+                             g_cart_density, rho_box_g, vloc_form_factor_species[kappa], volume,
+                             force_work.first(rows * 3), component.first(rows * 3));
+        if (status != FormFactorForceStatus::OK) {
+            return ForcesStatus::KERNEL_FAILED;
+        }
+        scatter_group_rows(std::span<const double>(component.data(), rows * 3), n_vloc,
+                           species_index, kappa, force_result);
+    }
+    // KB 非局域盒项（消费盒求积装配的全局 A/u；二次型原样走 accumulate_nonlocal_force）。
+    {
+        const NonlocalForceStatus status = calc_force_nonlocal_box(
+            cd, angular_momenta_by_species, species_index, species_column_offsets, volume,
+            kb_c_blocks, occupations, kweight, kb_projection, kb_gradient, component);
+        if (status != NonlocalForceStatus::OK) {
+            return ForcesStatus::KERNEL_FAILED;
+        }
+        for (std::size_t index = 0; index < natom3; ++index) {
+            force_result[index] += component[index];
+        }
+    }
+    // Ewald 全局项：与 calc_forces 完全相同输入/顺序（分量逐位不变）。
+    const EwaldStatus ewald_status =
+        calc_force_ewald(cd, cell, atom_positions, charges, cutoff_rho_hartree, alpha, ewald_g_cart,
+                         ewald_g_squared, ewald_charge_structure_factor, force_work, component);
+    if (ewald_status != EwaldStatus::OK) {
+        return ForcesStatus::KERNEL_FAILED;
+    }
+    for (std::size_t index = 0; index < natom3; ++index) {
+        force_result[index] += component[index];
+    }
+    // NLCC（盒 gather 的 v_xc(G) 场；calc_force_nlcc 代数零改）。
+    if (core_present) {
+        for (std::size_t kappa = 0; kappa < n_core; ++kappa) {
+            if (nlcc_presence_by_species[kappa] == 0) {
+                continue;
+            }
+            const std::size_t rows = copy_group_positions(atom_positions, n_core, species_index,
+                                                          kappa, masked_positions);
+            const FormFactorForceStatus status =
+                calc_force_nlcc(cd, std::span<const double>(masked_positions.data(), rows * 3),
+                                g_cart_density, vxc_box_g, core_form_factor_species[kappa],
                                 volume, force_work.first(rows * 3), component.first(rows * 3));
             if (status != FormFactorForceStatus::OK) {
                 return ForcesStatus::KERNEL_FAILED;
