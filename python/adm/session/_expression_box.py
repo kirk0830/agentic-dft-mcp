@@ -75,6 +75,15 @@ def _gpu_track(session: object) -> bool:
     return str(getattr(getattr(session, "_impl", session), "backend", "")) == "gpu"
 
 
+def _reject_gpu_kb(session: object, name: str) -> None:
+    """``kb`` 小盒 act 的 GPU 轨显式拒支（数值归 wave-25/G6c；禁静默降级到 threads 支）。"""
+    if _gpu_track(session):
+        raise NotImplementedError(
+            f"GPU 轨 kb {name} act 归 wave-25/G6c（待 G7 integrate_boxes/upload_points device "
+            "前置）；当前请用 strategy='reciprocal' 或 threads/mpi 轨"
+        )
+
+
 def _box_rpc(
     owner: object, op: int, payload: Sequence[object], shape: tuple[int, ...]
 ) -> NDArray[np.complex128]:
@@ -638,6 +647,8 @@ def kb_box_uniform(
 
     MPI 轨（ADR-0063 D1/D2）：一条 ``OP_BOX_KB_UNIFORM`` RPC（请求带 batch 系数 + O(natom)
     ``species_index``）→ server 侧核（数值段归 B6 重建），回复叶子结果 ``(nband, ng_w)``。
+
+    GPU 轨（wave-25/G6c 待实装）：显式拒绝并指路（禁静默落到 threads 支撞无 ``_context``）。
     """
     _require_stage_a(session, ik, "kb", "box_uniform", "strategy='reciprocal'")
     owner = _mpi_owner(session)
@@ -654,6 +665,7 @@ def kb_box_uniform(
             [int(ik), operand, _species_index(session)],
             _batch_shape(owner, ik, batch, sphere_index),
         )
+    _reject_gpu_kb(session, "box_uniform")
     from adm.scf.hamiltonian import hpsi_kb_blocks  # noqa: PLC0415
 
     from ._box_cache import require_box_cache  # noqa: PLC0415
@@ -665,16 +677,10 @@ def kb_box_uniform(
     values, single = _normalize_batch(batch)
     ng = int(wave_rows(session, int(ik)).reshape(-1).size)
     if int(values.shape[1]) != ng:
-        raise ValueError(
-            f"kb box_uniform act 的 batch 列数 {values.shape[1]} != 第 {ik} 个 k 的行数 {ng}"
-        )
-    psi_boxes = _psi_boxes(
-        session, getattr(session, "_impl", session), int(ik), values, descriptor
-    )
+        raise ValueError(f"kb box_uniform act 的 batch 列数 {values.shape[1]} != 第 {ik} 个 k 的行数 {ng}")
+    psi_boxes = _psi_boxes(session, getattr(session, "_impl", session), int(ik), values, descriptor)
     weights = session.box_grid_weights()  # type: ignore[attr-defined]
-    becp, projectors = _kb_becp_uniform(
-        session, int(ik), psi_boxes, descriptor, boxes, weights
-    )
+    becp, projectors = _kb_becp_uniform(session, int(ik), psi_boxes, descriptor, boxes, weights)
     blocks, offsets = kb_c_block_layout(session)
     result = np.asarray(
         hpsi_kb_blocks(
@@ -710,6 +716,8 @@ def kb_box_spherical(
 
     MPI 轨（ADR-0063 D1/D2）：一条 ``OP_BOX_KB_SPHERICAL`` RPC（batch 系数 + ``species_index``）
     → server 侧核（数值段归 B6 重建），回复叶子结果 ``(nband, ng_w)``。
+
+    GPU 轨（wave-25/G6c 待实装）：显式拒绝并指路（禁静默落到 threads 支撞无 ``_context``）。
     """
     _require_stage_a(session, ik, "kb", "box_spherical", "strategy='reciprocal'")
     owner = _mpi_owner(session)
@@ -727,6 +735,7 @@ def kb_box_spherical(
             [int(ik), operand, _species_index(session)],
             _batch_shape(owner, ik, batch, sphere_index),
         )
+    _reject_gpu_kb(session, "box_spherical")
     from adm.scf.hamiltonian import hpsi_kb_blocks  # noqa: PLC0415
 
     from ._box_cache import require_box_cache  # noqa: PLC0415
@@ -739,12 +748,8 @@ def kb_box_spherical(
     values, single = _normalize_batch(batch)
     ng = int(wave_rows(session, int(ik)).reshape(-1).size)
     if int(values.shape[1]) != ng:
-        raise ValueError(
-            f"kb box_spherical act 的 batch 列数 {values.shape[1]} != 第 {ik} 个 k 的行数 {ng}"
-        )
-    psi_points = _psi_spherical(
-        session, getattr(session, "_impl", session), int(ik), values, descriptor
-    )
+        raise ValueError(f"kb box_spherical act 的 batch 列数 {values.shape[1]} != 第 {ik} 个 k 的行数 {ng}")
+    psi_points = _psi_spherical(session, getattr(session, "_impl", session), int(ik), values, descriptor)
     weights = session.box_spherical_weights()  # type: ignore[attr-defined]
     becp, projectors = _kb_becp_spherical(session, int(ik), psi_points, descriptor, weights)
     blocks, offsets = kb_c_block_layout(session)

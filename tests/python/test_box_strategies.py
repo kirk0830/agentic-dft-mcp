@@ -614,6 +614,17 @@ def test_box_strategies_accept_gpu_track_after_g6a() -> None:
     assert reveal_tracks("kb", "box_uniform") == ("threads", "mpi", "gpu")
 
 
+def test_kb_box_acts_reject_gpu_track_pointing_to_g6c() -> None:
+    """GPU 轨 kb 小盒 act 显式拒支（数值归 wave-25/G6c；禁静默落 threads 支撞无 ``_context``）。"""
+    batch = np.zeros((1, 2), dtype=np.complex128)
+    stub = _stub_session()
+    stub.backend = "gpu"
+    for strategy in ("box_uniform", "box_spherical"):
+        act = KIND_REGISTRY["kb"]["strategies"][strategy]["act"]
+        with pytest.raises(NotImplementedError, match=f"kb {strategy} act 归 wave-25/G6c"):
+            act(stub, 0, batch, (2, 2, 2), 8, np.array([0]))
+
+
 def reveal_tracks(kind: str, strategy: str) -> tuple[str, ...]:
     entry = KIND_REGISTRY[kind]["strategies"][strategy]
     return tuple(str(item) for item in entry["tracks"])
