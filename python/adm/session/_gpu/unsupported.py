@@ -10,8 +10,12 @@ BoxSpectral、B4 耦合）；threads 轨是公开面权威（:mod:`adm.session._
 
 〔wave-25/G1：B1 盒自有格点五场 + offsets 的 device 化已实现（``BoxOps`` 提供盒几何访问器
 /分配原语），故本 mixin 不再覆盖 ``boxes_ready`` / ``allocate_boxes`` / ``boxes_descriptor`` /
-``box_grid_*`` / ``push_box_grid_*``；B1 球格点两表与其余盒桩仍 declare-unsupported，留
-G2-G8 逐卡解除。〕
+``box_grid_*`` / ``push_box_grid_*``。〕
+
+〔wave-25/G2：B2a 盒缓存（S1 样条 + S2 七表 + ``box_beta_y_gradient``）的 cupy device 建表
+与 B1 球格点两表（``box_spherical_points`` / ``box_spherical_weights``）已实现（``BoxCacheOps``
+＋ ``BoxOps`` 提供访问器），故本 mixin 不再覆盖这些名；B2b/B3/B4/B6a 桩仍 declare-unsupported，
+留 G3-G8 逐卡解除。〕
 """
 
 from __future__ import annotations
@@ -25,138 +29,6 @@ if TYPE_CHECKING:
 
 class UnsupportedWave22Ops:
     """wave-22 threads 公开原语的 GPU declare-unsupported 同形桩 mixin。"""
-
-    def box_spherical_points(self) -> NDArray[np.float64]:
-        """球格点相对偏移表（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError(
-            "GPU 轨 declare-unsupported：box_spherical_points（wave-22/B1）"
-        )
-
-    def box_spherical_weights(self) -> NDArray[np.float64]:
-        """球格点求积权重（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError(
-            "GPU 轨 declare-unsupported：box_spherical_weights（wave-22/B1）"
-        )
-
-    def push_box_spherical_points(self, values: object) -> NDArray[np.float64]:
-        """写 box_spherical_points（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError(
-            "GPU 轨 declare-unsupported：push_box_spherical_points（wave-22/B1）"
-        )
-
-    def push_box_spherical_weights(self, values: object) -> NDArray[np.float64]:
-        """写 box_spherical_weights（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError(
-            "GPU 轨 declare-unsupported：push_box_spherical_weights（wave-22/B1）"
-        )
-
-    # ---- B2a 盒缓存（_box_cache） -------------------------------------------------
-    @property
-    def box_cache_ready(self) -> bool:
-        """盒缓存就绪位（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError("GPU 轨 declare-unsupported：box_cache_ready（wave-22/B2a）")
-
-    def init_box_cache(self, species_bag: object) -> None:
-        """构建盒缓存（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError("GPU 轨 declare-unsupported：init_box_cache（wave-22/B2a）")
-
-    def box_cache_descriptor(self) -> dict[str, object]:
-        """盒缓存描述符（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError(
-            "GPU 轨 declare-unsupported：box_cache_descriptor（wave-22/B2a）"
-        )
-
-    @property
-    def box_spline_build_count(self) -> int:
-        """盒样条表构建计数（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError(
-            "GPU 轨 declare-unsupported：box_spline_build_count（wave-22/B2a）"
-        )
-
-    @property
-    def box_table_build_count(self) -> int:
-        """盒表构建计数（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError(
-            "GPU 轨 declare-unsupported：box_table_build_count（wave-22/B2a）"
-        )
-
-    def box_beta_y_uniform(self) -> NDArray[np.float64]:
-        """均匀盒 beta_y 表（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError(
-            "GPU 轨 declare-unsupported：box_beta_y_uniform（wave-22/B2a）"
-        )
-
-    def box_beta_y_spherical(self) -> NDArray[np.float64]:
-        """球格点盒 beta_y 表（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError(
-            "GPU 轨 declare-unsupported：box_beta_y_spherical（wave-22/B2a）"
-        )
-
-    def box_short_values(self) -> NDArray[np.float64]:
-        """盒短程值表（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError("GPU 轨 declare-unsupported：box_short_values（wave-22/B2a）")
-
-    def box_upload_weights(self) -> NDArray[np.float64]:
-        """盒上传权重（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError("GPU 轨 declare-unsupported：box_upload_weights（wave-22/B2a）")
-
-    def box_upload_offsets(self) -> NDArray[np.float64]:
-        """盒上传偏移（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError("GPU 轨 declare-unsupported：box_upload_offsets（wave-22/B2a）")
-
-    def spherical_upload_weights(self) -> NDArray[np.float64]:
-        """球格点上传权重（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError(
-            "GPU 轨 declare-unsupported：spherical_upload_weights（wave-22/B2a）"
-        )
-
-    def spherical_upload_offsets(self) -> NDArray[np.float64]:
-        """球格点上传偏移（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError(
-            "GPU 轨 declare-unsupported：spherical_upload_offsets（wave-22/B2a）"
-        )
-
-    def push_box_beta_y_uniform(self, values: object) -> NDArray[np.float64]:
-        """写 box_beta_y_uniform（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError(
-            "GPU 轨 declare-unsupported：push_box_beta_y_uniform（wave-22/B2a）"
-        )
-
-    def push_box_beta_y_spherical(self, values: object) -> NDArray[np.float64]:
-        """写 box_beta_y_spherical（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError(
-            "GPU 轨 declare-unsupported：push_box_beta_y_spherical（wave-22/B2a）"
-        )
-
-    def push_box_short_values(self, values: object) -> NDArray[np.float64]:
-        """写 box_short_values（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError(
-            "GPU 轨 declare-unsupported：push_box_short_values（wave-22/B2a）"
-        )
-
-    def push_box_upload_weights(self, values: object) -> NDArray[np.float64]:
-        """写 box_upload_weights（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError(
-            "GPU 轨 declare-unsupported：push_box_upload_weights（wave-22/B2a）"
-        )
-
-    def push_box_upload_offsets(self, values: object) -> NDArray[np.float64]:
-        """写 box_upload_offsets（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError(
-            "GPU 轨 declare-unsupported：push_box_upload_offsets（wave-22/B2a）"
-        )
-
-    def push_spherical_upload_weights(self, values: object) -> NDArray[np.float64]:
-        """写 spherical_upload_weights（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError(
-            "GPU 轨 declare-unsupported：push_spherical_upload_weights（wave-22/B2a）"
-        )
-
-    def push_spherical_upload_offsets(self, values: object) -> NDArray[np.float64]:
-        """写 spherical_upload_offsets（GPU 轨 declare-unsupported）。"""
-        raise NotImplementedError(
-            "GPU 轨 declare-unsupported：push_spherical_upload_offsets（wave-22/B2a）"
-        )
 
     # ---- B2b psinkr / vloc_lr -----------------------------------------------------
     @property

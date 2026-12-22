@@ -33,10 +33,17 @@ v_sr 盒表、上盒 stencil 64 权/偏移、**球格点 stencil 64 权/偏移**
 
 **复核口径（ADR-0056 §9）**：默认路径 + setup 一次性下推既定例外（§3.1）：发起者 = setup 链
 （``init_box_cache``，须在 ``allocate_boxes`` + ``init_pwproj_tables`` 之后）；S1/S2 大数组唯一
-owner = 驻留侧（threads ``CpuCalculationContext`` / mpi server 同 context）；Python 只持描述符。
+owner = 驻留侧（threads ``CpuCalculationContext`` / mpi server 同 context / gpu
+``GpuWorkspace`` device 槽）；Python 只持描述符。
 搬运：MPI 只下发标量元数据 + mask 径向小表（O(nspecies·200)）+ 两个 key；S1/S2 大表在驻留侧
 **就地构建**（不搬运）；``inspect_field`` / ``push_field`` 对七张 S2 场是合法显式数据访问（不
-新造数据面，写回后同值/改值语义沿既有数据平面）。GPU 轨 declare-unsupported 显式拒绝。
+新造数据面，写回后同值/改值语义沿既有数据平面）。
+
+**GPU 轨（wave-25/G2；ADR-0078 D3）**：盒表 **cupy device 建表视同下沉**（device 执行体非 host
+Python 插值）——``_gpu/box_cache.py`` 在 device 上按 C++ 同口径构建 S1 样条与 S2 七表＋∇βY 梯度
+表，写入 workspace device 槽（``_gpu/fields.py`` 的 ``box_*`` 槽）；``s1_key`` / ``s2_key`` /
+``box_beta_y_spherical`` 独立内容键（GPU 取 ``sphere_version`` 内容版本，零 device→host 内容
+快照）分别裁决重建。访问器经显式 ``cupy.asnumpy`` 快照（agent 数据面，非默认 act 路径）。
 
 **类型审问结论（ADR-0010）**：不新建数据/容器/资源类型本体——描述符为 plain dict；``BoxCacheOps``
 无状态 1:1 委托 mixin（与 ``BoxOps`` 同形态）；C++ 侧复用 ``Buffer``/``CubicSpline1D`` 与既有
@@ -96,11 +103,22 @@ def _track(owner: object) -> str:
     return str(getattr(owner, "backend", ""))
 
 
-def _unsupported_gpu() -> NotImplementedError:
-    return NotImplementedError(
-        "GPU 轨盒缓存表 declare-unsupported（ADR-0062 K3 / ADR-0060 D11：CuPy 后置）："
-        "init_box_cache 与 box_* 缓存访问器只服务 threads / mpi 轨"
-    )
+def _cache_ready(owner: object) -> bool:
+    """盒缓存表就绪探测（threads = C++ context 就绪位；mpi = wire ``READY_BOX_CACHE``；
+    gpu = workspace ``box_cache_ready``）。"""
+    track = _track(owner)
+    if track == "threads":
+        context = getattr(owner, "_context", None)
+        return bool(getattr(context, "box_cache_ready", False)) if context is not None else False
+    if track == "mpi":
+        from adm.rpc import ops  # noqa: PLC0415（延迟：仅 mpi 轨需要）
+
+        metadata = getattr(owner, "_metadata", None)
+        return bool(metadata().ready_mask & ops.READY_BOX_CACHE) if callable(metadata) else False
+    if track == "gpu":
+        workspace = getattr(owner, "_workspace", None)
+        return bool(workspace is not None and getattr(workspace, "box_cache_ready", False))
+    return False
 
 
 def _digest(parts: Sequence[object], seed: bytes) -> int:
@@ -133,20 +151,6 @@ def _geometry_key(session: object) -> int:
     return _digest(_geometry_state(session), b"adm-box-geometry-v1")
 
 
-def _cache_ready(owner: object) -> bool:
-    """盒缓存表就绪探测（threads = C++ context 就绪位；mpi = wire ``READY_BOX_CACHE``）。"""
-    track = _track(owner)
-    if track == "threads":
-        context = getattr(owner, "_context", None)
-        return bool(getattr(context, "box_cache_ready", False)) if context is not None else False
-    if track == "mpi":
-        from adm.rpc import ops  # noqa: PLC0415（延迟：仅 mpi 轨需要）
-
-        metadata = getattr(owner, "_metadata", None)
-        return bool(metadata().ready_mask & ops.READY_BOX_CACHE) if callable(metadata) else False
-    return False
-
-
 def _pwproj_ready(owner: object) -> bool:
     track = _track(owner)
     if track == "threads":
@@ -155,6 +159,9 @@ def _pwproj_ready(owner: object) -> bool:
     if track == "mpi":
         metadata = getattr(owner, "_metadata", None)
         return bool(metadata().pwproj_ready) if callable(metadata) else False
+    if track == "gpu":
+        workspace = getattr(owner, "_workspace", None)
+        return bool(workspace is not None and workspace.ready("pwproj"))
     return False
 
 
@@ -165,6 +172,10 @@ def _ensure_local_radial(owner: object, species_bag: Sequence[object]) -> list[N
     ``allocate_stress`` 时也可写它。同值不重推（幂等；已由 ``init_stress_staging`` 推过则跳过）。
     返回逐物种 V_loc 表（供 key 计算；= 驻留内容）。
     """
+    if _track(owner) == "gpu":
+        from ._gpu.box_cache import ensure_local_radial  # noqa: PLC0415（延迟：仅 gpu 轨需要）
+
+        return ensure_local_radial(owner, species_bag)
     tables: list[NDArray[np.float64]] = []
     for kappa, bag in enumerate(species_bag):
         local = bag.get("local") if isinstance(bag, dict) else None
@@ -258,7 +269,7 @@ def _kb_flat_index(
 
 
 def init_box_cache(session: object, species_bag: Sequence[object]) -> None:
-    """setup 期一次构建并驻留 S1/S2 盒缓存表（threads / mpi；gpu 显式拒绝）。
+    """setup 期一次构建并驻留 S1/S2 盒缓存表（threads / mpi / gpu；gpu 走 cupy device 建表）。
 
     前置：``setup`` + ``allocate_forces`` + ``set_positions_charges`` + ``allocate_pwproj`` /
     ``init_pwproj_tables``（pwproj F 组 A 路线；重采样态拒绝）+ ``allocate_boxes``。
@@ -291,10 +302,10 @@ def init_box_cache(session: object, species_bag: Sequence[object]) -> None:
 
     owner = _owner(session)
     track = _track(owner)
-    if track == "gpu":
-        raise _unsupported_gpu()
-    if track not in ("threads", "mpi"):
-        raise NotImplementedError(f"init_box_cache 不支持的 backend {track!r}（只 threads / mpi）")
+    if track not in ("threads", "mpi", "gpu"):
+        raise NotImplementedError(
+            f"init_box_cache 不支持的 backend {track!r}（只 threads / mpi / gpu）"
+        )
     require_pwproj_a_route(session, "init_box_cache")
     descriptor = require_boxes(session)
     if not _pwproj_ready(owner):
@@ -351,6 +362,12 @@ def init_box_cache(session: object, species_bag: Sequence[object]) -> None:
         ],
         b"adm-box-s2-v1",
     )
+    from adm.scf.atom_box import _session_grid  # noqa: PLC0415（避开 adm.scf ↔ adm.session 导入环）
+
+    _mesh_shape, mesh_spacing, _cell_lengths = _session_grid(session)
+    refine = _stencil_refine(geometry, mesh_spacing)
+    node_aligned = _stencil_node_aligned(geometry, refine, mesh_spacing)
+    gpu_accounting: dict[str, int] = {}
     if track == "threads":
         context = getattr(owner, "_context", None)
         if context is None:
@@ -359,7 +376,7 @@ def init_box_cache(session: object, species_bag: Sequence[object]) -> None:
             rc, box_species, spherical_offsets, mask_nodes, mask_values, int(s1_key), int(s2_key)
         )
         spline_count, table_count = int(counts[0]), int(counts[1])
-    else:
+    elif track == "mpi":
         from adm.rpc import ops  # noqa: PLC0415（延迟：仅 mpi 轨需要）
 
         _status, reply = owner._open(  # type: ignore[attr-defined]
@@ -368,11 +385,16 @@ def init_box_cache(session: object, species_bag: Sequence[object]) -> None:
         )
         owner._invalidate()  # type: ignore[attr-defined]  # READY_BOX_CACHE 位刷新（FETCH_METADATA 重取）
         spline_count, table_count = int(reply[0]), int(reply[1])
-    from adm.scf.atom_box import _session_grid  # noqa: PLC0415（避开 adm.scf ↔ adm.session 导入环）
+    else:  # gpu：cupy device 建表（S1 样条 → S2 七表 + ∇βY；ADR-0078 D3）
+        from ._gpu.box_cache import prepare_box_cache  # noqa: PLC0415
 
-    _mesh_shape, mesh_spacing, _cell_lengths = _session_grid(session)
-    refine = _stencil_refine(geometry, mesh_spacing)
-    node_aligned = _stencil_node_aligned(geometry, refine, mesh_spacing)
+        spline_count, table_count, gpu_accounting = prepare_box_cache(
+            session, owner, owner._open_workspace(),  # type: ignore[attr-defined]
+            descriptor=descriptor, nspecies=int(nspecies), rc=rc, box_species=box_species,
+            mask_nodes=mask_nodes, mask_values=mask_values, local_tables=local_tables,
+            s1_key=int(s1_key), s2_key=int(s2_key), spherical_offsets=spherical_offsets,
+            refine=int(refine), mesh_shape=_mesh_shape,
+        )
     descriptor_store = _build_descriptor(
         session, descriptor, species_bag, int(nspecies), box_species, s1_key, s2_key,
         geometry_key, spherical_offsets, spline_count, table_count, refine, node_aligned,
@@ -380,6 +402,9 @@ def init_box_cache(session: object, species_bag: Sequence[object]) -> None:
     # wave-23/C6b：描述符记几何/球格点写点版本现值（消费守卫 O(1) 比对；不入 s2_key/C1 键）。
     descriptor_store["box_geometry_version"] = box_geometry_version_of(owner)
     descriptor_store["sphere_version"] = sphere_version_of(owner)
+    if gpu_accounting:
+        # G2 显存/计数入账（S1 样条 + S2 七表 + ∇βY 的 device 槽字节；禁 ng×ng）。
+        descriptor_store.update(gpu_accounting)
     setattr(owner, _DESCRIPTOR_ATTR, descriptor_store)
 
 
@@ -514,8 +539,6 @@ def require_box_cache(session: object) -> dict[str, object]:
     )
 
     owner = _owner(session)
-    if _track(owner) == "gpu":
-        raise _unsupported_gpu()
     boxes = require_boxes(session)
     stored = getattr(owner, _DESCRIPTOR_ATTR, None)
     if not _cache_ready(owner) or not isinstance(stored, dict):
@@ -560,27 +583,35 @@ def box_cache_descriptor(session: object) -> dict[str, object]:
 
 
 def _read_cache_array(session: object, field: str) -> NDArray[np.float64]:
-    """读一张 S2 缓存表（threads 零拷贝视图 / mpi 归并快照；消费守卫含指纹校验）。"""
+    """读一张 S2 缓存表（threads 零拷贝视图 / mpi 归并快照 / gpu 显式快照；守卫含指纹校验）。"""
     require_box_cache(session)
     owner = _owner(session)
-    if _track(owner) == "threads":
+    track = _track(owner)
+    if track == "threads":
         view = getattr(owner._context, field)()  # type: ignore[attr-defined]
         return np.asarray(view, dtype=np.float64).reshape(-1)
+    if track == "gpu":
+        return np.asarray(owner._snapshot(field), dtype=np.float64).reshape(-1)  # type: ignore[attr-defined]
     return np.asarray(owner._read(field), dtype=np.float64).reshape(-1)  # type: ignore[attr-defined]
 
 
 def _write_cache_array(session: object, field: str, values: object) -> NDArray[np.float64]:
-    """写一张 S2 缓存表（agent 显式数据访问；threads 零拷贝视图写 / mpi ``PUSH_FIELD``）。"""
+    """写一张 S2 缓存表（agent 显式数据访问；threads 零拷贝视图写 / mpi ``PUSH_FIELD`` / gpu 槽写）。"""
     require_box_cache(session)
     owner = _owner(session)
     array = np.asarray(values, dtype=np.float64)
-    if _track(owner) == "threads":
+    track = _track(owner)
+    if track == "threads":
         # 内部写句柄：pybind writeable=True（ADR-0072 D5：对外访问器恒只读，写经 push）。
         view = getattr(owner._context, field)(writeable=True)  # type: ignore[attr-defined]
         flat = np.asarray(view, dtype=np.float64).reshape(-1)
         flat[...] = array.reshape(-1)
         flat.setflags(write=False)
         return flat
+    if track == "gpu":
+        payload = array.reshape(-1)
+        owner._store(field, None, payload)  # type: ignore[attr-defined]
+        return np.asarray(payload, dtype=np.float64)
     payload = array.reshape(-1)
     owner._write(field, None, payload)  # type: ignore[attr-defined]
     return np.asarray(payload, dtype=np.float64)
@@ -629,18 +660,22 @@ class BoxCacheOps:
 
         逐物种 ``(3·nrow_κ, npoint_sph_κ)`` 行主序相接，行序 = ``3·table_row + component``
         （component 0/1/2 = x/y/z；table_row 序同 ``box_beta_y_spherical``）；未 setup 球格点 ⇒
-        空。只读零拷贝视图（threads 轨）；MPI 轨 box 力未接线（显式拒绝，请用 canonical）。
+        空。threads 轨只读零拷贝视图；gpu 轨显式快照（device 槽同表）；MPI 轨 box 力未接线
+        （显式拒绝，请用 canonical）。
         """
         require_box_cache(self)
         owner = _owner(self)
-        if _track(owner) != "threads":
-            raise NotImplementedError(
-                "box_beta_y_gradient 仅 threads 轨（MPI box 力未接线；请用 strategy='canonical'）"
-            )
-        return np.asarray(
-            owner._context.box_beta_y_gradient(),  # type: ignore[attr-defined]
-            dtype=np.float64,
-        ).reshape(-1)
+        track = _track(owner)
+        if track == "threads":
+            return np.asarray(
+                owner._context.box_beta_y_gradient(),  # type: ignore[attr-defined]
+                dtype=np.float64,
+            ).reshape(-1)
+        if track == "gpu":
+            return np.asarray(owner._snapshot("box_beta_y_gradient"), dtype=np.float64).reshape(-1)  # type: ignore[attr-defined]
+        raise NotImplementedError(
+            "box_beta_y_gradient 仅 threads / gpu 轨（MPI box 力未接线；请用 strategy='canonical'）"
+        )
 
     def box_short_values(self) -> NDArray[np.float64]:
         """v_sr 盒表 ``(Σnb,)``（S1 v_sr 样条在盒点半径求值；r > rc 严格 0）。"""

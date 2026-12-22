@@ -481,7 +481,7 @@ def test_setup_and_clean_invalidate_cache(si_upf: dict) -> None:
 
 
 def test_init_box_cache_guards_and_validation(si_upf: dict) -> None:
-    """缺盒 / 缺 pwproj / 物种袋不合法 / GPU declare-unsupported 显式拒绝。"""
+    """缺盒 / 缺 pwproj / 物种袋不合法 / GPU 缺盒槽显式指路 allocate_boxes。"""
     bare = Session()
     try:
         bare.setup((np.eye(3) * LATTICE).ravel(), CUTOFF, np.zeros((1, 3)))
@@ -557,7 +557,8 @@ def test_init_box_cache_guards_and_validation(si_upf: dict) -> None:
     class _GpuStub:
         backend = "gpu"
 
-    with pytest.raises(NotImplementedError, match="declare-unsupported"):
+    # GPU 轨（wave-25/G2）盒缓存已 device 化：缺盒几何槽时消费守卫显式指路 allocate_boxes。
+    with pytest.raises(RuntimeError, match="allocate_boxes"):
         init_box_cache(_GpuStub(), [si_upf])
-    with pytest.raises(NotImplementedError, match="declare-unsupported"):
+    with pytest.raises(RuntimeError, match="allocate_boxes"):
         require_box_cache(_GpuStub())

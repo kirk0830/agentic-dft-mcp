@@ -473,6 +473,9 @@ class GpuWorkspace:
                 total += int(stored.nbytes)
         return total
 
+    # 盒缓存（S1/S2/球表）device 槽的分配/快照/字节记账在 ``_gpu/box_cache.py``（free function；
+    # 本类只持槽位状态 ``box_*_ready``/``box_*_key``/计数，见 ``_reset_state``）。
+
     def peak_vram_bytes(self) -> int:
         """本次生命周期内 ``vram_bytes()`` 观测到的峰值（``setup``/``rebind`` 重置）。"""
         return max(int(self._peak_vram_bytes), int(self.vram_bytes()))
@@ -603,6 +606,19 @@ class GpuWorkspace:
         self.pwproj_column_total = 0
         # 应力 staging 是 device 驻留（逐物种槽位）；换几何/重入 setup/clean 一律作废，须重 allocate。
         self.stress: StressStaging | None = None
+        # 盒缓存（G2，S1 样条 / S2 七表 / 独立球表）就绪位 + 内容键 + 构造计数（与 C++ context
+        # 计数器同位：setup/clean 作废，同键重入不增）。
+        self.box_spline_ready = False
+        self.box_table_ready = False
+        self.box_spherical_ready = False
+        self.box_cache_ready = False
+        self.box_species_key = 0
+        self.box_shape_key = 0
+        self.box_spherical_key = 0
+        self.box_spline_build_count = 0
+        self.box_table_build_count = 0
+        self.box_spherical_build_count = 0
+        self.box_cache_scratch_bytes = 0
         self._peak_vram_bytes = 0
 
     def release(self) -> None:

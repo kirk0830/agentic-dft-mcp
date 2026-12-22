@@ -53,6 +53,7 @@ import numpy as np
 from adm import _BUILD_HINT, _core
 from adm.scf.hamiltonian_gpu import hpsi as hpsi_cupy
 
+from .._box_cache import BoxCacheOps
 from .._boxes import (
     BoxOps,
     bump_positions_version,
@@ -91,6 +92,7 @@ class GpuSession(
     SpinStressOps,
     UnsupportedWave22Ops,
     BoxOps,
+    BoxCacheOps,
     ExpressionOps,
     ScalarAccessors,
     ObjectAccessors,

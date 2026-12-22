@@ -361,7 +361,7 @@ def allocate_boxes(
     box_refine_by_species: object = None,
     box_margin: object = None,
 ) -> None:
-    """构建盒几何（盒自有格点）并一次性下推驻留槽（threads / mpi；gpu 显式拒绝）。
+    """构建盒几何（盒自有格点）并一次性下推驻留槽（threads / mpi / gpu；G2 起 gpu 含球格点两表）。
 
     盒自有格点声明（ADR-0064 D2/D6.3，wave-22/B1）：``box_refine_by_species`` 给每物种公度
     整数加密倍数 ``s ≥ 1``（缺省 1；盒格距 ``h = 全局 dx/s``，原点吸附到加密格点、原子居中
@@ -393,11 +393,6 @@ def allocate_boxes(
             "球格点 setup 须同时给 spherical_radial_order 与 spherical_angular_order"
             "（只给一个 = 半 setup，显式拒绝；要启用 box_spherical 策略请两者都给）"
         )
-    if track == "gpu" and spherical_radial_order is not None:
-        raise NotImplementedError(
-            "GPU 轨球格点 setup declare-unsupported（G1 只做盒几何五场 + offsets；"
-            "球格点两表留后续卡）：请省 spherical_radial_order / spherical_angular_order"
-        )
     if _declaration_matches(
         owner,
         rc_by_species,
@@ -427,9 +422,25 @@ def allocate_boxes(
             "fields": {"points": "box_spherical_points", "weights": "box_spherical_weights"},
         }
     if track == "gpu":
+        from adm.session._gpu.box_cache import (  # noqa: PLC0415（延迟：仅 gpu 轨需要）
+            box_spherical_slot_matches,
+            clear_box_spherical,
+            set_box_spherical,
+            spherical_box_bytes,
+        )
+
         workspace = owner._open_workspace()  # type: ignore[attr-defined]
         workspace.allocate_boxes(arrays)
+        if spherical_points is not None:
+            # 球格点两表（G2）：沿 CPU 的 W3 纯函数一次构造（`_build_spherical` 纯函数 memo），
+            # 同值短路不重推、不 bump sphere_version（保 H2「普通离子步不重建球表」）。
+            if not box_spherical_slot_matches(workspace, spherical_points, spherical_weights):
+                set_box_spherical(workspace, spherical_points, spherical_weights)
+                bump_sphere_version(owner)
+        else:
+            clear_box_spherical(workspace)
         descriptor["box_geometry_bytes"] = int(workspace.boxes_bytes())
+        descriptor["box_spherical_bytes"] = int(spherical_box_bytes(workspace))
         descriptor["vram_bytes"] = int(workspace.vram_bytes())
         descriptor["peak_vram_bytes"] = int(workspace.peak_vram_bytes())
     elif track == "threads":

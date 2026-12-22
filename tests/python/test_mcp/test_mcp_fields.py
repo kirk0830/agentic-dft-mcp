@@ -59,19 +59,29 @@ def _stress_names() -> set[str]:
 
 
 def _boxes_names() -> set[str]:
-    """boxes 组（wave-21/E3 四场 + wave-22/B1 盒自有格点五场 + E4 球格点两场）：GPU 轨带
-    device 场条目的只有 G1 盒自有格点五场（见 :func:`_gpu_box_geometry_names`）。"""
+    """boxes 组（wave-21/E3 四场 + wave-22/B1 盒自有格点五场 + E4 球格点两场 + B2a/B5a-sph
+    盒缓存七表）：GPU 轨带 device 场条目的见 :func:`_gpu_box_device_names`。"""
     return {spec.name for spec in FIELDS.values() if spec.group == "boxes"}
 
 
-def _gpu_box_geometry_names() -> set[str]:
-    """G1 盒几何 device 驻留五场（GPU 轨可达；``box_grid_offsets`` 为 GPU-only 内部槽）。"""
+def _gpu_box_device_names() -> set[str]:
+    """GPU 轨 boxes 组 registry 场（G1 盒几何五场 + G2 球格点两表 + 盒缓存七表；
+    ``box_grid_offsets`` / S1 样条槽 / ``box_beta_y_gradient`` 为 GPU-only 内部槽）。"""
     return {
         "box_grid_origin",
         "box_grid_spacing",
         "box_grid_shape",
         "box_grid_weights",
         "box_grid_mask",
+        "box_spherical_points",
+        "box_spherical_weights",
+        "box_beta_y_uniform",
+        "box_beta_y_spherical",
+        "box_short_values",
+        "box_upload_weights",
+        "box_upload_offsets",
+        "spherical_upload_weights",
+        "spherical_upload_offsets",
     }
 
 
@@ -102,6 +112,9 @@ def _gpu_only_names() -> set[str]:
     GPU-only 未登记槽。"""
     return {
         "box_grid_offsets",
+        "box_beta_spline",
+        "box_short_spline",
+        "box_beta_y_gradient",
         "g_cart",
         "density_g",
         "vxc_g_forces",
@@ -156,7 +169,7 @@ def test_authoritative_names_equal_gpu_transport_table() -> None:
     expected = (
         set(FIELDS)
         - _stress_names()
-        - (_boxes_names() - _gpu_box_geometry_names())
+        - (_boxes_names() - _gpu_box_device_names())
         - _resident_blocks_names()
         - _gpu_no_pwproj_names()
     ) | _gpu_only_names()
@@ -225,7 +238,8 @@ def test_hpsi_rotated_is_internal_only() -> None:
 
 
 def test_all_other_fields_reachable_on_three_tracks() -> None:
-    """非三轨可达例外只剩 ``potential_g``（gpu-only）与 boxes 组六场（GPU declare-unsupported）。"""
+    """非三轨可达例外：``potential_g``（gpu-only）、盒→rank 两场（B6a GPU 退休登记）、
+    B2b 两场（GPU declare-unsupported，G3-G8 逐卡解）。"""
     narrow = {name for name, spec in FIELDS.items() if spec.backends != frozenset(
         {"threads", "mpi", "gpu"}
     )}
@@ -233,15 +247,6 @@ def test_all_other_fields_reachable_on_three_tracks() -> None:
         "potential_g",
         "box_rank_ranges",
         "box_rank_route",
-        "box_spherical_points",
-        "box_spherical_weights",
-        "box_beta_y_uniform",
-        "box_beta_y_spherical",
-        "box_short_values",
-        "box_upload_weights",
-        "box_upload_offsets",
-        "spherical_upload_weights",
-        "spherical_upload_offsets",
         "psinkr",
         "vloc_lr_g",
     }

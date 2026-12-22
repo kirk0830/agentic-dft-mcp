@@ -184,14 +184,17 @@ def test_gpu_box_geometry_descriptor_bytes_and_reset_guards() -> None:
         with pytest.raises(RuntimeError, match="allocate_boxes"):
             gpu.boxes_descriptor()
         _prepare_forces(gpu)
-        with pytest.raises(NotImplementedError, match="declare-unsupported"):
-            gpu.allocate_boxes(
-                np.array([RC]), eta=15.0,
-                spherical_radial_order=20, spherical_angular_order=14,
-            )
+        # G2（wave-25）：球格点两表 GPU device 化（桩已解）；半声明显式 ValueError。
+        with pytest.raises(ValueError, match="只给一个"):
+            gpu.allocate_boxes(np.array([RC]), eta=15.0, spherical_radial_order=6)
         assert gpu.boxes_ready is False
-        gpu.allocate_boxes(np.array([RC]), eta=15.0)
+        gpu.allocate_boxes(
+            np.array([RC]), eta=15.0, spherical_radial_order=6, spherical_angular_order=7
+        )
         assert gpu.boxes_ready is True
+        assert gpu.boxes_descriptor()["box_spherical_bytes"] > 0
+        gpu.allocate_boxes(np.array([RC]), eta=15.0)  # 省球格点 ⇒ 两槽作废
+        assert gpu.boxes_descriptor()["box_spherical_bytes"] == 0
         descriptor = gpu.boxes_descriptor()
         npoint = int(descriptor["grid_npoint"])
         nbox = int(descriptor["nbox"])

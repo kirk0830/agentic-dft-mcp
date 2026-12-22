@@ -24,6 +24,12 @@
   （F 组径向小表 device 槽；25e-2b GPU 获 pwproj 面，行序恒等约定不变）；
 - ``allocate_boxes``（G1）：盒自有格点五场 + offsets（``box_grid_origin`` / ``spacing`` /
   ``shape`` / ``weights`` / ``mask`` / ``offsets``；dtype 沿 CPU，几何 setup 一次下推）。
+- ``init_box_cache``（G2，ADR-0078 D3）：S1 盒径向样条槽（``box_beta_spline`` /
+  ``box_short_spline``，逐物种 ``(channels, 4, nmesh-1)``）+ S2 七表
+  （``box_beta_y_uniform`` / ``box_beta_y_spherical`` / ``box_short_values`` /
+  ``box_upload_weights`` / ``box_upload_offsets`` / ``spherical_upload_weights`` /
+  ``spherical_upload_offsets``）+ ``box_beta_y_gradient``（C20 ∇βY 表）；组标签沿 MCP
+  registry 的 ``boxes``（就绪位走 workspace 的 ``box_*_ready`` 属性，不由 ``GROUPS`` 分配位表达）。
 """
 
 from __future__ import annotations
@@ -53,6 +59,27 @@ BOX_GEOMETRY_FIELDS = (
     "box_grid_mask",
     "box_grid_offsets",
 )
+
+#: 球格点求积两表 device 槽名（wave-21/E4；G2 GPU device 化：allocate_boxes 一次下推）。
+BOX_SPHERICAL_FIELDS = ("box_spherical_points", "box_spherical_weights")
+
+#: S1 盒径向样条 device 槽（G2；逐物种 ``(channels, 4, nmesh-1)``：constant/linear/quadratic/cubic）。
+BOX_SPLINE_FIELDS = ("box_beta_spline", "box_short_spline")
+
+#: S2 盒缓存表 + C20 ∇βY 梯度表 device 槽名（G2；名同 threads/MPI 访问器；顺序稳定）。
+BOX_CACHE_TABLE_FIELDS = (
+    "box_beta_y_uniform",
+    "box_beta_y_spherical",
+    "box_beta_y_gradient",
+    "box_short_values",
+    "box_upload_weights",
+    "box_upload_offsets",
+    "spherical_upload_weights",
+    "spherical_upload_offsets",
+)
+
+#: 盒缓存全部 device 槽（S1 样条 + S2 七表 + gradient；descriptor 字节入账口径）。
+BOX_CACHE_FIELDS = BOX_SPLINE_FIELDS + BOX_CACHE_TABLE_FIELDS
 
 
 @dataclass(frozen=True)
@@ -121,6 +148,20 @@ FIELDS: dict[str, FieldSpec] = {
     "box_grid_weights": FieldSpec(np.float64, NONE, "boxes"),
     "box_grid_mask": FieldSpec(np.float64, NONE, "boxes"),
     "box_grid_offsets": FieldSpec(np.int64, NONE, "boxes"),
+    # 球格点两表（wave-21/E4；G2 GPU device 化）
+    "box_spherical_points": FieldSpec(np.float64, NONE, "boxes"),
+    "box_spherical_weights": FieldSpec(np.float64, NONE, "boxes"),
+    # init_box_cache（G2）：S1 样条槽（逐物种）+ S2 七表 + ∇βY 梯度表
+    "box_beta_spline": FieldSpec(np.float64, SPECIES, "boxes"),
+    "box_short_spline": FieldSpec(np.float64, SPECIES, "boxes"),
+    "box_beta_y_uniform": FieldSpec(np.float64, NONE, "boxes"),
+    "box_beta_y_spherical": FieldSpec(np.float64, NONE, "boxes"),
+    "box_beta_y_gradient": FieldSpec(np.float64, NONE, "boxes"),
+    "box_short_values": FieldSpec(np.float64, NONE, "boxes"),
+    "box_upload_weights": FieldSpec(np.float64, NONE, "boxes"),
+    "box_upload_offsets": FieldSpec(np.float64, NONE, "boxes"),
+    "spherical_upload_weights": FieldSpec(np.float64, NONE, "boxes"),
+    "spherical_upload_offsets": FieldSpec(np.float64, NONE, "boxes"),
 }
 
 
