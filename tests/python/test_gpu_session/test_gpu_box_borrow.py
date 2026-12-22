@@ -205,9 +205,9 @@ def test_gpu_vxc_borrow_one_fft_and_hits(monkeypatch) -> None:
         assert desc["fields"] == ["vxc_g"] and desc["retained_bytes"] == 16 * _npt(gpu)
 
 
-# ------------------------------------------------------------------ 3. 同代借驻留 / 失配 fallback
-def test_gpu_vxc_borrow_resident_core_and_fallback() -> None:
-    """rho_core 同代条件满足 ⇒ 借驻留 vxc_grid device FFT；失配/陈旧 ⇒ 单一 device fallback。"""
+# ------------------------------------------------------------------ 3. 同代借驻留（resident-only）
+def test_gpu_vxc_borrow_resident_core_only() -> None:
+    """rho_core 同代条件满足 ⇒ 借驻留 vxc_grid device FFT（resident-only；失配已在 I55c 显式拒）。"""
     import cupy
 
     with gpu_session() as gpu:

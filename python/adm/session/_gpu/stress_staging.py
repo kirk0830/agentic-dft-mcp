@@ -13,7 +13,7 @@
   G 规模 host 计算/快照（``wfc``/``kb_p``/``rho_g``/``stress_g_cart``/``stress_vxc_g``/
   ``stress_structure_factor``）。
 - **staging 期**（scope 6）：``fill_g_cart()`` 把 staging ``g_cart`` 从 forces 组驻留 device
-  ``g_cart`` 槽就地拷入（零 host matmul/push）；``fill_vxc_g(rho_core_grid)`` 在 device 上算
+  ``g_cart`` 槽就地拷入（零 host matmul/push）；``fill_vxc_g(rho_core_grid, front)`` 在 device 上算
   ``ρ_val + ρ_core`` 的 PZ 势并 cuFFT（:mod:`adm.scf.planewave_gpu`）写 staging ``vxc_g``
   （零 host FFT/铺回；GPU 轨 density 实/倒空间行序恒等，故免 ``scatter_rows``/``density_g_rows``）。
 
@@ -33,6 +33,8 @@ from __future__ import annotations
 import numpy as np
 
 from adm.scf import planewave_gpu, stress_gpu
+
+from .._nlcc_guard import _require_nlcc_stress_supported
 
 __all__ = ["GpuStressDevice"]
 
@@ -68,13 +70,16 @@ class GpuStressDevice:
             )
         staging.g_cart[...] = source
 
-    def fill_vxc_g(self, rho_core_grid) -> None:
+    def fill_vxc_g(self, rho_core_grid, front=None) -> None:
         """staging ``vxc_g``（NLCC 自变量）设备就地填：``ρ_val + ρ_core`` 的 PZ 势 + cuFFT。
 
         复用 :func:`adm.scf.stress_gpu.calc_lda_pz`（device 泛函核，无第二套公式）与
         :func:`adm.scf.planewave_gpu.fft_grid_to_g`（cuFFT）；``rho_core_grid`` 是 caller-owned
         C-order 芯密度（一次性下推）。GPU 轨 density 行序恒等 ⇒ 免 ``scatter_rows``/gather。
+        ``front`` 是调用方持有的 facade/前端口（run 级守卫状态槽所在）；本 face/impl 不另存
+        状态。入口先过 NLCC 应力守卫（nspin=2 / 非 ``lda_pz`` 拒，I55c）。
         """
+        _require_nlcc_stress_supported(front, "fill_vxc_g")
         session = self._session
         workspace, staging = session._stress_context()
         cupy = workspace.cupy

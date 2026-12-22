@@ -40,6 +40,7 @@ import numpy as np
 from adm.scf.potential import calc_structure_factor, calc_vloc
 from adm.scf.stress_analytic import StressAnalytic, calc_stress_nlcc_core_energy
 
+from ._nlcc_guard import _require_nlcc_stress_supported
 from ._stress import (
     _channel_occupations,
     _fill_ewald_staging,
@@ -179,6 +180,7 @@ def _fill_species_tables(
 
 def _fill_core_staging(session, pseudopotentials, rho_core_grid, front=None) -> None:
     """逐物种 NLCC 芯密度槽 + 共用 ``v_xc(G)``；无芯物种的槽留全 0（驱动层据此跳过）。"""
+    _require_nlcc_stress_supported(front, "init_stress_staging")
     if rho_core_grid is None:
         raise ValueError("use_nlcc=True 需要 caller-owned rho_core_grid（实空间 C-order 芯密度）")
     if not any(pseudopotential["nlcc"] is not None for pseudopotential in pseudopotentials):
@@ -200,8 +202,8 @@ def _fill_core_staging(session, pseudopotentials, rho_core_grid, front=None) -> 
         )
     else:
         # GPU 轨（25e-2d 能力分支）：v_xc(G) 在 device 上由驻留 rho_grid + 芯密度 cuFFT 得，
-        # 不经 host FFT（零 host 铺回/FFT）。
-        face.fill_vxc_g(rho_core_grid)
+        # 不经 host FFT（零 host 铺回/FFT）。``front`` 传 run 级守卫状态槽（fill_vxc_g 入口判）。
+        face.fill_vxc_g(rho_core_grid, front=front)
 
 
 def init_species_staging(

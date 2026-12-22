@@ -526,7 +526,11 @@ def _density_in_g(state, g_cart, cutoff):
 
 
 def _vxc_in_g(state, g_cart, cutoff):
-    """``v_xc(G)``（球内）：NLCC 项的自变量，由 ``ρ_total = ρ_val + ρ_core`` 的 PZ 势 FFT 得。"""
+    """``v_xc(G)``（球内）：NLCC 项的自变量，由 ``ρ_total = ρ_val + ρ_core`` 的 PZ 势 FFT 得。
+
+    本约定（v_xc 恒 LDA-PZ）与力侧（泛函场）在 pbe 下口径不同；pbe/nspin2 + NLCC 应力组合
+    已在 session staging 入口显式拒（I55c），泛函跟随路线见 future-plans FP-04（未来 ADR）。
+    """
     total = np.asarray(state["rho_grid"], dtype=np.float64)
     if state.get("rho_core_grid") is not None:
         total = total + np.asarray(state["rho_core_grid"], dtype=np.float64)

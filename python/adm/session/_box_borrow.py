@@ -12,12 +12,18 @@ XC 势）；力/应力的局域 HF / NLCC 项**直借能量驻留场**（``get_o
   （``_staging.py:586/:622``），只有 ``nspin=1``、能量侧同代喂同一 ``rho_core_grid`` 且
   ``xc=lda_pz`` 时才与应力所需 ``v_xc(ρ_val + ρ_core)`` 同值可借；前置不满足 ⇒ 单一 fallback
   重算 ``v_xc(ρ_val + ρ_core)`` + FFT（取代已删的旧重算路，非共存第二实现）。
+  **约定（I55c）**：⑦ 的 ``v_xc(ρ_val + ρ_core) ≡ LDA-PZ`` 是 oracle
+  ``adm.scf.stress_analytic._vxc_in_g`` 约定（非实现偏差）；pbe/nspin2 组合已在应力 staging
+  入口显式拒，泛函跟随路线见 future-plans FP-04（未来 ADR）。本 fallback 仅 host 轨；GPU 非
+  resident 不再 host 重算（``_vxc_compute`` 显式拒并指路 ``fill_vxc_g``）。
 
 **按能力分轨（ADR-0078 D4，单一入口禁 per-caller）**：``_slot_enabled`` 服务 threads / mpi /
 gpu 三轨；``_track(owner)`` 决定返回值驻留侧——threads/mpi 返 host numpy 驻留视图，gpu 返
 **device cupy 数组**：``rho`` 直取 ``workspace.array("rho_g")`` 零拷贝 device view（零 gather
-零 FFT 零 device→host 快照）；``vxc`` miss 时 device PZ（``adm.scf.stress_gpu.calc_lda_pz``）
-＋cuFFT 一次（``adm.scf.planewave_gpu.fft_grid_to_g``，GPU 恒等行序免 scatter），hit 零 FFT。
+零 FFT 零 device→host 快照）；``vxc`` resident 时 device 驻留 ``vxc_grid`` 一次 cuFFT
+（``adm.scf.planewave_gpu.fft_grid_to_g``，GPU 恒等行序免 scatter），hit 零 FFT；GPU 非
+resident（rho_core 同代条件不满足）诚实拒并指路 GPU 应力 staging 统一实现
+``_gpu/stress_staging.py fill_vxc_g``（I55c）。
 GPU 写点版本与 CPU 同一事件化口径：``positions_version``（``push_positions``）、
 ``potential_version_of(..., "vxc")``（``push_vxc_grid`` 内容变化才 bump）、密度代际
 （facade ``_bump_density_generation``）与 vxc meta（共享 ``_staging.calc_vh_vloc_vxc`` 的
@@ -163,7 +169,12 @@ def _base_token(session: object, owner: object) -> tuple[object, ...]:
 
 
 def _core_key(session: object, rho_core_grid: object) -> object:
-    """rho_core 同代条件：满足 ⇒ ``"resident"``（与力共享驻留 vxc_grid FFT 场）；否则重算键。"""
+    """rho_core 同代条件：满足 ⇒ ``"resident"``（与力共享驻留 vxc_grid FFT 场）；否则重算键。
+
+    驻留可借仅限 ``nspin=1`` + ``xc=lda_pz`` + 同代同芯：⑦ 的 ``v_xc(ρ_val+ρ_core)`` 恒
+    LDA-PZ 是 oracle ``stress_analytic._vxc_in_g`` 约定（I55c）；pbe/nspin2 组合已在应力
+    staging 入口拒（泛函跟随 = future-plans FP-04 未来 ADR）。
+    """
     if rho_core_grid is None:
         return "resident"
     digest = core_digest(rho_core_grid)
@@ -292,7 +303,11 @@ def _vxc_from_resident(session: object) -> NDArray[np.complex128]:
 
 
 def _vxc_fallback(session: object, rho_core_grid: object) -> NDArray[np.complex128]:
-    """单一 fallback：``v_xc(ρ_val + ρ_core)`` + FFT（取代已删的旧重算路）。"""
+    """host 轨单一 fallback：``v_xc(ρ_val + ρ_core)`` + FFT（取代已删的旧重算路）。
+
+    与 oracle ``stress_analytic._vxc_in_g`` 同式：⑦ 的 ``v_xc`` 恒 LDA-PZ 是约定（I55c）；
+    pbe/nspin2 组合已在应力 staging 入口拒（泛函跟随 = FP-04 未来 ADR）。
+    """
     real_rows = density_rows(session)
     valence = gather_rows(
         np.asarray(session.rho_grid(), dtype=np.float64), real_rows  # type: ignore[attr-defined]
@@ -335,10 +350,15 @@ def _rho_compute(session: object, owner: object) -> object:
 def _vxc_compute(
     session: object, owner: object, core_key: object, rho_core_grid: object
 ) -> object:
-    """vxc 档构建（按轨分派：gpu device PZ+cuFFT / 其余 host FFT 或 fallback）。"""
+    """vxc 档构建（按轨分派：gpu device resident FFT / 其余 host FFT 或 fallback）。"""
     if _device_track(owner):
         if core_key == "resident":
             return _vxc_device_from_resident(owner)
+        raise NotImplementedError(
+            "GPU 轨 vxc 借用在 rho_core 同代条件不满足时不再回退 host 重算（无 device→host "
+            "gather）：应力 NLCC 的 v_xc(G) 请走 GPU 应力 staging 统一实现 fill_vxc_g"
+            "（_gpu/stress_staging.py；I55c）"
+        )
     if core_key == "resident":
         return _vxc_from_resident(session)
     return _vxc_fallback(session, rho_core_grid)

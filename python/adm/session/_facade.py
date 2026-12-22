@@ -116,7 +116,12 @@ class Session(
         ``meter_server``（wave-9/20d，mpi 轨有效）：打开 server 核内耗时的**客户端估计**
         （往返总耗时 − 空转基线）；缺省关，wire 帧逐位不变。client 往返墙钟始终计量。"""
         self._layout_cache: dict[str, Any] | None = None
-        self._vxc_state: dict[str, Any] = {"generation": 0, "nspin": 1, "meta": None}
+        self._vxc_state: dict[str, Any] = {
+            "generation": 0,
+            "nspin": 1,
+            "meta": None,
+            "xc": None,
+        }
         if backend == "threads":
             from ._threads import ThreadsSession
 

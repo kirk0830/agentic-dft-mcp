@@ -76,10 +76,10 @@ def _guard_state(session) -> dict | None:
 
 
 def _reset_vxc_guard(session) -> None:
-    """setup/clean/close 重置守卫状态：密度代际归零、自旋模式与 vxc 记录清空（＋借用槽作废）。"""
+    """setup/clean/close 重置守卫状态：密度代际归零、自旋模式、run xc 与 vxc 记录清空（＋借用槽作废）。"""
     state = _guard_state(session)
     if state is not None:
-        state.update({"generation": 0, "nspin": 1, "meta": None})
+        state.update({"generation": 0, "nspin": 1, "meta": None, "xc": None})
     from ._box_borrow import reset_borrow_slot  # noqa: PLC0415（避开导入环）
 
     reset_borrow_slot(session)
@@ -103,12 +103,17 @@ def _note_spin_mode(session, nspin: int) -> None:
 def _record_vxc_meta(
     session, nspin: int, spin_index: int | None, *, rho_core_grid=None, xc: str = "lda_pz"
 ) -> None:
-    """``calc_vh_vloc_vxc`` 写驻留 ``vxc_grid()`` 后记录通道/代际/芯条件（不存势数组本体）。"""
+    """``calc_vh_vloc_vxc`` 写驻留 ``vxc_grid()`` 后记录通道/代际/芯条件（不存势数组本体）。
+
+    run 级 ``xc`` 同步写入顶层槽（与 ``nspin`` 并列，NLCC 应力守卫判据源）：显式
+    ``push_vxc_grid`` 只抹 ``meta`` 不抹本记录，仅 ``_reset_vxc_guard``/clean 清除。
+    """
     state = _guard_state(session)
     if state is None:
         return
     from ._box_borrow import core_digest  # noqa: PLC0415（避开导入环）
 
+    state["xc"] = str(xc)
     if int(nspin) == 2:
         state["nspin"] = 2
     state["meta"] = {
@@ -237,8 +242,9 @@ def _stress_device_face(session):
     C++ 核消费 host 值）。
 
     面接口（``_gpu/stress_staging.GpuStressDevice``）：``g_cart_rows()`` / ``fill_g_cart()`` /
-    ``fill_vxc_g(rho_core_grid)``（25e-2d）+ ``push_spin_density`` / ``push_spin_potential`` /
-    ``fill_spin_xc``（25e-2e）。能力分支的唯一分轨开关。
+    ``fill_vxc_g(rho_core_grid, front)``（25e-2d；``front`` 传 run 级守卫状态槽）+
+    ``push_spin_density`` / ``push_spin_potential`` / ``fill_spin_xc``（25e-2e）。能力分支的
+    唯一分轨开关。
     """
     owner = _backend(session)
     face = getattr(owner, "_stress_device_face", None)
@@ -563,6 +569,9 @@ def init_stress_staging(
     session.push_stress_valence_charge(0, np.asarray(charges, dtype=np.float64).ravel()[0])
     _fill_ewald_staging(session, ewald)
     if use_nlcc:
+        from ._nlcc_guard import _require_nlcc_stress_supported  # noqa: PLC0415（避开导入环）
+
+        _require_nlcc_stress_supported(front, "init_stress_staging")
         if rho_core_grid is None:
             raise ValueError("use_nlcc=True 需要 caller-owned rho_core_grid（实空间 C-order 芯密度）")
         if pseudopotential.get("nlcc") is None:
@@ -575,7 +584,7 @@ def init_stress_staging(
                 get_or_gather(front, "vxc", rho_core_grid=rho_core_grid)
             )
         else:
-            face.fill_vxc_g(rho_core_grid)
+            face.fill_vxc_g(rho_core_grid, front)
 
 
 def _kb_overlap(session, ik: int, occupied: int):
