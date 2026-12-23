@@ -51,6 +51,23 @@ class ViewAccessors:
     def evals(self, ik: int) -> NDArray:
         return self._snapshot("evals", ik)
 
+    def _evals_batch_snapshot(self, nband: int) -> list[NDArray]:
+        """全 k ``evals[:nband]`` 的 host 副本（**一次** D2H；ADR-0080 A4 的 GPU 能力面）。
+
+        内部能力面（:func:`adm.session._evals_batch.read_evals_batch` 鸭子判据消费，非公开访问器）：
+        各 k 的 ``evals[:nband]`` 在 device 上 ``cupy.stack`` 拼接（纯搬运、无算术）后**单次**
+        ``cupy.asnumpy`` ⇒ 全 k 合成一个同步钉；按 k 切成独立副本（与逐 k ``cupy.asnumpy`` 的
+        拼接逐位同值）。**不**登记别名刷新表：与 ``np.array(session.evals(ik))`` 的副本口径一致
+        （登记用中间快照当拍即亡，旧副本不随后续写入刷新）。
+        """
+        workspace = self._open_workspace()
+        cupy = workspace.cupy
+        band = int(nband)
+        nk = int(workspace.layout.nk)
+        stacked = cupy.stack([workspace.array("evals", ik)[:band] for ik in range(nk)])
+        host = cupy.asnumpy(stacked)
+        return [np.array(row, copy=True) for row in host]
+
     def hpsi_apply(self, ik: int) -> NDArray:
         return self._snapshot("hpsi_apply", ik)
 

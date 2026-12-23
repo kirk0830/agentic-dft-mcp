@@ -69,6 +69,10 @@ def _calc_guarded_residual(
     ⇒ 不触发别名刷新式二次 D2H）。旋转 ``psi_rot = vccᵀψ`` / ``hpsi_rot = vccᵀHψ`` 只用
     ``nband×ng`` 与 ``nband²`` 收缩。残差取 ``‖(H − ε)·ψ_Ritz‖ / P`` 的逐带最小值——与
     Davidson 秩亏护栏的比较口径一致（见 :data:`WARM_START_RESIDUAL_NORM`）。
+
+    本函数返回时 ``hpsi_apply(ik)`` 就是当前 ``wfc(ik)`` front 的 ``Hψ``，且其后（``rayleigh_ritz``
+    只写 ``wfc_back``/``hpsi_rotated``）无人写 ``wfc``/``hpsi_apply`` ⇒ ``solve_warm`` 借此对
+    ``eigensolve`` 显式传 ``hpsi_ready=True``（复用前提见 :meth:`adm.session.Session.eigensolve`）。
     """
     coefficients = session.wfc(ik)
     if not np.any(coefficients):
@@ -92,7 +96,8 @@ def solve_warm(
     max_iterations: int = DEFAULT_MAX_ITERATIONS,
     expansion_factor: int = DEFAULT_EXPANSION_FACTOR,
     max_subspace: int | None = None,
-) -> tuple[NDArray[np.float64], object, bool]:
+    fetch_evals: bool = True,
+) -> tuple[NDArray[np.float64] | None, object, bool]:
     """一个 k 的暖启动求解：RR 旁路或 Davidson，返回 ``(evals, status, used_rr_bypass)``。
 
     物理量：``evals`` = ``ε_nk``（Hartree，shape ``(nband,)`` float64 **副本**，按升序）；``status``
@@ -102,8 +107,9 @@ def solve_warm(
     ``psi_init`` 是 ``wfc(ik)`` 当前的 front（上一代本征矢，首代经
     :func:`init_wfc`）。判据成立 ⇒ 把 RR 内核写进 ``wfc_back(ik)`` 的 Ritz 矢量
     ``accept_wfc`` 成 front、evals 写回视图，返回 ``used_rr_bypass=True``；否则调
-    :meth:`adm.session.Session.eigensolve`（**仅 OK 时内部已 accept**），返回
-    ``used_rr_bypass=False``。
+    :meth:`adm.session.Session.eigensolve`（**仅 OK 时内部已 accept**，并带
+    ``hpsi_ready=True``：guard 刚算好的驻留 ``hpsi_apply(ik)`` 就是当前 front 的 ``Hψ``，
+    GPU 轨首轮直接消费、免重算一次 ``Hψ``），返回 ``used_rr_bypass=False``。
 
     返回的 ``status`` 是**实际跑过的那个求解器**的状态（RR 分支是
     ``RayleighRitzStatus``，Davidson 分支是 ``DavidsonStatus``）；非 OK 时 ``evals`` 仍是该 k 驻留
@@ -111,6 +117,12 @@ def solve_warm(
     数组。两个分支都换了 wfc 指针或重写了驻留缓冲，故本函数只返回 ``evals`` 的**副本**；调用方此后
     的 ``wfc(ik)`` 视图须重取。``max_subspace=None`` ⇒ 取该 k 球容量 ``ng_w(ik)``
     （``map_wave(ik).ngmax``）。
+
+    ``fetch_evals``（可选参，缺省 ``True`` ＝本函数既有行为）：``True`` ⇒ 逐 k 取一次 ``evals(ik)``
+    副本放进返回值第 0 位；``False`` ⇒ **不做这次 k 尾 device→host 取数**，第 0 位返回 ``None``，
+    evals 留在驻留 ``evals(ik)`` 槽，由调用方在 join 点一次批量取全 k
+    （:func:`adm.session._evals_batch.read_evals_batch`，值逐位同各 k 副本）。参考 SCF 走 ``False``
+    ＋ join 批量（省每 k 一个同步钉）；MCP tool 与本函数其它调用方不传 ⇒ 逐字同现行为。
     """
     nband = int(nband)
     ng = int(session.map_wave(ik).ngmax)
@@ -118,7 +130,7 @@ def solve_warm(
     if status == _core.binding.RayleighRitzStatus.OK and guarded_residual < WARM_START_RESIDUAL_NORM:
         session.accept_wfc(ik)  # back(ik) 已是 psi_rot：accept 后与 evals 视图一并重取
         session.push_evals(ik, evals_ritz)
-        return np.array(session.evals(ik)), status, True
+        return (np.array(session.evals(ik)) if fetch_evals else None), status, True
     status, _converged, _niter = session.eigensolve(
         ik,
         nband,
@@ -126,5 +138,6 @@ def solve_warm(
         int(max_iterations),
         int(expansion_factor),
         ng if max_subspace is None else int(max_subspace),
+        hpsi_ready=True,
     )
-    return np.array(session.evals(ik)), status, False
+    return (np.array(session.evals(ik)) if fetch_evals else None), status, False

@@ -31,6 +31,7 @@ from adm.scf.run_scf._setup import (
     _rho_grid_from_species,
 )
 
+from ._evals_batch import read_evals_batch
 from ._layout import density_rows, mesh_point_count, scatter_rows
 from ._reduce import accumulate_rho, calc_energy, calc_occupation
 from ._staging import calc_vh_vloc_vxc, fill_forces_staging
@@ -108,17 +109,17 @@ def _solve_channels(
         session.potential_grid()
         for ik in range(nk):
             session.push_wfc(ik, np.asarray(seeds[ispin][ik], dtype=np.complex128))
-            evals_all[ispin].append(
-                solve_warm(
-                    session,
-                    ik,
-                    nband=staged["nband"],
-                    energy_tolerance=staged["energy_tolerance"],
-                    max_iterations=staged["max_eigen_iterations"],
-                    expansion_factor=staged["expansion_factor"],
-                )[0][: staged["nband"]]
+            solve_warm(
+                session,
+                ik,
+                nband=staged["nband"],
+                energy_tolerance=staged["energy_tolerance"],
+                max_iterations=staged["max_eigen_iterations"],
+                expansion_factor=staged["expansion_factor"],
+                fetch_evals=False,  # 本通道 k 循环后一次批量取全 k（ADR-0080 A4）
             )
             wfc_all[ispin].append(np.array(session.wfc(ik)))
+        evals_all[ispin].extend(read_evals_batch(session, staged["nband"]))
     face = _stress_device_face(session)
     if face is not None:
         # 25e-2e 装填点：双通道 v_xc (npt, 2) → GPU 驻留 vxc_spin 槽（stress 取数面同源场）。

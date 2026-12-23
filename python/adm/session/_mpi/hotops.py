@@ -84,12 +84,19 @@ class HotOps:
         max_iterations: int,
         expansion_factor: int,
         max_subspace: int,
+        *,
+        hpsi_ready: bool = False,
     ) -> tuple[object, NDArray[np.bool_], int]:
         """一次 block Davidson；返回 (status, converged[nband], niter)。**仅 OK 时内部已 accept**。
 
         非 OK 时 wire 不带结果数组 ⇒ 返回 ``converged`` 全 False、``niter=0`` 的占位值（见模块
         docstring 的口径差异说明）；``status`` 是内核枚举透传值。
+
+        ``hpsi_ready``（可选提示，语义见 :meth:`adm.session.Session.eigensolve`）：**本轨忽略它、
+        照常重算首轮 ``Hψ``（＝既有行为）**——server 驻留侧的 C++ 本征核自己算 ``Hψ``，wire 上
+        没有「hpsi_apply 已就绪」的复用缝（诚实回退，不是静默零桩；不进 RPC 帧）。
         """
+        del hpsi_ready  # MPI 轨照常重算（见 docstring；不进 RPC 帧）
         status, reply = self._open(
             ops.OP_EIGENSOLVE,
             [int(ik), int(nband), float(energy_tolerance), int(max_iterations),

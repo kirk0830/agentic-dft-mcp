@@ -215,6 +215,8 @@ def _band_energies(
 
     自旋（``nspin=2``）时容器按通道嵌套（``wfc_by_channel[ispin][ik]`` / ``evals_by_channel``），
     三项核按 ``Σ_σ`` 遍历通道（占据已含 ``degeneracy=1``）；缺省容器仍取单通道驻留视图。
+    ``nspin=1`` 的 ``evals_by_channel`` 同样是 ``[通道][ik]`` 嵌套（单通道：``[evals_all]``）；
+    ``None`` ⇒ 逐 k 取驻留 ``evals(ik)``（现行为）。
     """
     nk = int(session.nk)
     k_bases = [{"kinetic": session.kinetic(ik)} for ik in range(nk)]
@@ -222,7 +224,14 @@ def _band_energies(
     projectors_by_k = [session.kb_p(ik) for ik in range(nk)]
     if int(nspin) == 1:
         evecs_all = [session.wfc(ik).T for ik in range(nk)]
-        evals_all = [session.evals(ik) for ik in range(nk)]
+        if evals_by_channel is None:
+            evals_all = [session.evals(ik) for ik in range(nk)]
+        else:
+            if len(evals_by_channel) != 1:
+                raise ValueError(
+                    "_band_energies: nspin=1 的 evals_by_channel 须是单通道嵌套 [evals_all]"
+                )
+            evals_all = [np.asarray(values) for values in evals_by_channel[0]]
         counts = [int(value) for value in number_of_bands]
         kinetic = _calc_kinetic_energy(k_bases, evecs_all, occupations_by_k, counts, kweights)
         nonlocal_energy = _block_nonlocal_energy(
@@ -305,6 +314,9 @@ def calc_energy(
     （通道末轴），``occupations_by_k`` / ``number_of_bands`` 与 ``evals_by_channel`` /
     ``wfc_by_channel`` 是 ``[ispin][ik]`` 嵌套；``vxc_grid`` 必须显式给（驻留 ``vxc_grid()`` 只有
     单通道槽）。``exc_grid`` 亦须显式给（缺省只是 LDA-PZ 的 ``nspin=1`` 口径）。
+
+    ``evals_by_channel`` 在 ``nspin=1`` 下也可给（单通道嵌套 ``[evals_all]``，值与驻留 ``evals``
+    逐位同）⇒ 带能直接消费调用方手上的谱副本、免逐 k 再取驻留 ``evals``；缺省 ``None`` ⇒ 现行为。
     """
     _note_spin(session, int(nspin))
     npt = mesh_point_count(session)

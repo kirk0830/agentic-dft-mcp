@@ -51,6 +51,7 @@ from adm.scf.run_scf._setup import (
     _check_spin_seeding,
 )
 
+from ._evals_batch import read_evals_batch
 from ._layout import density_rows, gather_rows, mesh_point_count, scatter_rows
 from ._prep import (
     _species_atom_charges,
@@ -294,7 +295,7 @@ def _run_generation_single(
         xc=staged["xc"],
     )
     session.potential_grid()
-    evals_all = [
+    for ik in range(int(session.nk)):
         solve_warm(
             session,
             ik,
@@ -302,9 +303,9 @@ def _run_generation_single(
             energy_tolerance=staged["energy_tolerance"],
             max_iterations=staged["max_eigen_iterations"],
             expansion_factor=staged["expansion_factor"],
-        )[0][: staged["nband"]]
-        for ik in range(int(session.nk))
-    ]
+            fetch_evals=False,  # join 点一次批量取全 k（ADR-0080 A4）
+        )
+    evals_all = read_evals_batch(session, staged["nband"])
     occupations, number_of_bands, fermi_energy, entropy = calc_occupation(
         session,
         staged["kweights"],
@@ -325,6 +326,7 @@ def _run_generation_single(
         rho_total_grid=rho_xc_total,
         exc_grid=exc_grid,
         number_of_bands=number_of_bands,
+        evals_by_channel=[evals_all],  # 复用本代 join 批量值（nspin=1 单通道嵌套），免逐 k 重读
     )
     return {
         "evals": evals_all,

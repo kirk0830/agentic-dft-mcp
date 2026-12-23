@@ -78,12 +78,19 @@ class HotOps:
         max_iterations: int,
         expansion_factor: int,
         max_subspace: int,
+        *,
+        hpsi_ready: bool = False,
     ) -> tuple[object, NDArray[np.bool_], int]:
         """一次 block Davidson；返回 (status, converged[nband], niter)。**仅 OK 时内部已 accept**。
 
         ``psi_init`` = 驻留 ``wfc(ik)``（front），Ritz 矢量写 ``wfc_back(ik)``；与 threads 轨同一
         ping-pong 语义。内核护栏失败（残差线性相关，``davidson_gpu`` 的 ``ValueError``）映射成
         ``DavidsonStatus.RANK_DEFICIENT`` 并**显式告警**（不静默把失败当成功）。
+
+        ``hpsi_ready=True``（可选提示，缺省 False ＝本函数自己算首轮 ``Hψ``）：调用方声明驻留
+        ``hpsi_apply(ik)`` 已是当前 ``wfc(ik)`` front 的 ``Hψ``（同一次默认算符作用的结果）⇒
+        首轮直接消费它、省一次重复 ``Hψ``（值逐位同）。算符表达式**非默认**时不复用（表达式参考
+        路的 ``hpsi`` 与这里的默认 ``_operator`` 不同值 ⇒ 诚实地重算，不混用）。
         """
         workspace = self._open_workspace()
         cupy = workspace.cupy
@@ -108,6 +115,11 @@ class HotOps:
                 f"nbase_x {guard} >= max_subspace {int(max_subspace)}: "
                 "the Davidson subspace would exceed the full plane-wave space"
             )
+        if hpsi_ready and not self._expression.is_default:
+            hpsi_ready = False  # 表达式非默认 ⇒ 不复用（表达式路的 hpsi ≠ 默认 _operator）
+        options = (
+            {"hpsi_init": workspace.array("hpsi_apply", key)} if hpsi_ready else {}
+        )  # 只在复用命中时传（缺省不传 ⇒ 其它调用方/展示驱动逐字不变）
         apply_h = self._operator(key)
         try:
             evals, psi_ritz, hpsi_ritz, niter, converged = davidson_gpu(
@@ -119,6 +131,7 @@ class HotOps:
                 max_iterations=iterations,
                 expansion_factor=factor,
                 max_subspace=int(max_subspace),
+                **options,
             )
         except ValueError as error:
             warnings.warn(

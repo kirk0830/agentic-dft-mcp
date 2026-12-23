@@ -329,6 +329,8 @@ class Session(
         max_iterations: int,
         expansion_factor: int,
         max_subspace: int,
+        *,
+        hpsi_ready: bool = False,
     ) -> tuple[object, NDArray[np.bool_], int]:
         """一次 block Davidson 本征求解（``ψ_init = wfc(ik)`` front，Ritz 矢量写 ``wfc_back(ik)``）。
 
@@ -344,12 +346,21 @@ class Session(
             expansion_factor: 子空间扩增倍数（GPU 轨须等于 allocate 时值）。
             max_subspace: 子空间维上限；须 ``> expansion_factor·nband`` 且 ≤ 该 k 球容量
                 ``ng_w(ik)``。
+            hpsi_ready: 可选提示（缺省 ``False`` ＝本原语自己算首轮 ``Hψ``，即既有行为）。``True``
+                ⇒ 调用方声明**驻留 ``hpsi_apply(ik)`` 已经是当前 ``wfc(ik)`` front 的 ``Hψ``**
+                （同一 ``hpsi`` 作用的结果，且自那次写入起无人再写 ``wfc``/``hpsi_apply``）。
+                GPU 轨据它免掉首轮一次重复 ``Hψ``（值逐位同——消费的是同一次算符作用的同一份结果）；
+                算符表达式非默认时不复用（诚实地重算：表达式参考路与这里默认算符不同值）。
+                **threads／MPI 轨忽略该提示、照常重算（＝既有行为）**：该复用只在有设备驻留槽的 GPU
+                轨有意义，其余轨无此消费缝。传错前提（旧 ``hpsi_apply``）会静默得到错的本征值。
 
         前置：``allocate_eigensolve``（wfc/evals）+ ``allocate_kb``（动能/KB）已就绪，``wfc(ik)`` 已播种
         （首代 :func:`adm.session.init_wfc`，之后用上一代 front）；哈密顿量所需的 ``rho_g``/三势/
         ``potential_grid_field`` 已由上一轮原语写好（本原语不读外部 push 数组）。
         """
-        return self._impl.eigensolve(ik, nband, energy_tolerance, max_iterations, expansion_factor, max_subspace)
+        return self._impl.eigensolve(
+            ik, nband, energy_tolerance, max_iterations, expansion_factor, max_subspace, hpsi_ready=hpsi_ready
+        )
 
     def hpsi(
         self,

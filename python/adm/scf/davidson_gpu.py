@@ -61,6 +61,7 @@ def davidson(
     expansion_factor=DEFAULT_EXPANSION_FACTOR,
     apply_s=None,
     max_subspace=None,
+    hpsi_init=None,
 ):
     """block Davidson（GPU 版，契约同 :func:`adm.scf.davidson.davidson`）。
 
@@ -76,6 +77,10 @@ def davidson(
         expansion_factor: 子空间上限倍数（``nbase_x = expansion_factor·nband``），须 ≥ 2。
         apply_s: 可选 ``Sψ`` 闭包；``None`` = NCPP 的 ``S = I``。
         max_subspace: 可选护栏（全平面波空间维 ``nG_total``，ADR-0023 决策 6）。
+        hpsi_init: **可选**（缺省 ``None`` ＝本函数首轮自己调 ``apply_h(psi_init)``，既现行为）；
+            给出时须是 ``(nband, ng)`` 的 ``H·psi_init``（同一 ``apply_h`` 的同一核结果，设备数组），
+            首轮直接消费 ⇒ 省一次重复 ``Hψ``（值逐位同：拿到的是同一次算符作用的同一份结果）。
+            调用方须保证它确为当前 ``psi_init`` 的 ``apply_h`` 结果（旧值＝静默错值）。
 
     Returns
         ``(evals, psi, hpsi, niter, converged)``，其余数组**都是 cupy 设备数组**（数据常驻，
@@ -132,7 +137,15 @@ def davidson(
         spsi_Ritz = cupy.zeros((nband, ng), dtype=cupy.complex128)
 
     psi[:nband] = startup
-    hpsi[:nband] = _apply(cupy, apply_h, psi[:nband], "apply_h")
+    if hpsi_init is None:
+        hpsi[:nband] = _apply(cupy, apply_h, psi[:nband], "apply_h")
+    else:
+        initial = cupy.asarray(hpsi_init, dtype=cupy.complex128)
+        if initial.shape != (nband, ng):
+            raise ValueError(
+                f"hpsi_init shape {initial.shape} != ({nband}, {ng}) (H·psi_init)"
+            )
+        hpsi[:nband] = initial
     if spsi is not None:
         spsi[:nband] = _apply(cupy, apply_s, psi[:nband], "apply_s")
 

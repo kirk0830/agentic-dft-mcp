@@ -204,8 +204,16 @@ class ThreadsSession(
         max_iterations: int,
         expansion_factor: int,
         max_subspace: int,
+        *,
+        hpsi_ready: bool = False,
     ) -> tuple[object, NDArray[np.bool_], int]:
-        """一次 block Davidson；返回 (status, converged[nband], niter)。**仅 OK 时内部已 accept**。"""
+        """一次 block Davidson；返回 (status, converged[nband], niter)。**仅 OK 时内部已 accept**。
+
+        ``hpsi_ready``（可选提示，语义见 :meth:`adm.session.Session.eigensolve`）：**本轨忽略它、
+        照常重算首轮 ``Hψ``（＝既有行为）**——C++ 本征核自己算 ``Hψ``，没有消费宿主驻留
+        ``hpsi_apply`` 的缝（诚实回退，不是静默零桩）。
+        """
+        del hpsi_ready  # threads 轨照常重算（见 docstring）
         result = self._open_context().eigensolve(
             ik, nband, energy_tolerance, max_iterations, expansion_factor, max_subspace
         )
