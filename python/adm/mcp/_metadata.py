@@ -182,6 +182,11 @@ AFFORDANCES: dict[str, str] = {
     # ---- 备料（setup 之前的纯数据准备，无会话） ----
     "read_upf": "读赝势文件成赝势袋（径向表/投影子/NLCC/局域势；后续 setup 与填表的唯一来源）",
     "make_mp_kmesh": "由晶格与 k 网格尺寸枚举 MP k 点与权重（k_cart Bohr⁻¹）",
+    "calc_ir_kpoints": (
+        "把完整 MP 网格按对称操作折叠成不可约 k（9 键 dict：kmesh/nk/nk_full/k_fractional/"
+        "k_cart/weights/orbit_sizes/mapping/n_ops_used）；weights Σw=1 喂各装配原语的 kweights，"
+        "nspin=2 磁群约化须先在 calc_symmetry_ops 喂共线种子 magnetization"
+    ),
     "generate_gbas_k": "按截断枚举每个 k 的 G 球（平面波基；决定 nband 容量与内存预算）",
     "estimate_nbands": "按电子数与展宽策略定带数（含容量守卫；setup 前必算）",
     "calc_vnn": "离子-离子 Ewald 静电能（总能的一个加项；备料期算一次）",

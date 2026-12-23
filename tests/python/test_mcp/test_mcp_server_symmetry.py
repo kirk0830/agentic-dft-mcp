@@ -62,6 +62,7 @@ import pytest  # noqa: E402
 pytest.importorskip("fastmcp", reason="MCP 端到端测试需要 fastmcp（pip extra: mcp）")
 pytest.importorskip("spglib", reason="对称化路径需要 spglib（可选依赖，缺包显式跳过）")
 
+from adm.mcp._prep_cache import clear_prep_cache  # noqa: E402
 from adm.mcp._registry import default_registry  # noqa: E402
 from adm.mcp._tools_symmetry import calc_symmetry_ops as symmetry_ops_tool  # noqa: E402
 from adm.mcp._tools_symmetry import symmetrize_rho_g as symmetrize_tool  # noqa: E402
@@ -123,9 +124,11 @@ METADATA_FIVE = ("physical_description", "format", "units", "context", "diagnost
 
 @pytest.fixture(autouse=True)
 def _release_sessions():
-    """每用例收尾：关会话 + 清备料/会话槽表（句柄跨用例失效，防串味）。"""
+    """每用例起止清 prep 缓存与句柄表（prod 缓存跨用例会抹掉缺包/重探测用例的区分度）。"""
+    clear_prep_cache()
     yield
     close_all_sessions()
+    clear_prep_cache()
 
 
 def _skip_reason(backend: str) -> str | None:

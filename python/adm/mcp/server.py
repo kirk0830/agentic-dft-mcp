@@ -1,9 +1,9 @@
-"""MCP server 装配：把 71 个 tool 注册到一个 :class:`fastmcp.FastMCP`（ADR-0042 D1/D2）。
+"""MCP server 装配：把 72 个 tool 注册到一个 :class:`fastmcp.FastMCP`（ADR-0042 D1/D2）。
 
 产品形态（F-ORCH / ADR-0021）：**agent 一轮一轮亲自编排**，server 只暴露原语。故本文件**没有**
 SCF 流程：它只做三件事——建 server、按族注册 tool（描述取目标原语 docstring，单一来源）、跑 stdio。
 
-工具面渐进式披露（ADR-0057）：71 个 tool 分 8 组，注册时打 ``tags={组名}``；建 server 后全局
+工具面渐进式披露（ADR-0057）：72 个 tool 分 8 组，注册时打 ``tags={组名}``；建 server 后全局
 ``disable`` 非 ``core`` 组，故默认只暴露 12 个 core tool + 导航 tool ``select_tool_group``。
 agent 调 ``select_tool_group(groups=[...])`` 走 fastmcp per-session ``ctx.enable_components`` 解锁
 更多组（自动发 ``ToolListChangedNotification``）。
@@ -14,7 +14,7 @@ tool 分八族 + 两个折叠面（见 ``docs/design/mcp-metadata-schema.md`` §
 - 算符表达式：``edit_operator_expression``（会话状态；ADR-0046 D2，视图折叠进 ``session_status``）
 - admmod 持久化：``save_mod`` / ``load_mod`` / ``list_mods``（RSI persist/reload；ADR-0048 D5）
 - setup 备料（无会话）：``read_upf`` / ``make_mp_kmesh`` / ``generate_gbas_k`` /
-  ``estimate_nbands`` / ``calc_vnn`` / ``calc_symmetry_ops``
+  ``estimate_nbands`` / ``calc_vnn`` / ``calc_symmetry_ops`` / ``calc_ir_kpoints``
 - 热点核：``eigensolve`` … ``calc_stress``
 - 非热点数值：``calc_occupation`` … ``set_positions_charges`` / ``symmetrize_rho_g``
 - 数据平面：``inspect_field`` / ``push_field``
@@ -84,7 +84,6 @@ from adm.session import (
     set_positions_charges,
     solve_warm,
 )
-from adm.scf.symmetry import calc_symmetry_ops
 from adm.validation import validate_forces_fd as force_harness
 from adm.validation import validate_stress_fd as stress_harness
 
@@ -175,7 +174,8 @@ SERVER_INSTRUCTIONS = (
     "密度振荡：调 mix_rho 的 alpha 或 restart=True；占据异常：查 nbands / sigma / kweights。\n"
     "\n"
     "会话外备料（无 session_id）：read_upf/make_mp_kmesh/generate_gbas_k/estimate_nbands/"
-    "calc_vnn/calc_symmetry_ops → init_session → setup → allocate_* → init_gplusk_ekin_kb / "
+    "calc_vnn/calc_symmetry_ops/calc_ir_kpoints → init_session → setup → allocate_* → "
+    "init_gplusk_ekin_kb / "
     "init_kbproj_vloc_core_tables / set_positions_charges / init_rho_from_atomic / "
     "init_wfc（每 k）；⟨G|f⟩ 投影另走 init_pwproj_tables → pwproj(ik)（只回句柄+列块元数据，"
     "不回传 P 本体）。\n"
@@ -312,12 +312,6 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
         "prep",
     ),
     "calc_vnn": (_tools_prep.calc_vnn, calc_vnn, ("calc_energy",), "prep"),
-    "calc_symmetry_ops": (
-        _tools_symmetry.calc_symmetry_ops,
-        calc_symmetry_ops,
-        ("symmetrize_rho_g",),
-        "prep",
-    ),
     # ---- 热点核（kernel 组） ----
     "eigensolve": (
         _tools_kernel.eigensolve,
@@ -517,14 +511,13 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
     ),
 }
 
-#: 通用网格/盒原语（kernel 组）与性能时间维观测（validation 组）的登记行由工具模块自持
-#: （server.py 代码行数硬门）。
-_SPEC.update({**_tools_session.SPEC, **_tools_grid.SPEC, **_tools_box.SPEC, **_tools_profiling.SPEC})
+#: 通用网格/盒原语、性能时间维观测与对称性备料的登记行由工具模块自持（server.py 代码行数硬门）。
+_SPEC.update({**_tools_session.SPEC, **_tools_grid.SPEC, **_tools_box.SPEC, **_tools_profiling.SPEC, **_tools_symmetry.SPEC})
 
 #: tool 面清单（顺序即注册顺序；测试与文档都用它当"清单一致"的判据）。
 TOOL_NAMES: tuple[str, ...] = tuple(_SPEC)
 
-#: tool 数（71 = 68 个分 8 组的原语 tool + submit_feedback + select_stage + list_tools_paged，
+#: tool 数（72 = 69 个分 8 组的原语 tool + submit_feedback + select_stage + list_tools_paged，
 #: 后三枚无组、始终可见）。导航 tool ``select_tool_group`` 不在 _SPEC。
 TOOL_COUNT = len(TOOL_NAMES)
 
@@ -541,7 +534,7 @@ _HIDDEN_GROUPS: frozenset[str] = frozenset(set(_visibility.GROUPS) - {"core"})
 
 
 def register(mcp: Any) -> None:
-    """把 71 个 tool + 始终可见的导航 tool 挂到 ``mcp``（:class:`fastmcp.FastMCP`）。"""
+    """把 72 个 tool + 始终可见的导航 tool 挂到 ``mcp``（:class:`fastmcp.FastMCP`）。"""
     from fastmcp import Context
     from fastmcp.tools import Tool
 

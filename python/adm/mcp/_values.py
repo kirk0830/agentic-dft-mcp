@@ -247,6 +247,23 @@ def resolve_array(
     return _BOOK.get(session_id, name)
 
 
+def resolve_kweights(reference: object, session_id: str) -> np.ndarray:
+    """装配原语的 k 权重入参：**必填**（漏传/``None`` 即 :data:`BAD_ARGUMENT`，禁静默 NaN）。
+
+    ``resolve_array(None)`` 原样返回 ``None``，下游 ``np.asarray(None, dtype=float64)`` 会变成
+    ``nan``（坏值传播，不是等权回退）——分配/能量/力/应力五个装配 tool 在入口统一走本函数：
+    权重要么来自 ``make_mp_kmesh`` / ``calc_ir_kpoints`` 的 ``weights``（内联），要么来自会话槽/
+    备料句柄；缺省不猜等权。
+    """
+    if reference is None:
+        raise RegistryError(
+            BAD_ARGUMENT,
+            "kweights 必填（(nk,) 权重，Σw=1）：传 make_mp_kmesh 或 calc_ir_kpoints 回传的 weights"
+            "（内联列表或 buf://prep/... 句柄）——不做缺省等权回退，也不接受 None",
+        )
+    return np.asarray(resolve_array(reference, session_id), dtype=np.float64).reshape(-1)
+
+
 def _read_resident(session_id: str, name: str, index: int | None) -> np.ndarray:
     """按字段名读取驻留场（``push_field`` 的同名回环语义：值落在该场的布局行序）。"""
     from adm.mcp._data import read_field

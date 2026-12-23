@@ -29,7 +29,7 @@ from adm.session import (
 from ._prep_cache import cached_prep
 from ._values import BAD_ARGUMENT, PREP_PREFIX, is_handle, prep_book, resolve_array
 from ._registry import RegistryError
-from ._wiring import hints, jsonable, wired
+from ._wiring import hints, jsonable, symmetry_ops_of, wired
 
 __all__ = ["read_upf", "make_mp_kmesh", "generate_gbas_k", "estimate_nbands", "calc_vnn"]
 
@@ -43,9 +43,19 @@ def _cached_read_upf(path: str) -> tuple[Any, dict]:
 
 @cached_prep
 def _cached_kmesh(
-    cell: np.ndarray, divisions: list[int], shift: Any
+    cell: np.ndarray,
+    divisions: list[int],
+    shift: Any,
+    symmetry_reduction: bool,
+    symmetry_ops: dict | None,
 ) -> tuple[Any, dict]:
-    return prep_kmesh(cell, divisions, shift)
+    return prep_kmesh(
+        cell,
+        divisions,
+        shift,
+        symmetry_reduction=symmetry_reduction,
+        symmetry_ops=symmetry_ops,
+    )
 
 
 @cached_prep
@@ -154,13 +164,36 @@ def read_upf(path: str) -> dict:
 
 
 @wired
-def make_mp_kmesh(cell: Any = None, divisions: Any = None, shift: Any = None) -> dict:
-    """见 ``adm.session.make_mp_kmesh``。"""
+def make_mp_kmesh(
+    cell: Any = None,
+    divisions: Any = None,
+    shift: Any = None,
+    symmetry_reduction: bool = False,
+    symmetry_ops: Any = None,
+) -> dict:
+    """见 ``adm.session.make_mp_kmesh``（``symmetry_reduction=True`` 时出 ir-k 9 键 dict）。"""
+    ops = None if symmetry_ops is None else symmetry_ops_of(symmetry_ops, tool="make_mp_kmesh")
     kpoints, metadata = _cached_kmesh(
         np.asarray(_array(cell), dtype=np.float64).reshape(3, 3),
         [int(value) for value in np.asarray(_array(divisions)).reshape(-1)],
         None if shift is None else _array(shift),
+        bool(symmetry_reduction),
+        ops,
     )
+    if symmetry_reduction:
+        return _enrich(
+            metadata,
+            "make_mp_kmesh",
+            kind="kmesh",
+            item=kpoints,
+            values=kpoints,
+            diagnostics={
+                "nk": int(kpoints["nk"]),
+                "nk_full": int(kpoints["nk_full"]),
+                "n_ops_used": int(kpoints["n_ops_used"]),
+            },
+            actions=("setup", "accumulate_rho", "calc_energy", "generate_gbas_k", "estimate_nbands"),
+        )
     return _enrich(
         metadata,
         "make_mp_kmesh",

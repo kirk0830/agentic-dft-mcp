@@ -39,7 +39,7 @@ from ._data import exact_shape
 from ._fields import spec_of_field
 from ._performance import meter_for
 from ._registry import RegistryError, make_handle
-from ._values import BAD_ARGUMENT, resolve_array
+from ._values import BAD_ARGUMENT, resolve_array, resolve_kweights
 from ._metadata import build_metadata, hint_entries
 from ._wiring import (
     field_meta,
@@ -372,6 +372,7 @@ def forces(
 ) -> dict:
     """见 ``adm.session.Session.forces``。"""
     session = session_of(session_id)
+    weights = resolve_kweights(kweights, session_id)
     angular = [
         np.asarray(_operand(item, session_id), dtype=np.int32).reshape(-1)
         for item in (angular_by_species or [])
@@ -381,7 +382,7 @@ def forces(
         angular,
         np.asarray(_operand(presence, session_id), dtype=np.uint8).reshape(-1),
         occupations_of(occupations_by_k),
-        np.asarray(_operand(kweights, session_id), dtype=np.float64).reshape(-1),
+        weights,
         float(alpha),
     )
     return tool_meta(
@@ -416,6 +417,7 @@ def calc_stress(
 ) -> dict:
     """见 ``adm.session.calc_stress``。"""
     session = session_of(session_id)
+    weights = resolve_kweights(kweights, session_id)
     species = _species_artifact(pseudopotential)
     points = np.asarray(_operand(positions, session_id), dtype=np.float64).reshape(-1, 3)
     ions = np.asarray(_operand(charges, session_id), dtype=np.float64).reshape(-1)
@@ -450,7 +452,7 @@ def calc_stress(
         stress_of(
             session,
             channel_occupations,
-            np.asarray(_operand(kweights, session_id), dtype=np.float64).reshape(-1),
+            weights,
             {str(key): float(value) for key, value in (energies or {}).items()},
             angular_by_species,
             ewald=ewald,

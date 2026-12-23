@@ -53,12 +53,14 @@ from ._registry import (
     require_index,
 )
 from ._performance import finish_cost, meter_for, start_cost
+from ._values import BAD_ARGUMENT
 
 __all__ = [
     "jsonable",
     "materialise",
     "occupations_of",
     "resolve_artifact",
+    "symmetry_ops_of",
     "tool_error",
     "tool_meta",
     "global_meta",
@@ -225,6 +227,50 @@ def occupations_of(reference: object) -> list[np.ndarray] | None:
     if array.ndim == 1:
         return [array]
     return [array[index] for index in range(array.shape[0])]
+
+
+def symmetry_ops_of(reference: object, tool: str = "symmetrize_rho_g") -> dict:
+    """对称性操作入参 → ``{"rotations", "translations", (time_reversal)}``（只收敛类型）。
+
+    唯一实现（DRY）：``symmetrize_rho_g`` / ``calc_ir_kpoints`` / ``make_mp_kmesh`` 共用同一份
+    句柄解析与形状校验。``time_reversal`` 是容器的逐 op 数组（ADR-0018 增补 D2）：有就校验形状并
+    原样带下去（标量密度的群平均不用 Θ，但容器契约完整性不许丢键）；内联手搓
+    ``{rotations, translations}`` 仍可用于标量密度（Θ 对总密度恒等）；ir-k 折叠需要该键，缺失由
+    下游原语显式报错（不在这里补默认值）。
+    """
+    if reference is None:
+        raise RegistryError(
+            BAD_ARGUMENT,
+            f"{tool} 需要 symmetry_ops：先调 calc_symmetry_ops，把它回传的 "
+            "buf://prep/... 句柄传进来（或内联 {rotations, translations}）",
+        )
+    artifact = resolve_artifact(reference)
+    if (
+        not isinstance(artifact, dict)
+        or "rotations" not in artifact
+        or "translations" not in artifact
+    ):
+        raise RegistryError(
+            BAD_ARGUMENT,
+            "symmetry_ops 须是 calc_symmetry_ops 的产物（含 rotations / translations 的 dict）",
+        )
+    rotations = np.asarray(artifact["rotations"], dtype=np.int64)
+    if rotations.ndim != 3 or rotations.shape[1:] != (3, 3):
+        raise ValueError(f"rotations 须为 (nops, 3, 3)，收到 {rotations.shape}")
+    translations = np.asarray(artifact["translations"], dtype=np.float64)
+    if translations.shape != (rotations.shape[0], 3):
+        raise ValueError(
+            f"translations {translations.shape} 与 rotations ({rotations.shape[0]}, 3) 不符"
+        )
+    narrowed = {"rotations": rotations, "translations": translations}
+    if "time_reversal" in artifact:
+        flags = np.asarray(artifact["time_reversal"])
+        if flags.shape != (rotations.shape[0],):
+            raise ValueError(
+                f"time_reversal 须为 ({rotations.shape[0]},) 逐 op 数组，收到 {flags.shape}"
+            )
+        narrowed["time_reversal"] = flags.astype(bool)
+    return narrowed
 
 
 def resident_rho(session: object) -> np.ndarray:

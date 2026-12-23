@@ -99,12 +99,12 @@ def test_enable_all_groups_exposes_full_surface() -> None:
             return await _list_names(client)
 
     names = _run(scenario)
-    assert len(names) == TOOL_COUNT + 1 == 72
+    assert len(names) == TOOL_COUNT + 1 == 73
     assert names == list(TOOL_NAMES) + [NAVIGATION_TOOL]
 
 
 def test_select_tool_group_without_args_reports_group_status() -> None:
-    """无参调用返回 8 个组的状态（组内 tool 数合计 68；默认仅 core 启用）。"""
+    """无参调用返回 8 个组的状态（组内 tool 数合计 69；默认仅 core 启用）。"""
 
     async def scenario() -> dict:
         async with Client(build_server()) as client:
@@ -114,8 +114,8 @@ def test_select_tool_group_without_args_reports_group_status() -> None:
     payload = _run(scenario)
     available = payload["available"]
     assert [entry["name"] for entry in available] == list(GROUPS)
-    assert sum(entry["tool_count"] for entry in available) == 68
-    assert TOOL_COUNT == 71
+    assert sum(entry["tool_count"] for entry in available) == 69
+    assert TOOL_COUNT == 72
     assert [entry["name"] for entry in available if entry["enabled"]] == ["core"]
     assert all(entry["description"] for entry in available)
 

@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 
@@ -41,6 +42,7 @@ from adm.mcp import describe_quantity
 from adm.scf.ewald import _select_alpha, calc_ewald_energy
 from adm.scf.kpoints import enumerate_kpoints
 from adm.scf.planewave import enumerate_planewaves, enumerate_planewaves_at_k
+from adm.scf.symmetry import calc_ir_kpoints
 from adm.scf.driver._setup import (
     DEFAULT_NBAND_SMEARING_FACTOR,
     _calc_number_of_bands,
@@ -50,6 +52,33 @@ from adm.scf.driver._setup import (
 
 #: metadata schema 版本（与 ``docs/design/mcp-metadata-schema.md`` §2 的 ``schema_version`` 对齐）。
 SCHEMA_VERSION = "1"
+
+#: ir-k 9 键 dict 的逐键语义（D9 自描述唯一来源；``calc_ir_kpoints`` 与 ``make_mp_kmesh`` 两处
+#: 元数据共用）。与完整 MP 网格 5 键（kmesh/nk/k_fractional/k_cart/weights）的差异见
+#: nk_full / orbit_sizes / mapping / n_ops_used 四键。
+IR_K_FMT: dict[str, str] = {
+    "kmesh": "tuple[int] (3,) 网格尺寸回显",
+    "nk": "int 不可约 k 点数（实际要算的 k 点数）",
+    "nk_full": "int 完整 MP 网格点数 n1·n2·n3（降幅 = nk_full/nk）",
+    "k_fractional": "float64 (nk, 3) 分数坐标（无量纲）",
+    "k_cart": "float64 (nk, 3) bohr^-1（= k_fractional @ reciprocal；喂 setup 的 k_cart）",
+    "weights": (
+        "float64 (nk,) 无量纲、Σw=1、= orbit_sizes/nk_full"
+        "（喂 accumulate_rho/calc_energy 的 kweights）"
+    ),
+    "orbit_sizes": "int64 (nk,) 各代表点轨道大小（含时间反演 Θ 携 −k 成员）",
+    "mapping": "int64 (nk_full,) 完整网格第 i 个 k → ir-k 下标（展开/回映射唯一契约）",
+    "n_ops_used": "int 实际参与折叠的操作行数（偶数网格 < 全群正常；纯记账，非折叠输入）",
+}
+
+#: ir-k 9 键 dict 的单位口径。
+IR_K_UNITS = "k_fractional: dimensionless; k_cart: bohr^-1; weights: dimensionless (Σ w = 1)"
+
+#: 「ir-k 轨迹非逐位」口径（D9：防 agent 把 ir-k 轨迹当逐位基线）。
+IR_K_TRAJECTORY_NOTE = (
+    "ir-k 轨迹与全网格非逐位（容差内数学等价）：同一离散泛函的两种求和口径，自洽点能量差量级 "
+    "~1e-10 Ha（nspin=1 3×3×3 实测 ~2.11e-10 Ha）；逐位回归用全网格（use_symmetry=False）"
+)
 
 
 def _describe(
@@ -196,36 +225,124 @@ def read_upf(path) -> tuple[dict, dict]:
     return species, metadata
 
 
-def make_mp_kmesh(cell, divisions, shift=None) -> tuple[dict, dict]:
-    """展开**完整** Monkhorst-Pack k 网格（无对称约化，ADR-0008）+ metadata。
+def make_mp_kmesh(
+    cell: Any,
+    divisions: Any,
+    shift: Any = None,
+    symmetry_reduction: bool = False,
+    symmetry_ops: dict | None = None,
+) -> tuple[dict, dict]:
+    """展开**完整** Monkhorst-Pack k 网格（缺省无对称约化，ADR-0008）或 ir-k 约化网格 + metadata。
 
-    薄包装 :func:`adm.scf.kpoints.enumerate_kpoints`：``divisions`` 是各方向 k 点数，网格取
+    ``symmetry_reduction=False``（**缺省**，保产品面现状）：薄包装
+    :func:`adm.scf.kpoints.enumerate_kpoints`：``divisions`` 是各方向 k 点数，网格取
     ``k_i = (2m + 1 − n_i + s_i)/(2n_i)``（``m = 0 … n_i − 1``；``s_i = 0`` 时奇数 n 含 Γ、偶数 n
     不含 Γ），每点**等权重** ``1/(n1·n2·n3)``，``Σ_k w_k = 1``。晶胞只在需要 ``reciprocal`` 时用到
     （几何约定见 :func:`_reciprocal_from_cell`）。
 
+    ``symmetry_reduction=True``：薄包装 :func:`adm.scf.symmetry.calc_ir_kpoints`（与
+    :func:`adm.scf.symmetry.calc_symmetry_ops` 产物配套），输出不可约 k 9 键 dict
+    （``kmesh``/``nk``/``nk_full``/``k_fractional``/``k_cart``/``weights``/``orbit_sizes``/
+    ``mapping``/``n_ops_used``）；``symmetry_ops`` 必填（agent 先调 ``calc_symmetry_ops``）。
+    只支持标准 MP 移位（``shift=None`` 或 ``(0,0,0)``，折叠按标准 MP 网格推导）。
+
     一般移位（ADR-0042 增补 A1）：``shift = (s1, s2, s3)`` 为无量纲分数坐标偏移，进公式的
     ``s_i/(2n_i)``——``None``（缺省）与 ``(0, 0, 0)`` 逐位等于标准 MP，``s_i = 1`` 让该轴网格整体
-    平移 ``1/(2n_i)``（偶数 ``n_i`` 也含 Γ）。不做对称约化（ir-k 折叠不在本原语范围）。
+    平移 ``1/(2n_i)``（偶数 ``n_i`` 也含 Γ）。
 
     Args
         cell: (3, 3) 晶格矢量（行是 ``a_i``，**Bohr**）。
         divisions: (3,) 正整数网格尺寸 ``(n1, n2, n3)``。
-        shift: 可选 (3,) 一般移位（无量纲；``None`` = 标准 MP）。
+        shift: 可选 (3,) 一般移位（无量纲；``None`` = 标准 MP）。``symmetry_reduction=True`` 时只
+            接受零移位（非零即 ``ValueError``，不静默忽略）。
+        symmetry_reduction: 是否把完整 MP 网格折叠成不可约 k（**缺省 False** 保现状）。
+        symmetry_ops: :func:`adm.scf.symmetry.calc_symmetry_ops` 的产物 dict（``rotations`` /
+            ``translations`` / 逐 op ``time_reversal``）；``symmetry_reduction=True`` 时必填，
+            ``False`` 时给了即 ``ValueError``（两个分支各自闭合，不静默丢弃）。
 
     Returns
         ``(kmesh, metadata)``：
 
-        - ``kmesh``：``enumerate_kpoints`` 的原样 dict——``kmesh`` / ``nk`` / ``k_fractional``
-          (nk, 3) 分数坐标 / ``k_cart`` (nk, 3) 笛卡尔波矢 **Bohr⁻¹** / ``weights`` (nk,)
-          等权重（``Σ w_k = 1``）。
+        - ``symmetry_reduction=False``：``kmesh`` 是 ``enumerate_kpoints`` 的原样 5 键 dict——
+          ``kmesh`` / ``nk`` / ``k_fractional`` (nk, 3) 分数坐标 / ``k_cart`` (nk, 3) 笛卡尔波矢
+          **Bohr⁻¹** / ``weights`` (nk,) 等权重（``Σ w_k = 1``）。
+        - ``symmetry_reduction=True``：``kmesh`` 是 ``calc_ir_kpoints`` 的原样 9 键 dict（多出
+          ``nk_full`` / ``orbit_sizes`` / ``mapping`` / ``n_ops_used``）；``weights`` (nk,) 不等权重
+          ``Σ w = 1``（= ``orbit_sizes/nk_full``），``mapping`` 是全网格→ir-k 的回映契约。
         - ``metadata``：五要素简表；``diagnostics`` 带 ``kmesh`` / ``nk`` / 实际 ``shift``（缺省回显
-          ``[0, 0, 0]``）/ 是否对称约化（恒 False）。
+          ``[0, 0, 0]``）/ ``symmetry_reduction``（分支），ir-k 分支另带 ``nk_full`` / ``n_ops_used`` /
+          ``reduction_factor`` / ``weights_sum`` / ``trajectory_note``。
 
     Raises
-        ValueError: ``divisions`` 不是三个正整数，``shift`` 不是三个实数，或 ``cell`` 形状/体积非法。
+        ValueError: ``divisions`` 不是三个正整数，``shift`` 不是三个实数或非零（ir-k 分支），
+            ``cell`` 形状/体积非法，或 ``symmetry_reduction``/``symmetry_ops`` 组合不合法。
     """
     reciprocal = _reciprocal_from_cell(cell)
+    if symmetry_reduction:
+        if symmetry_ops is None:
+            raise ValueError(
+                "symmetry_reduction=True 需要 symmetry_ops（先调 calc_symmetry_ops，把产物 dict 传入）"
+            )
+        if shift is not None:
+            offsets = np.asarray(shift, dtype=np.float64).reshape(-1)
+            if offsets.size != 3:
+                raise ValueError(f"shift must have three entries, got {shift!r}")
+            if bool(np.any(offsets != 0.0)):
+                raise ValueError(
+                    "symmetry_reduction=True 只支持标准 MP 移位（shift=None 或 (0,0,0)）："
+                    "ir-k 折叠按标准 MP 网格推导"
+                )
+        kmesh = calc_ir_kpoints(divisions, reciprocal, symmetry_ops)
+        metadata = _describe(
+            "ir_kmesh",
+            "K_ir = {k_i}",
+            (
+                "不可约 k（ir-k）集合（对称约化，ADR-0018）：完整 MP 网格按对称操作折叠，代表点按"
+                "完整网格下标升序排列，权重 = 轨道大小/网格点数（Σw=1）；与完整网格 5 键 dict 的差异"
+                "在多出 nk_full/orbit_sizes/mapping/n_ops_used 四键。ir-k 轨迹与全网格非逐位"
+                "（容差内数学等价）"
+            ),
+            IR_K_UNITS,
+            fmt=dict(IR_K_FMT),
+            diagnostics={
+                "kmesh": list(kmesh["kmesh"]),
+                "nk": int(kmesh["nk"]),
+                "nk_full": int(kmesh["nk_full"]),
+                "shift": [0.0, 0.0, 0.0],
+                "symmetry_reduction": True,
+                "n_ops_used": int(kmesh["n_ops_used"]),
+                "reduction_factor": int(kmesh["nk_full"] // kmesh["nk"]),
+                "weights_sum": float(np.sum(kmesh["weights"])),
+                "trajectory_note": IR_K_TRAJECTORY_NOTE,
+            },
+            affordances=[
+                {
+                    "action": "setup",
+                    "rationale": "k_cart (nk,3) Bohr⁻¹ 正是 session.setup 的第三个参数（ir-k 代表点）",
+                },
+                {
+                    "action": "accumulate_rho",
+                    "rationale": "weights (nk,) Σw=1 是 accumulate_rho 的 kweights（逐装配显式传入）",
+                },
+                {
+                    "action": "calc_energy",
+                    "rationale": "同一 weights (nk,) 是 calc_energy 的 kweights（ir-k 权重求和）",
+                },
+                {
+                    "action": "generate_gbas_k",
+                    "rationale": "每个 ir-k 的平面波球由该 k 笛卡尔波矢展开",
+                },
+                {
+                    "action": "estimate_nbands",
+                    "rationale": "带数与容量守卫需要 k 点标识（k_cart）",
+                },
+            ],
+        )
+        return kmesh, metadata
+    if symmetry_ops is not None:
+        raise ValueError(
+            "symmetry_ops 只在 symmetry_reduction=True 时使用：缺省（False）是完整 MP 网格，不做折叠"
+        )
     kmesh = enumerate_kpoints(divisions, reciprocal, shift)
     shift_echo = (
         [0.0, 0.0, 0.0]

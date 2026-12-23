@@ -20,7 +20,7 @@ MPI 轨诚实口径（卡内契约 7）：server 侧执行需新 wire op，本�
 侧参考组合执行（ψ 经既有 FETCH 路径取回，**不是** bulk transport），报告 ``structured.note`` 注明
 「快路径待 wire 扩展」；实证以 threads/GPU 的数字为准。
 
-冻结面：``tools/list`` 71 逐字（wave-11 admmod +3、wave-B feedback +1、wave-23/C17 性能时间维观测 +1、wave-23/C18 火焰图观测 +1；结构快路径只扩 ``edit_operator_expression`` 契约，不新增 tool）。
+冻结面：``tools/list`` 72 逐字（wave-11 admmod +3、wave-B feedback +1、wave-23/C17 性能时间维观测 +1、wave-23/C18 火焰图观测 +1；结构快路径只扩 ``edit_operator_expression`` 契约，不新增 tool）。
 
 运行（abk-gpu + MCP SDK + GPU/MPI 环境）：
 
@@ -103,7 +103,7 @@ TWO_ROUND_CONTRACT = {
     "physical_description": "α·动能对角修正（agent 客户端自写算符，两轮环）",
 }
 
-#: 冻结 tool 面（71 逐字；wave-11 admmod 持久化 +3、25c-2 pwproj +2、wave-B feedback +1、
+#: 冻结 tool 面（72 逐字；wave-11 admmod 持久化 +3、25c-2 pwproj +2、wave-B feedback +1、
 #: wave-21/W3 通用网格原语 +2、wave-21/W6 谱求和/球格点构造 +2、wave-23/C17 gantt_tool +1、
 #: wave-23/C18 flamegraph_tool +1；快路径不新增 tool）。
 FROZEN_TOOLS = (
@@ -111,7 +111,7 @@ FROZEN_TOOLS = (
     "allocate_eigensolve", "allocate_kb", "allocate_rho", "allocate_potential",
     "allocate_forces", "allocate_stress", "execute_sequence", "edit_operator_expression", "save_mod", "load_mod",
     "list_mods", "read_upf",
-    "make_mp_kmesh", "generate_gbas_k", "estimate_nbands", "calc_vnn", "calc_symmetry_ops",
+    "make_mp_kmesh", "generate_gbas_k", "estimate_nbands", "calc_vnn",
     "eigensolve", "hpsi", "rayleigh_ritz", "accept_wfc", "rho_from_wfc", "potential_grid",
     "grid_to_g", "g_to_grid", "forces", "calc_stress", "pwproj", "calc_occupation", "accumulate_rho",
     "calc_energy", "calc_drho", "check_rho_e_conv", "mix_rho", "init_wfc", "solve_warm",
@@ -125,6 +125,8 @@ FROZEN_TOOLS = (
     "box_fft_g_to_boxes", "spread_g_to_boxes", "gather_boxes_to_g",
     "gantt_tool",
     "flamegraph_tool",
+    "calc_symmetry_ops",
+    "calc_ir_kpoints",
 )
 
 
@@ -473,8 +475,8 @@ def test_fast_path_is_transport_free_and_cheaper(backend: str) -> None:
 
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.timeout(1800)
-def test_frozen_tool_surface_is_71_on_every_track(backend: str) -> None:
-    """``tools/list`` 逐字 71（三轨同形）：快路径只扩契约，不新增 tool 面（admmod/pwproj/feedback/网格原语/谱求和/球格点/allocate_boxes/盒原语/性能时间维观测已计入）。"""
+def test_frozen_tool_surface_is_72_on_every_track(backend: str) -> None:
+    """``tools/list`` 逐字 72（三轨同形）：快路径只扩契约，不新增 tool 面（admmod/pwproj/feedback/网格原语/谱求和/球格点/allocate_boxes/盒原语/性能时间维观测已计入）。"""
     reason = _skip_reason(backend)
     if reason is not None:
         pytest.skip(reason)

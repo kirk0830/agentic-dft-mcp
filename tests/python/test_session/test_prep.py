@@ -200,6 +200,71 @@ def test_make_mp_kmesh_validates_cell_and_shift() -> None:
         make_mp_kmesh(np.zeros((3, 3)), MP_DIVISIONS)
 
 
+def test_make_mp_kmesh_symmetry_reduction_default_false_and_true_ir_k() -> None:
+    """D6：``symmetry_reduction`` 缺省 False 逐位保完整 MP 5 键；True 出 ir-k 9 键（消费 calc_ir_kpoints）。"""
+    pytest.importorskip("spglib")
+    from adm.scf.symmetry import calc_ir_kpoints as ir_k_points, calc_symmetry_ops
+
+    full, metadata = make_mp_kmesh(SI_CELL_BOHR, (3, 3, 3))
+    assert set(full) == {"kmesh", "nk", "k_fractional", "k_cart", "weights"}
+    assert metadata["diagnostics"]["symmetry_reduction"] is False
+    explicit_off, off_metadata = make_mp_kmesh(SI_CELL_BOHR, (3, 3, 3), symmetry_reduction=False)
+    assert off_metadata == metadata
+    reciprocal = 2.0 * np.pi * np.linalg.inv(SI_CELL_BOHR).T
+    kernel = enumerate_kpoints((3, 3, 3), reciprocal)
+    for key in ("k_fractional", "k_cart", "weights"):
+        assert np.array_equal(full[key], kernel[key]), key
+        assert np.array_equal(explicit_off[key], kernel[key]), key
+
+    ops = calc_symmetry_ops(SI_CELL_BOHR, SI_POSITIONS_BOHR, ["Si", "Si"])
+    ir, ir_metadata = make_mp_kmesh(
+        SI_CELL_BOHR, (3, 3, 3), symmetry_reduction=True, symmetry_ops=ops
+    )
+    expected = ir_k_points((3, 3, 3), reciprocal, ops)
+    assert set(ir) == {
+        "kmesh",
+        "nk",
+        "nk_full",
+        "k_fractional",
+        "k_cart",
+        "weights",
+        "orbit_sizes",
+        "mapping",
+        "n_ops_used",
+    }
+    assert ir["nk"] == 4 and ir["nk_full"] == 27
+    for key in ("k_fractional", "k_cart", "weights", "orbit_sizes", "mapping"):
+        assert np.array_equal(ir[key], expected[key]), key
+    assert float(np.sum(ir["weights"])) == pytest.approx(1.0, abs=1e-14)
+    _meta_keys(ir_metadata)
+    assert set(ir_metadata["format"]) == set(ir), "9 键逐键自描述（D9）"
+    diagnostics = ir_metadata["diagnostics"]
+    assert diagnostics["symmetry_reduction"] is True
+    assert diagnostics["nk"] == 4 and diagnostics["nk_full"] == 27
+    assert diagnostics["n_ops_used"] == int(expected["n_ops_used"])
+    assert diagnostics["reduction_factor"] == 6
+    assert "非逐位" in diagnostics["trajectory_note"]
+
+    # 分支闭合：True 缺 ops / False 给 ops / True 非零 shift 一律显式 ValueError（不静默忽略）。
+    with pytest.raises(ValueError):
+        make_mp_kmesh(SI_CELL_BOHR, (3, 3, 3), symmetry_reduction=True)
+    with pytest.raises(ValueError):
+        make_mp_kmesh(SI_CELL_BOHR, (3, 3, 3), symmetry_ops=ops)
+    with pytest.raises(ValueError):
+        make_mp_kmesh(
+            SI_CELL_BOHR,
+            (3, 3, 3),
+            shift=(1.0, 0.0, 0.0),
+            symmetry_reduction=True,
+            symmetry_ops=ops,
+        )
+    zero_shift, _ = make_mp_kmesh(
+        SI_CELL_BOHR, (3, 3, 3), shift=(0.0, 0.0, 0.0), symmetry_reduction=True, symmetry_ops=ops
+    )
+    for key in ("k_fractional", "k_cart", "weights", "mapping"):
+        assert np.array_equal(zero_shift[key], ir[key]), key
+
+
 def test_generate_gbas_k_matches_kernel_bitwise() -> None:
     kmesh, _ = make_mp_kmesh(SI_CELL_BOHR, MP_DIVISIONS)
     gbas, metadata = generate_gbas_k(SI_CELL_BOHR, SI_CUTOFF_HARTREE, kmesh["k_cart"])

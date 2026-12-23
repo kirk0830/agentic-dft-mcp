@@ -36,7 +36,7 @@ from adm.session import (
 )
 
 from ._metadata import INLINE_ELEMENT_LIMIT, hint_entries
-from ._values import prep_book, resolve_array
+from ._values import prep_book, resolve_array, resolve_kweights
 from ._wiring import (
     global_meta,
     status_block,
@@ -115,6 +115,7 @@ def calc_occupation(
 ) -> dict:
     """见 ``adm.session.calc_occupation``。"""
     session = session_of(session_id)
+    weights = resolve_kweights(kweights, session_id)
     spectra = None if evals_by_k is None else [
         np.asarray(values, dtype=np.float64).reshape(-1)
         for values in (
@@ -123,7 +124,7 @@ def calc_occupation(
     ]
     occupation, counts, fermi, entropy = reduce_calc_occupation(
         session,
-        np.asarray(resolve_array(kweights, session_id), dtype=np.float64).reshape(-1),
+        weights,
         float(n_electrons),
         float(sigma),
         spectra,
@@ -163,11 +164,12 @@ def accumulate_rho(
 ) -> dict:
     """见 ``adm.session.accumulate_rho``。"""
     session = session_of(session_id)
+    weights = resolve_kweights(kweights, session_id)
     accumulator = resolve_array(rho_grid, session_id)
     values = reduce_accumulate_rho(
         session,
         occupations_of(occupations_by_k),
-        np.asarray(resolve_array(kweights, session_id), dtype=np.float64).reshape(-1),
+        weights,
         None if accumulator is None else np.asarray(accumulator, dtype=np.float64),
     )
     reference = materialise(session_id, RHO_OUT, values)
@@ -203,6 +205,7 @@ def calc_energy(
 ) -> dict:
     """见 ``adm.session.calc_energy``。"""
     session = session_of(session_id)
+    weights = resolve_kweights(kweights, session_id)
     counts = None if number_of_bands is None else [int(value) for value in number_of_bands]
     val = resolve_array(rho_val_grid, session_id)
     core = resolve_array(rho_core_grid, session_id)
@@ -214,7 +217,7 @@ def calc_energy(
     terms = reduce_calc_energy(
         session,
         occupations_of(occupations_by_k),
-        np.asarray(resolve_array(kweights, session_id), dtype=np.float64).reshape(-1),
+        weights,
         float(ewald_energy),
         float(entropy),
         float(smearing_sigma),
