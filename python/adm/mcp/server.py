@@ -1,9 +1,9 @@
-"""MCP server 装配：把 72 个 tool 注册到一个 :class:`fastmcp.FastMCP`（ADR-0042 D1/D2）。
+"""MCP server 装配：把 73 个 tool 注册到一个 :class:`fastmcp.FastMCP`（ADR-0042 D1/D2）。
 
 产品形态（F-ORCH / ADR-0021）：**agent 一轮一轮亲自编排**，server 只暴露原语。故本文件**没有**
 SCF 流程：它只做三件事——建 server、按族注册 tool（描述取目标原语 docstring，单一来源）、跑 stdio。
 
-工具面渐进式披露（ADR-0057）：72 个 tool 分 8 组，注册时打 ``tags={组名}``；建 server 后全局
+工具面渐进式披露（ADR-0057）：73 个 tool 分 8 组，注册时打 ``tags={组名}``；建 server 后全局
 ``disable`` 非 ``core`` 组，故默认只暴露 12 个 core tool + 导航 tool ``select_tool_group``。
 agent 调 ``select_tool_group(groups=[...])`` 走 fastmcp per-session ``ctx.enable_components`` 解锁
 更多组（自动发 ``ToolListChangedNotification``）。
@@ -16,7 +16,7 @@ tool 分八族 + 两个折叠面（见 ``docs/design/mcp-metadata-schema.md`` §
 - setup 备料（无会话）：``read_upf`` / ``make_mp_kmesh`` / ``generate_gbas_k`` /
   ``estimate_nbands`` / ``calc_vnn`` / ``calc_symmetry_ops`` / ``calc_ir_kpoints``
 - 热点核：``eigensolve`` … ``calc_stress``
-- 非热点数值：``calc_occupation`` … ``set_positions_charges`` / ``symmetrize_rho_g``
+- 非热点数值：``calc_occupation`` … ``set_positions_charges`` / ``symmetrize_rho_g`` / ``symmetrize_forces``
 - 数据平面：``inspect_field`` / ``push_field``
 - 性能理智：``performance_report``（只读计量报告；ADR-0046 D5，wave-9/20d）
 - skill / 验证：``run_to_convergence`` / ``validate_forces_fd`` / ``validate_stress_fd``
@@ -364,7 +364,7 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
     "forces": (
         _tools_kernel.forces,
         Session.forces,
-        ("calc_stress", "validate_forces_fd"),
+        ("symmetrize_forces", "calc_stress", "validate_forces_fd"),
         "kernel",
     ),
     "calc_stress": (
@@ -447,7 +447,7 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
     "symmetrize_rho_g": (
         _tools_symmetry.symmetrize_rho_g,
         _tools_symmetry.symmetrize_channels,
-        ("push_field", "calc_vh_vloc_vxc", "inspect_field"),
+        ("calc_symmetry_ops", "push_field", "calc_vh_vloc_vxc", "inspect_field"),
         "scf",
     ),
     # ---- 数据平面（data 组） ----
@@ -517,7 +517,7 @@ _SPEC.update({**_tools_session.SPEC, **_tools_grid.SPEC, **_tools_box.SPEC, **_t
 #: tool 面清单（顺序即注册顺序；测试与文档都用它当"清单一致"的判据）。
 TOOL_NAMES: tuple[str, ...] = tuple(_SPEC)
 
-#: tool 数（72 = 69 个分 8 组的原语 tool + submit_feedback + select_stage + list_tools_paged，
+#: tool 数（73 = 70 个分 8 组的原语 tool + submit_feedback + select_stage + list_tools_paged，
 #: 后三枚无组、始终可见）。导航 tool ``select_tool_group`` 不在 _SPEC。
 TOOL_COUNT = len(TOOL_NAMES)
 
@@ -534,7 +534,7 @@ _HIDDEN_GROUPS: frozenset[str] = frozenset(set(_visibility.GROUPS) - {"core"})
 
 
 def register(mcp: Any) -> None:
-    """把 72 个 tool + 始终可见的导航 tool 挂到 ``mcp``（:class:`fastmcp.FastMCP`）。"""
+    """把 73 个 tool + 始终可见的导航 tool 挂到 ``mcp``（:class:`fastmcp.FastMCP`）。"""
     from fastmcp import Context
     from fastmcp.tools import Tool
 

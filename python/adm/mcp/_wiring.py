@@ -230,13 +230,15 @@ def occupations_of(reference: object) -> list[np.ndarray] | None:
 
 
 def symmetry_ops_of(reference: object, tool: str = "symmetrize_rho_g") -> dict:
-    """对称性操作入参 → ``{"rotations", "translations", (time_reversal)}``（只收敛类型）。
+    """对称性操作入参 → ``{"rotations", "translations", (time_reversal), (symprec)}``（只收敛类型）。
 
-    唯一实现（DRY）：``symmetrize_rho_g`` / ``calc_ir_kpoints`` / ``make_mp_kmesh`` 共用同一份
-    句柄解析与形状校验。``time_reversal`` 是容器的逐 op 数组（ADR-0018 增补 D2）：有就校验形状并
-    原样带下去（标量密度的群平均不用 Θ，但容器契约完整性不许丢键）；内联手搓
-    ``{rotations, translations}`` 仍可用于标量密度（Θ 对总密度恒等）；ir-k 折叠需要该键，缺失由
-    下游原语显式报错（不在这里补默认值）。
+    唯一实现（DRY）：``calc_symmetry_ops`` / ``symmetrize_rho_g`` / ``symmetrize_forces`` /
+    ``calc_ir_kpoints`` / ``make_mp_kmesh`` 共用同一份句柄解析与形状校验。``time_reversal`` 是
+    容器的逐 op 数组（ADR-0018 增补 D2）：有就校验形状并原样带下去（标量密度的群平均不用 Θ，但
+    容器契约完整性不许丢键）；内联手搓 ``{rotations, translations}`` 仍可用于标量密度（Θ 对总密度
+    恒等）；ir-k 折叠/磁化通道需要该键，缺失由下游原语显式报错（不在这里补默认值）。
+    ``symprec`` 是探测容差（有就原样带下去）：``symmetrize_forces`` 的 ``tol=None ⇒ 10·symprec``
+    依赖它；缺键时下游核按 1e-5 兜底。
     """
     if reference is None:
         raise RegistryError(
@@ -270,6 +272,8 @@ def symmetry_ops_of(reference: object, tool: str = "symmetrize_rho_g") -> dict:
                 f"time_reversal 须为 ({rotations.shape[0]},) 逐 op 数组，收到 {flags.shape}"
             )
         narrowed["time_reversal"] = flags.astype(bool)
+    if artifact.get("symprec") is not None:
+        narrowed["symprec"] = float(artifact["symprec"])
     return narrowed
 
 

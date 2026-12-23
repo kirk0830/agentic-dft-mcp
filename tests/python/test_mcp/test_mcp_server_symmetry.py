@@ -68,10 +68,15 @@ from adm.mcp._tools_symmetry import calc_symmetry_ops as symmetry_ops_tool  # no
 from adm.mcp._tools_symmetry import symmetrize_rho_g as symmetrize_tool  # noqa: E402
 from adm.mcp._values import resolve_array  # noqa: E402
 from adm.mcp.server import build_server  # noqa: E402
-from adm.scf import calc_symmetrized_rho_g, enumerate_planewaves, fft_g_to_grid  # noqa: E402
+from adm.scf import (  # noqa: E402
+    calc_symmetrized_magnetization_g,
+    calc_symmetrized_rho_g,
+    enumerate_planewaves,
+    fft_g_to_grid,
+)
 from adm.scf.input import prepare_input  # noqa: E402
 from adm.scf.driver._symmetry import _symmetrize_density  # noqa: E402  (oracle，只读参照)
-from adm.session import density_g_rows, density_g_triples, scatter_rows  # noqa: E402
+from adm.session import density_g_rows, density_g_triples, gather_rows, scatter_rows  # noqa: E402
 from fastmcp import Client  # noqa: E402
 from mcp_server_cases import (  # noqa: E402
     SCF_KWARGS,
@@ -437,8 +442,13 @@ def test_symmetrize_rho_g_matches_oracle_on_all_tracks(backend: str) -> None:
     )
 
 
-def test_multichannel_and_write_back_false_do_not_touch_resident() -> None:
-    """多通道与 ``write_back=False``：驻留 ``rho_g`` 逐位不变，只回 ``rho_g_sym`` 句柄。"""
+def test_nspin2_total_m_basis_write_back_and_m_handle() -> None:
+    """A (ρ_total, m) 对角基（SI-2/D4）：nspin=2 两通道逐 character；total 写驻留、m 回 caller-owned 槽。
+
+    旧口径「多通道结果只回 rho_g_sym 不写驻留」已被 A 基取代：channel 0 (total) 写回驻留 ``rho_g``
+    （经 density G 行序布局桥），channel 1 (m) 由 caller-owned 槽 ``rho_m_sym`` 句柄回传；
+    nspin=1 标量路（``test_symmetrize_rho_g_matches_oracle_on_all_tracks``）逐位不变。
+    """
     pws = enumerate_planewaves(SI_CELL_BOHR, SI_CUTOFF_HARTREE)
     grid_shape = tuple(int(value) for value in pws["grid_shape"])
     npt = int(pws["npt"])
@@ -446,10 +456,12 @@ def test_multichannel_and_write_back_false_do_not_touch_resident() -> None:
         1.0 + 1e-12
     )
     rng = np.random.default_rng(1927)
-    base = np.zeros(npt, dtype=np.complex128)
+    total = np.zeros(npt, dtype=np.complex128)
+    moment = np.zeros(npt, dtype=np.complex128)
     count = int(support.sum())
-    base[support] = rng.standard_normal(count) + 1j * rng.standard_normal(count)
-    two_channel = np.stack([base, 0.5 * base], axis=-1)
+    total[support] = rng.standard_normal(count) + 1j * rng.standard_normal(count)
+    moment[support] = rng.standard_normal(count) + 1j * rng.standard_normal(count)
+    two_channel = np.stack([total, moment], axis=-1)
 
     async def scenario() -> dict:
         async with Client(build_server()) as client:
@@ -467,31 +479,39 @@ def test_multichannel_and_write_back_false_do_not_touch_resident() -> None:
                     k_cart=SI_K_CART.tolist(),
                 )
                 await bridge.call("allocate_rho", session_id=session_id)
+                # 磁群 ops 由 SI-1 D3 种子磁矩入参给出（AFM [0.5, -0.5] → 227.130，θ 半对半）
                 ops_record = await bridge.call(
                     "calc_symmetry_ops",
                     cell=SI_CELL_BOHR.tolist(),
                     positions=SI_POSITIONS_BOHR.tolist(),
                     symbols=["Si", "Si"],
+                    magnetization=[0.5, -0.5],
                 )
                 ops = _ops_from_record(ops_record)
+                ops["time_reversal"] = np.asarray(ops_record["data"]["time_reversal"], dtype=bool)
+                ops_handle = str(ops_record["handles"]["artifact"])
                 session = default_registry().get(session_id)
                 before = np.asarray(session.rho_g(), dtype=np.complex128).copy()
                 multichannel = symmetrize_tool(
                     session_id=session_id,
-                    symmetry_ops=ops,
+                    symmetry_ops=ops_handle,
                     rho_g=two_channel,
                     write_back=True,
                 )
                 after_multichannel = np.asarray(session.rho_g(), dtype=np.complex128).copy()
-                # 槽名 ``rho_g_sym`` 同名覆盖：必须在下一次对称化（disabled）之前解析多通道结果。
+                # 槽名同名覆盖：必须在下一次对称化（disabled）之前解析多通道结果与 m 槽。
                 slot = np.asarray(
                     resolve_array(multichannel["handles"]["rho_g_sym"], session_id),
                     dtype=np.complex128,
                 )
+                moment_slot = np.asarray(
+                    resolve_array(multichannel["handles"]["rho_m_sym"], session_id),
+                    dtype=np.complex128,
+                )
                 disabled = symmetrize_tool(
                     session_id=session_id,
-                    symmetry_ops=ops,
-                    rho_g=base,
+                    symmetry_ops=ops_handle,
+                    rho_g=two_channel,
                     write_back=False,
                 )
                 after_disabled = np.asarray(session.rho_g(), dtype=np.complex128).copy()
@@ -503,6 +523,8 @@ def test_multichannel_and_write_back_false_do_not_touch_resident() -> None:
                     "after_multichannel": after_multichannel,
                     "after_disabled": after_disabled,
                     "slot": slot,
+                    "moment_slot": moment_slot,
+                    "resident_rows": np.asarray(density_g_rows(session), dtype=np.int64),
                     "npt": int(session.ngrid_x) * int(session.ngrid_y) * int(session.ngrid_z),
                 }
             finally:
@@ -514,28 +536,54 @@ def test_multichannel_and_write_back_false_do_not_touch_resident() -> None:
     assert "error" not in multichannel, multichannel.get("error")
     assert "error" not in disabled, disabled.get("error")
     assert measured["npt"] == npt
-    assert np.array_equal(measured["before"], measured["after_multichannel"]), (
-        "多通道结果不应写单槽驻留 rho_g"
-    )
-    assert np.array_equal(measured["before"], measured["after_disabled"]), (
-        "write_back=False 不应写驻留 rho_g"
-    )
-    assert str(multichannel["diagnostics"]["write_back"]).startswith("skipped: 多通道")
-    assert str(disabled["diagnostics"]["write_back"]) == "disabled by caller"
-    assert int(multichannel["diagnostics"]["channels"]) == 2
-    assert str(multichannel["diagnostics"]["source"]).startswith("caller-owned C-order")
+    diagnostics = multichannel["diagnostics"]
+    # A (ρ_total, m) 对角基：chars/total,m；total 写驻留、m 回 caller-owned 槽
+    assert int(diagnostics["channels"]) == 2
+    assert diagnostics["characters"] == ["total", "magnetization"]
+    assert "(ρ_total, m)" in str(diagnostics["basis"])
+    assert str(diagnostics["write_back"]).startswith("resident rho_g ← channel 0 (total)")
+    assert "rho_m_sym" in str(diagnostics["write_back"])
+    assert int(diagnostics["written_elements"]) == npt
+    assert diagnostics["grey_group"] is False
+    assert str(diagnostics["source"]).startswith("caller-owned C-order")
+    assert disabled["diagnostics"]["write_back"] == "disabled by caller"
 
+    # 逐通道 character：total == calc_symmetrized_rho_g（逐位）；m == calc_symmetrized_magnetization_g（逐位）
     slot = measured["slot"]
     assert slot.shape == (npt, 2)
     triples = np.asarray(pws["integer_triples"], dtype=np.int64)
-    for channel in range(2):
-        reference = calc_symmetrized_rho_g(
-            two_channel[:, channel], measured["ops"], triples, grid_shape
-        )
-        assert_close(slot[:, channel].real, reference.real, atol=ORACLE_TOL, rtol=ORACLE_RTOL,
-                     label=f"multichannel slot[{channel}] vs oracle real")
-        assert_close(slot[:, channel].imag, reference.imag, atol=ORACLE_TOL, rtol=ORACLE_RTOL,
-                     label=f"multichannel slot[{channel}] vs oracle imag")
+    reference_total = calc_symmetrized_rho_g(total, measured["ops"], triples, grid_shape)
+    reference_moment = calc_symmetrized_magnetization_g(
+        moment, measured["ops"], triples, grid_shape
+    )
+    assert np.array_equal(slot[:, 0], reference_total), "total 通道与 calc_symmetrized_rho_g 逐位不一致"
+    assert np.array_equal(slot[:, 1], reference_moment), (
+        "m 通道与 calc_symmetrized_magnetization_g 逐位不一致（磁群下 m 漏 (−1)^θ 是缺陷）"
+    )
+    assert np.array_equal(measured["moment_slot"], slot[:, 1])
+    # m 通道在磁群（θ 半对半）下被投影（非恒等），G=0 净磁矩被压到 0。
+    zero = int(np.flatnonzero(np.all(triples == 0, axis=1))[0])
+    assert abs(slot[zero, 1]) <= 1e-12 * np.abs(slot[:, 1]).max()
+
+    # 写回驻留 rho_g = total 通道经布局桥的逆；write_back=False 时驻留逐位不变
+    resident_bridge = gather_rows(slot[:, 0], measured["resident_rows"])
+    assert np.array_equal(measured["after_multichannel"], resident_bridge), (
+        "驻留 rho_g 写回值与 total 通道（布局桥往返）不一致"
+    )
+    assert not np.array_equal(measured["before"], measured["after_multichannel"]), (
+        "写回后驻留 rho_g 应被 total 通道更新"
+    )
+    assert np.array_equal(measured["after_multichannel"], measured["after_disabled"]), (
+        "write_back=False 不应写驻留 rho_g"
+    )
+    # metadata 自描述：A 基 + 逐通道 character + 灰群 m→0 + ir-k 非逐位口径
+    fmt = multichannel["format"]
+    assert "(ρ_total, m)" in fmt["basis"] and "非" in fmt["basis"]
+    assert "(−1)^θ" in fmt["characters"] and "灰群" in fmt["characters"]
+    assert "灰群" in fmt["grey_group_m_zero"] and "m_sym ≡ 0" in fmt["grey_group_m_zero"]
+    assert "非逐位" in fmt["trajectory_note"]
+    actions = [entry["action"] for entry in multichannel["affordances"]]
+    assert actions[0] == "calc_symmetry_ops"
 
 
 def test_calc_symmetry_ops_missing_spglib_returns_missing_dependency(monkeypatch) -> None:

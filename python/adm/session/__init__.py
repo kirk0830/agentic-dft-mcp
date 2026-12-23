@@ -53,7 +53,13 @@ from ._reduce import (
 )
 from ._reference import reference_scf
 from ._stress import allocate_stress, calc_stress, init_stress_staging, stress_terms
-from ._symmetry import density_g_triples, symmetrize_channels
+from ._symmetry import (
+    CHANNEL_CHARACTERS,
+    CHARACTER_MAGNETIZATION,
+    CHARACTER_TOTAL,
+    density_g_triples,
+    symmetrize_channels,
+)
 from ._staging import (
     calc_vh_vloc_vxc,
     fill_forces_staging,
@@ -69,6 +75,9 @@ from ._warmstart import WARM_START_RESIDUAL_NORM, init_wfc, solve_warm
 
 __all__ = [
     "AtomicRadialFlattenedMapping",
+    "CHANNEL_CHARACTERS",
+    "CHARACTER_MAGNETIZATION",
+    "CHARACTER_TOTAL",
     "Session",
     "ThreadsSession",
     "WARM_START_RESIDUAL_NORM",

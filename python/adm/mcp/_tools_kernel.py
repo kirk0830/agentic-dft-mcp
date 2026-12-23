@@ -136,7 +136,7 @@ _NEXT: dict[str, tuple[str, ...]] = {
     "potential_grid": ("solve_warm", "hpsi", "inspect_field"),
     "grid_to_g": ("calc_energy", "inspect_field"),
     "g_to_grid": ("calc_energy", "inspect_field"),
-    "forces": ("calc_stress", "validate_forces_fd", "session_status"),
+    "forces": ("symmetrize_forces", "calc_stress", "validate_forces_fd", "session_status"),
     "calc_stress": ("validate_stress_fd", "session_status"),
     "pwproj": ("inspect_field", "session_status"),
 }
@@ -394,7 +394,14 @@ def forces(
         symbol="F",
         units="Hartree/Bohr",
         values={"forces": np.asarray(values, dtype=np.float64)},
-        diagnostics=status_block(status, shape=list(np.asarray(values).shape)),
+        diagnostics=status_block(
+            status,
+            shape=list(np.asarray(values).shape),
+            force_projection_note=(
+                "ir-k 路力产出后 symmetrize_forces（力投影）必需——否则理想位假力"
+                "（k 求和协变性缺失）；kernel 不自动投影，agent 据 affordance 手动调度"
+            ),
+        ),
         actions=_NEXT["forces"],
     )
 

@@ -169,7 +169,10 @@ AFFORDANCES: dict[str, str] = {
     "check_rho_e_conv": "双判据收敛（drho < tol_drho 且 |ΔF| < tol_energy）",
     "mix_rho": "Pulay/线性混合出下一代密度（历史元素是引用，每代须用新数组）",
     # ---- 收敛后 ----
-    "forces": "解析 Hellmann-Feynman 力（AIMD/结构优化的驱动量；status 非 OK 不可信）",
+    "forces": (
+        "解析 Hellmann-Feynman 力（AIMD/结构优化的驱动量；status 非 OK 不可信；"
+        "ir-k 路力产出后须再调 symmetrize_forces——力投影必需，否则理想位假力；kernel 不自动投影）"
+    ),
     "calc_stress": "解析应力七分项（变胞优化/AIMD 的驱动量；与力共享驻留中间量）",
     "validate_forces_fd": "力 vs 全 SCF 能量导数中心差分比对（验证实现而非用于动力学）",
     "validate_stress_fd": "应力 vs 应变中心差分比对（验证实现而非用于变胞优化驱动）",
@@ -182,6 +185,11 @@ AFFORDANCES: dict[str, str] = {
     # ---- 备料（setup 之前的纯数据准备，无会话） ----
     "read_upf": "读赝势文件成赝势袋（径向表/投影子/NLCC/局域势；后续 setup 与填表的唯一来源）",
     "make_mp_kmesh": "由晶格与 k 网格尺寸枚举 MP k 点与权重（k_cart Bohr⁻¹）",
+    "calc_symmetry_ops": (
+        "空间群/磁群操作表探测的唯一入口（rotations/translations/逐 op time_reversal）；"
+        "nspin=2 磁群约化须在这里喂共线种子 magnetization（(natom,) μ_B）；"
+        "喂种子后的 ops 句柄喂 calc_ir_kpoints / symmetrize_rho_g / symmetrize_forces"
+    ),
     "calc_ir_kpoints": (
         "把完整 MP 网格按对称操作折叠成不可约 k（9 键 dict：kmesh/nk/nk_full/k_fractional/"
         "k_cart/weights/orbit_sizes/mapping/n_ops_used）；weights Σw=1 喂各装配原语的 kweights，"
@@ -190,7 +198,15 @@ AFFORDANCES: dict[str, str] = {
     "generate_gbas_k": "按截断枚举每个 k 的 G 球（平面波基；决定 nband 容量与内存预算）",
     "estimate_nbands": "按电子数与展宽策略定带数（含容量守卫；setup 前必算）",
     "calc_vnn": "离子-离子 Ewald 静电能（总能的一个加项；备料期算一次）",
-    "symmetrize_rho_g": "把倒空间价密度投回空间群对称子空间（群平均；修偶数网格破缺，可写回驻留）",
+    "symmetrize_rho_g": (
+        "统一密度对称化（A (ρ_total,m) 对角基、逐通道 Θ character：total +1 / m (−1)^θ；"
+        "灰群容器 ⇒ m→0；修偶数网格对称破缺，nspin=1 可写回驻留 rho_g，nspin=2 total 写驻留、"
+        "m 回 caller-owned 槽；ir-k 轨迹非逐位）"
+    ),
+    "symmetrize_forces": (
+        "力投影必需（ir-k 路力产出后不投影会留理想位假力）；F_a←(1/N)Σ_g M_g^T F_{g(a)}；"
+        "nspin=2 公式不变仅 op 集换磁群（θ 不进 (★★)）；手动 tool 调用，kernel 不自动投影"
+    ),
     "grid_to_g": "实空间 → 倒空间正 FFT（1/npt 归一；密度进 Hartree 前的必经一步）",
     "g_to_grid": "倒空间 → 实空间逆 FFT（×npt；建势/取密度网格值）",
     # ---- 通用网格原语（wave-21/W3；kernel 组） ----
