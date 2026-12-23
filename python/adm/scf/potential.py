@@ -431,7 +431,8 @@ def calc_vloc(g_cart, structure_factor, mesh_r, mesh_rab, local_radial, volume, 
         local_radial: (nmesh,) ``V_loc(r)``（**Hartree**，``read_upf`` 已换算）。
         volume: 晶胞体积（Bohr³）。
         z_valence: 赝势价电子数 ``Z``（Hartree 下 ``e² = 1``，即长程项 ``−Z/r`` 的系数；
-            ``read_upf(...)["header"]["z_valence"]``）。单物种假设下所有原子同一个 ``Z``。
+            ``read_upf(...)["header"]["z_valence"]``）。核单-κ 形：所有传入原子同一个 ``Z``；
+            多物种由驱动层逐物种调用累加（已交付，ADR-0033 决策3）。
 
     Returns
         (npt,) complex128 的 ``V_loc(G)``（``G = 0`` 分量有限，见上）。

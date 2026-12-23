@@ -74,7 +74,8 @@ void calc_rho_from_wfc(const CommunicationDomain& cd, const FftGridRankPartition
                        std::span<char> taken_scratch, std::span<std::size_t> locals_scratch,
                        std::span<std::size_t> count_scratch);
 
-// 原子赝密度叠加的**倒空间**价电子密度（单物种 SCF 初始猜测），对应 Python 参考
+// 原子赝密度叠加的**倒空间**价电子密度（SCF 初始猜测；核单-κ 形，多物种由驱动层逐物种求和，
+// MS-04 已交付），对应 Python 参考
 // `python/adm/scf/density.py::calc_rho_from_atomic`：
 //
 //   ρ(G) = radial_sum(G) · S(G) / Ω，radial_sum(G) = Σ_k rhoatom_k·grid_weights_k·j₀(G·r_k)
@@ -98,7 +99,8 @@ void calc_rho_from_atomic(std::span<const double> g_norm,
                           std::span<double> integrand, std::span<double> radial_sum,
                           std::span<std::complex<double>> rho_g);
 
-// NLCC 芯密度叠加的**倒空间**电荷密度 ρ_core(G)（单物种；只进 XC，不进 Hartree/电子数），
+// NLCC 芯密度叠加的**倒空间**电荷密度 ρ_core(G)（核单-κ 形，多物种由驱动层求和（MS-04 已交付）；
+// 只进 XC，不进 Hartree/电子数），
 // 对应 Python 参考 `python/adm/scf/density.py::calc_rho_from_core`。**6b 的薄包装**：
 //
 //   radial_density = 4π·r²·core_radial   （体密度 ρ_c → PP_RHOATOM 的 4πr²ρ 径向密度）

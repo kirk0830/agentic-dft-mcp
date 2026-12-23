@@ -25,7 +25,7 @@ namespace adm {
 //   unit_vectors      (ng, 3) 行主序单位方向 r̂（**G+k 方向**，由调用方按 safe_norm 归一化）
 //   harmonic          输出 (ng,) 实球谐值，caller-prealloc
 //
-// 零向量输入（G+k=0，取向无定义）：l≥1 → 0、l=0 → 各向同性常数（沿 kb.h:104-106 先例）。
+// 零向量输入（G+k=0，取向无定义）：l≥1 → 0、l=0 → 各向同性常数（既有 zero-vector 口径）。
 //
 // 内存/并行（ADR-0019/0033）：caller-prealloc、核内零堆分配、**无 comm 参数**（per-k 局部）。
 //

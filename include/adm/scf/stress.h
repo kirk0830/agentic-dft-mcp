@@ -317,9 +317,10 @@ void calc_vloc_derivative(std::span<const double> g_squared, std::span<const dou
 // 局域赝势应力项（report ②）：
 //   σ^loc_ij = −δ_ij·(E_loc/Ω) − 2·Σ_{G≠0} (dṽ/dG²)·Re[ρ*(G)·S(G)]·G_iG_j
 //
-// 单物种假设（所有原子同一 Z，同 calc_vloc）：Σ_it S_it(G) = 总单位权重结构因子 S(G)，
-// 故逐原子求和被 S(G) 携带（**不是**电荷权重结构因子）。G = 0 精确跳过（导数通量在 G=0 无定义，
-// 且 G_iG_j = 0 本无贡献）；其对角贡献已含在调用方给的 E_loc 标量里。
+// 核单-κ 形（一组径向表、所有传入原子同一 Z，同 calc_vloc）：Σ_it S_it(G) = 总单位权重结构
+// 因子 S(G)，故逐原子求和被 S(G) 携带（**不是**电荷权重结构因子）；多物种由驱动层逐物种调用
+// 累加（已交付，ADR-0033 决策3：核零改＋驱动层装配，对角项只加一次）。G = 0 精确跳过（导数
+// 通量在 G=0 无定义，且 G_iG_j = 0 本无贡献）；其对角贡献已含在调用方给的 E_loc 标量里。
 //
 // 参数（nmesh = grid_radius.size()，ng = g_cart.size()/3）：
 //   cd                 归约域（**池内**：ρ(G) 与 G 同池分布；6 分量 allreduce）。

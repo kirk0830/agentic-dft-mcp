@@ -16,6 +16,14 @@
 // `angular_momenta[p] == l` 的那些）。rank = natom·Σ_{l∈唯一值} channel_projectors_l·(2l+1)
 // （见 `kb_column_rank`；Si 的 number_of_proj = 2（s + p）→ 每原子 4 列，2 原子 rank = 8；
 // 真实 H 的 l = [0, 0, 1] → 每原子 5 列）。
+//
+// **多物种生产口径（无独立重载，ADR-0033 决策3/5）**：把**逐原子所属物种的投影子通道 l 表
+// 平铺**成一个一维 `angular_momenta`（按原子升序），`natom` 传 **1**；于是
+//   rank = Σ_a Σ_l channel_projectors_l(a)·(2l+1) = Σ_κ natom_κ·Σ_l(2l+1)_κ。
+// 单物种 `natom > 1` 的 `natom·Σ_l …` 是该口径 nspecies==1 的退化（逐位同秩）。多物种 KB
+// 列序为物种 κ 块升序、块内 l → m → 该物种原子 → 投影子；列序置换单一权威在 Python
+// `AtomicRadialFlattenedMapping.pwproj_column_indices()`（`_atomic_radial_mapping.py:34`，
+// 驻留侧消费见 cpu_calculation_context.h 的 `prepare_kb_from_pwproj`）。
 
 namespace adm {
 
@@ -29,6 +37,9 @@ namespace adm {
 // 写出缓冲（ONCV/多投影子赝势才暴露，Si 的 l 各异时该因子恒 1）。
 //
 // l 扫描与列走查同序（l 升序去重），故 `natom = 0` / 空 `angular_momenta` 退化为 0。
+// 多物种生产口径：调用方把逐原子所属物种的通道 l 表平铺、`natom` 传 1，秩即
+// Σ_a Σ_l channel_projectors_l(a)·(2l+1) = Σ_κ natom_κ·Σ_l(2l+1)_κ；单物种 `natom > 1`
+// 是 nspecies==1 退化（逐位同秩）。
 //
 // 参数：
 //   angular_momenta   (nproj,) 每个投影子的 l（**不是**去重后的 l 列表）

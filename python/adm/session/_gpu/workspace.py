@@ -172,20 +172,28 @@ class GpuWorkspace:
 
         耦合存储 = 逐物种 ``kb_c_block`` 块（25f-4 / 25e-2b，块列偏移 ``kb_c_block_offsets``；
         单一权威，全矩阵槽 25e-3b 已删）。``forces`` 已备料且物种列偏移与总秩一致 ⇒ 保持逐物种
-        划分；否则单块 ``(rank, rank)``；本入口一律清零重划（25f-4a：``prepare_kb`` 重入清零，
-        须重推耦合）。
+        划分；未备料 ``forces`` 时单块 ``(rank, rank)``；本入口一律清零重划（25f-4a：``prepare_kb``
+        重入清零，须重推耦合）。``forces`` 已备料而物种列偏移总秩 != ``rank``（物种划分不匹配）
+        ⇒ **显式抛 ``ValueError``**（MS-C1：与 C++ ``prepare_kb`` 失败时机一致，失败先于状态改动，
+        不静默退化为单块）。
         """
         cupy = self._cupy
         rank = kb_column_rank(angular_momenta, natom)
+        species = self._species_block_offsets()
+        if species and species[-1] != int(rank):
+            raise ValueError(
+                f"allocate_kb: 列秩 {int(rank)} 与 allocate_forces 的物种列偏移总秩 "
+                f"{species[-1]} 不一致（多物种平铺 angular_momenta 须与 allocate_forces 的"
+                " 逐物种通道表同源）"
+            )
         ng_per_k = self.layout.ng_per_k()
         self._per_index("kinetic", [(ng,) for ng in ng_per_k], cupy.float64)
         self._per_index("g_shifted", [(ng, 3) for ng in ng_per_k], cupy.float64)
         self._per_index("kb_p", [(ng, rank) for ng in ng_per_k], cupy.complex128)
         invalidate_kb_p_host(self)  # 新分配/复用 zero-fill 槽 ⇒ host 快照作废（版本键 +1）
         self.kb_rank = rank
-        species = self._species_block_offsets()
         single = (0, int(rank))
-        offsets = species if species and species[-1] == int(rank) else single
+        offsets = species if species else single
         self._layout_kb_c_blocks(offsets, preserve=False)
         self._ready["kb"] = True
 

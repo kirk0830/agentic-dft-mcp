@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 #include <initializer_list>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -261,7 +262,15 @@ void dispatch_prepare_kb(CpuCalculationContext& context, std::span<const FieldVa
             return;
         }
     }
-    context.prepare_kb(angular, static_cast<std::size_t>(natom));
+    // MS-C1：forces 已备料且物种列偏移总秩 != kb rank 时 C++ 显式抛 std::invalid_argument；
+    // 转可恢复 BAD_REQUEST（禁异常逃出 dispatch，否则服务端进程死亡）。全 rank 同输入同判定。
+    try {
+        context.prepare_kb(angular, static_cast<std::size_t>(natom));
+    } catch (const std::invalid_argument& error) {
+        answer_status(OP_PREPARE_KB, SERVER_STATUS_BAD_REQUEST, error.what(), reply_op,
+                      reply_payload);
+        return;
+    }
     answer_success(OP_PREPARE_KB, reply_op, reply_payload);
 }
 

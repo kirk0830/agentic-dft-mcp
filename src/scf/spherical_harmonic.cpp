@@ -77,7 +77,7 @@ void calc_spherical_harmonic(int angular_momentum, int magnetic,
         const double direction_x = unit_vectors[index * 3];
         const double direction_y = unit_vectors[index * 3 + 1];
         const double direction_z = unit_vectors[index * 3 + 2];
-        // 零向量（G+k=0）：取向无定义，l≥1 置零、l=0 取各向同性常数（kb.h:104-106 先例）。
+        // 零向量（G+k=0）：取向无定义，l≥1 置零、l=0 取各向同性常数（既有 zero-vector 口径）。
         if (!(direction_x * direction_x + direction_y * direction_y + direction_z * direction_z >
               0.0)) {
             harmonic[index] = angular_momentum == 0 ? norm : 0.0;

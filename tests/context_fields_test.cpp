@@ -1490,3 +1490,68 @@ TEST(ContextFields, KbCouplingBlockLifecycleOnReentry) {
         }
     }
 }
+
+// ============================================================================================
+// MS-C1（ADR-0033 增补 D2 残留清理）：prepare_kb 物种偏移不匹配显式抛错（失败时机提前）
+// ============================================================================================
+TEST(ContextFields, PrepareKbRejectsSpeciesRankMismatch) {
+    const std::vector<double> cubic = {8.0, 0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0, 8.0};
+    const std::vector<double> k_cart = {0.0, 0.0, 0.0};
+    adm::CpuCalculationContext scope;
+    scope.init(1);
+    scope.setup(cubic, 1.0, k_cart);
+    scope.prepare_eigensolve(1, 2);
+    // 物种 0：2 原子 l={0,1}（块秩 8）；物种 1：1 原子 l={0,0,1}（块秩 5）；总秩 13。
+    const std::vector<int> flat = {0, 1, 0, 1, 0, 0, 1};
+    scope.prepare_kb(flat, 1);
+    const std::vector<int> species0 = {0, 1};
+    const std::vector<int> species1 = {0, 0, 1};
+    const std::vector<std::span<const int>> angular = {species0, species1};
+    const std::vector<std::size_t> radial_sizes = {4U, 4U};
+    const std::vector<std::uint8_t> presence = {0U, 0U};
+    const std::vector<std::int32_t> labels = {0, 0, 1};
+    scope.prepare_forces(3, angular, radial_sizes, presence, labels, 4.0);
+    ASSERT_EQ(scope.kb_c_block_offsets().back(), 13U);
+
+    // 物种划分不匹配（rank 1 != 物种列偏移总秩 13）⇒ prepare_kb 当场抛 std::invalid_argument
+    // （旧实现静默退化为单块，错误延后到 push_kb_c_block 的 require_bounds 才炸）。
+    const std::vector<int> mismatch = {0};
+    EXPECT_THROW(scope.prepare_kb(mismatch, 1), std::invalid_argument);
+    // 失败路径不动已备料状态：kb_rank 与逐物种块布局保持原样，正确块 push 仍可接受。
+    EXPECT_EQ(scope.kb_rank(), 13U);
+    EXPECT_EQ(scope.kb_c_block_count(), 2U);
+    EXPECT_EQ(scope.kb_c_block_offsets()[1], 8U);
+    EXPECT_EQ(scope.kb_c_block_offsets()[2], 13U);
+    std::vector<double> block0(64U, 0.0);
+    EXPECT_NO_THROW(scope.push_kb_c_block(0, block0));
+
+    // 匹配秩重入（多物种平铺 natom=1）不报错且保持逐物种块划分、内容清零（25f-4a 契约不变）。
+    EXPECT_NO_THROW(scope.prepare_kb(flat, 1));
+    EXPECT_EQ(scope.kb_c_block_count(), 2U);
+    EXPECT_EQ(scope.kb_c_block_offsets()[2], 13U);
+    for (const double value : scope.kb_c_block(0)) {
+        EXPECT_EQ(value, 0.0);
+    }
+}
+
+// nspecies==1 逐位退化：单物种 natom=2 的 `natom·Σ_l …` 秩与物种偏移匹配，行为不变。
+TEST(ContextFields, PrepareKbSingleSpeciesDegenerateUnchanged) {
+    const std::vector<double> cubic = {8.0, 0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0, 8.0};
+    const std::vector<double> k_cart = {0.0, 0.0, 0.0};
+    adm::CpuCalculationContext scope;
+    scope.init(1);
+    scope.setup(cubic, 1.0, k_cart);
+    scope.prepare_eigensolve(1, 2);
+    const std::vector<int> angular_species = {0, 0, 1};
+    scope.prepare_kb(angular_species, 2);
+    ASSERT_EQ(scope.kb_rank(), 10U);
+    const std::vector<std::span<const int>> angular = {angular_species};
+    const std::vector<std::size_t> radial_sizes = {4U};
+    const std::vector<std::uint8_t> presence = {0U};
+    const std::vector<std::int32_t> labels = {0, 0};
+    scope.prepare_forces(2, angular, radial_sizes, presence, labels, 4.0);
+    EXPECT_NO_THROW(scope.prepare_kb(angular_species, 2));
+    EXPECT_EQ(scope.kb_rank(), 10U);
+    EXPECT_EQ(scope.kb_c_block_count(), 1U);
+    EXPECT_EQ(scope.kb_c_block_offsets()[1], 10U);
+}

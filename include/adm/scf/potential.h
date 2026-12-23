@@ -310,7 +310,8 @@ void calc_exc_vxc_gga(int nspin, std::span<const double> rho_slab,
 // （Hartree G=0 置零 + Ewald 背景项），**本内核不加任何发散项**；α_Z 有限（−Z/r 的 ∫r²V dr 与
 // +Z·r 精确对消）。
 //
-// 单物种假设：所有原子同一个价电子数 Z（多物种见 backlog BL-multispecies-kb）。
+// 核单-κ 形（一组径向表）：所有传入原子使用同一价电子数 Z；多物种由驱动层逐物种调用累加
+// （已交付，ADR-0033 决策3：核零改＋驱动层装配，无单/多物种物理分支）。
 //
 // 参数：
 //   g_squared        本 rank 球内 |G|² [ng] double（Bohr⁻²，calc_g_squared_kinetic 的输出）。

@@ -762,6 +762,18 @@ void CpuCalculationContext::layout_kb_c_blocks(std::span<const std::size_t> offs
 void CpuCalculationContext::prepare_kb(std::span<const int> angular_momenta, std::size_t natom) {
     assert(setup_done_ && "prepare_kb 须在 setup 之后");
     const std::size_t rank = kb_column_rank(angular_momenta, natom);
+    // 25f-4 / MS-C1：forces 已备料时物种列偏移总秩必须与本次 rank 一致；不一致是调用方配置
+    // 错误（多物种平铺 angular_momenta 与 prepare_forces 的逐物种通道表不同源），**显式抛错**
+    // 把失败提前到 prepare_kb（旧实现静默退化为单块，错误延后到 push_kb_c_block 才炸）。
+    // 校验先于任何状态改动 ⇒ 失败路径保留既有已备料状态。
+    if (forces_ready_ && species_column_offsets_.size() >= 2U &&
+        species_column_offsets_.back() != rank) {
+        throw std::invalid_argument(
+            "prepare_kb: 列秩 " + std::to_string(rank) +
+            " 与 prepare_forces 的物种列偏移总秩 " +
+            std::to_string(species_column_offsets_.back()) +
+            " 不一致（多物种平铺 angular_momenta 须与 prepare_forces 的逐物种通道表同源）");
+    }
     const std::size_t ng_w_max = wave_max();
     kinetic_.clear();
     kinetic_.reserve(nk_);
@@ -783,11 +795,11 @@ void CpuCalculationContext::prepare_kb(std::span<const int> angular_momenta, std
         kb_p_views_.emplace_back(kb_p_[ik].data(), kb_p_[ik].size());
     }
     // 25f-4（ADR-0055 D2）：耦合以逐物种块存储（单一权威；无 rank² 全矩阵驻留）。
-    // forces 已备料且物种列偏移与总秩一致 ⇒ 保持逐物种划分（重入不丢物种块）；否则单块 (rank,
-    // rank)。25f-4a：prepare_kb 重入**一律清零重划**（旧语义对齐：新 KB 分配须重推耦合）。
+    // forces 已备料且物种列偏移与总秩一致 ⇒ 保持逐物种划分（重入不丢物种块）；未备料 forces
+    // 时单块 (rank, rank)（不匹配已在函数入口显式拒绝）。25f-4a：prepare_kb 重入**一律清零
+    // 重划**（旧语义对齐：新 KB 分配须重推耦合）。
     const std::size_t single_offsets[2U] = {0U, rank};
-    if (forces_ready_ && species_column_offsets_.size() >= 2U &&
-        species_column_offsets_.back() == rank) {
+    if (forces_ready_ && species_column_offsets_.size() >= 2U) {
         layout_kb_c_blocks(species_column_offsets_, false);
     } else {
         layout_kb_c_blocks(single_offsets, false);

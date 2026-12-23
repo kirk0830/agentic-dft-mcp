@@ -357,7 +357,7 @@ def _fill_channel(
 ) -> int:
     """铺一个 (l,ζ) 通道的列：``m=−l..+l`` 外层、atom 内层（``pwproj.py:74-83`` device 化）。
 
-    返回下一个空列号。``G+k=0`` 且 ``l≥1`` 的列精确为 0（kb.h:104-106 先例）。
+    返回下一个空列号。``G+k=0`` 且 ``l≥1`` 的列精确为 0（既有 zero-vector 口径）。
     """
     prefactor = 4.0 * np.pi * (-1j) ** angular_momentum
     positive_norm = norms > 0.0

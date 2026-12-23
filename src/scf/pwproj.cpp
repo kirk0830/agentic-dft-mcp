@@ -112,7 +112,7 @@ void calc_pwproj(std::span<const double> radial_table, std::span<const int> angu
     const std::size_t column_count = pwproj_column_count(angular_momenta, atom_count);
 
     // |G+k| 与单位方向：零向量不归一化（方向留 (0,0,0)、不产生 0/0），
-    // 角向核按 l ≥ 1 把它置零、l = 0 取各向同性常数（kb.h:104-106 先例）。
+    // 角向核按 l ≥ 1 把它置零、l = 0 取各向同性常数（既有 zero-vector 口径）。
     for (std::size_t index = 0; index < ng; ++index) {
         const double vector_x = g_shifted[index * 3];
         const double vector_y = g_shifted[index * 3 + 1];
@@ -157,7 +157,7 @@ void calc_pwproj(std::span<const double> radial_table, std::span<const int> angu
                 // (ng, atom_count) 相位表省内存，也比按 atom 外层重算球谐便宜。
                 for (std::size_t index = 0; index < ng; ++index) {
                     std::complex<double> value{0.0, 0.0};
-                    // G+k = 0 且 l ≥ 1：取向无定义，列精确为 0（kb.h:104-106 先例）。
+                    // G+k = 0 且 l ≥ 1：取向无定义，列精确为 0（既有 zero-vector 口径）。
                     if (angular_momentum == 0 || g_norm[index] > 0.0) {
                         const double angle = g_shifted[index * 3] * position_x +
                                              g_shifted[index * 3 + 1] * position_y +

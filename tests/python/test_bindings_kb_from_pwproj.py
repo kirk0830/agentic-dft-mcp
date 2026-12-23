@@ -268,3 +268,29 @@ def test_prepare_rejects_invalid_columns():
     with pytest.raises(ValueError):
         narrow.prepare_kb_from_pwproj(np.asarray(case.columns, dtype=np.int64))
     assert not narrow.kb_from_pwproj_ready
+
+
+def test_prepare_kb_rejects_species_rank_mismatch_at_allocate_time():
+    """MS-C1 失败时机门：forces 已备料且物种偏移总秩 != kb rank ⇒ prepare_kb 当场 ValueError。
+
+    旧实现静默退化为单块，错误延后到 ``push_kb_c_block`` 才炸；新实现失败提前且不动状态。
+    """
+    silicon, hydrogen = read_pair()
+    case = Case([silicon, hydrogen], [0, 0, 1],
+                [[0.0, 0.0, 0.0], [2.7, 2.7, 2.7], [1.3, -0.7, 2.1]],
+                [[0.0, 0.0, 0.0]])
+    context = case.context
+    assert int(context.kb_rank) == 13
+    assert int(context.kb_c_block_count) == 2
+    with pytest.raises(ValueError, match="不一致"):
+        context.prepare_kb(np.array([0], dtype=np.int32), 1)
+    # 失败路径不动既有状态：kb_rank / 逐物种块布局保持原样。
+    assert int(context.kb_rank) == 13
+    assert int(context.kb_c_block_count) == 2
+    assert np.asarray(context.kb_c_block(0)).shape == (8, 8)
+    assert np.asarray(context.kb_c_block(1)).shape == (5, 5)
+    # 匹配秩重入（多物种平铺 natom=1）不报错且保持逐物种块划分（内容清零）。
+    context.prepare_kb(np.array([0, 1, 0, 1, 0, 0, 1], dtype=np.int32), 1)
+    assert int(context.kb_c_block_count) == 2
+    assert np.asarray(context.kb_c_block(0)).shape == (8, 8)
+    assert np.asarray(context.kb_c_block(1)).shape == (5, 5)

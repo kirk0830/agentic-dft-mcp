@@ -238,7 +238,7 @@ inline constexpr std::uint16_t FIELD_CHARGES = 0x0014u;
 //: grid_radius/grid_weights；径向表统一走 pwproj F 组）。
 inline constexpr std::uint16_t FIELD_VLOC_FORM_FACTOR = 0x0019u;
 inline constexpr std::uint16_t FIELD_CORE_FORM_FACTOR = 0x001Au;
-// ---- 应力 staging（16c-4c；T3c-4b 的 12 张表，单物种 ⇒ 全部无索引槽）----------------
+// ---- 应力 staging（16c-4c；T3c-4b 的 12 张表：基础场无索引槽；18d 逐物种索引槽见下）----
 //: 球内 G（`3·ng_density`，密度行序展平：每行 3 个分量）。
 inline constexpr std::uint16_t FIELD_STRESS_G_CART = 0x001Bu;
 inline constexpr std::uint16_t FIELD_STRESS_G_SQUARED = 0x001Cu;

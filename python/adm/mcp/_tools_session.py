@@ -209,7 +209,15 @@ def allocate_eigensolve(session_id: str, nband: int, expansion_factor: int) -> d
 
 @wired
 def allocate_kb(session_id: str, angular_momenta: Any = None, natom: int = 1) -> dict:
-    """见 ``adm.session.Session.allocate_kb``。"""
+    """分配 KB 组（纯内存，无数值）：``kb_rank = natom · Σ_l channel_l·(2l+1)``。
+
+    多物种生产口径：``angular_momenta`` 传**逐原子所属物种的通道 l 表平铺**（按原子升序）且
+    ``natom=1``（缺省即 1），秩 = ``Σ_a Σ_l channel_projectors_l(a)·(2l+1)`` =
+    ``Σ_κ natom_κ·Σ_l(2l+1)_κ``；单物种传 ``natom>1`` 是 nspecies==1 退化（逐位同秩）。
+    若 ``allocate_forces`` 已备料，本次秩须等于物种列偏移总秩，否则抛 ``ValueError``
+    （失败提前在 ``allocate_kb``，不静默退化为单块）。语义见
+    ``adm.session.Session.allocate_kb``。
+    """
     session = default_registry().get(session_id)
     values = np.asarray(resolve_array(angular_momenta, session_id), dtype=np.int32).reshape(-1)
     session.allocate_kb(values, int(natom))

@@ -120,7 +120,13 @@ public:
 
     // 备料 B 组（per-k cache 存储 + applier scratch）：rank 由 kb_column_rank 纯计数得出。
     // **只 own 存储**：kinetic/g_shifted/kb_p/耦合块的内容由非热点原语填（T3a 边界）。
-    // KB 耦合块初始按单块 (rank, rank) 分配；prepare_forces 后按物种重划（见下）。
+    // **多物种生产口径（无独立重载，ADR-0033 决策3/5）**：逐原子所属物种的通道 l 表平铺成
+    // 一维 `angular_momenta`（按原子升序）、`natom` 传 1，秩 = Σ_a Σ_l channel_projectors_l(a)·
+    // (2l+1) = Σ_κ natom_κ·Σ_l(2l+1)_κ；单物种 `natom > 1` 是 nspecies==1 退化（逐位）。列序
+    // 置换单一权威在 Python `AtomicRadialFlattenedMapping`（见本头 `prepare_kb_from_pwproj`）。
+    // KB 耦合块初始按单块 (rank, rank) 分配；prepare_forces 后按物种重划（见下）。若 forces 已
+    // 备料且物种列偏移总秩 != rank（物种划分不匹配），**抛 std::invalid_argument**（失败提前在
+    // prepare_kb，不静默退化为单块；失败路径不改动已备料状态）。
     // **重入仍清零重划**（旧语义对齐：新 KB 分配 = 新赝势上下文，须重推耦合；内容不保留）。
     void prepare_kb(std::span<const int> angular_momenta, std::size_t natom);
 
@@ -206,7 +212,8 @@ public:
     // **25f-4 / 25f-4a**：本方法按物种列偏移把 KB 耦合块划分为逐物种 D_κ 块。重入时若物种列
     // 偏移与当前块布局**逐值相同**（显式比较）⇒ 保留块内容（恢复旧 kb_c_ 生命周期语义；耦合
     // 只依赖物种/列布局）；偏移变更 ⇒ 清零重划（须重新 push）。`prepare_kb` 重入若 forces 已备料
-    // 且物种列偏移总秩一致，则保留逐物种划分（内容仍清零）。
+    // 且物种列偏移总秩一致，则保留逐物种划分（内容仍清零）；总秩不一致则 `prepare_kb` 抛
+    // std::invalid_argument（失败提前，不静默退化）。
     void prepare_forces(std::size_t natom,
                         std::span<const std::span<const int>> angular_momenta_by_species,
                         std::span<const std::size_t> radial_sizes,

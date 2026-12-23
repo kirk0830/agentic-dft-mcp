@@ -440,7 +440,7 @@ TEST(ContextPwproj, WrapperMatchesGoldenAllCases) {
 }
 
 // =================================================================================
-// ② G+k = 0 行：l ≥ 1 列精确 0、l = 0 列有限（沿 kb.h:104-106 先例）
+// ② G+k = 0 行：l ≥ 1 列精确 0、l = 0 列有限（既有 zero-vector 口径）
 // =================================================================================
 TEST(ContextPwproj, ZeroVectorRowsKeepOnlyLZero) {
     std::vector<GoldenCase> cases;

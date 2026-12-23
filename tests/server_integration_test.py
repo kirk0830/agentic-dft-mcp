@@ -292,6 +292,33 @@ def test_second_init_recover(server_serial) -> None:
     assert wait_exit(process, log) == 0
 
 
+def test_prepare_kb_species_rank_mismatch_rejected(server_serial) -> None:
+    """MS-C1（三轨一致）：forces 已备料且物种列偏移总秩 != kb rank ⇒ PREPARE_KB 可恢复拒绝。
+
+    server dispatch 把 C++ ``std::invalid_argument`` 转 ``BAD_REQUEST``（不静默退化单块、不
+    让异常逃出 dispatch 杀死 server）；连接与 context 仍存活。
+    """
+    process, socket_path, log = server_serial
+    with closing(connect(socket_path)) as client:
+        hello(client, expect_nrank=1)
+        expect_lifecycle(client, rpc.ops.OP_INIT, [1])
+        expect_lifecycle(client, rpc.ops.OP_SETUP, [LATTICE, CUTOFF, K_CART])
+        expect_lifecycle(client, rpc.ops.OP_PREPARE_EIGENSOLVE, [NBAND, EXPANSION])
+        expect_lifecycle(client, rpc.ops.OP_PREPARE_KB, [ANGULAR, NATOM])
+        expect_lifecycle(client, rpc.ops.OP_PREPARE_FORCES, prepare_forces_fields())
+        message = expect_lifecycle(
+            client,
+            rpc.ops.OP_PREPARE_KB,
+            [np.array([0], dtype=np.int32), 1],
+            status=STATUS_BAD_REQUEST,
+        )
+        assert "不一致" in message, message
+        ping(client, token=3)  # 语义拒绝可恢复：连接与 server 存活
+        expect_lifecycle(client, rpc.ops.OP_PREPARE_KB, [ANGULAR, NATOM])
+        shutdown(client)
+    assert wait_exit(process, log) == 0, "SHUTDOWN 后应干净退出 0"
+
+
 def test_prepare_before_setup(server_serial) -> None:
     """未 SETUP 就 PREPARE_* → status≠0（不触发 context 的 debug 断言）。"""
     process, socket_path, log = server_serial
