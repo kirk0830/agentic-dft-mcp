@@ -7,7 +7,8 @@
   （``_staging`` / ``_reduce`` / ``_warmstart`` / ``_reference``）以 numpy 运算消费视图，故访问器
   每次 ``cupy.asnumpy`` 交出一份**新副本**。线程/MPI 轨的「先取视图、后由核写入、再读同一视图」
   别名语义由 :meth:`GpuSession._remember` / :meth:`GpuSession._refresh` 就地刷新复现（见
-  ``session`` 模块 docstring）。
+  ``session`` 模块 docstring）。唯一例外是静态场 ``kb_p``：host 快照缓存在 workspace 的显式
+  驻留槽（版本键失效，ADR-0080 A1），每次仍交出新副本（调用方可改，不污染缓存）。
 - **写入 = 显式下发**：``push_X`` 把调用方的 numpy 写进 device 槽（``slot[...] = values``），
   返回调用方数组（threads 轨返回视图本身的等价物；``_staging`` 不看返回值）。
 
@@ -19,19 +20,27 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import numpy as np
+
 from .._potential_group import note_potential_write
 from .._psinkr import bump_wfc_version
 from .._vloc_lr import record_vloc_g_write
+from .kb_cache import kb_p_host_slot, store_kb_p_host
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
+    from .workspace import GpuWorkspace
+
 
 class ViewAccessors:
-    """视图访问器 mixin（每次新取 numpy 快照，无场数据缓存）。"""
+    """视图访问器 mixin（每次新取 numpy 快照；仅静态场 ``kb_p`` 走 workspace 显式缓存）。"""
 
     if TYPE_CHECKING:  # 运行期由 GpuSession 提供（mixin 只声明依赖，不复制实现）
+        def _open_workspace(self) -> GpuWorkspace: ...
+        def _check_ik(self, ik: int, what: str) -> int: ...
         def _snapshot(self, name: str, index: int | None = None) -> NDArray: ...
+        def _remember(self, name: str, index: int | None, array: NDArray) -> None: ...
 
     def wfc(self, ik: int) -> NDArray:
         return self._snapshot("wfc", ik)
@@ -52,7 +61,22 @@ class ViewAccessors:
         return self._snapshot("g_shifted", ik)
 
     def kb_p(self, ik: int) -> NDArray:
-        return self._snapshot("kb_p", ik)
+        """驻留 ``kb_p(ik)`` 的 host 快照（几何/备料静态：跨代缓存，ADR-0080 A1）。
+
+        ``kb_p`` 只随几何/重 setup/clean/重备料（kb_p 设备写入）变；首个读者做一次 D2H 存进
+        workspace 的显式 host 快照槽（版本键失效），之后每次返回**该槽的独立副本**（调用方可改，
+        不污染缓存；写回入口仍是 ``pwproj(ik)``/重备料原语）。返回值照旧登记存活表（别名刷新语义）。
+        """
+        workspace = self._open_workspace()
+        key = self._check_ik(ik, "kb_p")
+        cached = kb_p_host_slot(workspace, key)
+        if cached is None:
+            cached = workspace.cupy.asnumpy(workspace.array("kb_p", key))
+            cached.setflags(write=False)
+            store_kb_p_host(workspace, key, cached)
+        values = np.array(cached, copy=True)
+        self._remember("kb_p", key, values)
+        return values
 
     def kb_c_block(self, kappa: int = 0) -> NDArray:
         """物种 ``kappa`` 的 KB 耦合块 ``D_κ``（只读副本 ``(rank_κ, rank_κ)``；25f-4 块契约）。"""

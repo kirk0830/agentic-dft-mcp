@@ -63,16 +63,18 @@ def _calc_guarded_residual(
 ) -> tuple[object, NDArray[np.float64], float]:
     """一次 RR 并返回 ``(status, evals, 预条件后逐带残差最小值)``（暖启动判据量）。
 
-    ``hpsi`` 先填 ``hpsi_apply(ik)``（result 传 ``None`` ⇒ 驻留默认视图，M2c HPSI 的 None 哨兵）；
-    旋转 ``psi_rot = vccᵀψ`` / ``hpsi_rot = vccᵀHψ`` 只用
+    ``hpsi`` 的 ``psi``/``result`` 都传 ``None`` ⇒ 直接消费驻留 ``wfc(ik)`` 并写驻留
+    ``hpsi_apply(ik)``（三轨同一 None 哨兵语义，M2c HPSI），**不**把 host 快照再传回设备
+    （ADR-0080 A2：删 guard 的 ψ D2H→H2D 往返）；``applied`` 在 ``hpsi`` 之后取（无存活旧副本
+    ⇒ 不触发别名刷新式二次 D2H）。旋转 ``psi_rot = vccᵀψ`` / ``hpsi_rot = vccᵀHψ`` 只用
     ``nband×ng`` 与 ``nband²`` 收缩。残差取 ``‖(H − ε)·ψ_Ritz‖ / P`` 的逐带最小值——与
     Davidson 秩亏护栏的比较口径一致（见 :data:`WARM_START_RESIDUAL_NORM`）。
     """
     coefficients = session.wfc(ik)
     if not np.any(coefficients):
         raise ValueError(_EMPTY_WARM_START_MESSAGE)
+    session.hpsi(ik, None, None)
     applied = session.hpsi_apply(ik)
-    session.hpsi(ik, coefficients, None)
     status, evals, _evals_all, evecs_all = session.rayleigh_ritz(ik, int(nband))
     psi_rotated = evecs_all.T @ coefficients
     hpsi_rotated = evecs_all.T @ applied

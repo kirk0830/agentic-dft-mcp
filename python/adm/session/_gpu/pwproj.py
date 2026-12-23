@@ -32,6 +32,7 @@ import numpy as np
 from adm.scf import pwproj_gpu
 
 from .._pwproj import clear_mapping, pwproj_p_covered_columns, session_mapping
+from .kb_cache import invalidate_kb_p_host
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -99,6 +100,7 @@ def _write_kb_projection(
             f"device P 形状 {tuple(projection.shape)} 与 kb_p({key}) 槽 {tuple(target.shape)} 不符"
         )
     target[...] = projection
+    invalidate_kb_p_host(workspace)  # kb_p 内容已变 ⇒ host 快照缓存作废（版本键 +1，ADR-0080 A1）
     owner._refresh("kb_p", key)
 
 

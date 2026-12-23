@@ -346,12 +346,16 @@ class GpuSession(
         """访问器：device → 新 numpy 副本，并登记（供后续 ``_refresh`` 复现别名可见性）。"""
         workspace = self._open_workspace()
         values = workspace.cupy.asnumpy(workspace.array(name, index))
+        self._remember(name, index, values)
+        return values
+
+    def _remember(self, name: str, index: int | None, array: NDArray) -> None:
+        """登记手交出去的快照（weakref：调用方丢引用即自然摘除，不持内存；同 MPI 轨口径）。"""
         key = (name, -1 if index is None else int(index))
         refs = [ref for ref in self._live.get(key, []) if ref() is not None]
-        if not any(ref() is values for ref in refs):
-            refs.append(weakref.ref(values))
+        if not any(ref() is array for ref in refs):
+            refs.append(weakref.ref(array))
         self._live[key] = refs
-        return values
 
     def _store(self, name: str, index: int | None, values: NDArray) -> NDArray:
         """``push_X``：调用方 numpy → 驻留 device 槽（形状须与驻留槽逐维相同）。"""

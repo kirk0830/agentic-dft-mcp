@@ -181,6 +181,8 @@ class HotOps:
 
         Ritz 矢量写 ``wfc_back(ik)``、旋转后的 ``Hψ`` 写 ``hpsi_rotated(ik)``（threads 轨同一
         槽位）；``evals_all`` 与 ``evals`` 同为 ``nband``（serial 的 ``nstart == nband``）。
+        ``evals`` 只做**一次** device→host 传输，两返回值由该 host 副本复制（同值契约不变；
+        ADR-0080 A3 去重）。
         """
         workspace = self._open_workspace()
         cupy = workspace.cupy
@@ -197,10 +199,11 @@ class HotOps:
         workspace.array("hpsi_rotated", key)[...] = hpsi_rotated
         self._refresh("wfc_back", key)
         self._refresh("hpsi_rotated", key)
+        evals_host = cupy.asnumpy(evals)
         return (
             self._status("RayleighRitzStatus", "OK"),
-            cupy.asnumpy(evals),
-            cupy.asnumpy(evals),
+            evals_host,
+            evals_host.copy(),
             cupy.asnumpy(vcc),
         )
 
