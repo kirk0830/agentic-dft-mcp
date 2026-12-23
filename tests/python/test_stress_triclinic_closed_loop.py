@@ -36,7 +36,7 @@ PP_PATH = DATA_DIR / "Si.pz-n-nc.UPF"
 #: 与 ``test_stress_analytic.py`` 同档的 FD 口径（容差 1e-3 是 ADR-0042 D7 的裁决，不放宽）。
 STRAIN_STEP = 1e-3
 LOOP_TOL = 1e-3
-TIGHT_SCF = {"max_iter": 300, "tol_drho": 1e-11, "tol_energy": 1e-11}
+TIGHT_SCF = {"max_iter": 300, "tol_drho": 1e-11, "tol_energy": 1e-11, "use_symmetry": False}
 #: 解析应力对称归零判据的相对项（house norm ``atol + SYMMETRY_RTOL·|ref|``，卡 B ``assert_close``
 #: 同形；复用卡 B ``GOLDEN_RTOL = 1e-10`` 同值，禁重复校准；与 rank 无关，不接 MPI 分档）。
 #: A1.7② 实测定档：本机 abk-py 实测对称破缺 ``~1e-18``（模块 docstring 记录）、剪切非对角 O(4e-5) ⇒

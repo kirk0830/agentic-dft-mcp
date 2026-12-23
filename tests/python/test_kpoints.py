@@ -56,8 +56,12 @@ SI_LATTICE_ANGSTROM = 5.43
 #: 与既有 Γ-only 测试同一截断（Hartree）：k 点后仍秒级，且足以让 SCF 自洽。
 SI_CUTOFF_HARTREE = 8.0
 #: Γ-only 收敛态参考值（wave-2/12 记录、wave-2/14 复现）：σ = 0，NLCC 开，8 Ha。
-SI_GAMMA_ENERGY_SIGMA0 = -9.052818928087023
-SI_GAMMA_EVALS_SIGMA0 = (-0.19271994811994145, 0.25890240858825325, 0.25890240858825775)
+#: wave-26 S1 默认翻转（``use_symmetry=True``）重钉：Γ-only 也做每步密度对称化 + 力投影，轨迹
+#: 改变量级 2.6e-8 Ha（容差内物理等价）。旧全网格值保留作显式 ``use_symmetry=False`` 对照腿。
+SI_GAMMA_ENERGY_SIGMA0 = -9.052818953667687
+SI_GAMMA_EVALS_SIGMA0 = (-0.19271994547871554, 0.2589023955627061, 0.2589023955627076)
+SI_GAMMA_ENERGY_SIGMA0_FULL_GRID = -9.052818928087023
+SI_GAMMA_EVALS_SIGMA0_FULL_GRID = (-0.19271994811994145, 0.25890240858825325, 0.25890240858825775)
 
 #: 1 Ha/Bohr³ → GPa（体积模量的单位换算）。
 HA_BOHR3_TO_GPA = 27.211386245988 / 0.529177210903**3 * 1.602176634e-19 / 1e-10**3 / 1e9
@@ -352,8 +356,12 @@ def si_gamma_scf():
 
 
 def test_run_gamma_only_path_is_unchanged(si_gamma_scf):
-    """``kmesh=[1,1,1]``：单 Γ 点、权重 1、``evals``/``occupation`` 仍是**一维数组**，
-    且收敛数值与引入 k 循环前（wave-2/12/13 记录）逐位一致。"""
+    """``kmesh=[1,1,1]``：单 Γ 点、权重 1、``evals``/``occupation`` 仍是**一维数组**。
+
+    默认（``use_symmetry=True``，wave-26 S1 翻转）Γ-only 也走密度对称化 + 力投影，收敛值已重钉
+    （ΔE≈2.6e-8 Ha 相对旧全网格，容差内物理等价）；另显式跑 ``use_symmetry=False`` 对照腿钉住
+    旧全网格基线（k 循环在 k = 0、w = 1 时代的代数恒等）。
+    """
     result = si_gamma_scf
     kpoints = result["kpoints"]
     assert kpoints["nk"] == 1
@@ -364,18 +372,29 @@ def test_run_gamma_only_path_is_unchanged(si_gamma_scf):
     assert np.ndim(result["occupation"]) == 1
     assert result["evals"].size == result["pws"]["ng"]
 
-    # Γ-only 基线（k 循环在 k = 0、w = 1 时代数恒等，故数值逐位不变）
+    # 默认 ir-k Γ-only 基线（S1 重钉）
     assert result["converged"] is True
     assert result["energy"] == pytest.approx(SI_GAMMA_ENERGY_SIGMA0, rel=0.0, abs=1e-9)
     assert np.allclose(result["evals"][:3], SI_GAMMA_EVALS_SIGMA0, rtol=0.0, atol=1e-9)
     assert result["charge"] == pytest.approx(8.0, rel=1e-10)
     assert result["occupation"].tolist() == [2.0, 2.0, 2.0, 2.0]
 
+    # 显式全网格对照腿：旧波-2/12 基线（不含任何对称化）
+    full = run(si_input(), max_iter=200, tol_drho=1e-8, tol_energy=1e-8,
+               eigensolver=EigensolverStrategy.DENSE, use_symmetry=False)
+    assert full["converged"] is True
+    assert full["energy"] == pytest.approx(SI_GAMMA_ENERGY_SIGMA0_FULL_GRID, rel=0.0, abs=1e-9)
+    assert np.allclose(full["evals"][:3], SI_GAMMA_EVALS_SIGMA0_FULL_GRID, rtol=0.0, atol=1e-9)
+    assert np.ndim(full["evals"]) == 1
+
 
 @pytest.mark.slow
 def test_run_kmesh_2x2x2_charge_identity_and_shapes():
     """2×2×2（8 k）σ = 0：电荷 8.000000、能量恒等式、per-k 占据与全局电荷守恒。"""
-    result = run(si_input(kmesh=(2, 2, 2)), max_iter=200, tol_drho=1e-8, tol_energy=1e-8)
+    result = run(
+        si_input(kmesh=(2, 2, 2)), max_iter=200, tol_drho=1e-8, tol_energy=1e-8,
+        use_symmetry=False,
+    )
     kpoints = result["kpoints"]
     terms = result["energy_terms"]
 
@@ -458,6 +477,7 @@ def test_run_kloop_calls_injection_points_per_k():
         calc_kb=spy_kb,
         calc_rho=spy_rho,
         calc_occ_fermi_entropy=spy_occ,
+        use_symmetry=False,
     )
     assert calls["kb"] == 8  # KB 逐 k 一次（循环外，几何静态）
     assert calls["rho"] == 8  # 密度逐 k 累加
@@ -550,12 +570,16 @@ def test_run_k_parallel_matches_serial_2x2x2():
     顺序不变，串行的势矩阵装配、占据（全局 μ）、混合仍在父进程。残差只剩 BLAS 线程数带来的
     浮点 ULP（见 ``_assert_results_close``）。
     """
-    serial = run(si_input(kmesh=(2, 2, 2)), max_iter=200, tol_drho=1e-8, tol_energy=1e-8)
+    serial = run(
+        si_input(kmesh=(2, 2, 2)), max_iter=200, tol_drho=1e-8, tol_energy=1e-8,
+        use_symmetry=False,
+    )
     parallel = run(
         si_input(kmesh=(2, 2, 2)),
         max_iter=200,
         tol_drho=1e-8,
         tol_energy=1e-8,
+        use_symmetry=False,
         n_workers=2,
     )
     assert serial["converged"] is True and parallel["converged"] is True
@@ -640,6 +664,7 @@ def si_kpoint_eos():
             max_iter=200,
             tol_drho=1e-8,
             tol_energy=1e-8,
+            use_symmetry=False,
         )
         points.append((lattice, result["energy"]))
         results.append(result)
@@ -690,9 +715,13 @@ def test_si_kmesh_4x4x4_is_converged_with_2x2x2(si_kpoint_eos):
     能量收敛（64 k 的单次 SCF 约 7 秒，全扫描不进常规测试）。
     """
     reference_energy = run(
-        si_input(kmesh=(2, 2, 2)), max_iter=200, tol_drho=1e-8, tol_energy=1e-8
+        si_input(kmesh=(2, 2, 2)), max_iter=200, tol_drho=1e-8, tol_energy=1e-8,
+        use_symmetry=False,
     )["energy"]
-    dense = run(si_input(kmesh=(4, 4, 4)), max_iter=200, tol_drho=1e-8, tol_energy=1e-8)
+    dense = run(
+        si_input(kmesh=(4, 4, 4)), max_iter=200, tol_drho=1e-8, tol_energy=1e-8,
+        use_symmetry=False,
+    )
 
     assert dense["kpoints"]["nk"] == 64
     assert dense["converged"] is True
@@ -713,7 +742,10 @@ def test_gamma_only_eos_is_underbound_for_contrast():
     """
     points = []
     for lattice in (5.15, 5.30, 5.45, 5.60):
-        result = run(si_input(lattice=lattice), max_iter=200, tol_drho=1e-8, tol_energy=1e-8)
+        result = run(
+            si_input(lattice=lattice), max_iter=200, tol_drho=1e-8, tol_energy=1e-8,
+            use_symmetry=False,
+        )
         assert result["converged"] is True
         points.append((lattice, result["energy"]))
 

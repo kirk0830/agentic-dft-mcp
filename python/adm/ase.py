@@ -77,9 +77,12 @@ class Calculator(AseCalculator):
         pp_path: 赝势 UPF 路径，多态（ADR-0033 决策1）：``str`` ⇒ 单物种，
             ``list[str]`` / ``{symbol: path}`` ⇒ 多物种；原样透传，不做 ``str`` 强转。
         xc: 泛函名，参考流程只支持 ``"lda_pz"``。
-        kmesh: 完整 Monkhorst-Pack 网格尺寸 ``(n1, n2, n3)``（无对称性约化）；``[1, 1, 1]``
-            即 Gamma only（默认）。k 点越多，应力的 12 次 SCF 越慢（线性于 k 点数）。
-        scf_options: 透传给 :func:`adm.scf.run` 的关键字（如 ``max_iter`` / ``tol_drho``）。
+        kmesh: 完整 Monkhorst-Pack 网格尺寸 ``(n1, n2, n3)``；默认经 :func:`adm.scf.run` 的
+            对称约化（``use_symmetry=True``，wave-26 S1）折叠为 ir-k；可在 ``scf_options`` 显式
+            传 ``use_symmetry=False`` 保留全网格。``[1, 1, 1]`` 即 Gamma only（默认）。k 点越多，
+            应力的 12 次 SCF 越慢（线性于 k 点数）。
+        scf_options: 透传给 :func:`adm.scf.run` 的关键字（如 ``max_iter`` / ``tol_drho`` /
+            ``use_symmetry``）。
         strain_step: 应力的中心差分应变步长（无量纲，默认 ``1e-3``）。
         calc_stress_kernel: 应力计算的可替换 callable（注入点，ADR-0017 step3）。契约：
             ``(cell, atom_positions, symbols, kmesh, cutoff, xc, pp_path,

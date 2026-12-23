@@ -23,6 +23,12 @@
 **推荐网格 3×3×3**：静水压 −0.7 GPa（近收敛）+ 残力 6.8e−4 eV/Å（对称破缺小）；
 Γ-only 便宜但欠结合（p ≈ +39 GPa）；偶数 2×2×2 标准 MP **不含 Γ** 且不闭合于 fcc 点群，
 残力 6.2e−2 eV/Å（下表），不适合做 AIMD。详见 docs/design/aimd-smoke-test.md。
+
+**对称约化（默认 ``use_symmetry=True``）**：脚本不传 ``use_symmetry``，经
+:class:`adm.ase.Calculator` 走 ``run`` 默认对称约化——理想金刚石位上 3×3×3 网格折叠为 4 个
+ir-k（相对 27 k 约 6.75×）。MD 每步几何变，对称操作按当前几何逐步重新探测（点群一般降阶，
+最坏只剩时间反演配对 ⇒ 14 k，约 1.9×），并对解析力做投影；网格评估表里的 ``nk`` 列报当前
+几何实际计算的 ir-k 数。需要全网格对照时在 ``SCF_OPTIONS`` 显式给 ``use_symmetry=False``。
 """
 
 from __future__ import annotations
@@ -69,7 +75,7 @@ def build_si_diamond(lattice=SI_LATTICE_ANGSTROM):
 
 
 def make_calculator(kmesh, cutoff=CUTOFF_HARTREE, pp_path=PP_PATH):
-    """按 k 网格尺寸建 ``adm.ase.Calculator``（``kmesh`` 是完整 MP 网格，无对称约化）。"""
+    """按 k 网格尺寸建 ``adm.ase.Calculator``（``kmesh`` 是完整 MP 网格；默认自动 ir-k 约化）。"""
     return Calculator(
         cutoff=cutoff,
         pp_path=str(pp_path),
@@ -108,11 +114,12 @@ def evaluate_kmesh(kmesh, with_pressure=False, cutoff=CUTOFF_HARTREE, pp_path=PP
     """理想金刚石位上跑一次 E/F（可选应力）→ 残力、静水压、耗时。
 
     Returns
-    dict：``kmesh`` / ``nk`` / ``energy_ev`` / ``force_max`` / ``pressure_gpa``
-    （未算应力时为 ``None``）/ ``seconds`` / ``scf_iterations``。
+    dict：``kmesh`` / ``nk``（实际 ir-k 数，来自 SCF 返回的 ``kpoints["nk"]``）/ ``energy_ev`` /
+    ``force_max`` / ``pressure_gpa``（未算应力时为 ``None``）/ ``seconds`` / ``scf_iterations``。
     """
     atoms = build_si_diamond()
-    atoms.calc = make_calculator(kmesh, cutoff=cutoff, pp_path=pp_path)
+    calculator = make_calculator(kmesh, cutoff=cutoff, pp_path=pp_path)
+    atoms.calc = calculator
     start = time.perf_counter()
     energy = atoms.get_potential_energy()
     forces = atoms.get_forces()
@@ -123,7 +130,8 @@ def evaluate_kmesh(kmesh, with_pressure=False, cutoff=CUTOFF_HARTREE, pp_path=PP
         pressure = -float(stress[0] + stress[1] + stress[2]) / 3.0 * EV_PER_ANGSTROM3_TO_GPA
     return {
         "kmesh": tuple(int(value) for value in kmesh),
-        "nk": int(np.prod(kmesh)),
+        # 默认对称约化下实际计算的是 ir-k（3×3×3 → 4 k），不是完整网格点数。
+        "nk": int(calculator.scf_result["kpoints"]["nk"]),
         "energy_ev": float(energy),
         "force_max": float(np.abs(forces).max()),
         "pressure_gpa": pressure,

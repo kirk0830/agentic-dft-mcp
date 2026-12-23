@@ -98,7 +98,10 @@ def _assert_spin_contract(reference: dict, oracle: dict, *, expect_moment: bool)
 
 @pytest.fixture(scope="module")
 def spin_lda_oracle() -> dict:
-    return run(spin_lda_h_input(), **SCF_KWARGS, smearing_sigma=SPIN_SMEARING_SIGMA)
+    # 显式全网格（与 reference_scf 同 k 集；wave-26 S1 翻转 driver 默认后须显式关对称）。
+    return run(
+        spin_lda_h_input(), **SCF_KWARGS, smearing_sigma=SPIN_SMEARING_SIGMA, use_symmetry=False
+    )
 
 
 @pytest.fixture(scope="module")
@@ -110,7 +113,7 @@ def spin_lda_reference() -> dict:
 
 @pytest.fixture(scope="module")
 def gga1_oracle() -> dict:
-    return run(gga_si_input(), **GGA_SCF_KWARGS)
+    return run(gga_si_input(), **GGA_SCF_KWARGS, use_symmetry=False)
 
 
 @pytest.fixture(scope="module")
@@ -120,7 +123,7 @@ def gga1_reference() -> dict:
 
 @pytest.fixture(scope="module")
 def gga2_oracle() -> dict:
-    return run(gga_si_input(2), **GGA_SCF_KWARGS)
+    return run(gga_si_input(2), **GGA_SCF_KWARGS, use_symmetry=False)
 
 
 @pytest.fixture(scope="module")
@@ -181,7 +184,9 @@ def spin_h2_stretched_input() -> dict:
 
 @pytest.fixture(scope="module")
 def spin_h2_oracle() -> dict:
-    return run(spin_h2_stretched_input(), **SCF_KWARGS, smearing_sigma=0.005)
+    return run(
+        spin_h2_stretched_input(), **SCF_KWARGS, smearing_sigma=0.005, use_symmetry=False
+    )
 
 
 @pytest.fixture(scope="module")

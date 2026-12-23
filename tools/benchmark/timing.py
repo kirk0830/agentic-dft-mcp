@@ -267,12 +267,18 @@ def mem_peak_mib() -> float:
 
 # ---- 单跑测量 --------------------------------------------------------------------------
 def run_oracle(data: dict, scf_kwargs: dict) -> tuple[dict, dict]:
-    """跑一次 ``run``（Python numpy oracle），返回 (summary, result)。"""
+    """跑一次 ``run``（Python numpy oracle），返回 (summary, result)。
+
+    oracle 与 :func:`run_reference`（``reference_scf``，全 MP 网格 k 序、无对称路径）对拍，
+    故显式 ``use_symmetry=False``（wave-26 S1 翻转 driver 默认后不关会让 oracle 走 ir-k，
+    轨迹/力与参考环差 ~1e-5）；负载 ``scf_kwargs`` 如显式给旗标则以其为准。
+    """
     from adm.scf import run
 
+    options = {"use_symmetry": False, **dict(scf_kwargs)}
     reset()
     start = time.perf_counter()
-    result = run(data, **scf_kwargs)
+    result = run(data, **options)
     wall = time.perf_counter() - start
     summary = {
         "path": "python",

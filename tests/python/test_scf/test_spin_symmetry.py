@@ -394,8 +394,8 @@ def test_grey_group_container_projects_magnetization_to_zero(si_ops):
 
 @pytest.fixture(scope="module")
 def zeta0_full():
-    """ζ=0 nspin=2 全网格（27 k）。"""
-    return run(si_input(kmesh=(3, 3, 3), nspin=2), **TIGHT_SCF)
+    """ζ=0 nspin=2 全网格（27 k；显式 ``use_symmetry=False`` 对照腿）。"""
+    return run(si_input(kmesh=(3, 3, 3), nspin=2), use_symmetry=False, **TIGHT_SCF)
 
 
 @pytest.fixture(scope="module")
@@ -412,9 +412,9 @@ def nspin1_ir():
 
 @pytest.fixture(scope="module")
 def afm_full():
-    """AFM 种子 ``[0.5, −0.5]`` nspin=2 全网格（27 k）。"""
+    """AFM 种子 ``[0.5, −0.5]`` nspin=2 全网格（27 k；显式 ``use_symmetry=False`` 对照腿）。"""
     return run(si_input(kmesh=(3, 3, 3), nspin=2, initial_magnetization=[0.5, -0.5]),
-               **TIGHT_SCF)
+               use_symmetry=False, **TIGHT_SCF)
 
 
 @pytest.fixture(scope="module")
@@ -514,7 +514,7 @@ def test_afm_even_mesh_residual_force_is_projected_out():
     """
     data = si_input(kmesh=(2, 2, 2), nspin=2, initial_magnetization=[0.5, -0.5])
     folded = run(data, use_symmetry=True, **TIGHT_SCF)
-    plain = run(data, **TIGHT_SCF)
+    plain = run(data, use_symmetry=False, **TIGHT_SCF)
     assert folded["converged"] is True and plain["converged"] is True
     assert plain["kpoints"]["nk"] == 8 and folded["kpoints"]["nk"] == 4
     assert folded["kpoints"]["nk_full"] == 8

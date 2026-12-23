@@ -123,9 +123,15 @@ def triclinic_cell():
 
 
 def _run_pair(data, **controls):
-    """同一输入下跑稠密（golden）与矩阵自由（生产默认）两条策略。"""
-    dense = run(data, eigensolver=EigensolverStrategy.DENSE, **controls)
-    matrixfree = run(data, **controls)
+    """同一输入下跑稠密（golden）与矩阵自由（生产默认）两条策略。
+
+    显式 ``use_symmetry=False`` 保留全 MP 网格对照腿（wave-26 S1 默认翻转后 driver 默认走 ir-k；
+    本模块 shape 断言（1×1×2 两 k / 2×2×2 八 k）与稠密对比的 golden 数据都按全网格采集）。
+    """
+    dense = run(
+        data, eigensolver=EigensolverStrategy.DENSE, use_symmetry=False, **controls
+    )
+    matrixfree = run(data, use_symmetry=False, **controls)
     return dense, matrixfree
 
 

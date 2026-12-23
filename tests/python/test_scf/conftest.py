@@ -122,5 +122,11 @@ def si_planewaves():
 
 @pytest.fixture(scope="module")
 def si_scf():
-    """Si 金刚石 SCF（Γ-only + 固定整数占据，σ = 0）。修好 KB 结构因子后自洽收敛（12 步）。"""
-    return run(si_input(), max_iter=200, tol_drho=1e-8, tol_energy=1e-8)
+    """Si 金刚石全网格 SCF（Γ-only + 固定整数占据，σ = 0；修好 KB 结构因子后 12 步收敛）。
+
+    显式 ``use_symmetry=False``：本夹具是会话/Session 全网格参考与旧基线的对照腿（wave-26 S1
+    默认翻转后 driver 默认走 ir-k；需要默认对称轨迹的测试自己显式给 ``use_symmetry=True``）。
+    """
+    return run(
+        si_input(), max_iter=200, tol_drho=1e-8, tol_energy=1e-8, use_symmetry=False
+    )

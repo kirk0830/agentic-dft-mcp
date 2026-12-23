@@ -107,6 +107,8 @@ def si_scf_smeared():
         tol_energy=1e-8,
         smearing_sigma=SI_SMEARING_SIGMA,
         eigensolver=EigensolverStrategy.DENSE,
+        # 显式全网格：本夹具钉的是 wave-2/10 稠密全谱预重构快照（S1 默认翻转后须显式关对称）。
+        use_symmetry=False,
     )
 
 
@@ -121,4 +123,5 @@ def si_scf_smeared_gaussian():
         smearing_sigma=SI_SMEARING_SIGMA,
         smearing_method="gaussian",
         eigensolver=EigensolverStrategy.DENSE,
+        use_symmetry=False,
     )

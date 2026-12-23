@@ -47,8 +47,14 @@ def si_basis():
 
 @pytest.fixture(scope="module")
 def si_scf():
-    """run 参考（Γ-only 12 步收敛；G6 的定点单步对照）。"""
-    return run(si_input(), max_iter=200, tol_drho=1e-8, tol_energy=1e-8)
+    """run 全网格参考（Γ-only 12 步收敛；G6 的定点单步对照）。
+
+    显式 ``use_symmetry=False``：Session 驻留链无对称约化路径，G6 单步对照须与全网格 oracle
+    同口径（wave-26 S1 默认翻转后 driver 默认走 ir-k）。
+    """
+    return run(
+        si_input(), max_iter=200, tol_drho=1e-8, tol_energy=1e-8, use_symmetry=False
+    )
 
 
 @pytest.fixture(scope="module")

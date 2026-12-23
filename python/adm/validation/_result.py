@@ -125,8 +125,9 @@ def _build_affordances(passed, symmetry_enabled):
             {
                 "action": "account_for_symmetry_projection",
                 "rationale": (
-                    "use_symmetry=True 时解析力已投到空间群不变子空间，而 FD 是未投影的完整能量"
-                    "导数，两者可在投影误差内不同；严格验证请用 use_symmetry=False 或放宽容差"
+                    "use_symmetry=True（默认）时解析力已投到空间群不变子空间，而 FD 是未投影的"
+                    "完整能量导数，两者可在投影误差内不同；严格验证请显式传 use_symmetry=False "
+                    "或放宽容差"
                 ),
             }
         )

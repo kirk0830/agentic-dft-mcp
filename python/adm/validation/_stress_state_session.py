@@ -32,12 +32,15 @@ def align_g_rows(state: dict[str, Any], session: Any) -> None:
 def reference_options(options: Mapping[str, Any]) -> dict[str, Any]:
     """``validate_stress_fd`` 的 SCF 关键字 → 透传 ``reference_scf``（去 ``use_symmetry``）。
 
-    ``reference_scf`` 无对称约化路径（全 MP 网格 k 序）；``use_symmetry=True`` 显式拒绝，
-    与旧 ``reference_scf_with_wfc`` 的守卫口径一致。
+    ``reference_scf`` 无对称约化路径（全 MP 网格 k 序）；``use_symmetry`` 必须显式 ``False``
+    ——缺键按 ``run`` 的真实默认（wave-26 S1 起 True）同样拒绝，与 ``reference_scf_with_wfc``
+    的守卫口径一致。
     """
-    if options.get("use_symmetry"):
+    # 守卫读 ``run`` 的真实默认（wave-26 S1 翻转后默认 True）：未显式关（缺键或 True）同样拒绝。
+    if bool(options.get("use_symmetry", True)):
         raise ValueError(
-            "validate_stress_fd 只支持 use_symmetry=False：参考环与 FD 腿均按全 MP 网格 k 序"
+            "validate_stress_fd 只支持 use_symmetry=False（需显式传 False）："
+            "参考环与 FD 腿均按全 MP 网格 k 序"
         )
     return {
         key: value for key, value in options.items() if key != "use_symmetry"

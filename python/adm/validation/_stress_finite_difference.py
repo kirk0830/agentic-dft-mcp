@@ -529,8 +529,8 @@ def validate_stress_fd(
         scf_kwargs: 透传给 SCF 的关键字（合并到默认紧 SCF 之上）。``use_nlcc`` 必须是 ``False``
             （解析侧没有芯密度视图，两侧必须同一口径）；``smearing_sigma`` 决定取总能还是
             Mermin 自由能（自旋直接给 ``nspin=2`` 时通常配 ``smearing_sigma`` + ``smearing_method``，
-            否则固定占据可能不自洽）；``use_symmetry`` 必须为 ``False``（自旋/GGA 分支按全 MP 网格
-            的 k 序捕获波函数）。
+            否则固定占据可能不自洽）；``use_symmetry`` 必须显式 ``False``（``run`` 默认已翻转为
+            ``True``；参考环与 FD 腿按全 MP 网格的 k 序捕获波函数）。
         components: 要检查的 Voigt 下标序列（``0..5`` = ``xx/yy/zz/yz/xz/xy``）；``None`` =
             全部六个（12 次 SCF）。大体系可只探对角分量以省 SCF 次数（未检查分量为 NaN）。
 
@@ -565,6 +565,11 @@ def validate_stress_fd(
         )
     energy_key = "free_energy" if float(options.get("smearing_sigma", 0.0)) > 0.0 else "energy"
     checked = _resolve_components(components, STRAIN_COMPONENTS)
+    # 单一守卫（机制 G）：参考环（reference_scf）只有全 MP 网格路径、FD 腿（run）默认已翻转为
+    # use_symmetry=True，故两者必须都显式 use_symmetry=False。reference_scf 不接 use_symmetry
+    # 形参 ⇒ 参考侧用 stripped 关键字，FD 腿保留显式 False 的 options。放在形状/分量校验后，
+    # 不改变非法入参的报错优先级。
+    reference_kwargs = reference_options(options)
     cell_angstrom = np.asarray(config["cell"], dtype=np.float64)
     positions_angstrom = cartesian_positions_angstrom(config)
     volume_bohr3 = float(abs(np.linalg.det(cell_angstrom))) * BOHR_PER_ANGSTROM**3
@@ -576,7 +581,7 @@ def validate_stress_fd(
         # 驻留视图路径（nspin=1 + LDA，逐位不变）：Session + reference_scf。
         session = Session()
         try:
-            reference = reference_scf(session, prepare_input(config), **options)
+            reference = reference_scf(session, prepare_input(config), **reference_kwargs)
             state = stress_state_from_reference(session, reference, use_nlcc=False)
             align_g_rows(state, session)
             analytic = calc_stress_analytic(state).total
@@ -587,7 +592,7 @@ def validate_stress_fd(
         # Session + reference_scf；state 取数面（逐通道密度/v_xc/波函数）来自 stress_fields。
         session = Session()
         try:
-            reference = reference_scf(session, prepare_input(config), **reference_options(options))
+            reference = reference_scf(session, prepare_input(config), **reference_kwargs)
             state = spin_gga_stress_state(session, reference, use_nlcc=False)
             align_g_rows(state, session)
             analytic = calc_stress_analytic(state).total

@@ -173,7 +173,9 @@ def test_gpu_stress_closes_against_fd_at_box_force_state() -> None:
     try:
         gpu_total = state["total"]
         result = validate_stress_fd(
-            _config(), scf_kwargs={"smearing_sigma": SIGMA}, components=[0, 1, 2]
+            _config(),
+            scf_kwargs={"smearing_sigma": SIGMA, "use_symmetry": False},
+            components=[0, 1, 2],
         )
         finite_difference = np.asarray(result.finite_difference_stress, dtype=np.float64)
         deviation = np.abs(gpu_total - finite_difference)

@@ -192,7 +192,8 @@ def validate_forces_fd(
 
     deviation = np.abs(analytic - finite_difference)
     passed = bool(converged and float(np.nanmax(deviation)) <= tolerance)
-    symmetry_enabled = bool(options.get("use_symmetry", False))
+    # 读 ``run`` 的真实默认（wave-26 S1 翻转后默认 True）：未显式给旗标时实际走 ir-k 路。
+    symmetry_enabled = bool(options.get("use_symmetry", True))
     symbols = tuple(str(symbol) for symbol in config["atoms"]["symbols"])
     pp_names = _pp_names(config["pp_path"], symbols)
     return ForceFiniteDifferenceResult(

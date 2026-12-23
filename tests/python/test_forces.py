@@ -106,8 +106,18 @@ def make_input(positions_bohr, kmesh=(1, 1, 1)):
 
 
 def run_reference_scf(positions_bohr, kmesh=(1, 1, 1)):
-    """紧收敛的参考 SCF（差分对噪声敏感，容差取到 1e-11）。"""
-    return run(make_input(positions_bohr, kmesh), max_iter=200, tol_drho=1e-11, tol_energy=1e-11)
+    """紧收敛的全网格参考 SCF（差分对噪声敏感，容差取到 1e-11）。
+
+    显式 ``use_symmetry=False``：本文件的力/平移不变性/偶数网格断缺事实都按全 MP 网格采集
+    （wave-26 S1 默认翻转后 driver 默认走 ir-k）。
+    """
+    return run(
+        make_input(positions_bohr, kmesh),
+        max_iter=200,
+        tol_drho=1e-11,
+        tol_energy=1e-11,
+        use_symmetry=False,
+    )
 
 
 def central_difference(energy_of_positions, positions, atom, axis, step_bohr):

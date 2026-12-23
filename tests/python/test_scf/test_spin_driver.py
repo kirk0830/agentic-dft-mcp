@@ -359,7 +359,9 @@ def test_spin_with_symmetry_reduction_is_accepted():
     assert result["charge"] == pytest.approx(result["n_electrons"], rel=1e-10)
     # 理想位力：全网格留 aliasing 残力（实测 9.2e-3 eV/Å），对称路径经投影清零。
     assert np.max(np.abs(result["forces"])) * EV_PER_HARTREE_BOHR < 1e-9
-    plain = run(si_input(nspin=2, cutoff=GOLDEN_CUTOFF_HARTREE), max_iter=200)
+    plain = run(
+        si_input(nspin=2, cutoff=GOLDEN_CUTOFF_HARTREE), max_iter=200, use_symmetry=False
+    )
     assert np.max(np.abs(plain["forces"])) * EV_PER_HARTREE_BOHR > 1e-3
     assert result["energy"] == pytest.approx(plain["energy"], rel=0.0, abs=1e-5)
 

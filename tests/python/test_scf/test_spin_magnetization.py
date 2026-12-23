@@ -365,11 +365,15 @@ def test_odd_electron_spin_scf_without_smearing_is_rejected_end_to_end():
 @needs_libxc
 def test_seeded_nonmagnetic_system_relaxes_back_to_zero_moment(magnetization):
     """播种不钉假磁矩：非磁 Si 从破对称起点收敛回 ``moment ≈ 0``（物理极小）。"""
+    # 收紧收敛门（不改 moment 断言）：默认对称约化（磁群）下 1e-8 停机点 residual moment
+    # ~1.5e-6，1e-10 收敛到 ~1e-11（S1 实测），故仍钉 <1e-6「播种不钉假磁矩」。
     result = run(
         si_input(nspin=2, initial_magnetization=magnetization, cutoff=GOLDEN_CUTOFF_HARTREE),
         max_iter=200,
         smearing_sigma=0.02,
         eigensolver=EigensolverStrategy.DENSE,
+        tol_drho=1e-10,
+        tol_energy=1e-10,
     )
     assert result["converged"] is True
     assert abs(result["total_moment"]) < 1e-6

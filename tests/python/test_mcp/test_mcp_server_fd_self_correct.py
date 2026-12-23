@@ -148,10 +148,19 @@ def _max_deviation(agent: np.ndarray, reference: np.ndarray) -> float:
 
 
 async def _fd_harness_call() -> dict:
-    """FD harness 经 tool 调（默认容差，禁改）；只查 (atom=1, axis=0) 控成本。"""
+    """FD harness 经 tool 调（默认容差，禁改）；只查 (atom=1, axis=0) 控成本。
+
+    显式 ``use_symmetry=False``：agent 这条腿走 Session 原语 ``forces``（全 MP 网格、无对称
+    约化路径），harness 默认在 wave-26 S1 后走 ir-k + 力投影，两条腿不同口径会差 ~1.5e-5
+    （投影 vs 未投影）；对齐成全网格后两次独立 SCF 差回到 ~1e-15。
+    """
     async with Client(build_server()) as client:
         return await _tool(
-            client, "validate_forces_fd", config=wire(_displaced_raw()), components=[[1, 0]]
+            client,
+            "validate_forces_fd",
+            config=wire(_displaced_raw()),
+            components=[[1, 0]],
+            scf_kwargs={"use_symmetry": False},
         )
 
 

@@ -433,7 +433,11 @@ def test_si_seeded_spin_forces_match_full_scf_finite_difference():
     # 只放宽本测试的 scf_kwargs（保留 max_iter=200）；TIGHT_SCF 本体与其他测试不动。
     result = validate_forces_fd(
         _si_displaced_config(nspin=2, initial_magnetization=[0.5, 0.5]),
-        scf_kwargs={**TIGHT_SCF, "tol_drho": 1e-10, "tol_energy": 1e-10},
+        # 全网格对照腿：钉的是自旋力装配的 FD 硬门（S1 翻转 driver 默认后 harness 默认走
+        # ir-k + 力投影，投影 vs 未投影 FD 差 ~8e-4 eV/Å，会淹没 1e-5 装配门）。
+        scf_kwargs={
+            **TIGHT_SCF, "tol_drho": 1e-10, "tol_energy": 1e-10, "use_symmetry": False
+        },
         components=[(1, 0), (1, 1)],
     )
     assert result.passed and result.scf_convergence["converged"]

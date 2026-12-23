@@ -188,10 +188,16 @@ def run_reference(data: dict, **kwargs) -> dict:
         session.clean()
 
 
+#: ``run`` oracle 一律显式 ``use_symmetry=False``：``reference_scf``（Session 驻留链）没有对称
+#: 约化路径，按全 MP 网格 k 序；wave-26 S1 翻转 driver 默认后，不显式关会让 oracle 走 ir-k
+#: 与参考环形状/轨迹不一致（Γ-only 也差 ~2.6e-8 > ORACLE_TOL）。
+ORACLE_RUN_KWARGS = {"use_symmetry": False}
+
+
 @pytest.fixture(scope="package")
 def si_oracle() -> dict:
-    """Si 金刚石 Γ-only 的 ``run`` oracle。"""
-    return run(si_input(), **SCF_KWARGS)
+    """Si 金刚石 Γ-only 的 ``run`` oracle（全网格，显式关对称）。"""
+    return run(si_input(), **SCF_KWARGS, **ORACLE_RUN_KWARGS)
 
 
 @pytest.fixture(scope="package")
@@ -202,7 +208,7 @@ def si_reference() -> dict:
 
 @pytest.fixture(scope="package")
 def multik_oracle() -> dict:
-    return run(multik_input(), **SCF_KWARGS)
+    return run(multik_input(), **SCF_KWARGS, **ORACLE_RUN_KWARGS)
 
 
 @pytest.fixture(scope="package")
@@ -212,7 +218,7 @@ def multik_reference() -> dict:
 
 @pytest.fixture(scope="package")
 def sic_oracle() -> dict:
-    return run(sic_input(), **SIC_SCF_KWARGS)
+    return run(sic_input(), **SIC_SCF_KWARGS, **ORACLE_RUN_KWARGS)
 
 
 @pytest.fixture(scope="package")
@@ -222,7 +228,7 @@ def sic_reference() -> dict:
 
 @pytest.fixture(scope="package")
 def sigma_oracle() -> dict:
-    return run(si_input(), **SCF_KWARGS, smearing_sigma=SMEARING_SIGMA)
+    return run(si_input(), **SCF_KWARGS, smearing_sigma=SMEARING_SIGMA, **ORACLE_RUN_KWARGS)
 
 
 @pytest.fixture(scope="package")

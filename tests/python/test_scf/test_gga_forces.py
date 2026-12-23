@@ -25,8 +25,9 @@
 3. **ζ=0 GGA 力退化硬门**：``xc="pbe", nspin=2``（零初始磁矩）与 ``xc="pbe", nspin=1``
    的力逐分量一致。两条 GGA 路径（极化/非极化 libxc）在 ζ=0 的差别只有求值路径与 Davidson
    残差（08 实测 kernel 级 4.4e-16），实测 ``max|ΔF| = 1.7e-8 eV/Å``（容差 1e-4）。
-4. **nspin=1 LDA 力逐位回归**：默认 ``xc="lda_pz"`` 位移构型的 forces/能量/Ewald 取 07 验收
-   基线（产品代码零改 ⇒ 现测值即基线），``np.array_equal`` 逐位钉住。
+4. **nspin=1 LDA 力逐位回归**：默认 ``xc="lda_pz"`` 位移构型在 wave-26 S1 起走默认对称约化
+   （``use_symmetry=True``：Γ-only 也做密度对称化 + 力投影，轨迹改变量级 ~2.6e-8 Ha），
+   「默认 ir」与显式 ``use_symmetry=False`` 的全网格 07 基线两套都 ``np.array_equal`` 逐位钉住。
 5. **无 NLCC ⇒ 芯力项空**：PBE 赝势 ``nlcc is None``；装配 spy 断言 ``core_form_factor`` 与
    ``v_xc`` 都是 ``None``（v_xc 改值不影响力），Ewald 输入 nspin=1/2 逐位相同。
 
@@ -90,11 +91,26 @@ NSPIN1_FD_TOLERANCE = 1e-3
 ZETA0_FORCE_TOLERANCE = 1e-4
 #: 分项锚的合成带数量（与 07 的装配测试同口径）。
 SYNTHETIC_BANDS = 2
-#: nspin=1 LDA 力逐位回归基线（07 accepted，2026-12-06；产品代码零改 ⇒ 现测值即基线）。
+#: nspin=1 LDA 力逐位回归基线（07 accepted，2026-12-06）。
 #: **基线变更记录**：2026-12-15 单 OpenBLAS 0.3.26 环境统一后重录（旧混血 0.3.34 值仅留记录：
 #: energy/free_energy -9.051478967206902、xc -4.461327026996654、charge 7.999999999999996、
 #: forces 末位 ulp 略异；ewald -8.3983654834873 不变）。跨构建 bitwise 不承诺。
+#: 2026-12-23 wave-26 S1 默认翻转：默认 ``use_symmetry=True`` 的 Γ-only 也走密度对称化 + 力投影
+#: （位移构型力投影到子群不变子空间，横向分量 ~1e-19、总和严格 0；iter 23 vs 全网格 37），
+#: 故重钉为新默认轨迹；旧全网格基线原样保留在下一常量作显式 ``use_symmetry=False`` 对照腿。
 LDA_GOLDEN = {
+    "energy": -9.051478966847032,
+    "free_energy": -9.051478966847032,
+    "ewald": -8.3983654834873,
+    "xc": -4.461327026772001,
+    "charge": 7.999999999999998,
+    "forces": [
+        [0.02836037914385208, 3.76638493952545e-19, -3.7679731263015517e-19],
+        [-0.02836037914385208, -3.7671790329135008e-19, 3.765061450545365e-19],
+    ],
+}
+#: 显式 ``use_symmetry=False`` 全网格 07 基线（wave-2/07 accepted，2026-12-15 重录，逐位不变）。
+LDA_GOLDEN_FULL_GRID = {
     "energy": -9.051478967206904,
     "free_energy": -9.051478967206904,
     "ewald": -8.3983654834873,
@@ -372,7 +388,9 @@ def test_seeded_gga_spin_forces_match_full_scf_finite_difference():
     """Si 播种破对称 + nspin=2 GGA：解析力 vs 总能中心差分（实测 6.3e-9 eV/Å）。"""
     result = validate_forces_fd(
         _si_displaced_config(nspin=2, seeded=[0.5, 0.5]),
-        scf_kwargs=GGA_SCF_DENSE,
+        # 全网格对照腿：钉的是 GGA 自旋力装配的 FD 硬门（S1 翻转 driver 默认后 harness 默认
+        # 走 ir-k + 力投影，投影 vs 未投影 FD 差 ~3e-4 eV/Å，会淹没 1e-6 装配门）。
+        scf_kwargs={**GGA_SCF_DENSE, "use_symmetry": False},
         components=[(1, 0), (1, 1)],
     )
     assert result.passed and result.scf_convergence["converged"]
@@ -412,9 +430,14 @@ def test_nspin1_gga_forces_match_full_scf_finite_difference():
 @needs_libxc
 @pytest.mark.bitwise
 def test_nspin1_lda_forces_are_bitwise_unchanged():
-    """默认 ``xc="lda_pz"`` 位移构型：forces/能量/Ewald 逐位等于 07 基线（产品代码零改）。"""
+    """默认 ``xc="lda_pz"`` 位移构型：forces/能量/Ewald 逐位等于重钉的 S1 默认基线；
+    另显式 ``use_symmetry=False`` 逐位复现 07 全网格基线（对照腿，无对称化）。"""
     result = run(_si_displaced_config(xc="lda_pz"), **GGA_SCF)
     assert result["converged"] is True
+    assert set(result["kpoints"]) == {
+        "kmesh", "nk", "nk_full", "k_fractional", "k_cart", "weights",
+        "orbit_sizes", "mapping", "n_ops_used",
+    }
     assert result["energy"] == LDA_GOLDEN["energy"]
     assert result["free_energy"] == LDA_GOLDEN["free_energy"]
     assert result["energy_terms"]["ewald"] == LDA_GOLDEN["ewald"]
@@ -422,3 +445,13 @@ def test_nspin1_lda_forces_are_bitwise_unchanged():
     assert result["charge"] == LDA_GOLDEN["charge"]
     assert np.array_equal(result["forces"], np.array(LDA_GOLDEN["forces"]))
     assert result["rho_spin"] is None and result["total_moment"] == 0.0
+
+    full_grid = run(_si_displaced_config(xc="lda_pz"), use_symmetry=False, **GGA_SCF)
+    assert full_grid["converged"] is True
+    assert set(full_grid["kpoints"]) == {"kmesh", "nk", "k_fractional", "k_cart", "weights"}
+    assert full_grid["energy"] == LDA_GOLDEN_FULL_GRID["energy"]
+    assert full_grid["free_energy"] == LDA_GOLDEN_FULL_GRID["free_energy"]
+    assert full_grid["energy_terms"]["ewald"] == LDA_GOLDEN_FULL_GRID["ewald"]
+    assert full_grid["energy_terms"]["xc"] == LDA_GOLDEN_FULL_GRID["xc"]
+    assert full_grid["charge"] == LDA_GOLDEN_FULL_GRID["charge"]
+    assert np.array_equal(full_grid["forces"], np.array(LDA_GOLDEN_FULL_GRID["forces"]))

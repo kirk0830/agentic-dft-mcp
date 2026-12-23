@@ -214,7 +214,9 @@ def test_gpu_box_force_fd_anchor(h2_state: dict) -> None:
     box_setup(session, bag, rc=4.0, refine=1, width=8, orders=SPH_ORDERS)
     box = _h2_forces(h2_state, "box")
     result = validate_forces_fd(
-        h2_state["config"], components=[(0, 2)], scf_kwargs={"smearing_sigma": 0.02}
+        h2_state["config"],
+        components=[(0, 2)],
+        scf_kwargs={"smearing_sigma": 0.02, "use_symmetry": False},
     )
     finite_difference = np.asarray(result.finite_difference_force, dtype=np.float64)
     deviation = float(abs(box[0, 2] - finite_difference[0, 2]))

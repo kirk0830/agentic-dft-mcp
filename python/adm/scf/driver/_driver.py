@@ -106,7 +106,7 @@ def run(
     use_nlcc: bool = True,
     smearing_sigma: float = 0.0,
     smearing_method: str = "fermi-dirac",
-    use_symmetry: bool = False,
+    use_symmetry: bool = True,
     symprec: float = 1e-5,
     n_workers: int = 1,
     verbose: bool = False,
@@ -124,8 +124,8 @@ def run(
     davidson_kernel: Callable[..., tuple] = davidson,
     calc_forces: Callable[..., np.ndarray] = calc_forces,
 ) -> dict:
-    """跑一次 SCF（全 MP k 网格，``kmesh=[1,1,1]`` 即 Γ-only），返回能量与收敛信息
-    （全部 Hartree / Bohr）。
+    """跑一次 SCF（默认对称约化 ``use_symmetry=True``：MP 网格折叠为 ir-k；``use_symmetry=False``
+    是全 MP k 网格，``kmesh=[1,1,1]`` 两种都是 Γ-only），返回能量与收敛信息（全部 Hartree / Bohr）。
 
     XC 后端由输入 ``xc`` 选（BL-spin-08）：``"lda_pz"``（**默认**，LDA-PZ）或 ``"pbe"``
     （GGA-PBE，opt-in；libxc 求值 + 谱梯度/散度势，见 :mod:`adm.scf.potential`）。GGA 时 XC
@@ -149,7 +149,8 @@ def run(
 
     Args
         data: 原始输入 dict（Angstrom 输入，契约见 :mod:`adm.scf.input`）；内部按 RULES §5
-            在边界换算到 Bohr。``kmesh`` 是完整 MP 网格尺寸（无对称性约化）。自旋键 ``nspin``
+            在边界换算到 Bohr。``kmesh`` 是完整 MP 网格尺寸；默认 ``use_symmetry=True`` 时
+            对称约化为 ir-k（``use_symmetry=False`` 保留全网格）。自旋键 ``nspin``
             （∈ {1, 2}，缺省 1）与 ``initial_magnetization``（每原子 μ_B，标量广播；``nspin=2``
             时要求 ``|m_a| ≤ Z_κ(a)``）由输入层/本驱动校验（BL-spin-03/06b，MS-09）。
         max_iter: 最大 SCF 迭代数。
@@ -183,11 +184,12 @@ def run(
             ``0.02 Ha`` 让 Si Γ-only 自洽收敛。
         smearing_method: ``"fermi-dirac"`` 或 ``"gaussian"``（公式见 :mod:`adm.scf.occupation`）。
         use_symmetry: 是否走**对称约化**路径（ADR-0018，修订 ADR-0008 的"不做对称约化"）。
-            ``False``（默认）= 完整 MP 网格、无密度对称化，与 wave-2/03~17 的基线逐位相同；
-            ``True`` = 用 :func:`adm.scf.symmetry.calc_ir_kpoints` 折叠出 ir-k + 权重（k 数大降，
+            ``True``（默认，wave-26 S1 翻转）= 用 :func:`adm.scf.symmetry.calc_ir_kpoints`
+            折叠出 ir-k + 权重（k 数大降，
             金刚石 3×3×3 是 27 → 4），并在每步把密度投回空间群对称子空间
             （:func:`adm.scf.symmetry.calc_symmetrized_rho_g`），收敛后把力投到空间群的
             **不变子空间**（:func:`adm.scf.symmetry.calc_symmetrized_forces`）。
+            ``False`` = 完整 MP 网格、无密度对称化（wave-2/03~17 的旧基线，需显式对照时用）。
             **两件事分工不同**：密度对称化让自洽解与能量/局域类力项变对称（偶数网格的
             2×2×2 残力来源里，局域/NLCC/Ewald 三项都靠这一步），但**非局域力的 k 求和不协变**
             （``F(R^{-T}k) = M_R F(k)``，"代表点 × 轨道大小"丢掉了轨道内的群平均，理想位会出
@@ -197,7 +199,7 @@ def run(
             :func:`adm.scf.symmetry.calc_symmetrized_rho_g`、磁化密度按
             :func:`adm.scf.symmetry.calc_symmetrized_magnetization_g`（(−1)^θ 符号）对称化，
             ζ=0 时 m ≡ 0 退化到 nspin=1 的同一结果。
-        symprec: 只用于 ``use_symmetry=True``：spglib 的空间群探测容差，**单位同内部长度**
+        symprec: 只用于 ``use_symmetry=True``（默认）：spglib 的空间群探测容差，**单位同内部长度**
             （Bohr；1e-5 Bohr 比 spglib 默认的 1e-5 Å 更严，理想结构远在容差内）。
         n_workers: k 并行的 worker 数（wave-2/19）。``1``（默认）= 当前进程串行跑 k 循环，
             行为与引入并行前**逐位相同**；``> 1`` = 用 ``multiprocessing`` 把每个 k 的
@@ -282,21 +284,21 @@ def run(
           数组，多 k 时是每 k 一个数组（``Σ_k w_k Σ_n occupation_nk = n_electrons``）。
           ``nspin=2`` 时两者多一层自旋轴（``[ispin]``，通道末值语义同 :mod:`._result`）：
           单 k 是逐通道一维数组的列表，多 k 是 ``[ispin][ik]``。
-        - ``kpoints``：k 点枚举结果。``use_symmetry=False``（默认）时是
-          :func:`enumerate_kpoints` 的输出（``kmesh`` / ``nk`` / ``k_fractional`` / ``k_cart`` /
-          ``weights``）；``use_symmetry=True`` 时是 :func:`adm.scf.symmetry.calc_ir_kpoints` 的输出
-          （``nk`` 是 **ir-k 数**，另有 ``nk_full`` / ``orbit_sizes`` / ``mapping`` /
-          ``n_ops_used``，权重 ``Σ w = 1``）。``nk == 1`` 时 ``evals`` / ``occupation`` 仍是一维
-          数组（Γ-only 契约不变）。
+        - ``kpoints``：k 点枚举结果。``use_symmetry=True``（默认）时是
+          :func:`adm.scf.symmetry.calc_ir_kpoints` 的输出（``nk`` 是 **ir-k 数**，另有
+          ``nk_full`` / ``orbit_sizes`` / ``mapping`` / ``n_ops_used``，权重 ``Σ w = 1``）；
+          ``use_symmetry=False`` 时是 :func:`enumerate_kpoints` 的输出（``kmesh`` / ``nk`` /
+          ``k_fractional`` / ``k_cart`` / ``weights``）。``nk == 1`` 时 ``evals`` / ``occupation``
+          仍是一维数组（Γ-only 契约不变）。
         - ``forces``：(natom, 3) Hartree / Bohr，``F_a = −∂E/∂R_a``（Hellmann-Feynman 四项之和，
           见 :mod:`adm.scf.forces`）。只在自洽处有意义：``converged = False`` 时它只是最后一轮
           的显式位置导数（缺隐式项相消）。σ > 0 时它对应 Mermin 自由能 ``F`` 的导数（AIMD 用的力）。
-          ``use_symmetry=True`` 时它已投到空间群的不变子空间（``calc_symmetrized_forces``）：
+          ``use_symmetry=True``（默认）时它已投到空间群的不变子空间（``calc_symmetrized_forces``）：
           这是 ir-k 路径的**必需组成部分**（否则非局域力的 k 求和口径不协变），投影后满足
           ``M_g^T F_{g(a)} = F_a``，理想位严格为 0。``nspin=2`` 时按自旋装配给出同一形状
           （BL-spin-07）：局域/Ewald 项自旋无关（喂总价密度）、``v_xc`` 只进 NLCC 芯力取通道
           平均 ``(v↑+v↓)/2``、KB 力逐 k 拼接两通道带/占据（占据含 ``degeneracy``，自动 ``Σ_σ``）。
-        - ``rho_grid``：(npt,) 收敛的**价**密度网格（Bohr⁻³，``use_symmetry=True`` 时已对称化），
+        - ``rho_grid``：(npt,) 收敛的**价**密度网格（Bohr⁻³，``use_symmetry=True`` 默认时已对称化），
           ``Σ_r ρ·Ω/npt = n_electrons``。``E_H``/``E_xc`` 由它的 G 空间表示给出，故对照两条路径
           的"密度是否同一个"直接比它即可（wave-2/18 的 ir-vs-full-grid 验收）。``nspin=2`` 时它
           仍是**总价密度** ``ρ_up + ρ_down``（向后兼容，ase/stress 透传不感知）。

@@ -182,6 +182,7 @@ def test_si_scf_smearing_valence_top_is_g0_dominated(si_scf_smeared):
         smearing_sigma=SI_SMEARING_SIGMA,
         eigensolver=EigensolverStrategy.DENSE,
         diagonalize_kernel=spy_diagonalize,
+        use_symmetry=False,
     )
     assert result["converged"] is True
     assert np.allclose(captured["evals"], si_scf_smeared["evals"], rtol=0.0, atol=1e-10)

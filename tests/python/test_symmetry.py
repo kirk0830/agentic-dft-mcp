@@ -6,7 +6,8 @@
 - :func:`calc_ir_kpoints` —— 完整 MP 网格 → ir-k + 权重（**我们**的折叠）；
 - :func:`calc_symmetrized_rho_g` —— 倒空间密度对称化（**我们**的显式公式，含非简并平移相位）；
 - :func:`calc_symmetrized_forces` —— 力的空间群投影（ir-k 路径必需）；
-- ``run(use_symmetry=True)`` 的整链路，以及 ``use_symmetry=False``（默认）基线不变。
+- ``run(use_symmetry=True)``（默认，wave-26 S1 翻转）的整链路，以及 ``use_symmetry=False``
+  全网格对照腿不变。
 
 期望值来源（**不是实现自证**）：
 
@@ -43,6 +44,13 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
 spglib = pytest.importorskip("spglib")
+# spglib ≥ 2.7 新错误模式（D10，同 calc_symmetry_ops）：本文件直接调官方
+# ``get_ir_reciprocal_mesh`` 交叉核对，旧模式每次调用发一条 OLD_ERROR_HANDLING
+# DeprecationWarning；探测失败在新模式下 raise SpglibError（非返回 None，无 None 判错）。
+try:
+    spglib.error.OLD_ERROR_HANDLING = False
+except AttributeError:  # pragma: no cover - 仅 spglib < 2.7 无 error 子模块
+    pass
 
 from adm.io import read_upf  # noqa: E402
 from adm.scf import (  # noqa: E402  (须在 sys.path 修正后导入)
@@ -68,10 +76,15 @@ SI_LATTICE_ANGSTROM = 5.43
 SI_CUTOFF_HARTREE = 8.0
 #: 1 Ha/Bohr → eV/Å（力的单位换算）。
 HA_BOHR_TO_EV_ANGSTROM = 27.211386245988 / 0.529177210903
-#: Γ-only 全网格基线（wave-2/12 记录）：默认路径必须逐位不变。
-#: 基线变更记录：2026-12-15 单 OpenBLAS 0.3.26 环境统一后重录
-#: （旧混血 0.3.34 值 -9.052818928087023 → -9.05281892808701）；跨构建 bitwise 不承诺。
-SI_GAMMA_ENERGY_SIGMA0 = -9.05281892808701
+#: Γ-only 默认路径（wave-26 S1 起 ``use_symmetry=True``）的逐位基线（DENSE，200/tol 1e-8）。
+#: 默认对称约化会对 Γ-only 也做每步密度对称化 + 收敛后力投影，轨迹改变量级 2.6e-8 Ha
+#: （S0-report §① 实测；容差内物理等价），故 wave-26 S1 重钉为新默认值。
+#: 基线变更记录：2026-12-15 单 OpenBLAS 0.3.26 环境统一后重录；
+#: 2026-12-23 wave-26 S1 默认翻转重钉（旧全网格值 -9.05281892808701 保留在下一常量作显式
+#: ``use_symmetry=False`` 对照腿）；跨构建 bitwise 不承诺。
+SI_GAMMA_ENERGY_SIGMA0 = -9.052818953667687
+#: 显式 ``use_symmetry=False`` 的全网格 Γ-only 基线（wave-2/12/15 记录，逐位不变）。
+SI_GAMMA_ENERGY_SIGMA0_FULL_GRID = -9.05281892808701
 #: 密度带限：两个 ``|G+k| ≤ G_max`` 的波函数之积支撑在 ``|G| ≤ 2G_max``。
 BAND_LIMIT = 2.0 * np.sqrt(2.0 * SI_CUTOFF_HARTREE)
 #: 度量保持 / 两种求和口径能量的相对项（house norm，卡 B ``assert_close`` 同形；
@@ -539,8 +552,14 @@ def test_symmetrized_forces_rejects_broken_geometry():
 
 @pytest.fixture(scope="module")
 def full_grid_3x3x3():
-    """3×3×3 完整 MP 网格（27 k）的收敛结果（默认路径）。"""
-    return run(si_input([3, 3, 3]), tol_drho=1e-11, tol_energy=1e-12, max_iter=300)
+    """3×3×3 完整 MP 网格（27 k）的收敛结果（显式 ``use_symmetry=False`` 对照腿）。"""
+    return run(
+        si_input([3, 3, 3]),
+        tol_drho=1e-11,
+        tol_energy=1e-12,
+        max_iter=300,
+        use_symmetry=False,
+    )
 
 
 @pytest.fixture(scope="module")
@@ -592,7 +611,13 @@ def test_ir_matches_full_grid_3x3x3(full_grid_3x3x3, ir_grid_3x3x3):
 
 def test_even_mesh_force_symmetry_recovered():
     """**验收**：2×2×2 偶数网格理想位残力 6e-2 eV/Å → ir+对称化路径归零。"""
-    full = run(si_input([2, 2, 2]), tol_drho=1e-11, tol_energy=1e-12, max_iter=300)
+    full = run(
+        si_input([2, 2, 2]),
+        tol_drho=1e-11,
+        tol_energy=1e-12,
+        max_iter=300,
+        use_symmetry=False,
+    )
     folded = run(
         si_input([2, 2, 2]),
         tol_drho=1e-11,
@@ -615,23 +640,42 @@ def test_even_mesh_force_symmetry_recovered():
 
 @pytest.mark.bitwise
 def test_full_grid_path_unchanged():
-    """默认（``use_symmetry=False``）的 Γ-only 基线**逐位**不变，且没有任何对称化被偷偷施加。
+    """Γ-only 逐位基线：默认（``use_symmetry=True``）重钉 + 显式全网格对照腿。
 
-    与 ``tests/python/test_scf.py`` / ``test_kpoints.py`` 用**同一组**收敛参数，故 ``repr`` 相等
-    是真·逐位比对（wave-2/12 记录值），不是容差内的近似。
+    wave-26 S1 把 ``use_symmetry`` 默认翻转为 True：默认 Γ-only 也会做每步密度对称化与收敛后
+    力投影，轨迹改变（S0 实测 ΔE≈2.6e-8 Ha、力被投影严格为 0），故默认路径的 ``repr`` 能量与
+    ir-k 键集（9 键）在 S1 重钉；同时保留显式 ``use_symmetry=False`` 的全网格基线（旧 repr 值
+    与 5 键集）作为对照腿，证明无对称化被偷偷施加在显式关的路径上。
 
-    故本条**显式钉 ``eigensolver=DENSE``**：``repr`` 相等是稠密（确定性 ``eigh``，全谱 ``ng``）
-    路径的逐位回归。生产默认的矩阵自由策略（wave-4/06）是迭代求解，能量只到 ~1e-8 并且返回的
-    谱是 ``nband`` 而非 ``ng``；它对稠密的物理一致性（能量/密度/力/本征值 ~1e-10）由
-    ``tests/python/test_run_matrixfree.py`` 的 matches_dense golden 负责。
+    与 ``tests/python/test_kpoints.py`` / ``test_scf`` 用**同一组**收敛参数，故 ``repr`` 相等
+    是真·逐位比对，不是容差内的近似。本条**显式钉 ``eigensolver=DENSE``**：``repr`` 相等是
+    稠密（确定性 ``eigh``，全谱 ``ng``）路径的逐位回归（生产默认矩阵自由由
+    ``test_run_matrixfree.py`` 的 matches_dense golden 负责）。
     """
-    baseline = run(
+    default = run(
         si_input([1, 1, 1]),
         max_iter=200,
         tol_drho=1e-8,
         tol_energy=1e-8,
         eigensolver=EigensolverStrategy.DENSE,
     )
-    assert repr(baseline["energy"]) == repr(SI_GAMMA_ENERGY_SIGMA0)
-    assert set(baseline["kpoints"]) == {"kmesh", "nk", "k_fractional", "k_cart", "weights"}
-    assert np.abs(baseline["forces"]).max() * HA_BOHR_TO_EV_ANGSTROM < 1e-3
+    assert repr(default["energy"]) == repr(SI_GAMMA_ENERGY_SIGMA0)
+    assert set(default["kpoints"]) == {
+        "kmesh", "nk", "nk_full", "k_fractional", "k_cart", "weights",
+        "orbit_sizes", "mapping", "n_ops_used",
+    }
+    assert default["kpoints"]["nk"] == 1 and default["kpoints"]["nk_full"] == 1
+    # Γ-only 默认对称路径收敛后力投影到不变子空间 ⇒ ideal 位严格 0。
+    assert np.abs(default["forces"]).max() * HA_BOHR_TO_EV_ANGSTROM < 1e-9
+
+    full_grid = run(
+        si_input([1, 1, 1]),
+        max_iter=200,
+        tol_drho=1e-8,
+        tol_energy=1e-8,
+        eigensolver=EigensolverStrategy.DENSE,
+        use_symmetry=False,
+    )
+    assert repr(full_grid["energy"]) == repr(SI_GAMMA_ENERGY_SIGMA0_FULL_GRID)
+    assert set(full_grid["kpoints"]) == {"kmesh", "nk", "k_fractional", "k_cart", "weights"}
+    assert np.abs(full_grid["forces"]).max() * HA_BOHR_TO_EV_ANGSTROM < 1e-3

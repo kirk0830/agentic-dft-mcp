@@ -87,19 +87,28 @@ def diamond_config(kmesh=(1, 1, 1), lattice=LATTICE_ANGSTROM):
 # ---- 多构型 harness 结果（module scope：SCF 昂贵，同一构型只验证一次） ---------------------
 
 
+#: 全网格对照腿：本文件旧实测/golden 都按全网格采集（wave-26 S1 默认翻转后 run 默认走 ir-k）。
+FULL_GRID_SCF = {"use_symmetry": False}
+
+
 @pytest.fixture(scope="module")
 def gamma_full_result():
-    """Γ-only 位移金刚石：完整 6 分量，紧容差 1e-5 eV/Å。"""
+    """Γ-only 位移金刚石：完整 6 分量，紧容差 1e-5 eV/Å（显式全网格腿）。"""
     return validate_forces_fd(
         diamond_config((1, 1, 1)),
         tolerance_hartree_per_bohr=ev_per_angstrom_to_hartree_per_bohr(1e-5),
+        scf_kwargs=FULL_GRID_SCF,
     )
 
 
 @pytest.fixture(scope="module")
 def mp_result():
     """2×2×2 MP 位移金刚石：探 3 个分量（含已知离散噪声最大的 (0,0)），默认容差。"""
-    return validate_forces_fd(diamond_config((2, 2, 2)), components=[(0, 0), (1, 0), (1, 1)])
+    return validate_forces_fd(
+        diamond_config((2, 2, 2)),
+        components=[(0, 0), (1, 0), (1, 1)],
+        scf_kwargs=FULL_GRID_SCF,
+    )
 
 
 @pytest.fixture(scope="module")
@@ -108,6 +117,7 @@ def compressed_cell_result():
     return validate_forces_fd(
         diamond_config((1, 1, 1), lattice=5.0),
         tolerance_hartree_per_bohr=ev_per_angstrom_to_hartree_per_bohr(1e-5),
+        scf_kwargs=FULL_GRID_SCF,
     )
 
 
@@ -118,14 +128,18 @@ def single_atom_result():
         np.eye(3) * 5.0, [[0.0, 0.0, 0.0]], symbols=("Si",)
     )
     return validate_forces_fd(
-        config, tolerance_hartree_per_bohr=ev_per_angstrom_to_hartree_per_bohr(1e-5)
+        config,
+        tolerance_hartree_per_bohr=ev_per_angstrom_to_hartree_per_bohr(1e-5),
+        scf_kwargs=FULL_GRID_SCF,
     )
 
 
 @pytest.fixture(scope="module")
 def gamma_component_result():
     """Γ-only 位移金刚石只查 (1,0)：metadata golden / 容差探针 / 平移锚点共用（省 SCF）。"""
-    return validate_forces_fd(diamond_config((1, 1, 1)), components=[(1, 0)])
+    return validate_forces_fd(
+        diamond_config((1, 1, 1)), components=[(1, 0)], scf_kwargs=FULL_GRID_SCF
+    )
 
 
 # ---- 多构型跑通 + 实测 max deviation ------------------------------------------------------
@@ -196,6 +210,7 @@ def test_fractional_input_is_supported():
         config,
         components=[(1, 0)],
         tolerance_hartree_per_bohr=ev_per_angstrom_to_hartree_per_bohr(1e-5),
+        scf_kwargs=FULL_GRID_SCF,
     )
     assert result.passed
     assert result.max_abs_deviation_ev_per_angstrom < 1e-5
@@ -214,6 +229,7 @@ def test_ideal_positions_analytic_force_vanishes():
         config,
         components=[(1, 0)],
         tolerance_hartree_per_bohr=ev_per_angstrom_to_hartree_per_bohr(1e-3),
+        scf_kwargs=FULL_GRID_SCF,
     )
     assert result.passed
     assert np.abs(result.analytic_force * EV_PER_HARTREE_BOHR).max() < 1e-3
@@ -230,7 +246,9 @@ def test_force_is_translation_invariant(gamma_component_result):
     positions = diamond_positions_angstrom()
     shifted = positions + np.array([0.0137, -0.0211, 0.0089])
     translated = validate_forces_fd(
-        make_config(diamond_cell_angstrom(), shifted), components=[(1, 0)]
+        make_config(diamond_cell_angstrom(), shifted),
+        components=[(1, 0)],
+        scf_kwargs=FULL_GRID_SCF,
     )
     np.testing.assert_allclose(
         translated.analytic_force,
@@ -239,6 +257,21 @@ def test_force_is_translation_invariant(gamma_component_result):
         rtol=0.0,
         err_msg="analytic forces must be invariant under rigid translation (discrete residual)",
     )
+
+
+def test_default_symmetry_flag_matches_the_driver_default():
+    """不传 ``use_symmetry`` 时 harness 记录 ``run`` 的真实默认（wave-26 S1 起 True）。
+
+    快速回归钉：未收敛也行（只查 metadata 旗标与 affordance，不查 pass）。
+    """
+    result = validate_forces_fd(
+        diamond_config((1, 1, 1)), components=[(1, 0)], scf_kwargs={"max_iter": 1}
+    )
+    assert result.symmetry_enabled is True
+    metadata = result.to_metadata()
+    assert metadata["system"]["symmetry_enabled"] is True
+    actions = [entry["action"] for entry in metadata["affordances"]]
+    assert "account_for_symmetry_projection" in actions
 
 
 @pytest.mark.slow
@@ -351,7 +384,10 @@ def test_failure_metadata_offers_repair_affordances(gamma_component_result):
     """把容差收紧到实测偏差以下：pass/fail 翻转，affordances 给出"不要信任解析力"的指引。"""
     tighter = gamma_component_result.max_abs_deviation_hartree_per_bohr / 10.0
     probe = validate_forces_fd(
-        diamond_config((1, 1, 1)), components=[(1, 0)], tolerance_hartree_per_bohr=tighter
+        diamond_config((1, 1, 1)),
+        components=[(1, 0)],
+        tolerance_hartree_per_bohr=tighter,
+        scf_kwargs=FULL_GRID_SCF,
     )
     assert probe.passed is False
     metadata = probe.to_metadata()
@@ -365,7 +401,7 @@ def test_energy_quantity_follows_smearing():
     result = validate_forces_fd(
         diamond_config((1, 1, 1)),
         components=[(1, 0)],
-        scf_kwargs={"smearing_sigma": 0.02, "max_iter": 20},
+        scf_kwargs={"smearing_sigma": 0.02, "max_iter": 20, "use_symmetry": False},
     )
     assert result.energy_quantity == "free_energy"
     metadata = result.to_metadata()
@@ -391,7 +427,7 @@ def test_missing_force_term_is_detected():
     result = validate_forces_fd(
         diamond_config((1, 1, 1)),
         components=[(1, 0)],
-        scf_kwargs={"calc_forces": _forces_without_ewald},
+        scf_kwargs={"calc_forces": _forces_without_ewald, "use_symmetry": False},
     )
     assert result.passed is False
     assert result.max_abs_deviation_ev_per_angstrom > 0.1
@@ -406,6 +442,7 @@ def test_excessively_large_step_is_flagged():
         components=[(1, 0)],
         step_angstrom=0.2,
         tolerance_hartree_per_bohr=ev_per_angstrom_to_hartree_per_bohr(1e-3),
+        scf_kwargs=FULL_GRID_SCF,
     )
     assert result.passed is False
     assert result.max_abs_deviation_ev_per_angstrom > 1e-3

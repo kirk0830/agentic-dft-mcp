@@ -608,7 +608,7 @@ def closed_loop():
     finite_difference = calc_stress(
         cell, positions, list(config["atoms"]["symbols"]), [1, 1, 1], CUTOFF_HARTREE,
         "lda_pz", str(PP_PATH), strain_step=STRAIN_STEP,
-        scf_options=dict(TIGHT_SCF, use_nlcc=False),
+        scf_options=dict(TIGHT_SCF, use_nlcc=False, use_symmetry=False),
     )
     return analytic, np.asarray(finite_difference, dtype=np.float64)
 
@@ -648,7 +648,7 @@ def test_closed_loop_respects_cubic_symmetry_and_pressure_sign(closed_loop):
 def test_validation_harness_unlocked_and_self_describing():
     """``validate_stress_fd`` 不再抛 NotImplementedError：自描述结果 + 直接 pass。"""
     result = validate_stress_fd(
-        _diamond_config(), step_strain=STRAIN_STEP, scf_kwargs=dict(TIGHT_SCF),
+        _diamond_config(), step_strain=STRAIN_STEP, scf_kwargs={**TIGHT_SCF, "use_symmetry": False},
         components=(0, 1, 2),
     )
     assert result.passed, f"max|analytic-fd| = {result.max_abs_deviation_hartree_per_bohr3:.3e}"

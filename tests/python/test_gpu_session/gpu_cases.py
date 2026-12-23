@@ -104,10 +104,14 @@ _GPU_REFERENCE: dict[str, dict] = {}
 
 
 def oracle_result(name: str) -> dict:
-    """冻结的 ``run`` oracle（与参考环共用同一份收敛门；进程内缓存一次）。"""
+    """冻结的 ``run`` oracle（与参考环共用同一份收敛门；进程内缓存一次）。
+
+    显式 ``use_symmetry=False``：参考环 ``reference_scf`` 只有全 MP 网格路径（wave-26 S1 翻转
+    driver 默认后不显式关会让 oracle 走 ir-k 与参考环逐 k 形状/轨迹不一致）。
+    """
     if name not in _ORACLE:
         builder, kwargs, extra = CASES[name]
-        _ORACLE[name] = run(builder(), **kwargs, **extra)
+        _ORACLE[name] = run(builder(), **kwargs, **extra, use_symmetry=False)
     return _ORACLE[name]
 
 

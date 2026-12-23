@@ -526,7 +526,9 @@ def test_harness_analytic_matches_calc_stress_on_resident_g_rows(case):
     """
     raw, options = CASES[case]
     measured = asyncio.run(_measure(case, "threads"))
-    record = validate_stress_fd(raw, step_strain=1e-3, scf_kwargs=options, components=(0,))
+    record = validate_stress_fd(
+        raw, step_strain=1e-3, scf_kwargs={**options, "use_symmetry": False}, components=(0,)
+    )
     assert record.to_metadata()["system"]["g_sphere_source"] == "resident_density_rows"
     reference = voigt(record.analytic_stress)
     deviation = float(np.max(np.abs(measured["mine"] - reference)))
@@ -556,7 +558,7 @@ def test_calc_stress_closes_against_finite_difference(case):
                 "validate_stress_fd",
                 config=wire(raw),
                 step_strain=1e-3,
-                scf_kwargs={**options, "use_nlcc": False},
+                scf_kwargs={**options, "use_nlcc": False, "use_symmetry": False},
                 components=[0, 1, 2],
             )
 

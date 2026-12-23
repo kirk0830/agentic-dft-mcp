@@ -117,7 +117,8 @@ def test_unequal_sphere_lengths_multik_matches_oracle() -> None:
         session.clean()
 
     reference = run_reference(data, **SCF_KWARGS)
-    oracle = run(data, **SCF_KWARGS)
+    # oracle 显式全网格（与 reference_scf 同 k 集；S1 翻转后 driver 默认 ir-k 会 4 k → 2 k）。
+    oracle = run(data, **SCF_KWARGS, use_symmetry=False)
     assert_matches_oracle(
         reference, oracle, atol_overrides={"forces": THREADING_FORCES_ATOL}
     )

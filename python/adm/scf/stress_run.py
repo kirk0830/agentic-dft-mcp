@@ -69,8 +69,8 @@ def reference_scf_with_wfc(config: Mapping[str, Any], **scf_kwargs) -> tuple:
     Args
         config: ``run`` 的用户级输入（Å 契约，见 :mod:`adm.scf.input`）。
         **scf_kwargs: 透传 ``run``（``max_iter`` / ``tol_drho`` / ``tol_energy`` /
-            ``smearing_sigma`` …）。``use_symmetry`` 必须为 ``False``（自旋的驻留约化未验收，
-            且本模块按全 MP 网格的 k 序捕获）。
+            ``smearing_sigma`` …）。``use_symmetry`` 必须显式 ``False``（``run`` 默认已翻转为
+            ``True``；本模块按全 MP 网格的 k 序捕获波函数，ir-k 约化后的 k 序与之一致不了）。
 
     Returns
         ``(result, wavefunctions)``：``result`` 是 ``run`` 的返回 dict（**另附只读键**
@@ -83,10 +83,12 @@ def reference_scf_with_wfc(config: Mapping[str, Any], **scf_kwargs) -> tuple:
         ValueError: ``use_symmetry`` 为真（k 序与全 MP 网格不符，无法逐 k 对齐）。
         RuntimeError: 捕获到的 k 数与 ``result["kpoints"]`` 不符（注入点被绕过）。
     """
-    if scf_kwargs.get("use_symmetry"):
+    # 守卫读 ``run`` 的真实默认（wave-26 S1 翻转后默认 True）：缺省（未显式关）同样拒绝，
+    # 否则全 MP 网格 k 序捕获会被 ir-k 约化静默打破（退化成 RuntimeError 而非设计 ValueError）。
+    if bool(scf_kwargs.get("use_symmetry", True)):
         raise ValueError(
-            "reference_scf_with_wfc 只支持 use_symmetry=False：波函数按全 MP 网格 k 序捕获，"
-            "对称约化后的 k 序与之不同"
+            "reference_scf_with_wfc 只支持 use_symmetry=False（需显式传 False）：波函数按全 MP "
+            "网格 k 序捕获，对称约化后的 k 序与之不同"
         )
     nspin = int(config.get("nspin", 1))
     nk = int(np.prod(np.asarray(config["kmesh"], dtype=np.int64).reshape(-1)))

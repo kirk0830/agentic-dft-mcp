@@ -25,8 +25,8 @@ ML 注入点 = 关键字参数（签名即契约，ADR-0009/0017 step3）：``ca
 别的
 callable（例如神经网络预测的 XC 势或密度），只要求保持数组契约。
 
-范围：LDA-PZ / **完整 Monkhorst-Pack k 网格（无对称性约化，默认）或 ir-k + 密度对称化
-（``use_symmetry=True``，ADR-0018）** / 闭壳层 / 模守恒 NC 赝势 /
+范围：LDA-PZ / **ir-k + 密度对称化（``use_symmetry=True``，默认，ADR-0018）或完整
+Monkhorst-Pack k 网格（``use_symmetry=False``）** / 闭壳层 / 模守恒 NC 赝势 /
 单物种 / 可选 NLCC；解析力（Hellmann-Feynman，wave-2/15）在收敛后由
 :func:`adm.scf.forces.calc_forces` 给出；应力不在这里算——它需要变胞后重跑本驱动，
 见 :func:`adm.scf.stress.calc_stress`（有限差分应变导数，wave-2/16）；无 GGA。**k 并行**
@@ -34,9 +34,10 @@ callable（例如神经网络预测的 XC 势或密度），只要求保持数�
 （Linux fork；默认 ``n_workers = 1`` 完全串行，与既有基线逐位相同），其余流程（势矩阵、
 密度 k-求和、占据/全局 μ、混合、收敛判据、力）仍在父进程串行。PW(G)/band 并行与 GPU 留后续卡。
 
-k 点（wave-2/14，ADR-0008；wave-2/18 加对称约化）：输入 ``kmesh = (n1, n2, n3)`` 展开成
-``nk = n1n2n3`` 个等权 k 点（``w_k = 1/nk``，:func:`adm.scf.kpoints.enumerate_kpoints`）。
-``use_symmetry=True``（ADR-0018）时改用 :func:`adm.scf.symmetry.calc_ir_kpoints` 的 **ir-k +
+k 点（wave-2/14，ADR-0008；wave-2/18 加对称约化；wave-26 S1 默认翻转）：输入
+``kmesh = (n1, n2, n3)`` 展开成 ``nk = n1n2n3`` 个等权 k 点（``w_k = 1/nk``，
+:func:`adm.scf.kpoints.enumerate_kpoints`，仅 ``use_symmetry=False``）。
+``use_symmetry=True``（默认，ADR-0018）时改用 :func:`adm.scf.symmetry.calc_ir_kpoints` 的 **ir-k +
 不等权重**（``Σ_k w_k = 1``，轨道大小 / 网格点数），每步把密度投回对称子空间
 （:func:`adm.scf.symmetry.calc_symmetrized_rho_g`；修偶数网格的对称破缺；nspin=2 时磁化密度另走
 :func:`adm.scf.symmetry.calc_symmetrized_magnetization_g`，逐 op Θ 符号），收敛后把力投到
@@ -48,7 +49,8 @@ k 点（wave-2/14，ADR-0008；wave-2/18 加对称约化）：输入 ``kmesh = (
 非局域 KB 的 β̃ 在 ``G+k`` 上取值（结构因子仍是 ``S(G−G')``）。占据由**全局唯一** Fermi 能定
 （``Σ_k w_k Σ_n f_nk = N_e``），密度 ``ρ(r) = Σ_k w_k Σ_n f_nk|ψ_nk(r)|²``，能量各项按 ``w_k``
 求和（``E_H``/``E_xc`` 用 k-求和后的总密度，``E_Ewald`` 是几何量、循环外一次）。``kmesh =
-(1,1,1)`` 退化到单 Γ 点，与引入 k 点前**逐位相同**（k 循环在 ``k = 0``、``w = 1`` 时代数恒等）。
+(1,1,1)`` 退化到单 Γ 点（``use_symmetry=False`` 时与引入 k 点前**逐位相同**；默认对称约化
+也会对 Γ-only 做密度对称化与力投影，轨迹改变量级 ~2.6e-8 Ha，容差内物理等价）。
 
 占据与自由能（wave-2/10）：``smearing_sigma > 0`` 时占据由
 :func:`adm.scf.occupation.calc_occ_fermi_entropy` 给出**分数**占据（Fermi-Dirac / Gaussian，ADR-0008），

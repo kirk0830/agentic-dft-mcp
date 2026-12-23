@@ -57,7 +57,8 @@ PP_PATH = DATA_DIR / "Si.pz-n-nc.UPF"
 LATTICE_ANGSTROM = 5.43
 CUTOFF_HARTREE = 20.0
 STRAIN_STEP = 1e-3
-TIGHT_SCF = {"max_iter": 200, "tol_drho": 1e-11, "tol_energy": 1e-11}
+#: validate_stress_fd 只支持显式 use_symmetry=False（参考环全 MP 网格 k 序；wave-26 S1 翻转默认后）。
+TIGHT_SCF = {"max_iter": 200, "tol_drho": 1e-11, "tol_energy": 1e-11, "use_symmetry": False}
 #: 21a 根因实验的紧 SCF 口径（``σ`` 由各用例给；``use_symmetry=False`` 才能按 k 序捕获波函数）。
 ZETA0_SCF = {"max_iter": 300, "tol_drho": 1e-11, "tol_energy": 1e-11,
              "use_nlcc": False, "use_symmetry": False}
@@ -103,6 +104,18 @@ def _fake_sampler(values, converged):
 
 
 # ------------------------------------------------------------- 两态区分（替身 SCF，快）
+def test_validate_stress_fd_rejects_missing_use_symmetry():
+    """守卫读 ``run`` 真实默认（wave-26 S1 起 True）：缺 ``use_symmetry=False`` 显式旗标即拒绝。
+
+    参考环（reference_scf）只有全 MP 网格路径，FD 腿（run）默认已走 ir-k；不显式关会让两条腿
+    不同 k 集（静默错配）。守卫在任何 SCF 之前报 ValueError。
+    """
+    with pytest.raises(ValueError, match="use_symmetry"):
+        validate_stress_fd(
+            _diamond_config(), step_strain=STRAIN_STEP, components=(0,)
+        )
+
+
 def test_leg_not_converged_invalidates_component_and_skips_worst(monkeypatch):
     """不收敛腿 ⇒ 该分量 FD=None、status=leg_not_converged，且**不入** worst 统计。
 

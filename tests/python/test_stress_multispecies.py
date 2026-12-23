@@ -74,7 +74,7 @@ TRAP_TOL = 1e-6  # 错约定与 FD 的最小可区分差（实测 1e-3~1e-1 量�
 LOOP_TOL = 1e-3  # 解析 vs 重枚举 G 球的 FD（硬截断壳层跳变；ADR-0042 D7）
 
 STRAIN_STEP = 1e-3
-TIGHT_SCF = {"max_iter": 300, "tol_drho": 1e-11, "tol_energy": 1e-11}
+TIGHT_SCF = {"max_iter": 300, "tol_drho": 1e-11, "tol_energy": 1e-11, "use_symmetry": False}
 #: 只含局域/KB/NLCC 三项的"错值变体"重建需要一个不含密度项的瘦 state。
 TABULAR_KEYS = (
     "grid_radius", "grid_weights", "local_radial", "valence_charge",
