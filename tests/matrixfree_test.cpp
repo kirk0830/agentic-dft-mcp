@@ -357,7 +357,9 @@ struct Workspace {
           stick_work(part.ns_local * layout.ngrid_z),
           send_buf(std::max(part.ns_total * part.nplane_local, part.ns_local * layout.ngrid_z)),
           recv_buf(std::max(part.ns_total * part.nplane_local, part.ns_local * layout.ngrid_z)),
-          plans(adm::FFT_PLAN_COUNT) {
+          // ADR-0079 D3：校验工作区 caller-owned、setup 定尺复用（测试侧本地持有）。
+          validate_taken(plane_size(layout), 0), validate_locals(part.ns_local, 0U),
+          validate_counts(part.nrank, 0U), plans(adm::FFT_PLAN_COUNT) {
         adm::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, part.nplane_local,
                             part.ns_local, slab_work, stick_work, plans);
     }
@@ -373,6 +375,9 @@ struct Workspace {
     adm::Buffer<Complex> stick_work;
     adm::Buffer<Complex> send_buf;
     adm::Buffer<Complex> recv_buf;
+    std::vector<char> validate_taken;
+    std::vector<std::size_t> validate_locals;
+    std::vector<std::size_t> validate_counts;
     adm::Buffer<fftw_plan> plans;
 };
 
@@ -421,6 +426,19 @@ std::array<double, 9> reciprocal_of(const std::array<double, 9>& cell) {
     return reciprocal;
 }
 
+//: ADR-0079 D3：C++ 校验函数收 caller-owned owner 计数工作区（测试侧临时分配）。
+bool partition_valid(const adm::FftGridRankPartition& part) {
+    std::vector<std::size_t> ns_counted(part.nrank, 0U);
+    return adm::is_fft_partition_valid(part, ns_counted);
+}
+
+bool kernel_valid(const adm::FftGridRankPartition& part, const adm::PlanewaveParallelMapping& map,
+                  const Layout& layout) {
+    std::vector<std::size_t> ns_counted(part.nrank, 0U);
+    return adm::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
+                                    ns_counted);
+}
+
 //: a3 逐 k 本地映射（nk=1）；零本地行退化为 nk=1/ngmax=0 的空 map（ADR-0035 合法）。
 bool make_local_mapping(const Golden& golden, const Layout& layout,
                         const adm::FftGridRankPartition& part, adm::PlanewaveParallelMapping& map) {
@@ -448,8 +466,7 @@ bool make_local_mapping(const Golden& golden, const Layout& layout,
     map.g_index_glb.assign(local_glb.begin(), local_glb.begin() + count);
     map.g_index_fft.assign(local_fft.begin(), local_fft.begin() + count);
     map.g_index_grid.assign(local_grid.begin(), local_grid.begin() + count);
-    return adm::is_mapping_valid(map) &&
-           adm::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z);
+    return adm::is_mapping_valid(map) && kernel_valid(part, map, layout);
 }
 
 std::vector<std::size_t> row_ordinals(const adm::PlanewaveParallelMapping& map,
@@ -564,7 +581,7 @@ bool prepare(const std::string& name, const adm::CommunicationDomain& cd, Contex
         return false;
     }
     context.part = make_partition(context.layout, cd);
-    if (!adm::is_fft_partition_valid(context.part)) {
+    if (!partition_valid(context.part)) {
         return false;
     }
     if (!make_local_mapping(context.golden, context.layout, context.part, context.map)) {
@@ -608,7 +625,8 @@ void call_direct(const adm::CommunicationDomain& cd, Context& context,
               const_span(context.projectors), context.kb_rank, context.coupling_blocks,
               context.coupling_offsets, context.golden.volume, result, context.work->slab_work,
               context.work->stick_work, context.work->send_buf, context.work->recv_buf,
-              context.work->plans, mutable_span(context.band_potential),
+              context.work->plans, context.work->validate_taken, context.work->validate_locals,
+              context.work->validate_counts, mutable_span(context.band_potential),
               mutable_span(context.kb_overlap), mutable_span(context.kb_projected));
 }
 
@@ -619,8 +637,10 @@ adm::DavidsonApplier make_applier(Context& context, const adm::CommunicationDoma
         const_span(context.potential), const_span(context.projectors), context.kb_rank,
         context.coupling_blocks, context.coupling_offsets, context.golden.volume,
         context.work->slab_work, context.work->stick_work, context.work->send_buf,
-        context.work->recv_buf, context.work->plans, mutable_span(context.band_potential),
-        mutable_span(context.kb_overlap), mutable_span(context.kb_projected));
+        context.work->recv_buf, context.work->plans, context.work->validate_taken,
+        context.work->validate_locals, context.work->validate_counts,
+        mutable_span(context.band_potential), mutable_span(context.kb_overlap),
+        mutable_span(context.kb_projected));
 }
 
 //: 大块 volatile 栈写入：把 make_hpsi_applier 返回后失效的栈帧覆盖掉，暴露按引用捕获 span。
@@ -926,7 +946,9 @@ TEST(MatrixfreeTest, PoisonScratchTailSentinels) {
         const_span(context.potential), const_span(context.projectors), context.kb_rank,
         context.coupling_blocks, context.coupling_offsets, context.golden.volume,
         context.work->slab_work, context.work->stick_work, context.work->send_buf,
-        context.work->recv_buf, context.work->plans, std::span<Complex>(band_potential.data(), ng),
+        context.work->recv_buf, context.work->plans, context.work->validate_taken,
+        context.work->validate_locals, context.work->validate_counts,
+        std::span<Complex>(band_potential.data(), ng),
         std::span<Complex>(kb_overlap.data(), context.kb_rank),
         std::span<Complex>(kb_projected.data(), context.kb_rank));
 

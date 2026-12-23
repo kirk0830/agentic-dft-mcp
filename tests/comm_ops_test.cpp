@@ -120,29 +120,32 @@ TEST(CommOpsTest, AlltoallvExchangesPerRankBlocks) {
     const std::size_t width = static_cast<std::size_t>(nrank);
 
     // 给 rank jrank 发 (jrank+1) 个元素，值 = my_rank*10 + jrank（模拟倒↔实转置分块）。
-    std::vector<std::size_t> send_count(width, 0);
-    std::vector<std::size_t> send_start(width, 0);
+    // ADR-0079 D2：alltoallv 的计数/位移是 int（由 setup 期镜像表给出，此处测试直接写 int 表）。
+    std::vector<std::int32_t> send_count(width, 0);
+    std::vector<std::int32_t> send_start(width, 0);
     std::size_t cursor = 0;
     for (int jrank = 0; jrank < nrank; ++jrank) {
-        send_count[static_cast<std::size_t>(jrank)] = static_cast<std::size_t>(jrank) + 1;
-        send_start[static_cast<std::size_t>(jrank)] = cursor;
-        cursor += send_count[static_cast<std::size_t>(jrank)];
+        send_count[static_cast<std::size_t>(jrank)] = jrank + 1;
+        send_start[static_cast<std::size_t>(jrank)] = static_cast<std::int32_t>(cursor);
+        cursor += static_cast<std::size_t>(send_count[static_cast<std::size_t>(jrank)]);
     }
     std::vector<double> send(cursor, 0.0);
     for (int jrank = 0; jrank < nrank; ++jrank) {
-        for (std::size_t idx = 0; idx < send_count[static_cast<std::size_t>(jrank)]; ++idx) {
-            send[send_start[static_cast<std::size_t>(jrank)] + idx] = cd.rank() * 10.0 + jrank;
+        for (std::size_t idx = 0;
+             idx < static_cast<std::size_t>(send_count[static_cast<std::size_t>(jrank)]); ++idx) {
+            send[static_cast<std::size_t>(send_start[static_cast<std::size_t>(jrank)]) + idx] =
+                cd.rank() * 10.0 + jrank;
         }
     }
 
     // 来自 rank irank 的块长度为 my_rank+1。
-    std::vector<std::size_t> recv_count(width, 0);
-    std::vector<std::size_t> recv_start(width, 0);
+    std::vector<std::int32_t> recv_count(width, 0);
+    std::vector<std::int32_t> recv_start(width, 0);
     std::size_t received = 0;
     for (int irank = 0; irank < nrank; ++irank) {
-        recv_count[static_cast<std::size_t>(irank)] = static_cast<std::size_t>(cd.rank()) + 1;
-        recv_start[static_cast<std::size_t>(irank)] = received;
-        received += recv_count[static_cast<std::size_t>(irank)];
+        recv_count[static_cast<std::size_t>(irank)] = cd.rank() + 1;
+        recv_start[static_cast<std::size_t>(irank)] = static_cast<std::int32_t>(received);
+        received += static_cast<std::size_t>(recv_count[static_cast<std::size_t>(irank)]);
     }
     std::vector<double> recv(received, -1.0);
 
@@ -150,9 +153,11 @@ TEST(CommOpsTest, AlltoallvExchangesPerRankBlocks) {
                    recv_count.data(), recv_start.data());
 
     for (int irank = 0; irank < nrank; ++irank) {
-        for (std::size_t idx = 0; idx < recv_count[static_cast<std::size_t>(irank)]; ++idx) {
-            EXPECT_DOUBLE_EQ(recv[recv_start[static_cast<std::size_t>(irank)] + idx],
-                             irank * 10.0 + cd.rank());
+        for (std::size_t idx = 0;
+             idx < static_cast<std::size_t>(recv_count[static_cast<std::size_t>(irank)]); ++idx) {
+            EXPECT_DOUBLE_EQ(
+                recv[static_cast<std::size_t>(recv_start[static_cast<std::size_t>(irank)]) + idx],
+                irank * 10.0 + cd.rank());
         }
     }
 }

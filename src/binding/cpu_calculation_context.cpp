@@ -161,12 +161,20 @@ void CpuCalculationContext::setup(std::span<const double> lattice, double cutoff
     assert(nrank <= ngrid[2] && "每 rank 至少一层 z-slab（nrank <= ngrid_z）");
     FftGridRankPartition part_wave =
         build_fft_partition_balanced(union_lengths, ngrid[2], nrank, irank);
-    const bool wave_valid = is_fft_partition_valid(part_wave);
+    // ADR-0079 D3：布局校验工作区按 slot 定尺（这本就是 setup 的唯一权威尺寸来源）。
+    const std::size_t npt_plane = ngrid[0] * ngrid[1];
+    validate_taken_wave_.assign(npt_plane, 0);
+    validate_locals_wave_.assign(part_wave.ns_local, 0U);
+    validate_counts_wave_.assign(nrank, 0U);
+    const bool wave_valid = is_fft_partition_valid(part_wave, validate_counts_wave_);
     assert(wave_valid && "波函数布局划分非法");
     std::vector<std::size_t> density_lengths(nstick, ngrid[2]);
     FftGridRankPartition part_density = build_fft_partition_inherit(
         density_lengths, parent_stick, part_wave, ngrid[2], nrank, irank);
-    const bool density_valid = is_fft_partition_valid(part_density);
+    validate_taken_density_.assign(npt_plane, 0);
+    validate_locals_density_.assign(part_density.ns_local, 0U);
+    validate_counts_density_.assign(nrank, 0U);
+    const bool density_valid = is_fft_partition_valid(part_density, validate_counts_density_);
     assert(density_valid && "密度布局划分非法");
 
     std::vector<Int> density_columns;
@@ -288,6 +296,13 @@ void CpuCalculationContext::clean() noexcept {
     stick_work_density_ = Buffer<Complex>();
     send_buf_ = Buffer<Complex>();
     recv_buf_ = Buffer<Complex>();
+    // ADR-0079 D3：校验工作区随 setup 槽释放（setup 重建时定尺复用）。
+    std::vector<char>().swap(validate_taken_wave_);
+    std::vector<std::size_t>().swap(validate_locals_wave_);
+    std::vector<std::size_t>().swap(validate_counts_wave_);
+    std::vector<char>().swap(validate_taken_density_);
+    std::vector<std::size_t>().swap(validate_locals_density_);
+    std::vector<std::size_t>().swap(validate_counts_density_);
     rho_grid_ = Buffer<double>();
     potential_grid_ = Buffer<Complex>();
     rho_g_ = Buffer<Complex>();
@@ -389,6 +404,36 @@ const Buffer<fftw_plan>& CpuCalculationContext::plans_wave() const noexcept {
 
 const Buffer<fftw_plan>& CpuCalculationContext::plans_density() const noexcept {
     return plans_density_;
+}
+
+std::span<char> CpuCalculationContext::validate_taken_wave() noexcept {
+    assert(setup_done_ && "validate_taken_wave 须先 setup");
+    return std::span<char>(validate_taken_wave_.data(), validate_taken_wave_.size());
+}
+
+std::span<std::size_t> CpuCalculationContext::validate_locals_wave() noexcept {
+    assert(setup_done_ && "validate_locals_wave 须先 setup");
+    return std::span<std::size_t>(validate_locals_wave_.data(), validate_locals_wave_.size());
+}
+
+std::span<std::size_t> CpuCalculationContext::validate_counts_wave() noexcept {
+    assert(setup_done_ && "validate_counts_wave 须先 setup");
+    return std::span<std::size_t>(validate_counts_wave_.data(), validate_counts_wave_.size());
+}
+
+std::span<char> CpuCalculationContext::validate_taken_density() noexcept {
+    assert(setup_done_ && "validate_taken_density 须先 setup");
+    return std::span<char>(validate_taken_density_.data(), validate_taken_density_.size());
+}
+
+std::span<std::size_t> CpuCalculationContext::validate_locals_density() noexcept {
+    assert(setup_done_ && "validate_locals_density 须先 setup");
+    return std::span<std::size_t>(validate_locals_density_.data(), validate_locals_density_.size());
+}
+
+std::span<std::size_t> CpuCalculationContext::validate_counts_density() noexcept {
+    assert(setup_done_ && "validate_counts_density 须先 setup");
+    return std::span<std::size_t>(validate_counts_density_.data(), validate_counts_density_.size());
 }
 
 std::span<double> CpuCalculationContext::rho_grid() noexcept {
@@ -2998,6 +3043,10 @@ void CpuCalculationContext::invalidate_refined_fft() noexcept {
     recv_buf_refined_ = Buffer<Complex>();
     std::vector<PlanewaveParallelMapping>().swap(maps_refined_);
     std::vector<Int>().swap(stick_columns_refined_);
+    // ADR-0079 D3：加密网格校验工作区与槽同批作废。
+    std::vector<char>().swap(validate_taken_refined_);
+    std::vector<std::size_t>().swap(validate_locals_refined_);
+    std::vector<std::size_t>().swap(validate_counts_refined_);
     part_refined_ = FftGridRankPartition{};
     refined_fft_ready_ = false;
     refined_fft_refine_ = 1U;
@@ -3201,9 +3250,13 @@ void CpuCalculationContext::build_refined_fft_slot(std::size_t refine) {
     FftGridRankPartition refined_part = build_fft_partition_inherit(
         stick_lengths, parent_stick, part_wave_, refined_z, static_cast<std::size_t>(nrank),
         static_cast<std::size_t>(rank));
-    if (!is_fft_partition_valid(refined_part)) {
+    // ADR-0079 D3：校验工作区先按本次 refined 划分定尺（本地构造，提交时才换槽）。
+    std::vector<std::size_t> refined_counts(static_cast<std::size_t>(nrank), 0U);
+    if (!is_fft_partition_valid(refined_part, refined_counts)) {
         throw std::invalid_argument("prepare_box_cache: 加密网格 FFT 划分非法");
     }
+    std::vector<std::size_t> refined_locals(refined_part.ns_local, 0U);
+    std::vector<char> refined_taken(refined_x * refined_y, 0);
     std::vector<PlanewaveParallelMapping> maps_ref;
     maps_ref.reserve(nk_);
     for (std::size_t ik = 0; ik < nk_; ++ik) {
@@ -3231,6 +3284,9 @@ void CpuCalculationContext::build_refined_fft_slot(std::size_t refine) {
     part_refined_ = std::move(refined_part);
     maps_refined_ = std::move(maps_ref);
     stick_columns_refined_ = std::move(refined_columns);
+    validate_taken_refined_ = std::move(refined_taken);
+    validate_locals_refined_ = std::move(refined_locals);
+    validate_counts_refined_ = std::move(refined_counts);
     slab_work_refined_ = std::move(slab);
     stick_work_refined_ = std::move(stick);
     send_buf_refined_ = std::move(send);
@@ -3297,6 +3353,21 @@ Buffer<Complex>& CpuCalculationContext::recv_buf_refined() noexcept {
 const Buffer<fftw_plan>& CpuCalculationContext::plans_refined() const noexcept {
     assert(refined_fft_ready_ && "plans_refined 须先建立加密网格 FFT 槽");
     return plans_refined_;
+}
+
+std::span<char> CpuCalculationContext::validate_taken_refined() noexcept {
+    assert(refined_fft_ready_ && "validate_taken_refined 须先建立加密网格 FFT 槽");
+    return std::span<char>(validate_taken_refined_.data(), validate_taken_refined_.size());
+}
+
+std::span<std::size_t> CpuCalculationContext::validate_locals_refined() noexcept {
+    assert(refined_fft_ready_ && "validate_locals_refined 须先建立加密网格 FFT 槽");
+    return std::span<std::size_t>(validate_locals_refined_.data(), validate_locals_refined_.size());
+}
+
+std::span<std::size_t> CpuCalculationContext::validate_counts_refined() noexcept {
+    assert(refined_fft_ready_ && "validate_counts_refined 须先建立加密网格 FFT 槽");
+    return std::span<std::size_t>(validate_counts_refined_.data(), validate_counts_refined_.size());
 }
 
 void CpuCalculationContext::upload_grid_to_spherical(
@@ -3394,7 +3465,8 @@ std::uint64_t CpuCalculationContext::ensure_psinkr(std::size_t ik, std::size_t i
     const std::span<Complex> target(psinkr_.data(), psinkr_.size());
     fft_g_to_grid(cd_, part_wave_, maps_wave_[ik], ngrid_x_, ngrid_y_, ngrid_z_,
                   stick_columns_wave_, band, target, slab_work_, stick_work_wave_, send_buf_,
-                  recv_buf_, plans_wave_);
+                  recv_buf_, plans_wave_, validate_taken_wave(), validate_locals_wave(),
+                  validate_counts_wave());
     psinkr_ik_ = ik;
     psinkr_iband_ = iband;
     psinkr_version_ = wfc_version;

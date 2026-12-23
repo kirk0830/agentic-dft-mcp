@@ -62,6 +62,26 @@ double cell_volume() {
     return static_cast<double>(npt_total()); // 合成体积 Ω=45（npt），不是单位长度体积
 }
 
+// ADR-0079 D3：布局校验工作区（caller-owned）。测试侧在每张用例的局部持有。
+struct ValidateScratch {
+    explicit ValidateScratch(const adm::FftGridRankPartition& part)
+        : taken(plane_size(), 0), locals(part.ns_local, 0U), counts(part.nrank, 0U) {}
+    std::vector<char> taken;
+    std::vector<std::size_t> locals;
+    std::vector<std::size_t> counts;
+};
+
+bool partition_valid(const adm::FftGridRankPartition& part) {
+    std::vector<std::size_t> ns_counted(part.nrank, 0U);
+    return adm::is_fft_partition_valid(part, ns_counted);
+}
+
+bool kernel_valid(const adm::FftGridRankPartition& part, const adm::PlanewaveParallelMapping& map,
+                  std::size_t ngrid_x, std::size_t ngrid_y, std::size_t ngrid_z) {
+    std::vector<std::size_t> ns_counted(part.nrank, 0U);
+    return adm::is_fft_kernel_valid(part, map, ngrid_x, ngrid_y, ngrid_z, ns_counted);
+}
+
 // 规范棒序：全局棒号 ix*ny+iy 严格升序。
 std::vector<std::int32_t> full_stick_columns() {
     std::vector<std::int32_t> columns;
@@ -328,10 +348,11 @@ void check_single_k_chain(const adm::CommunicationDomain& cd, const adm::FftGrid
     const std::size_t npt_loc = part.nplane_local * npt_plane;
     const adm::PlanewaveParallelMapping map =
         make_single_k_mapping(part, stick_columns, empty_rank);
+    ValidateScratch scratch(part);
 
     EXPECT_TRUE(adm::is_mapping_valid(map));
     EXPECT_TRUE(adm::mapping_fits_partition(map, part));
-    EXPECT_TRUE(adm::is_fft_kernel_valid(part, map, GRID_X, GRID_Y, GRID_Z));
+    EXPECT_TRUE(kernel_valid(part, map, GRID_X, GRID_Y, GRID_Z));
     if (part.irank == empty_rank) {
         EXPECT_GT(part.ns_local, 0U) << "空 G rank 必须持有棒（不是零棒退化）";
         EXPECT_GT(part.ng_local, 0U) << "空 G rank 仍有本地平面波容量";
@@ -373,7 +394,7 @@ void check_single_k_chain(const adm::CommunicationDomain& cd, const adm::FftGrid
             cd, part, map, GRID_X, GRID_Y, GRID_Z, stick_columns,
             std::span<const Complex>(coefficients.data() + ib * map.ngmax, map.ngmax),
             std::span<Complex>(slab.data(), slab.size()), slab_work, stick_work, send_buf, recv_buf,
-            plans);
+            plans, scratch.taken, scratch.locals, scratch.counts);
         double largest = 0.0;
         for (std::size_t iplane = 0; iplane < part.nplane_local; ++iplane) {
             const std::size_t grid_z = part.plane_start[part.irank] + iplane;
@@ -403,7 +424,8 @@ void check_single_k_chain(const adm::CommunicationDomain& cd, const adm::FftGrid
         adm::fft_grid_to_g(cd, part, map, GRID_X, GRID_Y, GRID_Z, stick_columns,
                            std::span<const Complex>(slab.data(), slab.size()),
                            std::span<Complex>(recovered.data(), recovered.size()), slab_work,
-                           stick_work, send_buf, recv_buf, plans);
+                           stick_work, send_buf, recv_buf, plans, scratch.taken, scratch.locals,
+                           scratch.counts);
         double largest_coefficient = 0.0;
         double largest_coefficient_scale = 0.0;
         for (std::size_t ig = 0; ig < map.ngmax; ++ig) {
@@ -436,7 +458,8 @@ void check_single_k_chain(const adm::CommunicationDomain& cd, const adm::FftGrid
                            std::span<const Complex>(coefficients.data(), coefficients.size()),
                            std::span<const double>(occupation.data(), occupation.size()),
                            cell_volume(), std::span<double>(rho.data(), rho.size()), slab_work,
-                           stick_work, send_buf, recv_buf, plans);
+                           stick_work, send_buf, recv_buf, plans, scratch.taken, scratch.locals,
+                           scratch.counts);
     double largest_rho = 0.0;
     double largest_density = 0.0;
     for (std::size_t iplane = 0; iplane < part.nplane_local; ++iplane) {
@@ -528,7 +551,8 @@ void check_single_k_chain(const adm::CommunicationDomain& cd, const adm::FftGrid
               std::span<const Complex>(kb_projectors.data(), kb_projectors.size()), KB_RANK,
               coupling_blocks, coupling_offsets, cell_volume(),
               std::span<Complex>(result.data(), result.size()), slab_work, stick_work, send_buf,
-              recv_buf, plans, std::span<Complex>(band_potential.data(), band_potential.size()),
+              recv_buf, plans, scratch.taken, scratch.locals, scratch.counts,
+              std::span<Complex>(band_potential.data(), band_potential.size()),
               std::span<Complex>(kb_overlap.data(), kb_overlap.size()),
               std::span<Complex>(kb_projected.data(), kb_projected.size()));
 
@@ -561,9 +585,10 @@ void check_zero_coefficients(const adm::CommunicationDomain& cd,
                              adm::Buffer<Complex>& send_buf, adm::Buffer<Complex>& recv_buf,
                              const adm::Buffer<fftw_plan>& plans) {
     const adm::PlanewaveParallelMapping map = make_all_empty_mapping();
+    ValidateScratch scratch(part);
     EXPECT_TRUE(adm::is_mapping_valid(map));
     EXPECT_TRUE(adm::mapping_fits_partition(map, part));
-    EXPECT_TRUE(adm::is_fft_kernel_valid(part, map, GRID_X, GRID_Y, GRID_Z));
+    EXPECT_TRUE(kernel_valid(part, map, GRID_X, GRID_Y, GRID_Z));
 
     adm::Buffer<Complex> zero_coefficients(1);
     adm::Buffer<Complex> slab(part.nplane_local * plane_size());
@@ -575,7 +600,7 @@ void check_zero_coefficients(const adm::CommunicationDomain& cd,
     adm::fft_g_to_grid(cd, part, map, GRID_X, GRID_Y, GRID_Z, stick_columns,
                        std::span<const Complex>(zero_coefficients.data(), 0),
                        std::span<Complex>(slab.data(), slab.size()), slab_work, stick_work,
-                       send_buf, recv_buf, plans);
+                       send_buf, recv_buf, plans, scratch.taken, scratch.locals, scratch.counts);
     for (std::size_t index = 0; index < slab.size(); ++index) {
         EXPECT_EQ(slab.data()[index], Complex(0.0, 0.0)) << "全 rank 全零输入下本地场应精确为零";
     }
@@ -601,7 +626,7 @@ TEST(EmptyKMappingTest, EmptyLocalRowsKeepNonzeroGlobalField) {
     const adm::FftGridRankPartition part =
         adm::build_fft_partition_balanced(stick_len, GRID_Z, static_cast<std::size_t>(cd.size()),
                                           static_cast<std::size_t>(cd.rank()));
-    ASSERT_TRUE(adm::is_fft_partition_valid(part));
+    ASSERT_TRUE(partition_valid(part));
     ASSERT_GT(part.nplane_local, 0U);
     if (cd.size() > 1) {
         ASSERT_GT(part.ns_local, 0U) << "多 rank 下每个 rank 都必须分到棒（用例前置）";
@@ -614,7 +639,7 @@ TEST(EmptyKMappingTest, EmptyLocalRowsKeepNonzeroGlobalField) {
     multi_k_empty.ng_per_k = {0, 0};
     EXPECT_TRUE(adm::is_mapping_valid(multi_k_empty));
     EXPECT_TRUE(adm::mapping_fits_partition(multi_k_empty, part));
-    EXPECT_FALSE(adm::is_fft_kernel_valid(part, multi_k_empty, GRID_X, GRID_Y, GRID_Z));
+    EXPECT_FALSE(kernel_valid(part, multi_k_empty, GRID_X, GRID_Y, GRID_Z));
 
     const std::size_t npt_plane = plane_size();
     const std::size_t scratch = std::max(part.ns_total * part.nplane_local, part.ns_local * GRID_Z);

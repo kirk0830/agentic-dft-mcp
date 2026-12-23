@@ -368,6 +368,8 @@ void calc_vloc(std::span<const double> g_squared,
 //   vxc_g       scratch [ng]：正 FFT 输出，随后**原位累加**成 V(G)（省一块 scratch，ADR-0019）。
 //               调用返回后它持有 V(G)，供调用方/测试对照中间量。
 //   slab_work/stick_work/send_buf/recv_buf/plans  两次 FFT 共享（make_fft_plans 建的那组）。
+//   taken_scratch/locals_scratch/count_scratch  布局校验工作区（caller-owned、setup 定尺复用；
+//                  契约同 fft_kernel.h，ADR-0079 D3：热路径零校验分配）。
 //
 // 不变量（debug 断言）：vh_g/vloc_g/vxc_g 同长 ng；vxc_grid/vxc_complex/potential_grid 同长
 // npt_loc；形状/契约守卫全在这里断言，无错误通道（void，同本头其它字段核）。
@@ -377,13 +379,12 @@ void calc_potential_grid(
     const CommunicationDomain& cd, const FftGridRankPartition& part,
     const PlanewaveParallelMapping& map, std::size_t ngrid_x, std::size_t ngrid_y,
     std::size_t ngrid_z, std::span<const std::int32_t> stick_columns,
-    std::span<const std::complex<double>> vh_g,
-    std::span<const double> vxc_grid,
-    std::span<const std::complex<double>> vloc_g,
-    std::span<std::complex<double>> potential_grid,
+    std::span<const std::complex<double>> vh_g, std::span<const double> vxc_grid,
+    std::span<const std::complex<double>> vloc_g, std::span<std::complex<double>> potential_grid,
     std::span<std::complex<double>> vxc_complex, std::span<std::complex<double>> vxc_g,
     Buffer<std::complex<double>>& slab_work, Buffer<std::complex<double>>& stick_work,
     Buffer<std::complex<double>>& send_buf, Buffer<std::complex<double>>& recv_buf,
-    const Buffer<fftw_plan>& plans);
+    const Buffer<fftw_plan>& plans, std::span<char> taken_scratch,
+    std::span<std::size_t> locals_scratch, std::span<std::size_t> count_scratch);
 
 } // namespace adm

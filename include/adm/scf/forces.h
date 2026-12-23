@@ -277,44 +277,46 @@ enum class ForcesStatus {
 //   搜索）、charges[natom]。
 // 逐 k（KB，装配层只透传布局）：wfc_bands (nband_k,ng_k)、occupations (nband_k,)、g_shifted
 //   (ng_k,3)、kweights。
-// scratch（调用方预分配、跨调用复用；各分项容量见对应 kernel 头）：field_g ≥ nk·ngmax，正向 FFT
-//   输出，顺序复用于 density 与 vxc；g_cart ≥ 3·nk·ngmax，g_squared/kinetic ≥ nk·ngmax（T003
-//   行序）；grid_scratch = part.nplane_local·nx·ny（等于 slab 长度）；force_work/component/
-//   masked_positions 各 natom·3；ewald_* 与 kb_projection_local/projection/gradient_local/gradient
-//   见 calc_force_ewald / calc_force_nonlocal。
+// scratch（调用方预分配、跨调用复用；各分项容量见对应 kernel 头）：taken_scratch/
+//   locals_scratch/count_scratch 为 FFT 布局校验工作区（契约同 fft_kernel.h，ADR-0079 D3）；
+//   field_g ≥ nk·ngmax，正向 FFT 输出，顺序复用于 density 与 vxc；g_cart ≥
+//   3·nk·ngmax，g_squared/kinetic ≥ nk·ngmax（T003 行序）；grid_scratch =
+//   part.nplane_local·nx·ny（等于 slab 长度）；force_work/component/ masked_positions 各
+//   natom·3；ewald_* 与 kb_projection_local/projection/gradient_local/gradient 见 calc_force_ewald
+//   / calc_force_nonlocal。
 // 输出：force_result (natom,3)（Hartree/Bohr），覆盖写（函数内清零），不得别名 force_work /
 //   component。
-ForcesStatus
-calc_forces(const CommunicationDomain& cd, const FftGridRankPartition& part,
-            const PlanewaveParallelMapping& map, std::size_t ngrid_x, std::size_t ngrid_y,
-            std::size_t ngrid_z, std::span<const std::int32_t> stick_columns,
-            std::span<const double, 9> reciprocal_lattice, std::span<const double> cell,
-            std::span<const double> atom_positions, std::span<const std::int32_t> species_index,
-            double volume, std::span<const double> rho_value_slab, std::span<const double> vxc_slab,
-            std::span<const std::span<const std::complex<double>>> vloc_form_factor_species,
-            std::span<const std::span<const std::complex<double>>> core_form_factor_species,
-            std::span<const std::uint8_t> nlcc_presence_by_species,
-            std::span<const std::span<const int>> angular_momenta_by_species,
-            std::span<const std::size_t> species_column_offsets,
-            std::span<const std::span<const std::complex<double>>> kb_p_by_k,
-            std::span<const std::span<const double>> kb_c_blocks, double cutoff_rho_hartree,
-            double alpha, std::span<const double> charges,
-            std::span<const std::span<const std::complex<double>>> wfc_bands_by_k,
-            std::span<const std::span<const double>> occupations_by_k,
-            std::span<const std::span<const double>> g_shifted_by_k,
-            std::span<const double> kweights, std::span<std::complex<double>> grid_scratch,
-            std::span<std::complex<double>> field_g, std::span<double> g_cart,
-            std::span<double> g_squared, std::span<double> kinetic,
-            Buffer<std::complex<double>>& slab_work, Buffer<std::complex<double>>& stick_work,
-            Buffer<std::complex<double>>& send_buf, Buffer<std::complex<double>>& recv_buf,
-            const Buffer<fftw_plan>& plans, std::span<double> force_work,
-            std::span<double> component, std::span<double> masked_positions,
-            std::span<double> ewald_g_cart, std::span<double> ewald_g_squared,
-            std::span<std::complex<double>> ewald_charge_structure_factor,
-            std::span<std::complex<double>> kb_projection_local,
-            std::span<std::complex<double>> kb_projection,
-            std::span<std::complex<double>> kb_gradient_local,
-            std::span<std::complex<double>> kb_gradient, std::span<double> force_result);
+ForcesStatus calc_forces(
+    const CommunicationDomain& cd, const FftGridRankPartition& part,
+    const PlanewaveParallelMapping& map, std::size_t ngrid_x, std::size_t ngrid_y,
+    std::size_t ngrid_z, std::span<const std::int32_t> stick_columns,
+    std::span<const double, 9> reciprocal_lattice, std::span<const double> cell,
+    std::span<const double> atom_positions, std::span<const std::int32_t> species_index,
+    double volume, std::span<const double> rho_value_slab, std::span<const double> vxc_slab,
+    std::span<const std::span<const std::complex<double>>> vloc_form_factor_species,
+    std::span<const std::span<const std::complex<double>>> core_form_factor_species,
+    std::span<const std::uint8_t> nlcc_presence_by_species,
+    std::span<const std::span<const int>> angular_momenta_by_species,
+    std::span<const std::size_t> species_column_offsets,
+    std::span<const std::span<const std::complex<double>>> kb_p_by_k,
+    std::span<const std::span<const double>> kb_c_blocks, double cutoff_rho_hartree, double alpha,
+    std::span<const double> charges,
+    std::span<const std::span<const std::complex<double>>> wfc_bands_by_k,
+    std::span<const std::span<const double>> occupations_by_k,
+    std::span<const std::span<const double>> g_shifted_by_k, std::span<const double> kweights,
+    std::span<std::complex<double>> grid_scratch, std::span<std::complex<double>> field_g,
+    std::span<double> g_cart, std::span<double> g_squared, std::span<double> kinetic,
+    Buffer<std::complex<double>>& slab_work, Buffer<std::complex<double>>& stick_work,
+    Buffer<std::complex<double>>& send_buf, Buffer<std::complex<double>>& recv_buf,
+    const Buffer<fftw_plan>& plans, std::span<char> taken_scratch,
+    std::span<std::size_t> locals_scratch, std::span<std::size_t> count_scratch,
+    std::span<double> force_work, std::span<double> component, std::span<double> masked_positions,
+    std::span<double> ewald_g_cart, std::span<double> ewald_g_squared,
+    std::span<std::complex<double>> ewald_charge_structure_factor,
+    std::span<std::complex<double>> kb_projection_local,
+    std::span<std::complex<double>> kb_projection,
+    std::span<std::complex<double>> kb_gradient_local, std::span<std::complex<double>> kb_gradient,
+    std::span<double> force_result);
 
 // ---------------------------------------------------------------------------------
 // 盒（小盒）力装配（ADR-0077 D2/D5；C20）：局域 HF / NLCC / KB 盒项 + Ewald 全局项

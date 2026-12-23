@@ -84,7 +84,10 @@ BoxPlan build_box_plan(std::size_t size_x, std::size_t size_y, std::size_t size_
 
     std::vector<std::size_t> stick_len(ns_total, ngrid_z);
     plan.part = build_fft_partition_balanced(stick_len, ngrid_z, 1U, 0U);
-    assert(is_fft_partition_valid(plan.part));
+    // setup 期（每盒一次、非热路径）的校验工作区：本地临时（热路径的 per-worker 槽在
+    // Detail::validate_* 里，见 prepare；ADR-0079 D3）。
+    std::vector<std::size_t> counts_scratch(1U, 0U);
+    assert(is_fft_partition_valid(plan.part, counts_scratch));
 
     plan.stick_columns.resize(ns_total * STICK_COLUMN_STRIDE);
     for (std::size_t istick = 0; istick < ns_total; ++istick) {
@@ -120,9 +123,12 @@ BoxPlan build_box_plan(std::size_t size_x, std::size_t size_y, std::size_t size_
             }
         }
     }
-    assert(is_fft_kernel_valid(plan.part, plan.map, ngrid_x, ngrid_y, ngrid_z));
+    std::vector<char> taken_scratch(ngrid_x * ngrid_y, char{0});
+    std::vector<std::size_t> locals_scratch(ns_total, 0U);
+    assert(is_fft_kernel_valid(plan.part, plan.map, ngrid_x, ngrid_y, ngrid_z, counts_scratch));
     assert(is_transpose_layout_valid(plan.map, plan.part, ngrid_x, ngrid_y, ngrid_z,
-                                     plan.stick_columns));
+                                     plan.stick_columns, taken_scratch, locals_scratch,
+                                     counts_scratch));
 
     plan.workers.resize(worker_count);
     for (WorkerWorkspace& workspace : plan.workers) {
@@ -146,6 +152,11 @@ struct BoxFft::Detail {
     std::vector<Buffer<Complex>> send_scratch;
     std::vector<Buffer<Complex>> recv_scratch;
     std::vector<Buffer<Complex>> convert;
+    // ADR-0079 D3：布局校验工作区 per-worker（并发 worker 各持，沿 send_scratch 先例；定尺 =
+    // 全盒最大值：taken = max(size_z·size_y)、locals = max(size_y·size_z)、counts = nrank = 1）。
+    std::vector<std::vector<char>> validate_taken;
+    std::vector<std::vector<std::size_t>> validate_locals;
+    std::vector<std::vector<std::size_t>> validate_counts;
     std::uint64_t plan_build_count = 0U;
     std::uint64_t plan_bytes = 0U;
 
@@ -257,13 +268,25 @@ void BoxFft::prepare(const BoxGridSpec& grids) {
         fresh->boxes.push_back(build_box_plan(size_x, size_y, size_z, fresh->workers));
     }
     const std::size_t max_points = parsed.offsets.back();
+    // 每盒 FFT 的划分恒为单 rank（build_box_plan 传 nrank=1）⇒ counts 槽宽 1；taken/locals 的
+    // 定尺取全盒最大值（max_panel = max(ngrid_x_k·ngrid_y_k) = max(size_z·size_y)）。
+    std::size_t max_panel = 0U;
+    for (const BoxPlan& box : fresh->boxes) {
+        max_panel = std::max(max_panel, box.size_y * box.size_z);
+    }
     fresh->send_scratch.reserve(fresh->workers);
     fresh->recv_scratch.reserve(fresh->workers);
     fresh->convert.reserve(fresh->workers);
+    fresh->validate_taken.reserve(fresh->workers);
+    fresh->validate_locals.reserve(fresh->workers);
+    fresh->validate_counts.reserve(fresh->workers);
     for (std::size_t worker = 0; worker < fresh->workers; ++worker) {
         fresh->send_scratch.emplace_back(max_points);
         fresh->recv_scratch.emplace_back(max_points);
         fresh->convert.emplace_back(max_points);
+        fresh->validate_taken.emplace_back(max_panel, char{0});
+        fresh->validate_locals.emplace_back(max_panel, std::size_t{0});
+        fresh->validate_counts.emplace_back(1U, std::size_t{0});
     }
     fresh->plan_bytes = sum_plan_bytes(*fresh);
     const std::uint64_t previous = detail_ ? detail_->plan_build_count : 0U;
@@ -366,7 +389,11 @@ void fft_box_to_g(const BoxFft& box_fft, const BoxGridSpec& grids, std::size_t b
     const std::size_t ngrid_z = plan.size_x;
     fft_grid_to_g(box_fft.local_domain(), plan.part, plan.map, ngrid_x, ngrid_y, ngrid_z,
                   plan.stick_columns, values, coeff, workspace.slab_work, workspace.stick_work,
-                  detail.send_scratch[worker], detail.recv_scratch[worker], workspace.plans);
+                  detail.send_scratch[worker], detail.recv_scratch[worker], workspace.plans,
+                  std::span<char>(detail.validate_taken[worker].data(), ngrid_x * ngrid_y),
+                  std::span<std::size_t>(detail.validate_locals[worker].data(), plan.part.ns_local),
+                  std::span<std::size_t>(detail.validate_counts[worker].data(),
+                                         detail.validate_counts[worker].size()));
 }
 
 void fft_g_to_box(const BoxFft& box_fft, const BoxGridSpec& grids, std::size_t box,
@@ -388,7 +415,11 @@ void fft_g_to_box(const BoxFft& box_fft, const BoxGridSpec& grids, std::size_t b
     const std::size_t ngrid_z = plan.size_x;
     fft_g_to_grid(box_fft.local_domain(), plan.part, plan.map, ngrid_x, ngrid_y, ngrid_z,
                   plan.stick_columns, coeff, values, workspace.slab_work, workspace.stick_work,
-                  detail.send_scratch[worker], detail.recv_scratch[worker], workspace.plans);
+                  detail.send_scratch[worker], detail.recv_scratch[worker], workspace.plans,
+                  std::span<char>(detail.validate_taken[worker].data(), ngrid_x * ngrid_y),
+                  std::span<std::size_t>(detail.validate_locals[worker].data(), plan.part.ns_local),
+                  std::span<std::size_t>(detail.validate_counts[worker].data(),
+                                         detail.validate_counts[worker].size()));
 }
 
 template <typename Scalar>

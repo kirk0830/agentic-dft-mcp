@@ -798,9 +798,16 @@ bool parse_exchange_plan(std::span<const FieldValue> fields, std::string_view wh
 }
 
 //: 计划 ↔ 密度划分的语义校验（失败可恢复 0x0101；判定只依赖 payload + 各 rank 同值的划分表）。
-bool plan_matches_partition(const CpuCalculationContext& context, const ExchangePlanTables& tables,
+//: ADR-0079 D2：alltoallv 的 int 计数/位移表在此（一次 setup）从全局两表派生并校验——
+//: 失败即 BAD_REQUEST（不 assert 打死服务器；payload 逐 rank 同字节 ⇒ 决策一致）。
+bool plan_matches_partition(const CpuCalculationContext& context, ExchangePlanTables& tables,
                             std::string& reason) {
-    if (!is_box_plan_valid(tables.plan, context.partition_density(), tables.box_offsets)) {
+    const FftGridRankPartition& slab_part = context.partition_density();
+    if (!derive_box_int_tables(tables.plan, slab_part.nrank, slab_part.irank)) {
+        reason = "小盒通信计划与密度划分不自洽（point_owner 越界或全局表不等长）";
+        return false;
+    }
+    if (!is_box_plan_valid(tables.plan, slab_part, tables.box_offsets)) {
         reason =
             "小盒通信计划与密度划分不自洽（box_offsets / point_owner / point_offset 校验失败）";
         return false;

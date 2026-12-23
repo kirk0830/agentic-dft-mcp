@@ -71,6 +71,17 @@ inline std::vector<int> to_int(const std::size_t* values, int count) {
     return converted;
 }
 
+// size_t 表 → int 镜像（ADR-0079 D1/D2）：≤INT_MAX 的溢出检查（Release assert）在 setup 一次
+// 承担，热路径直接消费镜像表（alltoallv 的计数/位移是 int）。全仓唯一转换实现：T005 int 镜像与
+// BoxCommunicationPlan int 表共用（禁 per-caller 第二套转换）。
+inline std::vector<std::int32_t> to_int_mirror(const std::vector<std::size_t>& values) {
+    std::vector<std::int32_t> mirror(values.size(), 0);
+    for (std::size_t index = 0; index < values.size(); ++index) {
+        mirror[index] = static_cast<std::int32_t>(checked_count(values[index]));
+    }
+    return mirror;
+}
+
 template <typename T>
 void copy_elems(const T* src, T* dst, std::size_t count) noexcept {
     for (std::size_t idx = 0; idx < count; ++idx) {
@@ -195,28 +206,29 @@ void scatterv(const CommunicationDomain& cd, const T* send, const std::size_t* s
 #endif
 }
 
-// 变长全互换：FFT 倒↔实转置的唯一通信原语（计数来自 T005 FftGridRankPartition）。
+// 变长全互换：FFT 倒↔实转置与 slab↔小盒交换的唯一通信原语。
+// 计数/位移是 **int**（MPI 计数语义；ADR-0079 D1/D2）：≤INT_MAX 的溢出检查由 setup 期一次
+// 承担（T005 int 镜像 / BoxCommunicationPlan int 表经 detail::checked_count 派生），故热路径
+// 不再逐调用做 size_t→int 转换（零项目侧分配）。
 template <typename T>
-void alltoallv(const CommunicationDomain& cd, const T* send, const std::size_t* send_count,
-               const std::size_t* send_start, T* recv, const std::size_t* recv_count,
-               const std::size_t* recv_start) {
+void alltoallv(const CommunicationDomain& cd, const T* send, const std::int32_t* send_count,
+               const std::int32_t* send_start, T* recv, const std::int32_t* recv_count,
+               const std::int32_t* recv_start) {
 #ifdef ADM_HAS_MPI
+    static_assert(std::is_same_v<std::int32_t, int>,
+                  "MPI_Alltoallv 的计数/位移形参是 const int*；本机 int32_t 须即 int");
     const int nrank = cd.size();
     if (nrank == 1) {
         detail::copy_elems(send + send_start[0], recv + recv_start[0],
-                           std::min(send_count[0], recv_count[0]));
+                           static_cast<std::size_t>(std::min(send_count[0], recv_count[0])));
         return;
     }
-    const auto scount = detail::to_int(send_count, nrank);
-    const auto sstart = detail::to_int(send_start, nrank);
-    const auto rcount = detail::to_int(recv_count, nrank);
-    const auto rstart = detail::to_int(recv_start, nrank);
-    MPI_Alltoallv(send, scount.data(), sstart.data(), mpi_type<T>(), recv, rcount.data(),
-                  rstart.data(), mpi_type<T>(), cd.handle());
+    MPI_Alltoallv(send, send_count, send_start, mpi_type<T>(), recv, recv_count, recv_start,
+                  mpi_type<T>(), cd.handle());
 #else
     (void)cd;
     detail::copy_elems(send + send_start[0], recv + recv_start[0],
-                       std::min(send_count[0], recv_count[0]));
+                       static_cast<std::size_t>(std::min(send_count[0], recv_count[0])));
 #endif
 }
 

@@ -691,7 +691,8 @@ void free_chain_density(adm::CpuCalculationContext& scope, std::size_t ik,
                            scope.ngrid_x(), scope.ngrid_y(), scope.ngrid_z(),
                            scope.stick_columns_wave(), wfc_borrowed, occupation, scope.volume(),
                            rho_output, scope.slab_work(), scope.stick_work_wave(), scope.send_buf(),
-                           scope.recv_buf(), scope.plans_wave());
+                           scope.recv_buf(), scope.plans_wave(), scope.validate_taken_wave(),
+                           scope.validate_locals_wave(), scope.validate_counts_wave());
 }
 
 void free_chain_potential(adm::CpuCalculationContext& scope, std::span<const Complex> hartree,
@@ -703,7 +704,8 @@ void free_chain_potential(adm::CpuCalculationContext& scope, std::span<const Com
                              scope.stick_columns_density(), hartree, exchange_correlation, local,
                              potential_output, complex_scratch, g_scratch, scope.slab_work(),
                              scope.stick_work_density(), scope.send_buf(), scope.recv_buf(),
-                             scope.plans_density());
+                             scope.plans_density(), scope.validate_taken_density(),
+                             scope.validate_locals_density(), scope.validate_counts_density());
 }
 
 } // namespace
@@ -776,7 +778,8 @@ TEST(ContextFields, WrapperMatchesFreeChain) {
                        scope.ngrid_x(), scope.ngrid_y(), scope.ngrid_z(),
                        scope.stick_columns_density(), complex_field, free_g, scope.slab_work(),
                        scope.stick_work_density(), scope.send_buf(), scope.recv_buf(),
-                       scope.plans_density());
+                       scope.plans_density(), scope.validate_taken_density(),
+                       scope.validate_locals_density(), scope.validate_counts_density());
     EXPECT_EQ(compare_spans(wrapper_g, free_g).mismatches, 0U)
         << "context_grid_to_g 与自由链不逐位相等";
 
@@ -790,7 +793,8 @@ TEST(ContextFields, WrapperMatchesFreeChain) {
                        scope.ngrid_x(), scope.ngrid_y(), scope.ngrid_z(),
                        scope.stick_columns_density(), wrapper_g, free_grid, scope.slab_work(),
                        scope.stick_work_density(), scope.send_buf(), scope.recv_buf(),
-                       scope.plans_density());
+                       scope.plans_density(), scope.validate_taken_density(),
+                       scope.validate_locals_density(), scope.validate_counts_density());
     EXPECT_EQ(compare_spans(wrapper_grid, free_grid).mismatches, 0U)
         << "context_g_to_grid 与自由链不逐位相等";
 }
@@ -981,6 +985,8 @@ TEST(ContextFields, ZeroHotPathAlloc) {
         count_allocations([&] { adm::context_rho_from_wfc(scope, ik, wavefunction, occupation); });
     const std::size_t rho_chain_allocations = count_allocations(
         [&] { free_chain_density(scope, ik, wavefunction, occupation, free_density); });
+    EXPECT_EQ(rho_wrapper_allocations, 0U)
+        << "ρ 包装热路径分配 " << rho_wrapper_allocations << " ≠ 0（ADR-0079 D4 全零门）";
     EXPECT_EQ(rho_wrapper_allocations, rho_chain_allocations)
         << "ρ 包装热路径分配 " << rho_wrapper_allocations << " ≠ 基线 " << rho_chain_allocations;
 
@@ -994,6 +1000,8 @@ TEST(ContextFields, ZeroHotPathAlloc) {
         free_chain_potential(scope, scope.vh_g(), scope.vxc_grid(), scope.vloc_g(), free_potential,
                              free_complex_scratch, free_g_scratch);
     });
+    EXPECT_EQ(potential_wrapper_allocations, 0U)
+        << "potential 包装热路径分配 " << potential_wrapper_allocations << " ≠ 0（ADR-0079 D4）";
     EXPECT_EQ(potential_wrapper_allocations, potential_chain_allocations)
         << "potential 包装热路径分配 " << potential_wrapper_allocations << " ≠ 基线 "
         << potential_chain_allocations;
@@ -1008,8 +1016,11 @@ TEST(ContextFields, ZeroHotPathAlloc) {
                            scope.ngrid_x(), scope.ngrid_y(), scope.ngrid_z(),
                            scope.stick_columns_density(), scope.rho_complex(), free_g,
                            scope.slab_work(), scope.stick_work_density(), scope.send_buf(),
-                           scope.recv_buf(), scope.plans_density());
+                           scope.recv_buf(), scope.plans_density(), scope.validate_taken_density(),
+                           scope.validate_locals_density(), scope.validate_counts_density());
     });
+    EXPECT_EQ(forward_wrapper_allocations, 0U)
+        << "fft_grid_to_g 包装热路径分配 " << forward_wrapper_allocations << " ≠ 0（ADR-0079 D4）";
     EXPECT_EQ(forward_wrapper_allocations, forward_chain_allocations)
         << "fft_grid_to_g 包装热路径分配 " << forward_wrapper_allocations << " ≠ 基线 "
         << forward_chain_allocations;
@@ -1020,8 +1031,11 @@ TEST(ContextFields, ZeroHotPathAlloc) {
                            scope.ngrid_x(), scope.ngrid_y(), scope.ngrid_z(),
                            scope.stick_columns_density(), free_g, free_grid, scope.slab_work(),
                            scope.stick_work_density(), scope.send_buf(), scope.recv_buf(),
-                           scope.plans_density());
+                           scope.plans_density(), scope.validate_taken_density(),
+                           scope.validate_locals_density(), scope.validate_counts_density());
     });
+    EXPECT_EQ(backward_wrapper_allocations, 0U)
+        << "fft_g_to_grid 包装热路径分配 " << backward_wrapper_allocations << " ≠ 0（ADR-0079 D4）";
     EXPECT_EQ(backward_wrapper_allocations, backward_chain_allocations)
         << "fft_g_to_grid 包装热路径分配 " << backward_wrapper_allocations << " ≠ 基线 "
         << backward_chain_allocations;

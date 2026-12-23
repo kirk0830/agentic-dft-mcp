@@ -43,6 +43,9 @@ adm_add_unit_test(communication_domain_test)
 # （serial 变体 1 rank → 严格档；_mpi2 变体 2 rank → 放松档）。实现见 tests/tolerance_mode.h。
 adm_add_unit_test(tolerance_mode_test)
 adm_add_unit_test(comm_ops_test)
+# 小盒 ↔ slab 交换：ADR-0079 D2 的 setup 期 alltoallv int 计数/位移表（派生表不变量 + 正/反向
+# 逐位 + 重叠盒 += 累加）。换向/累加语义原本只有 Python/binding 面消费，C++ 侧无覆盖。
+adm_add_unit_test(box_exchange_test)
 adm_add_unit_test(fft_transpose_test)
 # 转置测试含 Python wave-2/22 转置的基准对照（tests/data/fft_transpose，见其 README）。
 target_compile_definitions(fft_transpose_test PRIVATE

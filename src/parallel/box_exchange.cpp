@@ -19,23 +19,90 @@ std::size_t slab_length_of(const FftGridRankPartition& slab_part, std::size_t ra
     return slab_part.nplane_per_rank[rank] * slab_part.ns_total;
 }
 
-std::vector<std::size_t> prefix_offsets(const std::vector<std::size_t>& counts) {
-    std::vector<std::size_t> starts(counts.size(), 0U);
-    for (std::size_t rank = 1; rank < counts.size(); ++rank) {
-        starts[rank] = starts[rank - 1] + counts[rank - 1];
-    }
-    return starts;
-}
-
-std::size_t total_of(const std::vector<std::size_t>& counts) noexcept {
+//: int 计数表总量（非负表；≤ size_t 上界由表语义保证）。
+std::size_t int_total_of(const std::vector<std::int32_t>& counts) noexcept {
     std::size_t total = 0U;
-    for (const std::size_t count : counts) {
-        total += count;
+    for (const std::int32_t count : counts) {
+        assert(count >= 0);
+        total += static_cast<std::size_t>(count);
     }
     return total;
 }
 
+//: int 表的位移前缀自洽（start[j] == Σ_{i<j} count[i]）。
+bool int_prefix_matches(const std::vector<std::int32_t>& start,
+                        const std::vector<std::int32_t>& count) noexcept {
+    if (start.size() != count.size()) {
+        return false;
+    }
+    std::size_t acc = 0U;
+    for (std::size_t rank = 0; rank < start.size(); ++rank) {
+        if (count[rank] < 0 || start[rank] < 0 || static_cast<std::size_t>(start[rank]) != acc) {
+            return false;
+        }
+        acc += static_cast<std::size_t>(count[rank]);
+    }
+    return true;
+}
+
 } // namespace
+
+bool derive_box_int_tables(BoxCommunicationPlan& plan, std::size_t nrank, std::size_t irank) {
+    if (nrank == 0U || irank >= nrank || plan.point_owner.size() != plan.point_offset.size()) {
+        return false;
+    }
+    const std::size_t npoint = plan.point_owner.size();
+
+    // 用 size_t 计数（npoint 量级）再经 detail::to_int_mirror 一次做 ≤INT_MAX 溢出检查：这是
+    // 全类型唯一的 to_int 转换（ADR-0079 D2 单一真相源）。
+    std::vector<std::size_t> slab_box_recv_count(nrank, 0U);
+    std::vector<std::size_t> box_slab_send_count(nrank, 0U);
+    std::vector<std::size_t> box_slab_recv_count(nrank, 0U);
+    for (std::size_t point = 0; point < npoint; ++point) {
+        const std::int32_t owner_value = plan.point_owner[point];
+        if (owner_value < 0 || static_cast<std::size_t>(owner_value) >= nrank) {
+            return false; // owner 越界：外部输入路径据此拒绝（不 assert 打死进程）
+        }
+        const auto owner = static_cast<std::size_t>(owner_value);
+        slab_box_recv_count[owner] += 1U;
+        const std::size_t sender = point % nrank;
+        if (sender == irank) {
+            box_slab_send_count[owner] += 1U;
+        }
+        if (owner == irank) {
+            box_slab_recv_count[sender] += 1U;
+        }
+    }
+
+    // 正向发送侧：每个 target 的段长相同（= 本 rank 持有的点数 = slab_box_recv_count[irank]）。
+    std::vector<std::size_t> slab_box_send_count(nrank, slab_box_recv_count[irank]);
+    std::vector<std::size_t> slab_box_send_start(nrank, 0U);
+    for (std::size_t rank = 1U; rank < nrank; ++rank) {
+        slab_box_send_start[rank] = slab_box_send_start[rank - 1U] + slab_box_send_count[rank - 1U];
+    }
+    std::vector<std::size_t> slab_box_recv_start(nrank, 0U);
+    for (std::size_t rank = 1U; rank < nrank; ++rank) {
+        slab_box_recv_start[rank] = slab_box_recv_start[rank - 1U] + slab_box_recv_count[rank - 1U];
+    }
+    std::vector<std::size_t> box_slab_send_start(nrank, 0U);
+    for (std::size_t rank = 1U; rank < nrank; ++rank) {
+        box_slab_send_start[rank] = box_slab_send_start[rank - 1U] + box_slab_send_count[rank - 1U];
+    }
+    std::vector<std::size_t> box_slab_recv_start(nrank, 0U);
+    for (std::size_t rank = 1U; rank < nrank; ++rank) {
+        box_slab_recv_start[rank] = box_slab_recv_start[rank - 1U] + box_slab_recv_count[rank - 1U];
+    }
+
+    plan.slab_box_send_count = detail::to_int_mirror(slab_box_send_count);
+    plan.slab_box_send_start = detail::to_int_mirror(slab_box_send_start);
+    plan.slab_box_recv_count = detail::to_int_mirror(slab_box_recv_count);
+    plan.slab_box_recv_start = detail::to_int_mirror(slab_box_recv_start);
+    plan.box_slab_send_count = detail::to_int_mirror(box_slab_send_count);
+    plan.box_slab_send_start = detail::to_int_mirror(box_slab_send_start);
+    plan.box_slab_recv_count = detail::to_int_mirror(box_slab_recv_count);
+    plan.box_slab_recv_start = detail::to_int_mirror(box_slab_recv_start);
+    return true;
+}
 
 bool is_box_plan_valid(const BoxCommunicationPlan& plan, const FftGridRankPartition& slab_part,
                        std::span<const std::size_t> box_offsets) noexcept {
@@ -53,18 +120,55 @@ bool is_box_plan_valid(const BoxCommunicationPlan& plan, const FftGridRankPartit
     if (box_offsets.back() != plan.point_owner.size()) {
         return false;
     }
-    if (slab_part.nplane_per_rank.size() != slab_part.nrank) {
+    if (slab_part.nplane_per_rank.size() != slab_part.nrank || slab_part.nrank == 0U ||
+        slab_part.irank >= slab_part.nrank) {
         return false;
     }
+    const std::size_t nrank = slab_part.nrank;
+    const std::size_t irank = slab_part.irank;
+    // ADR-0079 D2 int 派生表不变量：表宽 = nrank、位移是计数的前缀和（也即 checked_count 后
+    // 非负且总量可对上 npoint / 本 rank 点数）。
+    if (plan.slab_box_send_count.size() != nrank || plan.slab_box_send_start.size() != nrank ||
+        plan.slab_box_recv_count.size() != nrank || plan.slab_box_recv_start.size() != nrank ||
+        plan.box_slab_send_count.size() != nrank || plan.box_slab_send_start.size() != nrank ||
+        plan.box_slab_recv_count.size() != nrank || plan.box_slab_recv_start.size() != nrank) {
+        return false;
+    }
+    if (!int_prefix_matches(plan.slab_box_send_start, plan.slab_box_send_count) ||
+        !int_prefix_matches(plan.slab_box_recv_start, plan.slab_box_recv_count) ||
+        !int_prefix_matches(plan.box_slab_send_start, plan.box_slab_send_count) ||
+        !int_prefix_matches(plan.box_slab_recv_start, plan.box_slab_recv_count)) {
+        return false;
+    }
+    for (std::size_t rank = 0; rank < nrank; ++rank) {
+        if (plan.slab_box_send_count[rank] != plan.slab_box_recv_count[irank]) {
+            return false; // 正向发送段长恒为 owner 视角的持有总数
+        }
+    }
+
+    std::size_t owned_points = 0U;
+    std::size_t responsible_points = 0U;
     for (std::size_t point = 0; point < plan.point_owner.size(); ++point) {
         const std::int32_t owner = plan.point_owner[point];
-        if (owner < 0 || static_cast<std::size_t>(owner) >= slab_part.nrank) {
+        if (owner < 0 || static_cast<std::size_t>(owner) >= nrank) {
             return false;
         }
         if (plan.point_offset[point] >=
             slab_length_of(slab_part, static_cast<std::size_t>(owner))) {
             return false;
         }
+        if (static_cast<std::size_t>(owner) == irank) {
+            owned_points += 1U;
+        }
+        if (point % nrank == irank) {
+            responsible_points += 1U;
+        }
+    }
+    // 总量核对：正向接收总量 = npoint；反向接收 = 本 rank 持有数；反向发送 = 本 rank 责任数。
+    if (int_total_of(plan.slab_box_recv_count) != plan.point_owner.size() ||
+        int_total_of(plan.box_slab_recv_count) != owned_points ||
+        int_total_of(plan.box_slab_send_count) != responsible_points) {
+        return false;
     }
     return true;
 }
@@ -88,16 +192,8 @@ void exchange_slab_to_box(const CommunicationDomain& comm, const FftGridRankPart
         return;
     }
 
-    // 逐 rank 计数：recv_count[source] = source 在 slab 里持有的小盒点数；send_count[target]
-    // = 本 rank 持有点数（每个 rank 都要全部盒 ⇒ 发给每个 target 的段大小相同）。
-    std::vector<std::size_t> recv_count(nrank, 0U);
-    for (const std::int32_t owner : plan.point_owner) {
-        recv_count[static_cast<std::size_t>(owner)] += 1U;
-    }
-    const std::size_t owned_total = recv_count[my_rank];
-    std::vector<std::size_t> send_count(nrank, owned_total);
-    const std::vector<std::size_t> send_start = prefix_offsets(send_count);
-    const std::vector<std::size_t> recv_start = prefix_offsets(recv_count);
+    // 计数/位移直接取 plan 的 setup 期 int 派生表（ADR-0079 D2：热路径零 size_t→int 转换）。
+    const std::size_t owned_total = static_cast<std::size_t>(plan.slab_box_recv_count[my_rank]);
 
     // 发送段 = 本 rank 持有点的值（全局点序升序）；每个 target 的段内容相同。
     std::vector<Complex> owned;
@@ -110,14 +206,18 @@ void exchange_slab_to_box(const CommunicationDomain& comm, const FftGridRankPart
     std::vector<Complex> send_buf(nrank * owned_total);
     for (std::size_t target = 0; target < nrank; ++target) {
         std::copy(owned.begin(), owned.end(),
-                  send_buf.begin() + static_cast<std::ptrdiff_t>(send_start[target]));
+                  send_buf.begin() + static_cast<std::ptrdiff_t>(plan.slab_box_send_start[target]));
     }
     std::vector<Complex> recv_buf(npoint);
-    alltoallv(comm, send_buf.data(), send_count.data(), send_start.data(), recv_buf.data(),
-              recv_count.data(), recv_start.data());
+    alltoallv(comm, send_buf.data(), plan.slab_box_send_count.data(),
+              plan.slab_box_send_start.data(), recv_buf.data(), plan.slab_box_recv_count.data(),
+              plan.slab_box_recv_start.data());
 
     // 归位：按全局点序消费各 source 的段（与发送侧的升序过滤逐点同序）。
-    std::vector<std::size_t> cursor(recv_start.begin(), recv_start.end());
+    std::vector<std::size_t> cursor(nrank, 0U);
+    for (std::size_t source = 0; source < nrank; ++source) {
+        cursor[source] = static_cast<std::size_t>(plan.slab_box_recv_start[source]);
+    }
     for (std::size_t point = 0; point < npoint; ++point) {
         const std::size_t source = static_cast<std::size_t>(plan.point_owner[point]);
         box_buffer[point] = recv_buf[cursor[source]];
@@ -144,26 +244,12 @@ void exchange_box_to_slab(const CommunicationDomain& comm, const FftGridRankPart
         return;
     }
 
-    // 反向计数：责任 rank = 全局点序 % nrank（每点恰一个 sender ⇒ 无 P 份重复累加）。
-    //   send_count[owner] = 本 rank 负责回送且 owner 是 owner 的点数；
-    //   recv_count[sender] = 本 rank 是 owner 且 sender 负责回送的点数。
-    std::vector<std::size_t> send_count(nrank, 0U);
-    std::vector<std::size_t> recv_count(nrank, 0U);
-    for (std::size_t point = 0; point < npoint; ++point) {
-        const std::size_t owner = static_cast<std::size_t>(plan.point_owner[point]);
-        const std::size_t sender = point % nrank;
-        if (sender == my_rank) {
-            send_count[owner] += 1U;
-        }
-        if (owner == my_rank) {
-            recv_count[sender] += 1U;
-        }
+    // 反向计数/位移直接取 plan 的 setup 期 int 派生表（本 rank 视角；责任 rank = 点序 % nrank）。
+    std::vector<std::size_t> send_cursor(nrank, 0U);
+    for (std::size_t owner = 0; owner < nrank; ++owner) {
+        send_cursor[owner] = static_cast<std::size_t>(plan.box_slab_send_start[owner]);
     }
-    const std::vector<std::size_t> send_start = prefix_offsets(send_count);
-    const std::vector<std::size_t> recv_start = prefix_offsets(recv_count);
-
-    std::vector<std::size_t> send_cursor(send_start.begin(), send_start.end());
-    std::vector<Complex> send_buf(total_of(send_count));
+    std::vector<Complex> send_buf(int_total_of(plan.box_slab_send_count));
     for (std::size_t point = 0; point < npoint; ++point) {
         if (point % nrank != my_rank) {
             continue;
@@ -172,12 +258,16 @@ void exchange_box_to_slab(const CommunicationDomain& comm, const FftGridRankPart
         send_buf[send_cursor[owner]] = box_buffer[point];
         send_cursor[owner] += 1U;
     }
-    std::vector<Complex> recv_buf(total_of(recv_count));
-    alltoallv(comm, send_buf.data(), send_count.data(), send_start.data(), recv_buf.data(),
-              recv_count.data(), recv_start.data());
+    std::vector<Complex> recv_buf(int_total_of(plan.box_slab_recv_count));
+    alltoallv(comm, send_buf.data(), plan.box_slab_send_count.data(),
+              plan.box_slab_send_start.data(), recv_buf.data(), plan.box_slab_recv_count.data(),
+              plan.box_slab_recv_start.data());
 
     // 接收侧按与发送侧相同的全局点序过滤，逐点累加进本 rank 的 slab（重叠盒共享偏移）。
-    std::vector<std::size_t> recv_cursor(recv_start.begin(), recv_start.end());
+    std::vector<std::size_t> recv_cursor(nrank, 0U);
+    for (std::size_t sender = 0; sender < nrank; ++sender) {
+        recv_cursor[sender] = static_cast<std::size_t>(plan.box_slab_recv_start[sender]);
+    }
     for (std::size_t point = 0; point < npoint; ++point) {
         const std::size_t owner = static_cast<std::size_t>(plan.point_owner[point]);
         if (owner != my_rank) {

@@ -41,10 +41,18 @@ inline constexpr std::size_t STICK_COLUMN_STRIDE = 2;
 // 以及 T003 与本地 slab 索引序一致——对每个 k 的每条本地系数，
 // g_index_grid == 列偏移(该系数所在本地棒) + iz*npt_plane（这正是 x 最快 / z 最快混淆的检测点）。
 // 空映射（nk == 0）合法：转置与 k 无关。
+//
+// 校验工作区（ADR-0079 D3：caller-owned、setup 定尺复用、校验腿零分配）：
+//   taken_scratch   每网格列的占用表，长 ≥ ngrid_x·ngrid_y（char，元素只用 0/1）
+//   locals_scratch  本 rank 棒序表（全局棒号升序），长 ≥ part.ns_local
+//   count_scratch   传给 is_fft_partition_valid 的 owner 计数工作区，长 ≥ part.nrank
+// 任一工作区不足、或任一不变量不成立 ⇒ 返回 false（本函数不分配、不抛）。
 bool is_transpose_layout_valid(const PlanewaveParallelMapping& map,
                                const FftGridRankPartition& part, std::size_t ngrid_x,
                                std::size_t ngrid_y, std::size_t ngrid_z,
-                               std::span<const std::int32_t> stick_columns);
+                               std::span<const std::int32_t> stick_columns,
+                               std::span<char> taken_scratch, std::span<std::size_t> locals_scratch,
+                               std::span<std::size_t> count_scratch);
 
 // 转置（每方向恰好一次 alltoallv，计数取自 T005，见下方“计数方向”）：
 //
@@ -62,10 +70,11 @@ bool is_transpose_layout_valid(const PlanewaveParallelMapping& map,
 //   send_buf/recv_buf  调用方**预分配并跨调用复用**的 scratch（ADR-0019：热路径零每次大数组
 //                 分配）。两方向的发送/接收总长互为交换，故两个 Buffer 都按
 //                 max(ns_total*nplane_local, ns_local*ngrid_z) 预分配即可同时服务两个方向。
-//                 已知 minor（本卡记录、后续内存生命周期卡处理）：本函数每次调用仍会分配
-//                 一个 nrank 长的游标表，comm_ops::alltoallv 每次调用还会把 size_t 计数转成
-//                 int（4 个 nrank 长的 int 表）——都是 nrank 量级的小额分配，不是大数组。
-//                 要彻底消掉需在 T005 侧再存一份 int 计数（新字段，须过 ADR-0010），本卡不做。
+//   taken_scratch/locals_scratch/count_scratch  布局校验工作区（同 is_transpose_layout_valid
+//                 的三张表；caller-owned、setup 定尺复用）。ADR-0079 已闭合旧「每次调用分
+//                 配 nrank 长游标表 + alltoallv 逐调用 size_t→int 转换」的 minor 注记：
+//                 游标改读 T005 的 per-stick cursor 序号表，计数直传 T005 的 int 镜像
+//                 （见 ADR-0079 D1/D3）——本函数热路径项目侧零分配。
 //
 // 计数方向（wave-0/01 §5.2；T005 的 send_*/recv_* 是“倒→实”即 stick→slab 方向）：
 //   stick → slab：send_count[ip] = ns_local*nplane[ip]、recv_count[ip] = ns[ip]*nplane_local
@@ -90,7 +99,9 @@ void transpose_slab_to_stick(const CommunicationDomain& cd, const FftGridRankPar
                              std::span<const std::complex<double>> slab,
                              std::span<std::complex<double>> stick,
                              Buffer<std::complex<double>>& send_buf,
-                             Buffer<std::complex<double>>& recv_buf);
+                             Buffer<std::complex<double>>& recv_buf, std::span<char> taken_scratch,
+                             std::span<std::size_t> locals_scratch,
+                             std::span<std::size_t> count_scratch);
 
 void transpose_stick_to_slab(const CommunicationDomain& cd, const FftGridRankPartition& part,
                              const PlanewaveParallelMapping& map, std::size_t ngrid_x,
@@ -99,6 +110,8 @@ void transpose_stick_to_slab(const CommunicationDomain& cd, const FftGridRankPar
                              std::span<const std::complex<double>> stick,
                              std::span<std::complex<double>> slab,
                              Buffer<std::complex<double>>& send_buf,
-                             Buffer<std::complex<double>>& recv_buf);
+                             Buffer<std::complex<double>>& recv_buf, std::span<char> taken_scratch,
+                             std::span<std::size_t> locals_scratch,
+                             std::span<std::size_t> count_scratch);
 
 } // namespace adm

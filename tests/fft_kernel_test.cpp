@@ -153,7 +153,10 @@ struct Workspace {
     Workspace(const Layout& layout, const adm::FftGridRankPartition& part)
         : slab_work(part.nplane_local * plane_size(layout)),
           stick_work(part.ns_local * layout.ngrid_z), send_buf(scratch_count(part, layout.ngrid_z)),
-          recv_buf(scratch_count(part, layout.ngrid_z)), plans(adm::FFT_PLAN_COUNT) {
+          recv_buf(scratch_count(part, layout.ngrid_z)),
+          // ADR-0079 D3：校验工作区 caller-owned、setup 定尺复用（测试侧本地持有）。
+          validate_taken(plane_size(layout), 0), validate_locals(part.ns_local, 0U),
+          validate_counts(part.nrank, 0U), plans(adm::FFT_PLAN_COUNT) {
         adm::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, part.nplane_local,
                             part.ns_local, slab_work, stick_work, plans);
     }
@@ -169,15 +172,31 @@ struct Workspace {
     adm::Buffer<Complex> stick_work;
     adm::Buffer<Complex> send_buf;
     adm::Buffer<Complex> recv_buf;
+    std::vector<char> validate_taken;
+    std::vector<std::size_t> validate_locals;
+    std::vector<std::size_t> validate_counts;
     adm::Buffer<fftw_plan> plans;
 };
+
+// 测试侧校验包装（ADR-0079 D3：C++ 校验函数收 caller-owned 工作区）。
+bool partition_valid(const adm::FftGridRankPartition& part) {
+    std::vector<std::size_t> ns_counted(part.nrank, 0U);
+    return adm::is_fft_partition_valid(part, ns_counted);
+}
+
+bool kernel_valid(const adm::FftGridRankPartition& part, const adm::PlanewaveParallelMapping& map,
+                  std::size_t ngrid_x, std::size_t ngrid_y, std::size_t ngrid_z) {
+    std::vector<std::size_t> ns_counted(part.nrank, 0U);
+    return adm::is_fft_kernel_valid(part, map, ngrid_x, ngrid_y, ngrid_z, ns_counted);
+}
 
 void forward(const adm::CommunicationDomain& cd, const adm::FftGridRankPartition& part,
              const adm::PlanewaveParallelMapping& map, const Layout& layout,
              std::span<const Complex> field_grid, std::span<Complex> field_g, Workspace& work) {
     adm::fft_grid_to_g(cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
                        layout.stick_columns, field_grid, field_g, work.slab_work, work.stick_work,
-                       work.send_buf, work.recv_buf, work.plans);
+                       work.send_buf, work.recv_buf, work.plans, work.validate_taken,
+                       work.validate_locals, work.validate_counts);
 }
 
 void inverse(const adm::CommunicationDomain& cd, const adm::FftGridRankPartition& part,
@@ -185,7 +204,8 @@ void inverse(const adm::CommunicationDomain& cd, const adm::FftGridRankPartition
              std::span<const Complex> field_g, std::span<Complex> field_grid, Workspace& work) {
     adm::fft_g_to_grid(cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
                        layout.stick_columns, field_g, field_grid, work.slab_work, work.stick_work,
-                       work.send_buf, work.recv_buf, work.plans);
+                       work.send_buf, work.recv_buf, work.plans, work.validate_taken,
+                       work.validate_locals, work.validate_counts);
 }
 
 // 相对判据：max|差| / max(1, max|期望|)；largest 回传绝对最大差（写进断言消息，不粉饰）。
@@ -406,7 +426,7 @@ void check_golden_case(const char* name, const adm::CommunicationDomain& cd) {
 
     const Layout layout = layout_of(golden);
     const adm::FftGridRankPartition part = make_partition(layout, cd);
-    ASSERT_TRUE(adm::is_fft_partition_valid(part));
+    ASSERT_TRUE(partition_valid(part));
     // 同一划分：C++ 的贪心均衡与 Python 参考逐项一致。
     ASSERT_EQ(part.stick_owner, golden.owner) << name << " 划分与 Python 参考不一致";
     ASSERT_EQ(part.nplane_per_rank, golden.nplane) << name << " z-slab 切段与 Python 参考不一致";
@@ -420,8 +440,7 @@ void check_golden_case(const char* name, const adm::CommunicationDomain& cd) {
 
     const adm::PlanewaveParallelMapping map = mapping_of(expected);
     ASSERT_TRUE(adm::is_mapping_valid(map));
-    ASSERT_TRUE(
-        adm::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z));
+    ASSERT_TRUE(kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z));
     Workspace work(layout, part);
     adm::Buffer<Complex> grid_buf(expected.slab_in.size());
     adm::Buffer<Complex> g_buf(part.ng_local);
@@ -479,12 +498,11 @@ TEST(FftKernelTest, ZeroStickRankStaysInCollective) {
     layout.stick_len = {2, 3};
     layout.planes = {{1, 3}, {0, 1, 3}};
     const adm::FftGridRankPartition part = make_partition(layout, cd);
-    ASSERT_TRUE(adm::is_fft_partition_valid(part));
+    ASSERT_TRUE(partition_valid(part));
     ASSERT_LT(part.ns_total, part.nrank) << "本用例要求棒数少于 rank 数";
 
     const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
-    ASSERT_TRUE(
-        adm::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z));
+    ASSERT_TRUE(kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z));
     Workspace work(layout, part);
     const std::size_t npt_loc = part.nplane_local * plane_size(layout);
     adm::Buffer<Complex> grid_buf(npt_loc);
@@ -531,8 +549,7 @@ TEST(FftKernelTest, ForwardSinglePlaneWavePicksOneCoefficient) {
     const Layout layout = make_cylinder_layout(6, 5, 4, 1);
     const adm::FftGridRankPartition part = make_partition(layout, cd);
     const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
-    ASSERT_TRUE(
-        adm::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z));
+    ASSERT_TRUE(kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z));
 
     const std::size_t npt_plane = plane_size(layout);
     const auto miller_x = static_cast<std::int32_t>(layout.ngrid_x / 2 + 1);
@@ -585,8 +602,7 @@ TEST(FftKernelTest, InverseSingleCoefficientGivesPlaneWave) {
     const Layout layout = make_cylinder_layout(6, 5, 4, 1);
     const adm::FftGridRankPartition part = make_partition(layout, cd);
     const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
-    ASSERT_TRUE(
-        adm::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z));
+    ASSERT_TRUE(kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z));
     const std::size_t npt_plane = plane_size(layout);
     Workspace work(layout, part);
     adm::Buffer<Complex> grid_buf(part.nplane_local * npt_plane);
@@ -637,8 +653,7 @@ TEST(FftKernelTest, NormalizationMatchesContract) {
     const Layout layout = make_cylinder_layout(4, 3, 5, 3); // 半径 3 ⇒ 球内含 (0,0) 棒（G=0）
     const adm::FftGridRankPartition part = make_partition(layout, cd);
     const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
-    ASSERT_TRUE(
-        adm::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z));
+    ASSERT_TRUE(kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z));
     const std::size_t npt_loc = part.nplane_local * plane_size(layout);
     Workspace work(layout, part);
     adm::Buffer<Complex> grid_buf(npt_loc);
@@ -679,8 +694,7 @@ TEST(FftKernelTest, RoundTripClosesInGSpace) {
     const Layout layout = make_cylinder_layout(5, 4, 6, 1);
     const adm::FftGridRankPartition part = make_partition(layout, cd);
     const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
-    ASSERT_TRUE(
-        adm::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z));
+    ASSERT_TRUE(kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z));
     const std::size_t npt_loc = part.nplane_local * plane_size(layout);
     Workspace work(layout, part);
     adm::Buffer<Complex> grid_buf(npt_loc);
@@ -774,8 +788,7 @@ TEST(FftKernelTest, ValidatesKernelLayout) {
     const adm::FftGridRankPartition part = make_partition(layout, cd);
     const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
 
-    EXPECT_TRUE(
-        adm::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z));
+    EXPECT_TRUE(kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z));
     // nk > 1：本卡单带单 k（批量 k 归后续卡）。
     if (part.ng_local > 0) {
         adm::PlanewaveParallelMapping multi_k = map;
@@ -787,19 +800,18 @@ TEST(FftKernelTest, ValidatesKernelLayout) {
         multi_k.g_index_fft.assign(part.ng_local * 2, 0);
         multi_k.g_index_grid.assign(part.ng_local * 2, 0);
         EXPECT_TRUE(adm::is_mapping_valid(multi_k));
-        EXPECT_FALSE(adm::is_fft_kernel_valid(part, multi_k, layout.ngrid_x, layout.ngrid_y,
-                                              layout.ngrid_z));
+        EXPECT_FALSE(kernel_valid(part, multi_k, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z));
     }
     // 每 rank 至少一个 z 平面：nz < rank 数必须被拒（同 Python 参考的前置条件）。
     if (cd.size() > 3) {
-        EXPECT_FALSE(adm::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, 3));
+        EXPECT_FALSE(kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, 3));
     }
     // 零网格维度。
-    EXPECT_FALSE(adm::is_fft_kernel_valid(part, map, 0, layout.ngrid_y, layout.ngrid_z));
+    EXPECT_FALSE(kernel_valid(part, map, 0, layout.ngrid_y, layout.ngrid_z));
     // 有本地系数却给了空映射。
     if (part.ng_local > 0) {
-        EXPECT_FALSE(adm::is_fft_kernel_valid(part, adm::PlanewaveParallelMapping{}, layout.ngrid_x,
-                                              layout.ngrid_y, layout.ngrid_z));
+        EXPECT_FALSE(kernel_valid(part, adm::PlanewaveParallelMapping{}, layout.ngrid_x,
+                                  layout.ngrid_y, layout.ngrid_z));
     }
 }
 

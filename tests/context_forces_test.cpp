@@ -589,11 +589,12 @@ public:
             scope_.forces_grid_scratch(), scope_.forces_field_g(), scope_.forces_g_cart(),
             scope_.forces_g_squared(), scope_.forces_kinetic(), scope_.slab_work(),
             scope_.stick_work_density(), scope_.send_buf(), scope_.recv_buf(),
-            scope_.plans_density(), scope_.force_work(), scope_.force_component(),
-            scope_.masked_positions(), scope_.ewald_g_cart(), scope_.ewald_g_squared(),
-            scope_.ewald_charge_structure_factor(), scope_.kb_force_projection_local(),
-            scope_.kb_force_projection(), scope_.kb_force_gradient_local(),
-            scope_.kb_force_gradient(), force_result);
+            scope_.plans_density(), scope_.validate_taken_density(),
+            scope_.validate_locals_density(), scope_.validate_counts_density(), scope_.force_work(),
+            scope_.force_component(), scope_.masked_positions(), scope_.ewald_g_cart(),
+            scope_.ewald_g_squared(), scope_.ewald_charge_structure_factor(),
+            scope_.kb_force_projection_local(), scope_.kb_force_projection(),
+            scope_.kb_force_gradient_local(), scope_.kb_force_gradient(), force_result);
     }
 
     void poison_scratch() {
@@ -618,6 +619,13 @@ public:
         poison_complex(scope_.kb_force_projection());
         poison_complex(scope_.kb_force_gradient_local());
         poison_complex(scope_.kb_force_gradient());
+        // ADR-0079 D3：布局校验工作区也注入脏值（校验函数自清自写，结果必须逐位不变）。
+        std::fill(scope_.validate_taken_density().begin(), scope_.validate_taken_density().end(),
+                  char{7});
+        std::fill(scope_.validate_locals_density().begin(), scope_.validate_locals_density().end(),
+                  std::size_t{0xDEADBEEFULL});
+        std::fill(scope_.validate_counts_density().begin(), scope_.validate_counts_density().end(),
+                  std::size_t{0xDEADBEEFULL});
     }
 
     void refill_staging() {
@@ -990,6 +998,8 @@ TEST(ContextForces, ZeroHotPathAlloc) {
         std::cout << "[ context forces allocation probe ] wrapper=" << wrapper_allocations
                   << "  free_chain=" << free_allocations << std::endl;
     }
+    EXPECT_EQ(wrapper_allocations, 0U)
+        << "forces 装配热路径分配 " << wrapper_allocations << " ≠ 0（ADR-0079 D4 全零门）";
     EXPECT_EQ(wrapper_allocations, free_allocations)
         << "包装的驻留 span 表刷新必须零堆分配（与 free-chain 同口径）";
 

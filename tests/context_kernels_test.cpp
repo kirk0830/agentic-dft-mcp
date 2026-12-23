@@ -586,7 +586,8 @@ struct FreeChain {
             scope.ngrid_y(), scope.ngrid_z(), scope.stick_columns_wave(), scope.kinetic(ik),
             scope.potential_grid(), scope.kb_p(ik), scope.kb_rank(), scope.kb_c_block_views(),
             scope.kb_c_block_offsets(), scope.volume(), scope.slab_work(), scope.stick_work_wave(),
-            scope.send_buf(), scope.recv_buf(), scope.plans_wave(),
+            scope.send_buf(), scope.recv_buf(), scope.plans_wave(), scope.validate_taken_wave(),
+            scope.validate_locals_wave(), scope.validate_counts_wave(),
             buffer_span(scope.band_potential()), buffer_span(scope.kb_overlap()),
             buffer_span(scope.kb_projected()));
     }
@@ -600,8 +601,9 @@ struct FreeChain {
                   scope.kb_rank(), scope.kb_c_block_views(), scope.kb_c_block_offsets(),
                   scope.volume(), result, scope.slab_work(), scope.stick_work_wave(),
                   scope.send_buf(), scope.recv_buf(), scope.plans_wave(),
-                  buffer_span(scope.band_potential()), buffer_span(scope.kb_overlap()),
-                  buffer_span(scope.kb_projected()));
+                  scope.validate_taken_wave(), scope.validate_locals_wave(),
+                  scope.validate_counts_wave(), buffer_span(scope.band_potential()),
+                  buffer_span(scope.kb_overlap()), buffer_span(scope.kb_projected()));
     }
 
     const adm::PlanewaveParallelMapping& map;
@@ -1028,6 +1030,8 @@ TEST(ContextKernels, ZeroHotPathAlloc) {
                             std::span<bool>(chain_converged.data(), NBAND), chain_niter,
                             chain_davidson_workspace, chain_real);
     });
+    // 分配额度＝构造 DavidsonApplier 闭包的那一次（21+ 形参超 SBO，两侧同口径）；FFT 校验腿
+    // 与逐带 hpsi 自 ADR-0079 起零项目侧分配 ⇒ 两侧计数必须相等且不随带数/迭代数增长。
     EXPECT_EQ(wrapper_allocations, chain_allocations)
         << "包装热路径分配 " << wrapper_allocations << " ≠ free-chain 基线 " << chain_allocations;
     EXPECT_LE(wrapper_allocations, chain_allocations)
@@ -1299,7 +1303,8 @@ TEST(ContextKernels, CacheConsumption) {
               scope.kinetic(1), scope.potential_grid(), scope.kb_p(1), scope.kb_rank(),
               scope.kb_c_block_views(), scope.kb_c_block_offsets(), scope.volume(), wrong_row,
               scope.slab_work(), scope.stick_work_wave(), scope.send_buf(), scope.recv_buf(),
-              scope.plans_wave(), buffer_span(scope.band_potential()),
+              scope.plans_wave(), scope.validate_taken_wave(), scope.validate_locals_wave(),
+              scope.validate_counts_wave(), buffer_span(scope.band_potential()),
               buffer_span(scope.kb_overlap()), buffer_span(scope.kb_projected()));
     const double wrong_row_difference = compare_spans(correct, wrong_row).largest;
     EXPECT_GT(wrong_row_difference, 1e-6) << "取另一 k 的 cache 行结果不变 ⇒ cache 行未被真正消费";
@@ -1317,8 +1322,9 @@ TEST(ContextKernels, CacheConsumption) {
               scope.kinetic(0), scope.potential_grid(), scope.kb_p(0), scope.kb_rank(),
               scaled_blocks, scaled_offsets, scope.volume(), scaled, scope.slab_work(),
               scope.stick_work_wave(), scope.send_buf(), scope.recv_buf(), scope.plans_wave(),
-              buffer_span(scope.band_potential()), buffer_span(scope.kb_overlap()),
-              buffer_span(scope.kb_projected()));
+              scope.validate_taken_wave(), scope.validate_locals_wave(),
+              scope.validate_counts_wave(), buffer_span(scope.band_potential()),
+              buffer_span(scope.kb_overlap()), buffer_span(scope.kb_projected()));
     const double coupling_difference = compare_spans(correct, scaled).largest;
     EXPECT_GT(coupling_difference, 1e-6) << "放大 C 对角后结果不变 ⇒ kb_c 未被消费";
 }

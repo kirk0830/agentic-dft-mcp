@@ -571,12 +571,12 @@ void calc_potential_grid(
     const PlanewaveParallelMapping& map, std::size_t ngrid_x, std::size_t ngrid_y,
     std::size_t ngrid_z, std::span<const std::int32_t> stick_columns,
     std::span<const std::complex<double>> vh_g, std::span<const double> vxc_grid,
-    std::span<const std::complex<double>> vloc_g,
-    std::span<std::complex<double>> potential_grid,
+    std::span<const std::complex<double>> vloc_g, std::span<std::complex<double>> potential_grid,
     std::span<std::complex<double>> vxc_complex, std::span<std::complex<double>> vxc_g,
     Buffer<std::complex<double>>& slab_work, Buffer<std::complex<double>>& stick_work,
     Buffer<std::complex<double>>& send_buf, Buffer<std::complex<double>>& recv_buf,
-    const Buffer<fftw_plan>& plans) {
+    const Buffer<fftw_plan>& plans, std::span<char> taken_scratch,
+    std::span<std::size_t> locals_scratch, std::span<std::size_t> count_scratch) {
     // 形状守卫（尺寸不符是 caller 程序错误；本头字段核同约定，void 无错误通道）。
     const std::size_t npt_loc = potential_grid.size();
     const std::size_t ng = vxc_g.size();
@@ -594,7 +594,8 @@ void calc_potential_grid(
     // ② 正 FFT：vxc_g = fftn(vxc(r))/npt（G 空间）。
     fft_grid_to_g(cd, part, map, ngrid_x, ngrid_y, ngrid_z, stick_columns,
                   std::span<const std::complex<double>>(vxc_complex.data(), vxc_complex.size()),
-                  vxc_g, slab_work, stick_work, send_buf, recv_buf, plans);
+                  vxc_g, slab_work, stick_work, send_buf, recv_buf, plans, taken_scratch,
+                  locals_scratch, count_scratch);
 
     // ③ G 空间三势求和，原位写回 vxc_g（→ V(G)，省一块 scratch）。求和序左结合
     //    (vh + vxc) + vloc，与 Python `vh_g + fft_grid_to_g(vxc) + vloc_g` 的求值结合一致。
@@ -606,7 +607,8 @@ void calc_potential_grid(
     // ④ 逆 FFT → V(r) = npt·ifftn(V(G))（与第一步共享同一组 plan/scratch，顺序使用）。
     fft_g_to_grid(cd, part, map, ngrid_x, ngrid_y, ngrid_z, stick_columns,
                   std::span<const std::complex<double>>(vxc_g.data(), vxc_g.size()), potential_grid,
-                  slab_work, stick_work, send_buf, recv_buf, plans);
+                  slab_work, stick_work, send_buf, recv_buf, plans, taken_scratch, locals_scratch,
+                  count_scratch);
 }
 
 } // namespace adm

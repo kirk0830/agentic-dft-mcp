@@ -94,6 +94,12 @@ adm::FftGridRankPartition make_partition(const Layout& layout, const adm::Commun
                                              static_cast<std::size_t>(cd.rank()));
 }
 
+//: ADR-0079 D3：C++ 校验函数收 caller-owned owner 计数工作区（测试侧临时分配）。
+bool partition_valid(const adm::FftGridRankPartition& part) {
+    std::vector<std::size_t> ns_counted(part.nrank, 0U);
+    return adm::is_fft_partition_valid(part, ns_counted);
+}
+
 // 本地系数行序 = 本 rank 持棒顺序（stick 内 iplane 连续），与 fft_grid_to_g 的 G 行同口径。
 adm::PlanewaveParallelMapping make_mapping(const Layout& layout,
                                            const adm::FftGridRankPartition& part) {
@@ -145,7 +151,9 @@ struct Workspace {
           stick_work(part.ns_local * layout.ngrid_z),
           send_buf(std::max(part.ns_total * part.nplane_local, part.ns_local * layout.ngrid_z)),
           recv_buf(std::max(part.ns_total * part.nplane_local, part.ns_local * layout.ngrid_z)),
-          plans(adm::FFT_PLAN_COUNT) {
+          // ADR-0079 D3：校验工作区 caller-owned、setup 定尺复用（测试侧本地持有）。
+          validate_taken(plane_size(layout), 0), validate_locals(part.ns_local, 0U),
+          validate_counts(part.nrank, 0U), plans(adm::FFT_PLAN_COUNT) {
         adm::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, part.nplane_local,
                             part.ns_local, slab_work, stick_work, plans);
     }
@@ -161,6 +169,9 @@ struct Workspace {
     adm::Buffer<Complex> stick_work;
     adm::Buffer<Complex> send_buf;
     adm::Buffer<Complex> recv_buf;
+    std::vector<char> validate_taken;
+    std::vector<std::size_t> validate_locals;
+    std::vector<std::size_t> validate_counts;
     adm::Buffer<fftw_plan> plans;
 };
 
@@ -273,7 +284,7 @@ void call_gradient(const adm::CommunicationDomain& cd, const adm::FftGridRankPar
         g_cart, rho_slab, span_of(fields.gradient_x), span_of(fields.gradient_y),
         span_of(fields.gradient_z), span_of(fields.rho_g), span_of(fields.component_g),
         span_of(fields.grid_scratch), work.slab_work, work.stick_work, work.send_buf, work.recv_buf,
-        work.plans);
+        work.plans, work.validate_taken, work.validate_locals, work.validate_counts);
 }
 
 void evaluate_pipeline(const adm::CommunicationDomain& cd, const adm::FftGridRankPartition& part,
@@ -294,7 +305,8 @@ void evaluate_pipeline(const adm::CommunicationDomain& cd, const adm::FftGridRan
         g_cart, const_span_of(fields.flux_x), const_span_of(fields.flux_y),
         const_span_of(fields.flux_z), span_of(fields.divergence), span_of(fields.rho_g),
         span_of(fields.component_g), span_of(fields.grid_scratch), work.slab_work, work.stick_work,
-        work.send_buf, work.recv_buf, work.plans);
+        work.send_buf, work.recv_buf, work.plans, work.validate_taken, work.validate_locals,
+        work.validate_counts);
     adm::calc_vxc_gga(rho_slab, const_span_of(fields.rho_derivative),
                       const_span_of(fields.divergence), span_of(fields.vxc));
 }
@@ -399,7 +411,7 @@ void check_pipeline_golden(const char* name, const adm::CommunicationDomain& cd)
 
     const Layout layout = make_full_layout(golden.ngrid_x, golden.ngrid_y, golden.ngrid_z);
     const adm::FftGridRankPartition part = make_partition(layout, cd);
-    ASSERT_TRUE(adm::is_fft_partition_valid(part));
+    ASSERT_TRUE(partition_valid(part));
     ASSERT_EQ(layout.ngrid_x * layout.ngrid_y * layout.ngrid_z, golden.npt);
 
     const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
@@ -432,7 +444,7 @@ TEST(GgaTest, GradientMatchesAnalyticCosine) {
     const adm::CommunicationDomain cd;
     const Layout layout = make_full_layout(5, 5, 5);
     const adm::FftGridRankPartition part = make_partition(layout, cd);
-    ASSERT_TRUE(adm::is_fft_partition_valid(part));
+    ASSERT_TRUE(partition_valid(part));
     const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
     const std::vector<double> reciprocal{1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
     const std::vector<double> g_cart = make_g_cart(layout, map, reciprocal);
@@ -486,7 +498,8 @@ TEST(GgaTest, DivergenceMatchesAnalyticField) {
             g_cart, const_span_of(target.flux_x), const_span_of(target.flux_y),
             const_span_of(target.flux_z), span_of(target.divergence), span_of(target.rho_g),
             span_of(target.component_g), span_of(target.grid_scratch), work.slab_work,
-            work.stick_work, work.send_buf, work.recv_buf, work.plans);
+            work.stick_work, work.send_buf, work.recv_buf, work.plans, work.validate_taken,
+            work.validate_locals, work.validate_counts);
     };
     fields.rho_g.assign(map.nk * map.ngmax, Complex(0.0, 0.0));
     fields.component_g.assign(map.nk * map.ngmax, Complex(0.0, 0.0));

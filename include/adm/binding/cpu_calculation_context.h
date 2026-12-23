@@ -81,6 +81,16 @@ public:
     const Buffer<fftw_plan>& plans_wave() const noexcept;
     const Buffer<fftw_plan>& plans_density() const noexcept;
 
+    // FFT 布局校验工作区（ADR-0079 D3：per-partition-slot 持有、setup 定尺复用；校验腿零分配）。
+    // 尺寸：taken = ngrid_x·ngrid_y 字符、locals = 该 slot 的 ns_local、counts = nrank；
+    // 语义契约见 fft_transpose.h::is_transpose_layout_valid。内容由校验函数消费，不保留。
+    std::span<char> validate_taken_wave() noexcept;
+    std::span<std::size_t> validate_locals_wave() noexcept;
+    std::span<std::size_t> validate_counts_wave() noexcept;
+    std::span<char> validate_taken_density() noexcept;
+    std::span<std::size_t> validate_locals_density() noexcept;
+    std::span<std::size_t> validate_counts_density() noexcept;
+
     // 场存储（geometry-sized 驻留场，内容由 T3 核填充/消费）。
     std::span<double> rho_grid() noexcept;                     // nplane_local_density*nx*ny
     std::span<std::complex<double>> potential_grid() noexcept; // 同长 complex slab
@@ -693,6 +703,10 @@ public:
     Buffer<std::complex<double>>& send_buf_refined() noexcept;
     Buffer<std::complex<double>>& recv_buf_refined() noexcept;
     const Buffer<fftw_plan>& plans_refined() const noexcept;
+    // 加密网格 FFT 布局校验工作区（ADR-0079 D3：per-slot 持有，setup/refine 定尺复用）。
+    std::span<char> validate_taken_refined() noexcept;
+    std::span<std::size_t> validate_locals_refined() noexcept;
+    std::span<std::size_t> validate_counts_refined() noexcept;
 
 private:
     //: 盒局域 FFT/NUFFT 句柄作废（setup/clean；计数器保留）。wave-23/C2（F3c）：`prepare_boxes`
@@ -762,6 +776,14 @@ private:
     Buffer<std::complex<double>> stick_work_density_;
     Buffer<std::complex<double>> send_buf_;
     Buffer<std::complex<double>> recv_buf_;
+    // ADR-0079 D3：wave/density 划分槽的 FFT 布局校验工作区（setup 定尺；std::vector 因
+    // Buffer 只收 f64/complex128，沿 stick_columns_wave_ 先例）。
+    std::vector<char> validate_taken_wave_;
+    std::vector<std::size_t> validate_locals_wave_;
+    std::vector<std::size_t> validate_counts_wave_;
+    std::vector<char> validate_taken_density_;
+    std::vector<std::size_t> validate_locals_density_;
+    std::vector<std::size_t> validate_counts_density_;
     Buffer<double> rho_grid_;
     Buffer<std::complex<double>> potential_grid_;
     Buffer<std::complex<double>> rho_g_;
@@ -973,6 +995,10 @@ private:
     Buffer<std::complex<double>> stick_work_refined_;
     Buffer<std::complex<double>> send_buf_refined_;
     Buffer<std::complex<double>> recv_buf_refined_;
+    // ADR-0079 D3：加密网格槽的 FFT 布局校验工作区（与 refined 槽同生命周期）。
+    std::vector<char> validate_taken_refined_;
+    std::vector<std::size_t> validate_locals_refined_;
+    std::vector<std::size_t> validate_counts_refined_;
     bool refined_fft_ready_ = false;
     std::size_t refined_fft_refine_ = 1U;
     std::uint64_t refined_fft_build_count_ = 0U;

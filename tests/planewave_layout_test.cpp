@@ -135,6 +135,28 @@ void expect_rows(std::size_t ng_local, const std::vector<Int>& local_glb,
     }
 }
 
+//: ADR-0079 D3：C++ 校验函数收 caller-owned owner 计数工作区（测试侧临时分配）。
+bool partition_valid(const adm::FftGridRankPartition& part) {
+    std::vector<std::size_t> ns_counted(part.nrank, 0U);
+    return adm::is_fft_partition_valid(part, ns_counted);
+}
+
+bool kernel_valid(const adm::FftGridRankPartition& part, const adm::PlanewaveParallelMapping& map,
+                  const std::array<std::size_t, 3>& ngrid) {
+    std::vector<std::size_t> ns_counted(part.nrank, 0U);
+    return adm::is_fft_kernel_valid(part, map, ngrid[0], ngrid[1], ngrid[2], ns_counted);
+}
+
+bool transpose_layout_valid(const adm::PlanewaveParallelMapping& map,
+                            const adm::FftGridRankPartition& part,
+                            const std::array<std::size_t, 3>& ngrid, std::span<const Int> columns) {
+    std::vector<char> taken(ngrid[0] * ngrid[1], 0);
+    std::vector<std::size_t> locals(part.ns_local, 0U);
+    std::vector<std::size_t> counts(part.nrank, 0U);
+    return adm::is_transpose_layout_valid(map, part, ngrid[0], ngrid[1], ngrid[2], columns, taken,
+                                          locals, counts);
+}
+
 // caller 机械装填 T003（nk=1, ngmax=ng_local）后四校验器须全 true。
 void check_filled_mapping(const adm::FftGridRankPartition& part, std::span<const Int> columns,
                           std::size_t ng_local, const std::vector<Int>& local_glb,
@@ -155,9 +177,9 @@ void check_filled_mapping(const adm::FftGridRankPartition& part, std::span<const
                             g_index_grid.begin() + static_cast<std::ptrdiff_t>(ng_local));
     EXPECT_TRUE(adm::is_mapping_valid(map));
     EXPECT_TRUE(adm::mapping_fits_partition(map, part));
-    EXPECT_TRUE(adm::is_transpose_layout_valid(map, part, ngrid[0], ngrid[1], ngrid[2], columns));
+    EXPECT_TRUE(transpose_layout_valid(map, part, ngrid, columns));
     if (part.nrank <= ngrid[2]) {
-        EXPECT_TRUE(adm::is_fft_kernel_valid(part, map, ngrid[0], ngrid[1], ngrid[2]));
+        EXPECT_TRUE(kernel_valid(part, map, ngrid));
     }
 }
 
@@ -280,11 +302,11 @@ TEST(PlanewaveLayoutTest, MatchesGolden) {
             for (std::size_t irank = 0; irank < nrank; ++irank) {
                 wave_parts[irank] =
                     adm::build_fft_partition_balanced(union_lengths, ngrid[2], nrank, irank);
-                ASSERT_TRUE(adm::is_fft_partition_valid(wave_parts[irank])) << case_name;
+                ASSERT_TRUE(partition_valid(wave_parts[irank])) << case_name;
                 EXPECT_EQ(wave_parts[irank].stick_owner, wave_owner) << case_name;
                 density_parts[irank] = adm::build_fft_partition_inherit(
                     full_lengths, parent_table, wave_parts[irank], ngrid[2], nrank, irank);
-                ASSERT_TRUE(adm::is_fft_partition_valid(density_parts[irank])) << case_name;
+                ASSERT_TRUE(partition_valid(density_parts[irank])) << case_name;
                 EXPECT_EQ(density_parts[irank].stick_owner, density_owner) << case_name;
                 EXPECT_EQ(density_parts[irank].ns_total, nstick) << case_name;
                 EXPECT_EQ(density_parts[irank].ng_local, density_parts[irank].ns_local * ngrid[2])
@@ -478,8 +500,8 @@ TEST(PlanewaveLayoutTest, RejectsInvalidInputs) {
         adm::build_fft_partition_balanced(union_lengths, ngrid[2], 2, 0);
     const adm::FftGridRankPartition wave_other =
         adm::build_fft_partition_balanced(union_lengths, ngrid[2], 2, 1);
-    ASSERT_TRUE(adm::is_fft_partition_valid(wave));
-    ASSERT_TRUE(adm::is_fft_partition_valid(wave_other));
+    ASSERT_TRUE(partition_valid(wave));
+    ASSERT_TRUE(partition_valid(wave_other));
     const std::vector<Int> sphere_glb = {0, 1, 2, 3, 4, 5};
     const std::vector<Int> sphere_miller(3U * sphere_glb.size(), 0);
     const std::size_t ng_k = sphere_glb.size();
@@ -661,7 +683,7 @@ TEST(PlanewaveLayoutTest, RejectsInvalidInputs) {
         adm::FftGridRankPartition cramped = wave;
         cramped.ng_per_rank[0] = cramped.ns_local;
         cramped.ng_local = cramped.ns_local;
-        ASSERT_TRUE(adm::is_fft_partition_valid(cramped));
+        ASSERT_TRUE(partition_valid(cramped));
         EXPECT_FALSE(adm::calc_k_local_mapping(sphere_glb, sphere_miller, columns, cramped, ngrid,
                                                local_glb, local_miller, local_fft, local_grid,
                                                ng_local));
@@ -745,7 +767,7 @@ TEST(PlanewaveLayoutTest, RejectsInvalidInputs) {
     const std::vector<std::size_t> full_lengths(nstick, ngrid[2]);
     const adm::FftGridRankPartition density =
         adm::build_fft_partition_inherit(full_lengths, expected_parent, wave, ngrid[2], 2, 0);
-    ASSERT_TRUE(adm::is_fft_partition_valid(density));
+    ASSERT_TRUE(partition_valid(density));
     const std::vector<Int> full_columns = full_stick_columns(nstick, ngrid[1]);
     std::vector<Int> full_glb = fresh(npt + TAIL);
     std::vector<Int> full_miller = fresh(3U * npt + 3U * TAIL);
@@ -780,7 +802,7 @@ TEST(PlanewaveLayoutTest, RejectsInvalidInputs) {
         adm::FftGridRankPartition wrong_count = density;
         wrong_count.ng_per_rank[0] += 1;
         wrong_count.ng_local += 1;
-        ASSERT_TRUE(adm::is_fft_partition_valid(wrong_count));
+        ASSERT_TRUE(partition_valid(wrong_count));
         EXPECT_FALSE(adm::calc_full_grid_mapping(wrong_count, ngrid, full_glb, full_miller,
                                                  full_fft, full_grid, ng_local));
         EXPECT_EQ(ng_local, SENTINEL_COUNT);
@@ -845,7 +867,7 @@ TEST(PlanewaveLayoutTest, PinsKernelGateAboveZPlanes) {
         const std::size_t irank = 0;
         const adm::FftGridRankPartition wave =
             adm::build_fft_partition_balanced(union_lengths, ngrid[2], nrank, irank);
-        ASSERT_TRUE(adm::is_fft_partition_valid(wave));
+        ASSERT_TRUE(partition_valid(wave));
         std::vector<Int> local_glb(sphere_glb.size() + TAIL, SENTINEL_INDEX);
         std::vector<Int> local_miller(3U * sphere_glb.size() + 3U * TAIL, SENTINEL_INDEX);
         std::vector<Int> local_fft(sphere_glb.size() + TAIL, SENTINEL_INDEX);
@@ -859,7 +881,7 @@ TEST(PlanewaveLayoutTest, PinsKernelGateAboveZPlanes) {
 
         const adm::FftGridRankPartition density = adm::build_fft_partition_inherit(
             full_lengths, expected_parent, wave, ngrid[2], nrank, irank);
-        ASSERT_TRUE(adm::is_fft_partition_valid(density));
+        ASSERT_TRUE(partition_valid(density));
         std::vector<Int> full_glb(npt + TAIL, SENTINEL_INDEX);
         std::vector<Int> full_miller(3U * npt + 3U * TAIL, SENTINEL_INDEX);
         std::vector<Int> full_fft(npt + TAIL, SENTINEL_INDEX);
@@ -884,11 +906,8 @@ TEST(PlanewaveLayoutTest, PinsKernelGateAboveZPlanes) {
                                 full_grid.begin() + static_cast<std::ptrdiff_t>(ng_full));
         EXPECT_TRUE(adm::is_mapping_valid(map)) << "nrank=" << nrank;
         EXPECT_TRUE(adm::mapping_fits_partition(map, density)) << "nrank=" << nrank;
-        EXPECT_TRUE(adm::is_transpose_layout_valid(map, density, ngrid[0], ngrid[1], ngrid[2],
-                                                   full_columns))
-            << "nrank=" << nrank;
-        EXPECT_EQ(adm::is_fft_kernel_valid(density, map, ngrid[0], ngrid[1], ngrid[2]),
-                  nrank <= ngrid[2])
+        EXPECT_TRUE(transpose_layout_valid(map, density, ngrid, full_columns)) << "nrank=" << nrank;
+        EXPECT_EQ(kernel_valid(density, map, ngrid), nrank <= ngrid[2])
             << "nrank=" << nrank << " nz=" << ngrid[2];
     }
 }

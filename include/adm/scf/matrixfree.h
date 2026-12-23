@@ -28,7 +28,9 @@ DavidsonApplier make_hpsi_applier(
     std::span<const std::size_t> kb_coupling_offsets, double volume,
     Buffer<std::complex<double>>& slab_work, Buffer<std::complex<double>>& stick_work,
     Buffer<std::complex<double>>& send_buf, Buffer<std::complex<double>>& recv_buf,
-    const Buffer<fftw_plan>& plans, std::span<std::complex<double>> band_potential,
-    std::span<std::complex<double>> kb_overlap, std::span<std::complex<double>> kb_projected);
+    const Buffer<fftw_plan>& plans, std::span<char> taken_scratch,
+    std::span<std::size_t> locals_scratch, std::span<std::size_t> count_scratch,
+    std::span<std::complex<double>> band_potential, std::span<std::complex<double>> kb_overlap,
+    std::span<std::complex<double>> kb_projected);
 
 } // namespace adm

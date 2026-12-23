@@ -27,6 +27,12 @@ namespace {
 
 using Complex = std::complex<double>;
 
+// ADR-0079 D3：校验函数收 caller-owned 工作区（测试侧临时分配）。
+bool partition_valid(const adm::FftGridRankPartition& part) {
+    std::vector<std::size_t> ns_counted(part.nrank, 0U);
+    return adm::is_fft_partition_valid(part, ns_counted);
+}
+
 //: 对 Python 参考的判据（matmul/einsum 的求和路径不同，非逐位）。
 constexpr double GOLDEN_TOL = 1e-12;
 //: 解析参考（立方 cell 的 |G|²=(2π/a)²(h²+k²+l²)、单 G 的 4πρ/|G|²）判据。
@@ -273,7 +279,7 @@ void check_golden_case(const char* name, const adm::CommunicationDomain& cd) {
     ASSERT_EQ(golden.nrank, static_cast<std::size_t>(cd.size()));
 
     const adm::FftGridRankPartition part = make_partition(golden, cd);
-    ASSERT_TRUE(adm::is_fft_partition_valid(part));
+    ASSERT_TRUE(partition_valid(part));
     ASSERT_EQ(part.stick_owner, golden.owner) << name << " 划分与 Python 参考不一致";
     ASSERT_EQ(part.nplane_per_rank, golden.nplane) << name << " z-slab 切段与 Python 参考不一致";
 
@@ -907,7 +913,7 @@ TEST(PotentialTest, KShiftedKineticConsumesLocalMapping) {
             for (std::size_t irank = 0; irank < nrank; ++irank) {
                 const adm::FftGridRankPartition part = adm::build_fft_partition_balanced(
                     entry.union_lengths, entry.ngrid[2], nrank, irank);
-                ASSERT_TRUE(adm::is_fft_partition_valid(part)) << entry.name;
+                ASSERT_TRUE(partition_valid(part)) << entry.name;
                 for (std::size_t ik = 0; ik < entry.spheres.size(); ++ik) {
                     const ShiftedSphere& sphere = entry.spheres[ik];
                     std::vector<std::int32_t> local_glb(sphere.ng + TAIL, -777);

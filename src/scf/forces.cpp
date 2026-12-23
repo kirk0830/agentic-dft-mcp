@@ -570,37 +570,37 @@ void stage_real_slab(std::span<const double> slab,
 
 } // namespace
 
-ForcesStatus
-calc_forces(const CommunicationDomain& cd, const FftGridRankPartition& part,
-            const PlanewaveParallelMapping& map, std::size_t ngrid_x, std::size_t ngrid_y,
-            std::size_t ngrid_z, std::span<const std::int32_t> stick_columns,
-            std::span<const double, 9> reciprocal_lattice, std::span<const double> cell,
-            std::span<const double> atom_positions, std::span<const std::int32_t> species_index,
-            double volume, std::span<const double> rho_value_slab, std::span<const double> vxc_slab,
-            std::span<const std::span<const std::complex<double>>> vloc_form_factor_species,
-            std::span<const std::span<const std::complex<double>>> core_form_factor_species,
-            std::span<const std::uint8_t> nlcc_presence_by_species,
-            std::span<const std::span<const int>> angular_momenta_by_species,
-            std::span<const std::size_t> species_column_offsets,
-            std::span<const std::span<const std::complex<double>>> kb_p_by_k,
-            std::span<const std::span<const double>> kb_c_blocks, double cutoff_rho_hartree,
-            double alpha, std::span<const double> charges,
-            std::span<const std::span<const std::complex<double>>> wfc_bands_by_k,
-            std::span<const std::span<const double>> occupations_by_k,
-            std::span<const std::span<const double>> g_shifted_by_k,
-            std::span<const double> kweights, std::span<std::complex<double>> grid_scratch,
-            std::span<std::complex<double>> field_g, std::span<double> g_cart,
-            std::span<double> g_squared, std::span<double> kinetic,
-            Buffer<std::complex<double>>& slab_work, Buffer<std::complex<double>>& stick_work,
-            Buffer<std::complex<double>>& send_buf, Buffer<std::complex<double>>& recv_buf,
-            const Buffer<fftw_plan>& plans, std::span<double> force_work,
-            std::span<double> component, std::span<double> masked_positions,
-            std::span<double> ewald_g_cart, std::span<double> ewald_g_squared,
-            std::span<std::complex<double>> ewald_charge_structure_factor,
-            std::span<std::complex<double>> kb_projection_local,
-            std::span<std::complex<double>> kb_projection,
-            std::span<std::complex<double>> kb_gradient_local,
-            std::span<std::complex<double>> kb_gradient, std::span<double> force_result) {
+ForcesStatus calc_forces(
+    const CommunicationDomain& cd, const FftGridRankPartition& part,
+    const PlanewaveParallelMapping& map, std::size_t ngrid_x, std::size_t ngrid_y,
+    std::size_t ngrid_z, std::span<const std::int32_t> stick_columns,
+    std::span<const double, 9> reciprocal_lattice, std::span<const double> cell,
+    std::span<const double> atom_positions, std::span<const std::int32_t> species_index,
+    double volume, std::span<const double> rho_value_slab, std::span<const double> vxc_slab,
+    std::span<const std::span<const std::complex<double>>> vloc_form_factor_species,
+    std::span<const std::span<const std::complex<double>>> core_form_factor_species,
+    std::span<const std::uint8_t> nlcc_presence_by_species,
+    std::span<const std::span<const int>> angular_momenta_by_species,
+    std::span<const std::size_t> species_column_offsets,
+    std::span<const std::span<const std::complex<double>>> kb_p_by_k,
+    std::span<const std::span<const double>> kb_c_blocks, double cutoff_rho_hartree, double alpha,
+    std::span<const double> charges,
+    std::span<const std::span<const std::complex<double>>> wfc_bands_by_k,
+    std::span<const std::span<const double>> occupations_by_k,
+    std::span<const std::span<const double>> g_shifted_by_k, std::span<const double> kweights,
+    std::span<std::complex<double>> grid_scratch, std::span<std::complex<double>> field_g,
+    std::span<double> g_cart, std::span<double> g_squared, std::span<double> kinetic,
+    Buffer<std::complex<double>>& slab_work, Buffer<std::complex<double>>& stick_work,
+    Buffer<std::complex<double>>& send_buf, Buffer<std::complex<double>>& recv_buf,
+    const Buffer<fftw_plan>& plans, std::span<char> taken_scratch,
+    std::span<std::size_t> locals_scratch, std::span<std::size_t> count_scratch,
+    std::span<double> force_work, std::span<double> component, std::span<double> masked_positions,
+    std::span<double> ewald_g_cart, std::span<double> ewald_g_squared,
+    std::span<std::complex<double>> ewald_charge_structure_factor,
+    std::span<std::complex<double>> kb_projection_local,
+    std::span<std::complex<double>> kb_projection,
+    std::span<std::complex<double>> kb_gradient_local, std::span<std::complex<double>> kb_gradient,
+    std::span<double> force_result) {
     // ---- 契约校验：全部先于任何集合通信（各 rank 入参必须一致）。----
     if (atom_positions.size() % 3 != 0) {
         return ForcesStatus::BAD_SHAPE;
@@ -799,7 +799,8 @@ calc_forces(const CommunicationDomain& cd, const FftGridRankPartition& part,
     stage_real_slab(rho_value_slab, grid_scratch);
     fft_grid_to_g(cd, part, map, ngrid_x, ngrid_y, ngrid_z, stick_columns,
                   std::span<const std::complex<double>>(grid_scratch.data(), slab_count), field_g,
-                  slab_work, stick_work, send_buf, recv_buf, plans);
+                  slab_work, stick_work, send_buf, recv_buf, plans, taken_scratch, locals_scratch,
+                  count_scratch);
     for (std::size_t kappa = 0; kappa < n_vloc; ++kappa) {
         const std::size_t rows =
             copy_group_positions(atom_positions, n_vloc, species_index, kappa, masked_positions);
@@ -845,7 +846,8 @@ calc_forces(const CommunicationDomain& cd, const FftGridRankPartition& part,
         stage_real_slab(vxc_slab, grid_scratch);
         fft_grid_to_g(cd, part, map, ngrid_x, ngrid_y, ngrid_z, stick_columns,
                       std::span<const std::complex<double>>(grid_scratch.data(), slab_count),
-                      field_g, slab_work, stick_work, send_buf, recv_buf, plans);
+                      field_g, slab_work, stick_work, send_buf, recv_buf, plans, taken_scratch,
+                      locals_scratch, count_scratch);
         for (std::size_t kappa = 0; kappa < n_core; ++kappa) {
             if (nlcc_presence_by_species[kappa] == 0) {
                 continue;

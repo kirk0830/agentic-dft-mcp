@@ -67,7 +67,8 @@ void hpsi_potential(const CommunicationDomain& cd, const FftGridRankPartition& p
                     Buffer<std::complex<double>>& slab_work,
                     Buffer<std::complex<double>>& stick_work,
                     Buffer<std::complex<double>>& send_buf, Buffer<std::complex<double>>& recv_buf,
-                    const Buffer<fftw_plan>& plans) {
+                    const Buffer<fftw_plan>& plans, std::span<char> taken_scratch,
+                    std::span<std::size_t> locals_scratch, std::span<std::size_t> count_scratch) {
     const std::size_t npt_loc = part.nplane_local * ngrid_x * ngrid_y;
     const std::size_t ng = map.ngmax;
     assert(covers_bands(coefficients.size(), nband, ng) && "系数须为 (nband, ng) 行主序");
@@ -88,7 +89,8 @@ void hpsi_potential(const CommunicationDomain& cd, const FftGridRankPartition& p
         // 球内系数 → 网格（球外整列由 02 的 fft_g_to_grid 清零），再逆变换成 u_k(r)。
         fft_g_to_grid(cd, part, map, ngrid_x, ngrid_y, ngrid_z, stick_columns, band,
                       std::span<std::complex<double>>(slab_work.data(), slab_work.size()),
-                      slab_work, stick_work, send_buf, recv_buf, plans);
+                      slab_work, stick_work, send_buf, recv_buf, plans, taken_scratch,
+                      locals_scratch, count_scratch);
         // 实空间逐格点乘 V(r)：即 Σ_j V(G_i−G_j)ψ_j 的 FFT 等价式（u_k gauge，无 k 相位）。
         for (std::size_t index = 0; index < npt_loc; ++index) {
             slab_work.data()[index] *= potential_grid[index];
@@ -98,7 +100,7 @@ void hpsi_potential(const CommunicationDomain& cd, const FftGridRankPartition& p
         fft_grid_to_g(cd, part, map, ngrid_x, ngrid_y, ngrid_z, stick_columns,
                       std::span<const std::complex<double>>(slab_work.data(), slab_work.size()),
                       band_potential.subspan(0, ng), slab_work, stick_work, send_buf, recv_buf,
-                      plans);
+                      plans, taken_scratch, locals_scratch, count_scratch);
         for (std::size_t ig = 0; ig < ng; ++ig) {
             result[ib * ng + ig] += band_potential[ig];
         }
@@ -213,7 +215,8 @@ void hpsi(const CommunicationDomain& cd, const FftGridRankPartition& part,
           std::span<std::complex<double>> result, Buffer<std::complex<double>>& slab_work,
           Buffer<std::complex<double>>& stick_work, Buffer<std::complex<double>>& send_buf,
           Buffer<std::complex<double>>& recv_buf, const Buffer<fftw_plan>& plans,
-          std::span<std::complex<double>> band_potential,
+          std::span<char> taken_scratch, std::span<std::size_t> locals_scratch,
+          std::span<std::size_t> count_scratch, std::span<std::complex<double>> band_potential,
           std::span<std::complex<double>> kb_overlap,
           std::span<std::complex<double>> kb_projected) {
     assert(covers_bands(result.size(), nband, map.ngmax) && "输出须为 (nband, ngmax) 行主序");
@@ -229,7 +232,7 @@ void hpsi(const CommunicationDomain& cd, const FftGridRankPartition& part,
     hpsi_kinetic(coefficients, kinetic, nband, result);
     hpsi_potential(cd, part, map, ngrid_x, ngrid_y, ngrid_z, stick_columns, coefficients, nband,
                    potential_grid, result, band_potential, slab_work, stick_work, send_buf,
-                   recv_buf, plans);
+                   recv_buf, plans, taken_scratch, locals_scratch, count_scratch);
     hpsi_kb(cd, coefficients, nband, kb_projectors, kb_rank, kb_coupling_blocks,
             kb_coupling_offsets, volume, result, kb_overlap, kb_projected);
 }

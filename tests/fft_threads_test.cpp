@@ -159,7 +159,10 @@ struct Workspace {
     Workspace(const Layout& layout, const adm::FftGridRankPartition& part)
         : slab_work(part.nplane_local * plane_size(layout)),
           stick_work(part.ns_local * layout.ngrid_z), send_buf(scratch_count(part, layout.ngrid_z)),
-          recv_buf(scratch_count(part, layout.ngrid_z)), plans(adm::FFT_PLAN_COUNT) {
+          recv_buf(scratch_count(part, layout.ngrid_z)),
+          // ADR-0079 D3：布局校验工作区 caller-owned、setup 定尺复用。
+          validate_taken(plane_size(layout), 0), validate_locals(part.ns_local, 0U),
+          validate_counts(part.nrank, 0U), plans(adm::FFT_PLAN_COUNT) {
         adm::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, part.nplane_local,
                             part.ns_local, slab_work, stick_work, plans);
     }
@@ -175,6 +178,9 @@ struct Workspace {
     adm::Buffer<Complex> stick_work;
     adm::Buffer<Complex> send_buf;
     adm::Buffer<Complex> recv_buf;
+    std::vector<char> validate_taken;
+    std::vector<std::size_t> validate_locals;
+    std::vector<std::size_t> validate_counts;
     adm::Buffer<fftw_plan> plans;
 };
 
@@ -183,7 +189,8 @@ void forward(const adm::CommunicationDomain& cd, const adm::FftGridRankPartition
              std::span<const Complex> field_grid, std::span<Complex> field_g, Workspace& work) {
     adm::fft_grid_to_g(cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
                        layout.stick_columns, field_grid, field_g, work.slab_work, work.stick_work,
-                       work.send_buf, work.recv_buf, work.plans);
+                       work.send_buf, work.recv_buf, work.plans, work.validate_taken,
+                       work.validate_locals, work.validate_counts);
 }
 
 void inverse(const adm::CommunicationDomain& cd, const adm::FftGridRankPartition& part,
@@ -191,7 +198,8 @@ void inverse(const adm::CommunicationDomain& cd, const adm::FftGridRankPartition
              std::span<const Complex> field_g, std::span<Complex> field_grid, Workspace& work) {
     adm::fft_g_to_grid(cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
                        layout.stick_columns, field_g, field_grid, work.slab_work, work.stick_work,
-                       work.send_buf, work.recv_buf, work.plans);
+                       work.send_buf, work.recv_buf, work.plans, work.validate_taken,
+                       work.validate_locals, work.validate_counts);
 }
 
 // 确定性伪随机（测试只需可复现）。

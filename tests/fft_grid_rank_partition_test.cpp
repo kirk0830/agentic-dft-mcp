@@ -13,12 +13,18 @@ std::size_t total(const std::vector<std::size_t>& values) {
     return std::accumulate(values.begin(), values.end(), std::size_t{0});
 }
 
+// ADR-0079 D3：校验函数收 caller-owned 工作区；测试侧临时分配（生产热路径传 slot 槽）。
+bool partition_valid(const adm::FftGridRankPartition& part) {
+    std::vector<std::size_t> ns_counted(part.nrank, 0U);
+    return adm::is_fft_partition_valid(part, ns_counted);
+}
+
 TEST(FftGridRankPartitionTest, SplitsZSlabsContiguously) {
     // nz=5、nrank=2 → 前 1 个 rank 多一层（wave-0/01 §5.1 slab 规则）。
     const std::vector<std::size_t> stick_len = {5, 3, 3, 1, 1};
     const adm::FftGridRankPartition part = adm::build_fft_partition_balanced(stick_len, 5, 2, 0);
 
-    ASSERT_TRUE(adm::is_fft_partition_valid(part));
+    ASSERT_TRUE(partition_valid(part));
     EXPECT_EQ(part.nplane_per_rank[0], 3U);
     EXPECT_EQ(part.nplane_per_rank[1], 2U);
     EXPECT_EQ(part.plane_start[0], 0U);
@@ -30,7 +36,7 @@ TEST(FftGridRankPartitionTest, BalancedBuilderFillsCountsAndLoad) {
     const std::vector<std::size_t> stick_len = {5, 3, 3, 1, 1};
     const adm::FftGridRankPartition part = adm::build_fft_partition_balanced(stick_len, 4, 2, 0);
 
-    ASSERT_TRUE(adm::is_fft_partition_valid(part));
+    ASSERT_TRUE(partition_valid(part));
     EXPECT_EQ(part.ns_total, stick_len.size());
     EXPECT_EQ(total(part.ns_per_rank), part.ns_total);
     EXPECT_EQ(total(part.ng_per_rank), total(stick_len));
@@ -53,7 +59,7 @@ TEST(FftGridRankPartitionTest, ContiguousBuilderSplitsStickRangesInOrder) {
     const std::vector<std::size_t> stick_len = {5, 3, 3, 1, 1};
     const adm::FftGridRankPartition part = adm::build_fft_partition_contiguous(stick_len, 4, 2, 0);
 
-    ASSERT_TRUE(adm::is_fft_partition_valid(part));
+    ASSERT_TRUE(partition_valid(part));
     EXPECT_EQ(part.ns_per_rank[0], 3U); // 只均衡 stick 数：5/2 → 3 + 2
     EXPECT_EQ(part.ns_per_rank[1], 2U);
     const std::vector<std::int32_t> expected = {0, 0, 0, 1, 1};
@@ -67,7 +73,7 @@ TEST(FftGridRankPartitionTest, AlltoallvCountsMatchTransposeFormula) {
     for (std::size_t irank = 0; irank < nrank; ++irank) {
         const adm::FftGridRankPartition part =
             adm::build_fft_partition_balanced(stick_len, ngrid_z, nrank, irank);
-        ASSERT_TRUE(adm::is_fft_partition_valid(part)) << "irank=" << irank;
+        ASSERT_TRUE(partition_valid(part)) << "irank=" << irank;
 
         // 我发 ns_local × 对方 z 层数；我收对方 stick 数 × 我的 z 层数。
         EXPECT_EQ(total(part.send_count), part.ns_local * ngrid_z);
@@ -85,7 +91,7 @@ TEST(FftGridRankPartitionTest, SingleRankIsPureSerial) {
     const std::vector<std::size_t> stick_len = {3, 2, 2};
     const adm::FftGridRankPartition part = adm::build_fft_partition_balanced(stick_len, 5, 1, 0);
 
-    ASSERT_TRUE(adm::is_fft_partition_valid(part));
+    ASSERT_TRUE(partition_valid(part));
     EXPECT_EQ(part.nplane_local, 5U);
     EXPECT_EQ(part.ns_local, 3U);
     EXPECT_EQ(part.ng_local, 7U);
@@ -98,7 +104,7 @@ TEST(FftGridRankPartitionTest, HandlesEmptyStickSet) {
     const std::vector<std::size_t> stick_len;
     const adm::FftGridRankPartition part = adm::build_fft_partition_balanced(stick_len, 4, 2, 1);
 
-    EXPECT_TRUE(adm::is_fft_partition_valid(part));
+    EXPECT_TRUE(partition_valid(part));
     EXPECT_EQ(part.ns_total, 0U);
     EXPECT_EQ(part.nrank, 2U);
     EXPECT_EQ(part.irank, 1U);
@@ -110,7 +116,7 @@ TEST(FftGridRankPartitionTest, HandlesEmptyStickSet) {
 TEST(FftGridRankPartitionTest, InheritBuilderKeepsSmoothOwners) {
     const std::vector<std::size_t> smooth_len = {5, 3, 3, 1, 1};
     const adm::FftGridRankPartition smooth = adm::build_fft_partition_balanced(smooth_len, 4, 2, 0);
-    ASSERT_TRUE(adm::is_fft_partition_valid(smooth));
+    ASSERT_TRUE(partition_valid(smooth));
 
     // 密集网格更多 stick：前 5 根继承光滑网格对应 stick，后 2 根是新增（-1）。
     const std::vector<std::size_t> dense_len = {9, 5, 5, 3, 3, 2, 1};
@@ -118,7 +124,7 @@ TEST(FftGridRankPartitionTest, InheritBuilderKeepsSmoothOwners) {
     const adm::FftGridRankPartition dense =
         adm::build_fft_partition_inherit(dense_len, parent, smooth, 4, 2, 0);
 
-    ASSERT_TRUE(adm::is_fft_partition_valid(dense));
+    ASSERT_TRUE(partition_valid(dense));
     EXPECT_EQ(dense.ns_total, dense_len.size());
     for (std::size_t istick = 0; istick < parent.size(); ++istick) {
         if (parent[istick] >= 0) {
@@ -134,32 +140,94 @@ TEST(FftGridRankPartitionTest, InheritBuilderKeepsSmoothOwners) {
 TEST(FftGridRankPartitionTest, DetectsInconsistentPartition) {
     const std::vector<std::size_t> stick_len = {5, 3, 3, 1, 1};
     const adm::FftGridRankPartition intact = adm::build_fft_partition_balanced(stick_len, 4, 2, 0);
-    ASSERT_TRUE(adm::is_fft_partition_valid(intact));
+    ASSERT_TRUE(partition_valid(intact));
 
     { // 本地标量与 per-rank 表矛盾
         adm::FftGridRankPartition bad = intact;
         bad.ns_local += 1;
-        EXPECT_FALSE(adm::is_fft_partition_valid(bad));
+        EXPECT_FALSE(partition_valid(bad));
     }
     { // owner 越界
         adm::FftGridRankPartition bad = intact;
         bad.stick_owner[0] = 7;
-        EXPECT_FALSE(adm::is_fft_partition_valid(bad));
+        EXPECT_FALSE(partition_valid(bad));
     }
     { // 前缀和被破坏
         adm::FftGridRankPartition bad = intact;
         bad.send_start[1] += 1;
-        EXPECT_FALSE(adm::is_fft_partition_valid(bad));
+        EXPECT_FALSE(partition_valid(bad));
     }
     { // 表宽不符
         adm::FftGridRankPartition bad = intact;
         bad.recv_count.pop_back();
-        EXPECT_FALSE(adm::is_fft_partition_valid(bad));
+        EXPECT_FALSE(partition_valid(bad));
     }
     { // irank 视角越界
         adm::FftGridRankPartition bad = intact;
         bad.irank = 5;
-        EXPECT_FALSE(adm::is_fft_partition_valid(bad));
+        EXPECT_FALSE(partition_valid(bad));
+    }
+}
+
+// ADR-0079 D1 派生表不变量：int 镜像 == size_t 真相源；per-stick cursor 序号 == owner
+// 升序表内下标。
+TEST(FftGridRankPartitionTest, DerivedIntMirrorAndCursorMatchSourceTables) {
+    const std::vector<std::size_t> stick_len = {5, 3, 3, 1, 1, 4};
+    const adm::FftGridRankPartition part = adm::build_fft_partition_balanced(stick_len, 5, 2, 0);
+    ASSERT_TRUE(partition_valid(part));
+
+    // int 镜像逐项等于 size_t 表（单一真相源）。
+    ASSERT_EQ(part.send_count_int.size(), part.nrank);
+    ASSERT_EQ(part.send_start_int.size(), part.nrank);
+    ASSERT_EQ(part.recv_count_int.size(), part.nrank);
+    ASSERT_EQ(part.recv_start_int.size(), part.nrank);
+    for (std::size_t jrank = 0; jrank < part.nrank; ++jrank) {
+        EXPECT_EQ(static_cast<std::size_t>(part.send_count_int[jrank]), part.send_count[jrank]);
+        EXPECT_EQ(static_cast<std::size_t>(part.send_start_int[jrank]), part.send_start[jrank]);
+        EXPECT_EQ(static_cast<std::size_t>(part.recv_count_int[jrank]), part.recv_count[jrank]);
+        EXPECT_EQ(static_cast<std::size_t>(part.recv_start_int[jrank]), part.recv_start[jrank]);
+    }
+
+    // cursor 序号：每根 stick 在其 owner 的升序 stick 表内下标（升序一遍重算对照）。
+    ASSERT_EQ(part.stick_cursor.size(), part.ns_total);
+    std::vector<std::size_t> owner_cursor(part.nrank, 0U);
+    for (std::size_t istick = 0; istick < part.ns_total; ++istick) {
+        const auto owner = static_cast<std::size_t>(part.stick_owner[istick]);
+        EXPECT_EQ(static_cast<std::size_t>(part.stick_cursor[istick]), owner_cursor[owner])
+            << "istick=" << istick << " owner=" << owner;
+        owner_cursor[owner] += 1;
+    }
+    EXPECT_EQ(owner_cursor, part.ns_per_rank);
+}
+
+TEST(FftGridRankPartitionTest, RejectsCorruptedDerivedTables) {
+    const std::vector<std::size_t> stick_len = {5, 3, 3, 1, 1};
+    const adm::FftGridRankPartition intact = adm::build_fft_partition_balanced(stick_len, 4, 2, 0);
+    ASSERT_TRUE(partition_valid(intact));
+
+    { // int 镜像与 size_t 表不一致
+        adm::FftGridRankPartition bad = intact;
+        bad.send_count_int[0] += 1;
+        EXPECT_FALSE(partition_valid(bad));
+    }
+    { // int 镜像表宽不符
+        adm::FftGridRankPartition bad = intact;
+        bad.recv_start_int.pop_back();
+        EXPECT_FALSE(partition_valid(bad));
+    }
+    { // cursor 值域越界
+        adm::FftGridRankPartition bad = intact;
+        bad.stick_cursor[0] = static_cast<std::int32_t>(bad.ns_total);
+        EXPECT_FALSE(partition_valid(bad));
+    }
+    { // cursor 表宽不符
+        adm::FftGridRankPartition bad = intact;
+        bad.stick_cursor.pop_back();
+        EXPECT_FALSE(partition_valid(bad));
+    }
+    { // caller-owned 工作区不足（短于 nrank）⇒ false（ADR-0079 D3）
+        std::vector<std::size_t> short_counts(intact.nrank - std::size_t{1}, std::size_t{0});
+        EXPECT_FALSE(adm::is_fft_partition_valid(intact, short_counts));
     }
 }
 

@@ -378,7 +378,10 @@ struct Workspace {
     Workspace(const Layout& layout, const adm::FftGridRankPartition& part)
         : slab_work(part.nplane_local * plane_size(layout)),
           stick_work(part.ns_local * layout.ngrid_z), send_buf(scratch_count(part, layout.ngrid_z)),
-          recv_buf(scratch_count(part, layout.ngrid_z)), plans(adm::FFT_PLAN_COUNT) {
+          recv_buf(scratch_count(part, layout.ngrid_z)),
+          // ADR-0079 D3：校验工作区 caller-owned、setup 定尺复用（测试侧本地持有）。
+          validate_taken(plane_size(layout), 0), validate_locals(part.ns_local, 0U),
+          validate_counts(part.nrank, 0U), plans(adm::FFT_PLAN_COUNT) {
         adm::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, part.nplane_local,
                             part.ns_local, slab_work, stick_work, plans);
     }
@@ -394,6 +397,9 @@ struct Workspace {
     adm::Buffer<Complex> stick_work;
     adm::Buffer<Complex> send_buf;
     adm::Buffer<Complex> recv_buf;
+    std::vector<char> validate_taken;
+    std::vector<std::size_t> validate_locals;
+    std::vector<std::size_t> validate_counts;
     adm::Buffer<fftw_plan> plans;
 };
 
@@ -459,6 +465,12 @@ std::span<Complex> buffer_span(adm::Buffer<Complex>& buffer) {
     return {buffer.data(), buffer.size()};
 }
 
+//: ADR-0079 D3：C++ 校验函数收 caller-owned owner 计数工作区（测试侧临时分配）。
+bool partition_valid(const adm::FftGridRankPartition& part) {
+    std::vector<std::size_t> ns_counted(part.nrank, 0U);
+    return adm::is_fft_partition_valid(part, ns_counted);
+}
+
 // --- 三个 helper 与薄 sum 驱动的薄包装（scratch 由调用方给；nband 显式传入以便测退化路径）-----
 void call_kinetic(std::span<const Complex> coefficients, std::span<const double> kinetic,
                   std::size_t nband, std::span<Complex> result) {
@@ -468,12 +480,13 @@ void call_kinetic(std::span<const Complex> coefficients, std::span<const double>
 void call_potential(const adm::CommunicationDomain& cd, Case& test_case,
                     std::span<const Complex> coefficients, std::span<const Complex> potential_grid,
                     std::size_t nband, std::span<Complex> result) {
-    adm::hpsi_potential(cd, test_case.part, test_case.map, test_case.layout.ngrid_x,
-                        test_case.layout.ngrid_y, test_case.layout.ngrid_z,
-                        stick_span(test_case.layout), coefficients, nband, potential_grid, result,
-                        mutable_span(test_case.band_potential), test_case.work->slab_work,
-                        test_case.work->stick_work, test_case.work->send_buf,
-                        test_case.work->recv_buf, test_case.work->plans);
+    adm::hpsi_potential(
+        cd, test_case.part, test_case.map, test_case.layout.ngrid_x, test_case.layout.ngrid_y,
+        test_case.layout.ngrid_z, stick_span(test_case.layout), coefficients, nband, potential_grid,
+        result, mutable_span(test_case.band_potential), test_case.work->slab_work,
+        test_case.work->stick_work, test_case.work->send_buf, test_case.work->recv_buf,
+        test_case.work->plans, test_case.work->validate_taken, test_case.work->validate_locals,
+        test_case.work->validate_counts);
 }
 
 //: 测试侧全矩阵耦合 → kernel 所需的单块视图 + 块偏移（25f-4：kernel 消费逐物种块）。
@@ -534,8 +547,9 @@ void call_hpsi(const adm::CommunicationDomain& cd, Case& test_case,
               potential_grid, projectors, test_case.entry->kb_rank, blocks, offsets,
               test_case.golden.volume, result, test_case.work->slab_work,
               test_case.work->stick_work, test_case.work->send_buf, test_case.work->recv_buf,
-              test_case.work->plans, mutable_span(test_case.band_potential), kb_overlap,
-              kb_projected);
+              test_case.work->plans, test_case.work->validate_taken,
+              test_case.work->validate_locals, test_case.work->validate_counts,
+              mutable_span(test_case.band_potential), kb_overlap, kb_projected);
 }
 
 //: 无 KB 的 Hψ（kb_rank == 0）：用于解析钉与退化路径，不依赖 golden 的投影子。
@@ -549,8 +563,9 @@ void call_hpsi_without_kb(const adm::CommunicationDomain& cd, Case& test_case,
               std::span<const std::span<const double>>{}, std::span<const std::size_t>{},
               test_case.golden.volume, result, test_case.work->slab_work,
               test_case.work->stick_work, test_case.work->send_buf, test_case.work->recv_buf,
-              test_case.work->plans, mutable_span(test_case.band_potential), std::span<Complex>{},
-              std::span<Complex>{});
+              test_case.work->plans, test_case.work->validate_taken,
+              test_case.work->validate_locals, test_case.work->validate_counts,
+              mutable_span(test_case.band_potential), std::span<Complex>{}, std::span<Complex>{});
 }
 
 //: 混合判据 |actual − expect| ≤ relative_tolerance·|expect| + absolute_tolerance，
@@ -1127,9 +1142,9 @@ TEST(HpsiTest, NoHotPathAllocationNorDenseMaterialization) {
                 mutable_span(kb_overlap), mutable_span(kb_projected));
         EXPECT_EQ(probe.count(), 0U) << "hpsi_kb 不应分配内存";
     }
-    // 势项走 wave-3/02 的分布 FFT：其**调试断言**里用小块 std::vector（taken/locals/cursor，
-    // 量级 npt_plane + ns_local + nrank 字节，与 ng² 无关，见 wave-3/01–03 的已知小项），故这里
-    // 不断言"零次"，而是钉住「任何单次分配都小于一张 ng×ng 复数矩阵」= 没有物化 ng×ng。
+    // 势项走 wave-3/02 的分布 FFT：ADR-0079（T005 int 镜像 + per-stick cursor 表 + 校验腿
+    // caller-owned 工作区）落地后，逐带热路径（含调试校验）**零项目侧分配** ⇒ 直接钉零次；
+    // 同时保留「最大单次分配 < 一张 ng×ng 复数矩阵」的物化检查（ADR-0023）。
     std::size_t allocations = 0;
     std::size_t bytes = 0;
     std::size_t largest = 0;
@@ -1144,10 +1159,11 @@ TEST(HpsiTest, NoHotPathAllocationNorDenseMaterialization) {
         largest = probe.largest();
     }
     const std::size_t dense_bytes = entry.ng * entry.ng * sizeof(Complex);
+    EXPECT_EQ(allocations, 0U) << "Hψ 热路径分配了 " << allocations << " 次（" << bytes
+                               << " 字节）⇒ ADR-0079 D4 全零门破";
     EXPECT_LT(largest, dense_bytes)
         << "出现了 " << largest << " 字节的单次分配（一张本地 ng×ng 复数矩阵是 " << dense_bytes
         << " 字节）⇒ 疑似物化稠密 H（ADR-0023）";
-    // 总字节同样远小于 ng×ng 矩阵的数量级（除调试断言的小向量外不得有大数组）。
     EXPECT_LT(bytes, 8 * dense_bytes + 4096)
         << "整轮 Hψ 分配了 " << bytes << " 字节（" << allocations << " 次），远超 ng×ng 矩阵量级 "
         << dense_bytes;
@@ -1175,8 +1191,10 @@ TEST(HpsiTest, EmptyInputsAreSafe) {
                       std::span<const std::span<const double>>{}, std::span<const std::size_t>{},
                       test_case.golden.volume, std::span<Complex>{}, test_case.work->slab_work,
                       test_case.work->stick_work, test_case.work->send_buf,
-                      test_case.work->recv_buf, test_case.work->plans, std::span<Complex>{},
-                      std::span<Complex>{}, std::span<Complex>{});
+                      test_case.work->recv_buf, test_case.work->plans,
+                      test_case.work->validate_taken, test_case.work->validate_locals,
+                      test_case.work->validate_counts, std::span<Complex>{}, std::span<Complex>{},
+                      std::span<Complex>{});
             allocations = probe.count();
         }
         EXPECT_EQ(allocations, 0U) << "nband == 0 时不应分配内存";
@@ -1308,7 +1326,7 @@ TEST(HpsiTest, GoldenPartitionMatchesKernelBuilders) {
         if (!load_case(name, cd, test_case)) {
             continue;
         }
-        EXPECT_TRUE(adm::is_fft_partition_valid(test_case.part)) << name;
+        EXPECT_TRUE(partition_valid(test_case.part)) << name;
         EXPECT_EQ(test_case.part.stick_owner, test_case.golden.owner)
             << name << " 棒归属与 Python 参考不一致";
         EXPECT_EQ(test_case.part.nplane_per_rank, test_case.golden.nplane)

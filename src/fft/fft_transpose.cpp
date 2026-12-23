@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cassert>
-#include <vector>
 
 #include "adm/parallel/comm_ops.h"
 
@@ -36,8 +35,10 @@ bool transpose_is_empty(const FftGridRankPartition& part, std::size_t ngrid_z) n
 bool is_transpose_layout_valid(const PlanewaveParallelMapping& map,
                                const FftGridRankPartition& part, std::size_t ngrid_x,
                                std::size_t ngrid_y, std::size_t ngrid_z,
-                               std::span<const std::int32_t> stick_columns) {
-    if (!is_fft_partition_valid(part) || !is_mapping_valid(map)) {
+                               std::span<const std::int32_t> stick_columns,
+                               std::span<char> taken_scratch, std::span<std::size_t> locals_scratch,
+                               std::span<std::size_t> count_scratch) {
+    if (!is_fft_partition_valid(part, count_scratch) || !is_mapping_valid(map)) {
         return false;
     }
     if (ngrid_x == 0 || ngrid_y == 0 || ngrid_z == 0) {
@@ -50,7 +51,10 @@ bool is_transpose_layout_valid(const PlanewaveParallelMapping& map,
     // 每根球内 stick 占一个网格列，列互不相同（球外列不在表内），且表序就是规范棒序
     // （全局棒号 ix*ngrid_y+iy 严格升序）——划分的 owner[] 按同一序号索引，表序错即整体错位。
     const std::size_t npt_plane = ngrid_x * ngrid_y;
-    std::vector<char> taken(npt_plane, 0);
+    if (taken_scratch.size() < npt_plane) {
+        return false; // caller-owned 校验工作区不足（ADR-0079 D3）
+    }
+    std::fill_n(taken_scratch.data(), npt_plane, char{0});
     std::size_t previous_index = 0;
     for (std::size_t istick = 0; istick < part.ns_total; ++istick) {
         const std::int32_t* pair = stick_columns.data() + istick * STICK_COLUMN_STRIDE;
@@ -68,21 +72,30 @@ bool is_transpose_layout_valid(const PlanewaveParallelMapping& map,
         }
         previous_index = global_index;
         const std::size_t offset = column_offset(stick_columns, istick, ngrid_x);
-        if (taken[offset] != 0) {
+        if (taken_scratch.data()[offset] != 0) {
             return false;
         }
-        taken[offset] = 1;
+        taken_scratch.data()[offset] = 1;
     }
 
     // 本 rank 的棒（全局序号升序）：g_index_fft 的本地棒序就是它在这张表里的下标。
-    std::vector<std::size_t> locals;
-    locals.reserve(part.ns_local);
-    for (std::size_t istick = 0; istick < part.ns_total; ++istick) {
-        if (part.stick_owner[istick] == static_cast<std::int32_t>(part.irank)) {
-            locals.push_back(istick);
-        }
+    if (locals_scratch.size() < part.ns_local) {
+        return false; // caller-owned 校验工作区不足（ADR-0079 D3）
     }
-    if (locals.size() != part.ns_local) {
+    std::size_t local_count = 0;
+    for (std::size_t istick = 0; istick < part.ns_total; ++istick) {
+        if (part.stick_owner[istick] != static_cast<std::int32_t>(part.irank)) {
+            continue;
+        }
+        // T005 的 per-stick cursor 序号与本 rank 本地棒序同源（ADR-0079 D1）：第 local_count
+        // 根本 rank 棒的 cursor 必须等于 local_count —— 这是 cursor 表升序不变量的热路径钉死。
+        if (part.stick_cursor[istick] != static_cast<std::int32_t>(local_count)) {
+            return false;
+        }
+        locals_scratch[local_count] = istick;
+        local_count += 1;
+    }
+    if (local_count != part.ns_local) {
         return false;
     }
 
@@ -98,11 +111,12 @@ bool is_transpose_layout_valid(const PlanewaveParallelMapping& map,
             }
             const auto local_row = static_cast<std::size_t>(fft_index) / ngrid_z;
             const auto iplane = static_cast<std::size_t>(fft_index) % ngrid_z;
-            if (local_row >= locals.size()) {
+            if (local_row >= local_count) {
                 return false;
             }
             const std::size_t expect =
-                column_offset(stick_columns, locals[local_row], ngrid_x) + iplane * npt_plane;
+                column_offset(stick_columns, locals_scratch[local_row], ngrid_x) +
+                iplane * npt_plane;
             if (static_cast<std::size_t>(grid_index) != expect) {
                 return false;
             }
@@ -118,10 +132,13 @@ void transpose_slab_to_stick(const CommunicationDomain& cd, const FftGridRankPar
                              std::span<const std::complex<double>> slab,
                              std::span<std::complex<double>> stick,
                              Buffer<std::complex<double>>& send_buf,
-                             Buffer<std::complex<double>>& recv_buf) {
+                             Buffer<std::complex<double>>& recv_buf, std::span<char> taken_scratch,
+                             std::span<std::size_t> locals_scratch,
+                             std::span<std::size_t> count_scratch) {
     assert(cd.size() == static_cast<int>(part.nrank) && "通讯域大小必须等于划分的 rank 数");
     assert(cd.rank() == static_cast<int>(part.irank) && "实例视角必须是通讯域里的本 rank");
-    assert(is_transpose_layout_valid(map, part, ngrid_x, ngrid_y, ngrid_z, stick_columns));
+    assert(is_transpose_layout_valid(map, part, ngrid_x, ngrid_y, ngrid_z, stick_columns,
+                                     taken_scratch, locals_scratch, count_scratch));
 
     const std::size_t nrank = part.nrank;
     const std::size_t npt_plane = ngrid_x * ngrid_y;
@@ -140,27 +157,27 @@ void transpose_slab_to_stick(const CommunicationDomain& cd, const FftGridRankPar
         return;
     }
 
-    // 发送块序：对方棒升序 × 我的平面升序。全局棒升序一遍填完，每 rank 一个游标
-    // （游标是 nrank 个 size_t，与 comm_ops 内部 to_int 同类的小额分配）。
-    std::vector<std::size_t> cursor(nrank, 0);
+    // 发送块序：对方棒升序 × 我的平面升序。全局棒升序一遍填完，序号直接读 T005 的 per-stick
+    // cursor 表（ADR-0079 D1：热路径零逐调用游标临时态，两方向共用同一份表）。
     for (std::size_t istick = 0; istick < part.ns_total; ++istick) {
         const auto owner = static_cast<std::size_t>(part.stick_owner[istick]);
         if (part.recv_count[owner] == 0) {
             continue;
         }
+        const std::size_t serial = static_cast<std::size_t>(part.stick_cursor[istick]);
         std::complex<double>* dst =
-            send_buf.data() + part.recv_start[owner] + cursor[owner] * nplane_local;
+            send_buf.data() + part.recv_start[owner] + serial * nplane_local;
         const std::complex<double>* src =
             slab.data() + column_offset(stick_columns, istick, ngrid_x);
         for (std::size_t kplane = 0; kplane < nplane_local; ++kplane) {
             dst[kplane] = src[kplane * npt_plane];
         }
-        cursor[owner] += 1;
     }
 
-    // 集合操作：计数全 0 的 rank 也必须进（wave-2/22 抓修的死锁坑）。
-    alltoallv(cd, send_buf.data(), part.recv_count.data(), part.recv_start.data(), recv_buf.data(),
-              part.send_count.data(), part.send_start.data());
+    // 集合操作：计数全 0 的 rank 也必须进（wave-2/22 抓修的死锁坑）。计数/位移直传 T005 的
+    // int 镜像（ADR-0079 D2：alltoallv 收 int，热路径零 size_t→int 转换）。
+    alltoallv(cd, send_buf.data(), part.recv_count_int.data(), part.recv_start_int.data(),
+              recv_buf.data(), part.send_count_int.data(), part.send_start_int.data());
 
     // 接收块序：我的棒升序 × 对方平面升序 → 直接落到 stick[local_row*nz + 全局平面下标]。
     // 各 rank 的平面区间并起来正好覆盖完整 z 方向，故 stick 全量被写满，无需预清零。
@@ -190,10 +207,13 @@ void transpose_stick_to_slab(const CommunicationDomain& cd, const FftGridRankPar
                              std::span<const std::complex<double>> stick,
                              std::span<std::complex<double>> slab,
                              Buffer<std::complex<double>>& send_buf,
-                             Buffer<std::complex<double>>& recv_buf) {
+                             Buffer<std::complex<double>>& recv_buf, std::span<char> taken_scratch,
+                             std::span<std::size_t> locals_scratch,
+                             std::span<std::size_t> count_scratch) {
     assert(cd.size() == static_cast<int>(part.nrank) && "通讯域大小必须等于划分的 rank 数");
     assert(cd.rank() == static_cast<int>(part.irank) && "实例视角必须是通讯域里的本 rank");
-    assert(is_transpose_layout_valid(map, part, ngrid_x, ngrid_y, ngrid_z, stick_columns));
+    assert(is_transpose_layout_valid(map, part, ngrid_x, ngrid_y, ngrid_z, stick_columns,
+                                     taken_scratch, locals_scratch, count_scratch));
 
     const std::size_t nrank = part.nrank;
     const std::size_t npt_plane = ngrid_x * ngrid_y;
@@ -232,23 +252,23 @@ void transpose_stick_to_slab(const CommunicationDomain& cd, const FftGridRankPar
     }
     assert(local_row == part.ns_local && "本地棒数须与划分一致");
 
-    alltoallv(cd, send_buf.data(), part.send_count.data(), part.send_start.data(), recv_buf.data(),
-              part.recv_count.data(), part.recv_start.data());
+    alltoallv(cd, send_buf.data(), part.send_count_int.data(), part.send_start_int.data(),
+              recv_buf.data(), part.recv_count_int.data(), part.recv_start_int.data());
 
     // 接收块序：发送方棒升序 × 我的平面升序 → 全局棒升序一遍写回各自的 slab 列。
-    std::vector<std::size_t> cursor(nrank, 0);
+    // 序号直接读 T005 的 per-stick cursor 表（ADR-0079 D1：零逐调用游标临时态）。
     for (std::size_t istick = 0; istick < part.ns_total; ++istick) {
         const auto owner = static_cast<std::size_t>(part.stick_owner[istick]);
         if (part.recv_count[owner] == 0) {
             continue;
         }
+        const std::size_t serial = static_cast<std::size_t>(part.stick_cursor[istick]);
         const std::complex<double>* src =
-            recv_buf.data() + part.recv_start[owner] + cursor[owner] * nplane_local;
+            recv_buf.data() + part.recv_start[owner] + serial * nplane_local;
         std::complex<double>* dst = slab.data() + column_offset(stick_columns, istick, ngrid_x);
         for (std::size_t kplane = 0; kplane < nplane_local; ++kplane) {
             dst[kplane * npt_plane] = src[kplane];
         }
-        cursor[owner] += 1;
     }
 }
 

@@ -100,6 +100,12 @@ struct FreeChain {
     adm::Buffer<Complex> rho_g;
     adm::Buffer<fftw_plan> plans_wave;
     adm::Buffer<fftw_plan> plans_density;
+    //: ADR-0079 D3：FFT 布局校验工作区（caller-owned；wave/density 两划分槽各一组）。
+    std::vector<char> validate_taken;
+    std::vector<std::size_t> validate_locals_wave;
+    std::vector<std::size_t> validate_counts_wave;
+    std::vector<std::size_t> validate_locals_density;
+    std::vector<std::size_t> validate_counts_density;
 
     FreeChain() = default;
     ~FreeChain() {
@@ -197,8 +203,13 @@ void build_free_chain(const Geometry& geometry, int nthreads, FreeChain& chain) 
     const std::vector<std::size_t> full_lengths(nstick, ngrid[2]);
     chain.density = adm::build_fft_partition_inherit(full_lengths, parent_stick, chain.wave,
                                                      ngrid[2], nrank, irank);
-    ASSERT_TRUE(adm::is_fft_partition_valid(chain.wave));
-    ASSERT_TRUE(adm::is_fft_partition_valid(chain.density));
+    chain.validate_locals_wave.assign(chain.wave.ns_local, 0U);
+    chain.validate_counts_wave.assign(chain.wave.nrank, 0U);
+    chain.validate_locals_density.assign(chain.density.ns_local, 0U);
+    chain.validate_counts_density.assign(chain.density.nrank, 0U);
+    chain.validate_taken.assign(chain.ngrid_x * chain.ngrid_y, 0);
+    ASSERT_TRUE(adm::is_fft_partition_valid(chain.wave, chain.validate_counts_wave));
+    ASSERT_TRUE(adm::is_fft_partition_valid(chain.density, chain.validate_counts_density));
 
     fill_full_columns(chain.density_columns, ngrid[0], ngrid[1]);
 
@@ -381,22 +392,28 @@ void expect_density_roundtrip(adm::CpuCalculationContext& scope, FreeChain& chai
                        scope.ngrid_x(), scope.ngrid_y(), scope.ngrid_z(),
                        scope.stick_columns_density(), field, scope_g, scope.slab_work(),
                        scope.stick_work_density(), scope.send_buf(), scope.recv_buf(),
-                       scope.plans_density());
+                       scope.plans_density(), scope.validate_taken_density(),
+                       scope.validate_locals_density(), scope.validate_counts_density());
     std::span<Complex> scope_back = scope.potential_grid();
     adm::fft_g_to_grid(scope.comm(), scope.partition_density(), scope.map_density(),
                        scope.ngrid_x(), scope.ngrid_y(), scope.ngrid_z(),
                        scope.stick_columns_density(), std::span<const Complex>(scope_g), scope_back,
                        scope.slab_work(), scope.stick_work_density(), scope.send_buf(),
-                       scope.recv_buf(), scope.plans_density());
+                       scope.recv_buf(), scope.plans_density(), scope.validate_taken_density(),
+                       scope.validate_locals_density(), scope.validate_counts_density());
 
     std::vector<Complex> chain_g(chain.rho_g.size(), Complex(0.0, 0.0));
     adm::fft_grid_to_g(chain.cd, chain.density, chain.density_map, chain.ngrid_x, chain.ngrid_y,
                        chain.ngrid_z, chain.density_columns, field, chain_g, chain.slab,
-                       chain.stick_density, chain.send, chain.recv, chain.plans_density);
+                       chain.stick_density, chain.send, chain.recv, chain.plans_density,
+                       chain.validate_taken, chain.validate_locals_density,
+                       chain.validate_counts_density);
     std::vector<Complex> chain_back(slab_count, Complex(0.0, 0.0));
     adm::fft_g_to_grid(chain.cd, chain.density, chain.density_map, chain.ngrid_x, chain.ngrid_y,
                        chain.ngrid_z, chain.density_columns, chain_g, chain_back, chain.slab,
-                       chain.stick_density, chain.send, chain.recv, chain.plans_density);
+                       chain.stick_density, chain.send, chain.recv, chain.plans_density,
+                       chain.validate_taken, chain.validate_locals_density,
+                       chain.validate_counts_density);
 
     expect_field_near(scope_g, chain_g, GOLDEN_TOL, "density forward vs free chain");
     expect_field_near(scope_back, chain_back, GOLDEN_TOL, "density backward vs free chain");
@@ -420,21 +437,27 @@ void expect_wave_roundtrip(adm::CpuCalculationContext& scope, FreeChain& chain, 
         adm::fft_g_to_grid(scope.comm(), scope.partition_wave(), map, scope.ngrid_x(),
                            scope.ngrid_y(), scope.ngrid_z(), scope.stick_columns_wave(), coeff,
                            scope_grid, scope.slab_work(), scope.stick_work_wave(), scope.send_buf(),
-                           scope.recv_buf(), scope.plans_wave());
+                           scope.recv_buf(), scope.plans_wave(), scope.validate_taken_wave(),
+                           scope.validate_locals_wave(), scope.validate_counts_wave());
         std::vector<Complex> scope_back(ng, Complex(0.0, 0.0));
         adm::fft_grid_to_g(scope.comm(), scope.partition_wave(), map, scope.ngrid_x(),
                            scope.ngrid_y(), scope.ngrid_z(), scope.stick_columns_wave(), scope_grid,
                            scope_back, scope.slab_work(), scope.stick_work_wave(), scope.send_buf(),
-                           scope.recv_buf(), scope.plans_wave());
+                           scope.recv_buf(), scope.plans_wave(), scope.validate_taken_wave(),
+                           scope.validate_locals_wave(), scope.validate_counts_wave());
 
         std::vector<Complex> chain_grid(slab_count, Complex(0.0, 0.0));
         adm::fft_g_to_grid(chain.cd, chain.wave, chain.maps[ik], chain.ngrid_x, chain.ngrid_y,
                            chain.ngrid_z, chain.wave_columns, coeff, chain_grid, chain.slab,
-                           chain.stick_wave, chain.send, chain.recv, chain.plans_wave);
+                           chain.stick_wave, chain.send, chain.recv, chain.plans_wave,
+                           chain.validate_taken, chain.validate_locals_wave,
+                           chain.validate_counts_wave);
         std::vector<Complex> chain_back(ng, Complex(0.0, 0.0));
         adm::fft_grid_to_g(chain.cd, chain.wave, chain.maps[ik], chain.ngrid_x, chain.ngrid_y,
                            chain.ngrid_z, chain.wave_columns, chain_grid, chain_back, chain.slab,
-                           chain.stick_wave, chain.send, chain.recv, chain.plans_wave);
+                           chain.stick_wave, chain.send, chain.recv, chain.plans_wave,
+                           chain.validate_taken, chain.validate_locals_wave,
+                           chain.validate_counts_wave);
 
         expect_field_near(scope_grid, chain_grid, GOLDEN_TOL, label + " grid");
         expect_field_near(scope_back, chain_back, GOLDEN_TOL, label + " back vs chain");
@@ -539,14 +562,21 @@ TEST(CpuCalculationContext, RaiiZeroHotPathAlloc) {
                            scope.ngrid_x(), scope.ngrid_y(), scope.ngrid_z(),
                            scope.stick_columns_density(), field, scope_g, scope.slab_work(),
                            scope.stick_work_density(), scope.send_buf(), scope.recv_buf(),
-                           scope.plans_density());
+                           scope.plans_density(), scope.validate_taken_density(),
+                           scope.validate_locals_density(), scope.validate_counts_density());
     });
     const std::size_t chain_allocations = count_allocations([&] {
         adm::fft_grid_to_g(chain.cd, chain.density, chain.density_map, chain.ngrid_x, chain.ngrid_y,
                            chain.ngrid_z, chain.density_columns, field, chain_g, chain.slab,
-                           chain.stick_density, chain.send, chain.recv, chain.plans_density);
+                           chain.stick_density, chain.send, chain.recv, chain.plans_density,
+                           chain.validate_taken, chain.validate_locals_density,
+                           chain.validate_counts_density);
     });
-    // 既有 FFT 核自身有 setup 期之外的小额临时（转置游标/debug 校验表）；scope 不得在此之上加分配。
+    // ADR-0079 起 FFT 核热路径项目侧零分配（游标/计数镜像/校验工作区全驻留）⇒ 两侧均须为 0。
+    EXPECT_EQ(scope_allocations, 0U)
+        << "scope 路径的 density 正向 FFT 分配了 " << scope_allocations << " 次（ADR-0079 D4）";
+    EXPECT_EQ(chain_allocations, 0U)
+        << "free-chain 路径的 density 正向 FFT 分配了 " << chain_allocations << " 次";
     EXPECT_EQ(scope_allocations, chain_allocations)
         << "scope 在核调用上引入额外分配：scope=" << scope_allocations
         << " chain=" << chain_allocations;
@@ -688,11 +718,14 @@ TEST(CpuCalculationContext, ThreadsConfig) {
                            scope.ngrid_x(), scope.ngrid_y(), scope.ngrid_z(),
                            scope.stick_columns_density(), coeff, serial_back, scope.slab_work(),
                            scope.stick_work_density(), scope.send_buf(), scope.recv_buf(),
-                           scope.plans_density());
+                           scope.plans_density(), scope.validate_taken_density(),
+                           scope.validate_locals_density(), scope.validate_counts_density());
         std::vector<Complex> chain_back(slab_count, Complex(0.0, 0.0));
         adm::fft_g_to_grid(chain.cd, chain.density, chain.density_map, chain.ngrid_x, chain.ngrid_y,
                            chain.ngrid_z, chain.density_columns, coeff, chain_back, chain.slab,
-                           chain.stick_density, chain.send, chain.recv, chain.plans_density);
+                           chain.stick_density, chain.send, chain.recv, chain.plans_density,
+                           chain.validate_taken, chain.validate_locals_density,
+                           chain.validate_counts_density);
         // nthreads=1 与默认串行规划逐位相同（T1）：maxabs 必须恰为 0。
         double max_error = 0.0;
         for (std::size_t index = 0; index < serial_back.size(); ++index) {
@@ -718,7 +751,8 @@ TEST(CpuCalculationContext, ThreadsConfig) {
                            scope.ngrid_x(), scope.ngrid_y(), scope.ngrid_z(),
                            scope.stick_columns_density(), coeff, multithreaded, scope.slab_work(),
                            scope.stick_work_density(), scope.send_buf(), scope.recv_buf(),
-                           scope.plans_density());
+                           scope.plans_density(), scope.validate_taken_density(),
+                           scope.validate_locals_density(), scope.validate_counts_density());
         for (const Complex value : multithreaded) {
             EXPECT_TRUE(std::isfinite(value.real()) && std::isfinite(value.imag()));
         }

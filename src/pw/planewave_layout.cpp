@@ -2,6 +2,7 @@
 
 #include <limits>
 #include <new>
+#include <vector>
 
 namespace adm {
 namespace {
@@ -124,8 +125,11 @@ bool calc_k_local_mapping(std::span<const std::int32_t> g_index_glb,
         stick_columns.size() != COLUMN_STRIDE * part.ns_total) {
         return false;
     }
+    // setup-only 映射装配（非热路径）：校验工作区就地分配；bad_alloc 仍按本函数 noexcept 契约
+    // 折成 false（ADR-0079 D3 的 caller-owned 工作区只对 FFT 热路径强制）。
     try {
-        if (!is_fft_partition_valid(part)) {
+        std::vector<std::size_t> ns_counted(part.nrank, 0U);
+        if (!is_fft_partition_valid(part, ns_counted)) {
             return false;
         }
     } catch (const std::bad_alloc&) {
@@ -223,8 +227,11 @@ bool calc_full_grid_mapping(const FftGridRankPartition& part, std::span<const st
     const std::size_t ngrid_x = ngrid[0];
     const std::size_t ngrid_y = ngrid[1];
     const std::size_t ngrid_z = ngrid[2];
+    // setup-only 映射装配（非热路径）：校验工作区就地分配；bad_alloc 仍按本函数 noexcept 契约
+    // 折成 false（ADR-0079 D3 的 caller-owned 工作区只对 FFT 热路径强制）。
     try {
-        if (!is_fft_partition_valid(part)) {
+        std::vector<std::size_t> ns_counted(part.nrank, 0U);
+        if (!is_fft_partition_valid(part, ns_counted)) {
             return false;
         }
     } catch (const std::bad_alloc&) {

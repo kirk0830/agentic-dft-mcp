@@ -98,6 +98,8 @@ void hpsi_kinetic(std::span<const std::complex<double>> coefficients,
 //                  自备）。
 //   slab_work/stick_work/send_buf/recv_buf/plans  FFT 工作缓冲与 plan（**须是 make_fft_plans 用的
 //                  那一组**；u_k(r) 直接复用 slab_work，与 calc_rho_from_wfc 同一做法）
+//   taken_scratch/locals_scratch/count_scratch  布局校验工作区（caller-owned、setup 定尺复用；
+//                  契约同 fft_kernel.h，ADR-0079 D3：逐带热路径零校验分配）
 //
 // 逐带集合语义：每带两次变换（各一次 alltoallv），**所有 rank 逐带一起进**（零本地系数的 rank
 // 也进）。nband == 0 时各 rank 同时不进入 = 安全。P == 1 走 FFT 的 memcpy 平凡分支。
@@ -111,7 +113,8 @@ void hpsi_potential(const CommunicationDomain& cd, const FftGridRankPartition& p
                     Buffer<std::complex<double>>& slab_work,
                     Buffer<std::complex<double>>& stick_work,
                     Buffer<std::complex<double>>& send_buf, Buffer<std::complex<double>>& recv_buf,
-                    const Buffer<fftw_plan>& plans);
+                    const Buffer<fftw_plan>& plans, std::span<char> taken_scratch,
+                    std::span<std::size_t> locals_scratch, std::span<std::size_t> count_scratch);
 
 // KB 非局域项（消费 wave-3/09 的矩阵自由分解 P/C；25f-4 / ADR-0055 D2 起 C 以**逐物种小块**
 // 给出）：result += (1/Ω)·P·(C·(P†ψ))。
@@ -183,7 +186,8 @@ void hpsi_kb(const CommunicationDomain& cd, std::span<const std::complex<double>
 // 需要自己组合分项（如只算动能+KB）时直接调上面三个 helper 并自行清零。
 //
 // 参数：nband/coefficients/kinetic/potential_grid/kb_*/volume/result 语义见三个 helper；
-// 其余（cd/part/map/ngrid/stick_columns/FFT scratch/plans/band_potential）同 hpsi_potential。
+// 其余（cd/part/map/ngrid/stick_columns/FFT scratch/plans/校验 scratch/band_potential）同
+// hpsi_potential。
 void hpsi(const CommunicationDomain& cd, const FftGridRankPartition& part,
           const PlanewaveParallelMapping& map, std::size_t ngrid_x, std::size_t ngrid_y,
           std::size_t ngrid_z, std::span<const std::int32_t> stick_columns,
@@ -195,7 +199,8 @@ void hpsi(const CommunicationDomain& cd, const FftGridRankPartition& part,
           std::span<std::complex<double>> result, Buffer<std::complex<double>>& slab_work,
           Buffer<std::complex<double>>& stick_work, Buffer<std::complex<double>>& send_buf,
           Buffer<std::complex<double>>& recv_buf, const Buffer<fftw_plan>& plans,
-          std::span<std::complex<double>> band_potential,
+          std::span<char> taken_scratch, std::span<std::size_t> locals_scratch,
+          std::span<std::size_t> count_scratch, std::span<std::complex<double>> band_potential,
           std::span<std::complex<double>> kb_overlap, std::span<std::complex<double>> kb_projected);
 
 } // namespace adm

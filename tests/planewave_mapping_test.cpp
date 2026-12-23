@@ -10,6 +10,12 @@
 
 namespace {
 
+// ADR-0079 D3：校验函数收 caller-owned 工作区（测试侧临时分配）。
+bool partition_valid(const adm::FftGridRankPartition& part) {
+    std::vector<std::size_t> ns_counted(part.nrank, 0U);
+    return adm::is_fft_partition_valid(part, ns_counted);
+}
+
 // 造一份结构自洽的 T003：2 个 k、行宽 3、第二个 k 尾部 padding 一行。
 adm::PlanewaveParallelMapping make_mapping() {
     adm::PlanewaveParallelMapping map;
@@ -84,7 +90,7 @@ TEST(PlanewaveParallelMappingTest, FitsPartitionLocalPlanewaves) {
     const adm::PlanewaveParallelMapping map = make_mapping();
     const std::vector<std::size_t> stick_len = {2, 1, 3}; // 本地平面波数 6
     const adm::FftGridRankPartition part = adm::build_fft_partition_balanced(stick_len, 4, 2, 0);
-    ASSERT_TRUE(adm::is_fft_partition_valid(part));
+    ASSERT_TRUE(partition_valid(part));
     EXPECT_TRUE(adm::mapping_fits_partition(map, part));
 
     // 划分给本 rank 的平面波数小于行宽 → 映射装不下。
@@ -103,7 +109,7 @@ TEST(PlanewaveParallelMappingTest, EmptySingleKMappingIsValid) {
 
     const std::vector<std::size_t> stick_len = {2, 1, 3};
     const adm::FftGridRankPartition part = adm::build_fft_partition_balanced(stick_len, 4, 2, 0);
-    ASSERT_TRUE(adm::is_fft_partition_valid(part));
+    ASSERT_TRUE(partition_valid(part));
     EXPECT_GT(part.ng_local, 0U);
     EXPECT_TRUE(adm::mapping_fits_partition(map, part));
 

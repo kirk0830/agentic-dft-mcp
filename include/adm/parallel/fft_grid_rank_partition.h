@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace adm {
@@ -34,6 +35,21 @@ struct FftGridRankPartition {
     std::size_t ns_local = 0;
     std::size_t ng_local = 0;
     std::size_t nplane_local = 0;
+
+    // ADR-0079 D1（type-register T005-a 扩展，用户 2026-12-23 确认）：以下两组是上面 size_t
+    // 划分表的**只读派生表**（setup 一次构建、SCF 不变；单一真相源，禁第二套划分数学）。
+    //
+    // ① alltoallv 四计数/位移的 int 镜像：MPI 计数是 int，≤INT_MAX 的溢出检查
+    //    （detail::checked_count 的 Release assert）从逐调用迁到 setup；热路径把本表直接交给
+    //    comm_ops::alltoallv（零逐调用 size_t→int 转换/分配）。
+    std::vector<std::int32_t> send_count_int; // [nrank]
+    std::vector<std::int32_t> send_start_int; // [nrank] 前缀和
+    std::vector<std::int32_t> recv_count_int; // [nrank]
+    std::vector<std::int32_t> recv_start_int; // [nrank] 前缀和
+    // ② per-stick cursor 序号表：stick_cursor[s] = 第 s 根 stick 在其 owner 的**升序 stick 表**
+    //    内序号（即该 stick 的 local_row）。两方向语义相同 ⇒ 一份表覆盖双向；热路径读表替代
+    //    逐调用递增的 nrank 长游标向量。常驻 O(ns_total)。
+    std::vector<std::int32_t> stick_cursor; // [ns_total]
 };
 
 // setup 构建（ADR-0013：划分由 setup free function 产出，不与 buffer/索引捆绑）。
@@ -60,7 +76,10 @@ FftGridRankPartition build_fft_partition_inherit(const std::vector<std::size_t>&
                                                  std::size_t irank);
 
 // debug 校验（ADR-0013：一致性靠 setup sizing + 校验 free function，不靠捆绑）：
-// 表宽、owner 值域、计数与前缀和、Alltoallv 公式、本地标量是否自洽。
-bool is_fft_partition_valid(const FftGridRankPartition& part);
+// 表宽、owner 值域、计数与前缀和、Alltoallv 公式、本地标量是否自洽，以及 ADR-0079 D1
+// 派生表的不变量（int 镜像 == size_t 表、cursor 值域落在 owner 的 stick 计数内）。
+// ns_counted 是 caller-owned 工作区（长 ≥ part.nrank；本函数清零后用，不分配；ADR-0079 D3）。
+// 工作区不足或表不自洽一律返回 false（函数本身不抛）。
+bool is_fft_partition_valid(const FftGridRankPartition& part, std::span<std::size_t> ns_counted);
 
 } // namespace adm

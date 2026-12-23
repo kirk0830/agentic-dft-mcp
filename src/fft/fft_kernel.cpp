@@ -57,10 +57,11 @@ fftw_plan make_stick_plan(std::size_t length, std::size_t howmany, std::complex<
 // 两个变换共用的 debug 前置条件（转置层的 map/part/sticks 一致性由转置自己再查一遍）。
 void assert_kernel_arguments(const CommunicationDomain& cd, const FftGridRankPartition& part,
                              const PlanewaveParallelMapping& map, std::size_t ngrid_x,
-                             std::size_t ngrid_y, std::size_t ngrid_z) {
+                             std::size_t ngrid_y, std::size_t ngrid_z,
+                             std::span<std::size_t> count_scratch) {
     assert(cd.size() == static_cast<int>(part.nrank) && "通讯域大小必须等于划分的 rank 数");
     assert(cd.rank() == static_cast<int>(part.irank) && "实例视角必须是通讯域里的本 rank");
-    assert(is_fft_kernel_valid(part, map, ngrid_x, ngrid_y, ngrid_z));
+    assert(is_fft_kernel_valid(part, map, ngrid_x, ngrid_y, ngrid_z, count_scratch));
 }
 
 } // namespace
@@ -71,8 +72,9 @@ std::size_t fft_transpose_scratch_count(const FftGridRankPartition& part,
 }
 
 bool is_fft_kernel_valid(const FftGridRankPartition& part, const PlanewaveParallelMapping& map,
-                         std::size_t ngrid_x, std::size_t ngrid_y, std::size_t ngrid_z) noexcept {
-    if (!is_fft_partition_valid(part) || !mapping_fits_partition(map, part)) {
+                         std::size_t ngrid_x, std::size_t ngrid_y, std::size_t ngrid_z,
+                         std::span<std::size_t> count_scratch) noexcept {
+    if (!is_fft_partition_valid(part, count_scratch) || !mapping_fits_partition(map, part)) {
         return false;
     }
     if (ngrid_x == 0 || ngrid_y == 0 || ngrid_z == 0) {
@@ -130,8 +132,10 @@ void fft_grid_to_g(const CommunicationDomain& cd, const FftGridRankPartition& pa
                    std::span<const std::complex<double>> field_grid,
                    std::span<std::complex<double>> field_g, Buffer<std::complex<double>>& slab_work,
                    Buffer<std::complex<double>>& stick_work, Buffer<std::complex<double>>& send_buf,
-                   Buffer<std::complex<double>>& recv_buf, const Buffer<fftw_plan>& plans) {
-    assert_kernel_arguments(cd, part, map, ngrid_x, ngrid_y, ngrid_z);
+                   Buffer<std::complex<double>>& recv_buf, const Buffer<fftw_plan>& plans,
+                   std::span<char> taken_scratch, std::span<std::size_t> locals_scratch,
+                   std::span<std::size_t> count_scratch) {
+    assert_kernel_arguments(cd, part, map, ngrid_x, ngrid_y, ngrid_z, count_scratch);
     const std::size_t npt_plane = ngrid_x * ngrid_y;
     const std::size_t npt = npt_plane * ngrid_z;
     assert(field_grid.size() == part.nplane_local * npt_plane &&
@@ -153,7 +157,8 @@ void fft_grid_to_g(const CommunicationDomain& cd, const FftGridRankPartition& pa
     transpose_slab_to_stick(
         cd, part, map, ngrid_x, ngrid_y, ngrid_z, stick_columns,
         std::span<const std::complex<double>>(slab_work.data(), slab_work.size()),
-        std::span<std::complex<double>>(stick_work.data(), stick_work.size()), send_buf, recv_buf);
+        std::span<std::complex<double>>(stick_work.data(), stick_work.size()), send_buf, recv_buf,
+        taken_scratch, locals_scratch, count_scratch);
     // 4) z 批量 1D 正向（整条棒长 nz）。
     if (part.ns_local > 0) {
         fftw_execute(plans.data()[PLAN_FORWARD_Z]);
@@ -176,8 +181,10 @@ void fft_g_to_grid(const CommunicationDomain& cd, const FftGridRankPartition& pa
                    std::span<std::complex<double>> field_grid,
                    Buffer<std::complex<double>>& slab_work,
                    Buffer<std::complex<double>>& stick_work, Buffer<std::complex<double>>& send_buf,
-                   Buffer<std::complex<double>>& recv_buf, const Buffer<fftw_plan>& plans) {
-    assert_kernel_arguments(cd, part, map, ngrid_x, ngrid_y, ngrid_z);
+                   Buffer<std::complex<double>>& recv_buf, const Buffer<fftw_plan>& plans,
+                   std::span<char> taken_scratch, std::span<std::size_t> locals_scratch,
+                   std::span<std::size_t> count_scratch) {
+    assert_kernel_arguments(cd, part, map, ngrid_x, ngrid_y, ngrid_z, count_scratch);
     const std::size_t npt_plane = ngrid_x * ngrid_y;
     assert(field_g.size() >= map.nk * map.ngmax && "输入系数缓冲须覆盖 [nk][ngmax]");
     assert(field_grid.size() == part.nplane_local * npt_plane &&
@@ -207,7 +214,8 @@ void fft_g_to_grid(const CommunicationDomain& cd, const FftGridRankPartition& pa
     transpose_stick_to_slab(
         cd, part, map, ngrid_x, ngrid_y, ngrid_z, stick_columns,
         std::span<const std::complex<double>>(stick_work.data(), stick_work.size()),
-        std::span<std::complex<double>>(slab_work.data(), slab_work.size()), send_buf, recv_buf);
+        std::span<std::complex<double>>(slab_work.data(), slab_work.size()), send_buf, recv_buf,
+        taken_scratch, locals_scratch, count_scratch);
     // 4) 平面内 (x,y) 批量逆向；FFTW_BACKWARD 无归一 ⇒ 两次逆变换合起来就是 npt·ifftn，
     //    与 Python 参考的“ifftn 后乘 npt”逐字等价，故此处**不再乘 npt**。
     fftw_execute(plans.data()[PLAN_BACKWARD_PLANE]);

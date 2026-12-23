@@ -69,7 +69,9 @@ DavidsonStatus context_eigensolve(CpuCalculationContext& context, std::size_t ik
         context.potential_grid(), context.kb_p(ik), context.kb_rank(), context.kb_c_block_views(),
         context.kb_c_block_offsets(), context.volume(), context.slab_work(),
         context.stick_work_wave(), context.send_buf(), context.recv_buf(), context.plans_wave(),
-        span_of(band_potential), span_of(context.kb_overlap()), span_of(context.kb_projected()));
+        context.validate_taken_wave(), context.validate_locals_wave(),
+        context.validate_counts_wave(), span_of(band_potential), span_of(context.kb_overlap()),
+        span_of(context.kb_projected()));
 
     const DavidsonApplier apply_s; // 空 = S = I（NCPP）：spsi/spsi_rotated 须 0×0
     const DenseMatrix psi_init(nband, ng_w, ng_w, front);
@@ -110,8 +112,9 @@ void context_hpsi(CpuCalculationContext& context, std::size_t ik, const DenseMat
          context.kb_p(ik), context.kb_rank(), context.kb_c_block_views(),
          context.kb_c_block_offsets(), context.volume(), {result_borrowed.data(), nband * ng_w},
          context.slab_work(), context.stick_work_wave(), context.send_buf(), context.recv_buf(),
-         context.plans_wave(), span_of(context.band_potential()), span_of(context.kb_overlap()),
-         span_of(context.kb_projected()));
+         context.plans_wave(), context.validate_taken_wave(), context.validate_locals_wave(),
+         context.validate_counts_wave(), span_of(context.band_potential()),
+         span_of(context.kb_overlap()), span_of(context.kb_projected()));
 }
 
 RayleighRitzStatus context_rayleigh_ritz(CpuCalculationContext& context, std::size_t ik,
@@ -158,17 +161,20 @@ void context_rho_from_wfc(CpuCalculationContext& context, std::size_t ik,
                       context.ngrid_x(), context.ngrid_y(), context.ngrid_z(),
                       context.stick_columns_wave(), wfc_borrowed, occupation, context.volume(),
                       context.rho_grid(), context.slab_work(), context.stick_work_wave(),
-                      context.send_buf(), context.recv_buf(), context.plans_wave());
+                      context.send_buf(), context.recv_buf(), context.plans_wave(),
+                      context.validate_taken_wave(), context.validate_locals_wave(),
+                      context.validate_counts_wave());
 }
 
 void context_potential_grid(CpuCalculationContext& context) {
     assert(context.potential_ready() && "context_potential_grid 须先 prepare_potential");
-    calc_potential_grid(context.comm(), context.partition_density(), context.map_density(),
-                        context.ngrid_x(), context.ngrid_y(), context.ngrid_z(),
-                        context.stick_columns_density(), context.vh_g(), context.vxc_grid(),
-                        context.vloc_g(), context.potential_grid(), context.vxc_complex(),
-                        context.vxc_g(), context.slab_work(), context.stick_work_density(),
-                        context.send_buf(), context.recv_buf(), context.plans_density());
+    calc_potential_grid(
+        context.comm(), context.partition_density(), context.map_density(), context.ngrid_x(),
+        context.ngrid_y(), context.ngrid_z(), context.stick_columns_density(), context.vh_g(),
+        context.vxc_grid(), context.vloc_g(), context.potential_grid(), context.vxc_complex(),
+        context.vxc_g(), context.slab_work(), context.stick_work_density(), context.send_buf(),
+        context.recv_buf(), context.plans_density(), context.validate_taken_density(),
+        context.validate_locals_density(), context.validate_counts_density());
 }
 
 void context_grid_to_g(CpuCalculationContext& context,
@@ -183,7 +189,8 @@ void context_grid_to_g(CpuCalculationContext& context,
                   context.ngrid_x(), context.ngrid_y(), context.ngrid_z(),
                   context.stick_columns_density(), field_grid, field_g, context.slab_work(),
                   context.stick_work_density(), context.send_buf(), context.recv_buf(),
-                  context.plans_density());
+                  context.plans_density(), context.validate_taken_density(),
+                  context.validate_locals_density(), context.validate_counts_density());
 }
 
 void context_g_to_grid(CpuCalculationContext& context,
@@ -198,7 +205,8 @@ void context_g_to_grid(CpuCalculationContext& context,
                   context.ngrid_x(), context.ngrid_y(), context.ngrid_z(),
                   context.stick_columns_density(), field_g, field_grid, context.slab_work(),
                   context.stick_work_density(), context.send_buf(), context.recv_buf(),
-                  context.plans_density());
+                  context.plans_density(), context.validate_taken_density(),
+                  context.validate_locals_density(), context.validate_counts_density());
 }
 
 // ---- T3c：forces 驻留绑定（纯提取参数 + 刷新 per-k span 表 → 既有核） -----------------------
@@ -253,11 +261,13 @@ ForcesStatus context_forces(CpuCalculationContext& context,
         wfc_views, occupations_by_k, shifted_views, kweights, context.forces_grid_scratch(),
         context.forces_field_g(), context.forces_g_cart(), context.forces_g_squared(),
         context.forces_kinetic(), context.slab_work(), context.stick_work_density(),
-        context.send_buf(), context.recv_buf(), context.plans_density(), context.force_work(),
-        context.force_component(), context.masked_positions(), context.ewald_g_cart(),
-        context.ewald_g_squared(), context.ewald_charge_structure_factor(),
-        context.kb_force_projection_local(), context.kb_force_projection(),
-        context.kb_force_gradient_local(), context.kb_force_gradient(), force_result);
+        context.send_buf(), context.recv_buf(), context.plans_density(),
+        context.validate_taken_density(), context.validate_locals_density(),
+        context.validate_counts_density(), context.force_work(), context.force_component(),
+        context.masked_positions(), context.ewald_g_cart(), context.ewald_g_squared(),
+        context.ewald_charge_structure_factor(), context.kb_force_projection_local(),
+        context.kb_force_projection(), context.kb_force_gradient_local(),
+        context.kb_force_gradient(), force_result);
 }
 
 ForcesStatus context_forces_box(

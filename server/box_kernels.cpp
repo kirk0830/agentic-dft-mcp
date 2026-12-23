@@ -519,10 +519,11 @@ std::vector<Complex> assemble_refined_stencil_grid(CpuCalculationContext& contex
     }
     std::vector<Complex> slab(part.nplane_local * ngrid_x * ngrid_y, Complex{});
     fft_g_to_grid(context.comm(), part, map, ngrid_x, ngrid_y, ngrid_z,
-                  context.stick_columns_refined(), local_wave, slab,
-                  context.slab_work_refined(), context.stick_work_refined(),
-                  context.send_buf_refined(), context.recv_buf_refined(),
-                  context.plans_refined());
+                  context.stick_columns_refined(), local_wave, slab, context.slab_work_refined(),
+                  context.stick_work_refined(), context.send_buf_refined(),
+                  context.recv_buf_refined(), context.plans_refined(),
+                  context.validate_taken_refined(), context.validate_locals_refined(),
+                  context.validate_counts_refined());
     // wave-22/B6b-2：s≥2 加密网格不适用 psinkr 共享（psinkr 是粗网格 slab），仍属盒路径自行 iFFT。
     context.note_box_fft();
     std::vector<Complex> flat_grid(npt, Complex{});
@@ -630,7 +631,8 @@ std::vector<Complex> assemble_stencil_grid(CpuCalculationContext& context, std::
         fft_g_to_grid(context.comm(), part, context.map_wave(ik), ngrid_x, ngrid_y, ngrid_z,
                       context.stick_columns_wave(), local_wave, own_slab, context.slab_work(),
                       context.stick_work_wave(), context.send_buf(), context.recv_buf(),
-                      context.plans_wave());
+                      context.plans_wave(), context.validate_taken_wave(),
+                      context.validate_locals_wave(), context.validate_counts_wave());
         context.note_box_fft();
         slab = own_slab;
     }
@@ -1037,10 +1039,18 @@ std::vector<Complex> vloc_sr_apply(CpuCalculationContext& context, std::size_t i
     Buffer<Complex>& send_buf = refine > 1U ? context.send_buf_refined() : context.send_buf();
     Buffer<Complex>& recv_buf = refine > 1U ? context.recv_buf_refined() : context.recv_buf();
     const Buffer<fftw_plan>& plans = refine > 1U ? context.plans_refined() : context.plans_wave();
+    // 校验工作区随划分槽走：加密网格用 refined 槽，否则 wave 槽（ADR-0079 D3）。
+    const std::span<char> taken_scratch =
+        refine > 1U ? context.validate_taken_refined() : context.validate_taken_wave();
+    const std::span<std::size_t> locals_scratch =
+        refine > 1U ? context.validate_locals_refined() : context.validate_locals_wave();
+    const std::span<std::size_t> counts_scratch =
+        refine > 1U ? context.validate_counts_refined() : context.validate_counts_wave();
     std::vector<Complex> slab = local_slab_from_grid(part, ngrid_x, ngrid_y, ngrid_z, full_grid);
     std::vector<Complex> field_g(map.ngmax, Complex{});
     fft_grid_to_g(context.comm(), part, map, ngrid_x, ngrid_y, ngrid_z, sticks, slab, field_g,
-                  slab_work, stick_work, send_buf, recv_buf, plans);
+                  slab_work, stick_work, send_buf, recv_buf, plans, taken_scratch, locals_scratch,
+                  counts_scratch);
     return field_g;
 }
 

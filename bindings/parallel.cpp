@@ -73,6 +73,21 @@ void require_valid_box_plan(const FftGridRankPartition& slab_part, const BoxComm
     }
 }
 
+// ADR-0079 D2：绑定路径的 plan 只有全局两表（Python __init__ 不知 nrank/irank），而 alltoallv
+// 消费 setup 期 int 派生表 ⇒ 在 exchange/校验前按 slab_part 的 (nrank, irank) 派生一份副本
+// （非热路径；C++ server 路径在 field_io 解析处一次性派生）。
+BoxCommunicationPlan plan_with_int_tables(const BoxCommunicationPlan& plan,
+                                          const FftGridRankPartition& slab_part) {
+    if (slab_part.nrank == 0U || slab_part.irank >= slab_part.nrank) {
+        throw py::value_error("slab_part 的 nrank/irank 非法（无法派生计划 int 表）");
+    }
+    BoxCommunicationPlan prepared = plan;
+    if (!derive_box_int_tables(prepared, slab_part.nrank, slab_part.irank)) {
+        throw py::value_error("计划 int 派生表构建失败（point_owner 超出 nrank 或两全局表不等长）");
+    }
+    return prepared;
+}
+
 } // namespace
 
 void expose_parallel(py::module_& scope) {
@@ -148,8 +163,16 @@ void expose_parallel(py::module_& scope) {
               py::arg("parent_stick"), py::arg("smooth"), py::arg("ngrid_z"), py::arg("nrank"),
               py::arg("irank"),
               "密集网格继承光滑网格 stick 映射（-1 表示光滑网格没有的新 stick）。");
-    scope.def("is_fft_partition_valid", &is_fft_partition_valid, py::arg("part"),
-              "debug 校验：表宽、owner 值域、计数与前缀和、Alltoallv 公式、本地标量自洽。");
+    // ADR-0079 D3：C++ 校验函数收 caller-owned 工作区（热路径零分配；Python 侧非热路径，
+    // 由适配 lambda 临时分配并保持 Python 可见签名/行为不变）。
+    scope.def(
+        "is_fft_partition_valid",
+        [](const FftGridRankPartition& part) {
+            std::vector<std::size_t> ns_counted(part.nrank, 0U);
+            return is_fft_partition_valid(part, ns_counted);
+        },
+        py::arg("part"),
+        "debug 校验：表宽、owner 值域、计数与前缀和、Alltoallv 公式、本地标量自洽。");
 
     // wave-18/B1（ADR-0058 D4 阶段 B）：原子小盒 ↔ 实空间 slab 交换（C++ free function 绑定）。
     // 计划表由 Python 侧 `build_box_communication_plan` 建（纯数据）；这里只是 marshal 入口
@@ -158,7 +181,8 @@ void expose_parallel(py::module_& scope) {
         scope, "BoxCommunicationPlan",
         "小盒通信计划的 C++ 侧载体（rank 无关的全局两张表）：`point_owner`（每点 slab owner "
         "rank）与 `point_offset`（每点在 owner slab 内的局部偏移）。表以零拷贝 numpy 视图暴露；"
-        "构造走 `__init__(point_owner, point_offset)`。");
+        "构造走 `__init__(point_owner, point_offset)`。ADR-0079 D2 的 alltoallv int 派生表由 "
+        "C++ 在 exchange/校验前按 slab_part 的 (nrank, irank) 派生（不进 Python 可见面）。");
     expose_vector_field(plan_wrapper, "point_owner", &BoxCommunicationPlan::point_owner,
                         "每点的 slab owner rank（int32，长 npoint）。");
     expose_vector_field(plan_wrapper, "point_offset", &BoxCommunicationPlan::point_offset,
@@ -176,7 +200,9 @@ void expose_parallel(py::module_& scope) {
         "is_box_plan_valid",
         [](const FftGridRankPartition& slab_part, const BoxCommunicationPlan& plan,
            const py::handle& box_offsets) {
-            return is_box_plan_valid(plan, slab_part, size_values(box_offsets, "box_offsets"));
+            // 计划 int 派生表（ADR-0079 D2）不在 Python 可见面：校验前按 slab_part 派生。
+            const BoxCommunicationPlan prepared = plan_with_int_tables(plan, slab_part);
+            return is_box_plan_valid(prepared, slab_part, size_values(box_offsets, "box_offsets"));
         },
         py::arg("slab_part"), py::arg("plan"), py::arg("box_offsets"),
         "debug 校验：两表等长、box_offsets 前缀和自洽、owner 值域、offset 不超出 owner slab。");
@@ -192,10 +218,11 @@ void expose_parallel(py::module_& scope) {
             std::span<std::complex<double>> buffer = mutable_flat_span<std::complex<double>>(
                 box_buffer, "box_buffer", plan.point_owner.size());
             const std::vector<std::size_t> offsets = size_values(box_offsets, "box_offsets");
-            require_valid_box_plan(slab_part, plan, offsets, "exchange_slab_to_box");
+            const BoxCommunicationPlan prepared = plan_with_int_tables(plan, slab_part);
+            require_valid_box_plan(slab_part, prepared, offsets, "exchange_slab_to_box");
             {
                 py::gil_scoped_release release;
-                exchange_slab_to_box(comm, slab_part, plan, slab, buffer, offsets);
+                exchange_slab_to_box(comm, slab_part, prepared, slab, buffer, offsets);
             }
         },
         py::arg("comm"), py::arg("slab_part"), py::arg("plan"), py::arg("wfn_slab"),
@@ -215,10 +242,11 @@ void expose_parallel(py::module_& scope) {
             const std::size_t local = slab_elements_of(comm, slab_part);
             std::span<std::complex<double>> slab =
                 mutable_flat_span<std::complex<double>>(wfn_slab, "wfn_slab", local);
-            require_valid_box_plan(slab_part, plan, offsets, "exchange_box_to_slab");
+            const BoxCommunicationPlan prepared = plan_with_int_tables(plan, slab_part);
+            require_valid_box_plan(slab_part, prepared, offsets, "exchange_box_to_slab");
             {
                 py::gil_scoped_release release;
-                exchange_box_to_slab(comm, slab_part, plan, buffer, offsets, slab);
+                exchange_box_to_slab(comm, slab_part, prepared, buffer, offsets, slab);
             }
         },
         py::arg("comm"), py::arg("slab_part"), py::arg("plan"), py::arg("box_buffer"),

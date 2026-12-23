@@ -3,8 +3,24 @@
 #include <algorithm>
 #include <cassert>
 
+#include "adm/parallel/comm_ops.h"
+
 namespace adm {
 namespace {
+
+// int 镜像与其 size_t 真相源逐项相等（负值也算不等：真值不可能为负）。
+bool mirror_matches(const std::vector<std::int32_t>& mirror,
+                    const std::vector<std::size_t>& source) {
+    if (mirror.size() != source.size()) {
+        return false;
+    }
+    for (std::size_t index = 0; index < source.size(); ++index) {
+        if (mirror[index] < 0 || static_cast<std::size_t>(mirror[index]) != source[index]) {
+            return false;
+        }
+    }
+    return true;
+}
 
 // z 向连续切段：前 ngrid_z % nrank 个 rank 多一层（wave-0/01 §5.1 的 slab 规则）。
 std::vector<std::size_t> zplane_counts(std::size_t ngrid_z, std::size_t nrank) {
@@ -56,9 +72,14 @@ FftGridRankPartition assemble(const std::vector<std::size_t>& stick_len,
 
     part.ns_per_rank.assign(nrank, 0);
     part.ng_per_rank.assign(nrank, 0);
+    // per-stick cursor 序号表（ADR-0079 D1）：升序一遍，第 s 根 stick 的序号 = 它的 owner 此前
+    // 已累计的 stick 数（即该 stick 在 owner 升序表内下标 = local_row）。
+    part.stick_cursor.assign(stick_len.size(), 0);
     for (std::size_t istick = 0; istick < stick_len.size(); ++istick) {
         const auto owner = static_cast<std::size_t>(stick_owner[istick]);
         assert(owner < nrank);
+        part.stick_cursor[istick] =
+            static_cast<std::int32_t>(detail::checked_count(part.ns_per_rank[owner]));
         part.ns_per_rank[owner] += 1;
         part.ng_per_rank[owner] += stick_len[istick];
     }
@@ -79,6 +100,13 @@ FftGridRankPartition assemble(const std::vector<std::size_t>& stick_len,
     }
     part.send_start = prefix_sums(part.send_count);
     part.recv_start = prefix_sums(part.recv_count);
+
+    // int 镜像（ADR-0079 D1）：从上面四张 size_t 表一次转换（单一真相源；
+    // detail::to_int_mirror 内checked_count ≤INT_MAX 的溢出检查在这里承担）。
+    part.send_count_int = detail::to_int_mirror(part.send_count);
+    part.send_start_int = detail::to_int_mirror(part.send_start);
+    part.recv_count_int = detail::to_int_mirror(part.recv_count);
+    part.recv_start_int = detail::to_int_mirror(part.recv_start);
     return part;
 }
 
@@ -176,12 +204,15 @@ FftGridRankPartition build_fft_partition_inherit(const std::vector<std::size_t>&
     return assemble(stick_len, owner, ngrid_z, nrank, irank);
 }
 
-bool is_fft_partition_valid(const FftGridRankPartition& part) {
+bool is_fft_partition_valid(const FftGridRankPartition& part, std::span<std::size_t> ns_counted) {
     if (part.nrank == 0 || part.irank >= part.nrank) {
         return false;
     }
     const std::size_t nrank = part.nrank;
-    if (part.stick_owner.size() != part.ns_total) {
+    if (ns_counted.size() < nrank) {
+        return false; // caller-owned 工作区不足（ADR-0079 D3 契约：长 ≥ nrank）
+    }
+    if (part.stick_owner.size() != part.ns_total || part.stick_cursor.size() != part.ns_total) {
         return false;
     }
     if (part.ns_per_rank.size() != nrank || part.ng_per_rank.size() != nrank ||
@@ -193,17 +224,32 @@ bool is_fft_partition_valid(const FftGridRankPartition& part) {
         part.recv_start.size() != nrank) {
         return false;
     }
+    // ADR-0079 D1 派生表：int 镜像与 size_t 真相源一致（表宽 + 逐项相等）。
+    if (!mirror_matches(part.send_count_int, part.send_count) ||
+        !mirror_matches(part.send_start_int, part.send_start) ||
+        !mirror_matches(part.recv_count_int, part.recv_count) ||
+        !mirror_matches(part.recv_start_int, part.recv_start)) {
+        return false;
+    }
 
-    // owner 值域与每 rank stick 计数
-    std::vector<std::size_t> ns_counted(nrank, 0);
-    for (const std::int32_t owner : part.stick_owner) {
+    // owner 值域、cursor 值域与每 rank stick 计数（工作区由本函数清零后使用）。
+    std::fill_n(ns_counted.data(), nrank, std::size_t{0});
+    for (std::size_t istick = 0; istick < part.ns_total; ++istick) {
+        const std::int32_t owner = part.stick_owner[istick];
         if (owner < 0 || static_cast<std::size_t>(owner) >= nrank) {
             return false;
         }
-        ns_counted[static_cast<std::size_t>(owner)] += 1;
+        const auto owner_rank = static_cast<std::size_t>(owner);
+        const std::int32_t serial = part.stick_cursor[istick];
+        if (serial < 0 || static_cast<std::size_t>(serial) >= part.ns_per_rank[owner_rank]) {
+            return false;
+        }
+        ns_counted[owner_rank] += 1;
     }
-    if (ns_counted != part.ns_per_rank) {
-        return false;
+    for (std::size_t jrank = 0; jrank < nrank; ++jrank) {
+        if (ns_counted[jrank] != part.ns_per_rank[jrank]) {
+            return false;
+        }
     }
 
     // 每 rank 至少每 stick 一个平面波
