@@ -91,12 +91,14 @@ std::size_t element_bytes_of(std::uint8_t dtype_code);
 //: rank 序分段的整块（`block` 只在 rank0 有效）按 `counts`（元素数）散播，返回本 rank 的段字节
 //: （长度 = `local_count · element_bytes_of(dtype_code)`）。`counts.size()` 必须等于 `comm.size()`
 //: 且 `counts[rank] == local_count`（调用方已校验；此处违例即内部不变式破坏 → 抛
-//: `RpcProtocolError`）。纯通信，零数值。
-std::vector<std::uint8_t> scatter_rank_block(const CommunicationDomain& comm,
-                                             std::uint8_t dtype_code,
-                                             std::span<const std::uint8_t> block,
-                                             std::span<const std::int64_t> counts,
-                                             std::int64_t local_count);
+//: `RpcProtocolError`）。`count_scratch`/`start_scratch` 是 caller-owned int 计数/位移工作区
+//: （长 ≥ nrank；ADR-0079 P3：server 侧取 context per-session 槽，scatterv 热路径零分配）。
+//: 纯通信，零数值。
+std::vector<std::uint8_t>
+scatter_rank_block(const CommunicationDomain& comm, std::uint8_t dtype_code,
+                   std::span<const std::uint8_t> block, std::span<const std::int64_t> counts,
+                   std::int64_t local_count, std::span<std::int32_t> count_scratch,
+                   std::span<std::int32_t> start_scratch);
 
 //: 显式**输入**操作数的通用路径（ADR-0041 D3）。返回本地段的**元素字节**（`local_elements ·
 //: element_bytes_of(dtype_code)`）；`std::nullopt` = 可恢复拒绝（`reason` 已填说明，调用方回
@@ -105,8 +107,9 @@ std::vector<std::uint8_t> scatter_rank_block(const CommunicationDomain& comm,
 //:   · `comm.size() > 1`：`block` 须为 1-D 且元素数 = Σ_r 逐 rank 期望（= `local_elements` 的
 //:     allgather 之和），按其分段 scatterv 到各 rank。
 //: `dtype_code` 不符属**结构不符**（协议错误，fail-fast）。
+//: 非 const context：P>1 路消费 context 的 per-session 通信计数 scratch（ADR-0079 P3）。
 std::optional<std::vector<std::uint8_t>>
-explicit_input_operand(const CpuCalculationContext& context, const ArrayBlock& block,
+explicit_input_operand(CpuCalculationContext& context, const ArrayBlock& block,
                        std::uint8_t dtype_code, std::span<const std::uint64_t> local_shape,
                        std::size_t local_elements, std::string_view what, std::string& reason);
 

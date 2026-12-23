@@ -79,18 +79,24 @@ bool is_box_plan_valid(const BoxCommunicationPlan& plan, const FftGridRankPartit
 // 正向：slab → 小盒（每 rank 取回**全部盒**的拼接值；`box_buffer` 至少 npoint 元素）。
 // 前置：`comm.size() == slab_part.nrank`、`comm.rank() == slab_part.irank`、
 // `wfn_slab.size() == nplane_local · ns_total`、计划自洽（assert；debug 构建）。
+// `scratch_cursor`（长 ≥ nrank）是 caller-owned 的归位游标工作区（ADR-0079 P3：热路径零分配；
+// 初值/递增规则不变——函数内按 plan.slab_box_recv_start 初始化，调用方不需预清零）。
 void exchange_slab_to_box(const CommunicationDomain& comm, const FftGridRankPartition& slab_part,
                           const BoxCommunicationPlan& plan,
                           std::span<const std::complex<double>> wfn_slab,
                           std::span<std::complex<double>> box_buffer,
-                          std::span<const std::size_t> box_offsets);
+                          std::span<const std::size_t> box_offsets,
+                          std::span<std::size_t> scratch_cursor);
 
 // 反向：小盒 → slab（**累加语义 `+=`**；重叠盒共享偏移自动累加；`wfn_slab` 不预清零）。
 // `box_buffer` = 全盒拼接值（每 rank 同一份，至少 npoint 元素）；`wfn_slab` 为输出。
+// `scratch_cursor`（长 ≥ nrank）是 caller-owned 游标工作区：发送装填与接收累加两阶段**串行
+// 复用同一 span**（send 阶段的 cursor 在 alltoallv 前已用完；两阶段各自按 plan 起点初始化）。
 void exchange_box_to_slab(const CommunicationDomain& comm, const FftGridRankPartition& slab_part,
                           const BoxCommunicationPlan& plan,
                           std::span<const std::complex<double>> box_buffer,
                           std::span<const std::size_t> box_offsets,
-                          std::span<std::complex<double>> wfn_slab);
+                          std::span<std::complex<double>> wfn_slab,
+                          std::span<std::size_t> scratch_cursor);
 
 } // namespace adm

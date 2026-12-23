@@ -9,6 +9,8 @@
 #include "adm/parallel/communication_domain.h"
 #include "adm/parallel/fft_grid_rank_partition.h"
 
+#include "allocation_probe.h"
+
 // wave-18/B1 的小盒 ↔ slab 交换（ADR-0058 D4 阶段 B），ADR-0079 D2 的 setup 期 alltoallv
 // int 计数/位移表接线：本文件不重复实现交换数学，只钉住
 //   ① derive_box_int_tables 的派生表与交换语义同源（正向每 target 段长 = 我持有数、
@@ -215,7 +217,9 @@ TEST(BoxExchangeTest, RoundTripAndOverlappingBoxAccumulates) {
     std::vector<Complex> slab(part.nplane_local * STICK_COUNT, Complex(0.0, 0.0));
     fill_slab(part, slab, 1.0);
     std::vector<Complex> box(POINT_COUNT, Complex(-777.0, 777.0));
-    adm::exchange_slab_to_box(cd, part, plan, slab, box, offsets);
+    // ADR-0079 P3：cursor 为 caller-owned 工作区（测试用栈外小表；语义/初值规则不变）。
+    std::vector<std::size_t> cursor(nrank, 0U);
+    adm::exchange_slab_to_box(cd, part, plan, slab, box, offsets, cursor);
     for (std::size_t point = 0; point < POINT_COUNT; ++point) {
         const Complex expect = slab_value(point, 1.0);
         EXPECT_EQ(box[point].real(), expect.real()) << "point " << point;
@@ -224,7 +228,7 @@ TEST(BoxExchangeTest, RoundTripAndOverlappingBoxAccumulates) {
 
     // 反向：小盒 → slab（每点恰一个 sender；不重叠 ⇒ 逐位等于盒值）。
     std::vector<Complex> back(part.nplane_local * STICK_COUNT, Complex(0.0, 0.0));
-    adm::exchange_box_to_slab(cd, part, plan, box, offsets, back);
+    adm::exchange_box_to_slab(cd, part, plan, box, offsets, back, cursor);
     const std::size_t my_rank = irank;
     for (std::size_t plane = part.plane_start[my_rank];
          plane < part.plane_start[my_rank] + part.nplane_per_rank[my_rank]; ++plane) {
@@ -245,7 +249,8 @@ TEST(BoxExchangeTest, RoundTripAndOverlappingBoxAccumulates) {
     ASSERT_TRUE(adm::is_box_plan_valid(overlapping, part, overlap_offsets));
     std::vector<Complex> overlap_box(overlapping.point_owner.size(), Complex(1.0, 0.0));
     std::vector<Complex> accumulated(part.nplane_local * STICK_COUNT, Complex(0.0, 0.0));
-    adm::exchange_box_to_slab(cd, part, overlapping, overlap_box, overlap_offsets, accumulated);
+    adm::exchange_box_to_slab(cd, part, overlapping, overlap_box, overlap_offsets, accumulated,
+                              cursor);
 
     // 0 号点所在 slab 位置（owner 为该点的 rank）必须累加两次；其余点各一次。
     std::int32_t owner0 = -1;
@@ -263,6 +268,75 @@ TEST(BoxExchangeTest, RoundTripAndOverlappingBoxAccumulates) {
                 continue;
             }
             EXPECT_EQ(accumulated[offset], Complex(1.0, 0.0)) << "point " << point;
+        }
+    }
+}
+
+std::size_t total_counts(const std::vector<std::int32_t>& counts) {
+    std::size_t total = 0U;
+    for (const std::int32_t count : counts) {
+        total += static_cast<std::size_t>(count);
+    }
+    return total;
+}
+
+// ADR-0079 P3 零分配门 + 脏 scratch：cursor 改成 caller-owned span 后，exchange_* 内**唯一**
+// 项目侧分配是 payload 向量（owned / send_buf / recv_buf——P3a §2 边界外事实，另议勿动）；
+// 若 cursor 退回逐调用 vector，正向会多 1 次、反向会多 2 次分配（本用例钉死差额）。
+// 入口按 plan 起点重新初始化 cursor ⇒ 调用方脏值不影响结果（初值/递增规则零改）。
+TEST(BoxExchangeTest, CallerOwnedCursorScratchAllocatesNoCursorStorage) {
+    const adm::CommunicationDomain cd;
+    const std::size_t nrank = static_cast<std::size_t>(cd.size());
+    const std::size_t irank = static_cast<std::size_t>(cd.rank());
+    const adm::FftGridRankPartition part = density_partition(nrank, irank);
+    const std::vector<std::size_t> offsets = box_offsets_of(POINT_COUNT);
+
+    adm::BoxCommunicationPlan plan = make_plan(part, -1);
+    ASSERT_TRUE(adm::derive_box_int_tables(plan, nrank, irank));
+    ASSERT_TRUE(adm::is_box_plan_valid(plan, part, offsets));
+    const std::size_t npoint = plan.point_owner.size();
+
+    std::vector<Complex> slab(part.nplane_local * STICK_COUNT, Complex(0.0, 0.0));
+    fill_slab(part, slab, 1.0);
+    std::vector<Complex> box(POINT_COUNT, Complex(-777.0, 777.0));
+    std::vector<std::size_t> cursor(nrank, 0xDEADBEEFU);
+    std::size_t slab_to_box_allocations = 0;
+    {
+        AllocationProbe probe;
+        adm::exchange_slab_to_box(cd, part, plan, slab, box, offsets, cursor);
+        slab_to_box_allocations = probe.count();
+    }
+    const std::size_t owned_total = static_cast<std::size_t>(plan.slab_box_recv_count[irank]);
+    const std::size_t expected_slab_to_box = (owned_total > 0U ? 1U : 0U) +
+                                             (nrank * owned_total > 0U ? 1U : 0U) +
+                                             (npoint > 0U ? 1U : 0U);
+    EXPECT_EQ(slab_to_box_allocations, expected_slab_to_box)
+        << "exchange_slab_to_box 的项目侧分配应只剩 payload 向量（cursor 不得逐调用分配）";
+    for (std::size_t point = 0; point < POINT_COUNT; ++point) {
+        const Complex expect = slab_value(point, 1.0);
+        EXPECT_EQ(box[point], expect) << "脏 cursor 下 point " << point;
+    }
+
+    std::vector<Complex> back(part.nplane_local * STICK_COUNT, Complex(0.0, 0.0));
+    std::fill(cursor.begin(), cursor.end(), 0xDEADBEEFU);
+    std::size_t box_to_slab_allocations = 0;
+    {
+        AllocationProbe probe;
+        adm::exchange_box_to_slab(cd, part, plan, box, offsets, back, cursor);
+        box_to_slab_allocations = probe.count();
+    }
+    const std::size_t expected_box_to_slab =
+        (total_counts(plan.box_slab_send_count) > 0U ? 1U : 0U) +
+        (total_counts(plan.box_slab_recv_count) > 0U ? 1U : 0U);
+    EXPECT_EQ(box_to_slab_allocations, expected_box_to_slab)
+        << "exchange_box_to_slab 的项目侧分配应只剩 payload 向量（两 cursor 阶段复用 span）";
+    const std::size_t my_rank = irank;
+    for (std::size_t plane = part.plane_start[my_rank];
+         plane < part.plane_start[my_rank] + part.nplane_per_rank[my_rank]; ++plane) {
+        for (std::size_t in_plane = 0; in_plane < STICK_COUNT; ++in_plane) {
+            const std::size_t point = plane * STICK_COUNT + in_plane;
+            const std::size_t offset = (plane - part.plane_start[my_rank]) * STICK_COUNT + in_plane;
+            EXPECT_EQ(back[offset], slab_value(point, 1.0)) << "脏 cursor 下 point " << point;
         }
     }
 }

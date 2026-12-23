@@ -218,15 +218,20 @@ TEST(FftTransposeTest, PartitionCoversGridAndSticks) {
     std::vector<std::size_t> counts(nrank, 0);
     const std::size_t owned_count = owned.size();
     adm::allgather(cd, &owned_count, 1, counts.data());
-    std::vector<std::size_t> starts(nrank, 0);
-    for (std::size_t jrank = 1; jrank < nrank; ++jrank) {
-        starts[jrank] = starts[jrank - 1] + counts[jrank - 1];
+    // ADR-0079 P3：gatherv 计数/位移为 int 表（从 allgather 的 size_t 表转出）。
+    std::vector<std::int32_t> counts_int(nrank, 0);
+    std::vector<std::int32_t> starts_int(nrank, 0);
+    std::size_t total_owned = 0;
+    for (std::size_t jrank = 0; jrank < nrank; ++jrank) {
+        counts_int[jrank] = static_cast<std::int32_t>(counts[jrank]);
+        starts_int[jrank] = static_cast<std::int32_t>(total_owned);
+        total_owned += counts[jrank];
     }
     std::vector<std::int32_t> gathered(total_of(counts), 0);
     std::int32_t spare = 0;
     const std::int32_t* send_begin = owned.empty() ? &spare : owned.data();
     std::int32_t* recv_begin = gathered.empty() ? &spare : gathered.data();
-    adm::gatherv(cd, send_begin, owned.size(), recv_begin, counts.data(), starts.data(), 0);
+    adm::gatherv(cd, send_begin, owned.size(), recv_begin, counts_int.data(), starts_int.data(), 0);
 
     int verdict = 0;
     if (cd.rank() == 0) {

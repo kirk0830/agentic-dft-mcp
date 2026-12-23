@@ -176,6 +176,11 @@ void CpuCalculationContext::setup(std::span<const double> lattice, double cutoff
     validate_counts_density_.assign(nrank, 0U);
     const bool density_valid = is_fft_partition_valid(part_density, validate_counts_density_);
     assert(density_valid && "密度布局划分非法");
+    // ADR-0079 P3：通信计数/游标 scratch 按 nrank 定尺（server 串行会话 per-session 复用；
+    // gatherv/scatterv 就地转换缓冲与 box_exchange cursor 落点，热路径零分配）。
+    comm_count_int_.assign(nrank, 0);
+    comm_start_int_.assign(nrank, 0);
+    exchange_cursor_.assign(nrank, 0U);
 
     std::vector<Int> density_columns;
     fill_full_stick_columns(density_columns, ngrid[0], ngrid[1]);
@@ -303,6 +308,10 @@ void CpuCalculationContext::clean() noexcept {
     std::vector<char>().swap(validate_taken_density_);
     std::vector<std::size_t>().swap(validate_locals_density_);
     std::vector<std::size_t>().swap(validate_counts_density_);
+    // ADR-0079 P3：通信计数/游标 scratch 随 setup 槽释放（setup 重建时定尺复用）。
+    std::vector<std::int32_t>().swap(comm_count_int_);
+    std::vector<std::int32_t>().swap(comm_start_int_);
+    std::vector<std::size_t>().swap(exchange_cursor_);
     rho_grid_ = Buffer<double>();
     potential_grid_ = Buffer<Complex>();
     rho_g_ = Buffer<Complex>();
@@ -434,6 +443,21 @@ std::span<std::size_t> CpuCalculationContext::validate_locals_density() noexcept
 std::span<std::size_t> CpuCalculationContext::validate_counts_density() noexcept {
     assert(setup_done_ && "validate_counts_density 须先 setup");
     return std::span<std::size_t>(validate_counts_density_.data(), validate_counts_density_.size());
+}
+
+std::span<std::int32_t> CpuCalculationContext::comm_count_int() noexcept {
+    assert(setup_done_ && "comm_count_int 须先 setup");
+    return std::span<std::int32_t>(comm_count_int_.data(), comm_count_int_.size());
+}
+
+std::span<std::int32_t> CpuCalculationContext::comm_start_int() noexcept {
+    assert(setup_done_ && "comm_start_int 须先 setup");
+    return std::span<std::int32_t>(comm_start_int_.data(), comm_start_int_.size());
+}
+
+std::span<std::size_t> CpuCalculationContext::exchange_cursor() noexcept {
+    assert(setup_done_ && "exchange_cursor 须先 setup");
+    return std::span<std::size_t>(exchange_cursor_.data(), exchange_cursor_.size());
 }
 
 std::span<double> CpuCalculationContext::rho_grid() noexcept {
@@ -3141,12 +3165,19 @@ void CpuCalculationContext::build_refined_fft_slot(std::size_t refine) {
             counts3[static_cast<std::size_t>(irank)] = 3U * counts[static_cast<std::size_t>(irank)];
             starts3[static_cast<std::size_t>(irank)] = 3U * starts[static_cast<std::size_t>(irank)];
         }
+        // ADR-0079 P3（setup 一次性，非热路径）：计数/位移经唯一 helper 就地转进 int scratch。
+        const std::span<std::int32_t> count_scratch = comm_count_int();
+        const std::span<std::int32_t> start_scratch = comm_start_int();
         std::vector<Int> all_miller(3U * total, 0);
         std::vector<Int> all_glb(total, 0);
+        detail::to_int_in_place(count_scratch, counts3);
+        detail::to_int_in_place(start_scratch, starts3);
         gatherv(cd_, coarse.g_miller_index.data(), 3U * local_rows, all_miller.data(),
-                counts3.data(), starts3.data(), 0);
-        gatherv(cd_, coarse.g_index_glb.data(), local_rows, all_glb.data(), counts.data(),
-                starts.data(), 0);
+                count_scratch.data(), start_scratch.data(), 0);
+        detail::to_int_in_place(count_scratch, counts);
+        detail::to_int_in_place(start_scratch, starts);
+        gatherv(cd_, coarse.g_index_glb.data(), local_rows, all_glb.data(), count_scratch.data(),
+                start_scratch.data(), 0);
         bcast(cd_, all_miller.data(), all_miller.size(), 0);
         bcast(cd_, all_glb.data(), all_glb.size(), 0);
         struct RefinedRow {

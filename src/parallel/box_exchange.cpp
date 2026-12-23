@@ -177,7 +177,8 @@ void exchange_slab_to_box(const CommunicationDomain& comm, const FftGridRankPart
                           const BoxCommunicationPlan& plan,
                           std::span<const std::complex<double>> wfn_slab,
                           std::span<std::complex<double>> box_buffer,
-                          std::span<const std::size_t> box_offsets) {
+                          std::span<const std::size_t> box_offsets,
+                          std::span<std::size_t> scratch_cursor) {
     const std::size_t nrank = static_cast<std::size_t>(comm.size());
     const std::size_t my_rank = static_cast<std::size_t>(comm.rank());
     const std::size_t npoint = plan.point_owner.size();
@@ -187,6 +188,7 @@ void exchange_slab_to_box(const CommunicationDomain& comm, const FftGridRankPart
     assert(wfn_slab.size() == slab_length_of(slab_part, my_rank) &&
            "wfn_slab 长须为 nplane_local·ns_total");
     assert(box_buffer.size() >= npoint && "box_buffer 至少容纳全部小盒点");
+    assert(scratch_cursor.size() >= nrank && "scratch_cursor 长须 ≥ nrank（caller-owned 工作区）");
 
     if (npoint == 0U) {
         return;
@@ -214,14 +216,14 @@ void exchange_slab_to_box(const CommunicationDomain& comm, const FftGridRankPart
               plan.slab_box_recv_start.data());
 
     // 归位：按全局点序消费各 source 的段（与发送侧的升序过滤逐点同序）。
-    std::vector<std::size_t> cursor(nrank, 0U);
+    // ADR-0079 P3：游标用 caller-owned span（初值/递增规则不变；零项目侧分配）。
     for (std::size_t source = 0; source < nrank; ++source) {
-        cursor[source] = static_cast<std::size_t>(plan.slab_box_recv_start[source]);
+        scratch_cursor[source] = static_cast<std::size_t>(plan.slab_box_recv_start[source]);
     }
     for (std::size_t point = 0; point < npoint; ++point) {
         const std::size_t source = static_cast<std::size_t>(plan.point_owner[point]);
-        box_buffer[point] = recv_buf[cursor[source]];
-        cursor[source] += 1U;
+        box_buffer[point] = recv_buf[scratch_cursor[source]];
+        scratch_cursor[source] += 1U;
     }
 }
 
@@ -229,7 +231,8 @@ void exchange_box_to_slab(const CommunicationDomain& comm, const FftGridRankPart
                           const BoxCommunicationPlan& plan,
                           std::span<const std::complex<double>> box_buffer,
                           std::span<const std::size_t> box_offsets,
-                          std::span<std::complex<double>> wfn_slab) {
+                          std::span<std::complex<double>> wfn_slab,
+                          std::span<std::size_t> scratch_cursor) {
     const std::size_t nrank = static_cast<std::size_t>(comm.size());
     const std::size_t my_rank = static_cast<std::size_t>(comm.rank());
     const std::size_t npoint = plan.point_owner.size();
@@ -239,15 +242,16 @@ void exchange_box_to_slab(const CommunicationDomain& comm, const FftGridRankPart
     assert(box_buffer.size() >= npoint && "box_buffer 至少容纳全部小盒点");
     assert(wfn_slab.size() == slab_length_of(slab_part, my_rank) &&
            "wfn_slab 长须为 nplane_local·ns_total");
+    assert(scratch_cursor.size() >= nrank && "scratch_cursor 长须 ≥ nrank（caller-owned 工作区）");
 
     if (npoint == 0U) {
         return;
     }
 
     // 反向计数/位移直接取 plan 的 setup 期 int 派生表（本 rank 视角；责任 rank = 点序 % nrank）。
-    std::vector<std::size_t> send_cursor(nrank, 0U);
+    // ADR-0079 P3：发送装填游标用 caller-owned span（初值/递增规则不变）。
     for (std::size_t owner = 0; owner < nrank; ++owner) {
-        send_cursor[owner] = static_cast<std::size_t>(plan.box_slab_send_start[owner]);
+        scratch_cursor[owner] = static_cast<std::size_t>(plan.box_slab_send_start[owner]);
     }
     std::vector<Complex> send_buf(int_total_of(plan.box_slab_send_count));
     for (std::size_t point = 0; point < npoint; ++point) {
@@ -255,8 +259,8 @@ void exchange_box_to_slab(const CommunicationDomain& comm, const FftGridRankPart
             continue;
         }
         const std::size_t owner = static_cast<std::size_t>(plan.point_owner[point]);
-        send_buf[send_cursor[owner]] = box_buffer[point];
-        send_cursor[owner] += 1U;
+        send_buf[scratch_cursor[owner]] = box_buffer[point];
+        scratch_cursor[owner] += 1U;
     }
     std::vector<Complex> recv_buf(int_total_of(plan.box_slab_recv_count));
     alltoallv(comm, send_buf.data(), plan.box_slab_send_count.data(),
@@ -264,9 +268,9 @@ void exchange_box_to_slab(const CommunicationDomain& comm, const FftGridRankPart
               plan.box_slab_recv_start.data());
 
     // 接收侧按与发送侧相同的全局点序过滤，逐点累加进本 rank 的 slab（重叠盒共享偏移）。
-    std::vector<std::size_t> recv_cursor(nrank, 0U);
+    // 发送装填阶段已结束 ⇒ 复用同一 caller-owned span，按其 recv 起点重新初始化。
     for (std::size_t sender = 0; sender < nrank; ++sender) {
-        recv_cursor[sender] = static_cast<std::size_t>(plan.box_slab_recv_start[sender]);
+        scratch_cursor[sender] = static_cast<std::size_t>(plan.box_slab_recv_start[sender]);
     }
     for (std::size_t point = 0; point < npoint; ++point) {
         const std::size_t owner = static_cast<std::size_t>(plan.point_owner[point]);
@@ -274,8 +278,8 @@ void exchange_box_to_slab(const CommunicationDomain& comm, const FftGridRankPart
             continue;
         }
         const std::size_t sender = point % nrank;
-        wfn_slab[plan.point_offset[point]] += recv_buf[recv_cursor[sender]];
-        recv_cursor[sender] += 1U;
+        wfn_slab[plan.point_offset[point]] += recv_buf[scratch_cursor[sender]];
+        scratch_cursor[sender] += 1U;
     }
 }
 

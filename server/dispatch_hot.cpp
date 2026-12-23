@@ -268,7 +268,7 @@ bool parallel_operands(const CpuCalculationContext& context) noexcept {
 
 //: P>1 显式**输入**操作数：通用路径取回本 rank 段（失败时 reason 为可恢复拒绝文案）。
 std::optional<std::vector<std::uint8_t>>
-parallel_input_operand(const CpuCalculationContext& context, const ArrayBlock& block,
+parallel_input_operand(CpuCalculationContext& context, const ArrayBlock& block,
                        std::uint8_t dtype_code, std::span<const std::uint64_t> local_shape,
                        std::size_t local_elements, std::string_view what, std::string& reason) {
     return explicit_input_operand(context, block, dtype_code, local_shape, local_elements, what,
@@ -1051,9 +1051,9 @@ void dispatch_stress_ewald(CpuCalculationContext& context, std::span<const Field
 // 通用路径（同 HPSI/GRID_TO_G 的输入方向）。
 
 //: per-channel 实空间场的**本 rank slab**（元素数 = width·slab_local；失败时 reason 可恢复文案）。
-std::optional<std::vector<double>>
-stress_slab_field(const CpuCalculationContext& context, const FieldValue& value, std::size_t width,
-                  std::string_view what, std::string& reason) {
+std::optional<std::vector<double>> stress_slab_field(CpuCalculationContext& context,
+                                                     const FieldValue& value, std::size_t width,
+                                                     std::string_view what, std::string& reason) {
     const std::size_t elements = width * slab_count(context);
     const ArrayBlock& block = array_of(value, what);
     if (parallel_operands(context)) {

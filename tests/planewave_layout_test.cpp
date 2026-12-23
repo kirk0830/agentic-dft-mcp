@@ -91,13 +91,16 @@ bool read_rows(std::ifstream& stream, const char* marker, std::size_t ng, bool w
 std::vector<Int> all_gatherv(const adm::CommunicationDomain& cd, const std::vector<Int>& local) {
     const std::size_t nrank = static_cast<std::size_t>(cd.size());
     std::size_t local_count = local.size();
-    std::vector<std::size_t> counts(nrank, 0U);
-    adm::allgather(cd, &local_count, 1U, counts.data());
-    std::vector<std::size_t> starts(nrank, 0U);
+    std::vector<std::size_t> rank_counts(nrank, 0U);
+    adm::allgather(cd, &local_count, 1U, rank_counts.data());
+    // ADR-0079 P3：gatherv 计数/位移为 int 表（测试辅助一次性重建）。
+    std::vector<std::int32_t> counts(nrank, 0);
+    std::vector<std::int32_t> starts(nrank, 0);
     std::size_t total = 0U;
     for (std::size_t jrank = 0; jrank < nrank; ++jrank) {
-        starts[jrank] = total;
-        total += counts[jrank];
+        counts[jrank] = static_cast<std::int32_t>(rank_counts[jrank]);
+        starts[jrank] = static_cast<std::int32_t>(total);
+        total += rank_counts[jrank];
     }
     const std::size_t joined_capacity = total + 1U;
     std::vector<Int> joined(joined_capacity);

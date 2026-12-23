@@ -91,6 +91,17 @@ public:
     std::span<std::size_t> validate_locals_density() noexcept;
     std::span<std::size_t> validate_counts_density() noexcept;
 
+    // 通信计数/游标 scratch（ADR-0079 P3：server 串行会话 per-session 槽、setup 定尺 nrank、
+    // 跨调用复用；零额外分配）。
+    //   · comm_count_int()/comm_start_int()：gatherv/scatterv 的 caller-owned int 计数/位移缓冲
+    //     （长 nrank；调用方先把 size_t 表经 detail::to_int_in_place 就地转换）。
+    //   · exchange_cursor()：box_exchange 三 cursor 的 caller-owned span<size_t> 落点
+    //     （长 nrank；函数内按 plan 起点初始化）。
+    // 语义同 validate_*：内容由消费函数覆写，不保留。
+    std::span<std::int32_t> comm_count_int() noexcept;
+    std::span<std::int32_t> comm_start_int() noexcept;
+    std::span<std::size_t> exchange_cursor() noexcept;
+
     // 场存储（geometry-sized 驻留场，内容由 T3 核填充/消费）。
     std::span<double> rho_grid() noexcept;                     // nplane_local_density*nx*ny
     std::span<std::complex<double>> potential_grid() noexcept; // 同长 complex slab
@@ -784,6 +795,10 @@ private:
     std::vector<char> validate_taken_density_;
     std::vector<std::size_t> validate_locals_density_;
     std::vector<std::size_t> validate_counts_density_;
+    // ADR-0079 P3：通信计数/游标 scratch（setup 定尺 nrank；per-session 持有、跨调用复用）。
+    std::vector<std::int32_t> comm_count_int_;
+    std::vector<std::int32_t> comm_start_int_;
+    std::vector<std::size_t> exchange_cursor_;
     Buffer<double> rho_grid_;
     Buffer<std::complex<double>> potential_grid_;
     Buffer<std::complex<double>> rho_g_;

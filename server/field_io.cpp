@@ -517,7 +517,8 @@ bool resolve_field_index(const CpuCalculationContext& context, std::uint16_t fie
 // ---- FETCH_FIELD：gatherv 到 rank0，按 rank 序切 ragged ArrayBlock -------------------------
 
 void fetch_segments(const CommunicationDomain& comm, std::span<const std::uint8_t> local,
-                    std::uint8_t dtype_code, std::uint32_t& reply_op,
+                    std::uint8_t dtype_code, std::span<std::int32_t> count_scratch,
+                    std::span<std::int32_t> start_scratch, std::uint32_t& reply_op,
                     std::vector<std::uint8_t>& reply_payload) {
     const std::size_t element_bytes = element_bytes_of(dtype_code);
     if (local.size() % element_bytes != 0) {
@@ -539,6 +540,9 @@ void fetch_segments(const CommunicationDomain& comm, std::span<const std::uint8_
         byte_start[static_cast<std::size_t>(rank)] = total;
         total += bytes;
     }
+    // ADR-0079 P3：计数/位移就地转进 caller-owned int scratch（gatherv 零分配）。
+    detail::to_int_in_place(count_scratch, byte_count);
+    detail::to_int_in_place(start_scratch, byte_start);
     // 非 root 不持全量副本（MPI 契约：Gatherv 的 recvbuf 只在 root 有效）。
     std::vector<std::uint8_t> gathered;
     std::uint8_t* target = nullptr;
@@ -546,8 +550,8 @@ void fetch_segments(const CommunicationDomain& comm, std::span<const std::uint8_
         gathered.assign(total, 0);
         target = gathered.data();
     }
-    gatherv<std::uint8_t>(comm, local.data(), local.size(), target, byte_count.data(),
-                          byte_start.data());
+    gatherv<std::uint8_t>(comm, local.data(), local.size(), target, count_scratch.data(),
+                          start_scratch.data());
     if (comm.rank() != 0) { // 只有 rank0 回帧
         reply_op = 0;
         reply_payload.clear();
@@ -594,7 +598,8 @@ void dispatch_fetch_field(CpuCalculationContext& context, std::span<const FieldV
     const std::span<std::byte> view = field_view(context, field_id, index);
     const std::span<const std::uint8_t> local(reinterpret_cast<const std::uint8_t*>(view.data()),
                                               view.size());
-    fetch_segments(context.comm(), local, dtype_code, reply_op, reply_payload);
+    fetch_segments(context.comm(), local, dtype_code, context.comm_count_int(),
+                   context.comm_start_int(), reply_op, reply_payload);
 }
 
 // ---- PUSH_FIELD：bcast 头部（field_id/ik/逐 rank 段长）+ scatterv 分段体 --------------------
@@ -695,7 +700,8 @@ void dispatch_push_field(CpuCalculationContext& context, std::span<const FieldVa
     const std::int64_t receive = blocked ? expected[static_cast<std::size_t>(comm.rank())]
                                          : local_count;
     const std::vector<std::uint8_t> local_bytes =
-        scatter_rank_block(comm, dtype_code, block, expected, receive);
+        scatter_rank_block(comm, dtype_code, block, expected, receive, context.comm_count_int(),
+                           context.comm_start_int());
     // ④ 写驻留视图（纯 memcpy，零数值）。块分段场只写前缀（容量尾部保持原内容）。
     if (blocked) {
         if (local_bytes.size() > view.size()) {
@@ -860,7 +866,7 @@ void dispatch_slab_to_box(CpuCalculationContext& context, std::span<const FieldV
     exchange_slab_to_box(context.comm(), context.partition_density(), tables.plan,
                          std::span<const Complex>(slab.data(), slab.size()),
                          std::span<Complex>(box_buffer.data(), box_buffer.size()),
-                         tables.box_offsets);
+                         tables.box_offsets, context.exchange_cursor());
     if (context.comm().rank() != 0) { // 只有 rank0 回帧
         reply_op = 0;
         reply_payload.clear();
@@ -947,7 +953,8 @@ void dispatch_box_to_slab(CpuCalculationContext& context, std::span<const FieldV
     std::vector<Complex> slab(local_elements, Complex(0.0, 0.0));
     exchange_box_to_slab(context.comm(), context.partition_density(), tables.plan,
                          std::span<const Complex>(box_buffer.data(), box_buffer.size()),
-                         tables.box_offsets, std::span<Complex>(slab.data(), slab.size()));
+                         tables.box_offsets, std::span<Complex>(slab.data(), slab.size()),
+                         context.exchange_cursor());
     // 全局 slab（rank 序拼接 = density 布局）gatherv 到 rank0 回单个 ARRAY。
     const CommunicationDomain& comm = context.comm();
     const std::size_t element_bytes = sizeof(Complex);
@@ -973,8 +980,11 @@ void dispatch_box_to_slab(CpuCalculationContext& context, std::span<const FieldV
         gathered.assign(total, 0U);
         target = gathered.data();
     }
-    gatherv<std::uint8_t>(comm, local, slab.size() * element_bytes, target, byte_count.data(),
-                          byte_start.data());
+    // ADR-0079 P3：计数/位移就地转进 caller-owned int scratch（gatherv 零分配）。
+    detail::to_int_in_place(context.comm_count_int(), byte_count);
+    detail::to_int_in_place(context.comm_start_int(), byte_start);
+    gatherv<std::uint8_t>(comm, local, slab.size() * element_bytes, target,
+                          context.comm_count_int().data(), context.comm_start_int().data());
     if (comm.rank() != 0) { // 只有 rank0 回帧
         reply_op = 0;
         reply_payload.clear();
@@ -1017,11 +1027,11 @@ std::vector<std::int64_t> gather_rank_element_counts(const CommunicationDomain& 
     return counts;
 }
 
-std::vector<std::uint8_t> scatter_rank_block(const CommunicationDomain& comm,
-                                             std::uint8_t dtype_code,
-                                             std::span<const std::uint8_t> block,
-                                             std::span<const std::int64_t> counts,
-                                             std::int64_t local_count) {
+std::vector<std::uint8_t>
+scatter_rank_block(const CommunicationDomain& comm, std::uint8_t dtype_code,
+                   std::span<const std::uint8_t> block, std::span<const std::int64_t> counts,
+                   std::int64_t local_count, std::span<std::int32_t> count_scratch,
+                   std::span<std::int32_t> start_scratch) {
     const std::size_t element_bytes = element_bytes_of(dtype_code);
     const int nrank = comm.size();
     if (counts.size() != static_cast<std::size_t>(nrank)) {
@@ -1046,14 +1056,17 @@ std::vector<std::uint8_t> scatter_rank_block(const CommunicationDomain& comm,
     if (rank == 0 && block.size() != total) {
         reject("整块字节数与分段计数之和不符");
     }
+    // ADR-0079 P3：计数/位移就地转进 caller-owned int scratch（scatterv 零分配）。
+    detail::to_int_in_place(count_scratch, byte_count);
+    detail::to_int_in_place(start_scratch, byte_start);
     std::vector<std::uint8_t> local(static_cast<std::size_t>(local_count) * element_bytes, 0);
-    scatterv<std::uint8_t>(comm, block.data(), byte_count.data(), byte_start.data(), local.data(),
-                           local.size());
+    scatterv<std::uint8_t>(comm, block.data(), count_scratch.data(), start_scratch.data(),
+                           local.data(), local.size());
     return local;
 }
 
 std::optional<std::vector<std::uint8_t>>
-explicit_input_operand(const CpuCalculationContext& context, const ArrayBlock& block,
+explicit_input_operand(CpuCalculationContext& context, const ArrayBlock& block,
                        std::uint8_t dtype_code, std::span<const std::uint64_t> local_shape,
                        std::size_t local_elements, std::string_view what, std::string& reason) {
     if (block.dtype_code != dtype_code) {
@@ -1097,7 +1110,8 @@ explicit_input_operand(const CpuCalculationContext& context, const ArrayBlock& b
         return std::nullopt;
     }
     return scatter_rank_block(comm, dtype_code, block.data, counts,
-                              static_cast<std::int64_t>(local_elements));
+                              static_cast<std::int64_t>(local_elements), context.comm_count_int(),
+                              context.comm_start_int());
 }
 
 void dispatch_field_request(CpuCalculationContext& context, std::uint32_t request_op,

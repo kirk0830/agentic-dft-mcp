@@ -542,8 +542,13 @@ std::vector<Complex> assemble_refined_stencil_grid(CpuCalculationContext& contex
                 starts[static_cast<std::size_t>(rank - 1)] +
                 counts[static_cast<std::size_t>(rank - 1)];
         }
-        gatherv(context.comm(), slab.data(), slab.size(), flat_grid.data(), counts.data(),
-                starts.data(), 0);
+        // ADR-0079 P3：T005 不持平面维度（ns_total 是 k 球并集棒数 ≠ ngrid_x·ngrid_y），
+        // 表不能由 T005 静态派生 ⇒ 用 context per-session int scratch ＋就地转换（gatherv
+        // 零分配）。
+        detail::to_int_in_place(context.comm_count_int(), counts);
+        detail::to_int_in_place(context.comm_start_int(), starts);
+        gatherv(context.comm(), slab.data(), slab.size(), flat_grid.data(),
+                context.comm_count_int().data(), context.comm_start_int().data(), 0);
         bcast(context.comm(), flat_grid.data(), flat_grid.size(), 0);
     }
     std::vector<Complex> grid(npt, Complex{});
@@ -651,8 +656,12 @@ std::vector<Complex> assemble_stencil_grid(CpuCalculationContext& context, std::
                 starts[static_cast<std::size_t>(rank - 1)] +
                 counts[static_cast<std::size_t>(rank - 1)];
         }
-        gatherv(context.comm(), slab.data(), slab.size(), flat_grid.data(), counts.data(),
-                starts.data(), 0);
+        // ADR-0079 P3：同 assemble_refined_stencil_grid——T005 无平面维度 ⇒ context scratch
+        // ＋就地转换。
+        detail::to_int_in_place(context.comm_count_int(), counts);
+        detail::to_int_in_place(context.comm_start_int(), starts);
+        gatherv(context.comm(), slab.data(), slab.size(), flat_grid.data(),
+                context.comm_count_int().data(), context.comm_start_int().data(), 0);
         bcast(context.comm(), flat_grid.data(), flat_grid.size(), 0);
         flat_source = flat_grid;
     }
@@ -888,7 +897,7 @@ bool assemble_becp(const CpuCalculationContext& context, const std::vector<KbCol
 }
 
 // 叶子结果全秩归并 → 全局规范行序（g_index_glb 升序 = 串行枚举序 = client batch 列序）。
-std::vector<Complex> assemble_wave_reply(const CpuCalculationContext& context, std::size_t ik,
+std::vector<Complex> assemble_wave_reply(CpuCalculationContext& context, std::size_t ik,
                                          const std::vector<Complex>& local_result) {
     const std::size_t local_rows = context.map_wave(ik).ngmax;
     std::vector<Complex> local(local_rows, Complex{});
@@ -909,6 +918,12 @@ std::vector<Complex> assemble_wave_reply(const CpuCalculationContext& context, s
         starts[rank] = total;
         total += counts[rank];
     }
+    // ADR-0079 P3：逐调用 allgather 现算的段表 → context per-session int scratch（两 gatherv
+    // 共用）。
+    detail::to_int_in_place(context.comm_count_int(), counts);
+    detail::to_int_in_place(context.comm_start_int(), starts);
+    const std::span<std::int32_t> count_int = context.comm_count_int();
+    const std::span<std::int32_t> start_int = context.comm_start_int();
     std::vector<std::int32_t> local_glb(local_rows, 0);
     const PlanewaveParallelMapping& map = context.map_wave(ik);
     for (std::size_t row = 0; row < local_rows; ++row) {
@@ -921,10 +936,10 @@ std::vector<Complex> assemble_wave_reply(const CpuCalculationContext& context, s
         gathered.assign(total, Complex{});
         glb_gathered.assign(total, 0);
     }
-    gatherv(context.comm(), local.data(), local_rows, gathered.data(), counts.data(),
-            starts.data(), 0);
-    gatherv(context.comm(), local_glb.data(), local_rows, glb_gathered.data(), counts.data(),
-            starts.data(), 0);
+    gatherv(context.comm(), local.data(), local_rows, gathered.data(), count_int.data(),
+            start_int.data(), 0);
+    gatherv(context.comm(), local_glb.data(), local_rows, glb_gathered.data(), count_int.data(),
+            start_int.data(), 0);
     std::vector<Complex> reply(total, Complex{});
     if (rank == 0) {
         std::vector<std::size_t> order(total, 0U);

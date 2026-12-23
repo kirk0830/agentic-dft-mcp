@@ -220,9 +220,12 @@ void expose_parallel(py::module_& scope) {
             const std::vector<std::size_t> offsets = size_values(box_offsets, "box_offsets");
             const BoxCommunicationPlan prepared = plan_with_int_tables(plan, slab_part);
             require_valid_box_plan(slab_part, prepared, offsets, "exchange_slab_to_box");
+            // ADR-0079 P3：绑定路径非热路径 ⇒ cursor scratch 逐调用分配（沿 plan_with_int_tables
+            // 先例披露；C++ server 路径用 context per-session 槽）。
+            std::vector<std::size_t> cursor(slab_part.nrank, 0U);
             {
                 py::gil_scoped_release release;
-                exchange_slab_to_box(comm, slab_part, prepared, slab, buffer, offsets);
+                exchange_slab_to_box(comm, slab_part, prepared, slab, buffer, offsets, cursor);
             }
         },
         py::arg("comm"), py::arg("slab_part"), py::arg("plan"), py::arg("wfn_slab"),
@@ -244,9 +247,12 @@ void expose_parallel(py::module_& scope) {
                 mutable_flat_span<std::complex<double>>(wfn_slab, "wfn_slab", local);
             const BoxCommunicationPlan prepared = plan_with_int_tables(plan, slab_part);
             require_valid_box_plan(slab_part, prepared, offsets, "exchange_box_to_slab");
+            // ADR-0079 P3：绑定路径非热路径 ⇒ cursor scratch 逐调用分配（同
+            // exchange_slab_to_box）。
+            std::vector<std::size_t> cursor(slab_part.nrank, 0U);
             {
                 py::gil_scoped_release release;
-                exchange_box_to_slab(comm, slab_part, prepared, buffer, offsets, slab);
+                exchange_box_to_slab(comm, slab_part, prepared, buffer, offsets, slab, cursor);
             }
         },
         py::arg("comm"), py::arg("slab_part"), py::arg("plan"), py::arg("box_buffer"),
