@@ -13,7 +13,8 @@
 
 **通道语义**（``nspin=2``）：驻留 ``rho_g`` 是单通道（``(npt,)``）；自旋密度由调用方以
 caller-owned 会话槽给出（``(npt, nspin)``，末轴为自旋通道，与 ``calc_exc_vxc_spin`` 同一约定）。
-群平均是逐通道独立的一元运算，故本模块沿末轴逐通道复用同一公式；通道间不做任何混合。
+群平均是逐通道独立的一元运算（标量密度、Θ 恒等），故本模块沿末轴逐通道复用同一公式；通道间
+不做任何混合（磁化密度的 Θ 符号混合走 :func:`adm.scf.symmetry.calc_symmetrized_magnetization_g`）。
 """
 
 from __future__ import annotations
@@ -62,7 +63,9 @@ def symmetrize_channels(
     参数：
         rho_g: ``(npt,)`` 或 ``(npt, nspin)`` complex128，**C-order 全网格**对齐（驻留行序须先经
             :func:`density_g_triples` 同一 ``scatter_rows`` 桥翻过来）。
-        symmetry_ops: :func:`adm.scf.symmetry.calc_symmetry_ops` 的输出（只用 rotations/translations）。
+        symmetry_ops: :func:`adm.scf.symmetry.calc_symmetry_ops` 的输出（用 rotations/translations；
+            容器另带 (nops,) 的 ``time_reversal`` 数组——标量/总密度的群平均里 Θ 恒等，不消费它，
+            磁化密度的 (−1)^θ 符号在 :func:`adm.scf.symmetry.calc_symmetrized_magnetization_g`）。
         integer_triples: ``(npt, 3)`` int64，与 ``rho_g`` 逐行对齐的 Miller 三元组。
         grid_shape: ``(nx, ny, nz)`` padded FFT 网格形状（C-order 的对齐基准）。
 

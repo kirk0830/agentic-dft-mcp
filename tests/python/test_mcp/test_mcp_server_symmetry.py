@@ -315,6 +315,7 @@ async def _measure(backend: str) -> dict:
         "artifact_ops": artifact_ops,
         "ops": ops,
         "ops_diagnostics": dict(ops_record["diagnostics"]),
+        "ops_data": dict(ops_record["data"]),
         "record": record,
         "diagnostics": dict(record["diagnostics"]),
         "triples": triples,
@@ -356,6 +357,9 @@ def test_symmetrize_rho_g_matches_oracle_on_all_tracks(backend: str) -> None:
     assert ops["rotations"].shape == (DIAMOND_OPERATIONS, 3, 3)
     assert (int(ops_diagnostics["number"]), str(ops_diagnostics["international"])) == DIAMOND_GROUP
     assert int(ops_diagnostics["n_operations"]) == DIAMOND_OPERATIONS
+    # D2 契约同步：time_reversal 是逐 op 数组（非磁全 True），tool 面回传数组 + 计数。
+    assert int(ops_diagnostics["n_time_reversal"]) == DIAMOND_OPERATIONS
+    assert measured["ops_data"]["time_reversal"] == [True] * DIAMOND_OPERATIONS
     assert measured["artifact_ops"].startswith("buf://prep/")
 
     # oracle：同一组公开函数 + 同一 pws 三元组独立重算（不经会话布局桥）

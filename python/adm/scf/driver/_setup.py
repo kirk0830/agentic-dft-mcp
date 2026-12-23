@@ -187,15 +187,23 @@ def _setup_geometry(
 
 
 def _setup_kpoints(config, pws, use_symmetry, symprec):
-    """k 点与（可选的）空间群操作：全 MP 网格，或 ``use_symmetry`` 的 ir-k + 不等权重。
+    """k 点与（可选的）对称操作：全 MP 网格，或 ``use_symmetry`` 的 ir-k + 不等权重。
 
     每个 k 只是在这张 FFT 网格的 G 上按 ``|G+k|²/2 ≤ cutoff`` 重选球；``kmesh=(1,1,1)`` 时
     逐位退回 Γ 球。对称约化路径（ADR-0018）改用 ir-k + 权重，并在每步把密度投回对称子空间；
     默认走完整网格，保证既有基线逐位不变。
+
+    **种子磁矩接线（ADR-0018 增补 D6/D8）**：``initial_magnetization`` 非零（仅 nspin=2 可能，
+    nspin=1 由输入层保证全零）⇒ 探测**磁群**（逐 op θ）；全零 / ``None`` ⇒ 非磁（全空间群 +
+    Θ 恒在，逐 op 数组全 True）。容器随 ``symmetry_ops`` 一路带到折叠/对称化/力投影。
     """
     if use_symmetry:
         symmetry_ops = calc_symmetry_ops(
-            config["cell"], config["atom_positions"], config["symbols"], symprec=symprec
+            config["cell"],
+            config["atom_positions"],
+            config["symbols"],
+            symprec=symprec,
+            magnetization=config["initial_magnetization"],
         )
         return calc_ir_kpoints(config["kmesh"], pws["reciprocal"], symmetry_ops), symmetry_ops
     return enumerate_kpoints(config["kmesh"], pws["reciprocal"]), None
@@ -259,19 +267,6 @@ def _resolve_calc_rho(calc_rho, nspin):
     if calc_rho is not None:
         return calc_rho
     return calc_rho_from_wfc_spin if nspin == 2 else calc_rho_from_wfc
-
-
-def _check_spin_symmetry(nspin, use_symmetry):
-    """自旋 × 对称约化的组合未验收（ADR-0032 决策6）：``nspin=2`` 时拒绝 ``use_symmetry=True``。
-
-    自旋极化破时间反演，对称约化需 ``time_reversal=False`` 接线，而自旋+对称组合的物理正确性
-    尚无 ADR 覆盖（留后续卡）。此处**显式拒绝**，而不是静默走一条未验收的路径。
-    """
-    if nspin == 2 and use_symmetry:
-        raise NotImplementedError(
-            "nspin=2 with use_symmetry=True is not supported yet (spin polarization breaks "
-            "time-reversal symmetry; ADR-0032). Run the spin SCF with use_symmetry=False"
-        )
 
 
 def _check_spin_seeding(

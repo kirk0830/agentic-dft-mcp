@@ -37,8 +37,9 @@ callable（例如神经网络预测的 XC 势或密度），只要求保持数�
 k 点（wave-2/14，ADR-0008；wave-2/18 加对称约化）：输入 ``kmesh = (n1, n2, n3)`` 展开成
 ``nk = n1n2n3`` 个等权 k 点（``w_k = 1/nk``，:func:`adm.scf.kpoints.enumerate_kpoints`）。
 ``use_symmetry=True``（ADR-0018）时改用 :func:`adm.scf.symmetry.calc_ir_kpoints` 的 **ir-k +
-不等权重**（``Σ_k w_k = 1``，轨道大小 / 网格点数），每步把密度投回空间群对称子空间
-（:func:`adm.scf.symmetry.calc_symmetrized_rho_g`；修偶数网格的对称破缺），收敛后把力投到
+不等权重**（``Σ_k w_k = 1``，轨道大小 / 网格点数），每步把密度投回对称子空间
+（:func:`adm.scf.symmetry.calc_symmetrized_rho_g`；修偶数网格的对称破缺；nspin=2 时磁化密度另走
+:func:`adm.scf.symmetry.calc_symmetrized_magnetization_g`，逐 op Θ 符号），收敛后把力投到
 不变子空间（:func:`adm.scf.symmetry.calc_symmetrized_forces`；ir-k 的 k 求和对矢量量不协变，
 不投影会留假力，见该函数 docstring）。每个 k 有自己的
 平面波球
@@ -72,7 +73,8 @@ XC 泛函的输入改为 ``ρ_total = ρ_val + ρ_core``；**Hartree/Poisson 仍
 ``ρ_up = ρ_down = ρ_total/2`` 均分、磁矩恒 0，整条轨迹与 ``nspin=1`` 逐位退化。``nspin=2`` 开壳层
 （``N_e`` 奇）需 ``smearing_sigma > 0``（共享 μ 的分数占据）；自旋解析力按驱动装配给出
 （BL-spin-07：总价密度 + 通道平均 ``v_xc`` + 逐 k 拼接两通道 KB 带/占据，forces kernel 零改）、
-``nspin=2`` 与 ``use_symmetry=True`` 组合显式拒绝（自旋破时间反演）。返回契约是
+``nspin=2`` 也可以走 ``use_symmetry=True``（ADR-0018 增补 D1–D11：磁群完整——非磁共线 ζ=0 退化到
+全空间群＋Θ，磁序走 Shubnikov 磁群，ir-k 折叠逐 op θ、密度/磁化对称化与力投影 op 集换磁群）。返回契约是
 **加法扩展**：``rho_grid`` 仍是总价密度，另给 ``rho_spin`` 与 ``total_moment``（``nspin=1``
 分别为 ``None`` / 0）。
 
@@ -100,7 +102,7 @@ XC 泛函的输入改为 ``ρ_total = ρ_val + ρ_core``；**Hartree/Poisson 仍
 :mod:`._density`    密度 ``ρ(r) = Σ_k w_k Σ_n f_nk|ψ_nk|²``
 :mod:`._energy`     三项 k-求和能量 + ``E_total`` / Mermin ``F`` 装配
 :mod:`._convergence` 密度残差 / 收敛判据 / 混合
-:mod:`._symmetry`   空间群对称化（密度投回对称子空间、力投到不变子空间）
+:mod:`._symmetry`   对称化（总密度/磁化密度投回对称子空间、力投到不变子空间）
 :mod:`._forces`     收敛后的 Hellmann-Feynman 力
 :mod:`._result`     返回 dict 装配
 :mod:`._io`         verbose 打印（唯一 I/O 边界）
@@ -134,6 +136,7 @@ from ..potential import calc_exc_vxc_lda_pz, calc_structure_factor, calc_vhartre
 from ..symmetry import (
     calc_ir_kpoints,
     calc_symmetrized_forces,
+    calc_symmetrized_magnetization_g,
     calc_symmetrized_rho_g,
     calc_symmetry_ops,
 )
@@ -186,7 +189,6 @@ from ._setup import (
     _calc_number_of_bands,
     _check_number_of_bands,
     _check_occupied_bands,
-    _check_spin_symmetry,
     _resolve_calc_exc_vxc,
     _resolve_calc_kb,
     _resolve_calc_rho,
@@ -200,7 +202,7 @@ from ._setup import (
     _validate_pp_content,
     _validate_species_bag,
 )
-from ._symmetry import _symmetrize_density, _symmetrize_forces
+from ._symmetry import _symmetrize_density, _symmetrize_forces, _symmetrize_magnetization
 
 # 公开名只有驱动本身；下面的 ``_`` 前缀重导出是**向后兼容**的旧模块命名空间
 # （``adm.scf.driver.<步骤函数>``，测试按单职责步骤函数单测时用它，ADR-0027 禁则 6）。

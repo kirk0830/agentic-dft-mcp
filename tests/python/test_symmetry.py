@@ -173,7 +173,10 @@ def test_calc_symmetry_ops_diamond_group():
     assert len(ops["rotations"]) == 48, "Fd-3m 原胞阶 = 192/4 = 48"
     assert ops["number"] == 227
     assert ops["international"].startswith("Fd-3m")
-    assert ops["time_reversal"] is True
+    # 时间反演契约是逐 op 数组 (nops,)（ADR-0018 增补 D2；标量 bool 旧路已废）：非磁全 True。
+    assert np.asarray(ops["time_reversal"]).shape == (48,)
+    assert np.asarray(ops["time_reversal"]).dtype == bool
+    assert bool(np.all(ops["time_reversal"])), "非磁 nspin=1：Θ 恒在（全 True）"
     assert ops["symprec"] == pytest.approx(1e-5)
 
     rotations = np.asarray(ops["rotations"])
@@ -270,7 +273,8 @@ def test_ir_kpoints_match_spglib():
     cell, _, fractional, numbers = si_geometry_bohr()
     reciprocal = 2.0 * np.pi * np.linalg.inv(cell).T
     ops = si_ops()
-    assert ops["time_reversal"] is True
+    assert np.asarray(ops["time_reversal"]).shape == (48,)
+    assert bool(np.all(ops["time_reversal"]))
 
     for mesh_size in range(1, 8):
         expected = spglib_orbit_partition(mesh_size, cell, fractional, numbers)

@@ -8,8 +8,10 @@
 - ``driver._density``：``_split_density_equally``（ζ=0 均分播种/重构）与 ``_calc_rho_from_bands``
   的逐通道累加（每次 ``calc_rho_from_wfc_spin`` 调用走 (nspin,nbands,npt) 规整张量）。
 - ``driver._energy``：``Σ_σ`` 三项 k-求和能量 + ``∫ρv_xc = Σ_σ∫ρ_σ v_xc^σ`` + ``E_xc`` 用总密度。
-- ``driver._setup``：注入点缺省值随 ``nspin`` 解析、自旋 × 对称约化的显式拒绝、磁矩播种的
-  物理上限校验（播种本体见 BL-spin-06b 的 :mod:`test_spin_magnetization`）。
+- ``driver._setup``：注入点缺省值随 ``nspin`` 解析、磁矩播种的物理上限校验（播种本体见
+  BL-spin-06b 的 :mod:`test_spin_magnetization`）。自旋 × 对称约化已由 ADR-0018 增补覆盖
+  （磁群完整）：原来的「显式拒绝」钉已取代为接受/等价用例（磁群物理门的本体在
+  :mod:`test_spin_symmetry`）。
 
 期望值来源（不是实现自证）：
 
@@ -52,7 +54,6 @@ from adm.scf.driver import (  # noqa: E402
     _calc_kinetic_energy,
     _calc_occupation,
     _calc_rho_from_bands,
-    _check_spin_symmetry,
     _pad_spectra,
     _resolve_calc_exc_vxc,
     _resolve_calc_rho,
@@ -334,12 +335,33 @@ def test_spin_scf_runs_with_explicit_none_initial_magnetization():
     assert result["charge"] == pytest.approx(result["n_electrons"], rel=1e-10)
 
 
-def test_spin_with_symmetry_reduction_is_rejected():
-    """自旋 × 对称约化组合未验收（ADR-0032 决策6）：显式拒绝，不静默走未验收路径。"""
-    _check_spin_symmetry(1, True)  # 非磁 + 对称约化照旧
-    _check_spin_symmetry(2, False)  # 自旋 + 完整网格照旧
-    with pytest.raises(NotImplementedError):
-        _check_spin_symmetry(2, True)
+@needs_libxc
+def test_spin_with_symmetry_reduction_is_accepted():
+    """自旋 × 对称约化**已验收**（ADR-0018 增补 D1–D11）：取代原「显式拒绝」钉，禁新旧共存。
+
+    机制 G 取代闭合：原来的「自旋 + 对称约化」显式拒绝分支已删除（ADR-0018 增补 D9），
+    ``nspin=2`` + ``use_symmetry=True`` 走磁群路（非磁 ζ=0 退化全空间群＋Θ；磁序走 Shubnikov
+    磁群）。磁群 op 集/折叠/等价门在 :mod:`test_spin_symmetry`；此处只钉「入口接受 + ir-k 容器
+    结构 + Γ-only 理想位力被投影」三条边界事实（实测：能量与全网格差 1.3e-7 Ha，力 9.2e-3 → 0）。
+    """
+    result = run(
+        si_input(nspin=2, cutoff=GOLDEN_CUTOFF_HARTREE), max_iter=200, use_symmetry=True
+    )
+    assert result["converged"] is True
+    assert set(result["kpoints"]) == {
+        "kmesh", "nk", "nk_full", "k_fractional", "k_cart", "weights", "orbit_sizes",
+        "mapping", "n_ops_used",
+    }
+    assert result["kpoints"]["nk"] == 1  # Γ-only 折叠后仍 1 k
+    assert np.sum(result["kpoints"]["weights"]) == pytest.approx(1.0, abs=1e-14)
+    assert result["total_moment"] == 0.0
+    assert np.array_equal(result["rho_spin"][..., 0], result["rho_spin"][..., 1])
+    assert result["charge"] == pytest.approx(result["n_electrons"], rel=1e-10)
+    # 理想位力：全网格留 aliasing 残力（实测 9.2e-3 eV/Å），对称路径经投影清零。
+    assert np.max(np.abs(result["forces"])) * EV_PER_HARTREE_BOHR < 1e-9
+    plain = run(si_input(nspin=2, cutoff=GOLDEN_CUTOFF_HARTREE), max_iter=200)
+    assert np.max(np.abs(plain["forces"])) * EV_PER_HARTREE_BOHR > 1e-3
+    assert result["energy"] == pytest.approx(plain["energy"], rel=0.0, abs=1e-5)
 
 
 # --------------------------------------------------------------------- 端到端：ζ=0 退化硬门

@@ -58,7 +58,6 @@ from ._setup import (
     _check_number_of_bands,
     _check_occupied_bands,
     _check_spin_seeding,
-    _check_spin_symmetry,
     _is_gga,
     _magnetization_factors_from_species,
     _resolve_calc_exc_vxc,
@@ -74,7 +73,7 @@ from ._setup import (
     _setup_kpoints,
     _validate_species_bag,
 )
-from ._symmetry import _symmetrize_density, _symmetrize_forces
+from ._symmetry import _symmetrize_density, _symmetrize_forces, _symmetrize_magnetization
 
 
 #: 混合外层振荡检测 / 停滞早停的默认参数（ADR-0054 D1/D2；默认值由实现卡实测选定）。
@@ -143,8 +142,9 @@ def run(
     混合分**两路**（ADR-0032 决策3）：总密度 ``ρ_total = ρ_up + ρ_down`` 用 ``mix_alpha``、
     磁矩 ``m = ρ_up − ρ_down`` 用 ``mix_alpha_spin``，各自一套 Pulay 历史（复用同一 mix kernel），
     混合后按 ``ρ_up = (ρ_total + m)/2`` 重组；``drho`` 判据取总密度残差与磁矩残差**较大者**
-    （否则磁矩未收敛也会判绿）。``nspin=2`` 时 ``use_symmetry=True`` 未验收（见下）；解析力按
-    自旋装配给出（BL-spin-07：总价密度 + 通道平均 ``v_xc`` + 逐 k 拼接两通道 KB 带/占据）。
+    （否则磁矩未收敛也会判绿）。``nspin=2`` + ``use_symmetry=True`` 走**磁群**路（ADR-0018 增补
+    D1–D11，见 ``use_symmetry`` 参数说明）；解析力按自旋装配给出（BL-spin-07：总价密度 +
+    通道平均 ``v_xc`` + 逐 k 拼接两通道 KB 带/占据）。
     ``nspin=1``（默认）的整条路径**逐位不变**（形状即分派，与引入自旋前同一表达式）。
 
     Args
@@ -192,8 +192,11 @@ def run(
             2×2×2 残力来源里，局域/NLCC/Ewald 三项都靠这一步），但**非局域力的 k 求和不协变**
             （``F(R^{-T}k) = M_R F(k)``，"代表点 × 轨道大小"丢掉了轨道内的群平均，理想位会出
             3.5 eV/Å 的假力），那一步只能靠力投影修掉——投影后理想位严格为 0。代价是每步多
-            两次 FFT。``nspin=2`` 时该组合**未验收**（自旋极化破时间反演，ADR-0032 决策6），
-            直接 ``NotImplementedError``（不静默走未验收路径）。
+            两次 FFT。**``nspin=2`` 同路**（ADR-0018 增补 D1–D11，磁群完整）：op 集由种子磁矩
+            探测（非零 ⇒ Shubnikov 磁群、逐 op θ；全零 ⇒ 非磁全空间群 + Θ 恒在），总密度按
+            :func:`adm.scf.symmetry.calc_symmetrized_rho_g`、磁化密度按
+            :func:`adm.scf.symmetry.calc_symmetrized_magnetization_g`（(−1)^θ 符号）对称化，
+            ζ=0 时 m ≡ 0 退化到 nspin=1 的同一结果。
         symprec: 只用于 ``use_symmetry=True``：spglib 的空间群探测容差，**单位同内部长度**
             （Bohr；1e-5 Bohr 比 spglib 默认的 1e-5 Å 更严，理想结构远在容差内）。
         n_workers: k 并行的 worker 数（wave-2/19）。``1``（默认）= 当前进程串行跑 k 循环，
@@ -317,14 +320,12 @@ def run(
         ValueError: 输入不自洽（赝势缺 PP_LOCAL/PP_DIJ、元素与原子符号不符、赝势泛函与 ``xc``
             不同族、闭壳层电子数、``kmesh`` 非法、某个 k 的平面波数少于占据带数、``nspin=2``
             的 ``|m_a| > Z_κ(a)``、``nspin=2`` + ``σ = 0`` 的奇数电子数）。
-        NotImplementedError: 非模守恒 PP、``xc`` 不在 ``SUPPORTED_XC``；``nspin=2`` 且
-            ``use_symmetry=True``（自旋 + 对称约化组合未验收，见 ADR-0032 决策6）。
+        NotImplementedError: 非模守恒 PP、``xc`` 不在 ``SUPPORTED_XC``。
     """
     # ---- setup（校验在这一边界；产物全部是局部值）---------------------------------------
     config = prepare_input(data)
     # 自旋通道数（输入层已校验 ∈ {1,2}）：注入点缺省值与对称约化的可用性都随它解析（ADR-0032）。
     nspin = config["nspin"]
-    _check_spin_symmetry(nspin, use_symmetry)
     # XC 注入点按 xc × nspin 二维解析（BL-spin-08）：lda_pz → LDA 核、pbe → GGA 核（参数形状不同）。
     calc_exc_vxc = _resolve_calc_exc_vxc(calc_exc_vxc, nspin, config["xc"])
     calc_rho = _resolve_calc_rho(calc_rho, nspin)
@@ -514,11 +515,20 @@ def run(
             band_energy = _calc_band_energy(
                 evals_all, occupations, number_of_bands, weights, nspin
             )
-            rho_new_total = rho_new_grid if nspin == 1 else rho_new_grid.sum(axis=-1)
+            # 总密度与磁化密度都按对称群投影（ADR-0018 增补 D3）：总密度是自旋标量（Θ 恒等、
+            # 无符号），磁化密度带 (−1)^θ 符号；ζ=0 时 m ≡ 0 ⇒ 对称化后仍恒 0（退化 nspin=1）。
+            if nspin == 1:
+                rho_new_total, moment_grid_new = rho_new_grid, None
+            else:
+                rho_new_total, moment_grid_new = _split_total_and_magnetization(rho_new_grid)
             if symmetry_ops is not None:
                 rho_new_total = _symmetrize_density(
                     rho_new_total, symmetry_ops, pws["integer_triples"], grid_shape
                 )
+                if nspin == 2:
+                    moment_grid_new = _symmetrize_magnetization(
+                        moment_grid_new, symmetry_ops, pws["integer_triples"], grid_shape
+                    )
 
             energy_terms, total_energy, free_energy = _calc_energy_terms(
                 rho_g,
@@ -540,10 +550,8 @@ def run(
             difference = rho_new_total - rho_total_grid_in
             # 磁矩残差并入收敛判据（ADR-0032 决策3）：与总密度同一归一口径、取较大者——否则
             # 总密度已收敛而磁矩仍在漂移的迭代会被误判为收敛。ζ=0 时磁矩残差恰为 0。
-            moment_grid_new = None
             difference_spin = None
             if nspin == 2:
-                _, moment_grid_new = _split_total_and_magnetization(rho_new_grid)
                 difference_spin = moment_grid_new - moment_grid_in
             drho_rho, drho_moment = _calc_drho_channels(
                 difference, difference_spin, cell_volume_per_point, number_of_electrons
@@ -646,7 +654,8 @@ def run(
         occupations, number_of_bands, k_bases, kpoints, atom_charges, calc_forces,
         nspin=nspin,
     )
-    # 对称投影只对 nspin=1 存在（nspin=2 + use_symmetry 在入口即拒，symmetry_ops 恒为 None）。
+    # 对称投影对 nspin=1/2 都成立（总力自旋无关，ADR-0018 增补 D5）：op 集对 nspin=2 是磁群
+    # （θ 不动力；判据 m_{g(a)}=(−1)^θ m_a 已由探测保证，核空间群 op 不在 op 集里）。
     if symmetry_ops is not None:
         forces = _symmetrize_forces(forces, config, positions, symmetry_ops)
 

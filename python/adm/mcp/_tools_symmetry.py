@@ -2,8 +2,10 @@
 
 两半分工（ADR-0018；本卡 19d）：
 
-- ``calc_symmetry_ops``（**无会话**）：spglib 探测空间群操作，只回旋转/平移 + 溯源自检量，
-  大产物存 ``buf://prep/`` 句柄。这是把**几何**变成操作表的唯一入口（setup 之前可调）。
+- ``calc_symmetry_ops``（**无会话**）：spglib 探测空间群操作，只回旋转/平移 + **逐 op** 时间反演
+  数组 + 溯源自检量，大产物存 ``buf://prep/`` 句柄。这是把**几何**变成操作表的唯一入口
+  （setup 之前可调）。``time_reversal`` 契约是 ``(nops,)`` bool 数组（ADR-0018 增补 D2：原标量
+  bool 已废；非磁全 True，磁群逐 op θ）。本 tool 面不喂种子磁矩 ⇒ 恒非磁分支。
 - ``symmetrize_rho_g``（**会话**）：读驻留 ``rho_g``（或调用方给的 C-order 密度），用
   :func:`adm.session.symmetrize_channels` 做逐通道群平均，再经数据平面写回驻留 ``rho_g``。
   数值与布局在 ``adm.session._symmetry``，本层只做入参解析与 metadata 打包（**无物理**）。
@@ -90,19 +92,20 @@ def calc_symmetry_ops(
         fmt={
             "rotations": "(nops, 3, 3) int64 分数坐标旋转（f' = R f + τ）",
             "translations": "(nops, 3) float64 分数坐标平移（同一约定，非简并平移含 glide）",
+            "time_reversal": "(nops,) bool 逐 op 时间反演标签 θ（True＝该操作携 Θ：k→−k、m 翻号）",
         },
         diagnostics={
             "n_operations": int(np.asarray(ops["rotations"]).shape[0]),
             "number": int(ops["number"]),
             "international": str(ops["international"]),
             "symprec": float(ops["symprec"]),
-            "time_reversal": bool(ops["time_reversal"]),
+            "n_time_reversal": int(np.count_nonzero(ops["time_reversal"])),
             "natom": int(cartesian.shape[0]),
         },
         values={
             "rotations": ops["rotations"],
             "translations": ops["translations"],
-            "time_reversal": bool(ops["time_reversal"]),
+            "time_reversal": ops["time_reversal"],
         },
         actions=("symmetrize_rho_g",),
     )
@@ -112,7 +115,12 @@ def calc_symmetry_ops(
 
 
 def _ops(reference: Any) -> dict:
-    """对称性操作入参 → ``{"rotations", "translations"}``（备料句柄或内联 dict，只收敛类型）。"""
+    """对称性操作入参 → ``{"rotations", "translations", (time_reversal)}``（只收敛类型）。
+
+    ``time_reversal`` 是容器的逐 op 数组（ADR-0018 增补 D2）：有就校验形状并原样带下去（标量密度
+    的群平均不用 Θ，但容器契约完整性不许丢键）；内联手搓 ``{rotations, translations}`` 仍可用
+    于标量密度（Θ 对总密度恒等）。
+    """
     if reference is None:
         raise RegistryError(
             BAD_ARGUMENT,
@@ -133,7 +141,15 @@ def _ops(reference: Any) -> dict:
         raise ValueError(
             f"translations {translations.shape} 与 rotations ({rotations.shape[0]}, 3) 不符"
         )
-    return {"rotations": rotations, "translations": translations}
+    narrowed = {"rotations": rotations, "translations": translations}
+    if "time_reversal" in artifact:
+        flags = np.asarray(artifact["time_reversal"])
+        if flags.shape != (rotations.shape[0],):
+            raise ValueError(
+                f"time_reversal 须为 ({rotations.shape[0]},) 逐 op 数组，收到 {flags.shape}"
+            )
+        narrowed["time_reversal"] = flags.astype(bool)
+    return narrowed
 
 
 def _grid(session: object) -> tuple[tuple[int, int, int], int]:

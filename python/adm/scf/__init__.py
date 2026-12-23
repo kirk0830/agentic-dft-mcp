@@ -39,6 +39,7 @@ kernel 清单（全部 free function，独立数组参数，可单独测试或�
 :func:`calc_symmetry_ops`    空间群操作（spglib 探测；符号/分数坐标约定见模块文档）
 :func:`calc_ir_kpoints`      完整 MP 网格 → 不可约 k（ir-k）+ 权重（Σw = 1）
 :func:`calc_symmetrized_rho_g`  倒空间密度对称化（含非简并平移相位）
+:func:`calc_symmetrized_magnetization_g`  磁化密度的磁群对称化（逐 op (−1)^θ 符号）
 :func:`calc_symmetrized_forces`  力的空间群投影（ir-k 路径必需，见模块文档）
 :func:`calc_force_local`      局域赝势力（结构因子相位导数）
 :func:`calc_force_nonlocal`   KB 非局域力（逐原子投影子的位置导数）
@@ -116,6 +117,7 @@ from .spherical_harmonic import calc_real_spherical_harmonic
 from .symmetry import (
     calc_ir_kpoints,
     calc_symmetrized_forces,
+    calc_symmetrized_magnetization_g,
     calc_symmetrized_rho_g,
     calc_symmetry_ops,
 )
@@ -154,6 +156,7 @@ __all__ = [
     "calc_stress",
     "calc_structure_factor",
     "calc_symmetrized_forces",
+    "calc_symmetrized_magnetization_g",
     "calc_symmetrized_rho_g",
     "calc_symmetry_ops",
     "calc_vhartree",
