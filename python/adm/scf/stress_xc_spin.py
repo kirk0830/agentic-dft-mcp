@@ -22,8 +22,8 @@ numpy 参考核 + 组装入口：
 
 **XC 标量的同源口径**：``E_xc`` 与 ``Σ_s∫v_xc^s·ρ_s`` 在生产路径（
 :func:`adm.scf.stress_analytic.stress_state_from_reference`、
-:func:`adm.scf.stress_run_scf.stress_state_from_run_scf`）直接取参考 SCF 的
-``energy_terms["xc"]`` / ``energy_terms["rho_vxc"]``——**与 run_scf 的能量项逐位同源**。
+:func:`adm.scf.stress_run.stress_state_from_result`）直接取参考 SCF 的
+``energy_terms["xc"]`` / ``energy_terms["rho_vxc"]``——**与 run 的能量项逐位同源**。
 state 未给这两个标量时才由同一批势核从密度现算（golden/oracle 与逐项对照路径）。
 
 **正交组合**：本模块只碰 XC 项（依赖**总密度**与**逐通道价密度**，与物种无关）；逐物种的
@@ -32,7 +32,7 @@ state 未给这两个标量时才由同一批势核从密度现算（golden/orac
 
 ``state`` 的增量键（其余键同 :func:`adm.scf.stress_analytic.calc_stress_analytic`）：
 
-- ``xc``：``"lda_pz"``（缺省）或 ``"pbe"``（GGA，与 run_scf 的 ``xc`` 同口径）。
+- ``xc``：``"lda_pz"``（缺省）或 ``"pbe"``（GGA，与 run 的 ``xc`` 同口径）。
 - ``rho_spin_grid``：``(npt, nspin)`` 价密度（Bohr⁻³，C-order 展平网格，通道末轴）；
   缺省（``None``）= nspin=1 且密度在 ``rho_grid``。
 - ``xc_energy`` / ``rho_vxc_integral``：参考 SCF 的 ``E_xc`` 与 ``Σ_s∫v_xc^s·ρ_s``（Hartree）；
@@ -216,7 +216,7 @@ def _grid_inputs(state, points):
 
 
 def _xc_grids(rho_spin, xc, g_cart, grid_shape):
-    """逐次 XC 求值（``exc`` 与 ``vxc``），与 run_scf 的 XC 注入点逐字同源。
+    """逐次 XC 求值（``exc`` 与 ``vxc``），与 run 的 XC 注入点逐字同源。
 
     ``nspin=1`` + ``pbe`` 用 :func:`adm.scf.potential.calc_exc_vxc_gga_libxc`、``nspin=2`` +
     ``pbe`` 用 :func:`adm.scf.potential.calc_exc_vxc_gga_spin_libxc`、``lda_pz`` 用
@@ -242,7 +242,7 @@ def calc_stress_xc_terms(state: Mapping[str, Any], volume: float) -> tuple:
     （``StressAnalytic.total`` 的七项之和已含在 ``xc`` 里）。
 
     标量口径：state 给出 ``xc_energy`` / ``rho_vxc_integral``（生产路径 = 参考 SCF 的
-    ``energy_terms["xc"]`` / ``energy_terms["rho_vxc"]``）即**直接用**，保证与 run_scf 能量项
+    ``energy_terms["xc"]`` / ``energy_terms["rho_vxc"]``）即**直接用**，保证与 run 能量项
     同源；缺哪个就由同一批势核从密度现算那个（golden/oracle 路径）。
 
     Raises

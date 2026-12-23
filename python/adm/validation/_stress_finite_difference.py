@@ -1,6 +1,6 @@
 """应力 FD 验证 harness：``validate_stress_fd``（config-agnostic，自描述 metadata）。
 
-**做什么**：给任意 ``run_scf`` 构型，把"解析应力是否是**那个**能量泛函的应变导数"变成一次检查——
+**做什么**：给任意 ``run`` 构型，把"解析应力是否是**那个**能量泛函的应变导数"变成一次检查——
 
 1. **参考 SCF 只跑一次**：``nspin ∈ {1, 2}`` × ``xc ∈ {lda_pz, pbe}`` 均经
    :func:`adm.session.reference_scf` 在 Session 原语面收敛后（18f-B 起覆盖自旋/GGA），
@@ -71,7 +71,7 @@ from typing import Any
 
 import numpy as np
 
-from adm.scf import BOHR_PER_ANGSTROM, HARTREE_TO_EV, run_scf
+from adm.scf import BOHR_PER_ANGSTROM, HARTREE_TO_EV, run
 from adm.scf.input import prepare_input
 from adm.scf.stress import STRAIN_COMPONENTS, calc_strained_geometry
 from adm.scf.stress_analytic import (
@@ -465,7 +465,7 @@ def _sample_component(config, geometry, index, step, options, energy_key):
         strained_cell, strained_positions = calc_strained_geometry(
             cell, positions, STRAIN_COMPONENTS[index], sign * step
         )
-        result = run_scf(
+        result = run(
             {
                 **config,
                 "cell": strained_cell,
@@ -518,7 +518,7 @@ def validate_stress_fd(
     """验证解析应力与该构型总能的应变中心差分是否一致（Hartree / Bohr³，拉伸为正）。
 
     Args
-        config: ``run_scf`` 的输入 dict（Å 输入契约见 :mod:`adm.scf.input`：
+        config: ``run`` 的输入 dict（Å 输入契约见 :mod:`adm.scf.input`：
             ``cell`` / ``atoms`` / ``kmesh`` / ``cutoff`` / ``xc`` / ``pp_path`` /
             ``nspin``（可选，缺省 1））。不焊死体系；输入不被修改。范围 = 解析应力的范围
             （``nspin ∈ {1, 2}`` / ``xc ∈ {lda_pz, pbe}`` / NCPP，**任意物种数**）。
@@ -676,7 +676,7 @@ def validate_stress_fd(
         component_status=components_status,
         g_sphere_source=g_sphere_source,
         handles={
-            "scf_driver": "adm.scf.run_scf",
+            "scf_driver": "adm.scf.driver",
             "stress_kernel": "adm.scf.stress_analytic.calc_stress_analytic",
             "pseudopotential": pp_names,
             "reference_energy_hartree": float(reference[energy_key]),

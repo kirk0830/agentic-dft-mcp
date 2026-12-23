@@ -4,7 +4,7 @@
 - ``python/adm/scf/kpoints.py`` 的 :func:`enumerate_kpoints`（完整 MP 网格 + 等权重）；
 - ``python/adm/scf/planewave.py`` 的 :func:`enumerate_planewaves_at_k`（per-k ``|G+k|²/2 ≤ cutoff`` 球）；
 - ``python/adm/scf/occupation.py`` 的 k 加权分支（``kweights``，全局 Fermi 能）；
-- ``run_scf`` 的 k 循环（per-k 对角化、k 加权密度/能量、全局占据）。
+- ``run`` 的 k 循环（per-k 对角化、k 加权密度/能量、全局占据）。
 
 期望值来源（不是实现自证）：
 
@@ -45,7 +45,7 @@ from adm.scf import (  # noqa: E402  (须在 sys.path 修正后导入)
     enumerate_kpoints,
     enumerate_planewaves,
     enumerate_planewaves_at_k,
-    run_scf,
+    run,
 )
 
 DATA_DIR = REPO_ROOT / "tests" / "data"
@@ -340,9 +340,9 @@ def si_gamma_scf():
 
     显式 ``eigensolver=DENSE``：本条钉的是 wave-2/12/13 记录的稠密**全谱**基线（逐位比对
     ``ng`` 个本征值）。矩阵自由策略（生产默认，wave-4/06）只给最低 ``nband`` 个本征对，
-    其与稠密的物理一致性由 ``tests/python/test_run_scf_matrixfree.py`` 负责。
+    其与稠密的物理一致性由 ``tests/python/test_run_matrixfree.py`` 负责。
     """
-    return run_scf(
+    return run(
         si_input(),
         max_iter=200,
         tol_drho=1e-8,
@@ -351,7 +351,7 @@ def si_gamma_scf():
     )
 
 
-def test_run_scf_gamma_only_path_is_unchanged(si_gamma_scf):
+def test_run_gamma_only_path_is_unchanged(si_gamma_scf):
     """``kmesh=[1,1,1]``：单 Γ 点、权重 1、``evals``/``occupation`` 仍是**一维数组**，
     且收敛数值与引入 k 循环前（wave-2/12/13 记录）逐位一致。"""
     result = si_gamma_scf
@@ -373,9 +373,9 @@ def test_run_scf_gamma_only_path_is_unchanged(si_gamma_scf):
 
 
 @pytest.mark.slow
-def test_run_scf_kmesh_2x2x2_charge_identity_and_shapes():
+def test_run_kmesh_2x2x2_charge_identity_and_shapes():
     """2×2×2（8 k）σ = 0：电荷 8.000000、能量恒等式、per-k 占据与全局电荷守恒。"""
-    result = run_scf(si_input(kmesh=(2, 2, 2)), max_iter=200, tol_drho=1e-8, tol_energy=1e-8)
+    result = run(si_input(kmesh=(2, 2, 2)), max_iter=200, tol_drho=1e-8, tol_energy=1e-8)
     kpoints = result["kpoints"]
     terms = result["energy_terms"]
 
@@ -403,16 +403,16 @@ def test_run_scf_kmesh_2x2x2_charge_identity_and_shapes():
     assert identity == pytest.approx(result["energy"], abs=1e-6)
     # E_Ewald 是几何量：与 Γ-only 完全相同（与 k 无关）
     assert terms["ewald"] == pytest.approx(
-        run_scf(si_input(), max_iter=1)["energy_terms"]["ewald"], rel=1e-12
+        run(si_input(), max_iter=1)["energy_terms"]["ewald"], rel=1e-12
     )
 
 
-def test_run_scf_kloop_calls_injection_points_per_k():
+def test_run_kloop_calls_injection_points_per_k():
     """驱动契约：``calc_kb`` / ``calc_rho`` **逐 k** 调用，``calc_occ_fermi_entropy`` 拿到 k 权重。
 
     用 ``DENSE`` 策略跑：这里的 ``spy_kb`` 包的是 ``calc_kb_operator``（收 ``volume``、返回
     ``ng×ng``），那是稠密契约。矩阵自由策略的 ``calc_kb`` 契约是 ``(P, C)`` 分解，逐 k 调用
-    由 ``test_run_scf_matrixfree.py`` 钉。
+    由 ``test_run_matrixfree.py`` 钉。
     """
     calls = {"kb": 0, "rho": 0, "occ": []}
 
@@ -450,7 +450,7 @@ def test_run_scf_kloop_calls_injection_points_per_k():
             valid_bands=valid_bands,
         )
 
-    result = run_scf(
+    result = run(
         si_input(kmesh=(2, 2, 2)),
         max_iter=1,
         smearing_sigma=0.02,
@@ -482,7 +482,7 @@ def _as_blocks(value):
 
 
 def _assert_results_identical(reference, candidate):
-    """两份 ``run_scf`` 结果**逐位**相同（标量 ``==``，数组 ``np.array_equal``）。
+    """两份 ``run`` 结果**逐位**相同（标量 ``==``，数组 ``np.array_equal``）。
 
     用于"没有真正并行"的路径：``n_workers=1`` 与 ``n_workers > nk``（取 min 后仍串行）。
     """
@@ -509,7 +509,7 @@ def _assert_results_close(reference, candidate, rtol=1e-11, atol=1e-11):
     """并行 vs 串行：同一 H、同一 k 求和顺序，差异只来自 BLAS 线程数的浮点 ULP。
 
     worker 里把 OpenBLAS 线程钉到 1（否则 fork 后继承的 BLAS 线程池在子进程里退化，见
-    ``run_scf._k_worker_main``），而父进程的串行路径用默认多线程 BLAS；``eigh`` 在两种线程数下
+    ``driver._k_worker_main``），而父进程的串行路径用默认多线程 BLAS；``eigh`` 在两种线程数下
     给出 ULP 级不同的本征矢（正交变换的求和顺序不同）。实测 2×2×2：``|ΔE| ≤ 2e-15``、
     ``max|Δε| ≤ 3e-14``、``max|Δρ| ≤ 4e-16``、``max|ΔF| ≤ 1e-15``，全部远小于这里的容差。
     对照实验（``OPENBLAS_NUM_THREADS=1`` 让父进程也单线程）下两者**逐位相同**，说明差异
@@ -543,15 +543,15 @@ def _assert_results_close(reference, candidate, rtol=1e-11, atol=1e-11):
 
 
 @pytest.mark.slow
-def test_run_scf_k_parallel_matches_serial_2x2x2():
+def test_run_k_parallel_matches_serial_2x2x2():
     """``n_workers=2`` 与串行一致（2×2×2）：能量 / 本征值 / 密度 / 力到 ``1e-11``。
 
-    正确性硬门：worker 用同一个 ``_calc_hamiltonian``（run_scf 内部），``map`` 保序故 k 求和
+    正确性硬门：worker 用同一个 ``_calc_hamiltonian``（run 内部），``map`` 保序故 k 求和
     顺序不变，串行的势矩阵装配、占据（全局 μ）、混合仍在父进程。残差只剩 BLAS 线程数带来的
     浮点 ULP（见 ``_assert_results_close``）。
     """
-    serial = run_scf(si_input(kmesh=(2, 2, 2)), max_iter=200, tol_drho=1e-8, tol_energy=1e-8)
-    parallel = run_scf(
+    serial = run(si_input(kmesh=(2, 2, 2)), max_iter=200, tol_drho=1e-8, tol_energy=1e-8)
+    parallel = run(
         si_input(kmesh=(2, 2, 2)),
         max_iter=200,
         tol_drho=1e-8,
@@ -564,16 +564,16 @@ def test_run_scf_k_parallel_matches_serial_2x2x2():
 
 
 @pytest.mark.slow
-def test_run_scf_k_parallel_matches_serial_ir_kpoints():
+def test_run_k_parallel_matches_serial_ir_kpoints():
     """``use_symmetry=True``（ir-k 路径，3×3×3 → 4 k）并行与串行一致到 ``1e-11``。"""
-    serial = run_scf(
+    serial = run(
         si_input(kmesh=(3, 3, 3)),
         max_iter=200,
         tol_drho=1e-8,
         tol_energy=1e-8,
         use_symmetry=True,
     )
-    parallel = run_scf(
+    parallel = run(
         si_input(kmesh=(3, 3, 3)),
         max_iter=200,
         tol_drho=1e-8,
@@ -586,25 +586,25 @@ def test_run_scf_k_parallel_matches_serial_ir_kpoints():
     _assert_results_close(serial, parallel)
 
 
-def test_run_scf_k_parallel_one_worker_degenerates_to_serial():
+def test_run_k_parallel_one_worker_degenerates_to_serial():
     """``n_workers=1``（默认）不建进程池：与不传该参数的结果逐位相同。"""
-    default = run_scf(si_input(kmesh=(2, 2, 2)), max_iter=3)
-    explicit = run_scf(si_input(kmesh=(2, 2, 2)), max_iter=3, n_workers=1)
+    default = run(si_input(kmesh=(2, 2, 2)), max_iter=3)
+    explicit = run(si_input(kmesh=(2, 2, 2)), max_iter=3, n_workers=1)
     _assert_results_identical(default, explicit)
 
 
-def test_run_scf_k_parallel_worker_count_is_capped_by_nk():
+def test_run_k_parallel_worker_count_is_capped_by_nk():
     """``n_workers`` 大于 k 点数时取 ``min``（Γ-only 的 nk = 1 → 单 worker），不崩、结果不变。"""
-    serial = run_scf(si_input(), max_iter=3)
-    capped = run_scf(si_input(), max_iter=3, n_workers=64)
+    serial = run(si_input(), max_iter=3)
+    capped = run(si_input(), max_iter=3, n_workers=64)
     _assert_results_identical(serial, capped)
 
 
-def test_run_scf_rejects_invalid_n_workers():
+def test_run_rejects_invalid_n_workers():
     """非法 ``n_workers``（0 / 负 / 非整数 / 布尔）报 ``ValueError``，不静默回退。"""
     for bad in (0, -1, 1.5, "2", True):
         with pytest.raises(ValueError):
-            run_scf(si_input(), max_iter=1, n_workers=bad)
+            run(si_input(), max_iter=1, n_workers=bad)
 
 
 # --------------------------------------------------------------------------- Si E(V)（关键验收）
@@ -635,7 +635,7 @@ def si_kpoint_eos():
     points = []
     results = []
     for lattice in (5.15, 5.30, 5.45, 5.60):
-        result = run_scf(
+        result = run(
             si_input(lattice=lattice, kmesh=(2, 2, 2)),
             max_iter=200,
             tol_drho=1e-8,
@@ -689,10 +689,10 @@ def test_si_kmesh_4x4x4_is_converged_with_2x2x2(si_kpoint_eos):
     8 Ha 基组误差已大于 k 网格误差，2×2×2 足以支撑上面的物理结论。这里只钉**单个几何点**的
     能量收敛（64 k 的单次 SCF 约 7 秒，全扫描不进常规测试）。
     """
-    reference_energy = run_scf(
+    reference_energy = run(
         si_input(kmesh=(2, 2, 2)), max_iter=200, tol_drho=1e-8, tol_energy=1e-8
     )["energy"]
-    dense = run_scf(si_input(kmesh=(4, 4, 4)), max_iter=200, tol_drho=1e-8, tol_energy=1e-8)
+    dense = run(si_input(kmesh=(4, 4, 4)), max_iter=200, tol_drho=1e-8, tol_energy=1e-8)
 
     assert dense["kpoints"]["nk"] == 64
     assert dense["converged"] is True
@@ -713,7 +713,7 @@ def test_gamma_only_eos_is_underbound_for_contrast():
     """
     points = []
     for lattice in (5.15, 5.30, 5.45, 5.60):
-        result = run_scf(si_input(lattice=lattice), max_iter=200, tol_drho=1e-8, tol_energy=1e-8)
+        result = run(si_input(lattice=lattice), max_iter=200, tol_drho=1e-8, tol_energy=1e-8)
         assert result["converged"] is True
         points.append((lattice, result["energy"]))
 

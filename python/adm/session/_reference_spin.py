@@ -20,13 +20,13 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from adm.scf.run_scf._convergence import _calc_spin_drho
-from adm.scf.run_scf._density import (
+from adm.scf.driver._convergence import _calc_spin_drho
+from adm.scf.driver._density import (
     _split_density_by_magnetization,
     _split_density_equally,
     _split_total_and_magnetization,
 )
-from adm.scf.run_scf._setup import (
+from adm.scf.driver._setup import (
     _magnetization_factors_from_species,
     _rho_grid_from_species,
 )
@@ -47,7 +47,7 @@ if TYPE_CHECKING:
 def _initial_spin_density(staged: dict, config: dict) -> NDArray[np.float64]:
     """``nspin=2`` 初始密度 ``(npt, 2)``：无播种均分、非零播种按逐物种磁矩结构因子破对称。
 
-    与 ``run_scf._driver`` 的播种段同一路线（BL-spin-06b）：``ρ_mag = F_κ(G)·S_m,κ(G)/Ω`` 复用
+    与 ``driver._driver`` 的播种段同一路线（BL-spin-06b）：``ρ_mag = F_κ(G)·S_m,κ(G)/Ω`` 复用
     :func:`adm.scf.density.calc_rho_from_atomic`，再按 ``(ρ_total, m)`` 拆通道；``ζ = 0`` 时
     ``_split_density_equally`` 与 ``nspin=1`` 逐位退化。
     """
@@ -200,7 +200,7 @@ def _run_generation_spin(
 
 
 def _spin_force_occupations(generation: dict) -> list[NDArray[np.float64]]:
-    """两通道占据带拼成每 k 一维前缀（``run_scf._assemble_force_bands`` 同一口径）。"""
+    """两通道占据带拼成每 k 一维前缀（``driver._assemble_force_bands`` 同一口径）。"""
     occupations = generation["occupations"]
     counts = generation["number_of_bands"]
     flat = []
@@ -255,7 +255,7 @@ def _push_concatenated_bands(session: Session, staged: dict, generation: dict) -
 def _stress_fields(session: Session, staged: dict, generation: dict, rho_grid) -> dict | None:
     """收敛态的应力取数面（自旋/GGA 才有；供 ``calc_stress`` 的 ``spin_state``）。
 
-    内容与 :func:`adm.scf.stress_run_scf.stress_state_from_result` 同一口径：per-channel 价密度、
+    内容与 :func:`adm.scf.stress_run.stress_state_from_result` 同一口径：per-channel 价密度、
     per-channel ``v_xc``、逐通道波函数（动能/KB 项的球内系数来源）、全网格谱入参。``nspin=1``
     的 LDA 不需要它（返回 ``None``），既有返回契约不变。
 

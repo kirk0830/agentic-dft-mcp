@@ -168,7 +168,7 @@
   该保留的逐位判据（真空点精确 0、同二进制重复性、结构零）全部保留。每个常数按实测最坏偏差或
   物理下界推导定档并附裕度。零产品代码改动，golden 逐位不变（`a1c80de6…`），逐位哨兵未放松。
 - **Python oracle 判据改「相对 + 绝对底」形态（ADR-0050 A1.1①②）**：三处测试判据从「纯绝对」改为
-  house norm——参考环与 `run_scf` 的统一对照 helper（`test_session/test_reference/conftest.py`
+  house norm——参考环与 `run` 的统一对照 helper（`test_session/test_reference/conftest.py`
   的 `assert_matches_oracle`）由 `1e-8` 绝对改为 `1e-8 + 1e-6·|oracle|`；自旋/GGA 与应力 golden
   两族的既有常数同形态补相对项（`GOLDEN_RTOL = 1e-10`）；MCP 解析应力对 Python 参考的对照按
   `max|σ|` 归一并按后端分档（threads/gpu `1e-7`、mpi `5e-7`）。理由：这些被测量是对消主导、
@@ -236,7 +236,7 @@
 ### 新增
 
 - **MCP 原语服务器（47 个 tool）**：session 管理 12 + setup 备料 6 + 热点核 10 + 非热点数值 14 +
-  数据平面 2（`inspect_field` / `push_field`）+ skill/验证 3。`run_scf` 仍是冻结 oracle，不暴露。
+  数据平面 2（`inspect_field` / `push_field`）+ skill/验证 3。`run` 仍是冻结 oracle，不暴露。
 - **自描述 metadata**（`docs/design/mcp-metadata-schema.md`）：每条回传带物理语义/格式单位/上下文
   溯源/affordances/句柄五要素；失败同构（`error.code`）。
 - **数据平面句柄**：`buf://session/<id>/<field>` 与 `buf://prep/<kind><n>`；数组元素数 ≤ 4096 才内联。
@@ -259,7 +259,7 @@
   活文档（GUIDE / RULES / AGENTS / docs/design / docs/env）同步 adm 名（历史文档保留旧名）。
 - **应力完整性（wave-7，2026-12-11）**：解析应力支持**任意物种数**（局域/KB 非局域/NLCC 三项
   驱动层逐物种调核累加，C++ 分项核公式零改）× **共线自旋**（`nspin=2`）× **GGA（PBE）**；
-  驻留参考环与 MCP skill `run_scf_to_convergence` 同步解锁；`calc_stress` 增 `stress_state` /
+  驻留参考环与 MCP skill `run_to_convergence` 同步解锁；`calc_stress` 增 `stress_state` /
   `species_index` 入参（自旋/GGA 取数面经句柄图）。三轨（threads/GPU/MPI）原语面同形。
 - **收官矩阵经 MCP 三轨实测**：对 Python 参考腿 15/15 ≤1e-12；对全 SCF 应变 FD 腿
   多物种 LDA 9.0e-5 / 自旋 LDA 1.2e-10 / GGA 3.1e-7 / 自旋 GGA 3.1e-7 Hartree/Bohr³（容差 1e-3 未放宽）。

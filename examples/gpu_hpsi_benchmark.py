@@ -11,7 +11,7 @@
   **数据常驻设备**（基/势/投影子/系数/输出都不在计时区间里搬），存储 ``O(ng·nbands + ng·rank)``。
 - ``matrixfree(xfer)``：``hamiltonian_gpu.hpsi_numpy``——同样的算法但每步 host↔device 搬输入输出
   （对照，量化"数据常驻"到底省了多少；这正是 wave-2/20 FFT 基准里 2–3.5× 天花板的原因）。
-- ``dense numpy``：稠密 ``H``（``run_scf._calc_hamiltonian``）的 numpy GEMM（12 核 OpenBLAS）。
+- ``dense numpy``：稠密 ``H``（``driver._calc_hamiltonian``）的 numpy GEMM（12 核 OpenBLAS）。
 - ``dense cupy``：同一稠密 ``H`` 在设备上的 GEMM（cuBLAS）。
 
 体系：Si 金刚石（2 原子）按截断扫描 ``ng ≈ 283 / 1639 / 3287 / 10081``（npt 相应增大）。
@@ -50,7 +50,7 @@ from adm.scf.potential import (  # noqa: E402
     calc_vhartree,
     calc_vloc,
 )
-from adm.scf.run_scf import _calc_hamiltonian  # noqa: E402
+from adm.scf.driver import _calc_hamiltonian  # noqa: E402
 
 PP_PATH = REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"
 LATTICE_ANGSTROM = 5.43

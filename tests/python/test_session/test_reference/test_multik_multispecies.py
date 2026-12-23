@@ -2,7 +2,7 @@
 
 多 k 路径钉住：非 Γ k 的 ``G+k``/动能/权重全链一致（``Σ_k w_k`` 不漏权重 ⇒ 电荷 = 8 而不是 8·nk），
 逐 k 谱与占据按 k 轴列表返回。多物种路径钉住：Si/C 两赝势的逐物种块（形状因子 / KB 列块 /
-ragged 表）与 ``run_scf`` 同一装配。KB 秩护栏覆盖单原子多投影子 H.LDA（rank 5）与 SiC（rank 12）。
+ragged 表）与 ``run`` 同一装配。KB 秩护栏覆盖单原子多投影子 H.LDA（rank 5）与 SiC（rank 12）。
 """
 
 from __future__ import annotations

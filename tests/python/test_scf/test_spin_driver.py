@@ -1,14 +1,14 @@
-"""run_scf 驱动自旋流 plumbing（BL-spin-06a；ADR-0032 决策1a/2/3/4/6，ADR-0008）。
+"""run 驱动自旋流 plumbing（BL-spin-06a；ADR-0032 决策1a/2/3/4/6，ADR-0008）。
 
 被测（**驱动层**：占据自旋轴 / 密度逐通道累加 / 能量 Σ_σ / setup 均分播种 / 主循环编排 /
 返回契约加法扩展 / 注入点随 nspin 解析）：
 
-- ``run_scf._occupation``：``σ = 0`` 每通道整数占据 ``2/nspin``、``σ > 0`` 的 ``(nspin,nk,nbands)``
+- ``driver._occupation``：``σ = 0`` 每通道整数占据 ``2/nspin``、``σ > 0`` 的 ``(nspin,nk,nbands)``
   堆叠与**共享唯一 μ**、容器随 ``nspin`` 加一层自旋轴。
-- ``run_scf._density``：``_split_density_equally``（ζ=0 均分播种/重构）与 ``_calc_rho_from_bands``
+- ``driver._density``：``_split_density_equally``（ζ=0 均分播种/重构）与 ``_calc_rho_from_bands``
   的逐通道累加（每次 ``calc_rho_from_wfc_spin`` 调用走 (nspin,nbands,npt) 规整张量）。
-- ``run_scf._energy``：``Σ_σ`` 三项 k-求和能量 + ``∫ρv_xc = Σ_σ∫ρ_σ v_xc^σ`` + ``E_xc`` 用总密度。
-- ``run_scf._setup``：注入点缺省值随 ``nspin`` 解析、自旋 × 对称约化的显式拒绝、磁矩播种的
+- ``driver._energy``：``Σ_σ`` 三项 k-求和能量 + ``∫ρv_xc = Σ_σ∫ρ_σ v_xc^σ`` + ``E_xc`` 用总密度。
+- ``driver._setup``：注入点缺省值随 ``nspin`` 解析、自旋 × 对称约化的显式拒绝、磁矩播种的
   物理上限校验（播种本体见 BL-spin-06b 的 :mod:`test_spin_magnetization`）。
 
 期望值来源（不是实现自证）：
@@ -43,10 +43,10 @@ from adm.scf import (  # noqa: E402  (须在 sys.path 修正后导入)
     calc_rho_from_wfc,
     calc_rho_from_wfc_spin,
     libxc,
-    run_scf,
+    run,
 )
 from adm.scf.occupation import calc_occ_fermi_entropy  # noqa: E402
-from adm.scf.run_scf import (  # noqa: E402
+from adm.scf.driver import (  # noqa: E402
     _calc_band_energy,
     _calc_energy_terms,
     _calc_kinetic_energy,
@@ -59,7 +59,7 @@ from adm.scf.run_scf import (  # noqa: E402
     _split_density_equally,
 )
 
-from adm.scf.run_scf._setup import _check_spin_seeding  # noqa: E402  (新门未进包命名空间)
+from adm.scf.driver._setup import _check_spin_seeding  # noqa: E402  (新门未进包命名空间)
 
 from .conftest import si_input  # noqa: E402  (包级共享常量/体系 helper)
 
@@ -316,7 +316,7 @@ def test_spin_seeding_is_implemented_since_bl_spin_06b():
     _check_spin_seeding(2, None, np.array([4.0]))  # 自旋 + 无播种（ζ=0）照旧
     _check_spin_seeding(2, np.array([0.5, -0.5]), np.array([4.0, 4.0]))  # 合法播种通过
     # 端到端：驱动 setup 边界不再拒绝播种（跑到第 1 步即返回，物理锚点在 06b 的测试模块）。
-    result = run_scf(
+    result = run(
         si_input(nspin=2, initial_magnetization=[0.5, -0.5], cutoff=GOLDEN_CUTOFF_HARTREE),
         max_iter=1,
         eigensolver=EigensolverStrategy.DENSE,
@@ -328,7 +328,7 @@ def test_spin_seeding_is_implemented_since_bl_spin_06b():
 def test_spin_scf_runs_with_explicit_none_initial_magnetization():
     """``nspin=2`` + ``initial_magnetization=None`` 正常走 ζ=0 对称 SCF（``total_moment`` 恰为 0）。"""
     data = dict(cutoff=GOLDEN_CUTOFF_HARTREE, nspin=2, initial_magnetization=None)
-    result = run_scf(si_input(**data), max_iter=200)
+    result = run(si_input(**data), max_iter=200)
     assert result["converged"] is True
     assert result["total_moment"] == 0.0
     assert result["charge"] == pytest.approx(result["n_electrons"], rel=1e-10)
@@ -366,8 +366,8 @@ def test_zeta0_spin_scf_degenerates_to_nspin1(eigensolver, cutoff):
         tol_drho=1e-10,
         tol_energy=1e-10,
     )
-    reference = run_scf(si_input(cutoff=cutoff, nspin=1), **options)
-    spin = run_scf(si_input(cutoff=cutoff, nspin=2), **options)
+    reference = run(si_input(cutoff=cutoff, nspin=1), **options)
+    spin = run(si_input(cutoff=cutoff, nspin=2), **options)
 
     assert spin["converged"] is True and reference["converged"] is True
     assert spin["energy"] == pytest.approx(reference["energy"], rel=0.0, abs=TOL_ZETA0_ENERGY)
@@ -406,8 +406,8 @@ def test_zeta0_spin_scf_with_smearing_shares_the_fermi_level():
     """``σ > 0`` 自旋：两通道共享唯一 μ，分数占据 × degeneracy 与 nspin=1 一致、熵同量级。"""
     data = dict(kmesh=(2, 2, 2), cutoff=GOLDEN_CUTOFF_HARTREE)
     options = dict(max_iter=200, smearing_sigma=SI_SMEARING_SIGMA)
-    reference = run_scf(si_input(nspin=1, **data), **options)
-    spin = run_scf(si_input(nspin=2, **data), **options)
+    reference = run(si_input(nspin=1, **data), **options)
+    spin = run(si_input(nspin=2, **data), **options)
 
     assert reference["fermi_energy"] is not None and spin["fermi_energy"] is not None
     # 共享唯一 μ：两通道谱进同一张量、同一次 brentq（ADR-0032 决策1a）。

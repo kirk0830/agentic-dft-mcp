@@ -44,7 +44,7 @@ from adm.scf.potential import (  # noqa: E402
     calc_vhartree,
     calc_vloc,
 )
-from adm.scf.run_scf import _calc_hamiltonian  # noqa: E402
+from adm.scf.driver import _calc_hamiltonian  # noqa: E402
 
 #: 模块对象（``adm.scf.davidson`` 这个名字在包里已被同名 free function 覆盖，故用 importlib
 #: 取模块本体：它是被测对象，也是"抓 RR/diagonalize 入参、拦截 numpy 分配"的挂载点）。

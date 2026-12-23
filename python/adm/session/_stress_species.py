@@ -249,7 +249,7 @@ def init_species_staging(
 def _local_energies(session, g_cart: np.ndarray, rho_g: np.ndarray) -> list[float]:
     """逐物种 ``E_loc,κ = Ω·Re⟨ρ(G), Ṽ_loc,κ(G)·S_κ(G)⟩``（含 ``G = 0`` 的 ``α_Z,κ``）。
 
-    与 ``run_scf`` 的 ``vloc`` 能量同一口径（同 :func:`adm.scf.potential.calc_vloc`、同一批驻留
+    与 ``run`` 的 ``vloc`` 能量同一口径（同 :func:`adm.scf.potential.calc_vloc`、同一批驻留
     行），故 ``Σ_κ E_loc,κ`` 逐位回到 ``energies["vloc"]``——这是"逐物种分解没错位"的判据。
 
     threads/MPI 轨唯一来源（C++ 核消费 host 标量）；GPU 轨（25e-2d 能力分支）在

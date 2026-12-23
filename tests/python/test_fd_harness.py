@@ -339,7 +339,7 @@ def test_metadata_schema_golden(gamma_component_result):
         "reference_scf", "perturbed_scf", "force_stress_sharing"
     }
     assert metadata["handles"]["force_kernel"] == "adm.scf.calc_forces"
-    assert metadata["handles"]["scf_driver"] == "adm.scf.run_scf"
+    assert metadata["handles"]["scf_driver"] == "adm.scf.driver"
 
     # MCP-ready：严格 JSON（allow_nan=False 会拒绝 NaN/Infinity），且往返无损。
     serialized = json.dumps(metadata, allow_nan=False)

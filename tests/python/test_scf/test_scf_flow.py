@@ -23,7 +23,7 @@ def test_si_scf_charge_and_energy_assembly(si_scf):
     assert si_scf["occupation"].tolist() == [2.0, 2.0, 2.0, 2.0]
     # 返回契约（ADR-0023/0025，wave-4/06 **有意变更**）：生产策略（矩阵自由）只给最低 ``nband``
     # 个本征对，σ = 0 的 nband 自动策略 = ``N_e/2``；全谱（``ng``）只在显式 ``DENSE`` 降级/
-    # golden 路径返回（矩阵自由对稠密的物理一致性见 test_run_scf_matrixfree.py）。
+    # golden 路径返回（矩阵自由对稠密的物理一致性见 test_run_matrixfree.py）。
     assert si_scf["evals"].size == int(si_scf["n_electrons"] // 2) == 4
     assert si_scf["evals"].size < si_scf["pws"]["ng"]
 

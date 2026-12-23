@@ -2,7 +2,7 @@
 
 **做什么**：把 :func:`adm.session.reference_scf` 的收敛态（含 18f-B 的 ``stress_fields`` 取数面）
 与 Session 驻留视图组装成 :func:`adm.scf.stress_analytic.calc_stress_analytic` 的 ``state``。
-自旋/GGA 不再走无会话的 ``run_scf`` oracle + ``enumerate_planewaves`` 重枚举球——18f-B 已把
+自旋/GGA 不再走无会话的 ``run`` oracle + ``enumerate_planewaves`` 重枚举球——18f-B 已把
 ``reference_scf`` 的物理范围扩到 ``nspin ∈ {1, 2}`` × ``xc ∈ {lda_pz, pbe}``，故与
 ``nspin=1``/LDA 分支同源。
 

@@ -19,13 +19,13 @@ e 格现用**真实** C + Si 闪锌矿（3C-SiC，PBE 平衡晶格 ``a=4.36 Å``
 
 〔考古注（wave-10/21d 之前）〕``tests/data`` 曾只有一份 PBE 赝势（``Si_ONCV_PBE-1.0.upf``），
 故 e 格当时把金刚石位拆成 ``["Si", "X"]`` 两个物种、两份赝势都指向同一 UPF——参考腿（Session
-状态级两物种表示）可跑，但 FD 腿（``run_scf``，config 级带 species 校验）因 ``Symbol 'X'`` ≠
+状态级两物种表示）可跑，但 FD 腿（``run``，config 级带 species 校验）因 ``Symbol 'X'`` ≠
 赝势元素 ``'Si'`` 不可构造而 skip。21d 补齐真 C PBE UPF 后该格升级为真实多物种 GGA 自旋检验，
 断言逻辑（同一收敛态对 18e 参考）不变〔判据形态在 wave-12/23k-b 改为 house norm，见常量注释〕。
 
 **每格每轨断言什么**
 
-1. ``run_scf_to_convergence``（skill tool，``use_nlcc=False``）收敛；
+1. ``run_to_convergence``（skill tool，``use_nlcc=False``）收敛；
 2. ``allocate_stress(alpha)`` → ``calc_stress(stress_state=…)`` 回的 ``stress`` 与 **18e Python 参考**
    （``adm.scf.stress_analytic.calc_stress_analytic``）的六个独立分量（Voigt ``xx,yy,zz,yz,xz,xy``）
    在 ``SAME_STATE_FLOOR + SAME_STATE_RTOL[backend]·max|σ|`` 内一致（house norm；见常量注释）；
@@ -69,7 +69,7 @@ FD 腿（``validate_stress_fd`` tool，``@pytest.mark.slow``）：**六格**（a
   对角三分量 FD 腿全部收敛（逐腿 35–44 代，``drho ≤ 1e-10``），``max|analytic-fd| = 9.6e-5``
   Hartree/Bohr³（``FD_TOL=1e-3`` 不变）。故 FD 腿直接沿用 ``CASES`` 构型，无需 ``FD_OVERRIDES``。
   〔考古注〕21d 之前 ``tests/data`` 只有一份 PBE 赝势，config 级「两物种 × PBE」不可构造——
-  ``Symbol 'X'`` 与赝势元素 ``'Si'`` 不符会被 ``run_scf`` 的 species 校验拒绝，e 格 FD 腿曾整格 skip。
+  ``Symbol 'X'`` 与赝势元素 ``'Si'`` 不符会被 ``run`` 的 species 校验拒绝，e 格 FD 腿曾整格 skip。
 """
 
 from __future__ import annotations
@@ -200,7 +200,7 @@ def _smearing(options):
     return {**options, "smearing_sigma": SPIN_SIGMA, "smearing_method": "fermi-dirac"}
 
 
-#: 六格矩阵：``id -> (原始输入, run_scf_to_convergence 的关键字)``。
+#: 六格矩阵：``id -> (原始输入, run_to_convergence 的关键字)``。
 CASES = {
     "a_multispecies_lda_nspin1": (
         _diamond(["C", "Si"], [str(C_LDA), str(SI_LDA)], "lda_pz"),
@@ -405,7 +405,7 @@ async def _measure(case, backend):
         session_id = str(opened["context"]["session_id"])
         try:
             scf = await bridge.call(
-                "run_scf_to_convergence",
+                "run_to_convergence",
                 session_id=session_id,
                 config=wire(raw),
                 use_nlcc=False,

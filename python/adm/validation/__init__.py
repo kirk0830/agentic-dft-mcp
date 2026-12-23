@@ -5,7 +5,7 @@ config-agnostic 的检查，并把结果组装成**自描述物理 metadata**（
 验证参数 / affordances / handles），使 agent 拿到回传即可判断实现正确性与下一步动作。
 
 当前实现：**力**的全 SCF 中心差分验证
-:func:`adm.validation.validate_forces_fd` —— 参考构型跑一次 ``adm.scf.run_scf`` 取解析力
+:func:`adm.validation.validate_forces_fd` —— 参考构型跑一次 ``adm.scf.run`` 取解析力
 （Hellmann-Feynman 四项之和），再逐分量 ±h 扰动位置各跑一次紧 SCF，用总能中心差分给出
 ``F_a = −dE/dR_a`` 的数值锚点，逐分量比对并给出 pass/fail 与噪声底估计。
 

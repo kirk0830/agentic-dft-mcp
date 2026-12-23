@@ -26,7 +26,7 @@ from adm.scf.davidson import (
     DEFAULT_MAX_ITERATIONS,
 )
 from adm.scf.input import prepare_input
-from adm.scf.run_scf._setup import DEFAULT_NBAND_SMEARING_FACTOR
+from adm.scf.driver._setup import DEFAULT_NBAND_SMEARING_FACTOR
 from adm.session import (
     Session,
     _reference,

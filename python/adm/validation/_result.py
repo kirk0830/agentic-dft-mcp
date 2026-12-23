@@ -36,7 +36,7 @@ ENERGY_UNITS = "hartree"
 #: 数据复用 sense（用户 2026-12-06）：力/应力共享参考 SCF 中间量，扰动态不可共享。
 DATA_REUSE = {
     "reference_scf": (
-        "解析力取自**唯一一次**参考 run_scf 收敛后的中间量（rho(G)/S(G)/径向表/q=G+k/Y_lm/"
+        "解析力取自**唯一一次**参考 run 收敛后的中间量（rho(G)/S(G)/径向表/q=G+k/Y_lm/"
         "vkb/becp/v_xc/psi/f/eps），harness 不重算这些量"
     ),
     "perturbed_scf": (

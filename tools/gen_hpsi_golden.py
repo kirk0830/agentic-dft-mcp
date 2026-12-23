@@ -11,7 +11,7 @@
 逆变换同口径）喂 C++，``V_g`` 喂 Python——两边乘的是**同一个** ``V(r)``（同一个 numpy 函数），
 故对照只差 C++ 3-pass FFT 与 pocketfft 的舍入。
 
-势的物理来源（生产装配 ``run_scf/_potential._assemble_potential`` 的三项）：
+势的物理来源（生产装配 ``driver/_potential._assemble_potential`` 的三项）：
 ``vloc`` = UPF PP_LOCAL（``calc_vloc``）、``vh`` = 4πρ/|G|²（初始原子赝密度 ``calc_rho_from_atomic``）、
 ``vxc`` = LDA-PZ 实空间 v_xc 的倒空间像。三份**分开**给（ML 注入粒度），另给合并的总势。
 

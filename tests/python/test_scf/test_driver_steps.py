@@ -1,4 +1,4 @@
-"""``run_scf`` 驱动步骤函数（wave-4/05 结构分解后的单职责 free function）。
+"""``run`` 驱动步骤函数（wave-4/05 结构分解后的单职责 free function）。
 
 原 ``test_scf.py`` "驱动步骤函数" 节的纯搬移；断言 / 容差一字未改。
 """
@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from adm.scf import EigensolverStrategy, mix_rho
-from adm.scf.run_scf import (
+from adm.scf.driver import (
     _calc_band_energy,
     _calc_drho,
     _calc_energy_terms,
@@ -19,7 +19,7 @@ from adm.scf.run_scf import (
     _occupied_bands,
     _solve_eigenvalues,
 )
-from adm.scf.run_scf._convergence import (
+from adm.scf.driver._convergence import (
     _calc_drho_channels,
     _check_watch_options,
     _early_stop_on_divergence,

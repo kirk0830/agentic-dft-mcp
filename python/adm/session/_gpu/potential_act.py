@@ -104,7 +104,7 @@ def _xc_device(
 
     ``nspin=1``：``ρ_xc = ρ_val + ρ_core``，XC 输入直取 ``rho_complex`` 槽实部（免再上传）；
     ``nspin=2``：``ρ_xc = ρ_val + (ρ_core/2)`` 每通道加一半芯（NLCC 分通道，沿
-    ``run_scf._potential._calc_xc_grids``），XC 走自旋分辨核
+    ``driver._potential._calc_xc_grids``），XC 走自旋分辨核
     :func:`adm.scf.potential_gpu.calc_lda_pz_spin`，
     XC 输入是 caller 入参 ``(npt, 2)`` 价密度的一次性下推（``rho_complex`` 槽只有总密度）。
     """

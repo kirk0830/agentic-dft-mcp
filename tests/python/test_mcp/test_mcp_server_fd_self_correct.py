@@ -175,7 +175,7 @@ async def _measure_backend(backend: str, fd: dict) -> dict:
         session_id = str(opened["context"]["session_id"])
         try:
             report = await _tool(
-                client, "run_scf_to_convergence", session_id=session_id,
+                client, "run_to_convergence", session_id=session_id,
                 config=wire(raw), use_nlcc=True, **TIGHT,
             )
             assert "error" not in report, report.get("error")

@@ -19,9 +19,9 @@ tool 分八族 + 两个折叠面（见 ``docs/design/mcp-metadata-schema.md`` §
 - 非热点数值：``calc_occupation`` … ``set_positions_charges`` / ``symmetrize_rho_g``
 - 数据平面：``inspect_field`` / ``push_field``
 - 性能理智：``performance_report``（只读计量报告；ADR-0046 D5，wave-9/20d）
-- skill / 验证：``run_scf_to_convergence`` / ``validate_forces_fd`` / ``validate_stress_fd``
+- skill / 验证：``run_to_convergence`` / ``validate_forces_fd`` / ``validate_stress_fd``
 
-**不注册**：``run_scf``（冻结 oracle 非产品入口）、``fill_forces_staging``（等价两步已暴露）、
+**不注册**：``run``（冻结 oracle 非产品入口）、``fill_forces_staging``（等价两步已暴露）、
 30 视图 / 20 push / 21 标量的逐个 tool（已折叠进 ``inspect_field`` / ``push_field`` /
 ``session_status``）。
 
@@ -477,8 +477,8 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
         "validation",
     ),
     # ---- skill / 验证（validation 组） ----
-    "run_scf_to_convergence": (
-        _tools_skill.run_scf_to_convergence,
+    "run_to_convergence": (
+        _tools_skill.run_to_convergence,
         reference_scf,
         ("calc_stress", "validate_forces_fd"),
         "validation",

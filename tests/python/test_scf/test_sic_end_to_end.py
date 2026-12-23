@@ -37,7 +37,7 @@ from adm.scf import (  # noqa: E402
     BOHR_PER_ANGSTROM,
     calc_forces,
     calc_force_ewald,
-    run_scf,
+    run,
 )
 from adm.validation import (  # noqa: E402
     EV_PER_HARTREE_BOHR,
@@ -102,12 +102,12 @@ def _swap_species_index(*args: Any, **kwargs: Any) -> np.ndarray:
 
 @pytest.fixture(scope="module")
 def sic_scf() -> dict:
-    return run_scf(_sic_input(_PP_LIST), **TIGHT_SCF)
+    return run(_sic_input(_PP_LIST), **TIGHT_SCF)
 
 
 @pytest.fixture(scope="module")
 def sic_dict_scf() -> dict:
-    return run_scf(_sic_input(_PP_DICT), **TIGHT_SCF)
+    return run(_sic_input(_PP_DICT), **TIGHT_SCF)
 
 
 @pytest.fixture(scope="module")

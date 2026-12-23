@@ -1,6 +1,6 @@
 """G1 暖启动判定门：RR 旁路 / Davidson 双分支 + 判据对 ``_matrixfree`` oracle 同口径 + 视图重取。
 
-判据的权威实现在 ``adm.scf.run_scf._matrixfree._calc_rayleigh_ritz_once``（预条件后逐带残差最小值
+判据的权威实现在 ``adm.scf.driver._matrixfree._calc_rayleigh_ritz_once``（预条件后逐带残差最小值
 vs ``WARM_START_GUARD_MARGIN · RANK_DEFICIENT_NORM``）；本文件用**同一批 kernel** 构造"已是不变
 子空间"（对固定势做一次稠密谱分解，取最低 ``nband`` 个本征矢）与"被扰动子空间"（QR 正交化的随机
 扰动），钉住 :func:`adm.session.solve_warm` 的两个分支与 accept 后的指针语义。
@@ -16,7 +16,7 @@ import pytest
 from adm import _core
 from adm.scf import calc_rho_from_core, calc_structure_factor, fft_g_to_grid
 from adm.scf.davidson import RANK_DEFICIENT_NORM
-from adm.scf.run_scf._matrixfree import (
+from adm.scf.driver._matrixfree import (
     WARM_START_GUARD_MARGIN,
     _calc_rayleigh_ritz_once,
 )
@@ -91,7 +91,7 @@ def _orthonormalize(front: np.ndarray) -> np.ndarray:
 
 @pytest.fixture(scope="module")
 def warm_setup(si_pseudopotential, si_basis, si_scf):
-    """固定势（run_scf 自洽密度）+ 稠密 H 谱：供两支路与判据对照反复使用。"""
+    """固定势（run 自洽密度）+ 稠密 H 谱：供两支路与判据对照反复使用。"""
     session = make_session()
     session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
     session.allocate_kb(SI_ANGULAR, 2)

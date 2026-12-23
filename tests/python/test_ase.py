@@ -2,13 +2,13 @@
 
 被测：``python/adm/ase.py``。断言：
 
-1. ``calculate`` 返回的单点能 = ``run_scf`` 的能量 × ``HARTREE_TO_EV``（单位只在边界换算）；
-2. ``forces`` = ``run_scf`` 的力 × ``HARTREE_TO_EV·BOHR_PER_ANGSTROM``（Hartree/Bohr → eV/Å）；
+1. ``calculate`` 返回的单点能 = ``run`` 的能量 × ``HARTREE_TO_EV``（单位只在边界换算）；
+2. ``forces`` = ``run`` 的力 × ``HARTREE_TO_EV·BOHR_PER_ANGSTROM``（Hartree/Bohr → eV/Å）；
 3. ``stress``：ASE **Voigt 6-矢量 ``[xx, yy, zz, yz, xz, xy]``**、单位 **eV/Å³**
    （Hartree/Bohr³ × ``HARTREE_TO_EV·BOHR_PER_ANGSTROM³``）、符号沿用 ASE 约定
    （拉伸为正，``pressure = −trace/3``）；``implemented_properties`` 含 ``"stress"``；
    且只有请求时才付 12 次 SCF 的代价；
-4. 几何 Å 原样进 ``run_scf``（不被二次换算）。
+4. 几何 Å 原样进 ``run``（不被二次换算）。
 
 ``stress`` 的物理正确性（有限差分应变导数 vs E(V) 压力锚点、h 收敛、立方对称）在
 ``tests/python/test_stress.py`` 里断言；这里只查 ASE 边界的打包/单位/注入点。
@@ -31,7 +31,7 @@ ase = pytest.importorskip("ase", reason="adm.ase 需要 ASE（micromamba install
 from ase import Atoms  # noqa: E402
 
 from adm.ase import Calculator, full_to_voigt_stress  # noqa: E402
-from adm.scf import BOHR_PER_ANGSTROM, HARTREE_TO_EV, run_scf  # noqa: E402
+from adm.scf import BOHR_PER_ANGSTROM, HARTREE_TO_EV, run  # noqa: E402
 from adm.scf.stress import calc_stress  # noqa: E402
 
 PP_PATH = REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"
@@ -57,8 +57,8 @@ def test_calculator_returns_energy_in_ev():
     energy = atoms.get_potential_energy()
     assert np.isfinite(energy)
     assert energy < 0.0  # 束缚态
-    # eV = Ha × 27.2114：与直接跑 run_scf 完全一致（同一份几何、同一套 kernel）
-    reference = run_scf(
+    # eV = Ha × 27.2114：与直接跑 run 完全一致（同一份几何、同一套 kernel）
+    reference = run(
         {
             "cell": np.asarray(atoms.get_cell()),
             "atoms": {"symbols": list(atoms.get_chemical_symbols()), "positions": atoms.get_positions()},
@@ -83,7 +83,7 @@ def test_calculator_returns_energy_in_ev():
 
 
 def test_calculator_returns_forces_in_ev_per_angstrom():
-    """力：eV/Å = Hartree/Bohr × (27.2114 × 1.8897)，且与直接跑 run_scf 逐分量一致。"""
+    """力：eV/Å = Hartree/Bohr × (27.2114 × 1.8897)，且与直接跑 run 逐分量一致。"""
     atoms = si_atoms()
     atoms.calc = Calculator(cutoff=CUTOFF, pp_path=PP_PATH, scf_options={"tol_drho": 1e-6, "tol_energy": 1e-6})
     positions = atoms.get_positions()
@@ -96,7 +96,7 @@ def test_calculator_returns_forces_in_ev_per_angstrom():
     assert np.all(np.isfinite(forces))
     assert np.abs(forces).max() > 1e-2  # eV/Å 量级：位移后确实受力
 
-    reference = run_scf(
+    reference = run(
         {
             "cell": np.asarray(atoms.get_cell()),
             "atoms": {"symbols": list(atoms.get_chemical_symbols()), "positions": atoms.get_positions()},
@@ -158,7 +158,7 @@ def test_calculator_stress_voigt_order_and_units():
         )
 
 
-def test_calculator_stress_matches_run_scf_and_eos_anchor():
+def test_calculator_stress_matches_run_and_eos_anchor():
     """stress：与 ``adm.scf.stress.calc_stress`` 逐位一致，且静水压对上 Γ-only EOS 锚点。"""
     atoms = si_atoms()
     options = {"max_iter": 200, "tol_drho": 1e-11, "tol_energy": 1e-11}

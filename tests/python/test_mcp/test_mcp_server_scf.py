@@ -2,13 +2,13 @@
 
 **agent 即引擎**（F-ORCH / ADR-0021）是本卡的核心断言：Si 金刚石 Γ-only 的 SCF 里每一步都是一次
 ``tools/call``（init → 备料 → setup → allocate_* → 三组 init → 逐轮 三势/potential_grid/solve_warm/
-占据/ρ 累加/能量/Δρ/收敛/混合 → 写回驻留 → 力），不调 ``run_scf_to_convergence``、也不在测试里拼
+占据/ρ 累加/能量/Δρ/收敛/混合 → 写回驻留 → 力），不调 ``run_to_convergence``、也不在测试里拼
 ``adm.session`` 的 SCF 组合。收敛量对 :func:`adm.session.reference_scf`（冻结参考环）打 1e-8 容差：
 能量 / 自由能 / 熵 / 力 / 逐 k 谱与占据，外加**逐代能量与 Δρ 轨迹**（证明是同一组合，不是另一条
 数值路线）。
 
 另外两条：
-- **skill 是可选封装**：``run_scf_to_convergence`` 在同一构型上复现同一收敛量；
+- **skill 是可选封装**：``run_to_convergence`` 在同一构型上复现同一收敛量；
 - **GPU / MPI 轨**：GPU 走 skill 路径对照 threads 参考环能量；MPI 经 server 自己拉起的计算子进程
   真跑同一条 skill 全链（client 零 MPI），能量对 threads 参考环。缺依赖/缺二进制的环境显式 skip，
   绝不假装通过。
@@ -134,8 +134,8 @@ def test_agent_primitive_scf_matches_reference_composition(agent_scf: dict, orac
 # --------------------------------------------------------------------------------------
 
 
-def test_skill_run_scf_matches_reference(oracle: dict) -> None:
-    """``run_scf_to_convergence`` 包 ``reference_scf``：同一构型同一收敛量（1e-8）。"""
+def test_skill_run_matches_reference(oracle: dict) -> None:
+    """``run_to_convergence`` 包 ``reference_scf``：同一构型同一收敛量（1e-8）。"""
 
     async def scenario() -> dict:
         async with Client(build_server()) as client:
@@ -144,7 +144,7 @@ def test_skill_run_scf_matches_reference(oracle: dict) -> None:
             session_id = str(opened["context"]["session_id"])
             try:
                 return await bridge.call(
-                    "run_scf_to_convergence", session_id=session_id, config=wire(raw_input())
+                    "run_to_convergence", session_id=session_id, config=wire(raw_input())
                 )
             finally:
                 await bridge.call("close", session_id=session_id)
@@ -184,7 +184,7 @@ def test_gpu_smoke_skill_path() -> None:
             assert opened["context"]["backend"] == "gpu"
             try:
                 return await bridge.call(
-                    "run_scf_to_convergence",
+                    "run_to_convergence",
                     session_id=session_id,
                     config=wire(raw_input()),
                     **SCF_KWARGS,
@@ -218,7 +218,7 @@ def test_mpi_skill_path_matches_threads_reference() -> None:
             try:
                 before = await bridge.call("session_status", session_id=session_id)
                 skill = await bridge.call(
-                    "run_scf_to_convergence",
+                    "run_to_convergence",
                     session_id=session_id,
                     config=wire(raw_input()),
                     **SCF_KWARGS,

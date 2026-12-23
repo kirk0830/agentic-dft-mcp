@@ -155,7 +155,7 @@ def calc_exc_vxc_lda_libxc(rho_grid):
     与 :func:`calc_exc_vxc_lda_pz` 是同一物理量的两个来源（同为 ``LDA_X`` + ``LDA_C_PZ``）：
     本函数调 libxc 的 ``xc_lda_exc_vxc``，那一支是闭式硬编码。对拍实测相对差 ~2e-16（同一
     参数化，只差浮点求值路径）；``rs = 1`` 处两支的 ~3e-5 跳变两者一致——那是 PZ81 拟合本身
-    的跳变，不是实现差异。本卡只验证接入管线，**不翻** ``run_scf`` 的默认后端（留 GGA 卡裁决）。
+    的跳变，不是实现差异。本卡只验证接入管线，**不翻** ``run`` 的默认后端（留 GGA 卡裁决）。
 
     Args
         rho_grid: 实空间密度网格（Bohr⁻³）。

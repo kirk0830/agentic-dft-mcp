@@ -99,7 +99,7 @@ async def _edit(client: Client, **arguments: object) -> dict:
 async def _scf(bridge: Bridge, session_id: str) -> None:
     """skill SCF 铺好驻留量（单进程 threads/gpu/mpi 轨通用；慢腿只在需要实测 device 时用）。"""
     report = await bridge.call(
-        "run_scf_to_convergence",
+        "run_to_convergence",
         session_id=session_id,
         config=wire(si_input()),
         use_nlcc=False,

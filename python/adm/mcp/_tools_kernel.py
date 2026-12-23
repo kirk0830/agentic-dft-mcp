@@ -91,7 +91,7 @@ _STRESS_STATE_ARRAYS = ("rho_grid", "rho_spin_grid", "vxc_spin", "grid_g_cart")
 def _stress_state_of(reference: object, session_id: str) -> dict | None:
     """``calc_stress`` 的自旋 / GGA 取数面：句柄图 → 精确的 numpy 场（形状/键不猜）。
 
-    入参形是 ``run_scf_to_convergence`` 回的 ``values.stress_state``（``buf://session/...`` 句柄
+    入参形是 ``run_to_convergence`` 回的 ``values.stress_state``（``buf://session/...`` 句柄
     或内联数组均可）：``nspin`` / ``xc`` / ``grid_shape`` 标量原样保留；``rho_grid`` /
     ``rho_spin_grid`` / ``vxc_spin`` / ``grid_g_cart`` 逐键解析；``wfc`` 与 ``occupations`` 是
     ``[ispin][ik]`` 的句柄嵌套，逐元素解析。``volume`` 不给（取 session 的驻留体积，避免与核

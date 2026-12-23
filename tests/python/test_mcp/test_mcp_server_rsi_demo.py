@@ -218,7 +218,7 @@ async def _scf(client: Client, backend: str) -> tuple[str, dict]:
     assert "error" not in opened, opened.get("error")
     session_id = str(opened["context"]["session_id"])
     report = await _tool(
-        client, "run_scf_to_convergence", session_id=session_id, config=wire(si_input()),
+        client, "run_to_convergence", session_id=session_id, config=wire(si_input()),
         use_nlcc=False, **SCF_KWARGS,
     )
     assert "error" not in report, report.get("error")

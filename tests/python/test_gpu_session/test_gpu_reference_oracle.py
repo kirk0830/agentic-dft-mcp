@@ -1,4 +1,4 @@
-"""07a 门 2：``reference_scf(GpuSession)`` 对 ``run_scf`` oracle 的紧容差全案对照。
+"""07a 门 2：``reference_scf(GpuSession)`` 对 ``run`` oracle 的紧容差全案对照。
 
 数值门（ADR-0030 增补 A1 契约 7）：GPU 侧 cupy 归约 / FFT / cuSOLVER 的加法序与 numpy CPU 不同
 ⇒ 与 oracle **逐位不可达**；门取 ``ORACLE_TOL = 1e-8`` 的紧容差 compare（非 bitwise）。收敛量

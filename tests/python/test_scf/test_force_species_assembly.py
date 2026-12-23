@@ -1,7 +1,7 @@
 """力契约扩展 + 局域/NLCC 逐物种 scatter（backlog/MS-08a，ADR-0033 决策3/6/9，A10/A12）。
 
 被测 = 组装层 :func:`adm.scf.forces.calc_forces`（19 个位置参数 + keyword-only
-``species_index``）与驱动装配 :func:`adm.scf.run_scf._forces._calc_hellmann_feynman_forces`
+``species_index``）与驱动装配 :func:`adm.scf.driver._forces._calc_hellmann_feynman_forces`
 （逐物种 ``S ≡ 1`` 形状因子）。**四项数值 kernel 一字不改**：
 
 - 局域 / NLCC 形状因子逐物种（``calc_vloc(ones, mesh_κ, local_κ, Z_κ)`` /
@@ -15,7 +15,7 @@
 - ``nspecies == 1``（ndarray 形状因子 / 缺省 ``species_index``）归一化为 list-of-1 + mask 全真，
   与直调 kernel ``array_equal``。
 
-全链路 ``run_scf`` vs ``git show HEAD`` 的 17 键逐位门在 :mod:`test_pp_species_bag`（含力）。
+全链路 ``run`` vs ``git show HEAD`` 的 17 键逐位门在 :mod:`test_pp_species_bag`（含力）。
 
 运行（abk-py 环境）：
     micromamba run -n abk-py python -m pytest tests/python/test_scf/test_force_species_assembly.py
@@ -53,7 +53,7 @@ from adm.scf.forces import (  # noqa: E402  (私有 scatter helper)
     _nlcc_force_scatter,
     _requires_vxc,
 )
-from adm.scf.run_scf._setup import _setup_k_bases, _setup_kpoints  # noqa: E402
+from adm.scf.driver._setup import _setup_k_bases, _setup_kpoints  # noqa: E402
 
 from .conftest import H_PP_PATH, PP_PATH, h_input, si_input  # noqa: E402
 

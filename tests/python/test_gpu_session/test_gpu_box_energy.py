@@ -182,7 +182,7 @@ def _box_energy(session: Session, upf: dict, prepared: dict, result: dict, *, re
     return float(terms["energy"])
 
 
-def _run_scf(session: Session, positions: np.ndarray) -> tuple[dict, dict, float]:
+def _run(session: Session, positions: np.ndarray) -> tuple[dict, dict, float]:
     prepared = prepare_input(_config(positions))
     result = reference_scf(
         session, prepared, smearing_sigma=SIGMA, use_nlcc=False, nband=NBAND, **SCF_KWARGS
@@ -272,11 +272,11 @@ def test_gpu_box_and_canonical_energy_match_cpu() -> None:
     """box SCF 总能量 GPU vs CPU ≤1e-12＋canonical 能量跨轨对照（实测地板记录）。"""
     cpu = Session()
     try:
-        _prep_cpu, res_cpu, box_cpu = _run_scf(cpu, POSITIONS)
+        _prep_cpu, res_cpu, box_cpu = _run(cpu, POSITIONS)
     finally:
         cpu.clean()
     with gpu_session() as gpu:
-        _prep_gpu, res_gpu, box_gpu = _run_scf(gpu, POSITIONS)
+        _prep_gpu, res_gpu, box_gpu = _run(gpu, POSITIONS)
     canonical_gap = abs(float(res_gpu["energy"]) - float(res_cpu["energy"]))
     box_gap = abs(box_gpu - box_cpu)
     box_vs_canonical = abs(box_gpu - float(res_gpu["energy"]))
@@ -300,7 +300,7 @@ def test_gpu_box_energy_force_fd_anchor() -> None:
     for label, shift in (("0", 0.0), ("+", h_bohr), ("-", -h_bohr)):
         moved = POSITIONS + np.array([[shift, 0.0, 0.0], [0.0, 0.0, 0.0]])
         with gpu_session() as gpu:
-            _prep, _res, energy = _run_scf(gpu, moved)
+            _prep, _res, energy = _run(gpu, moved)
             forces[label] = np.asarray(_res["forces"], dtype=np.float64)
             energies[label] = energy
     fd_force = -(energies["+"] - energies["-"]) / (2.0 * h_bohr)

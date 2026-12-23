@@ -1,6 +1,6 @@
 """暖启动判定编排（ADR-0039:139：psi_init 选择与 RR 旁路护栏留 Python 编排，C++ 不 fusion）。
 
-判据与 :func:`adm.scf.run_scf._matrixfree._calc_rayleigh_ritz_once` **同口径**：先做一次
+判据与 :func:`adm.scf.driver._matrixfree._calc_rayleigh_ritz_once` **同口径**：先做一次
 Rayleigh-Ritz，再算**预条件后**逐带残差范数的最小值；它低于
 ``WARM_START_GUARD_MARGIN · RANK_DEFICIENT_NORM``（即 ``WARM_START_RESIDUAL_NORM``）就说明上一代
 波函数已是不变子空间，那次 RR 的结果就是答案（省一轮 Davidson）；否则交给
@@ -24,7 +24,7 @@ from adm.scf.davidson import (
     RANK_DEFICIENT_NORM,
     teter_preconditioner,
 )
-from adm.scf.run_scf._matrixfree import WARM_START_GUARD_MARGIN, _calc_initial_guess
+from adm.scf.driver._matrixfree import WARM_START_GUARD_MARGIN, _calc_initial_guess
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -47,7 +47,7 @@ def init_wfc(session: Session, ik: int, nband: int) -> None:
     front 缓冲里占一行，该行在动能最小分量处为 1、其余 0，即倒空间系数，``Σ_G|ψ_G|²=1``）。纯
     播种，不含数值优化；``kinetic(ik)`` 的排序决定选中哪几个平面波。
 
-    公式唯一实现在 :func:`adm.scf.run_scf._matrixfree._calc_initial_guess`（只读 import 复用，
+    公式唯一实现在 :func:`adm.scf.driver._matrixfree._calc_initial_guess`（只读 import 复用，
     ADR-0019），这里只把它的输出搬进驻留 front（``push_wfc``）；首代之后 warm start 一律取上一代
     front，故本原语**只在首次/density 重启后调用**。前置：``allocate_eigensolve`` + ``allocate_kb``
     （``kinetic(ik)`` 已由 ``init_gplusk_ekin_kb`` 填好）。

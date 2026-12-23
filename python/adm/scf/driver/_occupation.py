@@ -7,7 +7,7 @@
 
 **自旋轴**（ADR-0032 决策1a/2）：``nspin=1`` 的容器是逐 k 平铺列表（``occupations[ik]``，既有
 契约逐位不变）；``nspin=2`` 的容器多一层自旋轴（``occupations[ispin][ik]``，与
-:func:`adm.scf.run_scf._eigensolve._solve_eigenvalues` 的 ``[ispin][ik]`` 返回同形）。两通道共享
+:func:`adm.scf.driver._eigensolve._solve_eigenvalues` 的 ``[ispin][ik]`` 返回同形）。两通道共享
 唯一 Fermi 能（kernel 的 flatten + 单次 brentq 已实现），故每通道整数占据是 ``2/nspin``。
 """
 

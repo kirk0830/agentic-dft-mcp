@@ -28,7 +28,7 @@ for _extra in (REPO_ROOT / "python", REPO_ROOT / "tests" / "python", REPO_ROOT /
 
 from adm.scf.davidson import DEFAULT_ENERGY_TOLERANCE, DEFAULT_EXPANSION_FACTOR, DEFAULT_MAX_ITERATIONS  # noqa: E402
 from adm.scf.input import prepare_input  # noqa: E402
-from adm.scf.run_scf._setup import DEFAULT_NBAND_SMEARING_FACTOR  # noqa: E402
+from adm.scf.driver._setup import DEFAULT_NBAND_SMEARING_FACTOR  # noqa: E402
 from adm.session import Session, _psinkr, _reference  # noqa: E402
 from si_fixtures import si_input  # noqa: E402
 from tools.benchmark.b14_trace import (  # noqa: E402

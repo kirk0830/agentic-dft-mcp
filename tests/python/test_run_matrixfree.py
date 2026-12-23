@@ -1,6 +1,6 @@
-"""run_scf 矩阵自由本征求解器集成自测（任务卡 wave-4/06；ADR-0023/0025/0017/0027/0028）。
+"""run 矩阵自由本征求解器集成自测（任务卡 wave-4/06；ADR-0023/0025/0017/0027/0028）。
 
-被测：``adm.scf.run_scf`` 的**本征策略分派**（:class:`EigensolverStrategy`：``MATRIX_FREE``
+被测：``adm.scf.driver`` 的**本征策略分派**（:class:`EigensolverStrategy`：``MATRIX_FREE``
 = PW 生产默认，``DENSE`` = 小 ng golden）、``nband`` 自动策略与护栏、KB ``(P, C)`` 分解 +
 非局域能量 P/C 三明治、暖启动（跨 SCF 复用上一代本征矢）、返回契约（``evals``/``occupation``
 长度 ``ng → nband``）。
@@ -22,7 +22,7 @@
 所有带仍按 ``1e-10`` 比较。
 
 运行（abk-py 环境）：
-    micromamba run -n abk-py python -m pytest tests/python/test_run_scf_matrixfree.py
+    micromamba run -n abk-py python -m pytest tests/python/test_run_matrixfree.py
 """
 
 import importlib
@@ -43,11 +43,11 @@ from adm.scf import (  # noqa: E402
     calc_kb_operator,
     calc_vhartree,
     calc_vloc,
-    run_scf,
+    run,
 )
 from adm.scf.davidson import davidson  # noqa: E402
 from adm.scf.input import prepare_input  # noqa: E402
-from adm.scf.run_scf import (  # noqa: E402
+from adm.scf.driver import (  # noqa: E402
     _assemble_potential,
     _calc_hartree_potential,
     _calc_initial_guess,
@@ -124,8 +124,8 @@ def triclinic_cell():
 
 def _run_pair(data, **controls):
     """同一输入下跑稠密（golden）与矩阵自由（生产默认）两条策略。"""
-    dense = run_scf(data, eigensolver=EigensolverStrategy.DENSE, **controls)
-    matrixfree = run_scf(data, **controls)
+    dense = run(data, eigensolver=EigensolverStrategy.DENSE, **controls)
+    matrixfree = run(data, **controls)
     return dense, matrixfree
 
 
@@ -201,7 +201,7 @@ def test_eigensolver_strategy_rejects_non_enum_values():
         with pytest.raises(ValueError):
             _check_eigensolver(value)
     with pytest.raises(ValueError):
-        run_scf(si_input(), max_iter=1, eigensolver="matrix_free")
+        run(si_input(), max_iter=1, eigensolver="matrix_free")
 
 
 def test_resolve_calc_kb_picks_the_kernel_whose_contract_matches_the_strategy():
@@ -358,9 +358,9 @@ def test_number_of_bands_guards_reject_truncated_and_oversized_spectra():
 
     # 走驱动的同一护栏：越过 k 球容量 / 少于占据带数都立即报错（不静默截断物理）
     with pytest.raises(ValueError):
-        run_scf(si_input(), max_iter=1, nband=100000)
+        run(si_input(), max_iter=1, nband=100000)
     with pytest.raises(ValueError):
-        run_scf(si_input(), max_iter=1, nband=2)
+        run(si_input(), max_iter=1, nband=2)
 
 
 def test_smearing_band_count_margin_is_resolved_by_explicit_nband(smearing_pair):
@@ -517,9 +517,9 @@ def test_matrixfree_production_path_never_materializes_ng_square(monkeypatch):
     hamiltonian = importlib.import_module("adm.scf.hamiltonian")
     davidson_module = importlib.import_module("adm.scf.davidson")
     rayleigh_ritz = importlib.import_module("adm.scf.rayleigh_ritz")
-    matrixfree = importlib.import_module("adm.scf.run_scf._matrixfree")
-    dense = importlib.import_module("adm.scf.run_scf._dense")
-    setup = importlib.import_module("adm.scf.run_scf._setup")
+    matrixfree = importlib.import_module("adm.scf.driver._matrixfree")
+    dense = importlib.import_module("adm.scf.driver._dense")
+    setup = importlib.import_module("adm.scf.driver._setup")
 
     probes = []
     for module in (hamiltonian, davidson_module, rayleigh_ritz, matrixfree):
@@ -534,7 +534,7 @@ def test_matrixfree_production_path_never_materializes_ng_square(monkeypatch):
     monkeypatch.setattr(dense, "_calc_hamiltonian", forbid_dense_assembly)
     monkeypatch.setattr(setup, "calc_kb_operator", forbid_dense_assembly)
 
-    result = run_scf(si_input(), max_iter=3)
+    result = run(si_input(), max_iter=3)
     ng = result["pws"]["ng"]
     shapes = [shape for probe in probes for shape in probe.shapes]
     contractions = [operands for probe in probes for operands in probe.contractions]
@@ -626,7 +626,7 @@ def test_warm_start_reuses_previous_eigenvectors():
 def test_driver_feeds_previous_eigenvectors_into_the_next_iteration():
     """驱动侧暖启动接线：首代冷启动轮数远多于后续代（循环局部值经入参传给求解步骤）。"""
     rounds = []
-    run_scf(si_input(), max_iter=4, davidson_kernel=_count_davidson_rounds(rounds))
+    run(si_input(), max_iter=4, davidson_kernel=_count_davidson_rounds(rounds))
     assert len(rounds) == 4  # 每迭代一次
     assert rounds[0] > 3 * max(rounds[1:])  # 实测 [71, 11, 11, 12]
 

@@ -30,7 +30,7 @@ staging 归 18b）：
   与生产路径同源；投影子由生产 `adm.scf.hamiltonian_gpu.calc_kb_factorization` 构造
   （列序 `(l, m, atom, projector)` 的真相只有一处）。
 - `S_κ(G)`：由生产 `adm.scf.potential.calc_structure_factor` 用 mask 权重
-  `(species_index == κ)` 算（与 `run_scf/_setup.py` 的逐物种模式同一构造）。
+  `(species_index == κ)` 算（与 `driver/_setup.py` 的逐物种模式同一构造）。
 - 固定输入（不随实现演化）：`ρ(G)` / `V_xc(G)` / `ψ_nk(G)` / `f_nk` 由固定种子的
   `np.random.default_rng(SEED + len(case))` 生成，带高斯包络并逐带归一化；对称用例另用只依赖
   `|G|` 的实值密度与 `V_xc`。

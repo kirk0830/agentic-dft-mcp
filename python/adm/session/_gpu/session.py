@@ -33,7 +33,7 @@
 ``nstart×nstart`` 小本征问题交回 host 原语——该回退属每次 RR 都会走到的**正常路径**，其可用性由
 ``rayleigh_ritz_gpu._cusolver_available()`` 显式探询（本模块不吞、不改）。
 
-**不是 GPU 版 run_scf**（F-ORCH）：本类只暴露原语；参考环 ``reference_scf(session, ...)`` 仍由
+**不是 GPU 版 run**（F-ORCH）：本类只暴露原语；参考环 ``reference_scf(session, ...)`` 仍由
 ``adm.session._reference`` 逐原语编排，仅供对照 oracle。
 
 **实现拆分（ADR-0028 尺寸门）**：本模块只留核心 + 生命周期 + 内部守卫/读写；9 个热点原语见

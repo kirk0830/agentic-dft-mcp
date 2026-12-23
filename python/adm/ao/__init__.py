@@ -12,7 +12,7 @@
     :mod:`adm.ao.blocks`      ``(I,J,R)`` 稠密块装配 + k 折叠（元素级 CSR）
     :mod:`adm.ao.potential`   球求积势矩阵元 ``⟨φ_μ|V|φ_ν⟩``（球格点缓存 + 场插值上球）
     :mod:`adm.ao.rho`         AO 密度矩阵 ``AoDensityMatrix`` + 辅助网格直评 ``ρ(r)``
-    :mod:`adm.ao.energy`      ``ρ→V_H→V_total(r)`` 接线 + ``run_scf`` 口径能量分项（Hartree 边界）
+    :mod:`adm.ao.energy`      ``ρ→V_H→V_total(r)`` 接线 + ``run`` 口径能量分项（Hartree 边界）
     :mod:`adm.ao.sparse`      ``AoCsrMatrix``（T037）元素级 CSR + matvec + ``LinearOperator``
     :mod:`adm.ao.solve`       ``AoEigenPair``（T038）+ 本征求解与 S 分岔
     :mod:`adm.ao.driver`      最小闭环 driver（写回 ``AoEigenPair``）+ 含势环端到端入口

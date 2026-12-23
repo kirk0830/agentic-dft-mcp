@@ -3,7 +3,7 @@
 计时**全经运行时 monkeypatch**：Python 参考路径包 ``adm.scf`` 步骤函数，C++ 驻留路径包
 ``adm.session`` 的 facade 方法 / ``_reference`` 命名空间原语。生产文件（C++ 核 / binding /
 ``_threads`` / ``_layout`` / ``_staging`` / ``_reduce`` / ``_warmstart`` / ``_reference`` /
-``run_scf``）**零改动**。
+``run``）**零改动**。
 
 本模块只提供单次测量的原语：计时包装、相位快照、内存峰值、正确性对照、多步复用。
 两轨的 Session 构造/收尾与 FFT 核微基准在 :mod:`tools.benchmark.lane_runtime`（拆分后原样重导出，
@@ -69,21 +69,21 @@ def _patch_many(modules: list[Any], name: str, label: str) -> int:
     return sum(1 for module in modules if _patch(module, name, label))
 
 
-# ---- Python 参考路径（adm.scf.run_scf 相位 + 子相位 + FFT 总账）-------------------------
+# ---- Python 参考路径（adm.scf.driver 相位 + 子相位 + FFT 总账）-------------------------
 _PY_MODULES = {
     "io": "adm.io",
     "input": "adm.scf.input",
-    "driver": "adm.scf.run_scf._driver",
-    "matrixfree": "adm.scf.run_scf._matrixfree",
-    "eigensolve": "adm.scf.run_scf._eigensolve",
-    "dense": "adm.scf.run_scf._dense",
-    "sdensity": "adm.scf.run_scf._density",
-    "spotential": "adm.scf.run_scf._potential",
-    "senergy": "adm.scf.run_scf._energy",
-    "soccupation": "adm.scf.run_scf._occupation",
-    "ssetup": "adm.scf.run_scf._setup",
-    "sforces": "adm.scf.run_scf._forces",
-    "sconv": "adm.scf.run_scf._convergence",
+    "driver": "adm.scf.driver._driver",
+    "matrixfree": "adm.scf.driver._matrixfree",
+    "eigensolve": "adm.scf.driver._eigensolve",
+    "dense": "adm.scf.driver._dense",
+    "sdensity": "adm.scf.driver._density",
+    "spotential": "adm.scf.driver._potential",
+    "senergy": "adm.scf.driver._energy",
+    "soccupation": "adm.scf.driver._occupation",
+    "ssetup": "adm.scf.driver._setup",
+    "sforces": "adm.scf.driver._forces",
+    "sconv": "adm.scf.driver._convergence",
     "davidson": "adm.scf.davidson",
     "density": "adm.scf.density",
     "forces": "adm.scf.forces",
@@ -267,12 +267,12 @@ def mem_peak_mib() -> float:
 
 # ---- 单跑测量 --------------------------------------------------------------------------
 def run_oracle(data: dict, scf_kwargs: dict) -> tuple[dict, dict]:
-    """跑一次 ``run_scf``（Python numpy oracle），返回 (summary, result)。"""
-    from adm.scf import run_scf
+    """跑一次 ``run``（Python numpy oracle），返回 (summary, result)。"""
+    from adm.scf import run
 
     reset()
     start = time.perf_counter()
-    result = run_scf(data, **scf_kwargs)
+    result = run(data, **scf_kwargs)
     wall = time.perf_counter() - start
     summary = {
         "path": "python",

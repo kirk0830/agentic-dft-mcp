@@ -42,7 +42,7 @@ davidson 调用层、组装逻辑只有一份）——本模块不另维护一�
 ``apply_s=None`` 不分配）。子空间矩阵只有 ``nstart² ≤ nbase_x²``（由 RR 组装），
 **永不出现 ``ng × ng``**。
 
-**不做**：``run_scf`` 集成 / 占据 / ethr 自适应（wave-4/04）、``hpsi`` 与 RR 本身（wave-4/01/02）、
+**不做**：``run`` 集成 / 占据 / ethr 自适应（wave-4/04）、``hpsi`` 与 RR 本身（wave-4/01/02）、
 C++ 下沉（wave-3/11）、USPP 的 ``S ≠ I`` 算符实装（``apply_s`` 只是接口位）。GPU 镜像见
 :mod:`adm.scf.davidson_gpu`（同契约，cupy 设备上常驻）。
 """

@@ -23,7 +23,7 @@
   ``symmetrize_channels`` 逐通道群平均；MCP 面是 ``calc_symmetry_ops`` / ``symmetrize_rho_g``）。
 
 写点统一走 ``push_X``（threads = 零拷贝视图写 / MPI = scatterv / GPU = device 槽下发）。
-``run_scf`` 是冻结 oracle，不是产品入口（F-SEAM）。
+``run`` 是冻结 oracle，不是产品入口（F-SEAM）。
 """
 
 from ._atomic_radial_mapping import AtomicRadialFlattenedMapping

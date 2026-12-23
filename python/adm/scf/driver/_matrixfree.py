@@ -20,7 +20,7 @@
 （:mod:`adm.scf.davidson_gpu`）、工作区跨迭代复用。
 
 自旋（ADR-0032 决策5）：本模块只吃**一份** ``(npt,)`` 势——per-(k,spin) 独立对角化的自旋外层
-循环在 :func:`adm.scf.run_scf._eigensolve._solve_eigenvalues` 里逐通道调用本模块，故每个
+循环在 :func:`adm.scf.driver._eigensolve._solve_eigenvalues` 里逐通道调用本模块，故每个
 ``apply_h`` 闭包只捕获自己通道的势，``davidson``/``rayleigh_ritz``/``hpsi`` kernel 一字不改
 （跨通道阻塞批处理是后续性能卡）。
 """

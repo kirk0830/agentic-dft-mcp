@@ -12,7 +12,7 @@ host↔device 传输是 RR 的小本征问题：本机没有 cuSOLVER，故 :mod
 把 ``nstart × nstart`` 的广义本征交回 host 原语（``O(nstart²)``，KB 级）。本模块对
 ``norms.min()`` 做一次标量同步（秩亏护栏需要判定，标量开销可忽略）。
 
-**不做**：``run_scf`` 的 GPU 集成（wave-4/04）、``hpsi``/RR 本身（wave-4/01-02）、USPP 的
+**不做**：``run`` 的 GPU 集成（wave-4/04）、``hpsi``/RR 本身（wave-4/01-02）、USPP 的
 ``S ≠ I`` 算符实装（``apply_s`` 只是接口位）、稠密 ``ng × ng``（ADR-0023 决策 1 全线禁止）。
 """
 

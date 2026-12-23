@@ -27,8 +27,8 @@ from adm.scf.potential import (
     calc_vloc,
 )
 from adm.scf.radial_resample import calc_radial_resample
-from adm.scf.run_scf._potential import _calc_xc_grids
-from adm.scf.run_scf._setup import _is_gga, _resolve_calc_exc_vxc
+from adm.scf.driver._potential import _calc_xc_grids
+from adm.scf.driver._setup import _is_gga, _resolve_calc_exc_vxc
 
 from ._atomic_radial_mapping import AtomicRadialFlattenedMapping
 from ._guard import require_pwproj_a_route, set_pwproj_table_source
@@ -226,7 +226,7 @@ def _fill_form_factors(
     """逐物种**单原子**形状因子与 NLCC 芯形状因子，按 density G 布局行序写入。
 
     两者都用**单位**结构因子求值（``S_κ`` 留给 :func:`calc_vh_vloc_vxc` 逐物种乘上），
-    与 ``run_scf`` 的 ``Σ_κ calc_vloc(S_κ, …)`` 是同一物理量的两项分解。
+    与 ``run`` 的 ``Σ_κ calc_vloc(S_κ, …)`` 是同一物理量的两项分解。
     """
     npt = int(g_cart.shape[0])
     unit_factor = np.ones(npt, dtype=np.complex128)
@@ -584,10 +584,10 @@ def calc_vh_vloc_vxc(
     返回值交给调用方持有的缓冲（与 ``Session.vxc_grid`` 的单槽契约一致）。
 
     NLCC 口径：XC 的输入是 ``ρ_val + ρ_core/nspin``（芯只进 XC、不进 Hartree、不进混合与收敛判据，
-    与 ``run_scf._potential._calc_xc_grids`` 同一口径）；``rho_core_grid`` 为 ``None`` 即无芯。
+    与 ``driver._potential._calc_xc_grids`` 同一口径）；``rho_core_grid`` 为 ``None`` 即无芯。
     ``vloc_g`` 用 :func:`init_kbproj_vloc_core_tables` 摊好的逐物种形状因子乘各自 ``S_κ``
     （故须先调它一次）。``xc`` 决定 XC 注入点（``lda_pz`` → LDA 核、``pbe`` → GGA 核），与
-    ``nspin`` 一起由 ``run_scf._setup._resolve_calc_exc_vxc`` 解析（只读复用，禁另起炉灶）。
+    ``nspin`` 一起由 ``driver._setup._resolve_calc_exc_vxc`` 解析（只读复用，禁另起炉灶）。
 
     **每迭代重算**（不是一次性初始化）：密度每代变，三势随之变。三势**不**在这里合并成总势：
     ``Session.potential_grid()`` 是独立原语，由编排层组合（禁 fusion，F-RHO）。
@@ -604,7 +604,7 @@ def calc_vh_vloc_vxc(
 
     Returns
         ``(rho_total_grid, exc_grid, vxc_grid)``：XC 输入密度 ``ρ_val + ρ_core/nspin``（与
-        ``run_scf`` 的能量侧同一口径）、每粒子 ``ε_xc``（``(npt,)``）、XC 势（输入同形：``(npt,)``
+        ``run`` 的能量侧同一口径）、每粒子 ``ε_xc``（``(npt,)``）、XC 势（输入同形：``(npt,)``
         或 ``(npt, nspin)``）。三者都是 caller-owned numpy，不驻留。
     """
     g_rows = density_g_rows(session)
@@ -724,7 +724,7 @@ def init_rho_from_atomic(
     （superposition of atomic densities），不是自洽密度。
 
     芯密度只参与 XC（不进 Hartree、混合与收敛判据），驻留视图没有它的槽位，故由调用方持有
-    caller-owned 缓冲（与 ``run_scf`` 的 ``rho_core_grid`` 同一角色，实空间 C-order ``(npt,)``）。
+    caller-owned 缓冲（与 ``run`` 的 ``rho_core_grid`` 同一角色，实空间 C-order ``(npt,)``）。
     前置：``allocate_rho``；调用后仍须逐 k 调 ``init_wfc`` 播种波函数。
     """
     g_cart = _g_cart_grid(session)
@@ -770,7 +770,7 @@ def fill_forces_staging(
 
     **内部组合入口，不上 MCP tool 面**（ADR-0042 D2：agent 分调 ``set_positions_charges`` +
     ``init_kbproj_vloc_core_tables`` 两步，语义与结果相同）。逐原子电荷 ``Z_κ(a)`` 由物种价电子数按
-    ``species_index`` 取（ADR-0033 决策8，与 ``run_scf._setup._setup_ewald`` 同一口径）；
+    ``species_index`` 取（ADR-0033 决策8，与 ``driver._setup._setup_ewald`` 同一口径）；
     ``presence``/``angular``/``occupations_by_k`` 等整数元数据是 ``Session.forces`` 的 caller-owned
     入参，不由本原语填。
     """

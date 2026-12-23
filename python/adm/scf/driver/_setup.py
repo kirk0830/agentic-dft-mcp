@@ -229,7 +229,7 @@ def _resolve_calc_exc_vxc(calc_exc_vxc, nspin, xc):
 
     三种缺省核的**输入契约不同**（ADR-0032 决策4）：LDA 核收单参 ``(npt,)`` 密度；GGA 核多收
     ``g_cart``/``grid_shape``（谱梯度/散度）。``xc`` 键决定参数形状（见 :func:`_is_gga`，
-    驱动按它决定是否把两个 GGA 关键字转发给 :func:`.adm.scf.run_scf._potential._calc_xc_grids`），
+    驱动按它决定是否把两个 GGA 关键字转发给 :func:`.adm.scf.driver._potential._calc_xc_grids`），
     ``nspin`` 决定通道末轴：
 
     - ``xc="lda_pz"``：非极化 :func:`adm.scf.potential.calc_exc_vxc_lda_pz`（``(npt,)`` →
@@ -737,7 +737,7 @@ def _core_grid_from_species(
     ``N_eff,κ·natom_κ/Ω``。数值 kernel :func:`adm.scf.density.calc_rho_from_core` 零改。
 
     Args
-        use_nlcc: NLCC 总开关（``run_scf(use_nlcc=...)``）。
+        use_nlcc: NLCC 总开关（``run(use_nlcc=...)``）。
         g_norm: ``(npt,)`` ``|G|``（Bohr⁻¹）。
         species_structure_factors: ``[S_κ]``，``(npt,)`` complex128。
         species: ``list[dict]`` PP 数据袋（``nlcc`` 逐物种可 ``None``）。

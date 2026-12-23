@@ -69,9 +69,9 @@ def test_tools_list_matches_tool_names() -> None:
     # 始终可见的 select_tool_group。
     assert len(tools) == TOOL_COUNT + 1 == 72
     assert tuple(tool.name for tool in tools) == TOOL_NAMES + ("select_tool_group",)
-    # run_scf 是冻结 oracle、fill_forces_staging 是内部组合：都不在 tool 面上（ADR-0042 D2 折叠裁决）。
+    # run 是冻结 oracle、fill_forces_staging 是内部组合：都不在 tool 面上（ADR-0042 D2 折叠裁决）。
     names = {tool.name for tool in tools}
-    assert "run_scf" not in names
+    assert "run" not in names
     assert "fill_forces_staging" not in names
     # 对称性两 tool 在面上（wave-8/19d）：备料探测 + 会话群平均。
     assert {"calc_symmetry_ops", "symmetrize_rho_g"} <= names
@@ -96,7 +96,7 @@ def test_tool_descriptions_carry_physics_and_affordances() -> None:
     # 物理要素抽查：能量类带 Hartree、力类带 Hartree/Bohr、数据平面写"大数组只回句柄"。
     assert "Hartree" in descriptions["calc_energy"]
     assert "Hartree" in descriptions["solve_warm"]
-    assert "Hartree" in descriptions["run_scf_to_convergence"]
+    assert "Hartree" in descriptions["run_to_convergence"]
     assert "Hartree/Bohr" in descriptions["forces"]
     assert "句柄" in descriptions["inspect_field"]
     assert "Bohr" in descriptions["setup"]

@@ -72,7 +72,7 @@ _HISTORY: dict[str, list] = {}
 #: 价密度循环变量的**两个**会话槽名。同名覆盖是 :class:`adm.mcp._values.ValueBook` 的特性，但
 #: ``calc_drho`` / ``mix_rho`` 要 ``ρ_in`` 与 ``ρ_out`` **同时在场**，故两者必须分名：
 #: ``accumulate_rho`` 产出 ``rho_out``，``mix_rho`` 产出下一代的 ``rho_in``（覆盖上一代输入，
-#: 与 ``run_scf`` 的循环变量同名同义）。``init_rho_from_atomic`` 的初始猜测就是第 1 代的 ``rho_in``。
+#: 与 ``run`` 的循环变量同名同义）。``init_rho_from_atomic`` 的初始猜测就是第 1 代的 ``rho_in``。
 RHO_IN = "rho_in"
 RHO_OUT = "rho_out"
 #: NLCC 芯密度的会话槽名：``init_rho_from_atomic`` 的就地出参（caller-owned 缓冲）→ 句柄，供

@@ -40,7 +40,7 @@ from adm.scf.potential import (  # noqa: E402
     calc_vhartree,
     calc_vloc,
 )
-from adm.scf.run_scf import _calc_hamiltonian, _calc_potential_matrix  # noqa: E402
+from adm.scf.driver import _calc_hamiltonian, _calc_potential_matrix  # noqa: E402
 
 #: 与 ``test_scf.py`` / ``test_gpu_hpsi.py`` 同一套 Si 参考体系。
 PP_PATH = REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"

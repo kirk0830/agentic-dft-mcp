@@ -173,7 +173,7 @@ AFFORDANCES: dict[str, str] = {
     "calc_stress": "解析应力七分项（变胞优化/AIMD 的驱动量；与力共享驻留中间量）",
     "validate_forces_fd": "力 vs 全 SCF 能量导数中心差分比对（验证实现而非用于动力学）",
     "validate_stress_fd": "应力 vs 应变中心差分比对（验证实现而非用于变胞优化驱动）",
-    "run_scf_to_convergence": "一键跑收敛环（参考 oracle 路径；agent 自己想控每轮粒度时改逐原语编排）",
+    "run_to_convergence": "一键跑收敛环（参考 oracle 路径；agent 自己想控每轮粒度时改逐原语编排）",
     # ---- 性能理智面（ADR-0046 D5；wave-9/20d） ----
     "performance_report": (
         "读逐原语/逐算符项的调用数与耗时、transport 字节/通道、两轮拆分与矫正建议"

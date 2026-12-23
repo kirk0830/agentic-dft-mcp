@@ -55,9 +55,9 @@ from adm.scf import (  # noqa: E402
     enumerate_planewaves,
     fft_grid_to_g,
     libxc,
-    run_scf,
+    run,
 )
-from adm.scf.run_scf._forces import _calc_hellmann_feynman_forces  # noqa: E402
+from adm.scf.driver._forces import _calc_hellmann_feynman_forces  # noqa: E402
 from adm.validation import EV_PER_HARTREE_BOHR, validate_forces_fd  # noqa: E402
 
 from .conftest import DATA_DIR, PP_PATH, SI_LATTICE_ANGSTROM, diamond_cell  # noqa: E402
@@ -272,7 +272,7 @@ def test_gamma_only_kernels_are_unchanged_by_the_nlcc_gate(pbe_assembly_system):
 @pytest.fixture(scope="module")
 def gga_zeta0_state():
     """``xc="pbe", nspin=2`` 零初始磁矩的收敛态（DENSE，实测与 nspin=1 一致到 1e-8 eV/Å）。"""
-    result = run_scf(
+    result = run(
         _si_displaced_config(nspin=2, seeded=[0.0, 0.0]), **GGA_SCF_DENSE
     )
     assert result["converged"] is True and result["total_moment"] == 0.0
@@ -349,8 +349,8 @@ def test_zeta0_gga_kb_force_is_linear_in_the_per_channel_band_sum(pbe_assembly_s
 def test_zeta0_gga_spin_forces_degenerate_to_nspin1(eigensolver):
     """``xc="pbe", nspin=2``（零初始磁矩）力逐分量退化 ``nspin=1``（实测 1.7e-8 eV/Å）。"""
     options = {**GGA_SCF, "eigensolver": eigensolver}
-    reference = run_scf(_si_displaced_config(nspin=1), **options)
-    spin = run_scf(_si_displaced_config(nspin=2, seeded=[0.0, 0.0]), **options)
+    reference = run(_si_displaced_config(nspin=1), **options)
+    spin = run(_si_displaced_config(nspin=2, seeded=[0.0, 0.0]), **options)
 
     assert reference["converged"] is True and spin["converged"] is True
     assert spin["energy"] == pytest.approx(reference["energy"], rel=0.0, abs=1e-8)
@@ -413,7 +413,7 @@ def test_nspin1_gga_forces_match_full_scf_finite_difference():
 @pytest.mark.bitwise
 def test_nspin1_lda_forces_are_bitwise_unchanged():
     """默认 ``xc="lda_pz"`` 位移构型：forces/能量/Ewald 逐位等于 07 基线（产品代码零改）。"""
-    result = run_scf(_si_displaced_config(xc="lda_pz"), **GGA_SCF)
+    result = run(_si_displaced_config(xc="lda_pz"), **GGA_SCF)
     assert result["converged"] is True
     assert result["energy"] == LDA_GOLDEN["energy"]
     assert result["free_energy"] == LDA_GOLDEN["free_energy"]

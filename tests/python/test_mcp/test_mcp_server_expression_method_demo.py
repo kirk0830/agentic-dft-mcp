@@ -4,7 +4,7 @@
 进表达式 act。测试扮演 agent / RSI 编排者，被测路径全走 ``tools/call``（禁绕 tool 面、
 禁 import 生产热路径替代编排）。五步：
 
-1. **铺驻留态**：Si 金刚石 Γ-only skill SCF（``run_scf_to_convergence``，默认表达式铺驻留态；
+1. **铺驻留态**：Si 金刚石 Γ-only skill SCF（``run_to_convergence``，默认表达式铺驻留态；
    SCF 不消费编辑后的表达式，故 scissor 不进 SCF）。
 2. **declare**：``edit_operator_expression(op="add", name="scissor", kind="custom", contract=...)``，
    ``inputs=["psi"]``（最小必要：只导出 ψ），Δ=0.1 Ha；贡献第 n 行 = Δ·ψ_n
@@ -216,7 +216,7 @@ async def _scf(client: Client, backend: str) -> tuple[str, dict]:
     assert "error" not in opened, opened.get("error")
     session_id = str(opened["context"]["session_id"])
     report = await _tool(
-        client, "run_scf_to_convergence", session_id=session_id, config=wire(si_input()),
+        client, "run_to_convergence", session_id=session_id, config=wire(si_input()),
         use_nlcc=False, **SCF_KWARGS,
     )
     assert "error" not in report, report.get("error")

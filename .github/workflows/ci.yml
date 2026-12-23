@@ -118,7 +118,7 @@ jobs:
       #                           **三层 skip** 会让用例显式跳过（缺二进制 / 缺 mpirun / server_problem），
       #                           **不是挂到超时**（旧注释勘误，任务卡 23a 核实）
       #
-      # test_lint_python_size.py / test_run_scf_matrixfree.py 已不在 ignore 清单：前者用 importlib
+      # test_lint_python_size.py / test_run_matrixfree.py 已不在 ignore 清单：前者用 importlib
       # 载入 tools/lint_python_size.py，壳测试已按标准模式登记 sys.modules（此前 CPython 3.12/3.13
       # 收集期 AttributeError 的根因），后者实测纯要求 numpy 即可跑，二者本 job 全覆盖。
       #
@@ -370,7 +370,7 @@ jobs:
   #    （continue-on-error，ADR-0050 D3 phase b）+ 显式 deselect 逐位 golden R1-R3。
   #
   #    threading  _core（MPI=OFF + Python=ON）+ test_bindings_* / test_session / test_mcp
-  #    libxc      run_scf 数值面（纯 numpy + ctypes 桥，ADR-0031；要 libxc 库，不要 _core）
+  #    libxc      run 数值面（纯 numpy + ctypes 桥，ADR-0031；要 libxc 库，不要 _core）
   #    mpi        双构建树（build-server-off: MPI=OFF+Python=ON+serial server；
   #               build-server: MPI=ON+server）+ mpirun + P=1/多 rank 会话测试；
   #               **首版排除 C++ MPI ctest**（_mpi2/_mpi4，4 rank × 600 s 风险，ADR-0050 D2）
@@ -490,7 +490,7 @@ jobs:
           ADM_PYTHON=python3 bash tools/run_python_tests.sh threading \
             --deselect "tests/python/test_session/test_reference/test_bitwise_golden.py::test_reference_terminal_arrays_are_bitwise_stable"
 
-      # -- libxc：run_scf 参考链（纯 numpy + ctypes 桥）不需要 _core 构建，但要 libxc 库；
+      # -- libxc：run 参考链（纯 numpy + ctypes 桥）不需要 _core 构建，但要 libxc 库；
       #    ADM_DEPS_ROOT 指向的 conda env 里就有源码构建的 5.2.3（python/adm/scf/libxc.py 搜
       #    <env>/lib）。R3（libxc 版本 + BLAS 双敏感）显式 deselect。
       - name: Run libxc track

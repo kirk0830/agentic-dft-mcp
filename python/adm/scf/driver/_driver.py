@@ -1,6 +1,6 @@
 """SCF 薄编排驱动（ADR-0027 禁则 2/4）：持循环代际局部值、管 k 池生命周期、按序调步骤函数。
 
-整体物理语义（k 点 / 占据 / NLCC / 能量零点 / 力的契约）见包文档 :mod:`adm.scf.run_scf`。
+整体物理语义（k 点 / 占据 / NLCC / 能量零点 / 力的契约）见包文档 :mod:`adm.scf.driver`。
 本文件只做编排：``setup`` → 每迭代〔势 → 本征 → 占据 → 密度 → 能量 → 收敛 → 混合〕→ 力 →
 返回 dict。每步产物都是**返回值**，不经对象成员或模块全局承载跨迭代状态（ADR-0027 禁则 1/3）。
 
@@ -87,7 +87,7 @@ DEFAULT_DIVERGENCE_FACTOR = 10.0
 RESIDUAL_LOG_FLOOR = 1e-300
 
 
-def run_scf(
+def run(
     data: dict,
     *,
     max_iter: int = 100,
@@ -208,7 +208,7 @@ def run_scf(
             （wave-4/07），传 ``> 1`` 也不建池（矩阵自由路径已比稠密 ``eigh`` 快，且进程池是稠密
             路径的 H 装配设施）。
         verbose: 每步打印 ``iter`` / ``drho`` / ``energy`` / ``free_energy``。
-        eigensolver: 本征求解策略（:class:`adm.scf.run_scf._eigensolve.EigensolverStrategy`）：
+        eigensolver: 本征求解策略（:class:`adm.scf.driver._eigensolve.EigensolverStrategy`）：
             ``MATRIX_FREE``（**默认**，ADR-0017 翻转，PW 生产路径）= ``hpsi`` + Rayleigh-Ritz +
             block Davidson，**永不物化 ng×ng**（ADR-0023）；``DENSE`` = 装配 ``ng×ng`` ``H`` 后
             全谱对角化（``diagonalize_kernel``），只作小 ng golden 与未来原子基路线。

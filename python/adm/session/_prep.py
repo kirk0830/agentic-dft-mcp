@@ -13,7 +13,7 @@ agent 单独调用（分步编排，F-ORCH）或重复调用（如离子步重�
 :func:`read_upf`             :func:`adm.io.upf.read_upf`（UPF v2 → plain dict + numpy）
 :func:`make_mp_kmesh`        :func:`adm.scf.kpoints.enumerate_kpoints`（完整 MP，无对称约化）
 :func:`generate_gbas_k`      :func:`adm.scf.planewave.enumerate_planewaves[_at_k]`（G 球）
-:func:`estimate_nbands`      ``run_scf._setup`` 的三个私有带数函数（只读 import，run_scf 零改）
+:func:`estimate_nbands`      ``driver._setup`` 的三个私有带数函数（只读 import，run 零改）
 :func:`calc_vnn`             :func:`adm.scf.ewald.calc_ewald_energy`（**核名不改**，D3）
 ===========================  ===========================================================
 
@@ -41,7 +41,7 @@ from adm.mcp import describe_quantity
 from adm.scf.ewald import _select_alpha, calc_ewald_energy
 from adm.scf.kpoints import enumerate_kpoints
 from adm.scf.planewave import enumerate_planewaves, enumerate_planewaves_at_k
-from adm.scf.run_scf._setup import (
+from adm.scf.driver._setup import (
     DEFAULT_NBAND_SMEARING_FACTOR,
     _calc_number_of_bands,
     _check_number_of_bands,
@@ -113,7 +113,7 @@ def _species_atom_charges(species: Sequence[dict], species_index) -> np.ndarray:
     """逐原子价电荷 ``Z_κ(a) = z_valence_κ``（``κ = species_index[a]``，无量纲）。
 
     边界派生（ADR-0033 决策8）：袋序即 ``species_index`` 的取值域，故只做一次查表。与
-    ``run_scf._setup._setup_ewald`` 里同一派生逐位同值（``nspecies == 1`` 时退化为
+    ``driver._setup._setup_ewald`` 里同一派生逐位同值（``nspecies == 1`` 时退化为
     ``np.full(natom, z)``）；放在备料层是为了让 :func:`calc_vnn` 的 ``charges`` 输入在
     setup 之前就能拿到。
 
@@ -350,7 +350,7 @@ def estimate_nbands(
 ) -> tuple[dict, dict]:
     """带数策略：电子数/占据带/余量 → 每 k 请求的带数 ``n_band`` + 决策理由。
 
-    薄包装 ``run_scf._setup`` 的三个私有函数（**只读 import，run_scf 零改**，ADR-0042 D3；
+    薄包装 ``driver._setup`` 的三个私有函数（**只读 import，run 零改**，ADR-0042 D3；
     先例 ``_reference.py``）：:func:`._check_occupied_bands`（占据带数 + 球容量）、
     :func:`._calc_number_of_bands`（显式覆盖 > 展宽余量 > 固定占据带数）、
     :func:`._check_number_of_bands`（``n_band`` 的上下界护栏）。
@@ -364,7 +364,7 @@ def estimate_nbands(
             每通道占据 ``ceil(N_e/2)``）。
         smearing_sigma: 展宽宽度（**Hartree**；0 = 固定整数占据）。
         nband: 显式覆盖的带数（``None`` = 走策略）。
-        smearing_factor: 展宽余量倍数（缺省 ``run_scf._setup.DEFAULT_NBAND_SMEARING_FACTOR``）。
+        smearing_factor: 展宽余量倍数（缺省 ``driver._setup.DEFAULT_NBAND_SMEARING_FACTOR``）。
         k_bases: 可选，逐 k 的 G 基组 dict 列表（只要 ``ng``，如 :func:`generate_gbas_k` 的
             ``k_bases``）。给出即做容量守卫（``n_band ≤ ng(ik)``、``ng(ik) ≥ n_occupied``）。
         k_cart: 可选，(nk, 3) 笛卡尔波矢 Bohr⁻¹——只在容量守卫**报错信息**里回指 k 点。

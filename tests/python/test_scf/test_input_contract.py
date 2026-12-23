@@ -1,4 +1,4 @@
-"""输入契约：单位换算 / 校验 / 序列化读回与 ``run_scf`` 拒绝越界输入。
+"""输入契约：单位换算 / 校验 / 序列化读回与 ``run`` 拒绝越界输入。
 
 原 ``test_scf.py`` "输入契约" 节的纯搬移；共享 helper / 常量见包级 :mod:`conftest`。
 """
@@ -8,7 +8,7 @@ import json
 import numpy as np
 import pytest
 
-from adm.scf import prepare_input, read_input, run_scf
+from adm.scf import prepare_input, read_input, run
 
 from .conftest import BOHR_PER_ANGSTROM, SI_LATTICE_ANGSTROM, diamond_cell, h_input, si_input
 from .conftest import H_PP_PATH, PP_PATH
@@ -47,19 +47,19 @@ def test_prepare_input_units_and_validation(tmp_path):
         prepare_input(si_input(xc="b88"))
 
 
-def test_run_scf_rejects_out_of_scope_inputs():
+def test_run_rejects_out_of_scope_inputs():
     with pytest.raises(ValueError):  # kmesh 必须是三个正整数（全 MP 网格本身已支持）
-        run_scf(si_input(kmesh=[2, 0, 2]))
+        run(si_input(kmesh=[2, 0, 2]))
     with pytest.raises(NotImplementedError):  # 泛函不支持
-        run_scf(si_input(xc="gga_pbe"))
+        run(si_input(xc="gga_pbe"))
     with pytest.raises(ValueError):  # 元素与赝势不符
-        run_scf(si_input(atoms={"symbols": ["C", "C"], "positions": [[0, 0, 0], [0.25, 0.25, 0.25]], "fractional": True}))
+        run(si_input(atoms={"symbols": ["C", "C"], "positions": [[0, 0, 0], [0.25, 0.25, 0.25]], "fractional": True}))
     # 多物种（ADR-0033 决策1）：``str`` pp_path 只允许单一物种，故本场景现在由**输入边界**
     # 拒绝（ValueError）——早于 ``_setup.py`` 的入口物种门（NotImplementedError，门未放开，
-    # 本卡不碰；多物种 PP 装载/放行属 MS-03）。归属核实：该断言测的是 ``run_scf`` 调用链，
+    # 本卡不碰；多物种 PP 装载/放行属 MS-03）。归属核实：该断言测的是 ``run`` 调用链，
     # 但 prepare_input 在 read_upf/入口门之前，故错误类型随输入契约收紧而变。
     with pytest.raises(ValueError):
-        run_scf(si_input(atoms={"symbols": ["Si", "C"], "positions": [[0, 0, 0], [0.25, 0.25, 0.25]], "fractional": True}))
+        run(si_input(atoms={"symbols": ["Si", "C"], "positions": [[0, 0, 0], [0.25, 0.25, 0.25]], "fractional": True}))
 
 
 # ------------------------------------------------------------ 自旋输入契约（ADR-0008/0032）

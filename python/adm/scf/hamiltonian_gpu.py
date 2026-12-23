@@ -2,8 +2,8 @@
 
 ``planewave_gpu.py`` 是 FFT 原语的 GPU 版；本模块是**算符作用**原语的 GPU 版：不组装
 ``ng × ng`` 稠密哈密顿量，直接把 ``H`` 作用在波函数系数上（``O(ng)`` 存储、逐 G/逐带并行）。
-稠密路径（``run_scf._calc_hamiltonian`` + ``eigh``）仍是默认，本模块是 **opt-in 的独立新增**：
-``run_scf`` / ``planewave.py`` / ``kb.py`` 一行都不改，numpy 基线逐位不变。
+稠密路径（``driver._calc_hamiltonian`` + ``eigh``）仍是默认，本模块是 **opt-in 的独立新增**：
+``run`` / ``planewave.py`` / ``kb.py`` 一行都不改，numpy 基线逐位不变。
 
 稠密契约（验证基准，权威）：``H = diag(kinetic) + V(G_i − G_j) + H_KB[i,j]``，其中
 ``kinetic = |G+k|²/2``（Hartree）、``V`` 是 ``potential_g`` 按 G 差矢索引、``H_KB`` 来自
@@ -39,7 +39,7 @@
 
 单位：Hartree / Bohr（RULES §5）；系数是球内平面波系数（``Σ_G|c_G|² = 1`` 的归一由调用方负责，
 本模块只做线性作用）。批量布局 ``(nbands, ng)``（末维 = 球内平面波），也接受一维 ``(ng,)``
-单带。**不做**迭代对角化（Davidson/CG）、``run_scf`` 的 GPU 集成、``eigh``——那是后续卡。
+单带。**不做**迭代对角化（Davidson/CG）、``run`` 的 GPU 集成、``eigh``——那是后续卡。
 """
 
 from __future__ import annotations
@@ -206,7 +206,7 @@ def hpsi_potential(coefficients, potential_g, sphere_index, grid_shape):
 
     scatter 球内系数到全网格 → ``u(r) = Σ_G ψ_G e^{iG·r}`` → 乘 ``V(r) = FFT⁻¹[potential_g]``
     → FFT 回 G → gather 球内。等价于稠密 ``V(G_i−G_j)@ψ``（**循环**卷积口径与
-    ``run_scf._calc_potential_matrix`` 的 ``mod grid_shape`` 相同；padded 网格保证
+    ``driver._calc_potential_matrix`` 的 ``mod grid_shape`` 相同；padded 网格保证
     ``|G_i−G_j| ≤ 2G_max`` 不折叠）。k 相位在 V 的作用中消去（V 周期，见模块文档）。
 
     Args
@@ -341,7 +341,7 @@ def hpsi(
 
     ``H = diag(kinetic) + V(G_i−G_j) + H_KB``，三项分别由 :func:`hpsi_kinetic` /
     :func:`hpsi_potential` / :func:`hpsi_kb` 给出。等价于稠密
-    ``run_scf._calc_hamiltonian(...) @ ψ``，差别只在浮点舍入与求和结合律（实测相对 ~1e-15，
+    ``driver._calc_hamiltonian(...) @ ψ``，差别只在浮点舍入与求和结合律（实测相对 ~1e-15，
     见 ``tests/python/test_gpu_hpsi.py``）。
 
     Args

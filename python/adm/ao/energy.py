@@ -1,8 +1,8 @@
-"""AO 势场与能量装配：``ρ→V_H→V_total(r)`` 与 ``run_scf`` 口径能量分项（Hartree 边界显式）。
+"""AO 势场与能量装配：``ρ→V_H→V_total(r)`` 与 ``run`` 口径能量分项（Hartree 边界显式）。
 
 路线依据 ADR-0073 D1/D2/D4：场源与 PW 参考**同源**——全部势分量复用既有唯一实现
 （:func:`adm.scf.planewave.fft_grid_to_g` / :func:`adm.scf.potential.calc_vhartree` /
-:func:`adm.scf.potential.calc_vloc` / :func:`adm.scf.run_scf._energy._calc_energy_terms`），
+:func:`adm.scf.potential.calc_vloc` / :func:`adm.scf.driver._energy._calc_energy_terms`），
 本模块只做**接线与单位边界**，不自起 Poisson/vxc/能量核（机制 G）。
 
 - **ρ→V_H**：``rho_g = fft_grid_to_g(rho, grid_shape)``（``ρ(G)=(1/Ω)∫ρe^{−iG·r}``），
@@ -14,7 +14,7 @@
   故喂 A2 前必须显式 ``field_Ry = HARTREE_TO_RYDBERG · V_total_Ha``（:func:`calc_rydberg_field`），
   合流 ``H_eff = T_Ry + V_Ry`` 后本征值在 Ry；能量侧按 ``½`` 收回 Hartree
   （:func:`calc_kinetic_energy` 与驱动里的本征值 ``/2``）。
-- **能量分项**：直接复用 :func:`adm.scf.run_scf._energy._calc_energy_terms`（``run_scf`` 口径单一
+- **能量分项**：直接复用 :func:`adm.scf.driver._energy._calc_energy_terms`（``run`` 口径单一
   来源）：``E_vloc = Ω Re⟨ρ(G), V_loc(G)⟩``、``E_H = ½Ω Re⟨ρ(G), V_H(G)⟩``（``vdot`` 共轭第一参）、
   ``E_xc = (Ω/npt)Σρ_total·ε_xc``、``E_total = kinetic + vloc + hartree + xc + nonlocal + ewald``
   （加和序是既有数值契约，本模块不改）。
@@ -30,7 +30,7 @@ import numpy as np
 from adm.ao.rho import AoDensityMatrix
 from adm.scf.planewave import fft_g_to_grid, fft_grid_to_g
 from adm.scf.potential import calc_structure_factor, calc_vhartree, calc_vloc
-from adm.scf.run_scf._energy import _calc_energy_terms
+from adm.scf.driver._energy import _calc_energy_terms
 
 __all__ = [
     "HARTREE_TO_RYDBERG",
@@ -55,7 +55,7 @@ def calc_local_potential_g(
     """局域赝势 ``V_loc(G)``（Hartree，含 G=0 有限 α_Z 分量）：单物种、与 PW 参考同源。
 
     组合既有唯一核：结构因子 :func:`adm.scf.potential.calc_structure_factor`（单位权重，单物种
-    与 ``run_scf`` 的逐物种掩码结构因子逐位一致）+ :func:`adm.scf.potential.calc_vloc`
+    与 ``run`` 的逐物种掩码结构因子逐位一致）+ :func:`adm.scf.potential.calc_vloc`
     （长程 ``−Z/r`` 尾巴 erf 解析扣除；``G=0`` 为短程平均 α_Z，**必须保留**并与 Ewald 成对）。
 
     Args
@@ -137,7 +137,7 @@ def calc_total_potential_grid(
 ) -> np.ndarray:
     """总势实空间值 ``V_total(r) = FFT⁻¹[vh_g + vloc_g] + vxc(r)``（Hartree，float64）。
 
-    与 ``run_scf`` 的三势同源（vh/vloc 在 G 空间、vxc 在实空间）；FFT 线性意味着
+    与 ``run`` 的三势同源（vh/vloc 在 G 空间、vxc 在实空间）；FFT 线性意味着
     ``FFT⁻¹[vh+vloc]+vxc`` 与 ``FFT⁻¹[vh+vloc+vxc_G]`` 数学等价，本函数按卡面口径走前者。
 
     Args
@@ -209,7 +209,7 @@ def assemble_energy_terms(
     entropy: float = 0.0,
     smearing_sigma: float = 0.0,
 ) -> tuple[dict, float, float]:
-    """能量分项装配（**直接复用** ``run_scf`` 的 :func:`_calc_energy_terms`，单一来源）。
+    """能量分项装配（**直接复用** ``run`` 的 :func:`_calc_energy_terms`，单一来源）。
 
     返回 ``(energy_terms, total_energy, free_energy)``（Hartree）：``energy_terms`` 键
     ``kinetic/vloc/hartree/xc/nonlocal/ewald/band/rho_vxc``；``E_total`` 加和序 =

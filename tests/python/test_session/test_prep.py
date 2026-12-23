@@ -12,7 +12,7 @@
   ``tests/python/test_kpoints.py``），倒格矢取自 :func:`enumerate_planewaves` 的 ``reciprocal``；
 - ``generate_gbas_k`` ↔ ``enumerate_planewaves`` + ``enumerate_planewaves_at_k``，并交叉核对
   **C++ 驻留布局**（``session.map_wave(ik).ngmax``）——同一球的独立实现侧；
-- ``estimate_nbands`` ↔ ``run_scf._setup`` 的三个私有带数函数（只读 import，run_scf 零改）；
+- ``estimate_nbands`` ↔ ``driver._setup`` 的三个私有带数函数（只读 import，run 零改）；
 - ``calc_vnn`` ↔ :func:`adm.scf.ewald.calc_ewald_energy`（Madelung 常数锚点见
   ``tests/python/test_ewald.py``）。
 
@@ -31,7 +31,7 @@ import pytest
 from adm.io import read_upf as read_upf_kernel
 from adm.scf import enumerate_kpoints, enumerate_planewaves, enumerate_planewaves_at_k
 from adm.scf.ewald import _select_alpha, calc_ewald_energy
-from adm.scf.run_scf._setup import (
+from adm.scf.driver._setup import (
     DEFAULT_NBAND_SMEARING_FACTOR,
     _calc_number_of_bands,
     _check_number_of_bands,
@@ -57,7 +57,7 @@ from si_fixtures import (
 #: Si 金刚石 2×2×2 MP 网格（与 ``tests/python/test_kpoints.py`` 的 E(V) 用例同网格）。
 MP_DIVISIONS = (2, 2, 2)
 
-#: 电荷密度截断：模守恒赝势 ``ecutrho = 4×ecutwfc``（与 ``run_scf._setup._setup_ewald`` 同口径）。
+#: 电荷密度截断：模守恒赝势 ``ecutrho = 4×ecutwfc``（与 ``driver._setup._setup_ewald`` 同口径）。
 SI_CUTOFF_RHO_HARTREE = 4.0 * SI_CUTOFF_HARTREE
 
 
@@ -251,7 +251,7 @@ def test_generate_gbas_k_rejects_empty_k_list() -> None:
         generate_gbas_k(SI_CELL_BOHR, SI_CUTOFF_HARTREE, np.zeros((0, 3)))
 
 
-def test_estimate_nbands_matches_run_scf_policy_bitwise() -> None:
+def test_estimate_nbands_matches_run_policy_bitwise() -> None:
     kmesh, _ = make_mp_kmesh(SI_CELL_BOHR, MP_DIVISIONS)
     gbas, _ = generate_gbas_k(SI_CELL_BOHR, SI_CUTOFF_HARTREE, kmesh["k_cart"])
     spheres = [{"ng": int(basis["ng"])} for basis in gbas["k_bases"]]

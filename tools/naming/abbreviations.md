@@ -147,7 +147,7 @@ cols（与已收录 rows 成对，语义唯一）均属**规范内登记**（卡
 
 ## 批14（BL-stress-analytic-03 C++ NLCC 应力）——accepted（编排者裁决 2026-12-06）
 `nlcc`（nonlinear core correction，非线性芯修正）是**标准领域缩写**（同 `kb`/`xc`/`lda` 类，RULES §3
-「标准领域缩写也须登记」），**Python 侧早已广泛使用**（`density.py`/`forces.py`/`run_scf/_forces.py`/
+「标准领域缩写也须登记」），**Python 侧早已广泛使用**（`density.py`/`forces.py`/`driver/_forces.py`/
 `__init__.py` 的 `calc_force_nlcc`/`rho_core`/nlcc 旗标），因 Python 命名 lint 覆盖尚 pending
 （BL-lint-python）此前未检。C++ NLCC 应力子卡（`calc_stress_nlcc`）命名 lint 覆盖 C++，故现登记备合规。
 语义唯一（非线性芯修正，赝势芯密度 ρ_c 参与 XC），无碰撞。`core`/`rho`/`transform`/`derivative` 为全称

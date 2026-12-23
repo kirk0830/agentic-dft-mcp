@@ -1,4 +1,4 @@
-"""``run_scf`` 的有限温度（Mermin）装配集成测（``smearing_sigma > 0`` 与 ``= 0`` 两条路径）。
+"""``run`` 的有限温度（Mermin）装配集成测（``smearing_sigma > 0`` 与 ``= 0`` 两条路径）。
 
 原 ``tests/python/test_occupation.py`` 的"SCF 收敛"段（ADR-0028 §3 包化拆分，纯搬移：
 断言 / 容差 / 参考数据一字未改）。收敛判据 / 能量记账 / 谱物理判据的期望值来源与体系夹具
@@ -16,7 +16,7 @@ from adm.scf import (
     EigensolverStrategy,
     calc_occ_fermi_entropy,
     diagonalize,
-    run_scf,
+    run,
 )
 
 from .conftest import SI_SMEARING_SIGMA, si_input
@@ -174,7 +174,7 @@ def test_si_scf_smearing_valence_top_is_g0_dominated(si_scf_smeared):
         captured["evecs"] = evecs
         return evals, evecs
 
-    result = run_scf(
+    result = run(
         si_input(),
         max_iter=200,
         tol_drho=1e-8,
@@ -208,10 +208,10 @@ def test_si_scf_gaussian_smearing_converges(si_scf_smeared_gaussian):
     )
 
 
-def test_run_scf_smearing_off_keeps_fixed_integer_occupation():
+def test_run_smearing_off_keeps_fixed_integer_occupation():
     """``smearing_sigma = 0``（默认）逐位退化为 wave-2/09 的固定整数占据路径。"""
-    default = run_scf(si_input(), max_iter=4)
-    explicit_zero = run_scf(si_input(), max_iter=4, smearing_sigma=0.0)
+    default = run(si_input(), max_iter=4)
+    explicit_zero = run(si_input(), max_iter=4, smearing_sigma=0.0)
 
     assert default["occupation"].tolist() == [2.0, 2.0, 2.0, 2.0]
     assert default["entropy"] == 0.0
@@ -221,7 +221,7 @@ def test_run_scf_smearing_off_keeps_fixed_integer_occupation():
     assert default["energy"] == explicit_zero["energy"]
 
 
-def test_run_scf_calc_occ_fermi_entropy_injection_point():
+def test_run_calc_occ_fermi_entropy_injection_point():
     """``calc_occ_fermi_entropy`` 是第 8 个 ML 注入点：签名即契约（张量谱 + k 权重 + 有效带掩码）。"""
     calls = []
 
@@ -255,7 +255,7 @@ def test_run_scf_calc_occ_fermi_entropy_injection_point():
         )
         return occupation, fermi_energy, entropy
 
-    result = run_scf(
+    result = run(
         si_input(), max_iter=3, smearing_sigma=SI_SMEARING_SIGMA,
         calc_occ_fermi_entropy=spy_calc_occ_fermi_entropy,
     )

@@ -11,7 +11,7 @@
 
 **期望值来源（不是实现自证）**
 
-- **oracle 口径**：``adm.scf.run_scf._symmetry._symmetrize_density`` 在 SCF 内部走
+- **oracle 口径**：``adm.scf.driver._symmetry._symmetrize_density`` 在 SCF 内部走
   ``rho_grid → fft_grid_to_g → calc_symmetrized_rho_g(..., pws["integer_triples"], grid_shape)``。
   本测试做两层对照：(a) 用同一组公开函数、同一 ``pws`` 三元组独立重算（**不走会话布局桥**），
   与 MCP 路径逐元素对照；(b) 直接**只读调用** oracle 的 ``_symmetrize_density``，在实空间口径
@@ -24,7 +24,7 @@
   判定），``drho ≤ tol_drho`` 且自由能对首跑收敛值 ``≤ tol_energy``。注意生产语义：下一次
   ``calc_vh_vloc_vxc`` 会用它的 ``rho_val_grid`` 覆盖驻留 ``rho_g``（``_staging.py`` 文档化），
   故本腿钉的是"新写入口没把会话状态机弄坏 + 收敛态仍是 SCF 映射的不动点"，不是 warmed-start 的
-  能量下降（``run_scf``/``reference_scf`` 每次从原子初猜重新 staging）。
+  能量下降（``run``/``reference_scf`` 每次从原子初猜重新 staging）。
 
 **Si 构型为何禁用 NLCC**：``Si.pz-n-nc.UPF`` 带 NLCC 芯密度，而芯网格是 ``reference_scf`` 的
 caller-owned 缓冲、不经 MCP 句柄回传；继续 SCF 要与首跑同一物理，两侧统一 ``use_nlcc=False``
@@ -69,7 +69,7 @@ from adm.mcp._values import resolve_array  # noqa: E402
 from adm.mcp.server import build_server  # noqa: E402
 from adm.scf import calc_symmetrized_rho_g, enumerate_planewaves, fft_g_to_grid  # noqa: E402
 from adm.scf.input import prepare_input  # noqa: E402
-from adm.scf.run_scf._symmetry import _symmetrize_density  # noqa: E402  (oracle，只读参照)
+from adm.scf.driver._symmetry import _symmetrize_density  # noqa: E402  (oracle，只读参照)
 from adm.session import density_g_rows, density_g_triples, scatter_rows  # noqa: E402
 from fastmcp import Client  # noqa: E402
 from mcp_server_cases import (  # noqa: E402
@@ -239,7 +239,7 @@ async def _measure(backend: str) -> dict:
         try:
             # 1) 收敛态：skill 把密度/波函数/势 staging 一次性铺好（与 reference_scf 同一环）。
             report = await bridge.call(
-                "run_scf_to_convergence",
+                "run_to_convergence",
                 session_id=session_id,
                 config=wire(raw),
                 use_nlcc=False,
@@ -376,7 +376,7 @@ def test_symmetrize_rho_g_matches_oracle_on_all_tracks(backend: str) -> None:
     assert_close(measured["symmetrized"].imag, oracle.imag, atol=ORACLE_TOL, rtol=ORACLE_RTOL,
                  label=f"{backend}: mcp-oracle rho(G) imag")
 
-    # 更直接的 oracle 引用：``run_scf`` 内部的实空间对称化（只读调用，禁改 oracle）。
+    # 更直接的 oracle 引用：``run`` 内部的实空间对称化（只读调用，禁改 oracle）。
     # 它内部就是 ``ρ(r) → fft_grid_to_g → calc_symmetrized_rho_g(..., pws 三元组) → fft_g_to_grid``
     # 的实部；两条路径在实空间对照只余 FFT 往返噪声。
     rho_grid = np.real(fft_g_to_grid(measured["density_c"], pws["grid_shape"]))

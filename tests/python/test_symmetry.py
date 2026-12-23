@@ -1,12 +1,12 @@
 """对称性约化自测（任务卡 wave-2/18；决策依据 ADR-0018）。
 
-被测（``python/adm/scf/symmetry.py`` + ``run_scf`` 的 ``use_symmetry`` 开关）：
+被测（``python/adm/scf/symmetry.py`` + ``run`` 的 ``use_symmetry`` 开关）：
 
 - :func:`calc_symmetry_ops` —— 空间群操作（spglib 探测的部分）；
 - :func:`calc_ir_kpoints` —— 完整 MP 网格 → ir-k + 权重（**我们**的折叠）；
 - :func:`calc_symmetrized_rho_g` —— 倒空间密度对称化（**我们**的显式公式，含非简并平移相位）；
 - :func:`calc_symmetrized_forces` —— 力的空间群投影（ir-k 路径必需）；
-- ``run_scf(use_symmetry=True)`` 的整链路，以及 ``use_symmetry=False``（默认）基线不变。
+- ``run(use_symmetry=True)`` 的整链路，以及 ``use_symmetry=False``（默认）基线不变。
 
 期望值来源（**不是实现自证**）：
 
@@ -57,7 +57,7 @@ from adm.scf import (  # noqa: E402  (须在 sys.path 修正后导入)
     enumerate_kpoints,
     enumerate_planewaves,
     fft_grid_to_g,
-    run_scf,
+    run,
 )
 
 PP_PATH = REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"
@@ -134,7 +134,7 @@ def si_geometry_bohr(displacement_angstrom=0.0):
 
 
 def si_ops(displacement_angstrom=0.0):
-    """:func:`calc_symmetry_ops` 的 Si 金刚石结果（几何在 Bohr，与 run_scf 内部一致）。"""
+    """:func:`calc_symmetry_ops` 的 Si 金刚石结果（几何在 Bohr，与 run 内部一致）。"""
     cell, positions, _, _ = si_geometry_bohr(displacement_angstrom)
     return calc_symmetry_ops(cell, positions, ["Si", "Si"])
 
@@ -536,13 +536,13 @@ def test_symmetrized_forces_rejects_broken_geometry():
 @pytest.fixture(scope="module")
 def full_grid_3x3x3():
     """3×3×3 完整 MP 网格（27 k）的收敛结果（默认路径）。"""
-    return run_scf(si_input([3, 3, 3]), tol_drho=1e-11, tol_energy=1e-12, max_iter=300)
+    return run(si_input([3, 3, 3]), tol_drho=1e-11, tol_energy=1e-12, max_iter=300)
 
 
 @pytest.fixture(scope="module")
 def ir_grid_3x3x3():
     """3×3×3 折叠后的 ir-k（4 k）+ 密度对称化 + 力投影。"""
-    return run_scf(
+    return run(
         si_input([3, 3, 3]),
         tol_drho=1e-11,
         tol_energy=1e-12,
@@ -588,8 +588,8 @@ def test_ir_matches_full_grid_3x3x3(full_grid_3x3x3, ir_grid_3x3x3):
 
 def test_even_mesh_force_symmetry_recovered():
     """**验收**：2×2×2 偶数网格理想位残力 6e-2 eV/Å → ir+对称化路径归零。"""
-    full = run_scf(si_input([2, 2, 2]), tol_drho=1e-11, tol_energy=1e-12, max_iter=300)
-    folded = run_scf(
+    full = run(si_input([2, 2, 2]), tol_drho=1e-11, tol_energy=1e-12, max_iter=300)
+    folded = run(
         si_input([2, 2, 2]),
         tol_drho=1e-11,
         tol_energy=1e-12,
@@ -619,9 +619,9 @@ def test_full_grid_path_unchanged():
     故本条**显式钉 ``eigensolver=DENSE``**：``repr`` 相等是稠密（确定性 ``eigh``，全谱 ``ng``）
     路径的逐位回归。生产默认的矩阵自由策略（wave-4/06）是迭代求解，能量只到 ~1e-8 并且返回的
     谱是 ``nband`` 而非 ``ng``；它对稠密的物理一致性（能量/密度/力/本征值 ~1e-10）由
-    ``tests/python/test_run_scf_matrixfree.py`` 的 matches_dense golden 负责。
+    ``tests/python/test_run_matrixfree.py`` 的 matches_dense golden 负责。
     """
-    baseline = run_scf(
+    baseline = run(
         si_input([1, 1, 1]),
         max_iter=200,
         tol_drho=1e-8,

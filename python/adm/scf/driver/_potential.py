@@ -42,7 +42,7 @@ def _call_exc_vxc(calc_exc_vxc, rho_grid, g_cart, grid_shape):
 
     ``g_cart``/``grid_shape`` 必须成对给出（GGA 谱梯度需要网格度量）；两者都缺省时就是既有
     LDA 单参调用——签名与行为逐位不变。本卡只接 LDA（``calc_exc_vxc_lda_spin``），GGA 进
-    ``run_scf`` 的参数位在此**预留**，避免 GGA 卡二次改契约。
+    ``run`` 的参数位在此**预留**，避免 GGA 卡二次改契约。
     """
     if (g_cart is None) != (grid_shape is None):
         raise ValueError(

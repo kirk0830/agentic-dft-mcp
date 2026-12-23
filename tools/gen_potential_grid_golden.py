@@ -9,7 +9,7 @@
     V(G) = _assemble_potential(vh_g, vxc_grid, vloc_g, grid_shape)   # = vh + fft(vxc) + vloc
     V(r) = fft_g_to_grid(V(G), grid_shape)                          # = npt·ifftn(V(G))
 
-即 ``python/adm/scf/run_scf/_potential.py::_assemble_potential`` 与
+即 ``python/adm/scf/driver/_potential.py::_assemble_potential`` 与
 ``python/adm/scf/planewave.py::fft_g_to_grid`` 逐字调用，**独立于 C++ 核**。三势本身只用来造
 输入：``vh_g`` 由 ``calc_vhartree(fft(ρ))``、``vxc_grid`` 由 ``calc_exc_vxc_lda_pz(ρ)``、
 ``vloc_g`` 由真实 UPF 的 ``calc_vloc`` —— 都已在各自卡验收，落盘后 C++ 侧**用同值回调**，
@@ -65,7 +65,7 @@ from adm.scf.potential import (  # noqa: E402
     calc_vhartree,
     calc_vloc,
 )
-from adm.scf.run_scf._potential import _assemble_potential  # noqa: E402
+from adm.scf.driver._potential import _assemble_potential  # noqa: E402
 
 OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "potential_grid"
 SI_UPF_PATH = REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"

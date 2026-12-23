@@ -252,7 +252,7 @@ def calc_occ_fermi_entropy(
         n_electrons: 电子数（含自旋简并，即 ``Σ_s Σ_k w_k Σ_n occupation_snk`` 的目标值；
             ``nspin = 2`` 时是**两个通道之和**，不是每通道的电子数）。
         smearing_sigma: ``σ = k_B T``（Hartree），必须为正；``σ = 0`` 的整数占据极限由调用方
-            自己处理（:func:`adm.scf.run_scf` 的固定占据分支），本函数不做阶跃函数求根。
+            自己处理（:func:`adm.scf.run` 的固定占据分支），本函数不做阶跃函数求根。
         method: ``"fermi-dirac"`` 或 ``"gaussian"``（公式见模块 docstring）。
         nspin: 自旋通道数（1 = 非磁性，每带 2 电子；2 = 每通道每带 1 电子），**必须等于
             ``evals`` 的第一维**：``nspin = 2`` 时把两个通道的谱放进同一张 ``(2, nk, nbands)``

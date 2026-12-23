@@ -1,7 +1,7 @@
 """wave-13/24a：mixing 自 tuning 的**三轨可执行叙事 demo**（agent 逐轮编排 → 度量改善 → 选定复跑）。
 
 本文件是一段可执行叙事，被测路径全走 ``tools/call``：测试扮演 agent / 优化编排者，用
-``open_agent_scf`` 的逐轮原语环（F-ORCH：agent 即引擎，**不**用 run_scf monolith 替代编排）
+``open_agent_scf`` 的逐轮原语环（F-ORCH：agent 即引擎，**不**用 run monolith 替代编排）
 对同一 Si 金刚石 Γ-only 构型试三档混合，用度量选档，再独立复跑验证。五步：
 
 1. **measure**（测量）：三档混合各跑一次逐轮原语环至收敛——① linear α=0.1（慢基线）、
@@ -28,7 +28,7 @@
   ``forces``（GPU 端 ``Session.forces`` 未铺好驻留面）。⇒ 探针判为**不过**。
 - mpi 会话：完整逐轮环（含 ``mix_rho`` + ``forces``）真绿（18 轮收敛）。
 - 依卡 §2 **预定回退**：threads 腿走逐轮环（agent 即引擎）；gpu / mpi 腿走 **skill 路旋钮
-  对比**（``run_scf_to_convergence`` 的 ``mix_method`` / ``mix_alpha`` / ``history_size``，
+  对比**（``run_to_convergence`` 的 ``mix_method`` / ``mix_alpha`` / ``history_size``，
   回传 ``drho_history`` / ``n_iterations``）。docstring 在此诚实声明降档原因：GPU 逐轮环
   止于 ``forces``，skill 腿不冒充逐轮编排；MPI 逐轮虽可用，回退形态统一走 skill 对比。
 
@@ -152,7 +152,7 @@ async def _skill_one(client: Client, backend: str, label: str) -> dict:
     session_id = str(opened["context"]["session_id"])
     try:
         report = await bridge.call(
-            "run_scf_to_convergence",
+            "run_to_convergence",
             session_id=session_id,
             config=wire(raw_input()),
             use_nlcc=True,

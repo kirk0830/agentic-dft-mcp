@@ -3,8 +3,8 @@
 与 C++ 侧语义目录 ``src/scf`` 对应（ADR-0014 语义子模块映射）。这里的一切都是**参考实现**：
 直白 numpy、单进程、无 CUDA，用于跑通整条流程并为后续 C++ kernels 提供对照；不是性能路径。
 
-    from adm.scf import run_scf
-    result = run_scf({"cell": ..., "atoms": ..., "kmesh": [1, 1, 1],
+    from adm.scf import run
+    result = run({"cell": ..., "atoms": ..., "kmesh": [1, 1, 1],
                       "cutoff": 8.0, "xc": "lda_pz", "pp_path": "tests/data/Si.pz-n-nc.UPF"})
 
 ``kmesh`` 是**完整 Monkhorst-Pack 网格**尺寸（无对称性约化，ADR-0008）：``[1, 1, 1]`` 是
@@ -44,8 +44,8 @@ kernel 清单（全部 free function，独立数组参数，可单独测试或�
 :func:`calc_force_nonlocal`   KB 非局域力（逐原子投影子的位置导数）
 :func:`calc_force_ewald`      离子-离子 Ewald 力（实+倒空间，自能/背景不求导）
 :func:`calc_force_nlcc`       NLCC 芯密度力（ρ_core 刚性随原子移动）
-:func:`calc_forces`           四项力之和（run_scf 的注入点）
-:func:`calc_stress`           有限差分应变导数应力（12 次 run_scf，Ha/Bohr³）
+:func:`calc_forces`           四项力之和（run 的注入点）
+:func:`calc_stress`           有限差分应变导数应力（12 次 run，Ha/Bohr³）
 :func:`calc_strained_geometry`  应变变形后的晶胞与原子坐标
 :func:`calc_strain_tensor`    分量 → 对称应变张量
 :func:`mix_rho`               密度混合（linear / 简单 Pulay）
@@ -53,7 +53,7 @@ kernel 清单（全部 free function，独立数组参数，可单独测试或�
 :func:`rayleigh_ritz`         Rayleigh-Ritz 子空间对角化（hcc/scc + 广义本征 + vccᵀ 旋转）
 :func:`davidson`              block Davidson 迭代本征求解（不正交广义/增量扩增/Teter 预条件）
 :func:`teter_preconditioner`  Teter 对角预条件因子 P(x)（x = kinetic，Hartree）
-:func:`run_scf`               SCF 驱动（ML 注入点 = 关键字参数；全 MP k 网格）
+:func:`run`                   SCF 驱动（ML 注入点 = 关键字参数；全 MP k 网格）
 :class:`EigensolverStrategy`  本征求解策略枚举（``MATRIX_FREE`` 生产默认 / ``DENSE`` golden）
 ======================  ==========================================================
 """
@@ -111,7 +111,7 @@ from .potential import (
     calc_vhartree,
     calc_vloc,
 )
-from .run_scf import EigensolverStrategy, run_scf
+from .driver import EigensolverStrategy, run
 from .spherical_harmonic import calc_real_spherical_harmonic
 from .symmetry import (
     calc_ir_kpoints,
@@ -177,6 +177,6 @@ __all__ = [
     "prepare_input",
     "rayleigh_ritz",
     "read_input",
-    "run_scf",
+    "run",
     "teter_preconditioner",
 ]

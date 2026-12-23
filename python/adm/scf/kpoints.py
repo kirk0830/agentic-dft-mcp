@@ -15,7 +15,7 @@
   倒格基矢 ``b_i``，``b_i·a_j = 2π δ_ij``，见 :func:`adm.scf.planewave.enumerate_planewaves`）。
 
 k 点的物理作用只在**波函数/本征值**上：``⟨G+k|V|G'+k⟩ = V(G−G')`` 与 k 无关（见
-:mod:`adm.scf.run_scf`），密度 ``ρ(r) = Σ_k w_k Σ_n f_nk|ψ_nk(r)|²`` 里 k 相位在 ``|·|²`` 中消去，
+:mod:`adm.scf.driver`），密度 ``ρ(r) = Σ_k w_k Σ_n f_nk|ψ_nk(r)|²`` 里 k 相位在 ``|·|²`` 中消去，
 故 FFT 网格仍由 ``ecutrho`` 定、与 k 无关。
 """
 

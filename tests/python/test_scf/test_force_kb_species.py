@@ -3,14 +3,14 @@
 被测 = 组装层 :func:`adm.scf.forces.calc_forces` 的 KB 分项（``betas``/``dij``/``mesh`` 多态：
 ``dij`` 为 ``ndarray`` ⇒ 单物种（归一化为 list-of-1 + 覆盖全原子的一组）；``list``（长度
 nspecies）⇒ 逐物种）与驱动装配
-:func:`adm.scf.run_scf._forces._calc_hellmann_feynman_forces`（逐物种 ``betas/dij/mesh``）。
+:func:`adm.scf.driver._forces._calc_hellmann_feynman_forces`（逐物种 ``betas/dij/mesh``）。
 **KB 数值 kernel ``calc_force_nonlocal``（含 ``_calc_kb_channel_sides``）一字不改**：每物种喂
 自己的投影子 + 自己的原子子集 ``positions[mask_κ]``，全局带（wfc/occupations/gk/kweights）
 原样透传，``forces[mask_κ] += term_κ``（原子行相互独立，ADR-0033 决策3）。
 
 核心硬门（北极星 FD 仲裁，ADR-0016）：多物种 KB 力 vs **独立参考** ``E_nl(R) = Σ_k w_k Σ_n
 f_nk ⟨ψ_nk|V_NL(R)|ψ_nk⟩`` 的冻结场中心差分 ``−∂E_nl/∂R``，其中 ``V_NL`` 由 MS-07
-:func:`adm.scf.run_scf._setup._kb_operator_from_species`（DENSE，逐物种 ``calc_kb_operator``
+:func:`adm.scf.driver._setup._kb_operator_from_species`（DENSE，逐物种 ``calc_kb_operator``
 叠加）重建——独立于 KB 力内部的 Bessel/球谐重推路径，两条契约必须给同一物理量。
 
 锚点体系（ADR-0033 决策9）：H+Si 异核 + ``[Si,H,Si]`` 混合胞，两个都把 H 沿 z 移出理想
@@ -19,9 +19,9 @@ f_nk ⟨ψ_nk|V_NL(R)|ψ_nk⟩`` 的冻结场中心差分 ``−∂E_nl/∂R``，
 ``l ≥ 2`` 投影子继承 :mod:`adm.scf.kb` / :mod:`adm.scf.bessel` 的 ``NotImplementedError``
 （**非** ``ValueError``；ADR-0033 决策7 的支持域 l ≤ 1），本文件明示这一口径。
 
-``nspecies == 1`` 全链路 ``run_scf`` vs ``git show HEAD`` 的 17 键逐位门在
+``nspecies == 1`` 全链路 ``run`` vs ``git show HEAD`` 的 17 键逐位门在
 :mod:`test_pp_species_bag`（含力/密度/谱）；本文件另单独钉住力的逐位（nspin=1/2，复用其
-``HEAD_RUN_SCF``）与 KB 分项在 ``ndarray``/``list`` 两形态下的 ``array_equal``。
+``HEAD_RUN``）与 KB 分项在 ``ndarray``/``list`` 两形态下的 ``array_equal``。
 
 运行（abk-py 环境）：
     micromamba run -n abk-py python -m pytest tests/python/test_scf/test_force_kb_species.py
@@ -48,14 +48,14 @@ from adm.scf import (  # noqa: E402
     calc_force_nonlocal,
     calc_forces,
     calc_kb_operator,
-    run_scf,
+    run,
 )
-from adm.scf.run_scf._forces import _calc_hellmann_feynman_forces  # noqa: E402
-from adm.scf.run_scf._setup import _kb_operator_from_species  # noqa: E402
+from adm.scf.driver._forces import _calc_hellmann_feynman_forces  # noqa: E402
+from adm.scf.driver._setup import _kb_operator_from_species  # noqa: E402
 
 from .conftest import H_PP_PATH, PP_PATH, h_input, si_input  # noqa: E402
 from .test_force_species_assembly import _force_call, _force_case  # noqa: E402
-from .test_pp_species_bag import CASES, HEAD_RUN_SCF  # noqa: E402  (17 键逐位基线)
+from .test_pp_species_bag import CASES, HEAD_RUN  # noqa: E402  (17 键逐位基线)
 
 #: 组装 vs 显式 Σ_κ：同一 kernel、同一 mask，只差求和序/两次调用间的舍入。
 TOL_SCATTER = 1e-12
@@ -239,8 +239,8 @@ def test_full_chain_forces_are_bitwise_identical_to_head(name):
     kwargs = {"max_iter": case["max_iter"]}
     if "smearing_sigma" in case:
         kwargs["smearing_sigma"] = case["smearing_sigma"]
-    actual = run_scf(case["data"], **kwargs)
-    expected = HEAD_RUN_SCF(case["data"], **kwargs)
+    actual = run(case["data"], **kwargs)
+    expected = HEAD_RUN(case["data"], **kwargs)
     assert actual["converged"] is True
     assert np.array_equal(actual["forces"], expected["forces"])
 

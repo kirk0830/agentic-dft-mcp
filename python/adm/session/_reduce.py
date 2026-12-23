@@ -1,9 +1,10 @@
 """非热点归约：k 求和密度、占据数、能量装配、残差/收敛/混合（ADR-0039 T5a）。
 
 返回值一律是**小量或 caller-owned numpy**（标量 / dict / 调用方自备的累加缓冲），禁 ng×ng 生产
-矩阵。能量/收敛/混合公式的唯一实现在 ``adm.scf.run_scf`` 的私函数里（无 public 等价），故本模块
+矩阵。能量/收敛/混合公式的唯一实现在 ``adm.scf.driver`` 的私函数里（无 public 等价），故本模块
 **只读 import** 它们 + 零拷适配器：从驻留视图取 numpy 直接喂，不改 privates 一字，公式逐位同源
-（F-SEAM：``run_scf`` 是冻结 oracle，禁改不禁只读 import）。
+（F-SEAM：``driver``/``run`` 是冻结 oracle，**数值语义**一字不改（改名波次 R1 只改名字，
+ADR-0024 增补），禁改不禁只读 import）。
 """
 
 from __future__ import annotations
@@ -15,15 +16,15 @@ import numpy as np
 from adm.scf import mixing as mixing_kernel
 from adm.scf.occupation import calc_occ_fermi_entropy
 from adm.scf.potential import calc_exc_vxc_lda_pz
-from adm.scf.run_scf._convergence import _calc_drho, _check_convergence, _mix_density
-from adm.scf.run_scf._eigensolve import EigensolverStrategy
-from adm.scf.run_scf._energy import (
+from adm.scf.driver._convergence import _calc_drho, _check_convergence, _mix_density
+from adm.scf.driver._eigensolve import EigensolverStrategy
+from adm.scf.driver._energy import (
     _calc_band_energy,
     _calc_energy_terms,
     _calc_kinetic_energy,
     _calc_nonlocal_energy,
 )
-from adm.scf.run_scf._occupation import _calc_occupation
+from adm.scf.driver._occupation import _calc_occupation
 
 from ._kb_blocks import kb_c_block_layout
 from ._layout import density_g_rows, density_rows, gather_rows, mesh_point_count, scatter_rows
@@ -121,7 +122,7 @@ def calc_occupation(
     *,
     nspin: int = 1,
 ) -> tuple[list[NDArray[np.float64]], list[int], float | None, float]:
-    """占据数 / 每 k 带数 / Fermi 能 / 电子熵，复用 ``run_scf._occupation._calc_occupation``。
+    """占据数 / 每 k 带数 / Fermi 能 / 电子熵，复用 ``driver._occupation._calc_occupation``。
 
     物理量：``f_nk``（无量纲，**已含自旋简并** ``degeneracy=2/nspin``，``nspin=1``）与 ``ε_nk``
     （Hartree）的 Fermi-Dirac/Gaussian 占据；``μ``（Hartree，跨全部 k **统一**求根：晶体只有一个
@@ -207,7 +208,7 @@ def _band_energies(
     evals_by_channel: Sequence[Sequence[NDArray[np.float64]]] | None = None,
     wfc_by_channel: Sequence[Sequence[NDArray[np.complex128]]] | None = None,
 ) -> tuple[float, float, float]:
-    """三项 k-求和能量（动能 / KB 非局域 / 带能），逐位复用 ``run_scf`` 的取用口径。
+    """三项 k-求和能量（动能 / KB 非局域 / 带能），逐位复用 ``run`` 的取用口径。
 
     ``evecs_all[ik] = wfc(ik).T`` 是免费 F-连续视图（核里按 ``[:, :nband].T`` 取回 ``(nband, ng)``
     的球内系数）；``k_bases`` 只用到 ``kinetic``；KB 数据取驻留 ``kb_p(ik)`` 列块 + 逐物种耦合块
@@ -291,7 +292,7 @@ def calc_energy(
     evals_by_channel: Sequence[Sequence[NDArray[np.float64]]] | None = None,
     wfc_by_channel: Sequence[Sequence[NDArray[np.complex128]]] | None = None,
 ) -> dict[str, float]:
-    """能量装配：驻留势与密度零拷取出，调 ``run_scf._energy._calc_energy_terms``。
+    """能量装配：驻留势与密度零拷取出，调 ``driver._energy._calc_energy_terms``。
 
     物理量：总能量 ``E_total`` 与 Mermin 自由能 ``F = E − σS``，单位 Hartree。加和顺序
     （kinetic + vloc + hartree + xc + nonlocal + ewald）由该 privates 固定，勿重排；
@@ -306,7 +307,7 @@ def calc_energy(
     :func:`adm.scf.ewald.calc_ewald_energy`）；
     ``entropy``（无量纲）与 ``smearing_sigma``（Hartree）成对传入。
 
-    返回 ``run_scf`` 同名标量 dict：各能量分项（``kinetic``/``vloc``/``hartree``/``xc``/
+    返回 ``run`` 同名标量 dict：各能量分项（``kinetic``/``vloc``/``hartree``/``xc``/
     ``nonlocal``/``ewald``/``band``/``rho_vxc``）+ ``energy``（``E_total``）+ ``free_energy``（``F``）。
     全为 Python float，无驻留写入。
 
@@ -382,7 +383,7 @@ def calc_drho(
     rho_old: NDArray[np.float64],
     number_of_electrons: float,
 ) -> float:
-    """密度残差 ``‖Δρ‖/N_e``（体积归一化，收敛判据量；与 ``run_scf`` 同一公式）。
+    """密度残差 ``‖Δρ‖/N_e``（体积归一化，收敛判据量；与 ``run`` 同一公式）。
 
     物理量：``drho``（**无量纲**，每电子的密度残差）。两个入参都是**实空间**价密度 ρ(r)
     （Bohr⁻³，shape ``(npt,)`` C-order 全网格，caller-owned）；``‖·‖₂`` 取网格积分意义下的范数
@@ -426,10 +427,10 @@ def mix_rho(
     ``alpha`` 是线性混合系数）。``method="pulay"`` 用 Krylov 历史（``rho_out−rho_in`` 残差最小化），
     历史奇异时核内降级为线性混合；``method="linear"`` 直接 ``ρ_in + α(ρ_out−ρ_in)``。
     **公式唯一实现**在 :func:`adm.scf.mixing.mix_rho`（本函数只是 session 级适配器：把
-    ``(rho_out, rho_in, history, method, alpha, history_size)`` 记账扩展成 ``run_scf`` 的
+    ``(rho_out, rho_in, history, method, alpha, history_size)`` 记账扩展成 ``run`` 的
     ``_mix_density`` 口径，逐位同源、禁复制公式）。
 
-    ``history`` 元素是 ``(rho_out, rho_out − rho_in)`` 的**引用**（与 ``run_scf`` 同一记账），故调用
+    ``history`` 元素是 ``(rho_out, rho_out − rho_in)`` 的**引用**（与 ``run`` 同一记账），故调用
     方不得就地改写已入历史的数组——每步用新数组。返回的 ``ρ_next`` 是**新数组**（caller-owned），
     不写任何驻留视图：写回驻留 ``rho_grid()`` 是调用方显式动作（``push_rho_grid``）。
     """

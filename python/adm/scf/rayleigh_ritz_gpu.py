@@ -26,7 +26,7 @@ inverse-half 重叠化简）。设备侧首选用 ``cupy.linalg.eigh`` **镜像�
 内存：``hcc``/``scc``/本征矢都是 ``nstart × nstart``，旋转结果是 ``O(nband·ng)``，
 **永不物化 ``ng × ng``**（ADR-0023 决策 1；8 GB 显存预算下也安全）。
 
-**不做**：Davidson 迭代/残差/预条件/收敛（wave-4/03）、``run_scf`` 的 GPU 集成（wave-4/04）、
+**不做**：Davidson 迭代/残差/预条件/收敛（wave-4/03）、``run`` 的 GPU 集成（wave-4/04）、
 ``hpsi`` 本身（wave-2/21 / wave-4/01）、USPP/NAO 的 ``S ≠ I`` 算符实现（``spsi`` 只是接口位）。
 """
 

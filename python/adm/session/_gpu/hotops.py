@@ -275,7 +275,7 @@ class HotOps:
         """三势 assembly：``V(G) = (vh_g + fft(vxc_grid)) + vloc_g`` → ``V(r)``（全驻留，无参数）。
 
         逐行镜像 ``src/scf/potential.cpp::calc_potential_grid`` 的 ①-④（含左结合求和序）与
-        ``run_scf._potential._assemble_potential`` 的同一表达式：``vxc_grid`` 实→复 → 正 FFT →
+        ``driver._potential._assemble_potential`` 的同一表达式：``vxc_grid`` 实→复 → 正 FFT →
         ``(vh + vxc) + vloc`` → 逆 FFT。驻留 ``potential_g``（V(G)，hpsi 的操作数）与
         ``potential_grid_field``（V(r)，访问器/诊断）都由这两步给出。
         """

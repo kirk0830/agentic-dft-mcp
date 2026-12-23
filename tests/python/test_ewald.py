@@ -234,13 +234,13 @@ def test_argument_validation():
         calc_ewald_energy(cell, positions, [4.0, 4.0], 32.0, alpha=0.0)
 
 
-def test_run_scf_ewald_term_matches_direct_call():
-    """集成口径：``run_scf`` 用 ``cutoff_rho = 4·cutoff_wfc`` 与 ``Z_a = z_valence`` 调一次。"""
+def test_run_ewald_term_matches_direct_call():
+    """集成口径：``run`` 用 ``cutoff_rho = 4·cutoff_wfc`` 与 ``Z_a = z_valence`` 调一次。"""
     from adm.io import read_upf
-    from adm.scf import run_scf
+    from adm.scf import run
 
     # ADR-0028 包化后 ``calc_ewald_energy`` 在驱动子模块里解析（"用在哪打在哪"）。
-    driver = importlib.import_module("adm.scf.run_scf._driver")
+    driver = importlib.import_module("adm.scf.driver._driver")
     captured = []
 
     def spy(cell, atom_positions, charges, cutoff_rho_hartree, alpha=None):
@@ -263,7 +263,7 @@ def test_run_scf_ewald_term_matches_direct_call():
         "xc": "lda_pz",
         "pp_path": str(REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"),
     }
-    result = run_scf(data, max_iter=2, calc_ewald=spy)
+    result = run(data, max_iter=2, calc_ewald=spy)
     assert len(captured) == 1  # 只算一次（几何量，与密度无关）
     cell, atom_positions, charges, cutoff_rho = captured[0]
     assert cutoff_rho == pytest.approx(4.0 * 8.0)  # 模守恒：4× 波函数截断

@@ -3,7 +3,7 @@
 §零拷：T5a 填充原语写的是**驻留视图**（``np.shares_memory`` 钉住同一缓冲），归约原语的累加缓冲 /
 混合历史由调用方持有（返回值传递），能量装配不就地改输入。
 §原语独立：本文件用 ``adm.session`` 的公开原语**从头写一个 SCF 循环**（不 import
-``reference_scf``，也不 import 它的 ``_stage``），验证它收敛到与 ``run_scf`` oracle 和
+``reference_scf``，也不 import 它的 ``_stage``），验证它收敛到与 ``run`` oracle 和
 ``reference_scf`` 相同的收敛量——参考环只是这串原语的组合，不是隐藏 monolith。
 """
 
@@ -19,7 +19,7 @@ from adm.scf import (
 )
 from adm.scf.davidson import DEFAULT_EXPANSION_FACTOR
 from adm.scf.ewald import _select_alpha
-from adm.scf.run_scf._setup import (
+from adm.scf.driver._setup import (
     DEFAULT_NBAND_SMEARING_FACTOR,
     _calc_number_of_bands,
     _setup_ewald,

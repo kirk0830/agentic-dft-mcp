@@ -1,6 +1,6 @@
 """局域势 / 价密度播种 / NLCC 芯密度的逐物种装配（任务卡 backlog/MS-04，ADR-0033 决策3/8）。
 
-被测 = ``run_scf._setup`` 的驱动层逐物种求和 helper（数值 kernel ``calc_vloc`` /
+被测 = ``driver._setup`` 的驱动层逐物种求和 helper（数值 kernel ``calc_vloc`` /
 ``calc_rho_from_atomic`` / ``calc_rho_from_core`` 签名与算法一字不改）：
 
 - ``_species_structure_factors``：``S_κ(G) = Σ_{a∈κ} e^{-iG·R_a}``（mask 由 ``species_index`` 派生）。
@@ -12,8 +12,8 @@
 被分组后，``Σ_κ S_κ`` 的求和序与单位权重 ``S(G)`` 不同，故多物种路径只允许容差断言；只有
 ``nspecies == 1`` 的退化路径（循环恰一次、参数/调用序不变）才用 ``array_equal`` 逐位对照
 MS-04 之前的单物种 setup 序列（下方 ``_reference_*`` 逐字复现，不读 git HEAD——HEAD 在本卡
-提交后会指向新实现，届时对照方法本身会失效）。全链路 ``run_scf`` 的逐位硬门在
-:mod:`test_pp_species_bag`（si + h_spin 含磁矩，比的是公共入口 ``run_scf``）。
+提交后会指向新实现，届时对照方法本身会失效）。全链路 ``run`` 的逐位硬门在
+:mod:`test_pp_species_bag`（si + h_spin 含磁矩，比的是公共入口 ``run``）。
 
 运行（abk-py 环境）：
     micromamba run -n abk-py python -m pytest tests/python/test_scf/test_species_assembly.py
@@ -38,7 +38,7 @@ from adm.scf import (  # noqa: E402
     fft_g_to_grid,
     prepare_input,
 )
-from adm.scf.run_scf._setup import (  # noqa: E402
+from adm.scf.driver._setup import (  # noqa: E402
     _core_grid_from_species,
     _rho_grid_from_species,
     _setup_core_density,
@@ -105,7 +105,7 @@ def _reference_core_density(
 
 @pytest.fixture(scope="module")
 def hsi_assembly():
-    """H+Si 几何 + PP 袋 + 逐物种 ``S_κ``（helper 级多物种用例共享；不进 ``run_scf``）。"""
+    """H+Si 几何 + PP 袋 + 逐物种 ``S_κ``（helper 级多物种用例共享；不进 ``run``）。"""
     config = prepare_input(hsi_input(pp_path=[str(H_PP_PATH), str(PP_PATH)]))
     species = [read_upf(path) for path in config["pp_paths"]]
     pws = enumerate_planewaves(config["cell"], config["cutoff_hartree"])

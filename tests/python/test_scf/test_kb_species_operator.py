@@ -35,8 +35,8 @@ from adm.scf import (  # noqa: E402
     prepare_input,
 )
 from adm.scf.planewave import enumerate_planewaves  # noqa: E402
-from adm.scf.run_scf._eigensolve import EigensolverStrategy  # noqa: E402
-from adm.scf.run_scf._setup import (  # noqa: E402
+from adm.scf.driver._eigensolve import EigensolverStrategy  # noqa: E402
+from adm.scf.driver._setup import (  # noqa: E402
     _kb_factorization_from_species,
     _kb_operator_from_species,
     _setup_k_bases,

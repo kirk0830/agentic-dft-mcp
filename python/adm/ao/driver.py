@@ -4,7 +4,7 @@
 写回 ``AoEigenPair``。哈密顿量取 **动能双中心块** ``H = −∇²``（Ry 制）。
 
 ``run_potential_loop``（wave-23/A3，Python-only 参考档）：把 A2 势块与 A1 的 S/T 表合流成完整
-AO 最小闭环并装配 ``run_scf`` 口径的总能量（ADR-0073 D1/D4）：
+AO 最小闭环并装配 ``run`` 口径的总能量（ADR-0073 D1/D4）：
 
     D → ρ(r)（:mod:`adm.ao.rho` 辅助网格直评）→ ``fft_grid_to_g`` → ``calc_vhartree``（G=0→0）
       → V_total(r)=FFT⁻¹[vh_g+vloc_g]+vxc(r)（Hartree，既有核）
@@ -13,7 +13,7 @@ AO 最小闭环并装配 ``run_scf`` 口径的总能量（ADR-0073 D1/D4）：
       → 本征对 + 占据（``calc_occ_fermi_entropy``，本征值 Ry→Ha 后进 kernel）
       → D_out → 线性混合迭代至密度残差收敛
       → 总能量 = 带能 − 双计 + E_Ewald（:func:`adm.ao.energy.assemble_energy_terms` 复用
-        ``run_scf._energy._calc_energy_terms``：四项 G=0/α_Z/Ewald 配对同源）。
+        ``driver._energy._calc_energy_terms``：四项 G=0/α_Z/Ewald 配对同源）。
 
 范围与口径（密封卡面）：
 - **Γ 点参考档**（``k_point=None``）：ρ(r) 为周期 Γ 密度；k 折叠仍由 ``fold_to_k`` 提供但本入口
@@ -21,7 +21,7 @@ AO 最小闭环并装配 ``run_scf`` 口径的总能量（ADR-0073 D1/D4）：
 - **单物种局域赝势**（``pseudopotential`` = ``read_upf`` 数据袋）：无 KB 非局域、无 NLCC 芯
   （``rho_core_grid=None`` 即零芯；如需 NLCC 可显式传芯密度）。参考输入与 PW 参考同源：
   ``V_loc(G)`` 走既有 ``calc_vloc``（含 G=0 α_Z）、``vxc`` 默认 ``calc_exc_vxc_lda_pz``、
-  ``E_Ewald`` 走既有 ``calc_ewald_energy``（``cutoff_rho = 4·cutoff_hartree``，与 ``run_scf``
+  ``E_Ewald`` 走既有 ``calc_ewald_energy``（``cutoff_rho = 4·cutoff_hartree``，与 ``run``
   同口径）。
 - **球格点生命周期**：``sphere_cache`` 与 ``cache``（近邻表/Gaunt）由调用方显式持有并传入，
   同几何整个 SCF 只建 1 次（A1b/A2 计数判据）；组内不使用键控缓存对象。AO 网格点值在几何固定时
@@ -170,7 +170,7 @@ def run_potential_loop(
         bases, atom_basis, positions: 同 :func:`run_minimal_loop`。
         cell: (3, 3) 辅助网格晶胞（行 = 晶格矢，Bohr；必填：ρ/V 的周期网格）。
         cutoff_hartree: 波函数截断（Hartree）；FFT 网格由 ``enumerate_planewaves(cell, cutoff)``
-            给出（padded 网格），电荷密度截断取 ``4×cutoff``（与 ``run_scf`` 口径一致）。
+            给出（padded 网格），电荷密度截断取 ``4×cutoff``（与 ``run`` 口径一致）。
         pseudopotential: 单物种局域赝势数据袋（``adm.io.read_upf`` 输出；用 ``mesh``/``local``/
             ``header.z_valence``）。``V_loc(G)`` 经既有 :func:`calc_local_potential_g` 计算，
             含 G=0 有限 α_Z。

@@ -12,7 +12,7 @@ import math
 import numpy as np
 import pytest
 
-from adm.scf import run_scf
+from adm.scf import run
 from adm.scf.input import prepare_input
 from adm.session import Session, _reference
 from adm.session._prep import generate_gbas_k, make_mp_kmesh
@@ -117,7 +117,7 @@ def test_unequal_sphere_lengths_multik_matches_oracle() -> None:
         session.clean()
 
     reference = run_reference(data, **SCF_KWARGS)
-    oracle = run_scf(data, **SCF_KWARGS)
+    oracle = run(data, **SCF_KWARGS)
     assert_matches_oracle(
         reference, oracle, atol_overrides={"forces": THREADING_FORCES_ATOL}
     )

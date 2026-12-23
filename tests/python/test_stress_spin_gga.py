@@ -7,7 +7,7 @@
    ``include/adm/scf/stress.h:152-262`` 的 C++ 契约）、通量场构造
    :func:`adm.scf.stress_xc_spin.gga_flux_field`（``A = 2·vsigma·∇ρ`` 的自旋交叉通道版）与
    组装入口 ``calc_stress_xc_terms``（对角 + 通量，GGA 时相加）。
-2. ``python/adm/scf/stress_run_scf.py``：参考 SCF 侧取数（``run_scf`` + ``calc_rho`` 注入点捕获
+2. ``python/adm/scf/stress_run.py``：参考 SCF 侧取数（``run`` + ``calc_rho`` 注入点捕获
    最后一轮球内波函数）与 ``stress_state_from_result`` 的 state 组装。
 3. ``python/adm/validation/_stress_finite_difference.py`` 的自旋/GGA 闭环（范围守卫已按本卡拆除）。
 
@@ -58,7 +58,7 @@ from adm.scf.stress_analytic import (  # noqa: E402
     voigt,
 )
 from adm.scf.stress_multispecies import species_tables_list  # noqa: E402
-from adm.scf.stress_run_scf import reference_scf_with_wfc  # noqa: E402
+from adm.scf.stress_run import reference_scf_with_wfc  # noqa: E402
 from adm.scf.stress_xc_spin import (  # noqa: E402
     calc_stress_flux_spin,
     calc_stress_gga_flux,

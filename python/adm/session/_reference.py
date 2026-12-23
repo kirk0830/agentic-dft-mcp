@@ -1,6 +1,6 @@
 """参考 SCF 环：T4/T5a 原语 + :mod:`._warmstart` 的**可选组合**（ADR-0039:126-127）。
 
-本模块镜像 :func:`adm.scf.run_scf.run_scf` 的控制流（``nspin ∈ {1, 2}`` ×
+本模块镜像 :func:`adm.scf.driver.run` 的控制流（``nspin ∈ {1, 2}`` ×
 ``xc ∈ {lda_pz, pbe}`` / 无对称），把 ``adm.session`` 已逐个暴露的原语按同一顺序串起来，供常规快跑
 与对 oracle 的容差对照::
 
@@ -18,15 +18,16 @@
 顺序求解——每通道先写自己那道的 ``v_xc^σ``（``calc_vh_vloc_vxc`` 的 ``spin_index``）再 ``solve_warm``，
 本征矢/本征值由本模块的 caller-owned 容器跨代携带；占据一次求根（共享 Fermi 能级）、密度按
 ``[ispin][ik]`` 累加成 ``(npt, nspin)``；混合走**两路**（总密度 α、磁矩 α）后按
-``_split_density_by_magnetization`` 重组（与 ``run_scf._driver`` 同一记账）。
+``_split_density_by_magnetization`` 重组（与 ``driver._driver`` 同一记账）。
 
 **力**（自旋）：``context_forces`` 的占据带是**每 k 一维拼接**口径（KB 项对占据线性）。驻留
 ``wfc(ik)`` 的容量在 SCF 期等于求解带数，放不下两通道拼接行，故收敛后**重调**
 ``allocate_eigensolve(2·nband)`` 再把两通道占据带拼成前缀（其余行补零）、占据拼接后调同一
-``session.forces``——零填充行不进 ``occupied`` 前缀，力核行为与 ``run_scf._assemble_force_bands``
+``session.forces``——零填充行不进 ``occupied`` 前缀，力核行为与 ``driver._assemble_force_bands``
 逐位同源。
 
-``run_scf`` 是冻结的 oracle（F-SEAM(i)，一字不改）；这里只**只读 import** 它的纯函数/常量
+``run`` 是冻结的 oracle（F-SEAM(i)，**数值语义**一字不改——改名波次 R1 只改名字，ADR-0024 增补）；
+这里只**只读 import** 它的纯函数/常量
 （结果装配、Ewald 拆分、带数策略、密度拆分、自旋残差、初猜播种、XC 注入解析），SCF 循环本体是
 驻留原语的组合。
 """
@@ -44,9 +45,9 @@ from adm.scf.davidson import (
     DEFAULT_MAX_ITERATIONS,
 )
 from adm.scf.ewald import _select_alpha
-from adm.scf.run_scf._density import _split_density_by_magnetization
-from adm.scf.run_scf._result import _assemble_result
-from adm.scf.run_scf._setup import (
+from adm.scf.driver._density import _split_density_by_magnetization
+from adm.scf.driver._result import _assemble_result
+from adm.scf.driver._setup import (
     DEFAULT_NBAND_SMEARING_FACTOR,
     _check_spin_seeding,
 )
@@ -153,7 +154,7 @@ def _stage(
 ) -> dict:
     """备料一次：setup + 四组 prepare + 静态填表 + 初始 ρ，返回逐代不变的部分。
 
-    与 ``run_scf`` 的 setup 段同源：五个**备料原语**（``_prep``）逐个调用——``read_upf``（赝势袋）、
+    与 ``run`` 的 setup 段同源：五个**备料原语**（``_prep``）逐个调用——``read_upf``（赝势袋）、
     ``make_mp_kmesh``（全 MP 网格）、``generate_gbas_k``（G 球）、``calc_vnn``（离子静电能）、
     ``estimate_nbands``（带数策略 + 容量守卫）。它们都是既有核的薄包装（禁 fusion、禁复制公式），
     故此处的数值与逐位不变；返回的 dict 是 caller-owned plain data（不捆绑行为）。
@@ -362,7 +363,7 @@ def _alpha(session: Session) -> float:
 def _calc_forces(session: Session, staged: dict, generation: dict) -> NDArray[np.float64]:
     """收敛态 Hellmann-Feynman 力：把最后一代 ``ρ_out`` 写回驻留 real-space 密度后调原语。
 
-    ``run_scf`` 的力取最后一代 ``ρ_out``（不是返回的 ``ρ_in``），``v_xc`` 取最后一代 staging
+    ``run`` 的力取最后一代 ``ρ_out``（不是返回的 ``ρ_in``），``v_xc`` 取最后一代 staging
     的驻留视图；Ewald 分裂参数按能量侧同一规则（``_select_alpha``）显式给出。
     """
     rho_out = np.asarray(generation["rho_new"], dtype=np.float64)
@@ -417,7 +418,7 @@ def reference_scf(
     nband_smearing_factor: float = DEFAULT_NBAND_SMEARING_FACTOR,
 ) -> dict:
     """跑一次参考 SCF 环（``nspin ∈ {1, 2}`` × ``xc ∈ {lda_pz, pbe}`` / 无对称），返回与
-    ``run_scf`` 同形的收敛量 dict。
+    ``run`` 同形的收敛量 dict。
 
     Args
         session: 调用方持有的 :class:`adm.session.Session`（backend 透传：threads 与 M3b 的 mpi
@@ -428,12 +429,12 @@ def reference_scf(
             ``config["pp_paths"]`` 逐物种读入。
         max_iter / tol_drho / tol_energy / mix_method / mix_alpha / history_size / use_nlcc /
             smearing_sigma / smearing_method / nband / nband_smearing_factor: 语义与
-            :func:`adm.scf.run_scf.run_scf` 的同名参数一致（同一批 ``adm.scf`` 纯函数/常量）。
+            :func:`adm.scf.driver.run` 的同名参数一致（同一批 ``adm.scf`` 纯函数/常量）。
         energy_tolerance / max_eigen_iterations / expansion_factor: 传给 Davidson 的逐带收敛
             阈值 / 迭代上限 / 子空间倍数（缺省 = :func:`adm.scf.davidson.davidson` 的缺省）。
 
     Returns
-        与 ``run_scf`` 同键的 dict（能量项/自由能/熵/Fermi 能/力/逐 k 本征值与占据/drho 轨迹/
+        与 ``run`` 同键的 dict（能量项/自由能/熵/Fermi 能/力/逐 k 本征值与占据/drho 轨迹/
         迭代数/收敛位/电荷/末代输入密度/电子数/pws/config）。迭代数可与 oracle 不同，收敛量
         （能量、力、电荷、drho）在容差内一致。**自旋或 GGA** 时另附只读诊断键 ``stress_fields``
         （收敛态 per-channel 密度 / ``v_xc`` / 波函数 / 全网格谱入参，供应力取数；
@@ -442,7 +443,7 @@ def reference_scf(
     Raises
         NotImplementedError: ``config`` 的 ``nspin`` / ``xc`` 超出 :data:`SUPPORTED_NSPIN` /
             :data:`SUPPORTED_XC`。
-        ValueError: 带数/容量不合法（复用 ``run_scf`` 的同一批校验），或 ``session.forces`` 失败。
+        ValueError: 带数/容量不合法（复用 ``run`` 的同一批校验），或 ``session.forces`` 失败。
     """
     _check_reference_supported(config)
     if int(max_iter) < 1:

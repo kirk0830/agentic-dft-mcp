@@ -1,13 +1,13 @@
-"""GGA（PBE）进 ``run_scf`` 生产流（BL-spin-08；ADR-0031/0032 决策4/6，ADR-0008，ADR-0020）。
+"""GGA（PBE）进 ``run`` 生产流（BL-spin-08；ADR-0031/0032 决策4/6，ADR-0008，ADR-0020）。
 
 被测（**驱动层接线**，kernel 本体零改：``potential.py`` / ``_potential.py`` / ``_energy.py`` /
 ``forces.py`` 一字未动）：
 
 - ``adm.scf.input``：``SUPPORTED_XC`` 开放 ``"pbe"``（默认仍 ``"lda_pz"``）。
-- ``run_scf._setup``：``_resolve_calc_exc_vxc`` 的 ``xc`` × ``nspin`` 二维解析（LDA/GGA ×
+- ``driver._setup``：``_resolve_calc_exc_vxc`` 的 ``xc`` × ``nspin`` 二维解析（LDA/GGA ×
   非极化/极化四格）、``_is_gga``（注入点参数形状）、``_validate_pseudopotential`` 的
   ``xc``-aware 泛函门（pp-data.md：赝势生成泛函须与 XC 同族）。
-- ``run_scf._driver``：GGA 时把 ``g_cart``/``grid_shape`` **成对**转发给 ``_calc_xc_grids``
+- ``driver._driver``：GGA 时把 ``g_cart``/``grid_shape`` **成对**转发给 ``_calc_xc_grids``
   （05 的成对校验已就绪），LDA 时都不传（既有轨迹逐位不变）；能量/势/力装配沿用 06b/07 的
   形状泛化表达式。
 
@@ -55,10 +55,10 @@ from adm.scf import (  # noqa: E402  (须在 sys.path 修正后导入)
     calc_exc_vxc_lda_spin,
     libxc,
     prepare_input,
-    run_scf,
+    run,
 )
-from adm.scf.run_scf import _resolve_calc_exc_vxc  # noqa: E402
-from adm.scf.run_scf._setup import _is_gga  # noqa: E402  (新步骤函数未进包命名空间)
+from adm.scf.driver import _resolve_calc_exc_vxc  # noqa: E402
+from adm.scf.driver._setup import _is_gga  # noqa: E402  (新步骤函数未进包命名空间)
 
 from .conftest import DATA_DIR, PP_PATH, si_input  # noqa: E402  (包级共享常量/体系 helper)
 
@@ -125,9 +125,9 @@ def test_pbe_is_accepted_and_the_functional_gate_requires_matching_pseudopotenti
     assert prepare_input(si_input())["xc"] == "lda_pz"  # 默认仍是 LDA
 
     with pytest.raises(ValueError, match="does not match"):
-        run_scf(si_pbe_input(pp_path=str(PP_PATH)))  # PBE XC + LDA 赝势
+        run(si_pbe_input(pp_path=str(PP_PATH)))  # PBE XC + LDA 赝势
     with pytest.raises(ValueError, match="does not match"):
-        run_scf(si_input(pp_path=str(PBE_PP_PATH)))  # LDA XC + PBE 赝势
+        run(si_input(pp_path=str(PBE_PP_PATH)))  # LDA XC + PBE 赝势
 
 
 # ------------------------------------------------------------- nspin=1 GGA 接线 + 内核口径
@@ -136,7 +136,7 @@ def test_pbe_is_accepted_and_the_functional_gate_requires_matching_pseudopotenti
 @needs_libxc
 def test_nspin1_gga_scf_converges_and_uses_the_gga_kernel():
     """``xc="pbe", nspin=1`` 端到端收敛：E_xc 等于 GGA 核重算值，自洽恒等式成立，且区别于 LDA。"""
-    result = run_scf(si_pbe_input(cutoff=PRODUCTION_CUTOFF_HARTREE), max_iter=400)
+    result = run(si_pbe_input(cutoff=PRODUCTION_CUTOFF_HARTREE), max_iter=400)
     terms = result["energy_terms"]
     pws = result["pws"]
 
@@ -158,7 +158,7 @@ def test_nspin1_gga_scf_converges_and_uses_the_gga_kernel():
 
     # 能量量级与"GGA ≠ LDA"：实测 8 Ha / Γ 下 E_PBE = −7.24918 Ha（LDA 为 −9.05282 Ha）。
     assert -9.0 < result["energy"] < -6.0
-    lda = run_scf(si_input(cutoff=PRODUCTION_CUTOFF_HARTREE), max_iter=400)
+    lda = run(si_input(cutoff=PRODUCTION_CUTOFF_HARTREE), max_iter=400)
     assert lda["converged"] is True
     assert result["energy"] - lda["energy"] > 1e-3  # 实测 +1.80 Ha
 
@@ -179,11 +179,11 @@ def test_zeta0_gga_spin_degenerates_to_nspin1(eigensolver, cutoff):
     在 ζ=0 的差别只有 libxc 求值路径与 Davidson 残差（kernel 级 4.4e-16，见 BL-spin-02）；
     degeneracy 自动补偿（每通道占据 1 ⇒ 总占据仍 2），故两通道谱逐位相同。
     """
-    reference = run_scf(
+    reference = run(
         si_pbe_input(cutoff=cutoff), max_iter=400, tol_drho=_SCF_TOL, tol_energy=_SCF_TOL,
         eigensolver=eigensolver,
     )
-    spin = run_scf(
+    spin = run(
         si_pbe_input(cutoff=cutoff, nspin=2, initial_magnetization=[0.0, 0.0]), max_iter=400,
         tol_drho=_SCF_TOL, tol_energy=_SCF_TOL, eigensolver=eigensolver,
     )
@@ -239,11 +239,11 @@ def test_zeta0_gga_spin_degenerates_to_nspin1(eigensolver, cutoff):
 @needs_libxc
 def test_seeded_gga_spin_relaxes_to_the_nonmagnetic_solution(eigensolver, cutoff):
     """Si（非磁）GGA 自旋播种后弛豫回 ζ≈0：种子只给起点，不钉假磁矩；力经 07 有限且为 0。"""
-    seeded = run_scf(
+    seeded = run(
         si_pbe_input(cutoff=cutoff, nspin=2, initial_magnetization=[0.5, 0.5]), max_iter=400,
         eigensolver=eigensolver,
     )
-    plain = run_scf(si_pbe_input(cutoff=cutoff), max_iter=400, eigensolver=eigensolver)
+    plain = run(si_pbe_input(cutoff=cutoff), max_iter=400, eigensolver=eigensolver)
 
     assert seeded["converged"] is True and plain["converged"] is True
     assert abs(seeded["total_moment"]) < 1e-8  # 实测 ≤ 1.6e-15

@@ -29,8 +29,8 @@ pytest.importorskip("adm._core", reason="需要 C++ 扩展 adm._core（cmake --b
 
 from adm.io import read_upf  # noqa: E402
 from adm.scf.hamiltonian import hpsi_kb, hpsi_kb_blocks  # noqa: E402
-from adm.scf.run_scf._eigensolve import EigensolverStrategy  # noqa: E402
-from adm.scf.run_scf._energy import _calc_nonlocal_energy  # noqa: E402
+from adm.scf.driver._eigensolve import EigensolverStrategy  # noqa: E402
+from adm.scf.driver._energy import _calc_nonlocal_energy  # noqa: E402
 from adm.session import Session, fill_forces_staging, init_gplusk_ekin_kb  # noqa: E402
 from adm.session._expression_compose import compose_hpsi  # noqa: E402
 from adm.session._expression_custom import (  # noqa: E402

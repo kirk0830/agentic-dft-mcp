@@ -3,7 +3,7 @@
 本模块是 :mod:`adm.scf.hamiltonian_gpu` 的 **numpy 同契约对应物**（契约以 cupy 版为权威，
 两者对同输入在浮点舍入内逐项一致，见 ``tests/python/test_hpsi.py``）：不组装 ``ng × ng``
 稠密哈密顿量，直接把 ``H`` 作用在波函数系数上（``O(ng)`` 存储、逐 G/逐带并行），供 CPU
-生产路径（``run_scf`` 矩阵自由本征求解器，wave-4/04）消费。稠密路径（``run_scf`` 的
+生产路径（``run`` 矩阵自由本征求解器，wave-4/04）消费。稠密路径（``run`` 的
 ``_calc_potential_matrix`` / ``_calc_hamiltonian`` + ``eigh``）**只作小 ng 测试 golden**，
 PW 生产永不物化 ``ng × ng``（ADR-0023 决策 1）。
 
@@ -36,7 +36,7 @@ PW 生产永不物化 ``ng × ng``（ADR-0023 决策 1）。
 ``(ng,)`` 单带。内存：随 ``nbands`` 增长的大缓冲只有势项的全网格缓冲 ``(nbands, npt)``
 （scatter 网格 + FFT 往返临时，``npt`` ~ 网格点数）；三项结果累加进同一输出缓冲（``hpsi`` 里
 ``+=``），无临时大矩阵，KB 只存 ``O(ng·rank + rank²)``。**不做**迭代对角化（Rayleigh-Ritz /
-block Davidson 是 wave-4/02-03）、``run_scf`` 集成（wave-4/04）。
+block Davidson 是 wave-4/02-03）、``run`` 集成（wave-4/04）。
 """
 
 from __future__ import annotations
@@ -194,7 +194,7 @@ def hpsi_potential(coefficients, potential_g, sphere_index, grid_shape):
 
     scatter 球内系数到全网格 → ``u(r) = Σ_G ψ_G e^{iG·r}`` → 乘 ``V(r) = FFT⁻¹[potential_g]``
     → FFT 回 G → gather 球内。等价于稠密 ``V(G_i−G_j)@ψ``（**循环**卷积口径与
-    ``run_scf._calc_potential_matrix`` 的 ``mod grid_shape`` 相同；padded 网格保证
+    ``driver._calc_potential_matrix`` 的 ``mod grid_shape`` 相同；padded 网格保证
     ``|G_i−G_j| ≤ 2G_max`` 不折叠）。k 相位在 V 的作用中消去（V 周期，见模块文档）。
 
     Args
@@ -361,7 +361,7 @@ def hpsi(coefficients, basis, potential_g, kb_projectors, kb_coupling, grid_shap
 
     ``H = diag(kinetic) + V(G_i−G_j) + H_KB``，三项分别由 :func:`hpsi_kinetic` /
     :func:`hpsi_potential` / :func:`hpsi_kb` 给出，结果**累加进同一输出缓冲**（零临时大矩阵）。
-    等价于稠密 ``run_scf._calc_hamiltonian(...) @ ψ``，差别只在浮点舍入与求和结合律。
+    等价于稠密 ``driver._calc_hamiltonian(...) @ ψ``，差别只在浮点舍入与求和结合律。
 
     Args
         coefficients: (nbands, ng) 或 (ng,) 球内系数。

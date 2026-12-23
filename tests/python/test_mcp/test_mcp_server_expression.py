@@ -172,7 +172,7 @@ async def _measure(backend: str) -> dict:
         session_id = str(opened["context"]["session_id"])
         try:
             report = await bridge.call(
-                "run_scf_to_convergence",
+                "run_to_convergence",
                 session_id=session_id,
                 config=wire(raw),
                 use_nlcc=False,

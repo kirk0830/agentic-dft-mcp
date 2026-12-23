@@ -149,7 +149,7 @@ FROZEN_TOOLS = (
     "calc_energy", "calc_drho", "check_rho_e_conv", "mix_rho", "init_wfc", "solve_warm",
     "init_rho_from_atomic", "init_kbproj_vloc_core_tables", "init_pwproj_tables", "init_gplusk_ekin_kb",
     "calc_vh_vloc_vxc", "set_positions_charges", "symmetrize_rho_g", "inspect_field",
-    "push_field", "performance_report", "run_scf_to_convergence", "validate_forces_fd",
+    "push_field", "performance_report", "run_to_convergence", "validate_forces_fd",
     "validate_stress_fd", "submit_feedback", "select_stage", "list_tools_paged",
     "allocate_boxes", "integrate_boxes", "interpolate_grid", "spectral_sum",
     "build_spherical_grid",
@@ -301,7 +301,7 @@ async def _measure(backend: str) -> dict:
         session_b = str(opened["context"]["session_id"])
         try:
             report = await bridge.call(
-                "run_scf_to_convergence", session_id=session_b, config=wire(si_input()),
+                "run_to_convergence", session_id=session_b, config=wire(si_input()),
                 use_nlcc=False, **SCF_KWARGS,
             )
             assert "error" not in report, report.get("error")

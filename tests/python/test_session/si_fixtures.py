@@ -43,7 +43,7 @@ from adm.scf import (  # noqa: E402
     enumerate_planewaves,
     fft_g_to_grid,
     fft_grid_to_g,
-    run_scf,
+    run,
 )
 from adm.scf.hamiltonian import hpsi_kb_blocks, hpsi_kinetic, hpsi_potential  # noqa: E402
 from adm.session._kb_blocks import kb_c_block_layout  # noqa: E402

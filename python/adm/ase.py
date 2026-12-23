@@ -1,7 +1,7 @@
 """ASE Calculator（任务卡 wave-2/03 §4、wave-2/15、wave-2/16）：把参考 SCF 包成 ASE 接口。
 
 范围（最小可用，ADR-0016 的 E/F/stress 齐）：
-- ``energy`` / ``forces``：单点能与 Hellmann-Feynman 解析力（:func:`adm.scf.run_scf`），
+- ``energy`` / ``forces``：单点能与 Hellmann-Feynman 解析力（:func:`adm.scf.run`），
   单位 Hartree / Hartree·Bohr⁻¹ → eV / eV·Å⁻¹ 的换算只在 I/O 边界做一次（RULES §5）。
 - ``stress``：应变导数应力（:func:`adm.scf.stress.calc_stress`，**有限差分**，每次 6 个应变
   分量 × ±h = **12 次** SCF）。返回 ASE 的 **Voigt 6-矢量 ``[xx, yy, zz, yz, xz, xy]``**，
@@ -22,7 +22,7 @@
     print(atoms.get_forces())            # eV / Å
     print(atoms.get_stress())            # eV / Å³，Voigt [xx, yy, zz, yz, xz, xy]
 
-输入几何一律按 Å 交给 :func:`adm.scf.run_scf`（换算 Bohr 在 ``prepare_input`` 里做）。
+输入几何一律按 Å 交给 :func:`adm.scf.run`（换算 Bohr 在 ``prepare_input`` 里做）。
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ except ImportError as _ase_import_failure:  # pragma: no cover - 环境缺 ASE �
         "https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud/conda-forge ase"
     ) from _ase_import_failure
 
-from .scf import BOHR_PER_ANGSTROM, HARTREE_TO_EV, run_scf
+from .scf import BOHR_PER_ANGSTROM, HARTREE_TO_EV, run
 from .scf.stress import DEFAULT_STRAIN_STEP, calc_stress
 
 #: Hartree/Bohr → eV/Å：力的 I/O 边界换算因子（能量因子 × 每 Å 的 Bohr 数）。
@@ -70,7 +70,7 @@ def full_to_voigt_stress(stress):
 
 
 class Calculator(AseCalculator):
-    """单点能 / 力 / 应力 ASE 计算器：几何 Å → ``run_scf`` → 能量 eV、力 eV/Å、应力 eV/Å³。
+    """单点能 / 力 / 应力 ASE 计算器：几何 Å → ``run`` → 能量 eV、力 eV/Å、应力 eV/Å³。
 
     Args
         cutoff: 平面波截断能（Hartree，内部单位；不做 Ry 换算）。
@@ -79,19 +79,19 @@ class Calculator(AseCalculator):
         xc: 泛函名，参考流程只支持 ``"lda_pz"``。
         kmesh: 完整 Monkhorst-Pack 网格尺寸 ``(n1, n2, n3)``（无对称性约化）；``[1, 1, 1]``
             即 Gamma only（默认）。k 点越多，应力的 12 次 SCF 越慢（线性于 k 点数）。
-        scf_options: 透传给 :func:`adm.scf.run_scf` 的关键字（如 ``max_iter`` / ``tol_drho``）。
+        scf_options: 透传给 :func:`adm.scf.run` 的关键字（如 ``max_iter`` / ``tol_drho``）。
         strain_step: 应力的中心差分应变步长（无量纲，默认 ``1e-3``）。
         calc_stress_kernel: 应力计算的可替换 callable（注入点，ADR-0017 step3）。契约：
             ``(cell, atom_positions, symbols, kmesh, cutoff, xc, pp_path,
             strain_step=..., scf_options=..., input_options=...) -> (3, 3)``，
             单位 Hartree/Bohr³；默认 :func:`adm.scf.stress.calc_stress`（存在
             ``self.calc_stress`` 上）。
-        input_options: 追加并入 ``run_scf`` 输入 dict 的可选键（自旋键 ``nspin`` /
+        input_options: 追加并入 ``run`` 输入 dict 的可选键（自旋键 ``nspin`` /
             ``uks`` / ``npol`` / ``initial_magnetization`` 等，契约见 :mod:`adm.scf.input`）。
             ``None``/空 ⇒ 输入 dict 与既有 6 键逐位相同，也不向应力注入点传该参数。
 
     Attributes
-        scf_result: 最近一次 ``calculate`` 的完整 ``run_scf`` 返回 dict（能量各项、迭代史等）。
+        scf_result: 最近一次 ``calculate`` 的完整 ``run`` 返回 dict（能量各项、迭代史等）。
     """
 
     implemented_properties = ["energy", "forces", "stress"]
@@ -120,7 +120,7 @@ class Calculator(AseCalculator):
         self.scf_result = None
 
     def build_input(self, atoms: Atoms) -> dict[str, object]:
-        """把 ASE ``Atoms`` 转成 ``run_scf`` 的输入 dict（几何保持 Å，可选键并入）。"""
+        """把 ASE ``Atoms`` 转成 ``run`` 的输入 dict（几何保持 Å，可选键并入）。"""
         cell = np.asarray(atoms.get_cell(), dtype=np.float64).reshape(3, 3)
         fpsp = self.pp_path
         data: dict[str, object] = {
@@ -149,7 +149,7 @@ class Calculator(AseCalculator):
         """
         super().calculate(atoms, properties, system_changes)
         data = self.build_input(self.atoms)
-        self.scf_result = run_scf(data, **self.scf_options)
+        self.scf_result = run(data, **self.scf_options)
         energy = self.scf_result["energy"] * HARTREE_TO_EV
         self.results["energy"] = energy
         self.results["free_energy"] = energy

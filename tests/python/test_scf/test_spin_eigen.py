@@ -2,10 +2,10 @@
 
 被测（自旋本征问题层，**不碰驱动主循环**）：
 
-- ``run_scf._potential``：``_calc_xc_grids``（NLCC ``ρ_core/nspin`` 分通道 + ``v_xc`` 通道末轴
+- ``driver._potential``：``_calc_xc_grids``（NLCC ``ρ_core/nspin`` 分通道 + ``v_xc`` 通道末轴
   + GGA ``g_cart/grid_shape`` 预留）与 ``_assemble_potential``（``V_σ = v_H[ρ_total] + v_xc^σ +
   v_loc``，``v_H``/``v_loc`` 共享，返回通道末轴堆叠）。
-- ``run_scf._eigensolve``：``_solve_eigenvalues`` 的 per-(k,spin) 外层通道循环（每通道独立
+- ``driver._eigensolve``：``_solve_eigenvalues`` 的 per-(k,spin) 外层通道循环（每通道独立
   ``apply_h`` 闭包，``davidson``/``rayleigh_ritz``/``hpsi`` kernel 零改）；自旋层形状
   ``evals_all[ispin][ik]`` / ``evecs_all[ispin][ik]`` 与占据契约 ``(nspin, nk, nbands)`` 对齐。
 
@@ -51,7 +51,7 @@ from adm.scf import (  # noqa: E402  (须在 sys.path 修正后导入)
 from adm.scf.davidson import davidson  # noqa: E402
 from adm.scf.input import prepare_input  # noqa: E402
 from adm.scf.planewave import fft_grid_to_g  # noqa: E402
-from adm.scf.run_scf import (  # noqa: E402
+from adm.scf.driver import (  # noqa: E402
     _assemble_potential,
     _calc_hartree_potential,
     _calc_xc_grids,
@@ -63,7 +63,7 @@ from adm.scf.run_scf import (  # noqa: E402
     _setup_kpoints,
     _solve_eigenvalues,
 )
-from adm.scf.run_scf._eigensolve import (  # noqa: E402
+from adm.scf.driver._eigensolve import (  # noqa: E402
     _split_previous_evecs,
     _split_spin_channels,
 )

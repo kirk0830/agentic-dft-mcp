@@ -21,7 +21,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from adm.scf import run_scf
+from adm.scf import run
 from adm.scf.input import prepare_input
 from adm.session import Session, reference_scf
 from test_scf.conftest import (
@@ -98,7 +98,7 @@ def _assert_spin_contract(reference: dict, oracle: dict, *, expect_moment: bool)
 
 @pytest.fixture(scope="module")
 def spin_lda_oracle() -> dict:
-    return run_scf(spin_lda_h_input(), **SCF_KWARGS, smearing_sigma=SPIN_SMEARING_SIGMA)
+    return run(spin_lda_h_input(), **SCF_KWARGS, smearing_sigma=SPIN_SMEARING_SIGMA)
 
 
 @pytest.fixture(scope="module")
@@ -110,7 +110,7 @@ def spin_lda_reference() -> dict:
 
 @pytest.fixture(scope="module")
 def gga1_oracle() -> dict:
-    return run_scf(gga_si_input(), **GGA_SCF_KWARGS)
+    return run(gga_si_input(), **GGA_SCF_KWARGS)
 
 
 @pytest.fixture(scope="module")
@@ -120,7 +120,7 @@ def gga1_reference() -> dict:
 
 @pytest.fixture(scope="module")
 def gga2_oracle() -> dict:
-    return run_scf(gga_si_input(2), **GGA_SCF_KWARGS)
+    return run(gga_si_input(2), **GGA_SCF_KWARGS)
 
 
 @pytest.fixture(scope="module")
@@ -181,7 +181,7 @@ def spin_h2_stretched_input() -> dict:
 
 @pytest.fixture(scope="module")
 def spin_h2_oracle() -> dict:
-    return run_scf(spin_h2_stretched_input(), **SCF_KWARGS, smearing_sigma=0.005)
+    return run(spin_h2_stretched_input(), **SCF_KWARGS, smearing_sigma=0.005)
 
 
 @pytest.fixture(scope="module")

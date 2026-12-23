@@ -555,7 +555,7 @@ def test_state_adapter_spin_needs_captured_wavefunctions():
 
     范围门从 wave-7/18a 的「单物种」、wave-7/18e 的「``nspin=1``」逐次收窄后已全部拆除：
     自旋/GGA 的取数面不在驻留视图上（``reference_scf`` 仍限 ``nspin=1`` / ``lda_pz``），
-    故适配器转调 :func:`adm.scf.stress_run_scf.stress_state_from_result`，并在缺
+    故适配器转调 :func:`adm.scf.stress_run.stress_state_from_result`，并在缺
     ``wavefunctions`` 时给出指路报错。正向覆盖见 ``tests/python/test_stress_spin_gga.py``。
     """
     with pytest.raises(ValueError, match="wavefunctions"):

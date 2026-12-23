@@ -29,7 +29,7 @@ from si_fixtures import (  # noqa: E402  (Si 体系共享常量 / helper / adm �
     init_gplusk_ekin_kb,
     make_session,
     read_upf,
-    run_scf,
+    run,
     si_input,
     write_initial_guess,
 )
@@ -47,8 +47,8 @@ def si_basis():
 
 @pytest.fixture(scope="module")
 def si_scf():
-    """run_scf 参考（Γ-only 12 步收敛；G6 的定点单步对照）。"""
-    return run_scf(si_input(), max_iter=200, tol_drho=1e-8, tol_energy=1e-8)
+    """run 参考（Γ-only 12 步收敛；G6 的定点单步对照）。"""
+    return run(si_input(), max_iter=200, tol_drho=1e-8, tol_energy=1e-8)
 
 
 @pytest.fixture(scope="module")

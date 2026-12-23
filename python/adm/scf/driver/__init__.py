@@ -1,11 +1,14 @@
-"""SCF 驱动（Python 参考流程，ADR-0017 step2/3；C++ ``run_scf`` 为 ADR-0015 的 end state）。
+"""SCF 驱动（Python 参考流程，ADR-0017 step2/3；C++ 侧无全驱动，只热点核 + 原语，ADR-0036/0038/0039）。
+
+改名声明的依据：ADR-0024 增补（2026-12-23 改名波次）——包 ``driver/``＋函数 ``run``，
+clean break 无别名（旧名不留）；**数值语义零改**（F-SEAM 冻结的是数值/语义，不是名字）。
 
 自由函数 + 独立局部量（ADR-0009/0015，无 god object）：scheme/partition/mapping 在参考实现里
 退化为 :func:`adm.scf.planewave.enumerate_planewaves` 的输出；``vloc``/``vh``/``vxc``/``rho``/
 ``psi``/``evals``/``occ``/能量标量全部是循环内的局部量，显式传递。
 
 结构（wave-4/05，ADR-0026 单一职责 / ADR-0027 禁则 1/2/4）：本模块 = **薄编排驱动**
-:func:`run_scf`（持有循环代际的局部值、管理 k 进程池生命周期、按序调用步骤函数）+ 一组**单职责
+:func:`run`（持有循环代际的局部值、管理 k 进程池生命周期、按序调用步骤函数）+ 一组**单职责
 free function 步骤**（setup / 每迭代 / 收敛后三组）。步骤产物一律是**返回值**，不经对象成员或模块
 全局承载跨迭代状态；数值步骤不校验、不打印、不分派——校验在 ``_validate_*`` / ``_check_*`` 边界，
 verbose 打印在 ``_print_*`` I/O 边界，本征求解策略分派在 :func:`_solve_eigenvalues`
@@ -82,7 +85,8 @@ XC 泛函的输入改为 ``ρ_total = ρ_val + ρ_core``；**Hartree/Poisson 仍
 位置无关，故位置导数只作用在哈密顿量上；自洽处的隐式项（波函数/密度弛豫）相消。
 
 包结构（ADR-0028 文件级包化：本文件**只重导出**，不承载业务逻辑；每个子模块代码部分 ≤500 行，
-各自单一关注点）。导入路径 ``adm.scf.run_scf`` 与契约不变（``from adm.scf.run_scf import run_scf``）：
+各自单一关注点）。导入路径 ``adm.scf.driver``（公开面 ``from adm.scf import run``，深路径
+``adm.scf.driver._xxx``；ADR-0024 增补 clean break，不留旧名别名）：
 
 ==========================  ==========================================================
 :mod:`._setup`      setup 步骤（校验边界 / 平面波球 / k 点 / KB / Ewald / 初始 ρ / ρ_core）
@@ -100,7 +104,7 @@ XC 泛函的输入改为 ``ρ_total = ρ_val + ρ_core``；**Hartree/Poisson 仍
 :mod:`._forces`     收敛后的 Hellmann-Feynman 力
 :mod:`._result`     返回 dict 装配
 :mod:`._io`         verbose 打印（唯一 I/O 边界）
-:mod:`._driver`     薄编排驱动 ``run_scf``
+:mod:`._driver`     薄编排驱动 ``run``
 ==========================  ==========================================================
 
 注入点（``calc_vhartree`` 等）与 ``calc_vloc`` / ``read_upf`` 由**使用它们的那一层**解析：
@@ -142,7 +146,7 @@ from ._density import (
     _split_density_equally,
     _split_total_and_magnetization,
 )
-from ._driver import run_scf
+from ._driver import run
 from ._eigensolve import EigensolverStrategy, _check_eigensolver, _solve_eigenvalues
 from ._energy import (
     _calc_band_energy,
@@ -199,5 +203,5 @@ from ._setup import (
 from ._symmetry import _symmetrize_density, _symmetrize_forces
 
 # 公开名只有驱动本身；下面的 ``_`` 前缀重导出是**向后兼容**的旧模块命名空间
-# （``adm.scf.run_scf.<步骤函数>``，测试按单职责步骤函数单测时用它，ADR-0027 禁则 6）。
-__all__ = ["run_scf"]
+# （``adm.scf.driver.<步骤函数>``，测试按单职责步骤函数单测时用它，ADR-0027 禁则 6）。
+__all__ = ["run"]

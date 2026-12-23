@@ -3,7 +3,7 @@
 被测：
 - ``python/adm/scf/occupation.py`` 的 :func:`calc_occ_fermi_entropy`（温度展宽占据 + Fermi 能 + 电子熵，
   ``(nspin, nk, nbands)`` 张量接口、brentq 电荷精确求根、与带数解耦、ragged 有效带掩码）；
-- ``run_scf`` 的有限温度（Mermin）组装：``F = E_total − σ·S``、自由能与恒等式、收敛判据。
+- ``run`` 的有限温度（Mermin）组装：``F = E_total − σ·S``、自由能与恒等式、收敛判据。
 
 期望值来源（不是实现自证）：
 
@@ -45,7 +45,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from adm.scf import EigensolverStrategy, run_scf  # noqa: E402  (须在 sys.path 修正后导入)
+from adm.scf import EigensolverStrategy, run  # noqa: E402  (须在 sys.path 修正后导入)
 
 DATA_DIR = REPO_ROOT / "tests" / "data"
 PP_PATH = DATA_DIR / "Si.pz-n-nc.UPF"
@@ -95,12 +95,12 @@ def si_scf_smeared():
     个本征对，展宽的占据尾**依赖谱的范围**：同一体系 σ = 0.02 的自动策略给 6 带，实测收敛值对
     稠密全谱差 ``ΔE = 1.4e-2 Ha``、``Δμ = 7.0e-3 Ha``（把带数补到 16 则回到 ``ΔE = 2.8e-8``、
     同一 SCF 容差下的残差）。故严格基线留在稠密路径，矩阵自由 σ > 0 的物理一致性（能量 / μ /
-    密度 / 电荷 ~1e-10、电荷精确 ~1e-12）由 ``tests/python/test_run_scf_matrixfree.py`` 的
+    密度 / 电荷 ~1e-10、电荷精确 ~1e-12）由 ``tests/python/test_run_matrixfree.py`` 的
     ``smearing_pair``（显式补足带数）钉。生产默认路径在本文件仍由下面几条走：
-    ``test_run_scf_smearing_off_keeps_fixed_integer_occupation`` /
-    ``test_run_scf_calc_occ_fermi_entropy_injection_point``。
+    ``test_run_smearing_off_keeps_fixed_integer_occupation`` /
+    ``test_run_calc_occ_fermi_entropy_injection_point``。
     """
-    return run_scf(
+    return run(
         si_input(),
         max_iter=200,
         tol_drho=1e-8,
@@ -113,7 +113,7 @@ def si_scf_smeared():
 @pytest.fixture(scope="module")
 def si_scf_smeared_gaussian():
     """同上，但用 Gaussian 展宽（另一条热力学自洽分支）。"""
-    return run_scf(
+    return run(
         si_input(),
         max_iter=200,
         tol_drho=1e-8,
