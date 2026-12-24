@@ -1,4 +1,4 @@
-"""MCP tool 族：session 管理与分配（12 个）。
+"""MCP tool 族：session 管理与分配（13 个）。
 
 **薄包装纪律**（ADR-0042 D2）：每个函数体只做三件事——解析入参（数组/句柄）、调
 :class:`adm.session.Session` 的既有方法、把结果包成自描述 metadata（大数组只回句柄）。

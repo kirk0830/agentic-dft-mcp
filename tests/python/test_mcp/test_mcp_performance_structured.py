@@ -20,7 +20,7 @@ MPI 轨诚实口径（卡内契约 7）：server 侧执行需新 wire op，本�
 侧参考组合执行（ψ 经既有 FETCH 路径取回，**不是** bulk transport），报告 ``structured.note`` 注明
 「快路径待 wire 扩展」；实证以 threads/GPU 的数字为准。
 
-冻结面：``tools/list`` 73 逐字（wave-11 admmod +3、wave-B feedback +1、wave-23/C17 性能时间维观测 +1、wave-23/C18 火焰图观测 +1；结构快路径只扩 ``edit_operator_expression`` 契约，不新增 tool）。
+冻结面：``tools/list`` 与 ``TOOL_NAMES`` 逐字一致（逐字冻结锚点在 test_mcp_server_mod_client.py；结构快路径只扩 ``edit_operator_expression`` 契约，不新增 tool）。
 
 运行（abk-gpu + MCP SDK + GPU/MPI 环境）：
 
@@ -54,7 +54,7 @@ pytest.importorskip("fastmcp", reason="MCP 端到端测试需要 fastmcp（pip e
 from adm import bulk_transport  # noqa: E402
 from adm.mcp._registry import default_registry  # noqa: E402
 from adm.mcp._values import resolve_array  # noqa: E402
-from adm.mcp.server import build_server  # noqa: E402
+from adm.mcp.server import TOOL_NAMES, build_server  # noqa: E402
 from adm.scf import enumerate_planewaves  # noqa: E402
 from adm.scf.hamiltonian import hpsi_kb_blocks, hpsi_kinetic, hpsi_potential  # noqa: E402
 from adm.scf.planewave import fft_grid_to_g  # noqa: E402
@@ -103,32 +103,7 @@ TWO_ROUND_CONTRACT = {
     "physical_description": "α·动能对角修正（agent 客户端自写算符，两轮环）",
 }
 
-#: 冻结 tool 面（73 逐字；wave-11 admmod 持久化 +3、25c-2 pwproj +2、wave-B feedback +1、
-#: wave-21/W3 通用网格原语 +2、wave-21/W6 谱求和/球格点构造 +2、wave-23/C17 gantt_tool +1、
-#: wave-23/C18 flamegraph_tool +1；快路径不新增 tool）。
-FROZEN_TOOLS = (
-    "init_session", "list_sessions", "session_status", "setup", "clean", "close",
-    "allocate_eigensolve", "allocate_kb", "allocate_rho", "allocate_potential",
-    "allocate_forces", "allocate_stress", "execute_sequence", "edit_operator_expression", "save_mod", "load_mod",
-    "list_mods", "read_upf",
-    "make_mp_kmesh", "generate_gbas_k", "estimate_nbands", "calc_vnn",
-    "eigensolve", "hpsi", "rayleigh_ritz", "accept_wfc", "rho_from_wfc", "potential_grid",
-    "grid_to_g", "g_to_grid", "forces", "calc_stress", "pwproj", "calc_occupation", "accumulate_rho",
-    "calc_energy", "calc_drho", "check_rho_e_conv", "mix_rho", "init_wfc", "solve_warm",
-    "init_rho_from_atomic", "init_kbproj_vloc_core_tables", "init_pwproj_tables", "init_gplusk_ekin_kb",
-    "calc_vh_vloc_vxc", "set_positions_charges", "symmetrize_rho_g", "inspect_field",
-    "push_field", "performance_report", "run_to_convergence", "validate_forces_fd",
-    "validate_stress_fd", "submit_feedback", "select_stage", "list_tools_paged",
-    "allocate_boxes", "integrate_boxes", "interpolate_grid", "spectral_sum",
-    "build_spherical_grid",
-    "upload_wave_to_boxes", "accumulate_boxes_to_grid", "box_fft_to_g",
-    "box_fft_g_to_boxes", "spread_g_to_boxes", "gather_boxes_to_g",
-    "gantt_tool",
-    "flamegraph_tool",
-    "calc_symmetry_ops",
-    "calc_ir_kpoints",
-    "symmetrize_forces",
-)
+#: tool 面逐字冻结锚点在 test_mcp_server_mod_client.py::FROZEN_TOOLS；本模块用动态 TOOL_NAMES 对照。
 
 
 @pytest.fixture(autouse=True)
@@ -477,13 +452,13 @@ def test_fast_path_is_transport_free_and_cheaper(backend: str) -> None:
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.timeout(1800)
 def test_frozen_tool_surface_is_72_on_every_track(backend: str) -> None:
-    """``tools/list`` 逐字 73（三轨同形）：快路径只扩契约，不新增 tool 面（admmod/pwproj/feedback/网格原语/谱求和/球格点/allocate_boxes/盒原语/性能时间维观测已计入）。"""
+    """``tools/list`` 与 ``TOOL_NAMES`` 逐字一致（三轨同形）：快路径只扩契约，不新增 tool 面。"""
     reason = _skip_reason(backend)
     if reason is not None:
         pytest.skip(reason)
     names = tuple(
         name for name in _measured(backend)["names"] if name != "select_tool_group"
     )
-    assert names == FROZEN_TOOLS, (
+    assert names == TOOL_NAMES, (
         f"{backend}: tool 面变了（{len(names)} 个）——结构快路径不应新增 tool"
     )

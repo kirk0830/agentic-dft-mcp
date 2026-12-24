@@ -4,7 +4,7 @@
 SCF 流程：它只做三件事——建 server、按族注册 tool（描述取目标原语 docstring，单一来源）、跑 stdio。
 
 工具面渐进式披露（ADR-0057）：73 个 tool 分 8 组，注册时打 ``tags={组名}``；建 server 后全局
-``disable`` 非 ``core`` 组，故默认只暴露 12 个 core tool + 导航 tool ``select_tool_group``。
+``disable`` 非 ``core`` 组，故默认只暴露 14 个 core tool + 导航 tool ``select_tool_group``。
 agent 调 ``select_tool_group(groups=[...])`` 走 fastmcp per-session ``ctx.enable_components`` 解锁
 更多组（自动发 ``ToolListChangedNotification``）。
 
@@ -493,20 +493,20 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
     "submit_feedback": (
         _tools_feedback.submit_feedback,
         _tools_feedback.submit_feedback,
-        (),
+        ("select_tool_group", "list_tools_paged"),
         "",
     ),
     # ---- 阶段解锁 / 分页导航（无组，始终可见；Wave C / C2, C4） ----
     "select_stage": (
         _tools_navigation.select_stage,
         _tools_navigation.select_stage,
-        (),
+        ("list_tools_paged", "session_status"),
         "",
     ),
     "list_tools_paged": (
         _tools_navigation.list_tools_paged,
         _tools_navigation.list_tools_paged,
-        (),
+        ("select_tool_group", "session_status"),
         "",
     ),
 }
@@ -554,7 +554,9 @@ def register(mcp: Any) -> None:
         Tool.from_function(
             _tools_navigation.select_tool_group,
             name="select_tool_group",
-            description=describe_tool(_tools_navigation.select_tool_group),
+            description=describe_tool(
+                _tools_navigation.select_tool_group, ("select_stage", "list_tools_paged")
+            ),
         )
     )
     _resources.register_resources(mcp)

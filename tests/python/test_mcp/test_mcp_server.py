@@ -3,7 +3,7 @@
 三块内容（任务卡 ``docs/tasks/wave-5/16c-3-mcp-server-wiring.md`` 验收标准 1）：
 
 1. **tool 面清单**：``tools/list`` 逐名等于 :data:`adm.mcp.server.TOOL_NAMES`（73 = 14 core +
-   1 算符表达式 + 3 admmod 持久化 + 7 备料 + 21 热点核 + 15 非热点 + 2 数据平面 + 6 validation + 3 始终可见），description 非空、
+   1 算符表达式 + 3 admmod 持久化 + 7 备料 + 21 热点核 + 16 非热点 + 2 数据平面 + 6 validation + 3 始终可见），description 非空、
    带物理要素与可供性（ADR-0042 D5：描述取自原语 docstring，禁另写一份），且带会话的 tool 首参是
    ``session_id``。
 2. **数据平面回环**：``inspect_field`` → ``push_field`` 同名回写（小数组内联往返不丢值）。
@@ -65,9 +65,9 @@ def test_tools_list_matches_tool_names() -> None:
             return await Bridge(client).listing()
 
     tools = _run(scenario)
-    # pytestmark 的 enable_all_groups fixture 让 server 看全量 tool 面：73 个 _SPEC tool +
+    # pytestmark 的 enable_all_groups fixture 让 server 看全量 tool 面：TOOL_COUNT 个 _SPEC tool +
     # 始终可见的 select_tool_group。
-    assert len(tools) == TOOL_COUNT + 1 == 74
+    assert len(tools) == TOOL_COUNT + 1
     assert tuple(tool.name for tool in tools) == TOOL_NAMES + ("select_tool_group",)
     # run 是冻结 oracle、fill_forces_staging 是内部组合：都不在 tool 面上（ADR-0042 D2 折叠裁决）。
     names = {tool.name for tool in tools}
@@ -87,12 +87,10 @@ def test_tool_descriptions_carry_physics_and_affordances() -> None:
             return {name: bridge.describe(name) for name in TOOL_NAMES}
 
     descriptions = _run(scenario)
-    # 元信息 tool（反馈/导航）不产出物理数据，不带可供性摘要。
-    no_affordances = {"submit_feedback", "select_stage", "list_tools_paged"}
+    # 元信息/导航 tool 也补上可供性建议面（导航解锁后该调谁），同一 description 契约。
     for name, text in descriptions.items():
         assert text.strip(), f"{name} 没有 description"
-        if name not in no_affordances:
-            assert "可供性" in text, f"{name} 缺可供性摘要"
+        assert "可供性" in text, f"{name} 缺可供性摘要"
     # 物理要素抽查：能量类带 Hartree、力类带 Hartree/Bohr、数据平面写"大数组只回句柄"。
     assert "Hartree" in descriptions["calc_energy"]
     assert "Hartree" in descriptions["solve_warm"]

@@ -15,7 +15,7 @@
    - 无驻留 ``forces`` 槽：``write_back=True`` 存 caller-owned 槽 ``forces_sym``，False 不落槽；
    - ``tol = 10·symprec``（``symmetry_ops_of`` 保留 symprec）；错误路径显式报错。
 3. affordance＋注册：``forces`` metadata/description 明示「力投影必需」；``symmetrize_forces`` 进
-   server ``_SPEC``（scf 会话组，工具计数 73）＋inputSchema 五参。
+   server ``_SPEC``（scf 会话组，工具面计数由 TOOL_COUNT 动态派生）＋inputSchema 五参。
 
 **期望值来源（不是实现自证）**：全部数值口径锚在 ``adm.scf.symmetry`` 既有原语直调（total /
 magnetization / forces）；逐位比较用 ``np.array_equal``。
@@ -58,7 +58,7 @@ from adm.mcp._tools_symmetry import symmetrize_forces as forces_tool  # noqa: E4
 from adm.mcp._tools_symmetry import symmetrize_rho_g as rho_tool  # noqa: E402
 from adm.mcp._values import resolve_array  # noqa: E402
 from adm.mcp._wiring import materialise, symmetry_ops_of  # noqa: E402
-from adm.mcp.server import TOOL_COUNT, TOOL_NAMES, _SPEC, build_server  # noqa: E402
+from adm.mcp.server import TOOL_NAMES, _SPEC, build_server  # noqa: E402
 from adm.scf import enumerate_planewaves  # noqa: E402
 from adm.scf.symmetry import (  # noqa: E402
     calc_symmetrized_forces as forces_primitive,
@@ -519,9 +519,8 @@ def test_symmetrize_forces_error_paths() -> None:
 
 
 def test_symmetrize_forces_affordance_and_tool_surface() -> None:
-    """``forces`` affordance 明示「力投影必需」；``symmetrize_forces`` 注册在 scf 组（计数 73）。"""
+    """``forces`` affordance 明示「力投影必需」；``symmetrize_forces`` 注册在 scf 组。"""
     assert "symmetrize_forces" in TOOL_NAMES
-    assert TOOL_COUNT == 73
     assert _SPEC["symmetrize_forces"][3] == "scf"
     assert _SPEC["symmetrize_forces"][2] == (
         "validate_forces_fd",

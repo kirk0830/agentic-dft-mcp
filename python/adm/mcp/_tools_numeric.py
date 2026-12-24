@@ -1,4 +1,4 @@
-"""MCP tool 族：非热点数值原语（13 个，``adm.session`` 的 Python numpy 实现）。
+"""MCP tool 族：非热点数值原语（14 个，``adm.session`` 的 Python numpy 实现）。
 
 这些原语是 agent 逐轮编排的"胶水"：占据数、k 求和密度、能量装配、残差/收敛/混合、初猜与
 staging 填表。**薄包装**：公式在 ``adm.session._reduce`` / ``_staging`` / ``_warmstart`` 里，本层

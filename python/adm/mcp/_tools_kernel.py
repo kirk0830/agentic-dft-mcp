@@ -1,4 +1,4 @@
-"""MCP tool 族：热点核（10 个）——求解器、FFT 对、力、解析应力。
+"""MCP tool 族：热点核（11 个）——求解器、FFT 对、力、解析应力。
 
 **薄包装纪律**（ADR-0042 D2）：入参只做"JSON → numpy/句柄"解析，数值全部由
 :class:`adm.session.Session` 的方法或 :mod:`adm.session` 的自由函数给出。本层不加公式、不做 fusion
