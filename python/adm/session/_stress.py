@@ -318,12 +318,15 @@ def spin_xc_term(session, energies: dict, stress_state) -> np.ndarray:
     （:func:`spin_xc_terms`，不 fusion、不再现公式）。``E_xc`` 取 ``energies["xc"]``——与参考
     SCF 的能量项逐位同源。
 
-    GPU 能力分支（25e-2e 路线 (a)，复用 25e-2d 的 :func:`_stress_device_face` 钩子）：通量/梯度
-    仍由上面的 host ``gga_flux_field`` 算好（**零 host 重算、无第二套公式**），随后经
-    ``GpuStressDevice.fill_spin_xc`` 上传到驻留 device 槽，三原语消费**驻留槽 device 数组**
-    做收缩（零拷贝）；threads/MPI 分支（face=None）逐位不变。
+    GPU 能力分支（25e-2e 路线 (a)，复用 25e-2d 的 :func:`_stress_device_face` 钩子）：
+    ``pbe`` 的通量场由能力面 ``GpuStressDevice.gga_flux_field`` **在 device 上算**
+    （wave-36/N3b：device 谱梯度＋device libxc，逐式同构 host ``gga_flux_field``），返回设备
+    数组并写驻留槽；``lda_pz``（无通量）与 threads/MPI 分支（face=None）逐位不变。场随后经
+    ``GpuStressDevice.fill_spin_xc`` 进驻留 device 槽，三原语消费**驻留槽 device 数组**做收缩
+    （零拷贝）。
     """
     nspin, xc, rho_spin, vxc_spin = _stress_state_grids(stress_state)
+    face = _stress_device_face(session)
     flux = gradient = None
     if xc == "pbe":
         from adm.scf.stress_xc_spin import gga_flux_field
@@ -335,20 +338,22 @@ def spin_xc_term(session, energies: dict, stress_state) -> np.ndarray:
                 "GGA 应力需要 stress_state['grid_g_cart']（全网格 G，(npt, 3)）与 'grid_shape'："
                 "通量场 A = 2·vsigma·∇ρ 是谱梯度量，球内 g_cart 不能代替"
             )
-        gradient_field, flux_field = gga_flux_field(
-            rho_spin,
-            np.asarray(grid_g, dtype=np.float64),
-            tuple(int(value) for value in np.asarray(grid_shape).ravel()),
-        )
+        # GPU 能力面（wave-36/N3b）：通量场在 device 上算（device 谱梯度＋device libxc），返回
+        # **设备数组**（免 host FFT/libxc 与 H2D 上传）；threads/MPI（face=None）逐位不变。
+        if callable(device_flux := getattr(face, "gga_flux_field", None)):
+            gradient_field, flux_field = device_flux(rho_spin)
+        else:
+            gradient_field, flux_field = gga_flux_field(
+                rho_spin,
+                np.asarray(grid_g, dtype=np.float64),
+                tuple(int(value) for value in np.asarray(grid_shape).ravel()),
+            )
         if nspin == 1:  # 单通道：通量核收 (npt, 3)
-            flux = flux_field[:, 0]
-            gradient = gradient_field[:, 0]
+            flux, gradient = flux_field[:, 0], gradient_field[:, 0]
         else:  # (npt, 2, 3)：交叉通道通量
-            flux = flux_field
-            gradient = gradient_field
+            flux, gradient = flux_field, gradient_field
     if nspin == 1:
         rho_spin, vxc_spin = _two_channel_view(rho_spin, vxc_spin)
-    face = _stress_device_face(session)
     if face is not None:
         vxc_spin, rho_spin, flux, gradient = face.fill_spin_xc(
             vxc_spin, rho_spin, flux, gradient

@@ -9,11 +9,13 @@ env 前缀（``$ADM_DEPS_ROOT``，默认 ``~/data/micromamba/envs/adm-deps``；A
 
 契约（本地 ``xc.h`` / ``xc_funcs.h`` 7.2.1 核实）：
 
-* 句柄生命周期 ``xc_func_alloc()`` → ``xc_func_init(p, id, nspin)`` → ``xc_func_end(p)`` →
-  ``xc_func_free(p)``：``xc_func_alloc`` 由库自己堆分配 ``xc_func_type``（x86-64
-  ``sizeof`` = 416、usable 424，7.2.1 实测），故本桥**既不复制字段布局也不假设尺寸**
+* 句柄生命周期 ``xc_func_alloc()`` → ``xc_func_init_flags(p, id, nspin, XC_FLAGS_ON_HOST)`` →
+  ``xc_func_end(p)`` → ``xc_func_free(p)``：``xc_func_alloc`` 由库自己堆分配 ``xc_func_type``
+  （x86-64 ``sizeof`` = 416、usable 424，7.2.1 实测），故本桥**既不复制字段布局也不假设尺寸**
   （5.x 时代的 512 B over-allocate 已删；跨版本 ABI 变化不再波及桥）。**不复刻字段**：本模块
-  从不读 ``xc_func_type`` 的成员。
+  从不读 ``xc_func_type`` 的成员。**flags 显式 ON_HOST**（D10①；7.2.1 CUDA 构建的默认 flags
+  是 ON_DEVICE，无 flags 的 ``xc_func_init`` 会把 host 路径按设备模式初始化 ⇒ 喂宿主指针
+  即 abort）。device 求值在 :mod:`adm.scf.libxc_device`（显式 ON_DEVICE）。
 * ``xc_lda_exc_vxc(&f, np, rho, zk, vrho)``：``nspin = 1`` 时三个数组都是 ``np`` 长；
   ``nspin = 2``（共线极化，:func:`calc_exc_vxc_spin`）时 ``rho`` / ``vrho`` 是 ``2np``、
   ``zk`` 仍是 ``np``，且**按格点交错**（``rho[2i] = ρ_up(i)``、``rho[2i+1] = ρ_down(i)``，
@@ -44,12 +46,27 @@ env 前缀（``$ADM_DEPS_ROOT``，默认 ``~/data/micromamba/envs/adm-deps``；A
 库定位（零安装；按顺序取第一个可用）：
 
 1. 环境变量 ``ADM_LIBXC_PATH``（绝对路径，显式覆盖）；
-2. ``ctypes.util.find_library("xc")``（ldconfig 已注册的系统安装）；
-3. 依赖根 ``$ADM_DEPS_ROOT``（默认 ``~/data/micromamba/envs/adm-deps``，conda 扁平前缀；
+2. **GPU 轨进程**（本进程能导入 cupy）且发现 CUDA 构建（见下）⇒ 取该构建；
+3. ``ctypes.util.find_library("xc")``（ldconfig 已注册的系统安装）；
+4. 依赖根 ``$ADM_DEPS_ROOT``（默认 ``~/data/micromamba/envs/adm-deps``，conda 扁平前缀；
    旧 deb 伪根 ``<root>/usr`` 仍识别）下的 ``lib`` / ``lib64`` / ``lib/<tuple>``
    （``tools/setup_deps_env.sh`` 的前缀布局）。
 
-abk-py 环境的 ``LD_LIBRARY_PATH`` 不含依赖前缀，故第 1/3 条是常规路径：纯 dlopen 绝对路径，
+**为什么 GPU 轨进程连 host 路径也走 CUDA 构建**（ADR-0082 D8/D10④，N3b）：
+同 SONAME（``libxc.so.15``）的 cpu 与 cuda 两个变体**禁同进程加载**（device 求值段错误，
+GB-X1 实测）。7.2.1 的 CUDA 构建自带 host 路径，且与 cpu 构建**逐位相同**（GB-X1 T2.4；
+本仓源码构建实测 host/cuda 两构建的 PBE exc/vrho/vsigma 逐位相等），故 GPU 进程只载
+**一个** cuda 构建：host 求值走 ``xc_func_init_flags(..., XC_FLAGS_ON_HOST)``、device 求值走
+:mod:`adm.scf.libxc_device`（``XC_FLAGS_ON_DEVICE``）——**两边都显式给 flags**（D10①：CUDA
+构建的默认 flags 是 ``ON_DEVICE``，无 flags 的 ``xc_func_init`` 在 GPU 进程里会把 host 路径
+按设备模式初始化）。进程内首个加载的库路径登记在 :func:`register_loaded_library`，再次请求
+不同路径即报错（而不是让后续 device 求值段错误）。
+
+CUDA 构建定位（N3b，独立前缀、不进 adm-deps cpu 前缀）：环境变量
+``ADM_LIBXC_CUDA_PATH``（绝对路径）→ ``ADM_LIBXC_CUDA_ROOT`` 或默认
+``~/soft/libxc-cuda/<version>``（默认 7.2.1）下的 ``lib``/``lib64``/``lib/<tuple>``。
+
+abk-py 环境的 ``LD_LIBRARY_PATH`` 不含依赖前缀，故第 1/4 条是常规路径：纯 dlopen 绝对路径，
 不需要改共享 env、也不需要装任何包。``libxc.so.15`` 自身只依赖 libc/libm，故 dlopen 即成功。
 """
 
@@ -57,6 +74,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
+import importlib.util
 import os
 from functools import lru_cache
 from pathlib import Path
@@ -80,6 +98,17 @@ XC_POLARIZED = 2
 #: 本桥接受的 ``nspin``：1（非极化）与 2（共线极化）。非共线 nspin = 4 属 ADR-0008 预留。
 SUPPORTED_NSPIN = (XC_UNPOLARIZED, XC_POLARIZED)
 
+#: ``xc_func_init_flags`` 的显式后端标志（本地 ``xc.h`` 7.2.1：``XC_FLAGS_ON_DEVICE (1<<18)``、
+#: ``XC_FLAGS_ON_HOST (1<<19)``；GB-X1 核实）。**必须显式给**（ADR-0082 D10①）：``flags = 0``
+#: 库内 abort；更关键的是 **7.2.1 的 CUDA 构建把默认 flags 定为 ``ON_DEVICE``**
+#: （``func_info.c``：``#ifdef HAVE_CUDA static int default_flags = XC_FLAGS_ON_DEVICE``）⇒
+#: 无 flags 的 ``xc_func_init`` 在 GPU 进程里会把 host 路径按设备模式初始化，然后喂宿主指针
+#: 触发 ``libxc_memset_flags: cannot use pointer ... of type cudaMemoryTypeUnregistered`` abort。
+#: 故 host 桥一律 ``XC_FLAGS_ON_HOST``、device 桥（:mod:`adm.scf.libxc_device`）一律
+#: ``XC_FLAGS_ON_DEVICE``。
+XC_FLAGS_ON_HOST = 1 << 19
+XC_FLAGS_ON_DEVICE = 1 << 18
+
 #: 本桥钉死的 libxc 主版本（ADR-0082 D8：全仓 7.2.1；``_library()`` 对其它主版本显式报错）。
 #: 主版本 gate 守的是「同源对拍（Python 与 C++ 必须同一 7.2.1，ADR-0031 决策 1）」这条契约。
 SUPPORTED_MAJOR_VERSION = "7"
@@ -88,6 +117,12 @@ SUPPORTED_MAJOR_VERSION = "7"
 #: 搜索序先 soname 再 ``libxc.so``：setup 脚本升级时删净旧 soname，前缀里只该有一个主版本。
 LIBXC_SONAME = "libxc.so.15"
 LIBXC_SONAMES = (LIBXC_SONAME, "libxc.so")
+
+#: CUDA 构建（device 求值，N3b）的默认安装前缀：**独立**于 adm-deps cpu 前缀（同 SONAME 两个
+#: 变体禁同进程加载，见模块 docstring）。可用 ``ADM_LIBXC_CUDA_ROOT`` / ``ADM_LIBXC_CUDA_PATH``
+#: 覆盖。构建命令见任务卡 ``.qoder/docs/tasks/wave-36/N3b-device-gga.md`` 的验收节
+#: （同一 7.2.1 tarball，``ENABLE_CUDA=ON`` + ``CMAKE_CUDA_ARCHITECTURES=120`` + ``MAXORDER=1``）。
+LIBXC_CUDA_PREFIX = Path.home() / "soft" / "libxc-cuda" / "7.2.1"
 
 #: 交给 libxc 的 ``xc_func_set_dens_threshold``：**0.0 = 关闭 libxc 自己的密度掩码**。
 #: 为什么不设 1e-14：libxc 的 LDA_X 把该阈值作用在**自旋缩放后的**密度（ρ/2）上，实测
@@ -105,6 +140,9 @@ LIBXC_SIGMA_THRESHOLD = 0.0
 
 _DOUBLE_POINTER = ctypes.POINTER(ctypes.c_double)
 
+#: 本进程已 dlopen 的 libxc 规范路径（D10④ 单库守卫；``None`` = 尚未加载）。
+_loaded_library_path: str | None = None
+
 
 def _library_search_directories():
     """依赖根下可能放 ``libxc.so.15`` 的目录（conda 扁平前缀；旧伪根 ``<root>/usr`` 兼容）。"""
@@ -112,22 +150,96 @@ def _library_search_directories():
     if "ADM_DEPS_ROOT" in os.environ:
         root = Path(os.environ["ADM_DEPS_ROOT"])
     prefix = root / "usr" if (root / "usr").is_dir() else root
+    return _prefix_library_directories(prefix)
+
+
+def _prefix_library_directories(prefix):
+    """一个安装前缀下可能放 ``libxc.so.15`` 的目录（多架构 lib/<tuple> → lib → lib64）。"""
     directories = sorted(prefix.glob("lib/*-linux-gnu*"))  # 多架构：lib/x86_64-linux-gnu
     return [*directories, prefix / "lib", prefix / "lib64"]
 
 
+def device_library_path():
+    """CUDA 构建的库路径（``ADM_LIBXC_CUDA_PATH`` → 前缀 ``ADM_LIBXC_CUDA_ROOT``/默认）；找不到 None。
+
+    ``ADM_LIBXC_CUDA_PATH`` 是显式指定（给错路径即 :class:`OSError`，不静默回落）；前缀搜索
+    （``device_prefix_candidates``）找不到才返回 ``None``。
+    """
+    explicit = os.environ.get("ADM_LIBXC_CUDA_PATH")
+    if explicit:
+        if not Path(explicit).exists():
+            raise OSError(f"ADM_LIBXC_CUDA_PATH 指向的 libxc CUDA 构建不存在：{explicit}")
+        return explicit
+    for prefix in device_prefix_candidates():
+        for directory in _prefix_library_directories(prefix):
+            for soname in LIBXC_SONAMES:
+                candidate = directory / soname
+                if candidate.exists():
+                    return str(candidate)
+    return None
+
+
+def device_prefix_candidates():
+    """CUDA 构建的前缀搜索序（``ADM_LIBXC_CUDA_ROOT`` → 默认前缀）。"""
+    root = os.environ.get("ADM_LIBXC_CUDA_ROOT")
+    prefixes = [Path(root)] if root else []
+    prefixes.append(LIBXC_CUDA_PREFIX)
+    return prefixes
+
+
+def _gpu_process():
+    """本进程是否 GPU 轨进程（环境里有 cupy）——D10④ 单库判据：GPU 进程只载 cuda 构建。
+
+    用 ``find_spec`` 判可用性而不真导入：abk-py / threads / MPI / abk-mpi 等 host 环境没有
+    cupy（返回 False，走 adm-deps cpu），abk-gpu 有 cupy（返回 True，走 cuda 构建）；
+    ``find_spec`` 不触发 cupy 的 CUDA 运行时初始化。
+    """
+    return importlib.util.find_spec("cupy") is not None
+
+
+def register_loaded_library(path):
+    """登记本进程 dlopen 的 libxc 规范路径；**不同**路径再次登记即报错（ADR-0082 D10④）。
+
+    同 SONAME（``libxc.so.15``）的 cpu 与 cuda 构建同进程加载后，device 求值会段错误
+    （GB-X1 实测，不可捕获）。host 桥与 device 桥（:mod:`adm.scf.libxc_device`）共用本登记点，
+    把「双库」变成一条可读的 :class:`OSError`，而不是进程崩溃。
+    """
+    global _loaded_library_path
+    canonical = os.path.realpath(str(path))
+    if _loaded_library_path is None:
+        _loaded_library_path = canonical
+        return
+    if _loaded_library_path != canonical:
+        raise OSError(
+            "同 SONAME 的 libxc 双库禁同进程加载（ADR-0082 D10④）：已载 "
+            f"{_loaded_library_path}，又请求 {canonical}"
+        )
+
+
+def loaded_library_path():
+    """本进程已加载的 libxc 规范路径（``None`` = 尚未加载；测试/审计用）。"""
+    return _loaded_library_path
+
+
 def library_path():
-    """按 ``ADM_LIBXC_PATH`` → ``find_library`` → 依赖前缀的顺序定位 C libxc。
+    """按 ``ADM_LIBXC_PATH`` → GPU 轨 cuda 构建 → ``find_library`` → 依赖前缀定位 C libxc。
+
+    GPU 轨进程（cupy 可导入）优先取 CUDA 构建（见模块 docstring：D10④ 单库；该构建的 host
+    路径与 cpu 构建逐位相同）；非 GPU 进程（abk-py / threads / MPI / C++ 侧）仍用 adm-deps cpu。
 
     Returns
         dlopen 可用的库名或绝对路径。
 
     Raises
-        OSError: 三处都找不到（信息里列出搜过的目录，便于用户设 ``ADM_LIBXC_PATH``）。
+        OSError: 各处都找不到（信息里列出搜过的目录，便于用户设 ``ADM_LIBXC_PATH``）。
     """
     explicit = os.environ.get("ADM_LIBXC_PATH")
     if explicit:
         return explicit
+    if _gpu_process():
+        device = device_library_path()
+        if device:
+            return device
     discovered = ctypes.util.find_library("xc")
     if discovered:
         return discovered
@@ -148,8 +260,15 @@ def _bind_prototypes(library):
     library.xc_func_alloc.restype = ctypes.c_void_p
     library.xc_func_free.argtypes = [ctypes.c_void_p]
     library.xc_func_free.restype = None
-    library.xc_func_init.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
-    library.xc_func_init.restype = ctypes.c_int
+    # D10①：一律用带 flags 的初始化（host 桥显式 ON_HOST）。无 flags 的 xc_func_init 在 CUDA
+    # 构建里默认 ON_DEVICE（见 XC_FLAGS_ON_HOST 注释），故不绑定、不调用它。
+    library.xc_func_init_flags.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+    ]
+    library.xc_func_init_flags.restype = ctypes.c_int
     library.xc_func_end.argtypes = [ctypes.c_void_p]
     library.xc_func_end.restype = None
     library.xc_func_set_dens_threshold.argtypes = [ctypes.c_void_p, ctypes.c_double]
@@ -181,8 +300,13 @@ def _bind_prototypes(library):
 
 @lru_cache(maxsize=1)
 def _library():
-    """加载并缓存 C libxc 句柄（首次调用才 dlopen；``lru_cache`` 兼作一次性初始化）。"""
-    library = ctypes.CDLL(library_path())
+    """加载并缓存 C libxc 句柄（首次调用才 dlopen；``lru_cache`` 兼作一次性初始化）。
+
+    先过 :func:`register_loaded_library`（D10④ 单库守：与 device 桥已载的库不同路径即报错）。
+    """
+    path = library_path()
+    register_loaded_library(path)
+    library = ctypes.CDLL(path)
     _bind_prototypes(library)
     library_version = library.xc_version_string().decode()
     if library_version.split(".", 1)[0] != SUPPORTED_MAJOR_VERSION:
@@ -199,18 +323,23 @@ def version():
 
 
 def _alloc_functional(library, functional, nspin):
-    """``xc_func_alloc`` 堆分配句柄 + ``xc_func_init``：返回已 init 的 ``xc_func_type *``。
+    """``xc_func_alloc`` 堆分配句柄 + ``xc_func_init_flags(..., XC_FLAGS_ON_HOST)``。
 
-    调用方负责在 ``finally`` 里 :func:`_close_functional`（``xc_func_end`` → ``xc_func_free``）。
-    init 失败时在此就地 free 并抛 :class:`RuntimeError`——句柄不泄漏给调用方。
+    返回已 init 的 ``xc_func_type *``；调用方负责在 ``finally`` 里 :func:`_close_functional`
+    （``xc_func_end`` → ``xc_func_free``）。init 失败时在此就地 free 并抛
+    :class:`RuntimeError`——句柄不泄漏给调用方。**flags 显式 ON_HOST**（D10①，见
+    :data:`XC_FLAGS_ON_HOST` 注释：CUDA 构建的默认 flags 是 ON_DEVICE）。
     """
     handle = library.xc_func_alloc()
     if not handle:
         raise MemoryError("xc_func_alloc 返回空指针（堆分配失败）")
-    status = library.xc_func_init(handle, functional, nspin)
+    status = library.xc_func_init_flags(handle, functional, nspin, XC_FLAGS_ON_HOST)
     if status != 0:
         library.xc_func_free(handle)
-        raise RuntimeError(f"xc_func_init(id={functional}, nspin={nspin}) 失败（libxc 状态 {status}）")
+        raise RuntimeError(
+            f"xc_func_init_flags(id={functional}, nspin={nspin}, ON_HOST) 失败"
+            f"（libxc 状态 {status}）"
+        )
     return handle
 
 

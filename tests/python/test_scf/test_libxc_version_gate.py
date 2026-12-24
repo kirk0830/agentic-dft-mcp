@@ -25,6 +25,8 @@ def _install_fake(monkeypatch: pytest.MonkeyPatch, version: bytes) -> _FakeLibra
     monkeypatch.setattr(libxc, "library_path", lambda: "libxc-fake.so")
     monkeypatch.setattr(libxc.ctypes, "CDLL", lambda _path: fake)
     monkeypatch.setattr(libxc, "_bind_prototypes", lambda _library: None)
+    # 同进程单库登记（D10④，N3b）：先清掉本进程已登记的库路径，假库才不会被判「双库」。
+    monkeypatch.setattr(libxc, "_loaded_library_path", None)
     libxc._library.cache_clear()
     return fake
 

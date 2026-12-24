@@ -1,8 +1,10 @@
-"""GB-T1：GPU 轨 pbe×nspin1×单物种盒力数值门（A6；钉现状 host-fallback 势＋device 力核）。
+"""GB-T1：GPU 轨 pbe×nspin1×单物种盒力数值门（A6；**wave-36/N3b 起 PBE 势走 device 支**）。
 
-构型：单 Si（``Si_ONCV_PBE-1.0.upf``，PBE、无 NLCC）14 Bohr 正交胞、Γ-only。**本门钉的是
-现状诚实覆盖**：PBE 势装配走 host-fallback（``_staging.py`` 判据仅 ``lda_pz`` 走 device），
-力核与盒求积仍走 device 链；**非 GGA device 化**（N3 另卡＋先 ADR，禁本卡越界）。
+构型：单 Si（``Si_ONCV_PBE-1.0.upf``，PBE、无 NLCC）14 Bohr 正交胞、Γ-only。**势装配自
+wave-36/N3b 起走 device 支**（``_staging.py`` 判据收 ``pbe``；device 谱梯度/散度＋device
+libxc，见 ``tests/python/test_gpu_session/test_gpu_device_pbe.py``）；力核与盒求积同旧走
+device 链。本门数值为 device 势＋device 力核下的实测（口径不变，数值随 FFT/泛函浮点路径
+在 1e-12 档内重实测，见验收节）。
 
 覆盖硬门（镜像 A2 模式，xc=pbe）：
 
@@ -54,7 +56,7 @@ def _config() -> dict:
 
 @pytest.fixture(scope="module")
 def pbe_state() -> dict:
-    """PBE 单 Si 收敛态（host-fallback 势场＋device 力核；单次 SCF 共用）。"""
+    """PBE 单 Si 收敛态（device 势场＋device 力核；单次 SCF 共用）。"""
     config = _config()
     prepared = prepare_input(config)
     facts = species_facts(prepared)
@@ -81,7 +83,7 @@ def pbe_state() -> dict:
 def test_gpu_pbe_box_force_floor(pbe_state: dict) -> None:
     """A6：PBE box vs canonical 力 s 地板实测断言。"""
     session = pbe_state["session"]
-    assert dict(session._vxc_state["meta"])["xc"] == "pbe"  # 钉现状：势 host-fallback 记录
+    assert dict(session._vxc_state["meta"])["xc"] == "pbe"  # 钉 meta：pbe（N3b 起走 device 支）
     rc = np.array([RC], dtype=np.float64)
     _canonical, errors = box_floor_errors(
         session,

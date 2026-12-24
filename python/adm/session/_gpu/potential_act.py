@@ -8,9 +8,14 @@
   逐式镜像 :func:`adm.scf.potential.calc_vhartree`；
 - ``V_loc(G) = Σ_κ Ṽ_κ(G)·S_κ(G)`` 直取 device ``vloc_form_factor`` 槽＋结构因子复用 G6a
   :func:`_gpu.box_vloc_act.calc_structure_factor_device`（逐式镜像 ``_staging._vloc_from_tables``）；
-- XC：``nspin=1`` 复用 :func:`adm.scf.potential_gpu.calc_lda_pz`（G5 vxc device 路径）；
-  ``nspin=2`` 用自旋分辨 XC 势核 :func:`adm.scf.potential_gpu.calc_lda_pz_spin`（wave-26/N1，
-  镜像 CPU :func:`adm.scf.potential.calc_exc_vxc_lda_spin`）；两者后接 ``_record_vxc_meta``。
+- XC（``xc="lda_pz"``）：``nspin=1`` 复用 :func:`adm.scf.potential_gpu.calc_lda_pz`（G5 vxc device
+  路径）；``nspin=2`` 用自旋分辨 XC 势核 :func:`adm.scf.potential_gpu.calc_lda_pz_spin`
+  （wave-26/N1，镜像 CPU :func:`adm.scf.potential.calc_exc_vxc_lda_spin`）；
+- XC（``xc="pbe"``，wave-36/N3b 路线 C）：device 谱梯度/σ/通量/散度
+  （:mod:`adm.scf.planewave_gpu`）＋ libxc **device 求值**（:mod:`adm.scf.libxc_device`）＋
+  掩码/ζ=0 对称化（:mod:`adm.scf.potential_gga_gpu`）——逐式镜像 CPU
+  :func:`adm.scf.potential.calc_exc_vxc_gga_spin_libxc`，公式权威仍是 libxc（禁闭式复刻）；
+  两者后接 ``_record_vxc_meta``。
 
 **自旋（``nspin=2``，wave-26/N1）**：通道末轴密度 ``(npt, 2)``；**Hartree/局域两项只用总密度**
 （ADR-0008：两通道 H 只差 ``v_xc^σ``——``push_rho_complex``/``rho_g`` 二者本就是总密度），
@@ -27,9 +32,15 @@ caller-owned（与 CPU host 路同口径）。
 ``record_vloc_g_write``）用设备场小标量摘要（非整场快照）进入既有通知函数：同内容重入不 bump、
 内容变才 bump。
 
-**阶段 A 物理面**：``nspin ∈ {1, 2}`` + ``xc="lda_pz"``，``nspin=1`` 为 ``(npt,)`` 价密度、
-``nspin=2`` 为 ``(npt, 2)``（判据在 :func:`adm.session._staging.calc_vh_vloc_vxc`）；其余组合
-（GGA / ``(npt, 1)`` 2-D 密度）走既有 host 路径，数值零改。
+**物理面**（判据在 :func:`adm.session._staging.calc_vh_vloc_vxc`）：``nspin ∈ {1, 2}`` ×
+``xc ∈ {"lda_pz", "pbe"}``，``nspin=1`` 为 ``(npt,)`` 价密度、``nspin=2`` 为 ``(npt, 2)``；
+其余组合（``(npt, 1)`` 2-D 密度等）走既有 host 路径，数值零改。
+
+**GGA（``pbe``）搬运口径**：谱梯度/σ/通量/散度与 libxc 求值全在设备（A = flux 场不进 host），
+全网格 G 取驻留 ``g_cart`` 槽（setup 一次下推）、FFT 形状取 ``layout.grid_shape``；逐代搬运与
+LDA 支同形（只剩 ``push_rho_complex`` 既定例外 ＋ caller 入参/芯场的显式下推 ＋ 返回值 D2H），
+即 :mod:`adm.scf.potential_gga_gpu` 的**零泛函场往返**。显存瞬态 O(npt·nspin·3)（梯度/通量），
+无 ``ng×ng`` 稠密表（ADR-0082 D5）。
 """
 
 from __future__ import annotations
@@ -38,7 +49,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from adm.scf import potential_gpu
+from adm.scf import potential_gga_gpu, potential_gpu
 
 from .._potential_group import note_potential_write
 from .._stress import _record_vxc_meta
@@ -108,6 +119,28 @@ def _xc_device(
     :func:`adm.scf.potential_gpu.calc_lda_pz_spin`，
     XC 输入是 caller 入参 ``(npt, 2)`` 价密度的一次性下推（``rho_complex`` 槽只有总密度）。
     """
+    core, rho_total, xc_input = _xc_inputs(cupy, workspace, density, rho_core_grid, nspin)
+    if int(nspin) == 2:
+        exc_grid, vxc_grid = potential_gpu.calc_lda_pz_spin(xc_input)
+        return rho_total, exc_grid, vxc_grid
+    exc_grid, vxc_grid = potential_gpu.calc_lda_pz(xc_input)
+    return rho_total, exc_grid, vxc_grid
+
+
+def _xc_inputs(
+    cupy: object,
+    workspace: object,
+    density: NDArray[np.float64],
+    rho_core_grid: NDArray[np.float64] | None,
+    nspin: int,
+) -> tuple[NDArray[np.float64], NDArray[np.float64], object]:
+    """XC 输入组装（两条 XC 支共用）：``(ρ_core, ρ_total host, ρ_xc device)``。
+
+    NLCC 分通道口径沿 ``driver._potential._calc_xc_grids``（芯只进 XC、按 ``/nspin`` 均分）；
+    ``nspin=1`` 取 ``rho_complex`` 槽实部免再上传（仅芯密度一次性下推），``nspin=2`` 下推
+    caller 入参 ``(npt, 2)`` 价密度（``rho_complex`` 槽只有总密度）。所有上传都是**显式**
+    caller 入参/芯场（ADR-0056：非冗余快照）。
+    """
     core = (
         np.zeros(int(density.shape[0]), dtype=np.float64)
         if rho_core_grid is None
@@ -119,8 +152,7 @@ def _xc_device(
                 f"rho_core_grid 形状 {core.shape} 与自旋价密度 {density.shape} 不符（须为 (npt,) C-order 全网格）"
             )
         rho_total = density + (core / int(nspin))[:, np.newaxis]
-        exc_grid, vxc_grid = potential_gpu.calc_lda_pz_spin(cupy.asarray(rho_total))
-        return rho_total, exc_grid, vxc_grid
+        return core, rho_total, cupy.asarray(rho_total)
     if core.shape != density.shape:
         raise ValueError(
             f"rho_core_grid 形状 {core.shape} 与价密度 {density.shape} 不符（须同为 (npt,) C-order 全网格）"
@@ -130,7 +162,33 @@ def _xc_device(
     xc_input = cupy.ascontiguousarray(workspace.array("rho_complex").real)
     if rho_core_grid is not None:
         xc_input = xc_input + cupy.asarray(core)
-    exc_grid, vxc_grid = potential_gpu.calc_lda_pz(xc_input)
+    return core, rho_total, xc_input
+
+
+def _xc_gga_device(
+    cupy: object,
+    workspace: object,
+    density: NDArray[np.float64],
+    rho_core_grid: NDArray[np.float64] | None,
+    nspin: int,
+) -> tuple[NDArray[np.float64], object, object]:
+    """PBE（GGA）``(ε_xc, v_xc)`` device（wave-36/N3b，路线 C：device libxc ＋ device 谱梯度/散度）。
+
+    XC 输入 ``ρ_val + ρ_core/nspin`` 走 :func:`_xc_inputs`（与 LDA 支同一口径）；全程在设备上：
+    谱梯度/σ/通量/谱散度（:mod:`adm.scf.planewave_gpu`）＋ libxc device 求值
+    （:mod:`adm.scf.libxc_device`）＋掩码/ζ=0 对称化（:mod:`adm.scf.potential_gga_gpu`）
+    ——逐式镜像 host :func:`adm.scf.potential.calc_exc_vxc_gga_spin_libxc`，**无闭式复刻**。
+    全网格 G 取驻留 ``g_cart`` 槽（setup 一次下推），FFT 形状取 ``workspace.layout.grid_shape``。
+    返回与 :func:`_xc_device` 同形（``nspin=1`` 的 ``v_xc`` 为 ``(npt,)``，``nspin=2`` 为 ``(npt, 2)``）。
+    """
+    _core, rho_total, xc_input = _xc_inputs(cupy, workspace, density, rho_core_grid, nspin)
+    grid_shape = tuple(int(axis) for axis in workspace.layout.grid_shape)
+    channels = cupy.ascontiguousarray(xc_input)[:, np.newaxis] if int(nspin) == 1 else xc_input
+    exc_grid, vxc_grid = potential_gga_gpu.calc_exc_vxc_gga_spin(
+        channels, workspace.array("g_cart"), grid_shape
+    )
+    if int(nspin) == 1:
+        return rho_total, exc_grid, vxc_grid[:, 0]
     return rho_total, exc_grid, vxc_grid
 
 
@@ -170,7 +228,7 @@ def calc_vh_vloc_vxc_device(
     spin_index: int | None,
     xc: str,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
-    """GPU 轨 ``calc_vh_vloc_vxc`` device 支（``lda_pz`` + ``nspin ∈ {1, 2}``；返回 CPU 同形 caller-owned 三元组）。
+    """GPU 轨 ``calc_vh_vloc_vxc`` device 支（``xc ∈ {"lda_pz", "pbe"}`` × ``nspin ∈ {1, 2}``；返回 CPU 同形 caller-owned 三元组）。
 
     ``density`` 是 ``(npt,)``（``nspin=1``）或 ``(npt, 2)``（共线自旋，通道末轴）价密度。
     Hartree/局域两项只消费**总密度**的 ``rho_g`` 设备槽（ADR-0008：两通道 H 只差 ``v_xc^σ``）；
@@ -186,7 +244,12 @@ def calc_vh_vloc_vxc_device(
     nspin = 1 if density.ndim == 1 else int(density.shape[-1])
     vh = _vh_device(cupy, workspace.array("rho_g"), g_cart)
     vloc = _vloc_device(cupy, workspace, species_bag, species_index, positions, g_cart)
-    rho_total, exc_grid, vxc_grid = _xc_device(cupy, workspace, density, rho_core_grid, nspin)
+    if str(xc) == "pbe":
+        rho_total, exc_grid, vxc_grid = _xc_gga_device(
+            cupy, workspace, density, rho_core_grid, nspin
+        )
+    else:
+        rho_total, exc_grid, vxc_grid = _xc_device(cupy, workspace, density, rho_core_grid, nspin)
     channel = vxc_grid if nspin == 1 else vxc_grid[:, int(spin_index or 0)]
     workspace.array("vh_g")[...] = vh
     workspace.array("vloc_g")[...] = vloc
