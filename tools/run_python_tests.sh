@@ -25,7 +25,7 @@
 #   gate       可靠全量：纯测试并行（含 slow）+ bitwise 串行 + subprocess 目录串行
 #   bitwise    只跑逐位 golden（串行、不钉线程数）
 #   threading  _core 线程轨（test_bindings_* / test_session / test_mcp，`-m "not slow and not bitwise"`）
-#   libxc      libxc 数值面（test_scf/ + test_stress_spin_gga.py，`-m "not slow and not bitwise"`）
+#   libxc      libxc 数值面（test_scf/ + test_stress_spin_gga/，`-m "not slow and not bitwise"`）
 #   mpi        Stage M MPI 会话轨（test_mpi_session/，`-m "not slow"`；串行 spawn server/mpirun）
 #
 # 环境变量（都有可用默认）：
@@ -329,7 +329,7 @@ case "$mode" in
         ;;
     libxc)
         pytest_run tests/python/test_scf \
-            tests/python/test_stress_spin_gga.py \
+            tests/python/test_stress_spin_gga \
             -m "not slow and not bitwise" "$@"
         ;;
     mpi)
