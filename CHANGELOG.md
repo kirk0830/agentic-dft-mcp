@@ -3,6 +3,46 @@
 格式：`## [版本] - YYYY-MM-DD`；只记**对外可见**的变化（产品入口 / tool 面 / 物理能力 / 环境前置）。
 内部重构与卡级细节在 `.qoder/docs/tasks/` 与 `.qoder/docs/adr/`（本地私有，ADR-0044），不在此重复。
 
+## [未发布] - 2026-12-24
+
+### 变更（环境前置 · 数值面）
+
+- **libxc 5.2.3 → 7.2.1 全仓升级（ADR-0082 D8 用户裁决）**：C++ 依赖 env `adm-deps` 的源码构建
+  改为 libxc **7.2.1** 纯 C / CPU/AOT host 构建（`ENABLE_CUDA=OFF`；SONAME `libxc.so.9` →
+  `libxc.so.15`，`.pc` Version=7.2.1）；tarball 无国内镜像，经用户一次性授权从 gitlab 国际源取
+  并 SHA256 钉死（`tools/deps-lock.json`）。setup 脚本/CI/构建下界同步；Python ctypes 桥改为
+  `xc_func_alloc`/`xc_func_free` 堆分配（消 struct 布局耦合）＋版本守卫接受 7.x＋soname 搜索序
+  `libxc.so.15`。C++ 侧仅补 `#include <xc_funcs.h>`（7.x 的 `xc.h` 不再顺带包含泛函 id 宏）。
+  - **数值影响（对外可见）**：以 7.2.1 重生成全部 libxc golden（nspin1 X/PZ 漂 ≤1.3e-15）并重基线
+    受影响数值门。已量化的跨版本漂移（GB-X1/GB-X2）：`GGA_C_PBE` 良态逐点 ≤1.1e-11、真空尾
+    rel=1.0（相关泛函低密度截断 7.2.1 从 ρ≈1e-15 起、5.2.3 从 ρ≈1e-12 起）；`nspin2` 的
+    `LDA_C_PZ` **ζ=±1 空通道** ~1e-7（唯一显著的 LDA 项）；`LDA_C_PW` 低密度尾（ρ≲3e-11）
+    相对 ≤8.3e-9。`lda_pz`×nspin1 闭式主路径不经 libxc ⇒ 逐位基线不变。
+  - 不涉及产品 tool 面/wire 契约变化；**同一 `libxc.so.15` 同进程只能有一份**（cuda 与 cpu 变体
+    同 SONAME，GB-X1 §1.4④）——cuda 变体留待后续卡，且不与本 cpu 变体同进程加载。
+
+### 修正（验证契约 · 收敛判据）
+
+- **应力 FD 验证的 nspin2×pbe 收敛口径（ADR-0082 D13）**：`validate_stress_fd` 的默认
+  `tol_drho` 由 1e-11 放宽到 **1e-8**，**仅**当构型是 `nspin=2` 且 `xc="pbe"`（libxc 7.2.1 的
+  `GGA_C_PBE` 在 ζ=0 给上下通道差 ≤1 ulp ⇒ `use_symmetry=False` 的磁化通道残差地板 ~2.5e-9，
+  1e-11 不可达，FD 腿会被收敛门误标 `leg_not_converged`）；其他组合保持 1e-11、`tol_energy`
+  不变、调用方显式 `scf_kwargs` 仍逐键覆盖默认。地板常量
+  `adm.validation.NSPIN2_PBE_TOL_DRHO_FLOOR` 显式钉死。
+- **SCF 发散 watchdog 修误判**：发散早停的 ratio 判据不再把**零起点通道**（首步残差 ≤
+  `tol_drho`，典型为 ζ=0 的磁化通道 m≡0 起步）算进去——它的「相对首步放大 N 倍」无物理含义，
+  会误杀正在放松收敛的自旋+GGA 轨迹。真发散通道（起点是非自洽密度残差 O(1e-2)）仍被捉。
+  内部实现改动（`adm.scf.driver` 的收敛诊断），不改 tool/wire 契约。
+- **ζ=0 闭壳层 XC 势自旋对称化（ADR-0082 D14）**：自旋 XC 势核（LDA / GGA PBE）在**严格闭壳层**
+  （`nspin=2` 且 `ρ_up == ρ_down` 逐位）时把两自旋通道的 `v_xc` 取平均（GGA 的 `vsigma_uu/dd`
+  同步，保证通量场与势同源）。**物理正当性**：闭壳层本应自旋对称，libxc 7.2.1 的 `GGA_C_PBE`
+  逐通道求值在 ζ=0 给 `vrho_up/vrho_down` ≤1 ulp 的差（5.2.3 逐位相等）是数值伪影非物理，
+  对称化是**恢复物理不变量**，不是改物理凑一致。仅严格 ζ=0 生效（判据逐位相等、零容差）：
+  真磁体系（ζ≠0）与 `nspin=1` 逐位不变，逐位基线（lda_pz×nspin1 闭式）不受影响。效果：闭壳层
+  自旋 GGA 的虚假通道磁化（1 ulp 势差经 Davidson 近简并本征分解放大成 1e-3）与 SCF 极限环消除
+  （Si₂ 金刚石 nspin2×PBE 斜应变 FD 闭环收敛 53 代、m≡0；此前 400 代不收敛）。内部数值核改动，
+  不改 tool/wire 契约。
+
 ## [0.1.1] - 2026-12-13
 
 ### 新增

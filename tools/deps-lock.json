@@ -1,6 +1,6 @@
 {
   "schema": "adm-deps-lock/2",
-  "comment": "adm C++ 依赖获取契约（ADR-0051 D1/D2/D7 + A1）：hybrid = conda-forge（TUNA）预编译 + libxc 5.2.3 源码纯 C + LAPACK 由 OpenBLAS 提供。本文件的 pins 表是 configure 期版本断言（ADR-0049 D3）的唯一 pin 来源；conda 闭包的精确版本+build+sha256 在 tools/conda-lock.yml（conda-lock 生成，认锁不认候选）。改版本必须同时改两份并经评审。",
+  "comment": "adm C++ 依赖获取契约（ADR-0051 D1/D2/D7 + A1）：hybrid = conda-forge（TUNA）预编译 + libxc 7.2.1 源码纯 C（CPU/AOT host，ADR-0082 D8）+ LAPACK 由 OpenBLAS 提供。本文件的 pins 表是 configure 期版本断言（ADR-0049 D3）的唯一 pin 来源；conda 闭包的精确版本+build+sha256 在 tools/conda-lock.yml（conda-lock 生成，认锁不认候选）。改版本必须同时改两份并经评审。",
   "installer": "tools/setup_deps_env.sh",
   "conda": {
     "env_name": "adm-deps",
@@ -15,29 +15,30 @@
     "pin": "必须钉精确版本 + configure 断言（libxc 三重耦合：xc_func_type 尺寸、泛函值 1e-15 族、Python↔C++ 同源；msgpack 头文件版本错则静默错行为）。",
     "abi": "soname/ABI 级记录：版本可放宽但漂移须可见（FFTW plan/舍入 + OpenBLAS 归约序 + OpenMPI 归约序进逐位 golden 族）。",
     "record": "仅记录（Eigen3 测试 oracle / GTest 框架）。",
-    "source": "源码构建依赖（libxc）：版本+SHA256+tarball 国内源，纯 C 构建进 deps env 前缀。"
+    "source": "源码构建依赖（libxc）：版本+SHA256+tarball 源，纯 C 构建进 deps env 前缀。"
   },
   "pins": {
     "libxc": {
       "tier": "pin",
       "package": "libxc（源码构建，非 conda 包）",
-      "version": "5.2.3",
-      "abi_version": "9.2.3",
-      "soname": "libxc.so.9",
-      "version_assert": "5.2.",
+      "version": "7.2.1",
+      "abi_version": "15.2.1",
+      "soname": "libxc.so.15",
+      "version_assert": "7.2.",
       "source": {
-        "why": "ADR-0051 A1.1：conda-forge 的 libxc 5.2.3 只有 python 绑定构建（纯 C 包 libxc-c 起点 6.1.0）⇒ 源码构建纯 C 5.2.3，不取 python baggage、不跳 6.x（xc_func_type 尺寸 ABI 踩踏）。",
-        "filename": "libxc_5.2.3.orig.tar.gz",
-        "url": "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/pool/universe/libx/libxc/libxc_5.2.3.orig.tar.gz",
-        "sha256": "38b60ed552b46367175b370e1ad5409fcf45c49b71ed13706a65b485f06a5417",
-        "size": 46449300,
-        "build": "cmake -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF -DENABLE_FORTRAN=OFF -DENABLE_PYTHON=OFF -DENABLE_XHOST=OFF -DCMAKE_BUILD_TYPE=Release（纯 C；XHOST=OFF 与发行版构建的通用指令集一致，避免 -march=native 引入逐位漂移）",
-        "installs": "lib/libxc.so(.9) + include/xc*.h + lib/pkgconfig/libxc.pc（Version=5.2.3）"
+        "why": "ADR-0082 D8（用户 2026-12-24 裁决）：全仓 libxc 5.2.3→7.2.1——device libxc 路线 C 要求 device/host 同版本（GB-X1 实测跨版本 C_PBE 漂移会污染 ≤1e-12 跨轨门归因），且 7.1.0+ 才「working GPU」。依赖路径＝源码构建（用户否决 conda 预构建）；7.x 源码 tarball 无国内镜像（GB-A2/GB-P1 证）⇒ 用户一次性授权 gitlab 国际源（本条目 URL 即该授权面）。同一源码做 cpu（ENABLE_CUDA=OFF，进 adm-deps 给 host/C++）＋cuda（N3b 另做）两次构建。",
+        "filename": "libxc-7.2.1.tar.gz",
+        "url": "https://gitlab.com/libxc/libxc/-/archive/7.2.1/libxc-7.2.1.tar.gz",
+        "sha256": "f863ac11bdaa71146266129cd6e133b92b4a675ccba57661dd7f66073997b402",
+        "size": 83168604,
+        "build": "cmake -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF -DBUILD_EXAMPLES=OFF -DENABLE_CUDA=OFF -DENABLE_FORTRAN=OFF -DENABLE_PYTHON=OFF -DCMAKE_BUILD_TYPE=Release（纯 C、CPU/AOT host；7.x 已移除 ENABLE_XHOST，cmake 最低 3.21 故无需策略下限补丁；上游 -ffp-contract=off 保逐位可复现）",
+        "installs": "lib/libxc.so.15 + include/xc*.h + lib/pkgconfig/libxc.pc（Version=7.2.1；SONAME 由 configure.ac XC_CURRENT=17/XC_AGE=2 定）"
       },
       "consumers": [
-        "python/adm/scf/libxc.py（FUNC_STORAGE_BYTES=512 对 5.2.3 的 408 过配；版本漂移=内存踩踏）",
-        "tests/python/test_scf/test_potential_libxc.py（version().startswith(\"5.2.\")）",
-        "cmake/Findlibxc.cmake（configure 期 .pc Version 断言）"
+        "python/adm/scf/libxc.py（版本守卫 7.x；xc_func_alloc/xc_func_free 堆分配消 struct 布局耦合；soname 搜索序 libxc.so.15）",
+        "tests/python/test_scf/test_potential_libxc.py（version().startswith(\"7.2.\")）",
+        "cmake/Findlibxc.cmake（configure 期 .pc Version 断言）",
+        "tests/data/*（6 个生成器以同一 7.2.1 前缀重生成的 26 个 golden）"
       ]
     },
     "msgpack_cxx": {

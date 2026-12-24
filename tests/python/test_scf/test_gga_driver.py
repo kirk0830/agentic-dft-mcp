@@ -21,7 +21,8 @@
   若 GGA 势漏散度项，这条 O(1 Ha) 破缺）。
 - **ζ=0 端到端退化硬门**：``xc="pbe", nspin=2``（零初始磁矩）== ``xc="pbe", nspin=1``。
   两条 GGA 路径（``calc_exc_vxc_gga_spin_libxc`` / ``calc_exc_vxc_gga_libxc``）的差别只在
-  libxc 极化/非极化求值路径（kernel 级实测 4.4e-16）+ Davidson 逐带收敛判据的放大。
+  libxc 极化/非极化求值路径（kernel 级实测 4.4e-16；libxc 7.2.1 复测 exc/vrho ≤2.8e-17）
+  + Davidson 逐带收敛判据的放大。
   实测（``tol_drho=tol_energy=1e-10``，见 ``_SCF_TOL``）：DENSE/3 Ha 为机器精度
   （|ΔE| = 1.8e-15、Δρ = 3.1e-16），MATRIX_FREE/8 Ha 为 |ΔE| = 4.6e-11、Δρ = 2.5e-10、
   |Δε| = 7.6e-12。容差取 ``1e-8``/``1e-7``（留 ≥200 倍余量，仍比任何错通道/漏 Σ_σ 的
@@ -68,7 +69,7 @@ try:
 except OSError:  # 依赖前缀缺失：GGA 端到端用例跳过，纯解析/门校验用例仍跑
     _HAS_LIBXC = False
 
-needs_libxc = pytest.mark.skipif(not _HAS_LIBXC, reason="找不到 C libxc（libxc.so.9）")
+needs_libxc = pytest.mark.skipif(not _HAS_LIBXC, reason="找不到 C libxc（libxc.so.15）")
 
 #: PBE 赝势（core_correction=F 无 NLCC）：与 ``xc="pbe"`` 物理匹配（docs/design/pp-data.md）。
 PBE_PP_PATH = DATA_DIR / "Si_ONCV_PBE-1.0.upf"
@@ -82,6 +83,18 @@ _SCF_TOL = 1e-10
 TOL_ZETA0_ENERGY = 1e-8
 TOL_ZETA0_DENSITY = 1e-7
 TOL_ZETA0_SPECTRUM = 1e-8
+#: **通道对称地板**（绝对，Hartree；libxc 7.2.1 升级 N3a 实测登记，D9 地板先例同形）：
+#: ζ=0（ρ_up ≡ ρ_down）时 libxc 7.2.1 的 ``GGA_C_PBE`` 给 vrho_up/vrho_down 差 ≤1 ulp
+#: （实测 1.1e-16；交换 ``GGA_X_PBE`` 仍**严格逐位**对称、σ 势亦逐位对称）。5.2.3 两通道
+#: 逐位相等，7.1.0 起逐自旋通道求值 ⇒ 相关项端点留末位差。地板取 1e-15（实测 9× 余量），
+#: 仍比任何错通道/错掩码的 O(1e-2..1e0) 小 13 个数量级。
+#: 〔N3a3 注（ADR-0082 D14）：ζ=0 精确对称化之后，核返回的两通道势已逐位相等（差 0 ≤ 地板）；
+#: 本地板按 N3a 批准**保留**不变（未回退/未收紧）。〕
+ZETA0_CHANNEL_POTENTIAL_FLOOR = 1e-15
+#: 同一 1 ulp 势差经 Davidson 放大到**谱**的幅度地板（绝对，Hartree）：实测 DENSE 2.7e-15 /
+#: MATRIX_FREE 1.8e-15（N3a 7.2.1 实测；5.2.3 两通道谱逐位相同）。地板取 1e-13（~37×）。
+#: 〔N3a3 注：ζ=0 势对称化后两通道哈密顿量逐位相同 ⇒ 谱差同步缩到 0；地板按批准保留。〕
+ZETA0_CHANNEL_SPECTRUM_FLOOR = 1e-13
 #: GGA 力经 07 的容差（eV/Å）：理想金刚石位置残力实测 ~1e-12（ζ=0 与播种解一致到 4e-12）。
 TOL_FORCE_EV_PER_ANGSTROM = 1e-4
 #: XC 能量 vs 同核重算的相对项（house norm ``abs + XC_RTOL·|reference|``，卡 B ``assert_close``
@@ -203,15 +216,22 @@ def test_zeta0_gga_spin_degenerates_to_nspin1(eigensolver, cutoff):
     assert np.array_equal(spin["rho_spin"][..., 0], spin["rho_spin"][..., 1])
     assert np.array_equal(spin["rho_spin"].sum(axis=-1), spin["rho_grid"])
     assert spin["total_moment"] == 0.0
-    # ζ=0 的上下势也逐位相同（GGA 核在 ρ_up ≡ ρ_down 上逐位对称，BL-spin-02）。
+    # ζ=0 的上下势对称（GGA 核在 ρ_up ≡ ρ_down 上对称，BL-spin-02）：libxc 7.2.1 的交换项仍
+    # 逐位对称，相关项留 ≤1 ulp 末位差 ⇒ 判据走登记地板（见 ZETA0_CHANNEL_POTENTIAL_FLOOR）；
+    # N3a3 ζ=0 对称化（ADR-0082 D14）后核返回两通道势逐位相等（差 0），地板按批准保留。
     _, vxc_spin = calc_exc_vxc_gga_spin_libxc(
         spin["rho_spin"], spin["pws"]["g_cart"], tuple(spin["pws"]["grid_shape"])
     )
-    assert np.array_equal(vxc_spin[..., 0], vxc_spin[..., 1])
+    assert float(np.max(np.abs(vxc_spin[..., 0] - vxc_spin[..., 1]))) <= (
+        ZETA0_CHANNEL_POTENTIAL_FLOOR
+    )
 
     # 谱/占据逐通道退化（占据乘回 degeneracy ×2 后与 nspin=1 一致）。
     assert len(spin["evals"]) == len(spin["occupation"]) == 2
-    assert np.array_equal(spin["evals"][0], spin["evals"][1])
+    # 两通道谱：1 ulp 势差经 Davidson 放大到 ≤3e-15（5.2.3 逐位相同）⇒ 走登记地板。
+    assert float(np.max(np.abs(spin["evals"][0] - spin["evals"][1]))) <= (
+        ZETA0_CHANNEL_SPECTRUM_FLOOR
+    )
     for ispin in range(2):
         assert float(np.max(np.abs(spin["evals"][ispin] - reference["evals"]))) < (
             TOL_ZETA0_SPECTRUM

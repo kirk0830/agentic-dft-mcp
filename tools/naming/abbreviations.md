@@ -170,7 +170,7 @@ cols（与已收录 rows 成对，语义唯一）均属**规范内登记**（卡
 
 ## 批16（BL-gga-01 libxc 接入管线）——accepted（编排者裁决 2026-12-06）
 `libxc` 是**交换关联泛函库专名**（library of exchange-correlation functionals，>4 字符 lint 启发式不报，
-但属新增记号须登记备合规）。本仓库经 ctypes 包本地 C libxc 5.2.3（ADR-0031 零安装），Python 模块
+但属新增记号须登记备合规）。本仓库经 ctypes 包本地 C libxc（现 7.2.1，ADR-0031 零安装），Python 模块
 `python/adm/scf/libxc.py`、函数 `calc_exc_vxc_lda_libxc`（Python）/ `calc_exc_vxc_libxc`（C++）。
 **命名裁决**：Python `calc_exc_vxc_lda_libxc`（4 下划线超 RULES §3 ≤3）**接受**，循 `calc_exc_vxc_lda_pz`
 先例（批7 pz 条目：Python 保留 lda 4 下划线祖父化，C++ 删 lda 3 下划线合规）；此处 `lda` 段**有语义**
@@ -179,7 +179,7 @@ cols（与已收录 rows 成对，语义唯一）均属**规范内登记**（卡
 `libxc_branch_change/pz_branch_change/invalid_density`（全称，**未新增缩写**）。
 | 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
 |---|---|---|---|---|
-| libxc | library of exchange-correlation functionals | 交换关联泛函库专名（ctypes 包本地 C libxc 5.2.3，ADR-0031）；Python 模块 libxc.py、calc_exc_vxc_lda_libxc（Python）/ calc_exc_vxc_libxc（C++） | 已登记 | 批16：BL-gga-01；库专名（>4 字启发式不报，登记备合规）；xc 早已登记，libxc 是库名非 xc 重复；Python 4 下划线循 pz 先例接受（lda 区分 GGA sibling）；语义唯一无碰撞 |
+| libxc | library of exchange-correlation functionals | 交换关联泛函库专名（ctypes 包本地 C libxc，ADR-0031；版本 7.2.1 per ADR-0082 D8）；Python 模块 libxc.py、calc_exc_vxc_lda_libxc（Python）/ calc_exc_vxc_libxc（C++） | 已登记 | 批16：BL-gga-01；库专名（>4 字启发式不报，登记备合规）；xc 早已登记，libxc 是库名非 xc 重复；Python 4 下划线循 pz 先例接受（lda 区分 GGA sibling）；语义唯一无碰撞 |
 
 ## 批17（BL-gga-02 GGA PBE）——accepted（编排者裁决 2026-12-06）
 `sine`（正弦，三角函数完整英文词，4 字母触发段长启发式但**非缩写**）加入 `PLAIN_SHORT_WORDS` 豁免

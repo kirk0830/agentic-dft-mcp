@@ -8,7 +8,7 @@
    ``calc_exc_vxc_gga``（nspin 重载）。判据 1e-12（FFTW 与 numpy pocketfft 的舍入差）。
 2. ``pbe_spin_elementwise.txt`` —— **libxc GGA nspin=2 调用契约**本身：给定
    (ρ_up, ρ_down, σ_uu, σ_ud, σ_dd) 逐点返回 exc、vrho_up/vrho_down、vsigma[3]。两侧调同
-   一个 ``libxc.so.9`` 5.2.3，判据 1e-15（应逐位相同）。含真空/阈值边界与全极化点。
+   一个 ``libxc.so.15`` 7.2.1，判据 1e-15（应逐位相同）。含真空/阈值边界与全极化点。
 3. ζ=0 退化自检：本脚本对 ``ρ_up = ρ_down = ρ/2`` 的网格把 spin 管线结果与非极化
    ``calc_exc_vxc_gga_libxc`` 对拍并打印实测差（硬门在 pytest/ctest 里另立）。
 

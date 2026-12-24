@@ -53,6 +53,7 @@ from .potential import (
     _gga_spin_coupling,
     _gga_spin_gradient,
     _gga_spin_sigma,
+    _symmetrize_closed_shell_sigma_potential,
     calc_exc_vxc_gga_libxc,
     calc_exc_vxc_gga_spin_libxc,
     calc_exc_vxc_lda_spin,
@@ -179,7 +180,10 @@ def gga_flux_field(rho_spin, g_cart, grid_shape):
     ``C_aa = 2·vsigma_aa``、``C_ab = vsigma_ab``（``σ`` 的二次型/双线性偏导），由
     :func:`adm.scf.potential._gga_spin_coupling` 给出——与 SCF 势核**同一函数**，故 ``A`` 与
     ``v_xc = vrho − ∇·A`` 的 ``A`` 同源。``vsigma`` 按**总密度**掩码到占据点（真空点的 vsigma
-    ∝ ρ^{-4/3} 会把噪声经谱散度摊到全网格，破坏 FD 硬门）。
+    ∝ ρ^{-4/3} 会把噪声经谱散度摊到全网格，破坏 FD 硬门）。ζ=0 闭壳层（两通道逐位相等）时
+    ``vsigma_uu/vsigma_dd`` 与势核走同一对称化（ADR-0082 D14，
+    :func:`adm.scf.potential._symmetrize_closed_shell_sigma_potential`），保证 ``A`` 与对称化后
+    的 ``v_xc`` 同源一致（真磁 ``ζ ≠ 0`` / ``nspin = 1`` 逐位不变）。
 
     Args
         rho_spin: ``(npt, nspin)`` 价密度（每通道，Bohr⁻³）。
@@ -198,6 +202,7 @@ def gga_flux_field(rho_spin, g_cart, grid_shape):
     correlation = libxc.calc_gga_exc_vxc_spin(density, sigma, nspin, libxc.GGA_C_PBE)
     occupied = density.sum(axis=-1) > OCCUPIED_THRESHOLD
     sigma_potential = np.where(occupied[..., None], exchange[2] + correlation[2], 0.0)
+    sigma_potential = _symmetrize_closed_shell_sigma_potential(density, sigma_potential)
     return gradient, np.einsum("...ab,...bi->...ai", _gga_spin_coupling(sigma_potential), gradient)
 
 

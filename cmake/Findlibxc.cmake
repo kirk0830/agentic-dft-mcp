@@ -1,14 +1,15 @@
-# Findlibxc：libxc 5.2.3 由 tools/setup_deps_env.sh **源码构建**进专用 conda env 前缀
-# （ADR-0051 A1.1：conda-forge 无纯 C 5.2.3 构建；revival ADR-0049 D10），仍只提供 pkg-config
-# 元数据（<prefix>/lib/pkgconfig/libxc.pc），无（可用的）CMake config——上游 CMake 安装的
-# LibxcConfig 是 config 模式目标，本仓库按 D5 纪律不走它。
+# Findlibxc：libxc 7.2.1（CPU/AOT host 构建，ADR-0082 D8）由 tools/setup_deps_env.sh
+# **源码构建**进专用 conda env 前缀（ADR-0051 A1.1；7.x tarball 无国内镜像、用户一次性授权
+# gitlab 国际源），仍只提供 pkg-config 元数据（<prefix>/lib/pkgconfig/libxc.pc），无（可用的）
+# CMake config——上游 CMake 安装的 LibxcConfig 是 config 模式目标，本仓库按 D5 纪律不走它。
 #
 # ADR-0049 D2（统一搜索闸门）：只在单一权威根（ADM_DEPS_ROOT / CMAKE_PREFIX_PATH → conda env
 #   前缀 <env>/{include,lib}，兼容旧 deb 伪根 <root>/usr/...）里搜 xc.h / libxc.so，
 #   NO_DEFAULT_PATH；根缺失由 cmake/AdmDeps.cmake 直接 FATAL_ERROR（不再静默降级系统版本）。
 # ADR-0049 D3（configure 版本断言）：libxc.pc 的 Version 必须等于 tools/deps-lock.json 的 pin，
-#   不符 FATAL_ERROR 并打印实际命中绝对路径——libxc 版本漂移会让 Python 桥的 ctypes
-#   FUNC_STORAGE_BYTES 结构体契约欠分配（内存踩踏，不是干净报错）。
+#   不符 FATAL_ERROR 并打印实际命中绝对路径——libxc 版本漂移会让 Python 桥（Python/C++ 同源
+#   对拍契约，ADR-0031 决策 1）落在另一套泛函数值上，且 7.x/5.x 头-库混搭是 ABI 踩踏
+#   （7.1.0 明言 breaks ABI），不是干净报错。
 # ADR-0049 D5（反传染纪律）：不读上游的任何 CMake config；imported target 只暴露
 #   location + include，禁 INTERFACE_LINK_LIBRARIES 传递耦合。
 include(AdmDeps)

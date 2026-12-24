@@ -170,10 +170,12 @@ def run(
         stall_detect: 是否启用停滞/发散早停（ADR-0054 D2，默认启用）。任一通道斜率 >
             ``stall_slope_thr`` 连续 ``stall_steps`` 步，或某通道 drho >
             ``divergence_factor × 该通道首步 drho`` 时提前终止，``converged=False`` 并在
-            ``convergence_diagnostics["early_stop"]`` 给出诊断。
+            ``convergence_diagnostics["early_stop"]`` 给出诊断。**零起点通道**
+            （首步残差 ≤ ``tol_drho``，如 ζ=0 磁矩通道 m≡0 起步）不参与该 ratio（ADR-0082 D13）。
         stall_slope_thr: 停滞判定的斜率阈值（默认 ``0.01``，与振荡阈值同级）。
         stall_steps: 连续满足停滞条件的窗口评估次数（默认 ``10``；给重启留出修复时间）。
-        divergence_factor: 发散早停倍数（相对该通道首步 drho；默认 ``10.0``，``0`` = 关闭）。
+        divergence_factor: 发散早停倍数（相对该通道首步 drho；默认 ``10.0``，``0`` = 关闭；
+            首步残差 ≤ ``tol_drho`` 的零起点通道不参与该 ratio）。
         use_nlcc: 赝势带 ``PP_NLCC`` 时是否把芯密度叠加进 XC 的输入密度（``ρ_total``）。赝势无
             NLCC 段（``core_correction=F`` / ONCV 样本）时该项无效，``ρ_total = ρ_val``。
             无论开关，ρ_c 都**不进** Hartree、也不进混合与收敛判据。

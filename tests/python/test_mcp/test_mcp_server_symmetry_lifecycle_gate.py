@@ -74,7 +74,7 @@ try:
 except OSError:  # 依赖前缀缺失：全链用例跳过
     _HAS_LIBXC = False
 
-needs_libxc = pytest.mark.skipif(not _HAS_LIBXC, reason="找不到 C libxc（libxc.so.9）")
+needs_libxc = pytest.mark.skipif(not _HAS_LIBXC, reason="找不到 C libxc（libxc.so.15）")
 
 
 @pytest.fixture(autouse=True)

@@ -74,7 +74,7 @@ try:
 except OSError:  # 依赖前缀缺失：端到端用例跳过，合成数组用例仍跑
     _HAS_LIBXC = False
 
-needs_libxc = pytest.mark.skipif(not _HAS_LIBXC, reason="找不到 C libxc（libxc.so.9）")
+needs_libxc = pytest.mark.skipif(not _HAS_LIBXC, reason="找不到 C libxc（libxc.so.15）")
 
 #: golden 小截断（稠密 ``eigh`` 廉价）：播种/退化类端到端用例在同一体系上都跑满 SCF。
 GOLDEN_CUTOFF_HARTREE = 3.0

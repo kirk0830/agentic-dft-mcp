@@ -98,22 +98,31 @@ def _evaluate_channel(
 def _early_stop_on_divergence(
     iteration, drho_rho, drho_moment, initial_rho, initial_m, factor, tol_drho
 ):
-    """发散早停：任一通道残差 > ``factor × max(该通道首步残差, tol_drho)``（ADR-0054 D2；
-    以 ``tol_drho`` 为下限避免近收敛小残差上的假触发）返回诊断 dict，否则 ``None``。"""
+    """发散早停：任一通道残差 > ``factor × 该通道首步残差``（ADR-0054 D2）返回诊断 dict，
+    否则 ``None``。
+
+    **零起点通道不参与 ratio**（ADR-0082 D13）：通道首步残差 ``≤ tol_drho`` 说明它从
+    **已收敛量级**起步——最典型的是 ζ=0 磁矩通道（``initial_magnetization`` 全零 ⇒ ``m ≡ 0``
+    起步，首步残差只剩舍入噪声，实测 ~1e-13）——这样的通道「比首步放大 N 倍」没有物理含义：
+    SCF 从非自洽起点放松时该通道先被噪声抬升再收敛，用它的 ratio 判发散就是假触发。
+    真发散（自洽解不存在/混合失稳）的通道起点是 O(1e-2) 的非自洽密度残差，远高于收敛门，
+    仍被本判据捉住；且振荡/停滞斜率早停两路不依赖本 ratio。
+    """
     if factor <= 0.0:
         return None
     channels = [("rho", drho_rho, initial_rho)]
     if drho_moment is not None:
         channels.append(("m", drho_moment, initial_m))
     for channel, drho, initial in channels:
-        reference = max(initial, tol_drho)
-        if drho > factor * reference:
+        if initial <= tol_drho:
+            continue  # 零起点通道：无有意义的 ratio 基准（见 docstring）
+        if drho > factor * initial:
             return {
                 "reason": "divergence",
                 "channel": channel,
                 "iteration": iteration,
                 "drho": float(drho),
-                "reference_drho": float(reference),
+                "reference_drho": float(initial),
                 "factor": float(factor),
             }
     return None

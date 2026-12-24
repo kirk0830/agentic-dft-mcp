@@ -69,7 +69,7 @@ try:
 except OSError:  # 依赖前缀缺失：libxc 端到端用例跳过
     _HAS_LIBXC = False
 
-needs_libxc = pytest.mark.skipif(not _HAS_LIBXC, reason="找不到 C libxc（libxc.so.9）")
+needs_libxc = pytest.mark.skipif(not _HAS_LIBXC, reason="找不到 C libxc（libxc.so.15）")
 
 #: PBE 赝势（``core_correction=F``，无 NLCC）：与 ``xc="pbe"`` 物理匹配（docs/design/pp-data.md）。
 PBE_PP_PATH = DATA_DIR / "Si_ONCV_PBE-1.0.upf"

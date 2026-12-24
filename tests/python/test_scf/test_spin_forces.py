@@ -87,7 +87,7 @@ try:
 except OSError:  # 依赖前缀缺失：libxc 相关的端到端用例跳过，合成数组用例仍跑
     _HAS_LIBXC = False
 
-needs_libxc = pytest.mark.skipif(not _HAS_LIBXC, reason="找不到 C libxc（libxc.so.9）")
+needs_libxc = pytest.mark.skipif(not _HAS_LIBXC, reason="找不到 C libxc（libxc.so.15）")
 
 #: 位移金刚石的参照位移（Å）：打破对称让力非零（与 tests/python/test_forces.py 同口径）。
 DISPLACEMENT_ANGSTROM = 0.05

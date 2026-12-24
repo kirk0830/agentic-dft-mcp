@@ -20,7 +20,7 @@
 #include "adm/scf/potential.h"
 
 // BL-spin-01 的门（对应 Python `adm.scf.potential.calc_exc_vxc_lda_spin`）：
-//   1. 同源 golden：`calc_exc_vxc_spin(2, …)` 对 Python ctypes libxc（同一 libxc.so.9 5.2.3）
+//   1. 同源 golden：`calc_exc_vxc_spin(2, …)` 对 Python ctypes libxc（同一 libxc.so.15 7.2.1）
 //      生成的 exc/vxc_up/vxc_down 基准（逐点 elementwise，只允许末位差）。
 //   2. nspin=1 超集：同一内核在 nspin=1 时与 calc_exc_vxc_libxc **逐位**相同（非极化回归不变）。
 //   3. 自旋物理锚点：ζ=0 退化到非极化、ζ=±1 的 PZ81 全极化闭式（独立转写）、上下势不对称、
@@ -34,8 +34,9 @@
 namespace {
 
 //: 同源对拍判据（跨构建，ADR-0050 A1.2 / ADR-0051 D5）：C++ 侧 libxc 是 conda **源码构建**，
-//: Python 侧 golden 由另一份构建生成 ⇒「同一 ``libxc.so.9`` ⇒ 逐位相同」的前提已失效，判据改
-//: house norm 相对界。本机实测逐位相同（rel = 0）；1e-13（≈450 ulp）只为吸收另一份构建的
+//: Python 侧 golden 由另一份构建生成 ⇒「同一 ``libxc.so.15`` ⇒ 逐位相同」的前提对跨构建
+//: 不成立，判据用 house norm 相对界。本机两端同一个 7.2.1 二进制实测逐位相同（rel = 0）；
+//: 1e-13（≈450 ulp）只为吸收另一份构建的
 //: 超越函数求值差，仍比用错泛函/错单位的 O(1e-2..1e0) 偏离小 11 个数量级以上。
 constexpr double LIBXC_GOLDEN_TOL = 1e-13;
 //: ζ=0 退化判据：nspin=1 与 nspin=2 是 libxc 内**不同求值路径**（自旋标度 vs 直接）。本机实测

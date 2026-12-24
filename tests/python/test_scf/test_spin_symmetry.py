@@ -66,7 +66,7 @@ try:
 except OSError:  # 依赖前缀缺失：端到端用例跳过，纯原语用例仍跑
     _HAS_LIBXC = False
 
-needs_libxc = pytest.mark.skipif(not _HAS_LIBXC, reason="找不到 C libxc（libxc.so.9）")
+needs_libxc = pytest.mark.skipif(not _HAS_LIBXC, reason="找不到 C libxc（libxc.so.15）")
 
 #: 1 Ha/Bohr → eV/Å（与 test_symmetry 同一换算）。
 EV_PER_HARTREE_BOHR = 27.211386245988 / 0.529177210903

@@ -1,28 +1,30 @@
-"""C libxc 5.2.3 的 ctypes 桥（零安装）——LDA 交换关联求值后端（ADR-0031）。
+"""C libxc 7.2.1 的 ctypes 桥（零安装）——LDA/GGA 交换关联求值后端（ADR-0031）。
 
-为什么用 ctypes 而不是 pylibxc / pybind11：C libxc 5.2.3 由源码构建装进 C++ 专用依赖
+为什么用 ctypes 而不是 pylibxc / pybind11：C libxc 7.2.1 由源码构建装进 C++ 专用依赖
 env 前缀（``$ADM_DEPS_ROOT``，默认 ``~/data/micromamba/envs/adm-deps``；ADR-0051 A1.1），
-且 C++ 侧早已链接**同一份** ``libxc.so.9``
+且 C++ 侧早已链接**同一份** ``libxc.so.15``
 （``CMakeLists.txt`` 的 ``libxc::libxc``）。ctypes 直包同一个二进制 ⇒ Python 与 C++ 落在
-同一个 5.2.3 上，同源对拍不引入版本差（ADR-0031 决策 1）。
+同一个 7.2.1 上，同源对拍不引入版本差（ADR-0031 决策 1）。版本锚由 ADR-0082 D8
+（2026-12-24 用户裁决：全仓 5.2.3→7.2.1）定，本模块与 C++/deps-lock 必须同版本。
 
-契约（本地 ``xc.h`` / ``xc_funcs.h`` 5.2.3 核实）：
+契约（本地 ``xc.h`` / ``xc_funcs.h`` 7.2.1 核实）：
 
-* ``xc_func_init(&f, id, nspin)`` / ``xc_func_end(&f)``：``f`` 是 ``xc_func_type``（x86-64
-  ``sizeof`` = 408、``alignof`` = 8，见任务卡 BL-gga-01 实测）。本桥**不复刻字段布局**：只按
-  8 字节对齐 over-allocate 一块不透明存储交给 C，布局耦合因此只剩「装得下 + 对齐」两条，
-  且从不读字段 ⇒ 5.x 小版本增删字段不影响本桥（跨大版本仍须重新核实尺寸）。
+* 句柄生命周期 ``xc_func_alloc()`` → ``xc_func_init(p, id, nspin)`` → ``xc_func_end(p)`` →
+  ``xc_func_free(p)``：``xc_func_alloc`` 由库自己堆分配 ``xc_func_type``（x86-64
+  ``sizeof`` = 416、usable 424，7.2.1 实测），故本桥**既不复制字段布局也不假设尺寸**
+  （5.x 时代的 512 B over-allocate 已删；跨版本 ABI 变化不再波及桥）。**不复刻字段**：本模块
+  从不读 ``xc_func_type`` 的成员。
 * ``xc_lda_exc_vxc(&f, np, rho, zk, vrho)``：``nspin = 1`` 时三个数组都是 ``np`` 长；
   ``nspin = 2``（共线极化，:func:`calc_exc_vxc_spin`）时 ``rho`` / ``vrho`` 是 ``2np``、
   ``zk`` 仍是 ``np``，且**按格点交错**（``rho[2i] = ρ_up(i)``、``rho[2i+1] = ρ_down(i)``，
-  ``vrho`` 同；本地 5.2.3 实测钉死，不是 ``[all_up; all_down]`` 分块）。``zk`` 按
-  **总密度** ``ρ = ρ_up + ρ_down`` 归一（每粒子），``vrho`` 是 ∂(ρε)/∂ρ_up 与
-  ∂(ρε)/∂ρ_down，故上下势不同。
+  ``vrho`` 同；本地 5.2.3 实测钉死、7.2.1 由本模块与 C++ 的 golden 门复核，不是
+  ``[all_up; all_down]`` 分块）。``zk`` 按**总密度** ``ρ = ρ_up + ρ_down`` 归一（每粒子），
+  ``vrho`` 是 ∂(ρε)/∂ρ_up 与 ∂(ρε)/∂ρ_down，故上下势不同。
 * ``xc_gga_exc_vxc(&f, np, rho, sigma, zk, vrho, vsigma)``：``nspin = 1`` 时五个数组都是
   ``np`` 长。``sigma = ∇ρ·∇ρ``（Bohr⁻⁸，**标量收缩**，不是三个分量）；``vsigma`` 是
   ∂(ρε)/∂σ。libxc **只给** 这两个偏导，实空间散度项（``−∇·(2·vsigma·∇ρ)``）须调用方自做。
-  **极化（``nspin = 2``）的 σ 是三个分量**（BL-spin-02）：本地 5.2.3 实测同样是**按格点
-  交错**（``sigma[3i+0] = σ_uu``、``[3i+1] = σ_ud``、``[3i+2] = σ_dd``，**不是**分块
+  **极化（``nspin = 2``）的 σ 是三个分量**（BL-spin-02）：同样是**按格点交错**
+  （``sigma[3i+0] = σ_uu``、``[3i+1] = σ_ud``、``[3i+2] = σ_dd``，**不是**分块
   ``[all_uu; all_ud; all_dd]``），``vsigma`` 同序；见 :func:`calc_gga_exc_vxc_spin`。
   排布由本模块的实测钉死的依据（不是照抄惯例）：交换的精确自旋标度
   ``f_x = ½[f_x^unpol(2ρ_up, 4σ_uu) + f_x^unpol(2ρ_down, 4σ_dd)]`` 逐点对上，且 PBE 交换
@@ -33,7 +35,7 @@ env 前缀（``$ADM_DEPS_ROOT``，默认 ``~/data/micromamba/envs/adm-deps``；A
 * 泛函 id（本地 ``xc_funcs.h`` 核实）：``LDA_X`` = 1、``LDA_C_PZ`` = 9（与现硬编码 LDA PZ
   同一参数化）；``GGA_X_PBE`` = 101、``GGA_C_PBE`` = 130。PBE 之类的 GGA 泛函**没有**合并
   id，须 x + c 两次调用再求和（BL-gga-02）。``LDA_X`` / ``LDA_C_PZ`` / ``LDA_C_PW`` 都接受
-  ``nspin = 2``（本地 5.2.3 实测 ``xc_func_init`` 返回 0）。
+  ``nspin = 2``。
 * **运行期 nspin 校验**：``nspin`` 只允许 1/2，且 ``rho``/``vrho`` 长度必须是 ``nspin·np``、
   ``zk`` 必须是 ``np``。校验在 ``xc_func_init`` **之前**完成——libxc 对越界的 ``nspin``
   直接 ``assert`` 中止进程（实测 exit 134），数组尺寸不符则越界读写；两者都不是可恢复错误。
@@ -48,7 +50,7 @@ env 前缀（``$ADM_DEPS_ROOT``，默认 ``~/data/micromamba/envs/adm-deps``；A
    （``tools/setup_deps_env.sh`` 的前缀布局）。
 
 abk-py 环境的 ``LD_LIBRARY_PATH`` 不含依赖前缀，故第 1/3 条是常规路径：纯 dlopen 绝对路径，
-不需要改共享 env、也不需要装任何包。``libxc.so.9`` 自身只依赖 libc/libm，故 dlopen 即成功。
+不需要改共享 env、也不需要装任何包。``libxc.so.15`` 自身只依赖 libc/libm，故 dlopen 即成功。
 """
 
 from __future__ import annotations
@@ -61,7 +63,7 @@ from pathlib import Path
 
 import numpy as np
 
-#: libxc 泛函 id（本地 ``xc_funcs.h`` 5.2.3 核实）。数值即 C 头里的宏值，跨 5.x 稳定。
+#: libxc 泛函 id（本地 ``xc_funcs.h`` 核实）。数值即 C 头里的宏值，跨 5.x→7.x 同值。
 LDA_X = 1
 LDA_C_PZ = 9
 #: Perdew-Wang 1992 局域相关。**不是**本仓库的 reference 后端，只作 PBE 相关能局域 base 的
@@ -71,12 +73,21 @@ LDA_C_PW = 12
 GGA_X_PBE = 101
 GGA_C_PBE = 130
 
-#: ``XC_UNPOLARIZED`` / ``XC_POLARIZED``（本地 ``xc.h`` 5.2.3 核实）：``nspin`` 的取值。
+#: ``XC_UNPOLARIZED`` / ``XC_POLARIZED``（本地 ``xc.h`` 核实）：``nspin`` 的取值。
 XC_UNPOLARIZED = 1
 XC_POLARIZED = 2
 
 #: 本桥接受的 ``nspin``：1（非极化）与 2（共线极化）。非共线 nspin = 4 属 ADR-0008 预留。
 SUPPORTED_NSPIN = (XC_UNPOLARIZED, XC_POLARIZED)
+
+#: 本桥钉死的 libxc 主版本（ADR-0082 D8：全仓 7.2.1；``_library()`` 对其它主版本显式报错）。
+#: 主版本 gate 守的是「同源对拍（Python 与 C++ 必须同一 7.2.1，ADR-0031 决策 1）」这条契约。
+SUPPORTED_MAJOR_VERSION = "7"
+
+#: 依赖前缀里的 soname（7.2.1 SONAME=libxc.so.15，由 configure.ac XC_CURRENT=17/XC_AGE=2 定）。
+#: 搜索序先 soname 再 ``libxc.so``：setup 脚本升级时删净旧 soname，前缀里只该有一个主版本。
+LIBXC_SONAME = "libxc.so.15"
+LIBXC_SONAMES = (LIBXC_SONAME, "libxc.so")
 
 #: 交给 libxc 的 ``xc_func_set_dens_threshold``：**0.0 = 关闭 libxc 自己的密度掩码**。
 #: 为什么不设 1e-14：libxc 的 LDA_X 把该阈值作用在**自旋缩放后的**密度（ρ/2）上，实测
@@ -88,19 +99,15 @@ LIBXC_DENSITY_THRESHOLD = 0.0
 
 #: 交给 libxc 的 ``xc_func_set_sigma_threshold``：同样**0.0 = 关闭**。理由同密度阈值：σ 的
 #: 真空/低梯度语义由 ``adm.scf.potential.calc_exc_vxc_gga_libxc`` 的掩码定义，libxc 侧不另设
-#: 断点（实测 5.2.3 的 GGA 默认阈值 1e-20/1e-16 在本仓库的 σ 量级下不出差，但语义只留一处）。
+#: 断点（实测 5.2.3 与 7.2.1 上「设 0.0」与「不设（默认）」都逐位相同，GB-X1/GB-X2，但语义
+#: 只留一处）。
 LIBXC_SIGMA_THRESHOLD = 0.0
-
-#: ``xc_func_type`` 的不透明存储字节数：5.2.3 实测 408，over-allocate 到 512。
-#: 512 仅对 libxc 5.x 成立（5.2.3 实测 408B）；``_library()`` 对非 5.x 版本显式报错。
-#: 只承诺「装得下 + 8 字节对齐」，字段布局不进 Python（跨版本脆性因此最小化）。
-FUNC_STORAGE_BYTES = 512
 
 _DOUBLE_POINTER = ctypes.POINTER(ctypes.c_double)
 
 
 def _library_search_directories():
-    """依赖根下可能放 ``libxc.so.9`` 的目录（conda 扁平前缀；旧伪根 ``<root>/usr`` 兼容）。"""
+    """依赖根下可能放 ``libxc.so.15`` 的目录（conda 扁平前缀；旧伪根 ``<root>/usr`` 兼容）。"""
     root = Path.home() / "data" / "micromamba" / "envs" / "adm-deps"
     if "ADM_DEPS_ROOT" in os.environ:
         root = Path(os.environ["ADM_DEPS_ROOT"])
@@ -125,16 +132,22 @@ def library_path():
     if discovered:
         return discovered
     for directory in _library_search_directories():
-        for soname in ("libxc.so.9", "libxc.so"):
+        for soname in LIBXC_SONAMES:
             candidate = directory / soname
             if candidate.exists():
                 return str(candidate)
     searched = ", ".join(str(directory) for directory in _library_search_directories())
-    raise OSError(f"找不到 C libxc（libxc.so.9）；已搜 {searched}。可用 ADM_LIBXC_PATH 显式指定。")
+    raise OSError(f"找不到 C libxc（{LIBXC_SONAME}）；已搜 {searched}。可用 ADM_LIBXC_PATH 显式指定。")
 
 
 def _bind_prototypes(library):
     """钉死 ctypes 原型：缺 ``argtypes`` 时 64 位指针会被当成 C int 截断。"""
+    # 句柄生命周期：alloc（库自己堆分配 xc_func_type）→ init → end → free。
+    # ``xc_func_alloc`` 无参数、返回 ``xc_func_type *``（NULL = 分配失败）。
+    library.xc_func_alloc.argtypes = []
+    library.xc_func_alloc.restype = ctypes.c_void_p
+    library.xc_func_free.argtypes = [ctypes.c_void_p]
+    library.xc_func_free.restype = None
     library.xc_func_init.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
     library.xc_func_init.restype = ctypes.c_int
     library.xc_func_end.argtypes = [ctypes.c_void_p]
@@ -172,19 +185,39 @@ def _library():
     library = ctypes.CDLL(library_path())
     _bind_prototypes(library)
     library_version = library.xc_version_string().decode()
-    if library_version.split(".", 1)[0] != "5":
-        raise OSError(f"libxc 512B over-allocate 假设仅对 5.x 成立，检测到 {library_version}")
+    if library_version.split(".", 1)[0] != SUPPORTED_MAJOR_VERSION:
+        raise OSError(
+            f"本桥钉死 libxc {SUPPORTED_MAJOR_VERSION}.x（ADR-0082 D8；同源对拍契约），"
+            f"检测到 {library_version}"
+        )
     return library
 
 
 def version():
-    """C libxc 的版本字符串（对拍契约：C++ 与 Python 必须是同一个 5.2.3）。"""
+    """C libxc 的版本字符串（对拍契约：C++ 与 Python 必须是同一个 7.2.1）。"""
     return _library().xc_version_string().decode()
 
 
-def _func_storage():
-    """``xc_func_type`` 的不透明存储（8 字节对齐；生命周期 = 本函数返回值的作用域）。"""
-    return (ctypes.c_double * (FUNC_STORAGE_BYTES // ctypes.sizeof(ctypes.c_double)))()
+def _alloc_functional(library, functional, nspin):
+    """``xc_func_alloc`` 堆分配句柄 + ``xc_func_init``：返回已 init 的 ``xc_func_type *``。
+
+    调用方负责在 ``finally`` 里 :func:`_close_functional`（``xc_func_end`` → ``xc_func_free``）。
+    init 失败时在此就地 free 并抛 :class:`RuntimeError`——句柄不泄漏给调用方。
+    """
+    handle = library.xc_func_alloc()
+    if not handle:
+        raise MemoryError("xc_func_alloc 返回空指针（堆分配失败）")
+    status = library.xc_func_init(handle, functional, nspin)
+    if status != 0:
+        library.xc_func_free(handle)
+        raise RuntimeError(f"xc_func_init(id={functional}, nspin={nspin}) 失败（libxc 状态 {status}）")
+    return handle
+
+
+def _close_functional(library, handle):
+    """``xc_func_end`` → ``xc_func_free``（与 :func:`_alloc_functional` 成对）。"""
+    library.xc_func_end(handle)
+    library.xc_func_free(handle)
 
 
 def _double_pointer(values):
@@ -193,7 +226,9 @@ def _double_pointer(values):
 
 
 def _evaluate(functional, nspin, density, energy, potential):
-    """init → 关掉 libxc 自己的密度掩码 → ``xc_lda_exc_vxc`` → end（``finally`` 保不泄漏）。
+    """alloc → init → 关掉 libxc 自己的密度掩码 → ``xc_lda_exc_vxc`` → end → free。
+
+    句柄生命周期收尾在 ``finally``（``xc_func_end`` + ``xc_func_free`` 成对，抛异常也不泄漏）。
 
     ``density`` / ``potential`` 是 ``nspin·np`` 长的**格点交错**数组（极化时
     ``[up0, down0, up1, down1, …]``），``energy`` 是 ``np`` 长。nspin 与尺寸的校验放在
@@ -209,12 +244,7 @@ def _evaluate(functional, nspin, density, energy, potential):
             f"（np），收到 rho={density.size}、zk={energy.size}、vrho={potential.size}"
         )
     library = _library()
-    # storage 必须在本函数作用域内存活：ctypes.addressof 只给地址，临时对象会被立即回收。
-    storage = _func_storage()
-    handle = ctypes.addressof(storage)
-    status = library.xc_func_init(handle, functional, nspin)
-    if status != 0:
-        raise RuntimeError(f"xc_func_init(id={functional}, nspin={nspin}) 失败（libxc 状态 {status}）")
+    handle = _alloc_functional(library, functional, nspin)
     try:
         library.xc_func_set_dens_threshold(handle, LIBXC_DENSITY_THRESHOLD)
         library.xc_lda_exc_vxc(
@@ -222,7 +252,7 @@ def _evaluate(functional, nspin, density, energy, potential):
             _double_pointer(potential),
         )
     finally:
-        library.xc_func_end(handle)
+        _close_functional(library, handle)
 
 
 def calc_exc_vxc(rho_grid, functional):
@@ -251,8 +281,9 @@ def calc_exc_vxc_spin(rho_spin_grid, nspin, functional):
     """单个 LDA 泛函在 ``nspin`` 通道（共线 1/2）下的每粒子交换关联能与自旋分辨势。
 
     布局：输入的**末轴是自旋通道**（``rho_spin_grid[..., 0] = ρ_up``、
-    ``[..., 1] = ρ_down``），C 序展平后正是 libxc 要求的格点交错 ``rho[2np]``（本地 5.2.3
-    实测），故不需要手工交错；前导轴是任意网格形状。``nspin = 1`` 走同一函数（末轴长 1），
+    ``[..., 1] = ρ_down``），C 序展平后正是 libxc 要求的格点交错 ``rho[2np]``（5.2.3 起钉死、
+    7.2.1 由 ``tests/data/xc_spin`` 的 golden 门与 C++ 同源对拍复核），故不需要手工交错；
+    前导轴是任意网格形状。``nspin = 1`` 走同一函数（末轴长 1），
     结果与 :func:`calc_exc_vxc` 逐位一致——极化与非极化共用一处校验/求值路径。
 
     物理（``nspin = 2``）：``zk`` 按总密度 ``ρ_up + ρ_down`` 归一（每粒子 Hartree），
@@ -297,7 +328,7 @@ def _sigma_channel_count(nspin):
 
 
 def _evaluate_gga(functional, nspin, density, sigma, energy, potential, sigma_potential):
-    """init → 关掉 libxc 自己的密度/σ 掩码 → ``xc_gga_exc_vxc`` → end（``finally`` 保不泄漏）。
+    """alloc → init → 关掉 libxc 自己的密度/σ 掩码 → ``xc_gga_exc_vxc`` → end → free。
 
     ``density``/``potential`` 是 ``nspin·np`` 长、``sigma``/``sigma_potential`` 是
     ``_sigma_channel_count(nspin)·np`` 长的**格点交错**数组，``energy`` 是 ``np`` 长。
@@ -320,13 +351,7 @@ def _evaluate_gga(functional, nspin, density, sigma, energy, potential, sigma_po
             f"vrho={potential.size}、vsigma={sigma_potential.size}"
         )
     library = _library()
-    storage = _func_storage()
-    handle = ctypes.addressof(storage)
-    status = library.xc_func_init(handle, functional, nspin)
-    if status != 0:
-        raise RuntimeError(
-            f"xc_func_init(id={functional}, nspin={nspin}) 失败（libxc 状态 {status}）"
-        )
+    handle = _alloc_functional(library, functional, nspin)
     try:
         library.xc_func_set_dens_threshold(handle, LIBXC_DENSITY_THRESHOLD)
         library.xc_func_set_sigma_threshold(handle, LIBXC_SIGMA_THRESHOLD)
@@ -336,7 +361,7 @@ def _evaluate_gga(functional, nspin, density, sigma, energy, potential, sigma_po
             _double_pointer(sigma_potential),
         )
     finally:
-        library.xc_func_end(handle)
+        _close_functional(library, handle)
 
 
 def calc_gga_exc_vxc(rho_grid, sigma_grid, functional):
@@ -376,7 +401,8 @@ def calc_gga_exc_vxc_spin(rho_spin_grid, sigma_spin_grid, nspin, functional):
     """单个 GGA 泛函在 ``nspin`` 通道（共线 1/2）下的每粒子交换关联能及其偏导。
 
     布局与 LDA 自旋桥同构：末轴是自旋通道，C 序展平后正是 libxc 要求的格点交错序，故不需要
-    手工交错。``sigma_spin_grid`` 的末轴是 σ 的**上三角分量**（本地 5.2.3 实测交错排布）：
+    手工交错。``sigma_spin_grid`` 的末轴是 σ 的**上三角分量**（每格点交错排布，7.2.1 由
+    ``tests/data/xc_gga_spin`` 的 golden 门复核）：
 
     - ``nspin = 1``：``[σ]``（``σ = ∇ρ·∇ρ``，与 :func:`calc_gga_exc_vxc` 同一契约）。
     - ``nspin = 2``：``[σ_uu, σ_ud, σ_dd]``，其中 ``σ_ab = ∇ρ_a·∇ρ_b``（Bohr⁻⁸），

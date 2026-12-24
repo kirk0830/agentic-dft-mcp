@@ -246,18 +246,27 @@ def test_evaluate_channel_stall_requires_consecutive_windows():
     assert stalled == 2 and stall_slope == pytest.approx(1.0, rel=1e-15)
 
 
-def test_early_stop_on_divergence_uses_channel_initial_residual_and_tol_floor():
-    """发散早停：drho > factor × max(首步残差, tol)；未超阈不触发。"""
+def test_early_stop_on_divergence_skips_zero_start_channel():
+    """发散早停：drho > factor × 该通道首步残差；零起点通道（首残差 ≤ tol）不参与 ratio。
+
+    零起点 = ζ=0 磁矩路（m≡0 起步，首步残差只余舍入噪声）：它的「相对首步放大 N 倍」无物理
+    含义，放大到 5e-7 也不得误停（ADR-0082 D13）；起点高于收敛门的通道仍须被捉。
+    """
     stop = _early_stop_on_divergence(7, 5e-7, None, 1e-7, None, 10.0, 1e-8)
     assert stop is None
     stop = _early_stop_on_divergence(8, 2e-6, None, 1e-7, None, 10.0, 1e-8)
     assert stop is not None
     assert stop["reason"] == "divergence" and stop["channel"] == "rho"
     assert stop["iteration"] == 8 and stop["drho"] == pytest.approx(2e-6, rel=1e-15)
-    # 首步残差为 0（ζ=0 磁矩路）以 tol 为参考，不会因 0 除或微小噪声假停。
+    assert stop["reference_drho"] == pytest.approx(1e-7, rel=1e-15)
+    # 零起点通道（首步残差 0 或只剩舍入噪声，均 ≤ tol）：不因 0 除或噪声放大误停。
     assert _early_stop_on_divergence(9, 1e-9, 5e-8, 1e-9, 0.0, 10.0, 1e-8) is None
-    stop = _early_stop_on_divergence(9, 1e-9, 5e-7, 1e-9, 0.0, 10.0, 1e-8)
+    assert _early_stop_on_divergence(9, 1e-9, 5e-7, 1e-9, 0.0, 10.0, 1e-8) is None
+    assert _early_stop_on_divergence(9, 1e-9, 5e-7, 1e-9, 1.3e-13, 10.0, 1e-8) is None
+    # 有真实基准（首步残差 > tol）的通道仍被捉：真发散的起点是非自洽密度残差 O(1e-2)。
+    stop = _early_stop_on_divergence(9, 1e-9, 5e-6, 1e-9, 1e-7, 10.0, 1e-8)
     assert stop is not None and stop["channel"] == "m"
+    assert stop["reference_drho"] == pytest.approx(1e-7, rel=1e-15)
 
 
 def test_check_watch_options_rejects_invalid_values():

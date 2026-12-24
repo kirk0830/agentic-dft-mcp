@@ -107,7 +107,7 @@ from adm.scf.stress_analytic import (  # noqa: E402
 )
 from adm.scf.stress_multispecies import flat_species_tables, species_tables_list  # noqa: E402
 from adm.session._layout import density_rows, mesh_point_count, scatter_rows  # noqa: E402
-from adm.validation import validate_stress_fd  # noqa: E402
+from adm.validation import NSPIN2_PBE_TOL_DRHO_FLOOR, validate_stress_fd  # noqa: E402
 from fastmcp import Client  # noqa: E402
 from mcp_server_cases import (  # noqa: E402
     Bridge,
@@ -161,6 +161,13 @@ SPIN_SIGMA = 0.02
 
 TIGHT_SCF = {"max_iter": 300, "tol_drho": 1e-11, "tol_energy": 1e-11}
 GGA_SCF = {"max_iter": 400, "tol_drho": 1e-10, "tol_energy": 1e-10}
+#: nspin2×pbe 的 FD 腿口径（ADR-0082 D13/D9 登记地板）：libxc 7.2.1 的 ``GGA_C_PBE`` 在 ζ=0 给
+#: 上下通道差 ≤1 ulp ⇒ ``use_symmetry=False``（harness 强制）的磁化通道残差地板 ~2.5e-9，
+#: ``tol_drho=1e-10`` 下磁化通道残差在放松头几步就会超过 ``10× 首步`` 被发散早停（首步 ~6e-9 →
+#: 6e-7）。取产品登记的默认地板 ``adm.validation.NSPIN2_PBE_TOL_DRHO_FLOOR=1e-8``（与
+#: ``validate_stress_fd`` 的默认逐字同源，不新造数字）。实测该组合下腿 33–41 代收敛、
+#: ``max|解析−fd| = 2.60e-8``（≪ ``FD_TOL=1e-3``）。**只用于 FD 腿**（参考腿走对称路径仍 1e-10）。
+GGA_SPIN_SCF = {**GGA_SCF, "tol_drho": NSPIN2_PBE_TOL_DRHO_FLOOR}
 
 BACKENDS = ("threads", "gpu", "mpi")
 #: 逐 backend 的 ``init_session`` 入参（mpi 轨由 server 自己拉起计算子进程，client 零 MPI）。
@@ -248,6 +255,10 @@ FD_OVERRIDES = {
         CASES["b_si_lda_nspin2"][0],
         dict(TIGHT_SCF),
     ),
+    # d/e 两格是 nspin2×pbe：FD 腿强制 use_symmetry=False ⇒ 磁化通道在 D13 登记的噪声地板上
+    # （见 ``GGA_SPIN_SCF`` 注释）；构型不变、容差 FD_TOL 不变。
+    "d_si_pbe_nspin2": (CASES["d_si_pbe_nspin2"][0], dict(GGA_SPIN_SCF)),
+    "e_multispecies_pbe_nspin2": (CASES["e_multispecies_pbe_nspin2"][0], dict(GGA_SPIN_SCF)),
 }
 
 #: FD 腿无法构造的格（跳过并说明；参考腿保留该格）。wave-10/21d 补齐真 C PBE UPF 后暂空：

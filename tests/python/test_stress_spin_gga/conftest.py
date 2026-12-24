@@ -67,7 +67,7 @@ try:
 except OSError:  # 依赖前缀缺失：libxc 端到端用例跳过
     _HAS_LIBXC = False
 
-needs_libxc = pytest.mark.skipif(not _HAS_LIBXC, reason="找不到 C libxc（libxc.so.9）")
+needs_libxc = pytest.mark.skipif(not _HAS_LIBXC, reason="找不到 C libxc（libxc.so.15）")
 
 DATA_DIR = REPO_ROOT / "tests" / "data"
 GGA_DIR = DATA_DIR / "stress_gga"
@@ -90,6 +90,8 @@ PBE_SI_PP = DATA_DIR / "Si_ONCV_PBE-1.0.upf"
 #: 到 ``9.8e-1``。取 ``GOLDEN_RTOL = 1e-10`` ⇒ 对角/总装量级（``O(1e-1)``）的界 ``2.6e-11``，对本机
 #: 最坏相对偏差有 **1.8e4×** 裕度，也为跨 libxc 构建的 ``vsigma`` 差留出 4 个量级；``GOLDEN_TOL`` 保留
 #: ``1e-12`` 作**小量/对称禁戒分量**（``analytic_flux`` 的 O(1e-5–1e-3)、off-diagonal 近零）的绝对底。
+#: 〔N3a：libxc 5.2.3→7.2.1 升级已用同一 7.2.1 前缀重生成 ``stress_gga_spin`` golden（跨版本
+#: 漂移以 golden 重生成吸收），本判据两常量不动、本机复测全过。〕
 GOLDEN_TOL = 1e-12
 GOLDEN_RTOL = 1e-10
 GOLDEN_FD_TOL = 1e-6  # golden analytic_* vs golden fd_*（固定 G 集合、h = 1e-5）

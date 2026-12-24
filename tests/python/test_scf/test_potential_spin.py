@@ -1,7 +1,7 @@
 """共线自旋极化 LDA XC（BL-spin-01）：Python ctypes 桥的物理锚点与运行期校验。
 
 被测：``adm.scf.potential.calc_exc_vxc_lda_spin``、``adm.scf.libxc.calc_exc_vxc_spin`` 与
-``libxc._evaluate`` 的 nspin/尺寸前置校验。权威参考是**同一个** ``libxc.so.9`` 5.2.3：本文件
+``libxc._evaluate`` 的 nspin/尺寸前置校验。权威参考是**同一个** ``libxc.so.15`` 7.2.1：本文件
 只钉物理（自旋标度、ζ 退化/端点、上下势方向、总密度真空掩码）与契约（nspin 校验不 abort、
 布局、生命周期、求和顺序）。Python ↔ C++ 的同源对拍见 ``tests/xc_spin_test.cpp`` +
 ``tests/data/xc_spin``。
@@ -30,6 +30,8 @@ ZERO_POLARIZATION_TOL = 1e-14
 #: 交换自旋标度判据（实测 ~1e-16）。
 SPIN_SCALING_TOL = 1e-14
 #: PZ81 全极化闭式判据（libxc ζ 插值端点，实测 <= 6.4e-13 @ rs<=3，1.1e-11 @ rs=8）。
+#: 本门只断言**多数自旋通道**（closure 见下）：7.2.1 的 ζ=±1 空通道漂移 ~1e-7（GB-X2，
+#: 唯一的显著版本项）落在**少数（空）通道**，多数通道 ≤3.5e-16 不受影响。
 POLARIZED_CLOSED_FORM_TOL = 1e-10
 #: 真空判据（与内核逐字一致）：总密度 ρ_up + ρ_down > 1e-14 才占据。
 VACUUM_THRESHOLD = 1e-14
@@ -48,7 +50,7 @@ except OSError:  # 依赖前缀缺失/未设 ADM_LIBXC_PATH：C++ 侧仍由 ctes
     _LIBXC_PATH = None
 
 pytestmark = pytest.mark.skipif(
-    _LIBXC_PATH is None, reason="找不到 C libxc（libxc.so.9）；见 adm.scf.libxc.library_path"
+    _LIBXC_PATH is None, reason="找不到 C libxc（libxc.so.15）；见 adm.scf.libxc.library_path"
 )
 
 
@@ -138,7 +140,7 @@ def test_nspin_contract_is_collinear_only():
     """``SUPPORTED_NSPIN = (1, 2)``：nspin = 密度分量数（ADR-0008），非共线 4 不在此桥开放。"""
     assert libxc.XC_UNPOLARIZED == 1 and libxc.XC_POLARIZED == 2
     assert libxc.SUPPORTED_NSPIN == (libxc.XC_UNPOLARIZED, libxc.XC_POLARIZED)
-    assert libxc.version().startswith("5.2."), libxc.version()
+    assert libxc.version().startswith("7.2."), libxc.version()
 
 
 # --- 门 3a：ζ = 0 退化到非极化 ----------------------------------------------------------

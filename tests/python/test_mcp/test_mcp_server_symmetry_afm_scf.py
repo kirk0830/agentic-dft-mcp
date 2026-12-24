@@ -97,7 +97,7 @@ try:
 except OSError:  # 依赖前缀缺失：端到端用例跳过
     _HAS_LIBXC = False
 
-needs_libxc = pytest.mark.skipif(not _HAS_LIBXC, reason="找不到 C libxc（libxc.so.9）")
+needs_libxc = pytest.mark.skipif(not _HAS_LIBXC, reason="找不到 C libxc（libxc.so.15）")
 
 #: Si 金刚石 AFM 种子（S2 校准：48 op、24 θ=1、BNS 227.130 type-III）。
 AFM_SEED = [0.5, -0.5]

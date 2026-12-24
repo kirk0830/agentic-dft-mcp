@@ -154,7 +154,7 @@ void calc_vxc_gga(std::span<const double> rho_slab, std::span<const double> rho_
 // ∂E/∂ρ_σ,j 精确等于 vrho_σ,j − [D(A_σ)]_j —— 这就是 2-channel FD 硬门逐点成立的原因
 // （两个通道**各自独立**做中心差分）。系数 2/1 与符号由该 FD 门钉死。
 
-// σ 的上三角三分量（Bohr⁻⁸，**每格点交错** [uu, ud, dd]，与本地 libxc 5.2.3 的 nspin=2
+// σ 的上三角三分量（Bohr⁻⁸，**每格点交错** [uu, ud, dd]，与本地 libxc 7.2.1 的 nspin=2
 // 排布一致）：σ_uu = ∇ρ_up·∇ρ_up、σ_ud = ∇ρ_up·∇ρ_down、σ_dd = ∇ρ_down·∇ρ_down。
 //
 // 参数：gradient_up_x/y/z、gradient_down_x/y/z 各 [npt_loc] double（calc_rho_gradient 的

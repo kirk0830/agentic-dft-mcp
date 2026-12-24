@@ -70,7 +70,7 @@ try:
 except OSError:  # 依赖前缀缺失：ζ=0 端到端用例跳过，合成数组用例仍跑
     _HAS_LIBXC = False
 
-needs_libxc = pytest.mark.skipif(not _HAS_LIBXC, reason="找不到 C libxc（libxc.so.9）")
+needs_libxc = pytest.mark.skipif(not _HAS_LIBXC, reason="找不到 C libxc（libxc.so.15）")
 
 #: 小截断对照点（``ng = 65``）：稠密 ``eigh`` 廉价，两条策略在同一体系上都能跑满 SCF。
 GOLDEN_CUTOFF_HARTREE = 3.0

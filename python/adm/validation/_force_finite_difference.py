@@ -43,6 +43,7 @@ from adm.scf import BOHR_PER_ANGSTROM, run
 
 from ._perturbation import cartesian_positions_angstrom, shift_position
 from ._result import EV_PER_HARTREE_BOHR, ForceFiniteDifferenceResult
+from ._scf_defaults import DEFAULT_SCF_KWARGS as _SCF_DEFAULTS
 
 #: 中心差分默认步长（Å，任务卡口径 ~1e-4 Å：大到高于舍入噪声、小到高阶项可忽略）。
 DEFAULT_STEP_ANGSTROM = 1e-4
@@ -51,7 +52,10 @@ DEFAULT_TOLERANCE_EV_PER_ANGSTROM = 1e-1
 DEFAULT_TOLERANCE_HARTREE_PER_BOHR = DEFAULT_TOLERANCE_EV_PER_ANGSTROM / EV_PER_HARTREE_BOHR
 
 #: FD 对能量噪声敏感：默认用紧 SCF（差分把能量残差放大 ``1/2h``）。
-DEFAULT_SCF_KWARGS = {"max_iter": 200, "tol_drho": 1e-11, "tol_energy": 1e-11}
+#: 口径与应力 harness 共享（:mod:`._scf_defaults`）；nspin2×pbe 的噪声地板只对
+#: ``validate_stress_fd`` 生效——本 harness 的 ``run`` 默认 ``use_symmetry=True``，ζ=0 磁化
+#: 通道被对称化投影钉在 m≡0，无需地板（见 :func:`._scf_defaults.default_scf_kwargs`）。
+DEFAULT_SCF_KWARGS = dict(_SCF_DEFAULTS)
 
 
 def _resolve_components(components, natom):

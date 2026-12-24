@@ -9,6 +9,9 @@
 #include <stdexcept>
 #include <string>
 #include <xc.h>
+// libxc 7.x：泛函 id 宏（XC_LDA_X / XC_GGA_X_PBE 等）只在 xc_funcs.h，xc.h 不再顺带包含它
+// （5.x 时 xc.h 自行 include 了 xc_funcs.h）。
+#include <xc_funcs.h>
 
 #include "adm/scf/bessel.h"
 

@@ -52,9 +52,9 @@ find_package(OpenBLAS REQUIRED)
 # ADR-0051 A1.2：LAPACK 由 OpenBLAS 提供（撤独立 lapack 包）；cmake/FindLAPACK.cmake 覆盖内置
 # 模块，把 LAPACK 面收进同一权威根并导出 LAPACK::LAPACK。
 find_package(LAPACK REQUIRED)
-# ADR-0049 D3：libxc 的 API 兼容下界（5.2）是 find_package VERSION 的唯一表达；
-# 精确 pin（5.2.3）由 Findlibxc 在 configure 期断言。
-find_package(libxc 5.2 REQUIRED)
+# ADR-0049 D3：libxc 的 API 兼容下界（7.2）是 find_package VERSION 的唯一表达；
+# 精确 pin（7.2.1）由 Findlibxc 在 configure 期断言。
+find_package(libxc 7.2 REQUIRED)
 find_package(Eigen3 REQUIRED)  # 仅作测试 oracle（record 档，不 pin）
 find_package(GTest REQUIRED)   # record 档，不 pin
 # RULES §6 混合层级：OpenMP = 主机线程层（编译器运行时 libgomp，非新增依赖包）。

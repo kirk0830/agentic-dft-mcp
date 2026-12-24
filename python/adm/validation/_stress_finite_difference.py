@@ -82,6 +82,7 @@ from adm.scf.stress_analytic import (
 from adm.session import Session, reference_scf
 
 from ._perturbation import cartesian_positions_angstrom
+from ._scf_defaults import default_scf_kwargs
 from ._stress_state_session import (
     align_g_rows,
     reference_options,
@@ -97,9 +98,6 @@ DEFAULT_TOLERANCE_HARTREE_PER_BOHR3 = 1e-3
 #: 换算须**乘** ``BOHR_PER_ANGSTROM**3``：27.2114 eV × 1.8897³ ≈ 183.63 eV/Å³。
 #: 与 :data:`adm.ase.STRESS_TO_EV_PER_ANGSTROM3` 同口径（同一乘式）。
 EV_PER_HARTREE_PER_BOHR3 = HARTREE_TO_EV * BOHR_PER_ANGSTROM**3
-#: FD 对能量噪声敏感：默认用紧 SCF（差分把能量残差放大 ``1/2h``）。
-DEFAULT_SCF_KWARGS = {"max_iter": 200, "tol_drho": 1e-11, "tol_energy": 1e-11}
-
 #: 逐分量状态（``verification.components[*].status``）：有效且闭合 / 有效但超容差 / FD 腿不收敛。
 STATUS_OK = "ok"
 STATUS_TOLERANCE_EXCEEDED = "tolerance_exceeded"
@@ -526,7 +524,9 @@ def validate_stress_fd(
             （``ε_ij = ε_ji = h/2``），与 :func:`adm.scf.stress.calc_stress` 同口径。
         tolerance_hartree_per_bohr3: pass/fail 容差（Hartree/Bohr³）；``None`` = 缺省 ``1e-3``
             （硬截断壳层跳变量级，见模块文档）。
-        scf_kwargs: 透传给 SCF 的关键字（合并到默认紧 SCF 之上）。``use_nlcc`` 必须是 ``False``
+        scf_kwargs: 透传给 SCF 的关键字（合并到默认紧 SCF 之上；默认 ``tol_drho=1e-11``，唯一
+            例外是 nspin2×pbe 的磁化通道噪声地板 ``NSPIN2_PBE_TOL_DRHO_FLOOR=1e-8``，见该常量
+            注释；显式给的键逐键覆盖默认）。``use_nlcc`` 必须是 ``False``
             （解析侧没有芯密度视图，两侧必须同一口径）；``smearing_sigma`` 决定取总能还是
             Mermin 自由能（自旋直接给 ``nspin=2`` 时通常配 ``smearing_sigma`` + ``smearing_method``，
             否则固定占据可能不自洽）；``use_symmetry`` 必须显式 ``False``（``run`` 默认已翻转为
@@ -557,7 +557,11 @@ def validate_stress_fd(
     )
     if tolerance <= 0.0:
         raise ValueError(f"tolerance_hartree_per_bohr3 must be positive, got {tolerance}")
-    options = {**DEFAULT_SCF_KWARGS, "use_nlcc": False, **dict(scf_kwargs or {})}
+    nspin = int(config.get("nspin", 1))
+    xc = str(config.get("xc", "lda_pz"))
+    # 默认 tol_drho 按 (nspin, xc) 解析：仅 nspin2×pbe 在磁化通道噪声地板上（见地板常量）。
+    # 调用方显式给的 scf_kwargs 仍逐键覆盖默认。
+    options = {**default_scf_kwargs(nspin, xc), "use_nlcc": False, **dict(scf_kwargs or {})}
     if options["use_nlcc"]:
         raise NotImplementedError(
             "validate_stress_fd 只支持 use_nlcc=False：芯密度 rho_core 没有 Session 视图，"
@@ -573,8 +577,6 @@ def validate_stress_fd(
     cell_angstrom = np.asarray(config["cell"], dtype=np.float64)
     positions_angstrom = cartesian_positions_angstrom(config)
     volume_bohr3 = float(abs(np.linalg.det(cell_angstrom))) * BOHR_PER_ANGSTROM**3
-    nspin = int(config.get("nspin", 1))
-    xc = str(config.get("xc", "lda_pz"))
 
     # 解析侧：参考 SCF 只跑一次（与力共享同一份参考态）。
     if nspin == 1 and xc == "lda_pz":

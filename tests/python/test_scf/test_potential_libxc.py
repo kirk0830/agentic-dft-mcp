@@ -1,4 +1,4 @@
-"""libxc 接入管线：ctypes 直包 C libxc 5.2.3 与现硬编码 LDA PZ 的同源对拍（任务卡 BL-gga-01）。
+"""libxc 接入管线：ctypes 直包 C libxc 7.2.1 与现硬编码 LDA PZ 的同源对拍（任务卡 BL-gga-01）。
 
 被测：``adm.scf.potential.calc_exc_vxc_lda_libxc``（ctypes 路径）与 ``adm.scf.libxc`` 桥。
 对照基线：``adm.scf.potential.calc_exc_vxc_lda_pz``（wave-3/05 accepted 的闭式硬编码，本卡不改）。
@@ -11,7 +11,7 @@
   - 真空判据与 reference 逐字一致（``ρ > 1e-14``），且**以本侧掩码为准**（libxc 的
     ``dens_threshold`` 只是安全网，见 ``test_vacuum_mask_is_authoritative_over_libxc``）。
 
-C++ 侧的同一接入（``calc_exc_vxc_libxc``）与 pytest 路径共用同一个 ``libxc.so.9`` 二进制，
+C++ 侧的同一接入（``calc_exc_vxc_libxc``）与 pytest 路径共用同一个 ``libxc.so.15`` 二进制，
 故三方（Python libxc / Python 硬编码 / C++ libxc）互比见 ``tests/xc_test.cpp``。
 """
 
@@ -23,7 +23,8 @@ from adm.scf import calc_exc_vxc_lda_libxc, calc_exc_vxc_lda_pz, libxc
 #: 任务卡硬门：与硬编码 reference 的判据（相对差，口径同 C++ golden）。
 TEXTBOOK_TOL = 1e-12
 #: 同一 PZ81 参数化的判据（相对 ``max|Δ|/max(1, max|期望|)``，分母已含 1 的绝对地板）。
-#: A1.7② 实测定档 + 跨构建补底：本机 abk-py + libxc 5.2.3 实测 ``~2e-16``（模块 docstring 记录）；
+#: A1.7② 实测定档 + 跨构建补底：本机 abk-py + libxc 5.2.3 实测 ``~2e-16``（模块 docstring 记录），
+#: libxc 7.2.1 上 nspin1 X/PZ 跨版本零漂移（GB-X2 实测逐点 ≤6e-16）⇒ 同一档仍成立；
 #: 旧 1e-14 仅 ~45 ulp，跨 libxc 构建（CI conda 源码 vs 本机）余量薄 ⇒ 选定 **1e-13**，
 #: 与卡 A ``xc`` 族跨构建定档同值（禁重复校准），裕度本机 **500×**（≥3×）。
 #: 跨构建差异与 rank 无关（非归约量）⇒ 两档同值，不接 MPI 分档；错泛函/错单位仍远超这条线。
@@ -39,7 +40,7 @@ except OSError:  # 依赖前缀缺失/未设 ADM_LIBXC_PATH：C++ 侧仍由 ctes
     _LIBXC_PATH = None
 
 pytestmark = pytest.mark.skipif(
-    _LIBXC_PATH is None, reason="找不到 C libxc（libxc.so.9）；见 adm.scf.libxc.library_path"
+    _LIBXC_PATH is None, reason="找不到 C libxc（libxc.so.15）；见 adm.scf.libxc.library_path"
 )
 
 
@@ -56,9 +57,9 @@ def _densities_from_rs(radii):
     return 3.0 / (4.0 * np.pi * radii**3)
 
 
-def test_library_version_is_the_pinned_5_2_3():
-    """C++ 与 Python 必须落在同一 5.2.3（ADR-0031 决策 1：不装 pylibxc 正是为免版本差）。"""
-    assert libxc.version().startswith("5.2."), libxc.version()
+def test_library_version_is_the_pinned_7_2_1():
+    """C++ 与 Python 必须落在同一 7.2.1（ADR-0031 决策 1；版本锚由 ADR-0082 D8 定）。"""
+    assert libxc.version().startswith("7.2."), libxc.version()
     assert _LIBXC_PATH and "libxc" in _LIBXC_PATH
 
 

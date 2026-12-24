@@ -22,7 +22,7 @@
 
 // BL-gga-02 的四道门（对应 Python `adm.scf.potential.calc_exc_vxc_gga_libxc`）：
 //   1. 谱算子解析锚点：∇ρ / ∇·A 对本网格上精确的三角场（常系数）逐点吻合；
-//   2. 同源 elementwise：`calc_exc_vxc_gga` 对 Python ctypes libxc（同一 libxc.so.9 5.2.3）
+//   2. 同源 elementwise：`calc_exc_vxc_gga` 对 Python ctypes libxc（同一 libxc.so.15 7.2.1）
 //      生成的 exc/vrho/vsigma golden（逐点求值，只允许末位差）；
 //   3. 端到端同源：∇ρ → σ → libxc → 通量 → 散度 → 组装 整条管线对 Python
 //      `calc_exc_vxc_gga_libxc` 的 exc/vxc golden（FFTW vs pocketfft，1e-12）；
@@ -40,8 +40,9 @@ using Complex = std::complex<double>;
 constexpr double PIPELINE_TOL = 1e-12;
 //: 逐格点 elementwise 内核判据（同一 libxc 输入，逐点求值）。判据形态是 house norm
 //: ``max|Δ|/max(1, max|expect|)``。**跨构建账（ADR-0050 A1.2 / ADR-0051 D5）**：C++ 侧 libxc 是
-//: conda 源码构建、Python 侧 golden 由另一份构建生成 ⇒「同一 libxc.so.9 ⇒ 逐位相同（1e-15）」
-//: 的前提已失效。本机实测逐位相同（rel = 0）；GGA 的 PBE 相关项含 σ/ρ 的有理+对数链与密度
+//: 源码构建、Python 侧 golden 由另一份构建生成 ⇒「同一 libxc.so.15 ⇒ 逐位相同（1e-15）」的
+//: 前提对跨构建不成立。本机两端同一个 7.2.1 二进制实测逐位相同（rel = 0）；GGA 的 PBE 相关项
+//: 含 σ/ρ 的有理+对数链与密度
 //: 导数对消，跨构建预算按 ~数十 ulp 的放大算 ⇒ 取 1e-12（≈4500 ulp），仍比漏项/错系数的
 //: O(1e-2..1e0) 偏离小 10 个数量级以上。**两档同值**：跨构建不是归约序，不走 select_tol 分档。
 constexpr double ELEMENTWISE_TOL = 1e-12;
@@ -527,7 +528,7 @@ TEST(GgaTest, DivergenceMatchesAnalyticField) {
     EXPECT_LE(largest_constant, ANALYTIC_TOL) << "常数场的散度应消失，实测 " << largest_constant;
 }
 
-// --- 门 2：elementwise 同源（C++ libxc ↔ Python ctypes libxc，同一 libxc.so.9）----------
+// --- 门 2：elementwise 同源（C++ libxc ↔ Python ctypes libxc，同一 libxc.so.15）----------
 TEST(GgaTest, ElementwiseKernelMatchesPythonGolden) {
     Golden golden;
     const std::string path = golden_path("pbe_elementwise");

@@ -1,10 +1,12 @@
 """势能 kernel：Hartree、LDA-PZ 交换关联、UPF 局域势（numpy 参考实现，ADR-0017 step2/3）。
 
-另有 libxc 5.2.3 求值的 XC 场：LDA（:func:`calc_exc_vxc_lda_libxc`，BL-gga-01）、
+另有 libxc 7.2.1 求值的 XC 场：LDA（:func:`calc_exc_vxc_lda_libxc`，BL-gga-01）、
 GGA PBE（:func:`calc_exc_vxc_gga_libxc`，BL-gga-02，含实空间散度势）、共线自旋极化的
 LDA（:func:`calc_exc_vxc_lda_spin`，BL-spin-01：``nspin`` 通道末轴，上下势不同）与共线
 自旋极化的 GGA PBE（:func:`calc_exc_vxc_gga_spin_libxc`，BL-spin-02：每自旋谱梯度 + 交叉
-通量 ``2·vsigma_uu·∇ρ_up + vsigma_ud·∇ρ_down`` 的散度）。
+通量 ``2·vsigma_uu·∇ρ_up + vsigma_ud·∇ρ_down`` 的散度）。两个自旋核在**严格 ζ=0 闭壳层**
+（``ρ_up == ρ_down`` 逐位）时把两通道 XC 势取平均恢复物理自旋对称（ADR-0082 D14，见
+:func:`_symmetrize_closed_shell_potential`）；真磁 ``ζ ≠ 0`` 与 ``nspin = 1`` 逐位不变。
 
 全部输入输出为**内部单位**（Hartree / Bohr，RULES §5）；UPF 能量量的 Ry→Hartree 换算已在
 I/O 边界（``adm.io.read_upf``）完成，本模块不做任何单位换算。
@@ -150,7 +152,7 @@ def calc_exc_vxc_lda_pz(rho_grid):
 
 
 def calc_exc_vxc_lda_libxc(rho_grid):
-    """LDA 的 ``ε_xc`` 与 ``v_xc``，**由 C libxc 5.2.3 求值**（接入管线，ADR-0031）。
+    """LDA 的 ``ε_xc`` 与 ``v_xc``，**由 C libxc 7.2.1 求值**（接入管线，ADR-0031）。
 
     与 :func:`calc_exc_vxc_lda_pz` 是同一物理量的两个来源（同为 ``LDA_X`` + ``LDA_C_PZ``）：
     本函数调 libxc 的 ``xc_lda_exc_vxc``，那一支是闭式硬编码。对拍实测相对差 ~2e-16（同一
@@ -177,8 +179,56 @@ def calc_exc_vxc_lda_libxc(rho_grid):
     )
 
 
+def _closed_shell_density(rho_spin_grid):
+    """ζ=0（闭壳层）判据：``nspin=2`` 且两自旋通道**逐位**相等（``ρ_up == ρ_down``，零容差）。
+
+    **判据是精确位相等，不是容差比较**（ADR-0082 D14）：只有闭壳层（``ζ ≡ 0``，自旋通道严格
+    对称）才进入 :func:`_symmetrize_closed_shell_potential`；任何真磁体系（``ζ ≠ 0``，哪怕
+    只在个别格点差 1 ulp）逐位判否 ⇒ 原样返回、势场一字不动。``nspin=1``（通道末轴长 1）
+    也判否 ⇒ 非极化路径完全不受影响。
+    """
+    return rho_spin_grid.shape[-1] == 2 and np.array_equal(
+        rho_spin_grid[..., 0], rho_spin_grid[..., 1]
+    )
+
+
+def _symmetrize_closed_shell_potential(rho_spin_grid, potential_grid):
+    """ζ=0 时把 XC 势两自旋通道取平均，恢复闭壳层的**物理自旋对称不变量**（ADR-0082 D14）。
+
+    **物理正当性契约**：闭壳层（``ρ_up == ρ_down``）本应自旋对称（``v_xc^up == v_xc^down``）。
+    libxc 7.2.1 的 ``GGA_C_PBE`` 逐自旋通道独立求值，在 ζ=0 给 ``vrho_up/vrho_down`` 差 ≤1 ulp
+    （实测 max 6.9e-17；5.2.3 逐位相等）——这是数值伪影**非物理**。1 ulp 的不对称经 Davidson
+    本征求解（收敛判据无残差范数，近简并带可分叉，BL-davidson-residual-criterion）放大成
+    虚假通道磁化 1e-3 与 SCF 极限环。故本函数**只恢复物理不变量**（对称化 = 两通道平均，
+    对已相等的通道是逐位恒等操作 ``0.5·(a+a) == a``），不是「改物理凑一致」：势的泛函内容
+    （libxc 求值、散度项、真空掩码）一字未改，只把本应相等的「左右」自旋通道钉到同一值。
+
+    条件生效：仅 :func:`_closed_shell_density` 判真（``nspin=2`` 且两通道逐位相等）；否则原样
+    返回 ``potential_grid``（真磁 ``ζ ≠ 0`` 与 ``nspin=1`` 逐位不变）。LDA / GGA 通用。
+    """
+    if not _closed_shell_density(rho_spin_grid):
+        return potential_grid
+    symmetric = 0.5 * (potential_grid[..., 0] + potential_grid[..., 1])
+    return np.stack([symmetric, symmetric], axis=-1)
+
+
+def _symmetrize_closed_shell_sigma_potential(rho_spin_grid, sigma_potential):
+    """ζ=0 时 σ 偏导的通道对称化：``vsigma_uu ↔ vsigma_dd`` 取平均（``vsigma_ud`` 不动）。
+
+    自旋翻转（``up ↔ down``）下 σ 上三角分量 ``[uu, ud, dd]`` 互换首末项，故闭壳层的物理
+    对称性要求 ``vsigma_uu == vsigma_dd``。7.2.1 实测 PBE 两者已逐位相等（本函数为恒等操作）；
+    对称化在此只为**保证**通量场 ``A_s = Σ_b C_ab·∇ρ_b`` 与对称化后的势同源一致（``A_up ==
+    A_down``，见 :func:`_gga_spin_coupling`），不留给未来版本再次引入通道不对称的机会。
+    判据同 :func:`_closed_shell_density`（严格 ζ=0；否则原样返回）。
+    """
+    if not _closed_shell_density(rho_spin_grid):
+        return sigma_potential
+    symmetric = 0.5 * (sigma_potential[..., 0] + sigma_potential[..., 2])
+    return np.stack([symmetric, sigma_potential[..., 1], symmetric], axis=-1)
+
+
 def calc_exc_vxc_lda_spin(rho_spin_grid):
-    """共线自旋极化 LDA 的 ``ε_xc`` 与自旋分辨 ``v_xc``，由 C libxc 5.2.3 求值（BL-spin-01）。
+    """共线自旋极化 LDA 的 ``ε_xc`` 与自旋分辨 ``v_xc``，由 C libxc 7.2.1 求值（BL-spin-01）。
 
     物理（原子单位 Hartree/Bohr，RULES §5；ADR-0008 共线 LSDA，``nspin`` 是密度分量数）：
 
@@ -192,6 +242,9 @@ def calc_exc_vxc_lda_spin(rho_spin_grid):
       :func:`calc_exc_vxc_lda_libxc` 的 ``ρ > 1e-14`` 在 ``nspin = 1`` 时逐字一致）；否则
       ``exc`` 与该点的两个 ``vxc`` 分量都取 0。libxc 的 ``dens_threshold`` 关掉（0），真空语义
       只由本掩码定义。
+    - **ζ=0 自旋对称化**（ADR-0082 D14）：输入密度两通道**逐位相等**（严格闭壳层）时，返回的
+      ``vxc`` 两通道取平均（恢复闭壳层的物理自旋对称不变量，见
+      :func:`_symmetrize_closed_shell_potential`）；``nspin = 1`` 与真磁 ``ζ ≠ 0`` 逐位不变。
 
     Args
         rho_spin_grid: 密度（Bohr⁻³），形状 ``(..., nspin)``，``nspin ∈ {1, 2}``。
@@ -215,13 +268,13 @@ def calc_exc_vxc_lda_spin(rho_spin_grid):
     exchange = libxc.calc_exc_vxc_spin(density, nspin, libxc.LDA_X)
     correlation = libxc.calc_exc_vxc_spin(density, nspin, libxc.LDA_C_PZ)
     occupied = density.sum(axis=-1) > 1e-14
-    return np.where(occupied, exchange[0] + correlation[0], 0.0), np.where(
-        occupied[..., None], exchange[1] + correlation[1], 0.0
-    )
+    exc_grid = np.where(occupied, exchange[0] + correlation[0], 0.0)
+    vxc_grid = np.where(occupied[..., None], exchange[1] + correlation[1], 0.0)
+    return exc_grid, _symmetrize_closed_shell_potential(density, vxc_grid)
 
 
 def calc_exc_vxc_gga_libxc(rho_grid, g_cart, grid_shape):
-    """GGA PBE 的 ``ε_xc`` 与 ``v_xc``，**由 C libxc 5.2.3 求值 + 本仓库做散度势**。
+    """GGA PBE 的 ``ε_xc`` 与 ``v_xc``，**由 C libxc 7.2.1 求值 + 本仓库做散度势**。
 
     单卡范围 = PBE 交换关联（``GGA_X_PBE`` 101 + ``GGA_C_PBE`` 130，无合并 id，x + c 两次
     求和）；``nspin = 1``。
@@ -328,7 +381,7 @@ def calc_exc_vxc_gga_spin_libxc(rho_spin_grid, g_cart, grid_shape):
       其前、末维长 = ``prod(grid_shape)``（与 :func:`calc_exc_vxc_gga_libxc` 同一展平约定）。
     - 每通道独立谱梯度 ``∇ρ_σ``，再合成 σ 的上三角分量
       ``σ_uu = ∇ρ_up·∇ρ_up``、``σ_ud = ∇ρ_up·∇ρ_down``、``σ_dd = ∇ρ_down·∇ρ_down``
-      （Bohr⁻⁸，**每格点交错的三个分量**，本地 libxc 5.2.3 实测排布）。
+      （Bohr⁻⁸，**每格点交错的三个分量**，本地 libxc 7.2.1 实测排布）。
     - ``E_xc = ∫(ρ_up + ρ_down)·ε_xc dr``（libxc 的 ``zk`` 按**总密度**归一）。
     - 交叉通量（GGA 自旋的核心；系数来自 σ 的二次型/双线性，符号来自分部积分）：
 
@@ -340,6 +393,10 @@ def calc_exc_vxc_gga_spin_libxc(rho_spin_grid, g_cart, grid_shape):
       :func:`calc_exc_vxc_lda_spin`）；该点的 ``exc`` 与两个通道的 ``vxc`` 都取 0。
       ``vsigma`` 另行掩码到占据点（理由同 :func:`calc_exc_vxc_gga_libxc`：真空的 vsigma
       ∝ ρ^{-4/3}，让谱散度把噪声摊到全网格会破坏 FD 硬门）。
+    - **ζ=0 自旋对称化**（ADR-0082 D14）：输入密度两通道**逐位相等**（严格闭壳层）时，``vxc``
+      两通道取平均、``vsigma_uu/vsigma_dd`` 取平均（通量场 ``A`` 与势同源一致，见
+      :func:`_symmetrize_closed_shell_potential` / :func:`_symmetrize_closed_shell_sigma_potential`）；
+      ``nspin = 1`` 与真磁 ``ζ ≠ 0`` 逐位不变。
 
     Args
         rho_spin_grid: 密度（Bohr⁻³），形状 ``(..., npt, nspin)``。
@@ -373,6 +430,7 @@ def calc_exc_vxc_gga_spin_libxc(rho_spin_grid, g_cart, grid_shape):
     occupied = density.sum(axis=-1) > 1e-14
     # 通量只在占据点非零：真空 vsigma 数值噪声不得经谱散度扩散到全网格（见 docstring）。
     sigma_potential = np.where(occupied[..., None], exchange[2] + correlation[2], 0.0)
+    sigma_potential = _symmetrize_closed_shell_sigma_potential(density, sigma_potential)
     flux = np.einsum("...ab,...bi->...ai", _gga_spin_coupling(sigma_potential), gradient)
     # 每自旋独立谱散度（calc_grid_divergence 只收单通道矢量场，通道维在此展开）。
     divergence = np.stack(
@@ -384,7 +442,7 @@ def calc_exc_vxc_gga_spin_libxc(rho_spin_grid, g_cart, grid_shape):
     )
     exc_grid = np.where(occupied, exchange[0] + correlation[0], 0.0)
     vxc_grid = np.where(occupied[..., None], exchange[1] + correlation[1] - divergence, 0.0)
-    return exc_grid, vxc_grid
+    return exc_grid, _symmetrize_closed_shell_potential(density, vxc_grid)
 
 
 def _erf_grid(values):
