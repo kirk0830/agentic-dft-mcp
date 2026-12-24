@@ -41,6 +41,7 @@ DATA = Path(__file__).resolve().parents[2] / "data"
 PP_H = DATA / "H.LDA.UPF"
 PP_SI = DATA / "Si.pz-n-nc.UPF"
 PP_SI_PBE = DATA / "Si_ONCV_PBE-1.0.upf"
+PP_C_PBE = DATA / "C_ONCV_PBE-1.0.upf"
 CUTOFF = 4.0
 SIGMA = 0.02
 TOL = 1e-12
