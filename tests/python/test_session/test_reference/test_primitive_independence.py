@@ -263,9 +263,7 @@ def _run_manual_loop(config: dict) -> dict:
         for _iteration in range(1, int(SCF_KWARGS["max_iter"]) + 1):
             calc_vh_vloc_vxc(session, rho_grid, species, species_index, positions, rho_core)
             session.potential_grid()
-            evaluations = [
-                solve_warm(session, ik, nband=nband)[0] for ik in range(int(session.nk))
-            ]
+            evaluations = [solve_warm(session, ik, nband=nband)[0] for ik in range(int(session.nk))]
             occupations, number_of_bands, _fermi, entropy = calc_occupation(
                 session, kweights, number_of_electrons, 0.0, evaluations, "fermi-dirac"
             )

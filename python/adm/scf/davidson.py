@@ -16,14 +16,19 @@ S-正交化路径（``apply_s`` 只把 ``Sψ`` 喂给 RR 与残差，基本身�
 1. 起始：``hpsi = apply_h(psi_init)``（``nband`` 行），``nstart = nband``；
 2. **RR**：``rayleigh_ritz(psi[:nstart], hpsi[:nstart], nband, spsi[:nstart])`` → 当前最佳估计
    ``evals``/``psi_Ritz``/``hpsi_Ritz``；完整子空间保留供扩增；
-3. **逐带收敛**（``|Δε| < energy_tolerance``，**无残差范数判据**）：首轮无 prev ⇒ 全部未收敛；
-   ``unconverged_count == 0`` 或达 ``max_iterations`` 即停；
+3. **逐带残差双门收敛**（ADR-0083 D1/D13，修订 ADR-0023 决策 4）：真残差 ``‖r_i‖ < residual_tolerance``
+   **且** ``|Δε_i| < energy_tolerance``（|Δε| 门自第二轮起，首轮无 prev 视为过）；**首轮只接受
+   残差 ~0（``‖r_i‖ < FIRST_ROUND_EXACT_NORM`` ＝精确本征基）判收敛**——warm-start 猜（残差 ~8e-6）
+   首轮不收敛、进迭代，精度由 |Δε| 门自第二轮驱动（ADR-0083 D13；``residual_tolerance`` 是抓粗差
+   假收敛的安全网而非精度门）；
+   残差由缓存 Ritz 旋转结果得（免额外 apply_h）；``unconverged_count == 0`` 或达
+   ``max_iterations``（未收敛 ⇒ 返回逐带残差范数＋如实收敛位）即停；
 4. **残差**：``r = hpsi_Ritz − ε·spsi_Ritz``（``S = I`` 时 ``spsi_Ritz ≡ psi_Ritz``），**由缓存的
    Ritz 旋转结果得到，免额外 apply_h**（ADR-0023 决策 4：残差绝不重调 ``apply_h``）；
 5. **Teter 对角预条件**（Hartree 适配，见 :func:`teter_preconditioner`）：``r ← r / P(x)``，
    ``x = kinetic = |G+k|²/2``（``basis["kinetic"]``，**Hartree**，非隔壁 Ry 的 ``|G+k|²``）；
 6. **Euclidean 归一扩增**（不正交）：``new = r / ‖r‖``；``‖r‖ < 1e-12`` ⇒ **秩亏 ValueError**
-   （决策 6 护栏：不静默给错误物理）。追加进子空间，上限 ``nbase_x``；
+   （决策 6 护栏：仅真正扩增时触发，不静默给错误物理）。追加进子空间，上限 ``nbase_x``；
 7. **只对新矢量调 apply_h**（未收敛带子集，省算力，``scf-algorithms.md``）：
    ``hpsi[new] = apply_h(new)``；
 8. **重启**（``nstart + unconverged_count > nbase_x``）：塌缩回 ``nband`` 行
@@ -58,12 +63,22 @@ __all__ = ["davidson", "teter_preconditioner"]
 
 #: 逐带收敛阈值（Hartree，``|Δε| < energy_tolerance``）；1e-10 对能量已远超化学精度。
 DEFAULT_ENERGY_TOLERANCE = 1e-10
+#: 逐带真残差范数阈值（Hartree，``‖(H−εS)ψ_Ritz‖ < residual_tolerance``，ADR-0083 D1/D10）；
+#: 1e-5 Ha 是**可达档**（GPAW 缺省残差档量级先例，ADR-0083 D10 取代 D2 的 1e-6）：冻结非正交
+#: 扩增变体在近简并体系（Si Γ 价带三重分裂 ~2.4e-6）的残差停滞地板 ~2e-6，1e-6 低于地板 ⇒
+#: 默认 SCF 不收；1e-5 有裕度，同时仍抓粗差假收敛（N3a2 错带残差 ~1e-3 ≫ 1e-5）。
+DEFAULT_RESIDUAL_TOLERANCE = 1e-5
 #: 迭代上限（防止不收敛时静默转圈；正常小体系 ~10-30 轮）。
 DEFAULT_MAX_ITERATIONS = 100
 #: 子空间上限倍数 ``nbase_x = expansion_factor·nband``（ADR-0023 决策 4：ndim=2）。
 DEFAULT_EXPANSION_FACTOR = 2
 #: 扩增方向 Euclidean 范数下限：低于它说明残差已经线性相关于子空间（秩亏，决策 6 护栏）。
 RANK_DEFICIENT_NORM = 1e-12
+#: 首轮判收敛的残差档（Hartree，ADR-0083 D13）：首轮只接受**残差 ~0**（精确本征基猜测）判收敛，
+#: 与 :data:`RANK_DEFICIENT_NORM` 同档；**不是** :data:`DEFAULT_RESIDUAL_TOLERANCE`（那是抓粗差
+#: 假收敛的安全网、非精度门）。warm-start 猜（上一代 wfc，残差 ~8e-6）首轮不收敛、进迭代，
+#: 精度由 |Δε| 门自第二轮驱动（~1e-10）。
+FIRST_ROUND_EXACT_NORM = RANK_DEFICIENT_NORM
 
 
 def teter_preconditioner(kinetic):
@@ -104,6 +119,7 @@ def davidson(
     kinetic,
     *,
     energy_tolerance=DEFAULT_ENERGY_TOLERANCE,
+    residual_tolerance=DEFAULT_RESIDUAL_TOLERANCE,
     max_iterations=DEFAULT_MAX_ITERATIONS,
     expansion_factor=DEFAULT_EXPANSION_FACTOR,
     apply_s=None,
@@ -120,8 +136,12 @@ def davidson(
             **不要求**是 ``H`` 的本征矢，也不要求与本模块内部基正交。
         nband: 目标能带数（最低 ``nband`` 个），``1 ≤ nband ≤ ng``。
         kinetic: (ng,) ``basis["kinetic"]`` = ``|G+k|²/2``（**Hartree**），只用于 Teter 预条件。
-        energy_tolerance: 逐带收敛阈值（Hartree），``|Δε| < energy_tolerance`` 即该带收敛。
-        max_iterations: 迭代上限；达到即返回当前最佳估计（``converged`` 如实反映最后一轮）。
+        energy_tolerance: 逐带能量变化阈值（Hartree），``|Δε| < energy_tolerance``（自第二轮起）。
+        residual_tolerance: 逐带真残差范数阈值（Hartree），``‖(H−εS)ψ_Ritz‖ < residual_tolerance``
+            （自第二轮起；首轮只接受残差 ~0，见 :data:`FIRST_ROUND_EXACT_NORM`；ADR-0083 D1/D10/D13）。
+            逐带收敛 = 两门皆过。
+        max_iterations: 迭代上限；达到即返回当前最佳估计（``converged`` 如实反映最后一轮，
+            仍有带未收敛时 ``converged`` 不全真——调用方据此判定 NOT_CONVERGED）。
         expansion_factor: 子空间上限倍数（``nbase_x = expansion_factor·nband``），**须 ≥ 2**
             （ndim=2，ADR-0023 决策 4：重启后仍要留出追加 ``nband`` 个新方向的空间）。
         apply_s: 可选 ``apply_s(psi_batch) -> spsi_batch``（``Sψ``）；``None``（默认）表示 NCPP 的
@@ -132,19 +152,23 @@ def davidson(
             ``None`` 表示调用方不检查。
 
     Returns
-        ``(evals, psi, hpsi, niter, converged)``：
+        ``(evals, psi, hpsi, niter, converged, residual_norms)``：
 
         - ``evals``: (nband,) float64，升序本征值（Hartree）；
         - ``psi``: (nband, ng) complex128，最后一轮 RR 的 Ritz 矢量（NCPP 下两两正交归一）；
         - ``hpsi``: (nband, ng) complex128，同一旋转下的 ``Hψ``（缓存，下游残差/力直接用）；
         - ``niter``: 实际迭代轮数（1 ≤ niter ≤ max_iterations）；
-        - ``converged``: (nband,) bool，逐带 ``|Δε| < energy_tolerance``。
+        - ``converged``: (nband,) bool，逐带双门（``‖r‖ < residual_tolerance`` 且
+          ``|Δε| < energy_tolerance``，首轮 |Δε| 门视为过；**首轮残差门只接受 ~0**，
+          ``‖r‖ < FIRST_ROUND_EXACT_NORM``，ADR-0083 D1/D13）；
+        - ``residual_norms``: (nband,) float64，末轮逐带真残差范数（诊断用，ADR-0083 D3/D5）。
 
     Raises
         ValueError: ``psi_init``/``kinetic`` 形状不符、``nband`` 越界（``> ng`` 或行数不符）、
-            参数非法（``expansion_factor < 2``、``max_iterations < 1``、``energy_tolerance ≤ 0``）、
-            ``nbase_x >= max_subspace``（子空间超全 PW 空间）、或扩增方向 Euclidean 范数
-            ``< 1e-12``（残差线性相关 = 秩亏，ADR-0023 决策 6：不静默给错误物理）。
+            参数非法（``expansion_factor < 2``、``max_iterations < 1``、``energy_tolerance ≤ 0``、
+            ``residual_tolerance ≤ 0``）、``nbase_x >= max_subspace``（子空间超全 PW 空间）、或
+            扩增方向 Euclidean 范数 ``< 1e-12``（残差线性相关 = 秩亏，ADR-0023 决策 6：不静默给
+            错误物理；仅真正扩增时触发，残差已收敛的精确猜测不触）。
     """
     startup = np.asarray(psi_init, dtype=np.complex128)
     if startup.ndim != 2:
@@ -165,6 +189,8 @@ def davidson(
     max_iterations = int(max_iterations)
     if not float(energy_tolerance) > 0.0:
         raise ValueError(f"energy_tolerance {energy_tolerance} must be positive")
+    if not float(residual_tolerance) > 0.0:
+        raise ValueError(f"residual_tolerance {residual_tolerance} must be positive")
     if int(expansion_factor) != expansion_factor or int(expansion_factor) < 2:
         raise ValueError(
             f"expansion_factor {expansion_factor} must be an integer >= 2 "
@@ -200,6 +226,7 @@ def davidson(
     converged = np.zeros(nband, dtype=bool)
     psi_Ritz = None
     hpsi_Ritz = None
+    residual_norms = np.zeros(nband, dtype=np.float64)
     niter = 0
 
     for iteration in range(1, max_iterations + 1):
@@ -208,24 +235,33 @@ def davidson(
             psi[:nstart], hpsi[:nstart], nband, None if spsi is None else spsi[:nstart]
         )
         niter = iteration
-        # 逐带收敛：首轮无 prev ⇒ 全未收敛（无残差范数判据，ADR-0023 决策 4）。
+        # 残差 (H − εS)ψ_Ritz 来自**缓存的 Ritz 旋转结果**：不重调 apply_h/apply_s。
+        if spsi is not None:
+            spsi_Ritz[...] = vcc.T @ spsi[:nstart]  # 同一旋转下的 Sψ（S=I 时就是 psi_Ritz）
+        overlap_Ritz = psi_Ritz if spsi_Ritz is None else spsi_Ritz
+        # 复用 correction 缓冲（nband 行）逐带真残差 → 范数（零额外算符作用，ADR-0083 D1）。
+        correction[...] = hpsi_Ritz - evals[:, None] * overlap_Ritz
+        residual_norms = np.sqrt(np.sum(np.abs(correction) ** 2, axis=1))
+        # 逐带双门（ADR-0083 D1/D13）：首轮无 prev，且**只接受残差 ~0（精确本征基）判收敛**——不是
+        # < residual_tolerance（tolR 是抓粗差假收敛安全网、非精度门；warm-start 猜残差 ~8e-6 首轮不
+        # 收敛、进迭代，|Δε| 门自第二轮驱动精度）。第二轮起两门皆过才判收敛。
         if evals_prev is None:
-            unconverged = np.ones(nband, dtype=bool)
+            unconverged = ~(residual_norms < FIRST_ROUND_EXACT_NORM)
         else:
-            unconverged = np.abs(evals - evals_prev) >= float(energy_tolerance)
+            residual_ok = residual_norms < float(residual_tolerance)
+            unconverged = ~(residual_ok & (np.abs(evals - evals_prev) < float(energy_tolerance)))
         converged = ~unconverged
         evals_prev = evals
         unconverged_count = int(np.count_nonzero(unconverged))
         if unconverged_count == 0 or iteration == max_iterations:
             break
 
-        # 残差 (H − εS)ψ_Ritz 来自**缓存的 Ritz 旋转结果**：不重调 apply_h/apply_s。
-        if spsi is not None:
-            spsi_Ritz[...] = vcc.T @ spsi[:nstart]  # 同一旋转下的 Sψ（S=I 时就是 psi_Ritz）
+        # 仅未收敛带的残差（原位紧凑到 correction 前 unconverged_count 行）→ 预条件 → 归一。
         active = np.flatnonzero(unconverged)
+        for target, band in enumerate(active):
+            if target != band:
+                correction[target] = correction[band]
         block = correction[:unconverged_count]
-        block[...] = hpsi_Ritz[active]
-        block -= evals[active, None] * (psi_Ritz[active] if spsi_Ritz is None else spsi_Ritz[active])
         block /= preconditioner[None, :]  # Teter 对角预条件（x = kinetic，Hartree）
         norms = np.sqrt(np.sum(np.abs(block) ** 2, axis=1))
         if float(norms.min()) < RANK_DEFICIENT_NORM:
@@ -252,4 +288,4 @@ def davidson(
             spsi[appended] = _apply(apply_s, psi[appended], "apply_s")
         nstart += unconverged_count
 
-    return evals, psi_Ritz, hpsi_Ritz, niter, converged
+    return evals, psi_Ritz, hpsi_Ritz, niter, converged, residual_norms

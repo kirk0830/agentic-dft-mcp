@@ -3,7 +3,7 @@
 格式：`## [版本] - YYYY-MM-DD`；只记**对外可见**的变化（产品入口 / tool 面 / 物理能力 / 环境前置）。
 内部重构与卡级细节在 `.qoder/docs/tasks/` 与 `.qoder/docs/adr/`（本地私有，ADR-0044），不在此重复。
 
-## [未发布] - 2026-12-24
+## [未发布] - 2026-12-25
 
 ### 变更（环境前置 · 数值面）
 
@@ -20,6 +20,27 @@
     相对 ≤8.3e-9。`lda_pz`×nspin1 闭式主路径不经 libxc ⇒ 逐位基线不变。
   - 不涉及产品 tool 面/wire 契约变化；**同一 `libxc.so.15` 同进程只能有一份**（cuda 与 cpu 变体
     同 SONAME，GB-X1 §1.4④）——cuda 变体留待后续卡，且不与本 cpu 变体同进程加载。
+
+### 变更（数值面 · 本征求解收敛判据）
+
+- **Davidson 残差双门判据＋未收敛诚实暴露（ADR-0083，修订 ADR-0023 决策 4）**：三轨（Python /
+  GPU / C+++MPI）本征求解器的逐带收敛判据由「仅 |Δε|」改为**双门并联**——
+  真残差 `‖(H−εS)ψ_Ritz‖ < residual_tolerance` **且** `|Δε| < energy_tolerance` 两门皆过才判该带
+  收敛（残差复用已缓存的 Ritz 残差，零额外 apply_h/算符作用）。
+  - **未收敛不再静默**：达 `max_iterations` 仍有带未收敛时状态为 `NOT_CONVERGED`（MCP `eigensolve` /
+    `solve_warm` diagnostics 回 `status="not_converged"`＋逐带 `converged_per_band`＋逐带真残差范数
+    `residual_norms`，server 不硬报错，由 agent 自决续迭代/调容差/中止）。
+  - **首轮语义**：首轮仅精确本征基猜测（残差 ~0，<1e-12）判收敛；warm-start 猜（如上一代波函数，
+    残差 ~1e-5 量级）首轮不判收敛、进入迭代由 |Δε| 门驱动精度（~1e-10 档），避免 1 轮 lazy 假收敛。
+  - **缺省容差**：`residual_tolerance` 缺省 **1e-5 Ha**（定位为抓粗差假收敛的安全网；可达档，
+    高于冻结非正交扩增变体在近简并体系的残差停滞地板），`energy_tolerance` 缺省保持 **1e-10 Ha**；
+    `eigensolve` / `solve_warm` 均作参数暴露（kernel 签名＋MCP tool 入参）。
+  - **接口**：`eigensolve` 请求 wire 增加 `residual_tolerance` 字段（C++ / MPI 侧同形）；本征 kernel
+    返回增加逐带残差范数。三轨（threads / gpu / mpi）同契约。
+  - **数值影响（对外可见）**：近简并体系假收敛被抓（N3a2 错带残差 ~1e-3 ≫ tolR，报 `not_converged`）；
+    良态体系默认容差下仍收敛（Si Γ 参考环 18 → 22 代）；逐位 golden 基线随判据行为变更重铸。
+    旧的「vs `git show HEAD` 逐位相同」测试不变量（`test_pp_species_bag` /
+    `test_force_kb_species` 的 `*_bitwise_identical_to_head`）因故意数值变更退休。
 
 ### 修正（验证契约 · 收敛判据）
 

@@ -707,6 +707,7 @@ struct DavidsonWorkspace {
     adm::DenseMatrix spsi_rotated;
     std::vector<double> evals;
     std::array<bool, 64> converged{};
+    std::array<double, 64> residual_norms{};
     std::vector<Complex> subspace_work;
     std::vector<double> real_work;
     std::size_t niter = 0;
@@ -794,10 +795,12 @@ TEST(MatrixfreeTest, EndToEndEigensolve) {
         adm::DenseMatrix guess = initial_guess(context);
         DavidsonWorkspace workspace(nband, context.ng(), nbase_x);
         adm::DavidsonStatus status = adm::davidson(
-            cd, apply_h, apply_s, guess, nband, const_span(context.kinetic), 1e-12, 200, 2, 0,
-            workspace.psi, workspace.hpsi, workspace.spsi, workspace.correction,
-            workspace.psi_rotated, workspace.hpsi_rotated, workspace.spsi_rotated, workspace.evals,
-            std::span<bool>(workspace.converged.data(), nband), workspace.niter,
+            cd, apply_h, apply_s, guess, nband, const_span(context.kinetic), 1e-12,
+            adm::DEFAULT_RESIDUAL_TOLERANCE, 200, 2, 0, workspace.psi, workspace.hpsi,
+            workspace.spsi, workspace.correction, workspace.psi_rotated, workspace.hpsi_rotated,
+            workspace.spsi_rotated, workspace.evals,
+            std::span<bool>(workspace.converged.data(), nband),
+            std::span<double>(workspace.residual_norms.data(), nband), workspace.niter,
             workspace.subspace_work, workspace.real_work);
         ASSERT_EQ(status, adm::DavidsonStatus::OK) << name;
 
@@ -851,11 +854,13 @@ TEST(MatrixfreeTest, ZeroLocalRowRanksEnterCollective) {
     adm::DenseMatrix guess = initial_guess(context);
     DavidsonWorkspace workspace(nband, context.ng(), nbase_x);
     adm::DavidsonStatus status =
-        adm::davidson(cd, apply_h, apply_s, guess, nband, const_span(context.kinetic), 1e-12, 200,
-                      2, 0, workspace.psi, workspace.hpsi, workspace.spsi, workspace.correction,
-                      workspace.psi_rotated, workspace.hpsi_rotated, workspace.spsi_rotated,
-                      workspace.evals, std::span<bool>(workspace.converged.data(), nband),
-                      workspace.niter, workspace.subspace_work, workspace.real_work);
+        adm::davidson(cd, apply_h, apply_s, guess, nband, const_span(context.kinetic), 1e-12,
+                      adm::DEFAULT_RESIDUAL_TOLERANCE, 200, 2, 0, workspace.psi, workspace.hpsi,
+                      workspace.spsi, workspace.correction, workspace.psi_rotated,
+                      workspace.hpsi_rotated, workspace.spsi_rotated, workspace.evals,
+                      std::span<bool>(workspace.converged.data(), nband),
+                      std::span<double>(workspace.residual_norms.data(), nband), workspace.niter,
+                      workspace.subspace_work, workspace.real_work);
     ASSERT_EQ(status, adm::DavidsonStatus::OK);
     for (std::size_t band = 0; band < nband; ++band) {
         ASSERT_TRUE(std::isfinite(workspace.evals[band]));
@@ -891,11 +896,13 @@ TEST(MatrixfreeTest, BatchVariationCompact) {
     adm::DenseMatrix guess = initial_guess(context);
     DavidsonWorkspace workspace(nband, context.ng(), nbase_x);
     adm::DavidsonStatus status =
-        adm::davidson(cd, apply_h, apply_s, guess, nband, const_span(context.kinetic), 1e-12, 200,
-                      2, 0, workspace.psi, workspace.hpsi, workspace.spsi, workspace.correction,
-                      workspace.psi_rotated, workspace.hpsi_rotated, workspace.spsi_rotated,
-                      workspace.evals, std::span<bool>(workspace.converged.data(), nband),
-                      workspace.niter, workspace.subspace_work, workspace.real_work);
+        adm::davidson(cd, apply_h, apply_s, guess, nband, const_span(context.kinetic), 1e-12,
+                      adm::DEFAULT_RESIDUAL_TOLERANCE, 200, 2, 0, workspace.psi, workspace.hpsi,
+                      workspace.spsi, workspace.correction, workspace.psi_rotated,
+                      workspace.hpsi_rotated, workspace.spsi_rotated, workspace.evals,
+                      std::span<bool>(workspace.converged.data(), nband),
+                      std::span<double>(workspace.residual_norms.data(), nband), workspace.niter,
+                      workspace.subspace_work, workspace.real_work);
     ASSERT_EQ(status, adm::DavidsonStatus::OK);
     ASSERT_FALSE(batches.empty());
     EXPECT_EQ(batches.front(), nband) << "首次作用在 psi_init 的 nband 行";

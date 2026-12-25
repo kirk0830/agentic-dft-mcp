@@ -77,7 +77,8 @@ def orthonormal_vectors(rng, rows, columns):
 def near_solved_vectors(dense_h, nband, rng, perturbation=1e-8):
     """``nband−1`` 个近乎精确的本征矢（加 ``perturbation``）+ 1 个随机单位矢量。
 
-    扰动让残差非零（**精确**本征基的残差恰为零，会被秩亏护栏拦下）；只剩那一带未收敛 ⇒
+    扰动让残差非零（**精确**本征基的残差 ~0 在 ADR-0083 D13 下首轮即判收敛，不再产生扩增方向）；
+    扰动后的残差 ~1e-8：首轮不收敛（D13 首轮只接受残差 ~0），第二轮起余下那一带未收敛 ⇒
     子空间每轮只增 1 行（增量 ``notconv`` 扩增的直接证据，固定加倍会立刻破功）。
     """
     ng = dense_h.shape[0]
@@ -102,6 +103,9 @@ def kinetic_axis(dim):
     """``|G+k|²/2``（Hartree）的合成取值：球内从 0 到 5 线性铺开（只影响预条件速率）。"""
     return np.linspace(0.0, 5.0, dim)
 
+
+#: 逐带真残差范数阈值（Hartree，ADR-0083 D1/D10 = 可达档 1e-5；与 kernel 缺省同值）。
+RESIDUAL_TOLERANCE = 1e-5
 
 #: (名字, ng, nband, expansion_factor, energy_tolerance, max_iterations, 猜测方式, 是否 SPD 重叠,
 #:  是否要求收敛, 抓什么)
@@ -144,12 +148,13 @@ def run_case(spec, rng):
 
     davidson_module.rayleigh_ritz = spy_rayleigh_ritz
     try:
-        evals, psi, hpsi, niter, converged = davidson_module.davidson(
+        evals, psi, hpsi, niter, converged, residual_norms = davidson_module.davidson(
             apply_h,
             psi_init,
             nband,
             kinetic,
             energy_tolerance=energy_tolerance,
+            residual_tolerance=RESIDUAL_TOLERANCE,
             max_iterations=max_iterations,
             expansion_factor=expansion_factor,
             apply_s=None if overlap is None else apply_s,
@@ -161,6 +166,7 @@ def run_case(spec, rng):
     psi = np.asarray(psi, dtype=COMPLEX128)
     hpsi = np.asarray(hpsi, dtype=COMPLEX128)
     converged = np.asarray(converged, dtype=bool)
+    residual_norms = np.asarray(residual_norms, dtype=np.float64)
     assert niter == len(growth), f"{name}: niter {niter} != RR 轮数 {len(growth)}"
     assert len(applied_rows) == len(growth), f"{name}: apply_h 次数 != RR 轮数（残差重调了算符？）"
     assert np.all(np.diff(evals) >= -1e-12), f"{name}: evals 非升序（取错端？）"
@@ -188,15 +194,26 @@ def run_case(spec, rng):
         gram = psi.conj() @ psi.T
     residual_max = float(np.max(np.abs(residual)))
     gram_max = float(np.max(np.abs(gram - np.eye(nband))))
+    # 残差范数自洽：返回的逐带范数 == 末轮真残差 ‖(H−εS)ψ_Ritz‖；双门语义（ADR-0083 D1/D13）。
+    independent_norms = np.sqrt(np.sum(np.abs(residual) ** 2, axis=1))
+    assert np.allclose(residual_norms, independent_norms, rtol=1e-12, atol=1e-15), (
+        f"{name}: 返回残差范数 {residual_norms} != 独立重算 {independent_norms}"
+    )
+    # 本表 7 例的末轮都在第二轮之后（首轮残差 O(1) 或 ~1e-8 ≫ 首轮精确档 1e-12），故掩码逐带
+    # 等于残差门（此时 |Δε| 门已过）。
+    assert np.array_equal(converged, residual_norms < RESIDUAL_TOLERANCE), (
+        f"{name}: 收敛掩码未反映残差门（{converged} vs {residual_norms}）"
+    )
 
     lines = [
-        "version 1",
+        "version 2",
         f"case {name}",
         "reference python_davidson",
         f"ng {ng}",
         f"nband {nband}",
         f"expansion_factor {expansion_factor}",
         f"energy_tolerance {energy_tolerance:.17g}",
+        f"residual_tolerance {RESIDUAL_TOLERANCE:.17g}",
         f"max_iterations {max_iterations}",
         f"has_overlap {1 if with_overlap else 0}",
         f"psi_init {_format_complex(psi_init)}",
@@ -211,6 +228,7 @@ def run_case(spec, rng):
             f"psi {_format_complex(psi)}",
             f"hpsi {_format_complex(hpsi)}",
             f"converged {_format_int(converged)}",
+            f"residual_norms {_format_double(residual_norms)}",
             f"niter {niter}",
             f"growth {_format_int(growth)}",
             f"applied {_format_int(applied_rows)}",

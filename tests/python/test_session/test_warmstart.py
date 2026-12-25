@@ -15,7 +15,7 @@ import pytest
 
 from adm import _core
 from adm.scf import calc_rho_from_core, calc_structure_factor, fft_g_to_grid
-from adm.scf.davidson import RANK_DEFICIENT_NORM
+from adm.scf.davidson import DEFAULT_RESIDUAL_TOLERANCE, RANK_DEFICIENT_NORM
 from adm.scf.driver._matrixfree import (
     WARM_START_GUARD_MARGIN,
     _calc_rayleigh_ritz_once,
@@ -161,28 +161,33 @@ def test_empty_front_is_rejected(invariant_front) -> None:
 def test_invariant_subspace_takes_rr_bypass(invariant_front) -> None:
     """已是不变子空间 ⇒ RR 旁路（used_rr_bypass=True，不進 Davidson），本征值即谱。"""
     session = invariant_front["session"]
-    _status, _evals, residual = _calc_guarded_residual(session, 0, SI_NBAND)
+    _status, _evals, residual, ritz_norms = _calc_guarded_residual(session, 0, SI_NBAND)
     assert residual < WARM_START_RESIDUAL_NORM
+    assert np.all(np.asarray(ritz_norms) < DEFAULT_RESIDUAL_TOLERANCE)
 
-    evals, status, used_rr_bypass = solve_warm(
+    evals, status, used_rr_bypass, converged, residual_norms, niter = solve_warm(
         session, 0, nband=SI_NBAND, energy_tolerance=EIGEN_TOL_TIGHT
     )
     assert used_rr_bypass is True
     assert status == _core.binding.RayleighRitzStatus.OK
+    assert np.all(converged) and int(niter) == 0
+    assert np.all(residual_norms < DEFAULT_RESIDUAL_TOLERANCE)
     assert np.allclose(evals, invariant_front["dense_evals"][:SI_NBAND], rtol=HOUSE_RTOL, atol=EVAL_TOL)
 
 
 def test_perturbed_subspace_falls_to_davidson(perturbed_front) -> None:
     """子空间被扰动 ⇒ 走 Davidson（used_rr_bypass=False），仍收敛到同一最低谱。"""
     session = perturbed_front["session"]
-    _status, _evals, residual = _calc_guarded_residual(session, 0, SI_NBAND)
+    _status, _evals, residual, _norms = _calc_guarded_residual(session, 0, SI_NBAND)
     assert residual > WARM_START_RESIDUAL_NORM
 
-    evals, status, used_rr_bypass = solve_warm(
+    evals, status, used_rr_bypass, converged, residual_norms, niter = solve_warm(
         session, 0, nband=SI_NBAND, energy_tolerance=EIGEN_TOL_TIGHT
     )
     assert used_rr_bypass is False
     assert status == _core.binding.DavidsonStatus.OK
+    assert np.all(converged) and int(niter) >= 1
+    assert np.all(residual_norms < DEFAULT_RESIDUAL_TOLERANCE)
     assert np.allclose(evals, perturbed_front["dense_evals"][:SI_NBAND], rtol=HOUSE_RTOL, atol=EVAL_TOL)
 
 
@@ -193,7 +198,9 @@ def test_criterion_matches_matrixfree_oracle(warm_setup, front_fixture, request)
     session = warm_setup["session"]
     basis = warm_setup["basis"]
     coefficients = np.array(session.wfc(0))
-    status, evals_module, residual_module = _calc_guarded_residual(session, 0, SI_NBAND)
+    status, evals_module, residual_module, _norms_module = _calc_guarded_residual(
+        session, 0, SI_NBAND
+    )
     assert status == _core.binding.RayleighRitzStatus.OK
 
     potential_g = potential_g_from_field(session, basis)
@@ -201,7 +208,7 @@ def test_criterion_matches_matrixfree_oracle(warm_setup, front_fixture, request)
     def apply_h(vectors):
         return hpsi_reference(session, basis, 0, vectors, potential_g)
 
-    evals_oracle, _psi_ritz, residual_oracle = _calc_rayleigh_ritz_once(
+    evals_oracle, _psi_ritz, residual_oracle, _norms_oracle = _calc_rayleigh_ritz_once(
         apply_h, coefficients, SI_NBAND, np.asarray(session.kinetic(0))
     )
     assert np.allclose(evals_module, evals_oracle, rtol=HOUSE_RTOL, atol=EVAL_TOL)
@@ -219,7 +226,7 @@ def test_accept_swaps_wfc_front_and_evals_views(invariant_front) -> None:
     """RR 旁路的 accept 换 wfc 指针：旧 front 视图变 ``wfc_back``，evals 视图同步，返回值是副本。"""
     session = invariant_front["session"]
     old_front = session.wfc(0)
-    evals, _status, used_rr_bypass = solve_warm(
+    evals, _status, used_rr_bypass, _converged, _residual_norms, _niter = solve_warm(
         session, 0, nband=SI_NBAND, energy_tolerance=EIGEN_TOL_TIGHT
     )
     assert used_rr_bypass is True

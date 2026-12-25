@@ -362,7 +362,7 @@ def solve_warm(session_id: str, ik: int = 0, nband: int | None = None) -> dict:
     """见 ``adm.session.solve_warm``（阈值的缺省由会话的 allocate 值给出）。"""
     session = session_of(session_id)
     band = int(session.nband) if not nband else int(nband)
-    evals, status, used_rr = warm_solve_warm(
+    evals, status, used_rr, converged, residual_norms, niter = warm_solve_warm(
         session,
         int(ik),
         nband=band,
@@ -379,7 +379,17 @@ def solve_warm(session_id: str, ik: int = 0, nband: int | None = None) -> dict:
         values={"evals": np.asarray(evals, dtype=np.float64), "used_rr_bypass": bool(used_rr)},
         actions=("calc_occupation", "inspect_field"),
     )
-    record["diagnostics"].update(status_block(status, ik=int(ik), nband=band))
+    record["diagnostics"].update(
+        status_block(
+            status,
+            ik=int(ik),
+            nband=band,
+            niter=int(niter),
+            converged_bands=int(np.count_nonzero(converged)),
+            converged_per_band=[bool(value) for value in np.asarray(converged).reshape(-1)],
+            residual_norms=[float(value) for value in np.asarray(residual_norms).reshape(-1)],
+        )
+    )
     return record
 
 

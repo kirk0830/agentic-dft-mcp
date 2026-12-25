@@ -687,7 +687,7 @@ TEST(RpcCodecGolden, MatchesGoldenFixtures) {
                 adm::decode_reply(entry.op, payload, status, message);
             EXPECT_EQ(status, entry.status);
             EXPECT_EQ(message, entry.message);
-            if (status == 0) {
+            if (status == 0 || !fields.empty()) {
                 compare_fields(entry.fields, fields);
             } else {
                 EXPECT_TRUE(fields.empty());

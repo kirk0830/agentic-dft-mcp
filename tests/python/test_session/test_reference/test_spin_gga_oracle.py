@@ -35,7 +35,12 @@ from test_scf.conftest import (
     si_input,
 )
 
-from .conftest import SCF_KWARGS, THREADING_FORCES_ATOL, assert_close, assert_matches_oracle
+from .conftest import (
+    SCF_KWARGS,
+    THREADING_FORCES_ATOL,
+    assert_close,
+    assert_matches_oracle,
+)
 
 #: tests/data 只带一份 PBE 赝势（ONCV）；多物种×GGA 在 MCP 矩阵里用它代表两个物种。
 PBE_PP_PATH = str(DATA_DIR / "Si_ONCV_PBE-1.0.upf")
@@ -135,8 +140,9 @@ def spin_lda_oracle() -> dict:
 
 @pytest.fixture(scope="module")
 def spin_lda_reference() -> dict:
+    # 迭代预算与 oracle 同口径（SPIN_LDA_ORACLE_KWARGS，见该常量注释）：本体系 SCF 尾慢且线程敏感。
     return _run_reference(
-        spin_lda_h_input(), **SCF_KWARGS, smearing_sigma=SPIN_SMEARING_SIGMA
+        spin_lda_h_input(), **SPIN_LDA_ORACLE_KWARGS, smearing_sigma=SPIN_SMEARING_SIGMA
     )
 
 

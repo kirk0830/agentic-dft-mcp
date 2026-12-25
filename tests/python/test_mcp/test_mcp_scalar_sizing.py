@@ -287,7 +287,10 @@ def test_mcp_eigensolve_default_and_explicit_match_direct_path(
                 max_iterations: int,
                 expansion_factor: int,
                 max_subspace: int,
-            ) -> tuple[object, NDArray[np.bool_], int]:
+                *,
+                hpsi_ready: bool = False,
+                residual_tolerance: float = 1e-6,
+            ) -> tuple[object, NDArray[np.bool_], int, NDArray[np.float64]]:
                 observed.append(
                     (
                         int(ik_arg),
@@ -306,6 +309,8 @@ def test_mcp_eigensolve_default_and_explicit_match_direct_path(
                     max_iterations,
                     expansion_factor,
                     max_subspace,
+                    hpsi_ready=hpsi_ready,
+                    residual_tolerance=residual_tolerance,
                 )
 
             def spy_wave_count(self: Session, index: int) -> int:
@@ -316,7 +321,7 @@ def test_mcp_eigensolve_default_and_explicit_match_direct_path(
             monkeypatch.setattr(Session, "wave_count", spy_wave_count)
 
             await _call(bridge, "init_wfc", session_id=session_id, ik=ik, nband=BAND)
-            status_ref, converged_ref, niter_ref = original_eigensolve(
+            status_ref, converged_ref, niter_ref, residual_ref = original_eigensolve(
                 session, ik, BAND, EIGEN_TOL, EIGEN_ITERS, FACTOR, capacity
             )
             evals_ref = np.array(session.evals(ik), dtype=np.float64)
@@ -352,7 +357,7 @@ def test_mcp_eigensolve_default_and_explicit_match_direct_path(
             )
 
             await _call(bridge, "init_wfc", session_id=session_id, ik=ik, nband=BAND)
-            status_exp, converged_exp, niter_exp = original_eigensolve(
+            status_exp, converged_exp, niter_exp, residual_exp = original_eigensolve(
                 session, ik, BAND, EIGEN_TOL, EIGEN_ITERS, FACTOR, EXPLICIT
             )
             evals_exp = np.array(session.evals(ik), dtype=np.float64)

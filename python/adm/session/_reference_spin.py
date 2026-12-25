@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from adm.scf.driver._convergence import _calc_spin_drho
+from adm.scf.driver._matrixfree import _eigen_info, _summarize_eigen
 from adm.scf.driver._density import (
     _split_density_by_magnetization,
     _split_density_equally,
@@ -78,12 +79,14 @@ def _solve_channels(
     staged: dict,
     rho_grid: NDArray[np.float64],
     wfc_start,
-) -> tuple[list, list, NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+) -> tuple[list, list, NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], dict]:
     """自旋通道循环：逐通道写 ``v_xc^σ`` → assemble → 逐 k 暖启动，返回势/谱/波函数容器。
 
     Returns
-        ``(evals_all, wfc_all, rho_xc_total, exc_grid, vxc_spin)``；``wfc_start[ispin][ik]`` 是
-        上一代该通道的本征矢（首代 = :func:`init_wfc` 的播种），``None`` 即播种。
+        ``(evals_all, wfc_all, rho_xc_total, exc_grid, vxc_spin, eigen)``；
+        ``wfc_start[ispin][ik]`` 是上一代该通道的本征矢（首代 = :func:`init_wfc` 的播种），
+        ``None`` 即播种；``eigen`` 是本代本征诊断汇总（逐 k 收敛位/残差范数/NOT_CONVERGED 标志，
+        ADR-0083 D7；未收敛不硬停）。
     """
     nspin = staged["nspin"]
     nk = int(session.nk)
@@ -91,6 +94,7 @@ def _solve_channels(
     seeds = staged["wfc_seed"] if wfc_start is None else wfc_start
     evals_all: list[list[NDArray[np.float64]]] = [[] for _ in range(nspin)]
     wfc_all: list[list[NDArray[np.complex128]]] = [[] for _ in range(nspin)]
+    eigen_infos: list[list[dict]] = [[] for _ in range(nspin)]
     rho_xc_total = np.zeros(mesh_point_count(session))
     exc_grid = np.zeros(mesh_point_count(session))
     vxc_spin = np.zeros((mesh_point_count(session), nspin))
@@ -109,22 +113,24 @@ def _solve_channels(
         session.potential_grid()
         for ik in range(nk):
             session.push_wfc(ik, np.asarray(seeds[ispin][ik], dtype=np.complex128))
-            solve_warm(
+            _evals, _status, _used_rr, converged, residual_norms, niter = solve_warm(
                 session,
                 ik,
                 nband=staged["nband"],
                 energy_tolerance=staged["energy_tolerance"],
+                residual_tolerance=staged["residual_tolerance"],
                 max_iterations=staged["max_eigen_iterations"],
                 expansion_factor=staged["expansion_factor"],
                 fetch_evals=False,  # 本通道 k 循环后一次批量取全 k（ADR-0080 A4）
             )
+            eigen_infos[ispin].append(_eigen_info(converged, residual_norms, niter))
             wfc_all[ispin].append(np.array(session.wfc(ik)))
         evals_all[ispin].extend(read_evals_batch(session, staged["nband"]))
     face = _stress_device_face(session)
     if face is not None:
         # 25e-2e 装填点：双通道 v_xc (npt, 2) → GPU 驻留 vxc_spin 槽（stress 取数面同源场）。
         face.push_spin_potential(vxc_spin)
-    return evals_all, wfc_all, rho_xc_total, exc_grid, vxc_spin
+    return evals_all, wfc_all, rho_xc_total, exc_grid, vxc_spin, _summarize_eigen(eigen_infos)
 
 
 def _run_generation_spin(
@@ -138,7 +144,7 @@ def _run_generation_spin(
     npt = mesh_point_count(session)
     rho_spin = np.asarray(rho_grid, dtype=np.float64)
     rho_total_in, moment_in = _split_total_and_magnetization(rho_spin)
-    evals_all, wfc_all, rho_xc_total, exc_grid, vxc_spin = _solve_channels(
+    evals_all, wfc_all, rho_xc_total, exc_grid, vxc_spin, eigen = _solve_channels(
         session, staged, rho_spin, wfc_start
     )
     occupations, number_of_bands, fermi_energy, entropy = calc_occupation(
@@ -196,6 +202,7 @@ def _run_generation_spin(
         "vxc_spin": vxc_spin,
         "terms": terms,
         "drho": drho,
+        "eigen": eigen,
     }
 
 

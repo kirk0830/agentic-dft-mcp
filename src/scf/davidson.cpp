@@ -84,8 +84,8 @@ std::size_t davidson_work_size(std::size_t nbase_x, std::size_t nband) {
 }
 
 std::size_t davidson_real_work_size(std::size_t ng_local, std::size_t nbase_x, std::size_t nband) {
-    // Teter 因子（ng_local）+ 上一轮 ε + 残差范数 send/recv（各 nband）+ RR 全谱 ε（nbase_x）
-    // + LAPACK real work。前四块的顺序在 davidson 里落点固定。
+    // Teter 因子（ng_local）+ 上一轮 ε + 残差范数 send/recv（各 nband，真残差范数与预条件
+    // 方向范数分时复用）+ RR 全谱 ε（nbase_x）+ LAPACK real work。前四块顺序固定。
     return ng_local + 3 * nband + nbase_x + diagonalize_real_work_size(nbase_x);
 }
 
@@ -106,16 +106,18 @@ DavidsonStatus teter_preconditioner(std::span<const double> kinetic,
 DavidsonStatus davidson(const CommunicationDomain& cd, const DavidsonApplier& apply_h,
                         const DavidsonApplier& apply_s, const DenseMatrix& psi_init,
                         std::size_t nband, std::span<const double> kinetic, double energy_tolerance,
-                        std::size_t max_iterations, std::size_t expansion_factor,
-                        std::size_t max_subspace, DenseMatrix& psi, DenseMatrix& hpsi,
-                        DenseMatrix& spsi, DenseMatrix& correction, DenseMatrix& psi_rotated,
-                        DenseMatrix& hpsi_rotated, DenseMatrix& spsi_rotated,
-                        std::span<double> evals, std::span<bool> converged, std::size_t& niter,
-                        std::span<std::complex<double>> subspace_work,
+                        double residual_tolerance, std::size_t max_iterations,
+                        std::size_t expansion_factor, std::size_t max_subspace, DenseMatrix& psi,
+                        DenseMatrix& hpsi, DenseMatrix& spsi, DenseMatrix& correction,
+                        DenseMatrix& psi_rotated, DenseMatrix& hpsi_rotated,
+                        DenseMatrix& spsi_rotated, std::span<double> evals,
+                        std::span<bool> converged, std::span<double> residual_norms,
+                        std::size_t& niter, std::span<std::complex<double>> subspace_work,
                         std::span<double> real_work) {
     // ① 参数与形状护栏：全部在动工作区之前返回（不用零桩假装成功）。顺序按「参数 → 输入 →
     //    输出/工作区」，与 RR 的守卫同构。
-    if (nband < 1 || max_iterations < 1 || expansion_factor < 2 || !(energy_tolerance > 0.0)) {
+    if (nband < 1 || max_iterations < 1 || expansion_factor < 2 || !(energy_tolerance > 0.0) ||
+        !(residual_tolerance > 0.0)) {
         return DavidsonStatus::BAD_PARAM;
     }
     if (expansion_factor > static_cast<std::size_t>(-1) / nband) {
@@ -151,7 +153,7 @@ DavidsonStatus davidson(const CommunicationDomain& cd, const DavidsonApplier& ap
     } else if (!is_empty(spsi) || !is_empty(spsi_rotated)) {
         return DavidsonStatus::BAD_SHAPE;
     }
-    if (evals.size() != nband || converged.size() != nband) {
+    if (evals.size() != nband || converged.size() != nband || residual_norms.size() != nband) {
         return DavidsonStatus::BAD_SHAPE;
     }
 
@@ -194,7 +196,7 @@ DavidsonStatus davidson(const CommunicationDomain& cd, const DavidsonApplier& ap
 
     std::size_t nstart = nband;
     std::size_t unconverged_count = nband;
-    bool previous_evals_valid = false; // 首轮无 prev ⇒ 全未收敛（决策 4：无残差范数判据）
+    bool previous_evals_valid = false; // 首轮无 prev ⇒ |Δε| 门视为过（ADR-0083 D13）
     niter = 0;
 
     for (std::size_t iteration = 1; iteration <= max_iterations; ++iteration) {
@@ -217,12 +219,43 @@ DavidsonStatus davidson(const CommunicationDomain& cd, const DavidsonApplier& ap
             return status;
         }
 
-        // ⑥ 逐带收敛 |Δε| < energy_tolerance。evals 已跨 rank 一致（RR 的 hcc/scc 归约 +
-        //    串行对角化），故掩码无需通信。
+        // ⑥ 残差 r = (H − εS)ψ_Ritz **由缓存的 Ritz 旋转结果得到**（决策 4：绝不重调
+        //    apply_h）。S ≠ I 时先把 Sψ 做同一旋转（vccᵀ·spsi，transpose 非 conj）——残差判据
+        //    要覆盖全部带，故旋转在收敛判定**之前**做。
+        if (with_overlap) {
+            DenseMatrix spsi_rotated_matrix = borrow(spsi_rotated.data(), nband, ng_local);
+            status = to_davidson_status(gemm(Transpose::TRANSPOSE, Transpose::NONE,
+                                             Complex(1.0, 0.0), rotation, overlap_subspace,
+                                             Complex(0.0, 0.0), spsi_rotated_matrix));
+            if (status != DavidsonStatus::OK) {
+                return status;
+            }
+        }
+        // ⑦ 逐带残差双门（ADR-0083 D1/D13）。真残差全局范数：本地平方和 → allreduce（≤ nband
+        //    个 double，scratch 现成）→ sqrt 进输出；**首轮只接受残差 ~0**（
+        //    FIRST_ROUND_EXACT_NORM，精确本征基）判收敛——不是 < residual_tolerance（tolR 是
+        //    抓粗差假收敛安全网、非精度门；warm-start 猜首轮不收敛，|Δε| 门自第二轮驱动精度）。
+        for (std::size_t band = 0; band < nband; ++band) {
+            const Complex* const applied_row = row_of(hpsi_rotated, band);
+            const Complex* const overlap_row =
+                row_of(with_overlap ? spsi_rotated : psi_rotated, band);
+            const double energy = evals[band];
+            double local_sum = 0.0;
+            for (std::size_t ig = 0; ig < ng_local; ++ig) {
+                local_sum += std::norm(applied_row[ig] - energy * overlap_row[ig]);
+            }
+            norm_send[band] = local_sum;
+        }
+        allreduce(cd, norm_send, norm_recv, nband);
         unconverged_count = 0;
         for (std::size_t band = 0; band < nband; ++band) {
-            const bool done = previous_evals_valid &&
-                              std::abs(evals[band] - previous_evals[band]) < energy_tolerance;
+            residual_norms[band] = std::sqrt(norm_recv[band]);
+            const bool residual_done = previous_evals_valid
+                                           ? residual_norms[band] < residual_tolerance
+                                           : residual_norms[band] < FIRST_ROUND_EXACT_NORM;
+            const bool delta_done = !previous_evals_valid ||
+                                    std::abs(evals[band] - previous_evals[band]) < energy_tolerance;
+            const bool done = residual_done && delta_done;
             converged[band] = done;
             if (!done) {
                 ++unconverged_count;
@@ -234,17 +267,6 @@ DavidsonStatus davidson(const CommunicationDomain& cd, const DavidsonApplier& ap
             break;
         }
 
-        // ⑦ 残差 r = (H − εS)ψ_Ritz **由缓存的 Ritz 旋转结果得到**（决策 4：绝不重调
-        //    apply_h）。S ≠ I 时先把 Sψ 做同一旋转（vccᵀ·spsi，transpose 非 conj）。
-        if (with_overlap) {
-            DenseMatrix spsi_rotated_matrix = borrow(spsi_rotated.data(), nband, ng_local);
-            status = to_davidson_status(gemm(Transpose::TRANSPOSE, Transpose::NONE,
-                                             Complex(1.0, 0.0), rotation, overlap_subspace,
-                                             Complex(0.0, 0.0), spsi_rotated_matrix));
-            if (status != DavidsonStatus::OK) {
-                return status;
-            }
-        }
         std::size_t target = 0;
         for (std::size_t band = 0; band < nband; ++band) {
             if (converged[band]) {
@@ -316,7 +338,7 @@ DavidsonStatus davidson(const CommunicationDomain& cd, const DavidsonApplier& ap
         }
         nstart += unconverged_count;
     }
-    return DavidsonStatus::OK;
+    return unconverged_count == 0 ? DavidsonStatus::OK : DavidsonStatus::NOT_CONVERGED;
 }
 
 } // namespace adm

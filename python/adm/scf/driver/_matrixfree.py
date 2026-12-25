@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from ..davidson import davidson
+from ..davidson import DEFAULT_RESIDUAL_TOLERANCE, davidson
 from ..davidson import RANK_DEFICIENT_NORM, teter_preconditioner
 from ..hamiltonian import hpsi
 from ..rayleigh_ritz import rayleigh_ritz
@@ -71,43 +71,102 @@ def _calc_apply_h(basis, potential_g, kb_projectors, kb_coupling, grid_shape, vo
 
 
 def _calc_rayleigh_ritz_once(apply_h, psi_init, nband, kinetic):
-    """对给定子空间做一次 RR：返回 ``(evals, psi_ritz, guarded_residual_norm)``（暖启动判据用）。
+    """对给定子空间做一次 RR：返回 ``(evals, psi_ritz, guarded_residual_norm, residual_norms)``。
 
     ``guarded_residual_norm`` 是**预条件后**残差 ``‖(H − ε·S)ψ_Ritz‖ / P`` 的**逐带最小值**
     （``S = I``，NCPP）——与 Davidson 秩亏护栏的比较口径一致（见 :data:`WARM_START_GUARD_MARGIN`）。
+    ``residual_norms`` 是同一次 RR 的**真残差** ``‖Hψ_Ritz − εψ_Ritz‖`` 逐带范数（与 Davidson
+    残差门同口径，ADR-0083 D1/D5；零额外算符作用）。
     """
     applied = apply_h(psi_init)
     evals, psi_ritz, hpsi_ritz, _ = rayleigh_ritz(psi_init, applied, nband)
-    residual = (hpsi_ritz - evals[:, None] * psi_ritz) / teter_preconditioner(kinetic)[None, :]
-    return evals, psi_ritz, float(np.sqrt(np.sum(np.abs(residual) ** 2, axis=1)).min())
+    raw_residual = hpsi_ritz - evals[:, None] * psi_ritz
+    residual = raw_residual / teter_preconditioner(kinetic)[None, :]
+    residual_norms = np.sqrt(np.sum(np.abs(raw_residual) ** 2, axis=1))
+    return evals, psi_ritz, float(np.sqrt(np.sum(np.abs(residual) ** 2, axis=1)).min()), residual_norms
+
+
+def _eigen_info(converged, residual_norms, niter):
+    """本征诊断记录（D7 最小）：逐带收敛位 + 残差范数 + 迭代数 + NOT_CONVERGED 标志。"""
+    converged_array = np.asarray(converged, dtype=bool)
+    residual_array = np.asarray(residual_norms, dtype=np.float64)
+    unconverged_bands = int(np.count_nonzero(~converged_array))
+    return {
+        "status": "ok" if unconverged_bands == 0 else "not_converged",
+        "not_converged": unconverged_bands != 0,
+        "converged": converged_array,
+        "residual_norms": residual_array,
+        "unconverged_bands": unconverged_bands,
+        "residual_max": float(residual_array.max()) if residual_array.size else 0.0,
+        "niter": int(niter),
+    }
+
+
+def _summarize_eigen(diagnostics):
+    """把逐 (通道×k) 的本征诊断折叠成一份结果诊断（ADR-0083 D7 结果对象的 NOT_CONVERGED 标志）。
+
+    矩阵自由路径 ``diagnostics`` 是 per-k 或 ``[ispin][ik]`` 的诊断 dict 树（:mod:`._matrixfree`
+    的 ``_eigen_info``）；稠密策略 ``None``（全谱无迭代判据）。返回 ``None`` 或
+    ``{status, not_converged, unconverged_bands, residual_max, niter_max}``；**仅记录、不改变
+    SCF 续/停策略**（本征未收敛 ≠ 终止 SCF）。
+    """
+    if diagnostics is None:
+        return None
+    flat = []
+
+    def collect(node):
+        if node is None:
+            return
+        if isinstance(node, dict):
+            flat.append(node)
+            return
+        for item in node:
+            collect(item)
+
+    collect(diagnostics)
+    if not flat:
+        return None
+    not_converged = any(bool(info["not_converged"]) for info in flat)
+    return {
+        "status": "not_converged" if not_converged else "ok",
+        "not_converged": not_converged,
+        "unconverged_bands": sum(int(info["unconverged_bands"]) for info in flat),
+        "residual_max": max(float(info["residual_max"]) for info in flat),
+        "niter_max": max(int(info["niter"]) for info in flat),
+    }
 
 
 def _solve_k_point_matrixfree(
     basis, kb_data, potential_g, grid_shape, volume, nband, psi_init, davidson_kernel
 ):
-    """一个 k 的矩阵自由迭代求解 → ``(evals (nband,), psi (nband, ng))``（Hartree）。
+    """一个 k 的矩阵自由迭代求解 → ``(evals (nband,), psi (nband, ng), info)``（Hartree）。
 
     暖启动已是不变子空间（预条件后逐带最小残差 < ``WARM_START_GUARD_MARGIN ·
     RANK_DEFICIENT_NORM``）时，那次 RR 的结果就是答案；否则交给
     :func:`adm.scf.davidson.davidson`（``max_subspace=ng`` 是它自己的子空间护栏）。
+    ``info`` 是逐带收敛/残差诊断 dict（见 :func:`_eigen_info`）；**默认不因未收敛硬停**
+    （ADR-0083 D7：本征未收敛 ≠ 终止 SCF，结果对象如实带标志与诊断）。
     """
     kb_projectors, kb_coupling = kb_data
     apply_h = _calc_apply_h(basis, potential_g, kb_projectors, kb_coupling, grid_shape, volume)
-    evals, psi, guarded_residual_norm = _calc_rayleigh_ritz_once(
+    evals, psi, guarded_residual_norm, ritz_residual_norms = _calc_rayleigh_ritz_once(
         apply_h, psi_init, nband, basis["kinetic"]
     )
     if guarded_residual_norm < WARM_START_GUARD_MARGIN * RANK_DEFICIENT_NORM:
-        return evals, psi
-    evals, psi, _, _, _ = davidson_kernel(
+        converged = np.asarray(ritz_residual_norms) < DEFAULT_RESIDUAL_TOLERANCE
+        return evals, psi, _eigen_info(converged, ritz_residual_norms, 0)
+    evals, psi, _, niter, converged, residual_norms = davidson_kernel(
         apply_h, psi_init, nband, basis["kinetic"], max_subspace=basis["ng"]
     )
-    return evals, psi
+    return evals, psi, _eigen_info(converged, residual_norms, niter)
 
 
 def _solve_matrixfree_all(
     k_bases, kb_data, potential_g, grid_shape, volume, nband, evecs_previous, davidson_kernel
 ):
-    """逐 k 矩阵自由求解，返回稠密约定 ``(evals_all, evecs_all)``（``evecs_all[ik] = psiᵀ``）。
+    """逐 k 矩阵自由求解，返回 ``(evals_all, evecs_all, diagnostics)``。
+
+    ``evecs_all[ik] = psiᵀ``；``diagnostics[ik]`` 是该 k 的本征诊断 dict（:func:`_eigen_info`）。
 
     ``potential_g`` 是**单份** ``(npt,)`` 势（自旋时调用方每通道各调一次本函数，见模块文档）。
     ``evecs_previous`` 是上一代的 ``evecs_all``（``(ng, nband)`` 列矢约定）；矩阵转置取回
@@ -116,15 +175,17 @@ def _solve_matrixfree_all(
     """
     evals_all = []
     evecs_all = []
+    diagnostics = []
     for ik, basis in enumerate(k_bases):
         psi_init = (
             _calc_initial_guess(basis, nband)
             if evecs_previous is None
             else evecs_previous[ik].T
         )
-        evals, psi = _solve_k_point_matrixfree(
+        evals, psi, info = _solve_k_point_matrixfree(
             basis, kb_data[ik], potential_g, grid_shape, volume, nband, psi_init, davidson_kernel
         )
         evals_all.append(evals)
         evecs_all.append(psi.T)
-    return evals_all, evecs_all
+        diagnostics.append(info)
+    return evals_all, evecs_all, diagnostics

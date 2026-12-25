@@ -346,7 +346,8 @@ REQUEST_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_PREPARE_BOX_RANK: (U32, U32, U64, U64, ARRAY, ARRAY),
     OP_PSINKR: (U32, U32, U64),
     OP_CLEAN: (),
-    OP_EIGENSOLVE: (U32, U32, F64, U32, U32, U32),
+    # wave-37/DB-C1：尾部追加 residual_tolerance（F64；wire 纯追加、不 bump VERSION）。
+    OP_EIGENSOLVE: (U32, U32, F64, U32, U32, U32, F64),
     OP_HPSI: (U32, OPTIONAL_ARRAY, OPTIONAL_ARRAY),
     OP_RAYLEIGH_RITZ: (U32, U32),
     OP_ACCEPT_WFC: (U32,),
@@ -408,7 +409,8 @@ REPLY_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_PREPARE_BOX_RANK: (U64,),
     OP_PSINKR: (U64,),
     OP_CLEAN: (),
-    OP_EIGENSOLVE: (ARRAY, U64),
+    # wave-37/DB-C1：第三个字段 = 逐带真残差范数（float64 ARRAY）。
+    OP_EIGENSOLVE: (ARRAY, U64, ARRAY),
     OP_HPSI: (),
     OP_RAYLEIGH_RITZ: (ARRAY, ARRAY, ARRAY),
     OP_ACCEPT_WFC: (),

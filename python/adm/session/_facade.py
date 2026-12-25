@@ -34,6 +34,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from adm.scf.davidson import DEFAULT_RESIDUAL_TOLERANCE
+
 from . import _layout, _stress
 from ._box_cache import BoxCacheOps
 from ._box_coupling import BoxCouplingOps
@@ -87,11 +89,13 @@ class Session(
     v_xc(r)），倒空间量带 ``_g`` 后缀（``rho_g`` 即 ρ(G)）。
 
     **status 口径**：热点核返回 pybind11 枚举（``DavidsonStatus`` / ``RayleighRitzStatus`` /
-    ``ForcesStatus``，三轨同一对象），判成功一律 ``status == adm._core.binding.<枚举>.OK``。
-    **非 OK 时的返回值三轨不同**：threads 是内核写下的残留值；mpi 是**形状正确的占位值**（wire 上
-    失败回复不带结果数组：``converged`` 全 False、``niter=0``、``evals`` 全 0、``evecs_all`` 单位阵、
-    ``forces`` 全 0）；gpu 基本同 threads，仅 Davidson 秩亏护栏映射为 ``RANK_DEFICIENT`` + 全 False/0。
-    故**先判 status、再看数据**。
+    ``ForcesStatus``，三轨同一对象）。**Davidson 的 ``OK`` 与 ``NOT_CONVERGED`` 都是有效核结果态**
+    （ADR-0083 D3：后者是达 max_iterations 未全收敛的如实标志——输出仍是末轮最佳估计、带逐带
+    ``converged`` 与 ``residual_norms`` 诊断，内部已 accept；**不是致命错误**，调用方/agent 自决）；
+    其余非 OK 才是失败。**失败时的返回值三轨不同**：threads 是内核写下的残留值；mpi 是**形状正确的
+    占位值**（wire 上失败回复不带结果数组：``converged`` 全 False、``niter=0``、``residual_norms``
+    全 0、``evals`` 全 0、``evecs_all`` 单位阵、``forces`` 全 0）；gpu 基本同 threads，仅 Davidson
+    秩亏护栏映射为 ``RANK_DEFICIENT`` + 全 False/0。故**先判 status、再看数据**。
 
     **视图语义三轨差异**（同一 API 取数形态不同）：threads = **零拷贝驻留视图**（写入即被核看见，但
     ``setup``/``allocate_*``/``clean``/``accept_wfc`` 后须重取）；mpi = ``FETCH_FIELD`` 归并**快照**
@@ -331,12 +335,20 @@ class Session(
         max_subspace: int,
         *,
         hpsi_ready: bool = False,
-    ) -> tuple[object, NDArray[np.bool_], int]:
+        residual_tolerance: float = DEFAULT_RESIDUAL_TOLERANCE,
+    ) -> tuple[object, NDArray[np.bool_], int, NDArray[np.float64]]:
         """一次 block Davidson 本征求解（``ψ_init = wfc(ik)`` front，Ritz 矢量写 ``wfc_back(ik)``）。
 
-        返回 ``(status, converged, niter)``：``status`` = ``DavidsonStatus``；``converged`` =
-        ``(nband,)`` bool（逐带是否达能量阈值）；``niter`` = 迭代次数。**仅 OK 时内部已
-        ``accept_wfc``**（front/back 奇偶换指针 ⇒ 之后 ``wfc(ik)`` 视图须重取），``evals(ik)`` 同步更新。
+        返回 ``(status, converged, niter, residual_norms)``：``status`` = ``DavidsonStatus``
+        （``OK`` = 逐带双门全收敛；``NOT_CONVERGED`` = 达 ``max_iterations`` 仍有带未收敛，**如实
+        暴露不是失败**，调用方自决续/调容差/中止）；``converged`` = ``(nband,)`` bool（逐带双门
+        ``‖(H−εS)ψ_Ritz‖ < residual_tolerance`` 且 ``|Δε| < energy_tolerance``，首轮只接受残差 ~0
+        （``FIRST_ROUND_EXACT_NORM``）、第二轮起才是残差安全网 + |Δε| 精度门，ADR-0083 D1/D13）；
+        ``niter`` = 迭代次数；``residual_norms`` =
+        ``(nband,)`` float64 末轮逐带真残差范数（Hartree，诊断用）。**OK 与 NOT_CONVERGED 都在内部已
+        ``accept_wfc``**（front/back 奇偶换指针 ⇒ 之后 ``wfc(ik)`` 视图须重取），``evals(ik)`` 同步
+        更新；其余非 OK 保持 front 不动。``residual_tolerance``（关键字参，缺省
+        ``DEFAULT_RESIDUAL_TOLERANCE`` = 1e-5 Ha）= 逐带真残差范数阈值（ADR-0083 D1/D10）。
 
         参数：
             ik: k 下标（``0..nk-1``）。
@@ -359,8 +371,8 @@ class Session(
         ``potential_grid_field`` 已由上一轮原语写好（本原语不读外部 push 数组）。
         """
         return self._impl.eigensolve(
-            ik, nband, energy_tolerance, max_iterations, expansion_factor, max_subspace, hpsi_ready=hpsi_ready
-        )
+            ik, nband, energy_tolerance, max_iterations, expansion_factor, max_subspace,
+            hpsi_ready=hpsi_ready, residual_tolerance=float(residual_tolerance))
 
     def hpsi(
         self,

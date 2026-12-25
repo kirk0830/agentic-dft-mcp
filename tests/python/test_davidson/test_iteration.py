@@ -10,6 +10,8 @@
 
 import numpy as np
 
+from adm.scf.davidson import DEFAULT_RESIDUAL_TOLERANCE
+
 from .conftest import (
     ENERGY_TOLERANCE,
     MAX_ITERATIONS,
@@ -38,7 +40,7 @@ def test_matches_dense_eigh(any_case):
         ng = basis["ng"]
         reference = np.linalg.eigh(dense_h)[0]
         psi_init = _orthonormal_subspace(ng, NBANDS, 20250720)
-        evals, psi, hpsi, niter, converged = davidson_module.davidson(
+        evals, psi, hpsi, niter, converged, residual_norms = davidson_module.davidson(
             _closure(dense_h),
             psi_init,
             NBANDS,
@@ -50,7 +52,9 @@ def test_matches_dense_eigh(any_case):
         assert psi.shape == hpsi.shape == (NBANDS, ng)
         assert psi.dtype == hpsi.dtype == np.complex128
         assert converged.shape == (NBANDS,) and converged.dtype == np.bool_
+        assert residual_norms.shape == (NBANDS,) and residual_norms.dtype == np.float64
         assert np.all(converged)
+        assert np.all(residual_norms < DEFAULT_RESIDUAL_TOLERANCE)
         assert 1 <= niter < MAX_ITERATIONS
         assert np.all(np.diff(evals) >= -1e-12)  # 升序（取最低而非最高 nband）
         assert _relative_error(evals, reference[:NBANDS]) < TOL_DENSE
@@ -62,7 +66,7 @@ def test_converged_eigenvectors_residual_and_subspace(any_case):
         dense_h = case["dense_h"]
         ng = case["basis"]["ng"]
         reference, evecs = np.linalg.eigh(dense_h)
-        evals, psi, hpsi, _, converged = davidson_module.davidson(
+        evals, psi, hpsi, _, converged, residual_norms = davidson_module.davidson(
             _closure(dense_h),
             _orthonormal_subspace(ng, NBANDS, 20250721),
             NBANDS,
@@ -71,6 +75,9 @@ def test_converged_eigenvectors_residual_and_subspace(any_case):
             max_iterations=MAX_ITERATIONS,
         )
         assert np.all(converged)
+        independent_residual = hpsi - evals[:, None] * psi
+        independent_norms = np.sqrt(np.sum(np.abs(independent_residual) ** 2, axis=1))
+        assert np.allclose(residual_norms, independent_norms, rtol=1e-12, atol=1e-15)
         assert np.max(np.abs(hpsi - _apply_dense(dense_h, psi))) < TOL_IDENTITY * np.max(
             np.abs(hpsi)
         )
@@ -86,13 +93,14 @@ def test_converged_eigenvectors_residual_and_subspace(any_case):
         assert _relative_error(psi.conj() @ psi.T, np.eye(NBANDS)) < TOL_IDENTITY
 
 
-def test_convergence_is_per_band_energy_delta(monkeypatch, si_case):
-    """收敛判据 = **逐带** ``|Δε| < energy_tolerance``（不是残差范数）：``converged``/``niter`` 钉死。
+def test_convergence_is_residual_and_energy_double_gate(monkeypatch, si_case):
+    """收敛判据 = **逐带残差双门**（ADR-0083 D1/D13，取代 |Δε|-only 专测）：``converged``/``niter`` 钉死。
 
-    探针记录每轮 evals，测试侧独立算最后一轮的逐带 ``|Δε|``：``converged`` 必须逐带相同。
-    另验未收敛带数随迭代下降（首轮全未收敛、末轮只剩个位数，逐带的 ``|Δε|`` 从上到下大幅衰减）
-    与 ``niter`` 的一致：这三条一起把"用残差范数当判据"的实现排除（那种实现的轮数与掩码
-    不会与逐带能量差对齐）。
+    探针记录每轮 evals；测试侧独立重建末轮真残差 ``‖Hψ_Ritz − εψ_Ritz‖`` 与逐带 ``|Δε|``：
+    ``converged`` 必须逐带等于 ``(residual_norms < DEFAULT_RESIDUAL_TOLERANCE) & (|Δε| < energy_tolerance)`` 且
+    ``residual_norms`` 等于独立重算的残差范数。另验未收敛带数随迭代下降、``niter`` 与 RR 轮数
+    一致。**首轮只接受残差 ~0（D13，精确本征基）**、第二轮起才用 ``residual_tolerance`` 安全网 +
+    |Δε| 精度门：本探针的随机猜测首轮残差 O(1) ⇒ 首轮全未收敛（轨迹锚点）。
     """
     case = si_case["cases"][0]
     ng = case["basis"]["ng"]
@@ -105,18 +113,22 @@ def test_convergence_is_per_band_energy_delta(monkeypatch, si_case):
         energy_tolerance=ENERGY_TOLERANCE,
         max_iterations=MAX_ITERATIONS,
     )
-    evals, _, _, niter, converged = result
+    evals, psi, hpsi, niter, converged, residual_norms = result
     sequence = record["evals"]
     assert niter == len(sequence)
     deltas = np.abs(sequence[-1] - sequence[-2])
-    assert np.array_equal(converged, deltas < ENERGY_TOLERANCE)
+    independent = np.sqrt(np.sum(np.abs(hpsi - evals[:, None] * psi) ** 2, axis=1))
+    assert np.allclose(residual_norms, independent, rtol=1e-12, atol=1e-15)
+    expected = (independent < DEFAULT_RESIDUAL_TOLERANCE) & (deltas < ENERGY_TOLERANCE)
+    assert np.array_equal(converged, expected)
     assert np.all(converged)
+    assert np.all(residual_norms < DEFAULT_RESIDUAL_TOLERANCE)
     assert niter < MAX_ITERATIONS
     added = [shape[0] for shape in record["apply"][1:]]
-    assert added[0] == NBANDS  # 首轮无 prev ⇒ 全未收敛
+    assert added[0] == NBANDS  # 随机猜测首轮残差 O(1) ⇒ 首轮全未收敛（D13）
     assert min(added) <= 2  # 收敛到只剩一两带
     assert np.mean(added[len(added) // 2 :]) < np.mean(added[: len(added) // 2])
-    # 逐带能量差逐轮衰减（收敛的实质定义，不是残差范数）
+    # 逐带能量差逐轮衰减（|Δε| 门保留，与残差门并联）
     first = np.abs(sequence[1] - sequence[0])
     assert np.all(deltas < first)
 
@@ -134,7 +146,7 @@ def test_cached_ritz_residual_avoids_extra_apply_h(monkeypatch, any_case):
             energy_tolerance=ENERGY_TOLERANCE,
             max_iterations=MAX_ITERATIONS,
         )
-        _, _, _, niter, _ = result
+        _, _, _, niter, _, _ = result
         assert len(record["apply"]) == len(record["growth"]) == niter
         # 首轮给 psi_init 的 nband 行，其后只给新方向（未收敛带子集）
         assert record["apply"][0] == (NBANDS, ng)
@@ -165,7 +177,7 @@ def test_incremental_augmentation_follows_unconverged_count(monkeypatch, si_case
         energy_tolerance=ENERGY_TOLERANCE,
         max_iterations=MAX_ITERATIONS,
     )
-    _, _, _, niter, converged = result
+    _, _, _, niter, converged, _ = result
     assert np.all(converged)
     added = [shape[0] for shape in record["apply"][1:]]
     assert min(added) == 1
@@ -235,5 +247,6 @@ def test_restart_collapses_to_ritz_without_extra_apply_h(monkeypatch, si_case):
     # 重启复用缓存：apply_h 次数仍 == RR 轮数，塌缩本身不重算 Hψ
     assert len(record["apply"]) == len(growth)
     assert np.all(result[4])
+    assert np.all(result[5] < DEFAULT_RESIDUAL_TOLERANCE)
 
 

@@ -95,6 +95,7 @@ def stage_kwargs(scf_kwargs: dict) -> dict:
 
     return {
         "energy_tolerance": _reference.DEFAULT_ENERGY_TOLERANCE,
+        "residual_tolerance": _reference.DEFAULT_RESIDUAL_TOLERANCE,
         "max_eigen_iterations": _reference.DEFAULT_MAX_ITERATIONS,
         "expansion_factor": _reference.DEFAULT_EXPANSION_FACTOR,
         "use_nlcc": bool(scf_kwargs.get("use_nlcc", True)),
@@ -158,7 +159,7 @@ def exercise(session: Any, staged: dict) -> dict[str, np.ndarray]:
 def davidson_evals(session: Any, staged: dict) -> dict:
     """单发 Davidson（``eigensolve``）：返回逐带 ``evals`` 与核状态（跨进程差的上界判据）。"""
     ng = int(session.map_wave(0).ngmax)
-    status, converged, niter = session.eigensolve(
+    status, converged, niter, residual_norms = session.eigensolve(
         0,
         int(staged["nband"]),
         float(staged["energy_tolerance"]),
@@ -171,6 +172,7 @@ def davidson_evals(session: Any, staged: dict) -> dict:
         "status": int(status),
         "converged": bool(np.all(converged)),
         "niter": int(niter),
+        "residual_norms": np.array(residual_norms, copy=True),
     }
 
 

@@ -57,6 +57,7 @@ from adm.scf.davidson import (  # noqa: E402
     DEFAULT_ENERGY_TOLERANCE,
     DEFAULT_EXPANSION_FACTOR,
     DEFAULT_MAX_ITERATIONS,
+    DEFAULT_RESIDUAL_TOLERANCE,
 )
 from adm.scf.driver._convergence import _calc_spin_drho  # noqa: E402
 from adm.scf.driver._density import (  # noqa: E402
@@ -438,6 +439,7 @@ def _stage_config(session: object, config: dict) -> dict:
         session,
         config,
         energy_tolerance=DEFAULT_ENERGY_TOLERANCE,
+        residual_tolerance=DEFAULT_RESIDUAL_TOLERANCE,
         max_eigen_iterations=DEFAULT_MAX_ITERATIONS,
         expansion_factor=DEFAULT_EXPANSION_FACTOR,
         use_nlcc=True,

@@ -23,6 +23,7 @@ from adm.scf.davidson import (
     DEFAULT_ENERGY_TOLERANCE,
     DEFAULT_EXPANSION_FACTOR,
     DEFAULT_MAX_ITERATIONS,
+    DEFAULT_RESIDUAL_TOLERANCE,
 )
 
 from ._sequence import resolve_references
@@ -88,6 +89,7 @@ def _encode_eigensolve(session: object, args: dict[str, Any]) -> tuple[int, list
         "max_iterations",
         "expansion_factor",
         "max_subspace",
+        "residual_tolerance",
     }
     if not set(args) <= allowed:
         return None
@@ -104,6 +106,7 @@ def _encode_eigensolve(session: object, args: dict[str, Any]) -> tuple[int, list
         int(args.get("max_iterations", DEFAULT_MAX_ITERATIONS)),
         int(args.get("expansion_factor", DEFAULT_EXPANSION_FACTOR)),
         int(subspace),
+        float(args.get("residual_tolerance", DEFAULT_RESIDUAL_TOLERANCE)),
     ]
 
 

@@ -156,7 +156,7 @@ def test_solve_eigenvalues_honours_injected_diagonalize_kernel():
     def forbidden_davidson(*args, **kwargs):
         raise AssertionError("DENSE 策略不应调用矩阵自由的 Davidson 注入点")
 
-    evals_all, evecs_all = _solve_eigenvalues(
+    evals_all, evecs_all, diagnostics = _solve_eigenvalues(
         [basis],
         [np.zeros((2, 2))],
         np.zeros(2),
@@ -175,6 +175,7 @@ def test_solve_eigenvalues_honours_injected_diagonalize_kernel():
     assert np.allclose(seen[0], np.diag([0.0, 1.0]))
     assert np.array_equal(evals_all[0], np.array([-1.0, 2.0]))
     assert np.array_equal(evecs_all[0], np.eye(2))
+    assert diagnostics is None  # 稠密策略无迭代判据
 
 
 # --------------------------------------------------- 振荡检测 / 停滞早停（ADR-0054 D1/D2）

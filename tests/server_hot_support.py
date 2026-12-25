@@ -150,8 +150,9 @@ def eigensolve_fields(
     iterations: int = 5,
     expansion: int = EXPANSION,
     subspace: int = 4,
+    residual_tolerance: float = 1e-6,
 ) -> list[object]:
-    return [ik, nband, tolerance, iterations, expansion, subspace]
+    return [ik, nband, tolerance, iterations, expansion, subspace, residual_tolerance]
 
 
 def rho_fields(

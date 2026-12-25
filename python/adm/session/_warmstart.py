@@ -21,6 +21,7 @@ from adm.scf.davidson import (
     DEFAULT_ENERGY_TOLERANCE,
     DEFAULT_EXPANSION_FACTOR,
     DEFAULT_MAX_ITERATIONS,
+    DEFAULT_RESIDUAL_TOLERANCE,
     RANK_DEFICIENT_NORM,
     teter_preconditioner,
 )
@@ -60,7 +61,7 @@ def init_wfc(session: Session, ik: int, nband: int) -> None:
 
 def _calc_guarded_residual(
     session: Session, ik: int, nband: int
-) -> tuple[object, NDArray[np.float64], float]:
+) -> tuple[object, NDArray[np.float64], float, NDArray[np.float64]]:
     """一次 RR 并返回 ``(status, evals, 预条件后逐带残差最小值)``（暖启动判据量）。
 
     ``hpsi`` 的 ``psi``/``result`` 都传 ``None`` ⇒ 直接消费驻留 ``wfc(ik)`` 并写驻留
@@ -83,8 +84,10 @@ def _calc_guarded_residual(
     psi_rotated = evecs_all.T @ coefficients
     hpsi_rotated = evecs_all.T @ applied
     preconditioner = teter_preconditioner(np.asarray(session.kinetic(ik)))
-    residual = (hpsi_rotated - evals[:, None] * psi_rotated) / preconditioner[None, :]
-    return status, evals, float(np.sqrt(np.sum(np.abs(residual) ** 2, axis=1)).min())
+    raw_residual = hpsi_rotated - evals[:, None] * psi_rotated  # 真残差 (H−εS)ψ_Ritz（S=I）
+    residual = raw_residual / preconditioner[None, :]
+    raw_norms = np.sqrt(np.sum(np.abs(raw_residual) ** 2, axis=1))
+    return status, evals, float(np.sqrt(np.sum(np.abs(residual) ** 2, axis=1)).min()), raw_norms
 
 
 def solve_warm(
@@ -93,30 +96,37 @@ def solve_warm(
     *,
     nband: int,
     energy_tolerance: float = DEFAULT_ENERGY_TOLERANCE,
+    residual_tolerance: float = DEFAULT_RESIDUAL_TOLERANCE,
     max_iterations: int = DEFAULT_MAX_ITERATIONS,
     expansion_factor: int = DEFAULT_EXPANSION_FACTOR,
     max_subspace: int | None = None,
     fetch_evals: bool = True,
-) -> tuple[NDArray[np.float64] | None, object, bool]:
-    """一个 k 的暖启动求解：RR 旁路或 Davidson，返回 ``(evals, status, used_rr_bypass)``。
+) -> tuple[
+    NDArray[np.float64] | None,
+    object,
+    bool,
+    NDArray[np.bool_],
+    NDArray[np.float64],
+    int,
+]:
+    """一个 k 的暖启动求解：RR 旁路或 Davidson，返回扩展的 6 元诊断元组。
 
-    物理量：``evals`` = ``ε_nk``（Hartree，shape ``(nband,)`` float64 **副本**，按升序）；``status``
-    = 实际跑过的求解器状态枚举；``used_rr_bypass`` = 是否走了「上一代波函数已是不变子空间」的 RR
-    旁路（省一轮 Davidson）。
+    返回 ``(evals, status, used_rr_bypass, converged, residual_norms, niter)``：
 
-    ``psi_init`` 是 ``wfc(ik)`` 当前的 front（上一代本征矢，首代经
-    :func:`init_wfc`）。判据成立 ⇒ 把 RR 内核写进 ``wfc_back(ik)`` 的 Ritz 矢量
-    ``accept_wfc`` 成 front、evals 写回视图，返回 ``used_rr_bypass=True``；否则调
-    :meth:`adm.session.Session.eigensolve`（**仅 OK 时内部已 accept**，并带
-    ``hpsi_ready=True``：guard 刚算好的驻留 ``hpsi_apply(ik)`` 就是当前 front 的 ``Hψ``，
-    GPU 轨首轮直接消费、免重算一次 ``Hψ``），返回 ``used_rr_bypass=False``。
+    - ``evals``：``ε_nk``（Hartree，升序 float64 **副本**；``fetch_evals=False`` 时为 ``None``）；
+    - ``status``：**实际跑过的那个求解器**的状态枚举（RR 旁路 = ``RayleighRitzStatus``；
+      Davidson = ``DavidsonStatus``，可以是 ``OK`` 或 ``NOT_CONVERGED``）；
+    - ``used_rr_bypass``：是否走「上一代波函数已是不变子空间」的 RR 旁路；
+    - ``converged``：``(nband,)`` bool（Davidson 逐带双门；RR 旁路按真残差门判定）；
+    - ``residual_norms``：``(nband,)`` float64 末轮逐带真残差范数（诊断）；RR 旁路取自同一次 RR；
+    - ``niter``：Davidson 迭代轮数（RR 旁路 = 0）。
 
-    返回的 ``status`` 是**实际跑过的那个求解器**的状态（RR 分支是
-    ``RayleighRitzStatus``，Davidson 分支是 ``DavidsonStatus``）；非 OK 时 ``evals`` 仍是该 k 驻留
-    视图的内容（**内核残留值，不是占位零**），故调用方须判 ``status != <枚举>.OK`` 而非只信返回
-    数组。两个分支都换了 wfc 指针或重写了驻留缓冲，故本函数只返回 ``evals`` 的**副本**；调用方此后
-    的 ``wfc(ik)`` 视图须重取。``max_subspace=None`` ⇒ 取该 k 球容量 ``ng_w(ik)``
-    （``map_wave(ik).ngmax``）。
+    ``status`` 消费口径：``OK`` / ``NOT_CONVERGED`` 的输出都是有效末轮结果（``NOT_CONVERGED``
+    由 ``converged`` 逐带标志与 ``residual_norms`` 诊断体现，不是失败）；其余非 OK 才表示内核
+    失败、``evals`` 是驻留残留值（不是占位零）。故调用方**不得静默丢弃** ``converged``/``niter``/
+    残差范数（ADR-0083 D7）。两个分支都换了 wfc 指针或重写了驻留缓冲，故本函数只返回 ``evals``
+    的**副本**；调用方此后的 ``wfc(ik)`` 视图须重取。``max_subspace=None`` ⇒ 取该 k 球容量
+    ``ng_w(ik)``（``map_wave(ik).ngmax``）。
 
     ``fetch_evals``（可选参，缺省 ``True`` ＝本函数既有行为）：``True`` ⇒ 逐 k 取一次 ``evals(ik)``
     副本放进返回值第 0 位；``False`` ⇒ **不做这次 k 尾 device→host 取数**，第 0 位返回 ``None``，
@@ -126,12 +136,22 @@ def solve_warm(
     """
     nband = int(nband)
     ng = int(session.map_wave(ik).ngmax)
-    status, evals_ritz, guarded_residual = _calc_guarded_residual(session, ik, nband)
+    status, evals_ritz, guarded_residual, ritz_residual_norms = _calc_guarded_residual(
+        session, ik, nband
+    )
     if status == _core.binding.RayleighRitzStatus.OK and guarded_residual < WARM_START_RESIDUAL_NORM:
         session.accept_wfc(ik)  # back(ik) 已是 psi_rot：accept 后与 evals 视图一并重取
         session.push_evals(ik, evals_ritz)
-        return (np.array(session.evals(ik)) if fetch_evals else None), status, True
-    status, _converged, _niter = session.eigensolve(
+        converged = np.asarray(ritz_residual_norms) < float(residual_tolerance)
+        return (
+            (np.array(session.evals(ik)) if fetch_evals else None),
+            status,
+            True,
+            np.asarray(converged, dtype=bool),
+            np.asarray(ritz_residual_norms, dtype=np.float64),
+            0,
+        )
+    status, converged, niter, residual_norms = session.eigensolve(
         ik,
         nband,
         float(energy_tolerance),
@@ -139,5 +159,13 @@ def solve_warm(
         int(expansion_factor),
         ng if max_subspace is None else int(max_subspace),
         hpsi_ready=True,
+        residual_tolerance=float(residual_tolerance),
     )
-    return (np.array(session.evals(ik)) if fetch_evals else None), status, False
+    return (
+        (np.array(session.evals(ik)) if fetch_evals else None),
+        status,
+        False,
+        np.asarray(converged, dtype=bool),
+        np.asarray(residual_norms, dtype=np.float64),
+        int(niter),
+    )

@@ -9,18 +9,17 @@
   与 ``_validate_species_bag``（长度对齐 + 逐 i 元素匹配 + 逐 PP 内容门）。
 
 核心硬门（ADR-0033 决策3「退化由构造成立」）：``nspecies==1`` 时袋恰 1 元素、``species[0]`` 以
-与今日相同参数/调用序喂 flow helpers ⇒ 全链路 ``run`` 与 ``git show HEAD`` 版逐位相同
-（能量/力/密度/谱/轨迹 ``array_equal``，不是容差）。
+与今日相同参数/调用序喂 flow helpers。
+〔retired by ADR-0083，2026-12-25：原「全链路 ``run`` 与 ``git show HEAD`` 版逐位相同」
+不变量废——ADR-0083 是**故意数值变更**（残差双门/首轮语义），vs-HEAD 逐位不再成立；
+数值回归锚见 ``test_session/test_reference/test_bitwise_golden.py``〕
 
 运行（abk-py 环境）：
     micromamba run -n abk-py python -m pytest tests/python/test_scf/test_pp_species_bag.py
 """
 
 import importlib
-import inspect
-import subprocess
 import sys
-import types
 from pathlib import Path
 
 import numpy as np
@@ -38,11 +37,8 @@ from adm.scf.driver._setup import (  # noqa: E402
     _validate_species_bag,
 )
 
-from .conftest import H_PP_PATH, PP_PATH, h_input, si_input  # noqa: E402
+from .conftest import H_PP_PATH, PP_PATH, si_input  # noqa: E402
 from .test_input_contract import hsi_input  # noqa: E402  (MS-01 已验收的 H+Si 输入 helper)
-
-#: H 自旋 SCF 的展宽（单电子开壳层；同 ``test_spin_magnetization``）。
-H_SMEARING_SIGMA = 0.005
 
 
 # --------------------------------------------------------------------- 递归逐位比较 helper
@@ -65,134 +61,13 @@ def _assert_pp_equal(actual, expected):
         assert actual == expected
 
 
-# ------------------------------------------------------- HEAD 版 run（逐位回归基线）
+# ---------------- HEAD 版 run 逐位基线（已退休）
 
 
-def _git_show(relative_path):
-    return subprocess.run(
-        ["git", "show", f"HEAD:{relative_path}"],
-        cwd=REPO_ROOT,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
-
-
-def _git_head_driver_module(filename: str) -> str:
-    """HEAD 树里驱动子模块的路径（**按文件名定位**：包目录名会随改名波次变，不写死）。"""
-    listing = subprocess.run(
-        ["git", "ls-tree", "-r", "--name-only", "HEAD", "--", "python/adm/scf"],
-        cwd=REPO_ROOT,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.split()
-    matches = [p for p in listing if Path(p).name == filename and len(Path(p).parts) == 5]
-    assert len(matches) == 1, matches
-    return matches[0]
-
-
-def _load_head_run():
-    """加载 MS-03 之前的 ``_driver.py`` + ``_setup.py`` + ``_forces.py``（逐位回归基线）。
-
-    HEAD 版驱动的相对导入（``from ._setup import ...`` / ``from ._forces import
-    _calc_hellmann_feynman_forces``）需要解析到 HEAD 版模块，故执行期间用临时模块遮蔽这两个
-    名字；其余步骤模块（``_density``/``_energy``/...）直接复用当前版本。MS-08a 改了
-    ``_forces`` 的装配函数签名，HEAD 驱动 + HEAD 装配 + 当前 ``calc_forces``（19 位置参缺省
-    ``species_index``）才是旧基线。
-    """
-    setup_source = _git_show(_git_head_driver_module("_setup.py"))
-    forces_source = _git_show(_git_head_driver_module("_forces.py"))
-    driver_source = _git_show(_git_head_driver_module("_driver.py"))
-
-    head_setup = types.ModuleType("adm.scf.driver._head_setup")
-    head_setup.__package__ = "adm.scf.driver"
-    exec(compile(setup_source, "HEAD:_setup.py", "exec"), head_setup.__dict__)
-
-    head_forces = types.ModuleType("adm.scf.driver._head_forces")
-    head_forces.__package__ = "adm.scf.driver"
-    exec(compile(forces_source, "HEAD:_forces.py", "exec"), head_forces.__dict__)
-
-    head_driver = types.ModuleType("adm.scf.driver._head_driver")
-    head_driver.__package__ = "adm.scf.driver"
-    shadowed_setup = sys.modules["adm.scf.driver._setup"]
-    shadowed_forces = sys.modules["adm.scf.driver._forces"]
-    sys.modules["adm.scf.driver._setup"] = head_setup
-    sys.modules["adm.scf.driver._forces"] = head_forces
-    try:
-        exec(compile(driver_source, "HEAD:_driver.py", "exec"), head_driver.__dict__)
-    finally:
-        sys.modules["adm.scf.driver._setup"] = shadowed_setup
-        sys.modules["adm.scf.driver._forces"] = shadowed_forces
-    # 驱动入口名随改名波次变（HEAD 侧可能是旧名）：按「本模块定义的唯一 ``run*`` 函数」取。
-    entries = [
-        value
-        for key, value in vars(head_driver).items()
-        if key.startswith("run") and inspect.isfunction(value)
-    ]
-    assert len(entries) == 1, entries
-    return entries[0]
-
-
-HEAD_RUN = _load_head_run()
-
-
-def _si_case():
-    return {"data": si_input(), "max_iter": 200}
-
-
-def _h_spin_case():
-    return {
-        "data": h_input(nspin=2, initial_magnetization=[1.0]),
-        "max_iter": 200,
-        "smearing_sigma": H_SMEARING_SIGMA,
-    }
-
-
-CASES = {"si": _si_case(), "h_spin": _h_spin_case()}
-
-#: 逐位硬门覆盖的返回键（能量 / 力 / 密度 / 谱 / 轨迹 / 占据 / 电荷 / 能项）。
-_BITWISE_KEYS = (
-    "energy",
-    "free_energy",
-    "entropy",
-    "fermi_energy",
-    "energy_terms",
-    "forces",
-    "evals",
-    "occupation",
-    "rho_grid",
-    "rho_spin",
-    "total_moment",
-    "drho_history",
-    "energy_history",
-    "n_iterations",
-    "converged",
-    "charge",
-    "n_electrons",
-)
-
-
-def _assert_results_bitwise_equal(actual, expected):
-    for key in _BITWISE_KEYS:
-        if isinstance(expected[key], (np.ndarray, list, dict, tuple)):
-            _assert_pp_equal(actual[key], expected[key])
-        else:
-            assert actual[key] == expected[key], key
-
-
-@pytest.mark.slow
-@pytest.mark.parametrize("name", ["si", "h_spin"])
-def test_nspecies1_full_chain_is_bitwise_identical_to_head(name):
-    """核心硬门：``nspecies==1`` 全链路 ``run`` 与 HEAD 版逐位相同（array_equal）。"""
-    case = CASES[name]
-    kwargs = {"max_iter": case["max_iter"]}
-    if "smearing_sigma" in case:
-        kwargs["smearing_sigma"] = case["smearing_sigma"]
-    actual = run(case["data"], **kwargs)
-    expected = HEAD_RUN(case["data"], **kwargs)
-    assert actual["converged"] is True
-    _assert_results_bitwise_equal(actual, expected)
+# 〔retired by ADR-0083，2026-12-25：故意数值变更（残差双门/首轮语义）使
+# 「nspecies==1 全链路 ``run`` 与 HEAD 逐位相同」（原 ``HEAD_RUN`` 拼接 + 17 键逐位门
+# ``test_nspecies1_full_chain_is_bitwise_identical_to_head[si/h_spin]``）不变量废；
+# 数值回归锚见 ``test_session/test_reference/test_bitwise_golden.py``〕
 
 
 # --------------------------------------------------------------- 袋装配（单物种 / 多物种）

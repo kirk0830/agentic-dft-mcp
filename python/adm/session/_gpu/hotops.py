@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from adm.scf import forces_gpu
+from adm.scf.davidson import DEFAULT_RESIDUAL_TOLERANCE
 from adm.scf.davidson_gpu import davidson as davidson_gpu
 from adm.scf.ewald import _select_alpha
 from adm.scf.forces import calc_force_ewald
@@ -80,8 +81,13 @@ class HotOps:
         max_subspace: int,
         *,
         hpsi_ready: bool = False,
-    ) -> tuple[object, NDArray[np.bool_], int]:
-        """一次 block Davidson；返回 (status, converged[nband], niter)。**仅 OK 时内部已 accept**。
+        residual_tolerance: float = DEFAULT_RESIDUAL_TOLERANCE,
+    ) -> tuple[object, NDArray[np.bool_], int, NDArray[np.float64]]:
+        """一次 block Davidson；返回 (status, converged[nband], niter, residual_norms[nband])。
+
+        ``status`` 由内核逐带双门收敛位如实映射（全带收敛 ⇒ ``OK``，否则 ``NOT_CONVERGED``）；
+        **两者都在内部已 accept**（末轮 Ritz 矢量有效）。``residual_tolerance`` = 逐带真残差范数
+        阈值（Hartree，ADR-0083 D1/D10）。
 
         ``psi_init`` = 驻留 ``wfc(ik)``（front），Ritz 矢量写 ``wfc_back(ik)``；与 threads 轨同一
         ping-pong 语义。内核护栏失败（残差线性相关，``davidson_gpu`` 的 ``ValueError``）映射成
@@ -122,12 +128,13 @@ class HotOps:
         )  # 只在复用命中时传（缺省不传 ⇒ 其它调用方/展示驱动逐字不变）
         apply_h = self._operator(key)
         try:
-            evals, psi_ritz, hpsi_ritz, niter, converged = davidson_gpu(
+            evals, psi_ritz, hpsi_ritz, niter, converged, residual_norms = davidson_gpu(
                 apply_h,
                 workspace.array("wfc", key),
                 band,
                 workspace.array("kinetic", key),
                 energy_tolerance=float(energy_tolerance),
+                residual_tolerance=float(residual_tolerance),
                 max_iterations=iterations,
                 expansion_factor=factor,
                 max_subspace=int(max_subspace),
@@ -139,7 +146,12 @@ class HotOps:
                 RuntimeWarning,
                 stacklevel=2,
             )
-            return self._status("DavidsonStatus", "RANK_DEFICIENT"), np.zeros(band, dtype=bool), 0
+            return (
+                self._status("DavidsonStatus", "RANK_DEFICIENT"),
+                np.zeros(band, dtype=bool),
+                0,
+                np.zeros(band, dtype=np.float64),
+            )
         workspace.array("wfc_back", key)[...] = psi_ritz
         workspace.array("hpsi_rotated", key)[...] = hpsi_ritz
         workspace.array("evals", key)[...] = evals
@@ -147,10 +159,14 @@ class HotOps:
         self._refresh("hpsi_rotated", key)
         self._refresh("evals", key)
         self.accept_wfc(key)
+        converged_host = cupy.asnumpy(converged).astype(bool)
+        residual_host = cupy.asnumpy(residual_norms).astype(np.float64)
+        status_name = "OK" if bool(converged_host.all()) else "NOT_CONVERGED"
         return (
-            self._status("DavidsonStatus", "OK"),
-            cupy.asnumpy(converged).astype(bool),
+            self._status("DavidsonStatus", status_name),
+            converged_host,
             int(niter),
+            residual_host,
         )
 
     def hpsi(

@@ -84,11 +84,13 @@ def test_matches_cupy_backend(si_case):
         cupy.asarray(basis["kinetic"]),
         **kwargs,
     )
-    evals_gpu, psi_gpu, hpsi_gpu, niter_gpu, converged_gpu = theirs
+    evals_gpu, psi_gpu, hpsi_gpu, niter_gpu, converged_gpu, residual_gpu = theirs
     assert isinstance(evals_gpu, cupy.ndarray) and isinstance(psi_gpu, cupy.ndarray)
+    assert isinstance(residual_gpu, cupy.ndarray)
     assert psi_gpu.shape == hpsi_gpu.shape == (NBANDS, ng)
     assert bool(cupy.all(converged_gpu))
     assert _relative_error(cupy.asnumpy(evals_gpu), ours[0]) < TOL_CUPY
+    assert np.allclose(cupy.asnumpy(residual_gpu), ours[5], rtol=0.0, atol=1e-10)
     assert 1 <= niter_gpu < MAX_ITERATIONS
     # 本征矢的相位两端可以不同：按带比 |⟨ψ|ψ⟩| = 1（子空间/本征方程一致才是契约量）
     psi_host = cupy.asnumpy(psi_gpu)
@@ -115,14 +117,20 @@ def test_cupy_rejects_bad_arguments(si_case):
         davidson_gpu.davidson(closure, psi_init, NBANDS, kinetic, expansion_factor=1)
     with pytest.raises(ValueError):
         davidson_gpu.davidson(closure, psi_init, NBANDS, kinetic, max_subspace=2 * NBANDS)
-    with pytest.raises(ValueError):  # 零算符 ⇒ 残差恒零 ⇒ 秩亏
-        davidson_gpu.davidson(
-            lambda vectors: cupy.zeros_like(vectors),
-            psi_init,
-            NBANDS,
-            kinetic,
-            max_iterations=5,
-        )
+    with pytest.raises(ValueError):
+        davidson_gpu.davidson(closure, psi_init, NBANDS, kinetic, residual_tolerance=0.0)
+    # 零算符：残差恒零 ⇒ 首轮判收敛（ADR-0083 D13：首轮只接受残差 ~0，不再撞秩亏护栏）
+    evals, _psi, _hpsi, niter, converged, residual = davidson_gpu.davidson(
+        lambda vectors: cupy.zeros_like(vectors),
+        psi_init,
+        NBANDS,
+        kinetic,
+        max_iterations=5,
+    )
+    assert int(niter) == 1
+    assert bool(cupy.all(converged))
+    assert bool(cupy.all(cupy.abs(evals) == 0.0))
+    assert float(cupy.max(residual)) < 1e-6
 
 
 def test_gpu_never_materializes_ng_square(si_case, monkeypatch):
@@ -151,7 +159,7 @@ def test_gpu_never_materializes_ng_square(si_case, monkeypatch):
 
     monkeypatch.setattr(cupy, "asarray", spy_asarray)
     monkeypatch.setattr(cupy, "zeros", spy_zeros)
-    evals, psi, hpsi, niter, converged = davidson_gpu.davidson(
+    evals, psi, hpsi, niter, converged, _residual = davidson_gpu.davidson(
         lambda vectors: vectors @ dense_operator,  # 设备上的稠密算符（只为不依赖第二套 GPU hpsi）
         psi_init,
         NBANDS,

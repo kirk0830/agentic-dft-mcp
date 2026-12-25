@@ -19,9 +19,12 @@ f_nk ⟨ψ_nk|V_NL(R)|ψ_nk⟩`` 的冻结场中心差分 ``−∂E_nl/∂R``，
 ``l ≥ 2`` 投影子继承 :mod:`adm.scf.kb` / :mod:`adm.scf.bessel` 的 ``NotImplementedError``
 （**非** ``ValueError``；ADR-0033 决策7 的支持域 l ≤ 1），本文件明示这一口径。
 
-``nspecies == 1`` 全链路 ``run`` vs ``git show HEAD`` 的 17 键逐位门在
-:mod:`test_pp_species_bag`（含力/密度/谱）；本文件另单独钉住力的逐位（nspin=1/2，复用其
-``HEAD_RUN``）与 KB 分项在 ``ndarray``/``list`` 两形态下的 ``array_equal``。
+原「``nspecies == 1`` 全链路 ``run`` vs ``git show HEAD`` 17 键逐位门」（:mod:`test_pp_species_bag`，
+含力/密度/谱）已退休（见下）；本文件保留 KB 分项在 ``ndarray``/``list`` 两形态下的
+``array_equal``。
+〔retired by ADR-0083，2026-12-25：本文件原「全链路力 vs HEAD 逐位」
+（``test_full_chain_forces_are_bitwise_identical_to_head[si/h_spin]``）不变量废——ADR-0083
+是故意数值变更，数值回归锚见 ``test_session/test_reference/test_bitwise_golden.py``〕
 
 运行（abk-py 环境）：
     micromamba run -n abk-py python -m pytest tests/python/test_scf/test_force_kb_species.py
@@ -48,14 +51,12 @@ from adm.scf import (  # noqa: E402
     calc_force_nonlocal,
     calc_forces,
     calc_kb_operator,
-    run,
 )
 from adm.scf.driver._forces import _calc_hellmann_feynman_forces  # noqa: E402
 from adm.scf.driver._setup import _kb_operator_from_species  # noqa: E402
 
 from .conftest import H_PP_PATH, PP_PATH, h_input, si_input  # noqa: E402
 from .test_force_species_assembly import _force_call, _force_case  # noqa: E402
-from .test_pp_species_bag import CASES, HEAD_RUN  # noqa: E402  (17 键逐位基线)
 
 #: 组装 vs 显式 Σ_κ：同一 kernel、同一 mask，只差求和序/两次调用间的舍入。
 TOL_SCATTER = 1e-12
@@ -231,18 +232,9 @@ def test_single_species_kb_path_is_bitwise_identical_to_the_ndarray_path(data):
     assert np.array_equal(expanded, today)
 
 
-@pytest.mark.slow
-@pytest.mark.parametrize("name", ["si", "h_spin"])
-def test_full_chain_forces_are_bitwise_identical_to_head(name):
-    """nspecies==1 全链路力 vs HEAD 逐位（nspin=1 Si / nspin=2 H 自旋力；17 键门在同包）。"""
-    case = CASES[name]
-    kwargs = {"max_iter": case["max_iter"]}
-    if "smearing_sigma" in case:
-        kwargs["smearing_sigma"] = case["smearing_sigma"]
-    actual = run(case["data"], **kwargs)
-    expected = HEAD_RUN(case["data"], **kwargs)
-    assert actual["converged"] is True
-    assert np.array_equal(actual["forces"], expected["forces"])
+# 〔retired by ADR-0083，2026-12-25：故意数值变更使 vs-HEAD 逐位不变量废；
+# 原 ``test_full_chain_forces_are_bitwise_identical_to_head[si/h_spin]`` 已退休；
+# 数值回归锚见 ``test_session/test_reference/test_bitwise_golden.py``〕
 
 
 # ------------------------------ ② 多物种 KB scatter == 显式 Σ_κ kernel（~1e-12，隔离 KB 项）

@@ -16,6 +16,7 @@ import numpy as np
 
 from adm import _BUILD_HINT, _core
 from adm.rpc import ops
+from adm.scf.davidson import DEFAULT_RESIDUAL_TOLERANCE
 
 from .._guard import guard_message
 from .._potential_group import note_potential_grid
@@ -49,9 +50,10 @@ _STATUS_ENUM_BY_OP = {
 def _kernel_status(op: int, status: int) -> object:
     """wire 上的核状态整型 → serial ``_core`` 枚举成员（F9 许可的枚举同一性）。
 
-    调用侧（``_warmstart.solve_warm`` / ``_reference._calc_forces``）以 ``status == 枚举.OK``
-    判定成功；wire 只带整型，故必须映射回 threads 轨交出的同一枚举对象，否则相等的判定会变成
-    「整数 vs pybind11 枚举」（恒不等 ⇒ RR 旁路丢失 / forces 误报失败）。
+    wire 只带整型，故必须映射回 threads 轨交出的同一枚举对象（否则调用方的枚举比较会变成
+    「整数 vs pybind11 枚举」恒不等）。调用侧消费口径（ADR-0083 D3/D7）：``OK`` 与
+    ``NOT_CONVERGED`` 都是有效核结果态（带结果字段，``converged``/残差诊断由调用方自决）；
+    其余非 OK 是内核失败态（无结果字段，调用方按枚举语义处理）。
     """
     if _core is None:
         raise ImportError(f"MpiSession 的状态映射需要 C++ 扩展 adm._core。构建方式：{_BUILD_HINT}")
@@ -86,11 +88,14 @@ class HotOps:
         max_subspace: int,
         *,
         hpsi_ready: bool = False,
-    ) -> tuple[object, NDArray[np.bool_], int]:
-        """一次 block Davidson；返回 (status, converged[nband], niter)。**仅 OK 时内部已 accept**。
+        residual_tolerance: float = DEFAULT_RESIDUAL_TOLERANCE,
+    ) -> tuple[object, NDArray[np.bool_], int, NDArray[np.float64]]:
+        """一次 block Davidson；返回 (status, converged[nband], niter, residual_norms[nband])。
 
-        非 OK 时 wire 不带结果数组 ⇒ 返回 ``converged`` 全 False、``niter=0`` 的占位值（见模块
-        docstring 的口径差异说明）；``status`` 是内核枚举透传值。
+        ``OK`` 与 ``NOT_CONVERGED`` 都带结果字段（wire 核结果态；**两者内部已 accept**）；
+        其余非 OK 时 wire 不带结果数组 ⇒ 返回 ``converged`` 全 False、``niter=0``、
+        ``residual_norms`` 全 0 的占位值（见模块 docstring 的口径差异说明）；``status`` 是内核
+        枚举透传值。``residual_tolerance`` = 逐带真残差范数阈值（Hartree，ADR-0083 D1/D10）。
 
         ``hpsi_ready``（可选提示，语义见 :meth:`adm.session.Session.eigensolve`）：**本轨忽略它、
         照常重算首轮 ``Hψ``（＝既有行为）**——server 驻留侧的 C++ 本征核自己算 ``Hψ``，wire 上
@@ -100,25 +105,28 @@ class HotOps:
         status, reply = self._open(
             ops.OP_EIGENSOLVE,
             [int(ik), int(nband), float(energy_tolerance), int(max_iterations),
-             int(expansion_factor), int(max_subspace)],
+             int(expansion_factor), int(max_subspace), float(residual_tolerance)],
         )
         band = int(nband)
         code = int(status)
-        if code == 0 and len(reply) == 2:
+        mapped = _kernel_status(ops.OP_EIGENSOLVE, code)
+        result_status = str(getattr(mapped, "name", "")) in ("OK", "NOT_CONVERGED")
+        if result_status and len(reply) == 3:
             converged = np.asarray(reply[0], dtype=bool).reshape(band)
             niter = int(reply[1])
+            residual_norms = np.asarray(reply[2], dtype=np.float64).reshape(band)
         else:
             converged = np.zeros(band, dtype=bool)
             niter = 0
+            residual_norms = np.zeros(band, dtype=np.float64)
         self._refresh("wfc", ik)
         self._refresh("wfc_back", ik)
         self._refresh("evals", ik)
         self._refresh("hpsi_apply", ik)
-        status = _kernel_status(ops.OP_EIGENSOLVE, code)
         from .._psinkr import record_eigensolve_status  # noqa: PLC0415（避开模块级导入环）
 
-        record_eigensolve_status(self, int(ik), status)
-        return status, converged, niter
+        record_eigensolve_status(self, int(ik), mapped)
+        return mapped, converged, niter, residual_norms
 
     def hpsi(
         self,

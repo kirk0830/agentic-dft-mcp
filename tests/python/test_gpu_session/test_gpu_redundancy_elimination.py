@@ -166,7 +166,7 @@ def test_guard_consumes_resident_wfc_without_h2d(monkeypatch) -> None:
 
         monkeypatch.setattr(cupy, "asarray", spy_asarray)
         monkeypatch.setattr(cupy, "asnumpy", spy_asnumpy)
-        _evals, _status, _bypass = solve_warm(
+        _evals, _status, _bypass, _converged, _residual, _niter = solve_warm(
             session, 0, nband=SI_NBAND, expansion_factor=SI_EXPANSION
         )
         assert h2d == [], f"guard 不得把 ψ host 快照 H2D 回传（旧路往返）实测 {len(h2d)} 次"

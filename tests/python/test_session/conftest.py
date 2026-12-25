@@ -67,8 +67,9 @@ def si_resident(si_pseudopotential, si_basis):
     session.allocate_potential()
     kinetic_rows = init_gplusk_ekin_kb(session, si_basis, si_pseudopotential)
     write_initial_guess(session, 0)
-    status, converged, niter = session.eigensolve(0, SI_NBAND, EIGEN_TOL, 100, SI_EXPANSION,
-                                                  si_basis["ng"])
+    status, converged, niter, residual_norms = session.eigensolve(
+        0, SI_NBAND, EIGEN_TOL, 100, SI_EXPANSION, si_basis["ng"]
+    )
     return {
         "session": session,
         "basis": si_basis,
@@ -77,6 +78,7 @@ def si_resident(si_pseudopotential, si_basis):
         "status": status,
         "converged": converged,
         "niter": niter,
+        "residual_norms": residual_norms,
     }
 
 

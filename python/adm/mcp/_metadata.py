@@ -56,6 +56,7 @@ STATUS_STRINGS: dict[str, dict[str, str]] = {
         "NOT_IMPLEMENTED": "not_implemented",
         "NOT_POSITIVE_DEFINITE": "not_positive_definite",
         "SOLVER_FAILED": "solver_failed",
+        "NOT_CONVERGED": "not_converged",
     },
     "RayleighRitzStatus": {
         "OK": "ok",
@@ -77,8 +78,11 @@ STATUS_STRINGS: dict[str, dict[str, str]] = {
 #: 非 OK 时的**占位返回值**口径（三轨不同，见 ``Session`` 类 docstring）：先判 status 再看数据。
 STATUS_PLACEHOLDERS: dict[str, str] = {
     "DavidsonStatus": (
-        "非 OK 时的返回不可信：threads/gpu 是内核写下的残留值（gpu 的秩亏护栏映射 "
-        "RANK_DEFICIENT + converged 全 False）；mpi 是形状正确的占位值（converged 全 False、niter=0）"
+        "OK 与 NOT_CONVERGED 都是有效结果态（NOT_CONVERGED = 达 max_iterations 仍有带未收敛，"
+        "如实暴露、末轮 Ritz 矢量已 accept，带 converged/residual_norms 诊断，ADR-0083 D3）；"
+        "其余非 OK 时的返回不可信：threads/gpu 是内核写下的残留值（gpu 的秩亏护栏映射 "
+        "RANK_DEFICIENT + converged 全 False）；mpi 是形状正确的占位值（converged 全 False、"
+        "niter=0、residual_norms 全 0）"
     ),
     "RayleighRitzStatus": (
         "非 OK 时 evals/evecs_all 不可信：mpi 给占位（evals 全 0、evecs_all 单位阵）；"

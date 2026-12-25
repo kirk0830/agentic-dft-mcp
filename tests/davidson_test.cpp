@@ -61,16 +61,18 @@ struct Golden {
     std::size_t nband = 0;
     std::size_t expansion_factor = 0;
     double energy_tolerance = 0.0;
+    double residual_tolerance = 0.0;
     std::size_t max_iterations = 0;
     bool with_overlap = false;
-    std::vector<Complex> psi_init;    // [nband·ng]
-    std::vector<double> kinetic;      // [ng]
-    std::vector<Complex> operator_of; // [ng²] 行主序（H）
-    std::vector<Complex> overlap;     // [ng²]（with_overlap）
-    std::vector<double> evals;        // [nband]
-    std::vector<Complex> psi;         // [nband·ng]
-    std::vector<Complex> hpsi;        // [nband·ng]
-    std::vector<int> converged;       // [nband]
+    std::vector<Complex> psi_init;      // [nband·ng]
+    std::vector<double> kinetic;        // [ng]
+    std::vector<Complex> operator_of;   // [ng²] 行主序（H）
+    std::vector<Complex> overlap;       // [ng²]（with_overlap）
+    std::vector<double> evals;          // [nband]
+    std::vector<Complex> psi;           // [nband·ng]
+    std::vector<Complex> hpsi;          // [nband·ng]
+    std::vector<int> converged;         // [nband]
+    std::vector<double> residual_norms; // [nband]
     std::size_t niter = 0;
     std::vector<std::size_t> growth;  // [niter]
     std::vector<std::size_t> applied; // [niter]
@@ -115,7 +117,7 @@ bool load_golden(const std::string& path, Golden& golden) {
     };
 
     expect_key("version");
-    EXPECT_EQ(read_size(), 1u);
+    EXPECT_EQ(read_size(), 2u);
     expect_key("case");
     (void)read_token();
     expect_key("reference");
@@ -128,6 +130,8 @@ bool load_golden(const std::string& path, Golden& golden) {
     golden.expansion_factor = read_size();
     expect_key("energy_tolerance");
     golden.energy_tolerance = std::strtod(read_token().c_str(), nullptr);
+    expect_key("residual_tolerance");
+    golden.residual_tolerance = std::strtod(read_token().c_str(), nullptr);
     expect_key("max_iterations");
     golden.max_iterations = read_size();
     expect_key("has_overlap");
@@ -153,6 +157,8 @@ bool load_golden(const std::string& path, Golden& golden) {
     for (std::size_t band = 0; band < golden.nband; ++band) {
         golden.converged[band] = std::stoi(read_token());
     }
+    expect_key("residual_norms");
+    golden.residual_norms = read_double_list(golden.nband);
     expect_key("niter");
     golden.niter = read_size();
     expect_key("growth");
@@ -356,6 +362,7 @@ struct Workspace {
     DenseMatrix spsi_rotated; // (nband, ng_local) 或 0×0
     std::vector<double> evals;
     std::array<bool, 64> converged{};
+    std::array<double, 64> residual_norms{};
     std::vector<Complex> subspace_work;
     std::vector<double> real_work;
     std::size_t niter = 0;
@@ -483,25 +490,32 @@ TEST(DavidsonTest, MatchesPythonGolden) {
         }
         const adm::DavidsonStatus status = adm::davidson(
             cd, apply_h, with_overlap_enabled ? apply_s : adm::DavidsonApplier{}, guess,
-            golden.nband, kinetic_local, golden.energy_tolerance, golden.max_iterations,
-            golden.expansion_factor, 0, workspace.psi, workspace.hpsi, workspace.spsi,
-            workspace.correction, workspace.psi_rotated, workspace.hpsi_rotated,
+            golden.nband, kinetic_local, golden.energy_tolerance, golden.residual_tolerance,
+            golden.max_iterations, golden.expansion_factor, 0, workspace.psi, workspace.hpsi,
+            workspace.spsi, workspace.correction, workspace.psi_rotated, workspace.hpsi_rotated,
             workspace.spsi_rotated, workspace.evals,
-            std::span<bool>(workspace.converged.data(), golden.nband), workspace.niter,
+            std::span<bool>(workspace.converged.data(), golden.nband),
+            std::span<double>(workspace.residual_norms.data(), golden.nband), workspace.niter,
             workspace.subspace_work, workspace.real_work);
-        if (status != adm::DavidsonStatus::OK || operator_h.status != adm::GemmStatus::OK) {
-            // 非 OK 时立刻打印（各 rank 的状态必须一致；若不一致，继续往下会把后续
+        const bool golden_converged = std::all_of(golden.converged.begin(), golden.converged.end(),
+                                                  [](int value) { return value != 0; });
+        const adm::DavidsonStatus expected_status =
+            golden_converged ? adm::DavidsonStatus::OK : adm::DavidsonStatus::NOT_CONVERGED;
+        if (status != expected_status || operator_h.status != adm::GemmStatus::OK) {
+            // 非预期状态立刻打印（各 rank 的状态必须一致；若不一致，继续往下会把后续
             // allreduce 挂死，故直接跳过这一例）。
-            std::printf("davidson_test: %-20s P=%d rank=%d 状态 %d gemm %d\n", name, cd.size(),
-                        cd.rank(), static_cast<int>(status), static_cast<int>(operator_h.status));
+            std::printf("davidson_test: %-20s P=%d rank=%d 状态 %d 期望 %d gemm %d\n", name,
+                        cd.size(), cd.rank(), static_cast<int>(status),
+                        static_cast<int>(expected_status), static_cast<int>(operator_h.status));
             std::fflush(stdout);
-            ADD_FAILURE() << name << " davidson 返回非 OK";
+            ADD_FAILURE() << name << " davidson 状态与 Python golden 不符";
             continue;
         }
 
         // ① evals：升序 Hartree，相位不变 ⇒ 逐元素直接比。
         double largest_value = 0.0;
         double worst_value = 0.0;
+        double largest_residual = 0.0;
         for (std::size_t band = 0; band < golden.nband; ++band) {
             const double difference = std::abs(workspace.evals[band] - golden.evals[band]);
             largest_value = std::max(largest_value, difference);
@@ -510,6 +524,16 @@ TEST(DavidsonTest, MatchesPythonGolden) {
                          difference / (GOLDEN_TOL * std::abs(golden.evals[band]) + GOLDEN_FLOOR));
             EXPECT_EQ(workspace.converged[band], golden.converged[band] != 0)
                 << name << " band " << band << " converged 掩码与 Python 不符";
+            const double residual_difference =
+                std::abs(workspace.residual_norms[band] - golden.residual_norms[band]);
+            largest_residual = std::max(largest_residual, residual_difference);
+            // 残差是 O(1) 项的相消量：矢量末位差 ~1e-12 直接映到残差范数绝对差 ~1e-12，
+            // 故残差范数判据按 O(1) 尺度定界（1e-10 + 地板）；真错（如残差门/缓存用错）
+            // 会把范数差到 1e-6 量级。
+            EXPECT_LE(residual_difference,
+                      GOLDEN_TOL * std::max(std::abs(golden.residual_norms[band]), 1.0) +
+                          GOLDEN_FLOOR)
+                << name << " band " << band << " 残差范数与 Python 不符";
         }
         EXPECT_LE(worst_value, 1.0) << name << " evals 最大绝对差 " << largest_value;
 
@@ -580,9 +604,9 @@ TEST(DavidsonTest, MatchesPythonGolden) {
         }
 
         std::printf("davidson_test: %-20s P=%d rank=%d 本地列 %zu/%zu niter %zu evals 最大差 %.3e "
-                    "矢量最大差 %.3e 交叉重叠 %.3e 本地范数 [%.3f, %.3f]\n",
+                    "残差最大差 %.3e 矢量最大差 %.3e 交叉重叠 %.3e 本地范数 [%.3f, %.3f]\n",
                     name, cd.size(), cd.rank(), test_case.count, golden.ng, workspace.niter,
-                    largest_value, largest_vector, recorder.largest_cross_overlap,
+                    largest_value, largest_residual, largest_vector, recorder.largest_cross_overlap,
                     recorder.smallest_local_norm, recorder.largest_local_norm);
         checked += 1;
     }
@@ -639,11 +663,12 @@ TEST(DavidsonTest, DenseSpectrumCrossCheck) {
         }
         ASSERT_EQ(adm::davidson(cd, apply_h, golden.with_overlap ? apply_s : adm::DavidsonApplier{},
                                 guess, golden.nband, kinetic_local, golden.energy_tolerance,
-                                golden.max_iterations, golden.expansion_factor, 0, workspace.psi,
-                                workspace.hpsi, workspace.spsi, workspace.correction,
-                                workspace.psi_rotated, workspace.hpsi_rotated,
-                                workspace.spsi_rotated, workspace.evals,
+                                golden.residual_tolerance, golden.max_iterations,
+                                golden.expansion_factor, 0, workspace.psi, workspace.hpsi,
+                                workspace.spsi, workspace.correction, workspace.psi_rotated,
+                                workspace.hpsi_rotated, workspace.spsi_rotated, workspace.evals,
                                 std::span<bool>(workspace.converged.data(), golden.nband),
+                                std::span<double>(workspace.residual_norms.data(), golden.nband),
                                 workspace.niter, workspace.subspace_work, workspace.real_work),
                   adm::DavidsonStatus::OK)
             << name;
@@ -719,38 +744,45 @@ TEST(DavidsonTest, RejectsIllegalArguments) {
     }
     auto call = [&](Workspace& workspace, const adm::DavidsonApplier& applier,
                     const DenseMatrix& guess, std::size_t nband, double tolerance,
-                    std::size_t iterations, std::size_t factor, std::size_t max_subspace) {
+                    double residual_tolerance, std::size_t iterations, std::size_t factor,
+                    std::size_t max_subspace) {
         return adm::davidson(cd, applier, adm::DavidsonApplier{}, guess, nband, kinetic_local,
-                             tolerance, iterations, factor, max_subspace, workspace.psi,
-                             workspace.hpsi, workspace.spsi, workspace.correction,
+                             tolerance, residual_tolerance, iterations, factor, max_subspace,
+                             workspace.psi, workspace.hpsi, workspace.spsi, workspace.correction,
                              workspace.psi_rotated, workspace.hpsi_rotated, workspace.spsi_rotated,
                              workspace.evals,
                              std::span<bool>(workspace.converged.data(), golden.nband),
+                             std::span<double>(workspace.residual_norms.data(), golden.nband),
                              workspace.niter, workspace.subspace_work, workspace.real_work);
     };
 
     const std::size_t nband = golden.nband;
     const std::size_t nbase_x = test_case.nbase_x;
+    const double residual_default = adm::DEFAULT_RESIDUAL_TOLERANCE;
     // BAD_PARAM 一族（参数非法在任何计算之前就拒掉）。
     {
         Workspace workspace(nband, test_case.count, nbase_x, false);
         DenseMatrix guess(nband, test_case.count);
-        EXPECT_EQ(call(workspace, apply_h, guess, nband, 1e-10, 10, 1, 0),
+        EXPECT_EQ(call(workspace, apply_h, guess, nband, 1e-10, residual_default, 10, 1, 0),
                   adm::DavidsonStatus::BAD_PARAM)
             << "expansion_factor < 2";
-        EXPECT_EQ(call(workspace, apply_h, guess, nband, 1e-10, 0, 2, 0),
+        EXPECT_EQ(call(workspace, apply_h, guess, nband, 1e-10, residual_default, 0, 2, 0),
                   adm::DavidsonStatus::BAD_PARAM)
             << "max_iterations < 1";
-        EXPECT_EQ(call(workspace, apply_h, guess, nband, 0.0, 10, 2, 0),
+        EXPECT_EQ(call(workspace, apply_h, guess, nband, 0.0, residual_default, 10, 2, 0),
                   adm::DavidsonStatus::BAD_PARAM)
             << "energy_tolerance <= 0";
-        EXPECT_EQ(call(workspace, apply_h, guess, 0, 1e-10, 10, 2, 0),
+        EXPECT_EQ(call(workspace, apply_h, guess, nband, 1e-10, 0.0, 10, 2, 0),
+                  adm::DavidsonStatus::BAD_PARAM)
+            << "residual_tolerance <= 0";
+        EXPECT_EQ(call(workspace, apply_h, guess, 0, 1e-10, residual_default, 10, 2, 0),
                   adm::DavidsonStatus::BAD_PARAM)
             << "nband < 1";
-        EXPECT_EQ(call(workspace, apply_h, guess, nband, 1e-10, 10, 2, nbase_x),
+        EXPECT_EQ(call(workspace, apply_h, guess, nband, 1e-10, residual_default, 10, 2, nbase_x),
                   adm::DavidsonStatus::BAD_PARAM)
             << "nbase_x >= max_subspace（子空间超全 PW 空间）";
-        EXPECT_EQ(call(workspace, adm::DavidsonApplier{}, guess, nband, 1e-10, 10, 2, 0),
+        EXPECT_EQ(call(workspace, adm::DavidsonApplier{}, guess, nband, 1e-10, residual_default, 10,
+                       2, 0),
                   adm::DavidsonStatus::BAD_PARAM)
             << "apply_h 缺失";
     }
@@ -761,20 +793,21 @@ TEST(DavidsonTest, RejectsIllegalArguments) {
         const Complex sentinel(3.5, -2.25);
         std::fill_n(workspace.psi_rotated.data(), nband * test_case.count, sentinel);
         DenseMatrix short_guess(nband - 1, test_case.count);
-        EXPECT_EQ(call(workspace, apply_h, short_guess, nband, 1e-10, 10, 2, 0),
+        EXPECT_EQ(call(workspace, apply_h, short_guess, nband, 1e-10, residual_default, 10, 2, 0),
                   adm::DavidsonStatus::BAD_SHAPE)
             << "psi_init 行数 != nband";
         DenseMatrix padded_guess(nband, test_case.count + 1);
-        EXPECT_EQ(call(workspace, apply_h, padded_guess, nband, 1e-10, 10, 2, 0),
+        EXPECT_EQ(call(workspace, apply_h, padded_guess, nband, 1e-10, residual_default, 10, 2, 0),
                   adm::DavidsonStatus::BAD_SHAPE)
             << "psi_init 列数 != kinetic 长度";
         Workspace broken(nband, test_case.count, nbase_x, true);
         EXPECT_EQ(adm::davidson(cd, apply_h, adm::DavidsonApplier{}, guess, nband, kinetic_local,
-                                1e-10, 10, 2, 0, broken.psi, broken.hpsi, broken.spsi,
-                                broken.correction, broken.psi_rotated, broken.hpsi_rotated,
-                                broken.spsi_rotated, broken.evals,
-                                std::span<bool>(broken.converged.data(), nband), broken.niter,
-                                broken.subspace_work, broken.real_work),
+                                1e-10, residual_default, 10, 2, 0, broken.psi, broken.hpsi,
+                                broken.spsi, broken.correction, broken.psi_rotated,
+                                broken.hpsi_rotated, broken.spsi_rotated, broken.evals,
+                                std::span<bool>(broken.converged.data(), nband),
+                                std::span<double>(broken.residual_norms.data(), nband),
+                                broken.niter, broken.subspace_work, broken.real_work),
                   adm::DavidsonStatus::BAD_SHAPE)
             << "apply_s 缺省却给了非空 spsi 工作区";
         for (std::size_t idx = 0; idx < nband * test_case.count; ++idx) {
@@ -784,7 +817,7 @@ TEST(DavidsonTest, RejectsIllegalArguments) {
     }
 }
 
-// --- 秩亏护栏（决策 6）：扩增方向范数 < 1e-12 必须如实报错，不静默继续 ---------------------
+// --- 秩亏护栏（决策 6 + ADR-0083 D13）：仅真正扩增时触发；残差 ~0 的精确猜测判收敛 -----
 TEST(DavidsonTest, RankDeficiencyIsReported) {
     const adm::CommunicationDomain cd;
     Case test_case;
@@ -797,16 +830,18 @@ TEST(DavidsonTest, RankDeficiencyIsReported) {
         kinetic_local[column] = golden.kinetic[test_case.offset + column];
     }
     auto invoke = [&](Workspace& workspace, const adm::DavidsonApplier& applier,
-                      const DenseMatrix& guess) {
-        return adm::davidson(cd, applier, adm::DavidsonApplier{}, guess, golden.nband,
-                             kinetic_local, 1e-10, 50, 2, 0, workspace.psi, workspace.hpsi,
-                             workspace.spsi, workspace.correction, workspace.psi_rotated,
-                             workspace.hpsi_rotated, workspace.spsi_rotated, workspace.evals,
-                             std::span<bool>(workspace.converged.data(), golden.nband),
+                      const DenseMatrix& guess, const std::vector<double>& kinetic,
+                      std::size_t nband) {
+        return adm::davidson(cd, applier, adm::DavidsonApplier{}, guess, nband, kinetic, 1e-10,
+                             adm::DEFAULT_RESIDUAL_TOLERANCE, 50, 2, 0, workspace.psi,
+                             workspace.hpsi, workspace.spsi, workspace.correction,
+                             workspace.psi_rotated, workspace.hpsi_rotated, workspace.spsi_rotated,
+                             workspace.evals, std::span<bool>(workspace.converged.data(), nband),
+                             std::span<double>(workspace.residual_norms.data(), nband),
                              workspace.niter, workspace.subspace_work, workspace.real_work);
     };
 
-    // ① 零算符：残差恒为零 ⇒ 秩亏（不是"收敛"）。
+    // ① 零算符：残差恒为零 ⇒ 首轮判收敛（ADR-0083 D13：首轮只接受残差 ~0；零算符所有带简并 0）。
     {
         const adm::DavidsonApplier zero = [](const DenseMatrix& vectors, DenseMatrix& applied) {
             std::fill_n(applied.data(), vectors.rows() * applied.ld(), Complex(0.0, 0.0));
@@ -814,10 +849,16 @@ TEST(DavidsonTest, RankDeficiencyIsReported) {
         Workspace workspace(golden.nband, test_case.count, test_case.nbase_x, false);
         DenseMatrix guess(golden.nband, test_case.count);
         copy_local_columns(golden.psi_init, golden.nband, golden.ng, test_case.offset, guess);
-        EXPECT_EQ(invoke(workspace, zero, guess), adm::DavidsonStatus::RANK_DEFICIENT)
-            << "零算符应报秩亏（决策 6：不静默给错误物理）";
+        EXPECT_EQ(invoke(workspace, zero, guess, kinetic_local, golden.nband),
+                  adm::DavidsonStatus::OK)
+            << "零算符残差为零 ⇒ 首轮判收敛（ADR-0083 D13：首轮只接受残差 ~0）";
+        EXPECT_EQ(workspace.niter, 1u);
+        for (std::size_t band = 0; band < golden.nband; ++band) {
+            EXPECT_TRUE(workspace.converged[band]);
+            EXPECT_LT(workspace.residual_norms[band], adm::DEFAULT_RESIDUAL_TOLERANCE);
+        }
     }
-    // ② 猜测恰是最低 nband 个精确本征矢：残差在舍入层为零 ⇒ 秩亏。
+    // ② 猜测恰是最低 nband 个精确本征矢：残差在舍入层为零 ⇒ 首轮判收敛（非秩亏报错）。
     {
         const std::size_t ng = golden.ng;
         std::vector<double> full_evals(ng);
@@ -841,8 +882,45 @@ TEST(DavidsonTest, RankDeficiencyIsReported) {
             operator_h.apply(vectors, applied);
         };
         Workspace workspace(golden.nband, test_case.count, test_case.nbase_x, false);
-        EXPECT_EQ(invoke(workspace, apply_h, guess), adm::DavidsonStatus::RANK_DEFICIENT)
-            << "精确本征基的残差为零，应报秩亏";
+        EXPECT_EQ(invoke(workspace, apply_h, guess, kinetic_local, golden.nband),
+                  adm::DavidsonStatus::OK)
+            << "精确本征基的残差 ~0（< FIRST_ROUND_EXACT_NORM）⇒ 首轮判收敛（ADR-0083 D13）";
+        EXPECT_EQ(workspace.niter, 1u);
+        for (std::size_t band = 0; band < golden.nband; ++band) {
+            EXPECT_TRUE(workspace.converged[band]);
+            EXPECT_LT(workspace.residual_norms[band], adm::DEFAULT_RESIDUAL_TOLERANCE);
+        }
+    }
+    // ③ 真正扩增时的秩亏：残差未过门（~1.4e-4 ≫ 1e-5）但全局预条件范数 < 1e-12（动能极大）。
+    {
+        constexpr std::size_t NG = 4;
+        constexpr std::size_t NBAND = 1;
+        constexpr std::size_t NBASE = 2;
+        const std::size_t offset = local_offset(NG, cd.size(), cd.rank());
+        const std::size_t count = local_count(NG, cd.size(), cd.rank());
+        const double weight = 1e-8; // 最后一个 G 分量：残差 ~sqrt(weight) = 1e-4 ≫ tolR
+        std::vector<double> global_guess{std::sqrt(1.0 - weight), 0.0, 0.0, std::sqrt(weight)};
+        const std::vector<double> kinetic(count,
+                                          std::pow(10.0, 12.0)); // P ≈ 2*10^12 ⇒ 预条件范数 ≪ 1e-12
+        DenseMatrix guess(NBAND, count);
+        for (std::size_t column = 0; column < count; ++column) {
+            guess.data()[column] = Complex(global_guess[offset + column], 0.0);
+        }
+        const adm::DavidsonApplier diagonal_h = [offset, count](const DenseMatrix& vectors,
+                                                                DenseMatrix& applied) {
+            for (std::size_t row = 0; row < vectors.rows(); ++row) {
+                for (std::size_t column = 0; column < count; ++column) {
+                    const bool last_column = offset + column == NG - 1;
+                    applied.data()[row * applied.ld() + column] =
+                        last_column ? vectors.data()[row * vectors.ld() + column]
+                                    : Complex(0.0, 0.0);
+                }
+            }
+        };
+        Workspace workspace(NBAND, count, NBASE, false);
+        EXPECT_EQ(invoke(workspace, diagonal_h, guess, kinetic, NBAND),
+                  adm::DavidsonStatus::RANK_DEFICIENT)
+            << "残差未收敛但预条件扩增方向范数 < 1e-12 ⇒ 真秩亏必须报错";
     }
 }
 
@@ -871,10 +949,12 @@ TEST(DavidsonTest, PropagatesNotPositiveDefinite) {
         kinetic_local[column] = golden.kinetic[test_case.offset + column];
     }
     EXPECT_EQ(adm::davidson(cd, apply_h, zero_overlap, guess, golden.nband, kinetic_local, 1e-10,
-                            50, 2, 0, workspace.psi, workspace.hpsi, workspace.spsi,
-                            workspace.correction, workspace.psi_rotated, workspace.hpsi_rotated,
-                            workspace.spsi_rotated, workspace.evals,
+                            adm::DEFAULT_RESIDUAL_TOLERANCE, 50, 2, 0, workspace.psi,
+                            workspace.hpsi, workspace.spsi, workspace.correction,
+                            workspace.psi_rotated, workspace.hpsi_rotated, workspace.spsi_rotated,
+                            workspace.evals,
                             std::span<bool>(workspace.converged.data(), golden.nband),
+                            std::span<double>(workspace.residual_norms.data(), golden.nband),
                             workspace.niter, workspace.subspace_work, workspace.real_work),
               adm::DavidsonStatus::NOT_POSITIVE_DEFINITE);
 }
@@ -915,13 +995,15 @@ TEST(DavidsonTest, HotPathDoesNotAllocate) {
     std::size_t observed_largest = 0;
     {
         AllocationProbe probe;
-        status = adm::davidson(cd, apply_h, adm::DavidsonApplier{}, guess, golden.nband,
-                               kinetic_local, golden.energy_tolerance, golden.max_iterations,
-                               golden.expansion_factor, 0, workspace.psi, workspace.hpsi,
-                               workspace.spsi, workspace.correction, workspace.psi_rotated,
-                               workspace.hpsi_rotated, workspace.spsi_rotated, workspace.evals,
-                               std::span<bool>(workspace.converged.data(), golden.nband),
-                               workspace.niter, workspace.subspace_work, workspace.real_work);
+        status =
+            adm::davidson(cd, apply_h, adm::DavidsonApplier{}, guess, golden.nband, kinetic_local,
+                          golden.energy_tolerance, golden.residual_tolerance, golden.max_iterations,
+                          golden.expansion_factor, 0, workspace.psi, workspace.hpsi, workspace.spsi,
+                          workspace.correction, workspace.psi_rotated, workspace.hpsi_rotated,
+                          workspace.spsi_rotated, workspace.evals,
+                          std::span<bool>(workspace.converged.data(), golden.nband),
+                          std::span<double>(workspace.residual_norms.data(), golden.nband),
+                          workspace.niter, workspace.subspace_work, workspace.real_work);
         observed_count = probe.count();
         observed_largest = probe.largest();
     }

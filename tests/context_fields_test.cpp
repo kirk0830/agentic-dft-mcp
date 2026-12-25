@@ -1249,11 +1249,23 @@ TEST(ContextFields, ResidentScfStep) {
     for (std::size_t ik = 0; ik < scope.nk(); ++ik) {
         write_initial_guess(scope, ik, NBAND);
         std::array<bool, 8> converged{};
+        std::array<double, 8> residual_norms{};
         std::size_t niter = 0;
-        ASSERT_EQ(adm::context_eigensolve(scope, ik, NBAND, 1e-12, 200, EXPANSION_FACTOR, 0,
-                                          std::span<bool>(converged.data(), NBAND), niter),
-                  adm::DavidsonStatus::OK)
-            << "ik=" << ik;
+        // 合成算符（随机 KB 投影子/耦合）在带 1 上有一处残差平台（>1e-6）：旧判据静默返回
+        // OK，ADR-0083 D3 起如实返回 NOT_CONVERGED（结果仍是末轮最佳估计、带残差诊断）。
+        // 本测试只验驻留一步 SCF 流水线（ρ/势/往返），两种核结果态都合法。
+        const adm::DavidsonStatus first_status = adm::context_eigensolve(
+            scope, ik, NBAND, 1e-12, adm::DEFAULT_RESIDUAL_TOLERANCE, 200, EXPANSION_FACTOR, 0,
+            std::span<bool>(converged.data(), NBAND),
+            std::span<double>(residual_norms.data(), NBAND), niter);
+        ASSERT_TRUE(first_status == adm::DavidsonStatus::OK ||
+                    first_status == adm::DavidsonStatus::NOT_CONVERGED)
+            << "ik=" << ik << " status=" << static_cast<int>(first_status)
+            << " niter=" << niter << " residual[0]=" << residual_norms[0]
+            << " residual[1]=" << residual_norms[1];
+        for (std::size_t band = 0; band < NBAND; ++band) {
+            ASSERT_TRUE(std::isfinite(residual_norms[band]));
+        }
         first_evals.push_back(scope.evals(ik)[0]);
     }
 
@@ -1331,11 +1343,15 @@ TEST(ContextFields, ResidentScfStep) {
     // 再 eigensolve：势已由驻留栈更新，本征值必须改变且仍收敛。
     for (std::size_t ik = 0; ik < scope.nk(); ++ik) {
         std::array<bool, 8> converged{};
+        std::array<double, 8> residual_norms{};
         std::size_t niter = 0;
-        ASSERT_EQ(adm::context_eigensolve(scope, ik, NBAND, 1e-12, 200, EXPANSION_FACTOR, 0,
-                                          std::span<bool>(converged.data(), NBAND), niter),
-                  adm::DavidsonStatus::OK)
-            << "ik=" << ik;
+        const adm::DavidsonStatus second_status = adm::context_eigensolve(
+            scope, ik, NBAND, 1e-12, adm::DEFAULT_RESIDUAL_TOLERANCE, 200, EXPANSION_FACTOR, 0,
+            std::span<bool>(converged.data(), NBAND),
+            std::span<double>(residual_norms.data(), NBAND), niter);
+        ASSERT_TRUE(second_status == adm::DavidsonStatus::OK ||
+                    second_status == adm::DavidsonStatus::NOT_CONVERGED)
+            << "ik=" << ik << " status=" << static_cast<int>(second_status);
         EXPECT_GT(std::abs(scope.evals(ik)[0] - first_evals[ik]), 1e-6)
             << "ik=" << ik << " 更新势后本征值未改变";
     }

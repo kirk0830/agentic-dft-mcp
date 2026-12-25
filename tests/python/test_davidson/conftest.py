@@ -217,8 +217,9 @@ def _apply_dense(dense_h, vectors):
 def _nearly_solved_subspace(dense_h, nband, seed, perturbation=1e-8):
     """``nband-1`` 个近乎精确的最低本征矢（加 1e-8 扰动）+ 1 个随机矢量。
 
-    用于把"未收敛带数"压到 1：只剩下被替换的那一带没解出来。扰动的作用是让残差非零
-    （**精确**本征基的残差恰为零，会被秩亏护栏拦下——见 ``test_rank_deficiency_raises``）。
+    用于把"未收敛带数"压到 1：只剩下被替换的那一带没解出来。扰动让这些带的残差非零（~1e-8）：
+    D13 下首轮不判收敛（首轮只接受残差 ~0，ADR-0083 D13），第 2 轮起它们残差 < tolR 且 |Δε| 小
+    ⇒ 收敛，只剩被替换那一带未收敛。
     """
     ng = dense_h.shape[0]
     _, evecs = np.linalg.eigh(dense_h)

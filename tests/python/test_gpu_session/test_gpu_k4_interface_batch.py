@@ -91,7 +91,7 @@ def test_solve_warm_fetch_evals_default_and_false(monkeypatch) -> None:
         band_shape = (int(SI_NBAND),)
         snapshot_calls = _evals_snapshot_counter(monkeypatch)
         init_wfc(session, 0, SI_NBAND)
-        evals, _status, _bypass = solve_warm(
+        evals, _status, _bypass, _converged, _residual, _niter = solve_warm(
             session, 0, nband=SI_NBAND, expansion_factor=SI_EXPANSION
         )
         assert evals is not None and evals.shape == band_shape
@@ -101,7 +101,7 @@ def test_solve_warm_fetch_evals_default_and_false(monkeypatch) -> None:
 
         snapshot_calls.clear()
         init_wfc(session, 0, SI_NBAND)
-        evals_none, _status2, _bypass2 = solve_warm(
+        evals_none, _status2, _bypass2, _converged2, _residual2, _niter2 = solve_warm(
             session,
             0,
             nband=SI_NBAND,
@@ -182,7 +182,7 @@ def test_eigensolve_hpsi_ready_skips_one_hpsi_bitwise_equal(monkeypatch) -> None
         session.hpsi(0)  # guard 语义：驻留 hpsi_apply = 当前 front 的 Hψ
         applied_before = np.array(session.hpsi_apply(0), copy=True)
         count.clear()
-        status_ready, _converged_ready, niter_ready = session.eigensolve(
+        status_ready, _converged_ready, niter_ready, _residual_ready = session.eigensolve(
             0, SI_NBAND, 1e-10, 100, SI_EXPANSION, ngmax, hpsi_ready=True
         )
         reused_calls = len(count)
@@ -196,7 +196,7 @@ def test_eigensolve_hpsi_ready_skips_one_hpsi_bitwise_equal(monkeypatch) -> None
         init_wfc(session, 0, SI_NBAND)
         session.hpsi(0)
         count.clear()
-        status_plain, _converged_plain, niter_plain = session.eigensolve(
+        status_plain, _converged_plain, niter_plain, _residual_plain = session.eigensolve(
             0, SI_NBAND, 1e-10, 100, SI_EXPANSION, ngmax, hpsi_ready=False
         )
         plain_calls = len(count)

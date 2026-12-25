@@ -192,7 +192,7 @@ def _reencode(case: dict) -> bytes:
     if case["kind"] == "reply":
         status, fields, message = rpc.decode_reply(case["op"], payload)
         assert status == case["status"] and message == case["message"]
-        if status == 0:
+        if case["fields"]:
             _assert_fields(case["fields"], fields)
         else:
             assert fields == []
@@ -470,7 +470,7 @@ def test_sequence_roundtrip_and_wire_shape() -> None:
     calls = [
         (ops.OP_ACCEPT_WFC, rpc.encode_payload(ops.OP_ACCEPT_WFC, [0])),
         (ops.OP_POTENTIAL_GRID, rpc.encode_payload(ops.OP_POTENTIAL_GRID, [])),
-        (ops.OP_EIGENSOLVE, rpc.encode_payload(ops.OP_EIGENSOLVE, [0, 8, 1e-10, 100, 2, 40])),
+        (ops.OP_EIGENSOLVE, rpc.encode_payload(ops.OP_EIGENSOLVE, [0, 8, 1e-10, 100, 2, 40, 1e-6])),
     ]
     encoded = codec.encode_sequence(calls)
     # 与 C++ 逐字节镜像：嵌套 array，逐项 [u32 op(最小宽度), bin payload]。
@@ -549,10 +549,20 @@ def test_bad_results_payloads_raise_protocol_error() -> None:
 
 def test_reply_envelope_rejects_status_message_conflict() -> None:
     with pytest.raises(rpc.ProtocolError):
-        rpc.encode_reply(ops.OP_ACCEPT_WFC, 7, [1])  # status != 0 不得带结果字段
+        rpc.encode_reply(ops.OP_ACCEPT_WFC, 7, [1])  # 零字段 op 带结果字段 ⇒ 字段数不符
     with pytest.raises(rpc.ProtocolError):
         rpc.encode_reply(ops.OP_ACCEPT_WFC, 0, [1], message="boom")  # status == 0 不得带 message
     with pytest.raises(rpc.ProtocolError):
-        rpc.decode_reply(ops.OP_EIGENSOLVE, msgpack.packb([0]))  # 缺结果字段（schema 2 项）
+        rpc.decode_reply(ops.OP_EIGENSOLVE, msgpack.packb([0]))  # 缺结果字段（schema 3 项）
     with pytest.raises(rpc.ProtocolError):
-        rpc.decode_reply(ops.OP_EIGENSOLVE, msgpack.packb([7, "boom", 1]))  # 错误回复只两元素
+        rpc.decode_reply(ops.OP_EIGENSOLVE, msgpack.packb([7, "boom", 1]))  # 字段数不符且非两元素
+    with pytest.raises(rpc.ProtocolError):
+        rpc.encode_reply(ops.OP_EIGENSOLVE, 7, [None, 1, None, "extra"])
+    # 核结果态（NOT_CONVERGED）可携带结果字段；错误态是 [status, message]。
+    converged = np.asarray([True, False, True, False], dtype=np.bool_)
+    norms = np.asarray([1e-7, 2e-2, 3e-7, 4e-2], dtype=np.float64)
+    payload = rpc.encode_reply(ops.OP_EIGENSOLVE, 7, [converged, 100, norms], "")
+    status, fields, message = rpc.decode_reply(ops.OP_EIGENSOLVE, payload)
+    assert status == 7 and message == ""
+    assert np.array_equal(fields[0], converged) and int(fields[1]) == 100
+    assert np.allclose(fields[2], norms)

@@ -26,7 +26,12 @@ for _extra in (REPO_ROOT / "python", REPO_ROOT / "tests" / "python", REPO_ROOT /
     if str(_extra) not in sys.path:
         sys.path.insert(0, str(_extra))
 
-from adm.scf.davidson import DEFAULT_ENERGY_TOLERANCE, DEFAULT_EXPANSION_FACTOR, DEFAULT_MAX_ITERATIONS  # noqa: E402
+from adm.scf.davidson import (  # noqa: E402
+    DEFAULT_ENERGY_TOLERANCE,
+    DEFAULT_EXPANSION_FACTOR,
+    DEFAULT_MAX_ITERATIONS,
+    DEFAULT_RESIDUAL_TOLERANCE,
+)
 from adm.scf.input import prepare_input  # noqa: E402
 from adm.scf.driver._setup import DEFAULT_NBAND_SMEARING_FACTOR  # noqa: E402
 from adm.session import Session, _psinkr, _reference  # noqa: E402
@@ -61,7 +66,8 @@ def fixture_config() -> dict:
 
 
 def stage_kwargs() -> dict[str, Any]:
-    return {"energy_tolerance": DEFAULT_ENERGY_TOLERANCE, "max_eigen_iterations": DEFAULT_MAX_ITERATIONS,
+    return {"energy_tolerance": DEFAULT_ENERGY_TOLERANCE, "residual_tolerance": DEFAULT_RESIDUAL_TOLERANCE,
+            "max_eigen_iterations": DEFAULT_MAX_ITERATIONS,
             "expansion_factor": DEFAULT_EXPANSION_FACTOR, "use_nlcc": True, "smearing_sigma": 0.0,
             "smearing_method": "fermi-dirac", "nband": NBAND, "nband_smearing_factor": DEFAULT_NBAND_SMEARING_FACTOR}
 

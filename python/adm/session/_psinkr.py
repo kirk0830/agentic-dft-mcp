@@ -17,7 +17,7 @@
 与驻留侧标签比对）：
 
 - ``init_wfc``（播种，经 ``push_wfc``）／``push_wfc``（显式写回 wfc）／``accept_wfc``（front/back
-  奇偶换指针）／``eigensolve`` OK（内部 accept）⇒ 该 ``ik`` 的 ``wfc_version`` +1；
+  奇偶换指针）／``eigensolve`` OK 或 NOT_CONVERGED（内部 accept）⇒ 该 ``ik`` 的 ``wfc_version`` +1；
 - ``allocate_eigensolve``／``setup``／``clean`` ⇒ 版本表清空 + 驻留侧槽作废；
 - **threads 零拷视图就地修改 wfc 无法自动探测** ⇒ 契约：就地改 ``wfc(ik)`` 视图后**必须**显式
   ``invalidate_psinkr(session)``（沿 ADR-0056 §3.2 快照写回语义；禁静默陈旧）。
@@ -93,7 +93,7 @@ def wfc_version_of(owner: object, ik: int) -> int:
 
 
 def bump_wfc_version(owner: object, ik: int) -> None:
-    """wfc(ik) front 变更事件（push / accept / eigensolve-OK）⇒ 该 k 的 ``wfc_version`` 递增。
+    """wfc(ik) front 变更事件（push / accept / eigensolve OK|NOT_CONVERGED）⇒ 该 k 版本递增。
 
     纯小元数据（O(1)）；驻留侧块的标签比对在下次 ``ensure_psinkr`` 做（失配 ⇒ 重 iFFT，非错误）。
     """
@@ -109,8 +109,9 @@ def record_wfc_reset(owner: object) -> None:
 
 
 def record_eigensolve_status(owner: object, ik: int, status: object) -> None:
-    """``eigensolve`` 状态回执：OK（内部已 ``accept_wfc`` 换 front 指针）⇒ 该 k 版本递增。"""
-    if str(getattr(status, "name", "")) == "OK":
+    """``eigensolve`` 状态回执：OK / NOT_CONVERGED（两者内部都已 ``accept_wfc`` 换 front 指针；
+    后者是如实未收敛标志，末轮 Ritz 矢量仍是有效最佳估计，ADR-0083 D3）⇒ 该 k 版本递增。"""
+    if str(getattr(status, "name", "")) in ("OK", "NOT_CONVERGED"):
         bump_wfc_version(owner, ik)
 
 

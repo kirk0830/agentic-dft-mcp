@@ -150,7 +150,7 @@ def _cases() -> list[dict]:
             [2, [_i32([200]), _i32([150])]],
         ),
         _request("clean_request", ops.OP_CLEAN, []),
-        _request("eigensolve_request", ops.OP_EIGENSOLVE, [0, 8, 1e-10, 100, 2, 40]),
+        _request("eigensolve_request", ops.OP_EIGENSOLVE, [0, 8, 1e-10, 100, 2, 40, 1e-6]),
         _request("hpsi_request_explicit", ops.OP_HPSI, [0, psi, -psi]),
         _request("hpsi_request_none", ops.OP_HPSI, [1, None, None]),
         _request("hpsi_request_mixed", ops.OP_HPSI, [0, psi, None]),
@@ -262,7 +262,28 @@ def _cases() -> list[dict]:
         _reply(
             "eigensolve_reply",
             ops.OP_EIGENSOLVE,
-            [np.asarray([True, True, False, True, False, True, True, True], dtype=np.bool_), 23],
+            [
+                np.asarray([True, True, False, True, False, True, True, True], dtype=np.bool_),
+                23,
+                np.asarray(
+                    [4.2e-7, 6.1e-7, 3.0e-2, 5.5e-7, 1.1e-1, 7.3e-7, 8.8e-7, 9.9e-7],
+                    dtype=np.float64,
+                ),
+            ],
+        ),
+        # ADR-0083 D3：NOT_CONVERGED（DavidsonStatus=7）是核结果态，可携带结果字段（无 message）。
+        _reply(
+            "eigensolve_reply_not_converged",
+            ops.OP_EIGENSOLVE,
+            [
+                np.asarray([True, False, False, True, False, False, True, True], dtype=np.bool_),
+                100,
+                np.asarray(
+                    [4.2e-7, 2.0e-2, 5.0e-2, 6.0e-7, 3.3e-2, 8.1e-2, 9.0e-7, 7.0e-7],
+                    dtype=np.float64,
+                ),
+            ],
+            status=7,
         ),
         _reply(
             "rayleigh_ritz_reply",
@@ -326,7 +347,7 @@ def _cases() -> list[dict]:
                     (ops.OP_POTENTIAL_GRID, rpc.encode_payload(ops.OP_POTENTIAL_GRID, [])),
                     (
                         ops.OP_EIGENSOLVE,
-                        rpc.encode_payload(ops.OP_EIGENSOLVE, [0, 8, 1e-10, 100, 2, 40]),
+                        rpc.encode_payload(ops.OP_EIGENSOLVE, [0, 8, 1e-10, 100, 2, 40, 1e-6]),
                     ),
                 ]
             ],
@@ -347,6 +368,10 @@ def _cases() -> list[dict]:
                                 [True, True, False, True, False, True, True, True], dtype=np.bool_
                             ),
                             23,
+                            np.asarray(
+                                [4.2e-7, 6.1e-7, 3.0e-2, 5.5e-7, 1.1e-1, 7.3e-7, 8.8e-7, 9.9e-7],
+                                dtype=np.float64,
+                            ),
                         ],
                         "",
                     ),
@@ -432,7 +457,9 @@ def _render_case(case: dict, filename: str, digest: str) -> list[str]:
     if case["kind"] != "request":
         lines.append(f"status {case['status']}")
         lines.append(f"message {case['message']}".rstrip())
-    if case["kind"] == "request" or (case["kind"] == "reply" and case["status"] == 0):
+    if case["kind"] == "request" or (
+        case["kind"] == "reply" and (case["status"] == 0 or bool(case["fields"]))
+    ):
         schema = (
             ops.REQUEST_SCHEMA[case["op"]]
             if case["kind"] == "request"

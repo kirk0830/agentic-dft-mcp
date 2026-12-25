@@ -269,6 +269,8 @@ def test_hot_validation_mirror(server_serial) -> None:
              eigensolve_fields(expansion=EXPANSION + 1), HOT_STATUS_BAD_REQUEST),
             ("E3 tol≤0", rpc.ops.OP_EIGENSOLVE,
              eigensolve_fields(tolerance=0.0), HOT_STATUS_BAD_REQUEST),
+            ("E3b residual_tol≤0", rpc.ops.OP_EIGENSOLVE,
+             eigensolve_fields(residual_tolerance=0.0), HOT_STATUS_BAD_REQUEST),
             ("E4 max_iterations<1", rpc.ops.OP_EIGENSOLVE,
              eigensolve_fields(iterations=0), HOT_STATUS_BAD_REQUEST),
             ("E ik 越界", rpc.ops.OP_EIGENSOLVE,

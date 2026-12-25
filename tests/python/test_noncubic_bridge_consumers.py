@@ -351,14 +351,22 @@ def test_reference_spin_channels_write_direction(si_upf: dict, cell: np.ndarray)
             "xc": "lda_pz",
             "nband": 2,
             "energy_tolerance": 1e-10,
+            "residual_tolerance": 1e-5,
             "max_eigen_iterations": 1,
             "expansion_factor": 2,
             "wfc_seed": [[coefficients], [coefficients]],
         }
         original_solve = _reference_spin.solve_warm
-        _reference_spin.solve_warm = lambda *a, **k: (np.zeros(2),)  # type: ignore[assignment]
+        _reference_spin.solve_warm = lambda *a, **k: (  # type: ignore[assignment]
+            np.zeros(2),
+            None,
+            False,
+            np.ones(2, dtype=bool),
+            np.zeros(2),
+            0,
+        )
         try:
-            _evals, _wfc, _total, _exc, vxc_spin = _reference_spin._solve_channels(
+            _evals, _wfc, _total, _exc, vxc_spin, _eigen = _reference_spin._solve_channels(
                 session, staged, rho_spin, None
             )
         finally:

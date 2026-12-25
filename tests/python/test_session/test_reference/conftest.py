@@ -69,6 +69,7 @@ THREADING_FORCES_ATOL = 6e-8
 #: 常规 SCF 收敛门（与 ``run`` 缺省一致）。
 SCF_KWARGS = {"max_iter": 200, "tol_drho": 1e-8, "tol_energy": 1e-8}
 
+
 #: zincblende SiC（异核多物种：ΣZ = 4 + 4 = 8，偶电子闭壳层）。
 C_PP_PATH = DATA_DIR / "C.LDA.UPF"
 SIC_LATTICE_ANGSTROM = 4.36
@@ -180,7 +181,13 @@ def assert_matches_oracle(reference: dict, oracle: dict, *, atol: float = ORACLE
 
 
 def run_reference(data: dict, **kwargs) -> dict:
-    """新建 session 跑一次参考环，跑完 ``clean()``（返回值是 caller-owned plain dict）。"""
+    """新建 session 跑一次参考环，跑完 ``clean()``（返回值是 caller-owned plain dict）。
+
+    两侧**一律走缺省残差门**（``DEFAULT_RESIDUAL_TOLERANCE`` = 1e-5 Ha，ADR-0083 D10）：
+    ADR-0083 D13 后精度由 |Δε| 门（缺省 1e-10）自第二轮驱动，warm-start 猜首轮不判收敛 ⇒ 缺省
+    tolR=1e-5 即保住跨轨/精度门（实测两轨差仍在 ``ORACLE_TOL``/forces ``6e-8`` 内），故**不再**
+    需要 per-fixture 紧残差注入（统一缺省；DB-C1-R 的 1e-10 注入随 D13 撤销）。
+    """
     session = Session()
     try:
         return reference_scf(session, prepare_input(data), **kwargs)

@@ -35,8 +35,9 @@ GGA 项正交（直积），故拆开后 ④⑤⑦ 三相与总装必须逐位�
 
 包结构（ADR-0028 §3：``test_stress_spin_gga.py`` → ``test_stress_spin_gga/`` 包，pytest 发现不变）：
 本文件 = 包级 conftest，只承载**共享常量与解析 helper**；测试本体见 :mod:`test_kernels`
-（参考核 / 通量场 / 错值变体 / 守卫）、:mod:`test_assembly`（state → ③ 组装入口）与
-:mod:`test_closed_loop`（全 SCF 闭环，slow）。不在本文件承载任何测试断言。
+（参考核 / 通量场 / 错值变体 / 守卫）、:mod:`test_assembly`（state → ③ 组装入口）、
+:mod:`test_closed_loop`（全 SCF 闭环，slow）与 :mod:`test_near_degenerate_solver`
+（N3a2 素材的 solver 层近简并回归门：DENSE 全谱对拍 + 残差门抓丢带，slow）。不在本文件承载任何测试断言。
 
 运行（abk-py 环境）：
     micromamba run -n abk-py python -m pytest tests/python/test_stress_spin_gga

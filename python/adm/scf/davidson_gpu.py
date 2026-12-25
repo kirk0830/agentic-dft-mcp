@@ -3,8 +3,10 @@
 本模块是 :mod:`adm.scf.davidson` 的 **cupy 同契约对应物**（契约以 numpy 版为权威，两者对同输入
 在浮点舍入内一致，见 ``tests/python/test_davidson.py`` 的交叉用例）：同一条迭代
 （``apply_h`` 起始 → 每轮 :func:`adm.scf.rayleigh_ritz_gpu.rayleigh_ritz` → 缓存 Ritz 残差 →
-Teter 预条件 → **Euclidean 归一**扩增 → 只对新方向 ``apply_h`` → 超 ``nbase_x`` 重启 → 逐带
-``|Δε|`` 收敛），**不正交 + 广义本征**变体不变（ADR-0023 决策 4：新方向不 S-正交、保留 ``scc``）。
+逐带残差双门 ``‖r‖ < residual_tolerance`` 且 ``|Δε| < energy_tolerance``（**首轮只接受残差 ~0**，
+``‖r‖ < FIRST_ROUND_EXACT_NORM``）→ Teter 预条件 →
+**Euclidean 归一**扩增 → 只对新方向 ``apply_h`` → 超 ``nbase_x`` 重启），**不正交 + 广义本征**
+变体不变（ADR-0023 决策 4：新方向不 S-正交、保留 ``scc``；残差判据见 ADR-0083 D1/D13）。
 
 设备常驻（ADR-0014/0017）：子空间 ``psi``/``hpsi``/残差缓冲都在设备上，跨迭代**原地复用**
 （``nbase_x = 2·nband`` 行上限，行数只增不减，重启靠覆盖前 ``nband`` 行）。每轮唯一可能的
@@ -23,6 +25,8 @@ from .davidson import (
     DEFAULT_ENERGY_TOLERANCE,
     DEFAULT_EXPANSION_FACTOR,
     DEFAULT_MAX_ITERATIONS,
+    DEFAULT_RESIDUAL_TOLERANCE,
+    FIRST_ROUND_EXACT_NORM,
     RANK_DEFICIENT_NORM,
 )
 from .rayleigh_ritz_gpu import rayleigh_ritz
@@ -57,6 +61,7 @@ def davidson(
     kinetic,
     *,
     energy_tolerance=DEFAULT_ENERGY_TOLERANCE,
+    residual_tolerance=DEFAULT_RESIDUAL_TOLERANCE,
     max_iterations=DEFAULT_MAX_ITERATIONS,
     expansion_factor=DEFAULT_EXPANSION_FACTOR,
     apply_s=None,
@@ -72,7 +77,9 @@ def davidson(
         psi_init: (nband, ng) 起始猜测（cupy 或会被搬到设备一次的 numpy）。
         nband: 目标能带数，``1 ≤ nband ≤ ng``。
         kinetic: (ng,) ``basis["kinetic"]`` = ``|G+k|²/2``（**Hartree**，非 Ry），只用于 Teter 预条件。
-        energy_tolerance: 逐带收敛阈值（Hartree）。
+        energy_tolerance: 逐带能量变化阈值（Hartree，自第二轮起）。
+        residual_tolerance: 逐带真残差范数阈值（Hartree，自第二轮起；首轮只接受残差 ~0，见
+            :data:`adm.scf.davidson.FIRST_ROUND_EXACT_NORM`；ADR-0083 D1/D10/D13）。
         max_iterations: 迭代上限。
         expansion_factor: 子空间上限倍数（``nbase_x = expansion_factor·nband``），须 ≥ 2。
         apply_s: 可选 ``Sψ`` 闭包；``None`` = NCPP 的 ``S = I``。
@@ -83,12 +90,13 @@ def davidson(
             调用方须保证它确为当前 ``psi_init`` 的 ``apply_h`` 结果（旧值＝静默错值）。
 
     Returns
-        ``(evals, psi, hpsi, niter, converged)``，其余数组**都是 cupy 设备数组**（数据常驻，
-        不隐式落盘）；``niter`` 是 int，``converged`` 是设备上的 bool 数组。
+        ``(evals, psi, hpsi, niter, converged, residual_norms)``，其余数组**都是 cupy 设备数组**
+        （数据常驻，不隐式落盘）；``niter`` 是 int，``converged`` 是设备上的 bool 数组，
+        ``residual_norms`` 是设备上的 float64 逐带真残差范数（末轮）。
 
     Raises
-        ValueError: 形状/参数非法、``nbase_x >= max_subspace``，或扩增方向 Euclidean 范数
-            ``< 1e-12``（秩亏护栏，决策 6）。
+        ValueError: 形状/参数非法（含 ``residual_tolerance ≤ 0``）、``nbase_x >= max_subspace``，
+        或扩增方向 Euclidean 范数 ``< 1e-12``（秩亏护栏，决策 6；仅真正扩增时触发）。
     """
     cupy = _import_cupy()
     startup = cupy.asarray(psi_init, dtype=cupy.complex128)
@@ -110,6 +118,8 @@ def davidson(
     max_iterations = int(max_iterations)
     if not float(energy_tolerance) > 0.0:
         raise ValueError(f"energy_tolerance {energy_tolerance} must be positive")
+    if not float(residual_tolerance) > 0.0:
+        raise ValueError(f"residual_tolerance {residual_tolerance} must be positive")
     if int(expansion_factor) != expansion_factor or int(expansion_factor) < 2:
         raise ValueError(
             f"expansion_factor {expansion_factor} must be an integer >= 2 "
@@ -153,6 +163,7 @@ def davidson(
     evals_prev = None
     evals = cupy.zeros(nband, dtype=cupy.float64)
     converged = cupy.zeros(nband, dtype=bool)
+    residual_norms = cupy.zeros(nband, dtype=cupy.float64)
     psi_Ritz = None
     hpsi_Ritz = None
     niter = 0
@@ -162,23 +173,32 @@ def davidson(
             psi[:nstart], hpsi[:nstart], nband, None if spsi is None else spsi[:nstart]
         )
         niter = iteration
+        # 残差 (H − εS)ψ_Ritz 来自缓存的 Ritz 旋转结果：不重调 apply_h/apply_s。
+        if spsi is not None:
+            spsi_Ritz[...] = vcc.T @ spsi[:nstart]
+        overlap_Ritz = psi_Ritz if spsi_Ritz is None else spsi_Ritz
+        # 复用 correction 缓冲逐带真残差 → 范数（零额外算符作用，ADR-0083 D1；一次小同步
+        # 合并进下面的 count_nonzero）。
+        correction[...] = hpsi_Ritz - evals[:, None] * overlap_Ritz
+        residual_norms = cupy.sqrt(cupy.sum(cupy.abs(correction) ** 2, axis=1))
+        # 逐带双门（ADR-0083 D1/D13）：首轮只接受残差 ~0（精确本征基）判收敛（不是 < tolR——tolR 是
+        # 抓粗差安全网、非精度门；warm-start 猜首轮不收敛，|Δε| 门自第二轮驱动精度）。
         if evals_prev is None:
-            unconverged = cupy.ones(nband, dtype=bool)
+            unconverged = ~(residual_norms < FIRST_ROUND_EXACT_NORM)
         else:
-            unconverged = cupy.abs(evals - evals_prev) >= float(energy_tolerance)
+            residual_ok = residual_norms < float(residual_tolerance)
+            unconverged = ~(
+                residual_ok & (cupy.abs(evals - evals_prev) < float(energy_tolerance))
+            )
         converged = ~unconverged
         evals_prev = evals
         unconverged_count = int(cupy.count_nonzero(unconverged))
         if unconverged_count == 0 or iteration == max_iterations:
             break
 
-        # 残差 (H − εS)ψ_Ritz 来自缓存的 Ritz 旋转结果：不重调 apply_h/apply_s。
-        if spsi is not None:
-            spsi_Ritz[...] = vcc.T @ spsi[:nstart]
         active = cupy.flatnonzero(unconverged)
         block = correction[:unconverged_count]
-        block[...] = hpsi_Ritz[active]
-        block -= evals[active, None] * (psi_Ritz[active] if spsi_Ritz is None else spsi_Ritz[active])
+        block[...] = correction[active]
         block /= preconditioner[None, :]
         norms = cupy.sqrt(cupy.sum(cupy.abs(block) ** 2, axis=1))
         smallest = float(cupy.min(norms))
@@ -204,4 +224,4 @@ def davidson(
             spsi[appended] = _apply(cupy, apply_s, psi[appended], "apply_s")
         nstart += unconverged_count
 
-    return evals, psi_Ritz, hpsi_Ritz, niter, converged
+    return evals, psi_Ritz, hpsi_Ritz, niter, converged, residual_norms

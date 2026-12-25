@@ -15,10 +15,10 @@
 namespace adm {
 namespace {
 
-//: 内核状态枚举上限（DavidsonStatus / RayleighRitzStatus / ForcesStatus / StressStatus 值域 0..6；
+//: 内核状态枚举上限（DavidsonStatus 0..7〔7 = NOT_CONVERGED〕/ 其余 0..6；
 //: 与 Python `adm.session._mpi.transport.KERNEL_STATUS_MAX` 同一 wire 契约，ADR-0041 F9）：
-//: 0..6 是**结果**而不是失败，只有 >= 0x0100 的服务端语义拒绝才让序列提前停手。
-constexpr std::uint32_t KERNEL_STATUS_MAX = 6u;
+//: 0..7 是**结果**而不是失败，只有 >= 0x0100 的服务端语义拒绝才让序列提前停手。
+constexpr std::uint32_t KERNEL_STATUS_MAX = 7u;
 
 //: 子 op 白名单：已登记热点原语 `OP_EIGENSOLVE`(0x0200) .. `OP_KB_FROM_PWPROJ`(0x0213)。
 //: 新热点 op 加入时须同步扩展此处；嵌套序列（OP_EXEC_SEQUENCE 自身）与其它组一律拒绝。

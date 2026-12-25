@@ -10,8 +10,9 @@
 
 - **可恢复语义拒绝**：回复 `status != 0`（热点/数据面 `0x0100` 就绪门 / `0x0101` 参数域；生命周期
   `1`/`2`/`3`）⇒ `require_status_ok` 抛 `RpcStatusError`，**连接与 server 驻留态仍然存活**。
-- **核状态透传**：热点 op 的 status 落 serial `_core` 枚举值域 `0..6`（F9）是**结果**（如 Davidson
-  未收敛），不是错误——`require_status_ok` 放行，由调用方按原语面语义消费。
+- **核状态透传**：热点 op 的 status 落 serial `_core` 枚举值域 `0..7`（F9；7 = NOT_CONVERGED）
+  是**结果**（如 Davidson 未收敛），不是错误——`require_status_ok` 放行，由调用方按原语面语义消费；
+  核结果态可携带结果字段（`[status, 字段…]`），错误/拒绝才是 `[status, message]`。
 - **协议 ABORT 判死**：收到 `OP_ERROR` 帧 ⇒ `ProtocolAbortError`（server 随后非零退出），与上面的
   可恢复拒绝分界；EOF / 半帧 / 超时 ⇒ `ConnectionError` / `RpcTimeoutError`（锁步流已不可续）。
 """
@@ -25,9 +26,9 @@ from collections.abc import Sequence
 from adm import rpc
 from adm.rpc import ops
 
-#: 核状态枚举上限（`DavidsonStatus` / `RayleighRitzStatus` / `ForcesStatus` 的值域 0..6，ADR-0041 F9
-#: 「serial `_core` 枚举映射」）：热点 op 的 status 在此区间是**结果**，不是错误。
-KERNEL_STATUS_MAX = 6
+#: 核状态枚举上限（`DavidsonStatus` 值域 0..7〔7 = NOT_CONVERGED，ADR-0083 D3〕，其余 0..6；
+#: ADR-0041 F9「serial `_core` 枚举映射」）：热点 op 的 status 在此区间是**结果**，不是错误。
+KERNEL_STATUS_MAX = 7
 #: 服务端语义拒绝带起点（M2c 冻结：0x0100 就绪门 / 0x0101 参数域），与核枚举值域不相交。
 SEMANTIC_STATUS_BAND = 0x0100
 #: 热点 op 区间（0x02xx）——只有这些 op 的 status 允许是核枚举值。

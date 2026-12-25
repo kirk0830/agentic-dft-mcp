@@ -232,10 +232,11 @@ def test_gpu_psinkr_dirty_events_accept_and_reset(si_upf: dict, monkeypatch) -> 
             del apply_h, kinetic, kwargs
             kept = initial.copy()
             evals = cupy.asarray(np.linspace(0.1, 0.2, nband))
-            return evals, kept, kept, 3, cupy.ones(nband, dtype=cupy.bool_)
+            residual = cupy.full(nband, 1e-8, dtype=cupy.float64)
+            return evals, kept, kept, 3, cupy.ones(nband, dtype=cupy.bool_), residual
 
         monkeypatch.setattr(hotops_mod, "davidson_gpu", fake_davidson)
-        status, converged, niter = gpu.eigensolve(0, NBAND, 1e-6, 10, 2, 32)
+        status, converged, niter, residual_norms = gpu.eigensolve(0, NBAND, 1e-6, 10, 2, 32)
         assert str(getattr(status, "name", "")) == "OK"
         assert bool(np.all(converged)) and int(niter) == 3 and band > 0
         bumped = int(gpu.psinkr_descriptor()["wfc_version_current"])

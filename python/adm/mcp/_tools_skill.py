@@ -21,6 +21,7 @@ from adm.scf.davidson import (
     DEFAULT_ENERGY_TOLERANCE,
     DEFAULT_EXPANSION_FACTOR,
     DEFAULT_MAX_ITERATIONS,
+    DEFAULT_RESIDUAL_TOLERANCE,
 )
 from adm.scf.input import prepare_input
 from adm.scf.driver._setup import DEFAULT_NBAND_SMEARING_FACTOR
@@ -119,6 +120,7 @@ def run_to_convergence(
     smearing_method: str = "fermi-dirac",
     nband: int | None = None,
     energy_tolerance: float = DEFAULT_ENERGY_TOLERANCE,
+    residual_tolerance: float = DEFAULT_RESIDUAL_TOLERANCE,
     max_eigen_iterations: int = DEFAULT_MAX_ITERATIONS,
     expansion_factor: int = DEFAULT_EXPANSION_FACTOR,
     nband_smearing_factor: float = DEFAULT_NBAND_SMEARING_FACTOR,
@@ -139,6 +141,7 @@ def run_to_convergence(
         smearing_sigma=float(smearing_sigma),
         smearing_method=str(smearing_method),
         energy_tolerance=float(energy_tolerance),
+        residual_tolerance=float(residual_tolerance),
         max_eigen_iterations=int(max_eigen_iterations),
         expansion_factor=int(expansion_factor),
         nband=nband,
@@ -173,6 +176,8 @@ def run_to_convergence(
         diagnostics={
             "nspin": int(result["config"].get("nspin", 1)),
             "xc": str(result["config"].get("xc", "lda_pz")),
+            "eigen": (result.get("convergence_diagnostics") or {}).get("eigen"),
+            "residual_tolerance": float(residual_tolerance),
         },
         actions=("calc_stress", "validate_forces_fd", "session_status"),
     )

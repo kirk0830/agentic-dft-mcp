@@ -112,7 +112,7 @@ def si_energy(si_pseudopotential, si_basis, si_scf):
     picks = np.argsort(np.asarray(session.kinetic(0)), kind="stable")[:SI_NBAND]
     front[np.arange(picks.size), picks] = 1.0 + 0.0j
     session.push_wfc(0, front)
-    status, converged, _niter = session.eigensolve(
+    status, converged, _niter, _residual = session.eigensolve(
         0, SI_NBAND, EIGEN_TOL_TIGHT, 200, SI_EXPANSION, si_basis["ng"]
     )
     assert bool(np.all(np.asarray(converged)))

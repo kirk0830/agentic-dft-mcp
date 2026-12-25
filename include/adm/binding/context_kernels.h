@@ -21,12 +21,15 @@ namespace adm {
 // 一次 block Davidson 本征求解（内部 = make_hpsi_applier + davidson，无暖启动编排）。
 //   psi_init = wfc(ik) 借用视图（nband × ng_w(ik)）；psi_rotated = wfc_back(ik)；
 //   evals → evals(ik)；apply_s 空（S = I，spsi/spsi_rotated 为 0×0）。
-//   仅 OK 才交换 ping-pong（accept_wfc）；converged/niter 是 caller out（不驻留 converged，
-//   Buffer<bool> 不可用）。须先 setup + prepare_eigensolve + prepare_kb。
+//   OK 与 NOT_CONVERGED 都交换 ping-pong（accept_wfc）：两种状态下 back 里的 Ritz 矢量都是末轮
+//   有效结果（NOT_CONVERGED 只是如实标志，不是失败）；其余非 OK 才保持 front 不动。
+//   converged/residual_norms/niter 是 caller out（不驻留 converged，Buffer<bool> 不可用）。
+//   须先 setup + prepare_eigensolve + prepare_kb。
 DavidsonStatus context_eigensolve(CpuCalculationContext& context, std::size_t ik, std::size_t nband,
-                                  double energy_tolerance, std::size_t max_iterations,
-                                  std::size_t expansion_factor, std::size_t max_subspace,
-                                  std::span<bool> converged, std::size_t& niter);
+                                  double energy_tolerance, double residual_tolerance,
+                                  std::size_t max_iterations, std::size_t expansion_factor,
+                                  std::size_t max_subspace, std::span<bool> converged,
+                                  std::span<double> residual_norms, std::size_t& niter);
 
 // 独立 Hψ 作用（暖启动 RR 路径与通用原语用）：coefficients = psi_borrowed，覆盖写 result。
 // result 通常取 hpsi_apply() 驻留缓冲的借用视图；两者须紧凑 (nband, ng_w(ik))。

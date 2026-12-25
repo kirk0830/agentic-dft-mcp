@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from adm import _BUILD_HINT, _core
+from adm.scf.davidson import DEFAULT_RESIDUAL_TOLERANCE
 
 from ._box_cache import BoxCacheOps
 from ._box_coupling import BoxCouplingOps
@@ -206,17 +207,23 @@ class ThreadsSession(
         max_subspace: int,
         *,
         hpsi_ready: bool = False,
-    ) -> tuple[object, NDArray[np.bool_], int]:
-        """一次 block Davidson；返回 (status, converged[nband], niter)。**仅 OK 时内部已 accept**。
+        residual_tolerance: float = DEFAULT_RESIDUAL_TOLERANCE,
+    ) -> tuple[object, NDArray[np.bool_], int, NDArray[np.float64]]:
+        """一次 block Davidson；返回 (status, converged[nband], niter, residual_norms[nband])。
+
+        ``status`` ∈ ``{OK, NOT_CONVERGED, RANK_DEFICIENT, ...}``：**OK 与 NOT_CONVERGED 都在
+        内部已 accept**（末轮 Ritz 矢量是有效最佳估计，``NOT_CONVERGED`` 只是如实标志，
+        ``converged``/``residual_norms`` 如实）；其余非 OK 保持 front 不动、结果不可信。
+        ``residual_tolerance`` = 逐带真残差范数阈值（Hartree，ADR-0083 D1/D10）；首轮只接受残差 ~0
+        （``FIRST_ROUND_EXACT_NORM``＝精确本征基，D13），第二轮起才是残差安全网 + |Δε| 精度门。
 
         ``hpsi_ready``（可选提示，语义见 :meth:`adm.session.Session.eigensolve`）：**本轨忽略它、
         照常重算首轮 ``Hψ``（＝既有行为）**——C++ 本征核自己算 ``Hψ``，没有消费宿主驻留
         ``hpsi_apply`` 的缝（诚实回退，不是静默零桩）。
         """
-        del hpsi_ready  # threads 轨照常重算（见 docstring）
-        result = self._open_context().eigensolve(
-            ik, nband, energy_tolerance, max_iterations, expansion_factor, max_subspace
-        )
+        # hpsi_ready 本轨忽略（照常重算首轮 Hψ，见 docstring）；eigensolve 多传 residual_tolerance
+        result = self._open_context().eigensolve(ik, nband, energy_tolerance, max_iterations,
+            expansion_factor, max_subspace, float(residual_tolerance))
         record_eigensolve_status(self, ik, result[0])
         return result
 

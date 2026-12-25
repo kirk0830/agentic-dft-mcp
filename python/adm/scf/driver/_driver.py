@@ -49,6 +49,7 @@ from ._energy import (
 from ._forces import _calc_hellmann_feynman_forces
 from ._io import _print_iteration, _print_nlcc_disabled
 from ._kparallel import _check_n_workers, _close_k_pool, _make_k_pool
+from ._matrixfree import _summarize_eigen
 from ._occupation import _calc_occupation
 from ._potential import _assemble_potential, _calc_hartree_potential, _calc_xc_grids
 from ._result import _assemble_result
@@ -436,6 +437,9 @@ def run(
         "drho_m_history": [] if nspin == 2 else None,
         "restarts": [],
         "early_stop": None,
+        # 本征层诊断（ADR-0083 D7）：矩阵自由路径每次求解后更新，如实暴露 NOT_CONVERGED
+        # 标志 + 逐带收敛位/残差范数统计，**默认不因本征未收敛硬停 SCF**（冷启动不硬失败）。
+        "eigen": None,
         "params": {
             "osc_detect": bool(osc_detect),
             "osc_slope_thr": float(osc_slope_thr),
@@ -480,7 +484,7 @@ def run(
             )
             potential_g = _assemble_potential(vh_g, vxc_grid, vloc_g, grid_shape)
 
-            evals_all, evecs_all = _solve_eigenvalues(
+            evals_all, evecs_all, eigen_diagnostics = _solve_eigenvalues(
                 k_bases,
                 kb_data,
                 potential_g,
@@ -493,6 +497,7 @@ def run(
                 volume,
                 davidson_kernel,
             )
+            convergence_diagnostics["eigen"] = _summarize_eigen(eigen_diagnostics)
             evecs_previous = evecs_all
             occupations, number_of_bands, fermi_energy, entropy = _calc_occupation(
                 evals_all,

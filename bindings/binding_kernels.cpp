@@ -129,7 +129,7 @@ void expose_binding_kernels(py::class_<CpuCalculationContext>& wrapper) {
             "eigensolve",
             [](CpuCalculationContext& context, std::size_t ik, std::size_t nband,
                double energy_tolerance, std::size_t max_iterations, std::size_t expansion_factor,
-               std::size_t max_subspace) {
+               std::size_t max_subspace, double residual_tolerance) {
                 require_k_point(context, ik, "eigensolve");
                 if (nband != context.nband()) {
                     throw py::value_error("eigensolve 的 nband 必须等于 prepare_eigensolve 的值（" +
@@ -143,26 +143,34 @@ void expose_binding_kernels(py::class_<CpuCalculationContext>& wrapper) {
                 if (!(energy_tolerance > 0.0)) {
                     throw py::value_error("energy_tolerance 必须为正（Hartree）");
                 }
+                if (!(residual_tolerance > 0.0)) {
+                    throw py::value_error("residual_tolerance 必须为正（Hartree）");
+                }
                 if (max_iterations < 1) {
                     throw py::value_error("max_iterations 至少为 1");
                 }
                 py::array_t<bool> converged = zeroed_array<bool>(nband);
                 std::span<bool> converged_view(converged.mutable_data(), nband);
+                py::array_t<double> residual_norms = zeroed_array<double>(nband);
+                std::span<double> residual_view(residual_norms.mutable_data(), nband);
                 std::size_t niter = 0;
                 DavidsonStatus status = DavidsonStatus::BAD_PARAM;
                 {
                     py::gil_scoped_release release;
-                    status =
-                        context_eigensolve(context, ik, nband, energy_tolerance, max_iterations,
-                                           expansion_factor, max_subspace, converged_view, niter);
+                    status = context_eigensolve(
+                        context, ik, nband, energy_tolerance, residual_tolerance, max_iterations,
+                        expansion_factor, max_subspace, converged_view, residual_view, niter);
                 }
-                return py::make_tuple(status, converged, niter);
+                return py::make_tuple(status, converged, niter, residual_norms);
             },
             py::arg("ik"), py::arg("nband"), py::arg("energy_tolerance"), py::arg("max_iterations"),
             py::arg("expansion_factor"), py::arg("max_subspace"),
+            py::arg("residual_tolerance") = adm::DEFAULT_RESIDUAL_TOLERANCE,
             "一次 block Davidson（psi_init = wfc(ik)，Ritz 矢量写 wfc_back(ik)）。\n"
-            "返回 (status, converged[nband] bool, niter)。**仅 OK 时内部已 accept_wfc(ik)** ⇒\n"
-            "之后 wfc(ik) 视图须重取。须 setup + prepare_eigensolve + prepare_kb。")
+            "返回 (status, converged[nband] bool, niter, residual_norms[nband] float64)。\n"
+            "**OK 与 NOT_CONVERGED 都在内部已 accept_wfc(ik)**（末轮 Ritz 矢量是有效最佳估计）⇒\n"
+            "之后 wfc(ik) 视图须重取；其余非 OK 保持 front 不动。须 setup + prepare_eigensolve +\n"
+            "prepare_kb。")
         .def(
             "hpsi",
             [](CpuCalculationContext& context, std::size_t ik, py::handle psi, py::handle result) {

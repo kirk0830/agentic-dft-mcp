@@ -161,13 +161,14 @@ case eigensolve_request
 op 0x0200
 kind request
 file eigensolve_request.bin
-sha256 7fcfda630f3be18b64db1a579321cc8c7ae3f9157b6074512b372749d8c54f9f
+sha256 20bd0c5a0e40fb05b430f7db249977f66fee5046d478fa3c2515bec684e3bd10
 field u32 0
 field u32 8
 field f64 1e-10
 field u32 100
 field u32 2
 field u32 40
+field f64 1e-06
 end
 case hpsi_request_explicit
 op 0x0201
@@ -413,11 +414,23 @@ case eigensolve_reply
 op 0x0200
 kind reply
 file eigensolve_reply.bin
-sha256 9dc6eedc028e9d7c3cbf8d2e75afec7639a277f8ac8318102801e4e7929ad997
+sha256 8a720ec31645c6381d808c9706766129f66b624377154f316d32eec2bb235709
 status 0
 message
 field array bool 1 8 1 1 0 1 0 1 1 1
 field u64 23
+field array float64 1 8 4.2e-07 6.1e-07 0.03 5.5e-07 0.11 7.3e-07 8.8e-07 9.9e-07
+end
+case eigensolve_reply_not_converged
+op 0x0200
+kind reply
+file eigensolve_reply_not_converged.bin
+sha256 e5304296f1ef22282e2f6c74203b320395904a9b257809f21a11486485fb7de6
+status 7
+message
+field array bool 1 8 1 0 0 1 0 0 1 1
+field u64 100
+field array float64 1 8 4.2e-07 0.02 0.05 6e-07 0.033 0.081 9e-07 7e-07
 end
 case rayleigh_ritz_reply
 op 0x0202
@@ -514,11 +527,11 @@ case exec_sequence_request
 op 0x0220
 kind request
 file exec_sequence_request.bin
-sha256 3f2a253819256a9dce1e5718fdab43bcc46af084e4caa294803de669fd90a034
+sha256 6fa808b3a3c773ad0d9fb6b9f5484faa4ae63f811a809147495c4dcb0871922b
 field sequence 3
 blob 0x0203 9100
 blob 0x0205 90
-blob 0x0200 960008cb3ddb7cdfd9d7bdbb640228
+blob 0x0200 970008cb3ddb7cdfd9d7bdbb640228cb3eb0c6f7a0b5ed8d
 end
 case exec_sequence_request_empty
 op 0x0220
@@ -531,13 +544,13 @@ case exec_sequence_reply
 op 0x0220
 kind reply
 file exec_sequence_reply.bin
-sha256 7b7923419c189d3e683c30ba4277ef47057048802bcc0a8566e958e4bad72e4b
+sha256 665ab8d035fa7896d1e28830a5fe6b668a4accc6b59333f6f9886f385b42274b
 status 0
 message
 field results 3
 blob 9100
 blob 9100
-blob 9300c71401050101000800000000000000010100010001010117
+blob 9400c71401050101000800000000000000010100010001010117c74c010001010008000000000000000cb8df888b2f9c3ea745962fdc77a43eb81e85eb51b89e3f82b861ca7674a23e295c8fc2f528bc3ff25ffff9a67ea83ed0c002772487ad3e758cf182049cb03e
 end
 case exec_sequence_reply_empty
 op 0x0220

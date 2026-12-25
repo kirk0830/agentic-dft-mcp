@@ -11,18 +11,25 @@
 import numpy as np
 import pytest
 
+from adm.scf.davidson import DEFAULT_RESIDUAL_TOLERANCE, FIRST_ROUND_EXACT_NORM
+
 from .conftest import (
     ENERGY_TOLERANCE,
     MAX_ITERATIONS,
     NBANDS,
     TOL_DENSE,
     TOL_RESIDUAL,
+    _apply_dense,
     _closure,
     _orthonormal_subspace,
     _relative_error,
     _spd_overlap,
     davidson_module,
 )
+
+#: warm-start 猜（上一代波函数）的典型逐带真残差档（Hartree）：≪ ``DEFAULT_RESIDUAL_TOLERANCE``
+#: （1e-5）而 ≫ ``FIRST_ROUND_EXACT_NORM``（1e-12，精确本征基）——ADR-0083 D13 的判别窗口。
+WARM_START_TARGET_RESIDUAL = 8e-6
 
 # --------------------------------------------------------------------------- Teter 预条件
 
@@ -69,7 +76,7 @@ def test_preconditioner_only_affects_rate_not_spectrum(monkeypatch, si_case):
         return hartree_style(2.0 * np.asarray(kinetic))  # Ry 约定（漏 1/2）
 
     monkeypatch.setattr(davidson_module, "teter_preconditioner", ry_style)
-    evals, _, _, niter, converged = davidson_module.davidson(
+    evals, _, _, niter, converged, _residual_norms = davidson_module.davidson(
         _closure(case["dense_h"]),
         _orthonormal_subspace(basis["ng"], NBANDS, 20250727),
         NBANDS,
@@ -106,7 +113,7 @@ def test_generalized_apply_s_reaches_dense_generalized_spectrum(si_case):
         calls.append(tuple(vectors.shape))
         return vectors @ overlap.T
 
-    evals, psi, hpsi, niter, converged = davidson_module.davidson(
+    evals, psi, hpsi, niter, converged, residual_norms = davidson_module.davidson(
         _closure(dense_h),
         _orthonormal_subspace(ng, NBANDS, 20250729),
         NBANDS,
@@ -126,6 +133,9 @@ def test_generalized_apply_s_reaches_dense_generalized_spectrum(si_case):
     assert _relative_error(psi.conj() @ spsi.T, np.eye(NBANDS)) < 1e-10
     residual = hpsi - evals[:, None] * spsi
     assert np.max(np.abs(residual)) < TOL_RESIDUAL
+    assert np.allclose(
+        residual_norms, np.sqrt(np.sum(np.abs(residual) ** 2, axis=1)), rtol=1e-12, atol=1e-15
+    )
 
 
 # --------------------------------------------------------------------------- 护栏
@@ -159,6 +169,8 @@ def test_rejects_bad_arguments(si_case):
         davidson_module.davidson(closure, psi_init, NBANDS, kinetic, max_iterations=0)
     with pytest.raises(ValueError):
         davidson_module.davidson(closure, psi_init, NBANDS, kinetic, energy_tolerance=0.0)
+    with pytest.raises(ValueError):
+        davidson_module.davidson(closure, psi_init, NBANDS, kinetic, residual_tolerance=0.0)
     with pytest.raises(ValueError):  # nbase_x >= 全 PW 空间维（决策 6 护栏）
         davidson_module.davidson(
             closure, psi_init, NBANDS, kinetic, max_subspace=2 * NBANDS
@@ -166,29 +178,157 @@ def test_rejects_bad_arguments(si_case):
 
 
 def test_rank_deficiency_raises(si_case):
-    """扩增方向 Euclidean 范数 ``< 1e-12`` ⇒ ``ValueError``（决策 6：不静默给错误物理）。
+    """秩亏护栏语义（ADR-0083 D13）：残差 ~0 的退化输入判收敛；仅真正扩增时触发护栏。
 
-    两种退化输入都被拦下：① 零算符（残差恒为零）；② 猜测**恰是**精确本征基（``Hψ = εψ``
-    ⇒ 残差恒为零，即量子力学意义上的"已经解完"，但首轮按规则仍全部记为未收敛，
-    故由秩亏护栏报错而不是静默跳过）。
+    - ① 零算符（残差恒为零）与②猜测恰是精确本征基（``Hψ = εψ`` ⇒ 残差 ~0 < 首轮精确档）：
+      首轮即判该带收敛（不再撞秩亏护栏），``niter == 1`` 且 ``residual_norms < tolR``；
+    - ③ 真秩亏：残差未过门（~1.4e-4 ≫ tolR=1e-5）但预条件扩增方向范数 < 1e-12（动能极大）⇒
+      ``ValueError``（决策 6 护栏不静默给错误物理）。
     """
     case = si_case["cases"][0]
     basis = case["basis"]
     ng = basis["ng"]
     zero_operator = lambda vectors: np.zeros_like(vectors)
-    with pytest.raises(ValueError):
-        davidson_module.davidson(
-            zero_operator,
-            _orthonormal_subspace(ng, NBANDS, 20250731),
-            NBANDS,
-            basis["kinetic"],
-            max_iterations=5,
-        )
+    evals, _psi, _hpsi, niter, converged, residual_norms = davidson_module.davidson(
+        zero_operator,
+        _orthonormal_subspace(ng, NBANDS, 20250731),
+        NBANDS,
+        basis["kinetic"],
+        max_iterations=5,
+    )
+    assert niter == 1
+    assert np.all(converged)
+    assert np.all(residual_norms < DEFAULT_RESIDUAL_TOLERANCE)
+    assert np.all(evals == 0.0)
+
     _, evecs = np.linalg.eigh(case["dense_h"])
     exact = np.ascontiguousarray(evecs[:, :NBANDS].T)
+    evals, _psi, _hpsi, niter, converged, residual_norms = davidson_module.davidson(
+        _closure(case["dense_h"]), exact, NBANDS, basis["kinetic"], max_iterations=5
+    )
+    assert niter == 1
+    assert np.all(converged)
+    assert np.all(residual_norms < DEFAULT_RESIDUAL_TOLERANCE)
+    reference = np.linalg.eigh(case["dense_h"])[0]
+    assert _relative_error(evals, reference[:NBANDS]) < 1e-12
+
+    # ③ 真秩亏：残差未过门但预条件后方向范数 < 1e-12 ⇒ ValueError。
+    weight = 1e-8  # 最后一个分量 sqrt(weight) = 1e-4 ⇒ 残差 ~1.4e-4 ≫ tolR（1e-5）
+    degenerate_guess = np.zeros((1, 4), dtype=np.complex128)
+    degenerate_guess[0, 0] = np.sqrt(1.0 - weight)
+    degenerate_guess[0, 3] = np.sqrt(weight)
+    diagonal_h = np.diag([0.0, 0.0, 0.0, 1.0])
     with pytest.raises(ValueError):
         davidson_module.davidson(
-            _closure(case["dense_h"]), exact, NBANDS, basis["kinetic"], max_iterations=5
+            _closure(diagonal_h),
+            degenerate_guess,
+            1,
+            np.full(4, 1e12),
+            max_iterations=5,
         )
+
+
+def test_exact_eigenbasis_first_round_converges(si_case):
+    """精确本征基猜测：首轮残差 ~0（< 首轮精确档）即判收敛（|Δε| 门首轮无 prev 视为过，D13）。"""
+    case = si_case["cases"][0]
+    basis = case["basis"]
+    ng = basis["ng"]
+    reference, evecs = np.linalg.eigh(case["dense_h"])
+    exact = np.ascontiguousarray(evecs[:, :NBANDS].T)
+    evals, _psi, _hpsi, niter, converged, residual_norms = davidson_module.davidson(
+        _closure(case["dense_h"]),
+        exact,
+        NBANDS,
+        basis["kinetic"],
+        energy_tolerance=1e-10,
+        max_iterations=MAX_ITERATIONS,
+    )
+    assert niter == 1
+    assert np.all(converged)
+    assert np.all(residual_norms < DEFAULT_RESIDUAL_TOLERANCE)
+    assert _relative_error(evals, reference[:NBANDS]) < 1e-12
+
+
+def test_residual_gate_is_independent_of_energy_delta(si_case):
+    """残差门是独立有效判据：把 |Δε| 门放到恒过（1.0）仍由残差门决定收敛精度与轮数。"""
+    case = si_case["cases"][0]
+    basis = case["basis"]
+    ng = basis["ng"]
+    reference = np.linalg.eigh(case["dense_h"])[0]
+    loose = davidson_module.davidson(
+        _closure(case["dense_h"]),
+        _orthonormal_subspace(ng, NBANDS, 20250732),
+        NBANDS,
+        basis["kinetic"],
+        energy_tolerance=1.0,
+        residual_tolerance=1e-6,
+        max_iterations=MAX_ITERATIONS,
+    )
+    tight = davidson_module.davidson(
+        _closure(case["dense_h"]),
+        _orthonormal_subspace(ng, NBANDS, 20250732),
+        NBANDS,
+        basis["kinetic"],
+        energy_tolerance=1.0,
+        residual_tolerance=1e-9,
+        max_iterations=MAX_ITERATIONS,
+    )
+    assert np.all(loose[4]) and np.all(tight[4])
+    assert np.all(loose[5] < 1e-6) and np.all(tight[5] < 1e-9)
+    assert loose[3] < tight[3]
+    assert _relative_error(tight[0], reference[:NBANDS]) < 1e-10
+    # 达 max_iterations 仍有带未收敛 ⇒ 收敛位如实全 False（调用方据此判 NOT_CONVERGED）
+    capped = davidson_module.davidson(
+        _closure(case["dense_h"]),
+        _orthonormal_subspace(ng, NBANDS, 20250733),
+        NBANDS,
+        basis["kinetic"],
+        max_iterations=1,
+    )
+    assert capped[3] == 1
+    assert not np.any(capped[4])
+    assert np.all(capped[5] > DEFAULT_RESIDUAL_TOLERANCE)
+
+
+def test_warm_start_guess_does_not_converge_in_one_lazy_round(si_case):
+    """warm-start 猜首轮**不**判收敛：精度由 ``|Δε|`` 门自第二轮驱动（ADR-0083 D13）。
+
+    构造上一代波函数式猜测＝精确本征基 + 受控小扰动，逐带真残差标定到
+    :data:`WARM_START_TARGET_RESIDUAL`（~8e-6：≪ ``DEFAULT_RESIDUAL_TOLERANCE``＝1e-5，
+    但 ≫ ``FIRST_ROUND_EXACT_NORM``＝1e-12）。旧 D4 语义（首轮残差 < tolR 即收敛）会让它
+    **1 轮 lazy 收敛**（固定在本征值后验误差 ~‖r‖²/gap、波函数角误差 ~‖r‖/gap 的猜测上）；
+    D13 要求首轮只接受残差 ~0 ⇒ 必须进迭代（``niter >= 2``）并由 |Δε| 门把本征对精度恢复。
+    """
+    case = si_case["cases"][0]
+    dense_h = case["dense_h"]
+    basis = case["basis"]
+    reference, evecs = np.linalg.eigh(dense_h)
+    exact = np.ascontiguousarray(evecs[:, :NBANDS].T)
+    rng = np.random.default_rng(20261225)
+    direction = rng.normal(size=exact.shape) + 1j * rng.normal(size=exact.shape)
+    direction /= np.sqrt(np.sum(np.abs(direction) ** 2, axis=1))[:, None]
+
+    def guess_and_residuals(alpha):
+        """受扰猜测（行归一）+ 测试侧独立的逐带真残差 ``‖Hψ − ⟨ψ|Hψ⟩ψ‖``。"""
+        guess = exact + alpha * direction
+        guess = guess / np.sqrt(np.sum(np.abs(guess) ** 2, axis=1))[:, None]
+        applied = _apply_dense(dense_h, guess)
+        quotient = np.real(np.sum(guess.conj() * applied, axis=1))
+        return guess, np.sqrt(np.sum(np.abs(applied - quotient[:, None] * guess) ** 2, axis=1))
+
+    # 残差对小扰动是 α 的一阶量：先在 α=1e-5 标定，再线性定到目标残差档。
+    _, probe = guess_and_residuals(1e-5)
+    guess, residuals = guess_and_residuals(1e-5 * WARM_START_TARGET_RESIDUAL / float(np.max(probe)))
+    assert np.all(residuals > 1e3 * FIRST_ROUND_EXACT_NORM)  # 首轮精确档之外
+    assert np.all(residuals < DEFAULT_RESIDUAL_TOLERANCE)  # 但在残差安全网之内（lazy 风险区）
+
+    evals, _psi, _hpsi, niter, converged, residual_norms = davidson_module.davidson(
+        _closure(dense_h), guess, NBANDS, basis["kinetic"], max_iterations=MAX_ITERATIONS
+    )
+    assert niter >= 2  # D13：warm-start 猜首轮不判收敛（旧 D4 下 niter == 1）
+    assert niter < MAX_ITERATIONS
+    assert np.all(converged)
+    assert np.all(residual_norms < DEFAULT_RESIDUAL_TOLERANCE)
+    assert _relative_error(evals, reference[:NBANDS]) < 1e-10
 
 

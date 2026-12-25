@@ -126,7 +126,9 @@ void expose_binding(py::module_& scope) {
         .value("RANK_DEFICIENT", DavidsonStatus::RANK_DEFICIENT, "扩增方向秩亏护栏。")
         .value("NOT_IMPLEMENTED", DavidsonStatus::NOT_IMPLEMENTED, "需要 ScaLAPACK。")
         .value("NOT_POSITIVE_DEFINITE", DavidsonStatus::NOT_POSITIVE_DEFINITE, "子空间重叠非正定。")
-        .value("SOLVER_FAILED", DavidsonStatus::SOLVER_FAILED, "LAPACK 失败。");
+        .value("SOLVER_FAILED", DavidsonStatus::SOLVER_FAILED, "LAPACK 失败。")
+        .value("NOT_CONVERGED", DavidsonStatus::NOT_CONVERGED,
+               "达 max_iterations 仍有带未收敛（如实暴露，输出是末轮最佳估计）。");
     py::enum_<RayleighRitzStatus>(scope, "RayleighRitzStatus", "子空间 Rayleigh-Ritz 的返回状态。")
         .value("OK", RayleighRitzStatus::OK, "成功。")
         .value("BAD_SHAPE", RayleighRitzStatus::BAD_SHAPE, "形状/布局守卫失败。")

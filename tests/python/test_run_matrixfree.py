@@ -567,12 +567,12 @@ def test_matrixfree_production_path_never_materializes_ng_square(monkeypatch):
 def _count_davidson_rounds(rounds):
     """包一层 Davidson：记录每次调用的迭代轮数（其余行为一字不改）。"""
 
-    def counting_davidson(apply_h, psi_init, nband, kinetic, *, max_subspace=None):
-        evals, psi, hpsi_values, niter, converged = davidson(
-            apply_h, psi_init, nband, kinetic, max_subspace=max_subspace
+    def counting_davidson(apply_h, psi_init, nband, kinetic, **kwargs):
+        evals, psi, hpsi_values, niter, converged, residual_norms = davidson(
+            apply_h, psi_init, nband, kinetic, **kwargs
         )
         rounds.append(niter)
-        return evals, psi, hpsi_values, niter, converged
+        return evals, psi, hpsi_values, niter, converged, residual_norms
 
     return counting_davidson
 
@@ -599,7 +599,7 @@ def test_warm_start_reuses_previous_eigenvectors():
 
     def solve(potential_g, psi_init):
         rounds.clear()
-        evals, psi = _solve_k_point_matrixfree(
+        evals, psi, _info = _solve_k_point_matrixfree(
             basis,
             kb_entry,
             potential_g,

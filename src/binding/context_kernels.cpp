@@ -38,14 +38,16 @@ void require_prepared(const CpuCalculationContext& context, std::size_t ik,
 } // namespace
 
 DavidsonStatus context_eigensolve(CpuCalculationContext& context, std::size_t ik, std::size_t nband,
-                                  double energy_tolerance, std::size_t max_iterations,
-                                  std::size_t expansion_factor, std::size_t max_subspace,
-                                  std::span<bool> converged, std::size_t& niter) {
+                                  double energy_tolerance, double residual_tolerance,
+                                  std::size_t max_iterations, std::size_t expansion_factor,
+                                  std::size_t max_subspace, std::span<bool> converged,
+                                  std::span<double> residual_norms, std::size_t& niter) {
     require_prepared(context, ik, "context_eigensolve");
     assert(nband == context.nband() && "nband 与 prepare_eigensolve 不一致");
     assert(expansion_factor == context.expansion_factor() &&
            "expansion_factor 与 prepare_eigensolve 不一致（工作区尺寸）");
     assert(converged.size() == nband && "converged 是 caller out span（长度 nband）");
+    assert(residual_norms.size() == nband && "residual_norms 是 caller out span（长度 nband）");
 
     const PlanewaveParallelMapping& map = context.map_wave(ik);
     const std::size_t ng_w = map.ngmax;
@@ -87,10 +89,13 @@ DavidsonStatus context_eigensolve(CpuCalculationContext& context, std::size_t ik
     std::span<double> real_work(context.real_work().data(), context.real_work().size());
     const DavidsonStatus status = davidson(
         context.comm(), apply_h, apply_s, psi_init, nband, context.kinetic(ik), energy_tolerance,
-        max_iterations, expansion_factor, max_subspace, psi, hpsi, spsi, correction, psi_rotated,
-        hpsi_rotated, spsi_rotated, context.evals(ik), converged, niter, subspace_work, real_work);
-    if (status == DavidsonStatus::OK) {
-        context.accept_wfc(ik); // 末轮 RR 的 Ritz 矢量已写进 back，OK 才提升为 front
+        residual_tolerance, max_iterations, expansion_factor, max_subspace, psi, hpsi, spsi,
+        correction, psi_rotated, hpsi_rotated, spsi_rotated, context.evals(ik), converged,
+        residual_norms, niter, subspace_work, real_work);
+    if (status == DavidsonStatus::OK || status == DavidsonStatus::NOT_CONVERGED) {
+        // 末轮 RR 的 Ritz 矢量已写进 back：OK 收敛 / NOT_CONVERGED 未收敛但仍是末轮最佳估计
+        // （如实暴露、调用方自决）；其余失败态不提升，front 保持原猜。
+        context.accept_wfc(ik);
     }
     return status;
 }

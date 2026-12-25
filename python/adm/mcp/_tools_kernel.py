@@ -20,6 +20,7 @@ from adm.scf.davidson import (
     DEFAULT_ENERGY_TOLERANCE,
     DEFAULT_EXPANSION_FACTOR,
     DEFAULT_MAX_ITERATIONS,
+    DEFAULT_RESIDUAL_TOLERANCE,
 )
 from adm.scf.stress_analytic import ewald_reference
 from adm.session import Session
@@ -151,18 +152,25 @@ def eigensolve(
     max_iterations: int = DEFAULT_MAX_ITERATIONS,
     expansion_factor: int = DEFAULT_EXPANSION_FACTOR,
     max_subspace: int | None = None,
+    residual_tolerance: float = DEFAULT_RESIDUAL_TOLERANCE,
 ) -> dict:
-    """见 ``adm.session.Session.eigensolve``。"""
+    """见 ``adm.session.Session.eigensolve``。
+
+    ``diagnostics`` 把 ``status``（``ok`` / ``not_converged`` 等）、逐带 ``converged_per_band``
+    与逐带真残差范数 ``residual_norms``（Hartree）交给 agent 自决下一步（续迭代/调容差/中止；
+    ADR-0083 D3 F-ORCH：server 不硬报错、不自动续停）。
+    """
     session = session_of(session_id)
     band = _band_count(session, nband)
     subspace = int(session.wave_count(int(ik))) if max_subspace is None else int(max_subspace)
-    status, converged, niter = session.eigensolve(
+    status, converged, niter, residual_norms = session.eigensolve(
         int(ik),
         band,
         float(energy_tolerance),
         int(max_iterations),
         int(expansion_factor),
         subspace,
+        residual_tolerance=float(residual_tolerance),
     )
     record = _field("eigensolve", session_id, "evals", kpoint=int(ik))
     record["diagnostics"].update(
@@ -171,6 +179,9 @@ def eigensolve(
             niter=int(niter),
             nband=band,
             converged_bands=int(np.count_nonzero(converged)),
+            converged_per_band=[bool(value) for value in np.asarray(converged).reshape(-1)],
+            residual_norms=[float(value) for value in np.asarray(residual_norms).reshape(-1)],
+            residual_tolerance=float(residual_tolerance),
             max_subspace=subspace,
         )
     )

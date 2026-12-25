@@ -519,7 +519,7 @@ def test_default_consumers_share_device_slot_with_blocked_host_source() -> None:
                 ),
                 _observing_sphere_sets(set_records),
             ):
-                status, converged, iterations = session.eigensolve(
+                status, converged, iterations, residual_norms = session.eigensolve(
                     ik, BANDS, 1e-4, 100, SI_EXPANSION, int(layout.ng(ik))
                 )
             _assert_no_sphere_sets(set_records, workspace)

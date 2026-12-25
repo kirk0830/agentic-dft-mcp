@@ -291,6 +291,7 @@ void dispatch_eigensolve(CpuCalculationContext& context, std::span<const FieldVa
     const std::uint64_t max_iterations = unsigned_of(fields[3], "EIGENSOLVE max_iterations");
     const std::uint64_t expansion = unsigned_of(fields[4], "EIGENSOLVE expansion");
     const std::uint64_t max_subspace = unsigned_of(fields[5], "EIGENSOLVE max_subspace");
+    const double residual_tolerance = real_of(fields[6], "EIGENSOLVE residual_tolerance");
     // K1：驻留就绪态 + ik 范围（包装内 assert 在 Release 失效 ⇒ 必须先挡住）。
     if (!context.eigensolve_ready() || !context.kb_ready()) {
         answer_status(OP_EIGENSOLVE, HOT_STATUS_NOT_READY,
@@ -324,27 +325,38 @@ void dispatch_eigensolve(CpuCalculationContext& context, std::span<const FieldVa
                       "EIGENSOLVE 的 tol 必须为正（Hartree）", reply_op, reply_payload);
         return;
     }
+    if (!(residual_tolerance > 0.0)) {
+        answer_status(OP_EIGENSOLVE, HOT_STATUS_BAD_REQUEST,
+                      "EIGENSOLVE 的 residual_tolerance 必须为正（Hartree）", reply_op,
+                      reply_payload);
+        return;
+    }
     if (max_iterations < 1) {
         answer_status(OP_EIGENSOLVE, HOT_STATUS_BAD_REQUEST,
                       "EIGENSOLVE 的 max_iterations 至少为 1", reply_op, reply_payload);
         return;
     }
-    // E5：converged 是 caller out（不驻留，Buffer<bool> 不可用）。
+    // E5：converged/residual_norms 是 caller out（不驻留，Buffer<bool> 不可用）。
     const std::size_t band = static_cast<std::size_t>(nband);
     std::unique_ptr<bool[]> converged(new bool[band]());
+    std::unique_ptr<double[]> residual_norms(new double[band]());
     std::size_t niter = 0;
     const DavidsonStatus status = context_eigensolve(
-        context, static_cast<std::size_t>(ik), band, tolerance,
+        context, static_cast<std::size_t>(ik), band, tolerance, residual_tolerance,
         static_cast<std::size_t>(max_iterations), static_cast<std::size_t>(expansion),
-        static_cast<std::size_t>(max_subspace), std::span<bool>(converged.get(), band), niter);
-    if (status != DavidsonStatus::OK) {
+        static_cast<std::size_t>(max_subspace), std::span<bool>(converged.get(), band),
+        std::span<double>(residual_norms.get(), band), niter);
+    if (status != DavidsonStatus::OK && status != DavidsonStatus::NOT_CONVERGED) {
         answer_kernel_status(OP_EIGENSOLVE, "EIGENSOLVE", status, reply_op, reply_payload);
         return;
     }
-    const std::array<FieldValue, 2> reply{
+    // OK 与 NOT_CONVERGED 都带回结果（核结果态：envelope status = 枚举值，带 reply 字段）。
+    const std::array<FieldValue, 3> reply{
         array_field(block_of<bool>(DTYPE_BOOL, {band}, converged.get(), band)),
-        uint64_field(static_cast<std::uint64_t>(niter))};
-    answer_result(OP_EIGENSOLVE, reply, reply_op, reply_payload);
+        uint64_field(static_cast<std::uint64_t>(niter)),
+        array_field(block_of<double>(DTYPE_FLOAT64, {band}, residual_norms.get(), band))};
+    reply_op = adm::reply_op(OP_EIGENSOLVE);
+    reply_payload = encode_reply(OP_EIGENSOLVE, static_cast<std::uint32_t>(status), reply, "");
 }
 
 // ---- 0x0201 HPSI -----------------------------------------------------------------------
@@ -1271,7 +1283,7 @@ void dispatch_primitive_request(CpuCalculationContext& context, std::uint32_t re
     reply_payload.clear();
     switch (request_op) {
     case OP_EIGENSOLVE:
-        require_field_count(fields, 6, "EIGENSOLVE");
+        require_field_count(fields, 7, "EIGENSOLVE"); // 7 = + residual_tolerance（ADR-0083 D10）
         dispatch_eigensolve(context, fields, reply_op, reply_payload);
         return;
     case OP_HPSI:

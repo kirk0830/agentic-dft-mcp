@@ -94,11 +94,13 @@ def _solve_eigenvalues(
     volume,
     davidson_kernel,
 ):
-    """本征求解步骤（每迭代一次）：返回 ``(evals_all, evecs_all)``，k 顺序不变。
+    """本征求解步骤（每迭代一次）：返回 ``(evals_all, evecs_all, diagnostics)``，k 顺序不变。
 
     自旋时（``potential_g`` 为 ``(npt,nspin)``）返回多一层自旋轴：``evals_all[ispin][ik]`` /
-    ``evecs_all[ispin][ik]``（各通道独立求解，见模块文档）；``potential_g`` 为 ``(npt,)`` 时
-    返回契约与既有逐位相同（不包自旋层）。
+    ``evecs_all[ispin][ik]`` / ``diagnostics[ispin][ik]``（各通道独立求解，见模块文档）；
+    ``potential_g`` 为 ``(npt,)`` 时返回契约与既有逐位相同（不包自旋层）。``diagnostics`` 是
+    矩阵自由路径的逐 k 本征诊断（逐带收敛位/残差范数/迭代数/NOT_CONVERGED 标志，ADR-0083 D7）；
+    稠密策略无迭代判据，该项为 ``None``。
 
     Args
         k_bases: 各 k 的平面波球（``enumerate_planewaves_at_k`` 的输出）。
@@ -136,7 +138,11 @@ def _solve_eigenvalues(
     ]
     if len(channels) == 1:
         return solutions[0]
-    return [solution[0] for solution in solutions], [solution[1] for solution in solutions]
+    return (
+        [solution[0] for solution in solutions],
+        [solution[1] for solution in solutions],
+        [solution[2] for solution in solutions],
+    )
 
 
 def _solve_eigenvalues_channel(
@@ -164,7 +170,10 @@ def _solve_eigenvalues_channel(
             evecs_previous,
             davidson_kernel,
         )
-    return _solve_dense_all(k_bases, kb_data, potential_g, grid_shape, diagonalize_kernel, k_pool)
+    evals_all, evecs_all = _solve_dense_all(
+        k_bases, kb_data, potential_g, grid_shape, diagonalize_kernel, k_pool
+    )
+    return evals_all, evecs_all, None
 
 
 def _solve_dense_all(k_bases, kb_matrices, potential_g, grid_shape, diagonalize_kernel, k_pool):

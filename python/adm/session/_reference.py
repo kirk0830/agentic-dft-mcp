@@ -43,9 +43,11 @@ from adm.scf.davidson import (
     DEFAULT_ENERGY_TOLERANCE,
     DEFAULT_EXPANSION_FACTOR,
     DEFAULT_MAX_ITERATIONS,
+    DEFAULT_RESIDUAL_TOLERANCE,
 )
 from adm.scf.ewald import _select_alpha
 from adm.scf.driver._density import _split_density_by_magnetization
+from adm.scf.driver._matrixfree import _eigen_info, _summarize_eigen
 from adm.scf.driver._result import _assemble_result
 from adm.scf.driver._setup import (
     DEFAULT_NBAND_SMEARING_FACTOR,
@@ -144,6 +146,7 @@ def _stage(
     config: dict,
     *,
     energy_tolerance: float,
+    residual_tolerance: float,
     max_eigen_iterations: int,
     expansion_factor: int,
     use_nlcc: bool,
@@ -245,6 +248,7 @@ def _stage(
         "cutoff_hartree": float(config["cutoff_hartree"]),
         "volume": float(session.volume),
         "energy_tolerance": energy_tolerance,
+        "residual_tolerance": residual_tolerance,
         "max_eigen_iterations": max_eigen_iterations,
         "expansion_factor": expansion_factor,
         "smearing_sigma": smearing_sigma,
@@ -296,16 +300,20 @@ def _run_generation_single(
         xc=staged["xc"],
     )
     session.potential_grid()
+    eigen_infos = []
     for ik in range(int(session.nk)):
-        solve_warm(
+        _evals, status, _used_rr, converged, residual_norms, niter = solve_warm(
             session,
             ik,
             nband=staged["nband"],
             energy_tolerance=staged["energy_tolerance"],
+            residual_tolerance=staged["residual_tolerance"],
             max_iterations=staged["max_eigen_iterations"],
             expansion_factor=staged["expansion_factor"],
             fetch_evals=False,  # join 点一次批量取全 k（ADR-0080 A4）
         )
+        del status  # status 语义由 converged/NOT_CONVERGED 标志（_eigen_info）如实承载
+        eigen_infos.append(_eigen_info(converged, residual_norms, niter))
     evals_all = read_evals_batch(session, staged["nband"])
     occupations, number_of_bands, fermi_energy, entropy = calc_occupation(
         session,
@@ -342,6 +350,7 @@ def _run_generation_single(
         "vxc_spin": vxc_single,
         "terms": terms,
         "drho": calc_drho(session, rho_new, rho_grid, staged["number_of_electrons"]),
+        "eigen": _summarize_eigen(eigen_infos),
     }
 
 
@@ -412,6 +421,7 @@ def reference_scf(
     smearing_sigma: float = 0.0,
     smearing_method: str = "fermi-dirac",
     energy_tolerance: float = DEFAULT_ENERGY_TOLERANCE,
+    residual_tolerance: float = DEFAULT_RESIDUAL_TOLERANCE,
     max_eigen_iterations: int = DEFAULT_MAX_ITERATIONS,
     expansion_factor: int = DEFAULT_EXPANSION_FACTOR,
     nband: int | None = None,
@@ -430,8 +440,9 @@ def reference_scf(
         max_iter / tol_drho / tol_energy / mix_method / mix_alpha / history_size / use_nlcc /
             smearing_sigma / smearing_method / nband / nband_smearing_factor: 语义与
             :func:`adm.scf.driver.run` 的同名参数一致（同一批 ``adm.scf`` 纯函数/常量）。
-        energy_tolerance / max_eigen_iterations / expansion_factor: 传给 Davidson 的逐带收敛
-            阈值 / 迭代上限 / 子空间倍数（缺省 = :func:`adm.scf.davidson.davidson` 的缺省）。
+        energy_tolerance / residual_tolerance / max_eigen_iterations / expansion_factor: 传给
+            Davidson 的逐带能量阈值 / 真残差范数阈值（ADR-0083 D1/D10）/ 迭代上限 / 子空间倍数
+            （缺省 = :func:`adm.scf.davidson.davidson` 的缺省）。
 
     Returns
         与 ``run`` 同键的 dict（能量项/自由能/熵/Fermi 能/力/逐 k 本征值与占据/drho 轨迹/
@@ -452,6 +463,7 @@ def reference_scf(
         session,
         config,
         energy_tolerance=energy_tolerance,
+        residual_tolerance=residual_tolerance,
         max_eigen_iterations=max_eigen_iterations,
         expansion_factor=expansion_factor,
         use_nlcc=use_nlcc,
@@ -540,6 +552,7 @@ def reference_scf(
         int(session.nk) == 1,
         rho_spin,
         total_moment,
+        {"eigen": generation.get("eigen")},
     )
     # 应力取数面必须与驻留 ``rho_grid()`` 同一态：``_calc_forces`` 写回的是最后一代 ``ρ_out``，
     # 故这里传 ``generation["rho_new"]``（不是主循环的 ``ρ_in``）——两项取数面自洽，不混两代密度。

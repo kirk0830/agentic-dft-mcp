@@ -65,7 +65,7 @@ def scf_step(si_pseudopotential, si_basis, si_scf):
         session, si_basis, np.asarray(si_scf["rho_grid"]), si_pseudopotential, core_full=core_full
     )
     write_initial_guess(session, 0)
-    status, converged, niter = session.eigensolve(
+    status, converged, niter, residual_norms = session.eigensolve(
         0, SI_NBAND, 1e-13, 200, SI_EXPANSION, si_basis["ng"]
     )
     rho_new = density_from_wfc(session, 0)

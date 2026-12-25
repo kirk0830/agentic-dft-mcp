@@ -599,9 +599,9 @@ constexpr std::array<Kind, 2> PREPARE_EIGENSOLVE_REQUEST{Kind::U32, Kind::U32};
 constexpr std::array<Kind, 2> PREPARE_KB_REQUEST{Kind::ARRAY, Kind::U32};
 constexpr std::array<Kind, 6> PREPARE_FORCES_REQUEST{Kind::U32,   Kind::RAGGED, Kind::RAGGED,
                                                      Kind::ARRAY, Kind::ARRAY,  Kind::F64};
-constexpr std::array<Kind, 6> EIGENSOLVE_REQUEST{Kind::U32, Kind::U32, Kind::F64,
-                                                 Kind::U32, Kind::U32, Kind::U32};
-constexpr std::array<Kind, 2> EIGENSOLVE_REPLY{Kind::ARRAY, Kind::U64};
+constexpr std::array<Kind, 7> EIGENSOLVE_REQUEST{Kind::U32, Kind::U32, Kind::F64,
+                                                 Kind::U32, Kind::U32, Kind::U32, Kind::F64};
+constexpr std::array<Kind, 3> EIGENSOLVE_REPLY{Kind::ARRAY, Kind::U64, Kind::ARRAY};
 constexpr std::array<Kind, 3> HPSI_REQUEST{Kind::U32, Kind::OPTIONAL_ARRAY, Kind::OPTIONAL_ARRAY};
 constexpr std::array<Kind, 2> RAYLEIGH_RITZ_REQUEST{Kind::U32, Kind::U32};
 constexpr std::array<Kind, 3> RAYLEIGH_RITZ_REPLY{Kind::ARRAY, Kind::ARRAY, Kind::ARRAY};
@@ -902,17 +902,15 @@ std::vector<std::uint8_t> encode_reply(std::uint32_t request_op, std::uint32_t s
     const Schema& schema = require_schema(request_op);
     std::vector<std::uint8_t> output;
     Encoder encoder(output);
-    if (status != 0) {
-        if (!fields.empty()) {
-            reject("status != 0 的回复不得带结果字段");
-        }
+    if (status != 0 && fields.empty()) {
+        // 语义拒绝/错误：`[status][message]`（核结果态另有结果字段，不走这一支）。
         encoder.packer.pack_array(2);
         encoder.packer.pack(status);
         write_text_block(encoder, message);
         return output;
     }
     if (!message.empty()) {
-        reject("status == 0 的回复不得带 message");
+        reject("status == 0 或带结果字段的回复不得带 message");
     }
     encoder.packer.pack_array(static_cast<std::uint32_t>(schema.reply.size() + 1));
     encoder.packer.pack(status);
@@ -935,16 +933,16 @@ std::vector<FieldValue> decode_reply(std::uint32_t request_op,
     status = static_cast<std::uint32_t>(
         read_unsigned(root.via.array.ptr[0], 0xFFFFFFFFu, "回复 status"));
     message.clear();
-    if (status != 0) {
-        if (root.via.array.size != 2) {
-            reject("status != 0 的回复必须是 [status][message] 两元素");
-        }
+    const std::uint32_t width = static_cast<std::uint32_t>(root.via.array.size);
+    if (status != 0 && width == 2 &&
+        root.via.array.ptr[1].type == msgpack::type::STR) {
+        // 错误/拒绝回复：`[status][message]`（无结果字段）。
         message = object_string(root.via.array.ptr[1], "回复 message");
         return {};
     }
-    if (root.via.array.size != schema.reply.size() + 1) {
+    if (width != schema.reply.size() + 1) {
         reject("回复元素数不符：schema " + std::to_string(schema.reply.size()) +
-               " + status，收到 " + std::to_string(root.via.array.size));
+               " + status，收到 " + std::to_string(width));
     }
     std::vector<FieldValue> fields;
     fields.reserve(schema.reply.size());

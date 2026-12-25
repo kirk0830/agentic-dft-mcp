@@ -75,10 +75,10 @@ def test_p1_eigensolve_kernel_parity() -> None:
         prepare_si_session(threads)
         prepare_si_session(mpi)
         max_subspace = int(mpi.map_wave(0).ngmax)
-        threads_status, threads_converged, _ = threads.eigensolve(
+        threads_status, threads_converged, _, threads_residual = threads.eigensolve(
             0, SI_NBAND, EIGENSOLVE_TOL, EIGENSOLVE_MAX_ITER, EIGENSOLVE_EXPANSION, max_subspace
         )
-        mpi_status, mpi_converged, _ = mpi.eigensolve(
+        mpi_status, mpi_converged, _, mpi_residual = mpi.eigensolve(
             0, SI_NBAND, EIGENSOLVE_TOL, EIGENSOLVE_MAX_ITER, EIGENSOLVE_EXPANSION, max_subspace
         )
         assert np.array_equal(mpi_converged, threads_converged)

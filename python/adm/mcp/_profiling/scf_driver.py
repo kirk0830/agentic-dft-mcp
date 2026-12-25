@@ -24,8 +24,10 @@ from adm.scf.davidson import (
     DEFAULT_ENERGY_TOLERANCE,
     DEFAULT_EXPANSION_FACTOR,
     DEFAULT_MAX_ITERATIONS,
+    DEFAULT_RESIDUAL_TOLERANCE,
 )
 from adm.scf.input import prepare_input
+from adm.scf.driver._matrixfree import _eigen_info, _summarize_eigen
 from adm.scf.driver._setup import DEFAULT_NBAND_SMEARING_FACTOR
 from adm.session import (
     Session,
@@ -103,6 +105,7 @@ def _stage_kwargs() -> dict:
     """与 B19 ``stage_kwargs(nband)`` 同口径的备料参数。"""
     return {
         "energy_tolerance": DEFAULT_ENERGY_TOLERANCE,
+        "residual_tolerance": DEFAULT_RESIDUAL_TOLERANCE,
         "max_eigen_iterations": DEFAULT_MAX_ITERATIONS,
         "expansion_factor": DEFAULT_EXPANSION_FACTOR,
         "use_nlcc": True,
@@ -191,17 +194,20 @@ def run(route: str, max_iter: int, max_seconds: float) -> dict:
             if needs_vloc_lr and not vloc_lr_ready:
                 session.init_vloc_lr_g()
                 vloc_lr_ready = True
-            evals_all = [
-                solve_warm(
+            evals_all = []
+            eigen_infos = []
+            for ik in range(int(session.nk)):
+                evals, _status, _used_rr, converged, residual_norms, niter = solve_warm(
                     session,
                     ik,
                     nband=staged["nband"],
                     energy_tolerance=staged["energy_tolerance"],
                     max_iterations=staged["max_eigen_iterations"],
                     expansion_factor=staged["expansion_factor"],
-                )[0][: staged["nband"]]
-                for ik in range(int(session.nk))
-            ]
+                )
+                evals_all.append(evals[: staged["nband"]])
+                eigen_infos.append(_eigen_info(converged, residual_norms, niter))
+            eigen_summary = _summarize_eigen(eigen_infos)
             occupations, number_of_bands, fermi_energy, entropy = calc_occupation(
                 session,
                 staged["kweights"],
@@ -248,6 +254,7 @@ def run(route: str, max_iter: int, max_seconds: float) -> dict:
             "nk": int(session.nk),
             "ng": int(session.wave_count(0)),
             "npt": int(session.ngrid_x) * int(session.ngrid_y) * int(session.ngrid_z),
+            "eigen": eigen_summary,
         }
     finally:
         session.close()

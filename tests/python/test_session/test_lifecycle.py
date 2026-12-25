@@ -43,7 +43,7 @@ def _first_generation(session, basis, pseudopotential, k_cart=SI_K_CART):
     rho_guess = density_from_wfc(session, 0)
     session.rho_from_wfc(0, session.wfc(0), SI_OCCUPATION)
     potential_staging(session, basis, rho_guess, pseudopotential)
-    status, _converged, _niter = session.eigensolve(
+    status, _converged, _niter, _residual = session.eigensolve(
         0, session.nband, EIGEN_TOL, 100, SI_EXPANSION, session.map_wave(0).ngmax
     )
     return status, np.asarray(session.evals(0)).copy()

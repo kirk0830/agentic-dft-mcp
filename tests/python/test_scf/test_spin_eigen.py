@@ -150,7 +150,7 @@ def _spin_potential(setup, rho_up, rho_down):
 
 
 def _solve(setup, potential_g, strategy, evecs_previous=None, nband=N_BANDS):
-    """走唯一分派点 ``_solve_eigenvalues``（``k_pool = None``：矩阵自由本卡串行）。"""
+    """走唯一分派点 ``_solve_eigenvalues``（``k_pool = None``：矩阵自由本卡串行）；返回含诊断三元组。"""
     return _solve_eigenvalues(
         setup["k_bases"],
         setup["kb_data"][strategy],
@@ -356,13 +356,13 @@ def test_zero_polarization_spin_spectrum_degenerates_to_nspin1(si_setup):
     potential_spin = _spin_potential(si_setup, half.copy(), half.copy())
     assert np.array_equal(potential_spin[:, 0], potential_spin[:, 1])  # 逐位（硬门前置）
 
-    evals_spin, evecs_spin = _solve(si_setup, potential_spin, EigensolverStrategy.MATRIX_FREE)
+    evals_spin, evecs_spin, _diagnostics = _solve(si_setup, potential_spin, EigensolverStrategy.MATRIX_FREE)
     assert len(evals_spin) == 2 and len(evecs_spin) == 2
     for ik in range(len(si_setup["k_bases"])):
         assert np.array_equal(evals_spin[0][ik], evals_spin[1][ik])
         assert np.array_equal(evecs_spin[0][ik], evecs_spin[1][ik])
 
-    evals_single, evecs_single = _solve(
+    evals_single, evecs_single, _diagnostics = _solve(
         si_setup, potential_spin[:, 0], EigensolverStrategy.MATRIX_FREE
     )
     assert isinstance(evals_single, list) and len(evals_single) == 1  # 单 k：不包自旋层
@@ -371,7 +371,7 @@ def test_zero_polarization_spin_spectrum_degenerates_to_nspin1(si_setup):
         assert np.array_equal(evecs_single[ik], evecs_spin[0][ik])
 
     # nspin=1 超集：``(npt,1)`` 堆叠与 ``(npt,)`` 走同一路径、返回同一契约。
-    evals_stacked, evecs_stacked = _solve(
+    evals_stacked, evecs_stacked, _diagnostics = _solve(
         si_setup, potential_spin[:, :1], EigensolverStrategy.MATRIX_FREE
     )
     assert isinstance(evals_stacked, list)
@@ -394,10 +394,10 @@ def test_matrixfree_spin_spectra_match_dense_reference(si_setup):
         "polarized": _spin_potential(si_setup, rho_up, rho_down),
     }
     for name, potential_spin in potentials.items():
-        matrixfree_evals, matrixfree_evecs = _solve(
+        matrixfree_evals, matrixfree_evecs, _diagnostics = _solve(
             si_setup, potential_spin, EigensolverStrategy.MATRIX_FREE
         )
-        dense_evals, dense_evecs = _solve(si_setup, potential_spin, EigensolverStrategy.DENSE)
+        dense_evals, dense_evecs, _diagnostics = _solve(si_setup, potential_spin, EigensolverStrategy.DENSE)
         assert len(matrixfree_evals) == len(dense_evals) == 2, name
         for ispin in range(2):
             assert len(matrixfree_evals[ispin]) == len(si_setup["k_bases"])
@@ -419,17 +419,17 @@ def test_polarized_spin_channels_have_distinct_spectra(si_setup):
     potential_spin = _spin_potential(si_setup, rho_up, rho_down)
     assert not np.array_equal(potential_spin[:, 0], potential_spin[:, 1])
 
-    evals_spin, _ = _solve(si_setup, potential_spin, EigensolverStrategy.MATRIX_FREE)
+    evals_spin, _, _diagnostics = _solve(si_setup, potential_spin, EigensolverStrategy.MATRIX_FREE)
     for ik in range(len(si_setup["k_bases"])):
         assert not np.array_equal(evals_spin[0][ik], evals_spin[1][ik])
         # 多数自旋（up）的 XC 势更低 ⇒ 全部谱线更低（同一几何/动能/KB，只差 v_xc）。
         assert np.all(evals_spin[0][ik] < evals_spin[1][ik])
 
     # 通道归属：第 0 通道的谱必须等于用第 0 列势单独求解的谱（闭包没捕获错通道）。
-    evals_channel0, _ = _solve(
+    evals_channel0, _, _diagnostics = _solve(
         si_setup, potential_spin[:, 0], EigensolverStrategy.MATRIX_FREE
     )
-    evals_channel1, _ = _solve(
+    evals_channel1, _, _diagnostics = _solve(
         si_setup, potential_spin[:, 1], EigensolverStrategy.MATRIX_FREE
     )
     for ik in range(len(si_setup["k_bases"])):
@@ -444,8 +444,8 @@ def test_warm_start_accepts_per_channel_previous_eigenvectors(si_setup):
     rho_down = si_setup["rho_val"] - rho_up
     potential_spin = _spin_potential(si_setup, rho_up, rho_down)
 
-    evals_cold, evecs_cold = _solve(si_setup, potential_spin, EigensolverStrategy.MATRIX_FREE)
-    evals_warm, evecs_warm = _solve(
+    evals_cold, evecs_cold, _diagnostics = _solve(si_setup, potential_spin, EigensolverStrategy.MATRIX_FREE)
+    evals_warm, evecs_warm, _diagnostics = _solve(
         si_setup,
         potential_spin,
         EigensolverStrategy.MATRIX_FREE,
@@ -479,8 +479,8 @@ def test_spin_eigen_solution_actually_diagonalizes_both_channels(si_setup):
     rho_up = 0.7 * si_setup["rho_val"]
     rho_down = si_setup["rho_val"] - rho_up
     potential_spin = _spin_potential(si_setup, rho_up, rho_down)
-    evals_spin, evecs_spin = _solve(si_setup, potential_spin, EigensolverStrategy.MATRIX_FREE)
-    evals_dense, evecs_dense = _solve(si_setup, potential_spin, EigensolverStrategy.DENSE)
+    evals_spin, evecs_spin, _diagnostics = _solve(si_setup, potential_spin, EigensolverStrategy.MATRIX_FREE)
+    evals_dense, evecs_dense, _diagnostics = _solve(si_setup, potential_spin, EigensolverStrategy.DENSE)
 
     for ik, basis in enumerate(si_setup["k_bases"]):
         projectors, coupling = si_setup["kb_data"][EigensolverStrategy.MATRIX_FREE][ik]
