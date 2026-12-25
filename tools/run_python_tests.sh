@@ -167,7 +167,7 @@ if "$py" -c 'import xdist' >/dev/null 2>&1; then
     have_xdist=1
 fi
 
-# 可选依赖 cupy：缺时 gate 阶段 3 对四个顶层 GPU-only 目标显式声明跳过（不吞其它非零）。
+# 可选依赖 cupy：缺时 gate 阶段 3 对 GPU-only 目标（四个顶层 GPU 文件 + test_cupy_cross）显式声明跳过（不吞其它非零）。
 # 只查模块存在（find_spec 不导入，返回 0=存在 / 3=确定缺失）；其它非零为探测异常，原码传播。
 have_cupy=0
 cupy_probe_rc=0
@@ -245,8 +245,9 @@ prepare_parallel_phase() {
 
 #: 会 spawn 子进程（MPI server / GPU / MCP）或占用单卡 GPU 的目录/文件：并行阶段排除，
 #: gate 阶段串行单跑。顶层 GPU 文件与 test_gpu_session/ 同理——cupy 环境里多 worker 会抢
-#: 同一块 RTX 5060，故一并钉在串行阶段；abk-py 无 cupy 时四个顶层 GPU-only 文件在阶段 3
-#: 显式声明跳过（缺可选依赖 cupy），其余目标照常严格跑（真 GPU 覆盖在 abk-gpu 轨）。
+#: 同一块 RTX 5060，故一并钉在串行阶段；abk-py 无 cupy 时 GPU-only 目标（四个顶层 GPU 文件 +
+#: test_davidson/test_cupy_cross.py）在阶段 3 显式声明跳过（缺可选依赖 cupy），其余目标照常严格跑
+#: （真 GPU 覆盖在 abk-gpu 轨；cupy 交叉门自 25f-4 曾因未纳入而潜伏红，见 CX-C1）。
 #: test_box_quadrature_mpi.py（wave-21/W1）spawn `mpirun -n 1/2/4` 跑 C++ MPI 构建的
 #: box_quadrature_test 与带 OMP_NUM_THREADS 的 Python 子进程，故进串行组。
 subprocess_dirs=(
@@ -264,6 +265,7 @@ subprocess_dirs=(
     tests/python/test_gpu_hpsi.py
     tests/python/test_gpu_pwproj.py
     tests/python/test_gpu_forces_stress.py
+    tests/python/test_davidson/test_cupy_cross.py
 )
 ignore_args=()
 for target in "${subprocess_dirs[@]}"; do
@@ -304,7 +306,8 @@ case "$mode" in
             if [ "$have_cupy" -ne 1 ] && [ -f "$target" ]; then
                 case "$target" in
                     tests/python/test_gpu_fft.py | tests/python/test_gpu_hpsi.py | \
-                        tests/python/test_gpu_pwproj.py | tests/python/test_gpu_forces_stress.py)
+                        tests/python/test_gpu_pwproj.py | tests/python/test_gpu_forces_stress.py | \
+                        tests/python/test_davidson/test_cupy_cross.py)
                         echo "--- [$mode] 显式跳过 GPU-only 目标：$target（缺可选依赖 cupy；真 GPU 覆盖在 abk-gpu 轨）"
                         continue
                         ;;
