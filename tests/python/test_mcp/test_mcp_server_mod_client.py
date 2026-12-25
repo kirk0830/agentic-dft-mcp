@@ -137,7 +137,7 @@ def contribute(operands):
     return np.asarray(np.abs(operands["psi"]), dtype=np.float64)
 '''
 
-#: 冻结 tool 面（73，逐字；wave-21/W3 通用网格原语 +2、wave-21/W6 谱求和/球格点构造 +2、wave-23/C17 gantt_tool +1、wave-23/C18 flamegraph_tool +1；本卡只加 client 侧模块，零新 tool / 零新 wire op）。
+#: 冻结 tool 面（75，逐字；wave-21/W3 通用网格原语 +2、wave-21/W6 谱求和/球格点构造 +2、wave-23/C17 gantt_tool +1、wave-23/C18 flamegraph_tool +1、ADR-0083 D8/D9 阈值调度＋密度残差能量 +2；本卡只加 client 侧模块，零新 tool / 零新 wire op）。
 FROZEN_TOOLS = (
     "init_session", "list_sessions", "session_status", "setup", "clean", "close",
     "allocate_eigensolve", "allocate_kb", "allocate_rho", "allocate_potential",
@@ -160,6 +160,8 @@ FROZEN_TOOLS = (
     "calc_symmetry_ops",
     "calc_ir_kpoints",
     "symmetrize_forces",
+    "get_davidson_conv_thr",
+    "calc_density_residual_energy",
 )
 
 #: 每个 backend 一份工作目录（mod 包 + 代码副本 + 标记），模块结束统一删。

@@ -18,6 +18,11 @@ from typing import Any
 
 import numpy as np
 
+from adm.scf.davidson import (
+    DEFAULT_ENERGY_TOLERANCE,
+    DEFAULT_MAX_ITERATIONS,
+    DEFAULT_RESIDUAL_TOLERANCE,
+)
 from adm.session import (
     accumulate_rho as reduce_accumulate_rho,
     calc_drho as reduce_calc_drho,
@@ -183,7 +188,7 @@ def accumulate_rho(
         units="Bohr^-3",
         values=None,
         handles={**_handles_of(session, session_id), RHO_OUT: reference},
-        actions=("calc_drho", "calc_energy", "calc_vh_vloc_vxc", "inspect_field"),
+        actions=("calc_drho", "calc_density_residual_energy", "calc_energy", "calc_vh_vloc_vxc", "inspect_field"),
     )
     record["diagnostics"].update({"elements": int(np.asarray(values).size)})
     return record
@@ -262,7 +267,7 @@ def calc_drho(
         symbol="Δρ",
         units="",
         values={"drho": float(value)},
-        actions=("check_rho_e_conv", "mix_rho"),
+        actions=("check_rho_e_conv", "calc_density_residual_energy", "mix_rho"),
     )
 
 
@@ -358,14 +363,24 @@ def init_wfc(session_id: str, ik: int = 0, nband: int | None = None) -> dict:
 
 
 @wired
-def solve_warm(session_id: str, ik: int = 0, nband: int | None = None) -> dict:
-    """见 ``adm.session.solve_warm``（阈值的缺省由会话的 allocate 值给出）。"""
+def solve_warm(
+    session_id: str,
+    ik: int = 0,
+    nband: int | None = None,
+    energy_tolerance: float = DEFAULT_ENERGY_TOLERANCE,
+    residual_tolerance: float = DEFAULT_RESIDUAL_TOLERANCE,
+    max_eigen_iterations: int = DEFAULT_MAX_ITERATIONS,
+) -> dict:
+    """见 ``adm.session.solve_warm``（三个容差旋钮与 ``eigensolve`` 同源缺省，ADR-0083 D12）。"""
     session = session_of(session_id)
     band = int(session.nband) if not nband else int(nband)
     evals, status, used_rr, converged, residual_norms, niter = warm_solve_warm(
         session,
         int(ik),
         nband=band,
+        energy_tolerance=float(energy_tolerance),
+        residual_tolerance=float(residual_tolerance),
+        max_iterations=int(max_eigen_iterations),
         expansion_factor=int(session.expansion_factor),
     )
     record = tool_meta(

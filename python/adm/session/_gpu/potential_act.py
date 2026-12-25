@@ -64,13 +64,17 @@ if TYPE_CHECKING:
 __all__ = ["calc_vh_vloc_vxc_device"]
 
 
-def _vh_device(cupy: object, rho_g: object, g_cart: object) -> object:
-    """``V_H(G) = 4πρ_val(G)/|G|²``（``G=0→0``）device 式（逐式镜像 ``potential.calc_vhartree``）。"""
-    g2 = cupy.einsum("ij,ij->i", g_cart, g_cart)
+def _vh_from_squared(cupy: object, rho_g: object, g2: object) -> object:
+    """``V_H(G) = 4πρ(G)/|G|²``（``G=0→0``）device 式（逐式镜像 ``potential.calc_vhartree``）。"""
     vh = cupy.zeros_like(rho_g)
     nonzero = g2 > 0.0
     vh[nonzero] = 4.0 * np.pi * rho_g[nonzero] / g2[nonzero]
     return vh
+
+
+def _vh_device(cupy: object, rho_g: object, g_cart: object) -> object:
+    """``V_H(G) = 4πρ_val(G)/|G|²``（``G=0→0``）device 式（``|G|²`` 现算，同 :func:`_vh_from_squared`）。"""
+    return _vh_from_squared(cupy, rho_g, cupy.einsum("ij,ij->i", g_cart, g_cart))
 
 
 def _vloc_device(

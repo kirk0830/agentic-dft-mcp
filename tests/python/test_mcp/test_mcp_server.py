@@ -2,8 +2,8 @@
 
 三块内容（任务卡 ``docs/tasks/wave-5/16c-3-mcp-server-wiring.md`` 验收标准 1）：
 
-1. **tool 面清单**：``tools/list`` 逐名等于 :data:`adm.mcp.server.TOOL_NAMES`（73 = 14 core +
-   1 算符表达式 + 3 admmod 持久化 + 7 备料 + 21 热点核 + 16 非热点 + 2 数据平面 + 6 validation + 3 始终可见），description 非空、
+1. **tool 面清单**：``tools/list`` 逐名等于 :data:`adm.mcp.server.TOOL_NAMES`（75 = 14 core +
+   1 算符表达式 + 3 admmod 持久化 + 7 备料 + 21 热点核 + 18 非热点 + 2 数据平面 + 6 validation + 3 始终可见），description 非空、
    带物理要素与可供性（ADR-0042 D5：描述取自原语 docstring，禁另写一份），且带会话的 tool 首参是
    ``session_id``。
 2. **数据平面回环**：``inspect_field`` → ``push_field`` 同名回写（小数组内联往返不丢值）。
@@ -125,6 +125,8 @@ def test_tools_list_schemas_expose_session_id_first() -> None:
         "calc_symmetry_ops",
         "calc_ir_kpoints",
         "check_rho_e_conv",
+        # 纯标量函数（无状态，agent 持 ethr_prev 跨轮；ADR-0083 D8）：不作用于某个已有会话。
+        "get_davidson_conv_thr",
         # admmod 枚举：不作用于某个已有会话（save/load 要 session_id，list 不要）。
         "list_mods",
         "validate_forces_fd",

@@ -170,6 +170,14 @@ AFFORDANCES: dict[str, str] = {
     "calc_occupation": "由 ε_nk 与 k 权算占据（Fermi-Dirac/展宽；决定电荷是否守恒）",
     "calc_energy": "装配总能/自由能分量表（收敛判据与报告都消费它）",
     "calc_drho": "本次与上次密度的差范数（收敛判据之一）",
+    "calc_density_residual_energy": (
+        "Δρ 的库仑能量型自洽误差 dr2（Hartree，未÷电子数；G=0 排除、不覆写驻留场）"
+        "——喂 get_davidson_conv_thr 的自适应阈值调度"
+    ),
+    "get_davidson_conv_thr": (
+        "自适应 Davidson 收敛阈（QE ethr 律，纯函数）：每代喂 dr2 得下一轮 eigensolve/solve_warm 的 "
+        "energy_tolerance（只收紧、floor 截断；复位用 anchor 显式表达；ethr_prev 由调用方跨轮持有）"
+    ),
     "check_rho_e_conv": "双判据收敛（drho < tol_drho 且 |ΔF| < tol_energy）",
     "mix_rho": "Pulay/线性混合出下一代密度（历史元素是引用，每代须用新数组）",
     # ---- 收敛后 ----

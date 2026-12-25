@@ -1,9 +1,9 @@
-"""MCP server 装配：把 73 个 tool 注册到一个 :class:`fastmcp.FastMCP`（ADR-0042 D1/D2）。
+"""MCP server 装配：把 75 个 tool 注册到一个 :class:`fastmcp.FastMCP`（ADR-0042 D1/D2）。
 
 产品形态（F-ORCH / ADR-0021）：**agent 一轮一轮亲自编排**，server 只暴露原语。故本文件**没有**
 SCF 流程：它只做三件事——建 server、按族注册 tool（描述取目标原语 docstring，单一来源）、跑 stdio。
 
-工具面渐进式披露（ADR-0057）：73 个 tool 分 8 组，注册时打 ``tags={组名}``；建 server 后全局
+工具面渐进式披露（ADR-0057）：75 个 tool 分 8 组，注册时打 ``tags={组名}``；建 server 后全局
 ``disable`` 非 ``core`` 组，故默认只暴露 14 个 core tool + 导航 tool ``select_tool_group``。
 agent 调 ``select_tool_group(groups=[...])`` 走 fastmcp per-session ``ctx.enable_components`` 解锁
 更多组（自动发 ``ToolListChangedNotification``）。
@@ -17,6 +17,7 @@ tool 分八族 + 两个折叠面（见 ``docs/design/mcp-metadata-schema.md`` §
   ``estimate_nbands`` / ``calc_vnn`` / ``calc_symmetry_ops`` / ``calc_ir_kpoints``
 - 热点核：``eigensolve`` … ``calc_stress``
 - 非热点数值：``calc_occupation`` … ``set_positions_charges`` / ``symmetrize_rho_g`` / ``symmetrize_forces``
+  / ``calc_density_residual_energy`` / ``get_davidson_conv_thr``（自适应本征阈值调度，ADR-0083 D8/D9）
 - 数据平面：``inspect_field`` / ``push_field``
 - 性能理智：``performance_report``（只读计量报告；ADR-0046 D5，wave-9/20d）
 - skill / 验证：``run_to_convergence`` / ``validate_forces_fd`` / ``validate_stress_fd``
@@ -99,6 +100,7 @@ from . import (
     _tools_numeric,
     _tools_performance,
     _tools_prep, _tools_profiling,
+    _tools_schedule,
     _tools_sequence,
     _tools_session,
     _tools_skill,
@@ -171,6 +173,9 @@ SERVER_INSTRUCTIONS = (
     "potential_grid）→ 逐 k 本征求解（solve_warm/eigensolve）→ 占据（calc_occupation）→ "
     "新密度（accumulate_rho）→ 判据 drho 与 |ΔF| 双过（calc_drho + check_rho_e_conv）→ "
     "mix_rho 回到势；收敛后 forces / calc_stress。\n"
+    "自适应本征阈值：dr2 = calc_density_residual_energy(rho_out, rho_in) → ethr = "
+    "get_davidson_conv_thr(ethr_prev, dr2, n_electrons) → eigensolve/solve_warm(energy_tolerance=ethr)；"
+    "ethr_prev 由你自己跨轮携带（复位用 anchor）。\n"
     "密度振荡：调 mix_rho 的 alpha 或 restart=True；占据异常：查 nbands / sigma / kweights。\n"
     "\n"
     "会话外备料（无 session_id）：read_upf/make_mp_kmesh/generate_gbas_k/estimate_nbands/"
@@ -512,12 +517,12 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
 }
 
 #: 通用网格/盒原语、性能时间维观测与对称性备料的登记行由工具模块自持（server.py 代码行数硬门）。
-_SPEC.update({**_tools_session.SPEC, **_tools_grid.SPEC, **_tools_box.SPEC, **_tools_profiling.SPEC, **_tools_symmetry.SPEC})
+_SPEC.update({**_tools_session.SPEC, **_tools_grid.SPEC, **_tools_box.SPEC, **_tools_profiling.SPEC, **_tools_symmetry.SPEC, **_tools_schedule.SPEC})
 
 #: tool 面清单（顺序即注册顺序；测试与文档都用它当"清单一致"的判据）。
 TOOL_NAMES: tuple[str, ...] = tuple(_SPEC)
 
-#: tool 数（73 = 70 个分 8 组的原语 tool + submit_feedback + select_stage + list_tools_paged，
+#: tool 数（75 = 72 个分 8 组的原语 tool + submit_feedback + select_stage + list_tools_paged，
 #: 后三枚无组、始终可见）。导航 tool ``select_tool_group`` 不在 _SPEC。
 TOOL_COUNT = len(TOOL_NAMES)
 
@@ -534,7 +539,7 @@ _HIDDEN_GROUPS: frozenset[str] = frozenset(set(_visibility.GROUPS) - {"core"})
 
 
 def register(mcp: Any) -> None:
-    """把 73 个 tool + 始终可见的导航 tool 挂到 ``mcp``（:class:`fastmcp.FastMCP`）。"""
+    """把 75 个 tool + 始终可见的导航 tool 挂到 ``mcp``（:class:`fastmcp.FastMCP`）。"""
     from fastmcp import Context
     from fastmcp.tools import Tool
 

@@ -45,6 +45,7 @@ from ._prep import (
 )
 from ._reduce import (
     accumulate_rho,
+    calc_density_residual_energy,
     calc_drho,
     calc_energy,
     calc_occupation,
@@ -88,6 +89,7 @@ __all__ = [
     "box_cache_descriptor",
     "box_fft_descriptor",
     "box_spectral_descriptor",
+    "calc_density_residual_energy",
     "calc_drho",
     "calc_energy",
     "calc_occupation",

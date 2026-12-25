@@ -15,7 +15,8 @@ import numpy as np
 
 from adm.scf import mixing as mixing_kernel
 from adm.scf.occupation import calc_occ_fermi_entropy
-from adm.scf.potential import calc_exc_vxc_lda_pz
+from adm.scf.planewave import fft_grid_to_g
+from adm.scf.potential import calc_exc_vxc_lda_pz, calc_vhartree
 from adm.scf.driver._convergence import _calc_drho, _check_convergence, _mix_density
 from adm.scf.driver._eigensolve import EigensolverStrategy
 from adm.scf.driver._energy import (
@@ -28,6 +29,7 @@ from adm.scf.driver._occupation import _calc_occupation
 
 from ._kb_blocks import kb_c_block_layout
 from ._layout import density_g_rows, density_rows, gather_rows, mesh_point_count, scatter_rows
+from ._staging import _g_cart_grid
 from ._stress import _note_spin_mode
 
 if TYPE_CHECKING:
@@ -392,6 +394,76 @@ def calc_drho(
     difference = np.asarray(rho_new, dtype=np.float64) - np.asarray(rho_old, dtype=np.float64)
     cell_volume_per_point = float(session.volume) / float(mesh_point_count(session))
     return _calc_drho(difference, cell_volume_per_point, float(number_of_electrons))
+
+
+def _total_grid_density(values, npt: int, name: str) -> NDArray[np.float64]:
+    """dr2 的密度入参 → 总密度（C-order 全网格）：``(npt,)`` 原样、``(npt, nspin)`` 通道求和。"""
+    density = np.asarray(values, dtype=np.float64)
+    if density.ndim == 2 and density.shape[1] in (1, 2) and density.shape[0] == int(npt):
+        return density[:, 0] if density.shape[1] == 1 else density.sum(axis=-1)
+    if density.ndim == 1 and density.shape[0] == int(npt):
+        return density
+    raise ValueError(
+        f"{name} 必须是 (npt,) 或 (npt, nspin∈{{1,2}}) 的 C-order 全网格（npt={int(npt)}），"
+        f"收到形状 {density.shape}"
+    )
+
+
+def calc_density_residual_energy(
+    session: Session,
+    rho_out: NDArray[np.float64],
+    rho_in: NDArray[np.float64],
+) -> float:
+    """密度残差能量 ``dr2 = E_H[Δρ] = ½·Ω·Re⟨Δρ(G), vh_Δρ(G)⟩``（Hartree，**未** ÷ 电子数）。
+
+    物理：QE 式**能量型**自洽误差估计（与 ``conv_thr`` 同基准）——把 ``Δρ = ρ_out − ρ_in`` 的
+    库仑（Hartree）能当密度残差量：``½·Ω·Σ_{G≠0}(4π/|G|²)|Δρ(G)|²``，单位 Hartree。``G = 0``
+    分量天然排除（:func:`adm.scf.potential.calc_vhartree` 的 ``G=0 → 0`` 中和，对应 QE 的
+    ``G ≠ 0`` 求和），故给 Δρ 加任意常数平移**不**改变 dr2。每电子误差估计由
+    :func:`adm.scf.schedule.get_davidson_conv_thr` 律内的 ``÷ max(1, n_electrons)`` 做（本原语
+    不除，保持「能量型未归一」口径）。
+
+    路径（一次正 FFT，禁第二套 Hartree/FFT）：``Δρ``（C-order 实空间全网格）→ 正 FFT
+    （host 轨 :func:`adm.scf.planewave.fft_grid_to_g`；GPU 轨 device 镜像
+    :func:`adm.scf.planewave_gpu.fft_grid_to_g`）→ :func:`adm.scf.potential.calc_vhartree`
+    （``G=0 → 0``）→ ``driver._energy._calc_energy_terms`` 的 E_H 二次型（同式
+    ``½·Ω·Re⟨ρ(G), vh(G)⟩``）→ 标量。**不**走 ``session.grid_to_g`` 的驻留槽：MPI 轨
+    server 侧会写驻留 ``rho_g()``（后续 ``calc_energy`` / ``calc_stress`` 会读到 ``Δρ(G)``），
+    threads 轨还会推密度代际；故 host 轨用同一 FFT 契约的 numpy 核、GPU 轨在设备上算（只回标量）。
+    **不读也不写任何驻留场**（``rho_g()`` / ``rho_complex()`` 原样保留）。
+
+    Args
+        session: 已 ``setup`` 的会话（只读网格几何：``npt``/``grid_shape``/``volume``/G 网格）。
+        rho_out: ``(npt,)`` 或 ``(npt, nspin∈{1,2})`` C-order 实空间价密度（Bohr⁻³，caller-owned；
+            典型是 ``accumulate_rho`` 的 ``rho_out``）。
+        rho_in: 同形上一代输入密度（典型是 ``init_rho_from_atomic`` / ``mix_rho`` 的 ``rho_in``）。
+
+    Returns
+        ``dr2``（Python float，Hartree，≥ 0）。零密度（``rho_out == rho_in``）恒 0；
+        ``dr2(−Δρ) == dr2(Δρ)``（二次型）。
+
+    自旋（``nspin = 2``）：只计**总密度**分量 ``E_H[Δρ_up + Δρ_down]``；QE 的磁化分量
+    ``λ = 1`` 局域权项（无 ``1/G²``）**未**实现（登记为后续延伸）——返回值是总密度项。
+
+    Raises
+        ValueError: 密度形状不是 ``(npt,)`` / ``(npt, nspin∈{1,2})``。
+    """
+    npt = mesh_point_count(session)
+    difference = _total_grid_density(rho_out, npt, "rho_out") - _total_grid_density(
+        rho_in, npt, "rho_in"
+    )
+    track = str(getattr(getattr(session, "_impl", session), "backend", ""))
+    if track == "gpu":
+        from ._gpu.residual_act import calc_density_residual_energy_device  # noqa: PLC0415
+
+        return calc_density_residual_energy_device(session, difference)
+    grid_shape = (int(session.ngrid_x), int(session.ngrid_y), int(session.ngrid_z))
+    rho_g = np.asarray(fft_grid_to_g(difference, grid_shape), dtype=np.complex128)
+    g_cart = _g_cart_grid(session)
+    g2 = np.einsum("ij,ij->i", g_cart, g_cart)
+    vh_g = calc_vhartree(rho_g, g2)
+    # E_H 二次型与 driver._energy._calc_energy_terms 的 hartree_energy 同式（只读引用，不改冻结 oracle）。
+    return 0.5 * float(session.volume) * float(np.real(np.vdot(rho_g, vh_g)))
 
 
 def check_rho_e_conv(

@@ -140,6 +140,8 @@ _NEXT: dict[str, tuple[str, ...]] = {
     "forces": ("symmetrize_forces", "calc_stress", "validate_forces_fd", "session_status"),
     "calc_stress": ("validate_stress_fd", "session_status"),
     "pwproj": ("inspect_field", "session_status"),
+    "calc_density_residual_energy": ("get_davidson_conv_thr", "check_rho_e_conv"),
+    "get_davidson_conv_thr": ("eigensolve", "solve_warm"),
 }
 
 
