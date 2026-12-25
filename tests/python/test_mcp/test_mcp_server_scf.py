@@ -45,6 +45,9 @@ import pytest  # noqa: E402
 pytest.importorskip("fastmcp", reason="MCP 端到端测试需要 fastmcp（pip extra: mcp）")
 
 from adm.mcp.server import build_server  # noqa: E402
+from adm.scf import get_davidson_conv_thr  # noqa: E402
+from adm.scf.davidson import DEFAULT_ENERGY_TOLERANCE  # noqa: E402
+from adm.scf.schedule import SCF_SCHEDULE_FLOOR  # noqa: E402
 from adm.session import reference_scf  # noqa: E402
 from fastmcp import Client  # noqa: E402
 from mcp_server_cases import (  # noqa: E402
@@ -127,6 +130,26 @@ def test_agent_primitive_scf_matches_reference_composition(agent_scf: dict, orac
     assert len(agent_scf["energy_history"]) == len(reference_energy)
     assert np.allclose(agent_scf["energy_history"], reference_energy, atol=SAME_COMPOSITION_TOL)
     assert np.allclose(agent_scf["drho_history"], reference_drho, atol=SAME_COMPOSITION_TOL)
+
+
+def test_agent_primitive_scf_schedule_matches_qe_law(agent_scf: dict) -> None:
+    """agent 编排流的 ``eigensolve/solve_warm(ethr)`` 阈值轨迹逐代等于 QE ethr 律（ADR-0083 D11）。
+
+    调度原语经产品 tool 调（``calc_density_residual_energy`` → ``get_davidson_conv_thr``），
+    ``ethr_prev`` 是编排局部值；首轮锚值 = kernel 缺省 ``|Δε|`` 门，单调收紧到 floor。
+    """
+    ethrs = np.asarray(agent_scf["ethr_history"], dtype=np.float64)
+    dr2s = np.asarray(agent_scf["dr2_history"], dtype=np.float64)
+    assert ethrs.size == agent_scf["n_iterations"] == dr2s.size
+    assert ethrs[0] == DEFAULT_ENERGY_TOLERANCE
+    differences = np.diff(ethrs)
+    assert np.all(differences <= 0.0) and np.any(differences < 0.0)
+    assert ethrs[-1] == SCF_SCHEDULE_FLOOR
+    for previous, following, dr2 in zip(ethrs[:-1], ethrs[1:], dr2s[:-1]):
+        expected = get_davidson_conv_thr(
+            float(previous), float(dr2), 8.0, floor=SCF_SCHEDULE_FLOOR
+        )
+        assert following == pytest.approx(expected, rel=1e-15, abs=0.0)
 
 
 # --------------------------------------------------------------------------------------

@@ -4,7 +4,8 @@
 矩阵。能量/收敛/混合公式的唯一实现在 ``adm.scf.driver`` 的私函数里（无 public 等价），故本模块
 **只读 import** 它们 + 零拷适配器：从驻留视图取 numpy 直接喂，不改 privates 一字，公式逐位同源
 （F-SEAM：``driver``/``run`` 是冻结 oracle，**数值语义**一字不改（改名波次 R1 只改名字，
-ADR-0024 增补），禁改不禁只读 import）。
+ADR-0024 增补），禁改不禁只读 import）〔部分豁免 by ADR-0083 D11，2026-12-25：本征收敛行为
+故意变更（残差判据＋adaptive ethr），vs-HEAD 逐位不变量废〕。
 """
 
 from __future__ import annotations
@@ -15,8 +16,7 @@ import numpy as np
 
 from adm.scf import mixing as mixing_kernel
 from adm.scf.occupation import calc_occ_fermi_entropy
-from adm.scf.planewave import fft_grid_to_g
-from adm.scf.potential import calc_exc_vxc_lda_pz, calc_vhartree
+from adm.scf.potential import calc_exc_vxc_lda_pz
 from adm.scf.driver._convergence import _calc_drho, _check_convergence, _mix_density
 from adm.scf.driver._eigensolve import EigensolverStrategy
 from adm.scf.driver._energy import (
@@ -26,6 +26,9 @@ from adm.scf.driver._energy import (
     _calc_nonlocal_energy,
 )
 from adm.scf.driver._occupation import _calc_occupation
+from adm.scf.residual_energy import (
+    calc_density_residual_energy as _shared_density_residual_energy,
+)
 
 from ._kb_blocks import kb_c_block_layout
 from ._layout import density_g_rows, density_rows, gather_rows, mesh_point_count, scatter_rows
@@ -426,8 +429,10 @@ def calc_density_residual_energy(
     路径（一次正 FFT，禁第二套 Hartree/FFT）：``Δρ``（C-order 实空间全网格）→ 正 FFT
     （host 轨 :func:`adm.scf.planewave.fft_grid_to_g`；GPU 轨 device 镜像
     :func:`adm.scf.planewave_gpu.fft_grid_to_g`）→ :func:`adm.scf.potential.calc_vhartree`
-    （``G=0 → 0``）→ ``driver._energy._calc_energy_terms`` 的 E_H 二次型（同式
-    ``½·Ω·Re⟨ρ(G), vh(G)⟩``）→ 标量。**不**走 ``session.grid_to_g`` 的驻留槽：MPI 轨
+    （``G=0 → 0``）→ E_H 二次型 :func:`adm.scf.residual_energy.calc_hartree_energy` → 标量。
+    host 轨公式核是共享纯函数 :func:`adm.scf.residual_energy.calc_density_residual_energy`
+    （参考驱动 ``run`` 的 schedule 同消费它，机制 G：禁第二套 dr2）；GPU 轨在设备上算（只回标量）。
+    **不**走 ``session.grid_to_g`` 的驻留槽：MPI 轨
     server 侧会写驻留 ``rho_g()``（后续 ``calc_energy`` / ``calc_stress`` 会读到 ``Δρ(G)``），
     threads 轨还会推密度代际；故 host 轨用同一 FFT 契约的 numpy 核、GPU 轨在设备上算（只回标量）。
     **不读也不写任何驻留场**（``rho_g()`` / ``rho_complex()`` 原样保留）。
@@ -458,12 +463,9 @@ def calc_density_residual_energy(
 
         return calc_density_residual_energy_device(session, difference)
     grid_shape = (int(session.ngrid_x), int(session.ngrid_y), int(session.ngrid_z))
-    rho_g = np.asarray(fft_grid_to_g(difference, grid_shape), dtype=np.complex128)
     g_cart = _g_cart_grid(session)
     g2 = np.einsum("ij,ij->i", g_cart, g_cart)
-    vh_g = calc_vhartree(rho_g, g2)
-    # E_H 二次型与 driver._energy._calc_energy_terms 的 hartree_energy 同式（只读引用，不改冻结 oracle）。
-    return 0.5 * float(session.volume) * float(np.real(np.vdot(rho_g, vh_g)))
+    return _shared_density_residual_energy(difference, grid_shape, g2, float(session.volume))
 
 
 def check_rho_e_conv(

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..residual_energy import calc_hartree_energy
 from ._eigensolve import EigensolverStrategy
 from ._occupation import _channel_indices, _channel_view, _occupied_bands
 
@@ -123,7 +124,7 @@ def _calc_energy_terms(
         rho_total_grid if np.ndim(rho_total_grid) == 1 else rho_total_grid.sum(axis=-1)
     )
     vloc_energy = float(volume * np.real(np.vdot(rho_g, vloc_g)))
-    hartree_energy = float(0.5 * volume * np.real(np.vdot(rho_g, vh_g)))
+    hartree_energy = calc_hartree_energy(rho_g, vh_g, volume)
     xc_energy = float(cell_volume_per_point * np.sum(total_density * exc_grid))
     rho_vxc_integral = float(cell_volume_per_point * np.sum(rho_grid * vxc_grid))
     total_energy = (

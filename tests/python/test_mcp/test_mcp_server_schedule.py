@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import sys
 from pathlib import Path
 
@@ -40,7 +41,14 @@ from adm.mcp._registry import default_registry  # noqa: E402
 from adm.mcp._tools_kernel import _NEXT  # noqa: E402
 from adm.mcp._values import resolve_array  # noqa: E402
 from adm.mcp._visibility import GROUPS, STAGES  # noqa: E402
-from adm.mcp.server import TOOL_COUNT, TOOL_NAMES, _SPEC, build_server, tool_description  # noqa: E402
+from adm.mcp.server import (  # noqa: E402
+    SERVER_INSTRUCTIONS,
+    TOOL_COUNT,
+    TOOL_NAMES,
+    _SPEC,
+    build_server,
+    tool_description,
+)
 from adm.scf import enumerate_planewaves, fft_grid_to_g  # noqa: E402
 from adm.scf.davidson import (  # noqa: E402
     DEFAULT_ENERGY_TOLERANCE,
@@ -48,6 +56,7 @@ from adm.scf.davidson import (  # noqa: E402
     DEFAULT_RESIDUAL_TOLERANCE,
 )
 from fastmcp import Client  # noqa: E402
+from adm.session import reference_scf  # noqa: E402
 from mcp_server_cases import Bridge, close_all_sessions, prepared_input  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("enable_all_groups")
@@ -90,7 +99,16 @@ def test_new_tool_descriptions_carry_units_and_affordances() -> None:
     assert "Hartree" in dr2_text and "dr2" in dr2_text and "可供性" in dr2_text
 
 
-# ------------------------------------------------------------------ 2. 纯标量 tool
+def test_oracle_affordance_documents_schedule() -> None:
+    """oracle 作编排提示词（F-ORCH affordance）：server instructions 与 reference_scf 文档含调度。"""
+    oracle_doc = inspect.getdoc(reference_scf) or ""
+    for text in (SERVER_INSTRUCTIONS, oracle_doc):
+        assert "get_davidson_conv_thr" in text
+        assert "calc_density_residual_energy" in text
+    # ``run_to_convergence`` skill 的 description 取 reference_scf docstring ⇒ 同含调度。
+    described = tool_description("run_to_convergence")
+    assert "get_davidson_conv_thr" in described
+    assert "calc_density_residual_energy" in described
 
 
 def test_get_davidson_conv_thr_tool_main_law_floor_anchor() -> None:

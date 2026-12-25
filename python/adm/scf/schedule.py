@@ -27,6 +27,7 @@ import math
 __all__ = [
     "DEFAULT_SCHEDULE_COEFFICIENT",
     "DEFAULT_SCHEDULE_FLOOR",
+    "SCF_SCHEDULE_FLOOR",
     "get_davidson_conv_thr",
 ]
 
@@ -34,6 +35,15 @@ __all__ = [
 DEFAULT_SCHEDULE_COEFFICIENT = 0.1
 #: 阈值下限（Hartree）：QE ``1e-13`` Ry → ``5e-14`` Ha（太紧会让迭代对角化失稳）。
 DEFAULT_SCHEDULE_FLOOR = 5e-14
+#: SCF oracle 环（``run`` / ``reference_scf``）调度下限（Hartree）：比 QE 原式下限高一档。
+#: 冻结的非正交 Davidson 变体（ADR-0023 决策 4）秩亏护栏在预条件残差范数 ``1e-12``
+#: （:data:`adm.scf.davidson.RANK_DEFICIENT_NORM`）处对"真正扩增"raise；``|Δε|`` 门压到
+#: ``<= 3e-13`` 时"残差门已过、仅 |Δε| 未过"的带继续扩增并撞护栏（ζ=0 小展宽 / 多物种应力
+#: FD 腿实测 5e-14 / 1e-13 / 3e-13 皆 ``ValueError``）。下限也不能过松：``1e-11`` 使 GPU 轨
+#: nspin2 多物种 ``tol_drho=1e-9`` 密度噪声地板超门（实测 100 代不收敛）。取 ``5e-12`` 同时
+#: 避开两者（DB-C3 实测：GPU 套件 389 / 应力 FD 慢门 / matrixfree 稠密对照全绿；仍自缺省
+#: 锚值 1e-10 单调收紧，远严于 SCF 收敛门 1e-8）。
+SCF_SCHEDULE_FLOOR = 5e-12
 
 
 def _finite(name: str, value: float) -> float:

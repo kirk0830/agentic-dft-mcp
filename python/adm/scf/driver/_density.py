@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from ._convergence import _mix_density
 from ._occupation import _occupied_bands
 
 
@@ -131,3 +132,67 @@ def _calc_rho_from_bands(
         )
         rho_grid += kweights[ik] * calc_rho(coefficients, band_occupations, volume, grid_shape)
     return rho_grid
+
+
+def _split_iteration_density(rho_grid, nspin):
+    """迭代入口/产物密度拆合分派：``nspin=1`` 原样（磁矩位 ``None``）；``nspin=2`` 拆总密度与磁矩。
+
+    ``nspin=1`` 返回 ``(rho_grid, None)`` 逐位不变；``nspin=2`` 复用
+    :func:`_split_total_and_magnetization`（``ρ_total = ρ_up + ρ_down``、``m = ρ_up − ρ_down``）。
+    """
+    if int(nspin) == 1:
+        return rho_grid, None
+    return _split_total_and_magnetization(rho_grid)
+
+
+def _mix_iteration_density(
+    rho_new_total,
+    rho_total_grid_in,
+    difference,
+    moment_grid_new,
+    moment_grid_in,
+    difference_spin,
+    nspin,
+    history,
+    history_spin,
+    mix_method,
+    mix_alpha,
+    mix_alpha_spin,
+    history_size,
+    mix,
+):
+    """混合一步（自旋两路分派）：返回 ``(rho_grid, history, history_spin)``（返回值传递）。
+
+    ``nspin=1`` 只混总密度一路并原样返回 ``(npt,)``；``nspin=2`` 磁矩一路用独立
+    ``mix_alpha_spin``（缺省跟随 ``mix_alpha``）与独立历史，混合后按
+    :func:`_split_density_by_magnetization` 重组回通道末轴。每步产物与历史都是返回值，不翻
+    对象成员或模块全局（ADR-0027 禁则 1/3）。
+    """
+    rho_grid, history = _mix_density(
+        rho_new_total,
+        rho_total_grid_in,
+        difference,
+        history,
+        mix_method,
+        mix_alpha,
+        history_size,
+        mix,
+    )
+    if int(nspin) == 1:
+        return rho_grid, history, history_spin
+    alpha_spin = mix_alpha if mix_alpha_spin is None else mix_alpha_spin
+    moment_grid, history_spin = _mix_density(
+        moment_grid_new,
+        moment_grid_in,
+        difference_spin,
+        history_spin,
+        mix_method,
+        alpha_spin,
+        history_size,
+        mix,
+    )
+    return (
+        _split_density_by_magnetization(rho_grid, moment_grid, nspin),
+        history,
+        history_spin,
+    )

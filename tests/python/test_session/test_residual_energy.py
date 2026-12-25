@@ -13,7 +13,11 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from adm.scf import enumerate_planewaves, fft_grid_to_g
+from adm.scf import calc_vhartree, enumerate_planewaves, fft_grid_to_g
+from adm.scf.residual_energy import (
+    calc_density_residual_energy as calc_shared_residual_energy,
+)
+from adm.scf.residual_energy import calc_hartree_energy
 from adm.session import calc_density_residual_energy
 from adm.session._layout import mesh_point_count
 from si_fixtures import SI_CELL_BOHR, SI_CUTOFF_HARTREE, make_session
@@ -139,3 +143,24 @@ def test_rejects_bad_density_shape(grid, shape_kind: str) -> None:
     }[shape_kind]
     with pytest.raises(ValueError):
         calc_density_residual_energy(grid, bad, np.zeros(npt))
+
+
+def test_shared_kernel_matches_session_primitive_and_hartree_quadratic(grid) -> None:
+    """scf 层共享 dr2 纯核（session/run 同消费）与 session 原语／E_H 二次型逐式一致。"""
+    pws = enumerate_planewaves(SI_CELL_BOHR, SI_CUTOFF_HARTREE)
+    grid_shape = tuple(pws["grid_shape"])
+    npt = mesh_point_count(grid)
+    rng = np.random.default_rng(20261225)
+    rho_out = 0.6 + 0.04 * rng.normal(size=npt)
+    rho_in = 0.5 + 0.03 * rng.normal(size=npt)
+    difference = rho_out - rho_in
+    g2 = np.asarray(pws["g2"], dtype=np.float64)
+    volume = float(grid.volume)
+    shared = calc_shared_residual_energy(difference, grid_shape, g2, volume)
+    primitive = calc_density_residual_energy(grid, rho_out, rho_in)
+    assert shared == pytest.approx(primitive, rel=ANALYTIC_RTOL, abs=0.0)
+    rho_g = np.asarray(fft_grid_to_g(difference, grid_shape), dtype=np.complex128)
+    vh_g = calc_vhartree(rho_g, g2)
+    assert calc_hartree_energy(rho_g, vh_g, volume) == pytest.approx(
+        0.5 * volume * float(np.real(np.vdot(rho_g, vh_g))), rel=ANALYTIC_RTOL, abs=0.0
+    )

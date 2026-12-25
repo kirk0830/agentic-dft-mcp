@@ -79,8 +79,12 @@ def _solve_channels(
     staged: dict,
     rho_grid: NDArray[np.float64],
     wfc_start,
+    energy_tolerance: float | None = None,
 ) -> tuple[list, list, NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], dict]:
     """自旋通道循环：逐通道写 ``v_xc^σ`` → assemble → 逐 k 暖启动，返回势/谱/波函数容器。
+
+    ``energy_tolerance`` 是本代 Davidson 的 ``|Δε|`` 门（ADR-0083 D11：主循环按 QE ethr 律逐代
+    调度）；``None`` ⇒ 退回 ``staged["energy_tolerance"]`` 锚值（既有直接调用方兼容）。
 
     Returns
         ``(evals_all, wfc_all, rho_xc_total, exc_grid, vxc_spin, eigen)``；
@@ -92,6 +96,11 @@ def _solve_channels(
     nk = int(session.nk)
     real_rows = density_rows(session)
     seeds = staged["wfc_seed"] if wfc_start is None else wfc_start
+    solver_tolerance = (
+        float(staged["energy_tolerance"])
+        if energy_tolerance is None
+        else float(energy_tolerance)
+    )
     evals_all: list[list[NDArray[np.float64]]] = [[] for _ in range(nspin)]
     wfc_all: list[list[NDArray[np.complex128]]] = [[] for _ in range(nspin)]
     eigen_infos: list[list[dict]] = [[] for _ in range(nspin)]
@@ -117,7 +126,7 @@ def _solve_channels(
                 session,
                 ik,
                 nband=staged["nband"],
-                energy_tolerance=staged["energy_tolerance"],
+                energy_tolerance=solver_tolerance,
                 residual_tolerance=staged["residual_tolerance"],
                 max_iterations=staged["max_eigen_iterations"],
                 expansion_factor=staged["expansion_factor"],
@@ -138,14 +147,18 @@ def _run_generation_spin(
     staged: dict,
     rho_grid: NDArray[np.float64],
     wfc_start,
+    energy_tolerance: float | None = None,
 ) -> dict:
-    """``nspin=2`` 一代 SCF：两通道顺序求解、共享 Fermi 一次求根、双路残差（同 ``_driver``）。"""
+    """``nspin=2`` 一代 SCF：两通道顺序求解、共享 Fermi 一次求根、双路残差（同 ``_driver``）。
+
+    ``energy_tolerance`` 是本代 Davidson 的 ``|Δε|`` 门；``None`` ⇒ ``staged`` 锚值。
+    """
     nspin = staged["nspin"]
     npt = mesh_point_count(session)
     rho_spin = np.asarray(rho_grid, dtype=np.float64)
     rho_total_in, moment_in = _split_total_and_magnetization(rho_spin)
     evals_all, wfc_all, rho_xc_total, exc_grid, vxc_spin, eigen = _solve_channels(
-        session, staged, rho_spin, wfc_start
+        session, staged, rho_spin, wfc_start, energy_tolerance
     )
     occupations, number_of_bands, fermi_energy, entropy = calc_occupation(
         session,

@@ -155,6 +155,176 @@ def _check_convergence(drho, free_energy, previous_free_energy, tol_drho, tol_en
     return drho < tol_drho and abs(free_energy - previous_free_energy) < tol_energy
 
 
+def _calc_step_residuals(difference, difference_spin, cell_volume_per_point, number_of_electrons):
+    """一步收敛残差 ``(drho, drho_rho, drho_moment)``：总/磁矩取较大者（ADR-0032 决策3）。
+
+    ``drho_rho`` / ``drho_moment`` 逐通道给诊断与振荡/停滞判据用；``drho`` 是收敛判据量
+    （磁矩通道存在时取两者较大者，否则退回总密度残差）。纯计算，不持任何跨迭代状态。
+    """
+    drho_rho, drho_moment = _calc_drho_channels(
+        difference, difference_spin, cell_volume_per_point, number_of_electrons
+    )
+    drho = drho_rho if drho_moment is None else max(drho_rho, drho_moment)
+    return drho, drho_rho, drho_moment
+
+
+def _record_residual_history(
+    drho,
+    drho_rho,
+    drho_moment,
+    total_energy,
+    drho_history,
+    energy_history,
+    diagnostics,
+    drho_rho_initial,
+    drho_m_initial,
+):
+    """残差/能量/诊断记账（**返回值传递**，不改调用方容器；ADR-0027 禁则 1/3）。
+
+    返回更新后的 ``(drho_history, energy_history, diagnostics, drho_rho_initial,
+    drho_m_initial)``：逐代追加 ``drho`` / 能量 / 逐通道残差历史；首代残差记作早停 ratio 基准。
+    """
+    drho_history = [*drho_history, drho]
+    energy_history = [*energy_history, total_energy]
+    updated = {
+        **diagnostics,
+        "drho_rho_history": [*diagnostics["drho_rho_history"], drho_rho],
+    }
+    if drho_moment is not None:
+        updated["drho_m_history"] = [*diagnostics["drho_m_history"], drho_moment]
+    if drho_rho_initial is None:
+        drho_rho_initial = drho_rho
+        drho_m_initial = drho_moment
+    return drho_history, energy_history, updated, drho_rho_initial, drho_m_initial
+
+
+def _watch_step(
+    iteration,
+    drho_rho,
+    drho_moment,
+    drho_rho_initial,
+    drho_m_initial,
+    *,
+    tol_drho,
+    divergence_factor,
+    osc_detect,
+    osc_slope_thr,
+    osc_window,
+    stall_detect,
+    stall_slope_thr,
+    stall_steps,
+    floor,
+    rho_slope_window,
+    rho_stall_count,
+    moment_slope_window,
+    moment_stall_count,
+):
+    """一步的振荡/停滞/发散早停编排（ADR-0054 D1/D2 + ADR-0082 D13）：纯计算、返回值传递。
+
+    返回 ``(rho_window, rho_count, moment_window, moment_count, rho_restart_slope,
+    moment_restart_slope, early_stop)``：
+
+    - ``rho_restart_slope`` / ``moment_restart_slope`` 非 ``None`` ⇒ 该通道判振荡（窗口/计数已在
+      本函数内复位，调用方清空该通道 DIIS 历史并记 restart 诊断）；
+    - ``early_stop`` 非 ``None`` ⇒ 发散/停滞早停诊断 dict（调用方置诊断并终止循环）；早停后**不**
+      再评估后续通道（rho 停滞直接返回，不评估 m，与原内联编排一致）；
+    - ``osc_detect`` 与 ``stall_detect`` 都为假时原样返回（含发散早停也不触发，与既有门控一致）。
+    """
+    windows_unchanged = (
+        rho_slope_window,
+        rho_stall_count,
+        moment_slope_window,
+        moment_stall_count,
+    )
+    if not (osc_detect or stall_detect):
+        return (*windows_unchanged, None, None, None)
+    early_stop = _early_stop_on_divergence(
+        iteration,
+        drho_rho,
+        drho_moment,
+        drho_rho_initial,
+        drho_m_initial,
+        divergence_factor,
+        tol_drho,
+    )
+    if early_stop is not None:
+        return (*windows_unchanged, None, None, early_stop)
+    rho_restart = None
+    moment_restart = None
+    rho_slope_window, rho_stall_count, osc_slope, stall_slope = _evaluate_channel(
+        drho_rho,
+        rho_slope_window,
+        rho_stall_count,
+        tol_drho=tol_drho,
+        osc_slope_thr=osc_slope_thr,
+        osc_window=osc_window,
+        stall_slope_thr=stall_slope_thr,
+        stall_steps=stall_steps,
+        floor=floor,
+    )
+    if osc_slope is not None and osc_detect:
+        rho_restart = osc_slope
+        rho_slope_window = []
+        rho_stall_count = 0
+    if stall_slope is not None and stall_detect:
+        early_stop = {
+            "reason": "stall",
+            "channel": "rho",
+            "iteration": iteration,
+            "slope": stall_slope,
+        }
+        return (
+            rho_slope_window,
+            rho_stall_count,
+            moment_slope_window,
+            moment_stall_count,
+            rho_restart,
+            None,
+            early_stop,
+        )
+    if drho_moment is not None:
+        moment_slope_window, moment_stall_count, osc_slope, stall_slope = _evaluate_channel(
+            drho_moment,
+            moment_slope_window,
+            moment_stall_count,
+            tol_drho=tol_drho,
+            osc_slope_thr=osc_slope_thr,
+            osc_window=osc_window,
+            stall_slope_thr=stall_slope_thr,
+            stall_steps=stall_steps,
+            floor=floor,
+        )
+        if osc_slope is not None and osc_detect:
+            moment_restart = osc_slope
+            moment_slope_window = []
+            moment_stall_count = 0
+        if stall_slope is not None and stall_detect:
+            early_stop = {
+                "reason": "stall",
+                "channel": "m",
+                "iteration": iteration,
+                "slope": stall_slope,
+            }
+            return (
+                rho_slope_window,
+                rho_stall_count,
+                moment_slope_window,
+                moment_stall_count,
+                rho_restart,
+                moment_restart,
+                early_stop,
+            )
+    return (
+        rho_slope_window,
+        rho_stall_count,
+        moment_slope_window,
+        moment_stall_count,
+        rho_restart,
+        moment_restart,
+        None,
+    )
+
+
 def _mix_density(rho_out, rho_in, difference, history, mix_method, mix_alpha, history_size, mix):
     """混合一步：返回下一步的 ρ_in 与**更新后的历史**（历史以返回值传递，不就地改跨迭代状态）。"""
     mixed = mix(rho_out, rho_in, history, method=mix_method, alpha=mix_alpha)

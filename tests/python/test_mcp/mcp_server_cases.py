@@ -34,7 +34,9 @@ for _extra in _EXTRA_PATHS:
     if str(_extra) not in sys.path:
         sys.path.insert(0, str(_extra))
 
+from adm.scf.davidson import DEFAULT_ENERGY_TOLERANCE  # noqa: E402
 from adm.scf.input import prepare_input  # noqa: E402
+from adm.scf.schedule import SCF_SCHEDULE_FLOOR  # noqa: E402
 from adm.session import reference_scf  # noqa: E402
 from fastmcp import Client  # noqa: E402
 from test_scf.conftest import si_input  # noqa: E402
@@ -144,8 +146,11 @@ async def open_agent_scf(
     """经 MCP 逐轮编排跑一次 Si Γ SCF，返回收敛量与中途元数据（**不** close：供数据平面用例）。
 
     每一步都是独立 ``tools/call``（禁 fusion，F-RHO/F-MIX）：备料 → setup → 六组 allocate →
-    三组 init + 波函数 → 每轮（三势 → ``potential_grid`` → ``solve_warm`` → 占据 → ρ 累加 → 能量 →
-    Δρ → 收敛判定 → 混合）→ ``push_field`` 写回驻留 ρ → ``forces``。大数组全程只传 ``buf://`` 句柄。
+    三组 init + 波函数 → 每轮（三势 → ``potential_grid`` → ``solve_warm``（``energy_tolerance=ethr``）
+    → 占据 → ρ 累加 → 能量 → Δρ → ``calc_density_residual_energy`` → ``get_davidson_conv_thr``
+    → 收敛判定 → 混合）→ ``push_field`` 写回驻留 ρ → ``forces``。大数组全程只传 ``buf://`` 句柄。
+    自适应本征阈值（ADR-0083 D8/D11）：``ethr_prev`` 是编排循环局部值（首轮锚值 =
+    ``DEFAULT_ENERGY_TOLERANCE``，与 ``reference_scf`` 同一调度）；每代 ``dr2`` → QE ``ethr`` 律。
 
     Args
         config: ``prepare_input`` 的归一化输入（Bohr / Hartree）。
@@ -267,6 +272,9 @@ async def open_agent_scf(
         previous_free_energy: float | None = None
         energy_history: list[float] = []
         drho_history: list[float] = []
+        ethr_history: list[float] = []
+        dr2_history: list[float] = []
+        ethr_prev = float(DEFAULT_ENERGY_TOLERANCE)
         converged = False
         terms: dict = {}
         evaluation: dict = {}
@@ -284,8 +292,13 @@ async def open_agent_scf(
                 rho_core_grid=rho_core,
             )
             await bridge.call("potential_grid", session_id=session_id)
+            ethr_history.append(ethr_prev)
             evaluation = await bridge.call(
-                "solve_warm", session_id=session_id, ik=0, nband=nband
+                "solve_warm",
+                session_id=session_id,
+                ik=0,
+                nband=nband,
+                energy_tolerance=ethr_prev,
             )
             occupations = await bridge.call(
                 "calc_occupation",
@@ -327,6 +340,21 @@ async def open_agent_scf(
             drho = float(residual["data"]["drho"])
             drho_history.append(drho)
             energy_history.append(float(terms["data"]["energy"]))
+            residual_energy = await bridge.call(
+                "calc_density_residual_energy",
+                session_id=session_id,
+                rho_out=rho_out,
+                rho_in=rho_in,
+            )
+            dr2_history.append(float(residual_energy["data"]["dr2"]))
+            threshold = await bridge.call(
+                "get_davidson_conv_thr",
+                ethr_prev=ethr_prev,
+                dr2_energy=float(residual_energy["data"]["dr2"]),
+                n_electrons=n_electrons,
+                floor=SCF_SCHEDULE_FLOOR,
+            )
+            ethr_prev = float(threshold["data"]["ethr_next"])
             verdict = await bridge.call(
                 "check_rho_e_conv",
                 drho=drho,
@@ -379,6 +407,8 @@ async def open_agent_scf(
             "forces_status": str(forces["diagnostics"].get("status", "")),
             "energy_history": energy_history,
             "drho_history": drho_history,
+            "ethr_history": ethr_history,
+            "dr2_history": dr2_history,
             # 后续 tool（如 calc_stress）需要的备料/会话槽句柄与标量（agent 手里本来就有的东西）。
             "upf_reference": upf_reference,
             "positions": positions.tolist(),

@@ -1,5 +1,8 @@
 """GPU 轨 dr2 能量型密度残差（ADR-0083 D9）：Δρ → 正 FFT → ``calc_vhartree`` device 镜像 → 标量。
 
+公式核是 scf 层共享纯函数 :func:`adm.scf.residual_energy.calc_density_residual_energy` 的
+device 镜像（机制 G：同一 ``½·Ω·Re⟨Δρ(G), vh_Δρ(G)⟩`` 二次型，host/device 逐式对应）。
+
 **device 驻留（ADR-0056）**：Δρ 上一次下推（caller 给的 host 入参，显式数据面）、正 FFT 走
 :func:`adm.scf.planewave_gpu.fft_grid_to_g`（cuFFT device 镜像，与 ``session.grid_to_g`` 同契约）、
 ``V_H(G) = 4πΔρ(G)/|G|²``（``G=0→0``）复用 :func:`_gpu.potential_act._vh_from_squared`、

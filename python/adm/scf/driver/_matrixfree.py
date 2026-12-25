@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from ..davidson import DEFAULT_RESIDUAL_TOLERANCE, davidson
+from ..davidson import DEFAULT_ENERGY_TOLERANCE, DEFAULT_RESIDUAL_TOLERANCE, davidson
 from ..davidson import RANK_DEFICIENT_NORM, teter_preconditioner
 from ..hamiltonian import hpsi
 from ..rayleigh_ritz import rayleigh_ritz
@@ -137,13 +137,23 @@ def _summarize_eigen(diagnostics):
 
 
 def _solve_k_point_matrixfree(
-    basis, kb_data, potential_g, grid_shape, volume, nband, psi_init, davidson_kernel
+    basis,
+    kb_data,
+    potential_g,
+    grid_shape,
+    volume,
+    nband,
+    psi_init,
+    davidson_kernel,
+    energy_tolerance=DEFAULT_ENERGY_TOLERANCE,
 ):
     """一个 k 的矩阵自由迭代求解 → ``(evals (nband,), psi (nband, ng), info)``（Hartree）。
 
     暖启动已是不变子空间（预条件后逐带最小残差 < ``WARM_START_GUARD_MARGIN ·
     RANK_DEFICIENT_NORM``）时，那次 RR 的结果就是答案；否则交给
     :func:`adm.scf.davidson.davidson`（``max_subspace=ng`` 是它自己的子空间护栏）。
+    ``energy_tolerance`` 透传为 Davidson 的 ``|Δε|`` 门（ADR-0083 D11：参考驱动每步由
+    :func:`adm.scf.schedule.get_davidson_conv_thr` 调度，缺省 = kernel 缺省）。
     ``info`` 是逐带收敛/残差诊断 dict（见 :func:`_eigen_info`）；**默认不因未收敛硬停**
     （ADR-0083 D7：本征未收敛 ≠ 终止 SCF，结果对象如实带标志与诊断）。
     """
@@ -156,13 +166,26 @@ def _solve_k_point_matrixfree(
         converged = np.asarray(ritz_residual_norms) < DEFAULT_RESIDUAL_TOLERANCE
         return evals, psi, _eigen_info(converged, ritz_residual_norms, 0)
     evals, psi, _, niter, converged, residual_norms = davidson_kernel(
-        apply_h, psi_init, nband, basis["kinetic"], max_subspace=basis["ng"]
+        apply_h,
+        psi_init,
+        nband,
+        basis["kinetic"],
+        energy_tolerance=energy_tolerance,
+        max_subspace=basis["ng"],
     )
     return evals, psi, _eigen_info(converged, residual_norms, niter)
 
 
 def _solve_matrixfree_all(
-    k_bases, kb_data, potential_g, grid_shape, volume, nband, evecs_previous, davidson_kernel
+    k_bases,
+    kb_data,
+    potential_g,
+    grid_shape,
+    volume,
+    nband,
+    evecs_previous,
+    davidson_kernel,
+    energy_tolerance=DEFAULT_ENERGY_TOLERANCE,
 ):
     """逐 k 矩阵自由求解，返回 ``(evals_all, evecs_all, diagnostics)``。
 
@@ -171,7 +194,7 @@ def _solve_matrixfree_all(
     ``potential_g`` 是**单份** ``(npt,)`` 势（自旋时调用方每通道各调一次本函数，见模块文档）。
     ``evecs_previous`` 是上一代的 ``evecs_all``（``(ng, nband)`` 列矢约定）；矩阵转置取回
     ``(nband, ng)`` 的行布局**不做共轭**（不是伴随），与 :mod:`adm.scf.rayleigh_ritz` 的
-    ``ψ ← vccᵀ·ψ`` 同一约定。
+    ``ψ ← vccᵀ·ψ`` 同一约定。``energy_tolerance`` 逐 k 透传（本代 SCF 的 Davidson ``|Δε|`` 门）。
     """
     evals_all = []
     evecs_all = []
@@ -183,7 +206,15 @@ def _solve_matrixfree_all(
             else evecs_previous[ik].T
         )
         evals, psi, info = _solve_k_point_matrixfree(
-            basis, kb_data[ik], potential_g, grid_shape, volume, nband, psi_init, davidson_kernel
+            basis,
+            kb_data[ik],
+            potential_g,
+            grid_shape,
+            volume,
+            nband,
+            psi_init,
+            davidson_kernel,
+            energy_tolerance,
         )
         evals_all.append(evals)
         evecs_all.append(psi.T)

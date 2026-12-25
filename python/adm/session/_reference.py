@@ -11,8 +11,13 @@
 
 **它不是产品入口、不是隐藏 monolith**（ADR-0039:126）：原语始终逐个可见（``eigensolve`` /
 ``hpsi`` / ``rayleigh_ritz`` / ``init_*`` / ``set_*`` / ``calc_*`` / ``mix_rho`` / ``solve_warm``…），agent 可
-完全绕过本模块逐轮自己编排（见 ``docs/design/agent-scf-orchestration.md``）。本模块只做"串步骤"：
+完全绕过本模块逐轮自己编排（见 ``.qoder/docs/design/agent-scf-orchestration.md``）。本模块只做"串步骤"：
 数值一律复用 ``adm.scf`` 既有实现与 T5a 填充/归约原语（ADR-0019 戒重复），禁 fusion、禁 ng×ng。
+本征阈值调度（ADR-0083 D8/D11）也在此串进循环：每代 ``dr2 = calc_density_residual_energy`` →
+``ethr = get_davidson_conv_thr(ethr_prev, dr2, n_electrons, floor=SCF_SCHEDULE_FLOOR)`` →
+``solve_warm(energy_tolerance=ethr)``，``ethr_prev`` 是循环局部值（锚值 = ``energy_tolerance``
+入参，只收紧不放宽；下限 :data:`adm.scf.schedule.SCF_SCHEDULE_FLOOR` = 5e-12 Ha，避开冻结
+Davidson 秩亏护栏）——本模块因此也是 agent 可读的编排提示词（F-ORCH affordance）。
 
 **自旋**（``nspin=2``，ADR-0032）：驻留面的 ``vxc_grid()`` / ``wfc(ik)`` 是**单通道槽**，故两通道
 顺序求解——每通道先写自己那道的 ``v_xc^σ``（``calc_vh_vloc_vxc`` 的 ``spin_index``）再 ``solve_warm``，
@@ -26,7 +31,7 @@
 ``session.forces``——零填充行不进 ``occupied`` 前缀，力核行为与 ``driver._assemble_force_bands``
 逐位同源。
 
-``run`` 是冻结的 oracle（F-SEAM(i)，**数值语义**一字不改——改名波次 R1 只改名字，ADR-0024 增补）；
+``run`` 是冻结的 oracle（F-SEAM(i)，**数值语义**一字不改——改名波次 R1 只改名字，ADR-0024 增补）〔部分豁免 by ADR-0083 D11，2026-12-25：本征收敛行为故意变更，vs-HEAD 逐位不变量废〕；
 这里只**只读 import** 它的纯函数/常量
 （结果装配、Ewald 拆分、带数策略、密度拆分、自旋残差、初猜播种、XC 注入解析），SCF 循环本体是
 驻留原语的组合。
@@ -53,6 +58,7 @@ from adm.scf.driver._setup import (
     DEFAULT_NBAND_SMEARING_FACTOR,
     _check_spin_seeding,
 )
+from adm.scf.schedule import SCF_SCHEDULE_FLOOR, get_davidson_conv_thr
 
 from ._evals_batch import read_evals_batch
 from ._layout import density_rows, gather_rows, mesh_point_count, scatter_rows
@@ -66,6 +72,7 @@ from ._prep import (
 )
 from ._reduce import (
     accumulate_rho,
+    calc_density_residual_energy,
     calc_energy,
     calc_drho,
     calc_occupation,
@@ -271,19 +278,25 @@ def _run_generation(
     staged: dict,
     rho_grid: NDArray[np.float64],
     wfc_start=None,
+    energy_tolerance: float | None = None,
 ) -> dict:
     """一代 SCF：势 → 逐 k 暖启动本征 → 占据 → 密度 → 能量 → 残差（顺序同 ``_driver``）。
 
     每步都是一次独立原语调用（禁 fusion）；``rho_grid`` 是本代**输入**密度（caller-owned），
     ``rho_new`` 是 caller-owned 新数组（混合历史只引用不改写，故每代新数组）。
+    ``energy_tolerance`` 是本代 Davidson 的 ``|Δε|`` 门（ADR-0083 D11：主循环按 QE ethr 律逐代
+    调度）；``None`` ⇒ 退回 ``staged["energy_tolerance"]`` 锚值（既有直接调用方兼容）。
     """
     if staged["nspin"] == 1:
-        return _run_generation_single(session, staged, rho_grid)
-    return _run_generation_spin(session, staged, rho_grid, wfc_start)
+        return _run_generation_single(session, staged, rho_grid, energy_tolerance)
+    return _run_generation_spin(session, staged, rho_grid, wfc_start, energy_tolerance)
 
 
 def _run_generation_single(
-    session: Session, staged: dict, rho_grid: NDArray[np.float64]
+    session: Session,
+    staged: dict,
+    rho_grid: NDArray[np.float64],
+    energy_tolerance: float | None = None,
 ) -> dict:
     """``nspin=1`` 一代 SCF（既有路径逐位不变：单通道驻留视图 + LDA/GGA 单势）。"""
     species = staged["species"]
@@ -300,13 +313,18 @@ def _run_generation_single(
         xc=staged["xc"],
     )
     session.potential_grid()
+    solver_tolerance = (
+        float(staged["energy_tolerance"])
+        if energy_tolerance is None
+        else float(energy_tolerance)
+    )
     eigen_infos = []
     for ik in range(int(session.nk)):
         _evals, status, _used_rr, converged, residual_norms, niter = solve_warm(
             session,
             ik,
             nband=staged["nband"],
-            energy_tolerance=staged["energy_tolerance"],
+            energy_tolerance=solver_tolerance,
             residual_tolerance=staged["residual_tolerance"],
             max_iterations=staged["max_eigen_iterations"],
             expansion_factor=staged["expansion_factor"],
@@ -442,7 +460,14 @@ def reference_scf(
             :func:`adm.scf.driver.run` 的同名参数一致（同一批 ``adm.scf`` 纯函数/常量）。
         energy_tolerance / residual_tolerance / max_eigen_iterations / expansion_factor: 传给
             Davidson 的逐带能量阈值 / 真残差范数阈值（ADR-0083 D1/D10）/ 迭代上限 / 子空间倍数
-            （缺省 = :func:`adm.scf.davidson.davidson` 的缺省）。
+            （缺省 = :func:`adm.scf.davidson.davidson` 的缺省）。``energy_tolerance`` 是
+            **首轮锚值**（``ethr_prev`` 初值）：每代另按 QE ``ethr`` 律
+            （:func:`adm.scf.schedule.get_davidson_conv_thr`，下限
+            :data:`adm.scf.schedule.SCF_SCHEDULE_FLOOR`）从
+            :func:`adm.session.calc_density_residual_energy` 的 ``dr2`` 单调收紧下一轮
+            ``energy_tolerance``；``residual_tolerance`` 保持静态可达档不联动（ADR-0083
+            D8/D11）。用 **对本模块逐轮原语编排** 复现同一 schedule 见
+            ``tests/python/test_session/test_reference/test_primitive_independence.py``。
 
     Returns
         与 ``run`` 同键的 dict（能量项/自由能/熵/Fermi 能/力/逐 k 本征值与占据/drho 轨迹/
@@ -481,10 +506,18 @@ def reference_scf(
     previous_free_energy = None
     generation = None
     wfc_start = None
+    # 自适应本征阈值（ADR-0083 D8/D11）：ethr_prev 同 previous_free_energy/history 是循环局部值；
+    # 首轮锚值 = ``energy_tolerance`` 入参，每代由 dr2 经 QE ethr 律只收紧。
+    ethr_prev = float(staged["energy_tolerance"])
     for _iteration in range(1, int(max_iter) + 1):
-        generation = _run_generation(session, staged, rho_grid, wfc_start)
+        generation = _run_generation(session, staged, rho_grid, wfc_start, ethr_prev)
         drho_history.append(generation["drho"])
         energy_history.append(generation["terms"]["energy"])
+        # dr2 = E_H[ρ_out − ρ_in]（总密度口径；自旋磁化分量 λ=1 项延后登记），喂 QE ethr 律。
+        dr2 = calc_density_residual_energy(session, generation["rho_new"], rho_grid)
+        ethr_prev = get_davidson_conv_thr(
+            ethr_prev, dr2, staged["number_of_electrons"], floor=SCF_SCHEDULE_FLOOR
+        )
         free_energy = generation["terms"]["free_energy"]
         converged = check_rho_e_conv(
             generation["drho"], free_energy, previous_free_energy, tol_drho, tol_energy

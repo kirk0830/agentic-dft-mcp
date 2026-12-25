@@ -26,6 +26,7 @@ from __future__ import annotations
 
 from enum import Enum
 
+from ..davidson import DEFAULT_ENERGY_TOLERANCE
 from ._dense import _solve_k_point_local
 from ._matrixfree import _solve_matrixfree_all
 from ._potential import _check_spin_grid
@@ -93,6 +94,7 @@ def _solve_eigenvalues(
     evecs_previous,
     volume,
     davidson_kernel,
+    energy_tolerance=DEFAULT_ENERGY_TOLERANCE,
 ):
     """本征求解步骤（每迭代一次）：返回 ``(evals_all, evecs_all, diagnostics)``，k 顺序不变。
 
@@ -117,6 +119,8 @@ def _solve_eigenvalues(
             自旋时按通道嵌套（``[ispin][ik]``），与返回值同形。
         volume: 晶胞体积（Bohr³；矩阵自由 KB 的 ``1/Ω``）。
         davidson_kernel: 矩阵自由策略的 ``davidson`` 注入点。
+        energy_tolerance: 矩阵自由策略的 Davidson ``|Δε|`` 门（Hartree，ADR-0083 D11：参考驱动
+            每步由 :func:`adm.scf.schedule.get_davidson_conv_thr` 调度；缺省 = kernel 缺省）。
     """
     channels = _split_spin_channels(potential_g)
     previous = _split_previous_evecs(evecs_previous, len(channels))
@@ -133,6 +137,7 @@ def _solve_eigenvalues(
             previous[ispin],
             volume,
             davidson_kernel,
+            energy_tolerance,
         )
         for ispin in range(len(channels))
     ]
@@ -157,6 +162,7 @@ def _solve_eigenvalues_channel(
     evecs_previous,
     volume,
     davidson_kernel,
+    energy_tolerance=DEFAULT_ENERGY_TOLERANCE,
 ):
     """单通道本征求解（``potential_g`` 是 ``(npt,)`` 的一份势）：按策略分派。"""
     if eigensolver is EigensolverStrategy.MATRIX_FREE:
@@ -169,6 +175,7 @@ def _solve_eigenvalues_channel(
             nband,
             evecs_previous,
             davidson_kernel,
+            energy_tolerance,
         )
     evals_all, evecs_all = _solve_dense_all(
         k_bases, kb_data, potential_g, grid_shape, diagonalize_kernel, k_pool

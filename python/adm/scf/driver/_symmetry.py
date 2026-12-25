@@ -18,6 +18,7 @@ from ..symmetry import (
     calc_symmetrized_magnetization_g,
     calc_symmetrized_rho_g,
 )
+from ._density import _split_iteration_density
 
 
 def _symmetrize_field(field_grid, kernel, symmetry_ops, integer_triples, grid_shape):
@@ -67,6 +68,20 @@ def _symmetrize_magnetization(magnetization_grid, symmetry_ops, integer_triples,
         integer_triples,
         grid_shape,
     )
+
+
+def _symmetrize_iteration_density(rho_new_grid, nspin, symmetry_ops, integer_triples, grid_shape):
+    """一步新密度拆合＋对称投影：返回 ``(rho_new_total, moment_grid_new)``。
+
+    ``nspin=1`` 只回总密度（磁矩位 ``None``）；``nspin=2`` 总密度按空间群投影（Θ 恒等）、
+    磁化密度按磁群逐 op ``(−1)^θ`` 符号投影（ζ=0 时 m ≡ 0 退化）；``symmetry_ops=None`` 跳过投影。
+    """
+    total, moment = _split_iteration_density(rho_new_grid, nspin)
+    if symmetry_ops is not None:
+        total = _symmetrize_density(total, symmetry_ops, integer_triples, grid_shape)
+        if int(nspin) == 2:
+            moment = _symmetrize_magnetization(moment, symmetry_ops, integer_triples, grid_shape)
+    return total, moment
 
 
 def _symmetrize_forces(forces, config, positions, symmetry_ops):

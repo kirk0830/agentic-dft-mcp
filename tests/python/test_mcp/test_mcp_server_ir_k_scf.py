@@ -83,7 +83,7 @@ def test_ir_k_product_agent_scf_threads_matches_driver_oracle(monkeypatch) -> No
     工具），故本测试把 driver oracle 的**同一步**（``_symmetrize_density``）在测试内设为恒等，
     形成与产品面同算法的 oracle；产品面 ir-k kpoints/weights 已由上一测试对其默认对称路逐位钉住。
     """
-    import adm.scf.driver._driver as driver  # noqa: PLC0415
+    import adm.scf.driver._symmetry as driver_symmetry  # noqa: PLC0415
 
     async def agent_scf() -> dict:
         config = prepare_input(scf_si_input(kmesh=[3, 3, 3]))
@@ -306,7 +306,7 @@ def test_ir_k_product_agent_scf_threads_matches_driver_oracle(monkeypatch) -> No
     )
 
     # 同算法 driver oracle（ir-k 折叠 + 每代密度对称化在测试内置恒等，见 docstring）
-    monkeypatch.setattr(driver, "_symmetrize_density", lambda rho, ops, triples, shape: rho)
+    monkeypatch.setattr(driver_symmetry, "_symmetrize_density", lambda rho, ops, triples, shape: rho)
     oracle = run(
         scf_si_input(kmesh=[3, 3, 3]),
         use_symmetry=True,

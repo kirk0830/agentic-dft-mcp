@@ -75,6 +75,7 @@ from adm.scf import (  # noqa: E402
     fft_g_to_grid,
 )
 from adm.scf.input import prepare_input  # noqa: E402
+from adm.scf.schedule import SCF_SCHEDULE_FLOOR  # noqa: E402
 from adm.scf.driver._symmetry import _symmetrize_density  # noqa: E402  (oracle，只读参照)
 from adm.session import density_g_rows, density_g_triples, gather_rows, scatter_rows  # noqa: E402
 from fastmcp import Client  # noqa: E402
@@ -116,6 +117,10 @@ ORACLE_TOL = 1e-12
 ORACLE_RTOL = 1e-10
 #: 群平均是投影算子 ⇒ 已对称输入再对称化只差舍入。
 IDEMPOTENT_TOL = 1e-12
+#: 本门 skill 的 SCF 收敛门：``tol_drho`` 取 1e-9（比 SCF_KWARGS 的 1e-8 严一档）——ADR-0083 D11
+#: schedule 下限 5e-12 下，首跑停在 1e-8 门边时"继续一步"可能落在 1.8e-8 量级（Pulay 末步）；
+#: 收紧首跑使收敛态成为真正的不动点，同时保留 ``continued drho ≤ tol_drho`` 原断言不放松。
+SYMMETRY_SKILL_KWARGS = {**SCF_KWARGS, "tol_drho": 1e-9}
 #: ``G = 0`` 电荷守恒（只差群平均那一层舍入）。
 CHARGE_TOL = 1e-12
 
@@ -175,7 +180,15 @@ async def _continue_from_converged(
         positions=positions,
     )
     await bridge.call("potential_grid", session_id=session_id)
-    evaluation = await bridge.call("solve_warm", session_id=session_id, ik=0, nband=nband)
+    # 收敛态固定点判据须与 oracle 的调度阈值一致（ADR-0083 D11：reference_scf 末代 ethr 降到
+    # SCF_SCHEDULE_FLOOR）；用缺省 1e-10 会让"继续一步"与本征容差失配、不再是不动点。
+    evaluation = await bridge.call(
+        "solve_warm",
+        session_id=session_id,
+        ik=0,
+        nband=nband,
+        energy_tolerance=SCF_SCHEDULE_FLOOR,
+    )
     assert "error" not in evaluation, evaluation.get("error")
     occupation = await bridge.call(
         "calc_occupation",
@@ -251,7 +264,7 @@ async def _measure(backend: str) -> dict:
                 session_id=session_id,
                 config=wire(raw),
                 use_nlcc=False,
-                **SCF_KWARGS,
+                **SYMMETRY_SKILL_KWARGS,
             )
             assert "error" not in report, report.get("error")
             assert report["data"]["converged"] is True, (

@@ -16,8 +16,10 @@ from adm.scf import (
     calc_ewald_energy,
     enumerate_kpoints,
     enumerate_planewaves,
+    get_davidson_conv_thr,
 )
-from adm.scf.davidson import DEFAULT_EXPANSION_FACTOR
+from adm.scf.davidson import DEFAULT_ENERGY_TOLERANCE, DEFAULT_EXPANSION_FACTOR
+from adm.scf.schedule import SCF_SCHEDULE_FLOOR
 from adm.scf.ewald import _select_alpha
 from adm.scf.driver._setup import (
     DEFAULT_NBAND_SMEARING_FACTOR,
@@ -28,6 +30,7 @@ from adm.io import read_upf
 from adm.session import (
     Session,
     accumulate_rho,
+    calc_density_residual_energy,
     calc_energy,
     calc_drho,
     calc_occupation,
@@ -204,8 +207,11 @@ def _run_manual_loop(config: dict) -> dict:
     """只用 ``adm.session`` 公开原语手写一次 Si Γ SCF（不触碰 ``reference_scf``）。
 
     顺序与 skill 文档一致：setup → allocate_* → 三组 init → init_wfc → 每代
-    （calc_vh_vloc_vxc → potential_grid → 逐 k solve_warm → 占据 → ρ 累加 → 能量 → drho → 收敛 →
-    mix）→ 力。任何一步都是独立原语调用（禁 fusion）。
+    （calc_vh_vloc_vxc → potential_grid → 逐 k solve_warm → 占据 → ρ 累加 → 能量 → drho →
+    dr2/get_davidson_conv_thr → 收敛 → mix）→ 力。任何一步都是独立原语调用（禁 fusion）。
+    ``ethr_prev`` 同 ``reference_scf`` 是循环局部值（首轮锚值 = kernel 缺省 ``|Δε|`` 门），
+    每代用公开原语 ``calc_density_residual_energy`` → ``get_davidson_conv_thr`` 调度下一轮
+    ``solve_warm(energy_tolerance=ethr)``——本循环即 agent 逐轮编排的调度范本（ADR-0083 D11）。
     """
     species = [read_upf(path) for path in config["pp_paths"]]
     planewaves = enumerate_planewaves(config["cell"], config["cutoff_hartree"])
@@ -260,10 +266,14 @@ def _run_manual_loop(config: dict) -> dict:
         energy_history: list[float] = []
         previous_free_energy: float | None = None
         converged = False
+        ethr_prev = float(DEFAULT_ENERGY_TOLERANCE)
         for _iteration in range(1, int(SCF_KWARGS["max_iter"]) + 1):
             calc_vh_vloc_vxc(session, rho_grid, species, species_index, positions, rho_core)
             session.potential_grid()
-            evaluations = [solve_warm(session, ik, nband=nband)[0] for ik in range(int(session.nk))]
+            evaluations = [
+                solve_warm(session, ik, nband=nband, energy_tolerance=ethr_prev)[0]
+                for ik in range(int(session.nk))
+            ]
             occupations, number_of_bands, _fermi, entropy = calc_occupation(
                 session, kweights, number_of_electrons, 0.0, evaluations, "fermi-dirac"
             )
@@ -283,6 +293,10 @@ def _run_manual_loop(config: dict) -> dict:
             drho = calc_drho(session, rho_new, rho_grid, number_of_electrons)
             drho_history.append(drho)
             energy_history.append(terms["energy"])
+            dr2 = calc_density_residual_energy(session, rho_new, rho_grid)
+            ethr_prev = get_davidson_conv_thr(
+                ethr_prev, dr2, number_of_electrons, floor=SCF_SCHEDULE_FLOOR
+            )
             converged = check_rho_e_conv(
                 drho,
                 terms["free_energy"],
