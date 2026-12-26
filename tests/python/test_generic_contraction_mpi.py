@@ -172,3 +172,90 @@ def test_mpi_form_factor_matches_reference_and_threads(ranks: int) -> None:
     assert np.max(np.abs(mpi_force - ref_force)) <= 1e-12 * max(1.0, np.max(np.abs(ref_force)))
     assert abs(mpi_energy - cpu_energy) <= 1e-12 * max(1.0, abs(cpu_energy))
     assert np.max(np.abs(mpi_force - cpu_force)) <= 1e-12 * max(1.0, np.max(np.abs(cpu_force)))
+
+
+def _prepare_bare(session: Session) -> None:
+    """只做 setup：不 prepare_forces、不置驻留 positions，覆盖 G-D 未就绪分支。"""
+    session.setup(LATTICE.ravel(), CUTOFF, K_CART)
+    session.allocate_eigensolve(1, 2)
+
+
+def _gd_inputs(session: Session) -> tuple[np.ndarray, list[dict], np.ndarray]:
+    from adm.session._staging import _g_cart_grid  # noqa: PLC0415
+
+    layout = session._impl._layout()
+    g_full_flat = _g_cart_grid(session)
+    assert g_full_flat.shape == (layout.npt, 3)
+    rng = np.random.default_rng(20261229)
+    field_g = np.ascontiguousarray(
+        rng.normal(size=layout.npt) + 1j * rng.normal(size=layout.npt), dtype=np.complex128
+    )
+    terms = [
+        {
+            "atom_indices": np.array([0, 2], dtype=np.int64),
+            "form_factor": np.ascontiguousarray(
+                rng.normal(size=layout.npt) + 1j * rng.normal(size=layout.npt),
+                dtype=np.complex128,
+            ),
+        },
+        {
+            "atom_indices": np.array([1], dtype=np.int64),
+            "form_factor": np.ascontiguousarray(
+                rng.normal(size=layout.npt) + 1j * rng.normal(size=layout.npt),
+                dtype=np.complex128,
+            ),
+        },
+    ]
+    return field_g, terms, g_full_flat
+
+
+@pytest.mark.parametrize("ranks", [1, 2])
+@pytest.mark.parametrize("mode", ["explicit_positions", "subset_positions"])
+def test_mpi_gd_explicit_positions_without_resident_prepare(ranks: int, mode: str) -> None:
+    """显式 positions 或 per-term subset_positions 均无需驻留 positions，且对拍独立参考 ≤1e-12。"""
+    case = make_gd_case()
+    with _mpi_session(ranks) as session:
+        _prepare_bare(session)
+        field_g, terms, g_full_flat = _gd_inputs(session)
+        if mode == "explicit_positions":
+            force, energy = field_form_factor_force(
+                session, field_g, terms, case["natom"], case["volume"],
+                normalization=case["normalization"], positions=case["positions"],
+            )
+        else:
+            indexed = [
+                {**term, "subset_positions": case["positions"][term["atom_indices"]]}
+                for term in terms
+            ]
+            force, energy = field_form_factor_force(
+                session, field_g, indexed, case["natom"], case["volume"],
+                normalization=case["normalization"],
+            )
+    ref_force, ref_energy = reference_gd_force_energy(
+        case["positions"], g_full_flat, field_g, terms, case["volume"], case["normalization"]
+    )
+    assert abs(energy - ref_energy) <= 1e-12 * max(1.0, abs(ref_energy))
+    assert np.max(np.abs(force - ref_force)) <= 1e-12 * max(1.0, np.max(np.abs(ref_force)))
+
+
+@pytest.mark.parametrize("ranks", [1, 2])
+def test_mpi_gd_missing_positions_returns_error_without_crash(ranks: int) -> None:
+    """无驻留 positions 且无显式位置时干净报错，server 不崩溃且后续 RPC 仍可用。"""
+    case = make_gd_case()
+    with _mpi_session(ranks) as session:
+        _prepare_bare(session)
+        field_g, terms, g_full_flat = _gd_inputs(session)
+        with pytest.raises(RuntimeError, match="驻留 positions 未就绪"):
+            field_form_factor_force(
+                session, field_g, terms, case["natom"], case["volume"],
+                normalization=case["normalization"],
+            )
+        force, energy = field_form_factor_force(
+            session, field_g, terms, case["natom"], case["volume"],
+            normalization=case["normalization"], positions=case["positions"],
+        )
+    ref_force, ref_energy = reference_gd_force_energy(
+        case["positions"], g_full_flat, field_g, terms, case["volume"], case["normalization"]
+    )
+    assert abs(energy - ref_energy) <= 1e-12 * max(1.0, abs(ref_energy))
+    assert np.max(np.abs(force - ref_force)) <= 1e-12 * max(1.0, np.max(np.abs(ref_force)))

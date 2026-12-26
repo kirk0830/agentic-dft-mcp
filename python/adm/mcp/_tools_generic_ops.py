@@ -148,9 +148,11 @@ def field_form_factor_force(
     ``field_g`` = ``(npt,)`` complex128（MPI 轨为串行密度序全数组，由客户端按 server 各 rank
     本地 G 块顺序拼接下发）；``terms`` = 子集列表，每项 ``{"atom_indices": [...], "form_factor":
     (npt,) complex128, "subset_positions": optional (n_sub,3)}``（``form_factor`` 支持内联或句柄）；
-    ``natom`` / ``volume`` 显式；``g_cart`` 在 threads/GPU 轨必填 ``(npt,3)``；``positions`` 可选
-    覆盖驻留位置（MPI 轨缺省直接用 server 驻留 ``positions``，须先
-    ``allocate_forces`` + ``set_positions_charges``）。``normalization`` 显式透传（缺省 1.0）；
+    ``natom`` / ``volume`` 显式；``g_cart`` 在 threads/GPU 轨必填 ``(npt,3)``；``positions`` 在
+    threads/GPU/MPI 三轨均作为显式原子位置 ``(natom,3)`` 生效：MPI 下优先用各 term 自带
+    ``subset_positions``，否则用 ``positions`` 按 ``atom_indices`` 取行，二者都缺省时 server 端
+    须已 ``allocate_forces`` + ``set_positions_charges`` 准备驻留 ``positions``（否则返回可恢复
+    ``error`` 而非崩溃）。``normalization`` 显式透传（缺省 1.0）；
     能量 ``E = −normalization·volume·Re Σ_G conj(field_g)·form_factor·Σ_a e^{−iG·R_a}`` 与力
     ``F_a = −∂E/∂R_a`` 精确配对。多物种时由 agent按 ``atom_indices`` 回写行自行合并。
     """

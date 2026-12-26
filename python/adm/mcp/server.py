@@ -158,50 +158,8 @@ def _register_session_state(mcp: Any) -> None:
 
 SERVER_NAME = "adm-scf"
 
-SERVER_INSTRUCTIONS = (
-    "周期性 DFT（LDA-PZ / NCPP）SCF 原语服务器：**你是编排者**，一轮一轮自己调原语（agent 即引擎），"
-    "每条都是独立 tool，禁跳步。\n"
-    "\n"
-    "先解锁再干活（渐进式披露）：默认只见 core 组（会话管理与 allocate_*）+ 导航 tool "
-    "select_tool_group。\n"
-    "select_tool_group(groups=[\"prep\"]) 解锁备料 tool；组名映射：prep=备料，kernel=热点核，"
-    "scf=非热点数值，data=数据平面（inspect_field/push_field），validation=验证/性能，"
-    "expression=算符表达式，mod=admmod。\n"
-    "典型解锁顺序：prep → kernel+scf → data → validation（解锁自动触发 tool 列表变更通知）。\n"
-    "\n"
-    "SCF 循环模型（自洽 = 定点迭代，不是线性流水线）：密度 ρ → 势（calc_vh_vloc_vxc → "
-    "potential_grid）→ 逐 k 本征求解（solve_warm/eigensolve）→ 占据（calc_occupation）→ "
-    "新密度（accumulate_rho）→ 判据 drho 与 |ΔF| 双过（calc_drho + check_rho_e_conv）→ "
-    "mix_rho 回到势；收敛后 forces / calc_stress。\n"
-    "自适应本征阈值：dr2 = calc_density_residual_energy(rho_out, rho_in) → ethr = "
-    "get_davidson_conv_thr(ethr_prev, dr2, n_electrons, floor=5e-12) → eigensolve/solve_warm("
-    "energy_tolerance=ethr)；ethr_prev 由你自己跨轮携带（复位用 anchor）。\n"
-    "密度振荡：调 mix_rho 的 alpha 或 restart=True；占据异常：查 nbands / sigma / kweights。\n"
-    "\n"
-    "会话外备料（无 session_id）：read_upf/make_mp_kmesh/generate_gbas_k/estimate_nbands/"
-    "calc_vnn/calc_symmetry_ops/calc_ir_kpoints → init_session → setup → allocate_* → "
-    "init_gplusk_ekin_kb / "
-    "init_kbproj_vloc_core_tables / set_positions_charges / init_rho_from_atomic / "
-    "init_wfc（每 k）；⟨G|f⟩ 投影另走 init_pwproj_tables → pwproj(ik)（只回句柄+列块元数据，"
-    "不回传 P 本体）。\n"
-    "\n"
-    "单位：长度 Bohr、能量 Hartree、k 与 G Bohr⁻¹、力 Hartree/Bohr、应力 Hartree/Bohr³。\n"
-    "大数组只回句柄 ``buf://session/<id>/<field>``（驻留场）或 ``buf://prep/<kind><n>``："
-    "把句柄字符串当参数传回即可，别把几万个数搬进 JSON；元素数 ≤4096 内联在 metadata 的 ``data`` 里。\n"
-    "要拿大场到自己的 numpy：``inspect_field(transport=\"shm\"|\"socket\")`` 回传输描述符，"
-    "写回用 ``push_field`` 对应载荷；都不可用时回 ``error.code``，不静默降级。\n"
-    "每条返回值都是自描述 metadata：``physical_description`` / ``format`` / ``units`` / "
-    "``context`` / ``diagnostics`` / ``affordances``（下一步该调谁）/ ``handles`` / "
-    "``error``（失败时 ``code`` 机器可读）。\n"
-    "失败不是异常而是同构 metadata：**报错先读 ``affordances``** 再改参数或补前置；"
-    "**重 setup 后所有旧句柄与视图作废，须重取**。\n"
-    "\n"
-    "admmod（RSI 持久化环）：算符表达式 + 结构表可存成个人 mod 包（``save_mod`` → "
-    "``~/.adm/mods/<name>/``，manifest.json + tables/*.npy + code/*.py），跨会话新进程里 "
-    "``load_mod`` 重建表达式与表、把 code 引用回给你自己重挂（``list_mods`` 枚举）。"
-    "mod 里写什么算符、怎么组织粒度是**你的创作自由**；机制只保证容器可存载 + 契约校验 + "
-    "三轨同形，server 永不执行 mod 代码。"
-)
+from ._range_sep_guide import BASE_SERVER_INSTRUCTIONS, RANGE_SEP_INSTRUCTIONS  # noqa: E402
+SERVER_INSTRUCTIONS = BASE_SERVER_INSTRUCTIONS + "\n\n" + RANGE_SEP_INSTRUCTIONS
 
 #: 工具名 → (实现函数, 描述来源对象, 可供性, 组名)。
 #: 描述**只**来自 ``inspect.getdoc(来源对象)`` + 可供性理由（ADR-0042 D5：禁另写一份）。

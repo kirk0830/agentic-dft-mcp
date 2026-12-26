@@ -191,8 +191,8 @@ def field_form_factor_force(
     """通用 G 空间形式因子力与能量，返回 ``(force(natom,3), energy)``。
 
     ``terms`` 每项 ``{"atom_indices": [...], "form_factor": (npt,) complex128,
-    "subset_positions": optional (n_sub,3)}``；``subset_positions`` 缺省时从会话驻留
-    ``positions`` 按 ``atom_indices`` 取行（threads/GPU 需显式 ``positions`` 或已 ``set_positions_charges``）。
+    "subset_positions": optional (n_sub,3)}``；``subset_positions`` 缺省时优先用显式 ``positions``
+    按 ``atom_indices`` 取行，再回退驻留 ``positions``（MPI 下未就绪返回可恢复错误，不崩溃）。
     能量 ``E = −normalization·volume·Re Σ_G conj(field_g)·form_factor·Σ_a e^{−iG·R_a}`` 与
     ``calc_form_factor_force`` 输出力精确配对（``F_a = −∂E/∂R_a`` 按位置导数符号约定）；
     ``normalization`` 显式透传（缺省 1.0，不藏体积/符号因子）。
@@ -204,6 +204,12 @@ def field_form_factor_force(
     atom_count = int(natom)
     if atom_count <= 0 or float(volume) <= 0.0:
         raise ValueError("natom 须为正且 volume 须为正")
+    explicit_positions = None
+    if positions is not None:
+        raw_positions = np.asarray(positions, dtype=np.float64)
+        if raw_positions.size != 3 * atom_count:
+            raise ValueError("positions 元素数须为 3*natom")
+        explicit_positions = raw_positions.reshape(atom_count, 3)
     force_sum = np.zeros((atom_count, 3), dtype=np.float64)
     energy_sum = 0.0
     if not terms:
@@ -215,6 +221,8 @@ def field_form_factor_force(
         packed_field = owner._density_operand(field)
         for term in terms:
             indices, form, subset_positions = _term_fields(term)
+            if subset_positions is None and explicit_positions is not None:
+                subset_positions = np.ascontiguousarray(explicit_positions[indices], dtype=np.float64)
             if subset_positions is not None and subset_positions.shape[0] != indices.size:
                 raise ValueError("subset_positions 行数与 atom_indices 不符")
             status, reply = owner._open(
@@ -238,8 +246,8 @@ def field_form_factor_force(
     if vectors.shape[0] != field.size:
         raise ValueError("g_cart 行数与 field_g 长度不符")
     resident_positions = (
-        np.asarray(positions, dtype=np.float64).reshape(atom_count, 3)
-        if positions is not None
+        explicit_positions
+        if explicit_positions is not None
         else np.asarray(session.positions(), dtype=np.float64).reshape(atom_count, 3)
     )
     if track == "gpu":

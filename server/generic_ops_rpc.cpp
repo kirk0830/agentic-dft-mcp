@@ -60,7 +60,9 @@ double real_of(const FieldValue& value, std::string_view what) {
 
 template <typename T>
 std::vector<T> decode_values(const FieldValue& value, std::uint8_t dtype, std::string_view what) {
-    if (value.kind != FieldKind::ARRAY || value.array.dtype_code != dtype ||
+    const bool array_present = value.kind == FieldKind::ARRAY ||
+                               (value.kind == FieldKind::OPTIONAL_ARRAY && value.present);
+    if (!array_present || value.array.dtype_code != dtype ||
         value.array.data.size() % sizeof(T) != 0) {
         reject(std::string(what) + " 数组 dtype 与 op 契约不符");
     }
@@ -230,12 +232,6 @@ void dispatch_field_form_factor(CpuCalculationContext& context, std::span<const 
     const FieldValue& positions_block =
         typed_field(fields, 6, FieldKind::OPTIONAL_ARRAY, "FIELD_FORM_FACTOR");
 
-    const std::span<const double> resident_positions = context.positions();
-    if (resident_positions.size() != 3U * natom) {
-        answer_status(OP_FIELD_FORM_FACTOR, HOT_STATUS_NOT_READY, "server 驻留 positions 未就绪",
-                      reply_op, reply_payload);
-        return;
-    }
     const std::size_t nsubset = atom_indices.size();
     std::vector<double> subset_positions;
     if (positions_block.present) {
@@ -246,6 +242,19 @@ void dispatch_field_form_factor(CpuCalculationContext& context, std::span<const 
             return;
         }
     } else {
+        if (!context.forces_ready()) {
+            answer_status(OP_FIELD_FORM_FACTOR, HOT_STATUS_NOT_READY,
+                          "server 驻留 positions 未就绪且未提供 subset_positions", reply_op,
+                          reply_payload);
+            return;
+        }
+        const std::span<const double> resident_positions = context.positions();
+        if (resident_positions.size() != 3U * natom) {
+            answer_status(OP_FIELD_FORM_FACTOR, HOT_STATUS_NOT_READY,
+                          "server 驻留 positions 未就绪且未提供 subset_positions", reply_op,
+                          reply_payload);
+            return;
+        }
         subset_positions.reserve(3U * nsubset);
         for (const std::int64_t atom : atom_indices) {
             if (atom < 0 || atom >= static_cast<std::int64_t>(natom)) {

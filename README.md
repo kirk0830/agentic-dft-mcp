@@ -246,3 +246,4 @@ v0.1.2 由 Paratera（并行科技）与 CCF（中国计算机学会）共同支
 |---|---|
 | 变更记录 | [`CHANGELOG.md`](CHANGELOG.md) |
 | 开发规范 | [`RULES.md`](RULES.md)、[`AGENTS.md`](AGENTS.md) |
+| 原子中心算子的掩码范围分离实现指南 | [`docs/range-separated-operators.md`](docs/range-separated-operators.md) |
