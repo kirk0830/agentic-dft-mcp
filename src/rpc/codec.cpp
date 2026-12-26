@@ -612,19 +612,20 @@ constexpr std::array<Kind, 11> BOX_EIGENSOLVE_REQUEST{Kind::U32, Kind::U32, Kind
 //: wave-39/W3-B1：H_box 属主域 10 槽统计（reset_flag u32 → int64 ARRAY[10]）。
 constexpr std::array<Kind, 1> BOX_DOMAIN_STATS_REQUEST{Kind::U32};
 constexpr std::array<Kind, 1> BOX_DOMAIN_STATS_REPLY{Kind::ARRAY};
-//: wave-39/W3-C：盒能量 server 标量归约（6 项 request → 8 个 float64 标量 ARRAY）。
-constexpr std::array<Kind, 6> BOX_ENERGY_REQUEST{Kind::U32, Kind::U32, Kind::ARRAY,
-                                                Kind::ARRAY, Kind::ARRAY, Kind::ARRAY};
+//: wave-39/W3-C：盒能量 server 标量归约（尾部纯追加 n_rows u32 + temp_wfc_rows OPTIONAL_ARRAY）。
+constexpr std::array<Kind, 8> BOX_ENERGY_REQUEST{
+    Kind::U32, Kind::U32, Kind::ARRAY, Kind::ARRAY, Kind::ARRAY, Kind::ARRAY, Kind::U32,
+    Kind::OPTIONAL_ARRAY};
 constexpr std::array<Kind, 1> BOX_ENERGY_REPLY{Kind::ARRAY};
-//: wave-39/W4-2（ADR-0085 D4）：盒自洽力 server 计算
-//: （7 项 request → `(3·natom,)` float64 ARRAY）。
-constexpr std::array<Kind, 7> BOX_FORCES_REQUEST{
-    Kind::U32,   Kind::U32,   Kind::ARRAY, Kind::ARRAY,
-    Kind::ARRAY, Kind::ARRAY, Kind::F64};
+//: wave-39/W4-2（ADR-0085 D4）：盒自洽力 server 计算（尾部纯追加 n_rows + temp_wfc_rows）。
+constexpr std::array<Kind, 9> BOX_FORCES_REQUEST{
+    Kind::U32, Kind::U32, Kind::ARRAY, Kind::ARRAY, Kind::ARRAY, Kind::ARRAY, Kind::F64,
+    Kind::U32, Kind::OPTIONAL_ARRAY};
 constexpr std::array<Kind, 1> BOX_FORCES_REPLY{Kind::ARRAY};
-//: wave-39/W5（ADR-0085 D5）：盒应力三成分（6 项 request -> 18 元素 float64 ARRAY）。
-constexpr std::array<Kind, 6> BOX_STRESS_REQUEST{Kind::U32, Kind::U32, Kind::ARRAY,
-                                                Kind::ARRAY, Kind::ARRAY, Kind::ARRAY};
+//: wave-39/W5（ADR-0085 D5）：盒应力三成分（尾部纯追加 n_rows + temp_wfc_rows）。
+constexpr std::array<Kind, 8> BOX_STRESS_REQUEST{
+    Kind::U32, Kind::U32, Kind::ARRAY, Kind::ARRAY, Kind::ARRAY, Kind::ARRAY, Kind::U32,
+    Kind::OPTIONAL_ARRAY};
 constexpr std::array<Kind, 1> BOX_STRESS_REPLY{Kind::ARRAY};
 constexpr std::array<Kind, 2> RAYLEIGH_RITZ_REQUEST{Kind::U32, Kind::U32};
 constexpr std::array<Kind, 3> RAYLEIGH_RITZ_REPLY{Kind::ARRAY, Kind::ARRAY, Kind::ARRAY};

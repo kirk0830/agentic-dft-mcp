@@ -327,11 +327,83 @@ std::vector<double> float64_values(const FieldValue& value, std::string_view wha
     return values;
 }
 
+// ADR-0085 A5.1（W6-1 验收整改）：nspin=2 客户端显式拼接带临时替换驻留 `wfc(ik)` 前缀，
+// 析构逐位恢复；防提前 return / 异常路径遗漏恢复。
+class WfcPrefixGuard {
+public:
+    WfcPrefixGuard(std::span<Complex> wfc, std::size_t count,
+                   const std::vector<std::uint8_t>& bytes)
+        : wfc_(wfc), backup_(wfc.first(count).begin(), wfc.first(count).end()) {
+        if (!bytes.empty()) {
+            std::memcpy(wfc_.data(), bytes.data(), bytes.size());
+        }
+    }
+
+    ~WfcPrefixGuard() {
+        if (!backup_.empty()) {
+            std::memcpy(wfc_.data(), backup_.data(), backup_.size() * sizeof(Complex));
+        }
+    }
+
+    WfcPrefixGuard(const WfcPrefixGuard&) = delete;
+    WfcPrefixGuard& operator=(const WfcPrefixGuard&) = delete;
+
+private:
+    std::span<Complex> wfc_;
+    std::vector<Complex> backup_;
+};
+
+// 解析尾部纯追加的 `(n_rows u32, temp_wfc_rows OPTIONAL_ARRAY)`；`n_rows=0` 时零备份零拷贝。
+bool decode_box_wfc_prefix(CpuCalculationContext& context, std::uint32_t request_op,
+                           std::span<const FieldValue> fields, std::size_t base, std::size_t ik,
+                           std::string_view what, std::size_t& rows,
+                           std::vector<std::uint8_t>& local_bytes, std::uint32_t& reply_op,
+                           std::vector<std::uint8_t>& reply_payload) {
+    const std::string label(what);
+    rows = static_cast<std::size_t>(
+        unsigned_of(typed_field(fields, base, FieldKind::U32, what), label + " n_rows"));
+    const FieldValue& tail = typed_field(fields, base + 1U, FieldKind::OPTIONAL_ARRAY, what);
+    if (rows == 0U) {
+        if (tail.present) {
+            answer_status(request_op, HOT_STATUS_BAD_REQUEST,
+                          label + " n_rows=0 时 temp_wfc_rows 须为 None", reply_op,
+                          reply_payload);
+            return false;
+        }
+        local_bytes.clear();
+        return true;
+    }
+    if (!tail.present) {
+        answer_status(request_op, HOT_STATUS_BAD_REQUEST,
+                      label + " n_rows>0 时 temp_wfc_rows 不得为 None", reply_op,
+                      reply_payload);
+        return false;
+    }
+    const std::size_t band = context.nband();
+    const std::size_t ng = context.map_wave(ik).ngmax;
+    if (ng == 0U || rows > band || context.wfc(ik).size() < rows * ng) {
+        answer_status(request_op, HOT_STATUS_BAD_REQUEST,
+                      label + " temp_wfc_rows 行数超过驻留 wfc 容量", reply_op, reply_payload);
+        return false;
+    }
+    const std::array<std::uint64_t, 2> local_shape{rows, ng};
+    std::string reason;
+    const std::optional<std::vector<std::uint8_t>> bytes = explicit_input_operand(
+        context, tail.array, DTYPE_COMPLEX128, local_shape, rows * ng,
+        label + " temp_wfc_rows", reason);
+    if (!bytes) {
+        answer_status(request_op, HOT_STATUS_BAD_REQUEST, reason, reply_op, reply_payload);
+        return false;
+    }
+    local_bytes = std::move(*bytes);
+    return true;
+}
+
 // wave-39/W3-C（ADR-0085 D3）：server 驻留场本地部分和 → 一次 8 double Allreduce → 64 B 标量回复。
 // 回复固定顺序：(kinetic, e_sr_box, e_lr, e_kb_box, hartree, xc, band, rho_vxc)。
 void dispatch_box_energy(CpuCalculationContext& context, std::span<const FieldValue> fields,
                          std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
-    require_field_count(fields, 6, "BOX_ENERGY");
+    require_field_count(fields, 8, "BOX_ENERGY");
     const std::uint64_t ik = unsigned_of(typed_field(fields, 0, FieldKind::U32, "BOX_ENERGY"),
                                          "BOX_ENERGY ik");
     const bool kb_spherical =
@@ -371,8 +443,19 @@ void dispatch_box_energy(CpuCalculationContext& context, std::span<const FieldVa
                       "BOX_ENERGY 权重/布局或驻留场尺寸与当前 context 不符", reply_op, reply_payload);
         return;
     }
+    std::size_t wfc_rows = 0U;
+    std::vector<std::uint8_t> wfc_bytes;
+    if (!decode_box_wfc_prefix(context, OP_BOX_ENERGY, fields, 6U, static_cast<std::size_t>(ik),
+                             "BOX_ENERGY", wfc_rows, wfc_bytes, reply_op, reply_payload)) {
+        return;
+    }
     std::array<double, 8> local{};
     try {
+        std::optional<WfcPrefixGuard> wfc_guard;
+        if (wfc_rows != 0U) {
+            wfc_guard.emplace(context.wfc(static_cast<std::size_t>(ik)), wfc_rows * ng,
+                               wfc_bytes);
+        }
         const std::shared_ptr<BoxDomainPlan> plan = ensure_box_domain_plan(context);
         const std::span<Complex> wfc = context.wfc(static_cast<std::size_t>(ik));
         DenseMatrix coeff_view(band, ng, ng,
@@ -443,7 +526,7 @@ void dispatch_box_energy(CpuCalculationContext& context, std::span<const FieldVa
 // 请求不携带任何大场（只 ik/kb_spherical/带权小数组/布局三表/alpha）；回复仅 (3·natom,) f64。
 void dispatch_box_forces(CpuCalculationContext& context, std::span<const FieldValue> fields,
                          std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
-    require_field_count(fields, 7, "BOX_FORCES");
+    require_field_count(fields, 9, "BOX_FORCES");
     const std::uint64_t ik = unsigned_of(typed_field(fields, 0, FieldKind::U32, "BOX_FORCES"),
                                          "BOX_FORCES ik");
     const bool kb_spherical =
@@ -473,8 +556,20 @@ void dispatch_box_forces(CpuCalculationContext& context, std::span<const FieldVa
                       reply_payload);
         return;
     }
+    std::size_t wfc_rows = 0U;
+    std::vector<std::uint8_t> wfc_bytes;
+    if (!decode_box_wfc_prefix(context, OP_BOX_FORCES, fields, 7U, static_cast<std::size_t>(ik),
+                             "BOX_FORCES", wfc_rows, wfc_bytes, reply_op, reply_payload)) {
+        return;
+    }
     std::vector<double> force(3U * natom, 0.0);
     try {
+        std::optional<WfcPrefixGuard> wfc_guard;
+        if (wfc_rows != 0U) {
+            wfc_guard.emplace(context.wfc(static_cast<std::size_t>(ik)),
+                               wfc_rows * context.map_wave(static_cast<std::size_t>(ik)).ngmax,
+                               wfc_bytes);
+        }
         const BoxForceStatus status = calc_box_hamiltonian_forces(
             context, static_cast<std::size_t>(ik), kb_spherical, layout, weights, alpha,
             std::span<double>(force.data(), force.size()));
@@ -502,7 +597,7 @@ void dispatch_box_forces(CpuCalculationContext& context, std::span<const FieldVa
 // 请求只带 ik/kb_spherical/带权小数组/布局三表；回复仅 18 个 float64（[S_sr, S_kb, S_lr]）。
 void dispatch_box_stress(CpuCalculationContext& context, std::span<const FieldValue> fields,
                          std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
-    require_field_count(fields, 6, "BOX_STRESS");
+    require_field_count(fields, 8, "BOX_STRESS");
     const std::uint64_t ik = unsigned_of(typed_field(fields, 0, FieldKind::U32, "BOX_STRESS"),
                                          "BOX_STRESS ik");
     const bool kb_spherical =
@@ -530,11 +625,23 @@ void dispatch_box_stress(CpuCalculationContext& context, std::span<const FieldVa
                       reply_payload);
         return;
     }
+    std::size_t wfc_rows = 0U;
+    std::vector<std::uint8_t> wfc_bytes;
+    if (!decode_box_wfc_prefix(context, OP_BOX_STRESS, fields, 6U, static_cast<std::size_t>(ik),
+                             "BOX_STRESS", wfc_rows, wfc_bytes, reply_op, reply_payload)) {
+        return;
+    }
     std::vector<double> total(6, 0.0);
     std::vector<double> short_part(6, 0.0);
     std::vector<double> kb_part(6, 0.0);
     std::vector<double> long_part(6, 0.0);
     try {
+        std::optional<WfcPrefixGuard> wfc_guard;
+        if (wfc_rows != 0U) {
+            wfc_guard.emplace(context.wfc(static_cast<std::size_t>(ik)),
+                               wfc_rows * context.map_wave(static_cast<std::size_t>(ik)).ngmax,
+                               wfc_bytes);
+        }
         const BoxForceStatus status = calc_box_stress_parts(
             context, static_cast<std::size_t>(ik), kb_spherical, layout, weights,
             std::span<double>(total.data(), total.size()),

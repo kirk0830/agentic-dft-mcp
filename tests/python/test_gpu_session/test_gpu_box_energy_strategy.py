@@ -25,7 +25,12 @@ import cupy  # noqa: E402
 
 from adm.io import read_upf  # noqa: E402
 from adm.scf.ewald import calc_ewald_energy  # noqa: E402
-from adm.session import calc_energy, set_positions_charges  # noqa: E402
+from adm.session import (  # noqa: E402
+    calc_energy,
+    init_box_cache,
+    init_vloc_lr_g,
+    set_positions_charges,
+)
 from adm.session._box_cache import box_cache_descriptor  # noqa: E402
 from adm.session._box_energy import _band_weights  # noqa: E402
 from adm.session._gpu.box_kb_act import _kb_box_device  # noqa: E402
@@ -240,8 +245,25 @@ def test_gpu_canonical_bitwise_and_guards(upf: dict, monkeypatch) -> None:
             calc_energy(gpu, [occ], np.array([1.0]), ewald, strategy="bogus")
         with pytest.raises(ValueError, match="kb_strategy"):
             calc_energy(gpu, [occ], np.array([1.0]), ewald, strategy="box", kb_strategy="bogus")
-        with pytest.raises(NotImplementedError, match="W6"):
-            calc_energy(gpu, [occ], np.array([1.0]), ewald, nspin=2, strategy="box")
+        # nspin=2 正例（W6-1：合法 [ispin][ik] 嵌套 + 显式通道波函数/本征值 + (npt,2) 网格）
+        npt = int(gpu.ngrid_x * gpu.ngrid_y * gpu.ngrid_z)
+        rho_spin = np.full((npt, 2), 1.0 / float(gpu.volume))
+        rho_xc2, exc2, vxc2 = calc_vh_vloc_vxc(
+            gpu, rho_spin, [upf], SPECIES_INDEX, POSITIONS, spin_index=0
+        )
+        gpu.potential_grid()
+        init_box_cache(gpu, [upf])
+        init_vloc_lr_g(gpu)
+        w2 = np.array(gpu.wfc(0))
+        ev2 = np.array(gpu.evals(0))
+        spin_energy = calc_energy(
+            gpu, [[np.array([1.0])], [np.array([1.0])]], np.array([1.0]), ewald,
+            strategy="box", nspin=2, rho_val_grid=rho_spin, rho_total_grid=rho_xc2,
+            exc_grid=exc2, vxc_grid=vxc2, number_of_bands=[[1], [1]],
+            wfc_by_channel=[[w2[:1]], [w2[1:2]]],
+            evals_by_channel=[[ev2[:1]], [ev2[1:2]]],
+        )
+        assert np.isfinite(spin_energy["energy"])
         monkeypatch.setattr(gpu._impl, "use_nlcc", True, raising=False)
         with pytest.raises(NotImplementedError, match="use_nlcc"):
             calc_energy(gpu, [occ], np.array([1.0]), ewald, strategy="box")

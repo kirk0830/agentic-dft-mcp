@@ -93,23 +93,33 @@ def test_rpc_box_stress_schema_roundtrip() -> None:
     op = ops.OP_BOX_STRESS
     assert op == 0x021E
     assert ops.REQUEST_SCHEMA[op] == (
-        ops.U32, ops.U32, ops.ARRAY, ops.ARRAY, ops.ARRAY, ops.ARRAY,
+        ops.U32, ops.U32, ops.ARRAY, ops.ARRAY, ops.ARRAY, ops.ARRAY, ops.U32,
+        ops.OPTIONAL_ARRAY,
     )
     assert ops.REPLY_SCHEMA[op] == (ops.ARRAY,)
-    fields = [
-        0,
-        1,
-        np.array([2.0, -0.5], dtype=np.float64),
-        np.array([0, 2, 1], dtype=np.int64),
-        np.array([0, 12], dtype=np.int64),
-        np.array([4, 4], dtype=np.int64),
-    ]
-    payload = ops_encode(op, fields)
-    decoded = ops_decode(op, payload)
-    assert decoded[0] == 0 and decoded[1] == 1
-    for index in (2, 3, 4, 5):
-        np.testing.assert_array_equal(decoded[index], fields[index])
-    assert ops_encode(op, decoded) == payload
+    for tail in (
+        [0, None],
+        [1, np.array([[1.0 + 2.0j, -0.5 + 0.25j]], dtype=np.complex128)],
+    ):
+        fields = [
+            0,
+            1,
+            np.array([2.0, -0.5], dtype=np.float64),
+            np.array([0, 2, 1], dtype=np.int64),
+            np.array([0, 12], dtype=np.int64),
+            np.array([4, 4], dtype=np.int64),
+            *tail,
+        ]
+        payload = ops_encode(op, fields)
+        decoded = ops_decode(op, payload)
+        assert decoded[0] == 0 and decoded[1] == 1 and decoded[6] == tail[0]
+        for index in (2, 3, 4, 5):
+            np.testing.assert_array_equal(decoded[index], fields[index])
+        if tail[1] is None:
+            assert decoded[7] is None
+        else:
+            np.testing.assert_array_equal(decoded[7], tail[1])
+        assert ops_encode(op, decoded) == payload
     reply = [np.arange(18, dtype=np.float64) * 0.125]
     reply_payload = encode_reply(op, 0, reply, "")
     status, reply_fields, message = ops_decode_reply(op, reply_payload)
@@ -334,18 +344,48 @@ def test_mpi_box_stress_guards_and_server_survival(monkeypatch) -> None:
                 session, [OCC], KWEIGHTS, energies, [angular(UPF)], ewald=ewald,
                 strategy="box", use_nlcc=True,
             )
+        result = box_stress(session, UPF, "box_uniform", rho0)
+        assert np.all(np.isfinite(result))
         state = session._vxc_state
         state["nspin"] = 2
         try:
-            with pytest.raises(NotImplementedError, match="W6"):
+            # nspin=2 缺 stress_state → 明确 ValueError
+            with pytest.raises(ValueError, match="stress_state"):
                 calc_stress_mod(
                     session, [OCC], KWEIGHTS, energies, [angular(UPF)], ewald=ewald,
                     strategy="box",
                 )
+            # nspin=2 正例（W6-1：嵌套占据 + 合法 stress_state；server 驻留 wfc 先拼接入槽）
+            from adm.session import init_box_cache, init_vloc_lr_g  # noqa: PLC0415
+            from adm.session._staging import calc_vh_vloc_vxc  # noqa: PLC0415
+            from box_force_state import SPECIES  # noqa: PLC0415
+
+            npt = int(session.ngrid_x * session.ngrid_y * session.ngrid_z)
+            rho_spin = np.stack([0.5 * rho0, 0.5 * rho0], axis=-1)
+            _rho_xc, _exc, vxc_spin = calc_vh_vloc_vxc(
+                session, rho_spin, [UPF], SPECIES, POSITIONS, spin_index=0
+            )
+            session.potential_grid()
+            init_box_cache(session, [UPF])
+            init_vloc_lr_g(session)
+            wave = np.array(session.wfc(0))
+            stress_state = {
+                "nspin": 2,
+                "xc": "lda_pz",
+                "rho_spin_grid": rho_spin,
+                "vxc_spin": vxc_spin,
+                "wfc": [[wave[:2]], [wave[2:4]]],
+            }
+            occ_nested = [[np.array([2.0, 2.0])], [np.array([2.0, 2.0])]]
+            spin_stress = calc_stress_mod(
+                session, occ_nested, KWEIGHTS, energies, [angular(UPF)], ewald=ewald,
+                stress_state=stress_state, strategy="box",
+            )
+            assert np.all(np.isfinite(spin_stress))
+            assert float(np.max(np.abs(spin_stress))) > 1e-8
         finally:
             state["nspin"] = 1
-        result = box_stress(session, UPF, "box_uniform", rho0)
-        assert np.all(np.isfinite(result))
+            state["meta"] = None
         canonical = calc_stress_mod(
             session, [OCC], KWEIGHTS, energies, [angular(UPF)], ewald=ewald
         )

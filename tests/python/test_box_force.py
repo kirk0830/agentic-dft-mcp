@@ -355,12 +355,26 @@ def test_guards_zero_borrow_and_no_rebuild(upf: dict, monkeypatch) -> None:
         session._impl.use_nlcc = False
         session._vxc_state["nspin"] = 2
         session._vxc_state["meta"] = {
-            "nspin": 2, "generation": int(session._vxc_state["generation"]), "averaged": True
+            "nspin": 2, "generation": int(session._vxc_state["generation"]), "averaged": False
         }
-        with pytest.raises(NotImplementedError, match="W6"):
+        # nspin=2 正例（W6-1：平坦拼接占据 + 显式通道行块；盒力零读 vxc_grid ⇒ 不施均值势守卫）
+        wave = np.array(session.wfc(0))
+        occ_flat = np.array([1.0, 1.0, 0.8, 0.6])
+        status2, force2 = session.forces(
+            SPECIES, [angular(upf)], np.array([0], dtype=np.uint8), [occ_flat], KWEIGHTS, alpha,
+            strategy="box", wfc_by_channel=[wave[:2], wave[2:4]],
+        )
+        assert status2.name == "OK"
+        assert np.all(np.isfinite(force2)) and float(np.max(np.abs(force2))) > 1e-3
+        status3, force3 = session.forces(
+            SPECIES, [angular(upf)], np.array([0], dtype=np.uint8), [occ_flat], KWEIGHTS, alpha,
+            strategy="box",
+        )
+        assert status3.name == "OK" and np.max(np.abs(force2 - force3)) <= 1e-15
+        with pytest.raises(ValueError, match="occupations_by_k"):
             session.forces(
-                SPECIES, [angular(upf)], np.array([0], dtype=np.uint8), [OCC], KWEIGHTS, alpha,
-                strategy="box",
+                SPECIES, [angular(upf)], np.array([0], dtype=np.uint8), [[occ_flat]], KWEIGHTS,
+                alpha, strategy="box",
             )
         session._vxc_state["nspin"] = 1
         session._vxc_state["meta"] = None

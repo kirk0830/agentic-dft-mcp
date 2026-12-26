@@ -180,20 +180,23 @@ inline constexpr std::uint32_t OP_BOX_EIGENSOLVE = 0x021Au;
 inline constexpr std::uint32_t OP_BOX_DOMAIN_STATS = 0x021Bu;
 //: wave-39/W3-C（ADR-0085 D3）：盒能量 server 标量归约 RPC。
 //: 请求 `[ik u32, kb_spherical u32, weights_f64 ARRAY[nband], flat_index ARRAY,
-//: row_offsets ARRAY, row_counts ARRAY]`；回复 = 8 元素 float64 ARRAY，顺序
+//: row_offsets ARRAY, row_counts ARRAY, n_rows u32, temp_wfc_rows OPTIONAL_ARRAY]`（尾部两项
+//: 为 ADR-0085 A5.1 W6-1 验收整改纯追加；n_rows=0 表示不临时替换驻留 wfc）；
+//: 回复 = 8 元素 float64 ARRAY，顺序
 //: `(kinetic, e_sr_box, e_lr, e_kb_box, hartree, xc, band, rho_vxc)`。
 //: wire 纯追加、不 bump `RPC_VERSION`；码值 >0x0213 不进 `EXEC_SEQUENCE` 白名单。
 inline constexpr std::uint32_t OP_BOX_ENERGY = 0x021Cu;
 //: wave-39/W4-2（ADR-0085 D4）：盒自洽力 server 计算 RPC。
 //: 请求 `[ik u32, kb_spherical u32, weights_f64 ARRAY[nband_eff], flat_index ARRAY,
-//: row_offsets ARRAY, row_counts ARRAY, alpha F64]`（全为小数组/标量，零大场）；
+//: row_offsets ARRAY, row_counts ARRAY, alpha F64, n_rows u32,
+//: temp_wfc_rows OPTIONAL_ARRAY]`（尾部两项为 ADR-0085 A5.1 W6-1 验收整改纯追加）；
 //: 回复 = `(3·natom,)` float64 ARRAY（行主序 (natom,3) Ha/Bohr）。
 //: wire 纯追加、不 bump `RPC_VERSION`；码值 >0x0213 不进 `EXEC_SEQUENCE` 白名单。
 inline constexpr std::uint32_t OP_BOX_FORCES = 0x021Du;
 //: wave-39/W5（ADR-0085 D5）：盒自洽应力三成分（S_sr_box/S_kb_box/S_lr）server 计算 RPC。
 //: 请求 `[ik u32, kb_spherical u32, weights_f64 ARRAY[nband_eff], flat_index ARRAY,
-//: row_offsets ARRAY, row_counts ARRAY]`（全为小数组/标量，零大场）；
-//: 回复 = 18 元素 float64 ARRAY（`[S_sr(6), S_kb(6), S_lr(6)]` Voigt 序 xx,yy,zz,yz,xz,xy，
+//: row_offsets ARRAY, row_counts ARRAY, n_rows u32, temp_wfc_rows OPTIONAL_ARRAY]`
+//: （尾部两项为 ADR-0085 A5.1 W6-1 验收整改纯追加）；回复 = 18 元素 float64 ARRAY（`[S_sr(6), S_kb(6), S_lr(6)]` Voigt 序 xx,yy,zz,yz,xz,xy，
 //: Hartree/Bohr³、拉伸正）。wire 纯追加、不 bump `RPC_VERSION`；码值 >0x0213 不进
 //: `EXEC_SEQUENCE` 白名单。
 inline constexpr std::uint32_t OP_BOX_STRESS = 0x021Eu;

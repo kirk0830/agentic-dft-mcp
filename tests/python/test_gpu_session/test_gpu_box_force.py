@@ -320,9 +320,22 @@ def test_gpu_box_force_guards_and_no_rebuild(monkeypatch) -> None:
         gpu._impl.use_nlcc = False
         state = gpu._vxc_state
         state["nspin"] = 2
-        state["meta"] = {"nspin": 2, "generation": int(state["generation"]), "averaged": True}
-        with pytest.raises(NotImplementedError, match="W6"):
-            gpu.forces(*arrays, alpha, strategy="box")
+        state["meta"] = {"nspin": 2, "generation": int(state["generation"]), "averaged": False}
+        # nspin=2 正例（W6-1：平坦拼接占据 + 显式通道行块；显式 ψ 直入 device 核、不碰驻留槽）
+        wave = np.array(gpu.wfc(0))
+        occ_flat = np.array([1.0, 1.0, 0.8, 0.6])
+        status2, spin_force = gpu.forces(
+            SPECIES, [angular(UPF)], np.array([0], dtype=np.uint8), [occ_flat], KWEIGHTS, alpha,
+            strategy="box", wfc_by_channel=[wave[:2], wave[2:4]],
+        )
+        assert status2.name == "OK"
+        assert np.all(np.isfinite(spin_force)) and float(np.max(np.abs(spin_force))) > 1e-3
+        status3, resident_force = gpu.forces(
+            SPECIES, [angular(UPF)], np.array([0], dtype=np.uint8), [occ_flat], KWEIGHTS, alpha,
+            strategy="box",
+        )
+        assert status3.name == "OK" and np.max(np.abs(spin_force - resident_force)) <= 1e-15
+        assert np.array_equal(np.array(gpu.wfc(0)), wave)
         state["nspin"] = 1
         state["meta"] = None
         moved = POSITIONS + np.array([[0.05, 0.0, 0.0], [0.0, 0.0, 0.0]])

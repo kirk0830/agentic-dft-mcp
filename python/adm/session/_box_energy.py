@@ -30,7 +30,7 @@ from ._layout import (
 from ._vloc_lr import _track
 
 _NSPIN_NOT_IMPL = (
-    "calc_energy box 版 nspin=2 自旋分辨能量基本门归 ADR-0085 D11 W6，当前仅支持 nspin=1"
+    "calc_energy box 版只支持 nspin∈{1, 2}（nspin=2 基本门见 ADR-0085 增补 A5）"
 )
 
 
@@ -296,6 +296,8 @@ def _calc_box_energy_mpi(
             layout["flat_index"],
             layout["row_offsets"],
             layout["row_counts"],
+            0,
+            None,
         ],
     )
     if int(status) != 0 or len(reply) != len(ops.REPLY_SCHEMA[ops.OP_BOX_ENERGY]):
@@ -325,22 +327,40 @@ def calc_energy_box(
     nspin: int = 1,
     vxc_grid=None,
     kb_strategy: str = "box_uniform",
+    wfc_by_channel=None,
+    evals_by_channel=None,
 ) -> dict:
     """``strategy="box"`` 入口（由 ``_reduce.calc_energy`` 委托；W3-C 只替换 MPI 分支）。
 
-    守卫顺序：``kb_strategy`` 校验 → ``nspin==1`` → 轨识别 →
+    守卫顺序：``kb_strategy`` 校验 → ``nspin∈{1,2}`` → 轨识别 →
     ``prepare_box_operator`` 统一前置（Γ-only / ``use_nlcc=False`` → 球格点（spherical 档）→
     盒几何 → S2 盒缓存（含 positions 指纹）→ ``vloc_lr_g`` 代际指纹）。
     代际契约与 canonical 相同：驻留 ``rho_g``/``vh_g``/``vxc_grid`` 须为当前密度对应势场。
+
+    自旋（``nspin=2``，ADR-0085 增补 A5 / A5.1）：``occupations_by_k`` 是 ``[ispin][ik]`` 嵌套
+    （与 canonical ``_reduce.calc_energy`` 同形），``wfc_by_channel`` / ``evals_by_channel`` 是
+    ``[ispin][ik]`` 嵌套（与 ``accumulate_rho`` 同契约，缺 ``wfc_by_channel`` 即 ``ValueError``）；
+    ``rho_val_grid`` / ``rho_total_grid`` / ``vxc_grid`` 是 ``(npt, 2)``、``exc_grid`` 是
+    ``(npt,)`` 且必须显式给出（驻留槽只有单通道口径）。两通道带按行拼接后**一次**走既有盒核，
+    长程/LR 用总密度算一次。``nspin=1`` 路径与数值逐位不变（``wfc_by_channel`` /
+    ``evals_by_channel`` 在 ``nspin=1`` 下不参与计算）。
     """
     validate_strategy("box", kb_strategy, default_strategy="box")
-    if int(nspin) != 1:
+    if int(nspin) not in (1, 2):
         raise NotImplementedError(_NSPIN_NOT_IMPL)
     owner = getattr(session, "_impl", session)
     track = _track(owner)
     if track not in ("threads", "gpu", "mpi"):
         raise ValueError(f"calc_energy box 不支持的 backend track={track!r}")
     kb_spherical, layout = prepare_box_operator(session, 0, kb_strategy)
+    if int(nspin) == 2:
+        from ._box_spin import calc_box_energy_spin  # noqa: PLC0415（延迟：避开导入环）
+
+        return calc_box_energy_spin(
+            session, owner, track, occupations_by_k, kweights, ewald_energy, entropy,
+            smearing_sigma, rho_val_grid, rho_total_grid, exc_grid, vxc_grid, kb_strategy,
+            kb_spherical, layout, number_of_bands, wfc_by_channel, evals_by_channel,
+        )
     counts = _counts_of(occupations_by_k, number_of_bands)
     if track == "mpi":
         return _calc_box_energy_mpi(

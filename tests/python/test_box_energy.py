@@ -416,8 +416,6 @@ def test_guards_and_zero_rebuild(upf: dict, monkeypatch) -> None:
             calc_energy(session, [occ], np.array([1.0]), ewald, strategy="bogus")
         with pytest.raises(ValueError, match="kb_strategy"):
             calc_energy(session, [occ], np.array([1.0]), ewald, strategy="box", kb_strategy="bogus")
-        with pytest.raises(NotImplementedError, match="W6"):
-            calc_energy(session, [occ], np.array([1.0]), ewald, nspin=2, **kw)
         bc0 = box_cache_descriptor(session)
         lr0 = vloc_lr_g_descriptor(session)
         calc_energy(session, [occ], np.array([1.0]), ewald, **kw)
@@ -427,6 +425,36 @@ def test_guards_and_zero_rebuild(upf: dict, monkeypatch) -> None:
         assert bc1["spline_build_count"] == bc0["spline_build_count"]
         assert bc1["table_build_count"] == bc0["table_build_count"]
         assert lr1["build_count"] == lr0["build_count"]
+        # nspin=2 正例（W6-1：合法 [ispin][ik] 嵌套 + 显式通道波函数/本征值 + 显式 (npt,2) 网格）
+        npt = int(session.ngrid_x * session.ngrid_y * session.ngrid_z)
+        species = np.zeros(1, dtype=np.int32)
+        rho_spin = np.full((npt, 2), 1.0 / float(session.volume))
+        rho_xc, exc, vxc = calc_vh_vloc_vxc(session, rho_spin, [upf], species, POSITIONS)
+        session.potential_grid()
+        init_box_cache(session, [upf])
+        init_vloc_lr_g(session)
+        wfc = np.array(session.wfc(0))
+        spectrum = np.array(session.evals(0))
+        spin_energy = calc_energy(
+            session,
+            [[np.array([2.0])], [np.array([2.0])]],
+            np.array([1.0]), ewald, nspin=2, **kw,
+            rho_val_grid=rho_spin, rho_total_grid=rho_xc, exc_grid=exc, vxc_grid=vxc,
+            number_of_bands=[[1], [1]],
+            wfc_by_channel=[[wfc[:1]], [wfc[1:2]]],
+            evals_by_channel=[[spectrum[:1]], [spectrum[1:2]]],
+        )
+        assert np.isfinite(spin_energy["energy"])
+        assert set(spin_energy) == {
+            "kinetic", "vloc", "hartree", "xc", "nonlocal", "ewald",
+            "band", "rho_vxc", "energy", "free_energy",
+        }
+        with pytest.raises(ValueError, match="wfc_by_channel"):
+            calc_energy(
+                session, [[np.array([2.0])], [np.array([2.0])]], np.array([1.0]), ewald,
+                nspin=2, **kw, rho_val_grid=rho_spin, rho_total_grid=rho_xc,
+                exc_grid=exc, vxc_grid=vxc,
+            )
         # 伪造 MPI track 验证 W3-C 边界分支
         from adm.session import _box_energy as be  # noqa: PLC0415
         monkeypatch.setattr(be, "_track", lambda _owner: "mpi")

@@ -24,7 +24,7 @@ from adm.scf.hamiltonian_gpu import apply_kb_d_blocks_device
 from adm.scf.pwproj_gpu import calc_radial_bessel_transform, calc_spherical_bessel
 from adm.scf.stress_analytic import COULOMB_FACTOR
 
-from .box_force import _uniform_gradient_blocks
+from .box_force import _psi_argument, _uniform_gradient_blocks
 from .box_kb_act import _coupling_device
 from .box_quadrature import (
     integrate_boxes,
@@ -258,8 +258,14 @@ def _lr_stress_device(owner, workspace, boxes, volume):
     return flux
 
 
-def box_stress_device(session, owner, kb_spherical: bool, layout: dict, weights):
-    """GPU 轨自洽盒应力入口：返回 ``[S_sr_box, S_kb_box, S_lr]`` 三个 Voigt 6 host 数组。"""
+def box_stress_device(
+    session, owner, kb_spherical: bool, layout: dict, weights, psi=None
+):
+    """GPU 轨自洽盒应力入口：返回 ``[S_sr_box, S_kb_box, S_lr]`` 三个 Voigt 6 host 数组。
+
+    ``psi``（可选）为波函数**显式 host 矩阵** ``(count, ng)``（``nspin=2`` 时是两通道行块拼接）；
+    缺省 ``None`` 读驻留 ``wfc(0)`` 前缀（``nspin=1`` 路径逐字不变）。
+    """
     del layout  # GPU 轨恒等行序：KB 行映射由 descriptor 直读
     from .._box_cache import require_box_cache
     from .._boxes import require_boxes
@@ -279,7 +285,7 @@ def box_stress_device(session, owner, kb_spherical: bool, layout: dict, weights)
     kb6 = cupy.zeros(6, dtype=cupy.float64)
     if count > 0:
         weights_d = cupy.asarray(weights, dtype=cupy.float64)
-        psi_dev = workspace.array("wfc", 0)[:count]
+        psi_dev = _psi_argument(cupy, workspace, count, psi)
         field = _psi_field_device(owner, workspace, 0, psi_dev, descriptor)
         psi_boxes = _psi_boxes_device(owner, workspace, field, descriptor, boxes)
         short6 = _short_stress_device(cupy, workspace, boxes, psi_boxes, weights_d, volume)

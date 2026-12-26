@@ -375,11 +375,36 @@ def test_box_strategy_guards(monkeypatch) -> None:
             )
         session._vxc_state["nspin"] = 2
         try:
-            with pytest.raises(NotImplementedError):
+            # nspin=2 缺 stress_state → 明确 ValueError（须传 [ispin][ik] 波函数取数面）
+            with pytest.raises(ValueError, match="stress_state"):
                 calc_stress_mod(
                     session, [OCC], KWEIGHTS, energies, [angular(UPF)], ewald=ewald,
                     strategy="box",
                 )
+            # nspin=2 正例（W6-1：嵌套 [ispin][ik] 占据 + 合法 stress_state 取数面）
+            npt = int(session.ngrid_x * session.ngrid_y * session.ngrid_z)
+            rho_spin = np.stack([0.5 * rho_new, 0.5 * rho_new], axis=-1)
+            _rho_xc, _exc, vxc_spin = calc_vh_vloc_vxc(
+                session, rho_spin, [UPF], SPECIES, POSITIONS, spin_index=0
+            )
+            session.potential_grid()
+            init_box_cache(session, [UPF])
+            init_vloc_lr_g(session)
+            wave = np.array(session.wfc(0))
+            stress_state = {
+                "nspin": 2,
+                "xc": "lda_pz",
+                "rho_spin_grid": rho_spin,
+                "vxc_spin": vxc_spin,
+                "wfc": [[wave[:2]], [wave[2:4]]],
+            }
+            occ_nested = [[np.array([2.0, 2.0])], [np.array([2.0, 2.0])]]
+            spin_stress = calc_stress_mod(
+                session, occ_nested, KWEIGHTS, energies, [angular(UPF)], ewald=ewald,
+                stress_state=stress_state, strategy="box",
+            )
+            assert np.all(np.isfinite(spin_stress))
+            assert float(np.max(np.abs(spin_stress))) > 1e-8
         finally:
             session._vxc_state["nspin"] = 1
         monkeypatch.setattr(

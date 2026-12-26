@@ -189,8 +189,31 @@ def _ewald_force(workspace, owner, alpha: float):
     )
 
 
-def box_forces_device(session, owner, kb_spherical: bool, layout: dict, weights, alpha: float):
-    """GPU 轨自洽盒力入口：返回 ``(ForcesStatus.OK, force_host[natom,3])``（Ha/Bohr）。"""
+def _psi_argument(cupy, workspace, count: int, psi):
+    """显式通道拼接波函数（host ``(count, ng)``）或驻留 ``wfc(0)`` 前缀 → device 视图。
+
+    ``psi`` 显式给出即上 device（调用方给的波函数本就 host 数组，无 D2H）；``None`` 回退读驻留
+    ``wfc(0)`` 前 ``count`` 行（``nspin=1`` 与 canonical 拼接驻留约定逐字不变）。
+    """
+    if psi is None:
+        return workspace.array("wfc", 0)[: int(count)]
+    bands = cupy.asarray(np.ascontiguousarray(np.asarray(psi, dtype=np.complex128)))
+    if bands.ndim != 2 or int(bands.shape[0]) != int(count):
+        raise ValueError(
+            f"显式 ψ 须为 ({int(count)}, ng) 的二维数组，收到 {tuple(bands.shape)}"
+        )
+    return bands
+
+
+def box_forces_device(
+    session, owner, kb_spherical: bool, layout: dict, weights, alpha: float, psi=None
+):
+    """GPU 轨自洽盒力入口：返回 ``(ForcesStatus.OK, force_host[natom,3])``（Ha/Bohr）。
+
+    ``psi``（可选）为两通道/单通道波函数**显式 host 矩阵** ``(count, ng)``（``nspin=2`` 时由
+    ``forces_dispatch`` 拼接两条通道行块）；缺省 ``None`` 读驻留 ``wfc(0)`` 前缀（``nspin=1``
+    路径逐字不变）。
+    """
     del layout  # GPU 轨恒等行序：KB 行映射由 descriptor 直读（同 kb_box_* device act）
     from adm import _core
 
@@ -211,7 +234,7 @@ def box_forces_device(session, owner, kb_spherical: bool, layout: dict, weights,
     force = cupy.zeros((natom, 3), dtype=cupy.float64)
     if count > 0:
         weights_d = cupy.asarray(weights, dtype=cupy.float64)
-        psi_dev = workspace.array("wfc", 0)[:count]
+        psi_dev = _psi_argument(cupy, workspace, count, psi)
         field = _psi_field_device(owner, workspace, 0, psi_dev, descriptor)
         psi_boxes = _psi_boxes_device(owner, workspace, field, descriptor, boxes)
         force += _short_force_device(

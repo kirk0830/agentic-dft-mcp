@@ -352,6 +352,8 @@ def calc_energy(
             nspin=int(nspin),
             vxc_grid=vxc_grid,
             kb_strategy=kb_strategy,
+            wfc_by_channel=wfc_by_channel,
+            evals_by_channel=evals_by_channel,
         )
     _note_spin(session, int(nspin))
     npt = mesh_point_count(session)

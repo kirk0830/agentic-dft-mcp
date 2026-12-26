@@ -225,8 +225,39 @@ def test_gpu_box_stress_guards_and_no_rebuild(monkeypatch) -> None:
             )
         gpu._vxc_state["nspin"] = 2
         try:
-            with pytest.raises(NotImplementedError):
+            # nspin=2 缺 stress_state → 明确 ValueError
+            with pytest.raises(ValueError, match="stress_state"):
                 _stress_matrix(gpu, inputs, "box_uniform", strategy="box")
+            # nspin=2 正例（W6-1：嵌套占据 + 合法 stress_state；显式 ψ 直入 device 核）
+            from adm.session import init_box_cache, init_vloc_lr_g  # noqa: PLC0415
+            from adm.session._staging import calc_vh_vloc_vxc  # noqa: PLC0415
+            from box_force_state import SPECIES  # noqa: PLC0415
+
+            npt = int(gpu.ngrid_x * gpu.ngrid_y * gpu.ngrid_z)
+            rho_spin = np.full((npt, 2), 0.5 * 8.0 / float(gpu.volume))
+            _rho_xc, _exc, vxc_spin = calc_vh_vloc_vxc(
+                gpu, rho_spin, [UPF], SPECIES, POSITIONS, spin_index=0
+            )
+            gpu.potential_grid()
+            init_box_cache(gpu, [UPF])
+            init_vloc_lr_g(gpu)
+            wave = np.array(gpu.wfc(0))
+            stress_state = {
+                "nspin": 2,
+                "xc": "lda_pz",
+                "rho_spin_grid": rho_spin,
+                "vxc_spin": vxc_spin,
+                "wfc": [[wave[:2]], [wave[2:4]]],
+            }
+            occ_nested = [[np.array([2.0, 2.0])], [np.array([2.0, 2.0])]]
+            spin_stress = calc_stress(
+                gpu, occ_nested, KWEIGHTS, inputs["energies"], [angular(UPF)],
+                ewald=inputs["ewald"], stress_state=stress_state, strategy="box",
+                kb_strategy="box_uniform",
+            )
+            assert np.all(np.isfinite(spin_stress))
+            assert float(np.max(np.abs(spin_stress))) > 1e-8
+            assert np.array_equal(np.array(gpu.wfc(0)), wave)
         finally:
             gpu._vxc_state["nspin"] = 1
         moved = POSITIONS.copy()

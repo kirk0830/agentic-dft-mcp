@@ -356,8 +356,31 @@ def test_mpi_box_energy_guards_and_canonical_regression(monkeypatch) -> None:
             calc_energy(session, [EMBEDDED], KW, EWALD, strategy="bogus")
         with pytest.raises(ValueError, match="kb_strategy"):
             calc_energy(session, [EMBEDDED], KW, EWALD, strategy="box", kb_strategy="bogus")
-        with pytest.raises(NotImplementedError, match="W6"):
-            calc_energy(session, [EMBEDDED], KW, EWALD, strategy="box", nspin=2)
+        # nspin=2 正例（W6-1：MPI 轨 [ispin][ik] 嵌套 + 显式通道波函数/本征值 + (npt,2) 网格）
+        npt = int(session.ngrid_x * session.ngrid_y * session.ngrid_z)
+        rho_spin = np.full((npt, 2), 1.0 / float(session.volume))
+        rho_xc, exc, vxc = calc_vh_vloc_vxc(
+            session, rho_spin, [upf], np.zeros(1, dtype=np.int32), POSITIONS, spin_index=0
+        )
+        session.potential_grid()
+        init_box_cache(session, [upf])
+        init_vloc_lr_g(session)
+        wave = np.array(session.wfc(0))
+        spectrum = np.array(session.evals(0))
+        spin_energy = calc_energy(
+            session, [[np.array([2.0])], [np.array([2.0])]], KW, EWALD,
+            strategy="box", nspin=2, rho_val_grid=rho_spin, rho_total_grid=rho_xc,
+            exc_grid=exc, vxc_grid=vxc, number_of_bands=[[1], [1]],
+            wfc_by_channel=[[wave[:1]], [wave[1:2]]],
+            evals_by_channel=[[spectrum[:1]], [spectrum[1:2]]],
+        )
+        assert np.isfinite(spin_energy["energy"])
+        with pytest.raises(ValueError, match="wfc_by_channel"):
+            calc_energy(
+                session, [[np.array([2.0])], [np.array([2.0])]], KW, EWALD,
+                strategy="box", nspin=2, rho_val_grid=rho_spin, rho_total_grid=rho_xc,
+                exc_grid=exc, vxc_grid=vxc,
+            )
         with pytest.raises(ValueError, match="外部网格覆盖"):
             calc_energy(
                 session, [EMBEDDED], KW, EWALD, strategy="box",
@@ -379,6 +402,42 @@ def test_mpi_box_energy_guards_and_canonical_regression(monkeypatch) -> None:
         with pytest.raises(RuntimeError, match="vloc_lr_g"):
             _box_energy(session, "box_uniform")
         assert np.isfinite(calc_energy(session, [EMBEDDED], KW, EWALD, strategy="canonical")["energy"])
+
+
+def test_box_energy_optional_prefix_wfc_roundtrip() -> None:
+    """``OP_BOX_ENERGY`` 尾部纯追加 ``(n_rows, prefix_wfc_rows)`` 的 nil / 非空往返。"""
+    from adm import rpc  # noqa: PLC0415
+
+    op = ops.OP_BOX_ENERGY
+    assert op == 0x021C
+    assert ops.REQUEST_SCHEMA[op] == (
+        ops.U32, ops.U32, ops.ARRAY, ops.ARRAY, ops.ARRAY, ops.ARRAY, ops.U32,
+        ops.OPTIONAL_ARRAY,
+    )
+    assert ops.REPLY_SCHEMA[op] == (ops.ARRAY,)
+    for tail in (
+        [0, None],
+        [2, np.array([[1.0 + 2.0j, -0.5], [0.25, 0.5 - 1.0j]], dtype=np.complex128)],
+    ):
+        fields = [
+            0,
+            1,
+            np.array([2.0, -0.5], dtype=np.float64),
+            np.array([0, 2, 1], dtype=np.int64),
+            np.array([0, 12], dtype=np.int64),
+            np.array([4, 4], dtype=np.int64),
+            *tail,
+        ]
+        payload = rpc.encode_payload(op, fields)
+        decoded = rpc.decode_payload(op, payload)
+        assert decoded[6] == tail[0]
+        for index in (2, 3, 4, 5):
+            np.testing.assert_array_equal(decoded[index], fields[index])
+        if tail[1] is None:
+            assert decoded[7] is None
+        else:
+            np.testing.assert_array_equal(decoded[7], tail[1])
+        assert rpc.encode_payload(op, decoded) == payload
 
 
 def test_zz_record_metrics() -> None:
