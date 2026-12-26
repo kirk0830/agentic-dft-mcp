@@ -103,6 +103,9 @@ struct BoxDomainPlan {
     std::vector<std::size_t> fft_nplane_per_rank;
     DomainPointPlan uniform;
     DomainPointPlan spherical;
+    // wave-39/W6-3b（ADR-0085 A3.3 G-A）：通用任意点集紧凑 stencil 点集槽（与 uniform/spherical
+    // 内置盒表独立；由 `build_point_domain_plan` 单组点表填充）。
+    DomainPointPlan generic;
     DomainScratch scratch;
 };
 
@@ -737,6 +740,57 @@ KappaCouplingData validate_kappa_coupling(CpuCalculationContext& context, bool k
     coupling.block_offsets = context.kb_c_block_offsets();
     coupling.c_kb = static_cast<double>(stencil_npt) / context.volume();
     return coupling;
+}
+
+// 域计划公共外壳：全局网格形状 + 波 FFT 平面划分表（不填任何点集槽）。
+std::shared_ptr<BoxDomainPlan> make_base_domain_plan(CpuCalculationContext& context) {
+    const FftGridRankPartition& part = context.partition_wave();
+    const std::size_t nrank = static_cast<std::size_t>(context.comm().size());
+    const std::size_t size_z = context.ngrid_z();
+    std::size_t total_part_planes = 0U;
+    for (std::size_t rank_index = 0; rank_index < nrank; ++rank_index) {
+        total_part_planes += part.nplane_per_rank[rank_index];
+    }
+    if (total_part_planes != size_z || part.nplane_per_rank.size() != nrank) {
+        throw std::invalid_argument("box domain: FFT 平面划分总数与 stencil 网格 nz 不符");
+    }
+    auto plan = std::make_shared<BoxDomainPlan>();
+    plan->ngrid_x = context.ngrid_x();
+    plan->ngrid_y = context.ngrid_y();
+    plan->ngrid_z = size_z;
+    plan->plane_stride = plan->ngrid_x * plan->ngrid_y;
+    plan->grid_points = plan->plane_stride * size_z;
+    plan->fft_plane_start = part.plane_start;
+    plan->fft_nplane_per_rank = part.nplane_per_rank;
+    plan->fft_owner_of_z.assign(size_z, nrank);
+    for (std::size_t rank_index = 0; rank_index < nrank; ++rank_index) {
+        for (std::size_t local_plane = 0; local_plane < part.nplane_per_rank[rank_index];
+             ++local_plane) {
+            plan->fft_owner_of_z[part.plane_start[rank_index] + local_plane] = rank_index;
+        }
+    }
+    return plan;
+}
+
+// 非加密（s=1）波网格域 FFT 路由：与 setup 全局网格/`map_wave(ik)` 同口径（G-A 不碰加密槽）。
+DomainFftRoute make_wave_route(CpuCalculationContext& context, std::size_t ik) {
+    return DomainFftRoute{
+        context.comm(),
+        context.partition_wave(),
+        context.map_wave(ik),
+        context.stick_columns_wave(),
+        context.ngrid_x(),
+        context.ngrid_y(),
+        context.ngrid_z(),
+        context.slab_work(),
+        context.stick_work_wave(),
+        context.send_buf(),
+        context.recv_buf(),
+        context.plans_wave(),
+        context.validate_taken_wave(),
+        context.validate_locals_wave(),
+        context.validate_counts_wave(),
+    };
 }
 
 } // namespace
@@ -1439,6 +1493,152 @@ DavidsonApplier make_box_hpsi_applier(CpuCalculationContext& context, std::size_
         box_domain_sr_apply(context, ik, domain_plan, vectors, applied);
         box_domain_kb_apply(context, ik, kb_spherical, layout, domain_plan, vectors, applied);
     };
+}
+
+// ---- wave-39/W6-3b（ADR-0085 A3.3 G-A）：通用任意点集紧凑 stencil 属主分治 W / Wᵀ ----
+// 机制 G：与内置球格点路径共用 `domain_w_apply` / `domain_transpose_apply` 同一份 W/Wᵀ 核
+// （窄 halo 平面交换 + `points_compact_gather`/`points_compact_scatter`），仅把点表来源换成
+// 调用方驻留的通用紧凑表；不复制任何域 gather/scatter 代码，也不借用内置球格点槽。
+
+std::shared_ptr<BoxDomainPlan> build_point_domain_plan(CpuCalculationContext& context,
+                                                       std::span<const double> weights,
+                                                       std::span<const std::int64_t> base,
+                                                       std::size_t npoints) {
+    if (weights.size() != SPHERICAL_WEIGHTS * npoints ||
+        base.size() != SPHERICAL_BASES * npoints) {
+        throw std::invalid_argument("build_point_domain_plan: 紧凑表长须为 24·npoints / 3·npoints");
+    }
+    const std::array<std::size_t, 3> extents{context.ngrid_x(), context.ngrid_y(),
+                                            context.ngrid_z()};
+    for (std::size_t point = 0; point < npoints; ++point) {
+        for (std::size_t component = 0; component < 3U; ++component) {
+            const std::int64_t value = base[3U * point + component];
+            if (value < 0 || static_cast<std::size_t>(value) >= extents[component]) {
+                throw std::invalid_argument("build_point_domain_plan: 基格点下标为负或越界");
+            }
+        }
+    }
+    std::shared_ptr<BoxDomainPlan> plan = make_base_domain_plan(context);
+    std::vector<double> offset_double(base.size(), 0.0);
+    for (std::size_t index = 0; index < base.size(); ++index) {
+        offset_double[index] = static_cast<double>(base[index]);
+    }
+    const std::vector<std::size_t> point_offsets{0U};
+    const std::vector<std::size_t> point_counts{npoints};
+    const std::vector<double> int_weights(npoints, 1.0);
+    build_domain_point_plan(context, *plan, DomainStencilKind::compactlagrange, SPHERICAL_WEIGHTS,
+                            point_offsets, point_counts, int_weights, weights, offset_double,
+                            plan->generic);
+    if (plan->generic.total_points != npoints ||
+        plan->generic.owned_compact_w.size() != SPHERICAL_WEIGHTS * plan->generic.owned_count ||
+        plan->generic.owned_compact_base.size() != SPHERICAL_BASES * plan->generic.owned_count) {
+        throw std::invalid_argument("build_point_domain_plan: 域点计划与紧凑表不符");
+    }
+    return plan;
+}
+
+std::uint64_t store_point_stencil(CpuCalculationContext& context,
+                                  std::span<const double> weights,
+                                  std::span<const std::int64_t> base, std::size_t npoints) {
+    std::shared_ptr<BoxDomainPlan> plan =
+        build_point_domain_plan(context, weights, base, npoints);
+    auto& plans = context.point_stencil_plans();
+    std::uint64_t& seed = context.mutable_point_stencil_seed();
+    while (plans.size() >= POINT_STENCIL_SLOT_LIMIT) {
+        plans.erase(plans.begin());
+    }
+    const std::uint64_t token = seed;
+    ++seed;
+    plans.emplace(token, std::move(plan));
+    return token;
+}
+
+std::size_t point_plan_count(const std::shared_ptr<BoxDomainPlan>& plan) {
+    if (!plan) {
+        throw std::invalid_argument("point_plan_count: 域计划为空");
+    }
+    return plan->generic.total_points;
+}
+
+const std::shared_ptr<BoxDomainPlan>& point_stencil_plan(CpuCalculationContext& context,
+                                                         std::uint64_t token) {
+    auto& plans = context.point_stencil_plans();
+    const auto found = plans.find(token);
+    if (found == plans.end()) {
+        throw std::invalid_argument("point_stencil_plan: 未知 stencil token " +
+                                    std::to_string(token));
+    }
+    return found->second;
+}
+
+void point_domain_gather(CpuCalculationContext& context, std::size_t ik,
+                         const std::shared_ptr<BoxDomainPlan>& plan,
+                         const DenseMatrix& coefficients, std::span<Complex> point_values) {
+    if (!plan) {
+        throw std::invalid_argument("point_domain_gather: 域计划为空");
+    }
+    const DomainPointPlan& point_plan = plan->generic;
+    const std::size_t batch = coefficients.rows();
+    const std::size_t total = point_plan.total_points;
+    if (point_values.size() != batch * total) {
+        throw std::invalid_argument("point_domain_gather: point_values 长须为 nband·npoints");
+    }
+    if (static_cast<std::size_t>(coefficients.cols()) != context.map_wave(ik).ngmax ||
+        plan->ngrid_x != context.ngrid_x() || plan->ngrid_y != context.ngrid_y() ||
+        plan->ngrid_z != context.ngrid_z()) {
+        throw std::invalid_argument("point_domain_gather: 系数列数或网格形状与驻留计划不符");
+    }
+    if (batch == 0U || total == 0U) {
+        return;
+    }
+    const DomainFftRoute fft = make_wave_route(context, ik);
+    std::vector<Complex> owned_values(batch * point_plan.owned_count, Complex{});
+    domain_w_apply(context, fft, *plan, point_plan, coefficients, owned_values);
+    std::vector<Complex> local_global(batch * total, Complex{});
+    for (std::size_t j = 0; j < point_plan.owned_count; ++j) {
+        const std::size_t global_point = point_plan.owned_global_ids[j];
+        for (std::size_t band = 0; band < batch; ++band) {
+            local_global[band * total + global_point] =
+                owned_values[band * point_plan.owned_count + j];
+        }
+    }
+    // 点值规模（nband·npoints）小 allreduce：各 rank 拿到同一份全局点序点值（非全网格集合通信）。
+    std::vector<Complex> summed(batch * total, Complex{});
+    allreduce(fft.cd, local_global.data(), summed.data(), batch * total);
+    std::copy(summed.begin(), summed.end(), point_values.begin());
+}
+
+void point_domain_scatter(CpuCalculationContext& context, std::size_t ik,
+                          const std::shared_ptr<BoxDomainPlan>& plan,
+                          std::span<const Complex> point_values, std::size_t batch, double scale,
+                          DenseMatrix& applied) {
+    if (!plan) {
+        throw std::invalid_argument("point_domain_scatter: 域计划为空");
+    }
+    const DomainPointPlan& point_plan = plan->generic;
+    const std::size_t total = point_plan.total_points;
+    if (point_values.size() != batch * total) {
+        throw std::invalid_argument("point_domain_scatter: point_values 长须为 nband·npoints");
+    }
+    if (static_cast<std::size_t>(applied.rows()) != batch ||
+        static_cast<std::size_t>(applied.cols()) != context.map_wave(ik).ngmax ||
+        plan->ngrid_x != context.ngrid_x() || plan->ngrid_y != context.ngrid_y() ||
+        plan->ngrid_z != context.ngrid_z()) {
+        throw std::invalid_argument("point_domain_scatter: 输出形状或网格与驻留计划不符");
+    }
+    if (batch == 0U || total == 0U) {
+        return;
+    }
+    const DomainFftRoute fft = make_wave_route(context, ik);
+    std::vector<Complex> owned_values(batch * point_plan.owned_count, Complex{});
+    for (std::size_t j = 0; j < point_plan.owned_count; ++j) {
+        const std::size_t global_point = point_plan.owned_global_ids[j];
+        for (std::size_t band = 0; band < batch; ++band) {
+            owned_values[band * point_plan.owned_count + j] =
+                point_values[band * total + global_point];
+        }
+    }
+    domain_transpose_apply(context, fft, *plan, point_plan, owned_values, batch, scale, applied);
 }
 
 } // namespace adm

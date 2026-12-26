@@ -1,14 +1,58 @@
 #pragma once
 
+#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <vector>
 
 #include "adm/binding/cpu_calculation_context.h"
 #include "adm/scf/davidson.h"
 
 namespace adm {
+
+// wave-39/W6-3b（ADR-0085 A3.3 G-A）：通用任意点集紧凑 stencil token 槽容量上限（满时按
+// token 升序淘汰最旧 ⇒ 显式有界缓存，禁无界驻留）。
+inline constexpr std::size_t POINT_STENCIL_SLOT_LIMIT = 8U;
+
+// wave-39/W6-3b（ADR-0085 A3.3 G-A）：任意点集紧凑 Lagrange 表 → 属主空间分治域计划。
+// 输入 `weights` (24·npoints,) / `base` (3·npoints,) 与内置球格点表同格式（本函数与内置盒/
+// 球格点表**完全独立**，不读也不写 `spherical_upload_*` 槽）。计划自带 FFT 平面划分 +
+// 点属主表 + 窄 halo 通信清单；网格 = setup 全局网格（非加密 s）。
+std::shared_ptr<BoxDomainPlan> build_point_domain_plan(CpuCalculationContext& context,
+                                                       std::span<const double> weights,
+                                                       std::span<const std::int64_t> base,
+                                                       std::size_t npoints);
+
+// 登记/替换通用点集 stencil（token 从 1 单调递增；满容量淘汰最旧）。返回 token。
+std::uint64_t store_point_stencil(CpuCalculationContext& context,
+                                  std::span<const double> weights,
+                                  std::span<const std::int64_t> base, std::size_t npoints);
+
+// 取已登记 token 的域计划；未登记 token 抛 std::invalid_argument。
+const std::shared_ptr<BoxDomainPlan>& point_stencil_plan(CpuCalculationContext& context,
+                                                         std::uint64_t token);
+
+// 通用点集域计划的全局点数（`BoxDomainPlan` 对调用方不透明，经本入口读）。
+std::size_t point_plan_count(const std::shared_ptr<BoxDomainPlan>& plan);
+
+// 通用点集 W（gather）：coefficients = 本 rank 局部波系数 (nband, ng_w(ik))；`point_values`
+// (nband, npoints) 覆盖写为**全局点序**点值（各 rank 经 nband·npoints 规模小 allreduce 取得
+// 同一份，禁全网格集合通信）。
+void point_domain_gather(CpuCalculationContext& context, std::size_t ik,
+                         const std::shared_ptr<BoxDomainPlan>& plan,
+                         const DenseMatrix& coefficients,
+                         std::span<std::complex<double>> point_values);
+
+// 通用点集 Wᵀ（scatter）：`point_values` (nband, npoints) 全局点序；输出 `applied`
+// += scale·(局部 G 行 transpose 变换)，与 `point_domain_gather` 的 FFT 链精确互伴
+// （scale = prod(网格) 时 `<Wψ, φ>_points == <ψ, W†φ>_G` 逐位；FFT 归一约定见 docstring）。
+void point_domain_scatter(CpuCalculationContext& context, std::size_t ik,
+                          const std::shared_ptr<BoxDomainPlan>& plan,
+                          std::span<const std::complex<double>> point_values, std::size_t batch,
+                          double scale,
+                          DenseMatrix& applied);
 
 // KB S2 行表布局（由 Python 描述符在 setup 期预计算并显式传入，禁在 C++ 复原映射列序）。
 struct BoxHpsiLayout {

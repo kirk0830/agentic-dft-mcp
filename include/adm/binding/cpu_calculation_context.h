@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <fftw3.h>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -773,6 +774,14 @@ public:
     std::array<std::uint64_t, 10> box_domain_stats() const;
     void reset_box_domain_stats() noexcept;
 
+    // ---- wave-39/W6-3b（ADR-0085 A3.3 G-A）：通用任意点集紧凑 stencil token 槽 ----
+    // token → 属主域计划（`BoxDomainPlan` 的 generic 点集槽）；与内置 uniform/spherical 盒与
+    // 球格点表**完全独立**（禁借用 spherical_upload_* 槽做暂存）。容量上限由
+    // `POINT_STENCIL_SLOT_LIMIT`（见 `adm/scf/box_hamiltonian.h`）约束，满时丢最旧 token；
+    // setup/clean（`release_prepared`）全清。跨会话隔离 = 每会话独立 context 实例自带本表。
+    std::map<std::uint64_t, std::shared_ptr<BoxDomainPlan>>& point_stencil_plans() noexcept;
+    std::uint64_t& mutable_point_stencil_seed() noexcept;
+
     // ---- wave-22/B6a-3（ADR-0064 D6.3/D6.5）：加密网格（s≥2）分布式 FFT 槽 ----
     // 仅 `box_grid_refine() > 1` 时在 `prepare_box_cache`（setup 一次）建立：`refine × global` 网格
     // 的 `FftGridRankPartition` + 每 k `PlanewaveParallelMapping` + 棒表 + 4 槽 FFTW plan +
@@ -1160,6 +1169,9 @@ private:
     // wave-39/W3-B1（ADR-0085 D6）：属主计划与通信结构计数（10 槽定义见 box_domain_stats）。
     std::shared_ptr<BoxDomainPlan> box_domain_plan_;
     std::array<std::uint64_t, 10> box_domain_stats_local_{};
+    // wave-39/W6-3b（ADR-0085 A3.3 G-A）：通用点集紧凑 stencil 槽（token 从 1 起单调递增）。
+    std::map<std::uint64_t, std::shared_ptr<BoxDomainPlan>> point_stencil_plans_;
+    std::uint64_t point_stencil_seed_ = 1U;
     std::uint64_t box_domain_owned_uniform_ = 0U;
     Buffer<fftw_plan> plans_wave_; // 最后声明：析构先于工作缓冲
     Buffer<fftw_plan> plans_density_;

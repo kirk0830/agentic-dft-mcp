@@ -208,6 +208,30 @@ inline constexpr std::uint32_t OP_QUADRATIC_CONTRACT = 0x021Fu;
 //: 经 explicit_input_operand 按 rank 本地 G 块拼接输入，g_cart 由 server 驻留 map_density_ 生成）；
 //: 回复 = `[force(3*natom), energy]` float64。
 inline constexpr std::uint32_t OP_FIELD_FORM_FACTOR = 0x0221u;
+//: wave-39/W6-3b（ADR-0085 A3.3 G-A）：通用点集紧凑 Lagrange stencil 登记/驻留。
+//: 请求 `[npoints u32, weights ARRAY f64 (24·N), base_index ARRAY i64 (3·N)]`；回复 = `[token u64]`。
+//: 表存进本会话 context 的通用紧凑表 token 槽（容量上限 `POINT_STENCIL_SLOT_LIMIT`，与内置
+//: 盒/球格点槽完全独立）。wire 纯追加、不 bump `RPC_VERSION`；码值 >0x0221 不进
+//: `EXEC_SEQUENCE` 白名单。
+inline constexpr std::uint32_t OP_POINT_STENCIL_STORE = 0x0222u;
+//: wave-39/W6-3b（ADR-0085 A3.3 G-A）：通用点集 W（gather，`ψ_G → 点值`）。请求
+//: `[token u64, ik u32, nband u32, batch ARRAY complex128]`（batch 为 rank 序分段的局部波
+//: 系数，经 `explicit_input_operand` 拼回本 rank 段）；回复 = `[point_values ARRAY complex128]`
+//: 展平 `(nband, npoints)` 全局点序（各 rank 同值，经 nband·npoints 规模小 allreduce，零全网格
+//: 集合通信）。守卫 = SETUP + token 已登记。
+inline constexpr std::uint32_t OP_POINT_STENCIL_GATHER = 0x0223u;
+//: wave-39/W6-3b（ADR-0085 A3.3 G-A）：通用点集 Wᵀ（scatter，`点值 → G 系数`）。请求
+//: `[token u64, ik u32, nband u32, scale f64, point_values ARRAY complex128 (nband·npoints
+//: 全局点序)]`；回复 = `[applied ARRAY complex128]` 展平 `(nband, ng_w(ik))` 规范行序
+//: （各 rank 局部 G 行经既有 `assemble_wave_reply` 同法归并）。`scale` 显式透传（精确互伴取
+//: `prod(网格)`；FFT 归一约定见 session docstring）。
+inline constexpr std::uint32_t OP_POINT_STENCIL_SCATTER = 0x0224u;
+//: wave-39/W6-3b（ADR-0085 A3.3 G-B）：通用径向/基函数值表与 ∇_r 梯度表（replicated 输入，
+//: server 端既有 C++ 核计算）。请求 `[quantity u32, nchannel u32, nnodes u32, nodes ARRAY f64,
+//: values ARRAY f64 (nchannel·nnodes), angular ARRAY i64 (长 0 ⇒ 纯径向；否则 = 通道 l),
+//: cutoff f64, radii ARRAY f64, unit ARRAY f64]`（quantity 0 = 值表、1 = 梯度表）；回复 =
+//: `[table ARRAY f64]`（值表 `(nrows, npoint)` 或梯度表 `(3·nrows, npoint)` 展平）。
+inline constexpr std::uint32_t OP_RADIAL_BASIS_TABLE = 0x0225u;
 //: wave-17：批量序列执行（N 个热点原语请求打包成 1 帧，server 侧循环分派后一次回全部子回复）。
 //: 子 op 只允许已登记热点原语（`OP_EIGENSOLVE`..`OP_KB_FROM_PWPROJ`；禁嵌套序列/生命周期/
 //: 数据平面）；子调用遇服务端语义拒绝（status >= 0x0100）即停手（后续子调用不执行），失败子

@@ -131,6 +131,22 @@ AFFORDANCES: dict[str, str] = {
     "field_form_factor_force": (
         "通用 G 空间形式因子力与能量（多子集 atom_indices 回写；normalization 显式透传）"
     ),
+    "build_point_stencil": (
+        "G-A 任意点集紧凑 Lagrange 8 节点表构建与驻留（去算符语义：点集由笛卡尔坐标给出，"
+        "只驻留 (24·N,) 权 + (3·N,) 基下标，回 token + 精确 resident_bytes）"
+    ),
+    "point_stencil_tables": (
+        "显式读回驻留紧凑 stencil 表本体（weights (N,24) + base_index (N,3)；ADR-0056 数据面）"
+    ),
+    "stencil_gather_points": (
+        "G-A 点采样 W：波函数系数（经既有 G→网格 FFT）或网格场 → (nband, npoints) 点值"
+    ),
+    "stencil_scatter_points": (
+        "G-A 回散 Wᵀ：点值 → 网格增量或（scale 显式）精确伴随回 G 系数（可选点值/网格/系数）"
+    ),
+    "radial_basis_table": (
+        "G-B 通用径向/基函数值与 ∇_r 梯度表（径向数据 + 可选通道 l 列表；超截断严格 0）"
+    ),
     "ensure_psinkr": (
         "惰性触发当前 (ik, iband) 的实空间 ψ iFFT（同标签零 iFFT；wfc 变/换带/换 k 才重算）"
     ),

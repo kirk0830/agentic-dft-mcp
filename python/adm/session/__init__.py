@@ -39,6 +39,12 @@ from ._generic_contraction import (
     quadratic_form_value,
 )
 from ._layout import density_g_rows, density_rows, gather_rows, scatter_rows, wave_rows
+from ._point_stencil import (
+    build_point_stencil,
+    point_stencil_tables,
+    stencil_gather_points,
+    stencil_scatter_points,
+)
 from ._potential_group import potential_group_descriptor
 from ._psinkr import ensure_psinkr, invalidate_psinkr, psinkr_descriptor
 from ._prep import (
@@ -57,6 +63,7 @@ from ._reduce import (
     check_rho_e_conv,
     mix_rho,
 )
+from ._radial_basis import radial_basis_table
 from ._reference import reference_scf
 from ._stress import allocate_stress, calc_stress, init_stress_staging, stress_terms
 from ._symmetry import (
@@ -138,4 +145,9 @@ __all__ = [
     "upload_wave_to_boxes",
     "vloc_lr_g_descriptor",
     "wave_rows",
+    "radial_basis_table",
+    "build_point_stencil",
+    "point_stencil_tables",
+    "stencil_gather_points",
+    "stencil_scatter_points",
 ]

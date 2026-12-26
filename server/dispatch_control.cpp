@@ -1186,6 +1186,10 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
     case OP_BOX_STRESS:
     case OP_QUADRATIC_CONTRACT:
     case OP_FIELD_FORM_FACTOR:
+    case OP_POINT_STENCIL_STORE:
+    case OP_POINT_STENCIL_GATHER:
+    case OP_POINT_STENCIL_SCATTER:
+    case OP_RADIAL_BASIS_TABLE:
     case OP_FETCH_METADATA:
         dispatch_primitive_request(context, request_op, fields, reply_op, reply_payload);
         return;

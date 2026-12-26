@@ -70,6 +70,13 @@ namespace adm {
 //: 骨架期显式"数值核未实装"（可恢复语义拒绝；0x0100 起与内核状态枚举值域不相交）。
 inline constexpr std::uint32_t BOX_STATUS_NOT_IMPLEMENTED = 0x0102u;
 
+//: wave-39/W6-3b（ADR-0085 A3.3 G-A）：各 rank 局部 G 行结果 → 全局规范行序（`g_index_glb`
+//: 升序 = 串行枚举序 = client batch 列序）的完整波函数回复（唯一实现；`box_kernels` 与
+//: `point_stencil_rpc` 共用，禁第二份归并）。
+std::vector<std::complex<double>> assemble_wave_reply(CpuCalculationContext& context,
+                                                      std::size_t ik,
+                                                      const std::vector<std::complex<double>>& local_result);
+
 //: 处理四个小盒策略 act op（0x0214–0x0217）；`reply_op` = `reply_op(request_op)`。
 void dispatch_box_request(CpuCalculationContext& context, std::uint32_t request_op,
                           std::span<const FieldValue> fields, std::uint32_t& reply_op,

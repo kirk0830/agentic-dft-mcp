@@ -501,65 +501,6 @@ std::vector<Complex> decode_local_wave(const CpuCalculationContext& context, std
     return local;
 }
 
-// 叶子结果全秩归并 → 全局规范行序（g_index_glb 升序 = 串行枚举序 = client batch 列序）。
-std::vector<Complex> assemble_wave_reply(CpuCalculationContext& context, std::size_t ik,
-                                         const std::vector<Complex>& local_result) {
-    const std::size_t local_rows = context.map_wave(ik).ngmax;
-    std::vector<Complex> local(local_rows, Complex{});
-    if (local_result.size() == local_rows) {
-        local = local_result;
-    }
-    const int nrank = context.comm().size();
-    if (nrank == 1) {
-        return local;
-    }
-    const std::vector<std::int64_t> gathered_counts =
-        gather_local_counts(context.comm(), static_cast<std::int64_t>(local_rows));
-    std::vector<std::size_t> counts(gathered_counts.size(), 0U);
-    std::vector<std::size_t> starts(gathered_counts.size(), 0U);
-    std::size_t total = 0U;
-    for (std::size_t rank = 0; rank < gathered_counts.size(); ++rank) {
-        counts[rank] = static_cast<std::size_t>(gathered_counts[rank]);
-        starts[rank] = total;
-        total += counts[rank];
-    }
-    // ADR-0079 P3：逐调用 allgather 现算的段表 → context per-session int scratch（两 gatherv
-    // 共用）。
-    detail::to_int_in_place(context.comm_count_int(), counts);
-    detail::to_int_in_place(context.comm_start_int(), starts);
-    const std::span<std::int32_t> count_int = context.comm_count_int();
-    const std::span<std::int32_t> start_int = context.comm_start_int();
-    std::vector<std::int32_t> local_glb(local_rows, 0);
-    const PlanewaveParallelMapping& map = context.map_wave(ik);
-    for (std::size_t row = 0; row < local_rows; ++row) {
-        local_glb[row] = map.g_index_glb[row];
-    }
-    std::vector<Complex> gathered;
-    std::vector<std::int32_t> glb_gathered;
-    const int rank = context.comm().rank();
-    if (rank == 0) {
-        gathered.assign(total, Complex{});
-        glb_gathered.assign(total, 0);
-    }
-    gatherv(context.comm(), local.data(), local_rows, gathered.data(), count_int.data(),
-            start_int.data(), 0);
-    gatherv(context.comm(), local_glb.data(), local_rows, glb_gathered.data(), count_int.data(),
-            start_int.data(), 0);
-    std::vector<Complex> reply(total, Complex{});
-    if (rank == 0) {
-        std::vector<std::size_t> order(total, 0U);
-        for (std::size_t position = 0; position < total; ++position) {
-            order[position] = position;
-        }
-        std::sort(order.begin(), order.end(), [&glb_gathered](std::size_t left, std::size_t right) {
-            return glb_gathered[left] < glb_gathered[right];
-        });
-        for (std::size_t position = 0; position < total; ++position) {
-            reply[position] = gathered[order[position]];
-        }
-    }
-    return reply;
-}
 
 // vloc_sr 单带叶与 vloc_lr 导出分述：vloc_sr 与 H_box 同走属主分治域核（零全网格集合通信）；
 // vloc_lr 直接读驻留 `vloc_lr_g`（B2b，已含 1/Ω 归一化）按 `map_density` 重算 C-order 下标。
@@ -973,6 +914,66 @@ void dispatch_kb(CpuCalculationContext& context, std::uint32_t request_op,
 }
 
 } // namespace
+
+// 叶子结果全秩归并 → 全局规范行序（g_index_glb 升序 = 串行枚举序 = client batch 列序）。
+std::vector<Complex> assemble_wave_reply(CpuCalculationContext& context, std::size_t ik,
+                                         const std::vector<Complex>& local_result) {
+    const std::size_t local_rows = context.map_wave(ik).ngmax;
+    std::vector<Complex> local(local_rows, Complex{});
+    if (local_result.size() == local_rows) {
+        local = local_result;
+    }
+    const int nrank = context.comm().size();
+    if (nrank == 1) {
+        return local;
+    }
+    const std::vector<std::int64_t> gathered_counts =
+        gather_local_counts(context.comm(), static_cast<std::int64_t>(local_rows));
+    std::vector<std::size_t> counts(gathered_counts.size(), 0U);
+    std::vector<std::size_t> starts(gathered_counts.size(), 0U);
+    std::size_t total = 0U;
+    for (std::size_t rank = 0; rank < gathered_counts.size(); ++rank) {
+        counts[rank] = static_cast<std::size_t>(gathered_counts[rank]);
+        starts[rank] = total;
+        total += counts[rank];
+    }
+    // ADR-0079 P3：逐调用 allgather 现算的段表 → context per-session int scratch（两 gatherv
+    // 共用）。
+    detail::to_int_in_place(context.comm_count_int(), counts);
+    detail::to_int_in_place(context.comm_start_int(), starts);
+    const std::span<std::int32_t> count_int = context.comm_count_int();
+    const std::span<std::int32_t> start_int = context.comm_start_int();
+    std::vector<std::int32_t> local_glb(local_rows, 0);
+    const PlanewaveParallelMapping& map = context.map_wave(ik);
+    for (std::size_t row = 0; row < local_rows; ++row) {
+        local_glb[row] = map.g_index_glb[row];
+    }
+    std::vector<Complex> gathered;
+    std::vector<std::int32_t> glb_gathered;
+    const int rank = context.comm().rank();
+    if (rank == 0) {
+        gathered.assign(total, Complex{});
+        glb_gathered.assign(total, 0);
+    }
+    gatherv(context.comm(), local.data(), local_rows, gathered.data(), count_int.data(),
+            start_int.data(), 0);
+    gatherv(context.comm(), local_glb.data(), local_rows, glb_gathered.data(), count_int.data(),
+            start_int.data(), 0);
+    std::vector<Complex> reply(total, Complex{});
+    if (rank == 0) {
+        std::vector<std::size_t> order(total, 0U);
+        for (std::size_t position = 0; position < total; ++position) {
+            order[position] = position;
+        }
+        std::sort(order.begin(), order.end(), [&glb_gathered](std::size_t left, std::size_t right) {
+            return glb_gathered[left] < glb_gathered[right];
+        });
+        for (std::size_t position = 0; position < total; ++position) {
+            reply[position] = gathered[order[position]];
+        }
+    }
+    return reply;
+}
 
 void dispatch_box_request(CpuCalculationContext& context, std::uint32_t request_op,
                           std::span<const FieldValue> fields, std::uint32_t& reply_op,

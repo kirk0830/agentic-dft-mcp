@@ -1,6 +1,6 @@
 """MCP 工具面渐进式披露的组元数据与会话可见性查询（ADR-0057）。
 
-77 个 tool 分 8 组（组名 → 中文描述）。默认只暴露 ``core``（14 个会话管理与分配）+ 始终可见的
+85 个 tool 分 8 组（组名 → 中文描述）。默认只暴露 ``core``（14 个会话管理与分配）+ 始终可见的
 导航 tool ``select_tool_group``：注册时每个 tool 打 ``tags={组名}``，server 全局 ``disable`` 非 core
 组；``select_tool_group`` 用 fastmcp 的 per-session ``ctx.enable_components`` 解锁。可见性状态
 本体在 fastmcp 里（本模块不持任何 enabled 集合），本模块只留组描述 + 按会话反推组状态。

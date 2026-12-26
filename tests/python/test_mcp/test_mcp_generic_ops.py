@@ -35,7 +35,7 @@ def session_id():
 
 
 def test_new_tools_registered_in_frozen_surface() -> None:
-    assert TOOL_COUNT == 80
+    assert TOOL_COUNT == 85
     for name in ("quadratic_form_contract", "quadratic_form_value", "field_form_factor_force"):
         assert name in TOOL_NAMES
 

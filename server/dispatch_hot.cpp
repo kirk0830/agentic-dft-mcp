@@ -27,6 +27,7 @@
 
 #include "server/box_hpsi_rpc.h"
 #include "server/generic_ops_rpc.h"
+#include "server/point_stencil_rpc.h"
 #include "server/box_kernels.h"
 #include "server/field_io.h"
 
@@ -1397,6 +1398,18 @@ void dispatch_primitive_request(CpuCalculationContext& context, std::uint32_t re
         return;
     case OP_FIELD_FORM_FACTOR:
         dispatch_field_form_factor(context, fields, reply_op, reply_payload);
+        return;
+    case OP_POINT_STENCIL_STORE:
+        dispatch_stencil_store(context, fields, reply_op, reply_payload);
+        return;
+    case OP_POINT_STENCIL_GATHER:
+        dispatch_stencil_gather(context, fields, reply_op, reply_payload);
+        return;
+    case OP_POINT_STENCIL_SCATTER:
+        dispatch_stencil_scatter(context, fields, reply_op, reply_payload);
+        return;
+    case OP_RADIAL_BASIS_TABLE:
+        dispatch_radial_basis(context, fields, reply_op, reply_payload);
         return;
     default:
         reject("dispatch_primitive_request 未登记 op 0x" + std::to_string(request_op));

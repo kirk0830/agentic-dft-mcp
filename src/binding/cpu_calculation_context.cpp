@@ -475,6 +475,9 @@ std::span<Complex> CpuCalculationContext::rho_g() noexcept {
 // ---- T3a：eigensolve 驻留（纯追加） --------------------------------------------------------
 
 void CpuCalculationContext::release_prepared() noexcept {
+    // wave-39/W6-3b（ADR-0085 A3.3 G-A）：通用点集 stencil 计划随 setup/clean 全清（依赖网格
+    // 形状/划分/映射，重建须重发 token；token 种子不回退，避免旧 token 撞上新表）。
+    point_stencil_plans_.clear();
     std::vector<Buffer<Complex>>().swap(wfc_a_);
     std::vector<Buffer<Complex>>().swap(wfc_b_);
     std::vector<std::size_t>().swap(wfc_front_);
@@ -4164,6 +4167,16 @@ void CpuCalculationContext::reset_box_domain_stats() noexcept {
 
 void CpuCalculationContext::record_uniform_owned(std::uint64_t count) noexcept {
     box_domain_owned_uniform_ = count;
+}
+
+// wave-39/W6-3b（ADR-0085 A3.3 G-A）：通用点集紧凑 stencil token 槽（每会话 context 独立）。
+std::map<std::uint64_t, std::shared_ptr<BoxDomainPlan>>&
+CpuCalculationContext::point_stencil_plans() noexcept {
+    return point_stencil_plans_;
+}
+
+std::uint64_t& CpuCalculationContext::mutable_point_stencil_seed() noexcept {
+    return point_stencil_seed_;
 }
 
 std::array<std::uint64_t, 10> CpuCalculationContext::box_domain_stats() const {
