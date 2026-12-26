@@ -1,5 +1,6 @@
 #include "server/box_hpsi_rpc.h"
 
+#include <algorithm>
 #include <array>
 #include <complex>
 #include <cstdint>
@@ -13,11 +14,13 @@
 #include <vector>
 
 #include "adm/binding/context_kernels.h"
+#include "adm/parallel/comm_ops.h"
 #include "adm/rpc/errors.h"
 #include "adm/rpc/ops.h"
 #include "adm/scf/davidson.h"
 #include "adm/scf/dense_matrix.h"
 #include "adm/scf/box_hamiltonian.h"
+#include "adm/scf/potential.h"
 
 #include "server/dispatch_hot.h"
 #include "server/field_io.h"
@@ -309,6 +312,129 @@ void dispatch_box_domain_stats(CpuCalculationContext& context, std::span<const F
         array_field(DTYPE_INT64, 10U, values.data(), values.size() * sizeof(std::int64_t))};
     reply_op = adm::reply_op(OP_BOX_DOMAIN_STATS);
     reply_payload = encode_reply(OP_BOX_DOMAIN_STATS, 0, reply, "");
+}
+
+std::vector<double> float64_values(const FieldValue& value, std::string_view what) {
+    if (value.kind != FieldKind::ARRAY || value.array.dtype_code != DTYPE_FLOAT64 ||
+        value.array.data.size() % sizeof(double) != 0) {
+        reject(std::string(what) + " 须为 float64 ARRAY");
+    }
+    std::vector<double> values(value.array.data.size() / sizeof(double));
+    if (!values.empty()) {
+        std::memcpy(values.data(), value.array.data.data(), value.array.data.size());
+    }
+    return values;
+}
+
+// wave-39/W3-C（ADR-0085 D3）：server 驻留场本地部分和 → 一次 8 double Allreduce → 64 B 标量回复。
+// 回复固定顺序：(kinetic, e_sr_box, e_lr, e_kb_box, hartree, xc, band, rho_vxc)。
+void dispatch_box_energy(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                         std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    require_field_count(fields, 6, "BOX_ENERGY");
+    const std::uint64_t ik = unsigned_of(typed_field(fields, 0, FieldKind::U32, "BOX_ENERGY"),
+                                         "BOX_ENERGY ik");
+    const bool kb_spherical =
+        unsigned_of(typed_field(fields, 1, FieldKind::U32, "BOX_ENERGY"),
+                    "BOX_ENERGY kb_spherical") != 0;
+    if (!check_ready(context, static_cast<std::size_t>(ik), OP_BOX_ENERGY, "BOX_ENERGY", reply_op,
+                     reply_payload)) {
+        return;
+    }
+    if (!context.potential_ready() || !context.rho_ready()) {
+        answer_status(OP_BOX_ENERGY, HOT_STATUS_NOT_READY,
+                      "BOX_ENERGY 须在势场与密度就绪（calc_vh_vloc_vxc / rho）之后", reply_op,
+                      reply_payload);
+        return;
+    }
+    const std::vector<double> weights =
+        float64_values(typed_field(fields, 2, FieldKind::ARRAY, "BOX_ENERGY"),
+                       "BOX_ENERGY weights_f64");
+    const BoxHpsiLayout layout = decode_layout(fields, 3, "BOX_ENERGY");
+    const std::size_t band = context.nband();
+    const std::size_t ng = context.map_wave(static_cast<std::size_t>(ik)).ngmax;
+    const std::size_t n_density = context.ng_local_density();
+    const std::size_t npt_total =
+        context.ngrid_x() * context.ngrid_y() * context.ngrid_z();
+    const std::span<const double> kinetic = context.kinetic(static_cast<std::size_t>(ik));
+    const std::span<const double> evals = context.evals(static_cast<std::size_t>(ik));
+    const std::span<const Complex> rho_g = context.rho_g();
+    const std::span<const Complex> vloc_lr_g = context.vloc_lr_g();
+    const std::span<const Complex> vh_g = context.vh_g();
+    const std::span<const double> rho_grid = context.rho_grid();
+    const std::span<const double> vxc_grid = context.vxc_grid();
+    if (weights.size() != band || !layout_sizes_valid(layout, context) || band < 1 || ng < 1 ||
+        context.wfc(static_cast<std::size_t>(ik)).size() < band * ng || kinetic.size() != ng ||
+        evals.size() < band || rho_g.size() != n_density || vloc_lr_g.size() != n_density ||
+        vh_g.size() != n_density || rho_grid.size() != vxc_grid.size() || npt_total == 0) {
+        answer_status(OP_BOX_ENERGY, HOT_STATUS_BAD_REQUEST,
+                      "BOX_ENERGY 权重/布局或驻留场尺寸与当前 context 不符", reply_op, reply_payload);
+        return;
+    }
+    std::array<double, 8> local{};
+    try {
+        const std::shared_ptr<BoxDomainPlan> plan = ensure_box_domain_plan(context);
+        const std::span<Complex> wfc = context.wfc(static_cast<std::size_t>(ik));
+        DenseMatrix coeff_view(band, ng, ng,
+                               std::span<Complex>(wfc.data(), band * ng));
+        DenseMatrix applied_sr(band, ng);
+        DenseMatrix applied_kb(band, ng);
+        std::fill(applied_sr.data(), applied_sr.data() + band * ng, Complex{});
+        box_domain_sr_apply(context, static_cast<std::size_t>(ik), plan, coeff_view, applied_sr);
+        std::fill(applied_kb.data(), applied_kb.data() + band * ng, Complex{});
+        box_domain_kb_apply(context, static_cast<std::size_t>(ik), kb_spherical, layout, plan,
+                            coeff_view, applied_kb);
+        for (std::size_t band_idx = 0; band_idx < band; ++band_idx) {
+            const double weight = weights[band_idx];
+            if (weight == 0.0) {
+                continue;
+            }
+            double kinetic_band = 0.0;
+            double sr_rayleigh = 0.0;
+            double kb_rayleigh = 0.0;
+            for (std::size_t j = 0; j < ng; ++j) {
+                const Complex psi = wfc[band_idx * ng + j];
+                kinetic_band += kinetic[j] * std::norm(psi);
+                sr_rayleigh += std::real(std::conj(psi) * applied_sr.data()[band_idx * ng + j]);
+                kb_rayleigh += std::real(std::conj(psi) * applied_kb.data()[band_idx * ng + j]);
+            }
+            local[0] += weight * kinetic_band;
+            local[1] += weight * sr_rayleigh;
+            local[3] += weight * kb_rayleigh;
+            local[6] += weight * evals[band_idx];
+        }
+        const double volume = context.volume();
+        double lr_partial = 0.0;
+        double h_partial = 0.0;
+        for (std::size_t i = 0; i < n_density; ++i) {
+            lr_partial += std::real(std::conj(rho_g[i]) * vloc_lr_g[i]);
+            h_partial += std::real(std::conj(rho_g[i]) * vh_g[i]);
+        }
+        local[2] = volume * lr_partial;
+        local[4] = 0.5 * volume * h_partial;
+        std::vector<double> exc(rho_grid.size());
+        std::vector<double> vxc_tmp(rho_grid.size());
+        calc_exc_vxc_pz(rho_grid, exc, vxc_tmp);
+        const double per_point = volume / static_cast<double>(npt_total);
+        double xc_partial = 0.0;
+        double rho_vxc_partial = 0.0;
+        for (std::size_t point = 0; point < rho_grid.size(); ++point) {
+            xc_partial += rho_grid[point] * exc[point];
+            rho_vxc_partial += rho_grid[point] * vxc_grid[point];
+        }
+        local[5] = per_point * xc_partial;
+        local[7] = per_point * rho_vxc_partial;
+    } catch (const std::exception& exc) {
+        answer_status(OP_BOX_ENERGY, HOT_STATUS_BAD_REQUEST,
+                      std::string("BOX_ENERGY 盒能量核拒绝：") + exc.what(), reply_op,
+                      reply_payload);
+        return;
+    }
+    std::array<double, 8> global{};
+    allreduce(context.comm(), local.data(), global.data(), global.size());
+    const std::array<FieldValue, 1> reply{
+        array_field(DTYPE_FLOAT64, global.size(), global.data(), global.size() * sizeof(double))};
+    reply_op = adm::reply_op(OP_BOX_ENERGY);
+    reply_payload = encode_reply(OP_BOX_ENERGY, 0, reply, "");
 }
 
 } // namespace adm

@@ -259,6 +259,7 @@ subprocess_dirs=(
     tests/python/test_box_kb_mpi.py
     tests/python/test_box_hpsi_mpi.py
     tests/python/test_box_domain_mpi.py
+    tests/python/test_box_energy_mpi.py
     tests/python/test_box_vloc_mpi.py
     tests/python/test_box_fft_mpi.py
     tests/python/test_gpu_session

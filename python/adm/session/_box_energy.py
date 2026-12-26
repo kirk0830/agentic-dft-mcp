@@ -29,7 +29,6 @@ from ._layout import (
 )
 from ._vloc_lr import _track
 
-_MPI_NOT_IMPL = "MPI 盒能量 server RPC 归 W3-C 下一步实装"
 _NSPIN_NOT_IMPL = (
     "calc_energy box 版 nspin=2 自旋分辨能量基本门归 ADR-0085 D11 W6，当前仅支持 nspin=1"
 )
@@ -262,6 +261,55 @@ def _calc_box_energy_gpu(
     return _assemble_dict(parts, ewald_energy, entropy, smearing_sigma)
 
 
+def _calc_box_energy_mpi(
+    owner,
+    occupations_by_k,
+    kweights,
+    ewald_energy,
+    entropy,
+    smearing_sigma,
+    rho_val_grid,
+    rho_total_grid,
+    exc_grid,
+    vxc_grid,
+    kb_spherical: bool,
+    layout: dict,
+    counts: list[int],
+) -> dict:
+    """MPI 轨：server 端一次 8×float64 标量归约 RPC（零大数组 RPC / 零快照拉取）。"""
+    from adm.rpc import ops  # noqa: PLC0415
+
+    if not callable(getattr(owner, "_open", None)):
+        raise NotImplementedError("W3-C: calc_energy box MPI 轨需要 server _open RPC 通道")
+    if any(item is not None for item in (rho_val_grid, rho_total_grid, exc_grid, vxc_grid)):
+        raise ValueError("MPI strategy='box' 暂不支持外部网格覆盖参数（请缺省使用驻留势/密度口径）")
+    nband = int(owner.nband)
+    weights = _band_weights(occupations_by_k, kweights, counts)
+    weights_f64 = np.zeros(nband, dtype=np.float64)
+    weights_f64[: weights.size] = weights
+    status, reply = owner._open(
+        ops.OP_BOX_ENERGY,
+        [
+            0,
+            int(kb_spherical),
+            weights_f64,
+            layout["flat_index"],
+            layout["row_offsets"],
+            layout["row_counts"],
+        ],
+    )
+    if int(status) != 0 or len(reply) != len(ops.REPLY_SCHEMA[ops.OP_BOX_ENERGY]):
+        raise RuntimeError(
+            f"OP_BOX_ENERGY 回复异常：status=0x{int(status):04x}，字段数 {len(reply)}"
+        )
+    arr = np.asarray(reply[0], dtype=np.float64)
+    if arr.shape != (8,):
+        raise RuntimeError(f"OP_BOX_ENERGY 回复标量形状 {arr.shape} 与期望 (8,) 不符")
+    names = ("kinetic", "e_sr_box", "e_lr", "e_kb_box", "hartree", "xc", "band", "rho_vxc")
+    parts = {name: float(value) for name, value in zip(names, arr)}
+    return _assemble_dict(parts, ewald_energy, entropy, smearing_sigma)
+
+
 def calc_energy_box(
     session,
     occupations_by_k,
@@ -280,8 +328,8 @@ def calc_energy_box(
 ) -> dict:
     """``strategy="box"`` 入口（由 ``_reduce.calc_energy`` 委托；W3-C 只替换 MPI 分支）。
 
-    守卫顺序：``kb_strategy`` 校验 → ``nspin==1`` → 轨识别（MPI 明确 NotImplementedError 归 W3-C）
-    → ``prepare_box_operator`` 统一前置（Γ-only / ``use_nlcc=False`` → 球格点（spherical 档）→
+    守卫顺序：``kb_strategy`` 校验 → ``nspin==1`` → 轨识别 →
+    ``prepare_box_operator`` 统一前置（Γ-only / ``use_nlcc=False`` → 球格点（spherical 档）→
     盒几何 → S2 盒缓存（含 positions 指纹）→ ``vloc_lr_g`` 代际指纹）。
     代际契约与 canonical 相同：驻留 ``rho_g``/``vh_g``/``vxc_grid`` 须为当前密度对应势场。
     """
@@ -290,12 +338,15 @@ def calc_energy_box(
         raise NotImplementedError(_NSPIN_NOT_IMPL)
     owner = getattr(session, "_impl", session)
     track = _track(owner)
-    if track == "mpi":
-        raise NotImplementedError(_MPI_NOT_IMPL)
-    if track not in ("threads", "gpu"):
+    if track not in ("threads", "gpu", "mpi"):
         raise ValueError(f"calc_energy box 不支持的 backend track={track!r}")
-    kb_spherical, _layout = prepare_box_operator(session, 0, kb_strategy)
+    kb_spherical, layout = prepare_box_operator(session, 0, kb_strategy)
     counts = _counts_of(occupations_by_k, number_of_bands)
+    if track == "mpi":
+        return _calc_box_energy_mpi(
+            owner, occupations_by_k, kweights, ewald_energy, entropy, smearing_sigma,
+            rho_val_grid, rho_total_grid, exc_grid, vxc_grid, kb_spherical, layout, counts,
+        )
     if track == "threads":
         return _calc_box_energy_threads(
             session, occupations_by_k, kweights, ewald_energy, entropy, smearing_sigma,

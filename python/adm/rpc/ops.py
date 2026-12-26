@@ -143,6 +143,8 @@ OP_BOX_EIGENSOLVE = 0x021A
 #: wave-39/W3-B1（ADR-0085 D6）：H_box 属主空间分治 10 槽通信结构统计。
 #: 请求 ``[reset_flag u32]``（非零时先取快照再清零）；回复 = 10 元素 int64 ARRAY。
 OP_BOX_DOMAIN_STATS = 0x021B
+#: wave-39/W3-C（ADR-0085 D3）：盒能量 server 标量归约（8 个 float64 标量）。
+OP_BOX_ENERGY = 0x021C
 #: wave-17：批量序列执行——N 个热点原语请求打包成 1 帧，server 侧循环分派后一次回全部子回复。
 #: 子 op 只允许已登记热点原语（``OP_EIGENSOLVE``..``OP_KB_FROM_PWPROJ``；禁嵌套序列/生命周期/
 #: 数据平面）；子调用遇服务端语义拒绝（status ≥ 0x0100）即停手（后续子调用不执行），失败子回复
@@ -367,6 +369,7 @@ REQUEST_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_BOX_HPSI: (U32, OPTIONAL_ARRAY, U32, ARRAY, ARRAY, ARRAY),
     OP_BOX_EIGENSOLVE: (U32, U32, F64, U32, U32, U32, F64, U32, ARRAY, ARRAY, ARRAY),
     OP_BOX_DOMAIN_STATS: (U32,),
+    OP_BOX_ENERGY: (U32, U32, ARRAY, ARRAY, ARRAY, ARRAY),
     OP_RAYLEIGH_RITZ: (U32, U32),
     OP_ACCEPT_WFC: (U32,),
     OP_RHO_FROM_WFC: (U32, OPTIONAL_ARRAY, ARRAY),
@@ -431,6 +434,7 @@ REPLY_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_EIGENSOLVE: (ARRAY, U64, ARRAY),
     OP_BOX_EIGENSOLVE: (ARRAY, U64, ARRAY),
     OP_BOX_DOMAIN_STATS: (ARRAY,),
+    OP_BOX_ENERGY: (ARRAY,),
     OP_HPSI: (),
     OP_BOX_HPSI: (),
     OP_RAYLEIGH_RITZ: (ARRAY, ARRAY, ARRAY),

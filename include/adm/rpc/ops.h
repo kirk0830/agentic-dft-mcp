@@ -178,6 +178,12 @@ inline constexpr std::uint32_t OP_BOX_EIGENSOLVE = 0x021Au;
 //: 请求 `[reset_flag u32]`（`reset_flag != 0` 时先取快照再清零）；回复 = 10 元素 int64 ARRAY。
 //: wire 纯追加、不 bump `RPC_VERSION`；码值 >0x0213 不进 `EXEC_SEQUENCE` 白名单。
 inline constexpr std::uint32_t OP_BOX_DOMAIN_STATS = 0x021Bu;
+//: wave-39/W3-C（ADR-0085 D3）：盒能量 server 标量归约 RPC。
+//: 请求 `[ik u32, kb_spherical u32, weights_f64 ARRAY[nband], flat_index ARRAY,
+//: row_offsets ARRAY, row_counts ARRAY]`；回复 = 8 元素 float64 ARRAY，顺序
+//: `(kinetic, e_sr_box, e_lr, e_kb_box, hartree, xc, band, rho_vxc)`。
+//: wire 纯追加、不 bump `RPC_VERSION`；码值 >0x0213 不进 `EXEC_SEQUENCE` 白名单。
+inline constexpr std::uint32_t OP_BOX_ENERGY = 0x021Cu;
 //: wave-17：批量序列执行（N 个热点原语请求打包成 1 帧，server 侧循环分派后一次回全部子回复）。
 //: 子 op 只允许已登记热点原语（`OP_EIGENSOLVE`..`OP_KB_FROM_PWPROJ`；禁嵌套序列/生命周期/
 //: 数据平面）；子调用遇服务端语义拒绝（status >= 0x0100）即停手（后续子调用不执行），失败子
