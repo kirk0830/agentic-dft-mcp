@@ -343,7 +343,7 @@ void build_interpolation_stencil(std::span<const double> points, std::size_t npo
     if (npoints == 0U) {
         return;
     }
-    // 均匀节点表 k/ngrid_axis（k = 0..ngrid_axis），与 W2 pad+wrap 表同一节点表。
+    // 均匀节点表 k/extent_count（k = 0..extent_count），与 W2 pad+wrap 表同一节点表。
     const std::vector<double> nodes_x = uniform_nodes(ngrid_x);
     const std::vector<double> nodes_y = uniform_nodes(ngrid_y);
     const std::vector<double> nodes_z = uniform_nodes(ngrid_z);
@@ -384,6 +384,137 @@ void build_interpolation_stencil(std::span<const double> points, std::size_t npo
                 }
             }
         }
+    }
+}
+
+// wave-39/W3I（ADR-0085 增补 A2）：球格点 8×8×8=512 局部 7 次 Lagrange 的紧凑张量积驻留表
+// （每点 24 个一维权 + 3 个基格点下标；512 项展开由 points_compact_gather/scatter 现场完成）。
+void build_spherical_lagrange_stencil(std::span<const double> points, std::size_t npoints,
+                                      std::size_t ngrid_x, std::size_t ngrid_y,
+                                      std::size_t ngrid_z, std::span<const double> cell,
+                                      std::span<double> weights, std::span<std::int64_t> offsets) {
+    constexpr std::size_t NODE_COUNT = SPHERICAL_NODES;
+    //: 节点位移 s_a = a − 3（a = 0..7 ⇒ −3..+4）。
+    constexpr double NODE_BASE = 3.0;
+    constexpr std::size_t MIN_AXIS_NODES = NODE_COUNT;
+    if (points.size() != SPHERICAL_BASES * npoints) {
+        throw std::invalid_argument("build_spherical_lagrange_stencil: points 长(" +
+                                    std::to_string(points.size()) + ")须等于 3·目标点数(" +
+                                    std::to_string(SPHERICAL_BASES * npoints) + ")");
+    }
+    if (weights.size() != SPHERICAL_WEIGHTS * npoints) {
+        throw std::invalid_argument("build_spherical_lagrange_stencil: weights 长(" +
+                                    std::to_string(weights.size()) + ")须等于 24·目标点数(" +
+                                    std::to_string(SPHERICAL_WEIGHTS * npoints) + ")");
+    }
+    if (offsets.size() != SPHERICAL_BASES * npoints) {
+        throw std::invalid_argument("build_spherical_lagrange_stencil: offsets 长(" +
+                                    std::to_string(offsets.size()) + ")须等于 3·目标点数(" +
+                                    std::to_string(SPHERICAL_BASES * npoints) + ")");
+    }
+    const auto require_extent = [](std::size_t extent_count, const char* label) {
+        if (extent_count < MIN_AXIS_NODES) {
+            throw std::invalid_argument(
+                std::string("build_spherical_lagrange_stencil: ") + label + "轴点数须 ≥ " +
+                std::to_string(MIN_AXIS_NODES) + "（8 节点位移 −3..+4 需模 extent_count 互不相同），收到 " +
+                std::to_string(extent_count));
+        }
+    };
+    require_extent(ngrid_x, "x ");
+    require_extent(ngrid_y, "y ");
+    require_extent(ngrid_z, "z ");
+    (void)checked_product(ngrid_x, ngrid_y, ngrid_z);
+    const std::array<double, 9> inverse = invert_cell(cell);
+    if (npoints == 0U) {
+        return;
+    }
+    // 1D Lagrange 常量分母 denom[j] = Π_{m≠j} (node_j − node_m)（double 精确小整数）。
+    std::array<double, NODE_COUNT> denom{};
+    for (std::size_t node = 0; node < NODE_COUNT; ++node) {
+        double product = 1.0;
+        for (std::size_t other = 0; other < NODE_COUNT; ++other) {
+            if (other != node) {
+                product *= static_cast<double>(node) - static_cast<double>(other);
+            }
+        }
+        denom[node] = product;
+    }
+    const double epsilon = std::numeric_limits<double>::epsilon();
+    // 单轴基格点与局部参数（吸附判据见头文件；非有限坐标 → u 非有限以传播 NaN，不做越界转换）。
+    const auto fraction_base = [epsilon](double fraction, std::size_t extent_count, std::int64_t& base,
+                                     double& local) {
+        const double snapped = round_fraction_to_node(fraction, extent_count);
+        const double extent = static_cast<double>(extent_count);
+        const double scaled = snapped * extent;
+        const std::int64_t node_count = static_cast<std::int64_t>(extent_count);
+        if (!std::isfinite(scaled)) {
+            base = 0;
+            local = scaled;
+            return;
+        }
+        const double nearest = std::round(scaled);
+        if (std::abs(scaled - nearest) <= 32.0 * epsilon * extent) {
+            std::int64_t wrapped = static_cast<std::int64_t>(nearest) % node_count;
+            if (wrapped < 0) {
+                wrapped += node_count;
+            }
+            base = wrapped;
+            local = 0.0;
+            return;
+        }
+        std::int64_t floored = static_cast<std::int64_t>(std::floor(scaled));
+        if (floored > node_count - 1) {
+            floored = node_count - 1;
+        }
+        if (floored < 0) {
+            floored = 0;
+        }
+        base = floored;
+        local = scaled - static_cast<double>(floored);
+    };
+#pragma omp parallel for schedule(static)
+    for (std::size_t point_index = 0; point_index < npoints; ++point_index) {
+        const std::array<double, 3> fraction = fractional_coordinates(
+            inverse, points[3U * point_index], points[3U * point_index + 1U],
+            points[3U * point_index + 2U]);
+        std::int64_t base_x = 0;
+        std::int64_t base_y = 0;
+        std::int64_t base_z = 0;
+        double local_x = 0.0;
+        double local_y = 0.0;
+        double local_z = 0.0;
+        fraction_base(fraction[0], ngrid_x, base_x, local_x);
+        fraction_base(fraction[1], ngrid_y, base_y, local_y);
+        fraction_base(fraction[2], ngrid_z, base_z, local_z);
+        std::array<double, NODE_COUNT> weight_x{};
+        std::array<double, NODE_COUNT> weight_y{};
+        std::array<double, NODE_COUNT> weight_z{};
+        for (std::size_t node = 0; node < NODE_COUNT; ++node) {
+            double numerator_x = 1.0;
+            double numerator_y = 1.0;
+            double numerator_z = 1.0;
+            for (std::size_t other = 0; other < NODE_COUNT; ++other) {
+                if (other != node) {
+                    const double shift = static_cast<double>(other) - NODE_BASE;
+                    numerator_x *= local_x - shift;
+                    numerator_y *= local_y - shift;
+                    numerator_z *= local_z - shift;
+                }
+            }
+            weight_x[node] = numerator_x / denom[node];
+            weight_y[node] = numerator_y / denom[node];
+            weight_z[node] = numerator_z / denom[node];
+        }
+        const std::size_t weight_cursor = SPHERICAL_WEIGHTS * point_index;
+        const std::size_t base_cursor = SPHERICAL_BASES * point_index;
+        for (std::size_t node = 0; node < NODE_COUNT; ++node) {
+            weights[weight_cursor + node] = weight_x[node];
+            weights[weight_cursor + NODE_COUNT + node] = weight_y[node];
+            weights[weight_cursor + 2U * NODE_COUNT + node] = weight_z[node];
+        }
+        offsets[base_cursor] = base_x;
+        offsets[base_cursor + 1U] = base_y;
+        offsets[base_cursor + 2U] = base_z;
     }
 }
 

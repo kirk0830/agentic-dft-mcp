@@ -131,6 +131,8 @@ def _kb_box_q_dagger_d_q(
     f_blocks,
     weight_blocks,
     upload_tables,
+    *,
+    spherical: bool,
 ):
     """配对 ``Q†DQ``（device 全链）：bra → 逐物种 D → 精确伴随散射 → 逐盒 T† → 共享 Wᵀ。"""
     cupy = workspace.cupy  # type: ignore[attr-defined]
@@ -177,6 +179,7 @@ def _kb_box_q_dagger_d_q(
         int(ik),
         weights,
         offsets_dev,
+        spherical=spherical,
     )
     c_kb = float(np.prod(np.asarray(shape, dtype=np.int64))) / float(owner._layout.volume)
     return c_kb * field_rows
@@ -230,6 +233,7 @@ def _kb_box_device(
         f_blocks,
         weight_blocks,
         upload_tables,
+        spherical=bool(kb_spherical),
     )
 
 
@@ -269,6 +273,7 @@ def kb_box_uniform(session: object, ik: int, batch, sphere_index) -> np.ndarray:
         f_blocks,
         weight_blocks,
         _upload_stencil_tables(workspace),
+        spherical=False,
     )
     return _host_result(cupy, result, single)
 
@@ -305,5 +310,6 @@ def kb_box_spherical(session: object, ik: int, batch, sphere_index) -> np.ndarra
             workspace.array("spherical_upload_weights"),
             workspace.array("spherical_upload_offsets"),
         ),
+        spherical=True,
     )
     return _host_result(cupy, result, single)

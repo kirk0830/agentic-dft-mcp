@@ -559,14 +559,15 @@ public:
     std::span<const std::size_t> box_spherical_offsets() const noexcept;
 
     // ---- wave-22/B5a-sph（ADR-0064 D6.5）：球格点 stencil S2 表（kb box_spherical 的 ψ 上盒）----
-    // 球格点绝对坐标（center_b + 该盒物种的球格点偏移）上的 64 权 + 节点偏移：**同一 free function
-    // `build_interpolation_stencil`**（禁第二套 stencil）、**同一 stencil 网格**（`box_grid_refine ×
-    // 全局网格`，与盒自有 stencil 同约定）、**同一 B4 消费口径**（weights[p·64+k]·table[k%8]
-    // [offsets[p·64+k]]，k 升序）。逐盒取该盒物种球格点表切片（盒升序；点序 = 球格点物种表原序），
-    // 点数 S = Σ_b npoint_sph_{κ(b)}（与盒自有格点 Σnb 不同 ⇒ 走 `upload_points_from_grid`）。
-    //   - spherical_upload_weights / spherical_upload_offsets：(S·64,) f64（偏移 f64 精确
-    //     保存整数语义 = W2 pad+wrap 表 C-order 偏移，与 B2a 上盒 stencil 同口径）；
-    //   - spherical_upload_offsets_long_：(S·64,) int64 本地副本（C++ 核消费，无第二套解码）。
+    // **wave-39/W3I（ADR-0085 增补 A2）起唯一语义**：球格点绝对坐标（固定锚中心 + 该盒物种的球格点
+    // 偏移）上的**紧凑张量积表**：每点 24 个一维 Lagrange 权 `[Lx,Ly,Lz]` + 3 个基格点下标 `b0`
+    // （`build_spherical_lagrange_stencil`，**同一 stencil 网格** `box_grid_refine × 全局网格`）；
+    // 8×8×8 = 512 项由 `points_compact_gather` / `points_compact_scatter` 按 a,b,c 升序现场展开
+    // （禁第二套几何解码/样条表/512 展开表）。逐盒取该盒物种球格点表切片（盒升序；
+    // 点序 = 球格点物种表原序），点数 S = Σ_b npoint_sph_{κ(b)}。
+    //   - spherical_upload_weights：(S·24,) f64；
+    //   - spherical_upload_offsets / spherical_upload_offsets_long_：(S·3,) f64 精确整数 / int64
+    //     本地副本（每点 `[b0_x, b0_y, b0_z]`，已 mod ngrid_axis 折回）。
     // 生命周期：与 B2a S2 表同槽同 key（prepare_box_cache 同批构建；prepare_boxes/prepare_pwproj/
     // setup/clean 作废；球格点未 setup ⇒ 空）。
     std::span<double> spherical_upload_weights() noexcept;
@@ -574,8 +575,8 @@ public:
     //: 球格点 stencil 点数 S（= Σ_b npoint_sph_{κ(b)}；球格点未 setup ⇒ 0）。
     std::size_t spherical_stencil_points() const noexcept;
     // act 原语（threads 轨）：stencil 网格场 (nbands, prod(stencil_grid_shape)) complex128 →
-    // 球格点值 (nbands, spherical_stencil_points()) complex128（U3 稀疏乘，与
-    // `upload_boxes_from_grid` 同一核 `adm::upload_points_from_grid`；act 期零重建）。
+    // 球格点值 (nbands, spherical_stencil_points()) complex128（紧凑张量积现场展开 512 项
+    // `adm::points_compact_gather`；act 期零重建、零样条表）。
     void upload_grid_to_spherical(std::span<const std::complex<double>> grid_values,
                                   std::size_t nbands,
                                   std::span<std::complex<double>> box_values);
@@ -725,7 +726,8 @@ public:
     // 球格点伴随累加 Wᵀ（threads 与 server 共用同一 C++ 核，无第二套 stencil/Python 循环）：
     // point_values (nbands, spherical_stencil_points()) → 累加（+=）进 grid_values
     // (nbands, prod(stencil_grid_shape))；消费驻留 spherical_upload_weights_/
-    // spherical_upload_offsets_long_，空 selection_entries 走完整 8 表伴随链。
+    // spherical_upload_offsets_long_ 的紧凑张量积表（`adm::points_compact_scatter`，
+    // 与 `upload_grid_to_spherical` 精确互伴；无样条表、无三对角伴随链）。
     void accumulate_spherical_to_grid(std::span<const std::complex<double>> point_values,
                                       std::size_t nbands,
                                       std::span<std::complex<double>> grid_values);

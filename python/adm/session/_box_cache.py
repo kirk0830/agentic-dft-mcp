@@ -587,11 +587,14 @@ class BoxCacheOps:
         return _read_cache_array(self, _FIELDS["upload_offsets"])
 
     def spherical_upload_weights(self) -> NDArray[np.float64]:
-        """球格点 stencil 权 ``(S·64,)``（S = Σ_b npoint_sph_{κ(b)}；列序同 ``box_upload_weights``）。"""
+        """球格点紧凑 stencil 权 ``(S·24,)``（S = Σ_b npoint_sph_{κ(b)}；每点依次
+        ``[Lx(0..7), Ly(0..7), Lz(0..7)]`` 一维 7 次 Lagrange 权，8 节点位移 ``−3..+4``；
+        内核按 ``(Lx[a]·Ly[b])·Lz[c]`` 现场展开 512 项）。"""
         return _read_cache_array(self, _FIELDS["spherical_upload_weights"])
 
     def spherical_upload_offsets(self) -> NDArray[np.float64]:
-        """球格点 stencil 节点偏移 ``(S·64,)``（f64 精确整数语义 = W2 pad+wrap 表 C-order 偏移）。"""
+        """球格点紧凑基格点下标 ``(S·3,)``（f64 精确整数语义 = 每点 ``[b0_x, b0_y, b0_z]``，
+        已 ``mod ngrid_axis`` 折回 ``[0, ngrid_axis)``；内核逐点展开 8 邻点周期下标）。"""
         return _read_cache_array(self, _FIELDS["spherical_upload_offsets"])
 
     def push_box_beta_y_uniform(self, values: object) -> NDArray[np.float64]:

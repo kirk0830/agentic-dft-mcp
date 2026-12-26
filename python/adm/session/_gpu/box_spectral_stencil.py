@@ -14,10 +14,24 @@ from __future__ import annotations
 
 import numpy as np
 
-__all__ = ["accumulate_boxes_from_grid", "upload_boxes_from_grid"]
+from .._box_descriptor import (
+    SPHERICAL_BASES_PER_POINT,
+    SPHERICAL_LAGRANGE_AXIS_WIDTH,
+    SPHERICAL_WEIGHTS_PER_POINT,
+)
+
+__all__ = [
+    "accumulate_boxes_from_grid",
+    "sparse_points_gather",
+    "sparse_points_scatter_add",
+    "upload_boxes_from_grid",
+]
 
 #: stencil 每点项数（2×2×2 节点 × 8 Hermite 表；同 G2 ``STENCIL_ENTRIES``）。
 _ENTRIES = 64
+
+#: 球格点紧凑张量积现场展开的点分块（固定块大小 ⇒ 临时显存有上限、不随 S 线性增长）。
+_SPARSE_POINT_CHUNK = 2048
 
 
 def _derivative_operator(cupy, node_count: int):
@@ -169,6 +183,112 @@ def upload_boxes_from_grid(cupy, grid_values, grid_shape, weights, offsets):
             contribution = cupy.sum(flat[index] * weight, axis=1)
             output[band] += contribution
     return output
+
+
+def _sparse_table(cupy, weights, offsets):
+    """球格点紧凑驻留表 → ``(weights (S,24), bases int64 (S,3), 点数 S)``（只做 host 元数据校验）。
+
+    基下标由建表端保证在 ``[0, ngrid_axis)``；本函数**不做 device→host 归约**（内环零 D2H 硬门）。
+    """
+    table_w = cupy.asarray(weights, dtype=cupy.float64).reshape(-1)
+    table_b = cupy.rint(cupy.asarray(offsets, dtype=cupy.float64)).astype(cupy.int64).reshape(-1)
+    if int(table_w.size) % SPHERICAL_WEIGHTS_PER_POINT or \
+            int(table_b.size) * SPHERICAL_WEIGHTS_PER_POINT != \
+            SPHERICAL_BASES_PER_POINT * int(table_w.size):
+        raise ValueError(
+            f"sparse_points: 紧凑表长须为 24·S / 3·S，收到 {int(table_w.size)}/{int(table_b.size)}"
+        )
+    count = int(table_w.size) // SPHERICAL_WEIGHTS_PER_POINT
+    return table_w.reshape(count, SPHERICAL_WEIGHTS_PER_POINT), \
+        table_b.reshape(count, SPHERICAL_BASES_PER_POINT), count
+
+
+def _compact_block(cupy, table_w, table_b, start, stop, shape):
+    """按点分块现场广播展开 ``(P,512)`` 权与规范未 padded 下标（a,b,c 升序、c 最快）。"""
+    size_x, size_y, size_z = shape
+    nodes = SPHERICAL_LAGRANGE_AXIS_WIDTH
+    shifts = cupy.arange(-3, nodes - 3, dtype=cupy.int64)[None, :]
+    block_w = table_w[start:stop]
+    block_b = table_b[start:stop]
+    lx = block_w[:, 0:nodes][:, :, None, None]
+    ly = block_w[:, nodes:2 * nodes][:, None, :, None]
+    lz = block_w[:, 2 * nodes:3 * nodes][:, None, None, :]
+    weights = ((lx * ly) * lz).reshape(stop - start, nodes ** 3)
+    ix = cupy.mod(block_b[:, 0:1] + shifts, size_x)
+    iy = cupy.mod(block_b[:, 1:2] + shifts, size_y)
+    iz = cupy.mod(block_b[:, 2:3] + shifts, size_z)
+    offsets = (
+        (ix[:, :, None, None] * size_y + iy[:, None, :, None]) * size_z + iz[:, None, None, :]
+    ).reshape(stop - start, nodes ** 3)
+    return weights, offsets
+
+
+def sparse_points_gather(cupy, grid_values, grid_shape, weights, offsets):
+    """球格点紧凑张量积上盒（W，同 C++ ``adm::points_compact_gather``；ADR-0085 增补 A2）。
+
+    ``grid_values`` = ``(bands, prod(grid_shape))`` complex128（**未 padded** 网格，只读借用，
+    零 host 传输）；``weights``/``offsets`` = 紧凑 ``(S·24,)`` / ``(S·3,)``。返回 device
+    ``(bands, S)`` complex128：按固定点数分块现场展开 512 项并逐块求和，临时显存恒定。
+    """
+    shape = tuple(int(value) for value in grid_shape)
+    grid_points = int(np.prod(np.asarray(shape, dtype=np.int64)))
+    grid = cupy.asarray(grid_values, dtype=cupy.complex128)
+    if grid.ndim != 2 or int(grid.shape[1]) != grid_points:
+        raise ValueError(
+            f"sparse_points_gather: grid_values 形状须为 (nband, prod({shape}))，收到 {grid.shape}"
+        )
+    table_w, table_b, count = _sparse_table(cupy, weights, offsets)
+    bands = int(grid.shape[0])
+    output = cupy.zeros((bands, count), dtype=cupy.complex128)
+    if bands == 0 or count == 0:
+        return output
+    chunk = max(1, int(_SPARSE_POINT_CHUNK))
+    for start in range(0, count, chunk):
+        stop = min(start + chunk, count)
+        block_w, block_i = _compact_block(cupy, table_w, table_b, start, stop, shape)
+        output[:, start:stop] = (grid[:, block_i] * block_w[None, :, :]).sum(axis=2)
+    return output
+
+
+def sparse_points_scatter_add(cupy, point_values, grid_shape, weights, offsets):
+    """球格点精确转置 scatter 增量（Wᵀ，同 C++ ``adm::points_compact_scatter``）。
+
+    返回**增量**网格 ``(bands, prod(grid_shape))`` complex128（调用方做 ``+=``）：按点分块现场
+    展开 512 项，块内稳定 ``argsort`` + ``searchsorted`` / ``add.reduceat`` 段归约，块结果按块序
+    累加；**确定**（同输入两次调用 ``.tobytes()`` 完全一致）、零 D2H、临时显存恒定。
+    """
+    shape = tuple(int(value) for value in grid_shape)
+    grid_points = int(np.prod(np.asarray(shape, dtype=np.int64)))
+    values = cupy.asarray(point_values, dtype=cupy.complex128)
+    table_w, table_b, count = _sparse_table(cupy, weights, offsets)
+    if values.ndim != 2 or int(values.shape[1]) != count:
+        raise ValueError(
+            f"sparse_points_scatter_add: point_values 形状须为 (nband, S={count})，收到 {values.shape}"
+        )
+    bands = int(values.shape[0])
+    grid = cupy.zeros((bands, grid_points), dtype=cupy.complex128)
+    if bands == 0 or count == 0:
+        return grid
+    chunk = max(1, int(_SPARSE_POINT_CHUNK))
+    keys = cupy.arange(grid_points, dtype=cupy.int64)
+    for start in range(0, count, chunk):
+        stop = min(start + chunk, count)
+        block_w, block_i = _compact_block(cupy, table_w, table_b, start, stop, shape)
+        flat_i = block_i.reshape(-1)
+        flat_w = block_w.reshape(-1)
+        order = cupy.argsort(flat_i, kind="stable")
+        sorted_off = flat_i[order]
+        sorted_w = flat_w[order]
+        point_index = start + order // SPHERICAL_LAGRANGE_AXIS_WIDTH ** 3
+        starts = cupy.searchsorted(sorted_off, keys, side="left")
+        probe = cupy.minimum(starts, sorted_off.size - 1)
+        present = (starts < sorted_off.size) & (sorted_off[probe] == keys)
+        for band in range(bands):
+            values_band = sorted_w * values[band][point_index]
+            stacked = cupy.concatenate([values_band, cupy.zeros(1, dtype=cupy.complex128)])
+            sums = cupy.add.reduceat(stacked, starts)
+            grid[band] += cupy.where(present, sums, 0.0)
+    return grid
 
 
 def accumulate_boxes_from_grid(cupy, box_values, grid_shape, weights, offsets):

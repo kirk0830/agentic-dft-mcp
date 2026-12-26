@@ -208,4 +208,32 @@ void build_interpolation_stencil(std::span<const double> points, std::size_t npo
                                  std::span<const double> cell, std::span<double> weights,
                                  std::span<std::int64_t> offsets);
 
+// ---- wave-39/W3I（ADR-0085 增补 A2）：球格点紧支撑插值的**紧凑张量积驻留表**----
+// 驻留表不展开 512 项：每点 24 个一维 Lagrange 权 `[Lx(0..7), Ly(0..7), Lz(0..7)]`
+// （`weights[p·24 + ...]`）+ 3 个基格点整数下标 `[b0_x, b0_y, b0_z]`（`offsets[p·3 + ...]`，
+// 已 mod ngrid_axis 折回 [0, ngrid_axis)）。内核按固定 a,b,c 升序（c 最快）、
+// `(Lx[a]·Ly[b])·Lz[c]` 乘序现场展开 8×8×8 = 512 项，节点位移 `a/b/c − 3`，
+// 邻点下标 `(b0 + j − 3 + ngrid_axis) % ngrid_axis`（规范未 padded 网格）。
+// L_j(u) = Π_{m≠j} (u − (m−3)) / Π_{m≠j} (j−m)（分子乘积按 m 升序累乘后除以常量分母）。
+// 基格点与局部参数（与旧 Hermite 链同一 `round_fraction_to_node` 吸附语义，一字不改复用）：
+//   q_a = round_fraction_to_node(frac_a, ngrid_a)，scaled = q_a·ngrid_a；
+//   若 |scaled − round(scaled)| ≤ 32·eps·ngrid_a ⇒ b0_a = round(scaled) mod ngrid_a、u_a = 0
+//   （节点精确复现：恰在节点时该点权重退化为单 1.0）；否则 b0_a = min(floor(scaled), n−1)、
+//   u_a = scaled − b0_a ∈ (0,1)。
+// 消费口径（纯稀疏，W / Wᵀ 精确互伴，见 `adm/pw/box_spectral.h` 的 points_compact_gather /
+//   points_compact_scatter）：内核现场展开与首版 flat-512 表逐位同一累加序。
+// 网格轴点数下限 8（节点位移 −3..+4 共 8 个整数格点需模 ngrid_axis 互不相同），低于 8 抛
+// std::invalid_argument。points 长 ≠ 3·npoints / weights 长 ≠ 24·npoints /
+// offsets 长 ≠ 3·npoints / cell 非 9 分量或奇异或含非有限分量同样显式拒绝。
+// npoints == 0 是合法空批（no-op）。每点独立纯函数 ⇒ 结果与线程数逐位无关。
+// 非有限目标坐标按浮点语义传播 NaN（u 非有限 ⇒ 该轴权重 NaN；不抛异常、不越界转换）。
+inline constexpr std::size_t SPHERICAL_NODES = 8U;
+inline constexpr std::size_t SPHERICAL_WEIGHTS = 24U;
+inline constexpr std::size_t SPHERICAL_BASES = 3U;
+
+void build_spherical_lagrange_stencil(std::span<const double> points, std::size_t npoints,
+                                      std::size_t ngrid_x, std::size_t ngrid_y,
+                                      std::size_t ngrid_z, std::span<const double> cell,
+                                      std::span<double> weights, std::span<std::int64_t> offsets);
+
 } // namespace adm

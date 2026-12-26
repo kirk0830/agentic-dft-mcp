@@ -277,12 +277,13 @@ def test_exposed_fields_have_facade_readers_except_potential_g() -> None:
 
 
 def test_pushable_matches_facade_write_points() -> None:
-    """``pushable`` 标记与 facade 上真实存在的 ``push_*`` 写入口**逐项相等**（47 个；
-    wave-22/B5-del 旧全局子集几何四场退役，-4；wave-22/B5a-sph 球格点 stencil 两场，+2）。"""
+    """``pushable`` 标记与 facade 上真实存在的 ``push_*`` 写入口**逐项相等**（48 个；
+    wave-22/B5-del 旧全局子集几何四场退役，-4；wave-22/B5a-sph 球格点 stencil 两场，+2；
+    W1 遗漏的 ``box_short_gradient`` 元数据补齐，+1）。"""
     declared = {spec.name for spec in FIELDS.values() if spec.pushable}
     with_writer = {name for name in FIELDS if hasattr(Session, "push_" + name)}
     assert declared == with_writer
-    assert len(declared) == 47
+    assert len(declared) == 48
     assert "kb_p" not in declared, "kb_p 生产 push 通道 25e-3b 已删（只读观测）"
 
 

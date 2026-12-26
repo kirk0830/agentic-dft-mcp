@@ -268,4 +268,40 @@ void accumulate_points_to_grid(std::size_t point_count, std::span<const std::siz
                                std::span<const std::complex<double>> point_values,
                                std::size_t nbands, std::span<std::complex<double>> grid_values);
 
+// ---- wave-39/W3I（ADR-0085 增补 A2）：紧凑张量积点集 gather / 精确转置 scatter（唯一共享实现）----
+//
+// 球格点紧支撑插值链（每点 24 个一维 Lagrange 权 + 3 个基格点下标，现场展开 8×8×8 = 512 项，
+// 见 `adm/pw/grid_interpolate.h` 的 `build_spherical_lagrange_stencil`）的纯数值核；**不再建任何
+// 样条表/导数表/padded 缓冲或 512 展开表**，不做 FFT、不做通信（纯本进程数组核）。
+// 共享给 `CpuCalculationContext::upload_grid_to_spherical` / `accumulate_spherical_to_grid` 与
+// 域核 spherical 路径（机制 G：单一实现）。
+//
+// 驻留表：`lagrange_weights[p·24 + 0..7] = Lx`、`+8..15 = Ly`、`+16..23 = Lz`，`base_index[p·3 + 0..2] = b0`。
+// 内核按 a=0..7, b=0..7, c=0..7（c 最快）现场展开：
+//   ix = wrap(b0_x + a − 3, size_x)、iy = wrap(b0_y + b − 3, size_y)、iz = wrap(b0_z + c − 3, nzs)
+//   weight = (Lx[a]·Ly[b])·Lz[c]（与首版 flat-512 逐位同一累加序）
+// 若 `z_local_slots` 非空（长 `8·point_count`，域核紧凑平面槽缓冲），第 c 个邻点的 z 槽号取
+// `z_local_slots[p·8 + c]`，网格线性下标 = `slot·(size_y·size_x) + iy·size_x + ix`；否则取全 z 网格
+// 规范 C-order 下标 `(ix·size_y + iy)·size_z + iz`。
+//   gather（正变换 W，**覆盖写** `point_values`）：`point_values[band·point_count + p] = Σ weight·grid[...]`
+//   scatter（转置 Wᵀ，**`+=` 累加**进 `grid_values`）：`grid_values[...] += weight·point_values[band·point_count + p]`
+// 环境自适应（单入口）：OMP 并行维 = band（`OMP_NUM_THREADS`；核内不设线程数、无线程数形参）；
+// 空批（nbands==0 或 point_count==0）no-op（scatter 不改网格）；尺寸不符/索引越界
+// `std::invalid_argument`。入参只读借用、输出由调用方分配（不建任何临时大矩阵）。
+void points_compact_gather(std::span<const double> lagrange_weights,
+                           std::span<const std::int64_t> base_index,
+                           std::span<const std::int64_t> z_local_slots,
+                           std::size_t point_count, std::size_t size_x, std::size_t size_y,
+                           std::size_t size_z,
+                           std::span<const std::complex<double>> grid_values,
+                           std::size_t nbands, std::span<std::complex<double>> point_values);
+
+void points_compact_scatter(std::span<const double> lagrange_weights,
+                            std::span<const std::int64_t> base_index,
+                            std::span<const std::int64_t> z_local_slots,
+                            std::size_t point_count, std::size_t size_x, std::size_t size_y,
+                            std::size_t size_z,
+                            std::span<const std::complex<double>> point_values,
+                            std::size_t nbands, std::span<std::complex<double>> grid_values);
+
 } // namespace adm

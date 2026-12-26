@@ -3,11 +3,12 @@
 **一句话**：把 KB 盒矩核的两块 CPU 代数接到 device 上——(1) ``integrate_boxes``
 （``Σ conj(f_row)·g·w`` 逐盒批量多行求积，CPU 参考 ``src/pw/box_quadrature.cpp`` /
 ``adm.scf.quadrature.integrate_boxes``）的 cupy device 版，**band-chunk 替 rank**（D8：盒→rank
-GPU 退休，按带分块控显存）；(2) ``upload_points``（球格点绝对坐标 64 权＋偏移的 U3 上盒稀疏乘，
-threads 语义 ``CpuCalculationContext::upload_grid_to_spherical`` = ``adm::upload_points_from_grid``）
-的 device 装配＝device ``_grid_field``（G4）＋G4 ``upload_boxes_from_grid``（同一 Hermite stencil
-核）＋G2 ``spherical_upload_*`` device 槽。**零新数值核**：求积只有本模块一套 device 代数，
-上盒完全复用 G4 stencil（禁第二套稀疏乘/求积/样条构造；机制 G）。
+GPU 退休，按带分块控显存）；(2) ``upload_points``（球格点 **512 项纯稀疏 gather**，
+threads 语义 ``CpuCalculationContext::upload_grid_to_spherical`` = ``adm::points_compact_gather``）
+的 device 装配＝device ``_grid_field``（G4）＋``sparse_points_gather``（wave-39/W3I 紧支撑
+Lagrange 表）＋G2 ``spherical_upload_*`` device 槽。**零新数值核**：求积只有本模块一套 device
+代数，球点上盒 gather 只有 ``box_spectral_stencil`` 一套稀疏核（禁第二套求积/样条构造；
+机制 G）。
 
 **数值口径**：``conj`` 在**第一参数**（f=bra）；归一化（1/Ω 等）属算符层、本模块不含。
 f 支持 float64 / complex128 两档与 **f64×c128 混合档**：混合档按实标量乘语义实现
@@ -35,7 +36,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from .box_spectral_act import _grid_field
-from .box_spectral_stencil import upload_boxes_from_grid
+from .box_spectral_stencil import sparse_points_gather
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -298,23 +299,23 @@ def spherical_gradient_blocks(workspace, descriptor: dict):
 
 
 def upload_points(workspace, grid_values, grid_shape):
-    """球格点上盒 device 核（U3 稀疏乘；**复用 G4 ``upload_boxes_from_grid``，零新数值核**）。
+    """球格点上盒 device 核（紧凑张量积现场展开 512 项，同 C++ ``adm::points_compact_gather``）。
 
-    消费 G2 device 槽 ``spherical_upload_weights`` / ``spherical_upload_offsets``（球格点绝对坐标
-    的 64 权＋pad+wrap 节点偏移）与 G4 Hermite stencil 同一实现（禁第二套稀疏乘/样条）；返回
-    cupy complex128 数组 ``(nbands, S)``（S = Σ_b npoint_sph_{κ(b)}）。球格点未 setup（表长 0）/
+    消费 G2 device 槽 ``spherical_upload_weights`` / ``spherical_upload_offsets``（球格点
+    wave-39/W3I：每点 24 个一维 Lagrange 权 + 3 个基格点下标）；返回 cupy complex128 数组
+    ``(nbands, S)``（S = 权表长 / 24 = Σ_b npoint_sph_{κ(b)}）。球格点未 setup（表长 0）/
     缓存未建由调用方守卫（:func:`upload_grid_to_spherical` 先过 ``require_box_cache``）。
     """
     cupy = workspace.cupy
     weights = workspace.array("spherical_upload_weights")
     offsets = workspace.array("spherical_upload_offsets")
-    if int(weights.size) == 0 or int(offsets.size) != int(weights.size):
+    if int(weights.size) == 0 or int(offsets.size) * 8 != int(weights.size):
         raise ValueError(
             "upload_grid_to_spherical 须先 prepare_box_cache 且球格点已 setup"
             "（setup + allocate_boxes(…, spherical_radial_order, spherical_angular_order) + "
             "init_box_cache 之后）"
         )
-    return upload_boxes_from_grid(cupy, grid_values, grid_shape, weights, offsets)
+    return sparse_points_gather(cupy, grid_values, grid_shape, weights, offsets)
 
 
 def upload_grid_to_spherical(session: object, owner: object, ik: int, values, descriptor: dict):

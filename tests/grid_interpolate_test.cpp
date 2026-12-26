@@ -801,3 +801,140 @@ TEST(GridInterpolateTest, PrebuiltReuseIsDeterministicAndSetupCostMeasured) {
                 format_seconds(build_seconds).c_str(), format_seconds(evaluate_seconds).c_str(),
                 build_seconds / evaluate_seconds, threads_text == nullptr ? "unset" : threads_text);
 }
+
+// ---------------------------------------------------------------------------------------------
+// wave-39/W3I（ADR-0085 增补 A2）：球格点紧凑张量积 stencil（每点 24 权 + 3 基下标）的构造性质。
+// 用测试内显式 512 展开对拍：节点精确复现、一次多项式精确复现、512 下标互异且落在未 padded
+// 网格内、权重行和 = 1、轴点数下限 8 与表长不符的显式拒绝。
+// ---------------------------------------------------------------------------------------------
+namespace {
+
+std::array<double, 9> diagonal_cell(double side) {
+    return {side, 0.0, 0.0, 0.0, side, 0.0, 0.0, 0.0, side};
+}
+
+} // namespace
+
+TEST(GridInterpolateTest, CompactSphericalLagrangeStencilReproducesNodesAndPolynomials) {
+    constexpr std::size_t NGRID = 10U;
+    const std::array<double, 9> cell = diagonal_cell(10.0);
+    const std::vector<double> points = {3.0, 4.0, 5.0, 3.37, 4.91, 3.64};
+    constexpr std::size_t COUNT = 2U;
+    constexpr std::size_t NODES = adm::SPHERICAL_NODES;
+    std::vector<double> weights(adm::SPHERICAL_WEIGHTS * COUNT, 0.0);
+    std::vector<std::int64_t> bases(adm::SPHERICAL_BASES * COUNT, 0);
+    adm::build_spherical_lagrange_stencil(points, COUNT, NGRID, NGRID, NGRID, cell,
+                                          std::span<double>(weights),
+                                          std::span<std::int64_t>(bases));
+    const std::size_t grid_points = NGRID * NGRID * NGRID;
+    for (std::size_t point = 0; point < COUNT; ++point) {
+        std::vector<std::int64_t> row;
+        row.reserve(NODES * NODES * NODES);
+        for (std::size_t component = 0; component < 3U; ++component) {
+            const std::int64_t base = bases[point * 3U + component];
+            EXPECT_GE(base, 0);
+            EXPECT_LT(static_cast<std::size_t>(base), NGRID);
+        }
+        for (std::size_t component = 0; component < 3U; ++component) {
+            double component_sum = 0.0;
+            for (std::size_t node = 0; node < NODES; ++node) {
+                component_sum += weights[point * adm::SPHERICAL_WEIGHTS +
+                                    component * NODES + node];
+            }
+            EXPECT_NEAR(component_sum, 1.0, 1e-13);
+        }
+        for (std::size_t node_x = 0; node_x < NODES; ++node_x) {
+            const std::int64_t index_x = (bases[point * 3U] + static_cast<std::int64_t>(node_x) - 3 +
+                                     static_cast<std::int64_t>(NGRID)) %
+                                    static_cast<std::int64_t>(NGRID);
+            for (std::size_t node_y = 0; node_y < NODES; ++node_y) {
+                const std::int64_t index_y = (bases[point * 3U + 1U] + static_cast<std::int64_t>(node_y) -
+                                         3 + static_cast<std::int64_t>(NGRID)) %
+                                        static_cast<std::int64_t>(NGRID);
+                for (std::size_t node_z = 0; node_z < NODES; ++node_z) {
+                    const std::int64_t index_z = (bases[point * 3U + 2U] + static_cast<std::int64_t>(node_z) -
+                                             3 + static_cast<std::int64_t>(NGRID)) %
+                                            static_cast<std::int64_t>(NGRID);
+                    row.push_back((index_x * static_cast<std::int64_t>(NGRID) + index_y) *
+                                      static_cast<std::int64_t>(NGRID) + index_z);
+                }
+            }
+        }
+        std::sort(row.begin(), row.end());
+        for (std::size_t entry = 1U; entry < row.size(); ++entry) {
+            ASSERT_GE(row.front(), 0);
+            ASSERT_LT(static_cast<std::size_t>(row.back()), grid_points);
+            ASSERT_NE(row[entry - 1U], row[entry]) << "同点 512 个下标须互不相同";
+        }
+    }
+    // 节点精确复现：恰在节点 (3,4,5) ⇒ 该轴 u = 0 ⇒ 1D 权仅 L_3 = 1，512 展开只有单 1.0。
+    const std::int64_t node_offset = (3 * static_cast<std::int64_t>(NGRID) + 4) *
+                                         static_cast<std::int64_t>(NGRID) + 5;
+    std::size_t nonzero = 0U;
+    double node_weight = 0.0;
+    for (std::size_t node_x = 0; node_x < NODES; ++node_x) {
+        for (std::size_t node_y = 0; node_y < NODES; ++node_y) {
+            for (std::size_t node_z = 0; node_z < NODES; ++node_z) {
+                const double value =
+                    (weights[node_x] * weights[NODES + node_y]) * weights[2U * NODES + node_z];
+                if (value != 0.0) {
+                    ++nonzero;
+                    node_weight = value;
+                }
+            }
+        }
+    }
+    EXPECT_EQ(nonzero, 1U);
+    EXPECT_DOUBLE_EQ(node_weight, 1.0);
+    EXPECT_EQ(bases[0], 3);
+    EXPECT_EQ(bases[1], 4);
+    EXPECT_EQ(bases[2], 5);
+    // 一次多项式精确复现（x + 2y − 3z）：非节点点的显式 512 展开精确等于多项式在该点的值。
+    const std::size_t shift = adm::SPHERICAL_WEIGHTS;
+    const double expected_x = points[3U] + 2.0 * points[4U] - 3.0 * points[5U];
+    double gathered_x = 0.0;
+    for (std::size_t node_x = 0; node_x < NODES; ++node_x) {
+        const std::int64_t index_x = (bases[3U] + static_cast<std::int64_t>(node_x) - 3 +
+                                 static_cast<std::int64_t>(NGRID)) % static_cast<std::int64_t>(NGRID);
+        for (std::size_t node_y = 0; node_y < NODES; ++node_y) {
+            const std::int64_t index_y = (bases[4U] + static_cast<std::int64_t>(node_y) - 3 +
+                                     static_cast<std::int64_t>(NGRID)) % static_cast<std::int64_t>(NGRID);
+            for (std::size_t node_z = 0; node_z < NODES; ++node_z) {
+                const std::int64_t index_z = (bases[5U] + static_cast<std::int64_t>(node_z) - 3 +
+                                         static_cast<std::int64_t>(NGRID)) % static_cast<std::int64_t>(NGRID);
+                const double value = (weights[shift + node_x] *
+                                      weights[shift + NODES + node_y]) *
+                                     weights[shift + 2U * NODES + node_z];
+                gathered_x += value * (static_cast<double>(index_x) + 2.0 * static_cast<double>(index_y) -
+                                       3.0 * static_cast<double>(index_z));
+            }
+        }
+    }
+    EXPECT_NEAR(gathered_x, expected_x, 1e-12);
+    EXPECT_EQ(node_offset, 345);
+}
+
+TEST(GridInterpolateTest, CompactSphericalLagrangeStencilRejectsShortAxisAndBadSizes) {
+    const std::array<double, 9> cell = diagonal_cell(8.0);
+    const std::vector<double> points = {1.0, 1.0, 1.0};
+    std::vector<double> weights(adm::SPHERICAL_WEIGHTS, 0.0);
+    std::vector<std::int64_t> bases(adm::SPHERICAL_BASES, 0);
+    EXPECT_THROW(adm::build_spherical_lagrange_stencil(points, 1U, 7U, 8U, 8U, cell,
+                                                       std::span<double>(weights),
+                                                       std::span<std::int64_t>(bases)),
+                 std::invalid_argument);
+    std::vector<double> short_weights(64U, 0.0);
+    EXPECT_THROW(adm::build_spherical_lagrange_stencil(points, 1U, 8U, 8U, 8U, cell,
+                                                       std::span<double>(short_weights),
+                                                       std::span<std::int64_t>(bases)),
+                 std::invalid_argument);
+    std::vector<std::int64_t> short_bases(64U, 0);
+    EXPECT_THROW(adm::build_spherical_lagrange_stencil(points, 1U, 8U, 8U, 8U, cell,
+                                                       std::span<double>(weights),
+                                                       std::span<std::int64_t>(short_bases)),
+                 std::invalid_argument);
+    EXPECT_NO_THROW(adm::build_spherical_lagrange_stencil(std::span<const double>(), 0U, 8U, 8U,
+                                                          8U, cell, std::span<double>(),
+                                                          std::span<std::int64_t>()));
+}
+

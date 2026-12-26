@@ -439,8 +439,10 @@ def _psi_spherical(
       （零 iFFT / 零几何解码；同标签零 iFFT 计量门）；
     - 其余 ``s=1`` / ``s≥2``：B4 ``_grid_field``（同一 ``fft_g_to_grid`` 原语；s≥2 = 零填充过采样
       网格，精确三角插值）→ 同一稀疏乘；
-    再经**球格点 stencil 稀疏乘**（B4 U3 核 ``upload_points_from_grid``，消费驻留 S2 球格点
-    stencil 表：``weights[p·64+k]·table[k%8][offsets[p·64+k]]``）。
+    再经**球格点紧凑张量积 stencil 乘**（wave-39/W3I，ADR-0085 增补 A2：``points_compact_gather``，
+    消费驻留 S2 球格点紧凑表（每点 24 个一维 Lagrange 权 + 3 个基格点下标），核内按固定
+    ``a,b,c`` 升序现场展开 8×8×8=512 项规范未 padded 网格下标；对应 ``Wᵀ`` 为精确转置
+    ``points_compact_scatter``）。
     """
     refine = int(descriptor["stencil_grid_refine"])
     nband = int(values.shape[0])

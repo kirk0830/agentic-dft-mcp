@@ -19,6 +19,7 @@
 #include "adm/core/buffer.h"
 #include "adm/fft/fft_kernel.h"
 #include "adm/math/cubic_spline.h"
+#include "adm/pw/grid_interpolate.h"
 
 #include "box_grid_parse.h"
 
@@ -1276,6 +1277,187 @@ void accumulate_boxes_to_grid(const BoxGridSpec& grids, std::span<const std::siz
     validate_selection_entries(selection_entries, layout.total_points);
     accumulate_points_body(layout, selection_entries, stencil_weights, stencil_offsets,
                                    box_values, nbands, grid_values);
+}
+
+// wave-39/W3I（ADR-0085 增补 A2）：紧凑张量积点集 gather / 精确转置 scatter 的共享校验与展开。
+namespace {
+
+std::int64_t periodic_index(std::int64_t value, std::int64_t count) {
+    std::int64_t result = value % count;
+    if (result < 0) {
+        result += count;
+    }
+    return result;
+}
+
+void validate_compact_points(std::span<const double> lagrange_weights,
+                             std::span<const std::int64_t> base_index,
+                             std::span<const std::int64_t> z_local_slots, std::size_t point_count,
+                             std::size_t size_x, std::size_t size_y, std::size_t size_z,
+                             std::size_t nbands, const char* label) {
+    if (size_x == 0U || size_y == 0U || size_z == 0U) {
+        throw std::invalid_argument(std::string(label) + ": 网格轴长须 ≥ 1");
+    }
+    if (lagrange_weights.size() != checked_product(point_count, SPHERICAL_WEIGHTS, label) ||
+        base_index.size() != checked_product(point_count, SPHERICAL_BASES, label)) {
+        throw std::invalid_argument(std::string(label) + ": 紧凑表长须为 24·S 权 / 3·S 基下标");
+    }
+    if (!z_local_slots.empty() &&
+        z_local_slots.size() != checked_product(point_count, SPHERICAL_NODES, label)) {
+        throw std::invalid_argument(std::string(label) + ": z_local_slots 长须为 8·S");
+    }
+    for (std::size_t point = 0; point < point_count; ++point) {
+        const std::size_t cursor = point * SPHERICAL_BASES;
+        if (base_index[cursor] < 0 || base_index[cursor] >= static_cast<std::int64_t>(size_x) ||
+            base_index[cursor + 1U] < 0 || base_index[cursor + 1U] >= static_cast<std::int64_t>(size_y) ||
+            base_index[cursor + 2U] < 0) {
+            throw std::invalid_argument(std::string(label) + ": 基格点下标越界");
+        }
+    }
+    if (!z_local_slots.empty()) {
+        for (const std::int64_t slot : z_local_slots) {
+            if (slot < 0 || slot >= static_cast<std::int64_t>(size_z)) {
+                throw std::invalid_argument(std::string(label) + ": 本地 z 槽号越界");
+            }
+        }
+    }
+    (void)nbands;
+}
+
+std::size_t compact_point_index(std::int64_t index_x, std::int64_t index_y, std::int64_t index_z,
+                               std::int64_t count_x, std::int64_t count_y, std::int64_t count_z,
+                               bool use_slots) {
+    if (use_slots) {
+        return static_cast<std::size_t>(index_z) * static_cast<std::size_t>(count_y * count_x) +
+               static_cast<std::size_t>(index_y) * static_cast<std::size_t>(count_x) +
+               static_cast<std::size_t>(index_x);
+    }
+    return (static_cast<std::size_t>(index_x) * static_cast<std::size_t>(count_y) +
+            static_cast<std::size_t>(index_y)) * static_cast<std::size_t>(count_z) +
+           static_cast<std::size_t>(index_z);
+}
+
+} // namespace
+
+void points_compact_gather(std::span<const double> lagrange_weights,
+                           std::span<const std::int64_t> base_index,
+                           std::span<const std::int64_t> z_local_slots,
+                           std::size_t point_count, std::size_t size_x, std::size_t size_y,
+                           std::size_t size_z,
+                           std::span<const std::complex<double>> grid_values,
+                           std::size_t nbands, std::span<std::complex<double>> point_values) {
+    validate_compact_points(lagrange_weights, base_index, z_local_slots, point_count, size_x, size_y, size_z, nbands,
+                            "points_compact_gather");
+    const std::size_t grid_points = checked_product(size_x, checked_product(size_y, size_z, "size_y·nz"), "grid_points");
+    if (point_values.size() != checked_product(nbands, point_count, "nbands·point_count")) {
+        throw std::invalid_argument("points_compact_gather: point_values 长须等于 nbands·S");
+    }
+    if (grid_values.size() != checked_product(nbands, grid_points, "nbands·grid_points")) {
+        throw std::invalid_argument("points_compact_gather: grid_values 长须等于 nbands·grid_points");
+    }
+    if (nbands == 0U || point_count == 0U) {
+        return;
+    }
+    const std::int64_t count_x = static_cast<std::int64_t>(size_x);
+    const std::int64_t count_y = static_cast<std::int64_t>(size_y);
+    const std::int64_t count_z = static_cast<std::int64_t>(size_z);
+    const bool use_slots = !z_local_slots.empty();
+    // 每条带独占自己的输入/输出槽 ⇒ 逐位与线程数无关；带内按 p、a、b、c 升序固定累加序。
+#pragma omp parallel for schedule(static)
+    for (std::size_t band = 0; band < nbands; ++band) {
+        const std::complex<double>* grid_band = grid_values.data() + band * grid_points;
+        std::complex<double>* point_band = point_values.data() + band * point_count;
+        for (std::size_t point = 0; point < point_count; ++point) {
+            const double* weight_x = lagrange_weights.data() + point * SPHERICAL_WEIGHTS;
+            const double* weight_y = weight_x + SPHERICAL_NODES;
+            const double* weight_z = weight_x + 2U * SPHERICAL_NODES;
+            const std::int64_t base_x = base_index[point * SPHERICAL_BASES];
+            const std::int64_t base_y = base_index[point * SPHERICAL_BASES + 1U];
+            const std::int64_t base_z = base_index[point * SPHERICAL_BASES + 2U];
+            const std::int64_t* slots = use_slots
+                ? z_local_slots.data() + point * SPHERICAL_NODES : nullptr;
+            std::complex<double> total{};
+            for (std::size_t node_x = 0; node_x < SPHERICAL_NODES; ++node_x) {
+                const std::int64_t index_x = periodic_index(
+                    base_x + static_cast<std::int64_t>(node_x) - 3, count_x);
+                for (std::size_t node_y = 0; node_y < SPHERICAL_NODES; ++node_y) {
+                    const std::int64_t index_y = periodic_index(
+                        base_y + static_cast<std::int64_t>(node_y) - 3, count_y);
+                    const double product_pair = weight_x[node_x] * weight_y[node_y];
+                    for (std::size_t node_z = 0; node_z < SPHERICAL_NODES; ++node_z) {
+                        const double weight = product_pair * weight_z[node_z];
+                        const std::int64_t index_z = use_slots
+                            ? slots[node_z]
+                            : periodic_index(base_z + static_cast<std::int64_t>(node_z) - 3, count_z);
+                        total += weight * grid_band[compact_point_index(
+                                                index_x, index_y, index_z, count_x, count_y, count_z, use_slots)];
+                    }
+                }
+            }
+            point_band[point] = total;
+        }
+    }
+}
+
+void points_compact_scatter(std::span<const double> lagrange_weights,
+                            std::span<const std::int64_t> base_index,
+                            std::span<const std::int64_t> z_local_slots,
+                            std::size_t point_count, std::size_t size_x, std::size_t size_y,
+                            std::size_t size_z,
+                            std::span<const std::complex<double>> point_values,
+                            std::size_t nbands, std::span<std::complex<double>> grid_values) {
+    validate_compact_points(lagrange_weights, base_index, z_local_slots, point_count, size_x, size_y, size_z, nbands,
+                            "points_compact_scatter");
+    const std::size_t grid_points = checked_product(size_x, checked_product(size_y, size_z, "size_y·nz"), "grid_points");
+    if (point_values.size() != checked_product(nbands, point_count, "nbands·point_count")) {
+        throw std::invalid_argument("points_compact_scatter: point_values 长须等于 nbands·S");
+    }
+    if (grid_values.size() != checked_product(nbands, grid_points, "nbands·grid_points")) {
+        throw std::invalid_argument("points_compact_scatter: grid_values 长须等于 nbands·grid_points");
+    }
+    if (nbands == 0U || point_count == 0U) {
+        return;
+    }
+    const std::int64_t count_x = static_cast<std::int64_t>(size_x);
+    const std::int64_t count_y = static_cast<std::int64_t>(size_y);
+    const std::int64_t count_z = static_cast<std::int64_t>(size_z);
+    const bool use_slots = !z_local_slots.empty();
+#pragma omp parallel for schedule(static)
+    for (std::size_t band = 0; band < nbands; ++band) {
+        const std::complex<double>* point_band = point_values.data() + band * point_count;
+        std::complex<double>* grid_band = grid_values.data() + band * grid_points;
+        for (std::size_t point = 0; point < point_count; ++point) {
+            const double value_scale = point_band[point].real();
+            const double value_imaginary = point_band[point].imag();
+            const double* weight_x = lagrange_weights.data() + point * SPHERICAL_WEIGHTS;
+            const double* weight_y = weight_x + SPHERICAL_NODES;
+            const double* weight_z = weight_x + 2U * SPHERICAL_NODES;
+            const std::int64_t base_x = base_index[point * SPHERICAL_BASES];
+            const std::int64_t base_y = base_index[point * SPHERICAL_BASES + 1U];
+            const std::int64_t base_z = base_index[point * SPHERICAL_BASES + 2U];
+            const std::int64_t* slots = use_slots
+                ? z_local_slots.data() + point * SPHERICAL_NODES : nullptr;
+            for (std::size_t node_x = 0; node_x < SPHERICAL_NODES; ++node_x) {
+                const std::int64_t index_x = periodic_index(
+                    base_x + static_cast<std::int64_t>(node_x) - 3, count_x);
+                for (std::size_t node_y = 0; node_y < SPHERICAL_NODES; ++node_y) {
+                    const std::int64_t index_y = periodic_index(
+                        base_y + static_cast<std::int64_t>(node_y) - 3, count_y);
+                    const double product_pair = weight_x[node_x] * weight_y[node_y];
+                    for (std::size_t node_z = 0; node_z < SPHERICAL_NODES; ++node_z) {
+                        const double weight = product_pair * weight_z[node_z];
+                        const std::int64_t index_z = use_slots
+                            ? slots[node_z]
+                            : periodic_index(base_z + static_cast<std::int64_t>(node_z) - 3, count_z);
+                        std::complex<double>& target = grid_band[compact_point_index(
+                                                         index_x, index_y, index_z, count_x, count_y, count_z, use_slots)];
+                        target.real(target.real() + weight * value_scale);
+                        target.imag(target.imag() + weight * value_imaginary);
+                    }
+                }
+            }
+        }
+    }
 }
 
 } // namespace adm

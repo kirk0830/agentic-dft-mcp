@@ -12,6 +12,11 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from ..._box_descriptor import (
+    SPHERICAL_BASES_PER_POINT,
+    SPHERICAL_LAGRANGE_AXIS_WIDTH,
+    SPHERICAL_WEIGHTS_PER_POINT,
+)
 from .slots import STENCIL_ENTRIES
 
 if TYPE_CHECKING:
@@ -21,6 +26,10 @@ if TYPE_CHECKING:
 
 #: 单精度余量里的 ``double`` 机器 epsilon（``std::numeric_limits<double>::epsilon()``）。
 _EPSILON = float(np.finfo(np.float64).eps)
+
+#: 球格点局部 Lagrange 插值节点数（每轴 8 节点 = 位移 −3..+4）与基位移。
+_LAGRANGE_NODES = SPHERICAL_LAGRANGE_AXIS_WIDTH
+_LAGRANGE_BASE = 3.0
 
 
 def _round_half_away(cupy, values: cp.ndarray) -> cp.ndarray:
@@ -111,6 +120,76 @@ def _invert_cell(cupy, cell: cp.ndarray | np.ndarray) -> cp.ndarray:
     ).reshape(3, 3)
 
 
+def _fractional_coordinates(
+    cupy, points: cp.ndarray, inverse: cp.ndarray
+) -> tuple[cp.ndarray, cp.ndarray, cp.ndarray]:
+    """笛卡尔坐标 → 分数坐标规约 [0,1)（同 C++ ``fractional_coordinates`` 逐式同序）。"""
+    cart_x = points[:, 0]
+    cart_y = points[:, 1]
+    cart_z = points[:, 2]
+    fraction_x = cart_x * inverse[0, 0] + cart_y * inverse[1, 0] + cart_z * inverse[2, 0]
+    fraction_y = cart_x * inverse[0, 1] + cart_y * inverse[1, 1] + cart_z * inverse[2, 1]
+    fraction_z = cart_x * inverse[0, 2] + cart_y * inverse[1, 2] + cart_z * inverse[2, 2]
+    fraction_x = fraction_x - cupy.floor(fraction_x)
+    fraction_y = fraction_y - cupy.floor(fraction_y)
+    fraction_z = fraction_z - cupy.floor(fraction_z)
+    return fraction_x, fraction_y, fraction_z
+
+
+def _lagrange_columns(cupy, local: cp.ndarray, denom: Sequence[float]) -> list[cp.ndarray]:
+    """单轴 8 节点 Lagrange 权（同 C++ ``build_spherical_lagrange_stencil`` 分子循环序）。"""
+    columns = []
+    for node in range(_LAGRANGE_NODES):
+        numerator = cupy.ones_like(local)
+        for other in range(_LAGRANGE_NODES):
+            if other != node:
+                numerator = numerator * (local - (float(other) - _LAGRANGE_BASE))
+        columns.append(numerator / denom[node])
+    return columns
+
+
+def _spherical_lagrange_tables(
+    cupy, points: cp.ndarray, grid_shape: Sequence[int], inverse: cp.ndarray
+) -> tuple[cp.ndarray, cp.ndarray]:
+    """球格点紧凑张量积插值表（同 C++ ``build_spherical_lagrange_stencil``；ADR-0085 增补 A2）。
+
+    Returns
+        ``(weights, bases)``：``weights`` 为 ``(n, 24)`` f64 = ``[Lx(0..7), Ly(0..7), Lz(0..7)]``
+        一维 Lagrange 权，``bases`` 为 ``(n, 3)`` int64 = ``[b0_x, b0_y, b0_z]``（已 mod
+        ngrid_axis 折回）；512 项由内核按 ``(Lx[a]·Ly[b])·Lz[c]`` 现场展开。
+    """
+    size_x, size_y, size_z = (int(axis) for axis in grid_shape)
+    count = int(points.shape[0])
+    weights = cupy.empty((count, SPHERICAL_WEIGHTS_PER_POINT), dtype=cupy.float64)
+    bases = cupy.empty((count, SPHERICAL_BASES_PER_POINT), dtype=cupy.int64)
+    if count == 0:
+        return weights, bases
+    denom = [
+        float(np.prod([node - other for other in range(_LAGRANGE_NODES) if other != node]))
+        for node in range(_LAGRANGE_NODES)
+    ]
+    fractions = _fractional_coordinates(cupy, points, inverse)
+    axis_bases: list[cp.ndarray] = []
+    axis_weights: list[list[cp.ndarray]] = []
+    for fraction, grid_points in zip(fractions, (size_x, size_y, size_z)):
+        extent = float(int(grid_points))
+        scaled = _round_fraction_to_node(cupy, fraction, int(grid_points)) * extent
+        finite = cupy.isfinite(scaled)
+        safe = cupy.where(finite, scaled, 0.0)
+        nearest = _round_half_away(cupy, safe)
+        close = cupy.abs(safe - nearest) <= 32.0 * _EPSILON * extent
+        snapped = cupy.mod(nearest, extent).astype(cupy.int64)
+        floored = cupy.minimum(cupy.maximum(cupy.floor(safe), 0.0), extent - 1.0)
+        axis_bases.append(cupy.where(close, snapped, floored.astype(cupy.int64)))
+        local = cupy.where(close, 0.0, safe - floored)
+        axis_weights.append(_lagrange_columns(cupy, cupy.where(finite, local, scaled), denom))
+    for axis in range(3):
+        weights[:, axis * _LAGRANGE_NODES:(axis + 1) * _LAGRANGE_NODES] = cupy.stack(
+            axis_weights[axis], axis=1
+        )
+    return weights, cupy.stack(axis_bases, axis=1)
+
+
 def _stencil_tables(
     cupy, points: cp.ndarray, grid_shape: Sequence[int], inverse: cp.ndarray
 ) -> tuple[cp.ndarray, cp.ndarray]:
@@ -125,15 +204,7 @@ def _stencil_tables(
     offsets = cupy.empty((count, STENCIL_ENTRIES), dtype=cupy.int64)
     if count == 0:
         return weights, offsets
-    cart_x = points[:, 0]
-    cart_y = points[:, 1]
-    cart_z = points[:, 2]
-    fraction_x = cart_x * inverse[0, 0] + cart_y * inverse[1, 0] + cart_z * inverse[2, 0]
-    fraction_y = cart_x * inverse[0, 1] + cart_y * inverse[1, 1] + cart_z * inverse[2, 1]
-    fraction_z = cart_x * inverse[0, 2] + cart_y * inverse[1, 2] + cart_z * inverse[2, 2]
-    fraction_x = fraction_x - cupy.floor(fraction_x)
-    fraction_y = fraction_y - cupy.floor(fraction_y)
-    fraction_z = fraction_z - cupy.floor(fraction_z)
+    fraction_x, fraction_y, fraction_z = _fractional_coordinates(cupy, points, inverse)
     basis_x = _hermite_axis(cupy, int(grid_shape[0]), fraction_x)
     basis_y = _hermite_axis(cupy, int(grid_shape[1]), fraction_y)
     basis_z = _hermite_axis(cupy, int(grid_shape[2]), fraction_z)

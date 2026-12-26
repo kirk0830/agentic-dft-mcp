@@ -2975,15 +2975,18 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
         if (with_spherical) {
             // ADR-0085 D4：球格点绝对坐标固定为 `固定锚中心 + 球格点偏移`（不再跟随实时原子
             // 位置；代际内不随 positions 移动变）。球 β·Y 表数值由独立分支 `rebuild_spherical`
-            // 按相对固定锚的原子位移重建。消费 B2a 同一 free function `build_interpolation_stencil`
-            // 与同一 stencil 网格 refine·全局网格（禁第二套 stencil / 第二套几何解码）。
+            // 按相对固定锚的原子位移重建。插值表 = wave-39/W3I（ADR-0085 增补 A2）球格点专用
+            // `build_spherical_lagrange_stencil`（紧凑张量积：每点 24 个一维 Lagrange 权 + 3 个基格点
+            // 下标，512 项由核内现场展开），同一 stencil 网格 refine·全局网格（禁第二套几何解码）；
+            // uniform 表仍走 `build_interpolation_stencil`（64 列，一字不动）。
             std::size_t spherical_point_total = 0U;
             for (std::size_t box = 0; box < box_count; ++box) {
                 const std::size_t kappa = static_cast<std::size_t>(box_species[box]);
                 spherical_point_total +=
                     spherical_offsets[kappa + 1U] - spherical_offsets[kappa];
             }
-            const std::size_t spherical_stencil_total = 64U * spherical_point_total;
+            const std::size_t spherical_stencil_total =
+                SPHERICAL_WEIGHTS * spherical_point_total;
             if (spherical_stencil_total > BOX_CACHE_ENTRY_LIMIT) {
                 throw std::invalid_argument(
                     "prepare_box_cache: 球格点 stencil 表元素数 " +
@@ -3009,11 +3012,11 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
                             anchor_ptr[component];
                     }
                 }
-                block.assign(64U * count, 0.0);
-                box_offsets_raw.assign(64U * count, 0);
-                build_interpolation_stencil(points, count, refined_shape[0], refined_shape[1],
-                                            refined_shape[2], cell, std::span<double>(block),
-                                            std::span<std::int64_t>(box_offsets_raw));
+                block.assign(SPHERICAL_WEIGHTS * count, 0.0);
+                box_offsets_raw.assign(SPHERICAL_BASES * count, 0);
+                build_spherical_lagrange_stencil(points, count, refined_shape[0], refined_shape[1],
+                                                 refined_shape[2], cell, std::span<double>(block),
+                                                 std::span<std::int64_t>(box_offsets_raw));
                 spherical_stencil_weights.insert(spherical_stencil_weights.end(), block.begin(),
                                                  block.end());
                 for (const std::int64_t offset : box_offsets_raw) {
@@ -3588,23 +3591,20 @@ void CpuCalculationContext::upload_grid_to_spherical(
             "（setup + allocate_boxes(…, spherical_radial_order, spherical_angular_order) + "
             "init_box_cache 之后）");
     }
-    if (spherical_upload_weights_.size() != 64U * spherical_stencil_points_ ||
-        spherical_upload_offsets_long_.size() != 64U * spherical_stencil_points_) {
+    if (spherical_upload_weights_.size() !=
+            SPHERICAL_WEIGHTS * spherical_stencil_points_ ||
+        spherical_upload_offsets_long_.size() !=
+            SPHERICAL_BASES * spherical_stencil_points_) {
         throw std::invalid_argument(
-            "upload_grid_to_spherical: 球格点 stencil 驻留表长与点数不符（缓存损坏？）");
-    }
-    if (!stencil_spline_factor_.has_value()) {
-        throw std::invalid_argument(
-            "upload_grid_to_spherical: stencil 样条因子缓存缺失（缓存损坏？）");
+            "upload_grid_to_spherical: 球格点紧凑 stencil 驻留表长须为 24·S / 3·S（缓存损坏？）");
     }
     const std::array<std::size_t, 3> shape = stencil_grid_shape();
-    const std::span<const std::size_t> shape_span(shape.data(), shape.size());
     const std::span<const double> weights(spherical_upload_weights_.data(),
                                           spherical_upload_weights_.size());
     const std::span<const std::int64_t> offsets(spherical_upload_offsets_long_.data(),
                                                 spherical_upload_offsets_long_.size());
-    adm::upload_points_from_grid(shape_span, spherical_stencil_points_, weights, offsets,
-                                 *stencil_spline_factor_, grid_values, nbands, box_values);
+    adm::points_compact_gather(weights, offsets, {}, spherical_stencil_points_,
+                               shape[0], shape[1], shape[2], grid_values, nbands, box_values);
 }
 
 // ---- wave-21/E4：球格点求积表驻留槽（单一 owner；Buffer 槽定尺 + 拷贝，内容由 setup 下推）----
@@ -4287,14 +4287,20 @@ void CpuCalculationContext::accumulate_spherical_to_grid(std::span<const Complex
         throw std::invalid_argument(
             "accumulate_spherical_to_grid: point_values 元素数须为 nbands·spherical_stencil_points");
     }
+    if (spherical_upload_weights_.size() !=
+            SPHERICAL_WEIGHTS * spherical_stencil_points_ ||
+        spherical_upload_offsets_long_.size() !=
+            SPHERICAL_BASES * spherical_stencil_points_) {
+        throw std::invalid_argument(
+            "accumulate_spherical_to_grid: 球格点紧凑 stencil 驻留表长须为 24·S / 3·S（缓存损坏？）");
+    }
     const std::array<std::size_t, 3> shape = stencil_grid_shape();
-    const std::span<const std::size_t> shape_span(shape.data(), shape.size());
     const std::span<const double> weights(spherical_upload_weights_.data(),
                                           spherical_upload_weights_.size());
     const std::span<const std::int64_t> offsets(spherical_upload_offsets_long_.data(),
                                                 spherical_upload_offsets_long_.size());
-    adm::accumulate_points_to_grid(spherical_stencil_points_, shape_span, weights, offsets, {},
-                                   point_values, nbands, grid_values);
+    adm::points_compact_scatter(weights, offsets, {}, spherical_stencil_points_,
+                                shape[0], shape[1], shape[2], point_values, nbands, grid_values);
 }
 
 } // namespace adm

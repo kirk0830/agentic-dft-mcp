@@ -18,6 +18,9 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
 __all__ = [
+    "SPHERICAL_LAGRANGE_AXIS_WIDTH",
+    "SPHERICAL_WEIGHTS_PER_POINT",
+    "SPHERICAL_BASES_PER_POINT",
     "_STENCIL_ENTRIES",
     "build_descriptor",
     "row_counts",
@@ -26,6 +29,12 @@ __all__ = [
 
 #: stencil 每点项数（2×2×2 节点 × 8 Hermite 表；见 ``adm/pw/grid_interpolate.h``）。
 _STENCIL_ENTRIES = 64
+
+#: 球格点紧凑张量积驻留表（wave-39/W3I，ADR-0085 增补 A2）：每轴 8 节点 Lagrange，
+#: 每点 24 个一维权 + 3 个基格点下标，512 项由内核现场展开（Python 侧唯一常量来源）。
+SPHERICAL_LAGRANGE_AXIS_WIDTH = 8
+SPHERICAL_WEIGHTS_PER_POINT = 24
+SPHERICAL_BASES_PER_POINT = 3
 
 
 def spherical_offsets(descriptor: object) -> NDArray[np.int64]:
@@ -155,16 +164,20 @@ def build_descriptor(
     spherical_total = int(sph_offsets[-1])
     cache_bytes = 8 * (uniform_total + spherical_total + total_points + 2 * stencil_total)
     # wave-22/B5a-sph：球格点 stencil S2 表（逐盒取该盒物种的球格点点数；未 setup 球格点 ⇒ 0）。
-    # 字节单列（`spherical_cache_bytes`：权 f64 + 偏移 f64 + int64 本地副本），不混入 B2a
-    # `cache_bytes`（保 B2a 口径不变）。
+    # wave-39/W3I 紧凑张量积驻留：`spherical_stencil_entry_count` = 每点 24 个一维 Lagrange 权
+    # 的总条目数 24·S；`spherical_cache_bytes` = 8·(24·S + 3·S + 3·S)（权 f64 + 偏移 f64 +
+    # int64 本地副本），字节单列不混入 B2a `cache_bytes`（保 B2a 口径不变）。
     spherical_stencil_counts = (
         [int(counts[int(box_species[index])]) for index in range(nbox)] if counts else []
     )
     spherical_stencil_offsets = np.zeros(nbox + 1, dtype=np.int64)
     for index, count in enumerate(spherical_stencil_counts):
         spherical_stencil_offsets[index + 1] = spherical_stencil_offsets[index] + count
-    spherical_stencil_entries = _STENCIL_ENTRIES * int(spherical_stencil_offsets[-1])
-    spherical_cache_bytes = 8 * 3 * spherical_stencil_entries
+    spherical_point_total = int(spherical_stencil_offsets[-1])
+    spherical_stencil_entries = SPHERICAL_WEIGHTS_PER_POINT * spherical_point_total
+    spherical_cache_bytes = 8 * (
+        SPHERICAL_WEIGHTS_PER_POINT + 2 * SPHERICAL_BASES_PER_POINT
+    ) * spherical_point_total
     mesh_shape = [int(axis) for axis in boxes["mesh_shape"]]  # type: ignore[index]
     stencil_grid_shape = [int(refine) * int(axis) for axis in mesh_shape]
     stencil_grid_npt = int(np.prod(np.asarray(stencil_grid_shape, dtype=np.int64)))
@@ -210,6 +223,9 @@ def build_descriptor(
         "spherical_stencil_point_counts": [int(value) for value in spherical_stencil_counts],
         "spherical_stencil_point_offsets": [int(value) for value in spherical_stencil_offsets],
         "spherical_stencil_entry_count": int(spherical_stencil_entries),
+        "spherical_lagrange_axis_width": int(SPHERICAL_LAGRANGE_AXIS_WIDTH),
+        "spherical_lagrange_weights_per_point": int(SPHERICAL_WEIGHTS_PER_POINT),
+        "spherical_lagrange_base_per_point": int(SPHERICAL_BASES_PER_POINT),
         "spherical_cache_bytes": int(spherical_cache_bytes),
         "stencil_grid_refine": int(refine),
         "box_refine_precision_knob": True,

@@ -16,6 +16,7 @@
 
 #include "adm/parallel/comm_ops.h"
 #include "adm/pw/box_spectral.h"
+#include "adm/pw/grid_interpolate.h"
 #include "adm/pw/hpsi.h"
 #include "adm/scf/dense_matrix.h"
 #include "adm/scf/potential.h"
@@ -28,6 +29,10 @@ namespace adm {
 // pad+wrap 表与 `SplineGridFactor` 构建；核内 `stencil_offsets` 直接作为 `grid_values` /
 // padded 表的线性下标（不按 grid_shape 重算 (x,y,z)）。故本域核传真实 (size_x,size_y,size_z) 形状
 // 与全局 C-order 偏移，本地平面缓冲按 (x,y,z) C-order 存 size_z 全 z 层、仅填充/交换所需平面。
+// wave-39/W3I（ADR-0085 增补 A2）：球格点走紧凑张量积（`compactlagrange`）路径——驻留表每点
+// 24 权 + 3 基下标，本地缓冲为紧凑平面槽 {nz_slots, ny, nx}（`sparse_slot_of_z` 映射），
+// needed_z 仍只取 owned 点 512 邻层的真实 z 平面并集，plan 另缓存每点 8 个本地 z 槽号
+// `compact_z_slots` 传给 C++ 紧凑核；uniform 64 列 Hermite/选择路径逐位不变。
 
 namespace {
 
@@ -42,10 +47,19 @@ struct PlaneTransfer {
     std::size_t local_idx = 0;  // recv: plane_buf 的 z 槽；send: FFT slab 的 local_z
 };
 
+// stencil 表语义类别（数据结构事实，非布尔开关）：
+//   - hermitepadded：64 列 Hermite stencil，偏移 = W2 pad+wrap 表 C-order（uniform 均匀盒表）；
+//   - compactlagrange：wave-39/W3I（ADR-0085 增补 A2）球格点紧凑张量积表（每点 24 权 + 3 基下标，
+//     现场展开 512 项规范未 padded 网格下标的 gather / 精确转置 scatter）。
+enum class DomainStencilKind { hermitepadded, compactlagrange };
+
 // 一个点集（均匀 U 或球格点 S）的属主计划与通信清单。
 struct DomainPointPlan {
     std::size_t total_points = 0;
     std::size_t owned_count = 0;
+    std::size_t compact_width = 0;                 // 非 0 ⇒ 紧凑张量积路径（= 24；= 0 走旧路径）
+    std::size_t sparse_plane_slots = 0;               // 本地紧凑 z 槽数（仅紧凑路径）
+    std::size_t sparse_grid_points = 0;            // sparse_plane_slots·nx·ny（仅紧凑路径）
     std::vector<std::size_t> owned_global_ids;     // 升序全局点下标
     std::vector<std::size_t> owned_local_p;        // 盒内局部点号
     std::vector<std::size_t> owned_box;            // 所属盒号
@@ -53,6 +67,10 @@ struct DomainPointPlan {
     std::vector<double> owned_int_weights;         // 盒积分权重 w（Q 积分，非 stencil_w）
     std::vector<double> owned_stencil_w;           // 64·owned_count，插值权重
     std::vector<std::int64_t> owned_stencil_off;   // 64·owned_count，pad+wrap 表偏移（原表）
+    std::vector<double> owned_compact_w;           // 24·owned_count，紧凑一维 Lagrange 权
+    std::vector<std::int64_t> owned_compact_base;  // 3·owned_count，全局基格点下标 b0
+    std::vector<std::int64_t> compact_z_slots;     // 8·owned_count，每点 8 个邻点的本地 z 槽号
+    std::vector<std::size_t> sparse_slot_of_z;     // size_z，全局 z 平面 → 本地槽（未用 = size_z）
     std::vector<std::uint8_t> owned_selection;     // 非空 ⇒ 节点选择阵，走纯取值/散射
     std::vector<std::int64_t> owned_selection_off; // 选择阵项的 C-order 全局网格下标
     std::vector<std::uint8_t> needed_z;            // size_z，本 rank 需要的全局 z 平面
@@ -161,6 +179,19 @@ void gather_slab_plane(Complex* dst, std::size_t global_z, std::size_t size_x, s
     }
 }
 
+// wave-39/W3I（ADR-0085 增补 A2）球格点纯稀疏路径的本地紧凑平面槽缓冲：维度 {nz_slots, ny, nx}
+// （平面步长 = nx·ny，槽号 = `sparse_slot_of_z[global_z]`）；slab 平面内序同为 (index_y,index_x)
+// ⇒ 槽 ↔ slab 平面是整块拷贝（零重排）。
+void store_slab_plane_slot(std::size_t slot, std::size_t plane_stride, const Complex* plane,
+                           Complex* grid_band) {
+    std::copy(plane, plane + plane_stride, grid_band + slot * plane_stride);
+}
+
+void load_slab_plane_slot(std::size_t slot, std::size_t plane_stride, const Complex* grid_band,
+                          Complex* dst) {
+    std::copy(grid_band + slot * plane_stride, grid_band + (slot + 1U) * plane_stride, dst);
+}
+
 // pad+wrap 表线性下标 → 真实 (size_x,size_y,size_z) C-order 网格下标（wrap 端点折叠）。
 std::int64_t padded_to_grid_offset(std::int64_t padded_index, std::size_t size_x, std::size_t size_y,
                                    std::size_t size_z) {
@@ -174,6 +205,7 @@ std::int64_t padded_to_grid_offset(std::int64_t padded_index, std::size_t size_x
 
 // setup 期一次性构建点集属主计划（静态确定性配平 + 非阻塞平面路由清单）。
 void build_domain_point_plan(CpuCalculationContext& context, const BoxDomainPlan& plan,
+                          DomainStencilKind stencil_kind, std::size_t entries_per_point,
                           const std::vector<std::size_t>& point_offsets,
                           const std::vector<std::size_t>& point_counts,
                           const std::vector<double>& int_weights,
@@ -199,24 +231,54 @@ void build_domain_point_plan(CpuCalculationContext& context, const BoxDomainPlan
         }
         off64[i] = static_cast<std::int64_t>(value);
     }
-    if (stencil_w.size() != 64U * total_points || off64.size() != 64U * total_points) {
+    // wave-39/W3I（ADR-0085 增补 A2）：球格点紧凑张量积表（24 权 + 3 基下标/点）⇒ 纯稀疏
+    // gather/scatter，needed_z 只取 owned 点 512 邻层真实 z 平面并集；uniform 路径逐字不变。
+    const bool compact_regime = stencil_kind == DomainStencilKind::compactlagrange;
+    if (stencil_w.size() != entries_per_point * total_points ||
+        off64.size() != (compact_regime ? SPHERICAL_BASES : entries_per_point) * total_points) {
         throw std::invalid_argument("box domain: stencil 权重/偏移表长与点数不符（须重跑 init_box_cache）");
+    }
+    const auto periodic_base_z = [size_z](std::int64_t base, std::int64_t shift) {
+        std::int64_t value = (base + shift) % static_cast<std::int64_t>(size_z);
+        if (value < 0) {
+            value += static_cast<std::int64_t>(size_z);
+        }
+        return static_cast<std::size_t>(value);
+    };
+    if (compact_regime) {
+        for (std::size_t point = 0; point < total_points; ++point) {
+            const std::size_t cursor = SPHERICAL_BASES * point;
+            if (off64[cursor] < 0 || off64[cursor] >= static_cast<std::int64_t>(plan.ngrid_x) ||
+                off64[cursor + 1U] < 0 || off64[cursor + 1U] >= static_cast<std::int64_t>(plan.ngrid_y) ||
+                off64[cursor + 2U] < 0 || off64[cursor + 2U] >= static_cast<std::int64_t>(size_z)) {
+                throw std::invalid_argument("box domain: 球格点紧凑基下标越界");
+            }
+        }
     }
 
     // 节点选择阵（s=1 公度盒点）：纯取值/散射，无需全局样条导数 ⇒ 只需稀疏平面。
-    // 非选择阵（球格点或 s>1）：CubicSpline3D 的 NOT_A_KNOT 三对角求解沿 z 全局耦合，
+    // 非选择阵（Hermite 表路径）：CubicSpline3D 的 NOT_A_KNOT 三对角求解沿 z 全局耦合，
     // 稀疏平面无法逐位复现 W2 插值，故 needed_z 扩为全平面（精确但通信 O(N_grid)）。
+    // 球格点（compact_regime）：512 项局部 Lagrange 纯稀疏，needed_z 只取 owned 点 512 邻层
+    // 的真实 z 平面并集 ⇒ 恢复窄 halo（不再全 z 平面交换）。
     const std::vector<std::uint8_t> selection =
-        detect_selection_entries(total_points,
-                                 std::span<const double>(stencil_w.data(), stencil_w.size()));
+        compact_regime
+            ? std::vector<std::uint8_t>{}
+            : detect_selection_entries(total_points,
+                                       std::span<const double>(stencil_w.data(), stencil_w.size()));
     const bool selection_regime = !selection.empty();
 
     // 静态确定性配平：按 (z_key, 全局点号) 稳定排序后按累计点数等分。
     std::vector<std::size_t> z_key(total_points, 0U);
     for (std::size_t point = 0; point < total_points; ++point) {
-        z_key[point] = static_cast<std::size_t>(
-            padded_to_grid_offset(off64[64U * point], plan.ngrid_x, plan.ngrid_y, size_z) %
-            static_cast<std::int64_t>(size_z));
+        if (compact_regime) {
+            z_key[point] = periodic_base_z(off64[SPHERICAL_BASES * point + 2U], -3);
+        } else {
+            const std::int64_t first_offset = off64[entries_per_point * point];
+            z_key[point] = static_cast<std::size_t>(
+                padded_to_grid_offset(first_offset, plan.ngrid_x, plan.ngrid_y, size_z) %
+                static_cast<std::int64_t>(size_z));
+        }
     }
     std::vector<std::size_t> order(total_points);
     std::iota(order.begin(), order.end(), 0U);
@@ -236,8 +298,15 @@ void build_domain_point_plan(CpuCalculationContext& context, const BoxDomainPlan
     result.owned_count = end - begin;
     result.owned_global_ids.assign(owned.begin() + static_cast<std::ptrdiff_t>(begin),
                                 owned.begin() + static_cast<std::ptrdiff_t>(end));
-    result.owned_stencil_w.reserve(64U * result.owned_count);
-    result.owned_stencil_off.reserve(64U * result.owned_count);
+    result.owned_stencil_w.reserve(entries_per_point * result.owned_count);
+    result.owned_stencil_off.reserve(entries_per_point * result.owned_count);
+    if (compact_regime) {
+        result.compact_width = entries_per_point;
+        result.owned_compact_w.reserve(entries_per_point * result.owned_count);
+        result.owned_compact_base.reserve(SPHERICAL_BASES * result.owned_count);
+        result.compact_z_slots.reserve(SPHERICAL_NODES * result.owned_count);
+        result.sparse_slot_of_z.assign(size_z, size_z);
+    }
     result.owned_int_weights.reserve(result.owned_count);
     result.owned_local_p.reserve(result.owned_count);
     result.owned_box.reserve(result.owned_count);
@@ -254,9 +323,17 @@ void build_domain_point_plan(CpuCalculationContext& context, const BoxDomainPlan
         result.owned_box.push_back(box);
         result.owned_local_p.push_back(global_p - point_offsets[box]);
         result.owned_int_weights.push_back(int_weights[global_p]);
-        if (selection_regime) {
+        if (compact_regime) {
+            // 球格点窄 halo：本点 512 邻层的 z 平面并集（与首版 flat-512 的 needed_z 完全相同）。
+            for (std::size_t node = 0; node < SPHERICAL_NODES; ++node) {
+                const std::size_t global_z = periodic_base_z(
+                    off64[SPHERICAL_BASES * global_p + 2U],
+                    static_cast<std::int64_t>(node) - 3);
+                result.needed_z[global_z] = 1U;
+            }
+        } else if (selection_regime) {
             const std::uint8_t entry = selection[global_p];
-            const std::int64_t offset = off64[64U * global_p + entry];
+            const std::int64_t offset = off64[entries_per_point * global_p + entry];
             result.owned_selection.push_back(entry);
             result.owned_selection_off.push_back(
                 padded_to_grid_offset(offset, plan.ngrid_x, plan.ngrid_y, size_z));
@@ -266,14 +343,46 @@ void build_domain_point_plan(CpuCalculationContext& context, const BoxDomainPlan
         } else {
             std::fill(result.needed_z.begin(), result.needed_z.end(), 1U);
         }
-        for (std::size_t entry = 0; entry < 64U; ++entry) {
-            result.owned_stencil_w.push_back(stencil_w[64U * global_p + entry]);
-            result.owned_stencil_off.push_back(off64[64U * global_p + entry]);
+        if (compact_regime) {
+            const std::size_t w_cursor = entries_per_point * global_p;
+            const std::size_t b_cursor = SPHERICAL_BASES * global_p;
+            result.owned_compact_w.insert(result.owned_compact_w.end(),
+                                          stencil_w.begin() + static_cast<std::ptrdiff_t>(w_cursor),
+                                          stencil_w.begin() + static_cast<std::ptrdiff_t>(w_cursor + entries_per_point));
+            result.owned_compact_base.insert(result.owned_compact_base.end(),
+                                             off64.begin() + static_cast<std::ptrdiff_t>(b_cursor),
+                                             off64.begin() + static_cast<std::ptrdiff_t>(b_cursor + SPHERICAL_BASES));
+        } else {
+            for (std::size_t entry = 0; entry < entries_per_point; ++entry) {
+                result.owned_stencil_w.push_back(stencil_w[entries_per_point * global_p + entry]);
+                result.owned_stencil_off.push_back(off64[entries_per_point * global_p + entry]);
+            }
         }
         ++result.box_own_range[box + 1U];
     }
     for (std::size_t box = 0; box < point_offsets.size(); ++box) {
         result.box_own_range[box + 1U] += result.box_own_range[box];
+    }
+    if (compact_regime) {
+        // 本地紧凑平面槽：needed 的全局 z 平面按升序编号 → slot；平面步长 = nx·ny。
+        std::size_t slots = 0U;
+        for (std::size_t global_plane = 0; global_plane < size_z; ++global_plane) {
+            if (result.needed_z[global_plane] != 0U) {
+                result.sparse_slot_of_z[global_plane] = slots;
+                ++slots;
+            }
+        }
+        result.sparse_plane_slots = slots;
+        result.sparse_grid_points = slots * plan.ngrid_y * plan.ngrid_x;
+        for (const std::size_t global_p : result.owned_global_ids) {
+            const std::int64_t base_z = off64[SPHERICAL_BASES * global_p + 2U];
+            for (std::size_t node = 0; node < SPHERICAL_NODES; ++node) {
+                const std::size_t global_z = periodic_base_z(
+                    base_z, static_cast<std::int64_t>(node) - 3);
+                result.compact_z_slots.push_back(
+                    static_cast<std::int64_t>(result.sparse_slot_of_z[global_z]));
+            }
+        }
     }
 
     // setup 期一次小整数集合通信，收集所有 rank 的 needed_z（非 act 内环）。
@@ -329,10 +438,12 @@ void domain_w_apply(CpuCalculationContext& context, const DomainFftRoute& fft, B
     const std::size_t size_z = plan.ngrid_z;
     const std::size_t stride = plan.plane_stride;
     const std::size_t grid_points = plan.grid_points;
+    const bool sparse = point_plan.compact_width != 0U;
+    const std::size_t band_points = sparse ? point_plan.sparse_grid_points : grid_points;
     const std::size_t ng = coefficients.cols();
     const int my_rank = cd.rank();
     DomainScratch& scratch = plan.scratch;
-    grow_zero(scratch.plane_buf, batch * grid_points);
+    grow_zero(scratch.plane_buf, batch * band_points);
     grow_zero(scratch.fft_slab, fft.part.nplane_local * stride);
     grow_zero(scratch.recv_buf, point_plan.wave_recv.size() * stride);
     scratch.requests.clear();
@@ -343,12 +454,17 @@ void domain_w_apply(CpuCalculationContext& context, const DomainFftRoute& fft, B
                       std::span<Complex>(scratch.fft_slab.data(), fft.part.nplane_local * stride),
                       fft.slab_work, fft.stick_work, fft.send_buf, fft.recv_buf, fft.plans,
                       fft.taken_scratch, fft.locals_scratch, fft.counts_scratch);
-        Complex* grid_band = scratch.plane_buf.data() + ib * grid_points;
+        Complex* grid_band = scratch.plane_buf.data() + ib * band_points;
         for (std::size_t local_plane = 0; local_plane < fft.part.nplane_local; ++local_plane) {
             const std::size_t global_plane = fft.part.plane_start[static_cast<std::size_t>(my_rank)] + local_plane;
             if (point_plan.needed_z[global_plane] != 0U) {
-                scatter_slab_plane(global_plane, size_x, size_y, size_z,
-                                   scratch.fft_slab.data() + local_plane * stride, grid_band);
+                if (sparse) {
+                    store_slab_plane_slot(point_plan.sparse_slot_of_z[global_plane], stride,
+                                          scratch.fft_slab.data() + local_plane * stride, grid_band);
+                } else {
+                    scatter_slab_plane(global_plane, size_x, size_y, size_z,
+                                       scratch.fft_slab.data() + local_plane * stride, grid_band);
+                }
             }
         }
         // 先全部 post irecv，再全部 post isend，最后统一 wait（零死锁）。
@@ -365,8 +481,13 @@ void domain_w_apply(CpuCalculationContext& context, const DomainFftRoute& fft, B
         }
         scratch.requests.clear();
         for (std::size_t k = 0; k < point_plan.wave_recv.size(); ++k) {
-            scatter_slab_plane(point_plan.wave_recv[k].global_z, size_x, size_y, size_z,
-                               scratch.recv_buf.data() + k * stride, grid_band);
+            if (sparse) {
+                store_slab_plane_slot(point_plan.sparse_slot_of_z[point_plan.wave_recv[k].global_z],
+                                      stride, scratch.recv_buf.data() + k * stride, grid_band);
+            } else {
+                scatter_slab_plane(point_plan.wave_recv[k].global_z, size_x, size_y, size_z,
+                                   scratch.recv_buf.data() + k * stride, grid_band);
+            }
         }
     }
     std::array<std::uint64_t, 10>& stats = context.mutable_box_domain_stats();
@@ -374,7 +495,18 @@ void domain_w_apply(CpuCalculationContext& context, const DomainFftRoute& fft, B
     stats[6] += static_cast<std::uint64_t>(point_plan.wave_recv.size()) * stride * sizeof(Complex) * batch;
 
     const std::array<std::size_t, 3> grid_shape{size_x, size_y, size_z};
-    if (!point_plan.owned_selection.empty()) {
+    if (sparse) {
+        points_compact_gather(
+            std::span<const double>(point_plan.owned_compact_w.data(),
+                                    point_plan.owned_compact_w.size()),
+            std::span<const std::int64_t>(point_plan.owned_compact_base.data(),
+                                          point_plan.owned_compact_base.size()),
+            std::span<const std::int64_t>(point_plan.compact_z_slots.data(),
+                                          point_plan.compact_z_slots.size()),
+            point_plan.owned_count, size_x, size_y, point_plan.sparse_plane_slots,
+            std::span<const Complex>(scratch.plane_buf.data(), batch * band_points),
+            batch, psi_owned);
+    } else if (!point_plan.owned_selection.empty()) {
         for (std::size_t ib = 0; ib < batch; ++ib) {
             const Complex* grid_band = scratch.plane_buf.data() + ib * grid_points;
             for (std::size_t j = 0; j < point_plan.owned_count; ++j) {
@@ -403,10 +535,12 @@ void domain_transpose_apply(CpuCalculationContext& context, const DomainFftRoute
     const std::size_t size_z = plan.ngrid_z;
     const std::size_t stride = plan.plane_stride;
     const std::size_t grid_points = plan.grid_points;
+    const bool sparse = point_plan.compact_width != 0U;
+    const std::size_t band_points = sparse ? point_plan.sparse_grid_points : grid_points;
     const std::size_t ng = applied.cols();
     const int my_rank = cd.rank();
     DomainScratch& scratch = plan.scratch;
-    grow_zero(scratch.plane_buf, batch * grid_points);
+    grow_zero(scratch.plane_buf, batch * band_points);
     grow_zero(scratch.fft_slab_acc, batch * fft.part.nplane_local * stride);
     grow_zero(scratch.send_buf, point_plan.ket_send.size() * stride);
     grow_zero(scratch.recv_buf, point_plan.ket_recv.size() * stride);
@@ -414,28 +548,51 @@ void domain_transpose_apply(CpuCalculationContext& context, const DomainFftRoute
     scratch.requests.clear();
 
     const std::array<std::size_t, 3> grid_shape{size_x, size_y, size_z};
-    accumulate_points_to_grid(point_plan.owned_count, grid_shape,
-                              std::span<const double>(point_plan.owned_stencil_w.data(),
-                                                      point_plan.owned_stencil_w.size()),
-                              std::span<const std::int64_t>(point_plan.owned_stencil_off.data(),
-                                                            point_plan.owned_stencil_off.size()),
-                              std::span<const std::uint8_t>(point_plan.owned_selection.data(),
-                                                            point_plan.owned_selection.size()),
-                              owned_values, batch,
-                              std::span<Complex>(scratch.plane_buf.data(), batch * grid_points));
+    if (sparse) {
+        points_compact_scatter(
+            std::span<const double>(point_plan.owned_compact_w.data(),
+                                    point_plan.owned_compact_w.size()),
+            std::span<const std::int64_t>(point_plan.owned_compact_base.data(),
+                                          point_plan.owned_compact_base.size()),
+            std::span<const std::int64_t>(point_plan.compact_z_slots.data(),
+                                          point_plan.compact_z_slots.size()),
+            point_plan.owned_count, size_x, size_y, point_plan.sparse_plane_slots,
+            owned_values, batch,
+            std::span<Complex>(scratch.plane_buf.data(), batch * band_points));
+    } else {
+        accumulate_points_to_grid(point_plan.owned_count, grid_shape,
+                                  std::span<const double>(point_plan.owned_stencil_w.data(),
+                                                          point_plan.owned_stencil_w.size()),
+                                  std::span<const std::int64_t>(point_plan.owned_stencil_off.data(),
+                                                                point_plan.owned_stencil_off.size()),
+                                  std::span<const std::uint8_t>(point_plan.owned_selection.data(),
+                                                                point_plan.owned_selection.size()),
+                                  owned_values, batch,
+                                  std::span<Complex>(scratch.plane_buf.data(), batch * band_points));
+    }
 
     for (std::size_t ib = 0; ib < batch; ++ib) {
-        const Complex* grid_band = scratch.plane_buf.data() + ib * grid_points;
+        const Complex* grid_band = scratch.plane_buf.data() + ib * band_points;
         Complex* slab_band = scratch.fft_slab_acc.data() + ib * fft.part.nplane_local * stride;
         for (std::size_t local_plane = 0; local_plane < fft.part.nplane_local; ++local_plane) {
             const std::size_t global_plane = fft.part.plane_start[static_cast<std::size_t>(my_rank)] + local_plane;
             if (point_plan.needed_z[global_plane] != 0U) {
-                gather_slab_plane(slab_band + local_plane * stride, global_plane, size_x, size_y, size_z, grid_band, false);
+                if (sparse) {
+                    load_slab_plane_slot(point_plan.sparse_slot_of_z[global_plane], stride, grid_band,
+                                         slab_band + local_plane * stride);
+                } else {
+                    gather_slab_plane(slab_band + local_plane * stride, global_plane, size_x, size_y, size_z, grid_band, false);
+                }
             }
         }
         for (std::size_t k = 0; k < point_plan.ket_send.size(); ++k) {
-            gather_slab_plane(scratch.send_buf.data() + k * stride, point_plan.ket_send[k].global_z, size_x, size_y,
-                              size_z, grid_band, false);
+            if (sparse) {
+                load_slab_plane_slot(point_plan.sparse_slot_of_z[point_plan.ket_send[k].global_z],
+                                     stride, grid_band, scratch.send_buf.data() + k * stride);
+            } else {
+                gather_slab_plane(scratch.send_buf.data() + k * stride, point_plan.ket_send[k].global_z, size_x, size_y,
+                                  size_z, grid_band, false);
+            }
         }
         for (std::size_t k = 0; k < point_plan.ket_recv.size(); ++k) {
             scratch.requests.emplace_back(irecv(cd, scratch.recv_buf.data() + k * stride, stride,
@@ -612,9 +769,9 @@ std::shared_ptr<BoxDomainPlan> ensure_box_domain_plan(CpuCalculationContext& con
         uniform_counts[box] = box_grid_offsets[box + 1U] - box_grid_offsets[box];
     }
     std::vector<double> uniform_weights(box_grid_weights.begin(), box_grid_weights.end());
-    build_domain_point_plan(context, *plan, uniform_offsets, uniform_counts, uniform_weights,
-                         context.box_upload_weights(), context.box_upload_offsets(),
-                         plan->uniform);
+    build_domain_point_plan(context, *plan, DomainStencilKind::hermitepadded, 64U, uniform_offsets,
+                            uniform_counts, uniform_weights, context.box_upload_weights(),
+                            context.box_upload_offsets(), plan->uniform);
     context.record_uniform_owned(static_cast<std::uint64_t>(plan->uniform.owned_count));
 
     // 球格点点序与逐盒权重映射与 W2 box_hamiltonian.cpp 原段完全一致。
@@ -639,9 +796,11 @@ std::shared_ptr<BoxDomainPlan> ensure_box_domain_plan(CpuCalculationContext& con
         }
         if (spherical_int_weights.size() == context.spherical_stencil_points() &&
             !context.spherical_upload_weights().empty()) {
-            build_domain_point_plan(context, *plan, spherical_point_offsets, spherical_point_counts,
-                                 spherical_int_weights, context.spherical_upload_weights(),
-                                 context.spherical_upload_offsets(), plan->spherical);
+            build_domain_point_plan(context, *plan, DomainStencilKind::compactlagrange,
+                                    SPHERICAL_WEIGHTS, spherical_point_offsets,
+                                    spherical_point_counts, spherical_int_weights,
+                                    context.spherical_upload_weights(),
+                                    context.spherical_upload_offsets(), plan->spherical);
         }
     }
     context.mutable_box_domain_plan() = plan;

@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from ..._box_descriptor import SPHERICAL_BASES_PER_POINT, SPHERICAL_WEIGHTS_PER_POINT
 from ..box_spline import (
     build_beta_radial_spline,
     build_masked_projector_spline,
@@ -38,6 +39,7 @@ from .slots import POINT_CHUNK, STENCIL_ENTRIES, allocate_box_splines, allocate_
 from .stencil import (
     _displacement_radii_unit,
     _invert_cell,
+    _spherical_lagrange_tables,
     _stencil_tables,
 )
 
@@ -51,6 +53,8 @@ if TYPE_CHECKING:
 
 __all__ = [
     "POINT_CHUNK",
+    "SPHERICAL_BASES_PER_POINT",
+    "SPHERICAL_WEIGHTS_PER_POINT",
     "STENCIL_ENTRIES",
     "ensure_local_radial",
     "prepare_box_cache",
@@ -75,7 +79,11 @@ def _fill_spherical_stencil(
     spherical_box_counts: Sequence[int], grid_shape: Sequence[int], inverse: cp.ndarray,
     anchor_centers: cp.ndarray,
 ) -> None:
-    """球格点 stencil 表（绝对坐标 = **固定锚中心** + 该盒物种球格点偏移；D4 代际内不动）。"""
+    """球格点 stencil 表（绝对坐标 = **固定锚中心** + 该盒物种球格点偏移；D4 代际内不动）。
+
+    wave-39/W3I（ADR-0085 增补 A2）：紧凑张量积表（每点 24 个一维 Lagrange 权 + 3 个基格点
+    下标，``_spherical_lagrange_tables``；512 项由内核现场展开）；uniform 64 列 Hermite 表段不动。
+    """
     points_dev = workspace.array("box_spherical_points")
     weights_out = workspace.array("spherical_upload_weights")
     offsets_out = workspace.array("spherical_upload_offsets")
@@ -87,15 +95,19 @@ def _fill_spherical_stencil(
         first = int(spherical_offsets[int(species)])
         relative = points_dev[first:first + count]
         center = anchor_centers[box]
-        weights_view = weights_out[cursor * STENCIL_ENTRIES:(cursor + count) * STENCIL_ENTRIES]
-        offsets_view = offsets_out[cursor * STENCIL_ENTRIES:(cursor + count) * STENCIL_ENTRIES]
-        weights_view = weights_view.reshape(count, STENCIL_ENTRIES)
-        offsets_view = offsets_view.reshape(count, STENCIL_ENTRIES)
+        weights_view = weights_out[cursor * SPHERICAL_WEIGHTS_PER_POINT:
+                                   (cursor + count) * SPHERICAL_WEIGHTS_PER_POINT]
+        offsets_view = offsets_out[cursor * SPHERICAL_BASES_PER_POINT:
+                                   (cursor + count) * SPHERICAL_BASES_PER_POINT]
+        weights_view = weights_view.reshape(count, SPHERICAL_WEIGHTS_PER_POINT)
+        offsets_view = offsets_view.reshape(count, SPHERICAL_BASES_PER_POINT)
         for start, stop in _chunk_ranges(count):
             absolute = relative[start:stop] + center[None, :]
-            chunk_weights, chunk_offsets = _stencil_tables(cupy, absolute, grid_shape, inverse)
+            chunk_weights, chunk_bases = _spherical_lagrange_tables(
+                cupy, absolute, grid_shape, inverse
+            )
             weights_view[start:stop] = chunk_weights
-            offsets_view[start:stop] = chunk_offsets.astype(cupy.float64)
+            offsets_view[start:stop] = chunk_bases.astype(cupy.float64)
         cursor += count
 
 
@@ -154,7 +166,7 @@ def _build_box_tables(
         [int(spherical_counts[int(species)]) for species in box_species]
         if spherical_counts else []
     )
-    spherical_stencil_total = STENCIL_ENTRIES * int(sum(spherical_box_counts))
+    spherical_point_total = int(sum(spherical_box_counts))
     allocate_box_tables(
         workspace,
         {
@@ -165,8 +177,8 @@ def _build_box_tables(
             "box_short_gradient": (total_points, 3),
             "box_upload_weights": (STENCIL_ENTRIES * total_points,),
             "box_upload_offsets": (STENCIL_ENTRIES * total_points,),
-            "spherical_upload_weights": (spherical_stencil_total,),
-            "spherical_upload_offsets": (spherical_stencil_total,),
+            "spherical_upload_weights": (SPHERICAL_WEIGHTS_PER_POINT * spherical_point_total,),
+            "spherical_upload_offsets": (SPHERICAL_BASES_PER_POINT * spherical_point_total,),
         }
     )
     positions = workspace.array("positions")

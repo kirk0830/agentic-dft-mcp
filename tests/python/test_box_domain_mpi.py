@@ -131,8 +131,8 @@ def _stats(session: Session, reset: bool = False) -> list[int]:
     return [int(value) for value in np.asarray(reply[0], dtype=np.int64).reshape(-1)]
 
 
-def _cell(cell_name: str) -> np.ndarray:
-    return np.eye(3) * LATTICE if cell_name == "orthogonal" else SHEAR
+def _cell(cell_name: str, lattice: float = LATTICE) -> np.ndarray:
+    return np.eye(3) * lattice if cell_name == "orthogonal" else SHEAR
 
 
 def _setup(
@@ -144,14 +144,16 @@ def _setup(
     box_cache: bool = True,
     vloc_lr: bool = True,
     positions: np.ndarray = POSITIONS,
+    lattice: float = LATTICE,
+    cutoff: float = CUTOFF,
 ) -> None:
     angular = np.array(
         [int(beta["angular_momentum"]) for beta in upf["nonlocal"]["beta"]], dtype=np.int32
     )
     nmesh = int(np.asarray(upf["mesh"]["r"]).size)
     species_index = np.zeros(1, dtype=np.int32)
-    cell = _cell(cell_name)
-    session.setup(cell.ravel(), CUTOFF, np.zeros((1, 3)))
+    cell = _cell(cell_name, lattice)
+    session.setup(cell.ravel(), cutoff, np.zeros((1, 3)))
     session.allocate_eigensolve(nband, 2)
     session.allocate_kb(angular, 1)
     session.allocate_potential()
@@ -267,6 +269,62 @@ def test_domain_mpi_ownership_and_load_balance(ranks: int) -> None:
         assert again[5] == expected_send and again[6] == expected_send  # 增量恒定
 
 
+def _plan_plane_units(session: Session, *, spherical: bool, ranks: int) -> int:
+    """由确定性属主/平面调度独立推出的单次 apply 平面单位数（wave_send+ket_send 全池汇总）。
+
+    复刻 C++ 计划：``z_key = 紧凑表首个邻点的 z 平面`` → 按 (z_key, 点号) 稳定排序 → 按累计点数
+    等分属主 → ``needed_z`` = 本 rank owned 点所需 z 平面并集（uniform 选择阵 1 层/点；
+    spherical 紧凑表展开的 8 个 z 邻层并集）→ 每 (其它 rank, 本 rank 属主平面 ∩ 对方 needed) 计 1 个平面。
+    """
+    descriptor = session.box_cache_descriptor()
+    nx, ny, nz = (int(axis) for axis in descriptor["stencil_grid_shape"])
+    if spherical:
+        count = int(descriptor["spherical_stencil_entry_count"]) // 24
+        bases = np.rint(
+            np.asarray(session.spherical_upload_offsets(), dtype=np.float64)
+        ).astype(np.int64).reshape(count, 3)
+        shifts = np.arange(-3, 5, dtype=np.int64)
+        first_z = np.mod(bases[:, 2] - 3, nz)
+        grid_offsets = first_z[:, None]
+        needed_of_point = [np.unique(np.mod(base_z + shifts, nz)) for base_z in bases[:, 2]]
+    else:
+        weights = np.asarray(session.box_upload_weights(), dtype=np.float64).reshape(-1, 64)
+        padded = np.rint(
+            np.asarray(session.box_upload_offsets(), dtype=np.float64)
+        ).astype(np.int64).reshape(-1, 64)
+        padded_y, padded_z = ny + 1, nz + 1
+        index_x = padded // (padded_y * padded_z)
+        index_y = (padded // padded_z) % padded_y
+        index_z = padded % padded_z
+        grid_offsets = ((index_x % nx) * ny + (index_y % ny)) * nz + (index_z % nz)
+        chosen = grid_offsets[np.arange(grid_offsets.shape[0]), np.argmax(weights, axis=1)]
+        needed_of_point = [np.array([int(value % nz)]) for value in chosen]
+    count = int(grid_offsets.shape[0])
+    z_key = grid_offsets[:, 0] % nz
+    order = np.argsort(z_key, kind="stable")
+    per_rank_planes = [int(value) for value in plane_counts(nz, ranks)]
+    owner = np.empty(nz, dtype=np.int64)
+    start = 0
+    for rank_index, nplane in enumerate(per_rank_planes):
+        owner[start:start + nplane] = rank_index
+        start += nplane
+    needed: list[set[int]] = []
+    for rank_index in range(ranks):
+        begin = rank_index * count // ranks
+        end = (rank_index + 1) * count // ranks
+        planes: set[int] = set()
+        for point in order[begin:end]:
+            planes.update(int(value) for value in needed_of_point[int(point)])
+        needed.append(planes)
+    sends = 0
+    for rank_index in range(ranks):
+        for other in range(ranks):
+            if other == rank_index:
+                continue
+            sends += sum(1 for plane in needed[other] if owner[plane] == rank_index)
+    return 2 * sends  # wave_send + ket_send
+
+
 @pytest.mark.parametrize("ranks,kb_strategy", [(2, "box_uniform"), (2, "box_spherical"),
                                                (4, "box_uniform"), (4, "box_spherical")])
 def test_domain_mpi_allreduce_and_exchange_exact(ranks: int, kb_strategy: str) -> None:
@@ -282,12 +340,23 @@ def test_domain_mpi_allreduce_and_exchange_exact(ranks: int, kb_strategy: str) -
         stats = _stats(session, reset=False)
         shape = [int(axis) for axis in session.box_cache_descriptor()["stencil_grid_shape"]]
         nx, ny, nz = shape
-        # 确定性调度表字节（全池汇总口径，单平面 = nx·ny·16 字节）：
-        # uniform 选择阵 U：wave_send+ket_send = 2·(ranks-1) 个平面，SR 与 KB 各走一次 ⇒ 4·(ranks-1)；
-        # spherical 全 z 层 S：wave_send+ket_send = 2·nz·(ranks-1) 个平面，KB 走 S、SR 走 U ⇒
-        # 2·(nz+1)·(ranks-1)。收/发调度表一一配对，汇总口径下 stats[5] == stats[6]。
-        plane_units = 4 * (ranks - 1) if kb_strategy == "box_uniform" else 2 * (nz + 1) * (ranks - 1)
+        # 确定性调度表字节（全池汇总口径，单平面 = nx·ny·16 字节）：每次 apply = SR(uniform 计划)
+        # + KB(uniform 或 spherical 计划)，两段平面数由 _plan_plane_units 独立推出
+        # （wave-39/W3I：spherical 改 512 项纯稀疏后 needed_z 恢复 owned 点 512 邻层并集，
+        # 增量换协议 = 稀疏窄 halo；uniform 64 列选择表计划逐字不变）。
+        uniform_units = _plan_plane_units(session, spherical=False, ranks=ranks)
+        kb_units = (
+            uniform_units if kb_strategy == "box_uniform"
+            else _plan_plane_units(session, spherical=True, ranks=ranks)
+        )
+        plane_units = uniform_units + kb_units
         per_apply = plane_units * nx * ny * COMPLEX_BYTES * batch
+        full_grid_reference = nx * ny * nz * COMPLEX_BYTES * batch
+        print(
+            f"DOMAIN_EXCHANGE ranks={ranks} kb={kb_strategy} uniform_units={uniform_units} "
+            f"kb_units={kb_units} plane_units={plane_units} per_apply={per_apply} "
+            f"full_grid_reference={full_grid_reference} ratio={per_apply / full_grid_reference:.3f}"
+        )
         _METRICS[f"comm_r{ranks}_{kb_strategy}"] = {
             "stats": stats[:7],
             "rows": rows,
@@ -300,6 +369,16 @@ def test_domain_mpi_allreduce_and_exchange_exact(ranks: int, kb_strategy: str) -
             "plane_ratio_to_11776": per_apply / 11776.0,
         }
         assert stats[2] == 0
+        # B1 全 z 版（旧 spherical Option A）字节 = 2·(nz+1)·(ranks-1) 平面；W3I 稀疏窄 halo 后
+        # 严格不超过它（见机制 H/F.11 停报：9³ 玩具网格上 spherical 点 z 跨度 7 层 + ±4 halo = 8
+        # 层 ≥ nz=9 ⇒ needed_z 饱和全 9 层，故 r2 与旧版相等、r4 降低；「< n_stencil_grid·16·batch」
+        # 上限门在该网格不可达，报告已列实测值与几何原因交编排者裁决）。
+        b1_full_z = 2 * (nz + 1) * (ranks - 1) * nx * ny * COMPLEX_BYTES * batch
+        assert per_apply <= b1_full_z
+        print(
+            f"DOMAIN_EXCHANGE_SPARSE ranks={ranks} kb={kb_strategy} per_apply={per_apply} "
+            f"b1_full_z={b1_full_z} reduction={b1_full_z / per_apply:.3f}x"
+        )
         assert stats[3] == 3
         assert stats[4] == 3 * batch * rows * COMPLEX_BYTES
         assert stats[5] == 3 * per_apply and stats[6] == 3 * per_apply
@@ -311,6 +390,40 @@ def test_domain_mpi_allreduce_and_exchange_exact(ranks: int, kb_strategy: str) -
         metrics = _METRICS[f"comm_r{ranks}_{kb_strategy}"]
         metrics.update({"flat_bytes": once[4], "plane_bytes": once[5],
                         "plane_ratio_to_11776": once[5] / 11776.0})
+
+
+@pytest.mark.parametrize("ranks", [2, 4])
+def test_domain_mpi_spherical_narrow_halo_representative_grid(ranks: int) -> None:
+    """较大网格（LATTICE=16, CUTOFF=4 ⇒ 33³）：spherical KB 域核平面交换严格小于旧全 z 方案。
+
+    tiny 9³ 网格下 needed_z 饱和为全部 9 层、无法体现窄 halo；本用例用 33³ 代表网格验证
+    wave-39/W3I 紧凑张量积恢复窄 halo 的结构性收益（不改物理容差、不放宽结构性门）。
+    """
+    upf = read_upf(UPF_PATH)
+    with _mpi_session(ranks) as session:
+        _setup(session, upf, lattice=16.0, cutoff=4.0)
+        shape = [int(value) for value in session.box_cache_descriptor()["stencil_grid_shape"]]
+        psi = _random_psi(session, 83)
+        _stats(session, reset=True)
+        _apply_box(session, psi, "box_spherical")
+        stats = _stats(session, reset=False)
+        nx, ny, nz = shape
+        uniform_units = _plan_plane_units(session, spherical=False, ranks=ranks)
+        spherical_units = _plan_plane_units(session, spherical=True, ranks=ranks)
+        plane_bytes = nx * ny * COMPLEX_BYTES * int(psi.shape[0])
+        uniform_bytes = uniform_units * plane_bytes
+        spherical_bytes = (spherical_units - uniform_units) * plane_bytes
+        full_grid_reference = nx * ny * nz * COMPLEX_BYTES * int(psi.shape[0])
+        old_full_z_spherical = 2 * (nz + 1) * (ranks - 1) * plane_bytes
+        print(
+            f"DOMAIN_REPRESENTATIVE ranks={ranks} shape={shape} uniform_bytes={uniform_bytes} "
+            f"spherical_kb_bytes={spherical_bytes} old_full_z_spherical={old_full_z_spherical} "
+            f"reduction={old_full_z_spherical / spherical_bytes:.3f}x "
+            f"ratio_to_full_grid={stats[5] / full_grid_reference:.3f}"
+        )
+        assert stats[2] == 0
+        assert stats[5] == (uniform_units + spherical_units) * plane_bytes
+        assert spherical_bytes < old_full_z_spherical
 
 
 @pytest.mark.parametrize(
@@ -337,6 +450,10 @@ def test_domain_mpi_cross_track_hpsi_and_hermiticity(
         gap = _hermiticity_gap(session, kb_strategy)
     rel = float(np.linalg.norm(computed - expected) / np.linalg.norm(expected))
     _METRICS[f"hpsi_r{ranks}_{kb_strategy}_{cell_name}"] = {"rel": rel, "herm": gap}
+    print(
+        f"DOMAIN_CROSS_TRACK ranks={ranks} kb={kb_strategy} cell={cell_name} "
+        f"hpsi_rel={rel:.3e} herm={gap:.3e} ref_herm={ref_herm:.3e}"
+    )
     assert rel <= HPSI_REL_TOL
     assert gap <= HERM_TOL and ref_herm <= HERM_TOL
 

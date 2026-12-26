@@ -458,9 +458,11 @@ def accumulate_spherical_points_to_grid(
 ) -> NDArray[np.complex128]:
     """球格点 ``Wᵀ`` 真离散伴随：薄委托 C++ ``context.accumulate_spherical_to_grid``。
 
-    与 ``accumulate_boxes_to_grid`` 同源（``src/pw/box_spectral.cpp`` 同一 ``accumulate_points_to_grid``
-    公共核），消费驻留 ``spherical_upload_weights``/``spherical_upload_offsets_long``，
-    threads 与 server 共用同一实现，无第二份 Python 循环或 stencil 表。
+    消费驻留 ``spherical_upload_weights``/``spherical_upload_offsets_long`` 的紧凑张量积表
+    （每点 24 个一维 Lagrange 权 + 3 个基格点下标；wave-39/W3I，ADR-0085 增补 A2；
+    ``adm::points_compact_scatter`` = 上盒 ``adm::points_compact_gather`` 的精确转置，
+    现场展开 8×8×8=512 项）；threads 与 server 共用同一 C++ 核，无第二份 Python
+    循环、样条表或 stencil 表。
     """
     owner = _owner(session)
     context = _threads_context(owner, "accumulate_spherical_points_to_grid")

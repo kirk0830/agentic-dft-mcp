@@ -32,7 +32,11 @@ from adm.scf.planewave_gpu import fft_g_to_grid, fft_grid_to_g
 
 from .box_spline import evaluate_spline
 from .box_spectral_act import _gpu_stencil_rows, _node_index_map, _upload_stencil_tables
-from .box_spectral_stencil import accumulate_boxes_from_grid, upload_boxes_from_grid
+from .box_spectral_stencil import (
+    accumulate_boxes_from_grid,
+    sparse_points_scatter_add,
+    upload_boxes_from_grid,
+)
 
 __all__ = ["prepare_vloc_lr", "vloc_lr_reciprocal", "vloc_sr_box"]
 
@@ -250,14 +254,20 @@ def _psi_boxes_device(owner, workspace, field, descriptor: dict, boxes: dict):
 
 
 def _w_adjoint_to_rows_device(
-    cupy, owner, box_values, shape, refine, ik, weights, offsets
+    cupy, owner, box_values, shape, refine, ik, weights, offsets, *, spherical: bool = False
 ):
     """共享 device ``Wᵀ`` 尾链：盒值 → 伴随累加 → 单次前向 cuFFT → 球内 stencil 行。
 
     返回未乘盒算符常数的 ``(nband, n_rows)`` device 数组；uniform 与 spherical 各自传入
     对应的 ``weights``/``offsets`` 表（``vloc_sr_box`` 与 ``kb_box`` 共用，机制 G 单一实现）。
+    ``spherical=True``（wave-39/W3I，ADR-0085 增补 A2）时网格累加段走紧凑张量积现场展开 512 项
+    scatter（``sparse_points_scatter_add``，与 ``upload_points`` 的 gather 精确互伴），尾部 FFT 到
+    G 与球内行提取与 uniform 路径逐字相同；``spherical=False`` 走原 64 列 Hermite 伴随链不动。
     """
-    grid = accumulate_boxes_from_grid(cupy, box_values, shape, weights, offsets)
+    if spherical:
+        grid = sparse_points_scatter_add(cupy, box_values, shape, weights, offsets)
+    else:
+        grid = accumulate_boxes_from_grid(cupy, box_values, shape, weights, offsets)
     field_g = fft_grid_to_g(grid, shape)
     rows = _gpu_stencil_rows(owner, int(ik), int(refine), shape)
     return field_g[:, cupy.asarray(rows)]

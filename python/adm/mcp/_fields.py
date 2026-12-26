@@ -381,7 +381,7 @@ FIELDS: dict[str, FieldSpec] = {
         _f("box_short_gradient", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "Hartree/Bohr",
            "boxes", "∇v_sr(r_grid)",
            "v_sr 盒点空间梯度表（S1 样条解析导数 × unit；r > rc 或零半径点严格 0）",
-           ("init_box_cache", "inspect_field"),
+           ("init_box_cache", "inspect_field"), pushable=True,
            normalization="∇_r v_sr(r_p − R_a) = (dv_sr/dr)(r_p)·unit_p（D4 固定锚相对位移）",
            layout="(Σnb, 3) 点主序 flat[3·p + component]（component 0/1/2 = x/y/z）",
            backends=frozenset({THREADS, MPI, GPU})),
@@ -403,21 +403,22 @@ FIELDS: dict[str, FieldSpec] = {
            normalization="f64 精确保存整数语义（< 2^53）；pad+wrap 表每轴 ngrid+1 节点",
            layout="(Σnb·64,) 逐点 64 项（与 box_upload_weights 同列序）",
            backends=frozenset({THREADS, MPI, GPU})),
-        # wave-22/B5a-sph（ADR-0064 D6.5）：球格点 stencil S2 表两场（kb box_spherical 的 ψ 上盒；
-        # 球格点绝对坐标 center+r·dir；同一 build_interpolation_stencil / 同一 stencil 网格）。
+        # wave-22/B5a-sph（ADR-0064 D6.5）+ wave-39/W3I：球格点紧凑张量积 stencil 两场
+        # （kb box_spherical 的 ψ 上盒；球格点绝对坐标 center+r·dir；同一 stencil 网格）。
         _f("spherical_upload_weights", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE,
            "dimensionless", "boxes", "W_sph_stencil",
-           "球格点 stencil 权（球格点绝对坐标上的 64 Hermite 权；逐盒取该盒物种球格点切片）",
+           "球格点紧凑 stencil 权（每点 24 个一维 7 次 Lagrange 权，现场展开 8×8×8=512 项；"
+           "逐盒取该盒物种球格点切片）",
            ("init_box_cache", "inspect_field"), pushable=True,
-           normalization="与 box_upload_weights 同一 Hermite 基/列序 k = node_slot·8 + table_index",
-           layout="(S·64,) 逐点 64 项（S = Σ_b npoint_sph_{κ(b)}；点序 = 球格点物种表原序）",
+           normalization="每点 [Lx(0..7), Ly(0..7), Lz(0..7)]，节点位移 −3..+4，内核乘序 (Lx·Ly)·Lz",
+           layout="(S·24,) 逐点 24 项（S = Σ_b npoint_sph_{κ(b)}；点序 = 球格点物种表原序）",
            backends=frozenset({THREADS, MPI, GPU})),
         _f("spherical_upload_offsets", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE,
            "dimensionless", "boxes", "node_off_sph",
-           "球格点 stencil 节点偏移（W2 pad+wrap 表 C-order 偏移，含周期 wrap）",
+           "球格点紧凑基格点下标（每点 [b0_x, b0_y, b0_z]，内核展开 8 邻点周期下标）",
            ("init_box_cache", "inspect_field"), pushable=True,
-           normalization="f64 精确保存整数语义（< 2^53）；pad+wrap 表每轴 ngrid+1 节点",
-           layout="(S·64,) 逐点 64 项（与 spherical_upload_weights 同列序）",
+           normalization="f64 精确保存整数语义（< 2^53）；每轴 mod ngrid_axis 折回 [0, ngrid_axis)",
+           layout="(S·3,) 逐点 3 项（与 spherical_upload_weights 同点序）",
            backends=frozenset({THREADS, MPI, GPU})),
         # wave-21/E4（ADR-0062 K2）：球格点求积两表（box_spherical 策略；setup 期 W3
         # build_spherical_grid 一次构造并下推驻留，r² 体积元在权重里）。

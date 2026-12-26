@@ -433,3 +433,84 @@ def test_gpu_kb_box_act_guards_and_stage_a(si_upf: dict) -> None:
         psi = _wave(gpu, NBAND, 20261230)
         with pytest.raises(RuntimeError, match="allocate_boxes"):
             kb_box_uniform(gpu, 0, psi, shape, npt, rows)
+
+
+def test_gpu_kb_box_spherical_scatter_deterministic(si_upf: dict) -> None:
+    """wave-39/W3I：spherical 纯稀疏 scatter 确定性（同输入两次调用 ``.tobytes()`` 完全一致）。"""
+    with gpu_session() as gpu:
+        _prepare(gpu, si_upf, spherical=True)
+        ng = int(np.asarray(gpu.map_wave(0).g_index_glb).size)
+        rng = np.random.default_rng(20261226)
+        psi = np.ascontiguousarray(
+            rng.normal(size=(2, ng)) + 1j * rng.normal(size=(2, ng)), dtype=np.complex128
+        )
+        shape = (int(gpu.ngrid_x), int(gpu.ngrid_y), int(gpu.ngrid_z))
+        npt = shape[0] * shape[1] * shape[2]
+        rows = np.asarray(gpu.map_wave(0).g_index_glb, dtype=np.int64).reshape(-1)
+        first = kb_box_spherical(gpu, 0, psi, shape, npt, rows)
+        second = kb_box_spherical(gpu, 0, psi, shape, npt, rows)
+        assert first.tobytes() == second.tobytes()
+        assert np.all(np.isfinite(first))
+        weights = np.asarray(gpu.spherical_upload_weights(), dtype=np.float64)
+        offsets = np.asarray(gpu.spherical_upload_offsets(), dtype=np.float64)
+        descriptor = gpu.box_cache_descriptor()
+        count = int(descriptor["spherical_stencil_entry_count"]) // 24
+        assert descriptor["spherical_lagrange_weights_per_point"] == 24
+        assert descriptor["spherical_lagrange_base_per_point"] == 3
+        assert weights.size == 24 * count and offsets.size == 3 * count
+        print(f"GPU_COMPACT_TABLE_BYTES weights={weights.nbytes} offsets={offsets.nbytes} S={count}")
+
+
+def test_gpu_kb_box_spherical_compact_expansion_and_adjoint(si_upf: dict) -> None:
+    """wave-39/W3I：GPU 紧凑张量积核 vs 显式 512 展开（≤1e-12）与 W/Wᵀ 互伴（≤1e-13）。"""
+    from adm.session._gpu.box_spectral_stencil import (  # noqa: PLC0415
+        sparse_points_gather,
+        sparse_points_scatter_add,
+    )
+
+    with gpu_session() as gpu:
+        _prepare(gpu, si_upf, spherical=True)
+        desc = gpu.box_cache_descriptor()
+        shape = tuple(int(value) for value in desc["stencil_grid_shape"])
+        size_x, size_y, size_z = shape
+        grid_npt = size_x * size_y * size_z
+        count = int(desc["spherical_stencil_entry_count"]) // 24
+        w = np.asarray(gpu.spherical_upload_weights(), dtype=np.float64).reshape(count, 24)
+        b = np.asarray(gpu.spherical_upload_offsets(), dtype=np.float64).reshape(count, 3).astype(np.int64)
+        # 测试内显式 512 展开（a,b,c 升序、c 最快；乘序 (Lx·Ly)·Lz）。
+        shifts = np.arange(-3, 5, dtype=np.int64)
+        ix = np.mod(b[:, 0:1] + shifts[None, :], size_x)
+        iy = np.mod(b[:, 1:2] + shifts[None, :], size_y)
+        iz = np.mod(b[:, 2:3] + shifts[None, :], size_z)
+        flat_w = np.empty((count, 512), dtype=np.float64)
+        flat_i = np.empty((count, 512), dtype=np.int64)
+        column = 0
+        for index_a in range(8):
+            for index_b in range(8):
+                xy = w[:, index_a] * w[:, 8 + index_b]
+                for index_c in range(8):
+                    flat_w[:, column] = xy * w[:, 16 + index_c]
+                    flat_i[:, column] = (ix[:, index_a] * size_y + iy[:, index_b]) * size_z + iz[:, index_c]
+                    column += 1
+        workspace = gpu._impl._open_workspace()
+        cupy = workspace.cupy
+        rng = np.random.default_rng(20261227)
+        grid_host = rng.normal(size=(2, grid_npt)) + 1j * rng.normal(size=(2, grid_npt))
+        y_host = rng.normal(size=(2, count)) + 1j * rng.normal(size=(2, count))
+        w_dev = cupy.asarray(w.reshape(-1))
+        b_dev = cupy.asarray(b.reshape(-1))
+        gathered = sparse_points_gather(
+            cupy, cupy.asarray(grid_host), shape, w_dev, b_dev
+        ).get()
+        expected = np.sum(flat_w[None, :, :] * grid_host[:, flat_i], axis=2)
+        diff = float(np.max(np.abs(gathered - expected)))
+        print(f"GPU_COMPACT_VS_EXPLICIT_512 max_abs_diff={diff:.3e}")
+        assert diff <= 1e-12
+        scattered = sparse_points_scatter_add(
+            cupy, cupy.asarray(y_host), shape, w_dev, b_dev
+        ).get()
+        left = complex(np.vdot(y_host, gathered))
+        right = complex(np.vdot(scattered, grid_host))
+        gap = abs(left - right) / max(abs(left), 1.0)
+        print(f"GPU_COMPACT_W_ADJOINT gap={gap:.3e}")
+        assert gap <= 1e-13

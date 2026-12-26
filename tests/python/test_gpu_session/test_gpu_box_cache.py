@@ -129,10 +129,12 @@ def test_gpu_box_cache_tables_match_cpu(si_upf: dict, refine: int | None) -> Non
             uniform = int(descriptor["beta_y_uniform_offsets"][-1])
             spherical = int(descriptor["beta_y_spherical_offsets"][-1])
             s_stencil = int(descriptor["spherical_stencil_entry_count"])
+            # wave-39/W3I 紧凑张量积：权 24·S + 基下标 3·S（S = s_stencil // 24）。
+            s_bases = s_stencil // 8
             # ADR-0085 D4：∇v_sr 盒点梯度表与固定盒点各 (Σnb,3) = 3·points 个 f64 同批驻留。
             expected = spline_bytes + 8 * (
                 uniform + 3 * spherical + points + 3 * points + 3 * points
-                + 2 * 64 * points + 2 * s_stencil
+                + 2 * 64 * points + s_stencil + s_bases
             )
             assert descriptor["box_cache_bytes"] == expected
             assert descriptor["box_cache_bytes"] < 8 * int(descriptor["stencil_grid_npt"]) * 8192

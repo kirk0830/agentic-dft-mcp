@@ -27,7 +27,6 @@ import pytest  # noqa: E402
 
 pytest.importorskip("adm._core", reason="需要 C++ 扩展 adm._core（cmake --build build-py）")
 
-from adm import _core  # noqa: E402
 from adm.io import read_upf  # noqa: E402
 from adm.scf.planewave import fft_g_to_grid  # noqa: E402
 from adm.session import (  # noqa: E402
@@ -41,6 +40,7 @@ from adm.session._expression_box import (  # noqa: E402
     vloc_lr_reciprocal,
     vloc_sr_box,
 )
+from box_spherical_lagrange_ref import lagrange_gather  # noqa: E402
 from box_vloc_cases import (  # noqa: E402
     CUTOFF,
     C_PATH,
@@ -86,7 +86,10 @@ def test_multispecies_spherical_stencil_and_vloc_acts(si_upf: dict, c_upf: dict)
         assert len(counts) == 2 and counts[0] == counts[1]
         assert descriptor["spherical_stencil_point_counts"] == counts
         assert descriptor["spherical_stencil_point_offsets"] == [0, int(counts[0]), total]
-        assert descriptor["spherical_stencil_entry_count"] == 64 * total
+        assert descriptor["spherical_stencil_entry_count"] == 24 * total
+        assert descriptor["spherical_lagrange_axis_width"] == 8
+        assert descriptor["spherical_lagrange_weights_per_point"] == 24
+        assert descriptor["spherical_lagrange_base_per_point"] == 3
         psi = random_psi(int(case.rows.size), seed=20261225)
         field_g = np.zeros((2, case.npt), dtype=np.complex128)
         field_g[:, case.rows] = psi
@@ -104,17 +107,19 @@ def test_multispecies_spherical_stencil_and_vloc_acts(si_upf: dict, c_upf: dict)
             ),
             dtype=np.float64,
         )
+        # wave-39/W3I：球格点插值已改为 512 项 8×8×8 局部 7 次 Lagrange（ADR-0085 增补 A2）⇒
+        # 对照物 = 测试内独立 Lagrange 参考（旧 W2 三次样条对照作废，插值算子已换）。
+        inverse = np.diag([1.0 / 8.0] * 3)
         expected = np.empty((2, absolute.shape[0]), dtype=np.float64)
         for band in range(2):
-            interpolator = _core.pw.PeriodicGridInterpolator(
-                field_r[band].reshape(case.shape), np.eye(3) * 8.0
+            expected[band] = np.real(
+                lagrange_gather(field_r[band], absolute, case.shape, inverse)
             )
-            expected[band] = np.real(np.asarray(_core.pw.interpolate_points(interpolator, absolute)))
         got_points = _psi_spherical(
             session, getattr(session, "_impl", session), 0, psi, descriptor
         )
         stencil_diff = float(np.max(np.abs(np.real(got_points) - expected)))
-        print(f"B5B_MULTISPECIES_SPHERICAL_STENCIL_VS_W2 {stencil_diff:.3e}")
+        print(f"B5B_MULTISPECIES_SPHERICAL_STENCIL_VS_LAGRANGE {stencil_diff:.3e}")
         assert stencil_diff <= 1e-12
         got_sr = vloc_sr_box(session, 0, psi, case.shape, case.npt, case.rows)
         sr_oracle = vsr_oracle(

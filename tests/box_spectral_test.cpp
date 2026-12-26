@@ -13,6 +13,7 @@
 
 #include "adm/parallel/communication_domain.h"
 #include "adm/pw/box_spectral.h"
+#include "adm/pw/grid_interpolate.h"
 #include "adm/pw/spectral_sum.h"
 
 // wave-22/B3：盒局域 KB 窗 NUFFT 核（BoxSpectral + spread_g_to_boxes / gather_boxes_to_g）。
@@ -737,3 +738,225 @@ TEST(BoxSpectralTest, MomentGatherBoundaryAndInvalidInputs) {
                                                g_vectors, coefficients, moments),
                  std::invalid_argument);
 }
+
+// ---------------------------------------------------------------------------------------------
+// wave-39/W3I（ADR-0085 增补 A2）：紧凑张量积点集 gather / 精确转置 scatter 共享核。
+// 覆盖：与测试内显式 512 项展开对拍（≤1e-15）、W 与 Wᵀ 互伴（≤1e-13）、覆盖写/+= 语义、
+// 本地 z 槽路径、尺寸与索引越界拒绝、空批 no-op。
+// ---------------------------------------------------------------------------------------------
+namespace {
+
+void fill_compact_component(std::size_t point_count, std::size_t component,
+                            std::vector<double>& weights, std::vector<std::int64_t>& bases) {
+    constexpr std::size_t NODES = adm::SPHERICAL_NODES;
+    std::uint64_t state = 20261226ULL + component;
+    const auto next = [&state]() {
+        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+        return static_cast<double>((state >> 11U) % 1000003U) / 1000003.0;
+    };
+    for (std::size_t point = 0; point < point_count; ++point) {
+        for (std::size_t node = 0; node < NODES; ++node) {
+            weights[point * adm::SPHERICAL_WEIGHTS + component * NODES + node] = next() - 0.5;
+        }
+        bases[point * adm::SPHERICAL_BASES + component] =
+            static_cast<std::int64_t>((point * 3U + component * 2U) % 7U);
+    }
+}
+
+std::int64_t periodic_index(std::int64_t value, std::int64_t count) {
+    std::int64_t result = value % count;
+    if (result < 0) {
+        result += count;
+    }
+    return result;
+}
+
+} // namespace
+
+TEST(BoxSpectralTest, CompactPointsMatchExplicit512ExpansionAndAreExactTransposes) {
+    constexpr std::size_t POINTS = 7U;
+    constexpr std::size_t NX = 11U;
+    constexpr std::size_t NY = 10U;
+    constexpr std::size_t NZ = 9U;
+    constexpr std::size_t GRID = NX * NY * NZ;
+    constexpr std::size_t BANDS = 3U;
+    constexpr std::size_t NODES = adm::SPHERICAL_NODES;
+    std::vector<double> compact_weights(POINTS * adm::SPHERICAL_WEIGHTS, 0.0);
+    std::vector<std::int64_t> compact_bases(POINTS * adm::SPHERICAL_BASES, 0);
+    for (std::size_t component = 0; component < 3U; ++component) {
+        fill_compact_component(POINTS, component, compact_weights, compact_bases);
+    }
+    // 显式 512 展开参考（与首版 flat-512 表同一列序、乘序、规范未 padded 下标）。
+    std::vector<double> flat_w(POINTS * NODES * NODES * NODES, 0.0);
+    std::vector<std::int64_t> flat_index(POINTS * NODES * NODES * NODES, 0);
+    for (std::size_t point = 0; point < POINTS; ++point) {
+        std::size_t cursor = point * NODES * NODES * NODES;
+        const std::size_t weight_start = point * adm::SPHERICAL_WEIGHTS;
+        for (std::size_t node_x = 0; node_x < NODES; ++node_x) {
+            const std::int64_t index_x = periodic_index(
+                compact_bases[point * 3U] + static_cast<std::int64_t>(node_x) - 3, NX);
+            for (std::size_t node_y = 0; node_y < NODES; ++node_y) {
+                const std::int64_t index_y = periodic_index(
+                    compact_bases[point * 3U + 1U] + static_cast<std::int64_t>(node_y) - 3, NY);
+                const double weight_pair = compact_weights[weight_start + node_x] *
+                                         compact_weights[weight_start + NODES + node_y];
+                for (std::size_t node_z = 0; node_z < NODES; ++node_z) {
+                    const std::int64_t index_z = periodic_index(
+                        compact_bases[point * 3U + 2U] + static_cast<std::int64_t>(node_z) - 3, NZ);
+                    flat_w[cursor] = weight_pair *
+                                     compact_weights[weight_start + 2U * NODES + node_z];
+                    flat_index[cursor] = (index_x * static_cast<std::int64_t>(NY) + index_y) *
+                                           static_cast<std::int64_t>(NZ) + index_z;
+                    ++cursor;
+                }
+            }
+        }
+    }
+    std::vector<Complex> grid(BANDS * GRID, Complex{});
+    std::vector<Complex> vector_points(BANDS * POINTS, Complex{});
+    for (std::size_t index = 0; index < grid.size(); ++index) {
+        grid[index] = Complex(0.25 * static_cast<double>(index % 7U) - 0.5,
+                              -0.125 * static_cast<double>(index % 5U) + 0.25);
+    }
+    for (std::size_t index = 0; index < vector_points.size(); ++index) {
+        vector_points[index] = Complex(0.5 - 0.0625 * static_cast<double>(index % 9U),
+                                       0.25 * static_cast<double>(index % 3U) - 0.125);
+    }
+    const std::span<const std::int64_t> bases_span(compact_bases.data(), compact_bases.size());
+    // 紧凑 gather 与显式 512 展开逐位一致（≤ 1e-15）。
+    std::vector<Complex> gathered(BANDS * POINTS, Complex{1.0, 1.0});
+    adm::points_compact_gather(std::span<const double>(compact_weights), bases_span, {}, POINTS, NX, NY, NZ,
+                               std::span<const Complex>(grid), BANDS,
+                               std::span<Complex>(gathered));
+    for (std::size_t band = 0; band < BANDS; ++band) {
+        for (std::size_t point = 0; point < POINTS; ++point) {
+            Complex total{};
+            for (std::size_t entry = 0; entry < NODES * NODES * NODES; ++entry) {
+                const std::size_t index = point * NODES * NODES * NODES + entry;
+                total += flat_w[index] * grid[band * GRID + static_cast<std::size_t>(flat_index[index])];
+            }
+            EXPECT_LE(std::abs(gathered[band * POINTS + point] - total), 1e-15);
+        }
+    }
+    // 精确转置：⟨y, W x⟩ == ⟨Wᵀ y, x⟩（相对差 ≤ 1e-13）。
+    std::vector<Complex> scattered(BANDS * GRID, Complex{});
+    adm::points_compact_scatter(std::span<const double>(compact_weights), bases_span, {}, POINTS, NX, NY, NZ,
+                                std::span<const Complex>(vector_points), BANDS,
+                                std::span<Complex>(scattered));
+    Complex left{};
+    Complex right{};
+    for (std::size_t band = 0; band < BANDS; ++band) {
+        for (std::size_t point = 0; point < POINTS; ++point) {
+            const std::size_t index = band * POINTS + point;
+            left += std::conj(vector_points[index]) * gathered[index];
+        }
+        for (std::size_t cell_index = 0; cell_index < GRID; ++cell_index) {
+            const std::size_t index = band * GRID + cell_index;
+            right += std::conj(scattered[index]) * grid[index];
+        }
+    }
+    EXPECT_LE(std::abs(left - right) / std::max(1.0, std::abs(left)), 1e-13);
+    // += 语义与逐位重复一致。
+    std::vector<Complex> doubled = scattered;
+    adm::points_compact_scatter(std::span<const double>(compact_weights), bases_span, {}, POINTS, NX, NY, NZ,
+                                std::span<const Complex>(vector_points), BANDS,
+                                std::span<Complex>(doubled));
+    for (std::size_t index = 0; index < doubled.size(); ++index) {
+        EXPECT_NEAR(std::abs(doubled[index] - 2.0 * scattered[index]), 0.0, 1e-14);
+    }
+    std::vector<Complex> again(BANDS * POINTS, Complex{});
+    adm::points_compact_gather(std::span<const double>(compact_weights), bases_span, {}, POINTS, NX, NY, NZ,
+                               std::span<const Complex>(grid), BANDS,
+                               std::span<Complex>(again));
+    EXPECT_EQ(std::memcmp(again.data(), gathered.data(), again.size() * sizeof(Complex)), 0);
+    // 本地 z 槽路径：每点 8 个邻点按升序映射到紧凑平面槽缓冲。
+    std::vector<std::int64_t> z_slots(POINTS * NODES, 0);
+    for (std::size_t point = 0; point < POINTS; ++point) {
+        for (std::size_t node = 0; node < NODES; ++node) {
+            z_slots[point * NODES + node] =
+                periodic_index(compact_bases[point * 3U + 2U] + static_cast<std::int64_t>(node) - 3, NZ);
+        }
+    }
+    // 域核紧凑平面缓冲布局 {slots, ny, nx}：把网格按 (ix,iy,iz) → (iz,iy,ix) 重排后对拍。
+    std::vector<Complex> slot_grid(BANDS * GRID, Complex{});
+    for (std::size_t band = 0; band < BANDS; ++band) {
+        for (std::size_t index_x = 0; index_x < NX; ++index_x) {
+            for (std::size_t index_y = 0; index_y < NY; ++index_y) {
+                for (std::size_t index_z = 0; index_z < NZ; ++index_z) {
+                    slot_grid[band * GRID + index_z * (NY * NX) + index_y * NX + index_x] =
+                        grid[band * GRID + (index_x * NY + index_y) * NZ + index_z];
+                }
+            }
+        }
+    }
+    std::vector<Complex> slot_gathered(BANDS * POINTS, Complex{});
+    adm::points_compact_gather(std::span<const double>(compact_weights), bases_span,
+                               std::span<const std::int64_t>(z_slots), POINTS, NX, NY, NZ,
+                               std::span<const Complex>(slot_grid), BANDS,
+                               std::span<Complex>(slot_gathered));
+    EXPECT_EQ(std::memcmp(slot_gathered.data(), gathered.data(), gathered.size() * sizeof(Complex)), 0);
+    std::vector<Complex> slot_scattered(BANDS * GRID, Complex{});
+    adm::points_compact_scatter(std::span<const double>(compact_weights), bases_span,
+                                std::span<const std::int64_t>(z_slots), POINTS, NX, NY, NZ,
+                                std::span<const Complex>(vector_points), BANDS,
+                                std::span<Complex>(slot_scattered));
+    Complex slot_left{};
+    Complex slot_right{};
+    for (std::size_t band = 0; band < BANDS; ++band) {
+        for (std::size_t point = 0; point < POINTS; ++point) {
+            const std::size_t index = band * POINTS + point;
+            slot_left += std::conj(vector_points[index]) * slot_gathered[index];
+        }
+        for (std::size_t index = 0; index < GRID; ++index) {
+            const std::size_t flat = band * GRID + index;
+            slot_right += std::conj(slot_scattered[flat]) * slot_grid[flat];
+        }
+    }
+    EXPECT_LE(std::abs(slot_left - slot_right) / std::max(1.0, std::abs(slot_left)), 1e-13);
+}
+
+TEST(BoxSpectralTest, CompactPointsKernelRejectsBadShapesAndEmptyBatchNoop) {
+    constexpr std::size_t POINTS = 2U;
+    constexpr std::size_t NX = 8U;
+    constexpr std::size_t NY = 9U;
+    constexpr std::size_t NZ = 10U;
+    constexpr std::size_t GRID = NX * NY * NZ;
+    std::vector<double> compact_weights(POINTS * adm::SPHERICAL_WEIGHTS, 0.0);
+    std::vector<std::int64_t> compact_bases(POINTS * adm::SPHERICAL_BASES, 0);
+    for (std::size_t component = 0; component < 3U; ++component) {
+        fill_compact_component(POINTS, component, compact_weights, compact_bases);
+    }
+    const std::span<const std::int64_t> bases_span(compact_bases.data(), compact_bases.size());
+    std::vector<Complex> grid(GRID, Complex{1.0, 0.0});
+    std::vector<Complex> points(POINTS, Complex{2.0, 0.0});
+    // 基下标越界 ⇒ 显式拒绝。
+    std::vector<std::int64_t> bad = compact_bases;
+    bad[0] = static_cast<std::int64_t>(NX);
+    EXPECT_THROW(adm::points_compact_gather(std::span<const double>(compact_weights),
+                                            std::span<const std::int64_t>(bad), {}, POINTS,
+                                            NX, NY, NZ, std::span<const Complex>(grid), 1U,
+                                            std::span<Complex>(points)),
+                 std::invalid_argument);
+    // 权重表长不符 ⇒ 显式拒绝。
+    std::vector<double> short_w(compact_weights.size() - 1, 0.0);
+    EXPECT_THROW(adm::points_compact_scatter(std::span<const double>(short_w), bases_span, {},
+                                             POINTS, NX, NY, NZ, std::span<const Complex>(points),
+                                             1U, std::span<Complex>(grid)),
+                 std::invalid_argument);
+    // 网格长度不符 ⇒ 显式拒绝。
+    std::vector<Complex> short_grid(GRID - 1, Complex{});
+    EXPECT_THROW(adm::points_compact_gather(std::span<const double>(compact_weights), bases_span, {}, POINTS,
+                                            NX, NY, NZ, std::span<const Complex>(short_grid), 1U,
+                                            std::span<Complex>(points)),
+                 std::invalid_argument);
+    // 空批（nbands == 0 / point_count == 0）no-op（不修改网格）。
+    const Complex sentinel(3.0, -1.0);
+    std::vector<Complex> untouched(GRID, sentinel);
+    adm::points_compact_scatter(std::span<const double>(), std::span<const std::int64_t>(), {},
+                                0U, NX, NY, NZ, std::span<const Complex>(), 1U,
+                                std::span<Complex>(untouched));
+    for (const Complex& value : untouched) {
+        EXPECT_EQ(value, sentinel);
+    }
+}
+
