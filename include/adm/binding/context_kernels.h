@@ -3,8 +3,10 @@
 #include <complex>
 #include <cstddef>
 #include <span>
+#include <string_view>
 
 #include "adm/binding/cpu_calculation_context.h"
+#include "adm/scf/box_hamiltonian.h"
 #include "adm/scf/davidson.h"
 #include "adm/scf/dense_matrix.h"
 #include "adm/scf/forces.h"
@@ -29,12 +31,15 @@ DavidsonStatus context_eigensolve(CpuCalculationContext& context, std::size_t ik
                                   double energy_tolerance, double residual_tolerance,
                                   std::size_t max_iterations, std::size_t expansion_factor,
                                   std::size_t max_subspace, std::span<bool> converged,
-                                  std::span<double> residual_norms, std::size_t& niter);
+                                  std::span<double> residual_norms, std::size_t& niter,
+                                  std::string_view strategy = "canonical",
+                                  bool kb_spherical = false, BoxHpsiLayout box_layout = {});
 
 // 独立 Hψ 作用（暖启动 RR 路径与通用原语用）：coefficients = psi_borrowed，覆盖写 result。
 // result 通常取 hpsi_apply() 驻留缓冲的借用视图；两者须紧凑 (nband, ng_w(ik))。
 void context_hpsi(CpuCalculationContext& context, std::size_t ik, const DenseMatrix& psi_borrowed,
-                  DenseMatrix& result_borrowed);
+                  DenseMatrix& result_borrowed, std::string_view strategy = "canonical",
+                  bool kb_spherical = false, BoxHpsiLayout box_layout = {});
 
 // 独立一次 Rayleigh-Ritz（暖启动判定用）：psi = wfc(ik)、hpsi = hpsi_apply()（调用方先
 // context_hpsi）；psi_rotated → wfc_back(ik)、hpsi_rotated → hpsi_rotated() 驻留缓冲。

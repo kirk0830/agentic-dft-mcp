@@ -121,6 +121,30 @@ std::span<const double> stress_flat_field(py::handle object, std::size_t expecte
     return {static_cast<const double*>(array.data()), expected};
 }
 
+BoxHpsiLayout parse_box_layout(const py::object& layout) {
+    BoxHpsiLayout result;
+    if (layout.is_none()) {
+        return result;
+    }
+    const py::dict entries = py::cast<py::dict>(layout);
+    const auto extract = [&entries](const char* key) {
+        if (!entries.contains(key)) {
+            throw std::invalid_argument(std::string("box_layout 缺少键 ") + key);
+        }
+        py::array array = py::cast<py::array>(entries[key]);
+        auto typed = py::array_t<std::int64_t, py::array::c_style | py::array::forcecast>::ensure(array);
+        if (!typed || typed.ndim() != 1) {
+            throw std::invalid_argument(std::string("box_layout[") + key + "] 须为 1D int64 数组");
+        }
+        const auto* data = typed.data();
+        return std::vector<std::int64_t>(data, data + typed.size());
+    };
+    result.flat_index = extract("flat_index");
+    result.row_offsets = extract("row_offsets");
+    result.row_counts = extract("row_counts");
+    return result;
+}
+
 } // namespace
 
 void expose_binding_kernels(py::class_<CpuCalculationContext>& wrapper) {
@@ -129,7 +153,8 @@ void expose_binding_kernels(py::class_<CpuCalculationContext>& wrapper) {
             "eigensolve",
             [](CpuCalculationContext& context, std::size_t ik, std::size_t nband,
                double energy_tolerance, std::size_t max_iterations, std::size_t expansion_factor,
-               std::size_t max_subspace, double residual_tolerance) {
+               std::size_t max_subspace, double residual_tolerance, std::string strategy,
+               bool kb_spherical, py::object box_layout) {
                 require_k_point(context, ik, "eigensolve");
                 if (nband != context.nband()) {
                     throw py::value_error("eigensolve 的 nband 必须等于 prepare_eigensolve 的值（" +
@@ -155,17 +180,21 @@ void expose_binding_kernels(py::class_<CpuCalculationContext>& wrapper) {
                 std::span<double> residual_view(residual_norms.mutable_data(), nband);
                 std::size_t niter = 0;
                 DavidsonStatus status = DavidsonStatus::BAD_PARAM;
+                const BoxHpsiLayout layout = parse_box_layout(box_layout);
                 {
                     py::gil_scoped_release release;
                     status = context_eigensolve(
                         context, ik, nband, energy_tolerance, residual_tolerance, max_iterations,
-                        expansion_factor, max_subspace, converged_view, residual_view, niter);
+                        expansion_factor, max_subspace, converged_view, residual_view, niter,
+                        strategy, kb_spherical, layout);
                 }
                 return py::make_tuple(status, converged, niter, residual_norms);
             },
             py::arg("ik"), py::arg("nband"), py::arg("energy_tolerance"), py::arg("max_iterations"),
             py::arg("expansion_factor"), py::arg("max_subspace"),
-            py::arg("residual_tolerance") = adm::DEFAULT_RESIDUAL_TOLERANCE,
+            py::arg("residual_tolerance") = adm::DEFAULT_RESIDUAL_TOLERANCE, py::kw_only(),
+            py::arg("strategy") = "canonical", py::arg("kb_spherical") = false,
+            py::arg("box_layout") = py::none(),
             "一次 block Davidson（psi_init = wfc(ik)，Ritz 矢量写 wfc_back(ik)）。\n"
             "返回 (status, converged[nband] bool, niter, residual_norms[nband] float64)。\n"
             "**OK 与 NOT_CONVERGED 都在内部已 accept_wfc(ik)**（末轮 Ritz 矢量是有效最佳估计）⇒\n"
@@ -173,7 +202,8 @@ void expose_binding_kernels(py::class_<CpuCalculationContext>& wrapper) {
             "prepare_kb。")
         .def(
             "hpsi",
-            [](CpuCalculationContext& context, std::size_t ik, py::handle psi, py::handle result) {
+            [](CpuCalculationContext& context, std::size_t ik, py::handle psi, py::handle result,
+               std::string strategy, bool kb_spherical, py::object box_layout) {
                 require_k_point(context, ik, "hpsi");
                 const std::size_t nband = context.nband();
                 const std::size_t ng_w = wave_count(context, ik);
@@ -190,12 +220,15 @@ void expose_binding_kernels(py::class_<CpuCalculationContext>& wrapper) {
                     nband, ng_w, ng_w,
                     std::span<Complex>(const_cast<Complex*>(psi_values.data()), nband * ng_w));
                 DenseMatrix result_view(nband, ng_w, ng_w, result_values);
+                const BoxHpsiLayout layout = parse_box_layout(box_layout);
                 {
                     py::gil_scoped_release release;
-                    context_hpsi(context, ik, psi_view, result_view);
+                    context_hpsi(context, ik, psi_view, result_view, strategy, kb_spherical, layout);
                 }
             },
-            py::arg("ik"), py::arg("psi"), py::arg("result"),
+            py::arg("ik"), py::arg("psi"), py::arg("result"), py::kw_only(),
+            py::arg("strategy") = "canonical", py::arg("kb_spherical") = false,
+            py::arg("box_layout") = py::none(),
             "独立 Hψ 作用：result ← H·psi（两者均 (nband, ng_w(ik)) complex128 C 连续）。\n"
             "暖启动 RR 典型用法：hpsi(ik, wfc(ik), hpsi_apply(ik))。重叠写的结果缓冲当前非驻留\n"
             "（psi/result 指针范围相交即 ValueError）。须 setup + prepare_eigensolve + "

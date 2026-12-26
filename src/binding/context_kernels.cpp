@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cassert>
+#include <stdexcept>
+#include <string>
 
 #include "adm/core/buffer.h"
 #include "adm/fft/fft_kernel.h"
@@ -41,7 +43,12 @@ DavidsonStatus context_eigensolve(CpuCalculationContext& context, std::size_t ik
                                   double energy_tolerance, double residual_tolerance,
                                   std::size_t max_iterations, std::size_t expansion_factor,
                                   std::size_t max_subspace, std::span<bool> converged,
-                                  std::span<double> residual_norms, std::size_t& niter) {
+                                  std::span<double> residual_norms, std::size_t& niter,
+                                  std::string_view strategy, bool kb_spherical,
+                                  BoxHpsiLayout box_layout) {
+    if (strategy != "canonical" && strategy != "box") {
+        throw std::invalid_argument("context_eigensolve: 未知 strategy=" + std::string(strategy));
+    }
     require_prepared(context, ik, "context_eigensolve");
     assert(nband == context.nband() && "nband 与 prepare_eigensolve 不一致");
     assert(expansion_factor == context.expansion_factor() &&
@@ -65,15 +72,20 @@ DavidsonStatus context_eigensolve(CpuCalculationContext& context, std::size_t ik
     // 闭包捕获 caller-owned per-k 上下文，寿命限于本次 davidson 调用（构造一次小堆分配，
     // 21 形参超 SBO；零分配门以 free-chain 同口径为基线）。
     Buffer<Complex>& band_potential = context.band_potential();
-    DavidsonApplier apply_h = make_hpsi_applier(
-        context.comm(), context.partition_wave(), map, context.ngrid_x(), context.ngrid_y(),
-        context.ngrid_z(), context.stick_columns_wave(), context.kinetic(ik),
-        context.potential_grid(), context.kb_p(ik), context.kb_rank(), context.kb_c_block_views(),
-        context.kb_c_block_offsets(), context.volume(), context.slab_work(),
-        context.stick_work_wave(), context.send_buf(), context.recv_buf(), context.plans_wave(),
-        context.validate_taken_wave(), context.validate_locals_wave(),
-        context.validate_counts_wave(), span_of(band_potential), span_of(context.kb_overlap()),
-        span_of(context.kb_projected()));
+    DavidsonApplier apply_h;
+    if (strategy == "box") {
+        apply_h = make_box_hpsi_applier(context, ik, kb_spherical, std::move(box_layout));
+    } else {
+        apply_h = make_hpsi_applier(
+            context.comm(), context.partition_wave(), map, context.ngrid_x(), context.ngrid_y(),
+            context.ngrid_z(), context.stick_columns_wave(), context.kinetic(ik),
+            context.potential_grid(), context.kb_p(ik), context.kb_rank(),
+            context.kb_c_block_views(), context.kb_c_block_offsets(), context.volume(),
+            context.slab_work(), context.stick_work_wave(), context.send_buf(), context.recv_buf(),
+            context.plans_wave(), context.validate_taken_wave(), context.validate_locals_wave(),
+            context.validate_counts_wave(), span_of(band_potential), span_of(context.kb_overlap()),
+            span_of(context.kb_projected()));
+    }
 
     const DavidsonApplier apply_s; // 空 = S = I（NCPP）：spsi/spsi_rotated 须 0×0
     const DenseMatrix psi_init(nband, ng_w, ng_w, front);
@@ -101,7 +113,11 @@ DavidsonStatus context_eigensolve(CpuCalculationContext& context, std::size_t ik
 }
 
 void context_hpsi(CpuCalculationContext& context, std::size_t ik, const DenseMatrix& psi_borrowed,
-                  DenseMatrix& result_borrowed) {
+                  DenseMatrix& result_borrowed, std::string_view strategy, bool kb_spherical,
+                  BoxHpsiLayout box_layout) {
+    if (strategy != "canonical" && strategy != "box") {
+        throw std::invalid_argument("context_hpsi: 未知 strategy=" + std::string(strategy));
+    }
     require_prepared(context, ik, "context_hpsi");
     const std::size_t nband = psi_borrowed.rows();
     const std::size_t ng_w = context.map_wave(ik).ngmax;
@@ -111,15 +127,21 @@ void context_hpsi(CpuCalculationContext& context, std::size_t ik, const DenseMat
     assert(result_borrowed.rows() == nband && result_borrowed.cols() == ng_w &&
            result_borrowed.ld() == result_borrowed.cols() && "result 须同形紧凑");
 
-    hpsi(context.comm(), context.partition_wave(), context.map_wave(ik), context.ngrid_x(),
-         context.ngrid_y(), context.ngrid_z(), context.stick_columns_wave(),
-         {psi_borrowed.data(), nband * ng_w}, nband, context.kinetic(ik), context.potential_grid(),
-         context.kb_p(ik), context.kb_rank(), context.kb_c_block_views(),
-         context.kb_c_block_offsets(), context.volume(), {result_borrowed.data(), nband * ng_w},
-         context.slab_work(), context.stick_work_wave(), context.send_buf(), context.recv_buf(),
-         context.plans_wave(), context.validate_taken_wave(), context.validate_locals_wave(),
-         context.validate_counts_wave(), span_of(context.band_potential()),
-         span_of(context.kb_overlap()), span_of(context.kb_projected()));
+    if (strategy == "box") {
+        auto apply_h = make_box_hpsi_applier(context, ik, kb_spherical, std::move(box_layout));
+        apply_h(psi_borrowed, result_borrowed);
+    } else {
+        hpsi(context.comm(), context.partition_wave(), context.map_wave(ik), context.ngrid_x(),
+             context.ngrid_y(), context.ngrid_z(), context.stick_columns_wave(),
+             {psi_borrowed.data(), nband * ng_w}, nband, context.kinetic(ik),
+             context.potential_grid(), context.kb_p(ik), context.kb_rank(),
+             context.kb_c_block_views(), context.kb_c_block_offsets(), context.volume(),
+             {result_borrowed.data(), nband * ng_w}, context.slab_work(),
+             context.stick_work_wave(), context.send_buf(), context.recv_buf(),
+             context.plans_wave(), context.validate_taken_wave(), context.validate_locals_wave(),
+             context.validate_counts_wave(), span_of(context.band_potential()),
+             span_of(context.kb_overlap()), span_of(context.kb_projected()));
+    }
 }
 
 RayleighRitzStatus context_rayleigh_ritz(CpuCalculationContext& context, std::size_t ik,

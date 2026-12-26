@@ -1177,6 +1177,9 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
     case OP_BOX_KB_SPHERICAL:
     // wave-22/B2b：psinkr 惰性 ensure（驻留侧 iFFT；服务端直读 wfc 写 psinkr 槽）。
     case OP_PSINKR:
+    // wave-39/W2-B：盒 Hψ / 盒 eigensolve 同归 `dispatch_hot` 内层 switch 转发。
+    case OP_BOX_HPSI:
+    case OP_BOX_EIGENSOLVE:
     case OP_FETCH_METADATA:
         dispatch_primitive_request(context, request_op, fields, reply_op, reply_payload);
         return;

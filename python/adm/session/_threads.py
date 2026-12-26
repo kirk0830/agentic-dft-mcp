@@ -24,6 +24,7 @@ import numpy as np
 from adm import _BUILD_HINT, _core
 from adm.scf.davidson import DEFAULT_RESIDUAL_TOLERANCE
 
+from ._box_hpsi import dispatch_threads_eigensolve, dispatch_threads_hpsi
 from ._box_cache import BoxCacheOps
 from ._box_coupling import BoxCouplingOps
 from ._box_fft import BoxFftOps
@@ -208,6 +209,8 @@ class ThreadsSession(
         *,
         hpsi_ready: bool = False,
         residual_tolerance: float = DEFAULT_RESIDUAL_TOLERANCE,
+        strategy: str = "canonical",
+        kb_strategy: str = "box_uniform",
     ) -> tuple[object, NDArray[np.bool_], int, NDArray[np.float64]]:
         """一次 block Davidson；返回 (status, converged[nband], niter, residual_norms[nband])。
 
@@ -220,12 +223,13 @@ class ThreadsSession(
         ``hpsi_ready``（可选提示，语义见 :meth:`adm.session.Session.eigensolve`）：**本轨忽略它、
         照常重算首轮 ``Hψ``（＝既有行为）**——C++ 本征核自己算 ``Hψ``，没有消费宿主驻留
         ``hpsi_apply`` 的缝（诚实回退，不是静默零桩）。
+        ``strategy="box"`` 走与 ``hpsi(strategy="box")`` 同一 C++ 盒 applier（Γ-only，
+        ``use_nlcc=False``；``kb_strategy`` ∈ box_uniform/box_spherical）；``rayleigh_ritz`` 免 strategy。
         """
         # hpsi_ready 本轨忽略（照常重算首轮 Hψ，见 docstring）；eigensolve 多传 residual_tolerance
-        result = self._open_context().eigensolve(ik, nband, energy_tolerance, max_iterations,
-            expansion_factor, max_subspace, float(residual_tolerance))
-        record_eigensolve_status(self, ik, result[0])
-        return result
+        return dispatch_threads_eigensolve(self, ik, nband, energy_tolerance, max_iterations,
+            expansion_factor, max_subspace, hpsi_ready=hpsi_ready,
+            residual_tolerance=float(residual_tolerance), strategy=strategy, kb_strategy=kb_strategy)
 
     def hpsi(
         self,
@@ -233,6 +237,9 @@ class ThreadsSession(
         psi: NDArray[np.complex128] | None = None,
         result: NDArray[np.complex128] | None = None,
         custom_contribution: Mapping[str, object] | None = None,
+        *,
+        strategy: str | None = None,
+        kb_strategy: str = "box_uniform",
     ) -> None:
         """result ← H·psi（两者 (nband, ng_w(ik)) complex128 C 连续，不得别名）。
 
@@ -242,16 +249,10 @@ class ThreadsSession(
         ``_expression_act`` 的 numpy 参考组合（host 侧，与 gpu/mpi 轨同一 free function）。
         ``custom_contribution`` 非 None ⇒ 进两轮协议第二段（wave-9/20c：表达式含
         ``kind="custom"`` 项时由 agent 客户端提交贡献，server 只做契约校验 + 按项序左结合）。
+        ``strategy="box"`` 走 C++ 盒 applier（Γ-only、``use_nlcc=False``，与自定义表达式二选一）；
+        ``strategy="canonical"`` 强制 canonical 快路径；``rayleigh_ritz`` 直接消费 ``hpsi_apply`` 免 strategy。
         """
-        context = self._open_context()
-        if custom_contribution is not None or not self._expression.is_default:
-            self._expression_act(ik, psi, result, custom_contribution)
-            return
-        context.hpsi(
-            ik,
-            self.wfc(ik) if psi is None else psi,
-            self._writeable("hpsi_apply", ik) if result is None else result,
-        )
+        dispatch_threads_hpsi(self, ik, psi, result, custom_contribution, strategy, kb_strategy)
 
     def _expression_store(self, ik: int, values: NDArray[np.complex128]) -> None:
         """act 结果写回驻留 ``hpsi_apply(ik)``（threads 轨 = 零拷贝视图写）。"""
@@ -302,10 +303,7 @@ class ThreadsSession(
         None 哨兵语义）。
         """
         context = self._open_context()
-        context.grid_to_g(
-            self.rho_complex() if field_grid is None else field_grid,
-            self._writeable("rho_g") if field_g is None else field_g,
-        )
+        context.grid_to_g(self.rho_complex() if field_grid is None else field_grid, self._writeable("rho_g") if field_g is None else field_g)
 
     def g_to_grid(
         self,
@@ -318,10 +316,7 @@ class ThreadsSession(
         同一默认口径）。
         """
         context = self._open_context()
-        context.g_to_grid(
-            self.rho_g() if field_g is None else field_g,
-            self._writeable("rho_complex") if field_grid is None else field_grid,
-        )
+        context.g_to_grid(self.rho_g() if field_g is None else field_g, self._writeable("rho_complex") if field_grid is None else field_grid)
 
     def forces(
         self,
@@ -338,9 +333,7 @@ class ThreadsSession(
         :func:`adm.session.init_pwproj_tables`）。
         """
         require_pwproj_a_route(self, "forces")
-        return self._open_context().forces(
-            species_index, angular_by_species, presence, occupations_by_k, kweights, alpha
-        )
+        return self._open_context().forces(species_index, angular_by_species, presence, occupations_by_k, kweights, alpha)
 
     # ---- 应力面前置守卫（七个分项原语见 ``ThreadsStressOps``，同一 mixin 包）-------------
     def _require_stress(self, name: str, *, needs_pwproj: bool = False) -> None:

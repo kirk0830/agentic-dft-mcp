@@ -9,6 +9,7 @@ add_executable(adm_compute_server
   dispatch_graph.cpp
   dispatch_hot.cpp
   box_kernels.cpp
+  box_hpsi_rpc.cpp
   field_io.cpp)
 target_link_libraries(adm_compute_server PRIVATE adm_kernel::adm_kernel)
 target_include_directories(adm_compute_server PRIVATE "${PROJECT_SOURCE_DIR}")

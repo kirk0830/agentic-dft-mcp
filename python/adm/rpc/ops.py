@@ -136,6 +136,10 @@ OP_BOX_KB_SPHERICAL = 0x0217
 #: wave-22/B6b-2 盒路径自行 iFFT；标签相同且就绪 ⇒ 零 iFFT、计数不变）。
 #: 守卫 = SETUP + PREPARE_EIGENSOLVE；wire 纯追加、不 bump VERSION。
 OP_PSINKR = 0x0218
+#: wave-39/W2-B（ADR-0085 D7）：盒 Hψ（写驻留 hpsi_apply，空回复）与盒 eigensolve。
+#: wire 纯追加、不 bump VERSION；码值 >0x0213 不进 EXEC_SEQUENCE 白名单。
+OP_BOX_HPSI = 0x0219
+OP_BOX_EIGENSOLVE = 0x021A
 #: wave-17：批量序列执行——N 个热点原语请求打包成 1 帧，server 侧循环分派后一次回全部子回复。
 #: 子 op 只允许已登记热点原语（``OP_EIGENSOLVE``..``OP_KB_FROM_PWPROJ``；禁嵌套序列/生命周期/
 #: 数据平面）；子调用遇服务端语义拒绝（status ≥ 0x0100）即停手（后续子调用不执行），失败子回复
@@ -357,6 +361,8 @@ REQUEST_SCHEMA: dict[int, tuple[str, ...]] = {
     # wave-37/DB-C1：尾部追加 residual_tolerance（F64；wire 纯追加、不 bump VERSION）。
     OP_EIGENSOLVE: (U32, U32, F64, U32, U32, U32, F64),
     OP_HPSI: (U32, OPTIONAL_ARRAY, OPTIONAL_ARRAY),
+    OP_BOX_HPSI: (U32, OPTIONAL_ARRAY, U32, ARRAY, ARRAY, ARRAY),
+    OP_BOX_EIGENSOLVE: (U32, U32, F64, U32, U32, U32, F64, U32, ARRAY, ARRAY, ARRAY),
     OP_RAYLEIGH_RITZ: (U32, U32),
     OP_ACCEPT_WFC: (U32,),
     OP_RHO_FROM_WFC: (U32, OPTIONAL_ARRAY, ARRAY),
@@ -419,7 +425,9 @@ REPLY_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_CLEAN: (),
     # wave-37/DB-C1：第三个字段 = 逐带真残差范数（float64 ARRAY）。
     OP_EIGENSOLVE: (ARRAY, U64, ARRAY),
+    OP_BOX_EIGENSOLVE: (ARRAY, U64, ARRAY),
     OP_HPSI: (),
+    OP_BOX_HPSI: (),
     OP_RAYLEIGH_RITZ: (ARRAY, ARRAY, ARRAY),
     OP_ACCEPT_WFC: (),
     OP_RHO_FROM_WFC: (),

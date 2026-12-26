@@ -164,6 +164,16 @@ inline constexpr std::uint32_t OP_BOX_KB_SPHERICAL = 0x0217u;
 //: 守卫 = SETUP + PREPARE_EIGENSOLVE；wire 纯追加、不 bump `RPC_VERSION`。字段 `FIELD_PSINKR`
 //: 0x0044 供 FETCH/PUSH 显式数据面读写（SLAB 归并）。
 inline constexpr std::uint32_t OP_PSINKR = 0x0218u;
+//: wave-39/W2-B（ADR-0085 D7）：盒 Hψ 与盒 Davidson 的 server 驻留执行体（与 threads 共用
+//: `make_box_hpsi_applier`）。请求：
+//:   BOX_HPSI       = `[ik u32, psi complex128 OPTIONAL_ARRAY, kb_spherical u32,
+//:                     flat_index i64 ARRAY, row_offsets i64 ARRAY, row_counts i64 ARRAY]` → 空回复
+//:                    （结果写 server 驻留 `hpsi_apply`；守卫 = eigensolve/kb/box_cache/vloc_lr 就绪）。
+//:   BOX_EIGENSOLVE = `[EIGENSOLVE 原 7 字段..., kb_spherical u32, flat_index, row_offsets, row_counts]`
+//:                    → 同 `EIGENSOLVE_REPLY`（`[converged bool ARRAY, niter u64, residual_norms f64 ARRAY]`）。
+//: wire 纯追加、不 bump `RPC_VERSION`；op 码 >0x0213 不进 `EXEC_SEQUENCE` 白名单。
+inline constexpr std::uint32_t OP_BOX_HPSI = 0x0219u;
+inline constexpr std::uint32_t OP_BOX_EIGENSOLVE = 0x021Au;
 //: wave-17：批量序列执行（N 个热点原语请求打包成 1 帧，server 侧循环分派后一次回全部子回复）。
 //: 子 op 只允许已登记热点原语（`OP_EIGENSOLVE`..`OP_KB_FROM_PWPROJ`；禁嵌套序列/生命周期/
 //: 数据平面）；子调用遇服务端语义拒绝（status >= 0x0100）即停手（后续子调用不执行），失败子

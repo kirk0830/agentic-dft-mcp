@@ -25,6 +25,7 @@
 #include "adm/scf/linear_algebra.h"
 #include "adm/scf/rayleigh_ritz.h"
 
+#include "server/box_hpsi_rpc.h"
 #include "server/box_kernels.h"
 #include "server/field_io.h"
 
@@ -1371,6 +1372,12 @@ void dispatch_primitive_request(CpuCalculationContext& context, std::uint32_t re
     case OP_BOX_KB_UNIFORM:
     case OP_BOX_KB_SPHERICAL:
         dispatch_box_request(context, request_op, fields, reply_op, reply_payload);
+        return;
+    case OP_BOX_HPSI:
+        dispatch_box_hpsi(context, fields, reply_op, reply_payload);
+        return;
+    case OP_BOX_EIGENSOLVE:
+        dispatch_box_eigensolve(context, fields, reply_op, reply_payload);
         return;
     default:
         reject("dispatch_primitive_request 未登记 op 0x" + std::to_string(request_op));

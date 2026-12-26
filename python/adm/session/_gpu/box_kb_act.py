@@ -182,6 +182,57 @@ def _kb_box_q_dagger_d_q(
     return c_kb * field_rows
 
 
+def _kb_box_device(
+    owner: object,
+    workspace: object,
+    ik: int,
+    psi_dev,
+    kb_spherical: bool,
+    descriptor: dict | None = None,
+    boxes: dict | None = None,
+):
+    """device ``ψ (nband, ng_w)`` → device ``H_kb_box ψ (nband, ng_w)``（盒 Hψ 内环复用 ``Q†DQ`` 尾链）。
+
+    与公开叶共享 ``_kb_box_q_dagger_d_q``（禁第二套 ``Q†DQ``），但直接对传入 ``psi_dev`` 走
+    ``_psi_field_device``：不读驻留 ``wfc``、不触发 psinkr 惰性块副作用，内环零 D2H。
+    """
+    from .._box_cache import require_box_cache  # noqa: PLC0415（避开导入环）
+    from .._boxes import require_boxes  # noqa: PLC0415
+
+    cupy = workspace.cupy  # type: ignore[attr-defined]
+    if descriptor is None:
+        descriptor = require_box_cache(owner)
+    if boxes is None:
+        boxes = require_boxes(owner)
+    batch_dev = cupy.asarray(psi_dev, dtype=cupy.complex128)
+    if batch_dev.ndim == 1:
+        batch_dev = batch_dev[None, :]
+    field = _psi_field_device(owner, workspace, int(ik), batch_dev, descriptor)
+    shape = tuple(int(axis) for axis in descriptor["stencil_grid_shape"])
+    if kb_spherical:
+        points = upload_points(workspace, field, shape)
+        f_blocks, weight_blocks = spherical_blocks(workspace, descriptor)
+        upload_tables = (
+            workspace.array("spherical_upload_weights"),
+            workspace.array("spherical_upload_offsets"),
+        )
+    else:
+        points = _psi_boxes_device(owner, workspace, field, descriptor, boxes)
+        counts = [int(entry) for entry in boxes["grid_npt"]]
+        f_blocks, weight_blocks = uniform_blocks(workspace, descriptor, counts)
+        upload_tables = _upload_stencil_tables(workspace)
+    return _kb_box_q_dagger_d_q(
+        owner,
+        workspace,
+        int(ik),
+        descriptor,
+        points,
+        f_blocks,
+        weight_blocks,
+        upload_tables,
+    )
+
+
 def _host_result(cupy, result, single: bool) -> NDArray:
     """叶子返 host（G6a compose 合同）：唯一一次 device→host。"""
     host = np.asarray(cupy.asnumpy(result), dtype=np.complex128)

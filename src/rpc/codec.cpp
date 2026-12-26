@@ -603,6 +603,12 @@ constexpr std::array<Kind, 7> EIGENSOLVE_REQUEST{Kind::U32, Kind::U32, Kind::F64
                                                  Kind::U32, Kind::U32, Kind::U32, Kind::F64};
 constexpr std::array<Kind, 3> EIGENSOLVE_REPLY{Kind::ARRAY, Kind::U64, Kind::ARRAY};
 constexpr std::array<Kind, 3> HPSI_REQUEST{Kind::U32, Kind::OPTIONAL_ARRAY, Kind::OPTIONAL_ARRAY};
+//: wave-39/W2-B：盒 Hψ 与盒 eigensolve（纯追加，wire 不 bump RPC_VERSION）。
+constexpr std::array<Kind, 6> BOX_HPSI_REQUEST{Kind::U32, Kind::OPTIONAL_ARRAY, Kind::U32,
+                                               Kind::ARRAY, Kind::ARRAY, Kind::ARRAY};
+constexpr std::array<Kind, 11> BOX_EIGENSOLVE_REQUEST{Kind::U32, Kind::U32, Kind::F64, Kind::U32,
+                                                      Kind::U32, Kind::U32, Kind::F64, Kind::U32,
+                                                      Kind::ARRAY, Kind::ARRAY, Kind::ARRAY};
 constexpr std::array<Kind, 2> RAYLEIGH_RITZ_REQUEST{Kind::U32, Kind::U32};
 constexpr std::array<Kind, 3> RAYLEIGH_RITZ_REPLY{Kind::ARRAY, Kind::ARRAY, Kind::ARRAY};
 constexpr std::array<Kind, 1> ACCEPT_WFC_REQUEST{Kind::U32};
@@ -728,6 +734,8 @@ constexpr Schema SCHEMAS[] = {
     {OP_CLEAN, NO_FIELDS, NO_FIELDS},
     {OP_EIGENSOLVE, EIGENSOLVE_REQUEST, EIGENSOLVE_REPLY},
     {OP_HPSI, HPSI_REQUEST, NO_FIELDS},
+    {OP_BOX_HPSI, BOX_HPSI_REQUEST, NO_FIELDS},
+    {OP_BOX_EIGENSOLVE, BOX_EIGENSOLVE_REQUEST, EIGENSOLVE_REPLY},
     {OP_RAYLEIGH_RITZ, RAYLEIGH_RITZ_REQUEST, RAYLEIGH_RITZ_REPLY},
     {OP_ACCEPT_WFC, ACCEPT_WFC_REQUEST, NO_FIELDS},
     {OP_RHO_FROM_WFC, RHO_FROM_WFC_REQUEST, NO_FIELDS},

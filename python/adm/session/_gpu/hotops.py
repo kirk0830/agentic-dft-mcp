@@ -32,8 +32,10 @@ from adm.scf.hamiltonian_gpu import hpsi as hpsi_gpu
 from adm.scf.planewave_gpu import fft_g_to_grid, fft_grid_to_g
 from adm.scf.rayleigh_ritz_gpu import rayleigh_ritz as rayleigh_ritz_gpu
 
+from .._box_hpsi import validate_strategy
 from .._guard import require_pwproj_a_route, require_pwproj_ready
 from .._pwproj import session_mapping
+from .box_hpsi import gpu_box_hpsi, make_box_hpsi_device
 from .pwproj import species_channel_layout
 
 if TYPE_CHECKING:
@@ -82,6 +84,8 @@ class HotOps:
         *,
         hpsi_ready: bool = False,
         residual_tolerance: float = DEFAULT_RESIDUAL_TOLERANCE,
+        strategy: str = "canonical",
+        kb_strategy: str = "box_uniform",
     ) -> tuple[object, NDArray[np.bool_], int, NDArray[np.float64]]:
         """一次 block Davidson；返回 (status, converged[nband], niter, residual_norms[nband])。
 
@@ -97,9 +101,15 @@ class HotOps:
         ``hpsi_apply(ik)`` 已是当前 ``wfc(ik)`` front 的 ``Hψ``（同一次默认算符作用的结果）⇒
         首轮直接消费它、省一次重复 ``Hψ``（值逐位同）。算符表达式**非默认**时不复用（表达式参考
         路的 ``hpsi`` 与这里的默认 ``_operator`` 不同值 ⇒ 诚实地重算，不混用）。
+
+        ``strategy="box"`` 用与 ``hpsi(strategy="box")`` 同一 ``make_box_hpsi_device`` 闭包跑
+        ``davidson_gpu``（Γ-only、``use_nlcc=False``）；box 下忽略 ``hpsi_ready``（保守重算首轮
+        ``Hψ``，不与 canonical 驻留 ``hpsi_apply`` 混用），其余 Davidson 参数与状态映射不变。
         """
         workspace = self._open_workspace()
         cupy = workspace.cupy
+        resolved = validate_strategy(strategy, kb_strategy, default_strategy="canonical")
+        box_apply = make_box_hpsi_device(self, int(ik), kb_strategy) if resolved == "box" else None
         key = self._check_ik(ik, "eigensolve")
         band = int(nband)
         if band != workspace.nband:
@@ -121,12 +131,16 @@ class HotOps:
                 f"nbase_x {guard} >= max_subspace {int(max_subspace)}: "
                 "the Davidson subspace would exceed the full plane-wave space"
             )
-        if hpsi_ready and not self._expression.is_default:
-            hpsi_ready = False  # 表达式非默认 ⇒ 不复用（表达式路的 hpsi ≠ 默认 _operator）
-        options = (
-            {"hpsi_init": workspace.array("hpsi_apply", key)} if hpsi_ready else {}
-        )  # 只在复用命中时传（缺省不传 ⇒ 其它调用方/展示驱动逐字不变）
-        apply_h = self._operator(key)
+        if resolved == "box":
+            options = {}
+            apply_h = box_apply
+        else:
+            if hpsi_ready and not self._expression.is_default:
+                hpsi_ready = False  # 表达式非默认 ⇒ 不复用（表达式路的 hpsi ≠ 默认 _operator）
+            options = (
+                {"hpsi_init": workspace.array("hpsi_apply", key)} if hpsi_ready else {}
+            )  # 只在复用命中时传（缺省不传 ⇒ 其它调用方/展示驱动逐字不变）
+            apply_h = self._operator(key)
         try:
             evals, psi_ritz, hpsi_ritz, niter, converged, residual_norms = davidson_gpu(
                 apply_h,
@@ -175,6 +189,9 @@ class HotOps:
         psi: NDArray[np.complex128] | None = None,
         result: NDArray[np.complex128] | None = None,
         custom_contribution: Mapping[str, object] | None = None,
+        *,
+        strategy: str | None = None,
+        kb_strategy: str = "box_uniform",
     ) -> None:
         """result ← H·psi（两者 (nband, ng_w(ik)) complex128 C 连续，不得别名）。
 
@@ -187,8 +204,16 @@ class HotOps:
         """
         workspace = self._open_workspace()
         cupy = workspace.cupy
+        resolved = validate_strategy(strategy, kb_strategy, default_strategy="canonical")
+        if resolved == "box":
+            if custom_contribution is not None or not self._expression.is_default:
+                raise ValueError("strategy='box' 与自定义表达式 / custom_contribution 二选一")
+            gpu_box_hpsi(self, int(ik), psi, result, kb_strategy)
+            return
+        if strategy == "canonical" and custom_contribution is not None:
+            raise ValueError("strategy='canonical' 与 custom_contribution 二选一")
         key = self._check_ik(ik, "hpsi")
-        if custom_contribution is not None or not self._expression.is_default:
+        if strategy is None and (custom_contribution is not None or not self._expression.is_default):
             self._expression_act(key, psi, result, custom_contribution)
             return
         coefficients = (

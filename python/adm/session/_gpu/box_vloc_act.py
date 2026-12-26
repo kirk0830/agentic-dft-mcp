@@ -263,6 +263,31 @@ def _w_adjoint_to_rows_device(
     return field_g[:, cupy.asarray(rows)]
 
 
+def _vloc_sr_box_device(owner: object, workspace, ik: int, psi_dev, descriptor: dict, boxes: dict):
+    """device ``ψ (nband, ng_w)`` → device ``H_sr_box ψ (nband, ng_w)``（盒 Hψ 内环同源复用，零 D2H）。"""
+    cupy = workspace.cupy
+    batch_dev = cupy.asarray(psi_dev, dtype=cupy.complex128)
+    if batch_dev.ndim == 1:
+        batch_dev = batch_dev[None, :]
+    field = _psi_field_device(owner, workspace, int(ik), batch_dev, descriptor)
+    psi_boxes = _psi_boxes_device(owner, workspace, field, descriptor, boxes)
+    short = workspace.array("box_short_values")
+    if int(short.size) != int(psi_boxes.shape[1]):
+        raise ValueError(f"v_sr 盒表长 {int(short.size)} != 盒点数 {int(psi_boxes.shape[1])}")
+    shape = tuple(int(axis) for axis in descriptor["stencil_grid_shape"])
+    weights, offsets = _upload_stencil_tables(workspace)
+    return _w_adjoint_to_rows_device(
+        cupy,
+        owner,
+        psi_boxes * short[None, :],
+        shape,
+        descriptor["stencil_grid_refine"],
+        int(ik),
+        weights,
+        offsets,
+    )
+
+
 def vloc_sr_box(session: object, ik: int, batch, sphere_index) -> np.ndarray:
     """GPU 轨 ``vloc_sr`` 的 ``box_uniform`` act（device 计算、叶子返 host）。
 
@@ -288,23 +313,7 @@ def vloc_sr_box(session: object, ik: int, batch, sphere_index) -> np.ndarray:
         batch_dev = workspace.array("wfc", int(ik))[offset : offset + bands]
     else:
         batch_dev = cupy.asarray(np.ascontiguousarray(values, dtype=np.complex128))
-    field = _psi_field_device(owner, workspace, int(ik), batch_dev, descriptor)
-    psi_boxes = _psi_boxes_device(owner, workspace, field, descriptor, boxes)
-    short = workspace.array("box_short_values")
-    if int(short.size) != int(psi_boxes.shape[1]):
-        raise ValueError(f"v_sr 盒表长 {int(short.size)} != 盒点数 {int(psi_boxes.shape[1])}")
-    shape = tuple(int(axis) for axis in descriptor["stencil_grid_shape"])
-    weights, offsets = _upload_stencil_tables(workspace)
-    field_rows = _w_adjoint_to_rows_device(
-        cupy,
-        owner,
-        psi_boxes * short[None, :],
-        shape,
-        descriptor["stencil_grid_refine"],
-        int(ik),
-        weights,
-        offsets,
-    )
+    field_rows = _vloc_sr_box_device(owner, workspace, int(ik), batch_dev, descriptor, boxes)
     result = np.asarray(cupy.asnumpy(field_rows), dtype=np.complex128)
     return result[0] if single else result
 

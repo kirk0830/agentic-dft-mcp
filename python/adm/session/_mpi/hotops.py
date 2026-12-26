@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 #: 热点原语的 wire 状态整型 → serial ``_core`` 枚举类型名（M3b 卡「status 经 serial _core 枚举映射」）。
 _STATUS_ENUM_BY_OP = {
     ops.OP_EIGENSOLVE: "DavidsonStatus",
+    ops.OP_BOX_EIGENSOLVE: "DavidsonStatus",
     ops.OP_RAYLEIGH_RITZ: "RayleighRitzStatus",
     ops.OP_FORCES: "ForcesStatus",
     # 应力七分项共用 `StressStatus`（`include/adm/scf/stress.h` 的返回码；值域 0..2）。
@@ -89,6 +90,8 @@ class HotOps:
         *,
         hpsi_ready: bool = False,
         residual_tolerance: float = DEFAULT_RESIDUAL_TOLERANCE,
+        strategy: str = "canonical",
+        kb_strategy: str = "box_uniform",
     ) -> tuple[object, NDArray[np.bool_], int, NDArray[np.float64]]:
         """一次 block Davidson；返回 (status, converged[nband], niter, residual_norms[nband])。
 
@@ -100,16 +103,31 @@ class HotOps:
         ``hpsi_ready``（可选提示，语义见 :meth:`adm.session.Session.eigensolve`）：**本轨忽略它、
         照常重算首轮 ``Hψ``（＝既有行为）**——server 驻留侧的 C++ 本征核自己算 ``Hψ``，wire 上
         没有「hpsi_apply 已就绪」的复用缝（诚实回退，不是静默零桩；不进 RPC 帧）。
+
+        ``strategy="box"`` 走 server 端与 threads 同源的盒 Hψ applier（``kb_strategy`` 选
+        ``box_uniform``/``box_spherical``；W2 用全量盒归约，D6 空间分治归 W3）。缺省
+        ``"canonical"`` 走原 ``OP_EIGENSOLVE`` 路径不变。
         """
         del hpsi_ready  # MPI 轨照常重算（见 docstring；不进 RPC 帧）
-        status, reply = self._open(
-            ops.OP_EIGENSOLVE,
-            [int(ik), int(nband), float(energy_tolerance), int(max_iterations),
-             int(expansion_factor), int(max_subspace), float(residual_tolerance)],
-        )
+        from .._box_hpsi import prepare_box_operator, validate_strategy  # noqa: PLC0415
+
+        resolved = validate_strategy(strategy, kb_strategy, default_strategy="canonical")
+        op = ops.OP_EIGENSOLVE
+        payload: list[object] = [
+            int(ik), int(nband), float(energy_tolerance), int(max_iterations),
+            int(expansion_factor), int(max_subspace), float(residual_tolerance),
+        ]
+        if resolved == "box":
+            kb_spherical, box_layout = prepare_box_operator(self, int(ik), kb_strategy)
+            payload.extend([
+                int(kb_spherical), box_layout["flat_index"],
+                box_layout["row_offsets"], box_layout["row_counts"],
+            ])
+            op = ops.OP_BOX_EIGENSOLVE
+        status, reply = self._open(op, payload)
         band = int(nband)
         code = int(status)
-        mapped = _kernel_status(ops.OP_EIGENSOLVE, code)
+        mapped = _kernel_status(op, code)
         result_status = str(getattr(mapped, "name", "")) in ("OK", "NOT_CONVERGED")
         if result_status and len(reply) == 3:
             converged = np.asarray(reply[0], dtype=bool).reshape(band)
@@ -134,6 +152,9 @@ class HotOps:
         psi: NDArray[np.complex128] | None = None,
         result: NDArray[np.complex128] | None = None,
         custom_contribution: Mapping[str, object] | None = None,
+        *,
+        strategy: str | None = None,
+        kb_strategy: str = "box_uniform",
     ) -> None:
         """result ← H·psi（两者 (nband, ng_w(ik)) complex128，不得别名）。
 
@@ -144,12 +165,30 @@ class HotOps:
         ``FETCH_FIELD`` 归并取，结果经 ``PUSH_FIELD`` 写回——**零新 wire op**）。
         ``custom_contribution`` 非 None ⇒ 进两轮协议第二段（wave-9/20c：表达式含
         ``kind="custom"`` 项时 agent 客户端提交贡献，server 只做契约校验 + 按项序左结合）。
+        ``strategy="box"`` 在客户端完成盒 setup/指纹守卫后调 ``OP_BOX_HPSI``（结果写 server
+        驻留 ``hpsi_apply`` 后按原口径回读；W2 全量盒归约，D6 空间分治归 W3）。
+        ``strategy="canonical"`` 强制原 ``OP_HPSI``；``None``（缺省）保持原表达式分派不变。
         """
-        if custom_contribution is not None or not self._expression.is_default:
-            self._expression_act(ik, psi, result, custom_contribution)
-            return
-        operand = None if psi is None else self._wave_operand(ik, psi)
-        self._open(ops.OP_HPSI, [int(ik), operand, None])
+        from .._box_hpsi import prepare_box_operator, validate_strategy  # noqa: PLC0415
+
+        resolved = validate_strategy(strategy, kb_strategy, default_strategy="canonical")
+        if resolved == "box":
+            if custom_contribution is not None or not self._expression.is_default:
+                raise ValueError("strategy='box' 与自定义表达式 / custom_contribution 二选一")
+            kb_spherical, box_layout = prepare_box_operator(self, int(ik), kb_strategy)
+            operand = None if psi is None else self._wave_operand(ik, psi)
+            self._open(ops.OP_BOX_HPSI, [
+                int(ik), operand, int(kb_spherical),
+                box_layout["flat_index"], box_layout["row_offsets"], box_layout["row_counts"],
+            ])
+        else:
+            if strategy == "canonical" and custom_contribution is not None:
+                raise ValueError("strategy='canonical' 与 custom_contribution 二选一")
+            if strategy is None and (custom_contribution is not None or not self._expression.is_default):
+                self._expression_act(ik, psi, result, custom_contribution)
+                return
+            operand = None if psi is None else self._wave_operand(ik, psi)
+            self._open(ops.OP_HPSI, [int(ik), operand, None])
         self._refresh("hpsi_apply", ik)
         if result is not None:
             np.copyto(np.asarray(result), self.hpsi_apply(ik))

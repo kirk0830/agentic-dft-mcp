@@ -135,10 +135,7 @@ class Session(
             try:
                 from ._mpi.session import MpiSession
             except ImportError as error:
-                raise ImportError(
-                    "backend='mpi' 需要 adm.session._mpi.session.MpiSession（RPC 计算服务器客户端，"
-                    f"Stage M M3b）加载失败：{error}"
-                ) from error
+                raise ImportError(f"backend='mpi' 需要 adm.session._mpi.session.MpiSession（RPC 计算服务器客户端，Stage M M3b）加载失败：{error}") from error
             self._impl = MpiSession(
                 n_ranks=n_ranks,
                 rpc_timeout=rpc_timeout,
@@ -152,16 +149,10 @@ class Session(
             try:
                 from ._gpu.session import GpuSession
             except ImportError as error:
-                raise ImportError(
-                    "backend='gpu' 需要 adm.session._gpu.session.GpuSession（cupy 驻留轨，"
-                    f"ADR-0030 增补 A1）加载失败：{error}"
-                ) from error
+                raise ImportError(f"backend='gpu' 需要 adm.session._gpu.session.GpuSession（cupy 驻留轨，ADR-0030 增补 A1）加载失败：{error}") from error
             self._impl = GpuSession(backend=backend, n_threads=n_threads)
             return
-        raise NotImplementedError(
-            f"backend={backend!r} 尚未实现：只有 'threads'（in-process）、'mpi'（Stage M M3b）"
-            "与 'gpu'（cupy 驻留轨）"
-        )
+        raise NotImplementedError(f"backend={backend!r} 尚未实现：只有 'threads'（in-process）、'mpi'（Stage M M3b）与 'gpu'（cupy 驻留轨）")
 
     # ---- 生命周期 -----------------------------------------------------------------
     def setup(
@@ -336,6 +327,8 @@ class Session(
         *,
         hpsi_ready: bool = False,
         residual_tolerance: float = DEFAULT_RESIDUAL_TOLERANCE,
+        strategy: str = "canonical",
+        kb_strategy: str = "box_uniform",
     ) -> tuple[object, NDArray[np.bool_], int, NDArray[np.float64]]:
         """一次 block Davidson 本征求解（``ψ_init = wfc(ik)`` front，Ritz 矢量写 ``wfc_back(ik)``）。
 
@@ -369,10 +362,12 @@ class Session(
         前置：``allocate_eigensolve``（wfc/evals）+ ``allocate_kb``（动能/KB）已就绪，``wfc(ik)`` 已播种
         （首代 :func:`adm.session.init_wfc`，之后用上一代 front）；哈密顿量所需的 ``rho_g``/三势/
         ``potential_grid_field`` 已由上一轮原语写好（本原语不读外部 push 数组）。
+        ``strategy="box"`` 走与 ``hpsi(strategy="box")`` 同一盒 Hψ 执行体（Γ-only、
+        ``use_nlcc=False``）；``kb_strategy`` 选均匀/球格点；``rayleigh_ritz`` 免 strategy。
         """
-        return self._impl.eigensolve(
-            ik, nband, energy_tolerance, max_iterations, expansion_factor, max_subspace,
-            hpsi_ready=hpsi_ready, residual_tolerance=float(residual_tolerance))
+        if strategy == "canonical" and kb_strategy == "box_uniform":
+            return self._impl.eigensolve(ik, nband, energy_tolerance, max_iterations, expansion_factor, max_subspace, hpsi_ready=hpsi_ready, residual_tolerance=float(residual_tolerance))
+        return self._impl.eigensolve(ik, nband, energy_tolerance, max_iterations, expansion_factor, max_subspace, hpsi_ready=hpsi_ready, residual_tolerance=float(residual_tolerance), strategy=strategy, kb_strategy=kb_strategy)
 
     def hpsi(
         self,
@@ -380,6 +375,9 @@ class Session(
         psi: NDArray[np.complex128] | None = None,
         result: NDArray[np.complex128] | None = None,
         custom_contribution: Mapping[str, object] | None = None,
+        *,
+        strategy: str | None = None,
+        kb_strategy: str = "box_uniform",
     ) -> None:
         """矩阵自由 ``H·ψ`` 作用（不物化 ng×ng 稠密 H），结果覆盖写 ``result``，**无返回**。
 
@@ -403,8 +401,15 @@ class Session(
         项贡献，会话留下 pending 态（同 ik 至多一个，重复第一段走「替换 + 元数据注明」）；② 第二段
         （``custom_contribution={项名: 数组}``）⇒ 按声明契约校验（shape / dtype / layout / units）后
         按表达式项序**左结合**累加到内置参考结果上。代码永不进 server：agent 自己跑代码算贡献。
+
+        ``strategy`` ∈ ``{None, 'canonical', 'box'}``（缺省 None 维持既有表达式语义；
+        ``'box'`` 走自洽盒 Hψ 执行体，Γ-only、``use_nlcc=False`` 且与自定义表达式二选一）；
+        ``kb_strategy`` ∈ ``{box_uniform, box_spherical}``；``rayleigh_ritz`` 免 strategy。
         """
-        self._impl.hpsi(ik, psi, result, custom_contribution)
+        if strategy is None and kb_strategy == "box_uniform":
+            self._impl.hpsi(ik, psi, result, custom_contribution)
+        else:
+            self._impl.hpsi(ik, psi, result, custom_contribution, strategy=strategy, kb_strategy=kb_strategy)
 
     # ---- 算符表达式（会话状态数据；ADR-0046 D2，type-register T018） -----------------
     def expression_view(self) -> dict[str, object]:
@@ -464,9 +469,7 @@ class Session(
         自定义项要其 ``inputs`` 声明的操作数所属组（结构项要 ``eigensolve`` 组的 ψ）。重名 / 未知项名 /
         删到空 / 契约残缺 / 非法 strategy 一律显式报错；编辑会使已有 pending 态失效（元数据注明）。
         """
-        return self._impl.edit_operator_expression(
-            op, name=name, kind=kind, contract=contract, table=table, strategy=strategy
-        )
+        return self._impl.edit_operator_expression(op, name=name, kind=kind, contract=contract, table=table, strategy=strategy)
 
     def rayleigh_ritz(
         self, ik: int, nband: int
