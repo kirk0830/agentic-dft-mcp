@@ -296,6 +296,8 @@ def calc_energy(
     vxc_grid: NDArray[np.float64] | None = None,
     evals_by_channel: Sequence[Sequence[NDArray[np.float64]]] | None = None,
     wfc_by_channel: Sequence[Sequence[NDArray[np.complex128]]] | None = None,
+    strategy: str = "canonical",
+    kb_strategy: str = "box_uniform",
 ) -> dict[str, float]:
     """能量装配：驻留势与密度零拷取出，调 ``driver._energy._calc_energy_terms``。
 
@@ -323,7 +325,34 @@ def calc_energy(
 
     ``evals_by_channel`` 在 ``nspin=1`` 下也可给（单通道嵌套 ``[evals_all]``，值与驻留 ``evals``
     逐位同）⇒ 带能直接消费调用方手上的谱副本、免逐 k 再取驻留 ``evals``；缺省 ``None`` ⇒ 现行为。
+
+    ``strategy="box"``（ADR-0085 D3，当前限 ``nspin=1``、Γ-only、``use_nlcc=False``）：委托
+    :func:`adm.session._box_energy.calc_energy_box`，键集合与 canonical 完全一致，其中
+    ``vloc`` = ``E_sr_box + E_lr``（短程盒投影 + 长程局域倒空间），``nonlocal`` = ``E_kb_box``
+    （盒 KB ``Q†DQ`` Rayleigh 能量），``energy`` 加和顺序不变。``kb_strategy`` 选
+    ``"box_uniform"`` 或 ``"box_spherical"``；``strategy="canonical"``/``None`` 逐字走原路径。
     """
+    from ._box_hpsi import validate_strategy  # noqa: PLC0415
+
+    resolved_strategy = validate_strategy(strategy, kb_strategy, default_strategy="canonical")
+    if resolved_strategy == "box":
+        from ._box_energy import calc_energy_box  # noqa: PLC0415
+
+        return calc_energy_box(
+            session,
+            occupations_by_k,
+            kweights,
+            ewald_energy,
+            entropy=entropy,
+            smearing_sigma=smearing_sigma,
+            rho_val_grid=rho_val_grid,
+            rho_total_grid=rho_total_grid,
+            exc_grid=exc_grid,
+            number_of_bands=number_of_bands,
+            nspin=int(nspin),
+            vxc_grid=vxc_grid,
+            kb_strategy=kb_strategy,
+        )
     _note_spin(session, int(nspin))
     npt = mesh_point_count(session)
     real_rows = density_rows(session)
