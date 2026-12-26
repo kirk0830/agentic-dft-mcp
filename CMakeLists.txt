@@ -133,6 +133,7 @@ add_library(adm_kernel
   src/scf/matrixfree.cpp
   src/scf/box_hamiltonian.cpp
   src/scf/box_force.cpp
+  src/scf/quadratic_contract.cpp
   src/scf/stress.cpp
   src/scf/stress_gga.cpp
   src/scf/stress_gga_spin.cpp

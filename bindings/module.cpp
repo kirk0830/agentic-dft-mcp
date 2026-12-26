@@ -34,4 +34,5 @@ PYBIND11_MODULE(_core, scope) {
     adm::binding::expose_pw(pw);
     adm::binding::expose_binding(binding);
     adm::binding::expose_math(spline);
+    adm::binding::expose_generic(binding);
 }

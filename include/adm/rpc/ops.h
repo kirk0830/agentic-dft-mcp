@@ -200,6 +200,14 @@ inline constexpr std::uint32_t OP_BOX_FORCES = 0x021Du;
 //: Hartree/Bohr³、拉伸正）。wire 纯追加、不 bump `RPC_VERSION`；码值 >0x0213 不进
 //: `EXEC_SEQUENCE` 白名单。
 inline constexpr std::uint32_t OP_BOX_STRESS = 0x021Eu;
+//: wave-39/W6-3a（ADR-0085 A3.3 G-C）：通用二次型能量/导数收缩（请求内 projection /
+//: projection_gradient / blocks 为 replicated 全量显式输入，server 各 rank 本地结果相同、
+//: 不额外 allreduce）；回复 = `(natom*ncomp,)` float64（ncomp>0）或 1 元素能量 float64（ncomp=0）。
+inline constexpr std::uint32_t OP_QUADRATIC_CONTRACT = 0x021Fu;
+//: wave-39/W6-3a（ADR-0085 A3.3 G-D）：通用 G 空间形式因子力与能量（field_g / form_factor
+//: 经 explicit_input_operand 按 rank 本地 G 块拼接输入，g_cart 由 server 驻留 map_density_ 生成）；
+//: 回复 = `[force(3*natom), energy]` float64。
+inline constexpr std::uint32_t OP_FIELD_FORM_FACTOR = 0x0221u;
 //: wave-17：批量序列执行（N 个热点原语请求打包成 1 帧，server 侧循环分派后一次回全部子回复）。
 //: 子 op 只允许已登记热点原语（`OP_EIGENSOLVE`..`OP_KB_FROM_PWPROJ`；禁嵌套序列/生命周期/
 //: 数据平面）；子调用遇服务端语义拒绝（status >= 0x0100）即停手（后续子调用不执行），失败子

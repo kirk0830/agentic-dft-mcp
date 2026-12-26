@@ -627,6 +627,15 @@ constexpr std::array<Kind, 8> BOX_STRESS_REQUEST{
     Kind::U32, Kind::U32, Kind::ARRAY, Kind::ARRAY, Kind::ARRAY, Kind::ARRAY, Kind::U32,
     Kind::OPTIONAL_ARRAY};
 constexpr std::array<Kind, 1> BOX_STRESS_REPLY{Kind::ARRAY};
+//: wave-39/W6-3a：G-C 通用二次型收缩（replicated 全量输入）与 G-D 通用形式因子力/能。
+constexpr std::array<Kind, 10> QUADRATIC_CONTRACT_REQUEST{
+    Kind::U32, Kind::U32, Kind::U32, Kind::F64, Kind::ARRAY,
+    Kind::ARRAY, Kind::ARRAY, Kind::ARRAY, Kind::ARRAY, Kind::ARRAY};
+constexpr std::array<Kind, 1> QUADRATIC_CONTRACT_REPLY{Kind::ARRAY};
+constexpr std::array<Kind, 7> FIELD_FORM_FACTOR_REQUEST{
+    Kind::U32, Kind::F64, Kind::F64, Kind::ARRAY,
+    Kind::ARRAY, Kind::ARRAY, Kind::OPTIONAL_ARRAY};
+constexpr std::array<Kind, 1> FIELD_FORM_FACTOR_REPLY{Kind::ARRAY};
 constexpr std::array<Kind, 2> RAYLEIGH_RITZ_REQUEST{Kind::U32, Kind::U32};
 constexpr std::array<Kind, 3> RAYLEIGH_RITZ_REPLY{Kind::ARRAY, Kind::ARRAY, Kind::ARRAY};
 constexpr std::array<Kind, 1> ACCEPT_WFC_REQUEST{Kind::U32};
@@ -758,6 +767,8 @@ constexpr Schema SCHEMAS[] = {
     {OP_BOX_ENERGY, BOX_ENERGY_REQUEST, BOX_ENERGY_REPLY},
     {OP_BOX_FORCES, BOX_FORCES_REQUEST, BOX_FORCES_REPLY},
     {OP_BOX_STRESS, BOX_STRESS_REQUEST, BOX_STRESS_REPLY},
+    {OP_QUADRATIC_CONTRACT, QUADRATIC_CONTRACT_REQUEST, QUADRATIC_CONTRACT_REPLY},
+    {OP_FIELD_FORM_FACTOR, FIELD_FORM_FACTOR_REQUEST, FIELD_FORM_FACTOR_REPLY},
     {OP_RAYLEIGH_RITZ, RAYLEIGH_RITZ_REQUEST, RAYLEIGH_RITZ_REPLY},
     {OP_ACCEPT_WFC, ACCEPT_WFC_REQUEST, NO_FIELDS},
     {OP_RHO_FROM_WFC, RHO_FROM_WFC_REQUEST, NO_FIELDS},

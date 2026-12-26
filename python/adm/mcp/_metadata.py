@@ -122,6 +122,15 @@ AFFORDANCES: dict[str, str] = {
         "setup 链一次构建并驻留长程局域势 G 表 V_lr(G)（S1 v_sr 样条求积 + 结构因子；"
         "positions/s1_key/vloc_g 指纹失效、同值不重算）"
     ),
+    "quadratic_form_contract": (
+        "通用可分离算子 Q†DQ 二次型导数收缩（去算符语义；ncomp 支持 1/3/6，normalization 显式透传）"
+    ),
+    "quadratic_form_value": (
+        "通用可分离算子 Q†DQ 二次型能量（与导数收缩共享块/权重/normalization 契约）"
+    ),
+    "field_form_factor_force": (
+        "通用 G 空间形式因子力与能量（多子集 atom_indices 回写；normalization 显式透传）"
+    ),
     "ensure_psinkr": (
         "惰性触发当前 (ik, iband) 的实空间 ψ iFFT（同标签零 iFFT；wfc 变/换带/换 k 才重算）"
     ),

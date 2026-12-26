@@ -93,7 +93,7 @@ from . import (
     _resources,
     _tools_box, _tools_box_setup, _tools_data,
     _tools_expression,
-    _tools_feedback, _tools_grid,
+    _tools_feedback, _tools_generic_ops, _tools_grid,
     _tools_kernel,
     _tools_mod,
     _tools_navigation,
@@ -517,12 +517,12 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
 }
 
 #: 通用网格/盒原语、性能时间维观测与对称性备料的登记行由工具模块自持（server.py 代码行数硬门）。
-_SPEC.update({**_tools_session.SPEC, **_tools_grid.SPEC, **_tools_box.SPEC, **_tools_profiling.SPEC, **_tools_symmetry.SPEC, **_tools_schedule.SPEC, **_tools_box_setup.SPEC})
+_SPEC.update({**_tools_session.SPEC, **_tools_grid.SPEC, **_tools_box.SPEC, **_tools_profiling.SPEC, **_tools_symmetry.SPEC, **_tools_schedule.SPEC, **_tools_box_setup.SPEC, **_tools_generic_ops.SPEC})
 
 #: tool 面清单（顺序即注册顺序；测试与文档都用它当"清单一致"的判据）。
 TOOL_NAMES: tuple[str, ...] = tuple(_SPEC)
 
-#: tool 数（77 = 74 个分 8 组的原语 tool + submit_feedback + select_stage + list_tools_paged，
+#: tool 数（80 = 77 个分 8 组的原语 tool + submit_feedback + select_stage + list_tools_paged，
 #: 后三枚无组、始终可见）。导航 tool ``select_tool_group`` 不在 _SPEC。
 TOOL_COUNT = len(TOOL_NAMES)
 

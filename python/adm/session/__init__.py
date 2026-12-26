@@ -33,6 +33,11 @@ from ._box_coupling import accumulate_boxes_to_grid, upload_wave_to_boxes
 from ._box_fft import box_fft_descriptor, init_box_fft
 from ._box_spectral import box_spectral_descriptor, init_box_spectral
 from ._facade import Session
+from ._generic_contraction import (
+    field_form_factor_force,
+    quadratic_form_contract,
+    quadratic_form_value,
+)
 from ._layout import density_g_rows, density_rows, gather_rows, scatter_rows, wave_rows
 from ._potential_group import potential_group_descriptor
 from ._psinkr import ensure_psinkr, invalidate_psinkr, psinkr_descriptor
@@ -101,6 +106,7 @@ __all__ = [
     "density_g_triples",
     "density_rows",
     "ensure_psinkr",
+    "field_form_factor_force",
     "estimate_nbands",
     "fill_forces_staging",
     "gather_rows",
@@ -120,6 +126,8 @@ __all__ = [
     "mix_rho",
     "potential_group_descriptor",
     "psinkr_descriptor",
+    "quadratic_form_contract",
+    "quadratic_form_value",
     "read_upf",
     "reference_scf",
     "scatter_rows",

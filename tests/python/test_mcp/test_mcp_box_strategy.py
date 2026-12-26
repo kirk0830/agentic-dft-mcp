@@ -40,8 +40,8 @@ def _run_client_scenario(scenario: Callable[[object], Awaitable[dict]]) -> dict:
 
 
 def test_box_setup_tools_registered(enable_all_groups: None) -> None:
-    """两新工具在 tool 面、SPEC 组/可供性与 docstring 来源一致，TOOL_COUNT=77。"""
-    assert TOOL_COUNT == 77 == len(TOOL_NAMES)
+    """两新工具在 tool 面、SPEC 组/可供性与 docstring 来源一致，TOOL_COUNT=80。"""
+    assert TOOL_COUNT == 80 == len(TOOL_NAMES)
     for name, actions in (
         ("init_box_cache", ("calc_vh_vloc_vxc", "hpsi", "calc_energy")),
         ("init_vloc_lr_g", ("hpsi", "calc_energy", "forces", "calc_stress")),

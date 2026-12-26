@@ -26,6 +26,7 @@
 #include "adm/scf/rayleigh_ritz.h"
 
 #include "server/box_hpsi_rpc.h"
+#include "server/generic_ops_rpc.h"
 #include "server/box_kernels.h"
 #include "server/field_io.h"
 
@@ -1390,6 +1391,12 @@ void dispatch_primitive_request(CpuCalculationContext& context, std::uint32_t re
         return;
     case OP_BOX_STRESS:
         dispatch_box_stress(context, fields, reply_op, reply_payload);
+        return;
+    case OP_QUADRATIC_CONTRACT:
+        dispatch_quadratic_contract(context, fields, reply_op, reply_payload);
+        return;
+    case OP_FIELD_FORM_FACTOR:
+        dispatch_field_form_factor(context, fields, reply_op, reply_payload);
         return;
     default:
         reject("dispatch_primitive_request 未登记 op 0x" + std::to_string(request_op));

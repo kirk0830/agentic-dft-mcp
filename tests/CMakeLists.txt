@@ -934,6 +934,8 @@ adm_add_unit_test(box_coupling_test)
 adm_add_unit_test(box_force_test)
 # wave-38/RS-C1：Wang 带限投影子构造（w_m'·m）C++ 单测（r_c > r_0 拒绝 / r > rc 截断 / q=0 投影恒等式）。
 adm_add_unit_test(box_cache_mask_test)
+# wave-39/W6-3a（ADR-0085 A3.3 G-C/G-D）：通用二次型收缩与 G 空间形式因子力/能独立参考对拍。
+adm_add_unit_test(quadratic_contract_test)
 
 
 # 小盒策略 act 的 server 侧协议骨架（wave-22/B6a-1b）：四 op 未就绪状态码/结构不符 fail-fast/
