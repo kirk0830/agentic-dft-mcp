@@ -318,38 +318,4 @@ ForcesStatus calc_forces(
     std::span<std::complex<double>> kb_gradient_local, std::span<std::complex<double>> kb_gradient,
     std::span<double> force_result);
 
-// ---------------------------------------------------------------------------------
-// 盒（小盒）力装配（ADR-0077 D2/D5；C20）：局域 HF / NLCC / KB 盒项 + Ewald 全局项
-// ---------------------------------------------------------------------------------
-// 与 calc_forces 同一求和序 local → KB → Ewald → NLCC，复用既有四核（calc_force_local /
-// calc_force_nonlocal_box / calc_force_ewald / calc_force_nlcc）**零改代数**；差别只在
-// ① 局域/NLCC 的 G 空间场由盒 gather 提供（rho_box_g / vxc_box_g，density G 行序），
-// ② KB 消费盒求积装配的全局 A/u（kb_projection / kb_gradient，source-major）。
-// Ewald 消费与 calc_forces 相同输入/scratch ⇒ 其分量逐位不变（与 canonical 同一调用）。
-// 无 FFT、无 Pulay（PW 基与原子位置无关）；Γ-only（occupations/kweight 单点，由调用方守卫）。
-// 校验先于任何集合通信；返回 ForcesStatus（BAD_SHAPE/BAD_VALUE/MISSING_VXC/KERNEL_FAILED）。
-// g_cart_density 为 density G 行序的 active G 矢量 (3·ng,)；rho_box_g 长 ng；vxc_box_g 空或 ng
-// （有芯而空 ⇒ MISSING_VXC）。occupations (nband,)、kweight Γ 权重。
-ForcesStatus
-calc_forces_box(const CommunicationDomain& cd, std::span<const double> cell,
-                std::span<const double> atom_positions,
-                std::span<const std::int32_t> species_index, double volume,
-                std::span<const double> charges, std::span<const double> g_cart_density,
-                std::span<const std::complex<double>> rho_box_g,
-                std::span<const std::complex<double>> vxc_box_g,
-                std::span<const std::span<const std::complex<double>>> vloc_form_factor_species,
-                std::span<const std::span<const std::complex<double>>> core_form_factor_species,
-                std::span<const std::uint8_t> nlcc_presence_by_species,
-                std::span<const std::span<const int>> angular_momenta_by_species,
-                std::span<const std::size_t> species_column_offsets,
-                std::span<const std::span<const double>> kb_c_blocks,
-                std::span<const double> occupations, double kweight,
-                std::span<const std::complex<double>> kb_projection,
-                std::span<const std::complex<double>> kb_gradient, double cutoff_rho_hartree,
-                double alpha, std::span<double> force_work, std::span<double> component,
-                std::span<double> masked_positions, std::span<double> ewald_g_cart,
-                std::span<double> ewald_g_squared,
-                std::span<std::complex<double>> ewald_charge_structure_factor,
-                std::span<double> force_result);
-
 } // namespace adm

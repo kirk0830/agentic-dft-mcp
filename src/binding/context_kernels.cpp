@@ -297,53 +297,6 @@ ForcesStatus context_forces(CpuCalculationContext& context,
         context.kb_force_gradient(), force_result);
 }
 
-ForcesStatus context_forces_box(
-    CpuCalculationContext& context, std::span<const std::int32_t> species_index,
-    std::span<const std::span<const int>> angular_momenta_by_species,
-    std::span<const std::uint8_t> nlcc_presence_by_species,
-    std::span<const std::span<const double>> occupations_by_k, std::span<const double> kweights,
-    double alpha, std::span<const std::complex<double>> rho_g,
-    std::span<const std::complex<double>> vxc_g,
-    std::span<const std::complex<double>> kb_projection,
-    std::span<const std::complex<double>> kb_gradient, std::span<double> force_result) {
-    assert(context.setup_done() && "context_forces_box 须先 setup");
-    assert(context.eigensolve_ready() && "context_forces_box 须先 prepare_eigensolve");
-    assert(context.kb_ready() && "context_forces_box 须先 prepare_kb");
-    assert(context.forces_ready() && "context_forces_box 须先 prepare_forces");
-    const std::size_t nk = context.nk();
-    assert(occupations_by_k.size() == nk && "occupations_by_k outer 须等于 nk()");
-    assert(kweights.size() == nk && "kweights 长度须等于 nk()");
-    assert(angular_momenta_by_species.size() == context.forces_nspecies() &&
-           "angular outer 须等于 forces_nspecies()");
-    assert(nlcc_presence_by_species.size() == context.forces_nspecies() &&
-           "presence 长度须等于 forces_nspecies()");
-    assert(force_result.size() == 3U * context.forces_natom() && "force_result 须为 (natom, 3)");
-    if (nk != 1U) {
-        return ForcesStatus::BAD_SHAPE; // 盒 KB 核 b Γ-only（阶段 A）
-    }
-    const PlanewaveParallelMapping& map_density = context.map_density();
-    const std::size_t active_rows = map_density.nk > 0 ? map_density.ng_per_k[0] : 0U;
-    if (rho_g.size() != active_rows ||
-        (!vxc_g.empty() && vxc_g.size() != active_rows)) {
-        return ForcesStatus::BAD_SHAPE;
-    }
-    // 与 calc_forces 同源填 density G 的 g_cart / g_squared / kinetic（T003 行序）。
-    calc_g_squared_kinetic(map_density, std::span<const double, 9>(context.reciprocal().data(), 9U),
-                           context.forces_g_cart(), context.forces_g_squared(),
-                           context.forces_kinetic());
-    const std::span<const double> g_cart_active(context.forces_g_cart().data(),
-                                                 3U * active_rows);
-    return calc_forces_box(
-        context.comm(), context.lattice(), context.positions(), species_index, context.volume(),
-        context.charges(), g_cart_active, rho_g, vxc_g, context.vloc_species_views(),
-        context.core_species_views(), nlcc_presence_by_species, angular_momenta_by_species,
-        context.species_column_offsets(), context.kb_c_block_views(), occupations_by_k[0],
-        kweights[0], kb_projection, kb_gradient, context.forces_cutoff_rho_hartree(), alpha,
-        context.force_work(), context.force_component(), context.masked_positions(),
-        context.ewald_g_cart(), context.ewald_g_squared(),
-        context.ewald_charge_structure_factor(), force_result);
-}
-
 // ---- T3c-4b：stress 驻留绑定（纯提取参数 → 既有核；无 k 循环、无 fusion）----------------------
 
 namespace {

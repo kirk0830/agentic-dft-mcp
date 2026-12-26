@@ -930,8 +930,7 @@ adm_add_unit_test(box_fft_test)
 # ng=0/空批/NaN 传播/负例；同值重 prepare 不重建；重复调用逐位一致 + 摘要行。
 adm_add_unit_test(box_spectral_test)
 adm_add_unit_test(box_coupling_test)
-# C20（ADR-0077 D3-b/D5 步骤 1）：box 力核 b（∇βY 表 + calc_force_nonlocal_box）与
-# calc_forces_box 装配（四核加法序 / Ewald 逐位 / 守卫）。
+# C20（ADR-0077 D3-b/D5 步骤 1）：∇βY 表与 calc_force_nonlocal_box。
 adm_add_unit_test(box_force_test)
 # wave-38/RS-C1：Wang 带限投影子构造（w_m'·m）C++ 单测（r_c > r_0 拒绝 / r > rc 截断 / q=0 投影恒等式）。
 adm_add_unit_test(box_cache_mask_test)

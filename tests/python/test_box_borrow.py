@@ -6,8 +6,8 @@
    ``v_xc(ρ_val + ρ_core) + FFT``（取代已删的旧重算路）与独立参考逐位对照。
 3. 新鲜/陈旧两路：密度代际 bump / positions 变 / rho_core 条件失配 ⇒ 删旧回退（计数见证）。
 4. 预算拒超见证（monkeypatch ``borrow_budget_bytes``）＋峰值计数法记账（禁计时断言）。
-5. 接线委托见证：``forces_box`` 消费 ``get_or_gather`` 单一实现（rho/vxc 两档）；
-   应力 NLCC staging 借同一实现（threads 轨；GPU 支保留 face.fill_vxc_g）。
+5. 接线委托见证：应力 NLCC staging 借 ``get_or_gather`` 单一实现
+   （threads 轨；GPU 支保留 face.fill_vxc_g）。
 """
 
 from __future__ import annotations
@@ -31,8 +31,6 @@ from adm.scf.potential import calc_exc_vxc_lda_pz  # noqa: E402
 from adm.scf.stress_analytic import ewald_reference  # noqa: E402
 from adm.session import (  # noqa: E402
     Session,
-    init_box_cache,
-    init_box_spectral,
     init_pwproj_tables,
     set_positions_charges,
 )
@@ -289,50 +287,6 @@ def test_budget_refusal_and_peak_accounting(monkeypatch) -> None:
 
 
 # ------------------------------------------------------------------ 接线委托见证
-def test_forces_box_consumes_single_get_or_gather(monkeypatch) -> None:
-    session, bag, angular, _ = _synthetic_session(PP_C, presence=1)
-    try:
-        calls: list[str] = []
-        original = _box_borrow.get_or_gather
-
-        def spy(target, kind, **kwargs):
-            calls.append(kind)
-            return original(target, kind, **kwargs)
-
-        monkeypatch.setattr(_box_borrow, "get_or_gather", spy)
-        session.allocate_boxes(
-            np.array([4.5]), eta=15.0, spherical_radial_order=20, spherical_angular_order=23,
-            box_margin=0.0,
-        )
-        init_box_cache(session, [bag])
-        init_box_spectral(session, 8)
-        density = _gaussian(session, POSITIONS[0], 1.2, 2.0)
-        _push_rho(session, density)
-        npt = _npt(session)
-        session.push_rho_complex(
-            scatter_rows(density.astype(np.complex128), density_rows(session), npt)
-        )
-        session.grid_to_g(None, None)
-        vxc = _gaussian(session, POSITIONS[1], 1.2, 1.0)
-        session.push_vxc_grid(scatter_rows(vxc, density_rows(session), npt))
-        status, forces = session.forces(
-            np.zeros(POSITIONS.shape[0], dtype=np.int32),
-            [angular],
-            np.array([1], dtype=np.uint8),
-            [np.zeros(0, dtype=np.float64)],
-            np.array([1.0]),
-            0.8,
-            strategy="box",
-        )
-        assert status.name == "OK"
-        assert calls == ["rho", "vxc"]
-        assert np.asarray(forces).shape == POSITIONS.shape
-        desc = box_borrow_descriptor(session)
-        assert desc["misses"] >= 2
-        assert "rho_g" in desc["fields"] and "vxc_g" in desc["fields"]
-    finally:
-        session.clean()
-
 
 def test_stress_nlcc_staging_borrows_same_get_or_gather() -> None:
     session, bag, _, index = _synthetic_session(PP_C, presence=1)

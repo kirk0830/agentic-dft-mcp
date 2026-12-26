@@ -268,7 +268,7 @@ def spherical_blocks(workspace, descriptor: dict):
 def spherical_gradient_blocks(workspace, descriptor: dict):
     """``box_spherical`` 的 ∇β·Y 梯度表 device 块视图（**按盒堆叠**逐盒切片）。
 
-    与 CPU ``_forces_box._kb_box_projection_gradient`` 的梯度块同口径（盒升序；逐盒块
+    与盒 KB 梯度块同口径（盒升序；逐盒块
     ``(3·rows_b, npt_{κ(b)})``，行序 ``3·table_row + component``；C20 梯度表），与
     :func:`spherical_blocks` 同切片口径（零拷贝、**零 host 快照**）。表长须等于
     ``3·Σ_b rows_b·npt_{κ(b)}``（缓存表不完整显式报错）。

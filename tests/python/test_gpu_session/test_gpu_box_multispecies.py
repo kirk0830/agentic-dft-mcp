@@ -17,20 +17,16 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from box_force_cases import EV_PER_HARTREE_BOHR, same
 from box_multispecies_cases import (
     PP_H,
     PP_SI,
     SIGMA,
     SPH_BASIC,
-    SPH_REFINED,
     TOL,
     alpha_for,
-    box_floor_errors,
     box_setup,
     make_config,
     normal_occupations,
-    replay_box_force,
     run_box_force,
     scatter_g_fields,
     scatter_vxc,
@@ -42,7 +38,7 @@ from gpu_cases import Session, gpu_only, gpu_session
 
 from adm.scf.input import prepare_input
 from adm.session import calc_vh_vloc_vxc, reference_scf
-from adm.validation import validate_forces_fd, validate_stress_fd
+from adm.validation import validate_stress_fd
 
 pytestmark = gpu_only
 
@@ -134,85 +130,6 @@ def multi_state() -> dict:
         yield state
     finally:
         session.clean()
-
-
-def test_gpu_multispecies_box_force_floor(multi_state: dict) -> None:
-    """A2：box vs canonical 力 s 地板实测断言（本构型实测地板＋s=2 收敛）。"""
-    session = multi_state["session"]
-    rc = np.array([MULTI_RC, MULTI_RC], dtype=np.float64)
-    _canonical, errors = box_floor_errors(
-        session,
-        multi_state["facts"],
-        multi_state["occupations"],
-        multi_state["kweights"],
-        multi_state["alpha"],
-        rc,
-        SPH_REFINED,
-    )
-    print(f"GB_T1_A2_FLOOR errors={ {k: f'{v:.3e}' for k, v in errors.items()} }")
-    for refine, error in errors.items():
-        assert 0.0 < error <= MULTI_BOX_FLOOR, f"s={refine} 误差 {error:.3e}"
-    assert errors[2] < errors[1] / 2.0
-
-
-def test_gpu_multispecies_box_force_matches_threads(multi_state: dict) -> None:
-    """A2：同态回放 GPU box 力 vs threads box 力 ≤1e-12。"""
-    session = multi_state["session"]
-    rc = np.array([MULTI_RC, MULTI_RC], dtype=np.float64)
-    box_setup(session, multi_state["facts"], rc, 1, SPH_REFINED)
-    gpu_force = run_box_force(
-        session,
-        multi_state["facts"],
-        multi_state["occupations"],
-        multi_state["kweights"],
-        multi_state["alpha"],
-    )
-    cpu_force = replay_box_force(
-        session,
-        multi_state["prepared"],
-        multi_state["facts"],
-        multi_state["occupations"],
-        multi_state["kweights"],
-        multi_state["alpha"],
-        rc,
-        1,
-        SPH_REFINED,
-    )
-    deviation = same(gpu_force, cpu_force)
-    print(
-        f"GB_T1_A2_CROSS cpu_max={float(np.max(np.abs(cpu_force))):.6e} "
-        f"rel={deviation:.3e} abs={float(np.max(np.abs(gpu_force - cpu_force))):.3e}"
-    )
-    assert np.all(np.isfinite(gpu_force))
-    assert float(np.max(np.abs(cpu_force))) > 1e-6
-    assert deviation <= TOL
-
-
-def test_gpu_multispecies_box_force_fd_anchor(multi_state: dict) -> None:
-    """A2：多物种 box 力 vs 全 SCF FD 力（0.1 eV/Å 档，沿既有 FD 锚先例）。"""
-    session = multi_state["session"]
-    rc = np.array([MULTI_RC, MULTI_RC], dtype=np.float64)
-    box_setup(session, multi_state["facts"], rc, 1, SPH_REFINED)
-    box = run_box_force(
-        session,
-        multi_state["facts"],
-        multi_state["occupations"],
-        multi_state["kweights"],
-        multi_state["alpha"],
-    )
-    result = validate_forces_fd(
-        multi_state["config"],
-        components=[(0, 2)],
-        scf_kwargs={"smearing_sigma": SIGMA, "use_symmetry": False},
-    )
-    finite_difference = np.asarray(result.finite_difference_force, dtype=np.float64)
-    deviation = float(abs(box[0, 2] - finite_difference[0, 2]))
-    print(
-        f"GB_T1_A2_FD box={box[0, 2]:.6e} fd={finite_difference[0, 2]:.6e} "
-        f"dev={deviation:.3e} Ha/Bohr ({deviation * EV_PER_HARTREE_BOHR:.3e} eV/Ang)"
-    )
-    assert deviation <= 0.1 / EV_PER_HARTREE_BOHR
-    assert result.passed
 
 
 # ------------------------------------------------------------------ A3 盒态应力
