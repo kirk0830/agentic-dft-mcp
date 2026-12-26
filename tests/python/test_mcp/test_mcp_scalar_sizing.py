@@ -290,6 +290,8 @@ def test_mcp_eigensolve_default_and_explicit_match_direct_path(
                 *,
                 hpsi_ready: bool = False,
                 residual_tolerance: float = 1e-6,
+                strategy: str = "canonical",
+                kb_strategy: str = "box_uniform",
             ) -> tuple[object, NDArray[np.bool_], int, NDArray[np.float64]]:
                 observed.append(
                     (
@@ -311,6 +313,8 @@ def test_mcp_eigensolve_default_and_explicit_match_direct_path(
                     max_subspace,
                     hpsi_ready=hpsi_ready,
                     residual_tolerance=residual_tolerance,
+                    strategy=strategy,
+                    kb_strategy=kb_strategy,
                 )
 
             def spy_wave_count(self: Session, index: int) -> int:

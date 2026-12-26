@@ -459,7 +459,7 @@ def test_prep_cache_hits_for_symmetry_and_ir_kpoints() -> None:
 
 
 def test_d7_weights_flow_and_assembly_signatures_unchanged() -> None:
-    """D7甲：装配 tool 签名零改动（kweights 已暴露）；ir-k 输出 weights 喂同一 dict 的 k_cart。"""
+    """D7甲：装配 tool 签名零改动（kweights 已暴露；W6-2 仅尾部追加 strategy/kb_strategy 透传）；ir-k 输出 weights 喂同一 dict 的 k_cart。"""
     expected_signatures = {
         _tools_numeric.calc_occupation: (
             "session_id", "kweights", "n_electrons", "sigma", "evals_by_k", "method"
@@ -470,16 +470,18 @@ def test_d7_weights_flow_and_assembly_signatures_unchanged() -> None:
         _tools_numeric.calc_energy: (
             "session_id", "occupations_by_k", "kweights", "ewald_energy", "entropy",
             "smearing_sigma", "rho_val_grid", "rho_total_grid", "rho_core_grid", "exc_grid",
-            "number_of_bands",
+            "number_of_bands", "strategy", "kb_strategy",
+            "wfc_by_channel", "evals_by_channel", "nspin", "vxc_grid",
         ),
         _tools_kernel.forces: (
             "session_id", "species_index", "angular_by_species", "presence",
-            "occupations_by_k", "kweights", "alpha",
+            "occupations_by_k", "kweights", "alpha", "strategy", "kb_strategy",
+            "wfc_by_channel",
         ),
         _tools_kernel.calc_stress: (
             "session_id", "occupations", "kweights", "energies", "angular_by_species",
             "pseudopotential", "positions", "charges", "cutoff_rho_hartree", "use_nlcc",
-            "rho_core_grid", "species_index", "stress_state",
+            "rho_core_grid", "species_index", "stress_state", "strategy", "kb_strategy",
         ),
     }
     for function, names in expected_signatures.items():

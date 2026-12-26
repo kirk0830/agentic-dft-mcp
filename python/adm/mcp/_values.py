@@ -247,6 +247,51 @@ def resolve_array(
     return _BOOK.get(session_id, name)
 
 
+def resolve_channels(
+    reference: object, session_id: str, *, from_resident: bool = False
+) -> list[list[np.ndarray]] | None:
+    """``[ispin][ik]`` 嵌套数组/句柄 → 逐通道逐 k 数组（薄解析；``None`` 原样返回）。"""
+    if reference is None:
+        return None
+    return [
+        [np.asarray(resolve_array(item, session_id, from_resident=from_resident)) for item in channel]
+        for channel in reference
+    ]
+
+
+def spin_energy_kwargs(
+    session_id: str,
+    *,
+    wfc_by_channel: object,
+    evals_by_channel: object,
+    nspin: int,
+    vxc_grid: object,
+) -> dict:
+    """``calc_energy`` 的 ``nspin=2`` 基本门可选透传（薄解析，无公式；缺省返回空 dict）。"""
+    extra: dict = {}
+    if wfc_by_channel is not None:
+        extra["wfc_by_channel"] = resolve_channels(wfc_by_channel, session_id)
+    if evals_by_channel is not None:
+        extra["evals_by_channel"] = resolve_channels(evals_by_channel, session_id)
+    if int(nspin) != 1:
+        extra["nspin"] = int(nspin)
+    if vxc_grid is not None:
+        extra["vxc_grid"] = resolve_array(vxc_grid, session_id)
+    return extra
+
+
+def force_wfc_kwargs(session_id: str, wfc_by_channel: object) -> dict:
+    """``forces`` 的逐通道 ``wfc_by_channel`` 可选透传（每项 ``(n_occ_ispin, ng)``）。"""
+    if wfc_by_channel is None:
+        return {}
+    return {
+        "wfc_by_channel": [
+            np.asarray(resolve_array(item, session_id, from_resident=True))
+            for item in wfc_by_channel
+        ]
+    }
+
+
 def resolve_kweights(reference: object, session_id: str) -> np.ndarray:
     """装配原语的 k 权重入参：**必填**（漏传/``None`` 即 :data:`BAD_ARGUMENT`，禁静默 NaN）。
 

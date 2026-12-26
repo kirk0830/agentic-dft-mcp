@@ -2,7 +2,7 @@
 
 三块内容（任务卡 ``docs/tasks/wave-5/16c-3-mcp-server-wiring.md`` 验收标准 1）：
 
-1. **tool 面清单**：``tools/list`` 逐名等于 :data:`adm.mcp.server.TOOL_NAMES`（75 = 14 core +
+1. **tool 面清单**：``tools/list`` 逐名等于 :data:`adm.mcp.server.TOOL_NAMES`（77 = 14 core +
    1 算符表达式 + 3 admmod 持久化 + 7 备料 + 21 热点核 + 18 非热点 + 2 数据平面 + 6 validation + 3 始终可见），description 非空、
    带物理要素与可供性（ADR-0042 D5：描述取自原语 docstring，禁另写一份），且带会话的 tool 首参是
    ``session_id``。

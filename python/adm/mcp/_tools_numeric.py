@@ -41,7 +41,7 @@ from adm.session import (
 )
 
 from ._metadata import INLINE_ELEMENT_LIMIT, hint_entries
-from ._values import prep_book, resolve_array, resolve_kweights
+from ._values import prep_book, resolve_array, resolve_channels, resolve_kweights, spin_energy_kwargs
 from ._wiring import (
     global_meta,
     status_block,
@@ -207,21 +207,26 @@ def calc_energy(
     rho_core_grid: Any = None,
     exc_grid: Any = None,
     number_of_bands: Any = None,
+    strategy: str = "canonical", kb_strategy: str = "box_uniform",
+    wfc_by_channel: Any = None, evals_by_channel: Any = None, nspin: int = 1, vxc_grid: Any = None,
 ) -> dict:
-    """见 ``adm.session.calc_energy``。"""
+    """见 ``adm.session.calc_energy``（``strategy``/``kb_strategy`` 透传；``"box"`` Γ-only、``use_nlcc=False``、nspin=1 全门 / nspin=2 基本门）。
+
+    ``strategy="box"`` 的 ``nspin=2`` 基本门：``occupations_by_k`` / ``wfc_by_channel`` /
+    ``evals_by_channel`` 为 ``[ispin][ik]`` 嵌套（句柄或内联数组），``rho_val_grid`` /
+    ``rho_total_grid`` / ``vxc_grid`` 为 ``(npt, 2)``、``exc_grid`` 为 ``(npt,)``。
+    """
     session = session_of(session_id)
     weights = resolve_kweights(kweights, session_id)
     counts = None if number_of_bands is None else [int(value) for value in number_of_bands]
-    val = resolve_array(rho_val_grid, session_id)
-    core = resolve_array(rho_core_grid, session_id)
-    total = resolve_array(rho_total_grid, session_id)
+    val, core, total = (resolve_array(arg, session_id) for arg in (rho_val_grid, rho_core_grid, rho_total_grid))
     # NLCC 的 XC 输入口径（``ρ_total = ρ_val + ρ_core``，芯**只**进 XC）：agent 手里是两份句柄，
     # 相加这一步没有单独的原语，故在边界按原语既定口径合成（无公式，只有「XC 输入 = 价 + 芯」）。
     if total is None and core is not None and val is not None:
         total = np.asarray(val, dtype=np.float64) + np.asarray(core, dtype=np.float64)
     terms = reduce_calc_energy(
         session,
-        occupations_of(occupations_by_k),
+        occupations_of(occupations_by_k) if int(nspin) == 1 else resolve_channels(occupations_by_k, session_id),
         weights,
         float(ewald_energy),
         float(entropy),
@@ -229,7 +234,8 @@ def calc_energy(
         rho_val_grid=val,
         rho_total_grid=total,
         exc_grid=resolve_array(exc_grid, session_id),
-        number_of_bands=counts,
+        number_of_bands=counts, strategy=strategy, kb_strategy=kb_strategy,
+        **spin_energy_kwargs(session_id, wfc_by_channel=wfc_by_channel, evals_by_channel=evals_by_channel, nspin=nspin, vxc_grid=vxc_grid),
     )
     record = tool_meta(
         "calc_energy",

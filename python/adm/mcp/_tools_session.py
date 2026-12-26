@@ -321,8 +321,9 @@ def allocate_boxes(
     spherical_angular_order: int | None = None,
     box_refine_by_species: Any = None,
     box_margin: float | None = None,
+    fractional_geometry: dict | None = None,
 ) -> dict:
-    """见 ``adm.session.Session.allocate_boxes``（可选球格点阶数 + 盒自有格点声明）。"""
+    """见 ``adm.session.Session.allocate_boxes``（可选球格点阶数 + 盒自有格点声明；``fractional_geometry`` 为纯 JSON 数值 dict，缺省 ``None`` 逐字保持原构建）。"""
     session = default_registry().get(session_id)
     radii = np.asarray(resolve_array(rc_by_species, session_id), dtype=np.float64).reshape(-1)
     refine = (
@@ -337,6 +338,7 @@ def allocate_boxes(
         spherical_angular_order,
         refine,
         None if box_margin is None else float(box_margin),
+        fractional_geometry,
     )
     descriptor = dict(session.boxes_descriptor())
     handles = {
