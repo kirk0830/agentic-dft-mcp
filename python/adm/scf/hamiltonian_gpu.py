@@ -252,6 +252,36 @@ def _as_becp_input(cupy, becp_input, nbands: int, rank: int):
     return values
 
 
+def apply_kb_d_blocks_device(
+    cupy, overlaps, kb_coupling_blocks, kb_coupling_offsets, rank: int | None = None
+):
+    """逐物种耦合块施加 ``D·overlaps``（device，矩阵自由；与 numpy ``apply_kb_d_blocks`` 同代数）。
+
+    消费驻留扁平槽 ``rank_κ²`` 行主序块或 ``(rank_κ, rank_κ)`` 视图，按块列偏移前缀和逐块
+    ``projected[:, begin:stop] = overlaps[:, begin:stop] @ block.T``；禁物化全 ``rank×rank`` 矩阵。
+    """
+    blocks = [cupy.asarray(block) for block in kb_coupling_blocks]
+    offsets = [int(value) for value in kb_coupling_offsets]
+    if len(offsets) != len(blocks) + 1 or not offsets or offsets[0] != 0:
+        raise ValueError(
+            f"kb_coupling_offsets 须为长 nblocks+1 且自 0 起的偏移表（收到 {offsets}）"
+        )
+    for index, block in enumerate(blocks):
+        width = offsets[index + 1] - offsets[index]
+        if width >= 0 and block.shape == (width * width,):
+            blocks[index] = block.reshape(width, width)  # 驻留槽扁平存储（rank_κ² 行主序）
+        if width < 0 or blocks[index].shape != (width, width):
+            raise ValueError(
+                f"kb_coupling_blocks[{index}] shape {block.shape} != ({width}, {width})"
+            )
+    if rank is not None and offsets[-1] != rank:
+        raise ValueError(f"kb_coupling_offsets 末项 {offsets[-1]} != rank {rank}")
+    projected = cupy.empty_like(overlaps)
+    for block, begin, stop in zip(blocks, offsets[:-1], offsets[1:]):
+        projected[:, begin:stop] = overlaps[:, begin:stop] @ block.T
+    return projected
+
+
 def hpsi_kb(
     coefficients,
     kb_projectors,
@@ -300,29 +330,13 @@ def hpsi_kb(
             f"kb_projectors shape {projectors.shape} does not match ng {batch.shape[1]}"
         )
     rank = int(projectors.shape[1])
-    blocks = [cupy.asarray(block) for block in kb_coupling_blocks]
-    offsets = [int(value) for value in kb_coupling_offsets]
-    if len(offsets) != len(blocks) + 1 or not offsets or offsets[0] != 0:
-        raise ValueError(
-            f"kb_coupling_offsets 须为长 nblocks+1 且自 0 起的偏移表（收到 {offsets}）"
-        )
-    for index, block in enumerate(blocks):
-        width = offsets[index + 1] - offsets[index]
-        if width >= 0 and block.shape == (width * width,):
-            blocks[index] = block.reshape(width, width)  # 驻留槽扁平存储（rank_κ² 行主序）
-        if width < 0 or blocks[index].shape != (width, width):
-            raise ValueError(
-                f"kb_coupling_blocks[{index}] shape {block.shape} != ({width}, {width})"
-            )
-    if offsets[-1] != rank:
-        raise ValueError(f"kb_coupling_offsets 末项 {offsets[-1]} != rank {rank}")
     if becp_input is None:
         overlaps = batch @ projectors.conj()  # P†ψ：(nbands, rank)
     else:
         overlaps = _as_becp_input(cupy, becp_input, int(batch.shape[0]), rank)
-    projected = cupy.empty_like(overlaps)
-    for block, begin, stop in zip(blocks, offsets[:-1], offsets[1:]):
-        projected[:, begin:stop] = overlaps[:, begin:stop] @ block.T
+    projected = apply_kb_d_blocks_device(
+        cupy, overlaps, kb_coupling_blocks, kb_coupling_offsets, rank=rank
+    )
     result = (projected @ projectors.T) / float(volume)  # P·x / volume
     return result[0] if single else result
 

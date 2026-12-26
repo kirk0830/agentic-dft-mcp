@@ -1228,7 +1228,8 @@ void expose_binding(py::module_& scope) {
             [](CpuCalculationContext& context, py::handle cutoff_by_species, py::handle box_species,
                py::handle spherical_offsets, py::handle mask_nodes, py::handle mask_values,
                std::uint64_t species_key, std::uint64_t box_key, double mask_parameter,
-               py::handle beta_support_radii) -> py::tuple {
+               py::handle beta_support_radii, py::handle box_points, std::uint64_t box_refine,
+               py::handle box_anchor_centers) -> py::tuple {
                 require_setup(context, "prepare_box_cache");
                 require_ready(context.forces_ready(), "prepare_box_cache");
                 require_ready(context.pwproj_ready(), "prepare_box_cache");
@@ -1284,18 +1285,36 @@ void expose_binding(py::module_& scope) {
                 const std::span<const double> support_values(
                     static_cast<const double*>(support_array.data()),
                     static_cast<std::size_t>(support_array.size()));
+                py::array points_array = checked_array(
+                    box_points, py::dtype::of<double>(), "box_points");
+                if (points_array.ndim() != 1) {
+                    throw py::value_error("box_points 须为一维 float64 数组（(Σnb,3) 展平）");
+                }
+                const std::span<const double> point_values(
+                    static_cast<const double*>(points_array.data()),
+                    static_cast<std::size_t>(points_array.size()));
+                py::array anchor_array = checked_array(
+                    box_anchor_centers, py::dtype::of<double>(), "box_anchor_centers");
+                if (anchor_array.ndim() != 1) {
+                    throw py::value_error(
+                        "box_anchor_centers 须为一维 float64 数组（(nbox,3) 展平）");
+                }
+                const std::span<const double> anchor_values(
+                    static_cast<const double*>(anchor_array.data()),
+                    static_cast<std::size_t>(anchor_array.size()));
                 std::pair<std::uint64_t, std::uint64_t> counts;
                 {
                     py::gil_scoped_release release;
-                    counts = context.prepare_box_cache(cutoff_values, labels, offsets, nodes, values,
-                                                       species_key, box_key, mask_parameter,
-                                                       support_values);
+                    counts = context.prepare_box_cache(
+                        cutoff_values, labels, offsets, nodes, values, species_key, box_key,
+                        mask_parameter, support_values, point_values, box_refine, anchor_values);
                 }
                 return py::make_tuple(counts.first, counts.second);
             },
             py::arg("cutoff_by_species"), py::arg("box_species"), py::arg("spherical_offsets"),
             py::arg("mask_nodes"), py::arg("mask_values"), py::arg("species_key"), py::arg("box_key"),
-            py::arg("eta"), py::arg("beta_support_radii"),
+            py::arg("eta"), py::arg("beta_support_radii"), py::arg("box_points"),
+            py::arg("box_refine"), py::arg("box_anchor_centers"),
             "备料 S1/S2 盒缓存表（wave-22/B2a；纯 C++ 构建、无 host 往返）：S1 物种级径向样条\n"
             "（投影子族 w_m'·m（wave-38/RS-C1；Wang 带限构造，消费 η、mask 表与逐通道支撑半径\n"
             "r_0 = UPF PP_BETA 原生 cutoff_radius）+ v_sr = V_loc·m）\n"
@@ -1369,6 +1388,24 @@ void expose_binding(py::module_& scope) {
             },
             py::arg("writeable") = false,
             "v_sr 盒表（(Σnb,)，v_sr 样条在盒点半径求值；r > rc 严格 0），只读视图。")
+        .def(
+            "box_short_gradient",
+            [](py::object self, bool writeable) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.box_cache_ready(), "box_short_gradient");
+                return double_flat(std::move(self), context.box_short_gradient(), !writeable);
+            },
+            py::arg("writeable") = false,
+            "v_sr 盒点空间梯度表（(Σnb, 3) 点主序展平：flat[3·p + component]；"
+            "径向取 S1 v_sr 样条解析导数 × unit；r > rc 或零半径点严格 0），只读视图。")
+        .def(
+            "box_points",
+            [](py::object self) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.box_cache_ready(), "box_points");
+                return double_flat(std::move(self), context.box_points(), true);
+            },
+            "固定盒点绝对坐标（(Σnb, 3) 展平；Python 唯一生成并驻留；只读视图）。")
         .def(
             "box_upload_weights",
             [](py::object self, bool writeable) {
@@ -1966,7 +2003,45 @@ void expose_binding(py::module_& scope) {
             },
             py::arg("box_values"), py::arg("nbands"), py::arg("grid_values"),
             "threads 轨 C3 返回耦合（伴随累加）：盒值 (nbands, Σnb) → 网格场 "
-            "(nbands, prod(stencil_grid)) **原地 += **（消费驻留 stencil/S2 表；s=1 逐位 scatter-add）。");
+            "(nbands, prod(stencil_grid)) **原地 += **（消费驻留 stencil/S2 表；s=1 逐位 scatter-add）。")
+        .def(
+            "accumulate_spherical_to_grid",
+            [](CpuCalculationContext& context, py::handle point_values, std::size_t nbands,
+               py::handle grid_values) -> py::object {
+                require_ready(context.box_cache_ready(), "accumulate_spherical_to_grid");
+                const std::size_t total = context.spherical_stencil_points();
+                const std::size_t grid_points =
+                    (context.box_grid_refine() * context.ngrid_x()) *
+                    (context.box_grid_refine() * context.ngrid_y()) *
+                    (context.box_grid_refine() * context.ngrid_z());
+                py::array point_array =
+                    checked_array(point_values, py::dtype::of<Complex>(), "point_values");
+                if (static_cast<std::size_t>(point_array.size()) != nbands * total) {
+                    throw py::value_error("point_values 元素数须为 nbands·spherical_stencil_points");
+                }
+                py::array grid_array =
+                    checked_array(grid_values, py::dtype::of<Complex>(), "grid_values");
+                if (!grid_array.writeable()) {
+                    throw py::value_error("grid_values 必须可写（累加 += 语义）");
+                }
+                if (static_cast<std::size_t>(grid_array.size()) != nbands * grid_points) {
+                    throw py::value_error("grid_values 元素数须为 nbands·prod(grid_shape)");
+                }
+                py::object result_object = py::reinterpret_borrow<py::object>(grid_values);
+                {
+                    py::gil_scoped_release release;
+                    context.accumulate_spherical_to_grid(
+                        std::span<const Complex>(static_cast<const Complex*>(point_array.data()),
+                                                 nbands * total),
+                        nbands,
+                        std::span<Complex>(static_cast<Complex*>(grid_array.mutable_data()),
+                                           nbands * grid_points));
+                }
+                return result_object;
+            },
+            py::arg("point_values"), py::arg("nbands"), py::arg("grid_values"),
+            "球格点伴随累加 Wᵀ：球点值 (nbands, spherical_stencil_points) → 网格场 "
+            "(nbands, prod(stencil_grid)) **原地 += **（与 threads/server 共用同一 C++ 核）。");
 
     wrapper.def(
         "forces_box",

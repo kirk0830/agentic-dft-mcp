@@ -174,21 +174,3 @@ def _displacement_radii_unit(
     safe = cupy.where(positive, radii, 1.0)
     unit = cupy.where(positive[:, None], deltas / safe[:, None], 0.0)
     return radii, unit
-
-
-def _box_grid_deltas(
-    cupy, origin: cp.ndarray, spacing: cp.ndarray, shape: Sequence[int], center: cp.ndarray,
-    start: int, stop: int,
-) -> cp.ndarray:
-    """盒点位移 ``origin + (i,j,k)·spacing − center`` 的一个分块（C-order，z 最快）。"""
-    index = cupy.arange(int(start), int(stop), dtype=cupy.int64)
-    plane = int(shape[1]) * int(shape[2])
-    counts = (index // plane, (index // int(shape[2])) % int(shape[1]), index % int(shape[2]))
-    deltas = cupy.empty((int(stop) - int(start), 3), dtype=cupy.float64)
-    for axis in range(3):
-        deltas[:, axis] = (
-            origin[axis] + counts[axis].astype(cupy.float64) * spacing[axis] - center[axis]
-        )
-    return deltas
-
-

@@ -275,6 +275,41 @@ def test_cross_language_echo(case: dict, tmp_path: Path) -> None:
     assert bytes(echoed_payload) == payload
 
 
+def test_prepare_box_cache_request_roundtrip_and_echo(tmp_path: Path) -> None:
+    """ADR-0085 D4/D8：OP_PREPARE_BOX_CACHE 12 项 payload（尾部 box_points/box_refine/锚中心）往返。"""
+    fields: list[object] = [
+        np.array([0], dtype=np.int32),
+        np.array([2.5], dtype=np.float64),
+        np.array([0, 4], dtype=np.int64),
+        [np.array([1.0, 2.0]), np.array([1.0])],
+        [np.array([1.5, 2.5]), np.array([0.5])],
+        123456789,
+        987654321,
+        15.0,
+        np.array([0.75], dtype=np.float64),
+        np.arange(6, dtype=np.float64) * 0.5,
+        2,
+        np.array([4.0, 4.0, 4.0], dtype=np.float64),
+    ]
+    op = int(ops.OP_PREPARE_BOX_CACHE)
+    payload = rpc.encode_payload(op, fields)
+    decoded = rpc.decode_payload(op, payload)
+    assert len(decoded) == 12
+    for position, (want, got) in enumerate(zip(fields, decoded, strict=True)):
+        if isinstance(want, np.ndarray):
+            np.testing.assert_array_equal(got, want)
+        elif isinstance(want, list):
+            assert len(got) == len(want)
+            for item, value in zip(want, got, strict=True):
+                np.testing.assert_array_equal(value, item)
+        else:
+            assert got == want, (position, got, want)
+    frame = rpc.write_frame(op, payload)
+    if ECHO is not None:
+        echoed = _run_echo(frame, tmp_path)
+        assert echoed == frame, "OP_PREPARE_BOX_CACHE 经 C++ echo 往返后漂移"
+
+
 # ---- G3 布局：ext 头 / 显式 LE / complex interleaved -------------------------------
 def test_array_ext_layout_is_explicit_le() -> None:
     block = np.array([1.0, -2.5], dtype=np.float64)

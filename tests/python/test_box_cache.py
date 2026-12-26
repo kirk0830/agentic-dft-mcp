@@ -231,6 +231,7 @@ def test_s2_beta_y_uniform_and_vsr_match_python_reference(si_upf: dict) -> None:
             "beta_y_uniform": "box_beta_y_uniform",
             "beta_y_spherical": "box_beta_y_spherical",
             "short_values": "box_short_values",
+            "short_gradient": "box_short_gradient",
             "upload_weights": "box_upload_weights",
             "upload_offsets": "box_upload_offsets",
             "spherical_upload_weights": "spherical_upload_weights",
@@ -373,11 +374,14 @@ def test_lifecycle_keys_counters_invalidation_and_resample_guard(si_upf: dict) -
             session.box_upload_offsets()
         assert session.box_spline_build_count == 2
         assert session.box_table_build_count == 1
-        # positions 移动：B1 守卫指路 allocate_boxes；重建后 S1 β 不失效（计数不变）、S2 失效重建。
+        # positions 移动（D4 固定锚）：几何声明仍有效（盒点不动），S2 数值失效指路 init_box_cache；
+        # 重建后 S1 β 不失效（计数不变）、S2 失效重建。
+        anchors_before = np.asarray(session.boxes_descriptor()["box_anchor_centers"])
         set_positions_charges(session, POSITIONS.copy() + 0.25, np.array([4.0]))
-        with pytest.raises(RuntimeError, match="positions 指纹"):
-            session.boxes_descriptor()
-        session.allocate_boxes(np.array([RC]), eta=ETA)
+        session.boxes_descriptor()
+        assert np.array_equal(
+            np.asarray(session.boxes_descriptor()["box_anchor_centers"]), anchors_before
+        )
         with pytest.raises(RuntimeError, match="init_box_cache"):
             session.box_cache_descriptor()
         init_box_cache(session, [si_upf])
@@ -385,7 +389,7 @@ def test_lifecycle_keys_counters_invalidation_and_resample_guard(si_upf: dict) -
         assert moved["s1_key"] == first["s1_key"]
         assert moved["s2_key"] != first["s2_key"]
         assert moved["spline_build_count"] == 2  # S1 β 不因 positions 移动失效
-        assert moved["table_build_count"] == 2  # S2 随几何失效并重建
+        assert moved["table_build_count"] == 2  # S2 随 positions 失效并重建
         # rc 声明确实变更 ⇒ S1 v_sr 失效（+2 样条：β + v_sr 两家族）。
         session.allocate_boxes(np.array([RC + 0.2]), eta=ETA)
         init_box_cache(session, [si_upf])
@@ -407,16 +411,16 @@ def test_lifecycle_keys_counters_invalidation_and_resample_guard(si_upf: dict) -
         init_box_cache(session, [si_upf])
         assert session.box_spline_build_count == 6
         assert session.box_table_build_count == 4
-        # agent 改写几何表（push_box_grid_origin 改值）⇒ 守卫指路重建（禁静默消费过期缓存）。
+        # 官方 push 改 box_grid_origin ⇒ S2 过期报错指路 init_box_cache，重建以平移后盒点刷新
+        # S2（S1 不动）；平移后盒点不再落精化网格节点（非节点 Hermite spline）。
         session.push_box_grid_origin(np.asarray(session.box_grid_origin()) + 0.1)
         with pytest.raises(RuntimeError, match="init_box_cache"):
             session.box_cache_descriptor()
         init_box_cache(session, [si_upf])
-        assert session.box_table_build_count == 5  # S2 因几何表改写重建；S1 不动
+        assert session.box_table_build_count == 5  # S2 因几何重建；S1 不动
         assert session.box_spline_build_count == 6
+        assert session.box_cache_descriptor()["stencil_grid_node_aligned"] is False
         require_box_cache(session)
-        session.push_box_grid_origin(np.asarray(session.box_grid_origin()) - 0.1)
-        init_box_cache(session, [si_upf])
         # 重采样态 S1 构建同守卫（与 threads 消费入口同口径，禁绕过）。
         init_pwproj_tables(session, [si_upf], resample_q_max=6.0)
         with pytest.raises(RuntimeError, match="resample_q_max=None"):
@@ -507,13 +511,14 @@ def test_init_box_cache_guards_and_validation(si_upf: dict) -> None:
         init_pwproj_tables(two, [si_upf])
         two.allocate_boxes(np.array([RC]), eta=ETA)
         step = LATTICE / 9.0
+        # ADR-0085 D4/D8：s 显式声明（混合 s 在 allocate_boxes 显式 ValueError）。
+        with pytest.raises(ValueError, match="box_refine_by_species"):
+            two.allocate_boxes(np.array([RC]), eta=ETA, box_refine_by_species=np.array([1, 2]))
+        # 官方 push 改 box_grid_spacing ⇒ S2 过期报错指路 init_box_cache，重建以新格距刷新 S2。
         two.push_box_grid_spacing(np.array([[step * 0.7] * 3, [step] * 3]))
-        with pytest.raises(ValueError, match="不公度"):
-            init_box_cache(two, [si_upf])
-        two.push_box_grid_spacing(np.array([[step / 3.0] * 3, [step / 2.0] * 3]))
-        with pytest.raises(ValueError, match="公度加密倍数"):
-            init_box_cache(two, [si_upf])
-        assert two.box_cache_ready is False
+        init_box_cache(two, [si_upf])
+        assert two.box_cache_ready is True
+        require_box_cache(two)
     finally:
         two.close()
 

@@ -36,7 +36,6 @@ from ._box_spectral import require_box_spectral
 from ._boxes import require_boxes
 from ._expression_box import (
     _kb_integrate,
-    _kb_spherical_blocks,
     _psi_spherical,
     _require_stage_a,
     _threads_context,
@@ -58,6 +57,65 @@ def _track(owner: object) -> str:
     return str(getattr(owner, "backend", ""))
 
 
+def _spherical_box_blocks(
+    session: object, descriptor: dict
+) -> tuple[list[int], list[int], list[NDArray[np.float64]], list[NDArray[np.float64]]]:
+    """``box_spherical`` 的 f/权重块（**按盒堆叠**布局直读；ADR-0085 D4）。
+
+    同物种不同盒的固定锚与相对位移不同 ⇒ ``box_beta_y_spherical`` 逐盒堆叠（``beta_y_spherical_
+    rows``/``_offsets`` 逐盒）；本函数按盒切活表 view（零拷贝、不折权重），权重 = 既有球格点
+    物种切片。禁再走物种共享表（旧布局已废）。
+    """
+    table = np.asarray(session.box_beta_y_spherical(), dtype=np.float64).reshape(-1)  # type: ignore[attr-defined]
+    weights = np.asarray(session.box_spherical_weights(), dtype=np.float64).reshape(-1)  # type: ignore[attr-defined]
+    rows = [int(entry) for entry in descriptor["beta_y_spherical_rows"]]
+    table_offsets = [int(entry) for entry in descriptor["beta_y_spherical_offsets"]]
+    counts_by_species = [int(entry) for entry in descriptor["spherical_point_counts"]]
+    weight_offsets = [int(entry) for entry in descriptor["spherical_offsets"]]
+    box_species = [int(entry) for entry in descriptor["box_species"]]
+    if not counts_by_species or not box_species:
+        raise RuntimeError(
+            "球格点缓存表（β·Y 球表）未构建：请先 allocate_boxes(…, spherical_radial_order, "
+            "spherical_angular_order) + init_box_cache(species_bag)"
+        )
+    counts = [counts_by_species[kappa] for kappa in box_species]
+    f_blocks = [
+        table[table_offsets[box] : table_offsets[box] + rows[box] * counts[box]].reshape(
+            rows[box], counts[box]
+        )
+        for box in range(len(box_species))
+    ]
+    weight_blocks = [
+        weights[weight_offsets[kappa] : weight_offsets[kappa] + counts_by_species[kappa]]
+        for kappa in box_species
+    ]
+    return rows, counts, f_blocks, weight_blocks
+
+
+def _spherical_gradient_blocks(
+    session: object, descriptor: dict
+) -> list[NDArray[np.float64]]:
+    """``box_beta_y_gradient`` 的按盒块 view（``(3·rows_b, npt_b)``；行序 3·table_row+component）。"""
+    grad_table = np.asarray(
+        session.box_beta_y_gradient(), dtype=np.float64  # type: ignore[attr-defined]
+    ).reshape(-1)
+    rows = [int(value) for value in descriptor["beta_y_spherical_rows"]]
+    offsets = [int(value) for value in descriptor["beta_y_spherical_offsets"]]
+    counts = [int(value) for value in descriptor["spherical_point_counts"]]
+    box_species = [int(value) for value in descriptor["box_species"]]
+    boxes: list[NDArray[np.float64]] = []
+    for box, kappa in enumerate(box_species):
+        first = 3 * offsets[box]
+        count = rows[box] * counts[kappa]
+        block = grad_table[first : first + 3 * count]
+        if block.size != 3 * count:
+            raise RuntimeError(
+                f"β·Y 梯度表盒 {box} 切片长 {block.size} != 3·{count}（缓存表不完整）"
+            )
+        boxes.append(block.reshape(3 * rows[box], counts[kappa]))
+    return boxes
+
+
 def _kb_box_projection_gradient(
     session: object,
     owner: object,
@@ -66,7 +124,7 @@ def _kb_box_projection_gradient(
 ) -> tuple[NDArray[np.complex128], NDArray[np.complex128]]:
     """盒 KB 的全局 A/u（source-major ``(rank, nband)`` / ``(rank, nband, 3)``）。
 
-    A = 既有 W1（S2 ``box_beta_y_spherical``）；u = 同一 W1 多行档（f = 3× 行梯度表
+    A = 既有 W1（S2 ``box_beta_y_spherical``，按盒堆叠）；u = 同一 W1 多行档（f = 3× 行梯度表
     ``box_beta_y_gradient``，取负号 = 分部积分 ``u = −∫∇(βY)ψ``）；列选描述符
     ``kb_flat_index``（权威，禁第二置换表）。``occupation`` 长 = 占据带数（wfc(0) 前缀）。
     """
@@ -85,27 +143,8 @@ def _kb_box_projection_gradient(
             f"驻留 wfc(0) 形状 {wfc.shape} 不足以提供占据带数 {nband}"
         )
     psi_points = _psi_spherical(session, owner, 0, wfc[:nband], descriptor)
-    weights = np.asarray(session.box_spherical_weights(), dtype=np.float64).reshape(-1)  # type: ignore[attr-defined]
-    rows, counts, f_blocks, weight_blocks = _kb_spherical_blocks(session, descriptor, weights)
-    del rows
-    grad_table = np.asarray(
-        session.box_beta_y_gradient(), dtype=np.float64  # type: ignore[attr-defined]
-    ).reshape(-1)
-    species_rows = [int(value) for value in descriptor["beta_y_spherical_rows"]]
-    species_offsets = [int(value) for value in descriptor["beta_y_spherical_offsets"]]
-    species_counts = [int(value) for value in descriptor["spherical_point_counts"]]
-    box_species = [int(value) for value in descriptor["box_species"]]
-    species_grad_blocks: list[NDArray[np.float64]] = []
-    for kappa in range(len(species_rows)):
-        first = 3 * species_offsets[kappa]
-        count = species_rows[kappa] * species_counts[kappa]
-        block = grad_table[first : first + 3 * count]
-        if block.size != 3 * count:
-            raise RuntimeError(
-                f"β·Y 梯度表物种 {kappa} 切片长 {block.size} != 3·{count}（缓存表不完整）"
-            )
-        species_grad_blocks.append(block.reshape(3 * species_rows[kappa], species_counts[kappa]))
-    grad_blocks = [species_grad_blocks[kappa] for kappa in box_species]
+    _rows, counts, f_blocks, weight_blocks = _spherical_box_blocks(session, descriptor)
+    grad_blocks = _spherical_gradient_blocks(session, descriptor)
     per_band_a = _kb_integrate(session, psi_points, counts, f_blocks, weight_blocks)
     per_band_g = _kb_integrate(session, psi_points, counts, grad_blocks, weight_blocks)
     projection = np.empty((rank, nband), dtype=np.complex128)

@@ -291,6 +291,10 @@ FIELD_SPHERICAL_UPLOAD_OFFSETS = 0x0046
 #: ``[begin, stop)``，无重叠无遗漏）；``FIELD_BOX_RANK_ROUTE`` = (nbox,) 每盒 owner rank。
 FIELD_BOX_RANK_RANGES = 0x0047
 FIELD_BOX_RANK_ROUTE = 0x0048
+#: ADR-0085 D4/D8 纯追加：v_sr 盒点空间梯度表（(Σnb,3) 点主序展平 `flat[3p+comp]`；与
+#: `FIELD_BOX_SHORT_VALUES` 同批构建/就绪）与固定盒点绝对坐标（(Σnb,3) 展平）。
+FIELD_BOX_SHORT_GRADIENT = 0x0049
+FIELD_BOX_POINTS = 0x004A
 
 # ---- 字段种类 token（不上 wire，只决定编解码动作） --------------------------------
 U16 = "u16"
@@ -335,8 +339,11 @@ REQUEST_SCHEMA: dict[int, tuple[str, ...]] = {
     # wave-21/E4：球格点求积表备料（points (npoint,3) 展平 + weights (npoint,)）。
     OP_PREPARE_BOX_SPHERICAL: (ARRAY, ARRAY),
     # wave-22/B2a：S1/S2 盒缓存表驻留侧构建（box_species + rc + spherical_offsets +
-    # mask_nodes/mask_values ragged + 两个 key + eta + beta_support_radii）；wire 纯追加不 bump VERSION。
-    OP_PREPARE_BOX_CACHE: (ARRAY, ARRAY, ARRAY, RAGGED, RAGGED, U64, U64, F64, ARRAY),
+    # mask_nodes/mask_values ragged + 两个 key + eta + beta_support_radii）+ ADR-0085 D4/D8
+    # 尾部追加（box_points + box_refine + box_anchor_centers）；wire 纯追加不 bump VERSION。
+    OP_PREPARE_BOX_CACHE: (
+        ARRAY, ARRAY, ARRAY, RAGGED, RAGGED, U64, U64, F64, ARRAY, ARRAY, U64, ARRAY,
+    ),
     # wave-22/B2b：长程局域势 G 表构建（key u64；驻留侧就地构建）；psinkr 惰性 ensure
     # （[ik, iband, wfc_version]；标签相同 ⇒ 零 iFFT）。wire 纯追加不 bump VERSION。
     OP_PREPARE_VLOC_LR: (U64,),

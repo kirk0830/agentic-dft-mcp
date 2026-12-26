@@ -58,12 +58,12 @@ from adm.session._vloc_lr import _vloc_lr_key, _vloc_lr_parts, require_vloc_lr_g
 pytest.importorskip("adm._core", reason="需要 C++ 扩展 adm._core（cmake --build build-py）")
 
 _POSITIONS_ERROR = (
-    "盒几何槽的 positions 指纹与当前 positions 不符（set_positions_charges 后几何已变）："
-    "请重新调 allocate_boxes(rc_by_species, eta=15.0) 重建盒几何（禁静默重建/陈旧几何消费）"
+    "盒缓存表（S2）positions 指纹与当前 positions 代际不符（原子位置已变）：固定锚盒几何不变"
+    "（box_points 仍有效），请重新调 init_box_cache(species_bag) 刷新 S2 数值（禁静默消费过期缓存）"
 )
 _DECLARATION_ERROR = (
-    "盒几何槽的格点声明指纹与当前声明不符（positions / rc / eta / refine / margin / 全局"
-    "网格任一变化）：请重新调 allocate_boxes(rc_by_species, eta=15.0, "
+    "盒几何槽的格点声明指纹与当前声明不符（rc / eta / refine / margin / 全局网格 / 晶格"
+    "任一变化）：请重新调 allocate_boxes(rc_by_species, eta=15.0, "
     "box_refine_by_species=…, box_margin=…) 重建盒几何（禁静默重建/陈旧几何消费）"
 )
 _GEOMETRY_ERROR = (
@@ -296,7 +296,7 @@ def test_vloc_lr_key_63bit_and_version_tracking() -> None:
 
 
 def test_positions_change_raises_three_box_guards_with_same_text() -> None:
-    """注入⑥：改 positions 一位 ⇒ require_boxes / require_box_cache / require_vloc_lr_g 全抛同文本。"""
+    """注入⑥：改 positions 一位 ⇒ require_boxes 放行（D4 固定锚几何不变）；两 S2 守卫抛同文本。"""
     upf = read_upf(cases.SI_UPF)
     session = _spherical_session(upf)
     try:
@@ -307,7 +307,8 @@ def test_positions_change_raises_three_box_guards_with_same_text() -> None:
         moved = np.asarray(session.positions(), dtype=np.float64).copy()
         moved[0, 0] += 0.125
         session.push_positions(moved)
-        for guard in (require_boxes, require_box_cache, require_vloc_lr_g):
+        assert require_boxes(session)["nbox"] == 1  # 固定锚几何不变 ⇒ 几何锚守卫放行
+        for guard in (require_box_cache, require_vloc_lr_g):
             with pytest.raises(RuntimeError) as captured:
                 guard(session)
             assert str(captured.value) == _POSITIONS_ERROR
@@ -376,10 +377,10 @@ def test_same_value_reentry_passes_with_zero_version_path_sha256(monkeypatch) ->
         monkeypatch.setattr(box_cache_module, "_geometry_key", counting_geo)
         monkeypatch.setattr(boxes_residency, "_build_spherical", counting_sph)
 
-        require_boxes(session)  # positions 内容指纹 = 唯一 sha256（1×/调用）
+        require_boxes(session)  # 几何锚守卫放行（positions_version O(1) 比对 ⇒ 零 sha256）
         require_box_cache(session)
         require_vloc_lr_g(session)  # 嵌套 require_box_cache → require_boxes
-        assert counts == {"geometry.py": 3, "residency.py": 0, "_box_cache.py": 0, "_vloc_lr.py": 0}
+        assert counts == {"geometry.py": 0, "residency.py": 0, "_box_cache.py": 0, "_vloc_lr.py": 0}
         assert calls == {"declaration_fp": 0, "geometry_key": 0, "sphere_fallback": 0}
     finally:
         session.close()

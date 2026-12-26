@@ -143,17 +143,18 @@ def _descriptor_or_error(owner: object) -> dict[str, object]:
 
 #: 声明分量不符错误文本（版本路径与 D3 回退路径共用；事件化前后逐字一致）。
 _DECLARATION_ERROR = (
-    "盒几何槽的格点声明指纹与当前声明不符（positions / rc / eta / refine / margin / 全局"
-    "网格任一变化）：请重新调 allocate_boxes(rc_by_species, eta=15.0, "
+    "盒几何槽的格点声明指纹与当前声明不符（rc / eta / refine / margin / 全局网格 / 晶格"
+    "任一变化）：请重新调 allocate_boxes(rc_by_species, eta=15.0, "
     "box_refine_by_species=…, box_margin=…) 重建盒几何（禁静默重建/陈旧几何消费）"
 )
 
 
-def _require_declaration(owner: object, descriptor: dict[str, object], positions: object) -> None:
-    """声明分量守卫：版本槽有值 ⇒ ``declaration_version`` 比对（O(1)）；否则 D3 内容哈希回退。
+def _require_declaration(owner: object, descriptor: dict[str, object]) -> None:
+    """几何锚声明守卫：版本槽有值 ⇒ ``declaration_version`` 比对（O(1)）；否则 D3 内容哈希回退。
 
     ``declaration_version`` 写点唯一 = ``allocate_boxes`` 完整重建（``_store_descriptor``）；
     同值短路不 bump。非移动 ``allocate_forces`` / ``allocate_potential`` 不触动 ⇒ 不误报。
+    **不含实时 positions**（ADR-0085 D4 固定锚解耦）。
     """
     current_version = declaration_version_of(owner)
     recorded_version = descriptor.get("declaration_version")
@@ -161,15 +162,15 @@ def _require_declaration(owner: object, descriptor: dict[str, object], positions
         if int(recorded_version) != int(current_version):
             raise RuntimeError(_DECLARATION_ERROR)
         return
-    from adm.scf.atom_box import _session_grid  # noqa: PLC0415（避开 adm.scf ↔ adm.session 导入环）
+    from adm.scf.atom_box import _session_grid, session_cell  # noqa: PLC0415（避开导入环）
 
     current_declaration = grid_declaration_fingerprint(
-        positions,
         np.asarray(descriptor["rc_by_species"], dtype=np.float64),
         float(descriptor["eta"]),
         np.asarray(descriptor["box_refine_by_species"], dtype=np.int64),
         float(descriptor["box_margin"]),
         _session_grid(owner)[0],
+        session_cell(owner),
     )
     if current_declaration != descriptor["grid_declaration_fingerprint"]:
         raise RuntimeError(_DECLARATION_ERROR)
@@ -179,19 +180,14 @@ def require_boxes(session: object) -> dict[str, object]:
     """盒几何消费守卫（E2 ``requires=("boxes",)`` 与 box_* 访问器共用）。
 
     数据存在性 + 单维分派（D10 无布尔旗标）：缺槽/未就绪 ⇒ ``RuntimeError`` 指路
-    ``allocate_boxes``；positions 内容指纹不符 ⇒ ``RuntimeError`` 要求重建（保留内容指纹防
-    ABA + 保 nspin=2 同值重推）；格点声明版本（``declaration_version``，槽 ``None`` ⇒ D3 内容
-    哈希回退）不符 ⇒ 同上（禁陈旧几何消费）。通过时返回描述符。
+    ``allocate_boxes``；几何锚声明版本（``declaration_version``，槽 ``None`` ⇒ D3 内容哈希
+    回退）不符 ⇒ 同上（禁陈旧几何消费）。**positions 移动不使几何声明失效**（ADR-0085 D4：
+    盒几何固定锚；S2 数值失效由 ``require_box_cache`` 的 positions 代际守卫单独指路
+    ``init_box_cache``）。通过时返回描述符。
     """
     owner = _owner(session)
     descriptor = _descriptor_or_error(owner)
-    current_positions = _current_positions(owner)
-    if positions_fingerprint(current_positions) != descriptor["positions_fingerprint"]:
-        raise RuntimeError(
-            "盒几何槽的 positions 指纹与当前 positions 不符（set_positions_charges 后几何已变）："
-            "请重新调 allocate_boxes(rc_by_species, eta=15.0) 重建盒几何（禁静默重建/陈旧几何消费）"
-        )
-    _require_declaration(owner, descriptor, current_positions)
+    _require_declaration(owner, descriptor)
     return descriptor
 
 
@@ -274,10 +270,11 @@ def _declaration_matches(
     descriptor = getattr(owner, _DESCRIPTOR_ATTR, None)
     if not _boxes_ready(owner) or not isinstance(descriptor, dict):
         return False
-    from adm.scf.atom_box import _session_grid  # noqa: PLC0415（避开 adm.scf ↔ adm.session 导入环）
+    from adm.scf.atom_box import _session_grid, session_cell  # noqa: PLC0415（避开 adm.scf ↔ adm.session 导入环）
     from adm.scf.box_local_grid import (  # noqa: PLC0415
         build_box_local_grids,
         resolve_box_declarations,
+        single_box_refine,
     )
 
     from .._pwproj import species_meta  # noqa: PLC0415（延迟：避开导入环）
@@ -296,14 +293,17 @@ def _declaration_matches(
             f"rc_by_species 长度 {radii.size} != nspecies {int(nspecies)}（allocate_forces 的物种数）"
         )
     shape, spacing, lengths = _session_grid(owner)
+    cell = session_cell(owner)
     refine, margin = resolve_box_declarations(
         int(nspecies), spacing, box_refine_by_species, box_margin
     )
+    single_box_refine(refine)
     positions = _current_positions(owner)
+    # 分配时 positions 快照比对：positions 已变 ⇒ 不短路（按新位置重新锚定盒几何）。
     if positions_fingerprint(positions) != descriptor["positions_fingerprint"]:
         return False
     if (
-        grid_declaration_fingerprint(positions, radii, float(eta), refine, margin, shape)
+        grid_declaration_fingerprint(radii, float(eta), refine, margin, shape, cell)
         != descriptor["grid_declaration_fingerprint"]
     ):
         return False
@@ -319,7 +319,7 @@ def _declaration_matches(
         if int(spherical.get("angular_order", -1)) != int(spherical_angular_order):
             return False
     local_grids = build_box_local_grids(
-        positions, radii, species_index, shape, spacing, lengths, refine, margin
+        positions, radii, species_index, shape, spacing, lengths, refine, margin, cell=cell
     )
     expected_geometry = _declaration_geometry_key(local_grids)
     from .._box_cache import _geometry_key  # noqa: PLC0415（延迟：避开导入环）
@@ -711,11 +711,17 @@ def boxes_descriptor(session: object) -> dict[str, object]:
     """
     descriptor = require_boxes(session)
     copied = dict(descriptor)
-    scalar_keys = ("rc", "rc_by_species", "mesh_shape", "box_refine_by_species", "grid_npt")
-    matrix_keys = ("fields", "grid_shape", "grid_origin", "grid_spacing", "grid_halfwidth")
+    scalar_keys = ("rc", "rc_by_species", "box_species", "mesh_shape", "box_refine_by_species", "grid_npt")
+    matrix_keys = (
+        "fields", "grid_shape", "grid_origin", "grid_spacing", "grid_halfwidth",
+        "box_anchor_centers", "cell",
+    )
     for key in scalar_keys:
         copied[key] = list(descriptor[key])  # type: ignore[arg-type]
     for key in matrix_keys:
         value = descriptor[key]
         copied[key] = [list(row) for row in value] if key != "fields" else dict(value)  # type: ignore[union-attr]
+    copied["box_step_matrix"] = [
+        [list(row) for row in matrix] for matrix in descriptor["box_step_matrix"]  # type: ignore[union-attr]
+    ]
     return copied

@@ -170,9 +170,10 @@ def _spherical_host_blocks(session: Session, descriptor: dict) -> tuple:
     weight_offsets = [int(entry) for entry in descriptor["spherical_offsets"]]
     f_blocks = []
     weight_blocks = []
-    for kappa in [int(entry) for entry in descriptor["box_species"]]:
-        first = table_offsets[kappa]
-        nrows, npt = rows[kappa], counts[kappa]
+    # ADR-0085 D4：球表按盒堆叠（rows/offsets 逐盒）——逐盒取自己的表/权重切片。
+    for box, kappa in enumerate([int(entry) for entry in descriptor["box_species"]]):
+        first = table_offsets[box]
+        nrows, npt = rows[box], counts[kappa]
         f_blocks.append(table[first : first + nrows * npt].reshape(nrows, npt))
         weight_blocks.append(weight_table[weight_offsets[kappa] : weight_offsets[kappa] + npt])
     return f_blocks, weight_blocks
@@ -367,12 +368,7 @@ def test_gpu_integrate_boxes_spherical_matches_cpu(si_upf: dict) -> None:
             cpu_out = _cpu_integrate(psi_points, f_cpu, w_cpu)
             diff = _max_diff(device_host, cpu_out)
             rel = _relative(device_host, cpu_out)
-            rows = int(
-                sum(
-                    int(desc_gpu["beta_y_spherical_rows"][int(kappa)])
-                    for kappa in desc_gpu["box_species"]
-                )
-            )
+            rows = int(sum(int(entry) for entry in desc_gpu["beta_y_spherical_rows"]))
             index = np.asarray(desc_gpu["kb_flat_index"], dtype=np.int64)
             becp_gap = _max_diff(device_host[:, index], cpu_out[:, index])
             print(

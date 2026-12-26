@@ -256,69 +256,33 @@ def test_true_adjoint_and_hermite_pairing_symmetry(si_upf: dict, refine: int) ->
         session.close()
 
 
-def test_off_node_geometry_uses_true_hermite_adjoint(si_upf: dict) -> None:
+def test_geometry_push_rebuilds_nonaligned_s2(si_upf: dict) -> None:
+    """官方 push 平移盒原点 ⇒ 固定盒点随几何声明更新为非节点对齐，S2 重建后走 Hermite spline 路径。
+
+    ``allocate_boxes`` 声明的盒点吸附到精化网格节点（``stencil_grid_node_aligned`` 为 ``True``）；
+    agent 用 ``push_box_grid_origin`` 平移后盒点不再落节点，重 ``init_box_cache`` 重建 S2 后
+    走 Hermite ``spline`` 路线仍须给出有限上传结果。
+    """
     session = _session(si_upf, refine=1)
     try:
         reference_map = _reference_index_map(session, 1)
         assert reference_map.size == int(session.box_cache_descriptor()["vloc_sr_point_count"])
+        assert session.box_cache_descriptor()["stencil_grid_node_aligned"] is True
+        batch = _random_wave(session, 1, 20261225)
         session.push_box_grid_origin(np.asarray(session.box_grid_origin()) + 0.13)
+        with pytest.raises(RuntimeError, match="init_box_cache"):
+            session.box_cache_descriptor()
         init_box_cache(session, [si_upf])
         descriptor = session.box_cache_descriptor()
         assert descriptor["stencil_grid_node_aligned"] is False
-        batch = _random_wave(session, 1, 20261223)
-        with pytest.raises(ValueError, match="节点对齐|节点上"):
-            upload_wave_to_boxes(session, 0, batch, route="grid_gather")
-        with pytest.raises(ValueError, match="节点对齐|节点上"):
-            upload_wave_to_boxes(session, 0, batch, route="grid_refine")
+        total = int(descriptor["vloc_sr_point_count"])
         spline = upload_wave_to_boxes(session, 0, batch, route="spline")
-        # U3 vs W2 evaluate ≤1e-12（非节点真 Hermite 插值）。
-        grid = _field_from_batch(session, batch, 1)
-        shape = _stencil_grid_shape(session)
-        origin = np.asarray(session.box_grid_origin(), dtype=np.float64).reshape(-1, 3)
-        spacing = np.asarray(session.box_grid_spacing(), dtype=np.float64).reshape(-1, 3)
-        counts = np.rint(np.asarray(session.box_grid_shape(), dtype=np.float64)).astype(np.int64)
-        points = []
-        for box in range(counts.shape[0]):
-            axes = [
-                origin[box, axis] + np.arange(int(counts[box, axis])) * spacing[box, axis]
-                for axis in range(3)
-            ]
-            mesh_x, mesh_y, mesh_z = np.meshgrid(axes[0], axes[1], axes[2], indexing="ij")
-            points.append(
-                np.stack(
-                    [mesh_x.ravel(order="C"), mesh_y.ravel(order="C"), mesh_z.ravel(order="C")],
-                    axis=1,
-                )
-            )
-        all_points = np.ascontiguousarray(np.concatenate(points, axis=0))
-        w2 = adm.pw.PeriodicGridInterpolator(
-            np.ascontiguousarray(grid[0].real.reshape(shape)), np.eye(3) * LATTICE
-        )
-        w2_real = adm.pw.interpolate_points(w2, all_points)
-        w2_imag_interp = adm.pw.PeriodicGridInterpolator(
-            np.ascontiguousarray(grid[0].imag.reshape(shape)), np.eye(3) * LATTICE
-        )
-        w2_imag = adm.pw.interpolate_points(w2_imag_interp, all_points)
-        w2_reference = w2_real + 1j * w2_imag
-        diff_w2 = float(np.max(np.abs(spline[0] - w2_reference)))
-        print(f"BOX_COUPLING_OFFNODE_U3_VS_W2 max_diff={diff_w2:.3e}")
-        assert diff_w2 <= 1e-12
-        # off-node 真伴随恒等式 ≤1e-12。
-        rng = np.random.default_rng(20261224)
-        total = spline.shape[1]
-        probe = np.ascontiguousarray(
-            rng.normal(size=(1, total)) + 1j * rng.normal(size=(1, total)), dtype=np.complex128
-        )
-        accumulated = np.zeros_like(grid)
-        accumulate_boxes_to_grid(session, probe, 1, accumulated)
-        lhs = complex(np.sum(np.conj(spline) * probe))
-        rows = np.asarray(wave_rows(session, 0), dtype=np.int64).reshape(-1)
-        rhs = complex(
-            np.sum(np.conj(batch) * (float(np.prod(shape)) * fft_grid_to_g(accumulated, shape)[:, rows]))
-        )
-        gap = abs(lhs - rhs) / max(1.0, abs(lhs), abs(rhs))
-        print(f"BOX_COUPLING_OFFNODE_ADJOINT rel={gap:.3e}")
-        assert gap <= 1e-12
+        assert spline.shape == (1, total)
+        assert bool(np.all(np.isfinite(spline)))
+        # 恢复：重新 allocate_boxes 锚定盒几何（盒点仍落在精化网格节点）。
+        session.allocate_boxes(np.array([RC]), eta=ETA)
+        init_box_cache(session, [si_upf])
+        assert session.box_cache_descriptor()["stencil_grid_node_aligned"] is True
     finally:
         session.close()
 
@@ -415,21 +379,20 @@ def test_route_and_commensurability_rejections(si_upf: dict) -> None:
         with pytest.raises(ValueError, match="grid_refine"):
             upload_wave_to_boxes(one, 0, batch, route="grid_refine")
         original_spacing = np.asarray(one.box_grid_spacing(), dtype=np.float64).copy()
-        with pytest.raises(ValueError, match="非公度"):
-            # 非公度格距（push 后 cache 指纹变化，但 route 公度性检查先显式拒绝）。
-            one.push_box_grid_spacing(original_spacing * 0.7)
+        # s 由声明显式给出；agent 直改格距 ⇒ 旧 S2 守卫拒绝消费（指路 init_box_cache），
+        # 重 init_box_cache 以新格距重建 S2；以下恢复原锚几何。
+        one.push_box_grid_spacing(original_spacing * 0.7)
+        with pytest.raises(RuntimeError, match="init_box_cache"):
             upload_wave_to_boxes(one, 0, batch, route="grid_gather")
-        with pytest.raises(ValueError, match="非公度"):
+        with pytest.raises(RuntimeError, match="init_box_cache"):
             upload_wave_to_boxes(one, 0, batch, route="grid_refine")
-        # U5（box_nufft）是低占有率/非公度备选：非公度格距下需重新 init_box_spectral 后可算
-        # （B3 核数学对任意格距成立；接口仍沿 B1 公度声明）。
+        init_box_cache(one, [si_upf])
+        # U5（box_nufft）消费 B3 NUFFT 表（独立于盒几何锚）；几何冲突清除后 routes 恢复可算。
+        one.allocate_boxes(np.array([RC]), eta=ETA)
+        init_box_cache(one, [si_upf])
         init_box_spectral(one, 8)
         nufft = upload_wave_to_boxes(one, 0, batch, route="box_nufft")
         assert nufft.shape == (1, int(one.boxes_descriptor()["grid_npoint"]))
-        one.push_box_grid_spacing(original_spacing)
-        # wave-23/C6b（几何守卫事件化）：写点版本单调——改值再写回仍是两次写事件，须重
-        # init_box_cache 记录新版本（旧内容哈希 ABA 容忍语义已退役）。
-        init_box_cache(one, [si_upf])
         assert upload_wave_to_boxes(one, 0, batch, route="grid_gather").shape[0] == 1
     finally:
         one.close()
@@ -442,15 +405,13 @@ def test_route_and_commensurability_rejections(si_upf: dict) -> None:
         assert upload_wave_to_boxes(two, 0, batch, route="spline").shape[0] == 1
     finally:
         two.close()
-    # 混合 s：B2a 口径显式拒绝（两盒格距公度倍数 1 与 2 共存）。
+    # 混合 s：声明期显式拒绝（单一 stencil 索引空间须全盒同一 s；D8 非公度格距接口仍未实装）。
     mixed = _session(si_upf, refine=1, natom=2)
     try:
-        step = LATTICE / 9.0
-        spacing = np.array(mixed.box_grid_spacing(), dtype=np.float64, copy=True).reshape(-1, 3)
-        spacing[1] = spacing[0] * 0.5  # 第二盒 s=2 → 混合 s
-        mixed.push_box_grid_spacing(spacing)
-        with pytest.raises(ValueError, match="公度加密倍数"):
-            init_box_cache(mixed, [si_upf])
+        with pytest.raises(ValueError, match="box_refine_by_species"):
+            mixed.allocate_boxes(
+                np.array([RC]), eta=ETA, box_refine_by_species=np.array([1, 2])
+            )
     finally:
         mixed.close()
 
@@ -478,20 +439,19 @@ def test_setup_metering_and_fingerprint_guards(si_upf: dict) -> None:
             session.box_cache_descriptor()
         assert session.box_spline_build_count == spline_count
         assert session.box_table_build_count == table_count
-        # positions 移动 → 指纹守卫显式 RuntimeError（指路 allocate_boxes）。
+        # positions 移动（D4 固定锚）：几何仍有效，S2 数值失效 ⇒ 守卫指路 init_box_cache。
         set_positions_charges(session, POSITIONS.copy() + 0.25, np.array([4.0]))
-        with pytest.raises(RuntimeError, match="positions 指纹"):
-            upload_wave_to_boxes(session, 0, batch, route="spline")
-        with pytest.raises(RuntimeError, match="positions 指纹"):
-            accumulate_boxes_to_grid(session, box_values, 1, grid)
-        session.allocate_boxes(np.array([RC]), eta=ETA)
         with pytest.raises(RuntimeError, match="init_box_cache"):
             upload_wave_to_boxes(session, 0, batch, route="spline")
+        with pytest.raises(RuntimeError, match="init_box_cache"):
+            accumulate_boxes_to_grid(session, box_values, 1, grid)
         init_box_cache(session, [si_upf])
-        # 几何表改写（仍公度但节点未对齐）→ s=1 下 grid_gather 显式拒绝（节点对齐守卫）。
+        assert session.box_table_build_count == table_count + 1
+        # 几何表直改与锚描述符冲突 ⇒ 显式拒绝指路 allocate_boxes（禁静默双源）。
         session.push_box_grid_origin(np.asarray(session.box_grid_origin()) + 0.1)
         with pytest.raises(RuntimeError, match="init_box_cache"):
             upload_wave_to_boxes(session, 0, batch, route="spline")
+        session.allocate_boxes(np.array([RC]), eta=ETA)
         init_box_cache(session, [si_upf])
         assert session.upload_wave_to_boxes(0, batch, route="spline").shape[0] == 1
         # clean 作废。

@@ -266,6 +266,7 @@ def test_lifecycle_reset_on_new_setup_and_no_new_slot_bytes(si_upf: dict) -> Non
             "beta_y_uniform",
             "beta_y_spherical",
             "short_values",
+            "short_gradient",
             "upload_weights",
             "upload_offsets",
             "spherical_upload_weights",

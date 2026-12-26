@@ -278,6 +278,8 @@ def _cache_arrays(session: Session) -> dict[str, np.ndarray]:
         "beta_y_uniform": session.box_beta_y_uniform(),
         "beta_y_spherical": session.box_beta_y_spherical(),
         "short_values": session.box_short_values(),
+        "short_gradient": session.box_short_gradient(),
+        "box_points": session.box_points(),
         "upload_weights": session.box_upload_weights(),
         "upload_offsets": session.box_upload_offsets(),
     }
@@ -322,7 +324,7 @@ def test_mpi_box_cache_tables_match_serial_bitwise_and_counts(ranks: int) -> Non
         descriptor = session.box_cache_descriptor()
         assert descriptor["nbox"] == 2
         assert descriptor["beta_y_uniform_rows"] == [4, 4]
-        assert descriptor["beta_y_spherical_rows"] == [4]
+        assert descriptor["beta_y_spherical_rows"] == [4, 4]  # 按盒堆叠（D4）
         for key in reference["descriptor"]:
             if key in ("s1_key", "s2_key", "box_geometry_fingerprint", "fields"):
                 continue
@@ -369,8 +371,9 @@ def test_mpi_box_cache_positions_rc_invalidation_and_s1_retention(ranks: int) ->
         first = session.box_cache_descriptor()
         assert first["spline_build_count"] == 2
         set_positions_charges(session, POSITIONS.copy() + 0.25, np.array([4.0, 4.0]))
-        with pytest.raises(RuntimeError, match="positions 指纹"):
-            session.boxes_descriptor()
+        session.boxes_descriptor()  # D4 固定锚：positions 移动不使几何声明失效
+        with pytest.raises(RuntimeError, match="init_box_cache"):
+            session.box_cache_descriptor()
         session.allocate_boxes(np.array([RC]), eta=15.0)
         with pytest.raises(RuntimeError, match="init_box_cache"):
             session.box_cache_descriptor()
@@ -413,6 +416,9 @@ def test_mpi_box_cache_wire_constants_and_schemas() -> None:
         ops.U64,
         ops.F64,  # wave-38/RS-C1：eta（wire 纯追加）
         ops.ARRAY,  # wave-38/RS-C1a：beta_support_radii（逐通道 UPF cutoff_radius；wire 纯追加）
+        ops.ARRAY,  # ADR-0085 D4/D8：box_points（(Σnb,3) 固定盒点）
+        ops.U64,  # ADR-0085 D4/D8：box_refine（显式公度加密整数 s）
+        ops.ARRAY,  # ADR-0085 D4：box_anchor_centers（(nbox,3) 球固定锚中心）
     )
     assert ops.REPLY_SCHEMA[ops.OP_PREPARE_BOX_CACHE] == (ops.U64, ops.U64)
 

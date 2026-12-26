@@ -598,6 +598,35 @@ void calc_short_box_table(const CubicSpline1D& short_spline, double cutoff_radiu
     }
 }
 
+void calc_short_gradient_table(const CubicSpline1D& short_spline, double cutoff_radius,
+                                   std::span<const double> radii, std::span<const double> unit,
+                                   std::span<double> gradient) {
+    const std::size_t point_count = radii.size();
+    if (unit.size() != 3U * point_count) {
+        throw std::invalid_argument("calc_short_gradient_table: unit 长(" +
+                                    std::to_string(unit.size()) + ")须等于 3·点数(" +
+                                    std::to_string(3U * point_count) + ")");
+    }
+    if (gradient.size() != 3U * point_count) {
+        throw std::invalid_argument("calc_short_gradient_table: gradient 长(" +
+                                    std::to_string(gradient.size()) + ")须等于 3·点数(" +
+                                    std::to_string(3U * point_count) + ")");
+    }
+    if (point_count == 0U) {
+        return;
+    }
+    std::vector<double> derivative(point_count, 0.0);
+    short_spline.evaluate_derivative_batch(radii, std::span<double>(derivative));
+    for (std::size_t point = 0U; point < point_count; ++point) {
+        const bool inside = radii[point] <= cutoff_radius;
+        for (std::size_t component = 0U; component < 3U; ++component) {
+            // 零半径点 unit = 0（既有 calc_displacement_radii_unit 约定）⇒ 梯度严格 0。
+            gradient[3U * point + component] =
+                inside ? derivative[point] * unit[3U * point + component] : 0.0;
+        }
+    }
+}
+
 void calc_short_radial_fourier(const CubicSpline1D& short_spline, std::span<const double> nodes,
                                double cutoff_radius, std::span<const double> q_values,
                                std::span<double> values) {

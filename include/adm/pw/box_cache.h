@@ -114,6 +114,19 @@ void calc_beta_y_gradient(const CubicSpline1D& radial_spline,
 void calc_short_box_table(const CubicSpline1D& short_spline, double cutoff_radius,
                         std::span<const double> radii, std::span<double> values);
 
+// v_sr 盒点空间梯度表（S2，ADR-0085 D4）：`∇_r v_sr(r_p) = (dv_sr/dr)(r_p) · unit_p`，径向
+// 导数取 S1 `v_sr` 样条的解析一阶导（`CubicSpline1D::evaluate_derivative_batch`，禁有限差分
+// 近似）。`radii` 长 = npoint；`unit` 长 = 3·npoint（(npoint,3) 行主序单位方向，同
+// `calc_displacement_radii_unit` 输出；零半径点 unit 为零向量 ⇒ 梯度严格 0）；`radii[p] >
+// cutoff_radius`（即 `!(radii[p] <= cutoff_radius)`）或非有限半径严格取 0（与
+// `calc_short_box_table` 同一截断条件）。输出布局 = 扁平 **`(npoint, 3)` C-order 点主序**：
+// `gradient[3·p + component]`（component 0/1/2 = x/y/z；与 `calc_beta_y_gradient` 的
+// `(3·nrows, npoint)` 布局不同）。`gradient` 长 = 3·npoint，调用方分配。
+// 显式拒绝（std::invalid_argument）：尺寸不符。
+void calc_short_gradient_table(const CubicSpline1D& short_spline, double cutoff_radius,
+                                   std::span<const double> radii, std::span<const double> unit,
+                                   std::span<double> gradient);
+
 // v̂_sr,κ(q) 径向傅里叶变换（wave-22/B2b；长程局域势 V_lr 装配的 setup 求积）：
 //   v̂_sr,κ(q) = 4π ∫₀^{rc} v_sr,κ(r)·sinc(q·r)·r² dr，sinc(x) = sin(x)/x（sinc(0) = 1）。
 // 消费 B2a S1 v_sr 样条（`short_spline` 单通道 NOT_A_KNOT 口径；`nodes` = 其节点表，与样条

@@ -44,6 +44,8 @@ TABLES = (
     "box_beta_y_uniform",
     "box_beta_y_spherical",
     "box_short_values",
+    "box_short_gradient",
+    "box_points",
     "box_upload_weights",
     "box_upload_offsets",
     "spherical_upload_weights",
@@ -107,6 +109,8 @@ def test_gpu_box_cache_tables_match_cpu(si_upf: dict, refine: int | None) -> Non
             for name in (
                 "box_beta_y_uniform",
                 "box_short_values",
+                "box_short_gradient",
+                "box_points",
                 "box_upload_weights",
                 "box_upload_offsets",
             ):
@@ -125,8 +129,9 @@ def test_gpu_box_cache_tables_match_cpu(si_upf: dict, refine: int | None) -> Non
             uniform = int(descriptor["beta_y_uniform_offsets"][-1])
             spherical = int(descriptor["beta_y_spherical_offsets"][-1])
             s_stencil = int(descriptor["spherical_stencil_entry_count"])
+            # ADR-0085 D4：∇v_sr 盒点梯度表与固定盒点各 (Σnb,3) = 3·points 个 f64 同批驻留。
             expected = spline_bytes + 8 * (
-                uniform + 3 * spherical + points
+                uniform + 3 * spherical + points + 3 * points + 3 * points
                 + 2 * 64 * points + 2 * s_stencil
             )
             assert descriptor["box_cache_bytes"] == expected
@@ -234,30 +239,31 @@ def test_gpu_box_cache_fingerprint_rebuild_counts(si_upf: dict) -> None:
         assert counts() == (2, 1, 1)
         extra = {"spherical_radial_order": ORDERS[0], "spherical_angular_order": ORDERS[1]}
 
-        # positions 变：s1_key 不变 ⇒ S1 不重建；S2 重建；球表普通离子步不重建（H2）。
+        # positions 变：s1_key 不变 ⇒ S1 不重建；S2 重建；球表键含 positions 指纹（D4 相对位移
+        # 随原子离锚变）⇒ 球表也重建。
         set_positions_charges(gpu, POSITIONS + np.array([[0.3, 0.0, 0.0]]), CHARGES)
         gpu.allocate_boxes(np.array([RC]), eta=ETA, **extra)
         init_box_cache(gpu, [si_upf])
-        assert counts() == (2, 2, 1)
+        assert counts() == (2, 2, 2)
 
-        # 盒几何变（refine）：S1 不重建；S2 重建；球表独立内容键不重建。
+        # 盒几何变（refine，positions 不变）：S1 不重建；S2 重建；球表内容键不变（不重建）。
         gpu.allocate_boxes(
             np.array([RC]), eta=ETA, box_refine_by_species=np.array([2], dtype=np.int64), **extra
         )
         init_box_cache(gpu, [si_upf])
-        assert counts() == (2, 3, 1)
+        assert counts() == (2, 3, 2)
 
         # rc 变（S1 声明）：S1 / S2 / 球表全部重建。
         gpu.allocate_boxes(np.array([RC + 0.25]), eta=ETA, **extra)
         init_box_cache(gpu, [si_upf])
-        assert counts() == (4, 4, 2)
+        assert counts() == (4, 4, 3)
 
         # 直改球格点两表（sphere_version bump）⇒ 仅球表重建（S2/S1 键不变）。
         points = np.asarray(gpu.box_spherical_points()).copy()
         points[0, 0] += 0.01
         gpu.push_box_spherical_points(points)
         init_box_cache(gpu, [si_upf])
-        assert counts() == (4, 4, 3)
+        assert counts() == (4, 4, 4)
 
         # 显式数据面：七表读（device 快照）+ push 写回。
         values = np.asarray(gpu.box_beta_y_uniform()).copy()
@@ -266,6 +272,8 @@ def test_gpu_box_cache_fingerprint_rebuild_counts(si_upf: dict) -> None:
         assert np.array_equal(np.asarray(gpu.box_beta_y_uniform()), values)
         for name in (
             "box_short_values",
+            "box_short_gradient",
+            "box_points",
             "box_upload_weights",
             "box_upload_offsets",
             "spherical_upload_weights",

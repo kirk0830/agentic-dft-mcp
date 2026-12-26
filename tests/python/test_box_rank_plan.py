@@ -129,11 +129,9 @@ def test_threads_plan_lifecycle_same_value_no_rebuild_and_guards() -> None:
         # 同值不重建：重复 init 不增 build_count，不重复下推。
         session.init_box_rank_plan()
         assert session.box_rank_descriptor()["build_count"] == 1
-        # 格点声明指纹变更（positions 移动）⇒ 消费入口显式错误指路重新 setup/allocate_boxes。
+        # 固定锚（D4）：positions 移动不动盒几何 ⇒ 盒→rank 计划不失效（build_count 仍 1）。
         set_positions_charges(session, POSITIONS.copy() + 0.25, np.array([4.0, 4.0]))
-        for call in (session.box_rank_descriptor, session.box_rank_ranges, session.init_box_rank_plan):
-            with pytest.raises(RuntimeError, match="allocate_boxes"):
-                call()
+        assert session.box_rank_descriptor()["build_count"] == 1
         session.allocate_boxes(np.array([RC]), eta=15.0)
         assert session.box_rank_ready is False
         session.init_box_rank_plan()

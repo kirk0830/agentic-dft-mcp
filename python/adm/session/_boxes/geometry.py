@@ -218,32 +218,34 @@ def reset_box_versions(owner: object) -> None:
 
 
 def grid_declaration_fingerprint(
-    positions: object,
     rc_by_species: object,
     eta: float,
     box_refine_by_species: object,
     box_margin: float,
     mesh_shape: object,
+    cell: object,
 ) -> str:
-    """格点声明指纹：``sha256(positions ‖ rc ‖ eta ‖ refine ‖ margin ‖ 全局 mesh_shape)``。
+    """几何锚声明指纹：``sha256(rc ‖ eta ‖ refine ‖ margin ‖ 全局 mesh_shape ‖ cell)``。
 
-    任一项变化都改变指纹 ⇒ :func:`adm.session._boxes.require_boxes` 与一切消费入口显式
+    **不含实时 positions**（ADR-0085 D4 固定锚解耦）：盒几何在 ``allocate_boxes`` 一次锚定，
+    原子移动不使几何声明失效（S2 数值失效走 ``s2_key`` 的 positions 分量）。任一纯几何输入
+    变化都改变指纹 ⇒ :func:`adm.session._boxes.require_boxes` 与一切消费入口显式
     ``RuntimeError`` 指路重建（禁布尔 stale 旗标，D10）。纯 Python 复算，跨轨（threads/mpi）
     逐位一致；数组以 float64/int64 C 连续字节入哈希（``-0.0`` 归一化为 ``+0.0``）。
 
     Args:
-        positions: (natom, 3) 当前原子位置（Bohr）。
         rc_by_species: (nspecies,) 截断半径声明（Bohr）。
         eta: Wang mask 参数。
         box_refine_by_species: (nspecies,) int64 公度加密倍数声明。
         box_margin: 解析后的盒半宽余量（Bohr）。
         mesh_shape: 全局网格形状 (nx, ny, nz)。
+        cell: (3, 3) 晶格矩阵（行 = 晶格矢量；D8 非正交）。
 
     Returns:
         64 位十六进制 sha256 指纹。
     """
     digest = hashlib.sha256()
-    digest.update(_array_fingerprint(positions).encode("ascii"))
+    digest.update(_array_fingerprint(np.asarray(cell, dtype=np.float64).reshape(3, 3)).encode("ascii"))
     digest.update(_array_fingerprint(rc_by_species).encode("ascii"))
     digest.update(np.asarray([float(eta) + 0.0], dtype=np.float64).tobytes())
     digest.update(np.asarray([float(box_margin) + 0.0], dtype=np.float64).tobytes())
@@ -281,12 +283,14 @@ def _build_local_arrays(
     local_grids: list[BoxLocalGrid],
     species_index: np.ndarray,
     radial_cache: dict[int, tuple[np.ndarray, np.ndarray]],
+    cell: np.ndarray,
 ) -> tuple[dict[str, np.ndarray], dict[str, object]]:
     """盒自有格点五张驻留表 + ``box_grid_offsets`` + descriptor 标量元数据（setup 一次）。
 
-    点坐标隐式（``origin + i·h``），**不物化**；权重 = 逐点 ``ΔV = hx·hy·hz``（每盒常数，保留
-    逐点形态兼容 W1 求积核）；mask = 自有格点半径上的 Wang mask 采样（同一径向表/样条）。
-    ``box_grid_shape`` 以 f64 精确保存整数语义（E3 口径，< 2^53）。
+    点坐标隐式（``origin + Σ_j i_j·v_j``；正交退化为 ``origin + i·h``），**不物化**；权重 =
+    逐点求积体积元（正交 = ``hx·hy·hz`` 逐位不变；非正交 = ``|det(cell)|·du_1·du_2·du_3``，每盒
+    常数，保留逐点形态兼容 W1 求积核）；mask = 自有格点半径上的 Wang mask 采样（同一径向表/
+    样条）。``box_grid_shape`` 以 f64 精确保存整数语义（E3 口径，< 2^53）。
     """
     from adm.scf.box_local_grid import calc_local_grid_mask  # noqa: PLC0415（避开导入环）
 
@@ -297,12 +301,17 @@ def _build_local_arrays(
     counts = [int(np.prod(grid.shape)) for grid in local_grids]
     offsets = np.zeros(len(local_grids) + 1, dtype=np.int64)
     offsets[1:] = np.cumsum(np.asarray(counts, dtype=np.int64))
-    weights = _concat(
-        [
-            np.full(count, float(np.prod(grid.spacing)), dtype=np.float64)
-            for grid, count in zip(local_grids, counts, strict=True)
-        ]
-    )
+    cell_volume = abs(float(np.linalg.det(np.asarray(cell, dtype=np.float64).reshape(3, 3))))
+    weight_parts: list[np.ndarray] = []
+    for grid, count in zip(local_grids, counts, strict=True):
+        matrix = np.asarray(grid.step_matrix, dtype=np.float64).reshape(3, 3)
+        if np.all(matrix == np.diag(np.diag(matrix))):
+            element = float(np.prod(grid.spacing))
+        else:
+            fractional = np.asarray(grid.fractional_step, dtype=np.float64).reshape(3)
+            element = cell_volume * float(np.prod(fractional))
+        weight_parts.append(np.full(count, element, dtype=np.float64))
+    weights = _concat(weight_parts)
     arrays: dict[str, np.ndarray] = {
         "box_grid_offsets": offsets,
         "box_grid_origin": np.ascontiguousarray(
@@ -322,6 +331,14 @@ def _build_local_arrays(
         "grid_origin": [[float(value) for value in grid.origin] for grid in local_grids],
         "grid_spacing": [[float(value) for value in grid.spacing] for grid in local_grids],
         "grid_halfwidth": [[float(value) for value in grid.halfwidth] for grid in local_grids],
+        "box_step_matrix": [
+            [[float(value) for value in row] for row in grid.step_matrix]
+            for grid in local_grids
+        ],
+        # ADR-0085 D4：球格点固定锚中心 = 分配时该盒原子 positions 快照（C++ prepare_box_cache 消费）。
+        "box_anchor_centers": [
+            [float(value) for value in grid.center] for grid in local_grids
+        ],
         "grid_npt": counts,
         "grid_npoint": int(offsets[-1]),
     }
@@ -343,10 +360,12 @@ def _build_geometry(
     from adm.scf.atom_box import (  # noqa: PLC0415（避开 adm.scf ↔ adm.session 导入环）
         _session_grid,
         build_atom_boxes,
+        session_cell,
     )
     from adm.scf.box_local_grid import (  # noqa: PLC0415
         build_box_local_grids,
         resolve_box_declarations,
+        single_box_refine,
     )
 
     radii = np.asarray(rc_by_species, dtype=np.float64).reshape(-1)
@@ -363,39 +382,47 @@ def _build_geometry(
             f"rc_by_species 长度 {radii.size} != nspecies {int(nspecies)}（allocate_forces 的物种数）"
         )
     shape, spacing, lengths = _session_grid(owner)
+    cell = session_cell(owner)
     # 声明校验先于任何槽位/数组构造（非法/半声明显式拒绝，不建槽）。
     refine, margin = resolve_box_declarations(
         int(nspecies), spacing, box_refine_by_species, box_margin
     )
+    refine_single = single_box_refine(refine)
     positions = _current_positions(owner)
     boxes = build_atom_boxes(positions, radii, species_index, shape, spacing, lengths)
     if not boxes:
         raise ValueError("allocate_boxes 至少需要 1 个盒（natom >= 1）")
     local_grids = build_box_local_grids(
-        positions, radii, species_index, shape, spacing, lengths, refine, margin
+        positions, radii, species_index, shape, spacing, lengths, refine, margin, cell=cell
     )
     radial_cache: dict[int, tuple[np.ndarray, np.ndarray]] = {}
     for grid in local_grids:
         kappa = int(species_index[int(grid.atom_index)])
         if kappa not in radial_cache:
             radial_cache[kappa] = mask_radial_table(float(eta), float(radii[kappa]))
-    local_arrays, local_metadata = _build_local_arrays(local_grids, species_index, radial_cache)
+    local_arrays, local_metadata = _build_local_arrays(
+        local_grids, species_index, radial_cache, cell
+    )
     descriptor: dict[str, object] = {
         "nbox": len(boxes),
         "rc": [float(box.rc) for box in boxes],
         "rc_by_species": [float(value) for value in radii],
+        "box_species": [int(value) for value in species_index],
         "eta": float(eta),
         "mesh_shape": [int(axis) for axis in shape],
+        "cell": [[float(value) for value in row] for row in cell],
+        # ADR-0085 D4：分配时 positions 快照（只作记录，**不再**作为几何有效性判据）。
         "positions_fingerprint": positions_fingerprint(positions),
         "fingerprint_algorithm": "sha256",
         "fields": box_fields(),
-        "spherical_grid": None,  # E4 接口位：球格点 setup 参数（本卡禁实装 box_spherical）
+        "spherical_grid": None,  # E4 接口位：球格点 setup 参数（由 residency.allocate_boxes 填）
         "box_refine_by_species": [int(value) for value in refine],
+        "box_refine": int(refine_single),
         "box_refine_precision_knob": True,
         "box_refine_precision_note": BOX_REFINE_PRECISION_NOTE,
         "box_margin": float(margin),
         "grid_declaration_fingerprint": grid_declaration_fingerprint(
-            positions, radii, eta, refine, margin, shape
+            radii, eta, refine, margin, shape, cell
         ),
         **local_metadata,
     }

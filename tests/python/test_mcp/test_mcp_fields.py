@@ -78,6 +78,8 @@ def _gpu_box_device_names() -> set[str]:
         "box_beta_y_uniform",
         "box_beta_y_spherical",
         "box_short_values",
+        "box_short_gradient",
+        "box_points",
         "box_upload_weights",
         "box_upload_offsets",
         "spherical_upload_weights",
@@ -157,12 +159,12 @@ def _mpi_fields() -> dict[str, object]:
     return mpi_fields
 
 
-def test_registry_registers_61_fields() -> None:
+def test_registry_registers_63_fields() -> None:
     """61 项（25e-3b：43 + wave-21/E4 球格点两表 + wave-22/B1 盒自有格点五场 + wave-22/B2a
     S1/S2 盒缓存表五场 + wave-22/B2b psinkr / vloc_lr_g 两场 + wave-22/B5a-sph 球格点 stencil
     表两场 + wave-22/B6a-1a 盒→rank 划分计划两场）。
     〔wave-22/B5-del：旧全局子集几何四场退役，-4〕。"""
-    assert len(FIELDS) == 61
+    assert len(FIELDS) == 63
 
 
 def test_authoritative_names_equal_gpu_transport_table() -> None:

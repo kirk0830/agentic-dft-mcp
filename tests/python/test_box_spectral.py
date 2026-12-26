@@ -352,10 +352,9 @@ def test_box_spectral_session_guards_width_change_and_clean(si_upf: dict) -> Non
         require_box_spectral(session)
         init_box_spectral(session, 12)
         assert session.box_spectral_descriptor()["window_build_count"] == 3
-        # positions 移动 ⇒ B1 守卫指路 allocate_boxes；重建后需重 init。
+        # positions 移动：D4 固定锚盒几何不变 ⇒ box_spectral window 不失效；其后重 allocate_boxes 需重 init。
         set_positions_charges(session, POSITIONS.copy() + 0.25, np.array([4.0]))
-        with pytest.raises(RuntimeError, match="positions 指纹"):
-            session.box_spectral_descriptor()
+        assert session.box_spectral_descriptor()["window_build_count"] == 3
         session.allocate_boxes(np.array([RC]), eta=ETA)
         with pytest.raises(RuntimeError, match="init_box_spectral"):
             session.box_spectral_descriptor()

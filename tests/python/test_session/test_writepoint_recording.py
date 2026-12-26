@@ -23,6 +23,7 @@ from adm.session import (
     init_vloc_lr_g,
     set_positions_charges,
 )
+from adm.session._box_cache import require_box_cache
 from adm.session._boxes import require_boxes
 from adm.session._vloc_lr import complex_fingerprint, require_vloc_lr_g
 
@@ -136,15 +137,20 @@ def test_consumption_guard_reads_recorded_vloc_g_digest() -> None:
         session.close()
 
 
-def test_require_boxes_still_detects_positions_change() -> None:
-    """positions 写点后盒几何守卫仍每 act 比对内容指纹（未 allocate_boxes ⇒ 必报）。"""
+def test_s2_cache_guard_detects_positions_change() -> None:
+    """D4 固定锚：positions 移动不动盒几何（``require_boxes`` 放行、盒点不变），
+    S2 数值缓存由 ``require_box_cache`` 的 positions 代际守卫单独报（指路 ``init_box_cache``）。"""
     upf = read_upf(cases.SI_UPF)
     session = cases.dense_session(upf)
     try:
+        before = np.asarray(require_boxes(session)["grid_origin"], dtype=np.float64).copy()
         moved = np.asarray(session.positions(), dtype=np.float64).copy()
         moved[0, 0] += 0.3
         session.push_positions(moved)
+        assert np.array_equal(
+            np.asarray(require_boxes(session)["grid_origin"], dtype=np.float64), before
+        )  # 固定锚盒几何点不变
         with pytest.raises(RuntimeError, match="positions 指纹"):
-            require_boxes(session)
+            require_box_cache(session)
     finally:
         session.close()

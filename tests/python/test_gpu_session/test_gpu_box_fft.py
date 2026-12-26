@@ -155,13 +155,14 @@ def test_gpu_box_fft_fingerprint_counts_origin_shift_and_rebuild(si_upf: dict) -
         assert after_shift["plan_build_count"] == 1
         assert after_shift["shape_fingerprint"] == first["shape_fingerprint"]
         assert workspace._data["box_fft_plan_work"] is plans
+        # positions 移动：D4 固定锚盒几何不变 ⇒ 盒 FFT plan 不失效；
+        # 其后重 allocate_boxes 恢复同一几何声明 ⇒ 描述符与 plan 均保持有效（不重建）。
         set_positions_charges(gpu, POSITIONS + 0.25, CHARGES)
-        with pytest.raises(RuntimeError, match="positions 指纹"):
-            gpu.box_fft_descriptor()
+        assert gpu.box_fft_descriptor()["plan_build_count"] == 1
         gpu.allocate_boxes(np.array([RC]), eta=ETA)
-        with pytest.raises(RuntimeError, match="init_box_fft"):
-            gpu.box_fft_descriptor()
+        assert gpu.box_fft_descriptor()["plan_build_count"] == 1
         gpu.init_box_fft()
+        assert gpu.box_fft_ready is True
         assert gpu.box_fft_descriptor()["plan_build_count"] == 1
         gpu.allocate_boxes(
             np.array([RC]), eta=ETA, box_refine_by_species=np.array([2], dtype=np.int64)

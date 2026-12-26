@@ -838,6 +838,15 @@ void dispatch_prepare_box_cache(CpuCalculationContext& context, std::span<const 
     const std::vector<double> beta_support_radii =
         values_of<double>(array_of(fields[8], "PREPARE_BOX_CACHE beta_support_radii"),
                           DTYPE_FLOAT64, "PREPARE_BOX_CACHE beta_support_radii");
+    const std::vector<double> box_points =
+        values_of<double>(array_of(fields[9], "PREPARE_BOX_CACHE box_points"), DTYPE_FLOAT64,
+                          "PREPARE_BOX_CACHE box_points");
+    const std::uint64_t box_refine =
+        unsigned_of(typed_field(fields, 10, FieldKind::U64, "PREPARE_BOX_CACHE"),
+                    "PREPARE_BOX_CACHE box_refine");
+    const std::vector<double> box_anchor_centers =
+        values_of<double>(array_of(fields[11], "PREPARE_BOX_CACHE box_anchor_centers"),
+                          DTYPE_FLOAT64, "PREPARE_BOX_CACHE box_anchor_centers");
     const std::size_t nspecies = cutoff_by_species.size();
     if (species_input.size() != context.boxes_count()) {
         answer_status(OP_PREPARE_BOX_CACHE, SERVER_STATUS_BAD_REQUEST,
@@ -895,7 +904,8 @@ void dispatch_prepare_box_cache(CpuCalculationContext& context, std::span<const 
     try {
         counts = context.prepare_box_cache(cutoff_by_species, box_species, spherical_offsets,
                                            mask_nodes, mask_values, species_key, box_key,
-                                           mask_parameter, beta_support_radii);
+                                           mask_parameter, beta_support_radii, box_points,
+                                           box_refine, box_anchor_centers);
     } catch (const std::invalid_argument& error) {
         answer_status(OP_PREPARE_BOX_CACHE, SERVER_STATUS_BAD_REQUEST, error.what(), reply_op,
                       reply_payload);
@@ -1102,7 +1112,7 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
         // wave-22/B2a：payload = 7 字段（box_species + rc + spherical_offsets + mask ragged×2 +
         // species_key + box_key）。
         // wave-38/RS-C1：+ eta f64；wave-38/RS-C1a：+ beta_support_radii f64 array。
-        require_field_count(fields, 9, "PREPARE_BOX_CACHE");
+        require_field_count(fields, 12, "PREPARE_BOX_CACHE");
         dispatch_prepare_box_cache(context, fields, reply_op, reply_payload);
         return;
     case OP_PREPARE_VLOC_LR:

@@ -188,7 +188,8 @@ def test_explicit_psi_shared_grid_and_fft_counts(si_upf: dict, monkeypatch) -> N
         # 每带一次上盒；势组 V(r) 一次 + 每带共享盒侧 refine=1 ψ 场（免第二份 scatter+iFFT）；
         # C++ psinkr 刷新不动（显式非驻留 trial）。
         assert upload_calls["count"] == 2
-        assert counts == {"g2r": 3, "r2g": 4}
+        # Q†DQ 每带每 KB 叶多 1 次前向 FFT（Wᵀ 链），iFFT 不变。
+        assert counts == {"g2r": 3, "r2g": 6}
         assert int(context.psinkr_refresh_count) == refresh_before
         assert not hasattr(session._impl, layout_mod._ACT_CACHE_ATTR)
         # 逐位回归：关闭 act 缓存（与改动前「每次重算」同路径）结果逐位相同。
@@ -221,7 +222,7 @@ def test_psinkr_precomposed_slab_rows_match_old_gather(si_upf: dict, monkeypatch
         session.hpsi(0, None, out)
         # 两次 psinkr iFFT 已下沉 C++（ADR-0069 D2）：Python 钩子只计 3 次，C++ refresh +2 ⇒ 原总 5。
         assert int(context.psinkr_refresh_count) == refresh_before + 2
-        assert counts == {"g2r": 3, "r2g": 4}
+        assert counts == {"g2r": 3, "r2g": 6}
         # 与旧 gather 路径逐位对照（直接调旧两步：C-order 网格 → C++ gather）。
         monkeypatch.undo()
         from adm.session._box_cache import require_box_cache  # noqa: PLC0415
@@ -407,7 +408,7 @@ def test_explicit_trial_potential_shares_box_refine_one_grid(
         out = np.zeros_like(psi)
         session.hpsi(0, psi, out)
         expected_g2r = 3 if refine is None else 5
-        assert counts == {"g2r": expected_g2r, "r2g": 2}
+        assert counts == {"g2r": expected_g2r, "r2g": 4}
         assert field_calls["count"] == 2
         assert int(context.psinkr_refresh_count) == refresh_before
         assert not hasattr(session._impl, layout_mod._ACT_CACHE_ATTR)
@@ -434,7 +435,7 @@ def test_explicit_trial_potential_before_box_shares_grid(
         counts = _count_ffts(monkeypatch)
         out = np.zeros_like(psi)
         session.hpsi(0, psi, out)
-        assert counts == {"g2r": 3, "r2g": 2}
+        assert counts == {"g2r": 3, "r2g": 4}
         with monkeypatch.context() as patch:
             patch.setattr(ec, "_act_cache", lambda _session: contextlib.nullcontext())
             uncached = np.zeros_like(psi)
@@ -490,7 +491,7 @@ def test_explicit_noncontiguous_trial_shares_contiguous_act_copy(
         counts = _count_ffts(monkeypatch)
         out = np.zeros_like(psi)
         session.hpsi(0, view, out)
-        assert counts == {"g2r": 3, "r2g": 2}
+        assert counts == {"g2r": 3, "r2g": 4}
         reference = np.zeros_like(psi)
         session.hpsi(0, psi, reference)
         assert np.array_equal(out, reference)
@@ -522,7 +523,7 @@ def test_explicit_trial_sharing_is_per_act_and_releases_fields(
             counts["r2g"] = 0
             out = np.zeros_like(psi)
             session.hpsi(0, psi, out)
-            assert counts == {"g2r": expected_g2r, "r2g": 2}
+            assert counts == {"g2r": expected_g2r, "r2g": 4}
             gc.collect()
             assert refs and all(ref() is None for ref in refs)
             refs.clear()
@@ -555,7 +556,7 @@ def test_nested_act_scope_restores_outer_and_releases_shared_field(
             session.hpsi(0, psi, out)
             assert layout_mod._act_cache_of(session) is outer
             assert outer == {}
-        assert counts == {"g2r": 2, "r2g": 1}
+        assert counts == {"g2r": 2, "r2g": 2}
         assert not hasattr(session._impl, layout_mod._ACT_CACHE_ATTR)
         gc.collect()
         assert refs and all(ref() is None for ref in refs)

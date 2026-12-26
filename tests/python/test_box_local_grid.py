@@ -205,6 +205,7 @@ def test_box_local_grid_s1_matches_independent_reference(session) -> None:
     fields = {field_name for field_name in BoxLocalGrid.__dataclass_fields__}
     assert fields == {
         "atom_index", "center", "rc", "origin", "spacing", "shape", "halfwidth",
+        "step_matrix", "anchor_center", "fractional_step",
     }
     assert not [name for name in dir(BoxLocalGrid) if callable(getattr(BoxLocalGrid, name))
                 and not name.startswith("__") and name != "__dataclass_fields__"]
@@ -239,23 +240,27 @@ def test_box_local_grid_s2_commensurate_refine(session) -> None:
 
 
 def test_grid_declaration_fingerprint_tracks_each_input_and_guards_consumption(session) -> None:
-    """指纹 = sha256(positions‖rc‖eta‖refine‖margin‖mesh_shape)：任一变化即变；守卫指路重建。"""
+    """几何锚指纹 = sha256(cell‖rc‖eta‖refine‖margin‖mesh_shape)：任一变化即变；守卫指路重建。
+
+    ADR-0085 D4：指纹**不含实时 positions**（固定锚解耦；positions 变化由 ``init_box_cache`` 的
+    S2 代际守卫单独管），晶格矩阵 ``cell`` 入指纹（D8 非正交几何）。
+    """
     from adm.session._boxes import grid_declaration_fingerprint
 
-    positions = np.array([[4.0, 4.0, 4.0]])
+    cell = np.eye(3) * LATTICE
     base = {
-        "positions": positions,
         "rc_by_species": np.array([RC]),
         "eta": 15.0,
         "box_refine_by_species": np.array([1], dtype=np.int64),
         "box_margin": 1.5,
         "mesh_shape": (9, 9, 9),
+        "cell": cell,
     }
     reference = grid_declaration_fingerprint(**base)
     assert len(reference) == 64
     assert grid_declaration_fingerprint(**base) == reference
     variants = [
-        {**base, "positions": positions + 0.1},
+        {**base, "cell": np.array([[LATTICE, 0.5, 0.0], [0.0, LATTICE, 0.0], [0.0, 0.0, LATTICE]])},
         {**base, "rc_by_species": np.array([RC + 0.1])},
         {**base, "eta": 12.0},
         {**base, "box_refine_by_species": np.array([2], dtype=np.int64)},
@@ -269,12 +274,12 @@ def test_grid_declaration_fingerprint_tracks_each_input_and_guards_consumption(s
     boxed.allocate_boxes(np.array([RC]), eta=15.0)
     descriptor = boxed.boxes_descriptor()
     assert descriptor["grid_declaration_fingerprint"] == grid_declaration_fingerprint(
-        positions,
         np.array([RC]),
         15.0,
         np.array([1], dtype=np.int64),
         descriptor["box_margin"],
         (9, 9, 9),
+        cell,
     )
     require_boxes(boxed)
     # 声明漂移（描述符记账的 declaration_version 与当前写点版本不符）⇒ 消费入口显式报错指路重建

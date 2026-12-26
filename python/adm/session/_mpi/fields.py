@@ -117,6 +117,9 @@ FIELDS: dict[str, FieldSpec] = {
     "box_beta_y_uniform": FieldSpec(ops.FIELD_BOX_BETAY_UNIFORM, REPLICATED, np.float64),
     "box_beta_y_spherical": FieldSpec(ops.FIELD_BOX_BETAY_SPHERICAL, REPLICATED, np.float64),
     "box_short_values": FieldSpec(ops.FIELD_BOX_SHORT_VALUES, REPLICATED, np.float64),
+    # ADR-0085 D4/D8：∇v_sr 盒点梯度表（(Σnb,3) 点主序）与固定盒点绝对坐标（(Σnb,3) 展平）。
+    "box_short_gradient": FieldSpec(ops.FIELD_BOX_SHORT_GRADIENT, REPLICATED, np.float64),
+    "box_points": FieldSpec(ops.FIELD_BOX_POINTS, REPLICATED, np.float64),
     "box_upload_weights": FieldSpec(ops.FIELD_BOX_UPLOAD_WEIGHTS, REPLICATED, np.float64),
     "box_upload_offsets": FieldSpec(ops.FIELD_BOX_UPLOAD_OFFSETS, REPLICATED, np.float64),
     # ---- wave-22/B5a-sph（ADR-0064 D6.5）：球格点 stencil S2 表两场（f64；无索引槽；replicated）--

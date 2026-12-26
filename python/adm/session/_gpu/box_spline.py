@@ -44,6 +44,7 @@ __all__ = [
     "build_short_radial_spline",
     "calc_beta_y_gradient",
     "calc_beta_y_table",
+    "calc_short_box_gradient_table",
     "calc_short_box_table",
     "calc_spline_coefficients",
     "evaluate_spline",
@@ -438,6 +439,27 @@ def calc_short_box_table(
     values = evaluate_spline(cupy, coefficients, nodes, radii)[0]
     radius = cupy.asarray(radii, dtype=cupy.float64).reshape(-1)
     return cupy.where(radius <= float(cutoff_radius), values, 0.0)
+
+
+def calc_short_box_gradient_table(
+    cupy,
+    coefficients: cp.ndarray,
+    nodes: cp.ndarray,
+    cutoff_radius: float,
+    radii: cp.ndarray,
+    unit: cp.ndarray,
+) -> cp.ndarray:
+    """v_sr 盒点空间梯度表（同 C++ ``calc_short_box_gradient_table``；(npoints, 3) 点主序）。
+
+    ``∇_r v_sr(r_p) = (dv_sr/dr)(r_p)·unit_p``（径向导数取 S1 v_sr 样条解析一阶导
+    ``evaluate_spline_derivative``，禁有限差分）；``r > rc`` 或非有限半径严格 0（与
+    ``calc_short_box_table`` 同一截断条件）；零半径点 ``unit`` 为零向量 ⇒ 梯度严格 0。
+    """
+    derivative = evaluate_spline_derivative(cupy, coefficients, nodes, radii)[0]
+    radius = cupy.asarray(radii, dtype=cupy.float64).reshape(-1)
+    direction = cupy.asarray(unit, dtype=cupy.float64).reshape(-1, 3)
+    gradient = derivative[:, None] * direction
+    return cupy.where((radius <= float(cutoff_radius))[:, None], gradient, 0.0)
 
 
 def _solid_harmonic_gradients(

@@ -48,7 +48,7 @@ from adm.session._expression_box import (
     kb_box_spherical,
     kb_box_uniform,
 )
-from adm.session._gpu.box_kb_act import _becp, _psi_points
+from adm.session._gpu.box_kb_act import _becp, _coupling_device, _psi_points
 from adm.session._gpu.box_quadrature import spherical_blocks, uniform_blocks
 from adm.session._gpu.box_vloc_act import _psi_boxes_device, _psi_field_device
 
@@ -66,6 +66,7 @@ POSITIONS = np.array([[4.0, 4.0, 4.0]], dtype=np.float64)
 CHARGES = np.array([4.0], dtype=np.float64)
 SPECIES_INDEX = np.zeros(1, dtype=np.int32)
 TOL = 1e-12
+SHEAR = np.array([[LATTICE, 0.5, 0.0], [0.0, LATTICE, 0.0], [0.0, 0.0, LATTICE]])
 
 
 @pytest.fixture(scope="module")
@@ -82,6 +83,7 @@ def _prepare(
     cache: bool = True,
     boxes: bool = True,
     off_node: bool = False,
+    cell: np.ndarray | None = None,
 ) -> None:
     """套餐 A 前置链：setup + allocate_* + 驻留算 P（kb_p/kb_c_block）＋盒几何/盒缓存。"""
     angular = np.asarray(
@@ -89,7 +91,8 @@ def _prepare(
     )
     mesh = int(np.asarray(upf["mesh"]["r"]).size)
     presence = np.array([1 if upf["nlcc"] is not None else 0], dtype=np.uint8)
-    session.setup((np.eye(3) * LATTICE).ravel(), CUTOFF, np.zeros((1, 3)))
+    lattice = np.eye(3) * LATTICE if cell is None else cell
+    session.setup(lattice.ravel(), CUTOFF, np.zeros((1, 3)))
     session.allocate_eigensolve(NBAND, 2)
     session.allocate_kb(angular, POSITIONS.shape[0])
     session.allocate_rho()
@@ -141,6 +144,119 @@ def _relative(left: np.ndarray, right: np.ndarray) -> float:
 
 
 # --------------------------------------------------------------- 门 1：跨轨数值
+
+
+def _device_bra(
+    owner: object,
+    workspace: object,
+    descriptor: dict,
+    boxes: dict,
+    values: np.ndarray,
+    strategy: str,
+):
+    """测试侧独立 GPU bra：device 上点 + ``_becp``（不调用被测 ``_kb_box_q_dagger_d_q``）。"""
+    cupy = workspace.cupy
+    batch_dev = cupy.asarray(values)
+    if strategy == "box_uniform":
+        field = _psi_field_device(owner, workspace, 0, batch_dev, descriptor)
+        points = _psi_boxes_device(owner, workspace, field, descriptor, boxes)
+        counts = [int(entry) for entry in boxes["grid_npt"]]
+        f_blocks, weight_blocks = uniform_blocks(workspace, descriptor, counts)
+    else:
+        points = _psi_points(owner, workspace, 0, batch_dev, descriptor)
+        f_blocks, weight_blocks = spherical_blocks(workspace, descriptor)
+    return _becp(workspace, descriptor, points, f_blocks, weight_blocks)
+
+
+@pytest.mark.parametrize("strategy", ["box_uniform", "box_spherical"])
+@pytest.mark.parametrize("refine", [1, 2])
+@pytest.mark.parametrize("cell_name", ["orthogonal", "nonorthogonal"])
+def test_gpu_kb_box_hermitian_pairing_and_cross_track(
+    si_upf: dict, strategy: str, refine: int, cell_name: str
+) -> None:
+    """W1-B2 三硬门：GPU Hermiticity ≤1e-12、双线性配对 ≤1e-11、threads↔GPU ≤1e-10。"""
+    cell = np.eye(3) * LATTICE if cell_name == "orthogonal" else SHEAR
+    extra = {"cell": cell, "spherical": strategy == "box_spherical"}
+    extra["refine"] = None if refine == 1 else refine
+    cpu = Session(backend="threads")
+    try:
+        _prepare(cpu, si_upf, **extra)
+        with gpu_session() as gpu:
+            _prepare(gpu, si_upf, **extra)
+            ng = int(np.asarray(gpu.map_wave(0).g_index_glb).size)
+            seed = 20261226 + refine + (0 if cell_name == "orthogonal" else 7)
+            rng = np.random.default_rng(seed)
+            phi = np.ascontiguousarray(
+                rng.normal(size=(2, ng)) + 1j * rng.normal(size=(2, ng)), dtype=np.complex128
+            )
+            psi = np.ascontiguousarray(
+                rng.normal(size=(2, ng)) + 1j * rng.normal(size=(2, ng)), dtype=np.complex128
+            )
+            shape = (int(gpu.ngrid_x), int(gpu.ngrid_y), int(gpu.ngrid_z))
+            npt = shape[0] * shape[1] * shape[2]
+            rows = np.asarray(gpu.map_wave(0).g_index_glb, dtype=np.int64).reshape(-1)
+            leaf = kb_box_uniform if strategy == "box_uniform" else kb_box_spherical
+            out_psi = leaf(gpu, 0, psi, shape, npt, rows)
+            out_phi = leaf(gpu, 0, phi, shape, npt, rows)
+            cpu_psi = leaf(cpu, 0, psi, shape, npt, rows)
+            assert out_psi.shape == psi.shape == cpu_psi.shape
+            inner = np.vdot(phi, out_psi)
+            herm = abs(inner - np.vdot(psi, out_phi).conjugate()) / max(1.0, abs(inner))
+            cross = _relative(out_psi, cpu_psi)
+
+            owner = gpu._impl
+            workspace = owner._open_workspace()
+            cupy = workspace.cupy
+            descriptor = gpu.box_cache_descriptor()
+            boxes = require_boxes(gpu)
+            a_phi = _device_bra(owner, workspace, descriptor, boxes, phi, strategy)
+            a_psi = _device_bra(owner, workspace, descriptor, boxes, psi, strategy)
+            blocks, offsets = _coupling_device(workspace)
+            d_a = cupy.empty_like(a_psi)
+            for block, begin, stop in zip(blocks, offsets[:-1], offsets[1:]):
+                width = stop - begin
+                d_a[:, begin:stop] = a_psi[:, begin:stop] @ cupy.asarray(block).reshape(
+                    width, width
+                ).T
+            expected = np.vdot(
+                np.asarray(cupy.asnumpy(a_phi), dtype=np.complex128),
+                np.asarray(cupy.asnumpy(d_a), dtype=np.complex128),
+            ) / float(gpu.volume)
+            pairing = abs(inner - expected) / max(1.0, abs(inner))
+            flat_index = np.asarray(descriptor["kb_flat_index"], dtype=np.int64)
+            print(
+                f"GPU_W1B2 {strategy} s={refine} {cell_name} herm={herm:.3e} "
+                f"pairing={pairing:.3e} cross={cross:.3e} "
+                f"perm={int(np.unique(flat_index).size) == flat_index.size}"
+            )
+            assert herm <= 1e-12, f"GPU Hermiticity {herm} > 1e-12"
+            assert pairing <= 1e-11, f"GPU 双线性配对 {pairing} > 1e-11"
+            assert cross <= 1e-10, f"threads↔GPU 跨轨差 {cross} > 1e-10"
+    finally:
+        cpu.close()
+
+
+def test_gpu_kb_box_single_band_shape_matches_threads(si_upf: dict) -> None:
+    """1D batch 入参返回 1D ``(ng_w,)``，与 threads 轨返回形状一致。"""
+    cpu = Session(backend="threads")
+    try:
+        _prepare(cpu, si_upf, spherical=True)
+        with gpu_session() as gpu:
+            _prepare(gpu, si_upf, spherical=True)
+            ng = int(np.asarray(gpu.map_wave(0).g_index_glb).size)
+            psi = np.ascontiguousarray(
+                np.ones(ng, dtype=np.complex128) + 0.3j, dtype=np.complex128
+            )
+            shape = (int(gpu.ngrid_x), int(gpu.ngrid_y), int(gpu.ngrid_z))
+            npt = shape[0] * shape[1] * shape[2]
+            rows = np.asarray(gpu.map_wave(0).g_index_glb, dtype=np.int64).reshape(-1)
+            for leaf in (kb_box_uniform, kb_box_spherical):
+                out_gpu = leaf(gpu, 0, psi, shape, npt, rows)
+                out_cpu = leaf(cpu, 0, psi, shape, npt, rows)
+                assert out_gpu.shape == out_cpu.shape == (ng,)
+                assert _relative(out_gpu, out_cpu) <= 1e-10
+    finally:
+        cpu.close()
 
 
 # --------------------------------------------------------------- 门 2：becp device

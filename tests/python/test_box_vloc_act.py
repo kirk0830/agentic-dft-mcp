@@ -364,5 +364,6 @@ def test_box_tracks_boundary_after_gpu_unlock() -> None:
             return matrix.reshape(-1)
 
     batch = np.zeros((1, 2), dtype=np.complex128)
-    with pytest.raises(ValueError, match="限正交胞"):
+    # ADR-0085 D8：非正交胞放行，stub 继续走到盒几何槽守卫（不再在阶段 A 抛 ValueError）。
+    with pytest.raises(RuntimeError, match="allocate_boxes"):
         vloc_sr_box(_SkewStub(), 0, batch, (2, 2, 2), 8, np.zeros(1, dtype=np.int32))

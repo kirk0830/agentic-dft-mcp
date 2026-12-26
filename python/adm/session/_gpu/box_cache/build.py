@@ -31,11 +31,11 @@ from ..box_spline import (
     build_short_radial_spline,
     calc_beta_y_gradient,
     calc_beta_y_table,
+    calc_short_box_gradient_table,
     calc_short_box_table,
 )
 from .slots import POINT_CHUNK, STENCIL_ENTRIES, allocate_box_splines, allocate_box_tables, box_cache_bytes
 from .stencil import (
-    _box_grid_deltas,
     _displacement_radii_unit,
     _invert_cell,
     _stencil_tables,
@@ -73,10 +73,10 @@ def _row_count(angular: Sequence[int]) -> int:
 def _fill_spherical_stencil(
     workspace: GpuWorkspace, cupy, *, box_species: Sequence[int], spherical_offsets: NDArray[np.int64],
     spherical_box_counts: Sequence[int], grid_shape: Sequence[int], inverse: cp.ndarray,
+    anchor_centers: cp.ndarray,
 ) -> None:
-    """球格点 stencil 表（绝对坐标 = 原子中心 + 该盒物种球格点偏移；逐盒取其物种切片）。"""
+    """球格点 stencil 表（绝对坐标 = **固定锚中心** + 该盒物种球格点偏移；D4 代际内不动）。"""
     points_dev = workspace.array("box_spherical_points")
-    positions = workspace.array("positions")
     weights_out = workspace.array("spherical_upload_weights")
     offsets_out = workspace.array("spherical_upload_offsets")
     cursor = 0
@@ -86,7 +86,7 @@ def _fill_spherical_stencil(
             continue
         first = int(spherical_offsets[int(species)])
         relative = points_dev[first:first + count]
-        center = positions[box]
+        center = anchor_centers[box]
         weights_view = weights_out[cursor * STENCIL_ENTRIES:(cursor + count) * STENCIL_ENTRIES]
         offsets_view = offsets_out[cursor * STENCIL_ENTRIES:(cursor + count) * STENCIL_ENTRIES]
         weights_view = weights_view.reshape(count, STENCIL_ENTRIES)
@@ -135,15 +135,21 @@ def _build_splines(
 
 
 def _build_box_tables(
-    workspace: GpuWorkspace, cupy, *, box_species: Sequence[int], box_shapes: Sequence[Sequence[int]],
-    box_points: Sequence[int], angular: Sequence[Sequence[int]], cutoff_by_species: NDArray[np.float64],
+    workspace: GpuWorkspace, cupy, *, box_species: Sequence[int], box_counts: Sequence[int],
+    angular: Sequence[Sequence[int]], cutoff_by_species: NDArray[np.float64],
     grid_shape: Sequence[int], inverse: cp.ndarray, spherical_offsets: NDArray[np.int64],
-    spherical_counts: Sequence[int], mask_nodes: Sequence[object],
+    spherical_counts: Sequence[int], mask_nodes: Sequence[object], box_points_dev: cp.ndarray,
+    anchor_centers: cp.ndarray,
 ) -> None:
-    """S2 几何派生表（β·Y uniform、v_sr 盒表、上盒 stencil、球格点 stencil）写 device 槽。"""
+    """S2 几何派生表（β·Y uniform、v_sr 盒表＋∇v_sr、上盒 stencil、球格点 stencil）写槽。
+
+    ADR-0085 D4：位移 = **固定**盒点 ``box_points_dev`` − 实时原子位置（盒点代际内不动）；
+    上盒 stencil 直接消费固定绝对盒点（禁 ``deltas + center`` 重组）；球格点 stencil 用固定
+    锚中心 + 球偏移。
+    """
     rows_by_species = [_row_count(item) for item in angular]
     box_rows = [rows_by_species[int(species)] for species in box_species]
-    total_points = int(sum(box_points))
+    total_points = int(sum(box_counts))
     spherical_box_counts = (
         [int(spherical_counts[int(species)]) for species in box_species]
         if spherical_counts else []
@@ -153,20 +159,20 @@ def _build_box_tables(
         workspace,
         {
             "box_beta_y_uniform": (
-                int(sum(rows * count for rows, count in zip(box_rows, box_points))),
+                int(sum(rows * count for rows, count in zip(box_rows, box_counts))),
             ),
             "box_short_values": (total_points,),
+            "box_short_gradient": (total_points, 3),
             "box_upload_weights": (STENCIL_ENTRIES * total_points,),
             "box_upload_offsets": (STENCIL_ENTRIES * total_points,),
             "spherical_upload_weights": (spherical_stencil_total,),
             "spherical_upload_offsets": (spherical_stencil_total,),
         }
     )
-    origin = workspace.array("box_grid_origin")
-    spacing = workspace.array("box_grid_spacing")
     positions = workspace.array("positions")
     uniform_out = workspace.array("box_beta_y_uniform")
     short_out = workspace.array("box_short_values")
+    gradient_out = workspace.array("box_short_gradient")
     weights_view = workspace.array("box_upload_weights").reshape(total_points, STENCIL_ENTRIES)
     offsets_view = workspace.array("box_upload_offsets").reshape(total_points, STENCIL_ENTRIES)
     uniform_cursor = 0
@@ -174,8 +180,7 @@ def _build_box_tables(
     for box, species in enumerate(box_species):
         slot = int(species)
         rows = int(box_rows[box])
-        count = int(box_points[box])
-        shape = box_shapes[box]
+        count = int(box_counts[box])
         center = positions[box]
         nodes = workspace.array("pwproj_grid_radius", slot)
         # 投影子样条节点 = {0} ∪ mask_nodes（S1 masked projector 的求值节点；v_sr 仍走 pwproj）。
@@ -188,17 +193,17 @@ def _build_box_tables(
         levels = angular[slot]
         block = uniform_out[uniform_cursor:uniform_cursor + rows * count].reshape(rows, count)
         for start, stop in _chunk_ranges(count):
-            deltas = _box_grid_deltas(
-                cupy, origin[box], spacing[box], shape, center, start, stop
-            )
-            radii, unit = _displacement_radii_unit(cupy, deltas)
+            absolute = box_points_dev[point_cursor + start:point_cursor + stop]
+            radii, unit = _displacement_radii_unit(cupy, absolute - center[None, :])
             block[:, start:stop] = calc_beta_y_table(
                 cupy, projector, projector_nodes, levels, cutoff, radii, unit
             )
             short_out[point_cursor + start:point_cursor + stop] = calc_short_box_table(
                 cupy, short, nodes, cutoff, radii
             )
-            absolute = deltas + center[None, :]
+            gradient_out[point_cursor + start:point_cursor + stop] = calc_short_box_gradient_table(
+                cupy, short, nodes, cutoff, radii, unit
+            )
             chunk_weights, chunk_offsets = _stencil_tables(cupy, absolute, grid_shape, inverse)
             weights_view[point_cursor + start:point_cursor + stop] = chunk_weights
             offsets_view[point_cursor + start:point_cursor + stop] = chunk_offsets.astype(
@@ -210,21 +215,27 @@ def _build_box_tables(
         _fill_spherical_stencil(
             workspace, cupy, box_species=box_species, spherical_offsets=spherical_offsets,
             spherical_box_counts=spherical_box_counts, grid_shape=grid_shape,
-            inverse=inverse,
+            inverse=inverse, anchor_centers=anchor_centers,
         )
 
 
 def _build_spherical_beta_tables(
-    workspace: GpuWorkspace, cupy, *, nspecies: int, angular: Sequence[Sequence[int]],
+    workspace: GpuWorkspace, cupy, *, angular: Sequence[Sequence[int]],
     spherical_offsets: NDArray[np.int64], spherical_counts: Sequence[int],
     cutoff_by_species: NDArray[np.float64], mask_nodes: Sequence[object],
+    box_species: Sequence[int], anchor_centers: cp.ndarray, positions_dev: cp.ndarray,
 ) -> None:
-    """投影子球格点表 + ∇(g·Y) 梯度表（位置无关；物种升序相接，独立内容键裁决）。"""
+    """投影子球格点表 + ∇(g·Y) 梯度表（**按盒堆叠**；D4：相对固定锚位移建表）。
+
+    盒 b 相对位移 ``deltas_sph = 球格点偏移 − (positions_now[b] − anchor_centers[b])``
+    （原子在锚位时逐位等于球格点偏移 ⇒ 初始表值与旧路逐位一致），表值随 positions 变。
+    """
     rows_by_species = [_row_count(item) for item in angular]
-    total = int(sum(
-        rows_by_species[kappa] * (int(spherical_counts[kappa]) if spherical_counts else 0)
-        for kappa in range(int(nspecies))
-    ))
+    box_rows = [rows_by_species[int(species)] for species in box_species]
+    box_counts = [
+        int(spherical_counts[int(species)]) if spherical_counts else 0 for species in box_species
+    ]
+    total = int(sum(rows * count for rows, count in zip(box_rows, box_counts)))
     allocate_box_tables(
         workspace, {"box_beta_y_spherical": (total,), "box_beta_y_gradient": (3 * total,)}
     )
@@ -232,19 +243,21 @@ def _build_spherical_beta_tables(
     gradient_out = workspace.array("box_beta_y_gradient")
     points_dev = workspace.array("box_spherical_points") if total > 0 else None
     cursor = 0
-    for kappa in range(int(nspecies)):
-        rows = rows_by_species[kappa]
-        count = int(spherical_counts[kappa]) if spherical_counts else 0
+    for box, species in enumerate(box_species):
+        rows = int(box_rows[box])
+        count = int(box_counts[box])
         if count == 0 or rows == 0:
             continue
-        first = int(spherical_offsets[kappa])
-        relative = points_dev[first:first + count]
+        slot = int(species)
+        first = int(spherical_offsets[slot])
+        shift = positions_dev[box] - anchor_centers[box]
+        relative = points_dev[first:first + count] - shift[None, :]
         projector_nodes = cupy.asarray(
-            np.concatenate(([0.0], np.asarray(mask_nodes[kappa], dtype=np.float64)))
+            np.concatenate(([0.0], np.asarray(mask_nodes[slot], dtype=np.float64)))
         )
-        projector = workspace.array("box_beta_spline", kappa)
-        levels = angular[kappa]
-        cutoff = float(cutoff_by_species[kappa])
+        projector = workspace.array("box_beta_spline", slot)
+        levels = angular[slot]
+        cutoff = float(cutoff_by_species[slot])
         block = spherical_out[cursor:cursor + rows * count].reshape(rows, count)
         gradient_block = gradient_out[
             3 * cursor:3 * cursor + 3 * rows * count
@@ -313,13 +326,13 @@ def ensure_local_radial(owner, species_bag: Sequence[object]) -> list[NDArray[np
 
 
 def spherical_table_key(
-    owner, s1_key: int, spherical_offsets: NDArray[np.int64]
+    owner, s1_key: int, spherical_offsets: NDArray[np.int64], positions_fingerprint: str
 ) -> int:
-    """β·Y 球格点表独立内容键（H2 例外）：``s1_key`` ∪ 球格点偏移 ∪ 球格点内容版本。
+    """β·Y 球格点表独立内容键：``s1_key`` ∪ 球格点偏移 ∪ 球格点内容版本 ∪ **positions 指纹**。
 
-    threads/mpi 轨由 C++ ``spherical_table_key`` 就地读驻留球点/权内容算键；GPU 轨等价内容键取
-    ``sphere_version``（球点/权写点内容变化才 bump 的进程内版本，同值写不 bump；setup/clean 作废
-    与槽就绪位同位）⇒ 零 device→host 内容快照，普通离子步（球内容不变）键不变、跳过重建。
+    threads/mpi 轨由 C++ ``spherical_table_key`` 就地读驻留球点/权内容与相对固定锚位移算键；
+    GPU 轨等价内容键取 ``sphere_version``（球点/权写点内容变化才 bump 的进程内版本）与当前
+    positions 内容指纹（D4：原子离锚 ⇒ 球表数值须重建）⇒ 零 device→host 内容快照。
     """
     from ..._box_cache import _digest  # noqa: PLC0415（避开导入环）
     from ..._boxes.geometry import sphere_version_of  # noqa: PLC0415（避开导入环）
@@ -330,8 +343,9 @@ def spherical_table_key(
             np.asarray([float(s1_key)], dtype=np.float64),
             np.ascontiguousarray(np.asarray(spherical_offsets, dtype=np.float64)),
             np.asarray([-1.0 if version is None else float(version)], dtype=np.float64),
+            str(positions_fingerprint),
         ],
-        b"adm-box-spherical-v1",
+        b"adm-box-spherical-v2",
     )
 
 
@@ -354,14 +368,23 @@ def prepare_box_cache(
     spherical_offsets: NDArray[np.int64],
     refine: int,
     mesh_shape: Sequence[int],
+    box_points: NDArray[np.float64],
+    box_anchor_centers: NDArray[np.float64],
+    positions_fingerprint: str,
 ) -> tuple[int, int, dict[str, int]]:
     """GPU 轨 ``init_box_cache`` 的完整 device 入口：建表 + 计数/显存描述符入账。
+
+    ADR-0085 D4/D8：``box_points``（(Σnb,3) 固定盒点，host 一次下推 device 驻留）、
+    ``box_anchor_centers``（(nbox,3) 球固定锚中心）与 ``positions_fingerprint``（球表内容键
+    的 positions 分量）由调用方显式给出。
 
     Returns
         ``(spline_build_count, table_build_count, accounting)``：``accounting`` = 描述符追加键
         （球表构建计数、device 槽字节、构建期 scratch、``vram_bytes`` / ``peak_vram_bytes``）。
     """
-    spherical_key = spherical_table_key(owner, int(s1_key), spherical_offsets)
+    spherical_key = spherical_table_key(
+        owner, int(s1_key), spherical_offsets, positions_fingerprint
+    )
     angular_by_species = workspace.pwproj_angular_by_species
     channel_counts = [len(item) for item in angular_by_species[: int(nspecies)]]
     support = np.asarray(beta_support_radii, dtype=np.float64).reshape(-1)
@@ -382,7 +405,9 @@ def prepare_box_cache(
         rc=rc,
         box_species=[int(value) for value in box_species],
         box_shapes=[tuple(int(axis) for axis in row) for row in descriptor["grid_shape"]],
-        box_points=[int(value) for value in descriptor["grid_npt"]],
+        box_counts=[int(value) for value in descriptor["grid_npt"]],
+        box_points=np.ascontiguousarray(box_points, dtype=np.float64).reshape(-1, 3),
+        box_anchor_centers=np.ascontiguousarray(box_anchor_centers, dtype=np.float64).reshape(-1, 3),
         angular_by_species=angular_by_species,
         mask_nodes=mask_nodes,
         mask_values=mask_values,
@@ -414,7 +439,9 @@ def prepare_box_cache_device(
     rc: np.ndarray,
     box_species: Sequence[int],
     box_shapes: Sequence[Sequence[int]],
-    box_points: Sequence[int],
+    box_counts: Sequence[int],
+    box_points: np.ndarray,
+    box_anchor_centers: np.ndarray,
     angular_by_species: Sequence[Sequence[int]],
     mask_nodes: Sequence[object],
     mask_values: Sequence[object],
@@ -450,6 +477,16 @@ def prepare_box_cache_device(
     rebuild_spherical = rebuild_spline or not (
         workspace.box_spherical_ready and int(workspace.box_spherical_key) == int(spherical_key)
     )
+    points_host = np.ascontiguousarray(box_points, dtype=np.float64).reshape(-1, 3)
+    # 固定盒点 device 槽随 S2 同代：S2 重建或槽缺失时才重下推（同代多次 init 零搬运）。
+    try:
+        workspace.array("box_points")
+        need_points = rebuild_table
+    except RuntimeError:
+        need_points = True
+    if need_points:
+        allocate_box_tables(workspace, {"box_points": (int(points_host.shape[0]), 3)})
+        workspace.array("box_points")[...] = cupy.asarray(points_host)
     if rebuild_spline:
         _build_splines(
             workspace, cupy, nspecies=int(nspecies), rc=rc, angular=angular,
@@ -459,23 +496,28 @@ def prepare_box_cache_device(
         workspace.box_species_key = int(s1_key)
         workspace.box_spline_ready = True
         workspace.box_spline_build_count += 2 * int(nspecies)
+    anchor_dev = cupy.asarray(
+        np.ascontiguousarray(box_anchor_centers, dtype=np.float64).reshape(-1, 3)
+    )
     if rebuild_table:
         inverse = _invert_cell(cupy, cell)
         refined_shape = tuple(int(refine) * int(axis) for axis in grid_shape)
         _build_box_tables(
-            workspace, cupy, box_species=box_species, box_shapes=box_shapes,
-            box_points=box_points, angular=angular, cutoff_by_species=rc,
+            workspace, cupy, box_species=box_species, box_counts=box_counts,
+            angular=angular, cutoff_by_species=rc,
             grid_shape=refined_shape, inverse=inverse, spherical_offsets=offsets,
             spherical_counts=counts, mask_nodes=mask_nodes,
+            box_points_dev=workspace.array("box_points"), anchor_centers=anchor_dev,
         )
         workspace.box_shape_key = int(s2_key)
         workspace.box_table_ready = True
         workspace.box_table_build_count += 1
     if rebuild_spherical:
         _build_spherical_beta_tables(
-            workspace, cupy, nspecies=int(nspecies), angular=angular,
+            workspace, cupy, angular=angular,
             spherical_offsets=offsets, spherical_counts=counts,
-            cutoff_by_species=rc, mask_nodes=mask_nodes,
+            cutoff_by_species=rc, mask_nodes=mask_nodes, box_species=box_species,
+            anchor_centers=anchor_dev, positions_dev=workspace.array("positions"),
         )
         workspace.box_spherical_key = int(spherical_key)
         workspace.box_spherical_ready = True

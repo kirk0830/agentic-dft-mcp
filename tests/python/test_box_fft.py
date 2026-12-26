@@ -300,14 +300,13 @@ def test_box_fft_session_guards_geometry_mutation_and_clean(si_upf: dict) -> Non
         require_box_fft(session)
         init_box_fft(session)
         assert session.box_fft_descriptor()["plan_build_count"] == 1
-        # positions 移动：B1 守卫指路 allocate_boxes；重建后需重 init_box_fft（刷新描述符的
-        # 格点声明指纹），但盒格点尺寸未变 ⇒ plan **不**重建（键不变）。
+        # positions 移动：D4 固定锚盒几何不变 ⇒ 盒 FFT plan 不失效（positions 变化不影响 plan）；
+        # 其后重 allocate_boxes 恢复同一几何声明 ⇒ 内容寻址指纹不变，盒 FFT 描述符与 plan
+        # 均保持有效（消费守卫不报错，plan 格点尺寸未变故 **不**重建）。
         set_positions_charges(session, POSITIONS.copy() + 0.25, np.array([4.0]))
-        with pytest.raises(RuntimeError, match="positions 指纹"):
-            session.box_fft_descriptor()
+        assert session.box_fft_descriptor()["plan_build_count"] == 1
         session.allocate_boxes(np.array([RC]), eta=ETA)
-        with pytest.raises(RuntimeError, match="init_box_fft"):
-            session.box_fft_descriptor()
+        assert session.box_fft_descriptor()["plan_build_count"] == 1
         init_box_fft(session)
         assert session.box_fft_ready is True
         assert session.box_fft_descriptor()["plan_build_count"] == 1

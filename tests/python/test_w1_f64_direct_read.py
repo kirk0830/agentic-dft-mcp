@@ -42,6 +42,7 @@ from adm.session import (  # noqa: E402
 from adm.session._expression_box import (  # noqa: E402
     _kb_becp_spherical,
     _kb_becp_uniform,
+    _kb_integrate,
     _kb_spherical_blocks,
     _kb_uniform_blocks,
     _psi_spherical,
@@ -191,9 +192,10 @@ def test_kb_blocks_are_live_f64_views_and_zero_complex_copies(si_upf: dict, monk
         for block in spherical_blocks:
             assert block.dtype == np.float64
             assert np.shares_memory(block, spherical_live)
-        # 球表同物种（两盒同为物种 0）：两盒**共指同一 view 对象**（按盒重复拷已消灭）。
+        # 球表按盒堆叠：两盒各自独立行切片 view（不共享对象/数据指针），锚位处数值相同。
         assert descriptor["box_species"] == [0, 0]
-        assert spherical_blocks[0] is spherical_blocks[1]
+        assert spherical_blocks[0].ctypes.data != spherical_blocks[1].ctypes.data
+        assert np.array_equal(spherical_blocks[0], spherical_blocks[1])
 
         # 计数：act 期 float64→complex128 ascontiguousarray 转换 = 0（uniform + spherical）。
         conversions = _complex_conversion_spy(monkeypatch)
@@ -226,7 +228,7 @@ def test_kb_blocks_are_live_f64_views_and_zero_complex_copies(si_upf: dict, monk
         for f_values in seen:
             assert [item.dtype for item in f_values] == [np.float64, np.float64]
             assert all(np.shares_memory(item, spherical_live) for item in f_values)
-            assert f_values[0] is f_values[1]  # 同物种各盒共指同一物种表 view
+            assert f_values[0].ctypes.data != f_values[1].ctypes.data  # 每盒独立 view 数据指针不同
         assert seen[0][0].ctypes.data == seen[1][0].ctypes.data
 
         # 正对照（计数钩子非空转）：改回旧式（先 complex 化 f）⇒ 每带 × 盒数 恰被数到。
@@ -258,6 +260,29 @@ def test_kb_blocks_are_live_f64_views_and_zero_complex_copies(si_upf: dict, monk
 # ------------------------------------------------------------------ 门 3：H23 球表活语义回归
 
 
+def _per_box_spherical_blocks(session, descriptor, weights):
+    """按盒堆叠球表活表 view（ADR-0085 D4；测试局部切片——旧物种级切分已随 D4 退役）。"""
+    table = np.asarray(session.box_beta_y_spherical(), dtype=np.float64).reshape(-1)
+    weight_table = np.asarray(weights, dtype=np.float64).reshape(-1)
+    rows = [int(value) for value in descriptor["beta_y_spherical_rows"]]
+    table_offsets = [int(value) for value in descriptor["beta_y_spherical_offsets"]]
+    counts_by_species = [int(value) for value in descriptor["spherical_point_counts"]]
+    weight_offsets = [int(value) for value in descriptor["spherical_offsets"]]
+    box_species = [int(value) for value in descriptor["box_species"]]
+    counts = [counts_by_species[kappa] for kappa in box_species]
+    f_blocks = [
+        table[table_offsets[box] : table_offsets[box] + rows[box] * counts[box]].reshape(
+            rows[box], counts[box]
+        )
+        for box in range(len(box_species))
+    ]
+    weight_blocks = [
+        weight_table[weight_offsets[kappa] : weight_offsets[kappa] + counts_by_species[kappa]]
+        for kappa in box_species
+    ]
+    return rows, counts, f_blocks, weight_blocks
+
+
 def test_spherical_live_table_write_takes_effect_without_shadow_copy(si_upf: dict) -> None:
     """直改 β·Y 球表 ⇒ 活表 view 直读即时生效（不建影子副本、不复活旧内容）。"""
     session = _chain_session(si_upf)
@@ -266,11 +291,16 @@ def test_spherical_live_table_write_takes_effect_without_shadow_copy(si_upf: dic
         psi = _fixed_psi(session, nband=2)
         points = _psi_spherical(session, session._impl, 0, psi, descriptor)
         weights = session.box_spherical_weights()
-        before = _kb_spherical_blocks(session, descriptor, weights)[2][0].copy()  # 快照（view 随活表变）
-        before_becp, _p = _kb_becp_spherical(session, 0, points, descriptor, weights)
+        rows, counts, f_blocks, weight_blocks = _per_box_spherical_blocks(
+            session, descriptor, weights
+        )
+        before = f_blocks[0].copy()  # 快照（view 随活表变）
+        before_band = _kb_integrate(session, points, counts, f_blocks, weight_blocks)
         marked = np.full(np.asarray(session.box_beta_y_spherical()).shape, 0.25, dtype=np.float64)
         session.push_box_beta_y_spherical(marked)
-        rows, counts, f_blocks, _w = _kb_spherical_blocks(session, descriptor, weights)
+        rows, counts, f_blocks, weight_blocks = _per_box_spherical_blocks(
+            session, descriptor, weights
+        )
         live = session.box_beta_y_spherical()
         assert np.shares_memory(f_blocks[0], live)  # view 直读驻留活表（无影子副本）
         assert f_blocks[0].tobytes() == (
@@ -280,8 +310,11 @@ def test_spherical_live_table_write_takes_effect_without_shadow_copy(si_upf: dic
             ].reshape(rows[0], counts[0])
         ).tobytes()
         assert not np.array_equal(f_blocks[0], before)
-        after_becp, _p = _kb_becp_spherical(session, 0, points, descriptor, weights)
-        assert not np.array_equal(after_becp, before_becp)  # 污染前的旧内容未复活
+        after_band = _kb_integrate(session, points, counts, f_blocks, weight_blocks)
+        assert not np.array_equal(
+            np.concatenate([np.asarray(item) for item in after_band[0]]),
+            np.concatenate([np.asarray(item) for item in before_band[0]]),
+        )  # 污染前的旧内容未复活
     finally:
         session.close()
 

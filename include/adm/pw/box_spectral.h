@@ -258,4 +258,14 @@ void accumulate_boxes_to_grid(const BoxGridSpec& grids, std::span<const std::siz
                               std::span<const std::complex<double>> box_values,
                               std::size_t nbands, std::span<std::complex<double>> grid_values);
 
+// 显式点数版伴随累加（球格点 S = spherical_stencil_points 与均匀盒点 Σnb 共用同一 C++ 核；
+// 语义与 `accumulate_boxes_to_grid` 完全一致：按点线性序 Eᵀ scatter → Dᵀ → Pᵀ 折叠 += 进
+// 调用方分配的 grid_values，selection_entries 空走完整 8 表链）。point_values 长 nbands·point_count。
+void accumulate_points_to_grid(std::size_t point_count, std::span<const std::size_t> grid_shape,
+                               std::span<const double> stencil_weights,
+                               std::span<const std::int64_t> stencil_offsets,
+                               std::span<const std::uint8_t> selection_entries,
+                               std::span<const std::complex<double>> point_values,
+                               std::size_t nbands, std::span<std::complex<double>> grid_values);
+
 } // namespace adm

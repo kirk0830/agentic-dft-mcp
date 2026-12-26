@@ -128,6 +128,9 @@ std::uint8_t field_dtype(std::uint16_t field_id) {
     // wave-22/B6a-1a：盒→rank 划分计划两场（f64 精确整数语义；无索引槽）。
     case FIELD_BOX_RANK_RANGES:
     case FIELD_BOX_RANK_ROUTE:
+    // ADR-0085 D4/D8：v_sr 盒点梯度表 + 固定盒点绝对坐标（f64；无索引槽）。
+    case FIELD_BOX_SHORT_GRADIENT:
+    case FIELD_BOX_POINTS:
         return DTYPE_FLOAT64;
     case FIELD_KB_P:
     case FIELD_RHO_COMPLEX:
@@ -268,6 +271,9 @@ bool field_ready(const CpuCalculationContext& context, std::uint16_t field_id) n
     // wave-22/B5a-sph：球格点 stencil S2 表同批构建（同就绪位）。
     case FIELD_SPHERICAL_UPLOAD_WEIGHTS:
     case FIELD_SPHERICAL_UPLOAD_OFFSETS:
+    // ADR-0085 D4/D8：盒点梯度表与固定盒点同批构建（同就绪位）。
+    case FIELD_BOX_SHORT_GRADIENT:
+    case FIELD_BOX_POINTS:
         return context.box_cache_ready();
     // wave-22/B2b：vloc_lr_g 由 `prepare_vloc_lr` 构建（READY_VLOC_LR）；psinkr 须先 ensure。
     case FIELD_VLOC_LR_G:
@@ -422,6 +428,11 @@ std::span<std::byte> field_view(CpuCalculationContext& context, std::uint16_t fi
                            context.box_beta_y_spherical().size());
     case FIELD_BOX_SHORT_VALUES:
         return as_writable(context.box_short_values().data(), context.box_short_values().size());
+    case FIELD_BOX_SHORT_GRADIENT:
+        return as_writable(context.box_short_gradient().data(),
+                           context.box_short_gradient().size());
+    case FIELD_BOX_POINTS:
+        return as_writable(context.box_points().data(), context.box_points().size());
     case FIELD_BOX_UPLOAD_WEIGHTS:
         return as_writable(context.box_upload_weights().data(),
                            context.box_upload_weights().size());

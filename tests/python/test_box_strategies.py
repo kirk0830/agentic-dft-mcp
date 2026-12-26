@@ -15,7 +15,8 @@
    ``psinkr`` 同 ``(ik, band, wfc_version)`` 命中零 iFFT；s≥2 路线走 ``grid_refine``（如实记录）。
 3. **球格点 setup 描述符**：``spherical_grid`` 标量声明（阶数/点数/外端半径）与驻留表形状；
    ``box_spherical_points`` / ``weights`` 与 W3 ``build_spherical_grid`` 独立重算逐位一致。
-4. **分支闭合表逐支负例**：非 Γ 点 / 非正交胞 → ``ValueError`` 指路非小盒路线；缺盒槽 /
+4. **分支闭合表逐支负例**：非 Γ 点 → ``ValueError`` 指路非小盒路线；非正交胞已放行（ADR-0085 D8）；
+   缺盒槽 /
    positions 指纹不符 → ``RuntimeError`` 指路 ``allocate_boxes``；缺盒缓存 → 指路
    ``init_box_cache``；球格点未 setup / 半 setup → 显式报错；GPU 自 wave-25/G6a 起 add 边界
    接受（``BOX_TRACKS`` 含 gpu）；未知轨显式拒绝（禁静默降级）。
@@ -267,19 +268,18 @@ def test_box_kinds_reject_non_gamma_point_pointing_to_reciprocal() -> None:
 
 
 def test_box_kinds_reject_triclinic_cell_pointing_to_reciprocal() -> None:
-    """非正交胞 ⇒ ``ValueError`` 指路非小盒策略（阶段 A 边界）。"""
+    """ADR-0085 D8：非正交胞不再被阶段 A 拒，由盒几何槽守卫拦截（非 Γ 仍拒，见上条）。"""
     batch = np.zeros((1, 2), dtype=np.complex128)
     lattice = np.eye(3) * LENGTH
     lattice[0, 1] = 1.5
     stub = _stub_session(nk=1, lattice=lattice)
-    with pytest.raises(ValueError, match="限正交胞"):
-        vloc_sr_box(stub, 0, batch, (2, 2, 2), 8, np.array([0]))
-    with pytest.raises(ValueError, match="限正交胞"):
-        vloc_lr_reciprocal(stub, 0, batch, (2, 2, 2), 8, np.array([0]))
-    with pytest.raises(ValueError, match="限正交胞"):
-        KIND_REGISTRY["kb"]["strategies"]["box_spherical"]["act"](
-            stub, 0, batch, (2, 2, 2), 8, np.array([0])
-        )
+    for act in (
+        vloc_sr_box,
+        vloc_lr_reciprocal,
+        KIND_REGISTRY["kb"]["strategies"]["box_spherical"]["act"],
+    ):
+        with pytest.raises(RuntimeError, match="allocate_boxes"):
+            act(stub, 0, batch, (2, 2, 2), 8, np.array([0]))
 
 
 def test_box_strategies_require_box_slot_and_fingerprint(si_upf) -> None:

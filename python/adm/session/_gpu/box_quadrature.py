@@ -234,11 +234,11 @@ def uniform_blocks(workspace, descriptor: dict, point_counts: Sequence[int]):
 
 
 def spherical_blocks(workspace, descriptor: dict):
-    """``box_spherical`` 的 f/w device 块视图（f=β·Y 球表**物种行**、w=``box_spherical_weights``）。
+    """``box_spherical`` 的 f/w device 块视图（f=β·Y 球表**按盒堆叠**、w=``box_spherical_weights``）。
 
-    与 CPU ``_kb_spherical_blocks`` 同口径：逐盒取该盒物种的球格点切片（同物种各盒共指同一
-    device 表视图，零拷贝、零 host 快照）；球格点未 setup ⇒ 显式 ``RuntimeError`` 指路
-    ``allocate_boxes`` + ``init_box_cache``（同 threads 口径）。
+    ADR-0085 D4：球表改为**按盒堆叠**（同物种不同盒的固定锚与相对位移不同 ⇒ 表值不再同物种共享）
+    ⇒ 逐盒取该盒自己的 ``(rows_b, npt_{κ(b)})`` device 表切片（零拷贝、零 host 快照）；球格点未
+    setup ⇒ 显式 ``RuntimeError`` 指路 ``allocate_boxes`` + ``init_box_cache``。
     """
     counts = [int(entry) for entry in descriptor["spherical_point_counts"]]
     box_species = [int(entry) for entry in descriptor["box_species"]]
@@ -256,22 +256,21 @@ def spherical_blocks(workspace, descriptor: dict):
     weight_offsets = [int(entry) for entry in descriptor["spherical_offsets"]]
     f_blocks = []
     weight_blocks = []
-    for kappa in box_species:
-        nrows, npt = rows[kappa], counts[kappa]
-        first = table_offsets[kappa]
+    for box, kappa in enumerate(box_species):
+        nrows, npt = rows[box], counts[kappa]
+        first = table_offsets[box]
         f_blocks.append(table[first : first + nrows * npt].reshape(nrows, npt))
         weight_blocks.append(weight_table[weight_offsets[kappa] : weight_offsets[kappa] + npt])
     return f_blocks, weight_blocks
 
 
 def spherical_gradient_blocks(workspace, descriptor: dict):
-    """``box_spherical`` 的 ∇β·Y 梯度表 device 块视图（f=``box_beta_y_gradient`` 物种行切片）。
+    """``box_spherical`` 的 ∇β·Y 梯度表 device 块视图（**按盒堆叠**逐盒切片）。
 
-    与 CPU ``_forces_box._kb_box_projection_gradient`` 的梯度块同口径（盒物种升序；物种块
-    ``(3·rows_κ, npt_κ)``，行序 ``3·table_row + component``；C20 梯度表），也与
-    :func:`spherical_blocks` 同切片口径（同物种各盒共指同一 device 表视图、零拷贝、**零 host
-    快照**——消 ``_box_cache.box_beta_y_gradient`` 的 gpu 快照路）。表长须等于
-    ``3·Σ_κ rows_κ·npt_κ``（缓存表不完整显式报错）。
+    与 CPU ``_forces_box._kb_box_projection_gradient`` 的梯度块同口径（盒升序；逐盒块
+    ``(3·rows_b, npt_{κ(b)})``，行序 ``3·table_row + component``；C20 梯度表），与
+    :func:`spherical_blocks` 同切片口径（零拷贝、**零 host 快照**）。表长须等于
+    ``3·Σ_b rows_b·npt_{κ(b)}``（缓存表不完整显式报错）。
     """
     counts = [int(entry) for entry in descriptor["spherical_point_counts"]]
     box_species = [int(entry) for entry in descriptor["box_species"]]
@@ -285,15 +284,15 @@ def spherical_gradient_blocks(workspace, descriptor: dict):
     table = workspace.array("box_beta_y_gradient")
     rows = [int(entry) for entry in descriptor["beta_y_spherical_rows"]]
     offsets = [int(entry) for entry in descriptor["beta_y_spherical_offsets"]]
-    total = sum(rows[kappa] * counts[kappa] for kappa in range(len(rows)))
+    total = sum(rows[box] * counts[box_species[box]] for box in range(len(box_species)))
     if int(table.size) != 3 * total:
         raise RuntimeError(
             f"β·Y 梯度表长 {int(table.size)} != 3·{total}（缓存表不完整）"
         )
     blocks = []
-    for kappa in box_species:
-        nrows, npt = rows[kappa], counts[kappa]
-        first = 3 * offsets[kappa]
+    for box, kappa in enumerate(box_species):
+        nrows, npt = rows[box], counts[kappa]
+        first = 3 * offsets[box]
         blocks.append(table[first : first + 3 * nrows * npt].reshape(3 * nrows, npt))
     return blocks
 

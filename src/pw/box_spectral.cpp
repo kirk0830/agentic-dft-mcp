@@ -1053,40 +1053,39 @@ void upload_points_from_grid(std::span<const std::size_t> grid_shape, std::size_
                           nbands, point_values);
 }
 
-void accumulate_boxes_to_grid(const BoxGridSpec& grids, std::span<const std::size_t> grid_shape,
-                              std::span<const double> stencil_weights,
-                              std::span<const std::int64_t> stencil_offsets,
-                              std::span<const std::uint8_t> selection_entries,
-                              std::span<const std::complex<double>> box_values,
-                              std::size_t nbands, std::span<std::complex<double>> grid_values) {
-    const StencilLayout layout =
-        parse_stencil_layout(grids, grid_shape, stencil_weights, stencil_offsets);
-    const std::size_t expected_box =
-        checked_product(nbands, layout.total_points, "nbands·Σnb");
-    const std::size_t expected_grid =
-        checked_product(nbands, layout.grid_points, "nbands·grid_points");
-    if (box_values.size() != expected_box || grid_values.size() != expected_grid) {
+namespace {
+
+// 判定表契约校验（显式入参；空 = 无快路径）：长度须等于点数，每项须是 table_index 0 的
+// 选择项（`entry % 8 == 0` 且 `< 64`；越界项会让 fast path 的 flat 索引越表）。
+void validate_selection_entries(std::span<const std::uint8_t> selection_entries,
+                                std::size_t total_points) {
+    if (selection_entries.empty()) {
+        return;
+    }
+    if (selection_entries.size() != total_points) {
         throw std::invalid_argument(
-            "accumulate_boxes_to_grid: box_values/grid_values 长度不符（须为 nbands·Σnb / "
-            "nbands·prod(grid_shape)）");
+            "accumulate_boxes_to_grid: selection_entries 长度须等于 Σnb（空表示无快路径）");
     }
-    // 判定表契约校验（显式入参；空 = 无快路径）：长度须等于 Σnb，每项须是 table_index 0 的
-    // 选择项（`entry % 8 == 0` 且 `< 64`；越界项会让 fast path 的 flat 索引越表）。
-    if (!selection_entries.empty()) {
-        if (selection_entries.size() != layout.total_points) {
+    for (const std::uint8_t entry : selection_entries) {
+        const std::size_t selected = static_cast<std::size_t>(entry);
+        if (selected >= 64U || (selected % 8U) != 0U) {
             throw std::invalid_argument(
-                "accumulate_boxes_to_grid: selection_entries 长度须等于 Σnb（空表示无快路径）");
-        }
-        for (const std::uint8_t entry : selection_entries) {
-            const std::size_t selected = static_cast<std::size_t>(entry);
-            if (selected >= 64U || (selected % 8U) != 0U) {
-                throw std::invalid_argument(
-                    "accumulate_boxes_to_grid: selection_entries 含非法项（须为 table_index 0 "
-                    "选择项 0/8/…/56）");
-            }
+                "accumulate_boxes_to_grid: selection_entries 含非法项（须为 table_index 0 "
+                "选择项 0/8/…/56）");
         }
     }
-    if (nbands == 0U || layout.box_count == 0U) {
+}
+
+// 公共伴随累加体：按点线性序 `[0, total_points)` 遍历（与盒升序逐盒遍历等价，见
+// `accumulate_points_to_grid` 契约），选阵快路径与完整 8 表链逐位同原实现。
+void accumulate_points_body(const StencilLayout& layout,
+                                    std::span<const std::uint8_t> selection_entries,
+                                    std::span<const double> stencil_weights,
+                                    std::span<const std::int64_t> stencil_offsets,
+                                    std::span<const std::complex<double>> box_values,
+                                    std::size_t nbands,
+                                    std::span<std::complex<double>> grid_values) {
+    if (nbands == 0U || layout.total_points == 0U) {
         return;
     }
     // 选择阵快路径（wave-22/B4-opt；H47/H7 起判定表由调用方在其真实周期预计算传入）：
@@ -1231,6 +1230,52 @@ void accumulate_boxes_to_grid(const BoxGridSpec& grids, std::span<const std::siz
             }
         }
     }
+}
+
+} // namespace
+
+void accumulate_points_to_grid(std::size_t point_count, std::span<const std::size_t> grid_shape,
+                               std::span<const double> stencil_weights,
+                               std::span<const std::int64_t> stencil_offsets,
+                               std::span<const std::uint8_t> selection_entries,
+                               std::span<const std::complex<double>> point_values,
+                               std::size_t nbands, std::span<std::complex<double>> grid_values) {
+    const StencilLayout layout =
+        build_stencil_layout(point_count, grid_shape, stencil_weights, stencil_offsets);
+    const std::size_t expected_box =
+        checked_product(nbands, layout.total_points, "nbands·point_count");
+    const std::size_t expected_grid =
+        checked_product(nbands, layout.grid_points, "nbands·grid_points");
+    if (point_values.size() != expected_box || grid_values.size() != expected_grid) {
+        throw std::invalid_argument(
+            "accumulate_points_to_grid: point_values/grid_values 长度不符（须为 nbands·point_count / "
+            "nbands·prod(grid_shape)）");
+    }
+    validate_selection_entries(selection_entries, layout.total_points);
+    accumulate_points_body(layout, selection_entries, stencil_weights, stencil_offsets,
+                                   point_values, nbands, grid_values);
+}
+
+void accumulate_boxes_to_grid(const BoxGridSpec& grids, std::span<const std::size_t> grid_shape,
+                              std::span<const double> stencil_weights,
+                              std::span<const std::int64_t> stencil_offsets,
+                              std::span<const std::uint8_t> selection_entries,
+                              std::span<const std::complex<double>> box_values,
+                              std::size_t nbands, std::span<std::complex<double>> grid_values) {
+    const StencilLayout layout =
+        parse_stencil_layout(grids, grid_shape, stencil_weights, stencil_offsets);
+    const std::size_t expected_box =
+        checked_product(nbands, layout.total_points, "nbands·Σnb");
+    const std::size_t expected_grid =
+        checked_product(nbands, layout.grid_points, "nbands·grid_points");
+    if (box_values.size() != expected_box || grid_values.size() != expected_grid) {
+        throw std::invalid_argument(
+            "accumulate_boxes_to_grid: box_values/grid_values 长度不符（须为 nbands·Σnb / "
+            "nbands·prod(grid_shape)）");
+    }
+    validate_selection_entries(selection_entries, layout.total_points);
+    accumulate_points_body(layout, selection_entries, stencil_weights, stencil_offsets,
+                                   box_values, nbands, grid_values);
 }
 
 } // namespace adm

@@ -147,12 +147,14 @@ def test_gpu_box_geometry_fingerprint_rebuild_and_same_fingerprint_skip(monkeypa
         assert counts == {"build": 1, "push": 1}
         assert gpu.boxes_descriptor()["declaration_version"] == first["declaration_version"]
 
-        # positions 变更 ⇒ 消费守卫显式失效（禁静默重建），重建后计数与版本递增。
+        # ADR-0085 D4：positions 移动**不**使几何声明失效（固定锚；盒点/几何原位不动）。
+        old_origin = np.asarray(gpu.box_grid_origin(), dtype=np.float64).copy()
         set_positions_charges(gpu, POSITIONS + np.array([[0.4, 0.0, 0.0]]), CHARGES)
-        with pytest.raises(RuntimeError, match="positions 指纹"):
-            gpu.boxes_descriptor()
-        with pytest.raises(RuntimeError, match="allocate_boxes"):
-            require_boxes(gpu)
+        gpu.boxes_descriptor()
+        require_boxes(gpu)
+        assert np.array_equal(np.asarray(gpu.box_grid_origin()), old_origin)
+        assert counts == {"build": 1, "push": 1}
+        # 再调 allocate_boxes ⇒ 按新 positions 快照重新锚定（重建计数与版本递增）。
         gpu.allocate_boxes(np.array([RC]), eta=15.0)
         assert counts == {"build": 2, "push": 2}
         second = gpu.boxes_descriptor()
@@ -227,6 +229,8 @@ def test_gpu_box_geometry_descriptor_bytes_and_reset_guards() -> None:
             [[LATTICE, 0.5, 0.0], [0.0, LATTICE, 0.0], [0.0, 0.0, LATTICE]], dtype=np.float64
         )
         _prepare_forces(triclinic, lattice=lattice)
-        with pytest.raises(ValueError, match="正交胞"):
-            triclinic.allocate_boxes(np.array([RC]), eta=15.0)
-        assert triclinic.boxes_ready is False
+        # ADR-0085 D8：非奇异三斜胞放行（平行六面体盒步进矢量带对角分量；GPU/CPU 同几何）。
+        triclinic.allocate_boxes(np.array([RC]), eta=15.0)
+        assert triclinic.boxes_ready is True
+        matrix = np.asarray(triclinic.boxes_descriptor()["box_step_matrix"], dtype=np.float64)
+        assert matrix.shape == (1, 3, 3) and matrix[0, 0, 1] != 0.0

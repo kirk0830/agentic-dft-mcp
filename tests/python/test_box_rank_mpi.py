@@ -155,12 +155,10 @@ def test_mpi_box_rank_plan_downlink_matches_builder_and_lifecycle(ranks: int) ->
         session.init_box_rank_plan()
         assert _rpc_counts(session).get("prepare_box_rank", 0) == 1
         assert session.box_rank_descriptor()["build_count"] == 1
-        # positions 指纹变更 ⇒ 显式错误指路重新 setup/allocate_boxes；重建后 build_count 增。
+        # 固定锚（D4）：positions 移动不动盒几何 ⇒ 盒→rank 计划不失效（build_count 仍 1、不重下推）。
         set_positions_charges(session, POSITIONS.copy() + 0.25, np.array([4.0, 4.0]))
-        with pytest.raises(RuntimeError, match="allocate_boxes"):
-            session.box_rank_descriptor()
-        with pytest.raises(RuntimeError, match="allocate_boxes"):
-            session.init_box_rank_plan()
+        assert session.box_rank_descriptor()["build_count"] == 1
+        assert _rpc_counts(session).get("prepare_box_rank", 0) == 1
         session.allocate_boxes(np.array([RC]), eta=15.0)
         assert session.box_rank_ready is False
         session.init_box_rank_plan()

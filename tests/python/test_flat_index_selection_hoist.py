@@ -216,13 +216,13 @@ def test_selection_table_lifecycle_same_batch_as_grid_index(si_upf: dict, monkey
         calls = {"descriptor": 0}
         from adm.session import _box_cache as box_cache_mod  # noqa: PLC0415
 
-        original_build = box_cache_mod._build_descriptor
+        original_build = box_cache_mod.build_descriptor
 
         def counting_build(*args: object, **kwargs: object) -> object:
             calls["descriptor"] += 1
             return original_build(*args, **kwargs)
 
-        monkeypatch.setattr(box_cache_mod, "_build_descriptor", counting_build)
+        monkeypatch.setattr(box_cache_mod, "build_descriptor", counting_build)
         # 离子步链：positions 变 ⇒ prepare_boxes（clear_box_coupling_tables）+ init_box_cache。
         set_positions_charges(session, POSITIONS + 0.25, np.array([4.0]))
         session.allocate_boxes(
@@ -257,11 +257,18 @@ def test_geometry_rewrite_requires_explicit_error_and_recomputes_selection(si_up
         session.push_box_grid_origin(np.asarray(session.box_grid_origin(), np.float64) + 0.13)
         with pytest.raises(RuntimeError, match="init_box_cache"):
             require_box_cache(session)
+        # 官方 push 改 origin ⇒ 旧 S2 守卫拦消费；`init_box_cache` 按平移后盒点重建非节点 S2 与选择/stencil 结构
         init_box_cache(session, [si_upf])
         descriptor = session.box_cache_descriptor()
         assert descriptor["stencil_grid_node_aligned"] is False
-        # 非节点几何 ⇒ 非选择阵：判定重算为空表（完整伴随链）。
+        # 非节点 Hermite 非选择阵 ⇒ 选择表置空为 0；恢复锚节点对齐后回到选择阵 == total
         assert int(context.box_upload_selection_bytes) == 0
+        # 恢复锚：重分配盒并重建缓存 ⇒ 节点对齐、选择阵字节恢复 total。
+        session.allocate_boxes(np.array([RC]), eta=ETA)
+        init_box_cache(session, [si_upf])
+        assert session.box_cache_descriptor()["stencil_grid_node_aligned"] is True
+        # 判定表随同批 S2 重建（节点对齐选择阵 ⇒ 字节 = 总点数）。
+        assert int(context.box_upload_selection_bytes) == total
     finally:
         session.close()
 

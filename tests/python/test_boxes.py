@@ -89,21 +89,23 @@ def session() -> Session:
         item.close()
 
 
-def test_positions_change_invalidates_geometry_slot(session) -> None:
-    """set_positions_charges 后消费显式报错指路重建（禁静默重建/陈旧消费）。"""
+def test_positions_change_keeps_geometry_anchor_until_reallocate(session) -> None:
+    """D4 固定锚：positions 移动**不**使几何声明失效（盒点/几何原位不动）；重 allocate 重新锚定。"""
     boxed = session()
     boxed.allocate_boxes(np.array([RC]), eta=15.0)
     old_fingerprint = boxed.boxes_descriptor()["positions_fingerprint"]
+    old_origin = boxed.box_grid_origin().copy()
+    old_anchor = np.asarray(boxed.boxes_descriptor()["box_anchor_centers"], dtype=np.float64).copy()
     set_positions_charges(boxed, np.array([[4.2, 4.0, 4.0]]), np.array([4.0]))
     for call in (boxed.box_grid_mask, boxed.boxes_descriptor, lambda: require_boxes(boxed)):
-        with pytest.raises(RuntimeError, match="allocate_boxes"):
-            call()
-    with pytest.raises(RuntimeError, match="positions 指纹"):
-        boxed.box_grid_mask()
+        call()  # 几何锚仍有效（不抛）
+    assert np.array_equal(boxed.box_grid_origin(), old_origin)
+    assert np.array_equal(
+        np.asarray(boxed.boxes_descriptor()["box_anchor_centers"], dtype=np.float64), old_anchor
+    )
     registry = SessionRegistry()
     session_id = registry.adopt(boxed)
-    with pytest.raises(RuntimeError, match="allocate_boxes"):
-        inspect_field(session_id, "box_grid_mask", registry=registry)
+    assert isinstance(inspect_field(session_id, "box_grid_mask", registry=registry), dict)
     boxed.allocate_boxes(np.array([RC]), eta=15.0)
     assert boxed.boxes_descriptor()["positions_fingerprint"] != old_fingerprint
     assert boxed.box_grid_mask().size > 0
@@ -231,9 +233,12 @@ def test_branch_closure_validation_rejections(session) -> None:
             4.0,
         )
         set_positions_charges(triclinic, np.array([[4.0, 4.0, 4.0]]), np.array([4.0]))
-        with pytest.raises(ValueError, match="正交胞"):
-            triclinic.allocate_boxes(np.array([RC]), eta=15.0)
-        assert triclinic.boxes_ready is False
+        # ADR-0085 D8：非奇异三斜胞放行（平行六面体盒几何，步进矢量带对角分量）。
+        triclinic.allocate_boxes(np.array([RC]), eta=15.0)
+        assert triclinic.boxes_ready is True
+        matrix = np.asarray(triclinic.boxes_descriptor()["box_step_matrix"], dtype=np.float64)
+        assert matrix.shape == (1, 3, 3)
+        assert matrix[0, 0, 1] != 0.0
     finally:
         triclinic.close()
 

@@ -225,9 +225,9 @@ def test_vloc_lr_lifecycle_positions_s1_vlocg_and_clean(si_upf: dict) -> None:
         # positions 变：vloc_lr_g 显式报错指路 setup 链；psinkr（ψ 未变）不受影响
         moved = POSITIONS + 0.25
         set_positions_charges(session, moved, np.array([4.0]))
-        with pytest.raises(RuntimeError, match="positions 指纹"):
+        with pytest.raises(RuntimeError, match="init_box_cache"):
             session.vloc_lr_g()
-        with pytest.raises(RuntimeError, match="positions 指纹"):
+        with pytest.raises(RuntimeError, match="init_box_cache"):
             vloc_lr_g_descriptor(session)
         assert session.psinkr_descriptor()["ifft_count"] == 1
         assert session.ensure_psinkr(0, 0).size > 0

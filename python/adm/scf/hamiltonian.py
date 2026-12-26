@@ -337,11 +337,23 @@ def hpsi_kb_blocks(
         overlaps = batch @ projectors.conj()  # becp = P†ψ：(nbands, rank)
     else:
         overlaps = _as_becp_input(becp_input, batch.shape[0], rank)
-    projected = np.empty_like(overlaps)
-    for block, begin, stop in zip(blocks, offsets[:-1], offsets[1:]):
-        projected[:, begin:stop] = overlaps[:, begin:stop] @ block.T
+    projected = apply_kb_d_blocks(overlaps, blocks, offsets)
     result = (projected @ projectors.T) / float(volume)  # P·x / volume
     return result[0] if single else result
+
+
+def apply_kb_d_blocks(
+    overlaps: NDArray[np.complex128],
+    kb_coupling_blocks: Sequence[NDArray[np.float64]],
+    kb_coupling_offsets: Sequence[int],
+) -> NDArray[np.complex128]:
+    """逐物种耦合块施加 ``C·becp``（``(nband, rank)``；与 :func:`hpsi_kb_blocks` 同一逐块写入序）。"""
+    projected = np.empty_like(overlaps)
+    for block, begin, stop in zip(
+        kb_coupling_blocks, kb_coupling_offsets[:-1], kb_coupling_offsets[1:]
+    ):
+        projected[:, begin:stop] = overlaps[:, begin:stop] @ block.T
+    return projected
 
 
 def _as_becp_input(becp_input: np.ndarray, nbands: int, rank: int) -> np.ndarray:

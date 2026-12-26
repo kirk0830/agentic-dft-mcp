@@ -3,10 +3,10 @@
 **为什么单独一个模块**：:mod:`adm.session._expression_kinds` 已贴 ADR-0028 的 500 代码行硬门，
 新 kind/策略的**数值 act 实现**放这里（注册表只引用函数，不承载实现）。
 
-**阶段 A 边界**（ADR-0062 K3；分支闭合，每支显式拒绝）：小盒路线限**正交胞 + Γ 点**
-（``nk == 1`` 且 ``ik == 0``）。非 Γ 点或非正交胞 ⇒ ``ValueError`` 并指路非小盒路线
-（``kb`` 的 ``strategy='reciprocal'`` / ``kind='vloc'`` 的倒空间 canonical）；GPU 轨由策略
-``tracks`` 支持集在 add 边界显式拒绝（禁静默降级）。
+**阶段 A 边界**（ADR-0062 K3；ADR-0085 D1/D8 修订；分支闭合，每支显式拒绝）：小盒路线限
+**Γ 点**（``nk == 1`` 且 ``ik == 0``）且不支持 ``use_nlcc=True``。非 Γ 点 ⇒ ``ValueError``
+并指路倒空间 canonical；``use_nlcc=True`` ⇒ ``NotImplementedError``。非正交胞已放行（D8）。
+GPU 轨由策略 ``tracks`` 支持集在 add 边界显式拒绝（禁静默降级）。
 
 **分轨路由（wave-21/W5，ADR-0063 D1/D2）**：四个叶子 act 在 **MPI 轨走 server 侧 RPC 核**
 （一条 ``OP_BOX_*`` 请求，``_mpi_owner`` 判据 = 实现对象持 RPC ``_open``）：请求只带 batch
@@ -54,7 +54,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from ._box_coupling import _box_slab_rows, _grid_field, _stencil_rows, upload_wave_to_boxes
+from ._box_coupling import _box_slab_rows, _grid_field, upload_wave_to_boxes
 from ._layout import (
     _act_cache_of,
     density_g_rows,
@@ -135,19 +135,20 @@ def _species_index(session: object) -> NDArray[np.int32]:
 
 
 def _require_stage_a(session: object, ik: int, kind: str, strategy: str, fallback: str) -> None:
-    """阶段 A 小盒边界：限 Γ 点 + 正交胞；其他显式拒绝并指路非小盒路线（分支闭合）。"""
+    """阶段 A 小盒边界：限 Γ 点且不支持 NLCC；其他显式拒绝并指路非小盒路线（分支闭合）。
+
+    ADR-0085 D8 放行非正交胞（盒几何与 W/Wᵀ 均按分数坐标处理）；D1 拒绝 ``use_nlcc=True``。
+    """
     nk = int(getattr(session, "nk", 1))
     if nk != 1 or int(ik) != 0:
         raise ValueError(
             f"算符 kind={kind!r} strategy={strategy!r} 限 Γ 点（nk=1, ik=0；阶段 A 小盒边界）："
             f"收到 nk={nk}, ik={ik}；k≠0 请改用 {fallback}"
         )
-    lattice = np.asarray(session.lattice(), dtype=np.float64).reshape(3, 3)  # type: ignore[attr-defined]
-    lengths = np.diag(lattice)
-    if not np.allclose(lattice, np.diag(lengths), rtol=0.0, atol=1e-10):
-        raise ValueError(
-            f"算符 kind={kind!r} strategy={strategy!r} 限正交胞（阶段 A 小盒边界）："
-            f"session.lattice 须为对角阵；非正交胞请改用 {fallback}"
+    impl = getattr(session, "_impl", session)
+    if bool(getattr(session, "use_nlcc", False)) or bool(getattr(impl, "use_nlcc", False)):
+        raise NotImplementedError(
+            "box strategy 不支持 use_nlcc=True（ADR-0085 D1）"
         )
 
 
@@ -195,10 +196,8 @@ def vloc_sr_box(
         from ._gpu.box_vloc_act import vloc_sr_box as gpu_vloc_sr  # noqa: PLC0415
 
         return gpu_vloc_sr(session, int(ik), batch, sphere_index)
-    from adm.scf.planewave import fft_grid_to_g  # noqa: PLC0415
-
     from ._box_cache import require_box_cache  # noqa: PLC0415
-    from ._box_coupling import accumulate_boxes_to_grid  # noqa: PLC0415
+    from ._box_coupling import w_adjoint_box_to_g  # noqa: PLC0415
 
     require_boxes(session)
     descriptor = require_box_cache(session)
@@ -211,12 +210,7 @@ def vloc_sr_box(
     if short.size != int(psi_boxes.shape[1]):
         raise ValueError(f"v_sr 盒表长 {short.size} != 盒点数 {psi_boxes.shape[1]}")
     box_values = np.ascontiguousarray(psi_boxes * short[np.newaxis, :], dtype=np.complex128)
-    shape = tuple(int(axis) for axis in descriptor["stencil_grid_shape"])
-    nband = int(values.shape[0])
-    grid = np.zeros((nband, int(np.prod(np.asarray(shape, dtype=np.int64)))), dtype=np.complex128)
-    accumulate_boxes_to_grid(session, box_values, nband, grid)
-    field_g = np.asarray(fft_grid_to_g(grid, shape), dtype=np.complex128)
-    result = field_g[:, _stencil_rows(session, int(ik), int(descriptor["stencil_grid_refine"]))]
+    result = w_adjoint_box_to_g(session, box_values, descriptor, int(ik))
     return result[0] if single else result
 
 
@@ -579,14 +573,14 @@ def _kb_becp_uniform(
 def _kb_spherical_blocks(
     session: object, descriptor: dict, weights: NDArray[np.float64]
 ) -> tuple[list[int], list[int], list[NDArray[np.float64]], list[NDArray[np.float64]]]:
-    """``box_spherical`` 的 f/权重块：f = ``box_beta_y_spherical`` **物种级**行表**活表行切片 view**
-    （f64、零拷贝；逐物种 view 建一次，同物种各盒**共指同一 view**——wave-23/H1 B 路线：原每带
-    ``complex128`` 副本已删，且原「球表同物种按盒重复拷」的多重副本随之消灭）、权重 = 既有球格点
-    两表之一（``box_spherical_weights`` 的物种切片）。
+    """``box_spherical`` 的 f/权重块：f = ``box_beta_y_spherical`` **按盒堆叠**行表逐盒零拷 view
+    （f64、不跨盒共享同一 view；与 uniform ``_kb_uniform_blocks`` 同构；wave-23/H1 B 路线：
+    原每带 ``complex128`` 副本已删，且原「球表同物种按盒重复拷」的多重副本随之消灭）、
+    权重 = 既有球格点两表之一（``box_spherical_weights`` 的物种切片）。
     """
     table = np.asarray(session.box_beta_y_spherical(), dtype=np.float64).reshape(-1)  # type: ignore[attr-defined]
-    species_rows = [int(entry) for entry in descriptor["beta_y_spherical_rows"]]
-    species_table_offsets = [int(entry) for entry in descriptor["beta_y_spherical_offsets"]]
+    rows = [int(entry) for entry in descriptor["beta_y_spherical_rows"]]
+    offsets = [int(entry) for entry in descriptor["beta_y_spherical_offsets"]]
     species_counts = [int(entry) for entry in descriptor["spherical_point_counts"]]
     species_weight_offsets = [int(entry) for entry in descriptor["spherical_offsets"]]
     box_species = [int(entry) for entry in descriptor["box_species"]]
@@ -595,17 +589,14 @@ def _kb_spherical_blocks(
             "球格点缓存表（β·Y 球表）未构建：请先 allocate_boxes(…, spherical_radial_order, "
             "spherical_angular_order) + init_box_cache(species_bag)"
         )
-    weight_table = np.asarray(weights, dtype=np.float64).reshape(-1)
-    rows = [species_rows[kappa] for kappa in box_species]
     counts = [species_counts[kappa] for kappa in box_species]
-    species_f_blocks = [
-        table[
-            species_table_offsets[kappa] : species_table_offsets[kappa]
-            + species_rows[kappa] * species_counts[kappa]
-        ].reshape(species_rows[kappa], species_counts[kappa])
-        for kappa in range(len(species_rows))
+    weight_table = np.asarray(weights, dtype=np.float64).reshape(-1)
+    f_blocks = [
+        table[offsets[box] : offsets[box] + rows[box] * counts[box]].reshape(
+            rows[box], counts[box]
+        )
+        for box in range(len(rows))
     ]
-    f_blocks = [species_f_blocks[kappa] for kappa in box_species]
     weight_blocks = [
         weight_table[
             species_weight_offsets[kappa] : species_weight_offsets[kappa]
@@ -629,6 +620,51 @@ def _kb_becp_spherical(
     return _kb_becp_columns(session, ik, descriptor, rows, per_band)
 
 
+def _kb_box_q_dagger_d_q(
+    session: object,
+    ik: int,
+    descriptor: dict,
+    psi_points: NDArray[np.complex128],
+    counts: Sequence[int],
+    f_blocks: Sequence[NDArray[np.float64]],
+    weight_blocks: Sequence[NDArray[np.float64]],
+    spherical: bool = False,
+) -> NDArray[np.complex128]:
+    """threads 轨配对 ``Q†DQ``：纯 bra → 逐物种 D → 精确伴随散射 → 逐盒 ket → 共享 ``Wᵀ``。
+
+    ``rows`` 由 ``f_blocks`` 每行长度给出（与 ``_kb_*_blocks`` 第一返回值同源，禁第二份块列表）。
+    """
+    from ._boxes.kb_pair import pair_bra_and_field  # noqa: PLC0415
+    from ._box_coupling import w_adjoint_box_to_g  # noqa: PLC0415
+    from ._kb_blocks import kb_c_block_layout  # noqa: PLC0415
+
+    rows = [int(block.shape[0]) for block in f_blocks]
+    per_band = _kb_integrate(session, psi_points, counts, f_blocks, weight_blocks)
+    blocks, offsets = kb_c_block_layout(session)
+    _bra, box_field, _meta = pair_bra_and_field(
+        descriptor, rows, per_band, f_blocks, weight_blocks, blocks, offsets
+    )
+    shape = tuple(int(axis) for axis in descriptor["stencil_grid_shape"])
+    c_kb = float(np.prod(np.asarray(shape, dtype=np.int64))) / float(session.volume)
+    return c_kb * w_adjoint_box_to_g(
+        session, box_field, descriptor, int(ik), spherical=spherical
+    )
+
+
+def _kb_box_mpi(
+    owner: object, session: object, ik: int, batch: object, sphere_index: NDArray[np.int32], op: int
+) -> NDArray[np.complex128]:
+    """MPI 轨单带 RPC 循环：server 限单带，逐带发送后拼回 ``(nband, ng_w)``（与旧 wire 同形）。"""
+    values, _single = _normalize_batch(batch)
+    ng_w = int(np.asarray(sphere_index).reshape(-1).size)
+    species = _species_index(session)
+    parts = []
+    for band in range(int(values.shape[0])):
+        operand = _rpc_operand(owner, int(ik), values[band])
+        parts.append(_box_rpc(owner, op, [int(ik), operand, species], (1, ng_w)))
+    return np.concatenate(parts, axis=0)
+
+
 def kb_box_uniform(
     session: object,
     ik: int,
@@ -637,11 +673,33 @@ def kb_box_uniform(
     npt: int,
     sphere_index: NDArray[np.int32],
 ) -> NDArray[np.complex128]:
-    """``kb`` 的 ``box_uniform`` act：R1 删除旧非厄米 ket 回传，待 W1-B 实现 ``Q†DQ``。"""
+    """``kb`` 的 ``box_uniform`` act：配对 ``Q†DQ`` 厄米盒算符（threads 轨）。"""
+    from ._boxes import require_boxes  # noqa: PLC0415
+    from ._box_cache import require_box_cache  # noqa: PLC0415
+
     _require_stage_a(session, ik, "kb", "box_uniform", "strategy='reciprocal'")
-    raise NotImplementedError(
-        "R1: non-Hermitian kb_box ket return removed; Q†DQ pending (ADR-0085 D11)"
+    boxes = require_boxes(session)
+    descriptor = require_box_cache(session)
+    if _gpu_track(session):
+        from ._gpu.box_kb_act import kb_box_uniform as gpu_kb_uniform  # noqa: PLC0415
+        return gpu_kb_uniform(session, int(ik), batch, sphere_index)
+    owner = _mpi_owner(session)
+    if owner is not None:
+        from adm.rpc import ops  # noqa: PLC0415
+
+        return _kb_box_mpi(owner, session, int(ik), batch, sphere_index, ops.OP_BOX_KB_UNIFORM)
+    values, single = _normalize_batch(batch)
+    ng = int(wave_rows(session, int(ik)).reshape(-1).size)
+    if int(values.shape[1]) != ng:
+        raise ValueError(f"kb_box_uniform act 的 batch 列数 {values.shape[1]} != 第 {ik} 个 k 的行数 {ng}")
+    weights = np.asarray(session.box_grid_weights(), dtype=np.float64).reshape(-1)
+    psi_boxes = _psi_boxes(session, getattr(session, "_impl", session), int(ik), values, descriptor)
+    rows, counts, f_blocks, weight_blocks = _kb_uniform_blocks(session, descriptor, boxes, weights)
+    del rows
+    result = _kb_box_q_dagger_d_q(
+        session, int(ik), descriptor, psi_boxes, counts, f_blocks, weight_blocks
     )
+    return result[0] if single else result
 
 
 def kb_box_spherical(
@@ -652,8 +710,33 @@ def kb_box_spherical(
     npt: int,
     sphere_index: NDArray[np.int32],
 ) -> NDArray[np.complex128]:
-    """``kb`` 的 ``box_spherical`` act：R1 删除旧非厄米 ket 回传，待 W1-B 实现 ``Q†DQ``。"""
+    """``kb`` 的 ``box_spherical`` act：配对 ``Q†DQ`` 厄米盒算符（threads 轨）。"""
+    from ._boxes import require_boxes, spherical_grid_descriptor  # noqa: PLC0415
+    from ._box_cache import require_box_cache  # noqa: PLC0415
+
     _require_stage_a(session, ik, "kb", "box_spherical", "strategy='reciprocal'")
-    raise NotImplementedError(
-        "R1: non-Hermitian kb_box ket return removed; Q†DQ pending (ADR-0085 D11)"
+    spherical_grid_descriptor(session)
+    require_boxes(session)
+    descriptor = require_box_cache(session)
+    if _gpu_track(session):
+        from ._gpu.box_kb_act import kb_box_spherical as gpu_kb_spherical  # noqa: PLC0415
+        return gpu_kb_spherical(session, int(ik), batch, sphere_index)
+    owner = _mpi_owner(session)
+    if owner is not None:
+        from adm.rpc import ops  # noqa: PLC0415
+
+        return _kb_box_mpi(owner, session, int(ik), batch, sphere_index, ops.OP_BOX_KB_SPHERICAL)
+    values, single = _normalize_batch(batch)
+    ng = int(wave_rows(session, int(ik)).reshape(-1).size)
+    if int(values.shape[1]) != ng:
+        raise ValueError(f"kb_box_spherical act 的 batch 列数 {values.shape[1]} != 第 {ik} 个 k 的行数 {ng}")
+    weights = np.asarray(session.box_spherical_weights(), dtype=np.float64).reshape(-1)
+    psi_points = _psi_spherical(
+        session, getattr(session, "_impl", session), int(ik), values, descriptor
     )
+    rows, counts, f_blocks, weight_blocks = _kb_spherical_blocks(session, descriptor, weights)
+    del rows
+    result = _kb_box_q_dagger_d_q(
+        session, int(ik), descriptor, psi_points, counts, f_blocks, weight_blocks, spherical=True
+    )
+    return result[0] if single else result

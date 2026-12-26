@@ -628,6 +628,8 @@ void CpuCalculationContext::release_prepared() noexcept {
     box_beta_y_spherical_ = Buffer<double>();
     box_beta_y_gradient_ = Buffer<double>();
     box_short_values_ = Buffer<double>();
+    box_short_gradient_ = Buffer<double>();
+    box_points_ = Buffer<double>();
     box_upload_weights_ = Buffer<double>();
     box_upload_offsets_ = Buffer<double>();
     spherical_upload_weights_ = Buffer<double>();
@@ -1741,14 +1743,53 @@ std::uint64_t pwproj_layout_key(std::size_t natom,
     return folded;
 }
 
-// wave-23/H23（H2）：β·Y 球格点表内容键（FNV-1a 64；只喂整数与 f64 位模式 ⇒ 逐位确定、无分配）。
-// 覆盖该表的**全部真实输入**：species_key（S1 物种径向样条 + 角动量 + rc/eta 的聚合键）、
-// spherical_offsets（逐物种点切片）与 box_spherical_points/weights 内容位模式（阶数/rc 只经
-// 内容隐含；agent 经 push_box_spherical_* 直改内容亦被捕获）。C++ 就地算 ⇒ 零 wire 传参。
+// ADR-0085 D8：晶格矩阵（行 = 晶格矢）3×3 求逆（与 grid_interpolate.cpp invert_cell 同式；
+// 仅 setup/S2 构建期调用，非 act 热路径）。
+std::array<double, 9> invert_lattice_cell(std::span<const double> cell) {
+    if (cell.size() != 9U) {
+        throw std::invalid_argument("prepare_box_cache: cell 须为 9 个分量（3×3 行主序）");
+    }
+    for (const double value : cell) {
+        if (!std::isfinite(value)) {
+            throw std::invalid_argument("prepare_box_cache: cell 含非有限分量");
+        }
+    }
+    const double first_x = cell[0];
+    const double first_y = cell[1];
+    const double first_z = cell[2];
+    const double second_x = cell[3];
+    const double second_y = cell[4];
+    const double second_z = cell[5];
+    const double third_x = cell[6];
+    const double third_y = cell[7];
+    const double third_z = cell[8];
+    const double determinant = first_x * (second_y * third_z - second_z * third_y) -
+                               first_y * (second_x * third_z - second_z * third_x) +
+                               first_z * (second_x * third_y - second_y * third_x);
+    if (!std::isfinite(determinant) || determinant == 0.0) {
+        throw std::invalid_argument("prepare_box_cache: cell 奇异（det = 0）或非有限");
+    }
+    const double scale = 1.0 / determinant;
+    return {scale * (second_y * third_z - second_z * third_y),
+            scale * (first_z * third_y - first_y * third_z),
+            scale * (first_y * second_z - first_z * second_y),
+            scale * (second_z * third_x - second_x * third_z),
+            scale * (first_x * third_z - first_z * third_x),
+            scale * (first_z * second_x - first_x * second_z),
+            scale * (second_x * third_y - second_y * third_x),
+            scale * (first_y * third_x - first_x * third_y),
+            scale * (first_x * second_y - first_y * second_x)};
+}
+
+// wave-23/H23（H2）+ ADR-0085 D4：β·Y 球格点表内容键（FNV-1a 64；只喂整数与 f64 位模式 ⇒
+// 逐位确定、无分配）。覆盖该表的**全部真实输入**：species_key、spherical_offsets、球点/权
+// 内容位模式与**相对固定锚的原子位移** `current_positions − anchor_centers`（原子移动 ⇒ 键变 ⇒
+// 球表数值重建；仅几何重锚到新原子位置使相对位移归零 ⇒ 键回原值、表值不变）。C++ 就地算。
 std::uint64_t spherical_table_key(std::uint64_t species_key,
                                   std::span<const std::size_t> spherical_offsets,
                                   std::span<const double> spherical_points,
-                                  std::span<const double> spherical_weights) {
+                                  std::span<const double> spherical_weights,
+                                  std::span<const double> relative_positions) {
     std::uint64_t folded = 14695981039346656037ULL;
     const auto mix = [&folded](std::uint64_t value) {
         folded ^= value;
@@ -1765,6 +1806,10 @@ std::uint64_t spherical_table_key(std::uint64_t species_key,
     }
     mix(static_cast<std::uint64_t>(spherical_weights.size()));
     for (const double value : spherical_weights) {
+        mix(std::bit_cast<std::uint64_t>(value));
+    }
+    mix(static_cast<std::uint64_t>(relative_positions.size()));
+    for (const double value : relative_positions) {
         mix(std::bit_cast<std::uint64_t>(value));
     }
     return folded;
@@ -1910,6 +1955,8 @@ void CpuCalculationContext::invalidate_box_cache_dependents() noexcept {
     box_beta_y_spherical_ = Buffer<double>();
     box_beta_y_gradient_ = Buffer<double>();
     box_short_values_ = Buffer<double>();
+    box_short_gradient_ = Buffer<double>();
+    box_points_ = Buffer<double>();
     box_upload_weights_ = Buffer<double>();
     box_upload_offsets_ = Buffer<double>();
     spherical_upload_weights_ = Buffer<double>();
@@ -1929,8 +1976,10 @@ void CpuCalculationContext::invalidate_box_cache_dependents() noexcept {
 std::vector<double>
 CpuCalculationContext::build_spherical_table(
     const std::vector<CubicSpline1D>& projector_splines,
+    std::span<const std::uint32_t> box_species,
     std::span<const std::size_t> spherical_offsets,
-    std::span<const double> cutoff_by_species) const {
+    std::span<const double> cutoff_by_species, std::span<const double> current_positions,
+    std::span<const double> box_anchor_centers) const {
     std::vector<double> values;
     if (spherical_offsets.empty()) {
         return values;
@@ -1939,13 +1988,25 @@ CpuCalculationContext::build_spherical_table(
     if (cutoff_by_species.size() != nspecies) {
         throw std::invalid_argument("prepare_box_cache: cutoff_by_species 长须等于物种数（球表）");
     }
+    const std::size_t box_count = box_species.size();
+    if (current_positions.size() != 3U * box_count ||
+        box_anchor_centers.size() != 3U * box_count) {
+        throw std::invalid_argument(
+            "prepare_box_cache: 球表需要逐盒 positions 与固定锚中心（长 3·nbox）");
+    }
     std::vector<std::span<const int>> angular(nspecies);
     std::vector<std::size_t> rows(nspecies, 0U);
     std::size_t spherical_total = 0U;
     for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
         angular[kappa] = pwproj_angular_momenta(kappa);
         rows[kappa] = beta_y_row_count(angular[kappa]);
-        spherical_total += rows[kappa] * (spherical_offsets[kappa + 1U] - spherical_offsets[kappa]);
+    }
+    for (const std::uint32_t label : box_species) {
+        if (label >= nspecies) {
+            throw std::invalid_argument("prepare_box_cache: 球表 box_species 标签越界");
+        }
+        spherical_total += rows[label] *
+                           (spherical_offsets[label + 1U] - spherical_offsets[label]);
     }
     if (spherical_total > BOX_CACHE_ENTRY_LIMIT) {
         throw std::invalid_argument("prepare_box_cache: 盒缓存表元素数 " +
@@ -1955,17 +2016,27 @@ CpuCalculationContext::build_spherical_table(
     const std::span<const double> spherical_points(box_spherical_points_.data(),
                                                    box_spherical_points_.size());
     values.reserve(spherical_total);
+    std::vector<double> relative;
     std::vector<double> radii;
     std::vector<double> unit;
     std::vector<double> block;
-    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+    // 按盒堆叠（ADR-0085 D4）：同物种不同盒的固定锚与相对位移不同 ⇒ 逐盒建表。
+    for (std::size_t box = 0; box < box_count; ++box) {
+        const std::uint32_t kappa = box_species[box];
         const std::size_t first = spherical_offsets[kappa];
         const std::size_t count = spherical_offsets[kappa + 1U] - first;
         if (count == 0U || rows[kappa] == 0U) {
             continue;
         }
-        // 球格点表存相对原子中心的偏移 ⇒ 半径/单位方向直接由偏移定（与既有路同口径）。
-        const std::span<const double> relative(spherical_points.data() + 3U * first, 3U * count);
+        relative.assign(3U * count, 0.0);
+        for (std::size_t point = 0; point < count; ++point) {
+            for (std::size_t component = 0; component < 3U; ++component) {
+                const double shift = current_positions[3U * box + component] -
+                                     box_anchor_centers[3U * box + component];
+                relative[3U * point + component] =
+                    spherical_points[3U * (first + point) + component] - shift;
+            }
+        }
         radii.assign(count, 0.0);
         unit.assign(3U * count, 0.0);
         calc_displacement_radii_unit(relative, radii, unit);
@@ -1980,8 +2051,10 @@ CpuCalculationContext::build_spherical_table(
 std::vector<double>
 CpuCalculationContext::build_spherical_gradient_table(
     const std::vector<CubicSpline1D>& projector_splines,
+    std::span<const std::uint32_t> box_species,
     std::span<const std::size_t> spherical_offsets,
-    std::span<const double> cutoff_by_species) const {
+    std::span<const double> cutoff_by_species, std::span<const double> current_positions,
+    std::span<const double> box_anchor_centers) const {
     std::vector<double> values;
     if (spherical_offsets.empty()) {
         return values;
@@ -1990,14 +2063,25 @@ CpuCalculationContext::build_spherical_gradient_table(
     if (cutoff_by_species.size() != nspecies) {
         throw std::invalid_argument("prepare_box_cache: cutoff_by_species 长须等于物种数（球梯度表）");
     }
+    const std::size_t box_count = box_species.size();
+    if (current_positions.size() != 3U * box_count ||
+        box_anchor_centers.size() != 3U * box_count) {
+        throw std::invalid_argument(
+            "prepare_box_cache: 球梯度表需要逐盒 positions 与固定锚中心（长 3·nbox）");
+    }
     std::vector<std::span<const int>> angular(nspecies);
     std::vector<std::size_t> rows(nspecies, 0U);
     std::size_t spherical_total = 0U;
     for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
         angular[kappa] = pwproj_angular_momenta(kappa);
         rows[kappa] = beta_y_row_count(angular[kappa]);
-        spherical_total += 3U * rows[kappa] *
-                           (spherical_offsets[kappa + 1U] - spherical_offsets[kappa]);
+    }
+    for (const std::uint32_t label : box_species) {
+        if (label >= nspecies) {
+            throw std::invalid_argument("prepare_box_cache: 球梯度表 box_species 标签越界");
+        }
+        spherical_total += 3U * rows[label] *
+                           (spherical_offsets[label + 1U] - spherical_offsets[label]);
     }
     if (spherical_total > BOX_CACHE_ENTRY_LIMIT) {
         throw std::invalid_argument("prepare_box_cache: β·Y 梯度表元素数 " +
@@ -2007,16 +2091,26 @@ CpuCalculationContext::build_spherical_gradient_table(
     const std::span<const double> spherical_points(box_spherical_points_.data(),
                                                    box_spherical_points_.size());
     values.reserve(spherical_total);
+    std::vector<double> relative;
     std::vector<double> radii;
     std::vector<double> unit;
     std::vector<double> block;
-    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+    for (std::size_t box = 0; box < box_count; ++box) {
+        const std::uint32_t kappa = box_species[box];
         const std::size_t first = spherical_offsets[kappa];
         const std::size_t count = spherical_offsets[kappa + 1U] - first;
         if (count == 0U || rows[kappa] == 0U) {
             continue;
         }
-        const std::span<const double> relative(spherical_points.data() + 3U * first, 3U * count);
+        relative.assign(3U * count, 0.0);
+        for (std::size_t point = 0; point < count; ++point) {
+            for (std::size_t component = 0; component < 3U; ++component) {
+                const double shift = current_positions[3U * box + component] -
+                                     box_anchor_centers[3U * box + component];
+                relative[3U * point + component] =
+                    spherical_points[3U * (first + point) + component] - shift;
+            }
+        }
         radii.assign(count, 0.0);
         unit.assign(3U * count, 0.0);
         calc_displacement_radii_unit(relative, radii, unit);
@@ -2287,6 +2381,8 @@ void CpuCalculationContext::prepare_boxes(std::span<const std::size_t> box_grid_
     box_table_ready_ = false;
     box_beta_y_uniform_ = Buffer<double>();
     box_short_values_ = Buffer<double>();
+    box_short_gradient_ = Buffer<double>();
+    box_points_ = Buffer<double>();
     box_upload_weights_ = Buffer<double>();
     box_upload_offsets_ = Buffer<double>();
     spherical_upload_weights_ = Buffer<double>();
@@ -2496,7 +2592,8 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
     std::span<const std::span<const double>> mask_nodes,
     std::span<const std::span<const double>> mask_values, std::uint64_t species_key,
     std::uint64_t box_key, double mask_parameter,
-    std::span<const double> beta_support_radii) {
+    std::span<const double> beta_support_radii, std::span<const double> box_points,
+    std::uint64_t box_refine, std::span<const double> box_anchor_centers) {
     assert(setup_done_ && "prepare_box_cache 须在 setup 之后");
     assert(forces_ready_ && "prepare_box_cache 须在 prepare_forces 之后（positions 槽）");
     assert(pwproj_ready_ && "prepare_box_cache 须在 prepare_pwproj 之后");
@@ -2596,15 +2693,46 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
                 "prepare_box_cache: spherical_offsets 末项须等于球格点点数（与球格点两表同尺）");
         }
     }
-    // wave-23/H23（H2）：β·Y 球格点表内容键（真输入全集 = species_key ∪ 球格点偏移 ∪ 球两表内容；
-    // positions/盒几何不入键）。就地算 ⇒ 无需 Python 新传参（零 wire）。
-    const std::uint64_t spherical_key = spherical_table_key(
-        species_key, spherical_offsets,
-        std::span<const double>(box_spherical_points_.data(), box_spherical_points_.size()),
-        std::span<const double>(box_spherical_weights_.data(), box_spherical_weights_.size()));
     // 盒自有格点几何一致性（形状 = f64 精确整数语义；prod(shape) = box_grid_offsets 差分）。
     const std::span<const std::size_t> grid_offsets = box_grid_offsets();
     const std::size_t total_points = grid_offsets.empty() ? 0U : grid_offsets.back();
+    if (box_points.size() != 3U * total_points) {
+        throw std::invalid_argument("prepare_box_cache: box_points 长(" +
+                                    std::to_string(box_points.size()) + ")须等于 3·总点数(" +
+                                    std::to_string(3U * total_points) + ")");
+    }
+    if (box_anchor_centers.size() != 3U * box_count) {
+        throw std::invalid_argument("prepare_box_cache: box_anchor_centers 长(" +
+                                    std::to_string(box_anchor_centers.size()) +
+                                    ")须等于 3·盒数(" + std::to_string(3U * box_count) + ")");
+    }
+    if (box_refine < 1U || box_refine > static_cast<std::uint64_t>(BOX_CACHE_ENTRY_LIMIT)) {
+        throw std::invalid_argument("prepare_box_cache: 显式 box_refine 公度加密倍数 s 越界（须 ≥ 1）");
+    }
+    for (const double value : box_points) {
+        if (!std::isfinite(value)) {
+            throw std::invalid_argument("prepare_box_cache: box_points 含非有限分量");
+        }
+    }
+    // 球表相对固定锚的位移（current_positions − box_anchor_centers；等长 3·nbox）。
+    std::vector<double> relative_positions(3U * box_count, 0.0);
+    {
+        const std::span<double> live_span = positions();
+        if (live_span.size() != 3U * box_count) {
+            throw std::invalid_argument(
+                "prepare_box_cache: positions 长须等于 3·盒数（每原子一盒契约）");
+        }
+        for (std::size_t index = 0; index < 3U * box_count; ++index) {
+            relative_positions[index] = live_span[index] - box_anchor_centers[index];
+        }
+    }
+    // wave-23/H23（H2）+ ADR-0085 D4：β·Y 球格点表内容键（species_key ∪ 球格点偏移 ∪ 球两表
+    // 内容 ∪ 相对固定锚的原子位移；原子移动 ⇒ 键变 ⇒ 球表数值更新）。
+    const std::uint64_t spherical_key = spherical_table_key(
+        species_key, spherical_offsets,
+        std::span<const double>(box_spherical_points_.data(), box_spherical_points_.size()),
+        std::span<const double>(box_spherical_weights_.data(), box_spherical_weights_.size()),
+        relative_positions);
     std::vector<std::array<std::size_t, 3>> box_shapes(box_count);
     for (std::size_t box = 0; box < box_count; ++box) {
         std::size_t counts[3] = {1U, 1U, 1U};
@@ -2618,8 +2746,8 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
             }
             counts[component] = static_cast<std::size_t>(rounded);
         }
-        const std::size_t box_points = grid_offsets[box + 1U] - grid_offsets[box];
-        if (counts[0] * counts[1] * counts[2] != box_points) {
+        const std::size_t box_points_count = grid_offsets[box + 1U] - grid_offsets[box];
+        if (counts[0] * counts[1] * counts[2] != box_points_count) {
             throw std::invalid_argument("prepare_box_cache: 盒 " + std::to_string(box) +
                                         " 的 prod(shape) 与 box_grid_offsets 差分不符");
         }
@@ -2676,6 +2804,7 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
     std::vector<double> spherical_values;
     std::vector<double> spherical_gradient_values;
     std::vector<double> short_values;
+    std::vector<double> short_gradient_values;
     std::vector<double> stencil_weights;
     std::vector<double> stencil_offsets;
     // wave-22/B5a-sph：球格点 stencil S2 表构建结果（仅 rebuild_table 且 with_spherical 填充；
@@ -2702,42 +2831,16 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
             angular[kappa] = pwproj_angular_momenta(kappa);
             rows[kappa] = beta_y_row_count(angular[kappa]);
         }
-        // 公度整数 s：盒格距 = 全局格距 / s（s ≥ 1 整数），全部盒同一 s（混用/非公度本卡显式拒）。
+        // 公度整数 s：显式传入（Python 校验公度声明）；C++ 不再由 cell 对角推 refine。
         const std::span<const double> cell = lattice();
-        const std::size_t global_shape[3] = {ngrid_x_, ngrid_y_, ngrid_z_};
-        const double global_spacing[3] = {cell[0] / static_cast<double>(global_shape[0]),
-                                          cell[4] / static_cast<double>(global_shape[1]),
-                                          cell[8] / static_cast<double>(global_shape[2])};
-        refine = 0U;
+        const std::array<double, 9> inverse_cell = invert_lattice_cell(cell);
+        refine = static_cast<std::size_t>(box_refine);
         node_aligned = true;
-        for (std::size_t box = 0; box < box_count; ++box) {
-            for (std::size_t component = 0; component < 3U; ++component) {
-                const double step = box_grid_spacing_.data()[3U * box + component];
-                if (!std::isfinite(step) || step <= 0.0) {
-                    throw std::invalid_argument("prepare_box_cache: 盒 " + std::to_string(box) +
-                                                " 的格距非正/非有限");
-                }
-                const double ratio = global_spacing[component] / step;
-                const double nearest = std::round(ratio);
-                if (nearest < 1.0 || std::fabs(nearest - ratio) > 1e-9 * std::max(1.0, ratio)) {
-                    throw std::invalid_argument(
-                        "prepare_box_cache: 盒 " + std::to_string(box) +
-                        " 的格距与全局网格不公度（非公度接口本卡未实装；须整数 s = dx/h）");
-                }
-                const std::size_t steps = static_cast<std::size_t>(nearest);
-                if (refine == 0U) {
-                    refine = steps;
-                } else if (refine != steps) {
-                    throw std::invalid_argument(
-                        "prepare_box_cache: 各盒公度加密倍数 s 须一致（混合 s 的单一 stencil 索引"
-                        "空间不可表示；本卡显式拒绝）");
-                }
-            }
-        }
         // wave-22/B4：stencil 网格形状（refine·全局网格）与 S2 耦合派生表（盒点→节点索引映射）。
         if (refine < 1U || refine > static_cast<std::size_t>(BOX_CACHE_ENTRY_LIMIT)) {
             throw std::invalid_argument("prepare_box_cache: 公度加密倍数 s 越界");
         }
+        const std::size_t global_shape[3] = {ngrid_x_, ngrid_y_, ngrid_z_};
         const std::size_t refined_shape[3] = {refine * global_shape[0],
                                               refine * global_shape[1],
                                               refine * global_shape[2]};
@@ -2782,46 +2885,48 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
         std::vector<double> unit;
         std::vector<double> points;
         std::vector<double> block;
+        std::vector<double> gradient_block;
         std::vector<std::int64_t> box_offsets_raw;
+        // 球格点两表仅在球格点 setup 后可用（未 setup 时不得取访问器：其 assert 守卫会中止）。
+        const std::span<const double> spherical_points = with_spherical
+            ? std::span<const double>(box_spherical_points_.data(), box_spherical_points_.size())
+            : std::span<const double>();
         for (std::size_t box = 0; box < box_count; ++box) {
             const std::size_t kappa = static_cast<std::size_t>(box_species[box]);
-            const std::size_t box_points = grid_offsets[box + 1U] - grid_offsets[box];
-            const double* const origin_table = box_grid_origin_.data();
-            const double* const spacing_table = box_grid_spacing_.data();
-            const double origin[3] = {origin_table[3U * box], origin_table[3U * box + 1U],
-                                      origin_table[3U * box + 2U]};
-            const double step[3] = {spacing_table[3U * box], spacing_table[3U * box + 1U],
-                                    spacing_table[3U * box + 2U]};
-            const double center[3] = {positions[3U * box], positions[3U * box + 1U],
-                                      positions[3U * box + 2U]};
-            deltas.assign(3U * box_points, 0.0);
-            calc_local_grid_displacements(origin, step, box_shapes[box], center, deltas);
-            radii.assign(box_points, 0.0);
-            unit.assign(3U * box_points, 0.0);
+            const std::size_t box_point_count = grid_offsets[box + 1U] - grid_offsets[box];
+            const double* const box_point = box_points.data() + 3U * grid_offsets[box];
+            // ADR-0085 D4/D8：uniform 位移 = 固定绝对盒点 − 实时原子位置（box_points 代际内不动）。
+            deltas.assign(3U * box_point_count, 0.0);
+            for (std::size_t point = 0; point < box_point_count; ++point) {
+                for (std::size_t component = 0; component < 3U; ++component) {
+                    deltas[3U * point + component] =
+                        box_point[3U * point + component] - positions[3U * box + component];
+                }
+            }
+            radii.assign(box_point_count, 0.0);
+            unit.assign(3U * box_point_count, 0.0);
             calc_displacement_radii_unit(deltas, radii, unit);
             // kb 投影子盒表（uniform）：g(r_p)·Y_lm(r̂_p)（g = w_m'·m，r > rc 严格 0；
             // **不折权重 w**：W1 自带权重）。
-            block.assign(rows[kappa] * box_points, 0.0);
+            block.assign(rows[kappa] * box_point_count, 0.0);
             calc_beta_y_table(projector_ref[kappa], angular[kappa], cutoff_by_species[kappa],
                               radii, unit, block);
             uniform_values.insert(uniform_values.end(), block.begin(), block.end());
-            // v_sr 盒表：S1 v_sr 样条在盒点半径求值（r > rc 严格 0）。
-            block.assign(box_points, 0.0);
+            // v_sr 盒表 + 盒点空间梯度表（S1 v_sr 样条解析导数 × unit；r > rc 严格 0）。
+            block.assign(box_point_count, 0.0);
             calc_short_box_table(short_ref[kappa], cutoff_by_species[kappa], radii, block);
             short_values.insert(short_values.end(), block.begin(), block.end());
-            // 上盒 stencil（建在 s 倍过采样网格上；box 点为绝对坐标 = delta + center）。
-            points.assign(3U * box_points, 0.0);
-            for (std::size_t point = 0; point < box_points; ++point) {
-                for (std::size_t component = 0; component < 3U; ++component) {
-                    points[3U * point + component] =
-                        deltas[3U * point + component] + center[component];
-                }
-            }
-            block.assign(64U * box_points, 0.0);
-            box_offsets_raw.assign(64U * box_points, 0);
-            build_interpolation_stencil(points, box_points, refine * global_shape[0],
-                                        refine * global_shape[1], refine * global_shape[2], cell,
-                                        std::span<double>(block),
+            gradient_block.assign(3U * box_point_count, 0.0);
+            calc_short_gradient_table(short_ref[kappa], cutoff_by_species[kappa], radii, unit,
+                                          gradient_block);
+            short_gradient_values.insert(short_gradient_values.end(), gradient_block.begin(),
+                                         gradient_block.end());
+            // 上盒 stencil（建在 s 倍过采样网格上；点 = 固定绝对盒点 box_points 切片）。
+            block.assign(64U * box_point_count, 0.0);
+            box_offsets_raw.assign(64U * box_point_count, 0);
+            build_interpolation_stencil(std::span<const double>(box_point, 3U * box_point_count),
+                                        box_point_count, refined_shape[0], refined_shape[1],
+                                        refined_shape[2], cell, std::span<double>(block),
                                         std::span<std::int64_t>(box_offsets_raw));
             stencil_weights.insert(stencil_weights.end(), block.begin(), block.end());
             // 偏移以 f64 精确保存整数语义（E3/B1 口径；pad+wrap 表索引 << 2^53）；同批保留
@@ -2830,42 +2935,37 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
                 stencil_offsets.push_back(static_cast<double>(offset));
                 stencil_offsets_long.push_back(offset);
             }
-            // 盒点 → stencil 网格 C-order 节点索引映射（公度整数算术，消费 B1 origin/spacing；
-            // setup 一次驻留，禁 act 期推导）。
-            for (std::size_t index_x = 0; index_x < box_shapes[box][0]; ++index_x) {
-                for (std::size_t index_y = 0; index_y < box_shapes[box][1]; ++index_y) {
-                    for (std::size_t index_z = 0; index_z < box_shapes[box][2]; ++index_z) {
-                        const std::size_t indices[3] = {index_x, index_y, index_z};
-                        std::size_t wrapped_index[3] = {0U, 0U, 0U};
-                        for (std::size_t component = 0; component < 3U; ++component) {
-                            const double coordinate =
-                                origin[component] +
-                                static_cast<double>(indices[component]) * step[component];
-                            const double scaled = coordinate * static_cast<double>(refine) /
-                                                  global_spacing[component];
-                            if (!std::isfinite(scaled) || scaled > 4.0e18 || scaled < -4.0e18) {
-                                throw std::invalid_argument(
-                                    "prepare_box_cache: 盒点坐标越界（无法映射到 stencil 节点索引）");
-                            }
-                            const double nearest = std::round(scaled);
-                            const double tolerance = 1e-12 * std::max(1.0, std::abs(scaled));
-                            if (std::abs(scaled - nearest) > tolerance) {
-                                node_aligned = false;
-                            }
-                            const std::int64_t modulus =
-                                static_cast<std::int64_t>(refined_shape[component]);
-                            std::int64_t wrapped = static_cast<std::int64_t>(nearest) % modulus;
-                            if (wrapped < 0) {
-                                wrapped += modulus;
-                            }
-                            wrapped_index[component] = static_cast<std::size_t>(wrapped);
-                        }
-                        grid_index_values.push_back(static_cast<std::int64_t>(
-                            (wrapped_index[0] * refined_shape[1] + wrapped_index[1]) *
-                                refined_shape[2] +
-                            wrapped_index[2]));
+            // 盒点 → stencil 网格 C-order 节点索引映射（分数坐标 frac = point · cell⁻¹；
+            // setup 一次驻留，禁 act 期推导；点序 = box_points C-order）。
+            for (std::size_t point = 0; point < box_point_count; ++point) {
+                std::size_t wrapped_index[3] = {0U, 0U, 0U};
+                for (std::size_t component = 0; component < 3U; ++component) {
+                    const double point_value =
+                        box_point[3U * point] * inverse_cell[component] +
+                        box_point[3U * point + 1U] * inverse_cell[3U + component] +
+                        box_point[3U * point + 2U] * inverse_cell[6U + component];
+                    const double scaled = point_value * static_cast<double>(refined_shape[component]);
+                    if (!std::isfinite(scaled) || scaled > 4.0e18 || scaled < -4.0e18) {
+                        throw std::invalid_argument(
+                            "prepare_box_cache: 盒点坐标越界（无法映射到 stencil 节点索引）");
                     }
+                    const double nearest = std::round(scaled);
+                    const double tolerance = 1e-12 * std::max(1.0, std::abs(scaled));
+                    if (std::abs(scaled - nearest) > tolerance) {
+                        node_aligned = false;
+                    }
+                    const std::int64_t modulus =
+                        static_cast<std::int64_t>(refined_shape[component]);
+                    std::int64_t wrapped = static_cast<std::int64_t>(nearest) % modulus;
+                    if (wrapped < 0) {
+                        wrapped += modulus;
+                    }
+                    wrapped_index[component] = static_cast<std::size_t>(wrapped);
                 }
+                grid_index_values.push_back(static_cast<std::int64_t>(
+                    (wrapped_index[0] * refined_shape[1] + wrapped_index[1]) *
+                        refined_shape[2] +
+                    wrapped_index[2]));
             }
         }
         // wave-23/H47（H7）：上盒选择阵判定（从本批刚构建的 stencil 权重读出数据事实；真实周期 =
@@ -2873,13 +2973,10 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
         // 调用方**，核 `adm::accumulate_boxes_to_grid` 改收判定表为显式入参、不再每带重扫）。
         selection_entries = detect_selection_entries(total_points, stencil_weights);
         if (with_spherical) {
-            const std::span<double> spherical_points = box_spherical_points();
-            // wave-23/H23（H2）：β·Y 球格点表（位置无关）已移出本批，由独立分支
-            // `rebuild_spherical` 构建；这里只留位置依赖的球格点 stencil（C3 底，保留）。
-            // wave-22/B5a-sph：球格点 stencil（消费者 = kb box_spherical 的 ψ 上盒）。球格点绝对
-            // 坐标 = 原子中心 + 该盒物种球格点偏移；消费 B2a 同一 free function
-            // `build_interpolation_stencil`（含 B4 节点吸附口径）与同一 stencil 网格 refine·全局
-            // 网格（禁第二套 stencil / 第二套几何解码）。
+            // ADR-0085 D4：球格点绝对坐标固定为 `固定锚中心 + 球格点偏移`（不再跟随实时原子
+            // 位置；代际内不随 positions 移动变）。球 β·Y 表数值由独立分支 `rebuild_spherical`
+            // 按相对固定锚的原子位移重建。消费 B2a 同一 free function `build_interpolation_stencil`
+            // 与同一 stencil 网格 refine·全局网格（禁第二套 stencil / 第二套几何解码）。
             std::size_t spherical_point_total = 0U;
             for (std::size_t box = 0; box < box_count; ++box) {
                 const std::size_t kappa = static_cast<std::size_t>(box_species[box]);
@@ -2903,20 +3000,19 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
                 if (count == 0U) {
                     continue;
                 }
-                const double* const center_ptr = positions.data() + 3U * box;
+                const double* const anchor_ptr = box_anchor_centers.data() + 3U * box;
                 points.assign(3U * count, 0.0);
                 for (std::size_t point = 0; point < count; ++point) {
                     for (std::size_t component = 0; component < 3U; ++component) {
                         points[3U * point + component] =
                             spherical_points.data()[3U * (first + point) + component] +
-                            center_ptr[component];
+                            anchor_ptr[component];
                     }
                 }
                 block.assign(64U * count, 0.0);
                 box_offsets_raw.assign(64U * count, 0);
-                build_interpolation_stencil(points, count, refine * global_shape[0],
-                                            refine * global_shape[1], refine * global_shape[2],
-                                            cell, std::span<double>(block),
+                build_interpolation_stencil(points, count, refined_shape[0], refined_shape[1],
+                                            refined_shape[2], cell, std::span<double>(block),
                                             std::span<std::int64_t>(box_offsets_raw));
                 spherical_stencil_weights.insert(spherical_stencil_weights.end(), block.begin(),
                                                  block.end());
@@ -2942,12 +3038,17 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
             rebuilt_spline_factor.emplace(adm::build_stencil_spline_factor(refined_span));
         }
     }
-    // ---- wave-23/H23（H2）：β·Y 球格点表独立构建（位置无关；不随 box_key/positions 重建）----
+    // ---- ADR-0085 D4：β·Y 球格点表 / ∇β·Y（按盒堆叠；位置依赖 = 相对固定锚位移）----
     if (rebuild_spherical) {
-        spherical_values =
-            build_spherical_table(projector_ref, spherical_offsets, cutoff_by_species);
-        spherical_gradient_values =
-            build_spherical_gradient_table(projector_ref, spherical_offsets, cutoff_by_species);
+        const std::span<double> current_positions_span = positions();
+        const std::span<const double> current_positions(current_positions_span.data(),
+                                                     current_positions_span.size());
+        spherical_values = build_spherical_table(projector_ref, box_species, spherical_offsets,
+                                                 cutoff_by_species, current_positions,
+                                                 box_anchor_centers);
+        spherical_gradient_values = build_spherical_gradient_table(
+            projector_ref, box_species, spherical_offsets, cutoff_by_species, current_positions,
+            box_anchor_centers);
     }
 
     // ---- 提交（全部构建成功后才换槽；失败路径保留旧缓存）----
@@ -2976,6 +3077,11 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
         std::copy(uniform_values.begin(), uniform_values.end(), box_beta_y_uniform_.data());
         box_short_values_ = Buffer<double>(short_values.size());
         std::copy(short_values.begin(), short_values.end(), box_short_values_.data());
+        box_short_gradient_ = Buffer<double>(short_gradient_values.size());
+        std::copy(short_gradient_values.begin(), short_gradient_values.end(),
+                  box_short_gradient_.data());
+        box_points_ = Buffer<double>(box_points.size());
+        std::copy(box_points.begin(), box_points.end(), box_points_.data());
         box_upload_weights_ = Buffer<double>(stencil_weights.size());
         std::copy(stencil_weights.begin(), stencil_weights.end(), box_upload_weights_.data());
         box_upload_offsets_ = Buffer<double>(stencil_offsets.size());
@@ -3078,6 +3184,16 @@ std::span<double> CpuCalculationContext::box_beta_y_gradient() noexcept {
 std::span<double> CpuCalculationContext::box_short_values() noexcept {
     assert(box_table_ready_ && "box_short_values 须先 prepare_box_cache");
     return std::span<double>(box_short_values_.data(), box_short_values_.size());
+}
+
+std::span<double> CpuCalculationContext::box_short_gradient() noexcept {
+    assert(box_table_ready_ && "box_short_gradient 须先 prepare_box_cache");
+    return std::span<double>(box_short_gradient_.data(), box_short_gradient_.size());
+}
+
+std::span<double> CpuCalculationContext::box_points() noexcept {
+    assert(box_table_ready_ && "box_points 须先 prepare_box_cache");
+    return std::span<double>(box_points_.data(), box_points_.size());
 }
 
 std::span<double> CpuCalculationContext::box_upload_weights() noexcept {
@@ -4106,6 +4222,28 @@ void CpuCalculationContext::accumulate_boxes_to_grid(std::span<const Complex> bo
                                                   box_upload_selection_.size());
     adm::accumulate_boxes_to_grid(spec, shape_span, weights, offsets, selection, box_values,
                                   nbands, grid_values);
+}
+
+void CpuCalculationContext::accumulate_spherical_to_grid(std::span<const Complex> point_values,
+                                                         std::size_t nbands,
+                                                         std::span<Complex> grid_values) {
+    if (!boxes_ready_ || !box_table_ready_) {
+        throw std::invalid_argument(
+            "accumulate_spherical_to_grid 须先 prepare_box_cache（setup + allocate_boxes + "
+            "init_box_cache 之后）");
+    }
+    if (point_values.size() != nbands * spherical_stencil_points_) {
+        throw std::invalid_argument(
+            "accumulate_spherical_to_grid: point_values 元素数须为 nbands·spherical_stencil_points");
+    }
+    const std::array<std::size_t, 3> shape = stencil_grid_shape();
+    const std::span<const std::size_t> shape_span(shape.data(), shape.size());
+    const std::span<const double> weights(spherical_upload_weights_.data(),
+                                          spherical_upload_weights_.size());
+    const std::span<const std::int64_t> offsets(spherical_upload_offsets_long_.data(),
+                                                spherical_upload_offsets_long_.size());
+    adm::accumulate_points_to_grid(spherical_stencil_points_, shape_span, weights, offsets, {},
+                                   point_values, nbands, grid_values);
 }
 
 } // namespace adm

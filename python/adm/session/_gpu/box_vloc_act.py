@@ -249,6 +249,20 @@ def _psi_boxes_device(owner, workspace, field, descriptor: dict, boxes: dict):
     return upload_boxes_from_grid(cupy, field, shape, weights, offsets)
 
 
+def _w_adjoint_to_rows_device(
+    cupy, owner, box_values, shape, refine, ik, weights, offsets
+):
+    """共享 device ``Wᵀ`` 尾链：盒值 → 伴随累加 → 单次前向 cuFFT → 球内 stencil 行。
+
+    返回未乘盒算符常数的 ``(nband, n_rows)`` device 数组；uniform 与 spherical 各自传入
+    对应的 ``weights``/``offsets`` 表（``vloc_sr_box`` 与 ``kb_box`` 共用，机制 G 单一实现）。
+    """
+    grid = accumulate_boxes_from_grid(cupy, box_values, shape, weights, offsets)
+    field_g = fft_grid_to_g(grid, shape)
+    rows = _gpu_stencil_rows(owner, int(ik), int(refine), shape)
+    return field_g[:, cupy.asarray(rows)]
+
+
 def vloc_sr_box(session: object, ik: int, batch, sphere_index) -> np.ndarray:
     """GPU 轨 ``vloc_sr`` 的 ``box_uniform`` act（device 计算、叶子返 host）。
 
@@ -281,12 +295,17 @@ def vloc_sr_box(session: object, ik: int, batch, sphere_index) -> np.ndarray:
         raise ValueError(f"v_sr 盒表长 {int(short.size)} != 盒点数 {int(psi_boxes.shape[1])}")
     shape = tuple(int(axis) for axis in descriptor["stencil_grid_shape"])
     weights, offsets = _upload_stencil_tables(workspace)
-    grid = accumulate_boxes_from_grid(
-        cupy, psi_boxes * short[None, :], shape, weights, offsets
+    field_rows = _w_adjoint_to_rows_device(
+        cupy,
+        owner,
+        psi_boxes * short[None, :],
+        shape,
+        descriptor["stencil_grid_refine"],
+        int(ik),
+        weights,
+        offsets,
     )
-    field_g = fft_grid_to_g(grid, shape)
-    rows = _gpu_stencil_rows(owner, int(ik), int(descriptor["stencil_grid_refine"]), shape)
-    result = np.asarray(cupy.asnumpy(field_g[:, cupy.asarray(rows)]), dtype=np.complex128)
+    result = np.asarray(cupy.asnumpy(field_rows), dtype=np.complex128)
     return result[0] if single else result
 
 

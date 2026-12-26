@@ -58,9 +58,9 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from adm.scf.planewave import fft_g_to_grid
+from adm.scf.planewave import fft_g_to_grid, fft_grid_to_g
 
-from ._box_cache import _refine_from_box_spacing, require_box_cache
+from ._box_cache import require_box_cache
 from ._box_spectral import require_box_spectral
 from ._boxes import require_boxes
 from ._layout import _BOX_SLAB_CACHE_ATTR, _act_cache_of, density_rows, wave_rows
@@ -72,6 +72,7 @@ __all__ = [
     "BoxCouplingOps",
     "accumulate_boxes_to_grid",
     "upload_wave_to_boxes",
+    "w_adjoint_box_to_g",
 ]
 
 #: route 名（枚举单维分派；未知 route 显式 ValueError）。
@@ -119,12 +120,8 @@ def _mesh_shape(session: object) -> tuple[int, int, int]:
 
 
 def _current_refine(session: object) -> int:
-    """当前驻留盒格距的公度整数 s（非公度/混合 s 显式 ValueError；供 route 公度拒绝用）。"""
-    from adm.scf.atom_box import _session_grid  # noqa: PLC0415（避开导入环）
-
-    _mesh, mesh_spacing, _lengths = _session_grid(session)
-    spacing = np.asarray(session.box_grid_spacing(), dtype=np.float64).reshape(-1, 3)  # type: ignore[attr-defined]
-    return _refine_from_box_spacing(spacing, mesh_spacing)
+    """当前驻留盒缓存描述符的公度加密整数 s（单一真源 = 声明；**禁**由格距比反推）。"""
+    return int(require_box_cache(session)["stencil_grid_refine"])
 
 
 def _validate_route(route: object) -> str:
@@ -176,59 +173,34 @@ def _stencil_rows(session: object, ik: int, refine: int) -> NDArray[np.int64]:
 
 
 def _box_slab_rows(session: object, owner: object, descriptor: dict) -> NDArray[np.int64]:
-    """s=1 节点对齐：盒点 C-order 下标 → density slab 行下标（键控缓存）。
+    """s=1 节点对齐：盒点 C-order 下标（驻留 ``box_grid_index``）→ density slab 行下标（缓存）。
 
-    与 C++ ``prepare_box_cache`` 的 ``box_grid_index_`` 同一整数算术（盒升序、``ix,iy,iz``
-    C-order），再经 ``density_rows``（C-order 行 i → slab flat 偏移）直接取盒点的 slab 行下标
-    ``rows[box_index]``——直接 ``psinkr[slab_rows]`` 即可取盒点值，免去每带 O(npt) slab→C-order
-    全网格拷贝。缓存键 = s2_key ‖ 几何指纹 ‖ 网格形状 ‖ 行序数组身份；``setup``/``clean`` 清槽
-    （生命周期 = 一次盒缓存/几何代际，不跨代际复用；只读索引小表，O(Σnb) int64）。
+    ADR-0085 D4：盒点 → stencil 网格 C-order 下标映射**直接消费驻留表**
+    ``context.box_grid_index()``（C++ ``prepare_box_cache`` 按分数坐标算好、setup 一次驻留），
+    **不再**在 Python 用 ``origin + i·spacing`` 逐轴对角算术重建（非正交下无效且是第二套几何
+    解码）；再经 ``density_rows``（C-order 行 i → slab flat 偏移）取盒点的 slab 行下标
+    ``rows[box_index]``——直接 ``psinkr[slab_rows]`` 即可取盒点值，免每带 O(npt) 全网格拷贝。
+    缓存键 = s2_key ‖ 几何指纹 ‖ 行序数组身份（生命周期 = 一次盒缓存/几何代际）。
     """
-    from adm.scf.atom_box import _session_grid  # noqa: PLC0415（避开导入环）
-
-    mesh, mesh_spacing, _lengths = _session_grid(session)
-    del mesh_spacing
+    context = _threads_context(owner, "_box_slab_rows")
     rows = np.asarray(density_rows(session), dtype=np.int64).reshape(-1)
     key = (
         int(descriptor["s2_key"]),
         int(descriptor["box_geometry_fingerprint"]),
-        tuple(int(axis) for axis in mesh),
-        int(descriptor["stencil_grid_refine"]),
-        bool(descriptor["stencil_grid_node_aligned"]),
+        int(descriptor["vloc_sr_point_count"]),
         id(rows),
     )
     cached = getattr(owner, _BOX_SLAB_CACHE_ATTR, None)
     if isinstance(cached, dict) and cached.get("key") == key and cached.get("rows") is rows:
         return cached["slab_rows"]
-    origin = np.asarray(session.box_grid_origin(), dtype=np.float64).reshape(-1, 3)  # type: ignore[attr-defined]
-    spacing = np.asarray(session.box_grid_spacing(), dtype=np.float64).reshape(-1, 3)  # type: ignore[attr-defined]
-    shapes = np.rint(
-        np.asarray(session.box_grid_shape(), dtype=np.float64)  # type: ignore[attr-defined]
-    ).astype(np.int64).reshape(-1, 3)
-    refine = int(descriptor["stencil_grid_refine"])
-    mesh_array = np.asarray(mesh, dtype=np.int64)
-    lattice = np.asarray(session.lattice(), dtype=np.float64).reshape(3, 3)  # type: ignore[attr-defined]
-    step = np.diag(lattice) / mesh_array
-    chunks: list[NDArray[np.int64]] = []
-    for box in range(origin.shape[0]):
-        axes = [
-            np.rint(
-                (origin[box, axis] + np.arange(int(shapes[box, axis])) * spacing[box, axis])
-                * float(refine)
-                / step[axis]
-            ).astype(np.int64)
-            % (refine * int(mesh_array[axis]))
-            for axis in range(3)
-        ]
-        grid_x, grid_y, grid_z = np.meshgrid(axes[0], axes[1], axes[2], indexing="ij")
-        chunks.append(
-            (
-                (grid_x * (refine * int(mesh_array[1])) + grid_y)
-                * (refine * int(mesh_array[2]))
-                + grid_z
-            ).reshape(-1)
+    box_index = np.ascontiguousarray(
+        np.asarray(context.box_grid_index(), dtype=np.int64).reshape(-1)  # type: ignore[attr-defined]
+    )
+    if box_index.size != int(descriptor["vloc_sr_point_count"]):
+        raise RuntimeError(
+            f"驻留盒点索引映射长 {box_index.size} != Σnb={descriptor['vloc_sr_point_count']}"
+            "（请重新调 allocate_boxes(...) + init_box_cache(...)）"
         )
-    box_index = np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.int64)
     slab_rows = rows[box_index]
     setattr(owner, _BOX_SLAB_CACHE_ATTR, {"key": key, "rows": rows, "slab_rows": slab_rows})
     return slab_rows
@@ -269,28 +241,11 @@ def _grid_field(
 
 
 def _box_points(session: object) -> NDArray[np.float64]:
-    """盒点绝对坐标 ``(Σnb, 3)``（仅 ``spectral`` oracle 路线消费；非生产路径）。"""
-    origins = np.asarray(session.box_grid_origin(), dtype=np.float64).reshape(-1, 3)  # type: ignore[attr-defined]
-    spacings = np.asarray(session.box_grid_spacing(), dtype=np.float64).reshape(-1, 3)  # type: ignore[attr-defined]
-    shapes = np.rint(
-        np.asarray(session.box_grid_shape(), dtype=np.float64).reshape(-1, 3)  # type: ignore[attr-defined]
-    ).astype(np.int64)
-    chunks: list[NDArray[np.float64]] = []
-    for box in range(origins.shape[0]):
-        axes = [
-            origins[box, axis] + np.arange(int(shapes[box, axis]), dtype=np.float64) * spacings[box, axis]
-            for axis in range(3)
-        ]
-        mesh_x, mesh_y, mesh_z = np.meshgrid(axes[0], axes[1], axes[2], indexing="ij")
-        chunks.append(
-            np.stack(
-                [mesh_x.ravel(order="C"), mesh_y.ravel(order="C"), mesh_z.ravel(order="C")],
-                axis=1,
-            )
-        )
-    if not chunks:
-        return np.zeros((0, 3), dtype=np.float64)
-    return np.ascontiguousarray(np.concatenate(chunks, axis=0), dtype=np.float64)
+    """固定盒点绝对坐标 ``(Σnb, 3)``——直接读**驻留** ``box_points``（唯一坐标源，ADR-0085 D4）。
+
+    仅 ``spectral`` oracle 路线消费（非生产路径）；禁在 Python 重建第二套盒点公式。
+    """
+    return np.asarray(session.box_points(), dtype=np.float64).reshape(-1, 3)  # type: ignore[attr-defined]
 
 
 def _route_grid_gather(
@@ -494,6 +449,57 @@ def accumulate_boxes_to_grid(
         ),
         dtype=np.complex128,
     )
+
+
+def accumulate_spherical_points_to_grid(
+    session: object,
+    point_values: NDArray[np.complex128],
+    shape: tuple[int, int, int],
+) -> NDArray[np.complex128]:
+    """球格点 ``Wᵀ`` 真离散伴随：薄委托 C++ ``context.accumulate_spherical_to_grid``。
+
+    与 ``accumulate_boxes_to_grid`` 同源（``src/pw/box_spectral.cpp`` 同一 ``accumulate_points_to_grid``
+    公共核），消费驻留 ``spherical_upload_weights``/``spherical_upload_offsets_long``，
+    threads 与 server 共用同一实现，无第二份 Python 循环或 stencil 表。
+    """
+    owner = _owner(session)
+    context = _threads_context(owner, "accumulate_spherical_points_to_grid")
+    nband = int(point_values.shape[0])
+    grid = np.zeros(
+        (nband, int(np.prod(np.asarray(shape, dtype=np.int64)))), dtype=np.complex128
+    )
+    values = np.ascontiguousarray(point_values, dtype=np.complex128)
+    return np.asarray(
+        context.accumulate_spherical_to_grid(values, nband, grid),  # type: ignore[attr-defined]
+        dtype=np.complex128,
+    )
+
+
+def w_adjoint_box_to_g(
+    session: object,
+    box_values: NDArray[np.complex128],
+    descriptor: dict,
+    ik: int,
+    spherical: bool = False,
+) -> NDArray[np.complex128]:
+    """共享 ``Wᵀ`` 尾链：盒值 → 伴随累加 → 单次前向 FFT → 球内 stencil 行 ``(nband, ng_w)``。
+
+    ``vloc_sr_box`` 与 ``kb_box`` 配对 ``Q†DQ`` 共用同一链（机制 G 单一实现）；
+    ``spherical=True`` 走球格点伴随核，否则均匀盒伴随核；``_stencil_rows`` 是本模块
+    Miller→网格索引算术的唯一实现，禁复制第二份。
+    """
+    shape = tuple(int(axis) for axis in descriptor["stencil_grid_shape"])
+    nband = int(box_values.shape[0])
+    grid = np.zeros(
+        (nband, int(np.prod(np.asarray(shape, dtype=np.int64)))), dtype=np.complex128
+    )
+    values = np.ascontiguousarray(box_values, dtype=np.complex128)
+    if spherical:
+        grid = accumulate_spherical_points_to_grid(session, values, shape)
+    else:
+        accumulate_boxes_to_grid(session, values, nband, grid)
+    field_g = np.asarray(fft_grid_to_g(grid, shape), dtype=np.complex128)
+    return field_g[:, _stencil_rows(session, int(ik), int(descriptor["stencil_grid_refine"]))]
 
 
 class BoxCouplingOps:

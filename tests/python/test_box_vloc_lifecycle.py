@@ -154,9 +154,9 @@ def test_vloc_lifecycle_guards_recompute_and_clean(si_upf: dict) -> None:
         # positions 变：两 act 守卫显式报错指路 allocate_boxes（禁陈旧几何消费）。
         moved = POSITIONS + 0.25
         set_positions_charges(session, moved, np.array([4.0]))
-        with pytest.raises(RuntimeError, match="positions 指纹"):
+        with pytest.raises(RuntimeError, match="init_box_cache"):
             vloc_sr_box(session, 0, psi, case.shape, case.npt, case.rows)
-        with pytest.raises(RuntimeError, match="positions 指纹"):
+        with pytest.raises(RuntimeError, match="init_box_cache"):
             vloc_lr_reciprocal(session, 0, psi, case.shape, case.npt, case.rows)
         # 重 allocate_boxes 未 init_box_cache ⇒ 指路 init_box_cache。
         session.allocate_boxes(np.array([RC]), eta=ETA)

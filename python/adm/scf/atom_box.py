@@ -28,6 +28,7 @@ __all__ = [
     "AtomBox",
     "build_atom_boxes",
     "build_mask",
+    "session_cell",
 ]
 
 #: 径向表插值的样条边界条件（节点 ≥ 4 才可用）：not-a-knot 复现全体三次多项式，且与
@@ -204,15 +205,36 @@ def build_atom_boxes(
     return boxes
 
 
+def session_cell(session: object) -> np.ndarray:
+    """session 晶格矩阵 ``(3, 3)``（行 = 晶格矢量 ``a_j``；ADR-0085 D8 允许任意非奇异晶胞）。
+
+    Raises:
+        ValueError: 含非有限分量或奇异（``det == 0``）——盒几何需要可逆晶胞。
+    """
+    lattice = np.asarray(session.lattice(), dtype=np.float64).reshape(3, 3)
+    if not np.all(np.isfinite(lattice)):
+        raise ValueError("session.lattice 含非有限分量：盒几何需要有限晶格矩阵")
+    if float(np.linalg.det(lattice)) == 0.0:
+        raise ValueError("session.lattice 奇异（det = 0）：盒几何需要非奇异晶胞")
+    return lattice
+
+
 def _session_grid(
     session: object,
 ) -> tuple[tuple[int, int, int], np.ndarray, np.ndarray]:
-    """session 的网格几何 ``(mesh_shape, mesh_spacing, cell_lengths)``（正交胞；阶段 A 限制）。"""
+    """session 的网格几何 ``(mesh_shape, mesh_spacing, cell_lengths)``。
+
+    正交胞（非对角元严格 ``==0.0``）沿用现役对角分支（逐位不变）；非正交胞取逐晶格矢量行范数
+    ``||a_j||`` 作为 ``cell_lengths``（``mesh_spacing = cell_lengths / mesh_shape``，仅作步长
+    标量元数据；非正交盒点由 ``box_local_grid`` 的平行六面体步进矢量生成，禁逐轴笛卡尔乘积）。
+    """
     shape = (int(session.ngrid_x), int(session.ngrid_y), int(session.ngrid_z))
-    lattice = np.asarray(session.lattice(), dtype=np.float64).reshape(3, 3)
-    lengths = np.diag(lattice).copy()
-    if not np.allclose(lattice, np.diag(lengths), rtol=0.0, atol=1e-10):
-        raise ValueError("阶段 A 只支持正交胞：session.lattice 须为对角阵（非正交胞留阶段 B）")
+    lattice = session_cell(session)
+    diagonal = np.diag(lattice).copy()
+    if np.all(lattice == np.diag(diagonal)):
+        lengths = diagonal
+    else:
+        lengths = np.linalg.norm(lattice, axis=1)
     spacing = lengths / np.asarray(shape, dtype=np.float64)
     return shape, spacing, lengths
 

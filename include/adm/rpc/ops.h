@@ -78,7 +78,9 @@ inline constexpr std::uint32_t OP_PREPARE_BOX_SPHERICAL = 0x0132u;
 //: + `mask_values` ragged（逐物种 mask 表）+ `s1_key` u64 + `s2_key` u64 + `eta` f64（wave-38/
 //: RS-C1：Wang mask 参数 η = q_c·r_c，由 q_max = 2η/r_c 推导带限半径）+ `beta_support_radii`
 //: f64 一维（wave-38/RS-C1a：逐通道支撑半径 r_0 = UPF `PP_BETA` 原生 `cutoff_radius`，长 =
-//: Σ_κ 通道数，物种升序、物种内通道序）。回复 = `(s1 构造计数, s2 重建计数)` u64 两字段
+//: Σ_κ 通道数，物种升序、物种内通道序）+ `box_points` f64 一维（(Σnb,3) 展平固定盒点）+
+//: `box_refine` u64（显式公度加密整数 s）+ `box_anchor_centers` f64 一维（(nbox,3) 展平球固定
+//: 锚中心 = 分配时 positions 快照）。回复 = `(s1 构造计数, s2 重建计数)` u64 两字段
 //: （计量硬门）。守卫 = SETUP + PREPARE_FORCES + PREPARE_BOXES +
 //: PREPARE_PWPROJ；wire 纯追加、不 bump `RPC_VERSION`（沿 25e-1a / wave-21 / B1 先例）。
 inline constexpr std::uint32_t OP_PREPARE_BOX_CACHE = 0x0133u;
@@ -334,6 +336,11 @@ inline constexpr std::uint16_t FIELD_SPHERICAL_UPLOAD_OFFSETS = 0x0046u;
 //: `FIELD_BOX_RANK_ROUTE` = (nbox,) 每盒 owner rank（与划分一致）。
 inline constexpr std::uint16_t FIELD_BOX_RANK_RANGES = 0x0047u;
 inline constexpr std::uint16_t FIELD_BOX_RANK_ROUTE = 0x0048u;
+//: ADR-0085 D4/D8 纯追加：`FIELD_BOX_SHORT_GRADIENT` = v_sr 盒点空间梯度表（(Σnb,3) 点主序
+//: 展平 `flat[3·p+component]`；与 FIELD_BOX_SHORT_VALUES 同批构建/同就绪位）；`FIELD_BOX_POINTS`
+//: = 固定盒点绝对坐标（(Σnb,3) 展平；与 S2 表同批提交）。只读驻留，无独立 push。
+inline constexpr std::uint16_t FIELD_BOX_SHORT_GRADIENT = 0x0049u;
+inline constexpr std::uint16_t FIELD_BOX_POINTS = 0x004Au;
 
 //: 回复 op：请求 op | REPLY_BIT。
 constexpr std::uint32_t reply_op(std::uint32_t op) noexcept {

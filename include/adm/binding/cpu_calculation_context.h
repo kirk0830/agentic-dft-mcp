@@ -486,19 +486,22 @@ public:
     //     positions 移动**不**作废 S1（prepare_boxes 不动 S1）。
     //   - `box_key` 相同且 S2 就绪 ⇒ 跳过 S2 重建（计量 = `box_table_build_count`）；
     //     prepare_boxes / prepare_pwproj / setup / clean 作废 S2（几何/物种级依赖变更）。
-    //   - β·Y **球格点表**（`box_beta_y_spherical`）真实输入与 positions/盒几何无关 ⇒ 独立槽
-    //     生命周期（wave-23/H23 H2）：键 = `species_key` ∪ 球格点偏移 ∪ `box_spherical_points/
-    //     weights` 内容位模式（C++ 就地 FNV 内容指纹，零 wire 传参；阶数/rc 只经内容隐含）；
-    //     `species_key` 变或球内容变（重推或 agent 直改）才重建（计量 =
-    //     `spherical_table_build_count`）。
+    //   - β·Y **球格点表**（`box_beta_y_spherical`）用独立槽生命周期：键 = `species_key` ∪ 球
+    //     格点偏移 ∪ 球点/权内容位模式 ∪ **相对固定锚的原子位移**（`current_positions −
+    //     box_anchor_centers`；ADR-0085 D4 固定锚后球表值随原子离锚而变）——C++ 就地 FNV
+    //     内容指纹，零 wire 传参。`species_key` 变、球内容变（重推或 agent 直改）或原子偏离
+    //     固定锚才重建（计量 = `spherical_table_build_count`）。
     //     **`prepare_boxes` 不再连坐作废本表**；setup/clean（`release_prepared`）与 pwproj 重建
-    //     （`invalidate_box_cache_dependents`）作废。位置依赖的球格点
-    //     stencil（`spherical_upload_*`）仍随 S2 按 `box_key` 每离子步重建（C3 底保留）。
+    //     （`invalidate_box_cache_dependents`）作废。位置依赖的球格点 stencil 绝对坐标 =
+    //     `box_anchor_centers + 球格点偏移`（固定锚，代际内不动）⇒ 仍随 S2 按 `box_key` 每离子
+    //     步重建（C3 底保留）。
     //   - 校验整批先于任何槽位改动（失败路径保留旧缓存，重入语义干净）。
     // 形状/布局（全 f64；盒升序 / 物种升序串联；点序 = 盒内 C-order z 最快，与 box_grid_* 同序）：
     //   - box_beta_y_uniform：逐盒 (nrow_κ, npoint_b) 行主序相接（nrow_κ = Σ(2l+1)；行序 =
     //     通道序 l 升序、ζ 升序 → m = −l..+l 升序；**不折权重 w**——W1 integrate_boxes 自带权重）；
-    //   - box_beta_y_spherical：逐物种 (nrow_κ, npoint_sph_κ) 行主序相接（球格点未 setup ⇒ 空）；
+    //   - box_beta_y_spherical：**按盒堆叠**（ADR-0085 D4；与 box_beta_y_uniform 同构）——盒 b
+    //     (nrow_{κ(b)}, npoint_sph_{κ(b)}) 行主序相接，盒升序；球格点未 setup ⇒ 空。行数/偏移由
+    //     Python 描述符 `beta_y_spherical_rows` / `beta_y_spherical_offsets`（逐盒）给出；
     //   - box_short_values：(Σnb,)，v_sr 样条在盒点半径求值（r > rc 严格 0）；
     //   - box_upload_weights / box_upload_offsets：(Σnb·64,)，逐点 64 项 stencil（列序与
     //     `build_interpolation_stencil` 同；偏移 = f64 精确保存整数语义 = W2 pad+wrap 表 C-order
@@ -506,13 +509,21 @@ public:
     //   mask 盒采样**不**新建表（消费 B1 `box_grid_mask`）。
     // 返回 `(S1 重建次数, S2 重建次数)`（构造器计数；与 box_spline_build_count /
     // box_table_build_count 同值）。
+    // 固定锚/非正交（ADR-0085 D4/D8）：Python 唯一生成固定盒点集 `box_points`（(Σnb,3) 展平
+    // C-order，点序与 box_grid_* 同序）并显式给公度加密整数 `box_refine`（s ≥ 1）与逐盒球
+    // 固定锚中心 `box_anchor_centers`（分配时该盒原子 positions 快照，(nbox,3) 展平）。C++ 不再
+    // 由 origin + i·spacing 自行推点，也不再从 cell 对角比推 refine；S2 数值按 `box_points −
+    // current_positions`（uniform）与 `spherical_offset − (current_positions − anchor)`（球表）重建。
+    // `box_points_` 与本 S2 表同批提交/同批作废（release_prepared / prepare_boxes /
+    // invalidate_box_cache_dependents 同步清理）。
     std::pair<std::uint64_t, std::uint64_t> prepare_box_cache(
         std::span<const double> cutoff_by_species, std::span<const std::uint32_t> box_species,
         std::span<const std::size_t> spherical_offsets,
         std::span<const std::span<const double>> mask_nodes,
         std::span<const std::span<const double>> mask_values, std::uint64_t species_key,
         std::uint64_t box_key, double mask_parameter,
-        std::span<const double> beta_support_radii);
+        std::span<const double> beta_support_radii, std::span<const double> box_points,
+        std::uint64_t box_refine, std::span<const double> box_anchor_centers);
     bool box_cache_ready() const noexcept;
     bool box_spline_ready() const noexcept;
     std::uint64_t box_spline_build_count() const noexcept;
@@ -524,10 +535,17 @@ public:
     std::span<double> box_beta_y_uniform() noexcept;
     std::span<double> box_beta_y_spherical() noexcept;
     //: β·Y 的 Cartesian 梯度表（C20 盒 KB 力核 b 的 `u` 行表；S2 球格点族，与
-    //: `box_beta_y_spherical` 同槽生命周期/内容键）：逐物种 (3·nrow_κ, npoint_sph_κ) 行主序
-    //: 相接，行序 = 3·table_row + component（component 0/1/2 = x/y/z）；球格点未 setup ⇒ 空。
+    //: `box_beta_y_spherical` 同槽生命周期/内容键）：**按盒堆叠**逐盒 (3·nrow_{κ(b)},
+    //: npoint_sph_{κ(b)}) 行主序相接（盒升序，与 box_beta_y_spherical 同切分），行序 =
+    //: 3·table_row + component（component 0/1/2 = x/y/z）；球格点未 setup ⇒ 空。
     std::span<double> box_beta_y_gradient() noexcept;
     std::span<double> box_short_values() noexcept;
+    //: v_sr 盒点空间梯度表（ADR-0085 D4）：扁平 (Σnb, 3) 点主序 `gradient[3·p + comp]`
+    //: （与 box_short_values 同批构建/同批作废；radii > cutoff_radius 或零半径点严格 0）。
+    std::span<double> box_short_gradient() noexcept;
+    //: 固定盒点绝对坐标 (Σnb, 3) 展平（Python 唯一生成，prepare_box_cache 提交；与 S2 表同批
+    //: 提交/作废；零拷贝只读视图，供 agent 数据面与耦合原语共用）。
+    std::span<double> box_points() noexcept;
     std::span<double> box_upload_weights() noexcept;
     std::span<double> box_upload_offsets() noexcept;
     //: 逐原子物种号（prepare_box_cache 输入小表的只读视图；server kb act 消费）。
@@ -699,6 +717,13 @@ public:
                                 std::size_t nbands, std::span<std::complex<double>> box_values);
     void accumulate_boxes_to_grid(std::span<const std::complex<double>> box_values,
                                   std::size_t nbands, std::span<std::complex<double>> grid_values);
+    // 球格点伴随累加 Wᵀ（threads 与 server 共用同一 C++ 核，无第二套 stencil/Python 循环）：
+    // point_values (nbands, spherical_stencil_points()) → 累加（+=）进 grid_values
+    // (nbands, prod(stencil_grid_shape))；消费驻留 spherical_upload_weights_/
+    // spherical_upload_offsets_long_，空 selection_entries 走完整 8 表伴随链。
+    void accumulate_spherical_to_grid(std::span<const std::complex<double>> point_values,
+                                      std::size_t nbands,
+                                      std::span<std::complex<double>> grid_values);
 
     // ---- wave-22/B6a-3（ADR-0064 D6.3/D6.5）：加密网格（s≥2）分布式 FFT 槽 ----
     // 仅 `box_grid_refine() > 1` 时在 `prepare_box_cache`（setup 一次）建立：`refine × global` 网格
@@ -751,13 +776,17 @@ private:
     //: 返回按物种升序相接的行主序表（球格点未 setup ⇒ 空表），调用方整批换槽。
     std::vector<double> build_spherical_table(
         const std::vector<CubicSpline1D>& projector_splines,
+        std::span<const std::uint32_t> box_species,
         std::span<const std::size_t> spherical_offsets,
-        std::span<const double> cutoff_by_species) const;
-    //: β·Y 球格点梯度表的独立构建体（与 build_spherical_table 同输入/同布局；C20 盒力）。
+        std::span<const double> cutoff_by_species, std::span<const double> current_positions,
+        std::span<const double> box_anchor_centers) const;
+    //: β·Y 球格点梯度表的独立构建体（与 build_spherical_table 同输入/同按盒堆叠布局）。
     std::vector<double> build_spherical_gradient_table(
         const std::vector<CubicSpline1D>& projector_splines,
+        std::span<const std::uint32_t> box_species,
         std::span<const std::size_t> spherical_offsets,
-        std::span<const double> cutoff_by_species) const;
+        std::span<const double> cutoff_by_species, std::span<const double> current_positions,
+        std::span<const double> box_anchor_centers) const;
     //: stencil 网格点数 = box_grid_refine · ngrid_x · ngrid_y · ngrid_z（setup 期已校验）。
     std::size_t stencil_grid_points() const noexcept;
     //: 当前驻留 stencil 网格形状 (refine·ngrid_x, refine·ngrid_y, refine·ngrid_z)。
@@ -991,6 +1020,10 @@ private:
     //: C20：β·Y 球格点梯度表（3·行 × 点；与 box_beta_y_spherical 同独立键/同生命周期）。
     Buffer<double> box_beta_y_gradient_;
     Buffer<double> box_short_values_;
+    //: ADR-0085 D4：v_sr 盒点梯度表（扁平 (Σnb,3) 点主序；与 box_short_values_ 同批生命周期）。
+    Buffer<double> box_short_gradient_;
+    //: ADR-0085 D4/D8：固定盒点绝对坐标（(Σnb,3) 展平；与 S2 表同批提交/作废）。
+    Buffer<double> box_points_;
     Buffer<double> box_upload_weights_;
     Buffer<double> box_upload_offsets_;
     // wave-22/B5a-sph：球格点 stencil S2 表（与 S2 同生命周期；int64 本地副本同 B4 口径）。
