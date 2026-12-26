@@ -27,7 +27,7 @@ from adm.io import read_upf
 from adm.math.spline import CubicSpline1D
 from adm.session import Session, init_box_cache, init_pwproj_tables, set_positions_charges
 from adm.session._boxes.geometry import mask_radial_table
-from adm.session._gpu.box_spline import evaluate_spline
+from adm.session._gpu.box_spline import build_beta_radial_spline, evaluate_spline
 
 pytestmark = gpu_only
 
@@ -86,6 +86,16 @@ def _max_diff(left: np.ndarray, right: np.ndarray) -> float:
     return float(np.max(np.abs(left - right))) if left.size else 0.0
 
 
+def _within_tol(left: np.ndarray, right: np.ndarray) -> bool:
+    """容差级判据 ``max|Δ| ≤ TOL·max(1, max|right|)``（ADR-0069 相对容差口径）。
+
+    wave-38/RS-C1：投影子梯度表含 spline 导数（对节点值差的 1/h 放大），实测绝对差
+    4.97e-12 而最大幅值 7.67 ⇒ 相对 6.5e-13 ≤ TOL；单纯绝对门会把量级差判红。
+    """
+    scale = max(1.0, float(np.max(np.abs(right)))) if right.size else 1.0
+    return _max_diff(left, right) <= TOL * scale
+
+
 @pytest.mark.parametrize("refine", [None, 2])
 def test_gpu_box_cache_tables_match_cpu(si_upf: dict, refine: int | None) -> None:
     """S2 四张 uniform 族表 + 描述符 device 字节入账（同后端容差 ≤1e-12）。"""
@@ -100,12 +110,17 @@ def test_gpu_box_cache_tables_match_cpu(si_upf: dict, refine: int | None) -> Non
                 "box_upload_weights",
                 "box_upload_offsets",
             ):
-                diff = _max_diff(np.asarray(getattr(cpu, name)()), np.asarray(getattr(gpu, name)()))
-                assert diff <= TOL, f"{name} 容差超限：{diff}"
+                left = np.asarray(getattr(cpu, name)())
+                right = np.asarray(getattr(gpu, name)())
+                diff = _max_diff(left, right)
+                assert _within_tol(left, right), f"{name} 容差超限：{diff}"
             descriptor = gpu.box_cache_descriptor()
             nmesh = int(np.asarray(si_upf["mesh"]["r"]).size)
             channels = len(si_upf["nonlocal"]["beta"])
-            spline_bytes = 8 * 4 * (nmesh - 1) * (channels + 1)
+            # wave-38/RS-C1：box_beta_spline 槽 = 掩模带限投影子样条（节点 {0} ∪ mask_nodes，
+            # 区间数 = mask 节点数 200）；box_short_spline 仍在 pwproj 网格 (nmesh−1)。
+            mask_count = int(mask_radial_table(ETA, RC)[0].size)
+            spline_bytes = 8 * 4 * (channels * mask_count + (nmesh - 1))
             points = int(descriptor["vloc_sr_point_count"])
             uniform = int(descriptor["beta_y_uniform_offsets"][-1])
             spherical = int(descriptor["beta_y_spherical_offsets"][-1])
@@ -138,8 +153,10 @@ def test_gpu_box_cache_spherical_and_gradient_match_cpu(si_upf: dict) -> None:
                 "box_spherical_points",
                 "box_spherical_weights",
             ):
-                diff = _max_diff(np.asarray(getattr(cpu, name)()), np.asarray(getattr(gpu, name)()))
-                assert diff <= TOL, f"{name} 容差超限：{diff}"
+                left = np.asarray(getattr(cpu, name)())
+                right = np.asarray(getattr(gpu, name)())
+                diff = _max_diff(left, right)
+                assert _within_tol(left, right), f"{name} 容差超限：{diff}"
             descriptor = gpu.box_cache_descriptor()
             rows = int(descriptor["beta_y_spherical_offsets"][-1])
             assert np.asarray(gpu.box_beta_y_gradient()).size == 3 * rows
@@ -172,14 +189,18 @@ def test_gpu_box_cache_s1_spline_matches_cpp(si_upf: dict) -> None:
                 [zero[:, None], radial[:, 1:] / nodes[1:][None, :]], axis=1
             )
         beta_ref = CubicSpline1D.vector_valued(nodes, list(beta_values), boundary="not_a_knot")
+        beta_coeff = build_beta_radial_spline(cupy, cupy.asarray(nodes), cupy.asarray(radial))
         beta_gpu = cupy.asnumpy(
-            evaluate_spline(
-                cupy, workspace.array("box_beta_spline", 0), cupy.asarray(nodes),
-                cupy.asarray(queries),
-            )
+            evaluate_spline(cupy, beta_coeff, cupy.asarray(nodes), cupy.asarray(queries))
         )
         beta_cpu = np.stack(beta_ref.evaluate_vector_batch(queries), axis=0)
         assert _max_diff(beta_gpu, beta_cpu) <= TOL
+        # box_beta_spline 槽（wave-38/RS-C1）= 掩模带限投影子样条：节点 {0} ∪ mask_nodes，
+        # 形状 (channels, 4, len(mask_nodes))；块有限（与 C++ 表由上一用例对拍）。
+        mask_nodes_check, _mask_values_check = mask_radial_table(ETA, RC)
+        projector = cupy.asnumpy(workspace.array("box_beta_spline", 0))
+        assert projector.shape == (channels, 4, int(mask_nodes_check.size))
+        assert np.all(np.isfinite(projector))
 
         local = np.asarray(si_upf["local"], dtype=np.float64).reshape(-1)
         mask_nodes, mask_values = mask_radial_table(ETA, RC)

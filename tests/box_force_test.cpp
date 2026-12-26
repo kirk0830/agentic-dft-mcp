@@ -49,17 +49,20 @@ std::vector<double> make_nodes() {
     return nodes;
 }
 
+constexpr double TABULATE_CUTOFF = 10.0;
+
 void tabulate_reference(const adm::CubicSpline1D& spline, const std::vector<int>& channels,
                         const std::vector<double>& radii, const std::vector<double>& unit,
                         std::vector<double>& values) {
-    adm::calc_beta_y_table(spline, std::span<const int>(channels), std::span<const double>(radii),
-                           std::span<const double>(unit), std::span<double>(values));
+    adm::calc_beta_y_table(spline, std::span<const int>(channels), TABULATE_CUTOFF,
+                           std::span<const double>(radii), std::span<const double>(unit),
+                           std::span<double>(values));
 }
 
 void tabulate_gradient(const adm::CubicSpline1D& spline, const std::vector<int>& channels,
                        const std::vector<double>& radii, const std::vector<double>& unit,
                        std::vector<double>& values) {
-    adm::calc_beta_y_gradient(spline, std::span<const int>(channels),
+    adm::calc_beta_y_gradient(spline, std::span<const int>(channels), TABULATE_CUTOFF,
                               std::span<const double>(radii), std::span<const double>(unit),
                               std::span<double>(values));
 }

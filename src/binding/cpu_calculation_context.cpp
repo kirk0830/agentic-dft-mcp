@@ -614,7 +614,7 @@ void CpuCalculationContext::release_prepared() noexcept {
     box_spherical_ready_ = false;
     // wave-22/B2a：S1/S2 盒缓存表随 setup 重建 / clean 一并作废（计数器保留：单调计量，不随
     // release 归零）。S1 物种径向样条 + S2 几何派生表全清，须重 prepare_box_cache。
-    std::vector<CubicSpline1D>().swap(box_beta_splines_);
+    std::vector<CubicSpline1D>().swap(box_projector_splines_);
     std::vector<CubicSpline1D>().swap(box_short_splines_);
     std::vector<double>().swap(box_rc_);
     box_species_key_ = 0U;
@@ -1895,7 +1895,7 @@ void CpuCalculationContext::prepare_pwproj(
 // wave-23/C2（F3a 辅助）：pwproj 派生下游的表作废（S1/S2 盒缓存表、耦合派生表、vloc_lr_g）。
 // 唯一实现：`prepare_pwproj` 的重建路径 / 同键路径与 `prepare_box_cache` 的独立调用方共用同一口径。
 void CpuCalculationContext::invalidate_box_cache_dependents() noexcept {
-    std::vector<CubicSpline1D>().swap(box_beta_splines_);
+    std::vector<CubicSpline1D>().swap(box_projector_splines_);
     std::vector<CubicSpline1D>().swap(box_short_splines_);
     std::vector<double>().swap(box_rc_);
     box_species_key_ = 0U;
@@ -1927,13 +1927,18 @@ void CpuCalculationContext::invalidate_box_cache_dependents() noexcept {
 // 相对偏移与球格点两表内容；不读 positions / 盒几何 / 盒格点）。返回按物种升序相接的行主序
 // 表（球格点未 setup ⇒ 空表）；调用方在全部构建成功后整批换槽（失败路径保留旧表）。
 std::vector<double>
-CpuCalculationContext::build_spherical_table(const std::vector<CubicSpline1D>& beta_splines,
-                                             std::span<const std::size_t> spherical_offsets) const {
+CpuCalculationContext::build_spherical_table(
+    const std::vector<CubicSpline1D>& projector_splines,
+    std::span<const std::size_t> spherical_offsets,
+    std::span<const double> cutoff_by_species) const {
     std::vector<double> values;
     if (spherical_offsets.empty()) {
         return values;
     }
     const std::size_t nspecies = spherical_offsets.size() - 1U;
+    if (cutoff_by_species.size() != nspecies) {
+        throw std::invalid_argument("prepare_box_cache: cutoff_by_species 长须等于物种数（球表）");
+    }
     std::vector<std::span<const int>> angular(nspecies);
     std::vector<std::size_t> rows(nspecies, 0U);
     std::size_t spherical_total = 0U;
@@ -1965,7 +1970,8 @@ CpuCalculationContext::build_spherical_table(const std::vector<CubicSpline1D>& b
         unit.assign(3U * count, 0.0);
         calc_displacement_radii_unit(relative, radii, unit);
         block.assign(rows[kappa] * count, 0.0);
-        calc_beta_y_table(beta_splines[kappa], angular[kappa], radii, unit, block);
+        calc_beta_y_table(projector_splines[kappa], angular[kappa], cutoff_by_species[kappa],
+                          radii, unit, block);
         values.insert(values.end(), block.begin(), block.end());
     }
     return values;
@@ -1973,13 +1979,17 @@ CpuCalculationContext::build_spherical_table(const std::vector<CubicSpline1D>& b
 
 std::vector<double>
 CpuCalculationContext::build_spherical_gradient_table(
-    const std::vector<CubicSpline1D>& beta_splines,
-    std::span<const std::size_t> spherical_offsets) const {
+    const std::vector<CubicSpline1D>& projector_splines,
+    std::span<const std::size_t> spherical_offsets,
+    std::span<const double> cutoff_by_species) const {
     std::vector<double> values;
     if (spherical_offsets.empty()) {
         return values;
     }
     const std::size_t nspecies = spherical_offsets.size() - 1U;
+    if (cutoff_by_species.size() != nspecies) {
+        throw std::invalid_argument("prepare_box_cache: cutoff_by_species 长须等于物种数（球梯度表）");
+    }
     std::vector<std::span<const int>> angular(nspecies);
     std::vector<std::size_t> rows(nspecies, 0U);
     std::size_t spherical_total = 0U;
@@ -2011,7 +2021,8 @@ CpuCalculationContext::build_spherical_gradient_table(
         unit.assign(3U * count, 0.0);
         calc_displacement_radii_unit(relative, radii, unit);
         block.assign(3U * rows[kappa] * count, 0.0);
-        calc_beta_y_gradient(beta_splines[kappa], angular[kappa], radii, unit, block);
+        calc_beta_y_gradient(projector_splines[kappa], angular[kappa], cutoff_by_species[kappa],
+                             radii, unit, block);
         values.insert(values.end(), block.begin(), block.end());
     }
     return values;
@@ -2484,7 +2495,8 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
     std::span<const std::size_t> spherical_offsets,
     std::span<const std::span<const double>> mask_nodes,
     std::span<const std::span<const double>> mask_values, std::uint64_t species_key,
-    std::uint64_t box_key) {
+    std::uint64_t box_key, double mask_parameter,
+    std::span<const double> beta_support_radii) {
     assert(setup_done_ && "prepare_box_cache 须在 setup 之后");
     assert(forces_ready_ && "prepare_box_cache 须在 prepare_forces 之后（positions 槽）");
     assert(pwproj_ready_ && "prepare_box_cache 须在 prepare_pwproj 之后");
@@ -2505,6 +2517,10 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
             throw std::invalid_argument("prepare_box_cache: cutoff_by_species 须为有限正数（Bohr）");
         }
     }
+    if (!std::isfinite(mask_parameter) || mask_parameter <= 0.0) {
+        throw std::invalid_argument(
+            "prepare_box_cache: mask 参数 η 须为有限正数（无量纲）");
+    }
     const std::size_t box_count = boxes_count();
     if (box_count < 1U) {
         throw std::invalid_argument("prepare_box_cache: 至少 1 个盒");
@@ -2524,6 +2540,27 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
             throw std::invalid_argument("prepare_box_cache: box_species 标签越界（收到 " +
                                         std::to_string(label) + "，物种数 " +
                                         std::to_string(nspecies) + "）");
+        }
+    }
+    // 逐通道支撑半径表：长 = Σ_κ pwproj 通道数（物种升序、物种内通道序，同 β·Y 通道序）。
+    std::vector<std::size_t> channel_offsets;
+    channel_offsets.assign(nspecies + 1U, 0U);
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        channel_offsets[kappa + 1U] =
+            channel_offsets[kappa] + pwproj_channel_count(kappa);
+    }
+    if (beta_support_radii.size() != channel_offsets[nspecies]) {
+        throw std::invalid_argument(
+            "prepare_box_cache: beta_support_radii 长(" +
+            std::to_string(beta_support_radii.size()) + ")须等于逐物种通道总数(" +
+            std::to_string(channel_offsets[nspecies]) + ")");
+    }
+    for (std::size_t channel = 0; channel < beta_support_radii.size(); ++channel) {
+        const double support = beta_support_radii[channel];
+        if (!std::isfinite(support) || !(support > 0.0)) {
+            throw std::invalid_argument(
+                "prepare_box_cache: beta_support_radii[" + std::to_string(channel) +
+                "] 须为有限正数（Bohr；UPF PP_BETA cutoff_radius）");
         }
     }
     if (mask_nodes.size() != nspecies || mask_values.size() != nspecies) {
@@ -2591,19 +2628,26 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
 
     // ---- S1：物种径向样条（β 族 + v_sr；key 相同则跳过 ⇒ 不构造 CubicSpline1D）----
     const bool rebuild_spline = !(box_spline_ready_ && box_species_key_ == species_key);
-    std::vector<CubicSpline1D> beta_splines;
+    std::vector<CubicSpline1D> projector_splines;
     std::vector<CubicSpline1D> short_splines;
     std::vector<double> cutoff_copy(cutoff_by_species.begin(), cutoff_by_species.end());
     if (rebuild_spline) {
-        beta_splines.reserve(nspecies);
+        projector_splines.reserve(nspecies);
         short_splines.reserve(nspecies);
         for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
             const std::span<double> nodes_span = pwproj_grid_radius(kappa);
             const std::span<const double> nodes(nodes_span.data(), nodes_span.size());
             const std::span<double> radial_span = pwproj_radial(kappa);
             const std::span<const double> radial(radial_span.data(), radial_span.size());
-            beta_splines.push_back(
-                build_beta_radial_spline(nodes, radial, pwproj_channel_count(kappa)));
+            const CubicSpline1D beta_spline =
+                build_beta_radial_spline(nodes, radial, pwproj_channel_count(kappa));
+            const std::size_t channel_count = pwproj_channel_count(kappa);
+            const std::span<const double> species_support = beta_support_radii.subspan(
+                channel_offsets[kappa], channel_count);
+            projector_splines.push_back(build_masked_projector_spline(
+                beta_spline, pwproj_angular_momenta(kappa), nodes, radial, species_support,
+                mask_nodes[kappa], mask_values[kappa], cutoff_by_species[kappa],
+                mask_parameter));
             // V_loc 读既有 stress_local_radial 槽（与应力门解耦；禁第二张 V_loc r 表）。
             const std::span<double> local = stress_local_radial(kappa);
             if (local.size() != nodes.size()) {
@@ -2617,7 +2661,8 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
                 mask_values[kappa], cutoff_by_species[kappa]));
         }
     }
-    const std::vector<CubicSpline1D>& beta_ref = rebuild_spline ? beta_splines : box_beta_splines_;
+    const std::vector<CubicSpline1D>& projector_ref =
+        rebuild_spline ? projector_splines : box_projector_splines_;
     const std::vector<CubicSpline1D>& short_ref = rebuild_spline ? short_splines : box_short_splines_;
 
     // ---- S2：盒几何派生表（β·Y uniform、v_sr 盒表、上盒 stencil、球格点 stencil）----
@@ -2754,9 +2799,11 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
             radii.assign(box_points, 0.0);
             unit.assign(3U * box_points, 0.0);
             calc_displacement_radii_unit(deltas, radii, unit);
-            // kb β·Y 盒表（uniform）：β(r_p)·Y_lm(r̂_p)（**不折权重 w**：W1 自带权重）。
+            // kb 投影子盒表（uniform）：g(r_p)·Y_lm(r̂_p)（g = w_m'·m，r > rc 严格 0；
+            // **不折权重 w**：W1 自带权重）。
             block.assign(rows[kappa] * box_points, 0.0);
-            calc_beta_y_table(beta_ref[kappa], angular[kappa], radii, unit, block);
+            calc_beta_y_table(projector_ref[kappa], angular[kappa], cutoff_by_species[kappa],
+                              radii, unit, block);
             uniform_values.insert(uniform_values.end(), block.begin(), block.end());
             // v_sr 盒表：S1 v_sr 样条在盒点半径求值（r > rc 严格 0）。
             block.assign(box_points, 0.0);
@@ -2897,8 +2944,10 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
     }
     // ---- wave-23/H23（H2）：β·Y 球格点表独立构建（位置无关；不随 box_key/positions 重建）----
     if (rebuild_spherical) {
-        spherical_values = build_spherical_table(beta_ref, spherical_offsets);
-        spherical_gradient_values = build_spherical_gradient_table(beta_ref, spherical_offsets);
+        spherical_values =
+            build_spherical_table(projector_ref, spherical_offsets, cutoff_by_species);
+        spherical_gradient_values =
+            build_spherical_gradient_table(projector_ref, spherical_offsets, cutoff_by_species);
     }
 
     // ---- 提交（全部构建成功后才换槽；失败路径保留旧缓存）----
@@ -2909,12 +2958,12 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
         spherical_offsets_copy.assign(spherical_offsets.begin(), spherical_offsets.end());
     }
     if (rebuild_spline) {
-        box_beta_splines_ = std::move(beta_splines);
+        box_projector_splines_ = std::move(projector_splines);
         box_short_splines_ = std::move(short_splines);
         box_rc_ = std::move(cutoff_copy);
         box_species_key_ = species_key;
         box_spline_ready_ = true;
-        // 构造器计数：每次 S1 重建构造 nspecies 张 β + nspecies 张 v_sr 样条。
+        // 构造器计数：每次 S1 重建构造 nspecies 张投影子（w_m'·m）+ nspecies 张 v_sr 样条。
         box_spline_build_count_ += 2U * nspecies;
         // wave-22/B2b：S1 重建 ⇒ vloc_lr_g（消费 v_sr 样条）作废。
         vloc_lr_ready_ = false;

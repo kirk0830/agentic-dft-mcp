@@ -44,7 +44,7 @@ pytestmark = gpu_only
 
 LENGTH = 14.0
 POSITIONS = np.array([[5.0, 7.0, 7.2]])
-RC = 3.5
+RC = 4.0
 #: PBE 单 Si s=1/s=2 实测 box vs canonical 误差（1.40e-6 / 5.94e-8；2e-6 含裕度）。
 PBE_BOX_FLOOR = 2.0e-6
 SCF_KWARGS = {"max_iter": 100, "tol_drho": 1e-9, "tol_energy": 1e-9}

@@ -628,10 +628,13 @@ constexpr std::array<Kind, 2> PREPARE_BOXES_REQUEST{Kind::U32, Kind::ARRAY};
 constexpr std::array<Kind, 2> PREPARE_BOX_SPHERICAL_REQUEST{Kind::ARRAY, Kind::ARRAY};
 //: wave-22/B2a（ADR-0056 §11 / ADR-0064 D6.5）：S1/S2 盒缓存表备料
 //: `[box_species int32 array, rc_by_species f64 array, spherical_offsets int64 array,
-//:   mask_nodes f64 ragged, mask_values f64 ragged, s1_key u64, s2_key u64]`；回复 = 两个 u64
+//:   mask_nodes f64 ragged, mask_values f64 ragged, s1_key u64, s2_key u64, eta f64,
+//:   beta_support_radii f64 array]`；回复 = 两个 u64
 //: 计量（S1 样条构造计数，S2 表重建计数）。wire 纯追加、不 bump `RPC_VERSION`。
-constexpr std::array<Kind, 7> PREPARE_BOX_CACHE_REQUEST{
-    Kind::ARRAY, Kind::ARRAY, Kind::ARRAY, Kind::RAGGED, Kind::RAGGED, Kind::U64, Kind::U64};
+//: wave-38/RS-C1a：尾部追加 `beta_support_radii`（逐通道 r_0 = UPF PP_BETA cutoff_radius）。
+constexpr std::array<Kind, 9> PREPARE_BOX_CACHE_REQUEST{
+    Kind::ARRAY, Kind::ARRAY, Kind::ARRAY, Kind::RAGGED, Kind::RAGGED,
+    Kind::U64,   Kind::U64,   Kind::F64,   Kind::ARRAY};
 constexpr std::array<Kind, 2> PREPARE_BOX_CACHE_REPLY{Kind::U64, Kind::U64};
 //: wave-22/B2b（ADR-0064 D6.4/D6.5）：vloc_lr_g 构建 `[key u64]` → `[build_count u64]`；
 //: psinkr 惰性 ensure `[ik u32, iband u32, wfc_version u64]` → `[ifft_count u64]`。

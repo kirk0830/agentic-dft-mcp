@@ -470,8 +470,11 @@ public:
     std::size_t box_owner_rank(std::size_t box) const;
 
     // ---- wave-22/B2a（ADR-0056 §11 生命周期融合；ADR-0064 D6.5）：S1/S2 盒缓存表驻留槽 ----
-    // 备料：S1 物种级径向样条（β 族 + v_sr = V_loc·m；C++ 构建，物种级一份）+ S2 盒几何派生表
-    // （kb β·Y 盒表 uniform 每盒 / spherical 每物种 + v_sr 盒表 + 上盒 stencil 64 权/偏移）。
+    // 备料：S1 物种级径向样条（投影子族 = Wang 带限 w_m'·m（wave-38/RS-C1，ADR-0084 D1；
+    // 消费 mask 表 + η + r_c，按通道 r_0 = UPF `PP_BETA` 原生 `cutoff_radius`
+    // （`beta_support_radii`，长 = Σ_κ 通道数、物种升序通道序，显式传入））+ v_sr = V_loc·m；
+    // C++ 构建，物种级一份）+ S2 盒几何派生表（kb 投影子盒表 uniform 每盒 / spherical 每物种
+    // + v_sr 盒表 + 上盒 stencil 64 权/偏移）。
     // 纯构建（核内调 `adm/pw/box_cache.h` 与 `build_interpolation_stencil`，无 host 往返）。
     // 前置：setup + prepare_forces（positions 槽）+ prepare_boxes + prepare_pwproj。V_loc 读
     // **既有** `stress_local_radial` 槽（与应力门解耦：该槽随 prepare_pwproj 按 pwproj 网格
@@ -508,7 +511,8 @@ public:
         std::span<const std::size_t> spherical_offsets,
         std::span<const std::span<const double>> mask_nodes,
         std::span<const std::span<const double>> mask_values, std::uint64_t species_key,
-        std::uint64_t box_key);
+        std::uint64_t box_key, double mask_parameter,
+        std::span<const double> beta_support_radii);
     bool box_cache_ready() const noexcept;
     bool box_spline_ready() const noexcept;
     std::uint64_t box_spline_build_count() const noexcept;
@@ -745,12 +749,15 @@ private:
     //: β·Y 球格点表的独立构建体（wave-23/H23 H2；不写成 rebuild_table 循环内 if）：
     //: 只读 β 样条 + pwproj 角动量 + 球格点相对偏移与球格点两表内容，**不读 positions / 盒几何**；
     //: 返回按物种升序相接的行主序表（球格点未 setup ⇒ 空表），调用方整批换槽。
-    std::vector<double> build_spherical_table(const std::vector<CubicSpline1D>& beta_splines,
-                                              std::span<const std::size_t> spherical_offsets) const;
+    std::vector<double> build_spherical_table(
+        const std::vector<CubicSpline1D>& projector_splines,
+        std::span<const std::size_t> spherical_offsets,
+        std::span<const double> cutoff_by_species) const;
     //: β·Y 球格点梯度表的独立构建体（与 build_spherical_table 同输入/同布局；C20 盒力）。
     std::vector<double> build_spherical_gradient_table(
-        const std::vector<CubicSpline1D>& beta_splines,
-        std::span<const std::size_t> spherical_offsets) const;
+        const std::vector<CubicSpline1D>& projector_splines,
+        std::span<const std::size_t> spherical_offsets,
+        std::span<const double> cutoff_by_species) const;
     //: stencil 网格点数 = box_grid_refine · ngrid_x · ngrid_y · ngrid_z（setup 期已校验）。
     std::size_t stencil_grid_points() const noexcept;
     //: 当前驻留 stencil 网格形状 (refine·ngrid_x, refine·ngrid_y, refine·ngrid_z)。
@@ -963,7 +970,9 @@ private:
     std::uint64_t box_rank_build_count_ = 0U;
     // wave-22/B2a：S1/S2 盒缓存表（S1 = 物种级径向样条；S2 = 盒几何派生 f64 表）。
     // 计数器单调累计（不随 release 归零）：供 setup 一次/不重建的计量硬门。
-    std::vector<CubicSpline1D> box_beta_splines_;
+    // wave-38/RS-C1：`box_projector_splines_` = S1 掩模带限投影子径向样条 g = w_m'·m
+    // （`build_masked_projector_spline` 产物；S2 盒表由它 × Y 生成）。
+    std::vector<CubicSpline1D> box_projector_splines_;
     std::vector<CubicSpline1D> box_short_splines_;
     std::vector<double> box_rc_;
     std::uint64_t box_species_key_ = 0U;

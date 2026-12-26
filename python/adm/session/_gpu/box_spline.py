@@ -7,13 +7,17 @@
 ``(channels, 4, intervals)``）。求值/导数含端点一阶导线性外推，逐式同构
 ``CubicSpline1D::evaluate_channel`` / ``evaluate_channel_derivative``。
 
-**S1 构建**（``build_beta_radial_spline`` / ``build_short_radial_spline``，同 C++
-``adm/pw/box_cache.cpp``）：β 族（``r·β`` 通道表 → β；``r[0] = 0`` 首点按 l'Hôpital
-``β(0) = f'(0)`` 取同节点 f 表样条的端点斜率）与 v_sr（``V_loc·m``，``m(r > rc)`` 严格 0）。
+**S1 构建**（``build_beta_radial_spline`` / ``build_masked_projector_spline`` /
+``build_short_radial_spline``，同 C++ ``adm/pw/box_cache.cpp``）：β 族（``r·β`` 通道表 → β；
+``r[0] = 0`` 首点按 l'Hôpital ``β(0) = f'(0)`` 取同节点 f 表样条的端点斜率）、Wang 带限
+投影子（wave-38/RS-C1，ADR-0084 D1：``w_m = β/m`` → 径向球 Bessel FT → 带限 ``|q|<2η/r_c``
+→ 逆 FT → ``g = w_m'·m``，同 C++ ``build_masked_projector_spline`` 逐式同序）与 v_sr
+（``V_loc·m``，``m(r > rc)`` 严格 0）。
 
 **S2 求值**（``calc_beta_y_table`` / ``calc_beta_y_gradient`` / ``calc_short_box_table``）：
 球谐复用 :func:`adm.scf.pwproj_gpu.calc_real_spherical_harmonic`（ADR-0052 D2 唯一
-convention），∇βY 走实心球谐递推（与 C++ ``solid_harmonic_gradients`` 同式同序）。
+convention），∇(g·Y) 走实心球谐递推（与 C++ ``solid_harmonic_gradients`` 同式同序）；
+``r > rc`` 严格归零（投影子紧支撑截断）。
 
 **内存纪律**（ADR-0078 D9）：样条系数是 O(Σ_κ channels·nmesh) 小表；三对角求解的稠密矩阵是
 O(nmesh²) **瞬时** scratch（nmesh ~ 10³，构建后即释放，记账见 ``box_cache_scratch_bytes``），
@@ -26,7 +30,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from adm.scf.pwproj_gpu import calc_real_spherical_harmonic
+from adm.scf.pwproj_gpu import calc_real_spherical_harmonic, calc_spherical_bessel
 from adm.scf.spherical_harmonic import _real_harmonic_norm
 
 if TYPE_CHECKING:
@@ -36,6 +40,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "build_beta_radial_spline",
+    "build_masked_projector_spline",
     "build_short_radial_spline",
     "calc_beta_y_gradient",
     "calc_beta_y_table",
@@ -47,6 +52,20 @@ __all__ = [
 
 #: 每通道系数行数（constant / linear / quadratic / cubic）。
 _COEFFICIENT_ROWS = 4
+
+#: 8 点 Gauss–Legendre 节点/权重（与 C++ ``box_cache.cpp`` 的 ``GAUSS_LEGENDRE_NODES/WEIGHTS``
+#: 同十进制字面量 ⇒ C++/cupy 面板采样点逐位同值）。
+_GL_NODES8 = (
+    -0.96028985649753623168, -0.79666647741362673959, -0.52553240991632898582,
+    -0.18343464249564980494, 0.18343464249564980494, 0.52553240991632898582,
+    0.79666647741362673959, 0.96028985649753623168,
+)
+_GL_WEIGHTS8 = (
+    0.10122853629037625915, 0.22238103445337447054, 0.31370664587788728734, 0.36268378337836198297,
+    0.36268378337836198297, 0.31370664587788728734, 0.22238103445337447054, 0.10122853629037625915,
+)
+#: 带限逆变换 q 网格的复合 GL8 面板数（同 C++ ``Q_PANEL_COUNT``）。
+_Q_PANEL_COUNT = 16
 
 
 def calc_spline_coefficients(
@@ -209,6 +228,145 @@ def build_beta_radial_spline(
     return calc_spline_coefficients(cupy, node, values)
 
 
+def _gl_panels(cupy, lower: cp.ndarray, upper: cp.ndarray) -> tuple[cp.ndarray, cp.ndarray]:
+    """复合 8 点 GL：逐面板 ``(lower, upper)`` → 采样半径/权重（同 C++ ``box_cache.cpp`` 同序）。"""
+    half = 0.5 * (upper - lower)
+    middle = 0.5 * (upper + lower)
+    nodes = cupy.asarray(_GL_NODES8, dtype=cupy.float64)
+    weights = cupy.asarray(_GL_WEIGHTS8, dtype=cupy.float64)
+    radius = (middle[:, None] + half[:, None] * nodes[None, :]).reshape(-1)
+    weight = (half[:, None] * weights[None, :]).reshape(-1)
+    return radius, weight
+
+
+def build_masked_projector_spline(
+    cupy,
+    coefficients: cp.ndarray,
+    nodes: cp.ndarray,
+    beta_radial: cp.ndarray,
+    beta_support_radii: cp.ndarray | np.ndarray,
+    angular: Sequence[int],
+    mask_nodes: cp.ndarray,
+    mask_values: cp.ndarray,
+    cutoff_radius: float,
+    eta: float,
+) -> cp.ndarray:
+    """S1 掩模带限投影子径向样条（同 C++ ``build_masked_projector_spline``）。
+
+    对每通道（l,ζ）：``w_m(r)=β(r)/m(r)``（r ≤ r_0；r_0 = 显式传入的 UPF ``PP_BETA``
+    原生 ``cutoff_radius``，须 ``cutoff_radius > r_0``）→ 径向球 Bessel FT → 带限
+    ``|q| < q_max = 2η/r_c`` → 逆 FT（含 ``2/π``）→ ``g(r)=w_m'(r)·m(r)``；输出节点
+    ``{0} ∪ mask_nodes``。
+
+    Args
+        cupy: cupy 模块句柄。
+        coefficients: ``(channels, 4, n-1)`` β 径向样条系数（同 C++ S1 β 样条）。
+        nodes: ``(n,)`` β 径向网格（device）。
+        beta_radial: ``(channels, n)`` UPF β 原样 ``r·β`` 通道表（device）。
+        beta_support_radii: ``(channels,)`` 逐通道支撑半径 r_0（Bohr；UPF ``cutoff_radius``）。
+        angular: 逐通道 l（长度 = channels）。
+        mask_nodes: ``(m,)`` Wang mask 径向网格（device；末项 = r_c）。
+        mask_values: ``(m,)`` mask 值表（device）。
+        cutoff_radius: r_c（Bohr）。
+        eta: mask 参数 η = q_c·r_c（无量纲）。
+
+    Returns
+        ``(channels, 4, m)`` device 系数（节点 ``{0} ∪ mask_nodes``，区间数 = m）。
+
+    Raises
+        ValueError: 尺寸不符 / 通道全零 / r_0 非法 / ``r_c ≤ r_0`` / 被积区间 mask ≤ 0。
+    """
+    node = cupy.asarray(nodes, dtype=cupy.float64).reshape(-1)
+    radial_table = cupy.asarray(beta_radial, dtype=cupy.float64)
+    support_table = cupy.asarray(beta_support_radii, dtype=cupy.float64).reshape(-1)
+    mask_node = cupy.asarray(mask_nodes, dtype=cupy.float64).reshape(-1)
+    mask_value = cupy.asarray(mask_values, dtype=cupy.float64).reshape(-1)
+    beta_coeff = cupy.asarray(coefficients, dtype=cupy.float64)
+    channels = int(radial_table.shape[0])
+    if len(angular) != channels or int(beta_coeff.shape[0]) != channels:
+        raise ValueError(
+            f"通道角动量/样条/β 表通道数不符：{len(angular)}/{int(beta_coeff.shape[0])}/{channels}"
+        )
+    if int(support_table.size) != channels:
+        raise ValueError(
+            f"逐通道支撑半径表长({int(support_table.size)})须等于通道数({channels})"
+        )
+    if int(mask_value.size) != int(mask_node.size):
+        raise ValueError(
+            f"mask 表长({int(mask_value.size)})须等于 mask 节点数({int(mask_node.size)})"
+        )
+    if not float(cutoff_radius) > 0.0 or not np.isfinite(float(cutoff_radius)):
+        raise ValueError(f"cutoff_radius 须为有限正数（Bohr），收到 {cutoff_radius!r}")
+    if not float(eta) > 0.0 or not np.isfinite(float(eta)):
+        raise ValueError(f"eta 须为有限正数，收到 {eta!r}")
+    if not float(cupy.asnumpy(mask_node[0])) > 0.0:
+        raise ValueError("mask 节点须全为正（r > 0）")
+    mask_coeff = calc_spline_coefficients(cupy, mask_node, mask_value[None, :])
+    output_nodes = cupy.concatenate(
+        [cupy.zeros(1, dtype=cupy.float64), mask_node]
+    )
+    # q 网格：16 面板复合 GL8 于 [0, q_max]（同 C++ 同式同序）。
+    q_max = 2.0 * float(eta) / float(cutoff_radius)
+    panel = cupy.arange(_Q_PANEL_COUNT + 1, dtype=cupy.float64)
+    panel_width = q_max / float(_Q_PANEL_COUNT)
+    q_radius, q_weight = _gl_panels(
+        cupy, panel_width * panel[:-1], panel_width * panel[1:]
+    )
+    mask_zero = evaluate_spline(
+        cupy, mask_coeff, mask_node, cupy.zeros(1, dtype=cupy.float64)
+    )[0]
+    if not float(cupy.asnumpy(mask_zero[0])) > 0.0:
+        raise ValueError("mask 在 r = 0 的外推值须为正")
+    mask_output = cupy.concatenate([mask_zero, mask_value])
+    channel_values: list[cp.ndarray] = []
+    for channel in range(channels):
+        angular_momentum = int(angular[channel])
+        if not bool(cupy.asnumpy(cupy.any(radial_table[channel] != 0.0))):
+            raise ValueError(f"β 通道 {channel} 径向表全零")
+        support_radius = float(cupy.asnumpy(support_table[channel]))
+        if not support_radius > 0.0 or not np.isfinite(support_radius):
+            raise ValueError(
+                f"β 通道 {channel} 支撑半径 r_0 须为有限正数，收到 {support_radius!r}"
+            )
+        if not float(cutoff_radius) > support_radius:
+            raise ValueError(
+                f"r_c({float(cutoff_radius)}) 须大于 β 支撑 r_0({support_radius})（通道 {channel}）"
+            )
+        edges = cupy.sort(
+            cupy.concatenate(
+                [
+                    cupy.zeros(1, dtype=cupy.float64),
+                    node[(node > 0.0) & (node < support_radius)],
+                    mask_node[(mask_node > 0.0) & (mask_node < support_radius)],
+                    cupy.asarray([support_radius], dtype=cupy.float64),
+                ]
+            )
+        )
+        keep = cupy.concatenate(
+            [cupy.ones(1, dtype=cupy.bool_), edges[1:] > edges[:-1]]
+        )
+        edges = edges[keep]
+        sample_radius, sample_weight = _gl_panels(cupy, edges[:-1], edges[1:])
+        beta_samples = evaluate_spline(cupy, beta_coeff, node, sample_radius)[channel]
+        mask_sample = evaluate_spline(cupy, mask_coeff, mask_node, sample_radius)[0]
+        if not bool(cupy.asnumpy(cupy.all(mask_sample > 0.0))):
+            raise ValueError(f"被积区间内 mask 须为正（通道 {channel}）")
+        wm = beta_samples / mask_sample
+        weighted = ((wm * sample_radius) * sample_radius) * sample_weight
+        bessel_forward = calc_spherical_bessel(
+            angular_momentum, sample_radius[:, None] * q_radius[None, :]
+        )
+        wm_fourier = bessel_forward.T @ weighted
+        q_measure = ((wm_fourier * q_radius) * q_radius) * q_weight
+        bessel_inverse = calc_spherical_bessel(
+            angular_momentum, output_nodes[:, None] * q_radius[None, :]
+        )
+        wprime = (2.0 / np.pi) * (bessel_inverse @ q_measure)
+        channel_values.append(wprime * mask_output)
+    stacked = cupy.stack(channel_values, axis=0)
+    return calc_spline_coefficients(cupy, output_nodes, stacked)
+
+
 def build_short_radial_spline(
     cupy,
     nodes: cp.ndarray,
@@ -244,20 +402,28 @@ def calc_beta_y_table(
     coefficients: cp.ndarray,
     nodes: cp.ndarray,
     angular: Sequence[int],
+    cutoff_radius: float,
     radii: cp.ndarray,
     unit: cp.ndarray,
 ) -> cp.ndarray:
-    """kb β·Y 表（同 C++ ``calc_beta_y_table``；行序 = 通道序 → m = −l..+l 升序）。"""
-    beta = evaluate_spline(cupy, coefficients, nodes, radii)
+    """kb 投影子表 ``g(r)·Y_lm(r̂)``（同 C++ ``calc_beta_y_table``；``r > rc`` 严格 0）。
+
+    行序 = 通道序 → m = −l..+l 升序；输入系数 = S1 掩模带限投影子样条（``g = w_m'·m``）。
+    """
+    if not float(cutoff_radius) > 0.0 or not np.isfinite(float(cutoff_radius)):
+        raise ValueError(f"cutoff_radius 须为有限正数（Bohr），收到 {cutoff_radius!r}")
+    radial = evaluate_spline(cupy, coefficients, nodes, radii)
+    radius = cupy.asarray(radii, dtype=cupy.float64).reshape(-1)
+    inside = radius <= float(cutoff_radius)
     unit_vectors = cupy.asarray(unit, dtype=cupy.float64).reshape(-1, 3)
     rows = []
     for channel, level in enumerate(angular):
         angular_momentum = int(level)
         for magnetic in range(-angular_momentum, angular_momentum + 1):
             harmonic = calc_real_spherical_harmonic(angular_momentum, magnetic, unit_vectors)
-            rows.append(beta[channel] * harmonic)
+            rows.append(cupy.where(inside, radial[channel] * harmonic, 0.0))
     if not rows:
-        return cupy.zeros((0, int(beta.shape[1])), dtype=cupy.float64)
+        return cupy.zeros((0, int(radial.shape[1])), dtype=cupy.float64)
     return cupy.stack(rows, axis=0)
 
 
@@ -347,21 +513,24 @@ def calc_beta_y_gradient(
     coefficients: cp.ndarray,
     nodes: cp.ndarray,
     angular: Sequence[int],
+    cutoff_radius: float,
     radii: cp.ndarray,
     unit: cp.ndarray,
 ) -> cp.ndarray:
-    """β·Y 的 Cartesian 梯度表（同 C++ ``calc_beta_y_gradient``）。
+    """投影子表 ``g(r)·Y_lm(r̂)`` 的 Cartesian 梯度表（同 C++ ``calc_beta_y_gradient``）。
 
     行序 = ``3·table_row + component``（component 0/1/2 = x/y/z；table_row 序同
-    :func:`calc_beta_y_table`）；零半径点梯度置 0（退化，球格点不含 r = 0 节点）。
+    :func:`calc_beta_y_table`）；零半径点与 ``r > rc``（或非有限）点梯度置 0。
     """
+    if not float(cutoff_radius) > 0.0 or not np.isfinite(float(cutoff_radius)):
+        raise ValueError(f"cutoff_radius 须为有限正数（Bohr），收到 {cutoff_radius!r}")
     beta = evaluate_spline(cupy, coefficients, nodes, radii)
     beta_prime = evaluate_spline_derivative(cupy, coefficients, nodes, radii)
     unit_vectors = cupy.asarray(unit, dtype=cupy.float64).reshape(-1, 3)
     radius = cupy.asarray(radii, dtype=cupy.float64).reshape(-1)
     maximum = max(int(level) for level in angular) if angular else 0
     solid, gradient = _solid_harmonic_gradients(cupy, unit_vectors, maximum)
-    positive = radius > 0.0
+    positive = (radius > 0.0) & (radius <= float(cutoff_radius))
     safe_radius = cupy.where(positive, radius, 1.0)
     rows = []
     for channel, level in enumerate(angular):

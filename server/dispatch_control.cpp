@@ -832,6 +832,12 @@ void dispatch_prepare_box_cache(CpuCalculationContext& context, std::span<const 
     const std::uint64_t box_key =
         unsigned_of(typed_field(fields, 6, FieldKind::U64, "PREPARE_BOX_CACHE"),
                     "PREPARE_BOX_CACHE box_key");
+    const double mask_parameter =
+        real_of(typed_field(fields, 7, FieldKind::F64, "PREPARE_BOX_CACHE"),
+                "PREPARE_BOX_CACHE eta");
+    const std::vector<double> beta_support_radii =
+        values_of<double>(array_of(fields[8], "PREPARE_BOX_CACHE beta_support_radii"),
+                          DTYPE_FLOAT64, "PREPARE_BOX_CACHE beta_support_radii");
     const std::size_t nspecies = cutoff_by_species.size();
     if (species_input.size() != context.boxes_count()) {
         answer_status(OP_PREPARE_BOX_CACHE, SERVER_STATUS_BAD_REQUEST,
@@ -888,7 +894,8 @@ void dispatch_prepare_box_cache(CpuCalculationContext& context, std::span<const 
     std::pair<std::uint64_t, std::uint64_t> counts{0U, 0U};
     try {
         counts = context.prepare_box_cache(cutoff_by_species, box_species, spherical_offsets,
-                                           mask_nodes, mask_values, species_key, box_key);
+                                           mask_nodes, mask_values, species_key, box_key,
+                                           mask_parameter, beta_support_radii);
     } catch (const std::invalid_argument& error) {
         answer_status(OP_PREPARE_BOX_CACHE, SERVER_STATUS_BAD_REQUEST, error.what(), reply_op,
                       reply_payload);
@@ -1094,7 +1101,8 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
     case OP_PREPARE_BOX_CACHE:
         // wave-22/B2a：payload = 7 字段（box_species + rc + spherical_offsets + mask ragged×2 +
         // species_key + box_key）。
-        require_field_count(fields, 7, "PREPARE_BOX_CACHE");
+        // wave-38/RS-C1：+ eta f64；wave-38/RS-C1a：+ beta_support_radii f64 array。
+        require_field_count(fields, 9, "PREPARE_BOX_CACHE");
         dispatch_prepare_box_cache(context, fields, reply_op, reply_payload);
         return;
     case OP_PREPARE_VLOC_LR:

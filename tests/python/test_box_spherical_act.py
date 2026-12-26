@@ -49,6 +49,7 @@ from adm.session._expression_box import (  # noqa: E402
 )
 from adm.session._kb_blocks import kb_c_block_layout  # noqa: E402
 from adm.session._layout import wave_rows  # noqa: E402
+from box_vloc_cases import synthetic_bag as _synthetic_bag  # noqa: E402
 
 LENGTH = 10.0
 CUTOFF = 6.0
@@ -60,8 +61,8 @@ ONCV_PP_PATH = REPO_ROOT / "tests" / "data" / "Si_ONCV_PBE-1.0.upf"
 SPHERICAL_ORDERS = (40, 59)
 #: 合成光滑场门（s=1，全长 hpsi rel）：光滑投影子 + 光滑带限 ψ（实测 7.46e-9）。
 SMOOTH_REL_TOL = 1e-8
-#: 真实 UPF 球策略 s 扫描地板（实测钉死：hpsi s=1 6.43e-5 / s=2 6.03e-6；
-#: becp s=1 1.51e-3 / s=2 9.89e-5；均以 U3-Hermite 插值误差为主，见卡自测记录）。
+#: 真实 UPF 球策略 s 扫描地板（wave-38/RS-C1 后实测：hpsi s=1 6.301e-5 / s=2 3.132e-6；
+#: becp s=1 1.512e-3 / s=2 7.512e-5；均以 U3-Hermite 插值误差为主，mask 尾地板远低于该插值地板）。
 ALIASING_S1_REL_TOL = 1e-4
 ALIASING_S2_REL_TOL = 1e-5
 BECP_S1_REL_TOL = 2e-3
@@ -95,17 +96,6 @@ def _free_session(upf: dict, *, kb: bool = False, nband: int = 2) -> Session:
 @pytest.fixture(scope="module")
 def si_upf() -> dict:
     return read_upf(PP_PATH)
-
-
-def _synthetic_bag(upf: dict) -> dict:
-    """合成光滑投影子（l=1 两 ζ 通道，β(r) = e^{-2r²}·r 与 e^{-3r²}·r；r·β 表口径同 UPF）+ D_ij。"""
-    mesh_r = np.asarray(upf["mesh"]["r"], dtype=np.float64)
-    beta = [
-        {"angular_momentum": 1, "radial": mesh_r * np.exp(-2.0 * mesh_r**2) * mesh_r},
-        {"angular_momentum": 1, "radial": mesh_r * np.exp(-3.0 * mesh_r**2) * mesh_r},
-    ]
-    dij = np.array([[0.5, 0.0], [0.0, 0.3]], dtype=np.float64)
-    return {**upf, "nonlocal": {"beta": beta, "dij": dij}}
 
 
 def _random_wavefunctions(ng: int, nband: int = 2, seed: int = 20261219) -> np.ndarray:

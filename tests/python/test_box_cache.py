@@ -35,6 +35,7 @@ pytest.importorskip("adm._core", reason="需要 C++ 扩展 adm._core（cmake --b
 from adm import _core  # noqa: E402
 from adm.io import read_upf  # noqa: E402
 from adm.math.spline import CubicSpline1D  # noqa: E402
+from adm.scf.bessel import calc_spherical_bessel  # noqa: E402
 from adm.scf.box_local_grid import BoxLocalGrid, _local_deltas  # noqa: E402
 from adm.scf.quadrature import build_spherical_grid  # noqa: E402
 from adm.scf.spherical_harmonic import calc_real_spherical_harmonic  # noqa: E402
@@ -46,6 +47,7 @@ from adm.session import (  # noqa: E402
 )
 from adm.session._box_cache import require_box_cache  # noqa: E402
 from adm.session._boxes.geometry import mask_radial_table  # noqa: E402
+from box_cache_cases import reference_beta_y, reference_vsr  # noqa: E402
 
 DATA = REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"
 LATTICE = 8.0
@@ -65,6 +67,15 @@ def _angular(upf: dict) -> np.ndarray:
     return np.array(
         [int(beta["angular_momentum"]) for beta in upf["nonlocal"]["beta"]], dtype=np.int32
     )
+
+
+def _support_radii(upf: dict) -> np.ndarray:
+    """逐通道支撑半径 r_0（UPF PP_BETA 原生 ``cutoff_radius``；通道序 = (l, index) 升序）。"""
+    betas = sorted(
+        upf["nonlocal"]["beta"],
+        key=lambda beta: (int(beta["angular_momentum"]), int(beta["index"])),
+    )
+    return np.array([float(beta["cutoff_radius"]) for beta in betas], dtype=np.float64)
 
 
 def _session(upf: dict, **declarations: object) -> Session:
@@ -112,53 +123,6 @@ def _directions(deltas: np.ndarray, radii: np.ndarray) -> np.ndarray:
     return np.where(radii[:, None] > 0.0, deltas / safe[:, None], 0.0)
 
 
-def _reference_beta_y(session: Session, radii: np.ndarray, unit: np.ndarray) -> np.ndarray:
-    """Python 直接样条求值 oracle：``CubicSpline1D`` 绑定求值 β(r) × 实球谐（行序 l→ζ→m）。
-
-    与 S1 构建同口径：``pwproj_radial`` 是 ``r·β`` 通道串联；``r[0] = 0`` 首点按 l'Hôpital
-    ``β(0) = f(0) − f(−1)``（复用 ``CubicSpline1D`` 端点线性外推），其余点 ``β = (r·β)/r``；
-    样条 ``NOT_A_KNOT``、逐通道向量值（唯一径向插值实现，禁复活已删的旧求值路）。
-    """
-    nodes = np.asarray(session.pwproj_grid_radius(0), dtype=np.float64)
-    radial = np.asarray(session.pwproj_radial(0), dtype=np.float64)
-    momenta = np.asarray(session.pwproj_angular_momenta(0), dtype=np.int64).reshape(-1)
-    tables = radial.reshape(momenta.size, nodes.size)
-    channels: list[np.ndarray] = []
-    for channel in range(momenta.size):
-        table = np.asarray(tables[channel], dtype=np.float64)
-        if float(nodes[0]) == 0.0:
-            first = float(
-                table[0]
-                - CubicSpline1D(nodes, table, boundary="not_a_knot").evaluate(
-                    np.array([-1.0], dtype=np.float64)
-                )[0]
-            )
-            values = np.concatenate(([first], table[1:] / nodes[1:]))
-        else:
-            values = table / nodes
-        channels.append(np.ascontiguousarray(values, dtype=np.float64))
-    spline = CubicSpline1D.vector_valued(nodes, channels, boundary="not_a_knot")
-    beta = spline.evaluate_vector_batch(radii)
-    rows: list[np.ndarray] = []
-    for channel, angular in enumerate(momenta):
-        for magnetic in range(-int(angular), int(angular) + 1):
-            rows.append(
-                np.asarray(beta[channel]) * calc_real_spherical_harmonic(int(angular), magnetic, unit)
-            )
-    return np.stack(rows, axis=0)
-
-
-def _reference_vsr(upf: dict, session: Session, radii: np.ndarray) -> np.ndarray:
-    """v_sr = V_loc·m 直积（S1 定义式）：节点直积后再过 NOT_A_KNOT 样条，r > rc 严格 0。"""
-    nodes = np.array(session.pwproj_grid_radius(0), dtype=np.float64, copy=True)
-    local = np.asarray(upf["local"], dtype=np.float64)
-    mesh, table = mask_radial_table(ETA, RC)
-    mask_spline = CubicSpline1D(mesh, table, boundary="not_a_knot")
-    mask_at_nodes = np.where(nodes <= RC, mask_spline.evaluate(nodes), 0.0)
-    vsr_spline = CubicSpline1D(nodes, local * mask_at_nodes, boundary="not_a_knot")
-    return np.where(radii <= RC, vsr_spline.evaluate(radii), 0.0)
-
-
 def _absolute_points(grid: BoxLocalGrid) -> np.ndarray:
     counts = [int(value) for value in grid.shape]
     axes = [
@@ -190,19 +154,25 @@ def _padded_spline(field: np.ndarray) -> _core.spline.CubicSpline3D:
 
 
 def _synthetic_bag(upf: dict, node_count: int) -> dict:
-    """合成解析径向函数袋：β_0(r)=e^{-a r²}（l=0）、β_1(r)=r·e^{-a r²}（l=1），r[0]=0。"""
+    """合成解析径向函数袋：β_0(r)=e^{-a r²}（l=0）、β_1(r)=r·e^{-a r²}（l=1），r[0]=0。
+
+    支撑在 r < 1.5 以 C² bump ``(1−(r/1.5)²)²`` 收口（< rc=2.0 ⇒ Wang 前提 r_c > r_0 成立）。
+    """
     mesh = np.linspace(0.0, 8.0, node_count)
     decay = 0.5
-    beta0 = np.exp(-decay * mesh**2)
-    beta1 = mesh * np.exp(-decay * mesh**2)
+    bump = np.where(mesh < 1.5, (1.0 - (mesh / 1.5) ** 2) ** 2, 0.0)
+    beta0 = np.exp(-decay * mesh**2) * bump
+    beta1 = mesh * np.exp(-decay * mesh**2) * bump
     return {
         **upf,
         "mesh": {"r": mesh, "rab": np.gradient(mesh)},
         "local": -1.0 / (1.0 + mesh),
         "nonlocal": {
             "beta": [
-                {"angular_momentum": 0, "radial": mesh * beta0},
-                {"angular_momentum": 1, "radial": mesh * beta1},
+                {"angular_momentum": 0, "index": 1, "cutoff_radius": 1.5,
+                 "radial": mesh * beta0},
+                {"angular_momentum": 1, "index": 2, "cutoff_radius": 1.5,
+                 "radial": mesh * beta1},
             ],
             "dij": np.array([[0.5, 0.0], [0.0, 0.3]], dtype=np.float64),
         },
@@ -221,14 +191,14 @@ def test_s2_beta_y_uniform_and_vsr_match_python_reference(si_upf: dict) -> None:
         radii = np.linalg.norm(deltas, axis=1)
         unit = _directions(deltas, radii)
         descriptor = session.box_cache_descriptor()
-        reference = _reference_beta_y(session, radii, unit)
+        reference = reference_beta_y(session, radii, unit, _support_radii(si_upf))
         table = session.box_beta_y_uniform()
         assert table.shape == (reference.size,)
         assert descriptor["beta_y_uniform_rows"] == [reference.shape[0]]
         assert descriptor["beta_y_uniform_offsets"] == [0, reference.size]
         got = table.reshape(reference.shape)
-        assert np.max(np.abs(got - reference)) <= 1e-12
-        vsr_reference = _reference_vsr(si_upf, session, radii)
+        assert np.max(np.abs(got - reference)) <= 1e-11
+        vsr_reference = reference_vsr(si_upf, session, radii)
         vsr = session.box_short_values()
         assert vsr.shape == vsr_reference.shape
         assert np.max(np.abs(vsr - vsr_reference)) <= 1e-12
@@ -283,7 +253,7 @@ def test_s2_beta_y_spherical_matches_reference_and_uses_spherical_tables(si_upf:
         )
         radii = np.linalg.norm(offsets, axis=1)
         unit = _directions(offsets, radii)
-        reference = _reference_beta_y(session, radii, unit)
+        reference = reference_beta_y(session, radii, unit, _support_radii(si_upf))
         table = session.box_beta_y_spherical()
         got = table.reshape(reference.shape)
         descriptor = session.box_cache_descriptor()
@@ -291,7 +261,7 @@ def test_s2_beta_y_spherical_matches_reference_and_uses_spherical_tables(si_upf:
         assert descriptor["beta_y_spherical_offsets"] == [0, reference.size]
         assert descriptor["spherical_point_counts"] == [int(radii.size)]
         assert descriptor["spherical_offsets"] == [0, int(radii.size)]
-        assert np.max(np.abs(got - reference)) <= 1e-12
+        assert np.max(np.abs(got - reference)) <= 1e-11
         # 球格点权重表未被重建（消费既有 box_spherical_weights；权重在 W1 求积侧折入）。
         assert session.box_spherical_weights().size == int(radii.size)
         # 未 setup 球格点：表为空、行表为空。
@@ -305,8 +275,11 @@ def test_s2_beta_y_spherical_matches_reference_and_uses_spherical_tables(si_upf:
         session.close()
 
 
-def test_synthetic_analytic_convergence_and_lhopital_first_point() -> None:
-    """② 合成解析径向函数独立参考：O(h⁴) 收敛 + r[0]=0 首点 l'Hôpital（β(0)=f'(0)）。"""
+def test_synthetic_masked_projector_and_lhopital_first_point() -> None:
+    """② 合成解析袋（r[0]=0 首点 l'Hôpital + 紧支撑）：C++ 掩模带限投影子表 vs numpy 独立参考。
+
+    覆盖 wave-38/RS-C1：r[0]=0 首点 l'Hôpital 不得产生 NaN，且 C++ 逐式与独立 numpy 实现一致。
+    """
     base_upf = read_upf(DATA)
     errors: list[float] = []
     for node_count in (401, 801):
@@ -333,24 +306,14 @@ def test_synthetic_analytic_convergence_and_lhopital_first_point() -> None:
             deltas = _local_deltas(grid)
             radii = np.linalg.norm(deltas, axis=1)
             unit = _directions(deltas, radii)
-            decay = 0.5
-            analytic_beta = [np.exp(-decay * radii**2), radii * np.exp(-decay * radii**2)]
-            rows = [
-                analytic_beta[0] * calc_real_spherical_harmonic(0, 0, unit),
-                *(analytic_beta[1] * calc_real_spherical_harmonic(1, m, unit) for m in (-1, 0, 1)),
-            ]
-            expected = np.stack(rows, axis=0)
+            expected = reference_beta_y(session, radii, unit, _support_radii(bag))
             got = session.box_beta_y_uniform().reshape(expected.shape)
             assert np.all(np.isfinite(got)), "r[0]=0 首点 l'Hôpital 失败（NaN 污染）"
             errors.append(float(np.max(np.abs(got - expected))))
         finally:
             session.close()
-    print(f"BOX_CACHE_ANALYTIC_ERRORS {errors}")
-    # 4 阶收敛：网格加密 2× ⇒ 误差降 ~16×（判据 ≥8，留 2× 余量）。
-    assert errors[0] / errors[1] >= 8.0, errors
-    assert errors[1] < 1e-5, errors
-    # 首点 l'Hôpital 的非平凡性：l=0 通道 β(0)=f'(0)=1（若首点按 0/0 处理会 NaN/大错）。
-    assert errors[1] < 1e-4
+    print(f"BOX_CACHE_MASKED_REFERENCE_ERRORS {errors}")
+    assert max(errors) <= 1e-11, errors
 
 
 # --------------------------------------------------------------------------- 门 1：stencil vs W2

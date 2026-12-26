@@ -1227,7 +1227,8 @@ void expose_binding(py::module_& scope) {
             "prepare_box_cache",
             [](CpuCalculationContext& context, py::handle cutoff_by_species, py::handle box_species,
                py::handle spherical_offsets, py::handle mask_nodes, py::handle mask_values,
-               std::uint64_t species_key, std::uint64_t box_key) -> py::tuple {
+               std::uint64_t species_key, std::uint64_t box_key, double mask_parameter,
+               py::handle beta_support_radii) -> py::tuple {
                 require_setup(context, "prepare_box_cache");
                 require_ready(context.forces_ready(), "prepare_box_cache");
                 require_ready(context.pwproj_ready(), "prepare_box_cache");
@@ -1274,21 +1275,34 @@ void expose_binding(py::module_& scope) {
                     const_flat_spans<double>(mask_nodes, "mask_nodes");
                 const std::vector<std::span<const double>> values =
                     const_flat_spans<double>(mask_values, "mask_values");
+                py::array support_array = checked_array(
+                    beta_support_radii, py::dtype::of<double>(), "beta_support_radii");
+                if (support_array.ndim() != 1) {
+                    throw py::value_error(
+                        "beta_support_radii 须为一维 float64 数组（逐通道支撑半径 r_0，Bohr）");
+                }
+                const std::span<const double> support_values(
+                    static_cast<const double*>(support_array.data()),
+                    static_cast<std::size_t>(support_array.size()));
                 std::pair<std::uint64_t, std::uint64_t> counts;
                 {
                     py::gil_scoped_release release;
-                    counts = context.prepare_box_cache(cutoff_values, labels, offsets, nodes, values, species_key,
-                                                       box_key);
+                    counts = context.prepare_box_cache(cutoff_values, labels, offsets, nodes, values,
+                                                       species_key, box_key, mask_parameter,
+                                                       support_values);
                 }
                 return py::make_tuple(counts.first, counts.second);
             },
             py::arg("cutoff_by_species"), py::arg("box_species"), py::arg("spherical_offsets"),
             py::arg("mask_nodes"), py::arg("mask_values"), py::arg("species_key"), py::arg("box_key"),
+            py::arg("eta"), py::arg("beta_support_radii"),
             "备料 S1/S2 盒缓存表（wave-22/B2a；纯 C++ 构建、无 host 往返）：S1 物种级径向样条\n"
-            "（β 族 + v_sr = V_loc·m）+ S2 盒几何派生表（kb β·Y uniform/spherical、v_sr 盒表、\n"
-            "上盒 stencil 64 权/偏移）。species_key / box_key 相同（且对应就绪）⇒ 跳过对应重建（计量\n"
-            "见 box_spline_build_count / box_table_build_count）。须 setup + prepare_forces +\n"
-            "prepare_boxes + prepare_pwproj 之后；失败路径保留旧缓存。返回 (S1 计数, S2 计数)。")
+            "（投影子族 w_m'·m（wave-38/RS-C1；Wang 带限构造，消费 η、mask 表与逐通道支撑半径\n"
+            "r_0 = UPF PP_BETA 原生 cutoff_radius）+ v_sr = V_loc·m）\n"
+            "+ S2 盒几何派生表（kb 投影子 uniform/spherical、v_sr 盒表、上盒 stencil 64 权/偏移）。\n"
+            "species_key / box_key 相同（且对应就绪）⇒ 跳过对应重建（计量见 box_spline_build_count /\n"
+            "box_table_build_count）。须 setup + prepare_forces + prepare_boxes + prepare_pwproj 之后；\n"
+            "失败路径保留旧缓存。返回 (S1 计数, S2 计数)。")
         .def_property_readonly("box_cache_ready", &CpuCalculationContext::box_cache_ready,
                                "S1 与 S2 盒缓存表是否都就绪（prepare_box_cache 之后）。")
         .def_property_readonly("box_spline_ready", &CpuCalculationContext::box_spline_ready,

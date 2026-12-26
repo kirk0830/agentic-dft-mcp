@@ -27,12 +27,19 @@ import numpy as np
 
 from ..box_spline import (
     build_beta_radial_spline,
+    build_masked_projector_spline,
     build_short_radial_spline,
     calc_beta_y_gradient,
     calc_beta_y_table,
     calc_short_box_table,
 )
 from .slots import POINT_CHUNK, STENCIL_ENTRIES, allocate_box_splines, allocate_box_tables, box_cache_bytes
+from .stencil import (
+    _box_grid_deltas,
+    _displacement_radii_unit,
+    _invert_cell,
+    _stencil_tables,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -51,8 +58,6 @@ __all__ = [
     "spherical_table_key",
 ]
 
-#: 单精度余量里的 ``double`` 机器 epsilon（``std::numeric_limits<double>::epsilon()``）。
-_EPSILON = float(np.finfo(np.float64).eps)
 
 def _chunk_ranges(count: int) -> list[tuple[int, int]]:
     """按 :data:`POINT_CHUNK` 切分 ``[0, count)`` 的块范围表。"""
@@ -63,175 +68,6 @@ def _chunk_ranges(count: int) -> list[tuple[int, int]]:
 def _row_count(angular: Sequence[int]) -> int:
     """β·Y 行数 ``Σ_通道 (2·l + 1)``（同 C++ ``beta_y_row_count``）。"""
     return int(sum(2 * int(level) + 1 for level in angular))
-
-
-def _round_half_away(cupy, values: cp.ndarray) -> cp.ndarray:
-    """``std::round`` 语义（半值远离零；cupy.round 是 half-to-even，须避）。"""
-    return cupy.sign(values) * cupy.floor(cupy.abs(values) + 0.5)
-
-
-def _round_fraction_to_node(
-    cupy, fraction: cp.ndarray, grid_points: int
-) -> cp.ndarray:
-    """近节点分数确定性吸附（同 C++ ``round_fraction_to_node``；非有限原样传播）。"""
-    extent = float(int(grid_points))
-    scaled = fraction * extent
-    nearest = _round_half_away(cupy, scaled)
-    tolerance = 16.0 * _EPSILON * extent
-    close = cupy.abs(scaled - nearest) <= tolerance
-    snapped = nearest / extent
-    wrapped = snapped - cupy.floor(snapped)
-    snapped = cupy.where((snapped >= 1.0) | (snapped < 0.0), wrapped, snapped)
-    return cupy.where(cupy.isfinite(fraction) & close, snapped, fraction)
-
-
-def _hermite_axis(
-    cupy, grid_points: int, fraction: cp.ndarray
-) -> tuple[cp.ndarray, cp.ndarray, tuple, tuple]:
-    """单轴 Hermite 基（同 C++ ``calc_hermite_basis``；均匀节点 k/n，k = 0..n）。
-
-    Returns
-        ``(node0, node1, weight0, weight1)``：相邻节点下标各 ``(npoints,)`` int64；
-        权各 ``(value_coeff, derivative_coeff)`` 两张 ``(npoints,)``（区间外为端点线性外推支）。
-    """
-    extent = int(grid_points)
-    nodes = cupy.arange(extent + 1, dtype=cupy.float64) / float(extent)
-    snapped = _round_fraction_to_node(cupy, fraction, extent)
-    below = snapped < nodes[0]
-    above = snapped > nodes[extent]
-    outside = below | above
-    interval = cupy.clip(
-        cupy.searchsorted(nodes, snapped, side="right") - 1, 0, extent - 1
-    )
-    second = interval + 1
-    spacing = nodes[second] - nodes[interval]
-    delta = (snapped - nodes[interval]) / spacing
-    delta2 = delta * delta
-    delta3 = delta2 * delta
-    weight00 = 2.0 * delta3 - 3.0 * delta2 + 1.0
-    weight10 = -2.0 * delta3 + 3.0 * delta2
-    weight01 = (delta3 - 2.0 * delta2 + delta) * spacing
-    weight11 = (delta3 - delta2) * spacing
-    edge = cupy.where(below, 0, extent).astype(cupy.int64)
-    weight00 = cupy.where(outside, 1.0, weight00)
-    weight10 = cupy.where(outside, 0.0, weight10)
-    weight01 = cupy.where(outside, snapped - nodes[edge], weight01)
-    weight11 = cupy.where(outside, 0.0, weight11)
-    node0 = cupy.where(outside, edge, interval).astype(cupy.int64)
-    node1 = cupy.where(outside, edge, second).astype(cupy.int64)
-    return node0, node1, (weight00, weight01), (weight10, weight11)
-
-
-def _invert_cell(cupy, cell: cp.ndarray | np.ndarray) -> cp.ndarray:
-    """晶格矢 3×3（行 = 晶格矢）的逆矩阵（同 C++ ``invert_cell`` 逐式同序；device 3×3）。"""
-    matrix = cupy.asarray(cell, dtype=cupy.float64).reshape(3, 3)
-    if not bool(cupy.asnumpy(cupy.all(cupy.isfinite(matrix)))):
-        raise ValueError("stencil cell 含非有限分量（晶格矢须有限）")
-    first_x, first_y, first_z = matrix[0, 0], matrix[0, 1], matrix[0, 2]
-    second_x, second_y, second_z = matrix[1, 0], matrix[1, 1], matrix[1, 2]
-    third_x, third_y, third_z = matrix[2, 0], matrix[2, 1], matrix[2, 2]
-    determinant = (
-        first_x * (second_y * third_z - second_z * third_y)
-        - first_y * (second_x * third_z - second_z * third_x)
-        + first_z * (second_x * third_y - second_y * third_x)
-    )
-    if float(cupy.asnumpy(determinant)) == 0.0:
-        raise ValueError("stencil cell 奇异（det = 0），无法求逆")
-    scale = 1.0 / determinant
-    return cupy.stack(
-        [
-            scale * (second_y * third_z - second_z * third_y),
-            scale * (first_z * third_y - first_y * third_z),
-            scale * (first_y * second_z - first_z * second_y),
-            scale * (second_z * third_x - second_x * third_z),
-            scale * (first_x * third_z - first_z * third_x),
-            scale * (first_z * second_x - first_x * second_z),
-            scale * (second_x * third_y - second_y * third_x),
-            scale * (first_y * third_x - first_x * third_y),
-            scale * (first_x * second_y - first_y * second_x),
-        ]
-    ).reshape(3, 3)
-
-
-def _stencil_tables(
-    cupy, points: cp.ndarray, grid_shape: Sequence[int], inverse: cp.ndarray
-) -> tuple[cp.ndarray, cp.ndarray]:
-    """几何插值 stencil（同 C++ ``build_interpolation_stencil``；``points`` = 绝对坐标 (n,3)）。
-
-    Returns
-        ``(weights, offsets)``：各 ``(n, 64)``（weights f64、offsets int64；列序
-        k = node_slot·8 + table_index，乘序 ``(wx·wy)·wz``；偏移 = pad+wrap 表 C-order）。
-    """
-    count = int(points.shape[0])
-    weights = cupy.empty((count, STENCIL_ENTRIES), dtype=cupy.float64)
-    offsets = cupy.empty((count, STENCIL_ENTRIES), dtype=cupy.int64)
-    if count == 0:
-        return weights, offsets
-    cart_x = points[:, 0]
-    cart_y = points[:, 1]
-    cart_z = points[:, 2]
-    fraction_x = cart_x * inverse[0, 0] + cart_y * inverse[1, 0] + cart_z * inverse[2, 0]
-    fraction_y = cart_x * inverse[0, 1] + cart_y * inverse[1, 1] + cart_z * inverse[2, 1]
-    fraction_z = cart_x * inverse[0, 2] + cart_y * inverse[1, 2] + cart_z * inverse[2, 2]
-    fraction_x = fraction_x - cupy.floor(fraction_x)
-    fraction_y = fraction_y - cupy.floor(fraction_y)
-    fraction_z = fraction_z - cupy.floor(fraction_z)
-    basis_x = _hermite_axis(cupy, int(grid_shape[0]), fraction_x)
-    basis_y = _hermite_axis(cupy, int(grid_shape[1]), fraction_y)
-    basis_z = _hermite_axis(cupy, int(grid_shape[2]), fraction_z)
-    padded_y = int(grid_shape[1]) + 1
-    padded_z = int(grid_shape[2]) + 1
-    column = 0
-    for slot_x in range(2):
-        for slot_y in range(2):
-            for slot_z in range(2):
-                node_offset = (
-                    (basis_x[slot_x] * padded_y + basis_y[slot_y]) * padded_z
-                    + basis_z[slot_z]
-                )
-                weight_x = basis_x[2 + slot_x]
-                weight_y = basis_y[2 + slot_y]
-                weight_z = basis_z[2 + slot_z]
-                for table_index in range(8):
-                    deriv_x = table_index & 1
-                    deriv_y = (table_index >> 1) & 1
-                    deriv_z = (table_index >> 2) & 1
-                    weights[:, column] = (
-                        weight_x[deriv_x] * weight_y[deriv_y]
-                    ) * weight_z[deriv_z]
-                    offsets[:, column] = node_offset
-                    column += 1
-    return weights, offsets
-
-
-def _displacement_radii_unit(
-    cupy, deltas: cp.ndarray
-) -> tuple[cp.ndarray, cp.ndarray]:
-    """位移 → 半径与单位方向（同 C++ ``calc_displacement_radii_unit``；零向量给零方向）。"""
-    delta_x = deltas[:, 0]
-    delta_y = deltas[:, 1]
-    delta_z = deltas[:, 2]
-    radii = cupy.sqrt(delta_x * delta_x + delta_y * delta_y + delta_z * delta_z)
-    positive = radii > 0.0
-    safe = cupy.where(positive, radii, 1.0)
-    unit = cupy.where(positive[:, None], deltas / safe[:, None], 0.0)
-    return radii, unit
-
-
-def _box_grid_deltas(
-    cupy, origin: cp.ndarray, spacing: cp.ndarray, shape: Sequence[int], center: cp.ndarray,
-    start: int, stop: int,
-) -> cp.ndarray:
-    """盒点位移 ``origin + (i,j,k)·spacing − center`` 的一个分块（C-order，z 最快）。"""
-    index = cupy.arange(int(start), int(stop), dtype=cupy.int64)
-    plane = int(shape[1]) * int(shape[2])
-    counts = (index // plane, (index // int(shape[2])) % int(shape[1]), index % int(shape[2]))
-    deltas = cupy.empty((int(stop) - int(start), 3), dtype=cupy.float64)
-    for axis in range(3):
-        deltas[:, axis] = (
-            origin[axis] + counts[axis].astype(cupy.float64) * spacing[axis] - center[axis]
-        )
-    return deltas
 
 
 def _fill_spherical_stencil(
@@ -266,15 +102,17 @@ def _fill_spherical_stencil(
 def _build_splines(
     workspace: GpuWorkspace, cupy, *, nspecies: int, rc: NDArray[np.float64],
     angular: Sequence[Sequence[int]], mask_nodes: Sequence[object], mask_values: Sequence[object],
-    local_tables: Sequence[object],
+    local_tables: Sequence[object], beta_support_radii: Sequence[object], eta: float,
 ) -> None:
-    """S1 物种径向样条（β 族 + v_sr；物种级一份，写 device 槽）。"""
+    """S1 物种径向样条（掩模带限投影子 w_m'·m + v_sr；物种级一份，写 device 槽）。"""
     beta_shapes = []
     short_shapes = []
     for kappa in range(int(nspecies)):
         channels = len(angular[kappa])
         nmesh = int(workspace.pwproj_radial_sizes[kappa])
-        beta_shapes.append((channels, 4, nmesh - 1))
+        mask_count = int(np.asarray(mask_nodes[kappa], dtype=np.float64).size)
+        # 投影子样条节点 = {0} ∪ mask_nodes（区间数 = mask 节点数）；v_sr 仍在 pwproj 网格上。
+        beta_shapes.append((channels, 4, mask_count))
         short_shapes.append((1, 4, nmesh - 1))
     allocate_box_splines(workspace, beta_shapes, short_shapes)
     for kappa in range(int(nspecies)):
@@ -282,15 +120,17 @@ def _build_splines(
         nmesh = int(workspace.pwproj_radial_sizes[kappa])
         nodes = workspace.array("pwproj_grid_radius", kappa)
         radial = workspace.array("pwproj_radial", kappa).reshape(channels, nmesh)
-        workspace.array("box_beta_spline", kappa)[...] = build_beta_radial_spline(
-            cupy, nodes, radial
+        mask_node = cupy.asarray(mask_nodes[kappa], dtype=cupy.float64)
+        mask_value = cupy.asarray(mask_values[kappa], dtype=cupy.float64)
+        raw_beta = build_beta_radial_spline(cupy, nodes, radial)
+        workspace.array("box_beta_spline", kappa)[...] = build_masked_projector_spline(
+            cupy, raw_beta, nodes, radial, beta_support_radii[kappa], angular[kappa], mask_node,
+            mask_value, float(rc[kappa]), float(eta),
         )
         workspace.array("box_short_spline", kappa)[...] = build_short_radial_spline(
             cupy, nodes,
             cupy.asarray(local_tables[kappa], dtype=cupy.float64),
-            cupy.asarray(mask_nodes[kappa], dtype=cupy.float64),
-            cupy.asarray(mask_values[kappa], dtype=cupy.float64),
-            float(rc[kappa]),
+            mask_node, mask_value, float(rc[kappa]),
         )
 
 
@@ -298,7 +138,7 @@ def _build_box_tables(
     workspace: GpuWorkspace, cupy, *, box_species: Sequence[int], box_shapes: Sequence[Sequence[int]],
     box_points: Sequence[int], angular: Sequence[Sequence[int]], cutoff_by_species: NDArray[np.float64],
     grid_shape: Sequence[int], inverse: cp.ndarray, spherical_offsets: NDArray[np.int64],
-    spherical_counts: Sequence[int],
+    spherical_counts: Sequence[int], mask_nodes: Sequence[object],
 ) -> None:
     """S2 几何派生表（β·Y uniform、v_sr 盒表、上盒 stencil、球格点 stencil）写 device 槽。"""
     rows_by_species = [_row_count(item) for item in angular]
@@ -338,7 +178,11 @@ def _build_box_tables(
         shape = box_shapes[box]
         center = positions[box]
         nodes = workspace.array("pwproj_grid_radius", slot)
-        beta = workspace.array("box_beta_spline", slot)
+        # 投影子样条节点 = {0} ∪ mask_nodes（S1 masked projector 的求值节点；v_sr 仍走 pwproj）。
+        projector_nodes = cupy.asarray(
+            np.concatenate(([0.0], np.asarray(mask_nodes[slot], dtype=np.float64)))
+        )
+        projector = workspace.array("box_beta_spline", slot)
         short = workspace.array("box_short_spline", slot)
         cutoff = float(cutoff_by_species[slot])
         levels = angular[slot]
@@ -348,7 +192,9 @@ def _build_box_tables(
                 cupy, origin[box], spacing[box], shape, center, start, stop
             )
             radii, unit = _displacement_radii_unit(cupy, deltas)
-            block[:, start:stop] = calc_beta_y_table(cupy, beta, nodes, levels, radii, unit)
+            block[:, start:stop] = calc_beta_y_table(
+                cupy, projector, projector_nodes, levels, cutoff, radii, unit
+            )
             short_out[point_cursor + start:point_cursor + stop] = calc_short_box_table(
                 cupy, short, nodes, cutoff, radii
             )
@@ -371,8 +217,9 @@ def _build_box_tables(
 def _build_spherical_beta_tables(
     workspace: GpuWorkspace, cupy, *, nspecies: int, angular: Sequence[Sequence[int]],
     spherical_offsets: NDArray[np.int64], spherical_counts: Sequence[int],
+    cutoff_by_species: NDArray[np.float64], mask_nodes: Sequence[object],
 ) -> None:
-    """β·Y 球格点表 + ∇βY 梯度表（位置无关；物种升序相接，独立内容键裁决）。"""
+    """投影子球格点表 + ∇(g·Y) 梯度表（位置无关；物种升序相接，独立内容键裁决）。"""
     rows_by_species = [_row_count(item) for item in angular]
     total = int(sum(
         rows_by_species[kappa] * (int(spherical_counts[kappa]) if spherical_counts else 0)
@@ -392,30 +239,46 @@ def _build_spherical_beta_tables(
             continue
         first = int(spherical_offsets[kappa])
         relative = points_dev[first:first + count]
-        nodes = workspace.array("pwproj_grid_radius", kappa)
-        beta = workspace.array("box_beta_spline", kappa)
+        projector_nodes = cupy.asarray(
+            np.concatenate(([0.0], np.asarray(mask_nodes[kappa], dtype=np.float64)))
+        )
+        projector = workspace.array("box_beta_spline", kappa)
         levels = angular[kappa]
+        cutoff = float(cutoff_by_species[kappa])
         block = spherical_out[cursor:cursor + rows * count].reshape(rows, count)
         gradient_block = gradient_out[
             3 * cursor:3 * cursor + 3 * rows * count
         ].reshape(3 * rows, count)
         for start, stop in _chunk_ranges(count):
             radii, unit = _displacement_radii_unit(cupy, relative[start:stop])
-            block[:, start:stop] = calc_beta_y_table(cupy, beta, nodes, levels, radii, unit)
+            block[:, start:stop] = calc_beta_y_table(
+                cupy, projector, projector_nodes, levels, cutoff, radii, unit
+            )
             gradient_block[:, start:stop] = calc_beta_y_gradient(
-                cupy, beta, nodes, levels, radii, unit
+                cupy, projector, projector_nodes, levels, cutoff, radii, unit
             )
         cursor += rows * count
 
 
-def _scratch_bytes(workspace: GpuWorkspace, nspecies: int, max_rows: int) -> int:
+def _scratch_bytes(
+    workspace: GpuWorkspace, nspecies: int, max_rows: int, mask_nodes: Sequence[object]
+) -> int:
     """构建期瞬时 scratch 上界（字节）：稠密三对角求解 O(nmesh²) vs 分块窗口（D9 记账）。"""
     spline = 0
     for kappa in range(int(nspecies)):
         nmesh = int(workspace.pwproj_radial_sizes[kappa])
         spline = max(spline, 8 * max(nmesh - 2, 0) ** 2)
     chunk = 8 * POINT_CHUNK * (STENCIL_ENTRIES * 2 + max_rows * 4 + 16)
-    return int(max(spline, chunk))
+    # wave-38/RS-C1：掩模带限投影子建表瞬时 scratch（正向 j_l 矩阵 nrs×128·8B + 逆矩阵
+    # (m+1)×128·8B + β/mask 采样；nrs ≤ 8·(nmesh + mask 点数)）。
+    transform = 0
+    for kappa in range(int(nspecies)):
+        nmesh = int(workspace.pwproj_radial_sizes[kappa])
+        mask_count = int(np.asarray(mask_nodes[kappa], dtype=np.float64).size)
+        nodes = 8 * (nmesh + mask_count) * 128 * 8
+        inverse = 8 * (mask_count + 1) * 128 * 8
+        transform = max(transform, nodes + inverse)
+    return int(max(spline, chunk, transform))
 
 
 def ensure_local_radial(owner, species_bag: Sequence[object]) -> list[NDArray[np.float64]]:
@@ -484,6 +347,8 @@ def prepare_box_cache(
     mask_nodes: Sequence[object],
     mask_values: Sequence[object],
     local_tables: Sequence[object],
+    beta_support_radii: NDArray[np.float64],
+    eta: float,
     s1_key: int,
     s2_key: int,
     spherical_offsets: NDArray[np.int64],
@@ -497,6 +362,20 @@ def prepare_box_cache(
         （球表构建计数、device 槽字节、构建期 scratch、``vram_bytes`` / ``peak_vram_bytes``）。
     """
     spherical_key = spherical_table_key(owner, int(s1_key), spherical_offsets)
+    angular_by_species = workspace.pwproj_angular_by_species
+    channel_counts = [len(item) for item in angular_by_species[: int(nspecies)]]
+    support = np.asarray(beta_support_radii, dtype=np.float64).reshape(-1)
+    if int(support.size) != int(sum(channel_counts)):
+        raise ValueError(
+            f"beta_support_radii 长({int(support.size)})须等于逐物种通道总数"
+            f"({int(sum(channel_counts))})"
+        )
+    offsets = np.zeros(len(channel_counts) + 1, dtype=np.int64)
+    offsets[1:] = np.cumsum(np.asarray(channel_counts, dtype=np.int64))
+    support_by_species = [
+        np.ascontiguousarray(support[int(offsets[kappa]):int(offsets[kappa + 1])])
+        for kappa in range(len(channel_counts))
+    ]
     counts = prepare_box_cache_device(
         workspace,
         nspecies=int(nspecies),
@@ -504,10 +383,12 @@ def prepare_box_cache(
         box_species=[int(value) for value in box_species],
         box_shapes=[tuple(int(axis) for axis in row) for row in descriptor["grid_shape"]],
         box_points=[int(value) for value in descriptor["grid_npt"]],
-        angular_by_species=workspace.pwproj_angular_by_species,
+        angular_by_species=angular_by_species,
         mask_nodes=mask_nodes,
         mask_values=mask_values,
         local_tables=local_tables,
+        beta_support_radii=support_by_species,
+        eta=float(eta),
         s1_key=int(s1_key),
         s2_key=int(s2_key),
         spherical_key=int(spherical_key),
@@ -538,6 +419,8 @@ def prepare_box_cache_device(
     mask_nodes: Sequence[object],
     mask_values: Sequence[object],
     local_tables: Sequence[object],
+    beta_support_radii: Sequence[object],
+    eta: float,
     s1_key: int,
     s2_key: int,
     spherical_key: int,
@@ -571,6 +454,7 @@ def prepare_box_cache_device(
         _build_splines(
             workspace, cupy, nspecies=int(nspecies), rc=rc, angular=angular,
             mask_nodes=mask_nodes, mask_values=mask_values, local_tables=local_tables,
+            beta_support_radii=beta_support_radii, eta=float(eta),
         )
         workspace.box_species_key = int(s1_key)
         workspace.box_spline_ready = True
@@ -582,7 +466,7 @@ def prepare_box_cache_device(
             workspace, cupy, box_species=box_species, box_shapes=box_shapes,
             box_points=box_points, angular=angular, cutoff_by_species=rc,
             grid_shape=refined_shape, inverse=inverse, spherical_offsets=offsets,
-            spherical_counts=counts,
+            spherical_counts=counts, mask_nodes=mask_nodes,
         )
         workspace.box_shape_key = int(s2_key)
         workspace.box_table_ready = True
@@ -591,13 +475,16 @@ def prepare_box_cache_device(
         _build_spherical_beta_tables(
             workspace, cupy, nspecies=int(nspecies), angular=angular,
             spherical_offsets=offsets, spherical_counts=counts,
+            cutoff_by_species=rc, mask_nodes=mask_nodes,
         )
         workspace.box_spherical_key = int(spherical_key)
         workspace.box_spherical_ready = True
         workspace.box_spherical_build_count += 1
     workspace.box_cache_ready = bool(workspace.box_spline_ready and workspace.box_table_ready)
     max_rows = max((_row_count(item) for item in angular), default=0)
-    workspace.box_cache_scratch_bytes = _scratch_bytes(workspace, int(nspecies), max_rows)
+    workspace.box_cache_scratch_bytes = _scratch_bytes(
+        workspace, int(nspecies), max_rows, mask_nodes
+    )
     return (
         int(workspace.box_spline_build_count),
         int(workspace.box_table_build_count),

@@ -1,5 +1,6 @@
 #include "adm/pw/box_cache.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <complex>
@@ -10,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "adm/scf/bessel.h"
 #include "adm/scf/spherical_harmonic.h"
 
 namespace adm {
@@ -199,6 +201,212 @@ CubicSpline1D build_short_radial_spline(std::span<const double> local_nodes,
     return CubicSpline1D(local_nodes, node_values, SplineBoundary::NOT_A_KNOT);
 }
 
+CubicSpline1D build_masked_projector_spline(const CubicSpline1D& beta_spline,
+                                            std::span<const int> channel_angular,
+                                            std::span<const double> beta_nodes,
+                                            std::span<const double> beta_radial,
+                                            std::span<const double> beta_support_radii,
+                                            std::span<const double> mask_nodes,
+                                            std::span<const double> mask_values,
+                                            double cutoff_radius, double mask_parameter) {
+    require_radial_nodes(beta_nodes, "build_masked_projector_spline（β）");
+    require_radial_nodes(mask_nodes, "build_masked_projector_spline（mask）");
+    const std::size_t channels = beta_spline.channel_count();
+    const std::size_t beta_nodes_count = beta_nodes.size();
+    if (channel_angular.size() != channels) {
+        throw std::invalid_argument("build_masked_projector_spline: 通道角动量表长(" +
+                                    std::to_string(channel_angular.size()) +
+                                    ")须等于样条通道数(" + std::to_string(channels) + ")");
+    }
+    if (beta_radial.size() != channels * beta_nodes_count) {
+        throw std::invalid_argument("build_masked_projector_spline: beta_radial 长(" +
+                                    std::to_string(beta_radial.size()) +
+                                    ")须等于通道数·节点数(" +
+                                    std::to_string(channels * beta_nodes_count) + ")");
+    }
+    if (beta_support_radii.size() != channels) {
+        throw std::invalid_argument("build_masked_projector_spline: 逐通道支撑半径表长(" +
+                                    std::to_string(beta_support_radii.size()) +
+                                    ")须等于样条通道数(" + std::to_string(channels) + ")");
+    }
+    if (mask_values.size() != mask_nodes.size()) {
+        throw std::invalid_argument("build_masked_projector_spline: mask 表长(" +
+                                    std::to_string(mask_values.size()) +
+                                    ")须等于 mask 节点数(" + std::to_string(mask_nodes.size()) +
+                                    ")");
+    }
+    if (!std::isfinite(cutoff_radius) || cutoff_radius <= 0.0) {
+        throw std::invalid_argument(
+            "build_masked_projector_spline: cutoff_radius 须为有限正数（Bohr）");
+    }
+    if (!std::isfinite(mask_parameter) || mask_parameter <= 0.0) {
+        throw std::invalid_argument("build_masked_projector_spline: mask 参数 η 须为有限正数");
+    }
+    if (!(mask_nodes.front() > 0.0)) {
+        throw std::invalid_argument("build_masked_projector_spline: mask 节点须全为正（r > 0）");
+    }
+    for (const int angular : channel_angular) {
+        if (angular < 0) {
+            throw std::invalid_argument("build_masked_projector_spline: 通道角动量不得为负（收到 " +
+                                        std::to_string(angular) + "）");
+        }
+    }
+    // r_0 = UPF PP_BETA 原生 cutoff_radius（显式逐通道传入；禁扫描非零网格点推支撑尾）。
+    for (std::size_t channel = 0U; channel < channels; ++channel) {
+        const double support = beta_support_radii[channel];
+        if (!std::isfinite(support) || !(support > 0.0)) {
+            throw std::invalid_argument(
+                "build_masked_projector_spline: 逐通道支撑半径 r_0 须为有限正数（Bohr，通道 " +
+                std::to_string(channel) + "）");
+        }
+        if (!(cutoff_radius > support)) {
+            throw std::invalid_argument(
+                "build_masked_projector_spline: r_c(" + std::to_string(cutoff_radius) +
+                ") 须大于 β 支撑 r_0(" + std::to_string(support) + ")（通道 " +
+                std::to_string(channel) + "）");
+        }
+    }
+    const CubicSpline1D mask_spline(mask_nodes, mask_values, SplineBoundary::NOT_A_KNOT);
+    // 输出节点 = {0} ∪ mask_nodes（节点 0 的 g 值由逆 FT 在 r = 0 处求值 × mask 外推值）。
+    std::vector<double> output_nodes;
+    output_nodes.reserve(mask_nodes.size() + 1U);
+    output_nodes.push_back(0.0);
+    output_nodes.insert(output_nodes.end(), mask_nodes.begin(), mask_nodes.end());
+    // 反/正变换 q 网格：16 面板复合 8 点 GL 于 [0, q_max]（C++/cupy 同序同常数）。
+    constexpr std::size_t Q_PANEL_COUNT = 16U;
+    constexpr std::size_t GL_POINT_COUNT = 8U;
+    const double q_max = 2.0 * mask_parameter / cutoff_radius;
+    const std::size_t q_count = Q_PANEL_COUNT * GL_POINT_COUNT;
+    std::vector<double> q_radius(q_count, 0.0);
+    std::vector<double> q_weight(q_count, 0.0);
+    const double panel_width = q_max / static_cast<double>(Q_PANEL_COUNT);
+    for (std::size_t panel = 0U; panel < Q_PANEL_COUNT; ++panel) {
+        const double lower = panel_width * static_cast<double>(panel);
+        const double upper = panel_width * static_cast<double>(panel + 1U);
+        const double half = 0.5 * (upper - lower);
+        const double middle = 0.5 * (upper + lower);
+        for (std::size_t point = 0U; point < GL_POINT_COUNT; ++point) {
+            q_radius[panel * GL_POINT_COUNT + point] = middle + half * GAUSS_LEGENDRE_NODES[point];
+            q_weight[panel * GL_POINT_COUNT + point] = half * GAUSS_LEGENDRE_WEIGHTS[point];
+        }
+    }
+    // mask 在输出节点的值（节点 0 走样条端点线性外推，与 `CubicSpline1D` 同口径）。
+    std::vector<double> mask_output(output_nodes.size(), 0.0);
+    mask_spline.evaluate_batch(std::span<const double>(output_nodes),
+                               std::span<double>(mask_output));
+    for (std::size_t index = 1U; index < output_nodes.size(); ++index) {
+        mask_output[index] = mask_values[index - 1U];
+    }
+    if (!(mask_output[0] > 0.0)) {
+        throw std::invalid_argument(
+            "build_masked_projector_spline: mask 在 r = 0 的外推值须为正");
+    }
+    std::vector<std::vector<double>> channel_values(
+        channels, std::vector<double>(output_nodes.size(), 0.0));
+    // 逐通道：r_0 = 显式传入的 UPF 原生 cutoff_radius；w_m = β/m → 径向 FT → 带限 → 逆 FT → ×m。
+    for (std::size_t channel = 0U; channel < channels; ++channel) {
+        const std::span<const double> table(beta_radial.data() + channel * beta_nodes_count,
+                                            beta_nodes_count);
+        const bool all_zero = std::all_of(table.begin(), table.end(),
+                                          [](double value) { return value == 0.0; });
+        if (all_zero) {
+            throw std::invalid_argument("build_masked_projector_spline: β 通道径向表全零（通道 " +
+                                        std::to_string(channel) + "）");
+        }
+        const double support_radius = beta_support_radii[channel];
+        // 面板边界 = {0, r_0} ∪ (β 节点 ∩ (0,r_0)) ∪ (mask 节点 ∩ (0,r_0))。
+        std::vector<double> panel_edges;
+        panel_edges.reserve(beta_nodes_count + mask_nodes.size() + 2U);
+        panel_edges.push_back(0.0);
+        for (const double node : beta_nodes) {
+            if (node > 0.0 && node < support_radius) {
+                panel_edges.push_back(node);
+            }
+        }
+        for (const double node : mask_nodes) {
+            if (node > 0.0 && node < support_radius) {
+                panel_edges.push_back(node);
+            }
+        }
+        panel_edges.push_back(support_radius);
+        std::sort(panel_edges.begin(), panel_edges.end());
+        panel_edges.erase(std::unique(panel_edges.begin(), panel_edges.end()), panel_edges.end());
+        std::vector<double> sample_radius;
+        std::vector<double> sample_weight;
+        sample_radius.reserve(GL_POINT_COUNT * (panel_edges.size() - 1U));
+        sample_weight.reserve(GL_POINT_COUNT * (panel_edges.size() - 1U));
+        for (std::size_t panel = 0U; panel + 1U < panel_edges.size(); ++panel) {
+            const double lower = panel_edges[panel];
+            const double upper = panel_edges[panel + 1U];
+            if (!(upper > lower)) {
+                continue;
+            }
+            const double half = 0.5 * (upper - lower);
+            const double middle = 0.5 * (upper + lower);
+            for (std::size_t point = 0U; point < GL_POINT_COUNT; ++point) {
+                sample_radius.push_back(middle + half * GAUSS_LEGENDRE_NODES[point]);
+                sample_weight.push_back(half * GAUSS_LEGENDRE_WEIGHTS[point]);
+            }
+        }
+        const std::size_t sample_count = sample_radius.size();
+        std::vector<double> beta_samples(sample_radius.size() * channels, 0.0);
+        std::vector<std::span<double>> beta_dst;
+        beta_dst.reserve(channels);
+        for (std::size_t other = 0U; other < channels; ++other) {
+            beta_dst.emplace_back(beta_samples.data() + other * sample_count, sample_count);
+        }
+        beta_spline.evaluate_vector_batch(std::span<const double>(sample_radius),
+                                          std::span<std::span<double>>(beta_dst));
+        std::vector<double> mask_sample(sample_count, 0.0);
+        mask_spline.evaluate_batch(std::span<const double>(sample_radius),
+                                   std::span<double>(mask_sample));
+        const double* const channel_beta = beta_samples.data() + channel * sample_count;
+        std::vector<double> weighted_integrand(sample_count, 0.0);
+        for (std::size_t point = 0U; point < sample_count; ++point) {
+            if (!(mask_sample[point] > 0.0)) {
+                throw std::invalid_argument(
+                    "build_masked_projector_spline: 被积区间内 mask 须为正（通道 " +
+                    std::to_string(channel) + "，r≈" + std::to_string(sample_radius[point]) + "）");
+            }
+            const double masked_quotient = channel_beta[point] / mask_sample[point];
+            weighted_integrand[point] =
+                masked_quotient * sample_radius[point] * sample_radius[point] * sample_weight[point];
+        }
+        const int angular = channel_angular[channel];
+        std::vector<double> masked_fourier(q_count, 0.0);
+        for (std::size_t q_index = 0U; q_index < q_count; ++q_index) {
+            const double momentum = q_radius[q_index];
+            double total = 0.0;
+            for (std::size_t point = 0U; point < sample_count; ++point) {
+                total += weighted_integrand[point] *
+                         calc_spherical_bessel(angular, momentum * sample_radius[point]);
+            }
+            masked_fourier[q_index] = total;
+        }
+        std::vector<double> q_measure(q_count, 0.0);
+        for (std::size_t q_index = 0U; q_index < q_count; ++q_index) {
+            q_measure[q_index] = masked_fourier[q_index] * q_radius[q_index] *
+                                 q_radius[q_index] * q_weight[q_index];
+        }
+        constexpr double INVERSE_FACTOR = 2.0 / 3.14159265358979323846;
+        for (std::size_t node = 0U; node < output_nodes.size(); ++node) {
+            const double radius = output_nodes[node];
+            double total = 0.0;
+            for (std::size_t q_index = 0U; q_index < q_count; ++q_index) {
+                total += q_measure[q_index] *
+                         calc_spherical_bessel(angular, radius * q_radius[q_index]);
+            }
+            channel_values[channel][node] = INVERSE_FACTOR * total * mask_output[node];
+        }
+    }
+    std::vector<std::span<const double>> channel_spans;
+    channel_spans.reserve(channels);
+    for (const std::vector<double>& values : channel_values) {
+        channel_spans.emplace_back(values);
+    }
+    return CubicSpline1D::vector_valued(output_nodes, channel_spans, SplineBoundary::NOT_A_KNOT);
+}
+
 std::size_t beta_y_row_count(std::span<const int> channel_angular) noexcept {
     std::size_t rows = 0U;
     for (const int angular : channel_angular) {
@@ -209,14 +417,17 @@ std::size_t beta_y_row_count(std::span<const int> channel_angular) noexcept {
     return rows;
 }
 
-void calc_beta_y_table(const CubicSpline1D& beta_spline, std::span<const int> channel_angular,
-                       std::span<const double> radii, std::span<const double> unit,
-                       std::span<double> values) {
-    const std::size_t channels = beta_spline.channel_count();
+void calc_beta_y_table(const CubicSpline1D& radial_spline, std::span<const int> channel_angular,
+                       double cutoff_radius, std::span<const double> radii,
+                       std::span<const double> unit, std::span<double> values) {
+    const std::size_t channels = radial_spline.channel_count();
     if (channel_angular.size() != channels) {
         throw std::invalid_argument("calc_beta_y_table: 通道角动量表长(" +
                                     std::to_string(channel_angular.size()) + ")须等于样条通道数(" +
                                     std::to_string(channels) + ")");
+    }
+    if (!std::isfinite(cutoff_radius) || cutoff_radius <= 0.0) {
+        throw std::invalid_argument("calc_beta_y_table: cutoff_radius 须为有限正数（Bohr）");
     }
     const std::size_t point_count = radii.size();
     if (unit.size() != 3U * point_count) {
@@ -240,41 +451,46 @@ void calc_beta_y_table(const CubicSpline1D& beta_spline, std::span<const int> ch
     if (point_count == 0U || rows == 0U) {
         return;
     }
-    // 逐通道 β(r_p)（一次向量值批量求值；CubicSpline1D 是唯一径向插值实现）。
-    std::vector<double> beta(channels * point_count, 0.0);
-    std::vector<std::span<double>> beta_dst;
-    beta_dst.reserve(channels);
+    // 逐通道 g(r_p)（一次向量值批量求值；CubicSpline1D 是唯一径向插值实现）。
+    std::vector<double> radial(channels * point_count, 0.0);
+    std::vector<std::span<double>> radial_dst;
+    radial_dst.reserve(channels);
     for (std::size_t channel = 0; channel < channels; ++channel) {
-        beta_dst.emplace_back(beta.data() + channel * point_count, point_count);
+        radial_dst.emplace_back(radial.data() + channel * point_count, point_count);
     }
-    beta_spline.evaluate_vector_batch(radii, beta_dst);
+    radial_spline.evaluate_vector_batch(radii, radial_dst);
     // 行序 = 通道序（l 升序、ζ 升序）→ m = −l..+l 升序（与既有每 act 求值路同序）。
     std::size_t row = 0U;
     for (std::size_t channel = 0; channel < channels; ++channel) {
         const int angular = channel_angular[channel];
-        const std::span<const double> channel_beta(beta.data() + channel * point_count,
-                                                   point_count);
+        const std::span<const double> channel_radial(radial.data() + channel * point_count,
+                                                     point_count);
         for (int magnetic = -angular; magnetic <= angular; ++magnetic) {
             const std::span<double> target(values.data() + row * point_count, point_count);
-            // calc_spherical_harmonic 直接写目标行，再乘 β(r)（唯一球谐实现）。
+            // calc_spherical_harmonic 直接写目标行，再乘 g(r)（唯一球谐实现）；r > rc 严格 0。
             calc_spherical_harmonic(angular, magnetic, unit, target);
             for (std::size_t point = 0; point < point_count; ++point) {
-                target[point] *= channel_beta[point];
+                target[point] = radii[point] <= cutoff_radius
+                                    ? target[point] * channel_radial[point]
+                                    : 0.0;
             }
             ++row;
         }
     }
 }
 
-void calc_beta_y_gradient(const CubicSpline1D& beta_spline,
-                                std::span<const int> channel_angular,
-                                std::span<const double> radii, std::span<const double> unit,
-                                std::span<double> values) {
-    const std::size_t channels = beta_spline.channel_count();
+void calc_beta_y_gradient(const CubicSpline1D& radial_spline,
+                          std::span<const int> channel_angular, double cutoff_radius,
+                          std::span<const double> radii, std::span<const double> unit,
+                          std::span<double> values) {
+    const std::size_t channels = radial_spline.channel_count();
     if (channel_angular.size() != channels) {
         throw std::invalid_argument("calc_beta_y_gradient: 通道角动量表长(" +
                                     std::to_string(channel_angular.size()) + ")须等于样条通道数(" +
                                     std::to_string(channels) + ")");
+    }
+    if (!std::isfinite(cutoff_radius) || cutoff_radius <= 0.0) {
+        throw std::invalid_argument("calc_beta_y_gradient: cutoff_radius 须为有限正数（Bohr）");
     }
     const std::size_t point_count = radii.size();
     if (unit.size() != 3U * point_count) {
@@ -312,8 +528,8 @@ void calc_beta_y_gradient(const CubicSpline1D& beta_spline,
         beta_dst.emplace_back(beta.data() + channel * point_count, point_count);
         beta_prime_dst.emplace_back(beta_prime.data() + channel * point_count, point_count);
     }
-    beta_spline.evaluate_vector_batch(radii, beta_dst);
-    beta_spline.evaluate_vector_derivatives(radii, beta_prime_dst);
+    radial_spline.evaluate_vector_batch(radii, beta_dst);
+    radial_spline.evaluate_vector_derivatives(radii, beta_prime_dst);
     // 逐行元数据（行序 = 通道序 → m=−l..+l；与 calc_beta_y_table 相同）。
     struct RowSpec {
         std::size_t channel;
@@ -347,7 +563,7 @@ void calc_beta_y_gradient(const CubicSpline1D& beta_spline,
             const std::complex<double> harmonic = solid[harmonic_index];
             const double value = spec.magnetic >= 0 ? harmonic.real() : harmonic.imag();
             double gradient_value[3] = {0.0, 0.0, 0.0};
-            if (radius > 0.0) {
+            if (radius > 0.0 && radius <= cutoff_radius) {
                 const double beta_value = beta[spec.channel * point_count + point];
                 const double beta_derivative = beta_prime[spec.channel * point_count + point];
                 const double radial = beta_value / radius;

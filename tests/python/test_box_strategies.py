@@ -8,8 +8,9 @@
 覆盖：
 
 1. **kb ``box_uniform`` 数值**：合成光滑投影子（含 l=1 两 ζ 通道，多 ζ 排序）vs 生产倒空间参考
-   ≤1e-8；真实 Si UPF 与 ONCV（r[0]=0、l=[0,0,1,1]）按 **s 扫描**重测混叠地板（s=1/2 实测记录，
-   不沿用旧 1e-4–2e-3 数字）；``becp`` vs 倒空间 ``P†ψ`` 同口径对照（容差 = 实测混叠地板）。
+   ≤1e-8；真实 Si UPF 与 ONCV（r[0]=0、l=[0,0,1,1]）按 **s 扫描**重测地板（wave-38/RS-C1 mask
+   带限后 s=1 hpsi 1.079e-9、s=2 9.013e-10，mask 尾地板主导）；``becp`` vs 倒空间 ``P†ψ`` 同口径
+   对照（容差 = 实测地板）。
 2. **零重建计量**：act 期 Python ``CubicSpline1D`` 构造 0、S1/S2 构造计数不变、几何解码 0、
    ``psinkr`` 同 ``(ik, band, wfc_version)`` 命中零 iFFT；s≥2 路线走 ``grid_refine``（如实记录）。
 3. **球格点 setup 描述符**：``spherical_grid`` 标量声明（阶数/点数/外端半径）与驻留表形状；
@@ -56,6 +57,7 @@ from adm.session._expression_box import (  # noqa: E402
 )
 from adm.session._expression_kinds import KIND_REGISTRY  # noqa: E402
 from adm.session._kb_blocks import kb_c_block_layout  # noqa: E402
+from box_vloc_cases import synthetic_bag as _synthetic_bag  # noqa: E402
 
 LENGTH = 10.0
 CUTOFF = 6.0
@@ -67,11 +69,12 @@ ONCV_PP_PATH = REPO_ROOT / "tests" / "data" / "Si_ONCV_PBE-1.0.upf"
 SPHERICAL_ORDERS = (40, 59)
 #: 合成光滑投影子门（s=1，倒空间 canonical 对照）。
 SYNTHETIC_REL_TOL = 1e-8
-#: 真实 UPF 混叠地板门（s=1/2 实测钉死；见卡自测记录）。
-ALIASING_S1_REL_TOL = 5e-5
-ALIASING_S2_REL_TOL = 2e-6
-BECP_S1_REL_TOL = 1e-3
-BECP_S2_REL_TOL = 2e-5
+#: 真实 UPF 地板门（wave-38/RS-C1 mask 接线后实测钉死：hpsi s=1 1.079e-9 / s=2 9.013e-10，
+#: becp s=1 1.778e-8 / s=2 1.477e-8；mask 带限尾地板主导，s 加密不再逐 10× 下降）。
+ALIASING_S1_REL_TOL = 2e-8
+ALIASING_S2_REL_TOL = 2e-8
+BECP_S1_REL_TOL = 2e-7
+BECP_S2_REL_TOL = 2e-7
 
 
 def _free_session(upf: dict | None = None, *, kb: bool = False, nband: int = 2) -> Session:
@@ -107,17 +110,6 @@ def _free_session(upf: dict | None = None, *, kb: bool = False, nband: int = 2) 
 @pytest.fixture(scope="module")
 def si_upf() -> dict:
     return read_upf(PP_PATH)
-
-
-def _synthetic_bag(upf: dict) -> dict:
-    """合成光滑投影子（l=1 两 ζ 通道，β(r) = e^{-2r²}·r 与 e^{-3r²}·r；r·β 表口径同 UPF）+ D_ij。"""
-    mesh_r = np.asarray(upf["mesh"]["r"], dtype=np.float64)
-    beta = [
-        {"angular_momentum": 1, "radial": mesh_r * np.exp(-2.0 * mesh_r**2) * mesh_r},
-        {"angular_momentum": 1, "radial": mesh_r * np.exp(-3.0 * mesh_r**2) * mesh_r},
-    ]
-    dij = np.array([[0.5, 0.0], [0.0, 0.3]], dtype=np.float64)
-    return {**upf, "nonlocal": {"beta": beta, "dij": dij}}
 
 
 def _random_wavefunctions(ng: int, nband: int = 2, seed: int = 20261219) -> np.ndarray:
@@ -255,10 +247,11 @@ def test_kb_box_uniform_s_scan_aliasing_and_becp(si_upf) -> None:
             case.session.clean()
     assert 0.0 < floors[0] < ALIASING_S1_REL_TOL
     assert 0.0 < floors[1] < ALIASING_S2_REL_TOL
-    assert floors[1] < floors[0] / 10.0  # s=2 加密把混叠地板压下一个量级
+    # wave-38/RS-C1：mask 带限尾地板（~1e-9/1e-8）主导，s=2 不再逐 10× 降（实测 s=2 ≤ s=1）。
+    assert floors[1] <= floors[0]
     assert 0.0 < becp_floors[0] < BECP_S1_REL_TOL
     assert 0.0 < becp_floors[1] < BECP_S2_REL_TOL
-    assert becp_floors[1] < becp_floors[0] / 10.0
+    assert becp_floors[1] <= becp_floors[0]
 
 
 def test_kb_box_uniform_handles_zero_first_radial_node() -> None:

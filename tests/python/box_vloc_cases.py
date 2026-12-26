@@ -65,12 +65,28 @@ PP_PATH = REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"
 C_PATH = REPO_ROOT / "tests" / "data" / "C.LDA.UPF"
 
 
+#: 合成投影子支撑截断（< rc=4.0 且 < 多原子用例 rc=3.2 ⇒ Wang 前提 r_c > r_0 成立；
+#: Gaussian 尾在此截断不改变光滑族精度结论）。
+SYNTH_SUPPORT = 3.0
+
+
 def synthetic_bag(upf: dict) -> dict:
-    """合成光滑袋：光滑局域势 + 光滑投影子（l=1 两 ζ；β(r) = e^{-2r²}·r / e^{-3r²}·r）。"""
+    """合成光滑袋：光滑局域势 + 光滑投影子（l=1 两 ζ；β(r) = e^{-2r²}·r / e^{-3r²}·r，支撑截断 < rc）。
+
+    合成 betas 显式带 ``index`` 与 ``cutoff_radius``（= 合成支撑截断，物理 r_0 语义）。
+    """
     mesh_r = np.asarray(upf["mesh"]["r"], dtype=np.float64)
     beta = [
-        {"angular_momentum": 1, "radial": mesh_r * np.exp(-2.0 * mesh_r**2) * mesh_r},
-        {"angular_momentum": 1, "radial": mesh_r * np.exp(-3.0 * mesh_r**2) * mesh_r},
+        {"angular_momentum": 1,
+         "index": 1,
+         "cutoff_radius": SYNTH_SUPPORT,
+         "radial": np.where(mesh_r < SYNTH_SUPPORT,
+                            mesh_r * np.exp(-2.0 * mesh_r**2) * mesh_r, 0.0)},
+        {"angular_momentum": 1,
+         "index": 2,
+         "cutoff_radius": SYNTH_SUPPORT,
+         "radial": np.where(mesh_r < SYNTH_SUPPORT,
+                            mesh_r * np.exp(-3.0 * mesh_r**2) * mesh_r, 0.0)},
     ]
     return {
         **upf,

@@ -56,7 +56,7 @@ MULTI_LENGTH = 12.0
 MULTI_POSITIONS = np.array([[3.8, 6.2, 5.9], [7.8, 5.8, 6.3]])
 SINGLE_LENGTH = 14.0
 SINGLE_POSITIONS = np.array([[5.0, 7.0, 7.2]])
-RC = 3.5
+RC = 4.0
 MULTI_PP_PATHS = [str(PP_C_PBE), str(PP_SI_PBE)]
 SINGLE_SCF_KWARGS = {"max_iter": 100, "tol_drho": 1e-9, "tol_energy": 1e-9}
 #: s=1/s=2 实测 box vs canonical 力地板（逐组合登记，禁照抄单物种数值；见卡验收节）。

@@ -59,7 +59,10 @@ def _build_session(upf: dict, refine: int, nband: int = 2) -> Session:
         [int(beta["angular_momentum"]) for beta in upf["nonlocal"]["beta"]], dtype=np.int32
     )
     mesh_size = int(np.asarray(upf["mesh"]["r"]).size)
-    rc = np.array([max(float(beta["cutoff_radius"]) for beta in upf["nonlocal"]["beta"])])
+    # 盒半径须严格大于 β 支撑 r_0（= UPF PP_BETA 原生 cutoff_radius）；留 +0.2 Bohr 几何裕量。
+    rc = np.array(
+        [max(float(beta["cutoff_radius"]) for beta in upf["nonlocal"]["beta"]) + 0.2]
+    )
     session = Session()
     session.setup((np.eye(3) * LENGTH).ravel(), CUTOFF, np.zeros((1, 3)))
     session.allocate_eigensolve(nband, 2)

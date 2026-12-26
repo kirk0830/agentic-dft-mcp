@@ -411,6 +411,8 @@ def test_mpi_box_cache_wire_constants_and_schemas() -> None:
         ops.RAGGED,
         ops.U64,
         ops.U64,
+        ops.F64,  # wave-38/RS-C1：eta（wire 纯追加）
+        ops.ARRAY,  # wave-38/RS-C1a：beta_support_radii（逐通道 UPF cutoff_radius；wire 纯追加）
     )
     assert ops.REPLY_SCHEMA[ops.OP_PREPARE_BOX_CACHE] == (ops.U64, ops.U64)
 

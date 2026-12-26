@@ -62,6 +62,7 @@ from ._box_refine import (  # noqa: I001（sibling 拆分后重导出；_box_cou
     _stencil_node_aligned,
     _stencil_refine,
 )
+from ._box_support import beta_support_radii
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -277,8 +278,9 @@ def init_box_cache(session: object, species_bag: Sequence[object]) -> None:
     与 ``init_stress_staging`` 同一来源/同一槽；同值不重推）。
 
     失效 key 口径：
-      - ``s1_key`` = sha256(rc ‖ eta ‖ 逐物种 pwproj 径向三表 ‖ V_loc ‖ mask 节点/值)：只有
-        赝势/物种表或 rc/eta 声明变更才变 ⇒ positions 移动**不**重建 S1；
+      - ``s1_key`` = sha256(rc ‖ eta ‖ 逐通道 β 支撑半径 r_0（UPF PP_BETA cutoff_radius）‖
+        逐物种 pwproj 径向三表 ‖ V_loc ‖ mask 节点/值)：只有赝势/物种表或 rc/eta 声明变更
+        才变 ⇒ positions 移动**不**重建 S1；
       - ``s2_key`` = sha256(格点声明指纹 ‖ s1_key ‖ 球格点偏移 ‖ box_grid_origin/spacing/shape)：
         positions / 几何声明 / 盒几何表改写任一变 ⇒ 重建 S2。
     两个 key 都送驻留侧比对：相同（且就绪）则跳过对应重建（**不构造 CubicSpline**）。
@@ -325,6 +327,8 @@ def init_box_cache(session: object, species_bag: Sequence[object]) -> None:
         )
     # V_loc：既有 stress_local_radial 槽（唯一；与应力门解耦）——同值不重推。
     local_tables = _ensure_local_radial(owner, species_bag)
+    # 逐通道支撑半径 r_0 = UPF PP_BETA 原生 cutoff_radius（显式传入；禁网格非零扫描）。
+    support_radii = beta_support_radii(session, species_bag)
     # mask 径向表（build_mask 唯一实现，setup 一次；mask 为特征值问题非插值，不违反 §11）。
     mask_nodes: list[NDArray[np.float64]] = []
     mask_values: list[NDArray[np.float64]] = []
@@ -345,7 +349,7 @@ def init_box_cache(session: object, species_bag: Sequence[object]) -> None:
         np.asarray(session.pwproj_angular_momenta(k), dtype=np.float64).reshape(-1)
         for k in range(int(nspecies))
     ]
-    s1_parts: list[object] = [rc, np.asarray([eta], dtype=np.float64)]
+    s1_parts: list[object] = [rc, np.asarray([eta], dtype=np.float64), support_radii]
     for kappa in range(int(nspecies)):
         s1_parts = [*s1_parts, radius_tables[kappa], radial_tables[kappa], moments[kappa],
                     local_tables[kappa], mask_nodes[kappa], mask_values[kappa]]
@@ -373,7 +377,8 @@ def init_box_cache(session: object, species_bag: Sequence[object]) -> None:
         if context is None:
             raise RuntimeError("threads 轨会话缺 CpuCalculationContext（未完成构造？）")
         counts = context.prepare_box_cache(
-            rc, box_species, spherical_offsets, mask_nodes, mask_values, int(s1_key), int(s2_key)
+            rc, box_species, spherical_offsets, mask_nodes, mask_values, int(s1_key),
+            int(s2_key), float(eta), support_radii
         )
         spline_count, table_count = int(counts[0]), int(counts[1])
     elif track == "mpi":
@@ -381,7 +386,8 @@ def init_box_cache(session: object, species_bag: Sequence[object]) -> None:
 
         _status, reply = owner._open(  # type: ignore[attr-defined]
             ops.OP_PREPARE_BOX_CACHE,
-            [box_species, rc, spherical_offsets, mask_nodes, mask_values, int(s1_key), int(s2_key)],
+            [box_species, rc, spherical_offsets, mask_nodes, mask_values, int(s1_key),
+             int(s2_key), float(eta), support_radii],
         )
         owner._invalidate()  # type: ignore[attr-defined]  # READY_BOX_CACHE 位刷新（FETCH_METADATA 重取）
         spline_count, table_count = int(reply[0]), int(reply[1])
@@ -392,6 +398,7 @@ def init_box_cache(session: object, species_bag: Sequence[object]) -> None:
             session, owner, owner._open_workspace(),  # type: ignore[attr-defined]
             descriptor=descriptor, nspecies=int(nspecies), rc=rc, box_species=box_species,
             mask_nodes=mask_nodes, mask_values=mask_values, local_tables=local_tables,
+            beta_support_radii=support_radii, eta=float(eta),
             s1_key=int(s1_key), s2_key=int(s2_key), spherical_offsets=spherical_offsets,
             refine=int(refine), mesh_shape=_mesh_shape,
         )

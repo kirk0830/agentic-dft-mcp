@@ -66,7 +66,8 @@ OP_PREPARE_BOX_SPHERICAL = 0x0132
 #: 纯 C++ 构建、无 host 大数组下行）。payload = ``box_species`` int32 一维（长 nbox）+
 #: ``rc_by_species`` f64 一维（长 nspecies）+ ``spherical_offsets`` int64 一维（长 nspecies+1；
 #: 空 = 球格点未 setup）+ ``mask_nodes`` ragged + ``mask_values`` ragged（逐物种 Wang mask 径向
-#: 表）+ ``s1_key`` u64 + ``s2_key`` u64。回复 = (S1 构造计数, S2 重建计数) u64 两字段。
+#: 表）+ ``s1_key`` u64 + ``s2_key`` u64 + ``eta`` f64（wave-38/RS-C1：Wang mask 参数
+#: η = q_c·r_c，由 q_max = 2η/r_c 推带限半径）。回复 = (S1 构造计数, S2 重建计数) u64 两字段。
 #: 守卫 = SETUP + PREPARE_FORCES + PREPARE_BOXES + PREPARE_PWPROJ；wire 纯追加、不 bump VERSION。
 OP_PREPARE_BOX_CACHE = 0x0133
 #: wave-22/B2b（ADR-0064 D6.5 / 设计问 5.1）：长程局域势 G 表 ``vloc_lr_g`` setup 驻留构建
@@ -334,8 +335,8 @@ REQUEST_SCHEMA: dict[int, tuple[str, ...]] = {
     # wave-21/E4：球格点求积表备料（points (npoint,3) 展平 + weights (npoint,)）。
     OP_PREPARE_BOX_SPHERICAL: (ARRAY, ARRAY),
     # wave-22/B2a：S1/S2 盒缓存表驻留侧构建（box_species + rc + spherical_offsets +
-    # mask_nodes/mask_values ragged + 两个 key）；wire 纯追加不 bump VERSION。
-    OP_PREPARE_BOX_CACHE: (ARRAY, ARRAY, ARRAY, RAGGED, RAGGED, U64, U64),
+    # mask_nodes/mask_values ragged + 两个 key + eta + beta_support_radii）；wire 纯追加不 bump VERSION。
+    OP_PREPARE_BOX_CACHE: (ARRAY, ARRAY, ARRAY, RAGGED, RAGGED, U64, U64, F64, ARRAY),
     # wave-22/B2b：长程局域势 G 表构建（key u64；驻留侧就地构建）；psinkr 惰性 ensure
     # （[ik, iband, wfc_version]；标签相同 ⇒ 零 iFFT）。wire 纯追加不 bump VERSION。
     OP_PREPARE_VLOC_LR: (U64,),

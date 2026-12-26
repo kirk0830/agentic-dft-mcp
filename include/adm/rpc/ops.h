@@ -75,8 +75,11 @@ inline constexpr std::uint32_t OP_PREPARE_BOX_SPHERICAL = 0x0132u;
 //: `prepare_box_cache`；纯 C++ 构建、无 host 大数组下行）。payload = `box_species` int32 一维
 //: （逐盒物种号，长 nbox）+ `rc_by_species` f64 一维（长 nspecies）+ `spherical_offsets` int64
 //: 一维（长 nspecies+1；空 = 球格点未 setup）+ `mask_nodes` ragged（逐物种 Wang mask 径向网格）
-//: + `mask_values` ragged（逐物种 mask 表）+ `s1_key` u64 + `s2_key` u64。回复 = `(s1 构造计数,
-//: s2 重建计数)` u64 两字段（计量硬门）。守卫 = SETUP + PREPARE_FORCES + PREPARE_BOXES +
+//: + `mask_values` ragged（逐物种 mask 表）+ `s1_key` u64 + `s2_key` u64 + `eta` f64（wave-38/
+//: RS-C1：Wang mask 参数 η = q_c·r_c，由 q_max = 2η/r_c 推导带限半径）+ `beta_support_radii`
+//: f64 一维（wave-38/RS-C1a：逐通道支撑半径 r_0 = UPF `PP_BETA` 原生 `cutoff_radius`，长 =
+//: Σ_κ 通道数，物种升序、物种内通道序）。回复 = `(s1 构造计数, s2 重建计数)` u64 两字段
+//: （计量硬门）。守卫 = SETUP + PREPARE_FORCES + PREPARE_BOXES +
 //: PREPARE_PWPROJ；wire 纯追加、不 bump `RPC_VERSION`（沿 25e-1a / wave-21 / B1 先例）。
 inline constexpr std::uint32_t OP_PREPARE_BOX_CACHE = 0x0133u;
 //: wave-22/B2b（ADR-0064 D6.5 / 设计问 5.1）：长程局域势 G 表 vloc_lr_g setup 驻留构建（调
