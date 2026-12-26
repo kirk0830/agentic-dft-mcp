@@ -336,8 +336,8 @@ def _zero_fetch_delta(session: Session, baseline: dict[str, int]) -> None:
 
 
 @pytest.mark.parametrize("ranks", [1, 2, 4])
-def test_mpi_box_act_psinkr_same_band_shared_single_fft(ranks: int) -> None:
-    """同带 kb act + vloc_sr act 共享 psinkr：iFFT 增量 = 1；共享 vs 自行 iFFT 逐位。"""
+def test_mpi_box_leaf_domain_no_psinkr_and_wfc_independent(ranks: int) -> None:
+    """R3 域叶直接消费 coefficients 走域插值核：不消费 psinkr、不读 session.wfc，换 wfc 逐位同。"""
     from adm.rpc import ops
     from adm.session._psinkr import wfc_version_of
 
@@ -356,28 +356,32 @@ def test_mpi_box_act_psinkr_same_band_shared_single_fft(ranks: int) -> None:
         session.push_wfc(0, psi)
         impl = session._impl
         version = int(wfc_version_of(impl, 0))
+        psinkr_base = _psinkr_count(session, 0, 0, version)  # 预热当前 tag 读基线
         species = np.zeros(1, dtype=np.int32)
         operand = np.ascontiguousarray(impl._wave_operand(0, operand0))
         baseline = _rpc_counts(session)
         kb_out = _box_call(session, ops.OP_BOX_KB_UNIFORM, [0, operand, species])
         vloc_out = _box_call(session, ops.OP_BOX_VLOC_SR, [0, operand])
         _zero_fetch_delta(session, baseline)
-        # 共享：kb + vloc_sr 同带组合只 1 次 iFFT（kb 触发 ensure_psinkr；vloc_sr 同标签 0 iFFT）
-        count = _psinkr_count(session, 0, 0, version)
-        assert count == 1, (ranks, count)
+        assert _psinkr_count(session, 0, 0, version) == psinkr_base, ranks
         for name, got, ref in (("kb", kb_out, kb_ref), ("vloc", vloc_out, vloc_ref)):
             assert got.shape == ref.shape
             diff = float(np.linalg.norm(got - ref)) / max(float(np.linalg.norm(ref)), 1e-30)
             assert diff <= CROSS_REL_TOL, (name, ranks, diff)
-        # 共享 vs 自行 iFFT 逐位：同 operand、wfc 换成不同内容 ⇒ 回退自行 iFFT 路径
+        # 同会话同参数重复调用逐位一致（固定进程数确定）
+        assert np.array_equal(kb_out, _box_call(session, ops.OP_BOX_KB_UNIFORM, [0, operand, species])), ranks
+        assert np.array_equal(vloc_out, _box_call(session, ops.OP_BOX_VLOC_SR, [0, operand])), ranks
+        # 同 operand、wfc 换成不同内容 ⇒ 域叶输出逐位同（不读 session.wfc）
         session.push_wfc(0, other)
+        version = int(wfc_version_of(impl, 0))
+        psinkr_base = _psinkr_count(session, 0, 0, version)  # 新 tag 预热基线
         operand_same = np.ascontiguousarray(impl._wave_operand(0, operand0))
         fallback_kb = _box_call(session, ops.OP_BOX_KB_UNIFORM, [0, operand_same, species])
         fallback_vloc = _box_call(session, ops.OP_BOX_VLOC_SR, [0, operand_same])
         assert np.array_equal(kb_out, fallback_kb), ranks
         assert np.array_equal(vloc_out, fallback_vloc), ranks
-        # 两次回退各计一次盒路径自行 iFFT（读旧 tag 计数：1 + 2 = 3）
-        assert _psinkr_count(session, 0, 0, version) == count + 2, ranks
+        assert _psinkr_count(session, 0, 0, version) == psinkr_base, ranks
+        # 属主分治部分和浮点求和序随进程数变化，跨进程数按 ADR-0085 D6 用 CROSS_REL_TOL
         if ranks != 1:
             with _mpi_session(1) as serial_session:
                 _setup(serial_session, upf)
@@ -390,13 +394,13 @@ def test_mpi_box_act_psinkr_same_band_shared_single_fft(ranks: int) -> None:
                     [0, serial_operand, species],
                 )
                 serial_vloc = _box_call(serial_session, ops.OP_BOX_VLOC_SR, [0, serial_operand])
-            assert np.array_equal(kb_out, serial_kb), ranks
-            assert np.array_equal(vloc_out, serial_vloc), ranks
+            for name, got, ref in (("kb", kb_out, serial_kb), ("vloc", vloc_out, serial_vloc)):
+                assert (diff := float(np.linalg.norm(got - ref)) / max(float(np.linalg.norm(ref)), 1e-30)) <= CROSS_REL_TOL, (name, ranks, diff)
 
 
 @pytest.mark.parametrize("ranks", [1, 2, 4])
-def test_mpi_box_act_psinkr_fallback_counts_and_numerics(ranks: int) -> None:
-    """operand ≠ 驻留 wfc：两 act 均回退（计数增量 = 2），结果仍正确（vs threads ≤1e-12）。"""
+def test_mpi_box_leaf_domain_operand_only_and_no_psinkr(ranks: int) -> None:
+    """operand ≠ 驻留 wfc：域叶只消费 coefficients，不消费 psinkr、不读 session.wfc（增量严格 0）。"""
     from adm.rpc import ops
     from adm.session._psinkr import wfc_version_of
 
@@ -418,19 +422,22 @@ def test_mpi_box_act_psinkr_fallback_counts_and_numerics(ranks: int) -> None:
         species = np.zeros(1, dtype=np.int32)
         operand_wave_a = np.ascontiguousarray(impl._wave_operand(0, operand_a))
         operand_wave_b = np.ascontiguousarray(impl._wave_operand(0, operand_b))
-        # 先把 psinkr 块 prime 到当前 tag：基线计数 = 1（后续读计数零 iFFT）
-        assert _psinkr_count(session, 0, 0, version) == 1
+        # 预热当前 tag 读基线：域叶只消费 coefficients，psinkr 计数增量严格 0
+        psinkr_base = _psinkr_count(session, 0, 0, version)
         baseline = _rpc_counts(session)
         kb_out = _box_call(session, ops.OP_BOX_KB_UNIFORM, [0, operand_wave_a, species])
         vloc_out = _box_call(session, ops.OP_BOX_VLOC_SR, [0, operand_wave_b])
         _zero_fetch_delta(session, baseline)
-        # 两次不同 operand 均回退 ⇒ 盒路径自行 iFFT 增量 = 2（总计数 1 + 2 = 3）
-        assert _psinkr_count(session, 0, 0, version) == 3, ranks
+        assert _psinkr_count(session, 0, 0, version) == psinkr_base, ranks
         for name, got, ref in (("kb", kb_out, kb_ref), ("vloc", vloc_out, vloc_ref)):
             assert got.shape == ref.shape
             assert np.all(np.isfinite(got))
             diff = float(np.linalg.norm(got - ref)) / max(float(np.linalg.norm(ref)), 1e-30)
             assert diff <= CROSS_REL_TOL, (name, ranks, diff)
+        # 同会话同参数重复调用逐位一致（固定进程数确定）
+        assert np.array_equal(kb_out, _box_call(session, ops.OP_BOX_KB_UNIFORM, [0, operand_wave_a, species])), ranks
+        assert np.array_equal(vloc_out, _box_call(session, ops.OP_BOX_VLOC_SR, [0, operand_wave_b])), ranks
+        # 属主分治部分和浮点求和序随进程数变化，跨进程数按 ADR-0085 D6 用 CROSS_REL_TOL
         if ranks != 1:
             with _mpi_session(1) as serial_session:
                 _setup(serial_session, upf)
@@ -442,13 +449,13 @@ def test_mpi_box_act_psinkr_fallback_counts_and_numerics(ranks: int) -> None:
                     serial_session, ops.OP_BOX_KB_UNIFORM, [0, serial_a, species]
                 )
                 serial_vloc = _box_call(serial_session, ops.OP_BOX_VLOC_SR, [0, serial_b])
-            assert np.array_equal(kb_out, serial_kb), ranks
-            assert np.array_equal(vloc_out, serial_vloc), ranks
+            for name, got, ref in (("kb", kb_out, serial_kb), ("vloc", vloc_out, serial_vloc)):
+                assert (diff := float(np.linalg.norm(got - ref)) / max(float(np.linalg.norm(ref)), 1e-30)) <= CROSS_REL_TOL, (name, ranks, diff)
 
 
 @pytest.mark.parametrize("ranks", [1, 2])
-def test_mpi_box_act_psinkr_ambiguous_band_falls_back(ranks: int) -> None:
-    """多带同时匹配（iband 无法唯一确定）⇒ 显式回退（不消费 psinkr，计盒自行 iFFT）。"""
+def test_mpi_box_leaf_domain_ambiguous_wfc_no_psinkr(ranks: int) -> None:
+    """多带歧义 wfc：域叶只消费 coefficients，不消费 psinkr、不读 session.wfc；换 wfc 逐位同。"""
     from adm.rpc import ops
     from adm.session._psinkr import wfc_version_of
 
@@ -464,12 +471,19 @@ def test_mpi_box_act_psinkr_ambiguous_band_falls_back(ranks: int) -> None:
         version = int(wfc_version_of(impl, 0))
         species = np.zeros(1, dtype=np.int32)
         operand = np.ascontiguousarray(impl._wave_operand(0, row))
-        assert _psinkr_count(session, 0, 0, version) == 1  # prime 当前 tag：基线 1
+        psinkr_base = _psinkr_count(session, 0, 0, version)  # 预热当前 tag 读基线
         kb_out = _box_call(session, ops.OP_BOX_KB_UNIFORM, [0, operand, species])
-        # 歧义回退 ⇒ 盒自行 iFFT +1（若误命中 band 0 则计数不变）；读同 tag 零 iFFT
-        assert _psinkr_count(session, 0, 0, version) == 2, ranks
+        assert _psinkr_count(session, 0, 0, version) == psinkr_base, ranks
         diff = float(np.linalg.norm(kb_out - kb_ref)) / max(float(np.linalg.norm(kb_ref)), 1e-30)
         assert diff <= CROSS_REL_TOL, (ranks, diff)
+        other = _psi_seed(61, 27)
+        assert not np.array_equal(other, ambiguous)
+        session.push_wfc(0, other)
+        version = int(wfc_version_of(impl, 0))
+        psinkr_base = _psinkr_count(session, 0, 0, version)  # 新 tag 预热基线
+        kb_other = _box_call(session, ops.OP_BOX_KB_UNIFORM, [0, operand, species])
+        assert np.array_equal(kb_out, kb_other), ranks
+        assert _psinkr_count(session, 0, 0, version) == psinkr_base, ranks
 
 
 # ---- wave-23/C11：vloc_sr 局部容量复用回归（same-P 重复 / 空 owned / s=1,2 / 对齐与非对齐 / 守卫）

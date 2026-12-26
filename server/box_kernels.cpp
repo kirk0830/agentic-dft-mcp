@@ -5,6 +5,7 @@
 #include <complex>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <optional>
 #include <span>
 #include <string>
@@ -21,6 +22,7 @@
 #include "adm/rpc/codec.h"
 #include "adm/rpc/errors.h"
 #include "adm/rpc/ops.h"
+#include "adm/scf/box_hamiltonian.h"
 
 #include "server/dispatch_hot.h"
 
@@ -499,186 +501,6 @@ std::vector<Complex> decode_local_wave(const CpuCalculationContext& context, std
     return local;
 }
 
-// wave-22/B6a-3：加密网格（s≥2）ψ_G → 实空间 C-order 场（refine×global）。消费驻留加密网格
-// 槽（`partition_refined` / `map_refined` / `stick_columns_refined` / 专有工作缓冲与 plan）——
-// 同一 `fft_g_to_grid` 核在不同网格上的第二套 plan/划分/映射（非第二套 FFT 实现）。映射构造
-// 保证本地行序与粗网格 `map_wave(ik)` 逐行同序 ⇒ 本地 ψ 系数直接喂核（零重分布）。全加密
-// 网格归并（gatherv+bcast，O(s³·npt)）沿用 s=1 既有模式并如实计入成本观测（ADR-0064 B6
-// 登记项）。
-std::vector<Complex> assemble_refined_stencil_grid(CpuCalculationContext& context, std::size_t ik,
-                                                   const std::vector<Complex>& local_wave,
-                                                   std::size_t refine) {
-    const std::size_t ngrid_x = refine * context.ngrid_x();
-    const std::size_t ngrid_y = refine * context.ngrid_y();
-    const std::size_t ngrid_z = refine * context.ngrid_z();
-    const std::size_t npt = ngrid_x * ngrid_y * ngrid_z;
-    const FftGridRankPartition& part = context.partition_refined();
-    const PlanewaveParallelMapping& map = context.map_refined(ik);
-    if (local_wave.size() != map.ngmax || map.ngmax != context.map_wave(ik).ngmax) {
-        reject("小盒 act 的加密网格映射本地行数与粗网格波函数行数不符（须重跑 setup 链）");
-    }
-    std::vector<Complex> slab(part.nplane_local * ngrid_x * ngrid_y, Complex{});
-    fft_g_to_grid(context.comm(), part, map, ngrid_x, ngrid_y, ngrid_z,
-                  context.stick_columns_refined(), local_wave, slab, context.slab_work_refined(),
-                  context.stick_work_refined(), context.send_buf_refined(),
-                  context.recv_buf_refined(), context.plans_refined(),
-                  context.validate_taken_refined(), context.validate_locals_refined(),
-                  context.validate_counts_refined());
-    // wave-22/B6b-2：s≥2 加密网格不适用 psinkr 共享（psinkr 是粗网格 slab），仍属盒路径自行 iFFT。
-    context.note_box_fft();
-    std::vector<Complex> flat_grid(npt, Complex{});
-    const int nrank = context.comm().size();
-    if (nrank == 1) {
-        flat_grid = std::move(slab);
-    } else {
-        std::vector<std::size_t> counts(static_cast<std::size_t>(nrank), 0U);
-        std::vector<std::size_t> starts(static_cast<std::size_t>(nrank), 0U);
-        for (int rank = 0; rank < nrank; ++rank) {
-            counts[static_cast<std::size_t>(rank)] =
-                part.nplane_per_rank[static_cast<std::size_t>(rank)] * ngrid_x * ngrid_y;
-        }
-        for (int rank = 1; rank < nrank; ++rank) {
-            starts[static_cast<std::size_t>(rank)] =
-                starts[static_cast<std::size_t>(rank - 1)] +
-                counts[static_cast<std::size_t>(rank - 1)];
-        }
-        // ADR-0079 P3：T005 不持平面维度（ns_total 是 k 球并集棒数 ≠ ngrid_x·ngrid_y），
-        // 表不能由 T005 静态派生 ⇒ 用 context per-session int scratch ＋就地转换（gatherv
-        // 零分配）。
-        detail::to_int_in_place(context.comm_count_int(), counts);
-        detail::to_int_in_place(context.comm_start_int(), starts);
-        gatherv(context.comm(), slab.data(), slab.size(), flat_grid.data(),
-                context.comm_count_int().data(), context.comm_start_int().data(), 0);
-        bcast(context.comm(), flat_grid.data(), flat_grid.size(), 0);
-    }
-    std::vector<Complex> grid(npt, Complex{});
-    for (std::size_t index_z = 0; index_z < ngrid_z; ++index_z) {
-        for (std::size_t index_y = 0; index_y < ngrid_y; ++index_y) {
-            for (std::size_t index_x = 0; index_x < ngrid_x; ++index_x) {
-                grid[(index_x * ngrid_y + index_y) * ngrid_z + index_z] =
-                    flat_grid[(index_z * ngrid_y + index_y) * ngrid_x + index_x];
-            }
-        }
-    }
-    return grid;
-}
-
-// wave-22/B6b-2：请求单带 operand ψ 与驻留 `wfc(ik)` 逐位同一性判定（正确性优先；失败即
-// 显式回退既有自行 iFFT 路径）。返回唯一匹配的带号；以下情形一律返回空（回退）：
-//   - eigensolve 未就绪 / ik 越界 / nband==0 / 尺寸不符（`ensure_psinkr` 前置必须由这里挡）；
-//   - 任一 rank 不具备 ds 段匹配（空本地行 rank 无意见，投票中性）；
-//   - 多带同时全 rank 匹配（iband 无法唯一确定）。
-// 代价：每 rank 逐带 memcmp O(nband·ng_w_local) + P>1 时一次 O(nband) int64 allreduce。
-std::optional<std::size_t> resident_wave_band(const CpuCalculationContext& context,
-                                              std::size_t ik,
-                                              const std::vector<Complex>& local_wave) {
-    if (!context.eigensolve_ready() || ik >= context.nk() || context.nband() == 0U) {
-        return std::nullopt;
-    }
-    const std::size_t nband = context.nband();
-    const std::size_t ng_w = context.map_wave(ik).ngmax;
-    if (local_wave.size() != ng_w) {
-        return std::nullopt;
-    }
-    const std::span<const Complex> front = context.wfc(ik);
-    if (front.size() != nband * ng_w) {
-        return std::nullopt;
-    }
-    const int nrank = context.comm().size();
-    std::vector<std::int64_t> votes(nband, 0);
-    const std::size_t band_bytes = ng_w * sizeof(Complex);
-    for (std::size_t band = 0; band < nband; ++band) {
-        const bool match = ng_w == 0U ||
-                           std::memcmp(local_wave.data(), front.data() + band * ng_w, band_bytes) ==
-                               0;
-        votes[band] = match ? 1 : 0;
-    }
-    if (nrank > 1) {
-        std::vector<std::int64_t> summed(nband, 0);
-        allreduce(context.comm(), votes.data(), summed.data(), nband);
-        votes = std::move(summed);
-    }
-    std::optional<std::size_t> found;
-    for (std::size_t band = 0; band < nband; ++band) {
-        if (votes[band] != static_cast<std::int64_t>(nrank)) {
-            continue;
-        }
-        if (found.has_value()) {
-            return std::nullopt; // 多带同匹配 ⇒ 歧义（禁静默选带）
-        }
-        found = band;
-    }
-    return found;
-}
-
-std::vector<Complex> assemble_stencil_grid(CpuCalculationContext& context, std::size_t ik,
-                                           const std::vector<Complex>& local_wave) {
-    const std::size_t refine = context.box_grid_refine();
-    if (refine > 1U) {
-        return assemble_refined_stencil_grid(context, ik, local_wave, refine);
-    }
-    const std::size_t ngrid_x = context.ngrid_x();
-    const std::size_t ngrid_y = context.ngrid_y();
-    const std::size_t ngrid_z = context.ngrid_z();
-    const std::size_t npt = ngrid_x * ngrid_y * ngrid_z;
-    const FftGridRankPartition& part = context.partition_wave();
-    // s=1 同带共享（B6b-2）：operand ψ 与驻留 wfc(ik)[band] 逐位相同 ⇒ 消费 psinkr 惰性块
-    // （`ensure_psinkr` 与这里的自行路径是同一 `fft_g_to_grid` + 同一 partition/map/stick/
-    // work/plan ⇒ 本地 slab 逐位同）；否则回退既有自行 iFFT 路径。
-    const std::optional<std::size_t> shared_band = resident_wave_band(context, ik, local_wave);
-    std::vector<Complex> own_slab;
-    std::span<const Complex> slab;
-    if (shared_band.has_value()) {
-        context.ensure_psinkr(ik, *shared_band, context.wfc_version(ik));
-        slab = context.psinkr();
-    } else {
-        own_slab.assign(context.nplane_local() * ngrid_x * ngrid_y, Complex{});
-        fft_g_to_grid(context.comm(), part, context.map_wave(ik), ngrid_x, ngrid_y, ngrid_z,
-                      context.stick_columns_wave(), local_wave, own_slab, context.slab_work(),
-                      context.stick_work_wave(), context.send_buf(), context.recv_buf(),
-                      context.plans_wave(), context.validate_taken_wave(),
-                      context.validate_locals_wave(), context.validate_counts_wave());
-        context.note_box_fft();
-        slab = own_slab;
-    }
-    std::vector<Complex> flat_grid(npt, Complex{});
-    const int nrank = context.comm().size();
-    std::span<const Complex> flat_source = slab;
-    if (nrank > 1) {
-        std::vector<std::size_t> counts(static_cast<std::size_t>(nrank), 0U);
-        std::vector<std::size_t> starts(static_cast<std::size_t>(nrank), 0U);
-        for (int rank = 0; rank < nrank; ++rank) {
-            counts[static_cast<std::size_t>(rank)] =
-                part.nplane_per_rank[static_cast<std::size_t>(rank)] * ngrid_x * ngrid_y;
-        }
-        for (int rank = 1; rank < nrank; ++rank) {
-            starts[static_cast<std::size_t>(rank)] =
-                starts[static_cast<std::size_t>(rank - 1)] +
-                counts[static_cast<std::size_t>(rank - 1)];
-        }
-        // ADR-0079 P3：同 assemble_refined_stencil_grid——T005 无平面维度 ⇒ context scratch
-        // ＋就地转换。
-        detail::to_int_in_place(context.comm_count_int(), counts);
-        detail::to_int_in_place(context.comm_start_int(), starts);
-        gatherv(context.comm(), slab.data(), slab.size(), flat_grid.data(),
-                context.comm_count_int().data(), context.comm_start_int().data(), 0);
-        bcast(context.comm(), flat_grid.data(), flat_grid.size(), 0);
-        flat_source = flat_grid;
-    }
-    // FFTW slab 全序（z 外层、x 最快）→ 盒缓存表 C-order（x 外层、z 最快；与线程轨
-    // `grid[slab_rows] = slab` 同口径的纯置换）。
-    std::vector<Complex> grid(npt, Complex{});
-    for (std::size_t index_z = 0; index_z < ngrid_z; ++index_z) {
-        for (std::size_t index_y = 0; index_y < ngrid_y; ++index_y) {
-            for (std::size_t index_x = 0; index_x < ngrid_x; ++index_x) {
-                grid[(index_x * ngrid_y + index_y) * ngrid_z + index_z] =
-                    flat_source[(index_z * ngrid_y + index_y) * ngrid_x + index_x];
-            }
-        }
-    }
-    return grid;
-}
-
 // 叶子结果全秩归并 → 全局规范行序（g_index_glb 升序 = 串行枚举序 = client batch 列序）。
 std::vector<Complex> assemble_wave_reply(CpuCalculationContext& context, std::size_t ik,
                                          const std::vector<Complex>& local_result) {
@@ -739,171 +561,31 @@ std::vector<Complex> assemble_wave_reply(CpuCalculationContext& context, std::si
     return reply;
 }
 
-// ---- vloc_sr / vloc_lr 两 op 数值段（wave-22/B6b-1；threads 参考数据流 = B5b） -----------
-//
-// vloc_sr（C3 返回耦合）：单带 ψ_G 本地行 → 既有 `fft_g_to_grid`（s=1 wave 槽 / s≥2 加密网格槽）
-// → 既有 B4 上盒原语（节点对齐 gather / 非节点 U3）→ × B2a v_sr 盒表（`box_short_values`）→
-// 仅计划槽 owned 盒的乘值经 B4 `accumulate_boxes_to_grid`（s=1 选择阵快路径）累加进本 rank
-// 零 C-order 网格 → 全 rank `allreduce` 求和得全局 C-order 场（O(npt)，s≥2 为 s³·npt）→
-// 既有分布式 `fft_grid_to_g` 取本 rank 球内行 → `assemble_wave_reply` 全秩归并为规范行序。
-// vloc_lr：驻留 `vloc_lr_g`（B2b，已含 1/Ω 归一化）本地 density 行 → 按 `map_density` 的 Miller
-// 三元组重算 C-order 下标（与线程轨 `density_g_rows` 同式）→ 全 rank `allreduce`（各下标唯一
-// 贡献者 ⇒ 逐位不因 rank 数变）→ 回复 `(npt,)` 复数组。零 FFT、零 ψ 依赖。
-
-// C-order 全网格（x 外层、z 最快）→ 本 rank FFTW slab（[iz][iy][ix]，iz 为本 rank z 层）。
-std::vector<Complex> local_slab_from_grid(const FftGridRankPartition& part, std::size_t ngrid_x,
-                                          std::size_t ngrid_y, std::size_t ngrid_z,
-                                          const std::vector<Complex>& grid) {
-    const std::size_t plane_base = part.plane_start[part.irank];
-    std::vector<Complex> slab(part.nplane_local * ngrid_x * ngrid_y, Complex{});
-    for (std::size_t local_z = 0; local_z < part.nplane_local; ++local_z) {
-        const std::size_t global_z = plane_base + local_z;
-        for (std::size_t index_y = 0; index_y < ngrid_y; ++index_y) {
-            for (std::size_t index_x = 0; index_x < ngrid_x; ++index_x) {
-                slab[(local_z * ngrid_y + index_y) * ngrid_x + index_x] =
-                    grid[(index_x * ngrid_y + index_y) * ngrid_z + global_z];
-            }
-        }
-    }
-    return slab;
-}
-
-// 公共尾链：本 rank C-order 网格（已含 owned 盒贡献）→ 全 rank allreduce → slab → fft_grid_to_g。
-// uniform 与 spherical 两路共用同一份 partition/map/sticks/plans/scratch 选择与前向 FFT 核。
-std::vector<Complex> grid_to_field_g(CpuCalculationContext& context, std::size_t ik,
-                                             std::vector<Complex>& local_grid, Check& check) {
-    const std::size_t refine = context.box_grid_refine();
-    const std::size_t ngrid_x = refine * context.ngrid_x();
-    const std::size_t ngrid_y = refine * context.ngrid_y();
-    const std::size_t ngrid_z = refine * context.ngrid_z();
-    const std::size_t stencil_npt = ngrid_x * ngrid_y * ngrid_z;
-    if (local_grid.size() != stencil_npt) {
-        record_failure(check, HOT_STATUS_NOT_READY,
-                       "盒伴随网格长与 stencil 网格点数不符（须重跑 init_box_cache）");
-        return {};
-    }
-    std::vector<Complex> full_grid(stencil_npt, Complex{});
-    if (context.comm().size() == 1) {
-        full_grid = std::move(local_grid);
-    } else {
-        allreduce(context.comm(), local_grid.data(), full_grid.data(), stencil_npt);
-    }
-    const FftGridRankPartition& part =
-        refine > 1U ? context.partition_refined() : context.partition_wave();
-    const PlanewaveParallelMapping& map =
-        refine > 1U ? context.map_refined(ik) : context.map_wave(ik);
-    const std::span<const std::int32_t> sticks =
-        refine > 1U ? context.stick_columns_refined() : context.stick_columns_wave();
-    Buffer<Complex>& slab_work =
-        refine > 1U ? context.slab_work_refined() : context.slab_work();
-    Buffer<Complex>& stick_work =
-        refine > 1U ? context.stick_work_refined() : context.stick_work_wave();
-    Buffer<Complex>& send_buf = refine > 1U ? context.send_buf_refined() : context.send_buf();
-    Buffer<Complex>& recv_buf = refine > 1U ? context.recv_buf_refined() : context.recv_buf();
-    const Buffer<fftw_plan>& plans = refine > 1U ? context.plans_refined() : context.plans_wave();
-    // 校验工作区随划分槽走：加密网格用 refined 槽，否则 wave 槽（ADR-0079 D3）。
-    const std::span<char> taken_scratch =
-        refine > 1U ? context.validate_taken_refined() : context.validate_taken_wave();
-    const std::span<std::size_t> locals_scratch =
-        refine > 1U ? context.validate_locals_refined() : context.validate_locals_wave();
-    const std::span<std::size_t> counts_scratch =
-        refine > 1U ? context.validate_counts_refined() : context.validate_counts_wave();
-    std::vector<Complex> slab = local_slab_from_grid(part, ngrid_x, ngrid_y, ngrid_z, full_grid);
-    std::vector<Complex> field_g(map.ngmax, Complex{});
-    fft_grid_to_g(context.comm(), part, map, ngrid_x, ngrid_y, ngrid_z, sticks, slab, field_g,
-                  slab_work, stick_work, send_buf, recv_buf, plans, taken_scratch, locals_scratch,
-                  counts_scratch);
-    return field_g;
-}
-
-// 共享 server Wᵀ（vloc_sr 与 kb_box 单带 Q†DQ 共用；机制 G 单一实现）：
-// box_values 全长（uniform = Σnb；spherical = spherical_stencil_points），内部按 owned 盒掩零
-// → C++ 伴随累加（uniform accumulate_boxes_to_grid / spherical accumulate_spherical_to_grid，
-// 后者与 threads 同一 C++ 核）→ allreduce → 分布式前向 FFT。全 rank 同序 collective。
-std::vector<Complex> adjoint_to_field_g(CpuCalculationContext& context, std::size_t ik,
-                                                const std::vector<Complex>& box_values,
-                                                Check& check, bool spherical) {
-    const std::size_t refine = context.box_grid_refine();
-    const std::size_t stencil_npt =
-        (refine * context.ngrid_x()) * (refine * context.ngrid_y()) * (refine * context.ngrid_z());
-    const auto range = context.owned_box_range(static_cast<std::size_t>(context.comm().rank()));
-    std::vector<Complex> masked = box_values;
-    const std::size_t box_count = context.boxes_count();
-    if (spherical) {
-        const std::span<const std::size_t> species_offsets = context.box_spherical_offsets();
-        const std::span<const std::uint32_t> box_species = context.box_species();
-        const std::size_t nspecies = context.forces_nspecies();
-        if (species_offsets.size() != nspecies + 1U || box_species.size() != box_count ||
-            nspecies == 0U) {
-            record_failure(check, HOT_STATUS_NOT_READY,
-                           "盒球伴随的物种偏移表与盒数不符（须重跑 init_box_cache）");
-            return {};
-        }
-        std::size_t cursor = 0U;
-        for (std::size_t box = 0; box < box_count; ++box) {
-            const std::size_t kappa = static_cast<std::size_t>(box_species[box]);
-            if (kappa >= nspecies || species_offsets[kappa + 1U] < species_offsets[kappa]) {
-                record_failure(check, HOT_STATUS_NOT_READY, "盒球伴随的物种标签越界");
-                return {};
-            }
-            const std::size_t count = species_offsets[kappa + 1U] - species_offsets[kappa];
-            if (cursor + count > masked.size()) {
-                record_failure(check, HOT_STATUS_NOT_READY, "盒球伴随的球点长度与驻留表不符");
-                return {};
-            }
-            if (box < range.first || box >= range.second) {
-                std::fill_n(masked.data() + cursor, count, Complex{});
-            }
-            cursor += count;
-        }
-        if (cursor != masked.size()) {
-            record_failure(check, HOT_STATUS_NOT_READY, "盒球伴随的球点总数与驻留表不符");
-            return {};
-        }
-    } else {
-        const std::span<const std::size_t> offsets = context.box_grid_offsets();
-        if (offsets.size() != box_count + 1U || offsets.back() != masked.size()) {
-            record_failure(check, HOT_STATUS_NOT_READY, "盒伴随的盒点偏移与输入长度不符");
-            return {};
-        }
-        for (std::size_t box = 0; box < box_count; ++box) {
-            if (box < range.first || box >= range.second) {
-                std::fill_n(masked.data() + offsets[box], offsets[box + 1U] - offsets[box],
-                            Complex{});
-            }
-        }
-    }
-    std::vector<Complex> grid(stencil_npt, Complex{});
-    if (spherical) {
-        context.accumulate_spherical_to_grid(masked, 1U, grid);
-    } else {
-        context.accumulate_boxes_to_grid(masked, 1U, grid);
-    }
-    return grid_to_field_g(context, ik, grid, check);
-}
-
+// vloc_sr 单带叶与 vloc_lr 导出分述：vloc_sr 与 H_box 同走属主分治域核（零全网格集合通信）；
+// vloc_lr 直接读驻留 `vloc_lr_g`（B2b，已含 1/Ω 归一化）按 `map_density` 重算 C-order 下标。
 std::vector<Complex> vloc_sr_apply(CpuCalculationContext& context, std::size_t ik,
                                    const std::vector<Complex>& local_wave, Check& check) {
-    std::vector<Complex> grid = assemble_stencil_grid(context, ik, local_wave);
-    const std::span<const std::size_t> offsets = context.box_grid_offsets();
-    const std::size_t total_points = offsets.back();
     const std::span<const double> short_table = context.box_short_values();
-    if (short_table.size() != total_points) {
+    const std::size_t ng_w = context.map_wave(ik).ngmax;
+    if (short_table.size() != context.box_grid_offsets().back() || local_wave.size() != ng_w) {
         record_failure(check, HOT_STATUS_NOT_READY,
-                       "BOX_VLOC_SR 的 v_sr 盒表长与盒点偏移不符（须重跑 init_box_cache）");
+                       "BOX_VLOC_SR 的 v_sr 盒表长/本地波行数与盒点偏移/波映射不符（须重跑 init_box_cache）");
         return {};
     }
-    std::vector<Complex> psi_boxes(total_points, Complex{});
-    if (context.box_grid_node_aligned()) {
-        context.gather_boxes_from_grid(grid, 1U, psi_boxes);
-    } else {
-        context.upload_boxes_from_grid(grid, 1U, psi_boxes);
+    try {
+        const std::shared_ptr<BoxDomainPlan> plan = ensure_box_domain_plan(context);
+        DenseMatrix coefficients(1U, ng_w);
+        if (ng_w > 0U) {
+            std::copy_n(local_wave.data(), ng_w, coefficients.data());
+        }
+        DenseMatrix applied(1U, ng_w);
+        box_domain_sr_apply(context, ik, plan, coefficients, applied);
+        return std::vector<Complex>(applied.data(), applied.data() + ng_w);
+    } catch (const std::exception& error) {
+        record_failure(check, HOT_STATUS_NOT_READY,
+                       std::string("BOX_VLOC_SR 属主域核拒绝：") + error.what());
+        return {};
     }
-    std::fill(grid.begin(), grid.end(), Complex{});
-    for (std::size_t point = 0; point < total_points; ++point) {
-        psi_boxes[point] = psi_boxes[point] * short_table[point];
-    }
-    return adjoint_to_field_g(context, ik, psi_boxes, check, false);
 }
 
 std::vector<Complex> vloc_lr_extract(CpuCalculationContext& context, Check& check) {
@@ -1037,37 +719,14 @@ void dispatch_vloc_lr(CpuCalculationContext& context, std::span<const FieldValue
 
 // ---- kb 单带配对 Q†DQ（ADR-0085 D11；与 threads/GPU 同一算符，禁 hpsi_kb / kb_p） ----------
 //
-// bra `flat[r] = Σ_p T_{r,p} ψ_box[p]`（T = B·w 实表）由 `integrate_boxes` 多行档求得，
-// 逐盒结果按盒序相接；`A[c] = flat[col_to_flatrow[c]]` 按 KB 规范列序 gather；
-// `dA = D·A` 逐物种块施加（`D_view[j*width+i]` 对应 `A_row @ block.T`）；
-// 精确伴随散射 `flat_sum[col_to_flatrow[c]] += dA[c]`；
-// 逐盒 `f_p = Σ_r B[r,p] · w_p · flat_sum[row_base_b + r]`；
-// 最后经共享 `adjoint_to_field_g`（Wᵀ）乘 `C_kb = stencil_npt/volume` 回包。
+// 由 RPC 已解码的 KB 列与驻留盒表构造 B1 域核的 `BoxHpsiLayout`（与 Python
+// `prepare_box_operator` 描述符的 `kb_flat_index` / `beta_y_*_offsets` / `beta_y_*_rows`
+// 同口径）：`row_offsets` 为逐盒 B 平表元素偏移，`row_counts` 为逐盒 β·Y 行数，
+// `flat_index` 为 KB 列 → 逐盒行相接下的行下标。
 
-struct KbOverlapLayout {
-    std::vector<std::size_t> point_counts;
-    std::vector<std::size_t> box_rows;
-    std::vector<std::size_t> weight_basesets;
-    std::vector<std::size_t> table_basesets;
-    std::vector<std::size_t> psi_offsets;
-    std::vector<std::size_t> box_row_basesets;
-    std::vector<std::size_t> col_to_flatrow;
-    std::span<const double> table;
-    std::span<const double> weight_table;
-    std::vector<Complex> results;
-};
-
-std::size_t beta_y_row_count(const std::span<const int> angular) noexcept {
-    std::size_t rows = 0U;
-    for (const int l : angular) {
-        rows += static_cast<std::size_t>(2 * l + 1);
-    }
-    return rows;
-}
-
-bool kb_overlap_flat(CpuCalculationContext& context, bool spherical,
-                 const std::vector<Complex>& psi_points, const std::vector<KbColumn>& columns,
-                 Check& check, KbOverlapLayout& layout) {
+bool server_box_layout(CpuCalculationContext& context, bool spherical,
+                       const std::vector<KbColumn>& columns, Check& check,
+                       BoxHpsiLayout& layout) {
     const std::size_t box_count = context.boxes_count();
     const std::size_t nspecies = context.forces_nspecies();
     const std::span<const std::uint32_t> box_species = context.box_species();
@@ -1080,40 +739,31 @@ bool kb_overlap_flat(CpuCalculationContext& context, bool spherical,
     for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
         rows[kappa] = beta_y_row_count(context.pwproj_angular_momenta(kappa));
     }
-    layout.point_counts.assign(box_count, 0U);
-    layout.box_rows.assign(box_count, 0U);
-    layout.weight_basesets.assign(box_count, 0U);
-    layout.table_basesets.assign(box_count, 0U);
-    layout.psi_offsets.assign(box_count, 0U);
-    std::size_t table_cursor = 0U;
-    std::size_t total_points = 0U;
+    layout.row_counts.assign(box_count, 0U);
+    layout.row_offsets.assign(box_count + 1U, 0U);
+    std::vector<std::size_t> row_bases(box_count + 1, 0);
+    std::span<const double> beta_y;
     if (!spherical) {
-        const std::span<const std::size_t> grid_offsets = context.box_grid_offsets();
-        if (grid_offsets.size() != box_count + 1U) {
-            record_failure(check, HOT_STATUS_NOT_READY, "kb 盒点偏移表与盒数不符（须重跑 allocate_boxes）");
+        const std::span<const std::size_t> offsets = context.box_grid_offsets();
+        if (offsets.size() != box_count + 1U) {
+            record_failure(check, HOT_STATUS_NOT_READY,
+                           "kb 盒点偏移表与盒数不符（须重跑 allocate_boxes）");
             return false;
         }
         for (std::size_t box = 0; box < box_count; ++box) {
             const std::size_t kappa = static_cast<std::size_t>(box_species[box]);
             if (kappa >= nspecies) {
-                record_failure(check, HOT_STATUS_NOT_READY, "kb 盒物种标签越界（须重跑 init_box_cache）");
+                record_failure(check, HOT_STATUS_NOT_READY,
+                               "kb 盒物种标签越界（须重跑 init_box_cache）");
                 return false;
             }
-            layout.box_rows[box] = rows[kappa];
-            layout.point_counts[box] = grid_offsets[box + 1U] - grid_offsets[box];
-            layout.weight_basesets[box] = grid_offsets[box];
-            layout.psi_offsets[box] = grid_offsets[box];
-            layout.table_basesets[box] = table_cursor;
-            table_cursor += layout.box_rows[box] * layout.point_counts[box];
-            total_points += layout.point_counts[box];
+            const std::size_t npt = offsets[box + 1U] - offsets[box];
+            layout.row_counts[box] = static_cast<std::int64_t>(rows[kappa]);
+            layout.row_offsets[box + 1U] =
+                layout.row_offsets[box] + static_cast<std::int64_t>(rows[kappa] * npt);
+            row_bases[box + 1U] = row_bases[box] + rows[kappa];
         }
-        layout.table = context.box_beta_y_uniform();
-        layout.weight_table = context.box_grid_weights();
-        if (layout.table.size() != table_cursor || layout.weight_table.size() != total_points) {
-            record_failure(check, HOT_STATUS_NOT_READY,
-                           "kb uniform 驻留表长与盒几何描述不符（须重跑 init_box_cache）");
-            return false;
-        }
+        beta_y = context.box_beta_y_uniform();
     } else {
         const std::span<const std::size_t> species_offsets = context.box_spherical_offsets();
         if (species_offsets.size() != nspecies + 1U) {
@@ -1121,84 +771,23 @@ bool kb_overlap_flat(CpuCalculationContext& context, bool spherical,
                            "kb spherical 缺球格点逐物种偏移表（须重跑 init_box_cache）");
             return false;
         }
-        for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
-            if (species_offsets[kappa + 1U] < species_offsets[kappa]) {
-                record_failure(check, HOT_STATUS_NOT_READY, "kb spherical 球点偏移表非单调递增");
-                return false;
-            }
-        }
-        std::vector<std::size_t> species_points(nspecies, 0U);
-        for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
-            species_points[kappa] = species_offsets[kappa + 1U] - species_offsets[kappa];
-        }
-        layout.table = context.box_beta_y_spherical();
-        layout.weight_table = context.box_spherical_weights();
-        if (layout.weight_table.size() != species_offsets.back() ||
-            context.spherical_stencil_points() == 0U) {
-            record_failure(check, HOT_STATUS_NOT_READY,
-                           "kb spherical 驻留球权重表长与球格点描述不符（须重跑 init_box_cache）");
-            return false;
-        }
-        std::size_t point_cursor = 0U;
         for (std::size_t box = 0; box < box_count; ++box) {
             const std::size_t kappa = static_cast<std::size_t>(box_species[box]);
-            if (kappa >= nspecies) {
-                record_failure(check, HOT_STATUS_NOT_READY, "kb 盒物种标签越界（须重跑 init_box_cache）");
+            if (kappa >= nspecies || species_offsets[kappa + 1U] < species_offsets[kappa]) {
+                record_failure(check, HOT_STATUS_NOT_READY, "kb 盒物种标签/球点偏移表不符");
                 return false;
             }
-            layout.box_rows[box] = rows[kappa];
-            layout.point_counts[box] = species_points[kappa];
-            layout.weight_basesets[box] = species_offsets[kappa];
-            layout.psi_offsets[box] = point_cursor;
-            layout.table_basesets[box] = table_cursor;
-            table_cursor += layout.box_rows[box] * layout.point_counts[box];
-            point_cursor += layout.point_counts[box];
-            total_points += layout.point_counts[box];
+            const std::size_t npt = species_offsets[kappa + 1U] - species_offsets[kappa];
+            layout.row_counts[box] = static_cast<std::int64_t>(rows[kappa]);
+            layout.row_offsets[box + 1U] =
+                layout.row_offsets[box] + static_cast<std::int64_t>(rows[kappa] * npt);
+            row_bases[box + 1U] = row_bases[box] + rows[kappa];
         }
-        // W1-A 后 box_beta_y_spherical 按盒堆叠（非物种级共享），总长 = Σ_b rows_b·point_counts[b]。
-        if (layout.table.size() != table_cursor ||
-            total_points != context.spherical_stencil_points()) {
-            record_failure(check, HOT_STATUS_NOT_READY,
-                           "kb spherical 驻留球 β·Y 表长与按盒堆叠布局不符（须重跑 init_box_cache）");
-            return false;
-        }
+        beta_y = context.box_beta_y_spherical();
     }
-    if (psi_points.size() != total_points) {
-        record_failure(check, HOT_STATUS_NOT_READY, "kb ψ 盒点值长度与驻留盒表点数不符");
-        return false;
-    }
-    std::size_t total_rows = 0U;
-    layout.box_row_basesets.assign(box_count + 1U, 0U);
-    std::size_t max_points = 0U;
-    for (std::size_t box = 0; box < box_count; ++box) {
-        total_rows += layout.box_rows[box];
-        layout.box_row_basesets[box + 1U] = total_rows;
-        max_points = std::max(max_points, layout.point_counts[box]);
-    }
-    const std::vector<double> zero_points(3U * max_points, 0.0);
-    std::vector<BoxQuadratureView<double, Complex>> views(box_count);
-    for (std::size_t box = 0; box < box_count; ++box) {
-        const std::size_t points = layout.point_counts[box];
-        const std::size_t width = layout.box_rows[box] * points;
-        views[box].points = std::span<const double>(zero_points.data(), 3U * points);
-        views[box].weights = std::span<const double>(layout.weight_table.data() +
-                                                         layout.weight_basesets[box],
-                                                     points);
-        views[box].f_values = layout.table.subspan(layout.table_basesets[box], width);
-        views[box].g_values = std::span<const Complex>(psi_points.data() +
-                                                           layout.psi_offsets[box],
-                                                       points);
-    }
-    layout.results.assign(total_rows, Complex{});
-    try {
-        BoxQuadrature quadrature(context.comm());
-        integrate_boxes(quadrature,
-                        std::span<const BoxQuadratureView<double, Complex>>(views.data(),
-                                                                             views.size()),
-                        std::span<Complex>(layout.results.data(), layout.results.size()));
-    } catch (const std::invalid_argument& error) {
-        record_failure(check, HOT_STATUS_BAD_REQUEST,
-                       std::string("kb W1 多行求积拒绝：") + error.what());
+    if (static_cast<std::size_t>(layout.row_offsets.back()) != beta_y.size()) {
+        record_failure(check, HOT_STATUS_NOT_READY,
+                       "kb 驻留 β·Y 表长与逐盒 B 平表元素偏移不符（须重跑 init_box_cache）");
         return false;
     }
     // KB 列 (l, ζ, m, atom) → flat 行下标（与旧 assemble_becp 同一通道基址映射）。
@@ -1225,7 +814,7 @@ bool kb_overlap_flat(CpuCalculationContext& context, bool spherical,
             cursor += static_cast<std::size_t>(2 * angular[channel] + 1);
         }
     }
-    layout.col_to_flatrow.assign(columns.size(), 0U);
+    layout.flat_index.assign(columns.size(), 0U);
     for (std::size_t column = 0; column < columns.size(); ++column) {
         const KbColumn& entry = columns[column];
         if (entry.species >= nspecies || entry.atom >= box_count) {
@@ -1247,16 +836,11 @@ bool kb_overlap_flat(CpuCalculationContext& context, bool spherical,
             return false;
         }
         const std::size_t row_in_atom = row_base + static_cast<std::size_t>(magnetic_offset);
-        if (row_in_atom >= layout.box_rows[entry.atom]) {
+        if (row_in_atom >= static_cast<std::size_t>(layout.row_counts[entry.atom])) {
             record_failure(check, HOT_STATUS_BAD_REQUEST, "kb 列行号超出盒 β·Y 行数");
             return false;
         }
-        const std::size_t flat = layout.box_row_basesets[entry.atom] + row_in_atom;
-        if (flat >= layout.results.size()) {
-            record_failure(check, HOT_STATUS_NOT_READY, "kb 列盒求积结果下标越界");
-            return false;
-        }
-        layout.col_to_flatrow[column] = flat;
+        layout.flat_index[column] = static_cast<std::int64_t>(row_bases[entry.atom] + row_in_atom);
     }
     return true;
 }
@@ -1264,97 +848,29 @@ bool kb_overlap_flat(CpuCalculationContext& context, bool spherical,
 std::vector<Complex> kb_paired_apply(CpuCalculationContext& context, bool spherical,
                                      std::size_t ik, const std::vector<Complex>& local_wave,
                                      const std::vector<KbColumn>& columns, Check& check) {
-    const std::size_t kb_rank = columns.size();
-    const std::vector<Complex> grid = assemble_stencil_grid(context, ik, local_wave);
-    std::vector<Complex> psi_points;
-    if (!spherical) {
-        psi_points.assign(context.box_grid_offsets().back(), Complex{});
-        if (context.box_grid_node_aligned()) {
-            context.gather_boxes_from_grid(grid, 1U, psi_points);
-        } else {
-            context.upload_boxes_from_grid(grid, 1U, psi_points);
-        }
-    } else {
-        if (context.spherical_stencil_points() == 0U) {
-            record_failure(check, HOT_STATUS_NOT_READY,
-                           "BOX_KB_SPHERICAL 的球格点 stencil 表未构建（须重跑 init_box_cache）");
-            return {};
-        }
-        psi_points.assign(context.spherical_stencil_points(), Complex{});
-        context.upload_grid_to_spherical(grid, 1U, psi_points);
-    }
-    KbOverlapLayout layout;
-    if (!kb_overlap_flat(context, spherical, psi_points, columns, check, layout)) {
+    const std::size_t ng_w = context.map_wave(ik).ngmax;
+    if (local_wave.size() != ng_w) {
+        record_failure(check, HOT_STATUS_NOT_READY, "kb 本地波行数与波映射不符");
         return {};
     }
-    std::vector<Complex> overlap(kb_rank, Complex{});
-    for (std::size_t column = 0; column < kb_rank; ++column) {
-        overlap[column] = layout.results[layout.col_to_flatrow[column]];
-    }
-    const std::span<const std::span<const double>> d_blocks = context.kb_c_block_views();
-    const std::span<const std::size_t> d_offsets = context.kb_c_block_offsets();
-    if (d_offsets.empty() || d_offsets.front() != 0U || d_offsets.back() != kb_rank ||
-        d_blocks.size() + 1U != d_offsets.size()) {
-        record_failure(check, HOT_STATUS_NOT_READY, "kb 耦合块偏移与 kb_rank 不符");
+    BoxHpsiLayout layout;
+    if (!server_box_layout(context, spherical, columns, check, layout)) {
         return {};
     }
-    std::vector<Complex> d_a(kb_rank, Complex{});
-    for (std::size_t block = 0; block < d_blocks.size(); ++block) {
-        const std::size_t begin = d_offsets[block];
-        const std::size_t width = d_offsets[block + 1U] - begin;
-        const std::span<const double> d_view = d_blocks[block];
-        if (d_view.size() != width * width) {
-            record_failure(check, HOT_STATUS_NOT_READY, "kb 耦合块尺寸与偏移不符");
-            return {};
+    try {
+        const std::shared_ptr<BoxDomainPlan> plan = ensure_box_domain_plan(context);
+        DenseMatrix coefficients(1U, ng_w);
+        if (ng_w > 0U) {
+            std::copy_n(local_wave.data(), ng_w, coefficients.data());
         }
-        for (std::size_t j = 0; j < width; ++j) {
-            Complex sum{};
-            const double* const row = d_view.data() + j * width;
-            for (std::size_t i = 0; i < width; ++i) {
-                sum += overlap[begin + i] * row[i];
-            }
-            d_a[begin + j] = sum;
-        }
-    }
-    std::vector<Complex> flat_sum(layout.results.size(), Complex{});
-    for (std::size_t column = 0; column < kb_rank; ++column) {
-        flat_sum[layout.col_to_flatrow[column]] += d_a[column];
-    }
-    std::vector<Complex> box_field(psi_points.size(), Complex{});
-    const std::span<const std::size_t> grid_offsets = context.box_grid_offsets();
-    for (std::size_t box = 0; box < layout.point_counts.size(); ++box) {
-        const std::size_t points = layout.point_counts[box];
-        const std::size_t rows_b = layout.box_rows[box];
-        const std::size_t row_base = layout.box_row_basesets[box];
-        const std::size_t table_base = layout.table_basesets[box];
-        const std::size_t weight_base = layout.weight_basesets[box];
-        const std::size_t point_base = layout.psi_offsets[box];
-        if (!spherical && point_base != grid_offsets[box]) {
-            record_failure(check, HOT_STATUS_NOT_READY, "kb uniform 球/盒点拼接偏移不一致");
-            return {};
-        }
-        for (std::size_t point = 0; point < points; ++point) {
-            Complex sum{};
-            for (std::size_t row = 0; row < rows_b; ++row) {
-                sum += flat_sum[row_base + row] * layout.table[table_base + row * points + point];
-            }
-            box_field[point_base + point] = sum * layout.weight_table[weight_base + point];
-        }
-    }
-    std::vector<Complex> field_g =
-        adjoint_to_field_g(context, ik, box_field, check, spherical);
-    if (!passed(check)) {
+        DenseMatrix applied(1U, ng_w);
+        box_domain_kb_apply(context, ik, spherical, layout, plan, coefficients, applied);
+        return std::vector<Complex>(applied.data(), applied.data() + ng_w);
+    } catch (const std::exception& error) {
+        record_failure(check, HOT_STATUS_NOT_READY,
+                       std::string("BOX_KB 属主域核拒绝：") + error.what());
         return {};
     }
-    const std::size_t refine = context.box_grid_refine();
-    const double stencil_npt = static_cast<double>((refine * context.ngrid_x()) *
-                                                   (refine * context.ngrid_y()) *
-                                                   (refine * context.ngrid_z()));
-    const double c_kb = stencil_npt / context.volume();
-    for (Complex& value : field_g) {
-        value *= c_kb;
-    }
-    return field_g;
 }
 
 void dispatch_kb(CpuCalculationContext& context, std::uint32_t request_op,

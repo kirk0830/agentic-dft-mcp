@@ -438,5 +438,36 @@ def test_domain_positions_guard_and_plan_rebuild() -> None:
     assert rel <= HPSI_REL_TOL
 
 
+@pytest.mark.parametrize("ranks", [2, 4])
+def test_domain_mpi_leaf_r3_no_full_grid_collective(ranks: int) -> None:
+    """R3 独立叶（OP_BOX_VLOC_SR / OP_BOX_KB_*）走属主域核：槽 2 恒 0，紧凑计数有增长。"""
+    upf = read_upf(UPF_PATH)
+    with _mpi_session(ranks) as session:
+        _setup(session, upf, nband=1)
+        psi = _random_psi(session, 307)
+        out = np.empty_like(psi)
+        _stats(session, reset=True)
+        session.edit_operator_expression("reset")
+        session.edit_operator_expression(
+            "add", name="vloc_sr_box", kind="vloc_sr", strategy="box_uniform"
+        )
+        session.hpsi(0, psi, out)
+        assert np.all(np.isfinite(out))
+        sr = _stats(session, reset=True)
+        assert sr[2] == 0
+        assert sr[5] > 0 and sr[5] == sr[6]  # 平面点对点交换证明已走域核
+        _METRICS[f"leaf_sr_r{ranks}"] = sr
+        for strategy in ("box_uniform", "box_spherical"):
+            session.edit_operator_expression("reset")
+            session.edit_operator_expression("add", name="kb_box", kind="kb", strategy=strategy)
+            session.hpsi(0, psi, out)
+            assert np.all(np.isfinite(out))
+            kb = _stats(session, reset=True)
+            assert kb[2] == 0
+            assert kb[3] >= 1 and kb[4] >= int(psi.shape[0]) * COMPLEX_BYTES
+            assert kb[5] > 0 and kb[5] == kb[6]
+            _METRICS[f"leaf_kb_{strategy}_r{ranks}"] = kb
+
+
 def test_domain_metrics_summary() -> None:
     print("DOMAIN_METRICS=" + json.dumps(_METRICS, ensure_ascii=False))
