@@ -150,7 +150,7 @@ def multi_stress_state() -> dict:
     kweights = np.asarray(reference["kpoints"]["weights"], dtype=np.float64)
     alpha = alpha_for(session)
     box_setup(session, facts, np.array([SMALL_RC, SMALL_RC]), 1, SPH_BASIC)
-    box_force = run_box_force(session, facts, occupations, kweights, alpha)
+    box_force = run_box_force(session, facts, occupations, kweights, alpha, strategy="canonical")
     total = stress_total(
         session,
         prepared,

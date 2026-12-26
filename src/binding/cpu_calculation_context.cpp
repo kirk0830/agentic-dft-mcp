@@ -625,6 +625,7 @@ void CpuCalculationContext::release_prepared() noexcept {
     spherical_table_key_ = 0U;
     spherical_table_ready_ = false;
     box_beta_y_uniform_ = Buffer<double>();
+    beta_y_uniform_gradient_ = Buffer<double>();
     box_beta_y_spherical_ = Buffer<double>();
     box_beta_y_gradient_ = Buffer<double>();
     box_short_values_ = Buffer<double>();
@@ -1952,6 +1953,7 @@ void CpuCalculationContext::invalidate_box_cache_dependents() noexcept {
     spherical_table_key_ = 0U;
     spherical_table_ready_ = false;
     box_beta_y_uniform_ = Buffer<double>();
+    beta_y_uniform_gradient_ = Buffer<double>();
     box_beta_y_spherical_ = Buffer<double>();
     box_beta_y_gradient_ = Buffer<double>();
     box_short_values_ = Buffer<double>();
@@ -2380,6 +2382,7 @@ void CpuCalculationContext::prepare_boxes(std::span<const std::size_t> box_grid_
     box_shape_key_ = 0U;
     box_table_ready_ = false;
     box_beta_y_uniform_ = Buffer<double>();
+    beta_y_uniform_gradient_ = Buffer<double>();
     box_short_values_ = Buffer<double>();
     box_short_gradient_ = Buffer<double>();
     box_points_ = Buffer<double>();
@@ -2801,6 +2804,8 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
     const bool rebuild_spherical =
         rebuild_spline || !(spherical_table_ready_ && spherical_table_key_ == spherical_key);
     std::vector<double> uniform_values;
+    //: ADR-0085 D4：uniform β·Y Cartesian 梯度表（与 uniform_values 同批同盒堆叠；3·行 × 点）。
+    std::vector<double> uniform_gradient_values;
     std::vector<double> spherical_values;
     std::vector<double> spherical_gradient_values;
     std::vector<double> short_values;
@@ -2875,6 +2880,7 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
             }
         }
         uniform_values.reserve(uniform_total);
+        uniform_gradient_values.reserve(3U * uniform_total);
         short_values.reserve(total_points);
         stencil_weights.reserve(stencil_total);
         stencil_offsets.reserve(stencil_total);
@@ -2912,6 +2918,13 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
             calc_beta_y_table(projector_ref[kappa], angular[kappa], cutoff_by_species[kappa],
                               radii, unit, block);
             uniform_values.insert(uniform_values.end(), block.begin(), block.end());
+            // ADR-0085 D4：uniform β·Y Cartesian 梯度表（同一 calc_beta_y_gradient 核，布局
+            // 与 box_beta_y_uniform 同盒切分、行序 3·table_row + component）。
+            gradient_block.assign(3U * rows[kappa] * box_point_count, 0.0);
+            calc_beta_y_gradient(projector_ref[kappa], angular[kappa], cutoff_by_species[kappa],
+                                 radii, unit, gradient_block);
+            uniform_gradient_values.insert(uniform_gradient_values.end(), gradient_block.begin(),
+                                           gradient_block.end());
             // v_sr 盒表 + 盒点空间梯度表（S1 v_sr 样条解析导数 × unit；r > rc 严格 0）。
             block.assign(box_point_count, 0.0);
             calc_short_box_table(short_ref[kappa], cutoff_by_species[kappa], radii, block);
@@ -3078,6 +3091,11 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
     if (rebuild_table) {
         box_beta_y_uniform_ = Buffer<double>(uniform_values.size());
         std::copy(uniform_values.begin(), uniform_values.end(), box_beta_y_uniform_.data());
+        beta_y_uniform_gradient_ = Buffer<double>(uniform_gradient_values.size());
+        if (!uniform_gradient_values.empty()) {
+            std::copy(uniform_gradient_values.begin(), uniform_gradient_values.end(),
+                      beta_y_uniform_gradient_.data());
+        }
         box_short_values_ = Buffer<double>(short_values.size());
         std::copy(short_values.begin(), short_values.end(), box_short_values_.data());
         box_short_gradient_ = Buffer<double>(short_gradient_values.size());
@@ -3176,6 +3194,12 @@ std::span<double> CpuCalculationContext::box_beta_y_uniform() noexcept {
 std::span<double> CpuCalculationContext::box_beta_y_spherical() noexcept {
     assert(spherical_table_ready_ && "box_beta_y_spherical 须先 prepare_box_cache");
     return std::span<double>(box_beta_y_spherical_.data(), box_beta_y_spherical_.size());
+}
+
+std::span<double> CpuCalculationContext::beta_y_uniform_gradient() noexcept {
+    assert(box_table_ready_ && "beta_y_uniform_gradient 须先 prepare_box_cache");
+    return std::span<double>(beta_y_uniform_gradient_.data(),
+                             beta_y_uniform_gradient_.size());
 }
 
 std::span<double> CpuCalculationContext::box_beta_y_gradient() noexcept {

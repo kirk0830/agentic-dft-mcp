@@ -184,6 +184,12 @@ inline constexpr std::uint32_t OP_BOX_DOMAIN_STATS = 0x021Bu;
 //: `(kinetic, e_sr_box, e_lr, e_kb_box, hartree, xc, band, rho_vxc)`。
 //: wire 纯追加、不 bump `RPC_VERSION`；码值 >0x0213 不进 `EXEC_SEQUENCE` 白名单。
 inline constexpr std::uint32_t OP_BOX_ENERGY = 0x021Cu;
+//: wave-39/W4-2（ADR-0085 D4）：盒自洽力 server 计算 RPC。
+//: 请求 `[ik u32, kb_spherical u32, weights_f64 ARRAY[nband_eff], flat_index ARRAY,
+//: row_offsets ARRAY, row_counts ARRAY, alpha F64]`（全为小数组/标量，零大场）；
+//: 回复 = `(3·natom,)` float64 ARRAY（行主序 (natom,3) Ha/Bohr）。
+//: wire 纯追加、不 bump `RPC_VERSION`；码值 >0x0213 不进 `EXEC_SEQUENCE` 白名单。
+inline constexpr std::uint32_t OP_BOX_FORCES = 0x021Du;
 //: wave-17：批量序列执行（N 个热点原语请求打包成 1 帧，server 侧循环分派后一次回全部子回复）。
 //: 子 op 只允许已登记热点原语（`OP_EIGENSOLVE`..`OP_KB_FROM_PWPROJ`；禁嵌套序列/生命周期/
 //: 数据平面）；子调用遇服务端语义拒绝（status >= 0x0100）即停手（后续子调用不执行），失败子
@@ -361,6 +367,10 @@ inline constexpr std::uint16_t FIELD_BOX_RANK_ROUTE = 0x0048u;
 //: = 固定盒点绝对坐标（(Σnb,3) 展平；与 S2 表同批提交）。只读驻留，无独立 push。
 inline constexpr std::uint16_t FIELD_BOX_SHORT_GRADIENT = 0x0049u;
 inline constexpr std::uint16_t FIELD_BOX_POINTS = 0x004Au;
+//: ADR-0085 D4 纯追加：`FIELD_BOX_UNIFORM_GRADIENT` = uniform β·Y Cartesian 梯度表（逐盒
+//: (3·nrow_κ, npoint_b) 行主序相接，行序 = 3·table_row + component；与 FIELD_BOX_BETAY_UNIFORM
+//: 同批构建/同就绪位 `READY_BOX_CACHE`）。
+inline constexpr std::uint16_t FIELD_BOX_UNIFORM_GRADIENT = 0x004Bu;
 
 //: 回复 op：请求 op | REPLY_BIT。
 constexpr std::uint32_t reply_op(std::uint32_t op) noexcept {

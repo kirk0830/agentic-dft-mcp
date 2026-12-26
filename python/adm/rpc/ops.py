@@ -145,6 +145,9 @@ OP_BOX_EIGENSOLVE = 0x021A
 OP_BOX_DOMAIN_STATS = 0x021B
 #: wave-39/W3-C（ADR-0085 D3）：盒能量 server 标量归约（8 个 float64 标量）。
 OP_BOX_ENERGY = 0x021C
+#: wave-39/W4-2（ADR-0085 D4）：盒自洽力 server 计算（请求全小数组/标量；
+#: 回复 = ``(3·natom,)`` float64 ARRAY）。
+OP_BOX_FORCES = 0x021D
 #: wave-17：批量序列执行——N 个热点原语请求打包成 1 帧，server 侧循环分派后一次回全部子回复。
 #: 子 op 只允许已登记热点原语（``OP_EIGENSOLVE``..``OP_KB_FROM_PWPROJ``；禁嵌套序列/生命周期/
 #: 数据平面）；子调用遇服务端语义拒绝（status ≥ 0x0100）即停手（后续子调用不执行），失败子回复
@@ -304,6 +307,9 @@ FIELD_BOX_RANK_ROUTE = 0x0048
 #: `FIELD_BOX_SHORT_VALUES` 同批构建/就绪）与固定盒点绝对坐标（(Σnb,3) 展平）。
 FIELD_BOX_SHORT_GRADIENT = 0x0049
 FIELD_BOX_POINTS = 0x004A
+#: ADR-0085 D4 纯追加：uniform β·Y Cartesian 梯度表（逐盒 ``(3·nrow_κ, npoint_b)`` 行主序相接，
+#: 行序 = ``3·table_row + component``；与 ``FIELD_BOX_BETAY_UNIFORM`` 同批构建/同就绪位）。
+FIELD_BOX_UNIFORM_GRADIENT = 0x004B
 
 # ---- 字段种类 token（不上 wire，只决定编解码动作） --------------------------------
 U16 = "u16"
@@ -370,6 +376,7 @@ REQUEST_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_BOX_EIGENSOLVE: (U32, U32, F64, U32, U32, U32, F64, U32, ARRAY, ARRAY, ARRAY),
     OP_BOX_DOMAIN_STATS: (U32,),
     OP_BOX_ENERGY: (U32, U32, ARRAY, ARRAY, ARRAY, ARRAY),
+    OP_BOX_FORCES: (U32, U32, ARRAY, ARRAY, ARRAY, ARRAY, F64),
     OP_RAYLEIGH_RITZ: (U32, U32),
     OP_ACCEPT_WFC: (U32,),
     OP_RHO_FROM_WFC: (U32, OPTIONAL_ARRAY, ARRAY),
@@ -435,6 +442,7 @@ REPLY_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_BOX_EIGENSOLVE: (ARRAY, U64, ARRAY),
     OP_BOX_DOMAIN_STATS: (ARRAY,),
     OP_BOX_ENERGY: (ARRAY,),
+    OP_BOX_FORCES: (ARRAY,),
     OP_HPSI: (),
     OP_BOX_HPSI: (),
     OP_RAYLEIGH_RITZ: (ARRAY, ARRAY, ARRAY),

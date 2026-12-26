@@ -24,7 +24,7 @@ from adm.scf import BOHR_PER_ANGSTROM
 from adm.scf.ewald import _select_alpha
 from adm.scf.input import prepare_input
 from adm.scf.stress_analytic import ewald_reference
-from adm.session import init_box_cache, reference_scf
+from adm.session import init_box_cache, init_vloc_lr_g, reference_scf
 from adm.session._stress import allocate_stress, init_stress_staging, stress_terms
 from adm.validation import validate_stress_fd
 
@@ -79,6 +79,7 @@ def _stage_box_force(session: Session, bag: dict, prepared: dict, reference: dic
         box_margin=0.0,
     )
     init_box_cache(session, [bag])
+    init_vloc_lr_g(session)
     session.init_box_spectral(8)
     charges = np.asarray(session.charges(), dtype=np.float64)
     kweights = np.asarray(reference["kpoints"]["weights"], dtype=np.float64)

@@ -173,6 +173,10 @@ def _build_box_tables(
             "box_beta_y_uniform": (
                 int(sum(rows * count for rows, count in zip(box_rows, box_counts))),
             ),
+            # ADR-0085 D4：uniform β·Y Cartesian 梯度表（与 box_beta_y_uniform 同批/同切分）。
+            "box_beta_y_uniform_gradient": (
+                3 * int(sum(rows * count for rows, count in zip(box_rows, box_counts))),
+            ),
             "box_short_values": (total_points,),
             "box_short_gradient": (total_points, 3),
             "box_upload_weights": (STENCIL_ENTRIES * total_points,),
@@ -183,6 +187,7 @@ def _build_box_tables(
     )
     positions = workspace.array("positions")
     uniform_out = workspace.array("box_beta_y_uniform")
+    uniform_gradient_out = workspace.array("box_beta_y_uniform_gradient")
     short_out = workspace.array("box_short_values")
     gradient_out = workspace.array("box_short_gradient")
     weights_view = workspace.array("box_upload_weights").reshape(total_points, STENCIL_ENTRIES)
@@ -204,10 +209,16 @@ def _build_box_tables(
         cutoff = float(cutoff_by_species[slot])
         levels = angular[slot]
         block = uniform_out[uniform_cursor:uniform_cursor + rows * count].reshape(rows, count)
+        gradient_block = uniform_gradient_out[
+            3 * uniform_cursor:3 * uniform_cursor + 3 * rows * count
+        ].reshape(3 * rows, count)
         for start, stop in _chunk_ranges(count):
             absolute = box_points_dev[point_cursor + start:point_cursor + stop]
             radii, unit = _displacement_radii_unit(cupy, absolute - center[None, :])
             block[:, start:stop] = calc_beta_y_table(
+                cupy, projector, projector_nodes, levels, cutoff, radii, unit
+            )
+            gradient_block[:, start:stop] = calc_beta_y_gradient(
                 cupy, projector, projector_nodes, levels, cutoff, radii, unit
             )
             short_out[point_cursor + start:point_cursor + stop] = calc_short_box_table(

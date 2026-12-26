@@ -22,10 +22,12 @@ from adm.session import (
     allocate_stress,
     fill_forces_staging,
     init_box_cache,
+    init_gplusk_ekin_kb,
     init_kbproj_vloc_core_tables,
     init_pwproj_tables,
     init_rho_from_atomic,
     init_stress_staging,
+    init_vloc_lr_g,
     set_positions_charges,
     stress_terms,
 )
@@ -192,6 +194,7 @@ def box_setup(
         box_margin=0.0,
     )
     init_box_cache(session, facts["bags"])
+    init_vloc_lr_g(session)
     session.init_box_spectral(int(width))
 
 
@@ -229,18 +232,14 @@ def replay_box_force(
     refine: int,
     orders: tuple[int, int],
 ) -> np.ndarray:
-    """同态回放：把 source（GPU 收敛态）的驻留量推到 threads 会话跑 box 力（叶子返 host）。"""
+    """同态回放：把 source（GPU 收敛态）的驻留量推到 threads 会话跑新 box 力（同核）。"""
     cutoff = float(prepared["cutoff_hartree"])
     positions = np.asarray(source.positions(), dtype=np.float64)
     charges = np.asarray(source.charges(), dtype=np.float64)
     cell = np.asarray(source.lattice(), dtype=np.float64).ravel()
     wave = np.asarray(source.wfc(0), dtype=np.complex128)
     rho_g = np.asarray(source.rho_g(), dtype=np.complex128)
-    vxc = np.asarray(source.vxc_grid(), dtype=np.float64)
-    blocks = [
-        np.asarray(source.kb_c_block(kappa), dtype=np.float64)
-        for kappa in range(len(facts["bags"]))
-    ]
+    vloc_g = np.asarray(source.vloc_g(), dtype=np.complex128)
     cpu = Session(backend="threads")
     try:
         cpu.setup(cell, cutoff, np.zeros((1, 3)))
@@ -256,18 +255,14 @@ def replay_box_force(
             facts["species_index"],
             4.0 * cutoff,
         )
-        cpu.push_positions(positions)
         set_positions_charges(cpu, positions, charges)
         init_kbproj_vloc_core_tables(cpu, facts["bags"])
-        init_pwproj_tables(cpu, facts["bags"])
+        init_gplusk_ekin_kb(
+            cpu, facts["bags"], facts["species_index"], positions, np.zeros((1, 3))
+        )
         cpu.push_wfc(0, wave)
         cpu.push_rho_g(rho_g)
-        if bool(np.any(facts["presence"] != 0)):
-            npt = mesh_point_count(cpu)
-            cpu.push_vxc_grid(scatter_rows(vxc, density_rows(cpu), npt))
-        face = cpu._impl._context
-        for kappa, block in enumerate(blocks):
-            face.push_kb_c_block(kappa, block.reshape(-1))
+        cpu.push_vloc_g(vloc_g)
         box_setup(cpu, facts, rc_by_species, refine, orders)
         return run_box_force(cpu, facts, occupations, kweights, alpha)
     finally:

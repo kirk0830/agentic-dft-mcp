@@ -519,6 +519,12 @@ class BoxCacheOps:
         """kb β·Y 盒表（uniform：逐盒 ``(nrow_κ, npoint_b)`` 行主序相接；**不折权重 w**）。"""
         return _read_cache_array(self, _FIELDS["beta_y_uniform"])
 
+    def box_beta_y_uniform_gradient(self) -> NDArray[np.float64]:
+        """kb β·Y uniform Cartesian 梯度表（ADR-0085 D4 盒力；逐盒 ``(3·nrow_κ, npoint_b)``
+        行主序相接，行序 = ``3·table_row + component``，与 ``box_beta_y_uniform`` 同盒切分/同批
+        构建）。threads 零拷贝视图 / mpi 归并快照 / gpu 显式快照。"""
+        return _read_cache_array(self, "box_beta_y_uniform_gradient")
+
     def box_beta_y_spherical(self) -> NDArray[np.float64]:
         """kb β·Y 球格点表（**按盒堆叠**：逐盒 ``(nrow_κ, npoint_sph_κ)``；未 setup ⇒ 空）。"""
         return _read_cache_array(self, _FIELDS["beta_y_spherical"])
@@ -600,6 +606,10 @@ class BoxCacheOps:
     def push_box_beta_y_uniform(self, values: object) -> NDArray[np.float64]:
         """写 ``box_beta_y_uniform``（agent 显式数据访问；返回值 = 本次写入的只读视图/数组）。"""
         return _write_cache_array(self, _FIELDS["beta_y_uniform"], values)
+
+    def push_box_beta_y_uniform_gradient(self, values: object) -> NDArray[np.float64]:
+        """写 ``box_beta_y_uniform_gradient``（agent 显式数据访问；ADR-0085 D4）。"""
+        return _write_cache_array(self, "box_beta_y_uniform_gradient", values)
 
     def push_box_beta_y_spherical(self, values: object) -> NDArray[np.float64]:
         """写 ``box_beta_y_spherical``（agent 显式数据访问）。"""

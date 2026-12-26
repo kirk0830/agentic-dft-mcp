@@ -131,6 +131,8 @@ std::uint8_t field_dtype(std::uint16_t field_id) {
     // ADR-0085 D4/D8：v_sr 盒点梯度表 + 固定盒点绝对坐标（f64；无索引槽）。
     case FIELD_BOX_SHORT_GRADIENT:
     case FIELD_BOX_POINTS:
+    // ADR-0085 D4：uniform β·Y Cartesian 梯度表（f64；无索引槽）。
+    case FIELD_BOX_UNIFORM_GRADIENT:
         return DTYPE_FLOAT64;
     case FIELD_KB_P:
     case FIELD_RHO_COMPLEX:
@@ -274,6 +276,8 @@ bool field_ready(const CpuCalculationContext& context, std::uint16_t field_id) n
     // ADR-0085 D4/D8：盒点梯度表与固定盒点同批构建（同就绪位）。
     case FIELD_BOX_SHORT_GRADIENT:
     case FIELD_BOX_POINTS:
+    // ADR-0085 D4：uniform β·Y Cartesian 梯度表（与 box_beta_y_uniform 同批构建）。
+    case FIELD_BOX_UNIFORM_GRADIENT:
         return context.box_cache_ready();
     // wave-22/B2b：vloc_lr_g 由 `prepare_vloc_lr` 构建（READY_VLOC_LR）；psinkr 须先 ensure。
     case FIELD_VLOC_LR_G:
@@ -423,6 +427,9 @@ std::span<std::byte> field_view(CpuCalculationContext& context, std::uint16_t fi
     case FIELD_BOX_BETAY_UNIFORM:
         return as_writable(context.box_beta_y_uniform().data(),
                            context.box_beta_y_uniform().size());
+    case FIELD_BOX_UNIFORM_GRADIENT:
+        return as_writable(context.beta_y_uniform_gradient().data(),
+                           context.beta_y_uniform_gradient().size());
     case FIELD_BOX_BETAY_SPHERICAL:
         return as_writable(context.box_beta_y_spherical().data(),
                            context.box_beta_y_spherical().size());

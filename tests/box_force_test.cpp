@@ -10,6 +10,7 @@
 #include "adm/math/cubic_spline.h"
 #include "adm/parallel/communication_domain.h"
 #include "adm/pw/box_cache.h"
+#include "adm/scf/box_force.h"
 #include "adm/scf/ewald.h"
 #include "adm/scf/forces.h"
 
@@ -234,3 +235,158 @@ TEST(BoxForceTest, NonlocalBoxRejectsBadInputs) {
               adm::NonlocalForceStatus::BAD_VALUE);
 }
 
+
+// ADR-0085 A3.1（W4-2）：通用收缩核（去算符语境）硬门：手算参考 + 尺寸/数值守卫。
+TEST(BoxForceTest, GradientTableForceMatchesManualAndGuards) {
+    const std::size_t natom = 2;
+    const std::size_t npoint = 3;
+    const std::size_t nband = 2;
+    const std::vector<Complex> psi = {
+        Complex(1.0, -0.5), Complex(0.2, 0.3), Complex(-0.4, 0.7),
+        Complex(0.5, 0.1), Complex(-0.3, -0.2), Complex(0.6, 0.9),
+    };
+    const std::vector<double> weights = {0.5, 0.25, 0.125};
+    const std::vector<double> gradient = {1.0, 2.0, 3.0, -4.0, 0.5, 0.25, 2.0, -1.0, 0.75};
+    const std::vector<std::int32_t> atom_of_point = {0, 1, 0};
+    const std::vector<double> band_weights = {1.5, -0.5};
+    const double normalization = 0.75;
+    std::vector<double> force(3U * natom, 0.0);
+    EXPECT_EQ(adm::calc_gradient_table_force(psi, weights, gradient, atom_of_point, band_weights,
+                                             normalization, natom, force),
+              adm::BoxForceStatus::OK);
+    std::vector<double> reference(3U * natom, 0.0);
+    for (std::size_t point = 0; point < npoint; ++point) {
+        double density_weight = 0.0;
+        for (std::size_t band = 0; band < nband; ++band) {
+            density_weight += band_weights[band] * std::norm(psi[band * npoint + point]);
+        }
+        const double factor = normalization * weights[point] * density_weight;
+        const std::size_t atom = static_cast<std::size_t>(atom_of_point[point]);
+        for (std::size_t component = 0; component < 3U; ++component) {
+            reference[3U * atom + component] += factor * gradient[3U * point + component];
+        }
+    }
+    for (std::size_t index = 0; index < force.size(); ++index) {
+        EXPECT_NEAR(force[index], reference[index], 1.0e-14);
+    }
+    // 守卫：尺寸不符 BAD_SHAPE；非有限/原子越界 BAD_VALUE；空点集合法
+    std::vector<double> bad_weights = {0.5, 0.25};
+    EXPECT_EQ(adm::calc_gradient_table_force(psi, bad_weights, gradient, atom_of_point,
+                                             band_weights, normalization, natom, force),
+              adm::BoxForceStatus::BAD_SHAPE);
+    std::vector<double> nan_gradient = gradient;
+    nan_gradient[2] = std::nan("");
+    EXPECT_EQ(adm::calc_gradient_table_force(psi, weights, nan_gradient, atom_of_point,
+                                             band_weights, normalization, natom, force),
+              adm::BoxForceStatus::BAD_VALUE);
+    std::vector<std::int32_t> bad_atoms = {0, 2, 0};
+    EXPECT_EQ(adm::calc_gradient_table_force(psi, weights, gradient, bad_atoms, band_weights,
+                                             normalization, natom, force),
+              adm::BoxForceStatus::BAD_VALUE);
+    std::vector<double> small_force(6U, 7.0);
+    EXPECT_EQ(adm::calc_gradient_table_force({}, {}, {}, {}, {}, normalization, natom,
+                                             small_force),
+              adm::BoxForceStatus::OK);
+    for (const double value : small_force) {
+        EXPECT_DOUBLE_EQ(value, 0.0);
+    }
+}
+
+TEST(BoxForceTest, QuadraticForceContractionMatchesManualAndGuards) {
+    const std::size_t natom = 2;
+    const std::size_t rank = 4;
+    const std::size_t nband = 2;
+    const std::vector<Complex> projection = {
+        Complex(1.0, 0.5), Complex(-0.2, 0.7), Complex(0.4, -0.3), Complex(-0.8, 0.1),
+        Complex(0.3, -0.6), Complex(0.9, 0.2), Complex(-0.5, -0.4), Complex(0.7, 0.8),
+    };
+    std::vector<Complex> projection_gradient(3U * nband * rank, Complex{});
+    for (std::size_t index = 0; index < projection_gradient.size(); ++index) {
+        projection_gradient[index] = Complex(0.1 * static_cast<double>(index + 1U),
+                                  -0.05 * static_cast<double>(index + 2U));
+    }
+    const std::vector<std::vector<double>> blocks = {
+        {2.0}, {1.0, 0.2, 0.1, 0.2, 0.5, -0.3, 0.1, -0.3, 0.75}};
+    const std::vector<std::size_t> offsets = {0U, 1U, 4U};
+    const std::vector<std::int32_t> atom_of_column = {0, 0, 1, 1};
+    const std::vector<double> band_weights = {1.25, -0.75};
+    const double normalization = -0.5;
+    std::vector<std::span<const double>> block_spans;
+    for (const std::vector<double>& block : blocks) {
+        block_spans.emplace_back(block);
+    }
+    std::vector<double> force(3U * natom, 0.0);
+    EXPECT_EQ(adm::calc_quadratic_force_contraction(projection, projection_gradient, block_spans, offsets,
+                                                    atom_of_column, band_weights, normalization,
+                                                    natom, force),
+              adm::BoxForceStatus::OK);
+    // 手算 D·A
+    std::vector<Complex> d_projection(nband * rank, Complex{});
+    for (std::size_t band = 0; band < nband; ++band) {
+        d_projection[band * rank + 0U] = 2.0 * projection[band * rank + 0U];
+        for (std::size_t target = 0; target < 3U; ++target) {
+            Complex total{};
+            for (std::size_t source = 0; source < 3U; ++source) {
+                const double value =
+                    blocks[1][target * 3U + source];
+                total += value * projection[band * rank + 1U + source];
+            }
+            d_projection[band * rank + 1U + target] = total;
+        }
+    }
+    std::vector<double> reference(3U * natom, 0.0);
+    for (std::size_t band = 0; band < nband; ++band) {
+        for (std::size_t column = 0; column < rank; ++column) {
+            const std::size_t atom = static_cast<std::size_t>(atom_of_column[column]);
+            for (std::size_t component = 0; component < 3U; ++component) {
+                const Complex u_value = projection_gradient[(band * rank + column) * 3U + component];
+                const Complex d_value = d_projection[band * rank + column];
+                reference[3U * atom + component] +=
+                    normalization * band_weights[band] * (std::conj(d_value) * u_value).real();
+            }
+        }
+    }
+    for (std::size_t index = 0; index < force.size(); ++index) {
+        EXPECT_NEAR(force[index], reference[index], 1.0e-13);
+    }
+    // 守卫：块长/偏移/梯度长 BAD_SHAPE；非有限/列原子越界 BAD_VALUE；空 rank 合法
+    const std::vector<std::vector<double>> bad_blocks = {{2.0, 0.0}, {1.0, 0.2, 0.2, 0.5}};
+    std::vector<std::span<const double>> bad_spans;
+    for (const std::vector<double>& block : bad_blocks) {
+        bad_spans.emplace_back(block);
+    }
+    EXPECT_EQ(adm::calc_quadratic_force_contraction(projection, projection_gradient, bad_spans, offsets,
+                                                    atom_of_column, band_weights, normalization,
+                                                    natom, force),
+              adm::BoxForceStatus::BAD_SHAPE);
+    const std::vector<std::size_t> bad_offsets = {0U, 1U, 5U};
+    EXPECT_EQ(adm::calc_quadratic_force_contraction(projection, projection_gradient, block_spans, bad_offsets,
+                                                    atom_of_column, band_weights, normalization,
+                                                    natom, force),
+              adm::BoxForceStatus::BAD_SHAPE);
+    const std::vector<Complex> short_gradient(projection_gradient.size() - 3U, Complex{1.0, 0.0});
+    EXPECT_EQ(adm::calc_quadratic_force_contraction(projection, short_gradient, block_spans, offsets,
+                                                    atom_of_column, band_weights, normalization,
+                                                    natom, force),
+              adm::BoxForceStatus::BAD_SHAPE);
+    std::vector<Complex> nan_projection = projection;
+    nan_projection[0] = Complex(std::nan(""), 0.0);
+    EXPECT_EQ(adm::calc_quadratic_force_contraction(nan_projection, projection_gradient, block_spans, offsets,
+                                                    atom_of_column, band_weights, normalization,
+                                                    natom, force),
+              adm::BoxForceStatus::BAD_VALUE);
+    const std::vector<std::int32_t> bad_atoms = {0, 0, 1, 3};
+    EXPECT_EQ(adm::calc_quadratic_force_contraction(projection, projection_gradient, block_spans, offsets,
+                                                    bad_atoms, band_weights, normalization, natom,
+                                                    force),
+              adm::BoxForceStatus::BAD_VALUE);
+    std::vector<double> empty_force(3U * natom, 5.0);
+    const std::vector<std::span<const double>> no_blocks;
+    const std::vector<std::size_t> zero_offsets = {0U};
+    EXPECT_EQ(adm::calc_quadratic_force_contraction({}, {}, no_blocks, zero_offsets, {},
+                                                    {}, normalization, natom, empty_force),
+              adm::BoxForceStatus::OK);
+    for (const double value : empty_force) {
+        EXPECT_DOUBLE_EQ(value, 0.0);
+    }
+}

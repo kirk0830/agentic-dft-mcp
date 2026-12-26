@@ -195,8 +195,9 @@ def _apply_box(session: Session, psi: np.ndarray, kb_strategy: str) -> np.ndarra
 
 
 def _flat_rows(session: Session, kb_strategy: str) -> int:
+    # 域 KB Allreduce 的紧凑 flat 行数 Σ_b row_counts[b]（flat_index 即落在该空间），非 β·Y 元素数。
     _, layout = prepare_box_operator(session, 0, kb_strategy)
-    return int(layout["row_offsets"][-1])
+    return int(np.sum(layout["row_counts"], dtype=np.int64))
 
 
 def _seed_wfc(session: Session) -> None:

@@ -1182,6 +1182,7 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
     case OP_BOX_EIGENSOLVE:
     case OP_BOX_DOMAIN_STATS:
     case OP_BOX_ENERGY:
+    case OP_BOX_FORCES:
     case OP_FETCH_METADATA:
         dispatch_primitive_request(context, request_op, fields, reply_op, reply_payload);
         return;

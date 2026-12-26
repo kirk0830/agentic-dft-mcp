@@ -18,6 +18,7 @@
 #include "adm/pw/box_spectral.h"
 #include "adm/pw/grid_interpolate.h"
 #include "adm/pw/hpsi.h"
+#include "adm/scf/box_force.h"
 #include "adm/scf/dense_matrix.h"
 #include "adm/scf/potential.h"
 
@@ -651,7 +652,8 @@ KappaCouplingData validate_kappa_coupling(CpuCalculationContext& context, bool k
     const auto box_grid_weights = context.box_grid_weights();
     const auto box_species = context.box_species();
     const auto spherical_offsets = context.box_spherical_offsets();
-    const auto spherical_weights = context.box_spherical_weights();
+    const auto spherical_weights =
+        context.box_spherical_ready() ? context.box_spherical_weights() : std::span<double>{};
     const std::size_t total_uniform_points =
         box_grid_offsets.empty() ? 0U : box_grid_offsets.back();
     const std::size_t total_spherical_points =
@@ -696,20 +698,29 @@ KappaCouplingData validate_kappa_coupling(CpuCalculationContext& context, bool k
             coupling.point_counts[box] = box_grid_offsets[box + 1U] - box_grid_offsets[box];
         }
     }
-    coupling.total_flat_rows = static_cast<std::size_t>(coupling.row_offsets.back());
+    // ADR-0085 D4：flat_index 处在**逐盒行相接的行空间**（长 Σ_b row_counts[b]），
+    // row_offsets 是 β·Y 元素表偏移（长 Σ_b row_counts[b]·npt_b ⇒ row_offsets.back() == beta_y.size()）。
+    // 旧实现把 row_offsets（元素偏移）当 flat 下标，多盒（npt_b>1）时会漏掉后续盒的 KB 贡献。
+    std::size_t total_rows = 0U;
     for (std::size_t box = 0; box < box_count; ++box) {
         const std::size_t row_count = static_cast<std::size_t>(coupling.row_counts[box]);
         if (row_count * coupling.point_counts[box] !=
             static_cast<std::size_t>(coupling.row_offsets[box + 1U] - coupling.row_offsets[box])) {
             throw std::invalid_argument("box Hpsi 的 S2 行数与盒点数不符（须重跑 init_box_cache）");
         }
+        total_rows += row_count;
+    }
+    coupling.total_flat_rows = total_rows;
+    for (const std::int64_t value : coupling.flat_index) {
+        if (value < 0 || static_cast<std::size_t>(value) >= coupling.total_flat_rows) {
+            throw std::invalid_argument("box Hpsi 的 KB 行下标超出逐盒行表行数（须重跑 init_box_cache）");
+        }
     }
     if (coupling.flat_index.size() == coupling.total_flat_rows) {
         std::vector<bool> visited(coupling.total_flat_rows, false);
         bool is_permutation = true;
         for (const std::int64_t value : coupling.flat_index) {
-            if (value < 0 || static_cast<std::size_t>(value) >= coupling.total_flat_rows ||
-                visited[static_cast<std::size_t>(value)]) {
+            if (visited[static_cast<std::size_t>(value)]) {
                 is_permutation = false;
                 break;
             }
@@ -777,7 +788,8 @@ std::shared_ptr<BoxDomainPlan> ensure_box_domain_plan(CpuCalculationContext& con
     // 球格点点序与逐盒权重映射与 W2 box_hamiltonian.cpp 原段完全一致。
     const auto box_species = context.box_species();
     const auto spherical_offsets = context.box_spherical_offsets();
-    const auto spherical_weights = context.box_spherical_weights();
+    const auto spherical_weights =
+        context.box_spherical_ready() ? context.box_spherical_weights() : std::span<double>{};
     if (!spherical_offsets.empty() && box_species.size() == box_count) {
         std::vector<std::size_t> spherical_point_offsets(box_count, 0U);
         std::vector<std::size_t> spherical_point_counts(box_count, 0U);
@@ -840,6 +852,11 @@ void box_domain_kb_apply(CpuCalculationContext& context, std::size_t ik, bool kb
     const std::size_t batch = coefficients.rows();
     const std::size_t kb_rank = coupling.flat_index.size();
     const std::size_t total_flat_rows = coupling.total_flat_rows;
+    std::vector<std::size_t> row_bases(coupling.row_counts.size() + 1U, 0U);
+    for (std::size_t box = 0; box < coupling.row_counts.size(); ++box) {
+        row_bases[box + 1U] =
+            row_bases[box] + static_cast<std::size_t>(coupling.row_counts[box]);
+    }
     std::array<std::uint64_t, 10>& stats = context.mutable_box_domain_stats();
 
     // 紧凑 flat Allreduce：全 rank 每次 KB apply 精确执行 1 次（total_flat_rows==0 亦一致）。
@@ -862,8 +879,9 @@ void box_domain_kb_apply(CpuCalculationContext& context, std::size_t ik, bool kb
                         psi_band[j] * point_plan.owned_int_weights[j];
                     const double* beta_column = coupling.beta_y.data() + element_start +
                                          point_plan.owned_local_p[j];
+                    const std::size_t row_base = row_bases[box];
                     for (std::size_t row = 0; row < row_count; ++row) {
-                        flat_band[element_start + row] += beta_column[row * npt] * weighted;
+                        flat_band[row_base + row] += beta_column[row * npt] * weighted;
                     }
                 }
             }
@@ -918,14 +936,196 @@ void box_domain_kb_apply(CpuCalculationContext& context, std::size_t ik, bool kb
             for (std::size_t j = begin; j < end; ++j) {
                 Complex total{};
                 const double* beta_column = coupling.beta_y.data() + element_start + point_plan.owned_local_p[j];
+                const std::size_t row_base = row_bases[box];
                 for (std::size_t row = 0; row < row_count; ++row) {
-                    total += sum_band[element_start + row] * beta_column[row * npt];
+                    total += sum_band[row_base + row] * beta_column[row * npt];
                 }
                 box_field_owned[ib * point_plan.owned_count + j] = total * point_plan.owned_int_weights[j];
             }
         }
     }
     domain_transpose_apply(context, fft, *plan, point_plan, box_field_owned, batch, coupling.c_kb, applied);
+}
+
+// ADR-0085 D4（W4-2）：盒力 SR/KB 两分项的属主空间分治本地部分和（同一域计划/同一 ψ 上盒；
+// F_sr 恒用均匀盒点，F_kb 按 kb_spherical 选点集；两者合并后由调用方单次 allreduce）。
+void box_domain_forces(CpuCalculationContext& context, std::size_t ik, bool kb_spherical,
+                       const BoxHpsiLayout& layout, const std::shared_ptr<BoxDomainPlan>& plan,
+                       const DenseMatrix& coefficients, std::span<const double> band_weights,
+                       std::span<double> short_partial, std::span<double> kb_partial) {
+    const std::size_t natom = context.forces_natom();
+    const std::size_t box_count = context.boxes_count();
+    const std::size_t total = 3U * natom;
+    if (short_partial.size() != total || kb_partial.size() != total) {
+        throw std::invalid_argument("box_domain_forces: 输出缓冲须为 (natom,3)");
+    }
+    std::fill(short_partial.begin(), short_partial.end(), 0.0);
+    std::fill(kb_partial.begin(), kb_partial.end(), 0.0);
+    const std::size_t band_count = band_weights.size();
+    if (natom == 0U || band_count == 0U) {
+        return;
+    }
+    if (box_count != natom) {
+        throw std::invalid_argument("box_domain_forces: 盒力要求一盒一原子（nbox == natom）");
+    }
+    if (static_cast<std::size_t>(coefficients.rows()) != band_count ||
+        static_cast<std::size_t>(coefficients.cols()) != context.map_wave(ik).ngmax) {
+        throw std::invalid_argument("box_domain_forces: 系数矩阵形状与带权/波映射不符");
+    }
+    const DomainFftRoute fft = make_domain_fft_route(context, ik);
+    const DomainPointPlan& uniform_plan = plan->uniform;
+    std::vector<Complex> psi_uniform;
+    if (uniform_plan.total_points > 0U) {
+        psi_uniform.assign(band_count * uniform_plan.owned_count, Complex{});
+        domain_w_apply(context, fft, *plan, uniform_plan, coefficients, psi_uniform);
+        const std::span<const double> short_gradient = context.box_short_gradient();
+        if (short_gradient.size() != 3U * uniform_plan.total_points) {
+            throw std::invalid_argument("box_domain_forces: v_sr 盒梯度表长与盒点数不符");
+        }
+        const double inverse_volume = 1.0 / context.volume();
+        const std::size_t owned = uniform_plan.owned_count;
+        for (std::size_t j = 0; j < owned; ++j) {
+            const std::size_t box = uniform_plan.owned_box[j];
+            const std::size_t global_p = uniform_plan.owned_global_ids[j];
+            double weight_sum = 0.0;
+            for (std::size_t band = 0; band < band_count; ++band) {
+                const double weight = band_weights[band];
+                if (weight == 0.0) {
+                    continue;
+                }
+                weight_sum += weight * std::norm(psi_uniform[band * owned + j]);
+            }
+            if (weight_sum == 0.0) {
+                continue;
+            }
+            const double factor = inverse_volume * uniform_plan.owned_int_weights[j] * weight_sum;
+            double* target = short_partial.data() + 3U * box;
+            target[0] += factor * short_gradient[3U * global_p];
+            target[1] += factor * short_gradient[3U * global_p + 1U];
+            target[2] += factor * short_gradient[3U * global_p + 2U];
+        }
+    }
+    const KappaCouplingData coupling =
+        validate_kappa_coupling(context, kb_spherical, layout, plan->grid_points);
+    const DomainPointPlan& kb_plan = kb_spherical ? plan->spherical : plan->uniform;
+    if (kb_plan.total_points == 0U) {
+        if (kb_spherical) {
+            throw std::invalid_argument("box_domain_forces: 球格点 KB 力要求已 setup 球格点");
+        }
+        return;
+    }
+    const std::size_t kb_rank = coupling.flat_index.size();
+    if (kb_rank == 0U) {
+        return;
+    }
+    const std::span<const double> gradient_table =
+        kb_spherical ? context.box_beta_y_gradient() : context.beta_y_uniform_gradient();
+    if (gradient_table.size() != 3U * coupling.beta_y.size()) {
+        throw std::invalid_argument("box_domain_forces: β·Y 梯度表长与 β·Y 表不符（须重跑 init_box_cache）");
+    }
+    std::vector<std::size_t> row_bases(box_count + 1, std::size_t{0});
+    for (std::size_t box = 0; box < box_count; ++box) {
+        row_bases[box + 1U] = row_bases[box] + static_cast<std::size_t>(coupling.row_counts[box]);
+    }
+    const std::size_t total_rows = row_bases.back();
+    if (total_rows == 0U) {
+        return;
+    }
+    std::vector<Complex> psi_kb_storage;
+    const Complex* psi_kb = psi_uniform.data();
+    if (kb_spherical) {
+        psi_kb_storage.assign(band_count * kb_plan.owned_count, Complex{});
+        domain_w_apply(context, fft, *plan, kb_plan, coefficients, psi_kb_storage);
+        psi_kb = psi_kb_storage.data();
+    }
+    const std::size_t owned = kb_plan.owned_count;
+    std::vector<Complex> flat_local(band_count * total_rows, Complex{});
+    for (std::size_t band = 0; band < band_count; ++band) {
+        Complex* flat_band = flat_local.data() + band * total_rows;
+        for (std::size_t j = 0; j < owned; ++j) {
+            const std::size_t box = kb_plan.owned_box[j];
+            const std::size_t local_p = kb_plan.owned_local_p[j];
+            const std::size_t npt = coupling.point_counts[box];
+            const std::size_t row_count = static_cast<std::size_t>(coupling.row_counts[box]);
+            const std::size_t element_start = static_cast<std::size_t>(coupling.row_offsets[box]);
+            const std::size_t row_base = row_bases[box];
+            const Complex weighted = kb_plan.owned_int_weights[j] * psi_kb[band * owned + j];
+            for (std::size_t row = 0; row < row_count; ++row) {
+                flat_band[row_base + row] +=
+                    coupling.beta_y[element_start + row * npt + local_p] * weighted;
+            }
+        }
+    }
+    std::vector<Complex> flat_sum(band_count * total_rows, Complex{});
+    allreduce(fft.cd, flat_local.data(), flat_sum.data(), band_count * total_rows);
+    std::vector<Complex> projection(band_count * kb_rank, Complex{});
+    for (std::size_t band = 0; band < band_count; ++band) {
+        for (std::size_t column = 0; column < kb_rank; ++column) {
+            const std::size_t row = static_cast<std::size_t>(coupling.flat_index[column]);
+            if (row >= total_rows) {
+                throw std::invalid_argument("box_domain_forces: KB 行下标越界（须重跑 init_box_cache）");
+            }
+            projection[band * kb_rank + column] = flat_sum[band * total_rows + row];
+        }
+    }
+    struct ColumnSlot {
+        std::size_t column;
+        std::size_t row_in_box;
+    };
+    std::vector<std::vector<ColumnSlot>> box_columns(box_count);
+    std::vector<std::int32_t> atom_of_column(kb_rank, 0);
+    for (std::size_t column = 0; column < kb_rank; ++column) {
+        const std::size_t row = static_cast<std::size_t>(coupling.flat_index[column]);
+        const auto upper = std::upper_bound(row_bases.begin(), row_bases.end(), row);
+        if (upper == row_bases.begin()) {
+            throw std::invalid_argument("box_domain_forces: KB 行下标不属于任何盒");
+        }
+        const std::size_t box =
+            static_cast<std::size_t>(upper - row_bases.begin()) - 1U;
+        if (box >= box_count || row >= row_bases[box + 1U]) {
+            throw std::invalid_argument("box_domain_forces: KB 行下标不属于任何盒");
+        }
+        atom_of_column[column] = static_cast<std::int32_t>(box);
+        box_columns[box].push_back(ColumnSlot{column, row - row_bases[box]});
+    }
+    std::vector<Complex> gradient_projection(band_count * kb_rank * 3, Complex{});
+    for (std::size_t band = 0; band < band_count; ++band) {
+        const Complex* psi_band = psi_kb + band * owned;
+        for (std::size_t j = 0; j < owned; ++j) {
+            const std::size_t box = kb_plan.owned_box[j];
+            if (box_columns[box].empty()) {
+                continue;
+            }
+            const std::size_t local_p = kb_plan.owned_local_p[j];
+            const std::size_t npt = coupling.point_counts[box];
+            const std::size_t row_count = static_cast<std::size_t>(coupling.row_counts[box]);
+            const std::size_t element_start = static_cast<std::size_t>(coupling.row_offsets[box]);
+            const Complex weighted = kb_plan.owned_int_weights[j] * psi_band[j];
+            for (const ColumnSlot& slot : box_columns[box]) {
+                if (slot.row_in_box >= row_count) {
+                    throw std::invalid_argument("box_domain_forces: KB 行号超出盒 β·Y 行数");
+                }
+                Complex* u_value =
+                    gradient_projection.data() + (band * kb_rank + slot.column) * 3U;
+                for (std::size_t component = 0; component < 3U; ++component) {
+                    const std::size_t index =
+                        3U * element_start + (3U * slot.row_in_box + component) * npt + local_p;
+                    // ∂A/∂R_a = −∫ ∇_r(β·Y) ψ（对固定盒点求导的两次负号之一在此体现）
+                    u_value[component] -= weighted * gradient_table[index];
+                }
+            }
+        }
+    }
+    std::vector<double> kb_local(total, 0.0);
+    const BoxForceStatus status = calc_quadratic_force_contraction(
+        projection, gradient_projection, coupling.blocks, coupling.block_offsets, atom_of_column, band_weights,
+        -2.0 / context.volume(), natom, kb_local);
+    if (status != BoxForceStatus::OK) {
+        throw std::invalid_argument("box_domain_forces: KB 二次型力收缩核拒绝输入");
+    }
+    for (std::size_t index = 0; index < total; ++index) {
+        kb_partial[index] += kb_local[index];
+    }
 }
 
 DavidsonApplier make_box_hpsi_applier(CpuCalculationContext& context, std::size_t ik,

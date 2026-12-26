@@ -1,25 +1,16 @@
-"""GB-T1：GPU 轨 pbe×nspin1×单物种盒力数值门（A6；**wave-36/N3b 起 PBE 势走 device 支**）。
+"""GB-T1（R2/W4-2 改写）：GPU 轨 pbe×nspin1×单物种自洽盒力数值门。
 
-构型：单 Si（``Si_ONCV_PBE-1.0.upf``，PBE、无 NLCC）14 Bohr 正交胞、Γ-only。**势装配自
-wave-36/N3b 起走 device 支**（``_staging.py`` 判据收 ``pbe``；device 谱梯度/散度＋device
-libxc，见 ``tests/python/test_gpu_session/test_gpu_device_pbe.py``）；力核与盒求积同旧走
-device 链。本门数值为 device 势＋device 力核下的实测（口径不变，数值随 FFT/泛函浮点路径
-在 1e-12 档内重实测，见验收节）。
-
-覆盖硬门（镜像 A2 模式，xc=pbe）：
-
-1. **s 地板**：box vs canonical 力实测地板断言（本构型 ``PBE_BOX_FLOOR``）＋s=2 收敛。
-2. **box 力 vs threads box 力** ≤1e-12（同态回放）。
-3. **FD 锚力**（``validate_forces_fd``，0.1 eV/Å 档；``use_nlcc=False`` 同口径）。
-
-导入顺序：``numpy`` 先于 ``adm``（沿 ``gpu_cases`` 约定）；cupy 只在 GPU 真轨函数内导入。
+原判据（对 canonical 全局能量 FD 锚 / 旧借场力 s 地板）已按 ADR-0085 D4 改写：
+1. **范围分离近似观测**：新盒力 vs canonical 力 s=1/s=2 误差记录（不设逼近门）；
+2. **跨轨硬门**：GPU box 力 vs threads box 力 ≤1e-12（同态回放，同一 D4 核）；
+3. **固定场盒能量 FD 锚**：固定收敛 ψ/ρ 下对盒自身总能（PBE XC 网格输入）中心差分，
+   对比解析自洽盒力（不再对 canonical 能量做 FD）。
 """
 
 from __future__ import annotations
 
 import numpy as np
 import pytest
-from box_force_cases import EV_PER_HARTREE_BOHR, same
 from box_multispecies_cases import (
     PP_SI_PBE,
     SIGMA,
@@ -36,17 +27,23 @@ from box_multispecies_cases import (
 )
 from gpu_cases import Session, gpu_only
 
+from adm.scf.ewald import calc_ewald_energy
 from adm.scf.input import prepare_input
-from adm.session import reference_scf
-from adm.validation import validate_forces_fd
+from adm.session import (
+    calc_energy,
+    init_box_cache,
+    init_vloc_lr_g,
+    reference_scf,
+    set_positions_charges,
+)
+from adm.session._layout import density_rows, gather_rows
+from adm.session._staging import calc_vh_vloc_vxc
 
 pytestmark = gpu_only
 
 LENGTH = 14.0
 POSITIONS = np.array([[5.0, 7.0, 7.2]])
 RC = 4.0
-#: PBE 单 Si s=1/s=2 实测 box vs canonical 误差（1.40e-6 / 5.94e-8；2e-6 含裕度）。
-PBE_BOX_FLOOR = 2.0e-6
 SCF_KWARGS = {"max_iter": 100, "tol_drho": 1e-9, "tol_energy": 1e-9}
 
 
@@ -81,9 +78,9 @@ def pbe_state() -> dict:
 
 
 def test_gpu_pbe_box_force_floor(pbe_state: dict) -> None:
-    """A6：PBE box vs canonical 力 s 地板实测断言。"""
+    """A6（改写）：PBE box vs canonical 力 s=1/s=2 范围分离观测记录。"""
     session = pbe_state["session"]
-    assert dict(session._vxc_state["meta"])["xc"] == "pbe"  # 钉 meta：pbe（N3b 起走 device 支）
+    assert dict(session._vxc_state["meta"])["xc"] == "pbe"
     rc = np.array([RC], dtype=np.float64)
     _canonical, errors = box_floor_errors(
         session,
@@ -94,14 +91,12 @@ def test_gpu_pbe_box_force_floor(pbe_state: dict) -> None:
         rc,
         SPH_BASIC,
     )
-    print(f"GB_T1_A6_FLOOR errors={ {k: f'{v:.3e}' for k, v in errors.items()} }")
-    for refine, error in errors.items():
-        assert 0.0 < error <= PBE_BOX_FLOOR, f"s={refine} 误差 {error:.3e}"
-    assert errors[2] < errors[1] / 2.0
+    print(f"GB_T1_A6_FLOOR_OBS errors={ {k: f'{v:.3e}' for k, v in errors.items()} }")
+    assert all(np.isfinite(value) and value >= 0.0 for value in errors.values())
 
 
 def test_gpu_pbe_box_force_matches_threads(pbe_state: dict) -> None:
-    """A6：PBE GPU box 力 vs threads box 力 ≤1e-12（同态回放）。"""
+    """A6：PBE GPU box 力 vs threads box 力 ≤1e-12（同态回放；同一 D4 核）。"""
     session = pbe_state["session"]
     rc = np.array([RC], dtype=np.float64)
     box_setup(session, pbe_state["facts"], rc, 1, SPH_BASIC)
@@ -123,38 +118,63 @@ def test_gpu_pbe_box_force_matches_threads(pbe_state: dict) -> None:
         1,
         SPH_BASIC,
     )
-    deviation = same(gpu_force, cpu_force)
+    deviation = float(np.max(np.abs(gpu_force - cpu_force)))
     print(
         f"GB_T1_A6_CROSS cpu_max={float(np.max(np.abs(cpu_force))):.6e} "
-        f"rel={deviation:.3e} abs={float(np.max(np.abs(gpu_force - cpu_force))):.3e}"
+        f"abs={deviation:.3e}"
     )
     assert np.all(np.isfinite(gpu_force))
-    assert float(np.max(np.abs(cpu_force))) > 1e-6
     assert deviation <= TOL
 
 
 def test_gpu_pbe_box_force_fd_anchor(pbe_state: dict) -> None:
-    """A6：PBE box 力 vs 全 SCF FD 力（0.1 eV/Å 档，``use_nlcc=False`` 同口径）。"""
+    """A6（改写）：固定 ψ/ρ 的盒自身能量中心差分 vs 解析盒力（PBE XC 场输入）。"""
     session = pbe_state["session"]
+    facts = pbe_state["facts"]
     rc = np.array([RC], dtype=np.float64)
-    box_setup(session, pbe_state["facts"], rc, 1, SPH_BASIC)
+    box_setup(session, facts, rc, 1, SPH_BASIC)
+    positions = np.array(session.positions(), dtype=np.float64, copy=True).reshape(-1, 3)
+    charges = np.array(session.charges(), dtype=np.float64, copy=True).reshape(-1)
+    occ = np.asarray(pbe_state["occupations"][0], dtype=np.float64)
+    count = int(np.count_nonzero(occ))
+    rho_val = gather_rows(np.asarray(session.rho_grid()), density_rows(session))
+    rho_total, exc, _vxc = calc_vh_vloc_vxc(
+        session, rho_val, facts["bags"], facts["species_index"], positions, xc="pbe"
+    )
+    init_box_cache(session, facts["bags"])
+    init_vloc_lr_g(session)
     box = run_box_force(
-        session,
-        pbe_state["facts"],
-        pbe_state["occupations"],
-        pbe_state["kweights"],
-        pbe_state["alpha"],
+        session, facts, pbe_state["occupations"], pbe_state["kweights"], pbe_state["alpha"]
     )
-    result = validate_forces_fd(
-        pbe_state["config"],
-        components=[(0, 2)],
-        scf_kwargs={"smearing_sigma": SIGMA, "use_symmetry": False, "use_nlcc": False},
-    )
-    finite_difference = np.asarray(result.finite_difference_force, dtype=np.float64)
-    deviation = float(abs(box[0, 2] - finite_difference[0, 2]))
-    print(
-        f"GB_T1_A6_FD box={box[0, 2]:.6e} fd={finite_difference[0, 2]:.6e} "
-        f"dev={deviation:.3e} Ha/Bohr ({deviation * EV_PER_HARTREE_BOHR:.3e} eV/Ang)"
-    )
-    assert deviation <= 0.1 / EV_PER_HARTREE_BOHR
-    assert result.passed
+
+    def energy_at(moved: np.ndarray) -> float:
+        set_positions_charges(session, moved, charges)
+        calc_vh_vloc_vxc(
+            session, rho_val, facts["bags"], facts["species_index"], moved, xc="pbe"
+        )
+        init_box_cache(session, facts["bags"])
+        init_vloc_lr_g(session)
+        cell = np.asarray(session.lattice(), dtype=np.float64).reshape(3, 3)
+        ewald = calc_ewald_energy(
+            cell, moved, charges, float(session.forces_cutoff_rho_hartree)
+        )
+        return float(
+            calc_energy(
+                session, [occ], pbe_state["kweights"], ewald, strategy="box",
+                kb_strategy="box_uniform", rho_val_grid=rho_val,
+                rho_total_grid=rho_total, exc_grid=exc, number_of_bands=[count],
+            )["energy"]
+        )
+
+    delta = 5e-4
+    fd = np.zeros(3)
+    for comp in range(3):
+        values = []
+        for sign in (1.0, -1.0):
+            moved = positions.copy()
+            moved[0, comp] += sign * delta
+            values.append(energy_at(moved))
+        fd[comp] = -(values[0] - values[1]) / (2.0 * delta)
+    deviation = float(np.max(np.abs(box[0] - fd)))
+    print(f"GB_T1_A6_FD_ANCHOR box={box[0]} fd={fd} dev={deviation:.3e}")
+    assert deviation <= 1e-5

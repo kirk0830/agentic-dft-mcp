@@ -115,6 +115,10 @@ FIELDS: dict[str, FieldSpec] = {
     "box_rank_route": FieldSpec(ops.FIELD_BOX_RANK_ROUTE, REPLICATED, np.float64),
     # ---- wave-22/B2a（ADR-0056 §11）：S1/S2 盒缓存表五场（f64；无索引槽；各 rank 同值 replicated）--
     "box_beta_y_uniform": FieldSpec(ops.FIELD_BOX_BETAY_UNIFORM, REPLICATED, np.float64),
+    # ADR-0085 D4：uniform β·Y Cartesion 梯度表（与 box_beta_y_uniform 同批构建/同就绪位）。
+    "box_beta_y_uniform_gradient": FieldSpec(
+        ops.FIELD_BOX_UNIFORM_GRADIENT, REPLICATED, np.float64
+    ),
     "box_beta_y_spherical": FieldSpec(ops.FIELD_BOX_BETAY_SPHERICAL, REPLICATED, np.float64),
     "box_short_values": FieldSpec(ops.FIELD_BOX_SHORT_VALUES, REPLICATED, np.float64),
     # ADR-0085 D4/D8：∇v_sr 盒点梯度表（(Σnb,3) 点主序）与固定盒点绝对坐标（(Σnb,3) 展平）。

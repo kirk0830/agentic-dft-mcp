@@ -218,6 +218,9 @@ def build_descriptor(
         # ADR-0085 D4/D8：固定锚几何 + ∇v_sr 表的驻留字节单列（不混入既有 ``cache_bytes`` 口径）。
         "box_points_bytes": 8 * 3 * total_points,
         "box_short_gradient_bytes": 8 * 3 * total_points,
+        # ADR-0085 D4：uniform β·Y Cartesian 梯度表（3·Σ_b rows_b·npt_b 个 f64；独立字节键，
+        # 不改动既有 ``cache_bytes`` 口径）。
+        "beta_y_uniform_gradient_bytes": 8 * 3 * uniform_total,
         "cache_bytes_by_box": [int(value) for value in bytes_by_box],
         "coupling_cache_bytes": int(coupling_cache_bytes),
         "spherical_stencil_point_counts": [int(value) for value in spherical_stencil_counts],

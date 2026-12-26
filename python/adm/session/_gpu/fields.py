@@ -71,6 +71,7 @@ BOX_SPLINE_FIELDS = ("box_beta_spline", "box_short_spline")
 #: S2 盒缓存表 + C20 ∇βY 梯度表 device 槽名（G2；名同 threads/MPI 访问器；顺序稳定）。
 BOX_CACHE_TABLE_FIELDS = (
     "box_beta_y_uniform",
+    "box_beta_y_uniform_gradient",
     "box_beta_y_spherical",
     "box_beta_y_gradient",
     "box_short_values",
@@ -161,6 +162,7 @@ FIELDS: dict[str, FieldSpec] = {
     "box_beta_spline": FieldSpec(np.float64, SPECIES, "boxes"),
     "box_short_spline": FieldSpec(np.float64, SPECIES, "boxes"),
     "box_beta_y_uniform": FieldSpec(np.float64, NONE, "boxes"),
+    "box_beta_y_uniform_gradient": FieldSpec(np.float64, NONE, "boxes"),
     "box_beta_y_spherical": FieldSpec(np.float64, NONE, "boxes"),
     "box_beta_y_gradient": FieldSpec(np.float64, NONE, "boxes"),
     "box_short_values": FieldSpec(np.float64, NONE, "boxes"),

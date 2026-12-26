@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "adm/binding/context_kernels.h"
+#include "adm/scf/box_force.h"
 #include "adm/scf/dense_matrix.h"
 #include "adm/scf/linear_algebra.h"
 #include "adm/scf/pwproj.h"
@@ -448,6 +449,101 @@ void expose_binding_kernels(py::class_<CpuCalculationContext>& wrapper) {
             "list[int32]、presence uint8、occupations_by_k list[float64]（外长 nk）、kweights\n"
             "float64 (nk,)。返回 (status, force_result[natom,3] Hartree/Bohr)。\n"
             "**ρ_total 约定**：调用前 Python 把累加价密度写进 rho_grid()。")
+
+        // ---- ADR-0085 D4（W4-2）：自洽盒力（threads 轨主入口 + 分项调试）-------------------
+        .def(
+            "box_hamiltonian_forces",
+            [](CpuCalculationContext& context, std::size_t ik, bool kb_spherical,
+               py::object box_layout, py::handle band_weights, double alpha) {
+                if (!context.setup_done()) {
+                    throw std::runtime_error("box_hamiltonian_forces 须先 setup");
+                }
+                require_ready(context.eigensolve_ready(), "box_hamiltonian_forces");
+                require_ready(context.kb_ready(), "box_hamiltonian_forces");
+                require_ready(context.forces_ready(), "box_hamiltonian_forces");
+                require_ready(context.potential_ready(), "box_hamiltonian_forces");
+                require_ready(context.rho_ready(), "box_hamiltonian_forces");
+                require_ready(context.box_cache_ready(), "box_hamiltonian_forces");
+                require_ready(context.vloc_lr_ready(), "box_hamiltonian_forces");
+                if (ik >= context.nk()) {
+                    throw py::value_error("box_hamiltonian_forces 的 ik 越界（nk = " +
+                                          std::to_string(context.nk()) + "）");
+                }
+                py::array weights_array =
+                    checked_array(band_weights, py::dtype::of<double>(), "band_weights");
+                if (weights_array.ndim() != 1) {
+                    throw py::value_error("box_hamiltonian_forces 的 band_weights 须为一维 float64");
+                }
+                const std::size_t band_count = static_cast<std::size_t>(weights_array.size());
+                if (band_count > context.nband()) {
+                    throw py::value_error("band_weights 长度不得超过 nband（" +
+                                          std::to_string(context.nband()) + "）");
+                }
+                const std::span<const double> weights(static_cast<const double*>(weights_array.data()),
+                                                      band_count);
+                const BoxHpsiLayout layout = parse_box_layout(box_layout);
+                const std::size_t natom = context.forces_natom();
+                py::array_t<double> force_result = zeroed_matrix<double>(natom, 3);
+                std::span<double> force_values(force_result.mutable_data(), 3 * natom);
+                const BoxForceStatus status = calc_box_hamiltonian_forces(
+                    context, ik, kb_spherical, layout, weights, alpha, force_values);
+                return py::make_tuple(static_cast<int>(status), force_result);
+            },
+            py::arg("ik"), py::arg("kb_spherical"), py::arg("box_layout"), py::arg("band_weights"),
+            py::arg("alpha"),
+            "自洽盒力（ADR-0085 D4）：F_sr + F_kb + F_lr + F_ewald，返回 (status, force[natom,3])。\n"
+            "读取驻留 wfc(ik) 前 band_weights.size() 带与驻留盒表/密度谱/KB 耦合块；"
+            "F_sr/F_kb 属主域核算本地部分和后单次 (3·natom) allreduce。")
+        .def(
+            "box_hamiltonian_forces_parts",
+            [](CpuCalculationContext& context, std::size_t ik, bool kb_spherical,
+               py::object box_layout, py::handle band_weights, double alpha) {
+                if (!context.setup_done()) {
+                    throw std::runtime_error("box_hamiltonian_forces_parts 须先 setup");
+                }
+                require_ready(context.eigensolve_ready(), "box_hamiltonian_forces_parts");
+                require_ready(context.kb_ready(), "box_hamiltonian_forces_parts");
+                require_ready(context.forces_ready(), "box_hamiltonian_forces_parts");
+                require_ready(context.potential_ready(), "box_hamiltonian_forces_parts");
+                require_ready(context.rho_ready(), "box_hamiltonian_forces_parts");
+                require_ready(context.box_cache_ready(), "box_hamiltonian_forces_parts");
+                require_ready(context.vloc_lr_ready(), "box_hamiltonian_forces_parts");
+                if (ik >= context.nk()) {
+                    throw py::value_error("box_hamiltonian_forces_parts 的 ik 越界");
+                }
+                py::array weights_array =
+                    checked_array(band_weights, py::dtype::of<double>(), "band_weights");
+                if (weights_array.ndim() != 1) {
+                    throw py::value_error("band_weights 须为一维 float64");
+                }
+                const std::size_t band_count = static_cast<std::size_t>(weights_array.size());
+                if (band_count > context.nband()) {
+                    throw py::value_error("band_weights 长度不得超过 nband");
+                }
+                const std::span<const double> weights(
+                    static_cast<const double*>(weights_array.data()), band_count);
+                const BoxHpsiLayout layout = parse_box_layout(box_layout);
+                const std::size_t natom = context.forces_natom();
+                py::array_t<double> total = zeroed_matrix<double>(natom, 3);
+                py::array_t<double> short_part = zeroed_matrix<double>(natom, 3);
+                py::array_t<double> kb_part = zeroed_matrix<double>(natom, 3);
+                py::array_t<double> long_part = zeroed_matrix<double>(natom, 3);
+                py::array_t<double> ewald_part = zeroed_matrix<double>(natom, 3);
+                std::span<double> total_values(total.mutable_data(), 3 * natom);
+                std::span<double> short_values(short_part.mutable_data(), 3 * natom);
+                std::span<double> kb_values(kb_part.mutable_data(), 3 * natom);
+                std::span<double> long_values(long_part.mutable_data(), 3 * natom);
+                std::span<double> ewald_values(ewald_part.mutable_data(), 3 * natom);
+                const BoxForceStatus status = calc_box_forces_parts(
+                    context, ik, kb_spherical, layout, weights, alpha, total_values, short_values,
+                    kb_values, long_values, ewald_values);
+                return py::make_tuple(static_cast<int>(status), total, short_part, kb_part,
+                                      long_part, ewald_part);
+            },
+            py::arg("ik"), py::arg("kb_spherical"), py::arg("box_layout"), py::arg("band_weights"),
+            py::arg("alpha"),
+            "自洽盒力分项调试版：返回 (status, total, F_sr, F_kb, F_lr, F_ewald) 六个量"
+            "（各 (natom,3) Hartree/Bohr）。")
 
         // ---- T3c-4b：应力七分项（逐 k 两项 + 全局五项）。数值核零改，k 权重/求和在 Python ----
         .def(

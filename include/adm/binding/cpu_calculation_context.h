@@ -29,6 +29,9 @@ namespace adm {
 // src/scf/box_hamiltonian.cpp，本头只持 shared_ptr，析构在 .cpp 非 inline）。
 struct BoxDomainPlan;
 
+// ADR-0085 D4：盒力核返回码（定义在 adm/scf/box_force.h；本头只前向声明以避免环依赖）。
+enum class BoxForceStatus : int;
+
 //: Wang mask 径向表单物种元素数上界（防失误/恶意请求触发巨量驻留分配；物理上 nmesh 为 O(10²–10⁴)，
 //: 1M double = 8 MiB/物种，留约 3 个数量级余量，同时把单槽置于 8 GB 显存/19 GB 主机内存预算内）。
 inline constexpr std::size_t MASK_RADIAL_LIMIT = 1u << 20;
@@ -538,6 +541,11 @@ public:
     //: β·Y 球格点表实际重建计数（单调；同内容键跳过不增）。
     std::uint64_t spherical_table_build_count() const noexcept;
     std::span<double> box_beta_y_uniform() noexcept;
+    //: β·Y 的 Cartesian 梯度表（uniform 档，ADR-0085 D4 uniform 力；S2 uniform 族，与
+    //: `box_beta_y_uniform` 同批构建/同槽生命周期/同内容键）：逐盒 (3·nrow_{κ(b)}, npoint_b)
+    //: 行主序相接（盒升序，与 box_beta_y_uniform 同切分），行序 = 3·table_row + component
+    //: （component 0/1/2 = x/y/z）；与 `calc_beta_y_gradient` 同一 C++ 核（零新梯度公式）。
+    std::span<double> beta_y_uniform_gradient() noexcept;
     std::span<double> box_beta_y_spherical() noexcept;
     //: β·Y 的 Cartesian 梯度表（C20 盒 KB 力核 b 的 `u` 行表；S2 球格点族，与
     //: `box_beta_y_spherical` 同槽生命周期/内容键）：**按盒堆叠**逐盒 (3·nrow_{κ(b)},
@@ -555,6 +563,16 @@ public:
     std::span<double> box_upload_offsets() noexcept;
     //: 逐原子物种号（prepare_box_cache 输入小表的只读视图；server kb act 消费）。
     std::span<const std::uint32_t> box_species() const noexcept;
+
+    // ---- ADR-0085 D4（W4-2）：盒力长程项与 Ewald 项（驻留表消费；结果累加进 force_result）----
+    //: 盒长程局域力 F_lr：每次调用按当前驻留密度 G 块 |G| 用 S1 ``box_short_splines_`` 调既有
+    //: ``calc_short_radial_fourier`` 得 v̂_sr,κ(|G|)/Ω，配驻留 ``vloc_form_factor`` 构造逐物种
+    //: Ṽ_lr,κ = Ṽ_loc,κ − v̂_sr,κ/Ω，逐物种调 ``calc_form_factor_force``（内部 allreduce），
+    //: 结果按物种原子行累加进 ``force_result``（(natom,3) 行主序；不清零）。
+    BoxForceStatus box_hamiltonian_forces_lr(std::span<double> force_result);
+    //: 盒 Ewald 力：复用驻留 ``ewald_g_cart_``/… 缓冲调 ``calc_force_ewald``（内部单次 allreduce），
+    //: 结果累加进 ``force_result``（不覆盖；不重置其余分项）。``alpha <= 0`` 走自动选取。
+    BoxForceStatus box_hamiltonian_forces_ewald(double alpha, std::span<double> force_result);
     //: 球格点逐物种前缀和（长 nspecies+1；球格点未 setup ⇒ 空）。server kb spherical 消费。
     std::span<const std::size_t> box_spherical_offsets() const noexcept;
 
@@ -1036,6 +1054,8 @@ private:
     bool spherical_table_ready_ = false;
     std::uint64_t spherical_table_build_count_ = 0U;
     Buffer<double> box_beta_y_uniform_;
+    //: ADR-0085 D4：β·Y 梯度表（uniform 档；3·行 × 点；与 box_beta_y_uniform 同批提交/作废）。
+    Buffer<double> beta_y_uniform_gradient_;
     Buffer<double> box_beta_y_spherical_;
     //: C20：β·Y 球格点梯度表（3·行 × 点；与 box_beta_y_spherical 同独立键/同生命周期）。
     Buffer<double> box_beta_y_gradient_;

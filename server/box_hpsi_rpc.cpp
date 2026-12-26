@@ -19,6 +19,7 @@
 #include "adm/rpc/ops.h"
 #include "adm/scf/davidson.h"
 #include "adm/scf/dense_matrix.h"
+#include "adm/scf/box_force.h"
 #include "adm/scf/box_hamiltonian.h"
 #include "adm/scf/potential.h"
 
@@ -435,6 +436,65 @@ void dispatch_box_energy(CpuCalculationContext& context, std::span<const FieldVa
         array_field(DTYPE_FLOAT64, global.size(), global.data(), global.size() * sizeof(double))};
     reply_op = adm::reply_op(OP_BOX_ENERGY);
     reply_payload = encode_reply(OP_BOX_ENERGY, 0, reply, "");
+}
+
+// wave-39/W4-2（ADR-0085 D4）：盒自洽力 server 计算（与 threads 绑定同一 C++ 核
+// `calc_box_hamiltonian_forces`：属主空间分治 SR/KB 单次小向量 allreduce + LR/Ewald 各自归约）。
+// 请求不携带任何大场（只 ik/kb_spherical/带权小数组/布局三表/alpha）；回复仅 (3·natom,) f64。
+void dispatch_box_forces(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                         std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    require_field_count(fields, 7, "BOX_FORCES");
+    const std::uint64_t ik = unsigned_of(typed_field(fields, 0, FieldKind::U32, "BOX_FORCES"),
+                                         "BOX_FORCES ik");
+    const bool kb_spherical =
+        unsigned_of(typed_field(fields, 1, FieldKind::U32, "BOX_FORCES"),
+                    "BOX_FORCES kb_spherical") != 0;
+    if (!check_ready(context, static_cast<std::size_t>(ik), OP_BOX_FORCES, "BOX_FORCES", reply_op,
+                     reply_payload)) {
+        return;
+    }
+    if (!context.potential_ready() || !context.rho_ready()) {
+        answer_status(OP_BOX_FORCES, HOT_STATUS_NOT_READY,
+                      "BOX_FORCES 须在势场与密度就绪（calc_vh_vloc_vxc / rho）之后", reply_op,
+                      reply_payload);
+        return;
+    }
+    const std::vector<double> weights =
+        float64_values(typed_field(fields, 2, FieldKind::ARRAY, "BOX_FORCES"),
+                       "BOX_FORCES weights_f64");
+    const BoxHpsiLayout layout = decode_layout(fields, 3, "BOX_FORCES");
+    const double alpha = real_of(typed_field(fields, 6, FieldKind::F64, "BOX_FORCES"),
+                                 "BOX_FORCES alpha");
+    const std::size_t natom = context.forces_natom();
+    if (!layout_sizes_valid(layout, context) || weights.size() > context.nband() ||
+        natom == 0U) {
+        answer_status(OP_BOX_FORCES, HOT_STATUS_BAD_REQUEST,
+                      "BOX_FORCES 权重/布局或驻留 meta 与当前 context 不符", reply_op,
+                      reply_payload);
+        return;
+    }
+    std::vector<double> force(3U * natom, 0.0);
+    try {
+        const BoxForceStatus status = calc_box_hamiltonian_forces(
+            context, static_cast<std::size_t>(ik), kb_spherical, layout, weights, alpha,
+            std::span<double>(force.data(), force.size()));
+        if (status != BoxForceStatus::OK) {
+            answer_status(OP_BOX_FORCES, HOT_STATUS_BAD_REQUEST,
+                          "BOX_FORCES 盒力核拒绝输入（status=" +
+                              std::to_string(static_cast<int>(status)) + "）",
+                          reply_op, reply_payload);
+            return;
+        }
+    } catch (const std::exception& exc) {
+        answer_status(OP_BOX_FORCES, HOT_STATUS_BAD_REQUEST,
+                      std::string("BOX_FORCES 盒力核拒绝：") + exc.what(), reply_op,
+                      reply_payload);
+        return;
+    }
+    const std::array<FieldValue, 1> reply{
+        array_field(DTYPE_FLOAT64, force.size(), force.data(), force.size() * sizeof(double))};
+    reply_op = adm::reply_op(OP_BOX_FORCES);
+    reply_payload = encode_reply(OP_BOX_FORCES, 0, reply, "");
 }
 
 } // namespace adm

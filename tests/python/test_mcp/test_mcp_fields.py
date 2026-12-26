@@ -76,6 +76,7 @@ def _gpu_box_device_names() -> set[str]:
         "box_spherical_points",
         "box_spherical_weights",
         "box_beta_y_uniform",
+        "box_beta_y_uniform_gradient",
         "box_beta_y_spherical",
         "box_short_values",
         "box_short_gradient",
@@ -164,7 +165,7 @@ def test_registry_registers_63_fields() -> None:
     S1/S2 盒缓存表五场 + wave-22/B2b psinkr / vloc_lr_g 两场 + wave-22/B5a-sph 球格点 stencil
     表两场 + wave-22/B6a-1a 盒→rank 划分计划两场）。
     〔wave-22/B5-del：旧全局子集几何四场退役，-4〕。"""
-    assert len(FIELDS) == 63
+    assert len(FIELDS) == 64
 
 
 def test_authoritative_names_equal_gpu_transport_table() -> None:
@@ -283,7 +284,7 @@ def test_pushable_matches_facade_write_points() -> None:
     declared = {spec.name for spec in FIELDS.values() if spec.pushable}
     with_writer = {name for name in FIELDS if hasattr(Session, "push_" + name)}
     assert declared == with_writer
-    assert len(declared) == 48
+    assert len(declared) == 49
     assert "kb_p" not in declared, "kb_p 生产 push 通道 25e-3b 已删（只读观测）"
 
 

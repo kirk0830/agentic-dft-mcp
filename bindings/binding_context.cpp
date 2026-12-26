@@ -1360,6 +1360,17 @@ void expose_binding(py::module_& scope) {
             py::arg("writeable") = false,
             "kb β·Y 盒表（uniform，逐盒 (nrow_κ, npoint_b) 行主序相接；不折权重 w），只读视图。")
         .def(
+            "box_beta_y_uniform_gradient",
+            [](py::object self, bool writeable) {
+                CpuCalculationContext& context = self.cast<CpuCalculationContext&>();
+                require_ready(context.box_cache_ready(), "box_beta_y_uniform_gradient");
+                return double_flat(std::move(self), context.beta_y_uniform_gradient(),
+                                   !writeable);
+            },
+            py::arg("writeable") = false,
+            "kb β·Y 盒表 Cartesian 梯度表（uniform 档；逐盒 (3·nrow_κ, npoint_b) 行主序相接，"
+            "行序 = 3·table_row + component；与 box_beta_y_uniform 同批构建），只读视图。")
+        .def(
             "box_beta_y_spherical",
             [](py::object self, bool writeable) {
                 CpuCalculationContext& context = self.cast<CpuCalculationContext&>();

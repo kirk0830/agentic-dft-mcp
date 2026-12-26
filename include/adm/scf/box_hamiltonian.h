@@ -38,4 +38,14 @@ void box_domain_kb_apply(CpuCalculationContext& context, std::size_t ik, bool kb
 DavidsonApplier make_box_hpsi_applier(
     CpuCalculationContext& context, std::size_t ik, bool kb_spherical, BoxHpsiLayout layout);
 
+// ADR-0085 D4（W4-2）：盒力 SR/KB 两分项的**本 rank 本地部分和**（属主空间分治核，零额外
+// 全网格收集）：``coefficients`` 为 (nband, ng_w(ik)) 待求力波函数系数；
+// ``band_weights`` 逐带有效权重（与 coefficients 行对齐）；输出 ``short_partial``（F_sr，
+// (natom,3) 覆盖写）与 ``kb_partial``（F_kb，纯本地部分和，覆盖写）。两者合并后由调用方做
+// 单次 allreduce。F_sr 始终用均匀盒点；F_kb 按 ``kb_spherical`` 选球格点/均匀盒点。
+void box_domain_forces(CpuCalculationContext& context, std::size_t ik, bool kb_spherical,
+                       const BoxHpsiLayout& layout, const std::shared_ptr<BoxDomainPlan>& plan,
+                       const DenseMatrix& coefficients, std::span<const double> band_weights,
+                       std::span<double> short_partial, std::span<double> kb_partial);
+
 } // namespace adm
