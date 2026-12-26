@@ -32,8 +32,6 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from adm.scf.hamiltonian_gpu import hpsi_kb
-
 from .box_quadrature import (
     BAND_CHUNK,
     integrate_boxes,
@@ -98,31 +96,6 @@ def _becp(workspace: object, descriptor: dict, values_dev, f_blocks, weight_bloc
     return flat[:, index]
 
 
-def _coupling_device(workspace: object) -> tuple[list, list[int]]:
-    """逐物种耦合块 + 块列偏移 device 直取（同 ``GpuSession._operator`` 口径；禁 host 快照）。
-
-    块是驻留扁平槽 ``rank_κ²`` 行主序（``hpsi_kb`` 自行 reshape/校验块形与偏移前缀和）。
-    """
-    return workspace.arrays("kb_c_block"), [  # type: ignore[attr-defined]
-        int(value) for value in workspace.kb_c_block_offsets  # type: ignore[attr-defined]
-    ]
-
-
-def _apply_kb(owner: object, workspace: object, ik: int, batch_dev, becp_dev):
-    """KB 矩阵自由 GEMV（``hamiltonian_gpu.hpsi_kb`` 注入缝）：``(1/Ω)·P·(C·becp)``。"""
-    projectors = workspace.array("kb_p", int(ik))  # type: ignore[attr-defined]
-    rank = int(becp_dev.shape[1])
-    if projectors.ndim != 2 or int(projectors.shape[1]) != rank:
-        raise ValueError(
-            f"kb_p(ik={int(ik)}) 形状 {tuple(projectors.shape)} 与 mapping 的 KB 秩 {rank} 不符"
-        )
-    blocks, offsets = _coupling_device(workspace)
-    volume = float(owner._layout.volume)  # type: ignore[attr-defined]
-    return hpsi_kb(
-        batch_dev, projectors, blocks, offsets, volume, becp_input=becp_dev
-    )
-
-
 def _host_result(cupy, result, single: bool) -> NDArray:
     """叶子返 host（G6a compose 合同）：唯一一次 device→host。"""
     host = np.asarray(cupy.asnumpy(result), dtype=np.complex128)
@@ -130,61 +103,16 @@ def _host_result(cupy, result, single: bool) -> NDArray:
 
 
 def kb_box_uniform(session: object, ik: int, batch, sphere_index) -> np.ndarray:
-    """GPU 轨 ``kb`` 的 ``box_uniform`` act（device 全链、叶子返 host）。
-
-    ``require_boxes`` → ``require_box_cache``（指纹守卫沿 CPU）→ ψ 上盒（s=1 命中路 device
-    psinkr 惰性块 / 其余 G6a ``_psi_field_device`` ＋ ``_psi_boxes_device``：节点对齐 gather /
-    Hermite 上盒）→ G1 ``box_grid_weights`` 切片 ＋ G2 ``box_beta_y_uniform`` 表 view（G7
-    ``uniform_blocks``）→ G7 ``integrate_boxes`` → ``kb_flat_index`` gather →
-    ``hpsi_kb(becp_input=…)``。
-    """
-    del sphere_index  # GPU 恒等行序：球内行序由驻留 device 表决定，与 host 入参无关
-    from .._box_cache import require_box_cache  # noqa: PLC0415（避开导入环）
-    from .._boxes import require_boxes  # noqa: PLC0415
-    from .._expression_box import _normalize_batch  # noqa: PLC0415
-
-    owner = getattr(session, "_impl", session)
-    boxes = require_boxes(session)
-    descriptor = require_box_cache(session)
-    workspace = owner._open_workspace()  # type: ignore[attr-defined]
-    cupy = workspace.cupy
-    values, single = _normalize_batch(batch)
-    _check_width(workspace, int(ik), values, "uniform")
-    batch_dev = cupy.asarray(values)
-    field = _psi_field_kb(owner, workspace, int(ik), batch_dev, descriptor)
-    psi_boxes = _psi_boxes_device(owner, workspace, field, descriptor, boxes)
-    counts = [int(entry) for entry in boxes["grid_npt"]]
-    f_blocks, weight_blocks = uniform_blocks(workspace, descriptor, counts)
-    becp = _becp(workspace, descriptor, psi_boxes, f_blocks, weight_blocks)
-    result = _apply_kb(owner, workspace, int(ik), batch_dev, becp)
-    return _host_result(cupy, result, single)
+    """GPU 轨 ``kb`` 的 ``box_uniform`` act：R1 删除旧非厄米 ket 回传，待 W1-B 实现 ``Q†DQ``。"""
+    del session, ik, batch, sphere_index
+    raise NotImplementedError(
+        "R1: non-Hermitian kb_box ket return removed; Q†DQ pending (ADR-0085 D11)"
+    )
 
 
 def kb_box_spherical(session: object, ik: int, batch, sphere_index) -> np.ndarray:
-    """GPU 轨 ``kb`` 的 ``box_spherical`` act（device 全链、叶子返 host）。
-
-    ``require_boxes`` → ``require_box_cache`` → ``spherical_grid_descriptor``（球格点未 setup 显式
-    指路 ``allocate_boxes``）→ ψ 上球格点（G4 device 场 ＋ G7 ``upload_points``：G2 球格点 stencil
-    槽与 G4 同一 Hermite 核）→ G2 ``box_spherical_weights`` ＋ ``box_beta_y_spherical`` 物种行表
-    view（G7 ``spherical_blocks``）→ G7 ``integrate_boxes`` → ``kb_flat_index`` gather →
-    ``hpsi_kb(becp_input=…)``。
-    """
-    del sphere_index  # GPU 恒等行序：球内行序由驻留 device 表决定，与 host 入参无关
-    from .._box_cache import require_box_cache  # noqa: PLC0415（避开导入环）
-    from .._boxes import require_boxes, spherical_grid_descriptor  # noqa: PLC0415
-    from .._expression_box import _normalize_batch  # noqa: PLC0415
-
-    owner = getattr(session, "_impl", session)
-    require_boxes(session)
-    descriptor = require_box_cache(session)
-    spherical_grid_descriptor(session)  # 球格点未 setup ⇒ 显式报错指路 allocate_boxes
-    workspace = owner._open_workspace()  # type: ignore[attr-defined]
-    cupy = workspace.cupy
-    values, single = _normalize_batch(batch)
-    _check_width(workspace, int(ik), values, "spherical")
-    batch_dev = cupy.asarray(values)
-    psi_points = _psi_points(owner, workspace, int(ik), batch_dev, descriptor)
-    f_blocks, weight_blocks = spherical_blocks(workspace, descriptor)
-    becp = _becp(workspace, descriptor, psi_points, f_blocks, weight_blocks)
-    result = _apply_kb(owner, workspace, int(ik), batch_dev, becp)
-    return _host_result(cupy, result, single)
+    """GPU 轨 ``kb`` 的 ``box_spherical`` act：R1 删除旧非厄米 ket 回传，待 W1-B 实现 ``Q†DQ``。"""
+    del session, ik, batch, sphere_index
+    raise NotImplementedError(
+        "R1: non-Hermitian kb_box ket return removed; Q†DQ pending (ADR-0085 D11)"
+    )

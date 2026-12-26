@@ -45,8 +45,6 @@ from adm.session._expression_box import (  # noqa: E402
     _kb_spherical_blocks,
     _kb_uniform_blocks,
     _psi_spherical,
-    kb_box_spherical,
-    kb_box_uniform,
 )
 from adm.session._boxes import require_boxes  # noqa: E402
 from adm.session._layout import wave_rows  # noqa: E402
@@ -255,61 +253,6 @@ def test_kb_blocks_are_live_f64_views_and_zero_complex_copies(si_upf: dict, monk
 
 
 # ------------------------------------------------------------------ 门 2：逐位（开/关全链）
-
-
-def test_mixed_on_off_full_chain_bitwise_equal(si_upf: dict, monkeypatch) -> None:
-    """mixed 档开/关全链 ``np.array_equal``：新路（实 f view）vs 旧式（先 complex 化 f）。"""
-    session = _chain_session(si_upf)
-    try:
-        psi = _fixed_psi(session, nband=2)
-        descriptor = session.box_cache_descriptor()
-        boxes = require_boxes(session)
-        shape = tuple(int(axis) for axis in descriptor["stencil_grid_shape"])
-        npt = int(np.prod(np.asarray(shape, dtype=np.int64)))
-        rows_g = np.asarray(wave_rows(session, 0), dtype=np.int64).reshape(-1)
-
-        new_hpsi_uniform = _act(session, psi, "box_uniform")
-        new_hpsi_spherical = _act(session, psi, "box_spherical")
-        # 直接叶子（单带 batch 形态）与 becp（W1 多行求积 → KB 列装配）一并对照。
-        new_leaf_uniform = kb_box_uniform(session, 0, psi, shape, npt, rows_g)
-        new_leaf_spherical = kb_box_spherical(session, 0, psi, shape, npt, rows_g)
-        uniform_boxes = session.upload_wave_to_boxes(0, psi, route="grid_gather")
-        new_becp_uniform, _p = _kb_becp_uniform(
-            session, 0, uniform_boxes, descriptor, boxes, session.box_grid_weights()
-        )
-        spherical_points = _psi_spherical(session, session._impl, 0, psi, descriptor)
-        new_becp_spherical, _p = _kb_becp_spherical(
-            session, 0, spherical_points, descriptor, session.box_spherical_weights()
-        )
-        import adm.session._expression_box as expression_box  # noqa: PLC0415
-
-        monkeypatch.setattr(
-            expression_box, "_kb_uniform_blocks",
-            _legacy_blocks(expression_box.__dict__["_kb_uniform_blocks"]),
-        )
-        monkeypatch.setattr(
-            expression_box, "_kb_spherical_blocks",
-            _legacy_blocks(expression_box.__dict__["_kb_spherical_blocks"]),
-        )
-        old_hpsi_uniform = _act(session, psi, "box_uniform")
-        old_hpsi_spherical = _act(session, psi, "box_spherical")
-        old_leaf_uniform = kb_box_uniform(session, 0, psi, shape, npt, rows_g)
-        old_leaf_spherical = kb_box_spherical(session, 0, psi, shape, npt, rows_g)
-        old_becp_uniform, _p = _kb_becp_uniform(
-            session, 0, uniform_boxes, descriptor, boxes, session.box_grid_weights()
-        )
-        old_becp_spherical, _p = _kb_becp_spherical(
-            session, 0, spherical_points, descriptor, session.box_spherical_weights()
-        )
-        assert np.array_equal(new_hpsi_uniform, old_hpsi_uniform)
-        assert np.array_equal(new_hpsi_spherical, old_hpsi_spherical)
-        assert np.array_equal(new_leaf_uniform, old_leaf_uniform)
-        assert np.array_equal(new_leaf_spherical, old_leaf_spherical)
-        assert np.array_equal(new_becp_uniform, old_becp_uniform)
-        assert np.array_equal(new_becp_spherical, old_becp_spherical)
-        assert np.abs(new_hpsi_uniform).max() > 0.0  # 非平凡（anti-vacuous）
-    finally:
-        session.close()
 
 
 # ------------------------------------------------------------------ 门 3：H23 球表活语义回归

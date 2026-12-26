@@ -637,69 +637,11 @@ def kb_box_uniform(
     npt: int,
     sphere_index: NDArray[np.int32],
 ) -> NDArray[np.complex128]:
-    """``kb`` 的 ``box_uniform`` act：B2a S2 β·Y 表 + W1 多行求积 → becp → ``hpsi_kb_blocks``。
-
-    threads 轨（wave-22/B5a 重建）：``require_boxes``（B1 指纹）→ ``require_box_cache``（S1/S2
-    就绪 + 盒几何指纹）→ ψ 上盒（s=1 消费 ``ensure_psinkr`` 惰性块 + B4 盒点取值；s≥2 走 B4
-    ``upload_wave_to_boxes``）→ W1 ``integrate_boxes`` 多行档（f = S2 表行、g = ψ 盒值、权重 =
-    B1 ``box_grid_weights`` 视图）→ becp（KB 列序）→ ``hpsi_kb_blocks(becp_input=…)``
-    （C·becp 与 P·x/Ω 一字不改）。act 期零样条构造/零几何解码/零重建（计量门）。
-
-    MPI 轨（ADR-0063 D1/D2）：一条 ``OP_BOX_KB_UNIFORM`` RPC（请求带 batch 系数 + O(natom)
-    ``species_index``）→ server 侧核（数值段归 B6 重建），回复叶子结果 ``(nband, ng_w)``。
-
-    GPU 轨（wave-25/G6c）：委托 :mod:`adm.session._gpu.box_kb_act` 的 device act（ψ 上盒 G4/G6a
-    device 场 → G7 ``integrate_boxes``（G2 表 device view、band-chunk）→ ``kb_flat_index`` gather
-    装配 becp → ``hamiltonian_gpu.hpsi_kb(becp_input=…)``；``kb_p`` device 直取）；叶子返 host
-    与 MPI wire 同形（compose 合同不动）。
-    """
+    """``kb`` 的 ``box_uniform`` act：R1 删除旧非厄米 ket 回传，待 W1-B 实现 ``Q†DQ``。"""
     _require_stage_a(session, ik, "kb", "box_uniform", "strategy='reciprocal'")
-    owner = _mpi_owner(session)
-    if owner is not None:
-        from adm.rpc import ops  # noqa: PLC0415
-
-        from ._boxes import require_boxes  # noqa: PLC0415
-
-        require_boxes(session)
-        operand = _rpc_operand(owner, ik, batch)
-        return _box_rpc(
-            owner,
-            ops.OP_BOX_KB_UNIFORM,
-            [int(ik), operand, _species_index(session)],
-            _batch_shape(owner, ik, batch, sphere_index),
-        )
-    if _gpu_track(session):
-        from ._gpu.box_kb_act import kb_box_uniform as gpu_kb_uniform  # noqa: PLC0415
-
-        return gpu_kb_uniform(session, int(ik), batch, sphere_index)
-    from adm.scf.hamiltonian import hpsi_kb_blocks  # noqa: PLC0415
-
-    from ._box_cache import require_box_cache  # noqa: PLC0415
-    from ._boxes import require_boxes  # noqa: PLC0415
-    from ._kb_blocks import kb_c_block_layout  # noqa: PLC0415
-
-    boxes = require_boxes(session)
-    descriptor = require_box_cache(session)
-    values, single = _normalize_batch(batch)
-    ng = int(wave_rows(session, int(ik)).reshape(-1).size)
-    if int(values.shape[1]) != ng:
-        raise ValueError(f"kb box_uniform act 的 batch 列数 {values.shape[1]} != 第 {ik} 个 k 的行数 {ng}")
-    psi_boxes = _psi_boxes(session, getattr(session, "_impl", session), int(ik), values, descriptor)
-    weights = session.box_grid_weights()  # type: ignore[attr-defined]
-    becp, projectors = _kb_becp_uniform(session, int(ik), psi_boxes, descriptor, boxes, weights)
-    blocks, offsets = kb_c_block_layout(session)
-    result = np.asarray(
-        hpsi_kb_blocks(
-            values,
-            projectors,
-            blocks,
-            offsets,
-            float(session.volume),  # type: ignore[attr-defined]
-            becp_input=becp,
-        ),
-        dtype=np.complex128,
+    raise NotImplementedError(
+        "R1: non-Hermitian kb_box ket return removed; Q†DQ pending (ADR-0085 D11)"
     )
-    return result[0] if single else result
 
 
 def kb_box_spherical(
@@ -710,70 +652,8 @@ def kb_box_spherical(
     npt: int,
     sphere_index: NDArray[np.int32],
 ) -> NDArray[np.complex128]:
-    """``kb`` 的 ``box_spherical`` act：球格点 stencil 上盒 + B2a β·Y 球表 + W1 多行求积 → becp
-    → ``hpsi_kb_blocks``。
-
-    threads 轨（wave-22/B5a-sph 重建）：``require_boxes``（B1 指纹）→ ``require_box_cache``（S1/S2
-    就绪 + 盒几何指纹）→ ``spherical_grid_descriptor``（球格点未 setup 指路 ``allocate_boxes``）→
-    ψ 上球格点（s=1 消费 ``ensure_psinkr`` 惰性块 + B4 球格点 stencil 稀疏乘；显式 ψ / s≥2 走 B4
-    ``_grid_field`` + 同一稀疏乘）→ W1 ``integrate_boxes`` 多行档（f = S2 β·Y 球表行、g = 球格点
-    ψ、权重 = 球格点权重视图）→ becp（KB 列序）→ ``hpsi_kb_blocks(becp_input=…)``（C·becp 与
-    P·x/Ω 一字不改）。act 期零样条构造/零几何解码/零 stencil 重建（计量门）。
-
-    MPI 轨（ADR-0063 D1/D2）：一条 ``OP_BOX_KB_SPHERICAL`` RPC（batch 系数 + ``species_index``）
-    → server 侧核（数值段归 B6 重建），回复叶子结果 ``(nband, ng_w)``。
-
-    GPU 轨（wave-25/G6c）：委托 :mod:`adm.session._gpu.box_kb_act` 的 device act（G4 device 场 →
-    G7 ``upload_points`` 上球格点 → G7 ``integrate_boxes``（G2 球表 device view、band-chunk）→
-    ``kb_flat_index`` gather 装配 becp → ``hamiltonian_gpu.hpsi_kb(becp_input=…)``；``kb_p``
-    device 直取）；叶子返 host 与 MPI wire 同形（compose 合同不动）。
-    """
+    """``kb`` 的 ``box_spherical`` act：R1 删除旧非厄米 ket 回传，待 W1-B 实现 ``Q†DQ``。"""
     _require_stage_a(session, ik, "kb", "box_spherical", "strategy='reciprocal'")
-    owner = _mpi_owner(session)
-    if owner is not None:
-        from adm.rpc import ops  # noqa: PLC0415
-
-        from ._boxes import require_boxes, spherical_grid_descriptor  # noqa: PLC0415
-
-        require_boxes(session)
-        spherical_grid_descriptor(session)  # 客户端边界：球格点未 setup 显式报错指路 allocate_boxes
-        operand = _rpc_operand(owner, ik, batch)
-        return _box_rpc(
-            owner,
-            ops.OP_BOX_KB_SPHERICAL,
-            [int(ik), operand, _species_index(session)],
-            _batch_shape(owner, ik, batch, sphere_index),
-        )
-    if _gpu_track(session):
-        from ._gpu.box_kb_act import kb_box_spherical as gpu_kb_spherical  # noqa: PLC0415
-
-        return gpu_kb_spherical(session, int(ik), batch, sphere_index)
-    from adm.scf.hamiltonian import hpsi_kb_blocks  # noqa: PLC0415
-
-    from ._box_cache import require_box_cache  # noqa: PLC0415
-    from ._boxes import require_boxes, spherical_grid_descriptor  # noqa: PLC0415
-    from ._kb_blocks import kb_c_block_layout  # noqa: PLC0415
-
-    require_boxes(session)
-    descriptor = require_box_cache(session)
-    spherical_grid_descriptor(session)  # 球格点未 setup ⇒ 显式报错指路 allocate_boxes
-    values, single = _normalize_batch(batch)
-    ng = int(wave_rows(session, int(ik)).reshape(-1).size)
-    if int(values.shape[1]) != ng:
-        raise ValueError(f"kb box_spherical act 的 batch 列数 {values.shape[1]} != 第 {ik} 个 k 的行数 {ng}")
-    psi_points = _psi_spherical(session, getattr(session, "_impl", session), int(ik), values, descriptor)
-    weights = session.box_spherical_weights()  # type: ignore[attr-defined]
-    becp, projectors = _kb_becp_spherical(session, int(ik), psi_points, descriptor, weights)
-    blocks, offsets = kb_c_block_layout(session)
-    result = np.asarray(
-        hpsi_kb_blocks(
-            values,
-            projectors,
-            blocks,
-            offsets,
-            float(session.volume),  # type: ignore[attr-defined]
-            becp_input=becp,
-        ),
-        dtype=np.complex128,
+    raise NotImplementedError(
+        "R1: non-Hermitian kb_box ket return removed; Q†DQ pending (ADR-0085 D11)"
     )
-    return result[0] if single else result

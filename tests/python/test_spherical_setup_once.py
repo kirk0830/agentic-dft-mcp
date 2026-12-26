@@ -43,11 +43,6 @@ from adm.session import (  # noqa: E402
 from adm.session import _staging  # noqa: E402
 from adm.session._boxes import geometry as boxes_geometry  # noqa: E402
 from adm.session._boxes import residency as boxes_residency  # noqa: E402
-from adm.session._expression_box import (  # noqa: E402
-    _kb_becp_spherical,
-    _psi_spherical,
-)
-from adm.session._layout import wave_rows  # noqa: E402
 
 DATA = REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"
 LATTICE = 8.0
@@ -120,61 +115,6 @@ def _counters(session: Session) -> dict[str, int]:
 
 def _deltas(before: dict[str, int], after: dict[str, int]) -> dict[str, int]:
     return {key: after[key] - before[key] for key in before}
-
-
-def _fixed_psi(session: Session, nband: int = 2) -> np.ndarray:
-    rows = np.asarray(wave_rows(session, 0), dtype=np.int64).reshape(-1)
-    generator = np.random.default_rng(20261220)
-    values = generator.normal(size=(nband, rows.size)) + 1j * generator.normal(
-        size=(nband, rows.size)
-    )
-    return values / np.linalg.norm(values, axis=1, keepdims=True)
-
-
-def _kb_box_spherical_act(session: Session, psi: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """``kb_box_spherical`` 单一叶子 act：返回 (hpsi 输出, becp)。"""
-    for name in ("vxc", "vh", "vloc", "kb"):
-        session.edit_operator_expression("remove", name=name)
-    session.edit_operator_expression("add", name="kb_box", kind="kb", strategy="box_spherical")
-    try:
-        out = np.zeros_like(psi)
-        session.hpsi(0, psi, out)
-    finally:
-        session.edit_operator_expression("reset")
-    descriptor = session.box_cache_descriptor()
-    points = _psi_spherical(session, session._impl, 0, psi, descriptor)
-    becp, _projectors = _kb_becp_spherical(
-        session, 0, points, descriptor, session.box_spherical_weights()
-    )
-    return out, becp
-
-
-def _resident_snapshot(session: Session) -> dict[str, bytes]:
-    """全部驻留大表逐位快照（tobytes 精确比较）。"""
-    return {
-        "origin": np.asarray(session.box_grid_origin(), np.float64).tobytes(),
-        "spacing": np.asarray(session.box_grid_spacing(), np.float64).tobytes(),
-        "shape": np.asarray(session.box_grid_shape(), np.float64).tobytes(),
-        "weights": np.asarray(session.box_grid_weights(), np.float64).tobytes(),
-        "mask": np.asarray(session.box_grid_mask(), np.float64).tobytes(),
-        "spherical_points": np.asarray(session.box_spherical_points(), np.float64).tobytes(),
-        "spherical_weights": np.asarray(session.box_spherical_weights(), np.float64).tobytes(),
-        "beta_y_uniform": np.asarray(session.box_beta_y_uniform(), np.float64).tobytes(),
-        "beta_y_spherical": np.asarray(session.box_beta_y_spherical(), np.float64).tobytes(),
-        "short_values": np.asarray(session.box_short_values(), np.float64).tobytes(),
-        "upload_weights": np.asarray(session.box_upload_weights(), np.float64).tobytes(),
-        "upload_offsets": np.asarray(session.box_upload_offsets(), np.float64).tobytes(),
-        "spherical_upload_weights": np.asarray(
-            session.spherical_upload_weights(), np.float64
-        ).tobytes(),
-        "spherical_upload_offsets": np.asarray(
-            session.spherical_upload_offsets(), np.float64
-        ).tobytes(),
-        "pwproj_radial": np.asarray(session.pwproj_radial(0), np.float64).tobytes(),
-        "pwproj_grid_radius": np.asarray(session.pwproj_grid_radius(0), np.float64).tobytes(),
-        "pwproj_grid_weights": np.asarray(session.pwproj_grid_weights(0), np.float64).tobytes(),
-        "kb_p0": np.asarray(session.kb_p(0), np.complex128).tobytes(),
-    }
 
 
 def _bytes_evidence(session: Session) -> dict[str, int]:
@@ -309,44 +249,6 @@ def test_spherical_table_key_injection_rebuilds(si_upf: dict) -> None:
 
 
 # --------------------------------------------------------------------------- 门 3：逐位
-
-
-def test_bitwise_shortcut_on_vs_off_three_ion_steps(si_upf: dict, monkeypatch) -> None:
-    """短路开/关两链 × 三离子步：全部驻留表 + becp/能量逐位相同。"""
-    active = _chain_session(si_upf)
-    disabled = _chain_session(si_upf)
-    steps = (0.25, 0.6, 0.25)
-    try:
-        psi = _fixed_psi(active)
-        snapshots: list[dict[str, bytes]] = []
-        expectations: list[tuple[np.ndarray, np.ndarray]] = []
-        for shift in steps:
-            _ion_step(active, si_upf, shift)
-            out, becp = _kb_box_spherical_act(active, psi)
-            energy = np.array([np.sum(np.conj(psi) * out)], dtype=np.complex128)
-            expectations.append((becp, energy))
-            snapshots.append(_resident_snapshot(active))
-        # 改动前口径：关掉 C2 同值短路 + H3 memo + H3 同值下推（同值也整链重建/重推）。
-        monkeypatch.setattr(boxes_residency, "_declaration_matches", lambda *a, **k: False)
-        monkeypatch.setattr(_staging, "_pwproj_slot_matches", lambda *a, **k: False)
-        monkeypatch.setattr(
-            boxes_geometry, "_spherical_grid_memo", boxes_geometry._spherical_grid_table
-        )
-        monkeypatch.setattr(boxes_residency, "_threads_spherical_slot_matches", lambda *a, **k: False)
-        for index, shift in enumerate(steps):
-            _ion_step(disabled, si_upf, shift)
-            out, becp = _kb_box_spherical_act(disabled, psi)
-            energy = np.array([np.sum(np.conj(psi) * out)], dtype=np.complex128)
-            left = snapshots[index]
-            right = _resident_snapshot(disabled)
-            assert set(left) == set(right)
-            for name in left:
-                assert left[name] == right[name], f"{name} 在第 {index} 步不逐位相同"
-            assert np.array_equal(becp, expectations[index][0])
-            assert np.array_equal(energy, expectations[index][1])
-    finally:
-        active.close()
-        disabled.close()
 
 
 # --------------------------------------------------------------------------- 门 4：生命周期

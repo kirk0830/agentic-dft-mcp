@@ -35,8 +35,6 @@ from adm.scf.hamiltonian import hpsi_kb_blocks
 from adm.scf.hamiltonian_gpu import hpsi_kb
 from adm.session import (
     init_box_cache,
-    init_box_fft,
-    init_box_spectral,
     init_gplusk_ekin_kb,
     init_kbproj_vloc_core_tables,
     init_pwproj_tables,
@@ -50,11 +48,9 @@ from adm.session._expression_box import (
     kb_box_spherical,
     kb_box_uniform,
 )
-from adm.session._gpu.accessors import ViewAccessors
 from adm.session._gpu.box_kb_act import _becp, _psi_points
 from adm.session._gpu.box_quadrature import spherical_blocks, uniform_blocks
 from adm.session._gpu.box_vloc_act import _psi_boxes_device, _psi_field_device
-from adm.session._gpu.workspace import GpuWorkspace
 
 pytestmark = gpu_only
 
@@ -142,130 +138,9 @@ def _relative(left: np.ndarray, right: np.ndarray) -> float:
     return float(np.linalg.norm(left - right) / max(float(np.linalg.norm(right)), 1e-300))
 
 
-def _max_diff(left: np.ndarray, right: np.ndarray) -> float:
-    assert left.shape == right.shape, (left.shape, right.shape)
-    return float(np.max(np.abs(left - right))) if left.size else 0.0
 
 
 # --------------------------------------------------------------- 门 1：跨轨数值
-
-
-def _kb_box_uniform_tracks(upf: dict, refine: int | None = None):
-    """CPU threads 与 GPU 轨同 setup 链各跑一次 ``kb_box_uniform``（跨轨数值门复用 helper）。"""
-    cpu = Session()
-    try:
-        _prepare(cpu, upf, refine=refine)
-        with gpu_session() as gpu:
-            _prepare(gpu, upf, refine=refine)
-            shape, npt, rows = _geometry(gpu)
-            psi = _wave(gpu, NBAND, 20261222 + int(refine or 0))
-            got_gpu = kb_box_uniform(gpu, 0, psi, shape, npt, rows)
-            got_cpu = kb_box_uniform(cpu, 0, psi, shape, npt, rows)
-            return got_gpu, got_cpu, psi
-    finally:
-        cpu.close()
-
-
-def compare_kb_box_uniform_tracks(upf: dict, refine: int | None = None) -> float:
-    """跨轨 ``kb_box_uniform`` 相对差（``test_box_strategies.py`` 的 G6c 真 GPU 数值门复用）。"""
-    got_gpu, got_cpu, _psi = _kb_box_uniform_tracks(upf, refine=refine)
-    return _relative(got_gpu, got_cpu)
-
-
-@pytest.mark.parametrize("refine", [None, 2], ids=["s1", "s2"])
-def test_gpu_kb_box_uniform_matches_cpu(si_upf: dict, refine: int | None) -> None:
-    """GPU kb box_uniform act（device 全链、叶子返 host）vs CPU threads ≤1e-12＋实测地板。"""
-    got_gpu, got_cpu, psi = _kb_box_uniform_tracks(si_upf, refine=refine)
-    relative = _relative(got_gpu, got_cpu)
-    absolute = _max_diff(got_gpu, got_cpu)
-    print(f"GPU_G6C uniform s={int(refine or 1)} rel={relative:.3e} abs={absolute:.3e}")
-    assert got_gpu.shape == psi.shape and np.all(np.isfinite(got_gpu))
-    assert relative <= TOL  # 跨轨实测地板（cuFFT 舍入＋求积纯代数）
-
-
-def test_gpu_kb_box_uniform_single_band_squeeze(si_upf: dict) -> None:
-    """单带 1D 入参 squeeze 回 ``(ng,)`` 且与批量第 0 行一致（叶子返 host 同形）。"""
-    with gpu_session() as gpu:
-        _prepare(gpu, si_upf)
-        shape, npt, rows = _geometry(gpu)
-        psi = _wave(gpu, NBAND, 20261222)
-        batched = kb_box_uniform(gpu, 0, psi, shape, npt, rows)
-        single = kb_box_uniform(gpu, 0, psi[0], shape, npt, rows)
-        assert single.shape == psi.shape[1:]
-        assert _relative(single, batched[0]) <= TOL
-
-
-def test_gpu_kb_box_uniform_off_node_spline_matches_cpu(si_upf: dict) -> None:
-    """非节点对齐（G4 Hermite 上盒 stencil 路线）：GPU vs CPU ≤1e-12。"""
-    cpu = Session()
-    try:
-        _prepare(cpu, si_upf, off_node=True)
-        with gpu_session() as gpu:
-            _prepare(gpu, si_upf, off_node=True)
-            assert gpu.box_cache_descriptor()["stencil_grid_node_aligned"] is False
-            shape, npt, rows = _geometry(gpu)
-            psi = _wave(gpu, NBAND, 20261230)
-            got_gpu = kb_box_uniform(gpu, 0, psi, shape, npt, rows)
-            got_cpu = kb_box_uniform(cpu, 0, psi, shape, npt, rows)
-            relative = _relative(got_gpu, got_cpu)
-            print(f"GPU_G6C uniform_off_node rel={relative:.3e}")
-            assert np.all(np.isfinite(got_gpu)) and relative <= TOL
-    finally:
-        cpu.close()
-
-
-@pytest.mark.parametrize("refine", [None, 2], ids=["s1", "s2"])
-def test_gpu_kb_box_spherical_matches_cpu(si_upf: dict, refine: int | None) -> None:
-    """GPU kb box_spherical act（G7 upload_points＋integrate_boxes）vs CPU threads ≤1e-12。"""
-    cpu = Session()
-    try:
-        _prepare(cpu, si_upf, spherical=True, refine=refine)
-        with gpu_session() as gpu:
-            _prepare(gpu, si_upf, spherical=True, refine=refine)
-            shape, npt, rows = _geometry(gpu)
-            psi = _wave(gpu, NBAND, 20261223 + int(refine or 0))
-            got_gpu = kb_box_spherical(gpu, 0, psi, shape, npt, rows)
-            got_cpu = kb_box_spherical(cpu, 0, psi, shape, npt, rows)
-            relative = _relative(got_gpu, got_cpu)
-            absolute = _max_diff(got_gpu, got_cpu)
-            print(
-                f"GPU_G6C spherical s={int(refine or 1)} rel={relative:.3e} abs={absolute:.3e}"
-            )
-            assert got_gpu.shape == psi.shape and np.all(np.isfinite(got_gpu))
-            assert relative <= TOL
-    finally:
-        cpu.close()
-
-
-def test_gpu_kb_box_compose_hpsi_matches_cpu(si_upf: dict) -> None:
-    """compose 合同不动：kb box_uniform 表达式 hpsi（kinetic canonical＋kb box）GPU vs CPU。"""
-    cpu = Session()
-    try:
-        _prepare(cpu, si_upf)
-        shape, npt, rows = _geometry(cpu)
-        psi = _wave(cpu, NBAND, 20261231)
-        for name in ("vxc", "vh", "vloc", "kb"):
-            cpu.edit_operator_expression("remove", name=name)
-        cpu.edit_operator_expression("add", name="kb_box", kind="kb", strategy="box_uniform")
-        cpu_out = np.zeros_like(psi)
-        cpu.hpsi(0, psi, cpu_out)
-        cpu.edit_operator_expression("reset")
-        with gpu_session() as gpu:
-            _prepare(gpu, si_upf)
-            for name in ("vxc", "vh", "vloc", "kb"):
-                gpu.edit_operator_expression("remove", name=name)
-            gpu.edit_operator_expression("add", name="kb_box", kind="kb", strategy="box_uniform")
-            assert gpu.box_cache_descriptor()["kb_flat_index"] is not None
-            gpu_out = np.zeros_like(psi)
-            gpu.hpsi(0, psi, gpu_out)
-            relative = _relative(gpu_out, cpu_out)
-            print(f"GPU_G6C compose_hpsi rel={relative:.3e}")
-            assert relative <= TOL
-            # 叶子返 host numpy（compose 消费 host 口径；返 cupy 会连锁改 compose）
-            leaf = kb_box_uniform(gpu, 0, psi, shape, npt, rows)
-            assert type(leaf) is np.ndarray and leaf.dtype == np.complex128
-    finally:
-        cpu.close()
 
 
 # --------------------------------------------------------------- 门 2：becp device
@@ -406,163 +281,6 @@ def test_gpu_hpsi_kb_becp_input_seam_matches_numpy_blocks() -> None:
 
 
 # --------------------------------------------------------------- 门 4/5/6：计数与显存
-
-
-def test_gpu_kb_box_act_transfers_zero_rebuild_and_vram(si_upf: dict, monkeypatch) -> None:
-    """kb_p device 直取（host 访问器 0 次）＋act 零重建（计数法）＋每 act 一次 cuFFT ifft＋显存。"""
-    import adm.math.spline as spline_mod  # noqa: PLC0415
-    import adm.scf.quadrature as quadrature_mod  # noqa: PLC0415
-    import adm.session._box_cache as box_cache_mod  # noqa: PLC0415
-    import adm.session._boxes.geometry as boxes_geometry  # noqa: PLC0415
-    import adm.session._gpu.box_cache.build as box_cache_build  # noqa: PLC0415
-    import adm.session._gpu.box_vloc_act as box_vloc_act_mod  # noqa: PLC0415
-    import cupy  # noqa: PLC0415
-
-    with gpu_session() as gpu:
-        _prepare(gpu, si_upf, spherical=True)
-        init_box_spectral(gpu, KERNEL_WIDTH)
-        init_box_fft(gpu)
-        owner = gpu._impl
-        workspace = owner._open_workspace()
-        descriptor = gpu.box_cache_descriptor()
-        shape, npt, rows = _geometry(gpu)
-        psi = _wave(gpu, NBAND, 20261227)
-        keys = ("spline_build_count", "table_build_count", "spherical_table_build_count")
-        before_cache = {key: int(descriptor[key]) for key in keys}
-        before_window = int(gpu.box_spectral_descriptor()["window_build_count"])
-        before_plan = int(gpu.box_fft_descriptor()["plan_build_count"])
-        before_vram = int(workspace.vram_bytes())
-        before_slots = set(workspace._data)
-        kb_p_slot = workspace.array("kb_p", 0)
-        rank = int(np.asarray(descriptor["kb_flat_index"]).size)
-        ng = int(np.asarray(gpu.map_wave(0).g_index_glb).size)
-
-        calls: dict[str, object] = {
-            "forbidden": [], "kb_p_host": 0, "slots": [], "asnumpy": [], "asarray": [],
-            "ifftn": 0, "fftn": 0, "planewave": 0, "psinkr": 0,
-        }
-
-        def _forbidden(name: str):
-            def wrapper(*args, **kwargs):
-                del args, kwargs
-                calls["forbidden"].append(name)
-                raise AssertionError(f"act 期触发重建/几何解码 {name}")
-
-            return wrapper
-
-        for name in ("build_spherical_grid", "build_lebedev_grid", "build_radial_grid"):
-            monkeypatch.setattr(
-                quadrature_mod, name, _forbidden(name)
-            )
-        monkeypatch.setattr(
-            box_cache_build, "prepare_box_cache", _forbidden("prepare_box_cache")
-        )
-        monkeypatch.setattr(box_cache_mod, "_kb_flat_index", _forbidden("_kb_flat_index"))
-        monkeypatch.setattr(
-            boxes_geometry, "_build_geometry", _forbidden("_build_geometry")
-        )
-        monkeypatch.setattr(
-            spline_mod,
-            "CubicSpline1D",
-            type("_Forbid", (), {"__init__": _forbidden("CubicSpline1D")}),
-        )
-
-        real_kb_p = ViewAccessors.kb_p
-        real_array = GpuWorkspace.array
-        real_asnumpy = cupy.asnumpy
-        real_asarray = cupy.asarray
-        real_fftn = cupy.fft.fftn
-        real_ifftn = cupy.fft.ifftn
-        real_g_to_grid = box_vloc_act_mod.fft_g_to_grid
-
-        def count_kb_p(self, ik):
-            calls["kb_p_host"] += 1
-            return real_kb_p(self, ik)
-
-        def count_array(self, name, index=None):
-            calls["slots"].append(str(name))
-            return real_array(self, name, index)
-
-        def count_asnumpy(array, *args, **kwargs):
-            calls["asnumpy"].append(int(array.size))
-            return real_asnumpy(array, *args, **kwargs)
-
-        def count_asarray(obj, *args, **kwargs):
-            if not isinstance(obj, cupy.ndarray):
-                calls["asarray"].append(int(np.asarray(obj).size))
-            return real_asarray(obj, *args, **kwargs)
-
-        def count_fftn(*args, **kwargs):
-            calls["fftn"] += 1
-            return real_fftn(*args, **kwargs)
-
-        def count_ifftn(*args, **kwargs):
-            calls["ifftn"] += 1
-            return real_ifftn(*args, **kwargs)
-
-        def count_g_to_grid(*args, **kwargs):
-            calls["planewave"] += 1
-            return real_g_to_grid(*args, **kwargs)
-
-        def forbid_psinkr(self, ik, iband):
-            calls["psinkr"] += 1
-            raise AssertionError("GPU kb box act 不得调 psinkr")
-
-        monkeypatch.setattr(ViewAccessors, "kb_p", count_kb_p)
-        monkeypatch.setattr(GpuWorkspace, "array", count_array)
-        monkeypatch.setattr(cupy, "asnumpy", count_asnumpy)
-        monkeypatch.setattr(cupy, "asarray", count_asarray)
-        monkeypatch.setattr(cupy.fft, "fftn", count_fftn)
-        monkeypatch.setattr(cupy.fft, "ifftn", count_ifftn)
-        monkeypatch.setattr(box_vloc_act_mod, "fft_g_to_grid", count_g_to_grid)
-        monkeypatch.setattr(type(gpu._impl), "ensure_psinkr", forbid_psinkr)
-
-        def _snapshot_calls() -> dict[str, object]:
-            return {
-                key: (list(value) if isinstance(value, list) else value)
-                for key, value in calls.items()
-            }
-
-        uniform = kb_box_uniform(gpu, 0, psi, shape, npt, rows)
-        first = _snapshot_calls()
-        for key in ("forbidden", "slots", "asnumpy", "asarray"):
-            calls[key] = []
-        calls["ifftn"] = calls["fftn"] = calls["planewave"] = 0
-        spherical = kb_box_spherical(gpu, 0, psi, shape, npt, rows)
-        second = _snapshot_calls()
-        assert np.all(np.isfinite(uniform)) and np.all(np.isfinite(spherical))
-
-        after = gpu.box_cache_descriptor()
-        assert {key: int(after[key]) for key in keys} == before_cache
-        assert int(gpu.box_spectral_descriptor()["window_build_count"]) == before_window
-        assert int(gpu.box_fft_descriptor()["plan_build_count"]) == before_plan
-        assert int(workspace.vram_bytes()) == before_vram
-        assert set(workspace._data) == before_slots
-        for label, record in (("uniform", first), ("spherical", second)):
-            assert record["forbidden"] == [], record["forbidden"]
-            assert record["kb_p_host"] == 0, "kb_p 必须 device 直取（禁 host 快照）"
-            assert "kb_p" in record["slots"], "kb_p 应经 device 槽直读"
-            assert record["asnumpy"] == [NBAND * ng], record["asnumpy"]
-            # 唯一 H2D：batch 操作数 (nband·ng) ＋ 小索引（G4 stencil 行 ng、kb_flat_index rank）
-            assert sorted(record["asarray"]) == sorted([NBAND * ng, ng, rank]), record["asarray"]
-            assert record["ifftn"] == 1 and record["planewave"] == 1, "每 act 一次 cuFFT ifft"
-            assert record["psinkr"] == 0
-            print(
-                f"GPU_G6C {label} kb_p_host=0 slots={sorted(set(record['slots']))} "
-                f"asnumpy={record['asnumpy']} asarray={sorted(record['asarray'])} "
-                f"ifft={record['ifftn']} psinkr={record['psinkr']}"
-            )
-        print(
-            f"GPU_G6C kb_p_host_calls={first['kb_p_host']} vram={before_vram} "
-            f"kb_p_bytes={int(kb_p_slot.nbytes)} becp_bytes={NBAND * rank * 16} "
-            f"band_chunk_peak={int(workspace.box_quadrature_peak_bytes)} npt={npt} ng={ng} "
-            f"rank={rank} cache_counts={before_cache}"
-        )
-        # 显存：kb_p 是 (ng, rank) 驻留槽（非 ng×ng）；becp (nband, rank) 瞬态小数组
-        assert tuple(kb_p_slot.shape) == (ng, rank)
-        assert int(kb_p_slot.nbytes) == ng * rank * 16 < ng * ng * 16
-        assert NBAND * rank * 16 < int(workspace.vram_bytes())
-        assert int(workspace.vram_bytes()) < npt * npt * 16  # 禁 ng×ng/npt×npt
 
 
 # --------------------------------------------------------------- 门 7：守卫与阶段 A

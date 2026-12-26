@@ -35,11 +35,7 @@ pytest.importorskip("adm._core", reason="需要 C++ 扩展 adm._core（cmake --b
 from adm.io import read_upf  # noqa: E402
 from adm.scf.hamiltonian import hpsi_kinetic, hpsi_potential  # noqa: E402
 from adm.session import density_g_rows, init_box_cache, scatter_rows  # noqa: E402
-from adm.session._expression_box import (  # noqa: E402
-    kb_box_uniform,
-    vloc_lr_reciprocal,
-    vloc_sr_box,
-)
+from adm.session._expression_box import vloc_lr_reciprocal, vloc_sr_box  # noqa: E402
 from adm.session._expression_compose import _uses_box_members, compose_hpsi  # noqa: E402
 from adm.session._box_coupling import _stencil_rows  # noqa: E402
 from box_vloc_cases import (  # noqa: E402
@@ -129,44 +125,6 @@ def test_vloc_lr_act_matches_oracle_and_zero_fft(si_upf: dict, monkeypatch) -> N
         assert again.tobytes() == got.tobytes()
     finally:
         case.session.clean()
-
-
-def test_full_expression_vs_canonical_synthetic_and_real(si_upf: dict) -> None:
-    """全算符组合（kinetic + kb box + vloc_sr + vloc_lr）vs canonical 倒空间（合成/真实双口径）。"""
-    items = [
-        ("kb_box", "kb", "box_uniform"),
-        ("sr", "vloc_sr", "box_uniform"),
-        ("lr", "vloc_lr", "reciprocal"),
-    ]
-    synthetic = problem(synthetic_bag(si_upf), kb=True, lr=True)
-    try:
-        session = synthetic.session
-        psi = random_psi(int(synthetic.rows.size))
-        keep_only(session, items)
-        computed = act(session, psi)
-        reference = canonical(synthetic, psi)
-        relative = rel(computed, reference)
-        print(f"B5B_FULL_SYNTH_REL {relative:.3e}")
-        assert np.max(np.abs(reference)) > 1e-6
-        assert relative <= SYNTHETIC_REL_TOL
-    finally:
-        synthetic.session.clean()
-    floors: list[float] = []
-    for refine in (None, 2):
-        case = problem(si_upf, kb=True, lr=True, refine=refine)
-        try:
-            session = case.session
-            psi = random_psi(int(case.rows.size), seed=20261221 + int(refine or 0))
-            keep_only(session, items)
-            computed = act(session, psi)
-            relative = rel(computed, canonical(case, psi))
-            print(f"B5B_FULL_ALIASING s={int(refine or 1)} rel={relative:.3e}")
-            floors.append(relative)
-        finally:
-            case.session.clean()
-    assert 0.0 < floors[0] < FULL_S1_REL_TOL
-    assert 0.0 < floors[1] < FULL_S2_REL_TOL
-    assert floors[1] < floors[0] / 10.0
 
 
 def _partition_residual(
@@ -283,78 +241,6 @@ def test_partition_identity_vs_vloc_g_new_path_oracle(si_upf: dict) -> None:
 
 
 # --------------------------------------------------------------------------- 门 2：计量 + 共享
-
-
-def test_per_band_psinkr_sharing_and_zero_rebuild_metering(si_upf: dict, monkeypatch) -> None:
-    """按带组合：kb box + vloc_sr 同带边际零 iFFT（整表达 ifft=nband）；act 期零重建。"""
-    import adm.math.spline as spline_mod  # noqa: PLC0415
-    import adm.scf.atom_box as atom_box  # noqa: PLC0415
-    import adm.scf.box_local_grid as local_grid  # noqa: PLC0415
-    import adm.session._boxes.geometry as boxes_geometry  # noqa: PLC0415
-
-    constructed = {"spline": 0}
-    original = spline_mod.CubicSpline1D
-
-    class _CountingSpline(original):
-        def __init__(self, *args, **kwargs) -> None:
-            constructed["spline"] += 1
-            super().__init__(*args, **kwargs)
-
-    def _forbidden(*_args, **_kwargs):
-        raise AssertionError("act 期不应调几何解码/几何重建")
-
-    case = problem(si_upf, nband=2, kb=True, lr=True)
-    try:
-        session = case.session
-        psi = random_psi(int(case.rows.size), nband=2, seed=20261222)
-        session.push_wfc(0, psi)
-        keep_only(
-            session,
-            [
-                ("kb_box", "kb", "box_uniform"),
-                ("sr", "vloc_sr", "box_uniform"),
-                ("lr", "vloc_lr", "reciprocal"),
-            ],
-        )
-        import adm.session._expression_box as box_act  # noqa: PLC0415
-
-        rows_seen: list[int] = []
-        original_boxes = box_act._psi_boxes_from_psinkr
-
-        def _spy(session, owner, ik, values, aligned, first_band):
-            rows_seen.append(int(values.shape[0]))
-            return original_boxes(session, owner, ik, values, aligned, first_band)
-
-        monkeypatch.setattr(box_act, "_psi_boxes_from_psinkr", _spy)
-        monkeypatch.setattr(spline_mod, "CubicSpline1D", _CountingSpline)
-        monkeypatch.setattr(atom_box, "CubicSpline1D", _CountingSpline)
-        monkeypatch.setattr(local_grid, "_local_deltas", _forbidden)
-        monkeypatch.setattr(boxes_geometry, "_build_geometry", _forbidden)
-        base_spline = session.box_spline_build_count
-        base_table = session.box_table_build_count
-        base_lr = session.vloc_lr_g_build_count
-        out = np.zeros_like(psi)
-        session.hpsi(0, None, out)
-        shared = session.psinkr_descriptor()["ifft_count"]
-        print(f"B5B_SHARED_IFFT nband=2 per_band_delta={shared} batch_rows={rows_seen}")
-        assert shared == 2  # nband 次（同带 kb box + vloc_sr 共享 psinkr；非 2×nband=4）
-        # wave-23/C1（I5b F7）：同 act 同带 ψ 盒点值缓存一次 ⇒ 每带只进一次上盒（kb/vloc_sr 共享），
-        # 单带工作缓冲不变（count==1）；旧口径每带两次（kb + vloc_sr 各一次）= 4。
-        assert len(rows_seen) == 2 and all(count == 1 for count in rows_seen)
-        assert session.psinkr_descriptor()["ready"] is True
-        assert constructed["spline"] == 0  # 零 Python 样条构造（零 Python 插值）
-        assert session.box_spline_build_count == base_spline  # S1 未重建
-        assert session.box_table_build_count == base_table  # S2 未重建
-        assert session.vloc_lr_g_build_count == base_lr  # vloc_lr_g 未重建（act 零桩重建）
-        # 旧整批口径对照：两 act 各带整批 (2, ng) ⇒ 每 act 2 次 iFFT（合计 2×nband）。
-        before = session.psinkr_descriptor()["ifft_count"]
-        kb_box_uniform(session, 0, psi, case.shape, case.npt, case.rows)
-        vloc_sr_box(session, 0, psi, case.shape, case.npt, case.rows)
-        batch_style = session.psinkr_descriptor()["ifft_count"] - before
-        print(f"B5B_BATCH_STYLE_IFFT nband=2 delta={batch_style}")
-        assert batch_style == 4  # 与按带组合的 2 对照（计量事实）
-    finally:
-        case.session.clean()
 
 
 def test_single_band_psinkr_same_tag_zero_ifft(si_upf: dict) -> None:
