@@ -631,6 +631,7 @@ void CpuCalculationContext::release_prepared() noexcept {
     box_short_values_ = Buffer<double>();
     box_short_gradient_ = Buffer<double>();
     box_points_ = Buffer<double>();
+    box_anchor_centers_ = Buffer<double>();
     box_upload_weights_ = Buffer<double>();
     box_upload_offsets_ = Buffer<double>();
     spherical_upload_weights_ = Buffer<double>();
@@ -1959,6 +1960,7 @@ void CpuCalculationContext::invalidate_box_cache_dependents() noexcept {
     box_short_values_ = Buffer<double>();
     box_short_gradient_ = Buffer<double>();
     box_points_ = Buffer<double>();
+    box_anchor_centers_ = Buffer<double>();
     box_upload_weights_ = Buffer<double>();
     box_upload_offsets_ = Buffer<double>();
     spherical_upload_weights_ = Buffer<double>();
@@ -2386,6 +2388,7 @@ void CpuCalculationContext::prepare_boxes(std::span<const std::size_t> box_grid_
     box_short_values_ = Buffer<double>();
     box_short_gradient_ = Buffer<double>();
     box_points_ = Buffer<double>();
+    box_anchor_centers_ = Buffer<double>();
     box_upload_weights_ = Buffer<double>();
     box_upload_offsets_ = Buffer<double>();
     spherical_upload_weights_ = Buffer<double>();
@@ -3103,6 +3106,9 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
                   box_short_gradient_.data());
         box_points_ = Buffer<double>(box_points.size());
         std::copy(box_points.begin(), box_points.end(), box_points_.data());
+        box_anchor_centers_ = Buffer<double>(box_anchor_centers.size());
+        std::copy(box_anchor_centers.begin(), box_anchor_centers.end(),
+                  box_anchor_centers_.data());
         box_upload_weights_ = Buffer<double>(stencil_weights.size());
         std::copy(stencil_weights.begin(), stencil_weights.end(), box_upload_weights_.data());
         box_upload_offsets_ = Buffer<double>(stencil_offsets.size());
@@ -3221,6 +3227,11 @@ std::span<double> CpuCalculationContext::box_short_gradient() noexcept {
 std::span<double> CpuCalculationContext::box_points() noexcept {
     assert(box_table_ready_ && "box_points 须先 prepare_box_cache");
     return std::span<double>(box_points_.data(), box_points_.size());
+}
+
+std::span<const double> CpuCalculationContext::box_anchor_centers() const noexcept {
+    assert(box_table_ready_ && "box_anchor_centers 须先 prepare_box_cache");
+    return std::span<const double>(box_anchor_centers_.data(), box_anchor_centers_.size());
 }
 
 std::span<double> CpuCalculationContext::box_upload_weights() noexcept {

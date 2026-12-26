@@ -1388,6 +1388,9 @@ void dispatch_primitive_request(CpuCalculationContext& context, std::uint32_t re
     case OP_BOX_FORCES:
         dispatch_box_forces(context, fields, reply_op, reply_payload);
         return;
+    case OP_BOX_STRESS:
+        dispatch_box_stress(context, fields, reply_op, reply_payload);
+        return;
     default:
         reject("dispatch_primitive_request 未登记 op 0x" + std::to_string(request_op));
     }

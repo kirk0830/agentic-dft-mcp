@@ -20,5 +20,8 @@ void dispatch_box_energy(CpuCalculationContext& context, std::span<const FieldVa
                          std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload);
 void dispatch_box_forces(CpuCalculationContext& context, std::span<const FieldValue> fields,
                          std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload);
+//: wave-39/W5（ADR-0085 D5）：盒应力三成分 server 分发（reply = 18 元素 float64 ARRAY）。
+void dispatch_box_stress(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                         std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload);
 
 } // namespace adm

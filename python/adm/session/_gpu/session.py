@@ -239,7 +239,9 @@ class GpuSession(
             if species_index is None
             else np.asarray(species_index, dtype=np.int64).reshape(-1)
         )
-        record_species_meta(self, index, int(natom), len(list(angular_by_species)))
+        record_species_meta(
+            self, index, int(natom), len(list(angular_by_species)), presence=presence
+        )
         self._open_workspace().allocate_forces(
             natom,
             list(angular_by_species),

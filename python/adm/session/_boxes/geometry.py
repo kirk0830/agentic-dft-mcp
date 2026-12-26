@@ -35,9 +35,11 @@ __all__ = [
     "bump_positions_version",
     "bump_sphere_version",
     "declaration_version_of",
+    "fractional_declaration",
     "grid_declaration_fingerprint",
     "positions_fingerprint",
     "positions_version_of",
+    "replay_deformation",
     "reset_box_versions",
     "reset_positions_version",
     "sphere_version_of",
@@ -284,13 +286,16 @@ def _build_local_arrays(
     species_index: np.ndarray,
     radial_cache: dict[int, tuple[np.ndarray, np.ndarray]],
     cell: np.ndarray,
+    fractional_replay: object = None,
 ) -> tuple[dict[str, np.ndarray], dict[str, object]]:
     """盒自有格点五张驻留表 + ``box_grid_offsets`` + descriptor 标量元数据（setup 一次）。
 
     点坐标隐式（``origin + Σ_j i_j·v_j``；正交退化为 ``origin + i·h``），**不物化**；权重 =
     逐点求积体积元（正交 = ``hx·hy·hz`` 逐位不变；非正交 = ``|det(cell)|·du_1·du_2·du_3``，每盒
-    常数，保留逐点形态兼容 W1 求积核）；mask = 自有格点半径上的 Wang mask 采样（同一径向表/
-    样条）。``box_grid_shape`` 以 f64 精确保存整数语义（E3 口径，< 2^53）。
+    常数，保留逐点形态兼容 W1 求积核）；``fractional_replay`` 非 ``None``（固定分数声明重放，
+    ADR-0085 D5）⇒ 权重按线性映射雅可比 ``|det step_matrix|`` 给出（保证 ``w_p(h)/Ω(h)`` 不变量）；
+    mask = 自有格点半径上的 Wang mask 采样（同一径向表/样条）。``box_grid_shape`` 以 f64 精确保存
+    整数语义（E3 口径，< 2^53）。
     """
     from adm.scf.box_local_grid import calc_local_grid_mask  # noqa: PLC0415（避开导入环）
 
@@ -305,7 +310,9 @@ def _build_local_arrays(
     weight_parts: list[np.ndarray] = []
     for grid, count in zip(local_grids, counts, strict=True):
         matrix = np.asarray(grid.step_matrix, dtype=np.float64).reshape(3, 3)
-        if np.all(matrix == np.diag(np.diag(matrix))):
+        if fractional_replay is not None:
+            element = abs(float(np.linalg.det(matrix)))
+        elif np.all(matrix == np.diag(np.diag(matrix))):
             element = float(np.prod(grid.spacing))
         else:
             fractional = np.asarray(grid.fractional_step, dtype=np.float64).reshape(3)
@@ -345,17 +352,131 @@ def _build_local_arrays(
     return arrays, metadata
 
 
+def fractional_declaration(
+    cell: object,
+    local_grids: list[BoxLocalGrid],
+    rc_by_species: object,
+    eta: float,
+    box_margin: float,
+) -> dict[str, object]:
+    """参考态固定分数盒声明（ADR-0085 D5）：逐盒 ``frac_origin``/``frac_step``/``dims``/
+    ``anchor0`` + ``cell0``/``volume0``/``rc_by_species``/``eta``。
+
+    纯 O(nbox) 小数据（不进大表）；可原样传给 ``allocate_boxes(..., fractional_geometry=...)``
+    做应变重放（纯分数重建 ``origin = frac_origin @ cell``、``step_matrix = frac_step @ cell``，
+    整数 ``dims`` 不变、禁 Bohr 原点重吸附与 5-smooth 尺寸重算）。
+    """
+    cell_rows = np.asarray(cell, dtype=np.float64).reshape(3, 3)
+    inverse = np.linalg.inv(cell_rows)
+    boxes: list[dict[str, object]] = []
+    for grid in local_grids:
+        matrix = np.asarray(grid.step_matrix, dtype=np.float64).reshape(3, 3)
+        origin = np.asarray(grid.origin, dtype=np.float64).reshape(3)
+        if grid.fractional_step is not None:
+            frac_step = np.diag(np.asarray(grid.fractional_step, dtype=np.float64).reshape(3))
+        else:
+            frac_step = matrix @ inverse
+        boxes.append(
+            {
+                "frac_origin": (origin @ inverse).tolist(),
+                "frac_step": frac_step.tolist(),
+                "dims": [int(value) for value in np.rint(grid.shape)],
+                "anchor0": [
+                    float(value)
+                    for value in np.asarray(grid.anchor_center, dtype=np.float64).reshape(3)
+                ],
+            }
+        )
+    return {
+        "version": 1,
+        "cell0": cell_rows.tolist(),
+        "volume0": abs(float(np.linalg.det(cell_rows))),
+        "boxes": boxes,
+        "rc_by_species": [float(value) for value in np.asarray(rc_by_species).reshape(-1)],
+        "eta": float(eta),
+        "box_margin": float(box_margin),
+        "spherical_reference": None,
+    }
+
+
+def replay_deformation(declaration: object, cell: object) -> np.ndarray:
+    """由晶胞恢复对称应变矩阵 ``F``（``cell(h) = cell0 @ F.T`` ⇒ ``F = inv(cell0) @ cell(h)``）。
+
+    Raises:
+        ValueError: 重放声明缺字段 / ``F`` 非对称（``max|F − F.T| > 1e-14``）或 ``det F ≤ 0``。
+    """
+    if not isinstance(declaration, dict) or "cell0" not in declaration:
+        raise ValueError("fractional_geometry 须为 allocate_boxes 描述符的 fractional_geometry_declaration")
+    cell0 = np.asarray(declaration["cell0"], dtype=np.float64).reshape(3, 3)
+    cell_now = np.asarray(cell, dtype=np.float64).reshape(3, 3)
+    deformation = np.linalg.inv(cell0) @ cell_now
+    if float(np.max(np.abs(deformation - deformation.T))) > 1e-14:
+        raise ValueError("fractional_geometry 重放只支持对称小应变（F 不对称）")
+    if float(np.linalg.det(deformation)) <= 0.0:
+        raise ValueError("fractional_geometry 重放要求 det F > 0（禁镜像/反演）")
+    return deformation
+
+
+def _replay_local_grids(
+    declaration: object, cell: object, positions: object, deformation: np.ndarray
+) -> list[BoxLocalGrid]:
+    """固定分数盒声明重放（ADR-0085 D5）：纯分数重建，整数 ``dims`` 不变（禁重吸附/重算尺寸）。"""
+    from adm.scf.box_local_grid import BoxLocalGrid  # noqa: PLC0415（避开导入环）
+
+    cell_rows = np.asarray(cell, dtype=np.float64).reshape(3, 3)
+    sites = np.asarray(positions, dtype=np.float64).reshape(-1, 3)
+    inverse = np.linalg.inv(cell_rows)
+    normals = np.linalg.norm(inverse, axis=0)
+    boxes = declaration["boxes"]  # type: ignore[index]
+    if len(boxes) != int(sites.shape[0]):
+        raise ValueError(
+            f"fractional_geometry 的盒数 {len(boxes)} != 当前原子数 {int(sites.shape[0])}"
+        )
+    grids: list[BoxLocalGrid] = []
+    for atom, box in enumerate(boxes):
+        frac_origin = np.asarray(box["frac_origin"], dtype=np.float64).reshape(3)
+        frac_step = np.asarray(box["frac_step"], dtype=np.float64).reshape(3, 3)
+        dims = np.asarray(box["dims"], dtype=np.int64).reshape(3)
+        anchor0 = np.asarray(box["anchor0"], dtype=np.float64).reshape(3)
+        origin = frac_origin @ cell_rows
+        step_matrix = frac_step @ cell_rows
+        if np.all(step_matrix == np.diag(np.diag(step_matrix))):
+            spacing = np.diag(step_matrix).astype(np.float64).copy()
+            halfwidth = dims.astype(np.float64) * spacing * 0.5
+        else:
+            spacing = np.linalg.norm(step_matrix, axis=1)
+            halfwidth = 0.5 * (dims - 1).astype(np.float64) * np.diag(frac_step) / normals
+        grids.append(
+            BoxLocalGrid(
+                atom_index=atom,
+                center=sites[atom].copy(),
+                rc=0.0,
+                origin=origin,
+                spacing=spacing,
+                shape=dims,
+                halfwidth=halfwidth,
+                step_matrix=step_matrix,
+                anchor_center=anchor0 @ deformation.T,
+                fractional_step=np.diag(frac_step),
+            )
+        )
+    return grids
+
+
 def _build_geometry(
     owner: object,
     rc_by_species: object,
     eta: float,
     box_refine_by_species: object = None,
     box_margin: object = None,
+    fractional_geometry: object = None,
 ) -> tuple[dict[str, object], dict[str, np.ndarray], list[object]]:
     """构建盒几何全部数组与描述符（盒自有格点五表 + offsets）。
 
     只消费既有构建器：逐原子声明 = ``build_atom_boxes``；自有格点 = ``build_box_local_grids`` /
     ``calc_local_grid_mask``（同一 mask 径向表 ``build_mask``）。
+    ``fractional_geometry`` 非 ``None`` ⇒ 固定分数盒声明重放（ADR-0085 D5）：跳过
+    ``build_box_local_grids`` 的 Bohr 原点重吸附/5-smooth 尺寸重算，纯分数重建几何。
     """
     from adm.scf.atom_box import (  # noqa: PLC0415（避开 adm.scf ↔ adm.session 导入环）
         _session_grid,
@@ -392,16 +513,32 @@ def _build_geometry(
     boxes = build_atom_boxes(positions, radii, species_index, shape, spacing, lengths)
     if not boxes:
         raise ValueError("allocate_boxes 至少需要 1 个盒（natom >= 1）")
-    local_grids = build_box_local_grids(
-        positions, radii, species_index, shape, spacing, lengths, refine, margin, cell=cell
-    )
+    if fractional_geometry is None:
+        local_grids = build_box_local_grids(
+            positions, radii, species_index, shape, spacing, lengths, refine, margin, cell=cell
+        )
+        declaration = fractional_declaration(cell, local_grids, radii, float(eta), float(margin))
+    else:
+        declaration = fractional_geometry
+        deformation = replay_deformation(declaration, cell)
+        if "rc_by_species" in declaration:
+            stored_radii = np.asarray(declaration["rc_by_species"], dtype=np.float64).reshape(-1)
+            if stored_radii.shape != radii.shape or not np.array_equal(stored_radii, radii):
+                raise ValueError("fractional_geometry 重放要求 rc_by_species 与参考声明一致")
+        if "eta" in declaration and float(declaration["eta"]) != float(eta):
+            raise ValueError("fractional_geometry 重放要求 eta 与参考声明一致")
+        if "box_margin" in declaration and float(declaration["box_margin"]) != float(margin):
+            raise ValueError("fractional_geometry 重放要求 box_margin 与参考声明一致")
+        local_grids = _replay_local_grids(declaration, cell, positions, deformation)
     radial_cache: dict[int, tuple[np.ndarray, np.ndarray]] = {}
     for grid in local_grids:
         kappa = int(species_index[int(grid.atom_index)])
         if kappa not in radial_cache:
             radial_cache[kappa] = mask_radial_table(float(eta), float(radii[kappa]))
     local_arrays, local_metadata = _build_local_arrays(
-        local_grids, species_index, radial_cache, cell
+        local_grids, species_index, radial_cache, cell, fractional_replay=declaration
+        if fractional_geometry is not None
+        else None,
     )
     descriptor: dict[str, object] = {
         "nbox": len(boxes),
@@ -424,6 +561,7 @@ def _build_geometry(
         "grid_declaration_fingerprint": grid_declaration_fingerprint(
             radii, eta, refine, margin, shape, cell
         ),
+        "fractional_geometry_declaration": declaration,
         **local_metadata,
     }
     arrays: dict[str, np.ndarray] = dict(local_arrays)

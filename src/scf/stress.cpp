@@ -260,7 +260,9 @@ calc_stress_local(const CommunicationDomain& cd, std::span<const std::complex<do
                   std::span<const double> local_radial, double local_energy, double volume,
                   double valence_charge, std::span<double> derivative_integrand_scratch,
                   std::span<double> radial_derivative_scratch, std::span<double> derivative_scratch,
-                  std::span<double> weights_scratch, std::span<double> stress_6) {
+                  std::span<double> weights_scratch, std::span<double> stress_6,
+                  std::span<const double> vloc_derivative_override) {
+    const bool precomputed = !vloc_derivative_override.empty();
     if (stress_6.size() != 6 || g_cart.size() % 3 != 0) {
         return StressStatus::BAD_SHAPE;
     }
@@ -269,24 +271,38 @@ calc_stress_local(const CommunicationDomain& cd, std::span<const std::complex<do
     if (g_squared.size() != ng || rho_g.size() != ng || structure_factor.size() != ng) {
         return StressStatus::BAD_SHAPE;
     }
-    if (grid_weights.size() != nmesh || local_radial.size() != nmesh) {
-        return StressStatus::BAD_SHAPE;
-    }
-    if (derivative_integrand_scratch.size() < nmesh || radial_derivative_scratch.size() < ng ||
-        derivative_scratch.size() < ng || weights_scratch.size() < ng) {
-        return StressStatus::BAD_SHAPE;
+    if (precomputed) {
+        if (vloc_derivative_override.size() != ng || weights_scratch.size() < ng) {
+            return StressStatus::BAD_SHAPE;
+        }
+    } else {
+        if (grid_weights.size() != nmesh || local_radial.size() != nmesh ||
+            derivative_integrand_scratch.size() < nmesh) {
+            return StressStatus::BAD_SHAPE;
+        }
+        if (radial_derivative_scratch.size() < ng || derivative_scratch.size() < ng ||
+            weights_scratch.size() < ng) {
+            return StressStatus::BAD_SHAPE;
+        }
     }
     if (!is_positive_finite(volume) || !std::isfinite(local_energy) ||
-        !std::isfinite(valence_charge) || valence_charge < 0.0) {
+        (!precomputed && (!std::isfinite(valence_charge) || valence_charge < 0.0))) {
         return StressStatus::BAD_VALUE;
     }
 
     // ① dṽ/dG²（含 4π/Ω）：径向网格与短程化核是各 rank 复制的输入，只消费本 rank 的 G。
-    const std::span<double> derivative_integrand(derivative_integrand_scratch.data(), nmesh);
-    const std::span<double> radial_derivative(radial_derivative_scratch.data(), ng);
-    const std::span<double> vloc_derivative(derivative_scratch.data(), ng);
-    calc_vloc_derivative(g_squared, grid_radius, grid_weights, local_radial, volume, valence_charge,
-                         derivative_integrand, radial_derivative, vloc_derivative);
+    //    span 非空 ⇒ 调用方已预算（长程形式因子导数），跳过径向表求导段。
+    std::span<const double> vloc_derivative;
+    if (precomputed) {
+        vloc_derivative = vloc_derivative_override;
+    } else {
+        const std::span<double> derivative_integrand(derivative_integrand_scratch.data(), nmesh);
+        const std::span<double> radial_derivative(radial_derivative_scratch.data(), ng);
+        const std::span<double> computed(derivative_scratch.data(), ng);
+        calc_vloc_derivative(g_squared, grid_radius, grid_weights, local_radial, volume,
+                             valence_charge, derivative_integrand, radial_derivative, computed);
+        vloc_derivative = std::span<const double>(computed.data(), ng);
+    }
 
     // ② 通量权重 w_G = −2·(dṽ/dG²)·Re[ρ*(G)·S(G)]（唯一的 2 来自 ∂|G|²/∂ε = −2G_iG_j，
     //    已在此吸收；coupling 原语只做 G_iG_j 的单次计数）。G = 0 权重置 0（跳发散）。

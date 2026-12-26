@@ -48,4 +48,16 @@ void box_domain_forces(CpuCalculationContext& context, std::size_t ik, bool kb_s
                        const DenseMatrix& coefficients, std::span<const double> band_weights,
                        std::span<double> short_partial, std::span<double> kb_partial);
 
+// ADR-0085 D5（W5）：盒应变应力 SR/KB 两分项的**本 rank 本地部分和**（Voigt 6，拉伸正
+// ``σ = +(1/Ω₀)∂E/∂ε``）：``short_partial`` = S_sr（均匀盒点梯度×相对偏移外积收缩）、
+// ``kb_partial`` = S_kb 的通量项（复用 W4-2 同一二次型收缩核 ncomp=6，投影/导数投影均取
+// 物理权重求积）；``kb_diagonal`` 输出 KB 对角体积项标量 ``Re Σ_n f_n A_n† D A_n / Ω²``
+// （全局量：全 rank 同值，调用方须在全局归约**之后**按一次加上，防 P 倍放大）。两者合并后
+// 由调用方做单次 12 元 allreduce。
+void box_domain_stress(CpuCalculationContext& context, std::size_t ik, bool kb_spherical,
+                       const BoxHpsiLayout& layout, const std::shared_ptr<BoxDomainPlan>& plan,
+                       const DenseMatrix& coefficients, std::span<const double> band_weights,
+                       std::span<double> short_partial, std::span<double> kb_partial,
+                       double& kb_diagonal);
+
 } // namespace adm

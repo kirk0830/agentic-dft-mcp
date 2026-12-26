@@ -77,6 +77,7 @@ from .geometry import (
     positions_fingerprint,
     sphere_version_of,
 )
+from .fractional import spherical_tables
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -360,6 +361,7 @@ def allocate_boxes(
     spherical_angular_order: object = None,
     box_refine_by_species: object = None,
     box_margin: object = None,
+    fractional_geometry: object = None,
 ) -> None:
     """构建盒几何（盒自有格点）并一次性下推驻留槽（threads / mpi / gpu；G2 起 gpu 含球格点两表）。
 
@@ -370,11 +372,19 @@ def allocate_boxes(
     ``spherical_radial_order`` / ``spherical_angular_order`` 省略 = 不建球格点；只给一个显式
     ``ValueError``。
 
+    ``fractional_geometry``（ADR-0085 D5，缺省 ``None`` 逐位不变）：参考态固定分数盒声明
+    （``boxes_descriptor(session)["fractional_geometry_declaration"]``）。给出即纯分数重放——
+    ``origin = frac_origin @ cell``、``step_matrix = frac_step @ cell``、整数 ``dims`` 不变
+    （禁 Bohr 原点重吸附与 5-smooth 尺寸重算）、盒锚中心/球格点相对偏移按对称应变 ``F``
+    仿射拉伸（``anchor(h) = anchor0 @ F.T``、``points(h) = points0 @ F.T``、球格点权重乘
+    ``det F``）、求积权重按线性映射雅可比 ``|det step_matrix|``。
+
     **同值短路（wave-23/C2 F3d，与 ``init_box_rank_plan`` 同型）**：声明指纹 + 球格点阶数 +
     驻留几何内容指纹全同（见 :func:`_declaration_matches`）⇒ **直接返回**（不重建 Python 数组、
     不调 C++ ``prepare_boxes``：S2/耦合/rank 计划/vloc_lr/BoxFft/BoxSpectral 均不作废）。
     ``box_grid_weights/mask`` 是活表（不参与 S2/样条派生，改写即时生效）：直接改写它们后再
     同声明重入本函数保留该改写；改写 ``origin/spacing/shape`` 则几何内容指纹不符 ⇒ 走完整重建。
+    ``fractional_geometry`` 非 ``None`` 时跳过同值短路（重放腿总是重建几何/下推）。
 
     **球格点两表（wave-23/H23 H3）**：``_build_spherical`` 纯函数 memo（键 (阶数, rc-tuple)）⇒
     同键免重算；下推同值短路（threads 比对驻留槽视图 / mpi 客户端镜像 + server 就绪位）⇒ 同值
@@ -393,7 +403,7 @@ def allocate_boxes(
             "球格点 setup 须同时给 spherical_radial_order 与 spherical_angular_order"
             "（只给一个 = 半 setup，显式拒绝；要启用 box_spherical 策略请两者都给）"
         )
-    if _declaration_matches(
+    if fractional_geometry is None and _declaration_matches(
         owner,
         rc_by_species,
         float(eta),
@@ -404,19 +414,22 @@ def allocate_boxes(
     ):
         return
     descriptor, arrays, _boxes = _build_geometry(
-        owner, rc_by_species, float(eta), box_refine_by_species, box_margin
+        owner, rc_by_species, float(eta), box_refine_by_species, box_margin,
+        fractional_geometry=fractional_geometry,
     )
     spherical_points = None
     spherical_weights = None
     if spherical_radial_order is not None:
         radii = np.asarray(descriptor["rc_by_species"], dtype=np.float64)
-        spherical_points, spherical_weights, counts = _build_spherical(
-            radii, spherical_radial_order, spherical_angular_order
+        spherical_points, spherical_weights, counts = spherical_tables(
+            descriptor, owner, radii, spherical_radial_order, spherical_angular_order,
+            fractional_geometry,
         )
         descriptor["spherical_grid"] = {
             "radial_order": int(spherical_radial_order),
             "angular_order": int(spherical_angular_order),
-            "npoint_by_species": counts,
+            "npoint_by_species": counts if fractional_geometry is not None
+            else list(counts),
             "npoint": int(spherical_weights.size),
             "outer_radius": [float(value) for value in radii],
             "fields": {"points": "box_spherical_points", "weights": "box_spherical_weights"},

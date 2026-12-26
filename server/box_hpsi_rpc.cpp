@@ -497,4 +497,73 @@ void dispatch_box_forces(CpuCalculationContext& context, std::span<const FieldVa
     reply_payload = encode_reply(OP_BOX_FORCES, 0, reply, "");
 }
 
+// wave-39/W5（ADR-0085 D5）：盒自洽应力三成分 server 计算（与 threads 绑定同一 C++ 核
+// `calc_box_stress_parts`：SR/KB 单次 12 元小向量 allreduce + S_lr 逐物种 canonical 归约）。
+// 请求只带 ik/kb_spherical/带权小数组/布局三表；回复仅 18 个 float64（[S_sr, S_kb, S_lr]）。
+void dispatch_box_stress(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                         std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    require_field_count(fields, 6, "BOX_STRESS");
+    const std::uint64_t ik = unsigned_of(typed_field(fields, 0, FieldKind::U32, "BOX_STRESS"),
+                                         "BOX_STRESS ik");
+    const bool kb_spherical =
+        unsigned_of(typed_field(fields, 1, FieldKind::U32, "BOX_STRESS"),
+                    "BOX_STRESS kb_spherical") != 0;
+    if (!check_ready(context, static_cast<std::size_t>(ik), OP_BOX_STRESS, "BOX_STRESS", reply_op,
+                     reply_payload)) {
+        return;
+    }
+    if (!context.potential_ready() || !context.rho_ready() || !context.stress_ready() ||
+        !context.pwproj_ready()) {
+        answer_status(OP_BOX_STRESS, HOT_STATUS_NOT_READY,
+                      "BOX_STRESS 须在势场/密度/应力 staging（allocate_stress + "
+                      "init_stress_staging）与 pwproj 就绪之后",
+                      reply_op, reply_payload);
+        return;
+    }
+    const std::vector<double> weights =
+        float64_values(typed_field(fields, 2, FieldKind::ARRAY, "BOX_STRESS"),
+                       "BOX_STRESS weights_f64");
+    const BoxHpsiLayout layout = decode_layout(fields, 3, "BOX_STRESS");
+    if (!layout_sizes_valid(layout, context) || weights.size() > context.nband()) {
+        answer_status(OP_BOX_STRESS, HOT_STATUS_BAD_REQUEST,
+                      "BOX_STRESS 权重/布局或驻留 meta 与当前 context 不符", reply_op,
+                      reply_payload);
+        return;
+    }
+    std::vector<double> total(6, 0.0);
+    std::vector<double> short_part(6, 0.0);
+    std::vector<double> kb_part(6, 0.0);
+    std::vector<double> long_part(6, 0.0);
+    try {
+        const BoxForceStatus status = calc_box_stress_parts(
+            context, static_cast<std::size_t>(ik), kb_spherical, layout, weights,
+            std::span<double>(total.data(), total.size()),
+            std::span<double>(short_part.data(), short_part.size()),
+            std::span<double>(kb_part.data(), kb_part.size()),
+            std::span<double>(long_part.data(), long_part.size()));
+        if (status != BoxForceStatus::OK) {
+            answer_status(OP_BOX_STRESS, HOT_STATUS_BAD_REQUEST,
+                          "BOX_STRESS 盒应力核拒绝输入（status=" +
+                              std::to_string(static_cast<int>(status)) + "）",
+                          reply_op, reply_payload);
+            return;
+        }
+    } catch (const std::exception& exc) {
+        answer_status(OP_BOX_STRESS, HOT_STATUS_BAD_REQUEST,
+                      std::string("BOX_STRESS 盒应力核拒绝：") + exc.what(), reply_op,
+                      reply_payload);
+        return;
+    }
+    std::array<double, 18> packed{};
+    for (std::size_t component = 0; component < 6U; ++component) {
+        packed[component] = short_part[component];
+        packed[6U + component] = kb_part[component];
+        packed[12U + component] = long_part[component];
+    }
+    const std::array<FieldValue, 1> reply{
+        array_field(DTYPE_FLOAT64, packed.size(), packed.data(), packed.size() * sizeof(double))};
+    reply_op = adm::reply_op(OP_BOX_STRESS);
+    reply_payload = encode_reply(OP_BOX_STRESS, 0, reply, "");
+}
+
 } // namespace adm

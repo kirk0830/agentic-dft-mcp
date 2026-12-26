@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstring>
 #include <gtest/gtest.h>
+#include <limits>
 #include <span>
 #include <vector>
 
@@ -389,4 +390,135 @@ TEST(BoxForceTest, QuadraticForceContractionMatchesManualAndGuards) {
     for (const double value : empty_force) {
         EXPECT_DOUBLE_EQ(value, 0.0);
     }
+}
+
+TEST(BoxForceTest, QuadraticForceContractionNcompSixMatchesSingleComponent) {
+    const std::size_t rank = 4;
+    const std::size_t nband = 2;
+    const std::size_t ncomp = 6;
+    std::vector<Complex> projection(nband * rank);
+    for (std::size_t index = 0; index < projection.size(); ++index) {
+        projection[index] = Complex(0.2 * static_cast<double>(index + 1U),
+                                    0.05 * static_cast<double>(index + 2U));
+    }
+    std::vector<Complex> gradient_six(ncomp * nband * rank);
+    for (std::size_t index = 0; index < gradient_six.size(); ++index) {
+        gradient_six[index] = Complex(0.1 * static_cast<double>(index + 1U),
+                                      -0.03 * static_cast<double>(index + 4U));
+    }
+    const std::vector<std::vector<double>> blocks = {
+        {2.0, 0.2, 0.2, 1.5},
+        {1.0, -0.2, 0.3, 0.7},
+    };
+    std::vector<std::span<const double>> block_spans;
+    for (const std::vector<double>& block : blocks) {
+        block_spans.emplace_back(block);
+    }
+    const std::vector<std::size_t> offsets = {0U, 2U, 4U};
+    const std::vector<std::int32_t> atom_of_column = {0, 0, 0, 0};
+    const std::vector<double> band_weights = {1.0, -0.5};
+    const double normalization = 3.0 / 7.0;
+    std::vector<double> combined(ncomp, 0.0);
+    EXPECT_EQ(adm::calc_quadratic_force_contraction(
+                  projection, gradient_six, block_spans, offsets, atom_of_column, band_weights,
+                  normalization, 1U, combined, ncomp),
+              adm::BoxForceStatus::OK);
+    for (std::size_t component = 0; component < ncomp; ++component) {
+        std::vector<Complex> single(nband * rank);
+        for (std::size_t band = 0; band < nband; ++band) {
+            for (std::size_t column = 0; column < rank; ++column) {
+                single[band * rank + column] =
+                    gradient_six[(band * rank + column) * ncomp + component];
+            }
+        }
+        std::vector<double> one(1, 0.0);
+        EXPECT_EQ(adm::calc_quadratic_force_contraction(
+                      projection, single, block_spans, offsets, atom_of_column, band_weights,
+                      normalization, 1U, one, 1U),
+                  adm::BoxForceStatus::OK);
+        EXPECT_NEAR(combined[component], one[0], 1.0e-14);
+    }
+    std::vector<double> rejected(ncomp, 0.0);
+    EXPECT_EQ(adm::calc_quadratic_force_contraction(
+                  projection, gradient_six, block_spans, offsets, atom_of_column, band_weights,
+                  normalization, 1U, rejected, 0U),
+              adm::BoxForceStatus::BAD_SHAPE);
+    EXPECT_EQ(adm::calc_quadratic_force_contraction(
+                  projection, gradient_six, block_spans, offsets, atom_of_column, band_weights,
+                  normalization, 1U, rejected, 5U),
+              adm::BoxForceStatus::BAD_SHAPE);
+    std::vector<Complex> nan_gradient = gradient_six;
+    nan_gradient[2] = Complex(std::nan(""), 0.0);
+    EXPECT_EQ(adm::calc_quadratic_force_contraction(
+                  projection, nan_gradient, block_spans, offsets, atom_of_column, band_weights,
+                  normalization, 1U, rejected, ncomp),
+              adm::BoxForceStatus::BAD_VALUE);
+}
+
+TEST(BoxForceTest, GradientOuterStressMatchesManualAndGuards) {
+    const std::size_t nband = 2;
+    const std::size_t npoints = 3;
+    std::vector<Complex> psi_points(nband * npoints);
+    for (std::size_t index = 0; index < psi_points.size(); ++index) {
+        psi_points[index] = Complex(0.3 * static_cast<double>(index + 1U),
+                                    -0.2 * static_cast<double>(index + 2U));
+    }
+    const std::vector<double> point_weights = {0.5, 1.25, -0.75};
+    const std::vector<double> gradient = {0.4, -0.3, 0.8, 0.2, 0.6, -0.5, -0.7, 0.1, 0.9};
+    const std::vector<double> offsets = {1.0, 0.2, -0.4, 0.3, -0.9, 0.6, 0.8, 0.5, -0.2};
+    const std::vector<double> band_weights = {1.5, -0.25};
+    const double normalization = -2.5;
+    std::vector<double> stress_6(6, 0.0);
+    EXPECT_EQ(adm::calc_gradient_outer_stress(psi_points, point_weights, gradient, offsets,
+                                              band_weights, normalization, stress_6),
+              adm::BoxForceStatus::OK);
+    std::vector<double> reference(6, 0.0);
+    for (std::size_t point = 0; point < npoints; ++point) {
+        double density_weight = 0.0;
+        for (std::size_t band = 0; band < nband; ++band) {
+            density_weight +=
+                band_weights[band] * std::norm(psi_points[band * npoints + point]);
+        }
+        const double factor = normalization * point_weights[point] * density_weight;
+        const double* gradient_row = gradient.data() + 3U * point;
+        const double* offset = offsets.data() + 3U * point;
+        reference[0] += factor * gradient_row[0] * offset[0];
+        reference[1] += factor * gradient_row[1] * offset[1];
+        reference[2] += factor * gradient_row[2] * offset[2];
+        reference[3] +=
+            factor * 0.5 * (gradient_row[1] * offset[2] + gradient_row[2] * offset[1]);
+        reference[4] +=
+            factor * 0.5 * (gradient_row[0] * offset[2] + gradient_row[2] * offset[0]);
+        reference[5] +=
+            factor * 0.5 * (gradient_row[0] * offset[1] + gradient_row[1] * offset[0]);
+    }
+    for (std::size_t component = 0; component < 6U; ++component) {
+        EXPECT_NEAR(stress_6[component], reference[component], 1.0e-13);
+    }
+    // 守卫：输出/表长不符 BAD_SHAPE；非有限输入 BAD_VALUE。
+    std::vector<double> short_output(5, 0.0);
+    EXPECT_EQ(adm::calc_gradient_outer_stress(psi_points, point_weights, gradient, offsets,
+                                              band_weights, normalization, short_output),
+              adm::BoxForceStatus::BAD_SHAPE);
+    std::vector<double> short_offsets(offsets.size() - 1U, 0.0);
+    EXPECT_EQ(adm::calc_gradient_outer_stress(psi_points, point_weights, gradient, short_offsets,
+                                              band_weights, normalization, stress_6),
+              adm::BoxForceStatus::BAD_SHAPE);
+    std::vector<double> wrong_bands = {1.0, -0.25, 0.5};
+    EXPECT_EQ(adm::calc_gradient_outer_stress(psi_points, point_weights, gradient, offsets,
+                                              wrong_bands, normalization, stress_6),
+              adm::BoxForceStatus::BAD_SHAPE);
+    std::vector<double> nan_weights = point_weights;
+    nan_weights[1] = std::nan("");
+    EXPECT_EQ(adm::calc_gradient_outer_stress(psi_points, nan_weights, gradient, offsets,
+                                              band_weights, normalization, stress_6),
+              adm::BoxForceStatus::BAD_VALUE);
+    std::vector<double> inf_gradient = gradient;
+    inf_gradient[0] = std::numeric_limits<double>::infinity();
+    EXPECT_EQ(adm::calc_gradient_outer_stress(psi_points, point_weights, inf_gradient, offsets,
+                                              band_weights, normalization, stress_6),
+              adm::BoxForceStatus::BAD_VALUE);
+    EXPECT_EQ(adm::calc_gradient_outer_stress(psi_points, point_weights, gradient, offsets,
+                                              band_weights, std::nan(""), stress_6),
+              adm::BoxForceStatus::BAD_VALUE);
 }

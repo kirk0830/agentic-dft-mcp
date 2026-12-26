@@ -173,7 +173,7 @@ class ThreadsSession(
         同时把 ``species_index`` 的聚簇序小元数据记到 Python session 层（25f-2）：``init_pwproj_tables``
         构建 ``AtomicRadialFlattenedMapping`` 时用它校验原子聚簇前提（C++ 不驻留该数组）。
         """
-        record_species_meta(self, species_index, natom, len(angular_by_species))
+        record_species_meta(self, species_index, natom, len(angular_by_species), presence=presence)
         self._open_context().prepare_forces(natom, angular_by_species, radial_sizes, presence,
                                             species_index, cutoff_rho_hartree)
         self._positions_snapshot = None  # 新 forces 槽位（positions 须重新写点）

@@ -545,6 +545,98 @@ void expose_binding_kernels(py::class_<CpuCalculationContext>& wrapper) {
             "自洽盒力分项调试版：返回 (status, total, F_sr, F_kb, F_lr, F_ewald) 六个量"
             "（各 (natom,3) Hartree/Bohr）。")
 
+        // ---- ADR-0085 D5（W5）：自洽盒应力三项（threads 轨主入口 + 分项调试）---------------
+        .def(
+            "box_hamiltonian_stress",
+            [](CpuCalculationContext& context, std::size_t ik, bool kb_spherical,
+               py::object box_layout, py::handle band_weights) {
+                if (!context.setup_done()) {
+                    throw std::runtime_error("box_hamiltonian_stress 须先 setup");
+                }
+                require_ready(context.eigensolve_ready(), "box_hamiltonian_stress");
+                require_ready(context.kb_ready(), "box_hamiltonian_stress");
+                require_ready(context.forces_ready(), "box_hamiltonian_stress");
+                require_ready(context.potential_ready(), "box_hamiltonian_stress");
+                require_ready(context.rho_ready(), "box_hamiltonian_stress");
+                require_ready(context.box_cache_ready(), "box_hamiltonian_stress");
+                require_ready(context.vloc_lr_ready(), "box_hamiltonian_stress");
+                require_ready(context.stress_ready(), "box_hamiltonian_stress");
+                require_ready(context.pwproj_ready(), "box_hamiltonian_stress");
+                if (ik >= context.nk()) {
+                    throw py::value_error("box_hamiltonian_stress 的 ik 越界（nk = " +
+                                          std::to_string(context.nk()) + "）");
+                }
+                py::array weights_array =
+                    checked_array(band_weights, py::dtype::of<double>(), "band_weights");
+                if (weights_array.ndim() != 1) {
+                    throw py::value_error("box_hamiltonian_stress 的 band_weights 须为一维 float64");
+                }
+                const std::size_t band_count = static_cast<std::size_t>(weights_array.size());
+                if (band_count > context.nband()) {
+                    throw py::value_error("band_weights 长度不得超过 nband（" +
+                                          std::to_string(context.nband()) + "）");
+                }
+                const std::span<const double> weights(
+                    static_cast<const double*>(weights_array.data()), band_count);
+                const BoxHpsiLayout layout = parse_box_layout(box_layout);
+                py::array_t<double> stress_6 = zeroed_array<double>(6);
+                std::span<double> values(stress_6.mutable_data(), 6);
+                const BoxForceStatus status = calc_box_hamiltonian_stress(
+                    context, ik, kb_spherical, layout, weights, values);
+                return py::make_tuple(static_cast<int>(status), stress_6);
+            },
+            py::arg("ik"), py::arg("kb_spherical"), py::arg("box_layout"), py::arg("band_weights"),
+            "自洽盒应力三项（ADR-0085 D5）：S_sr_box + S_kb_box + S_lr，返回 (status, Voigt 6)。\n"
+            "读取驻留 wfc(ik) 前 band_weights.size() 带与驻留盒表/密度谱/KB 耦合块/应力 staging；"
+            "SR/KB 属主域核算本地部分和后单次 12 元 allreduce，S_lr 逐物种 calc_stress_local 同源组装。")
+        .def(
+            "box_hamiltonian_stress_parts",
+            [](CpuCalculationContext& context, std::size_t ik, bool kb_spherical,
+               py::object box_layout, py::handle band_weights) {
+                if (!context.setup_done()) {
+                    throw std::runtime_error("box_hamiltonian_stress_parts 须先 setup");
+                }
+                require_ready(context.eigensolve_ready(), "box_hamiltonian_stress_parts");
+                require_ready(context.kb_ready(), "box_hamiltonian_stress_parts");
+                require_ready(context.forces_ready(), "box_hamiltonian_stress_parts");
+                require_ready(context.potential_ready(), "box_hamiltonian_stress_parts");
+                require_ready(context.rho_ready(), "box_hamiltonian_stress_parts");
+                require_ready(context.box_cache_ready(), "box_hamiltonian_stress_parts");
+                require_ready(context.vloc_lr_ready(), "box_hamiltonian_stress_parts");
+                require_ready(context.stress_ready(), "box_hamiltonian_stress_parts");
+                require_ready(context.pwproj_ready(), "box_hamiltonian_stress_parts");
+                if (ik >= context.nk()) {
+                    throw py::value_error("box_hamiltonian_stress_parts 的 ik 越界");
+                }
+                py::array weights_array =
+                    checked_array(band_weights, py::dtype::of<double>(), "band_weights");
+                if (weights_array.ndim() != 1) {
+                    throw py::value_error("band_weights 须为一维 float64");
+                }
+                const std::size_t band_count = static_cast<std::size_t>(weights_array.size());
+                if (band_count > context.nband()) {
+                    throw py::value_error("band_weights 长度不得超过 nband");
+                }
+                const std::span<const double> weights(
+                    static_cast<const double*>(weights_array.data()), band_count);
+                const BoxHpsiLayout layout = parse_box_layout(box_layout);
+                py::array_t<double> total = zeroed_array<double>(6);
+                py::array_t<double> short_part = zeroed_array<double>(6);
+                py::array_t<double> kb_part = zeroed_array<double>(6);
+                py::array_t<double> long_part = zeroed_array<double>(6);
+                const BoxForceStatus status = calc_box_stress_parts(
+                    context, ik, kb_spherical, layout, weights,
+                    std::span<double>(total.mutable_data(), 6),
+                    std::span<double>(short_part.mutable_data(), 6),
+                    std::span<double>(kb_part.mutable_data(), 6),
+                    std::span<double>(long_part.mutable_data(), 6));
+                return py::make_tuple(static_cast<int>(status), total, short_part, kb_part,
+                                      long_part);
+            },
+            py::arg("ik"), py::arg("kb_spherical"), py::arg("box_layout"), py::arg("band_weights"),
+            "自洽盒应力分项调试版：返回 (status, total, S_sr_box, S_kb_box, S_lr) 五个 Voigt 6"
+            "（各 Hartree/Bohr³，拉伸正）。")
+
         // ---- T3c-4b：应力七分项（逐 k 两项 + 全局五项）。数值核零改，k 权重/求和在 Python ----
         .def(
             "stress_kinetic",

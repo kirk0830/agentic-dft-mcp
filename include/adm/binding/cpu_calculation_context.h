@@ -559,6 +559,9 @@ public:
     //: 固定盒点绝对坐标 (Σnb, 3) 展平（Python 唯一生成，prepare_box_cache 提交；与 S2 表同批
     //: 提交/作废；零拷贝只读视图，供 agent 数据面与耦合原语共用）。
     std::span<double> box_points() noexcept;
+    //: 逐盒固定锚中心 ``(nbox, 3)`` 展平（prepare_box_cache 输入小表的只读视图；与 S2 表同批
+    //: 提交/作废；ADR-0085 D5 盒应力 S2 相对偏移自变量 ``u_p = 球格点偏移 − (R − anchor)`` 消费）。
+    std::span<const double> box_anchor_centers() const noexcept;
     std::span<double> box_upload_weights() noexcept;
     std::span<double> box_upload_offsets() noexcept;
     //: 逐原子物种号（prepare_box_cache 输入小表的只读视图；server kb act 消费）。
@@ -570,6 +573,13 @@ public:
     //: Ṽ_lr,κ = Ṽ_loc,κ − v̂_sr,κ/Ω，逐物种调 ``calc_form_factor_force``（内部 allreduce），
     //: 结果按物种原子行累加进 ``force_result``（(natom,3) 行主序；不清零）。
     BoxForceStatus box_hamiltonian_forces_lr(std::span<double> force_result);
+    //: 盒应力长程项 S_lr（ADR-0085 D5，Voigt 6 覆盖写）：逐物种构造长程形式因子导数
+    //: ``dṼ_lr,κ/dG² = dṽ_loc,κ/dG² − dv̂_sr,κ/dG²``（前者既有 ``calc_vloc_derivative``、后者通用
+    //: 径向样条导数核 ``radial_fourier_derivative``），再调扩参后的既有
+    //: ``calc_stress_local``（override span 路径，逐物种各按 canonical 口径 allreduce 一次）；
+    //: 对角能量项取逐物种长程能量 ``E_lr,κ``（与 ``calc_energy(strategy='box')`` 的 ``E_lr``
+    //: 同源）。须 ``prepare_stress`` + 逐物种局域径向/结构因子 staging 就绪。
+    BoxForceStatus box_hamiltonian_stress_lr(std::span<double> stress_6);
     //: 盒 Ewald 力：复用驻留 ``ewald_g_cart_``/… 缓冲调 ``calc_force_ewald``（内部单次 allreduce），
     //: 结果累加进 ``force_result``（不覆盖；不重置其余分项）。``alpha <= 0`` 走自动选取。
     BoxForceStatus box_hamiltonian_forces_ewald(double alpha, std::span<double> force_result);
@@ -1064,6 +1074,8 @@ private:
     Buffer<double> box_short_gradient_;
     //: ADR-0085 D4/D8：固定盒点绝对坐标（(Σnb,3) 展平；与 S2 表同批提交/作废）。
     Buffer<double> box_points_;
+    //: ADR-0085 D5：逐盒固定锚中心小表（(nbox,3) 展平；与 box_points_ 同批提交/作废）。
+    Buffer<double> box_anchor_centers_;
     Buffer<double> box_upload_weights_;
     Buffer<double> box_upload_offsets_;
     // wave-22/B5a-sph：球格点 stencil S2 表（与 S2 同生命周期；int64 本地副本同 B4 口径）。

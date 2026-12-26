@@ -39,14 +39,24 @@ if TYPE_CHECKING:
 
 #: session 实现对象上的私有元数据槽名（Python 小元数据；**不**新建驻留 C++ 槽，ADR-0053 D1）。
 _FORCES_SPECIES_ATTR = "_forces_species_meta"
+_FORCES_PRESENCE_ATTR = "_forces_presence_mask"
 _MAPPING_ATTR = "_atomic_radial_mapping"
 
 
-def record_species_meta(session: object, species_index: object, natom: int, nspecies: int) -> None:
+def record_species_meta(
+    session: object,
+    species_index: object,
+    natom: int,
+    nspecies: int,
+    presence: object = None,
+) -> None:
     """记录 ``allocate_forces`` 的物种聚簇序（mapping 构建期 ``species_index`` 校验用）。
 
     空 ``species_index`` = 单袋惯例 ⇒ 全部原子归物种 0；非空须长 ``natom``。元数据是 int 小表，
     存于 session 实现对象（Python 侧），与 C++ 的 ``prepare_forces`` 状态同源。
+
+    ``presence``（可选，``(nspecies,)`` uint8，1 = 该物种有 NLCC 芯）：同时记一份 O(nspecies)
+    小元数据，供 box 应力守卫零字段读取判"有无芯"（不触发 MPI 大场 fetch / GPU D2H）。
     """
     index = np.asarray(species_index, dtype=np.int64).ravel()
     if index.size == 0:
@@ -55,6 +65,16 @@ def record_species_meta(session: object, species_index: object, natom: int, nspe
         raise ValueError(f"species_index 长度 {index.size} != natom {int(natom)}")
     owner = getattr(session, "_impl", session)
     setattr(owner, _FORCES_SPECIES_ATTR, (index.copy(), int(natom), int(nspecies)))
+    if presence is not None:
+        mask = np.asarray(presence, dtype=np.uint8).reshape(-1)
+        setattr(owner, _FORCES_PRESENCE_ATTR, mask.copy())
+
+
+def forces_presence(session: object) -> NDArray[np.uint8] | None:
+    """取 ``allocate_forces`` 记录的 ``presence`` 掩码；未记录返回 ``None``（不猜）。"""
+    owner = getattr(session, "_impl", session)
+    mask = getattr(owner, _FORCES_PRESENCE_ATTR, None)
+    return None if mask is None else np.asarray(mask, dtype=np.uint8).reshape(-1)
 
 
 def species_meta(session: object) -> tuple[NDArray[np.int64], int, int]:

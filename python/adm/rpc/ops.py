@@ -148,6 +148,9 @@ OP_BOX_ENERGY = 0x021C
 #: wave-39/W4-2（ADR-0085 D4）：盒自洽力 server 计算（请求全小数组/标量；
 #: 回复 = ``(3·natom,)`` float64 ARRAY）。
 OP_BOX_FORCES = 0x021D
+#: wave-39/W5（ADR-0085 D5）：盒自洽应力三成分（S_sr_box/S_kb_box/S_lr）server 计算
+#: （请求全小数组/标量；回复 = 18 元素 float64 ARRAY：``[S_sr(6), S_kb(6), S_lr(6)]``）。
+OP_BOX_STRESS = 0x021E
 #: wave-17：批量序列执行——N 个热点原语请求打包成 1 帧，server 侧循环分派后一次回全部子回复。
 #: 子 op 只允许已登记热点原语（``OP_EIGENSOLVE``..``OP_KB_FROM_PWPROJ``；禁嵌套序列/生命周期/
 #: 数据平面）；子调用遇服务端语义拒绝（status ≥ 0x0100）即停手（后续子调用不执行），失败子回复
@@ -377,6 +380,7 @@ REQUEST_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_BOX_DOMAIN_STATS: (U32,),
     OP_BOX_ENERGY: (U32, U32, ARRAY, ARRAY, ARRAY, ARRAY),
     OP_BOX_FORCES: (U32, U32, ARRAY, ARRAY, ARRAY, ARRAY, F64),
+    OP_BOX_STRESS: (U32, U32, ARRAY, ARRAY, ARRAY, ARRAY),
     OP_RAYLEIGH_RITZ: (U32, U32),
     OP_ACCEPT_WFC: (U32,),
     OP_RHO_FROM_WFC: (U32, OPTIONAL_ARRAY, ARRAY),
@@ -443,6 +447,7 @@ REPLY_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_BOX_DOMAIN_STATS: (ARRAY,),
     OP_BOX_ENERGY: (ARRAY,),
     OP_BOX_FORCES: (ARRAY,),
+    OP_BOX_STRESS: (ARRAY,),
     OP_HPSI: (),
     OP_BOX_HPSI: (),
     OP_RAYLEIGH_RITZ: (ARRAY, ARRAY, ARRAY),

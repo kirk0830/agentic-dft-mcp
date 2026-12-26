@@ -43,6 +43,7 @@ class BoxOps(BoxRankOps):
         spherical_angular_order: object = None,
         box_refine_by_species: object = None,
         box_margin: object = None,
+        fractional_geometry: object = None,
     ) -> None:
         """分配盒几何驻留槽并一次性下推（**setup 期一次性**；allocate_* 家族纪律）。
 
@@ -64,6 +65,10 @@ class BoxOps(BoxRankOps):
                 6.9×，时间 4–5×、缓存约 5×）；s=3 未实测。描述符 ``box_refine_precision_knob``
                 / ``box_refine_precision_note`` 同步标注。
             box_margin: 盒半宽余量（Bohr，标量 ≥ 0；缺省 ``2·max(全局 dx)/min(s)`` ≥ 2·h）。
+            fractional_geometry: 参考态固定分数盒声明（缺省 ``None`` 走既有构建逐位不变）；
+                取 ``boxes_descriptor()["fractional_geometry_declaration"]`` 即执行纯分数重放
+                （ADR-0085 D5 应变腿：整数 ``dims`` 不变、盒锚/球格点仿射拉伸、权重按
+                ``|det step_matrix|`` 雅可比）。
 
         前置：``setup`` + ``allocate_forces`` + ``set_positions_charges``。描述符
         （``boxes_descriptor``）记标量元数据 + ``positions_fingerprint`` +
@@ -79,6 +84,7 @@ class BoxOps(BoxRankOps):
             spherical_angular_order,
             box_refine_by_species,
             box_margin,
+            fractional_geometry,
         )
 
     def boxes_descriptor(self) -> dict[str, object]:

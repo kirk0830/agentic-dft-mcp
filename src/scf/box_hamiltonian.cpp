@@ -1118,14 +1118,279 @@ void box_domain_forces(CpuCalculationContext& context, std::size_t ik, bool kb_s
     }
     std::vector<double> kb_local(total, 0.0);
     const BoxForceStatus status = calc_quadratic_force_contraction(
-        projection, gradient_projection, coupling.blocks, coupling.block_offsets, atom_of_column, band_weights,
-        -2.0 / context.volume(), natom, kb_local);
+        projection, gradient_projection, coupling.blocks, coupling.block_offsets, atom_of_column,
+        band_weights, -2.0 / context.volume(), natom, kb_local, 3U);
     if (status != BoxForceStatus::OK) {
         throw std::invalid_argument("box_domain_forces: KB 二次型力收缩核拒绝输入");
     }
     for (std::size_t index = 0; index < total; ++index) {
         kb_partial[index] += kb_local[index];
     }
+}
+
+// ADR-0085 D5（W5）：盒应变应力 SR/KB 两分项的属主空间分治本地部分和（同一域计划/同一 ψ 上盒；
+// S_sr 恒用均匀盒点、S_kb 按 kb_spherical 选点集；两者合并后由调用方单次 12 元 allreduce）。
+void box_domain_stress(CpuCalculationContext& context, std::size_t ik, bool kb_spherical,
+                       const BoxHpsiLayout& layout, const std::shared_ptr<BoxDomainPlan>& plan,
+                       const DenseMatrix& coefficients, std::span<const double> band_weights,
+                       std::span<double> short_partial, std::span<double> kb_partial,
+                       double& kb_diagonal) {
+    kb_diagonal = 0.0;
+    if (short_partial.size() != 6U || kb_partial.size() != 6U) {
+        throw std::invalid_argument("box_domain_stress: 输出缓冲须为 Voigt 6");
+    }
+    std::fill(short_partial.begin(), short_partial.end(), 0.0);
+    std::fill(kb_partial.begin(), kb_partial.end(), 0.0);
+    const std::size_t natom = context.forces_natom();
+    const std::size_t box_count = context.boxes_count();
+    const std::size_t band_count = band_weights.size();
+    if (natom == 0U || band_count == 0U) {
+        return;
+    }
+    if (box_count != natom) {
+        throw std::invalid_argument("box_domain_stress: 盒应力要求一盒一原子（nbox == natom）");
+    }
+    if (static_cast<std::size_t>(coefficients.rows()) != band_count ||
+        static_cast<std::size_t>(coefficients.cols()) != context.map_wave(ik).ngmax) {
+        throw std::invalid_argument("box_domain_stress: 系数矩阵形状与带权/波映射不符");
+    }
+    const double volume = context.volume();
+    const double inverse_volume_squared = 1.0 / (volume * volume);
+    const DomainFftRoute fft = make_domain_fft_route(context, ik);
+    const DomainPointPlan& uniform_plan = plan->uniform;
+    const std::span<double> fixed_points = context.box_points();
+    const std::span<double> positions_now = context.positions();
+    std::vector<Complex> psi_uniform;
+    if (uniform_plan.total_points > 0U) {
+        psi_uniform.assign(band_count * uniform_plan.owned_count, Complex{});
+        domain_w_apply(context, fft, *plan, uniform_plan, coefficients, psi_uniform);
+        const std::span<const double> short_gradient = context.box_short_gradient();
+        if (short_gradient.size() != 3U * uniform_plan.total_points ||
+            fixed_points.size() != 3U * uniform_plan.total_points) {
+            throw std::invalid_argument("box_domain_stress: v_sr 盒梯度/盒点表长与盒点数不符");
+        }
+        const std::size_t owned = uniform_plan.owned_count;
+        std::vector<double> gradients(3U * owned, 0.0);
+        std::vector<double> offsets(3U * owned, 0.0);
+        std::vector<double> weights(owned, 0.0);
+        for (std::size_t j = 0; j < owned; ++j) {
+            const std::size_t box = uniform_plan.owned_box[j];
+            const std::size_t global_p = uniform_plan.owned_global_ids[j];
+            weights[j] = uniform_plan.owned_int_weights[j];
+            for (std::size_t component = 0; component < 3U; ++component) {
+                gradients[3U * j + component] = short_gradient[3U * global_p + component];
+                offsets[3U * j + component] =
+                    fixed_points[3U * global_p + component] - positions_now[3U * box + component];
+            }
+        }
+        const BoxForceStatus short_status = calc_gradient_outer_stress(
+            psi_uniform, weights, gradients, offsets, band_weights, inverse_volume_squared,
+            short_partial);
+        if (short_status != BoxForceStatus::OK) {
+            throw std::invalid_argument("box_domain_stress: SR 外积应力收缩核拒绝输入");
+        }
+    }
+    const KappaCouplingData coupling =
+        validate_kappa_coupling(context, kb_spherical, layout, plan->grid_points);
+    const DomainPointPlan& kb_plan = kb_spherical ? plan->spherical : plan->uniform;
+    if (kb_plan.total_points == 0U) {
+        if (kb_spherical) {
+            throw std::invalid_argument("box_domain_stress: 球格点 KB 应力要求已 setup 球格点");
+        }
+        return;
+    }
+    const std::size_t kb_rank = coupling.flat_index.size();
+    if (kb_rank == 0U) {
+        return;
+    }
+    const std::span<const double> gradient_table =
+        kb_spherical ? context.box_beta_y_gradient() : context.beta_y_uniform_gradient();
+    if (gradient_table.size() != 3U * coupling.beta_y.size()) {
+        throw std::invalid_argument(
+            "box_domain_stress: β·Y 梯度表长与 β·Y 表不符（须重跑 init_box_cache）");
+    }
+    std::vector<std::size_t> row_bases(box_count + 1, std::size_t{0});
+    for (std::size_t box = 0; box < box_count; ++box) {
+        row_bases[box + 1U] = row_bases[box] + static_cast<std::size_t>(coupling.row_counts[box]);
+    }
+    const std::size_t total_rows = row_bases.back();
+    if (total_rows == 0U) {
+        return;
+    }
+    std::vector<Complex> psi_kb_storage;
+    const Complex* psi_kb = psi_uniform.data();
+    if (kb_spherical) {
+        psi_kb_storage.assign(band_count * kb_plan.owned_count, Complex{});
+        domain_w_apply(context, fft, *plan, kb_plan, coefficients, psi_kb_storage);
+        psi_kb = psi_kb_storage.data();
+    }
+    const std::size_t owned = kb_plan.owned_count;
+    std::vector<Complex> flat_local(band_count * total_rows, Complex{});
+    for (std::size_t band = 0; band < band_count; ++band) {
+        Complex* flat_band = flat_local.data() + band * total_rows;
+        for (std::size_t j = 0; j < owned; ++j) {
+            const std::size_t box = kb_plan.owned_box[j];
+            const std::size_t local_p = kb_plan.owned_local_p[j];
+            const std::size_t npt = coupling.point_counts[box];
+            const std::size_t row_count = static_cast<std::size_t>(coupling.row_counts[box]);
+            const std::size_t element_start = static_cast<std::size_t>(coupling.row_offsets[box]);
+            const std::size_t row_base = row_bases[box];
+            const Complex weighted = kb_plan.owned_int_weights[j] * psi_kb[band * owned + j];
+            for (std::size_t row = 0; row < row_count; ++row) {
+                flat_band[row_base + row] +=
+                    coupling.beta_y[element_start + row * npt + local_p] * weighted;
+            }
+        }
+    }
+    std::vector<Complex> flat_sum(band_count * total_rows, Complex{});
+    allreduce(fft.cd, flat_local.data(), flat_sum.data(), band_count * total_rows);
+    std::vector<Complex> projection(band_count * kb_rank, Complex{});
+    for (std::size_t band = 0; band < band_count; ++band) {
+        for (std::size_t column = 0; column < kb_rank; ++column) {
+            const std::size_t row = static_cast<std::size_t>(coupling.flat_index[column]);
+            if (row >= total_rows) {
+                throw std::invalid_argument(
+                    "box_domain_stress: KB 行下标越界（须重跑 init_box_cache）");
+            }
+            projection[band * kb_rank + column] = flat_sum[band * total_rows + row];
+        }
+    }
+    struct ColumnSlot {
+        std::size_t column;
+        std::size_t row_in_box;
+    };
+    std::vector<std::vector<ColumnSlot>> box_columns(box_count);
+    for (std::size_t column = 0; column < kb_rank; ++column) {
+        const std::size_t row = static_cast<std::size_t>(coupling.flat_index[column]);
+        const auto upper = std::upper_bound(row_bases.begin(), row_bases.end(), row);
+        if (upper == row_bases.begin()) {
+            throw std::invalid_argument("box_domain_stress: KB 行下标不属于任何盒");
+        }
+        const std::size_t box = static_cast<std::size_t>(upper - row_bases.begin()) - 1U;
+        if (box >= box_count || row >= row_bases[box + 1U]) {
+            throw std::invalid_argument("box_domain_stress: KB 行下标不属于任何盒");
+        }
+        box_columns[box].push_back(ColumnSlot{column, row - row_bases[box]});
+    }
+    // 逐点相对偏移 u_p（S2 表的应变自变量）：uniform = 固定盒点 − 原子位置；
+    // spherical = 球格点偏移 − (原子位置 − 固定锚中心)。
+    std::vector<std::size_t> spherical_first(box_count, 0U);
+    std::span<const double> spherical_points;
+    if (kb_spherical) {
+        const std::span<const std::size_t> offsets = context.box_spherical_offsets();
+        const std::span<const std::uint32_t> box_species = context.box_species();
+        const std::span<double> spherical_span = context.box_spherical_points();
+        const std::span<const double> anchor_centers = context.box_anchor_centers();
+        if (offsets.size() < 2U || box_species.size() != box_count ||
+            anchor_centers.size() != 3U * box_count) {
+            throw std::invalid_argument("box_domain_stress: 球格点偏移/锚中心表未就绪");
+        }
+        for (std::size_t box = 0; box < box_count; ++box) {
+            const std::uint32_t kappa = box_species[box];
+            if (static_cast<std::size_t>(kappa) + 1U >= offsets.size()) {
+                throw std::invalid_argument("box_domain_stress: 球格点物种标签越界");
+            }
+            spherical_first[box] = offsets[kappa];
+        }
+        spherical_points = std::span<const double>(spherical_span.data(),
+                                                   spherical_span.size());
+    }
+    std::vector<Complex> gradient_projection(band_count * kb_rank * std::size_t{6}, Complex{});
+    for (std::size_t band = 0; band < band_count; ++band) {
+        const Complex* psi_band = psi_kb + band * owned;
+        for (std::size_t j = 0; j < owned; ++j) {
+            const std::size_t box = kb_plan.owned_box[j];
+            if (box_columns[box].empty()) {
+                continue;
+            }
+            const std::size_t local_p = kb_plan.owned_local_p[j];
+            const std::size_t npt = coupling.point_counts[box];
+            const std::size_t row_count = static_cast<std::size_t>(coupling.row_counts[box]);
+            const std::size_t element_start = static_cast<std::size_t>(coupling.row_offsets[box]);
+            const Complex weighted = kb_plan.owned_int_weights[j] * psi_band[j];
+            double offset[3] = {0.0, 0.0, 0.0};
+            for (std::size_t component = 0; component < 3U; ++component) {
+                double point_value = 0.0;
+                double anchor_shift = 0.0;
+                if (kb_spherical) {
+                    const std::size_t point_index =
+                        spherical_first[box] + local_p;
+                    if (3U * point_index + component >= spherical_points.size()) {
+                        throw std::invalid_argument("box_domain_stress: 球格点偏移表越界");
+                    }
+                    point_value = spherical_points[3U * point_index + component];
+                    anchor_shift = positions_now[3U * box + component] -
+                                   context.box_anchor_centers()[3U * box + component];
+                } else {
+                    const std::size_t point_index = kb_plan.owned_global_ids[j];
+                    point_value = fixed_points[3U * point_index + component];
+                    anchor_shift = positions_now[3U * box + component];
+                }
+                offset[component] = point_value - anchor_shift;
+            }
+            for (const ColumnSlot& slot : box_columns[box]) {
+                if (slot.row_in_box >= row_count) {
+                    throw std::invalid_argument("box_domain_stress: KB 行号超出盒 β·Y 行数");
+                }
+                Complex* u_value =
+                    gradient_projection.data() + (band * kb_rank + slot.column) * 6U;
+                double gradient[3] = {0.0, 0.0, 0.0};
+                for (std::size_t component = 0; component < 3U; ++component) {
+                    const std::size_t index =
+                        3U * element_start + (3U * slot.row_in_box + component) * npt + local_p;
+                    gradient[component] = gradient_table[index];
+                }
+                // ∂f_row/∂h_α = ∇_r f_row · ∂u/∂h_α（对角 = g_i u_i；非对角 Voigt 半格 =
+                // (g_i u_j + g_j u_i)/2），与 calc_strain_coupling_6 的 Voigt 序对齐。
+                const double voigt[6] = {
+                    gradient[0] * offset[0],
+                    gradient[1] * offset[1],
+                    gradient[2] * offset[2],
+                    0.5 * (gradient[1] * offset[2] + gradient[2] * offset[1]),
+                    0.5 * (gradient[0] * offset[2] + gradient[2] * offset[0]),
+                    0.5 * (gradient[0] * offset[1] + gradient[1] * offset[0]),
+                };
+                for (std::size_t component = 0; component < 6U; ++component) {
+                    u_value[component] += weighted * voigt[component];
+                }
+            }
+        }
+    }
+    std::vector<std::int32_t> atom_of_column(kb_rank, 0);
+    std::vector<double> kb_local(6, 0.0);
+    const BoxForceStatus status = calc_quadratic_force_contraction(
+        projection, gradient_projection, coupling.blocks, coupling.block_offsets,
+        atom_of_column, band_weights, 2.0 * inverse_volume_squared, 1U, kb_local, 6U);
+    if (status != BoxForceStatus::OK) {
+        throw std::invalid_argument("box_domain_stress: KB 二次型应力收缩核拒绝输入");
+    }
+    for (std::size_t component = 0; component < 6U; ++component) {
+        kb_partial[component] += kb_local[component];
+    }
+    // KB 对角体积项 Re Σ_n f_n A_n† D A_n / Ω²（∂(1/Ω)/∂h = −δ/Ω 与物理求积权 ∂w_p/∂h = δw_p
+    // 合并后的净项）：A 已全局归约 ⇒ 各 rank 同值（全局标量），须在全局归约后按一次加上。
+    double quality = 0.0;
+    for (std::size_t band = 0; band < band_count; ++band) {
+        const double weight = band_weights[band];
+        if (weight == 0.0) {
+            continue;
+        }
+        const Complex* a_band = projection.data() + band * kb_rank;
+        for (std::size_t kappa = 0; kappa < coupling.blocks.size(); ++kappa) {
+            const std::size_t begin = coupling.block_offsets[kappa];
+            const std::size_t width = coupling.block_offsets[kappa + 1U] - begin;
+            const double* block = coupling.blocks[kappa].data();
+            for (std::size_t target = 0; target < width; ++target) {
+                const double* block_row = block + target * width;
+                Complex total{};
+                for (std::size_t source = 0; source < width; ++source) {
+                    total += block_row[source] * a_band[begin + source];
+                }
+                quality += weight * (std::conj(a_band[begin + target]) * total).real();
+            }
+        }
+    }
+    kb_diagonal = quality * inverse_volume_squared;
 }
 
 DavidsonApplier make_box_hpsi_applier(CpuCalculationContext& context, std::size_t ik,

@@ -141,6 +141,16 @@ void calc_short_radial_fourier(const CubicSpline1D& short_spline, std::span<cons
                                double cutoff_radius, std::span<const double> q_values,
                                std::span<double> values);
 
+// 通用径向 f(r) 样条的倒空间形式因子 |G|²-导数（ADR-0085 D5，算符中立）：
+//   (4π)∫₀^{rc} r² f(r) j₀(‖G‖r)dr 对 ‖G‖² 的导数 = −(1/(2‖G‖))·(4π)∫₀^{rc} r³ f(r) j₁(‖G‖r)dr
+// 与 `calc_short_radial_fourier` 完全同一面板/上界/8 点 Gauss–Legendre 口径（同一径向插值唯一
+// 实现）。`q_values` 长 = `values` 长（调用方分配）；‖G‖ = 0 处置 0（j₁(0)/G 有限极限与通量权重
+// 的 G_iG_j 均不取该点）。显式拒绝：尺寸不符 / 样条非单通道 / nodes 不符 / rc 非法。
+void radial_fourier_derivative(const CubicSpline1D& radial_spline,
+                                         std::span<const double> nodes, double cutoff_radius,
+                                         std::span<const double> q_values,
+                                         std::span<double> values);
+
 // 盒自有格点坐标（唯一实现，镜像 B1 `box_local_grid._local_deltas`）：`deltas[(i·ny + j)·nz + k]`
 // = `origin + (i·hx, j·hy, k·hz) − center`（盒内 C-order，z 最快；`shape` = (nx,ny,nz)）。
 // `deltas` 长 = 3·prod(shape)，调用方分配。显式拒绝：形状/长度不符。

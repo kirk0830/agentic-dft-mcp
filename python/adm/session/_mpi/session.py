@@ -313,7 +313,7 @@ class MpiSession(
             ops.OP_PREPARE_FORCES,
             [int(natom), angular, mesh, mask, index, float(cutoff_rho_hartree)],
         )
-        record_species_meta(self, species_index, natom, len(angular_by_species))
+        record_species_meta(self, species_index, natom, len(angular_by_species), presence=mask)
         self._forces_cutoff = float(cutoff_rho_hartree)
         # 应力面的逐物种标量在 wire 上没有独立槽位：投影子数 = Σ_l channel_l·(2l+1) 的列数、
         # nmesh_κ = 该物种径向网格点数、rank_κ = atoms_κ·每原子列数，三者都由 allocate_forces

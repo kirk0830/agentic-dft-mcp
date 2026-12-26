@@ -627,31 +627,29 @@ void calc_short_gradient_table(const CubicSpline1D& short_spline, double cutoff_
     }
 }
 
-void calc_short_radial_fourier(const CubicSpline1D& short_spline, std::span<const double> nodes,
-                               double cutoff_radius, std::span<const double> q_values,
-                               std::span<double> values) {
-    if (short_spline.channel_count() != 1U) {
-        throw std::invalid_argument(std::string("calc_short_radial_fourier: v_sr 样条须为单通道（收到 ") +
-                                    std::to_string(short_spline.channel_count()) + " 通道）");
+namespace {
+
+//: 通用径向样条 `f(r)` 的 8 点 Gauss–Legendre 面板求积准备（`calc_short_radial_fourier` 与
+//: `radial_fourier_derivative` 共用同一面板/节点/上界口径）：返回 `(sample_radius,
+//: sample_weight)`；调用方再决定被积函数的 r 幂次与球贝塞尔阶数。
+void radial_gauss_panel_nodes(const CubicSpline1D& radial_spline,
+                              std::span<const double> nodes, double cutoff_radius,
+                              const char* what, std::vector<double>& sample_radius,
+                              std::vector<double>& sample_weight) {
+    if (radial_spline.channel_count() != 1U) {
+        throw std::invalid_argument(std::string(what) + ": 径向样条须为单通道（收到 " +
+                                    std::to_string(radial_spline.channel_count()) + " 通道）");
     }
-    require_radial_nodes(nodes, "calc_short_radial_fourier");
-    if (short_spline.node_count() != nodes.size()) {
-        throw std::invalid_argument("calc_short_radial_fourier: nodes 长(" +
+    require_radial_nodes(nodes, what);
+    if (radial_spline.node_count() != nodes.size()) {
+        throw std::invalid_argument(std::string(what) + ": nodes 长(" +
                                     std::to_string(nodes.size()) + ")须等于样条节点数(" +
-                                    std::to_string(short_spline.node_count()) + ")");
+                                    std::to_string(radial_spline.node_count()) + ")");
     }
     if (!std::isfinite(cutoff_radius) || cutoff_radius <= 0.0) {
-        throw std::invalid_argument("calc_short_radial_fourier: cutoff_radius 须为有限正数（Bohr）");
+        throw std::invalid_argument(std::string(what) + ": cutoff_radius 须为有限正数（Bohr）");
     }
-    if (values.size() != q_values.size()) {
-        throw std::invalid_argument("calc_short_radial_fourier: values 长(" +
-                                    std::to_string(values.size()) + ")须等于 q_values 长(" +
-                                    std::to_string(q_values.size()) + ")");
-    }
-    if (values.empty()) {
-        return;
-    }
-    // 积分上界：rc 与样条末节点的较小者（m(r > rc) 严格 0 ⇒ v_sr 样条在 rc 之外不参与积分）。
+    // 积分上界：rc 与样条末节点的较小者（m(r > rc) 严格 0 ⇒ 样条在 rc 之外不参与积分）。
     const double r_stop = cutoff_radius < nodes.back() ? cutoff_radius : nodes.back();
     // 面板边界：0、落在 (0, r_stop) 内的样条节点、r_stop（首节点 > 0 时首面板走线性外推）。
     std::vector<double> edges;
@@ -666,8 +664,8 @@ void calc_short_radial_fourier(const CubicSpline1D& short_spline, std::span<cons
         edges.push_back(r_stop);
     }
     // 每面板 8 点 Gauss–Legendre（积分变量 r 与求积权重全由节点/rc 决定，一次算定）。
-    std::vector<double> sample_radius;
-    std::vector<double> sample_weight;
+    sample_radius.clear();
+    sample_weight.clear();
     sample_radius.reserve(8U * (edges.size() - 1U));
     sample_weight.reserve(8U * (edges.size() - 1U));
     for (std::size_t panel = 0U; panel + 1U < edges.size(); ++panel) {
@@ -682,6 +680,25 @@ void calc_short_radial_fourier(const CubicSpline1D& short_spline, std::span<cons
             sample_radius.push_back(middle + half * GAUSS_LEGENDRE_NODES[point]);
             sample_weight.push_back(half * GAUSS_LEGENDRE_WEIGHTS[point]);
         }
+    }
+}
+
+} // namespace
+
+void calc_short_radial_fourier(const CubicSpline1D& short_spline, std::span<const double> nodes,
+                               double cutoff_radius, std::span<const double> q_values,
+                               std::span<double> values) {
+    if (values.size() != q_values.size()) {
+        throw std::invalid_argument("calc_short_radial_fourier: values 长(" +
+                                    std::to_string(values.size()) + ")须等于 q_values 长(" +
+                                    std::to_string(q_values.size()) + ")");
+    }
+    std::vector<double> sample_radius;
+    std::vector<double> sample_weight;
+    radial_gauss_panel_nodes(short_spline, nodes, cutoff_radius, "calc_short_radial_fourier",
+                             sample_radius, sample_weight);
+    if (values.empty()) {
+        return;
     }
     // 样条全求值点一次批量求值（唯一径向插值实现），权重折入 v_sr·w·r²。
     std::vector<double> weighted(sample_radius.size(), 0.0);
@@ -702,6 +719,51 @@ void calc_short_radial_fourier(const CubicSpline1D& short_spline, std::span<cons
             total += weighted[point] * sine_quotient;
         }
         values[value_index] = FOUR_PI * total;
+    }
+}
+
+void radial_fourier_derivative(const CubicSpline1D& radial_spline,
+                                         std::span<const double> nodes, double cutoff_radius,
+                                         std::span<const double> q_values,
+                                         std::span<double> values) {
+    if (values.size() != q_values.size()) {
+        throw std::invalid_argument("radial_fourier_derivative: values 长(" +
+                                    std::to_string(values.size()) + ")须等于 q_values 长(" +
+                                    std::to_string(q_values.size()) + ")");
+    }
+    std::vector<double> sample_radius;
+    std::vector<double> sample_weight;
+    radial_gauss_panel_nodes(radial_spline, nodes, cutoff_radius,
+                             "radial_fourier_derivative", sample_radius,
+                             sample_weight);
+    if (values.empty()) {
+        return;
+    }
+    // 同一面板上的 ∂/∂|G|²[(4π)∫r²f(r)j₀(‖G‖r)dr] = −(1/(2‖G‖))·(4π)∫r³f(r)j₁(‖G‖r)dr。
+    std::vector<double> weighted(sample_radius.size(), 0.0);
+    radial_spline.evaluate_batch(std::span<const double>(sample_radius),
+                                 std::span<double>(weighted));
+    for (std::size_t point = 0U; point < sample_radius.size(); ++point) {
+        weighted[point] *= sample_weight[point] * sample_radius[point] * sample_radius[point] *
+                           sample_radius[point];
+    }
+    constexpr double FOUR_PI = 4.0 * 3.14159265358979323846;
+    for (std::size_t value_index = 0U; value_index < q_values.size(); ++value_index) {
+        const double momentum = q_values[value_index];
+        if (!(momentum > 0.0)) {
+            values[value_index] = 0.0;
+            continue;
+        }
+        double total = 0.0;
+        for (std::size_t point = 0U; point < sample_radius.size(); ++point) {
+            const double argument = momentum * sample_radius[point];
+            const double spherical_bessel_one =
+                argument == 0.0 ? 0.0
+                                : std::sin(argument) / (argument * argument) -
+                                      std::cos(argument) / argument;
+            total += weighted[point] * spherical_bessel_one;
+        }
+        values[value_index] = -0.5 * FOUR_PI * total / momentum;
     }
 }
 

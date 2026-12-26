@@ -190,6 +190,13 @@ inline constexpr std::uint32_t OP_BOX_ENERGY = 0x021Cu;
 //: 回复 = `(3·natom,)` float64 ARRAY（行主序 (natom,3) Ha/Bohr）。
 //: wire 纯追加、不 bump `RPC_VERSION`；码值 >0x0213 不进 `EXEC_SEQUENCE` 白名单。
 inline constexpr std::uint32_t OP_BOX_FORCES = 0x021Du;
+//: wave-39/W5（ADR-0085 D5）：盒自洽应力三成分（S_sr_box/S_kb_box/S_lr）server 计算 RPC。
+//: 请求 `[ik u32, kb_spherical u32, weights_f64 ARRAY[nband_eff], flat_index ARRAY,
+//: row_offsets ARRAY, row_counts ARRAY]`（全为小数组/标量，零大场）；
+//: 回复 = 18 元素 float64 ARRAY（`[S_sr(6), S_kb(6), S_lr(6)]` Voigt 序 xx,yy,zz,yz,xz,xy，
+//: Hartree/Bohr³、拉伸正）。wire 纯追加、不 bump `RPC_VERSION`；码值 >0x0213 不进
+//: `EXEC_SEQUENCE` 白名单。
+inline constexpr std::uint32_t OP_BOX_STRESS = 0x021Eu;
 //: wave-17：批量序列执行（N 个热点原语请求打包成 1 帧，server 侧循环分派后一次回全部子回复）。
 //: 子 op 只允许已登记热点原语（`OP_EIGENSOLVE`..`OP_KB_FROM_PWPROJ`；禁嵌套序列/生命周期/
 //: 数据平面）；子调用遇服务端语义拒绝（status >= 0x0100）即停手（后续子调用不执行），失败子
