@@ -609,6 +609,9 @@ constexpr std::array<Kind, 6> BOX_HPSI_REQUEST{Kind::U32, Kind::OPTIONAL_ARRAY, 
 constexpr std::array<Kind, 11> BOX_EIGENSOLVE_REQUEST{Kind::U32, Kind::U32, Kind::F64, Kind::U32,
                                                       Kind::U32, Kind::U32, Kind::F64, Kind::U32,
                                                       Kind::ARRAY, Kind::ARRAY, Kind::ARRAY};
+//: wave-39/W3-B1：H_box 属主域 10 槽统计（reset_flag u32 → int64 ARRAY[10]）。
+constexpr std::array<Kind, 1> BOX_DOMAIN_STATS_REQUEST{Kind::U32};
+constexpr std::array<Kind, 1> BOX_DOMAIN_STATS_REPLY{Kind::ARRAY};
 constexpr std::array<Kind, 2> RAYLEIGH_RITZ_REQUEST{Kind::U32, Kind::U32};
 constexpr std::array<Kind, 3> RAYLEIGH_RITZ_REPLY{Kind::ARRAY, Kind::ARRAY, Kind::ARRAY};
 constexpr std::array<Kind, 1> ACCEPT_WFC_REQUEST{Kind::U32};
@@ -736,6 +739,7 @@ constexpr Schema SCHEMAS[] = {
     {OP_HPSI, HPSI_REQUEST, NO_FIELDS},
     {OP_BOX_HPSI, BOX_HPSI_REQUEST, NO_FIELDS},
     {OP_BOX_EIGENSOLVE, BOX_EIGENSOLVE_REQUEST, EIGENSOLVE_REPLY},
+    {OP_BOX_DOMAIN_STATS, BOX_DOMAIN_STATS_REQUEST, BOX_DOMAIN_STATS_REPLY},
     {OP_RAYLEIGH_RITZ, RAYLEIGH_RITZ_REQUEST, RAYLEIGH_RITZ_REPLY},
     {OP_ACCEPT_WFC, ACCEPT_WFC_REQUEST, NO_FIELDS},
     {OP_RHO_FROM_WFC, RHO_FROM_WFC_REQUEST, NO_FIELDS},

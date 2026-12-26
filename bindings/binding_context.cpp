@@ -1967,6 +1967,22 @@ void expose_binding(py::module_& scope) {
             "threads 轨 U3 上盒稀疏乘：网格场 (nbands, prod(stencil_grid)) complex128 → 新分配盒值 "
             "(nbands, Σnb) complex128（消费驻留 stencil/S2 表；重复 act 零重建）。")
         .def(
+            "box_domain_stats",
+            [](const CpuCalculationContext& context) {
+                const std::array<std::uint64_t, 10> stats = context.box_domain_stats();
+                py::list result;
+                for (const std::uint64_t value : stats) {
+                    result.append(value);
+                }
+                return result;
+            },
+            "ADR-0085 D6：H_box 属主空间分治 10 槽通信结构统计（全池汇总；下标定义见 "
+            "cpu_calculation_context.h）。")
+        .def(
+            "reset_box_domain_stats",
+            [](CpuCalculationContext& context) { context.reset_box_domain_stats(); },
+            "清零本 rank 的 10 槽 H_box 域统计计数（不失效属主计划缓存）。")
+        .def(
             "accumulate_boxes_to_grid",
             [](CpuCalculationContext& context, py::handle box_values, std::size_t nbands,
                py::handle grid_values) -> py::object {

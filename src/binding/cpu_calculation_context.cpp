@@ -4097,6 +4097,7 @@ void CpuCalculationContext::box_spectral_gather_moment(std::span<const Complex> 
 // ---- wave-22/B4（ADR-0064 D6.2/D6.5）：耦合原语驻留派生表与 act 封装 ----
 
 void CpuCalculationContext::clear_box_coupling_tables() noexcept {
+    box_domain_plan_.reset();
     std::vector<std::int64_t>().swap(box_grid_index_);
     std::vector<std::int64_t>().swap(box_upload_offsets_long_);
     // wave-23/H47（H7）：选择阵判定表与 `box_grid_index_` **同批作废**（release_prepared /
@@ -4108,6 +4109,56 @@ void CpuCalculationContext::clear_box_coupling_tables() noexcept {
     // maps_wave_、划分），与 S2 盒几何表 / pwproj 布局无关；setup 重建 / clean 由
     // `release_prepared` 显式作废，refine 变更由 `build_refined_fft_slot` 的键比对处理
     // （计数器单调保留）。
+}
+
+const std::shared_ptr<BoxDomainPlan>& CpuCalculationContext::box_domain_plan() const noexcept {
+    return box_domain_plan_;
+}
+
+std::shared_ptr<BoxDomainPlan>& CpuCalculationContext::mutable_box_domain_plan() noexcept {
+    return box_domain_plan_;
+}
+
+std::array<std::uint64_t, 10>& CpuCalculationContext::mutable_box_domain_stats() noexcept {
+    return box_domain_stats_local_;
+}
+
+void CpuCalculationContext::reset_box_domain_stats() noexcept {
+    box_domain_stats_local_.fill(0U);
+}
+
+void CpuCalculationContext::record_uniform_owned(std::uint64_t count) noexcept {
+    box_domain_owned_uniform_ = count;
+}
+
+std::array<std::uint64_t, 10> CpuCalculationContext::box_domain_stats() const {
+    const CommunicationDomain& cd = comm();
+    const std::size_t nrank = static_cast<std::size_t>(cd.size());
+    std::array<std::uint64_t, 10> sum{};
+    allreduce(cd, box_domain_stats_local_.data(), sum.data(), 10U);
+    const std::uint64_t owned_local = box_domain_owned_uniform_;
+    std::uint64_t owned_total = 0U;
+    allreduce(cd, &owned_local, &owned_total, 1U);
+    std::uint64_t lowest_owned = owned_local;
+    std::uint64_t highest_owned = owned_local;
+#ifdef ADM_HAS_MPI
+    if (nrank > 1U) {
+        MPI_Allreduce(&owned_local, &lowest_owned, 1, MPI_UINT64_T, MPI_MIN, cd.handle());
+        MPI_Allreduce(&owned_local, &highest_owned, 1, MPI_UINT64_T, MPI_MAX, cd.handle());
+    }
+#endif
+    std::array<std::uint64_t, 10> out{};
+    out[0] = sum[0] / nrank;
+    out[1] = owned_total;
+    out[2] = sum[2];
+    out[3] = sum[3] / nrank;
+    out[4] = sum[4] / nrank;
+    out[5] = sum[5];
+    out[6] = sum[6];
+    out[7] = lowest_owned;
+    out[8] = highest_owned;
+    out[9] = owned_total / nrank;
+    return out;
 }
 
 std::size_t CpuCalculationContext::box_grid_refine() const noexcept {

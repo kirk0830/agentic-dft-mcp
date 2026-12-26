@@ -291,4 +291,24 @@ void dispatch_box_eigensolve(CpuCalculationContext& context,
         encode_reply(OP_BOX_EIGENSOLVE, static_cast<std::uint32_t>(status), reply, "");
 }
 
+void dispatch_box_domain_stats(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                               std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    require_field_count(fields, 1, "BOX_DOMAIN_STATS");
+    const std::uint64_t reset_flag = unsigned_of(typed_field(fields, 0, FieldKind::U32,
+                                                              "BOX_DOMAIN_STATS"),
+                                                 "BOX_DOMAIN_STATS reset_flag");
+    const std::array<std::uint64_t, 10> stats = context.box_domain_stats();
+    if (reset_flag != 0U) {
+        context.reset_box_domain_stats();
+    }
+    std::array<std::int64_t, 10> values{};
+    for (std::size_t i = 0; i < 10U; ++i) {
+        values[i] = static_cast<std::int64_t>(stats[i]);
+    }
+    const std::array<FieldValue, 1> reply{
+        array_field(DTYPE_INT64, 10U, values.data(), values.size() * sizeof(std::int64_t))};
+    reply_op = adm::reply_op(OP_BOX_DOMAIN_STATS);
+    reply_payload = encode_reply(OP_BOX_DOMAIN_STATS, 0, reply, "");
+}
+
 } // namespace adm

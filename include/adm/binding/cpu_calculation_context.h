@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <fftw3.h>
+#include <memory>
 #include <optional>
 #include <span>
 #include <utility>
@@ -23,6 +24,10 @@
 // 独立的 comm/partition/map/span（ADR-0009），本 scope 只 own + 提取参数 + 机械装填布局表。
 // FFT 类核在同一 scope 上必须严格串行（独占工作区）。
 namespace adm {
+
+// wave-39/W3-B1（ADR-0085 D6）：H_box 属主空间分治计划（opaque；完整定义仅在
+// src/scf/box_hamiltonian.cpp，本头只持 shared_ptr，析构在 .cpp 非 inline）。
+struct BoxDomainPlan;
 
 //: Wang mask 径向表单物种元素数上界（防失误/恶意请求触发巨量驻留分配；物理上 nmesh 为 O(10²–10⁴)，
 //: 1M double = 8 MiB/物种，留约 3 个数量级余量，同时把单槽置于 8 GB 显存/19 GB 主机内存预算内）。
@@ -725,6 +730,19 @@ public:
                                       std::size_t nbands,
                                       std::span<std::complex<double>> grid_values);
 
+    // ---- wave-39/W3-B1（ADR-0085 D6）：H_box 属主计划与通信结构计数 ----
+    // 计划随 S2/盒表与几何代际在 clear_box_coupling_tables() 失效；同代际复用不重建。
+    const std::shared_ptr<BoxDomainPlan>& box_domain_plan() const noexcept;
+    std::shared_ptr<BoxDomainPlan>& mutable_box_domain_plan() noexcept;
+    // 10 槽局部计数（各 rank 同型；域核仅在本 rank 累加，读取经 box_domain_stats() 跨 rank 汇总）：
+    // 0 plan_build_count / 1 owned_points_total / 2 full_grid_collective_bytes /
+    // 3 overlap_allreduce_calls / 4 overlap_allreduce_bytes / 5 plane_exchange_send_bytes /
+    // 6 plane_exchange_recv_bytes / 7 owned_points_min / 8 owned_points_max / 9 owned_points_mean。
+    std::array<std::uint64_t, 10>& mutable_box_domain_stats() noexcept;
+    void record_uniform_owned(std::uint64_t count) noexcept;
+    std::array<std::uint64_t, 10> box_domain_stats() const;
+    void reset_box_domain_stats() noexcept;
+
     // ---- wave-22/B6a-3（ADR-0064 D6.3/D6.5）：加密网格（s≥2）分布式 FFT 槽 ----
     // 仅 `box_grid_refine() > 1` 时在 `prepare_box_cache`（setup 一次）建立：`refine × global` 网格
     // 的 `FftGridRankPartition` + 每 k `PlanewaveParallelMapping` + 棒表 + 4 槽 FFTW plan +
@@ -1105,6 +1123,10 @@ private:
     // wave-22/B6b-2：逐 k wfc 版本（client wfc_version 镜像）+ 盒路径自行 iFFT 计数（单调）。
     std::vector<std::uint64_t> wfc_versions_;
     std::uint64_t box_fft_count_ = 0U;
+    // wave-39/W3-B1（ADR-0085 D6）：属主计划与通信结构计数（10 槽定义见 box_domain_stats）。
+    std::shared_ptr<BoxDomainPlan> box_domain_plan_;
+    std::array<std::uint64_t, 10> box_domain_stats_local_{};
+    std::uint64_t box_domain_owned_uniform_ = 0U;
     Buffer<fftw_plan> plans_wave_; // 最后声明：析构先于工作缓冲
     Buffer<fftw_plan> plans_density_;
     Buffer<fftw_plan> plans_refined_; // wave-22/B6a-3：加密网格 plan（先于其工作缓冲析构）

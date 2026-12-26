@@ -14,5 +14,7 @@ void dispatch_box_hpsi(CpuCalculationContext& context, std::span<const FieldValu
                        std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload);
 void dispatch_box_eigensolve(CpuCalculationContext& context, std::span<const FieldValue> fields,
                              std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload);
+void dispatch_box_domain_stats(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                               std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload);
 
 } // namespace adm

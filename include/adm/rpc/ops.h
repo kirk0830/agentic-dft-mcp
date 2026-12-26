@@ -174,6 +174,10 @@ inline constexpr std::uint32_t OP_PSINKR = 0x0218u;
 //: wire 纯追加、不 bump `RPC_VERSION`；op 码 >0x0213 不进 `EXEC_SEQUENCE` 白名单。
 inline constexpr std::uint32_t OP_BOX_HPSI = 0x0219u;
 inline constexpr std::uint32_t OP_BOX_EIGENSOLVE = 0x021Au;
+//: wave-39/W3-B1（ADR-0085 D6）：H_box 属主空间分治 10 槽通信结构统计（只读/可选清零）。
+//: 请求 `[reset_flag u32]`（`reset_flag != 0` 时先取快照再清零）；回复 = 10 元素 int64 ARRAY。
+//: wire 纯追加、不 bump `RPC_VERSION`；码值 >0x0213 不进 `EXEC_SEQUENCE` 白名单。
+inline constexpr std::uint32_t OP_BOX_DOMAIN_STATS = 0x021Bu;
 //: wave-17：批量序列执行（N 个热点原语请求打包成 1 帧，server 侧循环分派后一次回全部子回复）。
 //: 子 op 只允许已登记热点原语（`OP_EIGENSOLVE`..`OP_KB_FROM_PWPROJ`；禁嵌套序列/生命周期/
 //: 数据平面）；子调用遇服务端语义拒绝（status >= 0x0100）即停手（后续子调用不执行），失败子

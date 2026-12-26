@@ -1379,6 +1379,9 @@ void dispatch_primitive_request(CpuCalculationContext& context, std::uint32_t re
     case OP_BOX_EIGENSOLVE:
         dispatch_box_eigensolve(context, fields, reply_op, reply_payload);
         return;
+    case OP_BOX_DOMAIN_STATS:
+        dispatch_box_domain_stats(context, fields, reply_op, reply_payload);
+        return;
     default:
         reject("dispatch_primitive_request 未登记 op 0x" + std::to_string(request_op));
     }
