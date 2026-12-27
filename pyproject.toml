@@ -1,7 +1,7 @@
-# 打包声明（v0.1.0）：包名 `adm`（ADR-0043 D1 改名落地；ADR-0042 D8 的 `abk` 打包声明已成历史）。
+# 打包声明（v0.1.3）：包名 `adm`（ADR-0043 D1 改名落地；ADR-0042 D8 的 `abk` 打包声明已成历史）。
 #
 # 产品入口只有一条：`agentic-dft-mcp` 控制台脚本 = MCP server 的 stdio 启动器
-# （`adm.mcp.server:main`，54 个 SCF 原语 tool）。`run` 是冻结 oracle，不是入口。
+# （`adm.mcp.server:main`，85 个 SCF 原语 tool）。`run` 是冻结 oracle，不是入口。
 #
 # **C++ 绑定先构建再装包**：`adm._core`（pybind11 扩展）由 CMake 构建到源码树
 # `python/adm/_core*.so`，本文件不改这一点——现环境约定是
@@ -19,7 +19,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "adm"
-version = "0.1.0"
+version = "0.1.3"
 description = "agentic-dft-mcp: 周期性 DFT 核心库（agent-as-engine 的 MCP 原语 server）"
 readme = "README.md"
 requires-python = ">=3.11"

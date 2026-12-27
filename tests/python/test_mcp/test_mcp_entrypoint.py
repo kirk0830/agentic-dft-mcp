@@ -2,7 +2,7 @@
 
 这一层测的不是 ``adm.mcp.server`` 的 Python 对象（那在 ``test_mcp_server.py``），而是**打包本身**：
 
-1. 分发元数据在位且版本 = ``0.1.0``（``importlib.metadata``，只读 site-packages 记录）；
+1. 分发元数据在位且版本 = ``0.1.3``（``importlib.metadata``，只读 site-packages 记录）；
 2. 控制台脚本 ``agentic-dft-mcp`` 在位（入口点 ``adm.mcp.server:main``）；
 3. 真起**子进程**走 stdio 握手：``server_info`` 名字/版本、``tools/list`` 默认 18 个（core 组
    + 无组始终可见 tool + 导航 tool）且 ``select_tool_group`` 解锁全部组后全部名字与顺序逐字等于
@@ -40,7 +40,7 @@ from mcp.client.client import Client  # noqa: E402
 from mcp.client.stdio import StdioServerParameters  # noqa: E402
 
 #: 本卡发布版本（pyproject.toml ``[project].version`` 的同一数字）。
-EXPECTED_VERSION = "0.1.0"
+EXPECTED_VERSION = "0.1.3"
 
 #: 默认暴露的 tool 数（ADR-0057：core 组 14 + 3 个无组始终可见 tool + 导航 tool）。
 _CORE_TOOLS: tuple[str, ...] = tuple(name for name, entry in _SPEC.items() if entry[3] == "core")
@@ -65,7 +65,7 @@ def _entry_command() -> str:
 
 
 def test_distribution_version_is_release_version() -> None:
-    """分发元数据：名字 ``adm``、版本 ``0.1.0``、可运行依赖含 numpy（打包声明生效）。"""
+    """分发元数据：名字 ``adm``、版本 ``0.1.3``、可运行依赖含 numpy（打包声明生效）。"""
     distribution = _distribution()
     assert distribution.metadata["Name"].lower().replace("_", "-") == "adm"
     assert distribution.version == EXPECTED_VERSION

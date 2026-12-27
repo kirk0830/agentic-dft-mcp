@@ -3,7 +3,53 @@
 格式：`## [版本] - YYYY-MM-DD`；只记**对外可见**的变化（产品入口 / tool 面 / 物理能力 / 环境前置）。
 内部重构与卡级细节在 `.qoder/docs/tasks/` 与 `.qoder/docs/adr/`（本地私有，ADR-0044），不在此重复。
 
-## [未发布] - 2026-12-25
+## [0.1.3] - 2026-12-27
+
+### 新增
+
+- **原子中心掩码范围分离盒算子（ADR-0085）与策略工具面**：`hpsi` / `eigensolve` / `calc_energy` /
+  `forces` / `calc_stress` 新增 `strategy`（`"canonical"` 默认逐位不变 / `"box"`）与 `kb_strategy`
+  （`"box_uniform"` / `"box_spherical"`）；自洽盒能量/力/应力三轨（threads / MPI / GPU）可用，
+  支持非正交晶胞与 `nspin=2` 基本门（后者输入形状/通道约定见指南）；`allocate_boxes` 支持非正交
+  分数几何参数，新增 `init_box_cache` / `init_vloc_lr_g` 两个 MCP 盒初始化工具。MCP 工具总数现为
+  **85**（渐进式披露分组不变，默认 core 工具数不变）。
+- **去算符通用积木（G-A 到 G-D，8 个 `kernel` 组 MCP 工具）**：
+  - `build_point_stencil` / `point_stencil_tables`：构建任意点集插值核与基表；
+  - `stencil_gather_points` / `stencil_scatter_points`：任意点集插值采样与精确回散（W/Wᵀ 对偶）；
+  - `radial_basis_table`：径向/球谐基值与梯度表；
+  - `quadratic_form_value` / `quadratic_form_contract`：通用二次型能量与力收缩；
+  - `field_form_factor_force`：形式因子力与能量。
+  缩放因子显式可传，不绑定 UPF / KB 驻留，供 agent 在公开原语上自行仿写新算符。
+- **公开实现指南与 MCP 资源**：`docs/range-separated-operators.md`（README 已加链接）与 MCP 资源
+  `adm://range-separation-guide`、`SERVER_INSTRUCTIONS` 新增段，含非内置算子纯公开原语仿写方法与
+  三轨实测性能/精度表。
+
+### 变更
+
+- **版本元数据对齐**：Python 包版本与 MCP server 版本统一对齐到 `0.1.3`（此前停留在 `0.1.0`）。
+
+### 修正
+
+- `generate_gbas_k` 工具诊断统计误遍历全局基字典键导致的 `TypeError` 修复，正确返回逐 k 平面波数
+  `ng_per_k` 与 `nk`；产物句柄载荷结构不变。
+- 修复非正交（非对角晶格，如 fcc 原胞）晶胞下 GPU 节点对齐盒点索引错误导致的能量/力数值错误
+  （此前旧测试因对称构型伪力未暴露，现已与线程侧跨轨一致）。
+
+### 已知限制与精度口径（机制 H 披露）
+
+- **盒策略当前边界**：Γ 点 only、`use_nlcc=False`（不支持 NLCC 非线性芯修正），
+  `vhartree-box` 独立路线未提供（Hartree 仍按策略规则组装）；生产默认仍推荐 `canonical`
+  作精确基准。
+- **`box_spherical` 默认球盒求积欠分辨**：默认参数（径向阶 6 × 角阶 7）在 8 Ha 级动能截断下
+  径向求积欠分辨，同冻结态下非局域能量对 canonical 可有 `O(0.1–1) Ha` 级偏差；需要高精度
+  非局域能量时须用 `spherical_radial_order`（如提高到 24，对应 `~1e-4 Ha` 量级但球点数与
+  耗时显著增加）做收敛验证。盒 E/F/S 对其自身离散泛函是精确自洽的导数（FD 自洽），
+  不等于对 canonical 任意参数下都已达高精度近似。
+- **小体系性能**：小体系（如 21³ 网格 2 Si 原子测试）上盒策略内环 `hpsi`/能量/力耗时高于
+  canonical（固定变换与插值开销主导），仅部分应力项略快；实测数字见指南 §7。
+- **已知基线偶发非逐位项**：`tests/python/test_gpu_session/test_gpu_psinkr.py` 中球格点叶跨次
+  重建的 `tobytes()` 偶发 **1 ULP** 级非逐位差异（容差断言不受影响，基线既有非本版引入，
+  列入后续清理）。
 
 ### 变更（环境前置 · 数值面）
 
@@ -63,6 +109,18 @@
   自旋 GGA 的虚假通道磁化（1 ulp 势差经 Davidson 近简并本征分解放大成 1e-3）与 SCF 极限环消除
   （Si₂ 金刚石 nspin2×PBE 斜应变 FD 闭环收敛 53 代、m≡0；此前 400 代不收敛）。内部数值核改动，
   不改 tool/wire 契约。
+
+## [0.1.2] - 2026-12-18
+
+### 新增
+
+- **MCP `fastmcp` v4 迁移与工具渐进式披露分组/导航（ADR-0057）**：按工具组渐进披露，新增
+  `select_tool_group` 等导航 tool，默认仅暴露 core 组与始终可见 tool。
+- **Wave B/C/D 工具面增强**：工具描述、元数据与分页/可观测性增强，支持按需解锁与列目录。
+- **`execute_sequence` 批量执行 PoC 与 `OP_EXEC_SEQUENCE` 批量 RPC**：一次调用录制-重放多个
+  tool 调用；MPI 侧批量 RPC 以单帧承载 N 次调用，降低往返开销。
+
+（本节为 v0.1.3 发版时对 tag `v0.1.2` 的补记，此前发 tag 时漏建小节）
 
 ## [0.1.1] - 2026-12-13
 

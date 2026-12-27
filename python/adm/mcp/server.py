@@ -527,7 +527,7 @@ def register(mcp: Any) -> None:
 
 def build_server(
     name: str = SERVER_NAME,
-    version: str = "0.1.0",
+    version: str = "0.1.3",
     *,
     search: bool | None = None,
     session_state: bool | None = None,
