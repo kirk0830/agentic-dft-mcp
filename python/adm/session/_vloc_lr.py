@@ -14,7 +14,7 @@
 由它闭合）。
 
 **两种方法（ADR-0087 增补 A2；旧裸 ``V_loc·m`` 公式已原位删除）**：
-  - ``method="mask"``（修复版 Wang mask 卷积分离，**过渡默认**）：``v_sr,κ(r) = V_loc,κ(r) −
+  - ``method="mask"``（修复版 Wang mask 卷积分离，显式可选；与盒 S1 同参复用盒 S1）：``v_sr,κ(r) = V_loc,κ(r) −
     (m*V_loc,κ)(r)``（``m`` = ``atom_box.build_mask`` 径向表，积分归一 ``∫m d³r = 1``；
     ``r > rc`` 严格 0）。参数 ``eta``（无量纲，默认 = 盒 S1 的 η，无盒时 15.0）与逐物种
     ``mask_rc``（Bohr，默认 = 盒 ``rc_by_species``，无盒时 4.0）。
@@ -30,7 +30,7 @@
 
 **方法参数取值（卡面固定关键字名）**：``init_vloc_lr_g(session, method=None, *, beta_er=0.5,
 rmax_sr=20.0, tol_sr_boundary=1e-7, tol_mask_boundary=1e-3, sr_dr=0.02, eta=None, mask_rc=None)``。
-``method=None`` ⇒ 盒 S1 方法（当前恒 ``"mask"``）；``eta`` / ``mask_rc`` 为 ``None`` ⇒ 取盒
+``method=None`` ⇒ 默认 ``"erf"``（ADR-0087 增补 A4，PW 与 AO 同为 ``"erf"``）；``eta`` / ``mask_rc`` 为 ``None`` ⇒ 取盒
 descriptor 已声明值（逐物种 ``rc_by_species``），两者显式给则按给定值建本地 ``v_sr`` 样条。
 ``tol_mask_boundary`` 默认 ``1e-3`` Ha（**卡内 Si 实测校准**：``Si.pz-n-nc.UPF`` 在
 ``η=15``、``rc=3/4/5`` Bohr 的边界残余实测 ``5.5e-4 / 9.7e-5 / 2.8e-5`` Ha）。
@@ -274,7 +274,8 @@ def init_vloc_lr_g(
 ) -> dict[str, object]:
     """setup 链一次构建并驻留长程局域势 G 表 ``vloc_lr_g``（threads / mpi / gpu）。
 
-    ``method=None`` ⇒ 盒 S1 方法（当前恒 ``"mask"``，修复版 Wang mask 卷积分离）；``"erfc"``
+    ``method=None`` ⇒ 默认 ``"erf"``（ADR-0087 增补 A4，PW 与 AO 同为 ``"erf"``；``"mask"``
+    保留为显式可选，与盒 S1 同参时复用盒 S1）；``"erfc"``
     入口归一为 ``"erf"``（同 key / 同缓存 / ``build_count`` 不增）。参数默认与单位见模块
     docstring（Bohr / Ha / Bohr⁻¹）。``eta`` / ``mask_rc`` 为 ``None`` ⇒ 取盒已声明值
     （非盒取 :data:`_vloc_params.DEFAULT_ETA` / ``DEFAULT_MASK_RC``）。
@@ -519,7 +520,7 @@ def require_vloc_lr_g(session: object, *, box_consumption: bool = False) -> dict
 
     geometry = boxes_descriptor(session) if has_box else None
     parameters = {
-        "method": str(descriptor.get("method", "mask")),
+        "method": str(descriptor.get("method", "erf")),
         "eta": descriptor.get("eta"),
         "mask_rc": descriptor.get("mask_rc"),
         "beta_er": descriptor.get("beta_er"),
@@ -626,7 +627,8 @@ class VlocLrOps:
         mask_rc: float | None = None,
         species_bag: object = None,
     ) -> dict[str, object]:
-        """setup 链一次构建并驻留 ``vloc_lr_g``（见 :func:`adm.session._vloc_lr.init_vloc_lr_g`）。"""
+        """setup 链一次构建并驻留 ``vloc_lr_g``（默认 ``method=None`` ⇒ ``"erf"``，见
+        :func:`adm.session._vloc_lr.init_vloc_lr_g`）。"""
         return init_vloc_lr_g(
             self,
             method,

@@ -367,7 +367,7 @@ def test_mpi_box_stress_guards_and_server_survival(monkeypatch) -> None:
             )
             session.potential_grid()
             init_box_cache(session, [UPF])
-            init_vloc_lr_g(session)
+            init_vloc_lr_g(session, "mask")
             wave = np.array(session.wfc(0))
             stress_state = {
                 "nspin": 2,

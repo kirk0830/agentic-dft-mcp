@@ -253,7 +253,7 @@ def test_gpu_canonical_bitwise_and_guards(upf: dict, monkeypatch) -> None:
         )
         gpu.potential_grid()
         init_box_cache(gpu, [upf])
-        init_vloc_lr_g(gpu)
+        init_vloc_lr_g(gpu, "mask")
         w2 = np.array(gpu.wfc(0))
         ev2 = np.array(gpu.evals(0))
         spin_energy = calc_energy(

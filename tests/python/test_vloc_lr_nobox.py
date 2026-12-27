@@ -29,6 +29,7 @@ pytest.importorskip("adm._core", reason="需要 C++ 扩展 adm._core")
 from adm.io import read_upf  # noqa: E402
 from adm.mcp import SessionRegistry, inspect_field, push_field  # noqa: E402
 from adm.scf import eval_vloc_sr_on_points  # noqa: E402
+from adm.ao.vloc import eval_vloc_on_points  # noqa: E402
 from adm.session import (  # noqa: E402
     Session,
     init_box_cache,
@@ -38,6 +39,7 @@ from adm.session import (  # noqa: E402
     vloc_lr_g_descriptor,
 )
 from adm.session._vloc_lr import require_vloc_lr_g  # noqa: E402
+from adm.session._vloc_params import normalize_vloc_method  # noqa: E402
 from resident_blocks_cases import (  # noqa: E402
     CUTOFF,
     ETA,
@@ -188,5 +190,44 @@ def test_nobox_missing_prerequisite_error(si_upf: dict) -> None:
         session.allocate_boxes(np.array([RC]), eta=ETA)
         with pytest.raises(RuntimeError, match="init_box_cache"):
             init_vloc_lr_g(session, "mask", species_bag=[si_upf])
+    finally:
+        session.close()
+
+
+def test_default_method_normalization_and_erfc_alias() -> None:
+    """最终默认（ADR-0087 A4）：None ⇒ ("erf", None)，"erfc" ⇒ ("erf", "erfc")。"""
+    assert normalize_vloc_method(None) == ("erf", None)
+    assert normalize_vloc_method("erfc") == ("erf", "erfc")
+    assert normalize_vloc_method("erf") == ("erf", None)
+    assert normalize_vloc_method("mask") == ("mask", None)
+
+
+def test_default_no_arg_init_matches_explicit_erf(si_upf: dict) -> None:
+    """干净非盒无参 init_vloc_lr_g(session) 默认 "erf"，与显式 method="erf" 逐位一致。"""
+    bare_default = _nobox_session(si_upf)
+    bare_explicit = _nobox_session(si_upf)
+    try:
+        default = init_vloc_lr_g(bare_default, species_bag=[si_upf])
+        explicit = init_vloc_lr_g(bare_explicit, "erf", species_bag=[si_upf])
+        assert default["method"] == "erf"
+        assert default["key"] == explicit["key"]
+        assert default["build_count"] == explicit["build_count"] == 1
+        assert bare_default.vloc_lr_g().tobytes() == bare_explicit.vloc_lr_g().tobytes()
+    finally:
+        bare_default.close()
+        bare_explicit.close()
+
+
+def test_default_ao_eval_vloc_on_points(si_upf: dict) -> None:
+    """AO-P04 无参默认返回 method="erf" 且与显式 erf 逐位一致；显式 mask 仍可用。"""
+    session = _nobox_session(si_upf)
+    try:
+        points = np.array([[0.7, 0.9, 1.1], [3.2, 2.1, 0.4]], dtype=np.float64)
+        default = eval_vloc_on_points(session, points, species_bag=[si_upf])
+        assert default["method"] == "erf"
+        explicit = eval_vloc_on_points(session, points, method="erf", species_bag=[si_upf])
+        assert float(np.max(np.abs(default["v_total"] - explicit["v_total"]))) < 1e-14
+        masked = eval_vloc_on_points(session, points, method="mask", species_bag=[si_upf])
+        assert masked["method"] == "mask"
     finally:
         session.close()

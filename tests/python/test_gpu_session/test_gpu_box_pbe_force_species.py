@@ -168,7 +168,7 @@ def test_gpu_pbe_box_force_fd_anchor(pbe_box_state: dict) -> None:
         session, rho_val, facts["bags"], facts["species_index"], positions, xc="pbe"
     )
     init_box_cache(session, facts["bags"])
-    init_vloc_lr_g(session)
+    init_vloc_lr_g(session, "mask")
     box = run_box_force(
         session,
         facts,
@@ -183,7 +183,7 @@ def test_gpu_pbe_box_force_fd_anchor(pbe_box_state: dict) -> None:
             session, rho_val, facts["bags"], facts["species_index"], moved, xc="pbe"
         )
         init_box_cache(session, facts["bags"])
-        init_vloc_lr_g(session)
+        init_vloc_lr_g(session, "mask")
         cell = np.asarray(session.lattice(), dtype=np.float64).reshape(3, 3)
         ewald = calc_ewald_energy(
             cell, moved, charges, float(session.forces_cutoff_rho_hartree)

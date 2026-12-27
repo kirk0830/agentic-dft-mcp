@@ -100,7 +100,7 @@ def _build(
         init_box_cache(session, [upf])
         session.init_box_spectral(KERNEL_WIDTH)
         if with_vloc_lr:
-            init_vloc_lr_g(session)
+            init_vloc_lr_g(session, "mask")
     return session, rho
 
 

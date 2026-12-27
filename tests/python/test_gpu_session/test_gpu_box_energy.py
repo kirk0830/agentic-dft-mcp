@@ -128,7 +128,7 @@ def _stage(session: Session, upf: dict, positions: np.ndarray, *, refine: int = 
     session.allocate_boxes(np.array([RC], dtype=np.float64), eta=ETA, **extra)
     init_box_cache(session, [upf])
     session.init_box_spectral(KERNEL_WIDTH)
-    init_vloc_lr_g(session)
+    init_vloc_lr_g(session, "mask")
     init_wfc(session, 0, NBAND)
     return rho
 
@@ -143,7 +143,7 @@ def _box_energy(session: Session, upf: dict, prepared: dict, result: dict, *, re
     session.allocate_boxes(np.array([RC], dtype=np.float64), eta=ETA, **extra)
     init_box_cache(session, [upf])
     session.init_box_spectral(KERNEL_WIDTH)
-    init_vloc_lr_g(session)
+    init_vloc_lr_g(session, "mask")
     _set_box_expression(session)
     rho = np.asarray(result["rho_grid"], dtype=np.float64)
     terms: dict = {}
@@ -378,8 +378,8 @@ def test_gpu_calc_vh_vloc_vxc_device_transfer_counts(monkeypatch) -> None:
         gpu.allocate_boxes(np.array([RC], dtype=np.float64), eta=ETA, **extra)
         init_box_cache(gpu, [upf])
         gpu.init_box_spectral(KERNEL_WIDTH)
-        descriptor = init_vloc_lr_g(gpu)
-        second = init_vloc_lr_g(gpu)
+        descriptor = init_vloc_lr_g(gpu, "mask")
+        second = init_vloc_lr_g(gpu, "mask")
         assert descriptor["build_count"] == second["build_count"] == 1
 
         store_calls = first["store"]

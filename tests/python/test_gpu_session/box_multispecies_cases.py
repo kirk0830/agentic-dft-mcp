@@ -194,7 +194,7 @@ def box_setup(
         box_margin=0.0,
     )
     init_box_cache(session, facts["bags"])
-    init_vloc_lr_g(session)
+    init_vloc_lr_g(session, "mask")
     session.init_box_spectral(int(width))
 
 

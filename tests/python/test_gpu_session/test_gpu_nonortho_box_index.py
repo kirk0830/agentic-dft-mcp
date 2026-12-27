@@ -100,7 +100,7 @@ def _prepare_into(sp: Session, upf: dict) -> Session:
     init_box_cache(sp, [upf])
     calc_vh_vloc_vxc(sp, rho_in, [upf], SPECIES_INDEX, POSITIONS)
     sp.potential_grid()
-    init_vloc_lr_g(sp)
+    init_vloc_lr_g(sp, "mask")
     return sp
 
 
@@ -151,12 +151,12 @@ def _frozen_state(cpu: Session, gpu: Session, upf: dict) -> tuple[np.ndarray, fl
     cpu.push_rho_grid(rho)
     calc_vh_vloc_vxc(cpu, rho, [upf], SPECIES_INDEX, POSITIONS)
     cpu.potential_grid()
-    init_vloc_lr_g(cpu)
+    init_vloc_lr_g(cpu, "mask")
     gpu.push_wfc(0, np.asarray(cpu.wfc(0), dtype=np.complex128).copy())
     gpu.push_rho_grid(rho)
     calc_vh_vloc_vxc(gpu, rho, [upf], SPECIES_INDEX, POSITIONS)
     gpu.potential_grid()
-    init_vloc_lr_g(gpu)
+    init_vloc_lr_g(gpu, "mask")
     return occ, float(entropy), int(nband)
 
 

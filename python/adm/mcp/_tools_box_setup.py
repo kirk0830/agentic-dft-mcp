@@ -100,10 +100,10 @@ def init_vloc_lr_g(
     ``vloc_g`` 指纹 / 方法参数未变）跳过重算、``build_count`` 不增。边界：``use_nlcc=False``、
     Γ-only；``nspin=1`` 全门，``nspin=2`` 基本门。
 
-    范围分离 ``method``（ADR-0087 增补 A2；单位 Bohr / Ha / Bohr⁻¹）：
-      - ``None``（默认）⇒ 盒 S1 方法（当前恒 ``"mask"``）；
-      - ``"mask"``（修复版 Wang mask 卷积分离，过渡默认）：``v_sr(r) = V_loc(r) − (m*V_loc)(r)``；
-        ``eta``（无量纲）/ ``mask_rc``（Bohr）为 ``None`` ⇒ 取盒已声明值；
+    范围分离 ``method``（ADR-0087 增补 A2/A4；单位 Bohr / Ha / Bohr⁻¹）：
+      - ``None``（默认）⇒ ``"erf"``（ADR-0087 增补 A4，PW 与 AO 默认同为 ``"erf"``）；
+      - ``"mask"``（修复版 Wang mask 卷积分离，显式可选）：``v_sr(r) = V_loc(r) − (m*V_loc)(r)``；
+        ``eta``（无量纲）/ ``mask_rc``（Bohr）为 ``None`` ⇒ 取盒已声明值（与盒 S1 同参时复用盒 S1）；
       - ``"erf"``：``v_sr(r) = V_loc(r) + Z_κ·erf(beta_er·r)/r``（``beta_er`` Bohr⁻¹、
         ``rmax_sr`` Bohr、``tol_sr_boundary`` Ha）；
       - ``"erfc"``：``"erf"`` 的显式别名（入口即归一为 ``"erf"``，同 key / 同 ``build_count``）。

@@ -174,7 +174,7 @@ def _serial_reference(upf: dict) -> dict[str, np.ndarray]:
     try:
         _prepare(session, upf)
         init_wfc(session, 0, 2)
-        descriptor = init_vloc_lr_g(session)
+        descriptor = init_vloc_lr_g(session, "mask")
         arrays = {
             "vloc_lr_g": np.array(session.vloc_lr_g(), copy=True),
             "psinkr_0": np.array(session.ensure_psinkr(0, 0), copy=True),
@@ -193,7 +193,7 @@ def test_mpi_vloc_lr_g_matches_serial_bitwise_and_counts(ranks: int, si_upf: dic
         _prepare(session, si_upf)
         with pytest.raises(RuntimeError, match="init_vloc_lr_g"):
             session.vloc_lr_g()
-        descriptor = init_vloc_lr_g(session)
+        descriptor = init_vloc_lr_g(session, "mask")
         assert session.vloc_lr_g_ready is True
         assert session._impl._metadata().vloc_lr_ready is True
         assert descriptor["build_count"] == 1
@@ -204,7 +204,7 @@ def test_mpi_vloc_lr_g_matches_serial_bitwise_and_counts(ranks: int, si_upf: dic
         # 门 4 计量：RPC 见证（同 key 重复 init 不再增 prepare_vloc_lr 调用数、不增构建计数）
         baseline = _rpc_counts(session)
         assert baseline.get("prepare_vloc_lr", 0) == 1
-        again = init_vloc_lr_g(session)
+        again = init_vloc_lr_g(session, "mask")
         assert again["build_count"] == 1
         assert again["key"] == descriptor["key"]
         assert _rpc_counts(session).get("prepare_vloc_lr", 0) == 2  # 第二次 init 同 key ⇒ 跳过重建
@@ -214,7 +214,7 @@ def test_mpi_vloc_lr_g_matches_serial_bitwise_and_counts(ranks: int, si_upf: dic
         session.allocate_boxes(np.array([RC]), eta=ETA)
         init_box_cache(session, [si_upf])
         session.push_vloc_g(gather_rows(_vloc_g_c(session, si_upf, moved), np.asarray(density_g_rows(session))))
-        rebuilt = init_vloc_lr_g(session)
+        rebuilt = init_vloc_lr_g(session, "mask")
         assert rebuilt["build_count"] == 2
         assert rebuilt["positions_fingerprint"] != descriptor["positions_fingerprint"]
         assert session.vloc_lr_g().shape == reference["vloc_lr_g"].shape

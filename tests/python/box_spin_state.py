@@ -175,7 +175,7 @@ def solve_channels(
         )
         session.potential_grid()
         init_box_cache(session, [upf])
-        init_vloc_lr_g(session)
+        init_vloc_lr_g(session, "mask")
         for _attempt in range(3):
             status, converged, _nit, _res = session.eigensolve(
                 0, nband_ch, 1e-10, 400, 2, 2 * nband_ch + 2,
@@ -201,7 +201,7 @@ def sync_spin_fields(
     )
     session.potential_grid()
     init_box_cache(session, [upf])
-    init_vloc_lr_g(session)
+    init_vloc_lr_g(session, "mask")
     return rho_xc, exc, vxc
 
 

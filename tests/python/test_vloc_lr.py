@@ -124,7 +124,7 @@ def test_vloc_lr_g_matches_oracle_and_partition_identity(si_upf: dict) -> None:
     """① vs 独立 oracle ≤1e-12；② V_sr(G) + V_lr(G) ≈ vloc_g（盒求积混叠地板实测钉死）。"""
     session = dense_session(si_upf)
     try:
-        descriptor = init_vloc_lr_g(session)
+        descriptor = init_vloc_lr_g(session, "mask")
         table = np.asarray(session.vloc_lr_g(), dtype=np.complex128)
         grows = np.asarray(density_g_rows(session))
         got_c = scatter_rows(table, grows, table.size)
@@ -177,7 +177,7 @@ def test_vloc_lr_g_matches_oracle_and_partition_identity(si_upf: dict) -> None:
     fine = Session()
     try:
         prepare(fine, [si_upf], POSITIONS, np.zeros(1, dtype=np.int32), cutoff=4.0)
-        init_vloc_lr_g(fine)
+        init_vloc_lr_g(fine, "mask")
         grows = np.asarray(density_g_rows(fine))
         npt = int(fine.ngrid_x) * int(fine.ngrid_y) * int(fine.ngrid_z)
         vlr_c = scatter_rows(np.asarray(fine.vloc_lr_g(), dtype=np.complex128), grows, npt)
@@ -220,10 +220,10 @@ def test_vloc_lr_lifecycle_positions_s1_vlocg_and_clean(si_upf: dict) -> None:
     session = dense_session(si_upf)
     try:
         seed_wfc(session)
-        first = init_vloc_lr_g(session)
+        first = init_vloc_lr_g(session, "mask")
         assert first["build_count"] == 1 and session.vloc_lr_g_build_count == 1
         # setup 链重复调用（同 key）⇒ 不重算（计量硬门）
-        repeated = init_vloc_lr_g(session)
+        repeated = init_vloc_lr_g(session, "mask")
         assert repeated["build_count"] == 1
         assert repeated["key"] == first["key"]
         # psinkr 块
@@ -243,30 +243,30 @@ def test_vloc_lr_lifecycle_positions_s1_vlocg_and_clean(si_upf: dict) -> None:
         session.allocate_boxes(np.array([RC]), eta=ETA)
         init_box_cache(session, [si_upf])
         session.push_vloc_g(vloc_g_c(session, [si_upf], moved, np.zeros(1, dtype=np.int32)))
-        second = init_vloc_lr_g(session)
+        second = init_vloc_lr_g(session, "mask")
         assert second["positions_fingerprint"] != first["positions_fingerprint"]
         assert second["build_count"] == 2
         # s1_key 变（rc 声明）⇒ 重建（S1 样条 + vloc_lr_g）
         session.allocate_boxes(np.array([RC + 0.2]), eta=ETA)
         init_box_cache(session, [si_upf])
         session.push_vloc_g(vloc_g_c(session, [si_upf], moved, np.zeros(1, dtype=np.int32)))
-        third = init_vloc_lr_g(session)
+        third = init_vloc_lr_g(session, "mask")
         assert third["s1_key"] != second["s1_key"]
         assert third["build_count"] == 3
         # vloc_g 同值再次 push ⇒ 不重算；改值 ⇒ 守卫指路 + 重算
         session.push_vloc_g(np.asarray(session.vloc_g(), dtype=np.complex128).copy())
-        assert init_vloc_lr_g(session)["build_count"] == 3
+        assert init_vloc_lr_g(session, "mask")["build_count"] == 3
         changed = np.asarray(session.vloc_g(), dtype=np.complex128) + 0.01
         session.push_vloc_g(changed)
         with pytest.raises(RuntimeError, match="vloc_lr_g"):
             session.vloc_lr_g()
-        fourth = init_vloc_lr_g(session)
+        fourth = init_vloc_lr_g(session, "mask")
         assert fourth["build_count"] == 4
         # 显式写回（数据面）保留；同 key 不重算不覆盖
         original = np.array(session.vloc_lr_g())
         session.push_vloc_lr_g(original * 0.5)
         assert session.vloc_lr_g().tobytes() == (original * 0.5).tobytes()
-        assert init_vloc_lr_g(session)["build_count"] == 4
+        assert init_vloc_lr_g(session, "mask")["build_count"] == 4
         session.push_vloc_lr_g(original)
         # clean 作废
         session.clean()
@@ -326,7 +326,7 @@ def test_multispecies_s1_s2_vloc_lr_and_psinkr(si_upf: dict, c_upf: dict) -> Non
             # 8.8e-6，v_sr 量级 ~3 Ha）；旧 1e-12 容差绑定旧公式节点=UPF 网格的同网格前提。
             assert np.max(np.abs(got - expected)) <= 5e-5
         # vloc_lr_g 跨物种求和 vs 独立 oracle（相位和按物种拆分）
-        init_vloc_lr_g(session)
+        init_vloc_lr_g(session, "mask")
         grows = np.asarray(density_g_rows(session))
         npt = int(session.ngrid_x) * int(session.ngrid_y) * int(session.ngrid_z)
         got_c = scatter_rows(np.asarray(session.vloc_lr_g(), dtype=np.complex128), grows, npt)
@@ -380,18 +380,18 @@ def test_vloc_lr_g_guards_and_gpu_unsupported(si_upf: dict) -> None:
         set_positions_charges(bare, POSITIONS.copy(), np.array([4.0]))
         # 非盒路径已解除 require_box_cache 强制绑定：此时真实缺失前置是 potential/vloc_g
         with pytest.raises(RuntimeError, match="allocate_potential"):
-            init_vloc_lr_g(bare)
+            init_vloc_lr_g(bare, "mask")
         init_pwproj_tables(bare, [si_upf])
         bare.allocate_boxes(np.array([RC]), eta=ETA)
         with pytest.raises(RuntimeError, match="init_box_cache"):
-            init_vloc_lr_g(bare)
+            init_vloc_lr_g(bare, "mask")
         init_box_cache(bare, [si_upf])
         with pytest.raises(RuntimeError, match="allocate_potential"):
-            init_vloc_lr_g(bare)
+            init_vloc_lr_g(bare, "mask")
         bare.allocate_potential()
         with pytest.raises(RuntimeError, match="init_vloc_lr_g"):
             bare.vloc_lr_g()
-        init_vloc_lr_g(bare)
+        init_vloc_lr_g(bare, "mask")
         assert bare.vloc_lr_g_ready is True
         assert bare.vloc_lr_g().size == int(bare.ngrid_x) * int(bare.ngrid_y) * int(bare.ngrid_z)
         view = bare.vloc_lr_g()

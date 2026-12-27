@@ -138,7 +138,7 @@ async def _setup_spin2(bridge: DirectBridge, kb_strategy: str) -> dict:
     ok(await bridge.call("potential_grid", session_id=sid), "potential_grid")
     ok(await bridge.call("init_box_cache", session_id=sid, pseudopotential=upf_ref),
        "init_box_cache")
-    ok(await bridge.call("init_vloc_lr_g", session_id=sid), "init_vloc_lr_g")
+    ok(await bridge.call("init_vloc_lr_g", session_id=sid, method="mask"), "init_vloc_lr_g")
     wfc_all, evals_all = [], []
     for ispin in range(2):
         session.push_vxc_grid(vxc_spin[:, ispin])
@@ -146,7 +146,7 @@ async def _setup_spin2(bridge: DirectBridge, kb_strategy: str) -> dict:
         ok(await bridge.call("potential_grid", session_id=sid), "potential_grid")
         ok(await bridge.call("init_box_cache", session_id=sid, pseudopotential=upf_ref),
            "init_box_cache")
-        ok(await bridge.call("init_vloc_lr_g", session_id=sid), "init_vloc_lr_g")
+        ok(await bridge.call("init_vloc_lr_g", session_id=sid, method="mask"), "init_vloc_lr_g")
         status, converged, _, _ = session.eigensolve(
             0, NB_CH, 1e-10, 400, 2, 2 * NB_CH + 2,
             residual_tolerance=1e-11, strategy="box", kb_strategy=kb_strategy,
@@ -177,7 +177,7 @@ async def _setup_spin2(bridge: DirectBridge, kb_strategy: str) -> dict:
     ok(await bridge.call("potential_grid", session_id=sid), "potential_grid")
     ok(await bridge.call("init_box_cache", session_id=sid, pseudopotential=upf_ref),
        "init_box_cache")
-    ok(await bridge.call("init_vloc_lr_g", session_id=sid), "init_vloc_lr_g")
+    ok(await bridge.call("init_vloc_lr_g", session_id=sid, method="mask"), "init_vloc_lr_g")
     return {
         "session_id": sid, "upf_ref": upf_ref, "ang": ang, "rho_spin": rho_spin,
         "exc_total": exc_total, "vxc_spin": vxc_spin, "wfc_all": wfc_all,

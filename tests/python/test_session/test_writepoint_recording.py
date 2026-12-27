@@ -125,7 +125,7 @@ def test_consumption_guard_reads_recorded_vloc_g_digest() -> None:
     upf = read_upf(cases.SI_UPF)
     session = cases.dense_session(upf)
     try:
-        init_vloc_lr_g(session)
+        init_vloc_lr_g(session, "mask")
         require_vloc_lr_g(session)  # 基线放行
 
         changed = np.asarray(session.vloc_g(), dtype=np.complex128).copy()

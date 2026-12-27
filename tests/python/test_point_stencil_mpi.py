@@ -127,7 +127,7 @@ def _prepare_box(session: Session, upf: dict) -> None:
     rho = np.full(npt, 2.0 / float(session.volume))
     calc_vh_vloc_vxc(session, rho, [upf], species_index, BOX_POSITIONS)
     session.potential_grid()
-    init_vloc_lr_g(session)
+    init_vloc_lr_g(session, "mask")
 
 
 def _random_wave(session: Session, seed: int, nband: int = 2) -> np.ndarray:

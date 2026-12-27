@@ -107,7 +107,7 @@ def _setup_session(
     calc_vh_vloc_vxc(session, rho_val, [upf], np.zeros(1, dtype=np.int32), POSITIONS)
     session.potential_grid()
     if with_cache and with_vloc_lr:
-        init_vloc_lr_g(session)
+        init_vloc_lr_g(session, "mask")
     return session
 
 
@@ -460,7 +460,7 @@ def test_guards_and_zero_rebuild(upf: dict, monkeypatch) -> None:
         rho_xc, exc, vxc = calc_vh_vloc_vxc(session, rho_spin, [upf], species, POSITIONS)
         session.potential_grid()
         init_box_cache(session, [upf])
-        init_vloc_lr_g(session)
+        init_vloc_lr_g(session, "mask")
         wfc = np.array(session.wfc(0))
         spectrum = np.array(session.evals(0))
         spin_energy = calc_energy(

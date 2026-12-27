@@ -78,8 +78,8 @@ def eval_vloc_on_points(
     """在任意点集上求总局域赝势 ``V_tot(r_g) = V_SR(r_g) + V_LR(r_g)``（Ha）。
 
     ``V_SR`` 与 ``V_LR`` 两部分严格来自 U1 同一 ``v_sr`` / ``method`` 源；``method=None``
-    透传给 U1 过渡默认（盒 S1 方法，当前为 ``"mask"``；非盒默认 ``eta=15``、``mask_rc=4``
-    Bohr 与卡面一致），本组合不暗改 AO 最终默认 ``method`` 裁决。``eta`` / ``mask_rc`` 为
+    走默认 ``"erf"``（ADR-0087 增补 A4，PW 与 AO 默认同为 ``"erf"``；``"mask"`` 保留为显式
+    可选值，非盒默认 ``eta=15``、``mask_rc=4`` Bohr 与卡面一致）。``eta`` / ``mask_rc`` 为
     ``None`` 时由 U1 按盒声明/非盒缺省解析（不覆盖盒 S1 参数）；``tol_mask_boundary`` 取 U1
     实测校准默认 ``1e-3`` Ha。
 

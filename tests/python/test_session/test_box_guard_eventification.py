@@ -130,7 +130,7 @@ def test_positions_change_raises_guard_and_bumps_version() -> None:
     session = cases.dense_session(upf)
     try:
         impl = session._impl
-        init_vloc_lr_g(session)
+        init_vloc_lr_g(session, "mask")
         boxes = require_box_cache(session)
         before_key, before = _vloc_lr_key(session, boxes, impl)
         require_vloc_lr_g(session)  # 基线放行
@@ -155,7 +155,7 @@ def test_same_value_positions_reentry_passes_with_zero_vloc_sha256(monkeypatch) 
     session = cases.dense_session(upf)
     try:
         impl = session._impl
-        init_vloc_lr_g(session)
+        init_vloc_lr_g(session, "mask")
         before_version = positions_version_of(impl)
         assert before_version is not None
 
@@ -185,7 +185,7 @@ def test_same_value_positions_reentry_passes_with_zero_vloc_sha256(monkeypatch) 
         require_vloc_lr_g(session)  # 放行
         assert counts["vloc_sha256"] == 0  # vloc_lr 守卫路径零 sha256（禁计时断言）
         assert counts["complex_fp"] == 0  # 不再每 act 现算 vloc_g 内容哈希
-        assert init_vloc_lr_g(session)["build_count"] == 1  # 同 key 跳过重算
+        assert init_vloc_lr_g(session, "mask")["build_count"] == 1  # 同 key 跳过重算
     finally:
         session.close()
 
@@ -195,11 +195,11 @@ def test_vloc_g_push_change_raises_and_rebuilds() -> None:
     upf = read_upf(cases.SI_UPF)
     session = cases.dense_session(upf)
     try:
-        first = init_vloc_lr_g(session)
+        first = init_vloc_lr_g(session, "mask")
         assert first["build_count"] == 1
 
         session.push_vloc_g(_vloc_g_values(session))  # 同值写：摘要不变 ⇒ 跳过重算
-        assert init_vloc_lr_g(session)["build_count"] == 1
+        assert init_vloc_lr_g(session, "mask")["build_count"] == 1
         require_vloc_lr_g(session)
 
         changed = _vloc_g_values(session)
@@ -207,7 +207,7 @@ def test_vloc_g_push_change_raises_and_rebuilds() -> None:
         session.push_vloc_g(changed)
         with pytest.raises(RuntimeError, match="失效指纹"):
             require_vloc_lr_g(session)
-        rebuilt = init_vloc_lr_g(session)
+        rebuilt = init_vloc_lr_g(session, "mask")
         assert rebuilt["build_count"] == 2
         assert rebuilt["vloc_g_fingerprint"] != first["vloc_g_fingerprint"]
         require_vloc_lr_g(session)
@@ -221,7 +221,7 @@ def test_invalidation_chain_resets_version_slot_and_rebuilds() -> None:
     session = cases.dense_session(upf)
     try:
         impl = session._impl
-        first = init_vloc_lr_g(session)
+        first = init_vloc_lr_g(session, "mask")
         assert first["build_count"] == 1
         assert positions_version_of(impl) is not None
         boxes = require_box_cache(session)  # 含 s1_key 的盒缓存描述符
@@ -245,7 +245,7 @@ def test_invalidation_chain_resets_version_slot_and_rebuilds() -> None:
         session.allocate_boxes(np.array([cases.RC]), eta=cases.ETA)
         init_box_cache(session, [upf])
         session.push_vloc_g(cases.vloc_g_c(session, [upf], moved, np.zeros(1, dtype=np.int32)))
-        second = init_vloc_lr_g(session)
+        second = init_vloc_lr_g(session, "mask")
         assert second["build_count"] == 2
         require_vloc_lr_g(session)
 
@@ -256,7 +256,7 @@ def test_invalidation_chain_resets_version_slot_and_rebuilds() -> None:
             require_vloc_lr_g(session)
         cases.prepare(session, [upf], cases.POSITIONS, np.zeros(1, dtype=np.int32))
         assert positions_version_of(impl) == 1
-        rebuilt_after_setup = init_vloc_lr_g(session)
+        rebuilt_after_setup = init_vloc_lr_g(session, "mask")
         assert rebuilt_after_setup["positions_version"] == 1
         assert vloc_lr_g_descriptor(session)["positions_version"] == 1
     finally:
@@ -269,7 +269,7 @@ def test_vloc_lr_key_63bit_and_version_tracking() -> None:
     session = cases.dense_session(upf)
     try:
         impl = session._impl
-        descriptor = init_vloc_lr_g(session)
+        descriptor = init_vloc_lr_g(session, "mask")
         boxes = require_box_cache(session)
         key_a, parts_a = _vloc_lr_key(session, boxes, impl)
         assert 0 <= key_a < (1 << 63)
@@ -300,7 +300,7 @@ def test_positions_change_raises_three_box_guards_with_same_text() -> None:
     upf = read_upf(cases.SI_UPF)
     session = _spherical_session(upf)
     try:
-        init_vloc_lr_g(session)
+        init_vloc_lr_g(session, "mask")
         require_boxes(session)
         require_box_cache(session)
         require_vloc_lr_g(session)
@@ -322,7 +322,7 @@ def test_same_value_reentry_passes_with_zero_version_path_sha256(monkeypatch) ->
     session = _spherical_session(upf)
     try:
         impl = session._impl
-        init_vloc_lr_g(session)
+        init_vloc_lr_g(session, "mask")
         versions = (*_box_versions(impl), positions_version_of(impl))
         assert all(value is not None for value in versions)
         session.push_positions(np.asarray(session.positions(), dtype=np.float64).copy())
@@ -426,7 +426,7 @@ def test_sphere_version_guard_closes_blind_spot_and_keeps_s2_key() -> None:
     session = _spherical_session(upf)
     try:
         impl = session._impl
-        init_vloc_lr_g(session)
+        init_vloc_lr_g(session, "mask")
         sphere_before = sphere_version_of(impl)
         geometry_before = box_geometry_version_of(impl)
         first = require_box_cache(session)

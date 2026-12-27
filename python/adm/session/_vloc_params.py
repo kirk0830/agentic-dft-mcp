@@ -33,11 +33,11 @@ METHOD_CANONICAL = {"mask": "mask", "erf": "erf", "erfc": "erf"}
 def normalize_vloc_method(method: object) -> tuple[str, str | None]:
     """``method`` 归一到规范值 ``"mask"`` / ``"erf"``；返回 ``(规范值, requested_method)``。
 
-    ``method=None`` ⇒ ``"mask"``（盒 S1 过渡默认）；``"erfc"`` ⇒ ``("erf", "erfc")``；
-    非法取值抛清晰 ``ValueError``（不崩 server）。
+    ``method=None`` ⇒ ``("erf", None)``（最终默认，ADR-0087 增补 A4，PW 与 AO 同为 ``"erf"``）；
+    ``"erfc"`` ⇒ ``("erf", "erfc")``；非法取值抛清晰 ``ValueError``（不崩 server）。
     """
     if method is None:
-        return "mask", None
+        return "erf", None
     if not isinstance(method, str):
         raise ValueError(
             f"init_vloc_lr_g 的 method 须为字符串（\"mask\" / \"erf\" / \"erfc\"）或 None，"

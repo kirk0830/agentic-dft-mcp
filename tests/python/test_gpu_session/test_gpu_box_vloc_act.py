@@ -89,7 +89,7 @@ def _prepare(
         init_box_cache(session, [upf])
     session.push_vloc_g(vloc_g_c(session, [upf], POSITIONS, species))
     if lr:
-        init_vloc_lr_g(session)
+        init_vloc_lr_g(session, "mask")
 
 
 def _geometry(session: Session) -> tuple[tuple[int, int, int], int, np.ndarray]:
@@ -238,7 +238,7 @@ def test_gpu_vloc_lr_zero_fft_and_same_key_no_rebuild(si_upf: dict, monkeypatch)
         monkeypatch.setattr(planewave_gpu, "fft_g_to_grid", _g_to_grid)
         monkeypatch.setattr(cupy.fft, "fftn", _fftn)
         monkeypatch.setattr(cupy.fft, "ifftn", _ifftn)
-        init_vloc_lr_g(gpu)
+        init_vloc_lr_g(gpu, "mask")
         build_counts = dict(counts)
         shape, npt, rows = _geometry(gpu)
         psi = _wave(gpu, 2, 20261224)
@@ -251,7 +251,7 @@ def test_gpu_vloc_lr_zero_fft_and_same_key_no_rebuild(si_upf: dict, monkeypatch)
         assert result.tobytes() == table.tobytes()
         # 同 key 重入不重建（build_count 不增）
         before = gpu.vloc_lr_g_build_count
-        again = init_vloc_lr_g(gpu)
+        again = init_vloc_lr_g(gpu, "mask")
         assert again["build_count"] == before == gpu.vloc_lr_g_build_count == 1
 
 
@@ -272,14 +272,14 @@ def test_gpu_vloc_g_write_guard_and_rebuild_counts(si_upf: dict) -> None:
         # 同值写回：指纹不变 ⇒ 不失效、不重建
         gpu.push_vloc_g(pushed)
         assert getattr(owner, "_vloc_g_fingerprint") == complex_fingerprint(pushed)
-        assert init_vloc_lr_g(gpu)["build_count"] == 1
+        assert init_vloc_lr_g(gpu, "mask")["build_count"] == 1
         # 内容变：指纹变 ⇒ 消费入口显式 RuntimeError（失效守卫）＋重建计数 +1
         changed = pushed + 0.01
         gpu.push_vloc_g(changed)
         assert getattr(owner, "_vloc_g_fingerprint") == complex_fingerprint(changed)
         with pytest.raises(RuntimeError, match="失效指纹"):
             gpu.vloc_lr_g()
-        rebuilt = init_vloc_lr_g(gpu)
+        rebuilt = init_vloc_lr_g(gpu, "mask")
         assert rebuilt["build_count"] == 2 and gpu.vloc_lr_g_build_count == 2
         # 几何变（positions 移动）：消费入口显式报错；重跑 setup 链后重建（计数 +1）
         moved = POSITIONS + 0.25
@@ -289,7 +289,7 @@ def test_gpu_vloc_g_write_guard_and_rebuild_counts(si_upf: dict) -> None:
         gpu.allocate_boxes(np.array([RC], dtype=np.float64), eta=ETA)
         init_box_cache(gpu, [si_upf])
         gpu.push_vloc_g(vloc_g_c(gpu, [si_upf], moved, np.zeros(1, dtype=np.int32)))
-        third = init_vloc_lr_g(gpu)
+        third = init_vloc_lr_g(gpu, "mask")
         assert third["build_count"] == 3
         assert third["positions_fingerprint"] != rebuilt["positions_fingerprint"]
         assert gpu.vloc_lr_g().size == npt

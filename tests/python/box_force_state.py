@@ -117,7 +117,7 @@ def two_atom_setup(
     calc_vh_vloc_vxc(session, rho0, [upf], SPECIES, positions)
     session.potential_grid()
     init_box_cache(session, [upf])
-    init_vloc_lr_g(session)
+    init_vloc_lr_g(session, "mask")
     ng = int(wave_rows(session, 0).size)
     picks = np.argsort(np.asarray(session.kinetic(0)), kind="stable")[:NBAND]
     front = np.zeros((NBAND, ng), dtype=np.complex128)
@@ -149,7 +149,7 @@ def run_scf(
         calc_vh_vloc_vxc(session, rho, [upf], SPECIES, positions)
         session.potential_grid()
         init_box_cache(session, [upf])
-        init_vloc_lr_g(session)
+        init_vloc_lr_g(session, "mask")
         status, converged, _nit, _res = session.eigensolve(
             0, NBAND, 1e-9, 300, 2, 12, residual_tolerance=1e-10,
             strategy="box", kb_strategy=kb_strategy,
@@ -184,7 +184,7 @@ def box_scf_energy(
     calc_vh_vloc_vxc(session, rho, [upf], SPECIES, positions)
     session.potential_grid()
     init_box_cache(session, [upf])
-    init_vloc_lr_g(session)
+    init_vloc_lr_g(session, "mask")
     cell = np.asarray(session.lattice(), dtype=np.float64).reshape(3, 3)
     ewald = calc_ewald_energy(cell, positions, CHARGES, float(session.forces_cutoff_rho_hartree))
     bands = [int(count if count is not None else occ.size)]

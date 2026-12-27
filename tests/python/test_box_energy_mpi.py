@@ -161,7 +161,7 @@ def _setup(
     calc_vh_vloc_vxc(session, rho, [upf], species_index, POSITIONS)
     session.potential_grid()
     if vloc_lr:
-        init_vloc_lr_g(session)
+        init_vloc_lr_g(session, "mask")
 
 
 def _seed_wfc(session: Session) -> None:
@@ -364,7 +364,7 @@ def test_mpi_box_energy_guards_and_canonical_regression(monkeypatch) -> None:
         )
         session.potential_grid()
         init_box_cache(session, [upf])
-        init_vloc_lr_g(session)
+        init_vloc_lr_g(session, "mask")
         wave = np.array(session.wfc(0))
         spectrum = np.array(session.evals(0))
         spin_energy = calc_energy(
@@ -391,7 +391,7 @@ def test_mpi_box_energy_guards_and_canonical_regression(monkeypatch) -> None:
             _box_energy(session, "box_uniform")
         set_positions_charges(session, POSITIONS, np.array([4.0]))
         init_box_cache(session, [upf])
-        init_vloc_lr_g(session)
+        init_vloc_lr_g(session, "mask")
         assert np.isfinite(_box_energy(session, "box_uniform")["energy"])
         first = calc_energy(session, [EMBEDDED], KW, EWALD)
         second = calc_energy(session, [EMBEDDED], KW, EWALD, strategy="canonical")

@@ -115,7 +115,7 @@ def test_psinkr_and_vloc_lr_g_fields_via_mcp() -> None:
             psinkr_pushed = await bridge.call(
                 "inspect_field", session_id=session_id, field="psinkr"
             )
-            init_vloc_lr_g(session)
+            init_vloc_lr_g(session, "mask")
             vloc_after = await bridge.call(
                 "inspect_field", session_id=session_id, field="vloc_lr_g"
             )

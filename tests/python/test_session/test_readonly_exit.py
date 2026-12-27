@@ -25,7 +25,7 @@ def full_session():
     upf = read_upf(cases.SI_UPF)
     session = cases.dense_session(upf)
     try:
-        init_vloc_lr_g(session)
+        init_vloc_lr_g(session, "mask")
         session.allocate_stress(0.2)
         cases.seed_wfc(session)
         session.ensure_psinkr(0, 0)

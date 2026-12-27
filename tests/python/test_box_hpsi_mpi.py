@@ -146,7 +146,7 @@ def _setup(
     calc_vh_vloc_vxc(session, rho, [upf], species_index, positions)
     session.potential_grid()
     if vloc_lr:
-        init_vloc_lr_g(session)
+        init_vloc_lr_g(session, "mask")
 
 
 def _random_psi(session: Session, seed: int) -> np.ndarray:
@@ -340,7 +340,7 @@ def test_mpi_box_client_guards_send_no_rpc_and_server_survives() -> None:
             session.hpsi(0, psi, strategy="box")
         assert _box_rpc_total(session) == before
 
-        init_vloc_lr_g(session)
+        init_vloc_lr_g(session, "mask")
         before = _box_rpc_total(session)
         with pytest.raises(ValueError, match="strategy"):
             session.hpsi(0, psi, strategy="bogus")

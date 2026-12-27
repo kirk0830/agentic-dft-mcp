@@ -279,7 +279,7 @@ def test_fixed_rho_lr_fd(cell_name: str) -> None:
                     calc_vh_vloc_vxc(leg, rho_val / determinant, [UPF], SPECIES, positions)
                     leg.potential_grid()
                     init_box_cache(leg, [UPF])
-                    init_vloc_lr_g(leg)
+                    init_vloc_lr_g(leg, "mask")
                     transported = np.asarray(leg.rho_g(), dtype=np.complex128) * determinant
                     scale = max(float(np.max(np.abs(rho_before))), 1e-30)
                     assert float(np.max(np.abs(transported - rho_before))) <= 1e-12 * scale
@@ -389,7 +389,7 @@ def test_box_strategy_guards(monkeypatch) -> None:
             )
             session.potential_grid()
             init_box_cache(session, [UPF])
-            init_vloc_lr_g(session)
+            init_vloc_lr_g(session, "mask")
             wave = np.array(session.wfc(0))
             stress_state = {
                 "nspin": 2,

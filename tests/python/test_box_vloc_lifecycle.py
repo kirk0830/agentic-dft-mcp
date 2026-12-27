@@ -175,7 +175,7 @@ def test_vloc_lifecycle_guards_recompute_and_clean(si_upf: dict) -> None:
         with pytest.raises(RuntimeError, match="vloc_lr_g"):
             vloc_lr_reciprocal(session, 0, psi, case.shape, case.npt, case.rows)
         session.push_vloc_g(vloc_g_c(session, [si_upf], moved, np.zeros(1, dtype=np.int32)))
-        second = init_vloc_lr_g(session)
+        second = init_vloc_lr_g(session, "mask")
         assert second["build_count"] == 2  # positions 变 ⇒ 重算
         assert vloc_lr_reciprocal(session, 0, psi, case.shape, case.npt, case.rows).shape == (
             case.npt,
@@ -183,21 +183,21 @@ def test_vloc_lifecycle_guards_recompute_and_clean(si_upf: dict) -> None:
         assert np.all(np.isfinite(vloc_sr_box(session, 0, psi, case.shape, case.npt, case.rows)))
         # 同值 vloc_g push ⇒ 不重算；改值 ⇒ 守卫指路 + 重算。
         session.push_vloc_g(np.asarray(session.vloc_g(), dtype=np.complex128).copy())
-        assert init_vloc_lr_g(session)["build_count"] == 2
+        assert init_vloc_lr_g(session, "mask")["build_count"] == 2
         session.push_vloc_g(np.asarray(session.vloc_g(), dtype=np.complex128) + 0.01)
         with pytest.raises(RuntimeError, match="vloc_lr_g"):
             vloc_lr_reciprocal(session, 0, psi, case.shape, case.npt, case.rows)
-        assert init_vloc_lr_g(session)["build_count"] == 3
+        assert init_vloc_lr_g(session, "mask")["build_count"] == 3
         # rc 声明变 ⇒ S1 key 变 ⇒ 重算；同值写回不重建。
         session.allocate_boxes(np.array([RC + 0.2]), eta=ETA)
         init_box_cache(session, [si_upf])
-        assert init_vloc_lr_g(session)["build_count"] == 4
+        assert init_vloc_lr_g(session, "mask")["build_count"] == 4
         session.push_box_short_values(np.asarray(session.box_short_values()).copy())
-        assert init_vloc_lr_g(session)["build_count"] == 4
+        assert init_vloc_lr_g(session, "mask")["build_count"] == 4
         # eta 声明变 ⇒ 重算。
         session.allocate_boxes(np.array([RC + 0.2]), eta=ETA + 1.0)
         init_box_cache(session, [si_upf])
-        assert init_vloc_lr_g(session)["build_count"] == 5
+        assert init_vloc_lr_g(session, "mask")["build_count"] == 5
         # clean 作废：就绪位清零；重 setup 后几何须重 allocate_boxes（守卫指路）。
         session.clean()
         assert session.vloc_lr_g_ready is False
