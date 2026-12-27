@@ -24,7 +24,12 @@ from adm.ao.two_center import (
     calc_profile_values,
 )
 from adm.ao_basis import load_basis
-from adm.ao.radial import OPERATOR_KINETIC, OPERATOR_OVERLAP
+from adm.ao.radial import (
+    OPERATOR_KINETIC,
+    OPERATOR_OVERLAP,
+    calc_coupling_values,
+    calc_radial_fourier,
+)
 
 from .conftest import ALPHA, direct_two_center, gaussian_basis
 
@@ -123,7 +128,45 @@ def test_table_r_zero_limit_equals_same_center_overlap(synthetic):
     p_orthogonal = two_center_value(table, gaunt, 1, 1, 1, 1, 1, 0, origin, OPERATOR_OVERLAP)
     assert abs(p_orthogonal) < 1e-14
     kinetic = two_center_value(table, gaunt, 0, 0, 0, 0, 0, 0, origin, OPERATOR_KINETIC)
-    assert kinetic == pytest.approx(3.0 * ALPHA, rel=1e-8)
+    assert kinetic == pytest.approx(1.5 * ALPHA, rel=1e-8)  # Ha：⟨χ|−½∇²|χ⟩ = 3α/2
+
+
+def test_kinetic_table_matches_gaussian_ha_closed_form(tmp_path):
+    """Ha 闭式锚点：归一高斯 ``χ∝e^{−αr²}`` 的 ``⟨χ|−½∇²|χ⟩ = 3α/2``（Ha）与 ``⟨χ|χ⟩ = 1``。"""
+    alpha = ALPHA
+    step = 0.01
+    basis = gaussian_basis(tmp_path / "gaussian_ha.npz", [0], alpha=alpha, step=step, rcut=7.0)
+    table = build_two_center_table([basis], step=step)
+    key = table.index[(0, 0, 0)]
+    separation = 1.2
+    overlap_r = float(np.exp(-0.5 * alpha * separation**2))
+    kinetic_r = float(alpha * (1.5 - 0.5 * alpha * separation**2) * overlap_r)
+    for radius, expected_kinetic, expected_overlap, tolerance in (
+        (0.0, 1.5 * alpha, 1.0, 1e-10),
+        (separation, kinetic_r, overlap_r, 1e-8),
+    ):
+        kinetic = float(calc_profile_values(table, radius, OPERATOR_KINETIC)[key])
+        overlap = float(calc_profile_values(table, radius, OPERATOR_OVERLAP)[key])
+        assert abs(kinetic - expected_kinetic) < tolerance
+        assert abs(overlap - expected_overlap) < tolerance
+
+
+def test_kinetic_table_is_half_of_raw_coupling_values(tmp_path):
+    """一致性门：表中 ``kinetic`` 样条 = ``0.5 × calc_coupling_values(..., 'kinetic')``（防漏乘/重乘 0.5）。"""
+    step = 0.01
+    basis = gaussian_basis(tmp_path / "gaussian_factor.npz", [0], alpha=ALPHA, step=step, rcut=7.0)
+    table = build_two_center_table([basis], step=step)
+    grid = table.radial_grid
+    raw_samples = np.asarray(basis.arrays["radial_chi_0"], dtype=np.float64)
+    padded = np.zeros(grid.size, dtype=np.float64)
+    padded[: raw_samples.size] = raw_samples
+    fourier = calc_radial_fourier(padded, 0, step)
+    raw_kinetic = calc_coupling_values(fourier, fourier, 0, step, OPERATOR_KINETIC)
+    raw_kinetic = np.where(grid <= table.entry_cutoffs[0], raw_kinetic, 0.0)
+    key = table.index[(0, 0, 0)]
+    for radius in (0.0, 0.5, 1.2, 2.5):
+        value = float(calc_profile_values(table, radius, OPERATOR_KINETIC)[key])
+        assert abs(value - 0.5 * float(np.interp(radius, grid, raw_kinetic))) < 1e-12
 
 
 def test_table_parity_and_triangle_selection(synthetic):

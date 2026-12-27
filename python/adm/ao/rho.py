@@ -68,7 +68,7 @@ def build_density_matrix(eigenpair: AoEigenPair, occupations: np.ndarray) -> AoD
         occupations: (n_bands,) 占据数（含自旋简并；非负有限）。
 
     Returns
-        :class:`AoDensityMatrix`；``matrix = (c·f) @ c†``（本征矢实 ⇒ 实对称矩阵）。
+        :class:`AoDensityMatrix`；``matrix = (c·f) @ c†``（无量纲；实本征矢 ⇒ 实对称，复本征矢 ⇒ Hermitian）。
 
     Raises
         ValueError: 形状不匹配、占据数非有限/为负，或本征对无 ``coefficients``。

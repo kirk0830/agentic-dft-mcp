@@ -2,8 +2,8 @@
 
 独立参照三件：
 1. :func:`direct_two_center` —— 实空间三维求积（Lebedev 角向 × Gauss-Legendre 径向）直算
-   ``⟨χ_a y_{l1m1} | O | χ_b y_{l2m2}⟩(R)``；O = 1（重叠）或 ``−∇²``（动能，用高斯径向函数的
-   解析拉普拉斯 ``−∇²[χ_l y_lm] = χ_l·(2α(2l+3) − 4α²r²)·y_lm``）；
+   ``⟨χ_a y_{l1m1} | O | χ_b y_{l2m2}⟩(R)``；O = 1（重叠）或 ``−½∇²``（动能，Ha，用高斯径向函数的
+   解析拉普拉斯 ``−½∇²[χ_l y_lm] = χ_l·(α(2l+3) − 2α²r²)·y_lm``）；
 2. :func:`gaussian_basis` —— 合成高斯径向 basis（可被 AO basis 契约写出并读回）；
 3. :func:`brute_force_pairs` —— 周期镜像暴力枚举近邻对。
 """
@@ -120,11 +120,11 @@ def direct_two_center(
         index_a, index_b: 轨道下标。
         l1, m1, l2, m2: 两侧角动量/磁量子（``adm.scf.spherical_harmonic`` 约定）。
         vector: 位移 R（Bohr；第二个轨道心在 ``+R``）。
-        operator: ``"overlap"``（1）或 ``"kinetic"``（``−∇²``，用高斯解析拉普拉斯）。
+        operator: ``"overlap"``（1）或 ``"kinetic"``（``−½∇²``，Ha，用高斯解析拉普拉斯）。
         alpha: 合成基的高斯指数（动能参照需要它）。
 
     Returns
-        float：积分值（Ry 制）。
+        float：积分值（Ha 制：动能 ``−½∇²``；重叠无量纲）。
     """
     points, angular_weights = build_lebedev_grid(angular_order)
     nodes, weights = leggauss(radial_nodes)
@@ -139,7 +139,7 @@ def direct_two_center(
     first = _sample(basis, index_a, grid, radius_a)
     second = _sample(basis, index_b, grid, radius_b)
     if operator == "kinetic":
-        factor = 2.0 * alpha * (2.0 * l2 + 3.0) - 4.0 * alpha**2 * radius_b**2
+        factor = alpha * (2.0 * l2 + 3.0) - 2.0 * alpha**2 * radius_b**2
         second = second * factor
     elif operator != "overlap":
         raise ValueError(f"unknown operator {operator!r}")

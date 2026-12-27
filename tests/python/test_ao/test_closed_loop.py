@@ -3,7 +3,7 @@
 门 4（阶段 4 判据）：
 - 端到端能量 / 占据数对**独立参考**：二原子 s-only 体系的广义本征值有闭式 2 级解
   ``ε± = (t0 ± t)/(1 ± s)``（t0/t/s 由实空间三维求积**独立**给出）；
-- 占据数由仓库既有占据 kernel 给（``adm.scf.occupation``，Hartree 制：1 Ry = ½ Ha）；
+- 占据数由仓库既有占据 kernel 给（``adm.scf.occupation``，Hartree 制；本征值已是 Ha）；
 - 本征对写回我方对象 ``AoEigenPair``（字段/形状/收敛判读）。
 """
 
@@ -28,10 +28,10 @@ RCUT = 7.0
 SMOKE = 0.001  # Hartree 展宽
 
 
-def calc_occupations(eigenvalues_ry: np.ndarray, n_electrons: float, sigma_ha: float) -> np.ndarray:
-    """本征值（Ry）→ 占据数（消费仓库占据 kernel；Hartree 换算在边界做）。"""
+def calc_occupations(eigenvalues_ha: np.ndarray, n_electrons: float, sigma_ha: float) -> np.ndarray:
+    """本征值（Ha）→ 占据数（消费仓库占据 kernel，无换算）。"""
     occupation, _, _ = calc_occ_fermi_entropy(
-        np.asarray(eigenvalues_ry, dtype=np.float64) / 2.0, n_electrons, sigma_ha
+        np.asarray(eigenvalues_ha, dtype=np.float64), n_electrons, sigma_ha
     )
     return np.asarray(occupation, dtype=np.float64).ravel()
 

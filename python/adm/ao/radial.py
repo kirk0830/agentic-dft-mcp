@@ -1,6 +1,8 @@
 """径向双中心积分：k 空间球贝塞尔变换（FFT 主路径 / 直接求积回退）+ ``R→0`` 解析极限。
 
-物理定义（Bohr / Ry 制；径向函数 ``χ(r)`` 满足 ``∫|χ|²r²dr = 1``）::
+物理定义（Bohr / Ry 制；径向函数 ``χ(r)`` 满足 ``∫|χ|²r²dr = 1``；
+本模块只返回原始 ``k²`` 积分即 ``−∇²`` 的 Ry 数值，Ha 换算 ``×0.5`` 在
+:mod:`adm.ao.two_center` 建表处统一做一次）::
 
     F_l(k)   = sqrt(2/pi) · ∫_0^∞ r² χ(r) j_l(k r) dr
     T_l(R)   = ∫_0^∞ dk k^(2+p) F_a(k) F_b(k) j_l(k R)      p = 0 重叠 / 2 动能（−∇²，Ry）
@@ -43,7 +45,7 @@ __all__ = [
     "calc_coupling_values",
 ]
 
-#: 支持的算子名：重叠、动能（``−∇²``，Ry 制：本征值 −∇² 而非 −½∇²，I6a §1）。
+#: 支持的算子名：重叠、动能（原始 ``k²`` 积分即 ``−∇²``，Ry 制；Ha 换算在 two_center 建表处唯一一次）。
 OPERATOR_OVERLAP = "overlap"
 OPERATOR_KINETIC = "kinetic"
 OPERATORS = (OPERATOR_OVERLAP, OPERATOR_KINETIC)

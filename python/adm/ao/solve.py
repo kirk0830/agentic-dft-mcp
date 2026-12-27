@@ -5,11 +5,16 @@
 - 矩阵只经 :class:`scipy.sparse.linalg.LinearOperator` **回调**交给求解器
   （:func:`adm.ao.sparse.build_linear_operator`；不交 scipy 稀疏容器）。
 - **lobpcg 主路**：``S`` 正定（最小本征值 ``> floor``）走广义 ``lobpcg(A, X, B=S)``；
-  ``S`` 奇异/近奇异走**阈值截断 Löwdin**：``X = V diag(1/√λ [λ > floor]) V^T``，解标准问题
-  ``(Xᵀ H X) y = ε y``（``H`` 仍只经回调消费：``x ↦ Xᵀ·h(X x)``），本征矢回代 ``c = X y``。
+  ``S`` 奇异/近奇异走**阈值截断 Löwdin**：``X = V diag(1/√λ [λ > floor]) V†``，解标准问题
+  ``(X† H X) y = ε y``（``H`` 仍只经回调消费：``x ↦ X†·h(X x)``），本征矢回代 ``c = X y``。
 - **eigsh 交叉验证**：``eigsh(A, k, M=S, which='SA')``（广义关键字是 ``M=``，``B=`` 已移除；
   **把逆算子误当 ``M`` 会静默得到另一问题的谱**，见测试的负例）。只用于 ``S`` 正定情形。
 - **稠密 oracle**：``scipy.linalg.eigh(H, S)``（小规模参考，ADR-0071 D3）。
+
+**单位与复数域**（ADR-0088 D6）：输入 ``H`` 与本征值 ``AoEigenPair.eigenvalues``、残差
+``residuals`` 均为 **Hartree**（``H = −½∇² + V``），``S`` 无量纲；所有内积与 Löwdin 变换按
+共轭转置 ``†`` 定义，支持 ``float64`` 实对称与 ``complex128`` Hermitian（任意 k 点），
+正交归一条件为 ``c† S c = I``（标准问题 ``c† c = I``）。
 
 **钉死的阈值与规模**（ADR-0071 D3 要求「阈值与正规模必须在实施卡钉死并有测试」）：
 
@@ -57,7 +62,7 @@ ROUTE_EIGSH = "eigsh"
 
 @dataclass(frozen=True)
 class AoEigenPair:
-    """一次本征求解的结果记录（T038）：本征值 + 本征矢 + 残差/收敛/路由（纯数据）。"""
+    """一次本征求解的结果记录（T038）：本征值（Ha）+ 本征矢 + 残差/收敛/路由（纯数据）。"""
 
     eigenvalues: np.ndarray
     coefficients: np.ndarray
@@ -86,9 +91,9 @@ def calc_overlap_floor(overlap_eigenvalues: np.ndarray) -> float:
 
 
 def calc_lowdin_inverse_sqrt(overlap_dense: np.ndarray, floor: float) -> np.ndarray:
-    """阈值截断 Löwdin 变换 ``X = V diag(1/√λ [λ > floor] else 0) V^T``（对称正半定）。"""
+    """阈值截断 Löwdin 变换 ``X = V diag(1/√λ [λ > floor] else 0) V†``（厄米正半定）。"""
     basis, scale = _calc_kept_subspace(overlap_dense, floor)
-    return (basis * scale) @ basis.T
+    return (basis * scale) @ basis.conj().T
 
 
 def _calc_kept_subspace(
@@ -96,10 +101,12 @@ def _calc_kept_subspace(
 ) -> tuple[np.ndarray, np.ndarray]:
     """``S`` 的保留子空间正交基 ``V_keep``（n×r）与缩放 ``1/√λ``（r,）—— 求解只在 r 维子空间里做。
 
-    直接在原 n 维空间用 ``Xᵀ H X`` 求最低带会把被丢弃的零方向当成本征值 0（它们确实是
-    ``Xᵀ H X`` 的零本征值）—— 故 Löwdin 分岔在**保留子空间**里求解，回代 ``c = V_keep·scale·y``。
+    直接在原 n 维空间用 ``X† H X`` 求最低带会把被丢弃的零方向当成本征值 0（它们确实是
+    ``X† H X`` 的零本征值）—— 故 Löwdin 分岔在**保留子空间**里求解，回代 ``c = V_keep·scale·y``。
+    按输入 dtype 保复数（``np.result_type(..., np.float64)``），禁强转 ``float64`` 丢虚部。
     """
-    values, vectors = np.linalg.eigh(np.asarray(overlap_dense, dtype=np.float64))
+    dense = np.asarray(overlap_dense)
+    values, vectors = np.linalg.eigh(dense.astype(np.result_type(dense.dtype, np.float64), copy=False))
     kept = values > float(floor)
     return vectors[:, kept], 1.0 / np.sqrt(values[kept])
 
@@ -110,7 +117,10 @@ def calc_eigenpair_residuals(
     eigenvalues: np.ndarray,
     eigenvectors: np.ndarray,
 ) -> np.ndarray:
-    """逐带残差范数 ``‖H c_i − ε_i S c_i‖₂``（``c_i`` 为 ``eigenvectors`` 第 i 列）。"""
+    """逐带残差范数 ``‖H c_i − ε_i S c_i‖₂``（Ha；``c_i`` 为 ``eigenvectors`` 第 i 列）。
+
+    ``np.linalg.norm`` 对复数残差取模平方和开方，恒为实非负；本征值恒实（Hartree）。
+    """
     h_images = h_operator.matmat(eigenvectors)
     s_images = s_operator.matmat(eigenvectors)
     defect = h_images - s_images * np.asarray(eigenvalues, dtype=np.float64)[np.newaxis, :]
@@ -127,13 +137,15 @@ def solve_generalized(
     """解广义本征 ``H c = S c ε`` 的最低 ``n_bands`` 带（S 奇异时走阈值 Löwdin 分岔）。
 
     Args
-        h_matrix, s_matrix: :class:`adm.ao.sparse.AoCsrMatrix`（同形）。
+        h_matrix, s_matrix: :class:`adm.ao.sparse.AoCsrMatrix`（同形；``H`` 单位 Ha，
+            ``S`` 无量纲；支持 ``float64`` 实对称与 ``complex128`` Hermitian）。
         n_bands: 要的本征对数（``1 ≤ n_bands ≤ n``；lobpcg 建议 ``n_bands < n``）。
-        method: ``"lobpcg"``（主路）/ ``"eigsh"``（交叉验证，仅 S 正定）/ ``"dense"``（LAPACK oracle）。
+        method: ``"lobpcg"``（主路）/ ``"eigsh"``（交叉验证，仅 S 正定，支持复数 Hermitian）/
+            ``"dense"``（LAPACK oracle）。
         seed: 初始块随机种子（lobpcg；确定可复现）。
 
     Returns
-        :class:`AoEigenPair`（本征值升序）。
+        :class:`AoEigenPair`（本征值 Ha、升序；列满足 ``c† S c = I``）。
 
     Raises
         ValueError: 形状/参数非法，或 ``eigsh`` 遇到非正定 S。
@@ -172,11 +184,11 @@ def solve_dense_generalized(
     """稠密 LAPACK oracle：``scipy.linalg.eigh(H, S)``（S 不 PD 时走稠密阈值 Löwdin）。
 
     Args
-        h_dense, s_dense: (n, n) 稠密对称/厄米矩阵。
+        h_dense, s_dense: (n, n) 稠密对称/厄米矩阵（``H`` 单位 Ha，``S`` 无量纲）。
         n_bands: 只取最低若干带（``None`` = 全部）。
 
     Returns
-        :class:`AoEigenPair`（``route="dense"``）。
+        :class:`AoEigenPair`（``eigenvalues`` 单位 Ha，``route="dense"``）。
     """
     h_dense = np.asarray(h_dense)
     s_dense = np.asarray(s_dense)
@@ -187,7 +199,7 @@ def solve_dense_generalized(
     else:
         basis, scale = _calc_kept_subspace(s_dense, floor)
         scaled_basis = basis * scale
-        values, reduced_vectors = np.linalg.eigh(scaled_basis.T @ h_dense @ scaled_basis)
+        values, reduced_vectors = np.linalg.eigh(scaled_basis.conj().T @ h_dense @ scaled_basis)
         vectors = scaled_basis @ reduced_vectors
     h_operator = LinearOperator(h_dense.shape, matvec=lambda x: h_dense @ x)
     s_operator = LinearOperator(s_dense.shape, matvec=lambda x: s_dense @ x)
@@ -237,9 +249,9 @@ def _solve_lowdin_lobpcg(
     reduced_h = LinearOperator(
         (rank, rank),
         matvec=lambda vector: scale * (
-            basis.T @ h_operator.matvec(basis @ (scale * vector))
+            basis.conj().T @ h_operator.matvec(basis @ (scale * vector))
         ),
-        dtype=np.float64,
+        dtype=np.result_type(basis.dtype, h_operator.dtype, np.float64),
     )
     initial = _calc_initial_block(reduced_h, n_bands, seed)
     values, reduced_vectors = lobpcg(
@@ -258,6 +270,7 @@ def _solve_lowdin_lobpcg(
 def _solve_eigsh(
     h_operator: LinearOperator, s_operator: LinearOperator, n_bands: int
 ) -> AoEigenPair:
+    """ARPACK ``eigsh``：支持实对称与 ``complex128`` Hermitian（``M=S`` 正定）。"""
     values, vectors = eigsh(
         h_operator, k=n_bands, M=s_operator, which="SA",
         tol=EIGENPAIR_RESIDUAL_TOL, maxiter=EIGENPAIR_MAX_ITER,
@@ -269,7 +282,11 @@ def _solve_eigsh(
 
 def _calc_initial_block(operator: LinearOperator, n_bands: int, seed: int) -> np.ndarray:
     generator = np.random.default_rng(int(seed))
-    return generator.standard_normal((operator.shape[0], n_bands))
+    shape = (operator.shape[0], n_bands)
+    real = generator.standard_normal(shape)
+    if np.issubdtype(np.dtype(operator.dtype), np.complexfloating):
+        return real + 1j * generator.standard_normal(shape)
+    return real
 
 
 def _sort_eigenpairs(values: np.ndarray, vectors: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -278,6 +295,7 @@ def _sort_eigenpairs(values: np.ndarray, vectors: np.ndarray) -> tuple[np.ndarra
 
 
 def _normalize_standard(vectors: np.ndarray) -> np.ndarray:
+    """逐列标准正交归一 ``c† c = 1``（``np.linalg.norm`` 对复数取模，恒为实非负）。"""
     norms = np.linalg.norm(vectors, axis=0)
     return vectors / np.where(norms > 0.0, norms, 1.0)
 

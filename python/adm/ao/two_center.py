@@ -9,6 +9,10 @@
 位置无关：表只依赖径向函数与算符（I6a §3）；原子几何只在装配层消费。每项另有截断半径
 ``rcut_a + rcut_b``（超界值精确置 0 且求值侧不插值）。表不存裸 ``T_l(R)`` 而存 ``G_l(R)=T_l/R^l``
 （味配正则立体谐 ``r^l·y_lm``）：``R→0`` 处 ``G_l`` 光滑（偶函数），样条插值不放大误差。
+
+**单位（ADR-0088 D6）**：``"overlap"`` 无量纲；``"kinetic"`` 单位为 **Ha**（``−½∇²``）。
+:func:`adm.ao.radial.calc_coupling_values` 返回原始 ``k²`` 积分（``−∇²``，Ry 数值），
+本模块建表处是**全链唯一** Ry→Ha 换算点（显式乘 ``0.5``），下游一律直接消费 Ha 表值。
 """
 
 from __future__ import annotations
@@ -18,7 +22,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.interpolate import CubicSpline
 
-from adm.ao.radial import OPERATORS, calc_coupling_values, calc_radial_fourier
+from adm.ao.radial import OPERATOR_KINETIC, OPERATORS, calc_coupling_values, calc_radial_fourier
 from adm.ao_basis import AtomicOrbitalBasis
 
 __all__ = ["AoTwoCenterTable", "build_two_center_table", "calc_profile_values"]
@@ -63,10 +67,10 @@ def build_two_center_table(
     Args
         bases: 每个物种一个 :class:`AtomicOrbitalBasis`（必须含 ``radial_grid`` 形态）。
         step: 网格步长（Bohr）；``None`` 时取首个 basis 的 ``meta.radial_grid.dr``。
-        operators: 要建表的算子名元组（默认重叠 + 动能）。
+        operators: 要建表的算子名元组（默认重叠 + 动能；``"kinetic"`` 样条直接存 Ha）。
 
     Returns
-        :class:`AoTwoCenterTable`。
+        :class:`AoTwoCenterTable`（``"overlap"`` 无量纲、``"kinetic"`` 单位 Ha）。
 
     Raises
         ValueError: basis 不含 ``radial_grid`` 形态、步长非法或径向函数数为 0。
@@ -116,6 +120,9 @@ def build_two_center_table(
                     values = calc_coupling_values(
                         fourier[radial_a], fourier[radial_b], angular, resolved_step, operator
                     )
+                    # 全链唯一 Ry→Ha 换算点：radial.py 的 kinetic 核是 −∇²（Ry），Ha 动能是 −½∇²。
+                    if operator == OPERATOR_KINETIC:
+                        values = 0.5 * values
                     values = np.where(grid <= cutoff, values, 0.0)
                     profiles[operator_id].append(values)
     splines = np.stack(

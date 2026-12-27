@@ -1,16 +1,16 @@
 """AO 端到端 driver：最小闭环（动能-only，``run_minimal_loop``）与含势环（``run_potential_loop``）。
 
 ``run_minimal_loop``（A1，数值语义**未改**）：双中心表 → ``(I,J,R)`` 块 → 元素级 CSR → 本征求解 →
-写回 ``AoEigenPair``。哈密顿量取 **动能双中心块** ``H = −∇²``（Ry 制）。
+写回 ``AoEigenPair``。哈密顿量取 **动能双中心块** ``H = −½∇²``（Ha 制，ADR-0088 D6）。
 
 ``run_potential_loop``（wave-23/A3，Python-only 参考档）：把 A2 势块与 A1 的 S/T 表合流成完整
 AO 最小闭环并装配 ``run`` 口径的总能量（ADR-0073 D1/D4）：
 
     D → ρ(r)（:mod:`adm.ao.rho` 辅助网格直评）→ ``fft_grid_to_g`` → ``calc_vhartree``（G=0→0）
       → V_total(r)=FFT⁻¹[vh_g+vloc_g]+vxc(r)（Hartree，既有核）
-      → **×2 → Ry**（:data:`adm.ao.energy.HARTREE_TO_RYDBERG`，A2 披露 3 的边界换算）
-      → A2 ``assemble_potential_blocks`` → ``add_pair_blocks(T, V)`` → ``fold_to_k`` → CSR → solve
-      → 本征对 + 占据（``calc_occ_fermi_entropy``，本征值 Ry→Ha 后进 kernel）
+      → A2 ``assemble_potential_blocks``（直接吃 Ha 场，无 ×2 换算）
+      → ``add_pair_blocks(T_Ha, V_Ha)`` → ``fold_to_k`` → CSR → solve
+      → 本征对 + 占据（``calc_occ_fermi_entropy``，本征值已是 Ha 直接进 kernel）
       → D_out → 线性混合迭代至密度残差收敛
       → 总能量 = 带能 − 双计 + E_Ewald（:func:`adm.ao.energy.assemble_energy_terms` 复用
         ``driver._energy._calc_energy_terms``：四项 G=0/α_Z/Ewald 配对同源）。
@@ -43,7 +43,6 @@ from adm.ao.energy import (
     calc_hartree_potential_grid,
     calc_kinetic_energy,
     calc_local_potential_g,
-    calc_rydberg_field,
     calc_total_potential_grid,
 )
 from adm.ao.neighbors import NeighborTableCache
@@ -110,7 +109,7 @@ def run_minimal_loop(
             ``None`` = 本次调用内临时缓存（单次建一次，不跨调用复用）。
 
     Returns
-        :class:`AoEigenPair`（本征值单位 Ry，升序；本征矢列为 ``cᵀSc = 1``）。
+        :class:`AoEigenPair`（本征值单位 Ha，升序；本征矢列为 ``c†Sc = 1``）。
 
     Raises
         ValueError: 参数非法（由各子步骤显式拒绝）。
@@ -177,7 +176,7 @@ def run_potential_loop(
         n_electrons: 价电子数（占据数之和目标；含自旋简并）。
         lattice: (3, 3) 周期晶格或 ``None``（孤立分子，AO 对只有 offset=0）；给定须等于 ``cell``。
         n_bands: 本征对数（默认全部基函数数）；占据 kernel 需容量 ``2·n_bands > n_electrons``。
-        smearing_sigma, smearing_method: 占据 kernel 参数（Hartree；本征值 Ry→Ha 换算后传入）。
+        smearing_sigma, smearing_method: 占据 kernel 参数（Hartree；本征值已是 Ha 直接传入）。
         mix_factor: 密度矩阵线性混合系数（``0 < mix <= 1``）。
         max_iter, tol_drho: 迭代上限与密度残差门（``max|ρ(D_out)−ρ(D_in)|``，Bohr⁻³）。
         table, cache, sphere_cache: 调用方持有的 setup-once 缓存（A1/A1b/A2 生命周期）。
@@ -190,11 +189,11 @@ def run_potential_loop(
         seed: lobpcg 初始块种子。
 
     Returns
-        dict：``eigenpair``（本征值 Ry）、``density``（:class:`AoDensityMatrix`，收敛本征对构造）、
+        dict：``eigenpair``（本征值 Ha）、``density``（:class:`AoDensityMatrix`，收敛本征对构造）、
         ``occupations``、``fermi_energy``、``entropy``、``rho_grid``（构造势用的价密度）、
         ``rho_final_grid``（返回本征对的密度）、``rho_g``、``vh_g``、``vloc_g``、``exc_grid``、
-        ``vxc_grid``、``v_total_grid``（Hartree）、``potential_blocks``（A2 势块，Ry）、
-        ``matrices``（``{"overlap", "hamiltonian"}`` 折叠 CSR，Ry）、``energy_terms``、
+        ``vxc_grid``、``v_total_grid``（Hartree）、``potential_blocks``（A2 势块，Ha）、
+        ``matrices``（``{"overlap", "hamiltonian"}`` 折叠 CSR，Ha）、``energy_terms``、
         ``total_energy``、``free_energy``、``ewald_energy``、``grid_shape``、``g_cart``、
         ``g2``、``volume``、``converged``、``n_iterations``、``drho``、``charge``。
         所有长数组都是调用方持有的普通 numpy 数组（可显式读写；ADR-0056 数据面）。
@@ -319,14 +318,14 @@ def run_potential_loop(
         rho_total = rho + core
         exc_grid, vxc_grid = resolved_exc(rho_total)
         v_total = calc_total_potential_grid(vh_g, vloc_g, vxc_grid, grid_shape)
-        field_ry = np.ascontiguousarray(calc_rydberg_field(v_total).reshape(grid_shape))
+        field_ha = np.ascontiguousarray(v_total.reshape(grid_shape))
         potential_blocks = assemble_potential_blocks(
             bases,
             mapping,
             coords,
             resolved_lattice,
             pairs,
-            field_ry,
+            field_ha,
             cell_matrix,
             resolved_spheres,
             resolved_radial,
@@ -371,14 +370,14 @@ def run_potential_loop(
     rho_total = rho + core
     exc_grid, vxc_grid = resolved_exc(rho_total)
     v_total = calc_total_potential_grid(vh_g, vloc_g, vxc_grid, grid_shape)
-    field_ry = np.ascontiguousarray(calc_rydberg_field(v_total).reshape(grid_shape))
+    field_ha = np.ascontiguousarray(v_total.reshape(grid_shape))
     potential_blocks = assemble_potential_blocks(
         bases,
         mapping,
         coords,
         resolved_lattice,
         pairs,
-        field_ry,
+        field_ha,
         cell_matrix,
         resolved_spheres,
         resolved_radial,
@@ -409,13 +408,13 @@ def run_potential_loop(
         orbital_values=orbital_values,
     )
     drho_final = float(np.max(np.abs(rho_final - rho)))
-    kinetic_ry = calc_dense(
+    kinetic_ha = calc_dense(
         fold_to_k({"kinetic": table_blocks["kinetic"]}, resolved_lattice, None, bases, mapping)[
             "kinetic"
         ]
     )
-    kinetic_energy = calc_kinetic_energy(density_final, kinetic_ry)
-    band_energy = float(np.sum(occupations * 0.5 * eigenpair.eigenvalues))
+    kinetic_energy = calc_kinetic_energy(density_final, kinetic_ha)
+    band_energy = float(np.sum(occupations * eigenpair.eigenvalues))
     energy_terms, total_energy, free_energy = assemble_energy_terms(
         rho_g,
         vh_g,
@@ -466,8 +465,8 @@ def run_potential_loop(
 def _calc_band_occupations(
     eigenvalues: np.ndarray, n_electrons: float, smearing_sigma: float, smearing_method: str
 ) -> tuple[np.ndarray, float, float]:
-    """本征值（Ry）→ Ha 后调既有占据 kernel；返回 ``(occupations, fermi_energy, entropy)``。"""
-    hartree = 0.5 * np.asarray(eigenvalues, dtype=np.float64)
+    """本征值（Ha）直接调既有占据 kernel；返回 ``(occupations, fermi_energy, entropy)``。"""
+    hartree = np.asarray(eigenvalues, dtype=np.float64)
     occupation, fermi_energy, entropy = calc_occ_fermi_entropy(
         hartree, float(n_electrons), float(smearing_sigma), smearing_method
     )

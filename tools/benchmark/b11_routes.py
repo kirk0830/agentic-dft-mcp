@@ -170,12 +170,12 @@ def _oracle_matrices(system: dict, grid_shape: tuple, field: np.ndarray, referen
     overlap, kinetic, potential = helpers.canonical_ao_matrices(
         system["basis"], system["positions"], system["cell"], grid_shape, field
     )
-    oracle = solve_dense_generalized(kinetic + 2.0 * potential, overlap, 2)
+    oracle = solve_dense_generalized(kinetic + potential, overlap, 2)
     return {
         "overlap": overlap,
         "kinetic": kinetic,
         "potential": potential,
-        "eigenvalues_ha": 0.5 * np.asarray(oracle.eigenvalues, dtype=np.float64),
+        "eigenvalues_ha": np.asarray(oracle.eigenvalues, dtype=np.float64),
     }
 
 
@@ -183,10 +183,10 @@ def _route_accuracy(blocks: dict, oracle: dict, system: dict) -> dict:
     mapping = np.zeros(system["positions"].shape[0], dtype=np.int64)
     folded = compact_blocks_dense(blocks, [system["basis"]], mapping, system["cell"])
     potential_ref = oracle["potential"]
-    hamiltonian = oracle["kinetic"] + 2.0 * folded
+    hamiltonian = oracle["kinetic"] + folded
     pair = solve_dense_generalized(hamiltonian, oracle["overlap"], 2)
-    eigenvalues_ha = 0.5 * np.asarray(pair.eigenvalues, dtype=np.float64)
-    hamiltonian_ref = oracle["kinetic"] + 2.0 * potential_ref
+    eigenvalues_ha = np.asarray(pair.eigenvalues, dtype=np.float64)
+    hamiltonian_ref = oracle["kinetic"] + potential_ref
     return {
         "potential_rel_err": _relative_error(folded, potential_ref),
         "full_h_diluted_rel_err": _relative_error(hamiltonian, hamiltonian_ref),
