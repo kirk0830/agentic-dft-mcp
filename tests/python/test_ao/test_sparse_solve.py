@@ -1,10 +1,11 @@
-"""AO 稀疏存储与本征求解单测（wave-23/A1 阶段 3 门）。
+"""AO 稀疏存储与本征求解单测（wave-23/A1 阶段 3 门 + ADR-0088 D6 Ha/复数门）。
 
 门 3（阶段 3 判据）：
 - ``lobpcg`` 结果对稠密 ``scipy.linalg.eigh(H, S)`` 的前若干带逐值吻合；
 - S 奇异用例走阈值分岔且判据可复现（阈值钉死）；
 - 负例：把**逆算子误当 ``M``**（eigsh 的 ``M=`` / lobpcg 的 ``B=``）静默得另一问题的谱；
-- 矩阵只经 ``LinearOperator`` 回调消费（matvec 对稠密逐位等价）。
+- 矩阵只经 ``LinearOperator`` 回调消费（matvec 对稠密逐位等价）；
+- 内部能量/本征值统一 Ha；非 Γ 复数 Hermitian ``H/S`` 含近奇异 S 触发各 Löwdin 分支。
 """
 
 from __future__ import annotations
@@ -267,3 +268,78 @@ def test_dense_oracle_reports_route_and_residuals():
     result = solve_dense_generalized(h_dense, s_dense, 3)
     assert result.route == "dense" and result.converged
     assert np.allclose(result.eigenvalues, dense_eigh(h_dense, s_dense)[0][:3], rtol=1e-12)
+
+
+def _complex_hermitian_problem(
+    energies: np.ndarray, overlaps: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, AoCsrMatrix, AoCsrMatrix]:
+    """构造非对角虚部 ≥0.1 的复 Hermitian ``H/S``（同时对角化，Ha 制）及其 CSR。"""
+    generator = np.random.default_rng(2027)
+    size = len(energies)
+    raw = generator.standard_normal((size, size)) + 1j * generator.standard_normal((size, size))
+    unitary, _ = np.linalg.qr(raw)
+    h_dense = (unitary * energies) @ unitary.conj().T
+    s_dense = (unitary * overlaps) @ unitary.conj().T
+    off_imag = h_dense.imag - np.diag(np.diag(h_dense.imag))
+    assert float(np.max(np.abs(off_imag))) >= 0.1
+    rows, cols = np.meshgrid(np.arange(size), np.arange(size), indexing="ij")
+    h_matrix = build_csr_from_coo(rows.ravel(), cols.ravel(), h_dense.ravel(), (size, size))
+    s_matrix = build_csr_from_coo(rows.ravel(), cols.ravel(), s_dense.ravel(), (size, size))
+    return h_dense, s_dense, h_matrix, s_matrix
+
+
+def _assert_complex_eigenpair(
+    pair, h_dense: np.ndarray, s_dense: np.ndarray, h_matrix: AoCsrMatrix, s_matrix: AoCsrMatrix,
+    n_bands: int, reference: np.ndarray | None = None,
+) -> None:
+    """复数本征对机械门：``c†Sc=I``、残差 <1e-6 Ha、本征值对 LAPACK <1e-6 Ha。"""
+    assert pair.coefficients.dtype == np.complex128
+    assert pair.eigenvalues.dtype == np.float64
+    assert pair.residuals.dtype == np.float64
+    gram = pair.coefficients.conj().T @ s_dense @ pair.coefficients
+    assert float(np.max(np.abs(gram - np.eye(n_bands)))) < 1e-7
+    residuals = calc_eigenpair_residuals(
+        build_linear_operator(h_matrix), build_linear_operator(s_matrix),
+        pair.eigenvalues, pair.coefficients,
+    )
+    assert float(np.max(residuals)) < 1e-6
+    if reference is None:
+        reference = dense_eigh(h_dense, s_dense, eigvals_only=True)[:n_bands]
+    assert float(np.max(np.abs(pair.eigenvalues - reference))) < 1e-6
+
+
+def test_complex_hermitian_positive_overlap_all_routes():
+    """非 Γ 复数 Hermitian（正定 S）：dense / lobpcg / eigsh 全部保虚部与正交归一。"""
+    energies = np.array([0.4, -0.8, 1.7, 0.2, -0.3, 2.1, 0.9, -1.1, 0.6, 1.3, -0.5, 0.8])
+    overlaps = np.linspace(0.4, 1.6, energies.size)
+    h_dense, s_dense, h_matrix, s_matrix = _complex_hermitian_problem(energies, overlaps)
+    assert np.max(np.abs(s_dense.imag - np.diag(np.diag(s_dense.imag)))) >= 0.1
+    cases = [
+        solve_dense_generalized(h_dense, s_dense, 3),
+        solve_generalized(h_matrix, s_matrix, 3, method="lobpcg"),
+        solve_generalized(h_matrix, s_matrix, 3, method="eigsh"),
+    ]
+    for pair in cases:
+        assert pair.converged
+        _assert_complex_eigenpair(pair, h_dense, s_dense, h_matrix, s_matrix, 3)
+
+
+def test_complex_hermitian_near_singular_overlap_lowdin_branches():
+    """近奇异复 Hermitian S（最小本征值 1e-16 ≤ floor）：触发稠密/稀疏 Löwdin 各分支。"""
+    energies = np.linspace(-1.0, 1.5, 10)
+    overlaps = np.append(np.linspace(1.2, 0.25, 9), 1e-16)
+    h_dense, s_dense, h_matrix, s_matrix = _complex_hermitian_problem(energies, overlaps)
+    floor = calc_overlap_floor(np.linalg.eigvalsh(s_dense))
+    assert overlaps.min() <= floor
+    transform = calc_lowdin_inverse_sqrt(s_dense, floor)
+    assert transform.dtype == np.complex128
+    assert float(np.max(np.abs(transform.imag - np.diag(np.diag(transform.imag))))) > 0.1
+    dense_pair = solve_dense_generalized(h_dense, s_dense, 3)
+    sparse_pair = solve_generalized(h_matrix, s_matrix, 3, method="lobpcg")
+    assert sparse_pair.route == "lobpcg-lowdin"
+    analytic = energies[:3] / overlaps[:3]  # H/S 同时对角化，保留子空间的解析本征值
+    for pair in (dense_pair, sparse_pair):
+        assert pair.converged
+        _assert_complex_eigenpair(pair, h_dense, s_dense, h_matrix, s_matrix, 3, reference=analytic)
+    with pytest.raises(ValueError, match="positive-definite overlap"):
+        solve_generalized(h_matrix, s_matrix, 3, method="eigsh")

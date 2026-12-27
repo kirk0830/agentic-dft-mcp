@@ -9,11 +9,11 @@
   ``vh_g = calc_vhartree(rho_g, g2)``（``V_H(G)=4πρ(G)/G²``，**G=0→0** 背景中性化）。
 - **V_total(r)**：``FFT⁻¹[vh_g + vloc_g] + vxc(r)``（Hartree；vloc 含 G=0 有限 α_Z 分量，
   与 :func:`adm.scf.ewald.calc_ewald_energy` 四项**成对**计入——禁裸 ``−Z/r`` 不补常数）。
-- **Hartree→Ry 边界**（A2 披露 3）：PW/session 驻留场与 vxc 是 Hartree，A1 动能双中心块是
-  Ry（``−∇²``，``1 Ha = 2 Ry``）。A2 势块 = ``⟨φ_μ|V_array|φ_ν⟩``（场数组单位、无隐式换算），
-  故喂 A2 前必须显式 ``field_Ry = HARTREE_TO_RYDBERG · V_total_Ha``（:func:`calc_rydberg_field`），
-  合流 ``H_eff = T_Ry + V_Ry`` 后本征值在 Ry；能量侧按 ``½`` 收回 Hartree
-  （:func:`calc_kinetic_energy` 与驱动里的本征值 ``/2``）。
+- **统一 Ha 口径**（ADR-0088 D6：机制 G 单轨迁移）：PW/session 驻留场与 vxc 是 Hartree，
+  A1 动能双中心块已在 :mod:`adm.ao.two_center` 建表处唯一一次乘 ``0.5`` 转为 Ha（``−½∇²``）。
+  A2 势块 = ``⟨φ_μ|V_array|φ_ν⟩``（场数组单位、无隐式换算），故直接以 Ha 场组装
+  ``H_eff = T_Ha + V_Ha``，本征值 :class:`adm.ao.solve.AoEigenPair.eigenvalues` 即 Ha，
+  能量侧 ``E_kin = Tr(D T_Ha)``、``E_band = Σ f_n ε_n`` 均无往返换算。
 - **能量分项**：直接复用 :func:`adm.scf.driver._energy._calc_energy_terms`（``run`` 口径单一
   来源）：``E_vloc = Ω Re⟨ρ(G), V_loc(G)⟩``、``E_H = ½Ω Re⟨ρ(G), V_H(G)⟩``（``vdot`` 共轭第一参）、
   ``E_xc = (Ω/npt)Σρ_total·ε_xc``、``E_total = kinetic + vloc + hartree + xc + nonlocal + ewald``
@@ -42,7 +42,7 @@ __all__ = [
     "assemble_energy_terms",
 ]
 
-#: ``1 Hartree = 2 Rydberg``（A1 动能 ``−∇²`` 为 Ry 制；A2 势块 = 场数组单位）。边界换算唯一常数。
+#: ``1 Hartree = 2 Rydberg``；**仅限测试边界显式换算**（生产链已统一 Ha，无调用方）。
 HARTREE_TO_RYDBERG = 2.0
 
 
@@ -167,16 +167,16 @@ def calc_total_potential_grid(
 
 
 def calc_rydberg_field(field_hartree: np.ndarray) -> np.ndarray:
-    """Hartree 场 → Ry 场（``×2`` 显式边界换算，A2 披露 3；喂 A2 势块前调用）。"""
+    """Hartree 场 → Ry 场（``×2``）——**仅限测试边界换算**，生产 AO 链已统一 Ha、无调用方。"""
     return HARTREE_TO_RYDBERG * np.asarray(field_hartree, dtype=np.float64)
 
 
-def calc_kinetic_energy(density: AoDensityMatrix | np.ndarray, kinetic_ry: np.ndarray) -> float:
-    """AO 动能 ``E_kin = Tr(D T_Ha) = ½ Tr(D T_Ry)``（Hartree；显式 Ry→Ha 边界）。
+def calc_kinetic_energy(density: AoDensityMatrix | np.ndarray, kinetic_ha: np.ndarray) -> float:
+    """AO 动能 ``E_kin = Tr(D T_Ha)``（Hartree；T036 动能块已为 Ha，无 ``½`` 换算）。
 
     Args
         density: :class:`adm.ao.rho.AoDensityMatrix`（或 (n, n) 密度矩阵）。
-        kinetic_ry: (n, n) A1 动能双中心块（``−∇²``，Ry）。
+        kinetic_ha: (n, n) A1 动能双中心块（``−½∇²``，Ha）。
 
     Returns
         float：动能（Hartree）。
@@ -185,12 +185,12 @@ def calc_kinetic_energy(density: AoDensityMatrix | np.ndarray, kinetic_ry: np.nd
         ValueError: 形状非方且不匹配。
     """
     matrix = density.matrix if isinstance(density, AoDensityMatrix) else np.asarray(density)
-    kinetic = np.asarray(kinetic_ry, dtype=np.float64)
+    kinetic = np.asarray(kinetic_ha, dtype=np.float64)
     if kinetic.ndim != 2 or kinetic.shape[0] != kinetic.shape[1] or kinetic.shape != matrix.shape:
         raise ValueError(
-            f"kinetic_ry shape {kinetic.shape} must be square and match density {matrix.shape}"
+            f"kinetic_ha shape {kinetic.shape} must be square and match density {matrix.shape}"
         )
-    return 0.5 * float(np.real(np.einsum("mn,nm->", matrix, kinetic)))
+    return float(np.real(np.einsum("mn,nm->", matrix, kinetic)))
 
 
 def assemble_energy_terms(
@@ -222,7 +222,7 @@ def assemble_energy_terms(
         rho_grid: (npt,) 价密度（Bohr⁻³）；``rho_total_grid``: (npt,) XC 输入密度（含芯）。
         exc_grid, vxc_grid: (npt,) 每粒子 ε_xc（Hartree）与 v_xc（Hartree）。
         volume: 晶胞体积（Bohr³）。
-        kinetic_energy, band_energy, ewald_energy: 标量（Hartree；AO 侧显式换算后传入）。
+        kinetic_energy, band_energy, ewald_energy: 标量（Hartree；AO 侧直接传 Ha 值，无换算）。
         nonlocal_energy: 标量（Hartree；本参考档无 KB，默认 0）。
         entropy, smearing_sigma: Mermin 自由能用的电子熵与温度（Hartree）。
 

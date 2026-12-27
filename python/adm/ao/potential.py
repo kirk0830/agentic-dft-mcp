@@ -12,9 +12,9 @@ Lebedev，r² 已乘）；块内积复用 W1 :func:`adm.scf.quadrature.integrate
 - **AO 点求值**：径向＝基组 ``r``/``radial_chi_i`` 的三次样条查值（支撑外精确 0，与
   :mod:`adm.ao.two_center` 的重采样同口径）；角向复用 :func:`adm.ao.angular.calc_solid_harmonic`
   （唯一球谐核，无第二套 Gaunt/球谐/Lebedev）。
-- **势块单位**：块 = ``⟨φ_μ|V_array|φ_ν⟩``，与传入场数组单位相同（线性、无隐式换算）。A1 动能
-  双中心块是 ``−∇²``（Ry 制）；若场数组取自 PW/session 驻留场（Hartree），合流 ``H_eff=T+V`` 前由
-  调用方在边界按 ``1 Ha = 2 Ry`` 换算（本模块不暗中改场值）。
+- **势块单位**：块 = ``⟨φ_μ|V_array|φ_ν⟩``，与传入场数组单位相同（线性、无隐式换算）。
+  内部 AO 链统一 Ha（ADR-0088 D6）：T036 动能双中心块已是 Ha（``−½∇²``），
+  故调用方直接传入 Hartree 场数组即可合流 ``H_eff = T_Ha + V_Ha``，无需任何边界换算。
 - **球格点生命周期**：:class:`SphericalGridCache` 按“几何（positions/lattice/cutoffs）快照 +
   阶数”键控（沿 A1b 判据：同几何重复求解只建 1 次；几何改一位必重建，不复用旧表），非全局单例。
 """

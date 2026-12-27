@@ -69,7 +69,7 @@ EWALD_FOUR_TERM_TOL = 1e-10
 EWALD_ALPHA_TOL = 1e-6
 #: 恒定势平移 = c·S 关系：实测 2.7e-13（门 1e-9）。
 CONSTANT_SHIFT_TOL = 1e-9
-#: Hartree→Ry 边界换算：实测 ×2 关系逐位（门 1e-12）；未换算出错路径差 0.69 Ha（门 1e-3）。
+#: Ha 同制对拍（T036 动能与势块均 Ha）；测试边界显式 Hartree→Ry 换算门 1e-12。
 RYDBERG_REL_TOL = 1e-12
 UNCONVERTED_PATH_MIN_ERROR = 1e-3
 H_PP_PATH = Path(__file__).resolve().parents[2] / "data" / "H.LDA.UPF"
@@ -155,11 +155,9 @@ def test_potential_loop_matches_pw_oracle_smooth(smooth_basis, smooth_run):
     overlap_or, kinetic_or, potential_or = canonical_ao_matrices(
         smooth_basis, POSITIONS, cell, result["grid_shape"], result["v_total_grid"]
     )
-    oracle = solve_dense_generalized(
-        kinetic_or + HARTREE_TO_RYDBERG * potential_or, overlap_or, 2
-    )
-    eigen_ha = 0.5 * result["eigenpair"].eigenvalues
-    eigen_oracle_ha = 0.5 * oracle.eigenvalues
+    oracle = solve_dense_generalized(kinetic_or + potential_or, overlap_or, 2)
+    eigen_ha = result["eigenpair"].eigenvalues
+    eigen_oracle_ha = oracle.eigenvalues
     assert float(np.max(np.abs(eigen_ha - eigen_oracle_ha))) < SMOOTH_EVAL_ABS_TOL_HA
 
     overlap_ao = calc_dense(result["matrices"]["overlap"])
@@ -176,7 +174,7 @@ def test_potential_loop_matches_pw_oracle_smooth(smooth_basis, smooth_run):
         np.max(np.abs(kinetic_ao - kinetic_or)) / np.max(np.abs(kinetic_or))
     )
     assert relative_kinetic < SMOOTH_KINETIC_REL_TOL
-    potential_ao_ha = 0.5 * calc_dense(
+    potential_ao_ha = calc_dense(
         fold_to_k({"v": result["potential_blocks"]}, cell, None, [smooth_basis], mapping)["v"]
     )
     relative_potential = float(
@@ -238,7 +236,7 @@ def test_energy_terms_match_independent_canonical_formulas(smooth_run):
     assert abs(terms["hartree"] - e_hartree) < 1e-10
     assert abs(terms["xc"] - e_xc) < 1e-12
     assert terms["nonlocal"] == 0.0
-    assert abs(terms["band"] - float(np.sum(result["occupations"] * 0.5 * result["eigenpair"].eigenvalues))) < 1e-12
+    assert abs(terms["band"] - float(np.sum(result["occupations"] * result["eigenpair"].eigenvalues))) < 1e-12
     total_terms = sum(terms[key] for key in ("kinetic", "vloc", "hartree", "xc", "nonlocal", "ewald"))
     assert abs(total_terms - result["total_energy"]) < 1e-12
 
@@ -270,12 +268,8 @@ def test_energy_terms_match_independent_canonical_formulas(smooth_run):
     mapping = np.zeros(POSITIONS.shape[0], dtype=np.int64)
     base_blocks = {}
     shifted_blocks = {}
-    base_field = np.ascontiguousarray(
-        calc_rydberg_field(result["v_total_grid"]).reshape(shape)
-    )
-    shifted_field = np.ascontiguousarray(
-        calc_rydberg_field(result["v_total_grid"] - alpha_z).reshape(shape)
-    )
+    base_field = np.ascontiguousarray(result["v_total_grid"].reshape(shape))
+    shifted_field = np.ascontiguousarray((result["v_total_grid"] - alpha_z).reshape(shape))
     for label, field, target in (
         ("base", base_field, base_blocks),
         ("shift", shifted_field, shifted_blocks),
@@ -295,7 +289,7 @@ def test_energy_terms_match_independent_canonical_formulas(smooth_run):
     )
     difference = np.zeros((2, 2))
     for key, block in shifted_blocks.items():
-        difference[key[0], key[1]] = (block[0, 0] - base_blocks[key][0][0]) / HARTREE_TO_RYDBERG
+        difference[key[0], key[1]] = block[0, 0] - base_blocks[key][0][0]
     assert float(np.max(np.abs(difference + alpha_z * overlap))) < CONSTANT_SHIFT_TOL
 
 
@@ -310,15 +304,13 @@ def test_real_h_pseudopotential_end_to_end(real_run):
     overlap_or, kinetic_or, potential_or = canonical_ao_matrices(
         basis, POSITIONS, cell, result["grid_shape"], result["v_total_grid"]
     )
-    oracle = solve_dense_generalized(
-        kinetic_or + HARTREE_TO_RYDBERG * potential_or, overlap_or, 2
-    )
-    eigen_ha = 0.5 * result["eigenpair"].eigenvalues
-    oracle_ha = 0.5 * oracle.eigenvalues
+    oracle = solve_dense_generalized(kinetic_or + potential_or, overlap_or, 2)
+    eigen_ha = result["eigenpair"].eigenvalues
+    oracle_ha = oracle.eigenvalues
     assert float(np.max(np.abs(eigen_ha - oracle_ha))) < REAL_EVAL_ABS_TOL_HA
 
     mapping = np.zeros(POSITIONS.shape[0], dtype=np.int64)
-    potential_ao_ha = 0.5 * calc_dense(
+    potential_ao_ha = calc_dense(
         fold_to_k({"v": result["potential_blocks"]}, cell, None, [basis], mapping)["v"]
     )
     relative_potential = float(
@@ -364,6 +356,7 @@ def test_real_h_pseudopotential_end_to_end(real_run):
 
 
 def test_hartree_to_rydberg_boundary_conversion(tmp_path):
+    """测试边界显式 Ry 换算参照（生产 AO 链已统一 Ha，无该换算）。"""
     basis = gaussian_basis(tmp_path / "basis.npz", [0], alpha=ALPHA, step=STEP, rcut=RCUT)
     cell = get_cell()
     mapping = np.zeros(POSITIONS.shape[0], dtype=np.int64)
@@ -399,21 +392,25 @@ def test_hartree_to_rydberg_boundary_conversion(tmp_path):
             matrices["hamiltonian"], matrices["overlap"], 2, method="dense"
         )
 
-    half_kinetic = {key: 0.5 * value for key, value in table_blocks["kinetic"].items()}
-    eigen_ha = solve(add_pair_blocks(half_kinetic, blocks_ha))
-    eigen_ry = solve(add_pair_blocks(table_blocks["kinetic"], blocks_ry))
+    # 生产链 Ha 同制：T036 动能块已是 Ha，Ha 场直接合流即正确谱。
+    eigen_ha = solve(add_pair_blocks(table_blocks["kinetic"], blocks_ha))
+    # 测试边界显式换回 Ry：动能 ×2（−½∇²→−∇²）、场 ×2，谱应恰为 2×Ha。
+    double_kinetic = {
+        key: HARTREE_TO_RYDBERG * value for key, value in table_blocks["kinetic"].items()
+    }
+    eigen_ry = solve(add_pair_blocks(double_kinetic, blocks_ry))
     assert np.allclose(
         eigen_ry.eigenvalues, HARTREE_TO_RYDBERG * eigen_ha.eigenvalues, rtol=RYDBERG_REL_TOL
     )
-    # 不换算（Hartree 场直接喂 Ry 动能）会给出错误谱——钉死换算方向不可省。
-    wrong = solve(add_pair_blocks(table_blocks["kinetic"], blocks_ha))
-    assert float(np.max(np.abs(wrong.eigenvalues - eigen_ry.eigenvalues))) > UNCONVERTED_PATH_MIN_ERROR
+    # 不换算（Ha 动能直接喂 Ry 势）会给出错误谱——钉死换算方向不可省。
+    wrong = solve(add_pair_blocks(table_blocks["kinetic"], blocks_ry))
+    assert float(np.max(np.abs(wrong.eigenvalues - HARTREE_TO_RYDBERG * eigen_ha.eigenvalues))) > UNCONVERTED_PATH_MIN_ERROR
 
-    matrix = np.asarray(eigen_ry.coefficients) @ np.asarray(eigen_ry.coefficients).T
+    matrix = np.asarray(eigen_ha.coefficients) @ np.asarray(eigen_ha.coefficients).T
     kinetic_dense = calc_dense(
         fold_to_k({"kinetic": table_blocks["kinetic"]}, cell, None, [basis], mapping)["kinetic"]
     )
-    expected = 0.5 * float(np.sum(matrix * kinetic_dense.T))
+    expected = float(np.sum(matrix * kinetic_dense.T))
     assert calc_kinetic_energy(matrix, kinetic_dense) == pytest.approx(expected)
 
 

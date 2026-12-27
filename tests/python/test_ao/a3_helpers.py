@@ -142,11 +142,11 @@ def canonical_ao_matrices(
     grid_shape: tuple[int, int, int],
     v_total_ha: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """PW canonical 矩阵元（同 AO 基、同场）：返回 ``(S, T_Ry, V_Ha)`` 三个 (n, n) 矩阵。
+    """PW canonical 矩阵元（同 AO 基、同场）：返回 ``(S, T_Ha, V_Ha)`` 三个 (n, n) 矩阵。
 
     - AO 函数值按周期网格采样（cell > 2·rcut，单胞局部函数即周期化函数）；
     - ``S = (Ω/npt) Σ_r φ_m φ_n``；
-    - ``T_Ry = Ω Re Σ_G |G|² φ_m(G)* φ_n(G)``（``φ(G)=fftn(φ)/npt``，``|G|²`` 为 Ry 动能）；
+    - ``T_Ha = ½ Ω Re Σ_G |G|² φ_m(G)* φ_n(G)``（``φ(G)=fftn(φ)/npt``，``½|G|²`` 为 Ha 动能）；
     - ``V_Ha`` 经 ``adm.scf.hamiltonian.hpsi_potential``（PW FFT 势作用）收缩：
       ``V_mn = Ω Re Σ_G φ_m(G)* (V φ_n)(G)``。
     """
@@ -165,7 +165,7 @@ def canonical_ao_matrices(
     overlap = (volume / float(npt)) * (phi @ phi.T)
     g_cart = grid_g_cart(grid_shape, cell)
     g2 = np.einsum("ij,ij->i", g_cart, g_cart)
-    kinetic_ry = volume * np.real(
+    kinetic_ha = 0.5 * volume * np.real(
         np.einsum("g,mg,ng->mn", g2, coefficients.conj(), coefficients)
     )
     potential_g = np.fft.fftn(
@@ -175,7 +175,7 @@ def canonical_ao_matrices(
     potential_ha = volume * np.real(
         np.einsum("mg,ng->mn", coefficients.conj(), images)
     )
-    return overlap, kinetic_ry, potential_ha
+    return overlap, kinetic_ha, potential_ha
 
 
 def direct_ewald_terms(

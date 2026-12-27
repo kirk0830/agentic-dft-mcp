@@ -3,6 +3,8 @@
 起点是 :mod:`adm.ao_basis` 的 AO basis 存储契约（ADR-0068）与 ADR-0071 的稀疏本征路线：
 元素级 CSR 存储（D2）、只经 ``LinearOperator`` 回调的求解面（D1）、
 ``lobpcg`` 主路 + ``eigsh`` 交叉验证 + 稠密 LAPACK oracle（D3）、S 奇异阈值分岔。
+内部矩阵与本征值统一 Ha（动能 Ry→Ha 唯一换算点在 ``two_center`` 建表处，ADR-0088 D6），
+求解与 Löwdin 变换支持 ``float64`` 实对称与 ``complex128`` Hermitian（任意 k 点）。
 
 模块
     :mod:`adm.ao.angular`    实 Gaunt（Lebedev）+ 正则立体谐（复用仓库唯一球谐核）
@@ -14,7 +16,7 @@
     :mod:`adm.ao.rho`         AO 密度矩阵 ``AoDensityMatrix`` + 辅助网格直评 ``ρ(r)``
     :mod:`adm.ao.energy`      ``ρ→V_H→V_total(r)`` 接线 + ``run`` 口径能量分项（Hartree 边界）
     :mod:`adm.ao.sparse`      ``AoCsrMatrix``（T037）元素级 CSR + matvec + ``LinearOperator``
-    :mod:`adm.ao.solve`       ``AoEigenPair``（T038）+ 本征求解与 S 分岔
+    :mod:`adm.ao.solve`       ``AoEigenPair``（T038，本征值 Ha）+ 实/复 Hermitian 本征求解与 S 分岔
     :mod:`adm.ao.driver`      最小闭环 driver（写回 ``AoEigenPair``）+ 含势环端到端入口
 
 命名（ADR-0024）：函数名不复述包域 ``ao``。
