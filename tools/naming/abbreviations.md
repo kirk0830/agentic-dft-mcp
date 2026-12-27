@@ -389,3 +389,22 @@ wire field_id/op 整数值、golden 帧内容与 `tests/data/rpc_frames/` 的 `"
 | atol | absolute tolerance | 测试断言的绝对容差参数：`server_hot_numeric_test.py` 的 `assert_close(..., atol=...)` / `assert_field_close(..., atol=...)`（沿用 `numpy.isclose` 参数名） | 已登记 | 批31：wave-21/R3 默认门修复；标准科学计算缩写（numpy.isclose 参数名）；与 `tol`（通用数值容差）区分：atol 是测试断言专用绝对容差 |
 | rng | random number generator | 随机数生成器实例：`server_hot_support.py` 的 `noise(rng, shape)` 形参（`numpy.random.Generator`） | 已登记 | 批31：wave-21/R3 默认门修复；标准 numpy 缩写（非 range 缩写）；语义唯一无碰撞 |
 | tmp | temporary | 临时目录/文件：pytest 内建夹具 `tmp_path`（`server_integration_test.py` 等测试形参，pytest 注入名不可改） | 已登记 | 批31：wave-21/R3 默认门修复；标准 pytest 缩写（夹具 `tmp_path`）；改全称会断 pytest 夹具注入，故登记 |
+
+## 批32（U1：vloc 统一范围分离链 — `method` 参数与短程径向表定名）——implementor 依卡登记
+
+卡面（`.qoder/docs/tasks/ao-0.2.0/07-unified-vloc-range-separation.md`）固定了 `erf` 法参数名
+`beta_er` / `rmax_sr` / `sr_dr` / `mask_rc`（强制不得改名），故需登记 4 个新缩写段：
+
+- **`rc`**：mask 截断半径（`mask_rc` / `rc_mask` / `mask_rc_by_species`；Bohr）。碰撞检查：本表
+  `rc` 零命中；全仓既有 `rc_by_species` 同一语义（截断半径），无第二语义占用。
+- **`er`**：`erf` 屏蔽库仑分裂参数（`beta_er`，Bohr⁻¹）。碰撞检查：本表 `er` 零命中；与既有
+  `erf`/`erfc` 数学函数名一致，语义唯一。
+- **`rmax`**：径向截断上限（`rmax_sr`，Bohr）。碰撞检查：本表 `rmax` 零命中。
+- **`dr`**：径向网格步长（`sr_dr`，Bohr）。碰撞检查：本表 `dr` 零命中。
+
+| 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
+|---|---|---|---|---|
+| rc | cutoff radius | 物种短程/掩模截断半径（Bohr）：`mask_rc`（U1 `init_vloc_lr_g` 关键字，卡面固定名）、`rc_mask`（`ShortRadialSpec`）、`mask_rc_by_species`（`prepare_vloc_lr`） | 已登记 | 批32：U1（ADR-0087 A2）；与既有 `rc_by_species` 同语义，无碰撞 |
+| er | erf-screening | erf 屏蔽库仑分裂参数：`beta_er`（Bohr⁻¹；U1 `init_vloc_lr_g` 关键字，卡面固定名） | 已登记 | 批32：U1（ADR-0087 A2-3）；与 `erf`/`erfc` 数学函数同源，语义唯一 |
+| rmax | radial maximum | 径向短程截断上限：`rmax_sr`（Bohr；U1 `init_vloc_lr_g` 关键字，卡面固定名） | 已登记 | 批32：U1（ADR-0087 A2-3）；与 `rc` 区分：rmax 是 erf 法短程上限 |
+| dr | grid spacing | 均匀径向网格步长：`sr_dr`（Bohr；U1 `init_vloc_lr_g` 关键字，卡面固定名） | 已登记 | 批32：U1（ADR-0087 A2）；径向 `sr` 节点步长 |

@@ -619,6 +619,8 @@ void CpuCalculationContext::release_prepared() noexcept {
     // release 归零）。S1 物种径向样条 + S2 几何派生表全清，须重 prepare_box_cache。
     std::vector<CubicSpline1D>().swap(box_projector_splines_);
     std::vector<CubicSpline1D>().swap(box_short_splines_);
+    std::vector<Buffer<double>>().swap(box_short_nodes_);
+    std::vector<Buffer<double>>().swap(box_short_node_values_);
     std::vector<double>().swap(box_rc_);
     box_species_key_ = 0U;
     box_shape_key_ = 0U;
@@ -652,6 +654,9 @@ void CpuCalculationContext::release_prepared() noexcept {
     std::vector<std::size_t>().swap(box_spherical_offsets_);
     // wave-22/B2b：长程局域势 G 表槽 + psinkr 惰性块随 release 作废（计数器保留：单调计量）。
     vloc_lr_g_ = Buffer<Complex>();
+    std::vector<Buffer<double>>().swap(vloc_sr_nodes_);
+    std::vector<Buffer<double>>().swap(vloc_sr_values_);
+    vloc_sr_cutoffs_ = Buffer<double>();
     vloc_lr_ready_ = false;
     vloc_lr_key_ = 0U;
     psinkr_ = Buffer<Complex>();
@@ -1947,6 +1952,8 @@ void CpuCalculationContext::prepare_pwproj(
 void CpuCalculationContext::invalidate_box_cache_dependents() noexcept {
     std::vector<CubicSpline1D>().swap(box_projector_splines_);
     std::vector<CubicSpline1D>().swap(box_short_splines_);
+    std::vector<Buffer<double>>().swap(box_short_nodes_);
+    std::vector<Buffer<double>>().swap(box_short_node_values_);
     std::vector<double>().swap(box_rc_);
     box_species_key_ = 0U;
     box_shape_key_ = 0U;
@@ -1973,6 +1980,9 @@ void CpuCalculationContext::invalidate_box_cache_dependents() noexcept {
     clear_box_coupling_tables();
     std::vector<std::size_t>().swap(box_spherical_offsets_);
     // wave-22/B2b：S1 径向表重建 ⇒ vloc_lr_g（消费 S1 v_sr 样条）作废。
+    std::vector<Buffer<double>>().swap(vloc_sr_nodes_);
+    std::vector<Buffer<double>>().swap(vloc_sr_values_);
+    vloc_sr_cutoffs_ = Buffer<double>();
     vloc_lr_ready_ = false;
     vloc_lr_key_ = 0U;
 }
@@ -2767,10 +2777,14 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
     const bool rebuild_spline = !(box_spline_ready_ && box_species_key_ == species_key);
     std::vector<CubicSpline1D> projector_splines;
     std::vector<CubicSpline1D> short_splines;
+    std::vector<std::vector<double>> short_nodes;
+    std::vector<std::vector<double>> short_node_values;
     std::vector<double> cutoff_copy(cutoff_by_species.begin(), cutoff_by_species.end());
     if (rebuild_spline) {
         projector_splines.reserve(nspecies);
         short_splines.reserve(nspecies);
+        short_nodes.reserve(nspecies);
+        short_node_values.reserve(nspecies);
         for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
             const std::span<double> nodes_span = pwproj_grid_radius(kappa);
             const std::span<const double> nodes(nodes_span.data(), nodes_span.size());
@@ -2793,9 +2807,20 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
                     " 的 V_loc 径向表长(" + std::to_string(local.size()) +
                     ")须等于 pwproj 径向网格点数(" + std::to_string(nodes.size()) + ")");
             }
-            short_splines.push_back(build_short_radial_spline(
+            // U1（ADR-0087 A2）：统一 v_sr 构建器（method="mask" 修复版：v_sr = V_loc − m*V_loc）；
+            // 盒 S1 用默认均匀 sr 步长（0.02 Bohr，与 Python `init_vloc_lr_g` reuse 判定同源）；
+            // 盒几何的 r_c 由调用方声明 ⇒ 不在此设边界残余门（诊断由 Python 描述符回报）。
+            ShortRadialSpec radial_spec;
+            radial_spec.method = "mask";
+            radial_spec.rc_mask = cutoff_by_species[kappa];
+            radial_spec.tol_boundary = 0.0;
+            ShortRadialResult short_result = build_short_radial_spline(
                 nodes, std::span<const double>(local.data(), local.size()), mask_nodes[kappa],
-                mask_values[kappa], cutoff_by_species[kappa]));
+                mask_values[kappa], radial_spec);
+            short_splines.push_back(std::move(short_result.spline));
+            short_nodes.emplace_back(short_result.nodes.begin(), short_result.nodes.end());
+            short_node_values.emplace_back(short_result.values.begin(),
+                                           short_result.values.end());
         }
     }
     const std::vector<CubicSpline1D>& projector_ref =
@@ -3083,6 +3108,18 @@ std::pair<std::uint64_t, std::uint64_t> CpuCalculationContext::prepare_box_cache
     if (rebuild_spline) {
         box_projector_splines_ = std::move(projector_splines);
         box_short_splines_ = std::move(short_splines);
+        box_short_nodes_.clear();
+        box_short_node_values_.clear();
+        box_short_nodes_.reserve(short_nodes.size());
+        box_short_node_values_.reserve(short_node_values.size());
+        for (std::size_t kappa = 0U; kappa < short_nodes.size(); ++kappa) {
+            box_short_nodes_.emplace_back(short_nodes[kappa].size());
+            std::copy(short_nodes[kappa].begin(), short_nodes[kappa].end(),
+                      box_short_nodes_.back().data());
+            box_short_node_values_.emplace_back(short_node_values[kappa].size());
+            std::copy(short_node_values[kappa].begin(), short_node_values[kappa].end(),
+                      box_short_node_values_.back().data());
+        }
         box_rc_ = std::move(cutoff_copy);
         box_species_key_ = species_key;
         box_spline_ready_ = true;
@@ -3792,7 +3829,11 @@ void CpuCalculationContext::note_box_fft() noexcept {
 // （逐物种原子子集、单位权重；与 Python `_vloc_from_tables` 同式），v̂_sr 消费 S1 v_sr
 // 样条的 `calc_short_radial_fourier` 求积。逐行 pointwise、固定求和序 ⇒ 与 rank 数逐位无关。
 
-std::uint64_t CpuCalculationContext::prepare_vloc_lr(std::uint64_t key) {
+std::uint64_t CpuCalculationContext::prepare_vloc_lr(
+    std::uint64_t key, const VlocLrSpec& spec, std::span<const double> z_valence_by_species,
+    std::span<const double> mask_rc_by_species,
+    std::span<const std::span<const double>> mask_nodes,
+    std::span<const std::span<const double>> mask_values) {
     assert(setup_done_ && "prepare_vloc_lr 须在 setup 之后");
     assert(potential_ready_ && "prepare_vloc_lr 须先 prepare_potential（vloc_g 槽）");
     assert(forces_ready_ && "prepare_vloc_lr 须先 prepare_forces（positions 槽）");
@@ -3811,6 +3852,94 @@ std::uint64_t CpuCalculationContext::prepare_vloc_lr(std::uint64_t key) {
     if (vloc_lr_ready_ && vloc_lr_key_ == key) {
         return vloc_lr_build_count_; // 同 key ⇒ 同值不重算（计量硬门）
     }
+    const bool mask_method = spec.method == "mask";
+    if (!mask_method && spec.method != "erf") {
+        throw std::invalid_argument(
+            "prepare_vloc_lr: 非法 method（收到 \"" + spec.method +
+            "\"；合法取值 \"mask\" / \"erf\"；\"erfc\" 是 \"erf\" 的别名，须在入口归一为 \"erf\"）");
+    }
+    if (!std::isfinite(spec.sr_dr) || spec.sr_dr <= 0.0) {
+        throw std::invalid_argument("prepare_vloc_lr: sr_dr 须为有限正数（Bohr）");
+    }
+    // ---- 逐物种 v_sr 样条/节点/截断：盒 S1 复用（同一对象）或统一构建器现场建本地样条 ----
+    std::vector<CubicSpline1D> local_splines;
+    std::vector<std::vector<double>> radial_nodes(nspecies);
+    std::vector<std::vector<double>> radial_values(nspecies);
+    std::vector<double> radial_cutoffs(nspecies, 0.0);
+    if (spec.reuse_box_short) {
+        if (!mask_method) {
+            throw std::invalid_argument(
+                "prepare_vloc_lr: reuse_box_short 只适用于 method=\"mask\"（盒 S1 v_sr 是 mask 方法）");
+        }
+        if (box_short_nodes_.size() != nspecies || box_short_node_values_.size() != nspecies ||
+            box_rc_.size() != nspecies) {
+            throw std::invalid_argument(
+                "prepare_vloc_lr: 盒 S1 v_sr 节点/截断槽不完整（须重 prepare_box_cache）");
+        }
+        for (std::size_t kappa = 0U; kappa < nspecies; ++kappa) {
+            const std::span<double> nodes_span(box_short_nodes_[kappa].data(),
+                                               box_short_nodes_[kappa].size());
+            const std::span<double> values_span(box_short_node_values_[kappa].data(),
+                                                box_short_node_values_[kappa].size());
+            radial_nodes[kappa].assign(nodes_span.begin(), nodes_span.end());
+            radial_values[kappa].assign(values_span.begin(), values_span.end());
+            if (radial_nodes[kappa].size() != box_short_splines_[kappa].node_count()) {
+                throw std::invalid_argument(
+                    "prepare_vloc_lr: 盒 S1 v_sr 节点表长与样条节点数不符（物种 " +
+                    std::to_string(kappa) + "）");
+            }
+            radial_cutoffs[kappa] = box_rc_[kappa];
+        }
+    } else {
+        if (mask_method) {
+            if (mask_rc_by_species.size() != nspecies || mask_nodes.size() != nspecies ||
+                mask_values.size() != nspecies) {
+                throw std::invalid_argument(
+                    "prepare_vloc_lr: method=\"mask\" 须给逐物种 mask_rc_by_species / "
+                    "mask_nodes / mask_values（长 = 物种数 " +
+                    std::to_string(nspecies) + "）");
+            }
+        } else {
+            if (z_valence_by_species.size() != nspecies) {
+                throw std::invalid_argument(
+                    "prepare_vloc_lr: method=\"erf\" 须给逐物种 z_valence_by_species（长 = 物种数 " +
+                    std::to_string(nspecies) + "）");
+            }
+            if (!std::isfinite(spec.beta_er) || spec.beta_er <= 0.0) {
+                throw std::invalid_argument("prepare_vloc_lr: beta_er 须为有限正数（Bohr⁻¹）");
+            }
+            if (!std::isfinite(spec.rmax_sr) || spec.rmax_sr <= 0.0) {
+                throw std::invalid_argument("prepare_vloc_lr: rmax_sr 须为有限正数（Bohr）");
+            }
+        }
+        local_splines.reserve(nspecies);
+        for (std::size_t kappa = 0U; kappa < nspecies; ++kappa) {
+            const std::span<double> grid_span = pwproj_grid_radius(kappa);
+            const std::span<const double> grid(grid_span.data(), grid_span.size());
+            const std::span<double> local = stress_local_radial(kappa);
+            ShortRadialSpec radial_spec;
+            radial_spec.method = spec.method;
+            radial_spec.sr_dr = spec.sr_dr;
+            radial_spec.beta_er = spec.beta_er;
+            radial_spec.rmax_sr = spec.rmax_sr;
+            radial_spec.tol_boundary = mask_method ? spec.tol_mask_boundary : spec.tol_sr_boundary;
+            if (mask_method) {
+                radial_spec.rc_mask = mask_rc_by_species[kappa];
+            } else {
+                radial_spec.z_valence = z_valence_by_species[kappa];
+            }
+            ShortRadialResult radial = build_short_radial_spline(
+                grid, std::span<const double>(local.data(), local.size()),
+                mask_method ? mask_nodes[kappa] : std::span<const double>(),
+                mask_method ? mask_values[kappa] : std::span<const double>(), radial_spec);
+            radial_nodes[kappa] = std::move(radial.nodes);
+            radial_values[kappa] = std::move(radial.values);
+            radial_cutoffs[kappa] = radial.cutoff_radius;
+            local_splines.push_back(std::move(radial.spline));
+        }
+    }
+    const std::vector<CubicSpline1D>& radial_splines =
+        spec.reuse_box_short ? box_short_splines_ : local_splines;
     const std::size_t ng = ng_local_density_;
     const std::span<const double, 9U> reciprocal(reciprocal_.data(), 9U);
     std::vector<double> g_cart(3U * ng, 0.0);
@@ -3851,10 +3980,10 @@ std::uint64_t CpuCalculationContext::prepare_vloc_lr(std::uint64_t key) {
         }
         // S_κ(G) = Σ_{a∈κ} e^{−iG·τ_a}（既有唯一结构因子核，单位权重）。
         calc_structure_factor(g_cart, species_positions, structure_factor);
-        const std::span<double> nodes_span = pwproj_grid_radius(kappa);
-        const std::span<const double> nodes(nodes_span.data(), nodes_span.size());
-        calc_short_radial_fourier(box_short_splines_[kappa], nodes, box_rc_[kappa], q_unique,
-                                  radial_fourier);
+        // v̂_sr 来自本次选定的 v_sr 样条（与盒短程表同一对象或同一统一构建器产物），
+        // 节点 = 该样条的均匀 sr 节点表、上界 = 该方法的截断半径。
+        calc_short_radial_fourier(radial_splines[kappa], radial_nodes[kappa],
+                                  radial_cutoffs[kappa], q_unique, radial_fourier);
         // G 空间系数归一化口径（与 vloc_g 一致：V(G) = (1/Ω)∫V(r)e^{−iG·r}d³r）⇒ v̂_sr 除 Ω。
         const double inverse_volume = 1.0 / volume_;
         for (std::size_t value_index = 0U; value_index < radial_fourier.size(); ++value_index) {
@@ -3869,10 +3998,46 @@ std::uint64_t CpuCalculationContext::prepare_vloc_lr(std::uint64_t key) {
     for (std::size_t row = 0U; row < ng; ++row) {
         vloc_lr_g_.data()[row] = vloc[row] - correction[row];
     }
+    // 显式读回槽（KB 级小表）：本次实际消费的逐物种 v_sr 径向表 + 截断半径。
+    vloc_sr_nodes_.clear();
+    vloc_sr_values_.clear();
+    vloc_sr_nodes_.reserve(nspecies);
+    vloc_sr_values_.reserve(nspecies);
+    for (std::size_t kappa = 0U; kappa < nspecies; ++kappa) {
+        vloc_sr_nodes_.emplace_back(radial_nodes[kappa].size());
+        std::copy(radial_nodes[kappa].begin(), radial_nodes[kappa].end(),
+                  vloc_sr_nodes_.back().data());
+        vloc_sr_values_.emplace_back(radial_values[kappa].size());
+        std::copy(radial_values[kappa].begin(), radial_values[kappa].end(),
+                  vloc_sr_values_.back().data());
+    }
+    vloc_sr_cutoffs_ = Buffer<double>(nspecies);
+    std::copy(radial_cutoffs.begin(), radial_cutoffs.end(), vloc_sr_cutoffs_.data());
     vloc_lr_key_ = key;
     vloc_lr_ready_ = true;
     ++vloc_lr_build_count_;
     return vloc_lr_build_count_;
+}
+
+std::size_t CpuCalculationContext::vloc_sr_nspecies() const noexcept {
+    return vloc_sr_nodes_.size();
+}
+
+std::span<double> CpuCalculationContext::vloc_sr_radial_nodes(std::size_t kappa) {
+    assert(vloc_lr_ready_ && "vloc_sr_radial_nodes 须先 prepare_vloc_lr");
+    assert(kappa < vloc_sr_nodes_.size() && "vloc_sr_radial_nodes 的 kappa 越界");
+    return std::span<double>(vloc_sr_nodes_[kappa].data(), vloc_sr_nodes_[kappa].size());
+}
+
+std::span<double> CpuCalculationContext::vloc_sr_radial_values(std::size_t kappa) {
+    assert(vloc_lr_ready_ && "vloc_sr_radial_values 须先 prepare_vloc_lr");
+    assert(kappa < vloc_sr_values_.size() && "vloc_sr_radial_values 的 kappa 越界");
+    return std::span<double>(vloc_sr_values_[kappa].data(), vloc_sr_values_[kappa].size());
+}
+
+std::span<double> CpuCalculationContext::vloc_sr_cutoffs() {
+    assert(vloc_lr_ready_ && "vloc_sr_cutoffs 须先 prepare_vloc_lr");
+    return std::span<double>(vloc_sr_cutoffs_.data(), vloc_sr_cutoffs_.size());
 }
 
 bool CpuCalculationContext::vloc_lr_ready() const noexcept {

@@ -224,7 +224,7 @@ def _replay_leaf_guards(session: object, ik: int) -> dict[str, object]:
 
     _require_stage_a(session, ik, "vloc_lr", "reciprocal", "kind='vloc'（纯倒空间 vloc）")
     boxes = require_box_cache(session)
-    require_vloc_lr_g(session)
+    require_vloc_lr_g(session, box_consumption=True)
     return boxes
 
 

@@ -299,8 +299,12 @@ BoxForceStatus CpuCalculationContext::box_hamiltonian_forces_lr(std::span<double
         }
         const std::span<double> nodes_span = pwproj_grid_radius(kappa);
         const std::span<const double> nodes(nodes_span.data(), nodes_span.size());
-        calc_short_radial_fourier(box_short_splines_[kappa], nodes, box_rc_[kappa], q_unique,
-                                  radial_fourier);
+        // U1：v_sr 样条节点 = 均匀 sr 网格（`box_short_nodes_`，与 S1/`vloc_lr` 同源）。
+        const Buffer<double>& short_node_table = box_short_nodes_.at(kappa);
+        const std::span<const double> short_nodes(short_node_table.data(),
+                                                  short_node_table.size());
+        calc_short_radial_fourier(box_short_splines_[kappa], short_nodes, box_rc_[kappa],
+                                  q_unique, radial_fourier);
         const std::span<const Complex> vloc = vloc_form_factor(kappa);
         const double inverse_volume = 1.0 / volume_;
         for (std::size_t row = 0; row < ng; ++row) {
@@ -544,10 +548,14 @@ BoxForceStatus CpuCalculationContext::box_hamiltonian_stress_lr(std::span<double
             local_derivative[row] = derivative_scratch[row];
         }
         // ② dv̂_sr,κ/dG²（同一 8 点 Gauss–Legendre 面板的通用径向样条导数核）与 v̂_sr,κ。
-        calc_short_radial_fourier(box_short_splines_[kappa], nodes, box_rc_[kappa], q_unique,
-                                  radial_fourier);
-        radial_fourier_derivative(box_short_splines_[kappa], nodes, box_rc_[kappa],
-                                            q_unique, radial_derivative);
+        // U1：v_sr 样条节点 = 均匀 sr 网格（`box_short_nodes_`；`nodes` 仍是 V_loc 的 pwproj 网格）。
+        const Buffer<double>& short_node_table = box_short_nodes_.at(kappa);
+        const std::span<const double> short_nodes(short_node_table.data(),
+                                                  short_node_table.size());
+        calc_short_radial_fourier(box_short_splines_[kappa], short_nodes, box_rc_[kappa],
+                                  q_unique, radial_fourier);
+        radial_fourier_derivative(box_short_splines_[kappa], short_nodes, box_rc_[kappa],
+                                  q_unique, radial_derivative);
         const std::span<const Complex> vloc = vloc_form_factor(kappa);
         const std::span<const Complex> structure = stress_structure_factor(kappa);
         if (vloc.size() != ng || structure.size() != ng) {

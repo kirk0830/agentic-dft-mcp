@@ -46,7 +46,7 @@ def prepare_box_operator(session: object, ik: int, kb_strategy: str) -> tuple[bo
         spherical_grid_descriptor(session)
     require_boxes(session)
     descriptor = require_box_cache(session)
-    require_vloc_lr_g(session)
+    require_vloc_lr_g(session, box_consumption=True)
     suffix = "spherical" if kb_spherical else "uniform"
     keys = ("kb_flat_index", f"beta_y_{suffix}_offsets", f"beta_y_{suffix}_rows")
     missing = [key for key in keys if key not in descriptor]

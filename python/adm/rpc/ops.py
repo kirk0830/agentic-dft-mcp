@@ -375,7 +375,10 @@ REQUEST_SCHEMA: dict[int, tuple[str, ...]] = {
     ),
     # wave-22/B2b：长程局域势 G 表构建（key u64；驻留侧就地构建）；psinkr 惰性 ensure
     # （[ik, iband, wfc_version]；标签相同 ⇒ 零 iFFT）。wire 纯追加不 bump VERSION。
-    OP_PREPARE_VLOC_LR: (U64,),
+    # U1（ADR-0087 A2）：尾部纯追加方法分派 —— method 码 u32（0=mask/1=erf，"erfc" 客户端
+    # 归一为 "erf"）+ 5 个方法参数 f64（beta_er/rmax_sr/tol_sr_boundary/tol_mask_boundary/
+    # sr_dr）+ reuse_box_short u32 + 逐物种 z_valence f64 数组（erf 用）。
+    OP_PREPARE_VLOC_LR: (U64, U32, F64, F64, F64, F64, F64, U32, ARRAY),
     # wave-22/B3：盒局域 FFT / NUFFT 句柄备料（key / width+key）。
     OP_PREPARE_BOX_FFT: (U64,),
     OP_PREPARE_BOX_SPECTRAL: (U32, U64),

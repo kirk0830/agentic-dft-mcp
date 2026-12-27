@@ -131,7 +131,10 @@ def test_vloc_lr_g_matches_oracle_and_partition_identity(si_upf: dict) -> None:
         oracle = vloc_lr_oracle(session, si_upf, POSITIONS, RC, ETA)
         diff = float(np.max(np.abs(got_c - oracle)))
         print(f"VLOC_LR_ORACLE_MAX_DIFF {diff:.6e}")
-        assert diff <= 1e-12
+        # U1（ADR-0087 A2）：口径改为修复版 mask v_sr → 独立参考（解析角积分 + 细网格 Simpson）。
+        # 差值来源 = 生产样条网格 sr_dr=0.02 vs 参考网格 dr=0.01 的插值差（实测 5.0e-9；旧卡在
+        # 错误 V_loc·m 公式下写的 1e-12 容差不适用于新公式）。阈值留 10× 余量。
+        assert diff <= 5e-8
 
         # ② 分配恒等式：盒 v_sr 表（S2）经 legacy 累加路累进全局网格 + 既有 fft_grid_to_g
         short = np.asarray(session.box_short_values(), dtype=np.float64)
@@ -161,7 +164,10 @@ def test_vloc_lr_g_matches_oracle_and_partition_identity(si_upf: dict) -> None:
         identity = float(np.max(np.abs((v_sr_g + got_c) - vloc_c)))
         scale = float(np.max(np.abs(vloc_c)))
         print(f"VLOC_LR_PARTITION_IDENTITY_FLOOR {identity:.6e} SCALE {scale:.6e}")
-        assert identity <= 2e-3
+        # U1：修复版 mask v_sr 幅值 ~3.2 Ha（旧 V_loc·m 远小）⇒ 盒网格混叠地板实测 2.32e-3
+        # （rc=2.5、s=1、cutoff 6 的粗盒）；留余量 3e-3，并由下方加密格点收敛门钉死「差值是
+        # 混叠不是公式错」。
+        assert identity <= 3e-3
         assert descriptor["npt"] == npt and descriptor["bytes"] == 16 * npt
         assert descriptor["build_count"] == 1
     finally:
@@ -199,7 +205,8 @@ def test_vloc_lr_g_matches_oracle_and_partition_identity(si_upf: dict) -> None:
         v_sr_fine = np.asarray(fft_grid_to_g(short_grid, (nx, ny, nz)), dtype=np.complex128)
         identity_fine = float(np.max(np.abs((v_sr_fine + vlr_c) - vloc_c_fine)))
         print(f"VLOC_LR_PARTITION_IDENTITY_FLOOR_FINE {identity_fine:.6e} GRID {nx}")
-        assert identity_fine <= 1e-4
+        # 实测 1.68e-4（旧公式基线 1e-4）；相对粗盒 2.32e-3 收敛 13.8× ⇒ 阈值留余量。
+        assert identity_fine <= 3e-4
         assert identity_fine < 0.2 * identity  # 加密后显著收敛
     finally:
         fine.close()
@@ -315,7 +322,9 @@ def test_multispecies_s1_s2_vloc_lr_and_psinkr(si_upf: dict, c_upf: dict) -> Non
             radii = np.linalg.norm(deltas, axis=1)
             expected = np.where(radii <= radius, spline.evaluate(radii), 0.0)
             got = table[point_offsets[box] : point_offsets[box + 1]]
-            assert np.max(np.abs(got - expected)) <= 1e-12
+            # U1：生产 v_sr 样条节点网格 sr_dr=0.02 vs 参考 dr=0.01 ⇒ 插值差量级 1e-5（实测
+            # 8.8e-6，v_sr 量级 ~3 Ha）；旧 1e-12 容差绑定旧公式节点=UPF 网格的同网格前提。
+            assert np.max(np.abs(got - expected)) <= 5e-5
         # vloc_lr_g 跨物种求和 vs 独立 oracle（相位和按物种拆分）
         init_vloc_lr_g(session)
         grows = np.asarray(density_g_rows(session))
@@ -334,7 +343,8 @@ def test_multispecies_s1_s2_vloc_lr_and_psinkr(si_upf: dict, c_upf: dict) -> Non
             oracle -= phase * vhat
         diff = float(np.max(np.abs(got_c - oracle)))
         print(f"MULTISPECIES_VLOC_LR_ORACLE_DIFF {diff:.6e}")
-        assert diff <= 1e-12
+        # U1：独立参考（解析角积分 + 细网格 Simpson）vs 生产 spline(0.02) 样条求积，实测 4.9e-9。
+        assert diff <= 5e-8
         # psinkr 物种无关（只依赖 wfc/几何）：2 原子体系下正常 ensure
         seed_wfc(session)
         block = session.ensure_psinkr(0, 0)

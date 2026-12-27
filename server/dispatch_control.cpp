@@ -935,9 +935,50 @@ void dispatch_prepare_vloc_lr(CpuCalculationContext& context, std::span<const Fi
     const std::uint64_t key =
         unsigned_of(typed_field(fields, 0, FieldKind::U64, "PREPARE_VLOC_LR"),
                     "PREPARE_VLOC_LR key");
+    // U1（ADR-0087 A2）：method 用 u32 码（0 = "mask"，1 = "erf"；"erfc" 由客户端归一为 "erf"）
+    // + 方法参数标量 + 逐物种 z_valence 数组。`reuse_box_short`：mask 且参数 == 盒 S1 时复用
+    // 盒 S1 v_sr 样条（MPI 轨 mask 统一走复用；自定义 mask_rc/eta 属 threads/gpu 面）。
+    const std::uint32_t method_code = static_cast<std::uint32_t>(
+        unsigned_of(typed_field(fields, 1, FieldKind::U32, "PREPARE_VLOC_LR"),
+                    "PREPARE_VLOC_LR method"));
+    const double beta_er =
+        real_of(typed_field(fields, 2, FieldKind::F64, "PREPARE_VLOC_LR"),
+                "PREPARE_VLOC_LR beta_er");
+    const double rmax_sr =
+        real_of(typed_field(fields, 3, FieldKind::F64, "PREPARE_VLOC_LR"),
+                "PREPARE_VLOC_LR rmax_sr");
+    const double tol_sr_boundary =
+        real_of(typed_field(fields, 4, FieldKind::F64, "PREPARE_VLOC_LR"),
+                "PREPARE_VLOC_LR tol_sr_boundary");
+    const double tol_mask_boundary =
+        real_of(typed_field(fields, 5, FieldKind::F64, "PREPARE_VLOC_LR"),
+                "PREPARE_VLOC_LR tol_mask_boundary");
+    const double sr_dr =
+        real_of(typed_field(fields, 6, FieldKind::F64, "PREPARE_VLOC_LR"),
+                "PREPARE_VLOC_LR sr_dr");
+    const bool reuse_box_short =
+        unsigned_of(typed_field(fields, 7, FieldKind::U32, "PREPARE_VLOC_LR"),
+                    "PREPARE_VLOC_LR reuse_box_short") != 0U;
+    const std::vector<double> z_valence =
+        values_of<double>(array_of(fields[8], "PREPARE_VLOC_LR z_valence_by_species"),
+                          DTYPE_FLOAT64, "PREPARE_VLOC_LR z_valence_by_species");
+    if (method_code > 1U) {
+        answer_status(OP_PREPARE_VLOC_LR, SERVER_STATUS_BAD_REQUEST,
+                      "PREPARE_VLOC_LR 的 method 码非法（合法：0 = mask，1 = erf）", reply_op,
+                      reply_payload);
+        return;
+    }
+    CpuCalculationContext::VlocLrSpec spec;
+    spec.method = method_code == 0U ? "mask" : "erf";
+    spec.beta_er = beta_er;
+    spec.rmax_sr = rmax_sr;
+    spec.tol_sr_boundary = tol_sr_boundary;
+    spec.tol_mask_boundary = tol_mask_boundary;
+    spec.sr_dr = sr_dr;
+    spec.reuse_box_short = reuse_box_short;
     std::uint64_t count = 0U;
     try {
-        count = context.prepare_vloc_lr(key);
+        count = context.prepare_vloc_lr(key, spec, z_valence, {}, {}, {});
     } catch (const std::invalid_argument& error) {
         answer_status(OP_PREPARE_VLOC_LR, SERVER_STATUS_BAD_REQUEST, error.what(), reply_op,
                       reply_payload);
@@ -1116,8 +1157,9 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
         dispatch_prepare_box_cache(context, fields, reply_op, reply_payload);
         return;
     case OP_PREPARE_VLOC_LR:
-        // wave-22/B2b：payload = 1 字段（key u64）；回复 = 累计构建计数 u64。
-        require_field_count(fields, 1, "PREPARE_VLOC_LR");
+        // wave-22/B2b：payload = 1 字段（key u64）；U1（ADR-0087 A2）：wire 纯追加 method/参数/
+        // z_valence 共 9 字段；回复 = 累计构建计数 u64。
+        require_field_count(fields, 9, "PREPARE_VLOC_LR");
         dispatch_prepare_vloc_lr(context, fields, reply_op, reply_payload);
         return;
     case OP_PREPARE_BOX_FFT:

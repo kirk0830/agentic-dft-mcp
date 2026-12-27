@@ -2,6 +2,8 @@
 
 #include <cstddef>
 #include <span>
+#include <string>
+#include <vector>
 
 #include "adm/math/cubic_spline.h"
 
@@ -14,7 +16,8 @@
 //     RS-C1，ADR-0084 D1：Wang 带限投影子径向样条 `g = w_m'·m`，`w_m = β/m` → 径向球 Bessel
 //     FT → 带限 `|q|<2η/r_c` → 逆 FT，见 `build_masked_projector_spline`；其 β 输入由
 //     `build_beta_radial_spline` 构造，r[0] = 0 首点按 l'Hôpital β(0) = f'(0)）与 v_sr 族
-//     （`V_loc,κ(r)·m_κ(r)`，**不是** erf 分离）。
+//     （`v_sr,κ(r) = V_loc,κ(r) − (m*V_loc,κ)(r)` mask 卷积分离 / `V_loc,κ(r) + Z_κ erf(β r)/r`
+//     erf 分离，方法显式分派；旧裸 `V_loc·m` 公式 superseded by ADR-0087 增补 A2）。
 //   - **S2 盒几何派生**（positions/几何指纹失效）：投影子·Y 盒表（数据面名 `box_beta_y_*`；
 //     uniform 每盒 / spherical 每物种，content = `g(r)·Y_lm(r̂)`，r > rc 严格 0）、
 //     v_sr 盒表、上盒 stencil（`adm/pw/grid_interpolate.h::build_interpolation_stencil`）。
@@ -39,19 +42,51 @@ CubicSpline1D build_beta_radial_spline(std::span<const double> nodes,
                                        std::span<const double> radial,
                                        std::size_t channel_count);
 
-// S1 v_sr 径向样条：`v_sr,κ(r) := V_loc,κ(r)·m_κ(r)`（Wang mask 乘积，非 erf 范围分离）。
-// `local_nodes`/`local_values` = V_loc 径向表（裸 Hartree 原样表，与 pwproj 网格同尺）；
-// `mask_nodes`/`mask_values` = Wang mask 径向表（`build_mask` 产物）；`cutoff_radius` = rc
-// （Bohr）。节点值 = `local_values[i] · (local_nodes[i] ≤ rc ? mask_spline(local_nodes[i]) : 0)`；
-// 返回 NOT_A_KNOT 样条（节点 = local_nodes）。m(r > rc) **严格 0**（r ≤ rc 的截断口径同
-// B1 `calc_local_grid_mask`）；mask 样条在 mask 网格首节点以下的线性外推与
-// `CubicSpline1D` 一致（确定性）。
-// 显式拒绝：两表长度不符 / 节点数 < 4 / 非严格递增 / rc 非有限或 ≤ 0。
-CubicSpline1D build_short_radial_spline(std::span<const double> local_nodes,
-                                      std::span<const double> local_values,
-                                      std::span<const double> mask_nodes,
-                                      std::span<const double> mask_values,
-                                      double cutoff_radius);
+// S1 v_sr 径向样条构建参数（ADR-0087 增补 A2 / U1：`method` 显式分派，旧裸 `V_loc·m` 公式
+// 已原位删除）。单位：Bohr / Ha（库仑常数 1）。
+//   - method="mask"（修复版 Wang mask 卷积分离）：`v_sr,κ(r) = V_loc,κ(r) − (m*V_loc,κ)(r)`，
+//     mask `m` 唯一来源 = 调用方传入的 `mask_nodes/mask_values`（Python `build_mask` 产物，
+//     积分归一 `∫m d³r = 1`；**不是** 窗口函数），`rc_mask` = mask 支撑/短程截断 r_c。
+//     `v_sr(r > rc_mask)` **严格 0**（壳层定理：库仑尾在 r ≥ r_c 严格抵消）。
+//   - method="erf"（别名 "erfc" 于入口归一为 "erf"）：`v_sr,κ(r) = V_loc,κ(r) + Z_κ·erf(β_er·r)/r`
+//     （远场 `−Z_κ·erfc(β_er·r)/r`），`z_valence` = 物种价电荷 `Z_κ`（与 `calc_vloc` 同源），
+//     `beta_er`（Bohr⁻¹）、`rmax_sr`（Bohr，短程截断）。r→0 用解析极限
+//     `V_loc(0) + 2 Z_κ β_er/√π`（`r < 1e-5`）；超出 V_loc 表网格按库仑尾 `−Z_κ/r` 外推。
+// 两方法共用的样条节点网格 = 均匀 `sr` 网格 `r_i = i·sr_dr`（含 r = 0），覆盖到有效截断
+// `r_cut_sr`（mask: rc_mask；erf: rmax_sr），返回节点表与节点值供 `calc_short_radial_fourier`
+// 与盒表逐位同源消费；`r_i > r_cut_sr` 的节点值严格 0。
+// 边界残余门：`tol_boundary > 0` 时 `max_{r∈[0.97·r_cut_sr, r_cut_sr]} |v_sr(r)| > tol_boundary`
+// 抛 `std::invalid_argument`（消息含实测残余值与「增大 rc / 增大 rmax_sr 或 beta_er」建议）；
+// `tol_boundary ≤ 0` 只回报诊断不设门。
+struct ShortRadialSpec {
+    std::string method = "mask";  // "mask" | "erf"
+    double z_valence = 0.0;       // erf 用：物种价电荷 Z_κ（不参与 mask 公式）
+    double rc_mask = 4.0;         // mask 用：mask 支撑/短程截断 r_c（Bohr）
+    double rmax_sr = 20.0;        // erf 用：短程上限 rmax_sr（Bohr）
+    double beta_er = 0.5;         // erf 用：β_er（Bohr⁻¹）
+    double tol_boundary = 0.0;    // Ha；≤ 0 ⇒ 不设门（仅诊断回报）
+    double sr_dr = 0.02;          // 均匀 sr 节点步长（Bohr）
+};
+
+// 统一 `v_sr` 构建结果（样条 + 节点 + 节点值 + 边界残余诊断）。
+struct ShortRadialResult {
+    CubicSpline1D spline;          // NOT_A_KNOT 单通道样条（节点 = `nodes`）
+    std::vector<double> nodes;     // 均匀 sr 网格（Bohr；含 r = 0）
+    std::vector<double> values;    // 节点上的 v_sr（Ha；`r > cutoff_radius` 严格 0）
+    double cutoff_radius = 0.0;    // 有效截断 r_cut_sr（Bohr）
+    double boundary_max = 0.0;     // max_{r∈[0.97·r_cut_sr, r_cut_sr]} |v_sr(r)|（Ha）
+};
+
+// 统一 `v_sr` 径向样条构建器（C++ 侧唯一实现；`prepare_box_cache` 与 `prepare_vloc_lr` 共用）。
+// `local_nodes`/`local_values` = V_loc 径向表（裸 Hartree 原样表）；`mask_nodes`/`mask_values`
+// = mask 径向表（仅 method="mask" 消费，erf 可传空）。显式拒绝（std::invalid_argument）：
+// 非法 method / 两表长度不符 / 节点数 < 4 / 非严格递增 / 截断半径与 sr_dr 非有限或 ≤ 0 /
+// 边界残余超 tol_boundary。
+ShortRadialResult build_short_radial_spline(std::span<const double> local_nodes,
+                                            std::span<const double> local_values,
+                                            std::span<const double> mask_nodes,
+                                            std::span<const double> mask_values,
+                                            const ShortRadialSpec& spec);
 
 // S1 掩模带限投影子径向样条（Wang PRB 64, 201107(R) Eq.3-4；ADR-0084 D1 投影子式）：
 // 对每个 β 通道（l,ζ）三步构造 `g(r) := w_m'(r)·m(r)`：
