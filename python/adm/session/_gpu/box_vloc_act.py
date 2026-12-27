@@ -30,7 +30,7 @@ import numpy as np
 
 from adm.scf.planewave_gpu import fft_g_to_grid, fft_grid_to_g
 
-from .box_spline import evaluate_spline
+from .box_spline import calc_spline_coefficients, evaluate_spline
 from .box_node_index import node_index_map
 from .box_spectral_act import _gpu_stencil_rows, _upload_stencil_tables
 from .box_spectral_stencil import (
@@ -159,17 +159,25 @@ def calc_structure_factor_device(cupy, g_cart, positions):
 
 
 def _species_correction(
-    cupy, workspace, g_cart, inverse, unique, positions, cutoff_by_species, volume
+    cupy, workspace, g_cart, inverse, unique, positions, cutoff_by_species, volume,
+    *, short_nodes: object = None, short_splines: object = None,
 ) -> object:
-    """``Σ_κ S_κ(G)·v̂_sr,κ(|G|)/Ω``（device；G 行分块，固定求和序）。"""
+    """``Σ_κ S_κ(G)·v̂_sr,κ(|G|)/Ω``（device；G 行分块，固定求和序）。
+
+    ``short_nodes`` / ``short_splines`` 给出时消费本次统一构建器产出的 ``v_sr`` 小表
+    （非盒 / erf / 自定义 mask 路径）；否则复用盒 S1 的 ``box_short_nodes`` /
+    ``box_short_spline`` device 槽（与盒 SR 同源）。
+    """
     total = int(g_cart.shape[0])
     correction = cupy.zeros(total, dtype=cupy.complex128)
     groups = _species_atom_groups(workspace)
     for kappa, atoms in enumerate(groups):
         if atoms.size == 0:
             continue
-        nodes = workspace.array("pwproj_grid_radius", kappa)
-        spline = workspace.array("box_short_spline", kappa)
+        nodes = (short_nodes[kappa] if short_nodes is not None
+                 else workspace.array("box_short_nodes", kappa))
+        spline = (short_splines[kappa] if short_splines is not None
+                  else workspace.array("box_short_spline", kappa))
         vhat = _radial_fourier(
             cupy, spline, nodes, float(cutoff_by_species[kappa]), unique
         ) / float(volume)
@@ -182,25 +190,52 @@ def _species_correction(
 
 
 def prepare_vloc_lr(
-    session: object, workspace, *, descriptor: dict, key: int
+    session: object,
+    workspace,
+    *,
+    descriptor: dict | None,
+    key: int,
+    short_nodes: object = None,
+    short_values: object = None,
+    short_cutoffs: object = None,
 ) -> int:
     """GPU 轨 ``init_vloc_lr_g`` 的 device 建表入口（返回累计 ``vloc_lr_build_count``）。
 
     同 key（且就绪）⇒ 跳过重算（计数不变）；否则在 device 上直取 ``vloc_g`` / ``positions`` /
-    ``g_cart`` 与 S1 ``box_short_spline`` 槽建 ``vloc_lr_g``（**零新 FFT**，零 device→host
-    快照）。前置：potential/forces/pwproj/boxes 组就绪 + 盒缓存就绪（调用方 ``require_box_cache``
-    已守卫）；``descriptor["box_cache"]`` 无新键（key 由 ``_vloc_lr._vloc_lr_key`` 给出）。
+    ``g_cart`` 与统一 C++ 构建器产出的 ``v_sr`` 建 ``vloc_lr_g``（**零新 FFT**，零 device→host
+    快照）。``short_nodes`` 为 ``None`` 时复用盒 S1 的 ``box_short_nodes`` /
+    ``box_short_spline`` device 槽；否则把 ``short_nodes`` / ``short_values``（统一 C++ 构建器
+    产物，KB 级 setup 一次下推）在 device 上建同代数 NOT_A_KNOT 样条，支持非盒 / ``erf`` /
+    自定义 mask 参数。截断半径 = ``short_cutoffs`` 或盒 ``rc_by_species``。
     """
     del descriptor  # key 已复合 positions / s1_key / vloc_g 摘要（无需再读描述符字段）
-    workspace.require("potential", "forces", "pwproj", "boxes")
+    workspace.require("potential", "forces")
     if bool(workspace.vloc_lr_ready) and int(workspace.vloc_lr_key) == int(key):
         return int(workspace.vloc_lr_build_count)
-    from .._boxes import require_boxes  # noqa: PLC0415（避开导入环）
-
-    cutoff_by_species = np.asarray(
-        require_boxes(session)["rc_by_species"], dtype=np.float64
-    ).reshape(-1)
     cupy = workspace.cupy
+    if short_nodes is None:
+        workspace.require("pwproj", "boxes")
+        from .._boxes import require_boxes  # noqa: PLC0415（避开导入环）
+
+        cutoff_by_species = np.asarray(
+            require_boxes(session)["rc_by_species"], dtype=np.float64
+        ).reshape(-1)
+        cutoff_by_species = np.broadcast_to(
+            cutoff_by_species, (int(workspace.nspecies),)
+        ).copy()
+        device_short_nodes = None
+        device_short_splines = None
+    else:
+        cutoff_by_species = np.asarray(short_cutoffs, dtype=np.float64).reshape(-1)
+        device_short_nodes = [
+            cupy.asarray(np.ascontiguousarray(item, dtype=np.float64)) for item in short_nodes
+        ]
+        device_short_splines = [
+            calc_spline_coefficients(
+                cupy, node, cupy.asarray(np.ascontiguousarray(value, dtype=np.float64))[None, :]
+            )
+            for node, value in zip(device_short_nodes, short_values)
+        ]
     g_cart = workspace.array("g_cart")
     vloc = workspace.array("vloc_g")
     total = int(vloc.size)
@@ -213,6 +248,7 @@ def prepare_vloc_lr(
     correction = _species_correction(
         cupy, workspace, g_cart, inverse, unique, workspace.array("positions"),
         cutoff_by_species, float(workspace.layout.volume),
+        short_nodes=device_short_nodes, short_splines=device_short_splines,
     )
     workspace.array("vloc_lr_g")[...] = vloc - correction
     workspace.vloc_lr_key = int(key)

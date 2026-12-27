@@ -49,6 +49,9 @@ NBAND = 4
 POSITIONS = np.array([[4.0, 4.0, 4.0]], dtype=np.float64)
 CHARGES = np.array([4.0], dtype=np.float64)
 TOL = 1e-12
+#: 独立 oracle（细网格 Simpson 参考）与生产 sr_dr=0.02 样条的插值地板（U1 实测 5.0e-9，
+#: 与 threads test_vloc_lr.py 同口径；跨轨表/act 仍钉 TOL=1e-12）。
+ORACLE_TOL = 5e-8
 
 
 @pytest.fixture(scope="module")
@@ -144,7 +147,7 @@ def test_gpu_vloc_lr_table_and_act_match_cpu(si_upf: dict, refine: int | None) -
             oracle = vloc_lr_oracle(cpu, si_upf, POSITIONS, RC, ETA)
             oracle_abs = float(np.max(np.abs(gpu_table - oracle)))
             print(f"GPU_VLOC_LR_ORACLE s={int(refine or 1)} abs={oracle_abs:.3e}")
-            assert oracle_abs <= TOL
+            assert oracle_abs <= ORACLE_TOL
             # 阶段 A：Γ-only（ik≠0 显式拒绝）
             with pytest.raises(ValueError, match="限 Γ 点"):
                 vloc_lr_reciprocal(gpu, 1, psi, shape, npt, rows)

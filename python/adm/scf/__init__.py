@@ -126,6 +126,8 @@ from .symmetry import (
     calc_symmetrized_rho_g,
     calc_symmetry_ops,
 )
+from .g_series import eval_g_field_on_points  # noqa: E402
+from .vloc_sr_points import eval_vloc_sr_on_points  # noqa: E402
 
 __all__ = [
     "BOHR_PER_ANGSTROM",
@@ -173,6 +175,8 @@ __all__ = [
     "enumerate_kpoints",
     "enumerate_planewaves",
     "enumerate_planewaves_at_k",
+    "eval_g_field_on_points",
+    "eval_vloc_sr_on_points",
     "fft_g_to_grid",
     "fft_grid_to_g",
     "get_davidson_conv_thr",

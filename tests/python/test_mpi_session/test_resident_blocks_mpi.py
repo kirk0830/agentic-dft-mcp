@@ -302,7 +302,11 @@ def test_resident_blocks_wire_constants_and_schemas() -> None:
     assert ops.FIELD_VLOC_LR_G == 0x0043
     assert ops.FIELD_PSINKR == 0x0044
     assert ops.VERSION == 3
-    assert ops.REQUEST_SCHEMA[ops.OP_PREPARE_VLOC_LR] == (ops.U64,)
+    # U1（ADR-0087 A2）尾部纯追加 method/参数/local 径向表；U1 收尾追加 mask 三字段（14 字段）。
+    assert ops.REQUEST_SCHEMA[ops.OP_PREPARE_VLOC_LR] == (
+        ops.U64, ops.U32, ops.F64, ops.F64, ops.F64, ops.F64, ops.F64, ops.U32,
+        ops.ARRAY, ops.RAGGED, ops.RAGGED, ops.ARRAY, ops.RAGGED, ops.RAGGED,
+    )
     assert ops.REPLY_SCHEMA[ops.OP_PREPARE_VLOC_LR] == (ops.U64,)
     assert ops.REQUEST_SCHEMA[ops.OP_PSINKR] == (ops.U32, ops.U32, ops.U64)
     assert ops.REPLY_SCHEMA[ops.OP_PSINKR] == (ops.U64,)

@@ -24,12 +24,21 @@ Wang 掩码（PRB 64, 201107(R), 2001）按本仓库数值构造一次性径向�
 
 对物种 `κ` 的局域势（UPF 径向 `v_loc,κ(r)`）：
 
-- 短程：`v_sr,κ(r) = m_κ(r) · v_loc,κ(r)`（`r > r_c,κ` 严格 0）。盒侧在**自有盒格点**上逐点求值
-  （`box_short_values`）；盒力/应力消费其空间梯度表 `box_short_gradient`（`∂/∂R_a = −∇_r`）。
+- 短程（U1：`method` 显式分派，旧裸 `V_loc·m` 公式已删除；ADR-0087 增补 A2）：
+  · `method="mask"`（修复版，**过渡默认**）：`v_sr,κ(r) = v_loc,κ(r) − (m * v_loc,κ)(r)`
+    （`m` = `build_mask` 径向表，`∫m d³r = 1`，`r > r_c,κ` 严格 0；`eta` 默认 15.0、逐物种
+    `mask_rc` 默认取盒 `rc_by_species`）；
+  · `method="erf"`（别名 `"erfc"` 入口归一为 `"erf"`）：`v_sr,κ(r) = v_loc,κ(r) + Z_κ·erf(β_er·r)/r`
+    （`beta_er` 默认 0.5 Bohr⁻¹、`rmax_sr` 默认 20.0 Bohr、`tol_sr_boundary` 默认 1e-7 Ha）。
+  盒侧在**自有盒格点**上逐点求值（`box_short_values`）；盒力/应力消费其空间梯度表
+  `box_short_gradient`（`∂/∂R_a = −∇_r`）。盒 S1 的 `v_sr` 恒为 mask 方法：`init_vloc_lr_g`
+  用其它方法/参数时 `v_sr_source != "box_s1"`，盒 hpsi/能量/力/应力会显式报错（禁静默混加）。
 - 长程倒空间修正：`V_lr(G) = vloc_g(G) − (1/Ω)·Σ_κ S_κ(G)·v̂_sr,κ(|G|)`，其中
   `S_κ(G) = Σ_{a∈κ} e^{−iG·τ_a}`（结构因子）且 `v̂_sr,κ(q) = 4π∫ v_sr,κ(r)·sinc(qr)·r²dr`
   （`calc_short_radial_fourier` 求积）。范围分离恒等式 `V_sr(G) + V_lr(G) = vloc_g(G)` 由 `1/Ω`
-  归一闭合（V_lr 重构恒等式实测误差 `2.1e-16`）。`V_lr(G)` 由 `init_vloc_lr_g` 一次性驻留。
+  归一闭合（G 空间逐位闭合；V_lr 重构恒等式实测误差 `2.1e-16`）。`V_lr(G)` 由 `init_vloc_lr_g` 一次性驻留；`init_vloc_lr_g`
+  默认 `method=None` ⇒ 盒 S1 方法（当前恒 `"mask"`）。两种 `method` 的实测对比（点势误差 /
+  力 FD / 达标 G 点数）由 U1 对比探针给出，最终默认待用户裁决（ADR-0087 A2 过渡默认 mask）。
 
 ### 1.3 `vkb` 案例：Wang 带限掩码投影与 `Q†DQ`
 

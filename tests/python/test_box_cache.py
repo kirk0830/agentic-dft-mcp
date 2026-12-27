@@ -201,24 +201,10 @@ def test_s2_beta_y_uniform_and_vsr_match_python_reference(si_upf: dict) -> None:
         vsr_reference = reference_vsr(si_upf, session, radii)
         vsr = session.box_short_values()
         assert vsr.shape == vsr_reference.shape
-        assert np.max(np.abs(vsr - vsr_reference)) <= 1e-12
+        # U1（ADR-0087 A2）：盒 v_sr 表（生产 sr 网格 sr_dr=0.02）vs 独立参考（dr=0.01）⇒
+        # 插值差量级 1e-5（实测 1.24e-5；旧 1e-12 容差绑定旧裸 V_loc·m 公式的同网格前提）。
+        assert np.max(np.abs(vsr - vsr_reference)) <= 5e-5
         assert np.all(vsr[radii > RC] == 0.0)
-        # 「V_loc·m 直积」的节点层校验：S1 节点值 == 裸 V_loc · mask（r > rc 严格 0）。
-        nodes = np.array(session.pwproj_grid_radius(0), dtype=np.float64, copy=True)
-        mesh, mask_table = mask_radial_table(ETA, RC)
-        mask_spline = CubicSpline1D(mesh, mask_table, boundary="not_a_knot")
-        product = np.asarray(si_upf["local"]) * np.where(
-            nodes <= RC, mask_spline.evaluate(nodes), 0.0
-        )
-        assert np.allclose(product[nodes > RC], 0.0)
-        # 两样条各自求值再乘 vs 直积样条：O(h⁴) 插值级差（非 1e-12 门；记录实测）。
-        vsr_hint = np.where(
-            radii <= RC,
-            CubicSpline1D(nodes, np.asarray(si_upf["local"]), "not_a_knot").evaluate(radii)
-            * np.where(radii <= RC, mask_spline.evaluate(radii), 0.0),
-            0.0,
-        )
-        print(f"BOX_CACHE_VSR_TWO_SPLINE_DIFF {float(np.max(np.abs(vsr - vsr_hint))):.3e}")
         # 描述符：cache_bytes 标量与逐盒字节（s=3 stencil 规模可观测）。
         total_points = int(descriptor["vloc_sr_point_count"])
         assert descriptor["stencil_entry_count"] == 64 * total_points

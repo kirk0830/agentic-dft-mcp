@@ -298,9 +298,9 @@ void dispatch_prepare_forces(CpuCalculationContext& context, std::span<const Fie
     const std::vector<std::uint8_t> presence = bytes_of(fields[3], "PREPARE_FORCES presence");
     const std::vector<int> species_index = int32_of(fields[4], "PREPARE_FORCES species_index");
     const double cutoff_rho = real_of(fields[5], "PREPARE_FORCES cutoff_rho");
-    if (!context.setup_done() || !context.eigensolve_ready() || !context.kb_ready()) {
+    if (!context.setup_done() || !context.eigensolve_ready()) {
         answer_status(OP_PREPARE_FORCES, SERVER_STATUS_CONFLICT,
-                      "PREPARE_FORCES 须在 SETUP + PREPARE_EIGENSOLVE + PREPARE_KB 之后", reply_op,
+                      "PREPARE_FORCES 须在 SETUP + PREPARE_EIGENSOLVE 之后", reply_op,
                       reply_payload);
         return;
     }
@@ -924,20 +924,115 @@ void dispatch_prepare_box_cache(CpuCalculationContext& context, std::span<const 
 // payload 只带 `key`（u64 指纹）；大表在驻留侧就地构建（无 host 下行）。回复 = 累计构建计数。
 void dispatch_prepare_vloc_lr(CpuCalculationContext& context, std::span<const FieldValue> fields,
                               std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
-    if (!context.setup_done() || !context.potential_ready() || !context.forces_ready() ||
-        !context.box_cache_ready()) {
+    if (!context.setup_done() || !context.potential_ready() || !context.forces_ready()) {
         answer_status(OP_PREPARE_VLOC_LR, SERVER_STATUS_CONFLICT,
-                      "PREPARE_VLOC_LR 须在 SETUP + PREPARE_POTENTIAL + PREPARE_FORCES + "
-                      "PREPARE_BOX_CACHE 之后",
+                      "PREPARE_VLOC_LR 须在 SETUP + PREPARE_POTENTIAL + PREPARE_FORCES 之后",
                       reply_op, reply_payload);
         return;
     }
     const std::uint64_t key =
         unsigned_of(typed_field(fields, 0, FieldKind::U64, "PREPARE_VLOC_LR"),
                     "PREPARE_VLOC_LR key");
+    // U1（ADR-0087 A2）：method 用 u32 码（0 = "mask"，1 = "erf"；"erfc" 由客户端归一为 "erf"）
+    // + 方法参数标量 + 逐物种 z_valence 数组。`reuse_box_short`：mask 且参数 == 盒 S1 时复用
+    // 盒 S1 v_sr 样条（MPI 轨 mask 统一走复用；自定义 mask_rc/eta 属 threads/gpu 面）。
+    const std::uint32_t method_code = static_cast<std::uint32_t>(
+        unsigned_of(typed_field(fields, 1, FieldKind::U32, "PREPARE_VLOC_LR"),
+                    "PREPARE_VLOC_LR method"));
+    const double beta_er =
+        real_of(typed_field(fields, 2, FieldKind::F64, "PREPARE_VLOC_LR"),
+                "PREPARE_VLOC_LR beta_er");
+    const double rmax_sr =
+        real_of(typed_field(fields, 3, FieldKind::F64, "PREPARE_VLOC_LR"),
+                "PREPARE_VLOC_LR rmax_sr");
+    const double tol_sr_boundary =
+        real_of(typed_field(fields, 4, FieldKind::F64, "PREPARE_VLOC_LR"),
+                "PREPARE_VLOC_LR tol_sr_boundary");
+    const double tol_mask_boundary =
+        real_of(typed_field(fields, 5, FieldKind::F64, "PREPARE_VLOC_LR"),
+                "PREPARE_VLOC_LR tol_mask_boundary");
+    const double sr_dr =
+        real_of(typed_field(fields, 6, FieldKind::F64, "PREPARE_VLOC_LR"),
+                "PREPARE_VLOC_LR sr_dr");
+    const bool reuse_box_short =
+        unsigned_of(typed_field(fields, 7, FieldKind::U32, "PREPARE_VLOC_LR"),
+                    "PREPARE_VLOC_LR reuse_box_short") != 0U;
+    const std::vector<double> z_valence =
+        values_of<double>(array_of(fields[8], "PREPARE_VLOC_LR z_valence_by_species"),
+                          DTYPE_FLOAT64, "PREPARE_VLOC_LR z_valence_by_species");
+    const FieldValue& local_nodes_field =
+        typed_field(fields, 9, FieldKind::RAGGED, "PREPARE_VLOC_LR");
+    const FieldValue& local_values_field =
+        typed_field(fields, 10, FieldKind::RAGGED, "PREPARE_VLOC_LR");
+    const std::vector<double> mask_rc_by_species =
+        values_of<double>(array_of(fields[11], "PREPARE_VLOC_LR mask_rc_by_species"),
+                          DTYPE_FLOAT64, "PREPARE_VLOC_LR mask_rc_by_species");
+    const FieldValue& mask_nodes_field =
+        typed_field(fields, 12, FieldKind::RAGGED, "PREPARE_VLOC_LR");
+    const FieldValue& mask_values_field =
+        typed_field(fields, 13, FieldKind::RAGGED, "PREPARE_VLOC_LR");
+    if (method_code > 1U) {
+        answer_status(OP_PREPARE_VLOC_LR, SERVER_STATUS_BAD_REQUEST,
+                      "PREPARE_VLOC_LR 的 method 码非法（合法：0 = mask，1 = erf）", reply_op,
+                      reply_payload);
+        return;
+    }
+    std::vector<std::vector<double>> local_nodes_storage;
+    std::vector<std::vector<double>> local_values_storage;
+    local_nodes_storage.reserve(local_nodes_field.items.size());
+    local_values_storage.reserve(local_values_field.items.size());
+    for (const auto& item : local_nodes_field.items) {
+        local_nodes_storage.push_back(values_of<double>(item, DTYPE_FLOAT64,
+                                                        "PREPARE_VLOC_LR local_nodes"));
+    }
+    for (const auto& item : local_values_field.items) {
+        local_values_storage.push_back(values_of<double>(item, DTYPE_FLOAT64,
+                                                         "PREPARE_VLOC_LR local_values"));
+    }
+    std::vector<std::span<const double>> local_nodes;
+    std::vector<std::span<const double>> local_values;
+    local_nodes.reserve(local_nodes_storage.size());
+    local_values.reserve(local_values_storage.size());
+    for (std::size_t kappa = 0U; kappa < local_nodes_storage.size(); ++kappa) {
+        local_nodes.emplace_back(local_nodes_storage[kappa]);
+    }
+    for (std::size_t kappa = 0U; kappa < local_values_storage.size(); ++kappa) {
+        local_values.emplace_back(local_values_storage[kappa]);
+    }
+    std::vector<std::vector<double>> mask_nodes_storage;
+    std::vector<std::vector<double>> mask_values_storage;
+    mask_nodes_storage.reserve(mask_nodes_field.items.size());
+    mask_values_storage.reserve(mask_values_field.items.size());
+    for (const auto& item : mask_nodes_field.items) {
+        mask_nodes_storage.push_back(values_of<double>(item, DTYPE_FLOAT64,
+                                                       "PREPARE_VLOC_LR mask_nodes"));
+    }
+    for (const auto& item : mask_values_field.items) {
+        mask_values_storage.push_back(values_of<double>(item, DTYPE_FLOAT64,
+                                                        "PREPARE_VLOC_LR mask_values"));
+    }
+    std::vector<std::span<const double>> mask_nodes;
+    std::vector<std::span<const double>> mask_values;
+    mask_nodes.reserve(mask_nodes_storage.size());
+    mask_values.reserve(mask_values_storage.size());
+    for (std::size_t kappa = 0U; kappa < mask_nodes_storage.size(); ++kappa) {
+        mask_nodes.emplace_back(mask_nodes_storage[kappa]);
+    }
+    for (std::size_t kappa = 0U; kappa < mask_values_storage.size(); ++kappa) {
+        mask_values.emplace_back(mask_values_storage[kappa]);
+    }
+    CpuCalculationContext::VlocLrSpec spec;
+    spec.method = method_code == 0U ? "mask" : "erf";
+    spec.beta_er = beta_er;
+    spec.rmax_sr = rmax_sr;
+    spec.tol_sr_boundary = tol_sr_boundary;
+    spec.tol_mask_boundary = tol_mask_boundary;
+    spec.sr_dr = sr_dr;
+    spec.reuse_box_short = reuse_box_short;
     std::uint64_t count = 0U;
     try {
-        count = context.prepare_vloc_lr(key);
+        count = context.prepare_vloc_lr(key, spec, z_valence, mask_rc_by_species, mask_nodes,
+                                        mask_values, local_nodes, local_values);
     } catch (const std::invalid_argument& error) {
         answer_status(OP_PREPARE_VLOC_LR, SERVER_STATUS_BAD_REQUEST, error.what(), reply_op,
                       reply_payload);
@@ -948,6 +1043,42 @@ void dispatch_prepare_vloc_lr(CpuCalculationContext& context, std::span<const Fi
     reply_fields[0].integer = static_cast<std::int64_t>(count);
     reply_op = adm::reply_op(OP_PREPARE_VLOC_LR);
     reply_payload = encode_reply(OP_PREPARE_VLOC_LR, 0, reply_fields, "");
+}
+
+// U1 收尾（ADR-0056 数据面）：显式读回逐物种 v_sr 径向小表（KB 级，一次 setup 读回）。
+void dispatch_vloc_sr_tables(CpuCalculationContext& context,
+                                    std::span<const FieldValue> fields,
+                                    std::uint32_t& reply_op,
+                                    std::vector<std::uint8_t>& reply_payload) {
+    if (!context.vloc_lr_ready()) {
+        answer_status(OP_VLOC_SR_TABLES, SERVER_STATUS_CONFLICT,
+                      "VLOC_SR_RADIAL_TABLES 须在 PREPARE_VLOC_LR 之后", reply_op, reply_payload);
+        return;
+    }
+    const std::uint64_t kappa =
+        unsigned_of(typed_field(fields, 0, FieldKind::U32, "VLOC_SR_RADIAL_TABLES"),
+                    "VLOC_SR_RADIAL_TABLES kappa");
+    if (kappa >= context.vloc_sr_nspecies()) {
+        answer_status(OP_VLOC_SR_TABLES, SERVER_STATUS_BAD_REQUEST,
+                      "VLOC_SR_RADIAL_TABLES 的 kappa 越界（nspecies = " +
+                          std::to_string(context.vloc_sr_nspecies()) + "）",
+                      reply_op, reply_payload);
+        return;
+    }
+    const std::span<double> nodes = context.vloc_sr_radial_nodes(static_cast<std::size_t>(kappa));
+    const std::span<double> values = context.vloc_sr_radial_values(static_cast<std::size_t>(kappa));
+    const std::span<double> cutoffs = context.vloc_sr_cutoffs();
+    const std::vector<double> nodes_copy(nodes.begin(), nodes.end());
+    const std::vector<double> values_copy(values.begin(), values.end());
+    std::array<FieldValue, 3> reply_fields{};
+    reply_fields[0] = array_field(block_of<double>(DTYPE_FLOAT64, {nodes_copy.size()},
+                                                   nodes_copy.data(), nodes_copy.size()));
+    reply_fields[1] = array_field(block_of<double>(DTYPE_FLOAT64, {values_copy.size()},
+                                                   values_copy.data(), values_copy.size()));
+    reply_fields[2].kind = FieldKind::F64;
+    reply_fields[2].real = cutoffs[static_cast<std::size_t>(kappa)];
+    reply_op = adm::reply_op(OP_VLOC_SR_TABLES);
+    reply_payload = encode_reply(OP_VLOC_SR_TABLES, 0, reply_fields, "");
 }
 
 // ---- wave-22/B3（ADR-0064 D6.3/D6.5）：盒局域 FFT / NUFFT 核驻留句柄备料 --------------------
@@ -1116,9 +1247,15 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
         dispatch_prepare_box_cache(context, fields, reply_op, reply_payload);
         return;
     case OP_PREPARE_VLOC_LR:
-        // wave-22/B2b：payload = 1 字段（key u64）；回复 = 累计构建计数 u64。
-        require_field_count(fields, 1, "PREPARE_VLOC_LR");
+        // wave-22/B2b：payload = 1 字段（key u64）；U1（ADR-0087 A2）：wire 纯追加 method/参数/
+        // z_valence 共 9 字段；U1 收尾：+ local_nodes / local_values ragged 共 11 字段。
+        // 回复 = 累计构建计数 u64。
+        require_field_count(fields, 14, "PREPARE_VLOC_LR");
         dispatch_prepare_vloc_lr(context, fields, reply_op, reply_payload);
+        return;
+    case OP_VLOC_SR_TABLES:
+        require_field_count(fields, 1, "VLOC_SR_RADIAL_TABLES");
+        dispatch_vloc_sr_tables(context, fields, reply_op, reply_payload);
         return;
     case OP_PREPARE_BOX_FFT:
         // wave-22/B3：payload = 1 字段（key u64）；回复 = (plan_build_count, plan_bytes)。

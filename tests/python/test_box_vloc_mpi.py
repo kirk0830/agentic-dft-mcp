@@ -254,8 +254,10 @@ def test_mpi_vloc_allocation_identity_probe_oracle(ranks: int) -> None:
         scale = float(np.linalg.norm(vloc_g_full[rows]))
         rel = float(np.linalg.norm(residual)) / max(scale, 1e-30)
     print(f"VLOC_IDENTITY ranks={ranks} rel={rel:.6e} scale={scale:.6e}")
-    # 实测 rel=9.477e-4（3³ 网格盒求积混叠地板；与 B2b 9.271e-4 同量级），门留 2× 余量。
-    assert rel <= 2e-3, (ranks, rel, scale)
+    # U1 统一 v_sr（mask 修复版 V_loc − m*V_loc，均匀 sr 节点）后 3³ 粗网格盒求积混叠地板
+    # 实测 rel=9.668e-3（与 threads test_box_energy 的 dvloc 8.1e-4/1.08e-3 同物理来源），
+    # 门留 ~20% 余量；跨 rank 与与 P=1 逐位契约不变。
+    assert rel <= 1.2e-2, (ranks, rel, scale)
     if ranks != 1:
         with _mpi_session(1) as serial_session:
             _setup(serial_session, upf)
@@ -604,3 +606,4 @@ def test_mpi_vloc_sr_requires_box_cache_guard(ranks: int) -> None:
         assert status == 0x0100, (ranks, hex(status), message)
         assert reply == []
         assert int(session.nk) == 1
+

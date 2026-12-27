@@ -82,16 +82,45 @@ def init_box_cache(session_id: str, pseudopotential: Any = None) -> dict:
 
 
 @wired
-def init_vloc_lr_g(session_id: str) -> dict:
+def init_vloc_lr_g(
+    session_id: str,
+    method: Any = None,
+    beta_er: float = 0.5,
+    rmax_sr: float = 20.0,
+    tol_sr_boundary: float = 1e-7,
+    tol_mask_boundary: float = 1e-3,
+    sr_dr: float = 0.02,
+    eta: Any = None,
+    mask_rc: Any = None,
+) -> dict:
     """见 ``adm.session.init_vloc_lr_g``（前置 ``allocate_boxes`` → ``init_box_cache`` → ``vloc_g`` 就绪）。
 
     顺序：``allocate_boxes`` → ``init_box_cache`` → ``allocate_potential`` 且 ``vloc_g`` 就绪
     （``calc_vh_vloc_vxc`` 或 ``push_field``）→ **本工具**。同 key（positions / ``s1_key`` /
-    ``vloc_g`` 指纹未变）跳过重算、``build_count`` 不增。边界：``use_nlcc=False``、
+    ``vloc_g`` 指纹 / 方法参数未变）跳过重算、``build_count`` 不增。边界：``use_nlcc=False``、
     Γ-only；``nspin=1`` 全门，``nspin=2`` 基本门。
+
+    范围分离 ``method``（ADR-0087 增补 A2；单位 Bohr / Ha / Bohr⁻¹）：
+      - ``None``（默认）⇒ 盒 S1 方法（当前恒 ``"mask"``）；
+      - ``"mask"``（修复版 Wang mask 卷积分离，过渡默认）：``v_sr(r) = V_loc(r) − (m*V_loc)(r)``；
+        ``eta``（无量纲）/ ``mask_rc``（Bohr）为 ``None`` ⇒ 取盒已声明值；
+      - ``"erf"``：``v_sr(r) = V_loc(r) + Z_κ·erf(beta_er·r)/r``（``beta_er`` Bohr⁻¹、
+        ``rmax_sr`` Bohr、``tol_sr_boundary`` Ha）；
+      - ``"erfc"``：``"erf"`` 的显式别名（入口即归一为 ``"erf"``，同 key / 同 ``build_count``）。
+    非法 ``method`` / 参数或边界残余超门 ⇒ MCP 同构可恢复 ``error``（不崩 server）。
     """
     session = session_of(session_id)
-    descriptor = session_init_vloc_lr_g(session)
+    descriptor = session_init_vloc_lr_g(
+        session,
+        method,
+        beta_er=beta_er,
+        rmax_sr=rmax_sr,
+        tol_sr_boundary=tol_sr_boundary,
+        tol_mask_boundary=tol_mask_boundary,
+        sr_dr=sr_dr,
+        eta=eta,
+        mask_rc=mask_rc,
+    )
     values = {key: descriptor[key] for key in descriptor if key not in ("layout",)}
     return tool_meta(
         "init_vloc_lr_g",

@@ -155,7 +155,7 @@ def _lr_force_device(cupy, workspace, boxes, volume):
     for kappa, atoms in enumerate(_species_atom_groups(workspace)):
         if atoms.size == 0:
             continue
-        nodes = workspace.array("pwproj_grid_radius", kappa)
+        nodes = workspace.array("box_short_nodes", kappa)
         spline = workspace.array("box_short_spline", kappa)
         vhat = _radial_fourier(
             cupy, spline, nodes, float(cutoff_by_species[kappa]), unique

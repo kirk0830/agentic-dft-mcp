@@ -170,35 +170,218 @@ CubicSpline1D build_beta_radial_spline(std::span<const double> nodes,
     return CubicSpline1D::vector_valued(nodes, spans, SplineBoundary::NOT_A_KNOT);
 }
 
-CubicSpline1D build_short_radial_spline(std::span<const double> local_nodes,
-                                      std::span<const double> local_values,
-                                      std::span<const double> mask_nodes,
-                                      std::span<const double> mask_values,
-                                      double cutoff_radius) {
+namespace {
+
+//: 均匀 `sr` 节点网格 `r_i = i·sr_dr`（含 r = 0），`n = ceil(r_cut/sr_dr)` ⇒ 末节点 ≥ r_cut。
+std::vector<double> uniform_short_nodes(double cutoff_radius, double step) {
+    const double ratio = cutoff_radius / step;
+    std::size_t count = ratio <= 1.0 ? 1U : static_cast<std::size_t>(std::ceil(ratio - 1e-12));
+    if (count < 3U) {
+        count = 3U;  // NOT_A_KNOT 节点数下限（末节点 ≥ r_cut 仍成立）
+    }
+    std::vector<double> nodes(count + 1, 0.0);
+    for (std::size_t index = 0; index <= count; ++index) {
+        nodes[index] = static_cast<double>(index) * step;
+    }
+    return nodes;
+}
+
+//: n 点 Gauss–Legendre 节点/权重（[-1, 1]，Newton 迭代；确定性 ⇒ 跨平台逐位一致）。
+//: mask 卷积 `(m*V_loc)` 的 `cosθ` 角度求积（ADR-0087 A2-3：≥ 32 点）。
+void gauss_legendre_nodes(std::size_t count, std::vector<double>& nodes,
+                          std::vector<double>& weights) {
+    nodes.assign(count, 0.0);
+    weights.assign(count, 0.0);
+    for (std::size_t index = 0U; index < count; ++index) {
+        double root = -std::cos(std::numbers::pi *
+                                (static_cast<double>(index) + 0.75) /
+                                (static_cast<double>(count) + 0.5));
+        double derivative = 0.0;
+        for (int iteration = 0; iteration < 100; ++iteration) {
+            double previous = 1.0;
+            double current = root;
+            for (std::size_t degree = 2U; degree <= count; ++degree) {
+                const double next =
+                    ((2.0 * static_cast<double>(degree) - 1.0) * root * current -
+                     (static_cast<double>(degree) - 1.0) * previous) /
+                    static_cast<double>(degree);
+                previous = current;
+                current = next;
+            }
+            derivative = static_cast<double>(count) * (root * current - previous) /
+                         (root * root - 1.0);
+            const double step = current / derivative;
+            root -= step;
+            if (std::fabs(step) <= 1e-16) {
+                break;
+            }
+        }
+        nodes[index] = root;
+        weights[index] = 2.0 / ((1.0 - root * root) * derivative * derivative);
+    }
+}
+
+//: mask 卷积 `(m*V)(r)` 的径向 Simpson 区间数（≥ 400；偶数）。
+constexpr std::size_t MASK_S_INTERVALS = 800U;
+//: mask 卷积的 `cosθ` Gauss–Legendre 点数（≥ 32）。
+constexpr std::size_t MASK_MU_POINTS = 32U;
+
+}  // namespace
+
+ShortRadialResult build_short_radial_spline(std::span<const double> local_nodes,
+                                            std::span<const double> local_values,
+                                            std::span<const double> mask_nodes,
+                                            std::span<const double> mask_values,
+                                            const ShortRadialSpec& spec) {
+    const bool mask_method = spec.method == "mask";
+    if (!mask_method && spec.method != "erf") {
+        throw std::invalid_argument(
+            "build_short_radial_spline: 非法 method（收到 \"" + spec.method +
+            "\"；合法取值 \"mask\" / \"erf\"；\"erfc\" 是 \"erf\" 的别名，须在入口归一为 \"erf\"）");
+    }
     require_radial_nodes(local_nodes, "build_short_radial_spline（V_loc）");
-    require_radial_nodes(mask_nodes, "build_short_radial_spline（mask）");
     if (local_values.size() != local_nodes.size()) {
         throw std::invalid_argument("build_short_radial_spline: V_loc 表长(" +
                                     std::to_string(local_values.size()) + ")须等于节点数(" +
                                     std::to_string(local_nodes.size()) + ")");
     }
-    if (mask_values.size() != mask_nodes.size()) {
-        throw std::invalid_argument("build_short_radial_spline: mask 表长(" +
-                                    std::to_string(mask_values.size()) + ")须等于 mask 节点数(" +
-                                    std::to_string(mask_nodes.size()) + ")");
-    }
+    const double cutoff_radius = mask_method ? spec.rc_mask : spec.rmax_sr;
     if (!std::isfinite(cutoff_radius) || cutoff_radius <= 0.0) {
-        throw std::invalid_argument("build_short_radial_spline: cutoff_radius 须为有限正数（Bohr）");
+        throw std::invalid_argument(std::string("build_short_radial_spline: ") +
+                                    (mask_method ? "rc_mask" : "rmax_sr") +
+                                    " 须为有限正数（Bohr），收到 " +
+                                    std::to_string(cutoff_radius));
     }
-    const CubicSpline1D mask_spline(mask_nodes, mask_values, SplineBoundary::NOT_A_KNOT);
-    std::vector<double> node_values(local_nodes.size(), 0.0);
-    for (std::size_t node = 0; node < local_nodes.size(); ++node) {
-        const double radius = local_nodes[node];
-        // m(r > rc) 严格 0（与 B1 calc_local_grid_mask 的截断口径一致）⇒ v_sr 节点值同为 0。
-        const double mask = radius <= cutoff_radius ? mask_spline.evaluate(radius) : 0.0;
-        node_values[node] = local_values[node] * mask;
+    if (!std::isfinite(spec.sr_dr) || spec.sr_dr <= 0.0) {
+        throw std::invalid_argument("build_short_radial_spline: sr_dr 须为有限正数（Bohr），收到 " +
+                                    std::to_string(spec.sr_dr));
     }
-    return CubicSpline1D(local_nodes, node_values, SplineBoundary::NOT_A_KNOT);
+    if (!std::isfinite(spec.z_valence) || spec.z_valence < 0.0) {
+        throw std::invalid_argument(
+            "build_short_radial_spline: z_valence 须为有限非负数（物种价电荷 Z_κ），收到 " +
+            std::to_string(spec.z_valence));
+    }
+    if (!mask_method && (!std::isfinite(spec.beta_er) || spec.beta_er <= 0.0)) {
+        throw std::invalid_argument("build_short_radial_spline: beta_er 须为有限正数（Bohr⁻¹），收到 " +
+                                    std::to_string(spec.beta_er));
+    }
+    // V_loc 径向插值：UPF/pwproj 网格表（NOT_A_KNOT 样条）+ 表外连续库仑尾 −Z_κ/r。
+    // 首个节点以下（UPF 网格 r[0] ≈ 1e-5）取首节点值（V_loc 光滑，误差 O(r[0])）。
+    const CubicSpline1D local_spline(local_nodes, local_values, SplineBoundary::NOT_A_KNOT);
+    const double local_radius = local_nodes.back();
+    const double local_origin = local_values.front();
+    const auto v_loc = [&](double radius) -> double {
+        if (radius <= local_nodes.front()) {
+            return local_origin;
+        }
+        if (radius <= local_radius) {
+            return local_spline.evaluate(radius);
+        }
+        return spec.z_valence > 0.0 ? -spec.z_valence / radius : 0.0;
+    };
+
+    std::vector<double> nodes = uniform_short_nodes(cutoff_radius, spec.sr_dr);
+    std::vector<double> values(nodes.size(), 0.0);
+    if (mask_method) {
+        require_radial_nodes(mask_nodes, "build_short_radial_spline（mask）");
+        if (mask_values.size() != mask_nodes.size()) {
+            throw std::invalid_argument("build_short_radial_spline: mask 表长(" +
+                                        std::to_string(mask_values.size()) +
+                                        ")须等于 mask 节点数(" +
+                                        std::to_string(mask_nodes.size()) + ")");
+        }
+        const CubicSpline1D mask_spline(mask_nodes, mask_values, SplineBoundary::NOT_A_KNOT);
+        const auto mask_at = [&](double radius) -> double {
+            return radius <= spec.rc_mask ? mask_spline.evaluate(radius) : 0.0;
+        };
+        // s 求积表（复合 Simpson，[0, r_c] 上 MASK_S_INTERVALS 区间）：
+        // 被积函数 s²·m(s)（s² 已就位，角度积分另乘 cosθ 求积权重）。
+        std::vector<double> s_nodes(MASK_S_INTERVALS + 1, 0.0);
+        std::vector<double> s_weights(MASK_S_INTERVALS + 1, 0.0);
+        std::vector<double> s_squared_mask(MASK_S_INTERVALS + 1, 0.0);
+        const double s_step = spec.rc_mask / static_cast<double>(MASK_S_INTERVALS);
+        for (std::size_t index = 0; index <= MASK_S_INTERVALS; ++index) {
+            const double radius = static_cast<double>(index) * s_step;
+            const bool edge = (index % MASK_S_INTERVALS == 0);
+            const double factor = edge ? 1.0 : ((index % 2 == 0) ? 2.0 : 4.0);
+            s_nodes[index] = radius;
+            s_weights[index] = factor * s_step / 3.0;
+            s_squared_mask[index] = radius * radius * mask_at(radius);
+        }
+        std::vector<double> mu_nodes;
+        std::vector<double> mu_weights;
+        gauss_legendre_nodes(MASK_MU_POINTS, mu_nodes, mu_weights);
+        for (std::size_t i = 0U; i < nodes.size(); ++i) {
+            const double radius = nodes[i];
+            if (radius > spec.rc_mask) {
+                values[i] = 0.0;  // m 支撑外：壳层定理 ⇒ v_sr 严格 0
+                continue;
+            }
+            double convolution = 0.0;
+            for (std::size_t j = 0U; j <= MASK_S_INTERVALS; ++j) {
+                if (s_squared_mask[j] == 0.0) {
+                    continue;
+                }
+                const double distance_s = s_nodes[j];
+                double angular = 0.0;
+                for (std::size_t k = 0U; k < MASK_MU_POINTS; ++k) {
+                    const double squared = radius * radius + distance_s * distance_s -
+                                           2.0 * radius * distance_s * mu_nodes[k];
+                    angular += mu_weights[k] *
+                               v_loc(std::sqrt(squared > 0.0 ? squared : 0.0));
+                }
+                convolution += s_weights[j] * s_squared_mask[j] * angular;
+            }
+            values[i] = v_loc(radius) - 2.0 * std::numbers::pi * convolution;
+        }
+    } else {
+        // erf：v_sr(r) = V_loc(r) + Z_κ·erf(β_er·r)/r；r→0 解析极限 V_loc(0) + 2Z_κβ_er/√π。
+        const double origin_limit =
+            v_loc(0.0) + 2.0 * spec.z_valence * spec.beta_er / std::sqrt(std::numbers::pi);
+        for (std::size_t i = 0U; i < nodes.size(); ++i) {
+            const double radius = nodes[i];
+            if (radius > spec.rmax_sr) {
+                values[i] = 0.0;
+                continue;
+            }
+            if (radius < 1e-5) {
+                values[i] = origin_limit;
+                continue;
+            }
+            values[i] =
+                v_loc(radius) + spec.z_valence * std::erf(spec.beta_er * radius) / radius;
+        }
+    }
+
+    const CubicSpline1D spline(nodes, values, SplineBoundary::NOT_A_KNOT);
+    const double window_start = 0.97 * cutoff_radius;
+    double boundary_max = 0.0;
+    for (std::size_t i = 0U; i < nodes.size(); ++i) {
+        if (nodes[i] >= window_start && nodes[i] <= cutoff_radius) {
+            boundary_max = std::max(boundary_max, std::fabs(values[i]));
+        }
+    }
+    if (nodes.back() > cutoff_radius && cutoff_radius >= window_start) {
+        // 截断点未必落在均匀节点上（r_cut 非 sr_dr 整数倍）⇒ 补一次样条值进诊断。
+        boundary_max = std::max(boundary_max, std::fabs(spline.evaluate(cutoff_radius)));
+    }
+    if (spec.tol_boundary > 0.0 && !(boundary_max <= spec.tol_boundary)) {
+        const std::string measured = std::to_string(boundary_max);
+        const std::string limit = std::to_string(spec.tol_boundary);
+        if (mask_method) {
+            throw std::invalid_argument(
+                "build_short_radial_spline: mask 边界残余 max|v_sr|(r ∈ [0.97·rc, rc]) = " +
+                measured + " Ha 超过 tol_mask_boundary = " + limit +
+                " Ha：请增大 rc（mask_rc / rc_by_species[κ]）或增大 tol_mask_boundary"
+                "（残余随 rc 增大按 V_loc 的库仑偏差衰减；r > rc 的 v_sr 严格置 0）");
+        }
+        throw std::invalid_argument(
+            "build_short_radial_spline: erf 边界残余 max|v_sr|(r ∈ [0.97·rmax_sr, rmax_sr]) = " +
+            measured + " Ha 超过 tol_sr_boundary = " + limit +
+            " Ha：请增大 rmax_sr 或增大 beta_er（远场 v_sr ~ −Z·erfc(β r)/r 需落到 tol 以下）");
+    }
+    return ShortRadialResult{std::move(spline), std::move(nodes), std::move(values),
+                             cutoff_radius, boundary_max};
 }
 
 CubicSpline1D build_masked_projector_spline(const CubicSpline1D& beta_spline,

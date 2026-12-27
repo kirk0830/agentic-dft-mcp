@@ -49,6 +49,27 @@ void require_bounds(std::size_t index, std::size_t count, const char* what) {
     }
 }
 
+// U1：可选一维 float64 数组 → std::vector（None ⇒ 空）；返回拷贝数组给显式读回访问器。
+std::vector<double> optional_flat_vector(const py::handle& object, const char* name) {
+    if (object.is_none()) {
+        return {};
+    }
+    py::array array = checked_array(object, py::dtype::of<double>(), name);
+    if (array.ndim() != 1) {
+        throw py::value_error(std::string(name) + " 须为一维 float64 数组");
+    }
+    const auto* data = static_cast<const double*>(array.data());
+    return std::vector<double>(data, data + static_cast<std::size_t>(array.size()));
+}
+
+py::array_t<double> copy_double_array(std::span<const double> values) {
+    py::array_t<double> result(values.size());
+    if (!values.empty()) {
+        std::copy(values.begin(), values.end(), result.mutable_data());
+    }
+    return result;
+}
+
 // 本 rank 的 ng_w(ik)。调用前必须已校验 ik 界（map_wave 的 assert 在 Release 下失效）。
 std::size_t wave_count(const CpuCalculationContext& context, std::size_t ik) {
     return context.map_wave(ik).ngmax;
@@ -1618,22 +1639,86 @@ void expose_binding(py::module_& scope) {
             "psinkr 实空间 ψ 视图（density slab 布局，一维 complex128，零拷贝驻留视图）。")
         .def(
             "prepare_vloc_lr",
-            [](CpuCalculationContext& context, std::uint64_t key) -> std::uint64_t {
+            [](CpuCalculationContext& context, std::uint64_t key, const std::string& method,
+               double beta_er, double rmax_sr, double tol_sr_boundary, double tol_mask_boundary,
+               double sr_dr, bool reuse_box_short, py::handle z_valence_by_species,
+               py::handle mask_rc_by_species, py::handle mask_nodes,
+               py::handle mask_values, py::handle local_nodes,
+               py::handle local_values) -> std::uint64_t {
                 require_setup(context, "prepare_vloc_lr");
                 require_ready(context.potential_ready(), "prepare_vloc_lr");
                 require_ready(context.forces_ready(), "prepare_vloc_lr");
-                require_ready(context.box_cache_ready(), "prepare_vloc_lr");
+                const std::vector<double> z_values =
+                    optional_flat_vector(z_valence_by_species, "z_valence_by_species");
+                const std::vector<double> rc_values =
+                    optional_flat_vector(mask_rc_by_species, "mask_rc_by_species");
+                const std::vector<std::span<const double>> node_spans =
+                    mask_nodes.is_none() ? std::vector<std::span<const double>>()
+                                         : const_flat_spans<double>(mask_nodes, "mask_nodes");
+                const std::vector<std::span<const double>> value_spans =
+                    mask_values.is_none() ? std::vector<std::span<const double>>()
+                                          : const_flat_spans<double>(mask_values, "mask_values");
+                const std::vector<std::span<const double>> local_node_spans =
+                    local_nodes.is_none() ? std::vector<std::span<const double>>()
+                                          : const_flat_spans<double>(local_nodes, "local_nodes");
+                const std::vector<std::span<const double>> local_value_spans =
+                    local_values.is_none() ? std::vector<std::span<const double>>()
+                                           : const_flat_spans<double>(local_values, "local_values");
+                CpuCalculationContext::VlocLrSpec spec;
+                spec.method = method;
+                spec.beta_er = beta_er;
+                spec.rmax_sr = rmax_sr;
+                spec.tol_sr_boundary = tol_sr_boundary;
+                spec.tol_mask_boundary = tol_mask_boundary;
+                spec.sr_dr = sr_dr;
+                spec.reuse_box_short = reuse_box_short;
                 std::uint64_t count = 0U;
                 {
                     py::gil_scoped_release release;
-                    count = context.prepare_vloc_lr(key);
+                    count = context.prepare_vloc_lr(key, spec, z_values, rc_values, node_spans,
+                                                    value_spans, local_node_spans,
+                                                    local_value_spans);
                 }
                 return count;
             },
-            py::arg("key"),
-            "setup 链一次构建并驻留长程局域势 G 表 vloc_lr_g：\n"
-            "V_lr(G) = vloc_g(G) − Σ_κ S_κ(G)·v̂_sr,κ(|G|)（驻留侧就地构建；S_κ 消费既有结构因子核，\n"
-            "v̂_sr 消费 S1 v_sr 样条求积）。key 相同且就绪 ⇒ 跳过重算（同值不重算）。返回累计构建计数。")
+            py::arg("key"), py::arg("method") = "mask", py::arg("beta_er") = 0.5,
+            py::arg("rmax_sr") = 20.0, py::arg("tol_sr_boundary") = 1e-7,
+            py::arg("tol_mask_boundary") = 1e-3, py::arg("sr_dr") = 0.02,
+            py::arg("reuse_box_short") = false, py::arg("z_valence_by_species") = py::none(),
+            py::arg("mask_rc_by_species") = py::none(), py::arg("mask_nodes") = py::none(),
+            py::arg("mask_values") = py::none(), py::arg("local_nodes") = py::none(),
+            py::arg("local_values") = py::none(),
+            "setup 链一次构建并驻留长程局域势 G 表 vloc_lr_g（U1：`v_sr` 方法显式分派）：\n"
+            "V_lr(G) = vloc_g(G) − (1/Ω)·Σ_κ S_κ(G)·v̂_sr,κ(|G|)（驻留侧就地构建；S_κ 消费既有结构\n"
+            "因子核，v̂_sr 消费 v_sr 样条求积）。\n"
+            "method=\"mask\"：v_sr(r) = V_loc(r) − (m*V_loc)(r)（mask 表由调用方给，逐物种\n"
+            "mask_rc_by_species/mask_nodes/mask_values）；method=\"erf\"（\"erfc\" 由入口归一）：\n"
+            "v_sr(r) = V_loc(r) + Z_κ·erf(β_er·r)/r（逐物种 z_valence_by_species）。\n"
+            "reuse_box_short=True（仅 mask 且参数与盒 S1 一致）⇒ 直接复用盒 S1 v_sr 样条（同一对象）。\n"
+            "无盒缓存时逐原子物种号取 prepare_forces 驻留输入，V_loc 径向表取 local_nodes/local_values\n"
+            "（或已备 pwproj_grid_radius + stress_local_radial）。\n"
+            "边界残余超 tol_mask_boundary / tol_sr_boundary ⇒ ValueError（可恢复参数错误）。\n"
+            "key 相同且就绪 ⇒ 跳过重算（同值不重算）。返回累计构建计数。")
+        .def(
+            "vloc_sr_radial_nodes",
+            [](CpuCalculationContext& context, std::size_t kappa) {
+                return copy_double_array(context.vloc_sr_radial_nodes(kappa));
+            },
+            py::arg("kappa"),
+            "本次 vloc_lr_g 构建所用物种 κ 的 v_sr 样条节点（均匀 sr 网格，Bohr；显式读回）。")
+        .def(
+            "vloc_sr_radial_values",
+            [](CpuCalculationContext& context, std::size_t kappa) {
+                return copy_double_array(context.vloc_sr_radial_values(kappa));
+            },
+            py::arg("kappa"),
+            "本次 vloc_lr_g 构建所用物种 κ 的 v_sr 节点值（Ha；均匀 sr 网格；显式读回）。")
+        .def(
+            "vloc_sr_cutoffs",
+            [](CpuCalculationContext& context) {
+                return copy_double_array(context.vloc_sr_cutoffs());
+            },
+            "本次 vloc_lr_g 构建所用逐物种 v_sr 截断半径（Bohr；mask: rc / erf: rmax_sr）。")
         .def_property_readonly("vloc_lr_ready", &CpuCalculationContext::vloc_lr_ready,
                                "vloc_lr_g 槽是否就绪（prepare_vloc_lr 之后且未失效）。")
         .def_property_readonly("vloc_lr_build_count",

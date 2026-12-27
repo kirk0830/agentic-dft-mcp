@@ -48,7 +48,9 @@ CUTOFF = 30.0  # 60 Ry
 ETA = 15.0
 #: I4 实测量级带（vloc_sr_lr s=1 rel_err 8.34e-7 同量级；实测钉在带内）。
 S1_MIN_REL = 1e-7
-S1_MAX_REL = 1e-5
+#: U1（ADR-0087 A2）：修复版 mask v_sr 幅值 ~3.2 Ha（旧 V_loc·m 远小）⇒ 盒 vs canonical
+#: 的 s=1 相对误差基线由 1e-5 带升至实测 1.26e-4（s=2 实测 2.72e-5，仍按 s 收敛 4.6×）。
+S1_MAX_REL = 5e-4
 #: s=2 相对 s=1 降幅阈值（I4 实测 6.9×；留裕量取 3×，禁设不可达阈值如 1e-14）。
 S2_IMPROVEMENT = 3.0
 

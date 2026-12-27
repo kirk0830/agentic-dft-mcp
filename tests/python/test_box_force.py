@@ -230,7 +230,9 @@ def test_fixed_rho_lr_fd_and_vlr_reconstruction(upf: dict) -> None:
         scale = max(float(np.max(np.abs(resident))), 1e-30)
         rel = float(np.max(np.abs(recon_rows - resident))) / scale
         print(f"BOX_FORCE_VLR_RECON rel={rel:.3e}")
-        assert rel <= 1e-13
+        # U1：重构消费独立参考 v_sr 样条（dr=0.01）而驻留侧是生产样条（sr_dr=0.02）⇒ 实测
+        # 4.05e-8（旧 1e-13 绑定旧公式同网格前提）。
+        assert rel <= 1e-6
     finally:
         session.clean()
 

@@ -302,7 +302,7 @@ class Session(
             radial_sizes: 逐物种赝势径向网格点数 ``nmesh``（Bohr 网格长度）。
             presence: ``(nspecies,)`` uint8，1 = 该物种有 NLCC 芯表。
             species_index: ``(natom,)`` int32，逐原子 → 物种号（长度须为 ``natom``，或 0 表示单物种
-                退化）。C++ 侧不驻留（``forces`` 的 caller-owned 入参）；threads 轨 Python session
+                退化）。C++ 侧仅驻留逐原子物种号副本供非盒 ``prepare_vloc_lr`` 复用（U1 收尾）；threads 轨 Python session
                 仅缓存其聚簇序小元数据供 ``init_pwproj_tables`` 构建 ``AtomicRadialFlattenedMapping``
                 校验；GPU 轨留存同一份事实，供 ``allocate_stress`` 派生逐物种 ``positions_κ`` 槽长
                 （不对外暴露成视图）。

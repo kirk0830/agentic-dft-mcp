@@ -106,6 +106,10 @@ inline constexpr std::uint32_t OP_PREPARE_BOX_SPECTRAL = 0x0136u;
 //: `route` int64 一维（长 nbox）；回复 = `build_count` u64（同值不重建，计数不变）。
 //: 守卫 = SETUP + PREPARE_BOXES；wire 纯追加、不 bump `RPC_VERSION`。
 inline constexpr std::uint32_t OP_PREPARE_BOX_RANK = 0x0137u;
+//: U1 收尾：v_sr 逐物种径向小表显式读回（ADR-0056 数据面；每物种 KB 级 setup 小表）。
+//: payload = `kappa` u32；回复 = `[nodes f64 数组, values f64 数组, cutoff_radius f64]`。
+//: 守卫 = PREPARE_VLOC_LR；wire 纯追加、不 bump `RPC_VERSION`。
+inline constexpr std::uint32_t OP_VLOC_SR_TABLES = 0x0138u;
 
 // ---- 服务端原语（0x02xx）：数值热点 + 序列打包 + 纯通信交换 -------------------------
 // 段语义裁定（ADR-0060 D7，wave-21/R1）：0x02xx 是**不经 FETCH/PUSH 场数据平面、直读驻留
