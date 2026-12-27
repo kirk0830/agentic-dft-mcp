@@ -21,10 +21,12 @@ import numpy as np
 
 from adm.ao.angular import calc_solid_harmonic
 from adm.ao.sparse import AoCsrMatrix, build_csr_from_coo
-from adm.ao.two_center import AoTwoCenterTable, calc_profile_values
+from adm.ao.two_center import AoTwoCenterTable, calc_profile_values_batch
 
 __all__ = [
     "calc_system_layout",
+    "calc_pair_block",
+    "calc_angular_weight_gradient",
     "assemble_pair_blocks",
     "add_pair_blocks",
     "fold_to_k",
@@ -116,13 +118,73 @@ def assemble_pair_blocks(
             )
         }
         key = (atom_i, atom_j, tuple(int(value) for value in offsets[pair_index]))
+        radii = np.array([radius], dtype=np.float64)
         for operator in table.operators:
-            values = calc_profile_values(table, radius, operator)
+            values = calc_profile_values_batch(table, radii, operator)[0]
             block = np.zeros((size_i, size_j), dtype=np.float64)
             _fill_block(block, group_cache[basis_i], group_cache[basis_j], table, gaunt,
                         values, solid)
             blocks[operator][key] = block
     return blocks
+
+
+def calc_pair_block(
+    groups_left: tuple,
+    groups_right: tuple,
+    table: AoTwoCenterTable,
+    gaunt: dict[tuple[int, int, int], np.ndarray],
+    vector: np.ndarray,
+    operator: str,
+    *,
+    ordered_keys: bool = False,
+    values: np.ndarray | None = None,
+    solid: dict[int, np.ndarray] | None = None,
+) -> np.ndarray:
+    """通用矩形双中心块装配（S/T 同族与 KB 交叉族共享的唯一角向装配入口）。
+
+    ``vector`` 是从左族中心指向右族中心的笛卡尔位移（Bohr）；块指标序为
+    「左族 ``groups_left`` 展开 × 右族 ``groups_right`` 展开」，每组
+    ``(l, n_zeta_or_1, function_start, radial_ids)``，右族为 β 通道时 ``n_zeta=1``
+    且 ``function_start`` 为该 β 通道在 β 基函数序中的起点。
+    ``ordered_keys=False`` 用同族对称键 ``(min(a,b), max(a,b), l)``；
+    ``True`` 用有序交叉键 ``(a, b, l)``（KB 投影表，禁左右交换）。
+    ``values`` 可传预计算的 ``(n_keys,)`` 表值（批量求值复用）。
+    """
+    cartesian = np.asarray(vector, dtype=np.float64).reshape(3)
+    radius = float(np.linalg.norm(cartesian))
+    if values is None:
+        values = calc_profile_values_batch(table, np.array([radius]), operator)[0]
+    if solid is None:
+        max_l = max(group[0] for group in groups_left) + max(group[0] for group in groups_right)
+        solid = {
+            angular: calc_solid_harmonic(angular, cartesian[np.newaxis, :])[0]
+            for angular in range(max_l + 1)
+        }
+    n_rows = sum(n_zeta * (2 * l + 1) for l, n_zeta, _, _ in groups_left)
+    n_cols = sum(n_zeta * (2 * l + 1) for l, n_zeta, _, _ in groups_right)
+    block = np.zeros((n_rows, n_cols), dtype=np.float64)
+    _fill_block(
+        block, groups_left, groups_right, table, gaunt, values, solid,
+        ordered_keys=ordered_keys,
+    )
+    return block
+
+
+def calc_angular_weight_gradient(
+    gaunt: dict[tuple[int, int, int], np.ndarray],
+    l1: int,
+    l2: int,
+    angular: int,
+    solid_gradient: np.ndarray,
+) -> np.ndarray:
+    """``∂/∂d_α [4π·相位·Σ_m G(l1,m1,l2,m2,l,m)·(|d|^l y_lm(d̂))]``。
+
+    ``solid_gradient`` 形状 ``(3, 2l+1)``，为正则立体谐对笛卡尔位移的解析梯度；
+    返回 ``(3, 2l1+1, 2l2+1)``。
+    """
+    sign = _angular_sign(l1, l2, angular)
+    weighted = np.einsum("abm,cm->cab", gaunt[(l1, l2, angular)], solid_gradient)
+    return 4.0 * np.pi * sign * weighted
 
 
 def add_pair_blocks(
@@ -237,27 +299,49 @@ def _fill_block(
     gaunt: dict[tuple[int, int, int], np.ndarray],
     values: np.ndarray,
     solid: dict[int, np.ndarray],
+    *,
+    ordered_keys: bool = False,
 ) -> None:
-    """把 ``block`` 按 (l1, m1) × (l2, m2) 分组就地累加。"""
+    """把 ``block`` 按 (l1, m1) × (l2, m2) 分组就地累加（同族/交叉族共用）。"""
     for l1, zeta_i, function_i, radial_i in groups_i:
         rows = slice(function_i, function_i + zeta_i * (2 * l1 + 1))
         for l2, zeta_j, function_j, radial_j in groups_j:
             columns = slice(function_j, function_j + zeta_j * (2 * l2 + 1))
             for angular in range(abs(l1 - l2), l1 + l2 + 1, 2):
-                index = np.array(
-                    [
-                        [table.index[(min(a, b), max(a, b), angular)]
-                         for b in radial_j]
-                        for a in radial_i
-                    ],
-                    dtype=np.int64,
-                )
+                index = _key_index_array(table, radial_i, radial_j, angular, ordered_keys)
                 couplings = values[index]
                 weight = _calc_angular_weight(gaunt, l1, l2, angular, solid[angular])
                 contribution = np.einsum("ab,mn->ambn", couplings, weight)
                 block[rows, columns] += contribution.reshape(
                     zeta_i * (2 * l1 + 1), zeta_j * (2 * l2 + 1)
                 )
+
+
+def _key_index_array(
+    table: AoTwoCenterTable,
+    radial_i: tuple[int, ...],
+    radial_j: tuple[int, ...],
+    angular: int,
+    ordered_keys: bool,
+) -> np.ndarray:
+    """按同族对称键或交叉有序键查表行号（形状 ``(len(radial_i), len(radial_j))``）。"""
+    if ordered_keys:
+        return np.array(
+            [[table.index[(a, b, angular)] for b in radial_j] for a in radial_i],
+            dtype=np.int64,
+        )
+    return np.array(
+        [
+            [table.index[(min(a, b), max(a, b), angular)] for b in radial_j]
+            for a in radial_i
+        ],
+        dtype=np.int64,
+    )
+
+
+def _angular_sign(l1: int, l2: int, angular: int) -> float:
+    """``i^{l1−l2}(−i)^{angular} = (−1)^{(l1−l2−angular)/2}`` 的实符号。"""
+    return -1.0 if ((l1 - l2 - angular) // 2) % 2 else 1.0
 
 
 def _calc_angular_weight(
@@ -268,6 +352,5 @@ def _calc_angular_weight(
     solid: np.ndarray,
 ) -> np.ndarray:
     """``[m1, m2] = 4π · 相位 × Σ_m G(l1,m1,l2,m2,l,m) · (|R|^l y_lm(R))``。"""
-    sign = -1.0 if ((l1 - l2 - angular) // 2) % 2 else 1.0
     weighted = np.einsum("abm,m->ab", gaunt[(l1, l2, angular)], solid)
-    return 4.0 * np.pi * sign * weighted
+    return 4.0 * np.pi * _angular_sign(l1, l2, angular) * weighted
