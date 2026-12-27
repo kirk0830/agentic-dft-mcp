@@ -22,10 +22,13 @@
   实场默认按 ``M(-R) = M(R)†`` 成对保证 Hermitian（``hermitian_pair=False`` 可关
   闭以获得纯逐键直接求积）；复场不做 Hermitian 投影。
 - 内存：逐块矩阵乘，不构造 ``(npts, n_orb, n_orb)`` 三维临时数组；基函数只在截断半径
-  内的活动点子集求值，镜像缓存按 ``bra_shift`` 轮次释放，矩阵回积不求梯度。
+  内的活动点子集求值，镜像缓存跨 ``bra_shift`` 轮次共享并按字节预算 LRU 淘汰，
+  矩阵回积不求梯度。
 """
 
 from __future__ import annotations
+
+from collections import OrderedDict
 
 import numpy as np
 from scipy.interpolate import CubicSpline
@@ -41,6 +44,9 @@ __all__ = [
 
 #: 球谐角向梯度在 r=0 或 ρ=0 的除零保护（Bohr）。
 _ZERO_GUARD = 1e-12
+
+#: 跨 ``bra_shift`` 轮次共享镜像缓存的字节预算（只计 active/phi/dphi 数组）。
+_CACHE_BUDGET_BYTES = 400 * 1024 * 1024
 
 
 def eval_ao_basis_on_points(
@@ -117,17 +123,17 @@ def eval_ao_density_on_points(
         if block.shape != (size_i, size_j):
             raise ValueError(f"density block shape {block.shape} != {(size_i, size_j)}")
     bra_shifts = _bra_image_shifts(context, coords, [item[2] for item in parsed])
+    get_atom = _make_atom_cache()
     for bra_shift in bra_shifts:
-        cache: dict[tuple[int, tuple[int, int, int]], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
         for atom_i, atom_j, offset, block in parsed:
-            active_i, phi_i, dphi_i = _cached_atom(
-                context, cache, atom_i, bra_shift, coords, need_grad=True
+            active_i, phi_i, dphi_i = get_atom(
+                context, atom_i, bra_shift, coords, need_grad=True
             )
             if phi_i is None:
                 continue
             ket_shift = _add_offset(bra_shift, offset)
-            active_j, phi_j, dphi_j = _cached_atom(
-                context, cache, atom_j, ket_shift, coords, need_grad=True
+            active_j, phi_j, dphi_j = get_atom(
+                context, atom_j, ket_shift, coords, need_grad=True
             )
             if phi_j is None:
                 continue
@@ -205,27 +211,26 @@ def integrate_field_matrix_blocks(
         for key in keys
     }
     bra_shifts = _bra_image_shifts(context, coords, [key[2] for key in keys])
+    get_atom = _make_atom_cache()
     for bra_shift in bra_shifts:
-        cache: dict[tuple[int, tuple[int, int, int]], tuple[np.ndarray, np.ndarray | None, None]] = {}
         for atom_i, atom_j, offset in keys:
-            active_i, phi_i, _ = _cached_atom(context, cache, atom_i, bra_shift, coords, need_grad=False)
+            active_i, phi_i, _ = get_atom(context, atom_i, bra_shift, coords, need_grad=False)
             if phi_i is None:
                 continue
-            active_j, phi_j, _ = _cached_atom(
-                context, cache, atom_j, _add_offset(bra_shift, offset), coords, need_grad=False
+            active_j, phi_j, _ = get_atom(
+                context, atom_j, _add_offset(bra_shift, offset), coords, need_grad=False
             )
             if phi_j is None:
                 continue
             common, row_i, row_j = _common_rows(active_i, active_j)
             blocks[(atom_i, atom_j, offset)] += (phi_i[row_i].conj() * weighted[common, None]).T @ phi_j[row_j]
     if hermitian_pair and np.isrealobj(field) and np.isrealobj(weights):
-        cache = {}
         for atom_i, atom_j, offset in list(blocks):
             partner = (atom_j, atom_i, tuple(-value for value in offset))
             key = (atom_i, atom_j, offset)
             if partner not in blocks:
-                active_i, phi_i, _ = _cached_atom(context, cache, atom_j, (0, 0, 0), coords, need_grad=False)
-                active_j, phi_j, _ = _cached_atom(context, cache, atom_i, partner[2], coords, need_grad=False)
+                active_i, phi_i, _ = get_atom(context, atom_j, (0, 0, 0), coords, need_grad=False)
+                active_j, phi_j, _ = get_atom(context, atom_i, partner[2], coords, need_grad=False)
                 if phi_i is not None and phi_j is not None:
                     common, row_i, row_j = _common_rows(active_i, active_j)
                     blocks[partner] = (phi_i[row_i] * weighted[common, None]).T @ phi_j[row_j]
@@ -358,28 +363,32 @@ def _atom_limit(context: dict, atom: int) -> float:
     return float(context["evaluators"][radial_offset][5])
 
 
-def _cached_atom(
-    context: dict,
-    cache: dict,
-    atom: int,
-    offset: tuple[int, int, int],
-    points: np.ndarray,
-    *,
-    need_grad: bool = True,
-) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None]:
-    """缓存单个镜像的 ``(活动点索引, phi, dphi)``；无活动点时 ``phi=None``。"""
-    cache_key = (atom, offset)
-    if cache_key not in cache:
-        shift = np.asarray(offset, dtype=np.float64) @ context["cell"]
-        disp = points - context["positions"][atom] - shift
-        radii = np.linalg.norm(disp, axis=1)
-        active = np.flatnonzero(radii <= _atom_limit(context, atom))
-        if active.size == 0:
-            cache[cache_key] = (active, None, None)
-        else:
-            phi, dphi = _eval_atom(context, atom, disp[active], need_grad=need_grad)
-            cache[cache_key] = (active, phi, dphi)
-    return cache[cache_key]
+def _make_atom_cache(budget: int = _CACHE_BUDGET_BYTES):
+    """返回跨 ``bra_shift`` 轮次共享的 LRU 镜像缓存取用函数，键为全局镜像 ``(atom, global_offset)``。"""
+    entries: OrderedDict[
+        tuple[int, tuple[int, int, int]], tuple[np.ndarray, np.ndarray | None, np.ndarray | None]
+    ] = OrderedDict()
+    used = 0
+
+    def get_atom(context, atom, offset, points, *, need_grad):
+        nonlocal used
+        key = (atom, offset)
+        if key in entries:
+            entries.move_to_end(key)
+            return entries[key]
+        disp = points - context["positions"][atom] - np.asarray(offset, dtype=np.float64) @ context["cell"]
+        active = np.flatnonzero(np.linalg.norm(disp, axis=1) <= _atom_limit(context, atom))
+        phi, dphi = _eval_atom(context, atom, disp[active], need_grad=need_grad) if active.size else (None, None)
+        entry = (active, phi, dphi)
+        size = sum(item.nbytes for item in entry if item is not None)
+        if size <= budget:
+            while used + size > budget:
+                used -= sum(item.nbytes for item in entries.popitem(last=False)[1] if item is not None)
+            entries[key] = entry
+            used += size
+        return entry
+
+    return get_atom
 
 
 def _common_rows(active_i: np.ndarray, active_j: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
