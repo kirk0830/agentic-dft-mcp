@@ -283,3 +283,4 @@ adm v0.1.0 was completed entirely with the support of the Qoder open-source supp
 | Changelog | [`CHANGELOG.md`](CHANGELOG.md) |
 | Development rules | [`RULES.md`](RULES.md), [`AGENTS.md`](AGENTS.md) |
 | Masked range-separation guide (atom-centered operators) | [`docs/range-separated-operators.md`](docs/range-separated-operators.md) |
+| PW cross-ion-step warm-start & extrapolation orchestration guide, fixed cell (in Chinese) | [`docs/pw-ion-step-warm-start.md`](docs/pw-ion-step-warm-start.md) |
