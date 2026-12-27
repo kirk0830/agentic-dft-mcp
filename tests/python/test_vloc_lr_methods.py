@@ -128,7 +128,7 @@ def test_mask_filter_expectation_and_erf_oracle(si_upf: dict) -> None:
             m_tilde[index] = 4.0 * np.pi * float(
                 np.sum(weights * mask_values * grid**2 * sinc)
             )
-        init_vloc_lr_g(session)  # 默认 method="mask"（修复版；与盒 S1 同源复用）
+        init_vloc_lr_g(session, "mask")  # 显式 method="mask"（修复版；与盒 S1 同源复用）
         got = np.zeros(q_norm.size, dtype=np.complex128)
         got[rows] = np.asarray(session.vloc_lr_g(), dtype=np.complex128)
         vloc = np.zeros(q_norm.size, dtype=np.complex128)
@@ -190,7 +190,7 @@ def test_box_consumption_guard_rejects_mismatched_method(si_upf: dict) -> None:
 
     session = dense_session(si_upf)
     try:
-        init_vloc_lr_g(session)  # 与盒 S1 同源（v_sr_source = "box_s1"）
+        init_vloc_lr_g(session, "mask")  # 与盒 S1 同源（v_sr_source = "box_s1"）
         descriptor = init_vloc_lr_g(session, "erf", beta_er=0.5, rmax_sr=20.0)
         assert descriptor["v_sr_source"] == "unified"
         # 数据面纯读不受影响（ADR-0056：显式读/写回不断档）
@@ -200,7 +200,7 @@ def test_box_consumption_guard_rejects_mismatched_method(si_upf: dict) -> None:
         with pytest.raises(RuntimeError, match="v_sr_source"):
             calc_energy(session, [occ], np.array([1.0]), -2.837297, strategy="box")
         # 对齐后恢复（mask 与盒 S1 一致）
-        aligned = init_vloc_lr_g(session)
+        aligned = init_vloc_lr_g(session, "mask")
         assert aligned["v_sr_source"] == "box_s1"
         result = calc_energy(session, [occ], np.array([1.0]), -2.837297, strategy="box")
         assert np.isfinite(result["energy"])
@@ -216,7 +216,7 @@ def test_session_eval_vloc_sr_points_same_source_and_table_edit(si_upf: dict) ->
 
     session = dense_session(si_upf)
     try:
-        init_vloc_lr_g(session)
+        init_vloc_lr_g(session, "mask")
         tables = session.vloc_sr_radial_tables()
         assert tables["method"] == "mask"
         assert tables["v_sr_source"] == "box_s1"

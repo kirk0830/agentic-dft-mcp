@@ -86,7 +86,7 @@ def _build_session(upf: dict, refine: int, nband: int = 2) -> Session:
     session.allocate_boxes(rc, eta=ETA, **declarations)
     init_box_cache(session, [upf])
     session.push_vloc_g(vloc_g_c(session, [upf], POSITIONS, np.zeros(2, dtype=np.int32)))
-    init_vloc_lr_g(session)
+    init_vloc_lr_g(session, "mask")
     return session
 
 

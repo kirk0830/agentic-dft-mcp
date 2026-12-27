@@ -263,7 +263,7 @@ def _full_box_setup(session: Session, upf: dict, box_refine: int | None = None) 
     )
     session.init_box_rank_plan()
     session.init_box_cache([upf])
-    session.init_vloc_lr_g()
+    session.init_vloc_lr_g("mask")
 
 
 @pytest.mark.parametrize("ranks", [1, 2, 4])

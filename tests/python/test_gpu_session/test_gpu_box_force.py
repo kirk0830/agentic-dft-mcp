@@ -193,7 +193,7 @@ def _h2_scf(session: Session, upf: dict, positions: np.ndarray, rho_init: np.nda
         calc_vh_vloc_vxc(session, rho, [upf], SPECIES, positions)
         session.potential_grid()
         init_box_cache(session, [upf])
-        init_vloc_lr_g(session)
+        init_vloc_lr_g(session, "mask")
         status, converged, _nit, _res = session.eigensolve(
             0, 1, 1e-9, 200, 2, 10, residual_tolerance=1e-10,
             strategy="box", kb_strategy=kb_strategy,
@@ -224,7 +224,7 @@ def _h2_energy(session: Session, upf: dict, positions: np.ndarray, rho: np.ndarr
     calc_vh_vloc_vxc(session, rho, [upf], SPECIES, positions)
     session.potential_grid()
     init_box_cache(session, [upf])
-    init_vloc_lr_g(session)
+    init_vloc_lr_g(session, "mask")
     cell = np.asarray(session.lattice(), dtype=np.float64).reshape(3, 3)
     ewald = calc_ewald_energy(cell, positions, charges, float(session.forces_cutoff_rho_hartree))
     return float(

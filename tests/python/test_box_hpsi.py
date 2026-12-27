@@ -82,7 +82,7 @@ def _session(upf: dict, *, cell: np.ndarray | None = None, refine: int = 1,
     rho_val = np.full(int(session.ngrid_x * session.ngrid_y * session.ngrid_z), 4.0 / float(session.volume))
     calc_vh_vloc_vxc(session, rho_val, [upf], np.zeros(1, dtype=np.int32), POSITIONS)
     session.potential_grid()
-    init_vloc_lr_g(session)
+    init_vloc_lr_g(session, "mask")
     return session
 
 

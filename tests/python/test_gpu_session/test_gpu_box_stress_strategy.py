@@ -240,7 +240,7 @@ def test_gpu_box_stress_guards_and_no_rebuild(monkeypatch) -> None:
             )
             gpu.potential_grid()
             init_box_cache(gpu, [UPF])
-            init_vloc_lr_g(gpu)
+            init_vloc_lr_g(gpu, "mask")
             wave = np.array(gpu.wfc(0))
             stress_state = {
                 "nspin": 2,

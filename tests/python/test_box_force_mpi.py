@@ -273,7 +273,7 @@ def test_mpi_box_force_guards_and_server_survival(monkeypatch) -> None:
             init_box_cache(session, [UPF])
             from adm.session import init_vloc_lr_g
 
-            init_vloc_lr_g(session)
+            init_vloc_lr_g(session, "mask")
         status, canonical = session.forces(*arrays, alpha)
         assert status.name == "OK" and np.all(np.isfinite(canonical))
         force = box_force(session, UPF, "box_uniform", alpha)

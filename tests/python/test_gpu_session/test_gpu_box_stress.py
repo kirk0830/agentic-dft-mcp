@@ -79,7 +79,7 @@ def _stage_box_force(session: Session, bag: dict, prepared: dict, reference: dic
         box_margin=0.0,
     )
     init_box_cache(session, [bag])
-    init_vloc_lr_g(session)
+    init_vloc_lr_g(session, "mask")
     session.init_box_spectral(8)
     charges = np.asarray(session.charges(), dtype=np.float64)
     kweights = np.asarray(reference["kpoints"]["weights"], dtype=np.float64)

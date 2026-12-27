@@ -142,7 +142,7 @@ def _setup(session: Session, upf: dict, refine: int | None = None) -> np.ndarray
     ng_density = int(np.asarray(session.map_density().g_miller_index).size // 3)
     values = _vloc_g_values(ng_density)
     session.push_vloc_g(values)
-    session.init_vloc_lr_g()
+    session.init_vloc_lr_g("mask")
     return values
 
 

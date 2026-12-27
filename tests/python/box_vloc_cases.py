@@ -153,7 +153,7 @@ def problem(
         init_box_cache(session, [bag])
     session.push_vloc_g(vloc_g_c(session, [bag], POSITIONS, np.zeros(1, dtype=np.int32)))
     if lr:
-        init_vloc_lr_g(session)
+        init_vloc_lr_g(session, "mask")
     return SimpleNamespace(
         session=session, rows=rows, blocks=blocks, offsets=offsets,
         shape=tuple(int(v) for v in basis["grid_shape"]), npt=int(basis["npt"]),
@@ -293,7 +293,7 @@ def multispecies_problem(si_upf: dict, c_upf: dict) -> SimpleNamespace:
     )
     init_box_cache(session, bags)
     session.push_vloc_g(vloc_g_c(session, bags, positions, species_index))
-    init_vloc_lr_g(session)
+    init_vloc_lr_g(session, "mask")
     rows = np.asarray(session.map_wave(0).g_index_glb, dtype=np.int64).reshape(-1)
     shape = (int(session.ngrid_x), int(session.ngrid_y), int(session.ngrid_z))
     return SimpleNamespace(

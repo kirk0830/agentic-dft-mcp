@@ -109,12 +109,12 @@ def test_mcp_box_strategy_boundary_errors(enable_all_groups: None) -> None:
     async def scenario(bridge: object) -> dict:
         ctx = await mcp_setup(bridge, with_cache=False, with_vloc_lr=False)
         sid = ctx["session_id"]
-        missing = await bridge.call("init_vloc_lr_g", session_id=sid)
+        missing = await bridge.call("init_vloc_lr_g", session_id=sid, method="mask")
         ok(
             await bridge.call("init_box_cache", session_id=sid, pseudopotential=ctx["upf_ref"]),
             "init_box_cache",
         )
-        ok(await bridge.call("init_vloc_lr_g", session_id=sid), "init_vloc_lr_g")
+        ok(await bridge.call("init_vloc_lr_g", session_id=sid, method="mask"), "init_vloc_lr_g")
         bad = {
             "hpsi_bogus": await bridge.call("hpsi", session_id=sid, strategy="bogus"),
             "hpsi_kb_bogus": await bridge.call(

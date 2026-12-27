@@ -114,7 +114,7 @@ def _box_session(si_upf: dict, *, nband: int = 2):
         np.array([RC]), eta=ETA, spherical_radial_order=6, spherical_angular_order=7
     )
     init_box_cache(session, [si_upf])
-    init_vloc_lr_g(session)
+    init_vloc_lr_g(session, "mask")
     keep_only(session, BOX_POT_ITEMS)
     return case
 
@@ -243,7 +243,7 @@ def test_positions_and_box_tables_drift_through_guards(si_upf: dict, monkeypatch
                 np.array([RC]), eta=ETA, spherical_radial_order=6, spherical_angular_order=7
             )
             init_box_cache(session, [si_upf])
-            init_vloc_lr_g(session)
+            init_vloc_lr_g(session, "mask")
             _act(session, 0, psi)
             assert calls["build"] == 2
 

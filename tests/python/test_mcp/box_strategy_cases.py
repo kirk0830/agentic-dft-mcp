@@ -250,7 +250,7 @@ async def mcp_setup(
     )
     ok(await bridge.call("potential_grid", session_id=session_id), "potential_grid")
     if with_cache and with_vloc_lr:
-        ok(await bridge.call("init_vloc_lr_g", session_id=session_id), "init_vloc_lr_g")
+        ok(await bridge.call("init_vloc_lr_g", session_id=session_id, method="mask"), "init_vloc_lr_g")
 
     return {
         "session_id": session_id,
@@ -322,7 +322,7 @@ async def mcp_box_evaluate(bridge: Bridge, ctx: dict, *, kb_strategy: str) -> di
         "calc_vh_vloc_vxc",
     )
     ok(await bridge.call("potential_grid", session_id=sid), "potential_grid")
-    lr = ok(await bridge.call("init_vloc_lr_g", session_id=sid), "init_vloc_lr_g")
+    lr = ok(await bridge.call("init_vloc_lr_g", session_id=sid, method="mask"), "init_vloc_lr_g")
 
     energy = ok(
         await bridge.call(

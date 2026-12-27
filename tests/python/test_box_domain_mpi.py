@@ -177,7 +177,7 @@ def _setup(
     calc_vh_vloc_vxc(session, rho, [upf], species_index, positions)
     session.potential_grid()
     if vloc_lr:
-        init_vloc_lr_g(session)
+        init_vloc_lr_g(session, "mask")
 
 
 def _random_psi(session: Session, seed: int) -> np.ndarray:
@@ -542,7 +542,7 @@ def test_domain_positions_guard_and_plan_rebuild() -> None:
         with pytest.raises(RuntimeError, match="positions 指纹"):
             _apply_box(session, psi, "box_uniform")
         init_box_cache(session, [upf])
-        init_vloc_lr_g(session)
+        init_vloc_lr_g(session, "mask")
         _stats(session, reset=True)
         computed = _apply_box(session, psi, "box_uniform")
         stats = _stats(session, reset=False)

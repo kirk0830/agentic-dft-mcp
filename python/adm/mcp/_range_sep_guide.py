@@ -110,7 +110,7 @@ Wang 掩码（PRB 64, 201107(R), 2001）按本仓库数值构造一次性径向�
 对物种 `κ` 的局域势（UPF 径向 `v_loc,κ(r)`）：
 
 - 短程（U1：`method` 显式分派，旧裸 `V_loc·m` 公式已删除；ADR-0087 增补 A2）：
-  · `method="mask"`（修复版，**过渡默认**）：`v_sr,κ(r) = v_loc,κ(r) − (m * v_loc,κ)(r)`
+  · `method="mask"`（修复版，显式可选；与盒 S1 同参时复用盒 S1）：`v_sr,κ(r) = v_loc,κ(r) − (m * v_loc,κ)(r)`
     （`m` = `build_mask` 径向表，`∫m d³r = 1`，`r > r_c,κ` 严格 0；`eta` 默认 15.0、逐物种
     `mask_rc` 默认取盒 `rc_by_species`）；
   · `method="erf"`（别名 `"erfc"` 入口归一为 `"erf"`）：`v_sr,κ(r) = v_loc,κ(r) + Z_κ·erf(β_er·r)/r`
@@ -122,8 +122,10 @@ Wang 掩码（PRB 64, 201107(R), 2001）按本仓库数值构造一次性径向�
   `S_κ(G) = Σ_{a∈κ} e^{−iG·τ_a}`（结构因子）且 `v̂_sr,κ(q) = 4π∫ v_sr,κ(r)·sinc(qr)·r²dr`
   （`calc_short_radial_fourier` 求积）。范围分离恒等式 `V_sr(G) + V_lr(G) = vloc_g(G)` 由 `1/Ω`
   归一闭合（G 空间逐位闭合；V_lr 重构恒等式实测误差 `2.1e-16`）。`V_lr(G)` 由 `init_vloc_lr_g` 一次性驻留；`init_vloc_lr_g`
-  默认 `method=None` ⇒ 盒 S1 方法（当前恒 `"mask"`）。两种 `method` 的实测对比（点势误差 /
-  力 FD / 达标 G 点数）由 U1 对比探针给出，最终默认待用户裁决（ADR-0087 A2 过渡默认 mask）。
+  默认 `method=None` ⇒ `"erf"`（ADR-0087 增补 A4 用户裁决，PW 与 AO 同为 `"erf"`；`"erfc"` 为
+  `"erf"` 别名；`"mask"` 保留为显式可选）。裁决依据（干净非盒实测，Si.pz-n-nc.UPF）：`erf`
+  在 `g_cut=4 Bohr⁻¹`（`n_G=515`）点势自漂移 `2.2e-7 Ha`、矩阵元自差 `1.3e-7 Ha`；mask
+  非盒默认需 `g_cut=8`（`n_G=4385`）才到 `1e-5 Ha`；两收敛方法矩阵元互差 `1.95e-6 Ha`。
 
 ### 1.3 `vkb` 案例：Wang 带限掩码投影与 `Q†DQ`
 

@@ -89,7 +89,7 @@ def test_gpu_three_methods_and_radial_tables_match_threads(si_upf: dict) -> None
         reference = {}
         points = np.array([[0.7, 0.9, 1.1], [2.3, 3.1, 1.7]], dtype=np.float64)
         for method in ("mask", "erf", "erfc"):
-            desc = cpu.init_vloc_lr_g(method)
+            desc = cpu.init_vloc_lr_g(method, "mask")
             reference[method] = (
                 desc,
                 np.asarray(cpu.vloc_lr_g(), dtype=np.complex128).copy(),
