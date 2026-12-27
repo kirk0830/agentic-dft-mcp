@@ -378,7 +378,8 @@ def test_vloc_lr_g_guards_and_gpu_unsupported(si_upf: dict) -> None:
             4.0,
         )
         set_positions_charges(bare, POSITIONS.copy(), np.array([4.0]))
-        with pytest.raises(RuntimeError, match="allocate_boxes"):
+        # 非盒路径已解除 require_box_cache 强制绑定：此时真实缺失前置是 potential/vloc_g
+        with pytest.raises(RuntimeError, match="allocate_potential"):
             init_vloc_lr_g(bare)
         init_pwproj_tables(bare, [si_upf])
         bare.allocate_boxes(np.array([RC]), eta=ETA)
@@ -403,9 +404,9 @@ def test_vloc_lr_g_guards_and_gpu_unsupported(si_upf: dict) -> None:
     class _GpuStub:
         backend = "gpu"
 
-    # wave-25/G6a：GPU 轨 vloc_lr_g 已 device 化（旧 declare-unsupported 断言作废）；桩缺盒几何/
-    # 盒缓存槽 ⇒ 先撞 require_boxes 的统一 RuntimeError（指路 setup 链）。
-    with pytest.raises(RuntimeError, match="allocate_boxes"):
+    # wave-25/G6a：GPU 轨 vloc_lr_g 已 device 化（旧 declare-unsupported 断言作废）；
+    # 非盒路径已解除 require_box_cache 强制绑定 ⇒ 桩先撞真实缺失前置 potential 组。
+    with pytest.raises(RuntimeError, match="allocate_potential"):
         init_vloc_lr_g(_GpuStub())
     from adm.session._vloc_lr import require_vloc_lr_g  # noqa: PLC0415
 

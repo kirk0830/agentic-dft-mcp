@@ -52,10 +52,15 @@ S1 ``box_short_splines_``（与 ``box_short_values``/盒力应力**同一对象*
 显式写回。``v_sr`` 径向小表经 ``session.vloc_sr_radial_tables()`` 显式读回，实空间点值经
 ``session.eval_vloc_sr_on_points(points)``（吃同一张表；见 ``_vloc_sr.py``）。
 
-**三轨状态（U1 披露）**：threads 全支持（mask / erf、复用盒 S1 或本地建样条）；mpi 支持
-mask（须与盒 S1 参数一致：``eta``/``mask_rc`` 走盒声明）与 erf（标量参数 + 逐物种 z_valence
-经 RPC 下发），v_sr 径向表读回未接线（``vloc_sr_radial_tables`` 显式报错）；gpu 轨固定
-mask（盒 S1 槽）——erf / 非复用方法在 gpu 显式 ``NotImplementedError``（见回传披露项）。
+**三轨状态（U1 收尾）**：threads / mpi / gpu 均支持 ``mask``（盒复用或统一本地构建）、
+``erf``（``erfc`` 别名归一）与干净非盒独立模式；逐物种 ``v_sr`` 径向小表经
+``session.vloc_sr_radial_tables()`` 显式读回（threads 零拷贝 C++ 槽 / mpi RPC 小表读回 /
+gpu 从统一 C++ 构建器产物下推），三轨与纯函数 ``eval_vloc_sr_on_points`` 吃同一张表。
+
+**非盒最小前置**：``setup`` → ``allocate_forces`` → ``set_positions_charges`` →
+``allocate_potential`` + ``vloc_g`` 写入，另须给出逐物种 ``V_loc(r)`` 径向表（``species_bag``
+或已备 ``pwproj_grid_radius`` + ``stress_local_radial``；KB 级 setup 一次性小表）。
+盒消费路径（盒 hψ / 盒能量 / 盒力 / 盒应力）仍要求 ``v_sr_source == "box_s1"``，禁混用。
 """
 
 from __future__ import annotations
@@ -69,6 +74,13 @@ from ._box_cache import require_box_cache
 from ._boxes.geometry import _current_positions, positions_fingerprint, positions_version_of
 from ._potential_group import note_potential_write
 from ._vloc_params import normalize_vloc_method, resolve_parameters, species_valence
+from ._vloc_radial import (
+    gpu_box_radial_tables,
+    has_box_declaration,
+    local_radial_tables,
+    mpi_radial_tables,
+    unified_vsr_tables,
+)
 from ._vloc_sr import (
     eval_vloc_sr_on_points_session,
     store_vloc_sr_radial,
@@ -94,7 +106,7 @@ _DESCRIPTOR_ATTR = "_vloc_lr_descriptor"
 _VLOC_G_FP_ATTR = "_vloc_g_fingerprint"
 #: 盒 S1 ``v_sr`` 均匀 sr 步长（C++ ``prepare_box_cache`` 常量；复用判定的参数分量）。
 _BOX_SR_DR = 0.02
-#: 无盒模式（未接线，见披露）下 ``eta`` / ``mask_rc`` 的过渡默认。
+#: 无盒模式下 ``eta`` / ``mask_rc`` 的过渡默认（见 :mod:`_vloc_params`）。
 #: ``method`` 别名表：``"erfc"`` 是 ``"erf"`` 配对的显式别名（同值同 key 同 build_count）。
 
 
@@ -169,11 +181,14 @@ def _stored_parameters(owner: object) -> dict[str, object]:
 
 def _vloc_lr_parts(
     session: object,
-    boxes: dict,
+    boxes: dict | int,
     owner: object,
     parameters: dict[str, object] | None = None,
 ) -> dict[str, object]:
-    """当前失效判据分量（纯标量/串比对，无哈希）：positions 版本 ‖ s1_key ‖ vloc_g 摘要 ‖ 方法参数。"""
+    """当前失效判据分量（纯标量/串比对，无哈希）：positions 版本 ‖ s1_key ‖ vloc_g 摘要 ‖ 方法参数。
+
+    ``boxes`` 可为盒描述符 dict（取 ``s1_key``）或非盒整数 s1_key（恒 0）。
+    """
     if parameters is None:
         parameters = _stored_parameters(owner)
     version = positions_version_of(owner)
@@ -181,10 +196,11 @@ def _vloc_lr_parts(
         position_part: object = positions_fingerprint(_current_positions(owner))
     else:
         position_part = f"version:{int(version)}"
+    s1_key = int(boxes["s1_key"]) if isinstance(boxes, dict) else int(boxes)
     return {
         "positions_version": version,
         "positions_fingerprint": position_part,
-        "s1_key": int(boxes["s1_key"]),
+        "s1_key": s1_key,
         "vloc_g_fingerprint": _vloc_g_fingerprint(session, owner),
         "method": str(parameters["method"]),
         "method_parameters": (
@@ -197,7 +213,7 @@ def _vloc_lr_parts(
 
 
 def _vloc_lr_key(
-    session: object, boxes: dict, owner: object, parameters: dict[str, object] | None = None
+    session: object, boxes: dict | int, owner: object, parameters: dict[str, object] | None = None
 ):
     """失效 key = sha256(positions 版本/回退指纹 ‖ s1_key ‖ vloc_g 摘要 ‖ 方法参数) 截 63 位。"""
     parts = _vloc_lr_parts(session, boxes, owner, parameters)
@@ -254,19 +270,22 @@ def init_vloc_lr_g(
     sr_dr: float = 0.02,
     eta: float | None = None,
     mask_rc: float | None = None,
+    species_bag: object = None,
 ) -> dict[str, object]:
     """setup 链一次构建并驻留长程局域势 G 表 ``vloc_lr_g``（threads / mpi / gpu）。
 
     ``method=None`` ⇒ 盒 S1 方法（当前恒 ``"mask"``，修复版 Wang mask 卷积分离）；``"erfc"``
     入口归一为 ``"erf"``（同 key / 同缓存 / ``build_count`` 不增）。参数默认与单位见模块
-    docstring（Bohr / Ha / Bohr⁻¹）。``eta`` / ``mask_rc`` 为 ``None`` ⇒ 取盒已声明值。
+    docstring（Bohr / Ha / Bohr⁻¹）。``eta`` / ``mask_rc`` 为 ``None`` ⇒ 取盒已声明值
+    （非盒取 :data:`_vloc_params.DEFAULT_ETA` / ``DEFAULT_MASK_RC``）。
 
-    顺序契约：``setup`` → ``allocate_eigensolve`` / ``allocate_kb`` → ``allocate_forces`` →
+    盒路径顺序：``setup`` → ``allocate_eigensolve``/``allocate_kb`` → ``allocate_forces`` →
     ``set_positions_charges`` → ``init_pwproj_tables`` → ``allocate_boxes`` →
-    ``init_box_cache``（S1 v_sr 样条就绪）→ ``allocate_potential`` + ``vloc_g`` push →
-    **``init_vloc_lr_g``**。同 key（positions / ``s1_key`` / ``vloc_g`` 摘要 / 方法参数未变）
-    ⇒ 驻留侧**跳过重算**。非法 ``method`` / 参数 ⇒ ``ValueError``；边界残余超门 ⇒
-    ``ValueError``（可恢复参数错误，含实测残余与建议）。
+    ``init_box_cache`` → ``allocate_potential`` + ``vloc_g`` push → **``init_vloc_lr_g``**。
+    干净非盒路径无需 ``allocate_boxes``/``init_box_cache``/``allocate_kb``/``init_pwproj_tables``：
+    ``setup`` → ``allocate_forces`` → ``set_positions_charges`` → ``allocate_potential`` +
+    ``vloc_g`` push + 逐物种 ``V_loc(r)`` 径向表（``species_bag`` 或既有 pwproj/stress 槽）
+    → **``init_vloc_lr_g``**。同 key ⇒ 驻留侧**跳过重算**；非法输入抛可恢复 ``ValueError``。
     """
     owner = _owner(session)
     track = _track(owner)
@@ -274,7 +293,11 @@ def init_vloc_lr_g(
         raise NotImplementedError(
             f"init_vloc_lr_g 不支持的 backend {track!r}（只 threads / mpi / gpu）"
         )
-    boxes = require_box_cache(session)  # B1 指纹 + 盒缓存就绪/指纹守卫
+    canonical, requested = normalize_vloc_method(method)
+    from ._boxes import boxes_descriptor  # noqa: PLC0415（避开导入环）
+
+    has_box = has_box_declaration(session)
+    boxes = require_box_cache(session) if has_box else None  # B1 指纹 + 盒缓存就绪守卫
     if not bool(getattr(owner, "potential_ready", False)):
         raise RuntimeError(
             "init_vloc_lr_g 需要 potential 组（vloc_g 槽）：先 allocate_potential 并 push vloc_g"
@@ -284,12 +307,10 @@ def init_vloc_lr_g(
         raise RuntimeError(
             "init_vloc_lr_g 需要 forces 组（positions 槽）：先 allocate_forces + set_positions_charges"
         )
-    canonical, requested = normalize_vloc_method(method)
-    from ._boxes import boxes_descriptor  # noqa: PLC0415（避开导入环）
-
+    geometry = boxes_descriptor(session) if has_box else None
     parameters = resolve_parameters(
         session,
-        boxes_descriptor(session),
+        geometry,
         canonical,
         beta_er=beta_er,
         rmax_sr=rmax_sr,
@@ -300,7 +321,8 @@ def init_vloc_lr_g(
         mask_rc=mask_rc,
     )
     reuse_box_short = bool(
-        canonical == "mask"
+        has_box
+        and canonical == "mask"
         and parameters["eta"] == parameters["box_eta"]
         and parameters["mask_rc"] == parameters["box_rc"]
         and parameters["sr_dr"] == _BOX_SR_DR
@@ -314,19 +336,38 @@ def init_vloc_lr_g(
             mesh, table = mask_radial_table(float(parameters["eta"]), float(radius))
             mask_nodes.append(np.ascontiguousarray(mesh, dtype=np.float64))
             mask_values.append(np.ascontiguousarray(table, dtype=np.float64))
-    key, parts = _vloc_lr_key(session, boxes, owner, parameters)
+    key, parts = _vloc_lr_key(session, boxes if has_box else 0, owner, parameters)
     accounting: dict[str, int] = {}
     radial: dict[str, object] | None = None
+    local_nodes: list[NDArray[np.float64]] = []
+    local_values: list[NDArray[np.float64]] = []
+    if not reuse_box_short:
+        local_nodes, local_values = local_radial_tables(
+            session, species_bag, len(parameters["z_valence"])
+        )
     if track == "gpu":
-        if canonical != "mask" or not reuse_box_short:
-            raise NotImplementedError(
-                "gpu 轨的 init_vloc_lr_g 当前只支持 method=\"mask\" 且与盒 S1 参数一致的复用路径"
-                "（erf / 自定义 mask_rc/eta 见披露项）"
-            )
         from ._gpu.box_vloc_act import prepare_vloc_lr  # noqa: PLC0415
 
         workspace = owner._open_workspace()  # type: ignore[attr-defined]
-        build_count = int(prepare_vloc_lr(session, workspace, descriptor=boxes, key=int(key)))
+        if not reuse_box_short:
+            radial = unified_vsr_tables(
+                local_nodes, local_values, mask_nodes, mask_values, parameters, canonical
+            )
+        build_count = int(
+            prepare_vloc_lr(
+                session,
+                workspace,
+                descriptor=boxes,
+                key=int(key),
+                short_nodes=None if radial is None else radial["nodes"],
+                short_values=None if radial is None else radial["values"],
+                short_cutoffs=None if radial is None else radial["cutoff_radii"],
+            )
+        )
+        if radial is None:
+            radial = gpu_box_radial_tables(
+                workspace, len(parameters["z_valence"]), parameters["mask_rc"]
+            )
         accounting = {
             "vram_bytes": int(workspace.vram_bytes()),
             "peak_vram_bytes": int(workspace.peak_vram_bytes()),
@@ -349,16 +390,17 @@ def init_vloc_lr_g(
                 np.asarray(parameters["mask_rc"], np.float64) if mask_nodes else None,
                 mask_nodes or None,
                 mask_values or None,
+                local_nodes or None,
+                local_values or None,
             )
         )
         radial = _threads_radial_tables(context, len(parameters["z_valence"]))
     else:
         from adm.rpc import ops  # noqa: PLC0415（延迟：仅 mpi 轨需要）
 
-        if canonical == "mask" and not reuse_box_short:
-            raise NotImplementedError(
-                "mpi 轨的 init_vloc_lr_g 的 mask 方法须与盒 S1 参数一致（eta/mask_rc 取盒声明；"
-                "自定义 mask_rc 未接线，见披露项）"
+        if not reuse_box_short and not local_nodes:
+            local_nodes, local_values = local_radial_tables(
+                session, species_bag, len(parameters["z_valence"])
             )
         _status, reply = owner._open(  # type: ignore[attr-defined]
             ops.OP_PREPARE_VLOC_LR,
@@ -372,10 +414,17 @@ def init_vloc_lr_g(
                 float(parameters["sr_dr"]),
                 1 if reuse_box_short else 0,
                 np.asarray(parameters["z_valence"], dtype=np.float64),
+                local_nodes,
+                local_values,
+                np.asarray(parameters["mask_rc"], dtype=np.float64)
+                if mask_nodes else np.empty(0, dtype=np.float64),
+                mask_nodes,
+                mask_values,
             ],
         )
         build_count = int(reply[0])
         owner._metadata_cache = None  # type: ignore[attr-defined]  # READY_VLOC_LR 位刷新
+        radial = mpi_radial_tables(owner, len(parameters["z_valence"]))
     v_sr_source = "box_s1" if reuse_box_short else "unified"
     shape, npt, nbytes = _grid_meta(owner)
     descriptor: dict[str, object] = {
@@ -452,12 +501,13 @@ def require_vloc_lr_g(session: object, *, box_consumption: bool = False) -> dict
     的 ``v_sr`` 与 ``vloc_lr_g`` 用不同方法/参数时显式 ``RuntimeError``（禁静默混加长短程）。
     """
     owner = _owner(session)
-    boxes = require_box_cache(session)
+    has_box = has_box_declaration(session)
+    boxes = require_box_cache(session) if has_box else 0
     descriptor = getattr(owner, _DESCRIPTOR_ATTR, None)
     if not _vloc_lr_ready(owner) or not isinstance(descriptor, dict):
         raise RuntimeError(
-            "vloc_lr_g 未构建：先按 setup 链调 allocate_boxes + init_box_cache + "
-            "allocate_potential/vloc_g push + init_vloc_lr_g(session)"
+            "vloc_lr_g 未构建：先 allocate_potential + vloc_g push + init_vloc_lr_g(session)"
+            "（盒路径还须 allocate_boxes + init_box_cache）"
         )
     if not bool(getattr(owner, "potential_ready", False)) or not bool(
         getattr(owner, "forces_ready", False)
@@ -467,7 +517,7 @@ def require_vloc_lr_g(session: object, *, box_consumption: bool = False) -> dict
         )
     from ._boxes import boxes_descriptor  # noqa: PLC0415（避开导入环）
 
-    geometry = boxes_descriptor(session)
+    geometry = boxes_descriptor(session) if has_box else None
     parameters = {
         "method": str(descriptor.get("method", "mask")),
         "eta": descriptor.get("eta"),
@@ -483,10 +533,12 @@ def require_vloc_lr_g(session: object, *, box_consumption: bool = False) -> dict
     if any(descriptor.get(field) != current[field] for field in _KEY_FIELDS):
         raise RuntimeError(
             "vloc_lr_g 的失效指纹与当前声明不符（positions / s1_key（赝势/rc/eta）/ vloc_g / "
-            "method 及方法参数 任一变化）：请按 setup 链重跑 allocate_boxes + init_box_cache + "
-            "init_vloc_lr_g(session)（禁静默陈旧/布尔 stale）"
+            "method 及方法参数 任一变化）：请重跑 init_vloc_lr_g(session)"
+            "（盒路径须先 allocate_boxes + init_box_cache；禁静默陈旧/布尔 stale）"
         )
-    if box_consumption and str(descriptor.get("v_sr_source", "")) != "box_s1":
+    if box_consumption and (
+        not has_box or str(descriptor.get("v_sr_source", "")) != "box_s1"
+    ):
         raise RuntimeError(
             "vloc_lr_g 的短程 v_sr 来源（v_sr_source = "
             f"{descriptor.get('v_sr_source')!r}，method={descriptor.get('method')!r}）与盒 S1 "
@@ -572,6 +624,7 @@ class VlocLrOps:
         sr_dr: float = 0.02,
         eta: float | None = None,
         mask_rc: float | None = None,
+        species_bag: object = None,
     ) -> dict[str, object]:
         """setup 链一次构建并驻留 ``vloc_lr_g``（见 :func:`adm.session._vloc_lr.init_vloc_lr_g`）。"""
         return init_vloc_lr_g(
@@ -584,6 +637,7 @@ class VlocLrOps:
             sr_dr=sr_dr,
             eta=eta,
             mask_rc=mask_rc,
+            species_bag=species_bag,
         )
 
     def vloc_lr_g_descriptor(self) -> dict[str, object]:

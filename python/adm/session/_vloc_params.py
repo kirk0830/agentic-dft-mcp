@@ -96,7 +96,7 @@ def species_valence(session: object, nspecies: int) -> list[float]:
 
 def resolve_parameters(
     session: object,
-    geometry: dict,
+    geometry: dict | None,
     method: str,
     *,
     beta_er: object,
@@ -107,18 +107,29 @@ def resolve_parameters(
     eta: object,
     mask_rc: object,
 ) -> dict[str, object]:
-    """归一方法参数（盒声明优先的 ``eta`` / 逐物种 ``mask_rc`` + 标量 + 逐物种 Z_κ）。"""
-    radii = np.asarray(geometry["rc_by_species"], dtype=np.float64).reshape(-1)
-    if radii.size < 1:
-        raise RuntimeError("盒几何描述符缺 rc_by_species（须先 allocate_boxes）")
-    box_eta = float(geometry["eta"]) if "eta" in geometry else DEFAULT_ETA
+    """归一方法参数（盒声明优先的 ``eta`` / 逐物种 ``mask_rc`` + 标量 + 逐物种 Z_κ）。
+
+    非盒模式（``geometry=None``）以 :data:`DEFAULT_ETA` / :data:`DEFAULT_MASK_RC` 为缺省，
+    逐物种数取 ``species_meta``（与 ``species_valence`` 同源）。
+    """
+    from ._pwproj import species_meta  # noqa: PLC0415（避开导入环）
+
+    _index, _natom, nspecies = species_meta(session)
+    if geometry is None:
+        radii = np.full(int(nspecies), DEFAULT_MASK_RC, dtype=np.float64)
+        box_eta = DEFAULT_ETA
+    else:
+        radii = np.asarray(geometry["rc_by_species"], dtype=np.float64).reshape(-1)
+        if radii.size < 1:
+            raise RuntimeError("盒几何描述符缺 rc_by_species（须先 allocate_boxes）")
+        box_eta = float(geometry["eta"]) if "eta" in geometry else DEFAULT_ETA
     if eta is None:
         eta_value = box_eta
     else:
         eta_value = _positive(eta, "eta")
     if mask_rc is None:
         mask_rc_values = [float(value) for value in radii]
-        mask_rc_source = "box"
+        mask_rc_source = "box" if geometry is not None else "default"
     else:
         mask_rc_values = [float(_positive(mask_rc, "mask_rc"))] * int(radii.size)
         mask_rc_source = "explicit"

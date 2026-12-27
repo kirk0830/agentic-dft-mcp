@@ -670,6 +670,7 @@ void CpuCalculationContext::release_prepared() noexcept {
     invalidate_box_transforms();
     natom_forces_ = 0U;
     nspecies_forces_ = 0U;
+    std::vector<std::int32_t>().swap(forces_species_index_);
     cutoff_rho_hartree_ = 0.0;
     nband_ = 0U;
     expansion_factor_ = 0U;
@@ -1107,7 +1108,7 @@ void CpuCalculationContext::prepare_forces(
     std::span<const std::int32_t> species_index, double cutoff_rho_hartree) {
     assert(setup_done_ && "prepare_forces 须在 setup 之后");
     assert(eigensolve_ready_ && "prepare_forces 须在 prepare_eigensolve 之后（消费 nband/wfc）");
-    assert(kb_ready_ && "prepare_forces 须在 prepare_kb 之后（消费 g_shifted 尺寸）");
+    // U1 收尾：非盒 AO 路径无需 prepare_kb；KB 力 scratch 的列秩由本函数逐物种 rank 求和定尺。
     assert(natom >= 1U && "natom 至少为 1");
     const std::size_t nspecies = angular_momenta_by_species.size();
     assert(nspecies >= 1U && "angular_momenta_by_species outer 至少一项");
@@ -1126,6 +1127,11 @@ void CpuCalculationContext::prepare_forces(
     const std::size_t slab_count = nplane_local_ * ngrid_x_ * ngrid_y_;
     const std::size_t ng_d = ng_local_density_;
     const std::size_t nband_max = nband_;
+    // 逐原子物种号驻留（单物种空输入 ⇒ 全 0；非盒 prepare_vloc_lr 消费同一输入）。
+    forces_species_index_.assign(natom, 0);
+    if (species_index.size() == natom) {
+        std::copy(species_index.begin(), species_index.end(), forces_species_index_.begin());
+    }
     rank_by_species_.assign(nspecies, 0U);
     atoms_by_species_.assign(nspecies, 0U);
     for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
@@ -1154,11 +1160,16 @@ void CpuCalculationContext::prepare_forces(
     ewald_g_cart_ = Buffer<double>(3U * ewald_capacity);
     ewald_g_squared_ = Buffer<double>(ewald_capacity);
     ewald_charge_structure_factor_ = Buffer<Complex>(ewald_capacity);
-    // KB 非局域力全局 scratch：内核一次消费全局 kb_p + 耦合块，按总列秩 kb_rank_ 定尺。
-    kb_force_projection_local_ = Buffer<Complex>(kb_rank_ * nband_max);
-    kb_force_projection_ = Buffer<Complex>(kb_rank_ * nband_max);
-    kb_force_gradient_local_ = Buffer<Complex>(3U * kb_rank_ * nband_max);
-    kb_force_gradient_ = Buffer<Complex>(3U * kb_rank_ * nband_max);
+    // KB 非局域力全局 scratch：内核一次消费全局 kb_p + 耦合块，按本函数逐物种总列秩定尺
+    // （与 prepare_kb 的 kb_rank_ 同值，但非盒路径无需先 prepare_kb）。
+    std::size_t total_column_rank = 0U;
+    for (const std::size_t rank : rank_by_species_) {
+        total_column_rank += rank;
+    }
+    kb_force_projection_local_ = Buffer<Complex>(total_column_rank * nband_max);
+    kb_force_projection_ = Buffer<Complex>(total_column_rank * nband_max);
+    kb_force_gradient_local_ = Buffer<Complex>(3U * total_column_rank * nband_max);
+    kb_force_gradient_ = Buffer<Complex>(3U * total_column_rank * nband_max);
 
     // D-staging：UPF 表/positions/charges 只 own 存储，内容由 Python 非热点原语填。
     positions_ = Buffer<double>(3U * natom);
@@ -3833,21 +3844,32 @@ std::uint64_t CpuCalculationContext::prepare_vloc_lr(
     std::uint64_t key, const VlocLrSpec& spec, std::span<const double> z_valence_by_species,
     std::span<const double> mask_rc_by_species,
     std::span<const std::span<const double>> mask_nodes,
-    std::span<const std::span<const double>> mask_values) {
+    std::span<const std::span<const double>> mask_values,
+    std::span<const std::span<const double>> local_nodes,
+    std::span<const std::span<const double>> local_values) {
     assert(setup_done_ && "prepare_vloc_lr 须在 setup 之后");
     assert(potential_ready_ && "prepare_vloc_lr 须先 prepare_potential（vloc_g 槽）");
     assert(forces_ready_ && "prepare_vloc_lr 须先 prepare_forces（positions 槽）");
-    assert(box_cache_ready() && "prepare_vloc_lr 须先 prepare_box_cache（S1 v_sr 样条）");
-    const std::size_t nspecies = box_short_splines_.size();
-    if (nspecies < 1U || nspecies != nspecies_forces_) {
+    const std::size_t nspecies = nspecies_forces_;
+    if (nspecies < 1U || forces_species_index_.size() != natom_forces_) {
         throw std::invalid_argument(
-            "prepare_vloc_lr: S1 物种数(" + std::to_string(nspecies) +
-            ")须与 prepare_forces 的物种数(" + std::to_string(nspecies_forces_) + ")一致");
+            "prepare_vloc_lr: 逐原子物种号表长(" + std::to_string(forces_species_index_.size()) +
+            ")须等于原子数(" + std::to_string(natom_forces_) + ")（须先 prepare_forces）");
     }
-    if (box_species_.size() != natom_forces_) {
-        throw std::invalid_argument(
-            "prepare_vloc_lr: 逐原子物种号表长(" + std::to_string(box_species_.size()) +
-            ")须等于原子数(" + std::to_string(natom_forces_) + ")（须先 prepare_box_cache）");
+    const bool use_box = box_cache_ready();
+    std::vector<std::int32_t> species_of_atom;
+    species_of_atom.reserve(natom_forces_);
+    if (use_box) {
+        if (box_species_.size() != natom_forces_) {
+            throw std::invalid_argument(
+                "prepare_vloc_lr: 盒逐原子物种号表长(" + std::to_string(box_species_.size()) +
+                ")须等于原子数(" + std::to_string(natom_forces_) + ")");
+        }
+        for (const std::uint32_t label : box_species_) {
+            species_of_atom.push_back(static_cast<std::int32_t>(label));
+        }
+    } else {
+        species_of_atom.assign(forces_species_index_.begin(), forces_species_index_.end());
     }
     if (vloc_lr_ready_ && vloc_lr_key_ == key) {
         return vloc_lr_build_count_; // 同 key ⇒ 同值不重算（计量硬门）
@@ -3867,12 +3889,13 @@ std::uint64_t CpuCalculationContext::prepare_vloc_lr(
     std::vector<std::vector<double>> radial_values(nspecies);
     std::vector<double> radial_cutoffs(nspecies, 0.0);
     if (spec.reuse_box_short) {
-        if (!mask_method) {
+        if (!use_box || !mask_method) {
             throw std::invalid_argument(
-                "prepare_vloc_lr: reuse_box_short 只适用于 method=\"mask\"（盒 S1 v_sr 是 mask 方法）");
+                "prepare_vloc_lr: reuse_box_short 只适用于已 prepare_box_cache 的 "
+                "method=\"mask\"（盒 S1 v_sr 是 mask 方法）");
         }
-        if (box_short_nodes_.size() != nspecies || box_short_node_values_.size() != nspecies ||
-            box_rc_.size() != nspecies) {
+        if (box_short_splines_.size() != nspecies || box_short_nodes_.size() != nspecies ||
+            box_short_node_values_.size() != nspecies || box_rc_.size() != nspecies) {
             throw std::invalid_argument(
                 "prepare_vloc_lr: 盒 S1 v_sr 节点/截断槽不完整（须重 prepare_box_cache）");
         }
@@ -3912,11 +3935,31 @@ std::uint64_t CpuCalculationContext::prepare_vloc_lr(
                 throw std::invalid_argument("prepare_vloc_lr: rmax_sr 须为有限正数（Bohr）");
             }
         }
+        const bool explicit_local = !local_nodes.empty() && !local_values.empty();
+        if (!explicit_local && !pwproj_ready()) {
+            throw std::invalid_argument(
+                "prepare_vloc_lr: 非盒/本地 v_sr 构建需要逐物种 V_loc 径向表（local_nodes / "
+                "local_values）或已备的 pwproj_grid_radius + stress_local_radial "
+                "（先 init_pwproj_tables / 填 V_loc 槽）");
+        }
+        if (explicit_local && (local_nodes.size() != nspecies || local_values.size() != nspecies)) {
+            throw std::invalid_argument(
+                "prepare_vloc_lr: local_nodes / local_values 逐物种项数须等于物种数(" +
+                std::to_string(nspecies) + ")");
+        }
         local_splines.reserve(nspecies);
         for (std::size_t kappa = 0U; kappa < nspecies; ++kappa) {
-            const std::span<double> grid_span = pwproj_grid_radius(kappa);
-            const std::span<const double> grid(grid_span.data(), grid_span.size());
-            const std::span<double> local = stress_local_radial(kappa);
+            std::span<const double> grid{};
+            std::span<const double> local{};
+            if (explicit_local) {
+                grid = local_nodes[kappa];
+                local = local_values[kappa];
+            } else {
+                const std::span<double> grid_span = pwproj_grid_radius(kappa);
+                const std::span<double> local_dest = stress_local_radial(kappa);
+                grid = std::span<const double>(grid_span.data(), grid_span.size());
+                local = std::span<const double>(local_dest.data(), local_dest.size());
+            }
             ShortRadialSpec radial_spec;
             radial_spec.method = spec.method;
             radial_spec.sr_dr = spec.sr_dr;
@@ -3968,7 +4011,7 @@ std::uint64_t CpuCalculationContext::prepare_vloc_lr(
     for (std::size_t kappa = 0U; kappa < nspecies; ++kappa) {
         species_positions.clear();
         for (std::size_t atom = 0U; atom < natom_forces_; ++atom) {
-            if (static_cast<std::size_t>(box_species_[atom]) != kappa) {
+            if (static_cast<std::size_t>(species_of_atom[atom]) != kappa) {
                 continue;
             }
             species_positions.push_back(positions_span[3U * atom]);

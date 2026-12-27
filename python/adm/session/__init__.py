@@ -83,6 +83,7 @@ from ._staging import (
     set_positions_charges,
 )
 from ._threads import ThreadsSession
+from ._vloc_glist import calc_vloc_lr_on_g_list
 from ._vloc_lr import init_vloc_lr_g, vloc_lr_g_descriptor
 from ._warmstart import WARM_START_RESIDUAL_NORM, init_wfc, solve_warm
 
@@ -126,6 +127,7 @@ __all__ = [
     "init_pwproj_tables",
     "init_rho_from_atomic",
     "init_stress_staging",
+    "calc_vloc_lr_on_g_list",
     "init_vloc_lr_g",
     "init_wfc",
     "invalidate_psinkr",

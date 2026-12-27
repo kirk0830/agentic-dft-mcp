@@ -23,6 +23,7 @@ import numpy as np
 import pytest
 from gpu_cases import gpu_only, gpu_session
 
+from adm import _core
 from adm.io import read_upf
 from adm.math.spline import CubicSpline1D
 from adm.session import Session, init_box_cache, init_pwproj_tables, set_positions_charges
@@ -123,9 +124,19 @@ def test_gpu_box_cache_tables_match_cpu(si_upf: dict, refine: int | None) -> Non
             nmesh = int(np.asarray(si_upf["mesh"]["r"]).size)
             channels = len(si_upf["nonlocal"]["beta"])
             # wave-38/RS-C1：box_beta_spline 槽 = 掩模带限投影子样条（节点 {0} ∪ mask_nodes，
-            # 区间数 = mask 节点数 200）；box_short_spline 仍在 pwproj 网格 (nmesh−1)。
-            mask_count = int(mask_radial_table(ETA, RC)[0].size)
-            spline_bytes = 8 * 4 * (channels * mask_count + (nmesh - 1))
+            # 区间数 = mask 节点数 200）；U1 收尾：box_short_spline + box_short_nodes 均走统一
+            # C++ v_sr 构建器的均匀 sr 网格（与 threads box_short_nodes_ 同源）。
+            mask_nodes, mask_values = mask_radial_table(ETA, RC)
+            mask_count = int(mask_nodes.size)
+            sr_result = _core.pw.build_short_radial_spline(
+                np.asarray(si_upf["mesh"]["r"], dtype=np.float64),
+                np.asarray(si_upf["local"], dtype=np.float64),
+                np.ascontiguousarray(mask_nodes, dtype=np.float64),
+                np.ascontiguousarray(mask_values, dtype=np.float64),
+                "mask", 0.0, RC, 20.0, 0.5, 0.0, 0.02,
+            )
+            sr_count = int(np.asarray(sr_result["nodes"]).size)
+            spline_bytes = 8 * (4 * channels * mask_count + 4 * (sr_count - 1) + sr_count)
             points = int(descriptor["vloc_sr_point_count"])
             uniform = int(descriptor["beta_y_uniform_offsets"][-1])
             spherical = int(descriptor["beta_y_spherical_offsets"][-1])
@@ -213,12 +224,23 @@ def test_gpu_box_cache_s1_spline_matches_cpp(si_upf: dict) -> None:
 
         local = np.asarray(si_upf["local"], dtype=np.float64).reshape(-1)
         mask_nodes, mask_values = mask_radial_table(ETA, RC)
-        mask_at_nodes = CubicSpline1D(mask_nodes, mask_values, boundary="not_a_knot").evaluate(nodes)
-        mask_at_nodes = np.where(nodes <= RC, mask_at_nodes, 0.0)
-        short_ref = CubicSpline1D(nodes, local * mask_at_nodes, boundary="not_a_knot")
+        # U1 收尾（机制 G 单轨红线）：GPU 的 v_sr 直接消费统一 C++ 构建器产物，
+        # 节点 = box_short_nodes 槽（均匀 sr 网格），旧 V_loc·m 公式已删除。
+        short_result = _core.pw.build_short_radial_spline(
+            nodes, local,
+            np.ascontiguousarray(mask_nodes, dtype=np.float64),
+            np.ascontiguousarray(mask_values, dtype=np.float64),
+            "mask", 0.0, RC, 20.0, 0.5, 0.0, 0.02,
+        )
+        sr_nodes = np.asarray(short_result["nodes"], dtype=np.float64)
+        sr_values = np.asarray(short_result["values"], dtype=np.float64)
+        assert np.array_equal(
+            np.asarray(cupy.asnumpy(workspace.array("box_short_nodes", 0))), sr_nodes
+        )
+        short_ref = CubicSpline1D(sr_nodes, sr_values, boundary="not_a_knot")
         short_gpu = cupy.asnumpy(
             evaluate_spline(
-                cupy, workspace.array("box_short_spline", 0), cupy.asarray(nodes),
+                cupy, workspace.array("box_short_spline", 0), cupy.asarray(sr_nodes),
                 cupy.asarray(queries),
             )
         )

@@ -227,6 +227,7 @@ def _lr_stress_device(owner, workspace, boxes, volume):
     diagonal = cupy.zeros((), dtype=cupy.float64)
     for kappa in range(nspecies):
         nodes = workspace.array("pwproj_grid_radius", kappa).reshape(-1)
+        short_nodes = workspace.array("box_short_nodes", kappa).reshape(-1)
         radial_weights = workspace.array("pwproj_grid_weights", kappa).reshape(-1)
         spline = workspace.array("box_short_spline", kappa)
         local_radial = staging.slot("local_radial", kappa)
@@ -234,8 +235,8 @@ def _lr_stress_device(owner, workspace, boxes, volume):
         valence = staging.slot("valence_charge", kappa).reshape(-1)[0]
         vloc = workspace.array("vloc_form_factor", kappa)
         short_range_radius = float(cutoff_by_species[kappa])
-        radial_fourier = _radial_fourier(cupy, spline, nodes, short_range_radius, unique)
-        radial_deriv = _radial_fourier_deriv(cupy, spline, nodes, short_range_radius, unique)
+        radial_fourier = _radial_fourier(cupy, spline, short_nodes, short_range_radius, unique)
+        radial_deriv = _radial_fourier_deriv(cupy, spline, short_nodes, short_range_radius, unique)
         local_deriv = _local_derivative_device(
             cupy, nodes, radial_weights, local_radial, g_squared, volume, valence
         )

@@ -7,8 +7,9 @@
 后自行修改再喂纯函数即可立即改变点势输出（方法开发干预缝，ADR-0056）。
 
 **搬运账**：表 = 每物种 ``n_sr``（默认 rc/sr_dr ≈ 200）个 float64 × 2（节点/值）+ 标量截断
-半径；threads 轨从 C++ 驻留槽读回（一次性、setup 级）；mpi 轨驻留侧分片不含该小表 ⇒ 读回
-显式报错（未接线，见回传披露项）；gpu 轨同表由盒 S1/device 建表侧给。
+半径；threads 轨从 C++ 驻留槽读回（一次性、setup 级）；mpi 轨经
+``OP_VLOC_SR_TABLES`` 从 server 显式读回同一张小表（setup 一次）；gpu 轨由统一 C++
+构建器产物在 setup 一次下推，三轨与纯函数逐位/容差同源。
 """
 
 from __future__ import annotations

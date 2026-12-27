@@ -653,9 +653,11 @@ public:
     // 分配恒等式 V_sr(G)+V_lr(G)=vloc_g(G) 由它闭合；禁第二套相位求和/径向 FT）。
     // 驻留侧就地构建（无 host 大数组下行）：每 rank 只算本 rank 的 density G 行（逐行 pointwise
     // ⇒ 与 rank 数逐位无关）。
-    // 前置：setup + prepare_potential（vloc_g 槽）+ prepare_forces（positions 槽）+
-    //       prepare_box_cache（S1 v_sr 样条 + 逐原子物种号）。`key` = sha256(positions 指纹 ‖
-    //       s1_key ‖ vloc_g 内容指纹)：相同且就绪 ⇒ 跳过重算（计量 = `vloc_lr_build_count`）。
+    // 前置：setup + prepare_potential（vloc_g 槽）+ prepare_forces（positions 槽 +
+    //       逐原子物种号驻留）；盒复用路径还需 prepare_box_cache，非盒路径用显式逐物种 V_loc
+    //       径向表（或已备的 pwproj_grid_radius + stress_local_radial）现场建统一 v_sr 样条。
+    //       `key` = sha256(positions 指纹 ‖ s1_key ‖ vloc_g 内容指纹 ‖ 方法参数)：相同且就绪 ⇒
+    //       跳过重算（计量 = `vloc_lr_build_count`）。
     // 失效：setup/clean、prepare_potential、prepare_forces、prepare_boxes、prepare_pwproj、
     //       S1 重建（prepare_box_cache rebuild_spline）均作废（无布尔 stale 旗标）。
     // 返回累计构建计数（u64）。
@@ -683,7 +685,9 @@ public:
                                   std::span<const double> z_valence_by_species,
                                   std::span<const double> mask_rc_by_species,
                                   std::span<const std::span<const double>> mask_nodes,
-                                  std::span<const std::span<const double>> mask_values);
+                                  std::span<const std::span<const double>> mask_values,
+                                  std::span<const std::span<const double>> local_nodes = {},
+                                  std::span<const std::span<const double>> local_values = {});
     //: 本次 `vloc_lr_g` 构建所用的逐物种 `v_sr` 径向表（显式读回；硬门 3）。缺槽 ⇒ 空。
     std::size_t vloc_sr_nspecies() const noexcept;
     std::span<double> vloc_sr_radial_nodes(std::size_t kappa);
@@ -991,6 +995,9 @@ private:
     std::vector<std::size_t> species_column_offsets_;
     std::size_t natom_forces_ = 0;
     std::size_t nspecies_forces_ = 0;
+    // U1 收尾：prepare_forces 已传入的逐原子物种号驻留（与 forces_ready_ 同寿命；
+    // 非盒 prepare_vloc_lr 复用，非平行新表）。
+    std::vector<std::int32_t> forces_species_index_;
     double cutoff_rho_hartree_ = 0.0;
     bool forces_ready_ = false;
     // T3c-4b E 组：10 条 staging（Python 填）+ 17 条 scratch（核写）+ Ewald 表容量。

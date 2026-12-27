@@ -1643,11 +1643,11 @@ void expose_binding(py::module_& scope) {
                double beta_er, double rmax_sr, double tol_sr_boundary, double tol_mask_boundary,
                double sr_dr, bool reuse_box_short, py::handle z_valence_by_species,
                py::handle mask_rc_by_species, py::handle mask_nodes,
-               py::handle mask_values) -> std::uint64_t {
+               py::handle mask_values, py::handle local_nodes,
+               py::handle local_values) -> std::uint64_t {
                 require_setup(context, "prepare_vloc_lr");
                 require_ready(context.potential_ready(), "prepare_vloc_lr");
                 require_ready(context.forces_ready(), "prepare_vloc_lr");
-                require_ready(context.box_cache_ready(), "prepare_vloc_lr");
                 const std::vector<double> z_values =
                     optional_flat_vector(z_valence_by_species, "z_valence_by_species");
                 const std::vector<double> rc_values =
@@ -1658,6 +1658,12 @@ void expose_binding(py::module_& scope) {
                 const std::vector<std::span<const double>> value_spans =
                     mask_values.is_none() ? std::vector<std::span<const double>>()
                                           : const_flat_spans<double>(mask_values, "mask_values");
+                const std::vector<std::span<const double>> local_node_spans =
+                    local_nodes.is_none() ? std::vector<std::span<const double>>()
+                                          : const_flat_spans<double>(local_nodes, "local_nodes");
+                const std::vector<std::span<const double>> local_value_spans =
+                    local_values.is_none() ? std::vector<std::span<const double>>()
+                                           : const_flat_spans<double>(local_values, "local_values");
                 CpuCalculationContext::VlocLrSpec spec;
                 spec.method = method;
                 spec.beta_er = beta_er;
@@ -1670,7 +1676,8 @@ void expose_binding(py::module_& scope) {
                 {
                     py::gil_scoped_release release;
                     count = context.prepare_vloc_lr(key, spec, z_values, rc_values, node_spans,
-                                                    value_spans);
+                                                    value_spans, local_node_spans,
+                                                    local_value_spans);
                 }
                 return count;
             },
@@ -1679,7 +1686,8 @@ void expose_binding(py::module_& scope) {
             py::arg("tol_mask_boundary") = 1e-3, py::arg("sr_dr") = 0.02,
             py::arg("reuse_box_short") = false, py::arg("z_valence_by_species") = py::none(),
             py::arg("mask_rc_by_species") = py::none(), py::arg("mask_nodes") = py::none(),
-            py::arg("mask_values") = py::none(),
+            py::arg("mask_values") = py::none(), py::arg("local_nodes") = py::none(),
+            py::arg("local_values") = py::none(),
             "setup 链一次构建并驻留长程局域势 G 表 vloc_lr_g（U1：`v_sr` 方法显式分派）：\n"
             "V_lr(G) = vloc_g(G) − (1/Ω)·Σ_κ S_κ(G)·v̂_sr,κ(|G|)（驻留侧就地构建；S_κ 消费既有结构\n"
             "因子核，v̂_sr 消费 v_sr 样条求积）。\n"
@@ -1687,6 +1695,8 @@ void expose_binding(py::module_& scope) {
             "mask_rc_by_species/mask_nodes/mask_values）；method=\"erf\"（\"erfc\" 由入口归一）：\n"
             "v_sr(r) = V_loc(r) + Z_κ·erf(β_er·r)/r（逐物种 z_valence_by_species）。\n"
             "reuse_box_short=True（仅 mask 且参数与盒 S1 一致）⇒ 直接复用盒 S1 v_sr 样条（同一对象）。\n"
+            "无盒缓存时逐原子物种号取 prepare_forces 驻留输入，V_loc 径向表取 local_nodes/local_values\n"
+            "（或已备 pwproj_grid_radius + stress_local_radial）。\n"
             "边界残余超 tol_mask_boundary / tol_sr_boundary ⇒ ValueError（可恢复参数错误）。\n"
             "key 相同且就绪 ⇒ 跳过重算（同值不重算）。返回累计构建计数。")
         .def(

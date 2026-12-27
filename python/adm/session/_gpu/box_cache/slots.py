@@ -86,7 +86,7 @@ def box_spherical_slot_matches(
 
 
 def allocate_box_splines(
-    workspace: GpuWorkspace, beta_shapes: list, short_shapes: list
+    workspace: GpuWorkspace, beta_shapes: list, short_shapes: list, short_node_shapes: list
 ) -> None:
     """S1 盒径向样条 device 槽（逐物种 ``(channels, 4, nmesh-1)``，同形复用 + 清零）。"""
     workspace.require("boxes")
@@ -96,6 +96,10 @@ def allocate_box_splines(
     )
     workspace._per_index(
         "box_short_spline", [tuple(int(v) for v in shape) for shape in short_shapes],
+        workspace.cupy.float64,
+    )
+    workspace._per_index(
+        "box_short_nodes", [tuple(int(v) for v in shape) for shape in short_node_shapes],
         workspace.cupy.float64,
     )
     workspace.box_spline_ready = True

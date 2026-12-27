@@ -685,11 +685,20 @@ constexpr std::array<Kind, 12> PREPARE_BOX_CACHE_REQUEST{
     Kind::U64,   Kind::U64,   Kind::F64,   Kind::ARRAY,  Kind::ARRAY,
     Kind::U64,   Kind::ARRAY};
 constexpr std::array<Kind, 2> PREPARE_BOX_CACHE_REPLY{Kind::U64, Kind::U64};
-//: wave-22/B2b（ADR-0064 D6.4/D6.5）：vloc_lr_g 构建 `[key u64]` → `[build_count u64]`；
+//: wave-22/B2b（ADR-0064 D6.4/D6.5）：vloc_lr_g 构建 → `[build_count u64]`；
+//: U1 收尾：尾部纯追加 method/参数/local_nodes/local_values ragged（共 11 字段）；
 //: psinkr 惰性 ensure `[ik u32, iband u32, wfc_version u64]` → `[ifft_count u64]`。
 //: wire 纯追加、不 bump `RPC_VERSION`。
-constexpr std::array<Kind, 1> PREPARE_VLOC_LR_REQUEST{Kind::U64};
+constexpr std::array<Kind, 14> PREPARE_VLOC_LR_REQUEST{
+    Kind::U64,    Kind::U32,    Kind::F64,    Kind::F64,   Kind::F64,
+    Kind::F64,    Kind::F64,    Kind::U32,    Kind::ARRAY, Kind::RAGGED,
+    Kind::RAGGED, Kind::ARRAY,  Kind::RAGGED, Kind::RAGGED};
 constexpr std::array<Kind, 1> PREPARE_VLOC_LR_REPLY{Kind::U64};
+//: U1 收尾：逐物种 v_sr 径向小表显式读回 `[kappa u32]` →
+//: `[nodes f64 ARRAY, values f64 ARRAY, cutoff_radius f64]`。
+constexpr std::array<Kind, 1> VLOC_SR_RADIAL_TABLES_REQUEST{Kind::U32};
+constexpr std::array<Kind, 3> VLOC_SR_RADIAL_TABLES_REPLY{
+    Kind::ARRAY, Kind::ARRAY, Kind::F64};
 //: wave-22/B3（ADR-0064 D6.3/D6.5）：盒局域 FFT / NUFFT 句柄备料。
 //: BOX_FFT `[key u64]` → `[plan_build_count u64, plan_bytes u64]`；
 //: BOX_SPECTRAL `[kernel_width u32, key u64]` → `[window_build_count u64, window_bytes u64,
@@ -801,6 +810,7 @@ constexpr Schema SCHEMAS[] = {
     {OP_PREPARE_BOX_SPHERICAL, PREPARE_BOX_SPHERICAL_REQUEST, NO_FIELDS},
     {OP_PREPARE_BOX_CACHE, PREPARE_BOX_CACHE_REQUEST, PREPARE_BOX_CACHE_REPLY},
     {OP_PREPARE_VLOC_LR, PREPARE_VLOC_LR_REQUEST, PREPARE_VLOC_LR_REPLY},
+    {OP_VLOC_SR_TABLES, VLOC_SR_RADIAL_TABLES_REQUEST, VLOC_SR_RADIAL_TABLES_REPLY},
     {OP_PREPARE_BOX_FFT, PREPARE_BOX_FFT_REQUEST, PREPARE_BOX_FFT_REPLY},
     {OP_PREPARE_BOX_SPECTRAL, PREPARE_BOX_SPECTRAL_REQUEST, PREPARE_BOX_SPECTRAL_REPLY},
     {OP_PREPARE_BOX_RANK, PREPARE_BOX_RANK_REQUEST, PREPARE_BOX_RANK_REPLY},
