@@ -65,8 +65,9 @@ BOX_GEOMETRY_FIELDS = (
 #: 球格点求积两表 device 槽名（wave-21/E4；G2 GPU device 化：allocate_boxes 一次下推）。
 BOX_SPHERICAL_FIELDS = ("box_spherical_points", "box_spherical_weights")
 
-#: S1 盒径向样条 device 槽（G2；逐物种 ``(channels, 4, nmesh-1)``：constant/linear/quadratic/cubic）。
-BOX_SPLINE_FIELDS = ("box_beta_spline", "box_short_spline")
+#: S1 盒径向样条 device 槽（G2；``box_short_nodes`` = 统一 C++ ``v_sr`` 均匀 sr 节点，
+#: ``box_short_spline`` = 逐物种 ``(channels, 4, n-1)``：constant/linear/quadratic/cubic）。
+BOX_SPLINE_FIELDS = ("box_beta_spline", "box_short_spline", "box_short_nodes")
 
 #: S2 盒缓存表 + C20 ∇βY 梯度表 device 槽名（G2；名同 threads/MPI 访问器；顺序稳定）。
 BOX_CACHE_TABLE_FIELDS = (
@@ -161,6 +162,7 @@ FIELDS: dict[str, FieldSpec] = {
     # init_box_cache（G2）：S1 样条槽（逐物种）+ S2 七表 + ∇βY 梯度表
     "box_beta_spline": FieldSpec(np.float64, SPECIES, "boxes"),
     "box_short_spline": FieldSpec(np.float64, SPECIES, "boxes"),
+    "box_short_nodes": FieldSpec(np.float64, SPECIES, "boxes"),
     "box_beta_y_uniform": FieldSpec(np.float64, NONE, "boxes"),
     "box_beta_y_uniform_gradient": FieldSpec(np.float64, NONE, "boxes"),
     "box_beta_y_spherical": FieldSpec(np.float64, NONE, "boxes"),

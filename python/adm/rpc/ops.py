@@ -89,6 +89,10 @@ OP_PREPARE_BOX_SPECTRAL = 0x0136
 #: （长 2·nrank）+ ``route`` int64 一维（长 nbox）；回复 = ``build_count`` u64（同值不重建）。
 #: 守卫 = SETUP + PREPARE_BOXES；wire 纯追加、不 bump ``VERSION``。
 OP_PREPARE_BOX_RANK = 0x0137
+#: U1 收尾：v_sr 逐物种径向小表显式读回（ADR-0056 数据面；每物种 KB 级 setup 小表）。
+#: payload = ``kappa`` u32；回复 = ``[nodes f64 数组, values f64 数组, cutoff_radius f64]``。
+#: 守卫 = PREPARE_VLOC_LR；wire 纯追加、不 bump ``VERSION``。
+OP_VLOC_SR_TABLES = 0x0138
 
 # ---- 服务端原语（0x02xx）：数值热点 + 序列打包 + 纯通信交换 -------------------------
 # 段语义与 C++ `include/adm/rpc/ops.h` 镜像：0x02xx 为不经 FETCH/PUSH 场数据平面、直读驻留
@@ -375,7 +379,13 @@ REQUEST_SCHEMA: dict[int, tuple[str, ...]] = {
     ),
     # wave-22/B2b：长程局域势 G 表构建（key u64；驻留侧就地构建）；psinkr 惰性 ensure
     # （[ik, iband, wfc_version]；标签相同 ⇒ 零 iFFT）。wire 纯追加不 bump VERSION。
-    OP_PREPARE_VLOC_LR: (U64,),
+    # U1（ADR-0087 A2）：尾部纯追加方法分派 —— method 码 u32（0=mask/1=erf，"erfc" 客户端
+    # 归一为 "erf"）+ 5 个方法参数 f64（beta_er/rmax_sr/tol_sr_boundary/tol_mask_boundary/
+    # sr_dr）+ reuse_box_short u32 + 逐物种 z_valence f64 数组（erf 用）。
+    # U1 收尾：尾部纯追加逐物种 V_loc 径向表（local_nodes/local_values ragged；非盒独立模式）。
+    OP_PREPARE_VLOC_LR: (U64, U32, F64, F64, F64, F64, F64, U32, ARRAY, RAGGED, RAGGED,
+                         ARRAY, RAGGED, RAGGED),
+    OP_VLOC_SR_TABLES: (U32,),
     # wave-22/B3：盒局域 FFT / NUFFT 句柄备料（key / width+key）。
     OP_PREPARE_BOX_FFT: (U64,),
     OP_PREPARE_BOX_SPECTRAL: (U32, U64),
@@ -453,6 +463,7 @@ REPLY_SCHEMA: dict[int, tuple[str, ...]] = {
     OP_PREPARE_BOX_CACHE: (U64, U64),
     # wave-22/B2b：vloc_lr_g 累计构建计数；psinkr 累计 iFFT 计数（度量硬门）。
     OP_PREPARE_VLOC_LR: (U64,),
+    OP_VLOC_SR_TABLES: (ARRAY, ARRAY, F64),
     # wave-22/B3：盒局域 FFT = (计米 count, plan_bytes)；NUFFT = (count, window_bytes,
     # plan_bytes, padded_shapes int64 (nbox,3) 数组)。
     OP_PREPARE_BOX_FFT: (U64, U64),

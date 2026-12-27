@@ -615,6 +615,84 @@ void expose_pw(py::module_& scope) {
         "显式拒绝（ValueError）：样条非单通道 / nodes 长与样条节点数不符 / 节点数 < 4 /\n"
         "cutoff_radius 非有限或 ≤ 0 / 非一维数组。计算段释放 GIL；本地核（无 MPI 通信）。");
 
+    // U1（ADR-0087 增补 A2）：统一 v_sr 径向样条构建器（mask 卷积修复版 / erf 平行；C++ 唯一实现）。
+    scope.def(
+        "build_short_radial_spline",
+        [](const py::handle& local_nodes, const py::handle& local_values, py::handle mask_nodes,
+           py::handle mask_values, const std::string& method, double z_valence, double rc_mask,
+           double rmax_sr, double beta_er, double tol_boundary, double sr_dr) -> py::dict {
+            py::array node_array = checked_array(local_nodes, py::dtype::of<double>(),
+                                                 "local_nodes");
+            py::array value_array = checked_array(local_values, py::dtype::of<double>(),
+                                                  "local_values");
+            if (node_array.ndim() != 1 || value_array.ndim() != 1) {
+                throw py::value_error("local_nodes / local_values 须为一维 float64 数组");
+            }
+            const std::span<const double> node_span(
+                static_cast<const double*>(node_array.data()),
+                static_cast<std::size_t>(node_array.size()));
+            const std::span<const double> value_span(
+                static_cast<const double*>(value_array.data()),
+                static_cast<std::size_t>(value_array.size()));
+            std::span<const double> mask_node_span;
+            std::span<const double> mask_value_span;
+            py::array mask_node_array;
+            py::array mask_value_array;
+            if (!mask_nodes.is_none() && !mask_values.is_none()) {
+                mask_node_array =
+                    checked_array(mask_nodes, py::dtype::of<double>(), "mask_nodes");
+                mask_value_array =
+                    checked_array(mask_values, py::dtype::of<double>(), "mask_values");
+                if (mask_node_array.ndim() != 1 || mask_value_array.ndim() != 1) {
+                    throw py::value_error("mask_nodes / mask_values 须为一维 float64 数组");
+                }
+                mask_node_span = std::span<const double>(
+                    static_cast<const double*>(mask_node_array.data()),
+                    static_cast<std::size_t>(mask_node_array.size()));
+                mask_value_span = std::span<const double>(
+                    static_cast<const double*>(mask_value_array.data()),
+                    static_cast<std::size_t>(mask_value_array.size()));
+            }
+            ShortRadialSpec spec;
+            spec.method = method;
+            spec.z_valence = z_valence;
+            spec.rc_mask = rc_mask;
+            spec.rmax_sr = rmax_sr;
+            spec.beta_er = beta_er;
+            spec.tol_boundary = tol_boundary;
+            spec.sr_dr = sr_dr;
+            ShortRadialResult radial = [&]() {
+                py::gil_scoped_release release;
+                return build_short_radial_spline(node_span, value_span, mask_node_span,
+                                                 mask_value_span, spec);
+            }();
+            py::dict result;
+            result["spline"] = py::cast(std::move(radial.spline));
+            py::array_t<double> radial_nodes(radial.nodes.size());
+            py::array_t<double> radial_values(radial.values.size());
+            if (!radial.nodes.empty()) {
+                std::copy(radial.nodes.begin(), radial.nodes.end(), radial_nodes.mutable_data());
+                std::copy(radial.values.begin(), radial.values.end(), radial_values.mutable_data());
+            }
+            result["nodes"] = radial_nodes;
+            result["values"] = radial_values;
+            result["cutoff_radius"] = radial.cutoff_radius;
+            result["boundary_max"] = radial.boundary_max;
+            result["method"] = spec.method;
+            return result;
+        },
+        py::arg("local_nodes"), py::arg("local_values"), py::arg("mask_nodes") = py::none(),
+        py::arg("mask_values") = py::none(), py::arg("method") = "mask",
+        py::arg("z_valence") = 0.0, py::arg("rc_mask") = 4.0, py::arg("rmax_sr") = 20.0,
+        py::arg("beta_er") = 0.5, py::arg("tol_boundary") = 0.0, py::arg("sr_dr") = 0.02,
+        "统一 v_sr 径向样条构建器（U1；ADR-0087 增补 A2）：返回 dict\n"
+        "{spline, nodes, values, cutoff_radius, boundary_max, method}。\n"
+        "method=\"mask\"：v_sr(r) = V_loc(r) − (m*V_loc)(r)（mask = build_mask 产出的径向表，\n"
+        "rc_mask = r_c Bohr；r > rc 严格 0）；method=\"erf\"：v_sr(r) = V_loc(r) + Z·erf(β r)/r\n"
+        "（z_valence = Z_κ，beta_er = β Bohr⁻¹，rmax_sr = 短程上限 Bohr；r→0 用解析极限）。\n"
+        "节点 = 均匀 sr 网格 r_i = i·sr_dr 覆盖到截断；tol_boundary > 0 时边界残余超限抛\n"
+        "ValueError（可恢复参数错误，含实测残余与建议）。");
+
     // wave-21/W4（ADR-0063 D3、ADR-0060 D2/D10/D11）：任意点集波函数取值核
     // ψ(r_p)=Σ_G c_G·e^{iG·r}（无 1/√Ω）。入参零拷贝借用、出参新数组、计算段放 GIL；
     // 本地核（无 MPI 通信；OMP 点块并行、每点对 G 顺序归约 ⇒ 逐位与线程数无关）。

@@ -7,12 +7,14 @@
 ``(channels, 4, intervals)``）。求值/导数含端点一阶导线性外推，逐式同构
 ``CubicSpline1D::evaluate_channel`` / ``evaluate_channel_derivative``。
 
-**S1 构建**（``build_beta_radial_spline`` / ``build_masked_projector_spline`` /
-``build_short_radial_spline``，同 C++ ``adm/pw/box_cache.cpp``）：β 族（``r·β`` 通道表 → β；
+**S1 构建**（``build_beta_radial_spline`` / ``build_masked_projector_spline``，同 C++
+``adm/pw/box_cache.cpp``）：β 族（``r·β`` 通道表 → β；
 ``r[0] = 0`` 首点按 l'Hôpital ``β(0) = f'(0)`` 取同节点 f 表样条的端点斜率）、Wang 带限
 投影子（wave-38/RS-C1，ADR-0084 D1：``w_m = β/m`` → 径向球 Bessel FT → 带限 ``|q|<2η/r_c``
-→ 逆 FT → ``g = w_m'·m``，同 C++ ``build_masked_projector_spline`` 逐式同序）与 v_sr
-（``V_loc·m``，``m(r > rc)`` 严格 0）。
+→ 逆 FT → ``g = w_m'·m``，同 C++ ``build_masked_projector_spline`` 逐式同序）。
+``v_sr`` 样条由统一 C++ 构建器 ``adm::build_short_radial_spline`` 在 setup 一次性产出节点/值
+后下推 device（本模块仅以 :func:`calc_spline_coefficients` 建同一 NOT_A_KNOT 样条系数，
+**无 GPU 侧第二套 ``v_sr`` 公式**；U1 收尾，机制 G 单轨红线）。
 
 **S2 求值**（``calc_beta_y_table`` / ``calc_beta_y_gradient`` / ``calc_short_box_table``）：
 球谐复用 :func:`adm.scf.pwproj_gpu.calc_real_spherical_harmonic`（ADR-0052 D2 唯一
@@ -41,7 +43,6 @@ if TYPE_CHECKING:
 __all__ = [
     "build_beta_radial_spline",
     "build_masked_projector_spline",
-    "build_short_radial_spline",
     "calc_beta_y_gradient",
     "calc_beta_y_table",
     "calc_short_box_gradient_table",
@@ -366,36 +367,6 @@ def build_masked_projector_spline(
         channel_values.append(wprime * mask_output)
     stacked = cupy.stack(channel_values, axis=0)
     return calc_spline_coefficients(cupy, output_nodes, stacked)
-
-
-def build_short_radial_spline(
-    cupy,
-    nodes: cp.ndarray,
-    local_values: cp.ndarray | np.ndarray,
-    mask_nodes: cp.ndarray,
-    mask_values: cp.ndarray,
-    cutoff_radius: float,
-) -> cp.ndarray:
-    """S1 v_sr 径向样条（``V_loc·m``；同 C++ ``build_short_radial_spline``）。"""
-    node = cupy.asarray(nodes, dtype=cupy.float64).reshape(-1)
-    local = cupy.asarray(local_values, dtype=cupy.float64).reshape(-1)
-    mask_node = cupy.asarray(mask_nodes, dtype=cupy.float64).reshape(-1)
-    mask_value = cupy.asarray(mask_values, dtype=cupy.float64).reshape(-1)
-    if int(local.size) != int(node.size):
-        raise ValueError(
-            f"V_loc 表长({int(local.size)})须等于节点数({int(node.size)})"
-        )
-    if int(mask_value.size) != int(mask_node.size):
-        raise ValueError(
-            f"mask 表长({int(mask_value.size)})须等于 mask 节点数({int(mask_node.size)})"
-        )
-    if not float(cutoff_radius) > 0.0 or not np.isfinite(float(cutoff_radius)):
-        raise ValueError(f"cutoff_radius 须为有限正数（Bohr），收到 {cutoff_radius!r}")
-    mask_coeff = calc_spline_coefficients(cupy, mask_node, mask_value[None, :])
-    mask_at_nodes = evaluate_spline(cupy, mask_coeff, mask_node, node)[0]
-    # m(r > rc) 严格 0（与 C++ 截断口径一致）⇒ v_sr 节点值同为 0。
-    mask_at_nodes = cupy.where(node <= float(cutoff_radius), mask_at_nodes, 0.0)
-    return calc_spline_coefficients(cupy, node, (local * mask_at_nodes)[None, :])
 
 
 def calc_beta_y_table(

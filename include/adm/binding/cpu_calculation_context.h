@@ -653,13 +653,46 @@ public:
     // 分配恒等式 V_sr(G)+V_lr(G)=vloc_g(G) 由它闭合；禁第二套相位求和/径向 FT）。
     // 驻留侧就地构建（无 host 大数组下行）：每 rank 只算本 rank 的 density G 行（逐行 pointwise
     // ⇒ 与 rank 数逐位无关）。
-    // 前置：setup + prepare_potential（vloc_g 槽）+ prepare_forces（positions 槽）+
-    //       prepare_box_cache（S1 v_sr 样条 + 逐原子物种号）。`key` = sha256(positions 指纹 ‖
-    //       s1_key ‖ vloc_g 内容指纹)：相同且就绪 ⇒ 跳过重算（计量 = `vloc_lr_build_count`）。
+    // 前置：setup + prepare_potential（vloc_g 槽）+ prepare_forces（positions 槽 +
+    //       逐原子物种号驻留）；盒复用路径还需 prepare_box_cache，非盒路径用显式逐物种 V_loc
+    //       径向表（或已备的 pwproj_grid_radius + stress_local_radial）现场建统一 v_sr 样条。
+    //       `key` = sha256(positions 指纹 ‖ s1_key ‖ vloc_g 内容指纹 ‖ 方法参数)：相同且就绪 ⇒
+    //       跳过重算（计量 = `vloc_lr_build_count`）。
     // 失效：setup/clean、prepare_potential、prepare_forces、prepare_boxes、prepare_pwproj、
     //       S1 重建（prepare_box_cache rebuild_spline）均作废（无布尔 stale 旗标）。
     // 返回累计构建计数（u64）。
-    std::uint64_t prepare_vloc_lr(std::uint64_t key);
+    // 〔U1（ADR-0087 增补 A2，2026-12-27）：`v_sr` 公式按 `method` 显式分派〕
+    //   - `method="mask"`：`v_sr(r) = V_loc(r) − (m*V_loc)(r)`（mask 表由调用方给，`rc_mask`
+    //     逐物种）；`method="erf"`：`v_sr(r) = V_loc(r) + Z_κ erf(β_er r)/r`（`z_valence` 逐
+    //     物种、`beta_er`（Bohr⁻¹）、`rmax_sr`（Bohr））。`"erfc"` 须由入口归一为 `"erf"`。
+    //   - `reuse_box_short=true`（method="mask" 且参数与盒 S1 完全一致）：直接复用
+    //     `box_short_splines_`（与 `box_short_values`/盒力应力**同一对象**），保证盒 SR/LR 同源。
+    //   - 否则用统一构建器 `adm::build_short_radial_spline` 现场建本地 `v_sr` 样条（节点 =
+    //     均匀 sr 网格），并把每物种径向表（节点/值/截断）存入 `vloc_sr_*` 槽供显式读回
+    //     （`vloc_sr_radial_*` 访问器；KB 级小表，setup 一次）。
+    //   - 边界残余门：mask 用 `tol_mask_boundary`、erf 用 `tol_sr_boundary`（≤ 0 ⇒ 不设门）；
+    //     超限抛 std::invalid_argument（可恢复参数错误，含实测残余与建议）。
+    struct VlocLrSpec {
+        std::string method = "mask";       // "mask" | "erf"（"erfc" 入口归一为 "erf"）
+        double beta_er = 0.5;              // erf：β_er（Bohr⁻¹）
+        double rmax_sr = 20.0;             // erf：rmax_sr（Bohr）
+        double tol_sr_boundary = 1e-7;     // erf：边界残余上限（Ha）
+        double tol_mask_boundary = 1e-3;   // mask：边界残余上限（Ha；Si 实测 rc=4 → 9.7e-5）
+        double sr_dr = 0.02;               // 均匀 sr 节点步长（Bohr）
+        bool reuse_box_short = false;      // true ⇒ 复用 box_short_splines_（与盒 S1 同源）
+    };
+    std::uint64_t prepare_vloc_lr(std::uint64_t key, const VlocLrSpec& spec,
+                                  std::span<const double> z_valence_by_species,
+                                  std::span<const double> mask_rc_by_species,
+                                  std::span<const std::span<const double>> mask_nodes,
+                                  std::span<const std::span<const double>> mask_values,
+                                  std::span<const std::span<const double>> local_nodes = {},
+                                  std::span<const std::span<const double>> local_values = {});
+    //: 本次 `vloc_lr_g` 构建所用的逐物种 `v_sr` 径向表（显式读回；硬门 3）。缺槽 ⇒ 空。
+    std::size_t vloc_sr_nspecies() const noexcept;
+    std::span<double> vloc_sr_radial_nodes(std::size_t kappa);
+    std::span<double> vloc_sr_radial_values(std::size_t kappa);
+    std::span<double> vloc_sr_cutoffs();
     bool vloc_lr_ready() const noexcept;
     std::uint64_t vloc_lr_build_count() const noexcept;
     std::span<std::complex<double>> vloc_lr_g() noexcept;
@@ -962,6 +995,9 @@ private:
     std::vector<std::size_t> species_column_offsets_;
     std::size_t natom_forces_ = 0;
     std::size_t nspecies_forces_ = 0;
+    // U1 收尾：prepare_forces 已传入的逐原子物种号驻留（与 forces_ready_ 同寿命；
+    // 非盒 prepare_vloc_lr 复用，非平行新表）。
+    std::vector<std::int32_t> forces_species_index_;
     double cutoff_rho_hartree_ = 0.0;
     bool forces_ready_ = false;
     // T3c-4b E 组：10 条 staging（Python 填）+ 17 条 scratch（核写）+ Ewald 表容量。
@@ -1128,6 +1164,14 @@ private:
     std::size_t refined_fft_refine_ = 1U;
     std::uint64_t refined_fft_build_count_ = 0U;
     std::uint64_t refined_fft_bytes_ = 0U;
+    // S1 v_sr 样条节点（均匀 sr 网格）与节点值（U1：`v_sr` 样条从 UPF 网格改为均匀 sr 网格，
+    // `calc_short_radial_fourier`/盒表/力应力/`vloc_lr` 同源消费；与 v_sr 样条同批驻留/作废）。
+    std::vector<Buffer<double>> box_short_nodes_;
+    std::vector<Buffer<double>> box_short_node_values_;
+    // U1：本次 `vloc_lr_g` 构建所用逐物种 `v_sr` 径向表（显式读回；与 vloc_lr_g 同批作废）。
+    std::vector<Buffer<double>> vloc_sr_nodes_;
+    std::vector<Buffer<double>> vloc_sr_values_;
+    Buffer<double> vloc_sr_cutoffs_;
     // wave-22/B2b：长程局域势 G 表槽（prepare_potential 定尺 ng_density；prepare_vloc_lr 填值）。
     Buffer<std::complex<double>> vloc_lr_g_;
     bool vloc_lr_ready_ = false;

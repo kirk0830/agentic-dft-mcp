@@ -130,16 +130,11 @@ def reference_beta_y(
 
 
 def reference_vsr(upf: dict, session: Session, radii: np.ndarray) -> np.ndarray:
-    """v_sr = V_loc·m 直积（S1 定义式）：节点直积后再过 NOT_A_KNOT 样条，r > rc 严格 0。"""
+    """``v_sr = V_loc − (m*V_loc)``（U1 修复版 mask；独立参考见 ``resident_blocks_cases.vsr_spline``）。"""
+    from resident_blocks_cases import vsr_spline  # noqa: PLC0415
+
     boxes = session.boxes_descriptor()
     rc = float(boxes["rc_by_species"][0])
     eta = float(boxes["eta"])
-    nodes = np.array(session.pwproj_grid_radius(0), dtype=np.float64, copy=True)
-    local = np.asarray(upf["local"], dtype=np.float64)
-    mesh, table = mask_radial_table(eta, rc)
-    mask_spline = CubicSpline1D(mesh, table, boundary="not_a_knot")
-    mask_at_nodes = np.where(nodes <= rc, mask_spline.evaluate(nodes), 0.0)
-    vsr_spline = CubicSpline1D(nodes, local * mask_at_nodes, boundary="not_a_knot")
-    return np.where(radii <= rc, vsr_spline.evaluate(radii), 0.0)
-
-
+    spline, _nodes = vsr_spline(upf, rc, eta)
+    return np.where(radii <= rc, spline.evaluate(radii), 0.0)

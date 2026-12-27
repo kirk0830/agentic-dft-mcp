@@ -116,11 +116,15 @@ def _gpu_only_names() -> set[str]:
     scratch、无 wire 无公开访问器，故不进 MCP 传输面）+ setup 期私有逐 k 索引槽
     ``sphere_index``（int32；默认 Hψ/密度共享的设备快照，无公开 reader/wire，不进 MCP
     传输面）。``kb_c_block``（25e-2b）已由 25e-3a 登记进 registry（公开块观测面），不再是
-    GPU-only 未登记槽。"""
+    GPU-only 未登记槽。U1 新增 ``box_short_nodes``（统一 C++ ``v_sr`` 均匀 sr 节点，
+    与 ``box_beta_spline`` / ``box_short_spline`` 同属 S1 盒径向样条 device 槽，
+    见 ``python/adm/session/_gpu/fields.py`` 的 ``BOX_SPLINE_FIELDS``；无 MCP registry
+    条目、无 wire 载体、无公开访问器，仅 GPU box cache 内用）。"""
     return {
         "box_grid_offsets",
         "box_beta_spline",
         "box_short_spline",
+        "box_short_nodes",
         "box_beta_y_gradient",
         "g_cart",
         "density_g",

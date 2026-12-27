@@ -392,16 +392,44 @@ def test_box_vs_canonical_decomposition_and_kb_diff(upf: dict, capsys) -> None:
             rho_g = scatter_rows(np.asarray(session.rho_g()), density_g_rows(session), npt)
             g0_contrib = float(session.volume * np.real(np.conj(rho_g[0]) * vlr[0]))
             vlr_g0 = complex(np.asarray(session.vloc_lr_g())[0])
+            # U1（卡 §4 闭合 test_box_energy.py:364 缺口；ADR-0087 A2）：数值上界断言 + 局域势
+            # Rayleigh 商对拍（不再只断言 isfinite）。实测基线（s=1、cutoff 6 Ha、rc=2.5）：
+            #   ortho: dvloc=-8.13e-4（|canon_vloc|~0.154）；shear: dvloc=-1.08e-3（~0.144）
+            # 差值 = 盒格点求积混叠（修复版 mask v_sr 幅值 ~3.2 Ha ⇒ 地板较旧 V_loc·m 高）。
+            d_vloc = u["vloc"] - canon["vloc"]
+            d_lr = sp["vloc"] - canon["vloc"]
+            assert abs(d_vloc) <= 5e-3, (cell_name, d_vloc)
+            assert abs(d_lr) <= 5e-3, (cell_name, d_lr)
+            assert abs(d_vloc) / max(abs(canon["vloc"]), 1e-12) <= 2e-2
+            # 局域势 Rayleigh 商：同一随机归一化波函数下 box 与 canonical 的 ⟨ψ|H|ψ⟩ 相对差。
+            ng = int(session.wave_count(0))
+            rng = np.random.default_rng(61 if cell is None else 67)
+            psi = rng.normal(size=(2, ng)) + 1j * rng.normal(size=(2, ng))
+            psi = np.ascontiguousarray(
+                psi / np.linalg.norm(psi, axis=1, keepdims=True), dtype=np.complex128
+            )
+            h_canon = np.empty_like(psi)
+            h_box = np.empty_like(psi)
+            session.hpsi(0, psi, h_canon, strategy="canonical")
+            session.hpsi(0, psi, h_box, strategy="box", kb_strategy="box_uniform")
+            q_canon = complex(np.sum(np.conj(psi) * h_canon))
+            q_box = complex(np.sum(np.conj(psi) * h_box))
+            rayleigh_rel = abs(q_box - q_canon) / max(abs(q_canon), 1e-12)
             with capsys.disabled():
                 print(
                     f"\n[box-energy-stats] {cell_name}: canonE={canon['energy']:.12f} "
                     f"uniformE={u['energy']:.12f} (dE={u['energy']-canon['energy']:+.6e}, "
-                    f"dvloc={u['vloc']-canon['vloc']:+.6e}, dnl={u['nonlocal']-canon['nonlocal']:+.6e}) "
+                    f"dvloc={d_vloc:+.6e}, dnl={u['nonlocal']-canon['nonlocal']:+.6e}) "
                     f"sphE={sp['energy']:.12f} (dE_u_s={u['energy']-sp['energy']:+.6e}) "
                     f"vloc_lr_G0={vlr_g0.real:.9f} E_lr_G0={g0_contrib:+.6e} "
                     f"vloc_g_G0={complex(np.asarray(session.vloc_g())[0]).real:.9f} "
-                    f"canon_vloc={canon['vloc']:.6e}"
+                    f"canon_vloc={canon['vloc']:.6e} "
+                    f"rayleigh_box={q_box.real:+.9f} rayleigh_canon={q_canon.real:+.9f} "
+                    f"rayleigh_rel={rayleigh_rel:.3e}"
                 )
+            # 实测基线：ortho rayleigh_rel=5.36e-3、shear=8.39e-3（s=1 盒格点混叠地板）；阈值留
+            # 余量 2e-2。dE 含非局域盒表项（dnl），不作绝对值硬门，只钉 vloc 分量（见上）。
+            assert rayleigh_rel <= 2e-2, (cell_name, rayleigh_rel)
         finally:
             session.clean()
 

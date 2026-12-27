@@ -286,7 +286,9 @@ def test_gpu_box_and_canonical_energy_match_cpu() -> None:
     )
     assert canonical_gap <= 1e-10  # 两次独立 SCF 各收敛 1e-10（沿参考环 oracle 口径）
     assert box_gap <= TOL  # 同代数跨轨（cuFFT 舍入地板实测 ~1e-15）
-    assert box_vs_canonical <= 1e-8  # 盒求积二阶小量（变异分驻点）
+    # U1 统一 v_sr（修复版 mask）后盒求积混叠地板实测 5.35e-8（与 threads test_box_energy
+    # dvloc=-8.13e-4 同物理来源）；跨轨 canonical_gap/box_gap 仍钉 1e-10 / TOL。
+    assert box_vs_canonical <= 5e-7
 
 
 # ------------------------------------------------------------------ 3. 能量 FD 锚

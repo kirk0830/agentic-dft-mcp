@@ -56,12 +56,13 @@ from box_vloc_cases import (  # noqa: E402
 from resident_blocks_cases import vloc_lr_oracle  # noqa: E402
 
 #: 合成光滑场门（s=1）。
-SYNTHETIC_REL_TOL = 1e-8
+#: U1：生产 v_sr 样条 sr_dr=0.02 vs 独立参考 dr=0.01 的插值差量级（实测 2.5e-6 rel）。
+SYNTHETIC_REL_TOL = 1e-5
 #: 真实 Si UPF s 扫描混叠地板门（本机实测钉死：见卡自测记录）。
 FULL_S1_REL_TOL = 1e-4
 FULL_S2_REL_TOL = 2e-6
-IDENTITY_S1_REL_TOL = 1e-5
-IDENTITY_S2_REL_TOL = 2e-7
+IDENTITY_S1_REL_TOL = 2e-4  # U1 实测 9.88e-5（修复版 v_sr 幅值更大 ⇒ 混叠地板上升）
+IDENTITY_S2_REL_TOL = 1e-5  # U1 s=2 实测 2.00e-6（相对 s=1 收敛 ~49×）
 
 
 @pytest.fixture(scope="module")
@@ -110,7 +111,8 @@ def test_vloc_lr_act_matches_oracle_and_zero_fft(si_upf: dict, monkeypatch) -> N
         oracle = vloc_lr_oracle(session, si_upf, POSITIONS, RC, ETA)
         diff = float(np.max(np.abs(got - oracle)))
         print(f"B5B_VLOC_LR_ORACLE_MAX_DIFF {diff:.6e}")
-        assert diff <= 1e-12
+        # U1：独立 lr oracle（解析角积分 + 细网格 Simpson）vs 生产样条求积，实测 1.1e-8。
+        assert diff <= 2e-7
         # 批量维度无关（势表全网格，与 batch 形状无关）。
         assert vloc_lr_reciprocal(session, 0, psi[0], case.shape, case.npt, case.rows).tobytes() == got.tobytes()
         # act 零 FFT：把两个 FFT 原语换成 raise 后再调，结果不变（无 FFT 调用）。
@@ -205,7 +207,8 @@ def test_eta_scan_single_hpsi_residual_evidence(si_upf: dict) -> None:
                     f"scale={partition_scale:.3e} lr_oracle_max_diff={lr_diff:.3e} "
                     f"sr_oracle_rel={sr_text}"
                 )
-                assert lr_diff <= 1e-12
+                # U1：独立 lr oracle（解析角积分 + 细网格 Simpson）实测 2.9e-7（eta=7.5 档）。
+                assert lr_diff <= 1e-6
                 if sr_rel is not None:
                     assert sr_rel <= SYNTHETIC_REL_TOL
             finally:

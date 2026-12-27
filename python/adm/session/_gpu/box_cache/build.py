@@ -29,11 +29,11 @@ from ..._box_descriptor import SPHERICAL_BASES_PER_POINT, SPHERICAL_WEIGHTS_PER_
 from ..box_spline import (
     build_beta_radial_spline,
     build_masked_projector_spline,
-    build_short_radial_spline,
     calc_beta_y_gradient,
     calc_beta_y_table,
     calc_short_box_gradient_table,
     calc_short_box_table,
+    calc_spline_coefficients,
 )
 from .slots import POINT_CHUNK, STENCIL_ENTRIES, allocate_box_splines, allocate_box_tables, box_cache_bytes
 from .stencil import (
@@ -116,17 +116,38 @@ def _build_splines(
     angular: Sequence[Sequence[int]], mask_nodes: Sequence[object], mask_values: Sequence[object],
     local_tables: Sequence[object], beta_support_radii: Sequence[object], eta: float,
 ) -> None:
-    """S1 物种径向样条（掩模带限投影子 w_m'·m + v_sr；物种级一份，写 device 槽）。"""
+    """S1 物种径向样条（掩模带限投影子 w_m'·m + 统一 C++ 构建器 v_sr；物种级一份，写 device 槽）。
+
+    ``v_sr`` 节点/值由统一 C++ ``adm::build_short_radial_spline``（与 threads/MPI 盒 S1 完全
+    同源、同参数）在 setup 一次构造，本函数只把小表下推 device 并建同一 NOT_A_KNOT 系数
+    （机制 G：GPU 无第二套 ``v_sr`` 公式）。
+    """
+    from adm import _core  # noqa: PLC0415（adm._core 已在 GpuSession 构造期校验）
+
     beta_shapes = []
     short_shapes = []
+    short_node_shapes = []
+    short_results: list[tuple[NDArray[np.float64], NDArray[np.float64]]] = []
     for kappa in range(int(nspecies)):
         channels = len(angular[kappa])
         nmesh = int(workspace.pwproj_radial_sizes[kappa])
         mask_count = int(np.asarray(mask_nodes[kappa], dtype=np.float64).size)
-        # 投影子样条节点 = {0} ∪ mask_nodes（区间数 = mask 节点数）；v_sr 仍在 pwproj 网格上。
+        # 投影子样条节点 = {0} ∪ mask_nodes（区间数 = mask 节点数）；v_sr 节点 = 统一 sr 均匀网格。
         beta_shapes.append((channels, 4, mask_count))
-        short_shapes.append((1, 4, nmesh - 1))
-    allocate_box_splines(workspace, beta_shapes, short_shapes)
+        host_nodes = cupy.asnumpy(workspace.array("pwproj_grid_radius", kappa)).reshape(-1)
+        result = _core.pw.build_short_radial_spline(
+            host_nodes,
+            np.ascontiguousarray(local_tables[kappa], dtype=np.float64).reshape(-1),
+            np.ascontiguousarray(mask_nodes[kappa], dtype=np.float64).reshape(-1),
+            np.ascontiguousarray(mask_values[kappa], dtype=np.float64).reshape(-1),
+            "mask", 0.0, float(rc[kappa]), 20.0, 0.5, 0.0, 0.02,
+        )
+        sr_nodes = np.ascontiguousarray(result["nodes"], dtype=np.float64)
+        sr_values = np.ascontiguousarray(result["values"], dtype=np.float64)
+        short_results.append((sr_nodes, sr_values))
+        short_node_shapes.append((sr_nodes.size,))
+        short_shapes.append((1, 4, sr_nodes.size - 1))
+    allocate_box_splines(workspace, beta_shapes, short_shapes, short_node_shapes)
     for kappa in range(int(nspecies)):
         channels = len(angular[kappa])
         nmesh = int(workspace.pwproj_radial_sizes[kappa])
@@ -139,10 +160,10 @@ def _build_splines(
             cupy, raw_beta, nodes, radial, beta_support_radii[kappa], angular[kappa], mask_node,
             mask_value, float(rc[kappa]), float(eta),
         )
-        workspace.array("box_short_spline", kappa)[...] = build_short_radial_spline(
-            cupy, nodes,
-            cupy.asarray(local_tables[kappa], dtype=cupy.float64),
-            mask_node, mask_value, float(rc[kappa]),
+        sr_nodes, sr_values = short_results[kappa]
+        workspace.array("box_short_nodes", kappa)[...] = cupy.asarray(sr_nodes)
+        workspace.array("box_short_spline", kappa)[...] = calc_spline_coefficients(
+            cupy, sr_nodes, cupy.asarray(sr_values)[None, :]
         )
 
 
@@ -199,8 +220,8 @@ def _build_box_tables(
         rows = int(box_rows[box])
         count = int(box_counts[box])
         center = positions[box]
-        nodes = workspace.array("pwproj_grid_radius", slot)
-        # 投影子样条节点 = {0} ∪ mask_nodes（S1 masked projector 的求值节点；v_sr 仍走 pwproj）。
+        nodes = workspace.array("box_short_nodes", slot)
+        # 投影子样条节点 = {0} ∪ mask_nodes；v_sr 节点 = 统一 sr 均匀网格（box_short_nodes）。
         projector_nodes = cupy.asarray(
             np.concatenate(([0.0], np.asarray(mask_nodes[slot], dtype=np.float64)))
         )
