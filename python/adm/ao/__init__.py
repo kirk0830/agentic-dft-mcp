@@ -9,7 +9,9 @@
 模块
     :mod:`adm.ao.angular`    实 Gaunt（Lebedev）+ 正则立体谐（复用仓库唯一球谐核）
     :mod:`adm.ao.radial`     k 空间球贝塞尔变换（FFT / 直接求积）+ ``R→0`` 解析极限
-    :mod:`adm.ao.two_center` 径向双中心表 ``AoTwoCenterTable``（T036）
+    :mod:`adm.ao.two_center` 径向双中心表 ``AoTwoCenterTable``（T036，批量求值/解析导数）
+    :mod:`adm.ao.kb`         KB 投影交叉表、``V_kb`` 块装配与解析位置导数
+    :mod:`adm.ao.derivatives` 双中心矩阵元解析位置导数（立体谐齐次多项式梯度）
     :mod:`adm.ao.neighbors`  周期镜像近邻表（``cKDTree`` wrapper）
     :mod:`adm.ao.blocks`      ``(I,J,R)`` 稠密块装配 + k 折叠（元素级 CSR）
     :mod:`adm.ao.potential`   球求积势矩阵元 ``⟨φ_μ|V|φ_ν⟩``（球格点缓存 + 场插值上球）
@@ -97,8 +99,22 @@ from .sparse import (
 )
 from .two_center import (
     AoTwoCenterTable,
+    build_table_from_radials,
     build_two_center_table,
+    calc_profile_derivatives_batch,
     calc_profile_values,
+    calc_profile_values_batch,
+)
+from .kb import (
+    assemble_kb_matrix_blocks,
+    build_kb_projection_table,
+    calc_kb_matrix_block_derivatives,
+    extract_kb_projector_radials,
+)
+from .derivatives import (
+    calc_pair_block_position_gradient,
+    calc_pair_block_vector_gradient,
+    calc_solid_harmonic_gradient,
 )
 
 __all__ = [
@@ -120,7 +136,17 @@ __all__ = [
     "calc_profile_from_source",
     "AoTwoCenterTable",
     "build_two_center_table",
+    "build_table_from_radials",
     "calc_profile_values",
+    "calc_profile_values_batch",
+    "calc_profile_derivatives_batch",
+    "extract_kb_projector_radials",
+    "build_kb_projection_table",
+    "assemble_kb_matrix_blocks",
+    "calc_kb_matrix_block_derivatives",
+    "calc_solid_harmonic_gradient",
+    "calc_pair_block_vector_gradient",
+    "calc_pair_block_position_gradient",
     "build_image_offsets",
     "build_neighbor_pairs",
     "NeighborTableCache",
