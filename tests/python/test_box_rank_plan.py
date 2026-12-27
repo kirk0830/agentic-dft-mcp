@@ -103,6 +103,7 @@ def test_build_box_partition_rejects_bool_and_non_integer(nbox, nrank) -> None:
 
 
 def test_threads_plan_lifecycle_same_value_no_rebuild_and_guards() -> None:
+    pytest.importorskip("adm._core", reason="需要 C++ 扩展 adm._core（cmake --build build-py）")
     session = _session()
     try:
         with pytest.raises(RuntimeError, match="allocate_boxes"):

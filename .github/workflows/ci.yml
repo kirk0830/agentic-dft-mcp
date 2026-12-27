@@ -117,6 +117,17 @@ jobs:
       #      test_mpi_session/    夹具 spawn server 二进制；本 job 没有该二进制时 conftest 的
       #                           **三层 skip** 会让用例显式跳过（缺二进制 / 缺 mpirun / server_problem），
       #                           **不是挂到超时**（旧注释勘误，任务卡 23a 核实）
+      #    以下文件虽无目录级 _core 硬依赖，但用例执行期访问 adm._core 绑定（按模块分类）：
+      #      test_ao/test_potential.py / test_ao/test_potential_loop.py /
+      #      test_periodic_grid.py / test_quadrature.py   adm.pw / adm.parallel（求积、周期网格插值）
+      #      test_bindings_spectral_sum.py                adm.pw 绑定（spectral_sum）
+      #      test_atom_box.py / test_spline.py            adm.math.spline（CubicSpline1D/3D 走 _core.spline）
+      #      test_box_force.py                            模块级 `from adm import _core` + adm.session
+      #      test_box_energy.py / test_box_nspin2.py /
+      #      test_box_stress.py                           adm.session->_threads（CpuCalculationContext）
+      #      test_box_local_grid.py / test_boxes.py       adm.session / adm.mcp SessionRegistry
+      #      test_box_rank_plan.py 保留不 ignore：14 条纯 Python + 1 条 GPU skip 照跑，仅 threads
+      #        生命周期用例内用 pytest.importorskip("adm._core") 干净跳过（test_box_rank_plan.py）
       #
       # test_lint_python_size.py / test_run_matrixfree.py 已不在 ignore 清单：前者用 importlib
       # 载入 tools/lint_python_size.py，壳测试已按标准模式登记 sys.modules（此前 CPython 3.12/3.13
@@ -141,6 +152,19 @@ jobs:
             --ignore=tests/python/test_mcp \
             --ignore=tests/python/test_gpu_session \
             --ignore=tests/python/test_mpi_session \
+            --ignore=tests/python/test_ao/test_potential.py \
+            --ignore=tests/python/test_ao/test_potential_loop.py \
+            --ignore=tests/python/test_atom_box.py \
+            --ignore=tests/python/test_bindings_spectral_sum.py \
+            --ignore=tests/python/test_box_energy.py \
+            --ignore=tests/python/test_box_force.py \
+            --ignore=tests/python/test_box_local_grid.py \
+            --ignore=tests/python/test_box_nspin2.py \
+            --ignore=tests/python/test_box_stress.py \
+            --ignore=tests/python/test_boxes.py \
+            --ignore=tests/python/test_periodic_grid.py \
+            --ignore=tests/python/test_quadrature.py \
+            --ignore=tests/python/test_spline.py \
             --deselect "tests/python/test_stress_analytic.py::test_validation_harness_unlocked_and_self_describing" \
             --deselect "tests/python/test_stress_analytic.py::test_closed_loop_analytic_matches_full_scf_finite_difference" \
             --deselect "tests/python/test_stress_analytic.py::test_closed_loop_respects_cubic_symmetry_and_pressure_sign" \
