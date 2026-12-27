@@ -13,9 +13,9 @@
 
 用法::
 
-    PYTHONPATH=python python bench/range_separation_perf.py --backend threads --out /tmp/w6_4_perf_threads.json
-    PYTHONPATH=python python bench/range_separation_perf.py --backend gpu --out /tmp/w6_4_perf_gpu.json
-    PYTHONPATH=python python bench/range_separation_perf.py --backend mpi --ranks 2 --out /tmp/w6_4_perf_mpi2.json
+    PYTHONPATH=python python bench/range_separation_perf.py --backend threads --out /tmp/w6_5_perf_threads.json
+    PYTHONPATH=python python bench/range_separation_perf.py --backend gpu --out /tmp/w6_5_perf_gpu.json
+    PYTHONPATH=python python bench/range_separation_perf.py --backend mpi --ranks 2 --out /tmp/w6_5_perf_mpi2.json
 
 脚本不做任何墙钟大小断言；所有数字原样打印为 JSON（--out）与 markdown 摘要（stdout）。
 """
@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import statistics
@@ -218,14 +219,14 @@ def _prepare(
     return ctx
 
 
-def _converged_state(ctx: dict, kb_strategy: str) -> dict:
-    """一次盒 eigensolve + 占据 + 密度一步 + 势刷新，得到能量/力/应力的公共输入。"""
+def _converged_state(ctx: dict, kb_strategy: str, *, eig_strategy: str = "box") -> dict:
+    """一次 eigensolve + 占据 + 密度一步 + 势刷新，得到能量/力/应力的公共输入。"""
     sid = ctx["session_id"]
     eig = call(
         "eigensolve",
         session_id=sid,
         ik=0,
-        strategy="box",
+        strategy=eig_strategy,
         kb_strategy=kb_strategy,
     )
     evals = field_arg(eig, "evals")
@@ -326,6 +327,49 @@ def _energy_record(ctx: dict, strategy: str, kb_strategy: str) -> dict:
 def _canonical_energy(ctx: dict) -> dict:
     """同状态 canonical 能量（与盒能量同一 wfc/rho；偏差 = 纯离散泛函偏差）。"""
     return _strip(_energy_record(ctx, "canonical", "box_uniform"))
+
+
+def _frozen_state_snapshot(ctx: dict) -> dict[str, tuple[np.ndarray, str]]:
+    """冻结 canonical 参考态的 wfc/rho 副本与逐位指纹。"""
+    sid = ctx["session_id"]
+    snapshot: dict[str, tuple[np.ndarray, str]] = {}
+    for field in ("wfc", "rho_grid"):
+        kwargs: dict[str, object] = {"session_id": sid, "field": field}
+        if field == "wfc":
+            kwargs["kpoint"] = 0
+        record = call("inspect_field", **kwargs)
+        values = np.asarray(resolve_array(field_arg(record, field), sid, from_resident=True)).copy()
+        digest = hashlib.sha256(np.ascontiguousarray(values).tobytes()).hexdigest()
+        snapshot[field] = (values, digest)
+    return snapshot
+
+
+def _assert_frozen_state(ctx: dict, snapshot: dict[str, tuple[np.ndarray, str]], label: str) -> bool:
+    """逐位核验 wfc/rho 未被被测算子改写，避免把态差异混入能量偏差。"""
+    sid = ctx["session_id"]
+    for field, (expected, digest) in snapshot.items():
+        kwargs: dict[str, object] = {"session_id": sid, "field": field}
+        if field == "wfc":
+            kwargs["kpoint"] = 0
+        record = call("inspect_field", **kwargs)
+        values = np.asarray(resolve_array(field_arg(record, field), sid, from_resident=True))
+        actual = hashlib.sha256(np.ascontiguousarray(values).tobytes()).hexdigest()
+        if actual != digest or not np.array_equal(values, expected):
+            raise RuntimeError(f"冻结态被 {label} 改写（{field} 逐位指纹不符）")
+    return True
+
+
+def _frozen_canonical_energies(
+    ctx: dict, snapshot: dict[str, tuple[np.ndarray, str]]
+) -> dict[str, dict[str, float]]:
+    """同一冻结 canonical 态下三策略 calc_energy 分项（每一项后立即逐位校验）。"""
+    energies: dict[str, dict[str, float]] = {}
+    for strategy in STRATEGIES:
+        op_strategy = "canonical" if strategy == "canonical" else "box"
+        kb = "box_uniform" if strategy == "canonical" else strategy
+        energies[strategy] = _strip(_energy_record(ctx, op_strategy, kb))
+        _assert_frozen_state(ctx, snapshot, strategy)
+    return energies
 
 
 def _timed(ops: dict, repeat: int) -> tuple[dict, dict[str, list[float]]]:
@@ -453,7 +497,11 @@ def _measure_backend(args: argparse.Namespace) -> dict:
         session_options = {"backend": "mpi", "n_ranks": int(args.ranks), "server_binary": binary or None}
     result: dict = {
         "backend": args.backend, "ranks": int(args.ranks), "warmup": int(args.warmup),
-        "repeat": int(args.repeat), "cutoff": CUTOFF, "eta": ETA, "nband": NBAND, "rc_scan": [],
+        "repeat": int(args.repeat), "cutoff": CUTOFF, "eta": ETA, "nband": NBAND,
+        "state_mode": "shared_frozen_canonical_state",
+        "timing_state_mode": "per_strategy_box_eigensolve_state",
+        "frozen_state_checks": {},
+        "rc_scan": [],
     }
     if args.backend == "gpu":
         probe = _GpuProbe()
@@ -463,6 +511,15 @@ def _measure_backend(args: argparse.Namespace) -> dict:
     try:
         for rc in args.rc:
             row: dict = {"rc": float(rc), "strategies": {}}
+            # 唯一共享 canonical 参考收敛态：先建好本 r_c 全部盒缓存（含球格点），再冻结 wfc/rho。
+            frozen_ctx = _prepare(session_options, cell, positions, rc, "box_spherical")
+            try:
+                frozen_ctx = _converged_state(frozen_ctx, "box_uniform", eig_strategy="canonical")
+                snapshot = _frozen_state_snapshot(frozen_ctx)
+                frozen = _frozen_canonical_energies(frozen_ctx, snapshot)
+            finally:
+                _close(frozen_ctx["session_id"])
+            result["frozen_state_checks"][f"rc={float(rc)}"] = True
             for strategy in ("canonical", "box_uniform", "box_spherical"):
                 kb_strategy = "box_uniform" if strategy == "canonical" else strategy
                 ctx = _prepare(session_options, cell, positions, rc, kb_strategy)
@@ -484,7 +541,8 @@ def _measure_backend(args: argparse.Namespace) -> dict:
                         "wave_rows": ctx["wave_rows"],
                         "box_cache": ctx["box_cache"],
                         "timings": summary,
-                        "energy_scalars": _strip(reference["calc_energy"]),
+                        "energy_scalars": dict(frozen[strategy]),
+                        "frozen_state_unchanged": True,
                         "force_max_abs": float(
                             np.max(
                                 np.abs(
@@ -493,7 +551,7 @@ def _measure_backend(args: argparse.Namespace) -> dict:
                             )
                         ),
                     }
-                    entry["canonical_energy_same_state"] = _canonical_energy(ctx)
+                    entry["canonical_energy_same_state"] = dict(frozen["canonical"])
                     if stats_before is not None:
                         entry["mpi_domain_stats"] = stats_before
                     if probe is not None:

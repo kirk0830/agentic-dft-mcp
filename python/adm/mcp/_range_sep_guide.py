@@ -78,7 +78,8 @@ RANGE_SEP_INSTRUCTIONS = "\n".join([
     "   两级 FD 自检（固定 ψ/ρ 分项 FD，再非对称多原子盒自身 SCF 总能 FD；禁单原子对称全零假象）。",
     '4) 诚实边界：strategy="box" 与自定义表达式/custom_contribution 互斥（hpsi 抛 ValueError）；非对角 custom 项走',
     "   client 两轮环，不进 server 内置 Davidson；内置盒 Γ-only、use_nlcc=False、nspin=1 全门 / nspin=2 基本门；",
-    "   小 r_c/粗求积下盒 E/F/S 与 canonical 有离散近似偏差（非盒泛函 FD 错误），按物理目标做收敛测试。",
+    "   小 r_c/粗求积下盒 E/F/S 与 canonical 有离散近似偏差（非盒泛函 FD 错误），按物理目标做收敛测试；",
+    "   默认球盒求积阶 (6,7) 为低成本档，8 Ha 下 box_spherical 要与 canonical 差 ~1e-4 Ha 需径向阶 24。",
 ])
 
 #: 完整公开配方文档（与仓库 ``docs/range-separated-operators.md`` 逐字相等）。

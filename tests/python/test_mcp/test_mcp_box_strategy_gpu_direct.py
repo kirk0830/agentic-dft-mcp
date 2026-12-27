@@ -54,9 +54,23 @@ def test_gpu_direct_box_strategy(kb_strategy: str) -> None:
                 kb_strategy=kb_strategy,
             )
         )
+        ref = asyncio.run(
+            box_e2e(
+                DirectBridge(),
+                backend="threads",
+                session_args={},
+                cell=FCC_CELL,
+                positions=FCC_POSITIONS,
+                kb_strategy=kb_strategy,
+            )
+        )
     finally:
         _cleanup()
     assert result["energy_err"] <= 1e-12
     assert result["force_err"] <= 1e-12
     assert result["stress_err"] <= 1e-12
-    assert result["force_max"] > 1e-4
+    # 对称 fcc 两原子位点物理力近零（threads 同几何 force_max 约 6.6e-7 / 3.5e-5）；
+    # 旧断言 force_max > 1e-4 只在 GPU 非对角节点索引 bug 产生伪力时才成立，
+    # 现改为跨轨力幅对拍（禁伪力、且核对 GPU 与 threads 同一物理量级）。
+    assert result["force_max"] > 0.0
+    assert abs(result["force_max"] - ref["force_max"]) <= 1e-6

@@ -31,7 +31,8 @@ import numpy as np
 from adm.scf.planewave_gpu import fft_g_to_grid, fft_grid_to_g
 
 from .box_spline import evaluate_spline
-from .box_spectral_act import _gpu_stencil_rows, _node_index_map, _upload_stencil_tables
+from .box_node_index import node_index_map
+from .box_spectral_act import _gpu_stencil_rows, _upload_stencil_tables
 from .box_spectral_stencil import (
     accumulate_boxes_from_grid,
     sparse_points_scatter_add,
@@ -245,9 +246,7 @@ def _psi_boxes_device(owner, workspace, field, descriptor: dict, boxes: dict):
     refine = int(descriptor["stencil_grid_refine"])
     if bool(descriptor["stencil_grid_node_aligned"]):
         mesh = tuple(int(axis) for axis in owner._layout.grid_shape)
-        index = _node_index_map(
-            cupy, workspace, boxes["grid_shape"], refine, mesh, owner._layout.lattice
-        )
+        index = node_index_map(workspace, refine, mesh, owner._layout.lattice, descriptor)
         return field[:, index]
     weights, offsets = _upload_stencil_tables(workspace)
     return upload_boxes_from_grid(cupy, field, shape, weights, offsets)

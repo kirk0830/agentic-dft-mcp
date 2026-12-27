@@ -19,6 +19,7 @@ import numpy as np
 from adm.scf.planewave_gpu import fft_g_to_grid
 
 from .box_fft import transform_padded_batch
+from .box_node_index import node_index_map
 from .box_spectral import TABLE_POINTS
 from .box_spectral_stencil import accumulate_boxes_from_grid, upload_boxes_from_grid
 
@@ -343,39 +344,6 @@ def _grid_field(owner, workspace, ik: int, values, refine: int, grid_shape):
     return fft_g_to_grid(field_g, grid_shape)
 
 
-def _node_index_map(cupy, workspace, counts, refine: int, mesh_shape, lattice):
-    """盒点 → stencil 网格 C-order 展平行下标（device 几何槽直算；``_reference_index_map`` 同式）。"""
-    origins = workspace.array("box_grid_origin")
-    spacings = workspace.array("box_grid_spacing")
-    step = np.diag(np.asarray(lattice, dtype=np.float64)) / np.asarray(
-        mesh_shape, dtype=np.float64
-    )
-    chunks = []
-    for box, shape in enumerate(counts):
-        axes = []
-        for axis in range(3):
-            number = int(shape[axis])
-            coordinates = origins[box, axis] + cupy.arange(
-                number, dtype=cupy.float64
-            ) * spacings[box, axis]
-            scaled = cupy.rint(
-                coordinates * float(refine) / float(step[axis])
-            ).astype(cupy.int64)
-            axes.append(cupy.mod(scaled, int(refine) * int(mesh_shape[axis])))
-        grid_x, grid_y, grid_z = cupy.meshgrid(
-            axes[0], axes[1], axes[2], indexing="ij"
-        )
-        flat = (
-            (grid_x * (int(refine) * int(mesh_shape[1])) + grid_y)
-            * (int(refine) * int(mesh_shape[2]))
-            + grid_z
-        )
-        chunks.append(flat.reshape(-1))
-    if not chunks:
-        return cupy.zeros(0, dtype=cupy.int64)
-    return cupy.concatenate(chunks)
-
-
 def _upload_stencil_tables(workspace):
     """G2 device stencil 权/偏移表（偏移 f64 槽按整数语义转 int64；禁 host 快照）。"""
     cupy = workspace.cupy
@@ -396,9 +364,7 @@ def upload_wave_to_boxes(session, owner, ik: int, values, route: str, descriptor
     if route in ("grid_gather", "grid_refine"):
         mesh_shape = tuple(int(axis) for axis in owner._layout.grid_shape)
         lattice = owner._layout.lattice
-        index = _node_index_map(
-            cupy, workspace, boxes["grid_shape"], refine, mesh_shape, lattice
-        )
+        index = node_index_map(workspace, refine, mesh_shape, lattice, descriptor)
         return np.asarray(cupy.asnumpy(field[:, index]), dtype=np.complex128)
     weights, offsets = _upload_stencil_tables(workspace)
     result = upload_boxes_from_grid(cupy, field, shape, weights, offsets)

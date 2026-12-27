@@ -382,6 +382,15 @@ def init_box_cache(session: object, species_bag: Sequence[object]) -> None:
         # G2 显存/计数入账（S1 样条 + S2 表 + ∇βY 的 device 槽字节；禁 ng×ng）。
         descriptor_store.update(gpu_accounting)
     setattr(owner, _DESCRIPTOR_ATTR, descriptor_store)
+    if track == "gpu" and node_aligned:
+        # setup 期按宿主 box_points 一次构建并下推驻留 device 索引（与 C++ box_grid_index 同式），
+        # act 期零 D2H/H2D；键随盒缓存/几何代际失效。
+        from ._gpu.box_node_index import node_index_map  # noqa: PLC0415
+
+        node_index_map(
+            owner._open_workspace(), refine_single, _mesh_shape, cell, descriptor_store,
+            points_host=box_points,
+        )
 
 
 def require_box_cache(session: object) -> dict[str, object]:
